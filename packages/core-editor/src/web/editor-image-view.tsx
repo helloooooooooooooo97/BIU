@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
-import { createPortal } from 'react-dom'
+import { useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
+import { ImageLightbox } from '@biu/biu-ui'
 import {
   ArrowsPointingInIcon,
   ArrowsPointingOutIcon,
@@ -57,15 +57,6 @@ export function PageImageView({ node, updateAttributes, selected, editor }: Node
   const frameRef = useRef<HTMLDivElement>(null)
   const shown = bust && src ? `${src}${src.includes('?') ? '&' : '?'}reload=${bust}` : src
 
-  useEffect(() => {
-    if (!zoom) return
-    const onKey = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape') setZoom(false)
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [zoom])
-
   const startResize = (event: MouseEvent<HTMLSpanElement>) => {
     if (!writable) return
     event.preventDefault()
@@ -104,22 +95,16 @@ export function PageImageView({ node, updateAttributes, selected, editor }: Node
   }
 
   const lightbox =
-    zoom && src
-      ? createPortal(
-          <div
-            className="page-image-lightbox"
-            role="dialog"
-            aria-modal="true"
-            aria-label={alt || '图片'}
-            onMouseDown={(event) => {
-              if (event.target === event.currentTarget) setZoom(false)
-            }}
-          >
-            <img src={src} alt={alt} />
-          </div>,
-          document.body,
-        )
-      : null
+    zoom && src ? (
+      <ImageLightbox
+        open
+        src={src}
+        alt={alt}
+        aria-label={alt || '图片'}
+        testId="page-image-lightbox"
+        onClose={() => setZoom(false)}
+      />
+    ) : null
 
   return (
     <NodeViewWrapper

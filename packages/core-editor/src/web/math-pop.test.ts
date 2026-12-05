@@ -1,5 +1,6 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
+import { waitFor } from '@testing-library/react'
 import { Editor } from '@tiptap/core'
 import { closeMathPop, openMathPop } from './math-pop.ts'
 import { recordEditorExtensions } from './kit.ts'
@@ -32,7 +33,9 @@ test('math pop opens below the formula and commits on Enter, not via window.prom
   })
   const pop = document.querySelector('[data-testid="page-math-pop"]')
   assert.ok(pop instanceof HTMLElement)
-  assert.equal(pop.style.top, '66px')
+  await waitFor(() => {
+    assert.equal(pop.style.top, '66px')
+  })
   const formulaMid = 24 + 56 / 2
   const left = Number.parseFloat(pop.style.left)
   const popMid = left + (pop.getBoundingClientRect().width || 0) / 2
@@ -87,7 +90,7 @@ test('clicking inline math opens the latex pop without crashing', () => {
   host.remove()
 })
 
-test('block math pop sits under the formula, not the left edge of the block', () => {
+test('block math pop sits under the formula, not the left edge of the block', async () => {
   const anchor = document.createElement('div')
   const katex = document.createElement('span')
   katex.className = 'katex-display'
@@ -106,6 +109,8 @@ test('block math pop sits under the formula, not the left edge of the block', ()
   })
   const pop = document.querySelector('[data-testid="page-math-pop"]')
   assert.ok(pop instanceof HTMLElement)
+  Object.defineProperty(pop, 'offsetWidth', { configurable: true, value: 220 })
+  Object.defineProperty(pop, 'offsetHeight', { configurable: true, value: 34 })
   Object.defineProperty(pop, 'getBoundingClientRect', {
     configurable: true,
     value: () => {
@@ -114,8 +119,10 @@ test('block math pop sits under the formula, not the left edge of the block', ()
     },
   })
   window.dispatchEvent(new Event('resize'))
-  assert.equal(pop.style.top, '126px')
-  assert.equal(pop.style.left, '170px')
+  await waitFor(() => {
+    assert.equal(pop.style.top, '126px')
+    assert.equal(pop.style.left, '170px')
+  })
   closeMathPop()
   anchor.remove()
 })

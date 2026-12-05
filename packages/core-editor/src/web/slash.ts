@@ -3,8 +3,8 @@ import { OVERLAY_Z, overlayZ } from '@biu/biu-ui/overlay-portal'
 import type { Editor, Range } from '@tiptap/core'
 import { ReactRenderer } from '@tiptap/react'
 import Suggestion, { type SuggestionOptions, type SuggestionProps } from '@tiptap/suggestion'
+import { flip, offset, shift, size, type Middleware } from '@floating-ui/dom'
 import { SlashList } from './slash-list.tsx'
-import { placeSlashInWindow } from './slash-place.ts'
 import { slashMayOpen } from './editor-live.ts'
 import { createPageBlockId } from './page-block.ts'
 import { defaultPageBlockTitle } from '../page-block-fence.ts'
@@ -488,6 +488,23 @@ function renderSlash() {
   }
 }
 
+export const SUGGESTION_MENU_MAX_HEIGHT = 280
+
+export function createSuggestionFloatingMiddleware(): Middleware[] {
+  return [
+    offset(4),
+    flip({ padding: 8, crossAxis: false }),
+    shift({ padding: 8 }),
+    size({
+      padding: 8,
+      apply({ availableHeight, elements }) {
+        const maxHeight = Math.max(120, Math.min(SUGGESTION_MENU_MAX_HEIGHT, Math.floor(availableHeight)))
+        elements.floating.style.maxHeight = `${maxHeight}px`
+      },
+    }),
+  ]
+}
+
 export const slashCommand = Extension.create({
   name: 'slash-command',
   addOptions() {
@@ -500,30 +517,11 @@ export const slashCommand = Extension.create({
           props.command({ editor, range })
         },
         placement: 'bottom-start',
+        offset: { mainAxis: 0, crossAxis: 0 },
         flip: false,
         floatingUi: {
           strategy: 'fixed',
-          middleware: [
-            {
-              name: 'keepInWindow',
-              fn({ rects, elements }) {
-                const placed = placeSlashInWindow({
-                  caret: {
-                    top: rects.reference.y,
-                    bottom: rects.reference.y + rects.reference.height,
-                    left: rects.reference.x,
-                  },
-                  menu: {
-                    width: Math.max(rects.floating.width, 240),
-                    height: Math.max(rects.floating.height, 1),
-                  },
-                  viewport: { width: window.innerWidth, height: window.innerHeight },
-                })
-                elements.floating.style.maxHeight = `${placed.maxHeight}px`
-                return { x: placed.left, y: placed.top }
-              },
-            },
-          ],
+          middleware: createSuggestionFloatingMiddleware(),
         },
         render: renderSlash,
       } satisfies Partial<SuggestionOptions<SlashItem, SlashItem>>,

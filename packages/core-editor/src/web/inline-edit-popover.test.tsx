@@ -12,9 +12,10 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-test('isInlineEditHotkey matches Cmd/Ctrl+K only', () => {
+test('isInlineEditHotkey matches Cmd/Ctrl+K only and guards isComposing', () => {
   assert.equal(isInlineEditHotkey({ key: 'k', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false }), true)
   assert.equal(isInlineEditHotkey({ key: 'K', metaKey: false, ctrlKey: true, altKey: false, shiftKey: false }), true)
+  assert.equal(isInlineEditHotkey({ key: 'k', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false, isComposing: true }), false)
   assert.equal(isInlineEditHotkey({ key: 'k', metaKey: true, ctrlKey: false, altKey: false, shiftKey: true }), false)
   assert.equal(isInlineEditHotkey({ key: 'l', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false }), false)
 })

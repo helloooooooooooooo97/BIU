@@ -1,4 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { createPortal } from 'react-dom'
+import { autoUpdate, computePosition, flip, offset, shift, type VirtualElement } from '@floating-ui/dom'
 import {
   ArrowUpIcon,
   ChatBubbleBottomCenterTextIcon,
@@ -9,6 +11,8 @@ import {
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { emitAppEvent } from '@biu/biu-ui/app-events'
 import { runWithFinally } from '@biu/biu-ui/async-utils'
+import { HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'
+import { OVERLAY_Z, overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
 import { useMemberDirectory } from '@biu/core-file-system/person-cell'
 import { TrashGlyph } from '@biu/web-session-view/trash-glyph'
 import type { CommentAnchor } from './comment-anchor.ts'
@@ -434,30 +438,18 @@ export type InlineCommentPopoverTarget =
   | { kind: 'compose'; from: number; to: number; anchor: CommentAnchor; rect: InlineCommentAnchorRect }
   | { kind: 'view'; threadIds: string[]; rect: InlineCommentAnchorRect }
 
-export function computeInlineCommentPopoverPos(
-  rect: InlineCommentAnchorRect,
-  boxSize: { width: number; height: number },
-  viewport: { width: number; height: number },
-): { top: number; left: number } {
-  const pad = 12
-  const gap = 8
-  const maxLeft = Math.max(pad, viewport.width - boxSize.width - pad)
-  const left = Math.max(pad, Math.min(Math.round(rect.left), maxLeft))
-  const spaceBelow = viewport.height - rect.bottom - pad - gap
-  const spaceAbove = rect.top - pad - gap
-  // 与 ⌘K 原地修改对齐：默认出现在选区/高亮下方 8px，仅当下方空间不足且上方更宽敞时翻转到上方。
-  const preferBelow = spaceBelow >= boxSize.height || spaceBelow >= spaceAbove
-  const rawTop = preferBelow ? rect.bottom + gap : rect.top - boxSize.height - gap
-  const maxTop = Math.max(pad, viewport.height - boxSize.height - pad)
-  const top = Math.max(pad, Math.min(Math.round(rawTop), maxTop))
-  return { top, left }
-}
+export const INLINE_COMMENT_POPOVER_MIDDLEWARE = [
+  offset(8),
+  flip({ padding: 12, crossAxis: false }),
+  shift({ padding: 12 }),
+]
 
 export function CommentInlinePopover({
   target,
   threads,
   totalOpenCount,
   detachedIds,
+  anchorRef,
   onClose,
   onOpenAll,
   onCreateThread,
@@ -470,6 +462,7 @@ export function CommentInlinePopover({
   threads: CommentThread[]
   totalOpenCount: number
   detachedIds: ReadonlySet<string>
+  anchorRef?: RefObject<Element | null>
   onClose: () => void
   onOpenAll: (activeId?: string) => void
   onCreateThread: (body: string, anchor: CommentAnchor | null) => Promise<void> | void
@@ -482,16 +475,11 @@ export function CommentInlinePopover({
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({})
   const [submitting, setSubmitting] = useState(false)
   const members = useMemberDirectory(target.kind === 'view' && threads.length > 0)
-  const [pos, setPos] = useState<{ top: number; left: number }>(() =>
-    computeInlineCommentPopoverPos(
-      target.rect,
-      { width: target.kind === 'compose' ? 360 : 312, height: target.kind === 'compose' ? 48 : 200 },
-      {
-        width: typeof window === 'undefined' ? 1280 : window.innerWidth,
-        height: typeof window === 'undefined' ? 800 : window.innerHeight,
-      },
-    ),
-  )
+  const [pos, setPos] = useState<{ top: number; left: number }>(() => ({
+    top: Math.round(target.rect.bottom + 8),
+    left: Math.round(target.rect.left),
+  }))
+  const [resolvedAnchor, setResolvedAnchor] = useState<Element | null>(null)
   const boxRef = useRef<HTMLDivElement>(null)
   const draftInputRef = useRef<HTMLInputElement>(null)
 
@@ -515,36 +503,53 @@ export function CommentInlinePopover({
   }, [target.kind, viewedThreads.length, onClose])
 
   useLayoutEffect(() => {
+    const next = anchorRef?.current ?? null
+    setResolvedAnchor((prev) => (prev === next ? prev : next))
+  }, [anchorRef])
+
+  useLayoutEffect(() => {
     const el = boxRef.current
     if (!el) return
-    const rect = el.getBoundingClientRect()
-    const next = computeInlineCommentPopoverPos(
-      target.rect,
-      { width: rect.width || 312, height: rect.height || 180 },
-      { width: window.innerWidth, height: window.innerHeight },
-    )
-    setPos((prev) => (prev.top === next.top && prev.left === next.left ? prev : next))
-  }, [target, viewedThreads.length, replyDrafts])
-
-  useEffect(() => {
-    const onPointerDown = (event: PointerEvent) => {
-      const node = event.target as Node | null
-      if (node && boxRef.current?.contains(node)) return
-      if (!submitting) onClose()
+    const rect = target.rect
+    const virtualRef: VirtualElement = {
+      getBoundingClientRect: () => ({
+        x: rect.left,
+        y: rect.top,
+        top: rect.top,
+        bottom: rect.bottom,
+        left: rect.left,
+        right: rect.right,
+        width: Math.max(0, rect.right - rect.left),
+        height: Math.max(0, rect.bottom - rect.top),
+      }),
     }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !submitting) {
-        event.preventDefault()
-        onClose()
-      }
+    let cancelled = false
+    const update = () => {
+      const rootBoundary =
+        typeof document !== 'undefined' &&
+        typeof window !== 'undefined' &&
+        (document.documentElement.clientHeight === 0 || document.documentElement.clientWidth === 0)
+          ? { x: 0, y: 0, width: window.innerWidth || 1280, height: window.innerHeight || 800 }
+          : undefined
+      void computePosition(virtualRef, el, {
+        placement: 'bottom-start',
+        strategy: 'fixed',
+        middleware: rootBoundary
+          ? [offset(8), flip({ padding: 12, crossAxis: false, rootBoundary }), shift({ padding: 12, rootBoundary })]
+          : INLINE_COMMENT_POPOVER_MIDDLEWARE,
+      }).then(({ x, y }) => {
+        if (cancelled) return
+        const nextTop = Math.round(y)
+        const nextLeft = Math.round(x)
+        setPos((prev) => (prev.top === nextTop && prev.left === nextLeft ? prev : { top: nextTop, left: nextLeft }))
+      })
     }
-    window.addEventListener('pointerdown', onPointerDown, true)
-    window.addEventListener('keydown', onKeyDown)
+    const stop = autoUpdate(virtualRef, el, update)
     return () => {
-      window.removeEventListener('pointerdown', onPointerDown, true)
-      window.removeEventListener('keydown', onKeyDown)
+      cancelled = true
+      stop()
     }
-  }, [submitting, onClose])
+  }, [target, viewedThreads.length, replyDrafts])
 
   const submitDraft = async () => {
     if (target.kind !== 'compose') return
@@ -574,41 +579,49 @@ export function CommentInlinePopover({
     )
   }
 
-  return (
-    <div
-      ref={boxRef}
-      className={target.kind === 'compose' ? 'editor-inline-edit editor-comment-compose-pill' : 'editor-comment-popover'}
-      data-testid={target.kind === 'compose' ? 'editor-comment-popover-compose' : 'editor-comment-popover-view'}
-      role="dialog"
-      aria-label={target.kind === 'compose' ? '添加批注' : '查看批注'}
-      style={{ top: pos.top, left: pos.left }}
-      onMouseDown={(e) => e.stopPropagation()}
+  const zIndex = overlayZ(OVERLAY_Z.float, resolvedAnchor)
+  const portalRoot = overlayPortalRoot(resolvedAnchor)
+  const popover = (
+    <HeadlessDismiss
+      onDismiss={() => {
+        if (!submitting) onClose()
+      }}
+      insideRef={boxRef}
+      onEscapeKeyDown={(event) => {
+        if (event.isComposing || submitting) event.preventDefault()
+      }}
     >
-      {target.kind === 'compose' ? (
-        <div className="editor-inline-edit-row" data-testid="editor-comment-composer">
-          <span className="editor-inline-edit-avatar" aria-hidden>
-            <ChatBubbleBottomCenterTextIcon className="editor-inline-edit-icon" />
-          </span>
-          <input
-            ref={draftInputRef}
-            type="text"
-            className="editor-inline-edit-input"
-            placeholder="添加批注…"
-            aria-label="输入批注内容"
-            value={draftBody}
-            disabled={submitting}
-            onChange={(e) => setDraftBody(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing) return
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault()
-                void submitDraft()
-              } else if (e.key === 'Escape') {
-                e.preventDefault()
-                onClose()
-              }
-            }}
-          />
+      <div
+        ref={boxRef}
+        className={target.kind === 'compose' ? 'editor-inline-edit editor-comment-compose-pill' : 'editor-comment-popover'}
+        data-testid={target.kind === 'compose' ? 'editor-comment-popover-compose' : 'editor-comment-popover-view'}
+        role="dialog"
+        aria-label={target.kind === 'compose' ? '添加批注' : '查看批注'}
+        style={{ top: pos.top, left: pos.left, zIndex }}
+        onMouseDown={(e) => e.stopPropagation()}
+      >
+        {target.kind === 'compose' ? (
+          <div className="editor-inline-edit-row" data-testid="editor-comment-composer">
+            <span className="editor-inline-edit-avatar" aria-hidden>
+              <ChatBubbleBottomCenterTextIcon className="editor-inline-edit-icon" />
+            </span>
+            <input
+              ref={draftInputRef}
+              type="text"
+              className="editor-inline-edit-input"
+              placeholder="添加批注…"
+              aria-label="输入批注内容"
+              value={draftBody}
+              disabled={submitting}
+              onChange={(e) => setDraftBody(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing) return
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault()
+                  void submitDraft()
+                }
+              }}
+            />
           <button
             type="button"
             className="editor-inline-edit-submit"
@@ -743,6 +756,9 @@ export function CommentInlinePopover({
           ) : null}
         </div>
       )}
-    </div>
+      </div>
+    </HeadlessDismiss>
   )
+
+  return portalRoot ? createPortal(popover, portalRoot) : popover
 }

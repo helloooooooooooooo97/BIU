@@ -1,8 +1,13 @@
 import { apiFetch } from '@biu/biu-ui/api-client'
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'
+import { OVERLAY_Z, overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
+import { autoUpdate, computePosition, flip, offset, shift, type VirtualElement } from '@floating-ui/dom'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
+import { createPortal } from 'react-dom'
 import { ArrowPathIcon, ArrowUpIcon, SparklesIcon } from '@heroicons/react/16/solid'
 import { resolveSessionMascot, SidebarMascot } from '@biu/public-mascot'
 import { useCordisService } from '@biu/web-slots'
+import { matchesEditorHotkey, type HotkeyEventLike } from './editor-hotkeys.ts'
 
 type SessionListEntry = {
   id: string
@@ -77,14 +82,15 @@ function useInlineEditAgent(): GlobalAgentSnapshot | null {
   return useSyncExternalStore(subscribe, getSnapshot, () => null)
 }
 
-export function isInlineEditHotkey(event: {
-  key: string
-  metaKey: boolean
-  ctrlKey: boolean
-  altKey: boolean
-  shiftKey: boolean
-}) {
-  return Boolean((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k')
+export function isInlineEditHotkey(event: HotkeyEventLike) {
+  return matchesEditorHotkey(event, 'Mod+k')
+}
+
+export type InlineEditAnchorRect = {
+  top: number
+  bottom: number
+  left: number
+  right: number
 }
 
 export type InlineEditTarget = {
@@ -95,6 +101,7 @@ export type InlineEditTarget = {
   after: string
   top: number
   left: number
+  rect?: InlineEditAnchorRect
 }
 
 export async function requestInlineEdit(
@@ -135,14 +142,32 @@ async function executeInlineEdit(
   }
 }
 
+function resolveInlineEditRect(target: InlineEditTarget): InlineEditAnchorRect {
+  if (target.rect) return target.rect
+  const bottom = Math.max(0, target.top - 8)
+  return {
+    top: Math.max(0, bottom - 20),
+    bottom,
+    left: target.left,
+    right: target.left,
+  }
+}
+
+function inlineEditWidth() {
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280
+  return Math.min(520, Math.max(280, vw - 24))
+}
+
 export function InlineEditPopover({
   target,
   title,
+  anchorRef,
   onApply,
   onClose,
 }: {
   target: InlineEditTarget
   title?: string
+  anchorRef?: RefObject<Element | null>
   onApply: (text: string, target: InlineEditTarget) => void
   onClose: () => void
 }) {
@@ -150,6 +175,12 @@ export function InlineEditPopover({
   const [instruction, setInstruction] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [pos, setPos] = useState<{ top: number; left: number; width: number }>(() => ({
+    top: Math.round(target.top),
+    left: Math.round(target.left),
+    width: inlineEditWidth(),
+  }))
+  const [resolvedAnchor, setResolvedAnchor] = useState<Element | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const boxRef = useRef<HTMLDivElement>(null)
   const abortRef = useRef<AbortController | null>(null)
@@ -161,15 +192,61 @@ export function InlineEditPopover({
     }
   }, [])
 
-  useEffect(() => {
-    const onPointerDown = (event: PointerEvent) => {
-      const node = event.target as Node | null
-      if (node && boxRef.current?.contains(node)) return
-      if (!busy) onClose()
+  useLayoutEffect(() => {
+    const next = anchorRef?.current ?? null
+    setResolvedAnchor((prev) => (prev === next ? prev : next))
+  }, [anchorRef])
+
+  useLayoutEffect(() => {
+    const el = boxRef.current
+    if (!el) return
+    const rect = resolveInlineEditRect(target)
+    const virtualRef: VirtualElement = {
+      getBoundingClientRect: () => ({
+        x: rect.left,
+        y: rect.top,
+        top: rect.top,
+        bottom: rect.bottom,
+        left: rect.left,
+        right: rect.right,
+        width: Math.max(0, rect.right - rect.left),
+        height: Math.max(0, rect.bottom - rect.top),
+      }),
     }
-    window.addEventListener('pointerdown', onPointerDown, true)
-    return () => window.removeEventListener('pointerdown', onPointerDown, true)
-  }, [busy, onClose])
+    let cancelled = false
+    const update = () => {
+      const width = inlineEditWidth()
+      const rootBoundary =
+        typeof document !== 'undefined' &&
+        typeof window !== 'undefined' &&
+        (document.documentElement.clientHeight === 0 || document.documentElement.clientWidth === 0)
+          ? { x: 0, y: 0, width: window.innerWidth || 1280, height: window.innerHeight || 800 }
+          : undefined
+      void computePosition(virtualRef, el, {
+        placement: 'bottom-start',
+        strategy: 'fixed',
+        middleware: [
+          offset(8),
+          flip({ padding: 12, crossAxis: false, ...(rootBoundary ? { rootBoundary } : {}) }),
+          shift({ padding: 12, ...(rootBoundary ? { rootBoundary } : {}) }),
+        ],
+      }).then(({ x, y }) => {
+        if (cancelled) return
+        const nextLeft = Math.round(x)
+        const nextTop = Math.round(y)
+        setPos((prev) =>
+          prev.top === nextTop && prev.left === nextLeft && prev.width === width
+            ? prev
+            : { top: nextTop, left: nextLeft, width },
+        )
+      })
+    }
+    const stop = autoUpdate(virtualRef, el, update)
+    return () => {
+      cancelled = true
+      stop()
+    }
+  }, [target])
 
   const submit = async () => {
     const prompt = instruction.trim()
@@ -200,71 +277,76 @@ export function InlineEditPopover({
     onClose()
   }
 
-  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280
-  const vh = typeof window !== 'undefined' ? window.innerHeight : 800
-  const width = Math.min(520, Math.max(280, vw - 24))
-  const left = Math.max(12, Math.min(target.left, vw - width - 12))
-  const top = Math.max(12, Math.min(target.top, vh - 96))
-
-  return (
-    <div
-      ref={boxRef}
-      className="editor-inline-edit"
-      data-testid="editor-inline-edit"
-      role="dialog"
-      aria-label="原地修改"
-      style={{ top, left, width }}
-      onMouseDown={(event) => event.stopPropagation()}
+  const zIndex = overlayZ(OVERLAY_Z.float, resolvedAnchor)
+  const portalRoot = overlayPortalRoot(resolvedAnchor)
+  const popover = (
+    <HeadlessDismiss
+      onDismiss={() => {
+        if (!busy) cancel()
+      }}
+      insideRef={boxRef}
+      onEscapeKeyDown={(event) => {
+        if (event.isComposing || busy) event.preventDefault()
+      }}
     >
-      <div className="editor-inline-edit-row">
-        <span className="editor-inline-edit-avatar" title={agent?.title || 'AI 助手'}>
-          {agent?.sessionId ? (
-            <SidebarMascot
-              size={20}
-              sessionId={agent.sessionId}
-              identity={resolveSessionMascot(agent.sessionId, agent.mascot)}
-              animate={busy}
-              title=""
-            />
-          ) : (
-            <SparklesIcon className="editor-inline-edit-icon" aria-hidden />
-          )}
-        </span>
-        <input
-          ref={inputRef}
-          type="text"
-          className="editor-inline-edit-input"
-          placeholder={target.selection ? '输入修改指令…' : '输入要生成的内容…'}
-          aria-label="原地修改指令"
-          value={instruction}
-          disabled={busy}
-          onChange={(e) => setInstruction(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.nativeEvent.isComposing) return
-            if (e.key === 'Enter' && !e.shiftKey) {
-              e.preventDefault()
-              void submit()
-            } else if (e.key === 'Escape') {
-              e.preventDefault()
-              cancel()
-            }
-          }}
-        />
-        <button
-          type="button"
-          className="editor-inline-edit-submit"
-          aria-label="发送"
-          disabled={!instruction.trim() || busy}
-          onClick={() => void submit()}
-        >
-          {busy ? (
-            <ArrowPathIcon className="editor-inline-edit-spin" aria-hidden />
-          ) : (
-            <ArrowUpIcon className="size-[14px]" aria-hidden />
-          )}
-        </button>
+      <div
+        ref={boxRef}
+        className="editor-inline-edit"
+        data-testid="editor-inline-edit"
+        role="dialog"
+        aria-label="原地修改"
+        style={{ top: pos.top, left: pos.left, width: pos.width, zIndex }}
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        <div className="editor-inline-edit-row">
+          <span className="editor-inline-edit-avatar" title={agent?.title || 'AI 助手'}>
+            {agent?.sessionId ? (
+              <SidebarMascot
+                size={20}
+                sessionId={agent.sessionId}
+                identity={resolveSessionMascot(agent.sessionId, agent.mascot)}
+                animate={busy}
+                title=""
+              />
+            ) : (
+              <SparklesIcon className="editor-inline-edit-icon" aria-hidden />
+            )}
+          </span>
+          <input
+            ref={inputRef}
+            type="text"
+            className="editor-inline-edit-input"
+            placeholder={target.selection ? '输入修改指令…' : '输入要生成的内容…'}
+            aria-label="原地修改指令"
+            value={instruction}
+            disabled={busy}
+            onChange={(e) => setInstruction(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault()
+                void submit()
+              }
+            }}
+          />
+          <button
+            type="button"
+            className="editor-inline-edit-submit"
+            aria-label="发送"
+            disabled={!instruction.trim() || busy}
+            onClick={() => void submit()}
+          >
+            {busy ? (
+              <ArrowPathIcon className="editor-inline-edit-spin" aria-hidden />
+            ) : (
+              <ArrowUpIcon className="size-[14px]" aria-hidden />
+            )}
+          </button>
+        </div>
+        {error ? <div className="editor-inline-edit-error" role="alert">{error}</div> : null}
       </div>
-      {error ? <div className="editor-inline-edit-error" role="alert">{error}</div> : null}
-    </div>
+    </HeadlessDismiss>
   )
+
+  return portalRoot ? createPortal(popover, portalRoot) : popover
 }

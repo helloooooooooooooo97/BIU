@@ -3,7 +3,8 @@ import { afterEach, test } from 'vitest'
 import assert from 'node:assert/strict'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { FSDB_CHANGE_EVENT, parseFsdbChange } from '@biu/type-file-system'
-import { CommentInlinePopover, CommentPanel, computeInlineCommentPopoverPos, layoutRailCards } from './comment-panel.tsx'
+import { computePosition, type VirtualElement } from '@floating-ui/dom'
+import { CommentInlinePopover, CommentPanel, INLINE_COMMENT_POPOVER_MIDDLEWARE, layoutRailCards } from './comment-panel.tsx'
 import { isCommentHotkey } from './record-editor.tsx'
 import { apiUpdateComment, sortCommentThreadsByPosition, type CommentThread } from './comment-store.ts'
 
@@ -208,30 +209,70 @@ test('layoutRailCards aligns cards to anchor lines and prevents vertical overlap
   assert.equal(totalHeight, 690)
 })
 
-test('isCommentHotkey matches Cmd+M / Ctrl+M without Alt/Shift', () => {
+test('isCommentHotkey matches Cmd+M / Ctrl+M without Alt/Shift and guards isComposing', () => {
   assert.equal(isCommentHotkey({ key: 'm', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false }), true)
   assert.equal(isCommentHotkey({ key: 'M', metaKey: false, ctrlKey: true, altKey: false, shiftKey: false }), true)
+  assert.equal(isCommentHotkey({ key: 'm', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false, isComposing: true }), false)
   assert.equal(isCommentHotkey({ key: 'm', metaKey: true, ctrlKey: false, altKey: true, shiftKey: false }), false)
   assert.equal(isCommentHotkey({ key: 'm', metaKey: true, ctrlKey: false, altKey: false, shiftKey: true }), false)
   assert.equal(isCommentHotkey({ key: 'k', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false }), false)
 })
 
-test('computeInlineCommentPopoverPos prefers placing popover below anchor like Cmd+K and flips above near bottom', () => {
-  const below = computeInlineCommentPopoverPos(
-    { top: 360, bottom: 384, left: 220, right: 420 },
-    { width: 312, height: 180 },
-    { width: 1280, height: 800 },
-  )
-  assert.equal(below.top, 384 + 8)
-  assert.equal(below.left, 220)
+test('INLINE_COMMENT_POPOVER_MIDDLEWARE places popover below anchor like Cmd+K and flips above near bottom', async () => {
+  const prevWidth = window.innerWidth
+  const prevHeight = window.innerHeight
+  const prevClientWidth = Object.getOwnPropertyDescriptor(document.documentElement, 'clientWidth')
+  const prevClientHeight = Object.getOwnPropertyDescriptor(document.documentElement, 'clientHeight')
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1280 })
+  Object.defineProperty(window, 'innerHeight', { configurable: true, value: 800 })
+  Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 1280 })
+  Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 800 })
+  const floating = document.createElement('div')
+  document.body.appendChild(floating)
+  Object.defineProperty(floating, 'offsetWidth', { configurable: true, value: 312 })
+  Object.defineProperty(floating, 'offsetHeight', { configurable: true, value: 180 })
+  Object.defineProperty(floating, 'getBoundingClientRect', {
+    configurable: true,
+    value: () => ({ x: 0, y: 0, top: 0, left: 0, right: 312, bottom: 180, width: 312, height: 180, toJSON() {} }),
+  })
+  const makeRef = (r: { top: number; bottom: number; left: number; right: number }): VirtualElement => ({
+    getBoundingClientRect: () => ({
+      x: r.left,
+      y: r.top,
+      top: r.top,
+      bottom: r.bottom,
+      left: r.left,
+      right: r.right,
+      width: r.right - r.left,
+      height: r.bottom - r.top,
+      toJSON() {},
+    }),
+  })
+  try {
+    const below = await computePosition(makeRef({ top: 360, bottom: 384, left: 220, right: 420 }), floating, {
+      placement: 'bottom-start',
+      strategy: 'fixed',
+      middleware: INLINE_COMMENT_POPOVER_MIDDLEWARE,
+    })
+    assert.equal(Math.round(below.y), 384 + 8)
+    assert.equal(Math.round(below.x), 220)
 
-  const above = computeInlineCommentPopoverPos(
-    { top: 700, bottom: 724, left: 1100, right: 1200 },
-    { width: 312, height: 180 },
-    { width: 1280, height: 800 },
-  )
-  assert.equal(above.top, 700 - 180 - 8)
-  assert.equal(above.left, 1280 - 312 - 12)
+    const above = await computePosition(makeRef({ top: 700, bottom: 724, left: 1100, right: 1200 }), floating, {
+      placement: 'bottom-start',
+      strategy: 'fixed',
+      middleware: INLINE_COMMENT_POPOVER_MIDDLEWARE,
+    })
+    assert.equal(Math.round(above.y), 700 - 180 - 8)
+    assert.equal(Math.round(above.x), 1280 - 312 - 12)
+  } finally {
+    floating.remove()
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: prevWidth })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: prevHeight })
+    if (prevClientWidth) Object.defineProperty(document.documentElement, 'clientWidth', prevClientWidth)
+    else delete (document.documentElement as unknown as Record<string, unknown>).clientWidth
+    if (prevClientHeight) Object.defineProperty(document.documentElement, 'clientHeight', prevClientHeight)
+    else delete (document.documentElement as unknown as Record<string, unknown>).clientHeight
+  }
 })
 
 test('CommentInlinePopover views a single clicked thread without rendering other threads and can open all', async () => {

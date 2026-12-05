@@ -1,4 +1,5 @@
 import { readStorageString, removeStorageKey, writeStorageString } from '@biu/biu-ui/client-storage'
+import { matchesEditorHotkey, type HotkeyEventLike } from './editor-hotkeys.ts'
 
 /** 与标签相同的色相；文字/涂亮直接用饱和色，不叠黑白墨。 */
 
@@ -98,17 +99,8 @@ export function writeLastEditorColor(next: LastEditorColor | null) {
   }
 }
 
-export function isLastColorHotkey(event: {
-  key: string
-  metaKey: boolean
-  ctrlKey: boolean
-  altKey: boolean
-  shiftKey: boolean
-  isComposing?: boolean
-}) {
-  if (event.isComposing) return false
-  if (!(event.metaKey || event.ctrlKey) || event.altKey || !event.shiftKey) return false
-  return event.key === 'h' || event.key === 'H'
+export function isLastColorHotkey(event: HotkeyEventLike) {
+  return matchesEditorHotkey(event, 'Mod+Shift+h')
 }
 
 export function lastColorSwatch(last: LastEditorColor | null) {

@@ -1,15 +1,9 @@
 import { apiFetch } from '@biu/biu-ui/api-client'
 import { emitAppEvent } from '@biu/biu-ui/app-events'
 import { BoundedMap, registerWorkspaceCache } from '@biu/biu-ui/cache'
-import {
-  Virtualizer,
-  elementScroll,
-  observeElementOffset,
-  observeElementRect,
-  type VirtualItem,
-} from '@tanstack/react-virtual'
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { flushSync } from 'react-dom'
+import { copyTextToClipboard } from '@biu/biu-ui/clipboard'
+import { useCompilerSafeVirtualizer } from '@biu/biu-ui/virtualizer'
+import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   ArrowsPointingOutIcon,
   ChatBubbleLeftEllipsisIcon,
@@ -246,9 +240,7 @@ const BlockCard = memo(function BlockCard({
         ? `${window.location.origin}${ref.route}`
         : ref.route
     rememberPickClipboard(url, [ref])
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(url).catch(() => undefined)
-    }
+    void copyTextToClipboard(url)
     setCopiedRef(true)
     window.setTimeout(() => setCopiedRef(false), 1600)
   }
@@ -340,30 +332,6 @@ const BlockCard = memo(function BlockCard({
 
 export const PAGE_BLOCKS_VIRTUAL_THRESHOLD = 12
 
-type BlockVirtualSnapshot = {
-  items: VirtualItem[]
-  totalSize: number
-}
-
-function sameBlockVirtualSnapshot(a: BlockVirtualSnapshot, b: BlockVirtualSnapshot): boolean {
-  if (a.totalSize !== b.totalSize || a.items.length !== b.items.length) return false
-  for (let i = 0; i < a.items.length; i += 1) {
-    const x = a.items[i]!
-    const y = b.items[i]!
-    if (x.key !== y.key || x.index !== y.index || x.start !== y.start || x.size !== y.size) return false
-  }
-  return true
-}
-
-function runWithFlag(flagRef: { current: boolean }, fn: () => void) {
-  flagRef.current = true
-  try {
-    fn()
-  } finally {
-    flagRef.current = false
-  }
-}
-
 export function PageBlocksView({
   rows,
   onOpen,
@@ -390,76 +358,18 @@ export function PageBlocksView({
 
   const virtualize = (forceVirtualize || hasMeasuredViewport) && rows.length >= PAGE_BLOCKS_VIRTUAL_THRESHOLD
 
-  const virtualizerRef = useRef<Virtualizer<HTMLDivElement, Element> | null>(null)
-  const inEffectOrMeasureRef = useRef(false)
-  const [virtualSnapshot, setVirtualSnapshot] = useState<BlockVirtualSnapshot>({ items: [], totalSize: 0 })
-
-  const syncSnapshot = useCallback((instance: Virtualizer<HTMLDivElement, Element>, sync: boolean) => {
-    const next: BlockVirtualSnapshot = {
-      items: instance.getVirtualItems(),
-      totalSize: instance.getTotalSize(),
-    }
-    const apply = () => setVirtualSnapshot((prev) => (sameBlockVirtualSnapshot(prev, next) ? prev : next))
-    if (sync && !inEffectOrMeasureRef.current) {
-      flushSync(apply)
-    } else {
-      apply()
-    }
-  }, [])
-
-  useLayoutEffect(() => {
-    const instance = new Virtualizer<HTMLDivElement, Element>({
-      count: 0,
-      getScrollElement: () => null,
-      estimateSize: () => 280,
-      overscan: 3,
-      enabled: false,
-      observeElementRect,
-      observeElementOffset,
-      scrollToFn: elementScroll,
-      onChange: (inst, sync) => syncSnapshot(inst, sync),
-    })
-    virtualizerRef.current = instance
-    const unmount = instance._didMount()
-    return () => {
-      unmount()
-      virtualizerRef.current = null
-    }
-  }, [syncSnapshot])
-
-  useLayoutEffect(() => {
-    const instance = virtualizerRef.current
-    if (!instance) return
-    runWithFlag(inEffectOrMeasureRef, () => {
-      instance.setOptions({
-        ...instance.options,
-        count: virtualize ? rows.length : 0,
-        getScrollElement: () => scrollRef.current,
-        getItemKey: (index) => String(rows[index]?.id ?? index),
-        estimateSize: () => 280,
-        overscan: 3,
-        enabled: virtualize,
-        measureElement: (el) => {
-          const h = Math.round(el.getBoundingClientRect().height) || (el as HTMLElement).offsetHeight
-          return h > 0 ? h : 280
-        },
-        observeElementRect,
-        observeElementOffset,
-        scrollToFn: elementScroll,
-        onChange: (inst, sync) => syncSnapshot(inst, sync),
-      })
-      instance._willUpdate()
-      syncSnapshot(instance, false)
-    })
-  }, [rows, virtualize, syncSnapshot])
-
-  const measureElement = useCallback((el: Element | null) => {
-    const instance = virtualizerRef.current
-    if (!instance) return
-    runWithFlag(inEffectOrMeasureRef, () => {
-      instance.measureElement(el)
-    })
-  }, [])
+  const virtualizer = useCompilerSafeVirtualizer({
+    count: rows.length,
+    getScrollElement: () => scrollRef.current,
+    getItemKey: (index) => String(rows[index]?.id ?? index),
+    estimateSize: () => 280,
+    overscan: 3,
+    enabled: virtualize,
+    measureElement: (el) => {
+      const h = Math.round(el.getBoundingClientRect().height) || (el as HTMLElement).offsetHeight
+      return h > 0 ? h : 280
+    },
+  })
 
   if (!rows.length) return <p className="fsdb-empty">暂无组件</p>
 
@@ -476,17 +386,17 @@ export function PageBlocksView({
           style={{
             position: 'relative',
             width: '100%',
-            height: `${virtualSnapshot.totalSize}px`,
+            height: `${virtualizer.totalSize}px`,
           }}
         >
-          {virtualSnapshot.items.map((virtualRow) => {
+          {virtualizer.items.map((virtualRow) => {
             const row = rows[virtualRow.index]
             if (!row) return null
             return (
               <div
                 key={virtualRow.key}
                 data-index={virtualRow.index}
-                ref={measureElement}
+                ref={virtualizer.measureElement}
                 style={{
                   position: 'absolute',
                   top: 0,
