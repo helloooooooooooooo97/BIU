@@ -144,6 +144,51 @@ describe('Phase 1 SQL pushdown 100,000-row performance benchmark', () => {
       const fastIdMs = performance.now() - tFastId0
       assert.equal(fastHas, legacyHas)
 
+      // --- Phase 1: FTS5 trigram CJK search ---
+      const tCjkSearch0 = performance.now()
+      const cjkSearch = queryPagesListPage(db, {
+        q: '多维表格',
+        sortField: 'updatedAt',
+        sortDir: 'desc',
+        limit: 50,
+        offset: 0,
+      })
+      const cjkSearchMs = performance.now() - tCjkSearch0
+      assert.ok(cjkSearch)
+      assert.equal(cjkSearch.total, 1)
+      assert.equal(cjkSearch.rows[0]?.id, 'pg_0098765')
+
+      // --- Phase 2: 50,000-ID RBAC pushdown via cached TEMP TABLE vs json_each ---
+      const rbacIds: string[] = []
+      for (let i = 0; i < ROW_COUNT; i += 2) {
+        rbacIds.push(`pg_${String(i).padStart(7, '0')}`)
+      }
+      const tRbacCold0 = performance.now()
+      const rbacCold = queryPagesListPage(db, {
+        ids: rbacIds,
+        sortField: 'updatedAt',
+        sortDir: 'desc',
+        limit: 20,
+        offset: 0,
+      })
+      const rbacColdMs = performance.now() - tRbacCold0
+      assert.ok(rbacCold)
+      assert.equal(rbacCold.total, 50_000)
+      assert.equal(rbacCold.rows.length, 20)
+
+      const tRbacWarm0 = performance.now()
+      const rbacWarm = queryPagesListPage(db, {
+        ids: rbacIds,
+        sortField: 'updatedAt',
+        sortDir: 'desc',
+        limit: 20,
+        offset: 20,
+      })
+      const rbacWarmMs = performance.now() - tRbacWarm0
+      assert.ok(rbacWarm)
+      assert.equal(rbacWarm.total, 50_000)
+      assert.equal(rbacWarm.rows.length, 20)
+
       const report = {
         rows: ROW_COUNT,
         seedMs: Number(seedMs.toFixed(1)),
@@ -156,6 +201,14 @@ describe('Phase 1 SQL pushdown 100,000-row performance benchmark', () => {
           legacyMs: Number(legacySearchMs.toFixed(2)),
           fts5Ms: Number(sqlSearchMs.toFixed(2)),
           speedup: `${(legacySearchMs / Math.max(sqlSearchMs, 0.01)).toFixed(1)}x`,
+        },
+        cjkTrigramSearch: {
+          cjkFts5Ms: Number(cjkSearchMs.toFixed(2)),
+          speedup: `${(legacySearchMs / Math.max(cjkSearchMs, 0.01)).toFixed(1)}x`,
+        },
+        rbac50kTempTable: {
+          coldMs: Number(rbacColdMs.toFixed(2)),
+          warmPaginatedMs: Number(rbacWarmMs.toFixed(2)),
         },
         tagAttrFilterTop50: {
           sqlPushdownMs: Number(sqlAttrMs.toFixed(2)),
@@ -176,6 +229,7 @@ describe('Phase 1 SQL pushdown 100,000-row performance benchmark', () => {
       // Performance assertions: Phase 1 SQL pushdown must be dramatically faster than legacy full scan
       assert.ok(sqlListMs < legacyListMs / 5, `expected SQL list (${sqlListMs}ms) << legacy (${legacyListMs}ms)`)
       assert.ok(sqlSearchMs < legacySearchMs / 5, `expected FTS5 (${sqlSearchMs}ms) << legacy (${legacySearchMs}ms)`)
+      assert.ok(cjkSearchMs < legacySearchMs / 5, `expected CJK trigram (${cjkSearchMs}ms) << legacy (${legacySearchMs}ms)`)
       assert.ok(fastIdMs < 5, `expected O(1) ID lookup (${fastIdMs}ms) < 5ms`)
     } finally {
       db.close()

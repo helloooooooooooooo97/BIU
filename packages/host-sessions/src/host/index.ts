@@ -56,67 +56,68 @@ function pushDerived(messages: LlmMessage[], message: LlmMessage, seq: number) {
   messages.push(stampMessageSeqs(message, [seq]))
 }
 
-export function deriveMessages(events: SessionEvent[], omitImageSeqs?: Iterable<number>): LlmMessage[] {
-  const { system, body } = deriveMessagesInternal(events, omitImageSeqs)
-  if (!system) return body
-  return [stampMessageSeqs({ role: 'system', content: system }, [0]), ...body]
+interface DerivedState {
+  system: string
+  body: LlmMessage[]
+  pendingOrder: string[]
+  pendingNames: Map<string, string>
+  readyDetail: Map<string, { detail: string; seq: number }>
+  partialToolDetail: Map<string, string>
 }
 
-function deriveMessagesInternal(
-  events: SessionEvent[],
-  omitImageSeqs?: Iterable<number>,
-): { system: string; body: LlmMessage[]; cleanTail: boolean } {
-  const omit = new Set(omitImageSeqs)
-  let system = ''
-  const messages: LlmMessage[] = []
-  /** 当前 assistant.tool_calls 的声明顺序（接口要求 role:tool 必须按此顺序紧跟） */
-  let pendingOrder: string[] = []
-  const pendingNames = new Map<string, string>()
-  const readyDetail = new Map<string, { detail: string; seq: number }>()
-  /** 只有 partial、没有最终 result 时，用最后一片 detail 配平 */
-  const partialToolDetail = new Map<string, string>()
+function createDerivedState(): DerivedState {
+  return {
+    system: '',
+    body: [],
+    pendingOrder: [],
+    pendingNames: new Map(),
+    readyDetail: new Map(),
+    partialToolDetail: new Map(),
+  }
+}
 
+function advanceDerivedState(state: DerivedState, events: readonly SessionEvent[], omit: Set<number>): void {
   const emitReadyTools = () => {
-    while (pendingOrder.length && readyDetail.has(pendingOrder[0]!)) {
-      const id = pendingOrder.shift()!
-      const ready = readyDetail.get(id)!
-      pushDerived(messages, { role: 'tool', tool_call_id: id, content: ready.detail }, ready.seq)
-      readyDetail.delete(id)
-      pendingNames.delete(id)
-      partialToolDetail.delete(id)
+    while (state.pendingOrder.length && state.readyDetail.has(state.pendingOrder[0]!)) {
+      const id = state.pendingOrder.shift()!
+      const ready = state.readyDetail.get(id)!
+      pushDerived(state.body, { role: 'tool', tool_call_id: id, content: ready.detail }, ready.seq)
+      state.readyDetail.delete(id)
+      state.pendingNames.delete(id)
+      state.partialToolDetail.delete(id)
     }
   }
 
   const flushOrphanTools = () => {
-    if (!pendingOrder.length) return
-    for (const id of pendingOrder) {
-      const name = pendingNames.get(id) || id
+    if (!state.pendingOrder.length) return
+    for (const id of state.pendingOrder) {
+      const name = state.pendingNames.get(id) || id
       const content =
-        readyDetail.get(id)?.detail ||
-        partialToolDetail.get(id) ||
+        state.readyDetail.get(id)?.detail ||
+        state.partialToolDetail.get(id) ||
         `interrupted: missing tool result for ${name}`
-      pushDerived(messages, { role: 'tool', tool_call_id: id, content }, readyDetail.get(id)?.seq ?? 0)
+      pushDerived(state.body, { role: 'tool', tool_call_id: id, content }, state.readyDetail.get(id)?.seq ?? 0)
     }
-    pendingOrder = []
-    pendingNames.clear()
-    readyDetail.clear()
-    partialToolDetail.clear()
+    state.pendingOrder = []
+    state.pendingNames.clear()
+    state.readyDetail.clear()
+    state.partialToolDetail.clear()
   }
 
   for (const event of events) {
     // 压缩点：sessions 的 compact/clear（含旧独立工具名）。从此处重起，摘要取调用参数。
     if (isSessionCompactPoint(event)) {
-      messages.length = 0
-      pendingOrder = []
-      pendingNames.clear()
-      readyDetail.clear()
-      partialToolDetail.clear()
+      state.body.length = 0
+      state.pendingOrder = []
+      state.pendingNames.clear()
+      state.readyDetail.clear()
+      state.partialToolDetail.clear()
       const text = sessionCompactSummaryText(event)
       if (text) {
-        pushDerived(messages, { role: 'system', content: `[已压缩的历史摘要] ${text}` }, event.seq)
+        pushDerived(state.body, { role: 'system', content: `[已压缩的历史摘要] ${text}` }, event.seq)
       }
     } else if (event.type === 'system/prompt') {
-      system = event.text
+      state.system = event.text
     } else if (event.type === 'user/message') {
       flushOrphanTools()
       const images = omit.has(event.seq)
@@ -126,7 +127,7 @@ function deriveMessagesInternal(
           ) ?? []
       if (images.length) {
         pushDerived(
-          messages,
+          state.body,
           {
             role: 'user',
             content: [
@@ -137,13 +138,13 @@ function deriveMessagesInternal(
           event.seq,
         )
       } else {
-        pushDerived(messages, { role: 'user', content: event.text }, event.seq)
+        pushDerived(state.body, { role: 'user', content: event.text }, event.seq)
       }
     } else if (event.type === 'assistant/message') {
       flushOrphanTools()
       const hasToolCalls = Boolean(event.tool_calls?.length)
       pushDerived(
-        messages,
+        state.body,
         {
           role: 'assistant',
           content: assistantContentForApi(event.text, hasToolCalls),
@@ -160,23 +161,43 @@ function deriveMessagesInternal(
         event.seq,
       )
       if (hasToolCalls) {
-        pendingOrder = event.tool_calls!.map((call) => call.id)
-        for (const call of event.tool_calls!) pendingNames.set(call.id, call.name)
+        state.pendingOrder = event.tool_calls!.map((call) => call.id)
+        for (const call of event.tool_calls!) state.pendingNames.set(call.id, call.name)
       }
     } else if (event.type === 'tool/result') {
       // 错位/重复的 tool/result 不能进 LLM（否则报 tool 必须跟在 tool_calls 后）
-      if (!pendingNames.has(event.id)) continue
+      if (!state.pendingNames.has(event.id)) continue
       if (event.partial) {
-        partialToolDetail.set(event.id, event.detail)
+        state.partialToolDetail.set(event.id, event.detail)
         continue
       }
-      readyDetail.set(event.id, { detail: event.detail, seq: event.seq })
+      state.readyDetail.set(event.id, { detail: event.detail, seq: event.seq })
       emitReadyTools()
     }
   }
-  const cleanTail = pendingOrder.length === 0
-  flushOrphanTools()
-  return { system, body: messages, cleanTail }
+}
+
+function finalizeDerivedMessages(state: DerivedState): LlmMessage[] {
+  const out: LlmMessage[] = state.system
+    ? [stampMessageSeqs({ role: 'system', content: state.system }, [0]), ...state.body]
+    : [...state.body]
+  if (state.pendingOrder.length > 0) {
+    for (const id of state.pendingOrder) {
+      const name = state.pendingNames.get(id) || id
+      const content =
+        state.readyDetail.get(id)?.detail ||
+        state.partialToolDetail.get(id) ||
+        `interrupted: missing tool result for ${name}`
+      pushDerived(out, { role: 'tool', tool_call_id: id, content }, state.readyDetail.get(id)?.seq ?? 0)
+    }
+  }
+  return out
+}
+
+export function deriveMessages(events: SessionEvent[], omitImageSeqs?: Iterable<number>): LlmMessage[] {
+  const state = createDerivedState()
+  advanceDerivedState(state, events, new Set(omitImageSeqs))
+  return finalizeDerivedMessages(state)
 }
 
 export interface InputComposition {
@@ -535,9 +556,7 @@ export class SessionsService extends Service {
       lastSeq: number
       lastTs: number
       omitKey: string
-      system: string
-      body: LlmMessage[]
-      cleanTail: boolean
+      state: DerivedState
     }
   >()
   private compCache = new Map<
@@ -774,6 +793,69 @@ export class SessionsService extends Service {
     return loaded?.events.find((event) => event.seq === seq)
   }
 
+  /**
+   * 增量拉取 `seq > afterSeq` 的事件切片 + 轻量元信息（不加载全部 100 轮历史）。
+   * 命中内存缓存直接从尾部切片；未命中优先走 SQLite `(session_id, seq)` 索引范围扫描。
+   */
+  async getEventsAfter(
+    id: string,
+    afterSeq: number,
+  ): Promise<
+    | {
+        meta: Omit<SessionRecord, 'events'>
+        events: SessionEvent[]
+        totalEvents: number
+        latestSeq: number
+      }
+    | undefined
+  > {
+    const hit = this.cache.get(id)
+    if (hit) {
+      const { events, ...meta } = hit
+      const filtered: SessionEvent[] = []
+      let latestSeq = -1
+      for (let i = events.length - 1; i >= 0; i -= 1) {
+        const ev = events[i]!
+        if (ev.seq >= 0 && ev.seq > latestSeq) latestSeq = ev.seq
+        if (ev.seq > afterSeq) {
+          filtered.push(ev)
+        } else if (ev.seq >= 0 && ev.seq <= afterSeq) {
+          break
+        }
+      }
+      filtered.reverse()
+      return { meta, events: filtered, totalEvents: events.length, latestSeq }
+    }
+    type IncrementalStore = {
+      loadEventsAfter?: (
+        sessionId: string,
+        sinceSeq: number,
+      ) => Promise<
+        | {
+            meta: Omit<SessionRecord, 'events'>
+            events: SessionEvent[]
+            totalEvents: number
+            latestSeq: number
+          }
+        | undefined
+      >
+      inner?: IncrementalStore
+    }
+    const storeLike = this.ctx.sessionStore as unknown as IncrementalStore
+    if (typeof storeLike.loadEventsAfter === 'function') {
+      return storeLike.loadEventsAfter(id, afterSeq)
+    }
+    if (typeof storeLike.inner?.loadEventsAfter === 'function') {
+      return storeLike.inner.loadEventsAfter(id, afterSeq)
+    }
+    const loaded = await this.get(id)
+    if (!loaded) return undefined
+    const { events, ...meta } = loaded
+    const filtered = events.filter((ev) => ev.seq > afterSeq)
+    const latestSeq = events.reduce((max, ev) => (ev.seq >= 0 && ev.seq > max ? ev.seq : max), -1)
+    return { meta, events: filtered, totalEvents: events.length, latestSeq }
+  }
+
   /** 用来自受信任同步端的完整记录替换本地缓存与持久化副本。 */
   async replace(record: SessionRecord) {
     this.clearPersistTimer(record.id)
@@ -967,10 +1049,16 @@ export class SessionsService extends Service {
     return title
   }
 
-  async append(id: string, body: SessionEventBody) {
-    const record = await this.require(id)
-    const now = Date.now()
-
+  private applyEventToRecord(
+    id: string,
+    record: SessionRecord,
+    body: SessionEventBody,
+    now: number,
+  ): {
+    storedEvent: SessionEvent
+    wireEvent: SessionEvent | null
+    persistMode: 'none' | 'schedule' | 'immediate'
+  } {
     // 流式 assistant/chunk 仅驻留内存并走 WS 推送，绝不每 400ms 触发跨库同步 SQLite 写入；
     // 同通道连续 chunk 在内存中原地合并，正文的瞬态 chunk 在 assistant/message 落盘时自动回收。
     if (body.type === 'assistant/chunk') {
@@ -983,16 +1071,14 @@ export class SessionsService extends Service {
           this.adjustCacheBytes(id, body.text.length * 2)
           this.setCache(id, record)
           const wireEvent: SessionEvent = { ...body, seq: this.nextTransientSeq(), ts: now }
-          this.ctx.emit('session/event', { sessionId: id, event: wireEvent })
-          return last
+          return { storedEvent: last, wireEvent, persistMode: 'none' }
         }
         promoteTrailingTransientChunks(record)
         const event: SessionEvent = { ...body, seq: nextPersistedSeq(record.events), ts: now }
         record.events.push(event)
         this.adjustCacheBytes(id, estimateEventBytes(event))
         this.setCache(id, record)
-        this.ctx.emit('session/event', { sessionId: id, event })
-        return event
+        return { storedEvent: event, wireEvent: event, persistMode: 'none' }
       }
       if (last?.type === 'assistant/chunk' && last.channel !== 'reasoning' && last.seq < 0) {
         last.text += body.text
@@ -1000,15 +1086,13 @@ export class SessionsService extends Service {
         this.adjustCacheBytes(id, body.text.length * 2)
         this.setCache(id, record)
         const wireEvent: SessionEvent = { ...body, seq: this.nextTransientSeq(), ts: now }
-        this.ctx.emit('session/event', { sessionId: id, event: wireEvent })
-        return last
+        return { storedEvent: last, wireEvent, persistMode: 'none' }
       }
       const event: SessionEvent = { ...body, seq: this.nextTransientSeq(), ts: now }
       record.events.push(event)
       this.adjustCacheBytes(id, estimateEventBytes(event))
       this.setCache(id, record)
-      this.ctx.emit('session/event', { sessionId: id, event })
-      return event
+      return { storedEvent: event, wireEvent: event, persistMode: 'none' }
     }
 
     if (body.type === 'assistant/message') {
@@ -1036,12 +1120,11 @@ export class SessionsService extends Service {
         markDirtySeq(record, existing.seq)
         this.compCache.delete(id)
         this.adjustCacheBytes(id, estimateEventBytes(existing) - beforeBytes - estimateEventBytes(event))
-        this.schedulePersist(id)
-        this.ctx.emit('session/event', { sessionId: id, event: existing })
-        return existing
+        return { storedEvent: existing, wireEvent: existing, persistMode: 'schedule' }
       }
-      this.schedulePersist(id)
-    } else if (body.type === 'tool/call') {
+      return { storedEvent: event, wireEvent: event, persistMode: 'schedule' }
+    }
+    if (body.type === 'tool/call') {
       const existing = findLastBeforeEnd(record.events, (item) => item.type === 'tool/call' && item.id === body.id)
       if (existing && existing.type === 'tool/call') {
         const prevArgs = existing.arguments
@@ -1055,16 +1138,15 @@ export class SessionsService extends Service {
         markDirtySeq(record, existing.seq)
         this.compCache.delete(id)
         this.adjustCacheBytes(id, estimateEventBytes(existing) - beforeBytes - estimateEventBytes(event))
-        this.schedulePersist(id)
         const wireEvent: SessionEvent =
           body.partial && prevArgs.length > 0 && body.arguments.startsWith(prevArgs)
             ? { ...existing, arguments: '', argumentsDelta: body.arguments.slice(prevArgs.length) }
             : existing
-        this.ctx.emit('session/event', { sessionId: id, event: wireEvent })
-        return existing
+        return { storedEvent: existing, wireEvent, persistMode: 'schedule' }
       }
-      this.schedulePersist(id)
-    } else if (body.type === 'tool/result') {
+      return { storedEvent: event, wireEvent: event, persistMode: 'schedule' }
+    }
+    if (body.type === 'tool/result') {
       const existing = findLastBeforeEnd(record.events, (item) => item.type === 'tool/result' && item.id === body.id)
       if (existing && existing.type === 'tool/result') {
         const prevDetail = existing.detail
@@ -1079,39 +1161,81 @@ export class SessionsService extends Service {
         markDirtySeq(record, existing.seq)
         this.evictDerivedCaches(id)
         this.adjustCacheBytes(id, estimateEventBytes(existing) - beforeBytes - estimateEventBytes(event))
-        if (body.partial) this.schedulePersist(id)
-        else {
-          this.clearPersistTimer(id)
-          await this.persist(record)
-        }
         const wireEvent: SessionEvent =
           body.partial && prevDetail.length > 0 && body.detail.startsWith(prevDetail)
             ? { ...existing, detail: '', detailDelta: body.detail.slice(prevDetail.length) }
             : existing
-        this.ctx.emit('session/event', { sessionId: id, event: wireEvent })
-        return existing
+        return {
+          storedEvent: existing,
+          wireEvent,
+          persistMode: body.partial ? 'schedule' : 'immediate',
+        }
       }
-      if (body.partial) this.schedulePersist(id)
-      else {
+      return {
+        storedEvent: event,
+        wireEvent: event,
+        persistMode: body.partial ? 'schedule' : 'immediate',
+      }
+    }
+    if (body.type === 'system/prompt') {
+      // system/prompt 动辄 10–50KB+，聊天 UI 不渲染，轨迹/调试面板按需通过 GET /api/agents/:id/events/:seq 读取；
+      // 仅持久化到事件日志，不经 WS 广播。
+      return { storedEvent: event, wireEvent: null, persistMode: 'immediate' }
+    }
+    return { storedEvent: event, wireEvent: event, persistMode: 'immediate' }
+  }
+
+  async append(id: string, body: SessionEventBody) {
+    const record = await this.require(id)
+    const { storedEvent, wireEvent, persistMode } = this.applyEventToRecord(id, record, body, Date.now())
+    if (persistMode === 'schedule') {
+      this.schedulePersist(id)
+      if (wireEvent) this.ctx.emit('session/event', { sessionId: id, event: wireEvent })
+    } else if (persistMode === 'immediate') {
+      if (body.type === 'tool/result') {
+        this.clearPersistTimer(id)
+        await this.persist(record)
+        if (wireEvent) this.ctx.emit('session/event', { sessionId: id, event: wireEvent })
+      } else {
+        if (wireEvent) this.ctx.emit('session/event', { sessionId: id, event: wireEvent })
         this.clearPersistTimer(id)
         await this.persist(record)
       }
-      this.ctx.emit('session/event', { sessionId: id, event })
-      return event
-    } else if (body.type === 'system/prompt') {
-      // system/prompt 动辄 10–50KB+，聊天 UI 不渲染，轨迹/调试面板按需通过 GET /api/agents/:id/events/:seq 读取；
-      // 仅持久化到事件日志，不经 WS 广播。
-      this.clearPersistTimer(id)
-      await this.persist(record)
-      return event
-    } else {
-      this.ctx.emit('session/event', { sessionId: id, event })
-      this.clearPersistTimer(id)
-      await this.persist(record)
-      return event
+    } else if (wireEvent) {
+      this.ctx.emit('session/event', { sessionId: id, event: wireEvent })
     }
-    this.ctx.emit('session/event', { sessionId: id, event })
-    return event
+    return storedEvent
+  }
+
+  /**
+   * 批量追加多条事件并在单次 SQLite 事务内落盘（避免并行 tool/call、tool/result 或回合收尾时产生 N 次串行写库）。
+   */
+  async appendBatch(id: string, bodies: readonly SessionEventBody[]): Promise<SessionEvent[]> {
+    if (bodies.length === 0) return []
+    if (bodies.length === 1) return [await this.append(id, bodies[0]!)]
+    const record = await this.require(id)
+    const now = Date.now()
+    const storedEvents: SessionEvent[] = []
+    const wireEvents: SessionEvent[] = []
+    let needsImmediate = false
+    let needsSchedule = false
+    for (const body of bodies) {
+      const applied = this.applyEventToRecord(id, record, body, now)
+      storedEvents.push(applied.storedEvent)
+      if (applied.wireEvent) wireEvents.push(applied.wireEvent)
+      if (applied.persistMode === 'immediate') needsImmediate = true
+      else if (applied.persistMode === 'schedule') needsSchedule = true
+    }
+    if (needsImmediate) {
+      this.clearPersistTimer(id)
+      await this.persist(record)
+    } else if (needsSchedule) {
+      this.schedulePersist(id)
+    }
+    for (const wireEvent of wireEvents) {
+      this.ctx.emit('session/event', { sessionId: id, event: wireEvent })
+    }
+    return storedEvents
   }
 
   deriveMessages(id: string) {
@@ -1126,9 +1250,6 @@ export class SessionsService extends Service {
     const lastTs = last?.ts ?? 0
     const cached = this.derivedCache.get(id)
 
-    const buildOutput = (system: string, body: LlmMessage[]) =>
-      system ? [stampMessageSeqs({ role: 'system', content: system }, [0]), ...body] : [...body]
-
     if (
       cached &&
       cached.eventsRef === events &&
@@ -1137,49 +1258,36 @@ export class SessionsService extends Service {
       cached.lastTs === lastTs &&
       cached.omitKey === omitKey
     ) {
-      return buildOutput(cached.system, cached.body)
+      return finalizeDerivedMessages(cached.state)
     }
 
-    // 增量投影快路径：仅当尾部追加新事件且无 compact / system/prompt、且上一缓存点无未配对 tool_calls 时，只派生增量切片（O(delta)）
+    // 增量投影快路径：沿用完整状态机（含 pending tool_calls / system/prompt / compact），仅扫描新增切片 O(delta)
     if (
       cached &&
       cached.eventsRef === events &&
-      cached.cleanTail &&
       cached.omitKey === omitKey &&
       events.length > cached.len &&
       !skipAll
     ) {
       const delta = events.slice(cached.len)
-      const needsFull = delta.some((e) => isSessionCompactPoint(e) || e.type === 'system/prompt')
-      if (!needsFull) {
-        const deltaDerived = deriveMessagesInternal(delta, omit)
-        const nextBody = [...cached.body, ...deltaDerived.body]
-        this.derivedCache.set(id, {
-          eventsRef: events,
-          len: events.length,
-          lastSeq,
-          lastTs,
-          omitKey,
-          system: cached.system,
-          body: nextBody,
-          cleanTail: deltaDerived.cleanTail,
-        })
-        return buildOutput(cached.system, nextBody)
-      }
+      advanceDerivedState(cached.state, delta, new Set(omit))
+      cached.len = events.length
+      cached.lastSeq = lastSeq
+      cached.lastTs = lastTs
+      return finalizeDerivedMessages(cached.state)
     }
 
-    const full = deriveMessagesInternal(events, omit)
+    const state = createDerivedState()
+    advanceDerivedState(state, events, new Set(omit))
     this.derivedCache.set(id, {
       eventsRef: events,
       len: events.length,
       lastSeq,
       lastTs,
       omitKey,
-      system: full.system,
-      body: full.body,
-      cleanTail: full.cleanTail,
+      state,
     })
-    return buildOutput(full.system, full.body)
+    return finalizeDerivedMessages(state)
   }
 
   /** 供应商拒图后：从日志拿掉已贴图，下一轮 derive 不再带上，会话能继续打字。 */

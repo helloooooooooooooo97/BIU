@@ -27,9 +27,10 @@ afterEach(() => {
 })
 
 describe('Phase 1 SQL pushdown correctness', () => {
-  it('buildFtsMatchQuery sanitizes operators, creates prefix token queries, and defers CJK substrings to SQL LIKE', () => {
-    assert.equal(buildFtsMatchQuery('table paste'), '"table"* "paste"*')
-    assert.equal(buildFtsMatchQuery('  多维表格  '), null)
+  it('buildFtsMatchQuery sanitizes operators, creates trigram queries for ASCII & CJK (>=3 chars), and defers <3 char tokens', () => {
+    assert.equal(buildFtsMatchQuery('table paste'), '"table" "paste"')
+    assert.equal(buildFtsMatchQuery('  多维表格  '), '"多维表格"')
+    assert.equal(buildFtsMatchQuery('粘贴'), null)
     assert.equal(buildFtsMatchQuery('---***'), null)
   })
 
@@ -147,7 +148,7 @@ describe('Phase 1 SQL pushdown correctness', () => {
         null,
       )
 
-      // 7. FTS5 update/delete trigger sync
+      // 7. FTS5 update/delete trigger sync & synced editor_content body search
       db.prepare(`UPDATE pages SET title = '全新检索词 Alpha99' WHERE id = 'p2'`).run()
       const updatedFts = queryPagesListPage(db, {
         q: 'Alpha99',
@@ -158,6 +159,106 @@ describe('Phase 1 SQL pushdown correctness', () => {
       })
       assert.ok(updatedFts)
       assert.deepEqual(updatedFts.rows.map((r) => r.id), ['p2'])
+
+      // CJK 3+ char FTS5 trigram search on title
+      const cjkTitleFts = queryPagesListPage(db, {
+        q: '多维表格',
+        sortField: 'updatedAt',
+        sortDir: 'desc',
+        limit: 10,
+        offset: 0,
+      })
+      assert.ok(cjkTitleFts)
+      assert.deepEqual(cjkTitleFts.rows.map((r) => r.id), ['p1'])
+
+      // Synced editor_content body search via FTS5 trigram trigger
+      db.prepare(
+        `INSERT INTO editor_content (collection, record_id, body, updated_at, version)
+         VALUES ('/pages', 'p3', '这是一段包含量子计算架构设计的正文内容', 5000, 1)`,
+      ).run()
+      const bodyFts = queryPagesListPage(db, {
+        q: '量子计算',
+        sortField: 'updatedAt',
+        sortDir: 'desc',
+        limit: 10,
+        offset: 0,
+      })
+      assert.ok(bodyFts)
+      assert.deepEqual(bodyFts.rows.map((r) => r.id), ['p3'])
+
+      // 8. $tree filter tree SQL pushdown (AND/OR groups, contains, gt, tag, tag::pack::field)
+      const treeRes = queryPagesListPage(db, {
+        filter: {
+          $tree: {
+            kind: 'group',
+            combinator: 'or',
+            children: [
+              { kind: 'rule', id: 'r1', field: 'title', op: 'contains', value: '粘贴' },
+              {
+                kind: 'group',
+                id: 'g2',
+                combinator: 'and',
+                children: [
+                  { kind: 'rule', id: 'r2', field: 'tag::tag-10::项目', op: 'eq', value: 'Cordis' },
+                  { kind: 'rule', id: 'r3', field: 'tag::tag-10::+', op: 'gt', value: '500' },
+                ],
+              },
+            ],
+          },
+        },
+        sortField: 'updatedAt',
+        sortDir: 'desc',
+        limit: 10,
+        offset: 0,
+      })
+      assert.ok(treeRes)
+      assert.deepEqual(treeRes.rows.map((r) => r.id), ['p3', 'p1'])
+
+      // 9. $treeRoot SQL pushdown: p3 has parent p1 -> hidden in root list unless p1 is excluded or search matches p3
+      const rootRes = queryPagesListPage(db, {
+        filter: { $treeRoot: 'parentId' },
+        sortField: 'updatedAt',
+        sortDir: 'desc',
+        limit: 10,
+        offset: 0,
+      })
+      assert.ok(rootRes)
+      assert.deepEqual(rootRes.rows.map((r) => r.id), ['p2', 'p1'])
+
+      // When RBAC ids exclude p1, p3 is promoted to root in SQL
+      const promotedRootRes = queryPagesListPage(db, {
+        ids: ['p2', 'p3'],
+        filter: { $treeRoot: 'parentId' },
+        sortField: 'updatedAt',
+        sortDir: 'desc',
+        limit: 10,
+        offset: 0,
+      })
+      assert.ok(promotedRootRes)
+      assert.deepEqual(promotedRootRes.rows.map((r) => r.id), ['p2', 'p3'])
+
+      // Search in tree mode promotes matching child p3 whose parent p1 doesn't match
+      const searchTreeRes = queryPagesListPage(db, {
+        q: '数据库块',
+        filter: { $treeRoot: 'parentId' },
+        sortField: 'updatedAt',
+        sortDir: 'desc',
+        limit: 10,
+        offset: 0,
+      })
+      assert.ok(searchTreeRes)
+      assert.deepEqual(searchTreeRes.rows.map((r) => r.id), ['p3'])
+
+      // 10. Keyset cursor pagination ($cursor)
+      const cursorPage = queryPagesListPage(db, {
+        filter: { $cursor: { value: 5000, id: 'p2' } },
+        sortField: 'updatedAt',
+        sortDir: 'desc',
+        limit: 10,
+        offset: 0,
+      })
+      assert.ok(cursorPage)
+      assert.deepEqual(cursorPage.rows.map((r) => r.id), ['p3', 'p1'])
     } finally {
       db.close()
     }

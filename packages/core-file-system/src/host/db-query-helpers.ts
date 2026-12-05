@@ -478,15 +478,15 @@ export function specListQuery(query: CollectionListQuery): CollectionListQuery {
   }
 }
 
-/** SQLite 扫描是同步的。套两层 setImmediate，中间那次 poll 才能读到一起进来的分组请求。 */
+/**
+ * 合并同一微任务拍内并发进入的重复扫描/排序请求，消除原本两层 setImmediate 的人工宏任务延迟。
+ */
 export function shareInflight<T>(map: Map<string, Promise<T>>, key: string, run: () => Promise<T>): Promise<T> {
   const hit = map.get(key)
   if (hit) return hit
   const pending = new Promise<T>((resolve, reject) => {
-    setImmediate(() => {
-      setImmediate(() => {
-        run().then(resolve, reject)
-      })
+    queueMicrotask(() => {
+      run().then(resolve, reject)
     })
   })
   map.set(key, pending)

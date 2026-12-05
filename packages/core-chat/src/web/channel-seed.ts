@@ -1,5 +1,6 @@
 import { apiFetch } from '@biu/biu-ui/api-client'
-import { registerWorkspaceCache } from '@biu/biu-ui/cache'
+import { BoundedMap, registerWorkspaceCache } from '@biu/biu-ui/cache'
+import { isStorageAvailable, readAccountToken } from '@biu/biu-ui/storage'
 import type { ChannelDetailPayload, ChannelSummary } from '../shared/channel-types.ts'
 
 const SEED_MAX_AGE_MS = 15_000
@@ -11,7 +12,7 @@ type SeedEntry<T> = {
 }
 
 let channelsListSeed: SeedEntry<ChannelSummary[] | null> | null = null
-const channelDetailSeeds = new Map<string, SeedEntry<ChannelDetailPayload | null>>()
+const channelDetailSeeds = new BoundedMap<string, SeedEntry<ChannelDetailPayload | null>>(MAX_SEEDED_DETAILS)
 
 export function resetChannelSeed() {
   channelsListSeed = null
@@ -60,10 +61,6 @@ function seedChannelDetailFetch(channelId: string) {
   const now = Date.now()
   const existing = channelDetailSeeds.get(channelId)
   if (existing && now - existing.createdAt <= SEED_MAX_AGE_MS) return
-  if (channelDetailSeeds.size >= MAX_SEEDED_DETAILS) {
-    const oldestKey = channelDetailSeeds.keys().next().value
-    if (oldestKey !== undefined) channelDetailSeeds.delete(oldestKey)
-  }
   const promise = apiFetch(`/api/channels/${encodeURIComponent(channelId)}`)
     .then(async (res) => {
       if (!res.ok) return null
@@ -73,9 +70,16 @@ function seedChannelDetailFetch(channelId: string) {
   channelDetailSeeds.set(channelId, { promise, createdAt: now })
 }
 
-/** 入口在插件图加载前提前发起频道列表与目标频道详情请求，消除冷启动串行瀑布。 */
+function canSeedChannels(): boolean {
+  if (typeof window === 'undefined') return false
+  if (new URLSearchParams(window.location?.search ?? '').get('landingPreview') === '1') return false
+  if (!isStorageAvailable('local')) return true
+  return Boolean(readAccountToken())
+}
+
+/** 入口在插件图加载前提前发起频道列表与目标频道详情请求，消除冷启动串行瀑布；未登录官网页直接跳过避免 401。 */
 export function seedChannelFetches(pathname?: string) {
-  if (typeof window === 'undefined') return
+  if (!canSeedChannels()) return
   seedChannelsListFetch()
   const path = pathname ?? window.location?.pathname ?? ''
   const match = /^\/channels\/([^/?#]+)/.exec(path)

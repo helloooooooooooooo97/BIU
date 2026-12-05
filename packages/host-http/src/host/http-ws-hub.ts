@@ -1,6 +1,7 @@
 import type { IncomingMessage, Server } from 'node:http'
 import type { Duplex } from 'node:stream'
 import type { Context } from 'cordis'
+import { LRUCache } from 'lru-cache'
 import { WebSocketServer, type WebSocket } from 'ws'
 import {
   currentAccountId,
@@ -39,6 +40,90 @@ const SESSION_VISIBILITY_CACHE_MAX_ENTRIES = 16_384
 export const SWEEP_REAUTH_INTERVAL_MS = 90_000
 export const SWEEP_MAX_REAUTH_PER_TICK = 32
 const RECENT_AUTH_CACHE_MAX_ENTRIES = 8_192
+export const WS_SEQ_RING_CAPACITY = 2_048
+const WS_SEQ_MAX_WORKSPACES = 512
+const GLOBAL_RING_KEY = '__global__'
+
+interface WsRingFrame {
+  seq: number
+  type: string
+  payload: unknown
+  ts: number
+  workspaceId: string
+  accountId: string
+  sessionId: string
+  accountScopedDb: boolean
+  isGlobal: boolean
+  serialized: string | null
+}
+
+class WorkspaceSeqRing {
+  seq = 0
+  private readonly buffer: Array<WsRingFrame | undefined>
+  private head = 0
+  private count = 0
+
+  constructor(private readonly capacity: number = WS_SEQ_RING_CAPACITY) {
+    this.buffer = new Array(Math.max(1, capacity))
+  }
+
+  push(frame: Omit<WsRingFrame, 'seq'>): WsRingFrame {
+    const seq = ++this.seq
+    const full: WsRingFrame = { ...frame, seq }
+    if (this.count < this.capacity) {
+      this.buffer[(this.head + this.count) % this.capacity] = full
+      this.count += 1
+    } else {
+      this.buffer[this.head] = full
+      this.head = (this.head + 1) % this.capacity
+    }
+    return full
+  }
+
+  get oldestSeq(): number {
+    if (this.count === 0) return 0
+    return this.buffer[this.head]?.seq ?? 0
+  }
+
+  get size(): number {
+    return this.count
+  }
+
+  collectAfter(afterSeq: number): { reset: false; frames: WsRingFrame[] } | { reset: true; reason: 'server-restarted' | 'seq-evicted' } {
+    if (afterSeq > this.seq) {
+      return { reset: true, reason: 'server-restarted' }
+    }
+    if (afterSeq === this.seq) {
+      return { reset: false, frames: [] }
+    }
+    const oldest = this.oldestSeq
+    if (oldest === 0 || afterSeq < oldest - 1) {
+      return { reset: true, reason: 'seq-evicted' }
+    }
+    const frames: WsRingFrame[] = []
+    for (let i = 0; i < this.count; i += 1) {
+      const item = this.buffer[(this.head + i) % this.capacity]
+      if (item && item.seq > afterSeq) {
+        frames.push(item)
+      }
+    }
+    return { reset: false, frames }
+  }
+}
+
+function parseAfterSeqParam(urlRaw: string | undefined): number | null {
+  if (!urlRaw) return null
+  try {
+    const u = new URL(urlRaw, 'http://localhost')
+    const raw = u.searchParams.get('afterSeq')
+    if (raw == null || raw === '') return null
+    const parsed = Number(raw)
+    if (!Number.isInteger(parsed) || parsed < 0) return null
+    return parsed
+  } catch {
+    return null
+  }
+}
 
 type SessionVisibility =
   | { kind: 'private'; ownerAccountId: string; expiresAt: number }
@@ -83,6 +168,8 @@ export class HttpWsHub {
   private recentlyValidatedTokens = new Map<string, { accountId: string; verifiedAt: number }>()
   private recentlyValidatedMembers = new Map<string, number>()
   private sweepCursor = 0
+  private readonly seqRingCapacity: number
+  private readonly seqRings = new LRUCache<string, WorkspaceSeqRing>({ max: WS_SEQ_MAX_WORKSPACES })
   /** 同一 HTTP server 上只能有一条 upgrade 路由；多挂几个 `ws.Server({ server })` 会互相 abort 握手。 */
   private wsServers = new Map<string, WebSocketServer>()
 
@@ -103,7 +190,98 @@ export class HttpWsHub {
     private readonly onAuthzOrPluginsInvalidated?: (
       predicate?: (meta: { accountId?: string; workspaceId?: string }) => boolean,
     ) => void,
-  ) {}
+    opts?: { seqRingCapacity?: number },
+  ) {
+    this.seqRingCapacity = Math.max(1, opts?.seqRingCapacity ?? WS_SEQ_RING_CAPACITY)
+  }
+
+  private getOrCreateRing(workspaceId: string): WorkspaceSeqRing {
+    const key = workspaceId || GLOBAL_RING_KEY
+    let ring = this.seqRings.get(key)
+    if (!ring) {
+      ring = new WorkspaceSeqRing(this.seqRingCapacity)
+      this.seqRings.set(key, ring)
+    }
+    return ring
+  }
+
+  getWorkspaceSeq(workspaceId = ''): number {
+    const key = workspaceId || GLOBAL_RING_KEY
+    return this.seqRings.get(key)?.seq ?? 0
+  }
+
+  getSeqRingStats(): { workspaces: number; maxWorkspaces: number; capacityPerWorkspace: number } {
+    return {
+      workspaces: this.seqRings.size,
+      maxWorkspaces: WS_SEQ_MAX_WORKSPACES,
+      capacityPerWorkspace: this.seqRingCapacity,
+    }
+  }
+
+  private canSocketReceiveFrame(meta: SocketMeta, frame: WsRingFrame): boolean {
+    if (!deliverTenantEvent(meta, frame.type, { workspaceId: frame.workspaceId, accountId: frame.accountId })) {
+      return false
+    }
+    if (frame.accountScopedDb && meta.accountId && meta.accountId !== frame.accountId) {
+      return false
+    }
+    if (!frame.isGlobal && frame.workspaceId && frame.type !== 'database' && frame.sessionId && getAccountPort(this.ctx)?.store?.canReadRecord) {
+      const visibility = this.resolveSessionVisibility(frame.workspaceId, frame.sessionId, frame.accountId)
+      if (visibility.kind === 'private') {
+        return meta.accountId === visibility.ownerAccountId && meta.workspaceId === frame.workspaceId
+      }
+      if (visibility.kind === 'shared-accounts') {
+        return Boolean(meta.accountId && visibility.allowedAccounts.has(meta.accountId) && meta.workspaceId === frame.workspaceId)
+      }
+      if ((frame.accountId && meta.accountId === frame.accountId) || (!frame.accountId && !meta.accountId)) {
+        return true
+      }
+      return Boolean(meta.accountId && this.canAccountReadSession(frame.workspaceId, frame.sessionId, meta.accountId))
+    }
+    return true
+  }
+
+  private replayMissedFrames(socket: WebSocket, meta: SocketMeta, afterSeq: number): void {
+    const key = meta.workspaceId || GLOBAL_RING_KEY
+    const ring = this.seqRings.get(key)
+    const headSeq = ring?.seq ?? 0
+    if (!ring) {
+      if (afterSeq > 0) {
+        safeSocketSend(
+          socket,
+          JSON.stringify({
+            type: 'sync/reset',
+            payload: { workspaceId: meta.workspaceId, reason: 'server-restarted', seq: 0 },
+            ts: Date.now(),
+          }),
+        )
+      }
+      return
+    }
+    const collected = ring.collectAfter(afterSeq)
+    if (collected.reset) {
+      safeSocketSend(
+        socket,
+        JSON.stringify({
+          type: 'sync/reset',
+          payload: { workspaceId: meta.workspaceId, reason: collected.reason, seq: headSeq },
+          ts: Date.now(),
+        }),
+      )
+      return
+    }
+    for (const frame of collected.frames) {
+      if (socket.readyState !== socket.OPEN) break
+      if (!this.canSocketReceiveFrame(meta, frame)) continue
+      frame.serialized ??= JSON.stringify({
+        type: frame.type,
+        payload: frame.payload,
+        ts: frame.ts,
+        seq: frame.seq,
+      })
+      safeSocketSend(socket, frame.serialized, false)
+    }
+  }
 
   getWsGaugeStats(): { connections: number; maxBufferedBytes: number } {
     let maxBufferedBytes = 0
@@ -208,7 +386,15 @@ export class HttpWsHub {
         return
       }
       this.registerSocket(socket, auth)
-      safeSocketSend(socket, JSON.stringify({ type: 'hello', payload: { ok: true, workspaceId: auth.workspaceId } }))
+      const headSeq = this.getWorkspaceSeq(auth.workspaceId)
+      safeSocketSend(
+        socket,
+        JSON.stringify({ type: 'hello', payload: { ok: true, workspaceId: auth.workspaceId, seq: headSeq } }),
+      )
+      const afterSeq = parseAfterSeqParam(request.url)
+      if (afterSeq !== null) {
+        this.replayMissedFrames(socket, auth, afterSeq)
+      }
     })
     const heartbeatTimer = setInterval(() => {
       this.sweepSockets()
@@ -933,12 +1119,37 @@ export class HttpWsHub {
         this.evictSessionReadCache((meta) => meta.workspaceId === workspaceId)
       }
     }
-    if (this.sockets.size === 0) return
     const obs = getObservabilityPort(this.ctx)
     const droppable = isDroppableStreamEvent(type, payload)
     const accountScopedDb = type === 'database' && Boolean(accountId) && isAccountScopedDatabaseEvent(payload)
+    const isGlobal =
+      GLOBAL_BROADCAST_EVENTS.has(type) && !(type === 'plugins/changed' && (workspaceId || accountId))
+    const ts = Date.now()
+    let ringFrame: WsRingFrame | null = null
+    if (type !== 'clock') {
+      ringFrame = this.getOrCreateRing(workspaceId).push({
+        type,
+        payload,
+        ts,
+        workspaceId,
+        accountId,
+        sessionId,
+        accountScopedDb,
+        isGlobal,
+        serialized: null,
+      })
+    }
+    if (this.sockets.size === 0) return
     let serialized: string | null = null
-    const getData = () => (serialized ??= JSON.stringify({ type, payload, ts: Date.now() }))
+    const getData = () => {
+      if (serialized !== null) return serialized
+      serialized =
+        ringFrame !== null
+          ? JSON.stringify({ type, payload, ts, seq: ringFrame.seq })
+          : JSON.stringify({ type, payload, ts })
+      if (ringFrame) ringFrame.serialized = serialized
+      return serialized
+    }
     let sentCount = 0
     let dropCount = 0
     let kickCount = 0
@@ -955,8 +1166,6 @@ export class HttpWsHub {
       if (accountScopedDb && meta?.accountId && meta.accountId !== accountId) return
       sendTracked(socket)
     }
-    const isGlobal =
-      GLOBAL_BROADCAST_EVENTS.has(type) && !(type === 'plugins/changed' && (workspaceId || accountId))
     try {
       if (!isGlobal) {
         if (workspaceId) {

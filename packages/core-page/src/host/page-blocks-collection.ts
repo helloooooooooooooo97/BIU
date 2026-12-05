@@ -103,6 +103,10 @@ export function pageBlocksCollection(store: PagesStore, index: PageBlocksIndex):
       }
       return index.hydrateRecords(await index.list())
     },
+    listPage: async (query) => {
+      await index.syncIfStale()
+      return index.listPage(query)
+    },
     get: async (id) => {
       await index.syncIfStale()
       return hydratedRecord(index, await recordOf(store, index, id))

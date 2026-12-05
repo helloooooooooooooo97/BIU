@@ -12,7 +12,7 @@ import {
   buildTrajectoryWindow,
   findEvent,
 } from '@biu/host-sessions/trajectory'
-import { DEFAULT_TAIL_TURNS, sliceBeforeTurns } from '@biu/host-sessions/window'
+import { DEFAULT_TAIL_TURNS, compactSessionEvents, sliceBeforeTurns } from '@biu/host-sessions/window'
 import { isAgentToolMode, runWithToolPolicy, type AgentToolMode } from '@biu/host-tools'
 import { allocateRecordId, isAssignableRecordId } from '@biu/type-file-system'
 import { isSessionCompactPoint, sanitizeLiveUiContext, type SessionConfig, type SessionRecord } from '@biu/type-session'
@@ -360,6 +360,42 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
   })
 
   ctx.http.route('GET', '/api/agents/:id', async (route) => {
+    const afterSeqRaw = route.query.get('afterSeq')
+    if (afterSeqRaw != null && afterSeqRaw !== '') {
+      const afterSeq = Number(afterSeqRaw)
+      if (!Number.isInteger(afterSeq) || afterSeq < -1) {
+        route.send(400, { error: 'invalid afterSeq' })
+        return
+      }
+      const id = route.params.id
+      if (!ctx.sessions.inWorkspace(id) || databaseOf(ctx)?.tags.isDeleted('/agents', id)) {
+        route.send(404, { error: 'unknown session' })
+        return
+      }
+      const delta = await ctx.sessions.getEventsAfter(id, afterSeq)
+      if (!delta) {
+        route.send(404, { error: 'unknown session' })
+        return
+      }
+      const events = compactSessionEvents(delta.events)
+      const oldestSeq = events.length > 0 ? events[0]!.seq : null
+      const newestSeq = events.length > 0 ? events[events.length - 1]!.seq : delta.latestSeq >= 0 ? delta.latestSeq : null
+      route.send(200, {
+        id: delta.meta.id,
+        version: delta.meta.version,
+        busy: Boolean(ctx.agents?.isBusy?.(delta.meta.id)),
+        incremental: true,
+        afterSeq,
+        events,
+        totalEvents: delta.totalEvents,
+        oldestSeq,
+        newestSeq,
+        ...(delta.meta.project ? { project: delta.meta.project } : {}),
+        ...(delta.meta.mascot ? { mascot: delta.meta.mascot } : {}),
+        ...(delta.meta.config ? { config: delta.meta.config } : {}),
+      })
+      return
+    }
     const turnsRaw = route.query.get('turns')
     const limitTurns =
       turnsRaw == null || turnsRaw === ''

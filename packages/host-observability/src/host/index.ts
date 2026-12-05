@@ -50,7 +50,84 @@ const HTTP_BUCKETS_MS = [5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000]
 const SQL_BUCKETS_MS = [1, 2, 5, 10, 15, 25, 50, 100, 250, 500, 1000]
 const LLM_TTFT_BUCKETS_MS = [100, 250, 500, 1000, 2000, 5000, 10000, 30000]
 const SUBPROCESS_WAIT_BUCKETS_MS = [5, 15, 50, 100, 250, 500, 1000, 5000]
+const RUM_LATENCY_BUCKETS_MS = [50, 100, 200, 500, 800, 1800, 2500, 4000, 8000]
 const MAX_TRACKED_ROUTES = 500
+const MAX_RUM_ROUTES = 128
+
+export type RumMetricName = 'LCP' | 'INP' | 'CLS' | 'TTFB' | 'FCP'
+export type RumRating = 'good' | 'needs-improvement' | 'poor'
+
+export interface RumSampleInput {
+  name: string
+  value: number
+  route?: string
+  rating?: RumRating
+  ts?: number
+}
+
+export interface RumMetricSummary {
+  count: number
+  p50: number
+  p75: number
+  p95: number
+  max: number
+  goodRate: number
+}
+
+export interface RumDiagnosticsSnapshot {
+  totalSamples: number
+  metrics: Partial<Record<RumMetricName, RumMetricSummary>>
+  byRoute: Array<{
+    route: string
+    count: number
+    lcpP75Ms?: number
+    inpP75Ms?: number
+    clsP75?: number
+    ttfbP75Ms?: number
+  }>
+}
+
+const VALID_RUM_METRICS = new Set<RumMetricName>(['LCP', 'INP', 'CLS', 'TTFB', 'FCP'])
+
+const RUM_GOOD_THRESHOLD: Record<RumMetricName, number> = {
+  LCP: 2500,
+  INP: 200,
+  CLS: 0.1,
+  TTFB: 800,
+  FCP: 1800,
+}
+
+function normalizeRumRoute(raw: string | undefined): string {
+  const clean = String(raw ?? '/')
+    .split('?')[0]
+    ?.trim()
+  if (!clean || clean === '/') return '/'
+  const parts = clean.split('/').filter(Boolean).slice(0, 4)
+  return (
+    '/' +
+    parts
+      .map((seg) =>
+        /^[0-9a-f]{8}-[0-9a-f-]{27,}$/i.test(seg) || /^\d+$/.test(seg) || seg.length > 24 ? ':id' : seg,
+      )
+      .join('/')
+  )
+}
+
+interface RumBucket {
+  count: number
+  goodCount: number
+  max: number
+  samples: RingBuffer<number>
+}
+
+interface RumRouteBucket {
+  route: string
+  count: number
+  lcp: RingBuffer<number>
+  inp: RingBuffer<number>
+  cls: RingBuffer<number>
+  ttfb: RingBuffer<number>
+}
 
 interface RouteAccumulator {
   method: string
@@ -80,9 +157,13 @@ export class ObservabilityService extends Service implements ObservabilityPort {
   private readonly subprocessWaitHistogram: HistogramMetric
   private readonly webTimeoutsCounter: CounterMetric
   private readonly mcpCallsCounter: CounterMetric
+  private readonly rumVitalsHistogram: HistogramMetric
 
   private readonly httpRoutes = new BoundedMap<string, RouteAccumulator>(MAX_TRACKED_ROUTES)
   private readonly httpDurations = new RingBuffer<number>(512)
+  private readonly rumMetrics = new Map<RumMetricName, RumBucket>()
+  private readonly rumRoutes = new BoundedMap<string, RumRouteBucket>(MAX_RUM_ROUTES)
+  private rumTotalSamples = 0
   private httpTotalRequests = 0
   private httpError4xx = 0
   private httpError5xx = 0
@@ -135,6 +216,11 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     )
     this.webTimeoutsCounter = this.registry.counter('biu_web_timeouts_total', 'Total web fetch/curl timeouts')
     this.mcpCallsCounter = this.registry.counter('biu_mcp_calls_total', 'Total MCP tool calls')
+    this.rumVitalsHistogram = this.registry.histogram(
+      'biu_rum_web_vital',
+      'Frontend Real User Monitoring Web Vitals',
+      RUM_LATENCY_BUCKETS_MS,
+    )
 
     this.runtimeCollector = new RuntimeCollector({
       getActiveSql: () => this.sqlProfiler.getStallSql(),
@@ -308,6 +394,105 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     this.mcpCalls += 1
     if (info.error) this.mcpErrors += 1
     this.mcpCallsCounter.inc({ status: info.error ? 'error' : 'ok' })
+  }
+
+  recordRumSamples(samples: readonly RumSampleInput[]): number {
+    let accepted = 0
+    const limit = Math.min(samples.length, 50)
+    for (let i = 0; i < limit; i++) {
+      const sample = samples[i]
+      if (!sample || typeof sample !== 'object') continue
+      const metric = String(sample.name ?? '')
+        .trim()
+        .toUpperCase() as RumMetricName
+      if (!VALID_RUM_METRICS.has(metric)) continue
+      const value = Number(sample.value)
+      if (!Number.isFinite(value) || value < 0 || value > 3_600_000) continue
+
+      accepted += 1
+      this.rumTotalSamples += 1
+
+      let bucket = this.rumMetrics.get(metric)
+      if (!bucket) {
+        bucket = { count: 0, goodCount: 0, max: 0, samples: new RingBuffer<number>(512) }
+        this.rumMetrics.set(metric, bucket)
+      }
+      bucket.count += 1
+      const isGood =
+        sample.rating === 'good' || (sample.rating === undefined && value <= RUM_GOOD_THRESHOLD[metric])
+      if (isGood) bucket.goodCount += 1
+      if (value > bucket.max) bucket.max = value
+      bucket.samples.push(value)
+
+      if (metric !== 'CLS') {
+        this.rumVitalsHistogram.observe(value, { metric })
+      } else {
+        this.rumVitalsHistogram.observe(Math.round(value * 1000), { metric: 'CLS_x1000' })
+      }
+
+      if (sample.route) {
+        const normRoute = normalizeRumRoute(sample.route)
+        let routeBucket = this.rumRoutes.get(normRoute)
+        if (!routeBucket) {
+          routeBucket = {
+            route: normRoute,
+            count: 0,
+            lcp: new RingBuffer<number>(64),
+            inp: new RingBuffer<number>(64),
+            cls: new RingBuffer<number>(64),
+            ttfb: new RingBuffer<number>(64),
+          }
+          this.rumRoutes.set(normRoute, routeBucket)
+        }
+        routeBucket.count += 1
+        if (metric === 'LCP') routeBucket.lcp.push(value)
+        else if (metric === 'INP') routeBucket.inp.push(value)
+        else if (metric === 'CLS') routeBucket.cls.push(value)
+        else if (metric === 'TTFB') routeBucket.ttfb.push(value)
+      }
+    }
+    return accepted
+  }
+
+  getRumSnapshot(): RumDiagnosticsSnapshot {
+    const metrics: Partial<Record<RumMetricName, RumMetricSummary>> = {}
+    for (const [name, bucket] of this.rumMetrics) {
+      const arr = bucket.samples.toArray()
+      const p50 = computePercentile(arr, 0.5)
+      const p75 = computePercentile(arr, 0.75)
+      const p95 = computePercentile(arr, 0.95)
+      const roundVal = name === 'CLS' ? (v: number) => Math.round(v * 10000) / 10000 : round2
+      metrics[name] = {
+        count: bucket.count,
+        p50: roundVal(p50),
+        p75: roundVal(p75),
+        p95: roundVal(p95),
+        max: roundVal(bucket.max),
+        goodRate: bucket.count > 0 ? round2(bucket.goodCount / bucket.count) : 1,
+      }
+    }
+    const byRoute = [...this.rumRoutes.values()]
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 20)
+      .map((r) => {
+        const lcpArr = r.lcp.toArray()
+        const inpArr = r.inp.toArray()
+        const clsArr = r.cls.toArray()
+        const ttfbArr = r.ttfb.toArray()
+        return {
+          route: r.route,
+          count: r.count,
+          ...(lcpArr.length > 0 ? { lcpP75Ms: round2(computePercentile(lcpArr, 0.75)) } : {}),
+          ...(inpArr.length > 0 ? { inpP75Ms: round2(computePercentile(inpArr, 0.75)) } : {}),
+          ...(clsArr.length > 0 ? { clsP75: Math.round(computePercentile(clsArr, 0.75) * 10000) / 10000 } : {}),
+          ...(ttfbArr.length > 0 ? { ttfbP75Ms: round2(computePercentile(ttfbArr, 0.75)) } : {}),
+        }
+      })
+    return {
+      totalSamples: this.rumTotalSamples,
+      metrics,
+      byRoute,
+    }
   }
 
   registerGauge(name: string, fn: () => Record<string, number>): () => void {
@@ -497,7 +682,7 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     return { health: level, healthReasons: reasons }
   }
 
-  getDiagnostics(window: '5m' | '15m' | '60m' = '15m'): DiagnosticsSnapshot {
+  getDiagnostics(window: '5m' | '15m' | '60m' = '15m'): DiagnosticsSnapshot & { rum: RumDiagnosticsSnapshot } {
     const now = Date.now()
     const gauges = this.collectAllGauges()
     const runtime = this.runtimeCollector.getRuntimeSnapshot()
@@ -600,6 +785,7 @@ export class ObservabilityService extends Service implements ObservabilityPort {
         cpuProfiling: this.profiler.isCpuProfiling(),
         heapSpaces: this.profiler.getHeapSpaces(),
       },
+      rum: this.getRumSnapshot(),
     }
   }
 
@@ -642,6 +828,9 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     this.webTimeouts = 0
     this.mcpCalls = 0
     this.mcpErrors = 0
+    this.rumMetrics.clear()
+    this.rumRoutes.clear()
+    this.rumTotalSamples = 0
   }
 }
 

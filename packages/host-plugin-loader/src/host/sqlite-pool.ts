@@ -98,7 +98,7 @@ function wrapObservedStatement(stmt: StatementSync, sql: string): StatementSync 
       if (prop === 'get') return wrappedGet
       if (prop === 'all') return wrappedAll
       if (prop === 'run') return wrappedRun
-      const value = Reflect.get(target, prop, receiver)
+      const value = Reflect.get(target, prop, target)
       return typeof value === 'function' ? value.bind(target) : value
     },
   })
@@ -217,7 +217,7 @@ export function wrapPreparedStmtCache(raw: DatabaseSync, maxStmts = MAX_SHARED_S
           return target.close()
         }
       }
-      const value = Reflect.get(target, prop, receiver)
+      const value = Reflect.get(target, prop, target)
       return typeof value === 'function' ? value.bind(target) : value
     },
   })
@@ -250,7 +250,7 @@ function wrapSharedHandle(entry: SharedPoolEntry): DatabaseSync {
           }
         }
       }
-      const value = Reflect.get(target, prop, receiver)
+      const value = Reflect.get(target, prop, target)
       return typeof value === 'function' ? value.bind(target) : value
     },
   })
@@ -313,14 +313,15 @@ export function openPooledSqlite(
   migrate: (db: DatabaseSync) => void,
 ): DatabaseSync {
   if (!path || path === ':memory:') {
-    const db = openSqlite(path, { ...opts, checkpointOnOpen: opts?.checkpointOnOpen !== false })
+    const db = openSqlite(path, { ...opts, checkpointOnOpen: opts?.checkpointOnOpen === true })
     migrate(db)
     return wrapPreparedStmtCache(db, MAX_SHARED_STMTS)
   }
 
   const resolvedPath = resolve(path)
-  const fk = opts?.foreignKeys !== false
-  const poolKey = `${resolvedPath}\0fk:${fk ? 1 : 0}`
+  // Always unify to a single connection handle per .sqlite file with consistent foreign_keys = ON
+  // to eliminate dual-handle SQLITE_BUSY lock contention, duplicate page cache, and split stmt caches.
+  const poolKey = resolvedPath
   const existing = sharedPool.get(poolKey)
   const currentIno = fileInode(resolvedPath)
 
@@ -342,7 +343,8 @@ export function openPooledSqlite(
   const alreadyMigrated = currentIno !== 0 && migratedInodes.get(resolvedPath) === currentIno
   const raw = openSqlite(path, {
     ...opts,
-    checkpointOnOpen: !alreadyMigrated && opts?.checkpointOnOpen !== false,
+    foreignKeys: true,
+    checkpointOnOpen: !alreadyMigrated && opts?.checkpointOnOpen === true,
   })
   if (!alreadyMigrated) {
     migrate(raw)

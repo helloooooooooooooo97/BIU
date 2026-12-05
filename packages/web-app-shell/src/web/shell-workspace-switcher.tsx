@@ -1,5 +1,6 @@
 import './shell-workspace.css'
-import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useContext, useEffect, useRef, useState } from 'react'
+import { UNSAFE_NavigationContext } from 'react-router-dom'
 import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
 import { resetWorkspaceClientCaches } from '@biu/biu-ui/cache'
 import { syncWorkspaceEndpoint } from '@biu/biu-ui/workspace-transport'
@@ -8,12 +9,14 @@ import { AnchorMenu } from '@biu/biu-ui/anchor-menu'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { TagChip } from '@biu/biu-ui/tag-chip'
 import { useWorkspaceProfile } from '@biu/biu-ui/use-workspace-profile'
-import { clearWorkspaceId, writeSessionWorkspaceId, writeWorkspaceId } from './tenant-fetch.ts'
+import { clearWorkspaceId, writeWorkspaceId } from './tenant-fetch.ts'
 import {
   accountFetch,
   defaultSessionPath,
-  getAccountMe,
   readAccountToken,
+  refreshShellAccountStore,
+  setShellAccountActiveWorkspace,
+  useShellAccountStore,
   withSwitchTimeout,
   workspaceRoleLabel,
   writeAccountToken,
@@ -24,92 +27,51 @@ const ShellDesktopCreateWorkspaceDialog = lazy(() =>
   import('./shell-desktop-cloud-panel.tsx').then((m) => ({ default: m.ShellDesktopCreateWorkspaceDialog })),
 )
 
-async function fetchWorkspaceSwitcherState(token: string) {
-  try {
-    const [listed, current, me, cloud] = await Promise.all([
-      accountFetch(token, '/api/account/workspaces') as Promise<{ workspaces?: CollabWorkspace[] }>,
-      accountFetch(token, '/api/account/active') as Promise<{ workspaceId?: string }>,
-      getAccountMe(token) as Promise<{ id?: string; email?: string; name?: string; avatar?: string; online?: boolean }>,
-      accountFetch(token, '/api/account/cloud').catch(() => ({})) as Promise<{
-        accounts?: Array<{ id: string; email?: string; name?: string; avatar?: string; origin?: string; active?: boolean }>
-      }>,
-    ])
-    return {
-      ok: true as const,
-      workspaces: listed.workspaces ?? [],
-      workspaceId: String(current.workspaceId ?? ''),
-      localAccount: String(me.name || me.email || ''),
-      localAvatar: String(me.avatar ?? ''),
-      localAccountId: String(me.id ?? ''),
-      hostOnline: me.online === true,
-      cloudAccounts: Array.isArray(cloud.accounts) ? cloud.accounts : [],
+function useOptionalRouterNavigate(): (to: string) => void {
+  const navCtx = useContext(UNSAFE_NavigationContext)
+  return (to: string) => {
+    if (navCtx?.navigator) {
+      navCtx.navigator.push(to)
+      return
     }
-  } catch {
-    return { ok: false as const }
+    if (typeof window !== 'undefined' && window.history && window.location.pathname !== to) {
+      window.history.pushState({}, '', to)
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    }
   }
 }
 
 export function ShellWorkspaceSwitcher({ onWorkspaceSettings }: { onWorkspaceSettings?: () => void }) {
   const workspaceProfile = useWorkspaceProfile()
-  const [workspaces, setWorkspaces] = useState<CollabWorkspace[]>([])
-  const [active, setActive] = useState('')
+  const navigateInApp = useOptionalRouterNavigate()
+  const workspaces = useShellAccountStore((s) => s.workspaces)
+  const active = useShellAccountStore((s) => s.activeWorkspaceId)
+  const me = useShellAccountStore((s) => s.me)
+  const cloudAccounts = useShellAccountStore((s) => s.cloudAccounts)
+  const localAccount = me ? String(me.name || me.email || '') : ''
+  const localAvatar = me?.avatar ?? ''
+  const localAccountId = me?.id ?? ''
+  const hostOnline = me?.online === true
+
   const [open, setOpen] = useState(false)
   const [creating, setCreating] = useState(false)
   const [creatingLocation, setCreatingLocation] = useState<'device' | 'cloud' | null>(null)
   const [createError, setCreateError] = useState('')
-  const [localAccount, setLocalAccount] = useState('')
-  const [localAvatar, setLocalAvatar] = useState('')
-  const [localAccountId, setLocalAccountId] = useState('')
-  const [hostOnline, setHostOnline] = useState(false)
-  const [cloudAccounts, setCloudAccounts] = useState<Array<{ id: string; email?: string; name?: string; avatar?: string; origin?: string; active?: boolean }>>([])
   const [cloudMenuOpen, setCloudMenuOpen] = useState(false)
   const [triggerEl, setTriggerEl] = useState<HTMLButtonElement | null>(null)
   const [cloudExpandEl, setCloudExpandEl] = useState<HTMLButtonElement | null>(null)
   const switchingRef = useRef(false)
 
   useEffect(() => {
-    let cancelled = false
-    const load = async () => {
+    const load = (fresh = false) => {
       const token = readAccountToken()
       if (!token) return
-      const res = await fetchWorkspaceSwitcherState(token)
-      if (cancelled) return
-      if (!res.ok) {
-        setWorkspaces([])
-        return
-      }
-      setWorkspaces(res.workspaces)
-      setActive(res.workspaceId)
-      if (res.workspaceId) writeSessionWorkspaceId(res.workspaceId)
-      setLocalAccount(res.localAccount)
-      setLocalAvatar(res.localAvatar)
-      setLocalAccountId(res.localAccountId)
-      setHostOnline(res.hostOnline)
-      setCloudAccounts(res.cloudAccounts)
+      void refreshShellAccountStore({ token, fresh, includeCloud: true })
     }
-    void load()
-    const offAccount = onAppEvent('biu:account-token', load)
-    const offWorkspaceMeta = onAppEvent('biu:workspace-meta', (detail) => {
-      if (!detail?.workspaceId) {
-        void load()
-        return
-      }
-      setWorkspaces((rows) =>
-        rows.map((row) =>
-          row.id === detail.workspaceId
-            ? {
-                ...row,
-                ...(detail.name !== undefined ? { name: detail.name } : {}),
-                ...(detail.avatar !== undefined ? { avatar: detail.avatar } : {}),
-              }
-            : row,
-        ),
-      )
-    })
+    load(false)
+    const offAccount = onAppEvent('biu:account-token', () => load(true))
     return () => {
-      cancelled = true
       offAccount()
-      offWorkspaceMeta()
     }
   }, [])
 
@@ -120,22 +82,34 @@ export function ShellWorkspaceSwitcher({ onWorkspaceSettings }: { onWorkspaceSet
     setOpen(false)
     if (!token || !workspaceId || workspaceId === active || switchingRef.current) return
     switchingRef.current = true
-    setActive(workspaceId)
+    setShellAccountActiveWorkspace(workspaceId)
     writeWorkspaceId(workspaceId)
-    resetWorkspaceClientCaches()
     void withSwitchTimeout(
       accountFetch(token, '/api/account/active', {
         method: 'POST',
         body: JSON.stringify({ workspaceId }),
       })
-        .then(() => syncWorkspaceEndpoint(workspaceId))
-        .then(() => accountFetch(token, '/api/agents')),
+        .then(() => syncWorkspaceEndpoint(workspaceId, { force: true }))
+        .then(() => {
+          resetWorkspaceClientCaches()
+          setShellAccountActiveWorkspace(workspaceId)
+          return accountFetch(token, '/api/agents')
+        }),
     )
       .then((body) => {
         const sessions = (body as { sessions?: Array<{ id?: string; updatedAt?: number }> }).sessions ?? []
-        window.location.assign(defaultSessionPath(sessions))
+        const targetPath = defaultSessionPath(sessions)
+        emitAppEvent('biu:workspace-switch', { workspaceId })
+        navigateInApp(targetPath)
       })
-      .catch(() => window.location.assign('/'))
+      .catch(() => {
+        resetWorkspaceClientCaches()
+        emitAppEvent('biu:workspace-switch', { workspaceId })
+        navigateInApp('/')
+      })
+      .finally(() => {
+        switchingRef.current = false
+      })
   }
   const createWorkspace = (location: 'device' | 'cloud') => {
     const token = readAccountToken()
@@ -154,9 +128,17 @@ export function ShellWorkspaceSwitcher({ onWorkspaceSettings }: { onWorkspaceSet
           method: 'POST',
           body: JSON.stringify({ workspaceId: created.id }),
         })
-        await syncWorkspaceEndpoint(created.id)
-        const listed = await accountFetch(token, '/api/agents') as { sessions?: Array<{ id?: string; updatedAt?: number }> }
-        window.location.assign(defaultSessionPath(listed.sessions ?? []))
+        await syncWorkspaceEndpoint(created.id, { force: true })
+        resetWorkspaceClientCaches()
+        const listed = (await accountFetch(token, '/api/agents')) as {
+          sessions?: Array<{ id?: string; updatedAt?: number }>
+        }
+        setCreatingLocation(null)
+        setCreating(false)
+        setOpen(false)
+        emitAppEvent('biu:workspace-switch', { workspaceId: created.id })
+        navigateInApp(defaultSessionPath(listed.sessions ?? []))
+        void refreshShellAccountStore({ token, fresh: true, includeCloud: true })
       })
       .catch((error) => {
         setCreatingLocation(null)
@@ -349,14 +331,18 @@ export function ShellWorkspaceSwitcher({ onWorkspaceSettings }: { onWorkspaceSet
                         const token = readAccountToken()
                         const wasCloud = current.location === 'cloud'
                         void accountFetch(token, '/api/account/cloud', { method: 'DELETE' })
-                          .then(() => {
+                          .then(async () => {
                             if (wasCloud) {
                               clearWorkspaceId()
+                              await syncWorkspaceEndpoint('', { force: true })
                               resetWorkspaceClientCaches()
                               setOpen(false)
                             }
                             emitAppEvent('biu:account-token', undefined)
-                            if (wasCloud) window.location.assign('/')
+                            if (wasCloud) {
+                              emitAppEvent('biu:workspace-switch', { workspaceId: '' })
+                              navigateInApp('/')
+                            }
                           })
                           .catch((error) => {
                             console.warn('[shell] cloud logout failed', error)
@@ -407,13 +393,15 @@ export function ShellWorkspaceSwitcher({ onWorkspaceSettings }: { onWorkspaceSet
                   method: 'POST',
                   body: JSON.stringify({ remoteAccountId: item.id, origin: item.origin }),
                 })
-                  .then(() => {
+                  .then(async () => {
                     clearWorkspaceId()
+                    await syncWorkspaceEndpoint('', { force: true })
                     resetWorkspaceClientCaches()
                     setCloudMenuOpen(false)
                     setOpen(false)
                     emitAppEvent('biu:account-token', undefined)
-                    window.location.assign('/')
+                    emitAppEvent('biu:workspace-switch', { workspaceId: '' })
+                    navigateInApp('/')
                   })
                   .catch((error) => {
                     console.warn('[shell] cloud account switch failed', item.id, error)

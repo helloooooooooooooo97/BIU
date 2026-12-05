@@ -1,9 +1,11 @@
 import type { CollectionAction, CollectionListQuery, CollectionSpec, DbRecord } from '@biu/type-file-system'
 import { recordBuiltinValues } from '@biu/type-file-system'
 import { TRASH_COLLECTION_PATH } from '../paths.ts'
+import { isBuiltinPluginRow } from './access-policy.ts'
 import type { AssetGcHooks } from './asset-gc-run.ts'
 import { listWorkspaceGcCandidates, previewWorkspaceAssetGc, runWorkspaceAssetGc } from './asset-gc-run.ts'
 import { parseStampRecordId, stampRecordId } from './tags-collection.ts'
+import type { TagStore } from './tags-store.ts'
 
 export type TrashItem = {
   id: string
@@ -16,8 +18,11 @@ export type TrashItem = {
 
 export type TrashStore = {
   listTrash(): Promise<{ items: TrashItem[] }>
+  getTrashItem?(collection: string, recordId: string): Promise<TrashItem | null>
   restore(path: string, query: CollectionListQuery): Promise<unknown>
   remove(path: string, query: CollectionListQuery): Promise<unknown>
+  tags?: Pick<TagStore, 'recordMeta'>
+  collection?(pathOrId: string): CollectionSpec | undefined
 }
 
 function asRow(item: TrashItem): DbRecord {
@@ -145,6 +150,30 @@ export function trashCollection(store: TrashStore, hooks?: () => AssetGcHooks): 
       return listed
     },
     get: async (id) => {
+      const stamp = parseStampRecordId(id)
+      if (!stamp) return null
+      if (typeof store.getTrashItem === 'function') {
+        const item = await store.getTrashItem(stamp.collection, stamp.recordId)
+        return item ? asRow(item) : null
+      }
+      if (store.tags && typeof store.collection === 'function') {
+        const meta = store.tags.recordMeta(stamp.collection, stamp.recordId)
+        if (!meta?.deletedAt || meta.deletedAt <= 0) return null
+        const spec = store.collection(stamp.collection)
+        if (!spec) return null
+        const record = await spec.get(stamp.recordId)
+        if (!record) return null
+        if (isBuiltinPluginRow(stamp.collection, record as { builtin?: unknown })) return null
+        const title = String(record.title ?? record.name ?? record.id).trim() || record.id
+        return asRow({
+          id: record.id,
+          path: `${spec.path}/${record.id}`,
+          collection: spec.path,
+          collectionLabel: spec.label ?? spec.id,
+          title,
+          deletedAt: meta.deletedAt,
+        })
+      }
       const listed = await rowsOf(store)
       return listed.find((row) => row.id === id) ?? null
     },

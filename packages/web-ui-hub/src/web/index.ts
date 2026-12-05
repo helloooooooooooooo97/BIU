@@ -10,11 +10,39 @@ import {
 import * as React from 'react'
 import * as ReactDOM from 'react-dom'
 import * as ReactJSXRuntime from 'react/jsx-runtime'
-import * as BiuUi from '@biu/biu-ui'
-import * as ReUI from '@biu/reui'
 import { createRoot, hydrateRoot } from 'react-dom/client'
 import { flushSync } from 'react-dom'
 import { uiPackageLoaders } from 'virtual:cordis-ui-loaders'
+
+let storeGlobalsPromise: Promise<void> | null = null
+
+/**
+ * Dynamically load and expose `globalThis.BiuUi` and `globalThis.ReUI` on-demand right before
+ * executing a third-party store plugin, keeping the entire `@biu/biu-ui` & `@biu/reui` barrels
+ * out of the eager boot chunk.
+ */
+export async function ensureStorePluginGlobals(): Promise<void> {
+  if (typeof globalThis === 'undefined') return
+  const g = globalThis as typeof globalThis & {
+    BiuUi?: unknown
+    ReUI?: unknown
+  }
+  if (g.BiuUi && g.ReUI) return
+  if (!storeGlobalsPromise) {
+    storeGlobalsPromise = Promise.all([
+      g.BiuUi ? Promise.resolve(g.BiuUi) : import('@biu/biu-ui'),
+      g.ReUI ? Promise.resolve(g.ReUI) : import('@biu/reui'),
+    ])
+      .then(([biuUi, reUi]) => {
+        g.BiuUi = biuUi
+        g.ReUI = reUi
+      })
+      .finally(() => {
+        storeGlobalsPromise = null
+      })
+  }
+  await storeGlobalsPromise
+}
 
 export const name = 'ui-hub'
 export const inject = ['slots', 'snapshot']
@@ -46,6 +74,7 @@ export async function importRuntimeWebModule(
   web: string,
   importModule: (href: string) => Promise<Plugin> = (href) => import(/* @vite-ignore */ href),
 ): Promise<Plugin> {
+  await ensureStorePluginGlobals()
   if (web.startsWith('/api/')) {
     const pending = getPendingWorkspaceEndpointSync()
     if (pending) {
@@ -134,39 +163,23 @@ export function orderUiPlugins<T extends { id: string }>(rows: T[]): T[] {
     .map((item) => item.row)
 }
 
-function isInitialChatRoute(): boolean {
-  if (typeof window === 'undefined' || !window.location) return false
+function isWorkbenchLayoutVisible(): boolean {
+  if (typeof window === 'undefined' || !window.location) return true
   const pathname = window.location.pathname || '/'
-  return pathname === '/' || pathname === '/agents' || pathname.startsWith('/agents/')
-}
-
-function deferForIdle(timeoutMs = 250): Promise<void> {
-  return new Promise((resolve) => {
-    const win = typeof window !== 'undefined' ? window : undefined
-    const ric = win && typeof win.requestIdleCallback === 'function' ? win.requestIdleCallback.bind(win) : undefined
-    const cic = win && typeof win.cancelIdleCallback === 'function' ? win.cancelIdleCallback.bind(win) : undefined
-    if (ric) {
-      let settled = false
-      let idleId: number | undefined
-      const timer = setTimeout(() => {
-        if (settled) return
-        settled = true
-        if (idleId !== undefined) cic?.(idleId)
-        resolve()
-      }, timeoutMs)
-      idleId = ric(
-        () => {
-          if (settled) return
-          settled = true
-          clearTimeout(timer)
-          resolve()
-        },
-        { timeout: timeoutMs },
-      )
-      return
+  if (
+    pathname.startsWith('/w/') ||
+    pathname.includes('/w/') ||
+    pathname.startsWith('/database') ||
+    pathname.startsWith('/pages')
+  ) {
+    return true
+  }
+  if (typeof document !== 'undefined') {
+    if (document.querySelector('.workbench, .shell-inspector, .shell-left, [data-workbench-open="1"]')) {
+      return true
     }
-    setTimeout(resolve, timeoutMs)
-  })
+  }
+  return false
 }
 
 export function apply(ctx: Context) {
@@ -175,14 +188,10 @@ export function apply(ctx: Context) {
       React?: typeof React
       ReactDOM?: typeof ReactDOM & { createRoot: typeof createRoot; hydrateRoot: typeof hydrateRoot }
       ReactJSXRuntime?: typeof ReactJSXRuntime
-      BiuUi?: typeof BiuUi
-      ReUI?: typeof ReUI
     }
     g.React = React
     g.ReactDOM = { ...ReactDOM, createRoot, hydrateRoot, flushSync }
     g.ReactJSXRuntime = ReactJSXRuntime
-    g.BiuUi = BiuUi
-    g.ReUI = ReUI
   }
 
   const forks = new Map<string, Fiber>()
@@ -275,23 +284,20 @@ export function apply(ctx: Context) {
       const coreRows = orderedRows.filter((row) => !isStoreWebPlugin(row))
       const storeRows = orderedRows.filter((row) => isStoreWebPlugin(row))
 
-      // 首屏聊天组（core-pick / core-chat）并行拉取并优先挂载，随后在初始聊天路由上推迟到浏览器空闲期
-      // （或最多 250ms 后）再并行拉取其余核心 UI 插件（文件库、编辑器等），避免首屏渲染与大块 CSS/JS 抢主线程。
+      // 首屏聊天组（core-pick / core-chat）与其余核心 UI（文件库、编辑器、页面）并行开始拉取分包，
+      // 保持先挂聊天组再挂其余核心组的顺序，彻底移除 250ms 人工空闲延迟。
       const firstCoreRows = coreRows.filter((row) =>
         SESSION_UI_FIRST.includes(row.id as (typeof SESSION_UI_FIRST)[number]),
       )
       const restCoreRows = coreRows.filter(
         (row) => !SESSION_UI_FIRST.includes(row.id as (typeof SESSION_UI_FIRST)[number]),
       )
+      const prefetchedRest = prefetchCoreGroup(restCoreRows)
       await mountCoreGroup(firstCoreRows)
-      if (firstCoreRows.length > 0 && restCoreRows.length > 0) {
-        if (isInitialChatRoute()) {
-          await deferForIdle(250)
-        } else {
-          await new Promise((resolve) => setTimeout(resolve, 0))
-        }
+      if (firstCoreRows.length > 0 && restCoreRows.length > 0 && !isWorkbenchLayoutVisible()) {
+        await new Promise((resolve) => setTimeout(resolve, 0))
       }
-      await mountCoreGroup(restCoreRows)
+      await mountPrefetchedGroup(prefetchedRest)
 
       if (shouldLoadStoreWeb()) {
         const pendingStore = storeRows.filter((row) => !forks.has(row.id) && storeWebPluginRequested(row, storeWebRequested))
@@ -327,17 +333,26 @@ export function apply(ctx: Context) {
     await mountLoaded(row, await (prefetched ?? resolvePlugin(row.id, row.web)))
   }
 
-  async function mountCoreGroup(group: Array<{ id: string; web?: string }>) {
-    const pendingLoads = group.map((row) => {
+  function prefetchCoreGroup(group: Array<{ id: string; web?: string }>) {
+    return group.map((row) => {
       if (forks.has(row.id)) return { row, loaded: undefined }
       const loaded = resolvePlugin(row.id, row.web)
       loaded.catch(() => undefined)
       return { row, loaded }
     })
+  }
+
+  async function mountPrefetchedGroup(
+    pendingLoads: Array<{ row: { id: string; web?: string }; loaded: Promise<Plugin | undefined> | undefined }>,
+  ) {
     for (const { row, loaded } of pendingLoads) {
       if (!loaded) continue
       await mountRow(row, loaded)
     }
+  }
+
+  async function mountCoreGroup(group: Array<{ id: string; web?: string }>) {
+    await mountPrefetchedGroup(prefetchCoreGroup(group))
   }
 
   const mountKey = () =>

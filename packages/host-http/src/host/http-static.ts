@@ -1,7 +1,8 @@
-import { readFileSync, statSync } from 'node:fs'
+import { readFileSync, statSync, watch, type FSWatcher } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { extname, join } from 'node:path'
+import { LRUCache } from 'lru-cache'
 import { hostShareProxyUi } from '@biu/host-plugin-loader/env'
 import { profilePath } from '@biu/host-plugin-loader/data-dir'
 import {
@@ -10,10 +11,196 @@ import {
   encodeHttpPayloadAsync,
   getCachedCompressedPayload,
   isCompressibleContentType,
+  matchesIfNoneMatch,
   negotiateEncoding,
 } from './compress.ts'
 
 const inFlightHashedAssets = new Map<string, Promise<{ body: Buffer; encoding: HttpEncoding | null }>>()
+
+interface IndexHtmlVariant {
+  etag: string
+  raw: Buffer
+  br?: Buffer | null
+  gzip?: Buffer | null
+}
+
+interface CachedIndexHtml {
+  filePath: string
+  rawHtml: string
+  mtimeMs: number
+  size: number
+  checkedAt: number
+  dirty: boolean
+  watcher: FSWatcher | null
+  variants: Map<'light' | 'dark', IndexHtmlVariant>
+}
+
+const INDEX_STAT_REVALIDATE_MS = 1_000
+const indexHtmlCache = new LRUCache<string, CachedIndexHtml>({
+  max: 16,
+  dispose: (entry) => {
+    try {
+      entry.watcher?.close()
+    } catch {
+      /* ignore watcher close errors */
+    }
+    entry.watcher = null
+  },
+})
+const inFlightIndexHtml = new Map<string, Promise<CachedIndexHtml>>()
+
+export function clearIndexHtmlCacheForTest() {
+  indexHtmlCache.clear()
+  inFlightIndexHtml.clear()
+}
+
+function attachIndexWatcher(entry: CachedIndexHtml) {
+  if (entry.watcher) return
+  try {
+    const watcher = watch(entry.filePath, (eventType) => {
+      entry.dirty = true
+      entry.variants.clear()
+      if (eventType === 'rename') {
+        try {
+          watcher.close()
+        } catch {
+          /* ignore */
+        }
+        if (entry.watcher === watcher) entry.watcher = null
+      }
+    })
+    watcher.on('error', () => {
+      entry.dirty = true
+      try {
+        watcher.close()
+      } catch {
+        /* ignore */
+      }
+      if (entry.watcher === watcher) entry.watcher = null
+    })
+    watcher.unref?.()
+    entry.watcher = watcher
+  } catch {
+    entry.watcher = null
+  }
+}
+
+async function loadIndexHtmlEntry(publicDir: string): Promise<CachedIndexHtml> {
+  const filePath = join(publicDir, 'index.html')
+  const now = Date.now()
+  const existing = indexHtmlCache.get(filePath)
+  if (existing && !existing.dirty && existing.watcher && now - existing.checkedAt < INDEX_STAT_REVALIDATE_MS) {
+    return existing
+  }
+  const pending = inFlightIndexHtml.get(filePath)
+  if (pending) return pending
+
+  let job!: Promise<CachedIndexHtml>
+  job = (async () => {
+    try {
+      const st = await stat(filePath)
+      if (!st.isFile()) throw new Error('index.html is not a file')
+      const current = indexHtmlCache.get(filePath)
+      if (current && current.mtimeMs === st.mtimeMs && current.size === st.size) {
+        current.checkedAt = Date.now()
+        current.dirty = false
+        attachIndexWatcher(current)
+        return current
+      }
+      const rawHtml = await readFile(filePath, 'utf8')
+      if (current) {
+        current.rawHtml = rawHtml
+        current.mtimeMs = st.mtimeMs
+        current.size = st.size
+        current.checkedAt = Date.now()
+        current.dirty = false
+        current.variants.clear()
+        attachIndexWatcher(current)
+        return current
+      }
+      const fresh: CachedIndexHtml = {
+        filePath,
+        rawHtml,
+        mtimeMs: st.mtimeMs,
+        size: st.size,
+        checkedAt: Date.now(),
+        dirty: false,
+        watcher: null,
+        variants: new Map(),
+      }
+      attachIndexWatcher(fresh)
+      indexHtmlCache.set(filePath, fresh)
+      return fresh
+    } finally {
+      if (inFlightIndexHtml.get(filePath) === job) {
+        inFlightIndexHtml.delete(filePath)
+      }
+    }
+  })()
+  inFlightIndexHtml.set(filePath, job)
+  return job
+}
+
+async function serveCachedIndexHtml(
+  publicDir: string,
+  req: IncomingMessage,
+  res: ServerResponse,
+): Promise<void> {
+  const entry = await loadIndexHtmlEntry(publicDir)
+  const theme = documentTheme()
+  let variant = entry.variants.get(theme)
+  if (!variant) {
+    const raw = Buffer.from(paintDocumentTheme(entry.rawHtml, theme), 'utf8')
+    const etag = `W/"idx-${Math.trunc(entry.mtimeMs).toString(36)}-${entry.size.toString(36)}-${theme}"`
+    variant = { etag, raw }
+    entry.variants.set(theme, variant)
+  }
+  if (matchesIfNoneMatch(req.headers['if-none-match'], variant.etag)) {
+    res.writeHead(304, {
+      etag: variant.etag,
+      'cache-control': 'no-cache',
+      vary: 'Accept-Encoding',
+    })
+    res.end()
+    return
+  }
+  const type = 'text/html; charset=utf-8'
+  const acceptEncoding = req.headers['accept-encoding']
+  const preferred = variant.raw.length >= COMPRESS_MIN_BYTES ? negotiateEncoding(acceptEncoding) : null
+  let outBuf: Buffer = variant.raw
+  let encoding: HttpEncoding | null = null
+  if (preferred === 'br') {
+    if (variant.br === undefined) {
+      const encoded = await encodeHttpPayloadAsync(variant.raw, type, 'br', { staticQuality: 4 })
+      variant.br = encoded.encoding === 'br' ? encoded.body : null
+    }
+    if (variant.br) {
+      outBuf = variant.br
+      encoding = 'br'
+    }
+  } else if (preferred === 'gzip') {
+    if (variant.gzip === undefined) {
+      const encoded = await encodeHttpPayloadAsync(variant.raw, type, 'gzip', { staticQuality: 4 })
+      variant.gzip = encoded.encoding === 'gzip' ? encoded.body : null
+    }
+    if (variant.gzip) {
+      outBuf = variant.gzip
+      encoding = 'gzip'
+    }
+  }
+  const headers: Record<string, string> = {
+    'content-type': type,
+    'cache-control': 'no-cache',
+    etag: variant.etag,
+    'content-length': String(outBuf.length),
+    vary: 'Accept-Encoding',
+  }
+  if (encoding) {
+    headers['content-encoding'] = encoding
+  }
+  res.writeHead(200, headers)
+  res.end(outBuf)
+}
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -109,6 +296,15 @@ export async function serveStatic(
 ) {
   const relative = (pathname === '/' ? '/index.html' : pathname).replace(/\.\./g, '')
   const acceptEncoding = req.headers['accept-encoding']
+  if (relative === '/index.html') {
+    try {
+      await serveCachedIndexHtml(publicDir, req, res)
+      return
+    } catch {
+      res.writeHead(404).end('not found')
+      return
+    }
+  }
   try {
     const fullPath = join(publicDir, relative)
     const type = MIME[extname(relative)] ?? 'application/octet-stream'
@@ -164,7 +360,7 @@ export async function serveStatic(
       'content-type': type,
       'content-length': String(outBuf.length),
       ...(isHtml
-        ? { 'cache-control': 'no-store' }
+        ? { 'cache-control': 'no-cache' }
         : hashed
           ? { 'cache-control': 'public, max-age=31536000, immutable' }
           : {}),
@@ -185,22 +381,9 @@ export async function serveStatic(
       res.writeHead(404).end('not found')
       return
     }
-    // SPA fallback：前端 History 路由（/login、/register、/agents/:id… 或 /share/:token）回落到 index.html
+    // SPA fallback：前端 History 路由（/login、/register、/agents/:id… 或 /share/:token）回落到内存缓存的 index.html
     try {
-      const data = asHtml(await readFile(join(publicDir, 'index.html')))
-      const type = 'text/html; charset=utf-8'
-      const { body: outBuf, encoding } = await encodeHttpPayloadAsync(data, type, acceptEncoding)
-      const headers: Record<string, string> = {
-        'content-type': type,
-        'cache-control': 'no-store',
-        'content-length': String(outBuf.length),
-      }
-      if (encoding) {
-        headers['content-encoding'] = encoding
-        headers.vary = 'Accept-Encoding'
-      }
-      res.writeHead(200, headers)
-      res.end(outBuf)
+      await serveCachedIndexHtml(publicDir, req, res)
     } catch {
       res.writeHead(404).end('not found')
     }
