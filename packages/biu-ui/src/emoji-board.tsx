@@ -198,7 +198,7 @@ const CSS = `
 .biu-icon-board-tab.is-on{color:var(--biu-color-text,#18181b);font-weight:600}
 .biu-icon-board-tab.is-on::after{content:"";position:absolute;left:8px;right:8px;bottom:0;height:2px;border-radius:2px;background:var(--biu-color-text,#18181b)}
 .biu-icon-board-head-actions{display:flex;align-items:center;gap:2px;padding-bottom:6px}
-.biu-icon-board-action{border:0;background:transparent;color:var(--biu-color-muted,#71717a);font-size:12px;padding:4px 7px;border-radius:6px;cursor:pointer;display:inline-flex;align-items:center;gap:4px;line-height:1}
+.biu-icon-board-action{width:28px;height:28px;padding:0;border:0;background:transparent;color:var(--biu-color-muted,#71717a);border-radius:6px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;line-height:1}
 .biu-icon-board-action:hover{background:var(--biu-color-hover,rgba(0,0,0,.05));color:var(--biu-color-text,#18181b)}
 .biu-icon-board-tools{padding:9px 10px 6px;display:flex;flex-direction:column;gap:8px}
 .biu-icon-board-search{width:100%;height:30px;border-radius:7px;border:1px solid color-mix(in srgb,var(--biu-color-border,rgba(0,0,0,.12)) 90%,transparent);background:color-mix(in srgb,var(--biu-color-hover,rgba(0,0,0,.04)) 65%,transparent);color:var(--biu-color-text,#18181b);padding:0 10px;font-size:12.5px;outline:none;box-sizing:border-box}
@@ -319,6 +319,18 @@ function ShuffleIcon() {
       <path d="M11 13.5h2.5V11" />
       <path d="M9.5 9.5 13.5 13.5" />
       <path d="M2.5 4.5 6.5 7.5" />
+    </svg>
+  )
+}
+
+function TrashIcon() {
+  return (
+    <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M2.5 4.5h11" />
+      <path d="M6 4.5V3a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.5" />
+      <path d="M4 4.5l.6 8.2a1.2 1.2 0 0 0 1.2 1.1h4.4a1.2 1.2 0 0 0 1.2-1.1l.6-8.2" />
+      <path d="M6.75 7.5v3.5" />
+      <path d="M9.25 7.5v3.5" />
     </svg>
   )
 }
@@ -550,7 +562,7 @@ export function RecordEmojiBoard({
               aria-label="恢复默认"
               onClick={onClear}
             >
-              移除
+              <TrashIcon />
             </button>
           </div>
         </div>
