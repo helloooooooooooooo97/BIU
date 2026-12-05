@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { emitAppEvent } from '@biu/biu-ui/app-events'
-import { WorkbenchHome, extractCreatedId } from './workbench-home.tsx'
+import { WorkbenchDirectoryView, WorkbenchHome, extractCreatedId } from './workbench-home.tsx'
 import type { WorkbenchTabMeta } from './workbench-stage-pane.tsx'
 import { inspectorCollectionMeta } from './inspector-panels.ts'
 
@@ -142,8 +142,7 @@ test('renders Notion Home with greeting, recently visited cards, compact shortcu
   }
 })
 
-test('left navigation rail switches between 首页 / 目录 and persists selection (legacy search/shortcuts fallback to home)', async () => {
-  window.localStorage.setItem('biu:workbench-home-section', 'search')
+test('left navigation rail 目录 and 表格目录 navigate to dedicated directory page while left rail stays Home-only', async () => {
   vi.spyOn(globalThis, 'fetch').mockResolvedValue(
     new Response(JSON.stringify({ items: [], schema: { actions: [] } }), {
       status: 200,
@@ -151,6 +150,7 @@ test('left navigation rail switches between 首页 / 目录 and persists selecti
     }),
   )
 
+  const openedDirs: Array<{ opts?: { newTab?: boolean; split?: 'right' }; leafId: string }> = []
   const view = render(
     <WorkbenchHome
       leafId="leaf-1"
@@ -158,23 +158,41 @@ test('left navigation rail switches between 首页 / 目录 and persists selecti
       homeCatalogItems={SAMPLE_CATALOG_ITEMS}
       sessions={[]}
       onPickOffer={() => {}}
+      onOpenDirectory={(opts, leafId) => openedDirs.push({ opts, leafId })}
     />,
   )
 
-  // Legacy stored "search" falls back to home, and search/shortcuts rail buttons are removed
+  // Left rail is present on Home and only contains 首页 / 目录 (no search/shortcuts)
   expect(view.getByTestId('workbench-home-recent')).toBeTruthy()
+  expect(view.getByTestId('workbench-home-rail-dock')).toBeTruthy()
   expect(view.queryByTestId('workbench-home-nav-search')).toBeNull()
   expect(view.queryByTestId('workbench-home-nav-shortcuts')).toBeNull()
 
-  // Switch to 目录 table view via left rail
+  // Clicking 目录 on left rail or 表格目录 navigates out to dedicated directory page instead of toggling inline
   fireEvent.click(view.getByTestId('workbench-home-nav-catalog'))
-  expect(window.localStorage.getItem('biu:workbench-home-section')).toBe('catalog')
-  expect(view.getByTestId('workbench-home-table-host')).toBeTruthy()
+  fireEvent.click(view.getByTestId('workbench-home-view-table'), { metaKey: true })
+  expect(openedDirs).toEqual([
+    { opts: undefined, leafId: 'leaf-1' },
+    { opts: { newTab: true }, leafId: 'leaf-1' },
+  ])
+  expect(window.localStorage.getItem('biu:workbench-home-section')).toBeNull()
+  view.unmount()
 
-  // Switch back to 首页
-  fireEvent.click(view.getByTestId('workbench-home-nav-home'))
-  expect(window.localStorage.getItem('biu:workbench-home-section')).toBe('home')
-  expect(view.getByTestId('workbench-home-recent')).toBeTruthy()
+  // Dedicated directory page renders table without Home left floating rail
+  const pickedFromDir: string[] = []
+  const dirView = render(
+    <WorkbenchDirectoryView
+      leafId="leaf-1"
+      homeOffers={SAMPLE_OFFERS}
+      homeCatalogItems={SAMPLE_CATALOG_ITEMS}
+      onPickOffer={(item) => pickedFromDir.push(item.id)}
+    />,
+  )
+  expect(dirView.getByTestId('workbench-directory-stage')).toBeTruthy()
+  expect(dirView.queryByTestId('workbench-home-rail-dock')).toBeNull()
+  expect(dirView.queryByTestId('workbench-home-rail')).toBeNull()
+  fireEvent.click(dirView.getByTestId('inspector-empty-database:/pages'))
+  expect(pickedFromDir).toEqual(['database:/pages'])
 })
 
 test('left floating rail is slim icon-only and search box avoids focus highlight border', () => {

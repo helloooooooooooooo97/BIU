@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
+  WORKBENCH_DIRECTORY_COLLECTION,
+  WORKBENCH_HOME_COLLECTION,
   buildWorkbenchSyncKey,
   resolveUrlToWorkbenchIntent,
+  resolveWorkbenchTabContent,
   resolveWorkbenchToUrlAction,
 } from './workbench-url-sync.ts'
 
@@ -145,7 +148,7 @@ describe('workbench-url-sync unidirectional state machine', () => {
     }
   })
 
-  it('preserves ?view=trajectory query on follow-mode session routes without content', () => {
+  it('preserves ?view=trajectory query on follow-mode session routes without content or on /home', () => {
     const action = resolveWorkbenchToUrlAction({
       open: true,
       hydrating: false,
@@ -156,11 +159,76 @@ describe('workbench-url-sync unidirectional state machine', () => {
       activeWorkbenchId: 'default',
       sessionId: 'agent-a',
       tab: 'catalog',
+      content: { collection: WORKBENCH_HOME_COLLECTION },
       lastWorkbenchKey: 'follow|default|agent-a|database:/pages|/pages||',
     })
     expect(action.kind).toBe('navigate')
     if (action.kind === 'navigate') {
-      expect(action.url).toBe('/agents/agent-a?view=trajectory')
+      expect(action.url).toBe('/agents/agent-a/w/home?view=trajectory')
     }
+  })
+
+  it('gives 首页 (/home) and 数据目录 (/directory) distinct workbench routes and intents', () => {
+    expect(resolveWorkbenchTabContent('catalog', undefined, 'catalog', 'directory')).toEqual({
+      collection: WORKBENCH_HOME_COLLECTION,
+    })
+    expect(resolveWorkbenchTabContent('catalog::2', undefined, 'catalog', 'directory')).toEqual({
+      collection: WORKBENCH_HOME_COLLECTION,
+    })
+    expect(resolveWorkbenchTabContent('directory::1', undefined, 'catalog', 'directory')).toEqual({
+      collection: WORKBENCH_DIRECTORY_COLLECTION,
+    })
+
+    const toDir = resolveWorkbenchToUrlAction({
+      open: true,
+      hydrating: false,
+      urlHydrating: false,
+      locationPathname: '/w/default/home',
+      inspectorMode: 'independent',
+      activeWorkbenchId: 'default',
+      sessionId: null,
+      tab: 'directory::1',
+      content: { collection: WORKBENCH_DIRECTORY_COLLECTION },
+      lastWorkbenchKey: 'independent|default||catalog|/home||',
+    })
+    expect(toDir.kind).toBe('navigate')
+    if (toDir.kind === 'navigate') {
+      expect(toDir.url).toBe('/w/default/directory')
+      expect(toDir.replace).toBe(false)
+    }
+
+    expect(
+      resolveUrlToWorkbenchIntent({
+        pathname: '/w/default/directory',
+        lastSyncedUrl: '/w/default/home',
+        didInit: true,
+        inspectorMode: 'independent',
+        activeWorkbenchId: 'default',
+        knownWorkbenchIds: ['default'],
+        currentSessionId: null,
+        activeTabId: 'catalog',
+      }),
+    ).toEqual({
+      kind: 'open-directory',
+      suppressUrlSync: true,
+      syncedPath: '/w/default/directory',
+    })
+
+    expect(
+      resolveUrlToWorkbenchIntent({
+        pathname: '/w/default/home',
+        lastSyncedUrl: '/w/default/directory',
+        didInit: true,
+        inspectorMode: 'independent',
+        activeWorkbenchId: 'default',
+        knownWorkbenchIds: ['default'],
+        currentSessionId: null,
+        activeTabId: 'directory::1',
+      }),
+    ).toEqual({
+      kind: 'reset-to-catalog',
+      suppressUrlSync: true,
+      syncedPath: '/w/default/home',
+    })
   })
 })

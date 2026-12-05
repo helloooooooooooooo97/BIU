@@ -51,7 +51,7 @@ export function InspectorFileCatalog({ items, onPick }: ShellInspectorCatalogPro
   useEffect(() => {
     ensureFsdbStyle()
     return () => {
-      emitAppEvent(INSPECTOR_CAPTION_EVENT, { id: 'catalog', label: '' })
+      emitAppEvent(INSPECTOR_CAPTION_EVENT, { id: 'directory', label: '' })
     }
   }, [])
 
@@ -84,7 +84,7 @@ export function InspectorFileCatalog({ items, onPick }: ShellInspectorCatalogPro
 
   const handleViewCaptionChange = useCallback((caption: { label: string; emoji?: string }) => {
     emitAppEvent(INSPECTOR_CAPTION_EVENT, {
-      id: 'catalog',
+      id: 'directory',
       label: caption.label || '数据目录',
       emoji: caption.emoji || undefined,
     })

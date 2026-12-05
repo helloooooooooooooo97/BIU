@@ -17,8 +17,22 @@ describe('workbench-first URL routes', () => {
   test('parses and builds independent workbench routes (/w/:wbId/...)', () => {
     assert.equal(workbenchAppPath('default'), '/w/default')
     assert.deepEqual(parseAppPath('/w/default'), { kind: 'workbench', workbenchId: 'default' })
+    assert.deepEqual(parseAppPath('/home'), { kind: 'home' })
+    assert.equal(isKnownAppPath('/home'), true)
     assert.equal(isWorkbenchAppPath('/w/default'), true)
     assert.equal(isKnownAppPath('/w/default'), true)
+    assert.equal(workbenchAppPath('default', { collection: '/home' }), '/w/default/home')
+    assert.equal(workbenchAppPath('default', { collection: '/directory' }), '/w/default/directory')
+    assert.deepEqual(parseAppPath('/w/default/home'), {
+      kind: 'workbench',
+      workbenchId: 'default',
+      content: { collection: '/home' },
+    })
+    assert.deepEqual(parseAppPath('/w/default/directory'), {
+      kind: 'workbench',
+      workbenchId: 'default',
+      content: { collection: '/directory' },
+    })
 
     const colUrl = workbenchAppPath('wb-1', { collection: '/pages' })
     assert.equal(colUrl, '/w/wb-1/pages')

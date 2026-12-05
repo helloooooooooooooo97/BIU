@@ -47,7 +47,6 @@ import {
 import type { WorkbenchTabMeta } from './workbench-stage-pane.tsx'
 import './workbench-home.css'
 
-const HOME_SECTION_STORAGE_KEY = 'biu:workbench-home-section'
 const COLLECTION_STAR_VIEW_ID = '__collection__'
 
 type HomeAddTab = 'all' | 'pages' | 'views' | 'agents' | 'catalog'
@@ -258,26 +257,6 @@ type UnifiedSearchEntry =
   | { kind: 'catalog'; offer: EnrichedOffer }
   | { kind: 'hit'; hit: SearchHit }
 
-function readHomeSection(): HomeSection {
-  if (typeof window === 'undefined') return 'home'
-  try {
-    const raw = window.localStorage.getItem(HOME_SECTION_STORAGE_KEY)
-    if (raw === 'catalog') return 'catalog'
-    return 'home'
-  } catch {
-    return 'home'
-  }
-}
-
-function writeHomeSection(section: HomeSection) {
-  if (typeof window === 'undefined') return
-  try {
-    window.localStorage.setItem(HOME_SECTION_STORAGE_KEY, section)
-  } catch {
-    // ignore storage errors
-  }
-}
-
 function greetingForHour(hour: number) {
   if (hour >= 5 && hour < 11) return '早上好'
   if (hour >= 11 && hour < 14) return '中午好'
@@ -480,18 +459,98 @@ export interface WorkbenchHomeProps {
     opts: { newTab?: boolean; split?: 'right' } | undefined,
     leafId: string,
   ) => void
+  onOpenDirectory?: (opts: { newTab?: boolean; split?: 'right' } | undefined, leafId: string) => void
 }
+
+export const WorkbenchDirectoryView = memo(function WorkbenchDirectoryView({
+  leafId,
+  homeOffers,
+  homeCatalogItems,
+  onPickOffer,
+}: {
+  leafId: string
+  homeOffers: WorkbenchTabMeta[]
+  homeCatalogItems: ShellInspectorCatalogItem[]
+  onPickOffer: (
+    item: WorkbenchTabMeta,
+    opts: { newTab?: boolean; split?: 'right' } | undefined,
+    leafId: string,
+  ) => void
+}) {
+  const enrichedOffers = useMemo<EnrichedOffer[]>(
+    () =>
+      homeOffers.map((item) => {
+        const meta = inspectorCollectionMeta(item.id, item.label, item.description)
+        return {
+          item,
+          path: meta.path,
+          group: meta.group,
+          description: meta.description,
+        }
+      }),
+    [homeOffers],
+  )
+
+  return (
+    <div className="workbench-home-catalog-stage" data-testid="workbench-directory-stage">
+      <InspectorHomeCatalog
+        items={homeCatalogItems}
+        onPick={(id, opts) => {
+          const hit = homeOffers.find((item) => item.id === id)
+          if (hit) onPickOffer(hit, opts, leafId)
+        }}
+        fallback={
+          <div className="inspector-empty-table-wrap">
+            <table className="inspector-empty-table" aria-label="数据目录">
+              <thead>
+                <tr>
+                  <th scope="col">数据项</th>
+                  <th scope="col">分类</th>
+                  <th scope="col">作用与说明</th>
+                </tr>
+              </thead>
+              <tbody>
+                {enrichedOffers.map((offer) => {
+                  const Icon = offer.item.Icon ?? Squares2X2Icon
+                  return (
+                    <tr
+                      key={offer.item.id}
+                      className="inspector-empty-row"
+                      onClick={(event) => {
+                        const newTab = event.metaKey || event.ctrlKey
+                        onPickOffer(offer.item, newTab ? { newTab: true } : undefined, leafId)
+                      }}
+                      data-testid={`inspector-empty-${offer.item.id}`}
+                    >
+                      <td className="inspector-empty-name">
+                        <span className="inspector-empty-name-in">
+                          <Icon className="size-4 shrink-0" />
+                          <span>{offer.item.label}</span>
+                        </span>
+                      </td>
+                      <td className="inspector-empty-group">{offer.group}</td>
+                      <td className="inspector-empty-desc">{offer.description}</td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        }
+      />
+    </div>
+  )
+})
 
 export const WorkbenchHome = memo(function WorkbenchHome({
   leafId,
   homeOffers,
-  homeCatalogItems,
   sessions,
   onNavigate,
   onPickOffer,
+  onOpenDirectory,
 }: WorkbenchHomeProps) {
   const workspaceProfile = useWorkspaceProfile()
-  const [section, setSection] = useState<HomeSection>(readHomeSection)
   const [query, setQuery] = useState('')
   const [scope, setScope] = useState<'all' | SearchKind>('all')
   const [activeIndex, setActiveIndex] = useState(0)
@@ -514,6 +573,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
   const [addTab, setAddTab] = useState<HomeAddTab>('all')
   const addBtnRef = useRef<HTMLButtonElement>(null)
   const addSearchInputRef = useRef<HTMLInputElement>(null)
+  const scrollRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const resultsRef = useRef<HTMLDivElement>(null)
 
@@ -537,7 +597,6 @@ export const WorkbenchHome = memo(function WorkbenchHome({
   }, [])
 
   useEffect(() => {
-    if (section !== 'home') return
     const ac = new AbortController()
     const fetchHomeFeed = async () => {
       try {
@@ -644,7 +703,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
     return () => {
       ac.abort()
     }
-  }, [reloadTick, section])
+  }, [reloadTick])
 
   // Hydrate title, emoji, and banner for starred records not already in recentPages
   const starredRecordsSig = useMemo(
@@ -652,7 +711,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
     [starredRecords],
   )
   useEffect(() => {
-    if (section !== 'home' || !starredRecords.length) return
+    if (!starredRecords.length) return
     const byPath = new Map<string, string[]>()
     for (const item of starredRecords) {
       const ids = byPath.get(item.path) ?? []
@@ -703,7 +762,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
     }
     void hydrate()
     return () => ac.abort()
-  }, [section, starredRecords, starredRecordsSig, reloadTick])
+  }, [starredRecords, starredRecordsSig, reloadTick])
 
   const enrichedOffers = useMemo<EnrichedOffer[]>(
     () =>
@@ -1145,12 +1204,20 @@ export const WorkbenchHome = memo(function WorkbenchHome({
     if (typeof node?.scrollIntoView === 'function') node.scrollIntoView({ block: 'nearest' })
   }, [clampedActive, isSearching, unifiedEntries.length])
 
-  const handleSelectSection = useCallback((next: HomeSection) => {
-    setSection(next)
-    writeHomeSection(next)
-    setActiveIndex(0)
-    setScope('all')
-  }, [])
+  const handleSelectSection = useCallback(
+    (next: HomeSection, event?: MouseEvent) => {
+      if (next === 'catalog') {
+        const newTab = Boolean(event?.metaKey || event?.ctrlKey)
+        onOpenDirectory?.(newTab ? { newTab: true } : undefined, leafId)
+        return
+      }
+      setActiveIndex(0)
+      setScope('all')
+      setQuery('')
+      scrollRef.current?.scrollTo?.({ top: 0, behavior: 'smooth' })
+    },
+    [leafId, onOpenDirectory],
+  )
 
   const clearSearch = useCallback(() => {
     setQuery('')
@@ -1485,10 +1552,10 @@ export const WorkbenchHome = memo(function WorkbenchHome({
 
   return (
     <div
-      className={`workbench-home${section === 'catalog' ? ' is-catalog-mode' : ''}`}
+      className="workbench-home"
       data-testid="workbench-home"
     >
-      {/* Left Floating Navigation Rail + Bottom Add Trigger (always on left; hides automatically on narrow edge collision) */}
+      {/* Left Floating Navigation Rail + Bottom Add Trigger (only on Home; hides automatically on narrow edge collision) */}
       <div className="workbench-home-rail-dock" data-testid="workbench-home-rail-dock">
         <nav
           className="workbench-home-rail"
@@ -1497,7 +1564,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
         >
           {HOME_RAIL_ITEMS.map((navItem) => {
             const NavIcon = navItem.Icon
-            const active = section === navItem.id
+            const active = navItem.id === 'home'
             return (
               <button
                 key={navItem.id}
@@ -1507,7 +1574,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
                 aria-label={navItem.label}
                 title={navItem.title}
                 data-testid={`workbench-home-nav-${navItem.id}`}
-                onClick={() => handleSelectSection(navItem.id)}
+                onClick={(event) => handleSelectSection(navItem.id, event)}
               >
                 <NavIcon className="size-4 shrink-0" aria-hidden />
               </button>
@@ -1679,53 +1746,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
         ) : null}
       </div>
 
-      {section === 'catalog' ? (
-        <div className="workbench-home-catalog-stage" data-testid="workbench-home-table-host">
-          <InspectorHomeCatalog
-            items={homeCatalogItems}
-            onPick={(id, opts) => {
-              const hit = homeOffers.find((item) => item.id === id)
-              if (hit) openOffer(hit, opts)
-            }}
-            fallback={
-              <div className="inspector-empty-table-wrap">
-                <table className="inspector-empty-table" aria-label="数据目录">
-                  <thead>
-                    <tr>
-                      <th scope="col">数据项</th>
-                      <th scope="col">分类</th>
-                      <th scope="col">作用与说明</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {enrichedOffers.map((offer) => {
-                      const Icon = offer.item.Icon ?? Squares2X2Icon
-                      return (
-                        <tr
-                          key={offer.item.id}
-                          className="inspector-empty-row"
-                          onClick={(event) => handleShortcutClick(event, offer.item)}
-                          data-testid={`inspector-empty-${offer.item.id}`}
-                        >
-                          <td className="inspector-empty-name">
-                            <span className="inspector-empty-name-in">
-                              <Icon className="size-4 shrink-0" />
-                              <span>{offer.item.label}</span>
-                            </span>
-                          </td>
-                          <td className="inspector-empty-group">{offer.group}</td>
-                          <td className="inspector-empty-desc">{offer.description}</td>
-                        </tr>
-                      )
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            }
-          />
-        </div>
-      ) : (
-        <div className="workbench-home-scroll">
+      <div className="workbench-home-scroll" ref={scrollRef}>
           <div className="workbench-home-inner">
             {/* 1. Notion Home Hero: Greeting + Minimal Unified Search Bar */}
             <header className="workbench-home-hero">
@@ -1912,7 +1933,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
                       className="workbench-home-subtle-btn"
                       title="打开完整数据目录表格"
                       data-testid="workbench-home-view-table"
-                      onClick={() => handleSelectSection('catalog')}
+                      onClick={(event) => handleSelectSection('catalog', event)}
                     >
                       <TableCellsIcon className="size-3.5 shrink-0" />
                       <span>表格目录</span>
@@ -2139,7 +2160,6 @@ export const WorkbenchHome = memo(function WorkbenchHome({
                 </section>
           </div>
         </div>
-      )}
     </div>
   )
 })

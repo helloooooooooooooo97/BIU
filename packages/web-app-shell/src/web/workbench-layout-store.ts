@@ -31,6 +31,7 @@ import {
 import type { TabContextMenuState } from './workbench-split-view.tsx'
 
 export const WORKBENCH_CATALOG_TAB_ID = 'catalog'
+export const WORKBENCH_DIRECTORY_TAB_ID = 'directory'
 const LOCAL_WORKBENCH_BIND_KEY = 'biu.inspector.bind'
 const SPLIT_TREE_STORAGE_PREFIX = 'biu.inspector.splitTree.'
 
