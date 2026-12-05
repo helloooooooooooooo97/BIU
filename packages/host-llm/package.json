@@ -8,6 +8,12 @@
   "exports": {
     ".": "./src/host/index.ts"
   },
+  "dependencies": {
+    "@ai-sdk/anthropic": "^4.0.115",
+    "@ai-sdk/deepseek": "^3.0.94",
+    "@ai-sdk/openai-compatible": "^3.0.100",
+    "ai": "^7.1.1"
+  },
   "peerDependencies": {
     "cordis": "4.0.0-rc.8"
   }

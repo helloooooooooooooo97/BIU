@@ -1,4 +1,29 @@
 import { Service, type Context } from 'cordis'
+import { createAnthropic } from '@ai-sdk/anthropic'
+import { createDeepSeek } from '@ai-sdk/deepseek'
+import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
+import {
+  APICallError,
+  InvalidResponseDataError,
+  TypeValidationError,
+  generateText,
+  jsonSchema,
+  streamText,
+  tool,
+  type FilePart,
+  type JSONSchema7,
+  type JSONValue,
+  type LanguageModel,
+  type LanguageModelUsage,
+  type ModelMessage,
+  type TextPart,
+  type ToolCallPart,
+  type ToolResultPart,
+  type ToolSet,
+} from 'ai'
+
+type ToolResultOutput = ToolResultPart['output']
+type JsonObject = { [key: string]: JSONValue | undefined }
 
 export type ChatProvider = 'deepseek' | 'openai' | 'anthropic'
 
@@ -75,6 +100,13 @@ export function resolveModelsListUrl(baseUrl: string | undefined, provider: Chat
   return provider === 'deepseek' ? 'https://api.deepseek.com/models' : 'https://api.openai.com/v1/models'
 }
 
+function resolveSdkBaseUrl(config: LlmConfig): string {
+  if (config.provider === 'anthropic') {
+    return resolveAnthropicMessagesUrl(config.baseUrl).replace(/\/messages$/i, '')
+  }
+  return resolveChatCompletionsUrl(config.baseUrl, config.provider).replace(/\/chat\/completions$/i, '')
+}
+
 export const DEFAULT_LLM_FIRST_BYTE_TIMEOUT_MS = 120_000
 export const DEFAULT_LLM_STREAM_IDLE_TIMEOUT_MS = 90_000
 export const DEFAULT_LLM_PROBE_TIMEOUT_MS = 15_000
@@ -130,13 +162,276 @@ function createTimeoutGuard(signal: AbortSignal | undefined, timeoutMs: number) 
   }
 }
 
+function wrapStreamWithGuards(
+  stream: ReadableStream<Uint8Array>,
+  options: {
+    signal?: AbortSignal
+    idleTimeoutMs: number
+    onIdleTimeout?: () => void
+  },
+): ReadableStream<Uint8Array> {
+  const { signal, idleTimeoutMs, onIdleTimeout } = options
+  let reader: ReadableStreamDefaultReader<Uint8Array> | null = null
+  let idleTimer: ReturnType<typeof setTimeout> | null = null
+  let idleTimedOut = false
+  let closed = false
+
+  const clearIdleTimer = () => {
+    if (idleTimer != null) {
+      clearTimeout(idleTimer)
+      idleTimer = null
+    }
+  }
+
+  let onAbort: (() => void) | null = null
+  const cleanup = () => {
+    closed = true
+    clearIdleTimer()
+    if (onAbort) {
+      signal?.removeEventListener('abort', onAbort)
+      onAbort = null
+    }
+    try {
+      reader?.releaseLock()
+    } catch {
+      /* already released */
+    }
+    reader = null
+  }
+
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      if (signal?.aborted) {
+        closed = true
+        controller.error(new Error('cancelled'))
+        return
+      }
+      reader = stream.getReader()
+      onAbort = () => {
+        if (closed) return
+        const currentReader = reader
+        cleanup()
+        void currentReader?.cancel().catch(() => undefined)
+        try {
+          controller.error(new Error('cancelled'))
+        } catch {
+          /* already errored or closed */
+        }
+      }
+      signal?.addEventListener('abort', onAbort, { once: true })
+    },
+    async pull(controller) {
+      if (closed || !reader) return
+      if (signal?.aborted) {
+        const currentReader = reader
+        cleanup()
+        void currentReader.cancel().catch(() => undefined)
+        controller.error(new Error('cancelled'))
+        return
+      }
+      if (idleTimeoutMs > 0) {
+        clearIdleTimer()
+        idleTimer = setTimeout(() => {
+          idleTimer = null
+          if (closed) return
+          idleTimedOut = true
+          onIdleTimeout?.()
+          const currentReader = reader
+          cleanup()
+          void currentReader?.cancel().catch(() => undefined)
+          try {
+            controller.error(new Error(`llm stream idle timeout after ${idleTimeoutMs}ms`))
+          } catch {
+            /* already errored or closed */
+          }
+        }, idleTimeoutMs)
+        idleTimer.unref?.()
+      }
+      try {
+        const { done, value } = await reader.read()
+        clearIdleTimer()
+        if (closed) return
+        if (idleTimedOut) {
+          cleanup()
+          controller.error(new Error(`llm stream idle timeout after ${idleTimeoutMs}ms`))
+          return
+        }
+        if (signal?.aborted) {
+          cleanup()
+          controller.error(new Error('cancelled'))
+          return
+        }
+        if (done) {
+          cleanup()
+          controller.close()
+          return
+        }
+        controller.enqueue(value)
+      } catch (error) {
+        clearIdleTimer()
+        if (closed) return
+        cleanup()
+        if (idleTimedOut) {
+          controller.error(new Error(`llm stream idle timeout after ${idleTimeoutMs}ms`))
+          return
+        }
+        if (signal?.aborted) {
+          controller.error(new Error('cancelled'))
+          return
+        }
+        controller.error(error)
+      }
+    },
+    cancel(reason) {
+      const currentReader = reader
+      cleanup()
+      return currentReader?.cancel(reason).catch(() => undefined)
+    },
+  })
+}
+
+interface GuardedFetchState {
+  firstByteTimedOut: boolean
+  idleTimedOut: boolean
+}
+
+function normalizeAnthropicSseChunk(
+  chunk: Uint8Array,
+  decoder: TextDecoder,
+  encoder: TextEncoder,
+  startedBlocks: Set<number>,
+): Uint8Array {
+  const text = decoder.decode(chunk, { stream: true })
+  if (!text.includes('content_block_')) return chunk
+  const normalized = text.replace(/^data:\s*(\{[^\r\n]+\})/gm, (full, rawJson: string) => {
+    try {
+      const evt = JSON.parse(rawJson) as { type?: string; index?: number; delta?: { type?: string } }
+      if (evt.type === 'content_block_start') {
+        const index = typeof evt.index === 'number' ? evt.index : 0
+        startedBlocks.add(index)
+        return evt.index === undefined ? `data: ${JSON.stringify({ ...evt, index })}` : full
+      }
+      if (evt.type === 'content_block_stop') {
+        const index = typeof evt.index === 'number' ? evt.index : 0
+        return evt.index === undefined ? `data: ${JSON.stringify({ ...evt, index })}` : full
+      }
+      if (evt.type === 'content_block_delta') {
+        const index = typeof evt.index === 'number' ? evt.index : 0
+        const eventLine = evt.index === undefined ? `data: ${JSON.stringify({ ...evt, index })}` : full
+        if (!startedBlocks.has(index)) {
+          startedBlocks.add(index)
+          const deltaType = evt.delta?.type
+          if (deltaType === 'text_delta' || deltaType === 'thinking_delta') {
+            const startBlock =
+              deltaType === 'thinking_delta' ? { type: 'thinking', thinking: '' } : { type: 'text', text: '' }
+            const startEvt = { type: 'content_block_start', index, content_block: startBlock }
+            return `data: ${JSON.stringify(startEvt)}\n\n${eventLine}`
+          }
+        }
+        return eventLine
+      }
+    } catch {
+      /* pass through unchanged */
+    }
+    return full
+  })
+  return normalized === text ? chunk : encoder.encode(normalized)
+}
+
+function createGuardedFetch(options: {
+  signal?: AbortSignal
+  firstByteTimeoutMs: number
+  idleTimeoutMs: number
+  provider?: ChatProvider
+}): { fetch: typeof fetch; state: GuardedFetchState } {
+  const state: GuardedFetchState = { firstByteTimedOut: false, idleTimedOut: false }
+  const guardedFetch: typeof fetch = async (input, init) => {
+    const requestSignal = init?.signal ?? options.signal
+    const guard = createTimeoutGuard(requestSignal, options.firstByteTimeoutMs)
+    let res: Response
+    try {
+      res = await globalThis.fetch(input, { ...init, signal: guard.signal })
+    } catch (error) {
+      if (guard.isTimedOut()) {
+        state.firstByteTimedOut = true
+        throw new APICallError({
+          message: `llm request timeout after ${options.firstByteTimeoutMs}ms`,
+          url: typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url,
+          requestBodyValues: undefined,
+          isRetryable: false,
+          cause: error,
+        })
+      }
+      if (options.signal?.aborted || requestSignal?.aborted) {
+        throw new Error('cancelled')
+      }
+      throw error
+    } finally {
+      guard.cleanup()
+    }
+
+    if (res.ok && res.body) {
+      let body: ReadableStream<Uint8Array> = res.body
+      if (options.idleTimeoutMs > 0 || options.signal) {
+        body = wrapStreamWithGuards(body, {
+          signal: options.signal,
+          idleTimeoutMs: options.idleTimeoutMs,
+          onIdleTimeout: () => {
+            state.idleTimedOut = true
+          },
+        })
+      }
+      if (options.provider === 'anthropic' && /text\/event-stream/i.test(res.headers.get('content-type') ?? '')) {
+        const decoder = new TextDecoder()
+        const encoder = new TextEncoder()
+        const startedBlocks = new Set<number>()
+        body = body.pipeThrough(
+          new TransformStream<Uint8Array, Uint8Array>({
+            transform(chunk, controller) {
+              controller.enqueue(normalizeAnthropicSseChunk(chunk, decoder, encoder, startedBlocks))
+            },
+          }),
+        )
+      }
+      if (body !== res.body) {
+        return new Response(body, {
+          status: res.status,
+          statusText: res.statusText,
+          headers: res.headers,
+        })
+      }
+    }
+    return res
+  }
+  return { fetch: guardedFetch, state }
+}
+
+function extractApiErrorDetail(error: unknown): string {
+  if (APICallError.isInstance(error)) {
+    if (error.responseBody) {
+      try {
+        const parsed = JSON.parse(error.responseBody) as { error?: { message?: string }; message?: string }
+        if (parsed.error?.message) return parsed.error.message
+        if (parsed.message) return parsed.message
+      } catch {
+        /* ignore non-JSON body */
+      }
+    }
+    if (error.message && !/^Failed to process error response/i.test(error.message)) {
+      return error.message
+    }
+    if (error.statusCode != null) return `HTTP ${error.statusCode}`
+  }
+  return error instanceof Error ? error.message : String(error)
+}
+
 export type LlmProbeResult =
   | { ok: true; latencyMs: number; detail: string }
   | { ok: false; latencyMs: number; detail: string }
 
 /**
- * 轻量连通性探测：优先 GET /models；失败则发一条极短非流式 chat。
- * Anthropic 走一条 max_tokens=1 的 Messages 请求。
+ * 轻量连通性探测：优先 GET /models；失败则通过 AI SDK 发一条极短非流式 chat。
+ * Anthropic 走一条 maxOutputTokens=1 的 Messages 请求。
  */
 export async function probeLlmConnection(
   config: LlmConfig,
@@ -150,41 +445,26 @@ export async function probeLlmConnection(
 
   const timeoutMs = resolveTimeoutMs(opts?.timeoutMs, 'BIU_LLM_PROBE_TIMEOUT_MS', DEFAULT_LLM_PROBE_TIMEOUT_MS)
   const guard = createTimeoutGuard(opts?.signal, timeoutMs)
+  const dynamicFetch: typeof fetch = (input, init) => globalThis.fetch(input, init)
 
   try {
     if (config.provider === 'anthropic') {
-      const url = resolveAnthropicMessagesUrl(config.baseUrl)
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: {
-          'x-api-key': apiKey,
-          'anthropic-version': '2023-06-01',
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({
-          model: config.model || 'claude-3-5-haiku-20241022',
-          max_tokens: 1,
-          messages: [{ role: 'user', content: 'ping' }],
-        }),
-        signal: guard.signal,
+      const modelId = config.model || 'claude-3-5-haiku-20241022'
+      const model = createSdkModel({ ...config, apiKey, model: modelId }, modelId, dynamicFetch)
+      await generateText({
+        model,
+        prompt: 'ping',
+        maxOutputTokens: 1,
+        maxRetries: 0,
+        abortSignal: guard.signal,
       })
       const latencyMs = Date.now() - started
-      if (!res.ok) {
-        let detail = `HTTP ${res.status}`
-        try {
-          const err = (await res.json()) as { error?: { message?: string } }
-          if (err.error?.message) detail = err.error.message
-        } catch {
-          /* ignore */
-        }
-        return { ok: false, latencyMs, detail }
-      }
       return { ok: true, latencyMs, detail: `Anthropic Messages · ${latencyMs}ms` }
     }
 
     // OpenAI 兼容：先试 /models
     const modelsUrl = resolveModelsListUrl(config.baseUrl, config.provider)
-    const listRes = await fetch(modelsUrl, {
+    const listRes = await globalThis.fetch(modelsUrl, {
       method: 'GET',
       headers: { authorization: `Bearer ${apiKey}`, accept: 'application/json' },
       signal: guard.signal,
@@ -205,36 +485,27 @@ export async function probeLlmConnection(
       }
     }
 
-    // /models 不可用时回退 chat/completions
-    const chatUrl = resolveChatCompletionsUrl(config.baseUrl, config.provider)
-    const chatRes = await fetch(chatUrl, {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${apiKey}`,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: config.model || 'gpt-4o-mini',
-        messages: [{ role: 'user', content: 'ping' }],
-        max_tokens: 1,
-        stream: false,
-      }),
-      signal: guard.signal,
-    })
-    const latencyMs = Date.now() - started
-    if (!chatRes.ok) {
-      let detail = `HTTP ${chatRes.status}`
-      try {
-        const err = (await chatRes.json()) as { error?: { message?: string } }
-        if (err.error?.message) detail = err.error.message
-      } catch {
-        /* ignore */
+    // /models 不可用时回退非流式 chat/completions（经 AI SDK generateText）
+    const modelId = config.model || 'gpt-4o-mini'
+    const model = createSdkModel({ ...config, apiKey, model: modelId }, modelId, dynamicFetch)
+    try {
+      await generateText({
+        model,
+        prompt: 'ping',
+        maxOutputTokens: 1,
+        maxRetries: 0,
+        abortSignal: guard.signal,
+      })
+      const latencyMs = Date.now() - started
+      return { ok: true, latencyMs, detail: `chat/completions · ${latencyMs}ms` }
+    } catch (error) {
+      if (guard.isTimedOut()) {
+        return { ok: false, latencyMs: Date.now() - started, detail: `probe timeout after ${timeoutMs}ms` }
       }
-      // 附带 /models 失败信息，便于排查
-      detail = `${detail}（/models → ${listRes.status}）`
+      const latencyMs = Date.now() - started
+      const detail = `${extractApiErrorDetail(error)}（/models → ${listRes.status}）`
       return { ok: false, latencyMs, detail }
     }
-    return { ok: true, latencyMs, detail: `chat/completions · ${latencyMs}ms` }
   } catch (error) {
     const latencyMs = Date.now() - started
     if (guard.isTimedOut()) {
@@ -247,7 +518,7 @@ export async function probeLlmConnection(
     return {
       ok: false,
       latencyMs,
-      detail: error instanceof Error ? error.message : String(error),
+      detail: extractApiErrorDetail(error),
     }
   } finally {
     guard.cleanup()
@@ -273,6 +544,7 @@ export interface LlmMessage {
 
 /** 视觉模型认 png/jpeg/gif/webp。svg+xml、bmp、裸 http 相对路径都会被 DeepSeek 打回 unsupported image。 */
 const VISION_DATA_URL = /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,/i
+const IMAGE_DATA_URL_PARTS = /^data:(image\/(?:png|jpeg|jpg|gif|webp));base64,([A-Za-z0-9+/=\s]+)$/i
 
 export function isVisionImageUrl(url: string): boolean {
   return VISION_DATA_URL.test(String(url ?? '').trim())
@@ -307,7 +579,11 @@ function dropUnsupportedImages(content: LlmMessageContent | undefined): LlmMessa
 }
 
 export function messagesHaveImages(messages: LlmMessage[]): boolean {
-  return messages.some((message) => hasImageContent(message.content) || (Array.isArray(message.content) && message.content.some((part) => part.type === 'image_url')))
+  return messages.some(
+    (message) =>
+      hasImageContent(message.content) ||
+      (Array.isArray(message.content) && message.content.some((part) => part.type === 'image_url')),
+  )
 }
 
 const OMITTED_USER_IMAGE = '（图片已省略：模型拒收该格式）'
@@ -445,8 +721,8 @@ function flattenToolImages(messages: LlmMessage[]): { messages: LlmMessage[]; so
     if (message.role === 'tool') {
       const images = imagePartsFromContent(message.content)
       if (images.length || Array.isArray(message.content)) {
-        const tool = copySeqs(message, { ...message, content: textFromContent(message.content) })
-        out.push(tool)
+        const toolMsg = copySeqs(message, { ...message, content: textFromContent(message.content) })
+        out.push(toolMsg)
         sources.push([index])
         if (images.length) pendingFrom.push(index)
         pending.push(...images)
@@ -469,19 +745,28 @@ export function flattenToolImagesForChatCompletions(messages: LlmMessage[]): Llm
   return flattenToolImages(messages).messages
 }
 
-function anthropicImageBlock(url: string): Record<string, unknown> | null {
-  const data = /^data:(image\/(?:png|jpeg|jpg|gif|webp));base64,([A-Za-z0-9+/=\s]+)$/i.exec(url)
+function parseImageUrl(url: string): { kind: 'base64'; mediaType: string; data: string } | { kind: 'url'; url: string } | null {
+  const data = IMAGE_DATA_URL_PARTS.exec(url)
   if (data) {
-    const media = data[1]!.toLowerCase() === 'image/jpg' ? 'image/jpeg' : data[1]!.toLowerCase()
-    return {
-      type: 'image',
-      source: { type: 'base64', media_type: media, data: data[2]!.replace(/\s+/g, '') },
-    }
+    const mediaType = data[1]!.toLowerCase() === 'image/jpg' ? 'image/jpeg' : data[1]!.toLowerCase()
+    return { kind: 'base64', mediaType, data: data[2]!.replace(/\s+/g, '') }
   }
   if (/^https?:\/\//i.test(url)) {
-    return { type: 'image', source: { type: 'url', url } }
+    return { kind: 'url', url }
   }
   return null
+}
+
+function anthropicImageBlock(url: string): Record<string, unknown> | null {
+  const parsed = parseImageUrl(url)
+  if (!parsed) return null
+  if (parsed.kind === 'base64') {
+    return {
+      type: 'image',
+      source: { type: 'base64', media_type: parsed.mediaType, data: parsed.data },
+    }
+  }
+  return { type: 'image', source: { type: 'url', url: parsed.url } }
 }
 
 /** OpenAI image_url → Anthropic image / text 块；tool 角色包成 tool_result。 */
@@ -565,8 +850,20 @@ export function parseProviderUsage(raw: unknown): LlmUsage | undefined {
   const output = num(u.completion_tokens ?? u.output_tokens ?? u.outputTokens)
   if (input == null && output == null) return undefined
   const total = num(u.total_tokens ?? u.totalTokens)
+  const promptDetails =
+    u.prompt_tokens_details && typeof u.prompt_tokens_details === 'object'
+      ? (u.prompt_tokens_details as Record<string, unknown>)
+      : undefined
+  const inputDetails =
+    u.inputTokenDetails && typeof u.inputTokenDetails === 'object'
+      ? (u.inputTokenDetails as Record<string, unknown>)
+      : undefined
   const cacheRead = num(
-    u.prompt_cache_hit_tokens ?? u.cache_read_input_tokens ?? u.cacheReadTokens,
+    u.prompt_cache_hit_tokens ??
+      u.cache_read_input_tokens ??
+      u.cacheReadTokens ??
+      promptDetails?.cached_tokens ??
+      inputDetails?.cacheReadTokens,
   )
   return {
     inputTokens: input ?? 0,
@@ -580,339 +877,137 @@ function num(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
 }
 
-interface StreamToolAcc {
-  id: string
-  name: string
-  arguments: string
-}
-
-/** 解析 OpenAI/DeepSeek chat.completions SSE；`[DONE]` 结束。不引入 eventsource-parser。 */
-export async function consumeChatCompletionSse(
-  stream: ReadableStream<Uint8Array>,
-  options: {
-    onDelta?: (text: string) => void | Promise<void>
-    onReasoningDelta?: (text: string) => void | Promise<void>
-    onToolDelta?: (call: { id: string; name: string; arguments: string }) => void | Promise<void>
-    signal?: AbortSignal
-    idleTimeoutMs?: number
-  } = {},
-): Promise<AssistantReply> {
-  const reader = stream.getReader()
-  const decoder = new TextDecoder()
-  let buffer = ''
-  let content = ''
-  let usage: LlmUsage | undefined
-  const tools = new Map<number, StreamToolAcc>()
-  let sawDone = false
-  const idleTimeoutMs = resolveTimeoutMs(
-    options.idleTimeoutMs,
-    'BIU_LLM_STREAM_IDLE_TIMEOUT_MS',
-    DEFAULT_LLM_STREAM_IDLE_TIMEOUT_MS,
-  )
-  let idleTimedOut = false
-  let idleTimer: ReturnType<typeof setTimeout> | null = null
-
-  const clearIdleTimer = () => {
-    if (idleTimer != null) {
-      clearTimeout(idleTimer)
-      idleTimer = null
-    }
+function toLlmUsage(usage: LanguageModelUsage | undefined): LlmUsage | undefined {
+  if (!usage) return undefined
+  const input = num(usage.inputTokens)
+  const output = num(usage.outputTokens)
+  if (input == null && output == null) {
+    return parseProviderUsage(usage.raw)
   }
-
-  const readNext = async () => {
-    if (idleTimeoutMs <= 0) return reader.read()
-    clearIdleTimer()
-    idleTimer = setTimeout(() => {
-      idleTimer = null
-      idleTimedOut = true
-      void reader.cancel().catch(() => undefined)
-    }, idleTimeoutMs)
-    idleTimer.unref?.()
-    try {
-      return await reader.read()
-    } finally {
-      clearIdleTimer()
-    }
-  }
-
-  const onAbort = () => {
-    clearIdleTimer()
-    void reader.cancel().catch(() => undefined)
-  }
-  options.signal?.addEventListener('abort', onAbort, { once: true })
-
-  try {
-    while (true) {
-      if (options.signal?.aborted) throw new Error('cancelled')
-      const { done, value } = await readNext()
-      if (idleTimedOut) throw new Error(`llm stream idle timeout after ${idleTimeoutMs}ms`)
-      if (done) break
-      buffer += decoder.decode(value, { stream: true })
-      const lines = buffer.split(/\r?\n/)
-      buffer = lines.pop() ?? ''
-      for (const line of lines) {
-        const payload = sseDataLine(line)
-        if (payload === undefined) continue
-        if (payload === '[DONE]') {
-          sawDone = true
-          break
-        }
-        let chunk: {
-          choices?: Array<{
-            delta?: {
-              content?: string | null
-              reasoning_content?: string | null
-              reasoning?: string | null
-              tool_calls?: Array<{
-                index?: number
-                id?: string
-                function?: { name?: string; arguments?: string }
-              }>
-            }
-          }>
-          usage?: unknown
-          error?: { message?: string }
-        }
-        try {
-          chunk = JSON.parse(payload) as typeof chunk
-        } catch {
-          continue
-        }
-        if (chunk.error?.message) throw new Error(chunk.error.message)
-        const delta = chunk.choices?.[0]?.delta
-        const reasoning = delta?.reasoning_content ?? delta?.reasoning
-        if (typeof reasoning === 'string' && reasoning.length) {
-          await options.onReasoningDelta?.(reasoning)
-        }
-        const text = delta?.content
-        if (typeof text === 'string' && text.length) {
-          content += text
-          await options.onDelta?.(text)
-        }
-        for (const call of delta?.tool_calls ?? []) {
-          const index = typeof call.index === 'number' ? call.index : 0
-          const acc = tools.get(index) ?? { id: '', name: '', arguments: '' }
-          if (call.id) acc.id = call.id
-          if (call.function?.name) acc.name = call.function.name
-          if (!acc.id && acc.name) acc.id = `call_${index}_${Math.random().toString(36).slice(2, 10)}`
-          if (typeof call.function?.arguments === 'string') acc.arguments += call.function.arguments
-          tools.set(index, acc)
-          if (acc.id && acc.name) await options.onToolDelta?.({ id: acc.id, name: acc.name, arguments: acc.arguments })
-        }
-        const nextUsage = parseProviderUsage(chunk.usage)
-        if (nextUsage) usage = nextUsage
-      }
-      if (sawDone) break
-    }
-  } catch (error) {
-    if (idleTimedOut) throw new Error(`llm stream idle timeout after ${idleTimeoutMs}ms`)
-    throw error
-  } finally {
-    clearIdleTimer()
-    options.signal?.removeEventListener('abort', onAbort)
-    reader.releaseLock()
-  }
-
-  if (idleTimedOut) throw new Error(`llm stream idle timeout after ${idleTimeoutMs}ms`)
-  if (options.signal?.aborted) throw new Error('cancelled')
-
-  const toolCalls: ToolCall[] = [...tools.entries()]
-    .sort((a, b) => a[0] - b[0])
-    .map(([, call]) => ({
-      id: call.id || `call_${Math.random().toString(36).slice(2, 10)}`,
-      name: call.name,
-      arguments: call.arguments || '{}',
-    }))
-    .filter((call) => call.name)
-
+  const total = num(usage.totalTokens)
+  const raw = usage.raw && typeof usage.raw === 'object' ? (usage.raw as Record<string, unknown>) : undefined
+  const rawDetails =
+    raw?.prompt_tokens_details && typeof raw.prompt_tokens_details === 'object'
+      ? (raw.prompt_tokens_details as Record<string, unknown>)
+      : undefined
+  const hasExplicitCache =
+    raw != null &&
+    ('prompt_cache_hit_tokens' in raw ||
+      'cache_read_input_tokens' in raw ||
+      'cacheReadTokens' in raw ||
+      (rawDetails != null && 'cached_tokens' in rawDetails))
+  const sdkCacheRead = num(usage.inputTokenDetails?.cacheReadTokens)
+  const cacheRead = sdkCacheRead != null && (sdkCacheRead > 0 || hasExplicitCache) ? sdkCacheRead : undefined
   return {
-    content: content || null,
-    toolCalls,
-    ...(usage ? { usage } : {}),
+    inputTokens: input ?? 0,
+    outputTokens: output ?? 0,
+    ...(total != null ? { totalTokens: total } : {}),
+    ...(cacheRead != null ? { cacheReadTokens: cacheRead } : {}),
   }
 }
 
-function sseDataLine(line: string): string | undefined {
-  if (!line.startsWith('data:')) return undefined
-  return line.slice(5).replace(/^ /, '')
-}
-
-class OpenAiCompatLlm implements LlmClient {
-  constructor(private config: LlmConfig) {}
-
-  async chat(
-    messages: LlmMessage[],
-    tools: unknown[] = [],
-    signal?: AbortSignal,
-    options?: ChatOptions,
-  ): Promise<AssistantReply> {
-    const url = resolveChatCompletionsUrl(this.config.baseUrl, this.config.provider)
-    // 仅 deepseek provider 支持自动路由到视觉模型；openai/anthropic 保持配置原状。
-    const payload = flattenToolImagesForChatCompletions(messages)
-    const hasImage = payload.some((m) => hasImageContent(m.content))
-    const model =
-      this.config.provider === 'deepseek' && hasImage
-        ? DEEPSEEK_VISION_MODEL
-        : this.config.model
-    const body: Record<string, unknown> = {
-      model,
-      messages: payload,
-      stream: true,
-      stream_options: { include_usage: true },
-    }
-    if (tools.length) {
-      body.tools = tools
-      body.tool_choice = 'auto'
-    }
-    attachProviderOptions(body, this.config, 'openai-compat')
-    const firstByteTimeoutMs = resolveTimeoutMs(
-      options?.firstByteTimeoutMs,
-      'BIU_LLM_FIRST_BYTE_TIMEOUT_MS',
-      DEFAULT_LLM_FIRST_BYTE_TIMEOUT_MS,
-    )
-    const guard = createTimeoutGuard(signal, firstByteTimeoutMs)
-    let res: Response
-    try {
-      res = await fetch(url, {
-        method: 'POST',
-        headers: {
-          authorization: `Bearer ${this.config.apiKey}`,
-          'content-type': 'application/json',
-          accept: 'text/event-stream',
-        },
-        body: JSON.stringify(body),
-        signal: guard.signal,
-      })
-      if (!res.ok) {
-        let detail = `llm http ${res.status}`
-        try {
-          const err = (await res.json()) as { error?: { message?: string } }
-          if (err.error?.message) detail = err.error.message
-        } catch {
-          /* ignore */
-        }
-        throw new Error(detail)
+function convertOpenAiCompatUsage(
+  usage:
+    | {
+        prompt_tokens?: number | null
+        completion_tokens?: number | null
+        total_tokens?: number | null
+        prompt_tokens_details?: { cached_tokens?: number | null; cache_write_tokens?: number | null } | null
+        completion_tokens_details?: { reasoning_tokens?: number | null } | null
+        [key: string]: unknown
       }
-    } catch (error) {
-      if (guard.isTimedOut()) throw new Error(`llm request timeout after ${firstByteTimeoutMs}ms`)
-      if (signal?.aborted) throw new Error('cancelled')
-      throw error
-    } finally {
-      guard.cleanup()
+    | null
+    | undefined,
+) {
+  if (usage == null) {
+    return {
+      inputTokens: { total: undefined, noCache: undefined, cacheRead: undefined, cacheWrite: undefined },
+      outputTokens: { total: undefined, text: undefined, reasoning: undefined },
     }
-    if (!res.body) throw new Error('llm stream missing body')
-    return consumeChatCompletionSse(res.body, {
-      onDelta: options?.onDelta,
-      onReasoningDelta: options?.onReasoningDelta,
-      onToolDelta: options?.onToolDelta,
-      signal,
-      idleTimeoutMs: options?.idleTimeoutMs,
-    })
+  }
+  const promptTokens = usage.prompt_tokens ?? 0
+  const completionTokens = usage.completion_tokens ?? 0
+  const rawCacheHit = usage.prompt_cache_hit_tokens
+  const cacheReadTokens =
+    usage.prompt_tokens_details?.cached_tokens ?? (typeof rawCacheHit === 'number' ? rawCacheHit : 0)
+  const cacheWriteTokens = usage.prompt_tokens_details?.cache_write_tokens ?? undefined
+  const reasoningTokens = usage.completion_tokens_details?.reasoning_tokens ?? 0
+  return {
+    inputTokens: {
+      total: promptTokens,
+      noCache: Math.max(0, promptTokens - cacheReadTokens - (cacheWriteTokens ?? 0)),
+      cacheRead: cacheReadTokens,
+      cacheWrite: cacheWriteTokens,
+    },
+    outputTokens: {
+      total: completionTokens,
+      text: Math.max(0, completionTokens - reasoningTokens),
+      reasoning: reasoningTokens,
+    },
+    raw: usage as JsonObject,
   }
 }
 
-/**
- * Anthropic Messages API（/v1/messages，SSE）。请求体与事件格式均不同于 OpenAI 兼容接口：
- *  - 鉴权用 `x-api-key` + `anthropic-version` 头，不带 `authorization: Bearer`；
- *  - 顶层字段 `system`（字符串，放 system 消息）、`max_tokens`；
- *  - 工具参数通过 `content_block_delta` 里的 `input_json_delta.partial_json` 增量累积；
- *  - 结束由 `message_stop` 标志，无 `[DONE]`。
- */
-class AnthropicLlm implements LlmClient {
-  constructor(private config: LlmConfig) {}
-
-  async chat(
-    messages: LlmMessage[],
-    tools: unknown[] = [],
-    signal?: AbortSignal,
-    options?: ChatOptions,
-  ): Promise<AssistantReply> {
-    const endpoint = resolveAnthropicMessagesUrl(this.config.baseUrl)
-    const system = messages
-      .filter((m) => m.role === 'system')
-      .map((m) => m.content ?? '')
-      .filter((c) => c)
-      .join('\n\n')
-    const body: Record<string, unknown> = {
-      model: this.config.model,
-      max_tokens: 4096,
-      ...(system ? { system } : {}),
-      messages: messages
-        .filter((m) => m.role !== 'system')
-        .map((m) => ({
-          role: m.role === 'tool' ? 'user' : m.role,
-          ...(m.content && !m.tool_call_id && !m.tool_calls?.length ? { content: toAnthropicContent(m.content) } : {}),
-          ...(m.tool_call_id ? { content: toAnthropicContent(m.content, m.tool_call_id) } : {}),
-          ...(m.tool_calls?.length
-            ? {
-                content: m.tool_calls.map((call) => ({
-                  type: 'tool_use' as const,
-                  id: call.id,
-                  name: call.function.name,
-                  input: parseToolJson(call.function.arguments),
-                })),
-              }
-            : {}),
-        })),
-      stream: true,
-    }
-    if (tools.length) {
-      body.tools = tools.map((item) => {
-        const fn = (item as { function?: { name: string; description?: string; parameters?: unknown } })
-          .function
-        return {
-          name: fn?.name ?? 'unknown',
-          description: fn?.description ?? '',
-          input_schema: (fn?.parameters as Record<string, unknown>) ?? { type: 'object', properties: {} },
-        }
-      })
-    }
-    attachProviderOptions(body, this.config, 'anthropic')
-    const firstByteTimeoutMs = resolveTimeoutMs(
-      options?.firstByteTimeoutMs,
-      'BIU_LLM_FIRST_BYTE_TIMEOUT_MS',
-      DEFAULT_LLM_FIRST_BYTE_TIMEOUT_MS,
-    )
-    const guard = createTimeoutGuard(signal, firstByteTimeoutMs)
-    let res: Response
-    try {
-      res = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          'x-api-key': this.config.apiKey,
-          'anthropic-version': '2023-06-01',
-          'content-type': 'application/json',
-          accept: 'text/event-stream',
-        },
-        body: JSON.stringify(body),
-        signal: guard.signal,
-      })
-      if (!res.ok) {
-        let detail = `llm http ${res.status}`
-        try {
-          const err = (await res.json()) as { error?: { message?: string } }
-          if (err.error?.message) detail = err.error.message
-        } catch {
-          /* ignore */
-        }
-        throw new Error(detail)
-      }
-    } catch (error) {
-      if (guard.isTimedOut()) throw new Error(`llm request timeout after ${firstByteTimeoutMs}ms`)
-      if (signal?.aborted) throw new Error('cancelled')
-      throw error
-    } finally {
-      guard.cleanup()
-    }
-    if (!res.body) throw new Error('llm stream missing body')
-    return consumeMessagesSse(res.body, {
-      onDelta: options?.onDelta,
-      onReasoningDelta: options?.onReasoningDelta,
-      onToolDelta: options?.onToolDelta,
-      signal,
-      idleTimeoutMs: options?.idleTimeoutMs,
+function createSdkModel(config: LlmConfig, modelId: string, fetchFn: typeof fetch): LanguageModel {
+  const baseURL = resolveSdkBaseUrl(config)
+  if (config.provider === 'anthropic') {
+    const anthropic = createAnthropic({
+      apiKey: config.apiKey,
+      baseURL,
+      fetch: fetchFn,
     })
+    return anthropic(modelId)
   }
+  if (config.provider === 'deepseek') {
+    const deepseek = createDeepSeek({
+      apiKey: config.apiKey,
+      baseURL,
+      fetch: fetchFn,
+    })
+    return deepseek.chat(modelId)
+  }
+  const openaiCompat = createOpenAICompatible({
+    name: 'openai',
+    apiKey: config.apiKey,
+    baseURL,
+    includeUsage: true,
+    fetch: fetchFn,
+    supportedUrls: () => ({ 'image/*': [/^https?:\/\/.*/i] }),
+    transformRequestBody: (args) => {
+      attachProviderOptions(args, config, 'openai-compat')
+      return args
+    },
+    convertUsage: convertOpenAiCompatUsage,
+  })
+  return openaiCompat.chatModel(modelId)
+}
+
+function buildSdkProviderOptions(
+  config: LlmConfig,
+): Parameters<typeof streamText>[0]['providerOptions'] {
+  if (config.provider === 'anthropic') {
+    if (config.thinking === 'enabled') {
+      return { anthropic: { thinking: { type: 'enabled', budgetTokens: 10_000 } } }
+    }
+    if (config.thinking === 'disabled') {
+      return { anthropic: { thinking: { type: 'disabled' } } }
+    }
+    return undefined
+  }
+  if (config.provider === 'deepseek') {
+    if (config.thinking === 'disabled') {
+      return { deepseek: { thinking: { type: 'disabled' } } }
+    }
+    const opts: JsonObject = {}
+    if (config.thinking === 'enabled') {
+      opts.thinking = { type: 'enabled' }
+    }
+    if (config.reasoningEffort === 'high' || config.reasoningEffort === 'max') {
+      opts.reasoningEffort = config.reasoningEffort
+    }
+    return Object.keys(opts).length ? { deepseek: opts } : undefined
+  }
+  return undefined
 }
 
 function parseToolJson(text: string): unknown {
@@ -924,8 +1019,311 @@ function parseToolJson(text: string): unknown {
   }
 }
 
-/** 解析 Anthropic Messages SSE：text（text_delta）+ 工具参数（input_json_delta）累积。 */
-async function consumeMessagesSse(
+function toSdkUserContent(content: LlmMessageContent | undefined): string | Array<TextPart | FilePart> {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return content == null ? '' : String(content)
+  const parts: Array<TextPart | FilePart> = []
+  for (const part of content) {
+    if (part.type === 'text') {
+      parts.push({ type: 'text', text: part.text })
+    } else if (part.type === 'image_url') {
+      const parsed = parseImageUrl(part.image_url.url)
+      if (!parsed) continue
+      if (parsed.kind === 'base64') {
+        parts.push({ type: 'file', data: parsed.data, mediaType: parsed.mediaType })
+      } else {
+        parts.push({ type: 'file', data: new URL(parsed.url), mediaType: 'image/*' })
+      }
+    }
+  }
+  return parts.length ? parts : ''
+}
+
+function toSdkToolResultOutput(content: LlmMessageContent | undefined, protocol: 'openai-compat' | 'anthropic'): ToolResultOutput {
+  if (protocol === 'anthropic' && Array.isArray(content)) {
+    const items: Extract<ToolResultOutput, { type: 'content' }>['value'] = []
+    for (const part of content) {
+      if (part.type === 'text') {
+        if (part.text) items.push({ type: 'text', text: part.text })
+      } else if (part.type === 'image_url') {
+        const parsed = parseImageUrl(part.image_url.url)
+        if (!parsed) continue
+        if (parsed.kind === 'base64') {
+          items.push({
+            type: 'file',
+            data: { type: 'data', data: parsed.data },
+            mediaType: parsed.mediaType,
+          })
+        } else {
+          items.push({
+            type: 'file',
+            data: { type: 'url', url: new URL(parsed.url) },
+            mediaType: 'image/*',
+          })
+        }
+      }
+    }
+    if (items.length) return { type: 'content', value: items }
+    return { type: 'text', value: '' }
+  }
+  return { type: 'text', value: textFromContent(content) }
+}
+
+function toSdkPrompt(
+  messages: LlmMessage[],
+  protocol: 'openai-compat' | 'anthropic',
+): { instructions?: string; messages: ModelMessage[] } {
+  const systemParts: string[] = []
+  const out: ModelMessage[] = []
+  const toolNameById = new Map<string, string>()
+  let pendingToolResults: ToolResultPart[] = []
+
+  const flushTools = () => {
+    if (!pendingToolResults.length) return
+    out.push({ role: 'tool', content: pendingToolResults })
+    pendingToolResults = []
+  }
+
+  for (const m of messages) {
+    if (m.role === 'system') {
+      const text = textFromContent(m.content)
+      if (text) systemParts.push(text)
+      continue
+    }
+    if (m.role === 'tool') {
+      const toolCallId = m.tool_call_id ?? ''
+      const toolName = toolNameById.get(toolCallId) ?? 'unknown'
+      pendingToolResults.push({
+        type: 'tool-result',
+        toolCallId,
+        toolName,
+        output: toSdkToolResultOutput(m.content, protocol),
+      })
+      continue
+    }
+    flushTools()
+    if (m.role === 'assistant') {
+      if (m.tool_calls?.length) {
+        const parts: Array<TextPart | ToolCallPart> = []
+        const text = textFromContent(m.content)
+        if (text) parts.push({ type: 'text', text })
+        for (const call of m.tool_calls) {
+          toolNameById.set(call.id, call.function.name)
+          parts.push({
+            type: 'tool-call',
+            toolCallId: call.id,
+            toolName: call.function.name,
+            input: parseToolJson(call.function.arguments),
+          })
+        }
+        out.push({ role: 'assistant', content: parts })
+      } else {
+        out.push({ role: 'assistant', content: textFromContent(m.content) })
+      }
+      continue
+    }
+    out.push({ role: 'user', content: toSdkUserContent(m.content) })
+  }
+  flushTools()
+
+  const instructions = systemParts.join('\n\n')
+  return {
+    ...(instructions ? { instructions } : {}),
+    messages: out.length ? out : [{ role: 'user', content: '' }],
+  }
+}
+
+function toSdkTools(tools: unknown[]): ToolSet | undefined {
+  if (!tools.length) return undefined
+  const toolSet: ToolSet = {}
+  for (const item of tools) {
+    const fn = (item as { function?: { name?: string; description?: string; parameters?: unknown } })?.function
+    const toolName = fn?.name?.trim()
+    if (!toolName) continue
+    toolSet[toolName] = tool({
+      ...(fn?.description ? { description: fn.description } : {}),
+      inputSchema: jsonSchema((fn?.parameters as JSONSchema7) ?? { type: 'object', properties: {} }),
+    })
+  }
+  return Object.keys(toolSet).length ? toolSet : undefined
+}
+
+interface StreamToolAcc {
+  id: string
+  name: string
+  arguments: string
+  emittedDelta: boolean
+}
+
+function isIgnorableStreamError(error: unknown): boolean {
+  if (InvalidResponseDataError.isInstance(error) && /ended without a finish reason/i.test(error.message)) {
+    return true
+  }
+  if (TypeValidationError.isInstance(error)) {
+    return true
+  }
+  return false
+}
+
+async function consumeSdkStream(
+  result: ReturnType<typeof streamText>,
+  options: {
+    onDelta?: (text: string) => void | Promise<void>
+    onReasoningDelta?: (text: string) => void | Promise<void>
+    onToolDelta?: (call: { id: string; name: string; arguments: string }) => void | Promise<void>
+    signal?: AbortSignal
+    fetchState?: GuardedFetchState
+    firstByteTimeoutMs?: number
+    idleTimeoutMs?: number
+  },
+): Promise<AssistantReply> {
+  let content = ''
+  let usage: LlmUsage | undefined
+  const tools = new Map<string, StreamToolAcc>()
+  let streamError: unknown
+
+  try {
+    for await (const part of result.fullStream) {
+      if (options.signal?.aborted) throw new Error('cancelled')
+      switch (part.type) {
+        case 'reasoning-delta': {
+          if (part.text) {
+            await options.onReasoningDelta?.(part.text)
+          }
+          break
+        }
+        case 'text-delta': {
+          if (part.text) {
+            content += part.text
+            await options.onDelta?.(part.text)
+          }
+          break
+        }
+        case 'tool-input-start': {
+          const acc: StreamToolAcc = {
+            id: part.id,
+            name: part.toolName,
+            arguments: '',
+            emittedDelta: false,
+          }
+          tools.set(part.id, acc)
+          break
+        }
+        case 'tool-input-delta': {
+          const acc = tools.get(part.id)
+          if (acc) {
+            acc.arguments += part.delta
+            acc.emittedDelta = true
+            if (acc.id && acc.name) {
+              await options.onToolDelta?.({ id: acc.id, name: acc.name, arguments: acc.arguments })
+            }
+          }
+          break
+        }
+        case 'tool-input-end': {
+          const acc = tools.get(part.id)
+          if (acc && !acc.emittedDelta && acc.id && acc.name) {
+            acc.emittedDelta = true
+            await options.onToolDelta?.({ id: acc.id, name: acc.name, arguments: acc.arguments })
+          }
+          break
+        }
+        case 'tool-call': {
+          const existing = tools.get(part.toolCallId)
+          if (existing) {
+            if (!existing.name) existing.name = part.toolName
+            if (!existing.arguments && part.input !== undefined) {
+              existing.arguments = typeof part.input === 'string' ? part.input : JSON.stringify(part.input)
+            }
+            if (!existing.emittedDelta && existing.id && existing.name) {
+              existing.emittedDelta = true
+              await options.onToolDelta?.({
+                id: existing.id,
+                name: existing.name,
+                arguments: existing.arguments,
+              })
+            }
+          } else {
+            const args =
+              part.input === undefined
+                ? '{}'
+                : typeof part.input === 'string'
+                  ? part.input
+                  : JSON.stringify(part.input)
+            tools.set(part.toolCallId, {
+              id: part.toolCallId,
+              name: part.toolName,
+              arguments: args,
+              emittedDelta: true,
+            })
+            if (part.toolCallId && part.toolName) {
+              await options.onToolDelta?.({ id: part.toolCallId, name: part.toolName, arguments: args })
+            }
+          }
+          break
+        }
+        case 'finish-step': {
+          const nextUsage = toLlmUsage(part.usage)
+          if (nextUsage) usage = nextUsage
+          break
+        }
+        case 'finish': {
+          const nextUsage = toLlmUsage(part.totalUsage)
+          if (nextUsage) usage = nextUsage
+          break
+        }
+        case 'abort': {
+          throw new Error('cancelled')
+        }
+        case 'error': {
+          if (!isIgnorableStreamError(part.error)) {
+            streamError = part.error
+          }
+          break
+        }
+      }
+      if (streamError !== undefined) break
+    }
+  } catch (error) {
+    if (options.fetchState?.idleTimedOut) {
+      throw new Error(`llm stream idle timeout after ${options.idleTimeoutMs}ms`)
+    }
+    if (options.fetchState?.firstByteTimedOut) {
+      throw new Error(`llm request timeout after ${options.firstByteTimeoutMs}ms`)
+    }
+    if (options.signal?.aborted) throw new Error('cancelled')
+    throw new Error(extractApiErrorDetail(error))
+  }
+
+  if (options.fetchState?.idleTimedOut) {
+    throw new Error(`llm stream idle timeout after ${options.idleTimeoutMs}ms`)
+  }
+  if (options.fetchState?.firstByteTimedOut) {
+    throw new Error(`llm request timeout after ${options.firstByteTimeoutMs}ms`)
+  }
+  if (options.signal?.aborted) throw new Error('cancelled')
+  if (streamError !== undefined) {
+    const detail = extractApiErrorDetail(streamError)
+    throw streamError instanceof Error && streamError.message === detail ? streamError : new Error(detail)
+  }
+
+  const toolCalls: ToolCall[] = [...tools.values()]
+    .filter((call) => call.name)
+    .map((call) => ({
+      id: call.id || `call_${Math.random().toString(36).slice(2, 10)}`,
+      name: call.name,
+      arguments: call.arguments.trim() || '{}',
+    }))
+
+  return {
+    content: content || null,
+    toolCalls,
+    ...(usage ? { usage } : {}),
+  }
+}
+
+/** 解析 OpenAI/DeepSeek chat.completions SSE；经 Vercel AI SDK `@ai-sdk/openai-compatible` 解析流。 */
+export async function consumeChatCompletionSse(
   stream: ReadableStream<Uint8Array>,
   options: {
     onDelta?: (text: string) => void | Promise<void>
@@ -935,141 +1333,117 @@ async function consumeMessagesSse(
     idleTimeoutMs?: number
   } = {},
 ): Promise<AssistantReply> {
-  const reader = stream.getReader()
-  const decoder = new TextDecoder()
-  let buffer = ''
-  let content = ''
-  let usage: LlmUsage | undefined
-  const toolBlocks: Array<{ id?: string; name?: string; input: string }> = []
-  let sawStop = false
+  if (options.signal?.aborted) {
+    void stream.cancel().catch(() => undefined)
+    throw new Error('cancelled')
+  }
   const idleTimeoutMs = resolveTimeoutMs(
     options.idleTimeoutMs,
     'BIU_LLM_STREAM_IDLE_TIMEOUT_MS',
     DEFAULT_LLM_STREAM_IDLE_TIMEOUT_MS,
   )
-  let idleTimedOut = false
-  let idleTimer: ReturnType<typeof setTimeout> | null = null
+  const fetchState: GuardedFetchState = { firstByteTimedOut: false, idleTimedOut: false }
+  const wrapped = wrapStreamWithGuards(stream, {
+    signal: options.signal,
+    idleTimeoutMs,
+    onIdleTimeout: () => {
+      fetchState.idleTimedOut = true
+    },
+  })
+  const mockFetch: typeof fetch = async () =>
+    new Response(wrapped, {
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+    })
 
-  const clearIdleTimer = () => {
-    if (idleTimer != null) {
-      clearTimeout(idleTimer)
-      idleTimer = null
-    }
-  }
+  const compat = createOpenAICompatible({
+    name: 'openai',
+    baseURL: 'https://sse.local/v1',
+    includeUsage: true,
+    fetch: mockFetch,
+    convertUsage: convertOpenAiCompatUsage,
+  })
+  const result = streamText({
+    model: compat.chatModel('compat'),
+    prompt: 'stream',
+    maxRetries: 0,
+    abortSignal: options.signal,
+    onError: () => {},
+  })
 
-  const readNext = async () => {
-    if (idleTimeoutMs <= 0) return reader.read()
-    clearIdleTimer()
-    idleTimer = setTimeout(() => {
-      idleTimer = null
-      idleTimedOut = true
-      void reader.cancel().catch(() => undefined)
-    }, idleTimeoutMs)
-    idleTimer.unref?.()
-    try {
-      return await reader.read()
-    } finally {
-      clearIdleTimer()
-    }
-  }
+  return consumeSdkStream(result, {
+    onDelta: options.onDelta,
+    onReasoningDelta: options.onReasoningDelta,
+    onToolDelta: options.onToolDelta,
+    signal: options.signal,
+    fetchState,
+    idleTimeoutMs,
+  })
+}
 
-  const onAbort = () => {
-    clearIdleTimer()
-    void reader.cancel().catch(() => undefined)
-  }
-  options.signal?.addEventListener('abort', onAbort, { once: true })
+class SdkLlmClient implements LlmClient {
+  constructor(private config: LlmConfig) {}
 
-  try {
-    while (true) {
-      if (options.signal?.aborted) throw new Error('cancelled')
-      const { done, value } = await readNext()
-      if (idleTimedOut) throw new Error(`llm stream idle timeout after ${idleTimeoutMs}ms`)
-      if (done) break
-      buffer += decoder.decode(value, { stream: true })
-      const lines = buffer.split(/\r?\n/)
-      buffer = lines.pop() ?? ''
-      for (const line of lines) {
-        if (!line.startsWith('data:')) continue
-        const payloadLine = line.slice(5).trim()
-        if (!payloadLine) continue
-        let evt: Record<string, unknown>
-        try {
-          evt = JSON.parse(payloadLine) as Record<string, unknown>
-        } catch {
-          continue
-        }
-        switch (evt.type) {
-          case 'message_start': {
-            const message = evt.message as { usage?: unknown } | undefined
-            const nextUsage = parseProviderUsage(message?.usage)
-            if (nextUsage) usage = nextUsage
-            break
-          }
-          case 'message_delta': {
-            const nextUsage = parseProviderUsage(evt.usage)
-            if (nextUsage) usage = nextUsage
-            break
-          }
-          case 'content_block_start': {
-            const block = evt.content_block as { type?: string; id?: string; name?: string } | undefined
-            if (block?.type === 'tool_use') {
-              const id = block.id || (block.name ? `call_${toolBlocks.length}_${Math.random().toString(36).slice(2, 10)}` : undefined)
-              toolBlocks.push({ id, name: block.name, input: '' })
-              if (id && block.name) {
-                await options.onToolDelta?.({ id, name: block.name, arguments: '' })
-              }
-            }
-            break
-          }
-          case 'content_block_delta': {
-            const delta = evt.delta as { type?: string; text?: string; partial_json?: string; thinking?: string } | undefined
-            if (delta?.type === 'text_delta' && typeof delta.text === 'string' && delta.text.length) {
-              content += delta.text
-              await options.onDelta?.(delta.text)
-            } else if (delta?.type === 'thinking_delta' && typeof delta.thinking === 'string' && delta.thinking.length) {
-              await options.onReasoningDelta?.(delta.thinking)
-            } else if (delta?.type === 'input_json_delta' && typeof delta.partial_json === 'string') {
-              const last = toolBlocks[toolBlocks.length - 1]
-              if (last) {
-                last.input += delta.partial_json
-                if (last.id && last.name) {
-                  await options.onToolDelta?.({ id: last.id, name: last.name, arguments: last.input })
-                }
-              }
-            }
-            break
-          }
-          case 'message_stop':
-            sawStop = true
-            break
-        }
-      }
-      if (sawStop) break
-    }
-  } catch (error) {
-    if (idleTimedOut) throw new Error(`llm stream idle timeout after ${idleTimeoutMs}ms`)
-    throw error
-  } finally {
-    clearIdleTimer()
-    options.signal?.removeEventListener('abort', onAbort)
-    reader.releaseLock()
-  }
+  async chat(
+    messages: LlmMessage[],
+    tools: unknown[] = [],
+    signal?: AbortSignal,
+    options?: ChatOptions,
+  ): Promise<AssistantReply> {
+    if (signal?.aborted) throw new Error('cancelled')
 
-  if (idleTimedOut) throw new Error(`llm stream idle timeout after ${idleTimeoutMs}ms`)
-  if (options.signal?.aborted) throw new Error('cancelled')
+    const protocol: 'openai-compat' | 'anthropic' =
+      this.config.provider === 'anthropic' ? 'anthropic' : 'openai-compat'
+    const normalizedMessages =
+      protocol === 'openai-compat' ? flattenToolImagesForChatCompletions(messages) : messages
+    // 仅 deepseek provider 支持自动路由到视觉模型；openai/anthropic 保持配置原状。
+    const hasImage = protocol === 'openai-compat' && normalizedMessages.some((m) => hasImageContent(m.content))
+    const modelId =
+      this.config.provider === 'deepseek' && hasImage ? DEEPSEEK_VISION_MODEL : this.config.model
 
-  const toolCalls: ToolCall[] = toolBlocks
-    .filter((block) => block.name)
-    .map((block) => ({
-      id: block.id || `call_${Math.random().toString(36).slice(2, 10)}`,
-      name: block.name ?? '',
-      arguments: block.input.trim() || '{}',
-    }))
+    const firstByteTimeoutMs = resolveTimeoutMs(
+      options?.firstByteTimeoutMs,
+      'BIU_LLM_FIRST_BYTE_TIMEOUT_MS',
+      DEFAULT_LLM_FIRST_BYTE_TIMEOUT_MS,
+    )
+    const idleTimeoutMs = resolveTimeoutMs(
+      options?.idleTimeoutMs,
+      'BIU_LLM_STREAM_IDLE_TIMEOUT_MS',
+      DEFAULT_LLM_STREAM_IDLE_TIMEOUT_MS,
+    )
 
-  return {
-    content: content || null,
-    toolCalls,
-    ...(usage ? { usage } : {}),
+    const { fetch: guardedFetch, state: fetchState } = createGuardedFetch({
+      signal,
+      firstByteTimeoutMs,
+      idleTimeoutMs,
+      provider: this.config.provider,
+    })
+
+    const model = createSdkModel(this.config, modelId, guardedFetch)
+    const prompt = toSdkPrompt(normalizedMessages, protocol)
+    const toolSet = toSdkTools(tools)
+    const providerOptions = buildSdkProviderOptions(this.config)
+
+    const result = streamText({
+      model,
+      ...(prompt.instructions ? { instructions: prompt.instructions } : {}),
+      messages: prompt.messages,
+      ...(toolSet ? { tools: toolSet, toolChoice: 'auto' as const } : {}),
+      ...(protocol === 'anthropic' ? { maxOutputTokens: 4096 } : {}),
+      ...(providerOptions ? { providerOptions } : {}),
+      abortSignal: signal,
+      onError: () => {},
+    })
+
+    return consumeSdkStream(result, {
+      onDelta: options?.onDelta,
+      onReasoningDelta: options?.onReasoningDelta,
+      onToolDelta: options?.onToolDelta,
+      signal,
+      fetchState,
+      firstByteTimeoutMs,
+      idleTimeoutMs,
+    })
   }
 }
 
@@ -1092,10 +1466,7 @@ export class LlmService extends Service {
 
   forConfig(config: LlmConfig): LlmClient {
     const ctx = this.ctx
-    const client =
-      config.provider === 'anthropic'
-        ? new AnthropicLlm(config)
-        : new OpenAiCompatLlm(config)
+    const client = new SdkLlmClient(config)
     return {
       chat: async (messages, tools = [], signal, options) => {
         const started = performance.now()
