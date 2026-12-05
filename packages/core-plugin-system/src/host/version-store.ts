@@ -137,10 +137,25 @@ type CachedIndexEntry = {
 export class PluginVersionStore {
   private readonly indexCache = new BoundedMap<string, CachedIndexEntry>(MAX_INDEX_CACHE_ENTRIES)
   private readonly verifiedReleaseDirs = new Set<string>()
+  private readonly pluginLocks = new Map<string, Promise<void>>()
   private dirWatcher: FSWatcher | null = null
   private watcherAttempted = false
 
   constructor(readonly versionsDir: string) {}
+
+  private withPluginLock<T>(pluginId: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.pluginLocks.get(pluginId) ?? Promise.resolve()
+    const next = prev.then(fn, fn)
+    const tail = next.then(
+      () => undefined,
+      () => undefined,
+    )
+    this.pluginLocks.set(pluginId, tail)
+    void tail.finally(() => {
+      if (this.pluginLocks.get(pluginId) === tail) this.pluginLocks.delete(pluginId)
+    })
+    return next
+  }
 
   private ensureWatcher() {
     if (this.dirWatcher || this.watcherAttempted) return
@@ -348,50 +363,53 @@ export class PluginVersionStore {
     opts?: { actorId?: string; note?: string; now?: number },
   ): Promise<{ created: boolean; entry: SourceSnapshotEntry } | null> {
     if (!isSafePluginId(pluginId) || !(await pathExists(sandboxDir))) return null
-    const { sourceHash, files, totalBytes } = await computeSourceTreeHash(sandboxDir)
-    if (files.length === 0) return null
-    const index = structuredClone(await this.readIndexAsync(pluginId))
-    const dest = this.sourceDir(pluginId, sourceHash)
-    const existing = index.sources.find((item) => item.sourceHash === sourceHash)
-    const destExists = await pathExists(dest)
-    if (existing && destExists) {
-      return { created: false, entry: existing }
-    }
-    if (!destExists) {
-      const staging = `${dest}.tmp-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
-      await mkdir(staging, { recursive: true })
-      try {
-        for (const item of files) {
-          const target = join(staging, item.rel)
-          await mkdir(dirname(target), { recursive: true })
-          await cp(item.full, target)
-        }
-        await mkdir(dirname(dest), { recursive: true })
-        await rm(dest, { recursive: true, force: true })
-        await cp(staging, dest, { recursive: true })
-      } finally {
-        await rm(staging, { recursive: true, force: true })
+    return this.withPluginLock(pluginId, async () => {
+      if (!(await pathExists(sandboxDir))) return null
+      const { sourceHash, files, totalBytes } = await computeSourceTreeHash(sandboxDir)
+      if (files.length === 0) return null
+      const index = structuredClone(await this.readIndexAsync(pluginId))
+      const dest = this.sourceDir(pluginId, sourceHash)
+      const existing = index.sources.find((item) => item.sourceHash === sourceHash)
+      const destExists = await pathExists(dest)
+      if (existing && destExists) {
+        return { created: false, entry: existing }
       }
-    }
-    if (existing) {
-      return { created: false, entry: existing }
-    }
-    const seq = index.nextSourceSeq
-    const entry: SourceSnapshotEntry = {
-      seq,
-      label: `s${seq}`,
-      sourceHash,
-      createdAt: opts?.now ?? Date.now(),
-      ...(opts?.actorId ? { actorId: opts.actorId } : {}),
-      fileCount: files.length,
-      bytes: totalBytes,
-      files: files.map((f) => f.rel),
-      ...(opts?.note ? { note: opts.note } : {}),
-    }
-    index.nextSourceSeq = seq + 1
-    index.sources.push(entry)
-    await this.writeIndexAsync(index)
-    return { created: true, entry }
+      if (!destExists) {
+        const staging = `${dest}.tmp-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
+        await mkdir(staging, { recursive: true })
+        try {
+          for (const item of files) {
+            const target = join(staging, item.rel)
+            await mkdir(dirname(target), { recursive: true })
+            await cp(item.full, target)
+          }
+          await mkdir(dirname(dest), { recursive: true })
+          await rm(dest, { recursive: true, force: true })
+          await cp(staging, dest, { recursive: true })
+        } finally {
+          await rm(staging, { recursive: true, force: true })
+        }
+      }
+      if (existing) {
+        return { created: false, entry: existing }
+      }
+      const seq = index.nextSourceSeq
+      const entry: SourceSnapshotEntry = {
+        seq,
+        label: `s${seq}`,
+        sourceHash,
+        createdAt: opts?.now ?? Date.now(),
+        ...(opts?.actorId ? { actorId: opts.actorId } : {}),
+        fileCount: files.length,
+        bytes: totalBytes,
+        files: files.map((f) => f.rel),
+        ...(opts?.note ? { note: opts.note } : {}),
+      }
+      index.nextSourceSeq = seq + 1
+      index.sources.push(entry)
+      await this.writeIndexAsync(index)
+      return { created: true, entry }
+    })
   }
 
   /** 按打包产物哈希归档不可变发布版本：相同 codeHash 幂等复用，不刷重复版本号。 */
@@ -413,72 +431,74 @@ export class PluginVersionStore {
     if (!isSafeHash(codeHash)) throw new Error(`invalid release hash: ${codeHash}`)
     if (!(await pathExists(packedDir))) throw new Error(`packed dir not found: ${packedDir}`)
 
-    const index = structuredClone(await this.readIndexAsync(pluginId))
-    const dest = this.releaseDir(pluginId, codeHash)
-    const existing = index.releases.find((item) => item.codeHash === codeHash)
-    const destHealthy =
-      !opts.moveSource &&
-      (await pathExists(dest)) &&
-      (await pathExists(join(dest, 'manifest.json'))) &&
-      ((await pathExists(join(dest, 'web.js'))) || (await pathExists(join(dest, 'host.js'))))
+    return this.withPluginLock(pluginId, async () => {
+      if (!(await pathExists(packedDir))) throw new Error(`packed dir not found: ${packedDir}`)
+      const index = structuredClone(await this.readIndexAsync(pluginId))
+      const dest = this.releaseDir(pluginId, codeHash)
+      const existing = index.releases.find((item) => item.codeHash === codeHash)
+      const destHealthy =
+        (await pathExists(dest)) &&
+        (await pathExists(join(dest, 'manifest.json'))) &&
+        ((await pathExists(join(dest, 'web.js'))) || (await pathExists(join(dest, 'host.js'))))
 
-    if (!destHealthy) {
-      await mkdir(dirname(dest), { recursive: true })
-      await rm(dest, { recursive: true, force: true })
-      if (opts.moveSource) {
-        try {
-          await rename(packedDir, dest)
-        } catch (err) {
-          if ((err as NodeJS.ErrnoException)?.code !== 'EXDEV') throw err
-          await cp(packedDir, dest, { recursive: true })
-          await rm(packedDir, { recursive: true, force: true })
-        }
-      } else {
-        const staging = `${dest}.tmp-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
-        await mkdir(staging, { recursive: true })
-        try {
-          for (const name of await readdir(packedDir)) {
-            if (SKIP_RELEASE_NAMES.has(name)) continue
-            await cp(join(packedDir, name), join(staging, name), { recursive: true })
+      if (!destHealthy) {
+        await mkdir(dirname(dest), { recursive: true })
+        await rm(dest, { recursive: true, force: true })
+        if (opts.moveSource) {
+          try {
+            await rename(packedDir, dest)
+          } catch (err) {
+            if ((err as NodeJS.ErrnoException)?.code !== 'EXDEV') throw err
+            await cp(packedDir, dest, { recursive: true })
+            await rm(packedDir, { recursive: true, force: true })
           }
-          await rename(staging, dest)
-        } catch (error) {
-          await rm(staging, { recursive: true, force: true })
-          throw error
+        } else {
+          const staging = `${dest}.tmp-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
+          await mkdir(staging, { recursive: true })
+          try {
+            for (const name of await readdir(packedDir)) {
+              if (SKIP_RELEASE_NAMES.has(name)) continue
+              await cp(join(packedDir, name), join(staging, name), { recursive: true })
+            }
+            await rename(staging, dest)
+          } catch (error) {
+            await rm(staging, { recursive: true, force: true })
+            throw error
+          }
         }
+      } else if (opts.moveSource && resolve(packedDir) !== resolve(dest)) {
+        await rm(packedDir, { recursive: true, force: true })
       }
-    } else if (opts.moveSource && resolve(packedDir) !== resolve(dest)) {
-      await rm(packedDir, { recursive: true, force: true })
-    }
-    if (existing) {
+      if (existing) {
+        this.rememberReleaseDir(dest)
+        return { created: false, entry: existing, dir: dest }
+      }
+      const [files, hasWeb, hasHost] = await Promise.all([
+        collectFiles(dest, SKIP_DIRS),
+        pathExists(join(dest, 'web.js')),
+        pathExists(join(dest, 'host.js')),
+      ])
+      const bytes = files.reduce((sum, f) => sum + f.bytes, 0)
+      const seq = index.nextReleaseSeq
+      const entry: ReleaseSnapshotEntry = {
+        seq,
+        label: `v${seq}`,
+        codeHash,
+        ...(opts.sourceHash ? { sourceHash: opts.sourceHash } : {}),
+        createdAt: opts.now ?? Date.now(),
+        ...(opts.actorId ? { actorId: opts.actorId } : {}),
+        hasWeb,
+        hasHost,
+        bytes,
+        manifest: opts.manifest,
+        ...(opts.note ? { note: opts.note } : {}),
+      }
+      index.nextReleaseSeq = seq + 1
+      index.releases.push(entry)
+      await this.writeIndexAsync(index)
       this.rememberReleaseDir(dest)
-      return { created: false, entry: existing, dir: dest }
-    }
-    const [files, hasWeb, hasHost] = await Promise.all([
-      collectFiles(dest, SKIP_DIRS),
-      pathExists(join(dest, 'web.js')),
-      pathExists(join(dest, 'host.js')),
-    ])
-    const bytes = files.reduce((sum, f) => sum + f.bytes, 0)
-    const seq = index.nextReleaseSeq
-    const entry: ReleaseSnapshotEntry = {
-      seq,
-      label: `v${seq}`,
-      codeHash,
-      ...(opts.sourceHash ? { sourceHash: opts.sourceHash } : {}),
-      createdAt: opts.now ?? Date.now(),
-      ...(opts.actorId ? { actorId: opts.actorId } : {}),
-      hasWeb,
-      hasHost,
-      bytes,
-      manifest: opts.manifest,
-      ...(opts.note ? { note: opts.note } : {}),
-    }
-    index.nextReleaseSeq = seq + 1
-    index.releases.push(entry)
-    await this.writeIndexAsync(index)
-    this.rememberReleaseDir(dest)
-    return { created: true, entry, dir: dest }
+      return { created: true, entry, dir: dest }
+    })
   }
 
   private pickReleaseEntry(index: PluginVersionIndex, versionOrHash?: string): ReleaseSnapshotEntry | undefined {
@@ -601,7 +621,7 @@ export class PluginVersionStore {
     const rootName = `${pluginId}-${resolved.entry.label}-${resolved.entry.codeHash}`
     const zipEntries: ZipEntry[] = []
     for (const item of files) {
-      if (opts?.includeHost === false && item.rel === 'host.js') continue
+      if (opts?.includeHost === false && item.rel.toLowerCase() === 'host.js') continue
       zipEntries.push({
         path: `${rootName}/${item.rel}`,
         data: await readFile(item.full),
@@ -678,16 +698,18 @@ export class PluginVersionStore {
     active: boolean,
     opts?: { reason?: string; by?: string; now?: number },
   ): Promise<TakedownRecord> {
-    const index = structuredClone(await this.readIndexAsync(pluginId))
-    const record: TakedownRecord = {
-      active,
-      reason: String(opts?.reason ?? '').trim(),
-      by: String(opts?.by ?? '').trim(),
-      at: opts?.now ?? Date.now(),
-    }
-    index.takedown = record
-    await this.writeIndexAsync(index)
-    return record
+    return this.withPluginLock(pluginId, async () => {
+      const index = structuredClone(await this.readIndexAsync(pluginId))
+      const record: TakedownRecord = {
+        active,
+        reason: String(opts?.reason ?? '').trim(),
+        by: String(opts?.by ?? '').trim(),
+        at: opts?.now ?? Date.now(),
+      }
+      index.takedown = record
+      await this.writeIndexAsync(index)
+      return record
+    })
   }
 
   setPublicRelease(pluginId: string, codeHash: string, approved: boolean) {
@@ -706,18 +728,20 @@ export class PluginVersionStore {
   }
 
   async setPublicReleaseAsync(pluginId: string, codeHash: string, approved: boolean) {
-    const index = structuredClone(await this.readIndexAsync(pluginId))
-    const set = new Set(index.publicReleases ?? [])
-    const clean = codeHash.trim().toLowerCase()
-    if (approved) {
-      if (isSafeHash(clean)) set.add(clean)
-    } else if (clean) {
-      set.delete(clean)
-    } else {
-      set.clear()
-    }
-    index.publicReleases = [...set]
-    await this.writeIndexAsync(index)
+    return this.withPluginLock(pluginId, async () => {
+      const index = structuredClone(await this.readIndexAsync(pluginId))
+      const set = new Set(index.publicReleases ?? [])
+      const clean = codeHash.trim().toLowerCase()
+      if (approved) {
+        if (isSafeHash(clean)) set.add(clean)
+      } else if (clean) {
+        set.delete(clean)
+      } else {
+        set.clear()
+      }
+      index.publicReleases = [...set]
+      await this.writeIndexAsync(index)
+    })
   }
 
   getPublicReleaseHashes(pluginId: string): string[] {
@@ -747,20 +771,22 @@ export class PluginVersionStore {
   }
 
   async markReleaseBuiltinAsync(pluginId: string, codeHash: string) {
-    const index = structuredClone(await this.readIndexAsync(pluginId))
-    const hit = index.releases.find((r) => r.codeHash === codeHash)
-    if (hit) {
-      hit.manifest = { ...hit.manifest, builtin: true }
-      await this.writeIndexAsync(index)
-    }
-    const manifestFile = join(this.releaseDir(pluginId, codeHash), 'manifest.json')
-    try {
-      const raw = JSON.parse(await readFile(manifestFile, 'utf8')) as Record<string, unknown>
-      raw.builtin = true
-      await writeFile(manifestFile, `${JSON.stringify(raw, null, 2)}\n`)
-    } catch {
-      /* ignore */
-    }
+    return this.withPluginLock(pluginId, async () => {
+      const index = structuredClone(await this.readIndexAsync(pluginId))
+      const hit = index.releases.find((r) => r.codeHash === codeHash)
+      if (hit) {
+        hit.manifest = { ...hit.manifest, builtin: true }
+        await this.writeIndexAsync(index)
+      }
+      const manifestFile = join(this.releaseDir(pluginId, codeHash), 'manifest.json')
+      try {
+        const raw = JSON.parse(await readFile(manifestFile, 'utf8')) as Record<string, unknown>
+        raw.builtin = true
+        await writeFile(manifestFile, `${JSON.stringify(raw, null, 2)}\n`)
+      } catch {
+        /* ignore */
+      }
+    })
   }
 
   listPluginIdsWithReleases(): string[] {

@@ -46,11 +46,11 @@ export interface WorkerBootData {
 export type HostToWorkerMessage =
   | { type: 'rpc:response'; id: number; ok: true; result: unknown }
   | { type: 'rpc:response'; id: number; ok: false; error: SerializedWorkerError }
-  | { type: 'invoke:route'; id: number; handlerId: number; req: SerializedHttpRequest }
-  | { type: 'invoke:tool'; id: number; handlerId: number; args: Record<string, unknown> }
-  | { type: 'invoke:tool-abort'; id: number }
+  | { type: 'invoke:route'; id: string; handlerId: number; req: SerializedHttpRequest }
+  | { type: 'invoke:tool'; id: string; handlerId: number; args: Record<string, unknown> }
+  | { type: 'invoke:tool-abort'; id: string }
   | { type: 'ping'; id: number }
-  | { type: 'shutdown'; id: number }
+  | { type: 'shutdown'; id: string }
 
 export type WorkerToHostMessage =
   | { type: 'boot:ready'; name?: string; inject?: string[] }
@@ -61,12 +61,12 @@ export type WorkerToHostMessage =
       service: string
       method: string
       args: unknown[]
-      invocationId?: number
+      invocationId?: string
     }
-  | { type: 'invoke:response'; id: number; ok: true; result: unknown }
-  | { type: 'invoke:response'; id: number; ok: false; error: SerializedWorkerError }
+  | { type: 'invoke:response'; id: string; ok: true; result: unknown }
+  | { type: 'invoke:response'; id: string; ok: false; error: SerializedWorkerError }
   | { type: 'pong'; id: number }
-  | { type: 'dispose:done'; id: number }
+  | { type: 'dispose:done'; id: string }
   | { type: 'log'; level: 'info' | 'warn' | 'error' | 'debug'; scope: string; args: string[] }
 
 class WorkerCapabilityError extends Error {
@@ -198,7 +198,7 @@ if (data && data.port) {
 
   const allowedServices = new Set(allowedList)
   const blockedBroadcastTypes = new Set(blockedBroadcastList)
-  const invocationIdStorage = new AsyncLocalStorage<number>()
+  const invocationIdStorage = new AsyncLocalStorage<string>()
 
   let nextRpcId = 1
   let nextHandlerId = 1
@@ -215,7 +215,7 @@ if (data && data.port) {
   >()
   const routeHandlers = new Map<number, (route: unknown) => unknown | Promise<unknown>>()
   const toolHandlers = new Map<number, (args: Record<string, unknown>, signal: AbortSignal) => unknown | Promise<unknown>>()
-  const activeToolAborts = new Map<number, AbortController>()
+  const activeToolAborts = new Map<string, AbortController>()
   const localEffects: Array<() => unknown | Promise<unknown>> = []
 
   const post = (msg: WorkerToHostMessage) => {
@@ -407,9 +407,6 @@ if (data && data.port) {
       originOf(name: string) {
         return rpcCall('tools', 'originOf', [name])
       },
-      invoke(name: string, args: Record<string, unknown>) {
-        return rpcCall('tools', 'invoke', [name, args])
-      },
     },
     {
       get(target, prop) {
@@ -560,7 +557,7 @@ if (data && data.port) {
     },
   })
 
-  async function handleRouteInvoke(id: number, handlerId: number, req: SerializedHttpRequest) {
+  async function handleRouteInvoke(id: string, handlerId: number, req: SerializedHttpRequest) {
     const handler = routeHandlers.get(handlerId)
     if (!handler) {
       post({
@@ -662,7 +659,7 @@ if (data && data.port) {
     }
   }
 
-  async function handleToolInvoke(id: number, handlerId: number, args: Record<string, unknown>) {
+  async function handleToolInvoke(id: string, handlerId: number, args: Record<string, unknown>) {
     const execute = toolHandlers.get(handlerId)
     if (!execute) {
       post({
@@ -685,7 +682,7 @@ if (data && data.port) {
     }
   }
 
-  async function handleShutdown(id: number) {
+  async function handleShutdown(id: string) {
     for (const ac of activeToolAborts.values()) {
       ac.abort()
     }

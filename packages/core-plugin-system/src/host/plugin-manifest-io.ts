@@ -1,6 +1,6 @@
 import { hostPluginDevDir, hostPluginDir, hostPluginVersionsDir } from '@biu/host-plugin-loader/env'
-import { existsSync, readFileSync } from 'node:fs'
-import { access, cp, mkdir, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { existsSync, readFileSync, type Dirent } from 'node:fs'
+import { access, cp, lstat, mkdir, readdir, readFile, readlink, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -47,6 +47,45 @@ export function normalizeSandboxRelPath(raw: string): string {
   return parts.join('/')
 }
 
+async function verifyPathInsideRealRoot(
+  target: string,
+  realRoot: string,
+  rawRel: string,
+  depth = 0,
+): Promise<void> {
+  if (depth > 16) {
+    throw new Error(`invalid sandbox file path: ${rawRel}`)
+  }
+  let st: Awaited<ReturnType<typeof lstat>> | null = null
+  try {
+    st = await lstat(target)
+  } catch (err) {
+    if (!isNotFound(err)) throw new Error(`invalid sandbox file path: ${rawRel}`)
+  }
+  if (st) {
+    if (st.isSymbolicLink()) {
+      const linkDest = await readlink(target)
+      const parentReal = await realpath(dirname(target))
+      const nextTarget = resolve(parentReal, linkDest)
+      if (nextTarget !== realRoot && !nextTarget.startsWith(`${realRoot}${sep}`)) {
+        throw new Error(`invalid sandbox file path: ${rawRel}`)
+      }
+      await verifyPathInsideRealRoot(nextTarget, realRoot, rawRel, depth + 1)
+      return
+    }
+    const real = await realpath(target)
+    if (real !== realRoot && !real.startsWith(`${realRoot}${sep}`)) {
+      throw new Error(`invalid sandbox file path: ${rawRel}`)
+    }
+    return
+  }
+  const parent = dirname(target)
+  if (parent === target) {
+    throw new Error(`invalid sandbox file path: ${rawRel}`)
+  }
+  await verifyPathInsideRealRoot(parent, realRoot, rawRel, depth + 1)
+}
+
 export async function resolveSafeSandboxFileAsync(
   sandboxDir: string,
   rawRel: string,
@@ -64,15 +103,19 @@ export async function resolveSafeSandboxFileAsync(
   }
   if (await pathExists(rootAbs)) {
     const realRoot = await realpath(rootAbs)
-    let probe = (await pathExists(full)) ? full : dirname(full)
-    while (probe && probe !== dirname(probe) && !(await pathExists(probe))) {
-      probe = dirname(probe)
-    }
-    if (await pathExists(probe)) {
-      const realProbe = await realpath(probe)
-      if (realProbe !== realRoot && !realProbe.startsWith(`${realRoot}${sep}`)) {
-        throw new Error(`invalid sandbox file path: ${rawRel}`)
+    const parts = rel.split('/')
+    let cur = rootAbs
+    for (const part of parts) {
+      cur = join(cur, part)
+      let existsEntry = false
+      try {
+        await lstat(cur)
+        existsEntry = true
+      } catch (err) {
+        if (!isNotFound(err)) throw new Error(`invalid sandbox file path: ${rawRel}`)
       }
+      if (!existsEntry) break
+      await verifyPathInsideRealRoot(cur, realRoot, rawRel)
     }
   }
   return { rel, full }
@@ -132,7 +175,28 @@ export async function copyPackedMedia(sandbox: string, dest: string) {
   }
 }
 
-/** 已安装插件代码短版本：host.js 与 web.js 按文件名顺序一起 SHA-1，取前 12 位。 */
+async function collectAssetFilesForHash(dir: string, prefix = ''): Promise<Array<{ rel: string; full: string }>> {
+  let entries: Dirent[]
+  try {
+    entries = await readdir(dir, { withFileTypes: true })
+  } catch (error) {
+    if (isNotFound(error)) return []
+    throw error
+  }
+  const out: Array<{ rel: string; full: string }> = []
+  for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name
+    const full = join(dir, entry.name)
+    if (entry.isDirectory()) {
+      out.push(...(await collectAssetFilesForHash(full, rel)))
+    } else if (entry.isFile()) {
+      out.push({ rel, full })
+    }
+  }
+  return out
+}
+
+/** 已安装插件内容短版本：host.js / web.js（必选其一）连同 README.md 与 assets/ 一起 SHA-1，取前 12 位。 */
 export async function hashInstalledPluginCode(dir: string): Promise<string | undefined> {
   const hash = createHash('sha1')
   let any = false
@@ -150,7 +214,27 @@ export async function hashInstalledPluginCode(dir: string): Promise<string | und
     hash.update(buf)
     any = true
   }
-  return any ? hash.digest('hex').slice(0, 12) : undefined
+  if (!any) return undefined
+  try {
+    const readmeBuf = await readFile(join(dir, 'README.md'))
+    hash.update('README.md\0')
+    hash.update(readmeBuf)
+  } catch (error) {
+    if (!isNotFound(error)) throw error
+  }
+  const assetFiles = await collectAssetFilesForHash(join(dir, 'assets'), 'assets')
+  for (const asset of assetFiles) {
+    let buf: Buffer
+    try {
+      buf = await readFile(asset.full)
+    } catch (error) {
+      if (isNotFound(error)) continue
+      throw error
+    }
+    hash.update(`${asset.rel}\0`)
+    hash.update(buf)
+  }
+  return hash.digest('hex').slice(0, 12)
 }
 
 export function storeWebUrl(id: string, version?: string | number) {
@@ -265,7 +349,7 @@ export async function hasBundleAsync(dir: string | null): Promise<boolean> {
   return pathExists(join(dir, 'web.js'))
 }
 
-/** 将 .plugin/<id> 指向不可变版本仓 releases/<hash>（软链零副本，不支持软链时回退拷贝）。 */
+/** 将 .plugin/<id> 指向不可变版本仓 releases/<hash>（原子替换软链零窗口，不支持软链时回退拷贝）。 */
 export async function linkActiveReleaseAsync(pluginDir: string, id: string, releaseDir: string): Promise<string> {
   const dest = join(pluginDir, id)
   await mkdir(pluginDir, { recursive: true })
@@ -273,8 +357,17 @@ export async function linkActiveReleaseAsync(pluginDir: string, id: string, rele
   const tmpLink = join(pluginDir, `.link-${id}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`)
   try {
     await symlink(relTarget, tmpLink, 'dir')
-    await rm(dest, { recursive: true, force: true })
-    await rename(tmpLink, dest)
+    try {
+      await rename(tmpLink, dest)
+    } catch (renameErr) {
+      const code = (renameErr as NodeJS.ErrnoException)?.code
+      if (code === 'EISDIR' || code === 'ENOTDIR' || code === 'EEXIST' || code === 'ENOTEMPTY') {
+        await rm(dest, { recursive: true, force: true })
+        await rename(tmpLink, dest)
+      } else {
+        throw renameErr
+      }
+    }
   } catch {
     await rm(tmpLink, { recursive: true, force: true })
     await rm(dest, { recursive: true, force: true })

@@ -385,6 +385,14 @@ export class ResourceActivationStore {
     }
   }
 
+  /** Strictly workspace-scoped deletion; never touches other workspaces' activation rules. */
+  deleteResourceForWorkspace(workspaceId: string, resourceKind: ActivationResourceKind, resourceId: string) {
+    const cleanWs = workspaceId.trim()
+    const cleanId = resourceId.trim()
+    if (!cleanWs || !cleanId) return
+    this.deleteResource(resourceKind, cleanId, cleanWs)
+  }
+
   bundleFor(input: {
     workspaceId: string
     resourceKind: ActivationResourceKind
@@ -491,6 +499,52 @@ export class ResourceActivationStore {
          LIMIT 1`,
       )
       .get(workspaceId.trim() || 'default', resourceKind, resourceId.trim()) as { ok?: number } | undefined
+    return Boolean(row)
+  }
+
+  /** Checks whether any workspace (optionally excluding one workspace or account) still has an enabled rule. */
+  hasAnyEnabledRuleAcrossWorkspaces(
+    resourceKind: ActivationResourceKind,
+    resourceId: string,
+    exclude?: { workspaceId?: string; accountId?: string },
+  ): boolean {
+    this.ensureTable()
+    const cleanId = resourceId.trim()
+    if (!cleanId) return false
+    const exWs = exclude?.workspaceId?.trim() ?? ''
+    const exAcct = exclude?.accountId?.trim() ?? ''
+    if (exWs && exAcct) {
+      const row = this.db
+        .prepare(
+          `SELECT 1 AS ok FROM resource_activations
+           WHERE resource_kind = ? AND resource_id = ?
+             AND scope_kind IN ('account', 'agent') AND enabled = 1
+             AND NOT (workspace_id = ? AND account_id = ?)
+           LIMIT 1`,
+        )
+        .get(resourceKind, cleanId, exWs, exAcct) as { ok?: number } | undefined
+      return Boolean(row)
+    }
+    if (exWs) {
+      const row = this.db
+        .prepare(
+          `SELECT 1 AS ok FROM resource_activations
+           WHERE resource_kind = ? AND resource_id = ?
+             AND scope_kind IN ('account', 'agent') AND enabled = 1
+             AND workspace_id != ?
+           LIMIT 1`,
+        )
+        .get(resourceKind, cleanId, exWs) as { ok?: number } | undefined
+      return Boolean(row)
+    }
+    const row = this.db
+      .prepare(
+        `SELECT 1 AS ok FROM resource_activations
+         WHERE resource_kind = ? AND resource_id = ?
+           AND scope_kind IN ('account', 'agent') AND enabled = 1
+         LIMIT 1`,
+      )
+      .get(resourceKind, cleanId) as { ok?: number } | undefined
     return Boolean(row)
   }
 }

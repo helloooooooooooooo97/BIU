@@ -149,192 +149,195 @@ export async function importPluginZipOp(
   const id = String(opts?.pluginId ?? rawManifest.id ?? '').trim()
   if (!isSafeId(id)) throw new Error(`invalid plugin id: ${id}`)
   rawManifest.id = id
-  const isSuperAdmin = store.viewerIsSuperAdmin()
-  if (opts?.stripUntrustedBuiltin && rawManifest.builtin === true && (!isSuperAdmin || !store.isBuiltin(id))) {
-    delete rawManifest.builtin
-  }
-  const manifest = parseStoreManifest(rawManifest)
-  const hostVersion = readHostAppVersion()
-  if (manifest.minAppVersion && !isAppVersionCompatible(hostVersion, manifest.minAppVersion)) {
-    throw new Error(`该插件需要 BIU >= ${manifest.minAppVersion}（当前版本 ${hostVersion}）`)
-  }
-  if (rbacEnforced() && (manifest.builtin === true || store.isBuiltin(id)) && !isSuperAdmin) {
-    throw new Error('只有超级管理员可以更改内置插件')
-  }
-  if (rbacEnforced() && !isSuperAdmin) {
-    store.assertNotTakenByOtherWorkspace(id)
-  }
-  store.assertNotTakenDown(id)
 
-  const hasPrebuiltWeb = entries.some((e) => e.path === 'web.js')
-  const hasPrebuiltHost = entries.some((e) => e.path === 'host.js')
-  const hasSourceHost = entries.some((e) => {
-    const lower = e.path.toLowerCase()
-    return lower === 'host' || lower.startsWith('host/') || lower.startsWith('source/host/')
-  })
-  const isBuiltinTarget = manifest.builtin === true || store.isBuiltin(id)
-  if (!hostPluginCodeAllowed() && !isBuiltinTarget && (hasPrebuiltHost || hasSourceHost)) {
-    throw new Error(CLOUD_HOST_PLUGIN_ERROR)
-  }
+  return store.withPluginOpLock(id, async () => {
+    const isSuperAdmin = store.viewerIsSuperAdmin()
+    if (opts?.stripUntrustedBuiltin && rawManifest.builtin === true && (!isSuperAdmin || !store.isBuiltin(id))) {
+      delete rawManifest.builtin
+    }
+    const manifest = parseStoreManifest(rawManifest)
+    const hostVersion = readHostAppVersion()
+    if (manifest.minAppVersion && !isAppVersionCompatible(hostVersion, manifest.minAppVersion)) {
+      throw new Error(`该插件需要 BIU >= ${manifest.minAppVersion}（当前版本 ${hostVersion}）`)
+    }
+    if (rbacEnforced() && (manifest.builtin === true || store.isBuiltin(id)) && !isSuperAdmin) {
+      throw new Error('只有超级管理员可以更改内置插件')
+    }
+    if (rbacEnforced() && !isSuperAdmin) {
+      store.assertNotTakenByOtherWorkspace(id)
+    }
+    store.assertNotTakenDown(id)
 
-  const account = store.accountStore()
-  const accountId = currentAccountId()
-  const workspaceId = currentRequestWorkspaceId()
-  let codeVersion = ''
-  let versionLabel = ''
-  let versionCreated = false
+    const hasPrebuiltWeb = entries.some((e) => e.path.toLowerCase() === 'web.js')
+    const hasPrebuiltHost = entries.some((e) => e.path.toLowerCase() === 'host.js')
+    const hasSourceHost = entries.some((e) => {
+      const lower = e.path.toLowerCase()
+      return lower === 'host' || lower.startsWith('host/') || lower === 'source/host' || lower.startsWith('source/host/')
+    })
+    const isBuiltinTarget = manifest.builtin === true || store.isBuiltin(id)
+    if (!hostPluginCodeAllowed() && !isBuiltinTarget && (hasPrebuiltHost || hasSourceHost)) {
+      throw new Error(CLOUD_HOST_PLUGIN_ERROR)
+    }
 
-  if (hasPrebuiltWeb || hasPrebuiltHost) {
-    // 预打包产物包：直接移入不可变版本仓并通过软链挂载 .plugin/<id>
-    const staging = join(
-      store.pluginDir,
-      `.importing-${id}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
-    )
-    await rm(staging, { recursive: true, force: true })
-    await mkdir(staging, { recursive: true })
-    const sourceFiles: Array<{ rel: string; data: Buffer }> = []
-    try {
-      await writeFile(join(staging, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
+    const account = store.accountStore()
+    const accountId = currentAccountId()
+    const workspaceId = currentRequestWorkspaceId()
+    let codeVersion = ''
+    let versionLabel = ''
+    let versionCreated = false
+
+    if (hasPrebuiltWeb || hasPrebuiltHost) {
+      // 预打包产物包：直接移入不可变版本仓并通过软链挂载 .plugin/<id>
+      const staging = join(
+        store.pluginDir,
+        `.importing-${id}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
+      )
+      await rm(staging, { recursive: true, force: true })
+      await mkdir(staging, { recursive: true })
+      const sourceFiles: Array<{ rel: string; data: Buffer }> = []
+      try {
+        await writeFile(join(staging, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
+        for (const item of entries) {
+          const lower = item.path.toLowerCase()
+          if (lower === 'manifest.json') continue
+          if (lower.startsWith('source/')) {
+            const srcRel = item.path.slice('source/'.length)
+            if (srcRel && srcRel.toLowerCase() !== 'manifest.json') {
+              sourceFiles.push({ rel: srcRel, data: item.data })
+            }
+            continue
+          }
+          if (lower === 'web.js') {
+            await writeFile(join(staging, 'web.js'), item.data)
+          } else if (lower === 'host.js') {
+            await writeFile(join(staging, 'host.js'), item.data)
+          } else if (lower === 'readme.md') {
+            await writeFile(join(staging, README_FILE), item.data)
+          } else if (lower.startsWith('assets/')) {
+            const target = join(staging, item.path)
+            await mkdir(dirname(target), { recursive: true })
+            await writeFile(target, item.data)
+          }
+        }
+        codeVersion = (await hashInstalledPluginCode(staging)) ?? ''
+        if (!codeVersion) throw new Error('ZIP 中缺少可执行的 web.js 或 host.js')
+      } catch (error) {
+        await rm(staging, { recursive: true, force: true })
+        throw error
+      }
+
+      // 若包含源码目录，同步写入沙箱并归档源码快照
+      let sourceHash: string | undefined
+      if (sourceFiles.length > 0) {
+        const sandbox = store.sandboxPath(id)
+        await mkdir(sandbox, { recursive: true })
+        await writeFile(join(sandbox, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
+        for (const sf of sourceFiles) {
+          const safe = await resolveSafeSandboxFileAsync(sandbox, sf.rel, {
+            allowHostWrite: hostPluginCodeAllowed() || isBuiltinTarget,
+            isWrite: true,
+          })
+          await mkdir(dirname(safe.full), { recursive: true })
+          await writeFile(safe.full, sf.data)
+        }
+        await ensureSandboxPackageJson(sandbox, id)
+        const snap = await store.versionStore
+          .captureSourceSnapshot(id, sandbox, { actorId: accountId || undefined, note: 'zip-import' })
+          .catch(() => null)
+        sourceHash = snap?.entry.sourceHash
+      }
+
+      let rel: { created: boolean; entry: ReleaseSnapshotEntry; dir: string }
+      try {
+        rel = await store.versionStore.captureReleaseSnapshot(id, staging, codeVersion, {
+          manifest,
+          sourceHash,
+          actorId: accountId || undefined,
+          note: 'zip-import',
+          moveSource: true,
+        })
+      } catch (error) {
+        await rm(staging, { recursive: true, force: true })
+        throw error
+      }
+      await linkActiveReleaseAsync(store.pluginDir, id, rel.dir)
+      versionLabel = rel.entry.label
+      versionCreated = rel.created
+      if (accountId && workspaceId && account?.hasUserPluginInstall?.(accountId, workspaceId, id)) {
+        const prev = account.getUserPluginInstall?.(accountId, workspaceId, id)
+        account.setUserPluginInstall?.(accountId, workspaceId, id, {
+          versionHash: codeVersion,
+          versionLabel: rel.entry.label,
+          manifest,
+          enabled: prev?.enabled !== false,
+        })
+      } else if (!rbacEnforced() && store.getState().pinnedVersions[id]) {
+        await store.setLocalPinnedVersion(id, codeVersion)
+      }
+      const active =
+        store.isEnabled(id) ||
+        Boolean(store.hub()?.snapshot?.()?.plugins?.some((row) => row.id === id)) ||
+        (rbacEnforced() && Boolean(account?.loadedPluginIds?.().includes(id)))
+      if (active) {
+        await store.mountFromDisk(manifest, rel.dir)
+      }
+    } else {
+      // 源码包：写入沙箱并调用 pack 校验 + 打包
+      const files: Record<string, string> = {}
       for (const item of entries) {
         const lower = item.path.toLowerCase()
         if (lower === 'manifest.json') continue
-        if (lower.startsWith('source/')) {
-          const srcRel = item.path.slice('source/'.length)
-          if (srcRel && srcRel.toLowerCase() !== 'manifest.json') {
-            sourceFiles.push({ rel: srcRel, data: item.data })
-          }
-          continue
-        }
-        if (lower === 'web.js') {
-          await writeFile(join(staging, 'web.js'), item.data)
-        } else if (lower === 'host.js') {
-          await writeFile(join(staging, 'host.js'), item.data)
-        } else if (lower === 'readme.md') {
-          await writeFile(join(staging, README_FILE), item.data)
-        } else if (lower.startsWith('assets/')) {
-          const target = join(staging, item.path)
-          await mkdir(dirname(target), { recursive: true })
-          await writeFile(target, item.data)
-        }
+        files[item.path] = item.data.toString('utf8')
       }
-      codeVersion = (await hashInstalledPluginCode(staging)) ?? ''
-      if (!codeVersion) throw new Error('ZIP 中缺少可执行的 web.js 或 host.js')
-    } catch (error) {
-      await rm(staging, { recursive: true, force: true })
-      throw error
+      await store.initSandbox({
+        id,
+        name: manifest.name,
+        blurb: manifest.blurb,
+        version: manifest.version,
+        minAppVersion: manifest.minAppVersion,
+        repository: manifest.repository,
+        license: manifest.license,
+        contributes: manifest.contributes,
+        tags: manifest.tags,
+        author: manifest.author,
+        authorUrl: manifest.authorUrl,
+        builtin: manifest.builtin,
+        headless: manifest.headless,
+        files,
+      })
+      const packed = await store.pack(id)
+      codeVersion = packed.codeVersion
+      versionLabel = packed.versionLabel
+      versionCreated = packed.versionCreated
     }
 
-    // 若包含源码目录，同步写入沙箱并归档源码快照
-    let sourceHash: string | undefined
-    if (sourceFiles.length > 0) {
-      const sandbox = store.sandboxPath(id)
-      await mkdir(sandbox, { recursive: true })
-      await writeFile(join(sandbox, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
-      for (const sf of sourceFiles) {
-        const safe = await resolveSafeSandboxFileAsync(sandbox, sf.rel, {
-          allowHostWrite: hostPluginCodeAllowed() || isBuiltinTarget,
-          isWrite: true,
+    // 为当前上传者所在工作区绑定记录归属（非内置且尚无归属时）
+    if (accountId && workspaceId && !isBuiltinTarget) {
+      const owners = account?.collectionRecordOwners?.(workspaceId, '/plugins')
+      if (!owners?.has(id)) {
+        account?.attach?.(workspaceId, '/plugins', id, Date.now(), {
+          accessMode: 'private',
         })
-        await mkdir(dirname(safe.full), { recursive: true })
-        await writeFile(safe.full, sf.data)
       }
-      await ensureSandboxPackageJson(sandbox, id)
-      const snap = await store.versionStore
-        .captureSourceSnapshot(id, sandbox, { actorId: accountId || undefined, note: 'zip-import' })
-        .catch(() => null)
-      sourceHash = snap?.entry.sourceHash
     }
 
-    let rel: { created: boolean; entry: ReleaseSnapshotEntry; dir: string }
-    try {
-      rel = await store.versionStore.captureReleaseSnapshot(id, staging, codeVersion, {
-        manifest,
-        sourceHash,
-        actorId: accountId || undefined,
-        note: 'zip-import',
-        moveSource: true,
-      })
-    } catch (error) {
-      await rm(staging, { recursive: true, force: true })
-      throw error
+    store.invalidateList()
+    store.broadcastPluginUpdate(
+      !isBuiltinTarget && workspaceId ? { scope: 'workspace', workspaceId } : { scope: 'global' },
+    )
+
+    let submission: ReturnType<NonNullable<StoreAccountStore['submitPublicPlugin']>> | undefined
+    if (opts?.submitPublic) {
+      submission = await store.submitPublicPlugin(id, codeVersion, opts.note)
     }
-    await linkActiveReleaseAsync(store.pluginDir, id, rel.dir)
-    versionLabel = rel.entry.label
-    versionCreated = rel.created
-    if (accountId && workspaceId && account?.hasUserPluginInstall?.(accountId, workspaceId, id)) {
-      const prev = account.getUserPluginInstall?.(accountId, workspaceId, id)
-      account.setUserPluginInstall?.(accountId, workspaceId, id, {
-        versionHash: codeVersion,
-        versionLabel: rel.entry.label,
-        manifest,
-        enabled: prev?.enabled !== false,
-      })
-    } else if (!rbacEnforced() && store.getState().pinnedVersions[id]) {
-      await store.setLocalPinnedVersion(id, codeVersion)
-    }
-    const active =
-      store.isEnabled(id) ||
-      Boolean(store.hub()?.snapshot?.()?.plugins?.some((row) => row.id === id)) ||
-      (rbacEnforced() && Boolean(account?.loadedPluginIds?.().includes(id)))
-    if (active) {
-      await store.mountFromDisk(manifest, rel.dir)
-    }
-  } else {
-    // 源码包：写入沙箱并调用 pack 校验 + 打包
-    const files: Record<string, string> = {}
-    for (const item of entries) {
-      const lower = item.path.toLowerCase()
-      if (lower === 'manifest.json') continue
-      files[item.path] = item.data.toString('utf8')
-    }
-    await store.initSandbox({
+    return {
       id,
-      name: manifest.name,
-      blurb: manifest.blurb,
-      version: manifest.version,
-      minAppVersion: manifest.minAppVersion,
-      repository: manifest.repository,
-      license: manifest.license,
-      contributes: manifest.contributes,
-      tags: manifest.tags,
-      author: manifest.author,
-      authorUrl: manifest.authorUrl,
-      builtin: manifest.builtin,
-      headless: manifest.headless,
-      files,
-    })
-    const packed = await store.pack(id)
-    codeVersion = packed.codeVersion
-    versionLabel = packed.versionLabel
-    versionCreated = packed.versionCreated
-  }
-
-  // 为当前上传者所在工作区绑定记录归属（非内置且尚无归属时）
-  if (accountId && workspaceId && !isBuiltinTarget) {
-    const owners = account?.collectionRecordOwners?.(workspaceId, '/plugins')
-    if (!owners?.has(id)) {
-      account?.attach?.(workspaceId, '/plugins', id, Date.now(), {
-        accessMode: 'private',
-      })
+      codeVersion,
+      versionLabel,
+      versionCreated,
+      ...(submission ? { submission } : {}),
     }
-  }
-
-  store.invalidateList()
-  store.broadcastPluginUpdate(
-    !isBuiltinTarget && workspaceId ? { scope: 'workspace', workspaceId } : { scope: 'global' },
-  )
-
-  let submission: ReturnType<NonNullable<StoreAccountStore['submitPublicPlugin']>> | undefined
-  if (opts?.submitPublic) {
-    submission = await store.submitPublicPlugin(id, codeVersion, opts.note)
-  }
-  return {
-    id,
-    codeVersion,
-    versionLabel,
-    versionCreated,
-    ...(submission ? { submission } : {}),
-  }
+  })
 }
 
 /** 从公共插件商店一键安装（支持实例已审核公共插件与 GitHub 索引插件，成品包强制 SHA-256 校验）。 */

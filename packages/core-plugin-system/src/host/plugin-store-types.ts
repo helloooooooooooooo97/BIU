@@ -236,6 +236,7 @@ export interface PluginStoreInternals {
   findPluginDir(id: string): Promise<string | null>
   mountInstalled(id: string, releaseDir?: string): Promise<StoreManifest>
   mountFromDisk(manifest: StoreManifest, dir: string): Promise<void>
+  withPluginOpLock<T>(id: string, fn: () => Promise<T>): Promise<T>
   warnReadme(error: unknown): void
   list(): Promise<StoreListing[]>
   pack(id: string): Promise<PackPluginResult>

@@ -57,6 +57,8 @@ interface ForkRecord {
 
 export class HubService extends Service {
   private forks = new Map<string, ForkRecord>()
+  private opLocks = new Map<string, Promise<void>>()
+  private readonly heldOpLocks = new AsyncLocalStorage<Set<string>>()
   private seq = 0
   private stateGen = 1
   private cachedKernelRows: {
@@ -368,44 +370,73 @@ export class HubService extends Service {
     return this.buildSnapshotFor(workspaceId, collections, access)
   }
 
+  private withPluginLock<T>(id: string, fn: () => Promise<T>): Promise<T> {
+    const held = this.heldOpLocks.getStore()
+    if (held?.has(id)) {
+      return fn()
+    }
+    const runWithHeld = () => {
+      const nextHeld = new Set(held)
+      nextHeld.add(id)
+      return this.heldOpLocks.run(nextHeld, fn)
+    }
+    const prev = this.opLocks.get(id) ?? Promise.resolve()
+    const next = prev.then(runWithHeld, runWithHeld)
+    const tail = next.then(
+      () => undefined,
+      () => undefined,
+    )
+    this.opLocks.set(id, tail)
+    void tail.finally(() => {
+      if (this.opLocks.get(id) === tail) this.opLocks.delete(id)
+    })
+    return next
+  }
+
   /** 运行时挂上商店已安装包（预编译 ESM），不改 cordis.plugins.json。 */
   async adopt(entry: CatalogEntry) {
-    const existing = this.forks.get(entry.id)
-    if (existing && !isStorePackage(existing.entry.packageName)) {
-      throw new Error(`cannot replace built-in plugin ${entry.id}`)
-    }
-    if (existing?.fiber) await this.unmount(entry.id)
-    this.forks.set(entry.id, { entry })
-    if (entry.enabled !== false) await this.mount(entry.id)
-    this.ctx.emit(HUB_CHANGE)
-    return this.snapshot()
+    return this.withPluginLock(entry.id, async () => {
+      const existing = this.forks.get(entry.id)
+      if (existing && !isStorePackage(existing.entry.packageName)) {
+        throw new Error(`cannot replace built-in plugin ${entry.id}`)
+      }
+      if (existing?.fiber) await this.unmount(entry.id)
+      this.forks.set(entry.id, { entry })
+      if (entry.enabled !== false) await this.mount(entry.id)
+      this.ctx.emit(HUB_CHANGE)
+      return this.snapshot()
+    })
   }
 
   /** 卸掉商店包，内置 cap 不能走这条路径。 */
   async drop(id: string) {
-    const existing = this.forks.get(id)
-    if (!existing) return this.snapshot()
-    if (!isStorePackage(existing.entry.packageName)) {
-      throw new Error(`cannot drop built-in plugin ${id}`)
-    }
-    await this.unmount(id)
-    this.forks.delete(id)
-    this.ctx.emit(HUB_CHANGE)
-    return this.snapshot()
+    return this.withPluginLock(id, async () => {
+      const existing = this.forks.get(id)
+      if (!existing) return this.snapshot()
+      if (!isStorePackage(existing.entry.packageName)) {
+        throw new Error(`cannot drop built-in plugin ${id}`)
+      }
+      await this.unmount(id)
+      this.forks.delete(id)
+      this.ctx.emit(HUB_CHANGE)
+      return this.snapshot()
+    })
   }
 
   /** 运行时隔离插件异常崩溃后标记失败状态、回收 Fiber 与路由/工具，不拖垮主进程。 */
   async markPluginFailed(id: string, reason: string) {
-    const record = this.forks.get(id)
-    if (!record) return
-    const fiber = record.fiber
-    record.fiber = undefined
-    record.failed = true
-    record.error = reason
-    if (fiber) {
-      await fiber.dispose().catch(() => undefined)
-    }
-    this.ctx.emit(HUB_CHANGE)
+    return this.withPluginLock(id, async () => {
+      const record = this.forks.get(id)
+      if (!record) return
+      const fiber = record.fiber
+      record.fiber = undefined
+      record.failed = true
+      record.error = reason
+      if (fiber) {
+        await fiber.dispose().catch(() => undefined)
+      }
+      this.ctx.emit(HUB_CHANGE)
+    })
   }
 
   private async mount(id: string) {

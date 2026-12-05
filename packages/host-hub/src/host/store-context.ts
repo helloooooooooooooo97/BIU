@@ -109,6 +109,40 @@ const BLOCKED_EMIT_EVENTS = new Set<string>([
   'hub/change',
 ])
 
+/** 禁止商店插件直接访问的 Cordis 内部逃逸属性。 */
+const BLOCKED_CONTEXT_ESCAPE_PROPS = new Set<string>([
+  'fiber',
+  'scope',
+  'reflect',
+  'registry',
+  'intercept',
+  'isolate',
+  'accessor',
+  'mixin',
+])
+
+/** 禁止通过已授权服务实例反查宿主 Context/Fiber 的内部属性。 */
+const BLOCKED_SERVICE_ESCAPE_PROPS = new Set<string>([
+  'ctx',
+  'caller',
+  'fiber',
+  'root',
+  'parent',
+  'reflect',
+  'registry',
+  'scope',
+])
+
+/** Cordis 事件发射方法集合（均需校验 BLOCKED_EMIT_EVENTS）。 */
+const EVENT_EMIT_METHODS = new Set<string>([
+  'emit',
+  'parallel',
+  'serial',
+  'bail',
+  'waterfall',
+  'dispatch',
+])
+
 export class StoreCapabilityError extends Error {
   readonly pluginId: string
   readonly capability: string
@@ -228,6 +262,13 @@ function createRestrictedHttp(
   return new Proxy(rawHttp, {
     get(target, prop, receiver) {
       if (typeof prop === 'string') {
+        if (BLOCKED_SERVICE_ESCAPE_PROPS.has(prop)) {
+          throw new StoreCapabilityError(
+            pluginId,
+            `http.${prop}`,
+            `internal service property "http.${prop}" is not permitted for store plugins`,
+          )
+        }
         if (BLOCKED_HTTP_METHODS.has(prop)) {
           return () => {
             throw new StoreCapabilityError(
@@ -273,22 +314,112 @@ function createRestrictedHttp(
           }
         }
       }
-      const value = Reflect.get(target, prop, receiver)
+      const value = Reflect.get(target, prop, target)
       return typeof value === 'function' ? value.bind(target) : value
     },
   })
 }
 
-function createRestrictedTools(rawTools: Record<string, unknown>, pluginId: string): Record<string, unknown> {
+function createRestrictedTools(
+  rawTools: Record<string, unknown>,
+  pluginId: string,
+  ownTools: Set<string>,
+): Record<string, unknown> {
   return new Proxy(rawTools, {
     get(target, prop, receiver) {
+      if (typeof prop === 'string' && BLOCKED_SERVICE_ESCAPE_PROPS.has(prop)) {
+        throw new StoreCapabilityError(
+          pluginId,
+          `tools.${prop}`,
+          `internal service property "tools.${prop}" is not permitted for store plugins`,
+        )
+      }
       if (prop === 'register') {
-        return (...args: unknown[]) =>
-          runWithPlugin(pluginId, () =>
+        return (...args: unknown[]) => {
+          const spec = args[0] as { name?: unknown } | undefined
+          const toolName = typeof spec?.name === 'string' ? spec.name.trim() : ''
+          const disposer = runWithPlugin(pluginId, () =>
             runWithToolOrigin('store', () => (target.register as (...a: unknown[]) => unknown).apply(target, args)),
           )
+          if (toolName) ownTools.add(toolName)
+          if (typeof disposer === 'function') {
+            return () => {
+              if (toolName) ownTools.delete(toolName)
+              return (disposer as () => unknown)()
+            }
+          }
+          return disposer
+        }
       }
-      const value = Reflect.get(target, prop, receiver)
+      if (prop === 'invoke') {
+        return (toolName: string, ...rest: unknown[]) => {
+          const name = String(toolName ?? '').trim()
+          const originOf = target.originOf as ((n: string) => string | undefined) | undefined
+          const origin = typeof originOf === 'function' ? originOf.call(target, name) : undefined
+          if (!name || !ownTools.has(name) || (typeof originOf === 'function' && origin !== 'store')) {
+            throw new StoreCapabilityError(
+              pluginId,
+              `tools.invoke:${name}`,
+              `invoking non-plugin or host-sensitive tool "${name}" is not permitted for store plugins`,
+            )
+          }
+          return (target.invoke as (...a: unknown[]) => unknown).call(target, toolName, ...rest)
+        }
+      }
+      const value = Reflect.get(target, prop, target)
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+  })
+}
+
+function createRestrictedService(
+  rawService: Record<string, unknown>,
+  serviceName: string,
+  pluginId: string,
+): Record<string, unknown> {
+  return new Proxy(rawService, {
+    get(target, prop, receiver) {
+      if (typeof prop === 'string' && BLOCKED_SERVICE_ESCAPE_PROPS.has(prop)) {
+        throw new StoreCapabilityError(
+          pluginId,
+          `${serviceName}.${prop}`,
+          `internal service property "${serviceName}.${prop}" is not permitted for store plugins`,
+        )
+      }
+      const value = Reflect.get(target, prop, target)
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+  })
+}
+
+function createRestrictedEvents(rawEvents: Record<string, unknown>, pluginId: string): Record<string, unknown> {
+  return new Proxy(rawEvents, {
+    get(target, prop, receiver) {
+      if (typeof prop === 'string') {
+        if (BLOCKED_SERVICE_ESCAPE_PROPS.has(prop) || prop === '_resolve') {
+          throw new StoreCapabilityError(
+            pluginId,
+            `events.${prop}`,
+            `internal events property "${prop}" is not permitted for store plugins`,
+          )
+        }
+        if (EVENT_EMIT_METHODS.has(prop)) {
+          return (eventName: string, ...args: unknown[]) => {
+            const key = String(eventName)
+            if (BLOCKED_EMIT_EVENTS.has(key)) {
+              throw new StoreCapabilityError(
+                pluginId,
+                `emit:${key}`,
+                `privileged event "${key}" cannot be emitted by store plugins`,
+              )
+            }
+            const fn = target[prop] as ((...a: unknown[]) => unknown) | undefined
+            if (typeof fn !== 'function') return undefined
+            return fn.call(target, eventName, ...args)
+          }
+        }
+      }
+      const value = Reflect.get(target, prop, target)
       return typeof value === 'function' ? value.bind(target) : value
     },
   })
@@ -319,7 +450,11 @@ export function createRestrictedStoreContext(realCtx: Context, pluginId: string)
   let cachedHttpProxy: Record<string, unknown> | null = null
   let cachedToolsSource: unknown = null
   let cachedToolsProxy: Record<string, unknown> | null = null
+  let cachedEventsSource: unknown = null
+  let cachedEventsProxy: Record<string, unknown> | null = null
+  const cachedServiceProxies = new Map<string, { source: unknown; proxy: Record<string, unknown> }>()
   const broadcastTimestamps: number[] = []
+  const ownTools = new Set<string>()
 
   const getRestrictedHttp = () => {
     const raw = realCtx.get('http') as Record<string, unknown> | undefined
@@ -336,9 +471,29 @@ export function createRestrictedStoreContext(realCtx: Context, pluginId: string)
     if (!raw) return undefined
     if (raw !== cachedToolsSource || !cachedToolsProxy) {
       cachedToolsSource = raw
-      cachedToolsProxy = createRestrictedTools(raw, pluginId)
+      cachedToolsProxy = createRestrictedTools(raw, pluginId, ownTools)
     }
     return cachedToolsProxy
+  }
+
+  const getRestrictedEvents = () => {
+    const raw = (realCtx as unknown as { events?: Record<string, unknown> }).events
+    if (!raw || typeof raw !== 'object') return undefined
+    if (raw !== cachedEventsSource || !cachedEventsProxy) {
+      cachedEventsSource = raw
+      cachedEventsProxy = createRestrictedEvents(raw, pluginId)
+    }
+    return cachedEventsProxy
+  }
+
+  const getRestrictedAllowedService = (serviceName: string) => {
+    const raw = realCtx.get(serviceName as never) as Record<string, unknown> | undefined
+    if (!raw || typeof raw !== 'object') return raw
+    const cached = cachedServiceProxies.get(serviceName)
+    if (cached && cached.source === raw) return cached.proxy
+    const wrapped = createRestrictedService(raw, serviceName, pluginId)
+    cachedServiceProxies.set(serviceName, { source: raw, proxy: wrapped })
+    return wrapped
   }
 
   const proxy: Context = new Proxy(realCtx, {
@@ -347,11 +502,30 @@ export function createRestrictedStoreContext(realCtx: Context, pluginId: string)
         return proxy
       }
       if (typeof prop === 'string') {
+        if (BLOCKED_CONTEXT_ESCAPE_PROPS.has(prop)) {
+          throw new StoreCapabilityError(
+            pluginId,
+            `context:${prop}`,
+            `internal cordis property "${prop}" is not permitted for store plugins`,
+          )
+        }
+        if (prop === 'extend') {
+          return (...args: unknown[]) => {
+            const child = (target.extend as (...a: unknown[]) => Context).apply(target, args)
+            return createRestrictedStoreContext(child, pluginId)
+          }
+        }
+        if (prop === 'events') {
+          return getRestrictedEvents()
+        }
         if (prop === 'http') {
           return getRestrictedHttp()
         }
         if (prop === 'tools') {
           return getRestrictedTools()
+        }
+        if (STORE_ALLOWED_SERVICES.has(prop)) {
+          return getRestrictedAllowedService(prop)
         }
         if (STORE_BLOCKED_SERVICES.has(prop)) {
           throw new StoreCapabilityError(
@@ -366,7 +540,7 @@ export function createRestrictedStoreContext(realCtx: Context, pluginId: string)
             assertStoreServicesAllowed(pluginId, [key])
             if (key === 'http') return getRestrictedHttp()
             if (key === 'tools') return getRestrictedTools()
-            return target.get(key as never)
+            return getRestrictedAllowedService(key)
           }
         }
         if (prop === 'inject') {
@@ -405,7 +579,7 @@ export function createRestrictedStoreContext(realCtx: Context, pluginId: string)
             return (target[prop] as (...args: unknown[]) => unknown).call(target, serviceName, ...rest)
           }
         }
-        if (prop === 'emit') {
+        if (EVENT_EMIT_METHODS.has(prop)) {
           return (eventName: string, ...args: unknown[]) => {
             const key = String(eventName)
             if (BLOCKED_EMIT_EVENTS.has(key)) {
@@ -415,12 +589,14 @@ export function createRestrictedStoreContext(realCtx: Context, pluginId: string)
                 `privileged event "${key}" cannot be emitted by store plugins`,
               )
             }
-            return (target.emit as (...a: unknown[]) => unknown).call(target, eventName, ...args)
+            const fn = (target as unknown as Record<string, unknown>)[prop]
+            if (typeof fn !== 'function') return undefined
+            return (fn as (...a: unknown[]) => unknown).call(target, eventName, ...args)
           }
         }
       }
 
-      const value = Reflect.get(target, prop, receiver)
+      const value = Reflect.get(target, prop, target)
       return typeof value === 'function' ? value.bind(target) : value
     },
   })
