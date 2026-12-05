@@ -15,9 +15,9 @@ import { useStore } from 'zustand'
 import { bindHotkeys } from '@biu/biu-ui/hotkeys'
 import './workbench.css'
 import {
+  HomeIcon,
   LinkIcon,
   LinkSlashIcon,
-  Squares2X2Icon,
   XMarkIcon,
   ChevronDoubleRightIcon,
 } from '@heroicons/react/16/solid'
@@ -793,8 +793,8 @@ export const Workbench = memo(function Workbench({
             {
               entry: null,
               id: openedId,
-              label: '数据目录',
-              Icon: Squares2X2Icon as ComponentType<{ className?: string }> | undefined,
+              label: '首页',
+              Icon: HomeIcon as ComponentType<{ className?: string }> | undefined,
               iconName: '',
               description: '',
               Tab: undefined as ComponentType<Record<string, unknown>> | undefined,

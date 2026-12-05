@@ -4,6 +4,7 @@ import { overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
 import {
   ChevronRightIcon,
   DocumentTextIcon,
+  HomeIcon,
   PencilSquareIcon,
   PlusIcon,
   Squares2X2Icon,
@@ -357,8 +358,8 @@ export const ChatSidebarWorkbenches = memo(function ChatSidebarWorkbenches({
                       <button
                         type="button"
                         className="sidebar-add"
-                        title="新建数据目录"
-                        aria-label={`在 ${wb.name} 新建数据目录`}
+                        title="新建标签页"
+                        aria-label={`在 ${wb.name} 新建标签页`}
                         data-testid={`sidebar-workbench-add-tab-${wb.id}`}
                         onClick={(event) => {
                           event.preventDefault()
@@ -512,7 +513,7 @@ export const ChatSidebarWorkbenches = memo(function ChatSidebarWorkbenches({
                                       {tabCaption?.emoji ? (
                                         <RecordIconView value={tabCaption.emoji} className="fsdb-record-emoji" />
                                       ) : paneId === 'catalog' || paneId.startsWith('catalog#') ? (
-                                        <Squares2X2Icon className="size-4 shrink-0" />
+                                        <HomeIcon className="size-4 shrink-0" />
                                       ) : (
                                         <DocumentTextIcon className="size-4 shrink-0" />
                                       )}

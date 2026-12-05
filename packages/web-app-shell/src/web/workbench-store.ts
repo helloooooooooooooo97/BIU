@@ -110,7 +110,7 @@ export function workbenchTabLabel(paneId: string): string {
   const caption = workbenchTabCaption(paneId)
   if (caption?.label?.trim()) return caption.label.trim()
   const base = slotTabId(paneId)
-  if (!base || base === 'catalog') return '数据目录'
+  if (!base || base === 'catalog') return '首页'
   if (base.startsWith('database:')) {
     const path = base.slice('database:'.length)
     if (KNOWN_COLLECTION_LABELS[path]) return KNOWN_COLLECTION_LABELS[path]

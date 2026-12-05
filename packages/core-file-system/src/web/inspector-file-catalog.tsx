@@ -50,6 +50,9 @@ const CATALOG_SCHEMA: CollectionSchema = {
 export function InspectorFileCatalog({ items, onPick }: ShellInspectorCatalogProps) {
   useEffect(() => {
     ensureFsdbStyle()
+    return () => {
+      emitAppEvent(INSPECTOR_CAPTION_EVENT, { id: 'catalog', label: '' })
+    }
   }, [])
 
   const staticSource = useMemo<StaticCollectionSource>(() => {
