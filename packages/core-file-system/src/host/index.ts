@@ -4,6 +4,7 @@ import {
   dataPath,
   currentAccountId,
   readEditorContent,
+  replaceContentRefs as replaceContentRefsInDb,
   ASSET_GC_INTERVAL_MS,
 } from '@biu/host-plugin-loader/data-dir'
 import {
@@ -106,7 +107,7 @@ import {
 } from './db-query-helpers.ts'
 import { DatabaseQueryEngine, computePreviewStatus, type PreviewStatusHost } from './db-query-engine.ts'
 import { DatabaseContentRevisions } from './db-content-revisions.ts'
-import { DatabaseMutationEngine } from './db-mutation-engine.ts'
+import { DatabaseMutationEngine, isSqliteTxActive } from './db-mutation-engine.ts'
 
 export {
   DEFAULT_PAGE_SIZE,
@@ -204,7 +205,7 @@ export class DatabaseService extends Service implements Database {
       if (!auth) return
       this.unbindAuth?.()
       this.boundAuth = auth
-      const off = auth.onInvalidate(() => this.bump())
+      const off = auth.onInvalidate((scope) => this.bump(scope?.collection, undefined, { workspaceId: scope?.workspaceId }))
       this.unbindAuth = off
       return () => {
         off()
@@ -260,7 +261,8 @@ export class DatabaseService extends Service implements Database {
       stampActor: (collection, recordId) => this.stampActor(collection, recordId),
       persistRecordTag: (spec, recordId, tag, record) => this.persistRecordTag(spec, recordId, tag, record),
       indexTagRecord: (spec, record) => this.indexTagRecord(spec, record),
-      refreshContentRefs: (spec, record, refreshBody, knownBody) => this.refreshContentRefs(spec, record, refreshBody, knownBody),
+      refreshContentRefs: (spec, record, refreshBody, knownBody, decorated) =>
+        this.refreshContentRefs(spec, record, refreshBody, knownBody, decorated),
       notifyContent: (path, version) => this.notifyContent(path, version),
       bump: (path) => this.bump(path),
       actorHost: () => this.actorHost(),
@@ -296,7 +298,8 @@ export class DatabaseService extends Service implements Database {
       stampActor: (collection, recordId) => this.stampActor(collection, recordId),
       persistRecordTag: (spec, recordId, tag, record) => this.persistRecordTag(spec, recordId, tag, record),
       indexTagRecord: (spec, record) => this.indexTagRecord(spec, record),
-      refreshContentRefs: (spec, record, refreshBody, knownBody) => this.refreshContentRefs(spec, record, refreshBody, knownBody),
+      refreshContentRefs: (spec, record, refreshBody, knownBody, decorated) =>
+        this.refreshContentRefs(spec, record, refreshBody, knownBody, decorated),
       disposeSessionAgents: (ids) => this.disposeSessionAgents(ids),
       notifyContent: (path) => this.notifyContent(path),
       notifyViewCatalog: (path) => this.notifyViewCatalog(path),
@@ -430,7 +433,9 @@ export class DatabaseService extends Service implements Database {
     if (auth && auth !== this.boundAuth) {
       this.unbindAuth?.()
       this.boundAuth = auth
-      this.unbindAuth = auth.onInvalidate(() => this.bump())
+      this.unbindAuth = auth.onInvalidate((scope) =>
+        this.bump(scope?.collection, undefined, { workspaceId: scope?.workspaceId }),
+      )
     }
     return auth
   }
@@ -788,9 +793,9 @@ export class DatabaseService extends Service implements Database {
     }
   }
 
-  bump(path?: string, delta?: FsdbRecordDelta, opts?: { privateDelta?: boolean }) {
+  bump(path?: string, delta?: FsdbRecordDelta, opts?: { privateDelta?: boolean; workspaceId?: string }) {
     if (this.batchBumpDepth > 0) return
-    const workspaceId = resolveScopedWorkspaceId(this.ctx)
+    const workspaceId = String(opts?.workspaceId ?? '').trim() || resolveScopedWorkspaceId(this.ctx)
     this.queryEngine.clearVisibleCaches(path, workspaceId || undefined)
     this.ctx.emit('database/change', path)
     const accountId = currentAccountId()
@@ -957,20 +962,45 @@ export class DatabaseService extends Service implements Database {
     return next
   }
 
-  private refreshContentRefs(spec: CollectionSpec, record: DbRecord, refreshBody = true, knownBody?: string) {
+  private refreshContentRefs(
+    spec: CollectionSpec,
+    record: DbRecord,
+    refreshBody = true,
+    knownBody?: string,
+    decorated?: DbRecord,
+  ) {
+    const db = this.tags.ensure()
     const banner = this.tags.recordBanner(spec.path, record.id)
-    const properties = this.decorateRecord(spec, record)
+    const properties = decorated ?? this.decorateRecord(spec, record)
     const tag = this.tags.recordTag(spec.path, record.id) ?? properties.tag
+    const inTx = isSqliteTxActive(db)
     if (refreshBody) {
-      const body = knownBody !== undefined ? knownBody : readEditorContent(this.tags.ensure(), spec.path, record.id)
-      this.tags.replaceContentRefs(
+      const body = knownBody !== undefined ? knownBody : readEditorContent(db, spec.path, record.id)
+      const contentAssets = assetNamesFromMarkdown(body)
+      const bannerAssets = assetNamesFromHtml(banner && 'html' in banner ? String(banner.html ?? '') : '')
+      if (inTx) {
+        replaceContentRefsInDb(db, spec.path, record.id, contentAssets, bannerAssets)
+      } else {
+        this.tags.replaceContentRefs(spec.path, record.id, contentAssets, bannerAssets)
+      }
+    }
+    const assetNames = collectAssetNames(properties, tag)
+    if (inTx) {
+      db.prepare('DELETE FROM content_refs WHERE collection = ? AND record_id = ? AND source = ?').run(
         spec.path,
         record.id,
-        assetNamesFromMarkdown(body),
-        assetNamesFromHtml(banner && 'html' in banner ? String(banner.html ?? '') : ''),
+        'asset',
       )
+      const insert = db.prepare(
+        'INSERT OR IGNORE INTO content_refs (collection, record_id, name, source) VALUES (?, ?, ?, ?)',
+      )
+      for (const name of assetNames) {
+        const file = String(name ?? '').trim()
+        if (file) insert.run(spec.path, record.id, file, 'asset')
+      }
+    } else {
+      this.tags.replaceAssetRefs(spec.path, record.id, assetNames)
     }
-    this.tags.replaceAssetRefs(spec.path, record.id, collectAssetNames(properties, tag))
   }
 
   private actorHost(): ActorOverlayHost {
@@ -1309,8 +1339,9 @@ export function apply(ctx: Context) {
     },
     memberViewGrantCount: (workspaceId, viewId) =>
       account?.store?.memberViewGrantCount?.(workspaceId, viewId) ?? 0,
-    onMemberViewChanged: () => {
-      account?.authorization?.invalidateAll()
+    onMemberViewChanged: (workspaceId) => {
+      if (workspaceId) account?.authorization?.invalidateWorkspace(workspaceId)
+      else account?.authorization?.invalidateAll()
     },
     canSeeView: (workspaceId, collection, view, accountId) =>
       authorizeViewRecord(workspaceId, collection, view, accountId, 'resource:read').allowed,

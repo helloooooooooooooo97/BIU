@@ -1,3 +1,4 @@
+import fastDiff from 'fast-diff'
 import { diffLineStats } from './line-diff.ts'
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
@@ -46,6 +47,9 @@ export type PageRevisionDetail = PageRevisionSummary & {
   prevVersion: number | null
 }
 
+type ContentEncoding = 'full' | 'same' | 'diff'
+type CompactDiffOp = number | string
+
 type RawRevisionRow = {
   id: number
   record_id: string
@@ -57,7 +61,9 @@ type RawRevisionRow = {
   session_id: string
   title: string
   body: string
+  body_encoding?: string
   doc_json?: string
+  doc_encoding?: string
   fields_json: string
   changes_json: string
   added_lines: number
@@ -83,6 +89,66 @@ type RecordPageRevisionInput = {
 const USER_COALESCE_WINDOW_MS = 5 * 60 * 1000
 const AGENT_COALESCE_WINDOW_MS = 15 * 1000
 const MAX_REVISIONS_PER_PAGE = 150
+const CHECKPOINT_INTERVAL = 20
+
+function encodeCompactDiff(prev: string, next: string): string {
+  const diffs = fastDiff(prev, next)
+  const ops: CompactDiffOp[] = []
+  for (const [op, text] of diffs) {
+    if (!text.length) continue
+    if (op === 0) ops.push(text.length)
+    else if (op === -1) ops.push(-text.length)
+    else ops.push(text)
+  }
+  return JSON.stringify(ops)
+}
+
+function applyCompactDiff(base: string, encoded: string): string {
+  let ops: unknown
+  try {
+    ops = JSON.parse(encoded)
+  } catch {
+    return encoded
+  }
+  if (!Array.isArray(ops)) return encoded
+  let pos = 0
+  const out: string[] = []
+  for (const op of ops) {
+    if (typeof op === 'number') {
+      if (op > 0) {
+        out.push(base.slice(pos, pos + op))
+        pos += op
+      } else if (op < 0) {
+        pos += -op
+      }
+    } else if (typeof op === 'string') {
+      out.push(op)
+    }
+  }
+  return out.join('')
+}
+
+function encodeContentForStorage(
+  prev: string | null,
+  next: string,
+  forceFull: boolean,
+): { stored: string; encoding: ContentEncoding } {
+  if (forceFull || prev === null) {
+    return { stored: next, encoding: 'full' }
+  }
+  if (prev === next) {
+    return { stored: '', encoding: 'same' }
+  }
+  const delta = encodeCompactDiff(prev, next)
+  if (delta.length < next.length) {
+    return { stored: delta, encoding: 'diff' }
+  }
+  return { stored: next, encoding: 'full' }
+}
+
+function isFullEncoding(enc?: string | null): boolean {
+  return !enc || enc === 'full'
+}
 
 function normalizeText(value: string) {
   return value.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
@@ -235,7 +301,9 @@ function ensureTable(db: DatabaseSync) {
       session_id TEXT NOT NULL DEFAULT '',
       title TEXT NOT NULL DEFAULT '',
       body TEXT NOT NULL DEFAULT '',
+      body_encoding TEXT NOT NULL DEFAULT 'full',
       doc_json TEXT NOT NULL DEFAULT '',
+      doc_encoding TEXT NOT NULL DEFAULT 'full',
       fields_json TEXT NOT NULL DEFAULT '{}',
       changes_json TEXT NOT NULL DEFAULT '[]',
       added_lines INTEGER NOT NULL DEFAULT 0,
@@ -261,17 +329,63 @@ export class PageRevisionStore {
       if (!cols.includes('doc_json')) {
         db.exec(`ALTER TABLE page_revisions ADD COLUMN doc_json TEXT NOT NULL DEFAULT ''`)
       }
+      if (!cols.includes('body_encoding')) {
+        db.exec(`ALTER TABLE page_revisions ADD COLUMN body_encoding TEXT NOT NULL DEFAULT 'full'`)
+      }
+      if (!cols.includes('doc_encoding')) {
+        db.exec(`ALTER TABLE page_revisions ADD COLUMN doc_encoding TEXT NOT NULL DEFAULT 'full'`)
+      }
       this.ensuredDbs.add(db)
     }
     return db
+  }
+
+  private materializeFieldAt(
+    db: DatabaseSync,
+    recordId: string,
+    targetVersion: number,
+    field: 'body' | 'doc_json',
+  ): { current: string; prev: string } {
+    const encCol = field === 'body' ? 'body_encoding' : 'doc_encoding'
+    const checkpoint = db
+      .prepare(
+        `SELECT version FROM page_revisions
+         WHERE record_id = ? AND version <= ? AND ${encCol} = 'full'
+         ORDER BY version DESC, id DESC
+         LIMIT 1`,
+      )
+      .get(recordId, targetVersion) as { version?: number } | undefined
+    const startVersion = checkpoint?.version != null ? Number(checkpoint.version) : 0
+    const chain = db
+      .prepare(
+        `SELECT version, ${field} AS val, ${encCol} AS enc
+         FROM page_revisions
+         WHERE record_id = ? AND version >= ? AND version <= ?
+         ORDER BY version ASC, id ASC`,
+      )
+      .all(recordId, startVersion, targetVersion) as Array<{ version: number; val: string; enc: string }>
+    let prevVal = ''
+    let curVal = ''
+    for (const step of chain) {
+      prevVal = curVal
+      const raw = step.val ?? ''
+      if (step.enc === 'same') {
+        // unchanged from prevVal
+      } else if (step.enc === 'diff') {
+        curVal = applyCompactDiff(curVal, raw)
+      } else {
+        curVal = raw
+      }
+    }
+    return { current: curVal, prev: prevVal }
   }
 
   private latestTwo(db: DatabaseSync, recordId: string): RawRevisionRow[] {
     return db
       .prepare(
         `SELECT id, record_id, version, op, actor_kind, actor_id, actor_name, session_id,
-                title, body, fields_json, changes_json, added_lines, removed_lines, summary,
-                created_at, updated_at
+                title, body, body_encoding, doc_json, doc_encoding, fields_json, changes_json,
+                added_lines, removed_lines, summary, created_at, updated_at
          FROM page_revisions
          WHERE record_id = ?
          ORDER BY version DESC, id DESC
@@ -298,7 +412,13 @@ export class PageRevisionStore {
     const latest = topTwo[0] ?? null
     const beforeLatest = topTwo[1] ?? null
 
-    const prevBody = latest ? normalizeText(latest.body) : ''
+    const prevBody = latest
+      ? normalizeText(
+          isFullEncoding(latest.body_encoding)
+            ? latest.body
+            : this.materializeFieldAt(db, recordId, Number(latest.version), 'body').current,
+        )
+      : ''
     const bodyChangedFromLatest = latest ? prevBody !== body : body.length > 0
     if (
       input.op !== 'create' &&
@@ -323,7 +443,22 @@ export class PageRevisionStore {
       now >= Number(latest!.updated_at)
 
     if (canCoalesce && latest) {
-      const baselineBody = beforeLatest ? normalizeText(beforeLatest.body) : ''
+      const baselineBody = beforeLatest
+        ? normalizeText(
+            isFullEncoding(beforeLatest.body_encoding)
+              ? beforeLatest.body
+              : this.materializeFieldAt(db, recordId, Number(beforeLatest.version), 'body').current,
+          )
+        : ''
+      const baselineDoc = beforeLatest
+        ? isFullEncoding(beforeLatest.doc_encoding)
+          ? String(beforeLatest.doc_json ?? '')
+          : this.materializeFieldAt(db, recordId, Number(beforeLatest.version), 'doc_json').current
+        : null
+      const forceFull = !beforeLatest || Number(latest.version) % CHECKPOINT_INTERVAL === 0
+      const storedBody = encodeContentForStorage(beforeLatest ? baselineBody : null, body, forceFull)
+      const storedDoc = encodeContentForStorage(baselineDoc, docJson, forceFull)
+
       const bodyStats = diffLineStats(baselineBody, body)
       const bodyChanged = beforeLatest ? baselineBody !== body : body.length > 0
       const mergedChanges = mergeFieldChanges(parseJsonChanges(latest.changes_json), incomingChanges)
@@ -344,15 +479,17 @@ export class PageRevisionStore {
       })
       db.prepare(
         `UPDATE page_revisions
-         SET op = ?, actor_name = ?, title = ?, body = ?, doc_json = ?, fields_json = ?, changes_json = ?,
-             added_lines = ?, removed_lines = ?, summary = ?, updated_at = ?
+         SET op = ?, actor_name = ?, title = ?, body = ?, body_encoding = ?, doc_json = ?, doc_encoding = ?,
+             fields_json = ?, changes_json = ?, added_lines = ?, removed_lines = ?, summary = ?, updated_at = ?
          WHERE id = ?`,
       ).run(
         nextOp,
         actorName,
         title,
-        body,
-        docJson,
+        storedBody.stored,
+        storedBody.encoding,
+        storedDoc.stored,
+        storedDoc.encoding,
         JSON.stringify(input.fields ?? {}),
         JSON.stringify(mergedChanges),
         bodyStats.added,
@@ -381,6 +518,15 @@ export class PageRevisionStore {
     }
 
     const version = (latest ? Number(latest.version) : 0) + 1
+    const forceFull = !latest || version % CHECKPOINT_INTERVAL === 0
+    const prevDoc = latest
+      ? isFullEncoding(latest.doc_encoding)
+        ? String(latest.doc_json ?? '')
+        : this.materializeFieldAt(db, recordId, Number(latest.version), 'doc_json').current
+      : null
+    const storedBody = encodeContentForStorage(latest ? prevBody : null, body, forceFull)
+    const storedDoc = encodeContentForStorage(prevDoc, docJson, forceFull)
+
     const bodyStats = diffLineStats(prevBody, body)
     const effectiveOp: PageRevisionOp =
       input.op === 'create' || input.op === 'restore'
@@ -403,9 +549,9 @@ export class PageRevisionStore {
       .prepare(
         `INSERT INTO page_revisions
           (record_id, version, op, actor_kind, actor_id, actor_name, session_id,
-           title, body, doc_json, fields_json, changes_json, added_lines, removed_lines, summary,
-           created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           title, body, body_encoding, doc_json, doc_encoding, fields_json, changes_json,
+           added_lines, removed_lines, summary, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         recordId,
@@ -416,8 +562,10 @@ export class PageRevisionStore {
         actorName,
         sessionId,
         title,
-        body,
-        docJson,
+        storedBody.stored,
+        storedBody.encoding,
+        storedDoc.stored,
+        storedDoc.encoding,
         JSON.stringify(input.fields ?? {}),
         JSON.stringify(incomingChanges),
         bodyStats.added,
@@ -477,8 +625,8 @@ export class PageRevisionStore {
     const row = db
       .prepare(
         `SELECT id, record_id, version, op, actor_kind, actor_id, actor_name, session_id,
-                title, body, doc_json, fields_json, changes_json, added_lines, removed_lines, summary,
-                created_at, updated_at
+                title, body, body_encoding, doc_json, doc_encoding, fields_json, changes_json,
+                added_lines, removed_lines, summary, created_at, updated_at
          FROM page_revisions
          WHERE record_id = ? AND id = ?`,
       )
@@ -486,18 +634,40 @@ export class PageRevisionStore {
     if (!row) return null
     const prev = db
       .prepare(
-        `SELECT version, body, fields_json
+        `SELECT version, body, body_encoding, fields_json
          FROM page_revisions
          WHERE record_id = ? AND version < ?
          ORDER BY version DESC, id DESC
          LIMIT 1`,
       )
-      .get(id, row.version) as { version?: number; body?: string; fields_json?: string } | undefined
+      .get(id, row.version) as
+      | { version?: number; body?: string; body_encoding?: string; fields_json?: string }
+      | undefined
+
+    let resolvedBody: string
+    let resolvedPrevBody: string
+    if (isFullEncoding(row.body_encoding)) {
+      resolvedBody = row.body
+      resolvedPrevBody = !prev
+        ? ''
+        : isFullEncoding(prev.body_encoding)
+          ? (prev.body ?? '')
+          : this.materializeFieldAt(db, id, Number(prev.version), 'body').current
+    } else {
+      const mat = this.materializeFieldAt(db, id, Number(row.version), 'body')
+      resolvedBody = mat.current
+      resolvedPrevBody = prev ? mat.prev : ''
+    }
+
+    const resolvedDocJson = isFullEncoding(row.doc_encoding)
+      ? String(row.doc_json ?? '')
+      : this.materializeFieldAt(db, id, Number(row.version), 'doc_json').current
+
     return {
       ...rowToSummary(row),
-      body: row.body,
-      ...(row.doc_json ? { docJson: row.doc_json } : {}),
-      prevBody: prev?.body ?? '',
+      body: resolvedBody,
+      ...(resolvedDocJson ? { docJson: resolvedDocJson } : {}),
+      prevBody: resolvedPrevBody,
       fields: parseJsonObject(row.fields_json),
       prevFields: prev?.fields_json ? parseJsonObject(prev.fields_json) : {},
       prevVersion: prev?.version != null ? Number(prev.version) : null,
@@ -510,6 +680,45 @@ export class PageRevisionStore {
   }
 
   private prune(db: DatabaseSync, recordId: string) {
+    const countRow = db
+      .prepare('SELECT COUNT(*) AS n FROM page_revisions WHERE record_id = ?')
+      .get(recordId) as { n?: number } | undefined
+    if (Number(countRow?.n ?? 0) <= MAX_REVISIONS_PER_PAGE) return
+
+    // Materialize the new oldest surviving row to 'full' before pruning older revisions
+    // so delta chains are never orphaned.
+    const oldestKept = db
+      .prepare(
+        `SELECT id, version, body_encoding, doc_encoding
+         FROM page_revisions
+         WHERE record_id = ?
+         ORDER BY version DESC, id DESC
+         LIMIT 1 OFFSET ?`,
+      )
+      .get(recordId, MAX_REVISIONS_PER_PAGE - 1) as
+      | { id: number; version: number; body_encoding?: string; doc_encoding?: string }
+      | undefined
+    if (oldestKept && (!isFullEncoding(oldestKept.body_encoding) || !isFullEncoding(oldestKept.doc_encoding))) {
+      const fullBody = isFullEncoding(oldestKept.body_encoding)
+        ? null
+        : this.materializeFieldAt(db, recordId, Number(oldestKept.version), 'body').current
+      const fullDoc = isFullEncoding(oldestKept.doc_encoding)
+        ? null
+        : this.materializeFieldAt(db, recordId, Number(oldestKept.version), 'doc_json').current
+      if (fullBody !== null) {
+        db.prepare(`UPDATE page_revisions SET body = ?, body_encoding = 'full' WHERE id = ?`).run(
+          fullBody,
+          oldestKept.id,
+        )
+      }
+      if (fullDoc !== null) {
+        db.prepare(`UPDATE page_revisions SET doc_json = ?, doc_encoding = 'full' WHERE id = ?`).run(
+          fullDoc,
+          oldestKept.id,
+        )
+      }
+    }
+
     db.prepare(
       `DELETE FROM page_revisions
        WHERE record_id = ?
