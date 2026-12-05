@@ -40,3 +40,78 @@ test('probeLlmConnection returns timeout failure when upstream hangs', async () 
     globalThis.fetch = origFetch
   }
 })
+
+test('probeLlmConnection falls back to chat/completions via AI SDK when /models fails', async () => {
+  const origFetch = globalThis.fetch
+  const calls: string[] = []
+  globalThis.fetch = (async (url: unknown) => {
+    const s = String(url)
+    calls.push(s)
+    if (s.endsWith('/models')) {
+      return new Response('not found', { status: 404 })
+    }
+    return new Response(
+      JSON.stringify({
+        id: 'cmpl-1',
+        object: 'chat.completion',
+        created: 1,
+        model: 'gpt-4o-mini',
+        choices: [{ index: 0, message: { role: 'assistant', content: 'pong' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )
+  }) as typeof fetch
+
+  try {
+    const res = await probeLlmConnection({
+      provider: 'openai',
+      apiKey: 'sk-test',
+      model: 'gpt-4o-mini',
+      baseUrl: 'https://relay.example.com/v1/chat/completions',
+    })
+    assert.equal(res.ok, true)
+    assert.match(res.detail, /chat\/completions/)
+    assert.deepEqual(calls, [
+      'https://relay.example.com/v1/models',
+      'https://relay.example.com/v1/chat/completions',
+    ])
+  } finally {
+    globalThis.fetch = origFetch
+  }
+})
+
+test('probeLlmConnection probes Anthropic Messages via AI SDK', async () => {
+  const origFetch = globalThis.fetch
+  let capturedUrl = ''
+  globalThis.fetch = (async (url: unknown) => {
+    capturedUrl = String(url)
+    return new Response(
+      JSON.stringify({
+        id: 'msg-1',
+        type: 'message',
+        role: 'assistant',
+        model: 'claude-3-5-haiku',
+        content: [{ type: 'text', text: 'pong' }],
+        stop_reason: 'end_turn',
+        stop_sequence: null,
+        usage: { input_tokens: 2, output_tokens: 1 },
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )
+  }) as typeof fetch
+
+  try {
+    const res = await probeLlmConnection({
+      provider: 'anthropic',
+      apiKey: 'sk-ant',
+      model: 'claude-3-5-haiku',
+      baseUrl: 'https://proxy.example.com/anthropic/v1',
+    })
+    assert.equal(res.ok, true)
+    assert.match(res.detail, /Anthropic Messages/)
+    assert.equal(capturedUrl, 'https://proxy.example.com/anthropic/v1/messages')
+  } finally {
+    globalThis.fetch = origFetch
+  }
+})

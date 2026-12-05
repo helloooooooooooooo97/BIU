@@ -9,7 +9,7 @@
     "type": "git",
     "url": "https://github.com/helloooooooooooooo97/biu.git"
   },
-  "description": "BIU\uff1a\u4e00\u5207\u5373\u63d2\u4ef6\uff0c\u591a Agent \u4e0d\u9760\u7fa4\u804a\uff0c\u800c\u662f\u901a\u8fc7\u4efb\u52a1\u770b\u677f\u534f\u4f5c\u3002\u57fa\u4e8e Cordis\uff0c\u4e8b\u4ef6\u6d41\u9a71\u52a8\uff0c\u4e00\u5207\u53ef\u6eaf\u6e90\u3002",
+  "description": "BIU：一切即插件，多 Agent 不靠群聊，而是通过任务看板协作。基于 Cordis，事件流驱动，一切可溯源。",
   "type": "module",
   "main": "electron/out/main.js",
   "workspaces": [
@@ -55,6 +55,9 @@
     "electron:pack": "npm run build && node scripts/electron-pack.mjs"
   },
   "dependencies": {
+    "@ai-sdk/anthropic": "^4.0.115",
+    "@ai-sdk/deepseek": "^3.0.94",
+    "@ai-sdk/openai-compatible": "^3.0.100",
     "@codemirror/commands": "^6.11.0",
     "@codemirror/lang-markdown": "^6.5.2",
     "@codemirror/language": "^6.12.4",
@@ -82,6 +85,7 @@
     "@tiptap/starter-kit": "^3.30.5",
     "@tiptap/suggestion": "^3.30.5",
     "@xyflow/react": "^12.11.3",
+    "ai": "^7.1.1",
     "cmdk": "^1.1.1",
     "comlink": "^4.4.2",
     "cordis": "4.0.0-rc.8",
