@@ -854,11 +854,21 @@ html:not(.dark) .inspector-split-leaf:not(.is-focused) .inspector-crumb-tab.is-a
   transform: translateX(12px);
 }
 
-/* Wide mode: keep left clearance for the floating navigation rail when visible (> 1000px) */
+/* Wide mode: keep left clearance for the floating navigation rail when visible (> 1000px)
+   via --fsdb-side-min so .fsdb-tag-collect and nested .is-sheet blocks never get double padding. */
 @container (min-width: 1001px) {
-  .inspector-split-leaf-stage .fsdb-page.is-full-width .fsdb-main > :not(.fsdb-page-banner),
-  .inspector-split-leaf-stage .fsdb-page.is-full-width .fsdb-detail-main > :not(.fsdb-page-banner) {
-    padding-left: max(var(--biu-pad-page, 24px), 68px);
+  .inspector-split-leaf-stage .fsdb-page.is-full-width,
+  .inspector-split-leaf-stage .fsdb-page.is-full-width .fsdb-tag-collect .fsdb-page.is-sheet {
+    --fsdb-side-min: 68px;
+  }
+
+  .inspector-split-leaf-stage .fsdb-page.is-full-width:not(.is-sheet) .fsdb-main > .fsdb-detail-title-row,
+  .inspector-split-leaf-stage .fsdb-page.is-full-width:not(.is-sheet) .fsdb-main > .fsdb-detail-icon-slot,
+  .inspector-split-leaf-stage .fsdb-page.is-full-width:not(.is-sheet) .fsdb-main > .tasks-toolbar,
+  .inspector-split-leaf-stage .fsdb-page.is-full-width .fsdb-tag-collect .fsdb-page.is-sheet .fsdb-main > :not(.fsdb-page-banner):not(.is-stuck) {
+    max-width: none;
+    padding-left: max(var(--biu-pad-page, 24px), var(--fsdb-side-min, 68px));
+    padding-right: max(var(--biu-pad-page, 24px), var(--fsdb-side-min, 68px));
   }
 }
 
