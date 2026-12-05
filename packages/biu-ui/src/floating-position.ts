@@ -1,4 +1,14 @@
-import { useLayoutEffect, useState, type RefObject } from 'react'
+import {
+  autoUpdate,
+  flip as flipMiddleware,
+  offset as offsetMiddleware,
+  shift as shiftMiddleware,
+  size as sizeMiddleware,
+  useFloating,
+  type Middleware,
+  type Placement,
+} from '@floating-ui/react-dom'
+import { useLayoutEffect, useMemo, useState, type RefObject } from 'react'
 
 export type FloatingPlacement =
   | 'bottom'
@@ -49,6 +59,12 @@ function joinPlacement(side: 'top' | 'bottom' | 'left' | 'right', align: 'center
   if (align === 'center') return side
   if ((side === 'left' || side === 'right') && align === 'end') return `${side}-start`
   return `${side}-${align}` as FloatingPlacement
+}
+
+function normalizePlacement(placement: Placement): FloatingPlacement {
+  if (placement === 'left-end') return 'left-start'
+  if (placement === 'right-end') return 'right-start'
+  return placement
 }
 
 /**
@@ -157,6 +173,12 @@ export type UseFloatingPositionOptions = {
   enabled?: boolean
 }
 
+type FloatingMetrics = {
+  maxHeight: number
+  maxWidth: number
+  anchorWidth: number
+}
+
 export function useFloatingPosition(
   anchor: Element | null,
   floatingRef: RefObject<HTMLElement | null>,
@@ -169,83 +191,68 @@ export function useFloatingPosition(
     flip = true,
     shift = true,
     fallbackWidth = 220,
-    fallbackHeight = 200,
     enabled = true,
   } = opts
 
-  const [pos, setPos] = useState<FloatingPosition & { anchorWidth: number }>({
-    top: 0,
-    left: 0,
+  const [metrics, setMetrics] = useState<FloatingMetrics>({
     maxHeight: 360,
     maxWidth: 400,
-    placement,
     anchorWidth: fallbackWidth,
   })
 
-  useLayoutEffect(() => {
-    if (!enabled || !anchor) return
-    let raf = 0
-
-    const measure = () => {
-      raf = 0
-      if (!anchor.isConnected) return
-      const anchorRect = anchor.getBoundingClientRect()
-      const el = floatingRef.current
-      const elRect = el?.getBoundingClientRect()
-      const fw = elRect && elRect.width > 0 ? elRect.width : Math.max(fallbackWidth, anchorRect.width)
-      const fh = elRect && elRect.height > 0 ? elRect.height : fallbackHeight
-      const next = computeFloatingPosition({
-        anchor: {
-          top: anchorRect.top,
-          bottom: anchorRect.bottom,
-          left: anchorRect.left,
-          right: anchorRect.right,
-          width: anchorRect.width,
-          height: anchorRect.height,
-        },
-        floating: { width: fw, height: fh },
-        viewport: { width: window.innerWidth, height: window.innerHeight },
-        placement,
-        offset,
+  const middleware = useMemo<Middleware[]>(() => {
+    const list: Middleware[] = [offsetMiddleware(offset)]
+    if (flip) list.push(flipMiddleware({ padding }))
+    if (shift) list.push(shiftMiddleware({ padding }))
+    list.push(
+      sizeMiddleware({
         padding,
-        flip,
-        shift,
-      })
-      const anchorWidth = Math.round(anchorRect.width)
-      setPos((prev) =>
-        prev.top === next.top &&
-        prev.left === next.left &&
-        prev.maxHeight === next.maxHeight &&
-        prev.maxWidth === next.maxWidth &&
-        prev.placement === next.placement &&
-        prev.anchorWidth === anchorWidth
-          ? prev
-          : { ...next, anchorWidth },
-      )
+        apply({ availableWidth, availableHeight, rects }) {
+          const maxHeight = Math.round(Math.max(80, availableHeight))
+          const maxWidth = Math.round(Math.max(120, availableWidth))
+          const anchorWidth = Math.round(rects.reference.width)
+          setMetrics((prev) =>
+            prev.maxHeight === maxHeight &&
+            prev.maxWidth === maxWidth &&
+            prev.anchorWidth === anchorWidth
+              ? prev
+              : { maxHeight, maxWidth, anchorWidth },
+          )
+        },
+      }),
+    )
+    return list
+  }, [flip, offset, padding, shift])
+
+  const active = enabled && Boolean(anchor)
+  const { x, y, placement: resolvedPlacement, refs } = useFloating({
+    open: active,
+    placement,
+    strategy: 'fixed',
+    whileElementsMounted: autoUpdate,
+    middleware,
+  })
+
+  useLayoutEffect(() => {
+    if (!active || !anchor) {
+      refs.setReference(null)
+      refs.setFloating(null)
+      return
     }
-
-    const schedule = () => {
-      if (raf) return
-      raf = window.requestAnimationFrame(measure)
+    refs.setReference(anchor)
+    refs.setFloating(floatingRef.current)
+    const rectWidth = Math.round(anchor.getBoundingClientRect().width)
+    if (rectWidth > 0) {
+      setMetrics((prev) => (prev.anchorWidth === rectWidth ? prev : { ...prev, anchorWidth: rectWidth }))
     }
+  })
 
-    measure()
-    window.addEventListener('resize', schedule)
-    window.addEventListener('scroll', schedule, true)
-
-    let ro: ResizeObserver | null = null
-    if (typeof ResizeObserver !== 'undefined' && floatingRef.current) {
-      ro = new ResizeObserver(schedule)
-      ro.observe(floatingRef.current)
-    }
-
-    return () => {
-      if (raf) window.cancelAnimationFrame(raf)
-      window.removeEventListener('resize', schedule)
-      window.removeEventListener('scroll', schedule, true)
-      ro?.disconnect()
-    }
-  }, [anchor, enabled, fallbackHeight, fallbackWidth, flip, floatingRef, offset, padding, placement, shift])
-
-  return pos
+  return {
+    top: Math.round(y),
+    left: Math.round(x),
+    maxHeight: metrics.maxHeight,
+    maxWidth: metrics.maxWidth,
+    placement: normalizePlacement(resolvedPlacement),
+    anchorWidth: metrics.anchorWidth,
+  }
 }

@@ -72,4 +72,34 @@ describe('createExternalStore', () => {
     expect(view.getByTestId('val-a').textContent).toBe('99')
     expect(aRenders).toHaveBeenCalledTimes(2)
   })
+
+  it('supports unmemoized derived object/array selectors via useShallow without infinite loops and invokes onSubscribe', () => {
+    const onSubscribe = vi.fn()
+    const store = createExternalStore({ a: 2, b: 'keep', c: 10 }, { onSubscribe })
+    const renders = vi.fn()
+
+    function DerivedView() {
+      const derived = store.useSnapshot((s) => ({ a: s.a, doubled: s.a * 2 }))
+      renders(derived)
+      return <span data-testid="derived">{`${derived.a}:${derived.doubled}`}</span>
+    }
+
+    const view = render(<DerivedView />)
+    expect(view.getByTestId('derived').textContent).toBe('2:4')
+    expect(renders).toHaveBeenCalledTimes(1)
+    expect(onSubscribe).toHaveBeenCalledTimes(1)
+
+    // Unrelated update must not re-render derived object selector
+    act(() => {
+      store.set((prev) => ({ ...prev, b: 'changed' }))
+    })
+    expect(renders).toHaveBeenCalledTimes(1)
+
+    // Related update re-renders exactly once
+    act(() => {
+      store.set((prev) => ({ ...prev, a: 5 }))
+    })
+    expect(view.getByTestId('derived').textContent).toBe('5:10')
+    expect(renders).toHaveBeenCalledTimes(2)
+  })
 })

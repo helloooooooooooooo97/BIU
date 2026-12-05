@@ -1,6 +1,7 @@
 /** ReUI 图库预览模式：缩略图 + Dialog 放大（reui.io file-upload gallery / dialog zoom）。 */
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -9,10 +10,9 @@ import {
   type ImgHTMLAttributes,
   type ReactNode,
 } from 'react'
-import { createPortal } from 'react-dom'
 import { Button } from './button.tsx'
 import { cn } from './cn.ts'
-import { overlayPortalRoot, overlayZ } from './overlay-portal.ts'
+import { HeadlessDialog } from './headless-dialog.tsx'
 import { getWorkspaceEndpoint, resolveAssetUrl, subscribeWorkspaceEndpoint } from './workspace-transport.ts'
 
 type PreviewCtx = {
@@ -22,6 +22,23 @@ type PreviewCtx = {
 }
 
 const PreviewGroupContext = createContext<PreviewCtx | null>(null)
+
+export type ImageLightboxProps = {
+  open?: boolean
+  src: string
+  alt?: string
+  caption?: ReactNode
+  items?: readonly string[]
+  zoomed?: boolean
+  onZoom?: () => void
+  onClose: () => void
+  onActive?: (src: string) => void
+  onPrev?: () => void
+  onNext?: () => void
+  zIndex?: number
+  testId?: string
+  'aria-label'?: string
+}
 
 export function ImagePreviewGroup({ children }: { children?: ReactNode }) {
   const [items, setItems] = useState<string[]>([])
@@ -63,78 +80,116 @@ export function ImagePreviewGroup({ children }: { children?: ReactNode }) {
   )
 }
 
-function ImageLightbox({
+export function ImageLightbox({
+  open = true,
   src,
-  items,
+  alt = '',
+  caption,
+  items = [],
   zoomed,
   onZoom,
   onClose,
   onActive,
-}: {
-  src: string
-  items: string[]
-  zoomed: boolean
-  onZoom: () => void
-  onClose: () => void
-  onActive: (src: string) => void
-}) {
+  onPrev,
+  onNext,
+  zIndex = 280,
+  testId,
+  'aria-label': ariaLabel = '图片预览',
+}: ImageLightboxProps) {
+  const [internalZoomed, setInternalZoomed] = useState(false)
+  const isZoomed = zoomed ?? internalZoomed
+  const toggleZoom = useCallback(() => {
+    if (onZoom) onZoom()
+    else setInternalZoomed((on) => !on)
+  }, [onZoom])
+
   const index = Math.max(0, items.indexOf(src))
+  const canPrev = Boolean(onPrev || (items.length > 1 && onActive))
+  const canNext = Boolean(onNext || (items.length > 1 && onActive))
+
+  const goPrev = useCallback(() => {
+    if (onPrev) {
+      onPrev()
+      return
+    }
+    if (items.length > 1 && onActive) {
+      onActive(items[(index - 1 + items.length) % items.length]!)
+    }
+  }, [index, items, onActive, onPrev])
+
+  const goNext = useCallback(() => {
+    if (onNext) {
+      onNext()
+      return
+    }
+    if (items.length > 1 && onActive) {
+      onActive(items[(index + 1) % items.length]!)
+    }
+  }, [index, items, onActive, onNext])
+
   useEffect(() => {
+    if (!open) return
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
+      if (event.key === 'ArrowLeft' && canPrev) {
         event.preventDefault()
-        onClose()
+        goPrev()
+      } else if (event.key === 'ArrowRight' && canNext) {
+        event.preventDefault()
+        goNext()
       }
-      if (event.key === 'ArrowLeft' && items.length) onActive(items[(index - 1 + items.length) % items.length]!)
-      if (event.key === 'ArrowRight' && items.length) onActive(items[(index + 1) % items.length]!)
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [index, items, onActive, onClose])
+  }, [canNext, canPrev, goNext, goPrev, open])
 
-  if (typeof document === 'undefined') return null
-  return createPortal(
-    <div
-      className="biu-image-preview fixed inset-0 flex items-center justify-center bg-biu-overlay"
-      style={{ zIndex: overlayZ(280) }}
-      role="dialog"
-      aria-modal="true"
-      aria-label="图片预览"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose()
+  return (
+    <HeadlessDialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) onClose()
       }}
+      role="dialog"
+      aria-label={ariaLabel}
+      data-testid={testId}
+      zIndex={zIndex}
+      overlayClassName="biu-image-preview fixed inset-0 flex items-center justify-center bg-biu-overlay"
+      contentClassName="relative flex max-h-full max-w-full flex-col items-center justify-center outline-none"
     >
-      {items.length > 1 ? (
+      {canPrev ? (
         <Button
           variant="secondary"
-          className="absolute left-3 top-1/2 -translate-y-1/2"
+          className="fixed left-3 top-1/2 -translate-y-1/2"
           aria-label="上一张"
-          onClick={() => onActive(items[(index - 1 + items.length) % items.length]!)}
+          onClick={goPrev}
         >
           ‹
         </Button>
       ) : null}
       <img
         src={src}
-        alt=""
+        alt={alt}
         className={cn(
           'biu-image-preview-shot max-h-[86vh] max-w-[86vw] rounded-[var(--biu-radius-md)] border border-biu-border object-contain transition-transform',
-          zoomed ? 'scale-150 cursor-zoom-out' : 'cursor-zoom-in',
+          isZoomed ? 'scale-150 cursor-zoom-out' : 'cursor-zoom-in',
         )}
-        onClick={onZoom}
+        onClick={toggleZoom}
       />
-      {items.length > 1 ? (
+      {caption ? (
+        <div className="biu-image-preview-caption mt-2 max-w-[80vw] truncate text-center text-[length:var(--biu-font-size-2)] text-biu-bg">
+          {caption}
+        </div>
+      ) : null}
+      {canNext ? (
         <Button
           variant="secondary"
-          className="absolute right-3 top-1/2 -translate-y-1/2"
+          className="fixed right-3 top-1/2 -translate-y-1/2"
           aria-label="下一张"
-          onClick={() => onActive(items[(index + 1) % items.length]!)}
+          onClick={goNext}
         >
           ›
         </Button>
       ) : null}
-    </div>,
-    overlayPortalRoot() ?? document.body,
+    </HeadlessDialog>
   )
 }
 
@@ -221,4 +276,4 @@ function ImageRoot({
   )
 }
 
-export const Image = Object.assign(ImageRoot, { PreviewGroup: ImagePreviewGroup })
+export const Image = Object.assign(ImageRoot, { PreviewGroup: ImagePreviewGroup, Lightbox: ImageLightbox })

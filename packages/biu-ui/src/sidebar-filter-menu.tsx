@@ -1,8 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { readStorageString, writeStorageString } from './client-storage.ts'
-import { computeFloatingPosition } from './floating-position.ts'
-import { overlayPortalRoot, overlayZ } from './overlay-portal.ts'
+import { HeadlessPopover } from './headless-popover.tsx'
 
 export type SidebarFilterOption = {
   value: string
@@ -202,9 +200,6 @@ export function SidebarFilterMenu({
 }: SidebarFilterMenuProps) {
   const [open, setOpen] = useState(false)
   const [expandedId, setExpandedId] = useState<string | null>(null)
-  const [pos, setPos] = useState<{ left: number; top: number } | null>(null)
-  const [btnEl, setBtnEl] = useState<HTMLButtonElement | null>(null)
-  const menuRef = useRef<HTMLDivElement>(null)
 
   const computedFilterActive =
     hasActiveFilters ??
@@ -214,62 +209,10 @@ export function SidebarFilterMenu({
     Boolean(grouping && grouping.value !== grouping.defaultValue) ||
     Boolean(ordering && ordering.value !== ordering.defaultValue)
 
-  useEffect(() => {
-    if (!open) {
-      setExpandedId(null)
-      return
-    }
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as Node | null
-      if (menuRef.current?.contains(target) || btnEl?.contains(target)) return
-      setOpen(false)
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false)
-    }
-    document.addEventListener('pointerdown', onPointerDown, true)
-    window.addEventListener('keydown', onKeyDown, true)
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown, true)
-      window.removeEventListener('keydown', onKeyDown, true)
-    }
-  }, [open, btnEl])
-
-  useLayoutEffect(() => {
-    if (!open || !btnEl) {
-      setPos(null)
-      return
-    }
-    const update = () => {
-      const rect = btnEl.getBoundingClientRect()
-      const menuRect = menuRef.current?.getBoundingClientRect()
-      const placed = computeFloatingPosition({
-        anchor: {
-          top: rect.top,
-          bottom: rect.bottom,
-          left: rect.left,
-          right: rect.right,
-          width: rect.width,
-          height: rect.height,
-        },
-        floating: {
-          width: menuRect?.width || 236,
-          height: menuRect?.height || 260,
-        },
-        placement: 'right-start',
-        offset: 8,
-        padding: 8,
-      })
-      setPos({ left: placed.left, top: placed.top })
-    }
-    update()
-    window.addEventListener('resize', update)
-    window.addEventListener('scroll', update, true)
-    return () => {
-      window.removeEventListener('resize', update)
-      window.removeEventListener('scroll', update, true)
-    }
-  }, [open, expandedId, btnEl])
+  const handleOpenChange = useCallback((next: boolean) => {
+    setOpen(next)
+    if (!next) setExpandedId(null)
+  }, [])
 
   const renderSelectSection = (row: SidebarFilterSelectRow, showDot = false) => {
     const isExpanded = expandedId === row.id
@@ -330,140 +273,131 @@ export function SidebarFilterMenu({
   const showsExpanded = expandedId === '__shows__'
 
   return (
-    <>
-      <button
-        ref={setBtnEl}
-        type="button"
-        data-testid={`${testId}-trigger`}
-        data-active={hasNonDefaultView ? 'true' : 'false'}
-        title={title}
-        aria-label={title}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        className={`grid size-6 shrink-0 cursor-pointer place-items-center rounded-md border-0 bg-transparent p-0 transition-colors hover:bg-(--biu-color-bg-hover) ${
-          open || hasNonDefaultView
-            ? ''
-            : 'text-(--biu-color-text-muted) hover:text-(--biu-color-text)'
-        }`}
-        style={open || hasNonDefaultView ? { color: BRIGHT_EMPHASIS_COLOR } : undefined}
-        onClick={(event) => {
-          event.stopPropagation()
-          setOpen((prev) => !prev)
-        }}
+    <HeadlessPopover
+      open={open}
+      onOpenChange={handleOpenChange}
+      side="right"
+      align="start"
+      sideOffset={8}
+      zIndex={240}
+      trigger={
+        <button
+          type="button"
+          data-testid={`${testId}-trigger`}
+          data-active={hasNonDefaultView ? 'true' : 'false'}
+          title={title}
+          aria-label={title}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          className={`grid size-6 shrink-0 cursor-pointer place-items-center rounded-md border-0 bg-transparent p-0 transition-colors hover:bg-(--biu-color-bg-hover) ${
+            open || hasNonDefaultView
+              ? ''
+              : 'text-(--biu-color-text-muted) hover:text-(--biu-color-text)'
+          }`}
+          style={open || hasNonDefaultView ? { color: BRIGHT_EMPHASIS_COLOR } : undefined}
+          onClick={(event) => event.stopPropagation()}
+        >
+          <FilterLinesGlyph />
+        </button>
+      }
+    >
+      <div
+        role="menu"
+        data-testid={`${testId}-popover`}
+        data-sidebar-flyout-keep=""
+        className="w-[236px] rounded-[12px] border border-(--biu-color-border-popover) bg-(--biu-color-bg-popover)/98 p-1.5 text-(--biu-color-text) shadow-(--biu-shadow-popover) backdrop-blur-xl"
+        onClick={(event) => event.stopPropagation()}
       >
-        <FilterLinesGlyph />
-      </button>
-
-      {open && typeof document !== 'undefined'
-        ? createPortal(
-            <div
-              ref={menuRef}
-              role="menu"
-              data-testid={`${testId}-popover`}
-              data-sidebar-flyout-keep=""
-              className="w-[236px] rounded-[12px] border border-(--biu-color-border-popover) bg-(--biu-color-bg-popover)/98 p-1.5 text-(--biu-color-text) shadow-(--biu-shadow-popover) backdrop-blur-xl"
-              style={{
-                position: 'fixed',
-                left: pos?.left ?? -9999,
-                top: pos?.top ?? -9999,
-                zIndex: overlayZ(240, btnEl),
-                visibility: pos ? 'visible' : 'hidden',
-              }}
-              onClick={(event) => event.stopPropagation()}
-            >
-              <div className="space-y-0.5">
-                {grouping ? renderSelectSection(grouping, false) : null}
-                {ordering ? renderSelectSection(ordering, false) : null}
-                {hasShows ? (
-                  <div className="min-w-0">
+        <div className="space-y-0.5">
+          {grouping ? renderSelectSection(grouping, false) : null}
+          {ordering ? renderSelectSection(ordering, false) : null}
+          {hasShows ? (
+            <div className="min-w-0">
+              <button
+                type="button"
+                data-testid={`${testId}-row-shows`}
+                aria-expanded={showsExpanded}
+                className="flex h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-[8px] border-0 bg-transparent px-2.5 text-[12.5px] text-(--biu-color-text) transition-colors hover:bg-(--biu-color-bg-popover-hover)"
+                onClick={() => setExpandedId((prev) => (prev === '__shows__' ? null : '__shows__'))}
+              >
+                <span className="truncate">显示</span>
+                <ChevronRightGlyph open={showsExpanded} />
+              </button>
+              {showsExpanded ? (
+                <div className="my-0.5 space-y-0.5 rounded-[8px] bg-(--biu-color-bg-muted)/55 p-1">
+                  {shows!.map((item) => (
                     <button
+                      key={item.id}
                       type="button"
-                      data-testid={`${testId}-row-shows`}
-                      aria-expanded={showsExpanded}
-                      className="flex h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-[8px] border-0 bg-transparent px-2.5 text-[12.5px] text-(--biu-color-text) transition-colors hover:bg-(--biu-color-bg-popover-hover)"
-                      onClick={() => setExpandedId((prev) => (prev === '__shows__' ? null : '__shows__'))}
+                      data-testid={`${testId}-show-${item.id}`}
+                      role="menuitemcheckbox"
+                      aria-checked={item.checked}
+                      className="flex h-7 w-full cursor-pointer items-center justify-between gap-2 rounded-[6px] border-0 bg-transparent px-2 text-left text-[12px] text-(--biu-color-text) transition-colors hover:bg-(--biu-color-bg-popover-hover)"
+                      onClick={() => item.onChange(!item.checked)}
                     >
-                      <span className="truncate">显示</span>
-                      <ChevronRightGlyph open={showsExpanded} />
+                      <span className="truncate">{item.label}</span>
+                      {item.checked ? <CheckGlyph /> : null}
                     </button>
-                    {showsExpanded ? (
-                      <div className="my-0.5 space-y-0.5 rounded-[8px] bg-(--biu-color-bg-muted)/55 p-1">
-                        {shows!.map((item) => (
-                          <button
-                            key={item.id}
-                            type="button"
-                            data-testid={`${testId}-show-${item.id}`}
-                            role="menuitemcheckbox"
-                            aria-checked={item.checked}
-                            className="flex h-7 w-full cursor-pointer items-center justify-between gap-2 rounded-[6px] border-0 bg-transparent px-2 text-left text-[12px] text-(--biu-color-text) transition-colors hover:bg-(--biu-color-bg-popover-hover)"
-                            onClick={() => item.onChange(!item.checked)}
-                          >
-                            <span className="truncate">{item.label}</span>
-                            {item.checked ? <CheckGlyph /> : null}
-                          </button>
-                        ))}
-                      </div>
-                    ) : null}
-                  </div>
-                ) : null}
-              </div>
-
-              {hasFilters ? (
-                <>
-                  <div className="my-1.5 h-px bg-(--biu-color-border)/60" />
-                  <div className="flex items-center justify-between px-2.5 py-1 text-[11px] font-medium text-(--biu-color-text-subtle)">
-                    <span>筛选</span>
-                    {onResetFilters ? (
-                      <button
-                        type="button"
-                        data-testid={`${testId}-reset`}
-                        disabled={!hasNonDefaultView}
-                        className={`border-0 bg-transparent p-0 text-[11px] transition-colors ${
-                          hasNonDefaultView
-                            ? 'cursor-pointer text-(--biu-color-text-muted) hover:text-(--biu-color-text)'
-                            : 'cursor-default text-(--biu-color-text-subtle)/50'
-                        }`}
-                        onClick={() => {
-                          onResetFilters()
-                          setExpandedId(null)
-                        }}
-                      >
-                        重置
-                      </button>
-                    ) : null}
-                  </div>
-                  <div className="space-y-0.5">
-                    {filters!.map((filter) => renderSelectSection(filter, true))}
-                  </div>
-                </>
+                  ))}
+                </div>
               ) : null}
+            </div>
+          ) : null}
+        </div>
 
-              {action ? (
-                <>
-                  <div className="my-1.5 h-px bg-(--biu-color-border)/60" />
-                  <button
-                    type="button"
-                    data-testid={`${testId}-action-${action.id}`}
-                    disabled={action.disabled}
-                    className={`flex h-8 w-full items-center rounded-[8px] border-0 bg-transparent px-2.5 text-left text-[12.5px] transition-colors ${
-                      action.disabled
-                        ? 'cursor-default text-(--biu-color-text-subtle)/50'
-                        : 'cursor-pointer text-(--biu-color-text) hover:bg-(--biu-color-bg-popover-hover)'
-                    }`}
-                    onClick={() => {
-                      if (action.disabled) return
-                      action.onSelect()
-                      setOpen(false)
-                    }}
-                  >
-                    {action.label}
-                  </button>
-                </>
+        {hasFilters ? (
+          <>
+            <div className="my-1.5 h-px bg-(--biu-color-border)/60" />
+            <div className="flex items-center justify-between px-2.5 py-1 text-[11px] font-medium text-(--biu-color-text-subtle)">
+              <span>筛选</span>
+              {onResetFilters ? (
+                <button
+                  type="button"
+                  data-testid={`${testId}-reset`}
+                  disabled={!hasNonDefaultView}
+                  className={`border-0 bg-transparent p-0 text-[11px] transition-colors ${
+                    hasNonDefaultView
+                      ? 'cursor-pointer text-(--biu-color-text-muted) hover:text-(--biu-color-text)'
+                      : 'cursor-default text-(--biu-color-text-subtle)/50'
+                  }`}
+                  onClick={() => {
+                    onResetFilters()
+                    setExpandedId(null)
+                  }}
+                >
+                  重置
+                </button>
               ) : null}
-            </div>,
-            overlayPortalRoot(btnEl) ?? document.body,
-          )
-        : null}
-    </>
+            </div>
+            <div className="space-y-0.5">
+              {filters!.map((filter) => renderSelectSection(filter, true))}
+            </div>
+          </>
+        ) : null}
+
+        {action ? (
+          <>
+            <div className="my-1.5 h-px bg-(--biu-color-border)/60" />
+            <button
+              type="button"
+              data-testid={`${testId}-action-${action.id}`}
+              disabled={action.disabled}
+              className={`flex h-8 w-full items-center rounded-[8px] border-0 bg-transparent px-2.5 text-left text-[12.5px] transition-colors ${
+                action.disabled
+                  ? 'cursor-default text-(--biu-color-text-subtle)/50'
+                  : 'cursor-pointer text-(--biu-color-text) hover:bg-(--biu-color-bg-popover-hover)'
+              }`}
+              onClick={() => {
+                if (action.disabled) return
+                action.onSelect()
+                handleOpenChange(false)
+              }}
+            >
+              {action.label}
+            </button>
+          </>
+        ) : null}
+      </div>
+    </HeadlessPopover>
   )
 }
