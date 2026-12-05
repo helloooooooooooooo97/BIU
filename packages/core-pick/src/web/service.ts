@@ -1,11 +1,27 @@
 import { useCallback, useSyncExternalStore } from 'react'
 import { Service, type Context } from 'cordis'
 import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
+import { createExternalStore } from '@biu/biu-ui/external-store'
 import { useCordisService } from '@biu/web-slots'
 import { pickKey, dedupePicks, type PickRef } from './types.ts'
 
 export type PickHover = { top: number; left: number; width: number; height: number }
 export type PickDraft = { text: string; send?: boolean }
+export type PickSnapshot = {
+  picking: boolean
+  refs: PickRef[]
+  hover: PickHover | null
+  marquee: PickHover | null
+  marqueeHits: PickHover[]
+}
+
+const EMPTY_PICK_SNAPSHOT: PickSnapshot = {
+  picking: false,
+  refs: [],
+  hover: null,
+  marquee: null,
+  marqueeHits: [],
+}
 
 let boundPick: PickService | undefined
 
@@ -14,51 +30,68 @@ export function getPick() {
 }
 
 export class PickService extends Service {
-  picking = false
-  refs: PickRef[] = []
-  hover: PickHover | null = null
-  marquee: PickHover | null = null
-  marqueeHits: PickHover[] = []
   draft: PickDraft | null = null
-  private seq = 0
-  private listeners = new Set<() => void>()
+  private store = createExternalStore<PickSnapshot>(EMPTY_PICK_SNAPSHOT)
 
   constructor(ctx: Context) {
     super(ctx, 'pick')
     boundPick = this
     ctx.effect(() => () => {
       if (boundPick === this) boundPick = undefined
-      this.listeners.clear()
     }, 'pick.lifecycle')
     if (typeof window !== 'undefined') {
       ctx.effect(() => onAppEvent('biu:overlay-closed', () => this.exit()))
     }
   }
 
-  subscribe = (fn: () => void) => {
-    this.listeners.add(fn)
-    return () => this.listeners.delete(fn)
+  get picking(): boolean {
+    return this.store.getSnapshot().picking
   }
 
-  version = () => this.seq
+  get refs(): PickRef[] {
+    return this.store.getSnapshot().refs
+  }
+
+  get hover(): PickHover | null {
+    return this.store.getSnapshot().hover
+  }
+
+  get marquee(): PickHover | null {
+    return this.store.getSnapshot().marquee
+  }
+
+  get marqueeHits(): PickHover[] {
+    return this.store.getSnapshot().marqueeHits
+  }
+
+  subscribe = (fn: () => void) => this.store.subscribe(fn)
+
+  version = () => this.store.getVersion()
+
+  getSnapshot = () => this.store.getSnapshot()
 
   enter() {
     if (this.picking) return
-    this.picking = true
-    this.hover = null
-    this.marquee = null
-    this.marqueeHits = []
-    this.bump()
+    this.store.set((prev) => ({
+      ...prev,
+      picking: true,
+      hover: null,
+      marquee: null,
+      marqueeHits: [],
+    }))
     this.emitMode()
   }
 
   exit() {
-    if (!this.picking && !this.hover && !this.marquee) return
-    this.picking = false
-    this.hover = null
-    this.marquee = null
-    this.marqueeHits = []
-    this.bump()
+    const current = this.store.getSnapshot()
+    if (!current.picking && !current.hover && !current.marquee) return
+    this.store.set((prev) => ({
+      ...prev,
+      picking: false,
+      hover: null,
+      marquee: null,
+      marqueeHits: [],
+    }))
     this.emitMode()
   }
 
@@ -73,17 +106,21 @@ export class PickService extends Service {
 
   addMany(refs: PickRef[]) {
     if (!refs.length) {
-      this.hover = null
-      this.marquee = null
-      this.marqueeHits = []
-      this.bump()
+      this.store.set((prev) => ({
+        ...prev,
+        hover: null,
+        marquee: null,
+        marqueeHits: [],
+      }))
       return
     }
-    this.refs = dedupePicks([...this.refs, ...refs])
-    this.hover = null
-    this.marquee = null
-    this.marqueeHits = []
-    this.bump()
+    this.store.set((prev) => ({
+      ...prev,
+      refs: dedupePicks([...prev.refs, ...refs]),
+      hover: null,
+      marquee: null,
+      marqueeHits: [],
+    }))
     // 选取模式下点一次对象就打开聊天窗；关窗后 picking=false，草稿同步不会再弹窗。
     if (this.picking && typeof window !== 'undefined') this.emitAttached()
   }
@@ -112,21 +149,19 @@ export class PickService extends Service {
 
   removeLast() {
     if (!this.refs.length) return
-    this.refs = this.refs.slice(0, -1)
-    this.bump()
+    this.store.set((prev) => ({ ...prev, refs: prev.refs.slice(0, -1) }))
   }
 
   remove(key: string) {
-    const next = this.refs.filter((item) => pickKey(item) !== key)
-    if (next.length === this.refs.length) return
-    this.refs = next
-    this.bump()
+    const current = this.refs
+    const next = current.filter((item) => pickKey(item) !== key)
+    if (next.length === current.length) return
+    this.store.set((prev) => ({ ...prev, refs: next }))
   }
 
   clear() {
     if (!this.refs.length) return
-    this.refs = []
-    this.bump()
+    this.store.set((prev) => ({ ...prev, refs: [] }))
   }
 
   setHover(hover: PickHover | null) {
@@ -137,20 +172,16 @@ export class PickService extends Service {
       && prev.top === hover.top && prev.left === hover.left
       && prev.width === hover.width && prev.height === hover.height
     ) return
-    this.hover = hover
-    this.bump()
+    this.store.set((state) => ({ ...state, hover }))
   }
 
   setMarquee(marquee: PickHover | null, hits: PickHover[] = []) {
-    this.marquee = marquee
-    this.marqueeHits = marquee ? hits : []
-    if (marquee) this.hover = null
-    this.bump()
-  }
-
-  private bump() {
-    this.seq += 1
-    for (const fn of this.listeners) fn()
+    this.store.set((prev) => ({
+      ...prev,
+      marquee,
+      marqueeHits: marquee ? hits : [],
+      hover: marquee ? null : prev.hover,
+    }))
   }
 }
 
@@ -159,30 +190,18 @@ export function usePickService(): PickService | undefined {
 }
 
 const NOOP_PICK_SUBSCRIBE = () => () => undefined
-const ZERO_PICK_VERSION = () => 0
+const GET_EMPTY_PICK_SNAPSHOT = () => EMPTY_PICK_SNAPSHOT
 
-export function usePickState(pick?: PickService) {
+export function usePickState(pick?: PickService): PickSnapshot {
   const resolved = usePickService()
   const active = pick ?? resolved
   const subscribe = useCallback(
     (fn: () => void) => (active ? active.subscribe(fn) : NOOP_PICK_SUBSCRIBE()),
     [active],
   )
-  const getSnapshot = useCallback(() => active?.version() ?? 0, [active])
-  const version = useSyncExternalStore(subscribe, getSnapshot, ZERO_PICK_VERSION)
-  return version >= 0
-    ? {
-        picking: active?.picking ?? false,
-        refs: active?.refs ?? [],
-        hover: active?.hover ?? null,
-        marquee: active?.marquee ?? null,
-        marqueeHits: active?.marqueeHits ?? [],
-      }
-    : {
-        picking: false,
-        refs: [],
-        hover: null,
-        marquee: null,
-        marqueeHits: [],
-      }
+  const getSnapshot = useCallback(
+    () => (active ? active.getSnapshot() : EMPTY_PICK_SNAPSHOT),
+    [active],
+  )
+  return useSyncExternalStore(subscribe, getSnapshot, GET_EMPTY_PICK_SNAPSHOT)
 }

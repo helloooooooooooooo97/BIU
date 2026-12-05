@@ -1568,7 +1568,8 @@
 }
 
 .settings-select-trigger:hover,
-.settings-select-trigger.is-open {
+.settings-select-trigger.is-open,
+.settings-select-trigger[data-state='open'] {
   border-color: var(--biu-color-border-strong);
   background: var(--biu-color-bg-hover);
 }
@@ -1592,7 +1593,8 @@
   transition: transform 140ms ease;
 }
 
-.settings-select-trigger.is-open .settings-select-chevron {
+.settings-select-trigger.is-open .settings-select-chevron,
+.settings-select-trigger[data-state='open'] .settings-select-chevron {
   transform: rotate(180deg);
 }
 
@@ -1605,6 +1607,7 @@
   border-radius: 10px;
   background: var(--biu-color-bg-popover);
   box-shadow: var(--biu-shadow-popover);
+  outline: none;
 }
 
 .settings-select-option {
@@ -1621,10 +1624,12 @@
   font: inherit;
   text-align: left;
   cursor: pointer;
+  outline: none;
   transition: background-color 100ms ease;
 }
 
-.settings-select-option:hover {
+.settings-select-option:hover,
+.settings-select-option[data-highlighted] {
   background: var(--biu-color-bg-hover);
 }
 

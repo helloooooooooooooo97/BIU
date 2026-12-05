@@ -563,11 +563,11 @@ test('supports nested Split Right and Split Down, tab context menu move-split, C
   const leafMoreButtons = view.container.querySelectorAll('[data-testid^="inspector-pane-more-"]')
   expect(leafMoreButtons.length).toBe(2)
   fireEvent.click(leafMoreButtons[1]!)
-  const closeLeafBtn = view.container.querySelector('[data-testid^="inspector-pane-close-"]')
+  const closeLeafBtn = document.body.querySelector('[data-testid^="inspector-pane-close-"]')
   expect(closeLeafBtn).toBeTruthy()
   // Press Escape to dismiss popover cleanly
   fireEvent.keyDown(window, { key: 'Escape' })
-  expect(view.container.querySelector('[data-testid^="inspector-pane-close-"]')).toBeNull()
+  expect(document.body.querySelector('[data-testid^="inspector-pane-close-"]')).toBeNull()
 
   // 2. Press Cmd+Shift+\ to Split Down inside the focused right leaf -> 3 nested leaves!
   fireEvent.keyDown(window, { key: '\\', metaKey: true, shiftKey: true })
@@ -577,7 +577,7 @@ test('supports nested Split Right and Split Down, tab context menu move-split, C
   // 3. Open a pane's More (⋯) menu and click "合并为单栏" to collapse all 3 panes back to single leaf
   const moreInThree = view.container.querySelector('[data-testid^="inspector-pane-more-"]')!
   fireEvent.click(moreInThree)
-  const collapseBtn = view.container.querySelector('[data-testid^="inspector-pane-collapse-"]')!
+  const collapseBtn = document.body.querySelector('[data-testid^="inspector-pane-collapse-"]')!
   fireEvent.click(collapseBtn)
   expect(aside.getAttribute('data-split-count')).toBe('1')
   expect(view.container.querySelector('.app-side-bar-head')).toBeTruthy()

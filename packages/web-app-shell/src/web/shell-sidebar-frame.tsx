@@ -1,7 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react'
-import { createPortal } from 'react-dom'
-import { computeFloatingPosition } from '@biu/biu-ui/floating-position'
-import { TOOLTIP_OVERLAY_Z, overlayZ } from '@biu/biu-ui/overlay-portal'
+import * as Tooltip from '@radix-ui/react-tooltip'
+import { TOOLTIP_OVERLAY_Z, overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
 import { ChevronDoubleLeftIcon, ChevronDoubleRightIcon, CloudIcon, ComputerDesktopIcon } from '@heroicons/react/16/solid'
 import { chromeIcon } from './chrome-icon.ts'
 import { useActiveWorkspaceLocation } from './shell-auth-gate.tsx'
@@ -269,9 +268,11 @@ export const ShellSidebarFrame = memo(function ShellSidebarFrame({
 })
 
 function RailHoverTip({ hostRef }: { hostRef: RefObject<HTMLDivElement | null> }) {
-  const [tip, setTip] = useState<{ text: string; anchor: HTMLElement } | null>(null)
-  const [pos, setPos] = useState<{ left: number; top: number } | null>(null)
-  const tipRef = useRef<HTMLDivElement>(null)
+  const [tip, setTip] = useState<{
+    text: string
+    anchor: HTMLElement
+    rect: { left: number; top: number; width: number; height: number }
+  } | null>(null)
 
   useEffect(() => {
     const host = hostRef.current
@@ -282,57 +283,76 @@ function RailHoverTip({ hostRef }: { hostRef: RefObject<HTMLDivElement | null> }
       if (!(el instanceof HTMLElement) || !host.contains(el) || el.closest('.shell-rail-expand')) return null
       const text = el.getAttribute('data-dock-tip')?.trim()
       if (!text) return null
-      return { text, anchor: el }
+      const r = el.getBoundingClientRect()
+      return { text, anchor: el, rect: { left: r.left, top: r.top, width: r.width, height: r.height } }
     }
     const onOver = (event: PointerEvent) => setTip(read(event.target))
     const onOut = (event: PointerEvent) => setTip(read(event.relatedTarget))
+    const onFocusIn = (event: FocusEvent) => setTip(read(event.target))
+    const onFocusOut = (event: FocusEvent) => setTip(read(event.relatedTarget))
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setTip(null)
+    }
     const clear = () => setTip(null)
     host.addEventListener('pointerover', onOver)
     host.addEventListener('pointerout', onOut)
+    host.addEventListener('focusin', onFocusIn)
+    host.addEventListener('focusout', onFocusOut)
+    window.addEventListener('keydown', onKeyDown, true)
     window.addEventListener('scroll', clear, true)
     window.addEventListener('pointerdown', clear, true)
     return () => {
       host.removeEventListener('pointerover', onOver)
       host.removeEventListener('pointerout', onOut)
+      host.removeEventListener('focusin', onFocusIn)
+      host.removeEventListener('focusout', onFocusOut)
+      window.removeEventListener('keydown', onKeyDown, true)
       window.removeEventListener('scroll', clear, true)
       window.removeEventListener('pointerdown', clear, true)
     }
   }, [hostRef])
 
-  useLayoutEffect(() => {
-    if (!tip || !tip.anchor.isConnected) {
-      setPos(null)
-      return
-    }
-    const rect = tip.anchor.getBoundingClientRect()
-    const el = tipRef.current
-    const placed = computeFloatingPosition({
-      anchor: { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right, width: rect.width, height: rect.height },
-      floating: { width: el?.offsetWidth || 96, height: el?.offsetHeight || 26 },
-      placement: 'right',
-      offset: 8,
-      padding: 8,
-    })
-    setPos({ left: placed.left, top: placed.top })
-  }, [tip])
-
-  if (!tip) return null
-  return createPortal(
-    <div
-      ref={tipRef}
-      className="shell-rail-tip"
-      role="tooltip"
-      data-testid="shell-rail-tip"
-      style={{
-        left: pos?.left ?? -9999,
-        top: pos?.top ?? -9999,
-        transform: 'none',
-        zIndex: overlayZ(TOOLTIP_OVERLAY_Z, tip.anchor),
-      }}
-    >
-      {tip.text}
-    </div>,
-    document.body,
+  if (!tip || !tip.anchor.isConnected || typeof document === 'undefined') return null
+  return (
+    <Tooltip.Provider delayDuration={0} disableHoverableContent>
+      <Tooltip.Root
+        key={`${tip.text}:${tip.rect.left}:${tip.rect.top}`}
+        open
+        onOpenChange={(next) => {
+          if (!next) setTip(null)
+        }}
+      >
+        <Tooltip.Trigger asChild>
+          <span
+            aria-hidden
+            style={{
+              position: 'fixed',
+              left: tip.rect.left,
+              top: tip.rect.top,
+              width: tip.rect.width,
+              height: tip.rect.height,
+              pointerEvents: 'none',
+            }}
+          />
+        </Tooltip.Trigger>
+        <Tooltip.Portal container={overlayPortalRoot(tip.anchor) ?? document.body}>
+          <Tooltip.Content
+            side="right"
+            sideOffset={8}
+            collisionPadding={8}
+            className="shell-rail-tip"
+            data-testid="shell-rail-tip"
+            style={{
+              position: 'static',
+              transform: 'none',
+              zIndex: overlayZ(TOOLTIP_OVERLAY_Z, tip.anchor),
+            }}
+          >
+            {tip.text}
+          </Tooltip.Content>
+        </Tooltip.Portal>
+      </Tooltip.Root>
+    </Tooltip.Provider>
   )
 }
 

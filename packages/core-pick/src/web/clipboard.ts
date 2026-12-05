@@ -1,3 +1,4 @@
+import { matchesHotkey } from '@biu/biu-ui/hotkeys'
 import { pickRefFromAttrs, type PickRef } from './types.ts'
 
 export const PICK_CLIPBOARD_MIME = 'application/x-biu-picks'
@@ -74,10 +75,26 @@ export function isPlainPasteHotkey(event: {
   shiftKey: boolean
   altKey: boolean
   isComposing?: boolean
+  repeat?: boolean
+  code?: string
+  getModifierState?: (key: string) => boolean
 }) {
-  if (event.isComposing) return false
-  if (!(event.metaKey || event.ctrlKey) || !event.shiftKey || event.altKey) return false
-  return event.key === 'v' || event.key === 'V'
+  const ev: KeyboardEvent =
+    typeof event.getModifierState === 'function'
+      ? (event as unknown as KeyboardEvent)
+      : ({
+          ...event,
+          code: event.code ?? '',
+          repeat: Boolean(event.repeat),
+          getModifierState: (mod: string) => {
+            if (mod === 'Meta') return Boolean(event.metaKey)
+            if (mod === 'Control') return Boolean(event.ctrlKey)
+            if (mod === 'Alt') return Boolean(event.altKey)
+            if (mod === 'Shift') return Boolean(event.shiftKey)
+            return false
+          },
+        } as unknown as KeyboardEvent)
+  return matchesHotkey(ev, 'Mod+Shift+v', { ignoreRepeat: false })
 }
 
 export function markPlainPasteIntent(now = Date.now()) {

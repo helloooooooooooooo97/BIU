@@ -107,17 +107,6 @@ export function useShellSettings() {
     }
   }, [settingsOpen])
 
-  useEffect(() => {
-    if (!settingsOpen) return
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
-      event.preventDefault()
-      setSettingsOpen(false)
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [settingsOpen])
-
   return {
     settingsOpen,
     setSettingsOpen,

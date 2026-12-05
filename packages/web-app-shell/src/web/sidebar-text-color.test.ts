@@ -192,7 +192,14 @@ describe('sidebar text colors', () => {
 
     fireEvent.pointerOver(screen.getByTestId('rail-item'))
     const tip = screen.getByTestId('shell-rail-tip')
-    expect(tip.textContent).toBe('快捷入口')
-    expect(tip.parentElement).toBe(document.body)
+    expect(screen.getByRole('tooltip').textContent).toBe('快捷入口')
+    expect(document.body.contains(tip)).toBe(true)
+    expect(railView.container.contains(tip)).toBe(false)
+
+    // Escape dismisses tooltip and keyboard focus re-opens it
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByTestId('shell-rail-tip')).toBeNull()
+    fireEvent.focusIn(screen.getByTestId('rail-item'))
+    expect(screen.getByRole('tooltip').textContent).toBe('快捷入口')
   })
 })

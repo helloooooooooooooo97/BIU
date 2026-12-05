@@ -1,12 +1,4 @@
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type ReactNode } from 'react'
-import { flushSync } from 'react-dom'
-import {
-  Virtualizer,
-  elementScroll,
-  observeElementOffset,
-  observeElementRect,
-  type VirtualItem,
-} from '@tanstack/react-virtual'
 import { useLocation, useNavigate } from 'react-router-dom'
 import {
   isMascotDancing,
@@ -16,6 +8,7 @@ import { emitAppEvent } from '@biu/biu-ui/app-events'
 import { ChatCount } from '@biu/biu-ui/chat-count'
 import { SidebarFold } from '@biu/biu-ui/sidebar-fold'
 import { useSidebarViewPrefs } from '@biu/biu-ui/sidebar-filter-menu'
+import { useCompilerSafeVirtualizer } from '@biu/biu-ui/virtualizer'
 import { useActiveWorkspaceLocation } from './shell-auth-gate.tsx'
 import {
   bindSessionView,
@@ -70,33 +63,6 @@ const sessionRowMainProps = {
   'data-dock-tip-at': 'e',
 } as const
 
-type SessionVirtualSnapshot = {
-  items: VirtualItem[]
-  totalSize: number
-  scrollMargin: number
-}
-
-function sameSessionVirtualSnapshot(a: SessionVirtualSnapshot, b: SessionVirtualSnapshot): boolean {
-  if (a.totalSize !== b.totalSize || a.scrollMargin !== b.scrollMargin || a.items.length !== b.items.length) {
-    return false
-  }
-  for (let i = 0; i < a.items.length; i += 1) {
-    const x = a.items[i]!
-    const y = b.items[i]!
-    if (x.key !== y.key || x.index !== y.index || x.start !== y.start || x.size !== y.size) return false
-  }
-  return true
-}
-
-function runWithFlag(flagRef: { current: boolean }, fn: () => void) {
-  flagRef.current = true
-  try {
-    fn()
-  } finally {
-    flagRef.current = false
-  }
-}
-
 const WindowedSessionList = memo(function WindowedSessionList({
   sessions,
   rowKey,
@@ -130,9 +96,11 @@ const WindowedSessionList = memo(function WindowedSessionList({
 }) {
   const hostRef = useRef<HTMLDivElement>(null)
   const [scrollEl, setScrollEl] = useState<HTMLElement | null>(null)
+  const [scrollMargin, setScrollMargin] = useState(0)
   const bindHost = useCallback((node: HTMLDivElement | null) => {
     hostRef.current = node
     setScrollEl(node?.closest('[data-chat-scroll]') as HTMLElement | null)
+    setScrollMargin(node?.offsetTop ?? 0)
   }, [])
   const canExpand = !iconRail && !onOpen && Boolean(onToggleExpand)
   const isRowExpanded = useCallback(
@@ -145,77 +113,31 @@ const WindowedSessionList = memo(function WindowedSessionList({
     [activeView, canExpand, expandedSessions, highlightId],
   )
   const count = sessions.length
-  const virtualizerRef = useRef<Virtualizer<HTMLElement, Element> | null>(null)
-  const inEffectRef = useRef(false)
-  const [snapshot, setSnapshot] = useState<SessionVirtualSnapshot>({
-    items: [],
-    totalSize: 0,
-    scrollMargin: 0,
+
+  useLayoutEffect(() => {
+    const next = hostRef.current?.offsetTop ?? 0
+    setScrollMargin((prev) => (prev === next ? prev : next))
+  }, [count, iconRail, scrollEl])
+
+  const remeasureKey = useMemo(
+    () => ({}),
+    [activeView, count, expandedSessions, highlightId, iconRail, sessions],
+  )
+
+  const { items, totalSize, scrollMargin: virtualScrollMargin } = useCompilerSafeVirtualizer({
+    count,
+    getScrollElement: () => scrollEl,
+    estimateSize: (index) => {
+      if (iconRail) return SESSION_RAIL_ROW_PX
+      const item = sessions[index]
+      if (item && isRowExpanded(item.id)) return SESSION_ROW_PX + SESSION_SUB_ROWS_PX
+      return SESSION_ROW_PX
+    },
+    overscan: SESSION_WINDOW_OVERSCAN,
+    scrollMargin,
+    remeasureKey,
   })
 
-  const syncSnapshot = useCallback((instance: Virtualizer<HTMLElement, Element>, sync: boolean) => {
-    const next: SessionVirtualSnapshot = {
-      items: instance.getVirtualItems(),
-      totalSize: instance.getTotalSize(),
-      scrollMargin: instance.options.scrollMargin,
-    }
-    const apply = () => setSnapshot((prev) => (sameSessionVirtualSnapshot(prev, next) ? prev : next))
-    if (sync && !inEffectRef.current) {
-      flushSync(apply)
-    } else {
-      apply()
-    }
-  }, [])
-
-  useLayoutEffect(() => {
-    const instance = new Virtualizer<HTMLElement, Element>({
-      count: 0,
-      getScrollElement: () => null,
-      estimateSize: () => SESSION_ROW_PX,
-      overscan: SESSION_WINDOW_OVERSCAN,
-      scrollMargin: 0,
-      observeElementRect,
-      observeElementOffset,
-      scrollToFn: elementScroll,
-      onChange: (inst, sync) => syncSnapshot(inst, sync),
-    })
-    virtualizerRef.current = instance
-    const unmount = instance._didMount()
-    return () => {
-      unmount()
-      virtualizerRef.current = null
-    }
-  }, [syncSnapshot])
-
-  useLayoutEffect(() => {
-    const instance = virtualizerRef.current
-    if (!instance) return
-    runWithFlag(inEffectRef, () => {
-      const scrollMargin = hostRef.current?.offsetTop ?? 0
-      instance.setOptions({
-        ...instance.options,
-        count,
-        getScrollElement: () => scrollEl,
-        estimateSize: (index) => {
-          if (iconRail) return SESSION_RAIL_ROW_PX
-          const item = sessions[index]
-          if (item && isRowExpanded(item.id)) return SESSION_ROW_PX + SESSION_SUB_ROWS_PX
-          return SESSION_ROW_PX
-        },
-        overscan: SESSION_WINDOW_OVERSCAN,
-        scrollMargin,
-        observeElementRect,
-        observeElementOffset,
-        scrollToFn: elementScroll,
-        onChange: (inst, sync) => syncSnapshot(inst, sync),
-      })
-      instance._willUpdate()
-      instance.measure()
-      syncSnapshot(instance, false)
-    })
-  }, [activeView, count, expandedSessions, highlightId, iconRail, isRowExpanded, scrollEl, sessions, syncSnapshot])
-
-  const items = snapshot.items
   const start = items[0]?.index ?? 0
   const end = items.length ? (items[items.length - 1]?.index ?? 0) + 1 : 0
 
@@ -227,7 +149,7 @@ const WindowedSessionList = memo(function WindowedSessionList({
       data-session-window-start={start}
       data-session-window-end={end}
       data-session-window-count={count}
-      style={{ height: snapshot.totalSize, position: 'relative' }}
+      style={{ height: totalSize, position: 'relative' }}
     >
       {items.map((row) => {
         const item = sessions[row.index]
@@ -242,7 +164,7 @@ const WindowedSessionList = memo(function WindowedSessionList({
               top: 0,
               left: 0,
               width: '100%',
-              transform: `translateY(${row.start - snapshot.scrollMargin}px)`,
+              transform: `translateY(${row.start - virtualScrollMargin}px)`,
             }}
           >
             <SessionRow

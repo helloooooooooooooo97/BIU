@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type Dispatch, type SetStateAction } from 'react'
 import type { NavigateFunction } from 'react-router-dom'
 import { emitAppEvent, onAppEvent, onAppEvents } from '@biu/biu-ui/app-events'
+import { bindHotkeys } from '@biu/biu-ui/hotkeys'
 import { hydrateWorkspaceProfile } from '@biu/biu-ui/workspace-profile'
 import { installGlobalWorkspaceTransport, syncWorkspaceEndpoint } from '@biu/biu-ui/workspace-transport'
 import {
@@ -22,8 +23,7 @@ import {
   requestComposerFocus,
 } from './chat-overlay.ts'
 import { hydratePagePrefs } from './data-bridge.ts'
-import { isGlobalSearchHotkey } from './search-hotkey.ts'
-import { isAgentSwitchHotkey, parseLegacyDatabaseReveal } from './shell-route-utils.ts'
+import { parseLegacyDatabaseReveal } from './shell-route-utils.ts'
 import { hydrateTheme } from './theme.ts'
 import { getWorkbenchState } from './workbench-store.ts'
 
@@ -161,16 +161,23 @@ export function useShellSearchState() {
   }, [])
 
   useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      const target = event.target
-      const inPageEditor = target instanceof Element && Boolean(target.closest('.page-editor'))
-      if (!isGlobalSearchHotkey(event, { inPageEditor })) return
+    const triggerSearch = (event: KeyboardEvent) => {
       event.preventDefault()
       event.stopPropagation()
       openSearch()
     }
-    window.addEventListener('keydown', onKey, true)
-    return () => window.removeEventListener('keydown', onKey, true)
+    return bindHotkeys(
+      window,
+      {
+        'Mod+Shift+f': triggerSearch,
+        'Mod+f': (event) => {
+          const target = event.target
+          if (target instanceof Element && target.closest('.page-editor')) return
+          triggerSearch(event)
+        },
+      },
+      { capture: true, ignoreRepeat: false },
+    )
   }, [openSearch])
 
   return { searchOpen, searchFocusSeq, openSearch, closeSearch }
@@ -237,11 +244,16 @@ export function useShellEventBridges({
       }
       requestComposerFocus()
     }
-    const onKey = (event: KeyboardEvent) => {
-      if (!isAgentSwitchHotkey(event)) return
-      event.preventDefault()
-      switchToAgent()
-    }
+    const offHotkey = bindHotkeys(
+      window,
+      {
+        'Mod+l': (event) => {
+          event.preventDefault()
+          switchToAgent()
+        },
+      },
+      { ignoreRepeat: false },
+    )
     const onPickAttached = () => {
       applyChatCollapsed(false)
       if (!isAgentPagePath(locationPathname)) {
@@ -253,13 +265,12 @@ export function useShellEventBridges({
     const onComposerFocus = () => {
       applyChatCollapsed(false)
     }
-    window.addEventListener('keydown', onKey)
     const offApp = onAppEvents(['biu:pick-attached', 'biu:composer-focus', 'biu:expand-chat'], (type) => {
       if (type === 'biu:pick-attached') onPickAttached()
       else onComposerFocus()
     })
     return () => {
-      window.removeEventListener('keydown', onKey)
+      offHotkey()
       offApp()
     }
   }, [applyChatCollapsed, locationPathname, navigate, targetAgentHref])

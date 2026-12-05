@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react'
-import { createPortal } from 'react-dom'
 import {
   CheckCircleIcon,
   DocumentTextIcon,
@@ -9,6 +8,7 @@ import {
 } from '@heroicons/react/16/solid'
 import { emitAppEvent } from '@biu/biu-ui/app-events'
 import { apiFetch } from '@biu/biu-ui/api-client'
+import { HeadlessDialog } from '@biu/biu-ui/headless-dialog'
 import { revealInspectorRecord } from './notice-open.ts'
 
 export type ApprovalRole = 'viewer' | 'commenter' | 'editor' | 'manager'
@@ -215,14 +215,6 @@ export function NoticeApprovalModal({
     }
   }, [noticeId])
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !busy) onClose()
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [busy, onClose])
-
   const roleChoices =
     payload?.collection === '/agents'
       ? ROLE_OPTIONS.filter((opt) => opt.value !== 'commenter')
@@ -254,22 +246,21 @@ export function NoticeApprovalModal({
     setBusy(false)
   }
 
-  const content = (
-    <div
-      data-testid="notice-approval-modal-backdrop"
-      className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !busy) onClose()
+  return (
+    <HeadlessDialog
+      open
+      onOpenChange={(next) => {
+        if (!next && !busy) onClose()
       }}
+      closeOnEscape={!busy}
+      closeOnOutside={!busy}
+      overlayClassName="fixed inset-0 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
+      contentClassName="flex w-full max-w-[440px] flex-col overflow-hidden rounded-2xl border border-(--biu-color-border) bg-(--biu-color-bg-popover) shadow-2xl"
+      zIndex={1000}
+      aria-label="权限审批"
+      data-testid="notice-approval-modal"
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="权限审批"
-        data-testid="notice-approval-modal"
-        className="flex w-full max-w-[440px] flex-col overflow-hidden rounded-2xl border border-(--biu-color-border) bg-(--biu-color-bg-popover) shadow-2xl"
-      >
-        <header className="flex items-center justify-between gap-2 border-b border-(--biu-color-border) px-4 py-3">
+      <header className="flex items-center justify-between gap-2 border-b border-(--biu-color-border) px-4 py-3">
           <div className="flex items-center gap-2">
             <ShieldCheckIcon className="size-4 text-(--biu-color-icon)" aria-hidden />
             <h2 className="m-0 text-[14px] font-semibold text-(--biu-color-text)">权限审批</h2>
@@ -451,9 +442,6 @@ export function NoticeApprovalModal({
             </button>
           )}
         </footer>
-      </div>
-    </div>
+    </HeadlessDialog>
   )
-
-  return typeof document !== 'undefined' ? createPortal(content, document.body) : content
 }
