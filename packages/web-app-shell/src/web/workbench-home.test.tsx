@@ -141,23 +141,14 @@ test('renders Notion Home with greeting, recently visited cards, compact shortcu
   }
 })
 
-test('left navigation rail switches between 首页 / 搜索 / 快捷 / 目录 and persists selection', async () => {
-  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-    const url = String(input)
-    if (url.includes('path=%2Ftags')) {
-      return new Response(
-        JSON.stringify({
-          items: [{ id: 'tag-10', title: '代码提交', updatedAt: 1000 }],
-          schema: { actions: [] },
-        }),
-        { status: 200, headers: { 'content-type': 'application/json' } },
-      )
-    }
-    return new Response(JSON.stringify({ items: [], schema: { actions: [] } }), {
+test('left navigation rail switches between 首页 / 目录 and persists selection (legacy search/shortcuts fallback to home)', async () => {
+  window.localStorage.setItem('biu:workbench-home-section', 'search')
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+    new Response(JSON.stringify({ items: [], schema: { actions: [] } }), {
       status: 200,
       headers: { 'content-type': 'application/json' },
-    })
-  })
+    }),
+  )
 
   const view = render(
     <WorkbenchHome
@@ -169,18 +160,10 @@ test('left navigation rail switches between 首页 / 搜索 / 快捷 / 目录 an
     />,
   )
 
-  // Switch to 搜索 view via left rail
-  fireEvent.click(view.getByTestId('workbench-home-nav-search'))
-  expect(window.localStorage.getItem('biu:workbench-home-section')).toBe('search')
-  expect(view.getByTestId('workbench-home-results')).toBeTruthy()
-  await waitFor(() => {
-    expect(view.getByTestId('workbench-home-results').textContent).toContain('代码提交')
-  })
-
-  // Switch to 快捷 launchpad view via left rail
-  fireEvent.click(view.getByTestId('workbench-home-nav-shortcuts'))
-  expect(window.localStorage.getItem('biu:workbench-home-section')).toBe('shortcuts')
-  expect(view.getByTestId('workbench-home-launchpad')).toBeTruthy()
+  // Legacy stored "search" falls back to home, and search/shortcuts rail buttons are removed
+  expect(view.getByTestId('workbench-home-recent')).toBeTruthy()
+  expect(view.queryByTestId('workbench-home-nav-search')).toBeNull()
+  expect(view.queryByTestId('workbench-home-nav-shortcuts')).toBeNull()
 
   // Switch to 目录 table view via left rail
   fireEvent.click(view.getByTestId('workbench-home-nav-catalog'))
@@ -213,8 +196,6 @@ test('left floating rail is slim icon-only and search box avoids focus highlight
 
   for (const [id, label] of [
     ['home', '首页'],
-    ['search', '搜索'],
-    ['shortcuts', '快捷'],
     ['catalog', '目录'],
   ] as const) {
     const btn = view.getByTestId(`workbench-home-nav-${id}`)
@@ -222,6 +203,8 @@ test('left floating rail is slim icon-only and search box avoids focus highlight
     expect(btn.getAttribute('aria-label')).toBe(label)
     expect(btn.getAttribute('title')).toBeTruthy()
   }
+  expect(view.queryByTestId('workbench-home-nav-search')).toBeNull()
+  expect(view.queryByTestId('workbench-home-nav-shortcuts')).toBeNull()
 
   const css = readFileSync(
     resolve(process.cwd(), 'packages/web-app-shell/src/web/workbench-home.css'),

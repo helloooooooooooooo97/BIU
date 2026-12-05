@@ -45,7 +45,7 @@ import './workbench-home.css'
 
 const HOME_SECTION_STORAGE_KEY = 'biu:workbench-home-section'
 
-export type HomeSection = 'home' | 'search' | 'shortcuts' | 'catalog'
+export type HomeSection = 'home' | 'catalog'
 
 const HOME_RAIL_ITEMS: Array<{
   id: HomeSection
@@ -54,8 +54,6 @@ const HOME_RAIL_ITEMS: Array<{
   Icon: typeof HomeIcon
 }> = [
   { id: 'home', label: '首页', title: 'Notion 风格工作台首页', Icon: HomeIcon },
-  { id: 'search', label: '搜索', title: '全局搜索工作区内容', Icon: MagnifyingGlassIcon },
-  { id: 'shortcuts', label: '快捷', title: '全部快捷入口', Icon: Squares2X2Icon },
   { id: 'catalog', label: '目录', title: '完整数据目录表格', Icon: TableCellsIcon },
 ]
 
@@ -138,7 +136,7 @@ function readHomeSection(): HomeSection {
   if (typeof window === 'undefined') return 'home'
   try {
     const raw = window.localStorage.getItem(HOME_SECTION_STORAGE_KEY)
-    if (raw === 'search' || raw === 'shortcuts' || raw === 'catalog') return raw
+    if (raw === 'catalog') return 'catalog'
     return 'home'
   } catch {
     return 'home'
@@ -383,18 +381,11 @@ export const WorkbenchHome = memo(function WorkbenchHome({
   const resultsRef = useRef<HTMLDivElement>(null)
 
   const trimmedQuery = query.trim()
-  const isDedicatedSearch = section === 'search'
-  const isSearching = isDedicatedSearch || Boolean(trimmedQuery) || scope !== 'all'
+  const isSearching = Boolean(trimmedQuery) || scope !== 'all'
 
   useEffect(() => {
     return onAppEvent('fsdb:change', () => setReloadTick((tick) => tick + 1))
   }, [])
-
-  useLayoutEffect(() => {
-    if (section === 'search') {
-      inputRef.current?.focus()
-    }
-  }, [section])
 
   useEffect(() => {
     if (section !== 'home') return
@@ -587,9 +578,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
     setSection(next)
     writeHomeSection(next)
     setActiveIndex(0)
-    if (next !== 'search') {
-      setScope('all')
-    }
+    setScope('all')
   }, [])
 
   const clearSearch = useCallback(() => {
@@ -688,9 +677,6 @@ export const WorkbenchHome = memo(function WorkbenchHome({
       if (trimmedQuery || scope !== 'all') {
         event.preventDefault()
         clearSearch()
-      } else if (section === 'search') {
-        event.preventDefault()
-        handleSelectSection('home')
       }
       return
     }
@@ -739,8 +725,8 @@ export const WorkbenchHome = memo(function WorkbenchHome({
 
   let hitCursor = -1
 
-  const renderSearchBarAndResults = (dedicated: boolean) => (
-    <div className={`workbench-home-search-wrap${dedicated ? ' is-dedicated' : ''}`}>
+  const renderSearchBarAndResults = () => (
+    <div className="workbench-home-search-wrap">
       <div className={`workbench-home-search${isSearching ? ' is-active' : ''}`}>
         <button
           type="button"
@@ -802,7 +788,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
       {isSearching ? (
         <section
           ref={resultsRef}
-          className={`workbench-home-results${dedicated ? ' is-dedicated' : ''}`}
+          className="workbench-home-results"
           aria-label="全局搜索结果"
           aria-busy={busy}
           data-testid="workbench-home-results"
@@ -919,7 +905,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
             <span>↑↓ 选择</span>
             <span>↵ 打开</span>
             <span>⇧↵ 左侧打开</span>
-            <span>Esc {dedicated && !trimmedQuery ? '返回首页' : '清空'}</span>
+            <span>Esc 清空</span>
           </div>
         </section>
       ) : null}
@@ -1005,81 +991,13 @@ export const WorkbenchHome = memo(function WorkbenchHome({
       ) : (
         <div className="workbench-home-scroll">
           <div className="workbench-home-inner">
-            {section === 'search' ? (
-              <header className="workbench-home-hero is-search-page">
-                <h1 className="workbench-home-greeting" data-testid="workbench-home-greeting">
-                  全局搜索
-                </h1>
-                {renderSearchBarAndResults(true)}
-              </header>
-            ) : null}
-
-            {section === 'shortcuts' ? (
-              <>
-                <header className="workbench-home-hero is-shortcuts-page">
-                  <h1 className="workbench-home-greeting" data-testid="workbench-home-greeting">
-                    快捷入口
-                  </h1>
-                  {renderSearchBarAndResults(false)}
-                </header>
-                <section className="workbench-home-section" aria-label="快捷入口">
-                  <div className="workbench-home-launchpad" data-testid="workbench-home-launchpad">
-                    {enrichedOffers.map((offer) => {
-                      const Icon = offer.item.Icon ?? Squares2X2Icon
-                      return (
-                        <div
-                          key={offer.item.id}
-                          className="workbench-home-app-tile"
-                          role="button"
-                          tabIndex={0}
-                          title={offer.description}
-                          data-testid={`inspector-empty-${offer.item.id}`}
-                          data-collection-path={offer.path}
-                          onClick={(event) => handleShortcutClick(event, offer.item)}
-                          onAuxClick={(event) => handleShortcutAuxClick(event, offer.item)}
-                          onKeyDown={(event) => {
-                            if (event.key === 'Enter' || event.key === ' ') {
-                              event.preventDefault()
-                              openOffer(
-                                offer.item,
-                                event.metaKey || event.ctrlKey ? { newTab: true } : undefined,
-                              )
-                            }
-                          }}
-                        >
-                          <span className="workbench-home-app-icon" aria-hidden>
-                            <Icon className="size-5 shrink-0" />
-                          </span>
-                          <span className="workbench-home-app-label">{offer.item.label}</span>
-                          <button
-                            type="button"
-                            className="workbench-home-app-split"
-                            title="在右侧分栏打开"
-                            aria-label={`在右侧分栏打开 ${offer.item.label}`}
-                            onClick={(event) => {
-                              event.stopPropagation()
-                              openOffer(offer.item, { split: 'right' })
-                            }}
-                          >
-                            <ViewColumnsIcon className="size-3.5 shrink-0" />
-                          </button>
-                        </div>
-                      )
-                    })}
-                  </div>
-                </section>
-              </>
-            ) : null}
-
-            {section === 'home' ? (
-              <>
-                {/* 1. Notion Home Hero: Greeting + Minimal Unified Search Bar */}
-                <header className="workbench-home-hero">
-                  <h1 className="workbench-home-greeting" data-testid="workbench-home-greeting">
-                    {greetingText}
-                  </h1>
-                  {renderSearchBarAndResults(false)}
-                </header>
+            {/* 1. Notion Home Hero: Greeting + Minimal Unified Search Bar */}
+            <header className="workbench-home-hero">
+              <h1 className="workbench-home-greeting" data-testid="workbench-home-greeting">
+                {greetingText}
+              </h1>
+              {renderSearchBarAndResults()}
+            </header>
 
                 {/* 2. Recently Visited — Notion Home Signature Horizontal Mini Cards */}
                 <section
@@ -1383,8 +1301,6 @@ export const WorkbenchHome = memo(function WorkbenchHome({
                     </div>
                   </div>
                 </section>
-              </>
-            ) : null}
           </div>
         </div>
       )}

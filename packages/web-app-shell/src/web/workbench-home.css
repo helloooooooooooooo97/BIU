@@ -134,10 +134,6 @@
   gap: 8px;
 }
 
-.workbench-home-search-wrap.is-dedicated {
-  max-width: 720px;
-}
-
 .workbench-home-search {
   display: flex;
   align-items: center;
@@ -297,10 +293,6 @@
   padding: 6px 8px;
 }
 
-.workbench-home-results.is-dedicated .workbench-home-results-body {
-  max-height: min(64vh, 560px);
-}
-
 .workbench-home-hit-muted {
   flex: none;
   margin-left: auto;
@@ -399,93 +391,6 @@
 }
 
 .workbench-home-subtle-btn:hover:not(:disabled) {
-  background: var(--biu-color-bg-hover);
-  color: var(--biu-color-text);
-}
-
-/* Dedicated Launchpad Grid (Shortcuts section via rail) */
-.workbench-home-launchpad {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
-  gap: 14px;
-  width: 100%;
-  max-width: 720px;
-  margin: 0 auto;
-}
-
-.workbench-home-app-tile {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  padding: 14px 8px 12px;
-  border: var(--biu-stroke-width) solid transparent;
-  border-radius: 14px;
-  background: transparent;
-  color: var(--biu-color-text);
-  cursor: pointer;
-  outline: none;
-  transition: background 120ms ease, border-color 120ms ease, transform 120ms ease;
-}
-
-.workbench-home-app-tile:hover,
-.workbench-home-app-tile:focus-visible {
-  background: var(--biu-color-bg-subtle);
-  border-color: var(--biu-color-border);
-  transform: translateY(-1px);
-}
-
-.workbench-home-app-icon {
-  display: grid;
-  place-items: center;
-  width: 48px;
-  height: 48px;
-  border-radius: 14px;
-  border: var(--biu-stroke-width) solid var(--biu-color-border);
-  background: var(--biu-color-bg-elevated);
-  color: var(--biu-color-icon);
-  box-shadow: var(--biu-shadow-sm);
-}
-
-.workbench-home-app-tile:hover .workbench-home-app-icon {
-  color: var(--biu-color-text);
-  border-color: var(--biu-color-border-strong);
-}
-
-.workbench-home-app-label {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12.5px;
-  font-weight: var(--biu-font-weight-medium);
-  color: var(--biu-color-text);
-}
-
-.workbench-home-app-split {
-  position: absolute;
-  top: 6px;
-  right: 6px;
-  display: grid;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  border: 0;
-  border-radius: 6px;
-  background: var(--biu-color-bg-elevated);
-  color: var(--biu-color-icon);
-  opacity: 0;
-  cursor: pointer;
-  transition: opacity 100ms ease, background 100ms ease, color 100ms ease;
-}
-
-.workbench-home-app-tile:hover .workbench-home-app-split,
-.workbench-home-app-tile:focus-within .workbench-home-app-split {
-  opacity: 1;
-}
-
-.workbench-home-app-split:hover {
   background: var(--biu-color-bg-hover);
   color: var(--biu-color-text);
 }
