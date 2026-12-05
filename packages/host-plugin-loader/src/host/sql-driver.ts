@@ -20,21 +20,6 @@ export {
   type UpsertSqlOptions,
 } from './pg-driver.ts'
 export { PG_SCHEMA_DDL, ensurePostgresSchema } from './pg-schema.ts'
-export {
-  PgWireConnection,
-  PgWirePool,
-  PgWireError,
-  PG_OID,
-  parsePostgresUrl,
-  decodePgValue,
-  type PgSslMode,
-  type PgConnectionConfig,
-  type PgFieldInfo,
-  type PgQueryResult,
-  type PgErrorFields,
-  type PgWirePoolOptions,
-  type PgWirePoolStats,
-} from './pg-wire-client.ts'
 
 export interface CreateSqlDriverOptions {
   env?: NodeJS.ProcessEnv
@@ -63,11 +48,10 @@ export function createConfiguredSqlDriver(opts: CreateSqlDriverOptions = {}): Sq
   const env = opts.env ?? process.env
   const databaseUrl = String(env.BIU_DATABASE_URL ?? '').trim()
   if (isPostgresDatabaseUrl(databaseUrl)) {
-    const maxConnections =
-      opts.pgOptions?.maxConnections ?? parsePositiveInt(env.BIU_PG_POOL_MAX, 16)
+    const max = opts.pgOptions?.max ?? parsePositiveInt(env.BIU_PG_POOL_MAX, 16)
     return new PostgresSqlDriver(databaseUrl, {
       ...opts.pgOptions,
-      maxConnections,
+      max,
     })
   }
   return new SqliteAsyncDriver({
