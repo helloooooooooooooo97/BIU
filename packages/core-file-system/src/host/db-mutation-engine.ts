@@ -118,12 +118,12 @@ export type DatabaseMutationHost = {
   stampActor: (collection: string, recordId: string) => Promise<void>
   persistRecordTag: (spec: CollectionSpec, recordId: string, tag: unknown, record: DbRecord) => unknown
   indexTagRecord: (spec: CollectionSpec, record: DbRecord) => void
-  refreshContentRefs: (spec: CollectionSpec, record: DbRecord, refreshBody?: boolean, knownBody?: string) => void
+  refreshContentRefs: (spec: CollectionSpec, record: DbRecord, refreshBody?: boolean, knownBody?: string, decorated?: DbRecord) => void
   disposeSessionAgents: (ids: string[]) => void
   notifyContent: (path: string) => void
   notifyViewCatalog: (path?: string) => void
   deltaBroadcastVisibility: (collectionPath: string, recordId: string, row?: DbRecord) => 'workspace' | 'private' | 'fallback'
-  bump: (path?: string, delta?: FsdbRecordDelta, opts?: { privateDelta?: boolean }) => void
+  bump: (path?: string, delta?: FsdbRecordDelta, opts?: { privateDelta?: boolean; workspaceId?: string }) => void
   withBatchBump: <T>(run: () => Promise<T>) => Promise<T>
   list: (path: string, filter?: Record<string, unknown>, page?: ListPage) => ReturnType<DatabaseQueryEngine['list']>
   logMemberActivity: (input: {
@@ -135,8 +135,189 @@ export type DatabaseMutationHost = {
   }) => void
 }
 
+type SqliteDb = import('node:sqlite').DatabaseSync
+
+const activeSqliteTxDepth = new WeakMap<object, number>()
+
+export function isSqliteTxActive(db: SqliteDb | null | undefined): boolean {
+  if (!db) return false
+  if ((activeSqliteTxDepth.get(db) ?? 0) > 0) return true
+  try {
+    return Boolean((db as unknown as { isTransaction?: boolean }).isTransaction)
+  } catch {
+    return false
+  }
+}
+
+async function runInSqliteTx<T>(db: SqliteDb | null | undefined, run: () => T | Promise<T>): Promise<T> {
+  if (!db || isSqliteTxActive(db)) return run()
+  let started = false
+  try {
+    db.exec('BEGIN IMMEDIATE')
+    started = true
+  } catch (error) {
+    if (!/within a transaction/i.test(String(error))) throw error
+  }
+  if (!started) return run()
+  activeSqliteTxDepth.set(db, (activeSqliteTxDepth.get(db) ?? 0) + 1)
+  try {
+    const result = await run()
+    db.exec('COMMIT')
+    return result
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK')
+    } catch {
+      /* ignore */
+    }
+    throw error
+  } finally {
+    const next = (activeSqliteTxDepth.get(db) ?? 1) - 1
+    if (next <= 0) activeSqliteTxDepth.delete(db)
+    else activeSqliteTxDepth.set(db, next)
+  }
+}
+
 export class DatabaseMutationEngine {
   constructor(private readonly host: DatabaseMutationHost) {}
+
+  private async getRecordShallow(spec: CollectionSpec, id: string): Promise<DbRecord | null> {
+    if (isEditorContentSpec(spec) && spec.path === PAGES_COLLECTION_PATH && spec.listPage) {
+      const rows = await spec.list({ ids: [id] })
+      const hit = rows.find((row) => row.id === id)
+      if (hit) return hit
+    }
+    return (await spec.get(id)) ?? null
+  }
+
+  private async fetchRowsByIds(spec: CollectionSpec, rawIds: string[]): Promise<DbRecord[]> {
+    const uniqueIds = [...new Set(rawIds.map(String).filter(Boolean))]
+    if (!uniqueIds.length) return []
+    if (spec.path === PAGES_COLLECTION_PATH && spec.listPage) {
+      const rows = await spec.list({ ids: uniqueIds })
+      const idSet = new Set(uniqueIds)
+      return rows.filter((row) => idSet.has(String(row.id)))
+    }
+    if (typeof spec.get === 'function') {
+      const fetched = await Promise.all(uniqueIds.map((id) => spec.get(id)))
+      return fetched.filter((row): row is DbRecord => Boolean(row))
+    }
+    const idSet = new Set(uniqueIds)
+    const rows = await spec.list({ ids: uniqueIds })
+    return rows.filter((row) => idSet.has(String(row.id)))
+  }
+
+  private partitionRowsByTrash(spec: CollectionSpec, rows: DbRecord[]): { live: DbRecord[]; trash: DbRecord[] } {
+    const hidden = this.host.tags.deletedIds(spec.path)
+    const builtinPlugin = (row: Record<string, unknown>) => isBuiltinPluginRow(spec.path, row)
+    const actorAccountId = currentAccountId()
+    const collab = this.host.collabStore()
+    const actorWorkspaceId = currentRequestWorkspaceId() || String(collab?.activeWorkspaceId?.() ?? '').trim()
+    const keepUserInstalledPlugin = (row: Record<string, unknown>) =>
+      spec.path === PLUGINS_COLLECTION_PATH &&
+      Boolean(
+        row.detached === true ||
+          row.publicPlugin === true ||
+          collab?.isPublicPlugin?.(String(row.id ?? '')) ||
+          (actorAccountId &&
+            actorWorkspaceId &&
+            collab?.hasUserPluginInstall?.(actorAccountId, actorWorkspaceId, String(row.id ?? ''))),
+      )
+    const live: DbRecord[] = []
+    const trash: DbRecord[] = []
+    for (const row of rows) {
+      const id = String(row.id ?? '')
+      if (hidden.has(id) && !builtinPlugin(row)) {
+        trash.push(row)
+        if (keepUserInstalledPlugin(row)) live.push(row)
+      } else {
+        live.push(row)
+      }
+    }
+    return { live, trash }
+  }
+
+  private isSqlBackedPages(sampleId: string): boolean {
+    if (!sampleId) return false
+    try {
+      const db = this.host.tags.ensure()
+      const hit = db.prepare('SELECT 1 FROM pages WHERE id = ? LIMIT 1').get(sampleId)
+      return Boolean(hit)
+    } catch {
+      return false
+    }
+  }
+
+  private querySqlPageDescendants(rootIds: string[]): DbRecord[] {
+    if (!rootIds.length) return []
+    const db = this.host.tags.ensure()
+    const visited = new Set<string>(rootIds.map(String))
+    let frontier = [...visited]
+    const found: DbRecord[] = []
+    while (frontier.length > 0) {
+      const nextFrontier: string[] = []
+      // SQLite max host params safety: chunk by 200
+      for (let i = 0; i < frontier.length; i += 200) {
+        const chunk = frontier.slice(i, i + 200)
+        const placeholders = chunk.map(() => '?').join(', ')
+        const rows = db
+          .prepare(
+            `SELECT id, title, parent_id, depends_on_json, emoji, created_at, updated_at
+             FROM pages WHERE parent_id IN (${placeholders})`,
+          )
+          .all(...chunk) as Array<{
+          id: string
+          title: string
+          parent_id: string | null
+          depends_on_json: string
+          emoji: string
+          created_at: number
+          updated_at: number
+        }>
+        for (const r of rows) {
+          if (visited.has(r.id)) continue
+          visited.add(r.id)
+          nextFrontier.push(r.id)
+          let dependsOn: string[] = []
+          try {
+            const parsed = JSON.parse(r.depends_on_json || '[]')
+            if (Array.isArray(parsed)) dependsOn = parsed.map(String)
+          } catch {
+            dependsOn = []
+          }
+          found.push({
+            id: r.id,
+            title: r.title,
+            parentId: r.parent_id ?? null,
+            dependsOn,
+            emoji: r.emoji ?? '',
+            createdAt: Number(r.created_at) || 0,
+            updatedAt: Number(r.updated_at) || 0,
+          })
+        }
+      }
+      frontier = nextFrontier
+    }
+    return found
+  }
+
+  private querySqlPageDirectChildrenIds(parentIds: string[]): string[] {
+    if (!parentIds.length) return []
+    const db = this.host.tags.ensure()
+    const out: string[] = []
+    const purgedSet = new Set(parentIds.map(String))
+    for (let i = 0; i < parentIds.length; i += 200) {
+      const chunk = parentIds.slice(i, i + 200)
+      const placeholders = chunk.map(() => '?').join(', ')
+      const rows = db
+        .prepare(`SELECT id FROM pages WHERE parent_id IN (${placeholders})`)
+        .all(...chunk) as Array<{ id: string }>
+      for (const r of rows) {
+        if (r.id && !purgedSet.has(r.id)) out.push(r.id)
+      }
+    }
+    return out
+  }
 
   private notifyContent(path: string) {
     this.host.notifyContent(path)
@@ -311,14 +492,38 @@ export class DatabaseMutationEngine {
 
     const updatedIds: string[] = []
     const failed: Array<{ id: string; error: string }> = []
+    const parentField = spec.schema.parentField
+    const hasParentMove = Boolean(
+      parentField && this.host.authorization() && targets.some((t) => parentField in t.fields),
+    )
+    const tagsDb = this.host.tags.ensure()
+    const useSingleTx = !hasParentMove && targets.length > 0
     await this.host.withBatchBump(async () => {
-      for (const target of targets) {
-        try {
-          await this.update(`${colPath}/${target.id}`, structuredClone(target.fields))
-          updatedIds.push(target.id)
-        } catch (error) {
-          failed.push({ id: target.id, error: error instanceof Error ? error.message : String(error) })
+      const runAll = async () => {
+        for (const target of targets) {
+          const useSavepoint = useSingleTx && isSqliteTxActive(tagsDb)
+          if (useSavepoint) tagsDb.exec('SAVEPOINT batch_update_item')
+          try {
+            await this.update(`${colPath}/${target.id}`, structuredClone(target.fields))
+            if (useSavepoint) tagsDb.exec('RELEASE batch_update_item')
+            updatedIds.push(target.id)
+          } catch (error) {
+            if (useSavepoint) {
+              try {
+                tagsDb.exec('ROLLBACK TO batch_update_item')
+                tagsDb.exec('RELEASE batch_update_item')
+              } catch {
+                /* ignore */
+              }
+            }
+            failed.push({ id: target.id, error: error instanceof Error ? error.message : String(error) })
+          }
         }
+      }
+      if (useSingleTx) {
+        await runInSqliteTx(tagsDb, runAll)
+      } else {
+        await runAll()
       }
     })
     if (updatedIds.length > 0) this.host.bump(colPath)
@@ -357,7 +562,9 @@ export class DatabaseMutationEngine {
     if (!spec) throw new Error(`unknown collection: /${parts[0]}`)
     const schema = schemaFor(spec)
     const raw = parseContent(content)
-    const current = await spec.get(parts[1]!)
+    const bodyKey = spec.schema.contentField
+    const touchesBodyInRaw = Boolean(bodyKey && bodyKey in raw)
+    const current = touchesBodyInRaw ? await spec.get(parts[1]!) : await this.getRecordShallow(spec, parts[1]!)
     if (!current) throw new Error(`unknown record: ${spec.path}/${parts[1]}`)
     const rawKeys = Object.keys(raw)
     const personalEnableOnly =
@@ -366,11 +573,14 @@ export class DatabaseMutationEngine {
       rawKeys.every((key) => key === 'enabled')
     this.host.assertLiveRecord(spec, current.id, personalEnableOnly ? 'resource:read' : 'resource:update', current)
     const bannerPatch = takeBannerPatch(raw)
+    let decoratedCurrentCache: DbRecord | null = null
+    const getDecoratedCurrent = () => (decoratedCurrentCache ??= this.host.decorateRecord(spec, current))
     if ('tag' in raw && schema.fields.tag) {
       if (!schema.fields.tag.writable || schema.fields.tag.computed) throw new Error(`field not writable: tag`)
+      const existingTag = this.host.tags.recordTag(spec.path, current.id)
       raw.tag = coerceTagPatch(
         raw.tag,
-        normalizeSchemaValue(this.host.tags.recordTag(spec.path, current.id) ?? this.host.decorateRecord(spec, current).tag),
+        normalizeSchemaValue(existingTag ?? getDecoratedCurrent().tag),
         (tagId) => this.host.tags.get(tagId),
       )
     }
@@ -380,7 +590,8 @@ export class DatabaseMutationEngine {
       if ((keys.length && keys.some((key) => !overlayKeys.has(key))) || (!keys.length && !bannerPatch.present)) {
         throw new Error(`collection cannot update: ${spec.path}`)
       }
-      let next: DbRecord = { ...this.host.decorateRecord(spec, current) }
+      const beforeRow = getDecoratedCurrent()
+      let next: DbRecord = { ...beforeRow }
       if ('tag' in raw) {
         if (!schema.fields.tag?.writable || schema.fields.tag.computed) {
           throw new Error(`field not writable: tag`)
@@ -417,7 +628,7 @@ export class DatabaseMutationEngine {
         next = this.host.withBanner(spec, next)
         this.notifyContent(`${spec.path}/${current.id}`)
       }
-      this.host.refreshContentRefs(spec, next)
+      this.host.refreshContentRefs(spec, next, bannerPatch.present, undefined, next)
       await this.host.stampActor(spec.path, current.id)
       const fastAfterPatch: Record<string, unknown> = {}
       for (const key of Object.keys(raw)) fastAfterPatch[key] = next[key] ?? null
@@ -432,7 +643,6 @@ export class DatabaseMutationEngine {
       } else {
         this.host.bump(spec.path)
       }
-      const beforeRow = this.host.decorateRecord(spec, current)
       const beforeSnap: Record<string, unknown> = {}
       const afterSnap: Record<string, unknown> = {}
       for (const key of Object.keys(raw)) {
@@ -446,7 +656,7 @@ export class DatabaseMutationEngine {
       return {
         kind: 'record' as const,
         path: `${spec.path}/${current.id}`,
-        value: withoutContent(spec, this.host.withBanner(spec, next)),
+        value: withoutContent(spec, bannerPatch.present ? next : this.host.withBanner(spec, next)),
       }
     }
     const patch = pickWritablePatch(schema, raw)
@@ -463,8 +673,20 @@ export class DatabaseMutationEngine {
       ? { type: 'record' as const, workspaceId: actor.workspaceId, collection: spec.path, recordId: parentRecordId }
       : null
     if (moving && resource) authorization!.validateMove(actor!, resource, parent)
-    const beforePageFields = spec.path === PAGES_COLLECTION_PATH ? this.host.contentService.snapshotPageFields(spec, current) : null
-    let record = Object.keys(patch).length && spec.update ? await spec.update(parts[1]!, patch) : current
+    const beforePageFields =
+      spec.path === PAGES_COLLECTION_PATH
+        ? this.host.contentService.snapshotPageFields(spec, current, getDecoratedCurrent())
+        : null
+    const touchesBodyInPatch = Boolean(bodyKey && bodyKey in patch)
+    const editorBacked = isEditorContentSpec(spec)
+    let record =
+      Object.keys(patch).length && spec.update
+        ? await spec.update(
+            parts[1]!,
+            patch,
+            editorBacked && !touchesBodyInPatch ? { persistContent: false } : undefined,
+          )
+        : current
     if (moving && resource) authorization!.move(actor!, resource, parent)
     const viewOnly =
       !bannerPatch.present &&
@@ -490,15 +712,24 @@ export class DatabaseMutationEngine {
         ...(meta.sortOrder !== null ? { sortOrder: meta.sortOrder } : {}),
       }
     }
-    if (schema.fields.tag && 'tag' in patch) {
+    const persistedTag = Boolean(schema.fields.tag && 'tag' in patch)
+    if (persistedTag) {
       record = { ...record, tag: this.host.persistRecordTag(spec, record.id, patch.tag, record) }
     }
     if (bannerPatch.present) {
       this.host.tags.writeRecordBanner(spec.path, record.id, bannerPatch.value)
       this.notifyContent(`${spec.path}/${record.id}`)
     }
-    if (!skipSharedMeta) this.host.indexTagRecord(spec, this.host.decorateRecord(spec, record))
-    this.host.refreshContentRefs(spec, this.host.withBanner(spec, record), !skipSharedMeta)
+    const decoratedRecord = this.host.decorateRecord(spec, record)
+    const withBannerRecord = this.host.withBanner(spec, decoratedRecord)
+    // persistRecordTag already invoked tags.indexRecord; only re-index when tag wasn't just written (e.g. title changed).
+    if (!skipSharedMeta && !persistedTag) this.host.indexTagRecord(spec, decoratedRecord)
+    const refreshBody = !skipSharedMeta && (bannerPatch.present || touchesBodyInPatch)
+    const knownBody =
+      touchesBodyInPatch && bodyKey && typeof record[bodyKey] === 'string'
+        ? (record[bodyKey] as string)
+        : undefined
+    this.host.refreshContentRefs(spec, withBannerRecord, refreshBody, knownBody, decoratedRecord)
     if (viewOnly) this.notifyViewCatalog(`${spec.path}/${record.id}`)
     else {
       const deltaPatch: Record<string, unknown> = {}
@@ -531,10 +762,13 @@ export class DatabaseMutationEngine {
         recordTitle: title,
       })
       if (spec.path === PAGES_COLLECTION_PATH && beforePageFields) {
-        const afterPageFields = this.host.contentService.snapshotPageFields(spec, record)
+        const afterPageFields = this.host.contentService.snapshotPageFields(spec, record, decoratedRecord)
         const changes = this.host.contentService.diffPageFields(beforePageFields, afterPageFields)
         if (changes.length) {
-          const body = readEditorContent(this.host.tags.ensure(), PAGES_COLLECTION_PATH, record.id)
+          const body =
+            knownBody !== undefined
+              ? knownBody
+              : readEditorContent(this.host.tags.ensure(), PAGES_COLLECTION_PATH, record.id)
           await this.host.contentService.recordPageRevisionSafe({
             recordId: record.id,
             op: 'fields',
@@ -549,7 +783,7 @@ export class DatabaseMutationEngine {
     return {
       kind: 'record' as const,
       path: `${spec.path}/${record.id}`,
-      value: withoutContent(spec, this.host.withBanner(spec, this.host.decorateRecord(spec, record))),
+      value: withoutContent(spec, withBannerRecord),
     }
   }
 
@@ -665,64 +899,106 @@ export class DatabaseMutationEngine {
         await this.host.requirePath(`${parsed.collection}/${parsed.recordId}`, 'resource:comment')
       }
     }
-    const created = await spec.create(payloads)
-    for (const [index, record] of created.entries()) {
-      const parentField = spec.schema.parentField
-      const parentRecordId = parentField ? String(record[parentField] ?? '').trim() : ''
-      if (spec.path !== WORKSPACE_MEMBERS_COLLECTION_PATH && spec.path !== COMMENTS_COLLECTION_PATH) {
-        const device = this.host.deviceWorkspace()
-        const personalOnly = isPersonalOnlyCollection(spec.path)
-        const workspaceOwned = !personalOnly && options.scope === 'workspace' && !device
-        const shared = !personalOnly && options.scope === 'shared' && !parentRecordId
-        const local = options.scope === 'local' && !parentRecordId
-        this.host.attachWorkspaceRecord(spec.path, record.id, {
-          accessMode: personalOnly ? 'private' : parentRecordId ? 'inherit' : workspaceOwned ? 'members' : 'private',
-          ...(workspaceOwned ? { memberDefaultRole: 'editor' as const } : {}),
-          ...(!personalOnly && parentRecordId ? { parentCollection: spec.path, parentRecordId } : {}),
-        })
-        if (shared) this.host.markPublicView(spec.path, record.id)
-        if (local || device) this.host.markDeviceRecord(spec.path, record.id)
-      }
-      await this.host.stampActor(spec.path, record.id)
-      const sourceIndex = selected[index]?.index ?? index
-      const banner = banners[sourceIndex]
-      if (banner !== undefined) this.host.tags.writeRecordBanner(spec.path, record.id, banner)
-      const input = payloads[index] ?? records[sourceIndex] ?? record
-      const writeEmoji = Boolean(schema.fields.emoji && 'emoji' in input)
-      const writeSortOrder = Boolean(schema.fields.sortOrder && 'sortOrder' in input)
-      if (writeEmoji || writeSortOrder) {
-        this.host.tags.writeRecordMeta(spec.path, record.id, {
-          ...(writeEmoji ? { emoji: String(input.emoji ?? '') } : {}),
-          ...(writeSortOrder ? { sortOrder: String(input.sortOrder ?? '') } : {}),
-        })
-      }
-      if (schema.fields.tag) {
-        this.host.persistRecordTag(spec, record.id, input.tag ?? record.tag, record)
-      }
-      const initialBody = initialBodies[sourceIndex]
-      if (initialBody !== undefined && bodyKey) {
-        await this.host.contentService.writeContent(`${spec.path}/${record.id}`, initialBody, undefined, { skipRevision: true })
-      }
-      this.host.indexTagRecord(spec, this.host.decorateRecord(spec, record))
-      this.host.refreshContentRefs(spec, this.host.withBanner(spec, record))
-      if (spec.path === PAGES_COLLECTION_PATH) {
-        const fields = this.host.contentService.snapshotPageFields(spec, record)
-        const body = readEditorContent(this.host.tags.ensure(), PAGES_COLLECTION_PATH, record.id)
-        await this.host.contentService.recordPageRevisionSafe({
-          recordId: record.id,
-          op: 'create',
-          title: String(fields.title ?? record.title ?? ''),
-          body,
-          fields,
+    const tagsDb = this.host.tags.ensure()
+    const needsAccountAttach =
+      spec.path !== WORKSPACE_MEMBERS_COLLECTION_PATH &&
+      spec.path !== COMMENTS_COLLECTION_PATH &&
+      Boolean(this.host.collabStore())
+    const parentField = spec.schema.parentField
+    const device = this.host.deviceWorkspace()
+    const personalOnly = isPersonalOnlyCollection(spec.path)
+    const editorBacked = isEditorContentSpec(spec)
+    const items: Array<{ kind: 'record'; path: string; value: DbRecord }> = []
+
+    const runPostCreate = async (created: DbRecord[]) => {
+      for (const [index, record] of created.entries()) {
+        const parentRecordId = parentField ? String(record[parentField] ?? '').trim() : ''
+        if (spec.path !== WORKSPACE_MEMBERS_COLLECTION_PATH && spec.path !== COMMENTS_COLLECTION_PATH) {
+          const shared = !personalOnly && options.scope === 'shared' && !parentRecordId
+          if (shared) this.host.markPublicView(spec.path, record.id)
+        }
+        await this.host.stampActor(spec.path, record.id)
+        const sourceIndex = selected[index]?.index ?? index
+        const banner = banners[sourceIndex]
+        if (banner !== undefined) this.host.tags.writeRecordBanner(spec.path, record.id, banner)
+        const input = payloads[index] ?? records[sourceIndex] ?? record
+        const writeEmoji = Boolean(schema.fields.emoji && 'emoji' in input)
+        const writeSortOrder = Boolean(schema.fields.sortOrder && 'sortOrder' in input)
+        if (writeEmoji || writeSortOrder) {
+          this.host.tags.writeRecordMeta(spec.path, record.id, {
+            ...(writeEmoji ? { emoji: String(input.emoji ?? '') } : {}),
+            ...(writeSortOrder ? { sortOrder: String(input.sortOrder ?? '') } : {}),
+          })
+        }
+        if (schema.fields.tag) {
+          this.host.persistRecordTag(spec, record.id, input.tag ?? record.tag, record)
+        }
+        const initialBody = initialBodies[sourceIndex]
+        let persistedBody = ''
+        if (initialBody !== undefined && bodyKey) {
+          const written = await this.host.contentService.writeContent(
+            `${spec.path}/${record.id}`,
+            initialBody,
+            undefined,
+            { skipRevision: true },
+          )
+          persistedBody = typeof written.value === 'string' ? written.value : initialBody
+        }
+        const decoratedRecord = this.host.decorateRecord(spec, record)
+        const withBannerRecord = this.host.withBanner(spec, decoratedRecord)
+        // persistRecordTag already invoked tags.indexRecord; only index if tag field wasn't persisted above
+        if (!schema.fields.tag) this.host.indexTagRecord(spec, decoratedRecord)
+        // If writeContent just ran on an editorContent spec, writeEditorContent already synced content_refs.
+        const refreshBody = !(initialBody !== undefined && editorBacked)
+        this.host.refreshContentRefs(spec, withBannerRecord, refreshBody, persistedBody, decoratedRecord)
+        if (spec.path === PAGES_COLLECTION_PATH) {
+          const fields = this.host.contentService.snapshotPageFields(spec, record, decoratedRecord)
+          await this.host.contentService.recordPageRevisionSafe({
+            recordId: record.id,
+            op: 'create',
+            title: String(fields.title ?? record.title ?? ''),
+            body: persistedBody,
+            fields,
+          })
+        }
+        items.push({
+          kind: 'record' as const,
+          path: `${spec.path}/${record.id}`,
+          value: withoutContent(spec, withBannerRecord),
         })
       }
     }
+
+    await this.host.withBatchBump(async () => {
+      if (!needsAccountAttach) {
+        // Single SQLite transaction for both spec.create and all post-create metadata/tags/content/revisions.
+        await runInSqliteTx(tagsDb, async () => {
+          const created = await spec.create!(payloads)
+          await runPostCreate(created)
+        })
+      } else {
+        // Keep account DB attaches in their own single transaction to avoid cross-connection lock contention
+        // on dual-handle / sharded SQLite setups, while batching all 500 creates into 1 tx per DB.
+        const created = await runInSqliteTx(tagsDb, () => spec.create!(payloads))
+        const attachAll = () => {
+          for (const record of created) {
+            const parentRecordId = parentField ? String(record[parentField] ?? '').trim() : ''
+            const workspaceOwned = !personalOnly && options.scope === 'workspace' && !device
+            const local = options.scope === 'local' && !parentRecordId
+            this.host.attachWorkspaceRecord(spec.path, record.id, {
+              accessMode: personalOnly ? 'private' : parentRecordId ? 'inherit' : workspaceOwned ? 'members' : 'private',
+              ...(workspaceOwned ? { memberDefaultRole: 'editor' as const } : {}),
+              ...(!personalOnly && parentRecordId ? { parentCollection: spec.path, parentRecordId } : {}),
+            })
+            if (local || device) this.host.markDeviceRecord(spec.path, record.id)
+          }
+        }
+        if (authorization) authorization.runBatch(attachAll)
+        else attachAll()
+        await runInSqliteTx(tagsDb, () => runPostCreate(created))
+      }
+    })
     this.host.bump(spec.path)
-    const items = created.map((record) => ({
-      kind: 'record' as const,
-      path: `${spec.path}/${record.id}`,
-      value: withoutContent(spec, this.host.withBanner(spec, this.host.decorateRecord(spec, record))),
-    }))
     for (const item of items) {
       const title = String(item.value.title ?? item.value.name ?? '').trim() || item.path
       await this.host.ctx.get('contentTurns')?.recordCreate(item.path, title, item.value)
@@ -841,33 +1117,72 @@ export class DatabaseMutationEngine {
       if (!stamped.size) return { kind: 'deleted' as const, path: spec.path, ids: [] as string[] }
       listQuery.ids = query.ids?.length ? query.ids.filter((id) => stamped.has(id)) : [...stamped]
     }
-    const matchedTrash = await this.host.query.matchCollectionRows(spec, { ...listQuery, trash: true }, filter, q)
-    const matchedLive = await this.host.query.matchCollectionRows(spec, { ...listQuery, trash: false }, filter, q)
-    const direct = this.host.visibleRecords(
-      spec.path,
-      query.purge ? (matchedTrash.length ? matchedTrash : matchedLive) : matchedLive,
-      'resource:delete',
+    const directIdsOnly = Boolean(
+      listQuery.ids?.length && !q && (!filter || Object.keys(filter).length === 0),
     )
+    let targetRows: DbRecord[]
+    if (directIdsOnly) {
+      const fetched = await this.fetchRowsByIds(spec, listQuery.ids!)
+      const { live, trash } = this.partitionRowsByTrash(spec, fetched)
+      targetRows = query.purge ? (trash.length ? trash : live) : live
+    } else if (query.purge) {
+      const matchedTrash = await this.host.query.matchCollectionRows(spec, { ...listQuery, trash: true }, filter, q)
+      targetRows = matchedTrash.length
+        ? matchedTrash
+        : await this.host.query.matchCollectionRows(spec, { ...listQuery, trash: false }, filter, q)
+    } else {
+      targetRows = await this.host.query.matchCollectionRows(spec, { ...listQuery, trash: false }, filter, q)
+    }
+    const direct = this.host.visibleRecords(spec.path, targetRows, 'resource:delete')
     let matched = direct
     const parentKey = spec.schema.parentField || (schema.fields.parentId ? 'parentId' : '')
+    const sqlBackedPages = Boolean(
+      parentKey === 'parentId' &&
+        spec.path === PAGES_COLLECTION_PATH &&
+        direct.length > 0 &&
+        this.isSqlBackedPages(String(direct[0]!.id)),
+    )
     if (parentKey && direct.length) {
-      const livePool = await this.host.query.loadCollectionRows(spec, { trash: false })
-      let pool = livePool
-      if (query.purge) {
-        const trashPool = await this.host.query.loadCollectionRows(spec, { trash: true })
-        const seenPool = new Set(trashPool.map((row) => String(row.id)))
-        pool = [...trashPool, ...livePool.filter((row) => !seenPool.has(String(row.id)))]
+      if (sqlBackedPages) {
+        const sqlDesc = this.querySqlPageDescendants(direct.map((row) => String(row.id)))
+        if (sqlDesc.length > 0) {
+          const { live, trash } = this.partitionRowsByTrash(spec, sqlDesc)
+          const pool = query.purge
+            ? (() => {
+                const seen = new Set(trash.map((row) => String(row.id)))
+                return [...trash, ...live.filter((row) => !seen.has(String(row.id)))]
+              })()
+            : live
+          const allowedIds = new Set(
+            this.host.visibleRecords(spec.path, pool, 'resource:delete').map((row) => String(row.id)),
+          )
+          const descendants = collectCascadeDescendants(
+            pool,
+            direct.map((row) => String(row.id)),
+            parentKey,
+            (row) => allowedIds.has(String(row.id)),
+          )
+          if (descendants.length) matched = [...direct, ...descendants]
+        }
+      } else {
+        const livePool = await this.host.query.loadCollectionRows(spec, { trash: false })
+        let pool = livePool
+        if (query.purge) {
+          const trashPool = await this.host.query.loadCollectionRows(spec, { trash: true })
+          const seenPool = new Set(trashPool.map((row) => String(row.id)))
+          pool = [...trashPool, ...livePool.filter((row) => !seenPool.has(String(row.id)))]
+        }
+        const allowedIds = new Set(
+          this.host.visibleRecords(spec.path, pool, 'resource:delete').map((row) => String(row.id)),
+        )
+        const descendants = collectCascadeDescendants(
+          pool,
+          direct.map((row) => String(row.id)),
+          parentKey,
+          (row) => allowedIds.has(String(row.id)),
+        )
+        if (descendants.length) matched = [...direct, ...descendants]
       }
-      const allowedIds = new Set(
-        this.host.visibleRecords(spec.path, pool, 'resource:delete').map((row) => String(row.id)),
-      )
-      const descendants = collectCascadeDescendants(
-        pool,
-        direct.map((row) => String(row.id)),
-        parentKey,
-        (row) => allowedIds.has(String(row.id)),
-      )
-      if (descendants.length) matched = [...direct, ...descendants]
     }
     const ids = [...new Set(matched.map((row) => row.id))]
     if (!ids.length) return { kind: 'deleted' as const, path: spec.path, ids }
@@ -953,13 +1268,20 @@ export class DatabaseMutationEngine {
       if (spec.update) {
         const purgedSet = new Set(ids.map(String))
         try {
-          const remaining = await spec.list({})
-          for (const row of remaining) {
-            const rowId = String(row.id ?? '')
-            if (!rowId || purgedSet.has(rowId)) continue
-            const rowParent = String(row[parentKey] ?? '').trim()
-            if (!rowParent || !purgedSet.has(rowParent)) continue
-            await spec.update(rowId, { [parentKey]: '' })
+          if (sqlBackedPages) {
+            const orphanIds = this.querySqlPageDirectChildrenIds(ids)
+            for (const rowId of orphanIds) {
+              await spec.update(rowId, { [parentKey]: '' })
+            }
+          } else {
+            const remaining = await spec.list({})
+            for (const row of remaining) {
+              const rowId = String(row.id ?? '')
+              if (!rowId || purgedSet.has(rowId)) continue
+              const rowParent = String(row[parentKey] ?? '').trim()
+              if (!rowParent || !purgedSet.has(rowParent)) continue
+              await spec.update(rowId, { [parentKey]: '' })
+            }
           }
         } catch {
           /* 部分只读/特殊集合不支持 update 时跳过 */
@@ -1017,45 +1339,50 @@ export class DatabaseMutationEngine {
     const spec = this.host.collection(`/${parts[0]}`)
     if (!spec) throw new Error(`unknown collection: /${parts[0]}`)
     if (!hasCollectionDeleteQuery(query)) throw new Error('restore requires ids, q, or filter')
-    const direct = this.host.visibleRecords(
-      spec.path,
-      await this.host.query.matchCollectionRows(
-        spec,
-        { q: query.q ?? '', filter: query.filter, ids: query.ids, trash: true },
-        query.filter,
-        query.q ?? '',
-      ),
-      'resource:restore',
+    const directIdsOnly = Boolean(
+      query.ids?.length && !(query.q ?? '') && (!query.filter || Object.keys(query.filter).length === 0),
     )
+    const trashMatches = directIdsOnly
+      ? this.partitionRowsByTrash(spec, await this.fetchRowsByIds(spec, query.ids!)).trash
+      : await this.host.query.matchCollectionRows(
+          spec,
+          { q: query.q ?? '', filter: query.filter, ids: query.ids, trash: true },
+          query.filter,
+          query.q ?? '',
+        )
+    const direct = this.host.visibleRecords(spec.path, trashMatches, 'resource:restore')
     let matched = direct
     const schema = schemaFor(spec)
     const parentKey = spec.schema.parentField || (schema.fields.parentId ? 'parentId' : '')
     if (parentKey && direct.length) {
-      const trashPool = await this.host.query.loadCollectionRows(spec, { trash: true })
-      const allowedIds = new Set(
-        this.host.visibleRecords(spec.path, trashPool, 'resource:restore').map((row) => String(row.id)),
-      )
-      const deletedAtOf = (id: string) => this.host.tags.recordMeta(spec.path, id)?.deletedAt ?? null
-      const batchDeletedAt = new Map<string, number>()
-      for (const row of direct) {
-        const at = deletedAtOf(String(row.id))
-        if (at != null) batchDeletedAt.set(String(row.id), at)
+      const hidden = this.host.tags.deletedIds(spec.path)
+      if (hidden.size > direct.length) {
+        const trashPool = this.partitionRowsByTrash(spec, await this.fetchRowsByIds(spec, [...hidden])).trash
+        const allowedIds = new Set(
+          this.host.visibleRecords(spec.path, trashPool, 'resource:restore').map((row) => String(row.id)),
+        )
+        const deletedAtOf = (id: string) => this.host.tags.recordMeta(spec.path, id)?.deletedAt ?? null
+        const batchDeletedAt = new Map<string, number>()
+        for (const row of direct) {
+          const at = deletedAtOf(String(row.id))
+          if (at != null) batchDeletedAt.set(String(row.id), at)
+        }
+        const descendants = collectCascadeDescendants(
+          trashPool,
+          direct.map((row) => String(row.id)),
+          parentKey,
+          (row, parentId) => {
+            const childId = String(row.id)
+            if (!allowedIds.has(childId)) return false
+            const parentAt = batchDeletedAt.get(parentId)
+            const childAt = deletedAtOf(childId)
+            if (parentAt == null || childAt == null || childAt !== parentAt) return false
+            batchDeletedAt.set(childId, childAt)
+            return true
+          },
+        )
+        if (descendants.length) matched = [...direct, ...descendants]
       }
-      const descendants = collectCascadeDescendants(
-        trashPool,
-        direct.map((row) => String(row.id)),
-        parentKey,
-        (row, parentId) => {
-          const childId = String(row.id)
-          if (!allowedIds.has(childId)) return false
-          const parentAt = batchDeletedAt.get(parentId)
-          const childAt = deletedAtOf(childId)
-          if (parentAt == null || childAt == null || childAt !== parentAt) return false
-          batchDeletedAt.set(childId, childAt)
-          return true
-        },
-      )
-      if (descendants.length) matched = [...direct, ...descendants]
     }
     const ids = [...new Set(matched.map((row) => row.id))]
     for (const id of ids) this.host.tags.restoreDeleted(spec.path, id)

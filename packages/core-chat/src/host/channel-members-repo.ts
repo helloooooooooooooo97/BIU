@@ -30,6 +30,18 @@ export class ChannelMembersRepo {
     private readonly callbacks: ChannelMembersCallbacks,
   ) {}
 
+  private invalidateWorkspaceAuthz(workspaceId?: string) {
+    const auth = this.access.accountStore()?.authorization as
+      | { invalidateWorkspace?: (workspaceId: string) => void; invalidateAll?: () => void }
+      | undefined
+    const ws = String(workspaceId ?? '').trim()
+    if (ws && typeof auth?.invalidateWorkspace === 'function') {
+      auth.invalidateWorkspace(ws)
+    } else {
+      auth?.invalidateAll?.()
+    }
+  }
+
   private deletedAgentIdSet(): Set<string> | null {
     try {
       const rows = this.dbHandle
@@ -236,7 +248,15 @@ export class ChannelMembersRepo {
       }
     })
 
-    store.authorization?.invalidateAll?.()
+    const affectedWorkspaces = new Set<string>()
+    for (const info of removedByChannel.values()) {
+      if (info.workspaceId) affectedWorkspaces.add(info.workspaceId)
+    }
+    if (affectedWorkspaces.size > 0) {
+      for (const ws of affectedWorkspaces) this.invalidateWorkspaceAuthz(ws)
+    } else {
+      this.invalidateWorkspaceAuthz()
+    }
 
     for (const [chId, info] of removedByChannel.entries()) {
       const chRow = db.prepare(`SELECT * FROM channels WHERE id = ?`).get(chId) as ChannelRow | undefined
@@ -334,7 +354,7 @@ export class ChannelMembersRepo {
     const members = this.listMembers(channelId, accountId, row.workspace_id)
     this.access.broadcastToChannel(channelId, row.workspace_id, 'channel/members', { channelId, members })
     if (memberType === 'account') {
-      this.access.accountStore()?.authorization?.invalidateAll?.()
+      this.invalidateWorkspaceAuthz(row.workspace_id)
       this.callbacks.broadcastChannelSummaryPerViewer(row)
     }
     return members
@@ -417,7 +437,7 @@ export class ChannelMembersRepo {
     if (addedIds.length > 0) {
       this.access.broadcastToChannel(channelId, row.workspace_id, 'channel/members', { channelId, members })
       if (memberType === 'account') {
-        this.access.accountStore()?.authorization?.invalidateAll?.()
+        this.invalidateWorkspaceAuthz(row.workspace_id)
         this.callbacks.broadcastChannelSummaryPerViewer(row)
       }
     }
@@ -553,7 +573,7 @@ export class ChannelMembersRepo {
     const members = this.listMembers(channelId, accountId)
     this.access.broadcastToChannel(channelId, row.workspace_id, 'channel/members', { channelId, members })
     if (memberType === 'account') {
-      this.access.accountStore()?.authorization?.invalidateAll?.()
+      this.invalidateWorkspaceAuthz(row.workspace_id)
       if (row.access_mode === 'private' || !this.access.isInternalWorkspaceMember(cleanId, row.workspace_id)) {
         this.access.broadcastToAccounts([cleanId], row.workspace_id, 'channel/deleted', { id: channelId })
       }

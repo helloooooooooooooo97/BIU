@@ -105,7 +105,7 @@ export class RecordAccessStore {
     this.db
       .prepare('DELETE FROM resource_policies WHERE workspace_id = ? AND collection = ? AND record_id = ?')
       .run(workspaceId, collection, recordId)
-    this.core.authorization.invalidate(workspaceId, collection)
+    this.core.authorization.invalidate(workspaceId, collection, recordId)
   }
 
   canReadRecord(collection: string, recordId: string, record?: Record<string, unknown>, actorId?: string) {
@@ -528,7 +528,7 @@ export class RecordAccessStore {
       .run(workspaceId, target.collection, target.recordId, subjectType, subjectId)
     if (!removed.changes) throw new CollabError('协作者不存在', 404)
     if (subjectType === 'account') this.deps.cleanupExternalMembership(workspaceId, subjectId)
-    this.core.authorization.invalidate(workspaceId, target.collection)
+    this.core.authorization.invalidate(workspaceId, target.collection, target.recordId)
     this.core.recordActivity({
       workspaceId,
       actorId,
@@ -729,7 +729,8 @@ export class RecordAccessStore {
              WHERE subject_type = 'channel' AND subject_id = ?`,
           )
           .run(channelId)
-    this.core.authorization.invalidateAll()
+    if (workspaceId) this.core.authorization.invalidateWorkspace(workspaceId)
+    else this.core.authorization.invalidateAll()
     return Number(removed.changes ?? 0)
   }
 
@@ -879,7 +880,7 @@ export class RecordAccessStore {
       this.db.exec('ROLLBACK')
       throw error
     }
-    this.core.authorization.invalidateAll()
+    this.core.authorization.invalidateWorkspace(workspaceId)
     return { frozenRecords: refs.length, expandedGrants }
   }
 
@@ -894,7 +895,7 @@ export class RecordAccessStore {
          WHERE workspace_id = ? AND subject_type = 'member_view' AND subject_id = ?`,
       )
       .run(workspaceId, normalizedViewId)
-    this.core.authorization.invalidateAll()
+    this.core.authorization.invalidateWorkspace(workspaceId)
     return { revokedRecords: Number(res.changes) }
   }
 

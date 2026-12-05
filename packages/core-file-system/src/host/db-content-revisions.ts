@@ -33,6 +33,7 @@ import {
 import { pickWritablePatch } from './schema-coerce.ts'
 import type { TagStore } from './tags-store.ts'
 import { isEditorContentSpec, schemaFor, splitPath, withoutContent } from './db-query-helpers.ts'
+import { isSqliteTxActive } from './db-mutation-engine.ts'
 
 export type DatabaseContentHost = {
   tags: TagStore
@@ -46,7 +47,7 @@ export type DatabaseContentHost = {
   stampActor: (collection: string, recordId: string) => Promise<void>
   persistRecordTag: (spec: CollectionSpec, recordId: string, tag: unknown, record: DbRecord) => unknown
   indexTagRecord: (spec: CollectionSpec, record: DbRecord) => void
-  refreshContentRefs: (spec: CollectionSpec, record: DbRecord, refreshBody?: boolean, knownBody?: string) => void
+  refreshContentRefs: (spec: CollectionSpec, record: DbRecord, refreshBody?: boolean, knownBody?: string, decorated?: DbRecord) => void
   notifyContent: (path: string, version?: number) => void
   bump: (path?: string) => void
   actorHost: () => ActorOverlayHost
@@ -180,8 +181,11 @@ export class DatabaseContentRevisions {
     const persisted = typeof rawValue === 'string' ? stripMentionLabels(rawValue) : rawValue
     let merged = false
     let editorContent: { body: string; version: number; doc?: EditorDoc | null; format: 'doc-v1' | 'markdown' } | null = null
-    if (isEditorContentSpec(spec)) {
-      const written = writeEditorContent(this.host.tags.ensure(), spec.path, parts[1]!, String(persisted ?? ''), {
+    const editorBacked = isEditorContentSpec(spec)
+    if (editorBacked) {
+      const db = this.host.tags.ensure()
+      const written = writeEditorContent(db, spec.path, parts[1]!, String(persisted ?? ''), {
+        transaction: !isSqliteTxActive(db),
         expectedVersion: force ? undefined : expectedVersion,
         doc,
         baseDoc,
@@ -199,14 +203,13 @@ export class DatabaseContentRevisions {
     const patch = this.host.collectionCanUpdate(spec)
       ? pickWritablePatch(schema, { [field]: persisted })
       : { [field]: persisted }
-    const record = await spec.update(parts[1]!, patch, isEditorContentSpec(spec) ? { persistContent: false } : undefined)
+    const record = await spec.update(parts[1]!, patch, editorBacked ? { persistContent: false } : undefined)
     await this.host.stampActor(spec.path, record.id)
-    this.host.refreshContentRefs(
-      spec,
-      this.host.withBanner(spec, record),
-      true,
-      editorContent ? editorContent.body : undefined,
-    )
+    // writeEditorContent already synced content_refs (markdown + doc AST + banner) & block_refs transactionally,
+    // and content-only writes do not alter record properties — avoid duplicate decorateRecord + replaceContentRefs.
+    if (!editorBacked) {
+      this.host.refreshContentRefs(spec, this.host.withBanner(spec, record), true)
+    }
     this.host.notifyContent(`${spec.path}/${record.id}`, editorContent?.version)
     if (spec.path === PAGES_COLLECTION_PATH && !opts?.skipRevision) {
       const fields = this.snapshotPageFields(spec, record)
@@ -329,7 +332,10 @@ export class DatabaseContentRevisions {
       const field = schema.contentField ?? 'content'
       const record = await spec.update(existing.id, { [field]: latest.body }, { persistContent: false })
       await this.host.stampActor(spec.path, record.id)
-      this.host.refreshContentRefs(spec, this.host.withBanner(spec, record), true, latest.body)
+      // patchEditorBlock / mutateEditorBlock invoke writeEditorContent which already updated content_refs & block_refs.
+      if (!isEditorContentSpec(spec)) {
+        this.host.refreshContentRefs(spec, this.host.withBanner(spec, record), true, latest.body)
+      }
       this.host.notifyContent(`${spec.path}/${record.id}`, version ?? latest.version)
       if (spec.path === PAGES_COLLECTION_PATH) {
         const fields = this.snapshotPageFields(spec, record)
@@ -346,14 +352,14 @@ export class DatabaseContentRevisions {
     })
   }
 
-  snapshotPageFields(spec: CollectionSpec, row: DbRecord): Record<string, unknown> {
-    const decorated = this.host.decorateRecord(spec, row)
-    const tag = normalizeSchemaValue(decorated.tag)
+  snapshotPageFields(spec: CollectionSpec, row: DbRecord, decorated?: DbRecord): Record<string, unknown> {
+    const resolved = decorated ?? this.host.decorateRecord(spec, row)
+    const tag = normalizeSchemaValue(resolved.tag)
     return {
-      title: String(decorated.title ?? ''),
-      emoji: String(decorated.emoji ?? ''),
-      parentId: String(decorated.parentId ?? ''),
-      dependsOn: Array.isArray(decorated.dependsOn) ? decorated.dependsOn.map(String) : [],
+      title: String(resolved.title ?? ''),
+      emoji: String(resolved.emoji ?? ''),
+      parentId: String(resolved.parentId ?? ''),
+      dependsOn: Array.isArray(resolved.dependsOn) ? resolved.dependsOn.map(String) : [],
       tag,
     }
   }
@@ -520,11 +526,15 @@ export class DatabaseContentRevisions {
       force: true,
     })
     await this.host.stampActor(spec.path, record.id)
-    this.host.indexTagRecord(spec, this.host.decorateRecord(spec, record))
-    this.host.refreshContentRefs(spec, this.host.withBanner(spec, record), true, rev.body)
+    const decoratedRecord = this.host.decorateRecord(spec, record)
+    const withBannerRecord = this.host.withBanner(spec, decoratedRecord)
+    if (restoredFields.tag === undefined) {
+      this.host.indexTagRecord(spec, decoratedRecord)
+    }
+    this.host.refreshContentRefs(spec, withBannerRecord, !isEditorContentSpec(spec), rev.body, decoratedRecord)
     this.host.bump(spec.path)
 
-    const afterFields = this.snapshotPageFields(spec, record)
+    const afterFields = this.snapshotPageFields(spec, record, decoratedRecord)
     const changes = this.diffPageFields(beforeFields, afterFields)
     const createdRev = await this.recordPageRevisionSafe({
       recordId: record.id,
@@ -545,7 +555,7 @@ export class DatabaseContentRevisions {
     return {
       ok: true,
       revision: createdRev,
-      value: withoutContent(spec, this.host.withBanner(spec, this.host.decorateRecord(spec, record))),
+      value: withoutContent(spec, withBannerRecord),
       body: rev.body,
     }
   }

@@ -3701,7 +3701,7 @@ test('collection list preloads authorization scans and releases them', () => {
   assert.match(host, /private inflightScans/)
   assert.match(host, /private inflightVisible/)
   assert.match(host, /private visibleCache/)
-  assert.match(host, /auth\.onInvalidate\(\(\) => this\.bump\(\)\)/)
+  assert.match(host, /auth\.onInvalidate\(\(scope\) => this\.bump\(scope\?\.collection, undefined, \{ workspaceId: scope\?\.workspaceId \}\)\)/)
   assert.match(host, /visibleSortedCollectionRows/)
   assert.match(host, /partitionVisibleRows/)
   assert.match(host, /shareScopeLabel\(/)

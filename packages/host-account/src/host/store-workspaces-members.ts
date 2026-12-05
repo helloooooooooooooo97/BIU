@@ -174,7 +174,7 @@ export class WorkspaceMemberStore {
       )
       .run(workspaceId, accountId, now)
     this.core.invalidateMemberCache(workspaceId, accountId)
-    this.core.authorization.invalidateAll()
+    this.core.authorization.invalidateWorkspace(workspaceId)
     return this.members(actorId, workspaceId)
   }
 
@@ -231,7 +231,7 @@ export class WorkspaceMemberStore {
              member_kind = CASE WHEN workspace_members.member_kind = 'external' THEN 'member' ELSE workspace_members.member_kind END`,
         )
         .run(invite.workspace_id, actorId, invite.role, now)
-      this.core.authorization.invalidateAll()
+      this.core.authorization.invalidateWorkspace(invite.workspace_id)
       this.useInvite(invite.id)
       this.core.rememberActive(actorId, invite.workspace_id)
       this.db.exec('COMMIT')
@@ -578,7 +578,7 @@ export class WorkspaceMemberStore {
     if (target.member_kind === 'guest') {
       this.core.invalidateAccountCaches(accountId)
     }
-    this.core.authorization.invalidateAll()
+    this.core.authorization.invalidateWorkspace(workspaceId)
     return {
       id: accountId,
       transferredTo: transferTo,
@@ -611,14 +611,14 @@ export class WorkspaceMemberStore {
       }
       this.core.invalidateMemberCache(workspaceId, actorId)
       this.core.invalidateMemberCache(workspaceId, accountId)
-      this.core.authorization.invalidateAll()
+      this.core.authorization.invalidateWorkspace(workspaceId)
       return this.members(accountId, workspaceId).find((row) => row.id === accountId)!
     }
     this.db
       .prepare('UPDATE workspace_members SET role = ? WHERE workspace_id = ? AND account_id = ?')
       .run(role, workspaceId, accountId)
     this.core.invalidateMemberCache(workspaceId, accountId)
-    this.core.authorization.invalidateAll()
+    this.core.authorization.invalidateWorkspace(workspaceId)
     return this.members(actorId, workspaceId).find((row) => row.id === accountId)!
   }
 

@@ -51,6 +51,24 @@ export type CachedTokenAuth = {
 export const HOT_CACHE_MAX_ENTRIES = 4096
 export const TOKEN_AUTH_CACHE_MAX_ENTRIES = 2048
 export const TOKEN_AUTH_CACHE_TTL_MS = 5_000
+const ACTIVITY_FLUSH_MS = 50
+const ACTIVITY_FLUSH_BATCH_SIZE = 256
+const ACTIVITY_COALESCE_WINDOW_MS = 5 * 60 * 1000
+
+type PendingActivityItem = {
+  workspaceId: string
+  actorId: string
+  via: 'user' | 'agent' | 'mcp'
+  category: 'data' | 'access' | 'member' | 'session' | 'automation'
+  action: string
+  collection: string
+  recordId: string
+  recordTitle: string
+  detail: string
+  count: number
+  createdAt: number
+  updatedAt: number
+}
 
 export function setBounded<K, V>(map: Map<K, V>, key: K, value: V, max: number) {
   if (map.has(key)) map.delete(key)
@@ -82,6 +100,9 @@ export class StoreCore {
   readonly tokenAuthCache = new Map<string, CachedTokenAuth>()
   readonly membershipMineCache = new Map<string, Set<string>>()
   membershipAnyCache: Set<string> | null = null
+  private pendingActivityLog: PendingActivityItem[] = []
+  private pendingActivityUpdateIndex = new Map<string, PendingActivityItem>()
+  private activityFlushTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor(rawDb: DatabaseSync) {
     // 复用高频 SQLite prepared statement，避免 200+ 处鉴权/成员查询每次重复编译 SQL。
@@ -101,8 +122,14 @@ export class StoreCore {
       return this.accountActiveWorkspace(accountId)
     })
     this.authorization.setWorkspaceDbResolver((wsId) => this.workspaceDataDb(wsId))
-    this.authorization.onInvalidate(() => {
-      this.invalidateMembershipCache()
+    this.authorization.onInvalidate((scope) => {
+      if (!scope?.workspaceId) {
+        this.invalidateMembershipCache()
+      } else if (!scope.collection) {
+        this.invalidateWorkspaceAuthCaches(scope.workspaceId)
+      } else {
+        this.invalidateMembershipCache(scope.workspaceId)
+      }
     })
     this.ensureBuiltInRoot()
     this.scrubLegacyPasswordRecall()
@@ -133,6 +160,7 @@ export class StoreCore {
   }
 
   closeWorkspaceShards(): void {
+    this.flushActivityLog()
     this.workspaceShardDbs.clear()
   }
 
@@ -372,8 +400,12 @@ export class StoreCore {
     if (!caller || caller === accountId) this.writeState('active', workspaceId)
   }
 
-  invalidateMembershipCache() {
-    this.membershipMineCache.clear()
+  invalidateMembershipCache(workspaceId?: string) {
+    if (workspaceId) {
+      this.membershipMineCache.delete(workspaceId)
+    } else {
+      this.membershipMineCache.clear()
+    }
     this.membershipAnyCache = null
   }
 
@@ -437,10 +469,9 @@ export class StoreCore {
     this.memberDisplayCache.delete(key)
   }
 
-  invalidateWorkspaceCaches(workspaceId: string) {
+  invalidateWorkspaceAuthCaches(workspaceId: string) {
     this.permissionPolicyCache.delete(workspaceId)
-    this.presenceByWorkspace.delete(workspaceId)
-    this.invalidateMembershipCache()
+    this.invalidateMembershipCache(workspaceId)
     const prefix = `${workspaceId}\0`
     for (const key of this.memberRoleCache.keys()) {
       if (key.startsWith(prefix)) this.memberRoleCache.delete(key)
@@ -451,6 +482,11 @@ export class StoreCore {
     for (const [tok, entry] of this.tokenAuthCache) {
       if (entry.kind === 'guest') this.tokenAuthCache.delete(tok)
     }
+  }
+
+  invalidateWorkspaceCaches(workspaceId: string) {
+    this.presenceByWorkspace.delete(workspaceId)
+    this.invalidateWorkspaceAuthCaches(workspaceId)
   }
 
   invalidateAccountCaches(accountId: string) {
@@ -631,36 +667,158 @@ export class StoreCore {
     const recordId = input.recordId ?? ''
     const recordTitle = (input.recordTitle ?? '').slice(0, 120)
     const detail = (input.detail ?? '').slice(0, 240)
-    // 同一成员 5 分钟内连续编辑同一条记录，自动合并计数防止刷屏
+
+    // 同一成员 5 分钟内连续编辑同一条记录：先在内存微批中折叠计数，避免高频写锁争用全局 biu.sqlite
     if (input.action === 'record.update' && collection && recordId) {
-      const recent = this.db
-        .prepare(
-          `SELECT id, updated_at FROM workspace_activity_log
-           WHERE workspace_id = ? AND actor_id = ? AND via = ? AND action = 'record.update'
-             AND collection = ? AND record_id = ?
-           ORDER BY updated_at DESC LIMIT 1`,
-        )
-        .get(workspaceId, actorId, via, collection, recordId) as { id: number; updated_at: number } | undefined
-      if (recent && now - recent.updated_at <= 5 * 60 * 1000) {
-        this.db
-          .prepare(
-            `UPDATE workspace_activity_log
-             SET count = count + 1, updated_at = ?,
-                 record_title = CASE WHEN ? != '' THEN ? ELSE record_title END,
-                 detail = CASE WHEN ? != '' THEN ? ELSE detail END
-             WHERE id = ?`,
-          )
-          .run(now, recordTitle, recordTitle, detail, detail, recent.id)
+      const mergeKey = `${workspaceId}\0${actorId}\0${via}\0${collection}\0${recordId}`
+      const queued = this.pendingActivityUpdateIndex.get(mergeKey)
+      if (queued && now >= queued.updatedAt && now - queued.updatedAt <= ACTIVITY_COALESCE_WINDOW_MS) {
+        queued.count += 1
+        queued.updatedAt = now
+        if (recordTitle) queued.recordTitle = recordTitle
+        if (detail) queued.detail = detail
         return
       }
+      const item: PendingActivityItem = {
+        workspaceId,
+        actorId,
+        via,
+        category: input.category,
+        action: input.action,
+        collection,
+        recordId,
+        recordTitle,
+        detail,
+        count: 1,
+        createdAt: now,
+        updatedAt: now,
+      }
+      this.pendingActivityLog.push(item)
+      this.pendingActivityUpdateIndex.set(mergeKey, item)
+    } else {
+      this.pendingActivityLog.push({
+        workspaceId,
+        actorId,
+        via,
+        category: input.category,
+        action: input.action,
+        collection,
+        recordId,
+        recordTitle,
+        detail,
+        count: 1,
+        createdAt: now,
+        updatedAt: now,
+      })
     }
-    this.db
-      .prepare(
+
+    if (this.pendingActivityLog.length >= ACTIVITY_FLUSH_BATCH_SIZE) {
+      this.flushActivityLog()
+      return
+    }
+    if (!this.activityFlushTimer) {
+      this.activityFlushTimer = setTimeout(() => {
+        this.activityFlushTimer = null
+        this.flushActivityLog()
+      }, ACTIVITY_FLUSH_MS)
+      this.activityFlushTimer.unref?.()
+    }
+  }
+
+  /** 将缓冲的活动日志在单个 SQLite 事务中批量落库，消除高频记录写入时的同步锁竞争。 */
+  flushActivityLog(): number {
+    if (this.activityFlushTimer) {
+      clearTimeout(this.activityFlushTimer)
+      this.activityFlushTimer = null
+    }
+    if (this.pendingActivityLog.length === 0) return 0
+    const batch = this.pendingActivityLog
+    this.pendingActivityLog = []
+    this.pendingActivityUpdateIndex.clear()
+
+    const writeBatch = () => {
+      const findRecentStmt = this.db.prepare(
+        `SELECT id, updated_at FROM workspace_activity_log
+         WHERE workspace_id = ? AND actor_id = ? AND via = ? AND action = 'record.update'
+           AND collection = ? AND record_id = ?
+         ORDER BY updated_at DESC LIMIT 1`,
+      )
+      const updateRecentStmt = this.db.prepare(
+        `UPDATE workspace_activity_log
+         SET count = count + ?, updated_at = ?,
+             record_title = CASE WHEN ? != '' THEN ? ELSE record_title END,
+             detail = CASE WHEN ? != '' THEN ? ELSE detail END
+         WHERE id = ?`,
+      )
+      const insertStmt = this.db.prepare(
         `INSERT INTO workspace_activity_log
          (workspace_id, actor_id, via, category, action, collection, record_id, record_title, detail, count, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(workspaceId, actorId, via, input.category, input.action, collection, recordId, recordTitle, detail, now, now)
+      for (const item of batch) {
+        if (item.action === 'record.update' && item.collection && item.recordId) {
+          const recent = findRecentStmt.get(
+            item.workspaceId,
+            item.actorId,
+            item.via,
+            item.collection,
+            item.recordId,
+          ) as { id: number; updated_at: number } | undefined
+          if (recent && item.updatedAt - recent.updated_at <= ACTIVITY_COALESCE_WINDOW_MS) {
+            updateRecentStmt.run(
+              item.count,
+              item.updatedAt,
+              item.recordTitle,
+              item.recordTitle,
+              item.detail,
+              item.detail,
+              recent.id,
+            )
+            continue
+          }
+        }
+        insertStmt.run(
+          item.workspaceId,
+          item.actorId,
+          item.via,
+          item.category,
+          item.action,
+          item.collection,
+          item.recordId,
+          item.recordTitle,
+          item.detail,
+          item.count,
+          item.createdAt,
+          item.updatedAt,
+        )
+      }
+    }
+
+    try {
+      let ownTx = false
+      try {
+        this.db.exec('BEGIN IMMEDIATE')
+        ownTx = true
+      } catch (error) {
+        if (!/within a transaction/i.test(String(error))) throw error
+      }
+      try {
+        writeBatch()
+        if (ownTx) this.db.exec('COMMIT')
+      } catch (error) {
+        if (ownTx) {
+          try {
+            this.db.exec('ROLLBACK')
+          } catch {
+            /* ignore */
+          }
+        }
+        throw error
+      }
+      return batch.length
+    } catch {
+      return 0
+    }
   }
 
   pulse(
