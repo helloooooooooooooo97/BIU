@@ -1,7 +1,7 @@
-import { existsSync, realpathSync } from 'node:fs'
+import { existsSync, lstatSync, readlinkSync, realpathSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { homedir, tmpdir } from 'node:os'
-import { join, relative, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { Service, type Context } from 'cordis'
 import type { SpawnRequest } from '@biu/host-subprocess'
 import { dataHome } from '@biu/host-plugin-loader/data-dir'
@@ -451,7 +451,11 @@ export class SandboxService extends Service {
         : requested.startsWith(`${VIRTUAL_WORKSPACE}/`)
           ? resolve(root, requested.slice(VIRTUAL_WORKSPACE.length + 1))
           : resolve(root, requested)
-    if (relative(root, mapped).startsWith('..')) throw new Error('cwd outside sandbox')
+    const rel = relative(root, mapped)
+    if (rel.startsWith('..') || isAbsolute(rel)) throw new Error('cwd outside sandbox')
+    if (getRuntimePolicy().isolateWorkspaceDirs) {
+      assertCwdInsideRoot(root, mapped)
+    }
     return mapped
   }
 
@@ -505,6 +509,86 @@ export class SandboxService extends Service {
 
 export const name = 'sandbox'
 export const inject = [] as const
+
+const MAX_CWD_SYMLINK_DEPTH = 40
+
+function isInsideSandboxRoot(rootReal: string, target: string): boolean {
+  const rel = relative(rootReal, target)
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
+}
+
+function resolveCwdWithExistingAncestor(targetPath: string): string {
+  const abs = resolve(targetPath)
+  const tail: string[] = []
+  let cursor = abs
+  while (true) {
+    try {
+      const real = realpathSync(cursor)
+      return tail.length ? resolve(real, ...tail.reverse()) : real
+    } catch {
+      const parent = dirname(cursor)
+      if (parent === cursor) return abs
+      tail.push(basename(cursor))
+      cursor = parent
+    }
+  }
+}
+
+function assertCwdPrefixInsideRoot(rootReal: string, targetPath: string, depth: number): void {
+  if (depth > MAX_CWD_SYMLINK_DEPTH) throw new Error('cwd outside sandbox')
+  const normalizedTarget = resolveCwdWithExistingAncestor(targetPath)
+  if (!isInsideSandboxRoot(rootReal, normalizedTarget)) {
+    throw new Error('cwd outside sandbox')
+  }
+  const rel = relative(rootReal, normalizedTarget)
+  if (!rel) return
+  const segments = rel.split(/[\\/]+/).filter(Boolean)
+  let current = rootReal
+  for (let i = 0; i < segments.length; i += 1) {
+    const candidate = join(current, segments[i]!)
+    let st
+    try {
+      st = lstatSync(candidate)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code
+      if (code === 'ENOENT' || code === 'ENOTDIR') return
+      throw new Error('cwd outside sandbox')
+    }
+    if (st.isSymbolicLink()) {
+      let linkTarget: string
+      try {
+        linkTarget = readlinkSync(candidate)
+      } catch {
+        throw new Error('cwd outside sandbox')
+      }
+      const resolvedLink = isAbsolute(linkTarget)
+        ? resolve(linkTarget)
+        : resolve(dirname(candidate), linkTarget)
+      const rest = segments.slice(i + 1)
+      const nextPath = rest.length ? resolve(resolvedLink, ...rest) : resolvedLink
+      assertCwdPrefixInsideRoot(rootReal, nextPath, depth + 1)
+      return
+    }
+    current = candidate
+  }
+}
+
+function assertCwdInsideRoot(root: string, mapped: string): void {
+  if (!existsSync(root)) return
+  const rootReal = realpathSync(root)
+  const rel = relative(root, mapped)
+  if (rel.startsWith('..') || isAbsolute(rel)) {
+    throw new Error('cwd outside sandbox')
+  }
+  const targetUnderRealRoot = rel ? resolve(rootReal, rel) : rootReal
+  assertCwdPrefixInsideRoot(rootReal, targetUnderRealRoot, 0)
+  if (existsSync(mapped)) {
+    const mappedReal = realpathSync(mapped)
+    if (!isInsideSandboxRoot(rootReal, mappedReal)) {
+      throw new Error('cwd outside sandbox')
+    }
+  }
+}
 
 export function apply(ctx: Context, config: SandboxPluginConfig = {}) {
   new SandboxService(ctx, config)

@@ -246,3 +246,66 @@ test('parseArtifactUrl and isVisionArtifactUrl validate artifact image URLs safe
   assert.equal(artifactMime('notes.md'), 'text/markdown; charset=utf-8')
   assert.equal(artifactMime('data.json'), 'application/json; charset=utf-8')
 })
+
+test('D7: ingestSessionImages blocks cross-tenant absolute paths and escaping symlinks in isolated mode and outside tmpdir', async () => {
+  const { symlink, rm } = await import('node:fs/promises')
+  const prevProfile = process.env.BIU_PROFILE
+  const baseDir = await mkdtemp(join(tmpdir(), 'biu-art-d7-'))
+  const wsA = join(baseDir, 'ws-a')
+  const wsVictim = join(baseDir, 'ws-victim')
+  await mkdir(wsA, { recursive: true })
+  await mkdir(wsVictim, { recursive: true })
+  const victimPng = join(wsVictim, 'secret.png')
+  await writeFile(victimPng, TINY_PNG)
+  const ownPng = join(wsA, 'own.png')
+  await writeFile(ownPng, TINY_PNG)
+  // Relative symlink inside wsA pointing to victim's PNG
+  const symlinkInWs = join(wsA, 'stolen-link.png')
+  await symlink(victimPng, symlinkInWs)
+
+  try {
+    // 1. Cloud / isolated mode: reject BOTH absolute paths outside workspace (even under tmpdir!) AND escaping symlinks
+    process.env.BIU_PROFILE = 'cloud-api'
+    const cloudRes = await ingestSessionImages({
+      sessionId: 'sess-d7-cloud',
+      candidates: [victimPng, 'stolen-link.png', 'own.png'],
+      workspaceRoot: wsA,
+      baseDir,
+    })
+    assert.deepEqual(
+      cloudRes.map((a) => a.name),
+      ['own.png'],
+      'isolated runtime must only ingest images whose realpath is inside workspaceRoot',
+    )
+
+    // 2. Desktop mode: still blocks relative symlinks escaping workspaceRoot, and blocks arbitrary paths outside tmpdir
+    process.env.BIU_PROFILE = 'desktop'
+    const desktopSymlinkRes = await ingestSessionImages({
+      sessionId: 'sess-d7-desktop-sym',
+      candidates: ['stolen-link.png'],
+      workspaceRoot: wsA,
+      baseDir,
+    })
+    assert.equal(desktopSymlinkRes.length, 0, 'relative symlink escaping workspace must be rejected even in desktop mode')
+
+    // Arbitrary host directory outside both workspaceRoot and os.tmpdir() must be rejected in desktop mode too
+    const nonTmpDir = await mkdtemp(join(process.cwd(), '.tmp-d7-test-'))
+    try {
+      const outsideHostPng = join(nonTmpDir, 'host-secret.png')
+      await writeFile(outsideHostPng, TINY_PNG)
+      const desktopHostRes = await ingestSessionImages({
+        sessionId: 'sess-d7-desktop-host',
+        candidates: [outsideHostPng],
+        workspaceRoot: wsA,
+        baseDir,
+      })
+      assert.equal(desktopHostRes.length, 0, 'desktop mode must not ingest arbitrary paths outside workspace and os.tmpdir()')
+    } finally {
+      await rm(nonTmpDir, { recursive: true, force: true })
+    }
+  } finally {
+    if (prevProfile === undefined) delete process.env.BIU_PROFILE
+    else process.env.BIU_PROFILE = prevProfile
+    await rm(baseDir, { recursive: true, force: true })
+  }
+})

@@ -75,12 +75,14 @@ export class ApprovalsService extends Service {
         rejectMatching(() => true)
       }
     }, 'approvals.tenant-lifecycle')
-    ctx.tools.guard(async (req) => {
+    ctx.tools.guard(async (req, signal) => {
+      if (signal?.aborted) throw new Error('cancelled')
       const actor = currentActorContext()
       const delegatedGroupCall = Boolean(
         actor?.type === 'agent' && actor.roomContext && actor.invokerId && actor.invokerId !== actor.delegatedBy,
       )
       if (!needsApproval(req, this.mode, delegatedGroupCall)) return req
+      if (signal?.aborted) throw new Error('cancelled')
       const id = crypto.randomUUID()
       const tenant = currentTenantScope()
       // 群聊跨人调用 Agent 触发敏感工具时，审批强绑定给 Agent Owner（delegatedBy），他人无法代点允许
@@ -90,12 +92,38 @@ export class ApprovalsService extends Service {
       const runId = actor?.runId
       const agentId = actor?.type === 'agent' ? actor.actorId : undefined
       const invokerId = actor?.invokerId
-      const allow = await new Promise<boolean>((resolve) => {
-        const timer = setTimeout(() => {
-          if (!this.pending.has(id)) return
+      const allow = await new Promise<boolean>((resolve, reject) => {
+        let settled = false
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const cleanup = () => {
+          if (timer) {
+            clearTimeout(timer)
+            timer = undefined
+          }
+          signal?.removeEventListener('abort', onAbort)
+        }
+        const finishResolve = (value: boolean) => {
+          if (settled) return
+          settled = true
           this.pending.delete(id)
-          resolve(false)
+          cleanup()
+          resolve(value)
+        }
+        const onAbort = () => {
+          if (settled) return
+          settled = true
+          this.pending.delete(id)
+          cleanup()
+          reject(new Error('cancelled'))
+        }
+        if (signal?.aborted) {
+          onAbort()
+          return
+        }
+        timer = setTimeout(() => {
+          finishResolve(false)
         }, this.holdTimeoutMs)
+        signal?.addEventListener('abort', onAbort, { once: true })
         this.pending.set(id, {
           req,
           accountId,
@@ -104,7 +132,7 @@ export class ApprovalsService extends Service {
           ...(runId ? { runId } : {}),
           ...(agentId ? { agentId } : {}),
           ...(invokerId ? { invokerId } : {}),
-          resolve,
+          resolve: finishResolve,
           timer,
         })
         const payload: ApprovalNotifyPayload = {
@@ -176,11 +204,19 @@ export class ApprovalsService extends Service {
   }
 }
 
+function normalizeActionPath(raw: unknown): string {
+  const trimmed = String(raw ?? '').trim()
+  if (!trimmed) return ''
+  const prefixed = trimmed.startsWith('/') ? trimmed : `/${trimmed}`
+  const collapsed = prefixed.replace(/\/+/g, '/')
+  return collapsed.length > 1 ? collapsed.replace(/\/+$/, '') : collapsed
+}
+
 function isChannelSendAction(req: ToolRequest): boolean {
   if (req.name !== 'db_action') return false
-  const rawPath = String(req.args?.path ?? '').trim()
+  const normalizedPath = normalizeActionPath(req.args?.path)
   const action = String(req.args?.action ?? '').trim()
-  return (rawPath.startsWith('/channels/') || rawPath === '/channels') && action === 'send'
+  return (normalizedPath === '/channels' || normalizedPath.startsWith('/channels/')) && action === 'send'
 }
 
 function needsApproval(req: ToolRequest, mode: 'auto' | 'hold', delegatedGroupCall = false) {

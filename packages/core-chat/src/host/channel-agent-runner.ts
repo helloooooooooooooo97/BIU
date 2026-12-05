@@ -265,52 +265,57 @@ export class ChannelAgentRunner {
   private async drainAgentQueue(key: string) {
     const state = this.queues.get(key)
     if (!state || state.active) return
-    while (state.queue.length > 0) {
-      const job = state.queue.shift()!
-      if (job.abort.signal.aborted) {
-        this.updateRunRow(job.runId, { status: 'cancelled', finishedAt: Date.now() })
-        this.runLookup.delete(job.runId)
-        continue
-      }
-      state.active = job
-      state.status = 'running'
-      state.stepLabel = '正在思考…'
-      state.events = []
-      this.updateRunRow(job.runId, { status: 'running' })
-      this.broadcastActivities(job.channelId, job.workspaceId)
-
-      try {
-        await this.executeJob(job, state)
-      } catch (error) {
-        const cancelled = job.abort.signal.aborted || /cancelled|aborted/i.test(String(error))
-        const status: ChannelRunStatus = cancelled ? 'cancelled' : 'failed'
-        const errMsg = cancelled ? '' : String(error)
-        this.pushRunEvent(job, state, {
-          ts: Date.now(),
-          kind: cancelled ? 'cancelled' : 'error',
-          text: cancelled ? '已取消本次回复' : `执行出错：${errMsg}`,
-        })
-        this.updateRunRow(job.runId, { status, error: errMsg, events: state.events, finishedAt: Date.now() })
-        if (!cancelled) {
-          this.callbacks.insertMessage({
-            channelId: job.channelId,
-            senderType: 'system',
-            senderId: job.agentId,
-            replyToId: job.originMessageId,
-            text: `执行失败：${errMsg.slice(0, 300)}`,
-            traceId: job.runId,
-            ephemeralTo: job.invokerId,
-            meta: { kind: 'info', runId: job.runId, agentId: job.agentId },
-          })
+    try {
+      while (state.queue.length > 0) {
+        const job = state.queue.shift()!
+        if (job.abort.signal.aborted) {
+          this.updateRunRow(job.runId, { status: 'cancelled', finishedAt: Date.now() })
+          this.runLookup.delete(job.runId)
+          continue
         }
-      } finally {
-        state.active = null
-        state.stepLabel = ''
-        this.runLookup.delete(job.runId)
+        state.active = job
+        state.status = 'running'
+        state.stepLabel = '正在思考…'
+        state.events = []
+        this.updateRunRow(job.runId, { status: 'running' })
         this.broadcastActivities(job.channelId, job.workspaceId)
+
+        try {
+          await this.executeJob(job, state)
+        } catch (error) {
+          const cancelled = job.abort.signal.aborted || /cancelled|aborted/i.test(String(error))
+          const status: ChannelRunStatus = cancelled ? 'cancelled' : 'failed'
+          const errMsg = cancelled ? '' : String(error)
+          this.pushRunEvent(job, state, {
+            ts: Date.now(),
+            kind: cancelled ? 'cancelled' : 'error',
+            text: cancelled ? '已取消本次回复' : `执行出错：${errMsg}`,
+          })
+          this.updateRunRow(job.runId, { status, error: errMsg, events: state.events, finishedAt: Date.now() })
+          if (!cancelled) {
+            this.callbacks.insertMessage({
+              channelId: job.channelId,
+              senderType: 'system',
+              senderId: job.agentId,
+              replyToId: job.originMessageId,
+              text: `执行失败：${errMsg.slice(0, 300)}`,
+              traceId: job.runId,
+              ephemeralTo: job.invokerId,
+              meta: { kind: 'info', runId: job.runId, agentId: job.agentId },
+            })
+          }
+        } finally {
+          state.active = null
+          state.stepLabel = ''
+          this.runLookup.delete(job.runId)
+          this.broadcastActivities(job.channelId, job.workspaceId)
+        }
+      }
+    } finally {
+      if (this.queues.get(key) === state && !state.active && state.queue.length === 0) {
+        this.queues.delete(key)
       }
     }
-    this.queues.delete(key)
   }
 
   private async executeJob(job: QueuedJob, state: AgentQueueState) {

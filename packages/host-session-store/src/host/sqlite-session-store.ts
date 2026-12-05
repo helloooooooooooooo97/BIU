@@ -49,8 +49,20 @@ export interface SessionSummaryFilter {
  */
 export const SESSION_DIRTY_SEQS = Symbol.for('biu.session.dirtySeqs')
 
+/**
+ * 标记会话事件日志已被整体重写/重排/平移（如 `rebuildHealedEvents`、`healOpenTurnsOnLoad`、
+ * `healOpenLog`、`SessionsService.replace`），强制 `SqliteSessionStore.save()` 走全量 `replaceAll()`
+ * 并在事务提交后清除标记，防止增量保存路径静默丢失中间修改或重排事件。
+ */
+export const SESSION_FORCE_REPLACE = Symbol.for('biu.session.forceReplace')
+
 type RecordWithDirtySeqs = SessionRecord & {
   [SESSION_DIRTY_SEQS]?: Set<number>
+  [SESSION_FORCE_REPLACE]?: boolean
+}
+
+type EventsWithForceReplace = SessionEvent[] & {
+  [SESSION_FORCE_REPLACE]?: boolean
 }
 
 type SessionRow = {
@@ -459,7 +471,10 @@ class SqliteSessionStore implements SessionStore {
       }
     }
 
-    const dirtySeqs = (record as RecordWithDirtySeqs)[SESSION_DIRTY_SEQS]
+    const recordWithMarkers = record as RecordWithDirtySeqs
+    const eventsWithMarker = record.events as EventsWithForceReplace
+    const dirtySeqs = recordWithMarkers[SESSION_DIRTY_SEQS]
+    const forceReplace = Boolean(recordWithMarkers[SESSION_FORCE_REPLACE] || eventsWithMarker[SESSION_FORCE_REPLACE])
     const flushDirtySeqs = (beforeIndex: number) => {
       if (!dirtySeqs?.size) return
       // Fast-path: seq normally matches array index; fallback to scan if compacted/shifted.
@@ -490,7 +505,9 @@ class SqliteSessionStore implements SessionStore {
         firstEventAt,
       )
 
-      if (storedCount === 0) {
+      if (forceReplace) {
+        replaceAll()
+      } else if (storedCount === 0) {
         if (eventCount > 0) replaceAll()
       } else if (eventCount < storedCount) {
         replaceAll()
@@ -528,6 +545,10 @@ class SqliteSessionStore implements SessionStore {
       }
       c.sessions.exec('COMMIT')
       dirtySeqs?.clear()
+      if (forceReplace) {
+        delete recordWithMarkers[SESSION_FORCE_REPLACE]
+        delete eventsWithMarker[SESSION_FORCE_REPLACE]
+      }
     } catch (error) {
       try {
         c.sessions.exec('ROLLBACK')
