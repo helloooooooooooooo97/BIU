@@ -190,10 +190,14 @@ export function restoreInspectorDbPaths(next?: Record<string, string>) {
     }
   }
   const stale = [...listStoredPaneIds()].filter((id) => !(id in incoming))
+  let changed = stale.length > 0 || abandonedPanes.size > 0
   for (const paneId of stale) paths.delete(paneId)
   abandonedPanes.clear()
-  for (const [paneId, path] of Object.entries(incoming)) paths.set(paneId, path)
-  bump()
+  for (const [paneId, path] of Object.entries(incoming)) {
+    if (paths.get(paneId) !== path) changed = true
+    paths.set(paneId, path)
+  }
+  if (changed) bump()
   return [] as string[]
 }
 
