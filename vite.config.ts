@@ -126,6 +126,14 @@ export default defineConfig({
             return 'day-picker'
           }
           if (id.includes('node_modules/cmdk')) return 'cmdk'
+          // Pure text-diff helper shared by chat thread, history dialog, and inline-edit diff;
+          // pin to its own tiny chunk so Rollup never absorbs it into heavy record-editor/tiptap chunks.
+          if (
+            id.includes('node_modules/fast-diff') ||
+            id.endsWith('/packages/types/src/text-diff.ts')
+          ) {
+            return 'text-diff'
+          }
           // Document-editor-only Tiptap extensions (table, markdown+marked, code-block-lowlight,
           // highlight, text-style, bubble/floating menus, math) split out so chat composers
           // only load lean `tiptap-core` without statically pulling `tiptap-editor-ext` or `hljs-core`.

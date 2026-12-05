@@ -13,17 +13,13 @@ import { resolveSessionMascot, SidebarMascot } from '@biu/public-mascot'
 import { useCordisService } from '@biu/web-slots'
 import { bindFloatingRect } from './comment-panel.tsx'
 import { computeInlineEditDiffStats } from './inline-edit-diff-plugin.ts'
+import {
+  bindInlineEditSessionView,
+  getInlineEditSessionView,
+  type InlineEditSessionViewLike,
+} from './inline-edit-session.ts'
 
-type SessionListEntry = {
-  id: string
-  title?: string
-  mascot?: { shape: string; color: string; eye?: number }
-}
-
-type SessionViewLike = {
-  get?: () => { sessionId?: string | null; sessions?: SessionListEntry[] }
-  subscribe?: (fn: () => void) => () => void
-}
+export { bindInlineEditSessionView }
 
 type GlobalAgentSnapshot = {
   sessionId: string
@@ -31,22 +27,8 @@ type GlobalAgentSnapshot = {
   mascot?: { shape: string; color: string; eye?: number }
 }
 
-let boundCtx: { get?: (key: string) => unknown } | null = null
-
-export function bindInlineEditSessionView(ctx: { get?: (key: string) => unknown } | null) {
-  boundCtx = ctx
-}
-
-function getSessionView(): SessionViewLike | undefined {
-  try {
-    return boundCtx?.get?.('sessionView') as SessionViewLike | undefined
-  } catch {
-    return undefined
-  }
-}
-
 function readAgentFromView(
-  view: SessionViewLike | undefined,
+  view: InlineEditSessionViewLike | undefined,
   prev: GlobalAgentSnapshot | null,
 ): GlobalAgentSnapshot | null {
   const state = view?.get?.()
@@ -69,8 +51,8 @@ function readAgentFromView(
 }
 
 function useInlineEditAgent(): GlobalAgentSnapshot | null {
-  const scopedView = useCordisService<SessionViewLike>('sessionView')
-  const view = scopedView ?? getSessionView()
+  const scopedView = useCordisService<InlineEditSessionViewLike>('sessionView')
+  const view = scopedView ?? getInlineEditSessionView()
   const cacheRef = useRef<GlobalAgentSnapshot | null>(null)
   const subscribe = useCallback(
     (fn: () => void) => {
