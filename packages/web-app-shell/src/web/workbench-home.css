@@ -76,13 +76,12 @@
   color: var(--biu-color-text);
 }
 
-/* Catalog Table Stage (leaves room for the floating rail) */
+/* Catalog Table Stage (rail floats without reserving layout space) */
 .workbench-home-catalog-stage {
   display: flex;
   flex: 1;
   min-width: 0;
   min-height: 0;
-  padding-left: 60px;
   box-sizing: border-box;
 }
 
@@ -101,7 +100,7 @@
   width: 100%;
   max-width: 920px;
   margin: 0 auto;
-  padding: clamp(32px, 6.5vh, 68px) 32px 56px 68px;
+  padding: clamp(32px, 6.5vh, 68px) 32px 56px;
   gap: 30px;
   box-sizing: border-box;
 }
@@ -846,19 +845,14 @@
   font-size: var(--biu-font-size-3);
 }
 
-/* Responsive: Narrow Split Panes dock the rail cleanly to top */
+/* Responsive: Narrow Split Panes keep the rail floating at bottom-center without taking layout space */
 @container (max-width: 680px) {
-  .workbench-home {
-    flex-direction: column;
-  }
-
   .workbench-home-rail {
-    position: static;
-    transform: none;
+    top: auto;
+    bottom: 14px;
+    left: 50%;
+    transform: translateX(-50%);
     flex-direction: row;
-    justify-content: center;
-    align-self: center;
-    margin: 12px 12px 0;
     padding: 4px;
     border-radius: 999px;
   }
@@ -867,11 +861,6 @@
     width: 30px;
     height: 30px;
     padding: 0;
-  }
-
-  .workbench-home-catalog-stage {
-    padding-left: 0;
-    padding-top: 8px;
   }
 
   .workbench-home-inner {
