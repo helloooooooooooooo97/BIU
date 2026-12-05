@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { openAndMigrateBiu, runWithAccount, runWithRequestWorkspace } from '@biu/host-plugin-loader/data-dir'
+import { openAndMigrateBiu, runWithAccount, runWithActorContext, runWithRequestWorkspace } from '@biu/host-plugin-loader/data-dir'
 import { CollabStore } from './store.ts'
 
 const dirs: string[] = []
@@ -444,4 +444,97 @@ test('agents support viewer and editor tiers only, block manager sharing, and re
     () => asAda(() => store.createGuestInvite(ada.id, '/agents', 'ag-1', 'viewer')),
     /已关闭该数据类型的外部分享/,
   )
+})
+
+test('A3: setActorScope, revokeActorScope, and revokeActorScopesByIssuer immediately trigger workspace invalidation', () => {
+  const { auth, ada, workspace } = setup()
+  const scopes: Array<{ workspaceId?: string; collection?: string; recordId?: string } | undefined> = []
+  const off = auth.onInvalidate((scope) => scopes.push(scope))
+  try {
+    auth.setActorScope(workspace.id, 'mcp', 'cred-a', ada.id, { allowedCollections: ['/pages'], maxRole: 'viewer' })
+    auth.revokeActorScope(workspace.id, 'mcp', 'cred-a')
+    auth.setActorScope(workspace.id, 'agent', 'sess-b', ada.id, { allowedCollections: ['/pages'], maxRole: 'editor' })
+    auth.revokeActorScopesByIssuer(workspace.id, ada.id)
+    assert.deepEqual(scopes, [
+      { workspaceId: workspace.id },
+      { workspaceId: workspace.id },
+      { workspaceId: workspace.id },
+      { workspaceId: workspace.id },
+    ])
+  } finally {
+    off()
+  }
+})
+
+test('A4: demoted workspace viewer and restricted/revoked delegated actors cannot bypass grant or setInheritanceMode via isOwner', () => {
+  const { store, auth, workspace, ada, bob, cara, actor, page } = setup()
+  const asBob = <T>(op: () => T) => runWithAccount(bob.id, () => runWithRequestWorkspace(workspace.id, op))
+
+  // Bob owns parent + child while a normal workspace member
+  auth.attach(actor(bob.id), page('p-parent'), { accessMode: 'members' })
+  auth.attach(actor(bob.id), page('p-child'), {
+    accessMode: 'private',
+    parentCollection: '/pages',
+    parentRecordId: 'p-parent',
+  })
+  auth.setMemberViewLockChecker((_ws, viewId) => viewId === 'mv_locked')
+
+  // Workspace owner demotes Bob to read-only viewer
+  store.updateMemberRole(ada.id, workspace.id, bob.id, 'viewer')
+  assert.equal(auth.authorize(actor(bob.id), 'resource:manage-permissions', page('p-child')).allowed, false)
+
+  // Demoted viewer owner MUST be rejected on grant and setInheritanceMode
+  assert.throws(
+    () => auth.grant(bob.id, page('p-child'), 'account', cara.id, 'manager'),
+    /INSUFFICIENT_PERMISSION/,
+  )
+  assert.throws(
+    () => auth.grant(bob.id, page('p-child'), 'member_view', 'mv_locked', 'manager'),
+    /INSUFFICIENT_PERMISSION/,
+  )
+  assert.throws(
+    () => auth.setInheritanceMode(actor(bob.id), page('p-child'), 'inherit'),
+    /INSUFFICIENT_PERMISSION/,
+  )
+  assert.throws(
+    () => asBob(() => store.setRecordInheritance(bob.id, '/pages', 'p-child', 'inherit')),
+    /没有权限/,
+  )
+
+  // Restore Bob to member; verify delegated agent/mcp with viewer cap or wrong workspace still cannot bypass
+  store.updateMemberRole(ada.id, workspace.id, bob.id, 'member')
+  auth.setActorScope(workspace.id, 'mcp', 'cred-ro', bob.id, { maxRole: 'viewer' })
+  assert.throws(
+    () =>
+      auth.setInheritanceMode(
+        { type: 'mcp', accountId: bob.id, delegatedBy: bob.id, workspaceId: workspace.id, credentialId: 'cred-ro' },
+        page('p-child'),
+        'inherit',
+      ),
+    /INSUFFICIENT_PERMISSION/,
+  )
+  assert.throws(
+    () =>
+      auth.setInheritanceMode(
+        { type: 'account', accountId: bob.id, workspaceId: 'ws-other' },
+        page('p-child'),
+        'inherit',
+      ),
+    /WRONG_WORKSPACE/,
+  )
+  assert.throws(
+    () =>
+      runWithAccount(bob.id, () =>
+        runWithRequestWorkspace(workspace.id, () =>
+          runWithActorContext({ type: 'mcp', actorId: 'cred-ro', delegatedBy: bob.id }, () =>
+            auth.grant(bob.id, page('p-child'), 'account', cara.id, 'editor'),
+          ),
+        ),
+      ),
+    /INSUFFICIENT_PERMISSION/,
+  )
+
+  // Normal member owner Bob succeeds
+  auth.setInheritanceMode(actor(bob.id), page('p-child'), 'inherit')
+  assert.equal(auth.inheritanceInfo(page('p-child')).mode, 'inherit')
 })

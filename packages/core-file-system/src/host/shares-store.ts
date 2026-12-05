@@ -2,7 +2,7 @@ import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { promisify } from 'node:util'
 import { BoundedMap } from '@biu/biu-ui/cache'
-import { openAndMigrateBiu } from '@biu/host-plugin-loader/data-dir'
+import { currentRequestWorkspaceId, openAndMigrateBiu } from '@biu/host-plugin-loader/data-dir'
 import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
 import { normalizeCollectionPath } from '../paths.ts'
 import type { ShareKind, ShareRecord } from '../share-snapshot.ts'
@@ -96,9 +96,21 @@ export class SharesStore {
     if (!names.has('created_by')) db.exec(`ALTER TABLE shares ADD COLUMN created_by TEXT NOT NULL DEFAULT ''`)
     if (!names.has('rule_id')) {
       db.exec(`ALTER TABLE shares ADD COLUMN rule_id TEXT NOT NULL DEFAULT ''`)
-      db.exec('DROP INDEX IF EXISTS shares_target')
-      db.exec('CREATE UNIQUE INDEX IF NOT EXISTS shares_target ON shares(kind, collection, view_id, record_id, rule_id)')
     }
+    const idxCols = db.prepare(`PRAGMA index_info('shares_target')`).all() as Array<{ name: string }>
+    const idxNames = new Set(idxCols.map((col) => col.name))
+    if (idxNames.size === 0 || !idxNames.has('workspace_id') || !idxNames.has('rule_id')) {
+      db.exec('DROP INDEX IF EXISTS shares_target')
+      db.exec(
+        'CREATE UNIQUE INDEX IF NOT EXISTS shares_target ON shares(workspace_id, kind, collection, view_id, record_id, rule_id)',
+      )
+    }
+  }
+
+  private resolveWorkspaceFilter(workspaceId?: string): string | null {
+    if (workspaceId !== undefined) return String(workspaceId).trim()
+    const active = currentRequestWorkspaceId().trim()
+    return active || null
   }
 
   private conn() {
@@ -111,20 +123,51 @@ export class SharesStore {
     return row ? publicShare(row) : null
   }
 
-  find(kind: ShareKind, collection: string, viewId = '', recordId = ''): ShareRecord | null {
-    const row = this.conn().prepare(
-      `SELECT ${SHARE_PUBLIC_COLUMNS} FROM shares WHERE kind = ? AND collection = ? AND view_id = ? AND record_id = ?`,
-    ).get(kind, normalizeCollectionPath(collection), viewId, recordId) as ShareRow | undefined
+  find(kind: ShareKind, collection: string, viewId = '', recordId = '', workspaceId?: string): ShareRecord | null {
+    const normalizedCollection = normalizeCollectionPath(collection)
+    const wsFilter = this.resolveWorkspaceFilter(workspaceId)
+    const row = (
+      wsFilter !== null
+        ? this.conn()
+            .prepare(
+              `SELECT ${SHARE_PUBLIC_COLUMNS} FROM shares
+               WHERE workspace_id = ? AND kind = ? AND collection = ? AND view_id = ? AND record_id = ?`,
+            )
+            .get(wsFilter, kind, normalizedCollection, viewId, recordId)
+        : this.conn()
+            .prepare(
+              `SELECT ${SHARE_PUBLIC_COLUMNS} FROM shares
+               WHERE kind = ? AND collection = ? AND view_id = ? AND record_id = ?
+               ORDER BY (workspace_id = '') DESC, updated_at DESC LIMIT 1`,
+            )
+            .get(kind, normalizedCollection, viewId, recordId)
+    ) as ShareRow | undefined
     return row ? publicShare(row) : null
   }
 
   /** 记录分享会带上当时的视图 id，归属判断不能只查空 view_id。 */
-  findRecord(collection: string, recordId: string): ShareRecord | null {
+  findRecord(collection: string, recordId: string, workspaceId?: string): ShareRecord | null {
     const id = String(recordId ?? '').trim()
     if (!id) return null
-    const row = this.conn().prepare(
-      `SELECT ${SHARE_PUBLIC_COLUMNS} FROM shares WHERE kind = ? AND collection = ? AND record_id = ? ORDER BY updated_at DESC LIMIT 1`,
-    ).get('record', normalizeCollectionPath(collection), id) as ShareRow | undefined
+    const normalizedCollection = normalizeCollectionPath(collection)
+    const wsFilter = this.resolveWorkspaceFilter(workspaceId)
+    const row = (
+      wsFilter !== null
+        ? this.conn()
+            .prepare(
+              `SELECT ${SHARE_PUBLIC_COLUMNS} FROM shares
+               WHERE workspace_id = ? AND kind = ? AND collection = ? AND record_id = ?
+               ORDER BY updated_at DESC LIMIT 1`,
+            )
+            .get(wsFilter, 'record', normalizedCollection, id)
+        : this.conn()
+            .prepare(
+              `SELECT ${SHARE_PUBLIC_COLUMNS} FROM shares
+               WHERE kind = ? AND collection = ? AND record_id = ?
+               ORDER BY (workspace_id = '') DESC, updated_at DESC LIMIT 1`,
+            )
+            .get('record', normalizedCollection, id)
+    ) as ShareRow | undefined
     return row ? publicShare(row) : null
   }
 
@@ -212,7 +255,8 @@ export class SharesStore {
     const recordId = String(input.recordId ?? '').trim()
     if (!recordId) throw new Error('record share needs recordId')
     const now = Date.now()
-    const existing = this.findRecord(collection, recordId)
+    const workspaceId = String(input.workspaceId !== undefined ? input.workspaceId : currentRequestWorkspaceId()).trim()
+    const existing = this.findRecord(collection, recordId, workspaceId)
     const viewId = existing?.kind === 'record' ? existing.viewId : requestedViewId
     let salt = ''
     let hash = ''
@@ -231,18 +275,16 @@ export class SharesStore {
     }
     const sharePlugins = input.sharePlugins ?? existing?.sharePlugins ?? false
     const allowCopy = input.allowCopy ?? existing?.allowCopy ?? true
-    const workspaceId = String(input.workspaceId ?? existing?.workspaceId ?? '').trim()
     const createdBy = String(existing?.createdBy || input.createdBy || '').trim()
     const token = existing?.token ?? mintToken()
     this.conn().prepare(`
       INSERT INTO shares (token, kind, collection, view_id, record_id, rule_id, password_salt, password_hash, share_plugins, allow_copy, workspace_id, created_by, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(kind, collection, view_id, record_id, rule_id) DO UPDATE SET
+      ON CONFLICT(workspace_id, kind, collection, view_id, record_id, rule_id) DO UPDATE SET
         password_salt=excluded.password_salt,
         password_hash=excluded.password_hash,
         share_plugins=excluded.share_plugins,
         allow_copy=excluded.allow_copy,
-        workspace_id=CASE WHEN shares.workspace_id = '' THEN excluded.workspace_id ELSE shares.workspace_id END,
         created_by=CASE WHEN shares.created_by = '' THEN excluded.created_by ELSE shares.created_by END,
         updated_at=excluded.updated_at
     `).run(
@@ -281,37 +323,74 @@ export class SharesStore {
     this.conn().prepare('DELETE FROM shares WHERE token = ?').run(token)
   }
 
-  revokeTarget(kind: ShareKind, collection: string, viewId = '', recordId = '') {
+  revokeTarget(kind: ShareKind, collection: string, viewId = '', recordId = '', workspaceId?: string) {
     this.cacheRev += 1
     this.verifiedPasswordCache.clear()
-    this.conn().prepare(
-      'DELETE FROM shares WHERE kind = ? AND collection = ? AND view_id = ? AND record_id = ?',
-    ).run(kind, normalizeCollectionPath(collection), viewId, recordId)
+    const normalizedCollection = normalizeCollectionPath(collection)
+    const wsFilter = this.resolveWorkspaceFilter(workspaceId)
+    if (wsFilter !== null) {
+      this.conn()
+        .prepare('DELETE FROM shares WHERE workspace_id = ? AND kind = ? AND collection = ? AND view_id = ? AND record_id = ?')
+        .run(wsFilter, kind, normalizedCollection, viewId, recordId)
+    } else {
+      this.conn()
+        .prepare('DELETE FROM shares WHERE kind = ? AND collection = ? AND view_id = ? AND record_id = ?')
+        .run(kind, normalizedCollection, viewId, recordId)
+    }
   }
 
-  revokeRecord(collection: string, recordId: string) {
+  revokeRecord(collection: string, recordId: string, workspaceId?: string) {
     const id = String(recordId ?? '').trim()
     if (!id) return
     this.cacheRev += 1
     this.verifiedPasswordCache.clear()
-    this.conn().prepare('DELETE FROM shares WHERE kind = ? AND collection = ? AND record_id = ?').run(
-      'record',
-      normalizeCollectionPath(collection),
-      id,
-    )
+    const normalizedCollection = normalizeCollectionPath(collection)
+    const wsFilter = this.resolveWorkspaceFilter(workspaceId)
+    if (wsFilter !== null) {
+      this.conn()
+        .prepare('DELETE FROM shares WHERE workspace_id = ? AND kind = ? AND collection = ? AND record_id = ?')
+        .run(wsFilter, 'record', normalizedCollection, id)
+    } else {
+      this.conn()
+        .prepare('DELETE FROM shares WHERE kind = ? AND collection = ? AND record_id = ?')
+        .run('record', normalizedCollection, id)
+    }
   }
 
-  list(): ShareRecord[] {
-    const rows = this.conn().prepare(
-      `SELECT ${SHARE_PUBLIC_COLUMNS} FROM shares WHERE kind = 'record' ORDER BY updated_at DESC, token DESC`,
-    ).all() as ShareRow[]
+  list(workspaceId?: string): ShareRecord[] {
+    const wsFilter = this.resolveWorkspaceFilter(workspaceId)
+    const rows = (
+      wsFilter !== null
+        ? this.conn()
+            .prepare(
+              `SELECT ${SHARE_PUBLIC_COLUMNS} FROM shares WHERE kind = 'record' AND workspace_id = ? ORDER BY updated_at DESC, token DESC`,
+            )
+            .all(wsFilter)
+        : this.conn()
+            .prepare(
+              `SELECT ${SHARE_PUBLIC_COLUMNS} FROM shares WHERE kind = 'record' ORDER BY updated_at DESC, token DESC`,
+            )
+            .all()
+    ) as ShareRow[]
     return rows.map(publicShare)
   }
 
-  listRecords(collection: string): ShareRecord[] {
-    const rows = this.conn().prepare(
-      `SELECT ${SHARE_PUBLIC_COLUMNS} FROM shares WHERE kind = ? AND collection = ? ORDER BY updated_at DESC, token DESC`,
-    ).all('record', normalizeCollectionPath(collection)) as ShareRow[]
+  listRecords(collection: string, workspaceId?: string): ShareRecord[] {
+    const normalizedCollection = normalizeCollectionPath(collection)
+    const wsFilter = this.resolveWorkspaceFilter(workspaceId)
+    const rows = (
+      wsFilter !== null
+        ? this.conn()
+            .prepare(
+              `SELECT ${SHARE_PUBLIC_COLUMNS} FROM shares WHERE kind = ? AND collection = ? AND workspace_id = ? ORDER BY updated_at DESC, token DESC`,
+            )
+            .all('record', normalizedCollection, wsFilter)
+        : this.conn()
+            .prepare(
+              `SELECT ${SHARE_PUBLIC_COLUMNS} FROM shares WHERE kind = ? AND collection = ? ORDER BY updated_at DESC, token DESC`,
+            )
+            .all('record', normalizedCollection)
+    ) as ShareRow[]
     return rows.map(publicShare)
   }
 }

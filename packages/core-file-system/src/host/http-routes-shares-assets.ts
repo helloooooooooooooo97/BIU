@@ -11,7 +11,7 @@ import {
   runWithAccount,
   runWithRequestWorkspace,
 } from '@biu/host-plugin-loader/data-dir'
-import { getAccountService } from '@biu/host-account'
+import { clientIp, getAccountService } from '@biu/host-account'
 import { getRuntimePolicy, resolveScopedWorkspaceId } from '@biu/host-plugin-loader/runtime'
 import { getPluginStorePort } from '@biu/host-plugin-loader/ports'
 import { hostPluginDevDir, hostPluginDir, hostPluginVersionsDir } from '@biu/host-plugin-loader/env'
@@ -301,10 +301,12 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
 
   ctx.http.route('GET', '/api/db/shares', async (route) => {
     const collection = route.query.get('collection') || ''
+    const reqWorkspaceId = currentRequestWorkspaceId().trim()
     if (!collection) {
       const items = []
       const listedRecords = new Set<string>()
-      for (const share of shares.list()) {
+      for (const share of shares.list(reqWorkspaceId || undefined)) {
+        if (reqWorkspaceId && share.workspaceId && share.workspaceId !== reqWorkspaceId) continue
         try {
           await db.requirePath(
             share.kind === 'record' ? `${share.collection}/${share.recordId}` : share.collection,
@@ -381,9 +383,9 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
       route.send(404, { error: 'not found' })
       return
     }
-    const share = shares.findRecord(collection, recordId)
     const collabStore = resolveShareCollabStore()
-    const workspaceId = currentRequestWorkspaceId() || collabStore?.activeWorkspaceId?.() || ''
+    const workspaceId = reqWorkspaceId || collabStore?.activeWorkspaceId?.() || ''
+    const share = shares.findRecord(collection, recordId, reqWorkspaceId || undefined)
     let viewPublicStats: { matchedCount: number; publicCount: number } | undefined
     if (normalizeCollectionPath(collection) === VIEWS_COLLECTION_PATH && recordId) {
       viewPublicStats =
@@ -430,17 +432,19 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
         const normalizedSelfCollection = normalizeCollectionPath(collection)
         for (let i = info.ancestors.length - 1; i >= 0; i -= 1) {
           const anc = info.ancestors[i]!
-          const ancShare = shares.findRecord(anc.collection, anc.recordId)
+          const ancShare = shares.findRecord(anc.collection, anc.recordId, workspaceId || undefined)
           if (!ancShare) continue
           if (workspaceId && ancShare.workspaceId && ancShare.workspaceId !== workspaceId) continue
           let sourceTitle = ''
           try {
+            await db.requirePath(`${anc.collection}/${anc.recordId}`, 'resource:read')
             const ancGot = (await db.read(`${anc.collection}/${anc.recordId}`)) as {
               value?: { title?: unknown; name?: unknown }
             }
             sourceTitle = String(ancGot.value?.title ?? ancGot.value?.name ?? '').trim()
           } catch {
-            /* 祖先不可读时使用 ID 兜底 */
+            /* 祖先不可读时绝不泄露祖先的分享链接 */
+            continue
           }
           const rootUrl = publicShareUrl(route.req, ancShare.token)
           const sameCollection = normalizeCollectionPath(anc.collection) === normalizedSelfCollection
@@ -513,14 +517,14 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
         const parsed = parseViewShareRecordId(recordId)
         db.notifyViewCatalog(parsed?.targetCollection || VIEWS_COLLECTION_PATH)
       }
+      const shareWsId = currentRequestWorkspaceId().trim()
       if (body.enabled === false) {
-        shares.revokeRecord(collection, recordId)
+        shares.revokeRecord(collection, recordId, shareWsId || undefined)
         db.notifyShareChange()
         notifyViewShare()
         route.send(200, { share: null })
         return
       }
-      const shareWsId = currentRequestWorkspaceId()
       if (
         shareWsId &&
         !isLocalDeviceShare(shareWsId) &&
@@ -536,7 +540,7 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
         password: body.password,
         sharePlugins: body.sharePlugins,
         allowCopy: body.allowCopy,
-        workspaceId: currentRequestWorkspaceId(),
+        workspaceId: shareWsId,
         createdBy: currentAccountId(),
       })
       db.notifyShareChange()
@@ -551,13 +555,11 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
     const withWs = () => (share.workspaceId ? runWithRequestWorkspace(share.workspaceId, fn) : fn())
     return share.createdBy ? runWithAccount(share.createdBy, withWs) : withWs()
   }
-  const sharePwFailBuckets = new BoundedMap<string, number[]>(2048)
+  const sharePwIpFailBuckets = new BoundedMap<string, number[]>(2048)
+  const sharePwTokenFailBuckets = new BoundedMap<string, number[]>(2048)
   const SHARE_PW_WINDOW_MS = 60_000
   const SHARE_PW_MAX_FAILURES = 20
-  const shareClientIp = (req: RouteContext['req']) => {
-    const forwarded = String(req.headers['x-forwarded-for'] ?? '').split(',')[0]?.trim()
-    return forwarded || req.socket?.remoteAddress || 'unknown'
-  }
+  const shareClientIp = (req: RouteContext['req']) => clientIp(req)
   const verifySharePassword = async (
     route: RouteContext,
     token: string,
@@ -572,23 +574,32 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
     }
     const now = Date.now()
     const cutoff = now - SHARE_PW_WINDOW_MS
-    const bucketKey = `${token}\0${shareClientIp(route.req)}`
-    const prev = sharePwFailBuckets.get(bucketKey)
-    const active = prev ? prev.filter((ts) => ts > cutoff) : []
-    if (active.length >= SHARE_PW_MAX_FAILURES) {
-      sharePwFailBuckets.set(bucketKey, active)
-      const retryAfterSec = Math.max(1, Math.ceil(((active[0] ?? now) + SHARE_PW_WINDOW_MS - now) / 1000))
+    const ipBucketKey = `${token}\0${shareClientIp(route.req)}`
+    const prevIp = sharePwIpFailBuckets.get(ipBucketKey)
+    const activeIp = prevIp ? prevIp.filter((ts) => ts > cutoff) : []
+    const prevToken = sharePwTokenFailBuckets.get(token)
+    const activeToken = prevToken ? prevToken.filter((ts) => ts > cutoff) : []
+    if (activeIp.length >= SHARE_PW_MAX_FAILURES || activeToken.length >= SHARE_PW_MAX_FAILURES) {
+      if (activeIp.length > 0) sharePwIpFailBuckets.set(ipBucketKey, activeIp)
+      if (activeToken.length > 0) sharePwTokenFailBuckets.set(token, activeToken)
+      const earliestBlocked =
+        activeToken.length >= SHARE_PW_MAX_FAILURES
+          ? (activeToken[0] ?? now)
+          : (activeIp[0] ?? now)
+      const retryAfterSec = Math.max(1, Math.ceil((earliestBlocked + SHARE_PW_WINDOW_MS - now) / 1000))
       route.res.setHeader('retry-after', String(retryAfterSec))
       route.send(429, { error: '密码尝试过于频繁，请稍后再试', retryAfterSec })
       return false
     }
     const ok = await shares.verifyPasswordAsync(token, candidate)
     if (ok) {
-      if (prev) sharePwFailBuckets.delete(bucketKey)
+      if (prevIp) sharePwIpFailBuckets.delete(ipBucketKey)
       return true
     }
-    active.push(now)
-    sharePwFailBuckets.set(bucketKey, active)
+    activeIp.push(now)
+    activeToken.push(now)
+    sharePwIpFailBuckets.set(ipBucketKey, activeIp)
+    sharePwTokenFailBuckets.set(token, activeToken)
     route.send(401, { needsPassword: true })
     return false
   }

@@ -719,10 +719,20 @@ export class HttpRouter {
         }
         if (!accountId && isAssetTicketEligiblePath(method, url.pathname)) {
           const blob = getBlobPort(ctx)
-          const verified = blob ? blob.verifyAssetTicket(url.searchParams) : verifyAssetTicket(url.searchParams)
+          const verified: { accountId: string; workspaceId: string; sessionId?: string } | null =
+            verifyAssetTicket(url.searchParams) ?? (blob ? blob.verifyAssetTicket(url.searchParams) : null)
           if (verified) {
-            accountId = verified.accountId
-            ticketWorkspace = verified.workspaceId
+            const sessionChecker = accountStore as
+              | { isSessionActive?: (accountId: string, sessionId: string) => boolean }
+              | undefined
+            const sessionValid =
+              typeof sessionChecker?.isSessionActive === 'function'
+                ? Boolean(verified.sessionId && sessionChecker.isSessionActive(verified.accountId, verified.sessionId))
+                : true
+            if (sessionValid) {
+              accountId = verified.accountId
+              ticketWorkspace = verified.workspaceId
+            }
           }
         }
         if (accountId && legacyToken && !accountToken) {

@@ -142,8 +142,15 @@ export class WorkspaceMemberStore {
         }
       }
       if (tables.some((item) => item.name === 'shares')) {
-        const stmt = this.db.prepare('DELETE FROM shares WHERE record_id = ? OR view_id = ?')
-        for (const record of records) stmt.run(record.record_id, record.record_id)
+        const shareCols = this.db.prepare('PRAGMA table_info(shares)').all() as Array<{ name: string }>
+        if (shareCols.some((c) => c.name === 'workspace_id')) {
+          this.db.prepare('DELETE FROM shares WHERE workspace_id = ?').run(workspaceId)
+          const stmt = this.db.prepare(`DELETE FROM shares WHERE workspace_id = '' AND (record_id = ? OR view_id = ?)`)
+          for (const record of records) stmt.run(record.record_id, record.record_id)
+        } else {
+          const stmt = this.db.prepare('DELETE FROM shares WHERE record_id = ? OR view_id = ?')
+          for (const record of records) stmt.run(record.record_id, record.record_id)
+        }
       }
       this.db.prepare('DELETE FROM workspaces WHERE id = ?').run(workspaceId)
       this.db.prepare('UPDATE accounts SET active_workspace_id = ? WHERE active_workspace_id = ?').run('', workspaceId)
@@ -169,7 +176,7 @@ export class WorkspaceMemberStore {
         `INSERT INTO workspace_members (workspace_id, account_id, role, created_at)
          VALUES (?, ?, 'member', ?)
          ON CONFLICT(workspace_id, account_id) DO UPDATE SET
-           role = CASE WHEN workspace_members.member_kind = 'external' THEN 'member' ELSE workspace_members.role END,
+           role = CASE WHEN workspace_members.member_kind = 'external' AND workspace_members.role != 'owner' THEN 'member' ELSE workspace_members.role END,
            member_kind = CASE WHEN workspace_members.member_kind = 'external' THEN 'member' ELSE workspace_members.member_kind END`,
       )
       .run(workspaceId, accountId, now)
@@ -227,7 +234,7 @@ export class WorkspaceMemberStore {
           `INSERT INTO workspace_members (workspace_id, account_id, role, member_kind, created_at)
            VALUES (?, ?, ?, 'member', ?)
            ON CONFLICT(workspace_id, account_id) DO UPDATE SET
-             role = CASE WHEN workspace_members.member_kind = 'external' THEN excluded.role ELSE workspace_members.role END,
+             role = CASE WHEN workspace_members.member_kind = 'external' AND workspace_members.role != 'owner' THEN excluded.role ELSE workspace_members.role END,
              member_kind = CASE WHEN workspace_members.member_kind = 'external' THEN 'member' ELSE workspace_members.member_kind END`,
         )
         .run(invite.workspace_id, actorId, invite.role, now)
@@ -590,18 +597,21 @@ export class WorkspaceMemberStore {
   updateMemberRole(actorId: string, workspaceId: string, accountId: string, role: WorkspaceRole) {
     this.core.requireRole(actorId, workspaceId, 'owner')
     const target = this.db
-      .prepare('SELECT role FROM workspace_members WHERE workspace_id = ? AND account_id = ?')
-      .get(workspaceId, accountId) as { role: string } | undefined
+      .prepare('SELECT role, member_kind FROM workspace_members WHERE workspace_id = ? AND account_id = ?')
+      .get(workspaceId, accountId) as { role: string; member_kind?: string } | undefined
     if (!target) throw new CollabError('成员不存在', 404)
     if (target.role === 'owner' && role !== 'owner') throw new CollabError('请先把所有者角色转交给其他成员', 400)
     if (role === 'owner' && accountId !== actorId) {
+      if (target.member_kind && target.member_kind !== 'member') {
+        throw new CollabError('只能将所有者角色转交给空间正式成员', 400)
+      }
       this.db.exec('BEGIN IMMEDIATE')
       try {
         this.db
           .prepare(`UPDATE workspace_members SET role = 'admin' WHERE workspace_id = ? AND account_id = ?`)
           .run(workspaceId, actorId)
         this.db
-          .prepare(`UPDATE workspace_members SET role = 'owner' WHERE workspace_id = ? AND account_id = ?`)
+          .prepare(`UPDATE workspace_members SET role = 'owner', member_kind = 'member' WHERE workspace_id = ? AND account_id = ?`)
           .run(workspaceId, accountId)
         this.db.prepare('UPDATE workspaces SET owner_id = ? WHERE id = ?').run(accountId, workspaceId)
         this.db.exec('COMMIT')
@@ -1095,11 +1105,11 @@ export class WorkspaceMemberStore {
   cleanupExternalMembership(workspaceId: string, accountId: string) {
     const membership = this.db
       .prepare(
-        `SELECT member_kind FROM workspace_members
+        `SELECT role, member_kind FROM workspace_members
          WHERE workspace_id = ? AND account_id = ?`,
       )
-      .get(workspaceId, accountId) as { member_kind?: string } | undefined
-    if (membership?.member_kind !== 'external') return
+      .get(workspaceId, accountId) as { role?: string; member_kind?: string } | undefined
+    if (membership?.member_kind !== 'external' || membership?.role === 'owner') return
     const recordGrant = this.db
       .prepare(
         `SELECT 1 AS ok FROM record_grants
@@ -1117,7 +1127,9 @@ export class WorkspaceMemberStore {
     if (recordGrant || pluginGrant) return
     this.cleanupMemberChannels(workspaceId, accountId)
     this.db
-      .prepare(`DELETE FROM workspace_members WHERE workspace_id = ? AND account_id = ? AND member_kind = 'external'`)
+      .prepare(
+        `DELETE FROM workspace_members WHERE workspace_id = ? AND account_id = ? AND member_kind = 'external' AND role != 'owner'`,
+      )
       .run(workspaceId, accountId)
     this.core.invalidateMemberCache(workspaceId, accountId)
     this.core.clearMemberPresence(workspaceId, accountId)

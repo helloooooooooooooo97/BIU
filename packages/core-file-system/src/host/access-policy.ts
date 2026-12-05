@@ -723,7 +723,15 @@ export class DatabaseAccessPolicy {
 
   markPublicView(collection: string, recordId: string) {
     try {
-      this.host.shares.upsert({ kind: 'record', collection, recordId, password: null, allowCopy: false })
+      const workspaceId = this.resolveWorkspaceId()
+      this.host.shares.upsert({
+        kind: 'record',
+        collection,
+        recordId,
+        password: null,
+        allowCopy: false,
+        ...(workspaceId ? { workspaceId } : {}),
+      })
       this.clearShareCaches()
     } catch {
       /* 分享库还没打开时，列表仍按协作者计算 */

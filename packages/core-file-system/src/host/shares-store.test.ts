@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'vitest'
+import { openAndMigrateBiu, runWithRequestWorkspace } from '@biu/host-plugin-loader/data-dir'
 import { buildShareSnapshot, computeViewPublicStats } from './share-payload.ts'
 import { SharesStore } from './shares-store.ts'
 
@@ -331,4 +335,74 @@ test('SharesStore.verifyPassword delegates asynchronously and sync upsert reject
   assert.equal(typeof pending?.then, 'function', 'verifyPassword must return a Promise (async scrypt)')
   assert.equal(await pending, true)
   assert.equal(await store.verifyPassword(created.token, 'wrong'), false)
+})
+
+test('A1: SharesStore isolates deterministic recordIds across workspaces and migrates legacy shares_target index', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'biu-shares-a1-'))
+  const dbPath = join(dir, 'biu.sqlite')
+  try {
+    // Seed a legacy database with the pre-fix 5-column unique index (missing workspace_id)
+    const legacyDb = openAndMigrateBiu(dbPath)
+    legacyDb.exec(`
+      DROP INDEX IF EXISTS shares_target;
+      CREATE UNIQUE INDEX shares_target ON shares(kind, collection, view_id, record_id, rule_id);
+    `)
+    legacyDb.close()
+
+    const store = new SharesStore().open(dbPath)
+
+    // 1. Alice creates a password-protected share for deterministic /views/pages::all in ws-a
+    const aliceShare = await store.upsertAsync({
+      kind: 'record',
+      collection: '/views',
+      recordId: 'pages::all',
+      password: 'alice-secret-password',
+      workspaceId: 'ws-a',
+      createdBy: 'alice',
+    })
+    assert.equal(aliceShare.workspaceId, 'ws-a')
+    assert.equal(aliceShare.createdBy, 'alice')
+    assert.equal(aliceShare.hasPassword, true)
+
+    // 2. Bob in ws-b cannot read Alice's share via findRecord, find, list, or listRecords
+    assert.equal(store.findRecord('/views', 'pages::all', 'ws-b'), null)
+    assert.equal(store.find('record', '/views', '', 'pages::all', 'ws-b'), null)
+    runWithRequestWorkspace('ws-b', () => {
+      assert.equal(store.findRecord('/views', 'pages::all'), null)
+      assert.deepEqual(store.list(), [])
+      assert.deepEqual(store.listRecords('/views'), [])
+    })
+
+    // 3. Bob upserting /views/pages::all with password: null in ws-b creates an isolated row; Alice's row & password stay intact
+    const bobShare = await store.upsertAsync({
+      kind: 'record',
+      collection: '/views',
+      recordId: 'pages::all',
+      password: null,
+      workspaceId: 'ws-b',
+      createdBy: 'bob',
+    })
+    assert.notEqual(bobShare.token, aliceShare.token)
+    assert.equal(bobShare.workspaceId, 'ws-b')
+    assert.equal(bobShare.createdBy, 'bob')
+    assert.equal(bobShare.hasPassword, false)
+
+    const aliceAfterBobUpsert = store.get(aliceShare.token)
+    assert.ok(aliceAfterBobUpsert)
+    assert.equal(aliceAfterBobUpsert.workspaceId, 'ws-a')
+    assert.equal(aliceAfterBobUpsert.createdBy, 'alice')
+    assert.equal(aliceAfterBobUpsert.hasPassword, true)
+    assert.equal(await store.verifyPasswordAsync(aliceShare.token, 'alice-secret-password'), true)
+    assert.equal(await store.verifyPasswordAsync(aliceShare.token, ''), false)
+
+    // 4. Bob revoking /views/pages::all in ws-b only removes Bob's row, never Alice's
+    runWithRequestWorkspace('ws-b', () => {
+      store.revokeRecord('/views', 'pages::all')
+    })
+    assert.equal(store.get(bobShare.token), null)
+    assert.equal(store.get(aliceShare.token)?.token, aliceShare.token)
+    assert.equal(store.findRecord('/views', 'pages::all', 'ws-a')?.token, aliceShare.token)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

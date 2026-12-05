@@ -17,6 +17,7 @@ import {
 
 export type { Actor, Action, ResourceRef, ResourceRole, WorkspaceRole, Decision } from './authorization.ts'
 export { AccountService, type AccountConfig, type AccountSqliteDb } from './account-service.ts'
+export { clientIp } from './rate-limit.ts'
 
 declare module 'cordis' {
   interface Context {

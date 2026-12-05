@@ -673,3 +673,71 @@ test('CORS preflight allows X-Biu-Client-Id and X-Lan-Member for cross-origin cl
     await fiber.dispose()
   }
 })
+
+test('A7: session-bound asset tickets are immediately rejected after session revocation and unbound v1 tickets are rejected when session store exists', async () => {
+  const { signAssetTicket } = await import('./asset-ticket.ts')
+  const previous = process.env.BIU_ONLINE
+  process.env.BIU_ONLINE = '1'
+  const base = await mkdtemp(join(tmpdir(), 'cordis-http-asset-revoke-'))
+  const publicDir = join(base, 'public')
+  await mkdir(publicDir, { recursive: true })
+  await writeFile(join(publicDir, 'index.html'), '<html></html>')
+
+  const ctx = new Context()
+  const port = await freePort()
+  const fiber = ctx.plugin(http, { port, host: '127.0.0.1', publicDir, fallbackPort: false })
+  try {
+    await new Promise<void>((resolve) => {
+      const dispose = ctx.on('http/ready', () => {
+        dispose()
+        resolve()
+      })
+    })
+    const activeSessions = new Set<string>(['ses-alice-1'])
+    class SessionAwareAccount extends Service {
+      store = {
+        accountByToken: (t: string) =>
+          t === 'alice-session-token' && activeSessions.has('ses-alice-1') ? { id: 'acc-alice' } : null,
+        sessionIdByToken: (t: string) =>
+          t === 'alice-session-token' && activeSessions.has('ses-alice-1') ? 'ses-alice-1' : null,
+        isSessionActive: (acc: string, sid: string) => acc === 'acc-alice' && activeSessions.has(sid),
+        isMember: (acc: string, ws: string) => acc === 'acc-alice' && ws === 'ws-alice',
+        activeWorkspaceId: () => 'ws-alice',
+      }
+      constructor(c: Context) {
+        super(c, 'account')
+      }
+    }
+    ctx.plugin(SessionAwareAccount)
+    ctx.http.route('GET', '/api/db/file/:name', (route) => {
+      route.send(200, { ok: true, name: route.params.name, actor: currentAccountId() })
+    })
+
+    // 1. Mint asset ticket while session is active -> works on GET /api/db/file/*
+    const ticketRes = await fetch(`http://127.0.0.1:${port}/api/asset-ticket`, {
+      headers: { Authorization: 'Bearer alice-session-token', 'X-Biu-Workspace-Id': 'ws-alice' },
+    })
+    assert.equal(ticketRes.status, 200)
+    const ticket = (await ticketRes.json()) as { uid: string; ws: string; exp: number; sig: string; sid?: string }
+    assert.equal(ticket.sid, 'ses-alice-1')
+    const url = `http://127.0.0.1:${port}/api/db/file/secret.png?uid=${ticket.uid}&ws=${ticket.ws}&exp=${ticket.exp}&sig=${ticket.sig}`
+    const okRes = await fetch(url)
+    assert.equal(okRes.status, 200)
+
+    // 2. Revoke the session (logout / password change) -> still-unexpired asset ticket MUST immediately return 401
+    activeSessions.delete('ses-alice-1')
+    const revokedRes = await fetch(url)
+    assert.equal(revokedRes.status, 401)
+
+    // 3. Unbound legacy v1 ticket (without sessionId) is also rejected when session store enforces isSessionActive
+    const unbound = signAssetTicket({ accountId: 'acc-alice', workspaceId: 'ws-alice' })
+    const unboundRes = await fetch(
+      `http://127.0.0.1:${port}/api/db/file/secret.png?uid=${unbound.uid}&ws=${unbound.ws}&exp=${unbound.exp}&sig=${unbound.sig}`,
+    )
+    assert.equal(unboundRes.status, 401)
+  } finally {
+    await fiber.dispose()
+    if (previous === undefined) delete process.env.BIU_ONLINE
+    else process.env.BIU_ONLINE = previous
+  }
+})

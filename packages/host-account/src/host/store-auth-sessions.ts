@@ -919,6 +919,65 @@ export class AuthSessionStore {
     return { ...account }
   }
 
+  /** 解析会话令牌对应的会话标识（用于签发与会话生命周期绑定的短效票据）。 */
+  sessionIdByToken(token: string, now = Date.now()): string | null {
+    const raw = String(token ?? '').trim()
+    if (!raw) return null
+    const auth = this.db
+      .prepare('SELECT id, expires_at, revoked_at FROM auth_sessions WHERE token_hash = ?')
+      .get(this.core.digestToken(raw)) as
+      | { id: string; expires_at: number | null; revoked_at: number | null }
+      | undefined
+    if (auth) {
+      if (auth.revoked_at || (auth.expires_at && auth.expires_at <= now)) return null
+      return auth.id
+    }
+    const row = this.db
+      .prepare(
+        `SELECT a.id, gs.id AS guest_session_id, gs.expires_at, gs.revoked_at
+         FROM accounts a
+         LEFT JOIN guest_sessions gs ON gs.account_id = a.id
+         WHERE a.token = ?`,
+      )
+      .get(raw) as
+      | { id: string; guest_session_id?: string | null; expires_at?: number | null; revoked_at?: number | null }
+      | undefined
+    if (!row) return null
+    if (row.guest_session_id) {
+      if (row.revoked_at || (row.expires_at && Number(row.expires_at) <= now)) return null
+      return `guest:${row.guest_session_id}`
+    }
+    if (getRuntimePolicy().authzMode === 'rbac') return null
+    return `legacy:${this.core.digestToken(raw).slice(0, 24)}`
+  }
+
+  /** 校验指定账号的会话标识当前是否仍有效（未吊销、未过期）。 */
+  isSessionActive(accountId: string, sessionId: string, now = Date.now()): boolean {
+    const acc = String(accountId ?? '').trim()
+    const sid = String(sessionId ?? '').trim()
+    if (!acc || !sid) return false
+    if (sid.startsWith('guest:')) {
+      const guestId = sid.slice('guest:'.length)
+      const row = this.db
+        .prepare('SELECT expires_at, revoked_at FROM guest_sessions WHERE id = ? AND account_id = ?')
+        .get(guestId, acc) as { expires_at: number | null; revoked_at: number | null } | undefined
+      return Boolean(row && !row.revoked_at && (!row.expires_at || Number(row.expires_at) > now))
+    }
+    if (sid.startsWith('legacy:')) {
+      if (getRuntimePolicy().authzMode === 'rbac') return false
+      const expectedDigest = sid.slice('legacy:'.length)
+      const row = this.db
+        .prepare('SELECT token FROM accounts WHERE id = ?')
+        .get(acc) as { token?: string | null } | undefined
+      if (!row?.token) return false
+      return this.core.digestToken(row.token).slice(0, 24) === expectedDigest
+    }
+    const row = this.db
+      .prepare('SELECT expires_at, revoked_at FROM auth_sessions WHERE id = ? AND account_id = ?')
+      .get(sid, acc) as { expires_at: number | null; revoked_at: number | null } | undefined
+    return Boolean(row && !row.revoked_at && (!row.expires_at || Number(row.expires_at) > now))
+  }
+
   /** 本机模式下解析当前登录账号与空间（给本机 host MCP token 使用）。 */
   activeLocalActor(requestedWorkspaceId = '', now = Date.now()): { accountId: string; workspaceId: string } | null {
     this.flushLastSeenUpdates()

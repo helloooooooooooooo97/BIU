@@ -141,10 +141,20 @@ export class RecordAccessStore {
     const effectiveRole = readDecision.allowed ? readDecision.effectiveRole : undefined
     const inheritance = this.core.authorization.inheritanceInfo(resource)
     const base = this.accessRows(workspaceId, target.collection, target.recordId)
-    const ancestors = inheritance.ancestors.map((ancestor) => ({
-      ...ancestor,
-      ...this.accessRows(workspaceId, ancestor.collection, ancestor.recordId),
-    }))
+    const ancestors = inheritance.ancestors
+      .filter(
+        (ancestor) =>
+          this.core.authorization.authorize(actorObj, 'resource:read', {
+            type: 'record',
+            workspaceId,
+            collection: ancestor.collection,
+            recordId: ancestor.recordId,
+          }).allowed,
+      )
+      .map((ancestor) => ({
+        ...ancestor,
+        ...this.accessRows(workspaceId, ancestor.collection, ancestor.recordId),
+      }))
     let effectiveScope = base.scope
     let effectiveHasExternalCollaborator = base.hasExternalCollaborator
     if (inheritance.mode === 'inherit' && ancestors.length > 0) {
@@ -216,8 +226,13 @@ export class RecordAccessStore {
     this.core.requireMember(actorId, workspaceId)
     const target = this.core.resolveRecordTarget(collection, recordId)
     const resource = { type: 'record' as const, workspaceId, collection: target.collection, recordId: target.recordId }
+    const active = this.core.authorization.currentActor()
+    const actor =
+      active && (active.type === 'agent' || active.type === 'mcp') && active.accountId === actorId
+        ? active
+        : ({ type: 'account' as const, accountId: actorId, workspaceId })
     try {
-      this.core.authorization.setInheritanceMode({ type: 'account', accountId: actorId, workspaceId }, resource, mode)
+      this.core.authorization.setInheritanceMode(actor, resource, mode)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       if (message.includes('permission denied')) throw new CollabError('没有权限', 403)
