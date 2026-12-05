@@ -3719,7 +3719,7 @@ test('collection list preloads authorization scans and releases them', () => {
   assert.doesNotMatch(host, /db\.bump\(\)\s*\n\s*route\.send\(200, \{ ok: true, tags: tags\.list\(\), filled:/)
   assert.match(host, /listRecords\((?:collection|targetCollection)\)/)
   assert.match(host, /shareInflight/)
-  assert.match(host, /setImmediate\(\(\) => \{\s*setImmediate/)
+  assert.match(host, /queueMicrotask\(\(\) =>/)
   assert.match(host, /inflightVisible\.clear\(\)/)
   assert.match(host, /visibleCache\.clear\(\)/)
   assert.match(host, /specListQuery\(query\)/)

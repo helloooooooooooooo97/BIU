@@ -11,6 +11,8 @@ import {
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import {
+  asPerson,
+  asPersonList,
   isEmptySchemaValue,
   normalizeSchemaPack,
   normalizeSchemaValue,
@@ -23,7 +25,7 @@ import { parseTagFlatColumnKey } from '../query-logic.ts'
 import { TAGS_COLLECTION_PATH } from '../paths.ts'
 import { strategyForField } from '../shared/group-strategies.ts'
 import type { BannerGalleryItem, PageBanner } from '../page-banner.ts'
-import { RecordMetaStore } from './record-meta-store.ts'
+import { RecordMetaStore, type RecordMetaSnapshot } from './record-meta-store.ts'
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
 
@@ -95,6 +97,57 @@ function entryFromRow(db: DatabaseSync, row: TagRow): TagEntry | null {
 }
 
 const TAG_ROW_SQL = 'id, label, fields_json, created_at, updated_at'
+const BATCH_IN_CHUNK = 500
+
+type OverlayPrefetchFrame = {
+  tags?: Map<string, SchemaFieldValue | null>
+  meta?: Map<string, RecordMetaSnapshot | null>
+}
+
+function parseMetaRow(row: {
+  emoji: string | null
+  sort_order?: string | null
+  tags_json: string | null
+  created_by_json?: string | null
+  updated_by_json?: string | null
+  deleted_at?: number | null
+}): RecordMetaSnapshot {
+  let tags: string[] | null = null
+  if (row.tags_json != null) {
+    try {
+      const parsed = JSON.parse(row.tags_json) as unknown
+      tags = Array.isArray(parsed)
+        ? [...new Set(parsed.map((item) => String(item).trim()).filter(Boolean))]
+        : []
+    } catch {
+      tags = []
+    }
+  }
+  const parsePerson = (raw: string | null | undefined) => {
+    if (raw == null || raw === '') return null
+    try {
+      return asPerson(JSON.parse(raw))
+    } catch {
+      return asPerson(raw)
+    }
+  }
+  const parsePeople = (raw: string | null | undefined) => {
+    if (raw == null || raw === '') return []
+    try {
+      return asPersonList(JSON.parse(raw))
+    } catch {
+      return asPersonList(raw)
+    }
+  }
+  return {
+    emoji: row.emoji != null ? String(row.emoji) : null,
+    sortOrder: row.sort_order != null ? String(row.sort_order) : null,
+    tags,
+    createdBy: parsePerson(row.created_by_json),
+    updatedBy: parsePeople(row.updated_by_json),
+    deletedAt: Number(row.deleted_at) > 0 ? Number(row.deleted_at) : null,
+  }
+}
 
 /** 分面目录由 File System 用 SQLite 管：目录 + 跨表倒排，查询不扫全表。 */
 export class TagStore {
@@ -110,8 +163,14 @@ export class TagStore {
   private initializedDbs = new WeakSet<DatabaseSync>()
   readonly metaStore = new RecordMetaStore(() => this.ensure())
   private statsVersion = 0
+  private deletedRev = 0
+  private prefetchStack: OverlayPrefetchFrame[] = []
   private filledCountsCache = new BoundedMap<string, { version: number; data: Record<string, Record<string, number>> }>(64)
   private observedOptionsCache = new BoundedMap<string, { version: number; data: Record<string, string[]> }>(256)
+
+  deletedRevision(): number {
+    return this.deletedRev
+  }
 
   private invalidateStatsCache() {
     this.statsVersion += 1
@@ -119,17 +178,20 @@ export class TagStore {
     this.observedOptionsCache.clear()
   }
 
+  private invalidatePrefetchKey(collection: string, recordId: string, kind: 'tags' | 'meta' | 'both') {
+    if (!this.prefetchStack.length) return
+    const key = `${collection}\0${recordId}`
+    for (const frame of this.prefetchStack) {
+      if (kind !== 'meta') frame.tags?.delete(key)
+      if (kind !== 'tags') frame.meta?.delete(key)
+    }
+  }
+
   private initTagDb(db: DatabaseSync): DatabaseSync {
     if (this.initializedDbs.has(db)) return db
     this.ensureCreatedAtColumn(db)
     this.ensureGroupIndexTables(db)
-    const prevDb = this.db
-    this.db = db
-    try {
-      this.metaStore.ensureTables()
-    } finally {
-      this.db = prevDb
-    }
+    this.metaStore.ensureTables(db)
     this.removeCollectedRowIndexes(db)
     this.initializedDbs.add(db)
     return db
@@ -140,6 +202,7 @@ export class TagStore {
     this.basePath = path
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true })
     this.db = openAndMigrateBiu(path)
+    this.deletedRev += 1
     this.invalidateStatsCache()
     this.initTagDb(this.db)
     return this
@@ -149,12 +212,13 @@ export class TagStore {
     const ws = workspaceId.trim()
     if (ws) {
       this.shardDbs.delete(ws)
+      this.deletedRev += 1
       this.invalidateStatsCache()
     }
   }
 
   /** Repair old read-side indexing of synthetic /tags/<collection>::<id> rows. */
-  private removeCollectedRowIndexes(db: DatabaseSync = this.db!) {
+  private removeCollectedRowIndexes(db: DatabaseSync) {
     // These rows are derived projections; real tag definitions and all source
     // records are retained, including any legacy tag definition with this ID.
     db.exec('SAVEPOINT repair_collected_tag_indexes')
@@ -171,7 +235,7 @@ export class TagStore {
     }
   }
 
-  private ensureGroupIndexTables(db: DatabaseSync = this.db!) {
+  private ensureGroupIndexTables(db: DatabaseSync) {
     db.exec(`
       CREATE TABLE IF NOT EXISTS tag_group_fields (
         collection TEXT NOT NULL, field TEXT NOT NULL, signature TEXT NOT NULL,
@@ -193,6 +257,7 @@ export class TagStore {
       );
       CREATE INDEX IF NOT EXISTS tag_attr_text ON tag_attr_index(collection, pack_id, field_key, val_text, record_id);
       CREATE INDEX IF NOT EXISTS tag_attr_num ON tag_attr_index(collection, pack_id, field_key, val_num, record_id);
+      CREATE INDEX IF NOT EXISTS tag_attr_pack_field_val ON tag_attr_index(pack_id, field_key, val_text);
     `)
     const hasAttr = db.prepare('SELECT 1 FROM tag_attr_index LIMIT 1').get()
     if (!hasAttr) {
@@ -203,7 +268,7 @@ export class TagStore {
     }
   }
 
-  private backfillAttrIndex(db: DatabaseSync = this.db!) {
+  private backfillAttrIndex(db: DatabaseSync) {
     const rows = db.prepare('SELECT collection, record_id, tag_json FROM tag_record_values').all() as Array<{
       collection: string
       record_id: string
@@ -248,7 +313,7 @@ export class TagStore {
     const signature = JSON.stringify(spec)
     const indexed = db.prepare('SELECT signature FROM tag_group_fields WHERE collection = ? AND field = ?').get(collection, field) as { signature: string } | undefined
     if (indexed?.signature !== signature) {
-      db.exec('BEGIN IMMEDIATE')
+      db.exec('SAVEPOINT tag_group_rebuild')
       try {
         db.prepare('DELETE FROM tag_group_values WHERE collection = ? AND field = ?').run(collection, field)
         const rows = db.prepare(
@@ -258,8 +323,12 @@ export class TagStore {
         ).all(collection, parsed.packId) as Array<{ record_id: string; tag_json: string }>
         for (const row of rows) this.indexGroupRecord(collection, field, row.record_id, row.tag_json)
         db.prepare('INSERT OR REPLACE INTO tag_group_fields VALUES (?, ?, ?)').run(collection, field, signature)
-        db.exec('COMMIT')
-      } catch (error) { db.exec('ROLLBACK'); throw error }
+        db.exec('RELEASE SAVEPOINT tag_group_rebuild')
+      } catch (error) {
+        db.exec('ROLLBACK TO SAVEPOINT tag_group_rebuild')
+        db.exec('RELEASE SAVEPOINT tag_group_rebuild')
+        throw error
+      }
     }
     const ids = JSON.stringify([...new Set(visibleIds)])
     const groups = db.prepare(`SELECT v.value AS key, COUNT(*) AS total FROM json_each(?) a
@@ -270,7 +339,7 @@ export class TagStore {
     return [...groups.map(row => ({ key: row.key, total: Number(row.total) })), { key: '', total: new Set(visibleIds).size - filled.n }]
   }
 
-  private ensureCreatedAtColumn(db: DatabaseSync = this.db!) {
+  private ensureCreatedAtColumn(db: DatabaseSync) {
     const cols = db.prepare('PRAGMA table_info(tags)').all() as Array<{ name: string }>
     if (!cols.some((col) => col.name === 'created_at')) {
       db.exec(`ALTER TABLE tags ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0`)
@@ -467,7 +536,7 @@ export class TagStore {
     }
   }
 
-  /** 统计某个标签下各 select / multi-select 字段在历史记录中出现过的值，供 Agent / MCP 自动发现候选枚举。 */
+  /** 统计某个标签下各 select / multi-select 字段在历史记录中出现过的值，直接走 tag_attr_index 覆盖索引，零全表扫/JSON.parse。 */
   observedFieldOptions(tagId: string, limit = 20): Record<string, string[]> {
     const want = String(tagId ?? '').trim()
     if (!want) return {}
@@ -477,39 +546,35 @@ export class TagStore {
     if (cached && cached.version === this.statsVersion) return cached.data
     const pack = this.get(want)
     if (!pack) return {}
-    const selectKeys = new Set(
-      pack.fields
-        .filter((f) => !f.deleted && (f.type === 'select' || f.type === 'multi-select') && !f.enum?.length)
-        .map((f) => f.key),
+    const selectFields = pack.fields.filter(
+      (f) => !f.deleted && (f.type === 'select' || f.type === 'multi-select') && !f.enum?.length,
     )
-    if (!selectKeys.size) return {}
-    const counts = new Map<string, Map<string, number>>()
-    // 先在 SQLite 层用 instr 过滤包含目标 tagId 的行，避免无关记录进入 JS JSON.parse。
+    if (!selectFields.length) return {}
+    const multiKeys = new Set(selectFields.filter((f) => f.type === 'multi-select').map((f) => f.key))
+    const keys = selectFields.map((f) => f.key)
+    const placeholders = keys.map(() => '?').join(', ')
     const rows = this.ensure()
-      .prepare('SELECT tag_json FROM tag_record_values WHERE instr(tag_json, ?) > 0')
-      .all(want) as Array<{ tag_json: string }>
+      .prepare(
+        `SELECT field_key, val_text, COUNT(*) AS cnt
+         FROM tag_attr_index
+         WHERE pack_id = ? AND field_key IN (${placeholders}) AND trim(val_text) != ''
+         GROUP BY field_key, val_text`,
+      )
+      .all(want, ...keys) as Array<{ field_key: string; val_text: string; cnt: number | bigint }>
+    const counts = new Map<string, Map<string, number>>()
     for (const row of rows) {
-      let parsed: ReturnType<typeof normalizeSchemaValue>
-      try {
-        parsed = normalizeSchemaValue(JSON.parse(row.tag_json || '{}'))
-      } catch {
-        continue
-      }
-      const bag = parsed.values[want]
-      if (!bag || typeof bag !== 'object' || Array.isArray(bag)) continue
-      for (const key of selectKeys) {
-        const raw = bag[key]
-        const vals = Array.isArray(raw) ? raw : raw != null ? [raw] : []
-        for (const item of vals) {
-          const text = String(item ?? '').trim()
-          if (!text) continue
-          let map = counts.get(key)
-          if (!map) {
-            map = new Map()
-            counts.set(key, map)
-          }
-          map.set(text, (map.get(text) ?? 0) + 1)
+      const n = Number(row.cnt) || 0
+      if (n <= 0) continue
+      const vals = multiKeys.has(row.field_key) ? row.val_text.split(', ') : [row.val_text]
+      for (const rawItem of vals) {
+        const text = rawItem.trim()
+        if (!text) continue
+        let map = counts.get(row.field_key)
+        if (!map) {
+          map = new Map()
+          counts.set(row.field_key, map)
         }
+        map.set(text, (map.get(text) ?? 0) + n)
       }
     }
     const out: Record<string, string[]> = {}
@@ -536,27 +601,22 @@ export class TagStore {
         new Set(pack.fields.filter((field) => !field.deleted).map((field) => field.key)),
       ]),
     )
-    const rows = this.ensure().prepare('SELECT tag_json FROM tag_record_values').all() as Array<{ tag_json: string }>
+    const rows = this.ensure()
+      .prepare(
+        `SELECT pack_id, field_key, COUNT(*) AS cnt
+         FROM tag_attr_index
+         WHERE trim(val_text) != ''
+         GROUP BY pack_id, field_key`,
+      )
+      .all() as Array<{ pack_id: string; field_key: string; cnt: number | bigint }>
     const out: Record<string, Record<string, number>> = {}
     for (const row of rows) {
-      let parsed: ReturnType<typeof normalizeSchemaValue>
-      try {
-        parsed = normalizeSchemaValue(JSON.parse(row.tag_json || '{}'))
-      } catch {
-        continue
-      }
-      for (const [tagId, bag] of Object.entries(parsed.values)) {
-        if (!bag || typeof bag !== 'object' || Array.isArray(bag)) continue
-        const keep = live.get(tagId)
-        if (keep && keep.size === 0) continue
-        const counts = (out[tagId] ??= {})
-        for (const [key, value] of Object.entries(bag)) {
-          if (keep && !keep.has(key)) continue
-          if (!this.bagValueFilled(value)) continue
-          counts[key] = (counts[key] ?? 0) + 1
-        }
-        if (!Object.keys(counts).length) delete out[tagId]
-      }
+      const keep = live.get(row.pack_id)
+      if (keep && !keep.has(row.field_key)) continue
+      const n = Number(row.cnt) || 0
+      if (n <= 0) continue
+      const counts = (out[row.pack_id] ??= {})
+      counts[row.field_key] = n
     }
     this.filledCountsCache.set(wsScope, { version: this.statsVersion, data: out })
     return out
@@ -635,7 +695,7 @@ export class TagStore {
     const db = this.ensure()
     const next = tags.map((item) => normalizeSchemaPack(item)).filter((item): item is CollectionSchemaPack => Boolean(item))
     const keep = new Set(next.map((tag) => tag.id))
-    db.exec('BEGIN IMMEDIATE')
+    db.exec('SAVEPOINT tag_replace')
     try {
       for (const tag of next) {
         this.savePack(tag)
@@ -647,10 +707,11 @@ export class TagStore {
         db.prepare('DELETE FROM tags WHERE id = ?').run(row.id)
         this.dropTagGroupIndexes(row.id)
       }
-      db.exec('COMMIT')
+      db.exec('RELEASE SAVEPOINT tag_replace')
       this.invalidateStatsCache()
     } catch (error) {
-      db.exec('ROLLBACK')
+      db.exec('ROLLBACK TO SAVEPOINT tag_replace')
+      db.exec('RELEASE SAVEPOINT tag_replace')
       throw error
     }
     return this.list()
@@ -670,16 +731,17 @@ export class TagStore {
     const db = this.ensure()
     const want = String(id ?? '').trim()
     if (!want) return false
-    db.exec('BEGIN IMMEDIATE')
+    db.exec('SAVEPOINT tag_remove')
     try {
       db.prepare('DELETE FROM tag_stamps WHERE tag_id = ?').run(want)
       const result = db.prepare('DELETE FROM tags WHERE id = ?').run(want)
       this.dropTagGroupIndexes(want)
-      db.exec('COMMIT')
+      db.exec('RELEASE SAVEPOINT tag_remove')
       this.invalidateStatsCache()
       return Number(result.changes) > 0
     } catch (error) {
-      db.exec('ROLLBACK')
+      db.exec('ROLLBACK TO SAVEPOINT tag_remove')
+      db.exec('RELEASE SAVEPOINT tag_remove')
       throw error
     }
   }
@@ -711,7 +773,108 @@ export class TagStore {
     }
   }
 
+  recordTagsBatch(collection: string, recordIds: readonly string[]): Map<string, SchemaFieldValue | null> {
+    const out = new Map<string, SchemaFieldValue | null>()
+    const unique = [...new Set(recordIds.filter(Boolean))]
+    if (!unique.length) return out
+    for (const id of unique) out.set(id, null)
+    const db = this.ensure()
+    for (let i = 0; i < unique.length; i += BATCH_IN_CHUNK) {
+      const slice = unique.slice(i, i + BATCH_IN_CHUNK)
+      const ph = slice.map(() => '?').join(', ')
+      const rows = db
+        .prepare(`SELECT record_id, tag_json FROM tag_record_values WHERE collection = ? AND record_id IN (${ph})`)
+        .all(collection, ...slice) as Array<{ record_id: string; tag_json: string }>
+      for (const row of rows) {
+        out.set(row.record_id, normalizeSchemaValue(row.tag_json))
+      }
+    }
+    return out
+  }
+
+  recordMetasBatch(collection: string, recordIds: readonly string[]): Map<string, RecordMetaSnapshot | null> {
+    const out = new Map<string, RecordMetaSnapshot | null>()
+    const unique = [...new Set(recordIds.filter(Boolean))]
+    if (!unique.length) return out
+    for (const id of unique) out.set(id, null)
+    const db = this.ensure()
+    for (let i = 0; i < unique.length; i += BATCH_IN_CHUNK) {
+      const slice = unique.slice(i, i + BATCH_IN_CHUNK)
+      const ph = slice.map(() => '?').join(', ')
+      const rows = db
+        .prepare(
+          `SELECT record_id, emoji, sort_order, tags_json, created_by_json, updated_by_json, deleted_at
+           FROM record_meta WHERE collection = ? AND record_id IN (${ph})`,
+        )
+        .all(collection, ...slice) as Array<{
+        record_id: string
+        emoji: string | null
+        sort_order?: string | null
+        tags_json: string | null
+        created_by_json?: string | null
+        updated_by_json?: string | null
+        deleted_at?: number | null
+      }>
+      for (const row of rows) {
+        out.set(row.record_id, parseMetaRow(row))
+      }
+    }
+    return out
+  }
+
+  /**
+   * 批量预取分页切片的 tag_record_values 与 record_meta，在同步装饰/扫描回调期间将 3N 次点查收敛为 2 次批量 IN 查询。
+   */
+  withPrefetchedOverlays<T>(
+    pairs: ReadonlyArray<{ collection: string; recordId: string }>,
+    opts: { tags?: boolean; meta?: boolean },
+    fn: () => T,
+  ): T {
+    if (!pairs.length || (!opts.tags && !opts.meta)) return fn()
+    const byCol = new Map<string, string[]>()
+    for (const pair of pairs) {
+      if (!pair.collection || !pair.recordId) continue
+      let list = byCol.get(pair.collection)
+      if (!list) {
+        list = []
+        byCol.set(pair.collection, list)
+      }
+      list.push(pair.recordId)
+    }
+    if (!byCol.size) return fn()
+    const frame: OverlayPrefetchFrame = {}
+    if (opts.tags) {
+      const map = new Map<string, SchemaFieldValue | null>()
+      for (const [col, ids] of byCol) {
+        const batch = this.recordTagsBatch(col, ids)
+        for (const [id, val] of batch) map.set(`${col}\0${id}`, val)
+      }
+      frame.tags = map
+    }
+    if (opts.meta) {
+      const map = new Map<string, RecordMetaSnapshot | null>()
+      for (const [col, ids] of byCol) {
+        const batch = this.recordMetasBatch(col, ids)
+        for (const [id, val] of batch) map.set(`${col}\0${id}`, val)
+      }
+      frame.meta = map
+    }
+    this.prefetchStack.push(frame)
+    try {
+      return fn()
+    } finally {
+      this.prefetchStack.pop()
+    }
+  }
+
   recordTag(collection: string, recordId: string): SchemaFieldValue | null {
+    if (this.prefetchStack.length) {
+      const key = `${collection}\0${recordId}`
+      for (let i = this.prefetchStack.length - 1; i >= 0; i -= 1) {
+        const map = this.prefetchStack[i]!.tags
+        if (map && map.has(key)) return map.get(key) ?? null
+      }
+    }
     const row = this.ensure()
       .prepare('SELECT tag_json FROM tag_record_values WHERE collection = ? AND record_id = ?')
       .get(collection, recordId) as { tag_json: string } | undefined
@@ -730,6 +893,7 @@ export class TagStore {
         this.syncAttrIndexRecord(collection, recordId, value)
         this.updateGroupRecord(collection, recordId, value)
         this.invalidateStatsCache()
+        this.invalidatePrefetchKey(collection, recordId, 'tags')
         return value
       }
       db.prepare(
@@ -741,6 +905,7 @@ export class TagStore {
       this.syncAttrIndexRecord(collection, recordId, value)
       this.updateGroupRecord(collection, recordId, value)
       this.invalidateStatsCache()
+      this.invalidatePrefetchKey(collection, recordId, 'tags')
       return value
     } catch (error) {
       db.exec('ROLLBACK TO tag_value_write')
@@ -762,7 +927,7 @@ export class TagStore {
       const bag = value.values[packId]
       if (!bag || typeof bag !== 'object') continue
       for (const [fieldKey, raw] of Object.entries(bag)) {
-        if (raw === null || raw === undefined || raw === '') continue
+        if (!this.bagValueFilled(raw)) continue
         let valText = ''
         let valNum: number | null = null
         if (typeof raw === 'number' && Number.isFinite(raw)) {
@@ -779,7 +944,8 @@ export class TagStore {
             if (Number.isFinite(n)) valNum = n
           }
         } else if (Array.isArray(raw)) {
-          valText = raw.map((item) => String(item ?? '')).filter(Boolean).join(', ')
+          valText = raw.map((item) => String(item ?? '').trim()).filter(Boolean).join(', ')
+          if (!valText) continue
         } else if (typeof raw === 'object') {
           try {
             valText = JSON.stringify(raw)
@@ -787,6 +953,7 @@ export class TagStore {
             valText = ''
           }
         }
+        if (!valText.trim() && valNum === null) continue
         insert.run(collection, packId, fieldKey, recordId, valText, valNum)
       }
     }
@@ -798,6 +965,13 @@ export class TagStore {
   }
 
   recordMeta(collection: string, recordId: string) {
+    if (this.prefetchStack.length) {
+      const key = `${collection}\0${recordId}`
+      for (let i = this.prefetchStack.length - 1; i >= 0; i -= 1) {
+        const map = this.prefetchStack[i]!.meta
+        if (map && map.has(key)) return map.get(key) ?? null
+      }
+    }
     return this.metaStore.recordMeta(collection, recordId)
   }
 
@@ -832,7 +1006,9 @@ export class TagStore {
       updatedBy?: PersonValue[] | PersonValue | null
     },
   ) {
-    return this.metaStore.writeRecordMeta(collection, recordId, patch)
+    const res = this.metaStore.writeRecordMeta(collection, recordId, patch)
+    this.invalidatePrefetchKey(collection, recordId, 'meta')
+    return res
   }
 
   deletedIds(collection: string) {
@@ -845,10 +1021,14 @@ export class TagStore {
 
   markDeleted(collection: string, recordId: string, at = Date.now()) {
     this.metaStore.markDeleted(collection, recordId, at)
+    this.deletedRev += 1
+    this.invalidatePrefetchKey(collection, recordId, 'meta')
   }
 
   restoreDeleted(collection: string, recordId: string) {
     this.metaStore.restoreDeleted(collection, recordId)
+    this.deletedRev += 1
+    this.invalidatePrefetchKey(collection, recordId, 'meta')
   }
 
   listDeleted() {
@@ -862,7 +1042,9 @@ export class TagStore {
     db.prepare('DELETE FROM tag_attr_index WHERE collection = ? AND record_id = ?').run(collection, recordId)
     db.prepare('DELETE FROM tag_group_values WHERE collection = ? AND record_id = ?').run(collection, recordId)
     this.metaStore.removeRecordMetaRows(collection, recordId)
+    this.deletedRev += 1
     this.invalidateStatsCache()
+    this.invalidatePrefetchKey(collection, recordId, 'both')
   }
 
   putAttachment(row: { name: string; etag: string; mime: string; bytes: number; kind?: string; storage?: string }) {

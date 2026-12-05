@@ -33,6 +33,7 @@ export function noticesCollection(store: NoticesStore): CollectionSpec {
       },
     },
     list: async () => store.list().map((row) => noticeToRecord(row)),
+    listPage: async (query) => store.listPage(query),
     get: async (id) => asRecord(id),
     update: async (id, patch) => {
       const read =
