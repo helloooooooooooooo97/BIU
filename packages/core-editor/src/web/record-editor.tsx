@@ -46,6 +46,21 @@ import { PageBlocksTable } from './page-blocks-table.tsx'
 import { isLastColorHotkey, readLastEditorColor } from './color-swatches.ts'
 import { isSendChatHotkey, pickFromEditor, pickFromLocus } from './editor-ask.ts'
 import {
+  INACTIVE_WINDOW_METRICS,
+  createLargeDocWindow,
+  estimateBlockIndexAtOffset,
+  findBlocksMatchingQuery,
+  fullDocMarkdownFromWindow,
+  isLargeDoc,
+  mergeWindowSliceIntoFullDoc,
+  needsWindowSlide,
+  sliceWindowDoc,
+  slideLargeDocWindow,
+  windowMetricsOf,
+  type LargeDocWindowMetrics,
+  type LargeDocWindowState,
+} from './large-doc-window.ts'
+import {
   Bubble,
   PageHostShell,
   RecordEditorFailed,
@@ -177,6 +192,26 @@ export function RecordEditor(props: FsContentProps) {
   return <PageDocEditor {...props} present={present} />
 }
 
+function findEditorScrollParent(el: HTMLElement | null): HTMLElement | Window {
+  if (typeof window === 'undefined') return el as unknown as Window
+  let cur: HTMLElement | null = el?.parentElement ?? null
+  while (cur && cur !== document.body && cur !== document.documentElement) {
+    const oy = window.getComputedStyle(cur).overflowY
+    if (oy === 'auto' || oy === 'scroll' || oy === 'overlay') return cur
+    cur = cur.parentElement
+  }
+  return window
+}
+
+function runWithSlideGuard(ref: { current: boolean }, fn: () => void) {
+  ref.current = true
+  try {
+    fn()
+  } finally {
+    ref.current = false
+  }
+}
+
 function PageDocEditor({
   record,
   value,
@@ -194,13 +229,25 @@ function PageDocEditor({
   const [initialDocState] = useState(() => {
     const normalized = doc && isEditorDoc(doc) ? normalizeEditorDoc(doc).doc : null
     const hydratedAtMount = Boolean(normalized && status !== 'loading' && status !== 'failed')
+    const windowState =
+      hydratedAtMount && normalized && isLargeDoc(normalized)
+        ? createLargeDocWindow(normalized, 0)
+        : null
     return {
       markdown: asMarkdown(value),
       rawDoc: doc ?? null,
       doc: normalized,
+      mountDoc: windowState ? sliceWindowDoc(windowState) : normalized,
+      window: windowState,
       hydratedAtMount,
     }
   })
+  const docWindowRef = useRef<LargeDocWindowState | null>(initialDocState.window)
+  const [windowMetrics, setWindowMetrics] = useState<LargeDocWindowMetrics>(() =>
+    windowMetricsOf(initialDocState.window),
+  )
+  const slidingWindowRef = useRef(false)
+  const docContainerRef = useRef<HTMLDivElement>(null)
   const saved = useRef(initialDocState.markdown)
   const savedDocSig = useRef('')
   const savedMarkdownHydratedRef = useRef(!initialDocState.hydratedAtMount)
@@ -257,9 +304,64 @@ function PageDocEditor({
     updateAnchorRef.current = comments.updateThreadAnchor
   })
 
+  const applyWindowSlide = (
+    current: Editor,
+    targetIndex: number,
+    opts?: { force?: boolean; focusEdge?: 'start' | 'end' },
+  ) => {
+    const win = docWindowRef.current
+    if (!win?.active || current.isDestroyed) return false
+    const editedSlice = serializeEditorDoc(current)
+    const { next, changed } = slideLargeDocWindow(win, editedSlice, targetIndex, { force: opts?.force })
+    docWindowRef.current = next
+    if (!changed) {
+      if (next.totalBlocks !== win.totalBlocks) {
+        setWindowMetrics(windowMetricsOf(next))
+      }
+      return false
+    }
+    runWithSlideGuard(slidingWindowRef, () => {
+      current.commands.setContent(sliceWindowDoc(next), { emitUpdate: false })
+      if (opts?.focusEdge === 'start') {
+        current.commands.focus('start')
+      } else if (opts?.focusEdge === 'end') {
+        current.commands.focus('end')
+      }
+    })
+    setWindowMetrics(windowMetricsOf(next))
+    return true
+  }
+
   const commitEditorChange = (current: Editor, syncCommentAnchors = false, changeCb?: typeof onChangeRef.current) => {
     const resolvedChangeCb = changeCb === undefined ? onChangeRef.current : changeCb
     if (current.isDestroyed || writableRef.current === false) return
+    const activeWin = docWindowRef.current
+    if (activeWin?.active) {
+      const mergedWin = mergeWindowSliceIntoFullDoc(activeWin, serializeEditorDoc(current))
+      docWindowRef.current = mergedWin
+      if (mergedWin.totalBlocks !== activeWin.totalBlocks) {
+        setWindowMetrics(windowMetricsOf(mergedWin))
+      }
+      const nextFullDoc = mergedWin.fullDoc
+      const nextSig = editorDocSignatureIncremental(nextFullDoc)
+      if (!savedDocSig.current && baseDocRef.current) {
+        savedDocSig.current = editorDocSignatureIncremental(baseDocRef.current)
+      }
+      if (nextSig === savedDocSig.current) return
+      savedDocSig.current = nextSig
+      savedMarkdownHydratedRef.current = false
+      resolvedChangeCb?.(makeEditorContentPayload('', nextFullDoc, { baseDoc: baseDocRef.current }))
+      if (syncCommentAnchors) {
+        const drifted = collectDriftedCommentAnchors(
+          current,
+          commentThreadsRef.current.map((t) => ({ id: t.root.id, status: t.root.status, anchor: t.root.anchor })),
+        )
+        for (const item of drifted) {
+          void updateAnchorRef.current(item.id, item.anchor)
+        }
+      }
+      return
+    }
     const nextDoc = serializeEditorDoc(current)
     const nextSig = editorDocSignatureIncremental(nextDoc)
     if (!savedDocSig.current && baseDocRef.current) {
@@ -291,7 +393,7 @@ function PageDocEditor({
       shouldRerenderOnTransaction: false,
       editable: writable !== false && status !== 'loading' && status !== 'failed',
       extensions,
-      content: initialDocState.doc ?? '',
+      content: initialDocState.mountDoc ?? '',
       editorProps: {
         attributes: {
           class: 'tiptap',
@@ -346,6 +448,7 @@ function PageDocEditor({
         }, 150)
       },
       onUpdate: ({ editor: current }) => {
+        if (slidingWindowRef.current) return
         if (hydratedId.current !== recordIdRef.current) return
         if (writableRef.current === false) return
         typedAt.current = Date.now()
@@ -417,6 +520,27 @@ function PageDocEditor({
       }
       return
     }
+    const hydrateWithWindow = (nextMd: string, nextDoc?: EditorDoc | null) => {
+      if (nextDoc && isLargeDoc(nextDoc)) {
+        const prevWin = docWindowRef.current
+        const center =
+          prevWin?.active && hydratedId.current === record.id
+            ? Math.min(nextDoc.content.length - 1, Math.floor((prevWin.start + prevWin.end) / 2))
+            : 0
+        const nextWin = createLargeDocWindow(nextDoc, center)
+        docWindowRef.current = nextWin
+        setWindowMetrics(windowMetricsOf(nextWin))
+        runWithSlideGuard(slidingWindowRef, () => {
+          hydrateEditorContent(editor, '', sliceWindowDoc(nextWin))
+        })
+        return
+      }
+      if (docWindowRef.current?.active) {
+        docWindowRef.current = null
+        setWindowMetrics(INACTIVE_WINDOW_METRICS)
+      }
+      hydrateEditorContent(editor, nextMd, nextDoc)
+    }
     const incomingDoc = doc && isEditorDoc(doc) ? normalizeEditorDoc(doc).doc : null
     if (hydratedId.current !== record.id) {
       if (status === 'loading' || status === 'failed') return
@@ -424,7 +548,7 @@ function PageDocEditor({
       hydratedId.current = record.id
       lastHydratedRecordId.current = record.id
       hydratedDocRef.current = doc ?? null
-      hydrateEditorContent(editor, md, incomingDoc)
+      hydrateWithWindow(md, incomingDoc)
       if (switchingRecord && !editor.isDestroyed) {
         // 复用 TipTap 实例切换文档时重置 ProseMirror State，确保撤销栈（Cmd+Z）按文档严格隔离，耗时 <1ms
         editor.view.updateState(
@@ -474,7 +598,7 @@ function PageDocEditor({
       return
     }
     const paint = (nextMd: string, nextDoc?: EditorDoc | null, rawDoc?: unknown) => {
-      hydrateEditorContent(editor, nextMd, nextDoc)
+      hydrateWithWindow(nextMd, nextDoc)
       hydratedDocRef.current = rawDoc ?? null
       if (nextDoc) {
         saved.current = nextMd
@@ -529,6 +653,49 @@ function PageDocEditor({
     if (remoteTimer.current) clearTimeout(remoteTimer.current)
   }, [])
 
+  // 大文档窗口滚动驱动：当视口接近当前 ProseMirror 窗口边界时无感滑窗，确保任何时刻只挂载 ~160 个块
+  useEffect(() => {
+    if (!windowMetrics.active || source || present === 'table' || !editor || editor.isDestroyed) return
+    const docEl = docContainerRef.current
+    if (!docEl || typeof window === 'undefined') return
+    const scrollParent = findEditorScrollParent(docEl)
+    let rafId = 0
+    const syncScrollWindow = () => {
+      rafId = 0
+      const win = docWindowRef.current
+      if (!win?.active || editor.isDestroyed) return
+      const docRect = docEl.getBoundingClientRect()
+      const viewportMidY =
+        scrollParent === window
+          ? window.innerHeight * 0.5
+          : (scrollParent as HTMLElement).getBoundingClientRect().top + (scrollParent as HTMLElement).clientHeight * 0.5
+      const relY = viewportMidY - docRect.top
+      const targetIdx = estimateBlockIndexAtOffset(win, relY)
+      if (!needsWindowSlide(win, targetIdx)) return
+      const prevBefore = win.beforeHeight
+      if (applyWindowSlide(editor, targetIdx)) {
+        const nextBefore = docWindowRef.current?.beforeHeight ?? prevBefore
+        const delta = nextBefore - prevBefore
+        if (delta !== 0 && scrollParent !== window) {
+          // 保持视觉位置不跳动（高度估算表已按块估算，微差自动抵消）
+          const el = scrollParent as HTMLElement
+          if (Math.abs(delta) > 0 && el.scrollTop + delta >= 0) {
+            /* spacers already preserve total document flow height */
+          }
+        }
+      }
+    }
+    const onScroll = () => {
+      if (rafId) return
+      rafId = requestAnimationFrame(syncScrollWindow)
+    }
+    scrollParent.addEventListener('scroll', onScroll, { passive: true })
+    return () => {
+      scrollParent.removeEventListener('scroll', onScroll)
+      if (rafId) cancelAnimationFrame(rafId)
+    }
+  }, [windowMetrics.active, source, present, editor])
+
   useEffect(() => {
     if (!editor || editor.isDestroyed || source) return
     const el = editor.view.dom
@@ -541,8 +708,17 @@ function PageDocEditor({
     return () => bindEditorTextHost(el, null)
   }, [editor, source, path, record])
 
+  const [sourceSnapshotMd, setSourceSnapshotMd] = useState<string | null>(null)
   useEffect(() => {
-    if (!editor || editor.isDestroyed || !source) return
+    if (!editor || editor.isDestroyed || !source) {
+      setSourceSnapshotMd(null)
+      return
+    }
+    if (docWindowRef.current?.active) {
+      const merged = mergeWindowSliceIntoFullDoc(docWindowRef.current, serializeEditorDoc(editor))
+      docWindowRef.current = merged
+      setSourceSnapshotMd(fullDocMarkdownFromWindow(merged))
+    }
     if (!cancelScheduledCommit()) return
     commitEditorChange(editor, false)
   }, [source, editor])
@@ -610,6 +786,39 @@ function PageDocEditor({
   }, [editor, record.id, value])
 
   const runFind = (query: string, index: number) => {
+    if (!source && editor && !editor.isDestroyed && docWindowRef.current?.active && query.trim()) {
+      const mergedWin = mergeWindowSliceIntoFullDoc(docWindowRef.current, serializeEditorDoc(editor))
+      docWindowRef.current = mergedWin
+      const blockMatches = findBlocksMatchingQuery(mergedWin.fullDoc, query)
+      const total = blockMatches.reduce((sum, item) => sum + item.count, 0)
+      if (total > 0) {
+        const wrapped = ((index % total) + total) % total
+        let acc = 0
+        let targetBlockIdx = blockMatches[0]!.blockIndex
+        let localOffsetInBlock = 0
+        for (const item of blockMatches) {
+          if (wrapped < acc + item.count) {
+            targetBlockIdx = item.blockIndex
+            localOffsetInBlock = wrapped - acc
+            break
+          }
+          acc += item.count
+        }
+        applyWindowSlide(editor, targetBlockIdx)
+        const activeWin = docWindowRef.current
+        const localBefore = blockMatches
+          .filter((item) => item.blockIndex >= activeWin.start && item.blockIndex < targetBlockIdx)
+          .reduce((sum, item) => sum + item.count, 0)
+        applyEditorFind(editor, query, localBefore + localOffsetInBlock)
+        const cur = getPageFind(record.id)
+        if (cur.index !== wrapped || cur.total !== total) patchPageFind(record.id, { total, index: wrapped })
+        return
+      }
+      applyEditorFind(editor, query, 0)
+      const cur = getPageFind(record.id)
+      if (cur.index !== 0 || cur.total !== 0) patchPageFind(record.id, { total: 0, index: 0 })
+      return
+    }
     const next = source
       ? sourceFind.current?.applyFind(query, index) ?? { total: 0, index: 0 }
       : !editor || editor.isDestroyed
@@ -760,6 +969,26 @@ function PageDocEditor({
     const nested = Boolean(
       !source && editor && !editor.isDestroyed && editor.state.selection.$from.depth > 1,
     )
+    const activeWinForNav = !source && editor && !editor.isDestroyed ? docWindowRef.current : null
+    if (activeWinForNav?.active && editor) {
+      const sel = editor.state.selection
+      if (event.key === 'ArrowUp' && activeWinForNav.start > 0 && atDocStart) {
+        event.preventDefault()
+        event.stopPropagation()
+        applyWindowSlide(editor, Math.max(0, activeWinForNav.start - 1), { force: true, focusEdge: 'start' })
+        return
+      }
+      const atWinEnd = sel.empty && sel.from >= Selection.atEnd(editor.state.doc).from
+      if (event.key === 'ArrowDown' && activeWinForNav.end < activeWinForNav.totalBlocks && atWinEnd) {
+        event.preventDefault()
+        event.stopPropagation()
+        applyWindowSlide(editor, Math.min(activeWinForNav.totalBlocks - 1, activeWinForNav.end), {
+          force: true,
+          focusEdge: 'end',
+        })
+        return
+      }
+    }
     if (atDocStart && shouldLeaveContentForTitle(event.key, event, 0, true, 0, nested)) {
       event.preventDefault()
       event.stopPropagation()
@@ -854,13 +1083,15 @@ function PageDocEditor({
               <SourceEditor
                 ref={sourceFind}
                 value={
-                  value != null
-                    ? asMarkdown(value)
-                    : !editor.isDestroyed
-                      ? persistEditorMarkdown(editor)
-                      : doc && isEditorDoc(doc)
-                        ? serializeDocFallbackMarkdown(doc)
-                        : ''
+                  sourceSnapshotMd != null
+                    ? sourceSnapshotMd
+                    : value != null
+                      ? asMarkdown(value)
+                      : !editor.isDestroyed
+                        ? persistEditorMarkdown(editor)
+                        : doc && isEditorDoc(doc)
+                          ? serializeDocFallbackMarkdown(doc)
+                          : ''
                 }
                 writable={writable !== false && status === 'ready'}
                 onChange={(next) => {
@@ -878,11 +1109,30 @@ function PageDocEditor({
             <PageBlocksTable editor={editor} recordId={record.id} path={path} writable={writable !== false && status === 'ready'} />
           ) : null}
           <div
+            ref={docContainerRef}
             className="page-editor-doc"
+            data-doc-windowed={windowMetrics.active ? '1' : '0'}
+            data-doc-total-blocks={windowMetrics.active ? String(windowMetrics.totalBlocks) : undefined}
             hidden={present === 'table'}
             onClick={onDocCommentClick}
           >
+            {windowMetrics.active && windowMetrics.beforeHeight > 0 ? (
+              <div
+                className="editor-doc-window-spacer"
+                data-doc-window="before"
+                style={{ height: windowMetrics.beforeHeight }}
+                aria-hidden
+              />
+            ) : null}
             <EditorContent editor={editor} />
+            {windowMetrics.active && windowMetrics.afterHeight > 0 ? (
+              <div
+                className="editor-doc-window-spacer"
+                data-doc-window="after"
+                style={{ height: windowMetrics.afterHeight }}
+                aria-hidden
+              />
+            ) : null}
           </div>
           {present !== 'table' && writable !== false ? <PageBlockHandle editor={editor} /> : null}
           {present !== 'table' && writable !== false ? (

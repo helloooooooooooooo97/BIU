@@ -1,4 +1,5 @@
 import type { Node as PmNode } from '@tiptap/pm/model'
+import { registerWorkspaceCache } from '@biu/biu-ui/cache'
 import { nodeBlockId } from './block-id.ts'
 
 export type CommentAnchor = {
@@ -30,8 +31,104 @@ type IndexedDoc = {
   blockMap: string[]
 }
 
+type BlockSpanEntry = {
+  node: PmNode
+  pos: number
+  /** Approximate char offset in flattened text (exact when single-textblock top nodes). */
+  charOffset: number
+}
+
+let indexedDocCache = new WeakMap<PmNode, IndexedDoc>()
+let blockIndexCache = new WeakMap<PmNode, Map<string, BlockSpanEntry>>()
+
+registerWorkspaceCache('editor-comment-anchor', () => {
+  indexedDocCache = new WeakMap()
+  blockIndexCache = new WeakMap()
+})
+
+function countNodeFlatChars(node: PmNode, state: { hasTextblock: boolean }): number {
+  if (node.isTextblock) {
+    let len = state.hasTextblock ? 1 : 0
+    state.hasTextblock = true
+    node.forEach((child) => {
+      if (child.isText && child.text) len += child.text.length
+      else if (child.isInline && child.isLeaf) len += 1
+    })
+    return len
+  }
+  if (node.isLeaf) return 0
+  let len = 0
+  node.forEach((child) => {
+    len += countNodeFlatChars(child, state)
+  })
+  return len
+}
+
+function getBlockIndex(doc: PmNode): Map<string, BlockSpanEntry> {
+  const cached = blockIndexCache.get(doc)
+  if (cached) return cached
+  const map = new Map<string, BlockSpanEntry>()
+  const state = { hasTextblock: false }
+  let charCursor = 0
+  doc.forEach((topNode, topPos) => {
+    const hadBefore = state.hasTextblock
+    const blockStartChar = charCursor + (hadBefore ? 1 : 0)
+    const id = nodeBlockId(topNode)
+    if (id && !map.has(id)) {
+      map.set(id, { node: topNode, pos: topPos, charOffset: blockStartChar })
+    }
+    charCursor += countNodeFlatChars(topNode, state)
+  })
+  blockIndexCache.set(doc, map)
+  return map
+}
+
+function indexSingleBlock(topNode: PmNode, topPos: number, blockId: string): IndexedDoc {
+  const chunks: string[] = []
+  const posMap: number[] = []
+  const blockMap: string[] = []
+  let hasTextblock = false
+
+  const walk = (node: PmNode, absPos: number) => {
+    if (node.isTextblock) {
+      if (hasTextblock) {
+        chunks.push('\n')
+        posMap.push(SEP_POS)
+        blockMap.push('')
+      }
+      hasTextblock = true
+      const contentStart = absPos + 1
+      node.forEach((child, relPos) => {
+        if (child.isText && child.text) {
+          chunks.push(child.text)
+          const base = contentStart + relPos
+          for (let i = 0; i < child.text.length; i += 1) {
+            posMap.push(base + i)
+            blockMap.push(blockId)
+          }
+        } else if (child.isInline && child.isLeaf) {
+          chunks.push('\ufffc')
+          posMap.push(contentStart + relPos)
+          blockMap.push(blockId)
+        }
+      })
+      return
+    }
+    if (node.isLeaf) return
+    const contentStart = absPos + 1
+    node.forEach((child, relPos) => {
+      walk(child, contentStart + relPos)
+    })
+  }
+  walk(topNode, topPos)
+
+  return { text: chunks.join(''), posMap, blockMap }
+}
+
 function indexDoc(doc: PmNode): IndexedDoc {
-  let text = ''
+  const cached = indexedDocCache.get(doc)
+  if (cached) return cached
+  const chunks: string[] = []
   const posMap: number[] = []
   const blockMap: string[] = []
   let hasTextblock = false
@@ -41,7 +138,7 @@ function indexDoc(doc: PmNode): IndexedDoc {
     const walk = (node: PmNode, absPos: number) => {
       if (node.isTextblock) {
         if (hasTextblock) {
-          text += '\n'
+          chunks.push('\n')
           posMap.push(SEP_POS)
           blockMap.push('')
         }
@@ -49,13 +146,14 @@ function indexDoc(doc: PmNode): IndexedDoc {
         const contentStart = absPos + 1
         node.forEach((child, relPos) => {
           if (child.isText && child.text) {
+            chunks.push(child.text)
+            const base = contentStart + relPos
             for (let i = 0; i < child.text.length; i += 1) {
-              text += child.text[i]!
-              posMap.push(contentStart + relPos + i)
+              posMap.push(base + i)
               blockMap.push(blockId)
             }
           } else if (child.isInline && child.isLeaf) {
-            text += '\ufffc'
+            chunks.push('\ufffc')
             posMap.push(contentStart + relPos)
             blockMap.push(blockId)
           }
@@ -71,7 +169,9 @@ function indexDoc(doc: PmNode): IndexedDoc {
     walk(topNode, topPos)
   })
 
-  return { text, posMap, blockMap }
+  const built = { text: chunks.join(''), posMap, blockMap }
+  indexedDocCache.set(doc, built)
+  return built
 }
 
 function charRangeToDocRange(indexed: IndexedDoc, start: number, end: number): { from: number; to: number; blockId: string } | null {
@@ -264,10 +364,60 @@ function buildUpdatedAnchor(indexed: IndexedDoc, start: number, end: number, pre
 
 export function resolveCommentAnchor(doc: PmNode, anchor: CommentAnchor | null | undefined): ResolvedCommentAnchor | null {
   if (!anchor || !anchor.quote) return null
+  const quote = anchor.quote
+
+  // Tier 0 (O(1) per-block fast path): when anchor.blockId hits an existing block and quote lives inside it,
+  // avoid indexing the entire 10k-block document!
+  if (anchor.blockId) {
+    const blockEntry = getBlockIndex(doc).get(anchor.blockId)
+    if (blockEntry) {
+      const localIndexed = indexSingleBlock(blockEntry.node, blockEntry.pos, anchor.blockId)
+      const localHits = allOccurrences(localIndexed.text, quote)
+      if (localHits.length > 0) {
+        let bestLocalIdx = localHits[0]!
+        if (localHits.length > 1) {
+          let bestScore = -Infinity
+          for (const idx of localHits) {
+            const s = scoreOccurrence(localIndexed, idx, quote.length, anchor)
+            if (s > bestScore) {
+              bestScore = s
+              bestLocalIdx = idx
+            }
+          }
+        }
+        const docRange = charRangeToDocRange(localIndexed, bestLocalIdx, bestLocalIdx + quote.length)
+        if (docRange) {
+          const globalStart = blockEntry.charOffset + bestLocalIdx
+          const isExact = globalStart === anchor.offset
+          const updated = isExact
+            ? undefined
+            : {
+                blockId: anchor.blockId,
+                quote,
+                originalQuote: anchor.originalQuote || quote,
+                prefix: localIndexed.text.slice(Math.max(0, bestLocalIdx - CONTEXT_LEN), bestLocalIdx) || anchor.prefix,
+                suffix:
+                  localIndexed.text.slice(
+                    bestLocalIdx + quote.length,
+                    Math.min(localIndexed.text.length, bestLocalIdx + quote.length + CONTEXT_LEN),
+                  ) || anchor.suffix,
+                offset: globalStart,
+              }
+          return {
+            from: docRange.from,
+            to: docRange.to,
+            blockId: anchor.blockId,
+            confidence: isExact ? 'exact-offset' : 'block-context',
+            ...(updated ? { updated } : {}),
+          }
+        }
+      }
+    }
+  }
+
   const indexed = indexDoc(doc)
   if (!indexed.text.length) return null
 
-  const quote = anchor.quote
   const sameBlock = (start: number) => Boolean(anchor.blockId && indexed.blockMap[start] === anchor.blockId)
 
   // Tier 1: exact offset + exact quote (O(1) fast path for both single-block and multi-block!)
