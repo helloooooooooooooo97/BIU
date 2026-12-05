@@ -2,7 +2,6 @@ export {
   S3BlobDriver,
   createPresignedGetUrl,
   signAwsV4Request,
-  parseListObjectsV2Xml,
   resolveS3Config,
   normalizeBlobKey,
   encodeRfc3986,
@@ -13,9 +12,8 @@ export {
 export {
   RedisRespClient,
   RedisPubSubClient,
-  RespParser,
   RedisReplyError,
-  encodeRespCommand,
+  createRedisOptions,
   parseRedisUrl,
   type RedisConnectionOptions,
   type ParsedRedisUrl,
