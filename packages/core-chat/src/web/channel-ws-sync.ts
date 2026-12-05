@@ -31,30 +31,100 @@ export function bindChannelRealtimeWithStore(
   snapshot?: { onMessage?: (type: string, handler: (payload: unknown) => void) => () => void },
 ): () => void {
   const offs: Array<() => void> = []
+
+  // rAF-batched queue for bursty channel/message & channel/typing WS frames
+  const queuedMessages: ChannelMessageView[] = []
+  const queuedTypings = new Map<string, { channelId: string; accountId: string; accountName: string; ts: number }>()
+  let messageBatchFrame: number | ReturnType<typeof setTimeout> | null = null
+
+  const cancelMessageBatchFrame = () => {
+    if (messageBatchFrame !== null) {
+      if (typeof cancelAnimationFrame === 'function' && typeof messageBatchFrame === 'number') {
+        cancelAnimationFrame(messageBatchFrame)
+      } else {
+        clearTimeout(messageBatchFrame)
+      }
+      messageBatchFrame = null
+    }
+  }
+
+  const flushQueuedMessagesAndTyping = () => {
+    cancelMessageBatchFrame()
+    if (queuedMessages.length === 0 && queuedTypings.size === 0) return
+    const messages = queuedMessages.splice(0, queuedMessages.length)
+    const typings = [...queuedTypings.values()]
+    queuedTypings.clear()
+    bridge.setState((prev) => {
+      let next = prev
+      for (const msg of messages) {
+        next = reduceChannelMessageUpsert(next, msg)
+        if (msg.senderType === 'account') {
+          const list = next.typingByChannel[msg.channelId]
+          if (list?.length && list.some((t) => t.accountId === msg.senderId)) {
+            next = {
+              ...next,
+              typingByChannel: {
+                ...next.typingByChannel,
+                [msg.channelId]: list.filter((t) => t.accountId !== msg.senderId),
+              },
+            }
+          }
+        }
+      }
+      if (typings.length > 0) {
+        const now = Date.now()
+        let typingByChannel = next.typingByChannel
+        for (const item of typings) {
+          const cur = (typingByChannel[item.channelId] ?? []).filter(
+            (t) => now - t.ts < 4500 && t.accountId !== item.accountId,
+          )
+          typingByChannel = {
+            ...typingByChannel,
+            [item.channelId]: [
+              ...cur,
+              { accountId: item.accountId, accountName: item.accountName, ts: item.ts },
+            ],
+          }
+        }
+        next = { ...next, typingByChannel }
+      }
+      return next
+    })
+  }
+
+  const scheduleMessageBatchFlush = () => {
+    if (messageBatchFrame !== null) return
+    messageBatchFrame =
+      typeof requestAnimationFrame === 'function'
+        ? requestAnimationFrame(flushQueuedMessagesAndTyping)
+        : setTimeout(flushQueuedMessagesAndTyping, 16)
+  }
+
+  const discardPendingBatches = () => {
+    cancelMessageBatchFrame()
+    queuedMessages.length = 0
+    queuedTypings.clear()
+  }
+
   offs.push(
-    onAppEvents(['biu:account-token', 'biu:workspace-profile'], () => {
+    onAppEvents(['biu:account-token', 'biu:workspace-profile', 'biu:workspace-switch'], () => {
+      discardPendingBatches()
       bridge.resetStore()
       bridge.reloadChannels()
     }),
   )
   if (snapshot?.onMessage) {
     offs.push(
+      snapshot.onMessage('ws/reconnect', () => {
+        bridge.reloadChannels()
+      }),
+    )
+    offs.push(
       snapshot.onMessage('channel/message', (payload) => {
         const msg = (payload as { message?: ChannelMessageView } | null)?.message
         if (!msg?.id) return
-        bridge.setState((prev) => {
-          const next = reduceChannelMessageUpsert(prev, msg)
-          if (msg.senderType !== 'account') return next
-          const list = next.typingByChannel[msg.channelId]
-          if (!list?.length || !list.some((t) => t.accountId === msg.senderId)) return next
-          return {
-            ...next,
-            typingByChannel: {
-              ...next.typingByChannel,
-              [msg.channelId]: list.filter((t) => t.accountId !== msg.senderId),
-            },
-          }
-        })
+        queuedMessages.push(msg)
+        scheduleMessageBatchFlush()
       }),
     )
     offs.push(
@@ -70,18 +140,13 @@ export function bindChannelRealtimeWithStore(
         const data = payload as { channelId?: string; accountId?: string; accountName?: string; ts?: number } | null
         if (!data?.channelId || !data.accountId) return
         const ts = Number(data.ts) || Date.now()
-        bridge.setState((prev) => {
-          const cur = (prev.typingByChannel[data.channelId!] ?? []).filter(
-            (t) => Date.now() - t.ts < 4500 && t.accountId !== data.accountId,
-          )
-          return {
-            ...prev,
-            typingByChannel: {
-              ...prev.typingByChannel,
-              [data.channelId!]: [...cur, { accountId: data.accountId!, accountName: data.accountName || data.accountId!, ts }],
-            },
-          }
+        queuedTypings.set(`${data.channelId}\0${data.accountId}`, {
+          channelId: data.channelId,
+          accountId: data.accountId,
+          accountName: data.accountName || data.accountId,
+          ts,
         })
+        scheduleMessageBatchFlush()
       }),
     )
     offs.push(
@@ -194,6 +259,7 @@ export function bindChannelRealtimeWithStore(
       }),
     )
     offs.push(() => {
+      flushQueuedMessagesAndTyping()
       flushQueuedRunEvents()
     })
   }

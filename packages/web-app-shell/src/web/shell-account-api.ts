@@ -1,5 +1,6 @@
+import { create } from 'zustand'
 import { readStorageString, removeStorageKey, writeStorageString } from '@biu/biu-ui/client-storage'
-import { emitAppEvent } from '@biu/biu-ui/app-events'
+import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
 import { apiFetch, ApiHttpError, registerApiRequestInterceptor } from '@biu/biu-ui/api-client'
 import { callApi, type CallApiOptions } from '@biu/biu-ui/typed-api'
 import { KeyedSingleflight, registerWorkspaceCache } from '@biu/biu-ui/cache'
@@ -9,7 +10,7 @@ import {
   type ContractBody,
   type ContractResponse,
 } from '@biu/types/api-contracts'
-import { clearWorkspaceId, readWorkspaceId } from './tenant-fetch.ts'
+import { clearWorkspaceId, readWorkspaceId, writeSessionWorkspaceId } from './tenant-fetch.ts'
 
 export const ACCOUNT_KEY = 'biu.account.token'
 /** 校验失败后的重试间隔（ms）：退避三次，覆盖 dev server 重启的窗口。 */
@@ -21,6 +22,22 @@ export type CollabWorkspace = {
   avatar?: string
   role: string
   location?: 'device' | 'cloud'
+  memberKind?: string
+}
+export type CloudAccountSummary = {
+  id: string
+  email?: string
+  name?: string
+  avatar?: string
+  origin?: string
+  active?: boolean
+}
+export type ShellAccountMe = {
+  id: string
+  email: string
+  name: string
+  avatar: string
+  online: boolean
 }
 export type CollabMember = { id: string; name: string; email?: string; avatar?: string; role: string }
 export type CollabPresence = { accountId: string; name: string; collection: string; recordId: string }
@@ -89,6 +106,7 @@ export function writeAccountToken(next: string) {
   else {
     removeStorageKey(ACCOUNT_KEY)
     clearWorkspaceId()
+    resetShellAccountStore()
   }
   if (typeof window !== 'undefined') emitAppEvent('biu:account-token', undefined)
 }
@@ -229,6 +247,50 @@ export async function getCloudStatusApi(
 
 const ACCOUNT_ME_HOLD_MS = 400
 const accountMeSingleflight = new KeyedSingleflight<string, Record<string, unknown>>()
+const shellAccountCoreSingleflight = new KeyedSingleflight<string, ShellAccountStoreState>()
+const shellAccountCloudSingleflight = new KeyedSingleflight<string, CloudAccountSummary[]>()
+
+export interface ShellAccountStoreState {
+  token: string
+  workspaceScopeKey: string
+  loaded: boolean
+  loading: boolean
+  cloudLoaded: boolean
+  workspaces: CollabWorkspace[]
+  activeWorkspaceId: string
+  activeLocation: 'device' | 'cloud' | null
+  me: ShellAccountMe | null
+  cloudAccounts: CloudAccountSummary[]
+}
+
+const INITIAL_SHELL_ACCOUNT_STATE: ShellAccountStoreState = {
+  token: '',
+  workspaceScopeKey: '',
+  loaded: false,
+  loading: false,
+  cloudLoaded: false,
+  workspaces: [],
+  activeWorkspaceId: '',
+  activeLocation: null,
+  me: null,
+  cloudAccounts: [],
+}
+
+export const useShellAccountStore = create<ShellAccountStoreState>(() => ({ ...INITIAL_SHELL_ACCOUNT_STATE }))
+
+let shellAccountStoreGen = 0
+
+function resolveLocationFromState(
+  workspaces: CollabWorkspace[],
+  activeWorkspaceId: string,
+  explicitLocation?: 'device' | 'cloud' | null,
+): 'device' | 'cloud' | null {
+  if (explicitLocation === 'cloud' || explicitLocation === 'device') return explicitLocation
+  const current = workspaces.find((w) => w.id === activeWorkspaceId) ?? workspaces[0]
+  if (current?.location === 'cloud') return 'cloud'
+  if (current?.location === 'device') return 'device'
+  return null
+}
 
 /** One in-flight GET /api/account/me for AuthGate and the workspace switcher. */
 export async function getAccountMe(token: string): Promise<Record<string, unknown>> {
@@ -241,11 +303,192 @@ export async function getAccountMe(token: string): Promise<Record<string, unknow
   )
 }
 
-export function resetAccountMeGet() {
-  accountMeSingleflight.clear()
+export function setShellAccountActiveWorkspace(workspaceId: string): void {
+  const nextId = workspaceId.trim()
+  if (!nextId) return
+  useShellAccountStore.setState((prev) => {
+    const nextLocation = resolveLocationFromState(prev.workspaces, nextId, null) ?? prev.activeLocation
+    if (prev.activeWorkspaceId === nextId && prev.activeLocation === nextLocation) return prev
+    return {
+      ...prev,
+      workspaceScopeKey: nextId,
+      activeWorkspaceId: nextId,
+      activeLocation: nextLocation,
+    }
+  })
 }
 
-registerWorkspaceCache('shell-account-me', resetAccountMeGet)
+export function patchShellAccountWorkspaceMeta(detail: {
+  workspaceId?: string
+  name?: string
+  avatar?: string
+}): void {
+  if (!detail?.workspaceId) return
+  useShellAccountStore.setState((prev) => {
+    let changed = false
+    const workspaces = prev.workspaces.map((row) => {
+      if (row.id !== detail.workspaceId) return row
+      const nextName = detail.name !== undefined ? detail.name : row.name
+      const nextAvatar = detail.avatar !== undefined ? detail.avatar : row.avatar
+      if (nextName === row.name && nextAvatar === row.avatar) return row
+      changed = true
+      return {
+        ...row,
+        ...(detail.name !== undefined ? { name: detail.name } : {}),
+        ...(detail.avatar !== undefined ? { avatar: detail.avatar } : {}),
+      }
+    })
+    return changed ? { ...prev, workspaces } : prev
+  })
+}
+
+export function resetShellAccountStore(): void {
+  shellAccountStoreGen += 1
+  shellAccountCoreSingleflight.clear()
+  shellAccountCloudSingleflight.clear()
+  useShellAccountStore.setState({ ...INITIAL_SHELL_ACCOUNT_STATE })
+}
+
+/**
+ * Unified singleflight loader for `/api/account/workspaces`, `/api/account/active`, `/api/account/me`,
+ * and optionally `/api/account/cloud`, shared by `ShellWorkspaceSwitcher`, `DataSidebar`,
+ * `useActiveWorkspaceLocation`, and `useActiveWorkspaceAvatar`.
+ */
+export async function refreshShellAccountStore(opts?: {
+  token?: string
+  fresh?: boolean
+  includeCloud?: boolean
+}): Promise<ShellAccountStoreState> {
+  const token = (opts?.token ?? readAccountToken()).trim()
+  if (!token) {
+    if (useShellAccountStore.getState().token || useShellAccountStore.getState().loaded) {
+      resetShellAccountStore()
+    }
+    return useShellAccountStore.getState()
+  }
+  const scopeWs = readWorkspaceId()
+  const flightKey = `${token}\0${scopeWs}`
+  const cur = useShellAccountStore.getState()
+  const coreReady = !opts?.fresh && cur.loaded && cur.token === token && cur.workspaceScopeKey === scopeWs
+
+  const loadCloud = async (): Promise<CloudAccountSummary[]> => {
+    if (!opts?.includeCloud) return useShellAccountStore.getState().cloudAccounts
+    const stateNow = useShellAccountStore.getState()
+    if (!opts?.fresh && stateNow.cloudLoaded && stateNow.token === token) {
+      return stateNow.cloudAccounts
+    }
+    const startGen = shellAccountStoreGen
+    return shellAccountCloudSingleflight.run(
+      token,
+      async () => {
+        const cloud = (await accountFetch(token, '/api/account/cloud').catch(() => ({}))) as {
+          accounts?: CloudAccountSummary[]
+        }
+        const accounts = Array.isArray(cloud.accounts) ? cloud.accounts : []
+        if (shellAccountStoreGen === startGen && readAccountToken().trim() === token) {
+          useShellAccountStore.setState({ cloudAccounts: accounts, cloudLoaded: true })
+        }
+        return accounts
+      },
+      { fresh: opts?.fresh, shareInflightWhenFresh: true, holdMs: ACCOUNT_ME_HOLD_MS },
+    )
+  }
+
+  const loadCore = async (): Promise<ShellAccountStoreState> => {
+    if (coreReady) return useShellAccountStore.getState()
+    const startGen = shellAccountStoreGen
+    return shellAccountCoreSingleflight.run(
+      flightKey,
+      async () => {
+        useShellAccountStore.setState((prev) => (prev.loading ? prev : { ...prev, loading: true }))
+        try {
+          const [listed, current, me] = await Promise.all([
+            accountFetch(token, '/api/account/workspaces') as Promise<{ workspaces?: CollabWorkspace[] }>,
+            accountFetch(token, '/api/account/active') as Promise<{
+              workspaceId?: string
+              location?: 'device' | 'cloud'
+            }>,
+            getAccountMe(token) as Promise<{
+              id?: string
+              email?: string
+              name?: string
+              avatar?: string
+              online?: boolean
+            }>,
+          ])
+          if (shellAccountStoreGen !== startGen) return useShellAccountStore.getState()
+          const workspaces = Array.isArray(listed.workspaces) ? listed.workspaces : []
+          const activeWorkspaceId = String(current.workspaceId ?? '').trim()
+          if (activeWorkspaceId) writeSessionWorkspaceId(activeWorkspaceId)
+          const activeLocation = resolveLocationFromState(workspaces, activeWorkspaceId, current.location ?? null)
+          const parsedMe: ShellAccountMe = {
+            id: String(me.id ?? ''),
+            email: String(me.email ?? ''),
+            name: String(me.name ?? ''),
+            avatar: String(me.avatar ?? ''),
+            online: me.online === true,
+          }
+          useShellAccountStore.setState((prev) => ({
+            ...prev,
+            token,
+            workspaceScopeKey: scopeWs,
+            loaded: true,
+            loading: false,
+            workspaces,
+            activeWorkspaceId,
+            activeLocation,
+            me: parsedMe,
+          }))
+          return useShellAccountStore.getState()
+        } catch {
+          if (shellAccountStoreGen === startGen) {
+            useShellAccountStore.setState((prev) => ({
+              ...prev,
+              token,
+              workspaceScopeKey: scopeWs,
+              loaded: true,
+              loading: false,
+              workspaces: [],
+            }))
+          }
+          return useShellAccountStore.getState()
+        }
+      },
+      { fresh: opts?.fresh, shareInflightWhenFresh: true, holdMs: ACCOUNT_ME_HOLD_MS },
+    )
+  }
+
+  if (opts?.includeCloud) {
+    await Promise.all([loadCore(), loadCloud()])
+    return useShellAccountStore.getState()
+  }
+  return loadCore()
+}
+
+export function ensureShellAccountStore(opts?: { includeCloud?: boolean }): Promise<ShellAccountStoreState> {
+  return refreshShellAccountStore({ includeCloud: opts?.includeCloud, fresh: false })
+}
+
+if (typeof window !== 'undefined') {
+  onAppEvent('biu:workspace-meta', (detail) => {
+    if (!detail?.workspaceId) {
+      void refreshShellAccountStore({ fresh: true })
+      return
+    }
+    patchShellAccountWorkspaceMeta(detail)
+  })
+}
+
+export function resetAccountMeGet() {
+  accountMeSingleflight.clear()
+  resetShellAccountStore()
+}
+
+registerWorkspaceCache('shell-account-me', () => {
+  accountMeSingleflight.clear()
+  shellAccountCoreSingleflight.clear()
+  shellAccountCloudSingleflight.clear()
+})
 
 const WORKSPACE_SWITCH_TIMEOUT_MS = 4000
 

@@ -84,6 +84,7 @@
     "dompurify": "^3.4.14",
     "highlight.js": "^11.12.0",
     "html-to-image": "^1.11.13",
+    "idb-keyval": "^6.3.0",
     "katex": "^0.16.22",
     "lowlight": "^3.3.0",
     "marked": "^18.0.10",
@@ -91,6 +92,7 @@
     "react": "^19.1.1",
     "react-dom": "^19.1.1",
     "react-router-dom": "^7.18.2",
+    "web-vitals": "^6.2.3",
     "ws": "^8.18.3",
     "zustand": "^5.0.15"
   },

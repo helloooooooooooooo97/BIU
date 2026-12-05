@@ -10,6 +10,7 @@ import * as uiHub from './index.ts'
 import { emitAppEvent } from '@biu/biu-ui/app-events'
 import { resetWorkspaceEndpoint, setWorkspaceEndpoint } from '@biu/biu-ui/workspace-transport'
 import {
+  ensureStorePluginGlobals,
   importRuntimeWebModule,
   isRuntimeWebModule,
   isStoreWebPlugin,
@@ -206,7 +207,11 @@ test('runtimeWebPlugin keeps inject when default is apply', () => {
   assert.equal(plugin.apply, apply)
 })
 
-test('ui-hub exposes shared runtime globals and unloads disabled plugins before loading new ones', async () => {
+test('ui-hub exposes React globals eagerly, loads BiuUi/ReUI lazily for store plugins, and unloads disabled plugins before loading new ones', async () => {
+  const g = globalThis as Record<string, unknown>
+  delete g.BiuUi
+  delete g.ReUI
+
   const ctx = new Context()
   await ctx.plugin(slots)
   await ctx.plugin(snapshot)
@@ -249,13 +254,17 @@ test('ui-hub exposes shared runtime globals and unloads disabled plugins before 
     while (Date.now() < mountDeadline && !timeline.includes('mount:a')) {
       await new Promise((resolve) => setTimeout(resolve, 15))
     }
-    const g = globalThis as Record<string, unknown>
     assert.ok(g.React, 'exposes React global for store plugins')
     assert.ok(g.ReactDOM, 'exposes ReactDOM global for store plugins')
     assert.ok(g.ReactJSXRuntime, 'exposes ReactJSXRuntime global for store plugins')
-    assert.ok(g.BiuUi, 'exposes BiuUi global for store plugins')
-    assert.ok(g.ReUI, 'exposes ReUI global for store plugins')
+    assert.equal(g.BiuUi, undefined, 'must NOT eagerly load BiuUi barrel during core boot')
+    assert.equal(g.ReUI, undefined, 'must NOT eagerly load ReUI barrel during core boot')
     assert.deepEqual(timeline, ['mount:a'])
+
+    // Lazy store plugin global hydration populates BiuUi & ReUI on demand
+    await ensureStorePluginGlobals()
+    assert.ok(g.BiuUi, 'lazily exposes BiuUi global before loading store plugins')
+    assert.ok(g.ReUI, 'lazily exposes ReUI global before loading store plugins')
 
     // Disable test-a and enable test-b in one snapshot update
     currentPlugins = [plugin('test-a', false, keyA), plugin('test-b', true, keyB)]
