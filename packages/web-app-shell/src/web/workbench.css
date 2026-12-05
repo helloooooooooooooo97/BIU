@@ -691,8 +691,10 @@ html:not(.dark) .inspector-split-leaf:not(.is-focused) .inspector-crumb-tab.is-a
   border-radius: 7px;
   background: transparent;
   color: var(--biu-color-text);
-  font: inherit;
+  font-family: inherit;
   font-size: 12.5px;
+  font-weight: var(--biu-font-weight-regular, 400);
+  line-height: 1.4;
   text-align: left;
   cursor: pointer;
   outline: none;
@@ -734,6 +736,8 @@ html:not(.dark) .inspector-split-leaf:not(.is-focused) .inspector-crumb-tab.is-a
   flex-direction: column;
   gap: 1px;
   min-width: 0;
+  max-width: none;
+  max-height: none;
   width: 100%;
   margin: 0;
   padding: 0;
@@ -741,6 +745,11 @@ html:not(.dark) .inspector-split-leaf:not(.is-focused) .inspector-crumb-tab.is-a
   border-radius: 0;
   background: transparent;
   box-shadow: none;
+  overflow: visible;
+  font-size: 12.5px;
+  font-weight: var(--biu-font-weight-regular, 400);
+  line-height: 1.4;
+  animation: none;
 }
 
 .inspector-pane-layout-prefs .fsdb-layout-menu.is-anchored .fsdb-layout-row,
@@ -758,10 +767,10 @@ html:not(.dark) .inspector-split-leaf:not(.is-focused) .inspector-crumb-tab.is-a
   border-radius: 7px;
   background: transparent;
   color: var(--biu-color-text);
-  font: inherit;
+  font-family: inherit;
   font-size: 12.5px;
   font-weight: var(--biu-font-weight-regular, 400);
-  line-height: inherit;
+  line-height: 1.4;
   text-align: left;
 }
 
@@ -806,15 +815,16 @@ html:not(.dark) .inspector-split-leaf:not(.is-focused) .inspector-crumb-tab.is-a
   display: grid;
   place-items: center;
   min-width: 34px;
-  height: 22px;
+  height: 20px;
   padding: 0 7px;
   border: 0;
   border-radius: 6px;
   background: transparent;
   color: var(--biu-color-text-muted);
-  font: inherit;
-  font-size: 12px;
+  font-family: inherit;
+  font-size: 12.5px;
   font-weight: var(--biu-font-weight-regular, 400);
+  line-height: 1;
   cursor: pointer;
 }
 
@@ -826,7 +836,7 @@ html:not(.dark) .inspector-split-leaf:not(.is-focused) .inspector-crumb-tab.is-a
 .inspector-pane-layout-prefs .fsdb-layout-menu.is-anchored .fsdb-layout-opt.is-active {
   background: var(--biu-color-bg-hover);
   color: var(--biu-color-text);
-  font-weight: var(--biu-font-weight-medium);
+  font-weight: var(--biu-font-weight-regular, 400);
 }
 
 .inspector-pane-layout-prefs .fsdb-group-switch {
