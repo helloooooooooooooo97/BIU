@@ -139,6 +139,86 @@ export type AccessPolicyHost = {
   deviceWorkspace(): boolean
 }
 
+export type CacheableActor = NonNullable<ReturnType<AuthorizationService['currentActor']>>
+
+function canonicalActorScopeKey(raw: unknown): string {
+  if (!raw || typeof raw !== 'object') return ''
+  const scope = raw as {
+    allowedCollections?: string[] | null
+    allowedViews?: string[] | null
+    maxRole?: string
+    expiresAt?: number | null
+    revokedAt?: number | null
+  }
+  return JSON.stringify({
+    c: Array.isArray(scope.allowedCollections)
+      ? [...scope.allowedCollections].sort()
+      : (scope.allowedCollections ?? null),
+    v: Array.isArray(scope.allowedViews) ? [...scope.allowedViews].sort() : (scope.allowedViews ?? null),
+    r: String(scope.maxRole ?? ''),
+    e: scope.expiresAt ?? null,
+    x: scope.revokedAt ?? null,
+  })
+}
+
+function canonicalRoomContextKey(raw: unknown): string {
+  if (!raw || typeof raw !== 'object') return ''
+  const room = raw as {
+    channelId?: string
+    denyPersonal?: boolean
+    hasExternalMember?: boolean
+    audienceAccountIds?: string[]
+  }
+  return JSON.stringify({
+    ch: String(room.channelId ?? ''),
+    dp: Boolean(room.denyPersonal),
+    ext: Boolean(room.hasExternalMember),
+    aud: Array.isArray(room.audienceAccountIds) ? [...room.audienceAccountIds].sort() : null,
+  })
+}
+
+/**
+ * 构建无碰撞的 Actor 缓存键：覆盖 actor.type、accountId、sessionId/credentialId/shareTokenId、
+ * delegatedBy、invokerId、规范化 scope 与规范化 roomContext（含 denyPersonal、排序后的 audienceAccountIds、hasExternalMember）。
+ */
+export function actorCacheKey(actor: CacheableActor | null | undefined): string {
+  if (!actor) return 'anon'
+  const rec = actor as unknown as Record<string, unknown>
+  const scopePart = canonicalActorScopeKey(rec.scope)
+  const roomPart = canonicalRoomContextKey(rec.roomContext)
+  if (actor.type === 'account' && !scopePart && !roomPart) {
+    return `acc:${actor.accountId}`
+  }
+  const sessionId = String(rec.sessionId ?? '')
+  const credentialId = String(rec.credentialId ?? '')
+  const shareTokenId = String(rec.shareTokenId ?? '')
+  const legacyActorId = String(rec.actorId ?? '')
+  const delegatedBy = String(rec.delegatedBy ?? '')
+  const invokerId = String(rec.invokerId ?? '')
+  return `${actor.type}:${JSON.stringify([
+    String(actor.accountId ?? ''),
+    sessionId,
+    credentialId,
+    shareTokenId,
+    legacyActorId,
+    delegatedBy,
+    invokerId,
+    scopePart,
+    roomPart,
+  ])}`
+}
+
+/**
+ * 委托或受限 Actor（agent / mcp / public-link，或显式携带 scope / roomContext 的 Actor）
+ * 每次查询可能受动态 actor_scopes、过期时间或群聊 RoomFloor 约束，跳过跨请求共享读缓存。
+ */
+export function shouldBypassActorReadCache(actor: CacheableActor | null | undefined): boolean {
+  if (!actor) return false
+  if (actor.type !== 'account') return true
+  const rec = actor as unknown as Record<string, unknown>
+  return Boolean(rec.scope || rec.roomContext)
+}
+
 const DEFAULT_CACHE_CAPACITY = 2048
 
 type PushdownAuthzSnapshot = {
@@ -287,9 +367,7 @@ export class DatabaseAccessPolicy {
   }
 
   private actorCacheKey(actor: NonNullable<ReturnType<AuthorizationService['currentActor']>>): string {
-    const rec = actor as unknown as Record<string, unknown>
-    if (actor.type === 'account') return `acc:${actor.accountId}`
-    return `${actor.type}:${actor.accountId}:${String(rec.actorId ?? '')}:${String(rec.delegatedBy ?? '')}:${String(rec.invokerId ?? '')}`
+    return actorCacheKey(actor)
   }
 
   /**
@@ -318,8 +396,9 @@ export class DatabaseAccessPolicy {
 
     const sharesVer = typeof this.host.shares?.mutationVersion === 'function' ? this.host.shares.mutationVersion() : -1
     const device = this.host.deviceWorkspace()
+    const bypassCache = shouldBypassActorReadCache(actor)
     const snapKey = `${actor.workspaceId}\t${collection}\t${this.actorCacheKey(actor)}`
-    let snapshot = this.pushdownAuthzCache.get(snapKey)
+    let snapshot = bypassCache ? undefined : this.pushdownAuthzCache.get(snapKey)
     if (snapshot && device && snapshot.sharesVersion !== sharesVer) {
       snapshot = undefined
     }
@@ -381,7 +460,9 @@ export class DatabaseAccessPolicy {
           sharesVersion: sharesVer,
           filteredCache: new Map(),
         }
-        this.pushdownAuthzCache.set(snapKey, snapshot)
+        if (!bypassCache) {
+          this.pushdownAuthzCache.set(snapKey, snapshot)
+        }
       } finally {
         authorization.releaseCollection(actor.workspaceId, collection, actor.accountId)
       }

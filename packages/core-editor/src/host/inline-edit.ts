@@ -82,6 +82,10 @@ export function formatInlineEditSessionUserText(input: InlineEditInput) {
   return `${header}\n\n${quoted}`
 }
 
+function inlineEditHttpError(message: string, status: number): Error & { status: number } {
+  return Object.assign(new Error(message), { status })
+}
+
 export async function runInlineEdit(ctx: Context, input: InlineEditInput, opts?: RunInlineEditOptions) {
   const instruction = String(input.instruction ?? '').trim()
   if (!instruction) throw new Error('请输入修改指令')
@@ -93,15 +97,49 @@ export async function runInlineEdit(ctx: Context, input: InlineEditInput, opts?:
   const sessionId = String(input.sessionId ?? '').trim() || undefined
   if (getRuntimePolicy().authzMode === 'rbac') {
     const accountId = currentAccountId().trim()
-    if (!accountId) throw new Error('需要登录后才能使用原地编辑')
+    if (!accountId) throw inlineEditHttpError('需要登录后才能使用原地编辑', 401)
     if (sessionId) {
-      const store = getAccountPort(ctx)?.store
-      const readable = Boolean(store?.canReadRecord?.('/agents', sessionId))
+      const account = getAccountPort(ctx)
+      const store = account?.store as
+        | (NonNullable<ReturnType<typeof getAccountPort>>['store'] & {
+            canUpdateRecord?: (collection: string, recordId: string) => boolean
+            authorization?: NonNullable<ReturnType<typeof getAccountPort>>['authorization']
+          })
+        | undefined
+      const authorization = account?.authorization ?? store?.authorization
       const tenant = store?.tenantForRecord?.('/agents', sessionId)
       const requestWs = currentRequestWorkspaceId().trim()
       const workspaceMismatch = Boolean(tenant?.workspaceId && requestWs && tenant.workspaceId !== requestWs)
-      if (!readable || workspaceMismatch) {
-        throw new Error('无权访问目标会话')
+
+      let writable = false
+      if (typeof store?.canUpdateRecord === 'function') {
+        writable = Boolean(store.canUpdateRecord('/agents', sessionId))
+      } else if (authorization?.authorize) {
+        const workspaceId = requestWs || tenant?.workspaceId || String(store?.activeWorkspaceId?.() ?? '').trim()
+        const actor =
+          authorization.currentActor?.() ??
+          (workspaceId ? ({ type: 'account', accountId, workspaceId } as const) : null)
+        writable = Boolean(
+          actor &&
+            workspaceId &&
+            authorization.authorize(actor, 'resource:update', {
+              type: 'record',
+              workspaceId,
+              collection: '/agents',
+              recordId: sessionId,
+            }).allowed,
+        )
+      } else {
+        // Fallback for lightweight stores without canUpdateRecord/authorization: require ownership, never read-only viewer access
+        writable = Boolean(
+          store?.canReadRecord?.('/agents', sessionId) &&
+            tenant?.accountId &&
+            tenant.accountId === accountId,
+        )
+      }
+
+      if (!writable || workspaceMismatch) {
+        throw inlineEditHttpError('无权访问目标会话（需要编辑权限）', 403)
       }
     }
   }

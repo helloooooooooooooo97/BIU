@@ -1,3 +1,4 @@
+import { BoundedMap } from '@biu/biu-ui/cache'
 import {
   biuSqlitePath,
   dataHome,
@@ -53,7 +54,7 @@ import { matchActionWhen } from '../shared/fields.ts'
 export { matchActionWhen }
 import { dataCollection, isDataOverviewSource } from './data-collection.ts'
 import { type SharedViewDef } from '../share-view-match.ts'
-import { FileSystemAssets, collectAssetNames, assetNamesFromMarkdown, assetNamesFromHtml } from './assets-store.ts'
+import { FileSystemAssets, collectAssetNames, assetNamesFromMarkdown, assetNamesFromHtml, isHashedAssetName } from './assets-store.ts'
 import { tagsCollection, parseStampRecordId } from './tags-collection.ts'
 import { trashCollection } from './trash-collection.ts'
 import { runWorkspaceAssetGc } from './asset-gc-run.ts'
@@ -165,6 +166,7 @@ export class DatabaseService extends Service implements Database {
   private readonly queryEngine: DatabaseQueryEngine
   private readonly contentService: DatabaseContentRevisions
   private readonly mutationEngine: DatabaseMutationEngine
+  private readonly recentAssetUploaders = new BoundedMap<string, { accountId: string; workspaceId: string }>(2048)
   private batchBumpDepth = 0
   private boundAuth?: AuthorizationService
   private unbindAuth?: () => void
@@ -638,6 +640,18 @@ export class DatabaseService extends Service implements Database {
     this.assertLiveRecord(spec, record.id, action, record)
   }
 
+  rememberAssetUploader(name: string) {
+    const file = String(name ?? '').trim()
+    if (!file) return
+    const authorization = this.authorization()
+    const actor = authorization?.currentActor()
+    const accountId = actor?.accountId || currentAccountId()
+    const workspaceId = actor?.workspaceId || resolveScopedWorkspaceId(this.ctx)
+    if (accountId && workspaceId) {
+      this.recentAssetUploaders.set(file, { accountId, workspaceId })
+    }
+  }
+
   requireAsset(name: string, action: 'resource:read' | 'resource:update') {
     const authorization = this.authorization()
     if (!authorization) return
@@ -654,13 +668,30 @@ export class DatabaseService extends Service implements Database {
       return authorization.authorize(actor, action, resource).allowed
     })
     if (allowed) return
-    if (action === 'resource:update' && refs.length === 0) {
-      authorization.requireCurrent('resource:create', {
-        type: 'collection',
-        workspaceId: actor.workspaceId,
-        collection: PAGES_COLLECTION_PATH,
-      })
-      return
+    if (refs.length === 0) {
+      const uploader = this.recentAssetUploaders.get(name)
+      if (action === 'resource:read') {
+        if (uploader && uploader.workspaceId === actor.workspaceId && uploader.accountId === actor.accountId) {
+          return
+        }
+        throw new Error('permission denied: INSUFFICIENT_PERMISSION')
+      }
+      if (action === 'resource:update') {
+        if (
+          !isHashedAssetName(name) &&
+          uploader &&
+          uploader.workspaceId === actor.workspaceId &&
+          uploader.accountId !== actor.accountId
+        ) {
+          throw new Error('permission denied: INSUFFICIENT_PERMISSION')
+        }
+        authorization.requireCurrent('resource:create', {
+          type: 'collection',
+          workspaceId: actor.workspaceId,
+          collection: PAGES_COLLECTION_PATH,
+        })
+        return
+      }
     }
     throw new Error('permission denied: INSUFFICIENT_PERMISSION')
   }
@@ -670,8 +701,28 @@ export class DatabaseService extends Service implements Database {
     await this.requirePath(path, action)
     const authorization = this.authorization()
     if (!authorization) return
+    const actor = authorization.currentActor()
+    if (!actor) throw new Error('permission denied: UNAUTHENTICATED')
     const refs = this.tags.recordsReferencingAsset(name)
-    if (refs.length === 0) return
+    if (refs.length === 0) {
+      const uploader = this.recentAssetUploaders.get(name)
+      if (action === 'resource:update') {
+        if (
+          !isHashedAssetName(name) &&
+          uploader &&
+          uploader.workspaceId === actor.workspaceId &&
+          uploader.accountId !== actor.accountId
+        ) {
+          throw new Error('permission denied: INSUFFICIENT_PERMISSION')
+        }
+        return
+      }
+      // 严禁凭任意自有页面的 resource:read 越权读取未关联（孤儿/已移除）附件；仅允许同空间上传者读取刚上传的未落库附件
+      if (uploader && uploader.workspaceId === actor.workspaceId && uploader.accountId === actor.accountId) {
+        return
+      }
+      throw new Error('permission denied: INSUFFICIENT_PERMISSION')
+    }
     const parts = splitPath(path)
     if (parts.length === 2) {
       const collection = normalizeCollectionPath(`/${parts[0]}`)
@@ -732,11 +783,48 @@ export class DatabaseService extends Service implements Database {
     )
   }
 
+  resolveBroadcastPrivacy(path?: string): { privateOnly: boolean; accountId: string } {
+    const accountId = currentAccountId()
+    if (this.deviceWorkspace() || !this.authorization()) {
+      return { privateOnly: false, accountId }
+    }
+    const clean = String(path ?? '').trim()
+    if (!clean) return { privateOnly: false, accountId }
+    const parts = splitPath(clean)
+    if (parts.length < 2) return { privateOnly: false, accountId }
+    const collection = normalizeCollectionPath(`/${parts[0]}`)
+    const recordId = parts.slice(1).join('/')
+    const vis = this.deltaBroadcastVisibility(collection, recordId)
+    if (vis === 'private' || (vis === 'fallback' && this.access.ownershipOf(collection, recordId) === 'personal')) {
+      const ownerId = accountId || this.access.recordOwner(collection, recordId)
+      return { privateOnly: true, accountId: ownerId }
+    }
+    return { privateOnly: false, accountId }
+  }
+
+  resolveAssetBroadcastPrivacy(name: string, path?: string): { privateOnly: boolean; accountId: string } {
+    if (path) return this.resolveBroadcastPrivacy(path)
+    const accountId = currentAccountId()
+    if (this.deviceWorkspace() || !this.authorization()) {
+      return { privateOnly: false, accountId }
+    }
+    const refs = this.tags.recordsReferencingAsset(name)
+    if (refs.length === 0) {
+      return { privateOnly: true, accountId }
+    }
+    const allPrivate = refs.every((ref) => this.resolveBroadcastPrivacy(`${ref.collection}/${ref.record_id}`).privateOnly)
+    return { privateOnly: allPrivate, accountId }
+  }
+
   notifyContent(path: string, version?: number) {
     // visibleCache 不保存 Markdown 正文，自动保存正文无需清空全空间列表缓存
     const workspaceId = resolveScopedWorkspaceId(this.ctx)
     const originClientId = currentOriginClientId()
-    const base = databaseChannelPayload('content', { path })
+    const { privateOnly, accountId } = this.resolveBroadcastPrivacy(path)
+    const base = databaseChannelPayload('content', {
+      path,
+      ...(privateOnly ? { private: true } : {}),
+    })
     const payload =
       originClientId || (typeof version === 'number' && Number.isInteger(version) && version > 0)
         ? {
@@ -745,7 +833,7 @@ export class DatabaseService extends Service implements Database {
             ...(typeof version === 'number' && Number.isInteger(version) && version > 0 ? { version } : {}),
           }
         : base
-    broadcastDatabaseEvent(this.ctx, DATABASE_CHANNEL, payload, workspaceId || undefined)
+    broadcastDatabaseEvent(this.ctx, DATABASE_CHANNEL, payload, workspaceId || undefined, accountId || undefined)
   }
 
   private collapseBumpPaths(paths: Set<string>): string[] {
@@ -879,12 +967,18 @@ export class DatabaseService extends Service implements Database {
                 )
               }
             } else {
+              const targetPrivacy = targetPath !== col ? this.resolveBroadcastPrivacy(targetPath) : null
               broadcastDatabaseEvent(
                 this.ctx,
                 DATABASE_CHANNEL,
-                withOrigin(databaseChannelPayload('records', { path: targetPath })),
+                withOrigin(
+                  databaseChannelPayload('records', {
+                    path: targetPath,
+                    ...(targetPrivacy?.privateOnly ? { private: true } : {}),
+                  }),
+                ),
                 tenant.workspaceId || undefined,
-                tenant.accountId || undefined,
+                (targetPrivacy?.privateOnly ? targetPrivacy.accountId || tenant.accountId : tenant.accountId) || undefined,
               )
             }
             if (

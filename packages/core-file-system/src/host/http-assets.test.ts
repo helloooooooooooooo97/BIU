@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context, Service } from 'cordis'
 import type { RouteContext, RouteHandler } from '@biu/types/http'
+import { openAndMigrateBiu, runWithAccount, runWithRequestWorkspace } from '@biu/host-plugin-loader/data-dir'
+import { CollabStore } from '@biu/host-account/store'
 import { registerDatabaseHttpRoutes } from './http-routes.ts'
 import { DatabaseService } from './index.ts'
 import { SavedViewsStore } from './saved-views.ts'
@@ -69,6 +71,257 @@ test('legacy and current attachment routes share authorization, references and E
     assert.equal(attachment?.storage, 'name')
     const ref = db.tags.ensure().prepare('SELECT * FROM content_refs WHERE collection = ? AND record_id = ? AND name = ?').get('/pages', 'p1', 'drawing.json')
     assert.ok(ref)
+  } finally {
+    await ctx.fiber.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('private notifyContent and private asset uploads broadcast private:true with owner accountId; unreferenced asset reads are blocked for non-uploaders', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'http-assets-acl-'))
+  const sqlite = openAndMigrateBiu(':memory:')
+  const collab = new CollabStore(sqlite)
+  const ada = collab.register('Ada', Date.now(), 'secret1', 'ada-assets@example.com')
+  const bob = collab.register('Bob', Date.now(), 'secret1', 'bob-assets@example.com')
+  const ws = collab.createWorkspace(ada.id, 'Cloud WS')
+  collab.addMemberByEmail(ada.id, ws.id, bob.email)
+
+  const ctx = new Context()
+  const handlers = new Map<string, RouteHandler>()
+  const broadcasts: Array<{ type: string; payload: Record<string, unknown>; workspaceId?: string; accountId?: string }> = []
+  class Http extends Service {
+    constructor() {
+      super(ctx, 'http')
+    }
+    route(method: string, path: string, handler: RouteHandler) {
+      handlers.set(`${method} ${path}`, handler)
+    }
+    broadcast(type: string, payload: Record<string, unknown>, workspaceId?: string, accountId?: string) {
+      broadcasts.push({ type, payload, workspaceId, accountId })
+    }
+  }
+  new Http()
+  ctx.provide('account')
+  ctx.set('account', {
+    store: collab,
+    authorization: collab.authorization,
+    workspaceLocation: () => 'cloud',
+  } as never)
+
+  const db = new DatabaseService(ctx)
+  db.tags.open(':memory:')
+  const pages = [
+    { id: 'priv-ada', title: 'Ada Secret' },
+    { id: 'ws-shared', title: 'Team Doc' },
+    { id: 'priv-bob', title: 'Bob Own Page' },
+  ]
+  db.register({
+    id: 'pages',
+    path: '/pages',
+    schema: { fields: { id: { type: 'string' }, title: { type: 'string', writable: true } } },
+    list: () => pages,
+    get: (id) => pages.find((p) => p.id === id) ?? null,
+  })
+
+  runWithAccount(ada.id, () =>
+    runWithRequestWorkspace(ws.id, () => {
+      collab.attach(ws.id, '/pages', 'priv-ada', 1, { accessMode: 'private' })
+      collab.attach(ws.id, '/pages', 'ws-shared', 2, { accessMode: 'members', memberDefaultRole: 'editor' })
+    }),
+  )
+  runWithAccount(bob.id, () =>
+    runWithRequestWorkspace(ws.id, () => {
+      collab.attach(ws.id, '/pages', 'priv-bob', 3, { accessMode: 'private' })
+    }),
+  )
+
+  const assets = new FileSystemAssets(root)
+  registerDatabaseHttpRoutes(ctx, db, {
+    savedViews: new SavedViewsStore(),
+    shares: db.shares,
+    tags: db.tags,
+    assets,
+    activeDataLocation: () => 'cloud',
+  })
+
+  const callAsset = async (
+    accountId: string,
+    method: string,
+    routeKey: string,
+    name: string,
+    body = '',
+    resource = '',
+  ) => {
+    const result = { status: 0, headers: {} as Record<string, string>, body: undefined as unknown }
+    const route = {
+      params: { name },
+      query: new URLSearchParams(resource ? { path: resource } : {}),
+      req: { headers: {} },
+      res: {
+        writeHead(status: number, headers: Record<string, string>) {
+          result.status = status
+          result.headers = headers
+        },
+        end(value: unknown) {
+          result.body = value
+        },
+      },
+      bytes: async () => Buffer.from(body),
+      send(status: number, value: unknown) {
+        result.status = status
+        result.body = value
+      },
+    } as unknown as RouteContext
+    const handler = handlers.get(`${method} ${routeKey}`)
+    assert.ok(handler, `missing route ${method} ${routeKey}`)
+    await runWithAccount(accountId, () => runWithRequestWorkspace(ws.id, () => handler(route)))
+    return result
+  }
+
+  try {
+    // 1. notifyContent on private page MUST carry private:true and Ada's accountId
+    runWithAccount(ada.id, () =>
+      runWithRequestWorkspace(ws.id, () => {
+        db.notifyContent('/pages/priv-ada', 5)
+        db.notifyContent('/pages/ws-shared', 2)
+      }),
+    )
+    const contentEvents = broadcasts.filter((b) => b.payload.scope === 'content')
+    assert.equal(contentEvents.length, 2)
+    assert.equal(contentEvents[0]!.payload.path, '/pages/priv-ada')
+    assert.equal(contentEvents[0]!.payload.private, true)
+    assert.equal(contentEvents[0]!.accountId, ada.id)
+    assert.equal(contentEvents[0]!.workspaceId, ws.id)
+    assert.equal(contentEvents[1]!.payload.path, '/pages/ws-shared')
+    assert.equal(contentEvents[1]!.payload.private, undefined)
+
+    // 2. Asset uploads onto private page MUST broadcast private:true + Ada's accountId (both /file/:name and /file/hash/:name)
+    const hashName = `${'ab'.repeat(32)}.png`
+    const putPrivDoc = await callAsset(ada.id, 'PUT', '/api/db/file/:name', 'secret-doc.json', '{"secret":1}', '/pages/priv-ada')
+    assert.equal(putPrivDoc.status, 200)
+    const putPrivHash = await callAsset(ada.id, 'PUT', '/api/db/file/hash/:name', hashName, 'png-bytes', '/pages/priv-ada')
+    assert.equal(putPrivHash.status, 200)
+    const putWsDoc = await callAsset(ada.id, 'PUT', '/api/db/file/:name', 'team-doc.json', '{"team":1}', '/pages/ws-shared')
+    assert.equal(putWsDoc.status, 200)
+
+    const assetEvents = broadcasts.filter((b) => b.payload.scope === 'asset')
+    assert.equal(assetEvents.length, 3)
+    assert.equal(assetEvents[0]!.payload.private, true)
+    assert.equal(assetEvents[0]!.accountId, ada.id)
+    assert.equal(assetEvents[1]!.payload.private, true)
+    assert.equal(assetEvents[1]!.accountId, ada.id)
+    assert.equal(assetEvents[2]!.payload.private, undefined)
+
+    // 3. Unreferenced orphan asset on disk CANNOT be read by Bob passing his own page ?path=/pages/priv-bob
+    await assets.writeDoc('orphan-secret.json', Buffer.from('{"classified":true}'))
+    const bobOrphanRead = await callAsset(bob.id, 'GET', '/api/db/file/:name', 'orphan-secret.json', '', '/pages/priv-bob')
+    assert.equal(bobOrphanRead.status, 404, 'Bob must NOT read unreferenced orphan asset using his own page path')
+    await assert.rejects(
+      () =>
+        runWithAccount(bob.id, () =>
+          runWithRequestWorkspace(ws.id, () => db.requireAssetForPath('orphan-secret.json', '/pages/priv-bob', 'resource:read')),
+        ),
+      /permission denied/,
+    )
+
+    // 4. Freshly uploaded legacy unreferenced asset by Ada is readable by Ada, NOT by Bob
+    const adaLegacyPut = await callAsset(ada.id, 'PUT', '/api/page/file/:name', 'ada-fresh.json', '{"fresh":1}', '')
+    assert.equal(adaLegacyPut.status, 200)
+    const adaFreshRead = await callAsset(ada.id, 'GET', '/api/db/file/:name', 'ada-fresh.json', '', '/pages/priv-ada')
+    assert.equal(adaFreshRead.status, 200)
+    assert.equal(String(adaFreshRead.body), '{"fresh":1}')
+    const bobFreshRead = await callAsset(bob.id, 'GET', '/api/db/file/:name', 'ada-fresh.json', '', '/pages/priv-bob')
+    assert.equal(bobFreshRead.status, 404, 'Bob must NOT read Ada freshly uploaded unreferenced asset')
+
+    // 5. Workspace-shared linked asset IS readable by Bob via /pages/ws-shared
+    const bobTeamRead = await callAsset(bob.id, 'GET', '/api/db/file/:name', 'team-doc.json', '', '/pages/ws-shared')
+    assert.equal(bobTeamRead.status, 200)
+    assert.equal(String(bobTeamRead.body), '{"team":1}')
+  } finally {
+    await ctx.fiber.dispose()
+    sqlite.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('GET /api/db/shares skips unreadable shares without destructively revoking them from the store', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'http-shares-get-'))
+  const ctx = new Context()
+  const handlers = new Map<string, RouteHandler>()
+  class Http extends Service {
+    constructor() {
+      super(ctx, 'http')
+    }
+    route(method: string, path: string, handler: RouteHandler) {
+      handlers.set(`${method} ${path}`, handler)
+    }
+    broadcast() {}
+  }
+  new Http()
+
+  const db = new DatabaseService(ctx)
+  db.tags.open(':memory:')
+  db.register({
+    id: 'pages',
+    path: '/pages',
+    schema: { fields: { id: { type: 'string' }, title: { type: 'string', writable: true } } },
+    list: () => [{ id: 'p1', title: 'Doc 1' }],
+    get: (id) => (id === 'p1' ? { id: 'p1', title: 'Doc 1' } : null),
+  })
+  registerDatabaseHttpRoutes(ctx, db, {
+    savedViews: new SavedViewsStore(),
+    shares: db.shares,
+    tags: db.tags,
+    assets: new FileSystemAssets(root),
+    activeDataLocation: () => 'device',
+  })
+
+  try {
+    const created = db.shares.upsert({ kind: 'record', collection: '/pages', recordId: 'p1', allowCopy: false })
+    assert.ok(db.shares.get(created.token))
+
+    // Simulate transient db.read failure during GET /api/db/shares
+    const origRead = db.read.bind(db)
+    db.read = (async () => {
+      throw new Error('transient read error')
+    }) as typeof db.read
+
+    const sent: { status: number; body: unknown } = { status: 0, body: null }
+    const handler = handlers.get('GET /api/db/shares')
+    assert.ok(handler)
+    await handler({
+      params: {},
+      query: new URLSearchParams(),
+      req: { headers: { host: 'localhost:3000' } },
+      res: {},
+      send(status: number, body: unknown) {
+        sent.status = status
+        sent.body = body
+      },
+    } as unknown as RouteContext)
+
+    assert.equal(sent.status, 200)
+    assert.deepEqual(sent.body, { shares: [] })
+    assert.ok(
+      db.shares.get(created.token),
+      'GET /api/db/shares MUST NOT destructively revoke persisted share tokens when db.read fails',
+    )
+
+    // Restore db.read and verify the share is still intact and listed
+    db.read = origRead
+    await handler({
+      params: {},
+      query: new URLSearchParams(),
+      req: { headers: { host: 'localhost:3000' } },
+      res: {},
+      send(status: number, body: unknown) {
+        sent.status = status
+        sent.body = body
+      },
+    } as unknown as RouteContext)
+    assert.equal(sent.status, 200)
+    assert.equal((sent.body as { shares: Array<{ token: string }> }).shares.length, 1)
+    assert.equal((sent.body as { shares: Array<{ token: string }> }).shares[0]!.token, created.token)
   } finally {
     await ctx.fiber.dispose()
     await rm(root, { recursive: true, force: true })
