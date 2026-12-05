@@ -11,10 +11,12 @@
     "./agent-loop": "./src/agent-loop.ts",
     "./host-context": "./src/host-context.ts",
     "./api-schema": "./src/api-schema.ts",
-    "./api-contracts": "./src/api-contracts.ts"
+    "./api-contracts": "./src/api-contracts.ts",
+    "./text-diff": "./src/text-diff.ts"
   },
   "dependencies": {
     "@biu/type-session": "0.1.0",
+    "fast-diff": "^1.3.0",
     "zod": "^4.6.7"
   },
   "peerDependencies": {

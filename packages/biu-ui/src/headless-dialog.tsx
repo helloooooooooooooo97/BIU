@@ -1,14 +1,7 @@
 import { DismissableLayer } from '@radix-ui/react-dismissable-layer'
 import { FocusScope } from '@radix-ui/react-focus-scope'
 import { Portal } from '@radix-ui/react-portal'
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  type CSSProperties,
-  type ReactNode,
-  type RefObject,
-} from 'react'
+import { useEffect, useRef, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { overlayPortalRoot, overlayZ } from './overlay-portal.ts'
 
 export type HeadlessDialogProps = {
@@ -34,10 +27,6 @@ export type HeadlessDialogProps = {
   children: ReactNode
 }
 
-/**
- * Shared accessible modal primitive built on Radix FocusScope + DismissableLayer + Portal,
- * preserving BIU's `overlayPortalRoot()` and `overlayZ()` stacking layers.
- */
 export function HeadlessDialog({
   open = true,
   onOpenChange,
@@ -60,87 +49,60 @@ export function HeadlessDialog({
   onEscapeKeyDown,
   children,
 }: HeadlessDialogProps) {
-  const onOpenChangeRef = useRef(onOpenChange)
-  const onEscapeKeyDownRef = useRef(onEscapeKeyDown)
   const closedRef = useRef(false)
-
-  useEffect(() => {
-    onOpenChangeRef.current = onOpenChange
-  }, [onOpenChange])
-
-  useEffect(() => {
-    onEscapeKeyDownRef.current = onEscapeKeyDown
-  }, [onEscapeKeyDown])
-
   useEffect(() => {
     closedRef.current = false
   }, [open])
 
-  const requestClose = useCallback(() => {
+  const requestClose = () => {
     if (closedRef.current) return
     closedRef.current = true
-    onOpenChangeRef.current?.(false)
-  }, [])
+    onOpenChange?.(false)
+  }
 
-  // Radix DismissableLayer listens on ownerDocument; bridge window-dispatched Escape events too
-  // (e.g. `window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))` in tests/hosts).
   useEffect(() => {
     if (!open || !closeOnEscape || typeof window === 'undefined') return
-    const onWindowKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
-      if (event.target !== event.currentTarget) return
-      onEscapeKeyDownRef.current?.(event)
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.target !== event.currentTarget) return
+      onEscapeKeyDown?.(event)
       if (event.defaultPrevented) return
       event.preventDefault()
       requestClose()
     }
-    window.addEventListener('keydown', onWindowKeyDown, true)
-    return () => window.removeEventListener('keydown', onWindowKeyDown, true)
-  }, [open, closeOnEscape, requestClose])
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [open, closeOnEscape, onOpenChange, onEscapeKeyDown])
 
   if (!open || typeof document === 'undefined') return null
 
-  const portalContainer = container ?? overlayPortalRoot(anchor) ?? document.body
-  const resolvedZ = overlayZ(zIndex, anchor)
-
   return (
-    <Portal container={portalContainer} asChild>
+    <Portal container={container ?? overlayPortalRoot(anchor) ?? document.body} asChild>
       <div
         className={overlayClassName}
-        style={{ zIndex: resolvedZ, ...overlayStyle }}
+        style={{ zIndex: overlayZ(zIndex, anchor), ...overlayStyle }}
         role="presentation"
         onMouseDown={(event) => {
-          if (closeOnOutside && event.target === event.currentTarget) {
-            requestClose()
-          }
+          if (closeOnOutside && event.target === event.currentTarget) requestClose()
         }}
       >
         <DismissableLayer
           asChild
           disableOutsidePointerEvents={false}
           onEscapeKeyDown={(event) => {
-            onEscapeKeyDownRef.current?.(event)
-            if (!closeOnEscape) {
-              event.preventDefault()
-            } else if (!event.defaultPrevented) {
+            onEscapeKeyDown?.(event)
+            if (!closeOnEscape) event.preventDefault()
+            else if (!event.defaultPrevented) {
               event.preventDefault()
               requestClose()
             }
           }}
           onPointerDownOutside={(event) => {
-            if (!closeOnOutside) {
-              event.preventDefault()
-            } else {
-              requestClose()
-            }
+            if (!closeOnOutside) event.preventDefault()
+            else requestClose()
           }}
-          onFocusOutside={(event) => {
-            event.preventDefault()
-          }}
+          onFocusOutside={(event) => event.preventDefault()}
           onDismiss={() => {
-            if (closeOnOutside || closeOnEscape) {
-              requestClose()
-            }
+            if (closeOnOutside || closeOnEscape) requestClose()
           }}
         >
           <FocusScope
@@ -148,10 +110,9 @@ export function HeadlessDialog({
             loop={trapFocus}
             trapped={trapFocus}
             onMountAutoFocus={(event) => {
-              if (initialFocusRef?.current) {
-                event.preventDefault()
-                initialFocusRef.current.focus()
-              }
+              if (!initialFocusRef?.current) return
+              event.preventDefault()
+              initialFocusRef.current.focus()
             }}
           >
             <section

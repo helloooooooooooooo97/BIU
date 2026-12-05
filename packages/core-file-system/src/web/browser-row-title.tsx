@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
   ArrowsPointingOutIcon,
@@ -6,7 +6,7 @@ import {
   ViewColumnsIcon,
 } from '@heroicons/react/16/solid'
 import { createExternalStore } from '@biu/biu-ui/external-store'
-import { computeFloatingPosition } from '@biu/biu-ui/floating-position'
+import { useFloatingPosition } from '@biu/biu-ui/floating-position'
 import { RecordIconView } from '@biu/biu-ui/record-icon'
 import { TOOLTIP_OVERLAY_Z, overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
 import type { DbRecord } from '@biu/type-file-system'
@@ -55,8 +55,12 @@ export function DockHoverTip() {
   const isOwner = activeDockTipOwnerStore.useSnapshot((active) => active === ownerId)
 
   const tip = useDockTip()
-  const [pos, setPos] = useState<{ left: number; top: number } | null>(null)
   const tipRef = useRef<HTMLDivElement>(null)
+  const pos = useFloatingPosition(isOwner && tip?.anchor.isConnected ? tip.anchor : null, tipRef, {
+    placement: 'top',
+    offset: 8,
+    padding: 8,
+  })
 
   useEffect(() => {
     if (!isOwner) {
@@ -115,38 +119,6 @@ export function DockHoverTip() {
     return () => observer.disconnect()
   }, [isOwner, tip])
 
-  useLayoutEffect(() => {
-    if (!isOwner || !tip || !tip.anchor.isConnected) {
-      setPos(null)
-      return
-    }
-    let rafId = 0
-    const measure = () => {
-      rafId = 0
-      if (!tip.anchor.isConnected) {
-        setPos(null)
-        return
-      }
-      const rect = tip.anchor.getBoundingClientRect()
-      const el = tipRef.current
-      const placed = computeFloatingPosition({
-        anchor: { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right, width: rect.width, height: rect.height },
-        floating: { width: el?.offsetWidth || 80, height: el?.offsetHeight || 24 },
-        placement: 'top',
-        offset: 8,
-        padding: 8,
-      })
-      setPos((prev) => (prev && prev.left === placed.left && prev.top === placed.top ? prev : { left: placed.left, top: placed.top }))
-    }
-    if (typeof requestAnimationFrame === 'function') {
-      rafId = requestAnimationFrame(measure)
-      return () => {
-        if (rafId) cancelAnimationFrame(rafId)
-      }
-    }
-    measure()
-  }, [isOwner, tip])
-
   if (!isOwner || !tip) return null
   return createPortal(
     <div
@@ -154,8 +126,8 @@ export function DockHoverTip() {
       className="fsdb-dock-tip"
       role="tooltip"
       style={{
-        left: pos?.left ?? -9999,
-        top: pos?.top ?? -9999,
+        left: pos.left,
+        top: pos.top,
         zIndex: overlayZ(TOOLTIP_OVERLAY_Z, tip.anchor),
       }}
     >

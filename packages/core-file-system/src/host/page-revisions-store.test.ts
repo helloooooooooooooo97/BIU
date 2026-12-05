@@ -4,15 +4,15 @@ import { test } from 'vitest'
 import { Context } from 'cordis'
 import { openAndMigrateBiu, writeEditorContent } from '@biu/host-plugin-loader/data-dir'
 import { REQUIRED_RECORD_FIELDS } from '@biu/type-file-system'
-import { collapseDiffContext, computeLineDiff } from '../shared/text-diff.ts'
+import { collapseDiffContext, lineDiff } from '@biu/types/text-diff'
 import { PageRevisionStore } from './page-revisions-store.ts'
 import { DatabaseService } from './index.ts'
 
-test('computeLineDiff and collapseDiffContext produce accurate line hunks', () => {
+test('lineDiff and collapseDiffContext produce accurate line hunks', () => {
   const before = ['L1', 'L2', 'L3', 'L4', 'L5', 'L6', 'L7', 'L8', 'L9', 'L10'].join('\n')
   const after = ['L1', 'L2', 'L3', 'L4', 'L5-mod', 'L6', 'L7', 'L8', 'L9', 'L10', 'L11'].join('\n')
-  const lines = computeLineDiff(before, after)
-  assert.equal(lines.some((l) => l.type === 'del' && l.text === 'L5'), true)
+  const lines = lineDiff(before, after)
+  assert.equal(lines.some((l) => l.type === 'remove' && l.text === 'L5'), true)
   assert.equal(lines.some((l) => l.type === 'add' && l.text === 'L5-mod'), true)
   assert.equal(lines.some((l) => l.type === 'add' && l.text === 'L11'), true)
 

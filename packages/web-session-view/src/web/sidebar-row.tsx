@@ -1,6 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState, type HTMLAttributes, type MouseEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type HTMLAttributes, type MouseEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { computeFloatingPosition } from '@biu/biu-ui/floating-position'
+import { useFloatingPosition } from '@biu/biu-ui/floating-position'
 import { overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
 
 export const SIDEBAR_ROW_MAIN_CLASS =
@@ -71,9 +71,14 @@ export function SidebarRow({
   attrs?: Record<string, unknown>
 }) {
   const [menuOpen, setMenuOpen] = useState(false)
-  const [pos, setPos] = useState<{ left: number; top: number } | null>(null)
   const [btnEl, setBtnEl] = useState<HTMLButtonElement | null>(null)
   const menuRef = useRef<HTMLDivElement>(null)
+  const pos = useFloatingPosition(menuOpen ? btnEl : null, menuRef, {
+    placement: 'bottom-end',
+    offset: 6,
+    padding: 8,
+    enabled: menuOpen,
+  })
 
   const items: SidebarRowMenuItem[] = [
     ...(menuItems ?? []),
@@ -110,30 +115,6 @@ export function SidebarRow({
       window.removeEventListener('keydown', onKeyDown, true)
       window.removeEventListener('scroll', onScroll, true)
     }
-  }, [menuOpen, btnEl])
-
-  useLayoutEffect(() => {
-    if (!menuOpen || !btnEl) {
-      setPos(null)
-      return
-    }
-    const rect = btnEl.getBoundingClientRect()
-    const el = menuRef.current
-    const placed = computeFloatingPosition({
-      anchor: {
-        top: rect.top,
-        bottom: rect.bottom,
-        left: rect.left,
-        right: rect.right,
-        width: rect.width,
-        height: rect.height,
-      },
-      floating: { width: el?.offsetWidth || 136, height: el?.offsetHeight || 40 },
-      placement: 'bottom-end',
-      offset: 6,
-      padding: 8,
-    })
-    setPos({ left: placed.left, top: placed.top })
   }, [menuOpen, btnEl])
 
   const portalRoot =
@@ -192,8 +173,8 @@ export function SidebarRow({
               data-testid="sidebar-row-menu"
               className="sidebar-row-menu"
               style={{
-                left: pos?.left ?? -9999,
-                top: pos?.top ?? -9999,
+                left: pos.left,
+                top: pos.top,
                 zIndex: overlayZ(220, btnEl),
               }}
               onClick={(event) => event.stopPropagation()}
