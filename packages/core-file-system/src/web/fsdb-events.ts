@@ -56,6 +56,7 @@ export const FSDB_LIST_READY_EVENT = 'fsdb:list-ready' as const
 export const FSDB_DETAIL_REFRESH_EVENT = 'fsdb:detail-refresh' as const
 export const LISTED_MUTATION_EVENT = 'fsdb:list-mutation' as const
 export const SAVED_VIEW_EVENT = 'fsdb:saved-view' as const
+export const TAG_DETAIL_TAB_EVENT = 'fsdb:tag-detail-tab' as const
 
 export const INSPECTOR_REVEAL_EVENT = 'biu:inspector-reveal' as const
 export const INSPECTOR_PANE_CLOSED_EVENT = 'biu:inspector-pane-closed' as const
@@ -91,6 +92,7 @@ export type FsdbEventMap = {
   [FSDB_DETAIL_REFRESH_EVENT]: { path?: string; id?: string; recordId?: string } | void
   [LISTED_MUTATION_EVENT]: unknown
   [SAVED_VIEW_EVENT]: { collection?: string; view?: unknown } | void
+  [TAG_DETAIL_TAB_EVENT]: { tagId: string; tab: 'fields' | 'collect'; fieldKey?: string }
   [INSPECTOR_PANE_CLOSED_EVENT]: void
   [INSPECTOR_CLOSE_EVENT]: void
   [INSPECTOR_TOGGLE_EVENT]: void

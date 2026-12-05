@@ -11,7 +11,7 @@ import { contentFieldKey, fieldHasValue, formatField, resolveFieldType } from '.
 import { LocalText, type LocalTextHandle } from './controls.tsx'
 import { FieldGlyph, FilePreview } from './fsdb-cells.tsx'
 import { PropertyRow } from './property-row.tsx'
-import { TagPackEditor } from './schema-field.tsx'
+import { TagFieldsSummary } from './schema-field.tsx'
 import { idleTableIconKind } from './nav-glyphs.tsx'
 import { DATA_COLLECTION_PATH, PAGES_COLLECTION_PATH, TAGS_COLLECTION_PATH } from './database-path.ts'
 import { FSDB_CHANGE_EVENT, PAGE_OUTLINE_EVENT } from './fsdb-events.ts'
@@ -477,8 +477,7 @@ export function RecordDetail({
       return true
     })
     .sort(([keyA, a], [keyB, b]) => {
-      const fold = (key: string, field: FieldSpec) =>
-        resolveFieldType(field) === 'tag' || (key === 'fields' && collectionPath === TAGS_COLLECTION_PATH)
+      const fold = (_key: string, field: FieldSpec) => resolveFieldType(field) === 'tag'
       return Number(fold(keyA, a)) - Number(fold(keyB, b))
     })
 
@@ -645,7 +644,7 @@ export function RecordDetail({
                     const kind = resolveFieldType(field)
                     const tag = kind === 'tag'
                     const packFields = key === 'fields' && collectionPath === TAGS_COLLECTION_PATH
-                    const fold = tag || packFields
+                    const fold = tag
                     return (
                       <PropertyRow
                         key={key}
@@ -659,7 +658,7 @@ export function RecordDetail({
                       >
                         <div className={fold ? 'fsdb-prop-val is-schema' : 'fsdb-prop-val'} title={packFields ? undefined : formatField(field, selected[key])}>
                           {packFields ? (
-                            <TagPackEditor tagId={selected.id} />
+                            <TagFieldsSummary tagId={selected.id} fallbackValue={selected[key]} />
                           ) : (
                             renderCell(selected, key, field)
                           )}
