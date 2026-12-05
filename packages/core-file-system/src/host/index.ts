@@ -56,7 +56,7 @@ import { type SharedViewDef } from '../share-view-match.ts'
 import { FileSystemAssets, collectAssetNames, assetNamesFromMarkdown, assetNamesFromHtml } from './assets-store.ts'
 import { tagsCollection, parseStampRecordId } from './tags-collection.ts'
 import { trashCollection } from './trash-collection.ts'
-import { runWorkspaceAssetGc, type AssetGcNoticeSink } from './asset-gc-run.ts'
+import { runWorkspaceAssetGc } from './asset-gc-run.ts'
 import { ContentTurnService } from './content-turn-service.ts'
 import {
   DatabaseAccessPolicy,
@@ -1429,21 +1429,12 @@ export function apply(ctx: Context) {
     label: item.label ?? item.id,
   }))))
   const sqlitePath = biuSqlitePath()
-  const gcHooks = () => {
-    let notices: AssetGcNoticeSink | undefined
-    try {
-      notices = ctx.get('notices') as AssetGcNoticeSink | undefined
-    } catch {
-      notices = undefined
-    }
-    return {
-      db: db.tags.ensure(),
-      assetsDir: db.assets.root(),
-      sqlitePath,
-      notices,
-      blob: getBlobPort(ctx) ?? db.assets.blobStore(),
-    }
-  }
+  const gcHooks = () => ({
+    db: db.tags.ensure(),
+    assetsDir: db.assets.root(),
+    sqlitePath,
+    blob: getBlobPort(ctx) ?? db.assets.blobStore(),
+  })
   const runAssetGcSafely = () => {
     void runWorkspaceAssetGc(gcHooks()).catch((err) => {
       ctx.logger?.('database')?.warn(`asset gc failed: ${String(err)}`)
