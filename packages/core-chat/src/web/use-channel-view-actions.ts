@@ -41,7 +41,7 @@ export function useChannelViewActions({
   const [editingDraft, setEditingDraft] = useState('')
   const [savingEdit, setSavingEdit] = useState(false)
   const [headerMenuOpen, setHeaderMenuOpen] = useState(false)
-  const [msgMenu, setMsgMenu] = useState<{ msg: ChannelMessageView; top: number; left: number } | null>(null)
+  const [msgMenu, setMsgMenu] = useState<{ msg: ChannelMessageView; anchor: HTMLElement } | null>(null)
   const [reactPickerMsgId, setReactPickerMsgId] = useState<string | null>(null)
   const [decidingApproval, setDecidingApproval] = useState<string | null>(null)
   const [namingTitle, setNamingTitle] = useState(false)
@@ -61,21 +61,16 @@ export function useChannelViewActions({
   }, [])
 
   useEffect(() => {
-    if (!headerMenuOpen && !msgMenu) return
+    if (!headerMenuOpen) return
     const onDown = (e: MouseEvent) => {
       const target = e.target as Node | null
-      if (headerMenuOpen && headerMenuRef.current && target && !headerMenuRef.current.contains(target)) {
+      if (headerMenuRef.current && target && !headerMenuRef.current.contains(target)) {
         setHeaderMenuOpen(false)
-      }
-      if (msgMenu) {
-        const el = target instanceof Element ? target.closest('[data-testid="channel-msg-more-menu"]') : null
-        if (!el) setMsgMenu(null)
       }
     }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setHeaderMenuOpen(false)
-        setMsgMenu(null)
       }
     }
     document.addEventListener('mousedown', onDown)
@@ -84,7 +79,7 @@ export function useChannelViewActions({
       document.removeEventListener('mousedown', onDown)
       document.removeEventListener('keydown', onKey)
     }
-  }, [headerMenuOpen, msgMenu])
+  }, [headerMenuOpen])
 
   const handleEditingDraftChange = useCallback((next: string) => {
     editingDraftRef.current = next
@@ -152,8 +147,8 @@ export function useChannelViewActions({
   )
   const handleCloseReactPicker = useCallback(() => setReactPickerMsgId(null), [])
   const handleOpenMsgMenu = useCallback(
-    (msg: ChannelMessageView, top: number, left: number) =>
-      setMsgMenu((cur) => (cur?.msg.id === msg.id ? null : { msg, top, left })),
+    (msg: ChannelMessageView, anchor: HTMLElement) =>
+      setMsgMenu((cur) => (cur?.msg.id === msg.id ? null : { msg, anchor })),
     [],
   )
   const handleCloseMsgMenu = useCallback(() => setMsgMenu(null), [])

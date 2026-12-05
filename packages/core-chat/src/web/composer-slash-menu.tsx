@@ -53,6 +53,7 @@ export const ComposerSlashMenu = memo(function ComposerSlashMenu({
             aria-selected={index === activeIndex}
             className={`composer-slash-item${index === activeIndex ? ' is-active' : ''}`}
             onMouseEnter={() => onHoverIndex(index)}
+            onMouseDown={(event) => event.preventDefault()}
             onClick={() => onPickTool(item.name)}
           >
             <span className="composer-slash-name">/{item.name}</span>

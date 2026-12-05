@@ -23,6 +23,7 @@ import {
   UserGroupIcon,
 } from '@heroicons/react/16/solid'
 import { useLocation } from 'react-router-dom'
+import type { Editor as CoreEditor, Range } from '@tiptap/core'
 import { EditorContent, useEditor } from '@tiptap/react'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { resolveAssetUrl } from '@biu/biu-ui/workspace-transport'
@@ -56,8 +57,11 @@ import {
   runComposerCommands,
 } from './composer-tiptap.ts'
 import {
+  CHANNEL_MENTION_PLUGIN_KEY,
   channelComposerExtensions,
   clearChannelDraft,
+  createChannelMentionSuggestionExtension,
+  exitSuggestion,
   insertChannelMentionAtRange,
   insertPageMentionAtRange,
   isChannelEditorEmpty,
@@ -65,7 +69,7 @@ import {
   readChannelMentionAtCursor,
   serializeChannelComposer,
   writeChannelDraft,
-  type ChannelMentionTrigger,
+  type ChannelMentionSuggestionHandlers,
 } from './channel-composer-tiptap.ts'
 import { ImageThumbs } from './image-thumbs.tsx'
 import { notifyChannelTyping, sendChannelMessage, uploadChannelAttachment } from './channel-store.ts'
@@ -164,13 +168,34 @@ function collectClipboardFiles(clipboard: DataTransfer | null | undefined): File
   return files
 }
 
+type MentionSession = {
+  query: string
+  range: Range
+  command: (opt: UnifiedMentionOption) => void
+}
+
 function createChannelComposerBundle(initialPlaceholder: string) {
   let current = initialPlaceholder
+  let mentionHandlers: ChannelMentionSuggestionHandlers<PageMentionItem, UnifiedMentionOption> = {
+    getItems: () => [],
+    onCommand: () => {},
+    onStart: () => {},
+    onUpdate: () => {},
+    onExit: () => {},
+    onKeyDown: () => false,
+  }
+  const mentionExt = createChannelMentionSuggestionExtension<PageMentionItem, UnifiedMentionOption>({
+    debounce: PAGE_MENTION_DEBOUNCE_MS,
+    getHandlers: () => mentionHandlers,
+  })
   return {
     setPlaceholder(next: string) {
       current = next
     },
-    extensions: channelComposerExtensions(() => current),
+    setMentionHandlers(next: ChannelMentionSuggestionHandlers<PageMentionItem, UnifiedMentionOption>) {
+      mentionHandlers = next
+    },
+    extensions: channelComposerExtensions(() => current, [mentionExt]),
   }
 }
 
@@ -271,7 +296,7 @@ export const ChannelComposer = memo(
     const [attachments, setAttachments] = useState<ChannelAttachment[]>([])
     const [uploadingFiles, setUploadingFiles] = useState(0)
     const [sending, setSending] = useState(false)
-    const [mentionTrigger, setMentionTrigger] = useState<ChannelMentionTrigger | null>(null)
+    const [mentionSession, setMentionSession] = useState<MentionSession | null>(null)
     const [mentionIdx, setMentionIdx] = useState(0)
     const [pageMentions, setPageMentions] = useState<PageMentionItem[]>([])
     const mentionMenuRef = useRef<HTMLDivElement>(null)
@@ -306,7 +331,7 @@ export const ChannelComposer = memo(
       editorBundle.setPlaceholder(placeholderText)
     }, [editorBundle, placeholderText])
 
-    const mentionQuery = mentionTrigger?.query ?? ''
+    const mentionQuery = mentionSession?.query ?? ''
 
     const memberOptions = useMemo<MemberMentionOption[]>(() => {
       const agents = members.filter((m) => m.memberType === 'agent')
@@ -348,31 +373,6 @@ export const ChannelComposer = memo(
       )
     }, [members, mentionQuery, resolveAvatar])
 
-    // 异步拉取工作区页面/记录以合并进统一 @ 弹层
-    useEffect(() => {
-      if (mentionTrigger === null) {
-        setPageMentions([])
-        return
-      }
-      const query = mentionTrigger.query
-      const controller = new AbortController()
-      const timer = setTimeout(() => {
-        void fetchMentionItems(query, controller.signal)
-          .then((items) => {
-            if (!controller.signal.aborted) {
-              setPageMentions(items)
-            }
-          })
-          .catch(() => {
-            if (!controller.signal.aborted) setPageMentions([])
-          })
-      }, PAGE_MENTION_DEBOUNCE_MS)
-      return () => {
-        clearTimeout(timer)
-        controller.abort()
-      }
-    }, [mentionTrigger?.query, mentionTrigger === null])
-
     const pageOptions = useMemo<PageMentionOption[]>(
       () =>
         pageMentions
@@ -410,7 +410,7 @@ export const ChannelComposer = memo(
 
     useEffect(() => {
       setMentionIdx(0)
-    }, [mentionTrigger?.query, mentionTrigger === null, allMentionOptions.length])
+    }, [mentionSession?.query, mentionSession === null, allMentionOptions.length])
 
     // 键盘上下切换 @ 候选项时自动滚动弹层，保证当前高亮项始终可见
     useEffect(() => {
@@ -426,7 +426,7 @@ export const ChannelComposer = memo(
       if (typeof active?.scrollIntoView === 'function') {
         active.scrollIntoView({ block: 'nearest' })
       }
-    }, [mentionIdx, mentionTrigger === null, allMentionOptions.length])
+    }, [mentionIdx, mentionSession === null, allMentionOptions.length])
 
     const scheduleCanSubmit = useCallback(
       (hasTextOrChips: boolean, attachmentCount: number, immediate = false) => {
@@ -495,9 +495,7 @@ export const ChannelComposer = memo(
       uploadingFiles,
       sending,
       hasExternalChips,
-      mentionTrigger,
       allMentionOptions,
-      mentionIdx,
       uploadFiles,
     })
     useLayoutEffect(() => {
@@ -510,14 +508,80 @@ export const ChannelComposer = memo(
         uploadingFiles,
         sending,
         hasExternalChips,
-        mentionTrigger,
         allMentionOptions,
-        mentionIdx,
         uploadFiles,
       }
     })
 
-    const pickOptionRef = useRef<(opt: UnifiedMentionOption) => void>(() => {})
+    const applyMentionOption = useCallback(
+      ({ editor: coreEd, range, item: opt }: { editor: CoreEditor; range: Range; item: UnifiedMentionOption }) => {
+        const ed = coreEd as unknown as NonNullable<typeof editorRef.current>
+        if (!composerEditorReady(ed)) return
+        if (opt.section === 'member') {
+          insertChannelMentionAtRange(ed, range, {
+            kind: opt.kind,
+            id: opt.id,
+            label: opt.label,
+          })
+        } else {
+          const ref = insertPageMentionAtRange(ed, range, {
+            id: opt.id,
+            label: opt.label,
+          })
+          if (ref) {
+            pickKeysRef.current = collectPickKeys(ed)
+            live.current.pick?.add(ref)
+          }
+        }
+      },
+      [],
+    )
+
+    useLayoutEffect(() => {
+      editorBundle.setMentionHandlers({
+        getItems: ({ query, signal }) => fetchMentionItems(query, signal),
+        onCommand: applyMentionOption,
+        onStart: (props) => {
+          setPageMentions([])
+          setMentionSession({ query: props.query, range: props.range, command: props.command })
+          setMentionIdx(0)
+        },
+        onUpdate: (props) => {
+          setMentionSession({ query: props.query, range: props.range, command: props.command })
+          if (!props.loading) {
+            setPageMentions(props.items)
+          }
+        },
+        onExit: () => {
+          setMentionSession(null)
+          setPageMentions([])
+        },
+        onKeyDown: ({ event }) => {
+          const options = allMentionOptions
+          if (options.length === 0) return false
+          if (event.key === 'ArrowDown') {
+            event.preventDefault()
+            mentionKeyboardNavRef.current = true
+            setMentionIdx((i) => (i + 1) % options.length)
+            return true
+          }
+          if (event.key === 'ArrowUp') {
+            event.preventDefault()
+            mentionKeyboardNavRef.current = true
+            setMentionIdx((i) => (i - 1 + options.length) % options.length)
+            return true
+          }
+          if (event.key === 'Tab' || (event.key === 'Enter' && !event.shiftKey)) {
+            if (event.isComposing || event.keyCode === 229) return false
+            event.preventDefault()
+            const hit = options[mentionIdx] ?? options[0]
+            if (hit) mentionSession?.command(hit)
+            return true
+          }
+          return false
+        },
+      })
+    }, [allMentionOptions, applyMentionOption, editorBundle, mentionIdx, mentionSession])
 
     const editor = useEditor({
       immediatelyRender: false,
@@ -569,40 +633,27 @@ export const ChannelComposer = memo(
           }
           return false
         },
-        handleKeyDown(_view, event) {
+        handleKeyDown(view, event) {
           if (isPlainPasteHotkey(event)) {
             markPlainPasteIntent()
             return false
           }
-          const trigger = live.current.mentionTrigger
-          const options = live.current.allMentionOptions
-          if (trigger !== null && options.length > 0) {
-            if (event.key === 'ArrowDown') {
-              event.preventDefault()
-              mentionKeyboardNavRef.current = true
-              setMentionIdx((i) => (i + 1) % options.length)
-              return true
-            }
-            if (event.key === 'ArrowUp') {
-              event.preventDefault()
-              mentionKeyboardNavRef.current = true
-              setMentionIdx((i) => (i - 1 + options.length) % options.length)
-              return true
-            }
-            if (event.key === 'Escape') {
-              event.preventDefault()
-              setMentionTrigger(null)
-              return true
-            }
-            if (event.key === 'Tab' || (event.key === 'Enter' && !event.shiftKey)) {
-              if (event.isComposing) return false
-              event.preventDefault()
-              const hit = options[live.current.mentionIdx] ?? options[0]
-              if (hit) pickOptionRef.current(hit)
-              return true
+          const mentionPluginState = CHANNEL_MENTION_PLUGIN_KEY.getState(view.state) as
+            | { active?: boolean }
+            | undefined
+          if (mentionPluginState?.active) {
+            if (event.key === 'Escape') return false
+            if (
+              live.current.allMentionOptions.length > 0 &&
+              (event.key === 'ArrowDown' ||
+                event.key === 'ArrowUp' ||
+                event.key === 'Tab' ||
+                (event.key === 'Enter' && !event.shiftKey))
+            ) {
+              return false
             }
           }
-          if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+          if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
             event.preventDefault()
             formRef.current?.requestSubmit()
             return true
@@ -665,17 +716,12 @@ export const ChannelComposer = memo(
           }
         }
 
-        setMentionTrigger(readChannelMentionAtCursor(ed))
-
         const liveKeys = new Set(packed.refs.map((ref) => pickKey(ref)))
         for (const r of live.current.pick?.refs ?? []) {
           const key = pickKey(r)
           if (!liveKeys.has(key)) live.current.pick?.remove(key)
         }
         pickKeysRef.current = liveKeys
-      },
-      onSelectionUpdate: ({ editor: ed }) => {
-        setMentionTrigger(readChannelMentionAtCursor(ed))
       },
     })
 
@@ -686,32 +732,10 @@ export const ChannelComposer = memo(
 
     const pickOption = useCallback(
       (opt: UnifiedMentionOption) => {
-        const ed = editorRef.current
-        const trigger = live.current.mentionTrigger
-        if (!composerEditorReady(ed) || !trigger) return
-        if (opt.section === 'member') {
-          insertChannelMentionAtRange(ed, { from: trigger.from, to: trigger.to }, {
-            kind: opt.kind,
-            id: opt.id,
-            label: opt.label,
-          })
-        } else {
-          const ref = insertPageMentionAtRange(ed, { from: trigger.from, to: trigger.to }, {
-            id: opt.id,
-            label: opt.label,
-          })
-          if (ref) {
-            pickKeysRef.current = collectPickKeys(ed)
-            live.current.pick?.add(ref)
-          }
-        }
-        setMentionTrigger(null)
+        mentionSession?.command(opt)
       },
-      [],
+      [mentionSession],
     )
-    useLayoutEffect(() => {
-      pickOptionRef.current = pickOption
-    }, [pickOption])
 
     const insertMention = useCallback((mention: ChannelMention) => {
       const ed = editorRef.current
@@ -832,7 +856,8 @@ export const ChannelComposer = memo(
           revokeAllPreviewUrls()
           setAttachments([])
           setUploadingFiles(0)
-          setMentionTrigger(null)
+          exitSuggestion(editor.view, CHANNEL_MENTION_PLUGIN_KEY)
+          setMentionSession(null)
         }
         if (draft) {
           runComposerCommands(editor, (ed) => ed.commands.setContent(draft))
@@ -880,17 +905,21 @@ export const ChannelComposer = memo(
     const openMentionPicker = useCallback(() => {
       const ed = editorRef.current
       if (!composerEditorReady(ed)) return
+      const pluginState = CHANNEL_MENTION_PLUGIN_KEY.getState(ed.state) as { active?: boolean } | undefined
+      if (pluginState?.active) {
+        ed.commands.focus()
+        return
+      }
       const existing = readChannelMentionAtCursor(ed)
       if (existing) {
         ed.commands.focus()
-        setMentionTrigger(existing)
+        ed.view.dispatch(ed.state.tr.setMeta(CHANNEL_MENTION_PLUGIN_KEY, { reopen: true }))
         return
       }
       const { $from } = ed.state.selection
       const before = ed.state.doc.textBetween($from.start(), $from.pos, '\n', '\0')
       const needsSpace = before.length > 0 && !/[\s\0]$/.test(before)
       ed.chain().focus().insertContent(needsSpace ? ' @' : '@').run()
-      setMentionTrigger(readChannelMentionAtCursor(ed))
     }, [])
 
     const clearInput = useCallback(() => {
@@ -899,7 +928,10 @@ export const ChannelComposer = memo(
         debounceRef.current = null
       }
       flushDraftTimer()
-      runComposerCommands(editorRef.current, (ed) => ed.commands.clearContent(true))
+      runComposerCommands(editorRef.current, (ed) => {
+        ed.commands.clearContent(true)
+        exitSuggestion(ed.view, CHANNEL_MENTION_PLUGIN_KEY)
+      })
       clearChannelDraft(draftKey)
       pick?.clear()
       pickKeysRef.current = new Set()
@@ -908,7 +940,7 @@ export const ChannelComposer = memo(
       setEditorHasChips(false)
       revokeAllPreviewUrls()
       setAttachments([])
-      setMentionTrigger(null)
+      setMentionSession(null)
       setExpanded(false)
       onClearReplyTo()
     }, [draftKey, flushDraftTimer, onClearReplyTo, pick, revokeAllPreviewUrls])
@@ -944,7 +976,7 @@ export const ChannelComposer = memo(
 
     const onFormSubmit = (event: FormEvent) => {
       event.preventDefault()
-      if (mentionTrigger !== null && allMentionOptions.length > 0) {
+      if (mentionSession !== null && allMentionOptions.length > 0) {
         const hit = allMentionOptions[mentionIdx] ?? allMentionOptions[0]
         if (hit) pickOption(hit)
         return
@@ -986,7 +1018,7 @@ export const ChannelComposer = memo(
         onDrop={onFormDrop}
       >
         {/* 统一 @ 弹层：分区展示「成员与 Agent」及「页面与记录」 */}
-        {mentionTrigger !== null && allMentionOptions.length > 0 ? (
+        {mentionSession !== null && allMentionOptions.length > 0 ? (
           <div
             ref={mentionMenuRef}
             className="composer-slash"

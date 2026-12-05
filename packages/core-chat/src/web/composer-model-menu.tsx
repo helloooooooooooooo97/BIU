@@ -1,5 +1,6 @@
 import { useLayoutEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { autoUpdate, computePosition, flip, offset, shift } from '@floating-ui/dom'
 import { overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
 import { ChevronRightIcon, MagnifyingGlassIcon } from '@heroicons/react/16/solid'
 import {
@@ -23,8 +24,6 @@ type Pane = 'root' | 'model' | string
 
 const FLYOUT_GAP = 6
 const FLYOUT_PAD = 8
-const FLYOUT_WIDTH = 200
-const FLYOUT_COMPACT_WIDTH = 140
 /** 二级菜单要比一级 panel / 同级 tip 更高；遇到聊天浮层时走 overlayZ 抬升。 */
 const FLYOUT_Z = 260
 
@@ -79,8 +78,9 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
   const { models, current, endpointLabels, mode, capabilities, disabled, onSelect, onMode, onAddModels } = props
   const [pane, setPane] = useState<Pane>('root')
   const [query, setQuery] = useState('')
-  const [flyBox, setFlyBox] = useState({ left: 0, bottom: 0 })
+  const [flyBox, setFlyBox] = useState({ left: 0, top: 0 })
   const [panelEl, setPanelEl] = useState<HTMLDivElement | null>(null)
+  const [flyoutEl, setFlyoutEl] = useState<HTMLDivElement | null>(null)
   const knobs = modelKnobs(capabilities)
   const openChoice = choiceKnob(capabilities, pane)
   const flyoutOpen = pane === 'model' || Boolean(openChoice)
@@ -103,25 +103,30 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
   }, [models, query, endpointLabels])
 
   useLayoutEffect(() => {
-    if (!flyoutOpen || !panelEl) return
-    const place = () => {
-      const rect = panelEl.getBoundingClientRect()
-      const menuWidth = pane === 'model' ? FLYOUT_WIDTH : FLYOUT_COMPACT_WIDTH
-      setFlyBox(placeComposerModelFlyout(rect, menuWidth, window.innerWidth, window.innerHeight))
+    if (!flyoutOpen || !panelEl || !flyoutEl) return
+    let active = true
+    const update = () => {
+      void computePosition(panelEl, flyoutEl, {
+        placement: 'right-end',
+        strategy: 'fixed',
+        middleware: [offset(FLYOUT_GAP), flip({ padding: FLYOUT_PAD }), shift({ padding: FLYOUT_PAD })],
+      }).then(({ x, y }) => {
+        if (!active) return
+        setFlyBox({ left: Math.round(x), top: Math.round(y) })
+      })
     }
-    place()
-    window.addEventListener('resize', place)
-    window.addEventListener('scroll', place, true)
+    const cleanup = autoUpdate(panelEl, flyoutEl, update)
     return () => {
-      window.removeEventListener('resize', place)
-      window.removeEventListener('scroll', place, true)
+      active = false
+      cleanup()
     }
-  }, [flyoutOpen, pane, panelEl])
+  }, [flyoutEl, flyoutOpen, pane, panelEl])
 
-  const flyoutStyle = { left: flyBox.left, bottom: flyBox.bottom, zIndex: overlayZ(FLYOUT_Z, panelEl) }
+  const flyoutStyle = { left: flyBox.left, top: flyBox.top, zIndex: overlayZ(FLYOUT_Z, panelEl) }
   const flyout =
     pane === 'model' ? (
       <div
+        ref={setFlyoutEl}
         className="composer-model-flyout"
         role="listbox"
         aria-label="选择模型"
@@ -175,6 +180,7 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
       </div>
     ) : openChoice ? (
       <div
+        ref={setFlyoutEl}
         className="composer-model-flyout is-compact"
         role="listbox"
         aria-label={openChoice.label}

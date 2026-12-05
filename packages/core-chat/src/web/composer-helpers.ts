@@ -10,7 +10,6 @@ import type { ContextWindow, ModelCapabilities, ReasoningEffort, SpeedMode, Thin
 import { collectImageFiles } from './clipboard-images.ts'
 import {
   COMPOSER_LINE_PX,
-  editorCaretPlain,
   editorWrapsInCompactRow,
   serializeComposer,
 } from './composer-tiptap.ts'
@@ -59,8 +58,6 @@ export type ToolCatalogItem = { name: string; description: string }
 export type SlashState = {
   open: boolean
   query: string
-  start: number
-  end: number
 }
 
 export type ChatConfigPayload = {
@@ -216,15 +213,6 @@ export function popLastPendingImage(prev: PendingImage[]): PendingImage[] {
   return prev.slice(0, -1)
 }
 
-export function readSlashAtCursor(value: string, cursor: number): SlashState | null {
-  const before = value.slice(0, cursor)
-  const match = /(?:^|\s)\/([^\s/]*)$/.exec(before)
-  if (!match) return null
-  const token = match[1] ?? ''
-  const start = before.length - token.length - 1
-  return { open: true, query: token, start, end: cursor }
-}
-
 export function filterSlashCatalog(
   catalog: ToolCatalogItem[],
   picked: string[],
@@ -332,17 +320,13 @@ export function handleComposerEditorKeyDown(opts: {
   view: Parameters<typeof hasOnlyEmptyEditorDoc>[0]
   event: KeyboardEvent
   mentionOpen: boolean
-  slash: SlashState | null
-  filtered: ToolCatalogItem[]
-  activeIndex: number
+  slashOpen: boolean
+  slashHasItems: boolean
   hasPendingImages: boolean
-  stepSlashIndex: (delta: number, length: number) => void
-  closeSlash: () => void
-  pickTool: (name: string) => void
   requestSubmit: () => void
   popLastImage: () => void
 }): boolean {
-  const { event, mentionOpen, slash, filtered, activeIndex, hasPendingImages } = opts
+  const { event, mentionOpen, slashOpen, slashHasItems, hasPendingImages } = opts
   if (
     mentionOpen &&
     (event.key === 'Enter' ||
@@ -353,26 +337,19 @@ export function handleComposerEditorKeyDown(opts: {
   ) {
     return false
   }
-  if (slash?.open && filtered.length) {
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-      event.preventDefault()
-      opts.stepSlashIndex(event.key === 'ArrowDown' ? 1 : -1, filtered.length)
-      return true
-    }
-    if (event.key === 'Escape') {
-      event.preventDefault()
-      opts.closeSlash()
-      return true
-    }
-    if (event.key === 'Tab' || (event.key === 'Enter' && !event.shiftKey)) {
-      if (event.isComposing) return false
-      event.preventDefault()
-      const item = filtered[activeIndex] ?? filtered[0]
-      if (item) opts.pickTool(item.name)
-      return true
+  if (slashOpen) {
+    if (event.key === 'Escape') return false
+    if (
+      slashHasItems &&
+      (event.key === 'ArrowDown' ||
+        event.key === 'ArrowUp' ||
+        event.key === 'Tab' ||
+        (event.key === 'Enter' && !event.shiftKey))
+    ) {
+      return false
     }
   }
-  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
     event.preventDefault()
     opts.requestSubmit()
     return true
@@ -394,7 +371,6 @@ export function syncComposerEditorUpdate(opts: {
   scheduleCanSubmit: (plain: string, tools: string[], picks: number, imageCount: number) => void
   setExpanded: (expanded: boolean) => void
   schedulePersistDraft: (text: string) => void
-  setSlash: (next: SlashState | null) => void
 }): Set<string> {
   const { editor, form, picked, pendingImageCount, pick } = opts
   const packed = serializeComposer(editor)
@@ -409,8 +385,6 @@ export function syncComposerEditorUpdate(opts: {
     opts.setExpanded(wraps)
   }
   opts.schedulePersistDraft(packed.text)
-  const caret = editorCaretPlain(editor)
-  opts.setSlash(readSlashAtCursor(caret.value, caret.cursor))
   const liveKeys = new Set(packed.refs.map((ref) => pickKey(ref)))
   for (const ref of pick?.refs ?? []) {
     const key = pickKey(ref)

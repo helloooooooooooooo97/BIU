@@ -1,5 +1,6 @@
-import { memo } from 'react'
+import { memo, useLayoutEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { autoUpdate, computePosition, flip, offset, shift } from '@floating-ui/dom'
 import {
   ArrowUturnLeftIcon,
   BookmarkIcon,
@@ -10,6 +11,9 @@ import {
   Square2StackIcon,
   StarIcon,
 } from '@heroicons/react/16/solid'
+import { HeadlessDismiss, ImageLightbox } from '@biu/biu-ui'
+import { copyTextToClipboard } from '@biu/biu-ui/clipboard'
+import { overlayPortalRoot } from '@biu/biu-ui/overlay-portal'
 import { resolveAssetUrl } from '@biu/biu-ui/workspace-transport'
 import type { ChannelMemberView, ChannelMessageView } from '../shared/channel-types.ts'
 import { toggleChannelPinMessage, toggleChannelSaveMessage } from './channel-store.ts'
@@ -62,7 +66,7 @@ export const ChannelMessageMenu = memo(function ChannelMessageMenu({
   onRecall,
 }: {
   channelId: string
-  msgMenu: { msg: ChannelMessageView; top: number; left: number } | null
+  msgMenu: { msg: ChannelMessageView; anchor: HTMLElement } | null
   myAccountId: string
   canManageMembers: boolean
   memberById: Map<string, ChannelMemberView>
@@ -74,6 +78,30 @@ export const ChannelMessageMenu = memo(function ChannelMessageMenu({
   onStartEdit: (msg: ChannelMessageView) => void
   onRecall: (msg: ChannelMessageView) => void
 }) {
+  const [menuEl, setMenuEl] = useState<HTMLDivElement | null>(null)
+  const [pos, setPos] = useState<{ top: number; left: number }>({ top: 0, left: 0 })
+
+  useLayoutEffect(() => {
+    const anchor = msgMenu?.anchor
+    if (!anchor || !menuEl) return
+    let active = true
+    const update = () => {
+      void computePosition(anchor, menuEl, {
+        placement: 'bottom-start',
+        strategy: 'fixed',
+        middleware: [offset(4), flip({ padding: 8 }), shift({ padding: 8 })],
+      }).then(({ x, y }) => {
+        if (!active) return
+        setPos({ left: Math.round(x), top: Math.round(y) })
+      })
+    }
+    const cleanup = autoUpdate(anchor, menuEl, update)
+    return () => {
+      active = false
+      cleanup()
+    }
+  }, [menuEl, msgMenu?.anchor])
+
   if (!msgMenu) return null
 
   const targetMsg = msgMenu.msg
@@ -88,126 +116,132 @@ export const ChannelMessageMenu = memo(function ChannelMessageMenu({
   const mIsOwnAgent = mIsAgent && Boolean(memberById.get(`agent:${targetMsg.senderId}`)?.isOwn)
 
   return createPortal(
-    <div
-      data-testid="channel-msg-more-menu"
-      role="menu"
-      style={{ top: msgMenu.top, left: msgMenu.left }}
-      className="fixed z-50 w-44 rounded-[var(--biu-radius-popover)] border border-(--biu-color-border-popover) bg-(--biu-color-bg-popover) p-1 shadow-(--biu-shadow-popover)"
+    <HeadlessDismiss
+      onDismiss={onClose}
+      inside={(node) => Boolean(msgMenu.anchor.contains(node))}
     >
-      <button
-        type="button"
-        role="menuitem"
-        className="flex w-full cursor-pointer items-center gap-2 rounded-md border-0 bg-transparent px-2.5 py-1.5 text-left text-[12.5px] text-(--biu-color-text) hover:bg-(--biu-color-bg-popover-hover)"
-        onClick={() => {
-          onClose()
-          onReply(targetMsg)
-        }}
+      <div
+        ref={setMenuEl}
+        data-testid="channel-msg-more-menu"
+        role="menu"
+        style={{ top: pos.top, left: pos.left }}
+        className="fixed z-50 w-44 rounded-[var(--biu-radius-popover)] border border-(--biu-color-border-popover) bg-(--biu-color-bg-popover) p-1 shadow-(--biu-shadow-popover)"
       >
-        <ArrowUturnLeftIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" />
-        <span>引用回复</span>
-      </button>
-      <button
-        type="button"
-        role="menuitem"
-        className="flex w-full cursor-pointer items-center gap-2 rounded-md border-0 bg-transparent px-2.5 py-1.5 text-left text-[12.5px] text-(--biu-color-text) hover:bg-(--biu-color-bg-popover-hover)"
-        onClick={() => {
-          onClose()
-          if (targetMsg.text.trim()) void navigator.clipboard?.writeText(targetMsg.text)
-        }}
-      >
-        <Square2StackIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" />
-        <span>复制内容</span>
-      </button>
-      <button
-        type="button"
-        role="menuitem"
-        data-testid={`channel-msg-pin-${targetMsg.id}`}
-        className="flex w-full cursor-pointer items-center gap-2 rounded-md border-0 bg-transparent px-2.5 py-1.5 text-left text-[12.5px] text-(--biu-color-text) hover:bg-(--biu-color-bg-popover-hover)"
-        onClick={() => {
-          onClose()
-          void toggleChannelPinMessage(channelId, targetMsg.id)
-        }}
-      >
-        <BookmarkIcon className={`size-3.5 shrink-0 ${targetMsg.pinnedAt ? 'text-amber-500' : 'text-(--biu-color-icon)'}`} />
-        <span>{targetMsg.pinnedAt ? '取消置顶' : '置顶消息'}</span>
-      </button>
-      <button
-        type="button"
-        role="menuitem"
-        data-testid={`channel-msg-save-${targetMsg.id}`}
-        className="flex w-full cursor-pointer items-center gap-2 rounded-md border-0 bg-transparent px-2.5 py-1.5 text-left text-[12.5px] text-(--biu-color-text) hover:bg-(--biu-color-bg-popover-hover)"
-        onClick={() => {
-          onClose()
-          void toggleChannelSaveMessage(channelId, targetMsg.id)
-        }}
-      >
-        <StarIcon className={`size-3.5 shrink-0 ${targetMsg.savedByMe ? 'text-amber-400' : 'text-(--biu-color-icon)'}`} />
-        <span>{targetMsg.savedByMe ? '取消收藏' : '收藏消息'}</span>
-      </button>
-      <button
-        type="button"
-        role="menuitem"
-        data-testid={`channel-msg-to-page-${targetMsg.id}`}
-        className="flex w-full cursor-pointer items-center gap-2 rounded-md border-0 bg-transparent px-2.5 py-1.5 text-left text-[12.5px] text-(--biu-color-text) hover:bg-(--biu-color-bg-popover-hover)"
-        onClick={() => {
-          onClose()
-          onSaveAsPage(targetMsg)
-        }}
-      >
-        <DocumentPlusIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" />
-        <span>存为页面</span>
-      </button>
-      {mIsOwnAgent ? (
         <button
           type="button"
           role="menuitem"
-          data-testid={`channel-msg-sync-${targetMsg.id}`}
           className="flex w-full cursor-pointer items-center gap-2 rounded-md border-0 bg-transparent px-2.5 py-1.5 text-left text-[12.5px] text-(--biu-color-text) hover:bg-(--biu-color-bg-popover-hover)"
           onClick={() => {
             onClose()
-            onSyncToAgent(targetMsg)
+            onReply(targetMsg)
           }}
         >
-          {syncedMsgIds[targetMsg.id] ? (
-            <CheckIcon className="size-3.5 shrink-0 text-emerald-500" />
-          ) : (
-            <BookmarkSquareIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" />
-          )}
-          <span>{syncedMsgIds[targetMsg.id] ? '已同步到 1v1' : '同步到 1v1'}</span>
+          <ArrowUturnLeftIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" />
+          <span>引用回复</span>
         </button>
-      ) : null}
-      {mCanEdit ? (
         <button
           type="button"
           role="menuitem"
-          data-testid={`channel-msg-edit-${targetMsg.id}`}
           className="flex w-full cursor-pointer items-center gap-2 rounded-md border-0 bg-transparent px-2.5 py-1.5 text-left text-[12.5px] text-(--biu-color-text) hover:bg-(--biu-color-bg-popover-hover)"
           onClick={() => {
             onClose()
-            onStartEdit(targetMsg)
+            if (targetMsg.text.trim()) void copyTextToClipboard(targetMsg.text)
           }}
         >
-          <PencilSquareIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" />
-          <span>编辑</span>
+          <Square2StackIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" />
+          <span>复制内容</span>
         </button>
-      ) : null}
-      {mCanRecall ? (
         <button
           type="button"
           role="menuitem"
-          data-testid={`channel-msg-recall-${targetMsg.id}`}
-          className="flex w-full cursor-pointer items-center gap-2 rounded-md border-0 bg-transparent px-2.5 py-1.5 text-left text-[12.5px] text-(--biu-color-danger) hover:bg-(--biu-color-bg-popover-hover)"
+          data-testid={`channel-msg-pin-${targetMsg.id}`}
+          className="flex w-full cursor-pointer items-center gap-2 rounded-md border-0 bg-transparent px-2.5 py-1.5 text-left text-[12.5px] text-(--biu-color-text) hover:bg-(--biu-color-bg-popover-hover)"
           onClick={() => {
             onClose()
-            onRecall(targetMsg)
+            void toggleChannelPinMessage(channelId, targetMsg.id)
           }}
         >
-          <ArrowUturnLeftIcon className="size-3.5 shrink-0" />
-          <span>撤回消息</span>
+          <BookmarkIcon className={`size-3.5 shrink-0 ${targetMsg.pinnedAt ? 'text-amber-500' : 'text-(--biu-color-icon)'}`} />
+          <span>{targetMsg.pinnedAt ? '取消置顶' : '置顶消息'}</span>
         </button>
-      ) : null}
-    </div>,
-    document.body,
+        <button
+          type="button"
+          role="menuitem"
+          data-testid={`channel-msg-save-${targetMsg.id}`}
+          className="flex w-full cursor-pointer items-center gap-2 rounded-md border-0 bg-transparent px-2.5 py-1.5 text-left text-[12.5px] text-(--biu-color-text) hover:bg-(--biu-color-bg-popover-hover)"
+          onClick={() => {
+            onClose()
+            void toggleChannelSaveMessage(channelId, targetMsg.id)
+          }}
+        >
+          <StarIcon className={`size-3.5 shrink-0 ${targetMsg.savedByMe ? 'text-amber-400' : 'text-(--biu-color-icon)'}`} />
+          <span>{targetMsg.savedByMe ? '取消收藏' : '收藏消息'}</span>
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          data-testid={`channel-msg-to-page-${targetMsg.id}`}
+          className="flex w-full cursor-pointer items-center gap-2 rounded-md border-0 bg-transparent px-2.5 py-1.5 text-left text-[12.5px] text-(--biu-color-text) hover:bg-(--biu-color-bg-popover-hover)"
+          onClick={() => {
+            onClose()
+            onSaveAsPage(targetMsg)
+          }}
+        >
+          <DocumentPlusIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" />
+          <span>存为页面</span>
+        </button>
+        {mIsOwnAgent ? (
+          <button
+            type="button"
+            role="menuitem"
+            data-testid={`channel-msg-sync-${targetMsg.id}`}
+            className="flex w-full cursor-pointer items-center gap-2 rounded-md border-0 bg-transparent px-2.5 py-1.5 text-left text-[12.5px] text-(--biu-color-text) hover:bg-(--biu-color-bg-popover-hover)"
+            onClick={() => {
+              onClose()
+              onSyncToAgent(targetMsg)
+            }}
+          >
+            {syncedMsgIds[targetMsg.id] ? (
+              <CheckIcon className="size-3.5 shrink-0 text-emerald-500" />
+            ) : (
+              <BookmarkSquareIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" />
+            )}
+            <span>{syncedMsgIds[targetMsg.id] ? '已同步到 1v1' : '同步到 1v1'}</span>
+          </button>
+        ) : null}
+        {mCanEdit ? (
+          <button
+            type="button"
+            role="menuitem"
+            data-testid={`channel-msg-edit-${targetMsg.id}`}
+            className="flex w-full cursor-pointer items-center gap-2 rounded-md border-0 bg-transparent px-2.5 py-1.5 text-left text-[12.5px] text-(--biu-color-text) hover:bg-(--biu-color-bg-popover-hover)"
+            onClick={() => {
+              onClose()
+              onStartEdit(targetMsg)
+            }}
+          >
+            <PencilSquareIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" />
+            <span>编辑</span>
+          </button>
+        ) : null}
+        {mCanRecall ? (
+          <button
+            type="button"
+            role="menuitem"
+            data-testid={`channel-msg-recall-${targetMsg.id}`}
+            className="flex w-full cursor-pointer items-center gap-2 rounded-md border-0 bg-transparent px-2.5 py-1.5 text-left text-[12.5px] text-(--biu-color-danger) hover:bg-(--biu-color-bg-popover-hover)"
+            onClick={() => {
+              onClose()
+              onRecall(targetMsg)
+            }}
+          >
+            <ArrowUturnLeftIcon className="size-3.5 shrink-0" />
+            <span>撤回消息</span>
+          </button>
+        ) : null}
+      </div>
+    </HeadlessDismiss>,
+    overlayPortalRoot(msgMenu.anchor) ?? document.body,
   )
 })
 
@@ -219,20 +253,18 @@ export const ChannelImageLightbox = memo(function ChannelImageLightbox({
   onClose: () => void
 }) {
   if (!image) return null
-  return createPortal(
-    <div className="biu-float-overlay" onClick={onClose} data-testid="channel-image-lightbox">
-      <div
-        className="relative flex max-h-[90vh] max-w-[90vw] flex-col items-center gap-2"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <img
-          src={resolveAssetUrl(image.url)}
-          alt={image.name}
-          className="max-h-[82vh] max-w-[88vw] rounded-lg object-contain shadow-2xl"
-        />
+  const resolvedUrl = resolveAssetUrl(image.url)
+  return (
+    <ImageLightbox
+      src={resolvedUrl}
+      alt={image.name}
+      aria-label={image.name}
+      testId="channel-image-lightbox"
+      onClose={onClose}
+      caption={
         <div className="flex items-center gap-3 text-[12px] text-white/90">
           <span className="max-w-md truncate">{image.name}</span>
-          <a href={resolveAssetUrl(image.url)} download={image.name} className="underline hover:text-white">
+          <a href={resolvedUrl} download={image.name} className="underline hover:text-white">
             下载原图
           </a>
           <button
@@ -243,8 +275,7 @@ export const ChannelImageLightbox = memo(function ChannelImageLightbox({
             关闭
           </button>
         </div>
-      </div>
-    </div>,
-    document.body,
+      }
+    />
   )
 })

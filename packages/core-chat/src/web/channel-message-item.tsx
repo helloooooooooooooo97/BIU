@@ -75,7 +75,7 @@ export type ChannelMessageItemProps = {
   onToggleReactPicker: (msgId: string) => void
   onCloseReactPicker: () => void
   onRecallMessage: (msg: ChannelMessageView) => void
-  onOpenMsgMenu: (msg: ChannelMessageView, top: number, left: number) => void
+  onOpenMsgMenu: (msg: ChannelMessageView, anchor: HTMLElement) => void
   onReeditRecalled: (draft: string) => void
   onOpenLightbox: (img: { url: string; name: string }) => void
 }
@@ -562,11 +562,7 @@ export const ChannelMessageItem = memo(function ChannelMessageItem({
                 aria-label="更多操作"
                 data-testid={`channel-msg-more-${msg.id}`}
                 onClick={(e) => {
-                  const rect = e.currentTarget.getBoundingClientRect()
-                  const menuW = 168
-                  const left = Math.max(8, Math.min(rect.left, window.innerWidth - menuW - 8))
-                  const top = Math.min(rect.bottom + 4, window.innerHeight - 260)
-                  onOpenMsgMenu(msg, top, left)
+                  onOpenMsgMenu(msg, e.currentTarget)
                 }}
               >
                 <EllipsisHorizontalIcon className="size-3.5" />

@@ -1,6 +1,14 @@
+import { Extension, type Editor as CoreEditor, type Range } from '@tiptap/core'
+import { PluginKey } from '@tiptap/pm/state'
 import StarterKit from '@tiptap/starter-kit'
 import Placeholder from '@tiptap/extension-placeholder'
 import type { Editor, JSONContent } from '@tiptap/react'
+import Suggestion, {
+  exitSuggestion,
+  findSuggestionMatch,
+  type SuggestionKeyDownProps,
+  type SuggestionProps,
+} from '@tiptap/suggestion'
 import { readStorageString, writeStorageString } from '@biu/biu-ui/client-storage'
 import { mentionPickFromAttrs } from '@biu/core-editor/mention'
 import { formatPick, pickChipAttrs, pickRefFromAttrs, type PickRef } from '@biu/core-pick/web'
@@ -8,6 +16,10 @@ import type { ChannelMention } from '../shared/channel-types.ts'
 import { PickChipNode } from './composer-pick-node.tsx'
 import { composerEditorReady } from './composer-tiptap.ts'
 import { ChannelMentionNode } from './channel-mention-node.tsx'
+
+export { exitSuggestion }
+
+export const CHANNEL_MENTION_PLUGIN_KEY = new PluginKey('channelMentionSuggestion')
 
 const CHANNEL_DRAFT_KEY = 'channel.draft'
 const MAX_CHANNEL_DRAFT_ENTRIES = 30
@@ -26,8 +38,53 @@ export type SerializedChannelComposer = {
   hasChips: boolean
 }
 
+export type ChannelMentionSuggestionHandlers<TItem = unknown, TSelected = unknown> = {
+  getItems: (props: { query: string; signal: AbortSignal }) => TItem[] | Promise<TItem[]>
+  onCommand: (props: { editor: CoreEditor; range: Range; item: TSelected }) => void
+  onStart: (props: SuggestionProps<TItem, TSelected>) => void
+  onUpdate: (props: SuggestionProps<TItem, TSelected>) => void
+  onExit: () => void
+  onKeyDown: (props: SuggestionKeyDownProps) => boolean
+}
+
+export function createChannelMentionSuggestionExtension<TItem = unknown, TSelected = unknown>(opts: {
+  debounce?: number
+  getHandlers: () => ChannelMentionSuggestionHandlers<TItem, TSelected>
+}) {
+  return Extension.create({
+    name: 'channelMentionSuggestion',
+    addProseMirrorPlugins() {
+      return [
+        Suggestion<TItem, TSelected>({
+          pluginKey: CHANNEL_MENTION_PLUGIN_KEY,
+          editor: this.editor,
+          char: '@',
+          allowSpaces: false,
+          allowToIncludeChar: false,
+          allowedPrefixes: [' ', '\t', '\n'],
+          debounce: opts.debounce ?? 0,
+          shouldResetDismissed: ({ transaction }) =>
+            Boolean(transaction.getMeta(CHANNEL_MENTION_PLUGIN_KEY)?.reopen),
+          items: ({ query, signal }) => opts.getHandlers().getItems({ query, signal }),
+          command: ({ editor, range, props }) =>
+            opts.getHandlers().onCommand({ editor, range, item: props }),
+          render: () => ({
+            onStart: (props) => opts.getHandlers().onStart(props),
+            onUpdate: (props) => opts.getHandlers().onUpdate(props),
+            onExit: () => opts.getHandlers().onExit(),
+            onKeyDown: (props) => opts.getHandlers().onKeyDown(props),
+          }),
+        }),
+      ]
+    },
+  })
+}
+
 /** 频道聊天输入框扩展：纯段落 + ⌘L/长粘贴 Pick 芯片 + 原子 @ 提及芯片 + 占位提示。 */
-export function channelComposerExtensions(placeholder: () => string) {
+export function channelComposerExtensions(
+  placeholder: () => string,
+  extraExtensions: Extension[] = [],
+) {
   return [
     StarterKit.configure({
       heading: false,
@@ -50,6 +107,7 @@ export function channelComposerExtensions(placeholder: () => string) {
     Placeholder.configure({
       placeholder,
     }),
+    ...extraExtensions,
   ]
 }
 
@@ -124,24 +182,23 @@ export function serializeChannelComposer(editor: Editor | null): SerializedChann
 }
 
 /**
- * 基于 ProseMirror 文档位置精准检测光标前的 `@query`：
- * 使用 `\0` 占位每个 inline atom 节点（nodeSize === 1），与字符偏移严格 1:1 对应，
- * 即使同行前面已有多个 @ 芯片或 Pick 芯片也不会偏移。
+ * 基于 `@tiptap/suggestion` 的 `findSuggestionMatch` 精准检测光标前的 `@query`，
+ * 与内联原子节点（`channelMention` / `pickChip`）共存且不产生位置偏移。
  */
 export function readChannelMentionAtCursor(editor: Editor | null): ChannelMentionTrigger | null {
   if (!composerEditorReady(editor)) return null
   const { selection } = editor.state
   if (!selection.empty) return null
-  const { $from } = selection
-  if (!$from.parent.isTextblock) return null
-  const parentStart = $from.start()
-  const textBefore = editor.state.doc.textBetween(parentStart, $from.pos, '\n', '\0')
-  const match = /(?:^|\s|\0)@([^\s@\0]*)$/.exec(textBefore)
+  const match = findSuggestionMatch({
+    char: '@',
+    allowSpaces: false,
+    allowToIncludeChar: false,
+    allowedPrefixes: [' ', '\t', '\n'],
+    startOfLine: false,
+    $position: selection.$from,
+  })
   if (!match) return null
-  const query = match[1] ?? ''
-  const from = $from.pos - query.length - 1
-  if (from < parentStart) return null
-  return { query, from, to: $from.pos }
+  return { query: match.query, from: match.range.from, to: match.range.to }
 }
 
 /** 将当前 `@query` 替换为原子 ChannelMention 芯片并自动补一个空格。 */
