@@ -586,7 +586,7 @@ export interface ObservabilityPort {
   registerGauge(name: string, fn: () => Record<string, number>): () => void
   registerCacheStat(name: string, fn: () => { size: number; maxSize: number }): () => void
   getDiagnostics(window?: '5m' | '15m' | '60m'): DiagnosticsSnapshot
-  renderPrometheusMetrics(): string
+  renderPrometheusMetrics(): Promise<string>
 }
 
 export { setSqliteObserver, getSqliteObserver, sharedSqlitePoolStats } from './sqlite-pool.ts'

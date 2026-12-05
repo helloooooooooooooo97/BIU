@@ -40,7 +40,6 @@ import {
 } from './compress.ts'
 import {
   DEFAULT_MAX_METRIC_ROUTES,
-  DEFAULT_RESERVOIR_SIZE,
   HostMetricsRegistry,
   MAX_REQUEST_ID_LENGTH,
   OVERFLOW_ROUTE_KEY,
@@ -52,21 +51,16 @@ import {
   isLoopbackAddress,
   isMetricsRequestLoopback,
   normalizeRoutePath,
-  resolveLogFormat,
   resolveLogLevel,
   resolveRequestId,
   runWithRequestContext,
   sanitizeRequestId,
   timingSafeTokenEqual,
-  type EventLoopDelaySnapshot,
   type HostMetricsOptions,
   type HostMetricsSnapshot,
-  type LatencyPercentiles,
-  type LogFormat,
   type LogLevel,
   type RequestContext,
   type RouteMetricsSnapshot,
-  type StructuredLogEntry,
   type StructuredLogger,
   type StructuredLoggerOptions,
   type WsStatsSnapshot,
@@ -101,7 +95,6 @@ export function applyServerTimeouts(server: Server) {
 
 export {
   DEFAULT_MAX_METRIC_ROUTES,
-  DEFAULT_RESERVOIR_SIZE,
   HostMetricsRegistry,
   MAX_REQUEST_ID_LENGTH,
   OVERFLOW_ROUTE_KEY,
@@ -125,7 +118,6 @@ export {
   normalizeRoutePath,
   paintDocumentTheme,
   readBody,
-  resolveLogFormat,
   resolveLogLevel,
   resolveRequestId,
   rewriteLegacyAgentApi,
@@ -133,15 +125,11 @@ export {
   sanitizeRequestId,
   sendNotModified,
   timingSafeTokenEqual,
-  type EventLoopDelaySnapshot,
   type HostMetricsOptions,
   type HostMetricsSnapshot,
-  type LatencyPercentiles,
-  type LogFormat,
   type LogLevel,
   type RequestContext,
   type RouteMetricsSnapshot,
-  type StructuredLogEntry,
   type StructuredLogger,
   type StructuredLoggerOptions,
   type WsStatsSnapshot,
@@ -231,8 +219,8 @@ export class HttpService extends Service {
     }
   }
 
-  /** Current host observability metrics snapshot (HTTP latencies/counts, event-loop lag, WS gauges). */
-  getMetricsSnapshot(): HostMetricsSnapshot {
+  /** Current host observability metrics snapshot (HTTP counts/errors, memory, WS gauges). */
+  getMetricsSnapshot(): Promise<HostMetricsSnapshot> {
     return this.metrics.snapshot()
   }
 
@@ -255,7 +243,6 @@ export class HttpService extends Service {
     const initialObs = getObservabilityPort(ctx)
     this.metrics = new HostMetricsRegistry({
       getWsStats: () => this.getWsStats(),
-      enableEventLoopMonitor: !initialObs,
     })
     if (initialObs) {
       this.metrics.attachObservability(initialObs)
@@ -342,7 +329,7 @@ export class HttpService extends Service {
     this.route(
       'GET',
       '/healthz/metrics',
-      (route) => {
+      async (route) => {
         if (!this.canAccessMetrics(route.req, route.query)) {
           route.send(403, { error: 'metrics endpoint requires loopback or authentication' })
           return
@@ -357,7 +344,7 @@ export class HttpService extends Service {
           (formatParam !== 'json' && (accept.includes('text/plain') || accept.includes('application/openmetrics-text')))
 
         if (wantPrometheus) {
-          const text = this.metrics.formatPrometheus()
+          const text = await this.metrics.formatPrometheus()
           const buf = Buffer.from(text, 'utf8')
           const corsHeaders = buildCorsHeaders(route.req.headers.origin)
           route.res.writeHead(200, {
@@ -371,7 +358,7 @@ export class HttpService extends Service {
         }
 
         route.res.setHeader('cache-control', 'no-store')
-        route.send(200, this.metrics.snapshot())
+        route.send(200, await this.metrics.snapshot())
       },
       { scope: 'public' },
     )
