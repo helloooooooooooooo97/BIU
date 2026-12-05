@@ -16,6 +16,8 @@
   },
   "dependencies": {
     "@biu/host-plugin-loader": "0.1.0",
-    "@biu/types": "0.1.0"
+    "@biu/types": "0.1.0",
+    "pino": "^10.4.0",
+    "prom-client": "^15.1.2"
   }
 }

@@ -1,3 +1,13 @@
+import {
+  Counter,
+  Gauge,
+  Histogram,
+  Registry,
+  collectDefaultMetrics,
+  type DefaultMetricsCollectorConfiguration,
+  type PrometheusContentType,
+} from 'prom-client'
+
 export type MetricLabels = Record<string, string>
 
 export class RingBuffer<T> {
@@ -88,33 +98,47 @@ export function sanitizePrometheusName(raw: string): string {
   return /^[0-9]/.test(cleaned) ? `m_${cleaned}` : cleaned
 }
 
+function sanitizeLabelName(raw: string): string {
+  const cleaned = raw.replace(/[^a-zA-Z0-9_]/g, '_').replace(/_+/g, '_')
+  if (!cleaned) return 'label'
+  return /^[0-9]/.test(cleaned) ? `l_${cleaned}` : cleaned
+}
+
 function escapeHelp(text: string): string {
   return text.replace(/\\/g, '\\\\').replace(/\n/g, '\\n')
 }
 
-function escapeLabelValue(value: string): string {
-  return value.replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/"/g, '\\"')
+function escapeLabelValue(value: string | number): string {
+  return String(value).replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/"/g, '\\"')
 }
 
 function encodeLabels(labels?: MetricLabels): { key: string; normalized: MetricLabels } {
   if (!labels) return { key: '', normalized: {} }
-  const keys = Object.keys(labels).sort()
-  if (keys.length === 0) return { key: '', normalized: {} }
+  const rawKeys = Object.keys(labels)
+  if (rawKeys.length === 0) return { key: '', normalized: {} }
+  const sanitizedPairs: Array<[string, string]> = []
+  for (const rawKey of rawKeys) {
+    const k = sanitizeLabelName(rawKey)
+    const v = String(labels[rawKey] ?? '')
+    sanitizedPairs.push([k, v])
+  }
+  const sortedKeys = sanitizedPairs.map(([k]) => k).sort()
   const normalized: MetricLabels = {}
-  const parts: string[] = []
-  for (const k of keys) {
-    const v = String(labels[k] ?? '')
+  for (const [k, v] of sanitizedPairs) {
     normalized[k] = v
-    parts.push(`${k}=${JSON.stringify(v)}`)
+  }
+  const parts: string[] = []
+  for (const k of sortedKeys) {
+    parts.push(`${k}=${JSON.stringify(normalized[k] ?? '')}`)
   }
   return { key: parts.join(','), normalized }
 }
 
-function formatLabels(labels: MetricLabels, extra?: [string, string]): string {
+function formatLabels(labels: Record<string, string | number>, extra?: [string, string]): string {
   const entries = Object.entries(labels)
   if (extra) entries.push(extra)
   if (entries.length === 0) return ''
-  const rendered = entries.map(([k, v]) => `${sanitizePrometheusName(k)}="${escapeLabelValue(v)}"`).join(',')
+  const rendered = entries.map(([k, v]) => `${sanitizeLabelName(k)}="${escapeLabelValue(v)}"`).join(',')
   return `{${rendered}}`
 }
 
@@ -125,40 +149,188 @@ function formatNumber(n: number): string {
   return String(n)
 }
 
+function normalizeLabelNames(names?: readonly string[]): string[] {
+  if (!names || names.length === 0) return []
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const raw of names) {
+    const safe = sanitizeLabelName(raw)
+    if (!seen.has(safe)) {
+      seen.add(safe)
+      out.push(safe)
+    }
+  }
+  return out
+}
+
+interface PromInternalCounterOrGauge {
+  name: string
+  help: string
+  type: 'counter' | 'gauge'
+  collect?: () => void | Promise<void>
+  hashMap?: Record<string, { value: number; labels: Record<string, string | number> }>
+}
+
+interface PromInternalHistogram {
+  name: string
+  help: string
+  type: 'histogram'
+  collect?: () => void | Promise<void>
+  upperBounds?: readonly number[]
+  hashMap?: Record<
+    string,
+    {
+      labels: Record<string, string | number>
+      bucketValues: Record<number, number>
+      sum: number
+      count: number
+    }
+  >
+}
+
+type PromInternalMetric = PromInternalCounterOrGauge | PromInternalHistogram
+
+function renderPromMetricLines(metric: PromInternalMetric): string[] {
+  if (typeof metric.collect === 'function') {
+    try {
+      const maybePromise = metric.collect()
+      if (maybePromise && typeof (maybePromise as Promise<unknown>).catch === 'function') {
+        ;(maybePromise as Promise<unknown>).catch(() => {})
+      }
+    } catch {
+      // Ignore collector failures during synchronous scrape
+    }
+  }
+
+  const lines = [`# HELP ${metric.name} ${escapeHelp(metric.help)}`, `# TYPE ${metric.name} ${metric.type}`]
+  const entries = Object.values(metric.hashMap ?? {})
+
+  if (metric.type === 'histogram') {
+    const upperBounds = metric.upperBounds ?? []
+    for (const entry of entries) {
+      let cumulative = 0
+      for (const bound of upperBounds) {
+        cumulative += entry.bucketValues[bound] ?? 0
+        lines.push(`${metric.name}_bucket${formatLabels(entry.labels, ['le', formatNumber(bound)])} ${cumulative}`)
+      }
+      lines.push(`${metric.name}_bucket${formatLabels(entry.labels, ['le', '+Inf'])} ${entry.count}`)
+      lines.push(`${metric.name}_sum${formatLabels(entry.labels)} ${formatNumber(entry.sum)}`)
+      lines.push(`${metric.name}_count${formatLabels(entry.labels)} ${entry.count}`)
+    }
+    return lines
+  }
+
+  for (const entry of entries) {
+    lines.push(`${metric.name}${formatLabels(entry.labels)} ${formatNumber(entry.value)}`)
+  }
+  return lines
+}
+
+/**
+ * Synchronously render all metrics registered on an isolated `prom-client` `Registry`
+ * in Prometheus text exposition format (v0.0.4).
+ */
+export function renderPromRegistrySync(registry: Registry): string {
+  const chunks: string[] = []
+  const metrics = registry.getMetricsAsArray() as unknown as PromInternalMetric[]
+  for (const metric of metrics) {
+    chunks.push(renderPromMetricLines(metric).join('\n'))
+  }
+  return chunks.length > 0 ? chunks.join('\n\n') + '\n' : '\n'
+}
+
 const DEFAULT_MAX_SERIES = 500
 const OVERFLOW_KEY = '__overflow__'
 const OVERFLOW_LABELS: MetricLabels = { overflow: 'true' }
+
+export interface MetricOptions {
+  maxSeries?: number
+  labelNames?: readonly string[]
+  registry?: Registry
+}
 
 export class CounterMetric {
   readonly kind = 'counter' as const
   private readonly series = new Map<string, { labels: MetricLabels; value: number }>()
   private readonly maxSeries: number
+  private readonly promRegistry: Registry
+  private labelNames: string[]
+  private promCounter: Counter<string>
 
   constructor(
     readonly name: string,
     readonly help: string,
-    opts?: { maxSeries?: number },
+    opts?: MetricOptions,
   ) {
     this.maxSeries = Math.max(1, opts?.maxSeries ?? DEFAULT_MAX_SERIES)
+    this.promRegistry = opts?.registry ?? new Registry()
+    this.labelNames = normalizeLabelNames(opts?.labelNames)
+    this.promCounter = this.createPromCounter(this.labelNames)
+  }
+
+  private createPromCounter(labelNames: string[]): Counter<string> {
+    this.promRegistry.removeSingleMetric(this.name)
+    return new Counter({
+      name: this.name,
+      help: this.help,
+      labelNames,
+      registers: [this.promRegistry],
+    })
+  }
+
+  private ensureLabelsRegistered(labels: MetricLabels): boolean {
+    let added = false
+    for (const key of Object.keys(labels)) {
+      if (!this.labelNames.includes(key)) {
+        this.labelNames.push(key)
+        added = true
+      }
+    }
+    if (!added) return false
+    this.promCounter = this.createPromCounter(this.labelNames)
+    for (const entry of this.series.values()) {
+      if (Object.keys(entry.labels).length > 0) {
+        this.promCounter.inc(entry.labels, entry.value)
+      } else {
+        this.promCounter.inc(entry.value)
+      }
+    }
+    return true
+  }
+
+  get promMetric(): Counter<string> {
+    return this.promCounter
   }
 
   inc(labels?: MetricLabels, delta = 1): void {
     if (!Number.isFinite(delta) || delta < 0) return
     const { key, normalized } = encodeLabels(labels)
     let entry = this.series.get(key)
+    let targetLabels: MetricLabels
     if (!entry) {
       if (this.series.size >= this.maxSeries) {
+        targetLabels = OVERFLOW_LABELS
         entry = this.series.get(OVERFLOW_KEY)
         if (!entry) {
           entry = { labels: OVERFLOW_LABELS, value: 0 }
           this.series.set(OVERFLOW_KEY, entry)
         }
       } else {
+        targetLabels = normalized
         entry = { labels: normalized, value: 0 }
         this.series.set(key, entry)
       }
+    } else {
+      targetLabels = entry.labels
     }
     entry.value += delta
+    if (!this.ensureLabelsRegistered(targetLabels)) {
+      if (Object.keys(targetLabels).length > 0) {
+        this.promCounter.inc(targetLabels, delta)
+      } else {
+        this.promCounter.inc(delta)
+      }
+    }
   }
 
   get(labels?: MetricLabels): number {
@@ -178,18 +350,11 @@ export class CounterMetric {
 
   reset(): void {
     this.series.clear()
+    this.promCounter.reset()
   }
 
   render(): string[] {
-    const lines = [`# HELP ${this.name} ${escapeHelp(this.help)}`, `# TYPE ${this.name} counter`]
-    if (this.series.size === 0) {
-      lines.push(`${this.name} 0`)
-      return lines
-    }
-    for (const { labels, value } of this.series.values()) {
-      lines.push(`${this.name}${formatLabels(labels)} ${formatNumber(value)}`)
-    }
-    return lines
+    return renderPromMetricLines(this.promCounter as unknown as PromInternalMetric)
   }
 }
 
@@ -197,32 +362,84 @@ export class GaugeMetric {
   readonly kind = 'gauge' as const
   private readonly series = new Map<string, { labels: MetricLabels; value: number }>()
   private readonly maxSeries: number
+  private readonly promRegistry: Registry
+  private labelNames: string[]
+  private promGauge: Gauge<string>
 
   constructor(
     readonly name: string,
     readonly help: string,
-    opts?: { maxSeries?: number },
+    opts?: MetricOptions,
   ) {
     this.maxSeries = Math.max(1, opts?.maxSeries ?? DEFAULT_MAX_SERIES)
+    this.promRegistry = opts?.registry ?? new Registry()
+    this.labelNames = normalizeLabelNames(opts?.labelNames)
+    this.promGauge = this.createPromGauge(this.labelNames)
+  }
+
+  private createPromGauge(labelNames: string[]): Gauge<string> {
+    this.promRegistry.removeSingleMetric(this.name)
+    return new Gauge({
+      name: this.name,
+      help: this.help,
+      labelNames,
+      registers: [this.promRegistry],
+    })
+  }
+
+  private ensureLabelsRegistered(labels: MetricLabels): boolean {
+    let added = false
+    for (const key of Object.keys(labels)) {
+      if (!this.labelNames.includes(key)) {
+        this.labelNames.push(key)
+        added = true
+      }
+    }
+    if (!added) return false
+    this.promGauge = this.createPromGauge(this.labelNames)
+    for (const entry of this.series.values()) {
+      if (Object.keys(entry.labels).length > 0) {
+        this.promGauge.set(entry.labels, entry.value)
+      } else {
+        this.promGauge.set(entry.value)
+      }
+    }
+    return true
+  }
+
+  get promMetric(): Gauge<string> {
+    return this.promGauge
   }
 
   set(value: number, labels?: MetricLabels): void {
     if (!Number.isFinite(value)) return
     const { key, normalized } = encodeLabels(labels)
     let entry = this.series.get(key)
+    let targetLabels: MetricLabels
     if (!entry) {
       if (this.series.size >= this.maxSeries) {
+        targetLabels = OVERFLOW_LABELS
         entry = this.series.get(OVERFLOW_KEY)
         if (!entry) {
           entry = { labels: OVERFLOW_LABELS, value: 0 }
           this.series.set(OVERFLOW_KEY, entry)
         }
       } else {
+        targetLabels = normalized
         entry = { labels: normalized, value: 0 }
         this.series.set(key, entry)
       }
+    } else {
+      targetLabels = entry.labels
     }
     entry.value = value
+    if (!this.ensureLabelsRegistered(targetLabels)) {
+      if (Object.keys(targetLabels).length > 0) {
+        this.promGauge.set(targetLabels, value)
+      } else {
+        this.promGauge.set(value)
+      }
+    }
   }
 
   inc(labels?: MetricLabels, delta = 1): void {
@@ -240,18 +457,11 @@ export class GaugeMetric {
 
   reset(): void {
     this.series.clear()
+    this.promGauge.reset()
   }
 
   render(): string[] {
-    const lines = [`# HELP ${this.name} ${escapeHelp(this.help)}`, `# TYPE ${this.name} gauge`]
-    if (this.series.size === 0) {
-      lines.push(`${this.name} 0`)
-      return lines
-    }
-    for (const { labels, value } of this.series.values()) {
-      lines.push(`${this.name}${formatLabels(labels)} ${formatNumber(value)}`)
-    }
-    return lines
+    return renderPromMetricLines(this.promGauge as unknown as PromInternalMetric)
   }
 }
 
@@ -264,39 +474,98 @@ interface HistogramSeries {
   samples: RingBuffer<number>
 }
 
+export interface HistogramMetricOptions extends MetricOptions {
+  sampleSize?: number
+}
+
 export class HistogramMetric {
   readonly kind = 'histogram' as const
   readonly buckets: readonly number[]
   private readonly series = new Map<string, HistogramSeries>()
   private readonly maxSeries: number
   private readonly sampleSize: number
+  private readonly promRegistry: Registry
+  private labelNames: string[]
+  private promHistogram: Histogram<string>
 
   constructor(
     readonly name: string,
     readonly help: string,
     buckets: readonly number[],
-    opts?: { maxSeries?: number; sampleSize?: number },
+    opts?: HistogramMetricOptions,
   ) {
     this.buckets = [...buckets].filter((n) => Number.isFinite(n)).sort((a, b) => a - b)
     this.maxSeries = Math.max(1, opts?.maxSeries ?? DEFAULT_MAX_SERIES)
     this.sampleSize = Math.max(16, opts?.sampleSize ?? 512)
+    this.promRegistry = opts?.registry ?? new Registry()
+    this.labelNames = normalizeLabelNames(opts?.labelNames)
+    this.promHistogram = this.createPromHistogram(this.labelNames)
+  }
+
+  private createPromHistogram(labelNames: string[]): Histogram<string> {
+    this.promRegistry.removeSingleMetric(this.name)
+    return new Histogram({
+      name: this.name,
+      help: this.help,
+      buckets: [...this.buckets],
+      labelNames,
+      registers: [this.promRegistry],
+    })
+  }
+
+  private ensureLabelsRegistered(labels: MetricLabels): boolean {
+    let added = false
+    for (const key of Object.keys(labels)) {
+      if (!this.labelNames.includes(key)) {
+        this.labelNames.push(key)
+        added = true
+      }
+    }
+    if (!added) return false
+    this.promHistogram = this.createPromHistogram(this.labelNames)
+    // Replay exact bucket counts / sum / count using prom-client's own zero() hashing
+    const internal = this.promHistogram as unknown as PromInternalHistogram
+    internal.hashMap = {}
+    for (const entry of this.series.values()) {
+      const beforeKeys = new Set(Object.keys(internal.hashMap))
+      this.promHistogram.zero(entry.labels)
+      const createdKey = Object.keys(internal.hashMap).find((k) => !beforeKeys.has(k))
+      if (createdKey !== undefined) {
+        const slot = internal.hashMap[createdKey]!
+        for (let i = 0; i < this.buckets.length; i += 1) {
+          slot.bucketValues[this.buckets[i]!] = entry.bucketCounts[i]!
+        }
+        slot.sum = entry.sum
+        slot.count = entry.count
+      }
+    }
+    return true
+  }
+
+  get promMetric(): Histogram<string> {
+    return this.promHistogram
   }
 
   observe(value: number, labels?: MetricLabels): void {
     if (!Number.isFinite(value) || value < 0) return
     const { key, normalized } = encodeLabels(labels)
     let entry = this.series.get(key)
+    let targetLabels: MetricLabels
     if (!entry) {
       if (this.series.size >= this.maxSeries) {
+        targetLabels = OVERFLOW_LABELS
         entry = this.series.get(OVERFLOW_KEY)
         if (!entry) {
           entry = this.createSeries(OVERFLOW_LABELS)
           this.series.set(OVERFLOW_KEY, entry)
         }
       } else {
+        targetLabels = normalized
         entry = this.createSeries(normalized)
         this.series.set(key, entry)
       }
+    } else {
+      targetLabels = entry.labels
     }
     for (let i = 0; i < this.buckets.length; i += 1) {
       if (value <= this.buckets[i]!) {
@@ -308,6 +577,14 @@ export class HistogramMetric {
     entry.sum += value
     if (value > entry.max) entry.max = value
     entry.samples.push(value)
+
+    if (!this.ensureLabelsRegistered(targetLabels)) {
+      if (Object.keys(targetLabels).length > 0) {
+        this.promHistogram.observe(targetLabels, value)
+      } else {
+        this.promHistogram.observe(value)
+      }
+    }
   }
 
   private createSeries(labels: MetricLabels): HistogramSeries {
@@ -383,53 +660,72 @@ export class HistogramMetric {
 
   reset(): void {
     this.series.clear()
+    this.promHistogram.reset()
   }
 
   render(): string[] {
-    const lines = [`# HELP ${this.name} ${escapeHelp(this.help)}`, `# TYPE ${this.name} histogram`]
-    if (this.series.size === 0) {
-      for (const b of this.buckets) {
-        lines.push(`${this.name}_bucket{le="${formatNumber(b)}"} 0`)
-      }
-      lines.push(`${this.name}_bucket{le="+Inf"} 0`)
-      lines.push(`${this.name}_sum 0`)
-      lines.push(`${this.name}_count 0`)
-      return lines
-    }
-    for (const { labels, bucketCounts, count, sum } of this.series.values()) {
-      let cumulative = 0
-      for (let i = 0; i < this.buckets.length; i += 1) {
-        cumulative += bucketCounts[i]!
-        lines.push(`${this.name}_bucket${formatLabels(labels, ['le', formatNumber(this.buckets[i]!)])} ${cumulative}`)
-      }
-      lines.push(`${this.name}_bucket${formatLabels(labels, ['le', '+Inf'])} ${count}`)
-      lines.push(`${this.name}_sum${formatLabels(labels)} ${formatNumber(round2(sum))}`)
-      lines.push(`${this.name}_count${formatLabels(labels)} ${count}`)
-    }
-    return lines
+    return renderPromMetricLines(this.promHistogram as unknown as PromInternalMetric)
   }
 }
 
 export type ScrapeCollector = () => Array<{ name: string; help?: string; value: number; labels?: MetricLabels }>
 
+export interface MetricsRegistryOptions {
+  collectDefaultMetrics?: boolean
+  defaultMetricsConfig?: Omit<DefaultMetricsCollectorConfiguration<PrometheusContentType>, 'register'>
+}
+
+interface DynamicGaugeSlot {
+  help: string
+  labelNamesKey: string
+  gauge: Gauge<string>
+}
+
 export class MetricsRegistry {
+  readonly promRegistry: Registry
   private readonly metrics = new Map<string, CounterMetric | GaugeMetric | HistogramMetric>()
   private readonly collectors = new Map<string, ScrapeCollector>()
+  private readonly dynamicGauges = new Map<string, DynamicGaugeSlot>()
+  private defaultMetricsEnabled = false
 
-  counter(name: string, help: string, opts?: { maxSeries?: number }): CounterMetric {
+  constructor(opts?: MetricsRegistryOptions) {
+    this.promRegistry = new Registry()
+    if (opts?.collectDefaultMetrics) {
+      this.enableDefaultMetrics(opts.defaultMetricsConfig)
+    }
+  }
+
+  /**
+   * Register `prom-client` default Node.js runtime metrics on this isolated registry.
+   * Safe to call multiple times (idempotent) and never touches the global default registry.
+   */
+  enableDefaultMetrics(config?: Omit<DefaultMetricsCollectorConfiguration<PrometheusContentType>, 'register'>): void {
+    if (this.defaultMetricsEnabled) return
+    this.defaultMetricsEnabled = true
+    collectDefaultMetrics({
+      ...config,
+      register: this.promRegistry,
+    })
+  }
+
+  getPromRegistry(): Registry {
+    return this.promRegistry
+  }
+
+  counter(name: string, help: string, opts?: Omit<MetricOptions, 'registry'>): CounterMetric {
     const safeName = sanitizePrometheusName(name)
     const existing = this.metrics.get(safeName)
     if (existing && existing.kind === 'counter') return existing
-    const metric = new CounterMetric(safeName, help, opts)
+    const metric = new CounterMetric(safeName, help, { ...opts, registry: this.promRegistry })
     this.metrics.set(safeName, metric)
     return metric
   }
 
-  gauge(name: string, help: string, opts?: { maxSeries?: number }): GaugeMetric {
+  gauge(name: string, help: string, opts?: Omit<MetricOptions, 'registry'>): GaugeMetric {
     const safeName = sanitizePrometheusName(name)
     const existing = this.metrics.get(safeName)
     if (existing && existing.kind === 'gauge') return existing
-    const metric = new GaugeMetric(safeName, help, opts)
+    const metric = new GaugeMetric(safeName, help, { ...opts, registry: this.promRegistry })
     this.metrics.set(safeName, metric)
     return metric
   }
@@ -438,12 +734,12 @@ export class MetricsRegistry {
     name: string,
     help: string,
     buckets: readonly number[],
-    opts?: { maxSeries?: number; sampleSize?: number },
+    opts?: Omit<HistogramMetricOptions, 'registry'>,
   ): HistogramMetric {
     const safeName = sanitizePrometheusName(name)
     const existing = this.metrics.get(safeName)
     if (existing && existing.kind === 'histogram') return existing
-    const metric = new HistogramMetric(safeName, help, buckets, opts)
+    const metric = new HistogramMetric(safeName, help, buckets, { ...opts, registry: this.promRegistry })
     this.metrics.set(safeName, metric)
     return metric
   }
@@ -463,12 +759,12 @@ export class MetricsRegistry {
     }
   }
 
-  renderPrometheus(): string {
-    const chunks: string[] = []
-    for (const metric of this.metrics.values()) {
-      chunks.push(metric.render().join('\n'))
-    }
-    const groupedDynamic = new Map<string, { help: string; lines: string[] }>()
+  private syncDynamicCollectors(): void {
+    const grouped = new Map<
+      string,
+      { help: string; labelNames: Set<string>; samples: Array<{ labels: MetricLabels; value: number }> }
+    >()
+
     for (const collector of this.collectors.values()) {
       let samples: ReturnType<ScrapeCollector>
       try {
@@ -479,20 +775,64 @@ export class MetricsRegistry {
       for (const sample of samples) {
         if (!Number.isFinite(sample.value)) continue
         const metricName = sanitizePrometheusName(sample.name)
-        let group = groupedDynamic.get(metricName)
+        if (this.metrics.has(metricName)) continue
+        let group = grouped.get(metricName)
         if (!group) {
-          group = { help: sample.help ?? metricName, lines: [] }
-          groupedDynamic.set(metricName, group)
+          group = { help: sample.help ?? metricName, labelNames: new Set<string>(), samples: [] }
+          grouped.set(metricName, group)
         }
-        const labelStr = sample.labels ? formatLabels(sample.labels) : ''
-        group.lines.push(`${metricName}${labelStr} ${formatNumber(sample.value)}`)
+        const { normalized } = encodeLabels(sample.labels)
+        for (const key of Object.keys(normalized)) {
+          group.labelNames.add(key)
+        }
+        group.samples.push({ labels: normalized, value: sample.value })
       }
     }
-    for (const [metricName, group] of groupedDynamic) {
-      chunks.push(
-        [`# HELP ${metricName} ${escapeHelp(group.help)}`, `# TYPE ${metricName} gauge`, ...group.lines].join('\n'),
-      )
+
+    // Remove dynamic gauges that are no longer emitted
+    for (const [name] of this.dynamicGauges) {
+      if (!grouped.has(name)) {
+        this.promRegistry.removeSingleMetric(name)
+        this.dynamicGauges.delete(name)
+      }
     }
-    return chunks.join('\n\n') + '\n'
+
+    // Create/refresh prom-client Gauge instances for active dynamic samples
+    for (const [metricName, group] of grouped) {
+      const labelNames = [...group.labelNames].sort()
+      const labelNamesKey = labelNames.join(',')
+      let slot = this.dynamicGauges.get(metricName)
+      if (!slot || slot.labelNamesKey !== labelNamesKey || slot.help !== group.help) {
+        this.promRegistry.removeSingleMetric(metricName)
+        const gauge = new Gauge({
+          name: metricName,
+          help: group.help,
+          labelNames,
+          registers: [this.promRegistry],
+        })
+        slot = { help: group.help, labelNamesKey, gauge }
+        this.dynamicGauges.set(metricName, slot)
+      } else {
+        slot.gauge.reset()
+      }
+
+      for (const sample of group.samples) {
+        if (Object.keys(sample.labels).length > 0) {
+          slot.gauge.set(sample.labels, sample.value)
+        } else {
+          slot.gauge.set(sample.value)
+        }
+      }
+    }
+  }
+
+  renderPrometheus(): string {
+    this.syncDynamicCollectors()
+    return renderPromRegistrySync(this.promRegistry)
+  }
+
+  async renderPrometheusAsync(): Promise<string> {
+    this.syncDynamicCollectors()
+    return await this.promRegistry.metrics()
   }
 }

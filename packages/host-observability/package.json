@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Zero-dependency runtime observability kernel (Prometheus /metrics, diagnostics snapshot, SQL profiler, request traces, stall capture, V8 CPU profiler)",
+  "description": "Runtime observability kernel backed by prom-client (Prometheus /metrics, diagnostics snapshot, SQL profiler, request traces, stall capture, V8 CPU profiler)",
   "exports": {
     ".": "./src/host/index.ts"
   },
@@ -12,6 +12,7 @@
     "@biu/biu-ui": "0.1.0",
     "@biu/host-plugin-loader": "0.1.0",
     "@biu/types": "0.1.0",
-    "cordis": "4.0.0-rc.8"
+    "cordis": "4.0.0-rc.8",
+    "prom-client": "^15.1.2"
   }
 }

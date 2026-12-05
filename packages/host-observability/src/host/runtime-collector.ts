@@ -8,10 +8,11 @@ import {
   type IntervalHistogram,
   type PerformanceEntry,
 } from 'node:perf_hooks'
+import { collectDefaultMetrics, type Registry } from 'prom-client'
 import { DATA_DIR_NAME, dataHome } from '@biu/host-plugin-loader/data-dir'
 import { sharedSqlitePoolStats, type DiagnosticsSnapshot } from '@biu/host-plugin-loader/ports'
 import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
-import { RingBuffer, computePercentile, round2 } from './metrics-registry.ts'
+import { MetricsRegistry, RingBuffer, computePercentile, round2 } from './metrics-registry.ts'
 
 const TIMESERIES_INTERVAL_MS = 5_000
 const TIMESERIES_CAPACITY = 720 // 720 * 5s = 60 minutes
@@ -96,12 +97,37 @@ export class RuntimeCollector {
   private lastHttpTotal = 0
   private lastSqlTotal = 0
   private readonly stallThresholdOverride?: number
+  private readonly metricsRegistry?: MetricsRegistry
+  private readonly promRegistry?: Registry
+  private defaultMetricsEnabled = false
 
   constructor(
     private readonly hooks: RuntimeCollectorHooks,
-    opts?: { stallMs?: number },
+    opts?: { stallMs?: number; registry?: MetricsRegistry; promRegistry?: Registry },
   ) {
     this.stallThresholdOverride = opts?.stallMs
+    this.metricsRegistry = opts?.registry
+    this.promRegistry = opts?.promRegistry
+  }
+
+  /**
+   * Attach `prom-client` default runtime metrics (`process_*` and `nodejs_*`)
+   * onto the isolated registry passed to this collector (idempotent).
+   */
+  enablePromDefaultMetrics(): void {
+    if (this.defaultMetricsEnabled) return
+    if (this.metricsRegistry) {
+      this.defaultMetricsEnabled = true
+      this.metricsRegistry.enableDefaultMetrics({ eventLoopMonitoringPrecision: 20 })
+      return
+    }
+    if (this.promRegistry) {
+      this.defaultMetricsEnabled = true
+      collectDefaultMetrics({
+        register: this.promRegistry,
+        eventLoopMonitoringPrecision: 20,
+      })
+    }
   }
 
   stallThresholdMs(): number {
@@ -114,6 +140,9 @@ export class RuntimeCollector {
     this.lastSampleTs = Date.now()
     this.lastHttpTotal = this.hooks.getHttpStats().totalRequests
     this.lastSqlTotal = this.hooks.getSqlTotalQueries()
+
+    // 0. Attach prom-client default runtime metrics to the isolated registry (if provided)
+    this.enablePromDefaultMetrics()
 
     // 1. Event loop delay monitor
     try {

@@ -1,6 +1,8 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { monitorEventLoopDelay, type IntervalHistogram } from 'node:perf_hooks'
+import pino, { type Logger as PinoLogger } from 'pino'
+import { Counter, Gauge, Registry } from 'prom-client'
 import type { ObservabilityPort } from '@biu/host-plugin-loader/ports'
 
 export const REQUEST_ID_HEADER = 'x-request-id'
@@ -109,37 +111,37 @@ export function resolveLogLevel(): LogLevel {
   return 'info'
 }
 
-function serializeValue(value: unknown, seen: WeakSet<object>): unknown {
+function serializePinoError(value: unknown): unknown {
+  if (!(value instanceof Error)) return value
+  const serialized = pino.stdSerializers.err(value)
+  return {
+    ...serialized,
+    name: value.name,
+    message: value.message,
+    ...(value.stack ? { stack: value.stack } : {}),
+    ...('code' in value && (value as { code?: unknown }).code !== undefined
+      ? { code: (value as { code?: unknown }).code }
+      : {}),
+  }
+}
+
+function serializePrettyValue(value: unknown, seen: WeakSet<object>): unknown {
   if (value === null || value === undefined) return value
   if (typeof value === 'bigint') return value.toString()
   if (typeof value !== 'object') return value
-  if (value instanceof Error) {
-    return {
-      name: value.name,
-      message: value.message,
-      ...(value.stack ? { stack: value.stack } : {}),
-      ...('code' in value && (value as { code?: unknown }).code !== undefined
-        ? { code: (value as { code?: unknown }).code }
-        : {}),
-    }
-  }
+  if (value instanceof Error) return serializePinoError(value)
   if (value instanceof Date) return value.toISOString()
   if (seen.has(value)) return '[Circular]'
   seen.add(value)
   if (Array.isArray(value)) {
-    return value.map((item) => serializeValue(item, seen))
+    return value.map((item) => serializePrettyValue(item, seen))
   }
   const out: Record<string, unknown> = {}
   for (const [k, v] of Object.entries(value)) {
     if (v === undefined) continue
-    out[k] = serializeValue(v, seen)
+    out[k] = serializePrettyValue(v, seen)
   }
   return out
-}
-
-function safeJsonStringify(entry: Record<string, unknown>): string {
-  const seen = new WeakSet<object>()
-  return JSON.stringify(serializeValue(entry, seen))
 }
 
 function formatPrettyValue(value: unknown): string {
@@ -148,7 +150,7 @@ function formatPrettyValue(value: unknown): string {
   }
   if (typeof value === 'number' || typeof value === 'boolean') return String(value)
   try {
-    return safeJsonStringify({ v: value }).slice(5, -1)
+    return JSON.stringify(serializePrettyValue(value, new WeakSet<object>()))
   } catch {
     return String(value)
   }
@@ -160,18 +162,39 @@ function defaultLogWriter(line: string, level: LogLevel): void {
 }
 
 /**
- * Create a lightweight structured logger bound to `scope`.
+ * Create a lightweight structured logger bound to `scope`, backed by `pino` for JSON emission.
  * Automatically enriches entries with `ts`, `level`, `scope`, and the active `requestId` from AsyncLocalStorage.
  */
 export function createStructuredLogger(scope: string, options?: StructuredLoggerOptions): StructuredLogger {
   const write = options?.write ?? defaultLogWriter
   const now = options?.now ?? (() => new Date())
+  let activeLevel: LogLevel = 'info'
+
+  const pinoLogger: PinoLogger = pino(
+    {
+      base: null,
+      level: 'debug',
+      timestamp: () => `,"ts":${JSON.stringify(now().toISOString())}`,
+      formatters: {
+        level: (label) => ({ level: label }),
+      },
+      serializers: {
+        error: serializePinoError,
+        err: serializePinoError,
+      },
+    },
+    {
+      write(chunk: string) {
+        const line = chunk.endsWith('\n') ? chunk.slice(0, -1) : chunk
+        write(line, activeLevel)
+      },
+    },
+  )
 
   const emit = (level: LogLevel, msgOrErr: string | Error, fields?: Record<string, unknown>) => {
     const minLevel = options?.minLevel ?? resolveLogLevel()
     if (LOG_LEVEL_WEIGHT[level] < LOG_LEVEL_WEIGHT[minLevel]) return
 
-    const ts = now().toISOString()
     const requestId = getCurrentRequestId()
     const format = options?.format ?? resolveLogFormat()
 
@@ -192,18 +215,19 @@ export function createStructuredLogger(scope: string, options?: StructuredLogger
     }
 
     if (format === 'json') {
-      const entry: StructuredLogEntry = {
-        ...mergedFields,
-        ts,
-        level,
-        scope,
-        ...(requestId ? { requestId } : {}),
-        msg,
+      const payload: Record<string, unknown> = {}
+      for (const [k, v] of Object.entries(mergedFields)) {
+        if (k === 'ts' || k === 'level' || k === 'scope' || k === 'msg' || k === 'requestId') continue
+        payload[k] = v
       }
-      write(safeJsonStringify(entry), level)
+      payload.scope = scope
+      if (requestId) payload.requestId = requestId
+      activeLevel = level
+      pinoLogger[level](payload, msg)
       return
     }
 
+    const ts = now().toISOString()
     const reqTag = requestId ? ` [req=${requestId}]` : ''
     const extraParts: string[] = []
     for (const [k, v] of Object.entries(mergedFields)) {
@@ -423,15 +447,52 @@ interface RouteBucket {
   reservoir: RollingLatencyReservoir
 }
 
-function escapePromLabel(value: string): string {
-  return value.replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/"/g, '\\"')
+function escapePromString(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/\n/g, '\\n')
+}
+
+function escapePromLabel(value: string | number): string {
+  return escapePromString(String(value)).replace(/"/g, '\\"')
+}
+
+function formatPromValue(n: number): string {
+  if (Number.isNaN(n)) return 'NaN'
+  if (n === Infinity) return '+Inf'
+  if (n === -Infinity) return '-Inf'
+  return String(n)
+}
+
+interface PromHostMetricView {
+  name: string
+  help: string
+  type: 'counter' | 'gauge'
+  hashMap?: Record<string, { value: number; labels: Record<string, string | number> }>
+}
+
+function renderHostPromRegistrySync(registry: Registry): string {
+  const blocks: string[] = []
+  const metrics = registry.getMetricsAsArray() as unknown as PromHostMetricView[]
+  for (const metric of metrics) {
+    const lines = [`# HELP ${metric.name} ${escapePromString(metric.help)}`, `# TYPE ${metric.name} ${metric.type}`]
+    for (const entry of Object.values(metric.hashMap ?? {})) {
+      const labelEntries = Object.entries(entry.labels)
+      const labelStr =
+        labelEntries.length > 0
+          ? `{${labelEntries.map(([k, v]) => `${k}="${escapePromLabel(v)}"`).join(',')}}`
+          : ''
+      lines.push(`${metric.name}${labelStr} ${formatPromValue(entry.value)}`)
+    }
+    blocks.push(lines.join('\n'))
+  }
+  return blocks.length > 0 ? blocks.join('\n') + '\n' : '\n'
 }
 
 /**
- * Bounded, zero-dependency in-memory observability registry for the HTTP/WS host.
+ * Bounded in-memory observability registry for the HTTP/WS host, backed by an isolated `prom-client` `Registry`.
  * Tracks per-route HTTP request counts/errors/latency percentiles, event-loop lag, and WS gauges.
  */
 export class HostMetricsRegistry {
+  readonly promRegistry: Registry
   private readonly maxRoutes: number
   private readonly reservoirSize: number
   private readonly routes = new Map<string, RouteBucket>()
@@ -444,10 +505,81 @@ export class HostMetricsRegistry {
   private delegatedObs: ObservabilityPort | null = null
   private disposed = false
 
+  private readonly promUptime: Gauge<string>
+  private readonly promRss: Gauge<string>
+  private readonly promHeapUsed: Gauge<string>
+  private readonly promEventLoopDelay: Gauge<'quantile'>
+  private readonly promEventLoopMean: Gauge<string>
+  private readonly promWsActive: Gauge<string>
+  private promWsCustom: Gauge<string> | null = null
+  private promWsWorkspaces: Gauge<string> | null = null
+  private promWsAccounts: Gauge<string> | null = null
+  private readonly promHttpInFlight: Gauge<string>
+  private readonly promHttpRequests: Counter<'method' | 'route'>
+  private readonly promHttpErrors: Counter<'method' | 'route' | 'class'>
+  private readonly promHttpDuration: Gauge<'method' | 'route' | 'quantile'>
+
   constructor(options: HostMetricsOptions = {}) {
     this.maxRoutes = Math.max(1, options.maxRoutes ?? DEFAULT_MAX_METRIC_ROUTES)
     this.reservoirSize = Math.max(1, options.reservoirSize ?? DEFAULT_RESERVOIR_SIZE)
     this.wsStatsProvider = options.getWsStats
+
+    this.promRegistry = new Registry()
+    const registers = [this.promRegistry]
+    this.promUptime = new Gauge({
+      name: 'biu_process_uptime_seconds',
+      help: 'Process uptime in seconds.',
+      registers,
+    })
+    this.promRss = new Gauge({
+      name: 'biu_process_resident_memory_bytes',
+      help: 'Resident set size memory in bytes.',
+      registers,
+    })
+    this.promHeapUsed = new Gauge({
+      name: 'biu_process_heap_used_bytes',
+      help: 'V8 heap used in bytes.',
+      registers,
+    })
+    this.promEventLoopDelay = new Gauge({
+      name: 'biu_event_loop_delay_milliseconds',
+      help: 'Event loop delay quantiles in milliseconds.',
+      labelNames: ['quantile'],
+      registers,
+    })
+    this.promEventLoopMean = new Gauge({
+      name: 'biu_event_loop_delay_mean_milliseconds',
+      help: 'Mean event loop delay in milliseconds.',
+      registers,
+    })
+    this.promWsActive = new Gauge({
+      name: 'biu_ws_connections_active',
+      help: 'Current active WebSocket connections.',
+      registers,
+    })
+    this.promHttpInFlight = new Gauge({
+      name: 'biu_http_requests_in_flight',
+      help: 'Current in-flight HTTP requests.',
+      registers,
+    })
+    this.promHttpRequests = new Counter({
+      name: 'biu_http_requests_total',
+      help: 'Total HTTP requests by method and normalized route.',
+      labelNames: ['method', 'route'],
+      registers,
+    })
+    this.promHttpErrors = new Counter({
+      name: 'biu_http_request_errors_total',
+      help: 'Total HTTP 4xx and 5xx responses by route.',
+      labelNames: ['method', 'route', 'class'],
+      registers,
+    })
+    this.promHttpDuration = new Gauge({
+      name: 'biu_http_request_duration_ms',
+      help: 'HTTP request duration percentiles in milliseconds.',
+      labelNames: ['method', 'route', 'quantile'],
+      registers,
+    })
 
     if (options.enableEventLoopMonitor !== false) {
       const resolution = Math.max(1, Math.floor(options.eventLoopResolutionMs ?? 20))
@@ -457,6 +589,10 @@ export class HostMetricsRegistry {
       ;(histogram as IntervalHistogram & { unref?: () => void }).unref?.()
       this.eventLoopHistogram = histogram
     }
+  }
+
+  getPromRegistry(): Registry {
+    return this.promRegistry
   }
 
   /**
@@ -688,81 +824,89 @@ export class HostMetricsRegistry {
     }
   }
 
-  /** Serialize current metrics in Prometheus text exposition format (v0.0.4). */
+  private syncOptionalGauge(
+    current: Gauge<string> | null,
+    name: string,
+    help: string,
+    value: number | undefined,
+  ): Gauge<string> | null {
+    if (value === undefined) {
+      if (current) {
+        this.promRegistry.removeSingleMetric(name)
+      }
+      return null
+    }
+    const gauge =
+      current ??
+      new Gauge({
+        name,
+        help,
+        registers: [this.promRegistry],
+      })
+    gauge.set(value)
+    return gauge
+  }
+
+  private syncPromRegistry(snap: HostMetricsSnapshot): void {
+    this.promUptime.set(snap.uptimeSeconds)
+    this.promRss.set(snap.memoryBytes.rss)
+    this.promHeapUsed.set(snap.memoryBytes.heapUsed)
+
+    this.promEventLoopDelay.reset()
+    this.promEventLoopDelay.set({ quantile: '0.5' }, snap.eventLoopDelayMs.p50)
+    this.promEventLoopDelay.set({ quantile: '0.95' }, snap.eventLoopDelayMs.p95)
+    this.promEventLoopDelay.set({ quantile: '0.99' }, snap.eventLoopDelayMs.p99)
+    this.promEventLoopMean.set(snap.eventLoopDelayMs.mean)
+
+    this.promWsActive.set(snap.ws.activeConnections)
+    this.promWsCustom = this.syncOptionalGauge(
+      this.promWsCustom,
+      'biu_ws_connections_custom',
+      'Current active custom-path WebSocket connections.',
+      snap.ws.customConnections,
+    )
+    this.promWsWorkspaces = this.syncOptionalGauge(
+      this.promWsWorkspaces,
+      'biu_ws_workspaces_active',
+      'Distinct workspaces with active WebSocket connections.',
+      snap.ws.workspaces,
+    )
+    this.promWsAccounts = this.syncOptionalGauge(
+      this.promWsAccounts,
+      'biu_ws_accounts_active',
+      'Distinct accounts with active WebSocket connections.',
+      snap.ws.accounts,
+    )
+
+    this.promHttpInFlight.set(snap.http.inFlight)
+
+    this.promHttpRequests.reset()
+    this.promHttpErrors.reset()
+    this.promHttpDuration.reset()
+    for (const r of snap.http.routes) {
+      this.promHttpRequests.inc({ method: r.method, route: r.route }, r.count)
+      if (r.errors4xx > 0) {
+        this.promHttpErrors.inc({ method: r.method, route: r.route, class: '4xx' }, r.errors4xx)
+      }
+      if (r.errors5xx > 0) {
+        this.promHttpErrors.inc({ method: r.method, route: r.route, class: '5xx' }, r.errors5xx)
+      }
+      this.promHttpDuration.set({ method: r.method, route: r.route, quantile: '0.5' }, r.latencyMs.p50)
+      this.promHttpDuration.set({ method: r.method, route: r.route, quantile: '0.95' }, r.latencyMs.p95)
+      this.promHttpDuration.set({ method: r.method, route: r.route, quantile: '0.99' }, r.latencyMs.p99)
+    }
+  }
+
+  /** Serialize current metrics in Prometheus text exposition format (v0.0.4) via `prom-client`. */
   formatPrometheus(): string {
-    const snap = this.snapshot()
-    const lines: string[] = []
+    this.syncPromRegistry(this.snapshot())
+    return renderHostPromRegistrySync(this.promRegistry)
+  }
 
-    lines.push('# HELP biu_process_uptime_seconds Process uptime in seconds.')
-    lines.push('# TYPE biu_process_uptime_seconds gauge')
-    lines.push(`biu_process_uptime_seconds ${snap.uptimeSeconds}`)
-
-    lines.push('# HELP biu_process_resident_memory_bytes Resident set size memory in bytes.')
-    lines.push('# TYPE biu_process_resident_memory_bytes gauge')
-    lines.push(`biu_process_resident_memory_bytes ${snap.memoryBytes.rss}`)
-
-    lines.push('# HELP biu_process_heap_used_bytes V8 heap used in bytes.')
-    lines.push('# TYPE biu_process_heap_used_bytes gauge')
-    lines.push(`biu_process_heap_used_bytes ${snap.memoryBytes.heapUsed}`)
-
-    lines.push('# HELP biu_event_loop_delay_milliseconds Event loop delay quantiles in milliseconds.')
-    lines.push('# TYPE biu_event_loop_delay_milliseconds gauge')
-    lines.push(`biu_event_loop_delay_milliseconds{quantile="0.5"} ${snap.eventLoopDelayMs.p50}`)
-    lines.push(`biu_event_loop_delay_milliseconds{quantile="0.95"} ${snap.eventLoopDelayMs.p95}`)
-    lines.push(`biu_event_loop_delay_milliseconds{quantile="0.99"} ${snap.eventLoopDelayMs.p99}`)
-
-    lines.push('# HELP biu_event_loop_delay_mean_milliseconds Mean event loop delay in milliseconds.')
-    lines.push('# TYPE biu_event_loop_delay_mean_milliseconds gauge')
-    lines.push(`biu_event_loop_delay_mean_milliseconds ${snap.eventLoopDelayMs.mean}`)
-
-    lines.push('# HELP biu_ws_connections_active Current active WebSocket connections.')
-    lines.push('# TYPE biu_ws_connections_active gauge')
-    lines.push(`biu_ws_connections_active ${snap.ws.activeConnections}`)
-    if (snap.ws.customConnections !== undefined) {
-      lines.push('# HELP biu_ws_connections_custom Current active custom-path WebSocket connections.')
-      lines.push('# TYPE biu_ws_connections_custom gauge')
-      lines.push(`biu_ws_connections_custom ${snap.ws.customConnections}`)
-    }
-    if (snap.ws.workspaces !== undefined) {
-      lines.push('# HELP biu_ws_workspaces_active Distinct workspaces with active WebSocket connections.')
-      lines.push('# TYPE biu_ws_workspaces_active gauge')
-      lines.push(`biu_ws_workspaces_active ${snap.ws.workspaces}`)
-    }
-    if (snap.ws.accounts !== undefined) {
-      lines.push('# HELP biu_ws_accounts_active Distinct accounts with active WebSocket connections.')
-      lines.push('# TYPE biu_ws_accounts_active gauge')
-      lines.push(`biu_ws_accounts_active ${snap.ws.accounts}`)
-    }
-
-    lines.push('# HELP biu_http_requests_in_flight Current in-flight HTTP requests.')
-    lines.push('# TYPE biu_http_requests_in_flight gauge')
-    lines.push(`biu_http_requests_in_flight ${snap.http.inFlight}`)
-
-    lines.push('# HELP biu_http_requests_total Total HTTP requests by method and normalized route.')
-    lines.push('# TYPE biu_http_requests_total counter')
-    for (const r of snap.http.routes) {
-      const labels = `method="${escapePromLabel(r.method)}",route="${escapePromLabel(r.route)}"`
-      lines.push(`biu_http_requests_total{${labels}} ${r.count}`)
-    }
-
-    lines.push('# HELP biu_http_request_errors_total Total HTTP 4xx and 5xx responses by route.')
-    lines.push('# TYPE biu_http_request_errors_total counter')
-    for (const r of snap.http.routes) {
-      const base = `method="${escapePromLabel(r.method)}",route="${escapePromLabel(r.route)}"`
-      if (r.errors4xx > 0) lines.push(`biu_http_request_errors_total{${base},class="4xx"} ${r.errors4xx}`)
-      if (r.errors5xx > 0) lines.push(`biu_http_request_errors_total{${base},class="5xx"} ${r.errors5xx}`)
-    }
-
-    lines.push('# HELP biu_http_request_duration_ms HTTP request duration percentiles in milliseconds.')
-    lines.push('# TYPE biu_http_request_duration_ms gauge')
-    for (const r of snap.http.routes) {
-      const base = `method="${escapePromLabel(r.method)}",route="${escapePromLabel(r.route)}"`
-      lines.push(`biu_http_request_duration_ms{${base},quantile="0.5"} ${r.latencyMs.p50}`)
-      lines.push(`biu_http_request_duration_ms{${base},quantile="0.95"} ${r.latencyMs.p95}`)
-      lines.push(`biu_http_request_duration_ms{${base},quantile="0.99"} ${r.latencyMs.p99}`)
-    }
-
-    return lines.join('\n') + '\n'
+  /** Asynchronously serialize current metrics via `prom-client` `Registry.metrics()`. */
+  async formatPrometheusAsync(): Promise<string> {
+    this.syncPromRegistry(this.snapshot())
+    return await this.promRegistry.metrics()
   }
 
   reset(): void {
@@ -772,6 +916,9 @@ export class HostMetricsRegistry {
     this.total5xx = 0
     this.inFlight = 0
     this.eventLoopHistogram?.reset()
+    this.promHttpRequests.reset()
+    this.promHttpErrors.reset()
+    this.promHttpDuration.reset()
   }
 
   dispose(): void {
