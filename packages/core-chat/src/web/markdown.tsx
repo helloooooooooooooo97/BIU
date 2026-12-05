@@ -6,9 +6,49 @@ import {
   getCachedMarkdownHtml,
   isMarkdownHighlightReady,
   onMarkdownHighlightReady,
-  parseMarkdownLive,
+  parseMarkdownLiveParts,
   parseMarkdownSync,
 } from './markdown-render.ts'
+
+/**
+ * 已定稿前缀容器：只在 frozenHtml 字符串变化时更新 innerHTML 并按需补充一次代码复制按钮。
+ * 60Hz 流式追加尾部段落时 frozenHtml 引用完全不变，本组件零重绘，前文 DOM 与文本选区绝不丢失。
+ */
+const FrozenMarkdownHtml = memo(function FrozenMarkdownHtml({
+  html,
+  hasPre,
+}: {
+  html: string
+  hasPre: boolean
+}) {
+  const ref = useRef<HTMLDivElement>(null)
+
+  useLayoutEffect(() => {
+    if (!hasPre) return
+    const el = ref.current
+    if (el) enhanceCodeCopy(el)
+  }, [html, hasPre])
+
+  return (
+    <div
+      ref={ref}
+      className="chat-md-frozen"
+      data-testid="chat-md-frozen"
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
+  )
+})
+
+/** 尾部正在流式增长的段落/未闭合围栏：独立兄弟节点，高频更新不触碰已定稿前缀 DOM。 */
+const LiveMarkdownHtml = memo(function LiveMarkdownHtml({ html }: { html: string }) {
+  return (
+    <div
+      className="chat-md-live"
+      data-testid="chat-md-live"
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
+  )
+})
 
 /**
  * 对话气泡内的 Markdown（GFM）。
@@ -16,8 +56,22 @@ import {
  * 定稿后：渲染期同步取 LRU 缓存；未命中则同步 parse 一次并写入缓存。
  * 虚表滚走再滚回 = 同 text 必命中缓存 → 首帧就是 HTML，不再闪「加载一下」。
  * 代码高亮：仅当渲染结果含 <pre> 时按需异步加载 highlight.js，首帧零阻塞。
- * 流式：已闭合的 ``` 代码块立刻定稿高亮；未闭合围栏仍轻量 parse。chunk 已按帧合并。
+ * 流式：已闭合的段落与 ``` 代码块挂载到 memo 化的 FrozenMarkdownHtml；
+ *       未闭合围栏与当前尾段挂载到 LiveMarkdownHtml，60Hz 流式不重建前文 DOM、不重绑事件委托。
  */
+function resolveMarkdownParts(
+  text: string,
+  streaming: boolean,
+  _hlVersion: number,
+): { frozenHtml: string; liveHtml: string } {
+  if (!text) return { frozenHtml: '', liveHtml: '' }
+  if (streaming) return parseMarkdownLiveParts(text)
+  return {
+    frozenHtml: getCachedMarkdownHtml(text) ?? parseMarkdownSync(text),
+    liveHtml: '',
+  }
+}
+
 export const MarkdownBody = memo(function MarkdownBody({
   text,
   className = '',
@@ -30,28 +84,27 @@ export const MarkdownBody = memo(function MarkdownBody({
 }) {
   const rootRef = useRef<HTMLDivElement>(null)
   const [hlVersion, setHlVersion] = useState(() => (isMarkdownHighlightReady() ? 1 : 0))
-  const html = text
-    ? streaming
-      ? parseMarkdownLive(text)
-      : (getCachedMarkdownHtml(text) ?? parseMarkdownSync(text))
-    : ''
 
-  const hasPre = html.includes('<pre')
+  const hlReady = hlVersion > 0 || isMarkdownHighlightReady()
+  const { frozenHtml, liveHtml } = resolveMarkdownParts(text, streaming, hlVersion)
+
+  const frozenHasPre = frozenHtml.includes('<pre')
+  const hasPre = frozenHasPre || liveHtml.includes('<pre')
 
   useEffect(() => {
-    if (!hasPre || isMarkdownHighlightReady()) return
+    if (!hasPre || hlReady) return
     const off = onMarkdownHighlightReady(() => setHlVersion((v) => v + 1))
     void ensureMarkdownHighlight()
     return off
-  }, [hasPre, hlVersion])
+  }, [hasPre, hlReady])
 
-  useLayoutEffect(() => {
+  // 事件委托只绑定一次（当首块 <pre> 出现时），流式帧不再反复解绑/重绑与全量扫 pre
+  useEffect(() => {
     if (!hasPre) return
     const root = rootRef.current
     if (!root) return
-    enhanceCodeCopy(root)
     return bindCodeCopyClicks(root)
-  }, [html, hasPre])
+  }, [hasPre])
 
   if (!text) return null
 
@@ -59,7 +112,9 @@ export const MarkdownBody = memo(function MarkdownBody({
     <div
       ref={rootRef}
       className={`chat-md${streaming ? ' chat-md-stream' : ''} ${className}`.trim()}
-      dangerouslySetInnerHTML={{ __html: html }}
-    />
+    >
+      {frozenHtml ? <FrozenMarkdownHtml html={frozenHtml} hasPre={frozenHasPre} /> : null}
+      {liveHtml ? <LiveMarkdownHtml html={liveHtml} /> : null}
+    </div>
   )
 })

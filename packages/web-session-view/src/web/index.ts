@@ -1,3 +1,4 @@
+import { apiFetch } from '@biu/biu-ui/api-client'
 import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
 import { BoundedMap, registerWorkspaceCache } from '@biu/biu-ui/cache'
 import { useSyncExternalStore } from 'react'
@@ -44,6 +45,8 @@ import {
   TRAJECTORY_TAIL_TURNS,
   emptyThreadResetPatch,
   isSameProjectMeta,
+  latestPersistedSessionSeq,
+  mergeIncrementalSessionEvents,
   pendingInspectorPatch,
   reconcileInboxWithLocals,
   sessionsEqual,
@@ -543,11 +546,23 @@ export class SessionViewService extends Service {
     if (this.wantsTrajectory(view)) await this.ensureTrajectory()
   }
 
-  /** 静默拉取并套用；若用户已切走则丢弃 */
+  /** 静默拉取并套用；若当前会话已有已落盘事件则发 afterSeq 增量追赶，服务端返回全量时自动回退。 */
   private async revalidate(sessionId: string, view: ConversationView) {
     const gen = this.loadGen
     try {
-      const got = await getSessionTurns<SessionPayload>(sessionId)
+      const canIncremental =
+        this.value.sessionId === sessionId &&
+        !this.value.switchingSession &&
+        this.value.events.length > 0
+      const afterSeq = canIncremental ? latestPersistedSessionSeq(this.value.events) : undefined
+      let got: { status: number; body: SessionPayload } | null
+      if (afterSeq != null) {
+        const res = await apiFetch(`/api/agents/${sessionId}?turns=${SESSION_TAIL_TURNS}&afterSeq=${afterSeq}`)
+        const parsed = (await res.json().catch(() => ({}))) as SessionPayload
+        got = { status: res.status, body: parsed }
+      } else {
+        got = await getSessionTurns<SessionPayload>(sessionId)
+      }
       if (gen !== this.loadGen || this.value.sessionId !== sessionId) return
       if (!got) return
       if (got.status !== 200) {
@@ -556,7 +571,61 @@ export class SessionViewService extends Service {
       }
       const body = got.body
       if (gen !== this.loadGen || this.value.sessionId !== sessionId) return
-      const events = compactSessionEvents(Array.isArray(body.events) ? body.events : [])
+      const rawEvents = Array.isArray(body.events) ? body.events : []
+      const isIncremental =
+        afterSeq != null &&
+        (body.incremental === true ||
+          body.afterSeq === afterSeq ||
+          (rawEvents.length === 0 && (typeof body.totalEvents !== 'number' || body.totalEvents > 0)) ||
+          (rawEvents.length > 0 && rawEvents[0]!.seq > afterSeq))
+
+      if (isIncremental) {
+        const deltaEvents = rawEvents.length ? compactSessionEvents(rawEvents) : []
+        const events = deltaEvents.length
+          ? mergeIncrementalSessionEvents(this.value.events, deltaEvents)
+          : this.value.events
+        const nodes = deltaEvents.length ? this.buildNodes(events) : this.value.nodes
+        const hasMoreOlder = typeof body.hasMore === 'boolean' ? body.hasMore : this.value.hasMoreOlder
+        const totalTurns = typeof body.totalTurns === 'number' ? body.totalTurns : this.value.totalTurns
+        const project = body.project !== undefined ? body.project : this.value.project
+        this.putCache(sessionId, {
+          events,
+          nodes,
+          project,
+          hasMoreOlder,
+          totalTurns,
+        })
+        const busyPatch = this.realtime.reconcileBusyFromDetail(sessionId, body, events)
+        if (!deltaEvents.length) {
+          this.replace({
+            ...(project !== this.value.project ? { project } : {}),
+            ...(totalTurns !== this.value.totalTurns ? { totalTurns } : {}),
+            ...(hasMoreOlder !== this.value.hasMoreOlder ? { hasMoreOlder } : {}),
+            ...busyPatch,
+            ...this.rememberSessionInspector(sessionId, this.inspectorFromPayload(body), body.config?.goal),
+          })
+          return
+        }
+        this.replace({
+          sessionId: body.id || sessionId,
+          events,
+          nodes,
+          project,
+          hasMoreOlder,
+          totalTurns,
+          trajectory: this.wantsTrajectory(view) ? this.value.trajectory : [],
+          switchingSession: false,
+          error: undefined,
+          ...busyPatch,
+          ...this.rememberSessionInspector(sessionId, this.inspectorFromPayload(body), body.config?.goal),
+        })
+        this.realtime.setHoldPreviousThread(false)
+        if (this.wantsTrajectory(view)) void this.ensureTrajectory()
+        void this.refreshInbox(sessionId)
+        return
+      }
+
+      const events = compactSessionEvents(rawEvents)
       const nodes = this.buildNodes(events)
       const hasMoreOlder = Boolean(body.hasMore)
       const totalTurns = typeof body.totalTurns === 'number' ? body.totalTurns : 0

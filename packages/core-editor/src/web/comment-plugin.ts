@@ -37,6 +37,36 @@ type CommentPluginMeta = {
 
 export const editorCommentsKey = new PluginKey<CommentPluginState>('editor-comments')
 
+function computeOverlapFlags(ranges: readonly MappedRange[], docSize: number): boolean[] {
+  const flags = new Array<boolean>(ranges.length).fill(false)
+  if (ranges.length <= 1) return flags
+  const validIndices: number[] = []
+  for (let i = 0; i < ranges.length; i += 1) {
+    const item = ranges[i]!
+    if (item.to > item.from && item.from >= 0 && item.to <= docSize) {
+      validIndices.push(i)
+    }
+  }
+  if (validIndices.length <= 1) return flags
+  // O(T log T) sweep-line instead of O(T^2) nested pairwise comparison
+  validIndices.sort((a, b) => ranges[a]!.from - ranges[b]!.from || ranges[a]!.to - ranges[b]!.to)
+  let maxEnd = -1
+  let maxEndIdx = -1
+  for (let k = 0; k < validIndices.length; k += 1) {
+    const idx = validIndices[k]!
+    const cur = ranges[idx]!
+    if (maxEndIdx >= 0 && cur.from < maxEnd) {
+      flags[idx] = true
+      flags[maxEndIdx] = true
+    }
+    if (cur.to > maxEnd) {
+      maxEnd = cur.to
+      maxEndIdx = idx
+    }
+  }
+  return flags
+}
+
 function buildDecorations(
   doc: PmNode,
   ranges: MappedRange[],
@@ -44,20 +74,13 @@ function buildDecorations(
   pendingSelection: PendingSelection = null,
 ): DecorationSet {
   const decos: Decoration[] = []
+  const docSize = doc.content.size
+  const overlaps = computeOverlapFlags(ranges, docSize)
   for (let i = 0; i < ranges.length; i += 1) {
     const item = ranges[i]!
-    if (item.to <= item.from || item.from < 0 || item.to > doc.content.size) continue
-    let overlap = false
-    for (let j = 0; j < ranges.length; j += 1) {
-      if (i === j) continue
-      const other = ranges[j]!
-      if (other.from < item.to && item.from < other.to) {
-        overlap = true
-        break
-      }
-    }
+    if (item.to <= item.from || item.from < 0 || item.to > docSize) continue
     const classes = ['editor-comment-mark']
-    if (overlap) classes.push('is-overlap')
+    if (overlaps[i]) classes.push('is-overlap')
     if (activeId && item.id === activeId) classes.push('is-active')
     decos.push(
       Decoration.inline(item.from, item.to, {
@@ -70,7 +93,7 @@ function buildDecorations(
     pendingSelection &&
     pendingSelection.to > pendingSelection.from &&
     pendingSelection.from >= 0 &&
-    pendingSelection.to <= doc.content.size
+    pendingSelection.to <= docSize
   ) {
     decos.push(
       Decoration.inline(pendingSelection.from, pendingSelection.to, {
@@ -211,20 +234,44 @@ export const editorComments = Extension.create({
               }
             }
             if (tr.docChanged) {
+              // O(1) 热路径：无评论且无待评论选区时直接复用旧状态，零分配
+              if (
+                prev.ranges.length === 0 &&
+                !prev.pendingSelection &&
+                !pendingSelection &&
+                activeId === prev.activeId
+              ) {
+                return prev
+              }
+              const docSize = tr.doc.content.size
               const mapped: MappedRange[] = []
-              for (const item of prev.ranges) {
+              let deletedAny = false
+              let editedInsideAny = false
+              for (let i = 0; i < prev.ranges.length; i += 1) {
+                const item = prev.ranges[i]!
                 const from = tr.mapping.map(item.from, 1)
                 const to = tr.mapping.map(item.to, -1)
-                if (to > from && from >= 0 && to <= tr.doc.content.size) {
+                if (to > from && from >= 0 && to <= docSize) {
+                  if (to - from !== item.to - item.from) editedInsideAny = true
                   mapped.push({ id: item.id, from, to })
+                } else {
+                  deletedAny = true
                 }
               }
+              const activeChanged = meta?.activeId !== undefined && meta.activeId !== prev.activeId
+              const pendingMetaChanged = meta?.pendingSelection !== undefined
+              const pendingDropped = Boolean(prev.pendingSelection && !pendingSelection)
+              // 正常在评论区间外打字时直接 map DecorationSet，无需重建装饰与重算重叠
+              const decorations =
+                !deletedAny && !editedInsideAny && !activeChanged && !pendingMetaChanged && !pendingDropped
+                  ? prev.decorations.map(tr.mapping, tr.doc)
+                  : buildDecorations(tr.doc, mapped, activeId, pendingSelection)
               return {
                 threads,
                 activeId,
                 pendingSelection,
                 ranges: mapped,
-                decorations: buildDecorations(tr.doc, mapped, activeId, pendingSelection),
+                decorations,
               }
             }
             const activeChanged = meta?.activeId !== undefined && meta.activeId !== prev.activeId

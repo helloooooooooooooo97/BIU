@@ -64,8 +64,9 @@ export function resetChatScrollMemoryForTests() {
   chatScrollBySession.clear()
 }
 
-export function turnIndexContaining(nodes: ChatNode[], nodeId: string): number {
-  return groupNodesIntoTurns(nodes).findIndex((turn) => turn.some((node) => node.id === nodeId))
+export function turnIndexContaining(nodes: ChatNode[], nodeId: string, pregroupedTurns?: ChatNode[][]): number {
+  const turns = pregroupedTurns ?? groupNodesIntoTurns(nodes)
+  return turns.findIndex((turn) => turn.some((node) => node.id === nodeId))
 }
 
 /** 回到中间阅读位置时，从贴顶那一回合挂到最新；贴底则仍只先挂尾巴。 */
@@ -143,21 +144,46 @@ export function nextStickToLatest(opts: {
 }
 
 /** 输入栏垫了 pb-72 / 18rem，可见一屏是 clientHeight 减去这块垫。 */
-export function chatVisibleRoom(parent: HTMLElement): number {
-  const pad = Number.parseFloat(getComputedStyle(parent).paddingBottom) || 0
+export function chatVisibleRoom(parent: HTMLElement, cachedPaddingBottom?: number): number {
+  const pad =
+    cachedPaddingBottom !== undefined
+      ? cachedPaddingBottom
+      : Number.parseFloat(getComputedStyle(parent).paddingBottom) || 0
   return Math.max(1, parent.clientHeight - pad)
 }
 
+const lastReservedTurnByParent = new WeakMap<HTMLElement, HTMLElement>()
+
+export interface FollowDomHints {
+  paddingBottom?: number
+  turnEl?: HTMLElement | null
+  userEl?: HTMLElement | null
+  replyEl?: HTMLElement | null
+}
+
 /** 让最新一回合至少有一屏可见高度，短回复也能把用户消息顶到视口上沿。 */
-export function reserveLiveTurnRoom(parent: HTMLElement, anchorId: string) {
-  const height = parent.clientHeight > 0 ? `${chatVisibleRoom(parent)}px` : ''
-  const updates: Array<{ turn: HTMLElement; next: string }> = []
-  for (const turn of parent.querySelectorAll<HTMLElement>('.chat-turn')) {
-    const next = turn.dataset.turnAnchor === anchorId ? height : ''
-    if (turn.style.minHeight !== next) updates.push({ turn, next })
+export function reserveLiveTurnRoom(parent: HTMLElement, anchorId: string, hints?: FollowDomHints) {
+  const height = parent.clientHeight > 0 ? `${chatVisibleRoom(parent, hints?.paddingBottom)}px` : ''
+  const prev = lastReservedTurnByParent.get(parent)
+  const target =
+    hints?.turnEl && hints.turnEl.isConnected && hints.turnEl.dataset.turnAnchor === anchorId
+      ? hints.turnEl
+      : parent.querySelector<HTMLElement>(turnSelector(anchorId))
+
+  if (prev && prev.isConnected && prev !== target && prev.style.minHeight !== '') {
+    prev.style.minHeight = ''
+  } else if (!prev) {
+    // 首次针对该容器设置时，顺带清理历史上残留的 minHeight，避免后续每次都扫全部 .chat-turn
+    for (const turn of parent.querySelectorAll<HTMLElement>('.chat-turn[style*="min-height"]')) {
+      if (turn !== target && turn.style.minHeight !== '') turn.style.minHeight = ''
+    }
   }
-  for (const { turn, next } of updates) {
-    turn.style.minHeight = next
+
+  if (target) {
+    if (target.style.minHeight !== height) target.style.minHeight = height
+    lastReservedTurnByParent.set(parent, target)
+  } else {
+    lastReservedTurnByParent.delete(parent)
   }
 }
 
@@ -166,11 +192,17 @@ export function reserveLiveTurnRoom(parent: HTMLElement, anchorId: string) {
  * 视觉坐标去跟，否则预留高度把回合撑高后会已经滚过气泡，第一行字被挡住。
  * 回复高出剩余可见高度后外层贴底，多出来的往上挤。
  */
-export function followChatOutput(parent: HTMLElement, anchorId: string) {
-  const turn = parent.querySelector<HTMLElement>(turnSelector(anchorId))
+export function followChatOutput(parent: HTMLElement, anchorId: string, hints?: FollowDomHints) {
+  const turn =
+    hints?.turnEl && hints.turnEl.isConnected && hints.turnEl.dataset.turnAnchor === anchorId
+      ? hints.turnEl
+      : parent.querySelector<HTMLElement>(turnSelector(anchorId))
   const escaped =
     typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(anchorId) : anchorId
-  const user = parent.querySelector<HTMLElement>(`[data-chat-kind="user"][data-node-id="${escaped}"]`)
+  const user =
+    hints?.userEl && hints.userEl.isConnected
+      ? hints.userEl
+      : (turn ?? parent).querySelector<HTMLElement>(`[data-chat-kind="user"][data-node-id="${escaped}"]`)
   // 回合盒子本身不 sticky；用它的文档坐标钉顶，避免 sticky 用户消息的视觉 top 把滚动钉死在遮挡位置。
   const pin = turn instanceof HTMLElement ? turn : user
   if (!(pin instanceof HTMLElement)) {
@@ -178,9 +210,12 @@ export function followChatOutput(parent: HTMLElement, anchorId: string) {
     parent.scrollTop = maxScroll
     return
   }
-  const reply = turn
-    ? turn.querySelector<HTMLElement>(':scope > [data-chat-kind="reply"]')
-    : parent.querySelector<HTMLElement>('[data-chat-kind="reply"]')
+  const reply =
+    hints?.replyEl && hints.replyEl.isConnected
+      ? hints.replyEl
+      : turn
+        ? turn.querySelector<HTMLElement>(':scope > [data-chat-kind="reply"]')
+        : parent.querySelector<HTMLElement>('[data-chat-kind="reply"]')
   // 先完成必要样式写入，再集中读取所有几何属性，避免读-写-读强制同步重排
   if (reply && reply.style.maxHeight !== '') reply.style.maxHeight = ''
 
@@ -188,7 +223,7 @@ export function followChatOutput(parent: HTMLElement, anchorId: string) {
   const clientHeight = parent.clientHeight
   const scrollTop = parent.scrollTop
   const parentTop = parent.getBoundingClientRect().top
-  const room = chatVisibleRoom(parent)
+  const room = chatVisibleRoom(parent, hints?.paddingBottom)
   const pinOffset = pin.getBoundingClientRect().top - parentTop + scrollTop
   const pinTop = Math.max(0, pinOffset)
   const endEl = reply ?? user ?? pin

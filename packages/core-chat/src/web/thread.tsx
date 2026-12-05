@@ -1,4 +1,24 @@
-import { memo, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import {
+  memo,
+  startTransition,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from 'react'
+import { flushSync } from 'react-dom'
+import {
+  Virtualizer,
+  defaultRangeExtractor,
+  elementScroll,
+  observeElementOffset,
+  observeElementRect,
+  type VirtualItem,
+} from '@tanstack/react-virtual'
 import { onAppEvent } from '@biu/biu-ui/app-events'
 import './chat-thread.css'
 import { copyTextToClipboard } from '@biu/biu-ui/clipboard'
@@ -43,6 +63,7 @@ import { MetaItem, TurnStatsMeta } from './live-hud.tsx'
 import {
   bumpRevealStart,
   captureChatScroll,
+  chatVisibleRoom,
   didRevealOlderTurns,
   firstPaintStartIndex,
   groupNodesIntoTurns,
@@ -57,27 +78,107 @@ import {
   restoreChatScroll,
   revealStartForMemory,
   shouldRevealFast,
-  sliceTurnsFrom,
   turnIndexContaining,
+  type FollowDomHints,
 } from './thread-reveal.ts'
 import { splitReplyForDisplay } from './reply-display.ts'
 
 export { groupNodesIntoTurns } from './thread-reveal.ts'
 export { splitReplyForDisplay }
 
+/** 超过该回合数且滚动容器有真实视口高度时，启用 @tanstack/react-virtual 回合级虚拟化 */
+export const CHAT_VIRTUAL_THRESHOLD = 16
+
+type TurnVirtualSnapshot = {
+  items: VirtualItem[]
+  totalSize: number
+}
+
+function sameTurnVirtualSnapshot(a: TurnVirtualSnapshot, b: TurnVirtualSnapshot): boolean {
+  if (a.totalSize !== b.totalSize || a.items.length !== b.items.length) return false
+  for (let i = 0; i < a.items.length; i += 1) {
+    const x = a.items[i]!
+    const y = b.items[i]!
+    if (x.key !== y.key || x.index !== y.index || x.start !== y.start || x.size !== y.size) return false
+  }
+  return true
+}
+
+function runWithFlag(flagRef: { current: boolean }, fn: () => void) {
+  flagRef.current = true
+  try {
+    fn()
+  } finally {
+    flagRef.current = false
+  }
+}
+
+type FollowHintsCache = {
+  anchor: string
+  turnEl: HTMLElement | null
+  userEl: HTMLElement | null
+  replyEl: HTMLElement | null
+}
+
+function resolveFollowHints(
+  parent: HTMLElement,
+  anchor: string,
+  cacheRef: { current: FollowHintsCache | null },
+  paddingBottom: number | undefined,
+): FollowDomHints {
+  const prev = cacheRef.current
+  let turnEl = prev && prev.anchor === anchor && prev.turnEl?.isConnected ? prev.turnEl : null
+  let userEl = prev && prev.anchor === anchor && prev.userEl?.isConnected ? prev.userEl : null
+  let replyEl = prev && prev.anchor === anchor && prev.replyEl?.isConnected ? prev.replyEl : null
+  const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(anchor) : anchor
+  if (!turnEl) {
+    turnEl = parent.querySelector<HTMLElement>(`[data-turn-anchor="${escaped}"]`)
+  }
+  if (!userEl) {
+    userEl = (turnEl ?? parent).querySelector<HTMLElement>(`[data-chat-kind="user"][data-node-id="${escaped}"]`)
+  }
+  if (!replyEl) {
+    replyEl = turnEl
+      ? turnEl.querySelector<HTMLElement>(':scope > [data-chat-kind="reply"]')
+      : parent.querySelector<HTMLElement>('[data-chat-kind="reply"]')
+  }
+  cacheRef.current = { anchor, turnEl, userEl, replyEl }
+  return { paddingBottom, turnEl, userEl, replyEl }
+}
+
 function runFollowWithScrollLock(
   adjustingScrollRef: { current: boolean },
   parent: HTMLElement,
   anchor: string | null,
+  cacheRef: { current: FollowHintsCache | null },
+  paddingBottom?: number,
 ) {
   adjustingScrollRef.current = true
   try {
-    if (anchor) reserveLiveTurnRoom(parent, anchor)
-    if (anchor) followChatOutput(parent, anchor)
-    else pinChatToLatest(parent)
+    if (anchor) {
+      const hints = resolveFollowHints(parent, anchor, cacheRef, paddingBottom)
+      const expectedHeight = parent.clientHeight > 0 ? `${chatVisibleRoom(parent, paddingBottom)}px` : ''
+      if (!hints.turnEl || hints.turnEl.style.minHeight !== expectedHeight) {
+        reserveLiveTurnRoom(parent, anchor, hints)
+      }
+      followChatOutput(parent, anchor, hints)
+    } else {
+      pinChatToLatest(parent)
+    }
   } finally {
     adjustingScrollRef.current = false
   }
+}
+
+function findLatestUserId(turns: readonly ChatNode[][]): string {
+  for (let i = turns.length - 1; i >= 0; i -= 1) {
+    const turn = turns[i]!
+    for (let j = turn.length - 1; j >= 0; j -= 1) {
+      const node = turn[j]!
+      if (node.kind === 'user') return node.id
+    }
+  }
+  return ''
 }
 
 /** 提早预取更早消息，避免滑到顶才开始请求 */
@@ -240,7 +341,7 @@ const ReplyParts = memo(function ReplyParts({
 }: {
   node: Extract<ChatNode, { kind: 'reply' }>
   onInspect: (callId: string) => void
-  /** true：展示 Details；false：Details 仍挂载但 hidden，避免展开时重建 DOM */
+  /** true：展开渲染 Details；false：条件卸载折叠中的思考/工具节点，避免挂载上千隐藏 DOM */
   expanded: boolean
 }) {
   const stepMap = useMemo(() => new Map((node.steps ?? []).map((item) => [item.step, item])), [node.steps])
@@ -256,12 +357,10 @@ const ReplyParts = memo(function ReplyParts({
 
   return (
     <>
-      {hasDetails ? (
+      {hasDetails && expanded ? (
         <div
           className="chat-reply-details"
           data-testid="reply-details"
-          hidden={!expanded}
-          aria-hidden={!expanded}
         >
           <ReplyPartList
             parts={detailParts}
@@ -623,24 +722,50 @@ function NodeView({
 
 const NodeViewMemo = memo(NodeView)
 
+function streamingTailLength(node: ChatNode | undefined): number {
+  if (!node || node.kind !== 'reply') return 0
+  const lastPart = node.parts.at(-1)
+  if (lastPart && (lastPart.kind === 'assistant' || lastPart.kind === 'think')) {
+    return lastPart.text.length
+  }
+  return node.copyText.length
+}
+
 /**
- * 消息列表：已交给本组件的节点常驻 DOM（不虚表卸行）。
- * 更早回合由 ChatThread 分帧从上往下补挂；屏外绘制交给 content-visibility。
+ * 消息列表：
+ * - 非虚拟化模式（独立调用或短对话）：全量挂载，屏外绘制交给 content-visibility。
+ * - 虚拟化模式（ChatThread 回合数 >= CHAT_VIRTUAL_THRESHOLD 且具备视口）：使用 @tanstack/react-virtual
+ *   按回合动态测高虚拟化，避免上百回合全量 DOM 驻留。
  */
 export const ChatNodeList = memo(function ChatNodeList({
   nodes,
+  turns: pregroupedTurns,
   onInspect,
   onFork,
   sessions = [],
   sessionId,
   newestFirst = false,
+  virtualize = false,
+  scrollRef,
+  scrollEpoch = 0,
+  stickToBottomRef,
+  pending = false,
+  virtualScrollToRef,
 }: {
   nodes: ChatNode[]
+  /** 调用方已按回合分好组时直接复用，避免每帧重复 groupNodesIntoTurns(nodes) */
+  turns?: ChatNode[][]
   onInspect: (callId: string) => void
   onFork: (upToSeq?: number) => void | Promise<void>
   sessions?: SessionListItem[]
   sessionId?: string
   newestFirst?: boolean
+  virtualize?: boolean
+  scrollRef?: RefObject<HTMLElement | null>
+  scrollEpoch?: number
+  stickToBottomRef?: RefObject<boolean>
+  pending?: boolean
+  virtualScrollToRef?: { current: ((index: number, opts?: { align?: 'start' | 'center' | 'end' | 'auto' }) => void) | null }
 }) {
   const [detailsOpenByReply, setDetailsOpenByReply] = useState<Record<string, boolean>>({})
 
@@ -648,89 +773,221 @@ export const ChatNodeList = memo(function ChatNodeList({
     setDetailsOpenByReply((prev) => ({ ...prev, [replyId]: !prev[replyId] }))
   }, [])
 
-  const grouped = useMemo(() => groupNodesIntoTurns(nodes), [nodes])
+  const grouped = useMemo(() => pregroupedTurns ?? groupNodesIntoTurns(nodes), [pregroupedTurns, nodes])
   const replyForUserById = useMemo(() => {
     const map = new Map<string, Extract<ChatNode, { kind: 'reply' }>>()
-    for (let i = 0; i < nodes.length; i += 1) {
-      const node = nodes[i]!
-      if (node.kind !== 'user') continue
-      for (let j = i + 1; j < nodes.length; j += 1) {
-        const next = nodes[j]!
-        if (next.kind === 'user') break
+    for (let t = 0; t < grouped.length; t += 1) {
+      const turn = grouped[t]!
+      const first = turn[0]
+      if (!first || first.kind !== 'user') continue
+      for (let j = 1; j < turn.length; j += 1) {
+        const next = turn[j]!
         if (next.kind === 'reply') {
-          map.set(node.id, next)
+          map.set(first.id, next)
           break
         }
       }
     }
     return map
-  }, [nodes])
+  }, [grouped])
   const sessionById = useMemo(() => {
     const map = new Map<string, SessionListItem>()
     for (let i = 0; i < sessions.length; i += 1) map.set(sessions[i]!.id, sessions[i]!)
     return map
   }, [sessions])
   const liveTurnId = grouped.at(-1)?.[0]?.id
-  const turns = newestFirst ? [...grouped].reverse() : grouped
+  const turns = useMemo(() => (newestFirst ? [...grouped].reverse() : grouped), [grouped, newestFirst])
 
-  return (
-    <div className="chat-node-list">
-      {turns.map((turn) => {
-        const anchor = turn[0]!
-        return (
-          <div key={anchor.id} className={`chat-turn${anchor.id === liveTurnId ? ' is-live' : ''}`} data-testid="chat-turn" data-turn-anchor={anchor.id} {...pickDomAttrs('turn', anchor.id, pickPreview(anchor.kind === 'user' ? anchor.text : anchor.id) || 'turn')}>
-            {turn.map((node) => {
-              const replyForUser = node.kind === 'user' ? replyForUserById.get(node.id) : undefined
-              const replyIdForDetails = node.kind === 'reply' ? node.id : replyForUser?.id
-              const detailsOpen = replyIdForDetails ? Boolean(detailsOpenByReply[replyIdForDetails]) : false
-              const senderSession =
-                node.kind === 'user' && node.sender?.type === 'session'
-                  ? sessionById.get(node.sender.sessionId)
-                  : undefined
-              const stickyUser =
-                node.kind === 'user'
-                  ? 'sticky top-0 z-1 bg-transparent'
-                  : ''
-              const skipPaint =
-                (node.kind === 'reply' || node.kind === 'turn') && anchor.id !== liveTurnId
-                  ? '[content-visibility:auto] [contain-intrinsic-size:auto_160px]'
-                  : ''
-              return (
-                <div
-                  key={node.id}
-                  className={[stickyUser, skipPaint].filter(Boolean).join(' ')}
-                  data-node-id={node.id}
-                  data-chat-kind={node.kind}
-                  {...(node.kind === 'user'
-                    ? pickDomAttrs('message', node.id, pickPreview(node.text) || 'user')
-                    : node.kind === 'reply'
-                      ? pickDomAttrs('reply', node.id, pickPreview(node.copyText) || 'reply')
-                      : pickDomAttrs('turn', node.id, node.text))}
-                >
-                  <NodeViewMemo
-                    node={node}
-                    replyForUser={replyForUser}
-                    detailsOpen={detailsOpen}
-                    onToggleDetails={onToggleDetails}
-                    onInspect={onInspect}
-                    onFork={onFork}
-                    senderTitle={senderSession?.title}
-                    senderMascot={senderSession?.mascot}
-                    sessionId={sessionId}
-                  />
-                </div>
-              )
-            })}
-          </div>
-        )
-      })}
-    </div>
-  )
+  const virtualizerRef = useRef<Virtualizer<HTMLElement, Element> | null>(null)
+  const inEffectOrMeasureRef = useRef(false)
+  const [virtualSnapshot, setVirtualSnapshot] = useState<TurnVirtualSnapshot>({ items: [], totalSize: 0 })
+
+  const syncSnapshot = useCallback((instance: Virtualizer<HTMLElement, Element>, sync: boolean) => {
+    const next: TurnVirtualSnapshot = {
+      items: instance.getVirtualItems(),
+      totalSize: instance.getTotalSize(),
+    }
+    const apply = () => setVirtualSnapshot((prev) => (sameTurnVirtualSnapshot(prev, next) ? prev : next))
+    if (sync && !inEffectOrMeasureRef.current) {
+      flushSync(apply)
+    } else {
+      apply()
+    }
+  }, [])
+
+  useLayoutEffect(() => {
+    const instance = new Virtualizer<HTMLElement, Element>({
+      count: 0,
+      getScrollElement: () => null,
+      estimateSize: () => 220,
+      overscan: 4,
+      enabled: false,
+      observeElementRect,
+      observeElementOffset,
+      scrollToFn: elementScroll,
+      onChange: (inst, sync) => syncSnapshot(inst, sync),
+    })
+    virtualizerRef.current = instance
+    const unmount = instance._didMount()
+    return () => {
+      unmount()
+      virtualizerRef.current = null
+    }
+  }, [syncSnapshot])
+
+  useLayoutEffect(() => {
+    const instance = virtualizerRef.current
+    if (!instance) return
+    const lastIdx = turns.length - 1
+    runWithFlag(inEffectOrMeasureRef, () => {
+      instance.setOptions({
+        ...instance.options,
+        count: virtualize ? turns.length : 0,
+        getScrollElement: () => scrollRef?.current ?? null,
+        getItemKey: (index) => turns[index]?.[0]?.id ?? index,
+        estimateSize: () => 220,
+        overscan: 4,
+        enabled: virtualize,
+        measureElement: (el) => {
+          const h = Math.round(el.getBoundingClientRect().height) || (el as HTMLElement).offsetHeight
+          return h > 0 ? h : 220
+        },
+        rangeExtractor: (range) => {
+          const indices = defaultRangeExtractor(range)
+          if (
+            lastIdx >= 0 &&
+            (pending || stickToBottomRef?.current) &&
+            indices[indices.length - 1] !== lastIdx
+          ) {
+            indices.push(lastIdx)
+          }
+          return indices
+        },
+        observeElementRect,
+        observeElementOffset,
+        scrollToFn: elementScroll,
+        onChange: (inst, sync) => syncSnapshot(inst, sync),
+      })
+      instance._willUpdate()
+      syncSnapshot(instance, false)
+    })
+    if (virtualScrollToRef) {
+      virtualScrollToRef.current = virtualize
+        ? (index, opts) => {
+            virtualizerRef.current?.scrollToIndex(index, opts)
+          }
+        : null
+    }
+    return () => {
+      if (virtualScrollToRef) virtualScrollToRef.current = null
+    }
+  }, [turns, virtualize, scrollRef, scrollEpoch, stickToBottomRef, pending, syncSnapshot, virtualScrollToRef])
+
+  const measureElement = useCallback((el: Element | null) => {
+    const instance = virtualizerRef.current
+    if (!instance) return
+    runWithFlag(inEffectOrMeasureRef, () => {
+      instance.measureElement(el)
+    })
+  }, [])
+
+  const renderTurn = (turn: ChatNode[]) => {
+    const anchor = turn[0]!
+    return (
+      <div
+        key={anchor.id}
+        className={`chat-turn${anchor.id === liveTurnId ? ' is-live' : ''}`}
+        data-testid="chat-turn"
+        data-turn-anchor={anchor.id}
+        {...pickDomAttrs('turn', anchor.id, pickPreview(anchor.kind === 'user' ? anchor.text : anchor.id) || 'turn')}
+      >
+        {turn.map((node) => {
+          const replyForUser = node.kind === 'user' ? replyForUserById.get(node.id) : undefined
+          const replyIdForDetails = node.kind === 'reply' ? node.id : replyForUser?.id
+          const detailsOpen = replyIdForDetails ? Boolean(detailsOpenByReply[replyIdForDetails]) : false
+          const senderSession =
+            node.kind === 'user' && node.sender?.type === 'session'
+              ? sessionById.get(node.sender.sessionId)
+              : undefined
+          const stickyUser = node.kind === 'user' ? 'sticky top-0 z-1 bg-transparent' : ''
+          const skipPaint =
+            !virtualize && (node.kind === 'reply' || node.kind === 'turn') && anchor.id !== liveTurnId
+              ? '[content-visibility:auto] [contain-intrinsic-size:auto_160px]'
+              : ''
+          return (
+            <div
+              key={node.id}
+              className={[stickyUser, skipPaint].filter(Boolean).join(' ')}
+              data-node-id={node.id}
+              data-chat-kind={node.kind}
+              {...(node.kind === 'user'
+                ? pickDomAttrs('message', node.id, pickPreview(node.text) || 'user')
+                : node.kind === 'reply'
+                  ? pickDomAttrs('reply', node.id, pickPreview(node.copyText) || 'reply')
+                  : pickDomAttrs('turn', node.id, node.text))}
+            >
+              <NodeViewMemo
+                node={node}
+                replyForUser={replyForUser}
+                detailsOpen={detailsOpen}
+                onToggleDetails={onToggleDetails}
+                onInspect={onInspect}
+                onFork={onFork}
+                senderTitle={senderSession?.title}
+                senderMascot={senderSession?.mascot}
+                sessionId={sessionId}
+              />
+            </div>
+          )
+        })}
+      </div>
+    )
+  }
+
+  if (virtualize) {
+    const vItems = virtualSnapshot.items
+    return (
+      <div
+        className="chat-node-list chat-node-list-virtual"
+        data-testid="chat-virtual-list"
+        style={{
+          position: 'relative',
+          width: '100%',
+          height: `${virtualSnapshot.totalSize}px`,
+        }}
+      >
+        {vItems.map((virtualRow) => {
+          const turn = turns[virtualRow.index]
+          if (!turn) return null
+          return (
+            <div
+              key={virtualRow.key}
+              data-index={virtualRow.index}
+              ref={measureElement}
+              style={{
+                position: 'absolute',
+                top: 0,
+                left: 0,
+                width: '100%',
+                transform: `translateY(${virtualRow.start}px)`,
+                paddingBottom: virtualRow.index < turns.length - 1 ? 'var(--biu-chat-gap)' : undefined,
+              }}
+            >
+              {renderTurn(turn)}
+            </div>
+          )
+        })}
+      </div>
+    )
+  }
+
+  return <div className="chat-node-list">{turns.map((turn) => renderTurn(turn))}</div>
 })
 
 export const ChatThread = memo(function ChatThread(props: SlotProps) {
   const useSessionView = props.useSessionView as ReturnType<typeof bindSessionView>
   const sessionView = props.sessionView as SessionViewService
+  const forceVirtualize = Boolean((props as { forceVirtualize?: boolean }).forceVirtualize)
   const sessionSource = sessionView ?? useSessionView
   const navigate = useNavigate()
   const nodes = useSessionViewValue(sessionSource, (state) => state.nodes)
@@ -742,6 +999,7 @@ export const ChatThread = memo(function ChatThread(props: SlotProps) {
   const [trackedSessionId, setTrackedSessionId] = useState(sessionId)
   const [trackedTotal, setTrackedTotal] = useState(totalTurns)
   const [revealPending, setRevealPending] = useState(false)
+  const [hasMeasuredViewport, setHasMeasuredViewport] = useState(forceVirtualize)
   let nextRevealPending = revealPending
   if (sessionId !== trackedSessionId) {
     setTrackedSessionId(sessionId)
@@ -761,7 +1019,13 @@ export const ChatThread = memo(function ChatThread(props: SlotProps) {
   } else if (!switchingSession && trackedTotal !== totalTurns) {
     setTrackedTotal(totalTurns)
   }
-  const mountedNodes = useMemo(() => sliceTurnsFrom(nodes, revealStart), [nodes, revealStart])
+  const virtualize = (forceVirtualize || hasMeasuredViewport) && totalTurns >= CHAT_VIRTUAL_THRESHOLD
+  const mountedTurns = useMemo(() => {
+    if (virtualize) return turns
+    if (turns.length === 0) return turns
+    const start = revealStart >= turns.length ? firstPaintStartIndex(turns.length) : revealStart
+    return start <= 0 ? turns : turns.slice(start)
+  }, [turns, revealStart, virtualize])
   const pending = useSessionViewValue(sessionSource, (state) => state.pending)
   const sessions = useSessionViewValue(sessionSource, (state) => state.sessions)
   const error = useSessionViewValue(sessionSource, (state) => state.error)
@@ -769,9 +1033,12 @@ export const ChatThread = memo(function ChatThread(props: SlotProps) {
   const loadingOlder = useSessionViewValue(sessionSource, (state) => state.loadingOlder)
   const rootRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLElement | null>(null)
+  const virtualScrollToRef = useRef<((index: number, opts?: { align?: 'start' | 'center' | 'end' | 'auto' }) => void) | null>(null)
   const stickToBottomRef = useRef(true)
   const followedUserRef = useRef('')
   const followAnchorRef = useRef<string | null>(null)
+  const followHintsCacheRef = useRef<FollowHintsCache | null>(null)
+  const cachedPaddingBottomRef = useRef<number | undefined>(undefined)
   const ignoreNextScrollRef = useRef(false)
   const adjustingScrollRef = useRef(false)
   const sessionIdRef = useRef(sessionId)
@@ -802,17 +1069,23 @@ export const ChatThread = memo(function ChatThread(props: SlotProps) {
   const [outlineJump, setOutlineJump] = useState(0)
   const outlineTargetRef = useRef<string | null>(null)
   const nodesRef = useRef(nodes)
+  const turnsRef = useRef(turns)
   useLayoutEffect(() => {
     nodesRef.current = nodes
-  }, [nodes])
+    turnsRef.current = turns
+  }, [nodes, turns])
   useEffect(() => {
     const onGo = (event: Event) => {
       const id = nodeIdFromOutlineEvent(event)
       if (!id) return
-      const idx = turnIndexContaining(nodesRef.current, id)
+      const idx = turnIndexContaining(nodesRef.current, id, turnsRef.current)
       if (idx < 0) return
       outlineTargetRef.current = id
-      setRevealStart((start) => Math.min(start, idx))
+      if (virtualScrollToRef.current) {
+        virtualScrollToRef.current(idx, { align: 'start' })
+      } else {
+        setRevealStart((start) => Math.min(start, idx))
+      }
       setOutlineJump((value) => value + 1)
     }
     return onAppEvent('biu:chat-outline-go', (_detail, event) => onGo(event))
@@ -834,16 +1107,32 @@ export const ChatThread = memo(function ChatThread(props: SlotProps) {
       scrollTo()
     })
     return () => cancelAnimationFrame(frame)
-  }, [mountedNodes, revealStart, outlineJump])
+  }, [mountedTurns, revealStart, outlineJump])
 
   useLayoutEffect(() => {
     if (scrollRef.current && scrollRef.current.isConnected) return
     const parent = findScrollParent(rootRef.current)
     if (parent && parent !== scrollRef.current) {
       scrollRef.current = parent
+      cachedPaddingBottomRef.current = Number.parseFloat(getComputedStyle(parent).paddingBottom) || 0
+      setHasMeasuredViewport(forceVirtualize || parent.clientHeight > 0)
       setScrollEpoch((value) => value + 1)
     }
-  }, [sessionId, nodes.length > 0])
+  }, [sessionId, nodes.length > 0, forceVirtualize])
+
+  useLayoutEffect(() => {
+    const parent = scrollRef.current
+    if (!parent) return
+    const syncViewport = () => {
+      cachedPaddingBottomRef.current = Number.parseFloat(getComputedStyle(parent).paddingBottom) || 0
+      setHasMeasuredViewport(forceVirtualize || parent.clientHeight > 0)
+    }
+    syncViewport()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(syncViewport)
+    ro.observe(parent)
+    return () => ro.disconnect()
+  }, [scrollEpoch, forceVirtualize])
 
   useLayoutEffect(() => {
     const mem = recalledChatScroll(sessionId)
@@ -855,6 +1144,7 @@ export const ChatThread = memo(function ChatThread(props: SlotProps) {
     maxScrollRef.current = 0
     followedUserRef.current = ''
     followAnchorRef.current = null
+    followHintsCacheRef.current = null
     ignoreNextScrollRef.current = false
   }, [sessionId])
 
@@ -866,11 +1156,17 @@ export const ChatThread = memo(function ChatThread(props: SlotProps) {
     }
   }, [])
 
-  const latestUserId = [...mountedNodes].reverse().find((node) => node.kind === 'user')?.id ?? ''
+  const latestUserId = useMemo(() => findLatestUserId(mountedTurns), [mountedTurns])
 
-  const applyFollow = (parent: HTMLElement) => {
-    runFollowWithScrollLock(adjustingScrollRef, parent, followAnchorRef.current)
-  }
+  const applyFollow = useCallback((parent: HTMLElement) => {
+    runFollowWithScrollLock(
+      adjustingScrollRef,
+      parent,
+      followAnchorRef.current,
+      followHintsCacheRef,
+      cachedPaddingBottomRef.current,
+    )
+  }, [])
 
   useLayoutEffect(() => {
     if (!pending || !latestUserId) return
@@ -878,10 +1174,11 @@ export const ChatThread = memo(function ChatThread(props: SlotProps) {
     const parent = scrollRef.current
     stickToBottomRef.current = true
     followAnchorRef.current = latestUserId
+    followHintsCacheRef.current = null
     if (!parent) return
     followedUserRef.current = latestUserId
     applyFollow(parent)
-  }, [pending, latestUserId, scrollEpoch])
+  }, [pending, latestUserId, scrollEpoch, applyFollow])
 
   useEffect(() => {
     const parent = scrollRef.current
@@ -992,9 +1289,11 @@ export const ChatThread = memo(function ChatThread(props: SlotProps) {
       }
       applyFollow(parent)
     }
+    if (typeof ResizeObserver === 'undefined') return
     const ro = new ResizeObserver(pin)
     ro.observe(root)
     const onResizeEnd = () => {
+      cachedPaddingBottomRef.current = Number.parseFloat(getComputedStyle(parent).paddingBottom) || 0
       if (!deferredByResize) return
       deferredByResize = false
       pin()
@@ -1004,10 +1303,11 @@ export const ChatThread = memo(function ChatThread(props: SlotProps) {
       ro.disconnect()
       window.removeEventListener('biu:split-resize-end', onResizeEnd)
     }
-  }, [sessionId, scrollEpoch])
+  }, [sessionId, scrollEpoch, applyFollow])
 
+  // 虚拟化模式下由 @tanstack/react-virtual 按视口动态挂载，不再把所有历史回合分帧全量塞入 DOM
   useEffect(() => {
-    if (revealStart <= 0) return
+    if (virtualize || revealStart <= 0) return
     if (holdOlderRef.current) return
     const parent = scrollRef.current
     const fast = parent
@@ -1028,19 +1328,30 @@ export const ChatThread = memo(function ChatThread(props: SlotProps) {
     }
     const t = window.setTimeout(bump, 40)
     return () => clearTimeout(t)
-  }, [revealStart, totalTurns, sessionId, scrollEpoch])
+  }, [virtualize, revealStart, totalTurns, sessionId, scrollEpoch])
 
-  const lastNode = mountedNodes.at(-1)
+  const lastNode = mountedTurns.at(-1)?.at(-1)
   const stickKey =
     lastNode?.kind === 'reply' && lastNode.streaming
-      ? `${lastNode.id}:${Math.floor(lastNode.copyText.length / 96)}:1`
-      : `${mountedNodes.length}:${pending ? 1 : 0}:${error ?? ''}`
+      ? `${lastNode.id}:${Math.floor(streamingTailLength(lastNode) / 96)}:1`
+      : `${mountedTurns.length}:${pending ? 1 : 0}:${error ?? ''}`
 
   useLayoutEffect(() => {
     const parent = scrollRef.current
     if (!parent) return
     const mem = recalledChatScroll(sessionId)
     if (sessionId && restoredForRef.current !== sessionId && mem?.kind === 'pin') {
+      if (virtualize && virtualScrollToRef.current) {
+        const idx = turnIndexContaining(nodesRef.current, mem.nodeId, turnsRef.current)
+        if (idx >= 0) {
+          virtualScrollToRef.current(idx, { align: 'start' })
+          restoredForRef.current = sessionId
+          stickToBottomRef.current = false
+          prependHeightRef.current = parent.scrollHeight
+          previousRevealStartRef.current = revealStart
+          return
+        }
+      }
       if (restoreChatScroll(parent, mem)) {
         restoredForRef.current = sessionId
         stickToBottomRef.current = false
@@ -1052,9 +1363,9 @@ export const ChatThread = memo(function ChatThread(props: SlotProps) {
       return
     }
     if (sessionId) restoredForRef.current = sessionId
-    const revealedOlder = didRevealOlderTurns(previousRevealStartRef.current, revealStart)
+    const revealedOlder = !virtualize && didRevealOlderTurns(previousRevealStartRef.current, revealStart)
     if (stickToBottomRef.current) {
-      if (mountedNodes.length > 0) applyFollow(parent)
+      if (mountedTurns.length > 0) applyFollow(parent)
     } else if (revealedOlder && prependHeightRef.current) {
       const delta = parent.scrollHeight - prependHeightRef.current
       // 钉在顶上看更早内容时不要把 scrollTop 往下拽，否则会和上滑抢位置、抖死。
@@ -1062,7 +1373,7 @@ export const ChatThread = memo(function ChatThread(props: SlotProps) {
     }
     prependHeightRef.current = parent.scrollHeight
     previousRevealStartRef.current = revealStart
-  }, [stickKey, mountedNodes.length, revealStart, sessionId])
+  }, [stickKey, mountedTurns.length, revealStart, sessionId, virtualize, applyFollow])
 
   if (nodes.length === 0 && !pending && !error && !switchingSession) {
     return <div className="w-full" data-testid="chat-empty" />
@@ -1100,8 +1411,8 @@ export const ChatThread = memo(function ChatThread(props: SlotProps) {
     <div
       ref={rootRef}
       className="w-full"
-      data-chat-virtual="0"
-      data-chat-reveal-start={revealStart}
+      data-chat-virtual={virtualize ? '1' : '0'}
+      data-chat-reveal-start={virtualize ? 0 : revealStart}
       data-switching={switchingSession ? '1' : undefined}
       style={switchingSession ? { opacity: 'var(--biu-opacity-70)', transition: 'opacity var(--biu-duration-normal) var(--biu-ease-standard)' } : undefined}
     >
@@ -1114,11 +1425,18 @@ export const ChatThread = memo(function ChatThread(props: SlotProps) {
         </div>
       ) : null}
       <ChatNodeList
-        nodes={mountedNodes}
+        nodes={nodes}
+        turns={mountedTurns}
         onInspect={onInspect}
         onFork={onFork}
         sessions={sessions}
         sessionId={sessionId ?? undefined}
+        virtualize={virtualize}
+        scrollRef={scrollRef}
+        scrollEpoch={scrollEpoch}
+        stickToBottomRef={stickToBottomRef}
+        pending={pending}
+        virtualScrollToRef={virtualScrollToRef}
       />
       {error ? (
         <div className="mt-4 rounded-xl bg-(--biu-color-danger-muted) px-3 py-2 text-sm text-(--biu-color-danger)">{error}</div>

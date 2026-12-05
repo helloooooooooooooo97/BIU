@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
 import { act, cleanup, render } from '@testing-library/react'
+import { Editor } from '@tiptap/core'
+import { recordEditorExtensions } from './kit.ts'
+import {
+  editorDocSignatureIncremental,
+  nodeBlockId,
+  serializePmDocIncremental,
+} from './block-id.ts'
+import { setEditorComments } from './comment-plugin.ts'
+import { applyEditorFind } from './find-plugin.ts'
 import { setPageBlockPluginPhase, takePageBlockFence, usePageBlockPluginPhase } from './page-block-meta.ts'
 import { injectPageBlockPlugin } from './page-block-plugin-host.ts'
 import { PageBlockMissing } from './page-plugin-host.tsx'
@@ -152,4 +161,92 @@ test('1000-block editor performance benchmark: before vs after', () => {
   )
 
   assert.ok(tokAfterMs < tokBeforeMs / 5, `expected >=5x tokenize speedup, got ${tokBeforeMs}ms -> ${tokAfterMs}ms`)
+})
+
+test('1000-block ProseMirror keystroke & incremental serialization benchmark (O(ChangedRange) plugins)', () => {
+  const BLOCKS = 1000
+  const content = Array.from({ length: BLOCKS }, (_, i) => ({
+    type: 'paragraph',
+    attrs: { blockId: `blk${String(i).padStart(5, '0')}` },
+    content: [{ type: 'text', text: `Paragraph ${i}: quick brown fox jumps over lazy dog ${i}` }],
+  }))
+  const editor = new Editor({
+    extensions: recordEditorExtensions(),
+    content: { type: 'doc', content },
+  })
+  try {
+    // Attach 40 open comment highlights across the 1000-block doc
+    const threads = Array.from({ length: 40 }, (_, i) => ({
+      id: `cmt-${i}`,
+      status: 'open' as const,
+      anchor: {
+        blockId: `blk${String(i * 20).padStart(5, '0')}`,
+        offset: 0,
+        quote: `Paragraph ${i * 20}`,
+        originalQuote: `Paragraph ${i * 20}`,
+        prefix: '',
+        suffix: ': quick',
+      },
+    }))
+    setEditorComments(editor, threads, 'cmt-0')
+    applyEditorFind(editor, 'quick', 0)
+
+    const initialDoc = serializePmDocIncremental(editor.state.doc)
+    const initialSig = editorDocSignatureIncremental(initialDoc)
+    assert.equal(initialDoc.content.length, BLOCKS)
+
+    // Measure 40 consecutive character insertions in the middle of the 1000-block doc
+    const midPos = Math.floor(editor.state.doc.content.size / 2)
+    const tKeys = performance.now()
+    for (let k = 0; k < 40; k += 1) {
+      editor.view.dispatch(editor.state.tr.insertText('x', midPos + k))
+    }
+    const keysTotalMs = performance.now() - tKeys
+    const avgKeystrokeMs = keysTotalMs / 40
+
+    // Verify incremental serialization shares 999/1000 EditorNode references
+    const tSer = performance.now()
+    const afterDoc = serializePmDocIncremental(editor.state.doc)
+    const afterSig = editorDocSignatureIncremental(afterDoc)
+    const incrementalSerMs = performance.now() - tSer
+
+    let sharedRefs = 0
+    for (let i = 0; i < BLOCKS; i += 1) {
+      if (initialDoc.content[i] === afterDoc.content[i]) sharedRefs += 1
+    }
+
+    // Verify blockIds remain unique after a block split (Enter) in the middle
+    editor.view.dispatch(editor.state.tr.split(midPos + 10))
+    assert.equal(editor.state.doc.childCount, BLOCKS + 1)
+    const seenIds = new Set<string>()
+    editor.state.doc.forEach((node) => {
+      const id = nodeBlockId(node)
+      assert.ok(id, 'every block must have a blockId')
+      seenIds.add(id)
+    })
+    assert.equal(seenIds.size, BLOCKS + 1)
+
+    console.log(
+      '=== 1000-BLOCK PROSEMIRROR KEYSTROKE BENCHMARK ===\n' +
+        JSON.stringify(
+          {
+            blocks: BLOCKS,
+            openComments: 40,
+            keystrokes: 40,
+            keysTotalMs: Number(keysTotalMs.toFixed(2)),
+            avgKeystrokeMs: Number(avgKeystrokeMs.toFixed(2)),
+            incrementalSerAndSigMs: Number(incrementalSerMs.toFixed(2)),
+            sharedEditorNodeRefs: `${sharedRefs}/${BLOCKS}`,
+          },
+          null,
+          2,
+        ),
+    )
+
+    assert.notEqual(afterSig, initialSig)
+    assert.equal(sharedRefs, BLOCKS - 1)
+    assert.ok(avgKeystrokeMs < 15, `expected fast O(ChangedRange) keystrokes (<15ms/key), got ${avgKeystrokeMs.toFixed(2)}ms`)
+  } finally {
+    editor.destroy()
+  }
 })
