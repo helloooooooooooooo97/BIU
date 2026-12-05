@@ -181,7 +181,8 @@ test('SidebarFold, dataSidebarKind, tree nesting, and RecordEmojiBoard preserve 
     assert.equal(document.body.querySelector('.fsdb-emoji-picker-input'), null)
     const resetBtn = document.body.querySelector<HTMLButtonElement>('button[aria-label="恢复默认"]')
     assert.ok(resetBtn)
-    assert.notEqual(resetBtn.textContent?.trim(), '恢复默认')
+    assert.equal(resetBtn.textContent?.trim(), '')
+    assert.ok(resetBtn.querySelector('svg'))
     fireEvent.click(resetBtn)
     assert.equal(onClear.mock.calls.length, 1)
     void board
