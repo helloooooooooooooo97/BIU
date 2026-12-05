@@ -43,6 +43,7 @@ import { applyRecordPersonOverlay, type ActorOverlayHost } from './actor-overlay
 import { isDataOverviewSource, overviewRecord } from './data-collection.ts'
 import type { SavedViewsStore } from './saved-views.ts'
 import { asIds } from './schema-coerce.ts'
+import { parseStampRecordId } from './tags-collection.ts'
 import type { TagStore } from './tags-store.ts'
 import {
   STAMP_FIELD_BLOCKLIST,
@@ -291,10 +292,35 @@ export class DatabaseQueryEngine {
       : listed.filter((row) => !hidden.has(row.id) || builtinPlugin(row) || keepUserInstalledPlugin(row))
   }
 
+  private overlayPairsFor(spec: CollectionSpec, rows: DbRecord[]): Array<{ collection: string; recordId: string }> {
+    const pairs: Array<{ collection: string; recordId: string }> = []
+    const isTags = spec.path === TAGS_COLLECTION_PATH
+    for (const row of rows) {
+      const id = String(row.id ?? '')
+      if (!id) continue
+      const stamp = isTags ? parseStampRecordId(id) : null
+      if (stamp) {
+        pairs.push({ collection: stamp.collection, recordId: stamp.recordId })
+      }
+      pairs.push({ collection: spec.path, recordId: id })
+    }
+    return pairs
+  }
+
   private decorateSlice(spec: CollectionSpec, rows: DbRecord[], wanted?: string[] | null) {
     if (!rows.length) return []
     const need = listDecorateNeed(wanted)
+    const schema = schemaFor(spec)
+    const wantTag = Boolean(schema.fields.tag) && (!need || need.tag || need.shareScope)
+    const wantMeta = !need || need.meta || need.people
     const packs = !need || need.tag || need.shareScope ? this.host.tags.list() : undefined
+    if (typeof this.host.tags.withPrefetchedOverlays === 'function' && (wantTag || wantMeta)) {
+      return this.host.tags.withPrefetchedOverlays(
+        this.overlayPairsFor(spec, rows),
+        { tags: wantTag, meta: wantMeta },
+        () => rows.map((row) => this.host.decorateRecord(spec, row, need, packs)),
+      )
+    }
     return rows.map((row) => this.host.decorateRecord(spec, row, need, packs))
   }
 
@@ -444,8 +470,10 @@ export class DatabaseQueryEngine {
 
   private async scanCollectionRowsNow(spec: CollectionSpec, query: CollectionListQuery, overlay: boolean) {
     const rows = await this.loadCollectionRows(spec, query)
-    if (!overlay) return rows
-    const packs = schemaFor(spec).fields.tag ? this.host.tags.list() : undefined
+    if (!overlay || !rows.length) return rows
+    const schema = schemaFor(spec)
+    const wantTag = Boolean(schema.fields.tag)
+    const packs = wantTag ? this.host.tags.list() : undefined
     const baseHost = this.host.actorHost()
     const personCache = new Map<string, ReturnType<ActorOverlayHost['workspacePerson']>>()
     const cachedActorHost: ActorOverlayHost = {
@@ -457,12 +485,21 @@ export class DatabaseQueryEngine {
         return resolved
       },
     }
-    return rows.map((row) =>
-      this.host.applyMetaOverlay(
-        spec,
-        applyRecordPersonOverlay(cachedActorHost, spec, this.host.applyTagOverlay(spec, row, packs)),
-      ),
-    )
+    const runMap = () =>
+      rows.map((row) =>
+        this.host.applyMetaOverlay(
+          spec,
+          applyRecordPersonOverlay(cachedActorHost, spec, this.host.applyTagOverlay(spec, row, packs)),
+        ),
+      )
+    if (typeof this.host.tags.withPrefetchedOverlays === 'function') {
+      return this.host.tags.withPrefetchedOverlays(
+        this.overlayPairsFor(spec, rows),
+        { tags: wantTag, meta: true },
+        runMap,
+      )
+    }
+    return runMap()
   }
 
   private async matchCollectionRowsNow(
@@ -830,20 +867,17 @@ export class DatabaseQueryEngine {
     }
     const auth = this.host.authorization()
     const actor = auth?.currentActor()
-    if (spec.listPage && !treeRootField && spec.path !== TAGS_COLLECTION_PATH) {
+    if (spec.listPage && spec.path !== TAGS_COLLECTION_PATH) {
       let pushdownIds: string[] | undefined = idFilter?.length ? idFilter : undefined
       let canPushdown = !auth || !actor
-      if (!canPushdown) {
-        const rbacIds = this.host.access.resolvePushdownAllowedIds(spec.path, scopeFilter, trash)
-        if (rbacIds !== null) {
-          canPushdown = true
-          if (pushdownIds) {
-            const allowSet = new Set(rbacIds)
-            pushdownIds = pushdownIds.filter((id) => allowSet.has(id))
-          } else {
-            pushdownIds = rbacIds
-          }
-          if (pushdownIds.length === 0) {
+      if (!canPushdown && auth && actor) {
+        if (spec.path === NOTICES_COLLECTION_PATH && !scopeFilter) {
+          const allowed = auth.authorize(actor, 'resource:read', {
+            type: 'collection',
+            workspaceId: actor.workspaceId,
+            collection: NOTICES_COLLECTION_PATH,
+          }).allowed
+          if (!allowed) {
             return {
               kind: 'collection' as const,
               path: spec.path,
@@ -857,13 +891,103 @@ export class DatabaseQueryEngine {
               items: [],
             }
           }
+          canPushdown = true
+        } else if (
+          spec.path === COMMENTS_COLLECTION_PATH &&
+          !scopeFilter &&
+          typeof liveFilter?.targetPath === 'string' &&
+          liveFilter.targetPath.trim()
+        ) {
+          const target = resolveScopeTarget(COMMENTS_COLLECTION_PATH, '', { targetPath: liveFilter.targetPath })
+          if (target.collection !== COMMENTS_COLLECTION_PATH && target.id) {
+            const allowed = auth.authorize(actor, 'resource:read', {
+              type: 'record',
+              workspaceId: actor.workspaceId,
+              collection: target.collection,
+              recordId: target.id,
+            }).allowed
+            if (!allowed) {
+              return {
+                kind: 'collection' as const,
+                path: spec.path,
+                id: spec.id,
+                label: spec.label ?? spec.id,
+                view: spec.view ?? null,
+                schema: this.host.schemaForCurrent(spec, schema),
+                total: 0,
+                offset,
+                limit,
+                items: [],
+              }
+            }
+            canPushdown = true
+          }
+        } else if (
+          spec.path === EDITOR_BLOCKS_COLLECTION_PATH &&
+          !scopeFilter &&
+          typeof liveFilter?.pageId === 'string' &&
+          liveFilter.pageId.trim()
+        ) {
+          const parentCol =
+            typeof liveFilter.collection === 'string' && liveFilter.collection.trim()
+              ? liveFilter.collection.trim()
+              : PAGES_COLLECTION_PATH
+          const allowed = auth.authorize(actor, 'resource:read', {
+            type: 'record',
+            workspaceId: actor.workspaceId,
+            collection: parentCol,
+            recordId: liveFilter.pageId.trim(),
+          }).allowed
+          if (!allowed) {
+            return {
+              kind: 'collection' as const,
+              path: spec.path,
+              id: spec.id,
+              label: spec.label ?? spec.id,
+              view: spec.view ?? null,
+              schema: this.host.schemaForCurrent(spec, schema),
+              total: 0,
+              offset,
+              limit,
+              items: [],
+            }
+          }
+          canPushdown = true
+        } else {
+          const rbacIds = this.host.access.resolvePushdownAllowedIds(spec.path, scopeFilter, trash)
+          if (rbacIds !== null) {
+            canPushdown = true
+            if (pushdownIds) {
+              const allowSet = new Set(rbacIds)
+              pushdownIds = pushdownIds.filter((id) => allowSet.has(id))
+            } else {
+              pushdownIds = rbacIds
+            }
+            if (pushdownIds.length === 0) {
+              return {
+                kind: 'collection' as const,
+                path: spec.path,
+                id: spec.id,
+                label: spec.label ?? spec.id,
+                view: spec.view ?? null,
+                schema: this.host.schemaForCurrent(spec, schema),
+                total: 0,
+                offset,
+                limit,
+                items: [],
+              }
+            }
+          }
         }
       }
       if (canPushdown) {
+        const pageFilter = treeRootField
+          ? { ...(liveFilter ?? {}), $treeRoot: treeRootField }
+          : liveFilter
         const pushed = await spec.listPage({
           ids: pushdownIds,
           q,
-          filter: liveFilter,
+          filter: pageFilter,
           trash,
           tagId: schemaFilter || undefined,
           sortField,

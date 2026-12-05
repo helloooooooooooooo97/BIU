@@ -71,15 +71,14 @@ describe('Details collapse UI', () => {
 
     expect(screen.getByTestId('details-toggle')).toBeTruthy()
     expect(screen.getByText('final answer here')).toBeTruthy()
-    // 折叠时不展示最终 step 统计
+    // 折叠时不展示最终 step 统计，也不挂载 Details 子树（避免数百条折叠工具/思考节点堆积 DOM）
     expect(screen.queryByRole('group', { name: 'Step 2' })).toBeNull()
-    // 折叠时 Details 仍挂在 DOM（hidden），避免展开重建
-    const details = screen.getByTestId('reply-details')
-    expect(details).toHaveProperty('hidden', true)
-    expect(details.textContent).toContain('thinking draft')
+    expect(screen.queryByTestId('reply-details')).toBeNull()
+    expect(screen.queryByText('thinking draft')).toBeNull()
 
     fireEvent.click(screen.getByTestId('details-toggle'))
     expect(screen.getByTestId('reply-details')).toHaveProperty('hidden', false)
+    expect(screen.getByText('thinking draft')).toBeTruthy()
     expect(screen.getByText('read_file')).toBeTruthy()
     expect(screen.getByLabelText(/成功/)).toBeTruthy()
     expect(screen.getByLabelText('在轨迹中查看')).toBeTruthy()

@@ -76,8 +76,9 @@ export class AuthSessionStore {
     }
   }
 
-  /** Flush coalesced `last_seen_at` session updates in a single SQLite write transaction. */
+  /** Flush coalesced `last_seen_at` session updates and micro-batched activity logs in SQLite. */
   flushLastSeenUpdates(): number {
+    this.core.flushActivityLog()
     if (this.lastSeenFlushTimer) {
       clearTimeout(this.lastSeenFlushTimer)
       this.lastSeenFlushTimer = null
@@ -324,6 +325,15 @@ export class AuthSessionStore {
 
   recalledPassword(_accountId: string) {
     return ''
+  }
+
+  async assertPasswordAsync(accountId: string, password: string): Promise<void> {
+    const row = this.db.prepare('SELECT password_hash FROM accounts WHERE id = ?').get(accountId) as
+      | { password_hash: string }
+      | undefined
+    if (!row?.password_hash || !(await verifyPasswordAsync(password, row.password_hash))) {
+      throw new CollabError('当前密码不对', 401)
+    }
   }
 
   assertPassword(accountId: string, password: string) {
@@ -599,6 +609,7 @@ export class AuthSessionStore {
     startDate.setHours(0, 0, 0, 0)
     const since = startDate.getTime()
 
+    this.core.flushActivityLog()
     const rawRows = this.db
       .prepare(
         `SELECT id, via, category, action, collection, record_id, record_title, detail, count, created_at, updated_at

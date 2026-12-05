@@ -107,9 +107,9 @@ export function openSqlite(path: string, opts?: { foreignKeys?: boolean; checkpo
       db = openFresh()
     }
   }
-  if (opts?.checkpointOnOpen) {
+  if (opts?.checkpointOnOpen === true) {
     try {
-      db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+      db.exec('PRAGMA wal_checkpoint(PASSIVE)')
     } catch {
       /* concurrent writers */
     }

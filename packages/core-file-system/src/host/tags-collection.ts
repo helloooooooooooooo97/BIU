@@ -119,15 +119,25 @@ export function tagsCollection(
   const stampRows = (tagId: string) => {
     const found = store.collect(tagId)
     const id = found.tag?.id ?? tagId
-    return found.items.map((item) => ({
-      id: stampRecordId(item.collection, item.id),
-      title: item.title || item.id,
-      table: tableLabel(item.collection),
-      tablePath: item.collection,
-      sourceId: item.id,
-      tagId: id,
-      ...recordBuiltinValues({ tag: store.recordTag(item.collection, item.id) }),
-    }))
+    if (!found.items.length) return []
+    const build = () =>
+      found.items.map((item) => ({
+        id: stampRecordId(item.collection, item.id),
+        title: item.title || item.id,
+        table: tableLabel(item.collection),
+        tablePath: item.collection,
+        sourceId: item.id,
+        tagId: id,
+        ...recordBuiltinValues({ tag: store.recordTag(item.collection, item.id) }),
+      }))
+    if (typeof store.withPrefetchedOverlays === 'function') {
+      return store.withPrefetchedOverlays(
+        found.items.map((item) => ({ collection: item.collection, recordId: item.id })),
+        { tags: true },
+        build,
+      )
+    }
+    return build()
   }
 
   return {

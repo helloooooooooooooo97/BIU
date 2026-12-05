@@ -3,6 +3,8 @@ import { afterEach, describe, it } from 'vitest'
 import { apiFetch, registerApiRequestInterceptor } from './api-client.ts'
 import {
   HOST_CONTROL_ROUTE_PATTERNS,
+  ensureWorkspaceAssetTicket,
+  getPendingWorkspaceEndpointSync,
   installGlobalWorkspaceTransport,
   isHostControlPath,
   resetWorkspaceEndpoint,
@@ -531,8 +533,9 @@ describe('WorkspaceTransport direct cloud routing', () => {
     }
   })
 
-  it('mints initial asset ticket before notifying endpoint listeners so initial img rewrite never fires unauthenticated 401 URLs', async () => {
+  it('decouples asset ticket minting from syncWorkspaceEndpoint so workspace APIs never block behind /api/asset-ticket, and lazily mints on protected asset access without firing 401 URLs', async () => {
     const exp1 = Date.now() + 60_000
+    let ticketFetches = 0
     const seenEndpoints: Array<{ mode: string; sig: string | null }> = []
     const unsub = subscribeWorkspaceEndpoint((ep) => {
       if (ep.mode === 'cloud') {
@@ -554,8 +557,9 @@ describe('WorkspaceTransport direct cloud routing', () => {
         )
       }
       if (url === 'https://cloud.biu.example/api/asset-ticket') {
+        ticketFetches += 1
         return new Response(
-          JSON.stringify({ uid: 'acc_1', ws: 'ws_no_401', exp: exp1, sig: 'sig_initial' }),
+          JSON.stringify({ uid: 'acc_1', ws: 'ws_no_401', exp: exp1, sig: 'sig_lazy' }),
           { status: 200 },
         )
       }
@@ -565,12 +569,30 @@ describe('WorkspaceTransport direct cloud routing', () => {
     try {
       const ep = await syncWorkspaceEndpoint('ws_no_401')
       assert.equal(ep.mode, 'cloud')
-      assert.equal(ep.assetTicket?.sig, 'sig_initial')
-      // Listeners only received the cloud endpoint ONCE, already carrying the valid assetTicket
-      assert.deepEqual(seenEndpoints, [{ mode: 'cloud', sig: 'sig_initial' }])
+      assert.equal(ep.assetTicket, null)
+      assert.equal(ticketFetches, 0, 'syncWorkspaceEndpoint must NOT fetch /api/asset-ticket eagerly')
+      assert.deepEqual(seenEndpoints, [{ mode: 'cloud', sig: null }])
+
+      // Rewriting an unloaded protected <img> before ticket arrives must NOT write an unsigned cloud URL;
+      // instead it lazily triggers ensureWorkspaceAssetTicket() and signs once ticket arrives.
+      const attrs = new Map<string, string>([['src', '/api/db/file/hero.png']])
+      const img = {
+        tagName: 'IMG',
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+        setAttribute: (k: string, v: string) => attrs.set(k, v),
+        hasAttribute: (k: string) => attrs.has(k),
+      } as unknown as Element
+      rewriteElementAssetUrls({ querySelectorAll: () => [img] })
+      assert.equal(img.getAttribute('src'), '/api/db/file/hero.png')
+
+      const ticket = await ensureWorkspaceAssetTicket()
+      assert.equal(ticket?.sig, 'sig_lazy')
+      assert.equal(ticketFetches, 1, 'concurrent/on-demand ticket requests share one singleflight fetch')
+
+      rewriteElementAssetUrls({ querySelectorAll: () => [img] })
       assert.equal(
-        resolveAssetUrl('/api/db/file/hero.png'),
-        `https://cloud.biu.example/api/db/file/hero.png?uid=acc_1&ws=ws_no_401&exp=${exp1}&sig=sig_initial`,
+        img.getAttribute('src'),
+        `https://cloud.biu.example/api/db/file/hero.png?uid=acc_1&ws=ws_no_401&exp=${exp1}&sig=sig_lazy`,
       )
     } finally {
       unsub()
@@ -578,54 +600,73 @@ describe('WorkspaceTransport direct cloud routing', () => {
     }
   })
 
-  it('bounds initial asset-ticket wait with timeout and applies late ticket when it arrives', async () => {
-    let releaseTicket!: () => void
-    const ticketGate = new Promise<void>((resolve) => {
-      releaseTicket = resolve
+  it('deduplicates back-to-back syncWorkspaceEndpoint calls within TTL and skips blocking gate on warm local reload', async () => {
+    let endpointCalls = 0
+    let releaseSecond!: () => void
+    const secondGate = new Promise<void>((resolve) => {
+      releaseSecond = resolve
     })
-    const expLate = Date.now() + 60_000
     const prevFetch = globalThis.fetch
+    const prevLocalStorage = (globalThis as { localStorage?: Storage }).localStorage
+    const store = new Map<string, string>()
+    const fakeStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => store.set(k, v),
+      removeItem: (k: string) => store.delete(k),
+      clear: () => store.clear(),
+      key: (i: number) => [...store.keys()][i] ?? null,
+      get length() {
+        return store.size
+      },
+    } as unknown as Storage
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: fakeStorage })
+
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       const url = String(input)
       if (url.startsWith('/api/account/cloud/endpoint')) {
+        endpointCalls += 1
+        if (endpointCalls === 2) await secondGate
         return new Response(
-          JSON.stringify({
-            mode: 'cloud',
-            origin: 'https://cloud.biu.example',
-            workspaceId: 'ws_slow_ticket',
-            token: 'tok_cloud',
-          }),
+          JSON.stringify({ mode: 'local', origin: '', workspaceId: 'ws_warm_local' }),
           { status: 200 },
         )
       }
-      if (url === 'https://cloud.biu.example/api/asset-ticket') {
-        await ticketGate
-        return new Response(
-          JSON.stringify({ uid: 'acc_1', ws: 'ws_slow_ticket', exp: expLate, sig: 'sig_late' }),
-          { status: 200 },
-        )
-      }
-      return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      return new Response(JSON.stringify({ items: ['fast'] }), { status: 200 })
     }) as typeof globalThis.fetch
 
-    const lateUpdates: Array<string | null> = []
-    const unsub = subscribeWorkspaceEndpoint((ep) => {
-      if (ep.workspaceId === 'ws_slow_ticket') {
-        lateUpdates.push(ep.assetTicket?.sig ?? null)
-      }
-    })
     try {
-      const ep = await syncWorkspaceEndpoint('ws_slow_ticket', { ticketTimeoutMs: 25 })
-      assert.equal(ep.mode, 'cloud')
-      assert.equal(ep.assetTicket, null)
-      assert.deepEqual(lateUpdates, [null])
+      // Cold boot resolves & persists local endpoint
+      await syncWorkspaceEndpoint('ws_warm_local')
+      assert.equal(endpointCalls, 1)
 
-      releaseTicket()
-      await new Promise((resolve) => setTimeout(resolve, 20))
-      assert.deepEqual(lateUpdates, [null, 'sig_late'])
+      // Consecutive boot calls (e.g. main.tsx -> useShellBootstrap -> AuthGate) hit TTL cache (0 extra requests)
+      await syncWorkspaceEndpoint('ws_warm_local')
+      await syncWorkspaceEndpoint('ws_warm_local')
+      assert.equal(endpointCalls, 1)
+
+      // Simulate warm reload: persisted local endpoint exists in localStorage, in-memory TTL cleared via cache reset
+      // (without calling resetWorkspaceEndpoint which clears persisted storage)
+      const persistedRaw = store.get('biu.workspace.endpoint.v1')
+      assert.ok(persistedRaw && persistedRaw.includes('ws_warm_local'))
+      const { resetWorkspaceClientCaches } = await import('./cache.ts')
+      resetWorkspaceClientCaches()
+
+      // Background validation starts for ws_warm_local, but must NOT block /api/db/list
+      const bgSync = syncWorkspaceEndpoint('ws_warm_local')
+      assert.equal(getPendingWorkspaceEndpointSync(), null, 'warm local reload must NOT block workspace /api/* requests')
+      const dbRes = await apiFetch('/api/db/list?path=/pages')
+      assert.equal(dbRes.status, 200)
+
+      releaseSecond()
+      await bgSync
+      assert.equal(endpointCalls, 2)
     } finally {
-      unsub()
       globalThis.fetch = prevFetch
+      if (prevLocalStorage === undefined) {
+        delete (globalThis as { localStorage?: Storage }).localStorage
+      } else {
+        Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: prevLocalStorage })
+      }
     }
   })
 

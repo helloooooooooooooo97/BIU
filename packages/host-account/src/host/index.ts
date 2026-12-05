@@ -42,16 +42,22 @@ export const inject = [] as const
 export function apply(ctx: Context, config: AccountConfig = {}) {
   const account = new AccountService(ctx, config)
 
-  // 跨节点权限缓存失效桥接：本节点权限变更时通过 RealtimeBusPort 广播，其他节点收到后立即清本地缓存。
+  // 跨节点权限缓存失效桥接：本节点权限变更时通过 RealtimeBusPort 广播作用域，其他节点收到后精准清对应缓存。
   ctx.effect(() => {
     const realtime = getRealtimePort(ctx)
     if (!realtime) return () => {}
     let applyingRemote = false
-    const unsubLocal = account.store.authorization.onInvalidate(() => {
+    const unsubLocal = account.store.authorization.onInvalidate((scope) => {
       if (applyingRemote) return
+      const payload = {
+        ts: Date.now(),
+        ...(scope?.workspaceId ? { workspaceId: scope.workspaceId } : {}),
+        ...(scope?.collection ? { collection: scope.collection } : {}),
+        ...(scope?.recordId ? { recordId: scope.recordId } : {}),
+      }
       void (async () => {
         try {
-          await realtime.publish('biu:authz:invalidate', { ts: Date.now() })
+          await realtime.publish('biu:authz:invalidate', payload)
         } catch (error) {
           ctx.logger('account').warn('failed to publish authz invalidation', error)
         }
@@ -59,10 +65,27 @@ export function apply(ctx: Context, config: AccountConfig = {}) {
     })
     const unsubRemote = realtime.subscribe('biu:authz:invalidate', (message) => {
       if (message.originNodeId && message.originNodeId === realtime.nodeId) return
+      const payload = (message.payload && typeof message.payload === 'object' ? message.payload : {}) as {
+        workspaceId?: unknown
+        collection?: unknown
+        recordId?: unknown
+      }
+      const workspaceId = typeof payload.workspaceId === 'string' ? payload.workspaceId.trim() : ''
+      const collection = typeof payload.collection === 'string' ? payload.collection.trim() : ''
+      const recordId = typeof payload.recordId === 'string' ? payload.recordId.trim() : ''
       applyingRemote = true
       try {
-        account.store.clearCaches()
-        account.store.authorization.invalidateAll()
+        if (workspaceId && collection) {
+          // 集合/记录级变更：仅失效对应工作区+集合，绝不清空 tokenAuthCache / accountBasicCache 或其他租户缓存
+          account.store.authorization.invalidate(workspaceId, collection, recordId || undefined)
+        } else if (workspaceId) {
+          // 工作区级变更（成员角色/群聊变更）：仅失效该工作区权限缓存，保留其他工作区与账号认证缓存
+          account.store.authorization.invalidateWorkspace(workspaceId)
+        } else {
+          // 无作用域的全局失效（兼容旧消息或全量重置）
+          account.store.clearCaches()
+          account.store.authorization.invalidateAll()
+        }
       } finally {
         applyingRemote = false
       }

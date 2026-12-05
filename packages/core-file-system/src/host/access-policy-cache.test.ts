@@ -154,7 +154,7 @@ describe('DatabaseAccessPolicy multi-tenant bounded LRU caches', () => {
     assert.equal(ownershipCalls, 4)
   })
 
-  it('DatabaseContentRevisions.writeContent uses shallow list({ids}) and passes knownBody to refreshContentRefs', async () => {
+  it('DatabaseContentRevisions.writeContent uses shallow list({ids}) and skips redundant refreshContentRefs for editorContent', async () => {
     const { DatabaseContentRevisions } = await import('./db-content-revisions.ts')
     const { TagStore } = await import('./tags-store.ts')
     const { PageRevisionStore } = await import('./page-revisions-store.ts')
@@ -162,7 +162,7 @@ describe('DatabaseAccessPolicy multi-tenant bounded LRU caches', () => {
     const revisions = new PageRevisionStore()
     let getCalls = 0
     let listCalls = 0
-    let refreshedKnownBody: string | undefined
+    let refreshCalls = 0
     const pageRow = { id: 'p1', title: 'Doc', notes: '', createdAt: 1, updatedAt: 1 }
     const pageSpec = {
       id: 'pages',
@@ -199,8 +199,8 @@ describe('DatabaseAccessPolicy multi-tenant bounded LRU caches', () => {
       stampActor: async () => {},
       persistRecordTag: (_s, _id, tag) => tag,
       indexTagRecord: () => {},
-      refreshContentRefs: (_s, _r, _rb, knownBody) => {
-        refreshedKnownBody = knownBody
+      refreshContentRefs: () => {
+        refreshCalls += 1
       },
       notifyContent: () => {},
       bump: () => {},
@@ -212,7 +212,7 @@ describe('DatabaseAccessPolicy multi-tenant bounded LRU caches', () => {
     assert.equal(saved.value, '# Updated body')
     assert.equal(listCalls, 1)
     assert.equal(getCalls, 0)
-    assert.equal(refreshedKnownBody, '# Updated body')
+    assert.equal(refreshCalls, 0)
 
     const read = await svc.content('/pages/p1')
     assert.equal(read.value, '# Updated body')

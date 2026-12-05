@@ -2,11 +2,13 @@
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
 import {
+  flushPerfRum,
   getPerfSnapshot,
   markPerfEnd,
   markPerfStart,
   percentile,
   recordPerfSample,
+  recordWebVital,
   resetPerfRum,
   startPerfRum,
   stopPerfRum,
@@ -47,8 +49,55 @@ test('startPerfRum is idempotent and exposes window.__BIU_PERF__ cleanly in jsdo
   const stopA = startPerfRum()
   const stopB = startPerfRum()
   assert.equal(stopA, stopB)
-  const api = (window as Window & { __BIU_PERF__?: { snapshot: () => ReturnType<typeof getPerfSnapshot> } }).__BIU_PERF__
-  assert.ok(api && typeof api.snapshot === 'function')
+  const api = (window as Window & { __BIU_PERF__?: { snapshot: () => ReturnType<typeof getPerfSnapshot>; flush: () => boolean } }).__BIU_PERF__
+  assert.ok(api && typeof api.snapshot === 'function' && typeof api.flush === 'function')
   recordPerfSample('view-switch', 12.4)
   assert.equal(api.snapshot().marks['view-switch']?.lastMs, 12.4)
+})
+
+test('records web-vitals (LCP/INP/CLS/TTFB/FCP) and flushes batched sendBeacon to /api/ops/rum on pagehide', async () => {
+  const beacons: Array<{ url: string; body: BodyInit | null | undefined }> = []
+  const prevSendBeacon = navigator.sendBeacon
+  Object.defineProperty(navigator, 'sendBeacon', {
+    configurable: true,
+    value: (url: string, data?: BodyInit | null) => {
+      beacons.push({ url, body: data })
+      return true
+    },
+  })
+  try {
+    startPerfRum()
+    // Empty flush is a no-op
+    assert.equal(flushPerfRum(), false)
+    assert.equal(beacons.length, 0)
+
+    recordWebVital('LCP', 412.34)
+    recordWebVital('INP', 28.6)
+    recordWebVital('CLS', 0.01234)
+    recordWebVital('TTFB', 19.2)
+    recordWebVital('FCP', 180.5)
+
+    const snap = getPerfSnapshot()
+    assert.equal(snap.fcpMs, 180.5)
+    assert.deepEqual(snap.vitals, {
+      lcpMs: 412.3,
+      inpMs: 28.6,
+      cls: 0.0123,
+      ttfbMs: 19.2,
+      fcpMs: 180.5,
+    })
+
+    window.dispatchEvent(new Event('pagehide'))
+    assert.equal(beacons.length, 1)
+    assert.equal(beacons[0]?.url, '/api/ops/rum')
+
+    // Subsequent pagehide without new samples does not re-send duplicate beacon
+    window.dispatchEvent(new Event('pagehide'))
+    assert.equal(beacons.length, 1)
+  } finally {
+    Object.defineProperty(navigator, 'sendBeacon', {
+      configurable: true,
+      value: prevSendBeacon,
+    })
+  }
 })

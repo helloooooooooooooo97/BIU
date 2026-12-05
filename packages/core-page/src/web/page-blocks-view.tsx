@@ -1,6 +1,15 @@
 import { apiFetch } from '@biu/biu-ui/api-client'
 import { emitAppEvent } from '@biu/biu-ui/app-events'
-import { useEffect, useState } from 'react'
+import { BoundedMap, registerWorkspaceCache } from '@biu/biu-ui/cache'
+import {
+  Virtualizer,
+  elementScroll,
+  observeElementOffset,
+  observeElementRect,
+  type VirtualItem,
+} from '@tanstack/react-virtual'
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import {
   ArrowsPointingOutIcon,
   ChatBubbleLeftEllipsisIcon,
@@ -75,28 +84,21 @@ export function pageLabelOf(row: DbRecord, resolved?: string) {
 
 const PAGE_NAME_CACHE_LIMIT = 500
 const PAGE_NAME_BATCH_SIZE = 100
-const pageNameCache = new Map<string, string>()
+const pageNameCache = new BoundedMap<string, string>(PAGE_NAME_CACHE_LIMIT)
 
 function getCachedPageName(pageId: string): string | undefined {
-  if (!pageNameCache.has(pageId)) return undefined
-  const value = pageNameCache.get(pageId)!
-  pageNameCache.delete(pageId)
-  pageNameCache.set(pageId, value)
-  return value
+  return pageNameCache.get(pageId)
 }
 
 function setCachedPageName(pageId: string, name: string) {
-  if (pageNameCache.has(pageId)) pageNameCache.delete(pageId)
-  else if (pageNameCache.size >= PAGE_NAME_CACHE_LIMIT) {
-    const oldest = pageNameCache.keys().next().value
-    if (oldest !== undefined) pageNameCache.delete(oldest)
-  }
   pageNameCache.set(pageId, name)
 }
 
 export function clearPageNameCache() {
   pageNameCache.clear()
 }
+
+registerWorkspaceCache('core-page-block-page-names', clearPageNameCache)
 
 async function readPageName(pageId: string) {
   const res = await apiFetch(`/api/db/read?path=${encodeURIComponent(`/pages/${pageId}`)}`)
@@ -211,7 +213,7 @@ export function PageBlockContent({ record, value, writable, onChange }: FsConten
   )
 }
 
-function BlockCard({
+const BlockCard = memo(function BlockCard({
   row,
   pageName,
   onOpen,
@@ -334,22 +336,185 @@ function BlockCard({
       <PageBlockStage row={row} />
     </article>
   )
+})
+
+export const PAGE_BLOCKS_VIRTUAL_THRESHOLD = 12
+
+type BlockVirtualSnapshot = {
+  items: VirtualItem[]
+  totalSize: number
 }
 
-export function PageBlocksView({ rows, onOpen }: FsViewProps) {
+function sameBlockVirtualSnapshot(a: BlockVirtualSnapshot, b: BlockVirtualSnapshot): boolean {
+  if (a.totalSize !== b.totalSize || a.items.length !== b.items.length) return false
+  for (let i = 0; i < a.items.length; i += 1) {
+    const x = a.items[i]!
+    const y = b.items[i]!
+    if (x.key !== y.key || x.index !== y.index || x.start !== y.start || x.size !== y.size) return false
+  }
+  return true
+}
+
+function runWithFlag(flagRef: { current: boolean }, fn: () => void) {
+  flagRef.current = true
+  try {
+    fn()
+  } finally {
+    flagRef.current = false
+  }
+}
+
+export function PageBlocksView({
+  rows,
+  onOpen,
+  forceVirtualize = false,
+}: FsViewProps & { forceVirtualize?: boolean }) {
   useBlockEditorVersion()
   const pageNames = usePageNames(rows)
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const [hasMeasuredViewport, setHasMeasuredViewport] = useState(forceVirtualize)
+
+  useLayoutEffect(() => {
+    if (forceVirtualize) {
+      setHasMeasuredViewport(true)
+      return
+    }
+    const el = scrollRef.current
+    const check = () => setHasMeasuredViewport(Boolean(el && el.clientHeight > 0))
+    check()
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(check)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [forceVirtualize, rows.length])
+
+  const virtualize = (forceVirtualize || hasMeasuredViewport) && rows.length >= PAGE_BLOCKS_VIRTUAL_THRESHOLD
+
+  const virtualizerRef = useRef<Virtualizer<HTMLDivElement, Element> | null>(null)
+  const inEffectOrMeasureRef = useRef(false)
+  const [virtualSnapshot, setVirtualSnapshot] = useState<BlockVirtualSnapshot>({ items: [], totalSize: 0 })
+
+  const syncSnapshot = useCallback((instance: Virtualizer<HTMLDivElement, Element>, sync: boolean) => {
+    const next: BlockVirtualSnapshot = {
+      items: instance.getVirtualItems(),
+      totalSize: instance.getTotalSize(),
+    }
+    const apply = () => setVirtualSnapshot((prev) => (sameBlockVirtualSnapshot(prev, next) ? prev : next))
+    if (sync && !inEffectOrMeasureRef.current) {
+      flushSync(apply)
+    } else {
+      apply()
+    }
+  }, [])
+
+  useLayoutEffect(() => {
+    const instance = new Virtualizer<HTMLDivElement, Element>({
+      count: 0,
+      getScrollElement: () => null,
+      estimateSize: () => 280,
+      overscan: 3,
+      enabled: false,
+      observeElementRect,
+      observeElementOffset,
+      scrollToFn: elementScroll,
+      onChange: (inst, sync) => syncSnapshot(inst, sync),
+    })
+    virtualizerRef.current = instance
+    const unmount = instance._didMount()
+    return () => {
+      unmount()
+      virtualizerRef.current = null
+    }
+  }, [syncSnapshot])
+
+  useLayoutEffect(() => {
+    const instance = virtualizerRef.current
+    if (!instance) return
+    runWithFlag(inEffectOrMeasureRef, () => {
+      instance.setOptions({
+        ...instance.options,
+        count: virtualize ? rows.length : 0,
+        getScrollElement: () => scrollRef.current,
+        getItemKey: (index) => String(rows[index]?.id ?? index),
+        estimateSize: () => 280,
+        overscan: 3,
+        enabled: virtualize,
+        measureElement: (el) => {
+          const h = Math.round(el.getBoundingClientRect().height) || (el as HTMLElement).offsetHeight
+          return h > 0 ? h : 280
+        },
+        observeElementRect,
+        observeElementOffset,
+        scrollToFn: elementScroll,
+        onChange: (inst, sync) => syncSnapshot(inst, sync),
+      })
+      instance._willUpdate()
+      syncSnapshot(instance, false)
+    })
+  }, [rows, virtualize, syncSnapshot])
+
+  const measureElement = useCallback((el: Element | null) => {
+    const instance = virtualizerRef.current
+    if (!instance) return
+    runWithFlag(inEffectOrMeasureRef, () => {
+      instance.measureElement(el)
+    })
+  }, [])
+
   if (!rows.length) return <p className="fsdb-empty">暂无组件</p>
+
   return (
-    <div className="page-editor page-blocks-view" data-testid="page-blocks-view">
-      {rows.map((row) => (
-        <BlockCard
-          key={row.id}
-          row={row}
-          pageName={pageNames[String(row.pageId ?? '').trim()] ?? ''}
-          onOpen={onOpen}
-        />
-      ))}
+    <div
+      ref={scrollRef}
+      className="page-editor page-blocks-view"
+      data-testid="page-blocks-view"
+      data-blocks-virtual={virtualize ? '1' : '0'}
+    >
+      {virtualize ? (
+        <div
+          data-testid="page-blocks-virtual-list"
+          style={{
+            position: 'relative',
+            width: '100%',
+            height: `${virtualSnapshot.totalSize}px`,
+          }}
+        >
+          {virtualSnapshot.items.map((virtualRow) => {
+            const row = rows[virtualRow.index]
+            if (!row) return null
+            return (
+              <div
+                key={virtualRow.key}
+                data-index={virtualRow.index}
+                ref={measureElement}
+                style={{
+                  position: 'absolute',
+                  top: 0,
+                  left: 0,
+                  width: '100%',
+                  transform: `translateY(${virtualRow.start}px)`,
+                  paddingBottom: virtualRow.index < rows.length - 1 ? '20px' : undefined,
+                }}
+              >
+                <BlockCard
+                  row={row}
+                  pageName={pageNames[String(row.pageId ?? '').trim()] ?? ''}
+                  onOpen={onOpen}
+                />
+              </div>
+            )
+          })}
+        </div>
+      ) : (
+        rows.map((row) => (
+          <BlockCard
+            key={row.id}
+            row={row}
+            pageName={pageNames[String(row.pageId ?? '').trim()] ?? ''}
+            onOpen={onOpen}
+          />
+        ))
+      )}
     </div>
   )
 }

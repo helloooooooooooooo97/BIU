@@ -220,3 +220,138 @@ test('DatabaseService records /pages create, field/tag updates, content edits, r
   await db.remove('/pages', { ids: [pageId], purge: true })
   assert.equal(db.revisions.list(db.tags.ensure(), pageId).total, 0)
 })
+
+test('PageRevisionStore stores compact fast-diff deltas, deduplicates unchanged bodies, and preserves lossless reads across checkpoints and pruning', () => {
+  const db = openAndMigrateBiu(':memory:')
+  const store = new PageRevisionStore()
+  const userA = { kind: 'user' as const, id: 'u-a', name: 'Alice' }
+  const userB = { kind: 'user' as const, id: 'u-b', name: 'Bob' }
+
+  try {
+    // 1. Create a ~6KB CJK + emoji document and apply 25 distinct revisions (alternating actors so none coalesce)
+    const baseLines = Array.from({ length: 120 }, (_, i) => `第 ${i + 1} 段：BIU 零基础设施高性能优化方案 🚀 数据行内容 ${'甲乙丙丁'.repeat(8)}`)
+    const expectedBodies: string[] = []
+    const expectedDocs: string[] = []
+    const revIds: number[] = []
+
+    const v1Body = baseLines.join('\n')
+    const v1Doc = JSON.stringify({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: v1Body }] }] })
+    const r1 = store.record(db, {
+      recordId: 'delta-page',
+      op: 'create',
+      actor: userA,
+      title: '大文档',
+      body: v1Body,
+      docJson: v1Doc,
+      fields: { title: '大文档' },
+      now: 1_000,
+    })!
+    expectedBodies.push(v1Body)
+    expectedDocs.push(v1Doc)
+    revIds.push(r1.id)
+
+    let curLines = [...baseLines]
+    for (let step = 2; step <= 25; step += 1) {
+      const actor = step % 2 === 0 ? userB : userA
+      if (step % 5 === 0) {
+        // Pure field-only edit: body & docJson unchanged -> stored as 'same' (0 bytes!)
+        const sameBody = curLines.join('\n')
+        const sameDoc = expectedDocs[expectedDocs.length - 1]!
+        const rec = store.record(db, {
+          recordId: 'delta-page',
+          op: 'fields',
+          actor,
+          title: `大文档 v${step}`,
+          body: sameBody,
+          docJson: sameDoc,
+          fields: { title: `大文档 v${step}` },
+          changes: [{ field: 'title', label: '标题', before: `v${step - 1}`, after: `v${step}` }],
+          now: step * 1_000,
+        })!
+        expectedBodies.push(sameBody)
+        expectedDocs.push(sameDoc)
+        revIds.push(rec.id)
+      } else {
+        // Small localized edit in a 6KB document -> stored as compact fast-diff delta
+        curLines[step % curLines.length] = `第 ${step} 次修改 ✨ 更新后的中文段落内容`
+        const nextBody = curLines.join('\n')
+        const nextDoc = JSON.stringify({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: nextBody }] }] })
+        const rec = store.record(db, {
+          recordId: 'delta-page',
+          op: 'content',
+          actor,
+          title: `大文档 v${step}`,
+          body: nextBody,
+          docJson: nextDoc,
+          fields: { title: `大文档 v${step}` },
+          now: step * 1_000,
+        })!
+        expectedBodies.push(nextBody)
+        expectedDocs.push(nextDoc)
+        revIds.push(rec.id)
+      }
+    }
+
+    // Verify storage footprint is dramatically smaller than storing 25 full copies
+    const rawRows = db
+      .prepare(`SELECT version, body, body_encoding, doc_json, doc_encoding FROM page_revisions WHERE record_id = 'delta-page' ORDER BY version ASC`)
+      .all() as Array<{ version: number; body: string; body_encoding: string; doc_json: string; doc_encoding: string }>
+    assert.equal(rawRows.length, 25)
+    assert.equal(rawRows[0]!.body_encoding, 'full', 'v1 must be full checkpoint')
+    assert.equal(rawRows[19]!.body_encoding, 'full', 'v20 must be periodic full checkpoint')
+    assert.equal(rawRows[4]!.body_encoding, 'same', 'unchanged field-only v5 must store encoding=same')
+    assert.equal(rawRows[4]!.body, '', 'encoding=same must store 0 bytes for body')
+    assert.equal(rawRows[1]!.body_encoding, 'diff', 'small localized edit must store compact fast-diff delta')
+
+    const totalStoredBytes = rawRows.reduce((acc, r) => acc + r.body.length + r.doc_json.length, 0)
+    const naiveFullBytes = expectedBodies.reduce((acc, b, idx) => acc + b.length + expectedDocs[idx]!.length, 0)
+    assert.ok(
+      totalStoredBytes < naiveFullBytes * 0.2,
+      `delta storage (${totalStoredBytes}B) should be <20% of full snapshot storage (${naiveFullBytes}B)`,
+    )
+
+    // Verify every single revision reconstructs body, prevBody, and docJson byte-for-byte identically
+    for (let i = 0; i < revIds.length; i += 1) {
+      const detail = store.get(db, 'delta-page', revIds[i]!)!
+      assert.equal(detail.version, i + 1)
+      assert.equal(detail.body, expectedBodies[i], `mismatch body at v${i + 1}`)
+      assert.equal(detail.docJson, expectedDocs[i], `mismatch docJson at v${i + 1}`)
+      assert.equal(detail.prevBody, i === 0 ? '' : expectedBodies[i - 1], `mismatch prevBody at v${i + 1}`)
+    }
+
+    // 2. Test pruning past MAX_REVISIONS_PER_PAGE (150): oldest surviving row must materialize to 'full'
+    const pruneBodies = new Map<number, string>()
+    let text = '基础长文档内容\n' + '行数据内容测试'.repeat(60)
+    for (let v = 1; v <= 160; v += 1) {
+      const actor = v % 2 === 0 ? userB : userA
+      text = `${text.slice(0, 200)}[v${v}]${text.slice(200)}`
+      const rec = store.record(db, {
+        recordId: 'prune-page',
+        op: v === 1 ? 'create' : 'content',
+        actor,
+        title: `P${v}`,
+        body: text,
+        fields: { title: `P${v}` },
+        now: v * 1_000,
+      })!
+      pruneBodies.set(rec.version, text)
+    }
+
+    const listedPruned = store.list(db, 'prune-page', { limit: 200 })
+    assert.equal(listedPruned.total, 150)
+    const oldest = listedPruned.items[listedPruned.items.length - 1]!
+    assert.equal(oldest.version, 11)
+    const oldestRow = db
+      .prepare(`SELECT body_encoding FROM page_revisions WHERE id = ?`)
+      .get(oldest.id) as { body_encoding: string }
+    assert.equal(oldestRow.body_encoding, 'full', 'pruning must materialize oldest surviving row to full')
+
+    // Reconstruct boundary (v11), mid-chain (v15), and latest (v160) after pruning
+    for (const checkItem of [oldest, listedPruned.items[listedPruned.items.length - 5]!, listedPruned.items[0]!]) {
+      const detail = store.get(db, 'prune-page', checkItem.id)!
+      assert.equal(detail.body, pruneBodies.get(checkItem.version), `post-prune mismatch at v${checkItem.version}`)
+    }
+  } finally {
+    db.close()
+  }
+})

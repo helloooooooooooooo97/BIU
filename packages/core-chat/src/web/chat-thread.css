@@ -540,11 +540,15 @@
   word-break: break-word;
 }
 
-.chat-md> :first-child {
+.chat-md> :first-child,
+.chat-md-frozen:first-child> :first-child,
+.chat-md-live:first-child> :first-child {
   margin-top: 0;
 }
 
-.chat-md> :last-child {
+.chat-md> :last-child,
+.chat-md-frozen:last-child> :last-child,
+.chat-md-live:last-child> :last-child {
   margin-bottom: 0;
 }
 

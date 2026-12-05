@@ -25,15 +25,30 @@ test('openAndMigrateBiu shares one pooled connection per file+fk, caches stateme
     assert.equal(s1, s2)
     assert.equal((s1.get() as { ok: number }).ok, 1)
 
+    // Native DatabaseSync getters like isTransaction work cleanly through the shared Proxy
+    assert.equal(h1.isTransaction, false)
+    h1.exec('BEGIN IMMEDIATE')
+    try {
+      assert.equal(h1.isTransaction, true)
+      assert.equal(h2.isTransaction, true)
+      h1.exec('COMMIT')
+    } catch (err) {
+      h1.exec('ROLLBACK')
+      throw err
+    }
+    assert.equal(h1.isTransaction, false)
+
     // Closing h1 decrements refCount without closing h2 (and is idempotent)
     h1.close()
     h1.close()
     assert.deepEqual(sharedBiuPoolStats(), { connections: 1, totalRefs: 1 })
     assert.equal((h2.prepare('SELECT 2 AS ok').get() as { ok: number }).ok, 2)
 
-    // Different foreignKeys mode gets its own pool slot without breaking h2
+    // Unified single connection handle per .sqlite file regardless of foreignKeys option
     const h3 = openAndMigrateBiu(file, { foreignKeys: false })
-    assert.deepEqual(sharedBiuPoolStats(), { connections: 2, totalRefs: 2 })
+    assert.deepEqual(sharedBiuPoolStats(), { connections: 1, totalRefs: 2 })
+    assert.equal(h3.prepare('SELECT 2 AS ok'), h2.prepare('SELECT 2 AS ok'))
+    assert.equal((h3.prepare('PRAGMA foreign_keys').get() as { foreign_keys?: number })?.foreign_keys, 1)
     h3.close()
     assert.deepEqual(sharedBiuPoolStats(), { connections: 1, totalRefs: 1 })
 

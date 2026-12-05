@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type Dispatch, type SetStateAction } from 'react'
 import type { NavigateFunction } from 'react-router-dom'
-import { onAppEvent, onAppEvents } from '@biu/biu-ui/app-events'
+import { emitAppEvent, onAppEvent, onAppEvents } from '@biu/biu-ui/app-events'
 import { hydrateWorkspaceProfile } from '@biu/biu-ui/workspace-profile'
 import { installGlobalWorkspaceTransport, syncWorkspaceEndpoint } from '@biu/biu-ui/workspace-transport'
 import {
@@ -134,9 +134,18 @@ export function useShellBootstrap() {
       void hydrateWorkspaceProfile()
     }
     const offLibrary = onAppEvent('fsdb:change', (_detail, event) => onLibrary(event))
+    const offWorkspaceSwitch = onAppEvent('biu:workspace-switch', () => {
+      void hydrateWorkspaceProfile()
+      void hydrateTheme()
+      void hydratePagePrefs()
+      emitAppEvent('fsdb:change', undefined)
+    })
     void hydrateTheme()
     void hydratePagePrefs()
-    return offLibrary
+    return () => {
+      offLibrary()
+      offWorkspaceSwitch()
+    }
   }, [])
 }
 
@@ -294,9 +303,15 @@ export function useShellEventBridges({
       setActiveChatTarget({ kind: 'channel', id: nextChannelId })
       applyChatCollapsed(false)
     })
+    const offWorkspaceSwitch = onAppEvent('biu:workspace-switch', () => {
+      setActiveChatTarget({ kind: 'session' })
+      void sessionView.refreshSessions({ refresh: true })
+      void sessionView.refreshApprovals()
+    })
     return () => {
       offSession()
       offChannel()
+      offWorkspaceSwitch()
     }
   }, [applyChatCollapsed, navigate, sessionView, setActiveChatTarget])
 

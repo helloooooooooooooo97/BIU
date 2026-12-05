@@ -122,6 +122,8 @@ export type SessionPayload = {
   hasMore?: boolean
   totalTurns?: number
   totalEvents?: number
+  incremental?: boolean
+  afterSeq?: number
   project?: { name: string; path?: string; boundAt: number }
   config?: { inspector?: SessionInspectorBind; goal?: SessionGoal }
   inspector?: SessionInspectorBind
@@ -347,13 +349,54 @@ export function applySessionEvent(base: SessionEvent[], rawEvent: SessionEvent):
   return upsertEvent(withoutOptimistic, event)
 }
 
+function replaceLast<T>(list: readonly T[], item: T): T[] {
+  const next = list.slice()
+  next[next.length - 1] = item
+  return next
+}
+
+/** 返回已落盘（非乐观/非流式预览）事件中的最大 seq，用于 GET /api/agents/:id?afterSeq=... 增量追赶。 */
+export function latestPersistedSessionSeq(events: readonly SessionEvent[]): number | undefined {
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const item = events[i]!
+    if (item.seq < 0) continue
+    if (item.type === 'assistant/chunk') continue
+    if (item.type === 'tool/call' && item.partial) continue
+    return item.seq
+  }
+  return undefined
+}
+
+/** 将服务端返回的增量事件（seq > afterSeq）并入本地事件列表，自动替换过期的流式预览与乐观用户消息。 */
+export function mergeIncrementalSessionEvents(
+  existing: readonly SessionEvent[],
+  incoming: readonly SessionEvent[],
+): SessionEvent[] {
+  if (!incoming.length) return existing as SessionEvent[]
+  let merged: SessionEvent[] = existing.slice()
+  for (let i = 0; i < incoming.length; i += 1) {
+    merged = applySessionEvent(merged, incoming[i]!)
+  }
+  return merged
+}
+
 export function upsertEvent(events: SessionEvent[], event: SessionEvent): SessionEvent[] {
+  if (event.type === 'assistant/chunk') {
+    const last = events.at(-1)
+    if (last?.type === 'assistant/chunk' && (last.channel === 'reasoning') === (event.channel === 'reasoning')) {
+      if (last.seq === event.seq) return events
+      return replaceLast(events, { ...last, text: last.text + event.text, ts: event.ts })
+    }
+    if (!last || (last.seq >= 0 && event.seq > last.seq)) {
+      return [...events, event]
+    }
+  }
   if (event.type === 'content/edits') {
     const idx = events.findLastIndex((item) => item.type === 'content/edits' && item.turn === event.turn)
     if (idx >= 0) {
       const prev = events[idx]
       if (prev?.type === 'content/edits') {
-        const next = [...events]
+        const next = events.slice()
         next[idx] = {
           ...prev,
           files: mergeContentEditFiles(prev.files, event.files),
@@ -369,7 +412,7 @@ export function upsertEvent(events: SessionEvent[], event: SessionEvent): Sessio
       const prev = events[idx]
       if (prev?.type === 'tool/call') {
         const promoted = (prev.seq < 0 || Boolean(prev.partial)) && event.seq >= 0 && !event.partial
-        const next = [...events]
+        const next = events.slice()
         next[idx] = {
           ...prev,
           name: event.name || prev.name,
@@ -387,7 +430,7 @@ export function upsertEvent(events: SessionEvent[], event: SessionEvent): Sessio
     if (idx >= 0) {
       const prev = events[idx]
       if (prev?.type === 'tool/result') {
-        const next = [...events]
+        const next = events.slice()
         next[idx] = {
           ...prev,
           name: event.name || prev.name,
@@ -400,6 +443,16 @@ export function upsertEvent(events: SessionEvent[], event: SessionEvent): Sessio
         return next
       }
     }
+  }
+  if (event.type === 'assistant/message') {
+    const last = events.at(-1)
+    if (last?.type === 'assistant/chunk' && last.channel !== 'reasoning') {
+      return replaceLast(events, event)
+    }
+  }
+  const tail = events.at(-1)
+  if (!tail || (tail.seq >= 0 && event.seq >= 0 && event.seq > tail.seq)) {
+    return [...events, event]
   }
   if (events.some((item) => item.seq === event.seq)) {
     if (event.type === 'content/edits') {
@@ -432,21 +485,6 @@ export function upsertEvent(events: SessionEvent[], event: SessionEvent): Sessio
     }
     return events
   }
-  if (event.type === 'assistant/chunk') {
-    const last = events.at(-1)
-    if (last?.type === 'assistant/chunk' && (last.channel === 'reasoning') === (event.channel === 'reasoning')) {
-      return [
-        ...events.slice(0, -1),
-        { ...last, text: last.text + event.text, ts: event.ts },
-      ]
-    }
-  }
-  if (event.type === 'assistant/message') {
-    const last = events.at(-1)
-    if (last?.type === 'assistant/chunk' && last.channel !== 'reasoning') {
-      return [...events.slice(0, -1), event]
-    }
-  }
   return [...events, event].sort(compareSessionEvents)
 }
 
@@ -464,13 +502,15 @@ export function patchStreamingNodes(
 ): ChatNode[] {
   const last = nodes.at(-1)
   if (last?.kind === 'reply') {
-    const parts = [...last.parts]
-    const lastPart = parts.at(-1)
+    const prevParts = last.parts
+    const lastPart = prevParts.at(-1)
     const isThink = chunk.channel === 'reasoning'
+    let parts: typeof prevParts
     if (lastPart?.kind === (isThink ? 'think' : 'assistant') && lastPart.streaming) {
       if (lastPart.text === chunk.text) return nodes
-      parts[parts.length - 1] = { ...lastPart, text: chunk.text, streaming: true }
+      parts = replaceLast(prevParts, { ...lastPart, text: chunk.text, streaming: true })
     } else {
+      parts = prevParts.slice()
       if (isThink) {
         parts.push({ id: `think-${chunk.seq}`, kind: 'think', text: chunk.text, streaming: true })
       } else {
@@ -480,12 +520,13 @@ export function patchStreamingNodes(
         parts.push({ id: `a-${chunk.seq}`, kind: 'assistant', text: chunk.text, streaming: true })
       }
     }
-    const copyText = parts
-      .filter((part) => part.kind === 'assistant')
-      .map((part) => (part.kind === 'assistant' ? part.text.trim() : ''))
-      .filter(Boolean)
-      .join('\n\n')
-    return [...nodes.slice(0, -1), { ...last, parts, copyText, streaming: true, finished: false }]
+    // 60Hz 流式不重做全量 filter/map/trim/join('\n\n')；定稿后由 projectNodes 生成完整 copyText。
+    const copyText = isThink
+      ? last.copyText
+      : prevParts.length <= 1
+        ? chunk.text
+        : last.copyText || chunk.text
+    return replaceLast(nodes, { ...last, parts, copyText, streaming: true, finished: false })
   }
   return [
     ...nodes,
@@ -506,24 +547,26 @@ export function patchStreamingToolCall(
 ): ChatNode[] | null {
   const last = nodes.at(-1)
   if (last?.kind !== 'reply' || last.finished) return null
-  const parts = [...last.parts]
-  const existingIdx = parts.findIndex((part) => part.kind === 'tool' && part.callId === call.id)
+  const prevParts = last.parts
+  const existingIdx = prevParts.findIndex((part) => part.kind === 'tool' && part.callId === call.id)
   if (existingIdx >= 0) {
-    const prev = parts[existingIdx]!
+    const prev = prevParts[existingIdx]!
     if (prev.kind !== 'tool') return null
     const nextName = call.name || prev.name
     const nextArgs = call.arguments || prev.arguments
     if (prev.name === nextName && prev.arguments === nextArgs && Boolean(prev.streaming) === Boolean(call.partial)) {
       return nodes
     }
+    const parts = prevParts.slice()
     parts[existingIdx] = {
       ...prev,
       name: nextName,
       arguments: nextArgs,
       ...(call.partial ? { streaming: true } : { streaming: false }),
     }
-    return [...nodes.slice(0, -1), { ...last, parts, streaming: true, finished: false }]
+    return replaceLast(nodes, { ...last, parts, streaming: true, finished: false })
   }
+  const parts = prevParts.slice()
   // 首次在当前 reply 挂载该工具预览：顺手关闭前一个流式气泡光标
   for (let i = parts.length - 1; i >= 0; i -= 1) {
     const p = parts[i]!
@@ -541,5 +584,5 @@ export function patchStreamingToolCall(
     ...(call.partial ? { streaming: true } : {}),
     ...(activeStep != null ? { step: activeStep } : {}),
   })
-  return [...nodes.slice(0, -1), { ...last, parts, streaming: true, finished: false }]
+  return replaceLast(nodes, { ...last, parts, streaming: true, finished: false })
 }

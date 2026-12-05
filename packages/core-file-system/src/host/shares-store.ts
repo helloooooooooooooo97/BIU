@@ -1,8 +1,9 @@
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { promisify } from 'node:util'
+import { BoundedMap } from '@biu/biu-ui/cache'
 import { openAndMigrateBiu } from '@biu/host-plugin-loader/data-dir'
-import { createHash, randomBytes, scrypt, scryptSync, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
 import { normalizeCollectionPath } from '../paths.ts'
 import type { ShareKind, ShareRecord } from '../share-snapshot.ts'
 
@@ -37,10 +38,6 @@ function mintToken() {
   return randomBytes(18).toString('base64url')
 }
 
-function hashPassword(password: string, salt = randomBytes(16)) {
-  return { salt: salt.toString('hex'), hash: scryptSync(password, salt, 32).toString('hex') }
-}
-
 async function hashPasswordAsync(password: string, salt = randomBytes(16)) {
   const derived = await scryptAsync(password, salt, 32)
   return { salt: salt.toString('hex'), hash: derived.toString('hex') }
@@ -73,7 +70,7 @@ function publicShare(row: ShareRow): ShareRecord {
 
 export class SharesStore {
   private db: DatabaseSync | null = null
-  private verifiedPasswordCache = new Map<string, number>()
+  private verifiedPasswordCache = new BoundedMap<string, number>(VERIFIED_PASSWORD_CACHE_MAX)
   private inflightPasswordVerifies = new Map<string, Promise<boolean>>()
   private cacheRev = 0
 
@@ -132,30 +129,12 @@ export class SharesStore {
   }
 
   private rememberVerifiedPassword(key: string, now: number) {
-    if (this.verifiedPasswordCache.size >= VERIFIED_PASSWORD_CACHE_MAX) {
-      const oldest = this.verifiedPasswordCache.keys().next().value
-      if (oldest !== undefined) this.verifiedPasswordCache.delete(oldest)
-    }
     this.verifiedPasswordCache.set(key, now + VERIFIED_PASSWORD_CACHE_TTL_MS)
   }
 
-  verifyPassword(token: string, password: string) {
-    const row = this.conn().prepare('SELECT password_salt, password_hash FROM shares WHERE token = ?').get(token) as
-      | { password_salt: string; password_hash: string }
-      | undefined
-    if (!row) return false
-    if (!row.password_hash) return true
-    const rawPassword = String(password ?? '')
-    const cacheKey = passwordCacheKey(token, row.password_salt, row.password_hash, rawPassword)
-    const now = Date.now()
-    const cachedUntil = this.verifiedPasswordCache.get(cacheKey)
-    if (cachedUntil && cachedUntil > now) return true
-    const salt = Buffer.from(row.password_salt, 'hex')
-    const expected = Buffer.from(row.password_hash, 'hex')
-    const actual = scryptSync(rawPassword, salt, expected.length)
-    const ok = expected.length === actual.length && timingSafeEqual(expected, actual)
-    if (ok) this.rememberVerifiedPassword(cacheKey, now)
-    return ok
+  /** 非阻塞密码校验（别名，统一走异步 scrypt 避免阻塞事件循环）。 */
+  verifyPassword(token: string, password: string): Promise<boolean> {
+    return this.verifyPasswordAsync(token, password)
   }
 
   /** 非阻塞密码校验：走 libuv 线程池异步 scrypt，合并并发同口令校验并缓存已通过的口令摘要，避免 200 并发冷启动阻塞主线程与线程池。 */
@@ -244,9 +223,11 @@ export class SharesStore {
         hash = row.password_hash
       }
     } else if (input.password) {
-      const next = prehashed ?? hashPassword(input.password)
-      salt = next.salt
-      hash = next.hash
+      if (!prehashed) {
+        throw new Error('password-protected shares must be created via upsertAsync() to avoid blocking scrypt')
+      }
+      salt = prehashed.salt
+      hash = prehashed.hash
     }
     const sharePlugins = input.sharePlugins ?? existing?.sharePlugins ?? false
     const allowCopy = input.allowCopy ?? existing?.allowCopy ?? true

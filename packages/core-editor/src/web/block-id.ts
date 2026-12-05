@@ -5,7 +5,14 @@ import type { Editor } from '@tiptap/core'
 import { kindLabel } from './block-kind-label.ts'
 
 export { kindLabel }
-import { matchFenceCloseLine, parseFenceOpenLine } from '@biu/type-file-system/editor-doc'
+import {
+  matchFenceCloseLine,
+  normalizeEditorDoc,
+  parseFenceOpenLine,
+  stableNodeJson,
+  type EditorDoc,
+  type EditorNode,
+} from '@biu/type-file-system/editor-doc'
 import { createPageBlockId, isPageBlockId } from '../page-block-fence.ts'
 import { withCodeFenceId } from './code-md.ts'
 
@@ -43,8 +50,168 @@ export function listDocBlocks(doc: PmNode) {
   return out
 }
 
-function shouldAssign(transactions: readonly Transaction[]) {
-  return transactions.some((item) => item.docChanged || item.getMeta(assignKey))
+type BlockIdPluginState = {
+  idCounts: Map<string, number>
+  /** 本次事务触及范围内缺少 blockId 或出现重复 blockId 的顶层块位置 */
+  dirtyPositions: number[]
+  /** 无法增量推导或收到显式 assignKey meta 时退回全量校验 */
+  fullScan: boolean
+}
+
+const EMPTY_POSITIONS: number[] = []
+
+function buildInitialBlockIdState(doc: PmNode): BlockIdPluginState {
+  const idCounts = new Map<string, number>()
+  const dirtyPositions: number[] = []
+  doc.forEach((node, pos) => {
+    const id = nodeBlockId(node)
+    if (!id) {
+      dirtyPositions.push(pos)
+      return
+    }
+    const nextCount = (idCounts.get(id) ?? 0) + 1
+    idCounts.set(id, nextCount)
+    if (nextCount > 1) dirtyPositions.push(pos)
+  })
+  return { idCounts, dirtyPositions, fullScan: false }
+}
+
+/** 返回文档中与 `[from, to]` 相交的顶层子块索引半开区间 `[startIdx, endIdx)` 及首块起始偏移。 */
+function topLevelChildRange(doc: PmNode, from: number, to: number): { startIdx: number; endIdx: number; startPos: number } {
+  const size = doc.content.size
+  const clampedFrom = Math.max(0, Math.min(from, size))
+  const clampedTo = Math.max(clampedFrom, Math.min(to, size))
+  const $from = doc.resolve(clampedFrom)
+  const $to = doc.resolve(clampedTo)
+  const startIdx = $from.index(0)
+  const endIdx = $to.indexAfter(0)
+  const startPos = $from.depth >= 1 ? $from.before(1) : clampedFrom
+  return { startIdx, endIdx, startPos }
+}
+
+function adjustIdCount(counts: Map<string, number>, id: string, delta: number) {
+  if (!id) return
+  const next = (counts.get(id) ?? 0) + delta
+  if (next <= 0) counts.delete(id)
+  else counts.set(id, next)
+}
+
+function applyBlockIdState(
+  tr: Transaction,
+  prev: BlockIdPluginState,
+  oldDoc: PmNode,
+  newDoc: PmNode,
+): BlockIdPluginState {
+  if (tr.getMeta(assignKey)) {
+    return { ...buildInitialBlockIdState(newDoc), fullScan: true }
+  }
+  if (!tr.docChanged) {
+    return prev.dirtyPositions.length || prev.fullScan
+      ? { idCounts: prev.idCounts, dirtyPositions: EMPTY_POSITIONS, fullScan: false }
+      : prev
+  }
+
+  // O(1) 热路径：单步原位编辑（99.9% 的打字/删除/加粗），顶层块数量未变且被编辑块已有唯一合法 blockId
+  if (tr.steps.length === 1 && oldDoc.childCount === newDoc.childCount) {
+    let fastOk = true
+    let touched = false
+    tr.steps[0]!.getMap().forEach((oldStart, oldEnd, newStart, newEnd) => {
+      if (!fastOk) return
+      touched = true
+      const oldRange = topLevelChildRange(oldDoc, oldStart, oldEnd)
+      const newRange = topLevelChildRange(newDoc, newStart, newEnd)
+      if (oldRange.startIdx !== newRange.startIdx || oldRange.endIdx !== newRange.endIdx) {
+        fastOk = false
+        return
+      }
+      for (let idx = oldRange.startIdx; idx < oldRange.endIdx; idx += 1) {
+        const oldId = nodeBlockId(oldDoc.child(idx))
+        const newId = nodeBlockId(newDoc.child(idx))
+        if (!newId || oldId !== newId || (prev.idCounts.get(newId) ?? 0) !== 1) {
+          fastOk = false
+          return
+        }
+      }
+    })
+    if (fastOk && touched) {
+      return prev.dirtyPositions.length || prev.fullScan
+        ? { idCounts: prev.idCounts, dirtyPositions: EMPTY_POSITIONS, fullScan: false }
+        : prev
+    }
+  }
+
+  // O(ChangedRange) 增量更新：仅扫描每步涉及的顶层块区间
+  const idCounts = new Map(prev.idCounts)
+  const finalRanges: Array<{ from: number; to: number }> = []
+  for (let s = 0; s < tr.steps.length; s += 1) {
+    const beforeDoc = tr.docs[s]!
+    const afterDoc = s + 1 < tr.docs.length ? tr.docs[s + 1]! : newDoc
+    const afterMapping = tr.mapping.slice(s + 1)
+    let prevOldEnd = -1
+    let prevNewEnd = -1
+    tr.steps[s]!.getMap().forEach((oldStart, oldEnd, newStart, newEnd) => {
+      const oldRange = topLevelChildRange(beforeDoc, oldStart, oldEnd)
+      const oldFromIdx = Math.max(oldRange.startIdx, prevOldEnd)
+      for (let idx = oldFromIdx; idx < oldRange.endIdx; idx += 1) {
+        adjustIdCount(idCounts, nodeBlockId(beforeDoc.child(idx)), -1)
+      }
+      prevOldEnd = Math.max(prevOldEnd, oldRange.endIdx)
+
+      const newRange = topLevelChildRange(afterDoc, newStart, newEnd)
+      const newFromIdx = Math.max(newRange.startIdx, prevNewEnd)
+      for (let idx = newFromIdx; idx < newRange.endIdx; idx += 1) {
+        adjustIdCount(idCounts, nodeBlockId(afterDoc.child(idx)), 1)
+      }
+      prevNewEnd = Math.max(prevNewEnd, newRange.endIdx)
+
+      const mappedFrom = afterMapping.map(newStart, -1)
+      const mappedTo = afterMapping.map(newEnd, 1)
+      finalRanges.push({
+        from: Math.min(mappedFrom, mappedTo),
+        to: Math.max(mappedFrom, mappedTo),
+      })
+    })
+  }
+
+  const dirtySet = new Set<number>()
+  for (let r = 0; r < finalRanges.length; r += 1) {
+    const { from, to } = finalRanges[r]!
+    const range = topLevelChildRange(newDoc, from, to)
+    let pos = range.startPos
+    for (let idx = range.startIdx; idx < range.endIdx; idx += 1) {
+      const child = newDoc.child(idx)
+      const id = nodeBlockId(child)
+      if (!id || (idCounts.get(id) ?? 0) > 1) {
+        dirtySet.add(pos)
+      }
+      pos += child.nodeSize
+    }
+  }
+
+  const dirtyPositions = dirtySet.size ? [...dirtySet].sort((a, b) => b - a) : EMPTY_POSITIONS
+  return { idCounts, dirtyPositions, fullScan: false }
+}
+
+function assignDirtyBlockIds(state: EditorState, pluginState: BlockIdPluginState): Transaction | null {
+  if (pluginState.fullScan) return assignTopLevelBlockIds(state)
+  if (!pluginState.dirtyPositions.length) return null
+  const seen = new Set<string>(pluginState.idCounts.keys())
+  const remaining = new Map(pluginState.idCounts)
+  let tr: Transaction | null = null
+  for (const pos of pluginState.dirtyPositions) {
+    const node = state.doc.nodeAt(pos)
+    if (!node) continue
+    const id = nodeBlockId(node)
+    if (id && (remaining.get(id) ?? 0) <= 1) continue
+    if (id) remaining.set(id, (remaining.get(id) ?? 1) - 1)
+    let next = createPageBlockId()
+    while (seen.has(next)) next = createPageBlockId()
+    seen.add(next)
+    const attrs: Record<string, unknown> = { ...node.attrs, blockId: next }
+    if (node.type.name === 'editorBlock' && !isPageBlockId(node.attrs.id)) attrs.id = next
+    tr = (tr ?? state.tr).setNodeMarkup(pos, undefined, attrs)
+  }
+  return tr
 }
 
 export function assignTopLevelBlockIds(state: EditorState): Transaction | null {
@@ -354,6 +521,44 @@ function stampChunk(chunk: string, id: string) {
 }
 
 const chunkCache = new WeakMap<PmNode, string>()
+const docNodeJsonCache = new WeakMap<PmNode, EditorNode>()
+const editorNodeSigCache = new WeakMap<EditorNode, string>()
+
+/**
+ * 增量将 ProseMirror 文档转为 EditorDoc：
+ * 借助 WeakMap<PmNode, EditorNode> 复用未修改顶层块的对象引用，
+ * 1000 块文档单块编辑时仅对 1 个变更块执行 toJSON()，且下游 computeEditorDocPatch 凭引用相等跳过 999 块哈希。
+ */
+export function serializePmDocIncremental(pmDoc: PmNode): EditorDoc {
+  const content: EditorNode[] = []
+  let needsNorm = false
+  pmDoc.forEach((child) => {
+    let cached = docNodeJsonCache.get(child)
+    if (!cached) {
+      cached = child.toJSON() as EditorNode
+      if (!nodeBlockId(child)) needsNorm = true
+      docNodeJsonCache.set(child, cached)
+    }
+    content.push(cached)
+  })
+  const raw: EditorDoc = { type: 'doc', content }
+  return needsNorm ? normalizeEditorDoc(raw).doc : raw
+}
+
+/** 按顶层 EditorNode 缓存规范化 JSON 签名，避免每次自动保存对整篇 1000 块文档做全量 stableNodeJson。 */
+export function editorDocSignatureIncremental(doc: EditorDoc): string {
+  const parts: string[] = new Array(doc.content.length)
+  for (let i = 0; i < doc.content.length; i += 1) {
+    const node = doc.content[i]!
+    let sig = editorNodeSigCache.get(node)
+    if (sig === undefined) {
+      sig = stableNodeJson(node)
+      editorNodeSigCache.set(node, sig)
+    }
+    parts[i] = sig
+  }
+  return parts.join('\0')
+}
 
 export function cachedBlockChunks<T extends object>(
   nodes: readonly T[],
@@ -409,11 +614,19 @@ export const pageBlockIds = Extension.create({
   },
   addProseMirrorPlugins() {
     return [
-      new Plugin({
+      new Plugin<BlockIdPluginState>({
         key: assignKey,
+        state: {
+          init: (_config, state) => buildInitialBlockIdState(state.doc),
+          apply(tr, prev, oldState, newState) {
+            return applyBlockIdState(tr, prev, oldState.doc, newState.doc)
+          },
+        },
         appendTransaction(transactions, _old, state) {
-          if (!shouldAssign(transactions)) return null
-          return assignTopLevelBlockIds(state)
+          if (!transactions.some((item) => item.docChanged || item.getMeta(assignKey))) return null
+          const pluginState = assignKey.getState(state)
+          if (!pluginState) return assignTopLevelBlockIds(state)
+          return assignDirtyBlockIds(state, pluginState)
         },
       }),
     ]

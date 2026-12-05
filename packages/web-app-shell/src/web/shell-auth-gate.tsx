@@ -1,20 +1,20 @@
 import './shell-auth.css'
-import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
 import { onAppEvent } from '@biu/biu-ui/app-events'
-import { apiFetch } from '@biu/biu-ui/api-client'
 import { syncWorkspaceEndpoint } from '@biu/biu-ui/workspace-transport'
-import { EyeIcon, EyeSlashIcon } from '@heroicons/react/16/solid'
 import { BrandPrint, useBrandConfig } from './marketing-site/brand-mark.tsx'
 import { clearWorkspaceId, writeWorkspaceId } from './tenant-fetch.ts'
 import {
   VERIFY_RETRY_DELAYS,
   accountFetch,
+  ensureShellAccountStore,
   getAccountMe,
   isAuthFailure,
   isLandingPreview,
   readAccountToken,
+  refreshShellAccountStore,
+  useShellAccountStore,
   writeAccountToken,
-  type CollabWorkspace,
 } from './shell-account-api.ts'
 
 const MarketingSite = lazy(() => import('./marketing-site/index.tsx').then((m) => ({ default: m.MarketingSite })))
@@ -353,93 +353,34 @@ export function AuthGate({ children }: { children: ReactNode }) {
   )
 }
 
-async function loadActiveWorkspaceLocationSafe(token: string): Promise<'device' | 'cloud'> {
-  try {
-    const current = (await accountFetch(token, '/api/account/active')) as {
-      workspaceId?: string
-      location?: 'device' | 'cloud'
-    }
-    if (current.location === 'cloud' || current.location === 'device') {
-      return current.location
-    }
-    const listed = (await accountFetch(token, '/api/account/workspaces')) as { workspaces?: CollabWorkspace[] }
-    const id = String(current.workspaceId ?? '')
-    const workspace = (listed.workspaces ?? []).find((item) => item.id === id)
-    return workspace?.location === 'cloud' ? 'cloud' : 'device'
-  } catch {
-    return 'device'
-  }
-}
-
-async function loadActiveWorkspaceAvatarSafe(token: string): Promise<{ id: string; avatar: string }> {
-  try {
-    const [listed, current] = await Promise.all([
-      accountFetch(token, '/api/account/workspaces') as Promise<{ workspaces?: CollabWorkspace[] }>,
-      accountFetch(token, '/api/account/active') as Promise<{ workspaceId?: string }>,
-    ])
-    const id = String(current.workspaceId ?? '')
-    const workspace = (listed.workspaces ?? []).find((item) => item.id === id) ?? (listed.workspaces ?? [])[0]
-    return { id, avatar: workspace?.avatar?.trim() ?? '' }
-  } catch {
-    return { id: '', avatar: '' }
-  }
-}
-
 export function useActiveWorkspaceLocation(): 'device' | 'cloud' {
-  const [location, setLocation] = useState<'device' | 'cloud'>('device')
+  const activeLocation = useShellAccountStore((s) => s.activeLocation)
   useEffect(() => {
-    let cancelled = false
-    const load = async () => {
+    const load = (fresh = false) => {
       const token = readAccountToken()
       if (!token) return
-      const next = await loadActiveWorkspaceLocationSafe(token)
-      if (!cancelled) setLocation(next)
+      if (fresh) void refreshShellAccountStore({ token, fresh: true })
+      else void ensureShellAccountStore()
     }
-    void load()
-    const off = onAppEvent('biu:account-token', load)
-    return () => {
-      cancelled = true
-      off()
-    }
+    load(false)
+    return onAppEvent('biu:account-token', () => load(true))
   }, [])
-  return location
+  return activeLocation ?? 'device'
 }
 
 export function useActiveWorkspaceAvatar(): string {
-  const [avatar, setAvatar] = useState('')
-  const activeIdRef = useRef('')
+  const workspaces = useShellAccountStore((s) => s.workspaces)
+  const activeWorkspaceId = useShellAccountStore((s) => s.activeWorkspaceId)
   useEffect(() => {
-    let cancelled = false
-    const load = async () => {
+    const load = (fresh = false) => {
       const token = readAccountToken()
-      if (!token) {
-        if (!cancelled) {
-          activeIdRef.current = ''
-          setAvatar('')
-        }
-        return
-      }
-      const next = await loadActiveWorkspaceAvatarSafe(token)
-      if (cancelled) return
-      activeIdRef.current = next.id
-      setAvatar(next.avatar)
+      if (!token) return
+      if (fresh) void refreshShellAccountStore({ token, fresh: true })
+      else void ensureShellAccountStore()
     }
-    void load()
-    const offToken = onAppEvent('biu:account-token', load)
-    const offMeta = onAppEvent('biu:workspace-meta', (detail) => {
-      if (!detail?.workspaceId) {
-        void load()
-        return
-      }
-      if (detail.workspaceId === activeIdRef.current && detail.avatar !== undefined) {
-        setAvatar(detail.avatar.trim())
-      }
-    })
-    return () => {
-      cancelled = true
-      offToken()
-      offMeta()
-    }
+    load(false)
+    return onAppEvent('biu:account-token', () => load(true))
   }, [])
-  return avatar
+  const current = workspaces.find((item) => item.id === activeWorkspaceId) ?? workspaces[0]
+  return current?.avatar?.trim() ?? ''
 }

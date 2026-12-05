@@ -7,7 +7,7 @@ import { openAndMigrateEvents } from './events-migrate.ts'
 import { closeSharedSqliteConnectionsByPrefix } from './sqlite-pool.ts'
 
 export const WORKSPACES_DIR_NAME = 'workspaces'
-const DEFAULT_MAX_WORKSPACE_SHARDS = 64
+const DEFAULT_MAX_WORKSPACE_SHARDS = 512
 
 /**
  * 是否启用按空间拆库（云端 `BIU_ONLINE=1` 与本地 `BIU_ONLINE=0` 统一默认开启）。
@@ -20,7 +20,7 @@ export function isWorkspaceShardingEnabled(): boolean {
 /** 单进程最多常驻多少个活跃空间 SQLite 分片句柄，超出按 LRU 关闭最久未用的空间库，避免云端 FD 耗尽。 */
 export function maxOpenWorkspaceShards(): number {
   const raw = Number(process.env.BIU_SQLITE_POOL_MAX)
-  return Number.isInteger(raw) && raw >= 4 ? Math.min(raw, 1024) : DEFAULT_MAX_WORKSPACE_SHARDS
+  return Number.isInteger(raw) && raw >= 4 ? Math.min(raw, 4096) : DEFAULT_MAX_WORKSPACE_SHARDS
 }
 
 /**
@@ -508,7 +508,10 @@ export function openWorkspaceBiuForBase(
   if (targetPath !== ':memory:') {
     mkdirSync(dirname(targetPath), { recursive: true })
   }
-  const db = openAndMigrateBiu(targetPath, opts)
+  const db = openAndMigrateBiu(targetPath, {
+    ...opts,
+    checkpointOnOpen: opts?.checkpointOnOpen === true,
+  })
   if (ws && targetPath !== baseSqlitePath && targetPath !== ':memory:') {
     ensureWorkspaceShardSeeded(db, ws, targetPath, baseSqlitePath)
   }

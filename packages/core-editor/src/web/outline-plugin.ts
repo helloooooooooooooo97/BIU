@@ -110,7 +110,156 @@ function mapFolded(folded: Set<number>, tr: Transaction, doc: Node) {
   return next
 }
 
-type PluginState = { decos: DecorationSet; folded: Set<number>; hostKey: string; resolved: boolean }
+type PluginState = {
+  decos: DecorationSet
+  folded: Set<number>
+  hostKey: string
+  mode: string
+  resolved: boolean
+}
+
+function listItemIsFoldable(node: Node): boolean {
+  if (node.type.name !== 'listItem') return false
+  let nested = false
+  node.forEach((child) => {
+    if (child.type.name === 'bulletList' || child.type.name === 'orderedList') nested = true
+  })
+  return nested
+}
+
+function makeListFoldDecoration(pos: number, size: number, shut: boolean): Decoration {
+  return Decoration.node(pos, pos + size, {
+    class: `has-fold${shut ? ' is-folded' : ''}`,
+    'data-list-pos': String(pos),
+    'data-list-folded': shut ? 'true' : 'false',
+  })
+}
+
+function collectFoldableListDecosInNode(
+  node: Node,
+  nodePos: number,
+  folded: Set<number>,
+  out: Decoration[],
+) {
+  if (node.type.name !== 'bulletList' && node.type.name !== 'orderedList' && node.type.name !== 'blockquote') {
+    return
+  }
+  node.descendants((child, relPos) => {
+    if (child.type.name !== 'listItem') return
+    if (!listItemIsFoldable(child)) return
+    const absPos = nodePos + 1 + relPos
+    out.push(makeListFoldDecoration(absPos, child.nodeSize, folded.has(absPos)))
+  })
+}
+
+function topLevelBlockRange(doc: Node, from: number, to: number): { startIdx: number; endIdx: number; startPos: number } {
+  const size = doc.content.size
+  const clampedFrom = Math.max(0, Math.min(from, size))
+  const clampedTo = Math.max(clampedFrom, Math.min(to, size))
+  const $from = doc.resolve(clampedFrom)
+  const $to = doc.resolve(clampedTo)
+  return {
+    startIdx: $from.index(0),
+    endIdx: $to.indexAfter(0),
+    startPos: $from.depth >= 1 ? $from.before(1) : clampedFrom,
+  }
+}
+
+function collectChangedTopLevelRanges(tr: Transaction, newDoc: Node): Array<{ from: number; to: number }> {
+  const ranges: Array<{ from: number; to: number }> = []
+  for (let s = 0; s < tr.steps.length; s += 1) {
+    const afterMapping = tr.mapping.slice(s + 1)
+    tr.steps[s]!.getMap().forEach((_oldStart, _oldEnd, newStart, newEnd) => {
+      const a = afterMapping.map(newStart, -1)
+      const b = afterMapping.map(newEnd, 1)
+      ranges.push({ from: Math.min(a, b), to: Math.max(a, b) })
+    })
+  }
+  return ranges
+}
+
+function canIncrementallyUpdateOutline(tr: Transaction, oldDoc: Node, newDoc: Node): boolean {
+  if (oldDoc.childCount !== newDoc.childCount) return false
+  for (let s = 0; s < tr.steps.length; s += 1) {
+    const beforeDoc = tr.docs[s]!
+    const afterDoc = s + 1 < tr.docs.length ? tr.docs[s + 1]! : newDoc
+    if (beforeDoc.childCount !== afterDoc.childCount) return false
+    let structural = false
+    tr.steps[s]!.getMap().forEach((oldStart, oldEnd, newStart, newEnd) => {
+      if (structural) return
+      const oldR = topLevelBlockRange(beforeDoc, oldStart, oldEnd)
+      const newR = topLevelBlockRange(afterDoc, newStart, newEnd)
+      if (oldR.startIdx !== newR.startIdx || oldR.endIdx !== newR.endIdx) {
+        structural = true
+        return
+      }
+      for (let idx = oldR.startIdx; idx < oldR.endIdx; idx += 1) {
+        const oldChild = beforeDoc.child(idx)
+        const newChild = afterDoc.child(idx)
+        if (
+          oldChild.type.name === 'heading' ||
+          newChild.type.name === 'heading' ||
+          nodeBlockId(oldChild) !== nodeBlockId(newChild)
+        ) {
+          structural = true
+          return
+        }
+      }
+    })
+    if (structural) return false
+  }
+  return true
+}
+
+function incrementalUpdateListDecos(
+  oldDecos: DecorationSet,
+  tr: Transaction,
+  newDoc: Node,
+  folded: Set<number>,
+): DecorationSet {
+  let decos = oldDecos.map(tr.mapping, newDoc)
+  const ranges = collectChangedTopLevelRanges(tr, newDoc)
+  if (!ranges.length) return decos
+  const visited = new Set<number>()
+  const toRemove: Decoration[] = []
+  const toAdd: Decoration[] = []
+  for (let r = 0; r < ranges.length; r += 1) {
+    const { from, to } = ranges[r]!
+    const { startIdx, endIdx, startPos } = topLevelBlockRange(newDoc, from, to)
+    let pos = startPos
+    for (let idx = startIdx; idx < endIdx; idx += 1) {
+      const child = newDoc.child(idx)
+      const end = pos + child.nodeSize
+      if (!visited.has(idx)) {
+        visited.add(idx)
+        const isListContainer =
+          child.type.name === 'bulletList' ||
+          child.type.name === 'orderedList' ||
+          child.type.name === 'blockquote'
+        const existing = decos.find(pos, end)
+        for (let k = 0; k < existing.length; k += 1) {
+          const d = existing[k]!
+          // 在 outline 模式下保留顶层块自身的 .page-outline-block 装饰，只替换内部列表项的折叠装饰
+          if (d.from > pos || d.to < end || !isOutlineBlockDeco(d)) {
+            toRemove.push(d)
+          }
+        }
+        if (isListContainer) {
+          collectFoldableListDecosInNode(child, pos, folded, toAdd)
+        }
+      }
+      pos = end
+    }
+  }
+  if (toRemove.length) decos = decos.remove(toRemove)
+  if (toAdd.length) decos = decos.add(newDoc, toAdd)
+  return decos
+}
+
+function isOutlineBlockDeco(deco: Decoration): boolean {
+  const attrs = (deco as unknown as { type?: { attrs?: Record<string, string> } }).type?.attrs
+  return Boolean(attrs?.class && attrs.class.includes('page-outline-block'))
+}
 
 function decorations(doc: Node, collection: string, recordId: string, folded: Set<number>, resolved: boolean): PluginState {
   const hostKey = `${collection}\0${recordId}`
@@ -138,16 +287,26 @@ function decorations(doc: Node, collection: string, recordId: string, folded: Se
   if (mode === 'doc' || mode === 'outline' || mode === 'table') {
     for (const item of listFoldableItems(doc)) {
       const shut = folded.has(item.pos)
-      decos.push(
-        Decoration.node(item.pos, item.pos + item.size, {
-          class: `has-fold${shut ? ' is-folded' : ''}`,
-          'data-list-pos': String(item.pos),
-          'data-list-folded': shut ? 'true' : 'false',
-        }),
-      )
+      decos.push(makeListFoldDecoration(item.pos, item.size, shut))
     }
   }
-  return { decos: DecorationSet.create(doc, decos), folded, hostKey, resolved }
+  return { decos: DecorationSet.create(doc, decos), folded, hostKey, mode, resolved }
+}
+
+function resolveLiveListItemPos(
+  view: { state: { doc: Node }; posAtDOM: (node: globalThis.Node, offset: number) => number },
+  li: HTMLElement,
+): number {
+  try {
+    const domPos = view.posAtDOM(li, 0)
+    const $pos = view.state.doc.resolve(domPos)
+    for (let d = $pos.depth; d >= 1; d -= 1) {
+      if ($pos.node(d).type.name === 'listItem') return $pos.before(d)
+    }
+  } catch {
+    /* fallback to dataset.listPos in synthetic/jsdom environments */
+  }
+  return Number(li.dataset.listPos)
 }
 
 export const pageOutline = Extension.create({
@@ -178,21 +337,46 @@ export const pageOutline = Extension.create({
         key,
         state: {
           init: (_: unknown, state): PluginState => decorations(state.doc, '', '', new Set(), false),
-          apply(tr, old, _oldState, state) {
+          apply(tr, old, oldState, state) {
             const meta = tr.getMeta(key)
             if (!tr.docChanged && !meta && old.resolved) return old
             const host = hostFromDom(editor.view)
             const hostKey = `${host.collection}\0${host.id}`
+            const mode = presentOf(host.collection, host.id)
             const resolved = Boolean(editor.view?.dom?.isConnected)
-            if (!tr.docChanged && !meta && old.hostKey === hostKey) {
+            if (!tr.docChanged && !meta && old.hostKey === hostKey && old.mode === mode) {
               return resolved === old.resolved ? old : { ...old, resolved }
             }
             let folded = old.folded
             if (tr.docChanged) folded = mapFolded(folded, tr, state.doc)
             if (meta && typeof meta === 'object' && typeof meta.listFold === 'number') {
+              const targetPos = meta.listFold as number
               folded = new Set(folded)
-              if (folded.has(meta.listFold)) folded.delete(meta.listFold)
-              else folded.add(meta.listFold)
+              if (folded.has(targetPos)) folded.delete(targetPos)
+              else folded.add(targetPos)
+              if (!tr.docChanged && old.hostKey === hostKey && old.mode === mode) {
+                const node = state.doc.nodeAt(targetPos)
+                if (node && node.type.name === 'listItem') {
+                  const end = targetPos + node.nodeSize
+                  const existing = old.decos.find(targetPos, end, (spec) => spec == null || true).filter((d) => d.from === targetPos && d.to === end && !isOutlineBlockDeco(d))
+                  let decos = existing.length ? old.decos.remove(existing) : old.decos
+                  if (listItemIsFoldable(node)) {
+                    decos = decos.add(state.doc, [makeListFoldDecoration(targetPos, node.nodeSize, folded.has(targetPos))])
+                  }
+                  return { decos, folded, hostKey, mode, resolved }
+                }
+              }
+              return decorations(state.doc, host.collection, host.id, folded, resolved)
+            }
+            if (tr.docChanged && !meta && old.hostKey === hostKey && old.mode === mode) {
+              if (mode === 'doc' || mode === 'table') {
+                const decos = incrementalUpdateListDecos(old.decos, tr, state.doc, folded)
+                return { decos, folded, hostKey, mode, resolved }
+              }
+              if (mode === 'outline' && canIncrementallyUpdateOutline(tr, oldState.doc, state.doc)) {
+                const decos = incrementalUpdateListDecos(old.decos, tr, state.doc, folded)
+                return { decos, folded, hostKey, mode, resolved }
+              }
             }
             return decorations(state.doc, host.collection, host.id, folded, resolved)
           },
@@ -208,7 +392,7 @@ export const pageOutline = Extension.create({
               const target = event.target
               if (!(target instanceof Element)) return false
               const li = target.closest<HTMLElement>('li.has-fold')
-              const listPos = Number(li?.dataset.listPos)
+              const listPos = li ? resolveLiveListItemPos(view, li) : Number.NaN
               if (li && Number.isFinite(listPos) && outlineFoldGutterHit(li, event)) {
                 event.preventDefault()
                 event.stopPropagation()
