@@ -433,3 +433,46 @@ test('observedFieldOptions aggregates select values sorted by frequency', () => 
   const observed = store.observedFieldOptions('req')
   assert.deepEqual(observed, { type: ['feature', 'bug'] })
 })
+
+test('sharded TagStore.ensure backfills tag_attr_index without re-entrant nested transaction error', async () => {
+  const { rm } = await import('node:fs/promises')
+  const { openWorkspaceBiuForBase, runWithRequestWorkspace } = await import('@biu/host-plugin-loader/data-dir')
+  const dir = await mkdtemp(join(tmpdir(), 'tag-shard-backfill-'))
+  const basePath = join(dir, 'biu.sqlite')
+  const wsId = 'ws_backfill_reentrancy_test'
+  const prevShard = process.env.BIU_WORKSPACE_SHARDING
+  process.env.BIU_WORKSPACE_SHARDING = '1'
+  let store: TagStore | null = null
+  try {
+    // Seed a workspace shard DB that has tag_record_values populated but an empty tag_attr_index
+    const shardDb = openWorkspaceBiuForBase(basePath, wsId)
+    shardDb.exec(`
+      CREATE TABLE IF NOT EXISTS tags (id TEXT PRIMARY KEY, label TEXT NOT NULL, fields_json TEXT NOT NULL, created_at INTEGER DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS tag_stamps (collection TEXT NOT NULL, record_id TEXT NOT NULL, tag_id TEXT NOT NULL, PRIMARY KEY (collection, record_id, tag_id));
+      CREATE TABLE IF NOT EXISTS tag_record_values (collection TEXT NOT NULL, record_id TEXT NOT NULL, tag_json TEXT NOT NULL, PRIMARY KEY (collection, record_id));
+    `)
+    shardDb
+      .prepare('INSERT INTO tag_record_values (collection, record_id, tag_json) VALUES (?, ?, ?)')
+      .run('/pages', 'p1', JSON.stringify({ tags: ['req'], values: { req: { priority: 'P0', score: 42 } } }))
+    shardDb.close()
+
+    store = new TagStore().open(basePath)
+    runWithRequestWorkspace(wsId, () => {
+      const db = store!.ensure()
+      const rows = db
+        .prepare('SELECT pack_id, field_key, val_text, val_num FROM tag_attr_index WHERE record_id = ? ORDER BY field_key')
+        .all('p1') as Array<{ pack_id: string; field_key: string; val_text: string; val_num: number | null }>
+      assert.deepEqual(
+        rows.map((r) => ({ ...r })),
+        [
+          { pack_id: 'req', field_key: 'priority', val_text: 'P0', val_num: null },
+          { pack_id: 'req', field_key: 'score', val_text: '42', val_num: 42 },
+        ],
+      )
+    })
+  } finally {
+    if (prevShard === undefined) delete process.env.BIU_WORKSPACE_SHARDING
+    else process.env.BIU_WORKSPACE_SHARDING = prevShard
+    await rm(dir, { recursive: true, force: true })
+  }
+})
