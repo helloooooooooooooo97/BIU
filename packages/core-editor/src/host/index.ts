@@ -121,18 +121,64 @@ export function apply(ctx: Context) {
           after?: string
           title?: string
           sessionId?: string
+          previousDraft?: string
+          previousInstruction?: string
+          stream?: boolean
         }>()
-        const text = await runInlineEdit(httpCtx, {
+        const input = {
           instruction: String(body.instruction ?? ''),
           selection: typeof body.selection === 'string' ? body.selection : '',
           before: typeof body.before === 'string' ? body.before : '',
           after: typeof body.after === 'string' ? body.after : '',
           title: typeof body.title === 'string' ? body.title : '',
           sessionId: typeof body.sessionId === 'string' ? body.sessionId : undefined,
+          ...(typeof body.previousDraft === 'string' && body.previousDraft.trim()
+            ? { previousDraft: body.previousDraft }
+            : {}),
+          ...(typeof body.previousInstruction === 'string' && body.previousInstruction.trim()
+            ? { previousInstruction: body.previousInstruction }
+            : {}),
+        }
+        const wantsStream =
+          body.stream === true || String(route.req?.headers?.accept ?? '').includes('text/event-stream')
+        if (!wantsStream || typeof route.res?.writeHead !== 'function' || typeof route.res?.write !== 'function') {
+          const text = await runInlineEdit(httpCtx, input)
+          route.send(200, { ok: true, text })
+          return
+        }
+
+        const ac = new AbortController()
+        const writeEvent = (payload: Record<string, unknown>) => {
+          if (route.res.writableEnded || route.res.destroyed) return
+          route.res.write(`data: ${JSON.stringify(payload)}\n\n`)
+        }
+        route.res.on?.('close', () => {
+          if (!route.res.writableFinished) ac.abort()
         })
-        route.send(200, { ok: true, text })
+        route.res.writeHead(200, {
+          'content-type': 'text/event-stream; charset=utf-8',
+          'cache-control': 'no-cache, no-transform',
+          connection: 'keep-alive',
+        })
+        try {
+          const text = await runInlineEdit(httpCtx, input, {
+            signal: ac.signal,
+            onDelta: (delta) => {
+              if (delta) writeEvent({ type: 'delta', text: delta })
+            },
+          })
+          if (!ac.signal.aborted) writeEvent({ type: 'done', text })
+        } catch (error) {
+          if (!ac.signal.aborted) {
+            writeEvent({ type: 'error', error: error instanceof Error ? error.message : String(error) })
+          }
+        } finally {
+          if (!route.res.writableEnded) route.res.end()
+        }
       } catch (error) {
-        route.send(400, { ok: false, error: error instanceof Error ? error.message : String(error) })
+        if (!route.res?.headersSent) {
+          route.send(400, { ok: false, error: error instanceof Error ? error.message : String(error) })
+        }
       }
     })
   })
