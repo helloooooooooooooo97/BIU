@@ -246,3 +246,51 @@ test('view title icon opens RecordEmojiBoard and persists chosen emoji to view',
     globalThis.fetch = originalFetch
   }
 })
+
+test('view toolbar star button toggles view favorite and syncs to /api/account/starred', async () => {
+  const originalFetch = globalThis.fetch
+  const starredPosts: Array<Record<string, unknown>> = []
+  globalThis.fetch = (async (input, init) => {
+    const url = String(input)
+    if (url.includes('/api/account/starred') && init?.method === 'POST') {
+      starredPosts.push(JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>)
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    return new Response(JSON.stringify({ starredViews: [], starredRecords: [] }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  }) as typeof fetch
+
+  try {
+    const view = normalizeSavedView({
+      id: 'star-view-1',
+      name: '核心视图',
+      mode: 'table',
+      sortField: 'updatedAt',
+      sortDir: 'desc',
+      filters: {},
+      columns: [],
+    })
+    render(<BrowserListChrome {...makeProps(view, { sheet: false })} />)
+    const starBtn = screen.getByTestId('fsdb-view-star-btn')
+    assert.equal(starBtn.getAttribute('aria-pressed'), 'false')
+    fireEvent.click(starBtn)
+    await waitFor(() => {
+      assert.equal(starBtn.getAttribute('aria-pressed'), 'true')
+    })
+    assert.ok(
+      starredPosts.some(
+        (p) =>
+          Array.isArray(p.starredViews) &&
+          p.starredViews.some((v: { viewId?: string; path?: string }) => v.viewId === 'star-view-1' && v.path === '/pages'),
+      ),
+    )
+    fireEvent.click(starBtn)
+    await waitFor(() => {
+      assert.equal(starBtn.getAttribute('aria-pressed'), 'false')
+    })
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})

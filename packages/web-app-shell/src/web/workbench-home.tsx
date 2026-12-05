@@ -17,11 +17,13 @@ import {
   MagnifyingGlassIcon,
   PlusIcon,
   Squares2X2Icon,
+  StarIcon,
   TableCellsIcon,
   ViewColumnsIcon,
   XMarkIcon,
 } from '@heroicons/react/16/solid'
 import { RecordIconView, normalizeRecordIconValue } from '@biu/biu-ui'
+import { apiFetch } from '@biu/biu-ui/api-client'
 import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
 import { formatRelativeTime } from '@biu/biu-ui/time-format'
 import { callApiResult } from '@biu/biu-ui/typed-api'
@@ -120,6 +122,77 @@ type RecentVisitedCard =
       banner?: RecentCardBanner
       updatedAt: number
     }
+
+type StarredViewItem = { path: string; viewId: string; name?: string }
+type StarredRecordItem = { path: string; recordId: string; label?: string; emoji?: string }
+
+type FavoriteCard =
+  | {
+      key: string
+      kind: 'record'
+      path: string
+      recordId: string
+      title: string
+      emoji?: string
+      banner?: RecentCardBanner
+      collectionLabel: string
+    }
+  | {
+      key: string
+      kind: 'view'
+      path: string
+      viewId: string
+      title: string
+      banner?: RecentCardBanner
+      collectionLabel: string
+    }
+  | {
+      key: string
+      kind: 'agent'
+      id: string
+      title: string
+      mascot?: { shape: string; color: string; eye?: number }
+      banner?: RecentCardBanner
+    }
+
+function normalizeHomeStarredViews(raw: unknown): StarredViewItem[] {
+  if (!Array.isArray(raw)) return []
+  return raw.flatMap((item) => {
+    if (!item || typeof item !== 'object') return []
+    const rec = item as Record<string, unknown>
+    const path = String(rec.path ?? '').trim()
+    const viewId = String(rec.viewId ?? '').trim()
+    const name = String(rec.name ?? '').trim()
+    return path && viewId ? [{ path, viewId, ...(name ? { name } : {}) }] : []
+  })
+}
+
+function normalizeHomeStarredRecords(raw: unknown): StarredRecordItem[] {
+  if (!Array.isArray(raw)) return []
+  return raw.flatMap((item) => {
+    if (!item || typeof item !== 'object') return []
+    const rec = item as Record<string, unknown>
+    const path = String(rec.path ?? '').trim()
+    const recordId = String(rec.recordId ?? '').trim()
+    if (!path || !recordId) return []
+    const label = String(rec.label ?? '').trim()
+    const emoji = String(rec.emoji ?? '').trim()
+    return [{ path, recordId, ...(label ? { label } : {}), ...(emoji ? { emoji } : {}) }]
+  })
+}
+
+function normalizePinnedAgents(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const item of raw) {
+    const id = String(item ?? '').trim()
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    out.push(id)
+  }
+  return out
+}
 
 type EnrichedOffer = {
   item: WorkbenchTabMeta
@@ -375,6 +448,12 @@ export const WorkbenchHome = memo(function WorkbenchHome({
   const [recentViews, setRecentViews] = useState<RecentViewRow[]>([])
   const [recentNotices, setRecentNotices] = useState<RecentNoticeRow[]>([])
   const [agentBanners, setAgentBanners] = useState<Record<string, RecentCardBanner>>({})
+  const [starredViews, setStarredViews] = useState<StarredViewItem[]>([])
+  const [starredRecords, setStarredRecords] = useState<StarredRecordItem[]>([])
+  const [pinnedAgents, setPinnedAgents] = useState<string[]>([])
+  const [starredMeta, setStarredMeta] = useState<
+    Record<string, { title?: string; emoji?: string; banner?: RecentCardBanner }>
+  >({})
   const [reloadTick, setReloadTick] = useState(0)
 
   const inputRef = useRef<HTMLInputElement>(null)
@@ -384,7 +463,19 @@ export const WorkbenchHome = memo(function WorkbenchHome({
   const isSearching = Boolean(trimmedQuery) || scope !== 'all'
 
   useEffect(() => {
-    return onAppEvent('fsdb:change', () => setReloadTick((tick) => tick + 1))
+    const offFsdb = onAppEvent('fsdb:change', () => setReloadTick((tick) => tick + 1))
+    const offWorkspace = onAppEvent('biu:workspace-switch', () => setReloadTick((tick) => tick + 1))
+    const offStarred = onAppEvent('biu:starred-change', (detail) => {
+      if (!detail || detail.source === 'workbench-home') return
+      if (Array.isArray(detail.starredViews)) setStarredViews(normalizeHomeStarredViews(detail.starredViews))
+      if (Array.isArray(detail.starredRecords)) setStarredRecords(normalizeHomeStarredRecords(detail.starredRecords))
+      if (Array.isArray(detail.pinnedAgents)) setPinnedAgents(normalizePinnedAgents(detail.pinnedAgents))
+    })
+    return () => {
+      offFsdb()
+      offWorkspace()
+      offStarred()
+    }
   }, [])
 
   useEffect(() => {
@@ -392,7 +483,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
     const ac = new AbortController()
     const fetchHomeFeed = async () => {
       try {
-        const [pagesRes, viewsRes, noticesRes, agentsRes] = await Promise.all([
+        const [pagesRes, viewsRes, noticesRes, agentsRes, starredRes] = await Promise.all([
           callApiResult(FSDB_CONTRACTS.list, {
             query: {
               path: '/pages',
@@ -436,6 +527,9 @@ export const WorkbenchHome = memo(function WorkbenchHome({
             },
             signal: ac.signal,
           }),
+          apiFetch('/api/account/starred', { signal: ac.signal })
+            .then(async (res) => (res.ok ? ((await res.json()) as Record<string, unknown>) : null))
+            .catch(() => null),
         ])
         if (ac.signal.aborted) return
 
@@ -473,6 +567,17 @@ export const WorkbenchHome = memo(function WorkbenchHome({
           }
           setAgentBanners(nextBanners)
         }
+        if (starredRes && typeof starredRes === 'object') {
+          if (Array.isArray(starredRes.starredViews)) {
+            setStarredViews(normalizeHomeStarredViews(starredRes.starredViews))
+          }
+          if (Array.isArray(starredRes.starredRecords)) {
+            setStarredRecords(normalizeHomeStarredRecords(starredRes.starredRecords))
+          }
+          if (Array.isArray(starredRes.pinnedAgents)) {
+            setPinnedAgents(normalizePinnedAgents(starredRes.pinnedAgents))
+          }
+        }
       } catch {
         // Silent fallback when offline or in isolated unit tests
       }
@@ -482,6 +587,65 @@ export const WorkbenchHome = memo(function WorkbenchHome({
       ac.abort()
     }
   }, [reloadTick, section])
+
+  // Hydrate title, emoji, and banner for starred records not already in recentPages
+  const starredRecordsSig = useMemo(
+    () => starredRecords.map((item) => `${item.path}\0${item.recordId}`).join('\n'),
+    [starredRecords],
+  )
+  useEffect(() => {
+    if (section !== 'home' || !starredRecords.length) return
+    const byPath = new Map<string, string[]>()
+    for (const item of starredRecords) {
+      const ids = byPath.get(item.path) ?? []
+      ids.push(item.recordId)
+      byPath.set(item.path, ids)
+    }
+    const ac = new AbortController()
+    const hydrate = async () => {
+      const nextMeta: Record<string, { title?: string; emoji?: string; banner?: RecentCardBanner }> = {}
+      await Promise.all(
+        [...byPath.entries()].map(async ([colPath, ids]) => {
+          try {
+            const res = await callApiResult(FSDB_CONTRACTS.list, {
+              query: {
+                path: colPath,
+                limit: Math.min(ids.length, 30),
+                offset: 0,
+                q: '',
+                filter: JSON.stringify({ $ids: ids }),
+                columns: 'id,title,emoji,banner',
+              },
+              signal: ac.signal,
+            })
+            if (!res.ok || ac.signal.aborted) return
+            const rows = Array.isArray((res.data as { items?: unknown }).items)
+              ? ((res.data as { items: Array<Record<string, unknown>> }).items)
+              : []
+            for (const row of rows) {
+              const id = String(row.id ?? '').trim()
+              if (!id) continue
+              const banner = parseRecentBanner(row.banner) ?? undefined
+              const emoji = normalizeRecordIconValue(row.emoji) || undefined
+              const title = String(row.title ?? row.name ?? row.label ?? '').trim() || undefined
+              nextMeta[`${colPath}::${id}`] = {
+                ...(title ? { title } : {}),
+                ...(emoji ? { emoji } : {}),
+                ...(banner ? { banner } : {}),
+              }
+            }
+          } catch {
+            // ignore individual collection lookup errors
+          }
+        }),
+      )
+      if (!ac.signal.aborted && Object.keys(nextMeta).length) {
+        setStarredMeta((prev) => ({ ...prev, ...nextMeta }))
+      }
+    }
+    void hydrate()
+    return () => ac.abort()
+  }, [section, starredRecords, starredRecordsSig, reloadTick])
 
   const enrichedOffers = useMemo<EnrichedOffer[]>(
     () =>
@@ -495,6 +659,132 @@ export const WorkbenchHome = memo(function WorkbenchHome({
         }
       }),
     [homeOffers],
+  )
+
+  const collectionLabelByPath = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const offer of enrichedOffers) {
+      map.set(offer.path, offer.item.label)
+    }
+    return map
+  }, [enrichedOffers])
+
+  const favoriteCards = useMemo<FavoriteCard[]>(() => {
+    const pageById = new Map(recentPages.map((page) => [page.id, page]))
+    const viewByKey = new Map(recentViews.map((view) => [`${view.tablePath}::${view.viewId}`, view]))
+    const sessionById = new Map(sessions.map((session) => [session.id, session]))
+    const cards: FavoriteCard[] = []
+    const starredAgentIds = new Set<string>()
+
+    for (const item of starredRecords) {
+      const meta = starredMeta[`${item.path}::${item.recordId}`]
+      const pageHit = item.path === '/pages' ? pageById.get(item.recordId) : undefined
+      const sessionHit = item.path === '/agents' ? sessionById.get(item.recordId) : undefined
+      if (item.path === '/agents') starredAgentIds.add(item.recordId)
+      const title =
+        meta?.title ||
+        pageHit?.title ||
+        sessionHit?.title ||
+        item.label ||
+        item.recordId
+      const emoji =
+        meta?.emoji ||
+        pageHit?.emoji ||
+        normalizeRecordIconValue(item.emoji) ||
+        undefined
+      const banner =
+        meta?.banner ||
+        pageHit?.banner ||
+        (item.path === '/agents' ? agentBanners[item.recordId] : undefined)
+      cards.push({
+        key: `fav-rec:${item.path}:${item.recordId}`,
+        kind: 'record',
+        path: item.path,
+        recordId: item.recordId,
+        title,
+        ...(emoji ? { emoji } : {}),
+        ...(banner ? { banner } : {}),
+        collectionLabel: collectionLabelByPath.get(item.path) || item.path.replace(/^\/+/, '') || '记录',
+      })
+    }
+
+    for (const item of starredViews) {
+      if (item.path === '/_inspector-catalog') continue
+      const viewHit = viewByKey.get(`${item.path}::${item.viewId}`)
+      const colLabel = collectionLabelByPath.get(item.path) || item.path.replace(/^\/+/, '') || '视图'
+      cards.push({
+        key: `fav-view:${item.path}:${item.viewId}`,
+        kind: 'view',
+        path: item.path,
+        viewId: item.viewId,
+        title: viewHit?.title || item.name || item.viewId,
+        ...(viewHit?.banner ? { banner: viewHit.banner } : {}),
+        collectionLabel: colLabel,
+      })
+    }
+
+    for (const agentId of pinnedAgents) {
+      if (starredAgentIds.has(agentId)) continue
+      const sessionHit = sessionById.get(agentId)
+      cards.push({
+        key: `fav-agent:${agentId}`,
+        kind: 'agent',
+        id: agentId,
+        title: sessionHit?.title || agentId,
+        mascot: sessionHit?.mascot,
+        ...(agentBanners[agentId] ? { banner: agentBanners[agentId] } : {}),
+      })
+    }
+
+    return cards
+  }, [agentBanners, collectionLabelByPath, pinnedAgents, recentPages, recentViews, sessions, starredMeta, starredRecords, starredViews])
+
+  const handleOpenFavoriteCard = useCallback((card: FavoriteCard) => {
+    if (card.kind === 'record') {
+      emitAppEvent('biu:inspector-reveal', { collection: card.path, recordId: card.recordId, unique: true })
+      return
+    }
+    if (card.kind === 'view') {
+      emitAppEvent('biu:inspector-reveal', { collection: card.path, viewId: card.viewId, unique: true })
+      return
+    }
+    emitAppEvent('biu:inspector-reveal', { collection: '/agents', recordId: card.id, unique: true })
+  }, [])
+
+  const handleUnstarFavoriteCard = useCallback(
+    (card: FavoriteCard) => {
+      if (card.kind === 'record') {
+        const next = starredRecords.filter((item) => item.path !== card.path || item.recordId !== card.recordId)
+        setStarredRecords(next)
+        emitAppEvent('biu:starred-change', { starredRecords: next, source: 'workbench-home' })
+        void apiFetch('/api/account/starred', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ starredRecords: next }),
+        }).catch(() => undefined)
+        return
+      }
+      if (card.kind === 'view') {
+        const next = starredViews.filter((item) => item.path !== card.path || item.viewId !== card.viewId)
+        setStarredViews(next)
+        emitAppEvent('biu:starred-change', { starredViews: next, source: 'workbench-home' })
+        void apiFetch('/api/account/starred', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ starredViews: next }),
+        }).catch(() => undefined)
+        return
+      }
+      const next = pinnedAgents.filter((id) => id !== card.id)
+      setPinnedAgents(next)
+      emitAppEvent('biu:starred-change', { pinnedAgents: next, source: 'workbench-home' })
+      void apiFetch(`/api/agents/${encodeURIComponent(card.id)}/pin`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ pinned: false }),
+      }).catch(() => undefined)
+    },
+    [pinnedAgents, starredRecords, starredViews],
   )
 
   const recentVisited = useMemo<RecentVisitedCard[]>(() => {
@@ -1062,6 +1352,104 @@ export const WorkbenchHome = memo(function WorkbenchHome({
                       <span>新建页面</span>
                     </button>
                   </div>
+                </section>
+
+                {/* 2.5. My Favorites — Account & Workspace Bound Starred Records / Views / Agents */}
+                <section
+                  className="workbench-home-section"
+                  aria-label="我的收藏"
+                  data-testid="workbench-home-favorites"
+                >
+                  <div className="workbench-home-section-head">
+                    <span className="workbench-home-section-label">
+                      <StarIcon className="size-3.5 shrink-0 workbench-home-fav-head-star" />
+                      <span>我的收藏</span>
+                      {favoriteCards.length ? (
+                        <span className="workbench-home-section-count">{favoriteCards.length}</span>
+                      ) : null}
+                    </span>
+                  </div>
+                  {favoriteCards.length ? (
+                    <div className="workbench-home-recent-rail">
+                      {favoriteCards.map((card) => {
+                        const coverKind: 'page' | 'view' | 'session' =
+                          card.kind === 'view'
+                            ? 'view'
+                            : card.kind === 'agent' || (card.kind === 'record' && card.path === '/agents')
+                              ? 'session'
+                              : 'page'
+                        const metaText =
+                          card.kind === 'record'
+                            ? card.collectionLabel
+                            : card.kind === 'view'
+                              ? `${card.collectionLabel} · 视图`
+                              : '代理'
+                        return (
+                          <div
+                            key={card.key}
+                            role="button"
+                            tabIndex={0}
+                            className="workbench-home-recent-card workbench-home-fav-card"
+                            data-testid={
+                              card.kind === 'record'
+                                ? `workbench-home-fav-record-${card.recordId}`
+                                : card.kind === 'view'
+                                  ? `workbench-home-fav-view-${card.viewId}`
+                                  : `workbench-home-fav-agent-${card.id}`
+                            }
+                            onClick={() => handleOpenFavoriteCard(card)}
+                            onKeyDown={(event) => {
+                              if (event.key === 'Enter' || event.key === ' ') {
+                                event.preventDefault()
+                                handleOpenFavoriteCard(card)
+                              }
+                            }}
+                          >
+                            <RecentCardCover kind={coverKind} banner={card.banner} />
+                            <button
+                              type="button"
+                              className="workbench-home-fav-unstar"
+                              title="取消收藏"
+                              aria-label={`取消收藏 ${card.title}`}
+                              onClick={(event) => {
+                                event.stopPropagation()
+                                handleUnstarFavoriteCard(card)
+                              }}
+                            >
+                              <StarIcon className="size-3.5 shrink-0" />
+                            </button>
+                            <div className="workbench-home-recent-body">
+                              <span className="workbench-home-recent-icon" aria-hidden>
+                                {card.kind === 'record' ? (
+                                  card.emoji ? (
+                                    <RecordIconView value={card.emoji} className="workbench-home-recent-emoji" />
+                                  ) : (
+                                    <DocumentTextIcon className="size-4 shrink-0" />
+                                  )
+                                ) : card.kind === 'view' ? (
+                                  <TableCellsIcon className="size-4 shrink-0" />
+                                ) : (
+                                  <SidebarMascot
+                                    size={20}
+                                    sessionId={card.id}
+                                    identity={resolveSessionMascot(card.id, card.mascot)}
+                                    animate={false}
+                                    title=""
+                                  />
+                                )}
+                              </span>
+                              <span className="workbench-home-recent-title">{card.title}</span>
+                              <span className="workbench-home-recent-meta">{metaText}</span>
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  ) : (
+                    <div className="workbench-home-fav-empty" data-testid="workbench-home-favorites-empty">
+                      <span>点击页面或视图操作栏的星标，即可收藏到这里</span>
+                    </div>
+                  )}
                 </section>
 
                 {/* 3. Compact Shortcuts — Clean 2-Row Data Directory Launcher */}

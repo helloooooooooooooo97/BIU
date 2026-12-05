@@ -2,6 +2,7 @@ import { lazy, memo, Suspense, useEffect, useRef, useState, type ReactElement, t
 import {
   CheckCircleIcon,
   Cog6ToothIcon,
+  StarIcon,
   UserGroupIcon,
   UserIcon,
 } from '@heroicons/react/16/solid'
@@ -10,7 +11,7 @@ import { HEADLESS_DISMISS_IGNORE, HeadlessDismiss } from '@biu/biu-ui/headless-d
 import { RecordIconView, isRecordImageIcon } from '@biu/biu-ui/record-icon'
 import { emitFsdbChange, type CollectionInfo, type CollectionSchema, type DbRecord, type FieldSpec } from '@biu/type-file-system'
 import type { CollectionRowViewType, CollectionViewType } from '@biu/type-file-system/ui'
-import { collectionNoun } from '../catalog-views.ts'
+import { INSPECTOR_CATALOG_COLLECTION_PATH, collectionNoun } from '../catalog-views.ts'
 import { normalizeCollectionPath, savedViewRecordPath } from '../paths.ts'
 import { countFilterRules, type FilterGroup, type SortRule } from '../query-logic.ts'
 import type { BrowserDialogState } from './browser-dialogs.tsx'
@@ -35,6 +36,15 @@ import { SandboxKindIcon } from './sandbox-kind-icon.tsx'
 import { FSDB_OPEN_VIEW_SHARE_EVENT, emitFsdbEvent } from './fsdb-events.ts'
 import { normalizeRecordEmoji } from './sidebar-preview.ts'
 import { rememberViewEmoji } from './view-storage.ts'
+import { isViewStarred, persistStarredViews, toggleStarredView, useStarredViews } from './starred-storage.ts'
+
+function StarOutlineIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={className}>
+      <path d="M8 2.25 9.75 5.8l3.92.57-2.83 2.76.67 3.9L8 11.18l-3.51 1.85.67-3.9L2.33 6.37l3.92-.57L8 2.25Z" />
+    </svg>
+  )
+}
 
 const RecordEmojiBoard = lazy(() => import('@biu/biu-ui/emoji-board').then((m) => ({ default: m.RecordEmojiBoard })))
 
@@ -311,6 +321,18 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
   const [settingsTab, setSettingsTab] = useState<ViewSettingsTab>('view')
   const [batchShareOpen, setBatchShareOpen] = useState(false)
   const [savedBaselines, setSavedBaselines] = useState<Record<string, SavedView>>({})
+  const starredViews = useStarredViews()
+  const normalizedCollection = normalizeCollectionPath(collectionPath)
+  const canStarView = Boolean(
+    !sheet &&
+      !hasExternalViews &&
+      activeView &&
+      !activeView.ephemeral &&
+      normalizedCollection &&
+      normalizedCollection !== '/' &&
+      normalizedCollection !== INSPECTOR_CATALOG_COLLECTION_PATH,
+  )
+  const viewStarred = canStarView && activeView ? isViewStarred(starredViews, normalizedCollection, activeView.id) : false
 
   // 记录只读视图初次载入/服务端更新时的基准快照，用于识别前端会话临时修改（重置 / 另存为个人视图）。
   useEffect(() => {
@@ -746,6 +768,27 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
                     localOnly={localData}
                   />
                 </Suspense>
+              ) : null}
+              {canStarView && activeView ? (
+                <button
+                  type="button"
+                  className={`tasks-refresh tasks-rbar-btn fsdb-star-btn${viewStarred ? ' is-starred' : ''}`}
+                  aria-label={viewStarred ? '取消收藏' : '收藏'}
+                  aria-pressed={viewStarred}
+                  title={viewStarred ? '取消收藏' : '收藏'}
+                  data-testid="fsdb-view-star-btn"
+                  onClick={() => {
+                    persistStarredViews(
+                      toggleStarredView(starredViews, normalizedCollection, activeView.id, activeView.name || title),
+                    )
+                  }}
+                >
+                  {viewStarred ? (
+                    <StarIcon aria-hidden className="size-[15px]" />
+                  ) : (
+                    <StarOutlineIcon className="size-[15px]" />
+                  )}
+                </button>
               ) : null}
               {!sheet && !hasExternalViews && activeView && !activeView.ephemeral ? (
                 <Suspense fallback={null}>

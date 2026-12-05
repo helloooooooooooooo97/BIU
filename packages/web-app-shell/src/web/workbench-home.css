@@ -374,6 +374,61 @@
   color: var(--biu-color-icon);
 }
 
+.workbench-home-section-label svg.workbench-home-fav-head-star {
+  color: var(--biu-color-warning-on-surface);
+}
+
+.workbench-home-section-count {
+  font-size: 11px;
+  font-weight: var(--biu-font-weight-medium);
+  color: var(--biu-color-text-subtle);
+}
+
+.workbench-home-fav-card {
+  outline: none;
+}
+
+.workbench-home-fav-unstar {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--biu-radius-full);
+  background: color-mix(in srgb, var(--biu-color-bg-elevated) 86%, transparent);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  color: var(--biu-color-warning-on-surface);
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 120ms ease, background 120ms ease;
+}
+
+.workbench-home-fav-card:hover .workbench-home-fav-unstar,
+.workbench-home-fav-card:focus-within .workbench-home-fav-unstar {
+  opacity: 1;
+}
+
+.workbench-home-fav-unstar:hover {
+  background: var(--biu-color-bg-elevated);
+}
+
+.workbench-home-fav-empty {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 10px 14px;
+  border: var(--biu-stroke-width) dashed var(--biu-color-border);
+  border-radius: 12px;
+  color: var(--biu-color-text-subtle);
+  font-size: var(--biu-font-size-2);
+}
+
 .workbench-home-subtle-btn {
   display: inline-flex;
   align-items: center;
@@ -773,11 +828,22 @@
   font-size: var(--biu-font-size-3);
 }
 
-/* Responsive: Narrow Split Panes keep the rail floating at bottom-center without taking layout space */
-@container (max-width: 680px) {
+/* Catalog mode: float the rail at bottom-center so it never overlaps table columns */
+.workbench-home.is-catalog-mode .workbench-home-rail {
+  top: auto;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  flex-direction: row;
+  padding: 4px;
+  border-radius: 999px;
+}
+
+/* Medium & Narrow Panes: dock the floating rail to bottom-center before left gutter shrinks enough to overlap content */
+@container (max-width: 1000px) {
   .workbench-home-rail {
     top: auto;
-    bottom: 14px;
+    bottom: 16px;
     left: 50%;
     transform: translateX(-50%);
     flex-direction: row;
@@ -792,7 +858,14 @@
   }
 
   .workbench-home-inner {
-    padding: 18px 16px 36px;
+    padding-bottom: 76px;
+  }
+}
+
+/* Responsive: Narrow Split Panes tighten inner padding and grid columns */
+@container (max-width: 680px) {
+  .workbench-home-inner {
+    padding: 18px 16px 76px;
     gap: 22px;
   }
 

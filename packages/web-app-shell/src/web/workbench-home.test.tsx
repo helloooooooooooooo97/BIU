@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { emitAppEvent } from '@biu/biu-ui/app-events'
 import { WorkbenchHome, extractCreatedId } from './workbench-home.tsx'
 import type { WorkbenchTabMeta } from './workbench-stage-pane.tsx'
 import { inspectorCollectionMeta } from './inspector-panels.ts'
@@ -215,6 +216,8 @@ test('left floating rail is slim icon-only and search box avoids focus highlight
   expect(css).toMatch(/\.workbench-home-inner\s*\{[^}]*padding:\s*clamp\(32px,\s*6\.5vh,\s*68px\)\s+32px\s+56px;/s)
   expect(css).not.toMatch(/\.workbench-home-catalog-stage\s*\{[^}]*padding-left:/s)
   expect(css).not.toMatch(/\.workbench-home-rail\s*\{[^}]*position:\s*static;/s)
+  expect(css).toMatch(/@container\s*\(max-width:\s*1000px\)\s*\{[\s\S]*?\.workbench-home-rail\s*\{[^}]*bottom:\s*16px;[^}]*left:\s*50%;/s)
+  expect(css).toMatch(/\.workbench-home\.is-catalog-mode\s+\.workbench-home-rail\s*\{[^}]*bottom:\s*16px;[^}]*left:\s*50%;/s)
   expect(css).toMatch(/\.workbench-home-search\s*\{[^}]*border-radius:\s*var\(--biu-radius-full\);/s)
   expect(css).toMatch(
     /\.workbench-home-search:focus-within,\s*\.workbench-home-search\.is-active\s*\{[^}]*border-color:\s*var\(--biu-color-border-strong\);[^}]*outline:\s*none;/s,
@@ -463,4 +466,99 @@ test('recent visited cards render image and html banners when records have banne
   expect(seenUrls.some((u) => u.includes('path=%2Fpages') && u.includes('banner'))).toBe(true)
   expect(seenUrls.some((u) => u.includes('path=%2Fviews') && u.includes('banner'))).toBe(true)
   expect(seenUrls.some((u) => u.includes('path=%2Fagents') && u.includes('banner'))).toBe(true)
+})
+
+test('renders standalone 我的收藏 section synced with /api/account/starred and live starred events', async () => {
+  const revealed: Array<Record<string, unknown>> = []
+  const starredPosts: Array<Record<string, unknown>> = []
+  const onReveal = (event: Event) => {
+    revealed.push((event as CustomEvent).detail as Record<string, unknown>)
+  }
+  window.addEventListener('biu:inspector-reveal', onReveal)
+
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const url = String(input)
+    if (url.includes('/api/account/starred')) {
+      if ((init?.method ?? 'GET').toUpperCase() === 'POST') {
+        starredPosts.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>)
+        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response(
+        JSON.stringify({
+          workspaceId: 'ws-1',
+          starredRecords: [{ path: '/pages', recordId: 'p-fav-1', label: '滕王阁序', emoji: '📜' }],
+          starredViews: [{ path: '/pages', viewId: 'v-fav-1', name: '精华文档' }],
+          pinnedAgents: ['agent-fav-1'],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    if (url.includes('path=%2Fpages') && url.includes('p-fav-1')) {
+      return new Response(
+        JSON.stringify({
+          items: [
+            {
+              id: 'p-fav-1',
+              title: '滕王阁序',
+              emoji: '📜',
+              banner: { kind: 'image', url: '/api/db/file/tengwang.png', positionY: 40 },
+            },
+          ],
+          schema: { actions: [] },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    return new Response(JSON.stringify({ items: [], schema: { actions: [] } }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  })
+
+  try {
+    const view = render(
+      <WorkbenchHome
+        leafId="leaf-1"
+        homeOffers={SAMPLE_OFFERS}
+        homeCatalogItems={SAMPLE_CATALOG_ITEMS}
+        sessions={[{ id: 'agent-fav-1', title: '写作助手', updatedAt: 5000 }]}
+        onPickOffer={() => {}}
+      />,
+    )
+
+    expect(view.getByTestId('workbench-home-favorites')).toBeTruthy()
+    await waitFor(() => {
+      const recCard = view.getByTestId('workbench-home-fav-record-p-fav-1')
+      expect(recCard.textContent).toContain('滕王阁序')
+      expect(recCard.querySelector('img.workbench-home-recent-cover-img')?.getAttribute('src')).toBe('/api/db/file/tengwang.png')
+      expect(view.getByTestId('workbench-home-fav-view-v-fav-1').textContent).toContain('精华文档')
+      expect(view.getByTestId('workbench-home-fav-agent-agent-fav-1').textContent).toContain('写作助手')
+    })
+
+    // Click starred record opens it directly
+    fireEvent.click(view.getByTestId('workbench-home-fav-record-p-fav-1'))
+    expect(revealed.at(-1)).toEqual({ collection: '/pages', recordId: 'p-fav-1', unique: true })
+
+    // Click starred view opens it directly
+    fireEvent.click(view.getByTestId('workbench-home-fav-view-v-fav-1'))
+    expect(revealed.at(-1)).toEqual({ collection: '/pages', viewId: 'v-fav-1', unique: true })
+
+    // Quick unstar removes card and persists to /api/account/starred
+    fireEvent.click(view.getByLabelText('取消收藏 滕王阁序'))
+    await waitFor(() => {
+      expect(view.queryByTestId('workbench-home-fav-record-p-fav-1')).toBeNull()
+    })
+    expect(starredPosts.at(-1)).toEqual({ starredRecords: [] })
+
+    // External biu:starred-change event immediately updates the section
+    emitAppEvent('biu:starred-change', {
+      starredRecords: [{ path: '/tags', recordId: 'tag-9', label: '产品规划' }],
+      source: 'starred-storage',
+    })
+    await waitFor(() => {
+      expect(view.getByTestId('workbench-home-fav-record-tag-9').textContent).toContain('产品规划')
+    })
+  } finally {
+    window.removeEventListener('biu:inspector-reveal', onReveal)
+  }
 })
