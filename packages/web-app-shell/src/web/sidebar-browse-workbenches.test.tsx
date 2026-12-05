@@ -8,8 +8,14 @@ import { bindSessionView, type SessionListItem, type SessionViewService } from '
 import type { SlotsService } from '@biu/web-slots'
 import type { SlotEntry, SlotProps } from '@biu/types/slots'
 import { ChatSidebar } from './chat-sidebar.tsx'
+import { ShellSidePlaces } from './shell-notices.tsx'
 import { Workbench as SessionInspector } from './workbench.tsx'
-import { reorderOpenedTabs, resetWorkbenchStoreForTests } from './workbench-store.ts'
+import {
+  DEFAULT_CUSTOM_WORKBENCH_ID,
+  getWorkbenchState,
+  reorderOpenedTabs,
+  resetWorkbenchStoreForTests,
+} from './workbench-store.ts'
 
 function makeSession(id: string, title: string): SessionListItem {
   return {
@@ -87,7 +93,7 @@ function makeInspectorFixture() {
   return { patched, source, slots, useSessionView }
 }
 
-describe('sidebar 浏览 section, level-2 workbench tabs, and tab drag-and-drop', () => {
+describe('sidebar 探索 action (replaces 浏览 section) and default workbench interactions', () => {
   beforeEach(() => {
     ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
     flushDeferredStorageWrites()
@@ -102,18 +108,8 @@ describe('sidebar 浏览 section, level-2 workbench tabs, and tab drag-and-drop'
     resetWorkbenchStoreForTests()
   })
 
-  it('renders non-collapsible 浏览 section with custom workbenches only (no auto-generated agent workbenches) and supports add/rename/delete', async () => {
-    const sessions = [makeSession('s-1', '研发助手'), makeSession('s-2', '产品助手')]
-    const state = { sessions, sessionId: 's-1', busySessions: {} as Record<string, true> }
-    const useSessionView = ((select: (s: typeof state) => unknown) => select(state)) as never
-    const sessionView = {
-      get: () => state,
-      newSession: async () => 'x',
-      load: async () => undefined,
-      deleteSession: async () => undefined,
-      setSessionPinned: async () => undefined,
-    } as unknown as SessionViewService
-
+  it('removes 浏览 from ChatSidebar and places 探索 right above 设置 in ShellSidePlaces to open the single default workbench', async () => {
+    const { patched, source, slots, useSessionView } = makeInspectorFixture()
     let openEvents = 0
     const onOpen = () => {
       openEvents += 1
@@ -123,153 +119,71 @@ describe('sidebar 浏览 section, level-2 workbench tabs, and tab drag-and-drop'
     try {
       const view = render(
         <MemoryRouter initialEntries={['/agents/s-1']}>
-          <ChatSidebar routeSessionId="s-1" useSessionView={useSessionView} sessionView={sessionView} />
+          <ShellSidePlaces onSettings={() => {}} onSearch={() => {}} inspectorOpen />
+          <ChatSidebar
+            routeSessionId="s-1"
+            useSessionView={useSessionView}
+            sessionView={source as unknown as SessionViewService}
+          />
+          <SessionInspector
+            open
+            width={480}
+            onWidthChange={() => {}}
+            useSessionView={useSessionView}
+            sessionView={source as unknown as SessionViewService}
+            slots={slots as unknown as SlotsService}
+            renderSlot={() => null}
+          />
         </MemoryRouter>,
       )
 
-      // 浏览 section exists without a section-level collapse toggle, and does NOT show auto-generated agent workbenches
-      assert.ok(view.getByTestId('sidebar-browse-section'))
-      assert.equal(view.queryByTestId('sidebar-browse-toggle'), null)
-      assert.ok(view.getByTestId('sidebar-workbench-custom-default'))
-      assert.equal(view.queryByTestId('sidebar-workbench-agent-s-1'), null)
-      assert.equal(view.queryByTestId('sidebar-workbench-agent-s-2'), null)
+      // 浏览 section is removed from ChatSidebar
+      assert.equal(view.queryByTestId('sidebar-browse-section'), null)
+      assert.equal(view.queryByTestId('sidebar-create-workbench'), null)
 
-      // Clicking + creates a new custom workbench and opens the workbench pane
+      // 探索 sits directly above 设置 in ShellSidePlaces
+      const places = view.getByTestId('shell-side-places')
+      const buttons = Array.from(places.querySelectorAll('button.app-side-actions-item'))
+      const exploreBtn = view.getByTestId('chrome-explore')
+      const settingsBtn = view.getByTestId('chrome-settings')
+      assert.equal(exploreBtn.textContent, '探索')
+      assert.equal(buttons.indexOf(exploreBtn) + 1, buttons.indexOf(settingsBtn))
+
+      // Clicking 探索 opens the single default independent workbench and keeps its default tab labeled 主页
       await act(async () => {
-        fireEvent.click(view.getByTestId('sidebar-create-workbench'))
+        fireEvent.click(exploreBtn)
+        await Promise.resolve()
       })
       assert.ok(openEvents >= 1)
-      const customButtons = view.container.querySelectorAll('[data-testid^="sidebar-workbench-custom-"]')
-      assert.equal(customButtons.length, 2)
-      const createdId = customButtons[1]!.getAttribute('data-testid')!.replace('sidebar-workbench-custom-', '')
+      assert.equal(getWorkbenchState().mode, 'independent')
+      assert.equal(getWorkbenchState().activeWorkbenchId, DEFAULT_CUSTOM_WORKBENCH_ID)
+      assert.equal(getWorkbenchState().workbenches.length, 1)
+      assert.equal(view.getByTestId('inspector-mode-toggle').getAttribute('data-mode'), 'independent')
+      assert.equal(exploreBtn.getAttribute('aria-pressed'), 'true')
+      assert.ok(view.getByTestId('inspector-tab-catalog').textContent?.includes('主页'))
 
-      // Inline rename custom workbench via row more menu
-      const createdRow = view.getByTestId(`sidebar-workbench-custom-${createdId}`).closest('.chat-session-row')!
+      // Opening tabs inside the default independent workbench does not patch the active agent session
+      patched.length = 0
       await act(async () => {
-        fireEvent.click(createdRow.querySelector('[data-testid="sidebar-row-more"]')!)
+        window.dispatchEvent(new CustomEvent('biu:inspector-tab', { detail: 'database:/skills' }))
+        await Promise.resolve()
       })
-      await act(async () => {
-        fireEvent.click(view.getByTestId('sidebar-row-menu-rename'))
-      })
-      const input = view.getByTestId(`sidebar-workbench-rename-input-${createdId}`) as HTMLInputElement
-      await act(async () => {
-        fireEvent.change(input, { target: { value: '我的资料工作台' } })
-        fireEvent.keyDown(input, { key: 'Enter' })
-      })
-      assert.equal(view.getByTestId(`sidebar-workbench-custom-${createdId}`).textContent, '我的资料工作台')
-
-      // Delete custom workbench via row more menu
-      const renamedRow = view.getByTestId(`sidebar-workbench-custom-${createdId}`).closest('.chat-session-row')!
-      await act(async () => {
-        fireEvent.click(renamedRow.querySelector('[data-testid="sidebar-row-more"]')!)
-      })
-      await act(async () => {
-        fireEvent.click(view.getByTestId('sidebar-row-menu-delete'))
-      })
-      assert.equal(view.queryByTestId(`sidebar-workbench-custom-${createdId}`), null)
+      assert.ok(view.getByTestId('inspector-tab-catalog'))
+      assert.ok(view.getByTestId('inspector-tab-database:/skills'))
+      assert.equal(patched.length, 0)
     } finally {
       window.removeEventListener('biu:inspector-open', onOpen)
     }
   })
 
-  it('expands level-2 opened tabs under each custom workbench in 浏览 and switches directly to clicked tab', async () => {
-    const { patched, source, slots, useSessionView } = makeInspectorFixture()
-
-    const view = render(
-      <MemoryRouter initialEntries={['/agents/s-1']}>
-        <ChatSidebar
-          routeSessionId="s-1"
-          useSessionView={useSessionView}
-          sessionView={source as unknown as SessionViewService}
-        />
-        <SessionInspector
-          open
-          width={480}
-          onWidthChange={() => {}}
-          useSessionView={useSessionView}
-          sessionView={source as unknown as SessionViewService}
-          slots={slots as unknown as SlotsService}
-          renderSlot={() => null}
-        />
-      </MemoryRouter>,
-    )
-
-    // Select built-in custom workbench and open two tabs: /skills and /plugins
-    await act(async () => {
-      fireEvent.click(view.getByTestId('sidebar-workbench-custom-default'))
-      await Promise.resolve()
-    })
-    assert.equal(view.getByTestId('inspector-mode-toggle').getAttribute('data-mode'), 'independent')
-    patched.length = 0
-    await act(async () => {
-      window.dispatchEvent(new CustomEvent('biu:inspector-tab', { detail: 'database:/skills' }))
-      await Promise.resolve()
-    })
-    await act(async () => {
-      window.dispatchEvent(new CustomEvent('biu:inspector-tab', { detail: 'database:/plugins' }))
-      await Promise.resolve()
-    })
-    assert.ok(view.getByTestId('inspector-tab-database:/skills'))
-    assert.ok(view.getByTestId('inspector-tab-database:/plugins'))
-    assert.equal(patched.length, 0)
-
-    // Create a second custom workbench and open /agents
-    await act(async () => {
-      fireEvent.click(view.getByTestId('sidebar-create-workbench'))
-      await Promise.resolve()
-    })
-    const customButtons = view.container.querySelectorAll('[data-testid^="sidebar-workbench-custom-"]')
-    const wb2Id = customButtons[1]!.getAttribute('data-testid')!.replace('sidebar-workbench-custom-', '')
-    await act(async () => {
-      window.dispatchEvent(new CustomEvent('biu:inspector-tab', { detail: 'database:/agents' }))
-      await Promise.resolve()
-    })
-    assert.ok(view.getByTestId('inspector-tab-database:/agents'))
-
-    // Expand default workbench in sidebar 浏览 -> level-2 tabs show /skills and /plugins
-    const foldBtn = view.getByTestId('sidebar-workbench-fold-default')
-    assert.equal(foldBtn.getAttribute('aria-expanded'), 'false')
-    await act(async () => {
-      fireEvent.click(foldBtn)
-      await Promise.resolve()
-    })
-    assert.equal(foldBtn.getAttribute('aria-expanded'), 'true')
-    const skillsSubTab = view.getByTestId('sidebar-workbench-tab-default-database:/skills')
-    const pluginsSubTab = view.getByTestId('sidebar-workbench-tab-default-database:/plugins')
-    assert.equal(skillsSubTab.textContent, '技能')
-    assert.equal(pluginsSubTab.textContent, '插件')
-
-    // Click level-2 tab /skills -> switches back to default workbench and activates /skills directly
-    await act(async () => {
-      fireEvent.click(skillsSubTab)
-      await Promise.resolve()
-    })
-    assert.equal(view.getByTestId('inspector-tab-database:/skills').getAttribute('aria-selected'), 'true')
-    assert.equal(view.getByTestId('inspector-tab-database:/plugins').getAttribute('aria-selected'), 'false')
-
-    // Collapse level-2 tabs again
-    await act(async () => {
-      fireEvent.click(foldBtn)
-      await Promise.resolve()
-    })
-    assert.equal(foldBtn.getAttribute('aria-expanded'), 'false')
-    const foldWrap = view.getByTestId('sidebar-workbench-tabs-default').closest('.sidebar-fold')
-    assert.ok(foldWrap && !foldWrap.classList.contains('is-open'))
-    assert.ok(wb2Id)
-  })
-
-  it('reorders tabs via drag-and-drop and syncs persisted order to sidebar level-2 list', async () => {
+  it('reorders tabs via drag-and-drop inside the default independent workbench', async () => {
     assert.deepEqual(reorderOpenedTabs(['a', 'b', 'c'], 'c', 'a', 'before'), ['c', 'a', 'b'])
     assert.deepEqual(reorderOpenedTabs(['a', 'b', 'c'], 'a', 'c', 'after'), ['b', 'c', 'a'])
 
     const { source, slots, useSessionView } = makeInspectorFixture()
     const view = render(
       <MemoryRouter initialEntries={['/agents/s-1']}>
-        <ChatSidebar
-          routeSessionId="s-1"
-          useSessionView={useSessionView}
-          sessionView={source as unknown as SessionViewService}
-        />
+        <ShellSidePlaces onSettings={() => {}} onSearch={() => {}} inspectorOpen />
         <SessionInspector
           open
           width={480}
@@ -282,9 +196,8 @@ describe('sidebar 浏览 section, level-2 workbench tabs, and tab drag-and-drop'
       </MemoryRouter>,
     )
 
-    // Switch to default custom workbench and open 3 tabs: /pages, /skills, /plugins
     await act(async () => {
-      fireEvent.click(view.getByTestId('sidebar-workbench-custom-default'))
+      fireEvent.click(view.getByTestId('chrome-explore'))
       await Promise.resolve()
     })
     for (const tabId of ['database:/pages', 'database:/skills', 'database:/plugins']) {
@@ -299,13 +212,7 @@ describe('sidebar 浏览 section, level-2 workbench tabs, and tab drag-and-drop'
         el.getAttribute('data-testid')!.replace('inspector-tab-slot-', ''),
       )
 
-    assert.deepEqual(readHeaderSlotOrder(), ['database:/pages', 'database:/skills', 'database:/plugins'])
-
-    // Expand default workbench in sidebar to observe level-2 order syncing live
-    await act(async () => {
-      fireEvent.click(view.getByTestId('sidebar-workbench-fold-default'))
-      await Promise.resolve()
-    })
+    assert.deepEqual(readHeaderSlotOrder(), ['catalog', 'database:/pages', 'database:/skills', 'database:/plugins'])
 
     // Drag /plugins before /pages
     const sourceSlot = view.getByTestId('inspector-tab-slot-database:/plugins')
@@ -321,73 +228,14 @@ describe('sidebar 浏览 section, level-2 workbench tabs, and tab drag-and-drop'
       await Promise.resolve()
     })
 
-    assert.deepEqual(readHeaderSlotOrder(), ['database:/plugins', 'database:/pages', 'database:/skills'])
-
-    const sidebarTabOrder = Array.from(
-      view.getByTestId('sidebar-workbench-tabs-default').querySelectorAll('[data-testid^="sidebar-workbench-tab-default-"]'),
-    ).map((el) => el.getAttribute('data-testid')!.replace('sidebar-workbench-tab-default-', ''))
-    assert.deepEqual(sidebarTabOrder, ['database:/plugins', 'database:/pages', 'database:/skills'])
+    assert.deepEqual(readHeaderSlotOrder(), ['catalog', 'database:/plugins', 'database:/pages', 'database:/skills'])
   })
 
-  it('adds a default 首页 tab when clicking the hover + button on a workbench row', async () => {
+  it('pins workbench tabs from header context menu in single and split views, rendering icon only without name or close button', async () => {
     const { source, slots, useSessionView } = makeInspectorFixture()
     const view = render(
       <MemoryRouter initialEntries={['/agents/s-1']}>
-        <ChatSidebar
-          routeSessionId="s-1"
-          useSessionView={useSessionView}
-          sessionView={source as unknown as SessionViewService}
-        />
-        <SessionInspector
-          open
-          width={480}
-          onWidthChange={() => {}}
-          useSessionView={useSessionView}
-          sessionView={source as unknown as SessionViewService}
-          slots={slots as unknown as SlotsService}
-          renderSlot={() => null}
-        />
-      </MemoryRouter>,
-    )
-
-    const addTabBtn = view.getByTestId('sidebar-workbench-add-tab-default')
-    assert.ok(addTabBtn.classList.contains('sidebar-add'))
-
-    await act(async () => {
-      fireEvent.click(addTabBtn)
-      await Promise.resolve()
-    })
-
-    // Switches to independent mode, expands level-2 tabs, and adds a new catalog tab
-    assert.equal(view.getByTestId('inspector-mode-toggle').getAttribute('data-mode'), 'independent')
-    assert.equal(view.getByTestId('sidebar-workbench-fold-default').getAttribute('aria-expanded'), 'true')
-    const subTabs = Array.from(
-      view.getByTestId('sidebar-workbench-tabs-default').querySelectorAll('[data-testid^="sidebar-workbench-tab-default-"]'),
-    )
-    assert.equal(subTabs.length, 2)
-    assert.equal(subTabs[0]!.textContent, '首页')
-    assert.equal(subTabs[1]!.textContent, '首页')
-
-    // Clicking + again while already on default workbench appends another catalog tab
-    await act(async () => {
-      fireEvent.click(addTabBtn)
-      await Promise.resolve()
-    })
-    const subTabsAfter = Array.from(
-      view.getByTestId('sidebar-workbench-tabs-default').querySelectorAll('[data-testid^="sidebar-workbench-tab-default-"]'),
-    )
-    assert.equal(subTabsAfter.length, 3)
-  })
-
-  it('pins workbench tabs from sidebar in single and split views, rendering emoji/icon only without name or close button in header', async () => {
-    const { source, slots, useSessionView } = makeInspectorFixture()
-    const view = render(
-      <MemoryRouter initialEntries={['/agents/s-1']}>
-        <ChatSidebar
-          routeSessionId="s-1"
-          useSessionView={useSessionView}
-          sessionView={source as unknown as SessionViewService}
-        />
+        <ShellSidePlaces onSettings={() => {}} onSearch={() => {}} inspectorOpen />
         <SessionInspector
           open
           width={480}
@@ -401,7 +249,7 @@ describe('sidebar 浏览 section, level-2 workbench tabs, and tab drag-and-drop'
     )
 
     await act(async () => {
-      fireEvent.click(view.getByTestId('sidebar-workbench-custom-default'))
+      fireEvent.click(view.getByTestId('chrome-explore'))
       await Promise.resolve()
     })
     for (const tabId of ['database:/pages', 'database:/skills']) {
@@ -411,18 +259,12 @@ describe('sidebar 浏览 section, level-2 workbench tabs, and tab drag-and-drop'
       })
     }
 
-    // Expand default workbench in sidebar and pin /skills via the sidebar row more menu
     await act(async () => {
-      fireEvent.click(view.getByTestId('sidebar-workbench-fold-default'))
-      await Promise.resolve()
-    })
-    const skillsRow = view.getByTestId('sidebar-workbench-tab-default-database:/skills').closest('.chat-session-row')!
-    await act(async () => {
-      fireEvent.click(skillsRow.querySelector('[data-testid="sidebar-row-more"]')!)
+      fireEvent.contextMenu(view.getByTestId('inspector-tab-slot-database:/skills'), { clientX: 160, clientY: 80 })
       await Promise.resolve()
     })
     await act(async () => {
-      fireEvent.click(view.getByTestId('sidebar-row-menu-pin'))
+      fireEvent.click(view.getByTestId('inspector-ctx-pin'))
       await Promise.resolve()
     })
 
@@ -434,25 +276,23 @@ describe('sidebar 浏览 section, level-2 workbench tabs, and tab drag-and-drop'
     assert.equal(view.queryByTestId('inspector-tab-close-database:/skills'), null)
     assert.equal(pinnedHeaderTab.textContent, '')
 
-    // Split right via sidebar menu and pin /pages while split is active (must not crash on reconcileSplitTree)
-    const pagesRow = view.getByTestId('sidebar-workbench-tab-default-database:/pages').closest('.chat-session-row')!
+    // Split right via context menu and pin /pages while split is active
     await act(async () => {
-      fireEvent.click(pagesRow.querySelector('[data-testid="sidebar-row-more"]')!)
+      fireEvent.contextMenu(view.getByTestId('inspector-tab-slot-database:/pages'), { clientX: 200, clientY: 80 })
       await Promise.resolve()
     })
     await act(async () => {
-      fireEvent.click(view.getByTestId('sidebar-row-menu-split-right'))
+      fireEvent.click(view.getByTestId('inspector-ctx-move-right'))
       await Promise.resolve()
     })
     assert.equal(view.getByTestId('session-inspector').getAttribute('data-split-count'), '2')
 
-    const pagesRowAfterSplit = view.getByTestId('sidebar-workbench-tab-default-database:/pages').closest('.chat-session-row')!
     await act(async () => {
-      fireEvent.click(pagesRowAfterSplit.querySelector('[data-testid="sidebar-row-more"]')!)
+      fireEvent.contextMenu(view.getByTestId('inspector-tab-slot-database:/pages'), { clientX: 300, clientY: 80 })
       await Promise.resolve()
     })
     await act(async () => {
-      fireEvent.click(view.getByTestId('sidebar-row-menu-pin'))
+      fireEvent.click(view.getByTestId('inspector-ctx-pin'))
       await Promise.resolve()
     })
 

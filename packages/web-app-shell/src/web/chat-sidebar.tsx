@@ -43,7 +43,6 @@ import {
   GroupFoldGlyph,
   SessionRow,
 } from './chat-sidebar-session-row.tsx'
-import { ChatSidebarWorkbenches } from './chat-sidebar-workbenches.tsx'
 
 export { resolveSidebarGroupProjectPath } from './chat-sidebar-helpers.ts'
 
@@ -523,8 +522,6 @@ export const ChatSidebar = memo(function ChatSidebar({
               )
             })}
 
-            {/* 浏览：集中展示自定义工作台，支持新建、切换以及展开二级查看/切换已打开标签页 */}
-            <ChatSidebarWorkbenches popoverClose={popoverClose} />
           </div>
         )}
       </div>

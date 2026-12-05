@@ -107,7 +107,7 @@ const HOME_RAIL_ITEMS: Array<{
   title: string
   Icon: typeof HomeIcon
 }> = [
-  { id: 'home', label: '首页', title: 'Notion 风格工作台首页', Icon: HomeIcon },
+  { id: 'home', label: '主页', title: 'Notion 风格工作台主页', Icon: HomeIcon },
   { id: 'catalog', label: '目录', title: '完整数据目录表格', Icon: TableCellsIcon },
 ]
 
@@ -1616,7 +1616,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
       <div className="workbench-home-rail-dock" data-testid="workbench-home-rail-dock">
         <nav
           className="workbench-home-rail"
-          aria-label="首页内容导航"
+          aria-label="主页内容导航"
           data-testid="workbench-home-rail"
         >
           {HOME_RAIL_ITEMS.map((navItem) => {
@@ -1672,10 +1672,10 @@ export const WorkbenchHome = memo(function WorkbenchHome({
             ref={addBtnRef}
             type="button"
             className={`workbench-home-rail-btn workbench-home-rail-add${addOpen ? ' is-active' : ''}`}
-            aria-label="添加内容到首页"
+            aria-label="添加内容到主页"
             aria-haspopup="dialog"
             aria-expanded={addOpen}
-            title="添加页面、视图、代理或目录到首页"
+            title="添加页面、视图、代理或目录到主页"
             data-testid="workbench-home-rail-add"
             onClick={() => {
               const next = !addOpen
@@ -1706,15 +1706,15 @@ export const WorkbenchHome = memo(function WorkbenchHome({
             <div
               className="workbench-home-add-popover"
               role="dialog"
-              aria-label="添加到首页"
+              aria-label="添加到主页"
               data-testid="workbench-home-add-popover"
             >
               <div className="workbench-home-add-head">
-                <span className="workbench-home-add-title">添加到首页</span>
+                <span className="workbench-home-add-title">添加到主页</span>
                 <button
                   type="button"
                   className="workbench-home-add-close"
-                  aria-label="关闭添加到首页"
+                  aria-label="关闭添加到主页"
                   onClick={() => setAddOpen(false)}
                 >
                   <XMarkIcon className="size-3.5" aria-hidden />
@@ -1730,7 +1730,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
                   value={addQuery}
                   onChange={(event) => setAddQuery(event.target.value)}
                   placeholder="搜索页面、视图、代理或目录..."
-                  aria-label="搜索可添加到首页的内容"
+                  aria-label="搜索可添加到主页的内容"
                   data-testid="workbench-home-add-search"
                 />
                 {addQuery ? (

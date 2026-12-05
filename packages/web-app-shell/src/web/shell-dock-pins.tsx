@@ -197,6 +197,7 @@ export const ShellLeftSidebarPane = memo(function ShellLeftSidebarPane({
   onSettings,
   onSearch,
   searchOpen,
+  inspectorOpen,
   renderSlot,
 }: {
   visible: boolean
@@ -218,6 +219,7 @@ export const ShellLeftSidebarPane = memo(function ShellLeftSidebarPane({
   onSettings: (tab?: string) => void
   onSearch: () => void
   searchOpen: boolean
+  inspectorOpen: boolean
   renderSlot: SlotProps['renderSlot']
 }) {
   return (
@@ -234,6 +236,7 @@ export const ShellLeftSidebarPane = memo(function ShellLeftSidebarPane({
       onSettings={onSettings}
       onSearch={onSearch}
       searchOpen={searchOpen}
+      inspectorOpen={inspectorOpen}
     >
       <div className="app-stage">
         <div

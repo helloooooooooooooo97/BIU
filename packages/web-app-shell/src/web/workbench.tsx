@@ -894,7 +894,7 @@ export const Workbench = memo(function Workbench({
             {
               entry: null,
               id: openedId,
-              label: '首页',
+              label: '主页',
               Icon: HomeIcon as ComponentType<{ className?: string }> | undefined,
               iconName: '',
               description: '',
@@ -1350,7 +1350,7 @@ export const Workbench = memo(function Workbench({
         title={
           inspectorMode === 'follow'
             ? `跟随模式（${sessionLabel || '当前代理'} 的工作台）· 切换主代理时同步切换 · 点击切为独立模式`
-            : `独立模式（${activeCustomWorkbench?.name || '独立工作台'}）· 切换主代理时不切换，内容不关联主代理 · 点击切为跟随模式`
+            : `独立模式（${activeCustomWorkbench?.name || '探索'}）· 切换主代理时不切换，内容不关联主代理 · 点击切为跟随模式`
         }
         aria-label={inspectorMode === 'follow' ? '跟随模式，点击切换为独立模式' : '独立模式，点击切换为跟随模式'}
         aria-pressed={inspectorMode === 'independent'}

@@ -129,7 +129,7 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
       {leafTabs.length === 0
         ? (() => {
             const catalogCaption = captionRev >= 0 ? getInspectorCaption(WORKBENCH_CATALOG_TAB_ID) : undefined
-            const catalogLabel = catalogCaption?.label || '首页'
+            const catalogLabel = catalogCaption?.label || '主页'
             const isCatalogPinned = pinnedSet.has(WORKBENCH_CATALOG_TAB_ID)
             return (
               <div
