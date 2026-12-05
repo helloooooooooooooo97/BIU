@@ -17,7 +17,7 @@ import {
   getRequestContext,
   isLoopbackAddress,
   normalizeRoutePath,
-  resolveLogFormat,
+  resolveLogLevel,
   resolveRequestId,
   runWithRequestContext,
   sanitizeRequestId,
@@ -75,27 +75,27 @@ describe('request id & AsyncLocalStorage context', () => {
   })
 })
 
-describe('structured logger', () => {
-  test('emits single-line JSON enriched with requestId, handles errors and circular references', () => {
-    const lines: Array<{ line: string; level: string }> = []
+describe('structured logger (pino)', () => {
+  test('emits single-line JSON enriched with requestId, handles errors, circular references, and level filtering', () => {
+    const lines: string[] = []
     const logger = createStructuredLogger('http', {
-      format: 'json',
-      minLevel: 'debug',
+      minLevel: 'info',
       now: () => new Date('2026-01-02T03:04:05.000Z'),
-      write: (line, level) => lines.push({ line, level }),
+      write: (line) => lines.push(line),
     })
 
     const circular: Record<string, unknown> = { ok: true }
     circular.self = circular
 
+    logger.debug('suppressed')
     runWithRequestContext({ requestId: 'trace-99', method: 'GET', path: '/x', startedAt: 0 }, () => {
       logger.info('request handled', { status: 200, circular })
       logger.child('auth').error(new Error('boom'), { code: 'E_AUTH' })
     })
 
     assert.equal(lines.length, 2)
-    assert.ok(!lines[0]!.line.includes('\n'))
-    const parsed0 = JSON.parse(lines[0]!.line)
+    assert.ok(!lines[0]!.includes('\n'))
+    const parsed0 = JSON.parse(lines[0]!)
     assert.equal(parsed0.ts, '2026-01-02T03:04:05.000Z')
     assert.equal(parsed0.level, 'info')
     assert.equal(parsed0.scope, 'http')
@@ -104,60 +104,34 @@ describe('structured logger', () => {
     assert.equal(parsed0.status, 200)
     assert.equal(parsed0.circular.self, '[Circular]')
 
-    const parsed1 = JSON.parse(lines[1]!.line)
+    const parsed1 = JSON.parse(lines[1]!)
     assert.equal(parsed1.level, 'error')
     assert.equal(parsed1.scope, 'http:auth')
     assert.equal(parsed1.requestId, 'trace-99')
     assert.equal(parsed1.msg, 'boom')
-    assert.equal(parsed1.error.name, 'Error')
-    assert.equal(parsed1.error.message, 'boom')
+    assert.equal(parsed1.err.type, 'Error')
+    assert.equal(parsed1.err.message, 'boom')
     assert.equal(parsed1.code, 'E_AUTH')
   })
 
-  test('emits concise pretty format in dev and switches via BIU_LOG_FORMAT / NODE_ENV', () => {
-    const prevFormat = process.env.BIU_LOG_FORMAT
-    const prevNodeEnv = process.env.NODE_ENV
+  test('resolves log level from BIU_LOG_LEVEL with info default', () => {
+    const prev = process.env.BIU_LOG_LEVEL
     try {
-      delete process.env.BIU_LOG_FORMAT
-      process.env.NODE_ENV = 'development'
-      assert.equal(resolveLogFormat(), 'pretty')
-
-      process.env.NODE_ENV = 'production'
-      assert.equal(resolveLogFormat(), 'json')
-
-      process.env.BIU_LOG_FORMAT = 'pretty'
-      assert.equal(resolveLogFormat(), 'pretty')
-
-      process.env.BIU_LOG_FORMAT = 'json'
-      process.env.NODE_ENV = 'development'
-      assert.equal(resolveLogFormat(), 'json')
+      delete process.env.BIU_LOG_LEVEL
+      assert.equal(resolveLogLevel(), 'info')
+      process.env.BIU_LOG_LEVEL = 'debug'
+      assert.equal(resolveLogLevel(), 'debug')
+      process.env.BIU_LOG_LEVEL = 'invalid'
+      assert.equal(resolveLogLevel(), 'info')
     } finally {
-      if (prevFormat === undefined) delete process.env.BIU_LOG_FORMAT
-      else process.env.BIU_LOG_FORMAT = prevFormat
-      if (prevNodeEnv === undefined) delete process.env.NODE_ENV
-      else process.env.NODE_ENV = prevNodeEnv
+      if (prev === undefined) delete process.env.BIU_LOG_LEVEL
+      else process.env.BIU_LOG_LEVEL = prev
     }
-
-    const lines: string[] = []
-    const logger = createStructuredLogger('host', {
-      format: 'pretty',
-      minLevel: 'info',
-      now: () => new Date('2026-01-02T03:04:05.000Z'),
-      write: (line) => lines.push(line),
-    })
-
-    logger.debug('suppressed')
-    runWithRequestContext({ requestId: 'dev-1', method: 'GET', path: '/', startedAt: 0 }, () => {
-      logger.warn('slow query', { ms: 42 })
-    })
-
-    assert.equal(lines.length, 1)
-    assert.equal(lines[0], '2026-01-02T03:04:05.000Z [WARN] [host] [req=dev-1] slow query ms=42')
   })
 })
 
-describe('HostMetricsRegistry', () => {
-  test('normalizes dynamic paths and enforces maxRoutes cardinality bound', () => {
+describe('HostMetricsRegistry (prom-client)', () => {
+  test('normalizes dynamic paths and enforces maxRoutes cardinality bound', async () => {
     assert.equal(normalizeRoutePath('/api/agents/123', '/api/agents/:id'), '/api/agents/:id')
     assert.equal(normalizeRoutePath('/assets/index-Abc123.js'), '/assets/:file')
     assert.equal(normalizeRoutePath('/api/items/550e8400-e29b-41d4-a716-446655440000/detail'), '/api/items/:id/detail')
@@ -167,14 +141,14 @@ describe('HostMetricsRegistry', () => {
     assert.equal(isLoopbackAddress('::ffff:127.0.0.1'), true)
     assert.equal(isLoopbackAddress('192.168.1.5'), false)
 
-    const registry = new HostMetricsRegistry({ maxRoutes: 2, enableEventLoopMonitor: false })
+    const registry = new HostMetricsRegistry({ maxRoutes: 2 })
     try {
       registry.recordHttpRequest({ method: 'GET', route: '/r1', statusCode: 200, durationMs: 5 })
       registry.recordHttpRequest({ method: 'GET', route: '/r2', statusCode: 200, durationMs: 10 })
       registry.recordHttpRequest({ method: 'GET', route: '/r3', statusCode: 404, durationMs: 15 })
       registry.recordHttpRequest({ method: 'GET', route: '/r4', statusCode: 500, durationMs: 20 })
 
-      const snap = registry.snapshot()
+      const snap = await registry.snapshot()
       assert.equal(snap.http.totalRequests, 4)
       assert.equal(snap.http.errors4xx, 1)
       assert.equal(snap.http.errors5xx, 1)
@@ -183,70 +157,49 @@ describe('HostMetricsRegistry', () => {
       assert.equal(overflow.count, 2)
       assert.equal(overflow.errors4xx, 1)
       assert.equal(overflow.errors5xx, 1)
+      assert.equal(overflow.avgMs, 17.5)
     } finally {
       registry.dispose()
     }
   })
 
-  test('computes exact rolling P50/P95/P99 latency percentiles and Prometheus exposition text', async () => {
+  test('records Counters, Histograms, and WS Gauges on an isolated prom-client Registry', async () => {
     const registry = new HostMetricsRegistry({
-      reservoirSize: 100,
       getWsStats: () => ({ activeConnections: 7, customConnections: 2, workspaces: 3, accounts: 5 }),
     })
     try {
-      for (let i = 1; i <= 100; i++) {
+      for (let i = 1; i <= 10; i++) {
         registry.recordHttpRequest({
           method: 'GET',
           route: '/api/items/:id',
-          statusCode: i === 100 ? 500 : i >= 96 ? 404 : 200,
-          durationMs: i,
+          statusCode: i === 10 ? 500 : i >= 8 ? 404 : 200,
+          durationMs: i * 10,
         })
       }
 
-      const snap = registry.snapshot()
-      assert.equal(snap.eventLoopDelayMs.enabled, true)
-      assert.ok(Number.isFinite(snap.eventLoopDelayMs.p99))
+      const snap = await registry.snapshot()
       assert.deepEqual(snap.ws, { activeConnections: 7, customConnections: 2, workspaces: 3, accounts: 5 })
-
       const route = snap.http.routes.find((r) => r.route === '/api/items/:id')
       assert.ok(route)
-      assert.equal(route.count, 100)
-      assert.equal(route.status2xx, 95)
-      assert.equal(route.errors4xx, 4)
+      assert.equal(route.count, 10)
+      assert.equal(route.errors4xx, 2)
       assert.equal(route.errors5xx, 1)
-      assert.equal(route.latencyMs.p50, 50)
-      assert.equal(route.latencyMs.p95, 95)
-      assert.equal(route.latencyMs.p99, 99)
-      assert.equal(route.latencyMs.avg, 50.5)
-      assert.equal(route.latencyMs.max, 100)
+      assert.equal(route.avgMs, 55)
 
-      // Push 100 fresh samples of 10ms to confirm rolling reservoir evicts stale values
-      for (let i = 0; i < 100; i++) {
-        registry.recordHttpRequest({ method: 'GET', route: '/api/items/:id', statusCode: 200, durationMs: 10 })
-      }
-      const rolled = registry.snapshot().http.routes.find((r) => r.route === '/api/items/:id')!
-      assert.equal(rolled.latencyMs.p50, 10)
-      assert.equal(rolled.latencyMs.p95, 10)
-      assert.equal(rolled.latencyMs.p99, 10)
-
-      const prom = registry.formatPrometheus()
-      assert.match(prom, /# TYPE biu_http_requests_total counter/)
-      assert.match(prom, /biu_http_requests_total\{method="GET",route="\/api\/items\/:id"\} 200/)
-      assert.match(prom, /biu_http_request_errors_total\{method="GET",route="\/api\/items\/:id",class="4xx"\} 4/)
-      assert.match(prom, /biu_http_request_errors_total\{method="GET",route="\/api\/items\/:id",class="5xx"\} 1/)
-      assert.match(prom, /biu_http_request_duration_ms\{method="GET",route="\/api\/items\/:id",quantile="0\.95"\} 10/)
-      assert.match(prom, /biu_ws_connections_active 7/)
-      assert.match(prom, /biu_event_loop_delay_milliseconds\{quantile="0\.99"\}/)
-
-      // Isolated prom-client Registry: async metrics() works and global default registry stays clean
       assert.equal(globalPromRegister.getMetricsAsArray().length, 0)
-      const promAsync = await registry.formatPrometheusAsync()
-      assert.match(promAsync, /biu_http_requests_total\{method="GET",route="\/api\/items\/:id"\} 200/)
-      assert.match(promAsync, /biu_ws_connections_active 7/)
+      const prom = await registry.formatPrometheus()
+      assert.match(prom, /# TYPE biu_http_requests_total counter/)
+      assert.match(prom, /biu_http_requests_total\{method="GET",route="\/api\/items\/:id"\} 10/)
+      assert.match(prom, /biu_http_request_errors_total\{method="GET",route="\/api\/items\/:id",class="4xx"\} 2/)
+      assert.match(prom, /biu_http_request_errors_total\{method="GET",route="\/api\/items\/:id",class="5xx"\} 1/)
+      assert.match(prom, /# TYPE biu_http_request_duration_ms histogram/)
+      assert.match(prom, /biu_http_request_duration_ms_count\{method="GET",route="\/api\/items\/:id"\} 10/)
+      assert.match(prom, /biu_ws_connections_active 7/)
+
+      registry.reset()
+      assert.equal((await registry.snapshot()).http.totalRequests, 0)
     } finally {
       registry.dispose()
-      registry.dispose() // idempotent
-      assert.equal(registry.snapshot().eventLoopDelayMs.enabled, false)
     }
   })
 })
@@ -349,8 +302,9 @@ describe('HttpService observability integration', () => {
       const itemsMetric = snap.http.routes.find((r) => r.route === '/api/obs-items/:id')
       assert.ok(itemsMetric)
       assert.equal(itemsMetric.count, 3)
-      assert.equal(itemsMetric.status2xx, 3)
-      assert.ok(itemsMetric.latencyMs.p50 >= 0)
+      assert.equal(itemsMetric.errors4xx, 0)
+      assert.equal(itemsMetric.errors5xx, 0)
+      assert.ok(itemsMetric.avgMs >= 0)
 
       const failMetric = snap.http.routes.find((r) => r.route === '/api/obs-fail')
       assert.ok(failMetric)

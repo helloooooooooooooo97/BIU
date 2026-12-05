@@ -54,87 +54,64 @@ afterEach(() => {
 })
 
 describe('MetricsRegistry', () => {
-  test('renders Counter, Gauge, Histogram in Prometheus v0.0.4 text format with cardinality cap', () => {
+  test('uses native prom-client Counter, Gauge, Histogram and renders Prometheus v0.0.4 asynchronously', async () => {
     const reg = new MetricsRegistry()
-    const c = reg.counter('test_requests_total', 'Total test requests', { maxSeries: 3 })
+    const c = reg.counter('test_requests_total', 'Total test requests', ['route', 'note'])
     c.inc({ route: '/a', note: 'hello "world"\nline2' }, 2)
-    c.inc({ route: '/b' }, 1)
-    c.inc({ route: '/c' }, 1)
-    // Exceeds maxSeries=3 -> folds into overflow series
-    c.inc({ route: '/d' }, 5)
-    c.inc({ route: '/e' }, 7)
-
-    assert.equal(c.seriesCount(), 4) // 3 distinct + 1 overflow
-    assert.equal(c.total(), 16)
+    c.inc({ route: '/b', note: '' }, 1)
 
     const g = reg.gauge('test_active', 'Active items')
     g.set(42)
-    assert.equal(g.get(), 42)
 
-    const h = reg.histogram('test_latency_ms', 'Latency ms', [10, 50, 100])
-    for (const v of [5, 15, 25, 60, 120]) h.observe(v, { op: 'read' })
+    const h = reg.histogram('test_latency_ms', 'Latency ms', [10, 50, 100], ['op'])
+    for (const v of [5, 15, 25, 60, 120]) h.observe({ op: 'read' }, v)
 
-    const q = h.quantiles({ op: 'read' })
-    assert.equal(q.count, 5)
-    assert.equal(q.p50, 25)
-    assert.equal(q.max, 120)
-
-    const text = reg.renderPrometheus()
+    const text = await reg.renderPrometheus()
     assert.ok(text.includes('# HELP test_requests_total Total test requests'))
     assert.ok(text.includes('# TYPE test_requests_total counter'))
     assert.ok(text.includes('note="hello \\"world\\"\\nline2"'))
-    assert.ok(text.includes('overflow="true"'))
+    assert.ok(text.includes('test_active 42'))
     assert.ok(text.includes('# TYPE test_latency_ms histogram'))
-    assert.ok(text.includes('test_latency_ms_bucket{op="read",le="10"} 1'))
-    assert.ok(text.includes('test_latency_ms_bucket{op="read",le="50"} 3'))
-    assert.ok(text.includes('test_latency_ms_bucket{op="read",le="100"} 4'))
-    assert.ok(text.includes('test_latency_ms_bucket{op="read",le="+Inf"} 5'))
+    assert.ok(text.includes('test_latency_ms_bucket{le="10",op="read"} 1'))
+    assert.ok(text.includes('test_latency_ms_bucket{le="50",op="read"} 3'))
+    assert.ok(text.includes('test_latency_ms_bucket{le="100",op="read"} 4'))
+    assert.ok(text.includes('test_latency_ms_bucket{le="+Inf",op="read"} 5'))
     assert.ok(text.includes('test_latency_ms_count{op="read"} 5'))
     assert.ok(text.endsWith('\n'))
   })
 
-  test('isolates each MetricsRegistry from the global prom-client registry and supports collectDefaultMetrics + async metrics()', async () => {
+  test('isolates each MetricsRegistry from the global prom-client registry and supports collectDefaultMetrics + dynamic collectors', async () => {
     const regA = new MetricsRegistry({ collectDefaultMetrics: true })
     const regB = new MetricsRegistry()
 
-    const cA = regA.counter('isolated_counter_total', 'Counter in registry A')
-    const cB = regB.counter('isolated_counter_total', 'Counter in registry B')
+    const cA = regA.counter('isolated_counter_total', 'Counter in registry A', ['env'])
+    const cB = regB.counter('isolated_counter_total', 'Counter in registry B', ['env'])
     cA.inc({ env: 'a' }, 3)
     cB.inc({ env: 'b' }, 9)
-
-    // Dynamic label expansion on Histogram preserves prior bucket observations without duplicating series
-    const h = regB.histogram('dynamic_hist_ms', 'Dynamic histogram', [10, 50])
-    h.observe(5, { op: 'read' })
-    h.observe(25, { op: 'read', route: '/items' })
-    h.observe(40, { op: 'read' })
 
     // Neither registry pollutes prom-client's global default registry
     assert.equal(globalPromRegister.getMetricsAsArray().length, 0)
     assert.notEqual(regA.getPromRegistry(), regB.getPromRegistry())
 
-    const syncA = regA.renderPrometheus()
-    const asyncA = await regA.renderPrometheusAsync()
-    assert.ok(syncA.includes('isolated_counter_total{env="a"} 3'))
-    assert.ok(!syncA.includes('env="b"'))
-    assert.ok(syncA.includes('nodejs_heap_size_total_bytes'))
-    assert.ok(syncA.includes('nodejs_eventloop_lag_seconds'))
-    assert.ok(asyncA.includes('isolated_counter_total{env="a"} 3'))
-    assert.ok(asyncA.includes('nodejs_version_info'))
+    const outA = await regA.renderPrometheus()
+    assert.ok(outA.includes('isolated_counter_total{env="a"} 3'))
+    assert.ok(!outA.includes('env="b"'))
+    assert.ok(outA.includes('nodejs_heap_size_total_bytes'))
+    assert.ok(outA.includes('nodejs_eventloop_lag_seconds'))
+    assert.ok(outA.includes('nodejs_version_info'))
 
-    const syncB = regB.renderPrometheus()
-    assert.ok(syncB.includes('isolated_counter_total{env="b"} 9'))
-    assert.ok(!syncB.includes('env="a"'))
-    assert.ok(syncB.includes('dynamic_hist_ms_count{op="read"} 2'))
-    assert.ok(syncB.includes('dynamic_hist_ms_count{op="read",route="/items"} 1'))
+    const outB = await regB.renderPrometheus()
+    assert.ok(outB.includes('isolated_counter_total{env="b"} 9'))
+    assert.ok(!outB.includes('env="a"'))
 
     // Unregistering dynamic collectors cleans up stale prom-client gauges
     let active = true
     const unsub = regB.registerCollector('ephemeral', () =>
       active ? [{ name: 'ephemeral_gauge', help: 'Ephemeral gauge', value: 7 }] : [],
     )
-    assert.ok(regB.renderPrometheus().includes('ephemeral_gauge 7'))
+    assert.ok((await regB.renderPrometheus()).includes('ephemeral_gauge 7'))
     active = false
-    assert.ok(!regB.renderPrometheus().includes('ephemeral_gauge'))
+    assert.ok(!(await regB.renderPrometheus()).includes('ephemeral_gauge'))
     unsub()
   })
 })
@@ -459,36 +436,16 @@ describe('ObservabilityService & HTTP routes', () => {
     assert.equal(snap.profiler.cpuProfiling, false)
     assert.ok(snap.profiler.heapSpaces.length > 0)
 
-    const prom = obs.renderPrometheusMetrics()
+    const prom = await obs.renderPrometheusMetrics()
     assert.ok(prom.includes('biu_http_requests_total'))
     assert.ok(prom.includes('biu_ws_connections 7'))
     assert.ok(prom.includes('biu_cache_entries{cache="test-cache"} 10'))
+    assert.ok(prom.includes('nodejs_heap_size_used_bytes'))
 
-    // Deduplicate event-loop monitor stalls within a single 5s monitor window
-    const collectorAny = obs.runtimeCollector as unknown as {
-      elMonitor: { count: number; max: number; percentile: (p: number) => number; reset: () => void } | null
-      checkEventLoopStall: () => void
-    }
-    const origMonitor = collectorAny.elMonitor
-    let resetCalls = 0
-    collectorAny.elMonitor = {
-      count: 10,
-      max: 250_000_000, // 250ms in ns
-      percentile: () => 20_000_000,
-      reset: () => {
-        resetCalls += 1
-      },
-    }
-    const beforeCount = obs.runtimeCollector.getStallSnapshots().length
-    collectorAny.checkEventLoopStall()
-    collectorAny.checkEventLoopStall()
-    obs.runtimeCollector.sampleTimeseries()
-    assert.equal(obs.runtimeCollector.getStallSnapshots().length, beforeCount + 1)
-    assert.equal(resetCalls, 1)
-    // Next window after reset can capture again
-    collectorAny.checkEventLoopStall()
-    assert.equal(obs.runtimeCollector.getStallSnapshots().length, beforeCount + 2)
-    collectorAny.elMonitor = origMonitor
+    // Event-loop stall threshold filter
+    assert.equal(obs.runtimeCollector.recordStallIfNeeded(10), null)
+    assert.ok(obs.runtimeCollector.recordStallIfNeeded(250))
+    assert.equal(obs.runtimeCollector.getStallSnapshots().length, 2)
 
     unsubGauge()
     unsubAgents()

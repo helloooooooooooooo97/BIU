@@ -82,7 +82,7 @@ describe('POST /api/ops/rum Web Vitals ingestion', () => {
       assert.equal(diag.rum.metrics.TTFB?.p75, 210)
       assert.ok(diag.rum.byRoute.some((r) => r.route === '/pages/:id' && r.count === 3))
 
-      const prom = obs.renderPrometheusMetrics()
+      const prom = await obs.renderPrometheusMetrics()
       assert.match(prom, /biu_rum_web_vital_count\{metric="LCP"\} 1/)
 
       obs.reset()

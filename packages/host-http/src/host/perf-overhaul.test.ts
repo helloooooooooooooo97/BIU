@@ -109,7 +109,6 @@ describe('host-http performance overhaul', () => {
       const obs = getObservabilityPort(ctx)!
 
       assert.equal(httpSvc.getMetricsRegistry().isDelegated(), true)
-      assert.equal(httpSvc.getMetricsRegistry().hasEventLoopMonitor(), false)
 
       httpSvc.route('GET', '/api/dedup-ping', (r) => r.send(200, { ok: true }), { scope: 'public' })
       await fetch(`http://127.0.0.1:${port}/api/dedup-ping`)

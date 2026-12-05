@@ -15,7 +15,7 @@ export interface HttpRouteRegistrar {
 
 export interface ObservabilityRouteTarget {
   getDiagnostics(window?: '5m' | '15m' | '60m'): DiagnosticsSnapshot
-  renderPrometheusMetrics(): string
+  renderPrometheusMetrics(): Promise<string>
   getTrace(traceId: string): SlowTraceRecord | undefined
   captureCpuProfile(durationSec?: number): Promise<Record<string, unknown>>
   isCpuProfiling(): boolean
@@ -155,9 +155,9 @@ export function registerObservabilityRoutes(
   http.route(
     'GET',
     '/metrics',
-    (route) => {
+    async (route) => {
       if (!authorizeMetricsRequest(ctx, route)) return
-      const payload = Buffer.from(obs.renderPrometheusMetrics(), 'utf8')
+      const payload = Buffer.from(await obs.renderPrometheusMetrics(), 'utf8')
       route.res.writeHead(200, {
         'content-type': 'text/plain; version=0.0.4; charset=utf-8',
         'content-length': String(payload.length),

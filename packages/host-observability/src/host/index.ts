@@ -1,5 +1,6 @@
 import v8 from 'node:v8'
 import { Service, type Context } from 'cordis'
+import type { Counter, Histogram } from 'prom-client'
 import { BoundedMap } from '@biu/biu-ui/cache'
 import { currentRequestWorkspaceId } from '@biu/host-plugin-loader/data-dir'
 import {
@@ -18,8 +19,6 @@ import {
   computePercentiles,
   round2,
   sanitizePrometheusName,
-  type CounterMetric,
-  type HistogramMetric,
 } from './metrics-registry.ts'
 import {
   SqlProfiler,
@@ -146,18 +145,18 @@ export class ObservabilityService extends Service implements ObservabilityPort {
   readonly profiler = new RuntimeProfiler()
   readonly runtimeCollector: RuntimeCollector
 
-  private readonly httpRequestsCounter: CounterMetric
-  private readonly httpDurationHistogram: HistogramMetric
-  private readonly sqlQueriesCounter: CounterMetric
-  private readonly sqlDurationHistogram: HistogramMetric
-  private readonly sqlBusyCounter: CounterMetric
-  private readonly wsEventsCounter: CounterMetric
-  private readonly llmRequestsCounter: CounterMetric
-  private readonly llmTtftHistogram: HistogramMetric
-  private readonly subprocessWaitHistogram: HistogramMetric
-  private readonly webTimeoutsCounter: CounterMetric
-  private readonly mcpCallsCounter: CounterMetric
-  private readonly rumVitalsHistogram: HistogramMetric
+  private readonly httpRequestsCounter: Counter<string>
+  private readonly httpDurationHistogram: Histogram<string>
+  private readonly sqlQueriesCounter: Counter<string>
+  private readonly sqlDurationHistogram: Histogram<string>
+  private readonly sqlBusyCounter: Counter<string>
+  private readonly wsEventsCounter: Counter<string>
+  private readonly llmRequestsCounter: Counter<string>
+  private readonly llmTtftHistogram: Histogram<string>
+  private readonly subprocessWaitHistogram: Histogram<string>
+  private readonly webTimeoutsCounter: Counter<string>
+  private readonly mcpCallsCounter: Counter<string>
+  private readonly rumVitalsHistogram: Histogram<string>
 
   private readonly httpRoutes = new BoundedMap<string, RouteAccumulator>(MAX_TRACKED_ROUTES)
   private readonly httpDurations = new RingBuffer<number>(512)
@@ -189,31 +188,30 @@ export class ObservabilityService extends Service implements ObservabilityPort {
   constructor(ctx: Context) {
     super(ctx, 'observability')
 
-    this.httpRequestsCounter = this.registry.counter('biu_http_requests_total', 'Total HTTP requests handled', {
-      labelNames: ['method', 'route', 'status', 'overflow'],
-    })
+    this.httpRequestsCounter = this.registry.counter('biu_http_requests_total', 'Total HTTP requests handled', [
+      'method',
+      'route',
+      'status',
+    ])
     this.httpDurationHistogram = this.registry.histogram(
       'biu_http_request_duration_ms',
       'HTTP request duration in milliseconds',
       HTTP_BUCKETS_MS,
-      { labelNames: ['method', 'route', 'overflow'] },
+      ['method', 'route'],
     )
-    this.sqlQueriesCounter = this.registry.counter('biu_sqlite_queries_total', 'Total SQLite queries executed', {
-      labelNames: ['op', 'status', 'overflow'],
-    })
+    this.sqlQueriesCounter = this.registry.counter('biu_sqlite_queries_total', 'Total SQLite queries executed', [
+      'op',
+      'status',
+    ])
     this.sqlDurationHistogram = this.registry.histogram(
       'biu_sqlite_query_duration_ms',
       'SQLite query duration in milliseconds',
       SQL_BUCKETS_MS,
-      { labelNames: ['op', 'overflow'] },
+      ['op'],
     )
     this.sqlBusyCounter = this.registry.counter('biu_sqlite_busy_total', 'Total SQLITE_BUSY errors')
-    this.wsEventsCounter = this.registry.counter('biu_ws_events_total', 'Total WebSocket events', {
-      labelNames: ['event', 'overflow'],
-    })
-    this.llmRequestsCounter = this.registry.counter('biu_llm_requests_total', 'Total LLM requests', {
-      labelNames: ['status', 'overflow'],
-    })
+    this.wsEventsCounter = this.registry.counter('biu_ws_events_total', 'Total WebSocket events', ['event'])
+    this.llmRequestsCounter = this.registry.counter('biu_llm_requests_total', 'Total LLM requests', ['status'])
     this.llmTtftHistogram = this.registry.histogram(
       'biu_llm_ttft_ms',
       'LLM time-to-first-token in milliseconds',
@@ -225,14 +223,12 @@ export class ObservabilityService extends Service implements ObservabilityPort {
       SUBPROCESS_WAIT_BUCKETS_MS,
     )
     this.webTimeoutsCounter = this.registry.counter('biu_web_timeouts_total', 'Total web fetch/curl timeouts')
-    this.mcpCallsCounter = this.registry.counter('biu_mcp_calls_total', 'Total MCP tool calls', {
-      labelNames: ['status', 'overflow'],
-    })
+    this.mcpCallsCounter = this.registry.counter('biu_mcp_calls_total', 'Total MCP tool calls', ['status'])
     this.rumVitalsHistogram = this.registry.histogram(
       'biu_rum_web_vital',
       'Frontend Real User Monitoring Web Vitals',
       RUM_LATENCY_BUCKETS_MS,
-      { labelNames: ['metric', 'overflow'] },
+      ['metric'],
     )
 
     this.runtimeCollector = new RuntimeCollector(
@@ -252,7 +248,7 @@ export class ObservabilityService extends Service implements ObservabilityPort {
           this.readGaugeValue(['agents.activeAgents', 'agents.active', 'agent.activeAgents', 'activeAgents'], 0),
         getSubprocessActive: () => this.readGaugeValue(['subprocess.active', 'subprocessActive'], 0),
       },
-      { registry: this.registry },
+      { promRegistry: this.registry.promRegistry },
     )
     this.runtimeCollector.enablePromDefaultMetrics()
 
@@ -286,7 +282,7 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     const outcome = this.sqlProfiler.record(ev, route)
 
     this.sqlQueriesCounter.inc({ op: ev.op, status: ev.errorCode ? 'error' : 'ok' })
-    this.sqlDurationHistogram.observe(outcome.durationMs, { op: ev.op })
+    this.sqlDurationHistogram.observe({ op: ev.op }, outcome.durationMs)
     if (outcome.isBusy) {
       this.sqlBusyCounter.inc()
     }
@@ -352,7 +348,7 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     acc.durations.push(totalMs)
 
     this.httpRequestsCounter.inc({ method, route: pattern, status: statusClass })
-    this.httpDurationHistogram.observe(totalMs, { method, route: pattern })
+    this.httpDurationHistogram.observe({ method, route: pattern }, totalMs)
 
     this.traceStore.recordHttpFinish(info)
 
@@ -442,9 +438,9 @@ export class ObservabilityService extends Service implements ObservabilityPort {
       bucket.samples.push(value)
 
       if (metric !== 'CLS') {
-        this.rumVitalsHistogram.observe(value, { metric })
+        this.rumVitalsHistogram.observe({ metric }, value)
       } else {
-        this.rumVitalsHistogram.observe(Math.round(value * 1000), { metric: 'CLS_x1000' })
+        this.rumVitalsHistogram.observe({ metric: 'CLS_x1000' }, Math.round(value * 1000))
       }
 
       if (sample.route) {
@@ -578,15 +574,6 @@ export class ObservabilityService extends Service implements ObservabilityPort {
   private collectDynamicPrometheusSamples() {
     const runtime = this.runtimeCollector.getRuntimeSnapshot()
     const samples: Array<{ name: string; help?: string; value: number; labels?: Record<string, string> }> = [
-      { name: 'biu_process_uptime_seconds', help: 'Process uptime in seconds', value: runtime.uptimeSec },
-      { name: 'biu_process_resident_memory_bytes', help: 'Resident memory size in bytes', value: runtime.memory.rssBytes },
-      { name: 'biu_nodejs_heap_used_bytes', help: 'V8 heap used bytes', value: runtime.memory.heapUsedBytes },
-      { name: 'biu_nodejs_heap_total_bytes', help: 'V8 heap total bytes', value: runtime.memory.heapTotalBytes },
-      { name: 'biu_nodejs_eventloop_lag_p50_ms', help: 'Event loop lag p50 in ms', value: runtime.eventLoop.p50Ms },
-      { name: 'biu_nodejs_eventloop_lag_p95_ms', help: 'Event loop lag p95 in ms', value: runtime.eventLoop.p95Ms },
-      { name: 'biu_nodejs_eventloop_lag_p99_ms', help: 'Event loop lag p99 in ms', value: runtime.eventLoop.p99Ms },
-      { name: 'biu_nodejs_eventloop_lag_max_ms', help: 'Event loop lag max in ms', value: runtime.eventLoop.maxMs },
-      { name: 'biu_libuv_queue_delay_p95_ms', help: 'libuv threadpool queue delay p95 in ms', value: runtime.libuvQueueMs.p95 },
       { name: 'biu_http_in_flight_requests', help: 'Currently in-flight HTTP requests', value: this.traceStore.getInFlightCount() },
       { name: 'biu_sqlite_pool_connections', help: 'Active shared SQLite pool connections', value: runtime.dbFiles.poolConnections },
       { name: 'biu_sqlite_pool_refs', help: 'Active shared SQLite handle references', value: runtime.dbFiles.poolRefs },
@@ -806,12 +793,8 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     }
   }
 
-  renderPrometheusMetrics(): string {
+  renderPrometheusMetrics(): Promise<string> {
     return this.registry.renderPrometheus()
-  }
-
-  renderPrometheusMetricsAsync(): Promise<string> {
-    return this.registry.renderPrometheusAsync()
   }
 
   getTrace(traceId: string): SlowTraceRecord | undefined {
