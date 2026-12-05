@@ -8,12 +8,53 @@ import { getAgentDispatchPort, getRealtimePort } from '@biu/host-plugin-loader/p
 import {
   RedisReplyError,
   RedisRespClient,
-  RespParser,
-  encodeRespCommand,
+  createRedisOptions,
   parseRedisUrl,
 } from './redis-client.ts'
 import * as redisRealtimePlugin from './redis-realtime.ts'
 import * as redisDispatchPlugin from './redis-agent-dispatch.ts'
+
+/** Minimal test-only RESP command reader for the local TCP mock Redis server. */
+class MockRespReader {
+  private buf: Buffer = Buffer.alloc(0)
+
+  feed(chunk: Buffer): string[][] {
+    this.buf = this.buf.length ? Buffer.concat([this.buf, chunk]) : chunk
+    const commands: string[][] = []
+    let offset = 0
+    while (offset < this.buf.length) {
+      const parsed = this.tryReadArray(offset)
+      if (!parsed) break
+      commands.push(parsed.args)
+      offset = parsed.nextOffset
+    }
+    this.buf = offset > 0 ? this.buf.subarray(offset) : this.buf
+    return commands
+  }
+
+  private tryReadArray(start: number): { args: string[]; nextOffset: number } | null {
+    const headerEnd = this.buf.indexOf('\r\n', start, 'ascii')
+    if (headerEnd === -1) return null
+    if (this.buf[start] !== 0x2a) {
+      // Inline command fallback
+      const line = this.buf.toString('utf8', start, headerEnd).trim()
+      return { args: line ? line.split(/\s+/) : [], nextOffset: headerEnd + 2 }
+    }
+    const count = Number(this.buf.toString('ascii', start + 1, headerEnd))
+    let cursor = headerEnd + 2
+    const args: string[] = []
+    for (let i = 0; i < count; i += 1) {
+      const lenEnd = this.buf.indexOf('\r\n', cursor, 'ascii')
+      if (lenEnd === -1) return null
+      const len = Number(this.buf.toString('ascii', cursor + 1, lenEnd))
+      const dataStart = lenEnd + 2
+      if (this.buf.length < dataStart + len + 2) return null
+      args.push(this.buf.toString('utf8', dataStart, dataStart + len))
+      cursor = dataStart + len + 2
+    }
+    return { args, nextOffset: cursor }
+  }
+}
 
 function encodeSimpleString(s: string): Buffer {
   return Buffer.from(`+${s}\r\n`, 'utf8')
@@ -130,7 +171,7 @@ async function startMockRedisServer(opts: MockRedisOptions = {}) {
 
   const server = net.createServer((socket) => {
     sockets.add(socket)
-    const parser = new RespParser()
+    const reader = new MockRespReader()
     let authed = !opts.password
     const sockChannels = new Set<string>()
 
@@ -150,10 +191,9 @@ async function startMockRedisServer(opts: MockRedisOptions = {}) {
 
     socket.on('data', (chunk) => {
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-      const frames = parser.feed(buf)
-      for (const frame of frames) {
-        if (!Array.isArray(frame) || frame.length === 0) continue
-        const args = frame.map((v) => String(v ?? ''))
+      const frames = reader.feed(buf)
+      for (const args of frames) {
+        if (args.length === 0) continue
         const cmd = args[0]!.toUpperCase()
 
         if (cmd === 'AUTH') {
@@ -395,41 +435,30 @@ afterEach(async () => {
   }
 })
 
-test('RespParser handles fragmented TCP chunks, nested arrays, multibyte UTF-8, nulls, and errors', () => {
-  const parser = new RespParser()
+test('RedisRespClient handles fragmented TCP chunks, multibyte UTF-8, nulls, errors, and TLS option mapping', async () => {
+  const server = await startMockRedisServer({ fragmentWrites: true })
+  cleanups.push(() => server.close())
+
+  const client = new RedisRespClient({
+    url: server.url,
+    keepAliveIntervalMs: 0,
+  })
+  cleanups.push(() => client.close())
+
   const utf8 = '你好 BIU 🚀'
-  const combined = Buffer.concat([
-    encodeSimpleString('OK'),
-    encodeInteger(42),
-    encodeError('ERR boom'),
-    encodeBulkString(null),
-    encodeBulkString(utf8),
-    encodeArray([
-      encodeBulkString('message'),
-      encodeArray([encodeInteger(1), encodeBulkString(utf8)]),
-      encodeArray(null),
-      encodeArray([]),
-    ]),
-  ])
+  assert.equal(await client.command(['SET', 'utf8-key', utf8]), 'OK')
+  assert.equal(await client.command(['GET', 'utf8-key']), utf8)
+  assert.equal(await client.command(['GET', 'missing-key']), null)
+  assert.equal(await client.command(['DEL', 'utf8-key']), 1)
+  await assert.rejects(() => client.command(['NO_SUCH_CMD']), RedisReplyError)
 
-  // Feed 1 byte at a time to exercise every partial boundary
-  const parsed = []
-  for (let i = 0; i < combined.length; i += 1) {
-    parsed.push(...parser.feed(combined.subarray(i, i + 1)))
-  }
-
-  assert.equal(parsed.length, 6)
-  assert.equal(parsed[0], 'OK')
-  assert.equal(parsed[1], 42)
-  assert.ok(parsed[2] instanceof RedisReplyError)
-  assert.equal((parsed[2] as RedisReplyError).message, 'ERR boom')
-  assert.equal(parsed[3], null)
-  assert.equal(parsed[4], utf8)
-  assert.deepEqual(parsed[5], ['message', [1, utf8], null, []])
-
-  // Command encoder verifies UTF-8 byte length
-  const encoded = encodeRespCommand(['SET', 'k', utf8])
-  assert.ok(encoded.toString('utf8').includes(`$${Buffer.byteLength(utf8, 'utf8')}\r\n${utf8}\r\n`))
+  const tlsOpts = createRedisOptions({ url: 'rediss://alice:p%40ss@cache.internal:6379/3?rejectUnauthorized=false' })
+  assert.equal(tlsOpts.host, 'cache.internal')
+  assert.equal(tlsOpts.port, 6379)
+  assert.equal(tlsOpts.username, 'alice')
+  assert.equal(tlsOpts.password, 'p@ss')
+  assert.equal(tlsOpts.db, 3)
+  assert.deepEqual(tlsOpts.tls, { rejectUnauthorized: false, servername: 'cache.internal' })
 })
 
 test('parseRedisUrl parses redis://, rediss://, auth credentials, and DB index', () => {

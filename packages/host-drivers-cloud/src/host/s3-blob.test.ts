@@ -7,7 +7,7 @@ import { Context } from 'cordis'
 import { hashedAssetName, hashedAssetRel } from '@biu/host-plugin-loader'
 import { getBlobPort } from '@biu/host-plugin-loader/ports'
 import * as s3Plugin from './s3-blob.ts'
-import { createPresignedGetUrl, encodeRfc3986, parseListObjectsV2Xml } from './s3-blob.ts'
+import { createPresignedGetUrl, encodeRfc3986, signAwsV4Request } from './s3-blob.ts'
 
 interface StoredObject {
   body: Buffer
@@ -441,18 +441,58 @@ test('S3BlobDriver generates valid SigV4 presigned GET URLs, supports ticket & C
   assert.equal(mock.counts.total, totalBefore403 + 1, '403 must not retry')
 })
 
-test('parseListObjectsV2Xml decodes XML entities and pagination markers', () => {
-  const xml = `<?xml version="1.0" encoding="UTF-8"?>
-    <ListBucketResult>
-      <IsTruncated>true</IsTruncated>
-      <NextContinuationToken>tok&amp;2</NextContinuationToken>
-      <Contents><Key>biu/a &amp; b.txt</Key></Contents>
-      <Contents><Key>biu/quote&apos;s.txt</Key></Contents>
-    </ListBucketResult>`
-  const parsed = parseListObjectsV2Xml(xml)
-  assert.deepEqual(parsed, {
-    keys: ['biu/a & b.txt', "biu/quote's.txt"],
-    isTruncated: true,
-    nextContinuationToken: 'tok&2',
+test('S3BlobDriver decodes XML entities in ListObjectsV2 responses and supports standalone signAwsV4Request', async () => {
+  const mock = await startMockS3Server({
+    bucket: 'biu-xml',
+    region: 'us-east-1',
+    accessKeyId: 'AKIA_XML',
+    secretAccessKey: 'SECRET_XML_KEY',
+    listPageSize: 1,
   })
+  cleanups.push(() => mock.close())
+
+  const cfg: s3Plugin.S3BlobConfig = {
+    bucket: 'biu-xml',
+    endpoint: mock.endpoint,
+    region: 'us-east-1',
+    accessKeyId: 'AKIA_XML',
+    secretAccessKey: 'SECRET_XML_KEY',
+    prefix: 'biu/',
+    forcePathStyle: true,
+  }
+  const ctx = new Context()
+  await ctx.plugin(s3Plugin, cfg)
+  cleanups.push(() => ctx.fiber.dispose())
+
+  const blob = getBlobPort(ctx) as unknown as s3Plugin.S3BlobDriver
+  await blob.put('a & b.txt', '1')
+  await blob.put("quote's.txt", '2')
+  const listed = await blob.list()
+  assert.deepEqual(listed, ['a & b.txt', "quote's.txt"])
+
+  // Verify standalone signAwsV4Request via aws4 passes SigV4 verification against mock S3
+  const signed = signAwsV4Request({
+    config: s3Plugin.resolveS3Config(cfg),
+    method: 'GET',
+    objectKey: 'biu/a & b.txt',
+  })
+  const res = await fetch(signed.url, { method: 'GET', headers: signed.headers })
+  assert.equal(res.status, 200)
+  assert.equal(await res.text(), '1')
+
+  // Verify custom fetchImpl injection works end-to-end through S3Client requestHandler
+  let customFetchCalls = 0
+  const ctxCustom = new Context()
+  await ctxCustom.plugin(s3Plugin, {
+    ...cfg,
+    fetchImpl: async (input, init) => {
+      customFetchCalls += 1
+      return globalThis.fetch(input, init)
+    },
+  })
+  cleanups.push(() => ctxCustom.fiber.dispose())
+  const customBlob = getBlobPort(ctxCustom) as unknown as s3Plugin.S3BlobDriver
+  await customBlob.put('via-custom-fetch.txt', 'hello fetch')
+  assert.equal((await customBlob.get('via-custom-fetch.txt'))?.toString('utf8'), 'hello fetch')
+  assert.ok(customFetchCalls >= 2)
 })

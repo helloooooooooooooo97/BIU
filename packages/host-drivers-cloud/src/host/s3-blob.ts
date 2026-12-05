@@ -1,5 +1,16 @@
-import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { basename } from 'node:path'
+import { Readable } from 'node:stream'
+import {
+  DeleteObjectCommand,
+  GetObjectCommand,
+  HeadObjectCommand,
+  ListObjectsV2Command,
+  PutObjectCommand,
+  S3Client,
+  type S3ClientConfig,
+} from '@aws-sdk/client-s3'
+import aws4 from 'aws4'
 import { Service, type Context } from 'cordis'
 import {
   contentAddressHash,
@@ -16,7 +27,6 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 30_000
 const DEFAULT_MAX_RETRIES = 2
 const DEFAULT_RETRY_BASE_MS = 150
 const MAX_LIST_PAGES = 1000
-const EMPTY_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
 
 export interface S3BlobConfig {
   bucket?: string
@@ -175,22 +185,6 @@ function encodeKeyPath(key: string): string {
   return key.split('/').map((seg) => encodeRfc3986(seg)).join('/')
 }
 
-function sha256Hex(data: Buffer | string): string {
-  return createHash('sha256').update(data).digest('hex')
-}
-
-function hmacSha256(key: Buffer | string, data: string): Buffer {
-  return createHmac('sha256', key).update(data, 'utf8').digest()
-}
-
-function formatAmzDate(date: Date): { amzDate: string; dateStamp: string } {
-  const iso = date.toISOString().replace(/[:-]|\.\d{3}/g, '')
-  return {
-    amzDate: iso,
-    dateStamp: iso.slice(0, 8),
-  }
-}
-
 function buildS3Target(
   cfg: Pick<ResolvedS3Config, 'bucket' | 'endpoint' | 'region' | 'forcePathStyle'>,
   objectKey: string,
@@ -246,13 +240,6 @@ function buildCanonicalQueryString(params: Record<string, string>): string {
     .join('&')
 }
 
-function deriveSigningKey(secretAccessKey: string, dateStamp: string, region: string, service = 's3'): Buffer {
-  const kDate = hmacSha256(`AWS4${secretAccessKey}`, dateStamp)
-  const kRegion = hmacSha256(kDate, region)
-  const kService = hmacSha256(kRegion, service)
-  return hmacSha256(kService, 'aws4_request')
-}
-
 export interface SignedS3Request {
   url: string
   headers: Record<string, string>
@@ -273,63 +260,50 @@ export function signAwsV4Request(input: {
   const { config, method, objectKey } = input
   const target = buildS3Target(config, objectKey)
   const canonicalQuery = input.query ? buildCanonicalQueryString(input.query) : ''
-  const url = canonicalQuery
-    ? `${target.origin}${target.canonicalUri}?${canonicalQuery}`
-    : `${target.origin}${target.canonicalUri}`
+  const path = canonicalQuery ? `${target.canonicalUri}?${canonicalQuery}` : target.canonicalUri
 
-  const payloadHash = input.body && input.body.length > 0 ? sha256Hex(input.body) : EMPTY_SHA256
-  const { amzDate, dateStamp } = formatAmzDate(input.now ?? new Date())
-
-  const headerMap = new Map<string, string>()
-  headerMap.set('host', target.host)
-  headerMap.set('x-amz-content-sha256', payloadHash)
-  headerMap.set('x-amz-date', amzDate)
-  if (config.sessionToken) {
-    headerMap.set('x-amz-security-token', config.sessionToken)
-  }
+  const reqHeaders: Record<string, string> = {}
   if (input.headers) {
     for (const [k, v] of Object.entries(input.headers)) {
-      if (v === undefined) continue
-      headerMap.set(k.toLowerCase(), v.trim().replace(/\s+/g, ' '))
+      if (v !== undefined) reqHeaders[k] = v
     }
   }
+  if (input.now) {
+    reqHeaders['X-Amz-Date'] = input.now.toISOString().replace(/[:-]|\.\d{3}/g, '')
+  }
 
-  const sortedKeys = [...headerMap.keys()].sort()
-  const canonicalHeaders = sortedKeys.map((k) => `${k}:${headerMap.get(k)!}\n`).join('')
-  const signedHeaders = sortedKeys.join(';')
-
-  const canonicalRequest = [
-    method.toUpperCase(),
-    target.canonicalUri,
-    canonicalQuery,
-    canonicalHeaders,
-    signedHeaders,
-    payloadHash,
-  ].join('\n')
-
-  const credentialScope = `${dateStamp}/${config.region}/s3/aws4_request`
-  const stringToSign = [
-    'AWS4-HMAC-SHA256',
-    amzDate,
-    credentialScope,
-    sha256Hex(canonicalRequest),
-  ].join('\n')
-
-  const signingKey = deriveSigningKey(config.secretAccessKey, dateStamp, config.region, 's3')
-  const signature = createHmac('sha256', signingKey).update(stringToSign, 'utf8').digest('hex')
+  const signed = aws4.sign(
+    {
+      service: 's3',
+      region: config.region,
+      host: target.host,
+      path,
+      method: method.toUpperCase(),
+      headers: reqHeaders,
+      ...(input.body && input.body.length > 0 ? { body: input.body } : {}),
+    },
+    {
+      accessKeyId: config.accessKeyId,
+      secretAccessKey: config.secretAccessKey,
+      ...(config.sessionToken ? { sessionToken: config.sessionToken } : {}),
+    },
+  )
 
   const outHeaders: Record<string, string> = {}
-  for (const [k, v] of headerMap) {
-    if (k === 'host') continue
-    outHeaders[k] = v
+  for (const [k, v] of Object.entries(signed.headers ?? {})) {
+    const lower = k.toLowerCase()
+    if (lower === 'host' || v === undefined) continue
+    outHeaders[lower] = String(v)
   }
-  outHeaders.authorization = `AWS4-HMAC-SHA256 Credential=${config.accessKeyId}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`
 
-  return { url, headers: outHeaders }
+  return {
+    url: `${target.origin}${signed.path ?? path}`,
+    headers: outHeaders,
+  }
 }
 
 /**
- * Generates an AWS Signature V4 presigned GET URL for an S3 object key.
+ * Generates an AWS Signature V4 presigned GET URL for an S3 object key via `aws4`.
  * Compatible with AWS S3, MinIO, Aliyun OSS, Tencent COS, and Cloudflare R2.
  */
 export function createPresignedGetUrl(
@@ -355,126 +329,156 @@ function buildPresignedGetUrlForFullKey(
 ): string {
   const expires = Math.max(1, Math.min(Math.floor(ttlSec), MAX_PRESIGN_TTL_SEC))
   const target = buildS3Target(cfg, fullKey)
-  const { amzDate, dateStamp } = formatAmzDate(now)
-  const credentialScope = `${dateStamp}/${cfg.region}/s3/aws4_request`
-
-  const queryParams: Record<string, string> = {
-    'X-Amz-Algorithm': 'AWS4-HMAC-SHA256',
-    'X-Amz-Credential': `${cfg.accessKeyId}/${credentialScope}`,
-    'X-Amz-Date': amzDate,
-    'X-Amz-Expires': String(expires),
-    'X-Amz-SignedHeaders': 'host',
-  }
-  if (cfg.sessionToken) {
-    queryParams['X-Amz-Security-Token'] = cfg.sessionToken
-  }
-
-  const canonicalQuery = buildCanonicalQueryString(queryParams)
-  const canonicalHeaders = `host:${target.host}\n`
-  const canonicalRequest = [
-    'GET',
-    target.canonicalUri,
-    canonicalQuery,
-    canonicalHeaders,
-    'host',
-    'UNSIGNED-PAYLOAD',
-  ].join('\n')
-
-  const stringToSign = [
-    'AWS4-HMAC-SHA256',
-    amzDate,
-    credentialScope,
-    sha256Hex(canonicalRequest),
-  ].join('\n')
-
-  const signingKey = deriveSigningKey(cfg.secretAccessKey, dateStamp, cfg.region, 's3')
-  const signature = createHmac('sha256', signingKey).update(stringToSign, 'utf8').digest('hex')
-
-  return `${target.origin}${target.canonicalUri}?${canonicalQuery}&X-Amz-Signature=${signature}`
+  const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '')
+  const signed = aws4.sign(
+    {
+      service: 's3',
+      region: cfg.region,
+      host: target.host,
+      path: `${target.canonicalUri}?X-Amz-Expires=${expires}&X-Amz-Date=${amzDate}`,
+      method: 'GET',
+      signQuery: true,
+    },
+    {
+      accessKeyId: cfg.accessKeyId,
+      secretAccessKey: cfg.secretAccessKey,
+      ...(cfg.sessionToken ? { sessionToken: cfg.sessionToken } : {}),
+    },
+  )
+  return `${target.origin}${signed.path}`
 }
 
-function decodeXmlEntities(text: string): string {
-  return text.replace(/&(#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|apos);/g, (full, entity: string) => {
-    switch (entity) {
-      case 'amp': return '&'
-      case 'lt': return '<'
-      case 'gt': return '>'
-      case 'quot': return '"'
-      case 'apos': return "'"
-      default: {
-        if (entity.startsWith('#x')) {
-          const code = Number.parseInt(entity.slice(2), 16)
-          return Number.isFinite(code) ? String.fromCodePoint(code) : full
-        }
-        if (entity.startsWith('#')) {
-          const code = Number.parseInt(entity.slice(1), 10)
-          return Number.isFinite(code) ? String.fromCodePoint(code) : full
-        }
-        return full
-      }
-    }
-  })
-}
-
-export function parseListObjectsV2Xml(xml: string): {
-  keys: string[]
-  isTruncated: boolean
-  nextContinuationToken?: string
-} {
-  const keys: string[] = []
-  const contentsRe = /<Contents\b[^>]*>([\s\S]*?)<\/Contents>/g
-  let contentMatch: RegExpExecArray | null
-  while ((contentMatch = contentsRe.exec(xml)) !== null) {
-    const keyMatch = /<Key>([\s\S]*?)<\/Key>/.exec(contentMatch[1]!)
-    if (keyMatch?.[1] !== undefined) {
-      keys.push(decodeXmlEntities(keyMatch[1]))
-    }
-  }
-  const truncatedMatch = /<IsTruncated>\s*(true|false)\s*<\/IsTruncated>/i.exec(xml)
-  const isTruncated = truncatedMatch ? truncatedMatch[1]!.toLowerCase() === 'true' : false
-  const tokenMatch = /<NextContinuationToken>([\s\S]*?)<\/NextContinuationToken>/.exec(xml)
-  const nextContinuationToken = tokenMatch?.[1] ? decodeXmlEntities(tokenMatch[1].trim()) : undefined
-
-  return { keys, isTruncated, nextContinuationToken }
-}
-
-function cleanEtag(raw: string | null): string | undefined {
+function cleanEtag(raw: string | null | undefined): string | undefined {
   if (!raw) return undefined
   const trimmed = raw.trim().replace(/^W\//, '').replace(/^"+|"+$/g, '')
   return trimmed || undefined
 }
 
-function isRetryableStatus(status: number): boolean {
-  return status === 429 || (status >= 500 && status <= 599)
+function getHttpStatus(error: unknown): number | undefined {
+  const status = (error as { $metadata?: { httpStatusCode?: number } })?.$metadata?.httpStatusCode
+  return typeof status === 'number' ? status : undefined
 }
 
-function computeRetryDelayMs(baseMs: number, attempt: number, retryAfterHeader: string | null): number {
-  if (retryAfterHeader) {
-    const sec = Number(retryAfterHeader.trim())
-    if (Number.isFinite(sec) && sec > 0 && sec <= 30) {
-      return Math.floor(sec * 1000)
-    }
+function isNotFoundError(error: unknown): boolean {
+  if (getHttpStatus(error) === 404) return true
+  const err = error as { name?: string; Code?: string } | undefined
+  return err?.name === 'NoSuchKey' || err?.name === 'NotFound' || err?.Code === 'NoSuchKey' || err?.Code === 'NotFound'
+}
+
+function formatS3Error(method: string, objectKey: string, error: unknown): Error {
+  const status = getHttpStatus(error)
+  const msg = error instanceof Error ? error.message : String(error)
+  if (status !== undefined) {
+    return new Error(`S3 ${method} ${objectKey || '/'} failed with HTTP ${status}${msg ? `: ${msg}` : ''}`, {
+      cause: error,
+    })
   }
-  const exp = baseMs * 2 ** attempt
-  const jitter = Math.floor(Math.random() * Math.max(10, Math.floor(exp * 0.5)))
-  return exp + jitter
+  return error instanceof Error ? error : new Error(msg)
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms)
-    timer.unref?.()
-  })
+interface SmithyHttpRequest {
+  protocol: string
+  hostname: string
+  port?: number
+  path: string
+  query?: Record<string, string | string[] | null>
+  method: string
+  headers: Record<string, string>
+  body?: unknown
+}
+
+function createFetchRequestHandler(fetchImpl: typeof fetch): NonNullable<S3ClientConfig['requestHandler']> {
+  return {
+    async handle(request: SmithyHttpRequest, options?: { abortSignal?: AbortSignal }) {
+      const portPart = request.port ? `:${request.port}` : ''
+      const queryEntries: string[] = []
+      if (request.query) {
+        for (const [k, v] of Object.entries(request.query)) {
+          if (v === null || v === undefined) continue
+          if (Array.isArray(v)) {
+            for (const item of v) queryEntries.push(`${encodeRfc3986(k)}=${encodeRfc3986(item)}`)
+          } else {
+            queryEntries.push(`${encodeRfc3986(k)}=${encodeRfc3986(v)}`)
+          }
+        }
+      }
+      const qs = queryEntries.length > 0 ? `?${queryEntries.join('&')}` : ''
+      const url = `${request.protocol}//${request.hostname}${portPart}${request.path}${qs}`
+
+      const headers: Record<string, string> = {}
+      for (const [k, v] of Object.entries(request.headers ?? {})) {
+        if (k.toLowerCase() === 'host') continue
+        headers[k] = v
+      }
+
+      const method = request.method.toUpperCase()
+      const hasBody = method !== 'GET' && method !== 'HEAD' && request.body !== undefined
+      const body: BodyInit | undefined = hasBody
+        ? Buffer.isBuffer(request.body) || request.body instanceof Uint8Array
+          ? new Uint8Array(request.body)
+          : String(request.body)
+        : undefined
+
+      const res = await fetchImpl(url, {
+        method,
+        headers,
+        body,
+        signal: options?.abortSignal,
+      })
+
+      const resHeaders: Record<string, string> = {}
+      res.headers.forEach((value, key) => {
+        resHeaders[key.toLowerCase()] = value
+      })
+
+      const resBuf = Buffer.from(await res.arrayBuffer())
+      return {
+        response: {
+          statusCode: res.status,
+          reason: res.statusText,
+          headers: resHeaders,
+          body: Readable.from([resBuf]),
+        },
+      }
+    },
+  } as NonNullable<S3ClientConfig['requestHandler']>
 }
 
 export class S3BlobDriver extends Service implements BlobStorePort {
   readonly driver = 's3'
   private readonly cfg: ResolvedS3Config
+  private readonly s3: S3Client
   private fallbackProcessSecret: Buffer | null = null
 
   constructor(ctx: Context, config?: S3BlobConfig) {
     super(ctx, 'blob')
     this.cfg = resolveS3Config(config)
+    this.s3 = new S3Client({
+      region: this.cfg.region,
+      ...(this.cfg.endpoint ? { endpoint: this.cfg.endpoint } : {}),
+      forcePathStyle: this.cfg.forcePathStyle,
+      ...(this.cfg.accessKeyId || this.cfg.secretAccessKey
+        ? {
+            credentials: {
+              accessKeyId: this.cfg.accessKeyId,
+              secretAccessKey: this.cfg.secretAccessKey,
+              ...(this.cfg.sessionToken ? { sessionToken: this.cfg.sessionToken } : {}),
+            },
+          }
+        : {}),
+      maxAttempts: this.cfg.maxRetries + 1,
+      requestChecksumCalculation: 'WHEN_REQUIRED',
+      responseChecksumValidation: 'WHEN_REQUIRED',
+      ...(this.cfg.fetchImpl !== globalThis.fetch
+        ? { requestHandler: createFetchRequestHandler(this.cfg.fetchImpl) }
+        : {}),
+    })
+
+    ctx.effect(() => {
+      return () => {
+        this.s3.destroy()
+      }
+    }, 'driver-blob-s3.dispose')
   }
 
   private toFullKey(relKey: string): string {
@@ -501,61 +505,8 @@ export class S3BlobDriver extends Service implements BlobStorePort {
       .digest('base64url')
   }
 
-  private async sendRequest(input: {
-    method: string
-    objectKey: string
-    query?: Record<string, string>
-    headers?: Record<string, string>
-    body?: Buffer
-    allowNotFound?: boolean
-  }): Promise<Response> {
-    let lastError: unknown
-    for (let attempt = 0; attempt <= this.cfg.maxRetries; attempt += 1) {
-      const signed = signAwsV4Request({
-        config: this.cfg,
-        method: input.method,
-        objectKey: input.objectKey,
-        query: input.query,
-        headers: input.headers,
-        body: input.body,
-      })
-
-      try {
-        const res = await this.cfg.fetchImpl(signed.url, {
-          method: input.method,
-          headers: signed.headers,
-          body: input.body ? new Uint8Array(input.body) : undefined,
-          signal: AbortSignal.timeout(this.cfg.requestTimeoutMs),
-        })
-
-        if (res.ok || (input.allowNotFound && res.status === 404)) {
-          return res
-        }
-
-        if (isRetryableStatus(res.status) && attempt < this.cfg.maxRetries) {
-          // Drain body to allow keep-alive socket reuse
-          await res.arrayBuffer().catch(() => undefined)
-          const delay = computeRetryDelayMs(this.cfg.retryBaseDelayMs, attempt, res.headers.get('retry-after'))
-          await sleep(delay)
-          continue
-        }
-
-        const errText = await res.text().catch(() => '')
-        const snippet = errText.replace(/\s+/g, ' ').trim().slice(0, 240)
-        throw new Error(
-          `S3 ${input.method} ${input.objectKey || '/'} failed with HTTP ${res.status}${snippet ? `: ${snippet}` : ''}`,
-        )
-      } catch (error) {
-        lastError = error
-        const isHttpFailure = error instanceof Error && error.message.startsWith('S3 ')
-        if (isHttpFailure || attempt >= this.cfg.maxRetries) {
-          throw error
-        }
-        const delay = computeRetryDelayMs(this.cfg.retryBaseDelayMs, attempt, null)
-        await sleep(delay)
-      }
-    }
-    throw lastError instanceof Error ? lastError : new Error(String(lastError))
+  private sendOptions() {
+    return { abortSignal: AbortSignal.timeout(this.cfg.requestTimeoutMs) }
   }
 
   async put(
@@ -565,68 +516,90 @@ export class S3BlobDriver extends Service implements BlobStorePort {
   ): Promise<BlobObjectMeta> {
     const relKey = normalizeBlobKey(key)
     const buf = toBufferView(data)
+    const fullKey = this.toFullKey(relKey)
     const contentType = opts?.contentType || 'application/octet-stream'
-    const res = await this.sendRequest({
-      method: 'PUT',
-      objectKey: this.toFullKey(relKey),
-      headers: {
-        'content-type': contentType,
-      },
-      body: buf,
-    })
-    await res.arrayBuffer().catch(() => undefined)
-    return {
-      key: relKey,
-      size: buf.length,
-      contentType: opts?.contentType,
-      etag: cleanEtag(res.headers.get('etag')) || contentAddressHash(buf),
-      updatedAt: Date.now(),
+    try {
+      const res = await this.s3.send(
+        new PutObjectCommand({
+          Bucket: this.cfg.bucket,
+          Key: fullKey,
+          Body: buf,
+          ContentType: contentType,
+        }),
+        this.sendOptions(),
+      )
+      return {
+        key: relKey,
+        size: buf.length,
+        contentType: opts?.contentType,
+        etag: cleanEtag(res.ETag) || contentAddressHash(buf),
+        updatedAt: Date.now(),
+      }
+    } catch (error) {
+      throw formatS3Error('PUT', fullKey, error)
     }
   }
 
   async get(key: string): Promise<Buffer | null> {
     const relKey = normalizeBlobKey(key)
-    const res = await this.sendRequest({
-      method: 'GET',
-      objectKey: this.toFullKey(relKey),
-      allowNotFound: true,
-    })
-    if (res.status === 404) {
-      await res.arrayBuffer().catch(() => undefined)
-      return null
+    const fullKey = this.toFullKey(relKey)
+    try {
+      const res = await this.s3.send(
+        new GetObjectCommand({
+          Bucket: this.cfg.bucket,
+          Key: fullKey,
+        }),
+        this.sendOptions(),
+      )
+      if (!res.Body) return Buffer.alloc(0)
+      const bytes = await res.Body.transformToByteArray()
+      return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    } catch (error) {
+      if (isNotFoundError(error)) return null
+      throw formatS3Error('GET', fullKey, error)
     }
-    return Buffer.from(await res.arrayBuffer())
   }
 
   async head(key: string): Promise<BlobObjectMeta | null> {
     const relKey = normalizeBlobKey(key)
-    const res = await this.sendRequest({
-      method: 'HEAD',
-      objectKey: this.toFullKey(relKey),
-      allowNotFound: true,
-    })
-    if (res.status === 404) return null
-    const sizeRaw = Number(res.headers.get('content-length') ?? 0)
-    const lastModRaw = res.headers.get('last-modified')
-    const parsedTime = lastModRaw ? Date.parse(lastModRaw) : Number.NaN
-    return {
-      key: relKey,
-      size: Number.isFinite(sizeRaw) ? sizeRaw : 0,
-      contentType: res.headers.get('content-type') || undefined,
-      etag: cleanEtag(res.headers.get('etag')),
-      updatedAt: Number.isFinite(parsedTime) ? parsedTime : undefined,
+    const fullKey = this.toFullKey(relKey)
+    try {
+      const res = await this.s3.send(
+        new HeadObjectCommand({
+          Bucket: this.cfg.bucket,
+          Key: fullKey,
+        }),
+        this.sendOptions(),
+      )
+      return {
+        key: relKey,
+        size: typeof res.ContentLength === 'number' && Number.isFinite(res.ContentLength) ? res.ContentLength : 0,
+        contentType: res.ContentType || undefined,
+        etag: cleanEtag(res.ETag),
+        updatedAt: res.LastModified ? res.LastModified.getTime() : undefined,
+      }
+    } catch (error) {
+      if (isNotFoundError(error)) return null
+      throw formatS3Error('HEAD', fullKey, error)
     }
   }
 
   async delete(key: string): Promise<boolean> {
     const relKey = normalizeBlobKey(key)
-    const res = await this.sendRequest({
-      method: 'DELETE',
-      objectKey: this.toFullKey(relKey),
-      allowNotFound: true,
-    })
-    await res.arrayBuffer().catch(() => undefined)
-    return res.status !== 404
+    const fullKey = this.toFullKey(relKey)
+    try {
+      await this.s3.send(
+        new DeleteObjectCommand({
+          Bucket: this.cfg.bucket,
+          Key: fullKey,
+        }),
+        this.sendOptions(),
+      )
+      return true
+    } catch (error) {
+      if (isNotFoundError(error)) return false
+      throw formatS3Error('DELETE', fullKey, error)
+    }
   }
 
   async list(prefix = ''): Promise<string[]> {
@@ -636,28 +609,28 @@ export class S3BlobDriver extends Service implements BlobStorePort {
     let continuationToken: string | undefined
 
     for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
-      const query: Record<string, string> = {
-        'list-type': '2',
-        'max-keys': '1000',
+      try {
+        const res = await this.s3.send(
+          new ListObjectsV2Command({
+            Bucket: this.cfg.bucket,
+            MaxKeys: 1000,
+            ...(fullPrefix ? { Prefix: fullPrefix } : {}),
+            ...(continuationToken ? { ContinuationToken: continuationToken } : {}),
+          }),
+          this.sendOptions(),
+        )
+        for (const obj of res.Contents ?? []) {
+          if (!obj.Key) continue
+          const rel = this.stripPrefix(obj.Key)
+          if (rel) results.push(rel)
+        }
+        if (!res.IsTruncated || !res.NextContinuationToken) {
+          break
+        }
+        continuationToken = res.NextContinuationToken
+      } catch (error) {
+        throw formatS3Error('GET', '', error)
       }
-      if (fullPrefix) query.prefix = fullPrefix
-      if (continuationToken) query['continuation-token'] = continuationToken
-
-      const res = await this.sendRequest({
-        method: 'GET',
-        objectKey: '',
-        query,
-      })
-      const xml = await res.text()
-      const parsed = parseListObjectsV2Xml(xml)
-      for (const fullKey of parsed.keys) {
-        const rel = this.stripPrefix(fullKey)
-        if (rel) results.push(rel)
-      }
-      if (!parsed.isTruncated || !parsed.nextContinuationToken) {
-        break
-      }
-      continuationToken = parsed.nextContinuationToken
     }
 
     results.sort()
