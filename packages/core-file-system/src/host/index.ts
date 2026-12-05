@@ -928,13 +928,16 @@ export class DatabaseService extends Service implements Database {
     const withTag = !need || need.tag || need.shareScope ? this.applyTagOverlay(spec, row, packs) : row
     const withPeople = !need || need.people ? this.applyPersonOverlay(spec, withTag) : withTag
     const withMeta = !need || need.meta ? this.applyMetaOverlay(spec, withPeople) : withPeople
-    if (isSystemCollection(spec.path) || isIndexCollection(spec.path) || isPersonalOnlyCollection(spec.path)) return withMeta
+    const maybeBanner = (target: DbRecord) => (need?.banner ? this.withBanner(spec, target) : target)
+    if (isSystemCollection(spec.path) || isIndexCollection(spec.path) || isPersonalOnlyCollection(spec.path)) {
+      return maybeBanner(withMeta)
+    }
     if (isBuiltinPluginRow(spec.path, row)) {
-      return {
+      return maybeBanner({
         ...withMeta,
         ...(!need || need.shareScope ? { shareScope: '共享' } : {}),
         ...(!need || need.shareRole ? { shareRole: '查看' } : {}),
-      }
+      })
     }
     const wantScope = !need || need.shareScope
     const wantRole = !need || need.shareRole
@@ -942,7 +945,7 @@ export class DatabaseService extends Service implements Database {
     const scopeTarget = wantScope ? resolveScopeTarget(spec.path, recordId, withMeta) : null
     const stored = scopeTarget ? this.access.ownershipOf(scopeTarget.collection, scopeTarget.id) : 'personal'
     const hasExternal = scopeTarget ? this.access.hasExternalAccess(scopeTarget.collection, scopeTarget.id) : false
-    return {
+    return maybeBanner({
       ...withMeta,
       ...(scopeTarget
         ? {
@@ -951,7 +954,7 @@ export class DatabaseService extends Service implements Database {
           }
         : {}),
       ...(wantRole ? { shareRole: this.access.shareRoleLabel(spec, withMeta) } : {}),
-    }
+    })
   }
 
   private withBanner(spec: CollectionSpec, row: DbRecord): DbRecord {

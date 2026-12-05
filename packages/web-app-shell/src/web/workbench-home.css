@@ -551,9 +551,11 @@
 }
 
 .workbench-home-recent-cover {
+  position: relative;
   height: 44px;
   width: 100%;
   flex: none;
+  overflow: hidden;
   background: var(--biu-color-bg-muted);
 }
 
@@ -563,6 +565,25 @@
 
 .workbench-home-recent-cover.is-session {
   background: color-mix(in srgb, var(--biu-color-ink-blue) 8%, var(--biu-color-bg-muted));
+}
+
+.workbench-home-recent-cover-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+}
+
+.workbench-home-recent-cover-frame {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  pointer-events: none;
+  background: transparent;
 }
 
 .workbench-home-recent-body {
@@ -575,6 +596,8 @@
 }
 
 .workbench-home-recent-icon {
+  position: relative;
+  z-index: 1;
   display: grid;
   place-items: center;
   width: 28px;

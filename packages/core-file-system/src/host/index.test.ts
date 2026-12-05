@@ -4390,3 +4390,49 @@ test('collections can opt into optional builtin fields by individual key, featur
   assert.equal(overrideStat.schema.contentField, 'content')
   assert.equal(overrideStat.caps.includes('content'), true)
 })
+
+test('db.list includes banner only when explicitly requested via columns', async () => {
+  const ctx = new Context()
+  const db = new DatabaseService(ctx)
+  const rows = [{ id: 'p-banner', title: '带封面页', createdAt: 100, updatedAt: 200 }]
+  db.register({
+    id: 'pages',
+    path: '/pages',
+    records: { update: true, create: false, delete: false },
+    schema: {
+      labelField: 'title',
+      builtins: ['appearance'],
+      fields: {
+        ...REQUIRED_RECORD_FIELDS,
+        title: { type: 'string', writable: true },
+      },
+    },
+    list: () => [...rows],
+    get: (id) => rows.find((r) => r.id === id) ?? null,
+    update: (id, patch) => {
+      const target = rows.find((r) => r.id === id)!
+      Object.assign(target, patch)
+      return { ...target }
+    },
+  })
+
+  await db.update('/pages/p-banner', {
+    banner: { kind: 'image', url: '/api/db/file/home-cover.png', positionY: 35 },
+  })
+
+  const defaultList = await db.list('/pages')
+  assert.equal(defaultList.kind, 'collection')
+  if (defaultList.kind !== 'collection') return
+  assert.equal('banner' in (defaultList.items[0] ?? {}), false)
+
+  const withBannerList = await db.list('/pages', undefined, {
+    columns: ['id', 'title', 'banner', 'updatedAt'],
+  })
+  assert.equal(withBannerList.kind, 'collection')
+  if (withBannerList.kind !== 'collection') return
+  assert.deepEqual(withBannerList.items[0]?.banner, {
+    kind: 'image',
+    url: '/api/db/file/home-cover.png',
+    positionY: 35,
+  })
+})
