@@ -1,16 +1,61 @@
 import { Context } from 'cordis'
 import './types.ts'
 import './style.css'
-import { installGlobalWorkspaceTransport, syncWorkspaceEndpoint } from '@biu/biu-ui/workspace-transport'
+import { apiFetch } from '@biu/biu-ui/api-client'
+import { registerWorkspaceCache } from '@biu/biu-ui/cache'
+import { getWorkspaceEndpoint, installGlobalWorkspaceTransport, syncWorkspaceEndpoint } from '@biu/biu-ui/workspace-transport'
 import { isChunkLoadError, reloadForChunkError } from '@biu/biu-ui/render-boundary'
 import { markPerfEnd, markPerfStart, startPerfRum } from '@biu/biu-ui/perf-rum'
 import { readStorageString } from '@biu/biu-ui/client-storage'
+import { isStorageAvailable, readAccountToken, readActiveWorkspaceId } from '@biu/biu-ui/storage'
 import { applyStoredTheme } from '@biu/web-app-shell/theme'
 import { parseSharePath } from '../packages/core-file-system/src/share-snapshot.ts'
 import { DEFAULT_PAGE_PREFS, parsePagePrefs } from '../packages/core-file-system/src/shared/page-prefs.ts'
 import { seedHomeSessionFetches } from '../packages/web-session-view/src/web/session-seed.ts'
 import { seedChannelFetches } from '../packages/core-chat/src/web/channel-seed.ts'
 import { webRuntimeLoaders } from 'virtual:cordis-web-runtime'
+
+const SNAPSHOT_SEED_KEY = Symbol.for('biu.snapshotSeed')
+const SNAPSHOT_SEED_MAX_AGE_MS = 15_000
+
+type SnapshotSeedEntry = {
+  scopeKey: string
+  createdAt: number
+  promise: Promise<Response | null>
+}
+
+registerWorkspaceCache('web-snapshot-boot-seed', () => {
+  delete (globalThis as Record<symbol, unknown>)[SNAPSHOT_SEED_KEY]
+})
+
+/** 入口在插件图加载前并行预取 /api/snapshot，由 @biu/web-snapshot 消费，省去冷启动一整轮 RTT。 */
+export function seedSnapshotFetch() {
+  if (typeof window === 'undefined') return
+  const preview = new URLSearchParams(window.location?.search ?? '').get('landingPreview') === '1'
+  const hasToken = !isStorageAvailable('local') || Boolean(readAccountToken())
+  if (!hasToken && !preview) return
+  const ep = getWorkspaceEndpoint()
+  const ws = ep.workspaceId || readActiveWorkspaceId()
+  const scopeKey = `${ep.mode}|${ep.origin}|${ws}`
+  const bag = globalThis as Record<symbol, SnapshotSeedEntry | undefined>
+  const existing = bag[SNAPSHOT_SEED_KEY]
+  const now = Date.now()
+  if (existing && existing.scopeKey === scopeKey && now - existing.createdAt <= SNAPSHOT_SEED_MAX_AGE_MS) {
+    return
+  }
+  const headers: Record<string, string> = {}
+  if (!preview) {
+    try {
+      if (ws) headers['x-biu-workspace-id'] = ws
+      const token = readAccountToken()
+      if (token) headers.authorization = `Bearer ${token}`
+    } catch {
+      /* ignore */
+    }
+  }
+  const promise = apiFetch('/api/snapshot', { headers }).catch(() => null)
+  bag[SNAPSHOT_SEED_KEY] = { scopeKey, createdAt: now, promise }
+}
 
 function isShareHref(pathname = window.location.pathname) {
   return Boolean(parseSharePath(pathname))
@@ -52,6 +97,7 @@ if (typeof window !== 'undefined') {
 if (!isShareHref()) {
   installGlobalWorkspaceTransport()
   void syncWorkspaceEndpoint()
+  seedSnapshotFetch()
   seedHomeSessionFetches()
   seedChannelFetches()
 }

@@ -4,7 +4,9 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type ImgHTMLAttributes,
@@ -14,6 +16,8 @@ import { Button } from './button.tsx'
 import { cn } from './cn.ts'
 import { HeadlessDialog } from './headless-dialog.tsx'
 import { getWorkspaceEndpoint, resolveAssetUrl, subscribeWorkspaceEndpoint } from './workspace-transport.ts'
+
+const useIsomorphicLayoutEffect = typeof document !== 'undefined' ? useLayoutEffect : useEffect
 
 type PreviewCtx = {
   items: string[]
@@ -199,6 +203,8 @@ function ImageRoot({
   className,
   width,
   height,
+  loading = 'lazy',
+  decoding = 'async',
   preview = true,
   fallback,
   onClick,
@@ -210,13 +216,23 @@ function ImageRoot({
   const group = useContext(PreviewGroupContext)
   const workspaceEndpoint = useSyncExternalStore(subscribeWorkspaceEndpoint, getWorkspaceEndpoint, getWorkspaceEndpoint)
   const resolvedSrc = src && workspaceEndpoint ? resolveAssetUrl(src) : src
+  const imgRef = useRef<HTMLImageElement>(null)
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>(resolvedSrc ? 'loading' : 'error')
   const [soloOpen, setSoloOpen] = useState(false)
   const [zoomed, setZoomed] = useState(false)
   const canPreview = preview !== false
 
-  useEffect(() => {
-    setStatus(resolvedSrc ? 'loading' : 'error')
+  useIsomorphicLayoutEffect(() => {
+    if (!resolvedSrc) {
+      setStatus('error')
+      return
+    }
+    const img = imgRef.current
+    if (img && img.complete && img.naturalWidth > 0) {
+      setStatus('ready')
+      return
+    }
+    setStatus('loading')
   }, [resolvedSrc])
 
   useEffect(() => {
@@ -249,10 +265,13 @@ function ImageRoot({
       {resolvedSrc ? (
         <img
           {...rest}
+          ref={imgRef}
           src={resolvedSrc}
           alt={alt}
           width={width}
           height={height}
+          loading={loading}
+          decoding={decoding}
           className={cn('relative h-full w-full object-cover', status === 'ready' ? 'opacity-100' : 'opacity-0')}
           onLoad={() => setStatus('ready')}
           onError={() => setStatus('error')}

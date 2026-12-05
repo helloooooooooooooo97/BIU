@@ -5,9 +5,8 @@ import type { HostSlot } from './sandbox-syntax.ts'
 import type { SandboxCompileWorkerApi } from './sandbox-compile.worker.ts'
 import {
   buildSandboxFactory,
-  compileHostSource,
   type HostCompileResult,
-} from './sandbox-compile.ts'
+} from './sandbox-runtime.ts'
 
 const MAX_COMPILE_CACHE = 64
 const compileCache = new BoundedMap<string, HostCompileResult>(MAX_COMPILE_CACHE)
@@ -28,9 +27,39 @@ type WorkerHandle = {
   rejectError: (err: Error) => void
 }
 
+type MainThreadCompiler = (source: string, slot: HostSlot) => HostCompileResult
+
 let workerHandle: WorkerHandle | null = null
 let workerDisabled = false
 let workerFactory: (() => SandboxWorkerEndpoint) | null = null
+let mainThreadCompiler: MainThreadCompiler | null = null
+let mainThreadCompilerPromise: Promise<MainThreadCompiler> | null = null
+
+const SYNC_COMPILER_SYM = Symbol.for('biu.sandboxSyncHostCompiler')
+
+function getSyncFallbackCompiler(): MainThreadCompiler | null {
+  if (mainThreadCompiler) return mainThreadCompiler
+  if ((globalThis as { process?: { env?: { VITEST?: string } } }).process?.env?.VITEST) {
+    const registered = (globalThis as Record<symbol, unknown>)[SYNC_COMPILER_SYM]
+    if (typeof registered === 'function') {
+      mainThreadCompiler = registered as MainThreadCompiler
+      return mainThreadCompiler
+    }
+  }
+  return null
+}
+
+async function loadMainThreadCompiler(): Promise<MainThreadCompiler> {
+  const existing = getSyncFallbackCompiler()
+  if (existing) return existing
+  if (!mainThreadCompilerPromise) {
+    mainThreadCompilerPromise = import('./sandbox-compile.ts').then((mod) => {
+      mainThreadCompiler = mod.compileHostSource
+      return mod.compileHostSource
+    })
+  }
+  return mainThreadCompilerPromise
+}
 
 function cacheKey(source: string, slot: HostSlot): string {
   return `${slot}\0${source}`
@@ -101,7 +130,7 @@ export function peekCompiledHostSource(source: string, slot: HostSlot = 'Block')
  * 异步编译沙箱 JSX/TSX：
  * - 命中 LRU 缓存时 0ms 直接返回
  * - 浏览器支持 Web Worker 时在独立线程运行 Sucrase 转译，避免阻塞主线程输入与动画
- * - Worker 不可用（jsdom/SSR/CSP 限制）或异常时无缝降级为主线程同步编译
+ * - Worker 不可用（jsdom/SSR/CSP 限制）或异常时按需动态加载主线程编译器降级编译
  */
 export async function compileHostSourceAsync(
   source: string,
@@ -111,8 +140,9 @@ export async function compileHostSourceAsync(
   const hit = compileCache.get(key)
   if (hit) return hit
 
-  const fallback = (): HostCompileResult => {
-    const res = compileHostSource(source, slot)
+  const fallback = async (): Promise<HostCompileResult> => {
+    const compile = await loadMainThreadCompiler()
+    const res = compile(source, slot)
     compileCache.set(key, res)
     return res
   }
@@ -144,7 +174,7 @@ export async function compileHostSourceAsync(
 
 /**
  * React Hook：优先返回 LRU 缓存结果，后台通过 Web Worker 转译新源码并用 startTransition 平滑提交。
- * 在无 Worker 环境（Vitest / SSR）下同步返回，保持 100% 确定性。
+ * 在无 Worker 环境（Vitest / SSR）下若已就绪则同步返回，否则异步按需加载主线程编译器。
  */
 export function useCompiledHostSource(source: string, slot: HostSlot = 'Block'): HostCompileResult {
   const [state, setState] = useState<{ key: string; result: HostCompileResult }>(() => {
@@ -152,9 +182,12 @@ export function useCompiledHostSource(source: string, slot: HostSlot = 'Block'):
     const cached = compileCache.get(key)
     if (cached) return { key, result: cached }
     if (!workerFactory && typeof Worker !== 'function') {
-      const sync = compileHostSource(source, slot)
-      compileCache.set(key, sync)
-      return { key, result: sync }
+      const syncCompile = getSyncFallbackCompiler()
+      if (syncCompile) {
+        const sync = syncCompile(source, slot)
+        compileCache.set(key, sync)
+        return { key, result: sync }
+      }
     }
     return { key: '', result: { ok: false, error: '' } }
   })
@@ -183,11 +216,14 @@ export function useCompiledHostSource(source: string, slot: HostSlot = 'Block'):
 
   if (cachedNow) return cachedNow
   if (state.key === currentKey) return state.result
-  // 无 Worker 时在首帧同步算出，不闪烁
+  // 无 Worker 且主线程编译器已注册时首帧同步算出，不闪烁
   if (!workerFactory && typeof Worker !== 'function') {
-    const sync = compileHostSource(source, slot)
-    compileCache.set(currentKey, sync)
-    return sync
+    const syncCompile = getSyncFallbackCompiler()
+    if (syncCompile) {
+      const sync = syncCompile(source, slot)
+      compileCache.set(currentKey, sync)
+      return sync
+    }
   }
   // 源码变更编译中：继续展示上一份已编译预览避免闪烁
   return state.result

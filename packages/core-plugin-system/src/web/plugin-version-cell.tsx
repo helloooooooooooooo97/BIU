@@ -78,7 +78,7 @@ const STYLE_CSS = `
 .biu-pver-tag{display:inline-flex;align-items:center;padding:1px 6px;border-radius:999px;font-size:10.5px;border:var(--biu-stroke-width) solid var(--biu-color-border);color:var(--biu-color-text-muted)}
 .biu-pver-tag.is-accent{border-color:var(--biu-color-emphasis-border);color:var(--biu-color-emphasis);font-weight:600}
 .biu-pver-meta{font-size:10.5px;color:var(--biu-color-text-subtle);display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.biu-pver-code{font-family:var(--biu-font-mono,ui-monospace,SFMono-Regular,monospace);font-size:10.5px}
+.biu-pver-code{font-family:var(--font-mono,ui-monospace,SFMono-Regular,monospace);font-size:10.5px}
 .biu-pver-actions{display:inline-flex;align-items:center;gap:4px;flex-shrink:0}
 .biu-pver-btn{padding:3px 7px;border-radius:6px;border:var(--biu-stroke-width) solid var(--biu-color-border);background:transparent;color:var(--biu-color-text);font:inherit;font-size:11px;cursor:pointer;white-space:nowrap}
 .biu-pver-btn:hover:not(:disabled){background:var(--biu-color-bg-hover)}

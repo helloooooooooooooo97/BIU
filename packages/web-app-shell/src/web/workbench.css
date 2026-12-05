@@ -1,3 +1,4 @@
+@layer components {
 /* 右侧检查器 tab：选中态与顶栏收起检查器按钮相同，无底边指示条 */
 .inspector-tabs {
   display: flex;
@@ -1016,4 +1017,5 @@ html:not(.dark) .inspector-add-menu .inspector-catalog-item.is-active {
 html:not(.dark) .inspector-add-menu .inspector-catalog-item svg,
 html:not(.dark) .inspector-add-menu .inspector-catalog-item:hover svg {
   color: var(--biu-color-icon);
+}
 }

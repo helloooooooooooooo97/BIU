@@ -1,5 +1,5 @@
 import ReconnectingWebSocket from 'partysocket/ws'
-import { get as idbGet, set as idbSet } from 'idb-keyval'
+import { openDB, type IDBPDatabase } from 'idb'
 import { BoundedMap, registerWorkspaceCache } from '@biu/biu-ui/cache'
 import { isStorageAvailable, readAccountToken, readActiveWorkspaceId } from '@biu/biu-ui/storage'
 import { apiFetch } from '@biu/biu-ui/api-client'
@@ -7,7 +7,6 @@ import { onAppEvent } from '@biu/biu-ui/app-events'
 import { getWorkspaceEndpoint, resolveWorkspaceWsUrl, subscribeWorkspaceEndpoint } from '@biu/biu-ui/workspace-transport'
 import { useSyncExternalStore } from 'react'
 import { Service, type Context } from 'cordis'
-import { startMascotDance } from '@biu/public-mascot'
 
 export interface PluginRow {
   id: string
@@ -37,8 +36,88 @@ export interface Snapshot {
 }
 
 const empty: Snapshot = { seq: 0, plugins: [], collections: [] }
+const SNAPSHOT_IDB_NAME = 'keyval-store'
+const SNAPSHOT_IDB_STORE = 'keyval'
 const SNAPSHOT_IDB_PREFIX = 'biu:snapshot:v1:'
+const SNAPSHOT_SEED_KEY = Symbol.for('biu.snapshotSeed')
+const SNAPSHOT_SEED_MAX_AGE_MS = 15_000
 const MAX_TRACKED_WS_CURSORS = 32
+
+type SnapshotSeedEntry = {
+  scopeKey: string
+  createdAt: number
+  promise: Promise<Response | null>
+}
+
+let snapshotDbPromise: Promise<IDBPDatabase | null> | null = null
+
+function openSnapshotDb(): Promise<IDBPDatabase | null> {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null)
+  if (!snapshotDbPromise) {
+    snapshotDbPromise = openDB(SNAPSHOT_IDB_NAME, 1, {
+      upgrade(db) {
+        if (!db.objectStoreNames.contains(SNAPSHOT_IDB_STORE)) {
+          db.createObjectStore(SNAPSHOT_IDB_STORE)
+        }
+      },
+    }).catch(() => {
+      snapshotDbPromise = null
+      return null
+    })
+  }
+  return snapshotDbPromise
+}
+
+async function idbGet<T>(key: string): Promise<T | undefined> {
+  const db = await openSnapshotDb()
+  if (!db) return undefined
+  return (await db.get(SNAPSHOT_IDB_STORE, key)) as T | undefined
+}
+
+async function idbSet(key: string, value: unknown): Promise<void> {
+  const db = await openSnapshotDb()
+  if (!db) return
+  await db.put(SNAPSHOT_IDB_STORE, value, key)
+}
+
+function getSnapshotSeedBag(): Record<symbol, SnapshotSeedEntry | undefined> {
+  return globalThis as Record<symbol, SnapshotSeedEntry | undefined>
+}
+
+export function resetSnapshotSeed(): void {
+  delete getSnapshotSeedBag()[SNAPSHOT_SEED_KEY]
+}
+
+registerWorkspaceCache('web-snapshot-seed', resetSnapshotSeed)
+
+function currentSnapshotScopeKey(): string {
+  const ep = getWorkspaceEndpoint()
+  const ws = ep.workspaceId || readCurrentWorkspaceId()
+  return `${ep.mode}|${ep.origin}|${ws}`
+}
+
+export function seedSnapshotFetch(): void {
+  if (typeof window === 'undefined') return
+  if (!hasAccountToken() && !isLandingPreview()) return
+  const scopeKey = currentSnapshotScopeKey()
+  const bag = getSnapshotSeedBag()
+  const existing = bag[SNAPSHOT_SEED_KEY]
+  const now = Date.now()
+  if (existing && existing.scopeKey === scopeKey && now - existing.createdAt <= SNAPSHOT_SEED_MAX_AGE_MS) {
+    return
+  }
+  const promise = apiFetch('/api/snapshot', { headers: snapshotRequestHeaders() }).catch(() => null)
+  bag[SNAPSHOT_SEED_KEY] = { scopeKey, createdAt: now, promise }
+}
+
+function consumeSeededSnapshot(scopeKey: string): Promise<Response | null> | null {
+  const bag = getSnapshotSeedBag()
+  const entry = bag[SNAPSHOT_SEED_KEY]
+  delete bag[SNAPSHOT_SEED_KEY]
+  if (!entry || entry.scopeKey !== scopeKey) return null
+  if (Date.now() - entry.createdAt > SNAPSHOT_SEED_MAX_AGE_MS) return null
+  return entry.promise
+}
 
 async function readCachedSnapshot(scopeKey: string): Promise<Snapshot | null> {
   if (typeof indexedDB === 'undefined' || !scopeKey) return null
@@ -301,10 +380,12 @@ export class SnapshotService extends Service {
     if (this.authStopped || this.disposed) return false
     if (this.inflightPull) return this.inflightPull
     const gen = this.endpointGen
+    const scopeKey = this.currentScopeKey()
     let task: Promise<boolean> | null = null
     task = (async (): Promise<boolean> => {
       try {
-        const res = await apiFetch('/api/snapshot', { headers: snapshotRequestHeaders() })
+        const seeded = consumeSeededSnapshot(scopeKey)
+        const res = (seeded ? await seeded : null) ?? (await apiFetch('/api/snapshot', { headers: snapshotRequestHeaders() }))
         if (gen !== this.endpointGen || this.disposed) return false
         if (res.status === 401 || res.status === 403) {
           this.stopForAuth()
@@ -449,7 +530,11 @@ export class SnapshotService extends Service {
             | { action?: string; durationMs?: number; shape?: import('@biu/public-mascot').MascotDanceShape }
             | undefined
           if (payload?.action === 'dance') {
-            startMascotDance(payload.durationMs, payload.shape)
+            void import('@biu/public-mascot')
+              .then((mod) => {
+                mod.startMascotDance(payload.durationMs, payload.shape)
+              })
+              .catch(() => undefined)
           }
         }
         if (parsed.type === 'session') {
