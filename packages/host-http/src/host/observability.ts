@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { monitorEventLoopDelay, type IntervalHistogram } from 'node:perf_hooks'
+import type { ObservabilityPort } from '@biu/host-plugin-loader/ports'
 
 export const REQUEST_ID_HEADER = 'x-request-id'
 export const MAX_REQUEST_ID_LENGTH = 64
@@ -440,6 +441,7 @@ export class HostMetricsRegistry {
   private inFlight = 0
   private wsStatsProvider?: () => WsStatsSnapshot
   private eventLoopHistogram: IntervalHistogram | null = null
+  private delegatedObs: ObservabilityPort | null = null
   private disposed = false
 
   constructor(options: HostMetricsOptions = {}) {
@@ -455,6 +457,30 @@ export class HostMetricsRegistry {
       ;(histogram as IntervalHistogram & { unref?: () => void }).unref?.()
       this.eventLoopHistogram = histogram
     }
+  }
+
+  /**
+   * Delegate HTTP & event-loop metrics to the shared `ObservabilityService` when mounted,
+   * disabling our duplicate 20ms `monitorEventLoopDelay` timer and avoiding double-recording every HTTP request.
+   */
+  attachObservability(obs: ObservabilityPort | undefined): void {
+    this.delegatedObs = obs ?? null
+    if (obs && this.eventLoopHistogram) {
+      try {
+        this.eventLoopHistogram.disable()
+      } catch {
+        // Ignore disable errors during handoff.
+      }
+      this.eventLoopHistogram = null
+    }
+  }
+
+  isDelegated(): boolean {
+    return this.delegatedObs !== null
+  }
+
+  hasEventLoopMonitor(): boolean {
+    return this.eventLoopHistogram !== null && !this.disposed
   }
 
   setWsStatsProvider(provider: (() => WsStatsSnapshot) | undefined): void {
@@ -568,6 +594,55 @@ export class HostMetricsRegistry {
 
   snapshot(): HostMetricsSnapshot {
     const mem = process.memoryUsage()
+    if (this.delegatedObs) {
+      const diag = this.delegatedObs.getDiagnostics('15m')
+      const el = diag.runtime.eventLoop
+      const routes: RouteMetricsSnapshot[] = diag.http.routes.map((r) => ({
+        method: r.method,
+        route: r.pattern,
+        count: r.count,
+        status2xx: Math.max(0, r.count - r.errors),
+        status3xx: 0,
+        errors4xx: r.errors,
+        errors5xx: 0,
+        latencyMs: {
+          p50: r.p50Ms,
+          p95: r.p95Ms,
+          p99: r.p99Ms,
+          avg: r.p50Ms,
+          max: r.maxMs,
+        },
+      }))
+      return {
+        timestamp: new Date(diag.ts).toISOString(),
+        uptimeSeconds: roundMs(process.uptime()),
+        memoryBytes: {
+          rss: mem.rss,
+          heapUsed: mem.heapUsed,
+          heapTotal: mem.heapTotal,
+          external: mem.external,
+        },
+        eventLoopDelayMs: {
+          enabled: true,
+          min: 0,
+          mean: el.p50Ms,
+          max: el.maxMs,
+          p50: el.p50Ms,
+          p95: el.p95Ms,
+          p99: el.p99Ms,
+        },
+        ws: this.readWsStats(),
+        http: {
+          totalRequests: diag.http.totalRequests,
+          errors4xx: diag.http.error4xx,
+          errors5xx: diag.http.error5xx,
+          inFlight: diag.http.inFlight,
+          trackedRoutes: routes.length,
+          maxRoutes: this.maxRoutes,
+          routes,
+        },
+      }
+    }
     const routes: RouteMetricsSnapshot[] = []
     for (const bucket of this.routes.values()) {
       const q = bucket.reservoir.quantiles()

@@ -252,9 +252,14 @@ export class HttpService extends Service {
     },
   ) {
     super(ctx, 'http')
+    const initialObs = getObservabilityPort(ctx)
     this.metrics = new HostMetricsRegistry({
       getWsStats: () => this.getWsStats(),
+      enableEventLoopMonitor: !initialObs,
     })
+    if (initialObs) {
+      this.metrics.attachObservability(initialObs)
+    }
     this.router = new HttpRouter(this.metrics)
     this.wsHub = new HttpWsHub(
       ctx,
@@ -292,6 +297,7 @@ export class HttpService extends Service {
       if (!obs || obs === attachedObs) return
       detachObs?.()
       attachedObs = obs
+      this.metrics.attachObservability(obs)
       const disposers = [
         obs.registerGauge('ws', () => this.wsHub.getWsGaugeStats()),
         obs.registerCacheStat('http.canAccessPluginCache', () => this.router.getPluginAccessCacheStats()),
@@ -300,6 +306,7 @@ export class HttpService extends Service {
       ]
       detachObs = () => {
         for (const dispose of disposers) dispose()
+        this.metrics.attachObservability(undefined)
       }
     }
     ctx.effect(() => {
@@ -451,7 +458,10 @@ export class HttpService extends Service {
       ctx.on('session/event', (payload) => this.enqueueSessionEvent(payload))
       ctx.on('agent/status', (payload) => this.broadcast('agent', payload))
       ctx.on('agent/inbox', (payload) => this.broadcast('inbox', payload))
-      ctx.on(HUB_CHANGE, () => this.router.invalidatePluginAccessCache())
+      ctx.on(HUB_CHANGE, () => {
+        this.router.markRoutesDirty()
+        this.router.invalidatePluginAccessCache()
+      })
       ctx.on('tenant/revoked', (payload) => {
         this.disconnectTenantSockets(
           (meta) =>

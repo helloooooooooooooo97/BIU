@@ -1,5 +1,6 @@
 import { readFile, stat } from 'node:fs/promises'
 import { basename, isAbsolute, resolve } from 'node:path'
+import { LRUCache } from 'lru-cache'
 import { assetsRootPath, dataHome, dataPath, hashedAssetRel, isHashedAssetName } from '@biu/host-plugin-loader/data-dir'
 import type { BlobStorePort } from '@biu/host-plugin-loader/ports'
 import { messageEventSeqs, stampMessageSeqs, type LlmContentPart, type LlmMessage } from '@biu/host-llm'
@@ -18,33 +19,32 @@ interface CachedImageEntry {
   bytes: number
 }
 
-const imageDataUrlCache = new Map<string, CachedImageEntry>()
-let imageCacheBytes = 0
+const imageDataUrlCache = new LRUCache<string, CachedImageEntry>({
+  max: IMAGE_CACHE_MAX_ENTRIES,
+  maxSize: IMAGE_CACHE_MAX_BYTES,
+  sizeCalculation: (entry) => Math.max(1, entry.bytes),
+})
+const blobInstanceIds = new WeakMap<BlobStorePort, number>()
+let nextBlobInstanceId = 1
 let imageCacheHits = 0
 let imageCacheMisses = 0
 
-function deleteCachedImage(key: string) {
-  const existing = imageDataUrlCache.get(key)
-  if (!existing) return
-  imageDataUrlCache.delete(key)
-  imageCacheBytes = Math.max(0, imageCacheBytes - existing.bytes)
+function getBlobInstanceId(blob: BlobStorePort): number {
+  let id = blobInstanceIds.get(blob)
+  if (id === undefined) {
+    id = nextBlobInstanceId++
+    blobInstanceIds.set(blob, id)
+  }
+  return id
 }
 
 function putCachedImage(key: string, entry: CachedImageEntry) {
-  if (entry.bytes > IMAGE_CACHE_MAX_BYTES) return
-  deleteCachedImage(key)
+  if (entry.bytes <= 0 || entry.bytes > IMAGE_CACHE_MAX_BYTES) return
   imageDataUrlCache.set(key, entry)
-  imageCacheBytes += entry.bytes
-  while (imageDataUrlCache.size > IMAGE_CACHE_MAX_ENTRIES || imageCacheBytes > IMAGE_CACHE_MAX_BYTES) {
-    const oldest = imageDataUrlCache.keys().next().value
-    if (oldest === undefined || oldest === key) break
-    deleteCachedImage(oldest)
-  }
 }
 
 export function clearToolImageCache() {
   imageDataUrlCache.clear()
-  imageCacheBytes = 0
   imageCacheHits = 0
   imageCacheMisses = 0
 }
@@ -52,10 +52,33 @@ export function clearToolImageCache() {
 export function toolImageCacheStats() {
   return {
     entries: imageDataUrlCache.size,
-    bytes: imageCacheBytes,
+    bytes: imageDataUrlCache.calculatedSize,
     hits: imageCacheHits,
     misses: imageCacheMisses,
   }
+}
+
+async function readCachedBlobDataUrl(
+  cacheKey: string,
+  loader: () => Promise<Buffer | null>,
+): Promise<string | null> {
+  const hit = imageDataUrlCache.get(cacheKey)
+  if (hit) {
+    imageCacheHits += 1
+    return hit.url
+  }
+  imageCacheMisses += 1
+  const data = await loader()
+  if (!data || data.length === 0 || data.length > MAX_TOOL_IMAGE_BYTES) return null
+  const encoded = dataUrl('', data)
+  if (!encoded) return null
+  putCachedImage(cacheKey, {
+    url: encoded,
+    size: data.length,
+    mtimeMs: -1,
+    bytes: encoded.length,
+  })
+  return encoded
 }
 
 /** 按文件路径 + (mtimeMs, size) 缓存已 base64 编码的 data URL，避免多步 agent 循环每步重复读盘与编码。 */
@@ -64,17 +87,15 @@ async function readCachedFileDataUrl(fullPath: string): Promise<string | null> {
   try {
     info = await stat(fullPath)
   } catch {
-    deleteCachedImage(fullPath)
+    imageDataUrlCache.delete(fullPath)
     return null
   }
   if (!info.isFile() || info.size === 0 || info.size > MAX_TOOL_IMAGE_BYTES) {
-    deleteCachedImage(fullPath)
+    imageDataUrlCache.delete(fullPath)
     return null
   }
   const hit = imageDataUrlCache.get(fullPath)
   if (hit && hit.mtimeMs === info.mtimeMs && hit.size === info.size) {
-    imageDataUrlCache.delete(fullPath)
-    imageDataUrlCache.set(fullPath, hit)
     imageCacheHits += 1
     return hit.url
   }
@@ -83,12 +104,12 @@ async function readCachedFileDataUrl(fullPath: string): Promise<string | null> {
   try {
     data = await readFile(fullPath)
   } catch {
-    deleteCachedImage(fullPath)
+    imageDataUrlCache.delete(fullPath)
     return null
   }
   const encoded = dataUrl('', data)
   if (!encoded) {
-    deleteCachedImage(fullPath)
+    imageDataUrlCache.delete(fullPath)
     return null
   }
   putCachedImage(fullPath, {
@@ -220,15 +241,16 @@ async function readChannelUploadDataUrl(
   const safeFile = basename(fileId)
   if (!safeChannel || !safeFile || safeFile.includes('..') || safeFile.endsWith('.meta.json')) return null
   if (blob) {
-    try {
-      const data = await blob.get(`${safeChannel}/${safeFile}`, {
-        rootDir: dataPath(baseDir ?? dataHome(), 'channel-uploads'),
-      })
-      if (!data || data.length > MAX_TOOL_IMAGE_BYTES) return null
-      return dataUrl(artifactMime(fileId), data)
-    } catch {
-      return null
-    }
+    const cacheKey = `blob:${getBlobInstanceId(blob)}:ch:${baseDir ?? ''}:${safeChannel}/${safeFile}`
+    return readCachedBlobDataUrl(cacheKey, async () => {
+      try {
+        return await blob.get(`${safeChannel}/${safeFile}`, {
+          rootDir: dataPath(baseDir ?? dataHome(), 'channel-uploads'),
+        })
+      } catch {
+        return null
+      }
+    })
   }
   const full = dataPath(baseDir ?? dataHome(), 'channel-uploads', safeChannel, safeFile)
   return readCachedFileDataUrl(full)
@@ -239,20 +261,26 @@ async function readDbAssetDataUrl(name: string, baseDir?: string, blob?: BlobSto
   if (!file || file.includes('..')) return null
   const root = assetsRootPath(baseDir)
   if (blob) {
+    const bid = getBlobInstanceId(blob)
     if (isHashedAssetName(file)) {
+      const casKey = `blob:${bid}:cas:${file}`
+      const hashed = await readCachedBlobDataUrl(casKey, async () => {
+        try {
+          return await blob.getCas(file, { rootDir: resolve(root, 'hash') })
+        } catch {
+          return null
+        }
+      })
+      if (hashed) return hashed
+    }
+    const namedKey = `blob:${bid}:db:${root}:${file}`
+    return readCachedBlobDataUrl(namedKey, async () => {
       try {
-        const hashed = await blob.getCas(file, { rootDir: resolve(root, 'hash') })
-        if (hashed) return dataUrl(artifactMime(file), hashed)
+        return await blob.get(`name/${file}`, { rootDir: root })
       } catch {
-        /* try doc layout */
+        return null
       }
-    }
-    try {
-      const data = await blob.get(`name/${file}`, { rootDir: root })
-      return data ? dataUrl(artifactMime(file), data) : null
-    } catch {
-      return null
-    }
+    })
   }
   const candidates = [resolve(root, 'name', file)]
   if (isHashedAssetName(file)) {
@@ -282,8 +310,11 @@ async function readArtifactDataUrl(
   blob?: BlobStorePort,
 ): Promise<string | null> {
   if (blob) {
-    const file = await readArtifactFile(sessionId, name, baseDir, blob)
-    return file ? dataUrl(file.mime, file.data) : null
+    const cacheKey = `blob:${getBlobInstanceId(blob)}:art:${baseDir ?? ''}:${sessionId}:${name}`
+    return readCachedBlobDataUrl(cacheKey, async () => {
+      const file = await readArtifactFile(sessionId, name, baseDir, blob)
+      return file ? file.data : null
+    })
   }
   const full = resolveArtifactFile(sessionId, name, baseDir)
   if (!full) return null
