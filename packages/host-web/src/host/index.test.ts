@@ -328,3 +328,63 @@ test('web_search caps queries array length to MAX_SEARCH_QUERIES', async () => {
   assert.equal(seenQueries.length, MAX_SEARCH_QUERIES)
   assert.deepEqual(seenQueries, many.slice(0, MAX_SEARCH_QUERIES))
 })
+
+test('cheerio html parsing decodes full HTML5 entities, preserves block spacing, and handles real-world markup', () => {
+  assert.equal(
+    stripTags(
+      '<html><head><style>.a{color:red}</style><script>const x = "<p>nope</p>"</script></head>' +
+        '<body><!-- hidden comment --><noscript>nojs</noscript><template>tpl</template>' +
+        '<p>First &mdash; &copy; 2026 &#x1F680;</p><p>Second<br><b>Type</b>Script &hellip;</p></body></html>',
+    ),
+    'First — © 2026 🚀 Second TypeScript …',
+  )
+
+  const nestedDdg = `
+    <div class="results">
+      <div class="result">
+        <h2 class="result__title"><a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fa%3Fx%3D1%26y%3D2">Alpha &amp; Beta</a></h2>
+        <div class="result__snippet">Nested &ldquo;snippet&rdquo; text.</div>
+      </div>
+      <div class="result">
+        <h2 class="result__title"><a class="result__a" href="https://example.com/no-snippet">No Snippet</a></h2>
+      </div>
+    </div>`
+  const ddgHits = parseDuckDuckGoHtml(nestedDdg)
+  assert.equal(ddgHits.length, 2)
+  assert.equal(ddgHits[0]?.url, 'https://example.com/a?x=1&y=2')
+  assert.equal(ddgHits[0]?.title, 'Alpha & Beta')
+  assert.equal(ddgHits[0]?.snippet, 'Nested “snippet” text.')
+  assert.equal(ddgHits[1]?.title, 'No Snippet')
+  assert.equal(ddgHits[1]?.snippet, '')
+
+  const bingWithExtraClass = `
+    <ol id="b_results">
+      <li class="b_algo b_vtl_deeplinks">
+        <h2><a href='https://docs.example.com/guide?a=1&amp;b=2'>Guide &mdash; Intro</a></h2>
+        <div class="b_caption"><p>Learn <strong>Cheerio</strong> &copy; 2026</p></div>
+      </li>
+    </ol>`
+  const bingHits = parseBingHtml(bingWithExtraClass)
+  assert.equal(bingHits.length, 1)
+  assert.equal(bingHits[0]?.url, 'https://docs.example.com/guide?a=1&b=2')
+  assert.equal(bingHits[0]?.title, 'Guide — Intro')
+  assert.equal(bingHits[0]?.snippet, 'Learn Cheerio © 2026')
+
+  const imgs = extractPageImages(
+    `<html><head>
+      <meta content="https://cdn.example.com/og.png?w=800&amp;h=600" property="og:image">
+      <meta name="twitter:image" content="/tw.webp">
+    </head><body>
+      <img src="data:image/png;base64,AAAA">
+      <img src='/a.jpg?x=1&amp;y=2'>
+      <img src="https://cdn.example.com/og.png?w=800&amp;h=600">
+    </body></html>`,
+    'https://site.example.com/blog/post',
+    3,
+  )
+  assert.deepEqual(imgs, [
+    'https://cdn.example.com/og.png?w=800&h=600',
+    'https://site.example.com/tw.webp',
+    'https://site.example.com/a.jpg?x=1&y=2',
+  ])
+})
