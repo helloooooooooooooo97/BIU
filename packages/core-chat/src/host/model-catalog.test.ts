@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { test } from 'vitest'
-import { resolveChatCompletionsUrl, resolveAnthropicMessagesUrl } from '@biu/host-llm'
+import { resolveSdkBaseUrl } from '@biu/host-llm'
 import {
   LLM_ENDPOINT_PRESETS,
   LLM_MODEL_CATALOG,
@@ -13,27 +13,21 @@ import {
   applyModeToLlm,
 } from './model-catalog.ts'
 
-test('resolveChatCompletionsUrl uses defaults when baseUrl missing', () => {
-  assert.equal(resolveChatCompletionsUrl(undefined, 'deepseek'), 'https://api.deepseek.com/chat/completions')
-  assert.equal(resolveChatCompletionsUrl(undefined, 'openai'), 'https://api.openai.com/v1/chat/completions')
-})
-
-test('resolveChatCompletionsUrl appends path and accepts full URL', () => {
+test('resolveSdkBaseUrl normalizes default and custom provider URLs', () => {
+  assert.equal(resolveSdkBaseUrl({ provider: 'deepseek' }), 'https://api.deepseek.com')
+  assert.equal(resolveSdkBaseUrl({ provider: 'openai' }), 'https://api.openai.com/v1')
+  assert.equal(resolveSdkBaseUrl({ provider: 'anthropic' }), 'https://api.anthropic.com/v1')
   assert.equal(
-    resolveChatCompletionsUrl('https://api.closeai-asia.com/v1', 'openai'),
-    'https://api.closeai-asia.com/v1/chat/completions',
+    resolveSdkBaseUrl({ provider: 'openai', baseUrl: 'https://api.closeai-asia.com/v1' }),
+    'https://api.closeai-asia.com/v1',
   )
   assert.equal(
-    resolveChatCompletionsUrl('https://gate.example.com/v1/chat/completions/', 'openai'),
-    'https://gate.example.com/v1/chat/completions',
+    resolveSdkBaseUrl({ provider: 'openai', baseUrl: 'https://gate.example.com/v1/chat/completions/' }),
+    'https://gate.example.com/v1',
   )
-})
-
-test('resolveAnthropicMessagesUrl supports custom base', () => {
-  assert.equal(resolveAnthropicMessagesUrl(undefined), 'https://api.anthropic.com/v1/messages')
   assert.equal(
-    resolveAnthropicMessagesUrl('https://proxy.example.com/anthropic/v1'),
-    'https://proxy.example.com/anthropic/v1/messages',
+    resolveSdkBaseUrl({ provider: 'anthropic', baseUrl: 'https://proxy.example.com/anthropic/v1/messages' }),
+    'https://proxy.example.com/anthropic/v1',
   )
 })
 
