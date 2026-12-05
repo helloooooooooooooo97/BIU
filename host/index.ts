@@ -87,6 +87,30 @@ export function shouldAdoptPackedUserData(profile: HostProfile, online: boolean 
   return false
 }
 
+export function resolveDrainDelayMs(raw: string | undefined = process.env.BIU_DRAIN_DELAY_MS): number {
+  const clean = String(raw ?? '').trim()
+  if (!clean) return 0
+  const parsed = Number(clean)
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : 0
+}
+
+export function installUnhandledRejectionGuard(
+  ctx: Context,
+  proc: Pick<NodeJS.Process, 'on' | 'off'> = process,
+): () => void {
+  const onUnhandledRejection = (reason: unknown) => {
+    try {
+      ctx.logger('boot').error('unhandled promise rejection', reason)
+    } catch {
+      console.error('[boot] unhandled promise rejection', reason)
+    }
+  }
+  proc.on('unhandledRejection', onUnhandledRejection)
+  return () => {
+    proc.off('unhandledRejection', onUnhandledRejection)
+  }
+}
+
 function startHost() {
   loadBiuEnv()
   // Default libuv threadpool size before any async FS/crypto/zlib/DNS work initializes the pool.
@@ -104,6 +128,7 @@ function startHost() {
 
   const ctx = new Context()
   attachHostLoggerExporter(ctx)
+  installUnhandledRejectionGuard(ctx)
 
   let shuttingDown = false
   async function gracefulShutdown(signal: string) {
@@ -113,6 +138,7 @@ function startHost() {
     }
     shuttingDown = true
     const timeoutMs = Math.max(1_000, Number(process.env.BIU_SHUTDOWN_TIMEOUT_MS) || 10_000)
+    const drainDelayMs = resolveDrainDelayMs()
     const forceTimer = setTimeout(() => {
       ctx.logger('boot').warn(`graceful shutdown timed out after ${timeoutMs}ms (${signal}), forcing exit`)
       process.exit(1)
@@ -122,6 +148,16 @@ function startHost() {
     try {
       const http = ctx.get('http') as { beginDrain?: () => void } | undefined
       http?.beginDrain?.()
+      if (drainDelayMs > 0) {
+        const boundedDelay = Math.min(drainDelayMs, Math.max(0, timeoutMs - 500))
+        if (boundedDelay > 0) {
+          ctx.logger('boot').info(`waiting ${boundedDelay}ms drain delay before closing listeners`)
+          await new Promise<void>((resolve) => {
+            const delayTimer = setTimeout(resolve, boundedDelay)
+            delayTimer.unref?.()
+          })
+        }
+      }
       await ctx.fiber.dispose()
       closeAllSharedBiuConnections()
     } catch (error) {

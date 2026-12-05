@@ -139,6 +139,14 @@ export function rewriteLegacyAgentApi(pathname: string) {
   return pathname
 }
 
+function safeDecodeURIComponent(raw: string): string {
+  try {
+    return decodeURIComponent(raw)
+  } catch {
+    return ''
+  }
+}
+
 export function extractRequestTokens(req: IncomingMessage) {
   const authHeader = String(req.headers.authorization ?? '')
   const bearerToken = /^Bearer\s+(\S+)$/i.exec(authHeader)?.[1] ?? ''
@@ -147,11 +155,37 @@ export function extractRequestTokens(req: IncomingMessage) {
     .map((part) => part.trim())
   const encoded = parts.find((part) => part.startsWith('biu_account='))
   const legacyEncoded = parts.find((part) => part.startsWith('biu_legacy_account='))
-  const accountToken = encoded ? decodeURIComponent(encoded.slice('biu_account='.length)) : ''
-  const legacyToken = legacyEncoded ? decodeURIComponent(legacyEncoded.slice('biu_legacy_account='.length)) : ''
+  const accountToken = encoded ? safeDecodeURIComponent(encoded.slice('biu_account='.length)) : ''
+  const legacyToken = legacyEncoded ? safeDecodeURIComponent(legacyEncoded.slice('biu_legacy_account='.length)) : ''
   const cookieToken = accountToken || legacyToken
   const token = bearerToken || cookieToken
   return { bearerToken, accountToken, legacyToken, cookieToken, token }
+}
+
+function isEmbedFramablePath(pathname: string): boolean {
+  return pathname === '/embed' || pathname.startsWith('/embed/')
+}
+
+export function buildSecurityHeaders(pathname = '/'): Record<string, string> {
+  return {
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'strict-origin-when-cross-origin',
+    ...(isEmbedFramablePath(pathname) ? {} : { 'X-Frame-Options': 'SAMEORIGIN' }),
+  }
+}
+
+export function isSecureCookieRequest(req: IncomingMessage): boolean {
+  const forwardedProto = String(req.headers['x-forwarded-proto'] ?? '')
+    .split(',')[0]
+    ?.trim()
+    .toLowerCase()
+  if (forwardedProto === 'https') return true
+  if ((req.socket as { encrypted?: boolean } | undefined)?.encrypted === true) return true
+  return getRuntimePolicy().hostMode === 'cloud'
+}
+
+export function shouldSanitizeHttpError(): boolean {
+  return process.env.NODE_ENV === 'production' || getRuntimePolicy().hostMode === 'cloud'
 }
 
 export function buildCorsHeaders(origin: string | undefined): Record<string, string> {
@@ -445,7 +479,7 @@ export class HttpRouter {
         if (!result) continue
         const params: Record<string, string> = {}
         route.keys.forEach((key, i) => {
-          params[key] = decodeURIComponent(result[i + 1] ?? '')
+          params[key] = safeDecodeURIComponent(result[i + 1] ?? '')
         })
         return { route, params }
       }
@@ -458,7 +492,20 @@ export class HttpRouter {
   }
 
   async dispatch(ctx: Context, req: IncomingMessage, res: ServerResponse, shareOnly: boolean, publicDir: string) {
-    const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`)
+    let url: URL
+    try {
+      url = new URL(req.url ?? '/', 'http://localhost')
+    } catch {
+      if (!res.writableEnded && !res.destroyed) {
+        res.writeHead(400, {
+          'content-type': 'application/json; charset=utf-8',
+          ...buildSecurityHeaders('/'),
+          ...buildCorsHeaders(req.headers.origin),
+        })
+        res.end(JSON.stringify({ error: 'bad request' }))
+      }
+      return
+    }
     url.pathname = rewriteLegacyAgentApi(url.pathname)
     const method = (req.method ?? 'GET').toUpperCase() as Method
     const corsHeaders = buildCorsHeaders(req.headers.origin)
@@ -467,6 +514,9 @@ export class HttpRouter {
     const startedPerf = performance.now()
     if (!res.headersSent) {
       res.setHeader?.(REQUEST_ID_HEADER, requestId)
+      for (const [headerName, headerValue] of Object.entries(buildSecurityHeaders(url.pathname))) {
+        res.setHeader?.(headerName, headerValue)
+      }
     }
 
     let metricRoute = normalizeRoutePath(url.pathname)
@@ -601,7 +651,7 @@ export class HttpRouter {
           try {
             jsonText = JSON.stringify(payload) ?? 'null'
           } catch (error) {
-            jsonText = JSON.stringify({ error: String(error) })
+            jsonText = JSON.stringify({ error: shouldSanitizeHttpError() ? 'Internal Server Error' : String(error) })
           }
           const rawBuf = Buffer.from(jsonText, 'utf8')
           const contentType = 'application/json; charset=utf-8'
@@ -676,9 +726,10 @@ export class HttpRouter {
           }
         }
         if (accountId && legacyToken && !accountToken) {
+          const secureFlag = isSecureCookieRequest(req) ? '; Secure' : ''
           res.setHeader('set-cookie', [
-            `biu_account=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Strict`,
-            'biu_legacy_account=; Path=/; SameSite=Strict; Max-Age=0',
+            `biu_account=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Strict${secureFlag}`,
+            `biu_legacy_account=; Path=/; SameSite=Strict${secureFlag}; Max-Age=0`,
           ])
         }
         const hasAccountSystem = Boolean(accountStore?.accountByToken)
@@ -769,7 +820,9 @@ export class HttpRouter {
           if (!pendingSend && !res.headersSent) context.send(413, { error: error.message, maxBytes: error.maxBytes })
         } else {
           ctx.logger('http').error(error)
-          if (!pendingSend && !res.headersSent) context.send(500, { error: String(error) })
+          if (!pendingSend && !res.headersSent) {
+            context.send(500, { error: shouldSanitizeHttpError() ? 'Internal Server Error' : String(error) })
+          }
         }
         if (pendingSend) await pendingSend
       } finally {

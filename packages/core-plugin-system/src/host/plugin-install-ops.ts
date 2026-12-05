@@ -47,11 +47,15 @@ export async function writePluginPackAsset(
   data: string | Buffer | Uint8Array,
   opts?: { contentType?: string; blob?: BlobStorePort },
 ): Promise<void> {
+  const cleanStagingDir = String(stagingDir ?? '').trim()
+  if (!cleanStagingDir) {
+    throw new Error('stagingDir is required for writePluginPackAsset')
+  }
   if (opts?.blob) {
-    await opts.blob.put(relKey, data, { contentType: opts.contentType, rootDir: stagingDir })
+    await opts.blob.put(relKey, data, { contentType: opts.contentType, rootDir: cleanStagingDir })
     return
   }
-  const dest = join(stagingDir, relKey)
+  const dest = join(cleanStagingDir, relKey)
   await mkdir(dirname(dest), { recursive: true })
   await writeFile(dest, data)
 }
@@ -70,22 +74,32 @@ export async function copyReferencedPluginAssets(opts: {
       destDir: opts.destDir,
     })
   }
+  const cleanDestDir = String(opts.destDir ?? '').trim()
+  if (!cleanDestDir) {
+    throw new Error('destDir is required for copyReferencedPluginAssets')
+  }
   const blob = opts.blob
   const names = [...assetNamesFromMarkdown(opts.body)]
   let next = opts.body
   for (const name of names) {
     let bytes: Buffer | null = null
     if (isHashedAssetName(name)) {
-      bytes = await blob.getCas(name, { rootDir: join(opts.assetsDir, 'hash') })
+      bytes =
+        (await blob.getCas(name, { rootDir: join(opts.assetsDir, 'hash') })) ??
+        (await blob.getCas(name))
     }
     if (!bytes) {
-      bytes = await blob.get(`name/${name}`, { rootDir: opts.assetsDir })
+      bytes =
+        (await blob.get(`name/${name}`, { rootDir: opts.assetsDir })) ??
+        (await blob.get(`name/${name}`))
     }
     if (!bytes) {
-      bytes = await blob.get(name, { rootDir: opts.assetsDir })
+      bytes =
+        (await blob.get(name, { rootDir: opts.assetsDir })) ??
+        (await blob.get(name))
     }
     if (!bytes) throw new Error(`pack missing asset: ${name}`)
-    await blob.put(`assets/${name}`, bytes, { rootDir: opts.destDir })
+    await blob.put(`assets/${name}`, bytes, { rootDir: cleanDestDir })
     next = rewritePackedAssetName(next, name, `assets/${name}`)
   }
   return next

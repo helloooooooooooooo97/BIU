@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { writeFileSync } from 'node:fs'
+import { PassThrough } from 'node:stream'
+import type { ChildProcess } from 'node:child_process'
 import { afterEach, test } from 'vitest'
 import { runWithRequestWorkspace } from '@biu/host-plugin-loader/data-dir'
-import { assertHttpUrl, assertSafeHttpUrl, httpFetchProvider, isPrivateIp, webImageDir } from './http-fetch.ts'
+import { assertHttpUrl, assertSafeHttpUrl, httpFetchProvider, isPrivateIp, resolveSafeHttpUrl, webImageDir } from './http-fetch.ts'
+import { buildCurlResolveArg, createPinnedLookup, loadRaw } from './http.ts'
 import { WebError } from './types.ts'
 
 const originalOnline = process.env.BIU_ONLINE
@@ -146,4 +151,84 @@ test('webImageDir isolates fetched images per workspace in cloud mode and fails 
   assert.notEqual(dirA, dirB)
   assert.match(dirA, /workspaces\/ws-tenant-a$/)
   assert.match(dirB, /workspaces\/ws-tenant-b$/)
+})
+
+test('resolveSafeHttpUrl pins validated IP for curl (--resolve & --proto =http,https) and Node lookup to block DNS rebinding', async () => {
+  const resolvedV4 = await resolveSafeHttpUrl('https://public.example.com/page', async () => [
+    { address: '93.184.216.34', family: 4 },
+  ])
+  assert.equal(resolvedV4.hostname, 'public.example.com')
+  assert.equal(resolvedV4.port, 443)
+  assert.equal(resolvedV4.address, '93.184.216.34')
+  assert.equal(buildCurlResolveArg(resolvedV4), 'public.example.com:443:93.184.216.34')
+
+  const resolvedV6 = await resolveSafeHttpUrl('http://v6.example.com:8080/x', async () => [
+    { address: '2606:4700:4700::1111', family: 6 },
+  ])
+  assert.equal(buildCurlResolveArg(resolvedV6), 'v6.example.com:8080:[2606:4700:4700::1111]')
+  assert.equal(buildCurlResolveArg({ hostname: '93.184.216.34', port: 80, address: '93.184.216.34' }), null)
+
+  // createPinnedLookup serves ONLY the pinned IP for the validated hostname and rejects mismatches
+  const pinnedLookup = createPinnedLookup(resolvedV4)
+  await new Promise<void>((resolve, reject) => {
+    pinnedLookup('public.example.com', { all: false }, (err, address, family) => {
+      if (err) return reject(err)
+      assert.equal(address, '93.184.216.34')
+      assert.equal(family, 4)
+      resolve()
+    })
+  })
+  await new Promise<void>((resolve) => {
+    pinnedLookup('evil-rebind.example.com', { all: false }, (err) => {
+      assert.ok(err instanceof WebError)
+      assert.equal(err.code, 'WEB_BLOCKED_URL')
+      resolve()
+    })
+  })
+
+  // Exercise curl argv pinning across initial request + 302 redirect hop
+  process.env.BIU_ONLINE = '0'
+  const capturedArgvs: string[][] = []
+  const raw = await loadRaw('https://public.example.com/start', {
+    forceCurl: true,
+    resolvedTarget: resolvedV4,
+    validateUrl: async (nextUrl) =>
+      resolveSafeHttpUrl(nextUrl, async (host) =>
+        host === 'cdn.example.com' ? [{ address: '1.1.1.1', family: 4 }] : [{ address: '93.184.216.34', family: 4 }],
+      ),
+    spawnFn: (_cmd, argv) => {
+      capturedArgvs.push([...argv])
+      const proc = new EventEmitter() as ChildProcess
+      const stdout = new PassThrough()
+      const stderr = new PassThrough()
+      proc.stdout = stdout
+      proc.stderr = stderr
+      proc.kill = () => true
+      const outIdx = argv.indexOf('-o')
+      const outFile = outIdx >= 0 ? argv[outIdx + 1]! : ''
+      queueMicrotask(() => {
+        if (capturedArgvs.length === 1) {
+          if (outFile) writeFileSync(outFile, '')
+          stdout.end('302\ntext/html\nhttps://public.example.com/start\nhttps://cdn.example.com/final')
+        } else {
+          if (outFile) writeFileSync(outFile, '<html>pinned ok</html>')
+          stdout.end('200\ntext/html\nhttps://cdn.example.com/final\n')
+        }
+        stderr.end()
+        proc.emit('close', 0)
+      })
+      return proc
+    },
+  })
+
+  assert.equal(raw.status, 200)
+  assert.equal(raw.bytes.toString('utf8'), '<html>pinned ok</html>')
+  assert.equal(capturedArgvs.length, 2)
+  // First hop pins public.example.com:443:93.184.216.34 and locks --proto =http,https
+  assert.equal(capturedArgvs[0]![capturedArgvs[0]!.indexOf('--proto') + 1], '=http,https')
+  assert.equal(capturedArgvs[0]![capturedArgvs[0]!.indexOf('--proto-redir') + 1], '=http,https')
+  assert.equal(capturedArgvs[0]![capturedArgvs[0]!.indexOf('--resolve') + 1], 'public.example.com:443:93.184.216.34')
+  // Second hop pins cdn.example.com:443:1.1.1.1
+  assert.equal(capturedArgvs[1]![capturedArgvs[1]!.indexOf('--proto') + 1], '=http,https')
+  assert.equal(capturedArgvs[1]![capturedArgvs[1]!.indexOf('--resolve') + 1], 'cdn.example.com:443:1.1.1.1')
 })

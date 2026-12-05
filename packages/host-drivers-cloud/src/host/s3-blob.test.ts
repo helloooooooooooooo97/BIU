@@ -227,4 +227,72 @@ test('S3BlobDriver supports ticket signing, presigned GET URLs, CDN URLs, and co
   // Config validation
   assert.throws(() => s3Plugin.resolveS3Config({}, {}), /BIU_S3_BUCKET is required/)
   assert.throws(() => s3Plugin.resolveS3Config({ bucket: 'b', prefix: '../bad' }, {}), /invalid S3 prefix/)
+
+  // Fail-fast in cloud non-test mode when BIU_ASSET_SIGN_SECRET is unset
+  const prevOnline = process.env.BIU_ONLINE
+  try {
+    process.env.BIU_ONLINE = '1'
+    assert.throws(
+      () => s3Plugin.resolveS3Config({ bucket: 'b' }, {}),
+      /BIU_ASSET_SIGN_SECRET is required in cloud mode/,
+    )
+    assert.throws(
+      () => s3Plugin.assertS3AssetSignSecretConfigured({}, { hostMode: 'cloud' }),
+      /BIU_ASSET_SIGN_SECRET is required in cloud mode/,
+    )
+    assert.doesNotThrow(() => s3Plugin.resolveS3Config({ bucket: 'b' }, { BIU_ASSET_SIGN_SECRET: 's3cr3t' }))
+    assert.doesNotThrow(() => s3Plugin.resolveS3Config({ bucket: 'b' }, { VITEST: 'true' }))
+
+    process.env.BIU_ONLINE = '0'
+    assert.doesNotThrow(() => s3Plugin.resolveS3Config({ bucket: 'b' }, {}))
+  } finally {
+    if (prevOnline === undefined) delete process.env.BIU_ONLINE
+    else process.env.BIU_ONLINE = prevOnline
+  }
+})
+
+test('S3BlobDriver honors opts.rootDir to isolate plugin staging and CAS namespaces without clobbering global keys', async () => {
+  const mock = createMockS3Client()
+  const ctx = new Context()
+  await ctx.plugin(s3Plugin, {
+    bucket: 'biu-plugins',
+    prefix: 'biu/',
+    client: mock.client,
+  })
+  cleanups.push(() => ctx.fiber.dispose())
+
+  const blob = getBlobPort(ctx) as unknown as s3Plugin.S3BlobDriver
+  const stagingA = '/var/lib/biu/.plugin/.packing-plugin-a-1001'
+  const stagingB = '/var/lib/biu/.plugin/.packing-plugin-b-1002'
+
+  await blob.put('web.js', 'console.log("plugin A")', { contentType: 'text/javascript', rootDir: stagingA })
+  await blob.put('manifest.json', '{"id":"plugin-a"}', { contentType: 'application/json', rootDir: stagingA })
+  await blob.put('web.js', 'console.log("plugin B")', { contentType: 'text/javascript', rootDir: stagingB })
+  await blob.put('manifest.json', '{"id":"plugin-b"}', { contentType: 'application/json', rootDir: stagingB })
+
+  // Global biu/web.js and biu/manifest.json MUST NOT exist or be clobbered
+  assert.equal(mock.objects.has('biu/web.js'), false)
+  assert.equal(mock.objects.has('biu/manifest.json'), false)
+  assert.equal(await blob.get('web.js'), null)
+
+  // Each staging rootDir reads, heads, lists, and deletes strictly its own isolated objects
+  assert.equal((await blob.get('web.js', { rootDir: stagingA }))?.toString('utf8'), 'console.log("plugin A")')
+  assert.equal((await blob.get('web.js', { rootDir: stagingB }))?.toString('utf8'), 'console.log("plugin B")')
+  assert.equal((await blob.head('manifest.json', { rootDir: stagingA }))?.size, '{"id":"plugin-a"}'.length)
+  assert.deepEqual(await blob.list('', { rootDir: stagingA }), ['manifest.json', 'web.js'])
+  assert.deepEqual(await blob.list('', { rootDir: stagingB }), ['manifest.json', 'web.js'])
+
+  // CAS with rootDir stays scoped to rootDir
+  const casBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x01])
+  const casA = await blob.putCas(casBytes, { ext: '.png', rootDir: stagingA })
+  assert.deepEqual(await blob.getCas(casA.name, { rootDir: stagingA }), casBytes)
+  assert.equal(await blob.getCas(casA.name, { rootDir: stagingB }), null)
+
+  assert.equal(await blob.delete('web.js', { rootDir: stagingA }), true)
+  assert.equal(await blob.get('web.js', { rootDir: stagingA }), null)
+  assert.equal((await blob.get('web.js', { rootDir: stagingB }))?.toString('utf8'), 'console.log("plugin B")')
+
+  // Path traversal in rootDir is rejected
+  assert.throws(() => s3Plugin.deriveS3RootPrefix('../escape'), /invalid blob rootDir/)
+  await assert.rejects(() => blob.put('web.js', 'bad', { rootDir: '/tmp/../escape' }), /invalid blob rootDir/)
 })

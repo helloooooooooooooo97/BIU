@@ -1,4 +1,7 @@
+import { lookup } from 'node:dns/promises'
+import { isIP } from 'node:net'
 import { Service, type Context } from 'cordis'
+import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
 import { createAnthropic } from '@ai-sdk/anthropic'
 import { createDeepSeek } from '@ai-sdk/deepseek'
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
@@ -59,14 +62,153 @@ export const DEFAULT_LLM_PROBE_TIMEOUT_MS = 15_000
 
 const VISION_DATA_URL = /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,/i
 const IMAGE_DATA_URL_PARTS = /^data:(image\/(?:png|jpeg|jpg|gif|webp));base64,([A-Za-z0-9+/=\s]+)$/i
+const LLM_PRIVATE_HOSTNAME = /^(localhost|.*\.localhost|.*\.local|.*\.internal|metadata\.goog|metadata\.google\.internal)$/i
+const LLM_REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
+const LLM_MAX_REDIRECTS = 5
+
+export type LlmDnsLookupFn = (hostname: string) => Promise<Array<{ address: string; family: number }>>
+const defaultLlmDnsLookup: LlmDnsLookupFn = (hostname) => lookup(hostname, { all: true })
+
+function parseIpv4Octets(ip: string): [number, number, number, number] | null {
+  const parts = ip.split('.')
+  if (parts.length !== 4) return null
+  const nums = parts.map((p) => (/^\d+$/.test(p) ? Number(p) : -1))
+  if (nums.some((n) => n < 0 || n > 255)) return null
+  return nums as [number, number, number, number]
+}
+
+function isPrivateIpv4(ip: string): boolean {
+  const octets = parseIpv4Octets(ip)
+  if (!octets) return false
+  const [a, b, c] = octets
+  if (a === 0) return true // 0.0.0.0/8
+  if (a === 10) return true // 10.0.0.0/8
+  if (a === 100 && b >= 64 && b <= 127) return true // 100.64.0.0/10 (CGNAT)
+  if (a === 127) return true // 127.0.0.0/8 (loopback)
+  if (a === 169 && b === 254) return true // 169.254.0.0/16 (link-local / cloud IMDS)
+  if (a === 172 && b >= 16 && b <= 31) return true // 172.16.0.0/12
+  if (a === 192 && b === 168) return true // 192.168.0.0/16
+  if (a === 192 && b === 0 && c === 0) return true // 192.0.0.0/24
+  if (a === 198 && (b === 18 || b === 19)) return true // 198.18.0.0/15
+  if (a >= 224) return true // multicast & reserved
+  return false
+}
+
+function expandIpv6Hextets(raw: string): number[] | null {
+  let addr = raw.toLowerCase()
+  const zoneIdx = addr.indexOf('%')
+  if (zoneIdx >= 0) addr = addr.slice(0, zoneIdx)
+  const lastColon = addr.lastIndexOf(':')
+  if (lastColon >= 0 && addr.slice(lastColon + 1).includes('.')) {
+    const v4 = parseIpv4Octets(addr.slice(lastColon + 1))
+    if (!v4) return null
+    const hi = ((v4[0] << 8) | v4[1]).toString(16)
+    const lo = ((v4[2] << 8) | v4[3]).toString(16)
+    addr = `${addr.slice(0, lastColon + 1)}${hi}:${lo}`
+  }
+  const halves = addr.split('::')
+  if (halves.length > 2) return null
+  const left = halves[0] ? halves[0].split(':') : []
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : []
+  const missing = 8 - (left.length + right.length)
+  if (halves.length === 1 && missing !== 0) return null
+  if (halves.length === 2 && missing < 1) return null
+  const full = [...left, ...Array<string>(Math.max(0, missing)).fill('0'), ...right]
+  if (full.length !== 8) return null
+  const hextets: number[] = []
+  for (const part of full) {
+    if (!/^[0-9a-f]{1,4}$/.test(part)) return null
+    hextets.push(Number.parseInt(part, 16))
+  }
+  return hextets
+}
+
+export function isPrivateLlmIp(rawIp: string): boolean {
+  const ip = rawIp.trim().replace(/^\[|\]$/g, '')
+  const version = isIP(ip.split('%')[0] ?? ip)
+  if (version === 4) return isPrivateIpv4(ip)
+  if (version === 6) {
+    const h = expandIpv6Hextets(ip)
+    if (!h) return true
+    const allZeroPrefix = h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0
+    if (allZeroPrefix && h[5] === 0 && h[6] === 0 && (h[7] === 0 || h[7] === 1)) return true // :: and ::1
+    if (allZeroPrefix && h[5] === 0xffff) {
+      const v4 = `${h[6]! >> 8}.${h[6]! & 0xff}.${h[7]! >> 8}.${h[7]! & 0xff}`
+      return isPrivateIpv4(v4)
+    }
+    if (h[0] === 0x0064 && h[1] === 0xff9b && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) {
+      const v4 = `${h[6]! >> 8}.${h[6]! & 0xff}.${h[7]! >> 8}.${h[7]! & 0xff}`
+      return isPrivateIpv4(v4)
+    }
+    if ((h[0]! & 0xfe00) === 0xfc00) return true // fc00::/7
+    if ((h[0]! & 0xffc0) === 0xfe80) return true // fe80::/10
+    if ((h[0]! & 0xff00) === 0xff00) return true // ff00::/8
+    return false
+  }
+  return false
+}
+
+export function shouldEnforceLlmSsrfGuard(env: Record<string, string | undefined> = process.env): boolean {
+  if (env.BIU_LLM_ALLOW_PRIVATE_URLS === '1') return false
+  return getRuntimePolicy().hostMode === 'cloud'
+}
+
+export function assertSafeLlmBaseUrl(rawUrl: string, env: Record<string, string | undefined> = process.env): URL {
+  let parsed: URL
+  try {
+    parsed = new URL(rawUrl)
+  } catch {
+    throw new Error(`invalid LLM baseUrl: ${rawUrl}`)
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`unsupported LLM baseUrl protocol: ${parsed.protocol}`)
+  }
+  if (!shouldEnforceLlmSsrfGuard(env)) return parsed
+  if (parsed.username || parsed.password) {
+    throw new Error(`refusing LLM baseUrl with embedded credentials: ${parsed.origin}`)
+  }
+  const host = parsed.hostname.replace(/^\[|\]$/g, '').replace(/\.+$/, '').toLowerCase()
+  if (!host || LLM_PRIVATE_HOSTNAME.test(host) || isPrivateLlmIp(host)) {
+    throw new Error(`refusing private/local LLM baseUrl in cloud mode: ${parsed.origin}`)
+  }
+  return parsed
+}
+
+export async function assertSafeLlmBaseUrlAsync(
+  rawUrl: string,
+  opts?: { lookup?: LlmDnsLookupFn; env?: Record<string, string | undefined> },
+): Promise<URL> {
+  const env = opts?.env ?? process.env
+  const parsed = assertSafeLlmBaseUrl(rawUrl, env)
+  if (!shouldEnforceLlmSsrfGuard(env)) return parsed
+  const host = parsed.hostname.replace(/^\[|\]$/g, '').replace(/\.+$/, '').toLowerCase()
+  if (isIP(host) !== 0) return parsed
+  if (!opts?.lookup && (env.VITEST === 'true' || env.VITEST === '1')) return parsed
+  const resolveHost = opts?.lookup ?? defaultLlmDnsLookup
+  const records = await resolveHost(host)
+  if (!records.length) {
+    throw new Error(`no DNS records for LLM baseUrl host: ${host}`)
+  }
+  for (const record of records) {
+    if (isPrivateLlmIp(record.address)) {
+      throw new Error(`refusing private/local resolved address (${record.address}) for LLM baseUrl: ${parsed.origin}`)
+    }
+  }
+  return parsed
+}
 
 export function resolveSdkBaseUrl(config: Pick<LlmConfig, 'provider' | 'baseUrl'>): string {
   const trimmed = config.baseUrl?.trim().replace(/\/+$/, '')
+  let resolved: string
   if (config.provider === 'anthropic') {
-    return trimmed ? trimmed.replace(/\/messages$/i, '') : 'https://api.anthropic.com/v1'
+    resolved = trimmed ? trimmed.replace(/\/messages$/i, '') : 'https://api.anthropic.com/v1'
+  } else if (trimmed) {
+    resolved = trimmed.replace(/\/chat\/completions$/i, '')
+  } else {
+    resolved = config.provider === 'deepseek' ? 'https://api.deepseek.com' : 'https://api.openai.com/v1'
   }
-  if (trimmed) return trimmed.replace(/\/chat\/completions$/i, '')
-  return config.provider === 'deepseek' ? 'https://api.deepseek.com' : 'https://api.openai.com/v1'
+  assertSafeLlmBaseUrl(resolved)
+  return resolved
 }
 
 export function buildSdkProviderOptions(
@@ -92,8 +234,40 @@ function resolveTimeoutMs(override: number | undefined, envKey: string, fallback
   return v !== undefined && Number.isFinite(v) && v >= 0 ? Math.floor(v) : fallback
 }
 
-function createFirstByteFetch(timeoutMs: number): typeof fetch {
-  if (timeoutMs <= 0) return (input, init) => globalThis.fetch(input, init)
+async function safeLlmFetch(
+  input: RequestInfo | URL,
+  init?: RequestInit,
+  lookupFn?: LlmDnsLookupFn,
+): Promise<Response> {
+  if (!shouldEnforceLlmSsrfGuard()) {
+    return globalThis.fetch(input, init)
+  }
+  let currentUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+  await assertSafeLlmBaseUrlAsync(currentUrl, { lookup: lookupFn })
+  for (let hop = 0; hop <= LLM_MAX_REDIRECTS; hop += 1) {
+    const res = await globalThis.fetch(hop === 0 ? input : currentUrl, {
+      ...init,
+      redirect: 'manual',
+    })
+    if (LLM_REDIRECT_STATUSES.has(res.status)) {
+      const location = res.headers.get('location')
+      if (!location) return res
+      void res.body?.cancel().catch(() => undefined)
+      if (hop >= LLM_MAX_REDIRECTS) {
+        throw new Error(`too many LLM redirects (max ${LLM_MAX_REDIRECTS})`)
+      }
+      const nextUrl = new URL(location, currentUrl).href
+      await assertSafeLlmBaseUrlAsync(nextUrl, { lookup: lookupFn })
+      currentUrl = nextUrl
+      continue
+    }
+    return res
+  }
+  throw new Error(`too many LLM redirects (max ${LLM_MAX_REDIRECTS})`)
+}
+
+function createFirstByteFetch(timeoutMs: number, lookupFn?: LlmDnsLookupFn): typeof fetch {
+  if (timeoutMs <= 0) return (input, init) => safeLlmFetch(input, init, lookupFn)
   return async (input, init) => {
     const controller = new AbortController()
     let timedOut = false
@@ -104,7 +278,7 @@ function createFirstByteFetch(timeoutMs: number): typeof fetch {
     timer.unref?.()
     const signal = init?.signal ? AbortSignal.any([init.signal, controller.signal]) : controller.signal
     try {
-      return await globalThis.fetch(input, { ...init, signal })
+      return await safeLlmFetch(input, { ...init, signal }, lookupFn)
     } catch (cause) {
       if (timedOut) {
         const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
@@ -156,7 +330,7 @@ function createSdkModel(config: LlmConfig, modelId: string, fetchFn: typeof fetc
 /** 轻量连通性探测：OpenAI 兼容优先 GET /models，失败回退 AI SDK generateText；Anthropic 直走 generateText。 */
 export async function probeLlmConnection(
   config: LlmConfig,
-  opts?: { signal?: AbortSignal; timeoutMs?: number },
+  opts?: { signal?: AbortSignal; timeoutMs?: number; lookup?: LlmDnsLookupFn },
 ): Promise<LlmProbeResult> {
   const started = Date.now()
   const apiKey = config.apiKey?.trim() || ''
@@ -166,7 +340,7 @@ export async function probeLlmConnection(
   const timeoutSignal = timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : undefined
   const abortSignal =
     opts?.signal && timeoutSignal ? AbortSignal.any([opts.signal, timeoutSignal]) : (opts?.signal ?? timeoutSignal)
-  const dynamicFetch: typeof fetch = (input, init) => globalThis.fetch(input, init)
+  const dynamicFetch: typeof fetch = (input, init) => safeLlmFetch(input, init, opts?.lookup)
   const fail = (error: unknown, suffix = ''): LlmProbeResult => ({
     ok: false,
     latencyMs: Date.now() - started,
@@ -182,9 +356,11 @@ export async function probeLlmConnection(
   }
 
   try {
+    const baseUrl = resolveSdkBaseUrl(config)
+    await assertSafeLlmBaseUrlAsync(baseUrl, { lookup: opts?.lookup })
     if (config.provider === 'anthropic') return await probeGenerate(config.model || 'claude-3-5-haiku-20241022', 'Anthropic Messages')
-    const modelsUrl = `${resolveSdkBaseUrl(config).replace(/\/models$/i, '')}/models`
-    const listRes = await globalThis.fetch(modelsUrl, {
+    const modelsUrl = `${baseUrl.replace(/\/models$/i, '')}/models`
+    const listRes = await dynamicFetch(modelsUrl, {
       method: 'GET',
       headers: { authorization: `Bearer ${apiKey}`, accept: 'application/json' },
       signal: abortSignal,

@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { probeLlmConnection, resolveSdkBaseUrl } from '@biu/host-llm'
+import { Context } from 'cordis'
+import {
+  LlmService,
+  assertSafeLlmBaseUrl,
+  assertSafeLlmBaseUrlAsync,
+  probeLlmConnection,
+  resolveSdkBaseUrl,
+} from '@biu/host-llm'
 
 test('resolveSdkBaseUrl normalizes default and custom provider baseUrls', () => {
   assert.equal(resolveSdkBaseUrl({ provider: 'openai' }), 'https://api.openai.com/v1')
@@ -108,5 +115,127 @@ test('probeLlmConnection probes Anthropic Messages via AI SDK generateText', asy
     assert.equal(capturedUrl, 'https://proxy.example.com/anthropic/v1/messages')
   } finally {
     globalThis.fetch = origFetch
+  }
+})
+
+test('host-llm blocks private/loopback/IMDS baseUrls in cloud mode, allows them locally or when allowlisted', async () => {
+  const prevOnline = process.env.BIU_ONLINE
+  const prevProfile = process.env.BIU_PROFILE
+  const prevAllow = process.env.BIU_LLM_ALLOW_PRIVATE_URLS
+  const origFetch = globalThis.fetch
+  let fetchCalled = false
+  globalThis.fetch = (async () => {
+    fetchCalled = true
+    return new Response(JSON.stringify({ data: [{ id: 'local-llama' }] }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  }) as typeof fetch
+
+  try {
+    // 1. Local desktop mode (BIU_ONLINE=0) keeps localhost Ollama/LMStudio working
+    process.env.BIU_ONLINE = '0'
+    delete process.env.BIU_PROFILE
+    delete process.env.BIU_LLM_ALLOW_PRIVATE_URLS
+    assert.equal(
+      resolveSdkBaseUrl({ provider: 'openai', baseUrl: 'http://127.0.0.1:11434/v1' }),
+      'http://127.0.0.1:11434/v1',
+    )
+    const localProbe = await probeLlmConnection({
+      provider: 'openai',
+      apiKey: 'ollama',
+      model: 'llama3',
+      baseUrl: 'http://localhost:11434/v1',
+    })
+    assert.equal(localProbe.ok, true)
+    assert.equal(fetchCalled, true)
+
+    // 2. Cloud mode (BIU_ONLINE=1) blocks private/loopback/link-local/IMDS/IPv6 URLs without issuing fetch
+    process.env.BIU_ONLINE = '1'
+    fetchCalled = false
+    const blockedUrls = [
+      'http://127.0.0.1:11434/v1',
+      'http://10.0.0.1/v1',
+      'http://172.16.5.4/v1',
+      'http://192.168.1.10/v1',
+      'http://169.254.169.254/latest/meta-data/',
+      'http://0.0.0.0:8080/v1',
+      'http://[::1]:11434/v1',
+      'http://[fc00::1]/v1',
+      'http://[fe80::1]/v1',
+      'http://[::ffff:169.254.169.254]/v1',
+      'http://localhost:1234/v1',
+      'http://metadata.google.internal/computeMetadata/v1/',
+    ]
+    for (const url of blockedUrls) {
+      assert.throws(() => assertSafeLlmBaseUrl(url), /refusing private\/local LLM baseUrl/i, `expected ${url} to be blocked`)
+      assert.throws(
+        () => resolveSdkBaseUrl({ provider: 'openai', baseUrl: url }),
+        /refusing private\/local LLM baseUrl/i,
+      )
+      const res = await probeLlmConnection({ provider: 'openai', apiKey: 'sk-test', model: 'gpt-4o', baseUrl: url })
+      assert.equal(res.ok, false)
+      assert.match(res.detail, /refusing private\/local LLM baseUrl/i)
+    }
+    assert.equal(fetchCalled, false, 'blocked SSRF baseUrls must never reach fetch')
+
+    // Cloud mode via BIU_PROFILE=cloud-api also enforces guard
+    process.env.BIU_ONLINE = '0'
+    process.env.BIU_PROFILE = 'cloud-api'
+    assert.throws(() => assertSafeLlmBaseUrl('http://169.254.169.254/v1'), /refusing private\/local LLM baseUrl/i)
+
+    // DNS-resolved private IP is blocked by assertSafeLlmBaseUrlAsync and probeLlmConnection
+    await assert.rejects(
+      () =>
+        assertSafeLlmBaseUrlAsync('https://rebind.example.com/v1', {
+          lookup: async () => [{ address: '169.254.169.254', family: 4 }],
+        }),
+      /refusing private\/local resolved address/i,
+    )
+    const dnsProbe = await probeLlmConnection(
+      { provider: 'openai', apiKey: 'sk-test', model: 'gpt-4o', baseUrl: 'https://rebind.example.com/v1' },
+      { lookup: async () => [{ address: '127.0.0.1', family: 4 }] },
+    )
+    assert.equal(dnsProbe.ok, false)
+    assert.match(dnsProbe.detail, /refusing private\/local resolved address/i)
+
+    // 302 redirect to IMDS in cloud mode is blocked
+    globalThis.fetch = (async () =>
+      new Response(null, {
+        status: 302,
+        headers: { location: 'http://169.254.169.254/latest/meta-data/' },
+      })) as typeof fetch
+    const redirProbe = await probeLlmConnection(
+      { provider: 'openai', apiKey: 'sk-test', model: 'gpt-4o', baseUrl: 'https://relay.example.com/v1' },
+      { lookup: async () => [{ address: '93.184.216.34', family: 4 }] },
+    )
+    assert.equal(redirProbe.ok, false)
+    assert.match(redirProbe.detail, /refusing private\/local LLM baseUrl/i)
+
+    // LlmService.forConfig().chat() also rejects private baseUrl in cloud mode
+    const ctx = new Context()
+    const svc = new LlmService(ctx)
+    const client = svc.forConfig({
+      provider: 'openai',
+      apiKey: 'sk-test',
+      model: 'gpt-4o',
+      baseUrl: 'http://169.254.169.254/v1',
+    })
+    await assert.rejects(() => client.chat([{ role: 'user', content: 'hi' }]), /refusing private\/local LLM baseUrl/i)
+
+    // 3. Explicit allowlist BIU_LLM_ALLOW_PRIVATE_URLS=1 permits private URLs in cloud mode
+    process.env.BIU_LLM_ALLOW_PRIVATE_URLS = '1'
+    assert.equal(
+      resolveSdkBaseUrl({ provider: 'openai', baseUrl: 'http://10.0.0.5:8000/v1' }),
+      'http://10.0.0.5:8000/v1',
+    )
+  } finally {
+    globalThis.fetch = origFetch
+    if (prevOnline === undefined) delete process.env.BIU_ONLINE
+    else process.env.BIU_ONLINE = prevOnline
+    if (prevProfile === undefined) delete process.env.BIU_PROFILE
+    else process.env.BIU_PROFILE = prevProfile
+    if (prevAllow === undefined) delete process.env.BIU_LLM_ALLOW_PRIVATE_URLS
+    else process.env.BIU_LLM_ALLOW_PRIVATE_URLS = prevAllow
   }
 })

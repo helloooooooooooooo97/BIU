@@ -21,11 +21,14 @@ import {
   HttpRouter,
   PayloadTooLargeError,
   buildCorsHeaders,
+  buildSecurityHeaders,
   extractRequestTokens,
+  isSecureCookieRequest,
   maxBodyBytesForPath,
   readBody,
   rewriteLegacyAgentApi,
   sendNotModified,
+  shouldSanitizeHttpError,
 } from './http-router.ts'
 import { HttpWsHub, deliverTenantEvent, type SocketMeta } from './http-ws-hub.ts'
 import { isDroppableStreamEvent } from './http-ws-auth.ts'
@@ -75,6 +78,13 @@ function parsePositiveIntEnv(name: string, fallback: number): number {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback
 }
 
+function parseNonNegativeIntEnv(name: string, fallback: number): number {
+  const raw = process.env[name]
+  if (raw === undefined || raw === '') return fallback
+  const parsed = Number(raw)
+  return Number.isInteger(parsed) && parsed >= 0 ? parsed : fallback
+}
+
 /**
  * 配置 Node HTTP 服务器超时：
  * - keepAliveTimeout (默认 65s) 高于常见反代/LB 的 60s 空闲阈值，避免 502；
@@ -101,6 +111,7 @@ export {
   PayloadTooLargeError,
   REQUEST_ID_HEADER,
   buildCorsHeaders,
+  buildSecurityHeaders,
   createStructuredLogger,
   deliverTenantEvent,
   encodeHttpPayload,
@@ -111,6 +122,7 @@ export {
   isDroppableStreamEvent,
   isLoopbackAddress,
   isMetricsRequestLoopback,
+  isSecureCookieRequest,
   matchesIfNoneMatch,
   maxBodyBytesForPath,
   mergeVaryHeader,
@@ -124,6 +136,7 @@ export {
   runWithRequestContext,
   sanitizeRequestId,
   sendNotModified,
+  shouldSanitizeHttpError,
   timingSafeTokenEqual,
   type HostMetricsOptions,
   type HostMetricsSnapshot,
@@ -259,7 +272,6 @@ export class HttpService extends Service {
   }
 
   private canAccessMetrics(req: IncomingMessage, query: URLSearchParams): boolean {
-    if (isMetricsRequestLoopback(req)) return true
     const { bearerToken, token } = extractRequestTokens(req)
     const configuredMetricsToken = String(process.env.BIU_METRICS_TOKEN ?? '').trim()
     if (configuredMetricsToken) {
@@ -268,11 +280,15 @@ export class HttpService extends Service {
     }
     if (token) {
       try {
-        const accountId = getAccountPort(this.ctx)?.store?.accountByToken?.(token)?.id
-        if (accountId) return true
+        const store = getAccountPort(this.ctx)?.store
+        const accountId = store?.accountByToken?.(token)?.id
+        if (accountId && store?.isSuperAdmin?.(accountId)) return true
       } catch {
         // Ignore store lookup failures and fall through to deny.
       }
+    }
+    if (getRuntimePolicy().authzMode !== 'rbac' && isMetricsRequestLoopback(req)) {
+      return true
     }
     return false
   }
@@ -437,7 +453,21 @@ export class HttpService extends Service {
   private startServer(ctx: Context, config: HttpService['config']) {
     ctx.effect(() => {
       const server = createServer((req, res) => {
-        void this.router.dispatch(this.ctx, req, res, false, this.config.publicDir)
+        this.router.dispatch(this.ctx, req, res, false, this.config.publicDir).catch((error) => {
+          ctx.logger('http').error('unhandled http dispatch error', error)
+          if (!res.writableEnded && !res.destroyed) {
+            if (!res.headersSent) {
+              res.writeHead(500, {
+                'content-type': 'application/json; charset=utf-8',
+                ...buildSecurityHeaders('/'),
+                ...buildCorsHeaders(req.headers.origin),
+              })
+              res.end(JSON.stringify({ error: shouldSanitizeHttpError() ? 'Internal Server Error' : String(error) }))
+            } else {
+              res.end()
+            }
+          }
+        })
       })
       applyServerTimeouts(server)
       this.server = server
@@ -494,8 +524,27 @@ export class HttpService extends Service {
           this.metrics.dispose()
           detachWs()
           this.server = null
-          server.closeAllConnections?.()
-          server.close(() => resolve())
+          let finished = false
+          const done = () => {
+            if (finished) return
+            finished = true
+            if (hardTimer) clearTimeout(hardTimer)
+            resolve()
+          }
+          const graceMs = parseNonNegativeIntEnv('BIU_HTTP_SHUTDOWN_GRACE_MS', process.env.VITEST ? 500 : 5_000)
+          const hardTimer =
+            graceMs > 0
+              ? setTimeout(() => {
+                  server.closeAllConnections?.()
+                  done()
+                }, graceMs)
+              : null
+          hardTimer?.unref?.()
+          server.close(done)
+          server.closeIdleConnections?.()
+          if (graceMs === 0) {
+            server.closeAllConnections?.()
+          }
         })
     }, 'http.listen')
   }

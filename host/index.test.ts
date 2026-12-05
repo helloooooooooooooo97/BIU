@@ -4,7 +4,13 @@ import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { Context } from 'cordis'
 import { loadAndRegisterHostPlugins } from './boot-plugins.ts'
-import { attachHostLoggerExporter, formatHostLogLine, shouldAdoptPackedUserData } from './index.ts'
+import {
+  attachHostLoggerExporter,
+  formatHostLogLine,
+  installUnhandledRejectionGuard,
+  resolveDrainDelayMs,
+  shouldAdoptPackedUserData,
+} from './index.ts'
 
 test('production boot prints a BIU mark and clickable Local URL', () => {
   const src = readFileSync(resolve(import.meta.dirname, './index.ts'), 'utf8')
@@ -193,5 +199,43 @@ test('attachHostLoggerExporter pulls currentTrace from mounted ObservabilityPort
     dispose()
     if (prevFormat === undefined) delete process.env.BIU_LOG_FORMAT
     else process.env.BIU_LOG_FORMAT = prevFormat
+  }
+})
+
+test('resolveDrainDelayMs defaults to 0 and parses positive integer BIU_DRAIN_DELAY_MS', () => {
+  assert.equal(resolveDrainDelayMs(undefined), 0)
+  assert.equal(resolveDrainDelayMs(''), 0)
+  assert.equal(resolveDrainDelayMs('0'), 0)
+  assert.equal(resolveDrainDelayMs('-100'), 0)
+  assert.equal(resolveDrainDelayMs('abc'), 0)
+  assert.equal(resolveDrainDelayMs('2500'), 2500)
+})
+
+test('installUnhandledRejectionGuard logs unhandled rejections and cleans up on dispose', () => {
+  const ctx = new Context()
+  const lines: string[] = []
+  const disposeLog = attachHostLoggerExporter(ctx, (line) => lines.push(line))
+  const listeners = new Set<(...args: unknown[]) => void>()
+  const fakeProc = {
+    on(event: string, fn: (...args: unknown[]) => void) {
+      if (event === 'unhandledRejection') listeners.add(fn)
+      return fakeProc as unknown as NodeJS.Process
+    },
+    off(event: string, fn: (...args: unknown[]) => void) {
+      if (event === 'unhandledRejection') listeners.delete(fn)
+      return fakeProc as unknown as NodeJS.Process
+    },
+  }
+  const disposeGuard = installUnhandledRejectionGuard(ctx, fakeProc)
+  try {
+    assert.equal(listeners.size, 1)
+    for (const fn of listeners) fn(new Error('malformed host crash'))
+    assert.equal(lines.length, 1)
+    assert.match(lines[0]!, /unhandled promise rejection/)
+    assert.match(lines[0]!, /malformed host crash/)
+  } finally {
+    disposeGuard()
+    assert.equal(listeners.size, 0)
+    disposeLog()
   }
 })

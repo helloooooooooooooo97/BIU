@@ -69,15 +69,22 @@ export function apply(ctx: Context, config: AccountConfig = {}) {
         workspaceId?: unknown
         collection?: unknown
         recordId?: unknown
+        permissionPolicy?: unknown
       }
       const workspaceId = typeof payload.workspaceId === 'string' ? payload.workspaceId.trim() : ''
       const collection = typeof payload.collection === 'string' ? payload.collection.trim() : ''
       const recordId = typeof payload.recordId === 'string' ? payload.recordId.trim() : ''
+      const permissionPolicy = payload.permissionPolicy === true
       applyingRemote = true
       try {
         if (workspaceId && collection) {
           // 集合/记录级变更：仅失效对应工作区+集合，绝不清空 tokenAuthCache / accountBasicCache 或其他租户缓存
           account.store.authorization.invalidate(workspaceId, collection, recordId || undefined)
+          if (permissionPolicy && collection !== '/agents' && collection !== '/workspace-permissions') {
+            account.store.authorization.invalidate(workspaceId, '/workspace-permissions')
+          }
+        } else if (workspaceId && permissionPolicy) {
+          account.store.authorization.invalidate(workspaceId, '/workspace-permissions')
         } else if (workspaceId) {
           // 工作区级变更（成员角色/群聊变更）：仅失效该工作区权限缓存，保留其他工作区与账号认证缓存
           account.store.authorization.invalidateWorkspace(workspaceId)
