@@ -9,7 +9,6 @@ import {
   stampMessageSeqs,
   DEEPSEEK_VISION_MODEL,
   flattenToolImagesForChatCompletions,
-  toAnthropicContent,
 } from '@biu/host-llm'
 
 test('hasImageContent detects image_url block in array content', () => {
@@ -189,24 +188,4 @@ test('omitRejectedImages ignores a failed assistant placeholder as last success'
   const fail = { role: 'assistant' as const, content: '模型调用失败：unsupported image' }
   const omitted = omitRejectedImages([user, fail], new Error('unsupported image'))
   assert.deepEqual(omitted.seqs, [4])
-})
-
-test('toAnthropicContent wraps tool images as tool_result image source', () => {
-  const content = toAnthropicContent(
-    [
-      { type: 'text', text: 'shot' },
-      { type: 'image_url', image_url: { url: 'data:image/png;base64,abc' } },
-    ],
-    'call-1',
-  )
-  assert.deepEqual(content, [
-    {
-      type: 'tool_result',
-      tool_use_id: 'call-1',
-      content: [
-        { type: 'text', text: 'shot' },
-        { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'abc' } },
-      ],
-    },
-  ])
 })

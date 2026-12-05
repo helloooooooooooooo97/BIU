@@ -1,154 +1,201 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { Context } from 'cordis'
+import { MockLanguageModelV3, simulateReadableStream } from 'ai/test'
 import * as llmPlugin from './index.ts'
-import { classifyLlmError, consumeChatCompletionSse, attachProviderOptions } from '@biu/host-llm'
+import {
+  DEEPSEEK_VISION_MODEL,
+  buildSdkProviderOptions,
+  chatWithModel,
+  classifyLlmError,
+} from '@biu/host-llm'
 
-function sseBody(chunks: string[]): ReadableStream<Uint8Array> {
-  const encoder = new TextEncoder()
-  return new ReadableStream({
-    start(controller) {
-      for (const chunk of chunks) controller.enqueue(encoder.encode(chunk))
-      controller.close()
-    },
-  })
+const FINISH_STOP = {
+  type: 'finish' as const,
+  finishReason: { unified: 'stop' as const, raw: 'stop' },
+  usage: {
+    inputTokens: { total: 3, noCache: 3, cacheRead: 0, cacheWrite: undefined },
+    outputTokens: { total: 2, text: 2, reasoning: 0 },
+  },
 }
 
-test('consumeChatCompletionSse yields text deltas and usage', async () => {
-  const deltas: string[] = []
-  const reply = await consumeChatCompletionSse(
-    sseBody([
-      'data: {"choices":[{"delta":{"content":"你"}}]}\n\n',
-      'data: {"choices":[{"delta":{"content":"好"}}]}\n\n',
-      'data: {"choices":[{"delta":{}}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}\n\n',
-      'data: [DONE]\n\n',
-    ]),
-    { onDelta: (text) => { deltas.push(text) } },
-  )
-  assert.deepEqual(deltas, ['你', '好'])
-  assert.equal(reply.content, '你好')
-  assert.deepEqual(reply.toolCalls, [])
-  assert.deepEqual(reply.usage, { inputTokens: 3, outputTokens: 2, totalTokens: 5 })
-})
+test('chatWithModel streams text, reasoning, tool deltas, and cache usage via AI SDK', async () => {
+  const model = new MockLanguageModelV3({
+    doStream: async () => ({
+      stream: simulateReadableStream({
+        chunks: [
+          { type: 'reasoning-start', id: 'r1' },
+          { type: 'reasoning-delta', id: 'r1', delta: '先' },
+          { type: 'reasoning-delta', id: 'r1', delta: '想' },
+          { type: 'reasoning-end', id: 'r1' },
+          { type: 'text-start', id: 't1' },
+          { type: 'text-delta', id: 't1', delta: '你' },
+          { type: 'text-delta', id: 't1', delta: '好' },
+          { type: 'text-end', id: 't1' },
+          { type: 'tool-input-start', id: 'tc1', toolName: 'bash' },
+          { type: 'tool-input-delta', id: 'tc1', delta: '{"cmd":' },
+          { type: 'tool-input-delta', id: 'tc1', delta: '"ls"}' },
+          { type: 'tool-input-end', id: 'tc1' },
+          { type: 'tool-call', toolCallId: 'tc1', toolName: 'bash', input: '{"cmd":"ls"}' },
+          {
+            type: 'finish',
+            finishReason: { unified: 'tool-calls', raw: 'tool_calls' },
+            usage: {
+              inputTokens: { total: 100, noCache: 60, cacheRead: 40, cacheWrite: undefined },
+              outputTokens: { total: 20, text: 20, reasoning: 0 },
+            },
+          },
+        ],
+      }),
+    }),
+  })
 
-test('consumeChatCompletionSse streams DeepSeek reasoning_content separately from the answer', async () => {
   const reasoning: string[] = []
   const deltas: string[] = []
-  const reply = await consumeChatCompletionSse(
-    sseBody([
-      'data: {"choices":[{"delta":{"reasoning_content":"先"}}]}\n\n',
-      'data: {"choices":[{"delta":{"reasoning_content":"想"}}]}\n\n',
-      'data: {"choices":[{"delta":{"content":"短"}}]}\n\n',
-      'data: [DONE]\n\n',
-    ]),
-    {
-      onDelta: (text) => { deltas.push(text) },
-      onReasoningDelta: (text) => { reasoning.push(text) },
-    },
-  )
-  assert.deepEqual(reasoning, ['先', '想'])
-  assert.deepEqual(deltas, ['短'])
-  assert.equal(reply.content, '短')
-})
-
-test('consumeChatCompletionSse streams tool_calls before the stream ends', async () => {
-  const tools: Array<{ id: string; name: string; arguments: string }> = []
-  const reply = await consumeChatCompletionSse(
-    sseBody([
-      'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"clock_now","arguments":""}}]}}]}\n\n',
-      'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{"}}]}}]}\n\n',
-      'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"}"}}]}}]}\n\n',
-      'data: [DONE]\n\n',
-    ]),
-    { onToolDelta: (call) => { tools.push({ ...call }) } },
-  )
-  assert.equal(reply.toolCalls[0]?.name, 'clock_now')
-  assert.ok(tools.length >= 2)
-  assert.equal(tools[0]?.name, 'clock_now')
-  assert.equal(tools.at(-1)?.arguments, '{}')
-})
-
-test('consumeChatCompletionSse synthesizes a stable id when tool_calls delta omits id', async () => {
-  const tools: Array<{ id: string; name: string; arguments: string }> = []
-  const reply = await consumeChatCompletionSse(
-    sseBody([
-      'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"db_content","arguments":"{\\"path\\":\\"/pages/1\\""}}]}}]}\n\n',
-      'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":",\\"value\\":\\"hello\\"}"}}]}}]}\n\n',
-      'data: [DONE]\n\n',
-    ]),
-    { onToolDelta: (call) => { tools.push({ ...call }) } },
-  )
-  assert.equal(tools.length, 2)
-  assert.ok(tools[0]!.id)
-  assert.equal(tools[0]!.id, tools[1]!.id)
-  assert.equal(reply.toolCalls[0]?.id, tools[0]!.id)
-  assert.equal(reply.toolCalls[0]?.name, 'db_content')
-  assert.equal(reply.toolCalls[0]?.arguments, '{"path":"/pages/1","value":"hello"}')
-})
-
-test('consumeChatCompletionSse aborts with signal', async () => {
-  const abort = new AbortController()
-  const stream = new ReadableStream<Uint8Array>({
-    start(controller) {
-      controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"a"}}]}\n\n'))
-      abort.abort()
+  const toolDeltas: Array<{ id: string; name: string; arguments: string }> = []
+  const reply = await chatWithModel(model, [{ role: 'user', content: 'hi' }], {
+    tools: [
+      {
+        type: 'function',
+        function: {
+          name: 'bash',
+          description: 'run shell',
+          parameters: { type: 'object', properties: { cmd: { type: 'string' } }, required: ['cmd'] },
+        },
+      },
+    ],
+    chatOptions: {
+      onDelta: (t) => { deltas.push(t) },
+      onReasoningDelta: (t) => { reasoning.push(t) },
+      onToolDelta: (c) => { toolDeltas.push({ ...c }) },
     },
   })
-  await assert.rejects(() => consumeChatCompletionSse(stream, { signal: abort.signal }), /cancelled/)
+
+  assert.deepEqual(reasoning, ['先', '想'])
+  assert.deepEqual(deltas, ['你', '好'])
+  assert.equal(reply.content, '你好')
+  assert.equal(toolDeltas.length, 2)
+  assert.equal(toolDeltas[0]?.arguments, '{"cmd":')
+  assert.equal(toolDeltas[1]?.arguments, '{"cmd":"ls"}')
+  assert.deepEqual(reply.toolCalls, [{ id: 'tc1', name: 'bash', arguments: '{"cmd":"ls"}' }])
+  assert.deepEqual(reply.usage, { inputTokens: 100, outputTokens: 20, totalTokens: 120, cacheReadTokens: 40 })
 })
 
-test('attachProviderOptions disables DeepSeek thinking', () => {
-  const body: Record<string, unknown> = {}
-  attachProviderOptions(body, {
-    provider: 'deepseek',
-    apiKey: 'k',
-    model: 'deepseek-v4-flash',
-    thinking: 'disabled',
-  }, 'openai-compat')
-  assert.deepEqual(body.thinking, { type: 'disabled' })
-  assert.equal(body.reasoning_effort, undefined)
-})
-
-test('attachProviderOptions sends enabled thinking plus Max effort', () => {
-  const body: Record<string, unknown> = {}
-  attachProviderOptions(body, {
-    provider: 'deepseek',
-    apiKey: 'k',
-    model: 'deepseek-v4-flash',
-    thinking: 'enabled',
-    reasoningEffort: 'max',
-  }, 'openai-compat')
-  assert.deepEqual(body.thinking, { type: 'enabled' })
-  assert.equal(body.reasoning_effort, 'max')
-})
-
-test('consumeChatCompletionSse fails cleanly on stream idle timeout (not classified as user cancel)', async () => {
-  const hung = new ReadableStream<Uint8Array>({
-    start(controller) {
-      controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"hi"}}]}\n\n'))
-      // Never sends next chunk or closes
+test('chatWithModel converts system, multimodal user, and Anthropic tool-result images for AI SDK', async () => {
+  let capturedPrompt: unknown[] = []
+  const model = new MockLanguageModelV3({
+    doStream: async (opts) => {
+      capturedPrompt = opts.prompt
+      return {
+        stream: simulateReadableStream({
+          chunks: [
+            { type: 'text-start', id: 't1' },
+            { type: 'text-delta', id: 't1', delta: 'ok' },
+            { type: 'text-end', id: 't1' },
+            FINISH_STOP,
+          ],
+        }),
+      }
     },
+  })
+
+  const reply = await chatWithModel(
+    model,
+    [
+      { role: 'system', content: 'be concise' },
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'look' },
+          { type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgo=' } },
+        ],
+      },
+      {
+        role: 'assistant',
+        content: null,
+        tool_calls: [{ id: 'c1', type: 'function', function: { name: 'shot', arguments: '{}' } }],
+      },
+      {
+        role: 'tool',
+        tool_call_id: 'c1',
+        content: [
+          { type: 'text', text: 'img' },
+          { type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgo=' } },
+        ],
+      },
+    ],
+    { protocol: 'anthropic' },
+  )
+
+  assert.equal(reply.content, 'ok')
+  assert.equal(reply.usage?.cacheReadTokens, undefined)
+  assert.equal((capturedPrompt[0] as { role?: string })?.role, 'system')
+  const toolMsg = capturedPrompt.find((m) => (m as { role?: string }).role === 'tool') as {
+    content?: Array<{ output?: { type?: string; value?: unknown[] } }>
+  }
+  assert.equal(toolMsg?.content?.[0]?.output?.type, 'content')
+  assert.equal(toolMsg?.content?.[0]?.output?.value?.length, 2)
+})
+
+test('chatWithModel aborts cleanly when AbortSignal triggers', async () => {
+  const abort = new AbortController()
+  const model = new MockLanguageModelV3({
+    doStream: async () => ({
+      stream: new ReadableStream({
+        start(controller) {
+          controller.enqueue({ type: 'text-start', id: 't1' })
+          controller.enqueue({ type: 'text-delta', id: 't1', delta: 'a' })
+          abort.abort()
+        },
+      }),
+    }),
+  })
+  await assert.rejects(() => chatWithModel(model, [{ role: 'user', content: 'hi' }], { signal: abort.signal }), /cancelled/)
+})
+
+test('chatWithModel enforces stream idle timeout via AI SDK chunkMs (not classified as user cancel)', async () => {
+  const model = new MockLanguageModelV3({
+    doStream: async () => ({
+      stream: new ReadableStream({
+        start(controller) {
+          controller.enqueue({ type: 'text-start', id: 't1' })
+          controller.enqueue({ type: 'text-delta', id: 't1', delta: 'hi' })
+        },
+      }),
+    }),
   })
   let caught: unknown
   try {
-    await consumeChatCompletionSse(hung, { idleTimeoutMs: 40 })
+    await chatWithModel(model, [{ role: 'user', content: 'hi' }], { chatOptions: { idleTimeoutMs: 40 } })
   } catch (err) {
     caught = err
   }
   assert.ok(caught instanceof Error)
-  assert.match(caught.message, /stream idle timeout/i)
+  assert.match(caught.message, /llm stream idle timeout after 40ms/i)
   assert.equal(classifyLlmError(caught), 'fatal')
 })
 
-test('OpenAiCompatLlm and AnthropicLlm enforce first-byte request timeout without freezing', async () => {
+test('buildSdkProviderOptions maps DeepSeek and Anthropic thinking / reasoningEffort options', () => {
+  assert.deepEqual(
+    buildSdkProviderOptions({ provider: 'deepseek', thinking: 'disabled', reasoningEffort: 'max' }),
+    { deepseek: { thinking: { type: 'disabled' } } },
+  )
+  assert.deepEqual(
+    buildSdkProviderOptions({ provider: 'deepseek', thinking: 'enabled', reasoningEffort: 'max' }),
+    { deepseek: { thinking: { type: 'enabled' }, reasoningEffort: 'max' } },
+  )
+  assert.deepEqual(
+    buildSdkProviderOptions({ provider: 'anthropic', thinking: 'enabled' }),
+    { anthropic: { thinking: { type: 'enabled', budgetTokens: 10_000 } } },
+  )
+  assert.equal(buildSdkProviderOptions({ provider: 'openai', thinking: 'enabled' }), undefined)
+})
+
+test('LlmService enforces first-byte request timeout across providers without freezing', async () => {
   const origFetch = globalThis.fetch
   globalThis.fetch = ((_url: unknown, init?: RequestInit) =>
     new Promise<Response>((_resolve, reject) => {
-      init?.signal?.addEventListener(
-        'abort',
-        () => reject(init.signal?.reason ?? new Error('aborted')),
-        { once: true },
-      )
+      init?.signal?.addEventListener('abort', () => reject(init.signal?.reason ?? new Error('aborted')), { once: true })
     })) as typeof fetch
 
   try {
@@ -171,123 +218,15 @@ test('OpenAiCompatLlm and AnthropicLlm enforce first-byte request timeout withou
   }
 })
 
-test('AnthropicLlm enforces stream idle timeout when upstream stalls mid-stream', async () => {
+test('LlmService routes DeepSeek vision model, OpenAI-compat options, and Anthropic headers/baseUrl', async () => {
   const origFetch = globalThis.fetch
-  globalThis.fetch = (async () => {
-    const body = new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(
-          new TextEncoder().encode(
-            'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"hi"}}\n\n',
-          ),
-        )
-      },
-    })
-    return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } })
-  }) as typeof fetch
-
-  try {
-    const ctx = new Context()
-    await ctx.plugin(llmPlugin)
-    const anthropic = ctx.llm.forConfig({ provider: 'anthropic', apiKey: 'sk-ant', model: 'claude-3-5-haiku' })
-    await assert.rejects(
-      () => anthropic.chat([{ role: 'user', content: 'hi' }], [], undefined, { idleTimeoutMs: 40 }),
-      /llm stream idle timeout after 40ms/i,
-    )
-  } finally {
-    globalThis.fetch = origFetch
-  }
-})
-
-test('LlmService routes DeepSeek via @ai-sdk/deepseek with thinking, vision routing, tools, and cache usage', async () => {
-  const origFetch = globalThis.fetch
-  let capturedUrl = ''
-  let capturedBody: Record<string, unknown> = {}
+  const captured: Array<{ url: string; body: Record<string, unknown>; headers: Record<string, string> }> = []
   globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
-    capturedUrl = String(url)
-    capturedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
-    return new Response(
-      sseBody([
-        'data: {"choices":[{"delta":{"reasoning_content":"思考"}}]}\n\n',
-        'data: {"choices":[{"delta":{"content":"答案"}}]}\n\n',
-        'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"tc1","type":"function","function":{"name":"bash","arguments":"{\\"cmd\\":\\"ls\\"}"}}]}}]}\n\n',
-        'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":100,"completion_tokens":20,"prompt_cache_hit_tokens":40}}\n\n',
-        'data: [DONE]\n\n',
-      ]),
-      { status: 200, headers: { 'content-type': 'text/event-stream' } },
-    )
-  }) as typeof fetch
-
-  try {
-    const ctx = new Context()
-    await ctx.plugin(llmPlugin)
-    const client = ctx.llm.forConfig({
-      provider: 'deepseek',
-      apiKey: 'sk-ds',
-      model: 'deepseek-v4-flash',
-      baseUrl: 'https://relay.example.com/v1/chat/completions/',
-      thinking: 'enabled',
-      reasoningEffort: 'max',
+    captured.push({
+      url: String(url),
+      body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>,
+      headers: Object.fromEntries(new Headers(init?.headers).entries()),
     })
-    const reasoning: string[] = []
-    const deltas: string[] = []
-    const toolDeltas: Array<{ id: string; name: string; arguments: string }> = []
-    const reply = await client.chat(
-      [
-        { role: 'system', content: 'sys prompt' },
-        {
-          role: 'user',
-          content: [
-            { type: 'text', text: '看图' },
-            { type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgo=' } },
-          ],
-        },
-      ],
-      [
-        {
-          type: 'function',
-          function: {
-            name: 'bash',
-            description: 'run shell',
-            parameters: { type: 'object', properties: { cmd: { type: 'string' } }, required: ['cmd'] },
-          },
-        },
-      ],
-      undefined,
-      {
-        onDelta: (t) => { deltas.push(t) },
-        onReasoningDelta: (t) => { reasoning.push(t) },
-        onToolDelta: (c) => { toolDeltas.push({ ...c }) },
-      },
-    )
-
-    assert.equal(capturedUrl, 'https://relay.example.com/v1/chat/completions')
-    assert.equal(capturedBody.model, 'deepseek-v4-flash-vision-exp')
-    assert.deepEqual(capturedBody.thinking, { type: 'enabled' })
-    assert.equal(capturedBody.reasoning_effort, 'max')
-    assert.deepEqual(reasoning, ['思考'])
-    assert.deepEqual(deltas, ['答案'])
-    assert.equal(reply.content, '答案')
-    assert.equal(reply.toolCalls.length, 1)
-    assert.equal(reply.toolCalls[0]?.id, 'tc1')
-    assert.equal(reply.toolCalls[0]?.name, 'bash')
-    assert.equal(reply.toolCalls[0]?.arguments, '{"cmd":"ls"}')
-    assert.equal(toolDeltas.at(-1)?.arguments, '{"cmd":"ls"}')
-    assert.equal(reply.usage?.inputTokens, 100)
-    assert.equal(reply.usage?.outputTokens, 20)
-    assert.equal(reply.usage?.cacheReadTokens, 40)
-  } finally {
-    globalThis.fetch = origFetch
-  }
-})
-
-test('LlmService routes OpenAI-compatible relay with thinking=disabled and preserves image-rejection errors', async () => {
-  const origFetch = globalThis.fetch
-  let capturedUrl = ''
-  let capturedBody: Record<string, unknown> = {}
-  globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
-    capturedUrl = String(url)
-    capturedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
     return new Response(
       JSON.stringify({ error: { message: '.messages[1].image[0]: You have uploaded an unsupported image' } }),
       { status: 400, headers: { 'content-type': 'application/json' } },
@@ -297,7 +236,34 @@ test('LlmService routes OpenAI-compatible relay with thinking=disabled and prese
   try {
     const ctx = new Context()
     await ctx.plugin(llmPlugin)
-    const client = ctx.llm.forConfig({
+
+    // DeepSeek: routes to DEEPSEEK_VISION_MODEL when image present, forwards thinking + reasoning_effort
+    const ds = ctx.llm.forConfig({
+      provider: 'deepseek',
+      apiKey: 'sk-ds',
+      model: 'deepseek-v4-flash',
+      baseUrl: 'https://relay.example.com/v1/chat/completions/',
+      thinking: 'enabled',
+      reasoningEffort: 'max',
+    })
+    await assert.rejects(() =>
+      ds.chat([
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: '看图' },
+            { type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgo=' } },
+          ],
+        },
+      ]),
+    )
+    assert.equal(captured[0]?.url, 'https://relay.example.com/v1/chat/completions')
+    assert.equal(captured[0]?.body.model, DEEPSEEK_VISION_MODEL)
+    assert.deepEqual(captured[0]?.body.thinking, { type: 'enabled' })
+    assert.equal(captured[0]?.body.reasoning_effort, 'max')
+
+    // OpenAI-compat: thinking=disabled strips reasoning_effort, preserves image-rejection classification
+    const oa = ctx.llm.forConfig({
       provider: 'openai',
       apiKey: 'sk-oa',
       model: 'gpt-4o-mini',
@@ -305,108 +271,29 @@ test('LlmService routes OpenAI-compatible relay with thinking=disabled and prese
       thinking: 'disabled',
       reasoningEffort: 'max',
     })
-    let caught: unknown
+    let oaErr: unknown
     try {
-      await client.chat([{ role: 'user', content: 'hi' }])
+      await oa.chat([{ role: 'user', content: 'hi' }])
     } catch (err) {
-      caught = err
+      oaErr = err
     }
-    assert.equal(capturedUrl, 'https://proxy.example.com/v1/chat/completions')
-    assert.deepEqual(capturedBody.thinking, { type: 'disabled' })
-    assert.equal(capturedBody.reasoning_effort, undefined)
-    assert.equal(classifyLlmError(caught), 'images')
-  } finally {
-    globalThis.fetch = origFetch
-  }
-})
+    assert.equal(captured[1]?.url, 'https://proxy.example.com/v1/chat/completions')
+    assert.deepEqual(captured[1]?.body.thinking, { type: 'disabled' })
+    assert.equal(captured[1]?.body.reasoning_effort, undefined)
+    assert.equal(classifyLlmError(oaErr), 'images')
 
-test('LlmService routes Anthropic via @ai-sdk/anthropic with custom baseUrl, thinking, tool calls, and cache usage', async () => {
-  const origFetch = globalThis.fetch
-  let capturedUrl = ''
-  let capturedBody: Record<string, unknown> = {}
-  let capturedHeaders: Record<string, string> = {}
-  globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
-    capturedUrl = String(url)
-    capturedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
-    capturedHeaders = Object.fromEntries(new Headers(init?.headers).entries())
-    return new Response(
-      sseBody([
-        'event: message_start\ndata: {"type":"message_start","message":{"id":"m1","type":"message","role":"assistant","model":"claude-3-5-haiku","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":50,"cache_read_input_tokens":30,"output_tokens":1}}}\n\n',
-        'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}\n\n',
-        'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"hmm"}}\n\n',
-        'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
-        'event: content_block_start\ndata: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}\n\n',
-        'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"ok"}}\n\n',
-        'event: content_block_stop\ndata: {"type":"content_block_stop","index":1}\n\n',
-        'event: content_block_start\ndata: {"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"tu1","name":"clock_now","input":{}}}\n\n',
-        'event: content_block_delta\ndata: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\\"tz\\":\\"UTC\\"}"}}\n\n',
-        'event: content_block_stop\ndata: {"type":"content_block_stop","index":2}\n\n',
-        'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":12}}\n\n',
-        'event: message_stop\ndata: {"type":"message_stop"}\n\n',
-      ]),
-      { status: 200, headers: { 'content-type': 'text/event-stream' } },
-    )
-  }) as typeof fetch
-
-  try {
-    const ctx = new Context()
-    await ctx.plugin(llmPlugin)
-    const client = ctx.llm.forConfig({
+    // Anthropic: custom baseUrl + x-api-key + thinking budget_tokens
+    const ant = ctx.llm.forConfig({
       provider: 'anthropic',
       apiKey: 'sk-ant',
       model: 'claude-3-5-haiku',
       baseUrl: 'https://proxy.example.com/anthropic/v1/messages/',
       thinking: 'enabled',
     })
-    const reasoning: string[] = []
-    const deltas: string[] = []
-    const reply = await client.chat(
-      [
-        { role: 'system', content: 'be concise' },
-        { role: 'user', content: 'time?' },
-        {
-          role: 'assistant',
-          content: null,
-          tool_calls: [{ id: 'prev', type: 'function', function: { name: 'shot', arguments: '{}' } }],
-        },
-        {
-          role: 'tool',
-          tool_call_id: 'prev',
-          content: [
-            { type: 'text', text: 'img' },
-            { type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgo=' } },
-          ],
-        },
-      ],
-      [
-        {
-          type: 'function',
-          function: {
-            name: 'clock_now',
-            description: 'current time',
-            parameters: { type: 'object', properties: { tz: { type: 'string' } } },
-          },
-        },
-      ],
-      undefined,
-      {
-        onDelta: (t) => { deltas.push(t) },
-        onReasoningDelta: (t) => { reasoning.push(t) },
-      },
-    )
-
-    assert.equal(capturedUrl, 'https://proxy.example.com/anthropic/v1/messages')
-    assert.equal(capturedHeaders['x-api-key'], 'sk-ant')
-    assert.deepEqual(capturedBody.thinking, { type: 'enabled', budget_tokens: 10_000 })
-    assert.deepEqual(reasoning, ['hmm'])
-    assert.deepEqual(deltas, ['ok'])
-    assert.equal(reply.content, 'ok')
-    assert.equal(reply.toolCalls[0]?.id, 'tu1')
-    assert.equal(reply.toolCalls[0]?.name, 'clock_now')
-    assert.equal(reply.toolCalls[0]?.arguments, '{"tz":"UTC"}')
-    assert.equal(reply.usage?.inputTokens, 80)
-    assert.equal(reply.usage?.outputTokens, 12)
-    assert.equal(reply.usage?.cacheReadTokens, 30)
+    await assert.rejects(() => ant.chat([{ role: 'user', content: 'hi' }]))
+    assert.equal(captured[2]?.url, 'https://proxy.example.com/anthropic/v1/messages')
+    assert.equal(captured[2]?.headers['x-api-key'], 'sk-ant')
+    assert.deepEqual(captured[2]?.body.thinking, { type: 'enabled', budget_tokens: 10_000 })
   } finally {
     globalThis.fetch = origFetch
   }

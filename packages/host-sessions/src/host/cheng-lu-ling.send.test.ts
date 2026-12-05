@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { test } from 'vitest'
-import { attachProviderOptions } from '@biu/host-llm'
+import { buildSdkProviderOptions } from '@biu/host-llm'
 import { openSqlite } from '@biu/host-plugin-loader/data-dir'
 import { applyContextBudget, deriveMessages, estimateTokens, type SessionEvent } from './index.ts'
 
@@ -44,20 +44,12 @@ test.runIf(existsSync(CONFIG_PATH))('橙露灵配置发给 DeepSeek 的 body 是
   assert.equal(saved.thinking, 'disabled')
   assert.equal(saved.model, 'deepseek-v4-flash')
   assert.equal(saved.modelPrefs?.['deepseek::deepseek-v4-flash']?.thinking, 'disabled')
-  const body: Record<string, unknown> = {}
-  attachProviderOptions(
-    body,
-    {
-      provider: 'deepseek',
-      apiKey: '',
-      model: String(saved.model),
-      thinking: 'disabled',
-      reasoningEffort: 'max',
-    },
-    'openai-compat',
-  )
-  assert.deepEqual(body.thinking, { type: 'disabled' })
-  assert.equal(body.reasoning_effort, undefined)
+  const opts = buildSdkProviderOptions({
+    provider: 'deepseek',
+    thinking: 'disabled',
+    reasoningEffort: 'max',
+  })
+  assert.deepEqual(opts, { deepseek: { thinking: { type: 'disabled' } } })
 })
 
 test.runIf(existsSync(EVENTS_PATH) && (loadSessionEvents()?.length ?? 0) > 1000)('橙露灵组模型请求：本地预处理远小于 11 秒，但上下文很大', () => {

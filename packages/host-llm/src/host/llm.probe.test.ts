@@ -1,32 +1,32 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { probeLlmConnection, resolveModelsListUrl, resolveChatCompletionsUrl } from '@biu/host-llm'
+import { probeLlmConnection, resolveSdkBaseUrl } from '@biu/host-llm'
 
-test('resolveModelsListUrl derives from baseUrl', () => {
-  assert.equal(resolveModelsListUrl('https://api.openai.com/v1', 'openai'), 'https://api.openai.com/v1/models')
+test('resolveSdkBaseUrl normalizes default and custom provider baseUrls', () => {
+  assert.equal(resolveSdkBaseUrl({ provider: 'openai' }), 'https://api.openai.com/v1')
+  assert.equal(resolveSdkBaseUrl({ provider: 'deepseek' }), 'https://api.deepseek.com')
+  assert.equal(resolveSdkBaseUrl({ provider: 'anthropic' }), 'https://api.anthropic.com/v1')
   assert.equal(
-    resolveModelsListUrl('https://api.closeai-asia.com/v1/chat/completions', 'openai'),
-    'https://api.closeai-asia.com/v1/models',
+    resolveSdkBaseUrl({ provider: 'openai', baseUrl: 'https://relay.example.com/v1/chat/completions/' }),
+    'https://relay.example.com/v1',
   )
-  assert.equal(resolveModelsListUrl(undefined, 'deepseek'), 'https://api.deepseek.com/models')
+  assert.equal(
+    resolveSdkBaseUrl({ provider: 'anthropic', baseUrl: 'https://proxy.example.com/anthropic/v1/messages/' }),
+    'https://proxy.example.com/anthropic/v1',
+  )
 })
 
-test('resolveChatCompletionsUrl still works alongside models url', () => {
-  assert.equal(
-    resolveChatCompletionsUrl('https://api.openai.com/v1', 'openai'),
-    'https://api.openai.com/v1/chat/completions',
-  )
+test('probeLlmConnection returns failure immediately when API key is missing', async () => {
+  const res = await probeLlmConnection({ provider: 'openai', apiKey: '  ', model: 'gpt-4o-mini' })
+  assert.equal(res.ok, false)
+  assert.equal(res.detail, '未配置 API Key')
 })
 
 test('probeLlmConnection returns timeout failure when upstream hangs', async () => {
   const origFetch = globalThis.fetch
   globalThis.fetch = ((_url: unknown, init?: RequestInit) =>
     new Promise<Response>((_resolve, reject) => {
-      init?.signal?.addEventListener(
-        'abort',
-        () => reject(init.signal?.reason ?? new Error('aborted')),
-        { once: true },
-      )
+      init?.signal?.addEventListener('abort', () => reject(init.signal?.reason ?? new Error('aborted')), { once: true })
     })) as typeof fetch
 
   try {
@@ -41,15 +41,13 @@ test('probeLlmConnection returns timeout failure when upstream hangs', async () 
   }
 })
 
-test('probeLlmConnection falls back to chat/completions via AI SDK when /models fails', async () => {
+test('probeLlmConnection uses GET /models fast path and falls back to generateText on failure', async () => {
   const origFetch = globalThis.fetch
   const calls: string[] = []
   globalThis.fetch = (async (url: unknown) => {
     const s = String(url)
     calls.push(s)
-    if (s.endsWith('/models')) {
-      return new Response('not found', { status: 404 })
-    }
+    if (s.endsWith('/models')) return new Response('not found', { status: 404 })
     return new Response(
       JSON.stringify({
         id: 'cmpl-1',
@@ -72,16 +70,13 @@ test('probeLlmConnection falls back to chat/completions via AI SDK when /models 
     })
     assert.equal(res.ok, true)
     assert.match(res.detail, /chat\/completions/)
-    assert.deepEqual(calls, [
-      'https://relay.example.com/v1/models',
-      'https://relay.example.com/v1/chat/completions',
-    ])
+    assert.deepEqual(calls, ['https://relay.example.com/v1/models', 'https://relay.example.com/v1/chat/completions'])
   } finally {
     globalThis.fetch = origFetch
   }
 })
 
-test('probeLlmConnection probes Anthropic Messages via AI SDK', async () => {
+test('probeLlmConnection probes Anthropic Messages via AI SDK generateText', async () => {
   const origFetch = globalThis.fetch
   let capturedUrl = ''
   globalThis.fetch = (async (url: unknown) => {
