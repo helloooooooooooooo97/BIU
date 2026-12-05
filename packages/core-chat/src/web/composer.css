@@ -461,12 +461,50 @@ html:not(.dark) .composer-plus {
   container-name: composer;
   display: flex;
   flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
   gap: 8px;
+}
+
+/* 窄容器（<= 440px，含分栏/右侧浮层聊天）下解除 420px 最小宽限制，防止右侧模型名与发送按钮溢出裁切 */
+@container composer (max-width: 440px) {
+  .composer-pill,
+  .chat-overlay-panel .composer-pill {
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+
+  .composer-pill-right {
+    min-width: 0;
+    max-width: 100%;
+    flex-shrink: 1;
+  }
+
+  .composer-model {
+    min-width: 0;
+    flex: 0 1 auto;
+  }
+
+  .composer-model-trigger {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .composer-send,
+  .composer-stop {
+    flex-shrink: 0;
+  }
 }
 
 /* 窄分栏（如右侧检查器展开）下自动切换双行方角布局，避免胶囊被挤成圆球或右侧发送按钮溢出 */
 @container composer (max-width: 360px) {
-  .composer-pill {
+  .composer-pill,
+  .chat-overlay-panel .composer-pill {
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
     border-radius: 16px;
   }
 
@@ -492,13 +530,16 @@ html:not(.dark) .composer-plus {
   .composer-pill-right {
     min-width: 0;
     max-width: 100%;
+    overflow: hidden;
     flex-shrink: 1;
+    justify-content: flex-end;
     gap: 6px;
   }
 
   .composer-model {
     min-width: 0;
     max-width: 100%;
+    flex: 0 1 auto;
   }
 
   .composer-model-trigger {

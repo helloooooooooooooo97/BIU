@@ -238,6 +238,7 @@ test('left floating rail is slim icon-only and search box avoids focus highlight
   expect(css).toMatch(/@container\s*\(max-width:\s*1000px\)\s*\{[\s\S]*?\.workbench-home-rail-dock\s*\{[^}]*display:\s*none;/s)
   expect(css).not.toMatch(/\.workbench-home\.is-catalog-mode\s+\.workbench-home-rail/s)
   expect(css).not.toMatch(/\.workbench-home-rail\s*\{[^}]*bottom:\s*16px;/s)
+  expect(css).toMatch(/\.workbench-home-add-search\s*\{[^}]*flex:\s*none;[^}]*height:\s*36px;[^}]*min-height:\s*36px;/s)
   expect(css).toMatch(/\.workbench-home-search\s*\{[^}]*border-radius:\s*var\(--biu-radius-full\);/s)
   expect(css).toMatch(
     /\.workbench-home-search:focus-within,\s*\.workbench-home-search\.is-active\s*\{[^}]*border-color:\s*var\(--biu-color-border-strong\);[^}]*outline:\s*none;/s,
@@ -628,7 +629,9 @@ test('left rail + button opens floating popover to add pages and collections to 
     expect(view.getByTestId('workbench-home-recent-page-p-add-1')).toBeTruthy()
   })
 
+  const rail = view.getByTestId('workbench-home-rail')
   const addBtn = view.getByTestId('workbench-home-rail-add')
+  expect(rail.contains(addBtn)).toBe(true)
   fireEvent.click(addBtn)
 
   const popover = await waitFor(() => view.getByTestId('workbench-home-add-popover'))
@@ -647,12 +650,17 @@ test('left rail + button opens floating popover to add pages and collections to 
     ),
   ).toBe(true)
 
-  // Switch to 目录 tab and add a collection -> appears in 我的收藏 and opens collection on click
+  // Switch to 目录 tab and add a collection -> appears right above + inside the left rail (not duplicated in 我的收藏)
   fireEvent.click(view.getByTestId('workbench-home-add-tab-catalog'))
   fireEvent.click(view.getByTestId('workbench-home-add-item-plugins'))
   await waitFor(() => {
-    expect(view.getByTestId('workbench-home-fav-view-__collection__').textContent).toContain('插件')
+    expect(view.getByTestId('workbench-home-rail-dir-plugins')).toBeTruthy()
   })
-  fireEvent.click(view.getByTestId('workbench-home-fav-view-__collection__'))
+  const dirBtn = view.getByTestId('workbench-home-rail-dir-plugins')
+  expect(rail.contains(dirBtn)).toBe(true)
+  // Pinned directory sits before + inside the left rail
+  expect(Boolean(dirBtn.compareDocumentPosition(addBtn) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
+  expect(view.queryByTestId('workbench-home-fav-view-__collection__')).toBeNull()
+  fireEvent.click(dirBtn)
   expect(picked).toEqual(['database:/plugins'])
 })
