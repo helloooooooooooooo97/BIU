@@ -323,6 +323,22 @@ test('builtin plugins hide install and uninstall unless canManagePackage', () =>
   )
 })
 
+test('detached plugins hide uninstall, show uninstall_mine, and project detached in listProjectionKeys', () => {
+  const schema: CollectionSchema = {
+    fields: { ...REQUIRED_RECORD_FIELDS },
+    actions: [
+      { id: 'start', label: '运行', when: { installed: true, running: false } },
+      { id: 'stop', label: '停止', when: { installed: true, running: true } },
+      { id: 'uninstall', label: '卸载', when: { installed: true, canManagePackage: true } },
+      { id: 'uninstall_mine', label: '移除副本', tone: 'danger', when: { installed: true, detached: true } },
+    ],
+  }
+  const detachedRow = { id: 'code-factory', installed: true, running: false, detached: true }
+  assert.deepEqual(visibleActions(schema, detachedRow, 'row').map((item) => item.id), ['start', 'uninstall_mine'])
+  const keys = listProjectionKeys({ schema, columns: ['title'] })
+  assert.equal(keys.includes('detached'), true)
+})
+
 test('list projection keeps action when keys so plugin actions do not flash', () => {
   assert.deepEqual(actionWhenKeys(pluginActions), ['installed', 'running', 'sandbox'])
   const keys = listProjectionKeys({ schema: pluginActions, columns: ['title', 'tags'] })

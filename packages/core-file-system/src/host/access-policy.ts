@@ -366,6 +366,13 @@ export class DatabaseAccessPolicy {
           ) {
             return true
           }
+          if (
+            action === 'resource:delete' &&
+            (row as { detached?: unknown }).detached === true &&
+            collabStore?.hasUserPluginInstall?.(actor.accountId, actor.workspaceId, rowId)
+          ) {
+            return true
+          }
         }
         if (isBuiltinPluginRow(collection, row as { builtin?: unknown })) {
           return action === 'resource:read' || action === 'resource:list'

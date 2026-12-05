@@ -133,10 +133,10 @@ export const RecordActions = memo(function RecordActions({
           if (share.collectionPath === DATA_COLLECTION_PATH) {
             const stamp = stampRowOpenTarget(row)
             if (!stamp || !isShareableCollection(stamp.collection)) return null
-            if (stamp.collection === PLUGINS_COLLECTION_PATH && row.builtin === true) return null
+            if (stamp.collection === PLUGINS_COLLECTION_PATH && (row.builtin === true || row.detached === true)) return null
             return { collection: stamp.collection, recordId: stamp.recordId }
           }
-          if (share.collectionPath === PLUGINS_COLLECTION_PATH && row.builtin === true) return null
+          if (share.collectionPath === PLUGINS_COLLECTION_PATH && (row.builtin === true || row.detached === true)) return null
           return { collection: share.collectionPath, recordId: String(row.id) }
         })()
       : null

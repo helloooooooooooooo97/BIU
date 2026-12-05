@@ -212,7 +212,14 @@ export function pluginsCollection(store: PluginStoreService): CollectionSpec {
     },
     remove: async (query) => {
       const ids = query.ids ?? []
-      for (const id of ids) await store.destroy(id)
+      for (const id of ids) {
+        const row = (await find(id)) as DbRecord | null
+        if (row?.detached === true) {
+          await store.uninstallMyInstall(id)
+        } else {
+          await store.destroy(id)
+        }
+      }
       return ids
     },
     actions: [
@@ -377,9 +384,10 @@ export function pluginsCollection(store: PluginStoreService): CollectionSpec {
       },
       {
         id: 'uninstall_mine',
-        label: '移除我的锁定副本',
-        for: 'agent',
-        placement: [],
+        label: '移除副本',
+        tone: 'danger',
+        confirm: '确定移除我的锁定副本？会停止运行并从列表移除该独立快照，不影响开发者或其他成员。',
+        when: { installed: true, detached: true },
         description: '移除当前账号自己锁定的插件副本并停止运行，不影响开发者发布或其他成员。',
         requiredAction: 'resource:read',
         parameters: { type: 'object', properties: {} },
