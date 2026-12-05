@@ -177,6 +177,33 @@ export interface ApiJsonOptions {
   shareInflightWhenFresh?: boolean
 }
 
+function createCallerAbortError(signal: AbortSignal): Error {
+  if (signal.reason instanceof Error) return signal.reason
+  if (typeof DOMException !== 'undefined') return new DOMException('The operation was aborted.', 'AbortError')
+  const err = new Error('The operation was aborted.')
+  err.name = 'AbortError'
+  return err
+}
+
+function withCallerAbortSignal<T>(promise: Promise<T>, signal?: AbortSignal | null): Promise<T> {
+  if (!signal) return promise
+  if (signal.aborted) return Promise.reject(createCallerAbortError(signal))
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(createCallerAbortError(signal))
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(error)
+      },
+    )
+  })
+}
+
 /**
  * Unified JSON API helper with optional GET in-flight deduplication and uniform `ApiHttpError`.
  */
@@ -185,11 +212,21 @@ export async function apiJson<T>(path: string, init?: ApiFetchOptions, opts?: Ap
   if (method !== 'GET' || init?.body) {
     return fetchJsonNow<T>(path, init)
   }
-  return inflightGets.run(path, () => fetchJsonNow<T>(path, init), {
+  const callerSignal = init?.signal
+  if (callerSignal?.aborted) throw createCallerAbortError(callerSignal)
+  // Never bind an individual caller's AbortSignal to a shared singleflight GET,
+  // otherwise aborting caller A rejects caller B who coalesced onto the same request.
+  const canShare = !opts?.fresh || Boolean(opts?.shareInflightWhenFresh)
+  const sharedInit =
+    canShare && callerSignal
+      ? (({ signal: _ignored, ...rest }) => rest)(init)
+      : init
+  const req = inflightGets.run(path, () => fetchJsonNow<T>(path, sharedInit), {
     fresh: opts?.fresh,
     holdMs: opts?.dedupeHoldMs ?? DEFAULT_INFLIGHT_HOLD_MS,
     shareInflightWhenFresh: opts?.shareInflightWhenFresh,
   }) as Promise<T>
+  return canShare ? withCallerAbortSignal(req, callerSignal) : req
 }
 
 registerWorkspaceCache('api-client', () => {

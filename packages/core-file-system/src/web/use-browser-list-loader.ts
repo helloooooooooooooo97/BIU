@@ -735,7 +735,10 @@ export function useBrowserListLoader(opts: UseBrowserListLoaderOptions) {
           if (!listReadySent.current) listReadySent.current = true
           return true
         } catch (err) {
-          if (isAbortError(err) || staleFetch()) return false
+          if (staleFetch()) return false
+          if (isAbortError(err)) {
+            if (signal.aborted) return false
+          }
           pendingPathQueryRef.current = null
           tableHoldRef.current = null
           setError(String(err))

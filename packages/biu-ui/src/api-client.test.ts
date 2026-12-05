@@ -97,3 +97,39 @@ test('registerApiRequestInterceptor injects headers without monkey-patching wind
     globalThis.fetch = original
   }
 })
+
+test('apiJson isolates per-caller AbortSignal so aborting caller 1 does not poison shared GET for caller 2', async () => {
+  const original = globalThis.fetch
+  let resolveFetch!: (res: Response) => void
+  let calls = 0
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    calls += 1
+    return new Promise<Response>((resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => {
+        reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
+      })
+      resolveFetch = resolve
+    })
+  }) as typeof fetch
+
+  try {
+    const ac1 = new AbortController()
+    const ac2 = new AbortController()
+    const p1 = apiJson<{ ok: boolean }>('/api/shared-get-test', { signal: ac1.signal })
+    ac1.abort()
+    const p2 = apiJson<{ ok: boolean }>('/api/shared-get-test', { signal: ac2.signal })
+
+    await assert.rejects(() => p1, (err: unknown) => err instanceof Error && err.name === 'AbortError')
+    resolveFetch(
+      new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    )
+    const data = await p2
+    assert.equal(calls, 1)
+    assert.equal(data.ok, true)
+  } finally {
+    globalThis.fetch = original
+  }
+})

@@ -211,13 +211,15 @@ test('left floating rail is slim icon-only and search box avoids focus highlight
     resolve(process.cwd(), 'packages/web-app-shell/src/web/workbench-home.css'),
     'utf8',
   )
-  expect(css).toMatch(/\.workbench-home-rail\s*\{[^}]*position:\s*absolute;[^}]*padding:\s*4px;[^}]*border-radius:\s*999px;/s)
+  expect(css).toMatch(/\.workbench-home-rail-dock\s*\{[^}]*position:\s*absolute;[^}]*left:\s*12px;[^}]*top:\s*50%;/s)
+  expect(css).toMatch(/\.workbench-home-rail\s*\{[^}]*padding:\s*4px;[^}]*border-radius:\s*999px;/s)
   expect(css).toMatch(/\.workbench-home-rail-btn\s*\{[^}]*width:\s*30px;[^}]*height:\s*30px;/s)
   expect(css).toMatch(/\.workbench-home-inner\s*\{[^}]*padding:\s*clamp\(32px,\s*6\.5vh,\s*68px\)\s+32px\s+56px;/s)
   expect(css).not.toMatch(/\.workbench-home-catalog-stage\s*\{[^}]*padding-left:/s)
   expect(css).not.toMatch(/\.workbench-home-rail\s*\{[^}]*position:\s*static;/s)
-  expect(css).toMatch(/@container\s*\(max-width:\s*1000px\)\s*\{[\s\S]*?\.workbench-home-rail\s*\{[^}]*bottom:\s*16px;[^}]*left:\s*50%;/s)
-  expect(css).toMatch(/\.workbench-home\.is-catalog-mode\s+\.workbench-home-rail\s*\{[^}]*bottom:\s*16px;[^}]*left:\s*50%;/s)
+  expect(css).toMatch(/@container\s*\(max-width:\s*1000px\)\s*\{[\s\S]*?\.workbench-home-rail-dock\s*\{[^}]*display:\s*none;/s)
+  expect(css).not.toMatch(/\.workbench-home\.is-catalog-mode\s+\.workbench-home-rail/s)
+  expect(css).not.toMatch(/\.workbench-home-rail\s*\{[^}]*bottom:\s*16px;/s)
   expect(css).toMatch(/\.workbench-home-search\s*\{[^}]*border-radius:\s*var\(--biu-radius-full\);/s)
   expect(css).toMatch(
     /\.workbench-home-search:focus-within,\s*\.workbench-home-search\.is-active\s*\{[^}]*border-color:\s*var\(--biu-color-border-strong\);[^}]*outline:\s*none;/s,
@@ -561,4 +563,78 @@ test('renders standalone 我的收藏 section synced with /api/account/starred a
   } finally {
     window.removeEventListener('biu:inspector-reveal', onReveal)
   }
+})
+
+test('left rail + button opens floating popover to add pages and collections to Home favorites', async () => {
+  const starredPosts: Array<Record<string, unknown>> = []
+  const picked: string[] = []
+
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const url = String(input)
+    if (url.includes('/api/account/starred')) {
+      if ((init?.method ?? 'GET').toUpperCase() === 'POST') {
+        starredPosts.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>)
+        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response(
+        JSON.stringify({ workspaceId: 'ws-1', starredRecords: [], starredViews: [], pinnedAgents: [] }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    if (url.includes('path=%2Fpages')) {
+      return new Response(
+        JSON.stringify({
+          items: [{ id: 'p-add-1', title: '季度目标文档', emoji: '🎯', updatedAt: 4000 }],
+          schema: { actions: [] },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    return new Response(JSON.stringify({ items: [], schema: { actions: [] } }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  })
+
+  const view = render(
+    <WorkbenchHome
+      leafId="leaf-1"
+      homeOffers={SAMPLE_OFFERS}
+      homeCatalogItems={SAMPLE_CATALOG_ITEMS}
+      sessions={[]}
+      onPickOffer={(item) => picked.push(item.id)}
+    />,
+  )
+
+  await waitFor(() => {
+    expect(view.getByTestId('workbench-home-recent-page-p-add-1')).toBeTruthy()
+  })
+
+  const addBtn = view.getByTestId('workbench-home-rail-add')
+  fireEvent.click(addBtn)
+
+  const popover = await waitFor(() => view.getByTestId('workbench-home-add-popover'))
+  expect(popover).toBeTruthy()
+
+  // Add a page from the floating popover -> appears in 我的收藏 and posts starredRecords
+  fireEvent.click(view.getByTestId('workbench-home-add-item-p-add-1'))
+  await waitFor(() => {
+    expect(view.getByTestId('workbench-home-fav-record-p-add-1').textContent).toContain('季度目标文档')
+  })
+  expect(
+    starredPosts.some(
+      (body) =>
+        Array.isArray(body.starredRecords) &&
+        body.starredRecords.some((r: { recordId?: string }) => r.recordId === 'p-add-1'),
+    ),
+  ).toBe(true)
+
+  // Switch to 目录 tab and add a collection -> appears in 我的收藏 and opens collection on click
+  fireEvent.click(view.getByTestId('workbench-home-add-tab-catalog'))
+  fireEvent.click(view.getByTestId('workbench-home-add-item-plugins'))
+  await waitFor(() => {
+    expect(view.getByTestId('workbench-home-fav-view-__collection__').textContent).toContain('插件')
+  })
+  fireEvent.click(view.getByTestId('workbench-home-fav-view-__collection__'))
+  expect(picked).toEqual(['database:/plugins'])
 })

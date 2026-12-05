@@ -1,6 +1,8 @@
 /** @vitest-environment jsdom */
 import assert from 'node:assert/strict'
 import { createRef, useState } from 'react'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, test } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { BrowserListChrome, type BrowserListChromeProps } from './browser-toolbar.tsx'
@@ -293,4 +295,19 @@ test('view toolbar star button toggles view favorite and syncs to /api/account/s
   } finally {
     globalThis.fetch = originalFetch
   }
+})
+
+test('fsdb.css styles starred toolbar star button in yellow and keeps unstarred star hollow', () => {
+  const css = readFileSync(resolve(process.cwd(), 'packages/core-file-system/src/web/fsdb.css'), 'utf8')
+  const baseIdx = css.indexOf('.fsdb-page .tasks-toolbar-right .tasks-refresh:not(.is-active)')
+  const starIdx = css.indexOf('.fsdb-page .tasks-toolbar-right .tasks-refresh.fsdb-star-btn.is-starred')
+  assert.ok(baseIdx >= 0 && starIdx > baseIdx)
+  assert.match(
+    css,
+    /\.fsdb-page \.tasks-toolbar-right \.tasks-refresh\.fsdb-star-btn:not\(\.is-starred\) svg\{fill:none\}/,
+  )
+  assert.match(
+    css,
+    /\.fsdb-page \.tasks-toolbar-right \.tasks-refresh\.fsdb-star-btn\.is-starred svg\{color:var\(--biu-color-warning-on-surface\);fill:currentColor\}/,
+  )
 })

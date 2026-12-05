@@ -15,13 +15,20 @@
   color: var(--biu-color-text);
 }
 
-/* Left Floating Navigation Rail (slim icon-only capsule switching Home views) */
-.workbench-home-rail {
+/* Left Floating Navigation Dock (always on left; hides cleanly on narrow edge collision) */
+.workbench-home-rail-dock {
   position: absolute;
   left: 12px;
   top: 50%;
   transform: translateY(-50%);
   z-index: 6;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.workbench-home-rail {
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -33,6 +40,252 @@
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   box-shadow: var(--biu-shadow-md);
+}
+
+.workbench-home-rail-add {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border: var(--biu-stroke-width) solid var(--biu-color-border);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--biu-color-bg-elevated) 88%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: var(--biu-shadow-md);
+  color: var(--biu-color-icon);
+  cursor: pointer;
+  outline: none;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.workbench-home-rail-add:hover,
+.workbench-home-rail-add:focus-visible,
+.workbench-home-rail-add.is-active {
+  background: var(--biu-color-bg-hover);
+  border-color: var(--biu-color-border-strong);
+  color: var(--biu-color-text);
+}
+
+/* Floating Add-to-Home Popover */
+.workbench-home-add-popover {
+  display: flex;
+  flex-direction: column;
+  width: 320px;
+  max-width: calc(100vw - 76px);
+  max-height: min(440px, 70vh);
+  border: var(--biu-stroke-width) solid var(--biu-color-border-strong);
+  border-radius: 14px;
+  background: var(--biu-color-bg-elevated);
+  box-shadow: var(--biu-shadow-lg);
+  color: var(--biu-color-text);
+  overflow: hidden;
+}
+
+.workbench-home-add-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px 6px;
+}
+
+.workbench-home-add-title {
+  font-size: 13px;
+  font-weight: var(--biu-font-weight-semibold);
+  color: var(--biu-color-text);
+}
+
+.workbench-home-add-close {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--biu-color-icon);
+  cursor: pointer;
+}
+
+.workbench-home-add-close:hover {
+  background: var(--biu-color-bg-hover);
+  color: var(--biu-color-text);
+}
+
+.workbench-home-add-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 10px 8px;
+  padding: 0 10px;
+  height: 32px;
+  border: var(--biu-stroke-width) solid var(--biu-color-border-strong);
+  border-radius: 999px;
+  background: var(--biu-color-bg-subtle);
+}
+
+.workbench-home-add-search-ico {
+  color: var(--biu-color-icon);
+}
+
+.workbench-home-add-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--biu-color-text);
+  font-size: 12.5px;
+  outline: none;
+}
+
+.workbench-home-add-input::placeholder {
+  color: var(--biu-color-text-placeholder);
+}
+
+.workbench-home-add-clear {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--biu-color-bg-hover);
+  color: var(--biu-color-icon);
+  cursor: pointer;
+}
+
+.workbench-home-add-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 10px 8px;
+  border-bottom: var(--biu-stroke-width) solid var(--biu-color-border);
+}
+
+.workbench-home-add-tab {
+  padding: 3px 9px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--biu-color-text-muted);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 100ms ease, color 100ms ease;
+}
+
+.workbench-home-add-tab:hover {
+  background: var(--biu-color-bg-hover-weak);
+  color: var(--biu-color-text);
+}
+
+.workbench-home-add-tab.is-active {
+  background: var(--biu-color-bg-hover);
+  color: var(--biu-color-text);
+  font-weight: var(--biu-font-weight-medium);
+}
+
+.workbench-home-add-list {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6px;
+  gap: 2px;
+}
+
+.workbench-home-add-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--biu-color-text);
+  text-align: left;
+  cursor: pointer;
+  transition: background 100ms ease;
+}
+
+.workbench-home-add-row:hover {
+  background: var(--biu-color-bg-hover);
+}
+
+.workbench-home-add-row-ico {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  flex: none;
+  color: var(--biu-color-icon);
+}
+
+.workbench-home-add-row-info {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  gap: 1px;
+}
+
+.workbench-home-add-row-title {
+  font-size: 12.5px;
+  font-weight: var(--biu-font-weight-medium);
+  color: var(--biu-color-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workbench-home-add-row-sub {
+  font-size: 11px;
+  color: var(--biu-color-text-subtle);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workbench-home-add-row-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--biu-color-bg-subtle);
+  color: var(--biu-color-text-muted);
+  font-size: 11px;
+  font-weight: var(--biu-font-weight-medium);
+}
+
+.workbench-home-add-row:hover .workbench-home-add-row-badge:not(.is-added) {
+  background: var(--biu-color-bg-elevated);
+  color: var(--biu-color-text);
+}
+
+.workbench-home-add-row-badge.is-added {
+  background: color-mix(in srgb, var(--biu-color-warning-on-surface) 14%, transparent);
+  color: var(--biu-color-warning-on-surface);
+}
+
+.workbench-home-add-empty {
+  padding: 24px 12px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--biu-color-text-subtle);
+}
+
+.workbench-home-add-foot {
+  padding: 7px 12px;
+  border-top: var(--biu-stroke-width) solid var(--biu-color-border);
+  font-size: 11px;
+  color: var(--biu-color-text-subtle);
+  background: var(--biu-color-bg-subtle);
 }
 
 .workbench-home-rail-btn {
@@ -828,44 +1081,17 @@
   font-size: var(--biu-font-size-3);
 }
 
-/* Catalog mode: float the rail at bottom-center so it never overlaps table columns */
-.workbench-home.is-catalog-mode .workbench-home-rail {
-  top: auto;
-  bottom: 16px;
-  left: 50%;
-  transform: translateX(-50%);
-  flex-direction: row;
-  padding: 4px;
-  border-radius: 999px;
-}
-
-/* Medium & Narrow Panes: dock the floating rail to bottom-center before left gutter shrinks enough to overlap content */
+/* Edge-collision auto-hide: keep the floating dock strictly on the left and hide it once container shrinks to touch content */
 @container (max-width: 1000px) {
-  .workbench-home-rail {
-    top: auto;
-    bottom: 16px;
-    left: 50%;
-    transform: translateX(-50%);
-    flex-direction: row;
-    padding: 4px;
-    border-radius: 999px;
-  }
-
-  .workbench-home-rail-btn {
-    width: 30px;
-    height: 30px;
-    padding: 0;
-  }
-
-  .workbench-home-inner {
-    padding-bottom: 76px;
+  .workbench-home-rail-dock {
+    display: none;
   }
 }
 
 /* Responsive: Narrow Split Panes tighten inner padding and grid columns */
 @container (max-width: 680px) {
   .workbench-home-inner {
-    padding: 18px 16px 76px;
+    padding: 18px 16px 40px;
     gap: 22px;
   }
 
