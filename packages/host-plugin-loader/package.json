@@ -18,7 +18,8 @@
     "./tenant-state": "./src/host/tenant-state.ts"
   },
   "dependencies": {
-    "@biu/type-file-system": "0.1.0"
+    "@biu/type-file-system": "0.1.0",
+    "pg": "^8.23.1"
   },
   "peerDependencies": {
     "vite": "^7.1.2"
