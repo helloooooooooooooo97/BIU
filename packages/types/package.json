@@ -14,7 +14,8 @@
     "./api-contracts": "./src/api-contracts.ts"
   },
   "dependencies": {
-    "@biu/type-session": "0.1.0"
+    "@biu/type-session": "0.1.0",
+    "zod": "^4.6.7"
   },
   "peerDependencies": {
     "cordis": "4.0.0-rc.8",

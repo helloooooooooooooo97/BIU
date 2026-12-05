@@ -6,6 +6,7 @@ import {
   s,
   safeParse,
   SchemaValidationError,
+  toJsonSchema,
   type Infer,
 } from './api-schema.ts'
 import {
@@ -156,6 +157,67 @@ describe('@biu/types/api-schema', () => {
         err.issues.length === 1 &&
         err.issues[0]?.path === 'count',
     )
+  })
+
+  it('normalizes array type errors, multiple strict unrecognized keys, and custom base paths', () => {
+    const boundedArr = s.array(s.string(), { minLength: 1, maxLength: 2 })
+    const nonArr = safeParse(boundedArr, 'too-long-string')
+    assert.equal(nonArr.ok, false)
+    if (!nonArr.ok) {
+      assert.deepEqual(nonArr.issues, [{ path: '', message: 'expected array' }])
+    }
+
+    const strictSchema = s.object({ a: s.string() }, { strict: true })
+    const multiStrict = strictSchema.parse({ a: 'ok', b: 1, c: 2 }, 'payload')
+    assert.equal(multiStrict.ok, false)
+    if (!multiStrict.ok) {
+      assert.deepEqual(multiStrict.issues, [
+        { path: 'payload.b', message: 'unrecognized key' },
+        { path: 'payload.c', message: 'unrecognized key' },
+      ])
+    }
+
+    const nested = s.object({ items: s.array(s.number({ int: true })) })
+    const prefixed = nested.parse({ items: [1, 2.5] }, 'req')
+    assert.equal(prefixed.ok, false)
+    if (!prefixed.ok) {
+      assert.deepEqual(prefixed.issues, [{ path: 'req.items[1]', message: 'expected integer' }])
+    }
+  })
+
+  it('exports standard JSON Schema via Zod v4 toJsonSchema() helper', () => {
+    const schema = s.object({
+      id: s.string({ nonEmpty: true }),
+      role: s.enum(['owner', 'admin', 'member']),
+      limit: s.optional(s.number({ coerce: true, int: true, min: 1, max: 100 })),
+      enabled: s.optional(s.boolean({ coerce: true })),
+      tags: s.array(s.string(), { minLength: 1, maxLength: 5 }),
+      nickname: s.optional(s.nullable(s.string())),
+    })
+    assert.equal(typeof schema._zod.safeParse, 'function')
+
+    const jsonSchema = toJsonSchema(schema) as Record<string, unknown>
+    assert.equal(jsonSchema.type, 'object')
+    assert.deepEqual(jsonSchema.required, ['id', 'role', 'tags'])
+    const props = jsonSchema.properties as Record<string, Record<string, unknown>>
+    assert.equal(props.id?.type, 'string')
+    assert.equal(props.id?.minLength, 1)
+    assert.deepEqual(props.role?.enum, ['owner', 'admin', 'member'])
+    assert.equal(props.limit?.type, 'integer')
+    assert.equal(props.limit?.minimum, 1)
+    assert.equal(props.limit?.maximum, 100)
+    assert.equal(props.enabled?.type, 'boolean')
+    assert.equal(props.tags?.type, 'array')
+    assert.equal(props.tags?.minItems, 1)
+    assert.equal(props.tags?.maxItems, 5)
+    assert.deepEqual(props.nickname?.type, ['string', 'null'])
+
+    // Works directly on API_CONTRACTS schemas as well
+    const fsdbListQueryJson = toJsonSchema(FSDB_CONTRACTS.list.query!) as Record<string, unknown>
+    assert.equal(fsdbListQueryJson.type, 'object')
+    const queryProps = fsdbListQueryJson.properties as Record<string, Record<string, unknown>>
+    assert.equal(queryProps.limit?.type, 'integer')
+    assert.equal(queryProps.limit?.minimum, 0)
   })
 })
 
