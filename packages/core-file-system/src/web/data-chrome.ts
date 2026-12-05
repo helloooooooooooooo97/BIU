@@ -1,4 +1,5 @@
 import { readStorageString, removeStorageKey, writeStorageString } from '@biu/biu-ui/client-storage'
+import { createExternalStore } from '@biu/biu-ui/external-store'
 import type { CollectionChrome } from '@biu/type-file-system/ui'
 import { stampRowOpenTarget } from '../catalog-views.ts'
 
@@ -18,8 +19,10 @@ function readViaData(): ViaData | null {
   }
 }
 
-let viaData: ViaData | null = typeof sessionStorage !== 'undefined' ? readViaData() : null
-const viaDataListeners = new Set<() => void>()
+const viaDataStore = createExternalStore<ViaData | null>(
+  () => (typeof sessionStorage !== 'undefined' ? readViaData() : null),
+  { equals: (a, b) => (a?.viewId ?? '') === (b?.viewId ?? '') },
+)
 
 function persistViaData(next: ViaData | null) {
   try {
@@ -31,28 +34,25 @@ function persistViaData(next: ViaData | null) {
 }
 
 export function setViaDataCrumbs(on: boolean, viewId?: string) {
+  const prev = viaDataStore.getSnapshot()
   const next = on
-    ? { viewId: String(viewId || viaData?.viewId || 'all').trim() }
+    ? { viewId: String(viewId || prev?.viewId || 'all').trim() }
     : null
-  if ((viaData?.viewId ?? '') === (next?.viewId ?? '')) return
-  viaData = next
+  if ((prev?.viewId ?? '') === (next?.viewId ?? '')) return
   persistViaData(next)
-  for (const fn of viaDataListeners) fn()
+  viaDataStore.set(next)
 }
 
 export function viaDataCrumbsOn() {
-  return Boolean(viaData)
+  return Boolean(viaDataStore.getSnapshot())
 }
 
 export function viaDataViewId() {
-  return viaData?.viewId || 'all'
+  return viaDataStore.getSnapshot()?.viewId || 'all'
 }
 
 export function subscribeViaDataCrumbs(fn: () => void) {
-  viaDataListeners.add(fn)
-  return () => {
-    viaDataListeners.delete(fn)
-  }
+  return viaDataStore.subscribe(fn)
 }
 
 export const dataChrome: CollectionChrome = {

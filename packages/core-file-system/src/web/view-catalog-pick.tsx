@@ -11,7 +11,14 @@ import {
   selectedViewCatalogId,
   subscribeViewCatalog,
 } from './view-catalog.ts'
-import { ensureDbSearchStyle, useOptionCursor } from '@biu/biu-ui/db-search'
+import {
+  DbCommand,
+  DbCommandEmpty,
+  DbCommandInput,
+  DbCommandItem,
+  DbCommandList,
+  ensureDbSearchStyle,
+} from '@biu/biu-ui/db-search'
 import { ViewCatalogGlyph } from './view-catalog-glyph.tsx'
 
 export function ViewCatalogPickPanel({
@@ -39,29 +46,47 @@ export function ViewCatalogPickPanel({
   const available = options.filter(
     (item) => !q || item.name.toLowerCase().includes(q) || item.id.toLowerCase().includes(q),
   )
-  const { listRef, onKeyDown } = useOptionCursor(query)
   ensureDbSearchStyle()
   return (
-    <div className="fsdb-viewcat-pick" onKeyDown={(event) => onKeyDown(event)}>
+    <DbCommand
+      className="fsdb-viewcat-pick"
+      label="搜索视图"
+      defaultValue={selected || undefined}
+      onKeyDown={(event) => {
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Enter') {
+          event.stopPropagation()
+        }
+      }}
+    >
       <label className="db-search-field">
-        <input
+        <DbCommandInput
           value={query}
           autoFocus
           placeholder="搜索视图"
-          onChange={(event) => setQuery(event.target.value)}
-          onKeyDown={(event) => onKeyDown(event)}
+          aria-label="搜索视图"
+          onValueChange={setQuery}
         />
       </label>
-      <div className="fsdb-viewcat-pick-list" ref={listRef}>
-        {!available.length ? <div className="db-search-empty">没有匹配项</div> : null}
+      <DbCommandList className="fsdb-viewcat-pick-list" label="视图列表">
+        {!available.length ? (
+          <DbCommandEmpty>
+            <div className="db-search-empty">没有匹配项</div>
+          </DbCommandEmpty>
+        ) : null}
         {available.map((item) => {
           const canCopy = canCopyViewCatalogItem(fieldKey, item)
           const canDelete = !item.builtin
+          const pickItem = () => {
+            selectViewCatalog(collectionPath, record, fieldKey, item.id)
+            onPicked?.()
+          }
           return (
-            <div
+            <DbCommandItem
               key={item.id}
+              value={item.id}
               className={`fsdb-viewcat-pick-row${item.id === selected ? ' is-active' : ''}`}
               style={{ display: 'flex', flexDirection: 'row', flexWrap: 'nowrap', alignItems: 'center', width: '100%' }}
+              onSelect={pickItem}
             >
               <button
                 type="button"
@@ -77,9 +102,9 @@ export function ViewCatalogPickPanel({
                   flex: 1,
                   minWidth: 0,
                 }}
-                onClick={() => {
-                  selectViewCatalog(collectionPath, record, fieldKey, item.id)
-                  onPicked?.()
+                onClick={(event) => {
+                  event.stopPropagation()
+                  pickItem()
                 }}
               >
                 <ViewCatalogGlyph icon={item.icon} Icon={item.Icon} className="fsdb-viewcat-pick-ico" />
@@ -120,10 +145,10 @@ export function ViewCatalogPickPanel({
                   ) : null}
                 </span>
               ) : null}
-            </div>
+            </DbCommandItem>
           )
         })}
-      </div>
-    </div>
+      </DbCommandList>
+    </DbCommand>
   )
 }

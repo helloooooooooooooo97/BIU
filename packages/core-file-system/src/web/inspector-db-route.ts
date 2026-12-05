@@ -3,6 +3,7 @@
 import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
 import { readStorageString } from '@biu/biu-ui/client-storage'
 import { registerWorkspaceCache } from '@biu/biu-ui/cache'
+import { createExternalStore } from '@biu/biu-ui/external-store'
 import { CONTENT_JUMP_EVENT, parseContentJump } from '@biu/type-file-system'
 import { parseAppPath } from '@biu/web-session-view'
 import { normalizeCollectionPath } from '../paths.ts'
@@ -26,20 +27,20 @@ import { activeViewStorageKey, upsertSavedView, savedViewFromRecord } from './vi
 import { type SavedView } from './saved-view.ts'
 
 const DEFAULT_PANE = 'database'
-const listeners = new Set<() => void>()
+const pathTick = createExternalStore(0)
 const paths = new Map<string, string>()
 const workingViews = new Map<string, string>()
 const abandonedPanes = new Set<string>()
 const working = new Set<string>()
-const workingListeners = new Set<() => void>()
+const workingTick = createExternalStore(0)
 
 registerWorkspaceCache('inspector-db-route', () => {
   paths.clear()
   workingViews.clear()
   abandonedPanes.clear()
   working.clear()
-  for (const fn of listeners) fn()
-  for (const fn of workingListeners) fn()
+  pathTick.set((v) => v + 1)
+  workingTick.set((v) => v + 1)
 })
 
 function slotTabId(openedId: string) {
@@ -56,14 +57,11 @@ function paneIdsForTab(tabId: string) {
 }
 
 export function subscribeInspectorAgentWorking(fn: () => void) {
-  workingListeners.add(fn)
-  return () => {
-    workingListeners.delete(fn)
-  }
+  return workingTick.subscribe(fn)
 }
 
 function bumpWorking() {
-  for (const fn of workingListeners) fn()
+  workingTick.set((v) => v + 1)
 }
 
 export function isInspectorAgentWorking(collection: string) {
@@ -86,14 +84,11 @@ export function setInspectorAgentWorking(collection: string, next: boolean) {
 }
 
 export function subscribeInspectorDbPath(fn: () => void) {
-  listeners.add(fn)
-  return () => {
-    listeners.delete(fn)
-  }
+  return pathTick.subscribe(fn)
 }
 
 function bump() {
-  for (const fn of listeners) fn()
+  pathTick.set((v) => v + 1)
 }
 
 export function isInspectorDatabasePath(pathname: string) {

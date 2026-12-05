@@ -115,12 +115,12 @@ export function CellMulti({
             empty={!available.length && !canCreate ? <div className="db-search-empty">没有匹配项</div> : null}
           >
             {available.map((item) => (
-              <PickOption key={item.value} selected={values.includes(item.value)} onClick={() => add(item.value)}>
+              <PickOption key={item.value} value={item.value} selected={values.includes(item.value)} onClick={() => add(item.value)}>
                 <TagChip id={item.value} label={item.label} icon={item.icon} />
               </PickOption>
             ))}
             {canCreate ? (
-              <PickOption onClick={() => add(query.trim())}>
+              <PickOption value={`__create__:${query.trim()}`} onClick={() => add(query.trim())}>
                 添加 <TagChip id={query.trim()} label={query.trim()} />
               </PickOption>
             ) : null}

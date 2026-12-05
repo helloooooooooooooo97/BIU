@@ -1,10 +1,11 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
   ArrowsPointingOutIcon,
   ChevronRightIcon,
   ViewColumnsIcon,
 } from '@heroicons/react/16/solid'
+import { createExternalStore } from '@biu/biu-ui/external-store'
 import { computeFloatingPosition } from '@biu/biu-ui/floating-position'
 import { RecordIconView } from '@biu/biu-ui/record-icon'
 import { TOOLTIP_OVERLAY_Z, overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
@@ -27,33 +28,19 @@ import {
 const RecordEmojiBoard = lazy(() => import('@biu/biu-ui/emoji-board').then((m) => ({ default: m.RecordEmojiBoard })))
 
 const dockTipOwners = new Set<symbol>()
-let activeDockTipOwner: symbol | null = null
-const dockTipOwnerListeners = new Set<() => void>()
-
-function subscribeDockTipOwner(listener: () => void) {
-  dockTipOwnerListeners.add(listener)
-  return () => {
-    dockTipOwnerListeners.delete(listener)
-  }
-}
-
-function notifyDockTipOwners() {
-  for (const listener of dockTipOwnerListeners) listener()
-}
+const activeDockTipOwnerStore = createExternalStore<symbol | null>(null)
 
 function claimDockTipOwner(id: symbol) {
   dockTipOwners.add(id)
-  if (activeDockTipOwner === null) {
-    activeDockTipOwner = id
-    notifyDockTipOwners()
+  if (activeDockTipOwnerStore.getSnapshot() === null) {
+    activeDockTipOwnerStore.set(id)
   }
 }
 
 function releaseDockTipOwner(id: symbol) {
   dockTipOwners.delete(id)
-  if (activeDockTipOwner === id) {
-    activeDockTipOwner = dockTipOwners.values().next().value ?? null
-    notifyDockTipOwners()
+  if (activeDockTipOwnerStore.getSnapshot() === id) {
+    activeDockTipOwnerStore.set(dockTipOwners.values().next().value ?? null)
   }
 }
 
@@ -65,11 +52,7 @@ export function DockHoverTip() {
     return () => releaseDockTipOwner(ownerId)
   }, [ownerId])
 
-  const isOwner = useSyncExternalStore(
-    subscribeDockTipOwner,
-    () => activeDockTipOwner === ownerId,
-    () => false,
-  )
+  const isOwner = activeDockTipOwnerStore.useSnapshot((active) => active === ownerId)
 
   const tip = useDockTip()
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null)

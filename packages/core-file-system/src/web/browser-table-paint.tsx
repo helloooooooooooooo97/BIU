@@ -2,6 +2,7 @@ import { lazy, Suspense, useSyncExternalStore, type Dispatch, type PointerEvent 
 import { PlusIcon } from '@heroicons/react/16/solid'
 import type { CollectionInfo, CollectionSchema, DbRecord, FieldSpec, FieldType } from '@biu/type-file-system'
 import type { CollectionChrome } from '@biu/type-file-system/ui'
+import { createExternalStore } from '@biu/biu-ui/external-store'
 import { parseRecordIcon } from '@biu/biu-ui/record-icon'
 import { tagTone as schemaTagTone } from '@biu/biu-ui/tag-chip'
 import { TagFieldChips } from './tag-chip-helpers.tsx'
@@ -153,30 +154,24 @@ export const SUMMARY_WORKER_ROW_THRESHOLD = 500
 
 let summaryResultCache = new WeakMap<DbRecord[], Map<string, ColumnSummaryResult | null>>()
 let summaryPending = new WeakMap<DbRecord[], Set<string>>()
-let summaryRevision = 0
-const summaryListeners = new Set<() => void>()
+const summaryTick = createExternalStore(0)
 
 registerWorkspaceCache('browser-table-summary-cache', () => {
   summaryResultCache = new WeakMap()
   summaryPending = new WeakMap()
-  summaryRevision += 1
-  for (const fn of summaryListeners) fn()
+  summaryTick.set((v) => v + 1)
 })
 
 function subscribeSummaryRevision(listener: () => void) {
-  summaryListeners.add(listener)
-  return () => {
-    summaryListeners.delete(listener)
-  }
+  return summaryTick.subscribe(listener)
 }
 
 function getSummaryRevision() {
-  return summaryRevision
+  return summaryTick.getSnapshot()
 }
 
 function notifySummaryRevision() {
-  summaryRevision += 1
-  for (const fn of summaryListeners) fn()
+  summaryTick.set((v) => v + 1)
 }
 
 function loadTableSummaryWorker() {

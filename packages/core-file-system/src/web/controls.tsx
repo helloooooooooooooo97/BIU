@@ -1,5 +1,6 @@
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type Ref } from 'react'
 import { createPortal } from 'react-dom'
+import { DbCommandItem, useInsideDbCommand } from '@biu/biu-ui/db-search'
 import { overlayPortalRoot } from '@biu/biu-ui/overlay-portal'
 import { isElementInResizingSplit, subscribeSplitResizeEnd } from './inspector-pane-cost.ts'
 
@@ -20,7 +21,8 @@ export function CheckRow({
   count?: number
   switchControl?: boolean
 }) {
-  return (
+  const insideCommand = useInsideDbCommand()
+  const button = (
     <button
       type="button"
       className={`fsdb-checkrow fsdb-tool-row${on ? ' is-on' : ''}${locked ? ' is-locked' : ''}${switchControl ? ' is-switch' : ''}`}
@@ -28,7 +30,7 @@ export function CheckRow({
       aria-checked={on}
       disabled={locked}
       title={locked ? '始终显示' : undefined}
-      onClick={onToggle}
+      onClick={insideCommand ? (event) => event.stopPropagation() : onToggle}
     >
       <span className="fsdb-checkrow-label">
         {icon ? <span className="fsdb-checkrow-icon">{icon}</span> : null}
@@ -45,6 +47,12 @@ export function CheckRow({
         <span className="fsdb-col-tag-count">{count}</span>
       ) : null}
     </button>
+  )
+  if (!insideCommand) return button
+  return (
+    <DbCommandItem asChild disabled={locked} onSelect={onToggle}>
+      {button}
+    </DbCommandItem>
   )
 }
 

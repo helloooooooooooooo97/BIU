@@ -1,3 +1,4 @@
+import { shallowEqual } from 'fast-equals'
 import { create } from 'zustand'
 import type { DbRecord } from '@biu/type-file-system'
 import { registerWorkspaceCache } from './workspace-client-store.ts'
@@ -21,19 +22,6 @@ export function entityKey(collectionPath: string, recordId: string): string {
   const id = String(recordId ?? '').trim()
   if (!col || !id) return ''
   return `${col}/${id}`
-}
-
-function shallowEqualRecord(a: DbRecord | undefined, b: DbRecord): boolean {
-  if (!a) return false
-  if (a === b) return true
-  const keysA = Object.keys(a)
-  const keysB = Object.keys(b)
-  if (keysA.length !== keysB.length) return false
-  for (let i = 0; i < keysB.length; i += 1) {
-    const k = keysB[i]!
-    if (!Object.is(a[k], b[k])) return false
-  }
-  return true
 }
 
 const useEntityStore = create<EntityStoreState>(() => ({
@@ -67,7 +55,7 @@ export function upsertEntity(pathOrCollection: string, row: DbRecord) {
   const prev = useEntityStore.getState()
   const existing = prev.byPath[key]
   const merged = existing ? { ...existing, ...row } : row
-  if (shallowEqualRecord(existing, merged)) return
+  if (existing && shallowEqual(existing, merged)) return
   const nextByPath = { ...prev.byPath, [key]: merged }
   const nextOrder = existing ? prev.order : trimOrder(nextByPath, [...prev.order, key])
   useEntityStore.setState({ byPath: nextByPath, order: nextOrder })
@@ -89,7 +77,7 @@ export function upsertEntities(collectionPath: string, rows: Array<DbRecord & { 
     const currentMap = nextByPath ?? prev.byPath
     const existing = currentMap[key]
     const merged = existing ? { ...existing, ...row } : row
-    if (shallowEqualRecord(existing, merged)) continue
+    if (existing && shallowEqual(existing, merged)) continue
     if (!nextByPath) nextByPath = { ...prev.byPath }
     nextByPath[key] = merged
     if (!existing) {
@@ -109,7 +97,7 @@ export function patchEntity(path: string, patch: Record<string, unknown>) {
   const existing = prev.byPath[key]
   if (!existing) return
   const merged = { ...existing, ...patch } as DbRecord
-  if (shallowEqualRecord(existing, merged)) return
+  if (existing && shallowEqual(existing, merged)) return
   useEntityStore.setState({
     byPath: { ...prev.byPath, [key]: merged },
     order: prev.order,

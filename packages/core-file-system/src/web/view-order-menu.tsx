@@ -20,6 +20,7 @@ import {
   Square2StackIcon,
   UsersIcon,
 } from '@heroicons/react/16/solid'
+import { DbCommandItem } from '@biu/biu-ui/db-search'
 import { OVERLAY_Z, overlayZ } from '@biu/biu-ui/overlay-portal'
 import { TrashGlyph } from '@biu/web-session-view/trash-glyph'
 import { moveList } from '../query-logic.ts'
@@ -80,14 +81,19 @@ function ViewRowShell({
 
   return (
     <div ref={rowRef} style={style}>
-      <div
+      <DbCommandItem
+        value={view.id}
         className={`tasks-viewdd-item${active ? ' is-active' : ''}${className ? ` ${className}` : ''}`}
+        onSelect={() => onSelect(view)}
       >
         {grip}
         <button
           type="button"
           className="tasks-viewdd-item-main fsdb-tool-row"
-          onClick={() => onSelect(view)}
+          onClick={(event) => {
+            event.stopPropagation()
+            onSelect(view)
+          }}
         >
           {view.emoji ? (
             <RecordIconView value={view.emoji} className="tasks-viewdd-item-ico fsdb-record-emoji" />
@@ -144,7 +150,7 @@ function ViewRowShell({
             </button>
           ) : null}
         </span>
-      </div>
+      </DbCommandItem>
     </div>
   )
 }
@@ -229,10 +235,16 @@ export function ViewOrderMenu({
   const active = views.find((view) => view.id === activeId)
   const foot = (
     <div className="tasks-viewdd-foot">
-      <button type="button" className="tasks-viewdd-saveas fsdb-tool-row font-medium" onClick={onAdd}>
-        <PlusIcon aria-hidden className="size-[14px]" />
-        添加视图
-      </button>
+      <DbCommandItem asChild value="__add_view__" onSelect={onAdd}>
+        <button
+          type="button"
+          className="tasks-viewdd-saveas fsdb-tool-row font-medium"
+          onClick={(event) => event.stopPropagation()}
+        >
+          <PlusIcon aria-hidden className="size-[14px]" />
+          添加视图
+        </button>
+      </DbCommandItem>
     </div>
   )
 

@@ -1,24 +1,20 @@
 import type { ReactNode } from 'react'
+import { createExternalStore } from '@biu/biu-ui/external-store'
 
 const menus = new Map<string, ReactNode>()
-const listeners = new Set<() => void>()
-let version = 0
+const paneMenuTick = createExternalStore(0)
 let dismiss: (() => void) | undefined
 
 function emit() {
-  version += 1
-  for (const fn of listeners) fn()
+  paneMenuTick.set((v) => v + 1)
 }
 
 export function subscribeInspectorPaneMenu(fn: () => void) {
-  listeners.add(fn)
-  return () => {
-    listeners.delete(fn)
-  }
+  return paneMenuTick.subscribe(fn)
 }
 
 export function getInspectorPaneMenuVersion() {
-  return version
+  return paneMenuTick.getSnapshot()
 }
 
 export function getInspectorPaneMenu(id: string) {

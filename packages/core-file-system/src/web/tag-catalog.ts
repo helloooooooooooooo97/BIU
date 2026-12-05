@@ -1,5 +1,7 @@
+import { deepEqual } from 'fast-equals'
 import { readStorageString, writeStorageString } from '@biu/biu-ui/client-storage'
 import { apiFetch } from '@biu/biu-ui/api-client'
+import { createExternalStore } from '@biu/biu-ui/external-store'
 import {
   BUILTIN_FIELDS,
   isReservedSchemaFieldKey,
@@ -20,17 +22,15 @@ export { OPEN_TAG_EVENT }
 export const TAGS_KEY = 'fsdb.tags'
 
 let memory: CollectionSchemaPack[] | null = null
-let revision = 0
 let workspaceGen = 0
-const listeners = new Set<() => void>()
+const tagCatalogTick = createExternalStore(0)
 
 function emit() {
-  revision += 1
-  for (const fn of listeners) fn()
+  tagCatalogTick.set((v) => v + 1)
 }
 
 export function tagCatalogRevision() {
-  return revision
+  return tagCatalogTick.getSnapshot()
 }
 export function listenOpenTag() {
   if (typeof window === 'undefined') return () => undefined
@@ -79,10 +79,7 @@ function parseTags(raw: unknown): CollectionSchemaPack[] {
 }
 
 export function subscribeTags(_collectionPath: string | undefined, fn: () => void) {
-  listeners.add(fn)
-  return () => {
-    listeners.delete(fn)
-  }
+  return tagCatalogTick.subscribe(fn)
 }
 
 let tagsByIdCache: { source: CollectionSchemaPack[]; map: Map<string, CollectionSchemaPack> } | null = null
@@ -171,9 +168,7 @@ export function hasHydratedTags(): boolean {
 export function hydrateTagsFromBootstrap(listed: unknown[]) {
   if (!Array.isArray(listed)) return
   const tags = parseTags(listed)
-  const prev = JSON.stringify(memory ?? [])
-  const next = JSON.stringify(tags)
-  if (prev !== next) adoptTags(tags)
+  if (!deepEqual(memory ?? [], tags)) adoptTags(tags)
   else memory = tags
 }
 
@@ -190,9 +185,7 @@ export async function pullTags(_collectionPath?: string, opts?: { filled?: boole
       const listed = body.tags
       if (!res.ok || !Array.isArray(listed)) return loadTags()
       const tags = parseTags(listed)
-      const prev = JSON.stringify(memory ?? [])
-      const next = JSON.stringify(tags)
-      if (prev !== next) adoptTags(tags)
+      if (!deepEqual(memory ?? [], tags)) adoptTags(tags)
       else memory = tags
       return tags
     } catch {

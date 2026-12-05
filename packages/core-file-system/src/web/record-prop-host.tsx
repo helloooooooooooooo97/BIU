@@ -1,4 +1,5 @@
 import { apiFetch } from '@biu/biu-ui/api-client'
+import { createExternalStore } from '@biu/biu-ui/external-store'
 import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType } from 'react'
 import { createPortal } from 'react-dom'
 import {
@@ -162,33 +163,14 @@ export function RecordPropHostView({
   const previewRef = useRef<HTMLDivElement | null>(null)
   const fields = useMemo(() => recordSandboxFields(schema), [schema])
 
-  const [recordStore] = useState(() => {
-    let current = live
-    const listeners = new Set<() => void>()
-    return {
-      sync(next: DbRecord) {
-        current = next
-      },
-      notify() {
-        for (const fn of listeners) fn()
-      },
-      subscribe(fn: () => void) {
-        listeners.add(fn)
-        return () => {
-          listeners.delete(fn)
-        }
-      },
-      get() {
-        return current
-      },
-    }
-  })
-  recordStore.sync(live)
+  const [recordStore] = useState(() => createExternalStore<DbRecord>(live))
+  const liveRef = useRef(live)
+  liveRef.current = live
   useEffect(() => {
-    recordStore.notify()
+    recordStore.set(live)
   }, [live, recordStore])
   const subscribeRecord = useCallback((fn: () => void) => recordStore.subscribe(fn), [recordStore])
-  const getLiveRecord = useCallback(() => recordStore.get(), [recordStore])
+  const getLiveRecord = useCallback(() => liveRef.current, [])
 
   const writeRecord = useCallback(
     async (bag: Record<string, unknown>) => {

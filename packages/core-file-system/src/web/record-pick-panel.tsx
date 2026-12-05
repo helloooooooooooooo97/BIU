@@ -194,6 +194,7 @@ export function RecordPickPanel({
       {available.map((item) => (
         <PickOption
           key={item.id}
+          value={item.id}
           className="fsdb-ref-row"
           selected={selected.includes(item.id)}
           title={item.label}

@@ -1,28 +1,20 @@
-import { useCallback, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, type ReactNode } from 'react'
 import type { Context } from 'cordis'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
+import { createExternalStore } from '@biu/biu-ui/external-store'
 import { BrandMascot } from '@biu/public-mascot'
 import { HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'
 import type { ShareSnapshot } from '../share-snapshot.ts'
 
 const extras = new Map<string, () => ReactNode>()
-const listeners = new Set<() => void>()
-let extraList: Array<[string, () => ReactNode]> = []
+const shareOwnerExtrasStore = createExternalStore<Array<[string, () => ReactNode]>>([])
 
 function emitShareOwnerExtras() {
-  extraList = [...extras.entries()]
-  for (const listen of listeners) listen()
-}
-
-function subscribeShareOwnerExtras(onStore: () => void) {
-  listeners.add(onStore)
-  return () => {
-    listeners.delete(onStore)
-  }
+  shareOwnerExtrasStore.set([...extras.entries()])
 }
 
 export function listShareOwnerExtras() {
-  return extraList
+  return shareOwnerExtrasStore.getSnapshot()
 }
 
 /** 分享页右下角名片扩展点：联系方式、slogan 等由插件挂上来。传入 ctx 时随插件 Fiber 自动回收。 */
@@ -55,7 +47,7 @@ export function ShareOwnerCorner({
   const name = owner?.name?.trim() || '分享者'
   const slogan = owner?.slogan?.trim()
   const avatarSeed = owner?.accountId?.trim() || owner?.name?.trim() || ''
-  const extraItems = useSyncExternalStore(subscribeShareOwnerExtras, listShareOwnerExtras, listShareOwnerExtras)
+  const extraItems = shareOwnerExtrasStore.useSnapshot()
   const close = useCallback(() => onOpenChange(false), [onOpenChange])
 
   return (

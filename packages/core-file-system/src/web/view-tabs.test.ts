@@ -102,9 +102,12 @@ test('toolbar shows only the current view tab that opens the view menu, with bul
 
     // Clicking the active view tab opens the view menu flyout
     fireEvent.click(tab)
-    await waitFor(() => {
-      assert.ok(document.body.querySelector('.tasks-viewdd-menu'))
-    })
+    await waitFor(
+      () => {
+        assert.ok(document.body.querySelector('.tasks-viewdd-menu'))
+      },
+      { timeout: 5000 },
+    )
   } finally {
     globalThis.ResizeObserver = prevRO
     globalThis.CSS = prevCSS

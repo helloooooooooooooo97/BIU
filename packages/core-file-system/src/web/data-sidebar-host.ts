@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react'
+import { createExternalStore } from '@biu/biu-ui/external-store'
 import type { CollectionInfo, DbRecord } from '@biu/type-file-system'
 import type { DataScope } from '../catalog-views.ts'
 import type { SavedView } from './saved-view.ts'
@@ -37,10 +37,9 @@ function sameSidebarData(a: DataSidebarLive | null, b: DataSidebarLive) {
 
 /** 可重置的 live 通道；默认一份给 slots 用，测试里 `createDataSidebarHost()` 隔离。 */
 export function createDataSidebarHost() {
-  let live: DataSidebarLive | null = null
+  const store = createExternalStore<DataSidebarLive | null>(null)
   let callbacks: DataSidebarLive | null = null
   let epoch = 0
-  const listeners = new Set<() => void>()
 
   const stableHandlers = {
     onOpenTable: (path: string, viewId?: string) => callbacks?.onOpenTable?.(path, viewId),
@@ -53,33 +52,24 @@ export function createDataSidebarHost() {
     onCollapse: () => callbacks?.onCollapse?.(),
   }
 
-  function emit() {
-    for (const fn of listeners) fn()
-  }
-
   function getLive() {
-    return live
+    return store.getSnapshot()
   }
 
   function subscribe(fn: () => void) {
-    listeners.add(fn)
-    return () => {
-      listeners.delete(fn)
-    }
+    return store.subscribe(fn)
   }
 
   function publish(next: DataSidebarLive | null) {
     epoch += 1
     if (!next) {
       callbacks = null
-      if (live === null) return
-      live = null
-      emit()
+      store.set(null)
       return
     }
     callbacks = next
-    if (sameSidebarData(live, next)) return
-    live = {
+    if (sameSidebarData(store.getSnapshot(), next)) return
+    store.set({
       tables: next.tables,
       collectionPath: next.collectionPath,
       title: next.title,
@@ -93,8 +83,7 @@ export function createDataSidebarHost() {
       ...(next.onOpenRecord ? { onOpenRecord: stableHandlers.onOpenRecord } : {}),
       ...(next.onExpandedViewKeyChange ? { onExpandedViewKeyChange: stableHandlers.onExpandedViewKeyChange } : {}),
       ...(next.onCollapse ? { onCollapse: stableHandlers.onCollapse } : {}),
-    }
-    emit()
+    })
   }
 
   /** 延迟一微任务清空，避免切换表/路由重挂载时把侧边栏瞬间闪回骨架屏。 */
@@ -107,7 +96,7 @@ export function createDataSidebarHost() {
   }
 
   function useLive() {
-    return useSyncExternalStore(subscribe, getLive, () => null)
+    return store.useSnapshot()
   }
 
   return { publish, release, subscribe, getLive, useLive, reset: () => publish(null) }

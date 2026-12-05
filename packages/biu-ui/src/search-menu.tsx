@@ -1,21 +1,34 @@
-import { useEffect, useLayoutEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react'
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  type ComponentPropsWithRef,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+  type RefObject,
+} from 'react'
+import { Command } from 'cmdk'
 import { AnchorMenu } from './index.ts'
 import { ensureStyleTag } from './style-tag.ts'
 
 const STYLE_ID = 'biu-database-ui-search'
 const CSS = `
 .db-search-menu{box-sizing:border-box;padding:var(--biu-pad-flyout);background:var(--biu-color-bg-popover);border:var(--biu-stroke-width) solid var(--biu-color-border-popover);border-radius:var(--biu-radius-popover);box-shadow:var(--biu-shadow-popover);display:flex;flex-direction:column;gap:var(--biu-gap-flyout);font-size:var(--biu-font-size-4)}
+.db-search-cmdk{display:flex;flex-direction:column;gap:var(--biu-gap-flyout);min-width:0}
 .db-search-field{display:flex;align-items:center;gap:6px;border:0;border-radius:8px;padding:4px 8px;color:var(--biu-color-text-subtle);background:transparent;font-size:var(--biu-font-size-4)}
 .db-search-field input{flex:1;min-width:0;border:0;background:transparent;color:var(--biu-color-text);font-family:inherit;font-size:var(--biu-font-size-4);font-weight:var(--biu-font-weight-regular);line-height:1.4;outline:none}
 .db-search-field input::placeholder{font-size:var(--biu-font-size-4);color:var(--biu-color-text-subtle)}
 .db-search-list{display:flex;flex-direction:column;gap:1px;max-height:220px;overflow:auto}
+.db-search-list [cmdk-list-sizer],.db-pick-list [cmdk-list-sizer]{display:flex;flex-direction:column;gap:1px}
 .db-search-option{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;border:0;border-radius:6px;padding:5px 6px;background:transparent;color:var(--biu-color-text);font-family:inherit;font-size:var(--biu-font-size-4);cursor:pointer;text-align:left}
-.db-search-option:hover,.db-search-option.is-selected,.db-search-option.is-active,.db-search-option.is-cursor{background:var(--biu-color-bg-hover);color:var(--biu-color-text)}
+.db-search-option:hover,.db-search-option.is-selected,.db-search-option.is-active,.db-search-option.is-cursor,.db-search-option[data-selected="true"]{background:var(--biu-color-bg-hover);color:var(--biu-color-text)}
 .db-pick{display:flex;flex-direction:column;gap:6px;min-width:0}
 .db-pick-picked{display:flex;flex-wrap:wrap;gap:4px;align-items:center;align-content:flex-start;min-width:0;width:100%}
 .db-pick-list{display:flex;flex-direction:column;gap:1px;max-height:240px;overflow:auto}
 .db-pick-option{display:flex;align-items:center;gap:6px;min-width:0;width:100%;box-sizing:border-box;border:0;border-radius:5px;padding:4px 6px;background:transparent;color:var(--biu-color-text-muted);font-family:inherit;font-size:var(--biu-font-size-4);cursor:pointer;text-align:left}
-.db-pick-option.is-on,.db-pick-option:hover,.db-pick-option.is-cursor{background:var(--biu-color-bg-hover);color:var(--biu-color-text)}
+.db-pick-option.is-on,.db-pick-option:hover,.db-pick-option.is-cursor,.db-pick-option[data-selected="true"]{background:var(--biu-color-bg-hover);color:var(--biu-color-text)}
 .db-search-option-main{display:inline-flex;align-items:center;gap:6px;min-width:0}
 .db-search-option .fsdb-field-glyph,.db-cell-select-trigger .fsdb-field-glyph{color:var(--biu-color-icon);flex:none}
 .db-search-empty{padding:8px;color:var(--biu-color-text-subtle);font-size:var(--biu-font-size-4)}
@@ -47,79 +60,103 @@ const CSS = `
 
 const useIsomorphicLayoutEffect = typeof document !== 'undefined' ? useLayoutEffect : useEffect
 
+/**
+ * Guard DOM APIs that `cmdk` expects (`ResizeObserver`, `Element.prototype.scrollIntoView`)
+ * in headless test environments such as jsdom. No-op in real browsers.
+ */
+function ensureCmdkDom() {
+  if (typeof window === 'undefined') return
+  if (typeof globalThis.ResizeObserver === 'undefined') {
+    globalThis.ResizeObserver = class ResizeObserver {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    } as typeof ResizeObserver
+  }
+  if (typeof Element !== 'undefined' && typeof Element.prototype.scrollIntoView !== 'function') {
+    Element.prototype.scrollIntoView = () => {}
+  }
+}
+
+const DbCommandContext = createContext(false)
+
+export function useInsideDbCommand(): boolean {
+  return useContext(DbCommandContext)
+}
+
 export function ensureDbSearchStyle() {
   ensureStyleTag(STYLE_ID, CSS)
 }
 
-const OPTION_SEL = [
-  'button.db-pick-option',
-  'button.db-search-option',
-  'button.fsdb-viewcat-pick-main',
-  'button.fsdb-person-option',
-  'button.fsdb-ref-row',
-  'button.tasks-viewdd-item-main',
-  'button.tasks-sort-item',
-  'button.tasks-viewdd-saveas',
-].join(', ')
-
-function optionCursorIndex(list: HTMLElement[]) {
-  const i = list.findIndex(
-    (el) =>
-      el.classList.contains('is-active') ||
-      el.classList.contains('is-selected') ||
-      Boolean(el.closest('.is-active, .is-selected, .is-on')),
+export function DbCommand({
+  shouldFilter = false,
+  loop = true,
+  children,
+  ...rest
+}: ComponentPropsWithRef<typeof Command>) {
+  useIsomorphicLayoutEffect(() => {
+    ensureCmdkDom()
+  }, [])
+  return (
+    <DbCommandContext.Provider value={true}>
+      <Command shouldFilter={shouldFilter} loop={loop} {...rest}>
+        {children}
+      </Command>
+    </DbCommandContext.Provider>
   )
-  return i >= 0 ? i : 0
 }
 
-export function useOptionCursor(query: string) {
-  const listRef = useRef<HTMLDivElement>(null)
-  const cursor = useRef(0)
-  const armed = useRef(false)
-  const paint = () => {
-    const list = [...(listRef.current?.querySelectorAll<HTMLElement>(OPTION_SEL) ?? [])]
-    if (!list.length) return
-    if (cursor.current < 0) cursor.current = 0
-    if (cursor.current >= list.length) cursor.current = list.length - 1
-    list.forEach((el, i) => {
-      const on = armed.current && i === cursor.current
-      el.classList.toggle('is-cursor', on)
-      el.closest('.fsdb-viewcat-pick-row, .tasks-viewdd-item')?.classList.toggle('is-cursor', on)
-    })
-    if (armed.current) list[cursor.current]?.scrollIntoView({ block: 'nearest' })
+export function DbCommandInput(props: ComponentPropsWithRef<typeof Command.Input>) {
+  return <Command.Input {...props} />
+}
+
+export function DbCommandList(props: ComponentPropsWithRef<typeof Command.List>) {
+  return <Command.List {...props} />
+}
+
+export function DbCommandEmpty(props: ComponentPropsWithRef<typeof Command.Empty>) {
+  return <Command.Empty {...props} />
+}
+
+export function DbCommandItem({
+  children,
+  ...rest
+}: ComponentPropsWithRef<typeof Command.Item>) {
+  const inside = useContext(DbCommandContext)
+  if (!inside) {
+    if (rest.asChild) return <>{children}</>
+    return (
+      <div className={rest.className} style={rest.style}>
+        {children}
+      </div>
+    )
   }
-  useLayoutEffect(() => {
-    armed.current = false
-    const list = [...(listRef.current?.querySelectorAll<HTMLElement>(OPTION_SEL) ?? [])]
-    cursor.current = optionCursorIndex(list)
-    paint()
-  }, [query])
-  useLayoutEffect(() => {
-    paint()
-  })
-  function onKeyDown(event: ReactKeyboardEvent, onEnter?: () => void) {
-    const list = [...(listRef.current?.querySelectorAll<HTMLElement>(OPTION_SEL) ?? [])]
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-      event.preventDefault()
-      event.stopPropagation()
-      if (!list.length) return
-      if (!armed.current) {
-        armed.current = true
-        cursor.current = optionCursorIndex(list)
-      }
-      const dir = event.key === 'ArrowDown' ? 1 : -1
-      cursor.current = (cursor.current + dir + list.length) % list.length
-      paint()
-      return
-    }
-    if (event.key !== 'Enter') return
+  return <Command.Item {...rest}>{children}</Command.Item>
+}
+
+function handleCommandKeyDown(
+  event: ReactKeyboardEvent<HTMLDivElement>,
+  options: { onClose?: () => void; onEnter?: () => void },
+) {
+  if (event.key === 'Escape' && options.onClose) {
     event.preventDefault()
-    event.stopPropagation()
-    const hit = list[cursor.current] ?? list[0]
-    if (hit) hit.click()
-    else onEnter?.()
+    options.onClose()
+    return
   }
-  return { listRef, onKeyDown }
+  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    event.stopPropagation()
+    return
+  }
+  if (event.key === 'Enter') {
+    event.stopPropagation()
+    const composing = event.nativeEvent.isComposing || event.keyCode === 229
+    if (composing) return
+    const selected = event.currentTarget.querySelector('[cmdk-item=""][aria-selected="true"]')
+    if (!selected && options.onEnter) {
+      event.preventDefault()
+      options.onEnter()
+    }
+  }
 }
 
 function SearchMark() {
@@ -175,6 +212,7 @@ export function DbSearchMenu({
   footer,
   onEnter,
   searchRef,
+  defaultValue,
   ...rest
 }: {
   anchor: HTMLElement | null
@@ -187,47 +225,37 @@ export function DbSearchMenu({
   footer?: ReactNode
   onEnter?: () => void
   searchRef?: RefObject<HTMLInputElement | null>
+  defaultValue?: string
 } & Record<string, unknown>) {
   const innerRef = useRef<HTMLInputElement>(null)
   const inputRef = searchRef ?? innerRef
-  const { listRef, onKeyDown } = useOptionCursor(query)
   useEffect(() => {
     const id = window.setTimeout(() => inputRef.current?.focus(), 0)
     return () => window.clearTimeout(id)
   }, [inputRef])
   return (
-    <DbMenu
-      anchor={anchor}
-      onClose={onClose}
-      footer={footer}
-      onKeyDown={(event: ReactKeyboardEvent<HTMLDivElement>) => {
-        if (event.key === 'Escape') return
-        onKeyDown(event, onEnter)
-      }}
-      {...rest}
-    >
-      <label className="db-search-field">
-        <SearchMark />
-        <input
-          ref={inputRef}
-          value={query}
-          placeholder={placeholder}
-          aria-label={placeholder}
-          onChange={(event) => onQuery(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === 'Escape') {
-              event.preventDefault()
-              onClose()
-              return
-            }
-            onKeyDown(event, onEnter)
-          }}
-        />
-      </label>
-      <div className="db-search-list" ref={listRef}>
-        {children}
-        {empty}
-      </div>
+    <DbMenu anchor={anchor} onClose={onClose} footer={footer} {...rest}>
+      <DbCommand
+        className="db-search-cmdk"
+        label={placeholder}
+        defaultValue={defaultValue}
+        onKeyDown={(event) => handleCommandKeyDown(event, { onClose, onEnter })}
+      >
+        <label className="db-search-field">
+          <SearchMark />
+          <Command.Input
+            ref={inputRef}
+            value={query}
+            placeholder={placeholder}
+            aria-label={placeholder}
+            onValueChange={onQuery}
+          />
+        </label>
+        <Command.List className="db-search-list" label={placeholder}>
+          {children}
+          {empty ? <Command.Empty>{empty}</Command.Empty> : null}
+        </Command.List>
+      </DbCommand>
     </DbMenu>
   )
 }
@@ -241,6 +269,7 @@ export function PickPanel({
   children,
   empty,
   className,
+  defaultValue,
 }: {
   query: string
   onQuery: (next: string) => void
@@ -250,31 +279,33 @@ export function PickPanel({
   children: ReactNode
   empty?: ReactNode
   className?: string
+  defaultValue?: string
 }) {
   useIsomorphicLayoutEffect(() => {
     ensureDbSearchStyle()
   }, [])
-  const { listRef, onKeyDown } = useOptionCursor(query)
   return (
-    <div
+    <DbCommand
       className={className ? `db-pick ${className}` : 'db-pick'}
-      onKeyDown={(event) => onKeyDown(event, onEnter)}
+      label={placeholder || '选项'}
+      defaultValue={defaultValue}
+      onKeyDown={(event) => handleCommandKeyDown(event, { onEnter })}
     >
       {picked ? <div className="db-pick-picked">{picked}</div> : null}
       <label className="db-search-field">
-        <input
+        <Command.Input
           value={query}
           autoFocus
           placeholder={placeholder}
-          onChange={(event) => onQuery(event.target.value)}
-          onKeyDown={(event) => onKeyDown(event, onEnter)}
+          aria-label={placeholder || '搜索'}
+          onValueChange={onQuery}
         />
       </label>
-      <div className="db-pick-list" ref={listRef}>
+      <Command.List className="db-pick-list" label={placeholder || '选项'}>
         {children}
-        {empty}
-      </div>
-    </div>
+        {empty ? <Command.Empty>{empty}</Command.Empty> : null}
+      </Command.List>
+    </DbCommand>
   )
 }
 
@@ -284,27 +315,46 @@ export function PickOption({
   children,
   className,
   title,
+  value,
 }: {
   selected?: boolean
   onClick: () => void
   children: ReactNode
   className?: string
   title?: string
+  value?: string
 }) {
+  const inside = useContext(DbCommandContext)
+  if (!inside) {
+    return (
+      <button
+        type="button"
+        title={title}
+        aria-pressed={selected || undefined}
+        className={`db-pick-option${selected ? ' is-on' : ''}${className ? ` ${className}` : ''}`}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={(event) => {
+          event.stopPropagation()
+          onClick()
+        }}
+      >
+        {children}
+      </button>
+    )
+  }
   return (
-    <button
-      type="button"
-      title={title}
-      aria-pressed={selected || undefined}
-      className={`db-pick-option${selected ? ' is-on' : ''}${className ? ` ${className}` : ''}`}
-      onMouseDown={(event) => event.preventDefault()}
-      onClick={(event) => {
-        event.stopPropagation()
-        onClick()
-      }}
-    >
-      {children}
-    </button>
+    <Command.Item asChild value={value} onSelect={() => onClick()}>
+      <button
+        type="button"
+        title={title}
+        aria-pressed={selected || undefined}
+        className={`db-pick-option${selected ? ' is-on' : ''}${className ? ` ${className}` : ''}`}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={(event) => event.stopPropagation()}
+      >
+        {children}
+      </button>
+    </Command.Item>
   )
 }
 
@@ -313,24 +363,42 @@ export function DbSearchOption({
   onClick,
   children,
   mark,
+  value,
 }: {
   selected?: boolean
   onClick: () => void
   children: ReactNode
   mark?: ReactNode
+  value?: string
 }) {
+  const inside = useContext(DbCommandContext)
+  if (!inside) {
+    return (
+      <button
+        type="button"
+        className={`db-search-option${selected ? ' is-selected' : ''}`}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={(event) => {
+          event.stopPropagation()
+          onClick()
+        }}
+      >
+        <span className="db-search-option-main">{children}</span>
+        {mark}
+      </button>
+    )
+  }
   return (
-    <button
-      type="button"
-      className={`db-search-option${selected ? ' is-selected' : ''}`}
-      onMouseDown={(event) => event.preventDefault()}
-      onClick={(event) => {
-        event.stopPropagation()
-        onClick()
-      }}
-    >
-      <span className="db-search-option-main">{children}</span>
-      {mark}
-    </button>
+    <Command.Item asChild value={value} onSelect={() => onClick()}>
+      <button
+        type="button"
+        className={`db-search-option${selected ? ' is-selected' : ''}`}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={(event) => event.stopPropagation()}
+      >
+        <span className="db-search-option-main">{children}</span>
+        {mark}
+      </button>
+    </Command.Item>
   )
 }

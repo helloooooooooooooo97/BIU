@@ -1,5 +1,6 @@
 import { apiFetch } from '@biu/biu-ui/api-client'
 import { registerWorkspaceCache } from '@biu/biu-ui/cache'
+import { createExternalStore } from '@biu/biu-ui/external-store'
 import { registerShellDataBridge, type ShellDatabaseUi, type ShellShareButtonProps } from '@biu/web-app-shell/data-bridge'
 import { ShareButton } from './share-popover.tsx'
 import { getPagePrefs, getWorkspaceProfile, hydratePagePrefs, resetWorkspaceProfileGet, subscribePageWidth } from './page-width.ts'
@@ -331,23 +332,14 @@ async function loadCollections(): Promise<CollectionInfo[]> {
   }
 }
 
-let navErrors: string[] = []
-const errorListeners = new Set<() => void>()
+const navErrorsStore = createExternalStore<string[]>([])
 
 function setNavErrors(next: string[]) {
-  navErrors = next
-  for (const fn of errorListeners) fn()
+  navErrorsStore.set(next)
 }
 
 function RegisterErrorBanner() {
-  const errors = useSyncExternalStore(
-    (fn) => {
-      errorListeners.add(fn)
-      return () => errorListeners.delete(fn)
-    },
-    () => navErrors,
-    () => navErrors,
-  )
+  const errors = navErrorsStore.useSnapshot()
   if (!errors.length) return null
   return (
     <div className="fsdb-nav-errors" role="alert">

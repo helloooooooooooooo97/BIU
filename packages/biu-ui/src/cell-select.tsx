@@ -102,6 +102,7 @@ export function CellSelect({
           onClose={close}
           query={query}
           onQuery={setQuery}
+          defaultValue={value || undefined}
           onEnter={() => {
             if (filtered[0]) pick(filtered[0].value)
             else if (canCreate) pick(draft)
@@ -111,6 +112,7 @@ export function CellSelect({
           {filtered.map((item) => (
             <DbSearchOption
               key={item.value}
+              value={item.value}
               selected={item.value === value}
               mark={item.value === value ? <CheckMark /> : null}
               onClick={() => pick(item.value)}
@@ -124,7 +126,7 @@ export function CellSelect({
             </DbSearchOption>
           ))}
           {canCreate ? (
-            <DbSearchOption onClick={() => pick(draft)}>
+            <DbSearchOption value={`__create__:${draft}`} onClick={() => pick(draft)}>
               添加 <TagChip id={draft} label={draft} />
             </DbSearchOption>
           ) : null}
