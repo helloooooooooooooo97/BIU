@@ -301,6 +301,61 @@ class SqliteSessionStore implements SessionStore {
     }
   }
 
+  /**
+   * 增量读取 `seq > afterSeq` 的事件与轻量元信息，避免断线重连/切页签时把整条 100 轮历史全量反序列化。
+   */
+  async loadEventsAfter(
+    id: string,
+    afterSeq: number,
+  ): Promise<
+    | {
+        meta: Omit<SessionRecord, 'events'>
+        events: SessionEvent[]
+        totalEvents: number
+        latestSeq: number
+      }
+    | undefined
+  > {
+    const c = this.conn()
+    const row = c.sessions
+      .prepare('SELECT id, version, project_json, mascot_json, config_json, event_count FROM agents WHERE id = ?')
+      .get(id) as
+      | Pick<SessionRow, 'id' | 'version' | 'project_json' | 'mascot_json' | 'config_json' | 'event_count'>
+      | undefined
+    if (!row) return undefined
+    if (row.version !== SESSION_FORMAT_VERSION) {
+      throw new Error(`unsupported session version ${row.version}`)
+    }
+    const eventRows = c.sessions
+      .prepare(`SELECT event_json FROM ${c.eventsTable()} WHERE session_id = ? AND seq > ? ORDER BY seq ASC`)
+      .all(id, afterSeq) as Array<{ event_json: string }>
+    const events = eventRows.map((item) => JSON.parse(item.event_json) as SessionEvent)
+    let latestSeq = afterSeq
+    if (events.length > 0) {
+      latestSeq = events[events.length - 1]!.seq
+    } else {
+      const lastRow = c.sessions
+        .prepare(`SELECT seq FROM ${c.eventsTable()} WHERE session_id = ? ORDER BY seq DESC LIMIT 1`)
+        .get(id) as { seq?: number } | undefined
+      latestSeq = typeof lastRow?.seq === 'number' ? lastRow.seq : -1
+    }
+    const project = parseProject(row.project_json)
+    const mascot = parseMascot(row.mascot_json)
+    const config = parseConfig(row.config_json)
+    return {
+      meta: {
+        id: row.id,
+        version: row.version,
+        ...(project ? { project } : {}),
+        ...(mascot ? { mascot } : {}),
+        ...(config ? { config } : {}),
+      },
+      events,
+      totalEvents: Number(row.event_count) || 0,
+      latestSeq,
+    }
+  }
+
   async load(id: string): Promise<SessionRecord | undefined> {
     const c = this.conn()
     const row = c.sessions

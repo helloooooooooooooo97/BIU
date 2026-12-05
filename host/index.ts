@@ -1,3 +1,5 @@
+import cluster from 'node:cluster'
+import { availableParallelism } from 'node:os'
 import { Context } from 'cordis'
 import { join } from 'node:path'
 import {
@@ -173,6 +175,110 @@ function startHost() {
   })
 }
 
+/**
+ * Resolve opt-in `node:cluster` worker count from `BIU_CLUSTER_WORKERS`.
+ * - Unset / `0` / `1` => single-process mode (returns `1`, default).
+ * - `auto` => `Math.max(1, Math.min(8, cpuCount))`.
+ * - Positive integer => clamped to `1..32`.
+ */
+export function resolveClusterWorkerCount(
+  raw: string | undefined = process.env.BIU_CLUSTER_WORKERS,
+  cpuCount: number = typeof availableParallelism === 'function' ? availableParallelism() : 4,
+): number {
+  const clean = String(raw ?? '')
+    .trim()
+    .toLowerCase()
+  if (!clean || clean === '0' || clean === '1' || clean === 'false' || clean === 'off') return 1
+  if (clean === 'auto') {
+    return Math.max(1, Math.min(8, Math.floor(cpuCount) || 1))
+  }
+  const parsed = Number(clean)
+  if (!Number.isInteger(parsed) || parsed <= 1) return 1
+  return Math.min(32, parsed)
+}
+
+function runClusterPrimary(workerCount: number) {
+  let shuttingDown = false
+  let readyReported = false
+
+  const forkWorker = (index: number) => {
+    const worker = cluster.fork({
+      ...process.env,
+      BIU_CLUSTER_WORKER_INDEX: String(index),
+      BIU_CLUSTER_WORKERS: String(workerCount),
+    })
+    worker.on('message', (msg: unknown) => {
+      if (
+        !readyReported &&
+        msg &&
+        typeof msg === 'object' &&
+        (msg as { type?: unknown }).type === 'biu:host-ready'
+      ) {
+        readyReported = true
+        process.send?.(msg)
+      }
+    })
+    return worker
+  }
+
+  console.log(`[cluster] primary pid=${process.pid} spawning ${workerCount} host workers`)
+  for (let i = 0; i < workerCount; i += 1) {
+    forkWorker(i)
+  }
+
+  cluster.on('exit', (worker, code, signal) => {
+    if (shuttingDown) {
+      if (Object.keys(cluster.workers ?? {}).length === 0) {
+        process.exit(0)
+      }
+      return
+    }
+    console.warn(`[cluster] worker pid=${worker.process.pid} exited (code=${code}, signal=${signal}), respawning...`)
+    setTimeout(() => {
+      if (!shuttingDown) forkWorker(worker.id)
+    }, 500).unref?.()
+  })
+
+  const shutdownCluster = (signal: NodeJS.Signals) => {
+    if (shuttingDown) return
+    shuttingDown = true
+    const timeoutMs = Math.max(1_000, Number(process.env.BIU_SHUTDOWN_TIMEOUT_MS) || 10_000)
+    const forceTimer = setTimeout(() => {
+      for (const w of Object.values(cluster.workers ?? {})) {
+        try {
+          w?.process.kill('SIGKILL')
+        } catch {
+          /* ignore */
+        }
+      }
+      process.exit(1)
+    }, timeoutMs)
+    forceTimer.unref()
+    const workers = Object.values(cluster.workers ?? {})
+    if (workers.length === 0) {
+      clearTimeout(forceTimer)
+      process.exit(0)
+      return
+    }
+    for (const w of workers) {
+      try {
+        w?.process.kill(signal)
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  process.once('SIGTERM', () => shutdownCluster('SIGTERM'))
+  process.once('SIGINT', () => shutdownCluster('SIGINT'))
+}
+
 if (!process.env.VITEST) {
-  startHost()
+  loadBiuEnv()
+  const workers = resolveClusterWorkerCount()
+  if (workers > 1 && cluster.isPrimary) {
+    runClusterPrimary(workers)
+  } else {
+    startHost()
+  }
 }

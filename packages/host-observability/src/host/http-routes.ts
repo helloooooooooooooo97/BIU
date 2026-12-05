@@ -19,6 +19,7 @@ export interface ObservabilityRouteTarget {
   getTrace(traceId: string): SlowTraceRecord | undefined
   captureCpuProfile(durationSec?: number): Promise<Record<string, unknown>>
   isCpuProfiling(): boolean
+  recordRumSamples?(samples: ReadonlyArray<{ name: string; value: number; route?: string; rating?: 'good' | 'needs-improvement' | 'poor'; ts?: number }>): number
   reset(): void
 }
 
@@ -246,6 +247,50 @@ export function registerObservabilityRoutes(
         }
         route.send(500, { error: String(error instanceof Error ? error.message : error) })
       }
+    },
+    { scope: 'host' },
+  )
+
+  http.route(
+    'POST',
+    '/api/ops/rum',
+    async (route) => {
+      if (getRuntimePolicy().authzMode === 'rbac') {
+        const accountId = resolveAccountId(ctx, route)
+        if (!accountId) {
+          route.send(401, { error: '需要登录' })
+          return
+        }
+      }
+      let body: unknown
+      try {
+        body = await route.json()
+      } catch {
+        route.send(400, { error: 'invalid json' })
+        return
+      }
+      if (!body || typeof body !== 'object') {
+        route.send(400, { error: 'invalid rum payload' })
+        return
+      }
+      const raw = body as {
+        metrics?: unknown
+        samples?: unknown
+        name?: unknown
+        value?: unknown
+        route?: unknown
+        rating?: unknown
+        ts?: unknown
+      }
+      const list = Array.isArray(raw.metrics)
+        ? raw.metrics
+        : Array.isArray(raw.samples)
+          ? raw.samples
+          : raw.name !== undefined
+            ? [raw]
+            : []
+      const accepted = obs.recordRumSamples ? obs.recordRumSamples(list as never) : 0
+      route.send(200, { ok: true, accepted })
     },
     { scope: 'host' },
   )
