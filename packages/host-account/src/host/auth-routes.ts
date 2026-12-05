@@ -8,7 +8,7 @@ import { ACCOUNT_CONTRACTS } from '@biu/types/api-contracts'
 import type { RouteContext } from '@biu/types/http'
 import { CollabError } from './store.ts'
 import type { AccountService } from './account-service.ts'
-import { authRateLimitMax, checkAuthRateLimit, clientIp, SlidingWindowLimiter } from './rate-limit.ts'
+import { authRateLimitMax, checkAuthRateLimit, clientIp, MemoryRateLimiter } from './rate-limit.ts'
 import { decodeBase64AvatarDataUrl, toAccountAvatarUrl } from './avatar-url.ts'
 import { bearer, fail } from './route-helpers.ts'
 import { rememberLogin, type AccountRouteKit } from './route-kit.ts'
@@ -66,7 +66,7 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
     { scope: 'host' },
   )
 
-  const authLimiter = new SlidingWindowLimiter()
+  const authLimiter = new MemoryRateLimiter()
   const enforceAuthRateLimit = async (
     route: RouteContext,
     action: 'login' | 'register' | 'password',
