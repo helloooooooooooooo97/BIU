@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
+import { getPagePrefs, LayoutPrefsMenu } from './data-bridge.ts'
 import {
   ArrowsPointingInIcon,
   BookmarkIcon,
@@ -161,6 +162,10 @@ export function WorkbenchPaneMoreMenu({
                 ) : null}
               </>
             ) : null}
+            <DropdownMenu.Separator className="inspector-tab-context-sep" />
+            <div className="inspector-pane-layout-prefs" data-testid="inspector-pane-layout-prefs">
+              <LayoutPrefsMenu prefs={getPagePrefs()} className="is-anchored" />
+            </div>
           </DropdownMenu.Content>
         </DropdownMenu.Portal>
       </DropdownMenu.Root>
