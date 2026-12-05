@@ -108,6 +108,7 @@ import {
   type WorkbenchTabMeta,
 } from './workbench-stage-pane.tsx'
 import { WorkbenchTabBar } from './workbench-tab-bar.tsx'
+import type { SessionHint } from './shell-search.tsx'
 
 export {
   INDEPENDENT_INSPECTOR_BIND_KEY,
@@ -190,8 +191,21 @@ export const Workbench = memo(function Workbench({
   cornerDock,
 }: WorkbenchProps) {
   const sessionId = useSessionViewState(sessionView, useSessionView, (state) => state.sessionId)
-  const currentSession = useSessionViewState(sessionView, useSessionView, (state) =>
-    state.sessionId ? state.sessions.find((item) => item.id === state.sessionId) : undefined,
+  const rawSessions = useSessionViewState(sessionView, useSessionView, (state) => state.sessions)
+  const currentSession = useMemo(
+    () => (sessionId ? rawSessions.find((item) => item.id === sessionId) : undefined),
+    [rawSessions, sessionId],
+  )
+  const searchSessions = useMemo<SessionHint[]>(
+    () =>
+      (rawSessions ?? []).map((item) => ({
+        id: item.id,
+        title: item.title,
+        tags: item.tag?.tags,
+        updatedAt: item.updatedAt,
+        mascot: item.mascot ?? undefined,
+      })),
+    [rawSessions],
   )
   const sessionBusy = useSessionViewState(sessionView, useSessionView, (state) =>
     Boolean(state.sessionId && state.busySessions[state.sessionId]),
@@ -1347,6 +1361,8 @@ export const Workbench = memo(function Workbench({
                   mountedSet={mountedSet}
                   homeOffers={homeOffers}
                   homeCatalogItems={homeCatalogItems}
+                  sessions={searchSessions}
+                  onNavigate={onNavigate}
                   renderSlot={renderSlot}
                   onPickOffer={pickOffer}
                 />

@@ -33,7 +33,7 @@ import type { CollectionActionInfo, DbRecord } from '@biu/type-file-system'
 import { getDatabaseUi, loadTags } from './data-bridge.ts'
 import { setChatOverlay, requestComposerFocus } from './chat-overlay.ts'
 
-type SearchKind = 'view' | 'session' | 'member' | 'message' | 'page' | 'plugin' | 'tag'
+export type SearchKind = 'view' | 'session' | 'member' | 'message' | 'page' | 'plugin' | 'tag'
 
 export const SEARCH_SCOPES: Array<{
   id: SearchKind
@@ -91,13 +91,19 @@ export type SearchHit = {
 /** ⌘⇧F always opens global search. ⌘F does too, except inside the page editor. */
 export { isGlobalSearchHotkey } from './search-hotkey.ts'
 
-type SessionHint = {
+export type SessionHint = {
   id: string
   title: string
   tags?: string[]
   updatedAt?: number
   emoji?: string
   mascot?: SearchMascot
+}
+
+export type SearchHitGroup = {
+  kind: SearchKind
+  label: string
+  items: SearchHit[]
 }
 
 function recordTitle(row: Record<string, unknown>) {
@@ -413,7 +419,7 @@ function HitActions({ hit }: { hit: SearchHit }) {
   )
 }
 
-function KindGlyph({ kind, compact }: { kind: SearchKind | 'all'; compact?: boolean }) {
+export function KindGlyph({ kind, compact }: { kind: SearchKind | 'all'; compact?: boolean }) {
   const className = compact ? 'size-3 shrink-0' : 'size-4 shrink-0'
   if (kind === 'all') return <Squares2X2Icon className={className} />
   if (kind === 'view') return <TableCellsIcon className={className} />
@@ -477,35 +483,64 @@ async function fetchRemoteSearchKindHits(
   }
 }
 
-export function ShellSearchPanel({
+export function executeSearchHitOpen(
+  hit: SearchHit,
+  side: 'right' | 'left',
+  opts?: { navigate?: (to: string) => void; onDone?: () => void },
+) {
+  if (hit.kind === 'message') {
+    const chId = String(hit.record?.channelId ?? '').trim()
+    opts?.onDone?.()
+    if (chId && opts?.navigate) {
+      setChatOverlay(false)
+      opts.navigate(`${channelAppPath(chId)}?msg=${encodeURIComponent(hit.id)}`)
+    }
+    return
+  }
+  if (hit.kind === 'member') {
+    opts?.onDone?.()
+    void callApiResult(CHANNEL_CONTRACTS.openOrCreateDm, {
+      body: { targetAccountId: hit.id },
+    })
+      .then((res) => (res.ok ? (res.data as { channel?: { id?: string } }) : null))
+      .then((body) => {
+        const channelId = String(body?.channel?.id ?? '').trim()
+        if (!channelId || !opts?.navigate) return
+        setChatOverlay(false)
+        opts.navigate(channelAppPath(channelId))
+      })
+      .catch(() => undefined)
+    return
+  }
+  if (side === 'left' && hit.kind === 'session' && opts?.navigate) {
+    const href = searchHref(hit)
+    setChatOverlay(false)
+    opts.navigate(href)
+  } else {
+    openSearchHit(hit)
+  }
+  opts?.onDone?.()
+  if (side === 'left' && hit.kind === 'session') requestComposerFocus()
+}
+
+export function useGlobalSearch({
   sessions,
-  onClose,
-  focusSeq = 0,
+  query,
+  scope,
+  enabled = true,
 }: {
   sessions: SessionHint[]
-  onClose: () => void
-  focusSeq?: number
+  query: string
+  scope: 'all' | SearchKind
+  enabled?: boolean
 }) {
-  const navigate = useNavigate()
-  const inputRef = useRef<HTMLInputElement>(null)
-  const bodyRef = useRef<HTMLDivElement>(null)
-  const [query, setQuery] = useState('')
-  const [scope, setScope] = useState<'all' | SearchKind>('all')
   const [hits, setHits] = useState<SearchHit[]>([])
   const [busy, setBusy] = useState(false)
-  const [active, setActive] = useState(0)
   const [reloadSeq, setReloadSeq] = useState(0)
   const lastClearedReloadSeqRef = useRef(0)
   const cacheRef = useRef(new Map<string, SearchHit[]>())
-  const schemaActionsRef = useRef(new Map<SearchKind, SearchAction[]>())
   const hasLocalSessions = sessions.length > 0
   const [sessionActions, setSessionActions] = useState<SearchAction[] | undefined>(undefined)
-
-  useLayoutEffect(() => {
-    const node = inputRef.current
-    if (!node) return
-    node.focus()
-  }, [focusSeq])
 
   useEffect(() => {
     return onAppEvent('fsdb:change', () => setReloadSeq((seq) => seq + 1))
@@ -515,6 +550,7 @@ export function ShellSearchPanel({
   const needle = deferredQuery.trim().toLowerCase()
 
   const localSessions = useMemo(() => {
+    if (!enabled) return []
     const matched = sessions
       .filter((item) => matchLocal(item.title, item.id, needle))
       .map((item) => ({
@@ -536,9 +572,13 @@ export function ShellSearchPanel({
         actions: sessionActions,
       }))
     return pickRecentHits(matched)
-  }, [needle, sessions, sessionActions])
+  }, [enabled, needle, sessions, sessionActions])
 
   useEffect(() => {
+    if (!enabled) {
+      setBusy(false)
+      return
+    }
     const keyOf = (kind: SearchKind) => `${kind}\0${needle}`
     const listed = SEARCH_SCOPES.map((item) => ({
       id: item.id,
@@ -594,9 +634,10 @@ export function ShellSearchPanel({
       ac.abort()
       window.clearTimeout(timer)
     }
-  }, [needle, scope, reloadSeq, hasLocalSessions])
+  }, [enabled, needle, scope, reloadSeq, hasLocalSessions])
 
-  const grouped = useMemo(() => {
+  const grouped = useMemo<SearchHitGroup[]>(() => {
+    if (!enabled) return []
     const remote = hits.filter((item) => scope === 'all' || item.kind === scope)
     const order: SearchKind[] = ['view', 'session', 'member', 'message', 'page', 'plugin', 'tag']
     return order
@@ -612,9 +653,92 @@ export function ShellSearchPanel({
         }
       })
       .filter((group) => group.items.length)
-  }, [hits, localSessions, scope])
+  }, [enabled, hits, localSessions, scope])
 
-  const flat = grouped.flatMap((group) => group.items)
+  const flat = useMemo(() => grouped.flatMap((group) => group.items), [grouped])
+
+  return { needle, grouped, flat, busy }
+}
+
+export function SearchHitRow({
+  item,
+  index,
+  active,
+  onHover,
+  onSelect,
+}: {
+  item: SearchHit
+  index: number
+  active: boolean
+  onHover: (index: number) => void
+  onSelect: (item: SearchHit, side: 'right' | 'left') => void
+}) {
+  const tags = (item.kind === 'session' || item.kind === 'page' || item.kind === 'plugin')
+    ? item.tags
+    : undefined
+  const actions = visibleRowActions(item.actions, item.record ?? { id: item.id })
+  const hasGlyphActions = (item.actions ?? []).some((action) => actionGlyph(action.id))
+  return (
+    <div
+      role="option"
+      aria-selected={active}
+      data-search-hit={index}
+      className={`shell-search-hit${active ? ' is-active' : ''}`}
+      onMouseEnter={() => onHover(index)}
+      onClick={(event) => onSelect(item, event.shiftKey ? 'left' : 'right')}
+    >
+      <span
+        className={`shell-search-hit-icon${item.kind === 'plugin' && pluginRecordEnabled(item.record) ? ' is-enabled' : ''}`}
+        aria-hidden
+      >
+        <HitMark hit={item} />
+      </span>
+      <span className="shell-search-hit-title">
+        <span className="shell-search-hit-title-text">{item.title}</span>
+      </span>
+      {tags?.length || actions.length || hasGlyphActions ? (
+        <span className="shell-search-hit-aside">
+          {tags?.length ? (
+            <span className="shell-search-hit-tags">
+              <HitRecordTags tags={tags} />
+            </span>
+          ) : null}
+          {hasGlyphActions ? <HitActions hit={item} /> : null}
+        </span>
+      ) : null}
+    </div>
+  )
+}
+
+export function ShellSearchPanel({
+  sessions,
+  onClose,
+  focusSeq = 0,
+}: {
+  sessions: SessionHint[]
+  onClose: () => void
+  focusSeq?: number
+}) {
+  const navigate = useNavigate()
+  const inputRef = useRef<HTMLInputElement>(null)
+  const bodyRef = useRef<HTMLDivElement>(null)
+  const [query, setQuery] = useState('')
+  const [scope, setScope] = useState<'all' | SearchKind>('all')
+  const [active, setActive] = useState(0)
+
+  useLayoutEffect(() => {
+    const node = inputRef.current
+    if (!node) return
+    node.focus()
+  }, [focusSeq])
+
+  const { needle, grouped, flat, busy } = useGlobalSearch({
+    sessions,
+    query,
+    scope,
+    enabled: true,
+  })
+
   const current = flat[Math.min(active, Math.max(0, flat.length - 1))]
 
   useLayoutEffect(() => {
@@ -625,39 +749,7 @@ export function ShellSearchPanel({
   }, [active, flat.length])
 
   const openHit = (hit: SearchHit, side: 'right' | 'left') => {
-    if (hit.kind === 'message') {
-      const chId = String(hit.record?.channelId ?? '').trim()
-      onClose()
-      if (chId) {
-        setChatOverlay(false)
-        navigate(`${channelAppPath(chId)}?msg=${encodeURIComponent(hit.id)}`)
-      }
-      return
-    }
-    if (hit.kind === 'member') {
-      onClose()
-      void callApiResult(CHANNEL_CONTRACTS.openOrCreateDm, {
-        body: { targetAccountId: hit.id },
-      })
-        .then((res) => (res.ok ? (res.data as { channel?: { id?: string } }) : null))
-        .then((body) => {
-          const channelId = String(body?.channel?.id ?? '').trim()
-          if (!channelId) return
-          setChatOverlay(false)
-          navigate(channelAppPath(channelId))
-        })
-        .catch(() => undefined)
-      return
-    }
-    if (side === 'left' && hit.kind === 'session') {
-      const href = searchHref(hit)
-      setChatOverlay(false)
-      navigate(href)
-    } else {
-      openSearchHit(hit)
-    }
-    onClose()
-    if (side === 'left' && hit.kind === 'session') requestComposerFocus()
+    executeSearchHitOpen(hit, side, { navigate, onDone: onClose })
   }
 
   let cursor = -1
@@ -757,41 +849,15 @@ export function ShellSearchPanel({
               {group.items.map((item) => {
                 cursor += 1
                 const index = cursor
-                const tags = (item.kind === 'session' || item.kind === 'page' || item.kind === 'plugin')
-                  ? item.tags
-                  : undefined
-                const actions = visibleRowActions(item.actions, item.record ?? { id: item.id })
-                const hasGlyphActions = (item.actions ?? []).some((action) => actionGlyph(action.id))
                 return (
-                  <div
-                    role="option"
-                    aria-selected={index === active}
-                    data-search-hit={index}
+                  <SearchHitRow
                     key={`${item.kind}:${item.id}`}
-                    className={`shell-search-hit${index === active ? ' is-active' : ''}`}
-                    onMouseEnter={() => setActive(index)}
-                    onClick={(event) => openHit(item, event.shiftKey ? 'left' : 'right')}
-                  >
-                    <span
-                      className={`shell-search-hit-icon${item.kind === 'plugin' && pluginRecordEnabled(item.record) ? ' is-enabled' : ''}`}
-                      aria-hidden
-                    >
-                      <HitMark hit={item} />
-                    </span>
-                    <span className="shell-search-hit-title">
-                      <span className="shell-search-hit-title-text">{item.title}</span>
-                    </span>
-                    {tags?.length || actions.length || hasGlyphActions ? (
-                      <span className="shell-search-hit-aside">
-                        {tags?.length ? (
-                          <span className="shell-search-hit-tags">
-                            <HitRecordTags tags={tags} />
-                          </span>
-                        ) : null}
-                        {hasGlyphActions ? <HitActions hit={item} /> : null}
-                      </span>
-                    ) : null}
-                  </div>
+                    item={item}
+                    index={index}
+                    active={index === active}
+                    onHover={setActive}
+                    onSelect={openHit}
+                  />
                 )
               })}
             </section>
