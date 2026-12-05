@@ -16,7 +16,7 @@ import {
 } from './plugin-create.ts'
 import { PluginStoreService, defaultStatePath } from './store.ts'
 import { verifyWebPluginContract } from './web-verify.ts'
-import { buildZipArchive } from './zip.ts'
+import { buildZipArchiveAsync } from './zip.ts'
 
 function stubHub(ctx: Context) {
   const adopted = new Map<string, { id: string; web?: string }>()
@@ -269,7 +269,7 @@ test('importPluginZip imports prebuilt web zip without shell and hot-remounts ac
     ).open()
 
     // Prebuilt web zip v1 (no shell needed in unified workbench tab mode) -> open -> upload v2 -> hub remounts to v2
-    const v1Zip = buildZipArchive([
+    const v1Zip = await buildZipArchiveAsync([
       {
         path: 'manifest.json',
         data: Buffer.from(JSON.stringify({ id: 'zip-win', name: 'Zip Win', contributes: { tab: true } })),
@@ -280,7 +280,7 @@ test('importPluginZip imports prebuilt web zip without shell and hot-remounts ac
     await store.openPlugin('zip-win')
     assert.equal(adopted.get('zip-win')?.web, `/api/plugin-store/files/zip-win/web.js?v=${r1.codeVersion}`)
 
-    const v2Zip = buildZipArchive([
+    const v2Zip = await buildZipArchiveAsync([
       {
         path: 'manifest.json',
         data: Buffer.from(JSON.stringify({ id: 'zip-win', name: 'Zip Win', contributes: { tab: true } })),

@@ -18,7 +18,7 @@ import {
   findEntry,
   parseStoreManifest,
 } from '../packages/core-plugin-system/src/host/plugin-create.ts'
-import { buildZipArchive } from '../packages/core-plugin-system/src/host/zip.ts'
+import { buildZipArchiveAsync } from '../packages/core-plugin-system/src/host/zip.ts'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -92,7 +92,7 @@ async function main() {
     entries.push({ path: `${manifest.id}/README.md`, data: readFileSync(readmeFile) })
   }
 
-  const zipBuf = buildZipArchive(entries)
+  const zipBuf = await buildZipArchiveAsync(entries)
   const sha256 = createHash('sha256').update(zipBuf).digest('hex')
   const filename = `${manifest.id}-v${finalManifest.version}.zip`
   mkdirSync(opts.outDir, { recursive: true })
