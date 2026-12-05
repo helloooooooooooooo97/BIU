@@ -198,8 +198,24 @@ function parseNoticeRow(row: Record<string, unknown>): RecentNoticeRow | null {
   }
 }
 
-function extractCreatedId(data: Record<string, unknown> | undefined): string {
+export function extractCreatedId(data: Record<string, unknown> | undefined): string {
   if (!data) return ''
+  const items = data.items
+  if (Array.isArray(items) && items.length) {
+    const first = items[0]
+    if (first && typeof first === 'object' && !Array.isArray(first)) {
+      const rec = first as { id?: unknown; path?: unknown; value?: unknown }
+      if (rec.value && typeof rec.value === 'object' && !Array.isArray(rec.value)) {
+        const vid = (rec.value as { id?: unknown }).id
+        if (typeof vid === 'string' && vid.trim()) return vid.trim()
+      }
+      if (typeof rec.id === 'string' && rec.id.trim()) return rec.id.trim()
+      if (typeof rec.path === 'string' && rec.path.trim()) {
+        const seg = rec.path.trim().split('/').filter(Boolean).pop()
+        if (seg) return seg
+      }
+    }
+  }
   const ids = data.ids
   if (Array.isArray(ids) && typeof ids[0] === 'string' && ids[0].trim()) return ids[0].trim()
   if (typeof data.id === 'string' && data.id.trim()) return data.id.trim()
@@ -608,11 +624,12 @@ export const WorkbenchHome = memo(function WorkbenchHome({
             type="button"
             className="workbench-home-new-btn"
             disabled={creatingPage}
+            aria-label="新建页面"
+            title="新建页面"
             data-testid="workbench-home-new-page"
             onClick={() => void handleCreatePage()}
           >
-            <PlusIcon className="size-3.5 shrink-0" />
-            <span>新建页面</span>
+            <PlusIcon className="size-4 shrink-0" aria-hidden />
           </button>
         )}
       </div>

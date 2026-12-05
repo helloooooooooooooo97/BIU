@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
-import { WorkbenchHome } from './workbench-home.tsx'
+import { WorkbenchHome, extractCreatedId } from './workbench-home.tsx'
 import type { WorkbenchTabMeta } from './workbench-stage-pane.tsx'
 import { inspectorCollectionMeta } from './inspector-panels.ts'
 
@@ -245,10 +245,17 @@ test('supports inline global search, keyboard navigation, Escape reset, and quic
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url = String(input)
     if (url.includes('/api/db/create') && (init?.method ?? 'GET').toUpperCase() === 'POST') {
-      return new Response(JSON.stringify({ ok: true, ids: ['p-created-1'] }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      })
+      return new Response(
+        JSON.stringify({
+          kind: 'created',
+          path: '/pages',
+          items: [{ kind: 'record', path: '/pages/p-created-1', value: { id: 'p-created-1', title: '笔记' } }],
+        }),
+        {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        },
+      )
     }
     if (url.includes('/api/db/list') && url.includes('path=%2Fpages')) {
       return new Response(
@@ -308,6 +315,59 @@ test('supports inline global search, keyboard navigation, Escape reset, and quic
       expect(revealed.at(-1)).toEqual({ collection: '/pages', recordId: 'p-created-1', unique: true })
     })
     expect(input.value).toBe('')
+  } finally {
+    window.removeEventListener('biu:inspector-reveal', onReveal)
+  }
+})
+
+test('clicking + 新建页面 opens the newly created page record rather than falling back to /pages collection view', async () => {
+  const revealed: Array<Record<string, unknown>> = []
+  const onReveal = (event: Event) => {
+    revealed.push((event as CustomEvent).detail as Record<string, unknown>)
+  }
+  window.addEventListener('biu:inspector-reveal', onReveal)
+
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const url = String(input)
+    if (url.includes('/api/db/create') && (init?.method ?? 'GET').toUpperCase() === 'POST') {
+      return new Response(
+        JSON.stringify({
+          kind: 'created',
+          path: '/pages',
+          items: [{ kind: 'record', path: '/pages/p-new-page-99', value: { id: 'p-new-page-99', title: '未命名页面' } }],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    return new Response(JSON.stringify({ items: [], schema: { actions: [] } }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  })
+
+  const picked: string[] = []
+  try {
+    const view = render(
+      <WorkbenchHome
+        leafId="leaf-1"
+        homeOffers={SAMPLE_OFFERS}
+        homeCatalogItems={SAMPLE_CATALOG_ITEMS}
+        sessions={[]}
+        onPickOffer={(item) => picked.push(item.id)}
+      />,
+    )
+
+    const newPageBtn = view.getByTestId('workbench-home-new-page')
+    expect(newPageBtn.textContent?.trim()).toBe('')
+    expect(newPageBtn.getAttribute('aria-label')).toBe('新建页面')
+    expect(newPageBtn.getAttribute('title')).toBe('新建页面')
+
+    fireEvent.click(newPageBtn)
+    await waitFor(() => {
+      expect(revealed.at(-1)).toEqual({ collection: '/pages', recordId: 'p-new-page-99', unique: true })
+    })
+    expect(picked).toEqual([])
+    expect(extractCreatedId({ items: [{ path: '/pages/p-path-only' }] })).toBe('p-path-only')
   } finally {
     window.removeEventListener('biu:inspector-reveal', onReveal)
   }
