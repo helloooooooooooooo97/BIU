@@ -142,7 +142,7 @@
   padding: 0 6px;
   gap: 4px;
   border: var(--biu-stroke-width) solid var(--biu-color-border-strong);
-  border-radius: 14px;
+  border-radius: var(--biu-radius-full);
   background: var(--biu-color-bg-elevated);
   box-shadow: var(--biu-shadow-sm);
 }
@@ -160,7 +160,7 @@
   height: 34px;
   flex: none;
   border: 0;
-  border-radius: 10px;
+  border-radius: var(--biu-radius-full);
   background: transparent;
   color: var(--biu-color-icon);
   cursor: pointer;
@@ -223,7 +223,7 @@
   flex: none;
   padding: 0;
   border: 0;
-  border-radius: 10px;
+  border-radius: var(--biu-radius-full);
   background: transparent;
   color: var(--biu-color-icon);
   cursor: pointer;
