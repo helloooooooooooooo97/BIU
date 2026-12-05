@@ -1,5 +1,5 @@
 import { performance } from 'node:perf_hooks'
-import { PgWirePool, type PgWirePoolOptions, type PgWirePoolStats } from './pg-wire-client.ts'
+import { Pool, TypeOverrides, type PoolClient, type PoolConfig, type QueryResult } from 'pg'
 import { PG_SCHEMA_DDL } from './pg-schema.ts'
 import type {
   SqlDialect,
@@ -289,53 +289,67 @@ export function currentTimestampSql(dialect: SqlDialect): string {
   return "CAST(unixepoch('subsec') * 1000 AS INTEGER)"
 }
 
-export interface PostgresSqlDriverOptions extends Omit<PgWirePoolOptions, 'connectionString'> {
+const PG_TYPES = new TypeOverrides()
+PG_TYPES.setTypeParser(20, (val: string) => {
+  const num = Number(val)
+  return Number.isSafeInteger(num) ? num : val
+})
+
+export interface PostgresSqlDriverOptions extends Omit<PoolConfig, 'connectionString'> {
   /** Automatically run idempotent BIU PostgreSQL DDL on first connect (default: true). */
   autoEnsureSchema?: boolean
+  /** Optional pre-constructed `pg.Pool` instance (e.g. for dependency injection / tests). */
+  pool?: Pool
 }
 
-function extractLastInsertRowid(rows: readonly Record<string, unknown>[]): number | string | undefined {
-  const first = rows[0]
-  if (!first) return undefined
-  const candidate = first.id ?? first.rowid
-  if (typeof candidate === 'number' || typeof candidate === 'string') return candidate
-  return undefined
+function toRunResult(res: Pick<QueryResult, 'rows' | 'rowCount'>): SqlRunResult {
+  const first = res.rows?.[0] as Record<string, unknown> | undefined
+  const rowid = first?.id ?? first?.rowid
+  const changes = res.rowCount ?? 0
+  return typeof rowid === 'number' || typeof rowid === 'string'
+    ? { changes, lastInsertRowid: rowid }
+    : { changes }
 }
 
 /**
- * Distributed PostgreSQL `SqlDriverPort` backed by `node-postgres` (`pg`)
- * via `PgWirePool`.
+ * Distributed PostgreSQL `SqlDriverPort` backed directly by `pg.Pool`.
  */
 export class PostgresSqlDriver implements SqlDriverPort {
   readonly driver = 'postgres'
   readonly dialect: SqlDialect = 'postgres'
   readonly isDistributed = true
 
-  private readonly pool: PgWirePool
+  private readonly pool: Pool
   private readonly autoEnsureSchema: boolean
   private schemaReadyPromise: Promise<void> | null = null
   private schemaEnsured = false
+  private closed = false
 
   constructor(connectionString: string, opts: PostgresSqlDriverOptions = {}) {
-    this.pool = new PgWirePool({
-      connectionString,
-      maxConnections: opts.maxConnections,
-      idleTimeoutMs: opts.idleTimeoutMs,
-      acquireTimeoutMs: opts.acquireTimeoutMs,
-      connectTimeoutMs: opts.connectTimeoutMs,
+    const { autoEnsureSchema = true, pool, ...poolConfig } = opts
+    this.pool =
+      pool ??
+      new Pool({
+        connectionString,
+        application_name: 'biu',
+        max: 16,
+        idleTimeoutMillis: 30_000,
+        connectionTimeoutMillis: 10_000,
+        allowExitOnIdle: true,
+        types: PG_TYPES,
+        ...poolConfig,
+      })
+    this.pool.on?.('error', () => {
+      // pg.Pool evicts broken idle clients automatically; keep a listener so Node never crashes.
     })
-    this.autoEnsureSchema = opts.autoEnsureSchema !== false
-  }
-
-  poolStats(): PgWirePoolStats {
-    return this.pool.stats()
+    this.autoEnsureSchema = autoEnsureSchema
   }
 
   private async ensureSchemaReady(): Promise<void> {
     if (!this.autoEnsureSchema || this.schemaEnsured) return
     if (!this.schemaReadyPromise) {
       this.schemaReadyPromise = this.pool
-        .simpleQuery(PG_SCHEMA_DDL)
+        .query(PG_SCHEMA_DDL)
         .then(() => {
           this.schemaEnsured = true
         })
@@ -349,9 +363,8 @@ export class PostgresSqlDriver implements SqlDriverPort {
 
   async query<T = SqlRow>(sql: string, params?: readonly unknown[]): Promise<T[]> {
     await this.ensureSchemaReady()
-    const pgSql = translateSqlForPostgres(sql)
-    const result = await this.pool.query<T>(pgSql, params)
-    return result.rows
+    const res = await this.pool.query(translateSqlForPostgres(sql), params ? [...params] : undefined)
+    return res.rows as T[]
   }
 
   async queryOne<T = SqlRow>(sql: string, params?: readonly unknown[]): Promise<T | null> {
@@ -361,23 +374,18 @@ export class PostgresSqlDriver implements SqlDriverPort {
 
   async execute(sql: string, params?: readonly unknown[]): Promise<SqlRunResult> {
     await this.ensureSchemaReady()
-    const pgSql = translateSqlForPostgres(sql)
-    const result = await this.pool.query<Record<string, unknown>>(pgSql, params)
-    const lastInsertRowid = extractLastInsertRowid(result.rows)
-    return lastInsertRowid !== undefined
-      ? { changes: result.rowCount, lastInsertRowid }
-      : { changes: result.rowCount }
+    const res = await this.pool.query(translateSqlForPostgres(sql), params ? [...params] : undefined)
+    return toRunResult(res)
   }
 
   async execRaw(sql: string): Promise<void> {
     await this.ensureSchemaReady()
-    const pgSql = translateSqlForPostgres(sql)
-    await this.pool.simpleQuery(pgSql)
+    await this.pool.query(translateSqlForPostgres(sql))
   }
 
   async transaction<T>(fn: (tx: SqlTx) => Promise<T>): Promise<T> {
     await this.ensureSchemaReady()
-    const conn = await this.pool.acquire()
+    const client: PoolClient = await this.pool.connect()
     let destroy = false
     let active = true
 
@@ -389,60 +397,47 @@ export class PostgresSqlDriver implements SqlDriverPort {
       dialect: 'postgres',
       query: async <R = SqlRow>(sql: string, params?: readonly unknown[]) => {
         ensureActive()
-        const pgSql = translateSqlForPostgres(sql)
-        const res = await conn.extendedQuery<R>(pgSql, params ?? [])
-        return res.rows
+        const res = await client.query(translateSqlForPostgres(sql), params ? [...params] : undefined)
+        return res.rows as R[]
       },
       queryOne: async <R = SqlRow>(sql: string, params?: readonly unknown[]) => {
-        ensureActive()
-        const pgSql = translateSqlForPostgres(sql)
-        const res = await conn.extendedQuery<R>(pgSql, params ?? [])
-        return res.rows[0] ?? null
+        const rows = await tx.query<R>(sql, params)
+        return rows[0] ?? null
       },
       execute: async (sql: string, params?: readonly unknown[]) => {
         ensureActive()
-        const pgSql = translateSqlForPostgres(sql)
-        const res = await conn.extendedQuery<Record<string, unknown>>(pgSql, params ?? [])
-        const lastInsertRowid = extractLastInsertRowid(res.rows)
-        return lastInsertRowid !== undefined
-          ? { changes: res.rowCount, lastInsertRowid }
-          : { changes: res.rowCount }
+        const res = await client.query(translateSqlForPostgres(sql), params ? [...params] : undefined)
+        return toRunResult(res)
       },
       execRaw: async (sql: string) => {
         ensureActive()
-        const pgSql = translateSqlForPostgres(sql)
-        await conn.simpleQuery(pgSql)
+        await client.query(translateSqlForPostgres(sql))
       },
     }
 
     try {
-      await conn.simpleQuery('BEGIN')
+      await client.query('BEGIN')
       const result = await fn(tx)
-      await conn.simpleQuery('COMMIT')
+      await client.query('COMMIT')
       active = false
       return result
     } catch (error) {
       active = false
-      if (conn.closed) {
+      try {
+        await client.query('ROLLBACK')
+      } catch {
         destroy = true
-      } else {
-        try {
-          await conn.simpleQuery('ROLLBACK')
-        } catch {
-          destroy = true
-        }
       }
       throw error
     } finally {
-      if (conn.closed || conn.txStatus !== 'I') destroy = true
-      this.pool.release(conn, destroy)
+      client.release(destroy)
     }
   }
 
   async healthCheck(): Promise<SqlHealthResult> {
     const start = performance.now()
     try {
-      await this.pool.query('SELECT 1 AS ok', [])
+      await this.pool.query('SELECT 1 AS ok')
       return {
         ok: true,
         dialect: 'postgres',
@@ -459,6 +454,8 @@ export class PostgresSqlDriver implements SqlDriverPort {
   }
 
   async close(): Promise<void> {
-    await this.pool.close()
+    if (this.closed) return
+    this.closed = true
+    await this.pool.end()
   }
 }
