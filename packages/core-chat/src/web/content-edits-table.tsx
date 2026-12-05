@@ -2,7 +2,7 @@ import { apiFetch } from '@biu/biu-ui/api-client'
 import { emitAppEvent } from '@biu/biu-ui/app-events'
 import { memo, useEffect, useState } from 'react'
 import { ChevronDownIcon, ChevronRightIcon, CircleStackIcon } from '@heroicons/react/16/solid'
-import { CONTENT_JUMP_EVENT } from '@biu/type-file-system'
+import { CONTENT_JUMP_EVENT, type ContentJumpHunk } from '@biu/type-file-system'
 import { lineDiff, type DiffLine } from './tool-format.ts'
 
 export type ContentEditRow = {
@@ -31,24 +31,110 @@ export function contentEditLabel(file: ContentEditRow, files: ContentEditRow[]) 
   return id ? `${title} · ${id}` : title
 }
 
-function lineAtOffset(text: string, offset: number) {
-  if (offset <= 0) return 1
-  return text.slice(0, offset).split('\n').length
+const HUNK_CONTEXT_LINES = 2
+const MAX_BEFORE_TEXT_LEN = 2000
+
+function contextAroundLines(lines: readonly string[], startLine: number, endLine: number) {
+  const pre: string[] = []
+  for (let i = startLine - 2; i >= 0 && pre.length < HUNK_CONTEXT_LINES; i -= 1) {
+    if (lines[i]?.trim()) pre.unshift(lines[i]!)
+  }
+  const suf: string[] = []
+  for (let i = endLine; i < lines.length && suf.length < HUNK_CONTEXT_LINES; i += 1) {
+    if (lines[i]?.trim()) suf.push(lines[i]!)
+  }
+  return {
+    prefix: pre.join('\n'),
+    suffix: suf.join('\n'),
+  }
 }
 
-export function addedJumpFromSnapshot(before: string, after: string) {
+export type SnapshotJumpPayload = {
+  start_line: number
+  end_line: number
+  text?: string
+  before_text?: string
+  prefix?: string
+  suffix?: string
+  hunks?: ContentJumpHunk[]
+}
+
+/**
+ * 基于行级 diff 将 (before, after) 拆成按改动块（hunk）组织的跳转锚点：
+ * - 单处改动直接返回主区间 + 上下文（prefix/suffix）及可选 before_text；
+ * - 多处离散改动通过 hunks 分别定位，避免把中间未改段落一起高亮。
+ */
+export function addedJumpFromSnapshot(before: string, after: string): SnapshotJumpPayload {
+  const normBefore = before.replace(/\r\n?/g, '\n')
+  const normAfter = after.replace(/\r\n?/g, '\n')
+  const afterLines = normAfter ? normAfter.split('\n') : []
+  const diff = lineDiff(normBefore, normAfter)
+
+  const hunks: ContentJumpHunk[] = []
+  let firstRemoveAnchorLine: number | null = null
+  let lastSeenNewLine = 1
   let i = 0
-  const min = Math.min(before.length, after.length)
-  while (i < min && before[i] === after[i]) i += 1
-  let j = 0
-  while (j < min - i && before[before.length - 1 - j] === after[after.length - 1 - j]) j += 1
-  const slice = after.slice(i, after.length - j)
-  const end = Math.max(i, after.length - j)
-  return {
-    start_line: lineAtOffset(after, i),
-    end_line: lineAtOffset(after, end > i ? end - 1 : i),
-    ...(slice.trim() ? { text: slice } : {}),
+
+  while (i < diff.length) {
+    const row = diff[i]!
+    if (row.type === 'equal') {
+      if (row.newLine != null) lastSeenNewLine = row.newLine
+      i += 1
+      continue
+    }
+    const added: Array<{ line: number; text: string }> = []
+    const removed: string[] = []
+    const anchorLine = Math.min(Math.max(1, lastSeenNewLine), Math.max(afterLines.length, 1))
+    while (i < diff.length && diff[i]!.type !== 'equal') {
+      const cur = diff[i]!
+      if (cur.type === 'add' && cur.newLine != null) {
+        added.push({ line: cur.newLine, text: cur.text })
+        lastSeenNewLine = cur.newLine
+      } else if (cur.type === 'remove') {
+        removed.push(cur.text)
+      }
+      i += 1
+    }
+
+    let firstIdx = 0
+    while (firstIdx < added.length && !added[firstIdx]!.text.trim()) firstIdx += 1
+    let lastIdx = added.length - 1
+    while (lastIdx >= firstIdx && !added[lastIdx]!.text.trim()) lastIdx -= 1
+
+    if (firstIdx <= lastIdx) {
+      const startLine = added[firstIdx]!.line
+      const endLine = added[lastIdx]!.line
+      const text = afterLines.slice(startLine - 1, endLine).join('\n')
+      const { prefix, suffix } = contextAroundLines(afterLines, startLine, endLine)
+      const beforeText = removed.join('\n').trim()
+      hunks.push({
+        start_line: startLine,
+        end_line: endLine,
+        ...(text.trim() ? { text } : {}),
+        ...(beforeText && beforeText.length <= MAX_BEFORE_TEXT_LEN ? { before_text: beforeText } : {}),
+        ...(prefix ? { prefix } : {}),
+        ...(suffix ? { suffix } : {}),
+      })
+    } else if (removed.length && firstRemoveAnchorLine == null) {
+      firstRemoveAnchorLine = anchorLine
+    }
   }
+
+  if (hunks.length === 1) {
+    return hunks[0]!
+  }
+  if (hunks.length > 1) {
+    const first = hunks[0]!
+    const last = hunks[hunks.length - 1]!
+    return {
+      start_line: first.start_line,
+      end_line: last.end_line,
+      ...(first.text ? { text: first.text } : {}),
+      hunks,
+    }
+  }
+  const fallbackLine = firstRemoveAnchorLine ?? 1
+  return { start_line: fallbackLine, end_line: fallbackLine }
 }
 
 /** 右侧检查器打开记录并跳到改动行；不改中间主界面、不关聊天。 */
@@ -65,13 +151,17 @@ export function revealContentEdit(
       unique: true,
     })
   }
-  const fire = (extra?: { start_line?: number; end_line?: number; text?: string }) => {
+  const fire = (extra?: Partial<SnapshotJumpPayload>) => {
     emitAppEvent(CONTENT_JUMP_EVENT, {
       path,
       start_line: extra?.start_line ?? jumpLine,
       end_line: extra?.end_line ?? extra?.start_line ?? jumpLine,
       navigate: true,
       ...(extra?.text ? { text: extra.text } : {}),
+      ...(extra?.before_text ? { before_text: extra.before_text } : {}),
+      ...(extra?.prefix ? { prefix: extra.prefix } : {}),
+      ...(extra?.suffix ? { suffix: extra.suffix } : {}),
+      ...(extra?.hunks?.length ? { hunks: extra.hunks } : {}),
     })
   }
   const sessionId = scope?.sessionId?.trim()

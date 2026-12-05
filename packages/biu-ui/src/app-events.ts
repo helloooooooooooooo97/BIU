@@ -67,7 +67,18 @@ export interface BiuEventMap {
   'biu:page-find': Record<string, unknown> | undefined
   'biu:page-find-open': Record<string, unknown> | undefined
   'biu:content-jump':
-    | { path?: string; start_line?: number; end_line?: number; navigate?: boolean; text?: string; [key: string]: unknown }
+    | {
+        path?: string
+        start_line?: number
+        end_line?: number
+        navigate?: boolean
+        text?: string
+        before_text?: string
+        prefix?: string
+        suffix?: string
+        hunks?: unknown[]
+        [key: string]: unknown
+      }
     | Record<string, unknown>
     | undefined
   'biu:enable-page-block-plugin': { plugin: string; kind?: string; force?: boolean }

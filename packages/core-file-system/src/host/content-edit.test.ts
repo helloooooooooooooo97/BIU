@@ -107,6 +107,17 @@ test('mutationLocus reports 1-based lines in the new text', () => {
     end_line: 5,
     text: '标题\n第一段全文\n第二段也在',
   })
+  const multi = mutationLocus('write', '一\n旧二\n三\n旧四\n五', '一\n新二\n三\n新四\n五', { value: '一\n新二\n三\n新四\n五' })
+  assert.equal(multi?.start_line, 2)
+  assert.equal(multi?.end_line, 4)
+  assert.equal(multi?.hunks?.length, 2)
+  assert.deepEqual(
+    multi?.hunks?.map((h) => ({ start_line: h.start_line, end_line: h.end_line, text: h.text, before_text: h.before_text })),
+    [
+      { start_line: 2, end_line: 2, text: '新二', before_text: '旧二' },
+      { start_line: 4, end_line: 4, text: '新四', before_text: '旧四' },
+    ],
+  )
 })
 
 test('outlineContent extracts numbered markdown headings and viewContent grep filters lines', () => {
