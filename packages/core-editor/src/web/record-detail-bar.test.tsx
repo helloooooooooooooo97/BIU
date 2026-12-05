@@ -368,3 +368,36 @@ test('detail bar renders 历史记录 action button when onHistory is provided',
   fireEvent.click(btn)
   assert.equal(opened, 1)
 })
+
+test('detail bar star button toggles record favorite and posts to /api/account/starred', async () => {
+  const original = globalThis.fetch
+  const starredPosts: Array<Record<string, unknown>> = []
+  globalThis.fetch = (async (input, init) => {
+    const url = String(input)
+    if (url.includes('/api/account/starred') && init?.method === 'POST') {
+      starredPosts.push(JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>)
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    return new Response(JSON.stringify({ starredViews: [], starredRecords: [] }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  }) as typeof fetch
+
+  try {
+    const view = render(<RecordDetailBar record={{ id: 'p-star-1', title: '收藏测试页', emoji: '⭐' }} collectionPath="/pages" />)
+    const starBtn = view.getByTestId('fsdb-record-star-btn')
+    assert.equal(starBtn.getAttribute('aria-pressed'), 'false')
+    fireEvent.click(starBtn)
+    await waitFor(() => {
+      assert.equal(starBtn.getAttribute('aria-pressed'), 'true')
+    })
+    assert.ok(starredPosts.some((p) => Array.isArray(p.starredRecords) && p.starredRecords.some((r: { recordId?: string }) => r.recordId === 'p-star-1')))
+    fireEvent.click(starBtn)
+    await waitFor(() => {
+      assert.equal(starBtn.getAttribute('aria-pressed'), 'false')
+    })
+  } finally {
+    globalThis.fetch = original
+  }
+})

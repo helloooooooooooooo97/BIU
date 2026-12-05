@@ -1,5 +1,6 @@
 import { currentStorageWorkspaceId, readStorageString, writeStorageString } from '@biu/biu-ui/client-storage'
 import { apiFetch } from '@biu/biu-ui/api-client'
+import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
 import { createExternalStore } from '@biu/biu-ui/external-store'
 import { peekRecord } from './crumb-cache.ts'
 
@@ -171,11 +172,14 @@ export function useStarredViews(): StarredView[] {
   return starredViewsStore.useSnapshot()
 }
 
-export function persistStarredViews(items: StarredView[], options?: { remote?: boolean }) {
+export function persistStarredViews(items: StarredView[], options?: { remote?: boolean; emit?: boolean }) {
   if (options?.remote !== false) starredHydrateSeq += 1
   writeStorageString(starredViewsKey(), JSON.stringify(items))
   starredViewsStore.set([...items])
   if (options?.remote !== false) pushStarredToServer({ starredViews: items })
+  if (options?.emit !== false) {
+    emitAppEvent('biu:starred-change', { starredViews: [...items], source: 'starred-storage' })
+  }
 }
 
 export function isViewStarred(items: StarredView[], path: string, viewId: string) {
@@ -214,11 +218,14 @@ export function useStarredRecords(): StarredRecord[] {
   return starredRecordsStore.useSnapshot()
 }
 
-export function persistStarredRecords(items: StarredRecord[], options?: { remote?: boolean }) {
+export function persistStarredRecords(items: StarredRecord[], options?: { remote?: boolean; emit?: boolean }) {
   if (options?.remote !== false) starredHydrateSeq += 1
   writeStorageString(starredRecordsKey(), JSON.stringify(items))
   starredRecordsStore.set([...items])
   if (options?.remote !== false) pushStarredToServer({ starredRecords: items })
+  if (options?.emit !== false) {
+    emitAppEvent('biu:starred-change', { starredRecords: [...items], source: 'starred-storage' })
+  }
 }
 
 export function isRecordStarred(items: StarredRecord[], path: string, recordId: string) {
@@ -314,4 +321,16 @@ export function resetStarredWorkspaceCache() {
   persistViewOrderMap({}, { remote: false })
   starredHydratedOnce = true
   void hydrateStarredFromServer()
+}
+
+if (typeof window !== 'undefined') {
+  onAppEvent('biu:starred-change', (detail) => {
+    if (!detail || detail.source === 'starred-storage') return
+    if (Array.isArray(detail.starredViews)) {
+      persistStarredViews(normalizeStarredViews(detail.starredViews), { remote: false, emit: false })
+    }
+    if (Array.isArray(detail.starredRecords)) {
+      persistStarredRecords(normalizeStarredRecords(detail.starredRecords), { remote: false, emit: false })
+    }
+  })
 }

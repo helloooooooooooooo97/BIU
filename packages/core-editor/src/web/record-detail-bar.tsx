@@ -19,6 +19,7 @@ import {
   ShareIcon,
   Square2StackIcon,
   Squares2X2Icon,
+  StarIcon,
   TableCellsIcon,
 } from '@heroicons/react/16/solid'
 import { TrashGlyph } from '@biu/web-session-view/trash-glyph'
@@ -41,6 +42,20 @@ import {
 } from '@biu/core-file-system/record-layouts'
 import { hydrateRecordViewCatalog, useRecordViewCatalog } from '@biu/core-file-system/record-view-catalog'
 import { copyViewCatalog, createViewCatalog, deleteViewCatalog, renameViewCatalog, selectViewCatalog, selectedViewCatalogId } from '@biu/core-file-system/view-catalog'
+import {
+  isRecordStarred,
+  persistStarredRecords,
+  toggleStarredRecord,
+  useStarredRecords,
+} from '@biu/core-file-system/starred-storage'
+
+function StarOutlineIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={className}>
+      <path d="M8 2.25 9.75 5.8l3.92.57-2.83 2.76.67 3.9L8 11.18l-3.51 1.85.67-3.9L2.33 6.37l3.92-.57L8 2.25Z" />
+    </svg>
+  )
+}
 
 const HIDDEN_MODE = { id: HIDDEN_CONTENT_VIEW_ID, label: '隐藏', Icon: EyeSlashIcon }
 
@@ -123,6 +138,11 @@ export function RecordDetailBar({
   const find = usePageFind(record.id)
   const commentsUi = useEditorCommentsUi(record.id)
   const path = String(collectionPath ?? '').trim()
+  const starredRecords = useStarredRecords()
+  const canStarRecord = Boolean(path && record.id)
+  const recordStarred = canStarRecord ? isRecordStarred(starredRecords, path, record.id) : false
+  const recordTitle = String(record.title ?? record.name ?? record.label ?? '').trim() || record.id
+  const recordEmoji = typeof record.emoji === 'string' ? record.emoji.trim() : ''
   const fallback = recordContentFallback(path)
   const layouts = useRecordLayouts(path, record.id, fallback)
   const activeLayout = useActiveRecordLayout(path, record.id, fallback)
@@ -977,6 +997,30 @@ export function RecordDetailBar({
             </HeadlessPopover>
           ) : null}
         </div>
+        {canStarRecord ? (
+          <button
+            type="button"
+            className={`tasks-refresh tasks-rbar-btn fsdb-star-btn${recordStarred ? ' is-starred' : ''}`}
+            aria-label={recordStarred ? '取消收藏' : '收藏'}
+            aria-pressed={recordStarred}
+            title={recordStarred ? '取消收藏' : '收藏'}
+            data-testid="fsdb-record-star-btn"
+            onClick={() => {
+              persistStarredRecords(
+                toggleStarredRecord(starredRecords, path, record.id, {
+                  label: recordTitle,
+                  ...(recordEmoji ? { emoji: recordEmoji } : {}),
+                }),
+              )
+            }}
+          >
+            {recordStarred ? (
+              <StarIcon aria-hidden className="size-[14px]" />
+            ) : (
+              <StarOutlineIcon className="size-[14px]" />
+            )}
+          </button>
+        ) : null}
         {share ? (
           <div className="tasks-filter-btn-wrap" ref={shareRef}>
             <button

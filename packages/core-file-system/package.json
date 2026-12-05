@@ -11,6 +11,7 @@
     "./database-ui": "./src/web/database-ui.ts",
     "./page-read": "./src/web/page-read.ts",
     "./toolbar-overflow": "./src/web/toolbar-overflow.ts",
+    "./starred-storage": "./src/web/starred-storage.ts",
     "./record-layouts": "./src/web/record-layouts.ts",
     "./record-sandboxes": "./src/web/record-sandboxes.ts",
     "./record-view-catalog": "./src/web/record-view-catalog.ts",

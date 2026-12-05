@@ -10,6 +10,14 @@ export interface BiuEventMap {
   'biu:workspace-meta': { workspaceId?: string; name?: string; avatar?: string } | undefined
   'biu:workspace-switch': { workspaceId?: string } | undefined
   'biu:notices-change': Record<string, unknown> | undefined
+  'biu:starred-change':
+    | {
+        starredViews?: Array<{ path: string; viewId: string; name?: string }>
+        starredRecords?: Array<{ path: string; recordId: string; label?: string; emoji?: string }>
+        pinnedAgents?: string[]
+        source?: string
+      }
+    | undefined
 
   // Session, channel & chat
   'biu:open-session': { sessionId: string; keepUrl?: boolean }
