@@ -1,4 +1,4 @@
-import { useCallback, useReducer, type Dispatch, type SetStateAction } from 'react'
+import { useCallback, useMemo, useReducer, type Dispatch, type SetStateAction } from 'react'
 import {
   normalizeColumnWidths,
   normalizeGroupConfig,
@@ -119,40 +119,62 @@ export function useBrowserViewConfig(
     dispatch({ type: 'PATCH', patch })
   }, [])
 
-  const makeSetter = <K extends keyof BrowserViewConfigState>(
-    key: K,
-  ): Dispatch<SetStateAction<BrowserViewConfigState[K]>> =>
-    useCallback(
-      (value: SetStateAction<BrowserViewConfigState[K]>) => {
-        dispatch({
-          type: 'SET',
-          key,
-          value: value as SetStateAction<BrowserViewConfigState[keyof BrowserViewConfigState]>,
-        })
-      },
-      [key],
-    )
-
-  const setPageSize = makeSetter('pageSize')
-  const setFetchQuery = makeSetter('fetchQuery')
-  const setMode = makeSetter('mode')
-  const setSortField = makeSetter('sortField')
-  const setSortDir = makeSetter('sortDir')
-  const setSorts = makeSetter('sorts')
-  const setFilters = makeSetter('filters')
-  const setFilterTree = makeSetter('filterTree')
-  const setColumnKeys = makeSetter('columnKeys')
-  const setColumnWidths = makeSetter('columnWidths')
-  const setColumnSummaries = makeSetter('columnSummaries')
-  const setColumnViews = makeSetter('columnViews')
-  const setWrapCells = makeSetter('wrapCells')
-  const setTruncateCells = makeSetter('truncateCells')
-  const setShowRowNumbers = makeSetter('showRowNumbers')
-  const setFreezeTitle = makeSetter('freezeTitle')
-  const setFreezeUntil = makeSetter('freezeUntil')
-  const setGroupBy = makeSetter('groupBy')
-  const setGroupConfig = makeSetter('groupConfig')
-  const setShowTree = makeSetter('showTree')
+  const {
+    setPageSize,
+    setFetchQuery,
+    setMode,
+    setSortField,
+    setSortDir,
+    setSorts,
+    setFilters,
+    setFilterTree,
+    setColumnKeys,
+    setColumnWidths,
+    setColumnSummaries,
+    setColumnViews,
+    setWrapCells,
+    setTruncateCells,
+    setShowRowNumbers,
+    setFreezeTitle,
+    setFreezeUntil,
+    setGroupBy,
+    setGroupConfig,
+    setShowTree,
+  } = useMemo(() => {
+    const makeSetter = <K extends keyof BrowserViewConfigState>(
+      key: K,
+    ): Dispatch<SetStateAction<BrowserViewConfigState[K]>> => (
+      value: SetStateAction<BrowserViewConfigState[K]>,
+    ) => {
+      dispatch({
+        type: 'SET',
+        key,
+        value: value as SetStateAction<BrowserViewConfigState[keyof BrowserViewConfigState]>,
+      })
+    }
+    return {
+      setPageSize: makeSetter('pageSize'),
+      setFetchQuery: makeSetter('fetchQuery'),
+      setMode: makeSetter('mode'),
+      setSortField: makeSetter('sortField'),
+      setSortDir: makeSetter('sortDir'),
+      setSorts: makeSetter('sorts'),
+      setFilters: makeSetter('filters'),
+      setFilterTree: makeSetter('filterTree'),
+      setColumnKeys: makeSetter('columnKeys'),
+      setColumnWidths: makeSetter('columnWidths'),
+      setColumnSummaries: makeSetter('columnSummaries'),
+      setColumnViews: makeSetter('columnViews'),
+      setWrapCells: makeSetter('wrapCells'),
+      setTruncateCells: makeSetter('truncateCells'),
+      setShowRowNumbers: makeSetter('showRowNumbers'),
+      setFreezeTitle: makeSetter('freezeTitle'),
+      setFreezeUntil: makeSetter('freezeUntil'),
+      setGroupBy: makeSetter('groupBy'),
+      setGroupConfig: makeSetter('groupConfig'),
+      setShowTree: makeSetter('showTree'),
+    }
+  }, [])
 
   return {
     viewConfig: state,

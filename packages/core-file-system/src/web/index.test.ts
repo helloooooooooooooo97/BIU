@@ -325,12 +325,14 @@ test('FSDB plugin subscribes to ws/reconnect for clean catch-up and scopes datab
     assert.equal(fetchCounts.get('/plugins'), 1)
     assert.equal(fetchCounts.get('/pages'), 2)
 
-    // ws/reconnect must invalidate stale caches and emit fsdb:change so views refresh cleanly
+    // ws/reconnect must invalidate stale caches and emit fsdb:change once even when both
+    // SnapshotService bus and window receive ws/reconnect (no double subscription).
     rememberListCache('/plugins', { items: [{ id: 'p1' }], total: 1, stat: null }, 'all')
     changeEvents.length = 0
     for (const fn of handlers.get('ws/reconnect') ?? []) {
       fn({})
     }
+    window.dispatchEvent(new CustomEvent('ws/reconnect', { detail: {} }))
     assert.equal(peekListCache('/plugins', 'all'), undefined)
     assert.equal(changeEvents.length, 1)
   } finally {

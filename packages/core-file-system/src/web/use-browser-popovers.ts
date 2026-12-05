@@ -1,4 +1,4 @@
-import { useCallback, useState, type Dispatch, type SetStateAction } from 'react'
+import { useCallback, useMemo, useState, type Dispatch, type SetStateAction } from 'react'
 
 export type BrowserPopoverId =
   | 'view'
@@ -46,25 +46,38 @@ export function useBrowserPopovers() {
     setOpenMenu(null)
   }, [])
 
-  const makeSetter = (id: BrowserPopoverId): Dispatch<SetStateAction<boolean>> =>
-    useCallback(
+  const {
+    setViewMenuOpen,
+    setModeMenuOpen,
+    setSortMenuOpen,
+    setColumnMenuOpen,
+    setFilterOpen,
+    setConfigOpen,
+    setGroupOpen,
+    setLayoutOpen,
+    setBulkMenuOpen,
+    setCreateScopeOpen,
+    setCreateTypeOpen,
+  } = useMemo(() => {
+    const makeSetter =
+      (id: BrowserPopoverId): Dispatch<SetStateAction<boolean>> =>
       (next: SetStateAction<boolean>) => {
         setOpenMenu((prev) => nextPopoverState(prev, id, next))
-      },
-      [id],
-    )
-
-  const setViewMenuOpen = makeSetter('view')
-  const setModeMenuOpen = makeSetter('mode')
-  const setSortMenuOpen = makeSetter('sort')
-  const setColumnMenuOpen = makeSetter('columns')
-  const setFilterOpen = makeSetter('filter')
-  const setConfigOpen = makeSetter('config')
-  const setGroupOpen = makeSetter('group')
-  const setLayoutOpen = makeSetter('layout')
-  const setBulkMenuOpen = makeSetter('bulk')
-  const setCreateScopeOpen = makeSetter('createScope')
-  const setCreateTypeOpen = makeSetter('createType')
+      }
+    return {
+      setViewMenuOpen: makeSetter('view'),
+      setModeMenuOpen: makeSetter('mode'),
+      setSortMenuOpen: makeSetter('sort'),
+      setColumnMenuOpen: makeSetter('columns'),
+      setFilterOpen: makeSetter('filter'),
+      setConfigOpen: makeSetter('config'),
+      setGroupOpen: makeSetter('group'),
+      setLayoutOpen: makeSetter('layout'),
+      setBulkMenuOpen: makeSetter('bulk'),
+      setCreateScopeOpen: makeSetter('createScope'),
+      setCreateTypeOpen: makeSetter('createType'),
+    }
+  }, [])
 
   return {
     openMenu,

@@ -50,14 +50,26 @@ const WEB_CACHE_REGISTER_ALLOWLIST = new Set([
   // WeakMap keyed by ProseMirror node instances (GC'd with editor)
   'packages/core-editor/src/web/block-id.ts',
   'packages/core-editor/src/web/markdown-locus.ts',
+  // WeakMap/WeakSet keyed by DOM CSSStyleSheet instances (workspace-independent)
+  'packages/core-editor/src/web/sandbox/runtime.ts',
+  // Static CodeMirror language extension dynamic-import loader (workspace-independent)
+  'packages/core-editor/src/web/source-editor.tsx',
+  // Static CodeMirror language extension dynamic-import loader (workspace-independent)
+  'packages/core-file-system/src/web/host-source-editor.tsx',
   // Pure source string -> compiled React component memo (content-addressed)
   'packages/core-file-system/src/web/column-sandbox-view.tsx',
   // Cleared atomically via view-storage.ts -> registerWorkspaceCache('view-storage', () => clearCrumbCache())
   'packages/core-file-system/src/web/crumb-cache.ts',
+  // Timing constant `PENDING_OPEN_TTL_MS` for component-local ref (not a module-level cache)
+  'packages/core-plugin-system/src/web/index.tsx',
   // WeakMap render props memo (GC'd with panel objects)
   'packages/web-app-shell/src/web/inspector-panels.ts',
   // Public marketing site GitHub star count cache (workspace-independent)
   'packages/web-app-shell/src/web/marketing-site/github.ts',
+  // Exported timing constant `BUSY_HOLD_MS` (session view caches are registered in web-session-view/src/web/index.ts)
+  'packages/web-session-view/src/web/session-state-helpers.ts',
+  // WeakMap keyed by Cordis Context (GC'd with Context and invalidated on internal/service)
+  'packages/web-slots/src/web/cordis-react.tsx',
 ])
 
 const WEB_UNBOUNDED_MAP_ALLOWLIST = new Set([

@@ -1,5 +1,6 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { BoundedMap } from '@biu/biu-ui/cache'
 import { dataHome } from '@biu/host-plugin-loader/data-dir'
 import { searchCuratedPhotoPresets, type BannerPreset } from '../banner-presets.ts'
 
@@ -57,7 +58,7 @@ type CacheEntry = { expiresAt: number; value: BannerSearchResponse }
  * 跨账号/跨工作区共享的公开图库搜索缓存（L1 内存 + L2 全局文件缓存）：
  * 公开摄影搜索结果与具体账号无关，命中一次即可供所有账号复用，并避免重复请求外网。
  */
-const searchCache = new Map<string, CacheEntry>()
+const searchCache = new BoundedMap<string, CacheEntry>(MAX_CACHE_ENTRIES)
 let diskCacheLoadedPath = ''
 
 function defaultCacheFilePath(): string | null {
@@ -450,10 +451,6 @@ export async function searchPublicBannerPhotos(
 
   // 仅缓存真正命中远端图库的成功结果；网络超时或失败降级为 curated 时不写入缓存，避免锁死重试
   if (!options.skipCache && remote.length > 0) {
-    if (searchCache.size >= MAX_CACHE_ENTRIES) {
-      const oldest = searchCache.keys().next().value
-      if (oldest !== undefined) searchCache.delete(oldest)
-    }
     searchCache.set(cacheKey, { expiresAt: now + CACHE_TTL_MS, value: response })
     await persistDiskCache(cacheFile, now)
   }

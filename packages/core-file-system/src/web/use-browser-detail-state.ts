@@ -1,4 +1,4 @@
-import { useCallback, useReducer, type Dispatch, type SetStateAction } from 'react'
+import { useCallback, useMemo, useReducer, type Dispatch, type SetStateAction } from 'react'
 import type { DbRecord } from '@biu/type-file-system'
 
 export type DetailBodyStatus = 'loading' | 'ready' | 'failed'
@@ -78,30 +78,40 @@ export function useBrowserDetailState<TOriginNav = unknown>(routeRecordId: strin
     dispatch({ type: 'PATCH', patch })
   }, [])
 
-  const makeSetter = <K extends keyof BrowserDetailState<TOriginNav>>(
-    key: K,
-  ): Dispatch<SetStateAction<BrowserDetailState<TOriginNav>[K]>> =>
-    useCallback(
-      (value: SetStateAction<BrowserDetailState<TOriginNav>[K]>) => {
-        dispatch({
-          type: 'SET',
-          key,
-          value: value as SetStateAction<
-            BrowserDetailState<TOriginNav>[keyof BrowserDetailState<TOriginNav>]
-          >,
-        })
-      },
-      [key],
-    )
-
-  const setOpenDetailId = makeSetter('openDetailId')
-  const setDetailRow = makeSetter('detailRow')
-  const setOriginNav = makeSetter('originNav')
-  const setDetailBody = makeSetter('detailBody')
-  const setDetailBodyStatus = makeSetter('detailBodyStatus')
-  const setDetailBodyError = makeSetter('detailBodyError')
-  const setDraft = makeSetter('draft')
-  const setActing = makeSetter('acting')
+  const {
+    setOpenDetailId,
+    setDetailRow,
+    setOriginNav,
+    setDetailBody,
+    setDetailBodyStatus,
+    setDetailBodyError,
+    setDraft,
+    setActing,
+  } = useMemo(() => {
+    const makeSetter = <K extends keyof BrowserDetailState<TOriginNav>>(
+      key: K,
+    ): Dispatch<SetStateAction<BrowserDetailState<TOriginNav>[K]>> => (
+      value: SetStateAction<BrowserDetailState<TOriginNav>[K]>,
+    ) => {
+      dispatch({
+        type: 'SET',
+        key,
+        value: value as SetStateAction<
+          BrowserDetailState<TOriginNav>[keyof BrowserDetailState<TOriginNav>]
+        >,
+      })
+    }
+    return {
+      setOpenDetailId: makeSetter('openDetailId'),
+      setDetailRow: makeSetter('detailRow'),
+      setOriginNav: makeSetter('originNav'),
+      setDetailBody: makeSetter('detailBody'),
+      setDetailBodyStatus: makeSetter('detailBodyStatus'),
+      setDetailBodyError: makeSetter('detailBodyError'),
+      setDraft: makeSetter('draft'),
+      setActing: makeSetter('acting'),
+    }
+  }, [])
 
   return {
     detailState: state,

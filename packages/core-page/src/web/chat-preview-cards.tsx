@@ -1,4 +1,5 @@
 import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
+import { BoundedMap, KeyedSingleflight, registerWorkspaceCache } from '@biu/biu-ui/cache'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
@@ -88,8 +89,9 @@ function isAlreadyAuthorizedError(message: string): boolean {
 }
 
 const CACHE_TTL_MS = 15_000
-const previewCache = new Map<string, { at: number; data: PreviewFetchResult<unknown> }>()
-const inflightMap = new Map<string, Promise<PreviewFetchResult<unknown>>>()
+const MAX_PREVIEW_CACHE_ENTRIES = 128
+const previewCache = new BoundedMap<string, { at: number; data: PreviewFetchResult<unknown> }>(MAX_PREVIEW_CACHE_ENTRIES)
+const inflightMap = new KeyedSingleflight<string, PreviewFetchResult<unknown>>()
 let cacheRevision = 0
 const revisionListeners = new Set<() => void>()
 
@@ -99,6 +101,8 @@ export function invalidateChatPreviewCache() {
   inflightMap.clear()
   for (const fn of revisionListeners) fn()
 }
+
+registerWorkspaceCache('chat-preview-cards', () => invalidateChatPreviewCache())
 
 let eventsBound = false
 function ensurePreviewCacheEvents() {
@@ -380,18 +384,14 @@ async function fetchRecordWithCache<T>(
   if (cached && now - cached.at < CACHE_TTL_MS) {
     return cached.data as PreviewFetchResult<T>
   }
-  const existing = inflightMap.get(cacheKey)
-  if (existing) return existing as Promise<PreviewFetchResult<T>>
-  const req = loader()
-    .then((result) => {
+  const startRevision = cacheRevision
+  return inflightMap.run(cacheKey, async () => {
+    const result = await loader()
+    if (cacheRevision === startRevision) {
       previewCache.set(cacheKey, { at: Date.now(), data: result })
-      return result
-    })
-    .finally(() => {
-      if (inflightMap.get(cacheKey) === req) inflightMap.delete(cacheKey)
-    })
-  inflightMap.set(cacheKey, req as Promise<PreviewFetchResult<unknown>>)
-  return req
+    }
+    return result
+  }) as Promise<PreviewFetchResult<T>>
 }
 
 export type PageMetaFetchResult =

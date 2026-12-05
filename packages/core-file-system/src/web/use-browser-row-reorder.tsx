@@ -3,6 +3,7 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
+  useState,
   type Dispatch,
   type PointerEvent as ReactPointerEvent,
   type RefObject,
@@ -137,13 +138,19 @@ export function useBrowserRowReorder(opts: UseBrowserRowReorderOptions) {
     [setPickedIds],
   )
 
+  const [hasStaticUpdate, setHasStaticUpdate] = useState(false)
+  useLayoutEffect(() => {
+    const next = Boolean(staticSourceRef?.current?.mutations?.update)
+    setHasStaticUpdate((prev) => (prev === next ? prev : next))
+  })
+
   const labelFieldKey = schema?.labelField ?? 'title'
   const isManualSort = isManualOrderSortRules(sorts)
   const isDefaultViewSort = isDefaultViewSortRules(sorts, labelFieldKey)
   const hasExplicitSort = !isDefaultViewSort && !isManualSort
   const canDragRows =
     mode === 'table' &&
-    (!hasStaticSource || Boolean(staticSourceRef?.current?.mutations?.update)) &&
+    (!hasStaticSource || hasStaticUpdate) &&
     !fetchQuery &&
     dataPath !== DATA_COLLECTION_PATH &&
     !hasExplicitSort &&
@@ -373,6 +380,7 @@ export function useBrowserRowReorder(opts: UseBrowserRowReorderOptions) {
       setNotice,
       setTreeKidsByParent,
       sorts,
+      staticSourceRef,
       tableEditHistoryRef,
       treeKidsByParentRef,
       treeOn,

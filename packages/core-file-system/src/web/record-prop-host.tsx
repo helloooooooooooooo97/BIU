@@ -164,13 +164,13 @@ export function RecordPropHostView({
   const fields = useMemo(() => recordSandboxFields(schema), [schema])
 
   const [recordStore] = useState(() => createExternalStore<DbRecord>(live))
-  const liveRef = useRef(live)
-  liveRef.current = live
+  const [liveBox] = useState(() => ({ current: live }))
+  useSyncRef(liveBox, live)
   useEffect(() => {
     recordStore.set(live)
   }, [live, recordStore])
   const subscribeRecord = useCallback((fn: () => void) => recordStore.subscribe(fn), [recordStore])
-  const getLiveRecord = useCallback(() => liveRef.current, [])
+  const getLiveRecord = useCallback(() => liveBox.current, [liveBox])
 
   const writeRecord = useCallback(
     async (bag: Record<string, unknown>) => {

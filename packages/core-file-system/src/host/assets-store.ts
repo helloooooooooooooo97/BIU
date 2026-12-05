@@ -1,6 +1,7 @@
 import { createReadStream } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
+import { BoundedMap } from '@biu/biu-ui/cache'
 import {
   assetsRootPath,
   contentAddressHash,
@@ -88,7 +89,7 @@ export type OpenedAsset =
 const MAX_DOC_ETAG_CACHE = 256
 
 export class FileSystemAssets {
-  private docEtagCache = new Map<string, { size: number; mtimeMs: number; etag: string }>()
+  private docEtagCache = new BoundedMap<string, { size: number; mtimeMs: number; etag: string }>(MAX_DOC_ETAG_CACHE)
 
   constructor(
     private dir = assetsRootPath(dataHome()),
@@ -219,10 +220,6 @@ export class FileSystemAssets {
     } else {
       const { etag: computed } = await readDocument(this.docRoot(), file)
       etag = computed
-      if (this.docEtagCache.size >= MAX_DOC_ETAG_CACHE) {
-        const oldest = this.docEtagCache.keys().next().value
-        if (oldest !== undefined) this.docEtagCache.delete(oldest)
-      }
       this.docEtagCache.set(filePath, { size: info.size, mtimeMs: info.mtimeMs, etag })
     }
     return {

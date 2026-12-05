@@ -55,6 +55,15 @@ function sameSnapshot(a: VirtualSnapshot, b: VirtualSnapshot): boolean {
   return true
 }
 
+function withEffectFlag<T>(ref: { current: boolean }, fn: () => T): T {
+  ref.current = true
+  try {
+    return fn()
+  } finally {
+    ref.current = false
+  }
+}
+
 /** React 19 Compiler-safe virtualizer keeping `@tanstack/react-virtual`'s mutable instance in a ref. */
 export function useCompilerSafeVirtualizer<
   TScrollElement extends Element = HTMLElement,
@@ -105,8 +114,7 @@ export function useCompilerSafeVirtualizer<
     const instance = virtualizerRef.current
     if (!instance) return
     const enabled = options.enabled ?? true
-    inEffectRef.current = true
-    try {
+    withEffectFlag(inEffectRef, () => {
       instance.setOptions({
         ...instance.options,
         count: enabled ? options.count : 0,
@@ -129,20 +137,15 @@ export function useCompilerSafeVirtualizer<
         instance.measure()
       }
       syncSnapshot(instance, false)
-    } finally {
-      inEffectRef.current = false
-    }
+    })
   })
 
   const measureElement = useCallback((el: TItemElement | null) => {
     const instance = virtualizerRef.current
     if (!instance) return
-    inEffectRef.current = true
-    try {
+    withEffectFlag(inEffectRef, () => {
       instance.measureElement(el)
-    } finally {
-      inEffectRef.current = false
-    }
+    })
   }, [])
 
   const scrollToIndex = useCallback((index: number, scrollOpts?: ScrollToOptions) => {

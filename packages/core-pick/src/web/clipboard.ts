@@ -1,3 +1,4 @@
+import { registerWorkspaceCache } from '@biu/biu-ui/cache'
 import { pickRefFromAttrs, type PickRef } from './types.ts'
 
 export const PICK_CLIPBOARD_MIME = 'application/x-biu-picks'
@@ -46,6 +47,8 @@ export function clearPickClipboard() {
   rememberedClipboard = null
   plainPasteIntentAt = 0
 }
+
+registerWorkspaceCache('pick-clipboard', clearPickClipboard)
 
 /** 从粘贴事件读取来自 BIU 的结构化 Pick：优先读自定义 MIME，否则校验 text/plain 是否与刚复制内容一致。 */
 export function readPickClipboard(

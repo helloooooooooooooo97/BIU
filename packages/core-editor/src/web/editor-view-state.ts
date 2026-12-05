@@ -1,5 +1,5 @@
 import { emitAppEvent } from '@biu/biu-ui/app-events'
-import { registerWorkspaceCache } from '@biu/biu-ui/cache'
+import { BoundedMap, registerWorkspaceCache } from '@biu/biu-ui/cache'
 import { createExternalStore } from '@biu/biu-ui/external-store'
 import type { RecordLayoutSort } from '@biu/type-file-system/record-views'
 import type { CommentAnchor } from './comment-anchor.ts'
@@ -28,15 +28,10 @@ function withBoundedEntry<T>(
   key: string,
   value: T,
 ): Map<string, T> {
-  const next = new Map(prev)
-  next.delete(key)
-  next.set(key, value)
-  while (next.size > MAX_STORED_RECORDS) {
-    const oldest = next.keys().next().value
-    if (oldest === undefined) break
-    next.delete(oldest)
-  }
-  return next
+  const bounded = new BoundedMap<string, T>(MAX_STORED_RECORDS)
+  for (const [k, v] of prev) bounded.set(k, v)
+  bounded.set(key, value)
+  return new Map(bounded)
 }
 
 export function getPageFind(recordId: string): PageFindState {

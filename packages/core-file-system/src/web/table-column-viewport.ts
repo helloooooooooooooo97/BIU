@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import {
   isElementInInactivePane,
   isElementInResizingSplit,
@@ -16,14 +16,25 @@ export function useTableColumnViewport(options: {
   const [viewport, setViewport] = useState(() => ({ left: 0, width: typeof window === 'undefined' ? TABLE_COL_VIEWPORT_FALLBACK : window.innerWidth }))
   const actualViewport = useRef(viewport)
   const committedViewport = useRef(viewport)
-  committedViewport.current = viewport
   const [interacted, setInteracted] = useState<string | null>(null)
   const offsets = useMemo(() => {
     const values = [0]
     for (const width of options.widths) values.push(values[values.length - 1]! + width)
     return values
   }, [options.widths])
-  const current = useRef(options); current.current = options
+  const current = useRef(options)
+  useLayoutEffect(() => {
+    committedViewport.current = viewport
+    current.current = options
+    if (options.wrapCells) return
+    const actual = actualViewport.current
+    if (actual.left === viewport.left && actual.width === viewport.width) return
+    const before = tableColumnSlice(options.keys.length, options.pinCount, viewport.left, viewport.width, options.widths)
+    const after = tableColumnSlice(options.keys.length, options.pinCount, actual.left, actual.width, options.widths)
+    if (before.start === after.start && before.end === after.end) return
+    committedViewport.current = actual
+    setViewport(actual)
+  })
   useEffect(() => {
     const wrap = options.wrapRef.current, table = options.tableRef.current
     if (!wrap || !table) return
@@ -103,8 +114,7 @@ export function useTableColumnViewport(options: {
     if (options.wrapCells) {
       return { pin: options.pinCount, start: options.pinCount, end: options.keys.length, padLeft: 0, padRight: 0 }
     }
-    const actual = actualViewport.current
-    const next = tableColumnSlice(options.keys.length, options.pinCount, actual.left, actual.width, options.widths)
+    const next = tableColumnSlice(options.keys.length, options.pinCount, viewport.left, viewport.width, options.widths)
     const retained = [options.retainedKey, options.resizingKey, options.preserveMounted ? interacted : null]
     for (const key of retained) {
       const index = key ? options.keys.indexOf(key) : -1

@@ -2,7 +2,7 @@ import './shell-search.css'
 import { callApi, callApiResult } from '@biu/biu-ui/typed-api'
 import { CHANNEL_CONTRACTS, FSDB_CONTRACTS } from '@biu/types/api-contracts'
 import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
-import { BoundedMap } from '@biu/biu-ui/cache'
+import { BoundedMap, registerWorkspaceCache } from '@biu/biu-ui/cache'
 import { startTransition, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
@@ -53,6 +53,10 @@ export const SEARCH_SCOPES: Array<{
 const PER_KIND = 8
 const DEBOUNCE_MS = 160
 const MAX_SEARCH_CACHE_ENTRIES = 40
+const activeSearchCacheResetters = new Set<() => void>()
+registerWorkspaceCache('shell-search', () => {
+  for (const reset of activeSearchCacheResetters) reset()
+})
 const NAV_ACTION_IDS = new Set(['open-split', 'open-page'])
 /** Agent-only / internal actions that must never appear on search hits. */
 const SEARCH_SKIP_ACTION_IDS = new Set([
@@ -541,6 +545,17 @@ export function useGlobalSearch({
   const [sessionActions, setSessionActions] = useState<SearchAction[] | undefined>(undefined)
 
   useEffect(() => {
+    const reset = () => {
+      cacheRef.current.clear()
+      setReloadSeq((seq) => seq + 1)
+    }
+    activeSearchCacheResetters.add(reset)
+    return () => {
+      activeSearchCacheResetters.delete(reset)
+    }
+  }, [])
+
+  useEffect(() => {
     return onAppEvent('fsdb:change', () => setReloadSeq((seq) => seq + 1))
   }, [])
 
@@ -743,7 +758,19 @@ export function ShellSearchPanel({
     executeSearchHitOpen(hit, side, { navigate, onDone: onClose })
   }
 
-  let cursor = -1
+  const indexedGroups = useMemo(() => {
+    const out: Array<{ group: (typeof grouped)[number]; entries: Array<{ item: SearchHit; index: number }> }> = []
+    let idx = 0
+    for (const group of grouped) {
+      const entries: Array<{ item: SearchHit; index: number }> = []
+      for (const item of group.items) {
+        entries.push({ item, index: idx })
+        idx += 1
+      }
+      out.push({ group, entries })
+    }
+    return out
+  }, [grouped])
 
   return (
     <div
@@ -834,23 +861,19 @@ export function ShellSearchPanel({
               空着时视图、代理、成员、页面、插件、标签各按更新时间列最近 {PER_KIND} 条。
             </p>
           ) : null}
-          {grouped.map((group) => (
+          {indexedGroups.map(({ group, entries }) => (
             <section key={group.kind} className="shell-search-group">
               {scope === 'all' ? <h3 className="shell-search-group-title">{group.label}</h3> : null}
-              {group.items.map((item) => {
-                cursor += 1
-                const index = cursor
-                return (
-                  <SearchHitRow
-                    key={`${item.kind}:${item.id}`}
-                    item={item}
-                    index={index}
-                    active={index === active}
-                    onHover={setActive}
-                    onSelect={openHit}
-                  />
-                )
-              })}
+              {entries.map(({ item, index }) => (
+                <SearchHitRow
+                  key={`${item.kind}:${item.id}`}
+                  item={item}
+                  index={index}
+                  active={index === active}
+                  onHover={setActive}
+                  onSelect={openHit}
+                />
+              ))}
             </section>
           ))}
           {!busy && needle && !flat.length ? (

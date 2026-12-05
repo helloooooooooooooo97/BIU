@@ -328,7 +328,7 @@ export class SessionRealtimeController {
     }) as number
   }
 
-  private flushChunkFrame() {
+  flushChunkFrame() {
     const hadRaf = this.chunkRaf != null
     this.cancelChunkFrame()
     const applied = this.flushPendingStreamEvents()

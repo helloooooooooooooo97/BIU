@@ -542,6 +542,171 @@ export const WorkbenchDirectoryView = memo(function WorkbenchDirectoryView({
   )
 })
 
+type HomeFeedSnapshot = {
+  recentPages?: RecentPageRow[]
+  recentViews?: RecentViewRow[]
+  recentNotices?: RecentNoticeRow[]
+  agentBanners?: Record<string, RecentCardBanner>
+  starredViews?: ReturnType<typeof normalizeHomeStarredViews>
+  starredRecords?: ReturnType<typeof normalizeHomeStarredRecords>
+  pinnedAgents?: string[]
+}
+
+async function fetchHomeFeedSnapshot(signal: AbortSignal): Promise<HomeFeedSnapshot | null> {
+  try {
+    const [pagesRes, viewsRes, noticesRes, agentsRes, starredRes] = await Promise.all([
+      callApiResult(FSDB_CONTRACTS.list, {
+        query: {
+          path: '/pages',
+          limit: 8,
+          offset: 0,
+          q: '',
+          sort: 'updatedAt',
+          dir: 'desc',
+          filter: '{}',
+          columns: 'id,title,emoji,banner,updatedAt,createdAt',
+        },
+        signal,
+      }),
+      callApiResult(FSDB_CONTRACTS.list, {
+        query: {
+          path: '/views',
+          limit: 6,
+          offset: 0,
+          q: '',
+          sort: 'updatedAt',
+          dir: 'desc',
+          filter: '{}',
+          columns: 'id,title,tablePath,viewId,banner,updatedAt,createdAt',
+        },
+        signal,
+      }),
+      callApiResult(FSDB_CONTRACTS.list, {
+        query: { path: '/notices', limit: 5, offset: 0, q: '', sort: 'updatedAt', dir: 'desc', filter: '{}' },
+        signal,
+      }),
+      callApiResult(FSDB_CONTRACTS.list, {
+        query: {
+          path: '/agents',
+          limit: 12,
+          offset: 0,
+          q: '',
+          sort: 'updatedAt',
+          dir: 'desc',
+          filter: '{}',
+          columns: 'id,banner',
+        },
+        signal,
+      }),
+      apiFetch('/api/account/starred', { signal })
+        .then(async (res) => (res.ok ? ((await res.json()) as Record<string, unknown>) : null))
+        .catch(() => null),
+    ])
+    if (signal.aborted) return null
+
+    const out: HomeFeedSnapshot = {}
+    if (pagesRes.ok) {
+      const rows = Array.isArray((pagesRes.data as { items?: unknown }).items)
+        ? ((pagesRes.data as { items: Array<Record<string, unknown>> }).items)
+        : []
+      out.recentPages = rows.map(parsePageRow).filter((row): row is RecentPageRow => Boolean(row))
+    }
+    if (viewsRes.ok) {
+      const rows = Array.isArray((viewsRes.data as { items?: unknown }).items)
+        ? ((viewsRes.data as { items: Array<Record<string, unknown>> }).items)
+        : []
+      out.recentViews = rows
+        .map(parseViewRow)
+        .filter((row): row is RecentViewRow => Boolean(row && row.tablePath !== '/_inspector-catalog'))
+    }
+    if (noticesRes.ok) {
+      const rows = Array.isArray((noticesRes.data as { items?: unknown }).items)
+        ? ((noticesRes.data as { items: Array<Record<string, unknown>> }).items)
+        : []
+      out.recentNotices = rows.map(parseNoticeRow).filter((row): row is RecentNoticeRow => Boolean(row))
+    }
+    if (agentsRes.ok) {
+      const rows = Array.isArray((agentsRes.data as { items?: unknown }).items)
+        ? ((agentsRes.data as { items: Array<Record<string, unknown>> }).items)
+        : []
+      const nextBanners: Record<string, RecentCardBanner> = {}
+      for (const row of rows) {
+        const id = String(row.id ?? '').trim()
+        const parsed = id ? parseRecentBanner(row.banner) : null
+        if (id && parsed) nextBanners[id] = parsed
+      }
+      out.agentBanners = nextBanners
+    }
+    if (starredRes && typeof starredRes === 'object') {
+      if (Array.isArray(starredRes.starredViews)) {
+        out.starredViews = normalizeHomeStarredViews(starredRes.starredViews)
+      }
+      if (Array.isArray(starredRes.starredRecords)) {
+        out.starredRecords = normalizeHomeStarredRecords(starredRes.starredRecords)
+      }
+      if (Array.isArray(starredRes.pinnedAgents)) {
+        out.pinnedAgents = normalizePinnedAgents(starredRes.pinnedAgents)
+      }
+    }
+    return out
+  } catch {
+    // Silent fallback when offline or in isolated unit tests
+    return null
+  }
+}
+
+async function fetchStarredRecordMeta(
+  byPath: Map<string, string[]>,
+  signal: AbortSignal,
+): Promise<Record<string, { title?: string; emoji?: string; banner?: RecentCardBanner }>> {
+  const nextMeta: Record<string, { title?: string; emoji?: string; banner?: RecentCardBanner }> = {}
+  await Promise.all(
+    [...byPath.entries()].map(async ([colPath, ids]) => {
+      try {
+        const res = await callApiResult(FSDB_CONTRACTS.list, {
+          query: {
+            path: colPath,
+            limit: Math.min(ids.length, 30),
+            offset: 0,
+            q: '',
+            filter: JSON.stringify({ $ids: ids }),
+            columns: 'id,title,emoji,banner',
+          },
+          signal,
+        })
+        if (!res.ok || signal.aborted) return
+        const rows = Array.isArray((res.data as { items?: unknown }).items)
+          ? ((res.data as { items: Array<Record<string, unknown>> }).items)
+          : []
+        for (const row of rows) {
+          const id = String(row.id ?? '').trim()
+          if (!id) continue
+          const banner = parseRecentBanner(row.banner) ?? undefined
+          const emoji = normalizeRecordIconValue(row.emoji) || undefined
+          const title = String(row.title ?? row.name ?? row.label ?? '').trim() || undefined
+          nextMeta[`${colPath}::${id}`] = {
+            ...(title ? { title } : {}),
+            ...(emoji ? { emoji } : {}),
+            ...(banner ? { banner } : {}),
+          }
+        }
+      } catch {
+        // ignore individual collection lookup errors
+      }
+    }),
+  )
+  return nextMeta
+}
+
+async function createHomePageRequest(title?: string): Promise<{ ok: boolean; createdId: string | null }> {
+  const cleanTitle = (title ?? '').trim() || '未命名页面'
+  const res = await callApiResult(FSDB_CONTRACTS.create, {
+    body: { path: '/pages', records: [{ title: cleanTitle }] },
+  })
+  if (!res.ok) return { ok: false, createdId: null }
+  return { ok: true, createdId: extractCreatedId(res.data as Record<string, unknown>) || null }
+}
+
 export const WorkbenchHome = memo(function WorkbenchHome({
   leafId,
   homeOffers,
@@ -598,108 +763,16 @@ export const WorkbenchHome = memo(function WorkbenchHome({
 
   useEffect(() => {
     const ac = new AbortController()
-    const fetchHomeFeed = async () => {
-      try {
-        const [pagesRes, viewsRes, noticesRes, agentsRes, starredRes] = await Promise.all([
-          callApiResult(FSDB_CONTRACTS.list, {
-            query: {
-              path: '/pages',
-              limit: 8,
-              offset: 0,
-              q: '',
-              sort: 'updatedAt',
-              dir: 'desc',
-              filter: '{}',
-              columns: 'id,title,emoji,banner,updatedAt,createdAt',
-            },
-            signal: ac.signal,
-          }),
-          callApiResult(FSDB_CONTRACTS.list, {
-            query: {
-              path: '/views',
-              limit: 6,
-              offset: 0,
-              q: '',
-              sort: 'updatedAt',
-              dir: 'desc',
-              filter: '{}',
-              columns: 'id,title,tablePath,viewId,banner,updatedAt,createdAt',
-            },
-            signal: ac.signal,
-          }),
-          callApiResult(FSDB_CONTRACTS.list, {
-            query: { path: '/notices', limit: 5, offset: 0, q: '', sort: 'updatedAt', dir: 'desc', filter: '{}' },
-            signal: ac.signal,
-          }),
-          callApiResult(FSDB_CONTRACTS.list, {
-            query: {
-              path: '/agents',
-              limit: 12,
-              offset: 0,
-              q: '',
-              sort: 'updatedAt',
-              dir: 'desc',
-              filter: '{}',
-              columns: 'id,banner',
-            },
-            signal: ac.signal,
-          }),
-          apiFetch('/api/account/starred', { signal: ac.signal })
-            .then(async (res) => (res.ok ? ((await res.json()) as Record<string, unknown>) : null))
-            .catch(() => null),
-        ])
-        if (ac.signal.aborted) return
-
-        if (pagesRes.ok) {
-          const rows = Array.isArray((pagesRes.data as { items?: unknown }).items)
-            ? ((pagesRes.data as { items: Array<Record<string, unknown>> }).items)
-            : []
-          setRecentPages(rows.map(parsePageRow).filter((row): row is RecentPageRow => Boolean(row)))
-        }
-        if (viewsRes.ok) {
-          const rows = Array.isArray((viewsRes.data as { items?: unknown }).items)
-            ? ((viewsRes.data as { items: Array<Record<string, unknown>> }).items)
-            : []
-          setRecentViews(
-            rows
-              .map(parseViewRow)
-              .filter((row): row is RecentViewRow => Boolean(row && row.tablePath !== '/_inspector-catalog')),
-          )
-        }
-        if (noticesRes.ok) {
-          const rows = Array.isArray((noticesRes.data as { items?: unknown }).items)
-            ? ((noticesRes.data as { items: Array<Record<string, unknown>> }).items)
-            : []
-          setRecentNotices(rows.map(parseNoticeRow).filter((row): row is RecentNoticeRow => Boolean(row)))
-        }
-        if (agentsRes.ok) {
-          const rows = Array.isArray((agentsRes.data as { items?: unknown }).items)
-            ? ((agentsRes.data as { items: Array<Record<string, unknown>> }).items)
-            : []
-          const nextBanners: Record<string, RecentCardBanner> = {}
-          for (const row of rows) {
-            const id = String(row.id ?? '').trim()
-            const parsed = id ? parseRecentBanner(row.banner) : null
-            if (id && parsed) nextBanners[id] = parsed
-          }
-          setAgentBanners(nextBanners)
-        }
-        if (starredRes && typeof starredRes === 'object') {
-          if (Array.isArray(starredRes.starredViews)) {
-            setStarredViews(normalizeHomeStarredViews(starredRes.starredViews))
-          }
-          if (Array.isArray(starredRes.starredRecords)) {
-            setStarredRecords(normalizeHomeStarredRecords(starredRes.starredRecords))
-          }
-          if (Array.isArray(starredRes.pinnedAgents)) {
-            setPinnedAgents(normalizePinnedAgents(starredRes.pinnedAgents))
-          }
-        }
-      } catch {
-        // Silent fallback when offline or in isolated unit tests
-      }
-    }
-    void fetchHomeFeed()
+    void fetchHomeFeedSnapshot(ac.signal).then((snap) => {
+      if (!snap || ac.signal.aborted) return
+      if (snap.recentPages) setRecentPages(snap.recentPages)
+      if (snap.recentViews) setRecentViews(snap.recentViews)
+      if (snap.recentNotices) setRecentNotices(snap.recentNotices)
+      if (snap.agentBanners) setAgentBanners(snap.agentBanners)
+      if (snap.starredViews) setStarredViews(snap.starredViews)
+      if (snap.starredRecords) setStarredRecords(snap.starredRecords)
+      if (snap.pinnedAgents) setPinnedAgents(snap.pinnedAgents)
+    })
     return () => {
       ac.abort()
     }
@@ -719,48 +792,11 @@ export const WorkbenchHome = memo(function WorkbenchHome({
       byPath.set(item.path, ids)
     }
     const ac = new AbortController()
-    const hydrate = async () => {
-      const nextMeta: Record<string, { title?: string; emoji?: string; banner?: RecentCardBanner }> = {}
-      await Promise.all(
-        [...byPath.entries()].map(async ([colPath, ids]) => {
-          try {
-            const res = await callApiResult(FSDB_CONTRACTS.list, {
-              query: {
-                path: colPath,
-                limit: Math.min(ids.length, 30),
-                offset: 0,
-                q: '',
-                filter: JSON.stringify({ $ids: ids }),
-                columns: 'id,title,emoji,banner',
-              },
-              signal: ac.signal,
-            })
-            if (!res.ok || ac.signal.aborted) return
-            const rows = Array.isArray((res.data as { items?: unknown }).items)
-              ? ((res.data as { items: Array<Record<string, unknown>> }).items)
-              : []
-            for (const row of rows) {
-              const id = String(row.id ?? '').trim()
-              if (!id) continue
-              const banner = parseRecentBanner(row.banner) ?? undefined
-              const emoji = normalizeRecordIconValue(row.emoji) || undefined
-              const title = String(row.title ?? row.name ?? row.label ?? '').trim() || undefined
-              nextMeta[`${colPath}::${id}`] = {
-                ...(title ? { title } : {}),
-                ...(emoji ? { emoji } : {}),
-                ...(banner ? { banner } : {}),
-              }
-            }
-          } catch {
-            // ignore individual collection lookup errors
-          }
-        }),
-      )
+    void fetchStarredRecordMeta(byPath, ac.signal).then((nextMeta) => {
       if (!ac.signal.aborted && Object.keys(nextMeta).length) {
         setStarredMeta((prev) => ({ ...prev, ...nextMeta }))
       }
-    }
-    void hydrate()
+    })
     return () => ac.abort()
   }, [starredRecords, starredRecordsSig, reloadTick])
 
@@ -937,9 +973,10 @@ export const WorkbenchHome = memo(function WorkbenchHome({
             ]
         setStarredRecords(next)
         if (!exists && (candidate.banner || candidate.emoji || candidate.title)) {
+          const metaKey = `${candidate.path}::${candidate.recordId}`
           setStarredMeta((prev) => ({
             ...prev,
-            [`${candidate.path}::${candidate.recordId}`]: {
+            [metaKey]: {
               title: candidate.title,
               ...(candidate.emoji ? { emoji: candidate.emoji } : {}),
               ...(candidate.banner ? { banner: candidate.banner } : {}),
@@ -1257,28 +1294,27 @@ export const WorkbenchHome = memo(function WorkbenchHome({
     async (title?: string) => {
       if (creatingPage) return
       setCreatingPage(true)
+      let result: { ok: boolean; createdId: string | null }
       try {
-        const cleanTitle = (title ?? '').trim() || '未命名页面'
-        const res = await callApiResult(FSDB_CONTRACTS.create, {
-          body: { path: '/pages', records: [{ title: cleanTitle }] },
-        })
-        if (res.ok) {
-          const createdId = extractCreatedId(res.data as Record<string, unknown>)
-          emitAppEvent('fsdb:change')
-          if (createdId) {
-            emitAppEvent('biu:inspector-reveal', {
-              collection: '/pages',
-              recordId: createdId,
-              unique: true,
-            })
-            clearSearch()
-            return
-          }
-        }
-        openCollectionByPath('/pages')
-      } finally {
+        result = await createHomePageRequest(title)
+      } catch (err) {
         setCreatingPage(false)
+        throw err
       }
+      setCreatingPage(false)
+      if (result.ok) {
+        emitAppEvent('fsdb:change')
+        if (result.createdId) {
+          emitAppEvent('biu:inspector-reveal', {
+            collection: '/pages',
+            recordId: result.createdId,
+            unique: true,
+          })
+          clearSearch()
+          return
+        }
+      }
+      openCollectionByPath('/pages')
     },
     [clearSearch, creatingPage, openCollectionByPath],
   )
@@ -1361,7 +1397,19 @@ export const WorkbenchHome = memo(function WorkbenchHome({
   const effectiveRightTab =
     rightCardTab === 'notices' && !recentNotices.length && recentViews.length ? 'views' : rightCardTab
 
-  let hitCursor = -1
+  const indexedRemoteGroups = useMemo(() => {
+    const out: Array<{ group: (typeof remoteGroups)[number]; entries: Array<{ item: SearchHit; idx: number }> }> = []
+    let cursor = matchingCatalogOffers.length
+    for (const group of remoteGroups) {
+      const entries: Array<{ item: SearchHit; idx: number }> = []
+      for (const item of group.items) {
+        entries.push({ item, idx: cursor })
+        cursor += 1
+      }
+      out.push({ group, entries })
+    }
+    return out
+  }, [matchingCatalogOffers.length, remoteGroups])
 
   const renderSearchBarAndResults = () => (
     <div className="workbench-home-search-wrap">
@@ -1465,9 +1513,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
             {matchingCatalogOffers.length ? (
               <section className="shell-search-group">
                 <h3 className="shell-search-group-title">快捷入口</h3>
-                {matchingCatalogOffers.map((offer) => {
-                  hitCursor += 1
-                  const idx = hitCursor
+                {matchingCatalogOffers.map((offer, idx) => {
                   const isActive = idx === clampedActive
                   const Icon = offer.item.Icon ?? Squares2X2Icon
                   return (
@@ -1494,26 +1540,22 @@ export const WorkbenchHome = memo(function WorkbenchHome({
               </section>
             ) : null}
 
-            {remoteGroups.map((group) => (
+            {indexedRemoteGroups.map(({ group, entries }) => (
               <section key={group.kind} className="shell-search-group">
                 {scope === 'all' ? (
                   <h3 className="shell-search-group-title">{group.label}</h3>
                 ) : null}
-                {group.items.map((item) => {
-                  hitCursor += 1
-                  const idx = hitCursor
-                  return (
-                    <div key={`${item.kind}:${item.id}`} data-home-hit={idx}>
-                      <SearchHitRow
-                        item={item}
-                        index={idx}
-                        active={idx === clampedActive}
-                        onHover={setActiveIndex}
-                        onSelect={handleSelectHit}
-                      />
-                    </div>
-                  )
-                })}
+                {entries.map(({ item, idx }) => (
+                  <div key={`${item.kind}:${item.id}`} data-home-hit={idx}>
+                    <SearchHitRow
+                      item={item}
+                      index={idx}
+                      active={idx === clampedActive}
+                      onHover={setActiveIndex}
+                      onSelect={handleSelectHit}
+                    />
+                  </div>
+                ))}
               </section>
             ))}
 

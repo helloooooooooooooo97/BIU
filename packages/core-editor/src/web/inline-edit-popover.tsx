@@ -322,7 +322,9 @@ export function InlineEditPopover({
   const abortRef = useRef<AbortController | null>(null)
   const prevDraftBeforeStreamRef = useRef<string>('')
   const onPreviewChangeRef = useRef(onPreviewChange)
-  onPreviewChangeRef.current = onPreviewChange
+  useLayoutEffect(() => {
+    onPreviewChangeRef.current = onPreviewChange
+  }, [onPreviewChange])
 
   const modKey = useMemo(() => (isMacPlatform() ? '⌘' : 'Ctrl+'), [])
   const diffStats = useMemo(
@@ -396,6 +398,8 @@ export function InlineEditPopover({
     }
   }, [])
 
+  const agentSessionId = agent?.sessionId
+
   const runRequest = useCallback(
     async (
       promptText: string,
@@ -419,7 +423,7 @@ export function InlineEditPopover({
           before: target.before,
           after: target.after,
           title,
-          ...(agent?.sessionId ? { sessionId: agent.sessionId } : {}),
+          ...(agentSessionId ? { sessionId: agentSessionId } : {}),
           ...(followUp?.previousDraft ? { previousDraft: followUp.previousDraft } : {}),
           ...(followUp?.previousInstruction ? { previousInstruction: followUp.previousInstruction } : {}),
         },
@@ -453,7 +457,7 @@ export function InlineEditPopover({
         }
       }
     },
-    [phase, target, title, agent?.sessionId],
+    [phase, target, title, agentSessionId],
   )
 
   const submit = useCallback(() => {
