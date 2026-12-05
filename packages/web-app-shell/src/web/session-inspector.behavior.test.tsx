@@ -1033,3 +1033,105 @@ test('opening other tabs from 首页 keeps 首页 open and never triggers self-e
   expect(navHistory.length).toBeLessThan(12)
   localStorage.clear()
 })
+
+test('left floating navigation rail stays visible across 主页, 数据目录, and collection view panes with live active state', async () => {
+  localStorage.clear()
+  setWorkbenchMode('follow')
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const url = String(input)
+    if (url.includes('/api/account/starred')) {
+      return new Response(
+        JSON.stringify({
+          workspaceId: 'ws-1',
+          starredRecords: [],
+          starredViews: [{ path: '/pages', viewId: '__collection__', name: '页面' }],
+          pinnedAgents: [],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    return new Response(JSON.stringify({ items: [], schema: { actions: [] } }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  })
+
+  const state = {
+    sessionId: 's-rail',
+    sessions: [{ id: 's-rail', title: 'Rail Agent' }],
+    busySessions: {},
+    focusCallId: null,
+    inspectorReady: true,
+    sessionInspector: { tab: '', opened: [] as string[], dbPaths: {} },
+  }
+  const source = {
+    subscribe: () => () => {},
+    get: () => state,
+    patchInspector: async () => {},
+    clearInspectCall() {},
+    ensureTrajectory() {},
+    releaseTrajectory() {},
+  }
+  const slots = {
+    subscribe: () => () => {},
+    getVersion: () => 1,
+    list: () => [
+      entry('database:/pages', '页面', true),
+      entry('database:/plugins', '插件', true),
+    ],
+  }
+
+  const view = render(
+    <SessionInspector
+      open
+      width={1100}
+      onWidthChange={() => {}}
+      useSessionView={bindSessionView(source as unknown as SessionViewService)}
+      sessionView={source as unknown as SessionViewService}
+      slots={slots as unknown as SlotsService}
+      renderSlot={() => null}
+    />,
+  )
+
+  // Flush starred fetch so pinned /pages icon mounts inside the rail
+  await act(async () => {
+    await Promise.resolve()
+    await Promise.resolve()
+  })
+
+  // 1. On 主页: rail is visible and 主页 icon is active
+  expect(view.getAllByTestId('workbench-home-rail').length).toBe(1)
+  expect(view.getByTestId('workbench-home-nav-home').className).toContain('is-active')
+  expect(view.getByTestId('workbench-home-nav-catalog').className).not.toContain('is-active')
+  expect(view.getByTestId('workbench-home-rail-dir-pages')).toBeTruthy()
+
+  // 2. Switch to 数据目录: rail remains visible and 目录 icon becomes active
+  await act(async () => {
+    fireEvent.click(view.getByTestId('workbench-home-nav-catalog'))
+    await Promise.resolve()
+  })
+  expect(view.getByTestId('inspector-directory').className).toContain('is-active')
+  expect(view.getByTestId('workbench-home-rail')).toBeTruthy()
+  expect(view.getByTestId('workbench-home-nav-catalog').className).toContain('is-active')
+  expect(view.getByTestId('workbench-home-nav-home').className).not.toContain('is-active')
+
+  // 3. Open 页面 view from pinned rail icon: rail stays visible on the view pane and 页面 icon becomes active
+  await act(async () => {
+    fireEvent.click(view.getByTestId('workbench-home-rail-dir-pages'))
+    await Promise.resolve()
+  })
+  expect(view.container.querySelector('[data-pane^="database:/pages"]')).toBeTruthy()
+  expect(view.getByTestId('workbench-home-rail')).toBeTruthy()
+  expect(view.getByTestId('workbench-home-rail-dir-pages').className).toContain('is-active')
+  expect(view.getByTestId('workbench-home-nav-home').className).not.toContain('is-active')
+  expect(view.getByTestId('workbench-home-nav-catalog').className).not.toContain('is-active')
+
+  // 4. Click 主页 icon on the rail from the collection view -> switches back to 主页
+  await act(async () => {
+    fireEvent.click(view.getByTestId('workbench-home-nav-home'))
+    await Promise.resolve()
+  })
+  expect(view.getByTestId('inspector-catalog').className).toContain('is-active')
+  expect(view.getByTestId('workbench-home-nav-home').className).toContain('is-active')
+  localStorage.clear()
+})

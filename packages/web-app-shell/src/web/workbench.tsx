@@ -1017,19 +1017,51 @@ export const Workbench = memo(function Workbench({
     [layoutStore],
   )
 
+  const openHome = useCallback(
+    (opts?: { newTab?: boolean }, targetLeafId?: string) => {
+      const curState = layoutStore.getState()
+      const resolvedLeafId = targetLeafId ?? curState.focusedLeafId
+      const targetLeaf = findLeaf(curState.splitTree, resolvedLeafId) ?? listLeaves(curState.splitTree)[0]!
+      if (opts?.newTab) {
+        addCatalogTab(targetLeaf.id)
+        return
+      }
+      const existingHome = targetLeaf.opened.find((id) => slotTabId(id) === WORKBENCH_CATALOG_TAB_ID)
+      if (existingHome) {
+        curState.setTabInLeaf(targetLeaf.id, existingHome)
+        return
+      }
+      if (targetLeaf.opened.length === 0) {
+        curState.setTabInLeaf(targetLeaf.id, '')
+        return
+      }
+      curState.openOrActivateTab(targetLeaf.id, WORKBENCH_CATALOG_TAB_ID, undefined, WORKBENCH_CATALOG_TAB_ID)
+    },
+    [addCatalogTab, layoutStore],
+  )
+
   const openDirectory = useCallback(
     (opts?: { newTab?: boolean; split?: 'right' }, targetLeafId?: string) => {
       const curState = layoutStore.getState()
       const resolvedLeafId = targetLeafId ?? curState.focusedLeafId
       const targetLeaf = findLeaf(curState.splitTree, resolvedLeafId) ?? listLeaves(curState.splitTree)[0]!
-      const nextId = nextRepeatableTabId(WORKBENCH_DIRECTORY_TAB_ID)
 
       if (opts?.split === 'right') {
+        const nextId = nextRepeatableTabId(WORKBENCH_DIRECTORY_TAB_ID)
         curState.openOrActivateTab(targetLeaf.id, nextId, 'right', WORKBENCH_CATALOG_TAB_ID)
         return
       }
 
-      // 打开数据目录时绝不关闭或替换首页标签页，始终保留首页并新增激活数据目录标签
+      if (!opts?.newTab) {
+        const existingDir = targetLeaf.opened.find((id) => slotTabId(id) === WORKBENCH_DIRECTORY_TAB_ID)
+        if (existingDir) {
+          curState.setTabInLeaf(targetLeaf.id, existingDir)
+          return
+        }
+      }
+
+      const nextId = nextRepeatableTabId(WORKBENCH_DIRECTORY_TAB_ID)
+      // 打开数据目录时绝不关闭或替换主页标签页，始终保留主页并新增激活数据目录标签
       const liveLeafOpened = targetLeaf.opened.filter((id) => !isInspectorPaneAbandoned(id))
       const baseOpened =
         liveLeafOpened.length === 0 && !isSplitTree(curState.splitTree) ? [WORKBENCH_CATALOG_TAB_ID] : liveLeafOpened
@@ -1523,6 +1555,7 @@ export const Workbench = memo(function Workbench({
                   onNavigate={onNavigate}
                   renderSlot={renderSlot}
                   onPickOffer={pickOffer}
+                  onOpenHome={openHome}
                   onOpenDirectory={openDirectory}
                 />
               </section>

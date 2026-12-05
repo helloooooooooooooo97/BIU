@@ -5,9 +5,10 @@ import {
   getInspectorPaneMenuVersion,
   subscribeInspectorPaneMenu,
 } from './data-bridge.ts'
-import { inspectorViewProps, slotTabId } from './inspector-panels.ts'
+import { inspectorTabCollectionPath, inspectorViewProps, slotTabId } from './inspector-panels.ts'
 import type { SessionHint } from './shell-search.tsx'
 import { WorkbenchDirectoryView, WorkbenchHome } from './workbench-home.tsx'
+import { WorkbenchNavRail } from './workbench-nav-rail.tsx'
 import {
   WORKBENCH_CATALOG_TAB_ID,
   WORKBENCH_DIRECTORY_TAB_ID,
@@ -179,6 +180,7 @@ export interface WorkbenchLeafStageProps {
   onNavigate?: (to: string, opts?: { replace?: boolean }) => void
   renderSlot: (name: string) => ReactNode
   onPickOffer: (item: WorkbenchTabMeta, opts: { newTab?: boolean; split?: 'right' } | undefined, leafId: string) => void
+  onOpenHome: (opts: { newTab?: boolean } | undefined, leafId: string) => void
   onOpenDirectory: (opts: { newTab?: boolean; split?: 'right' } | undefined, leafId: string) => void
 }
 
@@ -200,6 +202,7 @@ export const WorkbenchLeafStage = memo(function WorkbenchLeafStage({
   onNavigate,
   renderSlot,
   onPickOffer,
+  onOpenHome,
   onOpenDirectory,
 }: WorkbenchLeafStageProps) {
   const dropZone = useStore(layoutStore, (s) =>
@@ -219,6 +222,12 @@ export const WorkbenchLeafStage = memo(function WorkbenchLeafStage({
       slotTabId(item.id) !== WORKBENCH_DIRECTORY_TAB_ID,
   )
   const isHomeActive = !leafExtraActive && !isDirectoryActive
+  const activeCollectionPath = leafExtraActive ? inspectorTabCollectionPath(leaf.activeTab) : null
+  const navActiveSection: 'home' | 'catalog' | 'other' = isHomeActive
+    ? 'home'
+    : isDirectoryActive
+      ? 'catalog'
+      : 'other'
 
   const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
     const sourceId = layoutStore.getState().draggingTabId
@@ -302,9 +311,22 @@ export const WorkbenchLeafStage = memo(function WorkbenchLeafStage({
             onNavigate={onNavigate}
             onPickOffer={onPickOffer}
             onOpenDirectory={onOpenDirectory}
+            hideNavRail
           />
         ) : null}
       </div>
+      {homeOffers.length ? (
+        <WorkbenchNavRail
+          leafId={leaf.id}
+          activeSection={navActiveSection}
+          activeCollectionPath={activeCollectionPath}
+          homeOffers={homeOffers}
+          sessions={sessions}
+          onOpenHome={onOpenHome}
+          onOpenDirectory={onOpenDirectory}
+          onPickOffer={onPickOffer}
+        />
+      ) : null}
       <WorkbenchDropOverlay zone={dropZone} />
     </div>
   )

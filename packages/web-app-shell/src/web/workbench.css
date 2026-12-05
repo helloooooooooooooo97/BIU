@@ -431,6 +431,7 @@
   min-height: 0;
   min-width: 0;
   overflow: hidden;
+  container-type: inline-size;
 }
 
 .inspector-split-leaf-stage.is-single {
