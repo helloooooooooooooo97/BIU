@@ -1,4 +1,5 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
 
 export const DEFAULT_ASSET_TICKET_TTL_MS = 15 * 60 * 1000
 const MAX_ASSET_TICKET_TTL_MS = 60 * 60 * 1000
@@ -12,8 +13,25 @@ export type AssetTicket = {
 
 let fallbackProcessSecret: Buffer | null = null
 
-function signingSecret(): Buffer {
-  const configured = String(process.env.BIU_ASSET_SIGN_SECRET ?? '').trim()
+function isTestRuntimeEnv(env: Record<string, string | undefined>): boolean {
+  return Boolean(env.VITEST) || env.NODE_ENV === 'test'
+}
+
+export function assertAssetSignSecretConfigured(
+  env: Record<string, string | undefined> = process.env,
+  opts?: { hostMode?: 'cloud' | 'desktop' },
+): string | null {
+  const configured = String(env.BIU_ASSET_SIGN_SECRET ?? '').trim()
+  if (configured) return configured
+  const hostMode = opts?.hostMode ?? getRuntimePolicy().hostMode
+  if (hostMode === 'cloud' && !isTestRuntimeEnv(env)) {
+    throw new Error('BIU_ASSET_SIGN_SECRET is required in cloud mode')
+  }
+  return null
+}
+
+function signingSecret(env: Record<string, string | undefined> = process.env): Buffer {
+  const configured = assertAssetSignSecretConfigured(env)
   if (configured) return Buffer.from(configured, 'utf8')
   if (!fallbackProcessSecret) fallbackProcessSecret = randomBytes(32)
   return fallbackProcessSecret

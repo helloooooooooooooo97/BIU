@@ -11,7 +11,7 @@ import type { AccountService } from './account-service.ts'
 import { authRateLimitMax, checkAuthRateLimit, clientIp, MemoryRateLimiter } from './rate-limit.ts'
 import { decodeBase64AvatarDataUrl, toAccountAvatarUrl } from './avatar-url.ts'
 import { bearer, fail } from './route-helpers.ts'
-import { rememberLogin, type AccountRouteKit } from './route-kit.ts'
+import { buildAccountCookie, isSecureAccountCookie, rememberLogin, type AccountRouteKit } from './route-kit.ts'
 
 export function registerAuthRoutes(ctx: Context, account: AccountService, kit: AccountRouteKit) {
   const { actor, handledRoute, authedRoute } = kit
@@ -97,7 +97,7 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
           sendValidationError(route, parsed.issues)
           return
         }
-        const email = String(parsed.data.email ?? '')
+        const email = String(parsed.data.email ?? '').trim().toLowerCase()
         if (!(await enforceAuthRateLimit(route, 'register', email))) return
         const password = String(parsed.data.password ?? '')
         const name = String(parsed.data.name ?? '')
@@ -133,7 +133,7 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
           sendValidationError(route, parsed.issues)
           return
         }
-        const email = String(parsed.data.email ?? '')
+        const email = String(parsed.data.email ?? '').trim().toLowerCase()
         if (!(await enforceAuthRateLimit(route, 'login', email))) return
         const found = await account.store.loginAsync(
           email,
@@ -170,9 +170,10 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
         ctx.http.disconnectRevokedSessions(found.id)
         emitTenantRevoked(ctx, { accountId: found.id })
       }
+      const secureFlag = isSecureAccountCookie(route.req) ? '; Secure' : ''
       route.res.setHeader('set-cookie', [
-        'biu_account=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0',
-        'biu_legacy_account=; Path=/; SameSite=Strict; Max-Age=0',
+        buildAccountCookie(route.req, '', { maxAge: 0 }),
+        `biu_legacy_account=; Path=/; SameSite=Strict${secureFlag}; Max-Age=0`,
       ])
       route.send(200, { ok: true })
     },

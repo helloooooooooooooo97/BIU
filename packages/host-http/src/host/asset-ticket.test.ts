@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
-import { isAssetTicketEligiblePath, signAssetTicket, verifyAssetTicket } from './asset-ticket.ts'
+import { assertAssetSignSecretConfigured, isAssetTicketEligiblePath, signAssetTicket, verifyAssetTicket } from './asset-ticket.ts'
 
 describe('HMAC short-lived asset tickets', () => {
   it('signs and verifies valid tickets with accountId and workspaceId', () => {
@@ -71,5 +71,29 @@ describe('HMAC short-lived asset tickets', () => {
     assert.equal(isAssetTicketEligiblePath('DELETE', '/api/db/file/abc.png'), false)
     assert.equal(isAssetTicketEligiblePath('GET', '/api/db/list'), false)
     assert.equal(isAssetTicketEligiblePath('GET', '/api/account/me'), false)
+  })
+
+  it('fails fast in cloud non-test mode when BIU_ASSET_SIGN_SECRET is unset', () => {
+    const prevOnline = process.env.BIU_ONLINE
+    try {
+      process.env.BIU_ONLINE = '1'
+      assert.throws(
+        () => assertAssetSignSecretConfigured({}),
+        /BIU_ASSET_SIGN_SECRET is required in cloud mode/,
+      )
+      assert.throws(
+        () => assertAssetSignSecretConfigured({}, { hostMode: 'cloud' }),
+        /BIU_ASSET_SIGN_SECRET is required in cloud mode/,
+      )
+      assert.equal(assertAssetSignSecretConfigured({ BIU_ASSET_SIGN_SECRET: 'prod-secret' }), 'prod-secret')
+      assert.equal(assertAssetSignSecretConfigured({ VITEST: 'true' }), null)
+      assert.equal(assertAssetSignSecretConfigured({ NODE_ENV: 'test' }), null)
+
+      process.env.BIU_ONLINE = '0'
+      assert.equal(assertAssetSignSecretConfigured({}), null)
+    } finally {
+      if (prevOnline === undefined) delete process.env.BIU_ONLINE
+      else process.env.BIU_ONLINE = prevOnline
+    }
   })
 })

@@ -1,14 +1,32 @@
 import { existsSync } from 'node:fs'
+import type { IncomingMessage } from 'node:http'
 import type { Context } from 'cordis'
 import { eventsSqlitePath, openAndMigrateEvents } from '@biu/host-plugin-loader/data-dir'
 import { getCloudBridgePort } from '@biu/host-plugin-loader/ports'
+import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
 import type { RouteContext, RouteScope } from '@biu/types/http'
 import { CollabError } from './store.ts'
 import type { AccountService } from './account-service.ts'
 import { bearer, fail } from './route-helpers.ts'
 
+export function isSecureAccountCookie(req: IncomingMessage): boolean {
+  const forwardedProto = String(req.headers['x-forwarded-proto'] ?? '')
+    .split(',')[0]
+    ?.trim()
+    .toLowerCase()
+  if (forwardedProto === 'https') return true
+  if ((req.socket as { encrypted?: boolean } | undefined)?.encrypted === true) return true
+  return getRuntimePolicy().hostMode === 'cloud'
+}
+
+export function buildAccountCookie(req: IncomingMessage, token: string, opts?: { maxAge?: number }): string {
+  const secureFlag = isSecureAccountCookie(req) ? '; Secure' : ''
+  const maxAgeFlag = opts?.maxAge !== undefined ? `; Max-Age=${opts.maxAge}` : ''
+  return `biu_account=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Strict${secureFlag}${maxAgeFlag}`
+}
+
 export function rememberLogin(route: RouteContext, token: string) {
-  route.res.setHeader('set-cookie', `biu_account=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Strict`)
+  route.res.setHeader('set-cookie', buildAccountCookie(route.req, token))
 }
 
 export function requestPublicOrigin(route: RouteContext): string {

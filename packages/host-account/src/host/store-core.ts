@@ -124,10 +124,14 @@ export class StoreCore {
     this.authorization.setWorkspaceDbResolver((wsId) => this.workspaceDataDb(wsId))
     this.authorization.onInvalidate((scope) => {
       if (!scope?.workspaceId) {
+        this.permissionPolicyCache.clear()
         this.invalidateMembershipCache()
       } else if (!scope.collection) {
         this.invalidateWorkspaceAuthCaches(scope.workspaceId)
       } else {
+        if (scope.collection === '/agents' || scope.collection === '/workspace-permissions') {
+          this.permissionPolicyCache.delete(scope.workspaceId)
+        }
         this.invalidateMembershipCache(scope.workspaceId)
       }
     })
@@ -321,8 +325,8 @@ export class StoreCore {
          ON CONFLICT(workspace_id) DO UPDATE SET policy_json = excluded.policy_json, updated_at = excluded.updated_at`,
       )
       .run(workspaceId, JSON.stringify(next), now)
-    this.permissionPolicyCache.set(workspaceId, next)
     this.authorization.invalidate(workspaceId, '/agents')
+    this.permissionPolicyCache.set(workspaceId, next)
     this.recordActivity({
       workspaceId,
       actorId,

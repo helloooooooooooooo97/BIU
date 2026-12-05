@@ -1,4 +1,8 @@
 import { spawn, type ChildProcess } from 'node:child_process'
+import type { LookupFunction } from 'node:net'
+import { isIP } from 'node:net'
+import { request as httpRequest } from 'node:http'
+import { request as httpsRequest } from 'node:https'
 import { mkdir, readFile, stat, unlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -6,6 +10,8 @@ import { currentRequestWorkspaceId } from '@biu/host-plugin-loader/data-dir'
 import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
 import { combineSignals, fetchHeaders } from './html.ts'
 import { WebError } from './types.ts'
+
+const NATIVE_FETCH = globalThis.fetch
 
 const MAX_REDIRECTS = 5
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
@@ -405,6 +411,10 @@ export async function loadText(url: string, init: LoadTextOptions = {}) {
   if (await hasCurl()) {
     const argv = [
       '-sS',
+      '--proto',
+      '=http,https',
+      '--proto-redir',
+      '=http,https',
       '--max-time',
       '15',
       '--max-filesize',
@@ -431,11 +441,116 @@ export async function loadJson(url: string, signal?: AbortSignal) {
   return JSON.parse(text) as unknown
 }
 
+export type ResolvedTarget = {
+  hostname: string
+  port: number
+  address?: string
+  family?: 4 | 6
+}
+
+export function buildCurlResolveArg(target?: ResolvedTarget): string | null {
+  if (!target?.address) return null
+  const host = target.hostname.replace(/^\[|\]$/g, '').trim().toLowerCase()
+  const ip = target.address.replace(/^\[|\]$/g, '').trim()
+  if (!host || !ip || isIP(host) !== 0 || isIP(ip) === 0) return null
+  if (/[\s:/\\]/.test(host)) return null
+  const port = Number.isInteger(target.port) && target.port > 0 && target.port <= 65535 ? target.port : 80
+  const formattedIp = ip.includes(':') ? `[${ip}]` : ip
+  return `${host}:${port}:${formattedIp}`
+}
+
+export function createPinnedLookup(target: ResolvedTarget): LookupFunction {
+  const expectedHost = target.hostname.replace(/^\[|\]$/g, '').trim().toLowerCase()
+  const pinnedIp = target.address?.replace(/^\[|\]$/g, '').trim() ?? ''
+  const family = target.family ?? (pinnedIp.includes(':') ? 6 : 4)
+  return (hostname, options, callback) => {
+    const clean = hostname.replace(/^\[|\]$/g, '').trim().toLowerCase()
+    const cb = typeof options === 'function' ? options : callback
+    const wantAll = typeof options === 'object' && options !== null && Boolean(options.all)
+    if (!pinnedIp || clean !== expectedHost) {
+      const err = new WebError('WEB_BLOCKED_URL', `refusing unpinned DNS lookup for ${hostname}`)
+      if (wantAll) (cb as (err: NodeJS.ErrnoException | null, addresses: Array<{ address: string; family: number }>) => void)(err as NodeJS.ErrnoException, [])
+      else (cb as (err: NodeJS.ErrnoException | null, address: string, family: number) => void)(err as NodeJS.ErrnoException, '', 4)
+      return
+    }
+    if (wantAll) {
+      ;(cb as (err: NodeJS.ErrnoException | null, addresses: Array<{ address: string; family: number }>) => void)(null, [
+        { address: pinnedIp, family },
+      ])
+    } else {
+      ;(cb as (err: NodeJS.ErrnoException | null, address: string, family: number) => void)(null, pinnedIp, family)
+    }
+  }
+}
+
 export type LoadRawOptions = {
   signal?: AbortSignal
   headers?: Record<string, string>
-  validateUrl?: (url: string) => Promise<void> | void
+  validateUrl?: (url: string) => Promise<ResolvedTarget | void> | ResolvedTarget | void
+  resolvedTarget?: ResolvedTarget
   maxBytes?: number
+  /** Test/internal hook to exercise the curl path deterministically. */
+  forceCurl?: boolean
+  spawnFn?: RunCurlOptions['spawnFn']
+}
+
+export async function fetchPinnedOnce(
+  rawUrl: string,
+  target: ResolvedTarget,
+  opts: { headers?: Record<string, string>; signal?: AbortSignal; maxBytes: number },
+): Promise<{ status: number; location: string | null; type: string; bytes: Buffer }> {
+  const parsed = new URL(rawUrl)
+  const isHttps = parsed.protocol === 'https:'
+  const reqFn = isHttps ? httpsRequest : httpRequest
+  const lookup = createPinnedLookup(target)
+  return new Promise((resolve, reject) => {
+    const req = reqFn(
+      parsed,
+      {
+        method: 'GET',
+        headers: fetchHeaders(opts.headers),
+        signal: opts.signal,
+        lookup,
+        ...(isHttps ? { servername: parsed.hostname } : {}),
+      },
+      (res) => {
+        const status = res.statusCode ?? 200
+        const locationHeader = res.headers.location
+        const location = Array.isArray(locationHeader) ? (locationHeader[0] ?? null) : (locationHeader ?? null)
+        const typeHeader = res.headers['content-type']
+        const type = Array.isArray(typeHeader) ? (typeHeader[0] ?? '') : (typeHeader ?? '')
+        if (REDIRECT_STATUSES.has(status) && location) {
+          res.resume()
+          resolve({ status, location, type, bytes: Buffer.alloc(0) })
+          return
+        }
+        const declared = Number(res.headers['content-length'])
+        if (Number.isFinite(declared) && declared > opts.maxBytes) {
+          res.destroy()
+          reject(new WebError('WEB_PROVIDER_ERROR', `response too large: ${declared} bytes (max ${opts.maxBytes})`))
+          return
+        }
+        const chunks: Buffer[] = []
+        let total = 0
+        res.on('data', (chunk) => {
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+          total += buf.byteLength
+          if (total > opts.maxBytes) {
+            res.destroy()
+            reject(new WebError('WEB_PROVIDER_ERROR', `response too large: exceeded ${opts.maxBytes} bytes`))
+            return
+          }
+          chunks.push(buf)
+        })
+        res.on('end', () => {
+          resolve({ status, location, type, bytes: Buffer.concat(chunks, total) })
+        })
+        res.on('error', reject)
+      },
+    )
+    req.on('error', reject)
+    req.end()
+  })
 }
 
 async function fetchRaw(url: string, init: LoadRawOptions = {}) {
@@ -443,10 +558,37 @@ async function fetchRaw(url: string, init: LoadRawOptions = {}) {
   return withWebSlot(init.signal, async () => {
     try {
       let currentUrl = url
+      let currentTarget = init.resolvedTarget
+      const usePinnedNodeHttp = Object.is(globalThis.fetch, NATIVE_FETCH)
       for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+        const combinedSignal = combineSignals(init.signal)
+        if (usePinnedNodeHttp && currentTarget?.address) {
+          const res = await fetchPinnedOnce(currentUrl, currentTarget, {
+            headers: init.headers,
+            signal: combinedSignal,
+            maxBytes,
+          })
+          if (init.validateUrl && REDIRECT_STATUSES.has(res.status) && res.location) {
+            if (hop >= MAX_REDIRECTS) {
+              throw new WebError('WEB_PROVIDER_ERROR', `too many redirects (max ${MAX_REDIRECTS})`)
+            }
+            const nextUrl = new URL(res.location, currentUrl).href
+            const nextTarget = await init.validateUrl(nextUrl)
+            currentUrl = nextUrl
+            currentTarget = nextTarget ?? undefined
+            continue
+          }
+          return {
+            status: res.status,
+            url: currentUrl,
+            type: res.type,
+            bytes: res.bytes,
+          }
+        }
+
         const res = await fetch(currentUrl, {
           headers: fetchHeaders(init.headers),
-          signal: combineSignals(init.signal),
+          signal: combinedSignal,
           redirect: init.validateUrl ? 'manual' : 'follow',
         })
         if (init.validateUrl && REDIRECT_STATUSES.has(res.status)) {
@@ -460,8 +602,9 @@ async function fetchRaw(url: string, init: LoadRawOptions = {}) {
             throw new WebError('WEB_PROVIDER_ERROR', `too many redirects (max ${MAX_REDIRECTS})`)
           }
           const nextUrl = new URL(location, currentUrl).href
-          await init.validateUrl(nextUrl)
+          const nextTarget = await init.validateUrl(nextUrl)
           currentUrl = nextUrl
+          currentTarget = nextTarget ?? undefined
           continue
         }
         const bytes = await readResponseBytesCapped(res, maxBytes)
@@ -491,16 +634,23 @@ function sniffImageType(bytes: Buffer, url: string) {
 
 export async function loadRaw(url: string, init: LoadRawOptions = {}) {
   const maxBytes = init.maxBytes ?? maxWebResponseBytes()
-  if (process.env.VITEST === 'true') return fetchRaw(url, { ...init, maxBytes })
-  if (await hasCurl()) {
+  if (process.env.VITEST === 'true' && !init.forceCurl) return fetchRaw(url, { ...init, maxBytes })
+  if (init.forceCurl || (await hasCurl())) {
     const dir = webImageDir()
     await mkdir(dir, { recursive: true })
     let currentUrl = url
+    let currentTarget = init.resolvedTarget
     for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
       const dest = join(dir, `page-${Date.now()}-${Math.random().toString(16).slice(2)}`)
       try {
+        const resolveArg = buildCurlResolveArg(currentTarget)
         const argv = [
           '-sS',
+          '--proto',
+          '=http,https',
+          '--proto-redir',
+          '=http,https',
+          ...(resolveArg ? ['--resolve', resolveArg] : []),
           ...(init.validateUrl ? [] : ['-L']),
           '--max-time',
           '20',
@@ -521,6 +671,7 @@ export async function loadRaw(url: string, init: LoadRawOptions = {}) {
           await runCurl(argv, init.signal, {
             maxStdoutBytes: 64 * 1024,
             watchFile: { path: dest, maxBytes },
+            ...(init.spawnFn ? { spawnFn: init.spawnFn } : {}),
           })
         ).split('\n')
         const status = Number(meta[0]?.trim() || 0) || 200
@@ -533,8 +684,9 @@ export async function loadRaw(url: string, init: LoadRawOptions = {}) {
             throw new WebError('WEB_PROVIDER_ERROR', `too many redirects (max ${MAX_REDIRECTS})`)
           }
           const nextUrl = new URL(redirectUrl, currentUrl).href
-          await init.validateUrl(nextUrl)
+          const nextTarget = await init.validateUrl(nextUrl)
           currentUrl = nextUrl
+          currentTarget = nextTarget ?? undefined
           continue
         }
 

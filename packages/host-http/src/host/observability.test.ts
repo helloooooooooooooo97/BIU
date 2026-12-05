@@ -217,7 +217,13 @@ describe('HttpService observability integration', () => {
     const ctx = new Context()
     class FakeAccount extends Service {
       store = {
-        accountByToken: (token: string) => (token === 'valid-account-token' ? { id: 'acc-1' } : null),
+        accountByToken: (token: string) =>
+          token === 'valid-account-token'
+            ? { id: 'acc-1' }
+            : token === 'superadmin-token'
+              ? { id: 'acc-super' }
+              : null,
+        isSuperAdmin: (accountId: string) => accountId === 'acc-super',
         activeWorkspaceId: () => 'ws-1',
         isMember: () => true,
       }
@@ -338,13 +344,23 @@ describe('HttpService observability integration', () => {
       })
       assert.equal(allowedByMetricsToken.status, 200)
 
-      const allowedByAccount = await fetch(`${origin}/healthz/metrics`, {
+      // Regular non-admin authenticated account MUST be rejected (403)
+      const deniedRegularAccount = await fetch(`${origin}/healthz/metrics`, {
         headers: {
           'x-forwarded-for': '203.0.113.42',
           Authorization: 'Bearer valid-account-token',
         },
       })
-      assert.equal(allowedByAccount.status, 200)
+      assert.equal(deniedRegularAccount.status, 403)
+
+      // Superadmin account is allowed (200)
+      const allowedSuperAdmin = await fetch(`${origin}/healthz/metrics`, {
+        headers: {
+          'x-forwarded-for': '203.0.113.42',
+          Authorization: 'Bearer superadmin-token',
+        },
+      })
+      assert.equal(allowedSuperAdmin.status, 200)
 
       // 8. Close WS and verify gauge drops to 0
       const closed = new Promise<void>((resolve) => ws!.once('close', () => resolve()))

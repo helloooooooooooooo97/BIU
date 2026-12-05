@@ -12,6 +12,7 @@
     "@ai-sdk/anthropic": "^4.0.115",
     "@ai-sdk/deepseek": "^3.0.94",
     "@ai-sdk/openai-compatible": "^3.0.100",
+    "@biu/host-plugin-loader": "0.1.0",
     "ai": "^7.1.1"
   },
   "peerDependencies": {

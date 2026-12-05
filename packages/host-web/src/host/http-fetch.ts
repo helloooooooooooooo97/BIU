@@ -4,7 +4,7 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { extractPageImages, extForImage, isImageContentType, looksLikeImageUrl, stripTags } from './html.ts'
-import { loadRaw, webImageDir } from './http.ts'
+import { loadRaw, webImageDir, type ResolvedTarget } from './http.ts'
 import { WebError, type WebFetchProvider, type WebFetchRequest, type WebFetchResult } from './types.ts'
 
 export { webImageDir }
@@ -128,12 +128,22 @@ export function assertHttpUrl(raw: string) {
   return url
 }
 
-export async function assertSafeHttpUrl(raw: string, lookupFn?: DnsLookupFn): Promise<URL> {
+export interface ResolvedSafeHttpUrl extends ResolvedTarget {
+  url: URL
+}
+
+export async function resolveSafeHttpUrl(raw: string, lookupFn?: DnsLookupFn): Promise<ResolvedSafeHttpUrl> {
   const url = assertHttpUrl(raw)
   const host = url.hostname.replace(/^\[|\]$/g, '').toLowerCase()
-  if (isIP(host) !== 0) return url
+  const port = url.port ? Number(url.port) : url.protocol === 'https:' ? 443 : 80
+  const ipVersion = isIP(host)
+  if (ipVersion !== 0) {
+    return { url, hostname: host, port, address: host, family: ipVersion === 6 ? 6 : 4 }
+  }
   // In Vitest without an explicit lookup mock, skip live DNS so mocked-fetch tests remain offline.
-  if (!lookupFn && process.env.VITEST === 'true') return url
+  if (!lookupFn && process.env.VITEST === 'true') {
+    return { url, hostname: host, port }
+  }
   const resolveHost = lookupFn ?? defaultDnsLookup
   let records: Array<{ address: string; family: number }>
   try {
@@ -149,7 +159,18 @@ export async function assertSafeHttpUrl(raw: string, lookupFn?: DnsLookupFn): Pr
       throw new WebError('WEB_BLOCKED_URL', `refusing private/local resolved address (${record.address}) for: ${raw}`)
     }
   }
-  return url
+  const chosen = records.find((r) => r.family === 4) ?? records[0]!
+  return {
+    url,
+    hostname: host,
+    port,
+    address: chosen.address,
+    family: chosen.family === 6 ? 6 : 4,
+  }
+}
+
+export async function assertSafeHttpUrl(raw: string, lookupFn?: DnsLookupFn): Promise<URL> {
+  return (await resolveSafeHttpUrl(raw, lookupFn)).url
 }
 
 async function saveImageFile(url: string, mime: string, bytes: Buffer) {
@@ -193,17 +214,17 @@ export function httpFetchProvider(options?: { lookup?: DnsLookupFn }): WebFetchP
     id: 'http',
     available: () => true,
     async fetch(request: WebFetchRequest, signal?: AbortSignal): Promise<WebFetchResult> {
-      const target = await assertSafeHttpUrl(request.url, options?.lookup)
+      const resolved = await resolveSafeHttpUrl(request.url, options?.lookup)
+      const target = resolved.url
       let raw
       try {
         raw = await loadRaw(target.href, {
           signal,
+          resolvedTarget: resolved,
           headers: looksLikeImageUrl(target.href)
             ? { Accept: 'image/*,*/*;q=0.8' }
             : { Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8' },
-          validateUrl: async (nextUrl) => {
-            await assertSafeHttpUrl(nextUrl, options?.lookup)
-          },
+          validateUrl: async (nextUrl) => resolveSafeHttpUrl(nextUrl, options?.lookup),
         })
       } catch (error) {
         if (error instanceof WebError) throw error
