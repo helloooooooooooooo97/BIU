@@ -764,12 +764,12 @@ export const WorkbenchHome = memo(function WorkbenchHome({
               type="button"
               className={`workbench-home-rail-btn${active ? ' is-active' : ''}`}
               aria-current={active ? 'page' : undefined}
+              aria-label={navItem.label}
               title={navItem.title}
               data-testid={`workbench-home-nav-${navItem.id}`}
               onClick={() => handleSelectSection(navItem.id)}
             >
               <NavIcon className="size-4 shrink-0" aria-hidden />
-              <span>{navItem.label}</span>
             </button>
           )
         })}

@@ -15,20 +15,20 @@
   color: var(--biu-color-text);
 }
 
-/* Left Floating Navigation Rail (WeTab-style capsule switching Home views) */
+/* Left Floating Navigation Rail (slim icon-only capsule switching Home views) */
 .workbench-home-rail {
   position: absolute;
-  left: 14px;
+  left: 12px;
   top: 50%;
   transform: translateY(-50%);
   z-index: 6;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
-  padding: 6px;
+  gap: 3px;
+  padding: 4px;
   border: var(--biu-stroke-width) solid var(--biu-color-border);
-  border-radius: 16px;
+  border-radius: 999px;
   background: color-mix(in srgb, var(--biu-color-bg-elevated) 88%, transparent);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
@@ -37,21 +37,17 @@
 
 .workbench-home-rail-btn {
   display: flex;
-  flex-direction: column;
   align-items: center;
   justify-content: center;
-  width: 44px;
-  height: 44px;
-  gap: 3px;
+  width: 30px;
+  height: 30px;
   padding: 0;
   border: 0;
-  border-radius: 11px;
+  border-radius: 999px;
   background: transparent;
   color: var(--biu-color-text-muted);
-  font-size: 10.5px;
-  font-weight: var(--biu-font-weight-medium);
-  line-height: 1;
   cursor: pointer;
+  outline: none;
   transition: background 120ms ease, color 120ms ease;
 }
 
@@ -60,19 +56,20 @@
   transition: color 120ms ease;
 }
 
-.workbench-home-rail-btn:hover {
+.workbench-home-rail-btn:hover,
+.workbench-home-rail-btn:focus-visible {
   background: var(--biu-color-bg-hover-weak);
   color: var(--biu-color-text);
 }
 
-.workbench-home-rail-btn:hover svg {
+.workbench-home-rail-btn:hover svg,
+.workbench-home-rail-btn:focus-visible svg {
   color: var(--biu-color-icon-active);
 }
 
 .workbench-home-rail-btn.is-active {
   background: var(--biu-color-bg-hover);
   color: var(--biu-color-text);
-  font-weight: var(--biu-font-weight-semibold);
 }
 
 .workbench-home-rail-btn.is-active svg {
@@ -85,7 +82,7 @@
   flex: 1;
   min-width: 0;
   min-height: 0;
-  padding-left: 72px;
+  padding-left: 60px;
   box-sizing: border-box;
 }
 
@@ -104,7 +101,7 @@
   width: 100%;
   max-width: 920px;
   margin: 0 auto;
-  padding: clamp(32px, 6.5vh, 68px) 32px 56px 84px;
+  padding: clamp(32px, 6.5vh, 68px) 32px 56px 68px;
   gap: 30px;
   box-sizing: border-box;
 }
@@ -153,19 +150,12 @@
   border-radius: 14px;
   background: var(--biu-color-bg-elevated);
   box-shadow: var(--biu-shadow-sm);
-  transition:
-    border-color var(--biu-duration-fast) var(--biu-ease),
-    box-shadow var(--biu-duration-fast) var(--biu-ease);
-}
-
-.workbench-home-search:hover {
-  border-color: color-mix(in srgb, var(--biu-color-text) 22%, var(--biu-color-border-strong));
 }
 
 .workbench-home-search:focus-within,
 .workbench-home-search.is-active {
-  border-color: color-mix(in srgb, var(--biu-color-text) 32%, var(--biu-color-border-strong));
-  box-shadow: var(--biu-shadow-md);
+  border-color: var(--biu-color-border-strong);
+  outline: none;
 }
 
 .workbench-home-search-icon {
@@ -192,6 +182,12 @@
   font-size: 14px;
   font-weight: var(--biu-font-weight-normal);
   outline: none;
+}
+
+.workbench-home-search-input:focus,
+.workbench-home-search-input:focus-visible {
+  outline: none;
+  box-shadow: none;
 }
 
 .workbench-home-search-input::placeholder {
@@ -866,16 +862,13 @@
     align-self: center;
     margin: 12px 12px 0;
     padding: 4px;
-    border-radius: 12px;
+    border-radius: 999px;
   }
 
   .workbench-home-rail-btn {
-    flex-direction: row;
-    width: auto;
+    width: 30px;
     height: 30px;
-    padding: 0 10px;
-    gap: 5px;
-    font-size: 12px;
+    padding: 0;
   }
 
   .workbench-home-catalog-stage {

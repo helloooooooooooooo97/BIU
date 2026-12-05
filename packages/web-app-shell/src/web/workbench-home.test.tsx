@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { WorkbenchHome } from './workbench-home.tsx'
@@ -189,6 +191,48 @@ test('left navigation rail switches between 首页 / 搜索 / 快捷 / 目录 an
   fireEvent.click(view.getByTestId('workbench-home-nav-home'))
   expect(window.localStorage.getItem('biu:workbench-home-section')).toBe('home')
   expect(view.getByTestId('workbench-home-recent')).toBeTruthy()
+})
+
+test('left floating rail is slim icon-only and search box avoids focus highlight border', () => {
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+    new Response(JSON.stringify({ items: [], schema: { actions: [] } }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    }),
+  )
+
+  const view = render(
+    <WorkbenchHome
+      leafId="leaf-1"
+      homeOffers={SAMPLE_OFFERS}
+      homeCatalogItems={SAMPLE_CATALOG_ITEMS}
+      sessions={[]}
+      onPickOffer={() => {}}
+    />,
+  )
+
+  for (const [id, label] of [
+    ['home', '首页'],
+    ['search', '搜索'],
+    ['shortcuts', '快捷'],
+    ['catalog', '目录'],
+  ] as const) {
+    const btn = view.getByTestId(`workbench-home-nav-${id}`)
+    expect(btn.textContent?.trim()).toBe('')
+    expect(btn.getAttribute('aria-label')).toBe(label)
+    expect(btn.getAttribute('title')).toBeTruthy()
+  }
+
+  const css = readFileSync(
+    resolve(process.cwd(), 'packages/web-app-shell/src/web/workbench-home.css'),
+    'utf8',
+  )
+  expect(css).toMatch(/\.workbench-home-rail\s*\{[^}]*padding:\s*4px;[^}]*border-radius:\s*999px;/s)
+  expect(css).toMatch(/\.workbench-home-rail-btn\s*\{[^}]*width:\s*30px;[^}]*height:\s*30px;/s)
+  expect(css).toMatch(
+    /\.workbench-home-search:focus-within,\s*\.workbench-home-search\.is-active\s*\{[^}]*border-color:\s*var\(--biu-color-border-strong\);[^}]*outline:\s*none;/s,
+  )
+  expect(css).not.toMatch(/\.workbench-home-search(?::hover|:focus-within|\.is-active)\s*\{[^}]*color-mix/s)
 })
 
 test('supports inline global search, keyboard navigation, Escape reset, and quick page creation from query', async () => {
