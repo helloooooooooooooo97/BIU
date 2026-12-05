@@ -10,15 +10,7 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react'
-import { flushSync } from 'react-dom'
-import {
-  Virtualizer,
-  defaultRangeExtractor,
-  elementScroll,
-  observeElementOffset,
-  observeElementRect,
-  type VirtualItem,
-} from '@tanstack/react-virtual'
+import { defaultRangeExtractor, useCompilerSafeVirtualizer } from '@biu/biu-ui/virtualizer'
 import { onAppEvent } from '@biu/biu-ui/app-events'
 import './chat-thread.css'
 import { copyTextToClipboard } from '@biu/biu-ui/clipboard'
@@ -88,30 +80,6 @@ export { splitReplyForDisplay }
 
 /** 超过该回合数且滚动容器有真实视口高度时，启用 @tanstack/react-virtual 回合级虚拟化 */
 export const CHAT_VIRTUAL_THRESHOLD = 16
-
-type TurnVirtualSnapshot = {
-  items: VirtualItem[]
-  totalSize: number
-}
-
-function sameTurnVirtualSnapshot(a: TurnVirtualSnapshot, b: TurnVirtualSnapshot): boolean {
-  if (a.totalSize !== b.totalSize || a.items.length !== b.items.length) return false
-  for (let i = 0; i < a.items.length; i += 1) {
-    const x = a.items[i]!
-    const y = b.items[i]!
-    if (x.key !== y.key || x.index !== y.index || x.start !== y.start || x.size !== y.size) return false
-  }
-  return true
-}
-
-function runWithFlag(flagRef: { current: boolean }, fn: () => void) {
-  flagRef.current = true
-  try {
-    fn()
-  } finally {
-    flagRef.current = false
-  }
-}
 
 type FollowHintsCache = {
   anchor: string
@@ -798,98 +766,44 @@ export const ChatNodeList = memo(function ChatNodeList({
   const liveTurnId = grouped.at(-1)?.[0]?.id
   const turns = useMemo(() => (newestFirst ? [...grouped].reverse() : grouped), [grouped, newestFirst])
 
-  const virtualizerRef = useRef<Virtualizer<HTMLElement, Element> | null>(null)
-  const inEffectOrMeasureRef = useRef(false)
-  const [virtualSnapshot, setVirtualSnapshot] = useState<TurnVirtualSnapshot>({ items: [], totalSize: 0 })
-
-  const syncSnapshot = useCallback((instance: Virtualizer<HTMLElement, Element>, sync: boolean) => {
-    const next: TurnVirtualSnapshot = {
-      items: instance.getVirtualItems(),
-      totalSize: instance.getTotalSize(),
-    }
-    const apply = () => setVirtualSnapshot((prev) => (sameTurnVirtualSnapshot(prev, next) ? prev : next))
-    if (sync && !inEffectOrMeasureRef.current) {
-      flushSync(apply)
-    } else {
-      apply()
-    }
-  }, [])
-
-  useLayoutEffect(() => {
-    const instance = new Virtualizer<HTMLElement, Element>({
-      count: 0,
-      getScrollElement: () => null,
-      estimateSize: () => 220,
-      overscan: 4,
-      enabled: false,
-      observeElementRect,
-      observeElementOffset,
-      scrollToFn: elementScroll,
-      onChange: (inst, sync) => syncSnapshot(inst, sync),
-    })
-    virtualizerRef.current = instance
-    const unmount = instance._didMount()
-    return () => {
-      unmount()
-      virtualizerRef.current = null
-    }
-  }, [syncSnapshot])
+  const lastIdx = turns.length - 1
+  const {
+    items: vItems,
+    totalSize,
+    measureElement,
+    scrollToIndex,
+  } = useCompilerSafeVirtualizer<HTMLElement, Element>({
+    count: turns.length,
+    getScrollElement: () => scrollRef?.current ?? null,
+    getItemKey: (index) => turns[index]?.[0]?.id ?? index,
+    estimateSize: () => 220,
+    overscan: 4,
+    enabled: virtualize,
+    measureElement: (el) => {
+      const h = Math.round(el.getBoundingClientRect().height) || (el as HTMLElement).offsetHeight
+      return h > 0 ? h : 220
+    },
+    rangeExtractor: (range) => {
+      const indices = defaultRangeExtractor(range)
+      if (
+        lastIdx >= 0 &&
+        (pending || stickToBottomRef?.current) &&
+        indices[indices.length - 1] !== lastIdx
+      ) {
+        indices.push(lastIdx)
+      }
+      return indices
+    },
+    remeasureKey: scrollEpoch,
+  })
 
   useLayoutEffect(() => {
-    const instance = virtualizerRef.current
-    if (!instance) return
-    const lastIdx = turns.length - 1
-    runWithFlag(inEffectOrMeasureRef, () => {
-      instance.setOptions({
-        ...instance.options,
-        count: virtualize ? turns.length : 0,
-        getScrollElement: () => scrollRef?.current ?? null,
-        getItemKey: (index) => turns[index]?.[0]?.id ?? index,
-        estimateSize: () => 220,
-        overscan: 4,
-        enabled: virtualize,
-        measureElement: (el) => {
-          const h = Math.round(el.getBoundingClientRect().height) || (el as HTMLElement).offsetHeight
-          return h > 0 ? h : 220
-        },
-        rangeExtractor: (range) => {
-          const indices = defaultRangeExtractor(range)
-          if (
-            lastIdx >= 0 &&
-            (pending || stickToBottomRef?.current) &&
-            indices[indices.length - 1] !== lastIdx
-          ) {
-            indices.push(lastIdx)
-          }
-          return indices
-        },
-        observeElementRect,
-        observeElementOffset,
-        scrollToFn: elementScroll,
-        onChange: (inst, sync) => syncSnapshot(inst, sync),
-      })
-      instance._willUpdate()
-      syncSnapshot(instance, false)
-    })
-    if (virtualScrollToRef) {
-      virtualScrollToRef.current = virtualize
-        ? (index, opts) => {
-            virtualizerRef.current?.scrollToIndex(index, opts)
-          }
-        : null
-    }
+    if (!virtualScrollToRef) return
+    virtualScrollToRef.current = virtualize ? scrollToIndex : null
     return () => {
-      if (virtualScrollToRef) virtualScrollToRef.current = null
+      virtualScrollToRef.current = null
     }
-  }, [turns, virtualize, scrollRef, scrollEpoch, stickToBottomRef, pending, syncSnapshot, virtualScrollToRef])
-
-  const measureElement = useCallback((el: Element | null) => {
-    const instance = virtualizerRef.current
-    if (!instance) return
-    runWithFlag(inEffectOrMeasureRef, () => {
-      instance.measureElement(el)
-    })
-  }, [])
+  }, [scrollToIndex, virtualScrollToRef, virtualize])
 
   const renderTurn = (turn: ChatNode[]) => {
     const anchor = turn[0]!
@@ -945,7 +859,6 @@ export const ChatNodeList = memo(function ChatNodeList({
   }
 
   if (virtualize) {
-    const vItems = virtualSnapshot.items
     return (
       <div
         className="chat-node-list chat-node-list-virtual"
@@ -953,7 +866,7 @@ export const ChatNodeList = memo(function ChatNodeList({
         style={{
           position: 'relative',
           width: '100%',
-          height: `${virtualSnapshot.totalSize}px`,
+          height: `${totalSize}px`,
         }}
       >
         {vItems.map((virtualRow) => {

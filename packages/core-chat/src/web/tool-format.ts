@@ -1,4 +1,6 @@
-export type DiffLine = { type: 'add' | 'remove' | 'equal'; text: string }
+import { diffStats, lineDiff, type DiffLine } from '@biu/biu-ui/text-diff'
+
+export { diffStats, lineDiff, type DiffLine }
 
 export type ParsedToolCall =
   | { kind: 'str_replace'; path: string; oldStr: string; newStr: string }
@@ -8,58 +10,6 @@ export type ParsedToolCall =
   | { kind: 'bash'; command: string }
   | { kind: 'mcp'; server: string; tool: string; raw: string }
   | { kind: 'raw'; label: string; raw: string }
-
-const DIFF_LINE_CAP = 400
-
-/** 行级 LCS diff；超大块退化为整段删除 + 整段新增，避免卡 UI。 */
-export function lineDiff(oldText: string, newText: string): DiffLine[] {
-  if (oldText === newText) {
-    return oldText === '' ? [] : oldText.split('\n').map((text) => ({ type: 'equal' as const, text }))
-  }
-  const a = oldText.split('\n')
-  const b = newText.split('\n')
-  if (a.length * b.length > DIFF_LINE_CAP * DIFF_LINE_CAP) {
-    return [
-      ...a.map((text) => ({ type: 'remove' as const, text })),
-      ...b.map((text) => ({ type: 'add' as const, text })),
-    ]
-  }
-
-  const n = a.length
-  const m = b.length
-  const dp: Uint16Array[] = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1))
-  for (let i = n - 1; i >= 0; i -= 1) {
-    for (let j = m - 1; j >= 0; j -= 1) {
-      dp[i]![j] = a[i] === b[j] ? (dp[i + 1]![j + 1]! + 1) : Math.max(dp[i + 1]![j]!, dp[i]![j + 1]!)
-    }
-  }
-
-  const out: DiffLine[] = []
-  let i = 0
-  let j = 0
-  while (i < n && j < m) {
-    if (a[i] === b[j]) {
-      out.push({ type: 'equal', text: a[i]! })
-      i += 1
-      j += 1
-    } else if (dp[i + 1]![j]! >= dp[i]![j + 1]!) {
-      out.push({ type: 'remove', text: a[i]! })
-      i += 1
-    } else {
-      out.push({ type: 'add', text: b[j]! })
-      j += 1
-    }
-  }
-  while (i < n) {
-    out.push({ type: 'remove', text: a[i]! })
-    i += 1
-  }
-  while (j < m) {
-    out.push({ type: 'add', text: b[j]! })
-    j += 1
-  }
-  return out
-}
 
 function parseJsonObject(raw: string): Record<string, unknown> | null {
   const text = raw.trim()
@@ -676,14 +626,4 @@ export function shouldAutoOpenTool(parsed: ParsedToolCall, detail?: string): boo
   } catch {
     return false
   }
-}
-
-export function diffStats(lines: DiffLine[]): { added: number; removed: number } {
-  let added = 0
-  let removed = 0
-  for (const line of lines) {
-    if (line.type === 'add') added += 1
-    else if (line.type === 'remove') removed += 1
-  }
-  return { added, removed }
 }

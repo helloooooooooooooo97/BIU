@@ -1,8 +1,6 @@
-import { memo, useLayoutEffect, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
-import { HeadlessDismiss } from '@biu/biu-ui'
+import { memo, useRef, useState } from 'react'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
-import { computeFloatingPosition } from '@biu/biu-ui/floating-position'
+import { HeadlessPopover } from '@biu/biu-ui/headless-popover'
 import type { ChannelKind, ChannelMemberView } from '../shared/channel-types.ts'
 
 export type MessageReadState = {
@@ -147,36 +145,7 @@ export const MessageReadReceipt = memo(function MessageReadReceipt({
   const readState = computeMessageReadState(messageSeq, senderId, members)
   const [open, setOpen] = useState(false)
   const [tab, setTab] = useState<'read' | 'unread'>('read')
-  const [pos, setPos] = useState<{ left: number; top: number } | null>(null)
   const btnRef = useRef<HTMLButtonElement>(null)
-  const popRef = useRef<HTMLDivElement>(null)
-
-  useLayoutEffect(() => {
-    if (!open || !btnRef.current) {
-      setPos(null)
-      return
-    }
-    const rect = btnRef.current.getBoundingClientRect()
-    const popEl = popRef.current
-    const placed = computeFloatingPosition({
-      anchor: {
-        top: rect.top,
-        bottom: rect.bottom,
-        left: rect.left,
-        right: rect.right,
-        width: rect.width,
-        height: rect.height,
-      },
-      floating: {
-        width: popEl?.offsetWidth || 248,
-        height: popEl?.offsetHeight || 220,
-      },
-      placement: 'top-end',
-      offset: 6,
-      padding: 8,
-    })
-    setPos({ left: placed.left, top: placed.top })
-  }, [open, tab, readState?.readCount, readState?.total])
 
   if (!readState) return null
 
@@ -226,85 +195,83 @@ export const MessageReadReceipt = memo(function MessageReadReceipt({
         <span className="tabular-nums">{label}</span>
       </button>
 
-      {open
-        ? createPortal(
-            <HeadlessDismiss
-              onDismiss={() => setOpen(false)}
-              insideRef={btnRef}
-              inside={(node) => Boolean(popRef.current && node instanceof Node && popRef.current.contains(node))}
+      {open ? (
+        <HeadlessPopover
+          open
+          anchorRef={btnRef}
+          onOpenChange={(next) => {
+            if (!next) setOpen(false)
+          }}
+          side="top"
+          align="end"
+          sideOffset={6}
+          inside={(node) => Boolean(btnRef.current?.contains(node))}
+        >
+          <div
+            role="dialog"
+            aria-label="消息已读详情"
+            data-testid={`channel-msg-read-popover-${messageId}`}
+            className="w-[248px] overflow-hidden border border-(--biu-color-border-popover) bg-(--biu-color-bg-popover) text-(--biu-color-text) shadow-(--biu-shadow-popover)"
+            style={{ borderRadius: 'var(--biu-radius-popover)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div
+              className="grid grid-cols-2 border-b border-(--biu-color-border) px-2 pt-1.5"
+              role="tablist"
+              aria-label="已读与未读成员"
             >
-              <div
-                ref={popRef}
-                role="dialog"
-                aria-label="消息已读详情"
-                data-testid={`channel-msg-read-popover-${messageId}`}
-                className="fixed z-(--biu-z-dropdown) w-[248px] overflow-hidden border border-(--biu-color-border-popover) bg-(--biu-color-bg-popover) text-(--biu-color-text) shadow-(--biu-shadow-popover)"
-                style={{
-                  borderRadius: 'var(--biu-radius-popover)',
-                  left: pos?.left ?? -9999,
-                  top: pos?.top ?? -9999,
-                }}
-                onClick={(e) => e.stopPropagation()}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === 'read'}
+                data-testid={`channel-msg-read-tab-read-${messageId}`}
+                className={`cursor-pointer border-0 border-b-2 bg-transparent pb-1.5 text-[12px] font-medium transition-colors ${
+                  tab === 'read'
+                    ? 'border-(--biu-color-emphasis) text-(--biu-color-text)'
+                    : 'border-transparent text-(--biu-color-text-muted) hover:text-(--biu-color-text)'
+                }`}
+                onClick={() => setTab('read')}
               >
-                <div
-                  className="grid grid-cols-2 border-b border-(--biu-color-border) px-2 pt-1.5"
-                  role="tablist"
-                  aria-label="已读与未读成员"
-                >
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={tab === 'read'}
-                    data-testid={`channel-msg-read-tab-read-${messageId}`}
-                    className={`cursor-pointer border-0 border-b-2 bg-transparent pb-1.5 text-[12px] font-medium transition-colors ${
-                      tab === 'read'
-                        ? 'border-(--biu-color-emphasis) text-(--biu-color-text)'
-                        : 'border-transparent text-(--biu-color-text-muted) hover:text-(--biu-color-text)'
-                    }`}
-                    onClick={() => setTab('read')}
-                  >
-                    已读 ({readers.length})
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={tab === 'unread'}
-                    data-testid={`channel-msg-read-tab-unread-${messageId}`}
-                    className={`cursor-pointer border-0 border-b-2 bg-transparent pb-1.5 text-[12px] font-medium transition-colors ${
-                      tab === 'unread'
-                        ? 'border-(--biu-color-emphasis) text-(--biu-color-text)'
-                        : 'border-transparent text-(--biu-color-text-muted) hover:text-(--biu-color-text)'
-                    }`}
-                    onClick={() => setTab('unread')}
-                  >
-                    未读 ({unreaders.length})
-                  </button>
+                已读 ({readers.length})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === 'unread'}
+                data-testid={`channel-msg-read-tab-unread-${messageId}`}
+                className={`cursor-pointer border-0 border-b-2 bg-transparent pb-1.5 text-[12px] font-medium transition-colors ${
+                  tab === 'unread'
+                    ? 'border-(--biu-color-emphasis) text-(--biu-color-text)'
+                    : 'border-transparent text-(--biu-color-text-muted) hover:text-(--biu-color-text)'
+                }`}
+                onClick={() => setTab('unread')}
+              >
+                未读 ({unreaders.length})
+              </button>
+            </div>
+            <div className="max-h-[220px] overflow-y-auto p-1.5">
+              {activeList.length === 0 ? (
+                <div className="py-5 text-center text-[12px] text-(--biu-color-text-subtle)">
+                  {tab === 'read' ? '暂无人已读' : '全部成员均已阅读'}
                 </div>
-                <div className="max-h-[220px] overflow-y-auto p-1.5">
-                  {activeList.length === 0 ? (
-                    <div className="py-5 text-center text-[12px] text-(--biu-color-text-subtle)">
-                      {tab === 'read' ? '暂无人已读' : '全部成员均已阅读'}
-                    </div>
-                  ) : (
-                    <ul className="m-0 list-none space-y-0.5 p-0">
-                      {activeList.map((member) => (
-                        <li
-                          key={member.memberId}
-                          data-testid={`channel-msg-read-member-${member.memberId}`}
-                          className="flex items-center gap-2 rounded-md px-2 py-1.5 text-[13px] text-(--biu-color-text)"
-                        >
-                          <MemberRowAvatar member={member} resolveAvatar={resolveAvatar} />
-                          <span className="min-w-0 flex-1 truncate">{member.name || member.memberId}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              </div>
-            </HeadlessDismiss>,
-            document.body,
-          )
-        : null}
+              ) : (
+                <ul className="m-0 list-none space-y-0.5 p-0">
+                  {activeList.map((member) => (
+                    <li
+                      key={member.memberId}
+                      data-testid={`channel-msg-read-member-${member.memberId}`}
+                      className="flex items-center gap-2 rounded-md px-2 py-1.5 text-[13px] text-(--biu-color-text)"
+                    >
+                      <MemberRowAvatar member={member} resolveAvatar={resolveAvatar} />
+                      <span className="min-w-0 flex-1 truncate">{member.name || member.memberId}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+        </HeadlessPopover>
+      ) : null}
     </>
   )
 })

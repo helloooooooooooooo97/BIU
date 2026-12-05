@@ -24,7 +24,6 @@ import {
   COMPOSER_PASTE_PICK_CHARS,
   collectPickKeys,
   composerEditorReady,
-  editorCaretPlain,
   insertPickChips,
   jsonFromDraft,
   runComposerCommands,
@@ -47,7 +46,6 @@ import {
   popLastPendingImage,
   readDraftMap,
   readDroppedUriList,
-  readSlashAtCursor,
   removePendingImageAt,
   revokePendingImages,
   runBoolSafe,
@@ -60,7 +58,7 @@ import {
   type ToolCatalogItem,
 } from './composer-helpers.ts'
 import { useComposerModel } from './use-composer-model.ts'
-import { useComposerSlash } from './use-composer-slash.ts'
+import { COMPOSER_SLASH_PLUGIN_KEY, useComposerSlash } from './use-composer-slash.ts'
 import { useComposerTimers } from './use-composer-timers.ts'
 import {
   ComposerPendingImages,
@@ -178,7 +176,7 @@ const ChatComposerCore = memo(function ChatComposerCore({
     )
   }
 
-  const { slash, setSlash, filtered, activeIndex, setActiveIndex, keyboardNavSeq, activeIndexRef, pickTool: pickToolForEditor, stepSlashIndex } =
+  const { slash, slashExtension, filtered, activeIndex, setActiveIndex, keyboardNavSeq, pickTool, closeSlash } =
     useComposerSlash({ catalog, picked, setPicked, scheduleCanSubmit })
 
   function schedulePersistDraft(text: string) {
@@ -193,13 +191,15 @@ const ChatComposerCore = memo(function ChatComposerCore({
   }, [])
 
   const takeDroppedRef = useRef<(dt: DataTransfer | null | undefined) => boolean>(() => false)
-  const pickToolRef = useRef<(name: string) => void>(() => {})
-  const live = useRef({ slash, filtered, pick, pickRefs, pendingImages, picked, catalog, route: location.pathname, target, embed })
+  const live = useRef({ filtered, pick, pickRefs, pendingImages, picked, catalog, route: location.pathname, target, embed })
   useLayoutEffect(() => {
-    live.current = { slash, filtered, pick, pickRefs, pendingImages, picked, catalog, route: location.pathname, target, embed }
+    live.current = { filtered, pick, pickRefs, pendingImages, picked, catalog, route: location.pathname, target, embed }
   })
 
-  const extensions = useMemo(() => [...composerDocExtensions(), composerPlaceholderExtension()], [])
+  const extensions = useMemo(
+    () => [...composerDocExtensions(), composerPlaceholderExtension(), slashExtension],
+    [slashExtension],
+  )
 
   const editor = useEditor({
     immediatelyRender: false,
@@ -246,17 +246,14 @@ const ChatComposerCore = memo(function ChatComposerCore({
         const mentionOpen = Boolean(
           typeof document !== 'undefined' && document.querySelector('[data-testid="page-mention"]'),
         )
+        const slashState = COMPOSER_SLASH_PLUGIN_KEY.getState(view.state) as { active?: boolean } | undefined
         return handleComposerEditorKeyDown({
           view,
           event,
           mentionOpen,
-          slash: live.current.slash,
-          filtered: live.current.filtered,
-          activeIndex: activeIndexRef.current,
+          slashOpen: Boolean(slashState?.active),
+          slashHasItems: live.current.filtered.length > 0,
           hasPendingImages: live.current.pendingImages.length > 0,
-          stepSlashIndex,
-          closeSlash: () => setSlash(null),
-          pickTool: (name) => pickToolRef.current(name),
           requestSubmit: () => formRef.current?.requestSubmit(),
           popLastImage: () => setPendingImages(popLastPendingImage),
         })
@@ -277,7 +274,6 @@ const ChatComposerCore = memo(function ChatComposerCore({
         scheduleCanSubmit,
         setExpanded,
         schedulePersistDraft,
-        setSlash,
       })
     },
   })
@@ -408,7 +404,7 @@ const ChatComposerCore = memo(function ChatComposerCore({
     resetCanSubmit()
     flushDraftTimer()
     runComposerCommands(editor, (ed) => ed.commands.clearContent(true))
-    setSlash(null)
+    closeSlash(editor)
     setPicked([])
     setPendingImages(revokePendingImages)
     pickKeysRef.current = new Set()
@@ -421,23 +417,22 @@ const ChatComposerCore = memo(function ChatComposerCore({
   }
 
   const openSlashMenu = useCallback(() => {
-    if (!editor) return
-    const { value, cursor } = editorCaretPlain(editor)
-    const needsSpace = cursor > 0 && !/\s$/.test(value.slice(0, cursor))
-    editor.chain().focus().insertContent(`${needsSpace ? ' ' : ''}/`).run()
-    const caret = editorCaretPlain(editor)
-    setSlash(readSlashAtCursor(caret.value, caret.cursor))
+    if (!composerEditorReady(editor)) return
+    const slashState = COMPOSER_SLASH_PLUGIN_KEY.getState(editor.state) as { active?: boolean } | undefined
+    if (slashState?.active) {
+      editor.commands.focus()
+    } else {
+      const { $from } = editor.state.selection
+      const before = editor.state.doc.textBetween($from.start(), $from.pos, '\n', '\0')
+      const needsSpace = before.length > 0 && !/[\s\0]$/.test(before)
+      editor.chain().focus().insertContent(`${needsSpace ? ' ' : ''}/`).run()
+    }
     if (catalog.length === 0) {
       void getChatConfig<{ toolCatalog?: ToolCatalogItem[] }>()
         .then((data) => setCatalog((Array.isArray(data?.toolCatalog) ? data.toolCatalog : []).filter((item) => item?.name)))
         .catch(() => {})
     }
-  }, [catalog.length, editor, setCatalog, setSlash])
-
-  const pickTool = (name: string) => pickToolForEditor(editor, name)
-  useLayoutEffect(() => {
-    pickToolRef.current = pickTool
-  })
+  }, [catalog.length, editor, setCatalog])
 
   function handleEditInboxItem(item: InboxQueueItem) {
     void (async () => {

@@ -16,6 +16,14 @@ test('lineDiff marks removals and additions', () => {
   assert.deepEqual(diffStats(lines), { added: 1, removed: 1 })
 })
 
+test('lineDiff handles >400 lines without degenerating into full remove+add', () => {
+  const before = Array.from({ length: 500 }, (_, i) => `line-${i + 1}`)
+  const after = [...before]
+  after[250] = 'line-251-edited'
+  const lines = lineDiff(before.join('\n'), after.join('\n'))
+  assert.deepEqual(diffStats(lines), { added: 1, removed: 1 })
+})
+
 test('parseToolCall understands str_replace_editor str_replace', () => {
   const parsed = parseToolCall(
     'str_replace_editor',

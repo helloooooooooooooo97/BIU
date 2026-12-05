@@ -639,4 +639,76 @@ test('ChannelComposer scrolls active @mention option into view on ArrowDown/Arro
   }
 })
 
+test('ChannelComposer @mention suggestion preserves Enter-to-pick, IME composition guard, and Escape dismiss/reopen', async () => {
+  let sendCalls = 0
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://test.local')
+      if (url.pathname === '/api/channels/ch-1/messages' && init?.method === 'POST') {
+        sendCalls += 1
+        return new Response(
+          JSON.stringify({
+            message: {
+              id: 'm-enter',
+              channelId: 'ch-1',
+              seq: 1,
+              senderType: 'account',
+              senderId: 'acc-alice',
+              senderName: 'Alice',
+              replyToId: '',
+              text: '@所有人',
+              mentions: [],
+              traceId: '',
+              ephemeralTo: '',
+              createdAt: Date.now(),
+            },
+            triggeredRunIds: [],
+          }),
+          { status: 200 },
+        )
+      }
+      return new Response(JSON.stringify({ items: [] }), { status: 200 })
+    }),
+  )
+
+  const view = render(
+    <MemoryRouter initialEntries={['/channels/ch-1']}>
+      <ChannelComposer
+        channelId="ch-1"
+        isDm={false}
+        members={MEMBERS}
+        resolveAvatar={() => undefined}
+        replyTo={null}
+        onClearReplyTo={() => {}}
+        onError={() => {}}
+      />
+    </MemoryRouter>,
+  )
+
+  const input = await waitFor(() => view.getByTestId('channel-composer-input'))
+  fireEvent.click(view.getByTestId('channel-mention-btn'))
+  await waitFor(() => assert.ok(view.queryByTestId('channel-mention-menu')))
+
+  // Escape dismisses suggestion menu cleanly
+  fireEvent.keyDown(input, { key: 'Escape' })
+  await waitFor(() => assert.equal(view.queryByTestId('channel-mention-menu'), null))
+
+  // Clicking @ button reopens dismissed @ at cursor
+  fireEvent.click(view.getByTestId('channel-mention-btn'))
+  await waitFor(() => assert.ok(view.queryByTestId('channel-mention-menu')))
+
+  // Enter picks the active option without submitting the form
+  fireEvent.keyDown(input, { key: 'Enter' })
+  await waitFor(() => {
+    assert.equal(view.queryByTestId('channel-mention-menu'), null)
+    assert.ok(view.queryByTestId('channel-mention-chip'))
+  })
+  assert.equal(sendCalls, 0)
+
+  // IME composing Enter after picking must NOT submit the form
+  fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
+  assert.equal(sendCalls, 0)
+})
+
 

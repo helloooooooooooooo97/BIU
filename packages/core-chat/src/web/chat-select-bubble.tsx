@@ -1,8 +1,9 @@
 import './chat-dock.css'
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { autoUpdate, computePosition, flip, offset, shift, type VirtualElement } from '@floating-ui/dom'
 import { ChatBubbleLeftRightIcon } from '@heroicons/react/16/solid'
-import { computeFloatingPosition } from '@biu/biu-ui/floating-position'
+import { bindHotkeys } from '@biu/biu-ui/hotkeys'
 import { OVERLAY_Z, overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
 import { getPick, textPickFromPlain } from '@biu/core-pick/web'
 
@@ -28,63 +29,82 @@ function sendChatSelection() {
   window.getSelection()?.removeAllRanges()
 }
 
-function isSendChatHotkey(event: KeyboardEvent) {
-  if (event.isComposing) return false
-  if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return false
-  return event.key === 'l' || event.key === 'L'
-}
-
 export function ChatSelectBubble() {
+  const [selectionRange, setSelectionRange] = useState<Range | null>(null)
   const [box, setBox] = useState<{ top: number; left: number } | null>(null)
+  const [bubbleEl, setBubbleEl] = useState<HTMLButtonElement | null>(null)
 
   useEffect(() => {
     const sync = () => {
       const range = chatTextRange()
       if (!range) {
+        setSelectionRange(null)
         setBox(null)
         return
       }
       const rect = range.getBoundingClientRect()
       if (!rect.width && !rect.height) {
+        setSelectionRange(null)
         setBox(null)
         return
       }
-      const placed = computeFloatingPosition({
-        anchor: { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right, width: rect.width, height: rect.height },
-        floating: { width: 72, height: 32 },
-        placement: 'top',
-        offset: 8,
-        padding: 8,
-      })
-      setBox({
-        top: placed.top,
-        left: placed.left,
-      })
+      setSelectionRange(range)
+      setBox((prev) =>
+        prev ?? {
+          top: Math.max(8, Math.round(rect.top - 40)),
+          left: Math.max(8, Math.round(rect.left + rect.width / 2 - 36)),
+        },
+      )
     }
-    const onKey = (event: KeyboardEvent) => {
-      if (!isSendChatHotkey(event)) return
-      if (!chatTextRange()) return
-      event.preventDefault()
-      sendChatSelection()
-      setBox(null)
-    }
+    const unbindHotkeys = bindHotkeys(window, {
+      'Mod+l': (event) => {
+        if (!chatTextRange()) return
+        event.preventDefault()
+        sendChatSelection()
+        setSelectionRange(null)
+        setBox(null)
+      },
+    })
     document.addEventListener('selectionchange', sync)
     document.addEventListener('mouseup', sync)
     window.addEventListener('scroll', sync, true)
     window.addEventListener('resize', sync)
-    window.addEventListener('keydown', onKey)
     return () => {
       document.removeEventListener('selectionchange', sync)
       document.removeEventListener('mouseup', sync)
       window.removeEventListener('scroll', sync, true)
       window.removeEventListener('resize', sync)
-      window.removeEventListener('keydown', onKey)
+      unbindHotkeys()
     }
   }, [])
 
-  if (!box || typeof document === 'undefined') return null
+  useLayoutEffect(() => {
+    if (!selectionRange || !bubbleEl) return
+    let active = true
+    const virtualRef: VirtualElement = {
+      getBoundingClientRect: () => selectionRange.getBoundingClientRect(),
+    }
+    const update = () => {
+      void computePosition(virtualRef, bubbleEl, {
+        placement: 'top',
+        strategy: 'fixed',
+        middleware: [offset(8), flip({ padding: 8 }), shift({ padding: 8 })],
+      }).then(({ x, y }) => {
+        if (!active) return
+        setBox({ top: Math.round(y), left: Math.round(x) })
+      })
+    }
+    const cleanup = autoUpdate(virtualRef, bubbleEl, update)
+    return () => {
+      active = false
+      cleanup()
+    }
+  }, [bubbleEl, selectionRange])
+
+  if (!selectionRange || !box || typeof document === 'undefined') return null
   return createPortal(
     <button
+      ref={setBubbleEl}
       type="button"
       className="chat-select-bubble"
       title="加入会话"
@@ -94,6 +114,7 @@ export function ChatSelectBubble() {
       onMouseDown={(event) => event.preventDefault()}
       onClick={() => {
         sendChatSelection()
+        setSelectionRange(null)
         setBox(null)
       }}
     >

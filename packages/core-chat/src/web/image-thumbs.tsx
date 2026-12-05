@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import { createPortal } from 'react-dom'
+import { useState } from 'react'
+import { ImageLightbox as SharedImageLightbox } from '@biu/biu-ui'
 
 export type ChatImage = {
   name: string
@@ -19,29 +19,18 @@ export function ImageLightbox({
   onIndex: (index: number) => void
 }) {
   const image = images[index]
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose()
-      if (!images.length) return
-      if (event.key === 'ArrowLeft') onIndex((index - 1 + images.length) % images.length)
-      if (event.key === 'ArrowRight') onIndex((index + 1) % images.length)
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [images.length, index, onClose, onIndex])
-  if (typeof document === 'undefined' || !image) return null
-  return createPortal(
-    <div
-      className="biu-float-overlay chat-image-preview"
-      role="dialog"
-      aria-modal="true"
+  if (!image) return null
+  const canNavigate = images.length > 1
+  return (
+    <SharedImageLightbox
+      src={image.url}
+      alt={image.name}
       aria-label={image.name}
-      data-testid="chat-image-preview"
-      onClick={onClose}
-    >
-      <img src={image.url} alt={image.name} onClick={(event) => event.stopPropagation()} />
-    </div>,
-    document.body,
+      testId="chat-image-preview"
+      onClose={onClose}
+      onPrev={canNavigate ? () => onIndex((index - 1 + images.length) % images.length) : undefined}
+      onNext={canNavigate ? () => onIndex((index + 1) % images.length) : undefined}
+    />
   )
 }
 
