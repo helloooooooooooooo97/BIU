@@ -3,7 +3,6 @@ import { emitAppEvent } from '@biu/biu-ui/app-events'
 import type { DbRecord } from '@biu/type-file-system'
 import {
   isEditorDoc,
-  serializeDocFallbackMarkdown,
   type EditorContentConflictState,
   type EditorDoc,
 } from '@biu/type-file-system/editor-doc'
@@ -121,8 +120,9 @@ export function useBrowserDetailLoader(opts: UseBrowserDetailLoaderOptions) {
       .then((data) => {
         if (controller.signal.aborted || gen !== contentGen.current || contentWriteQueueRef.current!.hasPending(path)) return
         const parsedDoc = isEditorDoc(data.doc) ? data.doc : null
-        const resolvedValue =
-          data.value !== undefined ? data.value : parsedDoc ? serializeDocFallbackMarkdown(parsedDoc) : null
+        // Defer fallback markdown generation until actually needed for write/export/source mode;
+        // RecordEditor hydrates directly from `parsedDoc` AST without touching `value`.
+        const resolvedValue = data.value !== undefined ? data.value : null
         rememberPrefetchedContent(path, { ...data, value: resolvedValue, doc: parsedDoc })
         if (Number.isInteger(data.version)) contentVersions.current.set(path, data.version!)
         else contentVersions.current.delete(path)

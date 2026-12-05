@@ -2,14 +2,19 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { Marked } from 'marked'
+import { MemoryRouter } from 'react-router-dom'
 import {
+  bindSessionView,
   projectNodes,
   reuseStableNodes,
   type ChatNode,
   type SessionEvent,
   type SessionListItem,
+  type SessionViewService,
+  type SessionViewState,
 } from '@biu/web-session-view'
-import { ChatNodeList } from './thread.tsx'
+import { CHAT_VIRTUAL_THRESHOLD, ChatNodeList, ChatThread } from './thread.tsx'
+import { MarkdownBody } from './markdown.tsx'
 import {
   parseMarkdownLive,
   resetMarkdownRenderForTests,
@@ -294,5 +299,109 @@ describe('Agent chat frontend rendering performance benchmark (Before vs After)'
     expect(beforeRectReads).toBe(30 * 31) // 930 getBoundingClientRect calls!
     expect(duringActiveScrollRectReads).toBe(0)
     expect(afterSettleRectReads).toBe(31) // 1 settled capture after scrolling stops
+  })
+
+  it('5. Dual-container MarkdownBody preserves frozen DOM node identity across 30 live streaming frames', () => {
+    const frozenPrefix = '```ts\nconst answer = 42\n```\n\nFrozen intro paragraph.\n\n'
+    const { container, rerender } = render(
+      <MarkdownBody text={`${frozenPrefix}Live token 0`} streaming />,
+    )
+    const initialFrozenEl = container.querySelector('[data-testid="chat-md-frozen"]')
+    const initialPreEl = initialFrozenEl?.querySelector('pre')
+    const initialCopyBtn = initialFrozenEl?.querySelector('button.chat-code-copy')
+    expect(initialFrozenEl).toBeTruthy()
+    expect(initialPreEl).toBeTruthy()
+    expect(initialCopyBtn).toBeTruthy()
+
+    const t0 = performance.now()
+    for (let i = 1; i <= 30; i += 1) {
+      rerender(<MarkdownBody text={`${frozenPrefix}Live token ${'word '.repeat(i)}`} streaming />)
+    }
+    const elapsedMs = performance.now() - t0
+
+    // Frozen DOM container, <pre>, and copy button must be exact same DOM node references (0 rebuilds)
+    expect(container.querySelector('[data-testid="chat-md-frozen"]')).toBe(initialFrozenEl)
+    expect(container.querySelector('[data-testid="chat-md-frozen"] pre')).toBe(initialPreEl)
+    expect(container.querySelector('[data-testid="chat-md-frozen"] button.chat-code-copy')).toBe(initialCopyBtn)
+    expect(container.querySelector('[data-testid="chat-md-live"]')?.textContent).toContain('Live token')
+
+    console.info(
+      '[Chat Bench 5: Dual-Container 60Hz Streaming Markdown]',
+      JSON.stringify({ frames: 30, elapsedMs: Number(elapsedMs.toFixed(2)), frozenDomRebuilds: 0 }),
+    )
+  })
+
+  it('6. ChatThread virtualizes long conversations with @tanstack/react-virtual and skips collapsed ReplyParts DOM', () => {
+    const events = buildLongConversationEvents(50, 12)
+    const nodes = projectNodes(events)
+    expect(50).toBeGreaterThanOrEqual(CHAT_VIRTUAL_THRESHOLD)
+
+    const state = {
+      sessionId: 's-virt',
+      sessions: [],
+      nodes,
+      trajectory: [],
+      inbox: [],
+      pending: false,
+      switchingSession: false,
+      hasMoreOlder: false,
+      loadingOlder: false,
+      busySessions: {},
+    } as unknown as SessionViewState
+
+    const sessionView = {
+      subscribe: () => () => undefined,
+      get: () => state,
+      inspectCall: () => undefined,
+      forkCurrent: async () => 'fork-1',
+      loadOlder: async () => false,
+    } as unknown as SessionViewService
+
+    const scroller = document.createElement('div')
+    scroller.style.overflowY = 'auto'
+    Object.defineProperty(scroller, 'clientHeight', { value: 600, configurable: true })
+    Object.defineProperty(scroller, 'scrollHeight', { value: 12000, writable: true, configurable: true })
+    Object.defineProperty(scroller, 'scrollTop', { value: 0, writable: true, configurable: true })
+    scroller.getBoundingClientRect = () =>
+      ({ top: 0, bottom: 600, left: 0, right: 800, width: 800, height: 600, x: 0, y: 0, toJSON: () => ({}) } as DOMRect)
+    document.body.appendChild(scroller)
+
+    try {
+      const t0 = performance.now()
+      render(
+        <MemoryRouter>
+          <ChatThread
+            sessionView={sessionView}
+            useSessionView={bindSessionView(sessionView)}
+            renderSlot={() => null}
+            {...({ forceVirtualize: true } as Record<string, unknown>)}
+          />
+        </MemoryRouter>,
+        { container: scroller },
+      )
+      const mountMs = performance.now() - t0
+
+      const root = scroller.querySelector('[data-chat-virtual]')
+      expect(root?.getAttribute('data-chat-virtual')).toBe('1')
+      const mountedTurns = scroller.querySelectorAll('[data-testid="chat-turn"]').length
+      const mountedHiddenDetails = scroller.querySelectorAll('[data-testid="reply-details"]').length
+
+      console.info(
+        '[Chat Bench 6: Virtualized 50-Turn Thread + Lazy ReplyParts]',
+        JSON.stringify({
+          totalTurns: 50,
+          totalTools: 600,
+          mountedTurns,
+          mountedCollapsedDetails: mountedHiddenDetails,
+          mountMs: Number(mountMs.toFixed(2)),
+        }),
+      )
+
+      expect(mountedTurns).toBeGreaterThan(0)
+      expect(mountedTurns).toBeLessThan(20)
+      expect(mountedHiddenDetails).toBe(0)
+    } finally {
+      scroller.remove()
+    }
   })
 })

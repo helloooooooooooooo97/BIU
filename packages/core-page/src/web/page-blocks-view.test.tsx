@@ -189,3 +189,37 @@ test('usePageNames skips rows with pageTitle, batches missing ids via /api/db/li
   rerender(<PageBlocksView path="/editor-blocks" rows={[...rows]} onOpen={() => undefined} />)
   assert.equal(fetchMock.mock.calls.length, 1)
 })
+
+test('PageBlocksView virtualizes large block collections via @tanstack/react-virtual', () => {
+  const ctx = new Context()
+  new BlockEditorService(ctx)
+  const rows = Array.from({ length: 50 }, (_, i) => ({
+    id: `p1::blk-${i}`,
+    title: `组件 ${i}`,
+    pageId: 'p1',
+    pageTitle: '首页',
+    blockKind: 'gone',
+    data: '{}',
+  }))
+  const prevClientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight')
+  const prevGetRect = HTMLElement.prototype.getBoundingClientRect
+  Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 600 })
+  HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+    const h = this.dataset?.testid === 'page-blocks-view' ? 600 : 260
+    return { top: 0, bottom: h, left: 0, right: 800, width: 800, height: h, x: 0, y: 0, toJSON: () => ({}) } as DOMRect
+  }
+  try {
+    const { container } = render(
+      <PageBlocksView path="/editor-blocks" rows={rows} onOpen={() => undefined} forceVirtualize />,
+    )
+    const root = container.querySelector('[data-testid="page-blocks-view"]')
+    assert.equal(root?.getAttribute('data-blocks-virtual'), '1')
+    assert.ok(container.querySelector('[data-testid="page-blocks-virtual-list"]'))
+    const mountedCards = container.querySelectorAll('[data-testid="page-blocks-view-card"]').length
+    assert.ok(mountedCards > 0 && mountedCards < 20, `expected bounded virtualized cards (<20), got ${mountedCards}`)
+  } finally {
+    if (prevClientHeight) Object.defineProperty(HTMLElement.prototype, 'clientHeight', prevClientHeight)
+    else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight
+    HTMLElement.prototype.getBoundingClientRect = prevGetRect
+  }
+})

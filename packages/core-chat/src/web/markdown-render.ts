@@ -103,6 +103,7 @@ export function parseMarkdownSync(text: string): string {
 const FENCE_RE = /^ {0,3}```/gm
 
 function fenceStarts(text: string): number[] {
+  if (!text.includes('```')) return []
   const starts: number[] = []
   const re = new RegExp(FENCE_RE.source, FENCE_RE.flags)
   let m: RegExpExecArray | null
@@ -148,13 +149,13 @@ function parseLiveFragment(text: string): string {
 function resolveStreamFrozenHtml(frozen: string): string {
   if (!frozen) return ''
   const key = streamCacheKey(frozen)
+  const direct = streamFrozenCache.get(key)
+  if (direct?.prefix === frozen) return direct.html
   const cached = getCachedMarkdownHtml(frozen)
   if (cached != null) {
     streamFrozenCache.set(key, { prefix: frozen, html: cached })
     return cached
   }
-  const direct = streamFrozenCache.get(key)
-  if (direct?.prefix === frozen) return direct.html
 
   let bestKey: string | null = null
   let bestEntry: { prefix: string; html: string } | null = null
@@ -193,12 +194,25 @@ function resolveStreamFrozenHtml(frozen: string): string {
 }
 
 /**
+ * 流式预览拆分：返回已定稿前缀 HTML（跨帧引用稳定）与正在增长的尾部 HTML，
+ * 供 MarkdownBody 挂载到两个互不干扰的兄弟 DOM 容器，避免 60Hz 流式冲毁前文 DOM 与选区。
+ */
+export function parseMarkdownLiveParts(text: string): { frozenHtml: string; liveHtml: string } {
+  if (!text) return { frozenHtml: '', liveHtml: '' }
+  const { frozen, live } = splitStreamingMarkdown(text)
+  return {
+    frozenHtml: resolveStreamFrozenHtml(frozen),
+    liveHtml: parseLiveFragment(live),
+  }
+}
+
+/**
  * 流式预览：闭合代码块与已定稿段落增量缓存；
  * 仅对最后一个正在增长的段落/未闭合围栏做轻量 parse，不把整条未定稿 message 写入 LRU。
  */
 export function parseMarkdownLive(text: string): string {
-  const { frozen, live } = splitStreamingMarkdown(text)
-  return resolveStreamFrozenHtml(frozen) + parseLiveFragment(live)
+  const { frozenHtml, liveHtml } = parseMarkdownLiveParts(text)
+  return frozenHtml + liveHtml
 }
 
 /** 测试用：清空缓存 */

@@ -2017,3 +2017,108 @@ test('sessionsEqual short-circuits undefined/same-reference inspector and goal w
     JSON.stringify = origStringify
   }
 })
+
+test('revalidate and onSocketReconnect send afterSeq and merge incremental deltas with full-payload fallback', async () => {
+  const seenUrls: string[] = []
+  let mode: 'delta' | 'empty-delta' | 'legacy-full' = 'delta'
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input)
+    seenUrls.push(url)
+    let body: unknown = {}
+    if (url.includes('/api/agents/s-inc?turns=')) {
+      if (!url.includes('afterSeq=')) {
+        body = {
+          id: 's-inc',
+          busy: false,
+          events: [
+            { type: 'session/open', version: 1, seq: 0, ts: 1 },
+            { type: 'user/message', text: 'first', seq: 1, ts: 2 },
+            { type: 'assistant/message', text: 'reply-1', seq: 2, ts: 3 },
+          ],
+          hasMore: false,
+          totalTurns: 1,
+          totalEvents: 3,
+        }
+      } else if (mode === 'delta') {
+        body = {
+          id: 's-inc',
+          busy: false,
+          incremental: true,
+          afterSeq: 2,
+          events: [
+            { type: 'user/message', text: 'second', seq: 3, ts: 4 },
+            { type: 'assistant/message', text: 'reply-2', seq: 4, ts: 5 },
+          ],
+          totalTurns: 2,
+          totalEvents: 5,
+        }
+      } else if (mode === 'empty-delta') {
+        body = {
+          id: 's-inc',
+          busy: false,
+          incremental: true,
+          afterSeq: 4,
+          events: [],
+          totalTurns: 2,
+          totalEvents: 5,
+        }
+      } else {
+        body = {
+          id: 's-inc',
+          busy: false,
+          events: [
+            { type: 'session/open', version: 1, seq: 0, ts: 1 },
+            { type: 'user/message', text: 'first', seq: 1, ts: 2 },
+            { type: 'assistant/message', text: 'reply-1', seq: 2, ts: 3 },
+            { type: 'user/message', text: 'second', seq: 3, ts: 4 },
+            { type: 'assistant/message', text: 'reply-2', seq: 4, ts: 5 },
+            { type: 'user/message', text: 'third', seq: 5, ts: 6 },
+          ],
+          hasMore: false,
+          totalTurns: 3,
+          totalEvents: 6,
+        }
+      }
+    } else if (url.includes('/api/agents')) {
+      body = {
+        sessions: [{ id: 's-inc', title: 'inc', busy: false, eventCount: 4, updatedAt: 4 }],
+      }
+    } else if (url.includes('/api/approvals')) {
+      body = { mode: 'auto', pending: [] }
+    }
+    return {
+      ok: true,
+      status: 200,
+      json: async () => body,
+    } as Response
+  }) as typeof fetch
+
+  const ctx = new Context()
+  await ctx.plugin(sessionView)
+  const view = ctx.sessionView as SessionViewService
+  await view.load('s-inc', { wait: true })
+  assert.equal(view.get().events.length, 3)
+
+  // 1. Incremental catch-up on reconnect with afterSeq=2
+  mode = 'delta'
+  view.onSocketReconnect()
+  await new Promise((r) => setTimeout(r, 30))
+  assert.ok(seenUrls.some((u) => u.includes('afterSeq=2')), `expected afterSeq=2 in ${JSON.stringify(seenUrls)}`)
+  assert.equal(view.get().events.length, 5)
+  assert.equal(view.get().events.at(-1)?.seq, 4)
+
+  // 2. Empty incremental delta preserves exact nodes array reference (zero re-projection)
+  const prevNodes = view.get().nodes
+  mode = 'empty-delta'
+  view.onSocketReconnect()
+  await new Promise((r) => setTimeout(r, 30))
+  assert.ok(seenUrls.some((u) => u.includes('afterSeq=4')))
+  assert.equal(view.get().nodes, prevNodes)
+
+  // 3. Legacy backend ignoring afterSeq gracefully falls back to full payload
+  mode = 'legacy-full'
+  view.onSocketReconnect()
+  await new Promise((r) => setTimeout(r, 30))
+  assert.equal(view.get().events.length, 6)
+  assert.equal(view.get().events.at(-1)?.seq, 5)
+})

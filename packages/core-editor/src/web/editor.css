@@ -97,6 +97,7 @@ html.dark .page-editor .editor-pending-selection{background:color-mix(in srgb,va
 .page-block-handle-menu button:hover{background:var(--biu-color-bg-hover);color:var(--biu-color-text-muted)}
 .page-block-handle-menu button:hover svg{color:var(--biu-color-icon)}
 .page-editor .tiptap>:first-child{margin-top:0}
+.page-editor:not(.is-outline) .tiptap>p,.page-editor:not(.is-outline) .tiptap>h1,.page-editor:not(.is-outline) .tiptap>h2,.page-editor:not(.is-outline) .tiptap>h3,.page-editor:not(.is-outline) .tiptap>blockquote,.page-editor:not(.is-outline) .tiptap>pre,.page-editor:not(.is-outline) .tiptap>table,.page-editor:not(.is-outline) .tiptap>hr{content-visibility:auto;contain-intrinsic-size:auto 32px}
 .page-editor .tiptap p,.page-editor .tiptap h1,.page-editor .tiptap h2,.page-editor .tiptap h3,.page-editor .tiptap ul,.page-editor .tiptap ol,.page-editor .tiptap blockquote,.page-editor .tiptap pre{margin:2px 0}
 .page-editor .tiptap p{min-height:1.7em}
 .page-editor .tiptap h1{font-size:1.875em;font-weight:var(--biu-font-weight-bold);line-height:1.3;margin-top:.9em}

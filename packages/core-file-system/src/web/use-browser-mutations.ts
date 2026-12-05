@@ -10,14 +10,20 @@ import {
   type FieldSpec,
 } from '@biu/type-file-system'
 import {
+  blockContentHash,
+  cloneEditorNode,
   computeEditorDocPatch,
+  editorNodeBlockId,
   isEditorContentPayload,
   isEditorDoc,
   makeEditorContentPayload,
+  normalizeEditorDoc,
   serializeDocFallbackMarkdown,
   type EditorContentConflictState,
   type EditorDoc,
   type EditorDocConflict,
+  type EditorDocPatch,
+  type EditorNode,
 } from '@biu/type-file-system/editor-doc'
 import { matchListFilterRecord, seedRecordFromViewFilters, type FilterGroup } from '../query-logic.ts'
 import type { BrowserDialogState } from './browser-dialogs.tsx'
@@ -47,6 +53,101 @@ import { rememberInspectorWorkingView, showRecordInInspector } from './inspector
 import type { KeyedSerialQueue, PendingFieldPatchTracker } from './record-write-queue.ts'
 import type { TableEditHistory } from './table-edit-history.ts'
 import { persistCollapsedGroups } from './view-storage.ts'
+
+const LARGE_DOC_CHUNK_THRESHOLD = 160
+const DOC_PATCH_CHUNK_SIZE = 80
+const DOC_PATCH_SLICE_BUDGET_MS = 6
+
+function yieldToMainThread(): Promise<void> {
+  const sched = (globalThis as { scheduler?: { yield?: () => Promise<void> } }).scheduler
+  if (sched && typeof sched.yield === 'function') {
+    return sched.yield()
+  }
+  return new Promise((resolve) => setTimeout(resolve, 0))
+}
+
+/**
+ * 大文档增量 diff：与 `computeEditorDocPatch` 输出完全一致，
+ * 但在块数 >= 160 时按块分片并在超预算时让出主线程，避免 1000+ 块自动保存阻塞输入帧。
+ */
+export async function computeEditorDocPatchChunked(
+  baseRaw: EditorDoc,
+  nextRaw: EditorDoc,
+): Promise<EditorDocPatch> {
+  if (baseRaw.content.length < LARGE_DOC_CHUNK_THRESHOLD && nextRaw.content.length < LARGE_DOC_CHUNK_THRESHOLD) {
+    return computeEditorDocPatch(baseRaw, nextRaw)
+  }
+  const baseNeedsNorm = baseRaw.content.some((node) => !editorNodeBlockId(node))
+  const nextNeedsNorm = nextRaw.content.some((node) => !editorNodeBlockId(node))
+  const base = baseNeedsNorm ? normalizeEditorDoc(baseRaw).doc : baseRaw
+  const next = nextNeedsNorm ? normalizeEditorDoc(nextRaw).doc : nextRaw
+
+  const baseById = new Map<string, { node: EditorNode; hash?: string }>()
+  const baseOrder: string[] = []
+  for (let i = 0; i < base.content.length; i += 1) {
+    const node = base.content[i]!
+    const id = editorNodeBlockId(node)
+    if (!id) continue
+    baseOrder.push(id)
+    baseById.set(id, { node })
+  }
+
+  const nextIds = new Set<string>()
+  const nextOrder: string[] = []
+  const update: Record<string, EditorNode> = {}
+  const insert: Array<{ after: string; node: EditorNode }> = []
+  const baseHashes: Record<string, string> = {}
+
+  let prevId = ''
+  let sliceStart = performance.now()
+  for (let i = 0; i < next.content.length; i += 1) {
+    const node = next.content[i]!
+    const id = editorNodeBlockId(node)
+    if (!id) continue
+    nextIds.add(id)
+    nextOrder.push(id)
+    const prev = baseById.get(id)
+    if (!prev) {
+      insert.push({ after: prevId, node: cloneEditorNode(node) })
+    } else if (prev.node !== node) {
+      const prevHash = (prev.hash ??= blockContentHash(prev.node))
+      const nextHash = blockContentHash(node)
+      if (nextHash !== prevHash) {
+        update[id] = cloneEditorNode(node)
+        baseHashes[id] = prevHash
+      }
+    }
+    prevId = id
+    if ((i + 1) % DOC_PATCH_CHUNK_SIZE === 0 && performance.now() - sliceStart >= DOC_PATCH_SLICE_BUDGET_MS) {
+      await yieldToMainThread()
+      sliceStart = performance.now()
+    }
+  }
+
+  const remove: string[] = []
+  for (let i = 0; i < baseOrder.length; i += 1) {
+    const id = baseOrder[i]!
+    if (!nextIds.has(id)) {
+      remove.push(id)
+      const prev = baseById.get(id)
+      if (prev) baseHashes[id] = (prev.hash ??= blockContentHash(prev.node))
+    }
+  }
+
+  const survivingBase = baseOrder.filter((id) => nextIds.has(id))
+  const survivingNext = nextOrder.filter((id) => baseById.has(id))
+  const reordered =
+    survivingBase.length !== survivingNext.length ||
+    survivingBase.some((id, index) => survivingNext[index] !== id)
+
+  const patch: EditorDocPatch = { kind: 'editor-doc-patch-v1' }
+  if (Object.keys(update).length > 0) patch.update = update
+  if (insert.length > 0) patch.insert = insert
+  if (remove.length > 0) patch.remove = remove
+  if (reordered) patch.order = nextOrder
+  if (Object.keys(baseHashes).length > 0) patch.baseHashes = baseHashes
+  return patch
+}
 
 export type BrowserMutationsOptions = {
   collectionPath: string
@@ -266,7 +367,7 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
             const currentVersion = force ? undefined : contentVersions.current.get(path)
             const deltaPatch =
               !force && doc && baseDoc && typeof currentVersion === 'number' && currentVersion > 0
-                ? computeEditorDocPatch(baseDoc, doc)
+                ? await computeEditorDocPatchChunked(baseDoc, doc)
                 : null
             const data = await readJson<{
               value?: unknown
