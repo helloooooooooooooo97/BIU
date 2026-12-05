@@ -6,7 +6,7 @@ import './editor.css'
 import { RecordDetailBar } from './record-detail-bar.tsx'
 import { registerSandboxBlockLazy } from './sandbox/register.tsx'
 import { EDITOR_CONTENT_VIEWS, EDITOR_DETAIL_TOOLS } from './editor-content-views.ts'
-import { bindInlineEditSessionView } from './inline-edit-popover.tsx'
+import { bindInlineEditSessionView } from './inline-edit-session.ts'
 
 const LazyRecordEditorImpl = lazy(() =>
   import('./record-editor.tsx').then((m) => ({ default: m.RecordEditor })),

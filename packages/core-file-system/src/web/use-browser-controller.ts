@@ -915,6 +915,7 @@ export function useBrowserController(props: CollectionBrowserProps, dom: Browser
     dataPath,
     mode: viewConfig.mode,
     hasStaticSource,
+    hasStaticUpdate: Boolean(staticSource?.mutations?.update),
     fetchQuery: viewConfig.fetchQuery,
     schema: tableModel.schema,
     sorts: viewConfig.sorts,

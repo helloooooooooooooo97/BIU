@@ -3,7 +3,6 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
-  useState,
   type Dispatch,
   type PointerEvent as ReactPointerEvent,
   type RefObject,
@@ -37,6 +36,7 @@ export interface UseBrowserRowReorderOptions {
   dataPath: string
   mode: ViewMode
   hasStaticSource: boolean
+  hasStaticUpdate?: boolean
   fetchQuery: string
   schema?: CollectionSchema
   sorts: SortRule[]
@@ -76,6 +76,7 @@ export function useBrowserRowReorder(opts: UseBrowserRowReorderOptions) {
     dataPath,
     mode,
     hasStaticSource,
+    hasStaticUpdate = false,
     fetchQuery,
     schema,
     sorts,
@@ -137,12 +138,6 @@ export function useBrowserRowReorder(opts: UseBrowserRowReorderOptions) {
     },
     [setPickedIds],
   )
-
-  const [hasStaticUpdate, setHasStaticUpdate] = useState(false)
-  useLayoutEffect(() => {
-    const next = Boolean(staticSourceRef?.current?.mutations?.update)
-    setHasStaticUpdate((prev) => (prev === next ? prev : next))
-  })
 
   const labelFieldKey = schema?.labelField ?? 'title'
   const isManualSort = isManualOrderSortRules(sorts)

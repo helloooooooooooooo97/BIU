@@ -6,7 +6,7 @@ import './editor.css'
 import { RecordDetailBar } from './record-detail-bar.tsx'
 import { registerSandboxBlockLazy } from './sandbox/register.tsx'
 import { EDITOR_CONTENT_VIEWS, EDITOR_DETAIL_TOOLS } from './editor-content-views.ts'
-import { bindInlineEditSessionView } from './inline-edit-popover.tsx'
+import { bindInlineEditSessionView } from './inline-edit-session.ts'
 
 export { RecordEditor } from './record-editor.tsx'
 export { RecordDetailBar } from './record-detail-bar.tsx'
