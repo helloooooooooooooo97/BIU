@@ -91,6 +91,10 @@ export async function copyReferencedPluginAssets(opts: {
   return next
 }
 
+function resolveWorkspaceId(account: ReturnType<PluginStoreInternals['accountStore']>): string {
+  return currentRequestWorkspaceId() || String(account?.activeWorkspaceId?.() ?? '').trim()
+}
+
 /** 把沙箱 bundle 进 .plugin/<id>/（调用方持有按 pluginId 串行化的锁）。 */
 export async function packLockedOp(
   store: PluginStoreInternals,
@@ -194,8 +198,8 @@ export async function packLockedOp(
   await linkActiveReleaseAsync(store.pluginDir, packedManifest.id, releaseSnap.dir)
   // 若当前打包人自己已安装该插件，热更新其个人锁定版本到新产物；其他用户仍保持各自锁定版本不变。
   const actorAccountId = currentAccountId()
-  const actorWorkspaceId = currentRequestWorkspaceId()
   const account = store.accountStore()
+  const actorWorkspaceId = resolveWorkspaceId(account)
   if (
     actorAccountId &&
     actorWorkspaceId &&
@@ -246,8 +250,8 @@ export async function installVersionOp(
   if (!isSafeId(id)) throw new Error(`invalid plugin id: ${id}`)
   store.assertNotTakenDown(id)
   const accountId = currentAccountId()
-  const workspaceId = currentRequestWorkspaceId()
   const account = store.accountStore()
+  const workspaceId = resolveWorkspaceId(account)
   const hasAccountMember = Boolean(accountId && workspaceId && account?.isMember?.(accountId, workspaceId))
   const existingInstall = hasAccountMember
     ? account?.getUserPluginInstall?.(accountId, workspaceId, id) ?? null
@@ -357,8 +361,8 @@ export async function openPluginOp(store: PluginStoreInternals, id: string, opts
     return installed.listing
   }
   const accountId = currentAccountId()
-  const workspaceId = currentRequestWorkspaceId()
   const account = store.accountStore()
+  const workspaceId = resolveWorkspaceId(account)
   const hasAccountMember = Boolean(accountId && workspaceId && account?.isMember?.(accountId, workspaceId))
   const existingInstall = hasAccountMember
     ? account?.getUserPluginInstall?.(accountId, workspaceId, id) ?? null
@@ -438,8 +442,8 @@ export async function openPluginOp(store: PluginStoreInternals, id: string, opts
 export async function uninstallMyInstallOp(store: PluginStoreInternals, id: string) {
   if (!isSafeId(id)) throw new Error(`invalid plugin id: ${id}`)
   const accountId = currentAccountId()
-  const workspaceId = currentRequestWorkspaceId()
   const account = store.accountStore()
+  const workspaceId = resolveWorkspaceId(account)
   if (accountId && workspaceId && account?.isMember?.(accountId, workspaceId)) {
     account.removeUserPluginInstall?.(accountId, workspaceId, id)
     const still = account.loadedPluginIds?.().includes(id)
@@ -466,8 +470,8 @@ export async function closePluginOp(store: PluginStoreInternals, id: string) {
   if (!isSafeId(id)) throw new Error(`invalid plugin id: ${id}`)
   if (!store.viewerHasOwnInstall(id)) store.assertNotTakenByOtherWorkspace(id)
   const accountId = currentAccountId()
-  const workspaceId = currentRequestWorkspaceId()
   const account = store.accountStore()
+  const workspaceId = resolveWorkspaceId(account)
   if (accountId && workspaceId && account?.isMember?.(accountId, workspaceId)) {
     account.setPluginLoad?.(accountId, workspaceId, id, false)
     const still = account.loadedPluginIds?.().includes(id)
@@ -499,7 +503,7 @@ export async function uninstallPluginOp(store: PluginStoreInternals, id: string)
   if (!isSafeId(id)) throw new Error(`invalid plugin id: ${id}`)
   const account = store.accountStore()
   const actorAccountId = currentAccountId()
-  const actorWorkspaceId = currentRequestWorkspaceId() || String(account?.activeWorkspaceId?.() ?? '').trim()
+  const actorWorkspaceId = resolveWorkspaceId(account)
   // 开发者卸载自己维护的发布槽位时，移除调用者本人的锁定副本（避免自己卸载后反而残留为 detached 幽灵行），
   // 同时保留其他已锁定独立版本的用户不受影响。
   await store.ensureLegacyReleaseCaptured(id)
@@ -557,7 +561,7 @@ export async function destroyPluginOp(store: PluginStoreInternals, id: string) {
   if (!isSafeId(id)) throw new Error(`invalid plugin id: ${id}`)
   if (store.isBuiltin(id)) throw new Error(`cannot delete built-in plugin: ${id}`)
   const isPublic = store.isPublicPlugin(id)
-  const workspaceId = currentRequestWorkspaceId() || String(store.accountStore()?.activeWorkspaceId?.() ?? '').trim()
+  const workspaceId = resolveWorkspaceId(store.accountStore())
   await store.uninstall(id)
   const sandbox = store.sandboxPath(id)
   if (isPathInside(store.sandboxDir, sandbox) && (await pathExists(sandbox))) {

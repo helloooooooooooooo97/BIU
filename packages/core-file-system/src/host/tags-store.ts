@@ -194,31 +194,31 @@ export class TagStore {
       CREATE INDEX IF NOT EXISTS tag_attr_text ON tag_attr_index(collection, pack_id, field_key, val_text, record_id);
       CREATE INDEX IF NOT EXISTS tag_attr_num ON tag_attr_index(collection, pack_id, field_key, val_num, record_id);
     `)
-    const hasAttr = this.db!.prepare('SELECT 1 FROM tag_attr_index LIMIT 1').get()
+    const hasAttr = db.prepare('SELECT 1 FROM tag_attr_index LIMIT 1').get()
     if (!hasAttr) {
-      const hasValues = this.db!.prepare('SELECT 1 FROM tag_record_values LIMIT 1').get()
+      const hasValues = db.prepare('SELECT 1 FROM tag_record_values LIMIT 1').get()
       if (hasValues) {
-        this.backfillAttrIndex()
+        this.backfillAttrIndex(db)
       }
     }
   }
 
-  private backfillAttrIndex() {
-    const db = this.db!
+  private backfillAttrIndex(db: DatabaseSync = this.db!) {
     const rows = db.prepare('SELECT collection, record_id, tag_json FROM tag_record_values').all() as Array<{
       collection: string
       record_id: string
       tag_json: string
     }>
     if (!rows.length) return
-    db.exec('BEGIN IMMEDIATE')
+    db.exec('SAVEPOINT backfill_tag_attr_index')
     try {
       for (const row of rows) {
-        this.syncAttrIndexRecord(row.collection, row.record_id, normalizeSchemaValue(row.tag_json))
+        this.syncAttrIndexRecord(row.collection, row.record_id, normalizeSchemaValue(row.tag_json), db)
       }
-      db.exec('COMMIT')
+      db.exec('RELEASE backfill_tag_attr_index')
     } catch (error) {
-      db.exec('ROLLBACK')
+      db.exec('ROLLBACK TO backfill_tag_attr_index')
+      db.exec('RELEASE backfill_tag_attr_index')
       throw error
     }
   }
@@ -750,8 +750,8 @@ export class TagStore {
     }
   }
 
-  private syncAttrIndexRecord(collection: string, recordId: string, value: SchemaFieldValue) {
-    const db = this.ensure()
+  private syncAttrIndexRecord(collection: string, recordId: string, value: SchemaFieldValue, targetDb?: DatabaseSync) {
+    const db = targetDb ?? this.ensure()
     db.prepare('DELETE FROM tag_attr_index WHERE collection = ? AND record_id = ?').run(collection, recordId)
     if (!value.tags.length) return
     const insert = db.prepare(

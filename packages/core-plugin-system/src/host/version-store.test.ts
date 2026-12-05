@@ -527,3 +527,75 @@ test('zip upload, public plugin submission, super-admin review (public vs builti
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('uninstallMyInstall falls back to activeWorkspaceId when request workspace is empty', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'plugin-uninstall-ws-fallback-'))
+  const prevOnline = process.env.BIU_ONLINE
+  let closeDb: (() => void) | null = null
+  try {
+    process.env.BIU_ONLINE = '1'
+    const ctx = new Context()
+    stubHub(ctx)
+    const attached = attachRealAccountService(ctx, join(dir, 'biu.sqlite'))
+    const account = attached.store
+    closeDb = attached.close
+
+    const dev = account.register('Dev', Date.now(), 'secret123456', 'dev-fb@biu.test')
+    const alice = account.register('Alice', Date.now(), 'secret123456', 'alice-fb@biu.test')
+    const ws = account.createWorkspace(alice.id, 'Fallback Team', Date.now())
+    const wsId = ws.id
+    account.addMember(alice.id, wsId, dev.id)
+    account.setActive(alice.id, wsId)
+    assert.equal(runWithAccount(alice.id, () => account.activeWorkspaceId()), wsId)
+
+    const store = new PluginStoreService(
+      ctx,
+      join(dir, '.plugin'),
+      join(dir, 'store.json'),
+      join(dir, '.plugin-dev'),
+    ).open()
+
+    await runWithAccount(dev.id, () =>
+      runWithRequestWorkspace(wsId, async () => {
+        await store.initSandbox({
+          id: 'ghost-fb',
+          name: 'Ghost Fallback',
+          headless: true,
+          webJs: `export const name = 'ghost-fb'\nexport function apply() { return 'V1' }\n`,
+        })
+        account.attach(wsId, '/plugins', 'ghost-fb', Date.now(), {
+          accessMode: 'members',
+          memberDefaultRole: 'viewer',
+        })
+        await store.pack('ghost-fb')
+      }),
+    )
+    await runWithAccount(alice.id, () =>
+      runWithRequestWorkspace(wsId, async () => {
+        await store.openPlugin('ghost-fb')
+        assert.equal(account.hasUserPluginInstall(alice.id, wsId, 'ghost-fb'), true)
+      }),
+    )
+    await runWithAccount(dev.id, () =>
+      runWithRequestWorkspace(wsId, async () => {
+        await store.uninstall('ghost-fb')
+      }),
+    )
+
+    // Without runWithRequestWorkspace (simulating desktop/local request with empty workspaceId),
+    // list() surfaces the detached plugin via activeWorkspaceId() and uninstallMyInstall() must remove it.
+    await runWithAccount(alice.id, async () => {
+      const before = await store.list()
+      assert.equal(before.some((row) => row.id === 'ghost-fb' && row.detached === true), true)
+      await store.uninstallMyInstall('ghost-fb')
+      assert.equal(account.hasUserPluginInstall(alice.id, wsId, 'ghost-fb'), false)
+      const after = await store.list()
+      assert.equal(after.some((row) => row.id === 'ghost-fb'), false)
+    })
+  } finally {
+    closeDb?.()
+    if (prevOnline === undefined) delete process.env.BIU_ONLINE
+    else process.env.BIU_ONLINE = prevOnline
+    await rm(dir, { recursive: true, force: true })
+  }
+})
