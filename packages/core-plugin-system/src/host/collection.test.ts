@@ -374,3 +374,65 @@ test('builtin plugins list BIU官方 and the GitHub link', async () => {
   assert.equal(withBuiltinFields(spec.schema.fields).authorUrl, undefined)
   assert.equal(spec.schema.columns?.includes('author'), false)
 })
+
+test('detached plugins expose uninstall_mine action and remove calls uninstallMyInstall instead of destroy', async () => {
+  const calls: string[] = []
+  const spec = pluginsCollection(stubStore({
+    list: () => Promise.resolve([
+      {
+        id: 'ghost-factory',
+        name: '代码工厂',
+        blurb: '已移除源的独立快照',
+        tags: [],
+        author: '',
+        authorUrl: '',
+        enabled: false,
+        running: false,
+        bytes: 128,
+        createdAt: 1,
+        updatedAt: 2,
+        lastRunAt: null,
+        hasHost: false,
+        hasWeb: true,
+        codeVersion: 'abc123def456',
+        detached: true,
+      },
+      {
+        id: 'normal-plug',
+        name: '普通插件',
+        blurb: '正常插件',
+        tags: [],
+        author: 'me',
+        authorUrl: '',
+        enabled: false,
+        running: false,
+        bytes: 128,
+        createdAt: 1,
+        updatedAt: 2,
+        lastRunAt: null,
+        hasHost: false,
+        hasWeb: true,
+        codeVersion: 'def456abc123',
+      },
+    ]),
+    listSandboxes: () => Promise.resolve([]),
+    uninstallMyInstall: async (id: string) => {
+      calls.push(`uninstallMyInstall:${id}`)
+      return { id, removed: true }
+    },
+    destroy: async (id: string) => {
+      calls.push(`destroy:${id}`)
+    },
+  }))
+  const rows = await spec.list()
+  const ghost = rows.find((item) => item.id === 'ghost-factory')
+  assert.equal(ghost?.detached, true)
+  assert.equal(ghost?.canManagePackage, undefined)
+  const uninstallMine = spec.actions?.find((item) => item.id === 'uninstall_mine')
+  assert.deepEqual(uninstallMine?.when, { installed: true, detached: true })
+  assert.equal(uninstallMine?.tone, 'danger')
+  assert.equal(uninstallMine?.for, undefined)
+  assert.equal(uninstallMine?.placement, undefined)
+  await spec.remove?.({ ids: ['ghost-factory', 'normal-plug'] })
+  assert.deepEqual(calls, ['uninstallMyInstall:ghost-factory', 'destroy:normal-plug'])
+})

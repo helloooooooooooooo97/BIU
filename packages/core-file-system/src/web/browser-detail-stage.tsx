@@ -169,7 +169,7 @@ export function BrowserDetailStage(props: BrowserDetailStageProps) {
         actionProperty={rowActionColumn ? renderRecordActions(selected) : null}
         share={
           isShareableCollection(collectionPath, schema) &&
-          !(collectionPath === PLUGINS_COLLECTION_PATH && detailRow?.builtin === true) ? (
+          !(collectionPath === PLUGINS_COLLECTION_PATH && (detailRow?.builtin === true || detailRow?.detached === true)) ? (
             <SharePanel
               embedded
               localOnly={localData}

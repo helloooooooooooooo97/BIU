@@ -550,4 +550,32 @@ describe('RecordActions activation popover & unified share action', () => {
 
     assert.equal(screen.getByTestId('empty-action-hint').textContent, '未安装（需超管安装）')
   })
+
+  it('renders uninstall_mine danger button and hides share button for detached plugins', () => {
+    const pluginSchema: CollectionSchema = {
+      labelField: 'title',
+      fields: baseFields,
+      actions: [
+        { id: 'start', label: '运行', when: { installed: true, running: false }, placement: ['row'] },
+        { id: 'uninstall', label: '卸载', tone: 'danger', when: { installed: true, canManagePackage: true }, placement: ['row'] },
+        { id: 'uninstall_mine', label: '移除副本', tone: 'danger', when: { installed: true, detached: true }, placement: ['row'] },
+      ],
+    }
+
+    render(
+      <RecordActions
+        row={{ id: 'code-factory', title: '代码工厂', installed: true, running: false, detached: true }}
+        paintSchema={pluginSchema}
+        useChrome={false}
+        busy={false}
+        nested={false}
+        labelOf={(r) => String(r.title ?? r.id)}
+        share={{ collectionPath: '/plugins', localOnly: false }}
+        onRunAction={() => undefined}
+      />,
+    )
+
+    assert.ok(screen.getByRole('button', { name: '移除副本 代码工厂' }))
+    assert.equal(screen.queryByTestId('fsdb-row-share-code-factory'), null)
+  })
 })

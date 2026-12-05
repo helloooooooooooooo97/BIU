@@ -3230,7 +3230,7 @@ test('a member sandbox is private until the owner shares it, and start/pack/unin
   process.env.BIU_ONLINE = '1'
   const ctx = new Context()
   const db = new DatabaseService(ctx)
-  const rows = new Map<string, { id: string; title: string; sandbox: boolean; installed?: boolean; running?: boolean }>()
+  const rows = new Map<string, { id: string; title: string; sandbox: boolean; installed?: boolean; running?: boolean; detached?: boolean }>()
   const started: string[] = []
   const uninstalled: string[] = []
   db.register({
@@ -3414,6 +3414,23 @@ test('a member sandbox is private until the owner shares it, and start/pack/unin
     assert.equal(adaAfterDelete.items.some((row) => row.id === 'ada-plug'), false)
     const bobAfterDelete = asCollection(await runWithAccount(bob.id, () => db.list('/plugins')))
     assert.equal(bobAfterDelete.items.some((row) => row.id === 'ada-plug'), true)
+
+    // 独立快照（原插件已删除且当前用户无 resource_policies 属主权限）：
+    // 用户仍可通过 db.remove 移除自己的锁定副本，且不会在回收站残留。
+    rows.set('ghost-factory', { id: 'ghost-factory', title: '代码工厂', sandbox: false, installed: true, detached: true })
+    collab.setUserPluginInstall(bob.id, workspace.id, 'ghost-factory', {
+      versionHash: 'v1ghost00001',
+      versionLabel: 'v1',
+      manifest: { id: 'ghost-factory', name: '代码工厂' },
+      enabled: false,
+    })
+    db.bump('/plugins')
+    const ghostVisible = asCollection(await runWithAccount(bob.id, () => db.list('/plugins')))
+    assert.equal(ghostVisible.items.some((row) => row.id === 'ghost-factory'), true)
+    const ghostRemoved = await runWithAccount(bob.id, () => db.remove('/plugins', { ids: ['ghost-factory'] }))
+    assert.deepEqual(ghostRemoved.ids, ['ghost-factory'])
+    assert.equal(ghostRemoved.trash, undefined)
+    assert.equal(rows.has('ghost-factory'), false)
   } finally {
     if (previous === undefined) delete process.env.BIU_ONLINE
     else process.env.BIU_ONLINE = previous

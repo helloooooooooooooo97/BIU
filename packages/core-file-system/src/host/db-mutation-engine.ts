@@ -879,13 +879,20 @@ export class DatabaseMutationEngine {
       await this.host.ctx.get('contentTurns')?.recordDelete(`${spec.path}/${row.id}`, title, rec)
     }
     if (!hard) {
+      const detachedRows =
+        spec.path === PLUGINS_COLLECTION_PATH ? matched.filter((row) => row.detached === true) : []
+      const detachedIdSet = new Set(detachedRows.map((row) => String(row.id)))
+      const normalIds = ids.filter((id) => !detachedIdSet.has(id))
+      if (detachedRows.length) {
+        await spec.remove({ ids: detachedRows.map((row) => String(row.id)) })
+      }
       const at = Date.now()
       const collab = spec.path === PLUGINS_COLLECTION_PATH ? this.host.collabStore() : undefined
       const actor = spec.path === PLUGINS_COLLECTION_PATH ? this.host.authorization()?.currentActor() : null
       const actorAccountId = actor?.accountId || currentAccountId()
       const actorWorkspaceId =
         actor?.workspaceId || currentRequestWorkspaceId() || String(collab?.activeWorkspaceId?.() ?? '').trim()
-      for (const id of ids) {
+      for (const id of normalIds) {
         this.host.tags.markDeleted(spec.path, id, at)
         this.host.shares.revokeRecord(spec.path, id)
         // 移入回收站时移除删除者本人的插件锁定安装记录，避免被 keepUserInstalledPlugin 立即复活；
@@ -900,7 +907,7 @@ export class DatabaseMutationEngine {
           collab.removeUserPluginInstall?.(actorAccountId, actorWorkspaceId, id)
         }
       }
-      if (ids.length >= 1 && ids.length <= 4) {
+      if (ids.length >= 1 && ids.length <= 4 && !detachedRows.length) {
         const rev = Date.now()
         for (const row of matched) {
           const id = String(row.id ?? '')
@@ -926,10 +933,10 @@ export class DatabaseMutationEngine {
           collection: spec.path,
           recordId: String(row.id ?? ''),
           recordTitle: title,
-          detail: '移入回收站',
+          detail: detachedIdSet.has(String(row.id ?? '')) ? '移除独立快照副本' : '移入回收站',
         })
       }
-      return { kind: 'deleted' as const, path: spec.path, ids, trash: true }
+      return { kind: 'deleted' as const, path: spec.path, ids, ...(normalIds.length ? { trash: true } : {}) }
     }
     await spec.remove({ ids })
     if (isEditorContentSpec(spec)) {

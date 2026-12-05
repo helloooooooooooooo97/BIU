@@ -53,7 +53,7 @@ export function actionIcon(id: string, opts?: { fallback?: boolean; className?: 
   if (id === 'start' || id === 'play' || id === 'run' || id === 'open' || id === 'enable') return <PlayIcon aria-hidden className={cls} />
   if (id === 'stop' || id === 'close' || id === 'pause' || id === 'disable') return <StopIcon aria-hidden className={cls} />
   if (id === 'pack') return <ArchiveBoxArrowDownIcon aria-hidden className={cls} />
-  if (id === 'uninstall' || id === 'delete' || id === 'remove' || id === 'trash') return <TrashIcon aria-hidden className={cls} />
+  if (id === 'uninstall' || id === 'uninstall_mine' || id === 'delete' || id === 'remove' || id === 'trash') return <TrashIcon aria-hidden className={cls} />
   if (id === 'edit') return <PencilSquareIcon aria-hidden className={cls} />
   if (id === 'rename') return <SparklesIcon aria-hidden className={cls} />
   if (id === 'refresh') return <ArrowPathIcon aria-hidden className={cls} />
