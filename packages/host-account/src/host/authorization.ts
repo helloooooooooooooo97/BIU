@@ -222,6 +222,7 @@ export class AuthorizationService {
     now = Date.now(),
   ) {
     setActorScopeRow(this.db, workspaceId, actorType, actorId, issuerId, scope, now)
+    this.invalidateWorkspace(workspaceId)
   }
 
   getActorScope(
@@ -234,10 +235,12 @@ export class AuthorizationService {
 
   revokeActorScope(workspaceId: string, actorType: 'agent' | 'mcp' | 'public-link', actorId: string, now = Date.now()) {
     revokeActorScopeRow(this.db, workspaceId, actorType, actorId, now)
+    this.invalidateWorkspace(workspaceId)
   }
 
   revokeActorScopesByIssuer(workspaceId: string, issuerId: string, now = Date.now()) {
     revokeActorScopesByIssuerRow(this.db, workspaceId, issuerId, now)
+    this.invalidateWorkspace(workspaceId)
   }
 
   /** 列表扫描前把这一张表的策略/授权一次读进内存，避免每行一次 SQLite。 */
@@ -317,7 +320,7 @@ export class AuthorizationService {
     const accountId = actor.accountId
     if (!accountId) throw new Error('permission denied: UNAUTHENTICATED')
     if (insertResourcePolicy(this.db, accountId, resource, input, now)) {
-      this.grant(accountId, resource, 'account', accountId, 'owner', now, { skipInvalidate: true })
+      upsertRecordGrantRow(this.db, accountId, resource, 'account', accountId, 'owner', now)
       if (!options.skipInvalidate) {
         this.dropScans(resource.workspaceId, resource.collection, resource.recordId)
       }
@@ -333,11 +336,15 @@ export class AuthorizationService {
     now = Date.now(),
     options: { skipInvalidate?: boolean } = {},
   ) {
-    const actor: Actor = { type: 'account', accountId: actorId, workspaceId: resource.workspaceId }
+    const active = this.currentActor()
+    const actor: Actor =
+      active && (active.type === 'agent' || active.type === 'mcp') && active.accountId === actorId
+        ? active
+        : { type: 'account', accountId: actorId, workspaceId: resource.workspaceId }
     const decision = this.authorize(actor, 'resource:manage-permissions', resource)
     const policy = this.policy(resource)
     const isOwner = Boolean(policy && policy.owner_account_id === actorId)
-    if (policy && !isOwner && !decision.allowed) {
+    if (policy && !decision.allowed) {
       throw new Error('permission denied: INSUFFICIENT_PERMISSION')
     }
     // 原则 1（防自锁）：非创建者不能修改自己在当前记录上的直接授权，避免误降级把自己锁在门外
@@ -354,7 +361,7 @@ export class AuthorizationService {
     }
     // 原则 3（禁止角色放大）：授权人不能授予高于自己有效角色的权限（例如 manager 不能授出 owner）
     if (policy) {
-      const actorRole: ResourceRole = isOwner ? 'owner' : (decision.allowed ? decision.effectiveRole : 'viewer')
+      const actorRole: ResourceRole = decision.allowed ? decision.effectiveRole : 'viewer'
       if (ROLE_RANK[role] > ROLE_RANK[actorRole]) {
         throw new Error('permission denied: CANNOT_EXCEED_OWN_ROLE')
       }
@@ -487,14 +494,14 @@ export class AuthorizationService {
 
   /** 切换单条记录的父子继承模式（inherit 继承上级 / custom 独立设置，保留 parent_record_id 便于随时切回）。 */
   setInheritanceMode(actor: Actor, resource: RecordResourceRef, mode: 'inherit' | 'custom') {
-    if (actor.type === 'public-link') throw new Error('permission denied: UNAUTHENTICATED')
+    if (actor.type === 'public-link' || !actor.accountId) throw new Error('permission denied: UNAUTHENTICATED')
+    if (actor.workspaceId !== resource.workspaceId) throw new Error('permission denied: WRONG_WORKSPACE')
     const decision = this.authorize(actor, 'resource:manage-permissions', resource)
-    const policy = this.policy(resource)
-    if (!policy) throw new Error('unknown resource')
-    const isOwner = policy.owner_account_id === actor.accountId
-    if (!isOwner && !decision.allowed) {
+    if (!decision.allowed) {
       throw new Error('permission denied: INSUFFICIENT_PERMISSION')
     }
+    const policy = this.policy(resource)
+    if (!policy) throw new Error('unknown resource')
     if (mode === 'inherit') {
       if (!policy.parent_record_id) throw new Error('这条内容没有上级记录')
       this.db

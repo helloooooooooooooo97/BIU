@@ -515,6 +515,50 @@ describe('ACL cache-key collision isolation (RoomFloor & ActorScope)', () => {
           'scoped MCP credential restricted to /tasks must never receive cached /pages records',
         )
       }
+
+      // 4. A3: Allowing /pages for cred-2, priming list, then revoking scope immediately invalidates caches
+      collab.authorization.setActorScope(ws.id, 'mcp', 'cred-2', ada.id, {
+        allowedCollections: ['/pages'],
+        maxRole: 'viewer',
+      })
+      const allowedMcpList = await runWithAccount(ada.id, () =>
+        runWithRequestWorkspace(ws.id, () =>
+          runWithActorContext(
+            {
+              type: 'mcp',
+              actorId: 'cred-2',
+              delegatedBy: ada.id,
+            },
+            () => db.list('/pages'),
+          ),
+        ),
+      )
+      assert.equal(allowedMcpList.kind, 'collection')
+      if (allowedMcpList.kind === 'collection') {
+        assert.deepEqual(allowedMcpList.items.map((r) => r.id).sort(), ['ada-secret', 'ws-page'])
+      }
+
+      collab.authorization.revokeActorScope(ws.id, 'mcp', 'cred-2')
+      const revokedMcpList = await runWithAccount(ada.id, () =>
+        runWithRequestWorkspace(ws.id, () =>
+          runWithActorContext(
+            {
+              type: 'mcp',
+              actorId: 'cred-2',
+              delegatedBy: ada.id,
+            },
+            () => db.list('/pages'),
+          ),
+        ),
+      )
+      assert.equal(revokedMcpList.kind, 'collection')
+      if (revokedMcpList.kind === 'collection') {
+        assert.deepEqual(
+          revokedMcpList.items.map((r) => r.id),
+          [],
+          'revoking MCP actor scope must immediately invalidate cached list visibility',
+        )
+      }
     } finally {
       await ctx.fiber.dispose()
       sqlite.close()

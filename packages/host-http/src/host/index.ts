@@ -423,6 +423,18 @@ export class HttpService extends Service {
           route.send(401, { error: '需要登录并指定空间' })
           return
         }
+        const { token } = extractRequestTokens(route.req)
+        const accountStore = getAccountPort(this.ctx)?.store as
+          | { sessionIdByToken?: (token: string) => string | null }
+          | undefined
+        const sessionId =
+          token && typeof accountStore?.sessionIdByToken === 'function'
+            ? (accountStore.sessionIdByToken(token) ?? '')
+            : ''
+        if (sessionId) {
+          route.send(200, signAssetTicket({ accountId, workspaceId, sessionId }))
+          return
+        }
         const blob = getBlobPort(this.ctx)
         route.send(200, blob ? blob.signAssetTicket({ accountId, workspaceId }) : signAssetTicket({ accountId, workspaceId }))
       },

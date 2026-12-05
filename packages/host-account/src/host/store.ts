@@ -316,6 +316,14 @@ export class CollabStore {
     return this.auth.accountByToken(token, now)
   }
 
+  sessionIdByToken(token: string, now = Date.now()): string | null {
+    return this.auth.sessionIdByToken(token, now)
+  }
+
+  isSessionActive(accountId: string, sessionId: string, now = Date.now()): boolean {
+    return this.auth.isSessionActive(accountId, sessionId, now)
+  }
+
   activeLocalActor(requestedWorkspaceId = '', now = Date.now()): { accountId: string; workspaceId: string } | null {
     return this.auth.activeLocalActor(requestedWorkspaceId, now)
   }

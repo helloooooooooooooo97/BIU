@@ -9,6 +9,7 @@ export type AssetTicket = {
   ws: string
   exp: number
   sig: string
+  sid?: string
 }
 
 let fallbackProcessSecret: Buffer | null = null
@@ -43,9 +44,16 @@ function computeSignature(uid: string, ws: string, exp: number): string {
     .digest('base64url')
 }
 
+function computeSessionSignature(uid: string, ws: string, exp: number, sid: string): string {
+  return createHmac('sha256', signingSecret())
+    .update(`biu-asset-v2\n${uid}\n${ws}\n${exp}\n${sid}`)
+    .digest('base64url')
+}
+
 export function signAssetTicket(input: {
   accountId: string
   workspaceId: string
+  sessionId?: string
   ttlMs?: number
   now?: number
 }): AssetTicket {
@@ -55,6 +63,12 @@ export function signAssetTicket(input: {
   const now = input.now ?? Date.now()
   const ttl = Math.max(1_000, Math.min(input.ttlMs ?? DEFAULT_ASSET_TICKET_TTL_MS, MAX_ASSET_TICKET_TTL_MS))
   const exp = now + ttl
+  const sid = String(input.sessionId ?? '').trim()
+  if (sid) {
+    const sidPart = Buffer.from(sid, 'utf8').toString('base64url')
+    const mac = computeSessionSignature(uid, ws, exp, sid)
+    return { uid, ws, exp, sig: `v2.${sidPart}.${mac}`, sid }
+  }
   const sig = computeSignature(uid, ws, exp)
   return { uid, ws, exp, sig }
 }
@@ -62,7 +76,7 @@ export function signAssetTicket(input: {
 export function verifyAssetTicket(
   query: URLSearchParams,
   now = Date.now(),
-): { accountId: string; workspaceId: string } | null {
+): { accountId: string; workspaceId: string; sessionId?: string } | null {
   const uid = String(query.get('uid') ?? '').trim()
   const ws = String(query.get('ws') ?? '').trim()
   const expRaw = String(query.get('exp') ?? '').trim()
@@ -70,6 +84,19 @@ export function verifyAssetTicket(
   if (!uid || !ws || !expRaw || !sig) return null
   const exp = Number(expRaw)
   if (!Number.isFinite(exp) || exp <= now) return null
+  if (sig.startsWith('v2.')) {
+    const parts = sig.split('.')
+    if (parts.length !== 3 || !parts[1] || !parts[2]) return null
+    const sid = Buffer.from(parts[1], 'base64url').toString('utf8')
+    if (!sid || Buffer.from(sid, 'utf8').toString('base64url') !== parts[1]) return null
+    const querySid = String(query.get('sid') ?? '').trim()
+    if (querySid && querySid !== sid) return null
+    const expectedMac = computeSessionSignature(uid, ws, exp, sid)
+    const a = Buffer.from(parts[2], 'utf8')
+    const b = Buffer.from(expectedMac, 'utf8')
+    if (a.length !== b.length || !timingSafeEqual(a, b)) return null
+    return { accountId: uid, workspaceId: ws, sessionId: sid }
+  }
   const expected = computeSignature(uid, ws, exp)
   const a = Buffer.from(sig, 'utf8')
   const b = Buffer.from(expected, 'utf8')

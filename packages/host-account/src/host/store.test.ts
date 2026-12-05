@@ -909,3 +909,120 @@ test('accountByToken throttles and batches last_seen_at writes across 60s window
   assert.equal(collab.flushLastSeenUpdates(), 1)
   assert.equal(readLastSeen(), t0 + 60_000)
 })
+
+test('A2: workspace owner transfer rejects external/guest members and guards owner against cleanupExternalMembership & addMember downgrade', () => {
+  const collab = store()
+  const ada = collab.register('Ada', Date.now(), 'secret1', 'a2-ada@example.com')
+  const bob = collab.register('Bob', Date.now(), 'secret1', 'a2-bob@example.com')
+  const cara = collab.register('Cara', Date.now(), 'secret1', 'a2-cara@example.com')
+  const ws = collab.createWorkspace(ada.id, 'Owner Invariant Space')
+  collab.setActive(ada.id, ws.id)
+  collab.attachAs(ws.id, '/pages', 'p1', ada.id, { accessMode: 'private' })
+
+  // Share p1 externally with Bob -> workspace_members gets (ws, bob, role='member', member_kind='external')
+  collab.shareWithEmail(ada.id, '/pages', 'p1', bob.email, 'viewer', 'external')
+  const db = (collab as unknown as { db: import('node:sqlite').DatabaseSync }).db
+  const bobRow = db
+    .prepare('SELECT role, member_kind FROM workspace_members WHERE workspace_id = ? AND account_id = ?')
+    .get(ws.id, bob.id) as { role: string; member_kind: string }
+  assert.deepEqual({ ...bobRow }, { role: 'member', member_kind: 'external' })
+
+  // 1. Transferring ownership to an external collaborator MUST be rejected
+  assert.throws(() => collab.updateMemberRole(ada.id, ws.id, bob.id, 'owner'), /正式成员/)
+  assert.equal(collab.workspaceOwnerId(ws.id), ada.id)
+
+  // 2. Even if legacy/corrupted data had an external owner row, cleanupExternalMembership & addMember NEVER delete or downgrade role='owner'
+  collab.addMember(ada.id, ws.id, cara.id)
+  collab.updateMemberRole(ada.id, ws.id, cara.id, 'admin')
+  db.prepare(`UPDATE workspace_members SET member_kind = 'external' WHERE workspace_id = ? AND account_id = ?`).run(
+    ws.id,
+    ada.id,
+  )
+  ;(collab as unknown as { workspaces: { cleanupExternalMembership: (w: string, a: string) => void } }).workspaces.cleanupExternalMembership(
+    ws.id,
+    ada.id,
+  )
+  const afterCleanup = db
+    .prepare('SELECT role, member_kind FROM workspace_members WHERE workspace_id = ? AND account_id = ?')
+    .get(ws.id, ada.id) as { role: string; member_kind: string } | undefined
+  assert.equal(afterCleanup?.role, 'owner')
+
+  collab.addMember(cara.id, ws.id, ada.id)
+  const afterAddMember = db
+    .prepare('SELECT role, member_kind FROM workspace_members WHERE workspace_id = ? AND account_id = ?')
+    .get(ws.id, ada.id) as { role: string; member_kind: string }
+  assert.deepEqual({ ...afterAddMember }, { role: 'owner', member_kind: 'member' })
+
+  // 3. Transferring ownership to full member Cara succeeds and keeps single owner with member_kind='member'
+  collab.updateMemberRole(ada.id, ws.id, cara.id, 'owner')
+  const owners = db
+    .prepare(`SELECT account_id, member_kind FROM workspace_members WHERE workspace_id = ? AND role = 'owner'`)
+    .all(ws.id) as Array<{ account_id: string; member_kind: string }>
+  assert.deepEqual(
+    owners.map((r) => ({ ...r })),
+    [{ account_id: cara.id, member_kind: 'member' }],
+  )
+  assert.equal(collab.workspaceOwnerId(ws.id), cara.id)
+})
+
+test('A5-ACL: recordAccess filters out unreadable private ancestors so collaborators/emails are never leaked', () => {
+  const collab = store()
+  const alice = collab.register('Alice', Date.now(), 'secret1', 'a5-alice@example.com')
+  const bob = collab.register('Bob', Date.now(), 'secret1', 'a5-bob@example.com')
+  const carol = collab.register('Carol', Date.now(), 'secret1', 'a5-carol@example.com')
+  const ws = collab.createWorkspace(alice.id, 'Ancestor Privacy Space')
+  collab.addMemberByEmail(alice.id, ws.id, bob.email)
+  collab.addMemberByEmail(alice.id, ws.id, carol.email)
+  collab.setActive(alice.id, ws.id)
+
+  // Alice owns private p_secret shared only with Carol
+  collab.attachAs(ws.id, '/pages', 'p_secret', alice.id, { accessMode: 'private' })
+  collab.shareWithEmail(alice.id, '/pages', 'p_secret', carol.email, 'viewer', 'internal')
+
+  // Bob has a child record whose parent points to p_secret
+  collab.attachAs(ws.id, '/pages', 'c_bob', bob.id, {
+    accessMode: 'inherit',
+    parentCollection: '/pages',
+    parentRecordId: 'p_secret',
+  })
+
+  // Bob cannot read p_secret -> recordAccess MUST NOT expose p_secret's owner, Carol's email, or access rows
+  const bobAccess = collab.recordAccess(bob.id, '/pages', 'c_bob')
+  assert.deepEqual(bobAccess.inheritance.ancestors, [])
+  assert.equal(JSON.stringify(bobAccess).includes('a5-carol@example.com'), false)
+
+  // Alice CAN read p_secret (and inherits access to c_bob) -> sees p_secret in ancestors
+  const aliceAccess = collab.recordAccess(alice.id, '/pages', 'c_bob')
+  assert.equal(aliceAccess.inheritance.ancestors.length, 1)
+  assert.equal(aliceAccess.inheritance.ancestors[0]?.recordId, 'p_secret')
+  assert.equal(aliceAccess.inheritance.ancestors[0]?.people.some((p) => p.email === 'a5-carol@example.com'), true)
+})
+
+test('A7: CollabStore.sessionIdByToken and isSessionActive reflect logout, revokeSession, and password change immediately', () => {
+  const collab = store()
+  const alice = collab.register('Alice', Date.now(), 'old-secret-1', 'a7-alice@example.com')
+  const ses1 = collab.login('a7-alice@example.com', 'old-secret-1', 'laptop')
+  const ses2 = collab.login('a7-alice@example.com', 'old-secret-1', 'phone')
+
+  const sid1 = collab.sessionIdByToken(ses1.token)
+  const sid2 = collab.sessionIdByToken(ses2.token)
+  assert.ok(sid1)
+  assert.ok(sid2)
+  assert.notEqual(sid1, sid2)
+  assert.equal(collab.isSessionActive(alice.id, sid1), true)
+  assert.equal(collab.isSessionActive(alice.id, sid2), true)
+
+  // Logging out ses1 immediately invalidates sid1 while keeping sid2 active
+  collab.revokeSession(ses1.token)
+  assert.equal(collab.sessionIdByToken(ses1.token), null)
+  assert.equal(collab.isSessionActive(alice.id, sid1), false)
+  assert.equal(collab.isSessionActive(alice.id, sid2), true)
+
+  // Changing password from a new session revokes ses2 immediately
+  const ses3 = collab.login('a7-alice@example.com', 'old-secret-1', 'tablet')
+  const sid3 = collab.sessionIdByToken(ses3.token)
+  assert.ok(sid3)
+  collab.changePassword(alice.id, 'old-secret-1', 'new-secret-2', ses3.token)
+  assert.equal(collab.isSessionActive(alice.id, sid2), false)
+  assert.equal(collab.isSessionActive(alice.id, sid3), true)
+})

@@ -96,4 +96,51 @@ describe('HMAC short-lived asset tickets', () => {
       else process.env.BIU_ONLINE = prevOnline
     }
   })
+
+  it('A7: signs and verifies session-bound v2 tickets inside sig and rejects tampered sessionId', () => {
+    const now = 1_800_000_000_000
+    const ticket = signAssetTicket({
+      accountId: 'acc_1',
+      workspaceId: 'ws_1',
+      sessionId: 'ses_abc123',
+      ttlMs: 60_000,
+      now,
+    })
+    assert.ok(ticket.sig.startsWith('v2.'))
+    assert.equal(ticket.sid, 'ses_abc123')
+
+    // Forwarded with only uid, ws, exp, sig (matching browser workspace-transport.ts format)
+    const query = new URLSearchParams({
+      uid: ticket.uid,
+      ws: ticket.ws,
+      exp: String(ticket.exp),
+      sig: ticket.sig,
+    })
+    assert.deepEqual(verifyAssetTicket(query, now + 10_000), {
+      accountId: 'acc_1',
+      workspaceId: 'ws_1',
+      sessionId: 'ses_abc123',
+    })
+
+    // Tampering with embedded sessionId fails verification
+    const parts = ticket.sig.split('.')
+    const forgedSid = Buffer.from('ses_other', 'utf8').toString('base64url')
+    const tamperedSig = new URLSearchParams({
+      uid: ticket.uid,
+      ws: ticket.ws,
+      exp: String(ticket.exp),
+      sig: `v2.${forgedSid}.${parts[2]}`,
+    })
+    assert.equal(verifyAssetTicket(tamperedSig, now + 10_000), null)
+
+    // Mismatched explicit sid query parameter fails verification
+    const mismatchedSid = new URLSearchParams({
+      uid: ticket.uid,
+      ws: ticket.ws,
+      exp: String(ticket.exp),
+      sig: ticket.sig,
+      sid: 'ses_other',
+    })
+    assert.equal(verifyAssetTicket(mismatchedSid, now + 10_000), null)
+  })
 })
