@@ -1,6 +1,7 @@
 import type { IncomingMessage } from 'node:http'
 import type { RealtimeBusPort } from '@biu/host-plugin-loader/ports'
 import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
+import { RateLimiterMemory, RateLimiterRes } from 'rate-limiter-flexible'
 
 const DEFAULT_WINDOW_MS = 60_000
 const DEFAULT_MAX_ATTEMPTS = 20
@@ -15,46 +16,174 @@ export interface RateLimitResult {
   retryAfterSec: number
 }
 
+export interface ConsumeRateLimitOptions {
+  now?: number
+  limit?: number
+  windowMs?: number
+  points?: number
+}
+
+interface RateLimiterMemoryWithStorage extends RateLimiterMemory {
+  _memoryStorage: {
+    incrby(key: string, value: number, durationSec: number): RateLimiterRes
+    delete(key: string): boolean
+    _storage: Map<string, { value: number; expiresAt: number | null }>
+  }
+}
+
+function withSyntheticNow<T>(now: number, fn: () => T): T {
+  const originalNow = Date.now
+  Date.now = () => now
+  try {
+    return fn()
+  } finally {
+    Date.now = originalNow
+  }
+}
+
+function toRetryAfterSec(msBeforeNext: number): number {
+  return Math.max(1, Math.ceil(msBeforeNext / 1000))
+}
+
+/**
+ * Process-local rate limiter backed by `rate-limiter-flexible` (`RateLimiterMemory`),
+ * with bounded LRU bucket eviction to prevent unbounded memory/timer growth under key floods.
+ */
 export class SlidingWindowLimiter {
-  private buckets = new Map<string, number[]>()
+  private readonly limiter: RateLimiterMemory
+  private readonly keyOrder = new Map<string, number>()
   private lastPruneAt = 0
 
   constructor(
     private readonly windowMs = DEFAULT_WINDOW_MS,
     private readonly maxAttempts = DEFAULT_MAX_ATTEMPTS,
-  ) {}
-
-  check(key: string, now = Date.now(), limit = this.maxAttempts): RateLimitResult {
-    if (limit <= 0) return { allowed: true, remaining: Number.POSITIVE_INFINITY, retryAfterSec: 0 }
-    const cutoff = now - this.windowMs
-    const prev = this.buckets.get(key)
-    const active = prev ? prev.filter((ts) => ts > cutoff) : []
-    if (active.length >= limit) {
-      this.buckets.set(key, active)
-      const oldest = active[0] ?? now
-      const retryAfterSec = Math.max(1, Math.ceil((oldest + this.windowMs - now) / 1000))
-      return { allowed: false, remaining: 0, retryAfterSec }
-    }
-    active.push(now)
-    this.buckets.delete(key)
-    this.buckets.set(key, active)
-    if (this.buckets.size > PRUNE_THRESHOLD && now - this.lastPruneAt >= PRUNE_INTERVAL_MS) {
-      this.prune(cutoff)
-      this.lastPruneAt = now
-    }
-    while (this.buckets.size > MAX_BUCKETS) {
-      const oldestKey = this.buckets.keys().next().value
-      if (oldestKey === undefined) break
-      this.buckets.delete(oldestKey)
-    }
-    return { allowed: true, remaining: Math.max(0, limit - active.length), retryAfterSec: 0 }
+    private readonly maxBuckets = MAX_BUCKETS,
+  ) {
+    this.limiter = new RateLimiterMemory({
+      points: Math.max(1, maxAttempts),
+      duration: Math.max(0.001, windowMs / 1000),
+      keyPrefix: '',
+    })
   }
 
-  private prune(cutoff: number) {
-    for (const [key, list] of this.buckets) {
-      const kept = list.filter((ts) => ts > cutoff)
-      if (kept.length === 0) this.buckets.delete(key)
-      else this.buckets.set(key, kept)
+  /** Number of tracked buckets currently held in memory. */
+  get size(): number {
+    return this.keyOrder.size
+  }
+
+  /**
+   * Synchronous rate-limit check/consume backed by the shared `RateLimiterMemory` store.
+   * Preserves deterministic `now` injection and per-call `limit` overrides.
+   */
+  check(key: string, now?: number, limit = this.maxAttempts, windowMs = this.windowMs): RateLimitResult {
+    if (limit <= 0) return { allowed: true, remaining: Number.POSITIVE_INFINITY, retryAfterSec: 0 }
+    const effectiveNow = now ?? Date.now()
+    const storage = (this.limiter as RateLimiterMemoryWithStorage)._memoryStorage
+    const rlKey = this.limiter.getKey(key)
+    const secDuration = Math.max(0.001, windowMs / 1000)
+    const res =
+      now !== undefined
+        ? withSyntheticNow(now, () => storage.incrby(rlKey, 1, secDuration))
+        : storage.incrby(rlKey, 1, secDuration)
+    const expiresAt = res.msBeforeNext > 0 ? effectiveNow + res.msBeforeNext : effectiveNow + windowMs
+    this.trackBucket(key, effectiveNow, expiresAt)
+    if (res.consumedPoints > limit) {
+      return {
+        allowed: false,
+        remaining: 0,
+        retryAfterSec: toRetryAfterSec(res.msBeforeNext),
+      }
+    }
+    return {
+      allowed: true,
+      remaining: Math.max(0, limit - res.consumedPoints),
+      retryAfterSec: 0,
+    }
+  }
+
+  /**
+   * Asynchronous consume delegating directly to `RateLimiterMemory.consume(...)`.
+   */
+  async consume(key: string, opts?: ConsumeRateLimitOptions): Promise<RateLimitResult> {
+    const limit = opts?.limit ?? this.maxAttempts
+    if (limit <= 0) return { allowed: true, remaining: Number.POSITIVE_INFINITY, retryAfterSec: 0 }
+    const windowMs = opts?.windowMs ?? this.windowMs
+    const points = opts?.points ?? 1
+    const explicitNow = opts?.now
+    const effectiveNow = explicitNow ?? Date.now()
+    const customDuration = Math.max(0.001, windowMs / 1000)
+    const prevPoints = this.limiter.points
+
+    const invoke = () => {
+      this.limiter.points = limit
+      try {
+        return this.limiter.consume(key, points, { customDuration })
+      } finally {
+        this.limiter.points = prevPoints
+      }
+    }
+
+    try {
+      const res = await (explicitNow !== undefined ? withSyntheticNow(explicitNow, invoke) : invoke())
+      const expiresAt = res.msBeforeNext > 0 ? effectiveNow + res.msBeforeNext : effectiveNow + windowMs
+      this.trackBucket(key, effectiveNow, expiresAt)
+      return {
+        allowed: true,
+        remaining: Math.max(0, res.remainingPoints),
+        retryAfterSec: 0,
+      }
+    } catch (error) {
+      if (error instanceof RateLimiterRes) {
+        const expiresAt = error.msBeforeNext > 0 ? effectiveNow + error.msBeforeNext : effectiveNow + windowMs
+        this.trackBucket(key, effectiveNow, expiresAt)
+        return {
+          allowed: false,
+          remaining: 0,
+          retryAfterSec: toRetryAfterSec(error.msBeforeNext),
+        }
+      }
+      throw error
+    }
+  }
+
+  /**
+   * Resets a single key's bucket (or all buckets when `key` is omitted) and clears
+   * underlying `RateLimiterMemory` expiration timers.
+   */
+  async reset(key?: string): Promise<void> {
+    if (key !== undefined) {
+      this.keyOrder.delete(key)
+      await this.limiter.delete(key)
+      return
+    }
+    const keys = [...this.keyOrder.keys()]
+    this.keyOrder.clear()
+    for (const k of keys) {
+      await this.limiter.delete(k)
+    }
+  }
+
+  private trackBucket(key: string, now: number, expiresAt: number): void {
+    this.keyOrder.delete(key)
+    this.keyOrder.set(key, expiresAt)
+    if (this.keyOrder.size > PRUNE_THRESHOLD && now - this.lastPruneAt >= PRUNE_INTERVAL_MS) {
+      this.prune(now)
+      this.lastPruneAt = now
+    }
+    while (this.keyOrder.size > this.maxBuckets) {
+      const oldestKey = this.keyOrder.keys().next().value
+      if (oldestKey === undefined) break
+      this.keyOrder.delete(oldestKey)
+      void this.limiter.delete(oldestKey)
+    }
+  }
+
+  private prune(now: number): void {
+    for (const [key, expiresAt] of this.keyOrder) {
+      if (expiresAt <= now) {
+        this.keyOrder.delete(key)
+        void this.limiter.delete(key)
+      }
     }
   }
 }
@@ -101,7 +230,7 @@ export function authRateLimitKey(
 
 /**
  * 优先委托给 `RealtimeBusPort.checkRateLimit`（支持多节点分布式限流）；
- * 仅在未挂载 `realtime` 驱动时回退到进程内 `SlidingWindowLimiter`。
+ * 仅在未挂载 `realtime` 驱动时回退到进程内 `SlidingWindowLimiter`（由 `RateLimiterMemory` 驱动）。
  */
 export async function checkDistributedRateLimit(
   realtime: Pick<RealtimeBusPort, 'checkRateLimit'> | undefined,
@@ -109,15 +238,22 @@ export async function checkDistributedRateLimit(
   key: string,
   opts: { windowMs?: number; maxAttempts: number; now?: number },
 ): Promise<RateLimitResult> {
-  const now = opts.now ?? Date.now()
   const windowMs = opts.windowMs ?? DEFAULT_WINDOW_MS
   if (opts.maxAttempts <= 0) {
     return { allowed: true, remaining: Number.POSITIVE_INFINITY, retryAfterSec: 0 }
   }
   if (realtime) {
-    return await realtime.checkRateLimit(key, { windowMs, maxAttempts: opts.maxAttempts, now })
+    return await realtime.checkRateLimit(key, {
+      windowMs,
+      maxAttempts: opts.maxAttempts,
+      now: opts.now ?? Date.now(),
+    })
   }
-  return fallback.check(key, now, opts.maxAttempts)
+  return await fallback.consume(key, {
+    now: opts.now,
+    limit: opts.maxAttempts,
+    windowMs,
+  })
 }
 
 /**
@@ -143,14 +279,13 @@ export async function checkAuthRateLimit(
     return { allowed: true, remaining: Number.POSITIVE_INFINITY, retryAfterSec: 0 }
   }
   const windowMs = opts.windowMs ?? DEFAULT_WINDOW_MS
-  const now = opts.now ?? Date.now()
   const ipMax = opts.ipMaxAttempts ?? authIpRateLimitMax(accountMax)
   if (ipMax > 0) {
     const ipResult = await checkDistributedRateLimit(
       realtime,
       fallback,
       authRateLimitKey(opts.action, opts.ip),
-      { windowMs, maxAttempts: ipMax, now },
+      { windowMs, maxAttempts: ipMax, now: opts.now },
     )
     if (!ipResult.allowed) return ipResult
   }
@@ -159,6 +294,6 @@ export async function checkAuthRateLimit(
     realtime,
     fallback,
     authRateLimitKey(opts.action, opts.ip, cleanId),
-    { windowMs, maxAttempts: accountMax, now },
+    { windowMs, maxAttempts: accountMax, now: opts.now },
   )
 }

@@ -113,3 +113,39 @@ test('checkAuthRateLimit allows 200 users behind one corporate NAT IP while bloc
   })
   assert.equal(ipFlood.allowed, false)
 })
+
+test('SlidingWindowLimiter supports async consume(), reset(), unlimited mode, and bounded bucket cap', async () => {
+  const limiter = new SlidingWindowLimiter(10_000, 2, 3)
+
+  // Async consume shares state with sync check and enforces limit
+  const c1 = await limiter.consume('acct:1', { now: 1000 })
+  assert.deepEqual(c1, { allowed: true, remaining: 1, retryAfterSec: 0 })
+  const c2 = limiter.check('acct:1', 2000)
+  assert.deepEqual(c2, { allowed: true, remaining: 0, retryAfterSec: 0 })
+  const c3 = await limiter.consume('acct:1', { now: 3000 })
+  assert.equal(c3.allowed, false)
+  assert.equal(c3.remaining, 0)
+  assert.equal(c3.retryAfterSec, 8)
+
+  // reset(key) clears only that key
+  await limiter.consume('acct:2', { now: 3000 })
+  await limiter.reset('acct:1')
+  assert.equal((await limiter.consume('acct:1', { now: 3500 })).allowed, true)
+  assert.equal(limiter.size, 2)
+
+  // Bucket cap evicts oldest keys to bound memory
+  await limiter.consume('acct:3', { now: 3600 })
+  await limiter.consume('acct:4', { now: 3700 })
+  assert.equal(limiter.size, 3)
+
+  // Unlimited mode (limit <= 0)
+  assert.deepEqual(await limiter.consume('acct:unlimited', { now: 3800, limit: 0 }), {
+    allowed: true,
+    remaining: Number.POSITIVE_INFINITY,
+    retryAfterSec: 0,
+  })
+
+  // reset() clears all buckets
+  await limiter.reset()
+  assert.equal(limiter.size, 0)
+})
