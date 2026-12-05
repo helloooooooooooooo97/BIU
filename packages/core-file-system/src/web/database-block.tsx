@@ -1,5 +1,5 @@
 import { apiFetch } from '@biu/biu-ui/api-client'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CollectionInfo, DbRecord } from '@biu/type-file-system'
 import { stampRowOpenTarget } from '../catalog-views.ts'
 import { normalizeCollectionPath } from '../paths.ts'
@@ -44,12 +44,9 @@ function resolvePageResourcePath(el: HTMLElement | null) {
   return rec ? `/pages/${rec}` : ''
 }
 
-function assetFileUrl(name: string, path: string, bust = false) {
-  const params = new URLSearchParams()
-  if (bust) params.set('t', String(Date.now()))
-  if (path) params.set('path', path)
-  const q = params.toString()
-  return `/api/db/file/${encodeURIComponent(name)}${q ? `?${q}` : ''}`
+function assetFileUrl(name: string, path: string) {
+  const q = path ? `?path=${encodeURIComponent(path)}` : ''
+  return `/api/db/file/${encodeURIComponent(name)}${q}`
 }
 
 async function readResponseEtag(res: Response) {
@@ -136,12 +133,7 @@ async function saveJsonAsset(
   return { ok: true, etag: (await readResponseEtag(res)) || etag, merged }
 }
 
-function loadBlockTables(): Promise<CollectionInfo[]> {
-  return loadRootCollections()
-}
-
-function defaultBlockView(collectionPath: string, legacyView?: unknown): SavedView {
-  const extra = legacyView && typeof legacyView === 'object' && !Array.isArray(legacyView) ? (legacyView as Partial<SavedView>) : {}
+function defaultBlockView(collectionPath: string): SavedView {
   return normalizeSavedView({
     id: 'default',
     name: collectionPath === DATA_COLLECTION_PATH ? '全部数据' : '全部',
@@ -152,7 +144,6 @@ function defaultBlockView(collectionPath: string, legacyView?: unknown): SavedVi
     columns: [],
     groupBy: '',
     pageSize: 20,
-    ...extra,
   })
 }
 
@@ -176,7 +167,7 @@ function parseBlockViews(raw: Record<string, unknown> | null | undefined, collec
       }),
     )
   if (!views.length) {
-    const fallback = defaultBlockView(collectionPath, source.view)
+    const fallback = defaultBlockView(collectionPath)
     return { views: [fallback], activeViewId: fallback.id }
   }
   const wantId = String(source.activeViewId ?? '').trim()
@@ -189,20 +180,13 @@ export function DatabaseBlockView({ data, update, writable, selected }: Database
   const rawPath = String(data.collection ?? DATA_COLLECTION_PATH).trim()
   const collectionPath = normalizeCollectionPath(rawPath) || DATA_COLLECTION_PATH
   const file = typeof data.file === 'string' ? data.file.trim() : ''
-  const hasInlineLegacy = Boolean(data.views !== undefined || data.view !== undefined || data.activeViewId !== undefined)
 
   const [tables, setTables] = useState<CollectionInfo[]>(() => peekRootCollections() ?? [])
   const [loadedViews, setLoadedViews] = useState<PersistedBlockViews | null>(() =>
-    !file ? parseBlockViews(data, collectionPath) : null,
+    !file ? parseBlockViews(null, collectionPath) : null,
   )
   const etagRef = useRef('')
   const saveQueueRef = useRef(Promise.resolve())
-  const fileRef = useRef(file)
-  useLayoutEffect(() => {
-    fileRef.current = file
-  })
-  const migratingRef = useRef(false)
-  const migratedFileRef = useRef('')
 
   useEffect(() => {
     const cached = peekRootCollections()
@@ -211,7 +195,7 @@ export function DatabaseBlockView({ data, update, writable, selected }: Database
       return
     }
     let alive = true
-    void loadBlockTables().then((listed) => {
+    void loadRootCollections().then((listed) => {
       if (alive && listed.length) setTables(listed)
     })
     return () => {
@@ -219,46 +203,13 @@ export function DatabaseBlockView({ data, update, writable, selected }: Database
     }
   }, [])
 
-  // Ensure the block always has a JSON asset file pointer; wait for PUT to finish BEFORE
-  // clearing inline views so the subsequent load effect cannot hit 404 and overwrite with defaults.
   useEffect(() => {
-    if (file || !writable || migratingRef.current) return
-    migratingRef.current = true
-    let alive = true
-    const created = newDatabaseBlockFile()
-    const seed = parseBlockViews(data, collectionPath)
-    setLoadedViews(seed)
-    const path = resolvePageResourcePath(rootRef.current)
-    saveQueueRef.current = saveQueueRef.current
-      .then(async () => {
-        const result = await saveJsonAsset(created, seed, '', path, collectionPath)
-        if (!alive) return
-        if (!result.ok) {
-          migratingRef.current = false
-          return
-        }
-        etagRef.current = result.etag
-        migratedFileRef.current = created
-        update({
-          file: created,
-          ...(hasInlineLegacy ? { views: undefined, activeViewId: undefined, view: undefined } : {}),
-        })
-      })
-      .catch(() => {
-        migratingRef.current = false
-      })
-    return () => {
-      alive = false
-    }
-  }, [collectionPath, data, file, hasInlineLegacy, update, writable])
+    if (!file && writable) update({ file: newDatabaseBlockFile() })
+  }, [file, update, writable])
 
   // Load persisted views from the JSON asset file.
   useEffect(() => {
     if (!file) return
-    if (migratedFileRef.current === file) {
-      migratedFileRef.current = ''
-      return
-    }
     let alive = true
     const path = resolvePageResourcePath(rootRef.current)
     void loadJsonAsset(file, path).then(async (loaded) => {
@@ -266,25 +217,19 @@ export function DatabaseBlockView({ data, update, writable, selected }: Database
       etagRef.current = loaded.etag
       if (loaded.data) {
         setLoadedViews(parseBlockViews(loaded.data, collectionPath))
-        if (hasInlineLegacy && writable) {
-          update({ views: undefined, activeViewId: undefined, view: undefined })
-        }
         return
       }
-      const fallback = parseBlockViews(hasInlineLegacy ? data : null, collectionPath)
+      const fallback = parseBlockViews(null, collectionPath)
       setLoadedViews(fallback)
       if (loaded.missing && writable) {
         const res = await saveJsonAsset(file, fallback, '', path, collectionPath).catch(() => ({ ok: false, etag: '' }))
         if (res.ok) etagRef.current = res.etag
       }
-      if (hasInlineLegacy && writable) {
-        update({ views: undefined, activeViewId: undefined, view: undefined })
-      }
     })
     return () => {
       alive = false
     }
-  }, [collectionPath, file]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [collectionPath, file, writable])
 
   const orderedTables = useMemo(() => {
     const { user, public: publicTables, system } = sortDataCollections(tables)
@@ -295,14 +240,12 @@ export function DatabaseBlockView({ data, update, writable, selected }: Database
 
   const handleViewsChange = useCallback(
     (nextViews: SavedView[], nextActiveViewId: string) => {
-      if (!writable) return
-      const targetFile = fileRef.current
-      if (!targetFile) return
+      if (!writable || !file) return
       const path = resolvePageResourcePath(rootRef.current)
       const payload: PersistedBlockViews = { views: nextViews, activeViewId: nextActiveViewId }
       saveQueueRef.current = saveQueueRef.current
         .then(async () => {
-          const result = await saveJsonAsset(targetFile, payload, etagRef.current, path, collectionPath)
+          const result = await saveJsonAsset(file, payload, etagRef.current, path, collectionPath)
           if (result.ok) {
             etagRef.current = result.etag
             if (result.merged) setLoadedViews(result.merged)
@@ -310,7 +253,7 @@ export function DatabaseBlockView({ data, update, writable, selected }: Database
         })
         .catch(() => undefined)
     },
-    [collectionPath, writable],
+    [collectionPath, file, writable],
   )
 
   const externalViews = useMemo(

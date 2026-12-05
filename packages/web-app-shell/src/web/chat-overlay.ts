@@ -1,6 +1,5 @@
 import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
 import { readStorageString, writeStorageString, writeStorageStringDeferred } from '@biu/biu-ui/client-storage'
-import { getSidebarPersist, SIDEBAR_PERSIST } from '@biu/web-session-view'
 
 /** 聊天列窄于此时自动弹出覆盖对话框（px）。不自动收回。 */
 export const CHAT_OVERLAY_ENTER = 420

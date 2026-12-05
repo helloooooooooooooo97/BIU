@@ -50,10 +50,10 @@ function bump() {
   catalogTick.set((v) => v + 1)
 }
 
-function readJson(key: string): Record<string, unknown> {
+function readSelectionStore(): Record<string, unknown> {
   if (typeof localStorage === 'undefined') return {}
   try {
-    const parsed = JSON.parse(readStorageString(key, { scope: 'workspace' }) || '{}') as unknown
+    const parsed = JSON.parse(readStorageString(SELECTION_KEY, { scope: 'workspace' }) || '{}') as unknown
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
     return parsed as Record<string, unknown>
   } catch {
@@ -61,39 +61,23 @@ function readJson(key: string): Record<string, unknown> {
   }
 }
 
-function stringMap(key: string) {
-  const out: Record<string, string> = {}
-  for (const [id, value] of Object.entries(readJson(key))) {
-    if (typeof value === 'string' && value.trim()) out[id] = value
-  }
-  return out
-}
-
-function migrateSelection(collectionPath: string, recordId: string) {
-  const path = normalizeCollectionPath(collectionPath)
-  const id = String(recordId ?? '').trim()
-  const layout = stringMap('biu.record.layout')[`${path}::${id}`]
-  return { activeLayoutId: layout ?? '', contentViewId: '', propViewId: '' }
-}
-
 function readPersistedSelection(collectionPath: string, recordId: string) {
-  const key = recordViewCatalogKey(collectionPath, recordId)
-  const raw = readJson(SELECTION_KEY)[key]
-  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-    const bag = raw as Record<string, unknown>
-    return {
-      activeLayoutId: String(bag.activeLayoutId ?? '').trim(),
-      contentViewId: String(bag.contentViewId ?? '').trim(),
-      propViewId: String(bag.propViewId ?? '').trim(),
-    }
+  const raw = readSelectionStore()[recordViewCatalogKey(collectionPath, recordId)]
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { activeLayoutId: '', contentViewId: '', propViewId: '' }
   }
-  return migrateSelection(collectionPath, recordId)
+  const bag = raw as Record<string, unknown>
+  return {
+    activeLayoutId: String(bag.activeLayoutId ?? '').trim(),
+    contentViewId: String(bag.contentViewId ?? '').trim(),
+    propViewId: String(bag.propViewId ?? '').trim(),
+  }
 }
 
 function persistSelection(collectionPath: string, recordId: string, catalog: RecordViewCatalog) {
   if (typeof localStorage === 'undefined') return
   const key = recordViewCatalogKey(collectionPath, recordId)
-  const all = readJson(SELECTION_KEY)
+  const all = readSelectionStore()
   all[key] = {
     activeLayoutId: catalog.activeLayoutId,
     contentViewId: catalog.contentViewId,
@@ -177,9 +161,7 @@ export function subscribeRecordViewCatalog(fn: () => void) {
 
 export function useRecordViewCatalog(collectionPath: string, recordId: string) {
   const version = catalogTick.useSnapshot()
-  return version >= 0
-    ? getRecordViewCatalog(collectionPath, recordId)
-    : ({ views: [], propViews: [] } as unknown as ReturnType<typeof getRecordViewCatalog>)
+  return version >= 0 ? getRecordViewCatalog(collectionPath, recordId) : EMPTY
 }
 
 export function emitViewCatalogChange(collectionPath: string, recordId: string) {

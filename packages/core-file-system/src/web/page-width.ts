@@ -10,7 +10,6 @@ export type PageWidth = 'max' | 'full'
 export { parsePagePrefs, type BodyScale, type PagePrefs }
 
 const KEY = 'fsdb.pagePrefs'
-const LEGACY_WIDTH_KEY = 'fsdb.pageWidth'
 
 /** 局域网和外部分享页的默认版式，不写入访问者自己的配置。 */
 export const SHARE_PAGE_PREFS: PagePrefs = {
@@ -24,10 +23,8 @@ export const SHARE_PAGE_PREFS: PagePrefs = {
 
 function readCachedPagePrefs(): PagePrefs {
   try {
-    const raw = readStorageString(KEY, { scope: 'workspace' }) ?? readStorageString(KEY)
-    if (raw) return parsePagePrefs(JSON.parse(raw) as unknown)
-    const legacy = readStorageString(LEGACY_WIDTH_KEY, { scope: 'workspace' }) ?? readStorageString(LEGACY_WIDTH_KEY)
-    return { ...DEFAULT_PAGE_PREFS, wide: legacy === 'full' }
+    const raw = readStorageString(KEY, { scope: 'workspace' })
+    return raw ? parsePagePrefs(JSON.parse(raw) as unknown) : { ...DEFAULT_PAGE_PREFS }
   } catch {
     return { ...DEFAULT_PAGE_PREFS }
   }
@@ -36,7 +33,6 @@ function readCachedPagePrefs(): PagePrefs {
 function writeCachedPagePrefs(next: PagePrefs) {
   try {
     writeStorageString(KEY, JSON.stringify(next), { scope: 'workspace' })
-    writeStorageString(LEGACY_WIDTH_KEY, next.wide ? 'full' : 'max', { scope: 'workspace' })
   } catch {
     /* ignore */
   }
