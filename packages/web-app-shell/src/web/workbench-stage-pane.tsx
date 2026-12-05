@@ -1,14 +1,13 @@
 import { memo, useSyncExternalStore, type ComponentType, type DragEvent, type ReactNode } from 'react'
 import { useStore } from 'zustand'
-import { Squares2X2Icon } from '@heroicons/react/16/solid'
-import { chromeIcon } from './chrome-icon.ts'
 import {
-  InspectorHomeCatalog,
   getInspectorPaneMenu,
   getInspectorPaneMenuVersion,
   subscribeInspectorPaneMenu,
 } from './data-bridge.ts'
-import { inspectorCollectionMeta, inspectorViewProps, slotTabId } from './inspector-panels.ts'
+import { inspectorViewProps, slotTabId } from './inspector-panels.ts'
+import type { SessionHint } from './shell-search.tsx'
+import { WorkbenchHome } from './workbench-home.tsx'
 import {
   WORKBENCH_CATALOG_TAB_ID,
   canDropTabOnLeafEdge,
@@ -175,6 +174,8 @@ export interface WorkbenchLeafStageProps {
   mountedSet: Set<string>
   homeOffers: WorkbenchTabMeta[]
   homeCatalogItems: WorkbenchHomeCatalogItem[]
+  sessions: SessionHint[]
+  onNavigate?: (to: string, opts?: { replace?: boolean }) => void
   renderSlot: (name: string) => ReactNode
   onPickOffer: (item: WorkbenchTabMeta, opts: { newTab?: boolean; split?: 'right' } | undefined, leafId: string) => void
 }
@@ -193,6 +194,8 @@ export const WorkbenchLeafStage = memo(function WorkbenchLeafStage({
   mountedSet,
   homeOffers,
   homeCatalogItems,
+  sessions,
+  onNavigate,
   renderSlot,
   onPickOffer,
 }: WorkbenchLeafStageProps) {
@@ -267,47 +270,13 @@ export const WorkbenchLeafStage = memo(function WorkbenchLeafStage({
         inert={leafExtraActive ? true : undefined}
       >
         {!leafExtraActive && homeOffers.length ? (
-          <InspectorHomeCatalog
-            items={homeCatalogItems}
-            onPick={(id, opts) => {
-              const hit = homeOffers.find((item) => item.id === id)
-              if (hit) onPickOffer(hit, opts, leaf.id)
-            }}
-            fallback={
-              <div className="inspector-empty-table-wrap">
-                <table className="inspector-empty-table" aria-label="数据目录">
-                  <thead>
-                    <tr>
-                      <th scope="col">数据项</th>
-                      <th scope="col">分类</th>
-                      <th scope="col">作用与说明</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {homeOffers.map((item) => {
-                      const meta = inspectorCollectionMeta(item.id, item.label, item.description)
-                      return (
-                        <tr
-                          key={item.id}
-                          className="inspector-empty-row"
-                          onClick={() => onPickOffer(item, undefined, leaf.id)}
-                          data-testid={`inspector-empty-${item.id}`}
-                        >
-                          <td className="inspector-empty-name">
-                            <span className="inspector-empty-name-in">
-                              {item.Icon ? <item.Icon {...chromeIcon} /> : <Squares2X2Icon {...chromeIcon} />}
-                              <span>{item.label}</span>
-                            </span>
-                          </td>
-                          <td className="inspector-empty-group">{meta.group}</td>
-                          <td className="inspector-empty-desc">{meta.description}</td>
-                        </tr>
-                      )
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            }
+          <WorkbenchHome
+            leafId={leaf.id}
+            homeOffers={homeOffers}
+            homeCatalogItems={homeCatalogItems}
+            sessions={sessions}
+            onNavigate={onNavigate}
+            onPickOffer={onPickOffer}
           />
         ) : null}
       </div>

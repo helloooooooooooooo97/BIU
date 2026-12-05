@@ -335,9 +335,10 @@ test('default empty inspector renders the 6 curated collections as a table with 
   )
   const catalog = view.getByTestId('inspector-catalog')
   expect(catalog.className).toContain('is-active')
-  const rows = [...catalog.querySelectorAll('tbody tr')]
-  expect(rows.map((tr) => tr.getAttribute('data-testid'))).toEqual([
+  const cards = [...catalog.querySelectorAll('[data-testid^="inspector-empty-database:"]')]
+  expect(cards.map((card) => card.getAttribute('data-testid'))).toEqual([
     'inspector-empty-database:/data',
+    'inspector-empty-database:/agents',
     'inspector-empty-database:/pages',
     'inspector-empty-database:/tags',
     'inspector-empty-database:/plugins',
