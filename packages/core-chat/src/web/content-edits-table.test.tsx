@@ -55,6 +55,38 @@ describe('addedJumpFromSnapshot', () => {
       text: '# 标题\n\n第一段\n\n第二段',
     })
   })
+
+  it('captures prefix, suffix, and before_text for a single edited region', () => {
+    expect(addedJumpFromSnapshot('# 标题\n\n旧段\n\n结尾', '# 标题\n\n新段\n\n结尾')).toEqual({
+      start_line: 3,
+      end_line: 3,
+      text: '新段',
+      before_text: '旧段',
+      prefix: '# 标题',
+      suffix: '结尾',
+    })
+  })
+
+  it('splits scattered edits into multiple hunks instead of spanning unchanged lines', () => {
+    const before = ['# 标题', '', '第一段旧', '', '中间未改', '', '第三段旧', '', '尾部'].join('\n')
+    const after = ['# 标题', '', '第一段新', '', '中间未改', '', '第三段新', '', '尾部'].join('\n')
+    expect(addedJumpFromSnapshot(before, after)).toEqual({
+      start_line: 3,
+      end_line: 7,
+      text: '第一段新',
+      hunks: [
+        { start_line: 3, end_line: 3, text: '第一段新', before_text: '第一段旧', prefix: '# 标题', suffix: '中间未改\n第三段新' },
+        { start_line: 7, end_line: 7, text: '第三段新', before_text: '第三段旧', prefix: '第一段新\n中间未改', suffix: '尾部' },
+      ],
+    })
+  })
+
+  it('falls back to nearest line on pure deletion', () => {
+    expect(addedJumpFromSnapshot('第一行\n删掉\n第三行', '第一行\n第三行')).toEqual({
+      start_line: 1,
+      end_line: 1,
+    })
+  })
 })
 
 describe('revealContentEdit', () => {
@@ -163,7 +195,7 @@ describe('ContentEditsTable', () => {
     expect(seen).toEqual([{ collection: '/pages', recordId: 'p4', unique: true }])
     await waitFor(() =>
       expect(jumps).toEqual([
-        { path: '/pages/p4', start_line: 1, end_line: 1, navigate: true, text: '你好\n' },
+        { path: '/pages/p4', start_line: 1, end_line: 1, navigate: true, text: '你好' },
       ]),
     )
     window.removeEventListener(INSPECTOR_REVEAL_EVENT, onReveal)

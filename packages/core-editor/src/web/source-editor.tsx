@@ -12,7 +12,7 @@ import { restorePageScroll } from './editor-scroll-pin.ts'
 import { findRanges, wrapFindIndex } from './find-ranges.ts'
 
 const findEffect = StateEffect.define<{ query: string; index: number }>()
-const agentEditEffect = StateEffect.define<{ from: number; to: number } | null>()
+const agentEditEffect = StateEffect.define<Array<{ from: number; to: number }> | null>()
 const findHit = Decoration.mark({ class: 'page-find-hit' })
 const findCurrent = Decoration.mark({ class: 'page-find-hit is-current' })
 const agentEditMark = Decoration.mark({ class: 'page-agent-edit' })
@@ -40,11 +40,17 @@ function applySourceAgentEdit(view: EditorView, raw: unknown) {
   const jump = parseContentJump(raw)
   if (!jump) return
   const doc = view.state.doc
-  const start = Math.min(Math.max(1, jump.start_line), doc.lines)
-  const endLine = Math.min(Math.max(start, jump.end_line ?? jump.start_line), doc.lines)
-  const from = doc.line(start).from
-  const to = doc.line(endLine).to
-  view.dispatch({ effects: agentEditEffect.of({ from, to }) })
+  const spans = jump.hunks?.length ? jump.hunks : [{ start_line: jump.start_line, end_line: jump.end_line }]
+  const ranges = spans
+    .map((span) => {
+      const start = Math.min(Math.max(1, span.start_line), doc.lines)
+      const endLine = Math.min(Math.max(start, span.end_line ?? span.start_line), doc.lines)
+      return { from: doc.line(start).from, to: doc.line(endLine).to }
+    })
+    .filter((range) => range.to > range.from)
+    .sort((a, b) => a.from - b.from || a.to - b.to)
+  if (!ranges.length) return
+  view.dispatch({ effects: agentEditEffect.of(ranges) })
   window.setTimeout(() => {
     view.dispatch({ effects: agentEditEffect.of(null) })
   }, 8000)
@@ -55,9 +61,10 @@ const agentEditField = StateField.define({
   update(value, tr) {
     for (const effect of tr.effects) {
       if (effect.is(agentEditEffect)) {
-        const range = effect.value
-        if (!range || range.to <= range.from) return Decoration.none
-        return Decoration.set([agentEditMark.range(range.from, range.to)])
+        const ranges = effect.value
+        if (!ranges?.length) return Decoration.none
+        const marks = ranges.filter((r) => r.to > r.from).map((r) => agentEditMark.range(r.from, r.to))
+        return marks.length ? Decoration.set(marks, true) : Decoration.none
       }
     }
     if (tr.docChanged) return value.map(tr.changes)

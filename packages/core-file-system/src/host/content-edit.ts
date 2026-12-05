@@ -1,3 +1,6 @@
+import { lineDiff } from '@biu/types/text-diff'
+import type { ContentJumpHunk } from '@biu/type-file-system'
+
 const DEFAULT_VIEW_WINDOW = 80
 
 export type ContentCommand =
@@ -121,7 +124,12 @@ function parseViewRange(viewRange: unknown, lineCount: number) {
   return { start, end: Math.min(end, Math.max(lineCount, 1)) }
 }
 
-type ContentLocus = { start_line: number; end_line: number; text?: string }
+type ContentLocus = {
+  start_line: number
+  end_line: number
+  text?: string
+  hunks?: ContentJumpHunk[]
+}
 
 export function lineAtOffset(text: string, offset: number) {
   if (offset <= 0) return 1
@@ -150,6 +158,61 @@ function withJumpText(next: string, locus: ContentLocus): ContentLocus {
     .filter(Boolean)
     .join('\n')
   return { ...locus, ...(text ? { text } : {}) }
+}
+
+function contextAroundLines(lines: readonly string[], startLine: number, endLine: number) {
+  const pre: string[] = []
+  for (let i = startLine - 2; i >= 0 && pre.length < 2; i -= 1) {
+    if (lines[i]?.trim()) pre.unshift(lines[i]!)
+  }
+  const suf: string[] = []
+  for (let i = endLine; i < lines.length && suf.length < 2; i += 1) {
+    if (lines[i]?.trim()) suf.push(lines[i]!)
+  }
+  return { prefix: pre.join('\n'), suffix: suf.join('\n') }
+}
+
+function writeDiffHunks(before: string, next: string): ContentJumpHunk[] {
+  const normBefore = before.replace(/\r\n?/g, '\n')
+  const normNext = next.replace(/\r\n?/g, '\n')
+  const nextLines = normNext ? normNext.split('\n') : []
+  const diff = lineDiff(normBefore, normNext)
+  const hunks: ContentJumpHunk[] = []
+  let i = 0
+  while (i < diff.length) {
+    if (diff[i]!.type === 'equal') {
+      i += 1
+      continue
+    }
+    const added: Array<{ line: number; text: string }> = []
+    const removed: string[] = []
+    while (i < diff.length && diff[i]!.type !== 'equal') {
+      const cur = diff[i]!
+      if (cur.type === 'add' && cur.newLine != null) added.push({ line: cur.newLine, text: cur.text })
+      else if (cur.type === 'remove') removed.push(cur.text)
+      i += 1
+    }
+    let firstIdx = 0
+    while (firstIdx < added.length && !added[firstIdx]!.text.trim()) firstIdx += 1
+    let lastIdx = added.length - 1
+    while (lastIdx >= firstIdx && !added[lastIdx]!.text.trim()) lastIdx -= 1
+    if (firstIdx <= lastIdx) {
+      const startLine = added[firstIdx]!.line
+      const endLine = added[lastIdx]!.line
+      const rawText = nextLines.slice(startLine - 1, endLine).join('\n')
+      const { prefix, suffix } = contextAroundLines(nextLines, startLine, endLine)
+      const beforeText = removed.join('\n').trim()
+      hunks.push({
+        start_line: startLine,
+        end_line: endLine,
+        ...(rawText.trim() ? { text: rawText } : {}),
+        ...(beforeText && beforeText.length <= 2000 ? { before_text: beforeText } : {}),
+        ...(prefix ? { prefix } : {}),
+        ...(suffix ? { suffix } : {}),
+      })
+    }
+  }
+  return hunks
 }
 
 function changedOffsets(before: string, after: string) {
@@ -197,6 +260,17 @@ export function mutationLocus(
     return withJumpText(next, { start_line, end_line: start_line + added.split('\n').length - 1 })
   }
   if (command === 'write') {
+    const hunks = before ? writeDiffHunks(before, next) : []
+    if (hunks.length > 1) {
+      const first = hunks[0]!
+      const last = hunks[hunks.length - 1]!
+      return {
+        start_line: first.start_line,
+        end_line: last.end_line,
+        ...(first.text ? { text: first.text } : {}),
+        hunks,
+      }
+    }
     const { start, end } = changedOffsets(before, next)
     return locusFromRange(next, start, end)
   }

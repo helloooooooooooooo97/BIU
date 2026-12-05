@@ -302,7 +302,14 @@ export async function executeEditContent(
     command,
     ok: true as const,
     ...(replaced != null ? { replaced } : {}),
-    ...(locus ? { start_line: locus.start_line, end_line: locus.end_line, ...(locus.text ? { text: locus.text } : {}) } : {}),
+    ...(locus
+      ? {
+          start_line: locus.start_line,
+          end_line: locus.end_line,
+          ...(locus.text ? { text: locus.text } : {}),
+          ...(locus.hunks?.length ? { hunks: locus.hunks } : {}),
+        }
+      : {}),
   }
 }
 
@@ -534,6 +541,13 @@ export async function executeEditDoc(
     storage: 'name' as const,
     command,
     ...(replaced != null ? { replaced } : {}),
-    ...(locus ? { start_line: locus.start_line, end_line: locus.end_line, ...(locus.text ? { text: locus.text } : {}) } : {}),
+    ...(locus
+      ? {
+          start_line: locus.start_line,
+          end_line: locus.end_line,
+          ...(locus.text ? { text: locus.text } : {}),
+          ...(locus.hunks?.length ? { hunks: locus.hunks } : {}),
+        }
+      : {}),
   }
 }

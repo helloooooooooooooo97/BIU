@@ -22,7 +22,7 @@ export type ResolvedCommentAnchor = {
 const CONTEXT_LEN = 32
 const SEP_POS = -1
 
-type IndexedDoc = {
+export type IndexedDoc = {
   /** Unified flat document text with '\n' between textblocks (W3C TextQuoteSelector model). */
   text: string
   /** ProseMirror doc position for each char index in `text`, or SEP_POS (-1) for block separators. */
@@ -125,7 +125,7 @@ function indexSingleBlock(topNode: PmNode, topPos: number, blockId: string): Ind
   return { text: chunks.join(''), posMap, blockMap }
 }
 
-function indexDoc(doc: PmNode): IndexedDoc {
+export function indexDoc(doc: PmNode): IndexedDoc {
   const cached = indexedDocCache.get(doc)
   if (cached) return cached
   const chunks: string[] = []
@@ -174,7 +174,7 @@ function indexDoc(doc: PmNode): IndexedDoc {
   return built
 }
 
-function charRangeToDocRange(indexed: IndexedDoc, start: number, end: number): { from: number; to: number; blockId: string } | null {
+export function charRangeToDocRange(indexed: IndexedDoc, start: number, end: number): { from: number; to: number; blockId: string } | null {
   let s = Math.max(0, start)
   const clampedEnd = Math.min(indexed.text.length, end)
   while (s < clampedEnd && indexed.posMap[s] === SEP_POS) s += 1
@@ -219,21 +219,21 @@ export function captureCommentAnchor(doc: PmNode, rawFrom: number, rawTo: number
   }
 }
 
-function commonSuffixLen(a: string, b: string) {
+export function commonSuffixLen(a: string, b: string) {
   const n = Math.min(a.length, b.length)
   let i = 0
   while (i < n && a[a.length - 1 - i] === b[b.length - 1 - i]) i += 1
   return i
 }
 
-function commonPrefixLen(a: string, b: string) {
+export function commonPrefixLen(a: string, b: string) {
   const n = Math.min(a.length, b.length)
   let i = 0
   while (i < n && a[i] === b[i]) i += 1
   return i
 }
 
-function allOccurrences(haystack: string, needle: string): number[] {
+export function allOccurrences(haystack: string, needle: string): number[] {
   if (!needle) return []
   const out: number[] = []
   let idx = haystack.indexOf(needle)
@@ -269,7 +269,7 @@ function bigrams(str: string): Map<string, number> {
   return map
 }
 
-function diceSimilarity(a: string, b: string): number {
+export function diceSimilarity(a: string, b: string): number {
   if (a === b) return 1
   if (!a || !b) return 0
   const ba = bigrams(a)
@@ -286,7 +286,7 @@ function diceSimilarity(a: string, b: string): number {
   return totalA + totalB > 0 ? (2 * inter) / (totalA + totalB) : 0
 }
 
-function fuzzyMatchInText(
+export function fuzzyMatchInText(
   text: string,
   anchor: CommentAnchor,
   minScore: number,

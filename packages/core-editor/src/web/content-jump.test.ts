@@ -7,8 +7,10 @@ import {
   applyContentJump,
   clearContentJump,
   consumeContentJump,
+  markdownToPlainText,
   peekContentJump,
   posRangeForJump,
+  posRangesForJump,
   rememberContentJump,
   snippetAtLine,
   stripMarkdownLine,
@@ -121,4 +123,216 @@ test('tryContentJump applies on every live editor before consuming', async () =>
   assert.equal(peekContentJump(), null)
   a.destroy()
   b.destroy()
+})
+
+test('applyContentJump highlights entire newly created markdown document with headings and bold', () => {
+  const md = [
+    '# 滕王阁序',
+    '',
+    '**唐·王勃**',
+    '',
+    '豫章故郡，洪都新府。星分翼轸，地接衡庐。',
+    '',
+    '时维九月，序属三秋。潦水尽而寒潭清，烟光凝而暮山紫。',
+    '',
+    '落霞与孤鹜齐飞，秋水共长天一色。',
+  ].join('\n')
+  const editor = editorOf(md)
+  applyContentJump(editor, md, {
+    path: '/pages/pg07',
+    start_line: 1,
+    end_line: 9,
+    text: md,
+  })
+  const marked = [...editor.view.dom.querySelectorAll('.page-agent-edit')]
+    .map((node) => node.textContent ?? '')
+    .join('\n')
+  assert.match(marked, /滕王阁序/)
+  assert.match(marked, /唐·王勃/)
+  assert.match(marked, /豫章故郡，洪都新府/)
+  assert.match(marked, /落霞与孤鹜齐飞，秋水共长天一色/)
+  editor.destroy()
+})
+
+test('markdownToPlainText and posRangesForJump handle rich markdown (links, marks, lists, quotes, code, tables)', () => {
+  const md = [
+    '# 概览',
+    '',
+    '参考 [官方文档](https://example.com) 中的 *关键说明* 与 ~~旧方案~~。',
+    '',
+    '> 引用段落含 **加粗** 和 `inlineCode`',
+    '',
+    '- 列表第一项',
+    '- 列表第二项',
+    '',
+    '| 列一 | 列二 |',
+    '| --- | --- |',
+    '| 值A | 值B |',
+  ].join('\n')
+  const editor = editorOf(md)
+  assert.match(markdownToPlainText(md, editor), /参考 官方文档 中的 关键说明 与 旧方案/)
+  const ranges = posRangesForJump(editor.state.doc, md, { path: '/pages/rich', start_line: 1, end_line: 12, text: md }, editor)
+  assert.equal(ranges.length, 1)
+  const text = editor.state.doc.textBetween(ranges[0]!.from, ranges[0]!.to, '\n')
+  assert.match(text, /概览/)
+  assert.match(text, /官方文档/)
+  assert.match(text, /值B/)
+  editor.destroy()
+})
+
+test('posRangesForJump disambiguates duplicate phrases using prefix, suffix, and line offset', () => {
+  const md = [
+    '# 报告',
+    '',
+    '阶段一',
+    '',
+    '状态：已完成',
+    '',
+    '阶段二',
+    '',
+    '状态：已完成',
+    '',
+    '阶段三',
+    '',
+    '状态：已完成',
+  ].join('\n')
+  const editor = editorOf(md)
+  const ranges = posRangesForJump(
+    editor.state.doc,
+    md,
+    {
+      path: '/pages/dup',
+      start_line: 13,
+      end_line: 13,
+      text: '状态：已完成',
+      prefix: '阶段三',
+    },
+    editor,
+  )
+  assert.equal(ranges.length, 1)
+  const beforeHit = editor.state.doc.textBetween(0, ranges[0]!.from, '\n')
+  assert.match(beforeHit, /阶段三/)
+  assert.equal(editor.state.doc.textBetween(ranges[0]!.from, ranges[0]!.to, '\n'), '状态：已完成')
+  editor.destroy()
+})
+
+test('applyContentJump highlights multiple scattered hunks without marking unchanged middle blocks', () => {
+  const md = [
+    '# 滕王阁序',
+    '',
+    '第一段已更新内容',
+    '',
+    '中间未改动的第二段',
+    '',
+    '中间未改动的第三段',
+    '',
+    '第四段也已更新内容',
+  ].join('\n')
+  const editor = editorOf(md)
+  applyContentJump(editor, md, {
+    path: '/pages/multi',
+    start_line: 3,
+    end_line: 9,
+    text: '第一段已更新内容',
+    hunks: [
+      { start_line: 3, end_line: 3, text: '第一段已更新内容', prefix: '# 滕王阁序', suffix: '中间未改动的第二段' },
+      { start_line: 9, end_line: 9, text: '第四段也已更新内容', prefix: '中间未改动的第三段' },
+    ],
+  })
+  const marked = [...editor.view.dom.querySelectorAll('.page-agent-edit')]
+    .map((node) => node.textContent ?? '')
+    .join('\n')
+  assert.match(marked, /第一段已更新内容/)
+  assert.match(marked, /第四段也已更新内容/)
+  assert.doesNotMatch(marked, /中间未改动的第二段/)
+  assert.doesNotMatch(marked, /中间未改动的第三段/)
+  editor.destroy()
+})
+
+test('posRangesForJump narrows intra-paragraph edits via before_text and keeps full span on format-only edits', () => {
+  const md = '豫章故郡，南昌新府。星分翼轸，地接衡庐。\n\n**唐·王勃**'
+  const editor = editorOf(md)
+
+  const narrowed = posRangesForJump(
+    editor.state.doc,
+    md,
+    {
+      path: '/pages/intra',
+      start_line: 1,
+      end_line: 1,
+      text: '豫章故郡，南昌新府。星分翼轸，地接衡庐。',
+      before_text: '豫章故郡，洪都新府。星分翼轸，地接衡庐。',
+    },
+    editor,
+  )
+  assert.equal(narrowed.length, 1)
+  assert.equal(editor.state.doc.textBetween(narrowed[0]!.from, narrowed[0]!.to, '\n'), '南昌')
+
+  const formattedOnly = posRangesForJump(
+    editor.state.doc,
+    md,
+    {
+      path: '/pages/intra',
+      start_line: 3,
+      end_line: 3,
+      text: '**唐·王勃**',
+      before_text: '唐·王勃',
+    },
+    editor,
+  )
+  assert.equal(formattedOnly.length, 1)
+  assert.equal(editor.state.doc.textBetween(formattedOnly[0]!.from, formattedOnly[0]!.to, '\n'), '唐·王勃')
+  editor.destroy()
+})
+
+test('posRangesForJump recovers span via head/tail anchors or prefix/suffix bracket after minor later edits', () => {
+  const currentMd = [
+    '# 滕王阁序',
+    '',
+    '豫章故郡，后来手工改过这里。',
+    '',
+    '落霞与孤鹜齐飞，秋水共长天一色。',
+  ].join('\n')
+  const editor = editorOf(currentMd)
+
+  // Long passage whose middle paragraph was later edited -> head/tail anchor still recovers full range
+  const longRanges = posRangesForJump(
+    editor.state.doc,
+    currentMd,
+    {
+      path: '/pages/recover',
+      start_line: 1,
+      end_line: 5,
+      text: '# 滕王阁序\n\n豫章故郡，洪都新府。\n\n落霞与孤鹜齐飞，秋水共长天一色。',
+    },
+    editor,
+  )
+  assert.equal(longRanges.length, 1)
+  const span = editor.state.doc.textBetween(longRanges[0]!.from, longRanges[0]!.to, '\n')
+  assert.match(span, /滕王阁序/)
+  assert.match(span, /落霞与孤鹜齐飞/)
+
+  // Single-sentence edit recovered via prefix/suffix bracket (comment-anchor style)
+  const bracketMd = '前文上下文定位锚点。这是后来被润色过的新句子。后文上下文定位锚点。'
+  const bracketEditor = editorOf(bracketMd)
+  const bracketRanges = posRangesForJump(
+    bracketEditor.state.doc,
+    bracketMd,
+    {
+      path: '/pages/bracket',
+      start_line: 1,
+      end_line: 1,
+      text: '这是润色前的句子。',
+      prefix: '前文上下文定位锚点。',
+      suffix: '后文上下文定位锚点。',
+    },
+    bracketEditor,
+  )
+  assert.equal(bracketRanges.length, 1)
+  assert.equal(
+    bracketEditor.state.doc.textBetween(bracketRanges[0]!.from, bracketRanges[0]!.to, '\n'),
+    '这是后来被润色过的新句子。',
+  )
+  editor.destroy()
+  bracketEditor.destroy()
 })
