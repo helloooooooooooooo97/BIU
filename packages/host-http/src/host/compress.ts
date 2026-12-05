@@ -8,6 +8,7 @@ import {
   gzip,
   gzipSync,
 } from 'node:zlib'
+import { LRUCache } from 'lru-cache'
 
 const brotliCompressAsync = promisify(brotliCompress)
 const gzipAsync = promisify(gzip)
@@ -17,9 +18,14 @@ const gunzipAsync = promisify(gunzip)
 export type HttpEncoding = 'br' | 'gzip'
 
 export const COMPRESS_MIN_BYTES = 1024
-const MAX_STATIC_COMPRESS_CACHE = 96
+export const MAX_STATIC_COMPRESS_CACHE = 512
+export const MAX_STATIC_COMPRESS_BYTES = 64 * 1024 * 1024
 
-const staticCompressCache = new Map<string, Buffer>()
+const staticCompressCache = new LRUCache<string, Buffer>({
+  max: MAX_STATIC_COMPRESS_CACHE,
+  maxSize: MAX_STATIC_COMPRESS_BYTES,
+  sizeCalculation: (buf) => Math.max(1, buf.byteLength),
+})
 const inFlightCompress = new Map<string, Promise<Buffer>>()
 
 /** 解析 Accept-Encoding，优先 br，其次 gzip；显式 q=0 的编码跳过。 */
@@ -90,11 +96,7 @@ export function mergeVaryHeader(
 
 export function getCachedCompressedPayload(cacheKey: string, encoding: HttpEncoding): Buffer | undefined {
   const fullKey = `${cacheKey}\0${encoding}`
-  const cached = staticCompressCache.get(fullKey)
-  if (!cached) return undefined
-  staticCompressCache.delete(fullKey)
-  staticCompressCache.set(fullKey, cached)
-  return cached
+  return staticCompressCache.get(fullKey)
 }
 
 export function clearStaticCompressCacheForTest() {
@@ -102,8 +104,13 @@ export function clearStaticCompressCacheForTest() {
   inFlightCompress.clear()
 }
 
-export function getStaticCompressCacheStats(): { size: number; maxSize: number } {
-  return { size: staticCompressCache.size, maxSize: MAX_STATIC_COMPRESS_CACHE }
+export function getStaticCompressCacheStats(): { size: number; maxSize: number; bytes: number; maxBytes: number } {
+  return {
+    size: staticCompressCache.size,
+    maxSize: MAX_STATIC_COMPRESS_CACHE,
+    bytes: staticCompressCache.calculatedSize,
+    maxBytes: MAX_STATIC_COMPRESS_BYTES,
+  }
 }
 
 export function compressPayload(
@@ -113,11 +120,7 @@ export function compressPayload(
 ): Buffer {
   if (opts.cacheKey) {
     const cached = staticCompressCache.get(opts.cacheKey)
-    if (cached) {
-      staticCompressCache.delete(opts.cacheKey)
-      staticCompressCache.set(opts.cacheKey, cached)
-      return cached
-    }
+    if (cached) return cached
   }
   const compressed =
     encoding === 'br'
@@ -128,11 +131,7 @@ export function compressPayload(
           },
         })
       : gzipSync(data, { level: 6 })
-  if (opts.cacheKey && compressed.length < data.length) {
-    if (staticCompressCache.size >= MAX_STATIC_COMPRESS_CACHE) {
-      const oldest = staticCompressCache.keys().next().value
-      if (oldest !== undefined) staticCompressCache.delete(oldest)
-    }
+  if (opts.cacheKey && compressed.length < data.length && compressed.byteLength <= MAX_STATIC_COMPRESS_BYTES) {
     staticCompressCache.set(opts.cacheKey, compressed)
   }
   return compressed
@@ -173,11 +172,7 @@ export async function compressPayloadAsync(
   const cacheKey = opts.cacheKey
   if (cacheKey) {
     const cached = staticCompressCache.get(cacheKey)
-    if (cached) {
-      staticCompressCache.delete(cacheKey)
-      staticCompressCache.set(cacheKey, cached)
-      return cached
-    }
+    if (cached) return cached
     const existing = inFlightCompress.get(cacheKey)
     if (existing) return existing
   }
@@ -191,11 +186,7 @@ export async function compressPayloadAsync(
             },
           })
         : await gzipAsync(data, { level: 5 })
-    if (cacheKey && compressed.length < data.length) {
-      if (staticCompressCache.size >= MAX_STATIC_COMPRESS_CACHE) {
-        const oldest = staticCompressCache.keys().next().value
-        if (oldest !== undefined) staticCompressCache.delete(oldest)
-      }
+    if (cacheKey && compressed.length < data.length && compressed.byteLength <= MAX_STATIC_COMPRESS_BYTES) {
       staticCompressCache.set(cacheKey, compressed)
     }
     return compressed

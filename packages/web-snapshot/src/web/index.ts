@@ -1,3 +1,4 @@
+import { get as idbGet, set as idbSet } from 'idb-keyval'
 import { isStorageAvailable, readAccountToken, readActiveWorkspaceId } from '@biu/biu-ui/storage'
 import { apiFetch } from '@biu/biu-ui/api-client'
 import { onAppEvent } from '@biu/biu-ui/app-events'
@@ -34,6 +35,33 @@ export interface Snapshot {
 }
 
 const empty: Snapshot = { seq: 0, plugins: [], collections: [] }
+const SNAPSHOT_IDB_PREFIX = 'biu:snapshot:v1:'
+const MAX_TRACKED_WS_CURSORS = 32
+
+async function readCachedSnapshot(scopeKey: string): Promise<Snapshot | null> {
+  if (typeof indexedDB === 'undefined' || !scopeKey) return null
+  try {
+    const stored = await idbGet<Partial<Snapshot>>(`${SNAPSHOT_IDB_PREFIX}${scopeKey}`)
+    if (!stored || !Array.isArray(stored.plugins)) return null
+    return {
+      seq: typeof stored.seq === 'number' ? stored.seq : 0,
+      plugins: stored.plugins,
+      collections: Array.isArray(stored.collections) ? stored.collections : [],
+    }
+  } catch {
+    return null
+  }
+}
+
+function writeCachedSnapshot(scopeKey: string, snapshot: Snapshot): void {
+  if (typeof indexedDB === 'undefined' || !scopeKey) return
+  if (!Array.isArray(snapshot.plugins) || snapshot.plugins.length === 0) return
+  void idbSet(`${SNAPSHOT_IDB_PREFIX}${scopeKey}`, {
+    seq: snapshot.seq ?? 0,
+    plugins: snapshot.plugins,
+    collections: Array.isArray(snapshot.collections) ? snapshot.collections : [],
+  }).catch(() => undefined)
+}
 
 function hasAccountToken() {
   if (!isStorageAvailable('local')) return true
@@ -76,10 +104,14 @@ export class SnapshotService extends Service {
   private bootGotSnapshot = false
   private lastEndpointKey = ''
   private endpointGen = 0
+  private liveSnapshotGen = -1
+  private acceptAnySeq = false
+  private hasConnectedOnce = false
+  private lastWsSeqByEndpoint = new Map<string, number>()
   private reconnectAttempt = 0
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private pluginsPullTimer: ReturnType<typeof setTimeout> | null = null
-  private inflightPull: Promise<void> | null = null
+  private inflightPull: Promise<boolean> | null = null
   private disposed = false
 
   constructor(ctx: Context) {
@@ -104,6 +136,7 @@ export class SnapshotService extends Service {
       }
       this.listeners.clear()
       this.messageHandlers.clear()
+      this.lastWsSeqByEndpoint.clear()
     }, 'snapshot.lifecycle')
     const ep = getWorkspaceEndpoint()
     this.lastEndpointKey = `${ep.mode}|${ep.origin}|${ep.workspaceId}`
@@ -112,13 +145,14 @@ export class SnapshotService extends Service {
       if (key === this.lastEndpointKey) return
       this.lastEndpointKey = key
       this.endpointGen += 1
+      this.acceptAnySeq = true
+      this.hasConnectedOnce = false
       this.inflightPull = null
       if (this.pluginsPullTimer !== null) {
         clearTimeout(this.pluginsPullTimer)
         this.pluginsPullTimer = null
       }
-      this.value = empty
-      for (const fn of this.listeners) fn()
+      // Keep the current snapshot mounted until cached IDB or live network data arrives to prevent UI flash.
       if (!this.booted) return
       this.authStopped = false
       this.bootGotSnapshot = false
@@ -129,6 +163,7 @@ export class SnapshotService extends Service {
       } catch {
         /* ignore */
       }
+      void this.hydrateFromIdb(this.endpointGen, this.currentScopeKey())
       void this.pull()
       this.connect()
     })
@@ -188,9 +223,68 @@ export class SnapshotService extends Service {
     }
   }
 
-  private replace(next: Partial<Snapshot>) {
-    if (typeof next.seq === 'number' && typeof this.value.seq === 'number' && next.seq < this.value.seq) return
-    this.value = { ...this.value, ...next }
+  private currentScopeKey(): string {
+    const ep = getWorkspaceEndpoint()
+    const ws = ep.workspaceId || readCurrentWorkspaceId()
+    return `${ep.mode}|${ep.origin}|${ws}`
+  }
+
+  private recordWsSeq(scopeKey: string, seq: number): void {
+    if (!Number.isFinite(seq) || seq <= 0) return
+    const prev = this.lastWsSeqByEndpoint.get(scopeKey) ?? 0
+    if (seq <= prev) return
+    if (!this.lastWsSeqByEndpoint.has(scopeKey) && this.lastWsSeqByEndpoint.size >= MAX_TRACKED_WS_CURSORS) {
+      for (const oldest of this.lastWsSeqByEndpoint.keys()) {
+        this.lastWsSeqByEndpoint.delete(oldest)
+        break
+      }
+    }
+    this.lastWsSeqByEndpoint.set(scopeKey, seq)
+  }
+
+  private emitReconnectEvent(reason: 'reconnect' | 'sync-reset', afterSeq?: number): void {
+    const detail = {
+      reason,
+      workspaceId: readCurrentWorkspaceId(),
+      ...(typeof afterSeq === 'number' && afterSeq > 0 ? { afterSeq } : {}),
+    }
+    this.dispatch('ws/reconnect', detail)
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(new CustomEvent('ws/reconnect', { detail }))
+    }
+  }
+
+  private async hydrateFromIdb(gen: number, scopeKey: string): Promise<void> {
+    if (isLandingPreview()) return
+    const cached = await readCachedSnapshot(scopeKey)
+    if (!cached || this.disposed || gen !== this.endpointGen || this.liveSnapshotGen === gen) return
+    this.value = cached
+    this.acceptAnySeq = true
+    for (const fn of this.listeners) fn()
+  }
+
+  private replace(next: Partial<Snapshot>, opts?: { fromLive?: boolean; gen?: number }) {
+    if (
+      !this.acceptAnySeq &&
+      typeof next.seq === 'number' &&
+      typeof this.value.seq === 'number' &&
+      next.seq < this.value.seq
+    ) {
+      return
+    }
+    const nextCollections = Array.isArray(next.collections)
+      ? next.collections
+      : Array.isArray(this.value.collections)
+        ? this.value.collections
+        : empty.collections
+    this.value = { ...this.value, ...next, collections: nextCollections }
+    if (opts?.fromLive !== false) {
+      this.acceptAnySeq = false
+      this.liveSnapshotGen = opts?.gen ?? this.endpointGen
+      if (!isLandingPreview()) {
+        writeCachedSnapshot(this.currentScopeKey(), this.value)
+      }
+    }
     for (const fn of this.listeners) fn()
   }
 
@@ -207,26 +301,29 @@ export class SnapshotService extends Service {
     }, jitterMs)
   }
 
-  private async pull() {
-    if (this.authStopped) return
+  private async pull(): Promise<boolean> {
+    if (this.authStopped || this.disposed) return false
     if (this.inflightPull) return this.inflightPull
     const gen = this.endpointGen
-    let task: Promise<void> | null = null
-    task = (async () => {
+    let task: Promise<boolean> | null = null
+    task = (async (): Promise<boolean> => {
       try {
         const res = await apiFetch('/api/snapshot', { headers: snapshotRequestHeaders() })
-        if (gen !== this.endpointGen) return
+        if (gen !== this.endpointGen || this.disposed) return false
         if (res.status === 401 || res.status === 403) {
           this.stopForAuth()
-          return
+          return false
         }
         if (res.ok) {
           const body = (await res.json()) as Partial<Snapshot>
-          if (gen !== this.endpointGen) return
-          this.replace(body)
+          if (gen !== this.endpointGen || this.disposed) return false
+          this.replace(body, { fromLive: true, gen })
+          return true
         }
+        return false
       } catch {
         /* 无 host 时控制台为空 */
+        return false
       } finally {
         if (this.inflightPull === task) this.inflightPull = null
       }
@@ -247,25 +344,22 @@ export class SnapshotService extends Service {
 
   private async boot() {
     const gen = this.endpointGen
+    const scopeKey = this.currentScopeKey()
+    // 0ms SWR hydration from IndexedDB + parallel /ws open + live /api/snapshot validation
+    void this.hydrateFromIdb(gen, scopeKey)
+    if (!this.authStopped && !this.disposed) {
+      this.connect()
+    }
     for (let i = 0; i < 30; i++) {
-      if (gen !== this.endpointGen) return
-      try {
-        const res = await apiFetch('/api/snapshot', { headers: snapshotRequestHeaders() })
-        if (gen !== this.endpointGen) return
-        if (res.status === 401 || res.status === 403) return
-        if (res.ok) {
-          const body = (await res.json()) as Partial<Snapshot>
-          if (gen !== this.endpointGen) return
-          this.replace(body)
-          this.bootGotSnapshot = true
-          break
-        }
-      } catch {
-        /* host 尚未就绪 */
+      if (gen !== this.endpointGen || this.disposed || this.authStopped) return
+      const ok = await this.pull()
+      if (ok) {
+        this.bootGotSnapshot = true
+        return
       }
+      if (this.authStopped || gen !== this.endpointGen || this.disposed) return
       await new Promise((resolve) => setTimeout(resolve, 100))
     }
-    if (gen === this.endpointGen && !this.authStopped) this.connect()
   }
 
   private connectSeq = 0
@@ -279,31 +373,61 @@ export class SnapshotService extends Service {
     const seq = ++this.connectSeq
     const preview = isLandingPreview()
     const workspaceId = preview ? '' : readCurrentWorkspaceId()
-    const query = preview ? '?landingPreview=1' : workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : ''
-    void resolveWorkspaceWsUrl(`/ws${query}`, { preview }).then((targetUrl) => {
+    const scopeKey = this.currentScopeKey()
+    const afterSeq = preview ? undefined : this.lastWsSeqByEndpoint.get(scopeKey)
+    const params = new URLSearchParams()
+    if (preview) {
+      params.set('landingPreview', '1')
+    } else {
+      if (workspaceId) params.set('workspaceId', workspaceId)
+      if (typeof afterSeq === 'number' && afterSeq > 0) params.set('afterSeq', String(afterSeq))
+    }
+    const qs = params.toString()
+    const wsPath = qs ? `/ws?${qs}` : '/ws'
+    void resolveWorkspaceWsUrl(wsPath, { preview }).then((targetUrl) => {
       if (this.disposed || seq !== this.connectSeq || this.authStopped) return
-      this.openSocket(targetUrl)
+      this.openSocket(targetUrl, scopeKey, afterSeq)
     })
   }
 
-  private openSocket(targetUrl: string) {
+  private openSocket(targetUrl: string, scopeKey: string, requestedAfterSeq?: number) {
     try {
       const ws = new WebSocket(targetUrl)
       this.socket = ws
       ws.onopen = () => {
+        if (this.socket !== ws) return
         this.reconnectAttempt = 0
-        if (this.bootGotSnapshot) {
+        const isInitialOpen = !this.hasConnectedOnce
+        this.hasConnectedOnce = true
+        if (isInitialOpen && (this.bootGotSnapshot || this.inflightPull)) {
           this.bootGotSnapshot = false
           return
         }
+        this.bootGotSnapshot = false
         void this.pull()
         const view = this.ctx.get('sessionView') as { onSocketReconnect?: () => void } | undefined
         view?.onSocketReconnect?.()
+        if (!isInitialOpen) {
+          this.emitReconnectEvent('reconnect', requestedAfterSeq)
+        }
       }
       ws.onmessage = (message) => {
         if (this.socket !== ws) return
-        const parsed = JSON.parse(message.data) as { type: string; payload: unknown }
-        if (parsed.type === 'snapshot') this.replace(parsed.payload as Snapshot)
+        const parsed = JSON.parse(message.data) as { type: string; payload?: unknown; seq?: number }
+        if (typeof parsed.seq === 'number') {
+          this.recordWsSeq(scopeKey, parsed.seq)
+        }
+        if (parsed.type === 'sync/reset') {
+          this.lastWsSeqByEndpoint.delete(scopeKey)
+          this.acceptAnySeq = true
+          void this.pull()
+          const view = this.ctx.get('sessionView') as { onSocketReconnect?: () => void } | undefined
+          view?.onSocketReconnect?.()
+          this.emitReconnectEvent('sync-reset')
+          this.dispatch(parsed.type, parsed.payload)
+          return
+        }
+        if (parsed.type === 'snapshot') this.replace(parsed.payload as Snapshot, { fromLive: true })
         if (parsed.type === 'plugins/changed') this.schedulePluginsPull()
         if (parsed.type === 'mascot') {
           const payload = parsed.payload as
