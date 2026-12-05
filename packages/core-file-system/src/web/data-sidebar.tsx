@@ -1,7 +1,11 @@
 import { writeStorageString } from '@biu/biu-ui/client-storage'
 import { emitAppEvent, onAppEvent, onAppEvents } from '@biu/biu-ui/app-events'
+import {
+  ensureShellAccountStore,
+  refreshShellAccountStore,
+  useShellAccountStore,
+} from '@biu/web-app-shell/account-api'
 import { invalidateViewerIdentityCache, loadViewerIdentity } from './authz-api.ts'
-import { apiFetch } from '@biu/biu-ui/api-client'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react'
 import { ChatCount } from '@biu/biu-ui/chat-count'
@@ -217,97 +221,94 @@ type CloudCreatorContext = {
   isExternal: boolean
 }
 
-const DEFAULT_CLOUD_CREATOR_CONTEXT: CloudCreatorContext = {
-  isCloud: false,
-  myAccountId: '',
-  myName: '',
-  myAvatar: '',
-  workspaceAvatar: '',
-  isExternal: false,
+type ViewerIdentitySnapshot = {
+  hostOnline: boolean
+  accountId: string
+  name: string
+  avatar: string
 }
 
-let cloudCreatorCache: CloudCreatorContext | null = null
-let cloudCreatorInflight: Promise<CloudCreatorContext> | null = null
-let cloudCreatorGen = 0
+const DEFAULT_VIEWER_IDENTITY: ViewerIdentitySnapshot = {
+  hostOnline: false,
+  accountId: '',
+  name: '',
+  avatar: '',
+}
+
+let viewerIdentityCache: ViewerIdentitySnapshot | null = null
+let viewerIdentityInflight: Promise<ViewerIdentitySnapshot> | null = null
+let viewerIdentityGen = 0
 
 registerWorkspaceCache('data-sidebar-cloud-creator', () => {
-  cloudCreatorGen += 1
-  cloudCreatorCache = null
-  cloudCreatorInflight = null
+  viewerIdentityGen += 1
+  viewerIdentityCache = null
+  viewerIdentityInflight = null
 })
 
-function loadCloudCreatorContext(fresh = false): Promise<CloudCreatorContext> {
+function loadViewerIdentityCached(fresh = false): Promise<ViewerIdentitySnapshot> {
   if (!fresh) {
-    if (cloudCreatorCache) return Promise.resolve(cloudCreatorCache)
-    if (cloudCreatorInflight) return cloudCreatorInflight
+    if (viewerIdentityCache) return Promise.resolve(viewerIdentityCache)
+    if (viewerIdentityInflight) return viewerIdentityInflight
   } else {
-    cloudCreatorGen += 1
-    cloudCreatorCache = null
+    viewerIdentityGen += 1
+    viewerIdentityCache = null
   }
-  const startGen = cloudCreatorGen
-  const req = Promise.all([
-    loadViewerIdentity({ fresh }),
-    apiFetch('/api/account/active').then((r) => (r.ok ? r.json() : null)).catch(() => null),
-    apiFetch('/api/account/workspaces').then((r) => (r.ok ? r.json() : null)).catch(() => null),
-  ])
-    .then(([viewer, active, listed]): CloudCreatorContext => {
-      const activeId = String((active as { workspaceId?: string } | null)?.workspaceId ?? '').trim()
-      const workspaces = Array.isArray((listed as { workspaces?: unknown[] } | null)?.workspaces)
-        ? ((listed as { workspaces: Array<{ id?: string; avatar?: string; location?: string; memberKind?: string }> }).workspaces)
-        : []
-      const current = workspaces.find((w) => w.id === activeId)
-      const isCloud = viewer.hostOnline || current?.location === 'cloud'
-      const isExternal = current?.memberKind === 'external' || current?.memberKind === 'guest'
-      const workspaceAvatar = String(current?.avatar ?? '').trim()
-      const next: CloudCreatorContext = {
-        isCloud,
-        myAccountId: viewer.accountId,
-        myName: viewer.name,
-        myAvatar: viewer.avatar,
-        workspaceAvatar,
-        isExternal,
+  const startGen = viewerIdentityGen
+  const req = loadViewerIdentity({ fresh })
+    .then((viewer): ViewerIdentitySnapshot => {
+      const next: ViewerIdentitySnapshot = {
+        hostOnline: viewer.hostOnline,
+        accountId: viewer.accountId,
+        name: viewer.name,
+        avatar: viewer.avatar,
       }
-      if (cloudCreatorGen === startGen) cloudCreatorCache = next
+      if (viewerIdentityGen === startGen) viewerIdentityCache = next
       return next
     })
     .finally(() => {
-      if (cloudCreatorInflight === req) cloudCreatorInflight = null
+      if (viewerIdentityInflight === req) viewerIdentityInflight = null
     })
-  cloudCreatorInflight = req
+  viewerIdentityInflight = req
   return req
 }
 
-function useCloudCreatorContext() {
-  const [ctx, setCtx] = useState<CloudCreatorContext>(() => cloudCreatorCache ?? DEFAULT_CLOUD_CREATOR_CONTEXT)
+function useCloudCreatorContext(): CloudCreatorContext {
+  const [viewer, setViewer] = useState<ViewerIdentitySnapshot>(() => viewerIdentityCache ?? DEFAULT_VIEWER_IDENTITY)
+  const workspaces = useShellAccountStore((s) => s.workspaces)
+  const activeWorkspaceId = useShellAccountStore((s) => s.activeWorkspaceId)
+  const meOnline = useShellAccountStore((s) => s.me?.online === true)
 
   useEffect(() => {
     let cancelled = false
-    const load = (fresh = false) => {
-      void loadCloudCreatorContext(fresh).then((next) => {
-        if (!cancelled) setCtx(next)
+    const loadViewer = (fresh = false) => {
+      void loadViewerIdentityCached(fresh).then((next) => {
+        if (!cancelled) setViewer(next)
       })
     }
-    load(false)
-    const offAccount = onAppEvents(['biu:account-token', 'biu:workspace-profile'], () => {
+    loadViewer(false)
+    void ensureShellAccountStore()
+    const offAccount = onAppEvents(['biu:account-token', 'biu:workspace-profile', 'biu:workspace-switch'], (type) => {
       invalidateViewerIdentityCache()
-      load(true)
-    })
-    const offWorkspaceMeta = onAppEvent('biu:workspace-meta', (detail) => {
-      if (detail?.avatar === undefined) return
-      const nextAvatar = String(detail.avatar ?? '').trim()
-      if (cloudCreatorCache && cloudCreatorCache.workspaceAvatar !== nextAvatar) {
-        cloudCreatorCache = { ...cloudCreatorCache, workspaceAvatar: nextAvatar }
+      loadViewer(true)
+      if (type === 'biu:account-token') {
+        void refreshShellAccountStore({ fresh: true })
       }
-      setCtx((prev) => (prev.workspaceAvatar === nextAvatar ? prev : { ...prev, workspaceAvatar: nextAvatar }))
     })
     return () => {
       cancelled = true
       offAccount()
-      offWorkspaceMeta()
     }
   }, [])
 
-  return ctx
+  const current = workspaces.find((w) => w.id === activeWorkspaceId)
+  return {
+    isCloud: viewer.hostOnline || meOnline || current?.location === 'cloud',
+    myAccountId: viewer.accountId,
+    myName: viewer.name,
+    myAvatar: viewer.avatar,
+    workspaceAvatar: String(current?.avatar ?? '').trim(),
+    isExternal: current?.memberKind === 'external' || current?.memberKind === 'guest',
+  }
 }
 
 type PreviewState = {

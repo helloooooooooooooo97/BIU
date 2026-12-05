@@ -78,13 +78,21 @@ export {
   type WorkspaceRole,
 }
 
+export type AuthorizationInvalidationScope = {
+  workspaceId?: string
+  collection?: string
+  recordId?: string
+}
+
 export class AuthorizationService {
   private memberViewMatcher?: MemberViewMatcher
   private memberViewLockChecker?: MemberViewLockChecker
   private agentShareCap?: (workspaceId: string) => 'viewer' | 'editor'
   private memberViewMatchCache = new Map<string, boolean>()
   private scans = new Map<string, CollectionScan>()
-  private invalidators = new Set<() => void>()
+  private invalidators = new Set<(scope?: AuthorizationInvalidationScope) => void>()
+  private batchInvalidateDepth = 0
+  private pendingBatchInvalidations = new Map<string, AuthorizationInvalidationScope>()
 
   constructor(
     private db: DatabaseSync,
@@ -99,15 +107,72 @@ export class AuthorizationService {
   }
 
   /** 授权表变了之后通知列表清掉可见行缓存。grant / revoke 都走这里。 */
-  onInvalidate(fn: () => void) {
+  onInvalidate(fn: (scope?: AuthorizationInvalidationScope) => void) {
     this.invalidators.add(fn)
     return () => {
       this.invalidators.delete(fn)
     }
   }
 
-  invalidate(workspaceId: string, collection: string) {
-    this.dropScans(workspaceId, collection)
+  /**
+   * 批量写入授权策略（如批量创建记录）：合并在单个 SQLite 事务中执行，并把同 (workspaceId, collection)
+   * 的失效通知折叠为结束时的一次范围失效，避免每条记录重复广播和清空缓存。
+   */
+  runBatch<T>(fn: () => T): T {
+    let startedTx = false
+    this.batchInvalidateDepth += 1
+    try {
+      this.db.exec('BEGIN IMMEDIATE')
+      startedTx = true
+    } catch (error) {
+      if (!/within a transaction/i.test(String(error))) {
+        this.batchInvalidateDepth -= 1
+        throw error
+      }
+    }
+    try {
+      const result = fn()
+      if (startedTx) this.db.exec('COMMIT')
+      return result
+    } catch (error) {
+      if (startedTx) {
+        try {
+          this.db.exec('ROLLBACK')
+        } catch {
+          /* ignore */
+        }
+      }
+      throw error
+    } finally {
+      this.batchInvalidateDepth -= 1
+      if (this.batchInvalidateDepth === 0 && this.pendingBatchInvalidations.size > 0) {
+        const pending = [...this.pendingBatchInvalidations.values()]
+        this.pendingBatchInvalidations.clear()
+        for (const scope of pending) {
+          this.notifyInvalidators(scope)
+        }
+      }
+    }
+  }
+
+  invalidate(workspaceId: string, collection: string, recordId?: string) {
+    this.dropScans(workspaceId, collection, recordId)
+  }
+
+  invalidateWorkspace(workspaceId: string) {
+    const ws = String(workspaceId ?? '').trim()
+    if (!ws) {
+      this.invalidateAll()
+      return
+    }
+    for (const [key, scan] of this.scans) {
+      if (scan.workspaceId === ws) this.scans.delete(key)
+    }
+    const prefix = `${ws}\t`
+    for (const key of this.memberViewMatchCache.keys()) {
+      if (key.startsWith(prefix)) this.memberViewMatchCache.delete(key)
+    }
+    this.notifyInvalidators({ workspaceId: ws })
   }
 
   invalidateAll() {
@@ -242,12 +307,20 @@ export class AuthorizationService {
     return computeEffectiveAccessMode(resource, (res) => this.policy(res), visited, depth)
   }
 
-  attach(actor: Actor, resource: RecordResourceRef, input: ResourcePolicyInput = {}, now = Date.now()) {
+  attach(
+    actor: Actor,
+    resource: RecordResourceRef,
+    input: ResourcePolicyInput = {},
+    now = Date.now(),
+    options: { skipInvalidate?: boolean } = {},
+  ) {
     const accountId = actor.accountId
     if (!accountId) throw new Error('permission denied: UNAUTHENTICATED')
     if (insertResourcePolicy(this.db, accountId, resource, input, now)) {
-      this.grant(accountId, resource, 'account', accountId, 'owner', now)
-      this.dropScans(resource.workspaceId, resource.collection)
+      this.grant(accountId, resource, 'account', accountId, 'owner', now, { skipInvalidate: true })
+      if (!options.skipInvalidate) {
+        this.dropScans(resource.workspaceId, resource.collection, resource.recordId)
+      }
     }
   }
 
@@ -288,7 +361,7 @@ export class AuthorizationService {
     }
     const changed = upsertRecordGrantRow(this.db, actorId, resource, subjectType, subjectId, role, now)
     if (!options.skipInvalidate && changed) {
-      this.dropScans(resource.workspaceId, resource.collection)
+      this.dropScans(resource.workspaceId, resource.collection, resource.recordId)
     }
   }
 
@@ -330,7 +403,7 @@ export class AuthorizationService {
          WHERE workspace_id = ? AND collection = ? AND record_id = ?`,
       )
       .run(accessMode, nextDefaultRole, resource.workspaceId, resource.collection, resource.recordId)
-    if (!options.skipInvalidate) this.dropScans(resource.workspaceId, resource.collection)
+    if (!options.skipInvalidate) this.dropScans(resource.workspaceId, resource.collection, resource.recordId)
     return { accessMode, memberDefaultRole: nextDefaultRole }
   }
 
@@ -375,8 +448,10 @@ export class AuthorizationService {
         resource.collection,
         resource.recordId,
       )
-    this.dropScans(resource.workspaceId, resource.collection)
-    if (parent) this.dropScans(parent.workspaceId, parent.collection)
+    this.dropScans(resource.workspaceId, resource.collection, resource.recordId)
+    if (parent && (parent.workspaceId !== resource.workspaceId || parent.collection !== resource.collection)) {
+      this.dropScans(parent.workspaceId, parent.collection, parent.recordId)
+    }
     return {
       scopeExpanded: scopeExpanding && Boolean(options.inheritOnExpand),
       preservedPrivate: scopeExpanding && !options.inheritOnExpand,
@@ -439,7 +514,7 @@ export class AuthorizationService {
         )
         .run(effectiveMode, resource.workspaceId, resource.collection, resource.recordId)
     }
-    this.dropScans(resource.workspaceId, resource.collection)
+    this.dropScans(resource.workspaceId, resource.collection, resource.recordId)
   }
 
   /**
@@ -504,15 +579,31 @@ export class AuthorizationService {
     }
   }
 
-  private dropScans(workspaceId: string, collection: string) {
+  private dropScans(workspaceId: string, collection: string, recordId?: string) {
     for (const [key, scan] of this.scans) {
       if (scan.workspaceId === workspaceId && scan.collection === collection) this.scans.delete(key)
     }
-    this.notifyInvalidators()
+    const scope: AuthorizationInvalidationScope = {
+      workspaceId,
+      collection,
+      ...(recordId ? { recordId } : {}),
+    }
+    if (this.batchInvalidateDepth > 0) {
+      const batchKey = `${workspaceId}\0${collection}`
+      const existing = this.pendingBatchInvalidations.get(batchKey)
+      if (!existing) {
+        this.pendingBatchInvalidations.set(batchKey, scope)
+      } else if (existing.recordId && existing.recordId !== recordId) {
+        // Multiple records in the same workspace+collection collapse to collection-level scope
+        this.pendingBatchInvalidations.set(batchKey, { workspaceId, collection })
+      }
+      return
+    }
+    this.notifyInvalidators(scope)
   }
 
-  private notifyInvalidators() {
-    for (const fn of this.invalidators) fn()
+  private notifyInvalidators(scope?: AuthorizationInvalidationScope) {
+    for (const fn of this.invalidators) fn(scope)
   }
 
   private policy(resource: RecordResourceRef) {

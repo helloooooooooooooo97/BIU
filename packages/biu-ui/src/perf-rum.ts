@@ -1,8 +1,9 @@
 /**
  * 轻量零侵入前端性能 RUM 探针：
- * - 采集 Long Tasks (>50ms)、INP 交互延迟（event timing）、FCP（paint）
+ * - 集成 `web-vitals`（LCP / INP / CLS / TTFB / FCP）与 Long Tasks (>50ms) / 交互延迟采集
  * - 提供自定义关键路径打点（如 cold-boot / record-switch / view-switch），保留滚动环形窗口计算 p50 / p95 / max
- * - 挂载 `window.__BIU_PERF__` 供开发/诊断面板实时读取，不支持 PerformanceObserver 时安全降级为空操作
+ * - 挂载 `window.__BIU_PERF__` 供开发/诊断面板实时读取
+ * - 在 pagehide / visibilitychange(hidden) 时通过 `navigator.sendBeacon('/api/ops/rum', ...)` 轻量批量上报（端点不可用时静默忽略）
  */
 
 export interface PerfMetricSummary {
@@ -13,9 +14,18 @@ export interface PerfMetricSummary {
   maxMs: number
 }
 
+export interface WebVitalsSnapshot {
+  lcpMs: number | null
+  inpMs: number | null
+  cls: number | null
+  ttfbMs: number | null
+  fcpMs: number | null
+}
+
 export interface PerfSnapshot {
   startedAt: number
   fcpMs: number | null
+  vitals: WebVitalsSnapshot
   longTasks: {
     count: number
     maxMs: number
@@ -30,11 +40,21 @@ export interface PerfSnapshot {
 }
 
 const MAX_SAMPLES = 50
-const LONG_TASK_THRESHOLD_MS = 50
+const LONG_TASK_LIMIT_MS = 50
+const RUM_BEACON_ENDPOINT = '/api/ops/rum'
 
 let started = false
 let startedAt = 0
 let fcpMs: number | null = null
+let vitals: WebVitalsSnapshot = {
+  lcpMs: null,
+  inpMs: null,
+  cls: null,
+  ttfbMs: null,
+  fcpMs: null,
+}
+let dirtyForBeacon = false
+let vitalsRegistered = false
 let longTaskCount = 0
 let longTaskMaxMs = 0
 let longTaskBlockingMs = 0
@@ -44,6 +64,7 @@ let interactionWorstMs = 0
 const pendingMarks = new Map<string, number>()
 const markSamples = new Map<string, number[]>()
 const observers: PerformanceObserver[] = []
+let beaconCleanup: (() => void) | null = null
 
 function nowMs(): number {
   if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
@@ -68,6 +89,24 @@ export function percentile(samples: readonly number[], p: number): number {
   return round1(sorted[idx] ?? 0)
 }
 
+function round4(value: number): number {
+  return Math.round(value * 10000) / 10000
+}
+
+export function recordWebVital(name: 'LCP' | 'INP' | 'CLS' | 'TTFB' | 'FCP', value: number): void {
+  if (!Number.isFinite(value) || value < 0) return
+  if (name === 'LCP') vitals.lcpMs = round1(value)
+  else if (name === 'INP') vitals.inpMs = round1(value)
+  else if (name === 'CLS') vitals.cls = round4(value)
+  else if (name === 'TTFB') vitals.ttfbMs = round1(value)
+  else if (name === 'FCP') {
+    const rounded = round1(value)
+    vitals.fcpMs = rounded
+    fcpMs = rounded
+  }
+  dirtyForBeacon = true
+}
+
 export function recordPerfSample(name: string, durationMs: number): number {
   const safe = Number.isFinite(durationMs) && durationMs >= 0 ? round1(durationMs) : 0
   let bucket = markSamples.get(name)
@@ -76,6 +115,7 @@ export function recordPerfSample(name: string, durationMs: number): number {
     markSamples.set(name, bucket)
   }
   pushSample(bucket, safe)
+  dirtyForBeacon = true
   return safe
 }
 
@@ -108,7 +148,8 @@ export function getPerfSnapshot(): PerfSnapshot {
   }
   return {
     startedAt,
-    fcpMs,
+    fcpMs: fcpMs ?? vitals.fcpMs,
+    vitals: { ...vitals },
     longTasks: {
       count: longTaskCount,
       maxMs: round1(longTaskMaxMs),
@@ -123,8 +164,50 @@ export function getPerfSnapshot(): PerfSnapshot {
   }
 }
 
+export function flushPerfRum(force = false): boolean {
+  if (!force && !dirtyForBeacon) return false
+  if (typeof navigator === 'undefined' || typeof navigator.sendBeacon !== 'function') return false
+  const snap = getPerfSnapshot()
+  const hasVitals =
+    snap.vitals.lcpMs !== null ||
+    snap.vitals.inpMs !== null ||
+    snap.vitals.cls !== null ||
+    snap.vitals.ttfbMs !== null ||
+    snap.vitals.fcpMs !== null
+  const hasMarks = Object.keys(snap.marks).length > 0
+  if (!force && !hasVitals && !hasMarks && snap.longTasks.count === 0) return false
+  const payload = {
+    ts: Date.now(),
+    path: typeof window !== 'undefined' && window.location ? window.location.pathname : '/',
+    vitals: snap.vitals,
+    longTasks: snap.longTasks,
+    interactions: snap.interactions,
+    marks: snap.marks,
+  }
+  try {
+    const serialized = JSON.stringify(payload)
+    const body =
+      typeof Blob === 'function'
+        ? new Blob([serialized], { type: 'application/json' })
+        : serialized
+    const ok = navigator.sendBeacon(RUM_BEACON_ENDPOINT, body)
+    if (ok) dirtyForBeacon = false
+    return ok
+  } catch {
+    return false
+  }
+}
+
 export function resetPerfRum(): void {
   fcpMs = null
+  vitals = {
+    lcpMs: null,
+    inpMs: null,
+    cls: null,
+    ttfbMs: null,
+    fcpMs: null,
+  }
+  dirtyForBeacon = false
   longTaskCount = 0
   longTaskMaxMs = 0
   longTaskBlockingMs = 0
@@ -144,7 +227,29 @@ export function stopPerfRum(): void {
     }
   }
   observers.length = 0
+  if (beaconCleanup) {
+    beaconCleanup()
+    beaconCleanup = null
+  }
   started = false
+}
+
+function attachWebVitals(): void {
+  if (vitalsRegistered || typeof window === 'undefined' || typeof PerformanceObserver !== 'function') return
+  vitalsRegistered = true
+  // Dynamically load web-vitals so entry JS budget stays unaffected while still capturing buffered LCP/INP/CLS/TTFB/FCP.
+  void import('web-vitals')
+    .then(({ onCLS, onFCP, onINP, onLCP, onTTFB }) => {
+      if (!started) return
+      onLCP((m) => recordWebVital('LCP', m.value))
+      onINP((m) => recordWebVital('INP', m.value))
+      onCLS((m) => recordWebVital('CLS', m.value))
+      onTTFB((m) => recordWebVital('TTFB', m.value))
+      onFCP((m) => recordWebVital('FCP', m.value))
+    })
+    .catch(() => {
+      vitalsRegistered = false
+    })
 }
 
 export function startPerfRum(): () => void {
@@ -158,8 +263,29 @@ export function startPerfRum(): () => void {
       reset: resetPerfRum,
       markStart: markPerfStart,
       markEnd: markPerfEnd,
+      flush: flushPerfRum,
+    }
+    const onPageHide = () => {
+      flushPerfRum()
+    }
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        flushPerfRum()
+      }
+    }
+    window.addEventListener('pagehide', onPageHide)
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange)
+    }
+    beaconCleanup = () => {
+      window.removeEventListener('pagehide', onPageHide)
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange)
+      }
     }
   }
+
+  attachWebVitals()
 
   if (typeof PerformanceObserver !== 'function') return stopPerfRum
   const supported = Array.isArray(PerformanceObserver.supportedEntryTypes)
@@ -172,6 +298,8 @@ export function startPerfRum(): () => void {
         for (const entry of list.getEntries()) {
           if (entry.name === 'first-contentful-paint' && fcpMs === null) {
             fcpMs = round1(entry.startTime)
+            if (vitals.fcpMs === null) vitals.fcpMs = fcpMs
+            dirtyForBeacon = true
           }
         }
       })
@@ -190,8 +318,8 @@ export function startPerfRum(): () => void {
           if (!Number.isFinite(duration) || duration <= 0) continue
           longTaskCount += 1
           if (duration > longTaskMaxMs) longTaskMaxMs = duration
-          if (duration > LONG_TASK_THRESHOLD_MS) {
-            longTaskBlockingMs += duration - LONG_TASK_THRESHOLD_MS
+          if (duration > LONG_TASK_LIMIT_MS) {
+            longTaskBlockingMs += duration - LONG_TASK_LIMIT_MS
           }
         }
       })

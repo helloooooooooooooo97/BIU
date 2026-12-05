@@ -1,5 +1,6 @@
 import { abortApiScope, apiFetch } from './api-client.ts'
-import { resetWorkspaceClientCaches } from './cache.ts'
+import { registerWorkspaceCache, resetWorkspaceClientCaches } from './cache.ts'
+import { readStorageJson, removeStorageKey, writeStorageJson } from './client-storage.ts'
 import { readAccountToken, readActiveWorkspaceId } from './storage.ts'
 
 export type AssetTicket = {
@@ -19,6 +20,17 @@ export type WorkspaceEndpoint = {
   assetTicket?: AssetTicket | null
 }
 
+const PERSISTED_ENDPOINT_KEY = 'biu.workspace.endpoint.v1'
+const ENDPOINT_SYNC_TTL_MS = 10_000
+const ASSET_TICKET_REFRESH_MARGIN_MS = 10_000
+
+type PersistedWorkspaceEndpoint = {
+  mode: 'local' | 'cloud'
+  origin: string
+  workspaceId: string
+  updatedAt: number
+}
+
 const DEFAULT_ENDPOINT: WorkspaceEndpoint = {
   mode: 'local',
   origin: '',
@@ -28,6 +40,52 @@ const DEFAULT_ENDPOINT: WorkspaceEndpoint = {
 
 let activeEndpoint: WorkspaceEndpoint = { ...DEFAULT_ENDPOINT }
 const endpointListeners = new Set<(endpoint: WorkspaceEndpoint) => void>()
+
+function readPersistedEndpoint(): PersistedWorkspaceEndpoint | null {
+  const raw = readStorageJson<Partial<PersistedWorkspaceEndpoint> | null>(PERSISTED_ENDPOINT_KEY, null)
+  if (!raw || (raw.mode !== 'local' && raw.mode !== 'cloud')) return null
+  return {
+    mode: raw.mode,
+    origin: typeof raw.origin === 'string' ? raw.origin.replace(/\/+$/, '') : '',
+    workspaceId: typeof raw.workspaceId === 'string' ? raw.workspaceId.trim() : '',
+    updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : 0,
+  }
+}
+
+function persistEndpoint(ep: WorkspaceEndpoint): void {
+  // Never persist cloud Bearer token or assetTicket to localStorage.
+  writeStorageJson(PERSISTED_ENDPOINT_KEY, {
+    mode: ep.mode,
+    origin: ep.origin,
+    workspaceId: ep.workspaceId,
+    updatedAt: Date.now(),
+  })
+}
+
+function hydrateWarmLocalEndpoint(targetWorkspaceId = readActiveWorkspaceId()): boolean {
+  const persisted = readPersistedEndpoint()
+  if (!persisted || persisted.mode !== 'local') return false
+  if (targetWorkspaceId && persisted.workspaceId && persisted.workspaceId !== targetWorkspaceId) {
+    return false
+  }
+  const nextWsId = persisted.workspaceId || targetWorkspaceId
+  if (
+    activeEndpoint.mode === 'local' &&
+    activeEndpoint.origin === '' &&
+    activeEndpoint.workspaceId === nextWsId
+  ) {
+    return true
+  }
+  activeEndpoint = {
+    mode: 'local',
+    origin: '',
+    workspaceId: nextWsId,
+    assetTicket: null,
+  }
+  return true
+}
+
+hydrateWarmLocalEndpoint()
 
 export interface HostControlRoutePattern {
   readonly pattern: string
@@ -156,6 +214,11 @@ export function resetWorkspaceEndpoint(): void {
     clearInterval(ticketRefreshTimer)
     ticketRefreshTimer = null
   }
+  assetTicketInflight = null
+  assetTicketInflightKey = null
+  lastSyncedKey = null
+  lastSyncedAt = 0
+  removeStorageKey(PERSISTED_ENDPOINT_KEY)
   setWorkspaceEndpoint(DEFAULT_ENDPOINT)
 }
 
@@ -292,10 +355,19 @@ export function resolveWsUrl(path = '/ws', opts?: { wsTicket?: string | null }):
   return path
 }
 
+function hasValidAssetTicket(ep: WorkspaceEndpoint = activeEndpoint): boolean {
+  return Boolean(ep.assetTicket && ep.assetTicket.exp > Date.now())
+}
+
+function isAvatarAssetPath(rawUrl: string): boolean {
+  return (rawUrl.split('?')[0] || '').startsWith('/api/account/avatar/')
+}
+
 /**
  * Rewrite relative binary/media URLs (`/api/db/file/*`, `/api/page/file/*`, `/api/doc/file/*`,
  * `/api/agents/:id/artifacts/:name`) to direct cloud origin URLs signed with the short-lived
  * HMAC asset ticket so `<img>`, `<video>`, and downloads work cross-origin without cookies or proxy.
+ * Lazily triggers on-demand ticket minting when no valid ticket is present yet.
  */
 export function resolveAssetUrl(rawUrl: string): string {
   if (!rawUrl) return rawUrl
@@ -304,7 +376,7 @@ export function resolveAssetUrl(rawUrl: string): string {
   const ep = activeEndpoint
   if (ep.mode !== 'cloud' || !ep.origin) return rawUrl
   const url = new URL(rawUrl, ep.origin)
-  if ((rawUrl.split('?')[0] || '').startsWith('/api/account/avatar/')) {
+  if (isAvatarAssetPath(rawUrl)) {
     return url.toString()
   }
   const ticket = ep.assetTicket
@@ -313,6 +385,8 @@ export function resolveAssetUrl(rawUrl: string): string {
     url.searchParams.set('ws', ticket.ws)
     url.searchParams.set('exp', String(ticket.exp))
     url.searchParams.set('sig', ticket.sig)
+  } else if (ep.token && ep.workspaceId) {
+    void ensureWorkspaceAssetTicket(ep)
   }
   return url.toString()
 }
@@ -375,6 +449,12 @@ export function rewriteElementAssetUrls(root: { querySelectorAll?: (selector: st
     const current = el.getAttribute(attr) || ''
     const logical = el.getAttribute(logicalAttr) || current
     if (!isSignedAssetPath(logical)) return
+    if (!isAvatarAssetPath(logical) && !hasValidAssetTicket(activeEndpoint)) {
+      if (activeEndpoint.token && activeEndpoint.workspaceId) {
+        void ensureWorkspaceAssetTicket(activeEndpoint)
+      }
+      return
+    }
     const next = resolveAssetUrl(logical)
     if (next === current) return
     if (attr === 'src' && isLoadedImageElement(el) && isSameSignedAssetTarget(current, next)) {
@@ -463,6 +543,7 @@ let globalTransportInstalled = false
  */
 export function installGlobalWorkspaceTransport(): () => void {
   if (globalTransportInstalled || typeof globalThis === 'undefined') return () => {}
+  hydrateWarmLocalEndpoint()
   const origFetch = globalThis.fetch?.bind(globalThis)
   const OrigWebSocket = globalThis.WebSocket
   if (!origFetch) return () => {}
@@ -470,7 +551,7 @@ export function installGlobalWorkspaceTransport(): () => void {
 
   globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
     if (typeof input === 'string' && input.startsWith('/api/')) {
-      if (!isHostControlPath(input) && endpointSyncPromise) {
+      if (!isHostControlPath(input) && blockingEndpointSyncPromise) {
         return waitForWorkspaceEndpointReady().then(() => {
           const resolved = resolveApiRequest(input, init)
           return origFetch(resolved.url, resolved.init)
@@ -521,25 +602,37 @@ export function installGlobalWorkspaceTransport(): () => void {
 
 let ticketRefreshTimer: ReturnType<typeof setInterval> | null = null
 let endpointSyncPromise: Promise<WorkspaceEndpoint> | null = null
+let blockingEndpointSyncPromise: Promise<WorkspaceEndpoint> | null = null
 let endpointSyncKey: string | null = null
 let endpointSyncSeq = 0
+let lastSyncedKey: string | null = null
+let lastSyncedAt = 0
+let assetTicketInflight: Promise<AssetTicket | null> | null = null
+let assetTicketInflightKey: string | null = null
+
+registerWorkspaceCache('workspace-transport-sync', () => {
+  lastSyncedKey = null
+  lastSyncedAt = 0
+  assetTicketInflight = null
+  assetTicketInflightKey = null
+})
 
 /**
- * Returns the currently in-flight `syncWorkspaceEndpoint()` promise if one is pending,
- * or `null` when the endpoint is already settled (allowing callers to stay synchronous).
+ * Returns the currently in-flight blocking `syncWorkspaceEndpoint()` promise if one is pending,
+ * or `null` when a valid warm endpoint is already usable (allowing `/api/*` requests to run at 0ms).
  */
 export function getPendingWorkspaceEndpointSync(): Promise<WorkspaceEndpoint> | null {
-  return endpointSyncPromise
+  return blockingEndpointSyncPromise
 }
 
 /**
- * Wait for any in-flight `syncWorkspaceEndpoint()` call to finish before dispatching
- * workspace-scoped `/api/*` requests, preventing boot-time and workspace-switch races.
+ * Wait for any in-flight blocking `syncWorkspaceEndpoint()` call to finish before dispatching
+ * workspace-scoped `/api/*` requests, preventing cold-boot and workspace-switch races.
  */
 async function waitForWorkspaceEndpointReady(): Promise<WorkspaceEndpoint> {
-  if (endpointSyncPromise) {
+  if (blockingEndpointSyncPromise) {
     try {
-      await endpointSyncPromise
+      await blockingEndpointSyncPromise
     } catch {
       /* ignore sync errors; fall back to current activeEndpoint */
     }
@@ -555,8 +648,6 @@ function localControlHeaders(): Record<string, string> {
   if (ws) headers['X-Biu-Workspace-Id'] = ws
   return headers
 }
-
-const INITIAL_ASSET_TICKET_TIMEOUT_MS = 1500
 
 async function fetchAssetTicket(
   origin: string,
@@ -581,11 +672,68 @@ async function fetchAssetTicket(
   }
 }
 
+function ensureAssetTicketRefreshTimer(scopeKey: string): void {
+  if (ticketRefreshTimer) return
+  ticketRefreshTimer = setInterval(() => {
+    const ep = getWorkspaceEndpoint()
+    const curKey = `${ep.origin}\0${ep.workspaceId}\0${ep.token ?? ''}`
+    if (ep.mode !== 'cloud' || !ep.origin || curKey !== scopeKey) {
+      if (ticketRefreshTimer) {
+        clearInterval(ticketRefreshTimer)
+        ticketRefreshTimer = null
+      }
+      return
+    }
+    void ensureWorkspaceAssetTicket(ep, { force: true })
+  }, 10 * 60 * 1000)
+}
+
+/**
+ * Lazily mints a short-lived HMAC asset ticket on demand for protected cloud static/media assets.
+ * Decoupled from `syncWorkspaceEndpoint()` so `/api/db/*`, `/api/agents`, and `/api/snapshot`
+ * never block behind `/api/asset-ticket`.
+ */
+export async function ensureWorkspaceAssetTicket(
+  ep: WorkspaceEndpoint = activeEndpoint,
+  opts?: { force?: boolean },
+): Promise<AssetTicket | null> {
+  if (ep.mode !== 'cloud' || !ep.origin || !ep.workspaceId) return null
+  if (!opts?.force && ep.assetTicket && ep.assetTicket.exp > Date.now() + ASSET_TICKET_REFRESH_MARGIN_MS) {
+    return ep.assetTicket
+  }
+  const scopeKey = `${ep.origin}\0${ep.workspaceId}\0${ep.token ?? ''}`
+  if (!opts?.force && assetTicketInflight && assetTicketInflightKey === scopeKey) {
+    return assetTicketInflight
+  }
+  const run = (async (): Promise<AssetTicket | null> => {
+    const ticket = await fetchAssetTicket(ep.origin, ep.workspaceId, ep.token)
+    const cur = getWorkspaceEndpoint()
+    const curKey = `${cur.origin}\0${cur.workspaceId}\0${cur.token ?? ''}`
+    if (ticket && cur.mode === 'cloud' && curKey === scopeKey) {
+      updateWorkspaceAssetTicket(ticket)
+      ensureAssetTicketRefreshTimer(scopeKey)
+    }
+    return ticket
+  })()
+  assetTicketInflight = run
+  assetTicketInflightKey = scopeKey
+  try {
+    return await run
+  } finally {
+    if (assetTicketInflight === run) {
+      assetTicketInflight = null
+      assetTicketInflightKey = null
+    }
+  }
+}
+
 /**
  * Fetch active workspace endpoint from local desktop host (`/api/account/cloud/endpoint`).
- * If active workspace is cloud, mints a short-lived asset ticket from the cloud origin before
- * notifying DOM observers (bounded by a short timeout) so initial `<img>` tags do not fire 401
- * unauthenticated requests, and schedules automatic renewal every 10 minutes.
+ * - Synchronously reuses persisted local endpoint on warm reload so `/api/*` requests run at 0ms
+ *   while validating in the background.
+ * - Deduplicates concurrent and back-to-back boot calls within `ENDPOINT_SYNC_TTL_MS`.
+ * - Decouples `/api/asset-ticket` completely: tickets are fetched lazily only when protected
+ *   cloud assets are requested.
  */
 export async function syncWorkspaceEndpoint(
   workspaceId = '',
@@ -594,9 +742,23 @@ export async function syncWorkspaceEndpoint(
   const effectiveWorkspaceId = workspaceId.trim() || readActiveWorkspaceId()
   const token = readAccountToken()
   const flightKey = `${effectiveWorkspaceId}\0${token}`
-  if (!opts?.force && endpointSyncPromise && endpointSyncKey === flightKey) {
-    return endpointSyncPromise
+  if (!opts?.force) {
+    if (endpointSyncPromise && endpointSyncKey === flightKey) {
+      return endpointSyncPromise
+    }
+    if (lastSyncedKey === flightKey && Date.now() - lastSyncedAt < ENDPOINT_SYNC_TTL_MS) {
+      return getWorkspaceEndpoint()
+    }
   }
+  const hasWarmLocal = !opts?.force && hydrateWarmLocalEndpoint(effectiveWorkspaceId)
+  const hasWarmCloud =
+    !opts?.force &&
+    activeEndpoint.mode === 'cloud' &&
+    Boolean(activeEndpoint.origin) &&
+    Boolean(activeEndpoint.token) &&
+    activeEndpoint.workspaceId === effectiveWorkspaceId
+  const shouldBlock = !(hasWarmLocal || hasWarmCloud)
+
   const seq = ++endpointSyncSeq
   if (ticketRefreshTimer) {
     clearInterval(ticketRefreshTimer)
@@ -621,46 +783,27 @@ export async function syncWorkspaceEndpoint(
       }
       if (seq !== endpointSyncSeq) return getWorkspaceEndpoint()
       if (data.mode === 'cloud' && data.origin && data.workspaceId) {
-        const ticketTimeoutMs = opts?.ticketTimeoutMs ?? INITIAL_ASSET_TICKET_TIMEOUT_MS
-        const ticketPromise = fetchAssetTicket(data.origin, data.workspaceId, data.token)
-        let timeoutHandle: ReturnType<typeof setTimeout> | null = null
-        let settledBeforeTimeout = false
-        const initialTicket = await Promise.race([
-          ticketPromise.then((ticket) => {
-            settledBeforeTimeout = true
-            return ticket
-          }),
-          new Promise<null>((resolve) => {
-            timeoutHandle = setTimeout(() => resolve(null), ticketTimeoutMs)
-          }),
-        ])
-        if (timeoutHandle) clearTimeout(timeoutHandle)
-        if (seq !== endpointSyncSeq) return getWorkspaceEndpoint()
+        const prev = getWorkspaceEndpoint()
+        const reusableTicket =
+          prev.mode === 'cloud' &&
+          prev.origin === data.origin.replace(/\/+$/, '') &&
+          prev.workspaceId === data.workspaceId.trim() &&
+          prev.assetTicket &&
+          prev.assetTicket.exp > Date.now()
+            ? prev.assetTicket
+            : null
         setWorkspaceEndpoint({
           mode: 'cloud',
           origin: data.origin,
           workspaceId: data.workspaceId,
           token: data.token,
-          assetTicket: initialTicket,
+          assetTicket: reusableTicket,
         })
-        if (!settledBeforeTimeout) {
-          void ticketPromise.then((lateTicket) => {
-            if (seq !== endpointSyncSeq || !lateTicket) return
-            updateWorkspaceAssetTicket(lateTicket)
-          })
-        }
-        const refreshTicket = async () => {
-          if (seq !== endpointSyncSeq) return
-          const ep = getWorkspaceEndpoint()
-          if (ep.mode !== 'cloud' || !ep.origin) return
-          const ticket = await fetchAssetTicket(ep.origin, ep.workspaceId, ep.token)
-          if (seq !== endpointSyncSeq) return
-          if (ticket) updateWorkspaceAssetTicket(ticket)
-        }
-        ticketRefreshTimer = setInterval(() => {
-          void refreshTicket()
-        }, 10 * 60 * 1000)
-        return getWorkspaceEndpoint()
+        const updated = getWorkspaceEndpoint()
+        persistEndpoint(updated)
+        lastSyncedKey = flightKey
+        lastSyncedAt = Date.now()
+        return updated
       }
       setWorkspaceEndpoint({
         mode: 'local',
@@ -668,7 +811,11 @@ export async function syncWorkspaceEndpoint(
         workspaceId: data.workspaceId ?? '',
         assetTicket: null,
       })
-      return getWorkspaceEndpoint()
+      const updated = getWorkspaceEndpoint()
+      persistEndpoint(updated)
+      lastSyncedKey = flightKey
+      lastSyncedAt = Date.now()
+      return updated
     } catch {
       if (seq === endpointSyncSeq) resetWorkspaceEndpoint()
       return getWorkspaceEndpoint()
@@ -676,12 +823,18 @@ export async function syncWorkspaceEndpoint(
   })()
   endpointSyncPromise = run
   endpointSyncKey = flightKey
+  if (shouldBlock) {
+    blockingEndpointSyncPromise = run
+  }
   try {
     return await run
   } finally {
     if (endpointSyncPromise === run) {
       endpointSyncPromise = null
       endpointSyncKey = null
+    }
+    if (blockingEndpointSyncPromise === run) {
+      blockingEndpointSyncPromise = null
     }
   }
 }

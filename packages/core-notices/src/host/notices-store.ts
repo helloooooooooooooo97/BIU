@@ -1,7 +1,13 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { mkdir, rename, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { allocateRecordId, recordBuiltinValues, type DbRecord } from '@biu/type-file-system'
+import {
+  allocateRecordId,
+  recordBuiltinValues,
+  type CollectionListPageQuery,
+  type CollectionListPageResult,
+  type DbRecord,
+} from '@biu/type-file-system'
 import {
   WorkspaceShardLruCache,
   biuSqlitePath,
@@ -468,6 +474,138 @@ export class NoticesStore {
     return bucket
       .filter((row) => this.matchesWorkspace(row, scope))
       .sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt)
+  }
+
+  /** `/notices` 集合的 SQL 下推分页查询：在 SQLite 索引层完成租户隔离、已读/来源筛选、排序与分页。 */
+  listPage(query: CollectionListPageQuery): CollectionListPageResult | null {
+    if (query.tagId) return null
+    const scope = currentTenantScope()
+    const db = this.dbFor(scope.workspaceId)
+    if (!db) return null
+
+    const where: string[] = ['n.account_id = ?']
+    const params: import('node:sqlite').SQLInputValue[] = [scope.accountId]
+    const ws = this.sqlWorkspaceClause(scope.workspaceId)
+    where.push(ws.clause.replace(/workspace_id/g, 'n.workspace_id'))
+    params.push(...ws.params)
+
+    const hasMeta = Boolean(
+      db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'record_meta' LIMIT 1`).get(),
+    )
+    if (query.trash) {
+      if (!hasMeta) return { rows: [], total: 0 }
+      where.push(
+        `EXISTS (SELECT 1 FROM record_meta rm WHERE rm.collection = '/notices' AND rm.record_id = n.id AND rm.deleted_at IS NOT NULL)`,
+      )
+    } else if (hasMeta) {
+      const anyDeleted = db
+        .prepare(`SELECT 1 FROM record_meta WHERE collection = '/notices' AND deleted_at IS NOT NULL LIMIT 1`)
+        .get()
+      if (anyDeleted) {
+        where.push(
+          `NOT EXISTS (SELECT 1 FROM record_meta rm WHERE rm.collection = '/notices' AND rm.record_id = n.id AND rm.deleted_at IS NOT NULL)`,
+        )
+      }
+    }
+
+    if (query.ids?.length) {
+      if (query.ids.length <= 250) {
+        where.push(`n.id IN (${query.ids.map(() => '?').join(', ')})`)
+        params.push(...query.ids)
+      } else {
+        where.push(`n.id IN (SELECT value FROM json_each(?))`)
+        params.push(JSON.stringify(query.ids))
+      }
+    }
+
+    const q = String(query.q ?? '').trim().toLowerCase()
+    if (q) {
+      const pat = `%${q.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_')}%`
+      where.push(
+        `(lower(n.id) LIKE ? ESCAPE '\\' OR lower(n.source_key) LIKE ? ESCAPE '\\' OR lower(n.payload_json) LIKE ? ESCAPE '\\')`,
+      )
+      params.push(pat, pat, pat)
+    }
+
+    if (query.filter) {
+      for (const [key, rawVal] of Object.entries(query.filter)) {
+        if (rawVal === undefined || rawVal === '') continue
+        if (key === 'tag') continue
+        if (key === '$tree' || key === '$treeRoot' || key.startsWith('$')) return null
+        if (key === 'id' && typeof rawVal === 'string') {
+          where.push('n.id = ?')
+          params.push(rawVal)
+          continue
+        }
+        if (key === 'sourceKey' && typeof rawVal === 'string') {
+          where.push('n.source_key = ?')
+          params.push(rawVal)
+          continue
+        }
+        if (key === 'read') {
+          if (rawVal === true || rawVal === 'true' || rawVal === 1 || rawVal === '1') {
+            where.push('n.read = 1')
+          } else if (rawVal === false || rawVal === 'false' || rawVal === 0 || rawVal === '0') {
+            where.push('n.read = 0')
+          } else {
+            return null
+          }
+          continue
+        }
+        if (key === 'kind' && typeof rawVal === 'string') {
+          where.push(`json_extract(n.payload_json, '$.kind') = ?`)
+          params.push(rawVal)
+          continue
+        }
+        if (key === 'title' && typeof rawVal === 'string') {
+          where.push(`json_extract(n.payload_json, '$.title') = ?`)
+          params.push(rawVal)
+          continue
+        }
+        return null
+      }
+    }
+
+    const specs = query.sorts?.length ? query.sorts : [{ field: query.sortField, dir: query.sortDir }]
+    const orderTerms: string[] = []
+    for (const spec of specs) {
+      const dir = spec.dir === 'desc' ? 'DESC' : 'ASC'
+      const field = spec.field.trim() || 'updatedAt'
+      if (field === 'updatedAt') orderTerms.push(`n.updated_at ${dir}`)
+      else if (field === 'createdAt') orderTerms.push(`n.created_at ${dir}`)
+      else if (field === 'read') orderTerms.push(`n.read ${dir}`)
+      else if (field === 'sourceKey') orderTerms.push(`n.source_key COLLATE NOCASE ${dir}`)
+      else if (field === 'id') orderTerms.push(`n.id ${dir}`)
+      else if (field === 'title') orderTerms.push(`COALESCE(json_extract(n.payload_json, '$.title'), '') COLLATE NOCASE ${dir}`)
+      else if (field === 'kind') orderTerms.push(`COALESCE(json_extract(n.payload_json, '$.kind'), '') COLLATE NOCASE ${dir}`)
+      else return null
+    }
+    const tieDir = specs[0]?.dir === 'desc' ? 'DESC' : 'ASC'
+    orderTerms.push(`n.id ${tieDir}`)
+
+    const whereSql = `WHERE ${where.join(' AND ')}`
+    const countRow = db
+      .prepare(`SELECT COUNT(*) AS total FROM notices n ${whereSql}`)
+      .get(...params) as { total?: number } | undefined
+    const total = Number(countRow?.total ?? 0)
+    if (total === 0 || query.offset >= total) return { rows: [], total }
+
+    const sqlRows = db
+      .prepare(
+        `SELECT n.id, n.account_id, n.workspace_id, n.source_key, n.read, n.created_at, n.updated_at, n.payload_json
+         FROM notices n
+         ${whereSql}
+         ORDER BY ${orderTerms.join(', ')}
+         LIMIT ? OFFSET ?`,
+      )
+      .all(...params, query.limit, query.offset) as SqlNoticeRow[]
+
+    const out: DbRecord[] = []
+    for (const raw of sqlRows) {
+      const row = deserializeSqlRow(raw)
+      if (row) out.push(noticeToRecord(row))
+    }
+    return { rows: out, total }
   }
 
   get(id: string) {

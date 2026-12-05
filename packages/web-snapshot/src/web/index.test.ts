@@ -135,10 +135,12 @@ test('switching workspace endpoint resets snapshot seq so lower-seq target host 
     assert.equal(svc.get().seq, 500)
     assert.equal(svc.get().plugins[0]?.id, 'cloud-plugin')
 
-    // Switch to local desktop host whose seq (5) is lower than cloud host's seq (500)
+    // Switch to local desktop host whose seq (5) is lower than cloud host's seq (500).
+    // Previous snapshot stays visible until new data arrives (no empty UI flash).
     mode = 'local'
     resetWorkspaceEndpoint()
-    assert.ok(Array.isArray(svc.get().collections), 'reset snapshot must keep a stable empty collections array')
+    assert.equal(svc.get().plugins[0]?.id, 'cloud-plugin', 'must not flash empty plugins before new workspace data arrives')
+    assert.ok(Array.isArray(svc.get().collections), 'snapshot must keep a stable collections array')
     assert.equal(svc.get().collections, svc.get().collections)
     await new Promise((resolve) => setTimeout(resolve, 40))
     assert.equal(svc.get().seq, 5)
@@ -148,5 +150,98 @@ test('switching workspace endpoint resets snapshot seq so lower-seq target host 
     globalThis.fetch = originalFetch
     resetWorkspaceEndpoint()
     localStorage.removeItem('biu.account.token')
+  }
+})
+
+test('tracks monotonic WS seq per workspace, passes ?afterSeq on reconnect, handles sync/reset, and emits ws/reconnect', async () => {
+  resetWorkspaceEndpoint()
+  localStorage.setItem('biu.account.token', 'tok_cursor')
+  localStorage.setItem('biu.workspaceId', 'ws_cursor')
+
+  const originalFetch = globalThis.fetch
+  const originalWs = globalThis.WebSocket
+  const sockets: FakeSocket[] = []
+  let snapshotPulls = 0
+
+  class FakeSocket {
+    url: string
+    onopen: (() => void) | null = null
+    onmessage: ((event: { data: string }) => void) | null = null
+    onclose: ((event: { code: number }) => void) | null = null
+    closed = false
+    constructor(url: string) {
+      this.url = url
+      sockets.push(this)
+    }
+    close() {
+      this.closed = true
+    }
+  }
+
+  globalThis.fetch = (async () => {
+    snapshotPulls += 1
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ seq: snapshotPulls, plugins: [{ id: 'p-1' }], collections: [] }),
+    } as Response
+  }) as typeof fetch
+  globalThis.WebSocket = FakeSocket as unknown as typeof WebSocket
+
+  const ctx = new Context()
+  const fork = ctx.plugin(snapshot)
+  const reconnectEvents: unknown[] = []
+  const windowReconnectEvents: unknown[] = []
+  const onWindowReconnect = (e: Event) => {
+    windowReconnectEvents.push((e as CustomEvent).detail)
+  }
+  window.addEventListener('ws/reconnect', onWindowReconnect)
+  try {
+    await fork
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    const svc = ctx.get('snapshot') as snapshot.SnapshotService
+    const offMsg = svc.onMessage('ws/reconnect', (payload) => reconnectEvents.push(payload))
+
+    assert.equal(sockets.length, 1)
+    assert.equal(sockets[0]!.url.includes('afterSeq='), false)
+
+    // Initial open + receive sequenced frames
+    sockets[0]!.onopen?.()
+    sockets[0]!.onmessage?.({ data: JSON.stringify({ type: 'database', seq: 41, payload: { path: '/pages' } }) })
+    sockets[0]!.onmessage?.({ data: JSON.stringify({ type: 'database', seq: 42, payload: { path: '/pages' } }) })
+
+    // Trigger reconnect via internal connect() -> must include ?afterSeq=42
+    ;(svc as unknown as { connect: () => void }).connect()
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    assert.equal(sockets.length, 2)
+    assert.match(sockets[1]!.url, /[?&]afterSeq=42\b/)
+
+    // Reconnect onopen emits ws/reconnect on both SnapshotService bus and window
+    sockets[1]!.onopen?.()
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    assert.equal(reconnectEvents.length, 1)
+    assert.equal(windowReconnectEvents.length, 1)
+
+    // Receiving sync/reset clears cursor, pulls snapshot, and emits ws/reconnect(sync-reset)
+    const pullsBeforeReset = snapshotPulls
+    sockets[1]!.onmessage?.({ data: JSON.stringify({ type: 'sync/reset', payload: {} }) })
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    assert.equal(snapshotPulls, pullsBeforeReset + 1)
+    assert.equal(reconnectEvents.length, 2)
+    assert.equal((reconnectEvents[1] as { reason?: string }).reason, 'sync-reset')
+
+    // Next connect after sync/reset should omit afterSeq
+    ;(svc as unknown as { connect: () => void }).connect()
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    assert.equal(sockets.length, 3)
+    assert.equal(sockets[2]!.url.includes('afterSeq='), false)
+    offMsg()
+  } finally {
+    window.removeEventListener('ws/reconnect', onWindowReconnect)
+    await fork.dispose()
+    globalThis.fetch = originalFetch
+    globalThis.WebSocket = originalWs
+    localStorage.removeItem('biu.account.token')
+    localStorage.removeItem('biu.workspaceId')
   }
 })

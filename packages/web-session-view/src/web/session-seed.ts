@@ -84,10 +84,28 @@ function pickMostRecentSessionId(sessions: Array<{ id?: unknown; updatedAt?: unk
   return best?.id
 }
 
-/** 入口在插件图加载前先打列表和最近一条 turns，避免等 session-view 模块才发请求。 */
-export function seedHomeSessionFetches() {
+function parseDeepLinkedSessionId(pathname: string): string | undefined {
+  const match = /^\/agents\/([^/?#]+)/.exec(pathname)
+  if (!match?.[1]) return undefined
+  try {
+    const id = decodeURIComponent(match[1]).trim()
+    return id || undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** 入口在插件图加载前先打列表和目标会话 turns：深链 /agents/:id 时并行预取目标会话，首页再回退最近一条。 */
+export function seedHomeSessionFetches(pathname?: string) {
   if (typeof window === 'undefined') return
   if (!hasAccountToken()) return
+  const path = pathname ?? window.location?.pathname ?? ''
+  const deepLinkedId = parseDeepLinkedSessionId(path)
+  if (deepLinkedId) {
+    void getSessionTurns(deepLinkedId)
+    void getSessionsList()
+    return
+  }
   void getSessionsList().then((sessions) => {
     const id = pickMostRecentSessionId(sessions ?? [])
     if (id) void getSessionTurns(id)

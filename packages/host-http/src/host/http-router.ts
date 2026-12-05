@@ -1,6 +1,8 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { performance } from 'node:perf_hooks'
 import type { Context } from 'cordis'
+import FindMyWay, { type HTTPMethod, type Instance as FindMyWayInstance } from 'find-my-way'
+import { LRUCache } from 'lru-cache'
 import { HUB_CHANGE, type Method, type RouteContext, type RouteHandler, type RouteOptions, type RouteScope } from '@biu/types/http'
 import { currentPluginId, runWithAccount, runWithRequestWorkspace } from '@biu/host-plugin-loader/data-dir'
 import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
@@ -290,15 +292,55 @@ async function tryPresignAssetRedirect(
   }
 }
 
+const NOOP_FMW_HANDLER = () => {}
+
 export class HttpRouter {
   private routes: Route[] = []
-  private pluginAccessCache = new Map<string, { allowed: boolean; expiresAt: number }>()
+  private radix: FindMyWayInstance<FindMyWay.HTTPVersion.V1> | null = null
+  private fallbackRoutes: Route[] = []
+  private radixDirty = true
+  private pluginAccessCache = new LRUCache<string, { allowed: boolean; expiresAt: number }>({
+    max: PLUGIN_ACCESS_CACHE_MAX_ENTRIES,
+  })
   private lastPluginAccessStore: object | null = null
 
   constructor(private metrics?: HostMetricsRegistry) {}
 
   setMetrics(metrics: HostMetricsRegistry | undefined) {
     this.metrics = metrics
+  }
+
+  markRoutesDirty() {
+    this.radixDirty = true
+  }
+
+  private ensureRadix(): FindMyWayInstance<FindMyWay.HTTPVersion.V1> {
+    if (!this.radixDirty && this.radix) return this.radix
+    const router = FindMyWay({
+      caseSensitive: true,
+      ignoreTrailingSlash: false,
+      maxParamLength: 4096,
+    })
+    const fallback: Route[] = []
+    // 静态段优先于 :param，同优先级下较长 pattern 优先；同一 (method, pattern) 保留最先注册的路由
+    const sorted = [...this.routes].sort(
+      (a, b) => a.keys.length - b.keys.length || b.pattern.length - a.pattern.length,
+    )
+    const seen = new Set<string>()
+    for (const route of sorted) {
+      const dedupKey = `${route.method} ${route.pattern}`
+      if (seen.has(dedupKey)) continue
+      seen.add(dedupKey)
+      try {
+        router.on(route.method as HTTPMethod, route.pattern, NOOP_FMW_HANDLER, route)
+      } catch {
+        fallback.push(route)
+      }
+    }
+    this.radix = router
+    this.fallbackRoutes = fallback
+    this.radixDirty = false
+    return router
   }
 
   getPluginAccessCacheStats(): { size: number; maxSize: number } {
@@ -310,7 +352,7 @@ export class HttpRouter {
       this.pluginAccessCache.clear()
       return
     }
-    for (const key of this.pluginAccessCache.keys()) {
+    for (const key of [...this.pluginAccessCache.keys()]) {
       const firstSep = key.indexOf('\0')
       const lastSep = key.lastIndexOf('\0')
       if (firstSep < 0 || lastSep <= firstSep) {
@@ -343,11 +385,6 @@ export class HttpRouter {
       return cached.allowed
     }
     const allowed = Boolean(accountStore.canAccessPlugin(accountId, workspaceId, pluginId))
-    this.pluginAccessCache.delete(key)
-    if (this.pluginAccessCache.size >= PLUGIN_ACCESS_CACHE_MAX_ENTRIES) {
-      const oldest = this.pluginAccessCache.keys().next().value
-      if (oldest !== undefined) this.pluginAccessCache.delete(oldest)
-    }
     this.pluginAccessCache.set(key, { allowed, expiresAt: now + PLUGIN_ACCESS_CACHE_TTL_MS })
     return allowed
   }
@@ -367,10 +404,12 @@ export class HttpRouter {
         ...(scope ? { scope } : {}),
       }
       this.routes.push(item)
+      this.radixDirty = true
       ctx.emit(HUB_CHANGE)
       return () => {
         const i = this.routes.indexOf(item)
         if (i >= 0) this.routes.splice(i, 1)
+        this.radixDirty = true
         ctx.emit(HUB_CHANGE)
       }
     }, `http.route ${method} ${pattern}`)
@@ -380,12 +419,42 @@ export class HttpRouter {
     return this.routes.map(({ method, pattern }) => ({ method, pattern }))
   }
 
+  matchWithParams(
+    method: Method,
+    pathname: string,
+    shareOnly: boolean,
+  ): { route: Route; params: Record<string, string> } | undefined {
+    if (shareOnly && !isShareApiPath(pathname)) return undefined
+    const radix = this.ensureRadix()
+    const found = radix.find(method as HTTPMethod, pathname)
+    if (found && found.store) {
+      const route = found.store as Route
+      const params: Record<string, string> = {}
+      if (route.keys.length > 0 && found.params) {
+        for (const key of route.keys) {
+          const val = found.params[key]
+          params[key] = typeof val === 'string' ? val : ''
+        }
+      }
+      return { route, params }
+    }
+    if (this.fallbackRoutes.length > 0) {
+      for (const route of this.fallbackRoutes) {
+        if (route.method !== method) continue
+        const result = pathname.match(route.regexp)
+        if (!result) continue
+        const params: Record<string, string> = {}
+        route.keys.forEach((key, i) => {
+          params[key] = decodeURIComponent(result[i + 1] ?? '')
+        })
+        return { route, params }
+      }
+    }
+    return undefined
+  }
+
   match(method: Method, pathname: string, shareOnly: boolean): Route | undefined {
-    // 静态段优先于 :param，避免 `/api/approvals/mode` 被 `/api/approvals/:id` 吃掉
-    return this.routes
-      .filter((route) => route.method === method && route.regexp.test(pathname))
-      .filter((route) => !shareOnly || isShareApiPath(pathname))
-      .sort((a, b) => a.keys.length - b.keys.length || b.pattern.length - a.pattern.length)[0]
+    return this.matchWithParams(method, pathname, shareOnly)?.route
   }
 
   async dispatch(ctx: Context, req: IncomingMessage, res: ServerResponse, shareOnly: boolean, publicDir: string) {
@@ -402,11 +471,12 @@ export class HttpRouter {
 
     let metricRoute = normalizeRoutePath(url.pathname)
     const metrics = this.metrics
+    const recordStandaloneMetrics = Boolean(metrics && !metrics.isDelegated())
     let metricsRecorded = false
     const finalizeMetrics = () => {
       if (metricsRecorded) return
       metricsRecorded = true
-      if (!metrics) return
+      if (!recordStandaloneMetrics || !metrics) return
       metrics.onRequestEnd()
       metrics.recordHttpRequest({
         method,
@@ -415,7 +485,7 @@ export class HttpRouter {
         durationMs: performance.now() - startedPerf,
       })
     }
-    if (metrics) {
+    if (recordStandaloneMetrics && metrics) {
       metrics.onRequestStart()
       res.once?.('finish', finalizeMetrics)
       res.once?.('close', finalizeMetrics)
@@ -440,10 +510,10 @@ export class HttpRouter {
           return
         }
 
-        const match = this.match(method, url.pathname, shareOnly)
-        if (match) {
-          metricRoute = match.pattern
-          await this.dispatchMatchedRoute(ctx, req, res, url, method, match, corsHeaders)
+        const matched = this.matchWithParams(method, url.pathname, shareOnly)
+        if (matched) {
+          metricRoute = matched.route.pattern
+          await this.dispatchMatchedRoute(ctx, req, res, url, method, matched.route, matched.params, corsHeaders)
           return
         }
 
@@ -485,6 +555,7 @@ export class HttpRouter {
     url: URL,
     method: Method,
     match: Route,
+    params: Record<string, string>,
     corsHeaders: Record<string, string>,
   ) {
     const obs = getObservabilityPort(ctx)
@@ -493,11 +564,6 @@ export class HttpRouter {
       if (traceId && !res.headersSent) {
         res.setHeader('X-Trace-Id', traceId)
       }
-      const result = url.pathname.match(match.regexp)
-      const params: Record<string, string> = {}
-      match.keys.forEach((key, i) => {
-        params[key] = decodeURIComponent(result?.[i + 1] ?? '')
-      })
       let rawBody: Promise<Buffer> | null = null
       const maxBytes = maxBodyBytesForPath(url.pathname)
       const body = () => {
@@ -719,8 +785,11 @@ export class HttpRouter {
         }
       }
       const ms = Date.now() - started
-      if (ms >= 8 || url.pathname.startsWith('/api/db')) {
-        ctx.logger('http').info(`${method} ${url.pathname}${url.search} ${ms}ms`)
+      const finalStatus = sentStatus || res.statusCode || 200
+      if (ms >= 50 || finalStatus >= 500) {
+        ctx.logger('http').info(`${method} ${url.pathname}${url.search} ${finalStatus} ${ms}ms`)
+      } else if (process.env.BIU_LOG_LEVEL === 'debug') {
+        ctx.logger('http').debug(`${method} ${url.pathname}${url.search} ${finalStatus} ${ms}ms`)
       }
     }
 

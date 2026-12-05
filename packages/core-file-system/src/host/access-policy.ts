@@ -141,6 +141,15 @@ export type AccessPolicyHost = {
 
 const DEFAULT_CACHE_CAPACITY = 2048
 
+type PushdownAuthzSnapshot = {
+  all: string[]
+  personal: string[]
+  workspace: string[]
+  shared: string[]
+  sharesVersion: number
+  filteredCache: Map<string, { deletedRev: number; ids: string[] }>
+}
+
 /**
  * 封装单逻辑表工作区数据归属（Notion 三态：私人 / 共享 / 空间 + 正交外部标记）、
  * 静态权限判定与 100% SQL 下推 ID 预计算。
@@ -150,6 +159,7 @@ export class DatabaseAccessPolicy {
   private readonly externalCollaboratorCache = new BoundedMap<string, Set<string>>(DEFAULT_CACHE_CAPACITY)
   private readonly ownerCache = new BoundedMap<string, Map<string, string>>(DEFAULT_CACHE_CAPACITY)
   private readonly recordShareCache = new BoundedMap<string, Set<string>>(DEFAULT_CACHE_CAPACITY)
+  private readonly pushdownAuthzCache = new BoundedMap<string, PushdownAuthzSnapshot>(DEFAULT_CACHE_CAPACITY)
   private lastSharesVersion = -1
 
   constructor(private readonly host: AccessPolicyHost) {}
@@ -162,17 +172,25 @@ export class DatabaseAccessPolicy {
       this.externalCollaboratorCache.clear()
       this.ownerCache.clear()
       this.recordShareCache.clear()
+      this.pushdownAuthzCache.clear()
       return
     }
     const matches = (key: string) => {
-      const tab = key.indexOf('\t')
-      const keyWs = tab >= 0 ? key.slice(0, tab) : ''
-      const keyCol = tab >= 0 ? key.slice(tab + 1) : key
+      const firstTab = key.indexOf('\t')
+      const secondTab = firstTab >= 0 ? key.indexOf('\t', firstTab + 1) : -1
+      const keyWs = firstTab >= 0 ? key.slice(0, firstTab) : ''
+      const keyCol = firstTab >= 0 ? (secondTab >= 0 ? key.slice(firstTab + 1, secondTab) : key.slice(firstTab + 1)) : key
       if (ws && keyWs && keyWs !== ws) return false
       if (col && keyCol !== col) return false
       return true
     }
-    for (const cache of [this.ownershipCache, this.externalCollaboratorCache, this.ownerCache, this.recordShareCache]) {
+    for (const cache of [
+      this.ownershipCache,
+      this.externalCollaboratorCache,
+      this.ownerCache,
+      this.recordShareCache,
+      this.pushdownAuthzCache,
+    ]) {
       for (const key of [...cache.keys()]) {
         if (matches(key)) cache.delete(key)
       }
@@ -181,6 +199,9 @@ export class DatabaseAccessPolicy {
 
   clearShareCaches() {
     this.recordShareCache.clear()
+    if (this.host.deviceWorkspace()) {
+      this.pushdownAuthzCache.clear()
+    }
   }
 
   private cacheWorkspaceId(): string {
@@ -202,16 +223,34 @@ export class DatabaseAccessPolicy {
     return store.membership()
   }
 
-  ownershipOf(collection: string, id: string): 'personal' | 'workspace' | 'shared' {
+  private getOwnershipMap(workspaceId: string, collection: string): Map<string, 'personal' | 'workspace' | 'shared'> | null {
     const store = this.host.collabStore()
-    const workspaceId = this.resolveWorkspaceId()
-    if (!store?.collectionOwnership || !workspaceId) return 'personal'
+    if (!store?.collectionOwnership || !workspaceId) return null
     const key = `${workspaceId}\t${collection}`
     let map = this.ownershipCache.get(key)
     if (!map) {
       map = store.collectionOwnership(workspaceId, collection)
       this.ownershipCache.set(key, map)
     }
+    return map
+  }
+
+  private getOwnerMap(workspaceId: string, collection: string): Map<string, string> | null {
+    const store = this.host.collabStore()
+    if (!store?.collectionRecordOwners || !workspaceId) return null
+    const key = `${workspaceId}\t${collection}`
+    let map = this.ownerCache.get(key)
+    if (!map) {
+      map = store.collectionRecordOwners(workspaceId, collection)
+      this.ownerCache.set(key, map)
+    }
+    return map
+  }
+
+  ownershipOf(collection: string, id: string): 'personal' | 'workspace' | 'shared' {
+    const workspaceId = this.resolveWorkspaceId()
+    const map = this.getOwnershipMap(workspaceId, collection)
+    if (!map) return 'personal'
     return map.get(id) ?? 'personal'
   }
 
@@ -234,15 +273,9 @@ export class DatabaseAccessPolicy {
   }
 
   recordOwner(collection: string, id: string): string {
-    const store = this.host.collabStore()
     const workspaceId = this.resolveWorkspaceId()
-    if (!store?.collectionRecordOwners || !workspaceId) return ''
-    const key = `${workspaceId}\t${collection}`
-    let map = this.ownerCache.get(key)
-    if (!map) {
-      map = store.collectionRecordOwners(workspaceId, collection)
-      this.ownerCache.set(key, map)
-    }
+    const map = this.getOwnerMap(workspaceId, collection)
+    if (!map) return ''
     return map.get(id) ?? ''
   }
 
@@ -253,45 +286,142 @@ export class DatabaseAccessPolicy {
     return store.isRecordTakenByOtherWorkspace(workspaceId, collection, id)
   }
 
+  private actorCacheKey(actor: NonNullable<ReturnType<AuthorizationService['currentActor']>>): string {
+    const rec = actor as unknown as Record<string, unknown>
+    if (actor.type === 'account') return `acc:${actor.accountId}`
+    return `${actor.type}:${actor.accountId}:${String(rec.actorId ?? '')}:${String(rec.delegatedBy ?? '')}:${String(rec.invokerId ?? '')}`
+  }
+
   /**
    * 100% 静态元数据预计算当前用户可见的 ID 集合（支持锁定成员视图动态组与 `$scope` / 回收站过滤，不读任何业务行内容），
    * 使云端 RBAC 与 `$scope` 场景全量走 spec.listPage / spec.groupPage SQL 下推快路径。
+   * 复用 `ownershipCache` / `ownerCache` 并缓存单次扫描产出的权限与域快照，消除 4x 重复全表扫。
    */
   resolvePushdownAllowedIds(
     collection: string,
     scope: 'personal' | 'workspace' | 'shared' | '' = '',
     trash = false,
   ): string[] | null {
-    const store = this.host.collabStore()
+    if (
+      collection === COMMENTS_COLLECTION_PATH ||
+      collection === EDITOR_BLOCKS_COLLECTION_PATH ||
+      collection === TRASH_COLLECTION_PATH ||
+      collection === TAGS_COLLECTION_PATH ||
+      collection === DATA_COLLECTION_PATH ||
+      collection === CHANNELS_COLLECTION_PATH
+    ) {
+      return null
+    }
     const authorization = this.host.authorization()
     const actor = authorization?.currentActor()
     if (!authorization || !actor) return null
-    const candidateMap = store?.collectionOwnership?.(actor.workspaceId, collection)
-      ?? store?.collectionRecordOwners?.(actor.workspaceId, collection)
-    if (!candidateMap) return null
-    authorization.preloadCollection(actor.workspaceId, collection, actor.accountId)
-    try {
-      const deleted =
-        typeof this.host.tags.deletedIds === 'function' ? this.host.tags.deletedIds(collection) : null
-      const isExternal = scope ? this.isCurrentActorExternal() : false
-      const allowed: string[] = []
-      for (const id of candidateMap.keys()) {
-        const isDel = deleted ? deleted.has(id) : this.host.tags.isDeleted(collection, id)
-        if (trash ? !isDel : isDel) continue
-        const decision = authorization.authorize(actor, 'resource:read', {
-          type: 'record',
-          workspaceId: actor.workspaceId,
-          collection,
-          recordId: id,
-        })
-        if (!decision.allowed) continue
-        if (scope && !this.scopeBucketFor(collection, { id }, isExternal)[scope]) continue
-        allowed.push(id)
-      }
-      return allowed
-    } finally {
-      authorization.releaseCollection(actor.workspaceId, collection, actor.accountId)
+
+    const sharesVer = typeof this.host.shares?.mutationVersion === 'function' ? this.host.shares.mutationVersion() : -1
+    const device = this.host.deviceWorkspace()
+    const snapKey = `${actor.workspaceId}\t${collection}\t${this.actorCacheKey(actor)}`
+    let snapshot = this.pushdownAuthzCache.get(snapKey)
+    if (snapshot && device && snapshot.sharesVersion !== sharesVer) {
+      snapshot = undefined
     }
+
+    if (!snapshot) {
+      const ownershipMap = this.getOwnershipMap(actor.workspaceId, collection)
+      const ownerMap = ownershipMap ? null : this.getOwnerMap(actor.workspaceId, collection)
+      const candidateMap = ownershipMap ?? ownerMap
+      if (!candidateMap) return null
+
+      authorization.preloadCollection(actor.workspaceId, collection, actor.accountId)
+      try {
+        const isExternal = this.isCurrentActorExternal()
+        const publicShareIds = device ? this.recordShareIds(collection) : null
+        let cachedOwners: Map<string, string> | null = ownerMap
+        const all: string[] = []
+        const personal: string[] = []
+        const workspace: string[] = []
+        const shared: string[] = []
+
+        for (const id of candidateMap.keys()) {
+          const decision = authorization.authorize(actor, 'resource:read', {
+            type: 'record',
+            workspaceId: actor.workspaceId,
+            collection,
+            recordId: id,
+          })
+          if (!decision.allowed) continue
+          all.push(id)
+
+          if (device) {
+            workspace.push(id)
+            if (publicShareIds?.has(id)) shared.push(id)
+            else personal.push(id)
+            continue
+          }
+
+          const stored = ownershipMap?.get(id) ?? 'personal'
+          if (stored === 'workspace') {
+            if (isExternal) shared.push(id)
+            else workspace.push(id)
+          } else if (stored === 'shared') {
+            shared.push(id)
+          } else {
+            if (cachedOwners === null) {
+              cachedOwners = this.getOwnerMap(actor.workspaceId, collection)
+            }
+            const ownerId = cachedOwners?.get(id) ?? ''
+            if (ownerId && ownerId !== actor.accountId) shared.push(id)
+            else personal.push(id)
+          }
+        }
+
+        snapshot = {
+          all,
+          personal,
+          workspace,
+          shared,
+          sharesVersion: sharesVer,
+          filteredCache: new Map(),
+        }
+        this.pushdownAuthzCache.set(snapKey, snapshot)
+      } finally {
+        authorization.releaseCollection(actor.workspaceId, collection, actor.accountId)
+      }
+    }
+
+    const baseIds = scope ? snapshot[scope] : snapshot.all
+    if (baseIds.length === 0) return baseIds
+
+    const deletedRev =
+      typeof (this.host.tags as { deletedRevision?: () => number }).deletedRevision === 'function'
+        ? (this.host.tags as { deletedRevision: () => number }).deletedRevision()
+        : -1
+    const filterKey = `${scope}\0${trash ? 1 : 0}`
+    if (deletedRev >= 0) {
+      const cached = snapshot.filteredCache.get(filterKey)
+      if (cached && cached.deletedRev === deletedRev) return cached.ids
+    }
+
+    const deleted =
+      typeof this.host.tags.deletedIds === 'function' ? this.host.tags.deletedIds(collection) : null
+    let result: string[]
+    if (deleted) {
+      if (deleted.size === 0) {
+        result = trash ? [] : baseIds
+      } else if (trash) {
+        result = baseIds.filter((id) => deleted.has(id))
+      } else {
+        result = baseIds.filter((id) => !deleted.has(id))
+      }
+    } else {
+      result = baseIds.filter((id) => {
+        const isDel = this.host.tags.isDeleted(collection, id)
+        return trash ? isDel : !isDel
+      })
+    }
+
+    if (deletedRev >= 0) {
+      snapshot.filteredCache.set(filterKey, { deletedRev, ids: result })
+    }
+    return result
   }
 
   /** 标签目录只留下当前用户能读到的源记录上贴过的标签；还没贴到公开数据上的，只留给创建人。 */
@@ -425,6 +555,7 @@ export class DatabaseAccessPolicy {
     const authorization = this.host.authorization()
     const actor = authorization?.currentActor()
     if (!authorization || !actor?.workspaceId || !actor.accountId) return false
+    if (typeof authorization.membershipKind !== 'function') return false
     return authorization.membershipKind(actor.accountId, actor.workspaceId) !== 'member'
   }
 
@@ -503,6 +634,10 @@ export class DatabaseAccessPolicy {
     this.ownershipCache.delete(key)
     this.externalCollaboratorCache.delete(key)
     this.recordShareCache.delete(key)
+    const snapPrefix = `${key}\t`
+    for (const k of [...this.pushdownAuthzCache.keys()]) {
+      if (k.startsWith(snapPrefix)) this.pushdownAuthzCache.delete(k)
+    }
   }
 
   markPublicView(collection: string, recordId: string) {

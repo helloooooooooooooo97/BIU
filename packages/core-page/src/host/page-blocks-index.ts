@@ -1,4 +1,8 @@
-import type { DbRecord } from '@biu/type-file-system'
+import type {
+  CollectionListPageQuery,
+  CollectionListPageResult,
+  DbRecord,
+} from '@biu/type-file-system'
 import { recordBuiltinValues } from '@biu/type-file-system'
 import { listPageBlockFences, pageBlockData, pageBlockRecordId, parsePageBlockRecordId, uniquifyPageBlockMarkdown, defaultPageBlockTitle } from '@biu/core-editor/host'
 import { assetNamesFromBlock, assetNamesFromHtml } from '@biu/type-file-system'
@@ -183,6 +187,7 @@ export class PageBlocksIndex {
           writeEditorContent(db, collection, recordId, body, {
             expectedVersion: stored.version > 0 ? stored.version : undefined,
             skipMerge: true,
+            transaction: !db.isTransaction,
           })
         } catch (error) {
           if (error instanceof EditorContentConflictError) {
@@ -219,7 +224,7 @@ export class PageBlocksIndex {
               ])
               return { id: fence.id, kind: fence.kind, plugin: fence.plugin, data, assets: combined }
             })
-    db.exec('BEGIN')
+    db.exec('SAVEPOINT page_block_reindex')
     try {
       db.prepare('DELETE FROM page_block_index WHERE collection = ? AND page_id = ?').run(collection, recordId)
       const insert = db.prepare(`
@@ -254,9 +259,14 @@ export class PageBlocksIndex {
          ON CONFLICT(collection, page_id) DO UPDATE SET page_updated_at=excluded.page_updated_at`,
       ).run(collection, recordId, updatedAt)
       replacePageBlockRefs(db, collection, recordId, blockRefs)
-      db.exec('COMMIT')
+      db.exec('RELEASE SAVEPOINT page_block_reindex')
     } catch (error) {
-      db.exec('ROLLBACK')
+      try {
+        db.exec('ROLLBACK TO SAVEPOINT page_block_reindex')
+        db.exec('RELEASE SAVEPOINT page_block_reindex')
+      } catch {
+        /* ignore rollback failure */
+      }
       throw error
     }
   }
@@ -337,6 +347,139 @@ export class PageBlocksIndex {
     const db = await this.db()
     const rows = db.prepare(`SELECT ${PAGE_BLOCK_INDEX_COLUMNS} FROM page_block_index ORDER BY collection, page_id, block_id`).all() as IndexRow[]
     return rows.map(toRecord)
+  }
+
+  /** SQL 下推分页：在 page_block_index 索引层完成过滤/排序/分页，仅对命中的 limit 行做正文水合。 */
+  async listPage(query: CollectionListPageQuery): Promise<CollectionListPageResult | null> {
+    if (query.tagId) return null
+    const db = await this.db()
+    const where: string[] = []
+    const params: import('node:sqlite').SQLInputValue[] = []
+
+    const hasMeta = Boolean(
+      db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'record_meta' LIMIT 1`).get(),
+    )
+    const idExpr = `((CASE WHEN substr(b.collection, 1, 1) = '/' THEN substr(b.collection, 2) ELSE b.collection END) || '::' || b.page_id || '::' || b.block_id)`
+    if (query.trash) {
+      if (!hasMeta) return { rows: [], total: 0 }
+      where.push(
+        `EXISTS (SELECT 1 FROM record_meta rm WHERE rm.collection = '/editor-blocks' AND rm.record_id = ${idExpr} AND rm.deleted_at IS NOT NULL)`,
+      )
+    } else if (hasMeta) {
+      const anyDeleted = db
+        .prepare(`SELECT 1 FROM record_meta WHERE collection = '/editor-blocks' AND deleted_at IS NOT NULL LIMIT 1`)
+        .get()
+      if (anyDeleted) {
+        where.push(
+          `NOT EXISTS (SELECT 1 FROM record_meta rm WHERE rm.collection = '/editor-blocks' AND rm.record_id = ${idExpr} AND rm.deleted_at IS NOT NULL)`,
+        )
+      }
+    }
+
+    if (query.ids?.length) {
+      if (query.ids.length <= 250) {
+        where.push(`${idExpr} IN (${query.ids.map(() => '?').join(', ')})`)
+        params.push(...query.ids)
+      } else {
+        where.push(`${idExpr} IN (SELECT value FROM json_each(?))`)
+        params.push(JSON.stringify(query.ids))
+      }
+    }
+
+    const q = String(query.q ?? '').trim().toLowerCase()
+    if (q) {
+      const pat = `%${q.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_')}%`
+      where.push(
+        `(lower(b.title) LIKE ? ESCAPE '\\' OR lower(b.page_title) LIKE ? ESCAPE '\\' OR lower(b.kind) LIKE ? ESCAPE '\\' OR lower(b.plugin) LIKE ? ESCAPE '\\' OR lower(b.page_id) LIKE ? ESCAPE '\\' OR lower(b.block_id) LIKE ? ESCAPE '\\')`,
+      )
+      params.push(pat, pat, pat, pat, pat, pat)
+    }
+
+    if (query.filter) {
+      for (const [key, rawVal] of Object.entries(query.filter)) {
+        if (rawVal === undefined || rawVal === '') continue
+        if (key === 'tag') continue
+        if (key === '$tree' || key === '$treeRoot' || key.startsWith('$')) return null
+        if (typeof rawVal !== 'string') return null
+        if (key === 'id') {
+          const parsed = parsePageBlockRecordId(rawVal)
+          if (!parsed) return { rows: [], total: 0 }
+          where.push('b.collection = ? AND b.page_id = ? AND b.block_id = ?')
+          params.push(parsed.collection, parsed.pageId, parsed.blockId)
+          continue
+        }
+        if (key === 'collection') {
+          where.push('b.collection = ?')
+          params.push(rawVal)
+          continue
+        }
+        if (key === 'pageId') {
+          where.push('b.page_id = ?')
+          params.push(rawVal)
+          continue
+        }
+        if (key === 'blockId') {
+          where.push('b.block_id = ?')
+          params.push(rawVal)
+          continue
+        }
+        if (key === 'blockKind') {
+          where.push('b.kind = ?')
+          params.push(rawVal)
+          continue
+        }
+        if (key === 'plugin') {
+          where.push('b.plugin = ?')
+          params.push(rawVal)
+          continue
+        }
+        if (key === 'title') {
+          where.push('b.title = ?')
+          params.push(rawVal)
+          continue
+        }
+        return null
+      }
+    }
+
+    const specs = query.sorts?.length ? query.sorts : [{ field: query.sortField, dir: query.sortDir }]
+    const orderTerms: string[] = []
+    for (const spec of specs) {
+      const dir = spec.dir === 'desc' ? 'DESC' : 'ASC'
+      const field = spec.field.trim() || 'title'
+      if (field === 'updatedAt') orderTerms.push(`b.page_updated_at ${dir}`)
+      else if (field === 'createdAt') orderTerms.push(`b.page_created_at ${dir}`)
+      else if (field === 'title') orderTerms.push(`b.title COLLATE NOCASE ${dir}`)
+      else if (field === 'blockKind') orderTerms.push(`b.kind COLLATE NOCASE ${dir}`)
+      else if (field === 'plugin') orderTerms.push(`b.plugin COLLATE NOCASE ${dir}`)
+      else if (field === 'pageId') orderTerms.push(`b.page_id ${dir}`)
+      else if (field === 'collection') orderTerms.push(`b.collection ${dir}`)
+      else if (field === 'blockId') orderTerms.push(`b.block_id ${dir}`)
+      else if (field === 'id') orderTerms.push(`${idExpr} ${dir}`)
+      else return null
+    }
+    const tieDir = specs[0]?.dir === 'desc' ? 'DESC' : 'ASC'
+    orderTerms.push(`b.collection ${tieDir}`, `b.page_id ${tieDir}`, `b.block_id ${tieDir}`)
+
+    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : ''
+    const countRow = db
+      .prepare(`SELECT COUNT(*) AS total FROM page_block_index b ${whereSql}`)
+      .get(...params) as { total?: number } | undefined
+    const total = Number(countRow?.total ?? 0)
+    if (total === 0 || query.offset >= total) return { rows: [], total }
+
+    const sqlRows = db
+      .prepare(
+        `SELECT ${PAGE_BLOCK_INDEX_COLUMNS}
+         FROM page_block_index b
+         ${whereSql}
+         ORDER BY ${orderTerms.join(', ')}
+         LIMIT ? OFFSET ?`,
+      )
+      .all(...params, query.limit, query.offset) as IndexRow[]
+
+    const hydrated = await this.hydrateRecords(sqlRows.map(toRecord))
+    return { rows: hydrated, total }
   }
 
   async get(id: string) {

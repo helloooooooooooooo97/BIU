@@ -1,4 +1,10 @@
-import type { CollectionSpec, DbRecord } from '@biu/type-file-system'
+import type {
+  CollectionListPageQuery,
+  CollectionListPageResult,
+  CollectionSpec,
+  DbRecord,
+} from '@biu/type-file-system'
+import { currentRequestWorkspaceId } from '@biu/host-plugin-loader/data-dir'
 import {
   commentToRecord,
   normalizeCommentAnchor,
@@ -6,7 +12,186 @@ import {
   type CommentsStore,
 } from './comments-store.ts'
 
+type DatabaseSync = import('node:sqlite').DatabaseSync
+type SQLInputValue = import('node:sqlite').SQLInputValue
+
+type SqlCommentRow = {
+  id: string
+  title: string
+  body: string
+  target_path: string
+  thread_id: string
+  parent_id: string
+  status: string
+  anchor_json: string
+  author: string
+  workspace_id?: string
+  created_at: number
+  updated_at: number
+}
+
 export const COMMENTS_COLLECTION_PATH = '/comments'
+
+function summarizeBody(body: string) {
+  const line = body.replace(/\s+/g, ' ').trim()
+  return line.length > 60 ? `${line.slice(0, 60)}…` : line || '批注'
+}
+
+function commentRowFromSql(row: SqlCommentRow): DbRecord {
+  const workspaceId = String(row.workspace_id ?? '').trim()
+  return commentToRecord({
+    id: row.id,
+    title: row.title || summarizeBody(row.body),
+    body: row.body,
+    targetPath: row.target_path,
+    threadId: row.thread_id || row.parent_id || row.id,
+    parentId: row.parent_id,
+    status: normalizeCommentStatus(row.status),
+    anchor: normalizeCommentAnchor(row.anchor_json),
+    author: row.author || '用户',
+    ...(workspaceId ? { workspaceId } : {}),
+    createdAt: Number(row.created_at) || 0,
+    updatedAt: Number(row.updated_at) || 0,
+  })
+}
+
+function extractCommentsSqlite(store: CommentsStore): DatabaseSync | null {
+  const raw = (store as unknown as { db?: unknown }).db
+  if (
+    raw &&
+    typeof raw === 'object' &&
+    typeof (raw as DatabaseSync).prepare === 'function' &&
+    typeof (raw as DatabaseSync).exec === 'function'
+  ) {
+    return raw as DatabaseSync
+  }
+  return null
+}
+
+/** `/comments` 集合的 SQL 下推分页查询：在 `editor_comments` 索引层完成过滤、排序与分页。 */
+export function queryCommentsListPage(
+  db: DatabaseSync,
+  query: CollectionListPageQuery,
+): CollectionListPageResult | null {
+  if (query.tagId) return null
+
+  const where: string[] = []
+  const params: SQLInputValue[] = []
+
+  const ws = currentRequestWorkspaceId().trim()
+  if (ws) {
+    where.push('c.workspace_id = ?')
+    params.push(ws)
+  }
+
+  const hasMeta = Boolean(
+    db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'record_meta' LIMIT 1`).get(),
+  )
+  if (query.trash) {
+    if (!hasMeta) return { rows: [], total: 0 }
+    where.push(
+      `EXISTS (SELECT 1 FROM record_meta rm WHERE rm.collection = '/comments' AND rm.record_id = c.id AND rm.deleted_at IS NOT NULL)`,
+    )
+  } else if (hasMeta) {
+    const anyDeleted = db
+      .prepare(`SELECT 1 FROM record_meta WHERE collection = '/comments' AND deleted_at IS NOT NULL LIMIT 1`)
+      .get()
+    if (anyDeleted) {
+      where.push(
+        `NOT EXISTS (SELECT 1 FROM record_meta rm WHERE rm.collection = '/comments' AND rm.record_id = c.id AND rm.deleted_at IS NOT NULL)`,
+      )
+    }
+  }
+
+  if (query.ids?.length) {
+    if (query.ids.length <= 250) {
+      where.push(`c.id IN (${query.ids.map(() => '?').join(', ')})`)
+      params.push(...query.ids)
+    } else {
+      where.push(`c.id IN (SELECT value FROM json_each(?))`)
+      params.push(JSON.stringify(query.ids))
+    }
+  }
+
+  const q = String(query.q ?? '').trim().toLowerCase()
+  if (q) {
+    const pat = `%${q.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_')}%`
+    where.push(
+      `(lower(c.id) LIKE ? ESCAPE '\\' OR lower(c.title) LIKE ? ESCAPE '\\' OR lower(c.body) LIKE ? ESCAPE '\\' OR lower(c.author) LIKE ? ESCAPE '\\' OR lower(c.target_path) LIKE ? ESCAPE '\\')`,
+    )
+    params.push(pat, pat, pat, pat, pat)
+  }
+
+  if (query.filter) {
+    for (const [key, rawVal] of Object.entries(query.filter)) {
+      if (rawVal === undefined || rawVal === '') continue
+      if (key === 'tag') continue
+      if (key === '$tree' || key === '$treeRoot' || key.startsWith('$')) return null
+      if (typeof rawVal !== 'string') return null
+      if (key === 'id') {
+        where.push('c.id = ?')
+        params.push(rawVal)
+      } else if (key === 'targetPath') {
+        where.push('c.target_path = ?')
+        params.push(rawVal)
+      } else if (key === 'threadId') {
+        where.push('c.thread_id = ?')
+        params.push(rawVal)
+      } else if (key === 'parentId') {
+        where.push('c.parent_id = ?')
+        params.push(rawVal)
+      } else if (key === 'status') {
+        where.push('c.status = ?')
+        params.push(rawVal)
+      } else if (key === 'author') {
+        where.push('c.author = ?')
+        params.push(rawVal)
+      } else if (key === 'title') {
+        where.push('c.title = ?')
+        params.push(rawVal)
+      } else {
+        return null
+      }
+    }
+  }
+
+  const specs = query.sorts?.length ? query.sorts : [{ field: query.sortField, dir: query.sortDir }]
+  const orderTerms: string[] = []
+  for (const spec of specs) {
+    const dir = spec.dir === 'desc' ? 'DESC' : 'ASC'
+    const field = spec.field.trim() || 'createdAt'
+    if (field === 'createdAt') orderTerms.push(`c.created_at ${dir}`)
+    else if (field === 'updatedAt') orderTerms.push(`c.updated_at ${dir}`)
+    else if (field === 'title') orderTerms.push(`c.title COLLATE NOCASE ${dir}`)
+    else if (field === 'targetPath') orderTerms.push(`c.target_path ${dir}`)
+    else if (field === 'status') orderTerms.push(`c.status ${dir}`)
+    else if (field === 'author') orderTerms.push(`c.author COLLATE NOCASE ${dir}`)
+    else if (field === 'threadId') orderTerms.push(`c.thread_id ${dir}`)
+    else if (field === 'id') orderTerms.push(`c.id ${dir}`)
+    else return null
+  }
+  const tieDir = specs[0]?.dir === 'desc' ? 'DESC' : 'ASC'
+  orderTerms.push(`c.id ${tieDir}`)
+
+  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : ''
+  const countRow = db
+    .prepare(`SELECT COUNT(*) AS total FROM editor_comments c ${whereSql}`)
+    .get(...params) as { total?: number } | undefined
+  const total = Number(countRow?.total ?? 0)
+  if (total === 0 || query.offset >= total) return { rows: [], total }
+
+  const sqlRows = db
+    .prepare(
+      `SELECT c.id, c.title, c.body, c.target_path, c.thread_id, c.parent_id, c.status, c.anchor_json, c.author, c.workspace_id, c.created_at, c.updated_at
+       FROM editor_comments c
+       ${whereSql}
+       ORDER BY ${orderTerms.join(', ')}
+       LIMIT ? OFFSET ?`,
+    )
+    .all(...params, query.limit, query.offset) as SqlCommentRow[]
+
+  return { rows: sqlRows.map(commentRowFromSql), total }
+}
 
 export function commentsCollection(store: CommentsStore): CollectionSpec {
   const asRecord = (id: string): DbRecord | null => {
@@ -49,6 +234,11 @@ export function commentsCollection(store: CommentsStore): CollectionSpec {
           ? query.filter.targetPath
           : undefined
       return store.list(target).map((row) => commentToRecord(row))
+    },
+    listPage: async (query) => {
+      const db = extractCommentsSqlite(store)
+      if (!db) return null
+      return queryCommentsListPage(db, query)
     },
     get: async (id) => asRecord(id),
     create: async (rows) => {
