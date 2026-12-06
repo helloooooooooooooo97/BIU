@@ -65,6 +65,14 @@ export function normalizePond(raw: Partial<PondConfig>, fallbackIdx = 0): PondCo
   const wmIn = raw.waterMemory ?? base.waterMemory
   const anglerIn = raw.angler ?? base.angler
   const subjectIn = (raw.subject ?? {}) as Partial<PondConfig['subject']>
+  const mapPosIn = raw.mapPos
+  const mapPos =
+    mapPosIn && Number.isFinite(Number(mapPosIn.gx)) && Number.isFinite(Number(mapPosIn.gz))
+      ? {
+          gx: clampInt(mapPosIn.gx, 0, -6, 6),
+          gz: clampInt(mapPosIn.gz, 0, -6, 6),
+        }
+      : undefined
 
   return {
     id,
@@ -72,6 +80,7 @@ export function normalizePond(raw: Partial<PondConfig>, fallbackIdx = 0): PondCo
     templateKey,
     description: typeof raw.description === 'string' ? raw.description.trim() : base.description,
     accentColor: nonEmpty(raw.accentColor, base.accentColor),
+    mapPos,
     subject: {
       projectName: typeof subjectIn.projectName === 'string' ? subjectIn.projectName.trim() : '',
       projectPath: typeof subjectIn.projectPath === 'string' ? subjectIn.projectPath.trim() : '',

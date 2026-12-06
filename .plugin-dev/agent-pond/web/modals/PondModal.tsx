@@ -6,6 +6,7 @@ import {
   SOURCE_KIND_META,
   type AgentOption,
   type PondConfig,
+  type PondMapPos,
   type PondSourceConfig,
   type PondTemplateKey,
   type SourceKind,
@@ -21,6 +22,7 @@ const WATER_THEMES = [
 
 export type PondModalProps = {
   initialPond: PondConfig | null
+  presetMapPos?: PondMapPos | null
   allPonds: PondConfig[]
   agents: AgentOption[]
   saving: boolean
@@ -31,6 +33,7 @@ export type PondModalProps = {
 
 export function PondModal({
   initialPond,
+  presetMapPos,
   allPonds,
   agents,
   saving,
@@ -102,6 +105,7 @@ export function PondModal({
     await onSave({
       ...base,
       id: initialPond?.id,
+      mapPos: initialPond?.mapPos ?? presetMapPos ?? undefined,
       name: finalName,
       templateKey,
       accentColor,
@@ -136,7 +140,13 @@ export function PondModal({
     <div className="ap-modal-backdrop" onClick={onClose}>
       <form className="ap-modal" onClick={(e) => e.stopPropagation()} onSubmit={(e) => void handleSubmit(e)}>
         <div className="ap-modal-head">
-          <h3>{isEdit ? `池塘设置 · ${initialPond?.name}` : '自建新池塘'}</h3>
+          <h3>
+            {isEdit
+              ? `岛屿池塘设置 · ${initialPond?.name}`
+              : presetMapPos
+                ? `🏝️ 在沙洲 (${presetMapPos.gx}, ${presetMapPos.gz}) 开凿新池塘`
+                : '🏝️ 在大地图开凿新池塘'}
+          </h3>
           <button type="button" className="ap-icon-btn" onClick={onClose}>
             ✕
           </button>
