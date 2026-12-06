@@ -39,6 +39,13 @@ export async function deletePondApi(pondId: string): Promise<{ state: PondStateP
   return readJson(res)
 }
 
+export async function clearHookedFishApi(pondId: string): Promise<{ cleared: number; state: PondStatePayload }> {
+  const res = await fetch(`/api/agent-pond/ponds/${encodeURIComponent(pondId)}/clear-hooked`, {
+    method: 'POST',
+  })
+  return readJson(res)
+}
+
 export async function savePondPluginConfigApi(patch: Partial<PondPluginConfig>): Promise<{ config: PondPluginConfig }> {
   const res = await fetch('/api/agent-pond/config', {
     method: 'PUT',
@@ -68,26 +75,15 @@ export async function castLineApi(payload: {
   baitId?: string | null
   customPrompt?: string
   manual?: boolean
-}): Promise<{ ok: boolean; blockedByCap?: boolean; sessionId?: string; message: string; state: PondStatePayload }> {
+}): Promise<{
+  ok: boolean
+  blockedByCap?: boolean
+  needsSetup?: boolean
+  sessionId?: string
+  message: string
+  state: PondStatePayload
+}> {
   const res = await fetch('/api/agent-pond/cast', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  })
-  return readJson(res)
-}
-
-export async function catchManualFishApi(payload: {
-  pondId: string
-  title: string
-  summary: string
-  species?: string
-  sourceTitle?: string
-  sourceUrl?: string
-  excerpt?: string
-  payload?: Record<string, string>
-}): Promise<{ ok: boolean; outcome: string; message: string; path?: string; state: PondStatePayload }> {
-  const res = await fetch('/api/agent-pond/catch', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),

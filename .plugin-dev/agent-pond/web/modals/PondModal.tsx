@@ -1,4 +1,4 @@
-/** 新建 / 编辑池塘弹窗：选模板、配双水源、调浮标上限、绑钓手 Agent 与挂机节奏。 */
+/** 自建 / 编辑池塘弹窗：置顶目标项目与聚焦主题锚点、水域主题色、双水源、浮标上限与钓手设置。 */
 import { useState } from 'react'
 import {
   createPondFromTemplate,
@@ -10,6 +10,14 @@ import {
   type PondTemplateKey,
   type SourceKind,
 } from '../../shared/types.ts'
+
+const WATER_THEMES = [
+  { label: '青黛', color: '#38bdf8' },
+  { label: '翡翠', color: '#34d399' },
+  { label: '紫霞', color: '#a78bfa' },
+  { label: '鎏金', color: '#f59e0b' },
+  { label: '绯樱', color: '#f472b6' },
+]
 
 export type PondModalProps = {
   initialPond: PondConfig | null
@@ -32,37 +40,34 @@ export function PondModal({
 }: PondModalProps) {
   const isEdit = Boolean(initialPond)
   const [templateKey, setTemplateKey] = useState<PondTemplateKey>(initialPond?.templateKey ?? 'requirement')
-  const [name, setName] = useState(initialPond?.name ?? '新需求池塘')
+  const [name, setName] = useState(initialPond?.name ?? '')
+  const [accentColor, setAccentColor] = useState(initialPond?.accentColor ?? POND_TEMPLATES.requirement.accentColor)
+
+  // 硬锚点：目标项目与聚焦主题
+  const [projectName, setProjectName] = useState(initialPond?.subject.projectName ?? '')
+  const [projectPath, setProjectPath] = useState(initialPond?.subject.projectPath ?? '')
+  const [topic, setTopic] = useState(initialPond?.subject.topic ?? '')
+  const [targetUsers, setTargetUsers] = useState(initialPond?.subject.targetUsers ?? '')
+
   const [goal, setGoal] = useState(initialPond?.waterMemory.goal ?? POND_TEMPLATES.requirement.defaultGoal)
   const [maxPendingHooks, setMaxPendingHooks] = useState(initialPond?.maxPendingHooks ?? 5)
   const [downstreamPondId, setDownstreamPondId] = useState(initialPond?.downstreamPondId ?? '')
-  const [anglerName, setAnglerName] = useState(initialPond?.angler.name ?? '需求钓手')
+  const [anglerName, setAnglerName] = useState(initialPond?.angler.name ?? '专属钓手')
   const [anglerAgentId, setAnglerAgentId] = useState(initialPond?.angler.agentId ?? '')
   const [anglerPersona, setAnglerPersona] = useState(initialPond?.angler.persona ?? POND_TEMPLATES.requirement.defaultPersona)
   const [autoMode, setAutoMode] = useState<'manual' | 'interval'>(initialPond?.angler.autoMode ?? 'manual')
   const [intervalMinutes, setIntervalMinutes] = useState(initialPond?.angler.intervalMinutes ?? 60)
   const [rodDepth, setRodDepth] = useState<'shallow' | 'standard' | 'deep'>(initialPond?.angler.rodDepth ?? 'standard')
-  const [sources, setSources] = useState<PondSourceConfig[]>(
-    initialPond?.sources ?? [
-      {
-        id: `src-${Date.now().toString(36)}`,
-        kind: 'web_search',
-        name: '外部痛点检索',
-        target: '',
-        enabled: true,
-        weight: 1,
-      },
-    ],
-  )
+  const [sources, setSources] = useState<PondSourceConfig[]>(initialPond?.sources ?? [])
 
   const handleSelectTemplate = (key: PondTemplateKey) => {
     setTemplateKey(key)
     if (!isEdit) {
       const tpl = POND_TEMPLATES[key]
-      setName(tpl.label)
+      setAccentColor(tpl.accentColor)
       setGoal(tpl.defaultGoal)
-      setAnglerName(`${tpl.label.slice(0, 2)}钓手`)
       setAnglerPersona(tpl.defaultPersona)
+      if (!name.trim()) setName(projectName.trim() ? `${projectName.trim()}·${tpl.label}` : tpl.label)
     }
   }
 
@@ -90,13 +95,22 @@ export function PondModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    const base = initialPond ?? createPondFromTemplate(`pond-${Date.now().toString(36)}`, name, templateKey)
+    const finalName =
+      name.trim() ||
+      (projectName.trim() ? `${projectName.trim()}·${POND_TEMPLATES[templateKey].label}` : POND_TEMPLATES[templateKey].label)
+    const base = initialPond ?? createPondFromTemplate(`pond-${Date.now().toString(36)}`, finalName, templateKey)
     await onSave({
       ...base,
       id: initialPond?.id,
-      name: name.trim() || POND_TEMPLATES[templateKey].label,
+      name: finalName,
       templateKey,
-      accentColor: POND_TEMPLATES[templateKey].accentColor,
+      accentColor,
+      subject: {
+        projectName: projectName.trim(),
+        projectPath: projectPath.trim(),
+        topic: topic.trim(),
+        targetUsers: targetUsers.trim(),
+      },
       maxPendingHooks,
       downstreamPondId: downstreamPondId || null,
       sources: sources.filter((s) => s.name.trim() || s.target.trim()),
@@ -106,7 +120,7 @@ export function PondModal({
       },
       angler: {
         ...base.angler,
-        name: anglerName.trim() || `${name.trim().slice(0, 2)}钓手`,
+        name: anglerName.trim() || `${finalName.slice(0, 4)}钓手`,
         agentId: anglerAgentId,
         persona: anglerPersona.trim() || POND_TEMPLATES[templateKey].defaultPersona,
         autoMode,
@@ -122,16 +136,57 @@ export function PondModal({
     <div className="ap-modal-backdrop" onClick={onClose}>
       <form className="ap-modal" onClick={(e) => e.stopPropagation()} onSubmit={(e) => void handleSubmit(e)}>
         <div className="ap-modal-head">
-          <h3>{isEdit ? `⚙️ 编辑池塘：${initialPond?.name}` : '🏞️ 新建灵池'}</h3>
+          <h3>{isEdit ? `池塘设置 · ${initialPond?.name}` : '自建新池塘'}</h3>
           <button type="button" className="ap-icon-btn" onClick={onClose}>
             ✕
           </button>
         </div>
 
         <div className="ap-modal-body">
+          {/* 1. 项目与主题硬锚点（放最顶部！） */}
+          <div className="ap-section-box">
+            <div className="ap-section-title">1. 目标项目与聚焦主题（决定钓手去哪捞、绝不跑偏）</div>
+            <div className="ap-row-2">
+              <div className="ap-field">
+                <label>目标项目 / 产品名</label>
+                <input
+                  value={projectName}
+                  onChange={(e) => setProjectName(e.target.value)}
+                  placeholder="例：BIU 插件生态 / 我的播客 App"
+                />
+              </div>
+              <div className="ap-field">
+                <label>本地项目目录（可选，让钓手先读项目现状）</label>
+                <input
+                  value={projectPath}
+                  onChange={(e) => setProjectPath(e.target.value)}
+                  placeholder="例：/Users/xxx/Documents/my-project"
+                />
+              </div>
+            </div>
+            <div className="ap-row-2">
+              <div className="ap-field">
+                <label>池塘聚焦主题</label>
+                <input
+                  value={topic}
+                  onChange={(e) => setTopic(e.target.value)}
+                  placeholder="例：插件开发者的调试与分发痛点"
+                />
+              </div>
+              <div className="ap-field">
+                <label>目标用户群体（可选）</label>
+                <input
+                  value={targetUsers}
+                  onChange={(e) => setTargetUsers(e.target.value)}
+                  placeholder="例：独立开发者 / 中小研发团队"
+                />
+              </div>
+            </div>
+          </div>
+
           {!isEdit && (
             <div className="ap-field">
-              <label>池塘模板（决定默认鱼种与结构化鱼卡字段）</label>
+              <label>2. 选择池塘类型（决定鱼卡结构）</label>
               <div className="ap-tpl-grid">
                 {(Object.keys(POND_TEMPLATES) as PondTemplateKey[]).map((key) => {
                   const tpl = POND_TEMPLATES[key]
@@ -153,13 +208,13 @@ export function PondModal({
             </div>
           )}
 
-          <div className="ap-row-2">
+          <div className="ap-row-3">
             <div className="ap-field">
               <label>池塘名称</label>
-              <input value={name} onChange={(e) => setName(e.target.value)} required placeholder="例如：核心需求池塘" />
+              <input value={name} onChange={(e) => setName(e.target.value)} placeholder="留空则按项目+类型命名" />
             </div>
             <div className="ap-field">
-              <label>浮标上限（满额自动停竿防垃圾）</label>
+              <label>浮标上限（满额自动停竿）</label>
               <input
                 type="number"
                 min={1}
@@ -168,74 +223,98 @@ export function PondModal({
                 onChange={(e) => setMaxPendingHooks(Math.max(1, Math.min(30, Number(e.target.value) || 5)))}
               />
             </div>
-          </div>
-
-          <div className="ap-field">
-            <label>打窝目标（这片池塘要捞什么价值的鱼？）</label>
-            <textarea rows={2} value={goal} onChange={(e) => setGoal(e.target.value)} />
+            <div className="ap-field">
+              <label>水面色系</label>
+              <div className="ap-color-row">
+                {WATER_THEMES.map((c) => (
+                  <button
+                    key={c.color}
+                    type="button"
+                    className={`ap-color-dot${accentColor === c.color ? ' is-active' : ''}`}
+                    style={{ background: c.color }}
+                    title={c.label}
+                    onClick={() => setAccentColor(c.color)}
+                  />
+                ))}
+              </div>
+            </div>
           </div>
 
           <div className="ap-field">
             <div className="ap-field-head">
-              <label>双水源配置（外部真实信息 + 灵感种子 + 上游池塘）</label>
+              <label>水源配置（外部检索 / 本地文档 / GitHub / 灵感种子）</label>
               <div className="ap-btn-row">
-                <button type="button" className="ap-mini-btn" onClick={() => addSourceRow('web_search')}>
-                  + 🌐 外部检索
+                <button type="button" className="ap-mini-btn" onClick={() => addSourceRow('doc_collection')}>
+                  + 本地文档/项目
                 </button>
-                <button type="button" className="ap-mini-btn" onClick={() => addSourceRow('user_seed')}>
-                  + 🌱 灵感种子
+                <button type="button" className="ap-mini-btn" onClick={() => addSourceRow('web_search')}>
+                  + 外部检索
                 </button>
                 <button type="button" className="ap-mini-btn" onClick={() => addSourceRow('github_repo')}>
-                  + 🐙 GitHub
+                  + GitHub
+                </button>
+                <button type="button" className="ap-mini-btn" onClick={() => addSourceRow('user_seed')}>
+                  + 灵感种子
                 </button>
               </div>
             </div>
-            <div className="ap-source-list">
-              {sources.map((src, idx) => (
-                <div key={src.id} className="ap-source-edit-row">
-                  <select
-                    value={src.kind}
-                    onChange={(e) => updateSource(idx, { kind: e.target.value as SourceKind })}
-                    style={{ width: 118 }}
-                  >
-                    {(Object.keys(SOURCE_KIND_META) as SourceKind[]).map((k) => (
-                      <option key={k} value={k}>
-                        {SOURCE_KIND_META[k].icon} {SOURCE_KIND_META[k].label}
-                      </option>
-                    ))}
-                  </select>
-                  <input
-                    value={src.name}
-                    onChange={(e) => updateSource(idx, { name: e.target.value })}
-                    placeholder="数据源名称"
-                    style={{ width: 120 }}
-                  />
-                  <input
-                    value={src.target}
-                    onChange={(e) => updateSource(idx, { target: e.target.value })}
-                    placeholder={SOURCE_KIND_META[src.kind].placeholder}
-                    style={{ flex: 1 }}
-                  />
-                  <button type="button" className="ap-icon-btn" onClick={() => removeSource(idx)} title="移除数据源">
-                    ✕
-                  </button>
-                </div>
-              ))}
-            </div>
+            {sources.length === 0 ? (
+              <div className="ap-hint-inline">暂未添加额外数据源，钓手将直接围绕上方「目标项目与主题」展开探索。</div>
+            ) : (
+              <div className="ap-source-list">
+                {sources.map((src, idx) => (
+                  <div key={src.id} className="ap-source-edit-row">
+                    <select
+                      value={src.kind}
+                      onChange={(e) => updateSource(idx, { kind: e.target.value as SourceKind })}
+                      style={{ width: 118 }}
+                    >
+                      {(Object.keys(SOURCE_KIND_META) as SourceKind[]).map((k) => (
+                        <option key={k} value={k}>
+                          {SOURCE_KIND_META[k].label}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      value={src.name}
+                      onChange={(e) => updateSource(idx, { name: e.target.value })}
+                      placeholder="名称"
+                      style={{ width: 110 }}
+                    />
+                    <input
+                      value={src.target}
+                      onChange={(e) => updateSource(idx, { target: e.target.value })}
+                      placeholder={SOURCE_KIND_META[src.kind].placeholder}
+                      style={{ flex: 1 }}
+                    />
+                    <button type="button" className="ap-icon-btn" onClick={() => removeSource(idx)} title="移除">
+                      ✕
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="ap-row-2">
             <div className="ap-field">
-              <label>驻场钓手名</label>
-              <input value={anglerName} onChange={(e) => setAnglerName(e.target.value)} />
-            </div>
-            <div className="ap-field">
-              <label>绑定 BIU Agent（留空则抛竿时自动孵化）</label>
+              <label>绑定钓手 Agent（留空自动孵化）</label>
               <select value={anglerAgentId} onChange={(e) => setAnglerAgentId(e.target.value)}>
-                <option value="">✨ 自动孵化 / 复用专属钓手</option>
+                <option value="">自动孵化 / 复用专属钓手</option>
                 {agents.map((a) => (
                   <option key={a.id} value={a.id}>
-                    {a.emoji || '🤖'} {a.title} ({a.id})
+                    {a.title} ({a.id})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="ap-field">
+              <label>默认下游池塘</label>
+              <select value={downstreamPondId} onChange={(e) => setDownstreamPondId(e.target.value)}>
+                <option value="">（无默认下游）</option>
+                {otherPonds.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
                   </option>
                 ))}
               </select>
@@ -244,49 +323,46 @@ export function PondModal({
 
           <div className="ap-row-3">
             <div className="ap-field">
-              <label>挂机模式</label>
+              <label>钓手名称</label>
+              <input value={anglerName} onChange={(e) => setAnglerName(e.target.value)} />
+            </div>
+            <div className="ap-field">
+              <label>挂机节奏</label>
               <select value={autoMode} onChange={(e) => setAutoMode(e.target.value as 'manual' | 'interval')}>
                 <option value="manual">手动抛竿</option>
                 <option value="interval">定时自动挂机</option>
               </select>
             </div>
             <div className="ap-field">
-              <label>巡钓间隔（分钟）</label>
-              <input
-                type="number"
-                min={5}
-                max={1440}
-                disabled={autoMode !== 'interval'}
-                value={intervalMinutes}
-                onChange={(e) => setIntervalMinutes(Number(e.target.value) || 60)}
-              />
-            </div>
-            <div className="ap-field">
-              <label>默认下游池塘</label>
-              <select value={downstreamPondId} onChange={(e) => setDownstreamPondId(e.target.value)}>
-                <option value="">（无默认下游）</option>
-                {otherPonds.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {POND_TEMPLATES[p.templateKey].emoji} {p.name}
-                  </option>
-                ))}
-              </select>
+              <label>探测深度 / 间隔(分)</label>
+              <div className="ap-btn-row">
+                <select value={rodDepth} onChange={(e) => setRodDepth(e.target.value as 'shallow' | 'standard' | 'deep')}>
+                  <option value="shallow">浅捞</option>
+                  <option value="standard">标准</option>
+                  <option value="deep">深潜</option>
+                </select>
+                {autoMode === 'interval' && (
+                  <input
+                    type="number"
+                    min={5}
+                    max={1440}
+                    style={{ width: 68 }}
+                    value={intervalMinutes}
+                    onChange={(e) => setIntervalMinutes(Number(e.target.value) || 60)}
+                  />
+                )}
+              </div>
             </div>
           </div>
 
-          <div className="ap-row-2">
-            <div className="ap-field">
-              <label>探测深度（鱼竿档位）</label>
-              <select value={rodDepth} onChange={(e) => setRodDepth(e.target.value as 'shallow' | 'standard' | 'deep')}>
-                <option value="shallow">浅捞（快速扫线索）</option>
-                <option value="standard">标准（均衡证据）</option>
-                <option value="deep">深潜（深度检索与验证）</option>
-              </select>
-            </div>
-            <div className="ap-field">
-              <label>钓手视角（Persona）</label>
-              <input value={anglerPersona} onChange={(e) => setAnglerPersona(e.target.value)} />
-            </div>
+          <div className="ap-field">
+            <label>高级筛选目标与钓手视角（可选）</label>
+            <input value={goal} onChange={(e) => setGoal(e.target.value)} />
+            <input
+              style={{ marginTop: 6 }}
+              value={anglerPersona}
+              onChange={(e) => setAnglerPersona(e.target.value)}
+            />
           </div>
         </div>
 

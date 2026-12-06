@@ -91,12 +91,20 @@ export type PondAnglerConfig = {
   activeBaitId: string | null
 }
 
+export type PondSubject = {
+  projectName: string
+  projectPath: string
+  topic: string
+  targetUsers: string
+}
+
 export type PondConfig = {
   id: string
   name: string
   templateKey: PondTemplateKey
   description: string
   accentColor: string
+  subject: PondSubject
   maxPendingHooks: number
   downstreamPondId: string | null
   fishSpeciesOptions: string[]
@@ -107,6 +115,12 @@ export type PondConfig = {
   status: PondStatus
   noiseBlockedCount: number
   createdAt: number
+}
+
+export function isPondSubjectConfigured(pond: PondConfig, activeBait?: BaitRecord | null): boolean {
+  if (pond.subject?.projectName?.trim() || pond.subject?.topic?.trim()) return true
+  if (activeBait?.kind === 'fish_ref' && activeBait.sourceFishPath) return true
+  return false
 }
 
 export type BaitRecord = {
@@ -189,6 +203,7 @@ export type PondRuntimeStats = {
   archivedCount: number
   maxPendingHooks: number
   isFull: boolean
+  needsSetup: boolean
   fertilityScore: number
   keepRate: number
   kingFishPath: string | null
@@ -348,6 +363,12 @@ export function createPondFromTemplate(
     templateKey,
     description: tpl.description,
     accentColor: tpl.accentColor,
+    subject: {
+      projectName: '',
+      projectPath: '',
+      topic: '',
+      targetUsers: '',
+    },
     maxPendingHooks: 5,
     downstreamPondId: null,
     fishSpeciesOptions: [...tpl.species],
@@ -381,24 +402,7 @@ export function createPondFromTemplate(
 export function createDefaultPondPluginConfig(): PondPluginConfig {
   const reqPond = createPondFromTemplate('pond-req', '需求池塘', 'requirement', {
     downstreamPondId: 'pond-sol',
-    sources: [
-      {
-        id: 'src-web-1',
-        kind: 'web_search',
-        name: '社区痛点检索',
-        target: 'AI Agent 多代理协作 痛点 吐槽 工作流',
-        enabled: true,
-        weight: 1.0,
-      },
-      {
-        id: 'src-seed-1',
-        kind: 'user_seed',
-        name: '池主灵感种子',
-        target: '如何把人充当 Agent 胶水的疲惫感变成低负担的游戏化微操？',
-        enabled: true,
-        weight: 1.2,
-      },
-    ],
+    sources: [],
   })
 
   const solPond = createPondFromTemplate('pond-sol', '方案池塘', 'solution', {
@@ -433,18 +437,7 @@ export function createDefaultPondPluginConfig(): PondPluginConfig {
     fishTagId: FISH_TAG_TEMPLATE.preferredId,
     defaultCollection: '/pages',
     ponds: [reqPond, solPond, taskPond],
-    baits: [
-      {
-        id: 'bait-default-req',
-        pondId: 'pond-req',
-        name: '高频痛点鲜饵',
-        kind: 'instruction',
-        prompt: '优先捞取“有真实使用场景、当前替代方案很笨重、能直接用工具解决”的高频需求。',
-        timesUsed: 0,
-        fishKept: 0,
-        createdAt: Date.now(),
-      },
-    ],
+    baits: [],
     recentFeedback: [],
   }
 }
