@@ -127,6 +127,27 @@
       "contributes": {
         "tab": true
       }
+    },
+    {
+      "id": "agent-pond",
+      "name": "灵池垂钓",
+      "blurb": "钓鱼式人机协作工作台（基于 BIU 原生 /pages、#鱼获 超标签与 /agents）：建需求/方案/任务池塘、接双水源、挂机钓手与浮标上限背压防垃圾，上线极简四键收菜（留进鱼篓 / 一键放生进化水质 / 放回深挖原地升级 / 投喂下游池塘）。",
+      "version": "1.0.0",
+      "minAppVersion": "0.1.0",
+      "author": "BIU官方",
+      "authorUrl": "https://github.com/helloooooooooooooo97/BIU",
+      "license": "Apache-2.0",
+      "repository": "https://github.com/helloooooooooooooo97/BIU",
+      "repo": "helloooooooooooooo97/BIU",
+      "ref": "main",
+      "subdir": ".plugin-dev/agent-pond",
+      "tags": ["game", "fishing", "pond", "agent-loop", "tags", "requirements", "workflow"],
+      "hasWeb": true,
+      "hasHost": true,
+      "headless": false,
+      "contributes": {
+        "tab": true
+      }
     }
   ]
 }
