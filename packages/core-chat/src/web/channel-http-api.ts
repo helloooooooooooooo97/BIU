@@ -127,7 +127,7 @@ export async function postCreateChannelApi(input: {
   agentContextMode?: ChannelAgentContextMode
 }): Promise<ChannelDetailPayload> {
   const res = await callApiResult(CHANNEL_CONTRACTS.create, { body: input })
-  if (!res.ok) throw new Error(channelErrorMessage(res.body, '创建聊天失败'))
+  if (!res.ok) throw new Error(channelErrorMessage(res.body, '创建频道失败'))
   return res.data as unknown as ChannelDetailPayload
 }
 
@@ -314,7 +314,7 @@ export async function summarizeChannel(
     params: { id: channelId },
     body: { unreadOnly },
   })
-  if (!res.ok) throw new Error(channelErrorMessage(res.body, '总结聊天失败'))
+  if (!res.ok) throw new Error(channelErrorMessage(res.body, '总结频道失败'))
   return {
     summary: res.data.summary ?? '',
     messageCount: Number(res.data.messageCount ?? 0),
@@ -510,7 +510,7 @@ export async function postLeaveChannelApi(channelId: string): Promise<void> {
     params: { id: channelId },
     allowEmptyResponse: true,
   })
-  if (!res.ok) throw new Error(channelErrorMessage(res.body, '退出聊天失败'))
+  if (!res.ok) throw new Error(channelErrorMessage(res.body, '退出频道失败'))
 }
 
 export async function notifyChannelTyping(channelId: string): Promise<void> {

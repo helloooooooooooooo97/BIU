@@ -127,7 +127,7 @@ function NoticeBody({ body }: { body: string }) {
 }
 
 function noticeKindLabel(kind?: string) {
-  if (kind === 'channel') return '聊天'
+  if (kind === 'channel') return '频道'
   if (kind === 'system') return '系统'
   if (kind === 'approval') return '审批'
   if (kind === 'task') return '任务'

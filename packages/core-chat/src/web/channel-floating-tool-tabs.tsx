@@ -166,7 +166,7 @@ export function ChannelFloatingPinsTab({
       {pinnedMessages.length === 0 ? (
         <div className="flex flex-col items-center justify-center gap-1.5 py-10 text-center text-[12px] text-(--biu-color-text-subtle)">
           <BookmarkIcon className="size-4 opacity-50" />
-          <span>当前聊天暂无置顶消息</span>
+          <span>当前频道暂无置顶消息</span>
         </div>
       ) : (
         pinnedMessages.map((pm) => {
@@ -384,7 +384,7 @@ export function ChannelFloatingSummaryTab({
             data-testid="channel-summary-content"
             data-biu-kind="text"
             data-biu-id={`channel-summary:${channelId || 'current'}`}
-            data-biu-label={`${channel?.name || '聊天'} · AI 总结`}
+            data-biu-label={`${channel?.name || '频道'} · AI 总结`}
             data-biu-path={channelPath}
             data-biu-text={pickPreview(summaryState.summary, 240) || undefined}
           >
@@ -492,7 +492,7 @@ export function ChannelFloatingAgentCard({
         }
       >
         <AtSymbolIcon className="size-3.5" />
-        <span>在聊天中 @{agentCard.name}</span>
+        <span>在频道中 @{agentCard.name}</span>
       </button>
     </div>
   )

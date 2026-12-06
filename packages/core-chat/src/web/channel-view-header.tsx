@@ -135,7 +135,7 @@ export const ChannelViewHeader = memo(function ChannelViewHeader({
                 type="button"
                 data-testid="channel-breadcrumb-parent"
                 className="inline-flex h-7 max-w-[200px] shrink-0 cursor-pointer items-center gap-1.5 rounded-md border-0 bg-transparent px-1.5 text-[13.5px] font-medium text-(--biu-color-text-muted) transition-colors hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text)"
-                title={`返回 ${channel?.name ?? '聊天'}`}
+                title={`返回 ${channel?.name ?? '频道'}`}
                 onClick={onCloseThread}
               >
                 {isDm ? (
@@ -147,7 +147,7 @@ export const ChannelViewHeader = memo(function ChannelViewHeader({
                 ) : (
                   <HashtagIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" aria-hidden />
                 )}
-                <span className="truncate">{channel?.name ?? '聊天'}</span>
+                <span className="truncate">{channel?.name ?? '频道'}</span>
               </button>
               <span className="shrink-0 select-none text-[13px] text-(--biu-color-text-subtle)" aria-hidden>
                 /
@@ -215,8 +215,8 @@ export const ChannelViewHeader = memo(function ChannelViewHeader({
                       aria-pressed={isThreadFollowed}
                       title={
                         isThreadFollowed
-                          ? '已关注：会显示在左侧边栏该聊天下方（点击取消关注）'
-                          : '关注讨论串后，会固定显示在左侧边栏该聊天下方'
+                          ? '已关注：会显示在左侧边栏该频道下方（点击取消关注）'
+                          : '关注讨论串后，会固定显示在左侧边栏该频道下方'
                       }
                       className={`ml-1 inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md border-0 px-2 text-[11.5px] font-medium transition-colors disabled:opacity-50 ${
                         isThreadFollowed
@@ -270,7 +270,7 @@ export const ChannelViewHeader = memo(function ChannelViewHeader({
                   ref={titleInputRef}
                   className="chat-view-session-title is-editing pointer-events-auto"
                   value={titleDraft}
-                  aria-label="聊天名称"
+                  aria-label="频道名称"
                   data-testid="channel-title-input"
                   size={Math.max(4, titleDraft.length)}
                   autoFocus
@@ -299,7 +299,7 @@ export const ChannelViewHeader = memo(function ChannelViewHeader({
                   ) : loading ? (
                     <span className="biu-skeleton-bar inline-block h-4 w-24 align-middle rounded-md" aria-label="加载中" />
                   ) : (
-                    '聊天'
+                    '频道'
                   )}
                 </span>
               )}

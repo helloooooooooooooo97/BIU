@@ -293,7 +293,7 @@ export const ChannelFloatingSidebar = memo(function ChannelFloatingSidebar({
       data-open={open ? 'true' : 'false'}
       data-pinned={pinned ? 'true' : 'false'}
       data-tab={currentTab}
-      aria-label="聊天成员与快捷面板"
+      aria-label="频道成员与快捷面板"
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
     >
@@ -331,7 +331,7 @@ export const ChannelFloatingSidebar = memo(function ChannelFloatingSidebar({
               <div
                 className="grid min-w-0 flex-1 grid-cols-5 rounded-[9px] bg-(--biu-color-bg-muted)/75 p-0.5"
                 role="tablist"
-                aria-label="聊天快捷视图"
+                aria-label="频道快捷视图"
               >
                 {PRIMARY_TABS.map((tab) => {
                   const active = currentTab === tab.id

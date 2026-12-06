@@ -90,7 +90,7 @@ const KNOWN_COLLECTION_LABELS: Record<string, string> = {
   '/data': '数据',
   '/pages': '页面',
   '/agents': '代理',
-  '/channels': '聊天',
+  '/channels': '频道',
   '/tags': '标签',
   '/plugins': '插件',
   '/skills': '技能',

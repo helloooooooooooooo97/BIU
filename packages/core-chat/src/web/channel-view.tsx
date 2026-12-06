@@ -419,7 +419,7 @@ export const ChannelStage = memo(function ChannelStage({
       >
         {dragOver ? (
           <div className="pointer-events-none absolute inset-3 z-20 flex items-center justify-center rounded-xl border-2 border-dashed border-(--biu-color-border) bg-(--biu-color-bg)/85 text-[14px] font-medium text-(--biu-color-text)">
-            松开鼠标即可上传图片或文件到当前聊天
+            松开鼠标即可上传图片或文件到当前频道
           </div>
         ) : null}
         <div className={embed ? 'flex min-w-0 flex-1 flex-col' : 'absolute inset-0 z-1 flex min-h-0 overflow-hidden'}>

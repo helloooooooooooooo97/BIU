@@ -44,9 +44,9 @@ export async function saveChannelMessageAsPageSafe(
   msg: ChannelMessageView,
 ): Promise<{ ok: true; created: Awaited<ReturnType<typeof saveChannelContentAsPage>> } | { ok: false; error: string }> {
   try {
-    const chTitle = channelName || '聊天'
+    const chTitle = channelName || '频道'
     const title = `${chTitle} · ${msg.senderName} 的发言沉淀`
-    let md = `> 来源：聊天「#${chTitle}」 · 发送人：${msg.senderName}\n\n${msg.text}\n`
+    let md = `> 来源：频道「#${chTitle}」 · 发送人：${msg.senderName}\n\n${msg.text}\n`
     if (msg.threadSummary && msg.threadSummary.replyCount > 0) {
       const thread = await loadChannelThread(channelId, msg.id)
       if (thread?.replies.length) {
