@@ -609,11 +609,11 @@ export class AgentPondOrchestrator {
     }
 
     let saved = await savePondConfig(ctx.database, config)
-    // 新建池塘时同步为首位驻岛钓手创建专属 /agents 代理，无需等到首次抛竿
+    // 新建池塘时同步为首位驻岛钓手创建专属 /agents 代理（绝不误绑已有闲聊会话）
     if (existingIdx < 0) {
       const leadAngler = getPondAnglers(nextPond)[0] ?? nextPond.angler
       if (leadAngler && !leadAngler.agentId) {
-        await this.ensurePondAnglerAgent(ctx, config, nextPond, this.wsKey(wsId), leadAngler)
+        await this.ensurePondAnglerAgent(ctx, config, nextPond, this.wsKey(wsId), leadAngler, { allowFallback: false })
         saved = await savePondConfig(ctx.database, config)
       }
     }
@@ -688,6 +688,7 @@ export class AgentPondOrchestrator {
     pond: PondConfig,
     wsId: string,
     targetAngler?: PondAnglerConfig,
+    opts?: { allowFallback?: boolean },
   ): Promise<{ id: string; title: string; anglerId: string } | null> {
     const roster = getPondAnglers(pond)
     const slot = targetAngler ?? roster[0] ?? pond.angler
@@ -752,10 +753,13 @@ export class AgentPondOrchestrator {
         })
         return { id: newId, title: qualifiedTitle, anglerId: slot.id }
       }
-    } catch {
-      /* /agents 可能禁用 create，回退到首个未占用或首个可用 agent */
+    } catch (err) {
+      ctx.logger?.warn?.(`[agent-pond] failed to create /agents for angler "${qualifiedTitle}": ${String(err)}`)
     }
 
+    if (opts?.allowFallback === false) {
+      return null
+    }
     const fallback = agents.find((a) => !usedAgentIds.has(a.id)) ?? agents[0]
     if (fallback) {
       syncSlot(fallback.id)
@@ -1391,10 +1395,10 @@ export class AgentPondOrchestrator {
       pond.angler = roster[0]
       await savePondConfig(ctx.database, config)
 
-      // 同步在 /agents 创建并绑定对应的专属 Agent，左侧代理栏立即可见且点击 3D 钓手直达会话
+      // 同步在 /agents 创建并绑定对应的专属 Agent（allowFallback: false 确保绝不偷偷抢占用户已有闲聊 Agent）
       const syncedAgent = nextAngler.agentId
         ? null
-        : await this.ensurePondAnglerAgent(ctx, config, pond, key, nextAngler)
+        : await this.ensurePondAnglerAgent(ctx, config, pond, key, nextAngler, { allowFallback: false })
       await savePondConfig(ctx.database, config)
 
       this.pushLog(key, {

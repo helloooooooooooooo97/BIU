@@ -33,6 +33,44 @@ import { isSessionMascot, parseSessionMascot } from '@biu/host-sessions/mascot'
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
 
+let sessionSavepointSeq = 0
+
+function isSqliteInTransaction(db: DatabaseSync): boolean {
+  try {
+    return Boolean((db as unknown as { isTransaction?: boolean }).isTransaction)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 在共享 `biu.sqlite` 连接上安全执行同步写事务：
+ * 若外层（例如 `DatabaseService.create('/agents')` 的 `runInSqliteTx`）已开启事务，
+ * 则自动降级为 `SAVEPOINT / RELEASE SAVEPOINT`，彻底避免 `cannot start a transaction within a transaction`。
+ */
+function runSessionTx<T>(db: DatabaseSync, run: () => T): T {
+  const nested = isSqliteInTransaction(db)
+  const sp = nested ? `biu_sess_sp_${++sessionSavepointSeq}` : ''
+  db.exec(nested ? `SAVEPOINT ${sp}` : 'BEGIN IMMEDIATE')
+  try {
+    const result = run()
+    db.exec(nested ? `RELEASE SAVEPOINT ${sp}` : 'COMMIT')
+    return result
+  } catch (error) {
+    try {
+      if (nested) {
+        db.exec(`ROLLBACK TO SAVEPOINT ${sp}`)
+        db.exec(`RELEASE SAVEPOINT ${sp}`)
+      } else {
+        db.exec('ROLLBACK')
+      }
+    } catch {
+      /* ignore */
+    }
+    throw error
+  }
+}
+
 /**
  * 可选的按工作区下推过滤条件（向后兼容：不传参数时返回全量摘要）。
  * 配合 `resource_policies(workspace_id, collection, record_id)` 复合主键避免跨租户全表扫与 3x JSON.parse。
@@ -235,20 +273,11 @@ class SqliteSessionConn {
     for (const row of mins) firstBySession.set(row.session_id, Number(row.first_event_at) || 0)
     const update = this.sessions.prepare('UPDATE agents SET last_message_at = ?, first_event_at = ? WHERE id = ?')
     const ids = this.sessions.prepare('SELECT id FROM agents').all() as Array<{ id: string }>
-    this.sessions.exec('BEGIN IMMEDIATE')
-    try {
+    runSessionTx(this.sessions, () => {
       for (const row of ids) {
         update.run(spokenBySession.get(row.id) ?? 0, firstBySession.get(row.id) ?? 0, row.id)
       }
-      this.sessions.exec('COMMIT')
-    } catch (error) {
-      try {
-        this.sessions.exec('ROLLBACK')
-      } catch {
-        /* ignore */
-      }
-      throw error
-    }
+    })
   }
 
   close() {
@@ -490,8 +519,7 @@ class SqliteSessionStore implements SessionStore {
       }
     }
 
-    c.sessions.exec('BEGIN IMMEDIATE')
-    try {
+    runSessionTx(c.sessions, () => {
       upsertSession.run(
         record.id,
         record.version,
@@ -543,19 +571,11 @@ class SqliteSessionStore implements SessionStore {
           appendTail(storedCount)
         }
       }
-      c.sessions.exec('COMMIT')
-      dirtySeqs?.clear()
-      if (forceReplace) {
-        delete recordWithMarkers[SESSION_FORCE_REPLACE]
-        delete eventsWithMarker[SESSION_FORCE_REPLACE]
-      }
-    } catch (error) {
-      try {
-        c.sessions.exec('ROLLBACK')
-      } catch {
-        /* ignore */
-      }
-      throw error
+    })
+    dirtySeqs?.clear()
+    if (forceReplace) {
+      delete recordWithMarkers[SESSION_FORCE_REPLACE]
+      delete eventsWithMarker[SESSION_FORCE_REPLACE]
     }
   }
 
@@ -642,20 +662,11 @@ class SqliteSessionStore implements SessionStore {
 
   async delete(id: string): Promise<boolean> {
     const c = this.conn()
-    c.sessions.exec('BEGIN IMMEDIATE')
-    try {
+    return runSessionTx(c.sessions, () => {
       c.sessions.prepare(`DELETE FROM ${c.eventsTable()} WHERE session_id = ?`).run(id)
       const result = c.sessions.prepare('DELETE FROM agents WHERE id = ?').run(id)
-      c.sessions.exec('COMMIT')
       return Number(result.changes) > 0
-    } catch (error) {
-      try {
-        c.sessions.exec('ROLLBACK')
-      } catch {
-        /* ignore */
-      }
-      throw error
-    }
+    })
   }
 
   close() {

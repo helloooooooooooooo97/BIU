@@ -10,6 +10,7 @@ import {
   SESSION_DIRTY_SEQS,
   SESSION_FORCE_REPLACE,
 } from './sqlite-session-store.ts'
+import { openAndMigrateBiu } from '@biu/host-plugin-loader/data-dir'
 import { rebuildHealedEvents } from '@biu/host-sessions'
 
 const require = createRequire(import.meta.url)
@@ -284,5 +285,54 @@ test('D1: SqliteSessionStore.save persists full rewritten/reordered/shifted logs
     assert.equal(replaced[SESSION_FORCE_REPLACE], undefined)
   } finally {
     store.close()
+  }
+})
+
+test('SqliteSessionStore.save and delete use SAVEPOINT cleanly when outer transaction is active on shared biu.sqlite', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sqlite-session-nested-tx-'))
+  const biuPath = join(dir, 'biu.sqlite')
+  const eventsPath = join(dir, 'events.sqlite')
+  const store = await ensureSqliteSessionStore(biuPath, eventsPath)
+  const sharedHandle = openAndMigrateBiu(biuPath)
+  try {
+    // 模拟 DatabaseService.create('/agents') 外层 runInSqliteTx 在共享 biu.sqlite 连接上先开启 BEGIN IMMEDIATE
+    sharedHandle.exec('BEGIN IMMEDIATE')
+    try {
+      await store.save({
+        id: 'sess-nested-1',
+        version: SESSION_FORMAT_VERSION,
+        config: { title: '深潜考证钓手 · 需求池塘', createdAt: 1000 },
+        events: [{ seq: 0, ts: 1000, type: 'session/open', version: SESSION_FORMAT_VERSION }],
+      })
+      sharedHandle.exec('COMMIT')
+    } catch (err) {
+      try {
+        sharedHandle.exec('ROLLBACK')
+      } catch {
+        /* ignore */
+      }
+      throw err
+    }
+
+    const loaded = await store.load('sess-nested-1')
+    assert.equal(loaded?.config?.title, '深潜考证钓手 · 需求池塘')
+
+    sharedHandle.exec('BEGIN IMMEDIATE')
+    try {
+      const removed = await store.delete('sess-nested-1')
+      assert.equal(removed, true)
+      sharedHandle.exec('COMMIT')
+    } catch (err) {
+      try {
+        sharedHandle.exec('ROLLBACK')
+      } catch {
+        /* ignore */
+      }
+      throw err
+    }
+    assert.equal(await store.load('sess-nested-1'), undefined)
+  } finally {
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
   }
 })
