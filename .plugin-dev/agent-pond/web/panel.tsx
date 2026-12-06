@@ -619,6 +619,21 @@ export function AgentPondPanel() {
     }
   }
 
+  const handleClearAllDecor = async () => {
+    if (!activePond || (activePond.decorations?.length ?? 0) === 0) return
+    setBusyKey('decor:clear-all')
+    try {
+      const res = await updatePondDecorationApi(activePond.id, { action: 'clear_all' })
+      setState(res.state)
+      audioRef.current?.play('ui_click')
+      showToast(res.message)
+    } catch (err) {
+      showToast(String(err))
+    } finally {
+      setBusyKey(null)
+    }
+  }
+
   const handleAddAngler = async () => {
     if (!activePond) return
     setBusyKey('angler:add')
@@ -861,7 +876,12 @@ export function AgentPondPanel() {
             <div className="ap3-decor-dock-title">
               <strong>🎨 装扮「{activePond.name}」</strong>
               <span className="ap3-decor-prog">
-                🐟 留鱼 {progression.totalKept} · 👑 鱼王 {progression.totalLegendary} · Lv.{activeStats?.islandLevel ?? 1}
+                {activeStats?.islandLevel === 1
+                  ? '⛺ Lv.1 荒岛营地（留鱼2条或摆3件升小屋）'
+                  : activeStats?.islandLevel === 2
+                    ? '🏠 Lv.2 兴旺渔港（留鱼5条或鱼王升满级）'
+                    : '✨ Lv.3 璀璨灵池岛'}
+                {' · '}🐟 留鱼 {progression.totalKept} · 👑 鱼王 {progression.totalLegendary}
               </span>
             </div>
             <div className="ap3-decor-slots-bar">
@@ -900,6 +920,15 @@ export function AgentPondPanel() {
                 onClick={() => void handleRemoveDecor()}
               >
                 🗑️ 拆除
+              </button>
+              <button
+                type="button"
+                className="ap3-mini-pill"
+                disabled={(activePond.decorations?.length ?? 0) === 0 || busyKey !== null}
+                onClick={() => void handleClearAllDecor()}
+                title="清空本岛全部已摆装饰，恢复白手起家空沙滩"
+              >
+                🧹 清空本岛
               </button>
               <button
                 type="button"

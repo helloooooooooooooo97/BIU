@@ -26,11 +26,13 @@ export interface AnimatedIslandHandle {
       lanternIntensity: number
       hookedCount: number
       hasLegendary: boolean
+      islandLevel?: 1 | 2 | 3
     },
   ) => void
 }
 
 interface PalmRig {
+  group: THREE.Group
   crown: THREE.Group
   fronds: THREE.Object3D[]
   phase: number
@@ -432,6 +434,7 @@ function buildPalmTree(
   return {
     group,
     rig: {
+      group,
       crown,
       fronds,
       phase: seed * TAU * 2,
@@ -589,32 +592,114 @@ function buildCoastalWindow(
   return g
 }
 
-/** 2a. Harbour（需求池塘 · Nowsome Home Harbour）：白灰泥海岸小屋 + 红瓦微翘屋顶 + 爬藤花架 + 冲浪板 + 长椅 */
+/**
+ * 2.0 初始 Lv.1 荒岛露营营地：清新治愈的 A 型热带帆布帐篷 + 木脊杆 + 暖光营地提灯 + 小木箱
+ * 占地克制，把大片阳光金沙滩留给玩家亲手装扮，升至 Lv.2 时自动演化为完整海岛小屋。
+ */
+function buildStarterCampTent(
+  mats: AtollMaterialLibrary,
+  lanternMat: THREE.MeshStandardMaterial,
+  archetype: IslandPlacement['archetype'],
+): { group: THREE.Group; peakOffset: number } {
+  const group = new THREE.Group()
+
+  const baseMatDeck = new THREE.Mesh(createRoundedSolid(2.35, 2.25, 0.72, 0.28, 0.04), mats.wood)
+  baseMatDeck.position.y = -0.55
+  group.add(baseMatDeck)
+
+  const tentShape = new THREE.Shape()
+  tentShape.moveTo(-0.96, 0)
+  tentShape.quadraticCurveTo(-0.52, 0.72, 0, 1.38)
+  tentShape.quadraticCurveTo(0.52, 0.72, 0.96, 0)
+  tentShape.closePath()
+  const tentGeo = new THREE.ExtrudeGeometry(tentShape, {
+    depth: 1.72,
+    bevelEnabled: true,
+    bevelThickness: 0.05,
+    bevelSize: 0.04,
+    bevelSegments: 2,
+  })
+  tentGeo.translate(0, 0, -0.86)
+  const tentBody = new THREE.Mesh(tentGeo, mats.sailCloth)
+  tentBody.position.set(0, 0.14, -0.08)
+  group.add(tentBody)
+
+  const trimMat =
+    archetype === 'workshop'
+      ? mats.sageRoof
+      : archetype === 'shipyard'
+        ? mats.slateRoof
+        : mats.terracottaRoof
+  const capShape = new THREE.Shape()
+  capShape.moveTo(-0.46, 0.76)
+  capShape.quadraticCurveTo(-0.22, 1.12, 0, 1.43)
+  capShape.quadraticCurveTo(0.22, 1.12, 0.46, 0.76)
+  capShape.closePath()
+  const capGeo = new THREE.ExtrudeGeometry(capShape, { depth: 1.8, bevelEnabled: false })
+  capGeo.translate(0, 0, -0.9)
+  const tentCap = new THREE.Mesh(capGeo, trimMat)
+  tentCap.position.set(0, 0.14, -0.08)
+  group.add(tentCap)
+
+  const doorShape = new THREE.Shape()
+  doorShape.moveTo(-0.42, 0)
+  doorShape.quadraticCurveTo(0, 0.96, 0.42, 0)
+  doorShape.closePath()
+  const doorInner = new THREE.Mesh(
+    new THREE.ShapeGeometry(doorShape, 8),
+    new THREE.MeshStandardMaterial({ color: '#332820', roughness: 0.95 }),
+  )
+  doorInner.position.set(0, 0.16, 0.84)
+  group.add(doorInner)
+
+  const ridgePole = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 2.15, 7), mats.darkWood)
+  ridgePole.rotation.x = Math.PI * 0.5
+  ridgePole.position.set(0, 1.56, -0.08)
+  group.add(ridgePole)
+  for (const zOff of [-0.94, 0.78]) {
+    for (const dir of [-1, 1]) {
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.036, 1.62, 6), mats.darkWood)
+      pole.position.set(dir * 0.46, 0.82, zOff)
+      pole.rotation.z = dir * 0.56
+      group.add(pole)
+    }
+  }
+
+  const campLantern = new THREE.Mesh(new THREE.OctahedronGeometry(0.095, 1), lanternMat)
+  campLantern.position.set(0, 1.32, 0.92)
+  group.add(campLantern)
+
+  const crate = new THREE.Mesh(createRoundedSolid(0.46, 0.42, 0.36, 0.05, 0.015), mats.darkWood)
+  crate.position.set(0.84, 0.16, 0.68)
+  crate.rotation.y = -0.35
+  group.add(crate)
+
+  enableShadows(group, true, true)
+  return { group, peakOffset: 2.15 }
+}
+
+/** 2a. Harbour（需求池塘 · Nowsome Home Harbour）：白灰泥海岸小屋 + 红瓦微翘屋顶；Lv.3 解锁爬藤花架 */
 function buildHarbourCottage(
   mats: AtollMaterialLibrary,
   lanternMat: THREE.MeshStandardMaterial,
-): { group: THREE.Group; peakOffset: number } {
+): { group: THREE.Group; lv3Group: THREE.Group; peakOffset: number } {
   const prims = getSharedPrimitives()
   const group = new THREE.Group()
 
-  // 深埋圆角木平台底座（深入地形 -1.15m 绝不悬空）
-  const plinth = new THREE.Mesh(createRoundedSolid(4.35, 3.85, 1.38, 0.42, 0.06), mats.wood)
+  const plinth = new THREE.Mesh(createRoundedSolid(4.05, 3.55, 1.38, 0.42, 0.06), mats.wood)
   plinth.position.y = -1.15
   group.add(plinth)
 
-  // 阶梯连至沙滩
   for (let i = 0; i < 3; i += 1) {
-    const step = new THREE.Mesh(createRoundedSolid(1.2, 0.34, 0.14, 0.05, 0.02), mats.darkWood)
-    step.position.set(0, 0.06 - i * 0.14, 1.92 + i * 0.28)
+    const step = new THREE.Mesh(createRoundedSolid(1.15, 0.34, 0.14, 0.05, 0.02), mats.darkWood)
+    step.position.set(0, 0.06 - i * 0.14, 1.78 + i * 0.28)
     group.add(step)
   }
 
-  // 主体圆角白灰泥小屋
   const body = new THREE.Mesh(createRoundedSolid(2.75, 2.35, 1.72, 0.24, 0.05), mats.stucco)
   body.position.set(0, 0.22, -0.35)
   group.add(body)
 
-  // 柔和微翘红陶瓦屋顶 + 屋脊圆梁 + 海岸烟囱
   const roof = new THREE.Mesh(createCurvedGableRoof(2.78, 2.45, 1.18, 0.42), mats.terracottaRoof)
   roof.position.set(0, 1.88, -0.35)
   group.add(roof)
@@ -631,7 +716,6 @@ function buildHarbourCottage(
   chimneyPot.position.set(0.86, 3.46, -0.68)
   group.add(chimneyPot)
 
-  // 拱顶木门与发光百叶窗
   const door = new THREE.Mesh(createRoundedSolid(0.68, 0.12, 1.12, 0.22, 0.025), mats.darkWood)
   door.position.set(-0.28, 0.24, 0.84)
   group.add(door)
@@ -645,86 +729,55 @@ function buildHarbourCottage(
   winSide.position.set(1.37, 1.08, -0.35)
   group.add(winSide)
 
-  // 前廊木质花架 Pergola + 攀援藤蔓与扶桑花团
-  const pergolaZ = 1.62
-  for (const px of [-1.45, 1.45]) {
-    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.09, 1.72, 8), mats.darkWood)
-    post.position.set(px, 1.06, pergolaZ)
-    group.add(post)
-  }
-  const frontBeam = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.068, 3.35, 8), mats.darkWood)
-  frontBeam.rotation.z = Math.PI * 0.5
-  frontBeam.position.set(0, 1.88, pergolaZ)
-  group.add(frontBeam)
-
-  for (let i = 0; i < 6; i += 1) {
-    const x = THREE.MathUtils.lerp(-1.32, 1.32, i / 5)
-    const rafter = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.042, 1.25, 6), mats.wood)
-    rafter.rotation.x = Math.PI * 0.5
-    rafter.position.set(x, 1.94, 1.24)
-    group.add(rafter)
-  }
-
-  // 缠绕藤蔓与珊瑚粉/金黄扶桑花
-  const vineCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(-1.45, 0.35, pergolaZ + 0.05),
-    new THREE.Vector3(-1.38, 1.15, pergolaZ - 0.06),
-    new THREE.Vector3(-1.42, 1.92, pergolaZ + 0.04),
-    new THREE.Vector3(-0.4, 2.02, pergolaZ - 0.14),
-    new THREE.Vector3(0.65, 1.96, pergolaZ + 0.08),
-    new THREE.Vector3(1.42, 1.88, pergolaZ - 0.04),
-  ])
-  group.add(new THREE.Mesh(createTaperedTubeGeometry(vineCurve, 14, 5, 0.048, 0.025, 0.1, 8), mats.foliage))
-  for (let i = 0; i < 9; i += 1) {
-    const pt = vineCurve.getPointAt(0.28 + (i / 9) * 0.68)
-    const leaf = new THREE.Mesh(createOrganicBlobGeometry(0.22, i * 0.9, 0.65, 0.22), mats.foliage)
-    leaf.position.copy(pt).add(new THREE.Vector3(0, 0.04, 0))
-    group.add(leaf)
-    if (i % 2 === 0) {
-      const blossom = new THREE.Mesh(new THREE.SphereGeometry(0.085, 7, 6), prims.hibiscusMats[i % prims.hibiscusMats.length])
-      blossom.position.copy(pt).add(new THREE.Vector3(0.08, 0.12, 0.1))
-      group.add(blossom)
-    }
-  }
-
-  // 靠在廊柱旁的弧形冲浪板
-  const surfShape = new THREE.Shape()
-  surfShape.moveTo(0, 0)
-  surfShape.quadraticCurveTo(0.22, 0.45, 0.17, 1.08)
-  surfShape.quadraticCurveTo(0.08, 1.38, 0, 1.48)
-  surfShape.quadraticCurveTo(-0.08, 1.38, -0.17, 1.08)
-  surfShape.quadraticCurveTo(-0.22, 0.45, 0, 0)
-  const surfGeo = new THREE.ExtrudeGeometry(surfShape, { depth: 0.04, bevelEnabled: true, bevelThickness: 0.015, bevelSize: 0.015, bevelSegments: 2 })
-  const surfboard = new THREE.Mesh(surfGeo, prims.hibiscusMats[0])
-  surfboard.position.set(1.62, 0.24, 1.35)
-  surfboard.rotation.set(-0.2, -0.35, 0.16)
-  group.add(surfboard)
-
-  // 门前休闲木长椅 & 需求公告木牌
-  const benchSeat = new THREE.Mesh(createRoundedSolid(0.95, 0.36, 0.08, 0.06, 0.015), mats.wood)
-  benchSeat.position.set(-1.12, 0.46, 1.15)
-  benchSeat.rotation.y = 0.25
-  group.add(benchSeat)
-  const benchBack = new THREE.Mesh(createRoundedSolid(0.95, 0.08, 0.34, 0.05, 0.015), mats.darkWood)
-  benchBack.position.set(-1.17, 0.56, 0.96)
-  benchBack.rotation.set(-0.18, 0.25, 0)
-  group.add(benchBack)
-
-  const boardPost = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.055, 1.05, 6), mats.darkWood)
-  boardPost.position.set(-1.72, 0.72, 1.25)
-  group.add(boardPost)
-  const noticePanel = new THREE.Mesh(createRoundedSolid(0.58, 0.07, 0.42, 0.05, 0.012), mats.sailCloth)
-  noticePanel.position.set(-1.72, 0.85, 1.28)
-  noticePanel.rotation.y = 0.32
-  group.add(noticePanel)
-
-  // 廊下暖光门灯
   const porchLantern = new THREE.Mesh(new THREE.OctahedronGeometry(0.1, 1), lanternMat)
   porchLantern.position.set(0.15, 1.62, 1.15)
   group.add(porchLantern)
 
+  // Lv.3 专属豪华升级：前廊木质花架 Pergola + 攀援藤蔓与扶桑花团
+  const lv3Group = new THREE.Group()
+  const pergolaZ = 1.54
+  for (const px of [-1.42, 1.42]) {
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.088, 1.72, 8), mats.darkWood)
+    post.position.set(px, 1.06, pergolaZ)
+    lv3Group.add(post)
+  }
+  const frontBeam = new THREE.Mesh(new THREE.CylinderGeometry(0.066, 0.066, 3.25, 8), mats.darkWood)
+  frontBeam.rotation.z = Math.PI * 0.5
+  frontBeam.position.set(0, 1.88, pergolaZ)
+  lv3Group.add(frontBeam)
+
+  for (let i = 0; i < 6; i += 1) {
+    const x = THREE.MathUtils.lerp(-1.28, 1.28, i / 5)
+    const rafter = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 1.2, 6), mats.wood)
+    rafter.rotation.x = Math.PI * 0.5
+    rafter.position.set(x, 1.94, 1.2)
+    lv3Group.add(rafter)
+  }
+
+  const vineCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-1.42, 0.35, pergolaZ + 0.05),
+    new THREE.Vector3(-1.35, 1.15, pergolaZ - 0.06),
+    new THREE.Vector3(-1.38, 1.92, pergolaZ + 0.04),
+    new THREE.Vector3(-0.4, 2.02, pergolaZ - 0.14),
+    new THREE.Vector3(0.65, 1.96, pergolaZ + 0.08),
+    new THREE.Vector3(1.38, 1.88, pergolaZ - 0.04),
+  ])
+  lv3Group.add(new THREE.Mesh(createTaperedTubeGeometry(vineCurve, 14, 5, 0.048, 0.025, 0.1, 8), mats.foliage))
+  for (let i = 0; i < 9; i += 1) {
+    const pt = vineCurve.getPointAt(0.28 + (i / 9) * 0.68)
+    const leaf = new THREE.Mesh(createOrganicBlobGeometry(0.22, i * 0.9, 0.65, 0.22), mats.foliage)
+    leaf.position.copy(pt).add(new THREE.Vector3(0, 0.04, 0))
+    lv3Group.add(leaf)
+    if (i % 2 === 0) {
+      const blossom = new THREE.Mesh(new THREE.SphereGeometry(0.085, 7, 6), prims.hibiscusMats[i % prims.hibiscusMats.length])
+      blossom.position.copy(pt).add(new THREE.Vector3(0.08, 0.12, 0.1))
+      lv3Group.add(blossom)
+    }
+  }
+  group.add(lv3Group)
+
   enableShadows(group, true, true)
-  return { group, peakOffset: 3.7 }
+  return { group, lv3Group, peakOffset: 3.7 }
 }
 
 /** 2b. Workshop（方案池塘 · 海岸风车观星工坊）：旋成石泥高塔 + 鼠尾草绿屋顶 + 旋转 4 叶布帆风车 */
@@ -1039,67 +1092,70 @@ function buildSubmergedCoralGardens(
   return group
 }
 
-/** 丰茂热带灌木花丛与岸边圆润卵石 */
+/** 按岛屿等级分层的海岸礁石与花丛（Lv.1 保持开阔干净金沙滩，Lv.2/3 逐级丰茂） */
 function buildIslandGardens(
   placement: IslandPlacement,
   islands: readonly IslandPlacement[],
   mats: AtollMaterialLibrary,
   facingAngle: number,
-): THREE.Group {
+): { rocksGroup: THREE.Group; lv2BushesGroup: THREE.Group; lv3BushesGroup: THREE.Group } {
   const prims = getSharedPrimitives()
-  const group = new THREE.Group()
+  const rocksGroup = new THREE.Group()
+  const lv2BushesGroup = new THREE.Group()
+  const lv3BushesGroup = new THREE.Group()
 
-  // 7 组多瓣圆润花丛（避开栈桥扇区）
-  const bushCount = 7
+  const bushCount = 6
+  let placedBushes = 0
   for (let i = 0; i < bushCount; i += 1) {
     const rawAng = (i / bushCount) * TAU + placement.seed * 3.1
     const diff = Math.atan2(Math.sin(rawAng - facingAngle), Math.cos(rawAng - facingAngle))
-    if (Math.abs(diff) < 0.55) continue
+    if (Math.abs(diff) < 0.62) continue
 
-    const dist = placement.radius * (0.48 + hashUnit(`${placement.id}:br:${i}`) * 0.24)
+    const dist = placement.radius * (0.46 + hashUnit(`${placement.id}:br:${i}`) * 0.16)
     const lx = Math.sin(rawAng) * dist
     const lz = Math.cos(rawAng) * dist
     const gy = sampleTerrainHeight(placement.x + lx, placement.z + lz, islands)
-    if (gy < 0.35) continue
+    if (gy < 0.42) continue
 
     const cluster = new THREE.Group()
     cluster.position.set(lx, gy - 0.05, lz)
     for (let k = 0; k < 3; k += 1) {
-      const puffR = 0.34 + hashUnit(`${placement.id}:bp:${i}:${k}`) * 0.2
+      const puffR = 0.28 + hashUnit(`${placement.id}:bp:${i}:${k}`) * 0.16
       const puff = new THREE.Mesh(createOrganicBlobGeometry(puffR, i + k * 2.1, 0.78, 0.18), mats.foliage)
       const ka = (k / 3) * TAU + i
-      puff.position.set(Math.cos(ka) * 0.22, puffR * 0.52, Math.sin(ka) * 0.22)
+      puff.position.set(Math.cos(ka) * 0.18, puffR * 0.5, Math.sin(ka) * 0.18)
       puff.castShadow = true
       puff.receiveShadow = true
       cluster.add(puff)
 
       const flower = new THREE.Mesh(
-        new THREE.SphereGeometry(0.075, 6, 5),
+        new THREE.SphereGeometry(0.07, 6, 5),
         prims.hibiscusMats[(i + k) % prims.hibiscusMats.length],
       )
-      flower.position.set(Math.cos(ka) * 0.34, puffR * 0.96, Math.sin(ka) * 0.34)
+      flower.position.set(Math.cos(ka) * 0.28, puffR * 0.92, Math.sin(ka) * 0.28)
       cluster.add(flower)
     }
-    group.add(cluster)
+    if (placedBushes < 2) lv2BushesGroup.add(cluster)
+    else lv3BushesGroup.add(cluster)
+    placedBushes += 1
   }
 
-  // 6 块圆润沙滩礁石
-  for (let i = 0; i < 6; i += 1) {
-    const ang = (i / 6) * TAU + placement.seed * 5.7
-    const dist = placement.radius * (0.76 + hashUnit(`${placement.id}:rk:${i}`) * 0.2)
+  for (let i = 0; i < 3; i += 1) {
+    const ang = (i / 3) * TAU + placement.seed * 5.7
+    const dist = placement.radius * (0.82 + hashUnit(`${placement.id}:rk:${i}`) * 0.14)
     const lx = Math.cos(ang) * dist
     const lz = Math.sin(ang) * dist
     const gy = sampleTerrainHeight(placement.x + lx, placement.z + lz, islands)
-    if (gy < -0.1 || gy > 0.72) continue
-    const rock = new THREE.Mesh(createOrganicBlobGeometry(0.32 + (i % 3) * 0.12, i * 1.7 + placement.seed, 0.58, 0.22), mats.coralRock)
+    if (gy < -0.08 || gy > 0.68) continue
+    const rock = new THREE.Mesh(createOrganicBlobGeometry(0.28 + (i % 2) * 0.1, i * 1.7 + placement.seed, 0.56, 0.2), mats.coralRock)
     rock.position.set(lx, gy - 0.04, lz)
     rock.rotation.y = ang
     rock.castShadow = true
     rock.receiveShadow = true
-    group.add(rock)
+    rocksGroup.add(rock)
   }
 
-  return group
+  return { rocksGroup, lv2BushesGroup, lv3BushesGroup }
 }
 
 // ============================================================================
@@ -1272,20 +1328,31 @@ export function buildIslandGroup(
     }
   }
 
-  // --- 正式池塘岛屿 ---
-  const facingAngle = (placement.seed - 0.5) * 1.15 // 自然面向南方视野 (+Z 偏左右微转)
+  // --- 正式池塘岛屿（支持 Lv.1 荒岛营地 → Lv.2 兴旺渔港小屋 → Lv.3 璀璨满级灵池岛 平滑演化） ---
+  const facingAngle = (placement.seed - 0.5) * 1.15
   const centerY = sampleTerrainHeight(placement.x, placement.z, islands)
   const lanternMat = mats.lanternGlow.clone()
+  const baseY = Math.max(0.82, centerY - 0.18)
 
-  // 1. 建筑主体
+  // 1a. Lv.1 荒岛露营帐篷（初始清爽留白）
+  const campPivot = new THREE.Group()
+  campPivot.position.set(0, baseY + 0.16, 0)
+  campPivot.rotation.y = facingAngle
+  const campBuilt = buildStarterCampTent(mats, lanternMat, placement.archetype)
+  campPivot.add(campBuilt.group)
+  group.add(campPivot)
+
+  // 1b. Lv.2/Lv.3 进阶建筑主体（默认隐藏，岛屿升至 Lv.2 自动显形）
   const buildingPivot = new THREE.Group()
-  buildingPivot.position.set(0, Math.max(0.82, centerY - 0.18), 0)
+  buildingPivot.position.set(0, baseY, 0)
   buildingPivot.rotation.y = facingAngle
+  buildingPivot.visible = false
   group.add(buildingPivot)
 
   let windmillRotor: THREE.Group | null = null
   let craneBoom: THREE.Group | null = null
   let crateSwing: THREE.Group | null = null
+  let lv3BuildingExtra: THREE.Group | null = null
   let peakOffset = 3.8
 
   if (placement.archetype === 'workshop') {
@@ -1302,6 +1369,8 @@ export function buildIslandGroup(
   } else {
     const built = buildHarbourCottage(mats, lanternMat)
     buildingPivot.add(built.group)
+    lv3BuildingExtra = built.lv3Group
+    lv3BuildingExtra.visible = false
     peakOffset = built.peakOffset
   }
 
@@ -1309,30 +1378,35 @@ export function buildIslandGroup(
   const pier = buildCoastalPier(placement, islands, mats, lanternMat, facingAngle, 3.15)
   group.add(pier.group)
 
-  // 3. 5 棵曲干椰子树（绕建筑与栈桥外侧生长，向外海优雅微倾）
+  // 3. 5 棵曲干椰子树（Lv.1 仅显 2 棵舒展留白、Lv.2 显 3 棵、Lv.3 显满 5 棵）
   const palms: PalmRig[] = []
   const palmCount = 5
   for (let i = 0; i < palmCount; i += 1) {
-    // 避开正面栈桥区（facingAngle ± 0.58 rad）
-    const span = TAU - 1.35
-    const ang = facingAngle + 0.68 + ((i + 0.5) / palmCount) * span + (hashUnit(`${placement.id}:pa:${i}`) - 0.5) * 0.22
-    const dist = placement.radius * (0.58 + hashUnit(`${placement.id}:pd:${i}`) * 0.22)
+    const span = TAU - 1.4
+    const ang = facingAngle + 0.7 + ((i + 0.5) / palmCount) * span + (hashUnit(`${placement.id}:pa:${i}`) - 0.5) * 0.2
+    const dist = placement.radius * (0.62 + hashUnit(`${placement.id}:pd:${i}`) * 0.18)
     const lx = Math.sin(ang) * dist
     const lz = Math.cos(ang) * dist
     const gy = sampleTerrainHeight(placement.x + lx, placement.z + lz, islands)
     if (gy < 0.2) continue
 
-    const h = 3.25 + hashUnit(`${placement.id}:ph:${i}`) * 1.45
-    const lean = 0.72 + hashUnit(`${placement.id}:pl:${i}`) * 0.65
+    const h = 3.25 + hashUnit(`${placement.id}:ph:${i}`) * 1.35
+    const lean = 0.75 + hashUnit(`${placement.id}:pl:${i}`) * 0.6
     const outwardAz = Math.atan2(lz, lx)
     const { group: palmGroup, rig } = buildPalmTree(mats, h, lean, outwardAz, placement.seed + i * 0.37)
     palmGroup.position.set(lx, gy, lz)
+    palmGroup.visible = i < 2
     group.add(palmGroup)
     palms.push(rig)
   }
 
-  // 4. 热带花丛与沙滩圆石
-  group.add(buildIslandGardens(placement, islands, mats, facingAngle))
+  // 4. 分层海岸卵石与花丛（Lv.1 仅卵石留白，Lv.2/3 逐级绽放）
+  const gardens = buildIslandGardens(placement, islands, mats, facingAngle)
+  gardens.lv2BushesGroup.visible = false
+  gardens.lv3BushesGroup.visible = false
+  group.add(gardens.rocksGroup)
+  group.add(gardens.lv2BushesGroup)
+  group.add(gardens.lv3BushesGroup)
 
   // 5. 选中 / 悬停 / 鱼王金光海面柔环
   const haloMat = new THREE.MeshBasicMaterial({
@@ -1347,7 +1421,29 @@ export function buildIslandGroup(
   haloRing.position.y = 0.08
   group.add(haloRing)
 
-  const labelAnchor = new THREE.Vector3(placement.x, buildingPivot.position.y + peakOffset + 0.75, placement.z)
+  const lv1LabelY = baseY + campBuilt.peakOffset + 1.0
+  const lv2LabelY = baseY + peakOffset + 0.75
+  const labelAnchor = new THREE.Vector3(placement.x, lv1LabelY, placement.z)
+  let currentAppliedLevel: 1 | 2 | 3 = 1
+  let upgradeSpring = 1
+
+  const applyIslandLevel = (lvl: 1 | 2 | 3) => {
+    const prev = currentAppliedLevel
+    currentAppliedLevel = lvl
+    const showBuilding = lvl >= 2
+    campPivot.visible = !showBuilding
+    buildingPivot.visible = showBuilding
+    if (lv3BuildingExtra) lv3BuildingExtra.visible = lvl >= 3
+    gardens.lv2BushesGroup.visible = lvl >= 2
+    gardens.lv3BushesGroup.visible = lvl >= 3
+
+    const visiblePalmCount = lvl === 1 ? 2 : lvl === 2 ? 3 : palms.length
+    for (let i = 0; i < palms.length; i += 1) {
+      palms[i].group.visible = i < visiblePalmCount
+    }
+    labelAnchor.y = showBuilding ? lv2LabelY : lv1LabelY
+    if (lvl > prev) upgradeSpring = 0.05
+  }
 
   return {
     id: placement.id,
@@ -1358,8 +1454,20 @@ export function buildIslandGroup(
     dockTip: pier.dockTip,
     labelAnchor,
     update(time, dt, opts) {
-      // 椰林微风轻摇与叶片细节颤动
+      const targetLevel = opts.islandLevel ?? 1
+      if (targetLevel !== currentAppliedLevel) {
+        applyIslandLevel(targetLevel)
+      }
+      if (upgradeSpring < 1) {
+        upgradeSpring = Math.min(1, upgradeSpring + Math.min(dt, 0.05) * 3.0)
+        const s = 1 + Math.sin(upgradeSpring * Math.PI) * 0.14 * (1 - upgradeSpring * 0.5)
+        if (buildingPivot.visible) buildingPivot.scale.setScalar(0.35 + 0.65 * upgradeSpring * s)
+      } else if (buildingPivot.scale.x !== 1) {
+        buildingPivot.scale.setScalar(1)
+      }
+
       for (const p of palms) {
+        if (!p.group.visible) continue
         p.crown.rotation.x = p.baseRotX + Math.sin(time * 1.15 + p.phase) * 0.055
         p.crown.rotation.z = p.baseRotZ + Math.cos(time * 0.92 + p.phase) * 0.05
         for (let i = 0; i < p.fronds.length; i += 1) {
@@ -1367,14 +1475,12 @@ export function buildIslandGroup(
         }
       }
 
-      // 工坊风车匀速旋转（悬停/有鱼咬钩时略微提速）
-      if (windmillRotor) {
+      if (windmillRotor && buildingPivot.visible) {
         const spinSpeed = 0.72 + (opts.hovered || opts.selected ? 0.32 : 0) + Math.min(0.4, opts.hookedCount * 0.08)
         windmillRotor.rotation.z -= spinSpeed * Math.min(dt, 0.05)
       }
 
-      // 船坞吊臂与悬吊木箱海风摆动
-      if (craneBoom && crateSwing) {
+      if (craneBoom && crateSwing && buildingPivot.visible) {
         craneBoom.rotation.y = Math.sin(time * 0.48 + placement.seed * 6) * 0.16
         crateSwing.rotation.x = Math.sin(time * 1.65 + placement.seed * 4) * 0.09
         crateSwing.rotation.z = Math.cos(time * 1.32 + placement.seed * 3) * 0.075

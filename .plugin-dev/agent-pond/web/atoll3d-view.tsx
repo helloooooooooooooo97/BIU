@@ -1025,12 +1025,14 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
           const hasLegendary = Boolean(
             list && list.some((f) => f.rarity === 'legendary'),
           )
+          const st = h.kind === 'pond' ? cur.pondStats[h.id] : undefined
           h.update(elapsed, dt, {
             selected: h.id === cur.activePondId,
             hovered: h.id === hoveredIdRef.current,
             lanternIntensity: moodSpec.lanternIntensity,
             hookedCount: list?.length ?? 0,
             hasLegendary,
+            islandLevel: st?.islandLevel ?? 1,
           })
         }
 

@@ -73,8 +73,8 @@ export async function managePondAnglerApi(
 export async function updatePondDecorationApi(
   pondId: string,
   payload: {
-    action: 'place' | 'rotate' | 'remove'
-    slotId: string
+    action: 'place' | 'rotate' | 'remove' | 'clear_all'
+    slotId?: string
     itemId?: string
     rotation?: number
   },

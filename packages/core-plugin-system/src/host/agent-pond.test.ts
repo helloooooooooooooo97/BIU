@@ -503,8 +503,9 @@ test('agent-pond packs cleanly, mounts inside StoreCapability sandbox, and execu
     const stateAfterClear = clearRes.body.state as PondStatePayload
     assert.equal(stateAfterClear.pondStats['pond-req'].hookedCount, 0)
 
-    // 14. 多钓手编队：增派第 3 名钓手 -> 状态投影 anglers=3 -> 撤回恢复 2 名
-    assert.equal(stateAfterClear.pondStats['pond-req'].anglers.length, 2)
+    // 14. 多钓手编队：初始 1 名钓手 -> 增派至 2 名 -> 撤回恢复 1 名
+    assert.equal(stateAfterClear.pondStats['pond-req'].anglers.length, 1)
+    assert.equal(stateAfterClear.config.ponds[0].decorations?.length ?? 0, 0)
     const addAnglerRes = await callRoute(routes, 'POST /api/agent-pond/ponds/:pondId/anglers', {
       workspaceId: 'ws-pond',
       params: { pondId: 'pond-req' },
@@ -513,18 +514,18 @@ test('agent-pond packs cleanly, mounts inside StoreCapability sandbox, and execu
     assert.equal(addAnglerRes.status, 200)
     assert.equal(addAnglerRes.body.ok, true)
     const stateAfterAddAngler = addAnglerRes.body.state as PondStatePayload
-    assert.equal(stateAfterAddAngler.pondStats['pond-req'].anglers.length, 3)
+    assert.equal(stateAfterAddAngler.pondStats['pond-req'].anglers.length, 2)
 
-    const addedId = stateAfterAddAngler.pondStats['pond-req'].anglers[2].id
+    const addedId = stateAfterAddAngler.pondStats['pond-req'].anglers[1].id
     const rmAnglerRes = await callRoute(routes, 'POST /api/agent-pond/ponds/:pondId/anglers', {
       workspaceId: 'ws-pond',
       params: { pondId: 'pond-req' },
       body: { action: 'remove', anglerId: addedId },
     })
     assert.equal(rmAnglerRes.status, 200)
-    assert.equal((rmAnglerRes.body.state as PondStatePayload).pondStats['pond-req'].anglers.length, 2)
+    assert.equal((rmAnglerRes.body.state as PondStatePayload).pondStats['pond-req'].anglers.length, 1)
 
-    // 15. 海岛 16 款装饰插槽：免费款随摆随转，未达条件的稀有鱼王雕像自动拦截
+    // 15. 海岛 16 款装饰插槽：免费款随摆随转 + 一键清空本岛 + 稀有鱼王雕像解锁校验
     const placeFreeRes = await callRoute(routes, 'POST /api/agent-pond/ponds/:pondId/decorations', {
       workspaceId: 'ws-pond',
       params: { pondId: 'pond-req' },
@@ -545,7 +546,14 @@ test('agent-pond packs cleanly, mounts inside StoreCapability sandbox, and execu
     assert.equal(placedDecor?.itemId, 'campfire')
     assert.equal(placedDecor?.rotation, 2)
 
-    // 未养出鱼王前拦截黄金鱼王雕像；已有 1 条鱼王时解锁通过
+    const clearAllRes = await callRoute(routes, 'POST /api/agent-pond/ponds/:pondId/decorations', {
+      workspaceId: 'ws-pond',
+      params: { pondId: 'pond-req' },
+      body: { action: 'clear_all' },
+    })
+    assert.equal(clearAllRes.status, 200)
+    assert.equal((clearAllRes.body.state as PondStatePayload).config.ponds[0].decorations?.length ?? 0, 0)
+
     const lockedRes = await callRoute(routes, 'POST /api/agent-pond/ponds/:pondId/decorations', {
       workspaceId: 'ws-pond',
       params: { pondId: 'pond-req' },
