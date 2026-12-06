@@ -11,12 +11,20 @@
  *   菲涅尔天空反射与克制日光碎闪、动态 3D 渔船 V 形尾迹，以及与 FogExp2 无缝融合的圆形海平面。
  */
 import * as THREE from 'three'
-import { WORLD_MOODS, type IslandPlacement, type WorldMood } from './atoll-layout'
+import {
+  SEABED_DEPTH,
+  WORLD_MOODS,
+  sampleCoastSignedDistance,
+  sampleTerrainHeight,
+  type IslandPlacement,
+  type WorldMood,
+} from './atoll-layout'
+
+export { sampleCoastSignedDistance, sampleTerrainHeight }
 
 export const MAX_SHADER_ISLANDS = 24
 export const MAX_WAKE_SAMPLES = 16
 
-const SEABED_DEPTH = -4.6
 const TERRAIN_SEGMENTS = 220
 const TERRAIN_INNER_SPAN = 65
 const TERRAIN_OUTER_BOOST = 40 // 总覆盖范围 [-105, 105] (210x210m)，内部 [-65, 65] 高密度
@@ -57,7 +65,7 @@ export interface OceanSystem {
 }
 
 // ============================================================================
-// 共享解析地形数学（纯 JS/TS，零 DOM 依赖，与 GLSL 着色器逐项完全等价）
+// 地形顶点色噪声与平滑连续 3D 地形网格构建 (buildAtollTerrain)
 // ============================================================================
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -68,155 +76,6 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   const t = clamp((x - edge0) / (edge1 - edge0), 0, 1)
   return t * t * (3 - 2 * t)
 }
-
-function smin(a: number, b: number, k: number): number {
-  const h = clamp(0.5 + (0.5 * (b - a)) / k, 0, 1)
-  return b * (1 - h) + a * h - k * h * (1 - h)
-}
-
-/** 保持零基准不变的平滑最大值，两座岛的浅滩相遇时自然融合成绿松石沙洲水道 */
-function smaxElev(a: number, b: number, k: number): number {
-  const ke = Math.min(k, Math.min(a, b) * 1.2)
-  if (ke <= 1e-5) return Math.max(a, b)
-  const h = clamp(0.5 + (0.5 * (b - a)) / ke, 0, 1)
-  return a * (1 - h) + b * h + ke * h * (1 - h)
-}
-
-/** 单座岛屿的有机极坐标轮廓半径（自然海湾与半岛曲线，绝非正圆或正多边形） */
-function evalIslandRadii(
-  dx: number,
-  dz: number,
-  dist: number,
-  radius: number,
-  shoalRadius: number,
-  seed: number,
-): { effR: number; effShelf: number } {
-  const angle = dist > 1e-4 ? Math.atan2(dz, dx) : 0
-  const phi2 = seed * 6.2831853 + 0.7
-  const phi3 = seed * 11.31 + 1.9
-  const phi4 = seed * 17.13 + 3.1
-
-  const lobe =
-    0.095 * Math.cos(2 * angle + phi2) +
-    0.068 * Math.sin(3 * angle + phi3) +
-    0.028 * Math.cos(4 * angle + phi4)
-  const effR = radius * (1 + lobe)
-
-  const shelfBase = Math.max(shoalRadius - radius, 1.2)
-  const shoalWarp =
-    0.16 * Math.sin(2 * angle + phi2 + 0.8) +
-    0.10 * Math.cos(3 * angle + phi3 - 0.5)
-  const effShelf = shelfBase * (1 + shoalWarp)
-
-  return { effR, effShelf }
-}
-
-/**
- * 采样连续 3D 环礁地形高度（水面为 y = 0）。
- * - 深海床：约 -4.6
- * - 浅海珊瑚礁台：-1.5 .. -0.05
- * - 湿/干金色沙滩：0.0 .. 0.68
- * - 池塘岛草丘穹顶：0.68 .. peakHeight (~1.55..1.90)
- * - 空沙洲 ('slot')：0.0 .. peakHeight (~0.68..0.84)
- */
-export function sampleTerrainHeight(
-  x: number,
-  z: number,
-  islands: readonly IslandPlacement[],
-): number {
-  let elev = 0
-
-  for (let i = 0; i < islands.length; i += 1) {
-    const isl = islands[i]
-    const dx = x - isl.x
-    const dz = z - isl.z
-    const distSq = dx * dx + dz * dz
-
-    const shelfBase = Math.max(isl.shoalRadius - isl.radius, 1.2)
-    const maxInfluence = isl.radius * 1.22 + shelfBase * 3.05
-    if (distSq >= maxInfluence * maxInfluence) continue
-
-    const dist = Math.sqrt(distSq)
-    const { effR, effShelf } = evalIslandRadii(
-      dx,
-      dz,
-      dist,
-      isl.radius,
-      isl.shoalRadius,
-      isl.seed,
-    )
-
-    const s = dist - effR
-    let h: number
-    if (s <= 0) {
-      const t = clamp(-s / Math.max(effR, 0.25), 0, 1)
-      const dome = 2 * t - t * t
-      if (isl.kind === 'pond') {
-        const crown = smoothstep(0.18, 0.92, t)
-        h = isl.peakHeight * (0.42 * dome + 0.58 * crown)
-      } else {
-        const cayCrown = smoothstep(0.22, 0.95, t)
-        h = isl.peakHeight * (0.66 * dome + 0.34 * cayCrown)
-      }
-    } else {
-      const q = s / Math.max(effShelf, 0.5)
-      const qa = clamp(q, 0, 1)
-      // C1 平滑三次 Hermite 浅滩曲线: f(0)=0, f(1)=1, f'(0)=0.85, f'(1)=0
-      const shelfCurve = qa * (0.85 + qa * (1.30 - 1.15 * qa))
-      const shelf = -1.50 * shelfCurve
-      const drop = -3.10 * smoothstep(0.70, 2.35, q)
-      h = shelf + drop
-    }
-
-    const islandElev = Math.max(0, h - SEABED_DEPTH)
-    elev = smaxElev(elev, islandElev, 0.45)
-  }
-
-  const deepMask = 1 - smoothstep(0, 1.2, elev)
-  const seabedWave =
-    (Math.sin(x * 0.065 + 0.4) * Math.cos(z * 0.058 - 0.7) * 0.18 +
-      Math.sin((x + z) * 0.035) * 0.12) *
-    deepMask
-
-  return SEABED_DEPTH + elev + seabedWave
-}
-
-/**
- * 采样到最近岛屿有机海岸线的有向距离（单位：米）。
- * - 负值：陆地内部
- * - 0：精确海平面海岸线（与 sampleTerrainHeight === 0 毫米级对齐）
- * - 正值：海域离岸距离
- */
-export function sampleCoastSignedDistance(
-  x: number,
-  z: number,
-  islands: readonly IslandPlacement[],
-): number {
-  if (islands.length === 0) return 999
-
-  let sd = 999
-  for (let i = 0; i < islands.length; i += 1) {
-    const isl = islands[i]
-    const dx = x - isl.x
-    const dz = z - isl.z
-    const dist = Math.sqrt(dx * dx + dz * dz)
-    const { effR } = evalIslandRadii(
-      dx,
-      dz,
-      dist,
-      isl.radius,
-      isl.shoalRadius,
-      isl.seed,
-    )
-    const d = dist - effR
-    sd = i === 0 ? d : smin(sd, d, 1.4)
-  }
-  return sd
-}
-
-// ============================================================================
-// 地形顶点色噪声与平滑连续 3D 地形网格构建 (buildAtollTerrain)
-// ============================================================================
 
 function hash21JS(px: number, pz: number): number {
   let x = (px * 123.34) % 1
