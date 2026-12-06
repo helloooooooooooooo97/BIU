@@ -1903,7 +1903,78 @@ function buildConstructionCenterpiece(
   const group = new THREE.Group()
   const steamPuffs: SteamPuff[] = []
 
-  if (key === 'cafe') {
+  if (key === 'home') {
+    // 🏠 小 Biu 之家：圆润珍珠白穹顶小屋雏形 + 金色鱼王荣誉底座
+    const domeBase = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.12, 1.22, 0.72, 16),
+      cache.creamTrimMat,
+    )
+    domeBase.position.set(0, 0.36, 0.05)
+    group.add(domeBase)
+
+    const domeCap = new THREE.Mesh(
+      new THREE.SphereGeometry(1.12, 16, 12, 0, TAU, 0, Math.PI * 0.46),
+      cache.awningMintMat,
+    )
+    domeCap.position.set(0, 0.72, 0.05)
+    group.add(domeCap)
+
+    // 可爱拱门门框
+    const archFrame = new THREE.Mesh(
+      new THREE.TorusGeometry(0.36, 0.06, 8, 16, Math.PI),
+      mats.wood,
+    )
+    archFrame.position.set(0, 0.34, 1.14)
+    group.add(archFrame)
+
+    // 门前金色鱼王奖杯陈列台
+    const pedestal = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.28, 0.34, 0.44, 12),
+      cache.plazaStoneMat,
+    )
+    pedestal.position.set(-0.92, 0.22, 0.88)
+    group.add(pedestal)
+
+    const trophyStar = new THREE.Mesh(new THREE.OctahedronGeometry(0.22, 0), cache.goldMat)
+    trophyStar.position.set(-0.92, 0.68, 0.88)
+    group.add(trophyStar)
+  } else if (key === 'market') {
+    // 🛍️ 贝壳百货码头：海港彩条货棚柜台 + 巨型珍珠贝壳招牌雏形
+    const stallCounter = new THREE.Mesh(
+      createRoundedSolid(2.05, 0.78, 0.72, 0.1, 0.02),
+      mats.wood,
+    )
+    stallCounter.position.set(0, 0.36, 0.35)
+    group.add(stallCounter)
+
+    // 珊瑚粉条纹摊位顶棚
+    const awning = new THREE.Mesh(
+      createRoundedSolid(2.26, 1.18, 0.12, 0.08, 0.02),
+      cache.awningCoralMat,
+    )
+    awning.position.set(0, 1.62, 0.15)
+    awning.rotation.x = 0.22
+    group.add(awning)
+
+    for (const sx of [-0.95, 0.95]) {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.055, 1.25, 8), mats.darkWood)
+      post.position.set(sx, 1.0, 0.56)
+      group.add(post)
+    }
+
+    // 柜台中央璀璨巨型贝壳与珍珠
+    const shell = new THREE.Mesh(
+      new THREE.SphereGeometry(0.46, 12, 10, 0, Math.PI, 0, Math.PI * 0.65),
+      cache.creamTrimMat,
+    )
+    shell.position.set(0, 0.95, 0.28)
+    shell.rotation.x = -0.35
+    group.add(shell)
+
+    const pearl = new THREE.Mesh(new THREE.SphereGeometry(0.2, 12, 10), cache.goldMat)
+    pearl.position.set(0, 0.92, 0.36)
+    group.add(pearl)
+  } else if (key === 'cafe') {
     // ☕ 自动化咖啡馆：木制吧台框架 + 闪亮红铜咖啡壶圆顶雏形
     const counter = new THREE.Mesh(createRoundedSolid(1.75, 0.95, 0.78, 0.12, 0.02), mats.wood)
     counter.position.set(0, 0.0, 0.18)
