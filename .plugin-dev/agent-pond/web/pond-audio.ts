@@ -17,6 +17,8 @@ export type PondSfxKind =
   | 'release'
   | 'dig_pond'
   | 'kingfish'
+  | 'decor_place'
+  | 'angler_join'
 
 export interface PondAudioEngine {
   isMuted: () => boolean
@@ -90,6 +92,8 @@ const GESTURE_UNLOCK_SFX = new Set<PondSfxKind>([
   'keep',
   'release',
   'dig_pond',
+  'decor_place',
+  'angler_join',
 ])
 
 function getAudioContextCtor(): AudioContextCtor | null {
@@ -1252,6 +1256,22 @@ export function createPondAudioEngine(): PondAudioEngine {
           attackSec: 0.04,
         })
         triggerPlopAt(ctx, sfxBus, now + 0.24)
+        return
+      }
+
+      case 'decor_place': {
+        // 温暖弹跳木琴落地音效（双音跃升 + 清脆铃尾）
+        triggerWoodenPluck(ctx, sfxBus, 392.0, now, 0.22, 0.16, -0.1)
+        triggerWoodenPluck(ctx, sfxBus, 587.33, now + 0.055, 0.28, 0.15, 0.1)
+        triggerBellChime(ctx, sfxBus, 880.0, now + 0.11, 0.34, 0.09, 0.15)
+        return
+      }
+
+      case 'angler_join': {
+        // 钓手登岛欢快三音和弦
+        triggerWoodenPluck(ctx, sfxBus, 523.25, now, 0.24, 0.14, -0.18)
+        triggerWoodenPluck(ctx, sfxBus, 659.25, now + 0.065, 0.26, 0.14, 0)
+        triggerBellChime(ctx, sfxBus, 783.99, now + 0.13, 0.38, 0.11, 0.18)
         return
       }
     }

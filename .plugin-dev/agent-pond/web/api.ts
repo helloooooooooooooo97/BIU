@@ -1,7 +1,10 @@
 /** 灵池垂钓前端 API 客户端与 BIU 原生分屏联动工具。 */
 import type {
+  AnglerHatStyle,
   BaitRecord,
   FeedbackAction,
+  IslandDecorPlacement,
+  PondAnglerConfig,
   PondConfig,
   PondPluginConfig,
   PondStatePayload,
@@ -46,6 +49,44 @@ export async function clearHookedFishApi(pondId: string): Promise<{ cleared: num
   return readJson(res)
 }
 
+export async function managePondAnglerApi(
+  pondId: string,
+  payload: {
+    action: 'add' | 'remove' | 'update'
+    anglerId?: string
+    name?: string
+    persona?: string
+    agentId?: string
+    hatStyle?: AnglerHatStyle
+    outfitColor?: string
+    rodDepth?: 'shallow' | 'standard' | 'deep'
+  },
+): Promise<{ ok: boolean; anglers: PondAnglerConfig[]; message: string; state: PondStatePayload }> {
+  const res = await fetch(`/api/agent-pond/ponds/${encodeURIComponent(pondId)}/anglers`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  return readJson(res)
+}
+
+export async function updatePondDecorationApi(
+  pondId: string,
+  payload: {
+    action: 'place' | 'rotate' | 'remove'
+    slotId: string
+    itemId?: string
+    rotation?: number
+  },
+): Promise<{ ok: boolean; decorations: IslandDecorPlacement[]; message: string; state: PondStatePayload }> {
+  const res = await fetch(`/api/agent-pond/ponds/${encodeURIComponent(pondId)}/decorations`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  return readJson(res)
+}
+
 export async function savePondPluginConfigApi(patch: Partial<PondPluginConfig>): Promise<{ config: PondPluginConfig }> {
   const res = await fetch('/api/agent-pond/config', {
     method: 'PUT',
@@ -72,6 +113,7 @@ export async function addBaitApi(payload: {
 
 export async function castLineApi(payload: {
   pondId: string
+  anglerId?: string
   baitId?: string | null
   customPrompt?: string
   manual?: boolean

@@ -7,6 +7,8 @@ import {
   type CastLineInput,
   type CatchFishInput,
   type FishActionInput,
+  type ManageAnglerInput,
+  type UpdateDecorationInput,
 } from './orchestrator.ts'
 
 export const name = 'agent-pond'
@@ -93,6 +95,40 @@ export function apply(ctx: PondHostContext) {
         return
       }
       const res = await orchestrator.clearHookedFish(ctx, pondId, wsId)
+      const state = await orchestrator.readState(ctx, { autoBootstrap: false, wsId })
+      route.send(200, { ...res, state })
+    } catch (error) {
+      route.send(400, { error: String(error) })
+    }
+  })
+
+  ctx.http.route('POST', '/api/agent-pond/ponds/:pondId/anglers', async (route) => {
+    try {
+      const wsId = workspaceIdFromRoute(route)
+      const pondId = route.params.pondId || ''
+      if (!pondId) {
+        route.send(400, { error: '缺少 pondId' })
+        return
+      }
+      const body = await route.json<ManageAnglerInput>()
+      const res = await orchestrator.managePondAngler(ctx, pondId, body, wsId)
+      const state = await orchestrator.readState(ctx, { autoBootstrap: false, wsId })
+      route.send(200, { ...res, state })
+    } catch (error) {
+      route.send(400, { error: String(error) })
+    }
+  })
+
+  ctx.http.route('POST', '/api/agent-pond/ponds/:pondId/decorations', async (route) => {
+    try {
+      const wsId = workspaceIdFromRoute(route)
+      const pondId = route.params.pondId || ''
+      if (!pondId) {
+        route.send(400, { error: '缺少 pondId' })
+        return
+      }
+      const body = await route.json<UpdateDecorationInput>()
+      const res = await orchestrator.updatePondDecoration(ctx, pondId, body, wsId)
       const state = await orchestrator.readState(ctx, { autoBootstrap: false, wsId })
       route.send(200, { ...res, state })
     } catch (error) {
