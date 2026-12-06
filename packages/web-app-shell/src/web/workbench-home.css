@@ -905,31 +905,6 @@
   color: var(--biu-color-text);
 }
 
-.workbench-home-shortcut-split {
-  display: grid;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  flex: none;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--biu-color-icon);
-  opacity: 0;
-  cursor: pointer;
-  transition: opacity 100ms ease, background 100ms ease, color 100ms ease;
-}
-
-.workbench-home-shortcut:hover .workbench-home-shortcut-split,
-.workbench-home-shortcut:focus-within .workbench-home-shortcut-split {
-  opacity: 1;
-}
-
-.workbench-home-shortcut-split:hover {
-  background: var(--biu-color-bg-hover);
-  color: var(--biu-color-text);
-}
-
 /* 4. Bottom 2-Column Workspace Widgets (Notion Home Cards) */
 .workbench-home-widgets {
   display: grid;
