@@ -19,7 +19,6 @@ import {
   Squares2X2Icon,
   StarIcon,
   TableCellsIcon,
-  ViewColumnsIcon,
   XMarkIcon,
 } from '@heroicons/react/16/solid'
 import { RecordIconView, normalizeRecordIconValue } from '@biu/biu-ui'
@@ -1533,18 +1532,6 @@ export const WorkbenchHome = memo(function WorkbenchHome({
                             <Icon className="size-4 shrink-0" />
                           </span>
                           <span className="workbench-home-shortcut-label">{offer.item.label}</span>
-                          <button
-                            type="button"
-                            className="workbench-home-shortcut-split"
-                            title="在右侧分栏打开"
-                            aria-label={`在右侧分栏打开 ${offer.item.label}`}
-                            onClick={(event) => {
-                              event.stopPropagation()
-                              openOffer(offer.item, { split: 'right' })
-                            }}
-                          >
-                            <ViewColumnsIcon className="size-3.5 shrink-0" />
-                          </button>
                         </div>
                       )
                     })}

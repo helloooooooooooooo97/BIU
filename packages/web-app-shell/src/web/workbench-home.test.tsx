@@ -127,15 +127,14 @@ test('renders Notion Home with greeting, recently visited cards, compact shortcu
     fireEvent.click(view.getByTestId('workbench-home-recent-page-p-home-1'))
     expect(revealed.at(-1)).toEqual({ collection: '/pages', recordId: 'p-home-1', unique: true })
 
-    // Click compact shortcuts (normal, Cmd+click, split right)
+    // Click compact shortcuts (normal, Cmd+click) without split-right button
+    expect(view.queryByLabelText('在右侧分栏打开 MCP')).toBeNull()
     fireEvent.click(view.getByTestId('inspector-empty-database:/pages'))
     fireEvent.click(view.getByTestId('inspector-empty-database:/tags'), { metaKey: true })
-    fireEvent.click(view.getByLabelText('在右侧分栏打开 MCP'))
 
     expect(picked).toEqual([
       { id: 'database:/pages', opts: undefined, leafId: 'leaf-1' },
       { id: 'database:/tags', opts: { newTab: true }, leafId: 'leaf-1' },
-      { id: 'database:/mcp', opts: { split: 'right' }, leafId: 'leaf-1' },
     ])
   } finally {
     window.removeEventListener('biu:inspector-reveal', onReveal)
