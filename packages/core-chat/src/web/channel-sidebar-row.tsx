@@ -49,9 +49,9 @@ export function ChannelSidebarIconRail({
       <button
         type="button"
         className="chat-session-row w-full border-0 bg-transparent"
-        title="新建聊天"
-        aria-label="新建聊天"
-        data-dock-tip="新建聊天"
+        title="新建频道"
+        aria-label="新建频道"
+        data-dock-tip="新建频道"
         data-dock-tip-at="e"
         data-testid="sidebar-rail-create-channel"
         onClick={onOpenCreate}
@@ -74,7 +74,7 @@ export function ChannelSidebarIconRail({
             to={channelAppPath(ch.id)}
             className={`chat-session-row relative${active ? ' is-active' : ''}`}
             title={isDm ? ch.name : `# ${ch.name}`}
-            aria-label={`聊天 ${ch.name}`}
+            aria-label={`频道 ${ch.name}`}
             data-dock-tip={isDm ? ch.name : `# ${ch.name}`}
             data-dock-tip-at="e"
             onClick={() => popoverClose?.()}
@@ -220,7 +220,7 @@ export function ChannelSidebarItemRow({
       ? [
           {
             id: 'hide',
-            label: isDm ? '隐藏对话' : '隐藏聊天',
+            label: isDm ? '隐藏对话' : '隐藏频道',
             icon: <EyeSlashIcon className="size-4 shrink-0" />,
             onSelect: () => onHideChannel(ch.id),
           },
@@ -231,7 +231,7 @@ export function ChannelSidebarItemRow({
         ? [
             {
               id: 'disband',
-              label: '解散聊天',
+              label: '解散频道',
               icon: <TrashIcon className="size-4 shrink-0" />,
               danger: true,
               onSelect: () => onRequestDisband({ id: ch.id, name: ch.name }),
@@ -240,7 +240,7 @@ export function ChannelSidebarItemRow({
         : [
             {
               id: 'leave',
-              label: '退出聊天',
+              label: '退出频道',
               icon: <ArrowRightStartOnRectangleIcon className="size-4 shrink-0" />,
               danger: true,
               onSelect: () => onLeaveChannel(ch.id),

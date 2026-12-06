@@ -169,7 +169,7 @@ export function CreateChannelDialog({
       onClick={onClose}
       role="dialog"
       aria-modal="true"
-      aria-label="新建聊天"
+      aria-label="新建频道"
       data-testid="create-channel-dialog"
     >
       <div
@@ -177,7 +177,7 @@ export function CreateChannelDialog({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="biu-float-head scfg-head">
-          <h2 className="biu-float-title scfg-title">新建聊天</h2>
+          <h2 className="biu-float-title scfg-title">新建频道</h2>
           <button
             type="button"
             className="biu-float-close"
@@ -452,7 +452,7 @@ export function CreateChannelDialog({
                     <span className="scfg-hint">
                       {agentContextMode === 'summary'
                         ? '单向只读投影项目与近期工作要点，群聊对话绝不写回你的 1v1 主工作台。'
-                        : '仅看当前聊天消息，不带入 1v1 主工作台背景。'}
+                        : '仅看当前频道消息，不带入 1v1 主工作台背景。'}
                     </span>
                   </div>
                 ) : null}
@@ -482,7 +482,7 @@ export function CreateChannelDialog({
                       ? '创建公告'
                       : channelKind === 'forum'
                         ? '创建论坛'
-                        : '创建聊天'}
+                        : '创建频道'}
                 </Button>
               </div>
             </div>
@@ -511,7 +511,7 @@ export function DisbandChannelDialog({
       className="biu-float-overlay"
       role="dialog"
       aria-modal="true"
-      aria-label="确认解散聊天"
+      aria-label="确认解散频道"
       data-testid="sidebar-disband-confirm-dialog"
       onClick={() => {
         if (!disbanding) onClose()
@@ -519,7 +519,7 @@ export function DisbandChannelDialog({
     >
       <div className="biu-float w-[min(400px,92vw)]" onClick={(e) => e.stopPropagation()}>
         <div className="biu-float-head">
-          <h2 className="biu-float-title">解散并删除聊天</h2>
+          <h2 className="biu-float-title">解散并删除频道</h2>
           <button
             type="button"
             className="biu-float-close"
@@ -533,7 +533,7 @@ export function DisbandChannelDialog({
         </div>
         <div className="px-4 py-3 text-[13px] leading-relaxed text-(--biu-color-text-muted)">
           确认解散「<span className="font-medium text-(--biu-color-text)">{target.name}</span>
-          」吗？解散后该聊天的所有消息、附件与讨论串将被永久清空，所有成员均无法再查看。
+          」吗？解散后该频道的所有消息、附件与讨论串将被永久清空，所有成员均无法再查看。
         </div>
         <div className="flex items-center justify-end gap-2 px-4 pb-4">
           <Button

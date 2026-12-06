@@ -98,7 +98,7 @@ export function apply(ctx: Context) {
     channelChrome = ui.decorate('/channels', { Content: ChannelRecordBody })
     channelView = ui.registerContentView('/channels', {
       id: 'chat',
-      label: '聊天',
+      label: '频道',
       plugin: 'core-chat',
       Icon: ChatBubbleLeftRightIcon,
       Body: ChannelRecordBody,

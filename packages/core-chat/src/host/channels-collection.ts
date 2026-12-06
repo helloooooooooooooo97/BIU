@@ -213,11 +213,11 @@ export function channelsCollection(service: ChannelService): CollectionSpec {
   return {
     id: 'channels',
     path: '/channels',
-    label: '聊天',
+    label: '频道',
     view: {
       moduleId: 'channels',
       route: '/db-channels',
-      title: '聊天',
+      title: '频道',
       inspector: false,
       sidebar: true,
       icon: 'chat-bubble-left-right',
@@ -230,7 +230,7 @@ export function channelsCollection(service: ChannelService): CollectionSpec {
       contentBackend: 'computed',
       columns: ['title', 'kind', 'memberCount', 'agentCount', 'unreadCount', 'lastMessageText', 'updatedAt'],
       fields: {
-        title: { type: 'string', label: '聊天名称' },
+        title: { type: 'string', label: '频道名称' },
         kind: { type: 'select', label: '类型', enum: ['channel', 'dm', 'announcement', 'forum'] },
         topic: { type: 'string', label: '主题' },
         accessMode: { type: 'select', label: '通用访问', enum: ['private', 'workspace'] },

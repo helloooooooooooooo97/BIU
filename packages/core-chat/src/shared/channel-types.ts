@@ -66,7 +66,7 @@ export function buildDefaultChannelName(
     return out
   }
   const ordered = [...dedupe(humanNames), ...dedupe(agentNames)]
-  if (ordered.length === 0) return '新聊天'
+  if (ordered.length === 0) return '新频道'
   const head = ordered.slice(0, maxNames).join('、')
   const suffix = ordered.length > maxNames ? ` 等${ordered.length}位` : ''
   const joined = `${head}${suffix}`

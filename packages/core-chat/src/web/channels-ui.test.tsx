@@ -34,7 +34,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-test('sidebar shows 聊天 section without 成员 section or empty dashed prompt, and lists active group/DM chats', async () => {
+test('sidebar shows 频道 section without 成员 section or empty dashed prompt, and lists active group/DM chats', async () => {
   const bobAvatar = 'data:image/svg+xml;utf8,bob-silver'
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), 'http://test.local')
@@ -111,7 +111,7 @@ test('sidebar shows 聊天 section without 成员 section or empty dashed prompt
   )
 
   await waitFor(() => {
-    assert.ok(view.getByText('聊天'))
+    assert.ok(view.getByText('频道'))
     assert.ok(view.getByText('研发协作'))
     assert.ok(view.getByText('Bob'))
   })
@@ -1727,9 +1727,9 @@ test('sidebar uses hide/leave/unfollow menus, breadcrumb toggles thread follow, 
   fireEvent.click(view.getByTestId('channel-more-menu-btn'))
   fireEvent.click(await waitFor(() => view.getByTestId('channel-manage-members')))
   fireEvent.click(await waitFor(() => view.getByTestId('channel-open-add-member')))
-  assert.ok(await waitFor(() => view.getByTestId('channel-add-member-panel').textContent?.includes('全部成员均已在该聊天中')))
+  assert.ok(await waitFor(() => view.getByTestId('channel-add-member-panel').textContent?.includes('全部成员均已在该频道中')))
   fireEvent.click(view.getByTestId('channel-open-add-agent'))
-  assert.ok(await waitFor(() => view.getByTestId('channel-add-agent-panel').textContent?.includes('已全部在该聊天中')))
+  assert.ok(await waitFor(() => view.getByTestId('channel-add-agent-panel').textContent?.includes('已全部在该频道中')))
   fireEvent.click(await waitFor(() => view.getByTestId('channel-disband-btn')))
   assert.equal(disbandCalled, false)
   fireEvent.click(await waitFor(() => view.getByTestId('channel-disband-confirm-btn')))

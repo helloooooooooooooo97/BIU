@@ -365,7 +365,7 @@ export function ChannelFloatingManageTab({
           }}
         >
           <StarIcon className="size-3.5" />
-          <span>{channel.pinned ? '已收藏聊天' : '收藏聊天'}</span>
+          <span>{channel.pinned ? '已收藏频道' : '收藏频道'}</span>
         </button>
         <button
           type="button"
@@ -495,7 +495,7 @@ export function ChannelFloatingManageTab({
               </>
             ) : (
               <div className="text-[11px] leading-relaxed text-(--biu-color-text-subtle)">
-                你创建的 Agent 已全部在该聊天中（他人的 Agent 需由归属人本人拉入）。
+                你创建的 Agent 已全部在该频道中（他人的 Agent 需由归属人本人拉入）。
               </div>
             )}
           </div>
@@ -652,7 +652,7 @@ export function ChannelFloatingManageTab({
               </>
             ) : (
               <div className="text-[11px] leading-relaxed text-(--biu-color-text-subtle)">
-                当前空间的全部成员均已在该聊天中。
+                当前空间的全部成员均已在该频道中。
               </div>
             )}
           </div>
@@ -711,7 +711,7 @@ export function ChannelFloatingManageTab({
               onClick={() => setConfirmDisband(true)}
             >
               <TrashIcon className="size-3.5" />
-              <span>解散并删除聊天</span>
+              <span>解散并删除频道</span>
             </button>
           ) : (
             <div

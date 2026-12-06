@@ -223,7 +223,7 @@ export function useChannelViewSidebar({
   )
 
   const handleSaveSummaryAsPage = useCallback(() => {
-    const title = `${channel?.name || '聊天'} · ${summaryState.scopeLabel}总结`
+    const title = `${channel?.name || '频道'} · ${summaryState.scopeLabel}总结`
     void saveChannelContentAsPage(title, summaryState.summary)
       .then((created) => {
         setSavedPageNotice(created)

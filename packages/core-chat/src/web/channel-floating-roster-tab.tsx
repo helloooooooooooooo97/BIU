@@ -291,7 +291,7 @@ export function ChannelFloatingRosterTab({
           <button
             type="button"
             data-testid="channel-floating-pref-pin"
-            title={channel?.pinned ? '取消收藏聊天' : '收藏聊天'}
+            title={channel?.pinned ? '取消收藏频道' : '收藏频道'}
             className={`inline-flex h-6 cursor-pointer items-center gap-1 rounded-[7px] border-0 px-2 text-[11px] transition-colors ${
               channel?.pinned
                 ? 'bg-(--biu-color-bg-elevated) font-medium text-(--biu-color-text) shadow-xs'

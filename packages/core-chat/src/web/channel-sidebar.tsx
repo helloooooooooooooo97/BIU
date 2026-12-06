@@ -297,12 +297,12 @@ export const ChannelSidebarSections = memo(function ChannelSidebarSections({
             aria-expanded={!channelsCollapsed}
             onClick={() => toggleSection('chat.section.channels')}
           >
-            <span className="min-w-0 flex-1 truncate tracking-normal">聊天</span>
+            <span className="min-w-0 flex-1 truncate tracking-normal">频道</span>
           </button>
           <ChatCount count={visibleChannels.length} />
           <SidebarFilterMenu
             testId="sidebar-channels-filter"
-            title="聊天分组、排序与筛选"
+            title="频道分组、排序与筛选"
             grouping={{
               id: 'groupBy',
               label: '分组',
@@ -383,8 +383,8 @@ export const ChannelSidebarSections = memo(function ChannelSidebarSections({
           <button
             type="button"
             className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md border-0 bg-transparent p-0 text-(--biu-color-text-muted) hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text)"
-            title="新建聊天"
-            aria-label="新建聊天"
+            title="新建频道"
+            aria-label="新建频道"
             data-testid="sidebar-create-channel"
             onClick={(event) => {
               event.stopPropagation()
