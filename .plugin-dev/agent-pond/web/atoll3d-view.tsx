@@ -53,9 +53,20 @@ import {
   buildIslandGroup,
   type AnimatedIslandHandle,
 } from './world-islands.ts'
+import {
+  createIslandAnglerSystem,
+  type AnglerIslandAnchor,
+  type AnglerPickInfo,
+  type IslandAnglerSystem,
+} from './world-anglers.ts'
+import {
+  createIslandDecorSystem,
+  type DecorIslandInput,
+  type IslandDecorSystem,
+} from './world-decor.ts'
 
 export interface Atoll3DViewHandle {
-  flyToPond: (pondId: string) => void
+  flyToPond: (pondId: string, closeUp?: boolean) => void
   flyToOverview: () => void
   triggerSplash: (pondId: string, gold?: boolean) => void
 }
@@ -66,8 +77,12 @@ export interface Atoll3DViewProps {
   pondStats: Record<string, PondRuntimeStats>
   activePondId: string
   mood: WorldMood
+  decorateMode?: boolean
+  selectedDecorSlotId?: string | null
   onSelectPond: (pondId: string) => void
   onClickBuildPlot: (pos: PondMapPos) => void
+  onSelectDecorSlot?: (pondId: string, slotId: string) => void
+  onClickAngler?: (info: AnglerPickInfo) => void
   onBoatSpeedChange?: (speed01: number) => void
   onHoverIsland?: (islandId: string | null) => void
 }
@@ -183,6 +198,8 @@ interface EngineRuntime {
   islandsRoot: THREE.Group
   islandHandles: AnimatedIslandHandle[]
   lagoonLife: LagoonLifeSystem
+  anglerSystem: IslandAnglerSystem
+  decorSystem: IslandDecorSystem
   wakeTrail: BoatWakeSample[]
   wakeAccumDist: number
   lastBoatX: number
@@ -207,8 +224,12 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       pondStats,
       activePondId,
       mood,
+      decorateMode = false,
+      selectedDecorSlotId = null,
       onSelectPond,
       onClickBuildPlot,
+      onSelectDecorSlot,
+      onClickAngler,
       onBoatSpeedChange,
       onHoverIsland,
     },
@@ -218,6 +239,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
     const canvasRef = useRef<HTMLCanvasElement | null>(null)
     const engineRef = useRef<EngineRuntime | null>(null)
     const pinElsRef = useRef<Map<string, HTMLButtonElement>>(new Map())
+    const anglerBadgeElsRef = useRef<Map<string, HTMLButtonElement>>(new Map())
     const [webglError, setWebglError] = useState<string | null>(null)
 
     const { islands } = useMemo(() => buildIslandPlacements(ponds), [ponds])
@@ -258,8 +280,12 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       hookedByPond,
       activePondId,
       mood,
+      decorateMode,
+      selectedDecorSlotId,
       onSelectPond,
       onClickBuildPlot,
+      onSelectDecorSlot,
+      onClickAngler,
       onBoatSpeedChange,
       onHoverIsland,
     })
@@ -270,14 +296,49 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       hookedByPond,
       activePondId,
       mood,
+      decorateMode,
+      selectedDecorSlotId,
       onSelectPond,
       onClickBuildPlot,
+      onSelectDecorSlot,
+      onClickAngler,
       onBoatSpeedChange,
       onHoverIsland,
     }
 
     const hoveredIdRef = useRef<string | null>(null)
     const appliedMoodRef = useRef<WorldMood>(mood)
+
+    // 扁平化每座池塘上的 3D 钓手列表，供轻量状态微标 DOM 映射
+    const anglerBadges = useMemo(() => {
+      const list: Array<{
+        key: string
+        pondId: string
+        anglerId: string
+        agentId: string
+        name: string
+        phase: PondRuntimeStats['anglers'][number]['phase']
+        note?: string
+        isLegendary: boolean
+      }> = []
+      for (const p of ponds) {
+        const st = pondStats[p.id]
+        const anglers = st?.anglers ?? []
+        for (const a of anglers) {
+          list.push({
+            key: `${p.id}:${a.id}`,
+            pondId: p.id,
+            anglerId: a.id,
+            agentId: a.agentId,
+            name: a.name,
+            phase: a.phase,
+            note: a.note,
+            isLegendary: a.phase === 'biting' && a.targetFishRarity === 'legendary',
+          })
+        }
+      }
+      return list
+    }, [ponds, pondStats])
 
     // 同步浮标数据到 LagoonLifeSystem
     const syncBobbersNow = () => {
@@ -302,10 +363,56 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       eng.lagoonLife.syncBobbers(entries)
     }
 
+    // 同步 3D 活体钓手与海岛 16 款装饰道具
+    const syncAnglersAndDecorNow = () => {
+      const eng = engineRef.current
+      if (!eng) return
+      const {
+        ponds: curPonds,
+        islands: curIslands,
+        pondStats: curStats,
+        decorateMode: curDecorMode,
+        activePondId: curActiveId,
+        selectedDecorSlotId: curSlotId,
+      } = latestRef.current
+      const pMap = new Map<string, PondConfig>()
+      for (const p of curPonds) pMap.set(p.id, p)
+
+      const anglerEntries: AnglerIslandAnchor[] = []
+      const decorEntries: DecorIslandInput[] = []
+      for (const h of eng.islandHandles) {
+        if (h.kind !== 'pond') continue
+        const pond = pMap.get(h.id)
+        const st = curStats[h.id]
+        if (st?.anglers && st.anglers.length > 0) {
+          anglerEntries.push({
+            pondId: h.id,
+            placement: h.placement,
+            dockTip: h.dockTip,
+            anglers: st.anglers,
+          })
+        }
+        if (pond) {
+          decorEntries.push({
+            pondId: h.id,
+            placement: h.placement,
+            dockTip: h.dockTip,
+            decorations: pond.decorations ?? [],
+            keptCount: st?.keptCount ?? 0,
+            hasActiveSources: pond.sources.some((s) => s.enabled && Boolean(s.target.trim())),
+            islandLevel: st?.islandLevel ?? 1,
+          })
+        }
+      }
+      eng.anglerSystem.sync(anglerEntries, curIslands)
+      eng.decorSystem.sync(decorEntries, curIslands)
+      eng.decorSystem.setDecorateTarget(curDecorMode ? curActiveId : null, curSlotId)
+    }
+
     useImperativeHandle(
       ref,
       () => ({
-        flyToPond(pondId: string) {
+        flyToPond(pondId: string, closeUp = false) {
           const eng = engineRef.current
           if (!eng) return
           const targetIsl = latestRef.current.islands.find(
@@ -317,8 +424,8 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
             0.85,
             clamp(targetIsl.z, -MAX_PAN_RADIUS, MAX_PAN_RADIUS),
           )
-          eng.distanceGoal = 27
-          eng.polarGoal = 44 * DEG2RAD
+          eng.distanceGoal = closeUp ? 21.5 : 27
+          eng.polarGoal = (closeUp ? 41 : 44) * DEG2RAD
         },
         flyToOverview() {
           const eng = engineRef.current
@@ -469,6 +576,12 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       const lagoonLife = createLagoonLifeSystem(initIslands, mats)
       scene.add(lagoonLife.group)
 
+      const anglerSystem = createIslandAnglerSystem(mats)
+      scene.add(anglerSystem.group)
+
+      const decorSystem = createIslandDecorSystem(mats)
+      scene.add(decorSystem.group)
+
       // 初始明信片构图：以群岛质心为焦点，首屏全景呈现三座灵池岛、珊瑚浅海与热带快艇
       const archipelagoCenter = computeArchipelagoCenter(initIslands)
       const startTarget = archipelagoCenter ?? new THREE.Vector3(0, 0.75, 0)
@@ -490,6 +603,8 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         islandsRoot,
         islandHandles,
         lagoonLife,
+        anglerSystem,
+        decorSystem,
         wakeTrail: [],
         wakeAccumDist: 0,
         lastBoatX: boatX0,
@@ -507,6 +622,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       engineRef.current = engine
       appliedMoodRef.current = initMood
       syncBobbersNow()
+      syncAnglersAndDecorNow()
 
       // --- 键盘快艇控制（忽略输入框） ---
       const keysDown = new Set<string>()
@@ -650,6 +766,44 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         }
 
         if (wasClick) {
+          const rect = canvas.getBoundingClientRect()
+          if (rect.width > 0 && rect.height > 0) {
+            pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1
+            pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1
+            raycaster.setFromCamera(pointerNdc, camera)
+
+            // 1. 装扮模式下优先拾取发光装饰插槽
+            if (latestRef.current.decorateMode) {
+              const slotHits = raycaster.intersectObjects(
+                engine.decorSystem.getSlotHitMeshes(),
+                false,
+              )
+              if (slotHits.length > 0) {
+                const pickedSlot = engine.decorSystem.resolveSlotHit(slotHits[0].object)
+                if (pickedSlot) {
+                  latestRef.current.onSelectDecorSlot?.(pickedSlot.pondId, pickedSlot.slotId)
+                  canvas.style.cursor = 'pointer'
+                  return
+                }
+              }
+            }
+
+            // 2. 拾取 3D 活体钓手（直达该钓手 Agent 会话）
+            const anglerHits = raycaster.intersectObjects(
+              engine.anglerSystem.getHitMeshes(),
+              false,
+            )
+            if (anglerHits.length > 0) {
+              const pickedAngler = engine.anglerSystem.resolveHit(anglerHits[0].object)
+              if (pickedAngler) {
+                latestRef.current.onClickAngler?.(pickedAngler)
+                canvas.style.cursor = 'pointer'
+                return
+              }
+            }
+          }
+
+          // 3. 拾取岛屿或空沙洲
           const hit = pickIslandAtClient(e.clientX, e.clientY)
           if (hit) {
             if (hit.kind === 'pond') {
@@ -881,6 +1035,10 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         }
 
         engine.lagoonLife.update(elapsed, dt)
+        engine.anglerSystem.update(elapsed, dt, (sx, sz, gold) => {
+          engine.lagoonLife.spawnSplash(sx, sz, gold ? 1.45 : 1.05, Boolean(gold))
+        })
+        engine.decorSystem.update(elapsed, dt, moodSpec.lanternIntensity)
 
         renderer.render(scene, camera)
 
@@ -948,6 +1106,38 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
           el.style.opacity = '1'
           el.style.pointerEvents = 'auto'
         }
+
+        // 投影 3D 活体钓手头顶状态微标（活动岛屿或正在抛竿/检索/咬钩的钓手可见，零杂乱）
+        const activeIdNow = cur.activePondId
+        const isDecoratingNow = cur.decorateMode
+        const anglerAnchors = engine.anglerSystem.getScreenAnchors()
+        for (const anchor of anglerAnchors) {
+          const el = anglerBadgeElsRef.current.get(anchor.key)
+          if (!el) continue
+          const isImportantPhase =
+            anchor.phase === 'casting' ||
+            anchor.phase === 'searching' ||
+            anchor.phase === 'biting'
+          const shouldShow =
+            !isDecoratingNow && (isImportantPhase || (anchor.pondId === activeIdNow && engine.distance < 46))
+          if (!shouldShow) {
+            el.style.opacity = '0'
+            el.style.pointerEvents = 'none'
+            continue
+          }
+          projVec.copy(anchor.worldHeadPos).project(camera)
+          const inFront = projVec.z >= -1 && projVec.z <= 1
+          const ax = (projVec.x * 0.5 + 0.5) * viewportW
+          const ay = (-projVec.y * 0.5 + 0.5) * viewportH
+          if (!inFront || ax < 24 || ax > viewportW - 24 || ay < 84 || ay > viewportH - 60) {
+            el.style.opacity = '0'
+            el.style.pointerEvents = 'none'
+            continue
+          }
+          el.style.transform = `translate3d(${Math.round(ax)}px, ${Math.round(ay)}px, 0) translate(-50%, -100%)`
+          el.style.opacity = '1'
+          el.style.pointerEvents = 'auto'
+        }
       }
 
       const onVisibilityChange = () => {
@@ -980,6 +1170,8 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
           disposeIslandGroup(h.group, engine.sharedMatSet)
         }
         engine.lagoonLife.dispose()
+        engine.anglerSystem.dispose()
+        engine.decorSystem.dispose()
         disposeIslandGroup(boat.group, engine.sharedMatSet)
         terrain.dispose()
         ocean.dispose()
@@ -1016,6 +1208,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       eng.lagoonLife = createLagoonLifeSystem(islands, eng.mats)
       eng.scene.add(eng.lagoonLife.group)
       syncBobbersNow()
+      syncAnglersAndDecorNow()
 
       // 若初次加载时 ponds 为空、数据刚到达，则自动将镜头对准群岛质心呈现全景明信片构图
       if (!eng.hasCenteredInitially) {
@@ -1032,6 +1225,11 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
     useEffect(() => {
       syncBobbersNow()
     }, [hookedByPond, activePondId, layoutSignature])
+
+    // 4. 钓手编队、实时阶段或海岛装扮变化时增量同步 3D 活体钓手与装饰系统
+    useEffect(() => {
+      syncAnglersAndDecorNow()
+    }, [ponds, pondStats, activePondId, decorateMode, selectedDecorSlotId, layoutSignature])
 
     return (
       <div ref={containerRef} className="ap3-world-wrap">
@@ -1091,6 +1289,12 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
                 />
                 <span className="ap3-pin-name">{pond.name}</span>
                 <span
+                  className="ap3-pin-anglers"
+                  title={`驻岛钓手 ${st?.anglers?.length ?? pond.anglers?.length ?? 1} 名`}
+                >
+                  🧑‍🌾{st?.anglers?.length ?? pond.anglers?.length ?? 1}
+                </span>
+                <span
                   className={`ap3-tag-count${st?.isFull ? ' is-full' : ''}`}
                 >
                   {hookedCount}/{pond.maxPendingHooks}
@@ -1101,6 +1305,62 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
                   </span>
                 )}
                 {needsSetup && <span className="ap3-pin-warn">⚠ 待立题</span>}
+              </button>
+            )
+          })}
+
+          {/* 3D 活体钓手实时状态微标（点击直达 Agent 会话） */}
+          {anglerBadges.map((b) => {
+            const phaseIcon =
+              b.phase === 'biting'
+                ? b.isLegendary
+                  ? '👑'
+                  : '❗'
+                : b.phase === 'casting'
+                  ? '🎣'
+                  : b.phase === 'searching'
+                    ? '🔍'
+                    : b.phase === 'resting'
+                      ? '☕'
+                      : b.phase === 'needs_setup'
+                        ? '❓'
+                        : '💤'
+            const phaseLabel =
+              b.phase === 'biting'
+                ? b.isLegendary
+                  ? '鱼王咬钩!'
+                  : '溜鱼中'
+                : b.phase === 'casting'
+                  ? '抛竿'
+                  : b.phase === 'searching'
+                    ? '检索中'
+                    : b.phase === 'resting'
+                      ? '歇息中'
+                      : b.phase === 'needs_setup'
+                        ? '待立题'
+                        : '待命'
+            return (
+              <button
+                key={b.key}
+                type="button"
+                ref={(el) => {
+                  if (el) anglerBadgeElsRef.current.set(b.key, el)
+                  else anglerBadgeElsRef.current.delete(b.key)
+                }}
+                className={`ap3-angler-badge is-${b.phase}${b.isLegendary ? ' is-legendary' : ''}`}
+                style={{ opacity: 0, pointerEvents: 'none' }}
+                onClick={() =>
+                  onClickAngler?.({
+                    pondId: b.pondId,
+                    anglerId: b.anglerId,
+                    agentId: b.agentId,
+                    name: b.name,
+                  })
+                }
+                title={`${b.name} · ${phaseLabel}${b.note ? `（${b.note}）` : ''} — 点击查看 Agent 会话`}
+              >
+                <span>{phaseIcon}</span>
+                <span className="ap3-angler-badge-txt">{phaseLabel}</span>
               </button>
             )
           })}

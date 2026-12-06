@@ -1,10 +1,16 @@
 /** 租户级灵池配置读写：嵌入托管 #鱼获 超标签的 notes 元数据块，零私有数据库、天然多租户共享。 */
 import {
+  ANGLER_ROLE_PRESETS,
   createDefaultPondPluginConfig,
   createPondFromTemplate,
   FISH_TAG_TEMPLATE,
+  ISLAND_DECOR_CATALOG,
+  ISLAND_DECOR_SLOT_IDS,
   POND_TEMPLATES,
+  type AnglerHatStyle,
   type BaitRecord,
+  type IslandDecorPlacement,
+  type PondAnglerConfig,
   type PondConfig,
   type PondFeedbackRecord,
   type PondPluginConfig,
@@ -45,6 +51,42 @@ function asSourceKind(value: unknown): SourceKind {
   return valid.includes(value as SourceKind) ? (value as SourceKind) : 'web_search'
 }
 
+const VALID_HAT_STYLES: AnglerHatStyle[] = ['straw', 'bucket', 'goggles', 'captain']
+const VALID_DECOR_IDS = new Set(ISLAND_DECOR_CATALOG.map((item) => item.id))
+const VALID_SLOT_IDS = new Set<string>(ISLAND_DECOR_SLOT_IDS)
+
+function normalizeAnglerEntry(
+  raw: Partial<PondAnglerConfig> | undefined,
+  fallback: PondAnglerConfig,
+  idx: number,
+): PondAnglerConfig {
+  const preset = ANGLER_ROLE_PRESETS[idx % ANGLER_ROLE_PRESETS.length]
+  const src = raw ?? fallback
+  const hatStyle = VALID_HAT_STYLES.includes(src.hatStyle as AnglerHatStyle)
+    ? (src.hatStyle as AnglerHatStyle)
+    : (fallback.hatStyle ?? preset.hatStyle)
+  const outfitColor =
+    typeof src.outfitColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(src.outfitColor.trim())
+      ? src.outfitColor.trim()
+      : (fallback.outfitColor ?? preset.outfitColor)
+  return {
+    id: nonEmpty(src.id, idx === 0 ? fallback.id : `${fallback.id}-${idx + 1}`),
+    name: nonEmpty(src.name, idx === 0 ? fallback.name : preset.name),
+    persona: nonEmpty(src.persona, idx === 0 ? fallback.persona : preset.persona),
+    agentId: typeof src.agentId === 'string' ? src.agentId.trim() : '',
+    rodDepth:
+      src.rodDepth === 'shallow' || src.rodDepth === 'standard' || src.rodDepth === 'deep'
+        ? src.rodDepth
+        : preset.rodDepth,
+    autoMode: src.autoMode === 'interval' ? 'interval' : 'manual',
+    intervalMinutes: clampInt(src.intervalMinutes, 60, 5, 1440),
+    enabled: typeof src.enabled === 'boolean' ? src.enabled : true,
+    activeBaitId: typeof src.activeBaitId === 'string' && src.activeBaitId.trim() ? src.activeBaitId.trim() : null,
+    hatStyle,
+    outfitColor,
+  }
+}
+
 export function normalizePond(raw: Partial<PondConfig>, fallbackIdx = 0): PondConfig {
   const templateKey = asTemplateKey(raw.templateKey)
   const id = nonEmpty(raw.id, `pond-${fallbackIdx + 1}`)
@@ -63,7 +105,43 @@ export function normalizePond(raw: Partial<PondConfig>, fallbackIdx = 0): PondCo
     }))
 
   const wmIn = raw.waterMemory ?? base.waterMemory
-  const anglerIn = raw.angler ?? base.angler
+  const rawAnglers =
+    Array.isArray(raw.anglers) && raw.anglers.length > 0
+      ? raw.anglers
+      : raw.angler
+        ? [raw.angler]
+        : [base.angler]
+  const seenAnglerIds = new Set<string>()
+  const anglers: PondAnglerConfig[] = []
+  for (let i = 0; i < rawAnglers.length && anglers.length < 4; i += 1) {
+    const entry = normalizeAnglerEntry(rawAnglers[i], base.angler, i)
+    if (seenAnglerIds.has(entry.id)) continue
+    seenAnglerIds.add(entry.id)
+    anglers.push(entry)
+  }
+  // 如果调用方显式更新了 raw.angler 且未传 raw.anglers，优先同步领衔钓手
+  if (raw.angler && !raw.anglers) {
+    anglers[0] = normalizeAnglerEntry(raw.angler, base.angler, 0)
+  }
+  const leadAngler = anglers[0] ?? normalizeAnglerEntry(base.angler, base.angler, 0)
+
+  const seenSlots = new Set<string>()
+  const decorations: IslandDecorPlacement[] = Array.isArray(raw.decorations)
+    ? (raw.decorations as unknown[])
+        .filter((d): d is Partial<IslandDecorPlacement> => Boolean(d && typeof d === 'object'))
+        .map((d) => ({
+          slotId: typeof d.slotId === 'string' ? d.slotId.trim() : '',
+          itemId: typeof d.itemId === 'string' ? d.itemId.trim() : '',
+          rotation: ((clampInt(d.rotation, 0, -16, 16) % 4) + 4) % 4,
+        }))
+        .filter((d) => {
+          if (!VALID_SLOT_IDS.has(d.slotId) || !VALID_DECOR_IDS.has(d.itemId)) return false
+          if (seenSlots.has(d.slotId)) return false
+          seenSlots.add(d.slotId)
+          return true
+        })
+    : []
+
   const subjectIn = (raw.subject ?? {}) as Partial<PondConfig['subject']>
   const mapPosIn = raw.mapPos
   const mapPos =
@@ -122,20 +200,9 @@ export function normalizePond(raw: Partial<PondConfig>, fallbackIdx = 0): PondCo
         : [],
       lastEvolvedAt: typeof wmIn.lastEvolvedAt === 'number' ? wmIn.lastEvolvedAt : null,
     },
-    angler: {
-      id: nonEmpty(anglerIn.id, base.angler.id),
-      name: nonEmpty(anglerIn.name, base.angler.name),
-      persona: nonEmpty(anglerIn.persona, base.angler.persona),
-      agentId: typeof anglerIn.agentId === 'string' ? anglerIn.agentId.trim() : '',
-      rodDepth:
-        anglerIn.rodDepth === 'shallow' || anglerIn.rodDepth === 'standard' || anglerIn.rodDepth === 'deep'
-          ? anglerIn.rodDepth
-          : 'standard',
-      autoMode: anglerIn.autoMode === 'interval' ? 'interval' : 'manual',
-      intervalMinutes: clampInt(anglerIn.intervalMinutes, 60, 5, 1440),
-      enabled: typeof anglerIn.enabled === 'boolean' ? anglerIn.enabled : true,
-      activeBaitId: typeof anglerIn.activeBaitId === 'string' && anglerIn.activeBaitId.trim() ? anglerIn.activeBaitId.trim() : null,
-    },
+    angler: leadAngler,
+    anglers,
+    decorations,
     status: raw.status === 'paused' || raw.status === 'depleted' ? raw.status : 'active',
     noiseBlockedCount: clampInt(raw.noiseBlockedCount, 0, 0, 1_000_000),
     createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : base.createdAt,

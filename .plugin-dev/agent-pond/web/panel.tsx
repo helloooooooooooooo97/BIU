@@ -7,10 +7,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   FISH_STATE_LABEL,
+  formatDecorUnlockHint,
+  getMaxAnglersForPond,
+  ISLAND_DECOR_CATALOG,
+  ISLAND_DECOR_SLOT_IDS,
+  isDecorItemUnlocked,
   RARITY_META,
   RELEASE_REASON_TAGS,
   SOURCE_KIND_META,
+  type AnglerHatStyle,
+  type AnglerLivePhase,
   type FishRecordView,
+  type IslandDecorCategory,
   type PondConfig,
   type PondMapPos,
   type PondStatePayload,
@@ -24,8 +32,10 @@ import {
   clearHookedFishApi,
   deletePondApi,
   fetchPondState,
+  managePondAnglerApi,
   openAgentSession,
   revealRecordInWorkbench,
+  updatePondDecorationApi,
   upsertPondApi,
 } from './api.ts'
 import { WORLD_MOODS, type WorldMood } from './atoll-layout.ts'
@@ -33,6 +43,23 @@ import { Atoll3DView, type Atoll3DViewHandle } from './atoll3d-view.tsx'
 import { DeepDiveModal } from './modals/DeepDiveModal.tsx'
 import { PondModal } from './modals/PondModal.tsx'
 import { createPondAudioEngine, type PondAudioEngine } from './pond-audio.ts'
+import type { AnglerPickInfo } from './world-anglers.ts'
+
+const HAT_EMOJI: Record<AnglerHatStyle, string> = {
+  straw: '👒',
+  bucket: '🧢',
+  goggles: '🥽',
+  captain: '⚓',
+}
+
+const ANGLER_PHASE_META: Record<AnglerLivePhase, { icon: string; label: string; cls: string }> = {
+  idle: { icon: '💤', label: '待命', cls: 'is-idle' },
+  needs_setup: { icon: '❓', label: '待立题', cls: 'is-warn' },
+  casting: { icon: '🎣', label: '抛竿中', cls: 'is-active' },
+  searching: { icon: '🔍', label: '检索中', cls: 'is-active' },
+  biting: { icon: '❗', label: '溜鱼中', cls: 'is-biting' },
+  resting: { icon: '☕', label: '满标歇息', cls: 'is-rest' },
+}
 
 type FishTab = 'hooked' | 'kept' | 'released'
 const MOOD_STORAGE_KEY = 'biu.agent-pond.worldMood'
@@ -82,6 +109,10 @@ export function AgentPondPanel() {
   const [seedInput, setSeedInput] = useState('')
   const [seedName, setSeedName] = useState('')
   const [audioMuted, setAudioMuted] = useState(false)
+
+  const [decorateMode, setDecorateMode] = useState(false)
+  const [selectedDecorSlotId, setSelectedDecorSlotId] = useState<string>('slot-0')
+  const [decorCat, setDecorCat] = useState<IslandDecorCategory>('leisure')
 
   const worldRef = useRef<Atoll3DViewHandle | null>(null)
   const audioRef = useRef<PondAudioEngine | null>(null)
@@ -518,6 +549,160 @@ export function AgentPondPanel() {
     showToast(baitId ? '已切换当前鱼饵' : '已卸下鱼饵')
   }
 
+  const handleToggleDecorateMode = () => {
+    if (!activePond) return
+    audioRef.current?.play('ui_click')
+    setDecorateMode((prev) => {
+      const next = !prev
+      if (next) {
+        setDrawerOpen(false)
+        setSelectedDecorSlotId((cur) => cur || 'slot-0')
+        worldRef.current?.flyToPond(activePond.id, true)
+      }
+      return next
+    })
+  }
+
+  const handlePlaceDecor = async (itemId: string) => {
+    if (!activePond) return
+    setBusyKey(`decor:${itemId}`)
+    try {
+      const res = await updatePondDecorationApi(activePond.id, {
+        action: 'place',
+        slotId: selectedDecorSlotId,
+        itemId,
+      })
+      setState(res.state)
+      if (res.ok) audioRef.current?.play('decor_place')
+      else audioRef.current?.play('ui_click')
+      showToast(res.message)
+    } catch (err) {
+      showToast(String(err))
+    } finally {
+      setBusyKey(null)
+    }
+  }
+
+  const handleRotateDecor = async () => {
+    if (!activePond) return
+    setBusyKey('decor:rotate')
+    try {
+      const res = await updatePondDecorationApi(activePond.id, {
+        action: 'rotate',
+        slotId: selectedDecorSlotId,
+      })
+      setState(res.state)
+      audioRef.current?.play('ui_click')
+      if (!res.ok) showToast(res.message)
+    } catch (err) {
+      showToast(String(err))
+    } finally {
+      setBusyKey(null)
+    }
+  }
+
+  const handleRemoveDecor = async () => {
+    if (!activePond) return
+    setBusyKey('decor:remove')
+    try {
+      const res = await updatePondDecorationApi(activePond.id, {
+        action: 'remove',
+        slotId: selectedDecorSlotId,
+      })
+      setState(res.state)
+      audioRef.current?.play('ui_click')
+      showToast(res.message)
+    } catch (err) {
+      showToast(String(err))
+    } finally {
+      setBusyKey(null)
+    }
+  }
+
+  const handleAddAngler = async () => {
+    if (!activePond) return
+    setBusyKey('angler:add')
+    try {
+      const res = await managePondAnglerApi(activePond.id, { action: 'add' })
+      setState(res.state)
+      if (res.ok) {
+        audioRef.current?.play('angler_join')
+        worldRef.current?.triggerSplash(activePond.id, false)
+      } else {
+        audioRef.current?.play('ui_click')
+      }
+      showToast(res.message)
+    } catch (err) {
+      showToast(String(err))
+    } finally {
+      setBusyKey(null)
+    }
+  }
+
+  const handleRemoveAngler = async (anglerId: string) => {
+    if (!activePond) return
+    setBusyKey(`angler:rm:${anglerId}`)
+    try {
+      const res = await managePondAnglerApi(activePond.id, { action: 'remove', anglerId })
+      setState(res.state)
+      audioRef.current?.play('ui_click')
+      showToast(res.message)
+    } catch (err) {
+      showToast(String(err))
+    } finally {
+      setBusyKey(null)
+    }
+  }
+
+  const handleCastForAngler = async (anglerId: string) => {
+    if (!activePond) return
+    setBusyKey(`cast:${anglerId}`)
+    audioRef.current?.play('cast')
+    worldRef.current?.triggerSplash(activePond.id, false)
+    try {
+      const res = await castLineApi({ pondId: activePond.id, anglerId, manual: true })
+      setState(res.state)
+      syncHookedCountsAndNotifyBite(res.state, false)
+      showToast(res.message)
+    } catch (err) {
+      showToast(String(err))
+    } finally {
+      setBusyKey(null)
+    }
+  }
+
+  const handleClick3DAngler = useCallback(
+    (info: AnglerPickInfo) => {
+      audioRef.current?.play('ui_click')
+      setActivePondId(info.pondId)
+      if (info.agentId) {
+        openAgentSession(info.agentId)
+        showToast(`正在打开钓手「${info.name}」的实时会话`)
+      } else {
+        setDrawerOpen(true)
+        worldRef.current?.flyToPond(info.pondId, true)
+        showToast(`已选中钓手「${info.name}」，点击抛竿即可唤醒专属 Agent`)
+      }
+    },
+    [showToast],
+  )
+
+  const handleSelectDecorSlot = useCallback((pondId: string, slotId: string) => {
+    audioRef.current?.play('ui_click')
+    setActivePondId(pondId)
+    setSelectedDecorSlotId(slotId)
+  }, [])
+
+  const progression = state?.progression ?? { totalKept: 0, totalLegendary: 0, unlockedItemIds: [] }
+  const activeDecorMap = useMemo(() => {
+    const m = new Map<string, string>()
+    for (const d of activePond?.decorations ?? []) m.set(d.slotId, d.itemId)
+    return m
+  }, [activePond?.decorations])
+  const selectedSlotItemId = activeDecorMap.get(selectedDecorSlotId) ?? null
+  const activeAnglers = activeStats?.anglers ?? []
+  const maxAnglers = activePond ? getMaxAnglersForPond(activePond) : 3
+
   const needsSetup = Boolean(activeStats?.needsSetup)
 
   return (
@@ -532,11 +717,15 @@ export function AgentPondPanel() {
         pondStats={state?.pondStats ?? {}}
         activePondId={activePondId}
         mood={mood}
+        decorateMode={decorateMode}
+        selectedDecorSlotId={selectedDecorSlotId}
         onSelectPond={handleSelectPond}
         onClickBuildPlot={(pos) => {
           audioRef.current?.play('ui_click')
           setPondModal({ mode: 'create', mapPos: pos })
         }}
+        onSelectDecorSlot={handleSelectDecorSlot}
+        onClickAngler={handleClick3DAngler}
         onBoatSpeedChange={handleBoatSpeedChange}
         onHoverIsland={handleHoverIsland}
       />
@@ -641,11 +830,23 @@ export function AgentPondPanel() {
           </button>
         )}
 
+        {activePond && (
+          <button
+            type="button"
+            className={`ap3-nav-pill ap3-decor-toggle${decorateMode ? ' is-active' : ''}`}
+            onClick={handleToggleDecorateMode}
+            title="开启海岛 8 格插槽装扮模式"
+          >
+            {decorateMode ? '✓ 完成装扮' : '🎨 装扮小岛'}
+          </button>
+        )}
+
         <button
           type="button"
           className="ap3-nav-pill ap3-drawer-toggle"
           onClick={() => {
             audioRef.current?.play('ui_click')
+            setDecorateMode(false)
             setDrawerOpen((v) => !v)
           }}
         >
@@ -653,10 +854,117 @@ export function AgentPondPanel() {
         </button>
       </div>
 
-      {/* === 底部中央极简提示胶囊 === */}
-      <div className="ap3-hud-bottom">
-        左键拖拽 360° 环视 · 右键 / Shift 平移 · 滚轮缩放 · WASD / 方向键驾驶快艇 · 点击 ＋ 沙洲开凿新池塘
-      </div>
+      {/* === 底部：装扮小岛道具栏 OR 极简操作提示 === */}
+      {decorateMode && activePond ? (
+        <div className="ap3-decor-dock">
+          <div className="ap3-decor-dock-top">
+            <div className="ap3-decor-dock-title">
+              <strong>🎨 装扮「{activePond.name}」</strong>
+              <span className="ap3-decor-prog">
+                🐟 留鱼 {progression.totalKept} · 👑 鱼王 {progression.totalLegendary} · Lv.{activeStats?.islandLevel ?? 1}
+              </span>
+            </div>
+            <div className="ap3-decor-slots-bar">
+              {ISLAND_DECOR_SLOT_IDS.map((sid, idx) => {
+                const placedId = activeDecorMap.get(sid)
+                const placedSpec = placedId ? ISLAND_DECOR_CATALOG.find((x) => x.id === placedId) : null
+                return (
+                  <button
+                    key={sid}
+                    type="button"
+                    className={`ap3-slot-chip${selectedDecorSlotId === sid ? ' is-active' : ''}${placedSpec ? ' is-filled' : ''}`}
+                    onClick={() => {
+                      audioRef.current?.play('ui_click')
+                      setSelectedDecorSlotId(sid)
+                    }}
+                    title={placedSpec ? `插槽 #${idx + 1}：${placedSpec.name}` : `空插槽 #${idx + 1}`}
+                  >
+                    <span>{placedSpec ? placedSpec.emoji : `#${idx + 1}`}</span>
+                  </button>
+                )
+              })}
+            </div>
+            <div className="ap3-decor-actions">
+              <button
+                type="button"
+                className="ap3-mini-pill"
+                disabled={!selectedSlotItemId || busyKey !== null}
+                onClick={() => void handleRotateDecor()}
+              >
+                ↻ 旋转
+              </button>
+              <button
+                type="button"
+                className="ap3-mini-pill"
+                disabled={!selectedSlotItemId || busyKey !== null}
+                onClick={() => void handleRemoveDecor()}
+              >
+                🗑️ 拆除
+              </button>
+              <button
+                type="button"
+                className="ap3-mini-pill is-done"
+                onClick={handleToggleDecorateMode}
+              >
+                完成
+              </button>
+            </div>
+          </div>
+
+          <div className="ap3-decor-cats">
+            {(
+              [
+                ['leisure', '🏖️ 休闲氛围'],
+                ['fishing', '⚓ 渔业功能'],
+                ['trophy', '👑 稀有纪念'],
+              ] as Array<[IslandDecorCategory, string]>
+            ).map(([cat, label]) => (
+              <button
+                key={cat}
+                type="button"
+                className={`ap3-decor-cat-btn${decorCat === cat ? ' is-active' : ''}`}
+                onClick={() => {
+                  audioRef.current?.play('ui_click')
+                  setDecorCat(cat)
+                }}
+              >
+                {label}
+              </button>
+            ))}
+            <span className="ap3-decor-tip">直接点击岛上发光圆环切换插槽，点下方道具即时摆放</span>
+          </div>
+
+          <div className="ap3-decor-items">
+            {ISLAND_DECOR_CATALOG.filter((item) => item.category === decorCat).map((item) => {
+              const unlocked = isDecorItemUnlocked(item, progression)
+              const isEquippedHere = selectedSlotItemId === item.id
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  disabled={!unlocked || busyKey !== null}
+                  className={`ap3-decor-card${isEquippedHere ? ' is-equipped' : ''}${!unlocked ? ' is-locked' : ''}`}
+                  onClick={() => void handlePlaceDecor(item.id)}
+                  title={item.blurb}
+                >
+                  <div className="ap3-decor-card-head">
+                    <span className="ap3-decor-emoji">{item.emoji}</span>
+                    <strong>{item.name}</strong>
+                  </div>
+                  <p>{item.blurb}</p>
+                  <span className={`ap3-decor-badge${unlocked ? ' is-free' : ' is-lock'}`}>
+                    {unlocked ? (isEquippedHere ? '✓ 当前已摆' : '点击摆放') : `🔒 ${formatDecorUnlockHint(item, progression)}`}
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+        </div>
+      ) : (
+        <div className="ap3-hud-bottom">
+          左键拖拽 360° 环视 · 滚轮缩放 · WASD 驾驶快艇 · 点击 3D 钓手看会话 · 点 🎨 装扮小岛 · 点 ＋ 沙洲建新池
+        </div>
+      )}
 
       {toast && <div className="ap3-toast">{toast}</div>}
 
@@ -716,6 +1024,90 @@ export function AgentPondPanel() {
           </div>
 
           <div className="ap3-drawer-scroll">
+            {/* 驻岛 3D 活体钓手编队（1~4 名，实时可见状态、单人抛竿与直达会话） */}
+            <div className="ap3-roster-card">
+              <div className="ap3-roster-head">
+                <strong>
+                  🧑‍🌾 驻岛钓手 ({activeAnglers.length}/{maxAnglers}) · Lv.{activeStats?.islandLevel ?? 1}
+                </strong>
+                <div className="ap3-btn-row">
+                  <button
+                    type="button"
+                    className="ap3-mini-pill"
+                    onClick={handleToggleDecorateMode}
+                  >
+                    🎨 装扮({activePond.decorations?.length ?? 0}/8)
+                  </button>
+                  <button
+                    type="button"
+                    className="ap3-mini-pill is-add"
+                    disabled={busyKey === 'angler:add' || activeAnglers.length >= maxAnglers}
+                    onClick={() => void handleAddAngler()}
+                    title={
+                      activeAnglers.length >= maxAnglers && maxAnglers < 4
+                        ? '在装扮模式摆上「延伸浮桥钓台」即可解锁第 4 名钓手席位'
+                        : '增派一名新钓手登岛垂钓'
+                    }
+                  >
+                    ＋ 增派钓手
+                  </button>
+                </div>
+              </div>
+              <div className="ap3-roster-list">
+                {activeAnglers.map((ag) => {
+                  const meta = ANGLER_PHASE_META[ag.phase]
+                  return (
+                    <div key={ag.id} className="ap3-roster-row">
+                      <span className="ap3-roster-avatar" style={{ background: ag.outfitColor }}>
+                        {HAT_EMOJI[ag.hatStyle]}
+                      </span>
+                      <div className="ap3-roster-info">
+                        <div className="ap3-roster-name">
+                          <span>{ag.name}</span>
+                          <span className={`ap3-phase-pill ${meta.cls}`}>
+                            {meta.icon} {ag.phase === 'biting' && ag.targetFishRarity === 'legendary' ? '鱼王咬钩!' : meta.label}
+                          </span>
+                        </div>
+                        {ag.note && <small>{ag.note}</small>}
+                      </div>
+                      <div className="ap3-roster-ops">
+                        <button
+                          type="button"
+                          className="ap3-tiny-btn"
+                          disabled={needsSetup || Boolean(activeStats?.isFull) || busyKey === `cast:${ag.id}`}
+                          onClick={() => void handleCastForAngler(ag.id)}
+                          title="让这名钓手抛竿"
+                        >
+                          🎣
+                        </button>
+                        {ag.agentId && (
+                          <button
+                            type="button"
+                            className="ap3-tiny-btn"
+                            onClick={() => openAgentSession(ag.agentId)}
+                            title="打开该钓手 Agent 会话"
+                          >
+                            ↗
+                          </button>
+                        )}
+                        {activeAnglers.length > 1 && (
+                          <button
+                            type="button"
+                            className="ap3-tiny-btn is-rm"
+                            disabled={busyKey === `angler:rm:${ag.id}`}
+                            onClick={() => void handleRemoveAngler(ag.id)}
+                            title="撤回这名钓手"
+                          >
+                            ✕
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+
             {needsSetup && (
               <div className="ap3-setup-box">
                 <div className="ap3-setup-head">
@@ -1040,8 +1432,181 @@ const WORLD3D_STYLES = `
 .ap3-world-tag.is-selected { border-color: #fde047; background: rgba(20, 66, 58, 0.94); box-shadow: 0 0 0 2px rgba(253, 224, 71, 0.22), 0 8px 20px rgba(4, 24, 34, 0.38); }
 .ap3-world-tag.is-setup { border-color: rgba(251, 191, 36, 0.72); }
 .ap3-pin-name { font-size: 12px; font-weight: 600; color: #fffaf0; }
+.ap3-pin-anglers { padding: 1px 6px; border-radius: 999px; background: rgba(45, 212, 191, 0.22); border: 1px solid rgba(94, 234, 212, 0.35); color: #ccfbf1; font-size: 10.5px; font-weight: 600; }
 .ap3-pin-crown { font-size: 12px; line-height: 1; filter: drop-shadow(0 0 4px rgba(251, 191, 36, 0.7)); }
 .ap3-pin-warn { padding: 1px 6px; border-radius: 999px; background: rgba(245, 158, 11, 0.28); border: 1px solid rgba(251, 191, 36, 0.5); color: #fde68a; font-size: 10px; font-weight: 600; }
+
+/* 3D 活体钓手头顶实时状态微标（无毛玻璃，零合成开销） */
+.ap3-angler-badge {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(12, 42, 40, 0.92);
+  border: 1px solid rgba(148, 224, 205, 0.45);
+  color: #ecfdf5;
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: 0 4px 12px rgba(4, 20, 28, 0.34);
+  will-change: transform;
+  transition: opacity .15s, border-color .15s;
+}
+.ap3-angler-badge:hover { border-color: #fde68a; background: rgba(18, 62, 56, 0.96); }
+.ap3-angler-badge.is-searching, .ap3-angler-badge.is-casting { border-color: #38bdf8; color: #e0f2fe; }
+.ap3-angler-badge.is-biting { border-color: #f97316; background: rgba(124, 45, 18, 0.92); color: #ffedd5; }
+.ap3-angler-badge.is-legendary { border-color: #fbbf24; background: rgba(120, 74, 12, 0.95); color: #fef08a; box-shadow: 0 0 12px rgba(251, 191, 36, 0.45); }
+.ap3-angler-badge.is-resting { border-color: rgba(148, 163, 184, 0.45); color: #cbd5e1; }
+.ap3-angler-badge-txt { font-size: 10px; }
+
+.ap3-decor-toggle { padding: 7px 12px; font-size: 12px; cursor: pointer; color: #fef3c7; }
+.ap3-decor-toggle:hover { background: rgba(26, 74, 67, 0.96); border-color: rgba(253, 224, 71, 0.55); }
+.ap3-decor-toggle.is-active { background: linear-gradient(135deg, #d97706, #b45309); border-color: #fde68a; color: #fffbeb; font-weight: 600; }
+
+/* 底部海岛装扮道具坞（纯半透深松绿底色，无 backdrop-filter，保 60fps） */
+.ap3-decor-dock {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  width: min(920px, calc(100vw - 28px));
+  z-index: 26;
+  border-radius: 16px;
+  padding: 10px 12px 12px;
+  background: rgba(11, 34, 36, 0.95);
+  border: 1px solid rgba(253, 224, 71, 0.36);
+  box-shadow: 0 18px 44px rgba(3, 18, 26, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ap3-decor-dock-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.ap3-decor-dock-title { display: flex; align-items: center; gap: 10px; }
+.ap3-decor-dock-title strong { font-size: 13px; color: #fef9e7; }
+.ap3-decor-prog { font-size: 11px; color: #a7f3d0; padding: 2px 8px; border-radius: 999px; background: rgba(16, 185, 129, 0.16); border: 1px solid rgba(52, 211, 153, 0.3); }
+.ap3-decor-slots-bar { display: flex; align-items: center; gap: 5px; }
+.ap3-slot-chip {
+  min-width: 30px;
+  height: 26px;
+  padding: 0 6px;
+  border-radius: 8px;
+  border: 1px solid rgba(247, 241, 225, 0.22);
+  background: rgba(255, 255, 255, 0.06);
+  color: #cbd5e1;
+  font-size: 11px;
+  cursor: pointer;
+}
+.ap3-slot-chip.is-filled { border-color: rgba(251, 191, 36, 0.45); background: rgba(251, 191, 36, 0.14); color: #fef3c7; }
+.ap3-slot-chip.is-active { border-color: #fde047; background: rgba(253, 224, 71, 0.26); color: #fff; box-shadow: 0 0 0 2px rgba(253, 224, 71, 0.25); }
+.ap3-decor-actions { display: flex; align-items: center; gap: 6px; }
+.ap3-mini-pill.is-done { background: #16a34a; border-color: #4ade80; color: #fff; }
+.ap3-mini-pill.is-add { background: rgba(16, 185, 129, 0.24); border-color: rgba(52, 211, 153, 0.5); color: #d1fae5; }
+.ap3-mini-pill:disabled { opacity: 0.45; cursor: not-allowed; }
+.ap3-decor-cats { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.ap3-decor-cat-btn {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(247, 241, 225, 0.16);
+  background: rgba(255, 255, 255, 0.05);
+  color: #cbd5e1;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.ap3-decor-cat-btn.is-active { background: rgba(247, 241, 225, 0.18); border-color: #fde68a; color: #fff; font-weight: 600; }
+.ap3-decor-tip { margin-left: auto; font-size: 11px; color: #94a3b8; }
+.ap3-decor-items {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+  gap: 8px;
+  max-height: 158px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.ap3-decor-card {
+  text-align: left;
+  padding: 8px 9px;
+  border-radius: 11px;
+  border: 1px solid rgba(247, 241, 225, 0.16);
+  background: rgba(18, 50, 52, 0.85);
+  color: #f8fafc;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: border-color .14s, background .14s;
+}
+.ap3-decor-card:hover:not(:disabled) { border-color: #fde68a; background: rgba(24, 68, 68, 0.95); }
+.ap3-decor-card.is-equipped { border-color: #34d399; background: rgba(16, 72, 64, 0.92); }
+.ap3-decor-card.is-locked { opacity: 0.58; cursor: not-allowed; }
+.ap3-decor-card-head { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.ap3-decor-emoji { font-size: 16px; line-height: 1; }
+.ap3-decor-card p { margin: 0; font-size: 10.5px; line-height: 1.35; color: #cbd5e1; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.ap3-decor-badge { margin-top: auto; font-size: 10px; font-weight: 600; }
+.ap3-decor-badge.is-free { color: #6ee7b7; }
+.ap3-decor-badge.is-lock { color: #fcd34d; }
+
+/* 抽屉内：驻岛钓手编队卡片 */
+.ap3-roster-card {
+  padding: 10px;
+  border-radius: 12px;
+  background: rgba(18, 52, 54, 0.72);
+  border: 1px solid rgba(110, 231, 183, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ap3-roster-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; color: #ecfdf5; }
+.ap3-roster-list { display: flex; flex-direction: column; gap: 6px; }
+.ap3-roster-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  background: rgba(7, 25, 29, 0.56);
+  border: 1px solid rgba(247, 241, 225, 0.1);
+}
+.ap3-roster-avatar {
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  flex-shrink: 0;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+}
+.ap3-roster-info { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.ap3-roster-name { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: #f8fafc; }
+.ap3-roster-info small { font-size: 10.5px; color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ap3-phase-pill { padding: 1px 6px; border-radius: 999px; font-size: 10px; font-weight: 600; background: rgba(148, 163, 184, 0.2); color: #e2e8f0; }
+.ap3-phase-pill.is-active { background: rgba(56, 189, 248, 0.24); color: #bae6fd; }
+.ap3-phase-pill.is-biting { background: rgba(249, 115, 22, 0.3); color: #fed7aa; }
+.ap3-phase-pill.is-warn { background: rgba(245, 158, 11, 0.28); color: #fde68a; }
+.ap3-phase-pill.is-rest { background: rgba(100, 116, 139, 0.28); color: #cbd5e1; }
+.ap3-roster-ops { display: flex; align-items: center; gap: 4px; }
+.ap3-tiny-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  border: 1px solid rgba(247, 241, 225, 0.2);
+  background: rgba(255, 255, 255, 0.08);
+  color: #f8fafc;
+  font-size: 11px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.ap3-tiny-btn:hover:not(:disabled) { border-color: #fde68a; background: rgba(255, 255, 255, 0.16); }
+.ap3-tiny-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.ap3-tiny-btn.is-rm:hover:not(:disabled) { border-color: #f87171; color: #fca5a5; }
 
 /* 空沙洲极简 28×28 '+' 翡翠玻璃圆钮，悬停丝滑展开为 '+ 开凿新池塘'，彻底杜绝杂乱大横幅 */
 .ap3-slot-pin {

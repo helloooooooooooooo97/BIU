@@ -79,6 +79,9 @@ export type PondWaterMemory = {
   lastEvolvedAt: number | null
 }
 
+export type AnglerHatStyle = 'straw' | 'bucket' | 'goggles' | 'captain'
+export type AnglerLivePhase = 'idle' | 'needs_setup' | 'casting' | 'searching' | 'biting' | 'resting'
+
 export type PondAnglerConfig = {
   id: string
   name: string
@@ -89,6 +92,139 @@ export type PondAnglerConfig = {
   intervalMinutes: number
   enabled: boolean
   activeBaitId: string | null
+  hatStyle?: AnglerHatStyle
+  outfitColor?: string
+}
+
+export type IslandDecorCategory = 'leisure' | 'fishing' | 'trophy'
+
+export type IslandDecorPlacement = {
+  slotId: string
+  itemId: string
+  /** 朝向索引 0..3（每档 90°） */
+  rotation: number
+}
+
+export type IslandDecorUnlockRule =
+  | { kind: 'free' }
+  | { kind: 'kept'; minKept: number }
+  | { kind: 'legendary'; minLegendary: number }
+
+export type IslandDecorItemSpec = {
+  id: string
+  name: string
+  emoji: string
+  category: IslandDecorCategory
+  blurb: string
+  unlock: IslandDecorUnlockRule
+}
+
+export const ISLAND_DECOR_SLOT_IDS = [
+  'slot-0',
+  'slot-1',
+  'slot-2',
+  'slot-3',
+  'slot-4',
+  'slot-5',
+  'slot-6',
+  'slot-7',
+] as const
+
+export const ANGLER_ROLE_PRESETS: Array<{
+  name: string
+  hatStyle: AnglerHatStyle
+  outfitColor: string
+  rodDepth: 'shallow' | 'standard' | 'deep'
+  persona: string
+}> = [
+  {
+    name: '社区侦察钓手',
+    hatStyle: 'straw',
+    outfitColor: '#e86f51',
+    rodDepth: 'standard',
+    persona: '擅长从社区讨论与用户反馈里快速捕捞高频真实痛点与一手原话。',
+  },
+  {
+    name: '深潜考证钓手',
+    hatStyle: 'goggles',
+    outfitColor: '#2a9d8f',
+    rodDepth: 'deep',
+    persona: '专注核查竞品、开源仓库与代码现状，专捞带扎实证据的高斤两深水鱼。',
+  },
+  {
+    name: '灵感漫游钓手',
+    hatStyle: 'bucket',
+    outfitColor: '#e9a83b',
+    rodDepth: 'shallow',
+    persona: '擅长跨界联想与轻量试探，发现意料之外的高杠杆交互与产品机会。',
+  },
+  {
+    name: '远洋船长钓手',
+    hatStyle: 'captain',
+    outfitColor: '#3b82f6',
+    rodDepth: 'deep',
+    persona: '统筹上游投喂与全局视角，擅长把零散线索收敛成可落地的大鱼王。',
+  },
+]
+
+export const ISLAND_DECOR_CATALOG: IslandDecorItemSpec[] = [
+  // 🏖️ 休闲与氛围装饰（8 款免费基础款）
+  { id: 'beach_umbrella', name: '条纹遮阳伞', emoji: '⛱️', category: 'leisure', blurb: '红白条纹沙滩伞与木躺椅，给满标歇息的钓手遮阳', unlock: { kind: 'free' } },
+  { id: 'hammock', name: '椰林双木吊床', emoji: '🏝️', category: 'leisure', blurb: '微风轻摇的帆布吊床，拉满海岛慢节奏度假氛围', unlock: { kind: 'free' } },
+  { id: 'campfire', name: '海滨篝火石圈', emoji: '🔥', category: 'leisure', blurb: '落日与夜海自动燃起跳动火苗与暖橘火光', unlock: { kind: 'free' } },
+  { id: 'flower_arch', name: '芙蓉花木拱门', emoji: '🌺', category: 'leisure', blurb: '缠满热带绿藤与粉红芙蓉花的欢迎拱门', unlock: { kind: 'free' } },
+  { id: 'string_lights', name: '漂流瓶灯串', emoji: '🏮', category: 'leisure', blurb: '双木桩拉起暖黄玻璃瓶灯串，夜晚氛围极佳', unlock: { kind: 'free' } },
+  { id: 'flower_bed', name: '热带花圃', emoji: '🌼', category: 'leisure', blurb: '鹅卵石围成的彩色热带花丛，让沙滩更丰茂', unlock: { kind: 'free' } },
+  { id: 'signpost', name: '航海指路木牌', emoji: '🪧', category: 'leisure', blurb: '多向涂鸦风木质路牌，标注环礁航向', unlock: { kind: 'free' } },
+  { id: 'surf_rack', name: '冲浪板木架', emoji: '🏄', category: 'leisure', blurb: '三块热带配色冲浪板并排陈列，活力满满', unlock: { kind: 'free' } },
+
+  // ⚓ 渔业与生产联动道具（4 款免费 + 1 款留鱼解锁）
+  { id: 'fish_basket', name: '丰收大鱼篓', emoji: '🧺', category: 'fishing', blurb: '留进鱼篓的鱼获越多，篓中闪光鲜鱼堆得越满', unlock: { kind: 'free' } },
+  { id: 'drying_rack', name: '海风晒鱼架', emoji: '🐟', category: 'fishing', blurb: '木架随池塘累计留鱼数自动挂满咸香鱼干', unlock: { kind: 'free' } },
+  { id: 'bait_barrels', name: '秘制鱼饵桶', emoji: '🪣', category: 'fishing', blurb: '装满秘制鱼饵的橡木桶与盘绳渔具角', unlock: { kind: 'free' } },
+  { id: 'sonar_buoy', name: '声呐探测浮标', emoji: '📡', category: 'fishing', blurb: '池塘接入数据源时自动旋转并扩散青色探测波纹', unlock: { kind: 'free' } },
+  { id: 'floating_pier', name: '延伸浮桥钓台', emoji: '🪵', category: 'fishing', blurb: '留鱼解锁：扩建水上浮台，该岛最大钓手席位升至 4 名', unlock: { kind: 'kept', minKept: 2 } },
+
+  // 👑 稀有纪念雕像（3 款靠真实收菜 / 鱼王解锁）
+  { id: 'lighthouse', name: '红白导航灯塔', emoji: '🗼', category: 'trophy', blurb: '留鱼 3 条解锁：夜晚自动旋转扫射柔和航海光束', unlock: { kind: 'kept', minKept: 3 } },
+  { id: 'pearl_fountain', name: '珍珠贝壳喷泉', emoji: '⛲', category: 'trophy', blurb: '留鱼 5 条解锁：巨型白贝喷涌晶莹水珠粒子', unlock: { kind: 'kept', minKept: 5 } },
+  { id: 'kingfish_statue', name: '黄金鱼王雕像', emoji: '👑', category: 'trophy', blurb: '养出 1 条鱼王解锁：金色跃水鱼王纪念碑，见证项目高光', unlock: { kind: 'legendary', minLegendary: 1 } },
+]
+
+export type PondProgression = {
+  totalKept: number
+  totalLegendary: number
+  unlockedItemIds: string[]
+}
+
+export function isDecorItemUnlocked(
+  item: IslandDecorItemSpec,
+  progress: { totalKept: number; totalLegendary: number },
+): boolean {
+  if (item.unlock.kind === 'free') return true
+  if (item.unlock.kind === 'kept') return progress.totalKept >= item.unlock.minKept
+  return progress.totalLegendary >= item.unlock.minLegendary
+}
+
+export function formatDecorUnlockHint(
+  item: IslandDecorItemSpec,
+  progress: { totalKept: number; totalLegendary: number },
+): string {
+  if (item.unlock.kind === 'free') return '免费摆放'
+  if (item.unlock.kind === 'kept') {
+    return `留鱼 ${Math.min(progress.totalKept, item.unlock.minKept)}/${item.unlock.minKept} 解锁`
+  }
+  return `鱼王 ${Math.min(progress.totalLegendary, item.unlock.minLegendary)}/${item.unlock.minLegendary} 解锁`
+}
+
+export function getPondAnglers(pond: Pick<PondConfig, 'angler' | 'anglers'>): PondAnglerConfig[] {
+  if (Array.isArray(pond.anglers) && pond.anglers.length > 0) return pond.anglers
+  return [pond.angler]
+}
+
+export function getMaxAnglersForPond(pond: Pick<PondConfig, 'decorations'>): number {
+  const hasFloatingPier = Boolean(pond.decorations?.some((d) => d.itemId === 'floating_pier'))
+  return hasFloatingPier ? 4 : 3
 }
 
 export type PondSubject = {
@@ -118,6 +254,10 @@ export type PondConfig = {
   sources: PondSourceConfig[]
   waterMemory: PondWaterMemory
   angler: PondAnglerConfig
+  /** 同岛驻守的多名钓手（1~4 名，anglers[0] 与 angler 保持同步兼容） */
+  anglers?: PondAnglerConfig[]
+  /** 岛屿 8 格装饰插槽已摆放的 3D 道具列表 */
+  decorations?: IslandDecorPlacement[]
   status: PondStatus
   noiseBlockedCount: number
   createdAt: number
@@ -200,6 +340,21 @@ export type FishRecordView = {
   updatedAt: number
 }
 
+export type AnglerRuntimeView = {
+  id: string
+  name: string
+  persona: string
+  agentId: string
+  hatStyle: AnglerHatStyle
+  outfitColor: string
+  phase: AnglerLivePhase
+  busy: boolean
+  note?: string
+  seatIndex: number
+  startedAt?: number
+  targetFishRarity?: FishRarity
+}
+
 export type PondRuntimeStats = {
   pondId: string
   hookedCount: number
@@ -218,6 +373,10 @@ export type PondRuntimeStats = {
   anglerBusy: boolean
   nextCastAt: number | null
   activeCastNote?: string
+  /** 岛上每名 3D 钓手的实时作业状态 */
+  anglers: AnglerRuntimeView[]
+  /** 岛屿自动演化等级（1=初始营地, 2=兴旺渔港, 3=璀璨灵池） */
+  islandLevel: 1 | 2 | 3
 }
 
 export type AgentOption = {
@@ -244,6 +403,7 @@ export type PondStatePayload = {
   pondStats: Record<string, PondRuntimeStats>
   agents: AgentOption[]
   logs: PondLogEntry[]
+  progression: PondProgression
   now: number
 }
 
@@ -397,7 +557,25 @@ export function createPondFromTemplate(
       intervalMinutes: 60,
       enabled: true,
       activeBaitId: null,
+      hatStyle: templateKey === 'requirement' ? 'straw' : templateKey === 'solution' ? 'goggles' : templateKey === 'task' ? 'captain' : 'bucket',
+      outfitColor: templateKey === 'requirement' ? '#e86f51' : templateKey === 'solution' ? '#2a9d8f' : templateKey === 'task' ? '#3b82f6' : '#e9a83b',
     },
+    anglers: [
+      {
+        id: `angler-${id}`,
+        name: `${tpl.label.slice(0, 2)}钓手`,
+        persona: tpl.defaultPersona,
+        agentId: '',
+        rodDepth: 'standard',
+        autoMode: 'manual',
+        intervalMinutes: 60,
+        enabled: true,
+        activeBaitId: null,
+        hatStyle: templateKey === 'requirement' ? 'straw' : templateKey === 'solution' ? 'goggles' : templateKey === 'task' ? 'captain' : 'bucket',
+        outfitColor: templateKey === 'requirement' ? '#e86f51' : templateKey === 'solution' ? '#2a9d8f' : templateKey === 'task' ? '#3b82f6' : '#e9a83b',
+      },
+    ],
+    decorations: [],
     status: 'active',
     noiseBlockedCount: 0,
     createdAt: now,
@@ -410,6 +588,38 @@ export function createDefaultPondPluginConfig(): PondPluginConfig {
     mapPos: { gx: -1, gz: 0 },
     downstreamPondId: 'pond-sol',
     sources: [],
+    anglers: [
+      {
+        id: 'angler-pond-req',
+        name: '社区侦察钓手',
+        persona: POND_TEMPLATES.requirement.defaultPersona,
+        agentId: '',
+        rodDepth: 'standard',
+        autoMode: 'manual',
+        intervalMinutes: 60,
+        enabled: true,
+        activeBaitId: null,
+        hatStyle: 'straw',
+        outfitColor: '#e86f51',
+      },
+      {
+        id: 'angler-pond-req-2',
+        name: '深潜考证钓手',
+        persona: ANGLER_ROLE_PRESETS[1].persona,
+        agentId: '',
+        rodDepth: 'deep',
+        autoMode: 'manual',
+        intervalMinutes: 60,
+        enabled: true,
+        activeBaitId: null,
+        hatStyle: 'goggles',
+        outfitColor: '#2a9d8f',
+      },
+    ],
+    decorations: [
+      { slotId: 'slot-0', itemId: 'fish_basket', rotation: 0 },
+      { slotId: 'slot-2', itemId: 'beach_umbrella', rotation: 1 },
+    ],
   })
 
   const solPond = createPondFromTemplate('pond-sol', '方案池塘', 'solution', {
@@ -425,6 +635,10 @@ export function createDefaultPondPluginConfig(): PondPluginConfig {
         weight: 1.2,
       },
     ],
+    decorations: [
+      { slotId: 'slot-1', itemId: 'sonar_buoy', rotation: 0 },
+      { slotId: 'slot-4', itemId: 'campfire', rotation: 0 },
+    ],
   })
 
   const taskPond = createPondFromTemplate('pond-task', '任务池塘', 'task', {
@@ -438,6 +652,10 @@ export function createDefaultPondPluginConfig(): PondPluginConfig {
         enabled: true,
         weight: 1.2,
       },
+    ],
+    decorations: [
+      { slotId: 'slot-0', itemId: 'drying_rack', rotation: 0 },
+      { slotId: 'slot-3', itemId: 'bait_barrels', rotation: 2 },
     ],
   })
 

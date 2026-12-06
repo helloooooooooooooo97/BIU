@@ -1,21 +1,33 @@
 /** 灵池垂钓（agent-pond）核心编排引擎：浮标背压、挂机抛竿、四键收菜、判重合体增重与水质进化。 */
 import {
+  ANGLER_ROLE_PRESETS,
   createDefaultPondPluginConfig,
   createPondFromTemplate,
   FISH_STATE_FROM_LABEL,
   FISH_STATE_LABEL,
+  formatDecorUnlockHint,
+  getMaxAnglersForPond,
+  getPondAnglers,
+  ISLAND_DECOR_CATALOG,
+  ISLAND_DECOR_SLOT_IDS,
+  isDecorItemUnlocked,
   isPondSubjectConfigured,
   POND_TEMPLATES,
   type AgentOption,
+  type AnglerHatStyle,
+  type AnglerLivePhase,
+  type AnglerRuntimeView,
   type BaitRecord,
   type FeedbackAction,
   type FishEvidenceItem,
   type FishRarity,
   type FishRecordView,
   type FishState,
+  type PondAnglerConfig,
   type PondConfig,
   type PondLogEntry,
   type PondPluginConfig,
+  type PondProgression,
   type PondRuntimeStats,
   type PondStatePayload,
   type PondTemplateKey,
@@ -60,6 +72,7 @@ function uid(prefix: string): string {
 
 type ActiveCastLock = {
   pondId: string
+  anglerId: string
   agentId: string
   mode: 'cast' | 'deep_dive'
   targetFishPath?: string
@@ -111,9 +124,28 @@ export type FishActionInput = {
 
 export type CastLineInput = {
   pondId: string
+  anglerId?: string
   baitId?: string | null
   customPrompt?: string
   manual?: boolean
+}
+
+export type ManageAnglerInput = {
+  action: 'add' | 'remove' | 'update'
+  anglerId?: string
+  name?: string
+  persona?: string
+  agentId?: string
+  hatStyle?: AnglerHatStyle
+  outfitColor?: string
+  rodDepth?: 'shallow' | 'standard' | 'deep'
+}
+
+export type UpdateDecorationInput = {
+  action: 'place' | 'rotate' | 'remove'
+  slotId: string
+  itemId?: string
+  rotation?: number
 }
 
 export class AgentPondOrchestrator {
@@ -402,14 +434,62 @@ export class AgentPondOrchestrator {
     const isFull = hookedCount >= pond.maxPendingHooks
     const activeBait = pond.angler.activeBaitId ? baits.find((b) => b.id === pond.angler.activeBaitId) ?? null : null
     const needsSetup = !isPondSubjectConfigured(pond, activeBait)
-    const boundAgent = pond.angler.agentId ? agents.find((a) => a.id === pond.angler.agentId) : undefined
-    const activeCast = rt.activeCasts.get(pond.id)
-    const anglerBusy = Boolean(boundAgent?.busy || activeCast || divingCount > 0)
+    const roster = getPondAnglers(pond)
+    const hookedFishSorted = pondFish
+      .filter((f) => f.state === 'hooked')
+      .sort((a, b) => (b.rarity === 'legendary' ? 1 : 0) - (a.rarity === 'legendary' ? 1 : 0) || b.weight - a.weight)
+
+    const anglerViews: AnglerRuntimeView[] = roster.map((entry, idx) => {
+      const bound = entry.agentId ? agents.find((a) => a.id === entry.agentId) : undefined
+      const lockKey = `${pond.id}:${entry.id}`
+      const castLock = rt.activeCasts.get(lockKey) ?? (idx === 0 ? rt.activeCasts.get(pond.id) : undefined)
+      const busy = Boolean(bound?.busy || castLock || (idx === 0 && divingCount > 0))
+      const assignedHook = hookedFishSorted[idx]
+
+      let phase: AnglerLivePhase = 'idle'
+      if (needsSetup) {
+        phase = 'needs_setup'
+      } else if (castLock && now - castLock.startedAt < 5_000) {
+        phase = 'casting'
+      } else if (busy) {
+        phase = 'searching'
+      } else if (assignedHook) {
+        phase = 'biting'
+      } else if (isFull) {
+        phase = 'resting'
+      } else if (!entry.enabled || pond.status === 'paused') {
+        phase = 'resting'
+      }
+
+      const preset = ANGLER_ROLE_PRESETS[idx % ANGLER_ROLE_PRESETS.length]
+      return {
+        id: entry.id,
+        name: entry.name,
+        persona: entry.persona,
+        agentId: entry.agentId,
+        hatStyle: entry.hatStyle ?? preset.hatStyle,
+        outfitColor: entry.outfitColor ?? preset.outfitColor,
+        phase,
+        busy,
+        note: castLock?.note ?? (assignedHook ? `拉线中：${assignedHook.title.slice(0, 14)}` : undefined),
+        seatIndex: idx,
+        startedAt: castLock?.startedAt,
+        targetFishRarity: assignedHook?.rarity,
+      }
+    })
+
+    const anyBusy = anglerViews.some((a) => a.busy)
+    const firstActiveCast =
+      [...rt.activeCasts.values()].find((c) => c.pondId === pond.id) ?? rt.activeCasts.get(pond.id)
 
     let anglerState: PondRuntimeStats['anglerState'] = 'idle'
     if (!pond.angler.enabled || pond.status === 'paused' || needsSetup) anglerState = 'paused_manual'
-    else if (anglerBusy) anglerState = 'casting'
+    else if (anyBusy) anglerState = 'casting'
     else if (isFull) anglerState = 'paused_full'
+
+    const hasLegendary = pondFish.some((f) => f.state !== 'released' && f.rarity === 'legendary')
+    const islandLevel: 1 | 2 | 3 =
+      hasLegendary || keptCount >= 5 ? 3 : keptCount >= 2 || (pond.decorations?.length ?? 0) >= 3 ? 2 : 1
 
     // 同步挂机下一次抛竿计划时间（未立题池塘不自动挂机）
     if (pond.angler.autoMode === 'interval' && pond.angler.enabled && pond.status === 'active' && !isFull && !needsSetup) {
@@ -435,9 +515,11 @@ export class AgentPondOrchestrator {
       kingFishPath,
       kingFishWeight,
       anglerState,
-      anglerBusy,
+      anglerBusy: anyBusy,
       nextCastAt: rt.nextCastAt.get(pond.id) ?? null,
-      activeCastNote: activeCast?.note,
+      activeCastNote: firstActiveCast?.note,
+      anglers: anglerViews,
+      islandLevel,
     }
   }
 
@@ -467,6 +549,16 @@ export class AgentPondOrchestrator {
       pondStats[pond.id] = this.computePondStats(pond, pondFish, agents, config.baits, rt, now)
     }
 
+    const totalKept = fish.filter((f) => f.state === 'kept').length
+    const totalLegendary = fish.filter((f) => f.state !== 'released' && f.rarity === 'legendary').length
+    const progression: PondProgression = {
+      totalKept,
+      totalLegendary,
+      unlockedItemIds: ISLAND_DECOR_CATALOG.filter((item) =>
+        isDecorItemUnlocked(item, { totalKept, totalLegendary }),
+      ).map((item) => item.id),
+    }
+
     return {
       config,
       fishTagId: config.fishTagId,
@@ -474,6 +566,7 @@ export class AgentPondOrchestrator {
       pondStats,
       agents,
       logs: [...rt.logs],
+      progression,
       now,
     }
   }
@@ -580,36 +673,44 @@ export class AgentPondOrchestrator {
     return { bait, config: saved }
   }
 
-  /** 自动解析或孵化池塘专属钓手 Agent。 */
+  /** 自动解析或孵化池塘专属钓手 Agent（支持同岛多钓手各自独立会话）。 */
   private async ensurePondAnglerAgent(
     ctx: PondHostContext,
     config: PondPluginConfig,
     pond: PondConfig,
     wsId: string,
-  ): Promise<{ id: string; title: string } | null> {
+    targetAngler?: PondAnglerConfig,
+  ): Promise<{ id: string; title: string; anglerId: string } | null> {
+    const roster = getPondAnglers(pond)
+    const slot = targetAngler ?? roster[0] ?? pond.angler
     const agents = await this.listAgents(ctx.database)
-    if (pond.angler.agentId) {
-      const found = agents.find((a) => a.id === pond.angler.agentId)
-      if (found) return { id: found.id, title: found.title }
+    const syncSlot = (agentId: string) => {
+      slot.agentId = agentId
+      if (roster[0]?.id === slot.id) pond.angler.agentId = agentId
     }
 
-    const byName = agents.find((a) => a.title === pond.angler.name)
+    if (slot.agentId) {
+      const found = agents.find((a) => a.id === slot.agentId)
+      if (found) return { id: found.id, title: found.title, anglerId: slot.id }
+    }
+
+    const byName = agents.find((a) => a.title === slot.name)
     if (byName) {
-      pond.angler.agentId = byName.id
+      syncSlot(byName.id)
       await savePondConfig(ctx.database, config).catch(() => undefined)
-      return { id: byName.id, title: byName.title }
+      return { id: byName.id, title: byName.title, anglerId: slot.id }
     }
 
     // 尝试在 /agents 自动孵化新钓手代理
     try {
       const agentRecord: Record<string, unknown> = {
-        title: pond.angler.name || `${pond.name}钓手`,
+        title: slot.name || `${pond.name}钓手`,
         emoji: '🎣',
         systemPrompt: [
-          `你是「灵池垂钓」池塘「${pond.name}」的驻场钓手 Agent。`,
+          `你是「灵池垂钓」池塘「${pond.name}」的驻场钓手「${slot.name}」。`,
           pond.subject.projectName ? `你服务的目标项目是「${pond.subject.projectName}」。` : '',
           pond.subject.topic ? `本池塘聚焦主题：${pond.subject.topic}。` : '',
-          pond.angler.persona,
+          slot.persona,
           `每次钓鱼后，优先调用 pond_catch_fish 工具将紧扣目标项目与主题的发现上报到池塘（pondId="${pond.id}"），并附带真实来源证据；严禁脱离目标项目捞无关泛资讯。`,
         ]
           .filter(Boolean)
@@ -622,25 +723,25 @@ export class AgentPondOrchestrator {
       const entry = created.items?.[0] ?? created.created?.[0]
       const newId = asString(entry?.value?.id ?? entry?.id)
       if (newId) {
-        pond.angler.agentId = newId
+        syncSlot(newId)
         await savePondConfig(ctx.database, config).catch(() => undefined)
         this.pushLog(wsId, {
           pondId: pond.id,
           action: 'spawn-angler',
           sessionId: newId,
           tone: 'good',
-          text: `🎣 自动孵化专属钓手「${pond.angler.name}」并就位`,
+          text: `🎣 自动孵化专属钓手「${slot.name}」并登岛就位`,
         })
-        return { id: newId, title: pond.angler.name }
+        return { id: newId, title: slot.name, anglerId: slot.id }
       }
     } catch {
       /* /agents 可能禁用 create，回退到首个可用 agent */
     }
 
     if (agents[0]) {
-      pond.angler.agentId = agents[0].id
+      syncSlot(agents[0].id)
       await savePondConfig(ctx.database, config).catch(() => undefined)
-      return { id: agents[0].id, title: agents[0].title }
+      return { id: agents[0].id, title: agents[0].title, anglerId: slot.id }
     }
     return null
   }
@@ -744,7 +845,14 @@ export class AgentPondOrchestrator {
       return { ok: false, blockedByCap: true, message: msg }
     }
 
-    const angler = await this.ensurePondAnglerAgent(ctx, state.config, pond, key)
+    const roster = getPondAnglers(pond)
+    const chosenSlot =
+      (input.anglerId ? roster.find((a) => a.id === input.anglerId) : undefined) ??
+      roster.find((a) => !rt.activeCasts.has(`${pond.id}:${a.id}`)) ??
+      roster[0] ??
+      pond.angler
+
+    const angler = await this.ensurePondAnglerAgent(ctx, state.config, pond, key, chosenSlot)
     if (!angler || !ctx.database.action) {
       const msg = '未找到可调度的 Agent（请先在 /agents 创建或绑定钓手代理）'
       this.pushLog(key, { pondId: pond.id, action: 'cast-error', tone: 'error', text: `⚠️ 「${pond.name}」${msg}` })
@@ -761,8 +869,10 @@ export class AgentPondOrchestrator {
       await savePondConfig(ctx.database, state.config).catch(() => undefined)
     }
 
-    rt.activeCasts.set(pond.id, {
+    const castKey = `${pond.id}:${angler.anglerId}`
+    rt.activeCasts.set(castKey, {
       pondId: pond.id,
+      anglerId: angler.anglerId,
       agentId: angler.id,
       mode: 'cast',
       note: bait ? `挂饵「${bait.name}」垂钓中` : '常规巡钓中',
@@ -849,7 +959,9 @@ export class AgentPondOrchestrator {
         摘要: summary || target.summary,
         未读更新: true,
       })
-      rt.activeCasts.delete(pond.id)
+      for (const [ck, cv] of rt.activeCasts.entries()) {
+        if (cv.pondId === pond.id && cv.mode === 'deep_dive') rt.activeCasts.delete(ck)
+      }
 
       const msg = `深挖升级完成：「${target.title}」升至 v${nextVersion}（${nextWeight} 斤 / ${nextRarity}）`
       this.pushLog(key, { pondId: pond.id, action: 'deep-dive-done', tone: 'good', text: `✨ ${msg}` })
@@ -970,7 +1082,12 @@ export class AgentPondOrchestrator {
       未读更新: false,
     })
     ctx.database.rememberScope?.(collection, recordId, 'workspace')
-    rt.activeCasts.delete(pond.id)
+    for (const [ck, cv] of rt.activeCasts.entries()) {
+      if (cv.pondId === pond.id && cv.mode === 'cast') {
+        rt.activeCasts.delete(ck)
+        break
+      }
+    }
 
     const msg = `新鱼咬钩：「${title}」（${species} · 落盘 ${fishPath}）`
     this.pushLog(key, { pondId: pond.id, action: 'fish-caught', tone: 'good', text: `🐟 ${msg}` })
@@ -1115,8 +1232,10 @@ export class AgentPondOrchestrator {
           ].join('\n')
 
           await ctx.database.action(`/agents/${angler.id}`, 'send', { text: divePrompt, wait: false })
-          rt.activeCasts.set(pond.id, {
+          const diveCastKey = `${pond.id}:${angler.anglerId}`
+          rt.activeCasts.set(diveCastKey, {
             pondId: pond.id,
+            anglerId: angler.anglerId,
             agentId: angler.id,
             mode: 'deep_dive',
             targetFishPath: fish.path,
@@ -1205,6 +1324,177 @@ export class AgentPondOrchestrator {
       })
     this.pushLog(key, { pondId: fish.pondId, action: 'export', tone: 'info', text: `📤 已导出「${fish.title}」为 Markdown` })
     return { ok: true, action: 'export', message: `已生成「${fish.title}」Markdown 导出内容`, markdown }
+  }
+
+  /** 管理池塘岛上的多钓手编队（增派 / 更新 / 撤回，1~4 名）。 */
+  async managePondAngler(
+    ctx: PondHostContext,
+    pondId: string,
+    input: ManageAnglerInput,
+    wsId = 'local',
+  ): Promise<{ ok: boolean; anglers: PondAnglerConfig[]; message: string }> {
+    const key = this.wsKey(wsId)
+    const loaded = await loadPondConfig(ctx.database)
+    const config = loaded.config
+    const pondIdx = config.ponds.findIndex((p) => p.id === pondId)
+    if (pondIdx < 0) throw new Error(`找不到池塘：${pondId}`)
+    const pond = config.ponds[pondIdx]
+    const roster = [...getPondAnglers(pond)]
+    const maxCap = getMaxAnglersForPond(pond)
+
+    if (input.action === 'add') {
+      if (roster.length >= maxCap) {
+        return {
+          ok: false,
+          anglers: roster,
+          message:
+            maxCap < 4
+              ? `当前岛屿最多驻守 ${maxCap} 名钓手，装上「延伸浮桥钓台」后可扩容至 4 名`
+              : `该岛钓手席位已满（${maxCap}/4）`,
+        }
+      }
+      const preset = ANGLER_ROLE_PRESETS[roster.length % ANGLER_ROLE_PRESETS.length]
+      const nextAngler: PondAnglerConfig = {
+        id: uid(`angler-${pond.id}`),
+        name: input.name?.trim() || preset.name,
+        persona: input.persona?.trim() || preset.persona,
+        agentId: input.agentId?.trim() || '',
+        rodDepth: input.rodDepth ?? preset.rodDepth,
+        autoMode: 'manual',
+        intervalMinutes: 60,
+        enabled: true,
+        activeBaitId: null,
+        hatStyle: input.hatStyle ?? preset.hatStyle,
+        outfitColor: input.outfitColor ?? preset.outfitColor,
+      }
+      roster.push(nextAngler)
+      pond.anglers = roster
+      pond.angler = roster[0]
+      await savePondConfig(ctx.database, config)
+      this.pushLog(key, {
+        pondId: pond.id,
+        action: 'add-angler',
+        tone: 'good',
+        text: `🧑‍🌾 「${nextAngler.name}」登岛就位（${pond.name} 现有 ${roster.length} 名钓手）`,
+      })
+      ctx.http.broadcast?.('agent-pond:update', { reason: 'anglers', pondId: pond.id })
+      return { ok: true, anglers: roster, message: `已增派钓手「${nextAngler.name}」登岛！` }
+    }
+
+    if (input.action === 'remove') {
+      if (roster.length <= 1) {
+        return { ok: false, anglers: roster, message: '每座池塘至少保留 1 名主钓手' }
+      }
+      const targetId = input.anglerId || roster[roster.length - 1].id
+      const removed = roster.find((a) => a.id === targetId)
+      const nextRoster = roster.filter((a) => a.id !== targetId)
+      pond.anglers = nextRoster
+      pond.angler = nextRoster[0]
+      await savePondConfig(ctx.database, config)
+      this.pushLog(key, {
+        pondId: pond.id,
+        action: 'remove-angler',
+        tone: 'info',
+        text: `👋 钓手「${removed?.name ?? targetId}」已收竿离岛`,
+      })
+      ctx.http.broadcast?.('agent-pond:update', { reason: 'anglers', pondId: pond.id })
+      return { ok: true, anglers: nextRoster, message: `已撤回钓手「${removed?.name ?? ''}」` }
+    }
+
+    // update
+    const idx = input.anglerId ? roster.findIndex((a) => a.id === input.anglerId) : 0
+    if (idx < 0) throw new Error(`找不到钓手：${input.anglerId}`)
+    const cur = roster[idx]
+    roster[idx] = {
+      ...cur,
+      name: input.name?.trim() || cur.name,
+      persona: input.persona?.trim() || cur.persona,
+      agentId: input.agentId !== undefined ? input.agentId.trim() : cur.agentId,
+      hatStyle: input.hatStyle ?? cur.hatStyle,
+      outfitColor: input.outfitColor ?? cur.outfitColor,
+      rodDepth: input.rodDepth ?? cur.rodDepth,
+    }
+    pond.anglers = roster
+    pond.angler = roster[0]
+    await savePondConfig(ctx.database, config)
+    ctx.http.broadcast?.('agent-pond:update', { reason: 'anglers', pondId: pond.id })
+    return { ok: true, anglers: roster, message: `已更新钓手「${roster[idx].name}」设定` }
+  }
+
+  /** 管理海岛 8 格装饰插槽（摆放 / 旋转 90° / 拆除，校验成就解锁条件）。 */
+  async updatePondDecoration(
+    ctx: PondHostContext,
+    pondId: string,
+    input: UpdateDecorationInput,
+    wsId = 'local',
+  ): Promise<{ ok: boolean; decorations: NonNullable<PondConfig['decorations']>; message: string }> {
+    const key = this.wsKey(wsId)
+    const state = await this.readState(ctx, { autoBootstrap: true, wsId: key })
+    const config = state.config
+    const pond = config.ponds.find((p) => p.id === pondId)
+    if (!pond) throw new Error(`找不到池塘：${pondId}`)
+
+    const slotId = input.slotId?.trim() || ''
+    if (!(ISLAND_DECOR_SLOT_IDS as readonly string[]).includes(slotId)) {
+      throw new Error(`无效装饰插槽：${slotId}`)
+    }
+
+    const current = [...(pond.decorations ?? [])]
+    const existingIdx = current.findIndex((d) => d.slotId === slotId)
+
+    if (input.action === 'remove') {
+      if (existingIdx < 0) return { ok: true, decorations: current, message: '该插槽本就为空' }
+      const [removed] = current.splice(existingIdx, 1)
+      pond.decorations = current
+      await savePondConfig(ctx.database, config)
+      const spec = ISLAND_DECOR_CATALOG.find((x) => x.id === removed.itemId)
+      this.pushLog(key, {
+        pondId: pond.id,
+        action: 'decor-remove',
+        tone: 'info',
+        text: `🧹 已收起「${pond.name}」上的 ${spec?.name ?? removed.itemId}`,
+      })
+      ctx.http.broadcast?.('agent-pond:update', { reason: 'decorations', pondId: pond.id })
+      return { ok: true, decorations: current, message: `已收起 ${spec?.name ?? '装饰'}` }
+    }
+
+    if (input.action === 'rotate') {
+      if (existingIdx < 0) return { ok: false, decorations: current, message: '该插槽尚未摆放道具' }
+      current[existingIdx] = {
+        ...current[existingIdx],
+        rotation: (current[existingIdx].rotation + 1) % 4,
+      }
+      pond.decorations = current
+      await savePondConfig(ctx.database, config)
+      ctx.http.broadcast?.('agent-pond:update', { reason: 'decorations', pondId: pond.id })
+      return { ok: true, decorations: current, message: '已旋转朝向 90°' }
+    }
+
+    // place
+    const itemId = input.itemId?.trim() || ''
+    const spec = ISLAND_DECOR_CATALOG.find((x) => x.id === itemId)
+    if (!spec) throw new Error(`未知海岛装饰道具：${itemId}`)
+    if (!isDecorItemUnlocked(spec, state.progression)) {
+      const hint = formatDecorUnlockHint(spec, state.progression)
+      return { ok: false, decorations: current, message: `「${spec.name}」尚未解锁（${hint}）` }
+    }
+
+    const rotation = ((Math.round(Number(input.rotation ?? 0)) % 4) + 4) % 4
+    if (existingIdx >= 0) {
+      current[existingIdx] = { slotId, itemId, rotation }
+    } else {
+      current.push({ slotId, itemId, rotation })
+    }
+    pond.decorations = current
+    await savePondConfig(ctx.database, config)
+    this.pushLog(key, {
+      pondId: pond.id,
+      action: 'decor-place',
+      tone: 'good',
+      text: `🎨 已在「${pond.name}」摆上 ${spec.emoji} ${spec.name}`,
+    })
+    ctx.http.broadcast?.('agent-pond:update', { reason: 'decorations', pondId: pond.id })
+    return { ok: true, decorations: current, message: `已摆上 ${spec.emoji} ${spec.name}！` }
   }
 
   /** 一键清空指定池塘的当前待提竿鱼（归档处理，不污染水质负样本，便于改主题重开）。 */
