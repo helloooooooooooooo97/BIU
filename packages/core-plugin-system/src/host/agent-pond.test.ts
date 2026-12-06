@@ -209,8 +209,12 @@ test('agent-pond 3D atoll layout, terrain heightfield/coast alignment, PBR SSR f
   const { islands } = buildIslandPlacements(cfg.ponds)
   const pondIslands = islands.filter((i) => i.kind === 'pond')
   const slotIslands = islands.filter((i) => i.kind === 'slot')
+  const landmarkIslands = islands.filter((i) => i.kind === 'landmark')
+  const constructionIslands = islands.filter((i) => i.kind === 'construction')
   assert.equal(pondIslands.length, 3)
-  assert.ok(slotIslands.length >= 4)
+  assert.ok(slotIslands.length >= 1, `expected at least 1 non-colliding empty slot, got ${slotIslands.length}`)
+  assert.equal(landmarkIslands.length, 4)
+  assert.equal(constructionIslands.length, 4)
 
   assert.equal(Object.keys(WORLD_MOODS).length, 3)
   for (const mood of ['atoll', 'sunset', 'night'] as const) {
@@ -322,7 +326,7 @@ test('agent-pond packs cleanly, mounts inside StoreCapability sandbox, and execu
     const packedManifest = JSON.parse(await readFile(join(pluginDir, 'agent-pond', 'manifest.json'), 'utf8')) as {
       name: string
     }
-    assert.equal(packedManifest.name, '灵池垂钓')
+    assert.equal(packedManifest.name, 'BIU 小岛')
     const packedWeb = await readFile(join(pluginDir, 'agent-pond', 'web.js'), 'utf8')
     assert.ok(packedWeb.length > 50_000, `expected bundled 3D web.js bundle, got ${packedWeb.length} bytes`)
 

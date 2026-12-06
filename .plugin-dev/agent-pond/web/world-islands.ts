@@ -11,7 +11,7 @@ import { sampleTerrainHeight } from './ocean-terrain'
 
 export interface AnimatedIslandHandle {
   id: string
-  kind: 'pond' | 'slot'
+  kind: 'pond' | 'slot' | 'landmark' | 'construction'
   placement: IslandPlacement
   group: THREE.Group
   hitMesh: THREE.Mesh

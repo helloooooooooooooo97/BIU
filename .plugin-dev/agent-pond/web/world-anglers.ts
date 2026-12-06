@@ -1,8 +1,8 @@
 /**
- * 灵池环礁 · 3D 活态驻岛钓手角色与 5 阶段实时垂钓演出系统
- * 风格融合《塞尔达：风之杖》×《动物森友会》×《Nowsome: The Atoll》温暖微缩手绘海岛风：
- * - 每座池塘岛按席位（0=主栈桥尽头, 1=海岸礁石, 2=沙滩浮木凳, 3=浅海系泊木筏）驻守 1~4 名圆润立体钓手，零建筑穿模
- * - 4 款标志性高辨识头饰（草帽 / 渔夫帽 / 潜水护目镜 / 游艇船长帽）+ 活力热带衬衫 + 背负编织鱼篓
+ * 灵池环礁 · 3D 活态珠光果冻小 Biu 驻岛钓手与 5 阶段实时垂钓演出系统
+ * 风格融合《塞尔达：风之杖》×《动物森友会》× BIU 品牌果冻吉祥物：
+ * - 每座池塘岛按席位（0=主栈桥尽头, 1=海岸礁石, 2=沙滩浮木凳, 3=浅海系泊木筏）驻守 1~4 只 Q 弹 3D 果冻小 Biu，零建筑穿模
+ * - 4 款标志性高辨识头饰（草帽 / 渔夫帽 / 潜水护目镜 / 游艇船长帽）+ 极光珠光机身色 + 背负编织鱼篓 + 周期性眨眼
  * - 4 节铰接真弯曲钓竿 + 8 点零分配悬链线钓丝 + 红白浮标 + 涟漪环 + 青翠搜寻微光粒子 + 传说鱼王金环
  * - 60fps 零每帧内存分配：全角色共享静态几何体、原地更新 BufferAttribute 与复用的头顶锚点向量
  */
@@ -19,6 +19,12 @@ import {
   type IslandPlacement,
 } from './atoll-layout.ts'
 import type { AtollMaterialLibrary } from './pbr-textures.ts'
+import {
+  createBiuBlobCharacter,
+  populateBiuBlobHat,
+  updateBiuBlobBlink,
+  type BiuBlobRig,
+} from './world-biu-blob.ts'
 
 export interface AnglerIslandAnchor {
   pondId: string
@@ -66,14 +72,15 @@ export interface IslandAnglerSystem {
 
 const TAU = Math.PI * 2
 const ANGLER_SCALE = 1.15
-const ELBOW_PITCH = -0.78
+const BLOB_CHARACTER_SCALE = 1.25
+const ROD_MOUNT_SCALE = 0.82
 const LINE_POINTS = 8
 const SEARCH_MOTE_COUNT = 3
 const LEGENDARY_SPARKLE_COUNT = 4
 const CAST_CYCLE_SEC = 2.45
 const CAST_RELEASE_U = 0.28
 const CAST_PLOP_U = 0.46
-const FALLBACK_OUTFITS = ['#e86f51', '#2a9d8f', '#e9a83b', '#3b82f6'] as const
+const FALLBACK_OUTFITS = ['#26d09c', '#38bdf8', '#fb923c', '#a78bfa'] as const
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v
@@ -110,40 +117,6 @@ function setShadowFlags(obj: THREE.Object3D, cast: boolean, receive: boolean): v
 
 interface SharedAnglerAssets {
   geos: {
-    torso: THREE.BufferGeometry
-    collar: THREE.BufferGeometry
-    pelvis: THREE.BufferGeometry
-    head: THREE.BufferGeometry
-    eye: THREE.BufferGeometry
-    cheek: THREE.BufferGeometry
-    nose: THREE.BufferGeometry
-    hairCap: THREE.BufferGeometry
-    hairTuft: THREE.BufferGeometry
-    upperArm: THREE.BufferGeometry
-    forearm: THREE.BufferGeometry
-    hand: THREE.BufferGeometry
-    thigh: THREE.BufferGeometry
-    calf: THREE.BufferGeometry
-    shoe: THREE.BufferGeometry
-    creelBody: THREE.BufferGeometry
-    creelLid: THREE.BufferGeometry
-    creelStrap: THREE.BufferGeometry
-    // 4 种帽子
-    strawBrim: THREE.BufferGeometry
-    strawCrown: THREE.BufferGeometry
-    strawRibbon: THREE.BufferGeometry
-    strawBow: THREE.BufferGeometry
-    bucketBrim: THREE.BufferGeometry
-    bucketCrown: THREE.BufferGeometry
-    bucketBand: THREE.BufferGeometry
-    goggleStrap: THREE.BufferGeometry
-    goggleRim: THREE.BufferGeometry
-    goggleLens: THREE.BufferGeometry
-    goggleBridge: THREE.BufferGeometry
-    captainBand: THREE.BufferGeometry
-    captainCrown: THREE.BufferGeometry
-    captainVisor: THREE.BufferGeometry
-    captainEmblem: THREE.BufferGeometry
     // 4 节钓竿
     rodGrip: THREE.BufferGeometry
     rodReel: THREE.BufferGeometry
@@ -174,28 +147,10 @@ interface SharedAnglerAssets {
     hitSphere: THREE.BufferGeometry
   }
   mats: {
-    skin: THREE.MeshStandardMaterial
-    cheek: THREE.MeshStandardMaterial
-    eye: THREE.MeshStandardMaterial
-    hair: THREE.MeshStandardMaterial
-    shorts: THREE.MeshStandardMaterial
-    shoe: THREE.MeshStandardMaterial
-    collar: THREE.MeshStandardMaterial
-    creel: THREE.MeshStandardMaterial
     cork: THREE.MeshStandardMaterial
     brass: THREE.MeshStandardMaterial
     rodBamboo: THREE.MeshStandardMaterial
     rodTip: THREE.MeshStandardMaterial
-    straw: THREE.MeshStandardMaterial
-    strawRibbon: THREE.MeshStandardMaterial
-    bucketCloth: THREE.MeshStandardMaterial
-    bucketBand: THREE.MeshStandardMaterial
-    goggleFrame: THREE.MeshStandardMaterial
-    goggleStrap: THREE.MeshStandardMaterial
-    goggleLens: THREE.MeshStandardMaterial
-    captainWhite: THREE.MeshStandardMaterial
-    captainNavy: THREE.MeshStandardMaterial
-    captainVisor: THREE.MeshStandardMaterial
     gold: THREE.MeshStandardMaterial
     bobberRed: THREE.MeshStandardMaterial
     bobberWhite: THREE.MeshStandardMaterial
@@ -206,106 +161,7 @@ interface SharedAnglerAssets {
 }
 
 function createSharedAnglerAssets(): SharedAnglerAssets {
-  // 1. 圆润微缩绘本躯干（LatheGeometry）
-  const torsoPts = [
-    new THREE.Vector2(0.01, 0.0),
-    new THREE.Vector2(0.145, 0.01),
-    new THREE.Vector2(0.198, 0.11),
-    new THREE.Vector2(0.192, 0.22),
-    new THREE.Vector2(0.168, 0.32),
-    new THREE.Vector2(0.125, 0.39),
-    new THREE.Vector2(0.072, 0.42),
-    new THREE.Vector2(0.01, 0.425),
-  ]
-  const torso = new THREE.LatheGeometry(torsoPts, 14)
-
-  const collar = new THREE.TorusGeometry(0.108, 0.026, 6, 14)
-  collar.rotateX(Math.PI * 0.5)
-
-  const pelvis = new THREE.CylinderGeometry(0.158, 0.172, 0.15, 12)
-  const head = new THREE.SphereGeometry(0.19, 14, 12)
-  const eye = new THREE.SphereGeometry(0.025, 8, 6)
-  const cheek = new THREE.SphereGeometry(0.032, 8, 6)
-  const nose = new THREE.SphereGeometry(0.022, 6, 5)
-  const hairCap = new THREE.SphereGeometry(0.198, 12, 8, 0, TAU, 0, Math.PI * 0.58)
-  const hairTuft = new THREE.ConeGeometry(0.052, 0.115, 6)
-  hairTuft.translate(0, 0.055, 0)
-
-  const upperArm = new THREE.CapsuleGeometry(0.052, 0.13, 4, 8)
-  upperArm.translate(0, -0.1, 0)
-  const forearm = new THREE.CapsuleGeometry(0.044, 0.12, 4, 8)
-  forearm.translate(0, -0.09, 0)
-  const hand = new THREE.SphereGeometry(0.05, 8, 6)
-
-  const thigh = new THREE.CapsuleGeometry(0.064, 0.15, 4, 8)
-  thigh.rotateX(Math.PI * 0.5)
-  thigh.translate(0, 0, 0.11)
-  const calf = new THREE.CapsuleGeometry(0.05, 0.16, 4, 8)
-  calf.translate(0, -0.12, 0)
-  const shoe = new THREE.CapsuleGeometry(0.048, 0.078, 4, 8)
-  shoe.rotateX(Math.PI * 0.5)
-
-  // 2. 编织鱼篓背包
-  const creelPts = [
-    new THREE.Vector2(0.01, 0.0),
-    new THREE.Vector2(0.11, 0.01),
-    new THREE.Vector2(0.145, 0.08),
-    new THREE.Vector2(0.14, 0.19),
-    new THREE.Vector2(0.112, 0.24),
-    new THREE.Vector2(0.01, 0.245),
-  ]
-  const creelBody = new THREE.LatheGeometry(creelPts, 12)
-  const creelLid = new THREE.CylinderGeometry(0.12, 0.128, 0.036, 12)
-  const creelStrap = new THREE.TorusGeometry(0.125, 0.016, 5, 12, Math.PI)
-
-  // 3. 4 款标志性头饰几何体
-  // 3a. 阳光宽檐草帽（微弧波浪帽檐）
-  const strawBrimPts = [
-    new THREE.Vector2(0.168, 0.015),
-    new THREE.Vector2(0.24, 0.01),
-    new THREE.Vector2(0.325, -0.012),
-    new THREE.Vector2(0.385, -0.038),
-  ]
-  const strawBrim = new THREE.LatheGeometry(strawBrimPts, 18)
-
-  const strawCrownPts = [
-    new THREE.Vector2(0.184, 0.0),
-    new THREE.Vector2(0.178, 0.075),
-    new THREE.Vector2(0.145, 0.138),
-    new THREE.Vector2(0.085, 0.168),
-    new THREE.Vector2(0.01, 0.176),
-  ]
-  const strawCrown = new THREE.LatheGeometry(strawCrownPts, 16)
-  const strawRibbon = new THREE.CylinderGeometry(0.186, 0.192, 0.046, 16)
-  const strawBow = new THREE.SphereGeometry(0.042, 7, 6)
-
-  // 3b. 海岸渔夫帽
-  const bucketBrim = new THREE.CylinderGeometry(0.196, 0.305, 0.09, 16, 1, true)
-  const bucketCrown = new THREE.CylinderGeometry(0.168, 0.202, 0.155, 16)
-  const bucketBand = new THREE.CylinderGeometry(0.201, 0.206, 0.044, 16)
-
-  // 3c. 探索潜水护目镜
-  const goggleStrap = new THREE.TorusGeometry(0.192, 0.022, 6, 18)
-  goggleStrap.rotateX(Math.PI * 0.5)
-  const goggleRim = new THREE.TorusGeometry(0.058, 0.016, 7, 14)
-  const goggleLens = new THREE.SphereGeometry(0.054, 10, 8)
-  const goggleBridge = new THREE.CylinderGeometry(0.012, 0.012, 0.06, 6)
-  goggleBridge.rotateZ(Math.PI * 0.5)
-
-  // 3d. 远洋游艇船长帽
-  const captainBand = new THREE.CylinderGeometry(0.192, 0.192, 0.076, 16)
-  const captainCrownPts = [
-    new THREE.Vector2(0.188, 0.0),
-    new THREE.Vector2(0.238, 0.058),
-    new THREE.Vector2(0.244, 0.105),
-    new THREE.Vector2(0.19, 0.142),
-    new THREE.Vector2(0.01, 0.152),
-  ]
-  const captainCrown = new THREE.LatheGeometry(captainCrownPts, 16)
-  const captainVisor = new THREE.CylinderGeometry(0.215, 0.23, 0.026, 12, 1, false, -Math.PI * 0.42, Math.PI * 0.84)
-  const captainEmblem = new THREE.OctahedronGeometry(0.04, 0)
-
-  // 4. 4 节弯曲钓竿（每节沿 +Y 向上延伸，便于通过 rotation.x 逐节弯弧）
+  // 1. 4 节弯曲钓竿（每节沿 +Y 向上延伸，便于通过 rotation.x 逐节弯弧）
   const rodGrip = new THREE.CylinderGeometry(0.023, 0.028, 0.26, 8)
   rodGrip.translate(0, 0.06, 0)
   const rodReel = new THREE.CylinderGeometry(0.042, 0.042, 0.046, 10)
@@ -323,7 +179,7 @@ function createSharedAnglerAssets(): SharedAnglerAssets {
   rodSeg3.translate(0, 0.22, 0)
   const rodTipBead = new THREE.SphereGeometry(0.018, 6, 5)
 
-  // 5. 席位道具（坐垫 / 礁石 / 海岸浮木 / 系泊木筏）
+  // 2. 席位道具（坐垫 / 礁石 / 海岸浮木 / 系泊木筏）
   const dockCushion = new THREE.CylinderGeometry(0.24, 0.265, 0.075, 12)
   dockCushion.translate(0, 0.036, 0)
 
@@ -354,7 +210,7 @@ function createSharedAnglerAssets(): SharedAnglerAssets {
   const raftRope = new THREE.TorusGeometry(0.095, 0.025, 6, 12)
   raftRope.rotateX(Math.PI * 0.5)
 
-  // 6. 浮标与水波 / 粒子特效
+  // 3. 浮标与水波 / 粒子特效
   const bobberTop = new THREE.SphereGeometry(0.118, 10, 8, 0, TAU, 0, Math.PI * 0.52)
   const bobberBottom = new THREE.SphereGeometry(0.118, 10, 8, 0, TAU, Math.PI * 0.48, Math.PI * 0.52)
   const bobberPin = new THREE.CylinderGeometry(0.014, 0.018, 0.15, 6)
@@ -368,43 +224,10 @@ function createSharedAnglerAssets(): SharedAnglerAssets {
 
   const sparkle = new THREE.OctahedronGeometry(0.068, 0)
 
-  // 7. 射线拾取透明球
-  const hitSphere = new THREE.SphereGeometry(0.78, 10, 8)
+  // 4. 射线拾取透明球
+  const hitSphere = new THREE.SphereGeometry(0.84, 10, 8)
 
   const geos = {
-    torso,
-    collar,
-    pelvis,
-    head,
-    eye,
-    cheek,
-    nose,
-    hairCap,
-    hairTuft,
-    upperArm,
-    forearm,
-    hand,
-    thigh,
-    calf,
-    shoe,
-    creelBody,
-    creelLid,
-    creelStrap,
-    strawBrim,
-    strawCrown,
-    strawRibbon,
-    strawBow,
-    bucketBrim,
-    bucketCrown,
-    bucketBand,
-    goggleStrap,
-    goggleRim,
-    goggleLens,
-    goggleBridge,
-    captainBand,
-    captainCrown,
-    captainVisor,
-    captainEmblem,
     rodGrip,
     rodReel,
     rodCrank,
@@ -432,14 +255,6 @@ function createSharedAnglerAssets(): SharedAnglerAssets {
   }
 
   const mats = {
-    skin: new THREE.MeshStandardMaterial({ color: '#f6c49e', roughness: 0.68, metalness: 0.02 }),
-    cheek: new THREE.MeshStandardMaterial({ color: '#ef8378', roughness: 0.78, metalness: 0.0 }),
-    eye: new THREE.MeshStandardMaterial({ color: '#1b1822', roughness: 0.16, metalness: 0.12 }),
-    hair: new THREE.MeshStandardMaterial({ color: '#4c3322', roughness: 0.82, metalness: 0.02 }),
-    shorts: new THREE.MeshStandardMaterial({ color: '#2b4560', roughness: 0.78, metalness: 0.04 }),
-    shoe: new THREE.MeshStandardMaterial({ color: '#8a5832', roughness: 0.72, metalness: 0.04 }),
-    collar: new THREE.MeshStandardMaterial({ color: '#faf5ea', roughness: 0.7, metalness: 0.0 }),
-    creel: new THREE.MeshStandardMaterial({ color: '#c88d4b', roughness: 0.82, metalness: 0.03 }),
     cork: new THREE.MeshStandardMaterial({ color: '#d5a46b', roughness: 0.86, metalness: 0.0 }),
     brass: new THREE.MeshStandardMaterial({ color: '#e2b34c', roughness: 0.28, metalness: 0.72 }),
     rodBamboo: new THREE.MeshStandardMaterial({ color: '#bd7c3e', roughness: 0.42, metalness: 0.08 }),
@@ -449,31 +264,6 @@ function createSharedAnglerAssets(): SharedAnglerAssets {
       emissiveIntensity: 0.28,
       roughness: 0.35,
     }),
-    straw: new THREE.MeshStandardMaterial({
-      color: '#f2d172',
-      roughness: 0.76,
-      metalness: 0.02,
-      side: THREE.DoubleSide,
-    }),
-    strawRibbon: new THREE.MeshStandardMaterial({ color: '#d94f3d', roughness: 0.6 }),
-    bucketCloth: new THREE.MeshStandardMaterial({
-      color: '#f5efe1',
-      roughness: 0.74,
-      side: THREE.DoubleSide,
-    }),
-    bucketBand: new THREE.MeshStandardMaterial({ color: '#238e84', roughness: 0.64 }),
-    goggleFrame: new THREE.MeshStandardMaterial({ color: '#d4dce6', roughness: 0.28, metalness: 0.68 }),
-    goggleStrap: new THREE.MeshStandardMaterial({ color: '#1f2937', roughness: 0.76 }),
-    goggleLens: new THREE.MeshStandardMaterial({
-      color: '#46ecff',
-      emissive: '#06b6d4',
-      emissiveIntensity: 0.42,
-      roughness: 0.12,
-      metalness: 0.3,
-    }),
-    captainWhite: new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.54 }),
-    captainNavy: new THREE.MeshStandardMaterial({ color: '#1d3a5f', roughness: 0.58 }),
-    captainVisor: new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.2, metalness: 0.26 }),
     gold: new THREE.MeshStandardMaterial({
       color: '#fbbf24',
       emissive: '#f59e0b',
@@ -682,107 +472,23 @@ function computeSeatPose(
 }
 
 // ============================================================================
-// 部件构建器：帽子、席位道具、角色骨架与 4 节弯曲钓竿
+// 部件构建器：席位道具、果冻小 Biu 角色与 4 节弯曲钓竿
 // ============================================================================
 
-function buildHatGroup(hatStyle: AnglerHatStyle, shared: SharedAnglerAssets): THREE.Group {
-  const g = new THREE.Group()
-  const { geos, mats } = shared
-
-  if (hatStyle === 'straw') {
-    const brim = new THREE.Mesh(geos.strawBrim, mats.straw)
-    brim.position.y = 0.09
-    g.add(brim)
-
-    const crown = new THREE.Mesh(geos.strawCrown, mats.straw)
-    crown.position.y = 0.095
-    g.add(crown)
-
-    const ribbon = new THREE.Mesh(geos.strawRibbon, mats.strawRibbon)
-    ribbon.position.y = 0.125
-    g.add(ribbon)
-
-    const bow = new THREE.Mesh(geos.strawBow, mats.strawRibbon)
-    bow.position.set(0.185, 0.128, 0.04)
-    bow.scale.set(0.65, 0.85, 1.35)
-    g.add(bow)
-  } else if (hatStyle === 'bucket') {
-    const brim = new THREE.Mesh(geos.bucketBrim, mats.bucketCloth)
-    brim.position.y = 0.095
-    g.add(brim)
-
-    const crown = new THREE.Mesh(geos.bucketCrown, mats.bucketCloth)
-    crown.position.y = 0.185
-    g.add(crown)
-
-    const band = new THREE.Mesh(geos.bucketBand, mats.bucketBand)
-    band.position.y = 0.145
-    g.add(band)
-  } else if (hatStyle === 'goggles') {
-    // 探险潜望镜：蓬松发簇 + 额头双镜片高亮青色护目镜
-    const tuftPositions: Array<[number, number, number, number, number]> = [
-      [0, 0.175, -0.02, -0.15, 0],
-      [-0.085, 0.155, -0.04, -0.1, 0.38],
-      [0.085, 0.155, -0.04, -0.1, -0.38],
-      [0.02, 0.165, 0.05, 0.25, -0.12],
-    ]
-    for (const [tx, ty, tz, rx, rz] of tuftPositions) {
-      const tuft = new THREE.Mesh(geos.hairTuft, mats.hair)
-      tuft.position.set(tx, ty, tz)
-      tuft.rotation.set(rx, 0, rz)
-      g.add(tuft)
-    }
-
-    const strap = new THREE.Mesh(geos.goggleStrap, mats.goggleStrap)
-    strap.position.y = 0.09
-    strap.rotation.x = -0.18
-    g.add(strap)
-
-    const frontGroup = new THREE.Group()
-    frontGroup.position.set(0, 0.105, 0.165)
-    frontGroup.rotation.x = -0.22
-    g.add(frontGroup)
-
-    const bridge = new THREE.Mesh(geos.goggleBridge, mats.goggleFrame)
-    bridge.position.z = 0.01
-    frontGroup.add(bridge)
-
-    for (const side of [-1, 1]) {
-      const rim = new THREE.Mesh(geos.goggleRim, mats.goggleFrame)
-      rim.position.set(side * 0.068, 0, 0.008)
-      rim.rotation.y = side * 0.18
-      frontGroup.add(rim)
-
-      const lens = new THREE.Mesh(geos.goggleLens, mats.goggleLens)
-      lens.position.set(side * 0.068, 0, 0.015)
-      lens.scale.set(1, 0.94, 0.45)
-      lens.rotation.y = side * 0.18
-      frontGroup.add(lens)
-    }
-  } else {
-    // 'captain'：海蓝帽带 + 挺括白冠 + 黑亮帽檐 + 金色船长徽章
-    const band = new THREE.Mesh(geos.captainBand, mats.captainNavy)
-    band.position.y = 0.115
-    g.add(band)
-
-    const crown = new THREE.Mesh(geos.captainCrown, mats.captainWhite)
-    crown.position.y = 0.14
-    crown.rotation.x = -0.06
-    g.add(crown)
-
-    const visor = new THREE.Mesh(geos.captainVisor, mats.captainVisor)
-    visor.position.set(0, 0.088, 0.075)
-    visor.rotation.x = 0.14
-    g.add(visor)
-
-    const emblem = new THREE.Mesh(geos.captainEmblem, mats.gold)
-    emblem.position.set(0, 0.162, 0.215)
-    emblem.scale.set(1.1, 1.0, 0.45)
-    g.add(emblem)
-  }
-
-  setShadowFlags(g, true, true)
-  return g
+function buildAnglerCharacter(
+  outfitHex: string,
+  hatStyle: AnglerHatStyle,
+  atollMats: AtollMaterialLibrary,
+  seed: number,
+): BiuBlobRig {
+  return createBiuBlobCharacter({
+    color: outfitHex,
+    hat: hatStyle,
+    mats: atollMats,
+    scale: BLOB_CHARACTER_SCALE,
+    withCreel: true,
+    seed,
+  })
 }
 
 function buildSeatPropGroup(
@@ -881,13 +587,7 @@ interface AnglerRig {
   root: THREE.Group
   seatPropHolder: THREE.Group
   characterPivot: THREE.Group
-  torsoPivot: THREE.Group
-  headPivot: THREE.Group
-  hatHolder: THREE.Group
-  leftArmPivot: THREE.Group
-  rightArmPivot: THREE.Group
-  leftLegPivot: THREE.Group
-  rightLegPivot: THREE.Group
+  blobRig: BiuBlobRig
   rodBasePivot: THREE.Group
   rodSeg1Pivot: THREE.Group
   rodSeg2Pivot: THREE.Group
@@ -914,9 +614,6 @@ interface AnglerRig {
   linePositions: Float32Array
   lineMat: THREE.LineBasicMaterial
 
-  // 每角色独有材质
-  outfitMat: THREE.MeshStandardMaterial
-
   // 复用屏幕锚点与点击信息
   screenAnchor: AnglerScreenAnchor
   pickInfo: AnglerPickInfo
@@ -932,11 +629,7 @@ function createAnglerRig(
 ): AnglerRig {
   const { geos, mats } = shared
   const outfitHex = resolveOutfitHex(angler.outfitColor, angler.seatIndex)
-  const outfitMat = new THREE.MeshStandardMaterial({
-    color: outfitHex,
-    roughness: 0.62,
-    metalness: 0.04,
-  })
+  const seed = hashUnit(key, 37)
 
   const root = new THREE.Group()
   root.position.set(pose.x, pose.y, pose.z)
@@ -953,142 +646,20 @@ function createAnglerRig(
   characterPivot.position.y = pose.seatHeightOffset
   root.add(characterPivot)
 
-  // 坐姿短裤骨盆
-  const pelvis = new THREE.Mesh(geos.pelvis, mats.shorts)
-  pelvis.position.y = 0.075
-  characterPivot.add(pelvis)
+  // 3D 珠光果冻小 Biu 钓手（含背负鱼篓、可爱大白眼、腮红、小鳍与可热切换帽饰）
+  const blobRig = buildAnglerCharacter(outfitHex, angler.hatStyle, atollMats, seed)
+  characterPivot.add(blobRig.root)
 
-  // 双腿（朝 +Z 向前自然垂下，可欢快晃腿）
-  const buildLeg = (side: -1 | 1): THREE.Group => {
-    const legPivot = new THREE.Group()
-    legPivot.position.set(side * 0.088, 0.07, 0.04)
-
-    const thighMesh = new THREE.Mesh(geos.thigh, mats.shorts)
-    legPivot.add(thighMesh)
-
-    const kneeGroup = new THREE.Group()
-    kneeGroup.position.set(0, -0.01, 0.21)
-    legPivot.add(kneeGroup)
-
-    const calfMesh = new THREE.Mesh(geos.calf, mats.skin)
-    kneeGroup.add(calfMesh)
-
-    const shoeMesh = new THREE.Mesh(geos.shoe, mats.shoe)
-    shoeMesh.position.set(0, -0.22, 0.04)
-    kneeGroup.add(shoeMesh)
-
-    return legPivot
-  }
-
-  const leftLegPivot = buildLeg(-1)
-  const rightLegPivot = buildLeg(1)
-  characterPivot.add(leftLegPivot, rightLegPivot)
-
-  // 腰部上身枢轴
-  const torsoPivot = new THREE.Group()
-  torsoPivot.position.y = 0.13
-  characterPivot.add(torsoPivot)
-
-  const torsoMesh = new THREE.Mesh(geos.torso, outfitMat)
-  torsoPivot.add(torsoMesh)
-
-  const collarMesh = new THREE.Mesh(geos.collar, mats.collar)
-  collarMesh.position.y = 0.41
-  torsoPivot.add(collarMesh)
-
-  // 背部编织渔篓背包（-Z）
-  const creelGroup = new THREE.Group()
-  creelGroup.position.set(0, 0.11, -0.22)
-  creelGroup.rotation.x = -0.08
-  torsoPivot.add(creelGroup)
-
-  const creelBody = new THREE.Mesh(geos.creelBody, mats.creel)
-  creelBody.scale.set(1.06, 1.0, 0.78)
-  creelGroup.add(creelBody)
-
-  const creelLid = new THREE.Mesh(geos.creelLid, atollMats.darkWood)
-  creelLid.position.y = 0.245
-  creelLid.scale.set(1.06, 1.0, 0.78)
-  creelGroup.add(creelLid)
-
-  const creelStrap = new THREE.Mesh(geos.creelStrap, atollMats.darkWood)
-  creelStrap.position.set(0, 0.15, 0.09)
-  creelStrap.rotation.x = Math.PI * 0.48
-  creelGroup.add(creelStrap)
-
-  // 头部与表情
-  const headPivot = new THREE.Group()
-  headPivot.position.y = 0.56
-  torsoPivot.add(headPivot)
-
-  const headMesh = new THREE.Mesh(geos.head, mats.skin)
-  headPivot.add(headMesh)
-
-  // 后脑头发兜底（任何帽子角度都不秃）
-  const hairCap = new THREE.Mesh(geos.hairCap, mats.hair)
-  hairCap.rotation.x = -0.32
-  hairCap.position.set(0, 0.02, -0.02)
-  headPivot.add(hairCap)
-
-  // 双眼、小鼻与腮红（面朝 +Z）
-  for (const side of [-1, 1]) {
-    const eyeMesh = new THREE.Mesh(geos.eye, mats.eye)
-    eyeMesh.position.set(side * 0.068, 0.012, 0.168)
-    headPivot.add(eyeMesh)
-
-    const cheekMesh = new THREE.Mesh(geos.cheek, mats.cheek)
-    cheekMesh.position.set(side * 0.108, -0.036, 0.145)
-    cheekMesh.scale.set(1.15, 0.72, 0.45)
-    headPivot.add(cheekMesh)
-  }
-  const noseMesh = new THREE.Mesh(geos.nose, mats.skin)
-  noseMesh.position.set(0, -0.015, 0.186)
-  headPivot.add(noseMesh)
-
-  // 帽子容器
-  const hatHolder = new THREE.Group()
-  hatHolder.add(buildHatGroup(angler.hatStyle, shared))
-  headPivot.add(hatHolder)
-
-  // 头顶标签世界坐标标记
+  // 头顶标签世界坐标标记（略高于小 Biu 头顶与帽饰）
   const headAnchorMarker = new THREE.Object3D()
-  headAnchorMarker.position.set(0, 0.46, 0)
-  headPivot.add(headAnchorMarker)
+  headAnchorMarker.position.set(0, 1.18, 0)
+  blobRig.squashGroup.add(headAnchorMarker)
 
-  // 左右手臂枢轴
-  const buildArm = (side: -1 | 1): { pivot: THREE.Group; handTip: THREE.Group } => {
-    const armPivot = new THREE.Group()
-    armPivot.position.set(side * 0.195, 0.345, 0.01)
-
-    const upper = new THREE.Mesh(geos.upperArm, outfitMat)
-    armPivot.add(upper)
-
-    const elbow = new THREE.Group()
-    elbow.position.set(0, -0.18, 0)
-    elbow.rotation.x = ELBOW_PITCH
-    armPivot.add(elbow)
-
-    const lower = new THREE.Mesh(geos.forearm, mats.skin)
-    elbow.add(lower)
-
-    const handTip = new THREE.Group()
-    handTip.position.set(0, -0.175, 0)
-    elbow.add(handTip)
-
-    const handMesh = new THREE.Mesh(geos.hand, mats.skin)
-    handTip.add(handMesh)
-
-    return { pivot: armPivot, handTip }
-  }
-
-  const leftArm = buildArm(-1)
-  const rightArm = buildArm(1)
-  torsoPivot.add(leftArm.pivot, rightArm.pivot)
-
-  // 4 节铰接可弯曲钓竿（挂在右手握把处）
+  // 4 节铰接可弯曲钓竿（挂在果冻小 Biu 右侧小鳍枢轴上，向前探向海面）
   const rodBasePivot = new THREE.Group()
-  rodBasePivot.position.set(0, 0.0, 0.02)
-  rightArm.handTip.add(rodBasePivot)
+  rodBasePivot.position.set(0.07, -0.02, 0.12)
+  rodBasePivot.scale.setScalar(ROD_MOUNT_SCALE)
+  blobRig.rightArmPivot.add(rodBasePivot)
 
   const gripMesh = new THREE.Mesh(geos.rodGrip, mats.cork)
   rodBasePivot.add(gripMesh)
@@ -1128,12 +699,12 @@ function createAnglerRig(
   rodTipMarker.position.set(0, 0.445, 0)
   rodSeg3Pivot.add(rodTipMarker)
 
-  // 开启角色与钓竿投影
-  setShadowFlags(characterPivot, true, true)
+  // 开启钓竿投影
+  setShadowFlags(rodBasePivot, true, true)
 
   // 透明点击拾取球（挂在 characterPivot 上，不投射阴影）
   const hitMesh = new THREE.Mesh(geos.hitSphere, mats.hit)
-  hitMesh.position.set(0, 0.52, 0.04)
+  hitMesh.position.set(0, 0.62, 0.04)
   hitMesh.castShadow = false
   hitMesh.receiveShadow = false
   characterPivot.add(hitMesh)
@@ -1274,13 +845,7 @@ function createAnglerRig(
     root,
     seatPropHolder,
     characterPivot,
-    torsoPivot,
-    headPivot,
-    hatHolder,
-    leftArmPivot: leftArm.pivot,
-    rightArmPivot: rightArm.pivot,
-    leftLegPivot,
-    rightLegPivot,
+    blobRig,
     rodBasePivot,
     rodSeg1Pivot,
     rodSeg2Pivot,
@@ -1304,7 +869,6 @@ function createAnglerRig(
     linePosAttr,
     linePositions,
     lineMat,
-    outfitMat,
     screenAnchor,
     pickInfo,
   }
@@ -1316,7 +880,7 @@ function disposeAnglerRig(rig: AnglerRig): void {
   rig.rippleMat.dispose()
   rig.legendaryRingMat.dispose()
   rig.searchMoteMat.dispose()
-  rig.outfitMat.dispose()
+  rig.blobRig.bodyMat.dispose()
 }
 
 // ============================================================================
@@ -1393,18 +957,18 @@ export function createIslandAnglerSystem(mats: AtollMaterialLibrary): IslandAngl
           existing.note = angler.note
           existing.targetFishRarity = angler.targetFishRarity
 
-          // 更新服装颜色（无重新分配）
+          // 更新果冻小 Biu 极光主题色与自发光（无重新分配）
           const nextHex = resolveOutfitHex(angler.outfitColor, seatIndex)
           if (existing.outfitColor !== nextHex) {
             existing.outfitColor = nextHex
-            existing.outfitMat.color.set(nextHex)
+            existing.blobRig.bodyMat.color.set(nextHex)
+            existing.blobRig.bodyMat.emissive.copy(existing.blobRig.bodyMat.color).multiplyScalar(0.22)
           }
 
-          // 若帽子款式改变则原地替换帽饰子组
+          // 若帽子款式改变则原地热切换小 Biu 配饰帽
           if (existing.hatStyle !== angler.hatStyle) {
             existing.hatStyle = angler.hatStyle
-            existing.hatHolder.clear()
-            existing.hatHolder.add(buildHatGroup(angler.hatStyle, shared))
+            populateBiuBlobHat(existing.blobRig.hatMount, angler.hatStyle, mats)
           }
 
           // 若席位类型变化则替换坐具道具
@@ -1497,22 +1061,26 @@ export function createIslandAnglerSystem(mats: AtollMaterialLibrary): IslandAngl
         rig.root.rotation.set(0, rig.facingYaw, 0)
       }
 
-      // 3. 5 阶段演出姿态参数计算
-      let torsoPitch = 0
-      let torsoRoll = 0
-      let headPitch = 0
-      let headYaw = 0
-      let rightArmPitch = -0.38
-      let rightArmRoll = -0.1
-      let leftArmPitch = -0.25
-      let leftArmRoll = 0.14
-      let leftLegKick = 0
-      let rightLegKick = 0
+      // 3. 5 阶段果冻小 Biu Q 弹演出姿态参数计算（零分配）
+      updateBiuBlobBlink(rig.blobRig, time)
+
+      let squashX = 1
+      let squashY = 1
+      let squashZ = 1
+      let squashBounceY = 0
+      let squashPitch = 0
+      let squashYaw = 0
+      let squashRoll = 0
+      let rightArmPitch = -0.22
+      let rightArmRoll = -0.08
+      let leftArmPitch = -0.14
+      let leftArmRoll = 0.12
       let targetRodAngle = 0.9
       let rodBaseRoll = 0
       let rodBend = 0.08
       let lineSag = 0.24
       let lineBuzz = 0
+      let bodyEmissiveIntensity = 0.65
 
       // 浮标默认位于投竿水域点
       let bobX = rig.castX
@@ -1529,18 +1097,19 @@ export function createIslandAnglerSystem(mats: AtollMaterialLibrary): IslandAngl
       const breathe = Math.sin(time * 2.1 + ph)
 
       if (rig.phase === 'idle' || rig.phase === 'needs_setup') {
-        // 悠闲坐姿呼吸、轻轻晃腿、平和守竿
-        torsoPitch = 0.04 + breathe * 0.025
-        torsoRoll = Math.sin(time * 0.9 + ph) * 0.025
-        headPitch = 0.08 + breathe * 0.03
-        headYaw =
+        // 软萌果冻轻呼吸挤压 + 左右轻晃 + 平和守竿
+        const b = Math.sin(time * 2.2 + ph) * 0.048
+        squashX = 1 + b
+        squashY = 1 - b
+        squashZ = 1 + b
+        squashPitch = 0.03 + breathe * 0.02
+        squashRoll = Math.sin(time * 1.1 + ph) * 0.055
+        squashYaw =
           rig.phase === 'needs_setup'
-            ? Math.sin(time * 1.15 + ph) * 0.34
-            : Math.sin(time * 0.72 + ph) * 0.22
-        rightArmPitch = -0.36 + breathe * 0.03
-        leftArmPitch = -0.18 - breathe * 0.02
-        leftLegKick = Math.sin(time * 2.3 + ph) * 0.16
-        rightLegKick = Math.sin(time * 2.3 + ph + Math.PI) * 0.16
+            ? Math.sin(time * 1.3 + ph) * 0.3
+            : Math.sin(time * 0.72 + ph) * 0.16
+        rightArmPitch = -0.22 + breathe * 0.035
+        leftArmPitch = -0.1 - breathe * 0.03
         targetRodAngle = 0.92 + breathe * 0.035
         rodBend = 0.09 + breathe * 0.025
         bobY = 0.04 + Math.sin(time * 2.4 + ph) * 0.018
@@ -1550,7 +1119,7 @@ export function createIslandAnglerSystem(mats: AtollMaterialLibrary): IslandAngl
         rig.lineMat.color.setHex(0xe2f4ff)
         rig.rippleMat.color.setHex(0xe8ffff)
       } else if (rig.phase === 'casting') {
-        // 活力甩竿循环：后拉蓄力 -> 挥竿猛甩 -> 抛物线落水 -> 激起水花涟漪
+        // Q 弹果冻甩竿循环：压扁蓄力 -> 纵身拉高挥竿猛甩 -> 抛物线落水激起水花 -> 弹性回稳
         const prevCycle = Math.floor(rig.castTimer / CAST_CYCLE_SEC)
         rig.castTimer += stepDt
         const nextCycle = Math.floor(rig.castTimer / CAST_CYCLE_SEC)
@@ -1560,42 +1129,52 @@ export function createIslandAnglerSystem(mats: AtollMaterialLibrary): IslandAngl
         const u = (rig.castTimer % CAST_CYCLE_SEC) / CAST_CYCLE_SEC
 
         if (u < CAST_RELEASE_U) {
-          // 蓄力后仰
+          // 蓄力压扁后仰
           const k = smoothstep(0, CAST_RELEASE_U, u)
-          torsoPitch = lerp(0.05, -0.24, k)
-          headPitch = lerp(0.06, -0.14, k)
-          rightArmPitch = lerp(-0.35, -2.05, k)
-          leftArmPitch = lerp(-0.2, -0.68, k)
+          squashX = lerp(1.0, 1.22, k)
+          squashY = lerp(1.0, 0.72, k)
+          squashZ = lerp(1.0, 1.2, k)
+          squashPitch = lerp(0.03, -0.22, k)
+          rightArmPitch = lerp(-0.22, -1.65, k)
+          leftArmPitch = lerp(-0.12, -0.78, k)
+          leftArmRoll = lerp(0.12, 0.42, k)
           targetRodAngle = lerp(0.84, -0.52, k)
           rodBend = lerp(0.08, -0.22, k)
           bobberInFlight = true
           flightU = 0
           lineSag = 0.06
         } else if (u < CAST_PLOP_U) {
-          // 挥臂前甩，浮标沿抛物线飞向水面
+          // 纵身弹起拉长，挥臂前甩，浮标沿抛物线飞向水面
           const k = smoothstep(CAST_RELEASE_U, CAST_PLOP_U, u)
-          torsoPitch = lerp(-0.24, 0.24, k)
-          headPitch = lerp(-0.14, 0.16, k)
-          rightArmPitch = lerp(-2.05, -0.42, k)
-          leftArmPitch = lerp(-0.68, -0.18, k)
+          const stretchPeak = Math.sin(k * Math.PI)
+          squashX = lerp(1.22, 0.88, k) - stretchPeak * 0.08
+          squashY = lerp(0.72, 1.26, k) + stretchPeak * 0.12
+          squashZ = lerp(1.2, 0.88, k) - stretchPeak * 0.08
+          squashBounceY = stretchPeak * 0.14
+          squashPitch = lerp(-0.22, 0.22, k)
+          rightArmPitch = lerp(-1.65, -0.28, k)
+          leftArmPitch = lerp(-0.78, -0.14, k)
+          leftArmRoll = lerp(0.42, 0.16, k)
           targetRodAngle = lerp(-0.52, 1.14, k)
-          rodBend = Math.sin(k * Math.PI) * 0.36 + 0.08
+          rodBend = stretchPeak * 0.36 + 0.08
           bobberInFlight = true
           flightU = k
           lineSag = 0.08
         } else {
-          // 落水瞬间触发水花回调，随后回稳轻晃
+          // 落水瞬间触发水花回调，果冻身躯带阻尼弹跳回稳
           if (!rig.castSplashedInCycle) {
             rig.castSplashedInCycle = true
             rig.rippleTimer = 0
             onCastSplash?.(rig.castX, rig.castZ, false)
           }
-          const settle = smoothstep(CAST_PLOP_U, 0.72, u)
-          const postBounce = Math.exp(-(u - CAST_PLOP_U) * 7) * Math.sin((u - CAST_PLOP_U) * 32)
-          torsoPitch = lerp(0.24, 0.08, settle)
-          headPitch = lerp(0.16, 0.1, settle)
-          rightArmPitch = lerp(-0.42, -0.36, settle)
-          leftArmPitch = lerp(-0.18, -0.22, settle)
+          const settle = smoothstep(CAST_PLOP_U, 0.74, u)
+          const postBounce = Math.exp(-(u - CAST_PLOP_U) * 7.2) * Math.sin((u - CAST_PLOP_U) * 32)
+          squashX = lerp(0.88, 1.0, settle) - postBounce * 0.12
+          squashY = lerp(1.26, 1.0, settle) + postBounce * 0.15
+          squashZ = lerp(0.88, 1.0, settle) - postBounce * 0.12
+          squashPitch = lerp(0.22, 0.06, settle)
+          rightArmPitch = lerp(-0.28, -0.22, settle)
+          leftArmPitch = lerp(-0.14, -0.14, settle)
           targetRodAngle = lerp(1.14, 0.86, settle)
           rodBend = 0.14 + postBounce * 0.12
           bobY = 0.04 + postBounce * 0.06
@@ -1604,22 +1183,21 @@ export function createIslandAnglerSystem(mats: AtollMaterialLibrary): IslandAngl
           rippleBaseAlpha = 0.65
           lineSag = lerp(0.12, 0.22, settle)
         }
-        leftLegKick = Math.sin(time * 3.1 + ph) * 0.1
-        rightLegKick = -leftLegKick
         rig.lineMat.color.setHex(0xe8f9ff)
         rig.rippleMat.color.setHex(0xffffff)
       } else if (rig.phase === 'searching') {
-        // 专注前倾 + 周期性轻抖竿尖诱鱼 + 水面青翠微光上升粒子
+        // 好奇专注前倾 + 轻柔律动果冻上下点弹 + 周期性轻抖竿尖诱鱼 + 水面青翠微光粒子
         const jigWave = Math.max(0, Math.sin(time * 2.8 + ph))
         const jig = jigWave * jigWave * jigWave * jigWave
-        torsoPitch = 0.18 + Math.sin(time * 2.4 + ph) * 0.028 - jig * 0.04
-        torsoRoll = Math.sin(time * 1.4 + ph) * 0.02
-        headPitch = 0.16 + Math.sin(time * 2.0 + ph) * 0.03
-        headYaw = Math.sin(time * 1.1 + ph) * 0.08
-        rightArmPitch = -0.44 - jig * 0.24
-        leftArmPitch = -0.34 - jig * 0.08
-        leftLegKick = Math.sin(time * 1.8 + ph) * 0.06
-        rightLegKick = -leftLegKick
+        const curio = Math.sin(time * 3.4 + ph) * 0.05 + jig * 0.065
+        squashX = 1 - curio * 0.72
+        squashY = 1 + curio
+        squashZ = 1 - curio * 0.72
+        squashPitch = 0.16 + Math.sin(time * 2.4 + ph) * 0.025 - jig * 0.04
+        squashRoll = Math.sin(time * 1.6 + ph) * 0.045
+        squashYaw = Math.sin(time * 1.2 + ph) * 0.1
+        rightArmPitch = -0.32 - jig * 0.26
+        leftArmPitch = -0.24 - jig * 0.1
         targetRodAngle = 0.78 - jig * 0.14
         rodBend = 0.22 + jig * 0.18 + Math.sin(time * 3.6 + ph) * 0.03
         bobY = 0.04 + Math.sin(time * 3.8 + ph) * 0.022 + jig * 0.025
@@ -1632,7 +1210,7 @@ export function createIslandAnglerSystem(mats: AtollMaterialLibrary): IslandAngl
         rig.lineMat.color.setHex(0x8ff7ef)
         rig.rippleMat.color.setHex(0x7efce8)
       } else if (rig.phase === 'biting') {
-        // 戏剧化大鱼咬钩搏斗：钓竿拉出超大满月弯弧 + 角色后仰发力 + 浮标剧烈拉扯水花！
+        // 戏剧化大鱼咬钩果冻搏斗：果冻大幅后仰 + 高频 Q 弹剧烈拉伸挤压 + 4 节钓竿满弓 + 浮标狂扯！
         if (!rig.biteEntrySplashed) {
           rig.biteEntrySplashed = true
           rig.rippleTimer = 0
@@ -1640,16 +1218,22 @@ export function createIslandAnglerSystem(mats: AtollMaterialLibrary): IslandAngl
         }
         const tug = Math.sin(time * 7.6 + ph)
         const fastFight = Math.sin(time * 14 + ph)
-        torsoPitch = -0.28 - tug * 0.1
-        torsoRoll = Math.sin(time * 5.2 + ph) * 0.09
-        headPitch = -0.06 - tug * 0.06
-        headYaw = Math.sin(time * 6.5 + ph) * 0.12
-        rightArmPitch = -0.88 - tug * 0.18
-        rightArmRoll = -0.14 + Math.sin(time * 6.0 + ph) * 0.08
-        leftArmPitch = -0.78 - tug * 0.16
-        leftArmRoll = 0.22
-        leftLegKick = -0.18 + tug * 0.06
-        rightLegKick = -0.18 - tug * 0.06
+        const jellyPulse = 0.14 * fastFight
+        squashX = 1 - jellyPulse * 0.85
+        squashY = 1 + jellyPulse
+        squashZ = 1 - jellyPulse * 0.85
+        squashPitch = -0.26 - tug * 0.08
+        squashRoll = Math.sin(time * 5.8 + ph) * 0.11
+        squashYaw = Math.sin(time * 6.5 + ph) * 0.12
+        if (isLegendary) {
+          // 传说鱼王：额外欢快果冻弹跳 + 珠光能量闪耀
+          squashBounceY = Math.abs(Math.sin(time * 8.5 + ph)) * 0.16
+          bodyEmissiveIntensity = 0.92 + Math.sin(time * 10 + ph) * 0.22
+        }
+        rightArmPitch = -0.68 - tug * 0.18
+        rightArmRoll = -0.14 + Math.sin(time * 6.0 + ph) * 0.12
+        leftArmPitch = -0.62 - tug * 0.22
+        leftArmRoll = 0.32 + Math.cos(time * 7.0 + ph) * 0.14
         // 抬高竿柄，配合极大弯曲度形成醒目满弓曲线
         targetRodAngle = 0.36 + tug * 0.09
         rodBaseRoll = Math.sin(time * 8.4 + ph) * 0.07
@@ -1668,16 +1252,18 @@ export function createIslandAnglerSystem(mats: AtollMaterialLibrary): IslandAngl
         rig.lineMat.color.setHex(isLegendary ? 0xfde047 : 0xffffff)
         rig.rippleMat.color.setHex(isLegendary ? 0xfcd34d : 0xdffeff)
       } else {
-        // 'resting'：鱼篓满标或暂停歇息 —— 钓竿安全向后斜靠肩头，人物轻松摇晃
-        torsoPitch = -0.14 + breathe * 0.025
-        torsoRoll = Math.sin(time * 1.05 + ph) * 0.065
-        headPitch = -0.08 + Math.sin(time * 1.15 + ph) * 0.04
-        headYaw = Math.sin(time * 0.65 + ph) * 0.28
-        rightArmPitch = -0.18 + breathe * 0.02
+        // 'resting'：鱼篓满标或暂停歇息 —— 软糯扁胖果冻薄饼放松歇息 + 钓竿安全后靠
+        const chill = Math.sin(time * 1.35 + ph) * 0.025
+        squashX = 1.12 + chill
+        squashY = 0.84 - chill
+        squashZ = 1.12 + chill
+        squashPitch = -0.08 + breathe * 0.02
+        squashRoll = Math.sin(time * 1.05 + ph) * 0.075
+        squashYaw = Math.sin(time * 0.65 + ph) * 0.22
+        rightArmPitch = -0.08 + breathe * 0.02
         rightArmRoll = -0.22
-        leftArmPitch = -0.12
-        leftLegKick = Math.sin(time * 1.45 + ph) * 0.12
-        rightLegKick = Math.sin(time * 1.45 + ph + 2.2) * 0.12
+        leftArmPitch = 0.04
+        leftArmRoll = 0.26
         targetRodAngle = -0.48 + breathe * 0.02
         rodBaseRoll = -0.3
         rodBend = 0.05
@@ -1693,17 +1279,16 @@ export function createIslandAnglerSystem(mats: AtollMaterialLibrary): IslandAngl
         rig.rippleMat.color.setHex(0xd8f0f8)
       }
 
-      // 4. 应用关节旋转与 4 节钓竿渐进弧形弯曲
-      rig.torsoPivot.rotation.set(torsoPitch, 0, torsoRoll)
-      rig.torsoPivot.scale.y = 1 + breathe * 0.018
-      rig.headPivot.rotation.set(headPitch, headYaw, -torsoRoll * 0.45)
-      rig.rightArmPivot.rotation.set(rightArmPitch, 0, rightArmRoll)
-      rig.leftArmPivot.rotation.set(leftArmPitch, 0, leftArmRoll)
-      rig.leftLegPivot.rotation.x = leftLegKick
-      rig.rightLegPivot.rotation.x = rightLegKick
+      // 4. 应用果冻小 Biu 弹性缩放、身体姿态、小鳍与 4 节钓竿渐进弧形弯曲
+      rig.blobRig.bodyMat.emissiveIntensity = bodyEmissiveIntensity
+      rig.blobRig.squashGroup.scale.set(squashX, squashY, squashZ)
+      rig.blobRig.squashGroup.position.y = squashBounceY
+      rig.blobRig.squashGroup.rotation.set(squashPitch, squashYaw, squashRoll)
+      rig.blobRig.rightArmPivot.rotation.set(rightArmPitch, 0, rightArmRoll)
+      rig.blobRig.leftArmPivot.rotation.set(leftArmPitch, 0, leftArmRoll)
 
-      // 精确抵消躯干与手臂俯仰角，使钓竿始终对齐期望的世界仰角
-      const rodBasePitch = targetRodAngle - (torsoPitch + rightArmPitch + ELBOW_PITCH)
+      // 精确抵消果冻倾角与小鳍俯仰角，使钓竿始终对齐期望的世界仰角
+      const rodBasePitch = targetRodAngle - (squashPitch + rightArmPitch)
       rig.rodBasePivot.rotation.set(rodBasePitch, 0, rodBaseRoll)
       rig.rodSeg1Pivot.rotation.x = rodBend * 0.24
       rig.rodSeg2Pivot.rotation.x = rodBend * 0.48

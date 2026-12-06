@@ -135,7 +135,7 @@ function samplePondCrownWeight(x: number, z: number, islands: readonly IslandPla
     if (distSq >= limit * limit) continue
     const w = 1 - Math.sqrt(distSq) / limit
     const w2 = w * w
-    if (isl.kind === 'pond') {
+    if (isl.kind !== 'slot') {
       if (w2 > pondWeight) pondWeight = w2
     } else if (w2 > slotWeight) {
       slotWeight = w2

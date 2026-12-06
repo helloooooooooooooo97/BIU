@@ -22,9 +22,11 @@ import type {
   PondRuntimeStats,
 } from '../shared/types.ts'
 import {
+  BIU_TOWN_DISTRICTS,
   WORLD_MOODS,
   buildIslandPlacements,
   type IslandPlacement,
+  type TownDistrictSpec,
   type WorldMood,
 } from './atoll-layout.ts'
 import {
@@ -53,6 +55,7 @@ import {
   buildIslandGroup,
   type AnimatedIslandHandle,
 } from './world-islands.ts'
+import { buildTownDistrictIsland } from './world-landmarks.ts'
 import {
   createIslandAnglerSystem,
   type AnglerIslandAnchor,
@@ -65,8 +68,12 @@ import {
   type IslandDecorSystem,
 } from './world-decor.ts'
 
+export type TownCameraZone = 'overview' | 'ponds' | 'landmarks' | 'construction'
+
 export interface Atoll3DViewHandle {
   flyToPond: (pondId: string, closeUp?: boolean) => void
+  flyToDistrict: (districtId: string) => void
+  flyToZone: (zone: TownCameraZone) => void
   flyToOverview: () => void
   triggerSplash: (pondId: string, gold?: boolean) => void
 }
@@ -76,10 +83,12 @@ export interface Atoll3DViewProps {
   fish: readonly FishRecordView[]
   pondStats: Record<string, PondRuntimeStats>
   activePondId: string
+  selectedDistrictId?: string | null
   mood: WorldMood
   decorateMode?: boolean
   selectedDecorSlotId?: string | null
   onSelectPond: (pondId: string) => void
+  onSelectDistrict?: (district: TownDistrictSpec) => void
   onClickBuildPlot: (pos: PondMapPos) => void
   onSelectDecorSlot?: (pondId: string, slotId: string) => void
   onClickAngler?: (info: AnglerPickInfo) => void
@@ -91,12 +100,12 @@ const DEG2RAD = Math.PI / 180
 const MIN_POLAR = 24 * DEG2RAD
 const MAX_POLAR = 68 * DEG2RAD
 const MIN_DISTANCE = 14
-const MAX_DISTANCE = 88
-const MAX_PAN_RADIUS = 68
+const MAX_DISTANCE = 112
+const MAX_PAN_RADIUS = 72
 
-const HERO_DISTANCE = 48
-const HERO_POLAR = 47 * DEG2RAD
-const HERO_AZIMUTH = 0.55
+const HERO_DISTANCE = 62
+const HERO_POLAR = 49 * DEG2RAD
+const HERO_AZIMUTH = 0.42
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v
@@ -175,7 +184,7 @@ function findSafeBoatSpawn(islands: readonly IslandPlacement[]): [number, number
 
 interface ProjectedPin {
   id: string
-  kind: 'pond' | 'slot'
+  kind: 'pond' | 'slot' | 'landmark' | 'construction'
   x: number
   y: number
   visible: boolean
@@ -223,10 +232,12 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       fish,
       pondStats,
       activePondId,
+      selectedDistrictId = null,
       mood,
       decorateMode = false,
       selectedDecorSlotId = null,
       onSelectPond,
+      onSelectDistrict,
       onClickBuildPlot,
       onSelectDecorSlot,
       onClickAngler,
@@ -272,6 +283,12 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       return m
     }, [fish])
 
+    const districtById = useMemo(() => {
+      const m = new Map<string, TownDistrictSpec>()
+      for (const d of BIU_TOWN_DISTRICTS) m.set(d.id, d)
+      return m
+    }, [])
+
     // 实时同步给渲染循环的轻量 Ref，避免重建 WebGL 上下文
     const latestRef = useRef({
       ponds,
@@ -279,10 +296,12 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       pondStats,
       hookedByPond,
       activePondId,
+      selectedDistrictId,
       mood,
       decorateMode,
       selectedDecorSlotId,
       onSelectPond,
+      onSelectDistrict,
       onClickBuildPlot,
       onSelectDecorSlot,
       onClickAngler,
@@ -295,10 +314,12 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       pondStats,
       hookedByPond,
       activePondId,
+      selectedDistrictId,
       mood,
       decorateMode,
       selectedDecorSlotId,
       onSelectPond,
+      onSelectDistrict,
       onClickBuildPlot,
       onSelectDecorSlot,
       onClickAngler,
@@ -427,29 +448,50 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
           eng.distanceGoal = closeUp ? 21.5 : 27
           eng.polarGoal = (closeUp ? 41 : 44) * DEG2RAD
         },
+        flyToDistrict(districtId: string) {
+          const eng = engineRef.current
+          if (!eng) return
+          const target = BIU_TOWN_DISTRICTS.find((d) => d.id === districtId)
+          if (!target) return
+          eng.camTargetGoal.set(
+            clamp(target.x, -MAX_PAN_RADIUS, MAX_PAN_RADIUS),
+            1.0,
+            clamp(target.z, -MAX_PAN_RADIUS, MAX_PAN_RADIUS),
+          )
+          eng.distanceGoal = 27
+          eng.polarGoal = 44 * DEG2RAD
+        },
+        flyToZone(zone: TownCameraZone) {
+          const eng = engineRef.current
+          if (!eng) return
+          if (zone === 'overview') {
+            eng.camTargetGoal.set(0, 0.7, -2)
+            eng.distanceGoal = 82
+            eng.polarGoal = 51 * DEG2RAD
+            eng.azimuthGoal = 0.32
+          } else if (zone === 'ponds') {
+            eng.camTargetGoal.set(0, 0.75, 0)
+            eng.distanceGoal = 48
+            eng.polarGoal = 47 * DEG2RAD
+            eng.azimuthGoal = 0.52
+          } else if (zone === 'landmarks') {
+            eng.camTargetGoal.set(0, 0.9, -24)
+            eng.distanceGoal = 52
+            eng.polarGoal = 46 * DEG2RAD
+            eng.azimuthGoal = 0.25
+          } else {
+            eng.camTargetGoal.set(18, 0.8, 16)
+            eng.distanceGoal = 52
+            eng.polarGoal = 46 * DEG2RAD
+            eng.azimuthGoal = 0.65
+          }
+        },
         flyToOverview() {
           const eng = engineRef.current
           if (!eng) return
-          const pondIslands = latestRef.current.islands.filter(
-            (i) => i.kind === 'pond',
-          )
-          let cx = 0
-          let cz = 0
-          if (pondIslands.length > 0) {
-            for (const isl of pondIslands) {
-              cx += isl.x
-              cz += isl.z
-            }
-            cx /= pondIslands.length
-            cz /= pondIslands.length
-          }
-          eng.camTargetGoal.set(
-            clamp(cx, -MAX_PAN_RADIUS, MAX_PAN_RADIUS),
-            0.65,
-            clamp(cz, -MAX_PAN_RADIUS, MAX_PAN_RADIUS),
-          )
-          eng.distanceGoal = 56
-          eng.polarGoal = 52 * DEG2RAD
+          eng.camTargetGoal.set(0, 0.7, -2)
+          eng.distanceGoal = 82
+          eng.polarGoal = 51 * DEG2RAD
         },
         triggerSplash(pondId: string, gold = false) {
           const eng = engineRef.current
@@ -564,7 +606,10 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
 
       const islandHandles: AnimatedIslandHandle[] = []
       for (const isl of initIslands) {
-        const handle = buildIslandGroup(isl, initIslands, mats)
+        const handle =
+          isl.kind === 'landmark' || isl.kind === 'construction'
+            ? buildTownDistrictIsland(isl, initIslands, mats)
+            : buildIslandGroup(isl, initIslands, mats)
         islandsRoot.add(handle.group)
         islandHandles.push(handle)
       }
@@ -803,11 +848,14 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
             }
           }
 
-          // 3. 拾取岛屿或空沙洲
+          // 3. 拾取岛屿、小镇地标、装修中施工岛或空沙洲
           const hit = pickIslandAtClient(e.clientX, e.clientY)
           if (hit) {
             if (hit.kind === 'pond') {
               latestRef.current.onSelectPond(hit.id)
+            } else if (hit.kind === 'landmark' || hit.kind === 'construction') {
+              const dist = BIU_TOWN_DISTRICTS.find((d) => d.id === hit.id)
+              if (dist) latestRef.current.onSelectDistrict?.(dist)
             } else {
               latestRef.current.onClickBuildPlot({
                 gx: hit.placement.gx,
@@ -1026,8 +1074,12 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
             list && list.some((f) => f.rarity === 'legendary'),
           )
           const st = h.kind === 'pond' ? cur.pondStats[h.id] : undefined
+          const isSelectedIsland =
+            h.kind === 'pond'
+              ? h.id === cur.activePondId && !cur.selectedDistrictId
+              : h.id === cur.selectedDistrictId
           h.update(elapsed, dt, {
-            selected: h.id === cur.activePondId,
+            selected: isSelectedIsland,
             hovered: h.id === hoveredIdRef.current,
             lanternIntensity: moodSpec.lanternIntensity,
             hookedCount: list?.length ?? 0,
@@ -1199,7 +1251,10 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       }
       eng.islandHandles = []
       for (const isl of islands) {
-        const handle = buildIslandGroup(isl, islands, eng.mats)
+        const handle =
+          isl.kind === 'landmark' || isl.kind === 'construction'
+            ? buildTownDistrictIsland(isl, islands, eng.mats)
+            : buildIslandGroup(isl, islands, eng.mats)
         eng.islandsRoot.add(handle.group)
         eng.islandHandles.push(handle)
       }
@@ -1260,6 +1315,34 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
                 >
                   <span className="ap3-slot-plus">＋</span>
                   <span className="ap3-slot-label">开凿新池塘</span>
+                </button>
+              )
+            }
+
+            if (isl.kind === 'landmark' || isl.kind === 'construction') {
+              const dist = districtById.get(isl.id)
+              if (!dist) return null
+              const isSel = selectedDistrictId === dist.id
+              return (
+                <button
+                  key={isl.id}
+                  type="button"
+                  ref={(el) => {
+                    if (el) pinElsRef.current.set(isl.id, el)
+                    else pinElsRef.current.delete(isl.id)
+                  }}
+                  className={`ap3-world-tag ${dist.kind === 'construction' ? 'is-construction' : 'is-landmark'}${isSel ? ' is-selected' : ''}`}
+                  style={{ opacity: 0, pointerEvents: 'none' }}
+                  onClick={() => onSelectDistrict?.(dist)}
+                  title={`${dist.name} · ${dist.tagline}`}
+                >
+                  <span>{dist.kind === 'construction' ? '🚧' : dist.emoji}</span>
+                  <span className="ap3-pin-name">{dist.name}</span>
+                  {dist.kind === 'construction' ? (
+                    <span className="ap3-pin-wip">装修中 {dist.progress}%</span>
+                  ) : (
+                    <span className="ap3-pin-open">已开业</span>
+                  )}
                 </button>
               )
             }

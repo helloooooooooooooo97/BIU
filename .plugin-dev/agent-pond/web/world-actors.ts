@@ -9,6 +9,7 @@ import * as THREE from 'three'
 import { hashUnit, type IslandPlacement } from './atoll-layout'
 import { sampleTerrainHeight } from './ocean-terrain'
 import type { AtollMaterialLibrary } from './pbr-textures'
+import { createBiuBlobCharacter, updateBiuBlobBlink } from './world-biu-blob'
 
 export interface BoatActor {
   group: THREE.Group
@@ -258,6 +259,17 @@ export function createBoatActor(
   wheel.position.set(0, 0.35, 0.11)
   wheel.rotation.x = 0.45
   body.add(wheel)
+
+  // 迷你发光薄荷青「船长小 Biu」坐镇驾驶台后方面朝船首领航
+  const captainBlob = createBiuBlobCharacter({
+    color: '#26d09c',
+    hat: 'captain',
+    mats,
+    scale: 0.68,
+    seed: 7,
+  })
+  captainBlob.root.position.set(0, 0.22, -0.19)
+  body.add(captainBlob.root)
 
   // 船首暖光小航灯
   const bowLamp = new THREE.Mesh(new THREE.SphereGeometry(0.052, 10, 8), mats.lanternGlow)
@@ -529,6 +541,31 @@ export function createBoatActor(
 
       outboardPivot.rotation.y = smoothTurn * 0.42
       propGroup.rotation.z += (3.5 + Math.abs(speed) * 7.2) * step
+
+      // 船长小 Biu：周期性可爱眨眼 + 随航速律动的 Q 弹果冻微弹跳 + 转弯探身 + 欢快招手
+      updateBiuBlobBlink(captainBlob, time)
+      const captainBounce =
+        Math.sin(time * (3.1 + speedRatio * 5.2)) * (0.024 + speedRatio * 0.056)
+      captainBlob.squashGroup.scale.set(
+        1 - captainBounce * 0.65,
+        1 + captainBounce,
+        1 - captainBounce * 0.65,
+      )
+      captainBlob.squashGroup.position.y = Math.max(0, captainBounce) * 0.35
+      captainBlob.squashGroup.rotation.set(
+        -speedRatio * 0.08 + Math.sin(time * 2.2) * 0.02,
+        -smoothTurn * 0.32,
+        smoothTurn * 0.18,
+      )
+      captainBlob.leftArmPivot.rotation.set(-0.55 - smoothTurn * 0.22, 0, 0.12)
+      const waveCycle = Math.sin(time * 0.85)
+      const waveAmount = waveCycle > 0.62 ? (waveCycle - 0.62) / 0.38 : 0
+      const waveSwing = waveAmount > 0 ? Math.sin(time * 10.5) * 0.42 * waveAmount : 0
+      captainBlob.rightArmPivot.rotation.set(
+        -0.55 + smoothTurn * 0.22 - waveAmount * 0.68,
+        0,
+        -0.12 - waveSwing,
+      )
 
       // 船首珊瑚红三角旗随风速柔和波浪飘动
       const waveFreq = 6.5 + Math.abs(speed) * 2.2
