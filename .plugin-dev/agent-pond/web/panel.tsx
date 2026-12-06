@@ -1,8 +1,8 @@
 /**
- * 灵池垂钓 · 全屏高精 2.5D 热带珊瑚环礁工作台
- * - 100% 全屏 WebGL2 SDF 流体大洋（浅海→深海渐变、Voronoi 日光焦散、呼吸白浪、船尾 V 形浪花尾迹）
- * - 高精 3D 预渲染岛屿与白绿可驾驶小渔船（零低模积木感、核显稳 60fps）
- * - Nowsome 风极简深松绿悬浮胶囊 HUD + 可收起玻璃收菜抽屉（项目立题 + 四键收菜 + 水质进化）
+ * 灵池垂钓 · 全实时 Three.js 3D 热带珊瑚环礁工作台
+ * - 全实时 3D 连续平滑地形 + 水深透明大洋着色器（浅海绿松石、日光焦散、双层海岸泡沫、16 点船尾 V 形浪花尾迹）
+ * - 程序化 PBR 纹理岛屿建筑（渔港小屋、风车工坊、热带船坞、曲干椰林与水下珊瑚花园）+ 可 WASD 驾驶快艇
+ * - Web Audio 程序化海洋声景与垂钓交互音效 + Nowsome 风极简深松绿胶囊 HUD + 完整 BIU 收菜抽屉
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -28,10 +28,11 @@ import {
   revealRecordInWorkbench,
   upsertPondApi,
 } from './api.ts'
-import { AtollWorld, type Camera2D } from './atoll-world.tsx'
+import { WORLD_MOODS, type WorldMood } from './atoll-layout.ts'
+import { Atoll3DView, type Atoll3DViewHandle } from './atoll3d-view.tsx'
 import { DeepDiveModal } from './modals/DeepDiveModal.tsx'
 import { PondModal } from './modals/PondModal.tsx'
-import { OCEAN_MOODS, type WorldMood } from './ocean-shader.ts'
+import { createPondAudioEngine, type PondAudioEngine } from './pond-audio.ts'
 
 type FishTab = 'hooked' | 'kept' | 'released'
 const MOOD_STORAGE_KEY = 'biu.agent-pond.worldMood'
@@ -80,12 +81,38 @@ export function AgentPondPanel() {
 
   const [seedInput, setSeedInput] = useState('')
   const [seedName, setSeedName] = useState('')
+  const [audioMuted, setAudioMuted] = useState(false)
 
-  const cameraTargetRef = useRef<Camera2D>({ panX: 0, panY: 0.4, zoom: 42 })
-  const pondWorldCentersRef = useRef<Map<string, [number, number]>>(new Map())
+  const worldRef = useRef<Atoll3DViewHandle | null>(null)
+  const audioRef = useRef<PondAudioEngine | null>(null)
+  const prevHookedCountsRef = useRef<Map<string, number> | null>(null)
   const cardRefs = useRef<Map<string, HTMLElement>>(new Map())
-  const stateRef = useRef<PondStatePayload | null>(null)
-  stateRef.current = state
+
+  // 初始化 Web Audio 声景与交互音效引擎，并在首次用户交互时解锁
+  useEffect(() => {
+    const engine = createPondAudioEngine()
+    audioRef.current = engine
+    setAudioMuted(engine.isMuted())
+    engine.setMood(mood)
+
+    const unlockOnce = () => {
+      engine.unlock()
+    }
+    window.addEventListener('pointerdown', unlockOnce, { passive: true })
+    window.addEventListener('keydown', unlockOnce, { passive: true })
+
+    return () => {
+      window.removeEventListener('pointerdown', unlockOnce)
+      window.removeEventListener('keydown', unlockOnce)
+      engine.dispose()
+      audioRef.current = null
+    }
+  }, [])
+
+  // 昼夜主题切换时平滑过渡海洋声景
+  useEffect(() => {
+    audioRef.current?.setMood(mood)
+  }, [mood])
 
   const showToast = useCallback((msg: string) => {
     setToast(msg)
@@ -94,31 +121,60 @@ export function AgentPondPanel() {
     }, 3400)
   }, [])
 
-  const flyToPond = useCallback((pondId: string, targetZoom = 56) => {
-    const c = pondWorldCentersRef.current.get(pondId)
-    if (!c) return
-    cameraTargetRef.current = { panX: c[0] + 1.8, panY: c[1] + 0.3, zoom: targetZoom }
+  const flyToPond = useCallback((pondId: string) => {
+    worldRef.current?.flyToPond(pondId)
   }, [])
 
   const flyToOverview = useCallback(() => {
-    cameraTargetRef.current = { panX: 0, panY: 0.4, zoom: 34 }
+    audioRef.current?.play('ui_click')
+    worldRef.current?.flyToOverview()
   }, [])
 
-  const refresh = useCallback(async (bootstrap = false) => {
-    try {
-      const next = await fetchPondState(bootstrap)
-      setState(next)
-      setError(null)
-      setActivePondId((prev) => {
-        if (next.config.ponds.some((p) => p.id === prev)) return prev
-        return next.config.ponds[0]?.id ?? prev
-      })
-    } catch (err) {
-      setError(String(err))
-    } finally {
-      setLoading(false)
+  const syncHookedCountsAndNotifyBite = useCallback((next: PondStatePayload, notifyBite: boolean) => {
+    const nextCounts = new Map<string, number>()
+    const legendaryPonds = new Set<string>()
+    for (const f of next.fish) {
+      if (f.state !== 'hooked' && f.state !== 'diving') continue
+      nextCounts.set(f.pondId, (nextCounts.get(f.pondId) ?? 0) + 1)
+      if (f.rarity === 'legendary') legendaryPonds.add(f.pondId)
     }
+
+    const prevCounts = prevHookedCountsRef.current
+    if (notifyBite && prevCounts) {
+      let playedBite = false
+      for (const [pondId, count] of nextCounts) {
+        const before = prevCounts.get(pondId) ?? 0
+        if (count > before) {
+          if (!playedBite) {
+            audioRef.current?.play('bite')
+            playedBite = true
+          }
+          worldRef.current?.triggerSplash(pondId, legendaryPonds.has(pondId))
+        }
+      }
+    }
+    prevHookedCountsRef.current = nextCounts
   }, [])
+
+  const refresh = useCallback(
+    async (bootstrap = false) => {
+      try {
+        const next = await fetchPondState(bootstrap)
+        syncHookedCountsAndNotifyBite(next, !bootstrap)
+        setState(next)
+        setError(null)
+        setActivePondId((prev) => {
+          if (next.config.ponds.some((p) => p.id === prev)) return prev
+          return next.config.ponds[0]?.id ?? prev
+        })
+      } catch (err) {
+        setError(String(err))
+      } finally {
+        setLoading(false)
+      }
+    },
+    [syncHookedCountsAndNotifyBite],
+  )
 
   useEffect(() => {
     void refresh(true)
@@ -168,31 +224,30 @@ export function AgentPondPanel() {
 
   const handleSelectPond = useCallback(
     (pondId: string) => {
+      audioRef.current?.play('ui_click')
       setActivePondId(pondId)
       setDrawerOpen(true)
-      flyToPond(pondId, 56)
+      flyToPond(pondId)
     },
     [flyToPond],
   )
 
-  const handleSelectFish = useCallback(
-    (pondId: string, fishPath: string) => {
-      setActivePondId(pondId)
-      setSelectedFishPath(fishPath)
-      setDrawerOpen(true)
-      flyToPond(pondId, 66)
-      const hit = stateRef.current?.fish.find((f) => f.path === fishPath)
-      if (hit) {
-        if (hit.state === 'hooked' || hit.state === 'diving') setFishTab('hooked')
-        else if (hit.state === 'kept') setFishTab('kept')
-        else if (hit.state === 'released') setFishTab('released')
-      }
-      requestAnimationFrame(() => {
-        cardRefs.current.get(fishPath)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-      })
-    },
-    [flyToPond],
-  )
+  const handleBoatSpeedChange = useCallback((speed01: number) => {
+    audioRef.current?.setBoatSpeed(speed01)
+  }, [])
+
+  const handleHoverIsland = useCallback((islandId: string | null) => {
+    if (islandId) audioRef.current?.play('hover')
+  }, [])
+
+  const handleToggleMute = useCallback(() => {
+    const engine = audioRef.current
+    if (!engine) return
+    engine.unlock()
+    const nextMuted = engine.toggleMute()
+    setAudioMuted(nextMuted)
+    if (!nextMuted) engine.play('ui_click')
+  }, [])
 
   const handleSaveQuickTopic = async (andCast: boolean) => {
     if (!activePond) return
@@ -226,11 +281,16 @@ export function AgentPondPanel() {
         }
       }
       setState(latestState)
+      syncHookedCountsAndNotifyBite(latestState, false)
       if (andCast) {
+        audioRef.current?.play('cast')
+        worldRef.current?.triggerSplash(activePond.id, false)
         const castRes = await castLineApi({ pondId: activePond.id, manual: true })
         setState(castRes.state)
+        syncHookedCountsAndNotifyBite(castRes.state, false)
         showToast(castRes.message)
       } else {
+        audioRef.current?.play('ui_click')
         showToast(`已立题：${subject.projectName || subject.topic}`)
       }
     } catch (err) {
@@ -243,9 +303,12 @@ export function AgentPondPanel() {
   const handleCast = async (customPrompt?: string, baitId?: string | null) => {
     if (!activePond) return
     setBusyKey('cast')
+    audioRef.current?.play('cast')
+    worldRef.current?.triggerSplash(activePond.id, false)
     try {
       const res = await castLineApi({ pondId: activePond.id, baitId, customPrompt, manual: true })
       setState(res.state)
+      syncHookedCountsAndNotifyBite(res.state, false)
       showToast(res.message)
       if (res.needsSetup) setDrawerOpen(true)
     } catch (err) {
@@ -258,9 +321,11 @@ export function AgentPondPanel() {
   const handleClearHooked = async () => {
     if (!activePond) return
     setBusyKey('clear-hooked')
+    audioRef.current?.play('ui_click')
     try {
       const res = await clearHookedFishApi(activePond.id)
       setState(res.state)
+      syncHookedCountsAndNotifyBite(res.state, false)
       setSelectedFishPath(null)
       showToast(`已清空本池 ${res.cleared} 条待提竿鱼`)
     } catch (err) {
@@ -272,9 +337,11 @@ export function AgentPondPanel() {
 
   const handlePreset = async () => {
     setBusyKey('preset')
+    audioRef.current?.play('ui_click')
     try {
       const res = await applyStarterPresetApi()
       setState(res.state)
+      syncHookedCountsAndNotifyBite(res.state, true)
       showToast(`已向环礁投放 ${res.created.length} 条体验活鱼`)
     } catch (err) {
       showToast(String(err))
@@ -285,14 +352,26 @@ export function AgentPondPanel() {
 
   const handleSavePond = async (payload: Partial<PondConfig> & { templateKey?: PondTemplateKey }) => {
     setBusyKey('save-pond')
+    const isCreating = !payload.id
     try {
       const res = await upsertPondApi(payload)
       setState(res.state)
+      syncHookedCountsAndNotifyBite(res.state, false)
       setActivePondId(res.pond.id)
       setPondModal(null)
       setDrawerOpen(true)
+      if (isCreating) {
+        audioRef.current?.play('dig_pond')
+      } else {
+        audioRef.current?.play('ui_click')
+      }
       showToast(`🏝️ 岛屿池塘「${res.pond.name}」已落成！`)
-      setTimeout(() => flyToPond(res.pond.id, 56), 120)
+      setTimeout(() => {
+        flyToPond(res.pond.id)
+        if (isCreating) {
+          worldRef.current?.triggerSplash(res.pond.id, true)
+        }
+      }, 150)
     } catch (err) {
       showToast(`保存失败：${String(err)}`)
     } finally {
@@ -302,9 +381,11 @@ export function AgentPondPanel() {
 
   const handleDeletePond = async (pondId: string) => {
     setBusyKey('delete-pond')
+    audioRef.current?.play('ui_click')
     try {
       const res = await deletePondApi(pondId)
       setState(res.state)
+      syncHookedCountsAndNotifyBite(res.state, false)
       setActivePondId(res.state.config.ponds[0]?.id ?? '')
       setPondModal(null)
       showToast('已移除池塘岛屿')
@@ -317,9 +398,13 @@ export function AgentPondPanel() {
 
   const handleQuickKeep = async (fish: FishRecordView) => {
     setBusyKey(`keep:${fish.path}`)
+    const isKing = fish.rarity === 'legendary'
+    audioRef.current?.play(isKing ? 'kingfish' : 'keep')
+    worldRef.current?.triggerSplash(fish.pondId, isKing)
     try {
       const res = await actOnFishApi({ fishPath: fish.path, action: 'keep' })
       setState(res.state)
+      syncHookedCountsAndNotifyBite(res.state, false)
       setReleasingPath(null)
       showToast(res.message)
     } catch (err) {
@@ -331,9 +416,12 @@ export function AgentPondPanel() {
 
   const handleQuickRelease = async (fish: FishRecordView, reasonTag: string) => {
     setBusyKey(`release:${fish.path}`)
+    audioRef.current?.play('release')
+    worldRef.current?.triggerSplash(fish.pondId, false)
     try {
       const res = await actOnFishApi({ fishPath: fish.path, action: 'release', reasonTag })
       setState(res.state)
+      syncHookedCountsAndNotifyBite(res.state, false)
       setReleasingPath(null)
       showToast(res.message)
     } catch (err) {
@@ -346,6 +434,8 @@ export function AgentPondPanel() {
   const handleConfirmModalAction = async (opts: { note: string; targetPondId?: string; autoCastDownstream?: boolean }) => {
     if (!actionModal) return
     setBusyKey(`modal:${actionModal.fish.path}`)
+    audioRef.current?.play(actionModal.mode === 'dig_deeper' ? 'cast' : 'keep')
+    worldRef.current?.triggerSplash(actionModal.fish.pondId, false)
     try {
       const res = await actOnFishApi({
         fishPath: actionModal.fish.path,
@@ -355,11 +445,13 @@ export function AgentPondPanel() {
         autoCastDownstream: opts.autoCastDownstream,
       })
       setState(res.state)
+      syncHookedCountsAndNotifyBite(res.state, false)
       setActionModal(null)
       showToast(res.message)
       if (actionModal.mode === 'feed_to_pond' && opts.targetPondId) {
         setActivePondId(opts.targetPondId)
-        flyToPond(opts.targetPondId, 56)
+        flyToPond(opts.targetPondId)
+        worldRef.current?.triggerSplash(opts.targetPondId, false)
       }
     } catch (err) {
       showToast(String(err))
@@ -370,6 +462,7 @@ export function AgentPondPanel() {
 
   const handleExportMd = async (fish: FishRecordView) => {
     setBusyKey(`export:${fish.path}`)
+    audioRef.current?.play('ui_click')
     try {
       const res = await actOnFishApi({ fishPath: fish.path, action: 'export' })
       setState(res.state)
@@ -401,10 +494,14 @@ export function AgentPondPanel() {
       setSeedInput('')
       setSeedName('')
       if (andCast) {
+        audioRef.current?.play('cast')
+        worldRef.current?.triggerSplash(activePond.id, false)
         const castRes = await castLineApi({ pondId: activePond.id, baitId: res.bait.id, manual: true })
         setState(castRes.state)
+        syncHookedCountsAndNotifyBite(castRes.state, false)
         showToast(castRes.message)
       } else {
+        audioRef.current?.play('ui_click')
         showToast(`已挂上鱼饵：${res.bait.name}`)
       }
     } catch (err) {
@@ -427,24 +524,21 @@ export function AgentPondPanel() {
     <div className="ap3-root">
       <style>{WORLD3D_STYLES}</style>
 
-      {/* === 100% 全屏 2.5D 高精 3D 预渲染珊瑚环礁 + WebGL2 SDF 流体大洋 === */}
-      <AtollWorld
+      {/* === 100% 全实时 Three.js 3D 热带珊瑚环礁视口 === */}
+      <Atoll3DView
+        ref={worldRef}
         ponds={ponds}
         fish={state?.fish ?? []}
         pondStats={state?.pondStats ?? {}}
         activePondId={activePondId}
-        selectedFishPath={selectedFishPath}
         mood={mood}
-        cameraTargetRef={cameraTargetRef}
-        pondWorldCentersRef={pondWorldCentersRef}
         onSelectPond={handleSelectPond}
-        onSelectFish={handleSelectFish}
-        onClickBuildPlot={(pos) => setPondModal({ mode: 'create', mapPos: pos })}
-        onClickAngler={(pondId, agentId) => {
-          setActivePondId(pondId)
-          if (agentId) openAgentSession(agentId)
-          else setPondModal({ mode: 'edit' })
+        onClickBuildPlot={(pos) => {
+          audioRef.current?.play('ui_click')
+          setPondModal({ mode: 'create', mapPos: pos })
         }}
+        onBoatSpeedChange={handleBoatSpeedChange}
+        onHoverIsland={handleHoverIsland}
       />
 
       {/* === 顶部左上极简深松绿胶囊 === */}
@@ -453,7 +547,7 @@ export function AgentPondPanel() {
           <span className="ap3-brand-icon">🏝️</span>
           <div>
             <strong>灵池环礁</strong>
-            <small>AGENT ATOLL</small>
+            <small>AGENT ATOLL 3D</small>
           </div>
         </div>
 
@@ -477,7 +571,14 @@ export function AgentPondPanel() {
               </button>
             )
           })}
-          <button type="button" className="ap3-nav-btn is-create" onClick={() => setPondModal({ mode: 'create' })}>
+          <button
+            type="button"
+            className="ap3-nav-btn is-create"
+            onClick={() => {
+              audioRef.current?.play('ui_click')
+              setPondModal({ mode: 'create' })
+            }}
+          >
             ＋ 自建池塘
           </button>
         </div>
@@ -492,6 +593,7 @@ export function AgentPondPanel() {
               type="button"
               className={`ap3-nav-btn${mood === k ? ' is-active' : ''}`}
               onClick={() => {
+                audioRef.current?.play('ui_click')
                 setMood(k)
                 try {
                   window.localStorage.setItem(MOOD_STORAGE_KEY, k)
@@ -500,10 +602,20 @@ export function AgentPondPanel() {
                 }
               }}
             >
-              {OCEAN_MOODS[k].icon} {OCEAN_MOODS[k].label.slice(0, 2)}
+              {WORLD_MOODS[k].emoji} {WORLD_MOODS[k].label.slice(0, 2)}
             </button>
           ))}
         </div>
+
+        <button
+          type="button"
+          className={`ap3-nav-pill ap3-mute-btn${audioMuted ? ' is-muted' : ''}`}
+          onClick={handleToggleMute}
+          title={audioMuted ? '开启海浪与垂钓音效' : '静音'}
+          aria-label={audioMuted ? '取消静音' : '静音'}
+        >
+          {audioMuted ? '🔇' : '🔊'}
+        </button>
 
         {activePond && (
           <button
@@ -511,8 +623,12 @@ export function AgentPondPanel() {
             className={`ap3-cta-pill${needsSetup ? ' is-amber' : activeStats?.isFull ? ' is-warn' : ''}`}
             disabled={busyKey === 'cast'}
             onClick={() => {
-              if (needsSetup) setDrawerOpen(true)
-              else void handleCast()
+              if (needsSetup) {
+                audioRef.current?.play('ui_click')
+                setDrawerOpen(true)
+              } else {
+                void handleCast()
+              }
             }}
           >
             {busyKey === 'cast'
@@ -525,14 +641,21 @@ export function AgentPondPanel() {
           </button>
         )}
 
-        <button type="button" className="ap3-nav-pill ap3-drawer-toggle" onClick={() => setDrawerOpen((v) => !v)}>
+        <button
+          type="button"
+          className="ap3-nav-pill ap3-drawer-toggle"
+          onClick={() => {
+            audioRef.current?.play('ui_click')
+            setDrawerOpen((v) => !v)
+          }}
+        >
           {drawerOpen ? '隐藏抽屉' : '📋 打开收菜抽屉'}
         </button>
       </div>
 
       {/* === 底部中央极简提示胶囊 === */}
       <div className="ap3-hud-bottom">
-        WASD / 方向键驾驶小渔船巡海 · 拖拽漫游大地图 · 滚轮缩放 · 点击空白沙洲开凿新池塘
+        左键拖拽 360° 环视 · 右键 / Shift 平移 · 滚轮缩放 · WASD / 方向键驾驶快艇 · 点击 ＋ 沙洲开凿新池塘
       </div>
 
       {toast && <div className="ap3-toast">{toast}</div>}
@@ -637,13 +760,34 @@ export function AgentPondPanel() {
             )}
 
             <div className="ap3-subtabs">
-              <button type="button" className={`ap3-subtab${fishTab === 'hooked' ? ' is-active' : ''}`} onClick={() => setFishTab('hooked')}>
+              <button
+                type="button"
+                className={`ap3-subtab${fishTab === 'hooked' ? ' is-active' : ''}`}
+                onClick={() => {
+                  audioRef.current?.play('ui_click')
+                  setFishTab('hooked')
+                }}
+              >
                 咬钩待提 <span>{hookedFish.length}</span>
               </button>
-              <button type="button" className={`ap3-subtab${fishTab === 'kept' ? ' is-active' : ''}`} onClick={() => setFishTab('kept')}>
+              <button
+                type="button"
+                className={`ap3-subtab${fishTab === 'kept' ? ' is-active' : ''}`}
+                onClick={() => {
+                  audioRef.current?.play('ui_click')
+                  setFishTab('kept')
+                }}
+              >
                 鱼篓 <span>{keptFish.length}</span>
               </button>
-              <button type="button" className={`ap3-subtab${fishTab === 'released' ? ' is-active' : ''}`} onClick={() => setFishTab('released')}>
+              <button
+                type="button"
+                className={`ap3-subtab${fishTab === 'released' ? ' is-active' : ''}`}
+                onClick={() => {
+                  audioRef.current?.play('ui_click')
+                  setFishTab('released')
+                }}
+              >
                 已放生 <span>{releasedFish.length}</span>
               </button>
               {fishTab === 'hooked' && hookedFish.length > 0 && (
@@ -879,36 +1023,83 @@ const WORLD3D_STYLES = `
   pointer-events: auto;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 5px 11px;
+  gap: 6px;
+  padding: 5px 10px;
   border-radius: 999px;
-  background: rgba(18, 52, 48, 0.86);
+  background: rgba(16, 48, 45, 0.84);
   border: 1px solid rgba(246, 241, 227, 0.28);
   backdrop-filter: blur(8px);
   color: #f7f1e1;
   font-size: 12px;
   cursor: pointer;
-  box-shadow: 0 6px 18px rgba(4, 24, 34, 0.32);
+  box-shadow: 0 6px 18px rgba(4, 24, 34, 0.34);
   white-space: nowrap;
-  transition: border-color .15s, background .15s;
+  will-change: transform;
+  transition: border-color .15s, background .15s, opacity .15s;
 }
-.ap3-world-tag:hover { background: rgba(24, 70, 64, 0.94); border-color: #fde68a; }
-.ap3-world-tag.is-selected { border-color: #fde047; background: rgba(20, 66, 58, 0.94); }
+.ap3-world-tag:hover { background: rgba(22, 68, 62, 0.95); border-color: #fde68a; }
+.ap3-world-tag.is-selected { border-color: #fde047; background: rgba(20, 66, 58, 0.94); box-shadow: 0 0 0 2px rgba(253, 224, 71, 0.22), 0 8px 20px rgba(4, 24, 34, 0.38); }
 .ap3-world-tag.is-setup { border-color: rgba(251, 191, 36, 0.72); }
-.ap3-world-tag.is-plot {
-  padding: 4px 10px;
-  background: rgba(15, 48, 52, 0.78);
-  border-style: dashed;
-  border-color: rgba(255, 255, 255, 0.5);
-  color: #fef3c7;
-  font-size: 11.5px;
+.ap3-pin-name { font-size: 12px; font-weight: 600; color: #fffaf0; }
+.ap3-pin-crown { font-size: 12px; line-height: 1; filter: drop-shadow(0 0 4px rgba(251, 191, 36, 0.7)); }
+.ap3-pin-warn { padding: 1px 6px; border-radius: 999px; background: rgba(245, 158, 11, 0.28); border: 1px solid rgba(251, 191, 36, 0.5); color: #fde68a; font-size: 10px; font-weight: 600; }
+
+/* 空沙洲极简 28×28 '+' 翡翠玻璃圆钮，悬停丝滑展开为 '+ 开凿新池塘'，彻底杜绝杂乱大横幅 */
+.ap3-slot-pin {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 999px;
+  background: rgba(16, 74, 68, 0.78);
+  border: 1px solid rgba(110, 231, 183, 0.65);
+  backdrop-filter: blur(8px);
+  color: #ecfdf5;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 5px 14px rgba(4, 24, 34, 0.3);
+  white-space: nowrap;
+  overflow: hidden;
+  will-change: transform;
+  transition: padding .18s ease, background .18s ease, border-color .18s ease, opacity .15s;
 }
-.ap3-world-tag.is-fish { padding: 3px 8px; background: rgba(11, 33, 42, 0.88); font-size: 11px; gap: 5px; }
-.ap3-fish-num { padding: 0 5px; border-radius: 999px; background: rgba(253, 224, 71, 0.22); color: #fef08a; font-weight: 700; }
+.ap3-slot-plus {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  line-height: 1;
+}
+.ap3-slot-label {
+  max-width: 0;
+  opacity: 0;
+  overflow: hidden;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #fef3c7;
+  transition: max-width .2s ease, opacity .16s ease, margin .18s ease;
+}
+.ap3-slot-pin:hover {
+  padding: 0 11px 0 4px;
+  background: rgba(20, 92, 82, 0.94);
+  border-color: #fde68a;
+}
+.ap3-slot-pin:hover .ap3-slot-label {
+  max-width: 92px;
+  opacity: 1;
+  margin-left: 2px;
+}
+
 .ap3-tag-dot { width: 7px; height: 7px; border-radius: 999px; flex-shrink: 0; }
-.ap3-tag-main { display: flex; flex-direction: column; text-align: left; line-height: 1.15; }
-.ap3-tag-main strong { font-size: 12px; font-weight: 600; }
-.ap3-tag-main small { font-size: 10px; color: #c9ddd6; max-width: 124px; overflow: hidden; text-overflow: ellipsis; }
 .ap3-tag-count { padding: 1px 6px; border-radius: 999px; background: rgba(0, 0, 0, 0.28); font-size: 10.5px; color: #d1fae5; }
 .ap3-tag-count.is-full { background: rgba(245, 158, 11, 0.32); color: #fde68a; }
 
@@ -996,6 +1187,9 @@ const WORLD3D_STYLES = `
 
 .ap3-drawer-toggle { padding: 7px 12px; font-size: 12px; cursor: pointer; }
 .ap3-drawer-toggle:hover { background: rgba(26, 74, 67, 0.94); }
+.ap3-mute-btn { padding: 6px 10px; font-size: 13px; cursor: pointer; line-height: 1; }
+.ap3-mute-btn:hover { background: rgba(26, 74, 67, 0.94); border-color: rgba(253, 224, 71, 0.45); }
+.ap3-mute-btn.is-muted { opacity: 0.72; border-color: rgba(248, 113, 113, 0.42); }
 
 .ap3-hud-bottom {
   position: absolute;
