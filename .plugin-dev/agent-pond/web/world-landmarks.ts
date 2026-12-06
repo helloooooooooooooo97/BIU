@@ -1,7 +1,7 @@
 /**
  * BIU 小岛（BIU Island）小镇核心地标（kind: 'landmark'）与「🚧 装修中」施工岛屿（kind: 'construction'）3D 建模模块
  * 灵感融合 QQ 企鹅小镇 × 《Nowsome: The Atoll》 × 《动物森友会》：
- * - 4 座已开业 BIU 小镇地标：🏛️ BIU 市政厅、🧭 Agent 冒险者公会、🌾 乐高研发牧场、🏪 贝壳百货码头
+ * - 4 座 BIU 小镇地标：🏛️ BIU 市政厅、🧭 Agent 冒险者公会、🌾 海风牧场、🏪 贝壳百货码头
  * - 4 座「🚧 装修中」未来地标：☕ 自动化咖啡馆、📮 漂流瓶邮局、🔭 记忆观星台、♨️ 小 Biu 温泉广场
  * - 全岛由可爱 Q 弹的 3D 珠光果冻小 Biu 居民与戴安全帽敲木锤的施工小 Biu 镇守
  * - 共享几何体与程序化 Canvas 贴图缓存，update() 严格零分配，60fps 丝滑稳定
@@ -1465,7 +1465,7 @@ function buildGuildHallLandmark(
   }
 }
 
-/** 2c. 🌾 乐高研发牧场 · 开心农场（'farm'） */
+/** 2c. 🌾 海风牧场（'farm'） */
 function buildFarmLandmark(
   placement: IslandPlacement,
   islands: readonly IslandPlacement[],
