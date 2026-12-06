@@ -390,7 +390,8 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       renderer.outputColorSpace = THREE.SRGBColorSpace
       renderer.shadowMap.enabled = true
       renderer.shadowMap.type = THREE.PCFSoftShadowMap
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
+      // 封顶 1.5x DPR：Retina 屏削减 44% 像素填充率的同时保持 MSAA 锐利观感
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5))
       renderer.setSize(initW, initH, false)
 
       const scene = new THREE.Scene()
@@ -400,23 +401,23 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
 
       const camera = new THREE.PerspectiveCamera(34, initW / initH, 0.5, 420)
 
-      // 热带暖阳主光 + 柔软清晰的 2048 阴影贴图
+      // 热带暖阳主光 + 1024 高性价比紧凑阴影贴图（4x 降低每帧阴影开销，树影依然清晰）
       const sunLight = new THREE.DirectionalLight(
         initMoodSpec.sunColor,
         initMoodSpec.sunIntensity,
       )
       sunLight.position.set(...initMoodSpec.sunDir)
       sunLight.castShadow = true
-      sunLight.shadow.mapSize.set(2048, 2048)
-      sunLight.shadow.camera.left = -38
-      sunLight.shadow.camera.right = 38
-      sunLight.shadow.camera.top = 38
-      sunLight.shadow.camera.bottom = -38
+      sunLight.shadow.mapSize.set(1024, 1024)
+      sunLight.shadow.camera.left = -34
+      sunLight.shadow.camera.right = 34
+      sunLight.shadow.camera.top = 34
+      sunLight.shadow.camera.bottom = -34
       sunLight.shadow.camera.near = 1
-      sunLight.shadow.camera.far = 190
-      sunLight.shadow.bias = -0.0003
-      sunLight.shadow.normalBias = 0.025
-      sunLight.shadow.radius = 1.6
+      sunLight.shadow.camera.far = 175
+      sunLight.shadow.bias = -0.0004
+      sunLight.shadow.normalBias = 0.03
+      sunLight.shadow.radius = 1.4
       scene.add(sunLight)
       scene.add(sunLight.target)
 
@@ -549,6 +550,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         lastY: 0,
         movedDist: 0,
       }
+      let lastHoverPickMs = 0
 
       const pickIslandAtClient = (
         clientX: number,
@@ -623,7 +625,10 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
           return
         }
 
-        // 未拖拽时进行悬停射线拾取
+        // 未拖拽时节流悬停射线拾取（最高 ~22Hz，避免高刷鼠标每毫秒触发 Raycast）
+        const now = performance.now()
+        if (now - lastHoverPickMs < 45) return
+        lastHoverPickMs = now
         const hit = pickIslandAtClient(e.clientX, e.clientY)
         const nextId = hit ? hit.id : null
         if (nextId !== hoveredIdRef.current) {
@@ -706,7 +711,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         viewportH = h
         camera.aspect = w / h
         camera.updateProjectionMatrix()
-        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5))
         renderer.setSize(w, h, false)
       }
       const resizeObserver = new ResizeObserver(handleResize)
@@ -728,6 +733,10 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
 
       const tick = (nowMs: number) => {
         if (destroyed) return
+        if (document.hidden) {
+          rafId = 0
+          return
+        }
         rafId = requestAnimationFrame(tick)
 
         const dt = clamp((nowMs - prevMs) * 0.001, 0.001, 0.05)
@@ -941,11 +950,20 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         }
       }
 
+      const onVisibilityChange = () => {
+        if (!document.hidden && !destroyed && rafId === 0) {
+          prevMs = performance.now()
+          rafId = requestAnimationFrame(tick)
+        }
+      }
+      document.addEventListener('visibilitychange', onVisibilityChange)
+
       rafId = requestAnimationFrame(tick)
 
       return () => {
         destroyed = true
         cancelAnimationFrame(rafId)
+        document.removeEventListener('visibilitychange', onVisibilityChange)
         resizeObserver.disconnect()
         window.removeEventListener('keydown', onKeyDown)
         window.removeEventListener('keyup', onKeyUp)

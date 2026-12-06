@@ -1026,9 +1026,8 @@ const WORLD3D_STYLES = `
   gap: 6px;
   padding: 5px 10px;
   border-radius: 999px;
-  background: rgba(16, 48, 45, 0.84);
-  border: 1px solid rgba(246, 241, 227, 0.28);
-  backdrop-filter: blur(8px);
+  background: rgba(14, 46, 43, 0.92);
+  border: 1px solid rgba(246, 241, 227, 0.30);
   color: #f7f1e1;
   font-size: 12px;
   cursor: pointer;
@@ -1057,9 +1056,8 @@ const WORLD3D_STYLES = `
   height: 28px;
   padding: 0;
   border-radius: 999px;
-  background: rgba(16, 74, 68, 0.78);
+  background: rgba(14, 70, 64, 0.90);
   border: 1px solid rgba(110, 231, 183, 0.65);
-  backdrop-filter: blur(8px);
   color: #ecfdf5;
   font-size: 13px;
   font-weight: 700;
@@ -1130,9 +1128,8 @@ const WORLD3D_STYLES = `
   gap: 8px;
   padding: 6px 13px;
   border-radius: 999px;
-  background: rgba(19, 55, 50, 0.88);
-  border: 1px solid rgba(247, 241, 225, 0.22);
-  backdrop-filter: blur(10px);
+  background: rgba(16, 50, 46, 0.93);
+  border: 1px solid rgba(247, 241, 225, 0.24);
   box-shadow: 0 8px 24px rgba(5, 25, 36, 0.26);
 }
 .ap3-brand-icon { font-size: 15px; }
@@ -1145,9 +1142,8 @@ const WORLD3D_STYLES = `
   gap: 3px;
   padding: 3px;
   border-radius: 999px;
-  background: rgba(19, 55, 50, 0.86);
-  border: 1px solid rgba(247, 241, 225, 0.2);
-  backdrop-filter: blur(10px);
+  background: rgba(16, 50, 46, 0.92);
+  border: 1px solid rgba(247, 241, 225, 0.22);
   box-shadow: 0 8px 24px rgba(5, 25, 36, 0.24);
   color: #f7f1e1;
 }
@@ -1199,9 +1195,8 @@ const WORLD3D_STYLES = `
   z-index: 15;
   padding: 5px 14px;
   border-radius: 999px;
-  background: rgba(16, 48, 45, 0.82);
+  background: rgba(14, 45, 42, 0.90);
   border: 1px solid rgba(247, 241, 225, 0.22);
-  backdrop-filter: blur(8px);
   color: #e4efe9;
   font-size: 11.5px;
   pointer-events: none;
@@ -1246,9 +1241,8 @@ const WORLD3D_STYLES = `
   display: flex;
   flex-direction: column;
   border-radius: 16px;
-  background: rgba(13, 36, 38, 0.88);
-  border: 1px solid rgba(247, 241, 225, 0.2);
-  backdrop-filter: blur(16px);
+  background: rgba(11, 32, 35, 0.95);
+  border: 1px solid rgba(247, 241, 225, 0.22);
   box-shadow: 0 18px 46px rgba(3, 20, 28, 0.46);
   overflow: hidden;
   user-select: text;
@@ -1376,7 +1370,7 @@ const WORLD3D_STYLES = `
 .ap3-anti-chip { padding: 2px 7px; border-radius: 6px; background: rgba(239, 68, 68, 0.18); color: #fecaca; font-size: 11px; }
 .ap3-src-mini { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: #b7d3ca; }
 
-.ap-modal-backdrop { position: fixed; inset: 0; z-index: 80; background: rgba(4, 18, 22, 0.72); backdrop-filter: blur(5px); display: flex; align-items: center; justify-content: center; padding: 16px; }
+.ap-modal-backdrop { position: fixed; inset: 0; z-index: 80; background: rgba(4, 18, 22, 0.78); display: flex; align-items: center; justify-content: center; padding: 16px; }
 .ap-modal { width: min(660px, 94vw); max-height: 86vh; display: flex; flex-direction: column; border-radius: 16px; background: #102a2c; border: 1px solid rgba(247, 241, 225, 0.22); box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55); overflow: hidden; color: #f7f1e1; }
 .ap-modal.is-compact { width: min(460px, 94vw); }
 .ap-modal-head, .ap-modal-foot { padding: 12px 16px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid rgba(247, 241, 225, 0.12); }
