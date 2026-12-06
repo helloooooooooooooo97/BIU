@@ -1,4 +1,10 @@
 {
   "name": "agent-pond",
-  "private": true
+  "private": true,
+  "dependencies": {
+    "three": "^0.174.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.174.0"
+  }
 }

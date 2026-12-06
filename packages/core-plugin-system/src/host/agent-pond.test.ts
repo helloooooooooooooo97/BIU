@@ -19,9 +19,28 @@ import {
   evaluateFishDedup,
   hashEvidence,
 } from '../../../../.plugin-dev/agent-pond/host/dedup.ts'
-import { ATOLL_ASSETS } from '../../../../.plugin-dev/agent-pond/web/atoll-assets.ts'
-import { assetKeyForPond, computeEmptyBuildSlots, gridToWorld2D, resolvePondPositions } from '../../../../.plugin-dev/agent-pond/web/atoll-layout.ts'
-import { OCEAN_MOODS } from '../../../../.plugin-dev/agent-pond/web/ocean-shader.ts'
+import {
+  WORLD_MOODS,
+  archetypeForPond,
+  buildIslandPlacements,
+  computeEmptyBuildSlots,
+  gridToWorld3D,
+  resolvePondPositions,
+} from '../../../../.plugin-dev/agent-pond/web/atoll-layout.ts'
+import {
+  buildAtollTerrain,
+  createOceanSystem,
+  sampleCoastSignedDistance,
+  sampleTerrainHeight,
+} from '../../../../.plugin-dev/agent-pond/web/ocean-terrain.ts'
+import {
+  createAtollMaterialLibrary,
+  createSkyDomeMesh,
+} from '../../../../.plugin-dev/agent-pond/web/pbr-textures.ts'
+import {
+  createPondAudioEngine,
+  type PondSfxKind,
+} from '../../../../.plugin-dev/agent-pond/web/pond-audio.ts'
 import { createDefaultPondPluginConfig } from '../../../../.plugin-dev/agent-pond/shared/types.ts'
 
 function createPagesCollection() {
@@ -181,24 +200,111 @@ test('agent-pond dedup & rarity growth helpers work accurately for Chinese/Engli
   assert.equal(decision.kind, 'blocked_released')
 })
 
-test('agent-pond HD 2.5D atoll layout, buildable sandbars, moods, and pre-rendered WebP sprites are complete', () => {
+test('agent-pond 3D atoll layout, terrain heightfield/coast alignment, PBR SSR fallback, and audio engine work safely', () => {
+  // 1. 3D 岛屿布局与主题配置
   const cfg = createDefaultPondPluginConfig()
   const posMap = resolvePondPositions(cfg.ponds)
   assert.equal(posMap.size, 3)
   const emptySlots = computeEmptyBuildSlots(posMap)
   assert.ok(emptySlots.length >= 4, `expected empty build slots on big map, got ${emptySlots.length}`)
-  const [wx, wy] = gridToWorld2D(emptySlots[0])
-  assert.ok(Number.isFinite(wx) && Number.isFinite(wy))
+  const [wx, wz] = gridToWorld3D(emptySlots[0])
+  assert.ok(Number.isFinite(wx) && Number.isFinite(wz))
 
-  assert.equal(assetKeyForPond('requirement', 'pond-req'), 'harbour')
-  assert.equal(assetKeyForPond('solution', 'pond-sol'), 'workshop')
-  assert.equal(assetKeyForPond('task', 'pond-task'), 'shipyard')
+  assert.equal(archetypeForPond('requirement', 'pond-req'), 'harbour')
+  assert.equal(archetypeForPond('solution', 'pond-sol'), 'workshop')
+  assert.equal(archetypeForPond('task', 'pond-task'), 'shipyard')
 
-  for (const key of ['harbour', 'workshop', 'shipyard', 'sandbar', 'coral', 'boat'] as const) {
-    assert.ok(ATOLL_ASSETS[key].src.startsWith('data:image/webp;base64,'), `missing webp asset ${key}`)
-    assert.ok(ATOLL_ASSETS[key].width > 50 && ATOLL_ASSETS[key].height > 50)
+  const { islands } = buildIslandPlacements(cfg.ponds)
+  const pondIslands = islands.filter((i) => i.kind === 'pond')
+  const slotIslands = islands.filter((i) => i.kind === 'slot')
+  assert.equal(pondIslands.length, 3)
+  assert.ok(slotIslands.length >= 4)
+
+  assert.equal(Object.keys(WORLD_MOODS).length, 3)
+  for (const mood of ['atoll', 'sunset', 'night'] as const) {
+    assert.ok(WORLD_MOODS[mood].skyHorizon.startsWith('#'))
+    assert.ok(WORLD_MOODS[mood].waterShallow.startsWith('#'))
+    assert.ok(WORLD_MOODS[mood].exposure > 0)
   }
-  assert.equal(Object.keys(OCEAN_MOODS).length, 3)
+
+  // 2. 连续 3D 地形高度场与海岸线 SDF 毫米级对齐
+  const firstPond = pondIslands[0]
+  const centerHeight = sampleTerrainHeight(firstPond.x, firstPond.z, islands)
+  const centerSdf = sampleCoastSignedDistance(firstPond.x, firstPond.z, islands)
+  assert.ok(centerHeight > 1.2, `expected pond island center elevation > 1.2m, got ${centerHeight}`)
+  assert.ok(centerSdf < -2.0, `expected negative coast SDF at island center, got ${centerSdf}`)
+
+  const deepHeight = sampleTerrainHeight(95, 95, islands)
+  const deepSdf = sampleCoastSignedDistance(95, 95, islands)
+  assert.ok(deepHeight < -4.0, `expected deep seabed < -4.0m, got ${deepHeight}`)
+  assert.ok(deepSdf > 20, `expected large positive ocean SDF far offshore, got ${deepSdf}`)
+
+  // 沿单岛径向二分查找 SDF 零点，验证与 terrainHeight = 0 对齐
+  const singleIsland = [firstPond]
+  let lo = 0
+  let hi = firstPond.radius * 1.5
+  for (let i = 0; i < 28; i += 1) {
+    const mid = (lo + hi) * 0.5
+    const sd = sampleCoastSignedDistance(firstPond.x + mid, firstPond.z, singleIsland)
+    if (sd < 0) lo = mid
+    else hi = mid
+  }
+  const coastR = (lo + hi) * 0.5
+  const coastH = sampleTerrainHeight(firstPond.x + coastR, firstPond.z, singleIsland)
+  assert.ok(Math.abs(coastH) < 0.05, `expected terrain height ~0 at coast SDF=0, got ${coastH}`)
+
+  // 验证地形网格与大洋系统在 Node 环境中可无报错构建、更新与释放
+  const terrain = buildAtollTerrain(islands, null)
+  assert.ok(terrain.geometry.getAttribute('position').count > 1000)
+  terrain.updateIslands(islands)
+  terrain.dispose()
+
+  const ocean = createOceanSystem(islands, 'atoll')
+  ocean.setIslands(islands)
+  ocean.dispose()
+
+  // 3. PBR 材质库与天空穹顶在 Node/SSR 环境下安全降级
+  const mats = createAtollMaterialLibrary()
+  assert.equal(mats.materials.length, 16)
+  assert.equal(mats.sandNormalMap, null)
+  assert.ok(mats.sand && mats.grass && mats.stucco && mats.boatHull && mats.lanternGlow)
+  mats.dispose()
+  mats.dispose() // 幂等释放
+
+  const skyDome = createSkyDomeMesh('atoll')
+  skyDome.setMood('sunset')
+  skyDome.setMood('night')
+  skyDome.dispose()
+
+  // 4. Web Audio 程序化声景引擎在 Node/Vitest 环境下零报错且静音切换可靠
+  const audio = createPondAudioEngine()
+  assert.equal(audio.isMuted(), false)
+  assert.equal(audio.toggleMute(), true)
+  assert.equal(audio.isMuted(), true)
+  audio.setMuted(false)
+  assert.equal(audio.isMuted(), false)
+  audio.unlock()
+  audio.setMood('sunset')
+  audio.setMood('night')
+  audio.setBoatSpeed(0)
+  audio.setBoatSpeed(0.75)
+  audio.setBoatSpeed(Number.NaN)
+  const sfxKinds: PondSfxKind[] = [
+    'ui_click',
+    'hover',
+    'cast',
+    'plop',
+    'bite',
+    'keep',
+    'release',
+    'dig_pond',
+    'kingfish',
+  ]
+  for (const kind of sfxKinds) {
+    audio.play(kind)
+  }
+  audio.dispose()
+  audio.dispose() // 幂等释放
 })
 
 test('agent-pond packs cleanly, mounts inside StoreCapability sandbox, and executes full fishing loop', async () => {
@@ -248,6 +354,8 @@ test('agent-pond packs cleanly, mounts inside StoreCapability sandbox, and execu
       name: string
     }
     assert.equal(packedManifest.name, '灵池垂钓')
+    const packedWeb = await readFile(join(pluginDir, 'agent-pond', 'web.js'), 'utf8')
+    assert.ok(packedWeb.length > 50_000, `expected bundled 3D web.js bundle, got ${packedWeb.length} bytes`)
 
     // 2. 在生产同款 wrapStorePlugin 沙箱下挂载 host.js
     const hostFile = join(pluginDir, 'agent-pond', 'host.js')
