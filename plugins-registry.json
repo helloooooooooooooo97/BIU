@@ -108,27 +108,6 @@
       }
     },
     {
-      "id": "happy-farm",
-      "name": "乐高研发星球",
-      "blurb": "3D 乐高研发星球游戏化 Agent Loop 编排工作台（基于空间共享超标签 #BUG / #Issue / #性能测试）：原生 WebGL2 半透明果冻乐高体素沙盘支持 360° 旋转缩放与像素滤镜，串联巡检造虫、除虫修复、浇水验收与收获沉淀。",
-      "version": "2.1.0",
-      "minAppVersion": "0.1.0",
-      "author": "BIU官方",
-      "authorUrl": "https://github.com/helloooooooooooooo97/BIU",
-      "license": "Apache-2.0",
-      "repository": "https://github.com/helloooooooooooooo97/BIU",
-      "repo": "helloooooooooooooo97/BIU",
-      "ref": "main",
-      "subdir": ".plugin-dev/happy-farm",
-      "tags": ["game", "farm", "lego", "3d", "voxel", "agent-loop", "tags", "qa"],
-      "hasWeb": true,
-      "hasHost": true,
-      "headless": false,
-      "contributes": {
-        "tab": true
-      }
-    },
-    {
       "id": "agent-pond",
       "name": "灵池垂钓",
       "blurb": "钓鱼式人机协作工作台（基于 BIU 原生 /pages、#鱼获 超标签与 /agents）：建需求/方案/任务池塘、接双水源、挂机钓手与浮标上限背压防垃圾，上线极简四键收菜（留进鱼篓 / 一键放生进化水质 / 放回深挖原地升级 / 投喂下游池塘）。",
