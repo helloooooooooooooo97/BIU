@@ -162,7 +162,7 @@ function defaultCustomWorkbench(seedBind?: SessionInspectorBind): CustomWorkbenc
   const now = Date.now()
   return {
     id: DEFAULT_CUSTOM_WORKBENCH_ID,
-    name: '探索',
+    name: '主页',
     createdAt: now,
     updatedAt: now,
     ...(seedBind ? { bind: seedBind } : {}),
@@ -416,7 +416,7 @@ export function selectCustomWorkbench(id: string, targetTabId?: string) {
   }
 }
 
-/** 打开或切换到单一默认独立工作台（侧栏「探索」入口）。 */
+/** 打开或切换到单一默认独立工作台（侧栏「主页」入口）。 */
 export function openDefaultWorkbench() {
   const cur = ensureState()
   const target =

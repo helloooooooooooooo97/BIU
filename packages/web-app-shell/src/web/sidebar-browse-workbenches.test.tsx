@@ -93,7 +93,7 @@ function makeInspectorFixture() {
   return { patched, source, slots, useSessionView }
 }
 
-describe('sidebar 探索 action (replaces 浏览 section) and default workbench interactions', () => {
+describe('sidebar 主页 action (replaces 浏览 section) and default workbench interactions', () => {
   beforeEach(() => {
     ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
     flushDeferredStorageWrites()
@@ -108,7 +108,7 @@ describe('sidebar 探索 action (replaces 浏览 section) and default workbench 
     resetWorkbenchStoreForTests()
   })
 
-  it('removes 浏览 from ChatSidebar and places 探索 right above 设置 in ShellSidePlaces to open the single default workbench', async () => {
+  it('removes 浏览 from ChatSidebar and places 主页 right above 设置 in ShellSidePlaces to open the single default workbench', async () => {
     const { patched, source, slots, useSessionView } = makeInspectorFixture()
     let openEvents = 0
     const onOpen = () => {
@@ -141,15 +141,15 @@ describe('sidebar 探索 action (replaces 浏览 section) and default workbench 
       assert.equal(view.queryByTestId('sidebar-browse-section'), null)
       assert.equal(view.queryByTestId('sidebar-create-workbench'), null)
 
-      // 探索 sits directly above 设置 in ShellSidePlaces
+      // 主页 sits directly above 设置 in ShellSidePlaces
       const places = view.getByTestId('shell-side-places')
       const buttons = Array.from(places.querySelectorAll('button.app-side-actions-item'))
       const exploreBtn = view.getByTestId('chrome-explore')
       const settingsBtn = view.getByTestId('chrome-settings')
-      assert.equal(exploreBtn.textContent, '探索')
+      assert.equal(exploreBtn.textContent, '主页')
       assert.equal(buttons.indexOf(exploreBtn) + 1, buttons.indexOf(settingsBtn))
 
-      // Clicking 探索 opens the single default independent workbench and keeps its default tab labeled 主页
+      // Clicking 主页 opens the single default independent workbench and keeps its default tab labeled 主页
       await act(async () => {
         fireEvent.click(exploreBtn)
         await Promise.resolve()
