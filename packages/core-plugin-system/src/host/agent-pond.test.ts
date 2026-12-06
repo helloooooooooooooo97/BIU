@@ -20,8 +20,11 @@ import {
   hashEvidence,
 } from '../../../../.plugin-dev/agent-pond/host/dedup.ts'
 import {
+  BIU_TOWN_DISTRICTS,
+  FISHING_COVE_MAP_META,
   WORLD_MOODS,
   archetypeForPond,
+  buildConstructionScenePlacements,
   buildIslandPlacements,
   computeEmptyBuildSlots,
   gridToWorld3D,
@@ -212,9 +215,23 @@ test('agent-pond 3D atoll layout, terrain heightfield/coast alignment, PBR SSR f
   const landmarkIslands = islands.filter((i) => i.kind === 'landmark')
   const constructionIslands = islands.filter((i) => i.kind === 'construction')
   assert.equal(pondIslands.length, 3)
-  assert.ok(slotIslands.length >= 1, `expected at least 1 non-colliding empty slot, got ${slotIslands.length}`)
-  assert.equal(landmarkIslands.length, 4)
-  assert.equal(constructionIslands.length, 4)
+  assert.ok(slotIslands.length >= 4, `expected clean fishing cove slots, got ${slotIslands.length}`)
+  // 灵池垂钓湾独立场景绝不混入地标或装修中岛屿
+  assert.equal(landmarkIslands.length, 0)
+  assert.equal(constructionIslands.length, 0)
+
+  // BIU 小岛世界地图：1 处已开业（灵池垂钓湾）+ 5 处基础规划「🚧 装修中」独立施工场景
+  assert.equal(FISHING_COVE_MAP_META.id, 'fishing-cove')
+  assert.equal(BIU_TOWN_DISTRICTS.length, 5)
+  for (const dist of BIU_TOWN_DISTRICTS) {
+    assert.equal(dist.kind, 'construction')
+    assert.ok(dist.plannedFeatures.length >= 3)
+    const siteIslands = buildConstructionScenePlacements(dist)
+    assert.equal(siteIslands.length, 1)
+    assert.equal(siteIslands[0].x, 0)
+    assert.equal(siteIslands[0].z, 0)
+    assert.equal(siteIslands[0].kind, 'construction')
+  }
 
   assert.equal(Object.keys(WORLD_MOODS).length, 3)
   for (const mood of ['atoll', 'sunset', 'night'] as const) {

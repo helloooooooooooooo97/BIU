@@ -40,11 +40,14 @@ import {
 } from './api.ts'
 import {
   BIU_TOWN_DISTRICTS,
+  FISHING_COVE_MAP_META,
   WORLD_MOODS,
+  type IslandScene,
   type TownDistrictSpec,
   type WorldMood,
 } from './atoll-layout.ts'
-import { Atoll3DView, type Atoll3DViewHandle, type TownCameraZone } from './atoll3d-view.tsx'
+import { Atoll3DView, type Atoll3DViewHandle } from './atoll3d-view.tsx'
+import { IslandMiniMapWidget, IslandWorldMapModal, type IslandMapStats } from './island-minimap.tsx'
 import { DeepDiveModal } from './modals/DeepDiveModal.tsx'
 import { PondModal } from './modals/PondModal.tsx'
 import { createPondAudioEngine, type PondAudioEngine } from './pond-audio.ts'
@@ -118,8 +121,11 @@ export function AgentPondPanel() {
   const [decorateMode, setDecorateMode] = useState(false)
   const [selectedDecorSlotId, setSelectedDecorSlotId] = useState<string>('slot-0')
   const [decorCat, setDecorCat] = useState<IslandDecorCategory>('leisure')
-  const [selectedDistrict, setSelectedDistrict] = useState<TownDistrictSpec | null>(null)
+  const [activeScene, setActiveScene] = useState<IslandScene>({ kind: 'fishing' })
+  const [worldMapOpen, setWorldMapOpen] = useState(false)
+  const [travelBanner, setTravelBanner] = useState<string | null>(null)
   const [cheerCounts, setCheerCounts] = useState<Record<string, number>>({})
+  const travelTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const worldRef = useRef<Atoll3DViewHandle | null>(null)
   const audioRef = useRef<PondAudioEngine | null>(null)
@@ -165,24 +171,53 @@ export function AgentPondPanel() {
 
   const flyToOverview = useCallback(() => {
     audioRef.current?.play('ui_click')
-    setSelectedDistrict(null)
     setDecorateMode(false)
-    worldRef.current?.flyToZone('overview')
+    worldRef.current?.flyToOverview()
   }, [])
 
-  const flyToZone = useCallback((zone: TownCameraZone) => {
-    audioRef.current?.play('ui_click')
-    setSelectedDistrict(null)
-    setDecorateMode(false)
-    worldRef.current?.flyToZone(zone)
-  }, [])
+  const activeConstructionDistrict = useMemo<TownDistrictSpec | null>(() => {
+    if (activeScene.kind !== 'construction') return null
+    return (
+      BIU_TOWN_DISTRICTS.find((d) => d.id === activeScene.districtId) ??
+      BIU_TOWN_DISTRICTS[0] ??
+      null
+    )
+  }, [activeScene])
 
-  const handleSelectDistrict = useCallback((dist: TownDistrictSpec) => {
-    audioRef.current?.play('ui_click')
-    setDecorateMode(false)
-    setDrawerOpen(false)
-    setSelectedDistrict(dist)
-    worldRef.current?.flyToDistrict(dist.id)
+  const handleTravelToScene = useCallback(
+    (nextScene: IslandScene) => {
+      audioRef.current?.play('ui_click')
+      setWorldMapOpen(false)
+      const isSame =
+        activeScene.kind === nextScene.kind &&
+        (nextScene.kind === 'fishing' ||
+          (activeScene.kind === 'construction' &&
+            activeScene.districtId === nextScene.districtId))
+      if (isSame) return
+
+      setDecorateMode(false)
+      setDrawerOpen(false)
+      const targetName =
+        nextScene.kind === 'fishing'
+          ? `${FISHING_COVE_MAP_META.emoji} ${FISHING_COVE_MAP_META.name}`
+          : (() => {
+              const d = BIU_TOWN_DISTRICTS.find((x) => x.id === nextScene.districtId)
+              return d ? `${d.emoji} ${d.name}（施工现场）` : '施工现场'
+            })()
+      setTravelBanner(`⛵ 正在航向 ${targetName}…`)
+      setActiveScene(nextScene)
+      if (travelTimerRef.current) clearTimeout(travelTimerRef.current)
+      travelTimerRef.current = setTimeout(() => {
+        setTravelBanner(null)
+      }, 480)
+    },
+    [activeScene],
+  )
+
+  useEffect(() => {
+    return () => {
+      if (travelTimerRef.current) clearTimeout(travelTimerRef.current)
+    }
   }, [])
 
   const handleCheerDistrict = (dist: TownDistrictSpec) => {
@@ -206,38 +241,18 @@ export function AgentPondPanel() {
       })
       setState(res.state)
       audioRef.current?.play('keep')
-      worldRef.current?.triggerSplash(reqPond.id, true)
-      setSelectedDistrict(null)
+      setActiveScene({ kind: 'fishing' })
       setActivePondId(reqPond.id)
       setDrawerOpen(true)
-      worldRef.current?.flyToPond(reqPond.id)
+      setTimeout(() => {
+        worldRef.current?.flyToPond(reqPond.id)
+        worldRef.current?.triggerSplash(reqPond.id, true)
+      }, 120)
       showToast(`🎣 已将「${dist.name}」装修蓝图做成灵感鱼饵挂入「${reqPond.name}」！`)
     } catch (err) {
       showToast(String(err))
     } finally {
       setBusyKey(null)
-    }
-  }
-
-  const handleOpenLandmarkTarget = (dist: TownDistrictSpec) => {
-    audioRef.current?.play('ui_click')
-    if (dist.targetAction === 'pages') {
-      window.dispatchEvent(new Event('biu:workbench-open'))
-      showToast('🏛️ 已打开 BIU 工作区文档总览')
-    } else if (dist.targetAction === 'agents') {
-      const firstAgent = state?.agents[0]
-      if (firstAgent) {
-        openAgentSession(firstAgent.id)
-        showToast(`🧭 正在前往小 Biu「${firstAgent.title}」的会话`)
-      } else {
-        showToast('🧭 暂无已启动的 Agent 会话，可先在任意池塘抛竿自动孵化')
-      }
-    } else if (dist.targetAction === 'happy-farm') {
-      window.dispatchEvent(new CustomEvent('biu:open-plugin', { detail: { pluginId: 'happy-farm' } }))
-      showToast('🌾 已尝试跳转「乐高研发星球（happy-farm）」插件标签页')
-    } else if (dist.targetAction === 'plugins') {
-      window.dispatchEvent(new Event('biu:open-plugins'))
-      showToast('🏪 可在顶部「全部插件」逛逛更多 BIU 扩展')
     }
   }
 
@@ -797,6 +812,23 @@ export function AgentPondPanel() {
   const selectedSlotItemId = activeDecorMap.get(selectedDecorSlotId) ?? null
   const activeAnglers = activeStats?.anglers ?? []
   const maxAnglers = activePond ? getMaxAnglersForPond(activePond) : 3
+  const isFishingScene = activeScene.kind === 'fishing'
+
+  const mapStats = useMemo<IslandMapStats>(() => {
+    let totalHooked = 0
+    let totalAnglers = 0
+    for (const p of ponds) {
+      const st = state?.pondStats[p.id]
+      totalHooked += st?.hookedCount ?? 0
+      totalAnglers += st?.anglers?.length ?? p.anglers?.length ?? 1
+    }
+    return {
+      pondCount: ponds.length,
+      totalHooked,
+      totalKept: progression.totalKept,
+      totalAnglers,
+    }
+  }, [ponds, state?.pondStats, progression.totalKept])
 
   const needsSetup = Boolean(activeStats?.needsSetup)
 
@@ -804,25 +836,20 @@ export function AgentPondPanel() {
     <div className="ap3-root">
       <style>{WORLD3D_STYLES}</style>
 
-      {/* === 100% 全实时 Three.js 3D BIU 小岛全景小镇视口 === */}
+      {/* === 100% 全实时 Three.js 3D 独立场景视口（灵池垂钓湾 OR 规划地点施工现场） === */}
       <Atoll3DView
         ref={worldRef}
+        activeScene={activeScene}
         ponds={ponds}
         fish={state?.fish ?? []}
         pondStats={state?.pondStats ?? {}}
         activePondId={activePondId}
-        selectedDistrictId={selectedDistrict?.id ?? null}
         mood={mood}
-        decorateMode={decorateMode}
+        decorateMode={isFishingScene && decorateMode}
         selectedDecorSlotId={selectedDecorSlotId}
-        onSelectPond={(pondId) => {
-          setSelectedDistrict(null)
-          handleSelectPond(pondId)
-        }}
-        onSelectDistrict={handleSelectDistrict}
+        onSelectPond={handleSelectPond}
         onClickBuildPlot={(pos) => {
           audioRef.current?.play('ui_click')
-          setSelectedDistrict(null)
           setPondModal({ mode: 'create', mapPos: pos })
         }}
         onSelectDecorSlot={handleSelectDecorSlot}
@@ -831,9 +858,17 @@ export function AgentPondPanel() {
         onHoverIsland={handleHoverIsland}
       />
 
-      {/* === 顶部左上极简深松绿胶囊 === */}
+      {/* === 顶部左上极简深松绿胶囊（按当前所在地点切换专属导航） === */}
       <div className="ap3-hud-tl">
-        <div className="ap3-brand-pill">
+        <button
+          type="button"
+          className="ap3-brand-pill is-clickable"
+          onClick={() => {
+            audioRef.current?.play('ui_click')
+            setWorldMapOpen(true)
+          }}
+          title="点击打开 BIU 小岛世界地图"
+        >
           <span className="ap3-biu-blob-logo" aria-hidden="true">
             <svg viewBox="0 0 36 36" width="22" height="22" fill="none">
               <defs>
@@ -853,55 +888,86 @@ export function AgentPondPanel() {
           </span>
           <div>
             <strong>BIU 小岛</strong>
-            <small>BIU ISLAND 3D</small>
+            <small>{isFishingScene ? '🎣 灵池垂钓湾' : `🚧 ${activeConstructionDistrict?.name ?? '装修中'}`}</small>
           </div>
-        </div>
+        </button>
 
-        <div className="ap3-nav-pill">
-          <button type="button" className="ap3-nav-btn" onClick={flyToOverview}>
-            🗺️ 全景
-          </button>
-          <button type="button" className="ap3-nav-btn" onClick={() => flyToZone('landmarks')}>
-            🏛️ 地标
-          </button>
-          <button type="button" className="ap3-nav-btn" onClick={() => flyToZone('construction')}>
-            🚧 装修区
-          </button>
-          <span className="ap3-nav-sep" />
-          {ponds.map((p) => {
-            const st = state?.pondStats[p.id]
-            const active = p.id === activePond?.id && !selectedDistrict
-            return (
-              <button
-                key={p.id}
-                type="button"
-                className={`ap3-nav-btn${active ? ' is-active' : ''}`}
-                onClick={() => {
-                  setSelectedDistrict(null)
-                  handleSelectPond(p.id)
-                }}
-              >
-                <span className="ap3-tag-dot" style={{ background: p.accentColor }} />
-                <span>{p.name}</span>
-                <span className="ap3-mini-num">{st?.hookedCount ?? 0}/{p.maxPendingHooks}</span>
-              </button>
-            )
-          })}
-          <button
-            type="button"
-            className="ap3-nav-btn is-create"
-            onClick={() => {
-              audioRef.current?.play('ui_click')
-              setSelectedDistrict(null)
-              setPondModal({ mode: 'create' })
-            }}
-          >
-            ＋ 新建池塘
-          </button>
-        </div>
+        {isFishingScene ? (
+          <div className="ap3-nav-pill">
+            <button
+              type="button"
+              className="ap3-nav-btn is-map"
+              onClick={() => {
+                audioRef.current?.play('ui_click')
+                setWorldMapOpen(true)
+              }}
+            >
+              🗺️ 小岛地图
+            </button>
+            <button type="button" className="ap3-nav-btn" onClick={flyToOverview}>
+              🔍 环礁全景
+            </button>
+            <span className="ap3-nav-sep" />
+            {ponds.map((p) => {
+              const st = state?.pondStats[p.id]
+              const active = p.id === activePond?.id
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  className={`ap3-nav-btn${active ? ' is-active' : ''}`}
+                  onClick={() => handleSelectPond(p.id)}
+                >
+                  <span className="ap3-tag-dot" style={{ background: p.accentColor }} />
+                  <span>{p.name}</span>
+                  <span className="ap3-mini-num">{st?.hookedCount ?? 0}/{p.maxPendingHooks}</span>
+                </button>
+              )
+            })}
+            <button
+              type="button"
+              className="ap3-nav-btn is-create"
+              onClick={() => {
+                audioRef.current?.play('ui_click')
+                setPondModal({ mode: 'create' })
+              }}
+            >
+              ＋ 新建池塘
+            </button>
+          </div>
+        ) : (
+          <div className="ap3-nav-pill">
+            <button
+              type="button"
+              className="ap3-nav-btn is-map"
+              onClick={() => {
+                audioRef.current?.play('ui_click')
+                setWorldMapOpen(true)
+              }}
+            >
+              🗺️ 小岛地图
+            </button>
+            <button
+              type="button"
+              className="ap3-nav-btn is-back"
+              onClick={() => handleTravelToScene({ kind: 'fishing' })}
+            >
+              ← 返回灵池垂钓湾
+            </button>
+            {activeConstructionDistrict && (
+              <>
+                <span className="ap3-nav-sep" />
+                <span className="ap3-scene-crumb">
+                  {activeConstructionDistrict.emoji} {activeConstructionDistrict.name}
+                  <em>🚧 装修中 {activeConstructionDistrict.progress}%</em>
+                </span>
+              </>
+            )}
+          </div>
+        )}
       </div>
 
-      {/* === 顶部右上极简深松绿胶囊 === */}
+      {/* === 顶部右上极简深松绿胶囊（施工场景绝不出现钓鱼按钮） === */}
       <div className="ap3-hud-tr">
         <div className="ap3-nav-pill">
           {(['atoll', 'sunset', 'night'] as WorldMood[]).map((k) => (
@@ -934,7 +1000,7 @@ export function AgentPondPanel() {
           {audioMuted ? '🔇' : '🔊'}
         </button>
 
-        {activePond && (
+        {isFishingScene && activePond && (
           <button
             type="button"
             className={`ap3-cta-pill${needsSetup ? ' is-amber' : activeStats?.isFull ? ' is-warn' : ''}`}
@@ -958,7 +1024,7 @@ export function AgentPondPanel() {
           </button>
         )}
 
-        {activePond && (
+        {isFishingScene && activePond && (
           <button
             type="button"
             className={`ap3-nav-pill ap3-decor-toggle${decorateMode ? ' is-active' : ''}`}
@@ -969,21 +1035,35 @@ export function AgentPondPanel() {
           </button>
         )}
 
-        <button
-          type="button"
-          className="ap3-nav-pill ap3-drawer-toggle"
-          onClick={() => {
-            audioRef.current?.play('ui_click')
-            setDecorateMode(false)
-            setDrawerOpen((v) => !v)
-          }}
-        >
-          {drawerOpen ? '隐藏抽屉' : '📋 打开收菜抽屉'}
-        </button>
+        {isFishingScene && (
+          <button
+            type="button"
+            className="ap3-nav-pill ap3-drawer-toggle"
+            onClick={() => {
+              audioRef.current?.play('ui_click')
+              setDecorateMode(false)
+              setDrawerOpen((v) => !v)
+            }}
+          >
+            {drawerOpen ? '隐藏抽屉' : '📋 打开收菜抽屉'}
+          </button>
+        )}
       </div>
 
-      {/* === 底部：装扮小岛道具栏 OR 极简操作提示 === */}
-      {decorateMode && activePond ? (
+      {/* === 左下角常驻可点击「🗺️ BIU 小岛小地图」（装扮模式下自动避让） === */}
+      {!(isFishingScene && decorateMode) && (
+        <IslandMiniMapWidget
+          activeScene={activeScene}
+          stats={mapStats}
+          onOpenWorldMap={() => {
+            audioRef.current?.play('ui_click')
+            setWorldMapOpen(true)
+          }}
+        />
+      )}
+
+      {/* === 底部：垂钓湾装扮坞 OR 当前场景专属操作提示 === */}
+      {isFishingScene && decorateMode && activePond ? (
         <div className="ap3-decor-dock">
           <div className="ap3-decor-dock-top">
             <div className="ap3-decor-dock-title">
@@ -1104,152 +1184,118 @@ export function AgentPondPanel() {
         </div>
       ) : (
         <div className="ap3-hud-bottom">
-          左键拖拽 360° 环视 · 滚轮缩放 · WASD 驾驶快艇 · 点击 3D 钓手看会话 · 点 🎨 装扮小岛 · 点 ＋ 沙洲建新池
+          {isFishingScene
+            ? '左键拖拽 360° 环视 · 滚轮缩放 · WASD 驾驶快艇 · 点击 3D 钓手看会话 · 点左下角小地图去别的地点'
+            : '左键拖拽 360° 围观小 Biu 施工队 · 滚轮放大看细节 · 点左下角小地图或左上角返回灵池垂钓湾'}
         </div>
       )}
 
       {toast && <div className="ap3-toast">{toast}</div>}
 
-      {/* === 右侧：BIU 小镇地标 / 🚧 装修中蓝图公告卡 === */}
-      {selectedDistrict && (
-        <aside className={`ap3-district-card${selectedDistrict.kind === 'construction' ? ' is-construction' : ''}`}>
+      {/* === 切场航海过渡轻提示条 === */}
+      {travelBanner && (
+        <div className="ap3-travel-wipe" aria-live="polite">
+          <div className="ap3-travel-pill">{travelBanner}</div>
+        </div>
+      )}
+
+      {/* === 独立施工现场专属右侧：基础功能规划蓝图卡（仅在施工场景展示） === */}
+      {!isFishingScene && activeConstructionDistrict && (
+        <aside className="ap3-district-card is-construction">
           <div className="ap3-district-head">
             <div className="ap3-district-title">
-              <span className="ap3-district-emoji">{selectedDistrict.emoji}</span>
+              <span className="ap3-district-emoji">{activeConstructionDistrict.emoji}</span>
               <div>
-                <strong>{selectedDistrict.name}</strong>
-                <small>{selectedDistrict.tagline}</small>
+                <strong>{activeConstructionDistrict.name}</strong>
+                <small>{activeConstructionDistrict.tagline}</small>
               </div>
             </div>
             <button
               type="button"
-              className="ap3-icon-btn"
-              onClick={() => setSelectedDistrict(null)}
-              title="关闭公告卡"
+              className="ap3-mini-pill"
+              onClick={() => handleTravelToScene({ kind: 'fishing' })}
+              title="乘艇返回灵池垂钓湾"
             >
-              ✕
+              🎣 回垂钓湾
             </button>
           </div>
 
-          {selectedDistrict.kind === 'construction' ? (
-            <div className="ap3-district-body">
-              <div className="ap3-wip-banner">
-                <span>🚧 小 Biu 施工队火热装修中</span>
-                <strong>{selectedDistrict.progress}%</strong>
-              </div>
-              <div className="ap3-wip-bar">
-                <div className="ap3-wip-fill" style={{ width: `${selectedDistrict.progress}%` }} />
-              </div>
-              <div className="ap3-builder-quote">
-                <span>⛑️</span>
-                <p>「{selectedDistrict.builderQuote}」</p>
-              </div>
-              <p className="ap3-district-desc">{selectedDistrict.description}</p>
-              <div className="ap3-blueprint-box">
-                <strong>📐 规划蓝图清单</strong>
-                <ul>
-                  {selectedDistrict.plannedFeatures.map((feat) => (
-                    <li key={feat}>{feat}</li>
-                  ))}
-                </ul>
-              </div>
-              <div className="ap3-district-ops">
-                <button
-                  type="button"
-                  className="ap3-btn"
-                  onClick={() => handleCheerDistrict(selectedDistrict)}
-                >
-                  👍 给工匠加油{(cheerCounts[selectedDistrict.id] ?? 0) > 0 ? ` (${cheerCounts[selectedDistrict.id]})` : ''}
-                </button>
-                <button
-                  type="button"
-                  className="ap3-btn is-primary"
-                  disabled={busyKey === `dist-bait:${selectedDistrict.id}`}
-                  onClick={() => void handleTurnDistrictIntoBait(selectedDistrict)}
-                >
-                  🎣 催更！丢进需求池开钓
-                </button>
-              </div>
+          <div className="ap3-district-body">
+            <div className="ap3-wip-banner">
+              <span>🚧 小 Biu 施工队火热装修中</span>
+              <strong>{activeConstructionDistrict.progress}%</strong>
             </div>
-          ) : (
-            <div className="ap3-district-body">
-              <div className="ap3-open-banner">
-                <span>✨ BIU 小镇已开业地标</span>
-                <strong>开放访问</strong>
-              </div>
-              <div className="ap3-builder-quote">
-                <span>🫧</span>
-                <p>「{selectedDistrict.builderQuote}」</p>
-              </div>
-              <p className="ap3-district-desc">{selectedDistrict.description}</p>
-              {selectedDistrict.key === 'hall' && state && (
-                <div className="ap3-town-stats">
-                  <div><span>灵池岛屿</span><strong>{ponds.length} 座</strong></div>
-                  <div><span>小 Biu 居民</span><strong>{state.agents.length} 只</strong></div>
-                  <div><span>累计留鱼</span><strong>{progression.totalKept} 条</strong></div>
-                  <div><span>传说鱼王</span><strong>{progression.totalLegendary} 条</strong></div>
-                </div>
-              )}
-              {selectedDistrict.key === 'guild' && state && state.agents.length > 0 && (
-                <div className="ap3-guild-agents">
-                  <strong>🧭 在线小 Biu 军团（点击直达会话）</strong>
-                  <div className="ap3-guild-list">
-                    {state.agents.slice(0, 6).map((ag) => (
-                      <button
-                        key={ag.id}
-                        type="button"
-                        className="ap3-guild-chip"
-                        onClick={() => openAgentSession(ag.id)}
-                      >
-                        <span>{ag.emoji || '🫧'} {ag.title}</span>
-                        <small>{ag.busy ? '忙碌中' : '待命'}</small>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-              <div className="ap3-blueprint-box">
-                <strong>🌟 地标功能</strong>
-                <ul>
-                  {selectedDistrict.plannedFeatures.map((feat) => (
-                    <li key={feat}>{feat}</li>
-                  ))}
-                </ul>
-              </div>
-              <div className="ap3-district-ops">
-                <button
-                  type="button"
-                  className="ap3-btn is-primary"
-                  style={{ flex: 1 }}
-                  onClick={() => handleOpenLandmarkTarget(selectedDistrict)}
-                >
-                  {selectedDistrict.emoji} 进入「{selectedDistrict.name}」 ↗
-                </button>
-              </div>
-              <div className="ap3-district-quickjump">
-                <span>逛逛其他地标：</span>
-                {BIU_TOWN_DISTRICTS.filter((d) => d.id !== selectedDistrict.id).slice(0, 4).map((d) => (
-                  <button
-                    key={d.id}
-                    type="button"
-                    className="ap3-link-btn"
-                    onClick={() => handleSelectDistrict(d)}
-                  >
-                    {d.kind === 'construction' ? '🚧' : d.emoji} {d.name.slice(0, 5)}
-                  </button>
+            <div className="ap3-wip-bar">
+              <div
+                className="ap3-wip-fill"
+                style={{ width: `${activeConstructionDistrict.progress}%` }}
+              />
+            </div>
+            <div className="ap3-builder-quote">
+              <span>⛑️</span>
+              <p>「{activeConstructionDistrict.builderQuote}」</p>
+            </div>
+            <p className="ap3-district-desc">{activeConstructionDistrict.description}</p>
+            <div className="ap3-blueprint-box">
+              <strong>📐 基础功能规划</strong>
+              <ul>
+                {activeConstructionDistrict.plannedFeatures.map((feat) => (
+                  <li key={feat}>{feat}</li>
                 ))}
-              </div>
+              </ul>
             </div>
-          )}
+            <div className="ap3-district-ops">
+              <button
+                type="button"
+                className="ap3-btn"
+                onClick={() => handleCheerDistrict(activeConstructionDistrict)}
+              >
+                👍 给工匠加油
+                {(cheerCounts[activeConstructionDistrict.id] ?? 0) > 0
+                  ? ` (${cheerCounts[activeConstructionDistrict.id]})`
+                  : ''}
+              </button>
+              <button
+                type="button"
+                className="ap3-btn is-primary"
+                disabled={busyKey === `dist-bait:${activeConstructionDistrict.id}`}
+                onClick={() => void handleTurnDistrictIntoBait(activeConstructionDistrict)}
+              >
+                🎣 催更！丢进需求池
+              </button>
+            </div>
+            <div className="ap3-district-quickjump">
+              <span>切换其他地点：</span>
+              <button
+                type="button"
+                className="ap3-link-btn"
+                onClick={() => {
+                  audioRef.current?.play('ui_click')
+                  setWorldMapOpen(true)
+                }}
+              >
+                🗺️ 打开全岛世界地图
+              </button>
+            </div>
+          </div>
         </aside>
       )}
 
+      {/* === 全岛交互世界地图弹窗 === */}
+      <IslandWorldMapModal
+        open={worldMapOpen}
+        activeScene={activeScene}
+        stats={mapStats}
+        onClose={() => setWorldMapOpen(false)}
+        onTravel={handleTravelToScene}
+      />
+
       {(loading || error) && (
-        <div className="ap3-center-banner">{loading ? '🏝️ 正在加载阳光环礁大地图…' : error}</div>
+        <div className="ap3-center-banner">{loading ? '🏝️ 正在加载 BIU 小岛…' : error}</div>
       )}
 
-      {/* === 右侧可收起深松绿玻璃收菜抽屉 === */}
-      {drawerOpen && activePond && state && (
+      {/* === 右侧可收起深松绿玻璃收菜抽屉（仅灵池垂钓湾场景可用） === */}
+      {isFishingScene && drawerOpen && activePond && state && (
         <aside className="ap3-drawer">
           <div className="ap3-drawer-head">
             <div className="ap3-drawer-title">
@@ -2359,4 +2405,373 @@ const WORLD3D_STYLES = `
 .ap-quote-box span { font-size: 11px; color: #a7c7be; }
 .ap-checkbox-row { display: flex !important; flex-direction: row !important; align-items: center; gap: 6px; font-size: 12px; color: #e6f2ed !important; cursor: pointer; }
 .ap-checkbox-row input { width: auto; }
+
+/* 可点击品牌胶囊与地图/返回导航 */
+.ap3-brand-pill.is-clickable {
+  cursor: pointer;
+  text-align: left;
+  transition: border-color .15s, background .15s;
+}
+.ap3-brand-pill.is-clickable:hover {
+  border-color: rgba(253, 224, 71, 0.58);
+  background: rgba(20, 62, 58, 0.96);
+}
+.ap3-nav-btn.is-map {
+  background: rgba(253, 224, 71, 0.16);
+  color: #fef08a;
+  font-weight: 600;
+}
+.ap3-nav-btn.is-map:hover {
+  background: rgba(253, 224, 71, 0.28);
+  color: #fffbeb;
+}
+.ap3-nav-btn.is-back {
+  background: rgba(52, 211, 153, 0.18);
+  color: #a7f3d0;
+  font-weight: 600;
+}
+.ap3-nav-btn.is-back:hover {
+  background: rgba(52, 211, 153, 0.3);
+  color: #ecfdf5;
+}
+.ap3-scene-crumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #fef9e7;
+}
+.ap3-scene-crumb em {
+  font-style: normal;
+  font-size: 10.5px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(250, 204, 21, 0.22);
+  border: 1px solid rgba(250, 204, 21, 0.45);
+  color: #fde047;
+}
+
+/* 左下角常驻 BIU 小岛小地图（纯半透深海底色，零 backdrop-filter，保 60fps） */
+@keyframes ap3MiniPulse {
+  0% { transform: translate(-50%, -50%) scale(0.82); opacity: 0.9; }
+  70% { transform: translate(-50%, -50%) scale(1.75); opacity: 0; }
+  100% { transform: translate(-50%, -50%) scale(1.75); opacity: 0; }
+}
+.ap3-minimap-card {
+  position: absolute;
+  left: 14px;
+  bottom: 14px;
+  z-index: 22;
+  width: 196px;
+  padding: 0;
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1.5px solid rgba(253, 224, 71, 0.36);
+  background: rgba(9, 32, 42, 0.95);
+  box-shadow: 0 12px 32px rgba(3, 16, 26, 0.5);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+  transition: transform .16s ease, border-color .16s ease, box-shadow .16s ease;
+}
+.ap3-minimap-card:hover {
+  transform: translateY(-2px);
+  border-color: #fde047;
+  box-shadow: 0 16px 36px rgba(3, 18, 28, 0.62);
+}
+.ap3-minimap-sea {
+  position: relative;
+  width: 100%;
+  height: 102px;
+  overflow: hidden;
+}
+.ap3-minimap-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.ap3-minimap-here-pulse {
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  border: 2px solid #fef08a;
+  pointer-events: none;
+  animation: ap3MiniPulse 1.8s ease-out infinite;
+}
+.ap3-minimap-fish-dot {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(180, 83, 9, 0.92);
+  border: 1px solid rgba(253, 224, 71, 0.65);
+  color: #fef3c7;
+  font-size: 10px;
+  font-weight: 700;
+}
+.ap3-minimap-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 9px;
+  background: rgba(12, 40, 44, 0.98);
+  border-top: 1px solid rgba(247, 241, 225, 0.14);
+}
+.ap3-minimap-loc {
+  font-size: 11px;
+  font-weight: 600;
+  color: #f7f1e1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ap3-minimap-open-pill {
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(253, 224, 71, 0.2);
+  color: #fde047;
+}
+
+/* 全景世界地图弹窗（QQ 企鹅小镇式手绘海岛选点传送） */
+.ap3-wmap-backdrop {
+  background: rgba(4, 18, 28, 0.82);
+}
+.ap3-wmap-shell {
+  width: min(860px, 94vw);
+  max-height: 90vh;
+  border-radius: 20px;
+  background: #0d2b36;
+  border: 1.5px solid rgba(253, 224, 71, 0.34);
+  box-shadow: 0 28px 72px rgba(2, 12, 22, 0.72);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  color: #f7f1e1;
+}
+.ap3-wmap-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px 18px;
+  background: rgba(10, 34, 42, 0.96);
+  border-bottom: 1px solid rgba(247, 241, 225, 0.14);
+}
+.ap3-wmap-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.ap3-wmap-emblem { font-size: 24px; line-height: 1; }
+.ap3-wmap-title h3 { margin: 0; font-size: 15.5px; color: #fffaf0; }
+.ap3-wmap-title p { margin: 2px 0 0; font-size: 11.5px; color: #9fc5c2; }
+.ap3-wmap-legend {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.ap3-wmap-leg {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 999px;
+}
+.ap3-wmap-leg.is-open {
+  background: rgba(16, 185, 129, 0.22);
+  border: 1px solid rgba(52, 211, 153, 0.45);
+  color: #a7f3d0;
+}
+.ap3-wmap-leg.is-wip {
+  background: rgba(245, 158, 11, 0.2);
+  border: 1px solid rgba(251, 191, 36, 0.42);
+  color: #fde68a;
+}
+
+.ap3-wmap-canvas {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 800 / 415;
+  min-height: 340px;
+  max-height: 58vh;
+  overflow: hidden;
+  user-select: none;
+}
+.ap3-wmap-bg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.ap3-wmap-node {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  padding: 8px 12px;
+  border-radius: 14px;
+  border: 1.5px solid rgba(247, 241, 225, 0.32);
+  background: rgba(11, 36, 44, 0.94);
+  color: #f8fafc;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  box-shadow: 0 10px 26px rgba(3, 16, 26, 0.5);
+  transition: transform .16s ease, border-color .16s ease, box-shadow .16s ease, background .16s ease;
+  min-width: 148px;
+}
+.ap3-wmap-node:hover, .ap3-wmap-node:focus-visible {
+  transform: translate(-50%, -56%) scale(1.04);
+  border-color: #fde047;
+  background: rgba(15, 50, 58, 0.98);
+  box-shadow: 0 14px 34px rgba(3, 18, 30, 0.65);
+  outline: none;
+  z-index: 5;
+}
+.ap3-wmap-node.is-open {
+  border-color: rgba(52, 211, 153, 0.78);
+  background: rgba(10, 52, 50, 0.96);
+  box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.2), 0 12px 28px rgba(3, 20, 28, 0.55);
+  min-width: 180px;
+}
+.ap3-wmap-node.is-wip {
+  border-color: rgba(251, 191, 36, 0.42);
+}
+.ap3-wmap-node.is-here {
+  border-color: #fde047;
+  box-shadow: 0 0 0 3px rgba(253, 224, 71, 0.28), 0 14px 32px rgba(3, 20, 28, 0.62);
+}
+.ap3-wmap-here-tag {
+  position: absolute;
+  top: -12px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: #facc15;
+  color: #1c1917;
+  font-size: 10px;
+  font-weight: 800;
+  white-space: nowrap;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.38);
+}
+.ap3-wmap-node-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+}
+.ap3-wmap-node-emoji { font-size: 16px; line-height: 1; }
+.ap3-wmap-node-top strong { font-size: 12.5px; color: #fffaf0; white-space: nowrap; }
+.ap3-wmap-badge {
+  margin-left: auto;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.ap3-wmap-badge.is-open {
+  background: rgba(16, 185, 129, 0.26);
+  color: #6ee7b7;
+}
+.ap3-wmap-badge.is-wip {
+  background: rgba(245, 158, 11, 0.24);
+  color: #fde047;
+}
+.ap3-wmap-node-sub {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 10.5px;
+  color: #b7d3ca;
+  white-space: nowrap;
+}
+.ap3-wmap-node-sub .is-hot {
+  color: #fde047;
+  font-weight: 700;
+}
+
+.ap3-wmap-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 13px 18px;
+  background: rgba(9, 30, 38, 0.98);
+  border-top: 1px solid rgba(247, 241, 225, 0.14);
+}
+.ap3-wmap-preview-info {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ap3-wmap-preview-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13.5px;
+}
+.ap3-wmap-preview-head strong { color: #fffaf0; }
+.ap3-wmap-preview-head .ap3-wmap-badge { margin-left: 2px; }
+.ap3-wmap-preview-info p {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: #cbd5e1;
+}
+.ap3-wmap-plan-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 3px;
+}
+.ap3-wmap-plan-chips span {
+  font-size: 10.5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  color: #bae6fd;
+}
+.ap3-wmap-go {
+  flex-shrink: 0;
+  padding: 9px 16px !important;
+  font-size: 12.5px !important;
+  border-radius: 11px !important;
+}
+
+/* 切场乘艇过渡轻提示条 */
+.ap3-travel-wipe {
+  position: absolute;
+  inset: 0;
+  z-index: 35;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(6, 26, 36, 0.34);
+}
+.ap3-travel-pill {
+  padding: 10px 20px;
+  border-radius: 999px;
+  background: rgba(11, 38, 44, 0.96);
+  border: 1.5px solid #fde047;
+  color: #fef9e7;
+  font-size: 13.5px;
+  font-weight: 700;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+}
 `

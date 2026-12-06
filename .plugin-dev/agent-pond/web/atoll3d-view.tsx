@@ -24,8 +24,10 @@ import type {
 import {
   BIU_TOWN_DISTRICTS,
   WORLD_MOODS,
+  buildConstructionScenePlacements,
   buildIslandPlacements,
   type IslandPlacement,
+  type IslandScene,
   type TownDistrictSpec,
   type WorldMood,
 } from './atoll-layout.ts'
@@ -68,27 +70,22 @@ import {
   type IslandDecorSystem,
 } from './world-decor.ts'
 
-export type TownCameraZone = 'overview' | 'ponds' | 'landmarks' | 'construction'
-
 export interface Atoll3DViewHandle {
   flyToPond: (pondId: string, closeUp?: boolean) => void
-  flyToDistrict: (districtId: string) => void
-  flyToZone: (zone: TownCameraZone) => void
   flyToOverview: () => void
   triggerSplash: (pondId: string, gold?: boolean) => void
 }
 
 export interface Atoll3DViewProps {
+  activeScene: IslandScene
   ponds: readonly PondConfig[]
   fish: readonly FishRecordView[]
   pondStats: Record<string, PondRuntimeStats>
   activePondId: string
-  selectedDistrictId?: string | null
   mood: WorldMood
   decorateMode?: boolean
   selectedDecorSlotId?: string | null
   onSelectPond: (pondId: string) => void
-  onSelectDistrict?: (district: TownDistrictSpec) => void
   onClickBuildPlot: (pos: PondMapPos) => void
   onSelectDecorSlot?: (pondId: string, slotId: string) => void
   onClickAngler?: (info: AnglerPickInfo) => void
@@ -103,8 +100,8 @@ const MIN_DISTANCE = 14
 const MAX_DISTANCE = 112
 const MAX_PAN_RADIUS = 72
 
-const HERO_DISTANCE = 62
-const HERO_POLAR = 49 * DEG2RAD
+const HERO_DISTANCE = 48
+const HERO_POLAR = 47 * DEG2RAD
 const HERO_AZIMUTH = 0.42
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -228,16 +225,15 @@ interface EngineRuntime {
 export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
   function Atoll3DView(
     {
+      activeScene,
       ponds,
       fish,
       pondStats,
       activePondId,
-      selectedDistrictId = null,
       mood,
       decorateMode = false,
       selectedDecorSlotId = null,
       onSelectPond,
-      onSelectDistrict,
       onClickBuildPlot,
       onSelectDecorSlot,
       onClickAngler,
@@ -253,17 +249,32 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
     const anglerBadgeElsRef = useRef<Map<string, HTMLButtonElement>>(new Map())
     const [webglError, setWebglError] = useState<string | null>(null)
 
-    const { islands } = useMemo(() => buildIslandPlacements(ponds), [ponds])
+    const isFishingScene = activeScene.kind === 'fishing'
+    const sceneKey =
+      activeScene.kind === 'fishing' ? 'fishing' : `construction:${activeScene.districtId}`
+
+    const activeConstructionDistrict = useMemo<TownDistrictSpec | null>(() => {
+      if (activeScene.kind !== 'construction') return null
+      return BIU_TOWN_DISTRICTS.find((d) => d.id === activeScene.districtId) ?? BIU_TOWN_DISTRICTS[0] ?? null
+    }, [activeScene])
+
+    const islands = useMemo<IslandPlacement[]>(() => {
+      if (activeScene.kind === 'construction' && activeConstructionDistrict) {
+        return buildConstructionScenePlacements(activeConstructionDistrict)
+      }
+      return buildIslandPlacements(ponds).islands
+    }, [activeScene.kind, activeConstructionDistrict, ponds])
 
     const layoutSignature = useMemo(
       () =>
+        `${sceneKey}::` +
         islands
           .map(
             (i) =>
-              `${i.id}:${i.kind}:${i.archetype}:${i.gx},${i.gz}:${i.accentColor}`,
+              `${i.id}:${i.kind}:${i.landmarkKey ?? i.archetype}:${i.gx},${i.gz}:${i.accentColor}`,
           )
           .join('|'),
-      [islands],
+      [sceneKey, islands],
     )
 
     const pondById = useMemo(() => {
@@ -291,17 +302,17 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
 
     // 实时同步给渲染循环的轻量 Ref，避免重建 WebGL 上下文
     const latestRef = useRef({
+      activeScene,
+      isFishingScene,
       ponds,
       islands,
       pondStats,
       hookedByPond,
       activePondId,
-      selectedDistrictId,
       mood,
       decorateMode,
       selectedDecorSlotId,
       onSelectPond,
-      onSelectDistrict,
       onClickBuildPlot,
       onSelectDecorSlot,
       onClickAngler,
@@ -309,17 +320,17 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       onHoverIsland,
     })
     latestRef.current = {
+      activeScene,
+      isFishingScene,
       ponds,
       islands,
       pondStats,
       hookedByPond,
       activePondId,
-      selectedDistrictId,
       mood,
       decorateMode,
       selectedDecorSlotId,
       onSelectPond,
-      onSelectDistrict,
       onClickBuildPlot,
       onSelectDecorSlot,
       onClickAngler,
@@ -330,8 +341,9 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
     const hoveredIdRef = useRef<string | null>(null)
     const appliedMoodRef = useRef<WorldMood>(mood)
 
-    // 扁平化每座池塘上的 3D 钓手列表，供轻量状态微标 DOM 映射
+    // 扁平化每座池塘上的 3D 钓手列表（仅垂钓湾场景展示）
     const anglerBadges = useMemo(() => {
+      if (!isFishingScene) return []
       const list: Array<{
         key: string
         pondId: string
@@ -359,7 +371,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         }
       }
       return list
-    }, [ponds, pondStats])
+    }, [isFishingScene, ponds, pondStats])
 
     // 同步浮标数据到 LagoonLifeSystem
     const syncBobbersNow = () => {
@@ -448,50 +460,23 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
           eng.distanceGoal = closeUp ? 21.5 : 27
           eng.polarGoal = (closeUp ? 41 : 44) * DEG2RAD
         },
-        flyToDistrict(districtId: string) {
-          const eng = engineRef.current
-          if (!eng) return
-          const target = BIU_TOWN_DISTRICTS.find((d) => d.id === districtId)
-          if (!target) return
-          eng.camTargetGoal.set(
-            clamp(target.x, -MAX_PAN_RADIUS, MAX_PAN_RADIUS),
-            1.0,
-            clamp(target.z, -MAX_PAN_RADIUS, MAX_PAN_RADIUS),
-          )
-          eng.distanceGoal = 27
-          eng.polarGoal = 44 * DEG2RAD
-        },
-        flyToZone(zone: TownCameraZone) {
-          const eng = engineRef.current
-          if (!eng) return
-          if (zone === 'overview') {
-            eng.camTargetGoal.set(0, 0.7, -2)
-            eng.distanceGoal = 82
-            eng.polarGoal = 51 * DEG2RAD
-            eng.azimuthGoal = 0.32
-          } else if (zone === 'ponds') {
-            eng.camTargetGoal.set(0, 0.75, 0)
-            eng.distanceGoal = 48
-            eng.polarGoal = 47 * DEG2RAD
-            eng.azimuthGoal = 0.52
-          } else if (zone === 'landmarks') {
-            eng.camTargetGoal.set(0, 0.9, -24)
-            eng.distanceGoal = 52
-            eng.polarGoal = 46 * DEG2RAD
-            eng.azimuthGoal = 0.25
-          } else {
-            eng.camTargetGoal.set(18, 0.8, 16)
-            eng.distanceGoal = 52
-            eng.polarGoal = 46 * DEG2RAD
-            eng.azimuthGoal = 0.65
-          }
-        },
         flyToOverview() {
           const eng = engineRef.current
           if (!eng) return
-          eng.camTargetGoal.set(0, 0.7, -2)
-          eng.distanceGoal = 82
-          eng.polarGoal = 51 * DEG2RAD
+          if (!latestRef.current.isFishingScene) {
+            eng.camTargetGoal.set(0, 1.0, 0)
+            eng.distanceGoal = 23.5
+            eng.polarGoal = 43 * DEG2RAD
+            eng.azimuthGoal = 0.4
+            return
+          }
+          const center = computeArchipelagoCenter(latestRef.current.islands)
+          if (center) eng.camTargetGoal.copy(center)
+          else eng.camTargetGoal.set(0, 0.75, 0)
+          const pondCount = latestRef.current.ponds.length
+          eng.distanceGoal = pondCount <= 1 ? 38 : 54
+          eng.polarGoal = HERO_POLAR
+          eng.azimuthGoal = HERO_AZIMUTH
         },
         triggerSplash(pondId: string, gold = false) {
           const eng = engineRef.current
@@ -848,15 +833,12 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
             }
           }
 
-          // 3. 拾取岛屿、小镇地标、装修中施工岛或空沙洲
+          // 3. 拾取岛屿或空沙洲（仅垂钓湾场景响应点击）
           const hit = pickIslandAtClient(e.clientX, e.clientY)
-          if (hit) {
+          if (hit && latestRef.current.isFishingScene) {
             if (hit.kind === 'pond') {
               latestRef.current.onSelectPond(hit.id)
-            } else if (hit.kind === 'landmark' || hit.kind === 'construction') {
-              const dist = BIU_TOWN_DISTRICTS.find((d) => d.id === hit.id)
-              if (dist) latestRef.current.onSelectDistrict?.(dist)
-            } else {
+            } else if (hit.kind === 'slot') {
               latestRef.current.onClickBuildPlot({
                 gx: hit.placement.gx,
                 gz: hit.placement.gz,
@@ -1009,51 +991,65 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
           engine.camTarget.z + sunDirVec.z,
         )
 
-        // 读取键盘输入并驱动 3D 快艇
-        const forward =
-          (keysDown.has('w') || keysDown.has('arrowup') ? 1 : 0) -
-          (keysDown.has('s') || keysDown.has('arrowdown') ? 1 : 0)
-        const turn =
-          (keysDown.has('d') || keysDown.has('arrowright') ? 1 : 0) -
-          (keysDown.has('a') || keysDown.has('arrowleft') ? 1 : 0)
+        // 仅在灵池垂钓湾场景显示并驱动 3D 快艇、钓手与海岛装扮
+        const inFishing = cur.isFishingScene
+        boat.group.visible = inFishing
+        engine.anglerSystem.group.visible = inFishing
+        engine.decorSystem.group.visible = inFishing
 
-        boat.update(elapsed, dt, { forward, turn }, cur.islands)
+        if (inFishing) {
+          // 读取键盘输入并驱动 3D 快艇
+          const forward =
+            (keysDown.has('w') || keysDown.has('arrowup') ? 1 : 0) -
+            (keysDown.has('s') || keysDown.has('arrowdown') ? 1 : 0)
+          const turn =
+            (keysDown.has('d') || keysDown.has('arrowright') ? 1 : 0) -
+            (keysDown.has('a') || keysDown.has('arrowleft') ? 1 : 0)
 
-        // 记录船尾 16 点动态浪花尾迹
-        for (let i = engine.wakeTrail.length - 1; i >= 0; i -= 1) {
-          const sample = engine.wakeTrail[i]
-          sample.age += dt * 0.45
-          if (sample.age >= 1.0) {
-            engine.wakeTrail.splice(i, 1)
+          boat.update(elapsed, dt, { forward, turn }, cur.islands)
+
+          // 记录船尾 16 点动态浪花尾迹
+          for (let i = engine.wakeTrail.length - 1; i >= 0; i -= 1) {
+            const sample = engine.wakeTrail[i]
+            sample.age += dt * 0.45
+            if (sample.age >= 1.0) {
+              engine.wakeTrail.splice(i, 1)
+            }
           }
-        }
-        const movedStep = Math.hypot(
-          boat.x - engine.lastBoatX,
-          boat.z - engine.lastBoatZ,
-        )
-        engine.lastBoatX = boat.x
-        engine.lastBoatZ = boat.z
-        engine.wakeAccumDist += movedStep
-        if (Math.abs(boat.speed) > 0.35 && engine.wakeAccumDist >= 0.38) {
-          engine.wakeAccumDist = 0
-          const sternX = boat.x - Math.sin(boat.heading) * 1.24
-          const sternZ = boat.z - Math.cos(boat.heading) * 1.24
-          engine.wakeTrail.push({
-            x: sternX,
-            z: sternZ,
-            age: 0,
-            strength: clamp(Math.abs(boat.speed) / 5.5, 0.25, 1),
-          })
-          if (engine.wakeTrail.length > MAX_WAKE_SAMPLES) {
-            engine.wakeTrail.shift()
+          const movedStep = Math.hypot(
+            boat.x - engine.lastBoatX,
+            boat.z - engine.lastBoatZ,
+          )
+          engine.lastBoatX = boat.x
+          engine.lastBoatZ = boat.z
+          engine.wakeAccumDist += movedStep
+          if (Math.abs(boat.speed) > 0.35 && engine.wakeAccumDist >= 0.38) {
+            engine.wakeAccumDist = 0
+            const sternX = boat.x - Math.sin(boat.heading) * 1.24
+            const sternZ = boat.z - Math.cos(boat.heading) * 1.24
+            engine.wakeTrail.push({
+              x: sternX,
+              z: sternZ,
+              age: 0,
+              strength: clamp(Math.abs(boat.speed) / 5.5, 0.25, 1),
+            })
+            if (engine.wakeTrail.length > MAX_WAKE_SAMPLES) {
+              engine.wakeTrail.shift()
+            }
           }
-        }
 
-        // 将归一化航速馈送给音频引擎（动态船艏破浪声）
-        const speed01 = clamp(Math.abs(boat.speed) / 6, 0, 1)
-        if (Math.abs(speed01 - lastReportedBoatSpeed) > 0.015) {
-          lastReportedBoatSpeed = speed01
-          cur.onBoatSpeedChange?.(speed01)
+          // 将归一化航速馈送给音频引擎（动态船艏破浪声）
+          const speed01 = clamp(Math.abs(boat.speed) / 6, 0, 1)
+          if (Math.abs(speed01 - lastReportedBoatSpeed) > 0.015) {
+            lastReportedBoatSpeed = speed01
+            cur.onBoatSpeedChange?.(speed01)
+          }
+        } else {
+          if (engine.wakeTrail.length > 0) engine.wakeTrail.length = 0
+          if (lastReportedBoatSpeed !== 0) {
+            lastReportedBoatSpeed = 0
+            cur.onBoatSpeedChange?.(0)
+          }
         }
 
         // 更新大洋着色器、所有岛屿与生态
@@ -1061,10 +1057,10 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
           time: elapsed,
           mood: cur.mood,
           sunDir: sunDirVec,
-          boatX: boat.x,
-          boatZ: boat.z,
+          boatX: inFishing ? boat.x : 999,
+          boatZ: inFishing ? boat.z : 999,
           boatHeading: boat.heading,
-          boatSpeed: Math.abs(boat.speed),
+          boatSpeed: inFishing ? Math.abs(boat.speed) : 0,
           wakeTrail: engine.wakeTrail,
         })
 
@@ -1074,10 +1070,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
             list && list.some((f) => f.rarity === 'legendary'),
           )
           const st = h.kind === 'pond' ? cur.pondStats[h.id] : undefined
-          const isSelectedIsland =
-            h.kind === 'pond'
-              ? h.id === cur.activePondId && !cur.selectedDistrictId
-              : h.id === cur.selectedDistrictId
+          const isSelectedIsland = h.kind === 'pond' ? h.id === cur.activePondId : true
           h.update(elapsed, dt, {
             selected: isSelectedIsland,
             hovered: h.id === hoveredIdRef.current,
@@ -1089,10 +1082,12 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         }
 
         engine.lagoonLife.update(elapsed, dt)
-        engine.anglerSystem.update(elapsed, dt, (sx, sz, gold) => {
-          engine.lagoonLife.spawnSplash(sx, sz, gold ? 1.45 : 1.05, Boolean(gold))
-        })
-        engine.decorSystem.update(elapsed, dt, moodSpec.lanternIntensity)
+        if (inFishing) {
+          engine.anglerSystem.update(elapsed, dt, (sx, sz, gold) => {
+            engine.lagoonLife.spawnSplash(sx, sz, gold ? 1.45 : 1.05, Boolean(gold))
+          })
+          engine.decorSystem.update(elapsed, dt, moodSpec.lanternIntensity)
+        }
 
         renderer.render(scene, camera)
 
@@ -1161,36 +1156,61 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
           el.style.pointerEvents = 'auto'
         }
 
-        // 投影 3D 活体钓手头顶状态微标（活动岛屿或正在抛竿/检索/咬钩的钓手可见，零杂乱）
-        const activeIdNow = cur.activePondId
-        const isDecoratingNow = cur.decorateMode
-        const anglerAnchors = engine.anglerSystem.getScreenAnchors()
-        for (const anchor of anglerAnchors) {
-          const el = anglerBadgeElsRef.current.get(anchor.key)
-          if (!el) continue
-          const isImportantPhase =
-            anchor.phase === 'casting' ||
-            anchor.phase === 'searching' ||
-            anchor.phase === 'biting'
-          const shouldShow =
-            !isDecoratingNow && (isImportantPhase || (anchor.pondId === activeIdNow && engine.distance < 46))
-          if (!shouldShow) {
-            el.style.opacity = '0'
-            el.style.pointerEvents = 'none'
-            continue
+        // 投影 3D 活体钓手头顶状态微标 + 轻量防重叠排斥（彻底避免多个「溜鱼中」气泡糊在一起）
+        if (inFishing) {
+          const activeIdNow = cur.activePondId
+          const isDecoratingNow = cur.decorateMode
+          const anglerAnchors = engine.anglerSystem.getScreenAnchors()
+          const visibleAnglers: Array<{ key: string; x: number; y: number; el: HTMLButtonElement }> = []
+          for (const anchor of anglerAnchors) {
+            const el = anglerBadgeElsRef.current.get(anchor.key)
+            if (!el) continue
+            const isImportantPhase =
+              anchor.phase === 'casting' ||
+              anchor.phase === 'searching' ||
+              anchor.phase === 'biting'
+            const shouldShow =
+              !isDecoratingNow && (isImportantPhase || (anchor.pondId === activeIdNow && engine.distance < 46))
+            if (!shouldShow) {
+              el.style.opacity = '0'
+              el.style.pointerEvents = 'none'
+              continue
+            }
+            projVec.copy(anchor.worldHeadPos).project(camera)
+            const inFront = projVec.z >= -1 && projVec.z <= 1
+            const ax = (projVec.x * 0.5 + 0.5) * viewportW
+            const ay = (-projVec.y * 0.5 + 0.5) * viewportH
+            if (!inFront || ax < 24 || ax > viewportW - 24 || ay < 84 || ay > viewportH - 60) {
+              el.style.opacity = '0'
+              el.style.pointerEvents = 'none'
+              continue
+            }
+            visibleAnglers.push({ key: anchor.key, x: ax, y: ay, el })
           }
-          projVec.copy(anchor.worldHeadPos).project(camera)
-          const inFront = projVec.z >= -1 && projVec.z <= 1
-          const ax = (projVec.x * 0.5 + 0.5) * viewportW
-          const ay = (-projVec.y * 0.5 + 0.5) * viewportH
-          if (!inFront || ax < 24 || ax > viewportW - 24 || ay < 84 || ay > viewportH - 60) {
-            el.style.opacity = '0'
-            el.style.pointerEvents = 'none'
-            continue
+          // 2 轮轻量排斥，确保同一岛上多位钓手气泡错落散开
+          for (let iter = 0; iter < 2; iter += 1) {
+            for (let i = 0; i < visibleAnglers.length; i += 1) {
+              const a = visibleAnglers[i]
+              for (let j = i + 1; j < visibleAnglers.length; j += 1) {
+                const b = visibleAnglers[j]
+                const dx = b.x - a.x
+                const dy = b.y - a.y
+                if (Math.abs(dx) < 76 && Math.abs(dy) < 26) {
+                  const pushX = (76 - Math.abs(dx)) * 0.28 * (dx >= 0 ? 1 : -1)
+                  const pushY = (26 - Math.abs(dy)) * 0.42 * (dy >= 0 ? 1 : -1)
+                  a.x -= pushX
+                  b.x += pushX
+                  a.y -= pushY
+                  b.y += pushY
+                }
+              }
+            }
           }
-          el.style.transform = `translate3d(${Math.round(ax)}px, ${Math.round(ay)}px, 0) translate(-50%, -100%)`
-          el.style.opacity = '1'
-          el.style.pointerEvents = 'auto'
+          for (const item of visibleAnglers) {
+            item.el.style.transform = `translate3d(${Math.round(item.x)}px, ${Math.round(item.y)}px, 0) translate(-50%, -100%)`
+            item.el.style.opacity = '1'
+            item.el.style.pointerEvents = 'auto'
+          }
         }
       }
 
@@ -1267,7 +1287,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       syncBobbersNow()
       syncAnglersAndDecorNow()
 
-      // 若初次加载时 ponds 为空、数据刚到达，则自动将镜头对准群岛质心呈现全景明信片构图
+      // 若初次加载完成，则将镜头对准当前场景的英雄构图
       if (!eng.hasCenteredInitially) {
         const center = computeArchipelagoCenter(islands)
         if (center) {
@@ -1277,6 +1297,36 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         }
       }
     }, [layoutSignature])
+
+    // 2.5 场景切换（灵池垂钓湾 <-> 独立施工现场）时自动切入最佳专属镜头
+    const prevSceneKeyRef = useRef(sceneKey)
+    useEffect(() => {
+      if (prevSceneKeyRef.current === sceneKey) return
+      prevSceneKeyRef.current = sceneKey
+      const eng = engineRef.current
+      if (!eng) return
+      if (activeScene.kind === 'construction') {
+        eng.camTarget.set(0, 1.0, 0)
+        eng.camTargetGoal.set(0, 1.0, 0)
+        eng.distance = 25.5
+        eng.distanceGoal = 22.8
+        eng.polar = 45 * DEG2RAD
+        eng.polarGoal = 42 * DEG2RAD
+        eng.azimuth = 0.25
+        eng.azimuthGoal = 0.42
+      } else {
+        const center = computeArchipelagoCenter(islands) ?? new THREE.Vector3(0, 0.75, 0)
+        eng.camTarget.copy(center)
+        eng.camTargetGoal.copy(center)
+        const targetDist = ponds.length <= 1 ? 38 : 54
+        eng.distance = targetDist + 6
+        eng.distanceGoal = targetDist
+        eng.polar = HERO_POLAR
+        eng.polarGoal = HERO_POLAR
+        eng.azimuth = HERO_AZIMUTH
+        eng.azimuthGoal = HERO_AZIMUTH
+      }
+    }, [sceneKey, activeScene.kind, islands, ponds.length])
 
     // 3. 鱼获或活动池塘变更时轻量增量同步 3D 浮标、涟漪与传说金光环
     useEffect(() => {
@@ -1322,7 +1372,6 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
             if (isl.kind === 'landmark' || isl.kind === 'construction') {
               const dist = districtById.get(isl.id)
               if (!dist) return null
-              const isSel = selectedDistrictId === dist.id
               return (
                 <button
                   key={isl.id}
@@ -1331,18 +1380,13 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
                     if (el) pinElsRef.current.set(isl.id, el)
                     else pinElsRef.current.delete(isl.id)
                   }}
-                  className={`ap3-world-tag ${dist.kind === 'construction' ? 'is-construction' : 'is-landmark'}${isSel ? ' is-selected' : ''}`}
-                  style={{ opacity: 0, pointerEvents: 'none' }}
-                  onClick={() => onSelectDistrict?.(dist)}
+                  className="ap3-world-tag is-construction is-selected"
+                  style={{ opacity: 0, pointerEvents: 'none', cursor: 'default' }}
                   title={`${dist.name} · ${dist.tagline}`}
                 >
-                  <span>{dist.kind === 'construction' ? '🚧' : dist.emoji}</span>
+                  <span>{dist.emoji}</span>
                   <span className="ap3-pin-name">{dist.name}</span>
-                  {dist.kind === 'construction' ? (
-                    <span className="ap3-pin-wip">装修中 {dist.progress}%</span>
-                  ) : (
-                    <span className="ap3-pin-open">已开业</span>
-                  )}
+                  <span className="ap3-pin-wip">🚧 装修中 {dist.progress}%</span>
                 </button>
               )
             }
