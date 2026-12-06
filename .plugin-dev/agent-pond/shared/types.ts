@@ -98,12 +98,18 @@ export type PondSubject = {
   targetUsers: string
 }
 
+export type PondMapPos = {
+  gx: number
+  gz: number
+}
+
 export type PondConfig = {
   id: string
   name: string
   templateKey: PondTemplateKey
   description: string
   accentColor: string
+  mapPos?: PondMapPos
   subject: PondSubject
   maxPendingHooks: number
   downstreamPondId: string | null
@@ -401,11 +407,13 @@ export function createPondFromTemplate(
 
 export function createDefaultPondPluginConfig(): PondPluginConfig {
   const reqPond = createPondFromTemplate('pond-req', '需求池塘', 'requirement', {
+    mapPos: { gx: -1, gz: 0 },
     downstreamPondId: 'pond-sol',
     sources: [],
   })
 
   const solPond = createPondFromTemplate('pond-sol', '方案池塘', 'solution', {
+    mapPos: { gx: 0, gz: 0 },
     downstreamPondId: 'pond-task',
     sources: [
       {
@@ -420,6 +428,7 @@ export function createDefaultPondPluginConfig(): PondPluginConfig {
   })
 
   const taskPond = createPondFromTemplate('pond-task', '任务池塘', 'task', {
+    mapPos: { gx: 1, gz: 0 },
     sources: [
       {
         id: 'src-up-sol',

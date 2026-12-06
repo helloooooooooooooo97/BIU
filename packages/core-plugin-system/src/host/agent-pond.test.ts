@@ -19,6 +19,9 @@ import {
   evaluateFishDedup,
   hashEvidence,
 } from '../../../../.plugin-dev/agent-pond/host/dedup.ts'
+import { Pond3DBatch } from '../../../../.plugin-dev/agent-pond/web/pond3d-engine.ts'
+import { buildAtoll3DWorld, computeEmptyBuildSlots, resolvePondPositions } from '../../../../.plugin-dev/agent-pond/web/pond3d-scene.ts'
+import { createDefaultPondPluginConfig } from '../../../../.plugin-dev/agent-pond/shared/types.ts'
 
 function createPagesCollection() {
   let seq = 0
@@ -175,6 +178,34 @@ test('agent-pond dedup & rarity growth helpers work accurately for Chinese/Engli
     },
   ])
   assert.equal(decision.kind, 'blocked_released')
+})
+
+test('agent-pond 3D tropical atoll scene builds islands, translucent water, empty build plots, and drivable boat cleanly', () => {
+  const cfg = createDefaultPondPluginConfig()
+  const posMap = resolvePondPositions(cfg.ponds)
+  assert.equal(posMap.size, 3)
+  const emptySlots = computeEmptyBuildSlots(posMap)
+  assert.ok(emptySlots.length >= 4, `expected empty build slots on big map, got ${emptySlots.length}`)
+
+  const batch = new Pond3DBatch()
+  const world = buildAtoll3DWorld(batch, {
+    ponds: cfg.ponds,
+    fish: [],
+    pondStats: {},
+    activePondId: cfg.ponds[0].id,
+    selectedFishPath: null,
+    hoveredId: null,
+    boat: { x: -12, z: 4, yaw: 0.5, speed: 2.1, steerBank: 0.05, manualUntil: 0 },
+    particles: [],
+    t: 1.5,
+  })
+  assert.ok(batch.opaque.box.length > 20, 'should emit 3D cottages, piers, and boat geometry')
+  assert.ok(batch.opaque.cyl.length > 20, 'should emit 3D sandy islands, palms, and reef bases')
+  assert.ok(batch.translucent.box.length >= 1, 'should emit translucent animated 3D ocean surface')
+  assert.ok(world.hitBoxes.some((h) => h.kind === 'pond'))
+  assert.ok(world.hitBoxes.some((h) => h.kind === 'build-plot'))
+  assert.ok(world.hitBoxes.some((h) => h.kind === 'angler'))
+  assert.ok(world.lights.length >= 1, 'should emit warm dock lantern point lights')
 })
 
 test('agent-pond packs cleanly, mounts inside StoreCapability sandbox, and executes full fishing loop', async () => {
