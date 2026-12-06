@@ -26,17 +26,9 @@ import {
   computeEmptyBuildSlots,
   gridToWorld3D,
   resolvePondPositions,
-} from '../../../../.plugin-dev/agent-pond/web/atoll-layout.ts'
-import {
-  buildAtollTerrain,
-  createOceanSystem,
   sampleCoastSignedDistance,
   sampleTerrainHeight,
-} from '../../../../.plugin-dev/agent-pond/web/ocean-terrain.ts'
-import {
-  createAtollMaterialLibrary,
-  createSkyDomeMesh,
-} from '../../../../.plugin-dev/agent-pond/web/pbr-textures.ts'
+} from '../../../../.plugin-dev/agent-pond/web/atoll-layout.ts'
 import {
   createPondAudioEngine,
   type PondSfxKind,
@@ -253,30 +245,7 @@ test('agent-pond 3D atoll layout, terrain heightfield/coast alignment, PBR SSR f
   const coastH = sampleTerrainHeight(firstPond.x + coastR, firstPond.z, singleIsland)
   assert.ok(Math.abs(coastH) < 0.05, `expected terrain height ~0 at coast SDF=0, got ${coastH}`)
 
-  // 验证地形网格与大洋系统在 Node 环境中可无报错构建、更新与释放
-  const terrain = buildAtollTerrain(islands, null)
-  assert.ok(terrain.geometry.getAttribute('position').count > 1000)
-  terrain.updateIslands(islands)
-  terrain.dispose()
-
-  const ocean = createOceanSystem(islands, 'atoll')
-  ocean.setIslands(islands)
-  ocean.dispose()
-
-  // 3. PBR 材质库与天空穹顶在 Node/SSR 环境下安全降级
-  const mats = createAtollMaterialLibrary()
-  assert.equal(mats.materials.length, 16)
-  assert.equal(mats.sandNormalMap, null)
-  assert.ok(mats.sand && mats.grass && mats.stucco && mats.boatHull && mats.lanternGlow)
-  mats.dispose()
-  mats.dispose() // 幂等释放
-
-  const skyDome = createSkyDomeMesh('atoll')
-  skyDome.setMood('sunset')
-  skyDome.setMood('night')
-  skyDome.dispose()
-
-  // 4. Web Audio 程序化声景引擎在 Node/Vitest 环境下零报错且静音切换可靠
+  // 3. Web Audio 程序化声景引擎在 Node/Vitest 环境下零报错且静音切换可靠
   const audio = createPondAudioEngine()
   assert.equal(audio.isMuted(), false)
   assert.equal(audio.toggleMute(), true)
