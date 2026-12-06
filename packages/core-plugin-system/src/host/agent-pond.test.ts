@@ -524,9 +524,11 @@ test('agent-pond packs cleanly, mounts inside StoreCapability sandbox, and execu
     const stateAfterClear = clearRes.body.state as PondStatePayload
     assert.equal(stateAfterClear.pondStats['pond-req'].hookedCount, 0)
 
-    // 14. 多钓手编队：初始 1 名钓手 -> 增派至 2 名 -> 撤回恢复 1 名
+    // 14. 多钓手编队：初始 1 名钓手 -> 增派至 2 名（同步创建独立专属 /agents） -> 撤回恢复 1 名
     assert.equal(stateAfterClear.pondStats['pond-req'].anglers.length, 1)
     assert.equal(stateAfterClear.config.ponds[0].decorations?.length ?? 0, 0)
+    const agentCountBeforeAdd = stateAfterClear.agents.length
+    const firstAnglerAgentId = stateAfterClear.pondStats['pond-req'].anglers[0].agentId
     const addAnglerRes = await callRoute(routes, 'POST /api/agent-pond/ponds/:pondId/anglers', {
       workspaceId: 'ws-pond',
       params: { pondId: 'pond-req' },
@@ -536,8 +538,16 @@ test('agent-pond packs cleanly, mounts inside StoreCapability sandbox, and execu
     assert.equal(addAnglerRes.body.ok, true)
     const stateAfterAddAngler = addAnglerRes.body.state as PondStatePayload
     assert.equal(stateAfterAddAngler.pondStats['pond-req'].anglers.length, 2)
+    assert.equal(stateAfterAddAngler.agents.length, agentCountBeforeAdd + 1)
+    const addedAngler = stateAfterAddAngler.pondStats['pond-req'].anglers[1]
+    assert.ok(addedAngler.agentId, 'expected newly added resident angler to synchronously bind a real /agents id')
+    assert.notEqual(addedAngler.agentId, firstAnglerAgentId)
+    assert.ok(
+      stateAfterAddAngler.agents.some((a) => a.id === addedAngler.agentId && a.title.includes('夜航观察员')),
+      'expected synced /agents record for newly added resident angler',
+    )
 
-    const addedId = stateAfterAddAngler.pondStats['pond-req'].anglers[1].id
+    const addedId = addedAngler.id
     const rmAnglerRes = await callRoute(routes, 'POST /api/agent-pond/ponds/:pondId/anglers', {
       workspaceId: 'ws-pond',
       params: { pondId: 'pond-req' },

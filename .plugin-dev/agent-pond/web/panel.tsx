@@ -2453,24 +2453,28 @@ const WORLD3D_STYLES = `
   color: #fde047;
 }
 
-/* 左下角常驻 BIU 小岛小地图（纯半透深海底色，零 backdrop-filter，保 60fps） */
+/* 左下角常驻 BIU 小岛手绘缩略小地图（零 backdrop-filter，保 60fps） */
 @keyframes ap3MiniPulse {
-  0% { transform: translate(-50%, -50%) scale(0.82); opacity: 0.9; }
-  70% { transform: translate(-50%, -50%) scale(1.75); opacity: 0; }
-  100% { transform: translate(-50%, -50%) scale(1.75); opacity: 0; }
+  0% { transform: translate(-50%, -50%) scale(0.75); opacity: 0.95; }
+  75% { transform: translate(-50%, -50%) scale(1.85); opacity: 0; }
+  100% { transform: translate(-50%, -50%) scale(1.85); opacity: 0; }
+}
+@keyframes ap3BlobBob {
+  0%, 100% { transform: translate(-50%, -50%) translateY(0px); }
+  50% { transform: translate(-50%, -50%) translateY(-4px); }
 }
 .ap3-minimap-card {
   position: absolute;
   left: 14px;
   bottom: 14px;
   z-index: 22;
-  width: 196px;
+  width: 214px;
   padding: 0;
-  border-radius: 14px;
+  border-radius: 15px;
   overflow: hidden;
-  border: 1.5px solid rgba(253, 224, 71, 0.36);
-  background: rgba(9, 32, 42, 0.95);
-  box-shadow: 0 12px 32px rgba(3, 16, 26, 0.5);
+  border: 2px solid rgba(253, 230, 138, 0.52);
+  background: rgba(9, 32, 42, 0.96);
+  box-shadow: 0 14px 34px rgba(3, 16, 26, 0.56);
   cursor: pointer;
   display: flex;
   flex-direction: column;
@@ -2480,39 +2484,65 @@ const WORLD3D_STYLES = `
 .ap3-minimap-card:hover {
   transform: translateY(-2px);
   border-color: #fde047;
-  box-shadow: 0 16px 36px rgba(3, 18, 28, 0.62);
+  box-shadow: 0 18px 40px rgba(3, 18, 28, 0.68);
+}
+.ap3-minimap-card:hover .ap3-minimap-img {
+  transform: scale(1.05);
 }
 .ap3-minimap-sea {
   position: relative;
   width: 100%;
-  height: 102px;
+  aspect-ratio: 16 / 9;
   overflow: hidden;
+  background: #0d4b63;
 }
-.ap3-minimap-svg {
+.ap3-minimap-img {
   width: 100%;
   height: 100%;
+  object-fit: cover;
   display: block;
+  transition: transform .25s ease;
 }
 .ap3-minimap-here-pulse {
   position: absolute;
-  width: 18px;
-  height: 18px;
+  width: 22px;
+  height: 22px;
   border-radius: 999px;
-  border: 2px solid #fef08a;
+  border: 2.5px solid #fef08a;
+  box-shadow: 0 0 10px rgba(250, 204, 21, 0.75);
   pointer-events: none;
   animation: ap3MiniPulse 1.8s ease-out infinite;
+}
+.ap3-minimap-avatar {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  filter: drop-shadow(0 2px 4px rgba(3, 18, 28, 0.65));
+  animation: ap3BlobBob 1.7s ease-in-out infinite;
+}
+.ap3-minimap-compass {
+  position: absolute;
+  left: 6px;
+  top: 5px;
+  font-size: 13px;
+  line-height: 1;
+  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.65));
+  pointer-events: none;
 }
 .ap3-minimap-fish-dot {
   position: absolute;
   top: 6px;
   right: 6px;
-  padding: 1px 6px;
+  padding: 1px 7px;
   border-radius: 999px;
-  background: rgba(180, 83, 9, 0.92);
-  border: 1px solid rgba(253, 224, 71, 0.65);
-  color: #fef3c7;
+  background: rgba(180, 83, 9, 0.94);
+  border: 1px solid rgba(254, 240, 138, 0.8);
+  color: #fffbeb;
   font-size: 10px;
   font-weight: 700;
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.4);
 }
 .ap3-minimap-foot {
   display: flex;
@@ -2520,13 +2550,13 @@ const WORLD3D_STYLES = `
   justify-content: space-between;
   gap: 6px;
   padding: 6px 9px;
-  background: rgba(12, 40, 44, 0.98);
-  border-top: 1px solid rgba(247, 241, 225, 0.14);
+  background: rgba(11, 38, 44, 0.98);
+  border-top: 1px solid rgba(253, 230, 138, 0.22);
 }
 .ap3-minimap-loc {
   font-size: 11px;
-  font-weight: 600;
-  color: #f7f1e1;
+  font-weight: 700;
+  color: #fffaf0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2537,21 +2567,21 @@ const WORLD3D_STYLES = `
   font-weight: 700;
   padding: 2px 7px;
   border-radius: 999px;
-  background: rgba(253, 224, 71, 0.2);
+  background: rgba(253, 224, 71, 0.22);
   color: #fde047;
 }
 
-/* 全景世界地图弹窗（QQ 企鹅小镇式手绘海岛选点传送） */
+/* 手绘全景世界地图弹窗（动物森友会 × QQ 企鹅小镇质感） */
 .ap3-wmap-backdrop {
-  background: rgba(4, 18, 28, 0.82);
+  background: rgba(4, 18, 28, 0.8);
 }
 .ap3-wmap-shell {
-  width: min(860px, 94vw);
-  max-height: 90vh;
-  border-radius: 20px;
-  background: #0d2b36;
-  border: 1.5px solid rgba(253, 224, 71, 0.34);
-  box-shadow: 0 28px 72px rgba(2, 12, 22, 0.72);
+  width: min(960px, 94vw);
+  max-height: 92vh;
+  border-radius: 22px;
+  background: #0d2e38;
+  border: 2px solid rgba(253, 230, 138, 0.48);
+  box-shadow: 0 32px 84px rgba(2, 12, 24, 0.78);
   overflow: hidden;
   display: flex;
   flex-direction: column;
@@ -2562,144 +2592,191 @@ const WORLD3D_STYLES = `
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 13px 18px;
-  background: rgba(10, 34, 42, 0.96);
-  border-bottom: 1px solid rgba(247, 241, 225, 0.14);
+  padding: 11px 18px;
+  background: linear-gradient(180deg, rgba(14, 46, 54, 0.98), rgba(10, 35, 44, 0.98));
+  border-bottom: 1px solid rgba(253, 230, 138, 0.2);
 }
 .ap3-wmap-title {
   display: flex;
   align-items: center;
   gap: 10px;
 }
-.ap3-wmap-emblem { font-size: 24px; line-height: 1; }
-.ap3-wmap-title h3 { margin: 0; font-size: 15.5px; color: #fffaf0; }
-.ap3-wmap-title p { margin: 2px 0 0; font-size: 11.5px; color: #9fc5c2; }
+.ap3-wmap-emblem { display: inline-flex; align-items: center; }
+.ap3-wmap-title h3 { margin: 0; font-size: 15.5px; color: #fffaf0; letter-spacing: 0.02em; }
+.ap3-wmap-title p { margin: 2px 0 0; font-size: 11.5px; color: #a8d4ce; }
 .ap3-wmap-legend {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
 }
 .ap3-wmap-leg {
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 700;
   padding: 3px 9px;
   border-radius: 999px;
 }
 .ap3-wmap-leg.is-open {
-  background: rgba(16, 185, 129, 0.22);
-  border: 1px solid rgba(52, 211, 153, 0.45);
+  background: rgba(16, 185, 129, 0.24);
+  border: 1px solid rgba(52, 211, 153, 0.55);
   color: #a7f3d0;
 }
 .ap3-wmap-leg.is-wip {
-  background: rgba(245, 158, 11, 0.2);
-  border: 1px solid rgba(251, 191, 36, 0.42);
+  background: rgba(245, 158, 11, 0.22);
+  border: 1px solid rgba(251, 191, 36, 0.5);
   color: #fde68a;
 }
 
 .ap3-wmap-canvas {
   position: relative;
   width: 100%;
-  aspect-ratio: 800 / 415;
-  min-height: 340px;
-  max-height: 58vh;
+  aspect-ratio: 16 / 9;
+  max-height: 62vh;
   overflow: hidden;
   user-select: none;
+  background: #1479a6;
 }
-.ap3-wmap-bg {
+.ap3-wmap-art {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
+  object-fit: cover;
   display: block;
 }
+.ap3-wmap-vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  box-shadow: inset 0 0 36px rgba(4, 24, 40, 0.36);
+}
 
-.ap3-wmap-node {
+/* 透明海岛热区：完全露出手绘建筑，悬停浮现柔光环 + 底部轻巧地标彩带 */
+.ap3-wmap-hotspot {
   position: absolute;
   transform: translate(-50%, -50%);
-  padding: 8px 12px;
-  border-radius: 14px;
-  border: 1.5px solid rgba(247, 241, 225, 0.32);
-  background: rgba(11, 36, 44, 0.94);
-  color: #f8fafc;
+  width: 24%;
+  height: 31%;
+  padding: 0;
+  border: none;
+  background: transparent;
   cursor: pointer;
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 3px;
-  box-shadow: 0 10px 26px rgba(3, 16, 26, 0.5);
-  transition: transform .16s ease, border-color .16s ease, box-shadow .16s ease, background .16s ease;
-  min-width: 148px;
+  align-items: flex-end;
+  justify-content: center;
+  z-index: 2;
 }
-.ap3-wmap-node:hover, .ap3-wmap-node:focus-visible {
-  transform: translate(-50%, -56%) scale(1.04);
-  border-color: #fde047;
-  background: rgba(15, 50, 58, 0.98);
-  box-shadow: 0 14px 34px rgba(3, 18, 30, 0.65);
-  outline: none;
-  z-index: 5;
+.ap3-wmap-hotspot.is-hero {
+  width: 34%;
+  height: 41%;
+  z-index: 3;
 }
-.ap3-wmap-node.is-open {
-  border-color: rgba(52, 211, 153, 0.78);
-  background: rgba(10, 52, 50, 0.96);
-  box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.2), 0 12px 28px rgba(3, 20, 28, 0.55);
-  min-width: 180px;
-}
-.ap3-wmap-node.is-wip {
-  border-color: rgba(251, 191, 36, 0.42);
-}
-.ap3-wmap-node.is-here {
-  border-color: #fde047;
-  box-shadow: 0 0 0 3px rgba(253, 224, 71, 0.28), 0 14px 32px rgba(3, 20, 28, 0.62);
-}
-.ap3-wmap-here-tag {
+.ap3-wmap-hotspot:focus-visible { outline: none; }
+.ap3-wmap-halo {
   position: absolute;
-  top: -12px;
-  left: 50%;
-  transform: translateX(-50%);
-  padding: 1px 8px;
+  inset: 6%;
   border-radius: 999px;
-  background: #facc15;
-  color: #1c1917;
-  font-size: 10px;
+  border: 2.5px solid transparent;
+  background: radial-gradient(circle, rgba(254, 240, 138, 0.22) 0%, rgba(254, 240, 138, 0) 70%);
+  opacity: 0;
+  transform: scale(0.92);
+  transition: opacity .18s ease, transform .18s ease, border-color .18s ease;
+  pointer-events: none;
+}
+.ap3-wmap-hotspot:hover .ap3-wmap-halo,
+.ap3-wmap-hotspot:focus-visible .ap3-wmap-halo {
+  opacity: 1;
+  transform: scale(1.03);
+  border-color: rgba(254, 240, 138, 0.85);
+}
+.ap3-wmap-hotspot.is-here .ap3-wmap-halo {
+  opacity: 0.72;
+  border-color: rgba(110, 231, 183, 0.78);
+}
+
+/* 活蹦乱跳的「我在这里」果冻小 Biu 头像定位针 */
+@keyframes ap3PinFloat {
+  0%, 100% { transform: translateX(-50%) translateY(0px); }
+  50% { transform: translateX(-50%) translateY(-5px); }
+}
+.ap3-wmap-here-avatar {
+  position: absolute;
+  top: -6px;
+  left: 50%;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px 2px 3px;
+  border-radius: 999px;
+  background: rgba(254, 249, 195, 0.98);
+  border: 2px solid #0f766e;
+  color: #134e4a;
+  font-size: 10.5px;
   font-weight: 800;
   white-space: nowrap;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.38);
+  box-shadow: 0 6px 16px rgba(4, 24, 34, 0.45);
+  animation: ap3PinFloat 1.8s ease-in-out infinite;
+  pointer-events: none;
 }
-.ap3-wmap-node-top {
-  display: flex;
+.ap3-wmap-hotspot.is-hero .ap3-wmap-here-avatar {
+  top: 22px;
+}
+.ap3-wmap-here-avatar em { font-style: normal; }
+
+/* 轻巧悬浮游戏地标名牌（贴在手绘小岛底部边缘，绝不盖住房子和脚手架） */
+.ap3-wmap-ribbon {
+  position: relative;
+  margin-bottom: -6px;
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
-  width: 100%;
+  gap: 5px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 2px solid #fffbeb;
+  box-shadow: 0 6px 18px rgba(4, 20, 32, 0.46);
+  white-space: nowrap;
+  transition: transform .16s ease, box-shadow .16s ease, border-color .16s ease;
 }
-.ap3-wmap-node-emoji { font-size: 16px; line-height: 1; }
-.ap3-wmap-node-top strong { font-size: 12.5px; color: #fffaf0; white-space: nowrap; }
+.ap3-wmap-hotspot:hover .ap3-wmap-ribbon,
+.ap3-wmap-hotspot:focus-visible .ap3-wmap-ribbon {
+  transform: translateY(-3px) scale(1.05);
+  border-color: #fde047;
+  box-shadow: 0 10px 24px rgba(4, 20, 32, 0.6);
+}
+.ap3-wmap-ribbon.is-open {
+  background: linear-gradient(135deg, #0f766e, #065f46);
+  color: #fffdf5;
+  padding: 6px 13px;
+}
+.ap3-wmap-ribbon.is-wip {
+  background: linear-gradient(135deg, rgba(22, 46, 56, 0.94), rgba(14, 34, 44, 0.94));
+  border-color: rgba(253, 230, 138, 0.85);
+  color: #fffaf0;
+}
+.ap3-wmap-r-emoji { font-size: 14px; line-height: 1; }
+.ap3-wmap-ribbon strong { font-size: 12px; letter-spacing: 0.01em; }
 .ap3-wmap-badge {
-  margin-left: auto;
   font-size: 10px;
-  font-weight: 700;
+  font-weight: 800;
   padding: 1px 6px;
   border-radius: 999px;
   white-space: nowrap;
 }
 .ap3-wmap-badge.is-open {
-  background: rgba(16, 185, 129, 0.26);
-  color: #6ee7b7;
+  background: #fde047;
+  color: #14532d;
 }
 .ap3-wmap-badge.is-wip {
-  background: rgba(245, 158, 11, 0.24);
+  background: rgba(250, 204, 21, 0.24);
+  border: 1px solid rgba(253, 224, 71, 0.55);
   color: #fde047;
 }
-.ap3-wmap-node-sub {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 10.5px;
-  color: #b7d3ca;
-  white-space: nowrap;
-}
-.ap3-wmap-node-sub .is-hot {
-  color: #fde047;
-  font-weight: 700;
+.ap3-wmap-fish-chip {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #f97316;
+  color: #fffbeb;
 }
 
 .ap3-wmap-foot {
@@ -2707,9 +2784,9 @@ const WORLD3D_STYLES = `
   align-items: center;
   justify-content: space-between;
   gap: 14px;
-  padding: 13px 18px;
-  background: rgba(9, 30, 38, 0.98);
-  border-top: 1px solid rgba(247, 241, 225, 0.14);
+  padding: 12px 18px;
+  background: rgba(9, 32, 40, 0.98);
+  border-top: 1px solid rgba(253, 230, 138, 0.2);
 }
 .ap3-wmap-preview-info {
   min-width: 0;
@@ -2722,10 +2799,15 @@ const WORLD3D_STYLES = `
   display: flex;
   align-items: center;
   gap: 7px;
+  flex-wrap: wrap;
   font-size: 13.5px;
 }
 .ap3-wmap-preview-head strong { color: #fffaf0; }
-.ap3-wmap-preview-head .ap3-wmap-badge { margin-left: 2px; }
+.ap3-wmap-stat-inline {
+  font-size: 11px;
+  color: #a7f3d0;
+  margin-left: 4px;
+}
 .ap3-wmap-preview-info p {
   margin: 0;
   font-size: 11.5px;
@@ -2742,8 +2824,8 @@ const WORLD3D_STYLES = `
   font-size: 10.5px;
   padding: 2px 8px;
   border-radius: 999px;
-  background: rgba(56, 189, 248, 0.12);
-  border: 1px solid rgba(56, 189, 248, 0.25);
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.28);
   color: #bae6fd;
 }
 .ap3-wmap-go {

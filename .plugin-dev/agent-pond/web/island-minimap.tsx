@@ -1,9 +1,9 @@
 /**
- * BIU 小岛 · 常驻角落小地图（IslandMiniMapWidget）+ 全岛交互世界地图（IslandWorldMapModal）
- * QQ 企鹅小镇 / 摩尔庄园式两层导航体验：
- * - 左下角常驻精简海图小地图，一眼看到「📍 你在这里」与各规划区分布，点击展开大地图
- * - 全景世界地图清晰展示 1 处已开业核心区（🎣 灵池垂钓湾）+ 5 处基础规划「🚧 装修中」地点
- * - 点击任意地点立即切场前往该地点的专属 3D 场景与专属功能界面（绝不混在同一片海里）
+ * BIU 小岛 · 手绘海岛缩略小地图（IslandMiniMapWidget）+ 手绘全景世界地图（IslandWorldMapModal）
+ * 灵感融合 QQ 企鹅小镇 × 动物森友会 × 摩尔庄园：
+ * - 左下角直接采用真实手绘 3D 俯视卡通海岛缩略图 + 活蹦乱跳的果冻小 Biu 定位头像
+ * - 点击展开 16:9 精致手绘全景世界地图，6 座手绘岛屿区域直接可点击，地标牌轻巧悬停在岛屿下方绝不遮挡建筑画面
+ * - 严格零 backdrop-filter，保证 WebGL 视口 60fps 丝滑无掉帧
  */
 import { useEffect, useState } from 'react'
 import {
@@ -12,12 +12,38 @@ import {
   type IslandScene,
   type TownDistrictSpec,
 } from './atoll-layout.ts'
+import { BIU_ISLAND_WORLD_MAP_DATA_URI } from './world-map-art.ts'
 
 export interface IslandMapStats {
   pondCount: number
   totalHooked: number
   totalKept: number
   totalAnglers: number
+}
+
+/** 可爱 Q 弹的小 Biu 头像定位针（标示「你在这里」） */
+function BiuBlobPinSvg({ size = 24 }: { size?: number }) {
+  return (
+    <svg viewBox="0 0 36 36" width={size} height={size} fill="none" aria-hidden="true">
+      <defs>
+        <radialGradient id="biuMapPinGrad" cx="35%" cy="28%" r="72%">
+          <stop offset="0%" stopColor="#8efce4" />
+          <stop offset="52%" stopColor="#20c997" />
+          <stop offset="100%" stopColor="#0b7285" />
+        </radialGradient>
+      </defs>
+      <path
+        d="M18 3.5C26 3.5 32 9.5 32 18.2C32 26.5 26 32 18 32C10 32 4 26.5 4 18.2C4 9.5 10 3.5 18 3.5Z"
+        fill="url(#biuMapPinGrad)"
+        stroke="#fffbeb"
+        strokeWidth="2.4"
+      />
+      <ellipse cx="14" cy="18.2" rx="2.1" ry="4.4" transform="rotate(-8 14 18.2)" fill="#fff" />
+      <ellipse cx="22.2" cy="17.2" rx="2.1" ry="4.4" transform="rotate(8 22.2 17.2)" fill="#fff" />
+      <circle cx="10.8" cy="21.5" r="1.9" fill="#fda4af" opacity="0.65" />
+      <circle cx="25.4" cy="20.8" r="1.9" fill="#fda4af" opacity="0.65" />
+    </svg>
+  )
 }
 
 interface IslandMiniMapWidgetProps {
@@ -38,98 +64,46 @@ export function IslandMiniMapWidget({
   const currentLabel = activeDistrict
     ? `${activeDistrict.emoji} ${activeDistrict.name}`
     : `${FISHING_COVE_MAP_META.emoji} ${FISHING_COVE_MAP_META.name}`
+  const hereX = activeDistrict ? activeDistrict.mapX : FISHING_COVE_MAP_META.mapX
+  const hereY = activeDistrict ? activeDistrict.mapY : FISHING_COVE_MAP_META.mapY
 
   return (
     <button
       type="button"
       className="ap3-minimap-card"
       onClick={onOpenWorldMap}
-      title="点击展开 BIU 小岛世界地图，切换前往不同地点"
+      title="点击展开 BIU 小岛手绘世界地图，前往不同地点"
       aria-label="打开 BIU 小岛世界地图"
     >
       <div className="ap3-minimap-sea">
-        <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="ap3-minimap-svg" aria-hidden="true">
-          <defs>
-            <radialGradient id="biuMiniSea" cx="50%" cy="54%" r="62%">
-              <stop offset="0%" stopColor="#19828f" stopOpacity="0.95" />
-              <stop offset="58%" stopColor="#0d4b63" stopOpacity="0.96" />
-              <stop offset="100%" stopColor="#07283b" stopOpacity="1" />
-            </radialGradient>
-          </defs>
-          <rect x="0" y="0" width="100" height="100" fill="url(#biuMiniSea)" />
-
-          {/* 柔和海域等深圈 */}
-          <ellipse cx="50" cy="56" rx="22" ry="16" fill="none" stroke="rgba(94,234,212,0.22)" strokeWidth="0.7" />
-          <ellipse cx="50" cy="50" rx="40" ry="34" fill="none" stroke="rgba(125,211,252,0.14)" strokeWidth="0.6" strokeDasharray="2 2.5" />
-
-          {/* 从灵池垂钓湾通往 5 处规划点的虚线航路 */}
-          {BIU_TOWN_DISTRICTS.map((dist) => (
-            <line
-              key={`route-${dist.id}`}
-              x1={FISHING_COVE_MAP_META.mapX}
-              y1={FISHING_COVE_MAP_META.mapY}
-              x2={dist.mapX}
-              y2={dist.mapY}
-              stroke="rgba(253,224,71,0.34)"
-              strokeWidth="0.85"
-              strokeDasharray="2.2 2.4"
-            />
-          ))}
-
-          {/* 5 处装修中规划小岛缩略圆点 */}
-          {BIU_TOWN_DISTRICTS.map((dist) => {
-            const isHere = activeScene.kind === 'construction' && activeScene.districtId === dist.id
-            return (
-              <g key={dist.id}>
-                <circle
-                  cx={dist.mapX}
-                  cy={dist.mapY}
-                  r={isHere ? 5.6 : 4.2}
-                  fill="rgba(245,158,11,0.28)"
-                  stroke={isHere ? '#fde047' : 'rgba(253,224,71,0.58)'}
-                  strokeWidth={isHere ? '1.3' : '0.8'}
-                />
-                <circle
-                  cx={dist.mapX}
-                  cy={dist.mapY}
-                  r="2.1"
-                  fill={isHere ? '#fef08a' : dist.accentColor}
-                />
-              </g>
-            )
-          })}
-
-          {/* 中心已开业：灵池垂钓湾高亮碧绿岛屿点 */}
-          <circle
-            cx={FISHING_COVE_MAP_META.mapX}
-            cy={FISHING_COVE_MAP_META.mapY}
-            r={activeScene.kind === 'fishing' ? 9.5 : 7.2}
-            fill="rgba(52,211,153,0.24)"
-            stroke={activeScene.kind === 'fishing' ? '#6ee7b7' : 'rgba(110,231,183,0.65)'}
-            strokeWidth={activeScene.kind === 'fishing' ? '1.5' : '0.9'}
-          />
-          <circle
-            cx={FISHING_COVE_MAP_META.mapX}
-            cy={FISHING_COVE_MAP_META.mapY}
-            r="4.2"
-            fill="#34d399"
-            stroke="#ecfdf5"
-            strokeWidth="1"
-          />
-        </svg>
-
-        {/* 当前位置脉冲光圈 */}
-        <span
-          className="ap3-minimap-here-pulse"
-          style={{
-            left: `${activeDistrict ? activeDistrict.mapX : FISHING_COVE_MAP_META.mapX}%`,
-            top: `${activeDistrict ? activeDistrict.mapY : FISHING_COVE_MAP_META.mapY}%`,
-          }}
+        <img
+          src={BIU_ISLAND_WORLD_MAP_DATA_URI}
+          alt="BIU 小岛缩略地图"
+          className="ap3-minimap-img"
+          draggable={false}
         />
 
-        {/* 若垂钓湾有待提竿鱼，右上角亮起轻量鱼获提示点 */}
+        {/* 当前位置脉冲光环 + 可爱小 Biu 定位点 */}
+        <span
+          className="ap3-minimap-here-pulse"
+          style={{ left: `${hereX}%`, top: `${hereY}%` }}
+        />
+        <span
+          className="ap3-minimap-avatar"
+          style={{ left: `${hereX}%`, top: `${hereY}%` }}
+        >
+          <BiuBlobPinSvg size={19} />
+        </span>
+
+        {/* 迷你罗盘角标 */}
+        <span className="ap3-minimap-compass" aria-hidden="true">🧭</span>
+
+        {/* 若垂钓湾有待提竿鱼，右上角亮起轻量鱼获徽章 */}
         {stats.totalHooked > 0 && (
-          <span className="ap3-minimap-fish-dot" title={`灵池垂钓湾有 ${stats.totalHooked} 条鱼待提竿`}>
+          <span
+            className="ap3-minimap-fish-dot"
+            title={`灵池垂钓湾有 ${stats.totalHooked} 条鱼待提竿`}
+          >
             🐟 {stats.totalHooked}
           </span>
         )}
@@ -137,7 +111,7 @@ export function IslandMiniMapWidget({
 
       <div className="ap3-minimap-foot">
         <span className="ap3-minimap-loc">{currentLabel}</span>
-        <span className="ap3-minimap-open-pill">🗺️ 地图</span>
+        <span className="ap3-minimap-open-pill">🗺️ 展开</span>
       </div>
     </button>
   )
@@ -202,17 +176,19 @@ export function IslandWorldMapModal({
       onClick={onClose}
     >
       <div className="ap3-wmap-shell" onClick={(e) => e.stopPropagation()}>
-        {/* 顶部地图卷轴标题栏 */}
+        {/* 顶部航海卷轴标题栏 */}
         <header className="ap3-wmap-head">
           <div className="ap3-wmap-title">
-            <span className="ap3-wmap-emblem" aria-hidden="true">🗺️</span>
+            <span className="ap3-wmap-emblem" aria-hidden="true">
+              <BiuBlobPinSvg size={28} />
+            </span>
             <div>
               <h3>BIU 小岛 · 全景世界地图</h3>
-              <p>已开放 1 处核心海域 · 5 处基础规划区装修中 · 点击任意岛屿立即乘艇前往</p>
+              <p>已开业 1 处核心海域 · 5 处基础规划装修中 · 直接点击海岛乘艇前往</p>
             </div>
           </div>
           <div className="ap3-wmap-legend">
-            <span className="ap3-wmap-leg is-open">● 已开业</span>
+            <span className="ap3-wmap-leg is-open">✨ 已开业</span>
             <span className="ap3-wmap-leg is-wip">🚧 装修中</span>
             <button type="button" className="ap3-icon-btn" onClick={onClose} title="关闭地图 (Esc)">
               ✕
@@ -220,92 +196,22 @@ export function IslandWorldMapModal({
           </div>
         </header>
 
-        {/* 中部手绘风交互海岛大地图 */}
+        {/* 中部：16:9 精致手绘 BIU 小岛全景图 + 透明可点击海岛热区 + 底部轻巧地标名牌 */}
         <div className="ap3-wmap-canvas">
-          <svg viewBox="0 0 800 440" preserveAspectRatio="xMidYMid slice" className="ap3-wmap-bg" aria-hidden="true">
-            <defs>
-              <radialGradient id="biuWorldSea" cx="50%" cy="54%" r="64%">
-                <stop offset="0%" stopColor="#1ca3a8" />
-                <stop offset="46%" stopColor="#0f6482" />
-                <stop offset="100%" stopColor="#082e47" />
-              </radialGradient>
-              <radialGradient id="biuLagoonHalo" cx="50%" cy="50%" r="50%">
-                <stop offset="0%" stopColor="#5eead4" stopOpacity="0.45" />
-                <stop offset="65%" stopColor="#2dd4bf" stopOpacity="0.16" />
-                <stop offset="100%" stopColor="#2dd4bf" stopOpacity="0" />
-              </radialGradient>
-            </defs>
+          <img
+            src={BIU_ISLAND_WORLD_MAP_DATA_URI}
+            alt="BIU 小岛全景手绘世界地图"
+            className="ap3-wmap-art"
+            draggable={false}
+          />
 
-            <rect x="0" y="0" width="800" height="440" fill="url(#biuWorldSea)" />
+          {/* 精致海图四边柔光内框 */}
+          <div className="ap3-wmap-vignette" aria-hidden="true" />
 
-            {/* 海图经纬装饰线与海浪纹 */}
-            <ellipse cx="400" cy="246" rx="160" ry="102" fill="url(#biuLagoonHalo)" />
-            <ellipse cx="400" cy="224" rx="310" ry="184" fill="none" stroke="rgba(186,230,253,0.14)" strokeWidth="1.2" strokeDasharray="6 8" />
-            <ellipse cx="400" cy="224" rx="215" ry="126" fill="none" stroke="rgba(186,230,253,0.12)" strokeWidth="1" />
-
-            {/* 可爱装饰海浪线 */}
-            <path d="M68 92 Q80 84 92 92 T116 92" fill="none" stroke="rgba(224,242,254,0.22)" strokeWidth="2" strokeLinecap="round" />
-            <path d="M668 96 Q680 88 692 96 T716 96" fill="none" stroke="rgba(224,242,254,0.22)" strokeWidth="2" strokeLinecap="round" />
-            <path d="M352 384 Q366 376 380 384 T408 384" fill="none" stroke="rgba(224,242,254,0.2)" strokeWidth="2" strokeLinecap="round" />
-            <path d="M510 356 Q522 348 534 356 T558 356" fill="none" stroke="rgba(224,242,254,0.18)" strokeWidth="2" strokeLinecap="round" />
-
-            {/* 从灵池垂钓湾放射到 5 处规划点的航海虚线 */}
-            {BIU_TOWN_DISTRICTS.map((dist) => {
-              const x1 = (FISHING_COVE_MAP_META.mapX / 100) * 800
-              const y1 = (FISHING_COVE_MAP_META.mapY / 100) * 440
-              const x2 = (dist.mapX / 100) * 800
-              const y2 = (dist.mapY / 100) * 440
-              const mx = (x1 + x2) * 0.5
-              const my = (y1 + y2) * 0.5 - 16
-              return (
-                <path
-                  key={`lane-${dist.id}`}
-                  d={`M ${x1} ${y1} Q ${mx} ${my} ${x2} ${y2}`}
-                  fill="none"
-                  stroke="rgba(253,224,71,0.42)"
-                  strokeWidth="2.2"
-                  strokeDasharray="6 7"
-                  strokeLinecap="round"
-                />
-              )
-            })}
-
-            {/* 5 座规划小岛底部的卡通沙滩轮廓 */}
-            {BIU_TOWN_DISTRICTS.map((dist) => {
-              const cx = (dist.mapX / 100) * 800
-              const cy = (dist.mapY / 100) * 440
-              return (
-                <g key={`isle-${dist.id}`}>
-                  <ellipse cx={cx} cy={cy + 8} rx="58" ry="30" fill="rgba(94,234,212,0.22)" />
-                  <ellipse cx={cx} cy={cy + 5} rx="42" ry="20" fill="#e8cfa0" stroke="rgba(255,250,235,0.65)" strokeWidth="2" />
-                  <ellipse cx={cx} cy={cy + 2} rx="31" ry="13" fill="#5da66b" />
-                </g>
-              )
-            })}
-
-            {/* 中心灵池垂钓湾：较大且丰饶的翡翠珊瑚环礁轮廓 */}
-            <g>
-              <ellipse cx="400" cy="252" rx="88" ry="44" fill="rgba(94,234,212,0.34)" />
-              <ellipse cx="400" cy="248" rx="64" ry="30" fill="#f0d9a8" stroke="#fef9e7" strokeWidth="2.5" />
-              <ellipse cx="394" cy="244" rx="46" ry="20" fill="#34b37a" />
-              <ellipse cx="428" cy="252" rx="18" ry="9" fill="#5eead4" opacity="0.72" />
-            </g>
-
-            {/* 右下角航海罗盘装饰 */}
-            <g transform="translate(744, 384)" opacity="0.65">
-              <circle cx="0" cy="0" r="26" fill="rgba(7,34,46,0.5)" stroke="#fde68a" strokeWidth="1.2" />
-              <polygon points="0,-20 5,-4 0,-8 -5,-4" fill="#fde047" />
-              <polygon points="0,20 5,4 0,8 -5,4" fill="#94a3b8" />
-              <polygon points="-20,0 -4,-5 -8,0 -4,5" fill="#94a3b8" />
-              <polygon points="20,0 4,-5 8,0 4,5" fill="#94a3b8" />
-              <text x="0" y="-29" textAnchor="middle" fill="#fef08a" fontSize="9" fontWeight="700">N</text>
-            </g>
-          </svg>
-
-          {/* 节点 1（核心已开业）：🎣 灵池垂钓湾 */}
+          {/* 中心已开业主岛热区：🎣 灵池垂钓湾 */}
           <button
             type="button"
-            className={`ap3-wmap-node is-open${activeScene.kind === 'fishing' ? ' is-here' : ''}`}
+            className={`ap3-wmap-hotspot is-open is-hero${activeScene.kind === 'fishing' ? ' is-here' : ''}`}
             style={{
               left: `${FISHING_COVE_MAP_META.mapX}%`,
               top: `${FISHING_COVE_MAP_META.mapY}%`,
@@ -314,24 +220,24 @@ export function IslandWorldMapModal({
             onFocus={() => setHovered({ kind: 'fishing' })}
             onClick={() => onTravel({ kind: 'fishing' })}
           >
+            <span className="ap3-wmap-halo" aria-hidden="true" />
             {activeScene.kind === 'fishing' && (
-              <span className="ap3-wmap-here-tag">📍 你在这里</span>
+              <span className="ap3-wmap-here-avatar">
+                <BiuBlobPinSvg size={24} />
+                <em>我在这里</em>
+              </span>
             )}
-            <div className="ap3-wmap-node-top">
-              <span className="ap3-wmap-node-emoji">{FISHING_COVE_MAP_META.emoji}</span>
+            <span className="ap3-wmap-ribbon is-open">
+              <span className="ap3-wmap-r-emoji">{FISHING_COVE_MAP_META.emoji}</span>
               <strong>{FISHING_COVE_MAP_META.name}</strong>
               <span className="ap3-wmap-badge is-open">已开业</span>
-            </div>
-            <div className="ap3-wmap-node-sub">
-              <span>🏝️ {stats.pondCount} 池</span>
-              <span>🫧 {stats.totalAnglers} 钓手</span>
               {stats.totalHooked > 0 && (
-                <span className="is-hot">🐟 {stats.totalHooked} 待提竿</span>
+                <span className="ap3-wmap-fish-chip">🐟 {stats.totalHooked}</span>
               )}
-            </div>
+            </span>
           </button>
 
-          {/* 节点 2~6（规划中）：5 处「🚧 装修中」地点 */}
+          {/* 四周 5 座规划中手绘小岛热区：🚧 装修中 */}
           {BIU_TOWN_DISTRICTS.map((dist) => {
             const isHere =
               activeScene.kind === 'construction' && activeScene.districtId === dist.id
@@ -339,7 +245,7 @@ export function IslandWorldMapModal({
               <button
                 key={dist.id}
                 type="button"
-                className={`ap3-wmap-node is-wip${isHere ? ' is-here' : ''}`}
+                className={`ap3-wmap-hotspot is-wip${isHere ? ' is-here' : ''}`}
                 style={{
                   left: `${dist.mapX}%`,
                   top: `${dist.mapY}%`,
@@ -348,21 +254,24 @@ export function IslandWorldMapModal({
                 onFocus={() => setHovered({ kind: 'construction', district: dist })}
                 onClick={() => onTravel({ kind: 'construction', districtId: dist.id })}
               >
-                {isHere && <span className="ap3-wmap-here-tag">📍 你在这里</span>}
-                <div className="ap3-wmap-node-top">
-                  <span className="ap3-wmap-node-emoji">{dist.emoji}</span>
+                <span className="ap3-wmap-halo" aria-hidden="true" />
+                {isHere && (
+                  <span className="ap3-wmap-here-avatar">
+                    <BiuBlobPinSvg size={24} />
+                    <em>我在这里</em>
+                  </span>
+                )}
+                <span className="ap3-wmap-ribbon is-wip">
+                  <span className="ap3-wmap-r-emoji">{dist.emoji}</span>
                   <strong>{dist.name}</strong>
                   <span className="ap3-wmap-badge is-wip">🚧 {dist.progress}%</span>
-                </div>
-                <div className="ap3-wmap-node-sub">
-                  <span>{dist.tagline}</span>
-                </div>
+                </span>
               </button>
             )
           })}
         </div>
 
-        {/* 底部地点简介与一键直达栏 */}
+        {/* 底部地点规划简报与直达按钮 */}
         <footer className="ap3-wmap-foot">
           {preview.kind === 'fishing' ? (
             <>
@@ -370,7 +279,10 @@ export function IslandWorldMapModal({
                 <div className="ap3-wmap-preview-head">
                   <span>{FISHING_COVE_MAP_META.emoji}</span>
                   <strong>{FISHING_COVE_MAP_META.name}</strong>
-                  <span className="ap3-wmap-badge is-open">已开业 · 核心场所</span>
+                  <span className="ap3-wmap-badge is-open">✨ 已开业 · 核心海域</span>
+                  <span className="ap3-wmap-stat-inline">
+                    🏝️ {stats.pondCount} 池 · 🫧 {stats.totalAnglers} 钓手 · 🐟 {stats.totalHooked} 待提竿
+                  </span>
                 </div>
                 <p>{FISHING_COVE_MAP_META.description}</p>
               </div>
@@ -388,7 +300,7 @@ export function IslandWorldMapModal({
                 <div className="ap3-wmap-preview-head">
                   <span>{preview.district.emoji}</span>
                   <strong>{preview.district.name}</strong>
-                  <span className="ap3-wmap-badge is-wip">🚧 基础规划 · 装修中 {preview.district.progress}%</span>
+                  <span className="ap3-wmap-badge is-wip">🚧 装修中 {preview.district.progress}%</span>
                 </div>
                 <p>{preview.district.description}</p>
                 <div className="ap3-wmap-plan-chips">
