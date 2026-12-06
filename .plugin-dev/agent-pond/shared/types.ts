@@ -588,38 +588,7 @@ export function createDefaultPondPluginConfig(): PondPluginConfig {
     mapPos: { gx: -1, gz: 0 },
     downstreamPondId: 'pond-sol',
     sources: [],
-    anglers: [
-      {
-        id: 'angler-pond-req',
-        name: '社区侦察钓手',
-        persona: POND_TEMPLATES.requirement.defaultPersona,
-        agentId: '',
-        rodDepth: 'standard',
-        autoMode: 'manual',
-        intervalMinutes: 60,
-        enabled: true,
-        activeBaitId: null,
-        hatStyle: 'straw',
-        outfitColor: '#e86f51',
-      },
-      {
-        id: 'angler-pond-req-2',
-        name: '深潜考证钓手',
-        persona: ANGLER_ROLE_PRESETS[1].persona,
-        agentId: '',
-        rodDepth: 'deep',
-        autoMode: 'manual',
-        intervalMinutes: 60,
-        enabled: true,
-        activeBaitId: null,
-        hatStyle: 'goggles',
-        outfitColor: '#2a9d8f',
-      },
-    ],
-    decorations: [
-      { slotId: 'slot-0', itemId: 'fish_basket', rotation: 0 },
-      { slotId: 'slot-2', itemId: 'beach_umbrella', rotation: 1 },
-    ],
+    decorations: [],
   })
 
   const solPond = createPondFromTemplate('pond-sol', '方案池塘', 'solution', {
@@ -635,10 +604,7 @@ export function createDefaultPondPluginConfig(): PondPluginConfig {
         weight: 1.2,
       },
     ],
-    decorations: [
-      { slotId: 'slot-1', itemId: 'sonar_buoy', rotation: 0 },
-      { slotId: 'slot-4', itemId: 'campfire', rotation: 0 },
-    ],
+    decorations: [],
   })
 
   const taskPond = createPondFromTemplate('pond-task', '任务池塘', 'task', {
@@ -653,10 +619,7 @@ export function createDefaultPondPluginConfig(): PondPluginConfig {
         weight: 1.2,
       },
     ],
-    decorations: [
-      { slotId: 'slot-0', itemId: 'drying_rack', rotation: 0 },
-      { slotId: 'slot-3', itemId: 'bait_barrels', rotation: 2 },
-    ],
+    decorations: [],
   })
 
   return {

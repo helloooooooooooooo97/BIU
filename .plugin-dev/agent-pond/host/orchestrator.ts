@@ -142,8 +142,8 @@ export type ManageAnglerInput = {
 }
 
 export type UpdateDecorationInput = {
-  action: 'place' | 'rotate' | 'remove'
-  slotId: string
+  action: 'place' | 'rotate' | 'remove' | 'clear_all'
+  slotId?: string
   itemId?: string
   rotation?: number
 }
@@ -1433,6 +1433,22 @@ export class AgentPondOrchestrator {
     const config = state.config
     const pond = config.ponds.find((p) => p.id === pondId)
     if (!pond) throw new Error(`找不到池塘：${pondId}`)
+
+    if (input.action === 'clear_all') {
+      const prevCount = pond.decorations?.length ?? 0
+      pond.decorations = []
+      await savePondConfig(ctx.database, config)
+      if (prevCount > 0) {
+        this.pushLog(key, {
+          pondId: pond.id,
+          action: 'decor-clear-all',
+          tone: 'info',
+          text: `🧹 已清空「${pond.name}」全部 ${prevCount} 件海岛装饰，恢复清爽荒岛沙滩`,
+        })
+        ctx.http.broadcast?.('agent-pond:update', { reason: 'decorations', pondId: pond.id })
+      }
+      return { ok: true, decorations: [], message: prevCount > 0 ? `已清空本岛 ${prevCount} 件装饰` : '本岛已经是空沙滩啦' }
+    }
 
     const slotId = input.slotId?.trim() || ''
     if (!(ISLAND_DECOR_SLOT_IDS as readonly string[]).includes(slotId)) {
