@@ -19,8 +19,9 @@ import {
   evaluateFishDedup,
   hashEvidence,
 } from '../../../../.plugin-dev/agent-pond/host/dedup.ts'
-import { Pond3DBatch } from '../../../../.plugin-dev/agent-pond/web/pond3d-engine.ts'
-import { buildAtoll3DWorld, computeEmptyBuildSlots, resolvePondPositions } from '../../../../.plugin-dev/agent-pond/web/pond3d-scene.ts'
+import { ATOLL_ASSETS } from '../../../../.plugin-dev/agent-pond/web/atoll-assets.ts'
+import { assetKeyForPond, computeEmptyBuildSlots, gridToWorld2D, resolvePondPositions } from '../../../../.plugin-dev/agent-pond/web/atoll-layout.ts'
+import { OCEAN_MOODS } from '../../../../.plugin-dev/agent-pond/web/ocean-shader.ts'
 import { createDefaultPondPluginConfig } from '../../../../.plugin-dev/agent-pond/shared/types.ts'
 
 function createPagesCollection() {
@@ -180,32 +181,24 @@ test('agent-pond dedup & rarity growth helpers work accurately for Chinese/Engli
   assert.equal(decision.kind, 'blocked_released')
 })
 
-test('agent-pond 3D tropical atoll scene builds islands, translucent water, empty build plots, and drivable boat cleanly', () => {
+test('agent-pond HD 2.5D atoll layout, buildable sandbars, moods, and pre-rendered WebP sprites are complete', () => {
   const cfg = createDefaultPondPluginConfig()
   const posMap = resolvePondPositions(cfg.ponds)
   assert.equal(posMap.size, 3)
   const emptySlots = computeEmptyBuildSlots(posMap)
   assert.ok(emptySlots.length >= 4, `expected empty build slots on big map, got ${emptySlots.length}`)
+  const [wx, wy] = gridToWorld2D(emptySlots[0])
+  assert.ok(Number.isFinite(wx) && Number.isFinite(wy))
 
-  const batch = new Pond3DBatch()
-  const world = buildAtoll3DWorld(batch, {
-    ponds: cfg.ponds,
-    fish: [],
-    pondStats: {},
-    activePondId: cfg.ponds[0].id,
-    selectedFishPath: null,
-    hoveredId: null,
-    boat: { x: -12, z: 4, yaw: 0.5, speed: 2.1, steerBank: 0.05, manualUntil: 0 },
-    particles: [],
-    t: 1.5,
-  })
-  assert.ok(batch.opaque.box.length > 20, 'should emit 3D cottages, piers, and boat geometry')
-  assert.ok(batch.opaque.cyl.length > 20, 'should emit 3D sandy islands, palms, and reef bases')
-  assert.ok(batch.translucent.box.length >= 1, 'should emit translucent animated 3D ocean surface')
-  assert.ok(world.hitBoxes.some((h) => h.kind === 'pond'))
-  assert.ok(world.hitBoxes.some((h) => h.kind === 'build-plot'))
-  assert.ok(world.hitBoxes.some((h) => h.kind === 'angler'))
-  assert.ok(world.lights.length >= 1, 'should emit warm dock lantern point lights')
+  assert.equal(assetKeyForPond('requirement', 'pond-req'), 'harbour')
+  assert.equal(assetKeyForPond('solution', 'pond-sol'), 'workshop')
+  assert.equal(assetKeyForPond('task', 'pond-task'), 'shipyard')
+
+  for (const key of ['harbour', 'workshop', 'shipyard', 'sandbar', 'coral', 'boat'] as const) {
+    assert.ok(ATOLL_ASSETS[key].src.startsWith('data:image/webp;base64,'), `missing webp asset ${key}`)
+    assert.ok(ATOLL_ASSETS[key].width > 50 && ATOLL_ASSETS[key].height > 50)
+  }
+  assert.equal(Object.keys(OCEAN_MOODS).length, 3)
 })
 
 test('agent-pond packs cleanly, mounts inside StoreCapability sandbox, and executes full fishing loop', async () => {
