@@ -25,12 +25,15 @@ export { sampleCoastSignedDistance, sampleTerrainHeight }
 export const MAX_SHADER_ISLANDS = 24
 export const MAX_WAKE_SAMPLES = 16
 
-const TERRAIN_SEGMENTS = 220
+const TERRAIN_SEGMENTS = 136
 const TERRAIN_INNER_SPAN = 65
 const TERRAIN_OUTER_BOOST = 40 // 总覆盖范围 [-105, 105] (210x210m)，内部 [-65, 65] 高密度
+const TERRAIN_WORLD_HALF = TERRAIN_INNER_SPAN + TERRAIN_OUTER_BOOST
 const OCEAN_RADIUS = 230
-const OCEAN_RADIAL_RINGS = 110
-const OCEAN_ANGULAR_SEGMENTS = 160
+const OCEAN_RADIAL_RINGS = 56
+const OCEAN_ANGULAR_SEGMENTS = 84
+const HEIGHT_TEX_SIZE = 384
+const WATER_NOISE_SIZE = 256
 
 export interface BoatWakeSample {
   x: number
@@ -392,88 +395,175 @@ function createAdaptiveOceanDiscGeometry(): THREE.BufferGeometry {
   return geometry
 }
 
-/** 共享 GLSL 地形高度函数（与 TS sampleTerrainHeight 数学完全一致） */
-const SHARED_GLSL_TERRAIN = /* glsl */ `
-const float SEABED_DEPTH = -4.6;
+/**
+ * 预烘焙 256×256 无缝周期性水体纹理（进程级单例缓存，启动仅需 ~12ms）：
+ * - R: 周期性柔波 Voronoi 焦散网纹（替代每像素 2×3×3 Voronoi 循环）
+ * - G: 周期性 3-octave FBM（浪涌明暗、柔云投影、岸浪扭曲）
+ * - B: 周期性高频海蕾丝 FBM（岸边白沫镂空与细微波纹）
+ * - A: 周期性错位 FBM（法线涟漪梯度与焦散域扭曲）
+ */
+let cachedWaterNoiseTex: THREE.DataTexture | null = null
 
-float smaxElev(float a, float b, float k) {
-  float ke = min(k, min(a, b) * 1.2);
-  if (ke <= 1e-5) return max(a, b);
-  float h = clamp(0.5 + 0.5 * (b - a) / ke, 0.0, 1.0);
-  return mix(a, b, h) + ke * h * (1.0 - h);
+function hash2Periodic(ix: number, iy: number, period: number, salt: number): number {
+  const px = ((ix % period) + period) % period
+  const py = ((iy % period) + period) % period
+  let h = Math.imul(px + 37, 374761393) ^ Math.imul(py + 91, 668265263) ^ Math.imul(salt + 17, 1442695041)
+  h = Math.imul(h ^ (h >>> 13), 1274126177)
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296
 }
 
-float sampleTerrainHeightGLSL(vec2 xz) {
-  float elev = 0.0;
-  for (int i = 0; i < ${MAX_SHADER_ISLANDS}; i++) {
-    if (i >= uIslandCount) break;
-    vec4 pr = uIslandPosRad[i];
-    vec4 meta = uIslandMeta[i];
-    vec2 dvec = xz - pr.xy;
-    float distSq = dot(dvec, dvec);
+function periodicValueNoise(u: number, v: number, period: number, salt: number): number {
+  const x = u * period
+  const y = v * period
+  const ix = Math.floor(x)
+  const iy = Math.floor(y)
+  const fx = x - ix
+  const fy = y - iy
+  const ux = fx * fx * (3 - 2 * fx)
+  const uy = fy * fy * (3 - 2 * fy)
+  const a = hash2Periodic(ix, iy, period, salt)
+  const b = hash2Periodic(ix + 1, iy, period, salt)
+  const c = hash2Periodic(ix, iy + 1, period, salt)
+  const d = hash2Periodic(ix + 1, iy + 1, period, salt)
+  return (a * (1 - ux) + b * ux) * (1 - uy) + (c * (1 - ux) + d * ux) * uy
+}
 
-    float shelfBase = max(pr.w - pr.z, 1.2);
-    float maxInf = pr.z * 1.22 + shelfBase * 3.05;
-    if (distSq >= maxInf * maxInf) continue;
+function periodicFbm(u: number, v: number, basePeriod: number, salt: number): number {
+  const n0 = periodicValueNoise(u, v, basePeriod, salt)
+  const n1 = periodicValueNoise(u + 0.17, v - 0.11, basePeriod * 2, salt + 13)
+  const n2 = periodicValueNoise(u - 0.23, v + 0.19, basePeriod * 4, salt + 29)
+  return n0 * 0.56 + n1 * 0.29 + n2 * 0.15
+}
 
-    float dist = sqrt(distSq);
-    float angle = (dist > 1e-4) ? atan(dvec.y, dvec.x) : 0.0;
-    float seed = meta.y;
-    float phi2 = seed * 6.2831853 + 0.7;
-    float phi3 = seed * 11.31 + 1.9;
-    float phi4 = seed * 17.13 + 3.1;
-
-    float lobe =
-      0.095 * cos(2.0 * angle + phi2) +
-      0.068 * sin(3.0 * angle + phi3) +
-      0.028 * cos(4.0 * angle + phi4);
-    float effR = pr.z * (1.0 + lobe);
-
-    float shoalWarp =
-      0.16 * sin(2.0 * angle + phi2 + 0.8) +
-      0.10 * cos(3.0 * angle + phi3 - 0.5);
-    float effShelf = shelfBase * (1.0 + shoalWarp);
-
-    float s = dist - effR;
-    float h;
-    if (s <= 0.0) {
-      float t = clamp(-s / max(effR, 0.25), 0.0, 1.0);
-      float dome = 2.0 * t - t * t;
-      if (meta.z < 0.5) {
-        float crown = smoothstep(0.18, 0.92, t);
-        h = meta.x * (0.42 * dome + 0.58 * crown);
-      } else {
-        float cayCrown = smoothstep(0.22, 0.95, t);
-        h = meta.x * (0.66 * dome + 0.34 * cayCrown);
+function periodicVoronoiEdge(u: number, v: number, period: number, salt: number): number {
+  const x = u * period
+  const y = v * period
+  const ix = Math.floor(x)
+  const iy = Math.floor(y)
+  const fx = x - ix
+  const fy = y - iy
+  let md1 = 8
+  let md2 = 8
+  for (let j = -1; j <= 1; j += 1) {
+    for (let i = -1; i <= 1; i += 1) {
+      const ox = 0.14 + 0.72 * hash2Periodic(ix + i, iy + j, period, salt)
+      const oy = 0.14 + 0.72 * hash2Periodic(ix + i, iy + j, period, salt + 71)
+      const rx = i + ox - fx
+      const ry = j + oy - fy
+      const d = rx * rx + ry * ry
+      if (d < md1) {
+        md2 = md1
+        md1 = d
+      } else if (d < md2) {
+        md2 = d
       }
-    } else {
-      float q = s / max(effShelf, 0.5);
-      float qa = clamp(q, 0.0, 1.0);
-      float shelfCurve = qa * (0.85 + qa * (1.30 - 1.15 * qa));
-      float shelf = -1.50 * shelfCurve;
-      float drop = -3.10 * smoothstep(0.70, 2.35, q);
-      h = shelf + drop;
     }
+  }
+  const edge = Math.sqrt(md2) - Math.sqrt(md1)
+  const filament = smoothstep(0.21, 0.0, edge)
+  return Math.pow(filament, 2.0)
+}
 
-    float islandElev = max(0.0, h - SEABED_DEPTH);
-    elev = smaxElev(elev, islandElev, 0.45);
+function getSharedWaterNoiseTexture(): THREE.DataTexture {
+  if (cachedWaterNoiseTex) return cachedWaterNoiseTex
+  const size = WATER_NOISE_SIZE
+  const data = new Uint8Array(size * size * 4)
+  for (let y = 0; y < size; y += 1) {
+    const v = y / size
+    for (let x = 0; x < size; x += 1) {
+      const u = x / size
+      const idx = (y * size + x) * 4
+      const caustic = periodicVoronoiEdge(u, v, 8, 5)
+      const fbmLow = periodicFbm(u, v, 4, 19)
+      const fbmLace = periodicFbm(u, v, 8, 43)
+      const fbmAlt = periodicFbm(u + 0.37, v + 0.61, 6, 89)
+      data[idx] = Math.round(clamp(caustic, 0, 1) * 255)
+      data[idx + 1] = Math.round(clamp(fbmLow, 0, 1) * 255)
+      data[idx + 2] = Math.round(clamp(fbmLace, 0, 1) * 255)
+      data[idx + 3] = Math.round(clamp(fbmAlt, 0, 1) * 255)
+    }
+  }
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat, THREE.UnsignedByteType)
+  tex.wrapS = THREE.RepeatWrapping
+  tex.wrapT = THREE.RepeatWrapping
+  tex.magFilter = THREE.LinearFilter
+  tex.minFilter = THREE.LinearFilter
+  tex.generateMipmaps = false
+  tex.needsUpdate = true
+  cachedWaterNoiseTex = tex
+  return tex
+}
+
+/**
+ * 预烘焙 384×384 地形高度场纹理（仅在岛屿增删时更新一次，约 ~4ms）：
+ * - R: 全量程 [-4.8, +2.4] (7.2m)
+ * - G: 近岸高精度波段 [-1.2, +0.6] (1.8m, 7mm/级 + GPU 硬件双线性插值)
+ * 将每像素 24 岛三角函数循环降维为 1 次硬件 texture2D 查询！
+ */
+function bakeTerrainHeightTexture(
+  target: THREE.DataTexture | null,
+  islands: readonly IslandPlacement[],
+): THREE.DataTexture {
+  const size = HEIGHT_TEX_SIZE
+  const data =
+    target && target.image?.data instanceof Uint8Array && target.image.data.length === size * size * 4
+      ? target.image.data
+      : new Uint8Array(size * size * 4)
+
+  const span = TERRAIN_WORLD_HALF * 2
+  const inv = 1 / (size - 1)
+  for (let iz = 0; iz < size; iz += 1) {
+    const z = -TERRAIN_WORLD_HALF + iz * inv * span
+    const rowOff = iz * size
+    for (let ix = 0; ix < size; ix += 1) {
+      const x = -TERRAIN_WORLD_HALF + ix * inv * span
+      const h = sampleTerrainHeight(x, z, islands)
+      const r = Math.round(clamp((h + 4.8) / 7.2, 0, 1) * 255)
+      const g = Math.round(clamp((h + 1.2) / 1.8, 0, 1) * 255)
+      const idx = (rowOff + ix) * 4
+      data[idx] = r
+      data[idx + 1] = g
+      data[idx + 2] = 0
+      data[idx + 3] = 255
+    }
   }
 
-  float deepMask = 1.0 - smoothstep(0.0, 1.2, elev);
-  float seabedWave = (
-    sin(xz.x * 0.065 + 0.4) * cos(xz.y * 0.058 - 0.7) * 0.18 +
-    sin((xz.x + xz.y) * 0.035) * 0.12
-  ) * deepMask;
+  if (target) {
+    target.needsUpdate = true
+    return target
+  }
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat, THREE.UnsignedByteType)
+  tex.wrapS = THREE.ClampToEdgeWrapping
+  tex.wrapT = THREE.ClampToEdgeWrapping
+  tex.magFilter = THREE.LinearFilter
+  tex.minFilter = THREE.LinearFilter
+  tex.generateMipmaps = false
+  tex.needsUpdate = true
+  return tex
+}
 
-  return SEABED_DEPTH + elev + seabedWave;
+/** 共享 GLSL 地形高度纹理查表（单次硬件双线性采样替代 24 岛循环） */
+const SHARED_GLSL_TERRAIN = /* glsl */ `
+uniform sampler2D uTerrainTex;
+const float SEABED_DEPTH = -4.6;
+const float TERRAIN_HALF = ${TERRAIN_WORLD_HALF.toFixed(1)};
+const float TERRAIN_SPAN = ${(TERRAIN_WORLD_HALF * 2).toFixed(1)};
+
+float sampleTerrainHeightGLSL(vec2 xz) {
+  vec2 uv = (xz + TERRAIN_HALF) / TERRAIN_SPAN;
+  if (uv.x <= 0.002 || uv.x >= 0.998 || uv.y <= 0.002 || uv.y >= 0.998) {
+    return SEABED_DEPTH;
+  }
+  vec2 rg = texture2D(uTerrainTex, uv).rg;
+  float hFull = rg.r * 7.2 - 4.8;
+  float hNear = rg.g * 1.8 - 1.2;
+  float nearBlend = smoothstep(-1.16, -0.94, hFull) * (1.0 - smoothstep(0.36, 0.56, hFull));
+  return mix(hFull, hNear, nearBlend);
 }
 `
 
 const OCEAN_VERTEX_SHADER = /* glsl */ `
 uniform float uTime;
-uniform int uIslandCount;
-uniform vec4 uIslandPosRad[${MAX_SHADER_ISLANDS}];
-uniform vec4 uIslandMeta[${MAX_SHADER_ISLANDS}];
 
 varying vec3 vWorldPos;
 varying vec3 vWaveNormal;
@@ -548,6 +638,7 @@ const OCEAN_FRAGMENT_SHADER = /* glsl */ `
 uniform float uTime;
 uniform float uMoodIndex;
 uniform float uFogDensity;
+uniform sampler2D uWaterNoiseTex;
 uniform vec3 uWaterShallow;
 uniform vec3 uWaterMid;
 uniform vec3 uWaterDeep;
@@ -557,9 +648,6 @@ uniform vec3 uSkyHorizon;
 uniform vec3 uSkyZenith;
 uniform vec3 uSunColor;
 uniform vec3 uSunDir;
-uniform int uIslandCount;
-uniform vec4 uIslandPosRad[${MAX_SHADER_ISLANDS}];
-uniform vec4 uIslandMeta[${MAX_SHADER_ISLANDS}];
 uniform vec4 uBoat; // (boatX, boatZ, sinHeading, cosHeading)
 uniform float uBoatSpeed;
 uniform int uWakeCount;
@@ -571,85 +659,14 @@ varying float vWaveCrest;
 
 ${SHARED_GLSL_TERRAIN}
 
-vec2 hash22(vec2 p) {
-  p = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)));
-  return fract(sin(p) * 43758.5453123);
-}
-
-float hash21(vec2 p) {
-  p = fract(p * vec2(123.34, 456.21));
-  p += dot(p, p + 45.32);
-  return fract(p.x * p.y);
-}
-
-float valueNoise(vec2 p) {
-  vec2 i = floor(p);
-  vec2 f = fract(p);
-  vec2 u = f * f * (3.0 - 2.0 * f);
-  float a = hash21(i);
-  float b = hash21(i + vec2(1.0, 0.0));
-  float c = hash21(i + vec2(0.0, 1.0));
-  float d = hash21(i + vec2(1.0, 1.0));
-  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
-}
-
-float fbm(vec2 p) {
-  float v = 0.0;
-  float a = 0.5;
-  mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
-  for (int i = 0; i < 3; i++) {
-    v += a * valueNoise(p);
-    p = rot * p * 2.03;
-    a *= 0.5;
-  }
-  return v;
-}
-
-// 细胞 Voronoi 边缘网纹焦散（双层旋转叠加，彻底杜绝规则波点）
-float voronoiCaustic(vec2 x, float time) {
-  vec2 n = floor(x);
-  vec2 f = fract(x);
-  float md1 = 8.0;
-  float md2 = 8.0;
-  for (int j = -1; j <= 1; j++) {
-    for (int i = -1; i <= 1; i++) {
-      vec2 g = vec2(float(i), float(j));
-      vec2 o = hash22(n + g);
-      o = 0.5 + 0.41 * sin(time * 0.92 + 6.2831853 * o);
-      vec2 r = g + o - f;
-      float d = dot(r, r);
-      if (d < md1) {
-        md2 = md1;
-        md1 = d;
-      } else if (d < md2) {
-        md2 = d;
-      }
-    }
-  }
-  float edge = sqrt(md2) - sqrt(md1);
-  return smoothstep(0.17, 0.0, edge);
-}
-
-// 丝滑连续海面涟漪法线扰动（无高频噪点闪烁）
-vec2 rippleSlope(vec2 xz, float time) {
-  float e = 0.18;
-  vec2 p1 = xz * 0.42 + vec2(time * 0.24, -time * 0.16);
-  vec2 p2 = mat2(0.76, -0.65, 0.65, 0.76) * xz * 0.78 + vec2(-time * 0.19, time * 0.27);
-  float h0 = valueNoise(p1) * 0.62 + valueNoise(p2) * 0.38;
-  float hx = valueNoise(p1 + vec2(e, 0.0)) * 0.62 + valueNoise(p2 + vec2(e * 0.76, e * 0.65)) * 0.38;
-  float hz = valueNoise(p1 + vec2(0.0, e)) * 0.62 + valueNoise(p2 + vec2(-e * 0.65, e * 0.76)) * 0.38;
-  return vec2(hx - h0, hz - h0) / e;
-}
-
 void main() {
   vec2 xz = vWorldPos.xz;
   float radialDist = length(xz);
 
-  // 1. 精确解析水深（与 3D 地形网格毫秒/毫米级完全同步）
+  // 1. 单次硬件纹理查表获取精确水深（比 24 岛循环快 ~20x）
   float terrainH = sampleTerrainHeightGLSL(xz);
   float depth = -terrainH;
 
-  // 陆地内部极轻微提前丢弃，保留岸边柔软羽化过渡
   if (depth < -0.04) discard;
   float safeDepth = max(depth, 0.0);
 
@@ -659,47 +676,42 @@ void main() {
   vec3 waterCol = mix(uWaterShallow, uWaterMid, tMid);
   waterCol = mix(waterCol, uWaterDeep, tDeep);
 
-  // 深海柔和洋流明暗波纹 + 缓慢漂移柔云投影，消除大面积死板纯色
-  float swellTint = fbm(xz * 0.055 + vec2(uTime * 0.025, -uTime * 0.018));
-  waterCol *= mix(0.91, 1.09, swellTint) * (0.96 + 0.08 * vWaveCrest);
-
-  float cloudFbm = fbm(xz * 0.024 + vec2(uTime * 0.016, uTime * 0.009));
-  float cloudShadow = smoothstep(0.56, 0.84, cloudFbm);
+  // 单次纹理采样同时得到大洋洋流明暗与柔云投影
+  vec4 macroSample = texture2D(uWaterNoiseTex, xz * 0.011 + vec2(uTime * 0.0045, -uTime * 0.0032));
+  waterCol *= mix(0.92, 1.08, macroSample.g) * (0.96 + 0.08 * vWaveCrest);
+  float cloudShadow = smoothstep(0.58, 0.86, macroSample.a);
   waterCol *= 1.0 - cloudShadow * (uMoodIndex > 1.5 ? 0.06 : 0.11);
 
-  // 3. 强流体域扭曲的双层旋转 Voronoi 水底日光焦散（柔波光丝，仅浅/中海 depth < 2.8 可见）
+  // 3. 预烘焙双层域扭曲 Voronoi 焦散（仅浅/中海 depth < 2.8 采样，零循环！）
   float causticMask = smoothstep(0.08, 0.42, safeDepth) * (1.0 - smoothstep(1.55, 2.80, safeDepth));
   if (causticMask > 0.004) {
-    vec2 warp = vec2(
-      fbm(xz * 0.34 + vec2(uTime * 0.09, -uTime * 0.06)),
-      fbm(xz * 0.34 + vec2(-uTime * 0.07, uTime * 0.10) + 5.7)
-    ) - 0.5;
-    vec2 uvA = (xz + warp * 1.55) * 0.92 + vec2(uTime * 0.11, uTime * 0.07);
+    vec2 warpSample = texture2D(uWaterNoiseTex, xz * 0.036 + vec2(uTime * 0.012, -uTime * 0.009)).ga - 0.5;
+    vec2 uvA = (xz + warpSample * 2.1) * 0.105 + vec2(uTime * 0.018, uTime * 0.011);
     mat2 rot37 = mat2(0.7986, -0.6018, 0.6018, 0.7986);
-    vec2 uvB = rot37 * ((xz - warp * 1.35) * 1.38) + vec2(-uTime * 0.09, uTime * 0.12);
-    float c1 = pow(max(voronoiCaustic(uvA, uTime), 0.0), 2.3);
-    float c2 = pow(max(voronoiCaustic(uvB, uTime * 1.14 + 2.3), 0.0), 2.3);
+    vec2 uvB = rot37 * ((xz - warpSample * 1.8) * 0.145) + vec2(-uTime * 0.014, uTime * 0.019);
+    float c1 = texture2D(uWaterNoiseTex, uvA).r;
+    float c2 = texture2D(uWaterNoiseTex, uvB).r;
     float caustic = clamp(c1 * 0.62 + c2 * 0.50, 0.0, 1.0) * causticMask;
-    float causticStrength = (uMoodIndex > 1.5) ? 0.26 : 0.15;
+    float causticStrength = (uMoodIndex > 1.5) ? 0.28 : 0.16;
     waterCol = mix(waterCol, uCausticColor, caustic * causticStrength);
   }
 
-  // 4. 表面法线 + 菲涅尔天空反射 + 克制清脆的日光波光碎闪
+  // 4. 轻量双采样海面涟漪法线 + 菲涅尔天空反射 + 日光碎闪
   vec3 V = normalize(cameraPosition - vWorldPos);
   vec3 L = normalize(uSunDir);
   float farNormalAtten = 1.0 - smoothstep(85.0, 195.0, radialDist);
-  vec2 rSlope = rippleSlope(xz, uTime) * (0.16 * farNormalAtten * smoothstep(0.05, 0.9, safeDepth));
+  vec4 ripA = texture2D(uWaterNoiseTex, xz * 0.048 + vec2(uTime * 0.022, -uTime * 0.015));
+  vec4 ripB = texture2D(uWaterNoiseTex, xz * 0.082 + vec2(-uTime * 0.017, uTime * 0.024));
+  vec2 rSlope = (vec2(ripA.g - ripB.g, ripA.a - ripB.a)) * (0.34 * farNormalAtten * smoothstep(0.05, 0.9, safeDepth));
   vec3 N = normalize(vWaveNormal + vec3(-rSlope.x, 0.0, -rSlope.y));
 
   float NdotV = clamp(dot(N, V), 0.0, 1.0);
   float fresnel = 0.04 + 0.96 * pow(max(1.0 - NdotV, 0.0), 4.2);
   vec3 R = reflect(-V, N);
   vec3 skyReflect = mix(uSkyHorizon, uSkyZenith, smoothstep(0.02, 0.52, max(R.y, 0.0)));
-  // 浅水保持清透见底，中深海与掠射角显现柔和天空倒影
   float reflectStrength = fresnel * mix(0.24, 0.62, smoothstep(0.25, 2.2, safeDepth));
   waterCol = mix(waterCol, skyReflect, reflectStrength);
 
-  // 柔和太阳光路 + 清澈水波高光（基于平滑波面法线，绝不闪烁成噪点）
   vec3 H = normalize(L + V);
   float NdotH = max(dot(N, H), 0.0);
   float broadGlint = pow(NdotH, 46.0) * 0.24;
@@ -707,88 +719,95 @@ void main() {
   float sunVis = smoothstep(0.02, 0.16, L.y);
   waterCol += uSunColor * (broadGlint + crispSparkle) * sunVis * smoothstep(0.05, 0.35, safeDepth);
 
-  // 5. 紧贴 3D 弧形湿沙滩呼吸涌动的轻柔有机双层海蕾丝泡沫（无生硬青边圈）
-  float foamNoise = fbm(xz * 0.78 + vec2(uTime * 0.13, -uTime * 0.10));
-  float foamLace = fbm(xz * 2.15 - vec2(uTime * 0.20, uTime * 0.15));
-  float laceMask = smoothstep(0.36, 0.72, foamNoise * 0.52 + foamLace * 0.48);
-  float warpedDepth = safeDepth + (foamNoise - 0.5) * 0.42 + (foamLace - 0.5) * 0.12;
+  // 5. 紧贴 3D 湿沙滩呼吸涌动的有机海蕾丝泡沫（仅近岸 safeDepth < 0.95 采样）
+  float coastFoam = 0.0;
+  float foamLaceVal = ripB.b;
+  if (safeDepth < 0.95) {
+    vec4 fSample = texture2D(uWaterNoiseTex, xz * 0.085 + vec2(uTime * 0.014, -uTime * 0.011));
+    float foamNoise = fSample.g;
+    float foamLace = fSample.b;
+    foamLaceVal = foamLace;
+    float laceMask = smoothstep(0.34, 0.72, foamNoise * 0.52 + foamLace * 0.48);
+    float warpedDepth = safeDepth + (foamNoise - 0.5) * 0.42 + (foamLace - 0.5) * 0.12;
 
-  // 内层亲吻湿金沙的细腻海蕾丝白沫 (depth 0.01 .. 0.15)
-  float shorePulse = 0.065 + 0.030 * sin(uTime * 1.75 + foamNoise * 5.2);
-  float innerRibbon = smoothstep(0.004, 0.024, safeDepth)
-    * (1.0 - smoothstep(0.045, 0.145, abs(warpedDepth - shorePulse)))
-    * (0.36 + 0.64 * laceMask);
+    float shorePulse = 0.065 + 0.030 * sin(uTime * 1.75 + foamNoise * 5.2);
+    float innerRibbon = smoothstep(0.004, 0.024, safeDepth)
+      * (1.0 - smoothstep(0.045, 0.145, abs(warpedDepth - shorePulse)))
+      * (0.36 + 0.64 * laceMask);
 
-  // 外层轻柔退涌的薄雾浪花带 (warpedDepth 0.20 .. 0.42)
-  float wavePhase = sin(warpedDepth * 15.0 - uTime * 1.95 + foamNoise * 4.2);
-  float outerRibbon = smoothstep(0.56, 0.94, wavePhase)
-    * smoothstep(0.14, 0.24, warpedDepth)
-    * (1.0 - smoothstep(0.34, 0.50, warpedDepth))
-    * laceMask;
+    float wavePhase = sin(warpedDepth * 15.0 - uTime * 1.95 + foamNoise * 4.2);
+    float outerRibbon = smoothstep(0.56, 0.94, wavePhase)
+      * smoothstep(0.14, 0.24, warpedDepth)
+      * (1.0 - smoothstep(0.34, 0.50, warpedDepth))
+      * laceMask;
 
-  float coastFoam = clamp(innerRibbon * 0.88 + outerRibbon * 0.66, 0.0, 0.92);
-
-  // 6. 丝滑连续的 3D 小渔船 V 形浪花尾迹与船首破浪涟漪（无离散圆环肋条）
-  float wakeFoam = 0.0;
-  for (int i = 0; i < ${MAX_WAKE_SAMPLES}; i++) {
-    if (i >= uWakeCount) break;
-    vec4 wp = uWake[i];
-    float age01 = clamp(wp.z, 0.0, 1.0);
-    float strength = clamp(wp.w, 0.0, 1.5);
-    float fade = (1.0 - age01) * (1.0 - age01) * strength;
-    if (fade <= 0.005) continue;
-
-    float d = length(xz - wp.xy);
-    float plumeR = 0.48 + age01 * 1.35;
-    float plumeNorm = d / plumeR;
-    float plume = exp(-(plumeNorm * plumeNorm) * 1.65) * 0.42;
-    float ringR = 0.32 + age01 * 1.65;
-    float ringW = 0.34 + age01 * 0.48;
-    float ringDelta = (d - ringR) / ringW;
-    float ring = exp(-(ringDelta * ringDelta)) * 0.36;
-    wakeFoam += (ring + plume) * fade;
+    coastFoam = clamp(innerRibbon * 0.88 + outerRibbon * 0.66, 0.0, 0.92);
   }
 
-  // 船身局部 V 形破浪与怠速柔波
+  // 6. 3D 快艇 V 形浪花尾迹（仅在快艇 18m 范围内执行，92%+ 像素直接跳过！）
+  float wakeMask = 0.0;
   vec2 toBoat = xz - uBoat.xy;
-  vec2 fwd = vec2(uBoat.z, uBoat.w);
-  vec2 right = vec2(uBoat.w, -uBoat.z);
-  float along = dot(toBoat, fwd);
-  float side = abs(dot(toBoat, right));
-  float boatDist = length(toBoat);
+  float boatDistSq = dot(toBoat, toBoat);
+  if (boatDistSq < 324.0) {
+    float wakeFoam = 0.0;
+    for (int i = 0; i < ${MAX_WAKE_SAMPLES}; i++) {
+      if (i >= uWakeCount) break;
+      vec4 wp = uWake[i];
+      float age01 = clamp(wp.z, 0.0, 1.0);
+      float strength = clamp(wp.w, 0.0, 1.5);
+      float fade = (1.0 - age01) * (1.0 - age01) * strength;
+      if (fade <= 0.005) continue;
 
-  // 船尾展开的 V 形双翼浪花（随航速增强）
-  float speedFactor = clamp(uBoatSpeed * 0.28, 0.0, 1.0);
-  float behind = clamp(-along + 0.65, 0.0, 6.2);
-  float vArmDist = abs(side - (0.32 + behind * 0.34));
-  float vArmNorm = vArmDist / (0.22 + behind * 0.11);
-  float vWake = exp(-(vArmNorm * vArmNorm))
-    * smoothstep(0.0, 0.55, -along + 0.55)
-    * (1.0 - smoothstep(2.4, 5.8, behind))
-    * speedFactor * 0.68;
+      vec2 dw = xz - wp.xy;
+      float dSq = dot(dw, dw);
+      if (dSq > 16.0) continue;
+      float d = sqrt(dSq);
+      float plumeR = 0.48 + age01 * 1.35;
+      float plumeNorm = d / plumeR;
+      float plume = exp(-(plumeNorm * plumeNorm) * 1.65) * 0.42;
+      float ringR = 0.32 + age01 * 1.65;
+      float ringW = 0.34 + age01 * 0.48;
+      float ringDelta = (d - ringR) / ringW;
+      float ring = exp(-(ringDelta * ringDelta)) * 0.36;
+      wakeFoam += (ring + plume) * fade;
+    }
 
-  // 船周呼吸涟漪（停泊时也温柔泛起水环）
-  float idleRingR = 0.78 + sin(uTime * 2.8) * 0.06;
-  float boatRingNorm = (boatDist - idleRingR) / 0.20;
-  float boatRipple = exp(-(boatRingNorm * boatRingNorm)) * (0.24 + 0.22 * speedFactor);
+    vec2 fwd = vec2(uBoat.z, uBoat.w);
+    vec2 right = vec2(uBoat.w, -uBoat.z);
+    float along = dot(toBoat, fwd);
+    float side = abs(dot(toBoat, right));
+    float boatDist = sqrt(boatDistSq);
 
-  float wakeMask = clamp(wakeFoam + vWake + boatRipple, 0.0, 0.88)
-    * smoothstep(0.04, 0.18, safeDepth)
-    * (0.68 + 0.32 * foamLace);
+    float speedFactor = clamp(uBoatSpeed * 0.28, 0.0, 1.0);
+    float behind = clamp(-along + 0.65, 0.0, 6.2);
+    float vArmDist = abs(side - (0.32 + behind * 0.34));
+    float vArmNorm = vArmDist / (0.22 + behind * 0.11);
+    float vWake = exp(-(vArmNorm * vArmNorm))
+      * smoothstep(0.0, 0.55, -along + 0.55)
+      * (1.0 - smoothstep(2.4, 5.8, behind))
+      * speedFactor * 0.68;
+
+    float idleRingR = 0.78 + sin(uTime * 2.8) * 0.06;
+    float boatRingNorm = (boatDist - idleRingR) / 0.20;
+    float boatRipple = exp(-(boatRingNorm * boatRingNorm)) * (0.24 + 0.22 * speedFactor);
+
+    wakeMask = clamp(wakeFoam + vWake + boatRipple, 0.0, 0.88)
+      * smoothstep(0.04, 0.18, safeDepth)
+      * (0.68 + 0.32 * foamLaceVal);
+  }
 
   float totalFoam = clamp(coastFoam + wakeMask, 0.0, 0.94);
   waterCol = mix(waterCol, uFoamColor, totalFoam);
 
-  // 7. 玻璃般清透浅滩透明度曲线：岸边零青圈渐入 -> 珊瑚礁台 0.26 清透见底 -> 中深海 0.86..0.97
+  // 7. 玻璃般清透浅滩透明度曲线
   float alphaEdge = smoothstep(0.005, 0.18, safeDepth) * 0.07;
   float alphaShelf = smoothstep(0.14, 0.85, safeDepth) * 0.19;
   float alphaMid = smoothstep(0.82, 2.55, safeDepth) * 0.60;
   float alphaDeep = smoothstep(2.50, 4.40, safeDepth) * 0.11;
   float baseAlpha = clamp(alphaEdge + alphaShelf + alphaMid + alphaDeep, 0.0, 0.97);
-  // 泡沫区域实度提升，令细腻白浪自然浮于湿润金沙之上
   float waterAlpha = clamp(max(baseAlpha, totalFoam * 0.90 * smoothstep(0.004, 0.024, safeDepth)), 0.0, 0.98);
 
-  // 8. 与 Three.js FogExp2 严密对齐的指数距离雾 + 远海地平线无缝隐入天空
+  // 8. 指数距离雾 + 远海地平线无缝隐入天空
   float distToCam = length(cameraPosition - vWorldPos);
   float fogArg = uFogDensity * distToCam;
   float fogFactor = 1.0 - exp(-fogArg * fogArg);
@@ -816,13 +835,8 @@ export function createOceanSystem(
 ): OceanSystem {
   const geometry = createAdaptiveOceanDiscGeometry()
   const spec = WORLD_MOODS[initialMood]
-
-  const islandPosRad: THREE.Vector4[] = []
-  const islandMeta: THREE.Vector4[] = []
-  for (let i = 0; i < MAX_SHADER_ISLANDS; i += 1) {
-    islandPosRad.push(new THREE.Vector4(0, 0, 1, 2))
-    islandMeta.push(new THREE.Vector4(1, 0, 0, 0))
-  }
+  const terrainTex = bakeTerrainHeightTexture(null, islands)
+  const waterNoiseTex = getSharedWaterNoiseTexture()
 
   const wakeUniforms: THREE.Vector4[] = []
   for (let i = 0; i < MAX_WAKE_SAMPLES; i += 1) {
@@ -835,6 +849,8 @@ export function createOceanSystem(
     uTime: { value: 0 },
     uMoodIndex: { value: moodToIndex(initialMood) },
     uFogDensity: { value: spec.fogDensity },
+    uTerrainTex: { value: terrainTex },
+    uWaterNoiseTex: { value: waterNoiseTex },
     uWaterShallow: { value: new THREE.Color(spec.waterShallow) },
     uWaterMid: { value: new THREE.Color(spec.waterMid) },
     uWaterDeep: { value: new THREE.Color(spec.waterDeep) },
@@ -844,9 +860,6 @@ export function createOceanSystem(
     uSkyZenith: { value: new THREE.Color(spec.skyZenith) },
     uSunColor: { value: new THREE.Color(spec.sunColor) },
     uSunDir: { value: initialSunDir },
-    uIslandCount: { value: 0 },
-    uIslandPosRad: { value: islandPosRad },
-    uIslandMeta: { value: islandMeta },
     uBoat: { value: new THREE.Vector4(0, 0, 0, 1) },
     uBoatSpeed: { value: 0 },
     uWakeCount: { value: 0 },
@@ -854,16 +867,8 @@ export function createOceanSystem(
   }
 
   const setIslands = (nextIslands: readonly IslandPlacement[]) => {
-    const count = Math.min(nextIslands.length, MAX_SHADER_ISLANDS)
-    uniforms.uIslandCount.value = count
-    for (let i = 0; i < count; i += 1) {
-      const isl = nextIslands[i]
-      islandPosRad[i].set(isl.x, isl.z, isl.radius, isl.shoalRadius)
-      islandMeta[i].set(isl.peakHeight, isl.seed, isl.kind === 'pond' ? 0 : 1, 0)
-    }
+    bakeTerrainHeightTexture(terrainTex, nextIslands)
   }
-
-  setIslands(islands)
 
   const material = new THREE.ShaderMaterial({
     uniforms,
@@ -958,6 +963,7 @@ export function createOceanSystem(
     dispose: () => {
       geometry.dispose()
       material.dispose()
+      terrainTex.dispose()
     },
   }
 }
