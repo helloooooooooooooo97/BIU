@@ -608,7 +608,15 @@ export class AgentPondOrchestrator {
       config.ponds.push(nextPond)
     }
 
-    const saved = await savePondConfig(ctx.database, config)
+    let saved = await savePondConfig(ctx.database, config)
+    // 新建池塘时同步为首位驻岛钓手创建专属 /agents 代理，无需等到首次抛竿
+    if (existingIdx < 0) {
+      const leadAngler = getPondAnglers(nextPond)[0] ?? nextPond.angler
+      if (leadAngler && !leadAngler.agentId) {
+        await this.ensurePondAnglerAgent(ctx, config, nextPond, this.wsKey(wsId), leadAngler)
+        saved = await savePondConfig(ctx.database, config)
+      }
+    }
     this.pushLog(this.wsKey(wsId), {
       pondId: nextPond.id,
       action: existingIdx >= 0 ? 'update-pond' : 'create-pond',
@@ -684,6 +692,12 @@ export class AgentPondOrchestrator {
     const roster = getPondAnglers(pond)
     const slot = targetAngler ?? roster[0] ?? pond.angler
     const agents = await this.listAgents(ctx.database)
+    const usedAgentIds = new Set<string>()
+    for (const p of config.ponds) {
+      for (const a of getPondAnglers(p)) {
+        if (a.id !== slot.id && a.agentId) usedAgentIds.add(a.agentId)
+      }
+    }
     const syncSlot = (agentId: string) => {
       slot.agentId = agentId
       if (roster[0]?.id === slot.id) pond.angler.agentId = agentId
@@ -694,35 +708,39 @@ export class AgentPondOrchestrator {
       if (found) return { id: found.id, title: found.title, anglerId: slot.id }
     }
 
-    const byName = agents.find((a) => a.title === slot.name)
+    const baseName = (slot.name || `${pond.name}钓手`).trim()
+    const qualifiedTitle = baseName.includes(pond.name) ? baseName : `${baseName} · ${pond.name}`
+    const byName = agents.find(
+      (a) => !usedAgentIds.has(a.id) && (a.title === qualifiedTitle || a.title === baseName),
+    )
     if (byName) {
       syncSlot(byName.id)
       await savePondConfig(ctx.database, config).catch(() => undefined)
       return { id: byName.id, title: byName.title, anglerId: slot.id }
     }
 
-    // 尝试在 /agents 自动孵化新钓手代理
+    // 尝试在 /agents 自动孵化独立专属钓手代理（两步法：先用 title 建会话，再补写 emoji / systemPrompt / projectPath）
     try {
-      const agentRecord: Record<string, unknown> = {
-        title: slot.name || `${pond.name}钓手`,
-        emoji: '🎣',
-        systemPrompt: [
-          `你是「灵池垂钓」池塘「${pond.name}」的驻场钓手「${slot.name}」。`,
-          pond.subject.projectName ? `你服务的目标项目是「${pond.subject.projectName}」。` : '',
-          pond.subject.topic ? `本池塘聚焦主题：${pond.subject.topic}。` : '',
-          slot.persona,
-          `每次钓鱼后，优先调用 pond_catch_fish 工具将紧扣目标项目与主题的发现上报到池塘（pondId="${pond.id}"），并附带真实来源证据；严禁脱离目标项目捞无关泛资讯。`,
-        ]
-          .filter(Boolean)
-          .join('\n'),
-      }
-      if (pond.subject.projectPath) {
-        agentRecord.projectPath = pond.subject.projectPath
-      }
-      const created = await ctx.database.create('/agents', [agentRecord])
+      const created = await ctx.database.create('/agents', [{ title: qualifiedTitle }])
       const entry = created.items?.[0] ?? created.created?.[0]
       const newId = asString(entry?.value?.id ?? entry?.id)
       if (newId) {
+        const patch: Record<string, unknown> = {
+          emoji: '🫧',
+          systemPrompt: [
+            `你是「BIU 小岛 · 灵池垂钓湾」池塘「${pond.name}」的驻岛钓手「${baseName}」。`,
+            pond.subject.projectName ? `你服务的目标项目是「${pond.subject.projectName}」。` : '',
+            pond.subject.topic ? `本池塘聚焦主题：${pond.subject.topic}。` : '',
+            slot.persona,
+            `每次钓鱼后，优先调用 pond_catch_fish 工具将紧扣目标项目与主题的发现上报到池塘（pondId="${pond.id}"），并附带真实来源证据；严禁脱离目标项目捞无关泛资讯。`,
+          ]
+            .filter(Boolean)
+            .join('\n'),
+        }
+        if (pond.subject.projectPath) {
+          patch.projectPath = pond.subject.projectPath
+        }
+        await ctx.database.update(`/agents/${newId}`, patch).catch(() => undefined)
         syncSlot(newId)
         await savePondConfig(ctx.database, config).catch(() => undefined)
         this.pushLog(wsId, {
@@ -730,18 +748,19 @@ export class AgentPondOrchestrator {
           action: 'spawn-angler',
           sessionId: newId,
           tone: 'good',
-          text: `🎣 自动孵化专属钓手「${slot.name}」并登岛就位`,
+          text: `🫧 自动创建专属钓手 Agent「${qualifiedTitle}」并登岛就位`,
         })
-        return { id: newId, title: slot.name, anglerId: slot.id }
+        return { id: newId, title: qualifiedTitle, anglerId: slot.id }
       }
     } catch {
-      /* /agents 可能禁用 create，回退到首个可用 agent */
+      /* /agents 可能禁用 create，回退到首个未占用或首个可用 agent */
     }
 
-    if (agents[0]) {
-      syncSlot(agents[0].id)
+    const fallback = agents.find((a) => !usedAgentIds.has(a.id)) ?? agents[0]
+    if (fallback) {
+      syncSlot(fallback.id)
       await savePondConfig(ctx.database, config).catch(() => undefined)
-      return { id: agents[0].id, title: agents[0].title, anglerId: slot.id }
+      return { id: fallback.id, title: fallback.title, anglerId: slot.id }
     }
     return null
   }
@@ -1371,14 +1390,30 @@ export class AgentPondOrchestrator {
       pond.anglers = roster
       pond.angler = roster[0]
       await savePondConfig(ctx.database, config)
+
+      // 同步在 /agents 创建并绑定对应的专属 Agent，左侧代理栏立即可见且点击 3D 钓手直达会话
+      const syncedAgent = nextAngler.agentId
+        ? null
+        : await this.ensurePondAnglerAgent(ctx, config, pond, key, nextAngler)
+      await savePondConfig(ctx.database, config)
+
       this.pushLog(key, {
         pondId: pond.id,
         action: 'add-angler',
+        sessionId: nextAngler.agentId || undefined,
         tone: 'good',
-        text: `🧑‍🌾 「${nextAngler.name}」登岛就位（${pond.name} 现有 ${roster.length} 名钓手）`,
+        text: syncedAgent
+          ? `🫧 「${nextAngler.name}」登岛就位并同步创建专属 Agent「${syncedAgent.title}」（${pond.name} 现有 ${roster.length} 名钓手）`
+          : `🧑‍🌾 「${nextAngler.name}」登岛就位（${pond.name} 现有 ${roster.length} 名钓手）`,
       })
       ctx.http.broadcast?.('agent-pond:update', { reason: 'anglers', pondId: pond.id })
-      return { ok: true, anglers: roster, message: `已增派钓手「${nextAngler.name}」登岛！` }
+      return {
+        ok: true,
+        anglers: roster,
+        message: syncedAgent
+          ? `已增派钓手「${nextAngler.name}」并同步创建专属 Agent「${syncedAgent.title}」！`
+          : `已增派钓手「${nextAngler.name}」登岛！`,
+      }
     }
 
     if (input.action === 'remove') {
