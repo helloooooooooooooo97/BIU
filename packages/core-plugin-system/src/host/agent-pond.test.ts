@@ -231,19 +231,39 @@ test('agent-pond packs cleanly, mounts inside StoreCapability sandbox, and execu
     await ctx.plugin(wrapStorePlugin(mod, 'agent-pond'))
     assert.ok(registeredTools.has('pond_catch_fish'), 'pond_catch_fish tool should be registered')
 
-    // 3. 首次 GET /api/agent-pond/state 自动初始化 #鱼获 超标签和默认三连池塘
+    // 3. 首次 GET /api/agent-pond/state 自动初始化 #鱼获 超标签和默认三连池塘（初始未立题，禁止无方向瞎钓）
     const initRes = await callRoute(routes, 'GET /api/agent-pond/state', { query: 'bootstrap=1', workspaceId: 'ws-pond' })
     assert.equal(initRes.status, 200)
     const initState = initRes.body as unknown as PondStatePayload
     assert.equal(initState.config.ponds.length, 3)
     assert.equal(initState.config.ponds[0].id, 'pond-req')
+    assert.equal(initState.pondStats['pond-req'].needsSetup, true)
 
-    // 4. 调低需求池塘浮标上限为 2，验证背压熔断
+    // 未设定目标项目与主题时直接抛竿会被立题闸门拦截（零 Token 消耗）
+    const unconfiguredCast = await callRoute(routes, 'POST /api/agent-pond/cast', {
+      workspaceId: 'ws-pond',
+      body: { pondId: 'pond-req' },
+    })
+    assert.equal(unconfiguredCast.body.needsSetup, true)
+    assert.equal(sent.length, 0)
+
+    // 4. 给需求池塘设定目标项目/主题并调低浮标上限为 2，验证背压熔断
     const updatePondRes = await callRoute(routes, 'POST /api/agent-pond/ponds', {
       workspaceId: 'ws-pond',
-      body: { ...initState.config.ponds[0], maxPendingHooks: 2 },
+      body: {
+        ...initState.config.ponds[0],
+        maxPendingHooks: 2,
+        subject: {
+          projectName: 'BIU 工作台',
+          projectPath: '/workspace/biu',
+          topic: '多 Agent 协作中的人类审查与资产沉淀',
+          targetUsers: '个人开发者',
+        },
+      },
     })
     assert.equal(updatePondRes.status, 200)
+    const configuredState = updatePondRes.body.state as PondStatePayload
+    assert.equal(configuredState.pondStats['pond-req'].needsSetup, false)
 
     // 5. 模拟 Agent 通过原生 pond_catch_fish 工具落鱼 1 & 2
     const catchTool = registeredTools.get('pond_catch_fish')!
@@ -371,6 +391,16 @@ test('agent-pond packs cleanly, mounts inside StoreCapability sandbox, and execu
     const presetRes = await callRoute(routes, 'POST /api/agent-pond/preset', { workspaceId: 'ws-pond' })
     assert.equal(presetRes.status, 200)
     assert.ok((presetRes.body.created as string[]).length >= 3)
+
+    // 13. 一键清空本池待提竿鱼（归档且不污染水质反模式）
+    const clearRes = await callRoute(routes, 'POST /api/agent-pond/ponds/:pondId/clear-hooked', {
+      workspaceId: 'ws-pond',
+      params: { pondId: 'pond-req' },
+    })
+    assert.equal(clearRes.status, 200)
+    assert.ok(Number(clearRes.body.cleared) >= 1)
+    const stateAfterClear = clearRes.body.state as PondStatePayload
+    assert.equal(stateAfterClear.pondStats['pond-req'].hookedCount, 0)
   } finally {
     await rm(tempRoot, { recursive: true, force: true })
   }

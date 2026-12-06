@@ -84,6 +84,22 @@ export function apply(ctx: PondHostContext) {
     }
   })
 
+  ctx.http.route('POST', '/api/agent-pond/ponds/:pondId/clear-hooked', async (route) => {
+    try {
+      const wsId = workspaceIdFromRoute(route)
+      const pondId = route.params.pondId || ''
+      if (!pondId) {
+        route.send(400, { error: '缺少 pondId' })
+        return
+      }
+      const res = await orchestrator.clearHookedFish(ctx, pondId, wsId)
+      const state = await orchestrator.readState(ctx, { autoBootstrap: false, wsId })
+      route.send(200, { ...res, state })
+    } catch (error) {
+      route.send(400, { error: String(error) })
+    }
+  })
+
   ctx.http.route('POST', '/api/agent-pond/baits', async (route) => {
     try {
       const wsId = workspaceIdFromRoute(route)

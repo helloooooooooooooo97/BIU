@@ -4,6 +4,7 @@ import {
   createPondFromTemplate,
   FISH_STATE_FROM_LABEL,
   FISH_STATE_LABEL,
+  isPondSubjectConfigured,
   POND_TEMPLATES,
   type AgentOption,
   type BaitRecord,
@@ -362,6 +363,7 @@ export class AgentPondOrchestrator {
     pond: PondConfig,
     pondFish: FishRecordView[],
     agents: AgentOption[],
+    baits: BaitRecord[],
     rt: WorkspaceRuntime,
     now: number,
   ): PondRuntimeStats {
@@ -398,17 +400,19 @@ export class AgentPondOrchestrator {
       : Math.min(100, Math.round(keepRate * 70 + rarityRatio * 30 + (judged === 0 ? 45 : 0)))
 
     const isFull = hookedCount >= pond.maxPendingHooks
+    const activeBait = pond.angler.activeBaitId ? baits.find((b) => b.id === pond.angler.activeBaitId) ?? null : null
+    const needsSetup = !isPondSubjectConfigured(pond, activeBait)
     const boundAgent = pond.angler.agentId ? agents.find((a) => a.id === pond.angler.agentId) : undefined
     const activeCast = rt.activeCasts.get(pond.id)
     const anglerBusy = Boolean(boundAgent?.busy || activeCast || divingCount > 0)
 
     let anglerState: PondRuntimeStats['anglerState'] = 'idle'
-    if (!pond.angler.enabled || pond.status === 'paused') anglerState = 'paused_manual'
+    if (!pond.angler.enabled || pond.status === 'paused' || needsSetup) anglerState = 'paused_manual'
     else if (anglerBusy) anglerState = 'casting'
     else if (isFull) anglerState = 'paused_full'
 
-    // 同步挂机下一次抛竿计划时间
-    if (pond.angler.autoMode === 'interval' && pond.angler.enabled && pond.status === 'active' && !isFull) {
+    // 同步挂机下一次抛竿计划时间（未立题池塘不自动挂机）
+    if (pond.angler.autoMode === 'interval' && pond.angler.enabled && pond.status === 'active' && !isFull && !needsSetup) {
       if (!rt.nextCastAt.has(pond.id)) {
         rt.nextCastAt.set(pond.id, now + pond.angler.intervalMinutes * 60_000)
       }
@@ -425,6 +429,7 @@ export class AgentPondOrchestrator {
       archivedCount,
       maxPendingHooks: pond.maxPendingHooks,
       isFull,
+      needsSetup,
       fertilityScore,
       keepRate,
       kingFishPath,
@@ -459,7 +464,7 @@ export class AgentPondOrchestrator {
     const pondStats: Record<string, PondRuntimeStats> = {}
     for (const pond of config.ponds) {
       const pondFish = fish.filter((f) => f.pondId === pond.id)
-      pondStats[pond.id] = this.computePondStats(pond, pondFish, agents, rt, now)
+      pondStats[pond.id] = this.computePondStats(pond, pondFish, agents, config.baits, rt, now)
     }
 
     return {
@@ -597,17 +602,23 @@ export class AgentPondOrchestrator {
 
     // 尝试在 /agents 自动孵化新钓手代理
     try {
-      const created = await ctx.database.create('/agents', [
-        {
-          title: pond.angler.name || `${pond.name}钓手`,
-          emoji: '🎣',
-          systemPrompt: [
-            `你是「灵池垂钓」池塘「${pond.name}」的驻场钓手 Agent。`,
-            pond.angler.persona,
-            `每次钓鱼后，优先调用 pond_catch_fish 工具将有价值的发现上报到池塘（pondId="${pond.id}"），并附带真实来源证据。`,
-          ].join('\n'),
-        },
-      ])
+      const agentRecord: Record<string, unknown> = {
+        title: pond.angler.name || `${pond.name}钓手`,
+        emoji: '🎣',
+        systemPrompt: [
+          `你是「灵池垂钓」池塘「${pond.name}」的驻场钓手 Agent。`,
+          pond.subject.projectName ? `你服务的目标项目是「${pond.subject.projectName}」。` : '',
+          pond.subject.topic ? `本池塘聚焦主题：${pond.subject.topic}。` : '',
+          pond.angler.persona,
+          `每次钓鱼后，优先调用 pond_catch_fish 工具将紧扣目标项目与主题的发现上报到池塘（pondId="${pond.id}"），并附带真实来源证据；严禁脱离目标项目捞无关泛资讯。`,
+        ]
+          .filter(Boolean)
+          .join('\n'),
+      }
+      if (pond.subject.projectPath) {
+        agentRecord.projectPath = pond.subject.projectPath
+      }
+      const created = await ctx.database.create('/agents', [agentRecord])
       const entry = created.items?.[0] ?? created.created?.[0]
       const newId = asString(entry?.value?.id ?? entry?.id)
       if (newId) {
@@ -651,9 +662,22 @@ export class AgentPondOrchestrator {
 
     const schemaHint = pond.schemaFields.map((f) => `${f.key}（${f.label}: ${f.hint}）`).join('、')
 
+    const subjectLines: string[] = []
+    if (pond.subject.projectName) subjectLines.push(`- 目标项目 / 产品：${pond.subject.projectName}`)
+    if (pond.subject.projectPath) {
+      subjectLines.push(
+        `- 本地项目目录：${pond.subject.projectPath}（请优先查看该项目 README/文档/代码现状，确保所有发现都紧扣该项目且不重复已实现功能）`,
+      )
+    }
+    if (pond.subject.topic) subjectLines.push(`- 本池塘聚焦主题：${pond.subject.topic}`)
+    if (pond.subject.targetUsers) subjectLines.push(`- 目标用户群体：${pond.subject.targetUsers}`)
+
     const parts = [
       `【灵池垂钓 · 抛竿任务】`,
       `池塘：${pond.name}（pondId="${pond.id}"）`,
+      '',
+      `【目标项目与水域主题（硬锚点，严禁偏题）】`,
+      ...(subjectLines.length > 0 ? subjectLines : ['- 基于下方指定的鱼饵与指令聚焦探索']),
       `水域目标：${pond.waterMemory.goal}`,
       `钓手视角：${pond.angler.persona}`,
       `探测深度：${pond.angler.rodDepth} · 本次最多上报 ${remainingSlots} 条高质量鱼获（当前浮标剩余坑位）`,
@@ -664,7 +688,7 @@ export class AgentPondOrchestrator {
       `【当前鱼饵】`,
       bait
         ? `- ${bait.name}（${bait.kind}）：${bait.prompt}${bait.sourceFishPath ? `（上游鱼页：${bait.sourceFishPath}）` : ''}`
-        : '- 无特定鱼饵，按水域目标自由探索',
+        : '- 无特定鱼饵，围绕上方目标项目与聚焦主题展开探索',
     ]
 
     if (customPrompt?.trim()) {
@@ -690,10 +714,11 @@ export class AgentPondOrchestrator {
     return parts.join('\n')
   }
 
-  /** 抛竿：先过浮标上限背压闸门，再调度钓手 Agent 执行。 */
+  /** 抛竿：先过立题闸门与浮标上限背压闸门，再调度钓手 Agent 执行。 */
   async castLine(ctx: PondHostContext, input: CastLineInput, wsId = 'local'): Promise<{
     ok: boolean
     blockedByCap?: boolean
+    needsSetup?: boolean
     sessionId?: string
     message: string
   }> {
@@ -702,6 +727,15 @@ export class AgentPondOrchestrator {
     const state = await this.readState(ctx, { autoBootstrap: true, wsId: key })
     const pond = state.config.ponds.find((p) => p.id === input.pondId)
     if (!pond) throw new Error(`找不到池塘：${input.pondId}`)
+
+    const baitId = input.baitId !== undefined ? input.baitId : pond.angler.activeBaitId
+    const bait = baitId ? state.config.baits.find((b) => b.id === baitId) ?? null : null
+
+    if (!isPondSubjectConfigured(pond, bait) && !input.customPrompt?.trim()) {
+      const msg = `池塘「${pond.name}」尚未设定目标项目或聚焦主题，请先立题再抛竿（避免钓手无方向瞎捞）`
+      this.pushLog(key, { pondId: pond.id, action: 'cast-needs-setup', tone: 'warn', text: `🧭 ${msg}` })
+      return { ok: false, needsSetup: true, message: msg }
+    }
 
     const stats = state.pondStats[pond.id]
     if (stats && stats.hookedCount >= pond.maxPendingHooks) {
@@ -717,8 +751,6 @@ export class AgentPondOrchestrator {
       return { ok: false, message: msg }
     }
 
-    const baitId = input.baitId !== undefined ? input.baitId : pond.angler.activeBaitId
-    const bait = baitId ? state.config.baits.find((b) => b.id === baitId) ?? null : null
     const remainingSlots = Math.max(1, pond.maxPendingHooks - (stats?.hookedCount ?? 0))
     const prompt = this.buildCastPrompt(pond, bait, remainingSlots, input.customPrompt)
 
@@ -1175,11 +1207,44 @@ export class AgentPondOrchestrator {
     return { ok: true, action: 'export', message: `已生成「${fish.title}」Markdown 导出内容`, markdown }
   }
 
+  /** 一键清空指定池塘的当前待提竿鱼（归档处理，不污染水质负样本，便于改主题重开）。 */
+  async clearHookedFish(ctx: PondHostContext, pondId: string, wsId = 'local'): Promise<{ cleared: number }> {
+    const key = this.wsKey(wsId)
+    const state = await this.readState(ctx, { autoBootstrap: true, wsId: key })
+    const targets = state.fish.filter((f) => f.pondId === pondId && (f.state === 'hooked' || f.state === 'diving'))
+    for (const f of targets) {
+      await mergeRecordTag(ctx.database, f.path, state.config.fishTagId, {
+        状态: FISH_STATE_LABEL.archived,
+        未读更新: false,
+      })
+    }
+    if (targets.length > 0) {
+      this.pushLog(key, {
+        pondId,
+        action: 'clear-hooked',
+        tone: 'info',
+        text: `🧹 已清理本池 ${targets.length} 条待提竿鱼，水面已清空`,
+      })
+      ctx.http.broadcast?.('agent-pond:update', { reason: 'clear-hooked', pondId })
+    }
+    return { cleared: targets.length }
+  }
+
   /** 一键体验预设：在需求池与方案池生成栩栩如生的示例鱼，打开即玩全套四键闭环。 */
   async applyStarterPreset(ctx: PondHostContext, wsId = 'local'): Promise<{ created: string[] }> {
     const key = this.wsKey(wsId)
     const booted = await this.bootstrap(ctx, key)
     const config = booted.config
+    const reqPond = config.ponds.find((p) => p.id === 'pond-req')
+    if (reqPond && !reqPond.subject.projectName && !reqPond.subject.topic) {
+      reqPond.subject = {
+        projectName: 'BIU 协作工作台（示例）',
+        projectPath: '',
+        topic: '多 Agent 协作中的人类审查与资产沉淀痛点',
+        targetUsers: '同时调度多个 AI Agent 的个人开发者与产品团队',
+      }
+      await savePondConfig(ctx.database, config)
+    }
     const created: string[] = []
 
     // 1. 需求池：两条咬钩待提的新鱼

@@ -64,6 +64,7 @@ export function normalizePond(raw: Partial<PondConfig>, fallbackIdx = 0): PondCo
 
   const wmIn = raw.waterMemory ?? base.waterMemory
   const anglerIn = raw.angler ?? base.angler
+  const subjectIn = (raw.subject ?? {}) as Partial<PondConfig['subject']>
 
   return {
     id,
@@ -71,6 +72,12 @@ export function normalizePond(raw: Partial<PondConfig>, fallbackIdx = 0): PondCo
     templateKey,
     description: typeof raw.description === 'string' ? raw.description.trim() : base.description,
     accentColor: nonEmpty(raw.accentColor, base.accentColor),
+    subject: {
+      projectName: typeof subjectIn.projectName === 'string' ? subjectIn.projectName.trim() : '',
+      projectPath: typeof subjectIn.projectPath === 'string' ? subjectIn.projectPath.trim() : '',
+      topic: typeof subjectIn.topic === 'string' ? subjectIn.topic.trim() : '',
+      targetUsers: typeof subjectIn.targetUsers === 'string' ? subjectIn.targetUsers.trim() : '',
+    },
     maxPendingHooks: clampInt(raw.maxPendingHooks, base.maxPendingHooks, 1, 30),
     downstreamPondId: typeof raw.downstreamPondId === 'string' && raw.downstreamPondId.trim() ? raw.downstreamPondId.trim() : null,
     fishSpeciesOptions:
