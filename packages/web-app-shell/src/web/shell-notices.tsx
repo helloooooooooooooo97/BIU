@@ -6,7 +6,7 @@ import { emitAppEvent, onAppEvent, onAppEvents } from '@biu/biu-ui/app-events'
 import { apiFetch } from '@biu/biu-ui/api-client'
 import { callApi, callApiResult } from '@biu/biu-ui/typed-api'
 import { FSDB_CONTRACTS } from '@biu/types/api-contracts'
-import { BellIcon, CheckIcon, Cog6ToothIcon, GlobeAltIcon, MagnifyingGlassIcon } from '@heroicons/react/16/solid'
+import { BellIcon, CheckIcon, Cog6ToothIcon, HomeIcon, MagnifyingGlassIcon } from '@heroicons/react/16/solid'
 import { AnchorMenu } from '@biu/biu-ui/anchor-menu'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { hydrateWorkspaceProfile, resetWorkspaceProfileHydrate } from '@biu/biu-ui/workspace-profile'
@@ -386,10 +386,10 @@ export function ShellSidePlaces({
         onOpenChange={setNotifyOpen}
       />
       <SideAction
-        title="探索"
+        title="主页"
         active={exploreActive}
         testId="chrome-explore"
-        icon={<GlobeAltIcon {...chromeIcon} />}
+        icon={<HomeIcon {...chromeIcon} />}
         onClick={() => {
           setNotifyOpen(false)
           openDefaultWorkbench()
