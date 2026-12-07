@@ -1,4 +1,4 @@
-/** 租户级灵池配置读写：嵌入托管 #鱼获 超标签的 notes 元数据块，零私有数据库、天然多租户共享。 */
+/** 租户级小岛配置读写：每座小岛即一篇贴有 #小岛 超标签的原生 /pages 页面，零私有表、零隐藏注释。 */
 import {
   ANGLER_ROLE_PRESETS,
   createDefaultPondPluginConfig,
@@ -6,23 +6,33 @@ import {
   FISH_TAG_TEMPLATE,
   ISLAND_DECOR_CATALOG,
   ISLAND_DECOR_SLOT_IDS,
+  ISLAND_TAG_TEMPLATE,
   POND_TEMPLATES,
   type AnglerHatStyle,
   type BaitRecord,
   type IslandDecorPlacement,
   type PondAnglerConfig,
   type PondConfig,
-  type PondFeedbackRecord,
+  type PondMapPos,
   type PondPluginConfig,
   type PondSourceConfig,
   type PondTemplateKey,
   type SourceKind,
 } from '../shared/types.ts'
-import type { DatabaseLike } from './db-types.ts'
-import { listWorkspaceTags } from './tags-bootstrap.ts'
+import type { DatabaseLike, DbRecordLike } from './db-types.ts'
+import {
+  findManagedTag,
+  listWorkspaceTags,
+  mergeRecordTag,
+  normalizeRecordTag,
+  removeRecordTag,
+} from './tags-bootstrap.ts'
 
-const CONFIG_OPEN = '<!-- agent-pond:config'
-const CONFIG_CLOSE = 'agent-pond:config -->'
+const STARTER_POND_ORDER: Record<string, number> = {
+  'pond-req': 0,
+  'pond-sol': 1,
+  'pond-task': 2,
+}
 
 function clampInt(value: unknown, fallback: number, min: number, max: number): number {
   const num = Number(value)
@@ -41,6 +51,10 @@ function nonEmpty(value: unknown, fallback: string): string {
   return s || fallback
 }
 
+function asString(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : value == null ? '' : String(value).trim()
+}
+
 function asTemplateKey(value: unknown): PondTemplateKey {
   if (value === 'requirement' || value === 'solution' || value === 'task' || value === 'custom') return value
   return 'custom'
@@ -49,6 +63,65 @@ function asTemplateKey(value: unknown): PondTemplateKey {
 function asSourceKind(value: unknown): SourceKind {
   const valid: SourceKind[] = ['web_search', 'rss_feed', 'github_repo', 'doc_collection', 'user_seed', 'upstream_pond']
   return valid.includes(value as SourceKind) ? (value as SourceKind) : 'web_search'
+}
+
+function parseJsonValue<T>(raw: unknown, fallback: T): T {
+  if (raw == null || raw === '') return fallback
+  if (typeof raw !== 'string') return raw as T
+  try {
+    return JSON.parse(raw) as T
+  } catch {
+    return fallback
+  }
+}
+
+function parseMapPos(raw: unknown): PondMapPos | undefined {
+  if (!raw) return undefined
+  if (typeof raw === 'string') {
+    const parts = raw.split(',').map((s) => Number(s.trim()))
+    if (parts.length === 2 && Number.isFinite(parts[0]) && Number.isFinite(parts[1])) {
+      return {
+        gx: clampInt(parts[0], 0, -6, 6),
+        gz: clampInt(parts[1], 0, -6, 6),
+      }
+    }
+    return undefined
+  }
+  if (typeof raw === 'object') {
+    const obj = raw as { gx?: unknown; gz?: unknown }
+    if (Number.isFinite(Number(obj.gx)) && Number.isFinite(Number(obj.gz))) {
+      return {
+        gx: clampInt(obj.gx, 0, -6, 6),
+        gz: clampInt(obj.gz, 0, -6, 6),
+      }
+    }
+  }
+  return undefined
+}
+
+function formatMapPos(pos?: PondMapPos): string {
+  if (!pos || !Number.isFinite(pos.gx) || !Number.isFinite(pos.gz)) return ''
+  return `${Math.round(pos.gx)},${Math.round(pos.gz)}`
+}
+
+function parseSpeciesOptions(raw: unknown): string[] | undefined {
+  if (Array.isArray(raw)) {
+    const list = [...new Set(raw.map((x) => String(x ?? '').trim()).filter(Boolean))]
+    return list.length > 0 ? list : undefined
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    const trimmed = raw.trim()
+    if (trimmed.startsWith('[')) {
+      const parsed = parseJsonValue<unknown[]>(trimmed, [])
+      if (Array.isArray(parsed)) {
+        const list = [...new Set(parsed.map((x) => String(x ?? '').trim()).filter(Boolean))]
+        return list.length > 0 ? list : undefined
+      }
+    }
+    const list = [...new Set(trimmed.split(/[,，、\n]/).map((x) => x.trim()).filter(Boolean))]
+    return list.length > 0 ? list : undefined
+  }
+  return undefined
 }
 
 const VALID_HAT_STYLES: AnglerHatStyle[] = ['straw', 'bucket', 'goggles', 'captain']
@@ -87,7 +160,27 @@ function normalizeAnglerEntry(
   }
 }
 
-export function normalizePond(raw: Partial<PondConfig>, fallbackIdx = 0): PondConfig {
+export function normalizeBait(raw: Partial<BaitRecord>, fallbackIdx = 0, fallbackPondId: string | null = null): BaitRecord {
+  const pondId =
+    typeof raw.pondId === 'string' && raw.pondId.trim()
+      ? raw.pondId.trim()
+      : fallbackPondId
+  return {
+    id: nonEmpty(raw.id, `bait-${fallbackIdx + 1}`),
+    pondId,
+    name: nonEmpty(raw.name, '通用鱼饵'),
+    kind: raw.kind === 'seed_idea' || raw.kind === 'fish_ref' ? raw.kind : 'instruction',
+    prompt: typeof raw.prompt === 'string' ? raw.prompt.trim() : '',
+    sourceFishPath: typeof raw.sourceFishPath === 'string' && raw.sourceFishPath.trim() ? raw.sourceFishPath.trim() : undefined,
+    sourceFishTitle: typeof raw.sourceFishTitle === 'string' && raw.sourceFishTitle.trim() ? raw.sourceFishTitle.trim() : undefined,
+    sourcePondId: typeof raw.sourcePondId === 'string' && raw.sourcePondId.trim() ? raw.sourcePondId.trim() : undefined,
+    timesUsed: clampInt(raw.timesUsed, 0, 0, 1_000_000),
+    fishKept: clampInt(raw.fishKept, 0, 0, 1_000_000),
+    createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : Date.now(),
+  }
+}
+
+export function normalizePond(raw: Partial<PondConfig>, fallbackIdx = 0, collection = '/pages'): PondConfig {
   const templateKey = asTemplateKey(raw.templateKey)
   const id = nonEmpty(raw.id, `pond-${fallbackIdx + 1}`)
   const base = createPondFromTemplate(id, nonEmpty(raw.name, POND_TEMPLATES[templateKey].label), templateKey)
@@ -119,7 +212,6 @@ export function normalizePond(raw: Partial<PondConfig>, fallbackIdx = 0): PondCo
     seenAnglerIds.add(entry.id)
     anglers.push(entry)
   }
-  // 如果调用方显式更新了 raw.angler 且未传 raw.anglers，优先同步领衔钓手
   if (raw.angler && !raw.anglers) {
     anglers[0] = normalizeAnglerEntry(raw.angler, base.angler, 0)
   }
@@ -143,17 +235,11 @@ export function normalizePond(raw: Partial<PondConfig>, fallbackIdx = 0): PondCo
     : []
 
   const subjectIn = (raw.subject ?? {}) as Partial<PondConfig['subject']>
-  const mapPosIn = raw.mapPos
-  const mapPos =
-    mapPosIn && Number.isFinite(Number(mapPosIn.gx)) && Number.isFinite(Number(mapPosIn.gz))
-      ? {
-          gx: clampInt(mapPosIn.gx, 0, -6, 6),
-          gz: clampInt(mapPosIn.gz, 0, -6, 6),
-        }
-      : undefined
+  const mapPos = parseMapPos(raw.mapPos)
 
   return {
     id,
+    pagePath: `${collection}/${id}`,
     name: nonEmpty(raw.name, base.name),
     templateKey,
     description: typeof raw.description === 'string' ? raw.description.trim() : base.description,
@@ -215,141 +301,379 @@ export function normalizePondPluginConfig(raw: unknown): PondPluginConfig {
   if (!raw || typeof raw !== 'object') return base
   const input = raw as Partial<PondPluginConfig>
 
+  const rawCol = typeof input.defaultCollection === 'string' ? input.defaultCollection.trim() : ''
+  const defaultCollection = rawCol ? (rawCol.startsWith('/') ? rawCol : `/${rawCol}`) : '/pages'
+
   const ponds =
     Array.isArray(input.ponds) && input.ponds.length > 0
-      ? input.ponds.map((p, idx) => normalizePond(p, idx))
+      ? input.ponds.map((p, idx) => normalizePond(p, idx, defaultCollection))
       : base.ponds
 
   const baits: BaitRecord[] = Array.isArray(input.baits)
     ? (input.baits as unknown[])
         .filter((b): b is Partial<BaitRecord> => Boolean(b && typeof b === 'object'))
         .slice(0, 80)
-        .map((b, idx) => ({
-          id: nonEmpty(b.id, `bait-${idx + 1}`),
-          pondId: typeof b.pondId === 'string' && b.pondId.trim() ? b.pondId.trim() : null,
-          name: nonEmpty(b.name, '通用鱼饵'),
-          kind: b.kind === 'seed_idea' || b.kind === 'fish_ref' ? b.kind : 'instruction',
-          prompt: typeof b.prompt === 'string' ? b.prompt.trim() : '',
-          sourceFishPath: typeof b.sourceFishPath === 'string' ? b.sourceFishPath.trim() : undefined,
-          sourceFishTitle: typeof b.sourceFishTitle === 'string' ? b.sourceFishTitle.trim() : undefined,
-          sourcePondId: typeof b.sourcePondId === 'string' ? b.sourcePondId.trim() : undefined,
-          timesUsed: clampInt(b.timesUsed, 0, 0, 1_000_000),
-          fishKept: clampInt(b.fishKept, 0, 0, 1_000_000),
-          createdAt: typeof b.createdAt === 'number' ? b.createdAt : Date.now(),
-        }))
+        .map((b, idx) => normalizeBait(b, idx))
     : base.baits
-
-  const recentFeedback: PondFeedbackRecord[] = Array.isArray(input.recentFeedback)
-    ? input.recentFeedback
-        .filter((f): f is PondFeedbackRecord => Boolean(f && typeof f === 'object' && f.id && f.fishPath))
-        .slice(0, 60)
-    : []
-
-  const rawCol = typeof input.defaultCollection === 'string' ? input.defaultCollection.trim() : ''
-  const defaultCollection = rawCol ? (rawCol.startsWith('/') ? rawCol : `/${rawCol}`) : '/pages'
 
   return {
     v: 1,
+    islandTagId: nonEmpty(input.islandTagId, base.islandTagId),
     fishTagId: nonEmpty(input.fishTagId, base.fishTagId),
     defaultCollection,
     ponds,
     baits,
-    recentFeedback,
+    recentFeedback: Array.isArray(input.recentFeedback) ? input.recentFeedback.slice(0, 60) : [],
   }
 }
 
-export function extractConfigFromNotes(notes: string): PondPluginConfig | null {
-  const start = notes.indexOf(CONFIG_OPEN)
-  if (start === -1) return null
-  const end = notes.indexOf(CONFIG_CLOSE, start + CONFIG_OPEN.length)
-  if (end === -1) return null
-  const jsonText = notes.slice(start + CONFIG_OPEN.length, end).trim()
-  if (!jsonText) return null
-  try {
-    return normalizePondPluginConfig(JSON.parse(jsonText))
-  } catch {
-    return null
+/** 将小岛配置序列化为 #小岛 超标签的结构化字段值（全部在 BIU 表格/详情面板原生可见）。 */
+export function pondToIslandTagValues(pond: PondConfig, pondBaits: readonly BaitRecord[] = []): Record<string, unknown> {
+  const anglers = Array.isArray(pond.anglers) && pond.anglers.length > 0 ? pond.anglers : [pond.angler]
+  return {
+    类型: pond.templateKey,
+    状态: pond.status,
+    简介: pond.description,
+    主色: pond.accentColor,
+    坐标: formatMapPos(pond.mapPos),
+    目标项目: pond.subject.projectName,
+    项目目录: pond.subject.projectPath,
+    聚焦主题: pond.subject.topic,
+    目标用户: pond.subject.targetUsers,
+    浮标上限: pond.maxPendingHooks,
+    下游小岛: pond.downstreamPondId ?? '',
+    自动续钓: Boolean(pond.autoContinue),
+    拦截杂鱼数: pond.noiseBlockedCount,
+    水域目标: pond.waterMemory.goal,
+    偏好画像: pond.waterMemory.tasteProfile,
+    鱼种: pond.fishSpeciesOptions.join(', '),
+    结构字段: JSON.stringify(pond.schemaFields),
+    数据源: JSON.stringify(pond.sources),
+    水质记忆: JSON.stringify({
+      constraints: pond.waterMemory.constraints,
+      antiPatterns: pond.waterMemory.antiPatterns,
+      lastEvolvedAt: pond.waterMemory.lastEvolvedAt,
+    }),
+    钓手编队: JSON.stringify(anglers),
+    岛屿装饰: JSON.stringify(pond.decorations ?? []),
+    鱼饵: JSON.stringify(pondBaits.slice(0, 40)),
   }
 }
 
-export function embedConfigInNotes(existingNotes: string, config: PondPluginConfig): string {
-  const block = `${CONFIG_OPEN}\n${JSON.stringify(config, null, 2)}\n${CONFIG_CLOSE}`
-  const start = existingNotes.indexOf(CONFIG_OPEN)
-  if (start !== -1) {
-    const end = existingNotes.indexOf(CONFIG_CLOSE, start + CONFIG_OPEN.length)
-    if (end !== -1) {
-      return `${existingNotes.slice(0, start)}${block}${existingNotes.slice(end + CONFIG_CLOSE.length)}`
-    }
-  }
-  const trimmed = existingNotes.trim()
-  return trimmed ? `${trimmed}\n\n${block}` : block
+/** 将贴有 #小岛 超标签的原生 /pages 页面反序列化为 PondConfig 与该岛鱼饵列表。 */
+export function islandRecordToPond(
+  row: DbRecordLike,
+  islandTagId: string,
+  fallbackIdx = 0,
+  collection = '/pages',
+): { pond: PondConfig; baits: BaitRecord[] } | null {
+  const recordId = asString(row.id)
+  if (!recordId) return null
+  const tagPayload = normalizeRecordTag(row.tag)
+  if (!tagPayload.tags.includes(islandTagId)) return null
+  const vals = tagPayload.values[islandTagId] ?? {}
+
+  const templateKey = asTemplateKey(vals['类型'])
+  const base = createPondFromTemplate(recordId, asString(row.title) || POND_TEMPLATES[templateKey].label, templateKey)
+
+  const wmExtra = parseJsonValue<{
+    constraints?: unknown
+    antiPatterns?: unknown
+    lastEvolvedAt?: unknown
+  }>(vals['水质记忆'], {})
+
+  const rawAnglers = parseJsonValue<PondAnglerConfig[] | undefined>(vals['钓手编队'], undefined)
+  const rawSources = parseJsonValue<PondSourceConfig[] | undefined>(vals['数据源'], undefined)
+  const rawSchemaFields = parseJsonValue<PondConfig['schemaFields'] | undefined>(vals['结构字段'], undefined)
+  const rawDecorations = parseJsonValue<IslandDecorPlacement[] | undefined>(vals['岛屿装饰'], undefined)
+  const rawBaits = parseJsonValue<Partial<BaitRecord>[]>(vals['鱼饵'], [])
+
+  const createdAt = Number.isFinite(Number(row.createdAt)) && Number(row.createdAt) > 0
+    ? Number(row.createdAt)
+    : base.createdAt
+
+  const pond = normalizePond(
+    {
+      id: recordId,
+      name: asString(row.title) || base.name,
+      templateKey,
+      status: (asString(vals['状态']) as PondConfig['status']) || 'active',
+      description: typeof vals['简介'] === 'string' ? vals['简介'] : base.description,
+      accentColor: asString(vals['主色']) || base.accentColor,
+      mapPos: parseMapPos(vals['坐标']),
+      subject: {
+        projectName: asString(vals['目标项目']),
+        projectPath: asString(vals['项目目录']),
+        topic: asString(vals['聚焦主题']),
+        targetUsers: asString(vals['目标用户']),
+      },
+      maxPendingHooks: vals['浮标上限'] !== undefined && vals['浮标上限'] !== '' ? Number(vals['浮标上限']) : base.maxPendingHooks,
+      downstreamPondId: asString(vals['下游小岛']) || null,
+      autoContinue: Boolean(vals['自动续钓']),
+      noiseBlockedCount: Number(vals['拦截杂鱼数'] ?? 0) || 0,
+      fishSpeciesOptions: parseSpeciesOptions(vals['鱼种']) ?? base.fishSpeciesOptions,
+      schemaFields: Array.isArray(rawSchemaFields) && rawSchemaFields.length > 0 ? rawSchemaFields : base.schemaFields,
+      sources: Array.isArray(rawSources) ? rawSources : base.sources,
+      waterMemory: {
+        goal: asString(vals['水域目标']) || base.waterMemory.goal,
+        tasteProfile: asString(vals['偏好画像']),
+        constraints: Array.isArray(wmExtra.constraints)
+          ? wmExtra.constraints.map((c) => String(c ?? '').trim()).filter(Boolean)
+          : base.waterMemory.constraints,
+        antiPatterns: Array.isArray(wmExtra.antiPatterns)
+          ? (wmExtra.antiPatterns as PondConfig['waterMemory']['antiPatterns'])
+          : [],
+        lastEvolvedAt: typeof wmExtra.lastEvolvedAt === 'number' ? wmExtra.lastEvolvedAt : null,
+      },
+      anglers: Array.isArray(rawAnglers) && rawAnglers.length > 0 ? rawAnglers : undefined,
+      decorations: Array.isArray(rawDecorations) ? rawDecorations : [],
+      createdAt,
+    },
+    fallbackIdx,
+    collection,
+  )
+
+  const baits: BaitRecord[] = Array.isArray(rawBaits)
+    ? rawBaits
+        .filter((b): b is Partial<BaitRecord> => Boolean(b && typeof b === 'object'))
+        .slice(0, 40)
+        .map((b, idx) => normalizeBait(b, idx, pond.id))
+    : []
+
+  return { pond, baits }
 }
 
-async function readTagNotes(db: DatabaseLike, tagId: string, inlineNotes: string): Promise<string> {
-  if (db.content) {
+/** 新建小岛页面时写入的干净可读 Markdown 正文（绝不含隐藏注释；后续更新配置不会覆盖用户编辑的正文）。 */
+export function buildIslandInitialMarkdown(pond: PondConfig): string {
+  const lines = [
+    `# ${pond.name}`,
+    '',
+    pond.description ? `> ${pond.description}` : '> BIU 小岛原生页面：本岛钓到的所有鱼获将自动作为子页面沉淀在本页面下方。',
+    '',
+    '## 水域目标',
+    pond.waterMemory.goal,
+  ]
+  if (pond.subject.projectName || pond.subject.topic) {
+    lines.push('', '## 目标锚点')
+    if (pond.subject.projectName) lines.push(`- **目标项目**：${pond.subject.projectName}`)
+    if (pond.subject.projectPath) lines.push(`- **项目目录**：\`${pond.subject.projectPath}\``)
+    if (pond.subject.topic) lines.push(`- **聚焦主题**：${pond.subject.topic}`)
+    if (pond.subject.targetUsers) lines.push(`- **目标用户**：${pond.subject.targetUsers}`)
+  }
+  return `${lines.join('\n')}\n`
+}
+
+function sortPondsDeterministically(ponds: PondConfig[]): PondConfig[] {
+  return [...ponds].sort((a, b) => {
+    const rankA = a.id in STARTER_POND_ORDER ? STARTER_POND_ORDER[a.id] : 100
+    const rankB = b.id in STARTER_POND_ORDER ? STARTER_POND_ORDER[b.id] : 100
+    if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt
+    if (rankA !== rankB) return rankA - rankB
+    return a.id.localeCompare(b.id)
+  })
+}
+
+async function writeInitialPageBody(db: DatabaseLike, path: string, content: string): Promise<void> {
+  if (db.writeContent) {
     try {
-      const res = await db.content(`/tags/${tagId}`)
-      if (typeof res?.value === 'string') return res.value
+      await db.writeContent(path, content)
+      return
     } catch {
       /* fallback */
     }
   }
-  return inlineNotes
-}
-
-async function writeTagNotes(db: DatabaseLike, tagId: string, notes: string): Promise<void> {
-  if (db.writeContent) {
-    await db.writeContent(`/tags/${tagId}`, notes)
-    return
+  try {
+    await db.update(path, { body: content })
+  } catch {
+    /* ignore */
   }
-  await db.update(`/tags/${tagId}`, { notes })
 }
 
-export async function loadPondConfig(db: DatabaseLike): Promise<{ config: PondPluginConfig; carrierTagId: string | null }> {
+export type LoadedPondConfig = {
+  config: PondPluginConfig
+  islandTagId: string | null
+  fishTagId: string | null
+  hasIslands: boolean
+}
+
+export async function loadPondConfig(db: DatabaseLike, collection = '/pages'): Promise<LoadedPondConfig> {
   const tags = await listWorkspaceTags(db)
-  const ordered = [
-    ...tags.filter((t) => t.id === FISH_TAG_TEMPLATE.preferredId || t.title.trim() === FISH_TAG_TEMPLATE.defaultTitle),
-    ...tags.filter((t) => t.id !== FISH_TAG_TEMPLATE.preferredId && t.title.trim() !== FISH_TAG_TEMPLATE.defaultTitle),
-  ]
-  for (const tag of ordered) {
-    const notes = await readTagNotes(db, tag.id, tag.notes)
-    const parsed = extractConfigFromNotes(notes)
-    if (parsed) {
-      if (!parsed.fishTagId) parsed.fishTagId = tag.id
-      return { config: parsed, carrierTagId: tag.id }
+  const islandTag = findManagedTag(tags, ISLAND_TAG_TEMPLATE)
+  const fishTag = findManagedTag(tags, FISH_TAG_TEMPLATE)
+  const islandTagId = islandTag?.id ?? null
+  const fishTagId = fishTag?.id ?? null
+
+  const ponds: PondConfig[] = []
+  const baits: BaitRecord[] = []
+
+  if (islandTagId) {
+    try {
+      const res = await db.list(collection, undefined, { limit: 300, offset: 0 })
+      const rows = Array.isArray(res.items) ? res.items : []
+      for (const row of rows) {
+        const parsed = islandRecordToPond(row, islandTagId, ponds.length, collection)
+        if (!parsed) continue
+        ponds.push(parsed.pond)
+        baits.push(...parsed.baits)
+      }
+    } catch {
+      /* empty */
     }
   }
+
+  const hasIslands = ponds.length > 0
   const fallback = createDefaultPondPluginConfig()
-  const fishMatch = tags.find(
-    (t) => t.id === fallback.fishTagId || t.id === FISH_TAG_TEMPLATE.preferredId || t.title.trim() === FISH_TAG_TEMPLATE.defaultTitle,
-  )
-  if (fishMatch) fallback.fishTagId = fishMatch.id
-  return { config: fallback, carrierTagId: fishMatch?.id ?? null }
+  const orderedPonds = hasIslands ? sortPondsDeterministically(ponds) : fallback.ponds
+  baits.sort((a, b) => b.createdAt - a.createdAt)
+
+  return {
+    config: {
+      v: 1,
+      islandTagId: islandTagId ?? fallback.islandTagId,
+      fishTagId: fishTagId ?? fallback.fishTagId,
+      defaultCollection: collection,
+      ponds: orderedPonds,
+      baits: hasIslands ? baits.slice(0, 80) : [],
+      recentFeedback: [],
+    },
+    islandTagId,
+    fishTagId,
+    hasIslands,
+  }
 }
 
+/** 创建或更新单座小岛对应的原生 /pages 页面与 #小岛 超标签属性。 */
+export async function savePondPage(
+  db: DatabaseLike,
+  islandTagId: string,
+  pond: PondConfig,
+  pondBaits: readonly BaitRecord[] = [],
+  collection = '/pages',
+): Promise<PondConfig> {
+  const normalized = normalizePond(pond, 0, collection)
+  const tplEmoji = POND_TEMPLATES[normalized.templateKey]?.emoji ?? '🪷'
+  const candidatePath = `${collection}/${normalized.id}`
+
+  let exists = false
+  try {
+    const existing = await db.read(candidatePath)
+    exists = Boolean(existing?.value?.id)
+  } catch {
+    exists = false
+  }
+
+  let actualId = normalized.id
+  if (!exists) {
+    const created = await db.create(
+      collection,
+      [{ id: normalized.id, title: normalized.name, emoji: tplEmoji }],
+      { scope: 'workspace' },
+    )
+    const entry = created.items?.[0] ?? created.created?.[0]
+    actualId = asString(entry?.value?.id ?? entry?.id) || normalized.id
+    normalized.id = actualId
+    normalized.pagePath = `${collection}/${actualId}`
+    await writeInitialPageBody(db, normalized.pagePath, buildIslandInitialMarkdown(normalized))
+  } else {
+    normalized.pagePath = `${collection}/${actualId}`
+    await db.update(normalized.pagePath, { title: normalized.name, emoji: tplEmoji }).catch(async () => {
+      await db.update(normalized.pagePath!, { title: normalized.name })
+    })
+  }
+
+  const scopedBaits = pondBaits.map((b) => (b.pondId === actualId ? b : { ...b, pondId: actualId }))
+  await mergeRecordTag(db, normalized.pagePath!, islandTagId, pondToIslandTagValues(normalized, scopedBaits))
+  db.rememberScope?.(collection, actualId, 'workspace')
+  return normalized
+}
+
+/** 删除一座小岛对应的 /pages 页面（优先软删除进回收站，其次硬删，不支持删除的集合则摘除 #小岛 标签）。 */
+export async function deletePondPage(
+  db: DatabaseLike,
+  islandTagId: string,
+  pondId: string,
+  collection = '/pages',
+): Promise<void> {
+  const path = `${collection}/${pondId}`
+  if (db.action) {
+    try {
+      await db.action(path, 'delete')
+      return
+    } catch {
+      /* fallback */
+    }
+  }
+  if (db.remove) {
+    try {
+      await db.remove(collection, { ids: [pondId] })
+      return
+    } catch {
+      /* fallback */
+    }
+  }
+  await removeRecordTag(db, path, islandTagId)
+}
+
+/** 全量同步配置中所有小岛页面与鱼饵（并清理已移除的小岛页面）。 */
 export async function savePondConfig(db: DatabaseLike, config: PondPluginConfig): Promise<PondPluginConfig> {
   const normalized = normalizePondPluginConfig(config)
-  const tags = await listWorkspaceTags(db)
-  let targetId = ''
-  let targetNotes = ''
-  for (const t of tags) {
-    const notes = await readTagNotes(db, t.id, t.notes)
-    if (extractConfigFromNotes(notes) !== null) {
-      targetId = t.id
-      targetNotes = notes
-      break
+  const collection = normalized.defaultCollection || '/pages'
+  const islandTagId = normalized.islandTagId
+
+  const existingIds = new Set<string>()
+  try {
+    const res = await db.list(collection, undefined, { limit: 300, offset: 0 })
+    const rows = Array.isArray(res.items) ? res.items : []
+    for (const row of rows) {
+      const id = asString(row.id)
+      if (!id) continue
+      const tagPayload = normalizeRecordTag(row.tag)
+      if (tagPayload.tags.includes(islandTagId)) existingIds.add(id)
+    }
+  } catch {
+    /* ignore */
+  }
+
+  const savedPonds: PondConfig[] = []
+  const idMap = new Map<string, string>()
+
+  for (const pond of normalized.ponds) {
+    const originalId = pond.id
+    const pondBaits = normalized.baits.filter((b) => b.pondId === originalId)
+    const saved = await savePondPage(db, islandTagId, pond, pondBaits, collection)
+    idMap.set(originalId, saved.id)
+    savedPonds.push(saved)
+  }
+
+  // 若新建页面时宿主重新分配了 ID，同步修正下游小岛引用并二次落盘
+  for (const pond of savedPonds) {
+    if (pond.downstreamPondId && idMap.has(pond.downstreamPondId)) {
+      const mapped = idMap.get(pond.downstreamPondId)!
+      if (mapped !== pond.downstreamPondId) {
+        pond.downstreamPondId = mapped
+        const pondBaits = normalized.baits
+          .filter((b) => b.pondId === pond.id || (b.pondId && idMap.get(b.pondId) === pond.id))
+          .map((b) => ({ ...b, pondId: pond.id }))
+        await savePondPage(db, islandTagId, pond, pondBaits, collection)
+      }
     }
   }
-  if (!targetId) {
-    const picked =
-      tags.find((t) => t.id === normalized.fishTagId) ??
-      tags.find((t) => t.title.trim() === FISH_TAG_TEMPLATE.defaultTitle) ??
-      tags[0]
-    if (!picked) return normalized
-    targetId = picked.id
-    targetNotes = await readTagNotes(db, picked.id, picked.notes)
+
+  const keptIds = new Set(savedPonds.map((p) => p.id))
+  for (const oldId of existingIds) {
+    if (!keptIds.has(oldId)) {
+      await deletePondPage(db, islandTagId, oldId, collection)
+    }
   }
-  const nextNotes = embedConfigInNotes(targetNotes, normalized)
-  await writeTagNotes(db, targetId, nextNotes)
-  return normalized
+
+  const remappedBaits = normalized.baits.map((b) => ({
+    ...b,
+    pondId: b.pondId && idMap.has(b.pondId) ? idMap.get(b.pondId)! : b.pondId,
+  }))
+
+  return {
+    ...normalized,
+    ponds: savedPonds,
+    baits: remappedBaits,
+  }
 }

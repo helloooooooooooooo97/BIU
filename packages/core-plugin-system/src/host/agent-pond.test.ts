@@ -50,12 +50,15 @@ function createPagesCollection() {
       schema: {
         builtins: ['tag', 'audit'] as const,
         contentField: 'body',
+        parentField: 'parentId',
         fields: {
           ...REQUIRED_RECORD_FIELDS,
           title: { type: 'string' as const, label: '标题', writable: true },
+          emoji: { type: 'string' as const, label: '图标', writable: true },
+          parentId: { type: 'ref' as const, label: '父级', writable: true },
         },
       },
-      records: { create: true, update: true, delete: false },
+      records: { create: true, update: true, delete: true },
       list: (query?: { ids?: string[] }) => {
         if (query?.ids) return query.ids.map((id) => rows.get(id)).filter(Boolean) as { id: string }[]
         return [...rows.values()] as { id: string }[]
@@ -74,6 +77,11 @@ function createPagesCollection() {
         const next = { ...prev, ...patch, id, updatedAt: Date.now() }
         rows.set(id, next)
         return next as { id: string }
+      },
+      remove: (query?: { ids?: string[] }) => {
+        const ids = query?.ids ?? []
+        for (const id of ids) rows.delete(id)
+        return ids
       },
     },
   }
@@ -385,13 +393,33 @@ test('agent-pond packs cleanly, mounts inside StoreCapability sandbox, and execu
     await ctx.plugin(wrapStorePlugin(mod, 'agent-pond'))
     assert.ok(registeredTools.has('pond_catch_fish'), 'pond_catch_fish tool should be registered')
 
-    // 3. 首次 GET /api/agent-pond/state 自动初始化 #鱼获 超标签和默认三连池塘（初始未立题，禁止无方向瞎钓）
+    // 3. 首次 GET /api/agent-pond/state 自动初始化 #小岛 / #鱼获 超标签和默认三连小岛页面（初始未立题，禁止无方向瞎钓）
     const initRes = await callRoute(routes, 'GET /api/agent-pond/state', { query: 'bootstrap=1', workspaceId: 'ws-pond' })
     assert.equal(initRes.status, 200)
     const initState = initRes.body as unknown as PondStatePayload
     assert.equal(initState.config.ponds.length, 3)
     assert.equal(initState.config.ponds[0].id, 'pond-req')
     assert.equal(initState.pondStats['pond-req'].needsSetup, true)
+    assert.ok(initState.islandTagId, 'expected #小岛 tag id')
+    assert.ok(initState.fishTagId, 'expected #鱼获 tag id')
+
+    // 验证小岛真实落盘为带 #小岛 标签的 /pages 页面，且 #鱼获 notes 不再藏任何 HTML 注释配置
+    const fishTagRow = await db.read(`/tags/${initState.fishTagId}`)
+    assert.equal(fishTagRow.kind, 'record')
+    assert.equal(
+      String(fishTagRow.value?.notes ?? '').includes('agent-pond:config'),
+      false,
+      'expected #鱼获 notes not to contain hidden agent-pond:config HTML comments',
+    )
+    for (const p of initState.config.ponds) {
+      const islandPage = pages.rows.get(p.id)
+      assert.ok(islandPage, `expected /pages/${p.id} island page to exist`)
+      assert.equal(islandPage.title, p.name)
+      const islandRead = await db.read(`/pages/${p.id}`)
+      assert.equal(islandRead.kind, 'record')
+      const islandTag = islandRead.value?.tag as { tags?: string[] } | undefined
+      assert.ok(islandTag?.tags?.includes(initState.islandTagId), `expected /pages/${p.id} to be stamped with #小岛`)
+    }
 
     // 未设定目标项目与主题时直接抛竿会被立题闸门拦截（零 Token 消耗）
     const unconfiguredCast = await callRoute(routes, 'POST /api/agent-pond/cast', {
@@ -431,6 +459,14 @@ test('agent-pond packs cleanly, mounts inside StoreCapability sandbox, and execu
     })) as { ok: boolean; outcome: string; path: string }
     assert.equal(f1.ok, true)
     assert.equal(f1.outcome, 'spawned')
+    // 验证钓上来的鱼直接作为子页面挂在对应小岛页面下（parentId === pond.id）且 #鱼获 的 所属小岛 指向该小岛
+    const f1RecordId = f1.path.replace(/^\/pages\//, '')
+    const f1Row = pages.rows.get(f1RecordId)
+    assert.equal(f1Row?.parentId, 'pond-req', 'expected caught fish page parentId to point to its island page')
+    const f1Read = await db.read(f1.path)
+    assert.equal(f1Read.kind, 'record')
+    const f1Tag = f1Read.value?.tag as { values?: Record<string, Record<string, unknown>> } | undefined
+    assert.equal(f1Tag?.values?.[initState.fishTagId]?.['所属小岛'], 'pond-req')
 
     // 6. 高度相似线索从不同渠道再次上报 -> 自动合体增重，不额外占浮标坑位！
     const f1Merge = (await catchTool({
@@ -727,6 +763,36 @@ test('agent-pond packs cleanly, mounts inside StoreCapability sandbox, and execu
       assert.ok(ca.agentId, 'expected cloned angler to spawn its own /agents id')
       assert.equal(srcAgentIds.has(ca.agentId), false, 'expected cloned angler agentId not to collide with source pond')
     }
+    // 验证拖拽/修改鱼页 parentId 到另一座小岛下时，鱼自动归属到目标小岛
+    await db.update(fishFromSecond.path, { parentId: 'pond-sol' })
+    const stateAfterReparent = (
+      await callRoute(routes, 'GET /api/agent-pond/state', { query: 'bootstrap=0', workspaceId: 'ws-pond' })
+    ).body as unknown as PondStatePayload
+    assert.equal(
+      stateAfterReparent.fish.find((f) => f.path === fishFromSecond.path)?.pondId,
+      'pond-sol',
+      'expected reparenting a fish page under another island page to move it to that island',
+    )
+
+    // 拷贝出的新岛同样是带 #小岛 标签的真实 /pages 页面，且删除新岛会移除/软删其 /pages 页面
+    assert.ok(pages.rows.has(clonedPond.id), 'expected cloned island to exist as a /pages page')
+    const delCloneRes = await callRoute(routes, 'DELETE /api/agent-pond/ponds/:pondId', {
+      workspaceId: 'ws-pond',
+      params: { pondId: clonedPond.id },
+    })
+    assert.equal(delCloneRes.status, 200)
+    const stateAfterDelete = delCloneRes.body.state as PondStatePayload
+    assert.equal(
+      stateAfterDelete.config.ponds.some((p) => p.id === clonedPond.id),
+      false,
+      'expected deleted island to disappear from state.config.ponds',
+    )
+    const activePagesAfterDelete = await db.list('/pages', undefined, { limit: 300, offset: 0 })
+    assert.equal(
+      activePagesAfterDelete.items.some((r) => r.id === clonedPond.id),
+      false,
+      'expected deleted island /pages page to be removed from active /pages',
+    )
   } finally {
     await rm(tempRoot, { recursive: true, force: true })
   }

@@ -2,7 +2,7 @@
 
 export type TagFieldSpec = {
   key: string
-  type: 'string' | 'select' | 'number' | 'boolean' | 'url' | 'date'
+  type: 'string' | 'select' | 'number' | 'boolean' | 'url' | 'date' | 'ref'
   enum?: string[]
   required?: boolean
   example?: unknown
@@ -361,6 +361,8 @@ export type PondMapPos = {
 
 export type PondConfig = {
   id: string
+  /** 对应 BIU 原生 /pages 页面路径（例如 /pages/pond-req） */
+  pagePath?: string
   name: string
   templateKey: PondTemplateKey
   description: string
@@ -419,6 +421,7 @@ export type PondFeedbackRecord = {
 
 export type PondPluginConfig = {
   v: 1
+  islandTagId: string
   fishTagId: string
   defaultCollection: string
   ponds: PondConfig[]
@@ -535,6 +538,7 @@ export type PondLogEntry = {
 
 export type PondStatePayload = {
   config: PondPluginConfig
+  islandTagId: string
   fishTagId: string
   fish: FishRecordView[]
   pondStats: Record<string, PondRuntimeStats>
@@ -618,11 +622,52 @@ export const POND_TEMPLATES: Record<PondTemplateKey, PondTemplateMeta> = {
   },
 }
 
-/** 托管在 BIU 空间共享 /tags 的核心超标签定义（#鱼获）。 */
+/** 托管在 BIU 空间共享 /tags 的小岛超标签定义（#小岛）：每座小岛即一篇真实 /pages 页面。 */
+export const ISLAND_TAG_TEMPLATE = {
+  preferredId: 'pond-island',
+  defaultTitle: '小岛',
+  description: 'BIU 小岛（agent-pond）原生托管超标签：每篇贴标页面即一座小岛，岛上钓到的鱼以子页面直接挂在本岛下。',
+  fields: [
+    {
+      key: '类型',
+      type: 'select',
+      enum: ['requirement', 'solution', 'task', 'custom'],
+      example: 'requirement',
+    },
+    {
+      key: '状态',
+      type: 'select',
+      enum: ['active', 'paused', 'depleted'],
+      example: 'active',
+    },
+    { key: '简介', type: 'string' },
+    { key: '主色', type: 'string', example: '#38bdf8' },
+    { key: '坐标', type: 'string', example: '-1,0' },
+    { key: '目标项目', type: 'string' },
+    { key: '项目目录', type: 'string' },
+    { key: '聚焦主题', type: 'string' },
+    { key: '目标用户', type: 'string' },
+    { key: '浮标上限', type: 'number', example: 5 },
+    { key: '下游小岛', type: 'ref' },
+    { key: '自动续钓', type: 'boolean', example: false },
+    { key: '拦截杂鱼数', type: 'number', example: 0 },
+    { key: '水域目标', type: 'string' },
+    { key: '偏好画像', type: 'string' },
+    { key: '鱼种', type: 'string' },
+    { key: '结构字段', type: 'string' },
+    { key: '数据源', type: 'string' },
+    { key: '水质记忆', type: 'string' },
+    { key: '钓手编队', type: 'string' },
+    { key: '岛屿装饰', type: 'string' },
+    { key: '鱼饵', type: 'string' },
+  ] as TagFieldSpec[],
+}
+
+/** 托管在 BIU 空间共享 /tags 的鱼获超标签定义（#鱼获）：每条鱼为对应小岛页面下的真实子页面。 */
 export const FISH_TAG_TEMPLATE = {
   preferredId: 'pond-fish',
   defaultTitle: '鱼获',
-  description: '灵池垂钓（agent-pond）原生托管超标签：每条贴标记录即池塘里的一条真实工作鱼获。',
+  description: 'BIU 小岛（agent-pond）原生托管超标签：每条贴标记录即对应小岛页面下的一条真实工作鱼获。',
   fields: [
     {
       key: '状态',
@@ -630,7 +675,7 @@ export const FISH_TAG_TEMPLATE = {
       enum: ['咬钩待提', '深潜挖掘中', '已入篓', '已放生', '已归档'],
       example: '咬钩待提',
     },
-    { key: '池塘', type: 'string', example: 'pond-req' },
+    { key: '所属小岛', type: 'ref', example: 'pond-req' },
     { key: '鱼种', type: 'string', example: '痛点鱼' },
     {
       key: '稀有度',
@@ -665,6 +710,7 @@ export function createPondFromTemplate(
   const now = Date.now()
   return {
     id,
+    pagePath: `/pages/${id}`,
     name: name.trim() || tpl.label,
     templateKey,
     description: tpl.description,
@@ -764,6 +810,7 @@ export function createDefaultPondPluginConfig(): PondPluginConfig {
 
   return {
     v: 1,
+    islandTagId: ISLAND_TAG_TEMPLATE.preferredId,
     fishTagId: FISH_TAG_TEMPLATE.preferredId,
     defaultCollection: '/pages',
     ponds: [reqPond, solPond, taskPond],
