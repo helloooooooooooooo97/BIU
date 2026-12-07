@@ -9,8 +9,8 @@ import {
   PlusIcon,
   UserIcon,
 } from '@heroicons/react/16/solid'
-import { apiFetch } from '@biu/biu-ui/api-client'
-import { onAppEvents } from '@biu/biu-ui/app-events'
+import { apiFetch } from '@biu/web-client/api-client'
+import { onAppEvents } from '@biu/web-client/app-events'
 import { ChatCount } from '@biu/biu-ui/chat-count'
 import { SidebarFold } from '@biu/biu-ui/sidebar-fold'
 import {

@@ -1,4 +1,4 @@
-import { onAppEvent } from '@biu/biu-ui/app-events'
+import { onAppEvent } from '@biu/web-client/app-events'
 import { HeadlessDialog } from '@biu/biu-ui/headless-dialog'
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'

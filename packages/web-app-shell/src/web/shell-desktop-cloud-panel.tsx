@@ -1,6 +1,6 @@
 import './shell-workspace-create.css'
 import { useState } from 'react'
-import { emitAppEvent } from '@biu/biu-ui/app-events'
+import { emitAppEvent } from '@biu/web-client/app-events'
 import { HeadlessDialog } from '@biu/biu-ui/headless-dialog'
 import { CloudIcon, ComputerDesktopIcon, XMarkIcon } from '@heroicons/react/16/solid'
 import { accountFetch } from './shell-account-api.ts'

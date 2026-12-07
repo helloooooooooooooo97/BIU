@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react'
-import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
-import { registerWorkspaceCache } from '@biu/biu-ui/cache'
-import { clientLog } from '@biu/biu-ui/event-log'
+import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
+import { registerWorkspaceCache } from '@biu/web-client/cache'
+import { clientLog } from '@biu/web-client/event-log'
 import {
   formatEditorBlockFence,
   parseEditorBlockData,

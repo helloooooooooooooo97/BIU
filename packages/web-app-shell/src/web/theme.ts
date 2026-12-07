@@ -1,5 +1,5 @@
-import { readStorageString, writeStorageString } from '@biu/biu-ui/client-storage'
-import { createExternalStore } from '@biu/biu-ui/external-store'
+import { readStorageString, writeStorageString } from '@biu/web-client/client-storage'
+import { createExternalStore } from '@biu/web-client/external-store'
 
 export type ThemeMode = 'light' | 'dark'
 export type ThemeAccent = 'blue' | 'purple' | 'green' | 'orange' | 'pink' | 'red'

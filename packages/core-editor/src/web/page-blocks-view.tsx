@@ -1,5 +1,5 @@
-import { apiFetch } from '@biu/biu-ui/api-client'
-import { emitAppEvent } from '@biu/biu-ui/app-events'
+import { apiFetch } from '@biu/web-client/api-client'
+import { emitAppEvent } from '@biu/web-client/app-events'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { DbRecord } from '@biu/type-file-system'
 import { blockDataUnchanged } from './page-block-meta.ts'

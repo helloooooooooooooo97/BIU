@@ -1,6 +1,6 @@
 import * as Comlink from 'comlink'
 import { startTransition, useEffect, useState } from 'react'
-import { BoundedMap, registerWorkspaceCache } from '@biu/biu-ui/cache'
+import { BoundedMap, registerWorkspaceCache } from '@biu/web-client/cache'
 import type { HostSlot } from './sandbox-syntax.ts'
 import type { SandboxCompileWorkerApi } from './sandbox-compile.worker.ts'
 import {

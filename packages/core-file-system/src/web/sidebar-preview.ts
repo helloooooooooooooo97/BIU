@@ -1,6 +1,6 @@
 import type { CollectionSchema, DbRecord } from '@biu/type-file-system'
-import { BoundedMap, registerWorkspaceCache } from '@biu/biu-ui/cache'
-import { createExternalStore } from '@biu/biu-ui/external-store'
+import { BoundedMap, registerWorkspaceCache } from '@biu/web-client/cache'
+import { createExternalStore } from '@biu/web-client/external-store'
 import { normalizeRecordIconValue } from '@biu/biu-ui/record-icon'
 import type { SavedView } from './saved-view.ts'
 import { DATA_COLLECTION_PATH, TRASH_COLLECTION_PATH } from './database-path.ts'

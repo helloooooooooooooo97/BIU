@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { apiFetch } from '@biu/biu-ui/api-client'
+import { apiFetch } from '@biu/web-client/api-client'
 import { HeadlessPopover } from '@biu/biu-ui/headless-popover'
 import { ensureStyleTag } from '@biu/biu-ui/style-tag'
 import type { FsCellProps } from '@biu/type-file-system/ui'

@@ -1,4 +1,4 @@
-import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
+import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
 
 const SELECTED = 'data-sandbox-selected'
 const LIVE = 'data-sandbox-live'

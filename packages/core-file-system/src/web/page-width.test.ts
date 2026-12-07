@@ -1,6 +1,6 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { resetWorkspaceClientCaches } from '@biu/biu-ui/cache'
+import { resetWorkspaceClientCaches } from '@biu/web-client/cache'
 import { persistPageWidth, getPageWidth, persistPagePrefs, getPagePrefs, hydratePagePrefs, SHARE_PAGE_PREFS, getWorkspaceProfile, resetWorkspaceProfileGet } from './page-width.ts'
 
 function okFetch(handler?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response> | Response) {

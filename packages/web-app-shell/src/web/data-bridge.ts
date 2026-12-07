@@ -1,7 +1,7 @@
 import { createElement, useCallback, useSyncExternalStore, type ComponentType, type ReactNode } from 'react'
 import { Service, type Context } from 'cordis'
-import { apiFetch } from '@biu/biu-ui/api-client'
-import { registerWorkspaceCache } from '@biu/biu-ui/cache'
+import { apiFetch } from '@biu/web-client/api-client'
+import { registerWorkspaceCache } from '@biu/web-client/cache'
 import type { CollectionActionInfo, CollectionSchemaPack, DbRecord } from '@biu/type-file-system'
 import { useCordisService } from '@biu/web-slots'
 

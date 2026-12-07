@@ -9,8 +9,8 @@ import {
   ArrowUturnLeftIcon,
 } from '@heroicons/react/16/solid'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
-import { emitAppEvent } from '@biu/biu-ui/app-events'
-import { runWithFinally } from '@biu/biu-ui/async-utils'
+import { emitAppEvent } from '@biu/web-client/app-events'
+import { runWithFinally } from '@biu/web-client/async-utils'
 import { HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'
 import { OVERLAY_Z, overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
 import { useMemberDirectory } from '@biu/core-file-system/person-cell'

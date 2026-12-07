@@ -259,6 +259,7 @@ export default defineConfig(({ command }) => {
       ['packages/type-*/**', 'node'],
       ['packages/public-*/**/*.test.ts', 'node'],
       ['packages/biu-ui/**/*.test.ts', 'node'],
+      ['packages/web-client/**/*.test.ts', 'node'],
       ['scripts/**', 'node'],
     ],
   },

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { readStorageString, writeStorageString } from './client-storage.ts'
+import { readStorageString, writeStorageString } from '@biu/web-client/client-storage'
 import { HeadlessPopover } from './headless-popover.tsx'
 
 export type SidebarFilterOption = {

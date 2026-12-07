@@ -1,4 +1,4 @@
-import { createExternalStore } from '@biu/biu-ui/external-store'
+import { createExternalStore } from '@biu/web-client/external-store'
 
 /** 全局彩蛋：所有 session 的 mascot 一起跳舞。 */
 const MASCOT_DANCE_DEFAULT_MS = 8000

@@ -1,4 +1,4 @@
-import { BoundedMap } from '@biu/biu-ui/cache'
+import { BoundedMap } from '@biu/web-client/cache'
 import { biuSqlitePath, dataPath } from '@biu/host-storage/data-dir'
 import { dataHome, currentAccountId } from '@biu/host-runtime/data-paths'
 import { readEditorContent, replaceContentRefs as replaceContentRefsInDb } from '@biu/host-storage/editor-content'

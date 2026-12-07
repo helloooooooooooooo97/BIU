@@ -1,5 +1,5 @@
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
-import { readStorageString, writeStorageString } from '@biu/biu-ui/client-storage'
+import { readStorageString, writeStorageString } from '@biu/web-client/client-storage'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import type { ChannelMemberView } from '../shared/channel-types.ts'
 

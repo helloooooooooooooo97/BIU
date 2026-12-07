@@ -1,6 +1,6 @@
 import './chat-dock.css'
 import { useEffect, useState } from 'react'
-import { onAppEvent } from '@biu/biu-ui/app-events'
+import { onAppEvent } from '@biu/web-client/app-events'
 import type { SlotProps } from '@biu/web-slots'
 import { getChatConfig } from './chat-config.ts'
 import { ModelConfigDialog } from './model-config-dialog.tsx'

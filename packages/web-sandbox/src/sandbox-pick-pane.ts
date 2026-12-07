@@ -1,4 +1,4 @@
-import { onAppEvent } from '@biu/biu-ui/app-events'
+import { onAppEvent } from '@biu/web-client/app-events'
 import { bindSandboxPickRelay } from '@biu/core-pick/web'
 
 const SKIP = new Set(['SCRIPT', 'STYLE', 'LINK', 'META', 'NOSCRIPT', 'BR', 'HR'])

@@ -8,8 +8,8 @@ import {
   type RefObject,
   type SetStateAction,
 } from 'react'
-import { onAppEvent } from '@biu/biu-ui/app-events'
-import { writeStorageString } from '@biu/biu-ui/client-storage'
+import { onAppEvent } from '@biu/web-client/app-events'
+import { writeStorageString } from '@biu/web-client/client-storage'
 import type { CollectionSchema, CollectionSchemaPack, DbRecord } from '@biu/type-file-system'
 import { catalogLockFilters } from '../catalog-views.ts'
 import {

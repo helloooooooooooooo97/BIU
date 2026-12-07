@@ -1,5 +1,5 @@
-import { apiFetch } from '@biu/biu-ui/api-client'
-import { createExternalStore } from '@biu/biu-ui/external-store'
+import { apiFetch } from '@biu/web-client/api-client'
+import { createExternalStore } from '@biu/web-client/external-store'
 import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType } from 'react'
 import { createPortal } from 'react-dom'
 import {

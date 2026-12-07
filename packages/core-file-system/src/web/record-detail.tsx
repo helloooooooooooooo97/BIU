@@ -5,7 +5,7 @@ import type { CollectionSchema, DbRecord, FieldSpec } from '@biu/type-file-syste
 import type { EditorContentConflictState, EditorDoc } from '@biu/type-file-system/editor-doc'
 import { ChevronDownIcon, ChevronLeftIcon, ChevronUpIcon, ClockIcon, HashtagIcon, ShareIcon } from '@heroicons/react/16/solid'
 import { AnchorMenu, RecordEmojiBoard, RecordIconView, isRecordImageIcon } from '@biu/biu-ui'
-import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
+import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
 import { TrashGlyph } from '@biu/web-session-view/trash-glyph'
 import { contentFieldKey, fieldHasValue, formatField, resolveFieldType } from './fields.ts'
 import { LocalText, type LocalTextHandle } from './controls.tsx'

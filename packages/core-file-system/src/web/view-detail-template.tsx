@@ -1,5 +1,5 @@
 import { createContext, useContext, type ReactNode } from 'react'
-import { createExternalStore } from '@biu/biu-ui/external-store'
+import { createExternalStore } from '@biu/web-client/external-store'
 import type { DbRecord } from '@biu/type-file-system'
 import {
   DEFAULT_RECORD_LAYOUT_ID,

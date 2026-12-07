@@ -1,4 +1,4 @@
-import { apiFetch } from '@biu/biu-ui/api-client'
+import { apiFetch } from '@biu/web-client/api-client'
 import { collectClipboardImages, uniqueImageFiles } from '@biu/biu-ui/clipboard-files'
 import type { Editor } from '@tiptap/core'
 import Image from '@tiptap/extension-image'

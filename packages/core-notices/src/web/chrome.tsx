@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import { apiFetch } from '@biu/biu-ui/api-client'
-import { emitAppEvent } from '@biu/biu-ui/app-events'
+import { apiFetch } from '@biu/web-client/api-client'
+import { emitAppEvent } from '@biu/web-client/app-events'
 import type { FsContentProps } from '@biu/type-file-system/ui'
 import type { CollectionChrome } from '@biu/type-file-system/ui'
 

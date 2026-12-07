@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, type Dispatch, type RefObject, type SetStateAction } from 'react'
-import { emitAppEvent } from '@biu/biu-ui/app-events'
+import { emitAppEvent } from '@biu/web-client/app-events'
 import type { DbRecord } from '@biu/type-file-system'
 import {
   isEditorDoc,

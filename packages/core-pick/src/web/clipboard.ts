@@ -1,4 +1,4 @@
-import { registerWorkspaceCache } from '@biu/biu-ui/cache'
+import { registerWorkspaceCache } from '@biu/web-client/cache'
 import { pickRefFromAttrs, type PickRef } from './types.ts'
 
 export const PICK_CLIPBOARD_MIME = 'application/x-biu-picks'

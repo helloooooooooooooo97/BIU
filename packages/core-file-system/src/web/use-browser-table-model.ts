@@ -9,7 +9,7 @@ import {
   type RefObject,
   type SetStateAction,
 } from 'react'
-import { runWithFinally as runAsyncFinally } from '@biu/biu-ui/async-utils'
+import { runWithFinally as runAsyncFinally } from '@biu/web-client/async-utils'
 import type { CollectionSchema, CollectionSchemaPack, DbRecord, FieldSpec, FieldType } from '@biu/type-file-system'
 import type { CollectionChrome, CollectionViewType } from '@biu/type-file-system/ui'
 import { collectQueryFields, type FilterGroup, type SortRule } from '../query-logic.ts'

@@ -1,7 +1,7 @@
 import { act, useState } from 'react'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { cleanup, fireEvent, render, within } from '@testing-library/react'
-import { flushDeferredStorageWrites, removeStorageKey } from '@biu/biu-ui/client-storage'
+import { flushDeferredStorageWrites, removeStorageKey } from '@biu/web-client/client-storage'
 import { bindSessionView, type SessionViewService } from '@biu/web-session-view'
 import type { SlotsService } from '@biu/web-slots'
 import type { SlotEntry, SlotProps } from '@biu/types/slots'

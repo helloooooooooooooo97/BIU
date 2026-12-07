@@ -15,7 +15,7 @@ import {
 import { Button } from './button.tsx'
 import { cn } from './cn.ts'
 import { HeadlessDialog } from './headless-dialog.tsx'
-import { getWorkspaceEndpoint, resolveAssetUrl, subscribeWorkspaceEndpoint } from './workspace-transport.ts'
+import { getWorkspaceEndpoint, resolveAssetUrl, subscribeWorkspaceEndpoint } from '@biu/web-client/workspace-transport'
 
 const useIsomorphicLayoutEffect = typeof document !== 'undefined' ? useLayoutEffect : useEffect
 

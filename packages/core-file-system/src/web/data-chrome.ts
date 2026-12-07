@@ -1,5 +1,5 @@
-import { readStorageString, removeStorageKey, writeStorageString } from '@biu/biu-ui/client-storage'
-import { createExternalStore } from '@biu/biu-ui/external-store'
+import { readStorageString, removeStorageKey, writeStorageString } from '@biu/web-client/client-storage'
+import { createExternalStore } from '@biu/web-client/external-store'
 import type { CollectionChrome } from '@biu/type-file-system/ui'
 import { stampRowOpenTarget } from '../catalog-views.ts'
 

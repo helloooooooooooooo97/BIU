@@ -1,6 +1,6 @@
-import { apiFetch } from '@biu/biu-ui/api-client'
-import { BoundedMap, registerWorkspaceCache } from '@biu/biu-ui/cache'
-import { isStorageAvailable, readAccountToken } from '@biu/biu-ui/storage'
+import { apiFetch } from '@biu/web-client/api-client'
+import { BoundedMap, registerWorkspaceCache } from '@biu/web-client/cache'
+import { isStorageAvailable, readAccountToken } from '@biu/web-client/storage'
 import type { ChannelDetailPayload, ChannelSummary } from '../shared/channel-types.ts'
 
 const SEED_MAX_AGE_MS = 15_000

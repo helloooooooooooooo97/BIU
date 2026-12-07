@@ -1,5 +1,5 @@
-import { apiFetch } from '@biu/biu-ui/api-client'
-import { runWithFinally } from '@biu/biu-ui/async-utils'
+import { apiFetch } from '@biu/web-client/api-client'
+import { runWithFinally } from '@biu/web-client/async-utils'
 import './trajectory.css'
 import { memo, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowUpIcon } from '@heroicons/react/16/solid'

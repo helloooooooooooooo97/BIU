@@ -1,5 +1,5 @@
-import { apiFetch } from '@biu/biu-ui/api-client'
-import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
+import { apiFetch } from '@biu/web-client/api-client'
+import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
 import { ReUI } from '@biu/reui'
 import {
   ArrowsPointingInIcon,

@@ -2,7 +2,7 @@ import { useCallback, useSyncExternalStore, type ComponentType } from 'react'
 import { Service, type Context } from 'cordis'
 import { useCordisService } from '@biu/web-slots'
 import { registerBlockAssets } from '@biu/type-file-system'
-import { clientLog } from '@biu/biu-ui/event-log'
+import { clientLog } from '@biu/web-client/event-log'
 import { setPageBlockPluginPhase } from './page-block-meta.ts'
 import { rememberSlashBlock } from './slash-memory.ts'
 

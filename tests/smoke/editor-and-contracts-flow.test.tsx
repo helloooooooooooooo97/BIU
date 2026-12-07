@@ -1,8 +1,8 @@
 /** @vitest-environment jsdom */
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { act, waitFor } from '@testing-library/react'
-import { callApi } from '@biu/biu-ui/typed-api'
-import { ApiHttpError } from '@biu/biu-ui/api-client'
+import { callApi } from '@biu/web-client/typed-api'
+import { ApiHttpError } from '@biu/web-client/api-client'
 import { ACCOUNT_CONTRACTS, CHANNEL_CONTRACTS, FSDB_CONTRACTS } from '@biu/types/api-contracts'
 import { SchemaValidationError } from '@biu/types/api-schema'
 import type { EditorDoc } from '@biu/type-file-system/editor-doc'

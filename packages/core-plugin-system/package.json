@@ -24,6 +24,7 @@
     "@biu/host-storage": "0.1.0",
     "@biu/type-file-system": "0.1.0",
     "@biu/types": "0.1.0",
+    "@biu/web-client": "0.1.0",
     "@biu/web-slots": "0.1.0",
     "esbuild": "^0.28.2",
     "fflate": "^0.8.3"

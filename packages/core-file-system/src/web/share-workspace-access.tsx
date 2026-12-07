@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { runWithFinally } from '@biu/biu-ui/async-utils'
+import { runWithFinally } from '@biu/web-client/async-utils'
 import { copyTextToClipboard } from '@biu/biu-ui/clipboard'
 import { ChatBubbleLeftRightIcon, LinkIcon, LockClosedIcon, UserGroupIcon, XMarkIcon } from '@heroicons/react/16/solid'
 import {

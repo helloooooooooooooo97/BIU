@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { afterEach, describe, it } from 'vitest'
-import { invalidateApiInflight } from '@biu/biu-ui/api-client'
+import { invalidateApiInflight } from '@biu/web-client/api-client'
 import { COMMENT_LIST_COLUMNS, fetchComments } from './comment-store.ts'
 
 describe('comment-store fetchComments', () => {

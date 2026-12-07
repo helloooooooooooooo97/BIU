@@ -11,7 +11,7 @@ import {
   type RefObject,
 } from 'react'
 import { defaultRangeExtractor, useCompilerSafeVirtualizer } from '@biu/biu-ui/virtualizer'
-import { onAppEvent } from '@biu/biu-ui/app-events'
+import { onAppEvent } from '@biu/web-client/app-events'
 import './chat-thread.css'
 import { copyTextToClipboard } from '@biu/biu-ui/clipboard'
 import { useNavigate } from 'react-router-dom'

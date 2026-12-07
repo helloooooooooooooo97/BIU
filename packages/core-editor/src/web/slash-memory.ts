@@ -1,4 +1,4 @@
-import { readStorageString, removeStorageKey, writeStorageString } from '@biu/biu-ui/client-storage'
+import { readStorageString, removeStorageKey, writeStorageString } from '@biu/web-client/client-storage'
 import { useSyncExternalStore } from 'react'
 import { subscribePageBlockPluginPhase } from './page-block-meta.ts'
 

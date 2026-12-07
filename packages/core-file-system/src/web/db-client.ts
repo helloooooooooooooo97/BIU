@@ -1,11 +1,11 @@
 import { LRUCache } from 'lru-cache'
 import type { CollectionInfo, CollectionSchema, DbRecord } from '@biu/type-file-system'
-import { ApiHttpError, apiJson, invalidateApiInflight } from '@biu/biu-ui/api-client'
-import { callApi } from '@biu/biu-ui/typed-api'
-import { BoundedMap, KeyedSingleflight, registerWorkspaceCache, type SingleflightRunOptions } from '@biu/biu-ui/cache'
+import { ApiHttpError, apiJson, invalidateApiInflight } from '@biu/web-client/api-client'
+import { callApi } from '@biu/web-client/typed-api'
+import { BoundedMap, KeyedSingleflight, registerWorkspaceCache, type SingleflightRunOptions } from '@biu/web-client/cache'
 import { FSDB_CONTRACTS, type ContractBody, type ContractResponse } from '@biu/types/api-contracts'
 
-/** Unified HTTP error alias so callers checking `instanceof HttpError` share `@biu/biu-ui/api-client`. */
+/** Unified HTTP error alias so callers checking `instanceof HttpError` share `@biu/web-client/api-client`. */
 export { ApiHttpError as HttpError }
 
 export const BIU_CLIENT_ID_HEADER = 'X-Biu-Client-Id' as const

@@ -1,6 +1,6 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { BoundedMap } from '@biu/biu-ui/cache'
+import { BoundedMap } from '@biu/web-client/cache'
 import { dataHome } from '@biu/host-runtime/data-paths'
 import { searchCuratedPhotoPresets, type BannerPreset } from '../banner-presets.ts'
 

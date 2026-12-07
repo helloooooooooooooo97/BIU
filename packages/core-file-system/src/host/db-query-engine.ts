@@ -2,7 +2,7 @@ import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/d
 import { resolveScopedWorkspaceId } from '@biu/host-runtime/runtime'
 import type { Action as PermissionAction, AuthorizationService } from '@biu/host-account/authorization'
 import type { AccountService } from '@biu/host-account'
-import { BoundedMap } from '@biu/biu-ui/cache'
+import { BoundedMap } from '@biu/web-client/cache'
 import type { Context } from 'cordis'
 import {
   normalizeSchemaValue,

@@ -1,5 +1,5 @@
-import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
-import { createExternalStore } from '@biu/biu-ui/external-store'
+import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
+import { createExternalStore } from '@biu/web-client/external-store'
 
 type InspectorCaption = {
   label: string

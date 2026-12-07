@@ -1,6 +1,6 @@
-import { emitAppEvent } from '@biu/biu-ui/app-events'
-import { BoundedMap, registerWorkspaceCache } from '@biu/biu-ui/cache'
-import { createExternalStore } from '@biu/biu-ui/external-store'
+import { emitAppEvent } from '@biu/web-client/app-events'
+import { BoundedMap, registerWorkspaceCache } from '@biu/web-client/cache'
+import { createExternalStore } from '@biu/web-client/external-store'
 import type { RecordLayoutSort } from '@biu/type-file-system/record-views'
 import type { CommentAnchor } from './comment-anchor.ts'
 

@@ -5,7 +5,7 @@ import { SchemaValidationError, z } from '@biu/types/api-schema'
 import { ApiHttpError, registerApiRequestInterceptor } from './api-client.ts'
 import { buildContractPath, callApi, callApiResult } from './typed-api.ts'
 
-describe('@biu/biu-ui/typed-api', () => {
+describe('@biu/web-client/typed-api', () => {
   it('interpolates :param segments and serializes query parameters accurately', () => {
     assert.equal(
       buildContractPath('/api/channels/:id/messages', { id: 'ch/42' }, { limit: 50, beforeSeq: 100, aroundMsgId: undefined }),

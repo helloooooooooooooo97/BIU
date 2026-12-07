@@ -1,7 +1,7 @@
 /** @vitest-environment jsdom */
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { clientLogSnapshot, resetClientLogs } from '@biu/biu-ui/event-log'
+import { clientLogSnapshot, resetClientLogs } from '@biu/web-client/event-log'
 import { requestEnablePageBlockPlugin, setPageBlockPluginPhase } from '../../../core-editor/src/web/page-block-meta.ts'
 import { filterSlashItems } from '../../../core-editor/src/web/slash.ts'
 import { resetSlashCatalog, setListedPluginIds } from '../../../core-editor/src/web/slash-memory.ts'

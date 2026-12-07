@@ -11,7 +11,7 @@ import {
 } from './cache.ts'
 import { resetWorkspaceEndpoint, setWorkspaceEndpoint } from './workspace-transport.ts'
 
-describe('@biu/biu-ui/cache primitives', () => {
+describe('@biu/web-client/cache primitives', () => {
   it('BoundedMap evicts least-recently-used entries and refreshes recency on get/set', () => {
     const map = new BoundedMap<string, number>(2)
     map.set('a', 1)

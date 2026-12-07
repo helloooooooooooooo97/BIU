@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
-import { onAppEvents } from '@biu/biu-ui/app-events'
-import { callApi, callApiResult } from '@biu/biu-ui/typed-api'
+import { onAppEvents } from '@biu/web-client/app-events'
+import { callApi, callApiResult } from '@biu/web-client/typed-api'
 import { ACCOUNT_CONTRACTS, AUTHZ_CONTRACTS } from '@biu/types/api-contracts'
 import type { AccessExplanation } from '../access-explanation.ts'
 import { withClientTabHeaders } from './db-client.ts'

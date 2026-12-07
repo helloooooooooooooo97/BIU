@@ -1,6 +1,6 @@
 export { RenderBoundary, isChunkLoadError, reloadForChunkError } from './render-boundary.tsx'
 export { copyTextToClipboard } from './clipboard.ts'
-export { runWithFinally } from './async-utils.ts'
+export { runWithFinally } from '@biu/web-client/async-utils'
 export { ensureStyleTag } from './style-tag.ts'
 export { formatRelativeTime, formatShortDateTime } from './time-format.ts'
 export {
@@ -37,7 +37,7 @@ export {
   persistWorkspaceProfile,
   profileDisplayName,
   type WorkspaceProfile,
-} from './workspace-profile.ts'
+} from '@biu/web-client/workspace-profile'
 export { useWorkspaceProfile } from './use-workspace-profile.ts'
 export { BoolBox } from './bool-box.tsx'
 export { cn } from './cn.ts'

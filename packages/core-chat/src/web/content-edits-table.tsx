@@ -1,5 +1,5 @@
-import { apiFetch } from '@biu/biu-ui/api-client'
-import { emitAppEvent } from '@biu/biu-ui/app-events'
+import { apiFetch } from '@biu/web-client/api-client'
+import { emitAppEvent } from '@biu/web-client/app-events'
 import { memo, useEffect, useState } from 'react'
 import { ChevronDownIcon, ChevronRightIcon, CircleStackIcon } from '@heroicons/react/16/solid'
 import { CONTENT_JUMP_EVENT, type ContentJumpHunk } from '@biu/type-file-system'

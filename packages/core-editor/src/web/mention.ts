@@ -1,4 +1,4 @@
-import { apiFetch } from '@biu/biu-ui/api-client'
+import { apiFetch } from '@biu/web-client/api-client'
 import { mergeAttributes } from '@tiptap/core'
 import Mention, { type MentionNodeAttrs } from '@tiptap/extension-mention'
 import { ReactNodeViewRenderer } from '@tiptap/react'

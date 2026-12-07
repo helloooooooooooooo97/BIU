@@ -1,5 +1,5 @@
-import { onAppEvent } from '@biu/biu-ui/app-events'
-import { runWithFinally } from '@biu/biu-ui/async-utils'
+import { onAppEvent } from '@biu/web-client/app-events'
+import { runWithFinally } from '@biu/web-client/async-utils'
 import { useEffect, useState } from 'react'
 import {
   EFFORT_KNOB,

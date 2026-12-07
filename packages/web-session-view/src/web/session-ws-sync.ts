@@ -1,4 +1,4 @@
-import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
+import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
 import type { ChatNode, SessionEvent } from './session-project.ts'
 import {
   BUSY_HOLD_MS,

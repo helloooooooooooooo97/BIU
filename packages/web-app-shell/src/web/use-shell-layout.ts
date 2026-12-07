@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { emitAppEvent, onAppEvents } from '@biu/biu-ui/app-events'
+import { emitAppEvent, onAppEvents } from '@biu/web-client/app-events'
 import { getSidebarPersist, setSidebarPersist, SIDEBAR_PERSIST } from '@biu/web-session-view'
 import {
   allocateShellColumns,

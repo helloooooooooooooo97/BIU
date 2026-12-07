@@ -1,5 +1,5 @@
-import { apiFetch } from '@biu/biu-ui/api-client'
-import { buildContractPath, callApiResult } from '@biu/biu-ui/typed-api'
+import { apiFetch } from '@biu/web-client/api-client'
+import { buildContractPath, callApiResult } from '@biu/web-client/typed-api'
 import { DIAGNOSTICS_CONTRACTS } from '@biu/types/api-contracts'
 import type { DiagnosticsSnapshot, DiagnosticsTraceItem, DiagnosticsWindow } from './types.ts'
 

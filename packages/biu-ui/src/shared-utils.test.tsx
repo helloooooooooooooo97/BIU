@@ -1,5 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { runWithFinally } from './async-utils.ts'
+import { afterEach, describe, expect, it } from 'vitest'
 import {
   collectClipboardFiles,
   collectClipboardImages,
@@ -11,25 +10,6 @@ import {
 import { ensureStyleTag } from './style-tag.ts'
 import { formatRelativeTime, formatShortDateTime } from './time-format.ts'
 import { isDocStartSelection, shouldLeaveContentForTitle, slugTagId } from './ui-utils.ts'
-
-describe('runWithFinally', () => {
-  it('runs onFinally on resolve and returns task result', async () => {
-    const onFinally = vi.fn()
-    const res = await runWithFinally(async () => 42, onFinally)
-    expect(res).toBe(42)
-    expect(onFinally).toHaveBeenCalledTimes(1)
-  })
-
-  it('runs onFinally even when task rejects', async () => {
-    const onFinally = vi.fn()
-    await expect(
-      runWithFinally(async () => {
-        throw new Error('boom')
-      }, onFinally),
-    ).rejects.toThrow('boom')
-    expect(onFinally).toHaveBeenCalledTimes(1)
-  })
-})
 
 describe('ensureStyleTag', () => {
   afterEach(() => {

@@ -2,12 +2,12 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'rea
 import { createPortal } from 'react-dom'
 import { EyeIcon } from '@heroicons/react/16/solid'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
-import { apiFetch } from '@biu/biu-ui/api-client'
-import { onAppEvents } from '@biu/biu-ui/app-events'
-import { registerWorkspaceCache } from '@biu/biu-ui/cache'
-import { readStorageString } from '@biu/biu-ui/client-storage'
+import { apiFetch } from '@biu/web-client/api-client'
+import { onAppEvents } from '@biu/web-client/app-events'
+import { registerWorkspaceCache } from '@biu/web-client/cache'
+import { readStorageString } from '@biu/web-client/client-storage'
 import { useWorkspaceProfile } from '@biu/biu-ui/use-workspace-profile'
-import { getWorkspaceEndpoint, resolveAssetUrl } from '@biu/biu-ui/workspace-transport'
+import { getWorkspaceEndpoint, resolveAssetUrl } from '@biu/web-client/workspace-transport'
 import { normalizeCollectionPath } from '../paths.ts'
 
 export type RecordViewer = {

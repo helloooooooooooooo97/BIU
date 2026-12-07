@@ -2,7 +2,7 @@ import { lazy, Suspense, useSyncExternalStore, type Dispatch, type PointerEvent 
 import { PlusIcon } from '@heroicons/react/16/solid'
 import type { CollectionInfo, CollectionSchema, DbRecord, FieldSpec, FieldType } from '@biu/type-file-system'
 import type { CollectionChrome } from '@biu/type-file-system/ui'
-import { createExternalStore } from '@biu/biu-ui/external-store'
+import { createExternalStore } from '@biu/web-client/external-store'
 import { parseRecordIcon } from '@biu/biu-ui/record-icon'
 import { tagTone as schemaTagTone } from '@biu/biu-ui/tag-chip'
 import { TagFieldChips } from './tag-chip-helpers.tsx'

@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent
 
 const useIsomorphicLayoutEffect = typeof document !== 'undefined' ? useLayoutEffect : useEffect
 import { createPortal } from 'react-dom'
-import { apiFetch } from './api-client.ts'
+import { apiFetch } from '@biu/web-client/api-client'
 import { ensureStyleTag } from './style-tag.ts'
 import { useFloatingPosition } from './floating-position.ts'
 import { HeadlessDismiss } from './headless-dismiss.tsx'

@@ -1,9 +1,9 @@
 import { create } from 'zustand'
-import { readStorageString, removeStorageKey, writeStorageString } from '@biu/biu-ui/client-storage'
-import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
-import { apiFetch, ApiHttpError, registerApiRequestInterceptor } from '@biu/biu-ui/api-client'
-import { callApi, type CallApiOptions } from '@biu/biu-ui/typed-api'
-import { KeyedSingleflight, registerWorkspaceCache } from '@biu/biu-ui/cache'
+import { readStorageString, removeStorageKey, writeStorageString } from '@biu/web-client/client-storage'
+import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
+import { apiFetch, ApiHttpError, registerApiRequestInterceptor } from '@biu/web-client/api-client'
+import { callApi, type CallApiOptions } from '@biu/web-client/typed-api'
+import { KeyedSingleflight, registerWorkspaceCache } from '@biu/web-client/cache'
 import {
   ACCOUNT_CONTRACTS,
   type ApiContract,

@@ -1,4 +1,4 @@
-import { readStorageString, writeStorageString } from '@biu/biu-ui/client-storage'
+import { readStorageString, writeStorageString } from '@biu/web-client/client-storage'
 export const LAN_MEMBER_KEY = 'biu.lan-member'
 
 function newLanMemberId() {

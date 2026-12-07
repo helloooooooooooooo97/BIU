@@ -22,10 +22,10 @@ import {
   XMarkIcon,
 } from '@heroicons/react/16/solid'
 import { RecordIconView, normalizeRecordIconValue } from '@biu/biu-ui'
-import { apiFetch } from '@biu/biu-ui/api-client'
-import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
+import { apiFetch } from '@biu/web-client/api-client'
+import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
 import { formatRelativeTime } from '@biu/biu-ui/time-format'
-import { callApiResult } from '@biu/biu-ui/typed-api'
+import { callApiResult } from '@biu/web-client/typed-api'
 import { useWorkspaceProfile } from '@biu/biu-ui/use-workspace-profile'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import { FSDB_CONTRACTS } from '@biu/types/api-contracts'

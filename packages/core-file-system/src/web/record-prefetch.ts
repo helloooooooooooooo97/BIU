@@ -1,6 +1,6 @@
 import type { DbRecord, FsdbChangeDetail, FsdbRecordDelta } from '@biu/type-file-system'
 import { isEditorDoc, serializeDocFallbackMarkdown, type EditorDoc } from '@biu/type-file-system/editor-doc'
-import { KeyedSingleflight } from '@biu/biu-ui/cache'
+import { KeyedSingleflight } from '@biu/web-client/cache'
 import { BoundedMap } from './bounded-map.ts'
 import { readJson } from './db-client.ts'
 import { invalidateEntityPrefix, patchEntity, removeEntity, upsertEntity } from './entity-store.ts'

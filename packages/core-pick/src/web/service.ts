@@ -1,7 +1,7 @@
 import { useCallback, useSyncExternalStore } from 'react'
 import { Service, type Context } from 'cordis'
-import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
-import { createExternalStore } from '@biu/biu-ui/external-store'
+import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
+import { createExternalStore } from '@biu/web-client/external-store'
 import { useCordisService } from '@biu/web-slots'
 import { pickKey, dedupePicks, type PickRef } from './types.ts'
 

@@ -1,5 +1,5 @@
-import { currentStorageWorkspaceId, readStorageString, removeStorageKey, writeStorageStringDeferred } from '@biu/biu-ui/client-storage'
-import { apiFetch } from '@biu/biu-ui/api-client'
+import { currentStorageWorkspaceId, readStorageString, removeStorageKey, writeStorageStringDeferred } from '@biu/web-client/client-storage'
+import { apiFetch } from '@biu/web-client/api-client'
 import {
   WORKSPACE_MEMBERS_COLLECTION_PATH,
   normalizeCollectionPath,

@@ -1,4 +1,4 @@
-import { apiFetch } from '@biu/biu-ui/api-client'
+import { apiFetch } from '@biu/web-client/api-client'
 import type { PickRef } from '@biu/core-pick/web'
 import { filePickFromPath } from '@biu/core-pick/web'
 import { IMAGE_MIMES } from './clipboard-images.ts'

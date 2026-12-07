@@ -1,4 +1,4 @@
-import { writeStorageString } from '@biu/biu-ui/client-storage'
+import { writeStorageString } from '@biu/web-client/client-storage'
 import type { Dispatch, MutableRefObject, RefObject, SetStateAction } from 'react'
 import type { DataScope } from '../catalog-views.ts'
 import { DATA_COLLECTION_PATH, WORKSPACE_MEMBERS_COLLECTION_PATH, normalizeCollectionPath } from '../paths.ts'

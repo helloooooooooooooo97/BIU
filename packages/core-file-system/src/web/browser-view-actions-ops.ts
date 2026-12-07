@@ -1,4 +1,4 @@
-import { emitAppEvent } from '@biu/biu-ui/app-events'
+import { emitAppEvent } from '@biu/web-client/app-events'
 import type { CollectionActionInfo, DbRecord } from '@biu/type-file-system'
 import { countFilterRules, type FilterGroup, type SortRule } from '../query-logic.ts'
 import { createTableSandboxItem, type TableSandboxItem } from '../shared/table-sandbox-model.ts'

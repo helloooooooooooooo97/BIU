@@ -1,5 +1,5 @@
-import { BoundedMap } from '@biu/biu-ui/cache'
-import { createExternalStore } from '@biu/biu-ui/external-store'
+import { BoundedMap } from '@biu/web-client/cache'
+import { createExternalStore } from '@biu/web-client/external-store'
 
 export type CrumbRecord = { id: string; label: string; emoji?: string; mascot?: unknown }
 

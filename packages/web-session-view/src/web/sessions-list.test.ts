@@ -1,6 +1,6 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { resetWorkspaceClientCaches } from '@biu/biu-ui/cache'
+import { resetWorkspaceClientCaches } from '@biu/web-client/cache'
 import {
   getSessionTurns,
   getSessionsList,

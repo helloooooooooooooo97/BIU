@@ -1,4 +1,4 @@
-import { apiFetch } from '@biu/biu-ui/api-client'
+import { apiFetch } from '@biu/web-client/api-client'
 
 export type ImportableCollectionPath = '/workspace-members' | '/agents'
 

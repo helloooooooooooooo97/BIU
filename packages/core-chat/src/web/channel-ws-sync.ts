@@ -1,4 +1,4 @@
-import { onAppEvents } from '@biu/biu-ui/app-events'
+import { onAppEvents } from '@biu/web-client/app-events'
 import type {
   ChannelAgentActivity,
   ChannelMemberView,

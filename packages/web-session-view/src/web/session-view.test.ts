@@ -1,7 +1,7 @@
 import { test, afterEach } from 'vitest'
 import assert from 'node:assert/strict'
 import { Context } from 'cordis'
-import { resetWorkspaceClientCaches } from '@biu/biu-ui/cache'
+import { resetWorkspaceClientCaches } from '@biu/web-client/cache'
 import * as sessionView from './index.ts'
 import { SessionViewService, resetSessionsListGet, type SessionListItem } from './index.ts'
 

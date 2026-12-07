@@ -6,8 +6,8 @@ import {
   XCircleIcon,
   XMarkIcon,
 } from '@heroicons/react/16/solid'
-import { emitAppEvent } from '@biu/biu-ui/app-events'
-import { apiFetch } from '@biu/biu-ui/api-client'
+import { emitAppEvent } from '@biu/web-client/app-events'
+import { apiFetch } from '@biu/web-client/api-client'
 import { HeadlessDialog } from '@biu/biu-ui/headless-dialog'
 import { revealInspectorRecord } from './notice-open.ts'
 

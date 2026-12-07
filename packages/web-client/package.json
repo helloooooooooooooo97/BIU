@@ -1,0 +1,29 @@
+{
+  "name": "@biu/web-client",
+  "license": "Apache-2.0",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "零 React 依赖的前端运行时基础设施（请求/传输/缓存/存储/事件/索引/RUM；不是 Cordis 插件）",
+  "exports": {
+    ".": "./src/index.ts",
+    "./app-events": "./src/app-events.ts",
+    "./api-client": "./src/api-client.ts",
+    "./cache": "./src/cache.ts",
+    "./client-storage": "./src/client-storage.ts",
+    "./external-store": "./src/external-store.ts",
+    "./typed-api": "./src/typed-api.ts",
+    "./async-utils": "./src/async-utils.ts",
+    "./workspace-transport": "./src/workspace-transport.ts",
+    "./event-log": "./src/event-log.ts",
+    "./workspace-profile": "./src/workspace-profile.ts",
+    "./storage": "./src/storage.ts",
+    "./perf-rum": "./src/perf-rum.ts",
+    "./local-index": "./src/local-index.ts"
+  },
+  "dependencies": {
+    "@biu/types": "0.1.0",
+    "web-vitals": "^6.2.3",
+    "zustand": "^5.0.15"
+  }
+}

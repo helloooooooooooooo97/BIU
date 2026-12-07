@@ -1,4 +1,4 @@
-import { callApiResult } from '@biu/biu-ui/typed-api'
+import { callApiResult } from '@biu/web-client/typed-api'
 import { SESSION_CONTRACTS } from '@biu/types/api-contracts'
 import type { SessionGoal, SessionInspectorBind } from '@biu/type-session'
 import type { DerivedMessage, SessionEvent } from './session-project.ts'

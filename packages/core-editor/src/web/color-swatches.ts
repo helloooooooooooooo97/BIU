@@ -1,4 +1,4 @@
-import { readStorageString, removeStorageKey, writeStorageString } from '@biu/biu-ui/client-storage'
+import { readStorageString, removeStorageKey, writeStorageString } from '@biu/web-client/client-storage'
 
 /** 与标签相同的色相；文字/涂亮直接用饱和色，不叠黑白墨。 */
 

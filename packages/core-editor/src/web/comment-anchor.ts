@@ -1,5 +1,5 @@
 import type { Node as PmNode } from '@tiptap/pm/model'
-import { registerWorkspaceCache } from '@biu/biu-ui/cache'
+import { registerWorkspaceCache } from '@biu/web-client/cache'
 import { nodeBlockId } from './block-id.ts'
 
 export type CommentAnchor = {

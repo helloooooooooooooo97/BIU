@@ -1,5 +1,5 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
-import { currentStorageWorkspaceId } from '@biu/biu-ui/client-storage'
+import { currentStorageWorkspaceId } from '@biu/web-client/client-storage'
 import { registerWorkspaceCache } from './workspace-client-store.ts'
 
 export type IdbMirrorKind = 'list' | 'record' | 'content'

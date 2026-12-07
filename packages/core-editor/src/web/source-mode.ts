@@ -1,5 +1,5 @@
-import { emitAppEvent } from '@biu/biu-ui/app-events'
-import { BoundedMap, registerWorkspaceCache } from '@biu/biu-ui/cache'
+import { emitAppEvent } from '@biu/web-client/app-events'
+import { BoundedMap, registerWorkspaceCache } from '@biu/web-client/cache'
 import { PAGE_VIEW_EVENT } from './editor-view-state.ts'
 
 export const PAGE_BUILTIN_MODES = ['doc', 'outline', 'table', 'source', 'hidden'] as const

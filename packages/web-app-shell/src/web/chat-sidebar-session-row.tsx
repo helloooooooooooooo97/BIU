@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { ChevronRightIcon, FolderMinusIcon, MapIcon, PlusIcon, StarIcon } from '@heroicons/react/16/solid'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
-import { emitAppEvent } from '@biu/biu-ui/app-events'
+import { emitAppEvent } from '@biu/web-client/app-events'
 import { SidebarFilterMenu } from '@biu/biu-ui/sidebar-filter-menu'
 import { SidebarFold } from '@biu/biu-ui/sidebar-fold'
 import {

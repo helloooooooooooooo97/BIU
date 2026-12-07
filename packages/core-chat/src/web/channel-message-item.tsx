@@ -14,7 +14,7 @@ import {
   ShieldCheckIcon,
 } from '@heroicons/react/16/solid'
 import { Button } from '@biu/biu-ui'
-import { resolveAssetUrl } from '@biu/biu-ui/workspace-transport'
+import { resolveAssetUrl } from '@biu/web-client/workspace-transport'
 import { pickPreview } from '@biu/core-pick/web'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import type { SlotsService } from '@biu/web-slots'

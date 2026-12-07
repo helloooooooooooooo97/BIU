@@ -1,5 +1,5 @@
 /**
- * Memory-capped, local-first workspace metadata index (`@biu/biu-ui/local-index`).
+ * Memory-capped, local-first workspace metadata index (`@biu/web-client/local-index`).
  *
  * Design invariants:
  * - Metadata-only: strictly truncates fields and NEVER stores heavy document bodies or full logs.

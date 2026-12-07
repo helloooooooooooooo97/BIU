@@ -8,7 +8,7 @@ import {
   UserGroupIcon,
   XMarkIcon,
 } from '@heroicons/react/16/solid'
-import { runWithFinally } from '@biu/biu-ui/async-utils'
+import { runWithFinally } from '@biu/web-client/async-utils'
 import { HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'
 import { OVERLAY_Z, overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
 import { emitFsdbChange } from '@biu/type-file-system'

@@ -1,9 +1,9 @@
 /** 检查器里每个数据库 Tab 有自己的路径，不改中间主界面。 */
 
-import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
-import { readStorageString } from '@biu/biu-ui/client-storage'
-import { registerWorkspaceCache } from '@biu/biu-ui/cache'
-import { createExternalStore } from '@biu/biu-ui/external-store'
+import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
+import { readStorageString } from '@biu/web-client/client-storage'
+import { registerWorkspaceCache } from '@biu/web-client/cache'
+import { createExternalStore } from '@biu/web-client/external-store'
 import { CONTENT_JUMP_EVENT, parseContentJump } from '@biu/type-file-system'
 import { parseAppPath } from '@biu/web-session-view'
 import { normalizeCollectionPath } from '../paths.ts'

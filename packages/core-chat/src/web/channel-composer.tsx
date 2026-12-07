@@ -1,5 +1,5 @@
-import { onAppEvent } from '@biu/biu-ui/app-events'
-import { runWithFinally } from '@biu/biu-ui/async-utils'
+import { onAppEvent } from '@biu/web-client/app-events'
+import { runWithFinally } from '@biu/web-client/async-utils'
 import { matchesHotkey } from '@biu/biu-ui/hotkeys'
 import {
   forwardRef,
@@ -27,7 +27,7 @@ import { useLocation } from 'react-router-dom'
 import type { Editor as CoreEditor, Range } from '@tiptap/core'
 import { EditorContent, useEditor } from '@tiptap/react'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
-import { resolveAssetUrl } from '@biu/biu-ui/workspace-transport'
+import { resolveAssetUrl } from '@biu/web-client/workspace-transport'
 import { fetchMentionItems } from '@biu/core-editor/mention'
 import {
   consumePlainPasteIntent,

@@ -7,7 +7,7 @@ import {
   resetLocalIndexForTest,
   searchLocalIndex,
   upsertLocalIndexEntries,
-} from '@biu/biu-ui/local-index'
+} from '@biu/web-client/local-index'
 import { ShellSearchPanel } from './shell-search.tsx'
 
 interface Deferred<T> {

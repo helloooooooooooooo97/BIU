@@ -1,6 +1,6 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { emitAppEvent } from '@biu/biu-ui/app-events'
+import { emitAppEvent } from '@biu/web-client/app-events'
 import { bindSandboxPickPane, recordPropHostPickKey } from './sandbox-pick-pane.ts'
 
 test('property host preview stamps inner sandbox surfaces for pick', () => {

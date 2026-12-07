@@ -9,7 +9,7 @@ import * as http from '@biu/host-http'
 import * as account from '@biu/host-account'
 import * as desktopCloudLink from '@biu/host-account/desktop-cloud-link'
 import * as tools from '@biu/host-tools'
-import { resetWorkspaceEndpoint, resolveApiRequest, setWorkspaceEndpoint } from '@biu/biu-ui/workspace-transport'
+import { resetWorkspaceEndpoint, resolveApiRequest, setWorkspaceEndpoint } from '@biu/web-client/workspace-transport'
 import { apply as applyFileSystem } from './index.ts'
 
 const dirs: string[] = []

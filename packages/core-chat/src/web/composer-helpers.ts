@@ -1,5 +1,5 @@
-import { apiFetch } from '@biu/biu-ui/api-client'
-import { readStorageString, writeStorageString } from '@biu/biu-ui/client-storage'
+import { apiFetch } from '@biu/web-client/api-client'
+import { readStorageString, writeStorageString } from '@biu/web-client/client-storage'
 import Placeholder from '@tiptap/extension-placeholder'
 import type { Editor } from '@tiptap/react'
 import type { DragEvent } from 'react'

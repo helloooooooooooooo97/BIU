@@ -1,6 +1,6 @@
-import { readStorageString, writeStorageString } from '@biu/biu-ui/client-storage'
-import { apiFetch } from '@biu/biu-ui/api-client'
-import { createExternalStore } from '@biu/biu-ui/external-store'
+import { readStorageString, writeStorageString } from '@biu/web-client/client-storage'
+import { apiFetch } from '@biu/web-client/api-client'
+import { createExternalStore } from '@biu/web-client/external-store'
 import { FSDB_CHANGE_EVENT, emitFsdbChange, parseFsdbChange } from '@biu/type-file-system'
 import {
   parseRecordLayoutInherit,

@@ -1,5 +1,5 @@
-import { readStorageString, writeStorageString } from '@biu/biu-ui/client-storage'
-import { apiFetch } from '@biu/biu-ui/api-client'
+import { readStorageString, writeStorageString } from '@biu/web-client/client-storage'
+import { apiFetch } from '@biu/web-client/api-client'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import type { CollectionChrome } from '@biu/type-file-system/ui'

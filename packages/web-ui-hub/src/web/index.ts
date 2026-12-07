@@ -1,12 +1,12 @@
 import type { Context, Fiber, Plugin } from 'cordis'
-import { apiFetch } from '@biu/biu-ui/api-client'
-import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
-import { clientLog, clientLogErrorText } from '@biu/biu-ui/event-log'
+import { apiFetch } from '@biu/web-client/api-client'
+import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
+import { clientLog, clientLogErrorText } from '@biu/web-client/event-log'
 import {
   getPendingWorkspaceEndpointSync,
   getWorkspaceEndpoint,
   subscribeWorkspaceEndpoint,
-} from '@biu/biu-ui/workspace-transport'
+} from '@biu/web-client/workspace-transport'
 import * as React from 'react'
 import * as ReactDOM from 'react-dom'
 import * as ReactJSXRuntime from 'react/jsx-runtime'

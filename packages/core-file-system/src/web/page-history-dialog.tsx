@@ -8,8 +8,8 @@ import {
   UserIcon,
   XMarkIcon,
 } from '@heroicons/react/16/solid'
-import { apiFetch } from '@biu/biu-ui/api-client'
-import { runWithFinally } from '@biu/biu-ui/async-utils'
+import { apiFetch } from '@biu/web-client/api-client'
+import { runWithFinally } from '@biu/web-client/async-utils'
 import { ensureStyleTag } from '@biu/biu-ui/style-tag'
 import { collapseDiffContext, lineDiff } from '@biu/types/text-diff'
 

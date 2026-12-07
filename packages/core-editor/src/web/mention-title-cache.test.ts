@@ -1,6 +1,6 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { getRegisteredWorkspaceCaches, resetWorkspaceClientCaches } from '@biu/biu-ui/cache'
+import { getRegisteredWorkspaceCaches, resetWorkspaceClientCaches } from '@biu/web-client/cache'
 import { invalidateMentionTitlesForChange, peekMentionTitle, rememberMentionTitle } from './mention-title-cache.ts'
 
 test('mention title cache remembers current titles by id and clears via unified workspace cache registry', () => {

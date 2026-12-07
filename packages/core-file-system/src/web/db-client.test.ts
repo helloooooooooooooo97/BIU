@@ -1,6 +1,6 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { apiJson } from '@biu/biu-ui/api-client'
+import { apiJson } from '@biu/web-client/api-client'
 import {
   bootstrapCollectionView,
   invalidateListReads,

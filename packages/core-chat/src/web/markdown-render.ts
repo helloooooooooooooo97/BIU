@@ -1,6 +1,6 @@
 import DOMPurify from 'dompurify'
 import { Marked, marked } from 'marked'
-import { BoundedMap } from '@biu/biu-ui/cache'
+import { BoundedMap } from '@biu/web-client/cache'
 
 marked.setOptions({
   gfm: true,
