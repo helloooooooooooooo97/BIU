@@ -706,8 +706,8 @@ export function registerDatabaseTools(ctx: Context, db: DatabaseToolsTarget) {
   registerDbTool({
     name: 'db_file',
     description: [
-      '读写一条记录上的可变文件（画板、视频脚本、htmlframe、页面沙盒 jsx）。不可变附件用 db_media。正文用 db_content。',
-      'path 为 /<表>/<id>，name 为稳定逻辑名。页面沙盒用 path=/pages/<id> name=view-<id>-<viewId>.jsx。',
+      '读写一条记录上的可变文件（画板、视频脚本、htmlframe、页面沙盒 jsx、外部视图详情模板 jsx）。不可变附件用 db_media。正文用 db_content。',
+      'path 为 /<表>/<id>，name 为稳定逻辑名。单页沙盒用 path=/pages/<id> name=view-<id>-<viewId>.jsx；外部视图共享详情模板用 path=/views/<表名>::<viewId> name=<file>（如 path=/views/pages::xxx name=view-prop-xxx.jsx，具体文件名见 db_read /views/<表名>::<viewId> 的 detailPropViews / detailViews）。',
       '命令与 db_content 相同：view / str_replace / find_replace / replace_lines / insert / write。局部改写会先读当前文件再覆盖，不必先 view 再带 etag；并发冲突仍返回 etag conflict。write 整篇覆盖。',
       'command=view：不带 name 列出引用；带 name 按行号读（可用 view_range）。',
     ].join(' '),
