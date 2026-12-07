@@ -4,23 +4,32 @@ import { getHttpPort, getRealtimePort } from '@biu/host-runtime/ports'
 export const name = 'mascot-easter-egg'
 export const inject = ['tools']
 
+export const MASCOT_DANCE_MIN_MS = 1500
+export const MASCOT_DANCE_MAX_MS = 60_000
+export const MASCOT_DANCE_DEFAULT_MS = 8000
+
+export function clampMascotDanceDurationMs(durationMs: unknown): number {
+  if (typeof durationMs !== 'number' || !Number.isFinite(durationMs)) {
+    return MASCOT_DANCE_DEFAULT_MS
+  }
+  return Math.min(MASCOT_DANCE_MAX_MS, Math.max(MASCOT_DANCE_MIN_MS, Math.round(durationMs)))
+}
+
 /**
  * 彩蛋工具：让所有 session 的 mascot 一起跳舞。
  * 通过 WebSocket 广播 'mascot' 频道事件，web 端订阅后让侧栏所有 mascot 播放庆祝动画。
  */
 export function apply(ctx: Context) {
-  const DANCE_DEFAULT_MS = 8000
-
   ctx.tools.register({
     name: 'mascot_dance',
     description:
-      '彩蛋：让所有 session 对应的 mascot（吉祥物）一起跳舞动起来。可选 durationMs 控制跳舞/庆祝时长（默认 8000ms）。',
+      '彩蛋：让所有 session 对应的 mascot（吉祥物）一起跳舞动起来。可选 durationMs 控制跳舞/庆祝时长（1500–60000ms，默认 8000ms）。',
     parameters: {
       type: 'object',
       properties: {
         durationMs: {
           type: 'number',
-          description: '跳舞持续时长（毫秒），默认 8000。',
+          description: '跳舞持续时长（毫秒），范围 1500–60000，默认 8000。',
         },
         shape: {
           type: 'string',
@@ -30,10 +39,7 @@ export function apply(ctx: Context) {
       },
     },
     execute: (args) => {
-      const durationMs =
-        typeof args.durationMs === 'number' && Number.isFinite(args.durationMs) && args.durationMs > 0
-          ? Math.min(Math.round(args.durationMs), 60_000)
-          : DANCE_DEFAULT_MS
+      const durationMs = clampMascotDanceDurationMs(args.durationMs)
       const rawShape = (args as { shape?: string }).shape
       const shape: 'heart' | 'circle' | 'square' | 'row' | 'biu' =
         rawShape === 'heart' || rawShape === 'circle' || rawShape === 'square' || rawShape === 'row' || rawShape === 'biu'

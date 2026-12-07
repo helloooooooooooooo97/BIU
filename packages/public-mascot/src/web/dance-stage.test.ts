@@ -1,6 +1,8 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { danceSlot } from './dance-stage.tsx'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { DANCER_POP_DURATION_MS, danceSlot, dancerAnimationDelay } from './dance-stage.tsx'
 
 test('circle: 各点围绕中心均匀分布', () => {
   const slots = Array.from({ length: 8 }, (_, i) => danceSlot('circle', i, 8))
@@ -69,4 +71,81 @@ test('biu: 拼出 B-I-U 三字母、整体居中、从左到右排布', () => {
   assert.ok(maxX - minX > 300, `biu 应有的横向宽度，实际 ${(maxX - minX).toFixed(0)}px`)
   // 按点阵顺序第一个点应在左侧（B 字母起点）
   assert.ok(slots[0].x < 0, '点阵首像素应在左侧（B 起点）')
+})
+
+test('square: 任意数量 n=1,2,3,4,5,7,8 的重心均严格居中在 (0, 0)', () => {
+  const single = danceSlot('square', 0, 1)
+  assert.equal(single.x, 0)
+  assert.equal(single.y, 0)
+
+  for (const n of [1, 2, 3, 4, 5, 7, 8]) {
+    const slots = Array.from({ length: n }, (_, i) => danceSlot('square', i, n))
+    const cx = slots.reduce((s, p) => s + p.x, 0) / slots.length
+    const cy = slots.reduce((s, p) => s + p.y, 0) / slots.length
+    assert.ok(Math.abs(cx) < 1e-6, `square(n=${n}) 重心 x 应为 0，实际=${cx}`)
+    assert.ok(Math.abs(cy) < 1e-6, `square(n=${n}) 重心 y 应为 0，实际=${cy}`)
+  }
+})
+
+test('biu: n=40 (>32) 无重复坐标且外圈光环与字形无碰撞', () => {
+  const n = 40
+  const slots = Array.from({ length: n }, (_, i) => danceSlot('biu', i, n))
+  const seen = new Set<string>()
+  for (const p of slots) {
+    const key = `${p.x.toFixed(3)},${p.y.toFixed(3)}`
+    assert.equal(seen.has(key), false, `发现重复坐标 ${key}`)
+    seen.add(key)
+  }
+  // 任意两个 dancer 之间保持明显间距
+  let minDist = Number.POSITIVE_INFINITY
+  for (let i = 0; i < slots.length; i++) {
+    for (let j = i + 1; j < slots.length; j++) {
+      const d = Math.hypot(slots[i].x - slots[j].x, slots[i].y - slots[j].y)
+      if (d < minDist) minDist = d
+    }
+  }
+  assert.ok(minDist > 15, `n=40 最小间距过小: ${minDist.toFixed(2)}px`)
+})
+
+test('biu: 窄视口下按比例缩放，宽度不超出视口边界', () => {
+  for (const viewportWidth of [360, 480, 600]) {
+    for (const n of [32, 40]) {
+      const slots = Array.from({ length: n }, (_, i) => danceSlot('biu', i, n, viewportWidth))
+      const xs = slots.map((p) => p.x)
+      const maxAbsX = Math.max(...xs.map((x) => Math.abs(x)))
+      const span = Math.max(...xs) - Math.min(...xs)
+      assert.ok(
+        maxAbsX <= viewportWidth / 2 - 20,
+        `biu(n=${n}, vw=${viewportWidth}) 水平超出视口半宽: maxAbsX=${maxAbsX.toFixed(1)}`,
+      )
+      assert.ok(span < viewportWidth, `biu(n=${n}, vw=${viewportWidth}) 总宽应小于视口: ${span.toFixed(1)}`)
+    }
+  }
+
+  // 宽屏保持原始比例不收缩
+  const desktopSlot = danceSlot('biu', 0, 32, 1280)
+  const defaultSlot = danceSlot('biu', 0, 32)
+  assert.equal(desktopSlot.x, defaultSlot.x)
+  assert.equal(desktopSlot.y, defaultSlot.y)
+})
+
+test('dancerAnimationDelay 与 CSS dancer-pop 时长严格对齐，避免 transform 冲突', () => {
+  assert.equal(DANCER_POP_DURATION_MS, 520)
+
+  for (let i = 0; i < 15; i++) {
+    const raw = dancerAnimationDelay(i)
+    const match = raw.match(/^(\d+)ms,\s*(\d+)ms$/)
+    assert.ok(match, `animationDelay 格式异常: ${raw}`)
+    const popDelay = Number(match[1])
+    const bobDelay = Number(match[2])
+    assert.equal(bobDelay, popDelay + DANCER_POP_DURATION_MS)
+  }
+
+  const css = readFileSync(resolve(import.meta.dirname, './mascot-dance.css'), 'utf8')
+  assert.match(css, /dancer-pop\s+520ms\b/)
+  assert.match(css, /dancer-bob\s+1\.1s\s+ease-in-out\s+520ms\s+infinite/)
+  assert.match(
+    css,
+    /\.mascot-dance-stage\s+\.mascot-dancer\s*\{[^}]*translate:\s*var\(--dancer-x\)\s+var\(--dancer-y\)/s,
+  )
 })
