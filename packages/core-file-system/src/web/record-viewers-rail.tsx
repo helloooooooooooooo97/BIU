@@ -153,55 +153,86 @@ async function fetchPresenceViewers(
   return { ok: true, unsupported: false, viewers: matched }
 }
 
+const HEADER_AVATAR_PX = 20
+
 export const RecordViewersRail = memo(function RecordViewersRail({
   collectionPath,
   recordId,
   localOnly = false,
+  viewMode = false,
 }: {
   collectionPath?: string
   recordId: string
   localOnly?: boolean | null
+  /** true 表示集合/视图页挂载：若嵌套在记录详情内部（如页内嵌表）则自动让位给外层详情页。 */
+  viewMode?: boolean
 }) {
   const normalizedCollection = collectionPath ? normalizeCollectionPath(collectionPath) : ''
   const profile = useWorkspaceProfile()
   const mark = useRef<HTMLSpanElement>(null)
   const closeTimerRef = useRef<number | null>(null)
   const [host, setHost] = useState<HTMLElement | null>(null)
+  const [inHeader, setInHeader] = useState(false)
+  const [suppressed, setSuppressed] = useState(false)
   const [paneActive, setPaneActive] = useState(true)
   const [viewers, setViewers] = useState<RecordViewer[]>([])
   const [open, setOpen] = useState(false)
 
   // localOnly === null means workspace dataLocation is not hydrated yet (e.g. hard refresh);
   // wait until confirmed cloud (localOnly === false) before pulsing collaborative presence.
-  const enabled = Boolean(localOnly === false && normalizedCollection && recordId)
+  const enabled = Boolean(localOnly === false && normalizedCollection && recordId && !suppressed)
 
   useLayoutEffect(() => {
-    if (!enabled) {
+    if (localOnly !== false || !normalizedCollection || !recordId) {
       setHost(null)
+      setInHeader(false)
+      setSuppressed(false)
       setPaneActive(false)
       return
     }
-    const stage = mark.current?.closest('.fsdb-detail-stage')
-    const main = stage?.querySelector('.fsdb-detail-main')
-    const root =
-      (main instanceof HTMLElement
-        ? main.closest('.fsdb-right') ?? main.closest('.fsdb-right-body')
-        : null) ?? stage
-    const nextHost = root instanceof HTMLElement ? root : null
-    setHost((prev) => (prev === nextHost ? prev : nextHost))
+    const markEl = mark.current
+    // 页内嵌套表格（处在某条记录详情的 .fsdb-detail-stage 内）不抢占外层记录的在线状态
+    if (viewMode && markEl?.closest('.fsdb-detail-stage')) {
+      setSuppressed(true)
+      setHost(null)
+      setInHeader(false)
+      setPaneActive(false)
+      return
+    }
+    setSuppressed(false)
 
+    // 优先挂载到所在工作台分栏顶栏右上角（... 左侧），视图与详情共享同一位置且不遮挡正文
+    const leafEl = markEl?.closest('.inspector-split-leaf')
+    const headerSlot = leafEl?.querySelector('.inspector-pane-presence-slot')
+    if (headerSlot instanceof HTMLElement) {
+      setHost((prev) => (prev === headerSlot ? prev : headerSlot))
+      setInHeader(true)
+    } else {
+      const stage = markEl?.closest('.fsdb-detail-stage')
+      const main = stage?.querySelector('.fsdb-detail-main')
+      const root =
+        (main instanceof HTMLElement
+          ? main.closest('.fsdb-right') ?? main.closest('.fsdb-right-body')
+          : null) ??
+        stage ??
+        markEl?.closest('.fsdb-right')
+      const nextHost = root instanceof HTMLElement ? root : null
+      setHost((prev) => (prev === nextHost ? prev : nextHost))
+      setInHeader(false)
+    }
+
+    const paneEl = markEl?.closest('.inspector-stage-pane, .app-stage-pane')
     const syncPane = () => {
-      const target = (nextHost ?? (stage instanceof HTMLElement ? stage : null)) as HTMLElement | null
+      const target = (paneEl ?? markEl?.parentElement ?? null) as HTMLElement | null
       setPaneActive(isElementInActivePane(target))
     }
     syncPane()
 
-    const paneEl = nextHost?.closest('.inspector-stage-pane, .app-stage-pane')
     if (!paneEl || typeof MutationObserver === 'undefined') return
     const mo = new MutationObserver(syncPane)
     mo.observe(paneEl, { attributes: true, attributeFilter: ['class', 'aria-hidden', 'inert'] })
     return () => mo.disconnect()
-  }, [enabled, normalizedCollection, recordId])
+  }, [localOnly, normalizedCollection, recordId, viewMode])
 
   useEffect(() => {
     if (!enabled || !paneActive) {
@@ -314,10 +345,12 @@ export const RecordViewersRail = memo(function RecordViewersRail({
       })
   }, [profile.accountId, profile.avatar, profile.hydrated, profile.name, viewers])
 
-  if (!enabled) return null
+  if (localOnly !== false || !normalizedCollection || !recordId || suppressed) return null
 
   const visible = resolvedViewers.slice(0, MAX_RAIL_VIEWERS)
   const overflow = Math.max(0, resolvedViewers.length - MAX_RAIL_VIEWERS)
+  const avatarSlotPx = inHeader ? HEADER_AVATAR_PX : RAIL_SLOT_PX
+  const avatarSizePx = inHeader ? HEADER_AVATAR_PX : RAIL_HUMAN_PX
 
   const handleMouseEnter = () => {
     if (closeTimerRef.current !== null) {
@@ -335,66 +368,83 @@ export const RecordViewersRail = memo(function RecordViewersRail({
     }, 160)
   }
 
+  const panelNode = (
+    <div
+      className={`fsdb-viewers-panel${inHeader ? ' is-header-pop' : ''}`}
+      data-testid="record-viewers-panel"
+    >
+      <div className="fsdb-viewers-panel-head">
+        <span className="fsdb-viewers-panel-title">
+          <EyeIcon className="fsdb-viewers-panel-ico" aria-hidden />
+          <span>正在观看</span>
+        </span>
+        <span className="fsdb-viewers-panel-count">{resolvedViewers.length} 人</span>
+      </div>
+      <div className="fsdb-viewers-panel-list">
+        {resolvedViewers.map((viewer) => (
+          <div
+            key={viewer.accountId}
+            className="fsdb-viewers-panel-row"
+            data-testid={`record-viewer-item-${viewer.accountId}`}
+          >
+            <span className="fsdb-viewers-avatar-slot" style={{ width: RAIL_SLOT_PX, height: RAIL_SLOT_PX }}>
+              <ViewerAvatar avatar={viewer.avatar} seed={viewer.accountId} size={RAIL_HUMAN_PX} />
+              <span className="fsdb-viewers-dot" />
+            </span>
+            <span className="fsdb-viewers-panel-name">{viewer.name}</span>
+            {viewer.isSelf ? <span className="fsdb-viewers-self-badge">你</span> : null}
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+
+  const capsuleNode = (
+    <button
+      type="button"
+      data-testid="record-viewers-capsule"
+      title={`正在观看（${resolvedViewers.length} 人）`}
+      aria-label={`正在观看（${resolvedViewers.length} 人）`}
+      onClick={() => setOpen((prev) => (inHeader ? !prev : true))}
+      className={`fsdb-viewers-capsule${inHeader ? ' is-header-stack' : resolvedViewers.length === 1 ? ' is-single' : ''}`}
+    >
+      {visible.map((viewer) => (
+        <span
+          key={viewer.accountId}
+          data-testid={`record-viewer-avatar-${viewer.accountId}`}
+          className="fsdb-viewers-avatar-slot"
+          style={{ width: avatarSlotPx, height: avatarSlotPx }}
+          title={`${viewer.name} 正在观看`}
+        >
+          <ViewerAvatar avatar={viewer.avatar} seed={viewer.accountId} size={avatarSizePx} />
+          <span className="fsdb-viewers-dot" />
+        </span>
+      ))}
+      {overflow > 0 ? <span className="fsdb-viewers-overflow">+{overflow}</span> : null}
+    </button>
+  )
+
   const rail =
-    resolvedViewers.length > 0 ? (
+    paneActive && resolvedViewers.length > 0 ? (
       <aside
-        className="fsdb-viewers-host"
+        className={`fsdb-viewers-host${inHeader ? ' is-header' : ''}`}
         data-testid="record-viewers-rail"
         data-open={open ? 'true' : 'false'}
+        data-placement={inHeader ? 'header' : 'rail'}
         aria-label="正在观看的成员"
         data-biu-ignore
         onMouseEnter={handleMouseEnter}
         onMouseLeave={handleMouseLeave}
       >
-        {open ? (
-          <div className="fsdb-viewers-panel" data-testid="record-viewers-panel">
-            <div className="fsdb-viewers-panel-head">
-              <span className="fsdb-viewers-panel-title">
-                <EyeIcon className="fsdb-viewers-panel-ico" aria-hidden />
-                <span>正在观看</span>
-              </span>
-              <span className="fsdb-viewers-panel-count">{resolvedViewers.length} 人</span>
-            </div>
-            <div className="fsdb-viewers-panel-list">
-              {resolvedViewers.map((viewer) => (
-                <div
-                  key={viewer.accountId}
-                  className="fsdb-viewers-panel-row"
-                  data-testid={`record-viewer-item-${viewer.accountId}`}
-                >
-                  <span className="fsdb-viewers-avatar-slot" style={{ width: RAIL_SLOT_PX, height: RAIL_SLOT_PX }}>
-                    <ViewerAvatar avatar={viewer.avatar} seed={viewer.accountId} size={RAIL_HUMAN_PX} />
-                    <span className="fsdb-viewers-dot" />
-                  </span>
-                  <span className="fsdb-viewers-panel-name">{viewer.name}</span>
-                  {viewer.isSelf ? <span className="fsdb-viewers-self-badge">你</span> : null}
-                </div>
-              ))}
-            </div>
-          </div>
+        {inHeader ? (
+          <>
+            {capsuleNode}
+            {open ? panelNode : null}
+          </>
+        ) : open ? (
+          panelNode
         ) : (
-          <button
-            type="button"
-            data-testid="record-viewers-capsule"
-            title={`正在观看（${resolvedViewers.length} 人）`}
-            aria-label={`正在观看（${resolvedViewers.length} 人）`}
-            onClick={() => setOpen(true)}
-            className={`fsdb-viewers-capsule${resolvedViewers.length === 1 ? ' is-single' : ''}`}
-          >
-            {visible.map((viewer) => (
-              <span
-                key={viewer.accountId}
-                data-testid={`record-viewer-avatar-${viewer.accountId}`}
-                className="fsdb-viewers-avatar-slot"
-                style={{ width: RAIL_SLOT_PX, height: RAIL_SLOT_PX }}
-                title={`${viewer.name} 正在观看`}
-              >
-                <ViewerAvatar avatar={viewer.avatar} seed={viewer.accountId} size={RAIL_HUMAN_PX} />
-                <span className="fsdb-viewers-dot" />
-              </span>
-            ))}
-            {overflow > 0 ? <span className="fsdb-viewers-overflow">+{overflow}</span> : null}
-          </button>
+          capsuleNode
         )}
       </aside>
     ) : null

@@ -220,3 +220,72 @@ test('RecordViewersRail does not send leave-heartbeat POST after a 404 response'
   await new Promise((r) => setTimeout(r, 420))
   assert.equal(presenceCalls.length, 1)
 })
+
+test('RecordViewersRail portals into workbench top-right header slot for both views and details, and suppresses embedded viewMode inside detail stage', async () => {
+  window.localStorage.setItem('biu.account.token', 'tok-live')
+  window.sessionStorage.setItem('biu.workspaceId', 'ws-team-header')
+  writeWorkspaceProfile({ name: '97', avatar: '', accountId: 'acc-97', hydrated: true })
+
+  const now = Date.now()
+  const pulsedRecordIds: string[] = []
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    if (url.includes('/api/account/presence')) {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { recordId?: string; collection?: string }
+      if (body.recordId) pulsedRecordIds.push(body.recordId)
+      return new Response(
+        JSON.stringify({
+          presence: [
+            {
+              accountId: 'acc-97',
+              name: '97',
+              avatar: '',
+              collection: body.collection ?? '/pages',
+              recordId: body.recordId ?? 'view:v-pr',
+              seenAt: now,
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    return new Response(JSON.stringify({ workspaces: [] }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+
+  const view = render(
+    <section className="inspector-split-leaf">
+      <div className="app-side-bar-head">
+        <div className="inspector-pane-presence-slot" data-testid="header-presence-slot" />
+      </div>
+      <div className="inspector-stage-pane is-active">
+        <div className="fsdb-page">
+          <RecordViewersRail collectionPath="/pages" recordId="view:v-pr" localOnly={false} viewMode />
+        </div>
+      </div>
+      <div className="inspector-stage-pane" aria-hidden="true">
+        <div className="fsdb-detail-stage">
+          <RecordViewersRail collectionPath="/pages" recordId="view:embedded-ignore" localOnly={false} viewMode />
+        </div>
+      </div>
+    </section>,
+  )
+
+  await waitFor(() => {
+    const rail = view.getByTestId('record-viewers-rail')
+    assert.equal(rail.parentElement, view.getByTestId('header-presence-slot'))
+    assert.equal(rail.getAttribute('data-placement'), 'header')
+    assert.ok(view.getByTestId('record-viewers-capsule').classList.contains('is-header-stack'))
+  })
+  assert.deepEqual(pulsedRecordIds, ['view:v-pr'])
+
+  // Hovering keeps header stack visible and opens floating dropdown panel below
+  fireEvent.mouseEnter(view.getByTestId('record-viewers-rail'))
+  await waitFor(() => {
+    assert.ok(view.getByTestId('record-viewers-capsule'))
+    assert.ok(view.getByTestId('record-viewers-panel').classList.contains('is-header-pop'))
+  })
+})

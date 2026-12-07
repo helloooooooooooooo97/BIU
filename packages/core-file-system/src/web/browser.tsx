@@ -18,6 +18,7 @@ import { BrowserListChrome } from './browser-toolbar.tsx'
 import { publishDataSidebar, releaseDataSidebar, type DataSidebarLive } from './data-sidebar-host.ts'
 import { PLUGINS_COLLECTION_PATH, isShareableCollection } from './database-path.ts'
 import { ensureFsdbStyle } from './fsdb-style.ts'
+import { RecordViewersRail } from './record-viewers-rail.tsx'
 import { useBrowserTablePaint } from './table-ref-helpers.ts'
 import type { TableColumnSlice } from './table-window.ts'
 import { jumpTag } from './tag-catalog.ts'
@@ -289,6 +290,14 @@ export function CollectionBrowser(props: CollectionBrowserProps) {
       data-testid={embed ? 'inspector-database' : sheet ? 'fsdb-collect-sheet' : undefined}
     >
       {!s.nested ? <DataSidebarPublisher {...buildDataSidebarPublisherProps(props, s)} /> : null}
+      {!sheet && !s.detailCtrl.detailId ? (
+        <RecordViewersRail
+          collectionPath={collectionPath}
+          recordId={s.activeViewId ? `view:${s.activeViewId}` : '__collection__'}
+          localOnly={s.shellChrome.localData}
+          viewMode
+        />
+      ) : null}
       <div className="fsdb-right">
         {listHeader}
         <div className="fsdb-right-body">
