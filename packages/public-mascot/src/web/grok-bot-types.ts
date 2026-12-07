@@ -37,10 +37,8 @@ export const GROK_COLORS = [
 export type GrokShape = (typeof GROK_SHAPES)[number]
 export type GrokColor = (typeof GROK_COLORS)[number]
 
-/** 静止态可用的眼睛 morph 帧（避开过闭眼/睡眠帧，便于区分角色） */
-export const GROK_REST_EYES = [
-  0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24,
-] as const
+/** 精选居中、精神耐看的静止眼型帧（剔除闭眼、八字垂眉、皱眉生气、掉下巴与大小眼） */
+export const GROK_REST_EYES = [1, 2, 3, 10, 11, 19] as const
 
 export const GROK_EYE_FRAME_COUNT = 25
 
