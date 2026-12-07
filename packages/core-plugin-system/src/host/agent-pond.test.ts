@@ -87,7 +87,10 @@ function createPagesCollection() {
   }
 }
 
-function createAgentsCollection(sent: Array<{ sessionId: string; text: string; wait: unknown }>) {
+function createAgentsCollection(
+  sent: Array<{ sessionId: string; text: string; wait: unknown }>,
+  cancelled: Array<{ sessionId: string; reason?: string }> = [],
+) {
   let seq = 0
   const rows: Array<Record<string, unknown>> = [
     {
@@ -154,7 +157,21 @@ function createAgentsCollection(sent: Array<{ sessionId: string; text: string; w
               status: rec?.busy ? 'running' : 'idle',
               inboxPending: 0,
               lastTool: rec?.lastTool ?? null,
+              usage: rec?.usage ?? { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
             }
+          },
+        },
+        {
+          id: 'cancel',
+          label: '停止',
+          for: 'agent' as const,
+          placement: [] as const,
+          run: async (id: string, _rec: Record<string, unknown>, args?: Record<string, unknown>) => {
+            const rec = rows.find((r) => r.id === id)
+            const wasBusy = Boolean(rec?.busy)
+            if (rec) rec.busy = false
+            cancelled.push({ sessionId: id, reason: typeof args?.reason === 'string' ? args.reason : undefined })
+            return { ok: true, sessionId: id, cancelled: true, wasBusy }
           },
         },
       ],
@@ -344,7 +361,8 @@ test('agent-pond packs cleanly, mounts inside StoreCapability sandbox, and execu
     const db = new DatabaseService(ctx)
     const pages = createPagesCollection()
     const sent: Array<{ sessionId: string; text: string; wait: unknown }> = []
-    const agents = createAgentsCollection(sent)
+    const cancelled: Array<{ sessionId: string; reason?: string }> = []
+    const agents = createAgentsCollection(sent, cancelled)
 
     db.register(pages.spec as never)
     db.register(tagsCollection(db.tags, () => [{ id: 'pages', path: '/pages', label: '页面' }]))
@@ -792,6 +810,109 @@ test('agent-pond packs cleanly, mounts inside StoreCapability sandbox, and execu
       activePagesAfterDelete.items.some((r) => r.id === clonedPond.id),
       false,
       'expected deleted island /pages page to be removed from active /pages',
+    )
+
+    // 17. 防重复派单 + 单人/满标自动 cancel 停止指令 + Token 金币统计 + 批量入篓/放生闭环
+    const targetPondNow = stateAfterDelete.config.ponds.find((p) => p.id === 'pond-req')!
+    // 将浮标上限回调为 2 方便测试满标自动停机
+    await callRoute(routes, 'POST /api/agent-pond/ponds', {
+      workspaceId: 'ws-pond',
+      body: { ...targetPondNow, maxPendingHooks: 2 },
+    })
+    await callRoute(routes, 'POST /api/agent-pond/ponds/:pondId/clear-hooked', {
+      workspaceId: 'ws-pond',
+      params: { pondId: 'pond-req' },
+    })
+
+    // 给首位钓手挂上真实 token 消耗数据，验证 state.pondStats 透出 tokensUsed
+    const reqAnglersNow = stateAfterDelete.pondStats['pond-req'].anglers
+    const ag0Row = agents.rows.find((r) => r.id === reqAnglersNow[0].agentId)
+    if (ag0Row) {
+      ag0Row.usage = { inputTokens: 8200, outputTokens: 1800, totalTokens: 10000 }
+    }
+    const stateWithTokens = (
+      await callRoute(routes, 'GET /api/agent-pond/state', { query: 'bootstrap=0', workspaceId: 'ws-pond' })
+    ).body as unknown as PondStatePayload
+    assert.equal(stateWithTokens.pondStats['pond-req'].anglers[0].tokensUsed, 10000)
+
+    // 17.1 单人正在运行时再次派单：严格拦截，不重复发 send！
+    const sentBeforeDup = sent.length
+    const firstCastRes = await callRoute(routes, 'POST /api/agent-pond/cast', {
+      workspaceId: 'ws-pond',
+      body: { pondId: 'pond-req', anglerId: reqAnglersNow[0].id },
+    })
+    assert.equal(firstCastRes.status, 200)
+    assert.equal(firstCastRes.body.ok, true)
+    assert.equal(sent.length, sentBeforeDup + 1)
+
+    const dupCastRes = await callRoute(routes, 'POST /api/agent-pond/cast', {
+      workspaceId: 'ws-pond',
+      body: { pondId: 'pond-req', anglerId: reqAnglersNow[0].id },
+    })
+    assert.equal(dupCastRes.status, 200)
+    assert.equal(dupCastRes.body.ok, false)
+    assert.equal(dupCastRes.body.alreadyRunning, true)
+    assert.equal(sent.length, sentBeforeDup + 1, 'expected duplicate cast on running angler NOT to send again')
+
+    // 17.2 单人手动停止：仅向该钓手发送 cancel 指令
+    const cancelledBeforeSingleStop = cancelled.length
+    const singleStopRes = await callRoute(routes, 'POST /api/agent-pond/ponds/:pondId/stop-fishing', {
+      workspaceId: 'ws-pond',
+      params: { pondId: 'pond-req' },
+      body: { anglerId: reqAnglersNow[0].id },
+    })
+    assert.equal(singleStopRes.status, 200)
+    assert.equal(cancelled.length, cancelledBeforeSingleStop + 1)
+    assert.equal(cancelled[cancelled.length - 1].sessionId, reqAnglersNow[0].agentId)
+
+    // 17.3 满标（2/2）自动向全岛所有绑定钓手下发 cancel 停止指令！
+    const cancelledBeforeFull = cancelled.length
+    const fishA = (await catchTool({
+      pondId: 'pond-req',
+      anglerId: reqAnglersNow[0].id,
+      agentId: reqAnglersNow[0].agentId,
+      title: '批量测试鱼获 A：支持批量提竿入篓',
+      summary: '高价值需求，测试满标自动停机与批量操作。',
+      species: '痛点鱼',
+      rarity: 'epic',
+      sourceTitle: '单测 A',
+    })) as { ok: boolean; path: string }
+    const fishB = (await catchTool({
+      pondId: 'pond-req',
+      anglerId: reqAnglersNow[1].id,
+      agentId: reqAnglersNow[1].agentId,
+      title: '批量测试鱼获 B：满标立刻向全岛发 cancel',
+      summary: '落入第 2 条达到上限 2/2，应自动向全岛 5 名钓手下发 cancel。',
+      species: '机会鱼',
+      rarity: 'rare',
+      sourceTitle: '单测 B',
+    })) as { ok: boolean; path: string }
+    assert.equal(fishA.ok, true)
+    assert.equal(fishB.ok, true)
+    const fullCancels = cancelled.slice(cancelledBeforeFull)
+    assert.ok(fullCancels.length >= 5, `expected full cap to cancel all 5 bound anglers, got ${fullCancels.length}`)
+
+    // 17.4 批量入篓 / 批量放生接口测试
+    const batchKeepRes = await callRoute(routes, 'POST /api/agent-pond/fish/batch-action', {
+      workspaceId: 'ws-pond',
+      body: { fishPaths: [fishA.path], action: 'keep' },
+    })
+    assert.equal(batchKeepRes.status, 200)
+    assert.equal(batchKeepRes.body.processed, 1)
+    assert.equal(
+      (batchKeepRes.body.state as PondStatePayload).fish.find((f) => f.path === fishA.path)?.state,
+      'kept',
+    )
+
+    const batchRelRes = await callRoute(routes, 'POST /api/agent-pond/fish/batch-action', {
+      workspaceId: 'ws-pond',
+      body: { fishPaths: [fishB.path], action: 'release', reasonTag: '太泛/无证据' },
+    })
+    assert.equal(batchRelRes.status, 200)
+    assert.equal(batchRelRes.body.processed, 1)
+    assert.equal(
+      (batchRelRes.body.state as PondStatePayload).fish.find((f) => f.path === fishB.path)?.state,
+      'released',
     )
   } finally {
     await rm(tempRoot, { recursive: true, force: true })

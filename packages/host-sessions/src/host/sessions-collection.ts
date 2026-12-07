@@ -72,6 +72,8 @@ type SessionsLike = {
   ) => Promise<{ text: string; steps?: unknown[] }>
   /** 从指定代理复制一份独立副本（可查看权限即可）。 */
   fork?: (id: string) => Promise<{ id: string; config?: { title?: string } | null }>
+  /** 立即中断指定代理正在执行的当前回合（abort 生成/工具调用，且不再自动续跑排队任务）。 */
+  cancel?: (id: string) => boolean | void | Promise<boolean | void>
 }
 
 export type UserTitleMessage = { text: string; ts: number }
@@ -169,6 +171,9 @@ function sessionProgress(record: SessionRecordLike, opts: { afterSeq?: number; t
   let openTurn = false
   let lastTool: { name: string; ok?: boolean } | null = null
   let assistantText = ''
+  let usageInputTokens = 0
+  let usageOutputTokens = 0
+  let usageTotalTokens = 0
   for (const event of record.events) {
     const inDelta = afterSeq == null || event.seq > afterSeq
     if (event.type === 'turn/start') {
@@ -191,7 +196,17 @@ function sessionProgress(record: SessionRecordLike, opts: { afterSeq?: number; t
       step = event.step
     } else if (event.type === 'tool/call' && inDelta) lastTool = { name: event.name }
     else if (event.type === 'tool/result' && inDelta) lastTool = { name: event.name, ok: event.ok }
-    else if (event.type === 'assistant/message' && event.text.trim() && inDelta) assistantText = event.text
+    else if (event.type === 'assistant/message') {
+      if (event.text.trim() && inDelta) assistantText = event.text
+      if (event.usage) {
+        const inTok = Number(event.usage.inputTokens) || 0
+        const outTok = Number(event.usage.outputTokens) || 0
+        const tot = Number(event.usage.totalTokens) || inTok + outTok
+        usageInputTokens += inTok
+        usageOutputTokens += outTok
+        usageTotalTokens += tot
+      }
+    }
   }
   if (assistantText.length > textLimit) assistantText = `${assistantText.slice(0, textLimit)}…`
   const newest = record.events.at(-1)
@@ -207,6 +222,11 @@ function sessionProgress(record: SessionRecordLike, opts: { afterSeq?: number; t
     newestSeq: newest?.seq ?? -1,
     updatedAt: newest?.ts ?? 0,
     inboxPending: opts.inboxPending ?? 0,
+    usage: {
+      inputTokens: usageInputTokens,
+      outputTokens: usageOutputTokens,
+      totalTokens: usageTotalTokens,
+    },
   }
 }
 
@@ -437,7 +457,7 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
       route: '/db-agents',
       title: '代理',
       inspector: true,
-      blurb: '这张表的每一行是一个代理（agent）。一个代理 = 一个 session，id 就是代理 id。用户说「再开一个 agent / 叫另一个代理去做」= 在本表 db_create 新建一行（caps.create 为真时），或直接给已有代理发消息（action=send），不要去建插件。你自己也是其中一个代理。列表 db_list /agents。改标题/emoji/标签/模型/服务商/系统提示/模式/额外工具/自动压缩输入 token/项目路径：db_update /agents/<id>。聊天记录不在这张表，不能用 db_update 写对话。删除 db_delete 进回收站（记录还在）；彻底删除用 purge=true 或 db_action /trash/agents::<id> action=delete。本表动作（db_action path=/agents/<代理id> action=…）：fork=从这个代理复制一份独立副本（可查看权限即可）；send=直接给另一个代理发消息并驱动它回复（仅代理创建者本人可用；必填 args.text；可选 args.wait 默认 true 等待它回复，false 异步入队后再用 progress 查进度）；inspect=看这个代理的配置和最近几句对话（可选 args.limit）；query=在这一行代理的时间线里查事件（args.query 匹配类型或摘要，可再传 args.type；不传 query 返回最近若干条）；progress=看它当前回合忙不忙、在用什么工具、刚说了什么（轮询时把上次返回的 newestSeq 当作 afterSeq）；status=看它上下文 token 用了多少；compact=压缩它的旧上下文（第一次不传 text 会返回该怎么写摘要，第二次把摘要放进 args.text）；clear=丢掉摘要、硬切压缩点；retrieve=按关键词找回被压缩的旧内容（必填 args.query）；rename=根据用户发给这个代理的最近 100 条消息（带时间戳）给这个 agent 起准确名字。',
+      blurb: '这张表的每一行是一个代理（agent）。一个代理 = 一个 session，id 就是代理 id。用户说「再开一个 agent / 叫另一个代理去做」= 在本表 db_create 新建一行（caps.create 为真时），或直接给已有代理发消息（action=send），不要去建插件。你自己也是其中一个代理。列表 db_list /agents。改标题/emoji/标签/模型/服务商/系统提示/模式/额外工具/自动压缩输入 token/项目路径：db_update /agents/<id>。聊天记录不在这张表，不能用 db_update 写对话。删除 db_delete 进回收站（记录还在）；彻底删除用 purge=true 或 db_action /trash/agents::<id> action=delete。本表动作（db_action path=/agents/<代理id> action=…）：fork=从这个代理复制一份独立副本（可查看权限即可）；send=直接给另一个代理发消息并驱动它回复（仅代理创建者本人可用；必填 args.text；可选 args.wait 默认 true 等待它回复，false 异步入队后再用 progress 查进度）；cancel=立即中断这个代理正在执行的当前回合（仅代理创建者本人可用，用于满标或任务完成后及时停机止损）；inspect=看这个代理的配置和最近几句对话（可选 args.limit）；query=在这一行代理的时间线里查事件（args.query 匹配类型或摘要，可再传 args.type；不传 query 返回最近若干条）；progress=看它当前回合忙不忙、在用什么工具、刚说了什么以及累计 token 消耗（轮询时把上次返回的 newestSeq 当作 afterSeq）；status=看它上下文 token 用了多少；compact=压缩它的旧上下文（第一次不传 text 会返回该怎么写摘要，第二次把摘要放进 args.text）；clear=丢掉摘要、硬切压缩点；retrieve=按关键词找回被压缩的旧内容（必填 args.query）；rename=根据用户发给这个代理的最近 100 条消息（带时间戳）给这个 agent 起准确名字。',
       order: 18,
       icon: 'cursor',
     },
@@ -739,6 +759,27 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
             text: replyText,
             steps: Array.isArray(turn?.steps) ? turn.steps.length : 0,
           }
+        },
+      },
+      {
+        id: 'cancel',
+        requiredAction: 'resource:manage-permissions',
+        label: '停止',
+        for: 'agent',
+        placement: [],
+        description:
+          '立即中断该代理正在执行的当前回合（abort 当前生成与工具调用，且不再自动续跑排队任务）。',
+        parameters: {
+          type: 'object',
+          properties: {
+            reason: { type: 'string', description: '可选：中断原因说明' },
+          },
+        },
+        run: async (id) => {
+          if (!sessions.cancel) throw new Error('session cancel unavailable')
+          await sessions.require?.(id)
+          const wasBusy = Boolean(await sessions.cancel(id))
+          return { ok: true, sessionId: id, cancelled: true, wasBusy }
         },
       },
       {

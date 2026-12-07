@@ -15,11 +15,12 @@ import {
   useState,
 } from 'react'
 import * as THREE from 'three'
-import type {
-  FishRecordView,
-  PondConfig,
-  PondMapPos,
-  PondRuntimeStats,
+import {
+  formatTokenCoins,
+  type FishRecordView,
+  type PondConfig,
+  type PondMapPos,
+  type PondRuntimeStats,
 } from '../shared/types.ts'
 import {
   BIU_TOWN_DISTRICTS,
@@ -512,6 +513,9 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         phase: PondRuntimeStats['anglers'][number]['phase']
         actionLabel: string
         hookedCount: number
+        tokensUsed: number
+        inputTokens: number
+        outputTokens: number
         note?: string
         isLegendary: boolean
       }> = []
@@ -529,6 +533,9 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
             phase: a.phase,
             actionLabel: a.actionLabel || '待命中',
             hookedCount: a.hookedCount ?? 0,
+            tokensUsed: a.tokensUsed ?? 0,
+            inputTokens: a.inputTokens ?? 0,
+            outputTokens: a.outputTokens ?? 0,
             note: a.note,
             isLegendary: a.phase === 'biting' && a.targetFishRarity === 'legendary',
           })
@@ -983,7 +990,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       const onPointerUp = (e: PointerEvent) => {
         if (!dragState.active || e.pointerId !== dragState.pointerId) return
         const wasClick =
-          dragState.movedDist <= 6 && dragState.mode === 'orbit' && e.button === 0
+          dragState.movedDist <= 5 && dragState.mode === 'orbit' && e.button === 0
         dragState.active = false
         try {
           canvas.releasePointerCapture(e.pointerId)
@@ -2045,6 +2052,11 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
                       : b.phase === 'needs_setup'
                         ? '待立题'
                         : '待命中')
+            const coinText = formatTokenCoins(b.tokensUsed)
+            const tokenDetail =
+              b.tokensUsed > 0
+                ? ` · 已消耗 🪙 ${coinText} 金币（${b.tokensUsed.toLocaleString()} tokens：入 ${b.inputTokens.toLocaleString()} / 出 ${b.outputTokens.toLocaleString()}）`
+                : ''
             return (
               <button
                 key={b.key}
@@ -2063,7 +2075,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
                     name: b.name,
                   })
                 }
-                title={`${b.name} · ${phaseLabel}${b.note ? `（${b.note}）` : ''} — 点击查看 Agent 会话`}
+                title={`${b.name} · ${phaseLabel}${b.note ? `（${b.note}）` : ''}${tokenDetail} — 点击在右侧筛选该钓手鱼获`}
               >
                 <span className="ap3-angler-badge-dot" style={{ background: b.color }} />
                 <span className="ap3-angler-badge-name">{b.name}</span>
@@ -2071,6 +2083,11 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
                   {phaseIcon} {phaseLabel}
                   {b.hookedCount > 0 ? `(${b.hookedCount})` : ''}
                 </span>
+                {coinText && (
+                  <span className="ap3-angler-badge-coin" aria-label={`消耗 ${coinText} 金币`}>
+                    🪙{coinText}
+                  </span>
+                )}
               </button>
             )
           })}

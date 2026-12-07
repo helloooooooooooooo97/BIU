@@ -252,8 +252,8 @@ function createSharedAnglerAssets(): SharedAnglerAssets {
 
   const sparkle = new THREE.OctahedronGeometry(0.068, 0)
 
-  // 4. 射线拾取透明球
-  const hitSphere = new THREE.SphereGeometry(0.84, 10, 8)
+  // 4. 射线拾取透明球（略微收敛半径，避免旋转海岛时误触钓手）
+  const hitSphere = new THREE.SphereGeometry(0.68, 10, 8)
 
   const geos = {
     rodGrip,

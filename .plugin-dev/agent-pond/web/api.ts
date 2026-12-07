@@ -61,9 +61,14 @@ export async function clearHookedFishApi(pondId: string): Promise<{ cleared: num
   return readJson(res)
 }
 
-export async function stopFishingApi(pondId: string): Promise<{ ok: boolean; message: string; state: PondStatePayload }> {
+export async function stopFishingApi(
+  pondId: string,
+  anglerId?: string,
+): Promise<{ ok: boolean; cancelledCount?: number; message: string; state: PondStatePayload }> {
   const res = await fetch(`/api/agent-pond/ponds/${encodeURIComponent(pondId)}/stop-fishing`, {
     method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(anglerId ? { anglerId } : {}),
   })
   return readJson(res)
 }
@@ -140,7 +145,9 @@ export async function castLineApi(payload: {
   ok: boolean
   blockedByCap?: boolean
   needsSetup?: boolean
+  alreadyRunning?: boolean
   sessionId?: string
+  dispatchedCount?: number
   message: string
   state: PondStatePayload
 }> {
@@ -169,6 +176,26 @@ export async function actOnFishApi(payload: {
   state: PondStatePayload
 }> {
   const res = await fetch('/api/agent-pond/fish/action', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  return readJson(res)
+}
+
+export async function batchActOnFishApi(payload: {
+  fishPaths: string[]
+  action: 'keep' | 'release'
+  reasonTag?: string
+  note?: string
+}): Promise<{
+  ok: boolean
+  action: 'keep' | 'release'
+  processed: number
+  message: string
+  state: PondStatePayload
+}> {
+  const res = await fetch('/api/agent-pond/fish/batch-action', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),

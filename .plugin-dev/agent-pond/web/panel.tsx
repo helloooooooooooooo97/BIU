@@ -8,6 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   FISH_STATE_LABEL,
   formatDecorUnlockHint,
+  formatTokenCoins,
   getMaxAnglersForPond,
   ISLAND_DECOR_CATALOG,
   ISLAND_DECOR_SLOT_IDS,
@@ -16,6 +17,7 @@ import {
   RELEASE_REASON_TAGS,
   SOURCE_KIND_META,
   type AnglerLivePhase,
+  type FishRarity,
   type FishRecordView,
   type IslandDecorCategory,
   type PondConfig,
@@ -27,9 +29,9 @@ import {
   actOnFishApi,
   addBaitApi,
   applyStarterPresetApi,
+  batchActOnFishApi,
   castLineApi,
   clearHookedFishApi,
-  clonePondApi,
   deletePondApi,
   fetchPondState,
   managePondAnglerApi,
@@ -112,8 +114,16 @@ export function AgentPondPanel() {
   const [selectedFishPath, setSelectedFishPath] = useState<string | null>(null)
   const [releasingPath, setReleasingPath] = useState<string | null>(null)
   const [anglerFilterId, setAnglerFilterId] = useState<string | null>(null)
+  const [rarityFilter, setRarityFilter] = useState<FishRarity | 'all'>('all')
+  const [batchSelectedPaths, setBatchSelectedPaths] = useState<Set<string>>(() => new Set())
+  const [batchReleasing, setBatchReleasing] = useState(false)
+  const [confirmKey, setConfirmKey] = useState<string | null>(null)
 
-  const [pondModal, setPondModal] = useState<{ mode: 'create' | 'edit'; mapPos?: PondMapPos | null } | null>(null)
+  const [pondModal, setPondModal] = useState<{
+    mode: 'create' | 'edit'
+    mapPos?: PondMapPos | null
+    cloneSourceId?: string | null
+  } | null>(null)
   const [actionModal, setActionModal] = useState<{ mode: 'dig_deeper' | 'feed_to_pond'; fish: FishRecordView } | null>(null)
 
   const [quickProject, setQuickProject] = useState('')
@@ -136,6 +146,22 @@ export function AgentPondPanel() {
   const [cheerCounts, setCheerCounts] = useState<Record<string, number>>({})
   const travelTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const confirmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const runWithConfirm = useCallback((key: string, fn: () => void | Promise<void>) => {
+    if (confirmKey === key) {
+      if (confirmTimerRef.current) clearTimeout(confirmTimerRef.current)
+      setConfirmKey(null)
+      void fn()
+      return
+    }
+    audioRef.current?.play('ui_click')
+    setConfirmKey(key)
+    if (confirmTimerRef.current) clearTimeout(confirmTimerRef.current)
+    confirmTimerRef.current = setTimeout(() => {
+      setConfirmKey((prev) => (prev === key ? null : prev))
+    }, 3000)
+  }, [confirmKey])
 
   const rootRef = useRef<HTMLDivElement | null>(null)
   const worldRef = useRef<Atoll3DViewHandle | null>(null)
@@ -334,12 +360,21 @@ export function AgentPondPanel() {
 
   useEffect(() => {
     setAnglerFilterId(null)
+    setRarityFilter('all')
+    setBatchSelectedPaths(new Set())
+    setBatchReleasing(false)
+    setConfirmKey(null)
     if (!activePond) return
     setQuickProject(activePond.subject.projectName)
     setQuickProjectPath(activePond.subject.projectPath)
     setQuickTopic(activePond.subject.topic)
     setQuickUsers(activePond.subject.targetUsers)
   }, [activePond?.id, activePond?.subject.projectName, activePond?.subject.topic])
+
+  useEffect(() => {
+    setBatchSelectedPaths(new Set())
+    setBatchReleasing(false)
+  }, [fishTab])
 
   const pondFish = useMemo(() => {
     if (!state || !activePond) return []
@@ -364,7 +399,7 @@ export function AgentPondPanel() {
     () => (anglerFilterId ? activeAnglers.find((a) => a.id === anglerFilterId) ?? null : null),
     [anglerFilterId, activeAnglers],
   )
-  const activeList = useMemo(() => {
+  const anglerFilteredList = useMemo(() => {
     if (!activeFilterAngler) return rawActiveList
     return rawActiveList.filter(
       (f) =>
@@ -372,6 +407,15 @@ export function AgentPondPanel() {
         (Boolean(activeFilterAngler.agentId) && f.agentId === activeFilterAngler.agentId),
     )
   }, [rawActiveList, activeFilterAngler])
+  const rarityCounts = useMemo(() => {
+    const counts: Record<FishRarity, number> = { legendary: 0, epic: 0, rare: 0, common: 0 }
+    for (const f of anglerFilteredList) counts[f.rarity] += 1
+    return counts
+  }, [anglerFilteredList])
+  const activeList = useMemo(() => {
+    if (rarityFilter === 'all') return anglerFilteredList
+    return anglerFilteredList.filter((f) => f.rarity === rarityFilter)
+  }, [anglerFilteredList, rarityFilter])
   const pondBaits = useMemo(() => {
     if (!state || !activePond) return []
     return state.config.baits.filter((b) => !b.pondId || b.pondId === activePond.id)
@@ -465,14 +509,18 @@ export function AgentPondPanel() {
   }
 
   const handleCast = async (customPrompt?: string, baitId?: string | null) => {
-    if (!activePond) return
+    if (!activePond || busyKey === 'cast') return
     setBusyKey('cast')
-    audioRef.current?.play('cast')
-    worldRef.current?.triggerSplash(activePond.id, false)
     try {
       const res = await castLineApi({ pondId: activePond.id, baitId, customPrompt, manual: true })
       setState(res.state)
       syncHookedCountsAndNotifyBite(res.state, false)
+      if (res.ok) {
+        audioRef.current?.play('cast')
+        worldRef.current?.triggerSplash(activePond.id, false)
+      } else {
+        audioRef.current?.play('ui_click')
+      }
       showToast(res.message)
       if (res.needsSetup) setDrawerOpen(true)
     } catch (err) {
@@ -482,12 +530,14 @@ export function AgentPondPanel() {
     }
   }
 
-  const handleStopFishing = async () => {
+  const handleStopFishing = async (anglerId?: string) => {
     if (!activePond) return
-    setBusyKey('cast')
+    const key = anglerId ? `stop:${anglerId}` : 'cast'
+    if (busyKey === key) return
+    setBusyKey(key)
     audioRef.current?.play('ui_click')
     try {
-      const res = await stopFishingApi(activePond.id)
+      const res = await stopFishingApi(activePond.id, anglerId)
       setState(res.state)
       showToast(res.message)
     } catch (err) {
@@ -571,22 +621,41 @@ export function AgentPondPanel() {
     }
   }
 
-  const handleClonePond = async (sourcePondId: string) => {
-    setBusyKey('clone-pond')
+  const handleBatchKeep = async () => {
+    const paths = activeList.filter((f) => f.state === 'hooked' && batchSelectedPaths.has(f.path)).map((f) => f.path)
+    if (paths.length === 0) return
+    setBusyKey('batch:keep')
+    audioRef.current?.play('keep')
+    if (activePond) worldRef.current?.triggerSplash(activePond.id, false)
     try {
-      const res = await clonePondApi(sourcePondId)
+      const res = await batchActOnFishApi({ fishPaths: paths, action: 'keep' })
       setState(res.state)
       syncHookedCountsAndNotifyBite(res.state, false)
-      setActivePondId(res.pond.id)
-      setDrawerOpen(true)
-      audioRef.current?.play('dig_pond')
-      showToast(res.message || `📋 已拷贝出新池塘「${res.pond.name}」！`)
-      setTimeout(() => {
-        flyToPond(res.pond.id)
-        worldRef.current?.triggerSplash(res.pond.id, true)
-      }, 150)
+      setBatchSelectedPaths(new Set())
+      setBatchReleasing(false)
+      showToast(res.message)
     } catch (err) {
-      showToast(`拷贝池塘失败：${String(err)}`)
+      showToast(String(err), 'error')
+    } finally {
+      setBusyKey(null)
+    }
+  }
+
+  const handleBatchRelease = async (reasonTag: string) => {
+    const paths = activeList.filter((f) => f.state === 'hooked' && batchSelectedPaths.has(f.path)).map((f) => f.path)
+    if (paths.length === 0) return
+    setBusyKey('batch:release')
+    audioRef.current?.play('release')
+    if (activePond) worldRef.current?.triggerSplash(activePond.id, false)
+    try {
+      const res = await batchActOnFishApi({ fishPaths: paths, action: 'release', reasonTag })
+      setState(res.state)
+      syncHookedCountsAndNotifyBite(res.state, false)
+      setBatchSelectedPaths(new Set())
+      setBatchReleasing(false)
+      showToast(res.message)
+    } catch (err) {
+      showToast(String(err), 'error')
     } finally {
       setBusyKey(null)
     }
@@ -857,13 +926,22 @@ export function AgentPondPanel() {
 
   const handleCastForAngler = async (anglerId: string) => {
     if (!activePond) return
+    const targetAngler = activeAnglers.find((a) => a.id === anglerId)
+    if (targetAngler?.busy) {
+      showToast(`钓手「${targetAngler.name}」已在垂钓中，如需中断请点 ⏹ 停止`)
+      return
+    }
     setBusyKey(`cast:${anglerId}`)
-    audioRef.current?.play('cast')
-    worldRef.current?.triggerSplash(activePond.id, false)
     try {
       const res = await castLineApi({ pondId: activePond.id, anglerId, manual: true })
       setState(res.state)
       syncHookedCountsAndNotifyBite(res.state, false)
+      if (res.ok) {
+        audioRef.current?.play('cast')
+        worldRef.current?.triggerSplash(activePond.id, false)
+      } else {
+        audioRef.current?.play('ui_click')
+      }
       showToast(res.message)
     } catch (err) {
       showToast(String(err), 'error')
@@ -876,14 +954,15 @@ export function AgentPondPanel() {
     (info: AnglerPickInfo) => {
       audioRef.current?.play('ui_click')
       setActivePondId(info.pondId)
-      if (info.agentId) {
-        openAgentSession(info.agentId)
-        showToast(`正在打开钓手「${info.name}」的实时会话`)
-      } else {
-        setDrawerOpen(true)
-        worldRef.current?.flyToPond(info.pondId, true)
-        showToast(`已选中钓手「${info.name}」，点击抛竿即可唤醒专属 Agent`)
-      }
+      setDrawerOpen(true)
+      setFishTab('hooked')
+      setAnglerFilterId(info.anglerId)
+      worldRef.current?.flyToPond(info.pondId, false)
+      showToast(
+        info.agentId
+          ? `已定位钓手「${info.name}」的鱼获，点右侧 ↗ 可进入实时会话`
+          : `已选中钓手「${info.name}」，点击 🎣 抛竿即可唤醒专属 Agent`,
+      )
     },
     [showToast],
   )
@@ -925,6 +1004,21 @@ export function AgentPondPanel() {
   const isActiveFull = Boolean(
     activePond && (activeStats?.isFull || activeHookedCount >= activePond.maxPendingHooks),
   )
+  const busyAnglerCount = useMemo(
+    () => activeAnglers.filter((a) => a.busy).length,
+    [activeAnglers],
+  )
+  const isFishingActive = Boolean(activeStats?.autoFishing || busyAnglerCount > 0)
+  const selectableHookedPaths = useMemo(
+    () => activeList.filter((f) => f.state === 'hooked').map((f) => f.path),
+    [activeList],
+  )
+  const selectedBatchCount = useMemo(
+    () => selectableHookedPaths.filter((p) => batchSelectedPaths.has(p)).length,
+    [selectableHookedPaths, batchSelectedPaths],
+  )
+  const allVisibleSelected =
+    selectableHookedPaths.length > 0 && selectedBatchCount === selectableHookedPaths.length
 
   return (
     <div ref={rootRef} className="ap3-root">
@@ -1092,11 +1186,11 @@ export function AgentPondPanel() {
           {isFishingScene && activePond && (
             <button
               type="button"
-              className={`ap3-cta-pill${needsSetup ? ' is-amber' : isActiveFull ? ' is-warn' : activeStats?.autoFishing ? ' is-autofish' : ''}`}
+              className={`ap3-cta-pill${needsSetup ? ' is-amber' : isActiveFull ? ' is-warn' : isFishingActive ? ' is-stop' : ''}`}
               disabled={busyKey === 'cast'}
               title={
-                activeStats?.autoFishing
-                  ? '未钓满将自动续钓，点击暂停'
+                isFishingActive && !isActiveFull
+                  ? `当前 ${busyAnglerCount}/${activeAnglers.length} 名钓手运行中，点击立即停止全岛垂钓`
                   : needsSetup
                     ? '先设定目标项目与主题'
                     : isActiveFull
@@ -1112,7 +1206,7 @@ export function AgentPondPanel() {
                   setDrawerOpen(true)
                   setFishTab('hooked')
                   showToast('浮标已满，请先将待提竿鱼「留进鱼篓」或「放生」后再继续抛竿')
-                } else if (activeStats?.autoFishing) {
+                } else if (isFishingActive) {
                   void handleStopFishing()
                 } else {
                   void handleCast()
@@ -1125,8 +1219,8 @@ export function AgentPondPanel() {
                   ? '🧭 立题'
                   : isActiveFull
                     ? `🛟 已满 ${activeHookedCount}/${activePond.maxPendingHooks}`
-                    : activeStats?.autoFishing
-                      ? '⏸ 续钓中'
+                    : isFishingActive
+                      ? `⏹ 停止 (${busyAnglerCount}/${activeAnglers.length})`
                       : '🎣 抛竿'}
             </button>
           )}
@@ -1151,10 +1245,10 @@ export function AgentPondPanel() {
                 setDecorateMode(false)
                 setDrawerOpen((v) => !v)
               }}
-              title={drawerOpen ? '收起收菜抽屉' : '打开收菜抽屉'}
+              title={drawerOpen ? '收起鱼获面板' : '打开鱼获面板'}
             >
-              <span>📋</span>
-              <span className="ap3-hide-narrow">{drawerOpen ? '收起' : '收菜'}</span>
+              <span>🐟</span>
+              <span className="ap3-hide-narrow">{drawerOpen ? '收起' : '鱼获'}</span>
             </button>
           )}
         </div>
@@ -1214,12 +1308,12 @@ export function AgentPondPanel() {
               </button>
               <button
                 type="button"
-                className="ap3-mini-pill"
+                className={`ap3-mini-pill${confirmKey === 'clear-decor' ? ' is-confirming' : ''}`}
                 disabled={(activePond.decorations?.length ?? 0) === 0 || busyKey !== null}
-                onClick={() => void handleClearAllDecor()}
-                title="清空本岛全部已摆装饰，恢复白手起家空沙滩"
+                onClick={() => runWithConfirm('clear-decor', handleClearAllDecor)}
+                title="清空本岛全部已摆装饰，恢复白手起家空沙滩（需再次点击确认）"
               >
-                🧹 清空本岛
+                {confirmKey === 'clear-decor' ? '确认清空？' : '🧹 清空本岛'}
               </button>
               <button
                 type="button"
@@ -1414,16 +1508,18 @@ export function AgentPondPanel() {
               <button
                 type="button"
                 className="ap3-mini-pill"
-                disabled={busyKey === 'clone-pond'}
-                onClick={() => void handleClonePond(activePond.id)}
-                title="一键按当前池塘的配置（主题、水源、浮标上限与钓手编队）拷贝出新池塘"
+                onClick={() => {
+                  audioRef.current?.play('ui_click')
+                  setPondModal({ mode: 'create', cloneSourceId: activePond.id })
+                }}
+                title="基于当前池塘的配置（主题、水源、浮标上限与钓手编队）打开预填拷贝弹窗"
               >
-                {busyKey === 'clone-pond' ? '拷贝中…' : '拷贝'}
+                拷贝
               </button>
               <button type="button" className="ap3-mini-pill" onClick={() => setPondModal({ mode: 'edit' })}>
                 设置
               </button>
-              <button type="button" className="ap3-icon-btn" onClick={() => setDrawerOpen(false)} title="收起抽屉">
+              <button type="button" className="ap3-icon-btn" onClick={() => setDrawerOpen(false)} title="收起鱼获面板">
                 ✕
               </button>
             </div>
@@ -1442,17 +1538,12 @@ export function AgentPondPanel() {
               <span>拦截杂鱼</span>
               <strong>{activePond.noiseBlockedCount}</strong>
             </div>
-            <button
-              type="button"
-              className="ap3-angler-chip"
-              onClick={() => {
-                if (activePond.angler.agentId) openAgentSession(activePond.angler.agentId)
-                else setPondModal({ mode: 'edit' })
-              }}
-            >
-              <span>{activePond.angler.name}</span>
-              <strong>{activeStats?.anglerBusy ? '垂钓中 ↗' : '会话 ↗'}</strong>
-            </button>
+            <div className={`ap3-metric-run${busyAnglerCount > 0 ? ' is-running' : ''}`}>
+              <span>运行中</span>
+              <strong>
+                {busyAnglerCount}/{activeAnglers.length}
+              </strong>
+            </div>
           </div>
 
           <div className="ap3-drawer-scroll">
@@ -1512,6 +1603,8 @@ export function AgentPondPanel() {
                   const liveActionText =
                     ag.actionLabel ||
                     (ag.phase === 'biting' && ag.targetFishRarity === 'legendary' ? '鱼王咬钩!' : meta.label)
+                  const coinText = formatTokenCoins(ag.tokensUsed)
+                  const rmConfirmKey = `rm-angler:${ag.id}`
                   return (
                     <div
                       key={ag.id}
@@ -1540,25 +1633,45 @@ export function AgentPondPanel() {
                               🐟 {ag.hookedCount}
                             </span>
                           )}
+                          {coinText && (
+                            <span
+                              className="ap3-roster-coin"
+                              title={`已消耗 🪙 ${coinText} 金币（约 ${(ag.tokensUsed ?? 0).toLocaleString()} tokens：入 ${(ag.inputTokens ?? 0).toLocaleString()} / 出 ${(ag.outputTokens ?? 0).toLocaleString()}）`}
+                            >
+                              🪙 {coinText}
+                            </span>
+                          )}
                         </div>
                         {ag.note && <small>{ag.note}</small>}
                       </div>
                       <div className="ap3-roster-ops" onClick={(e) => e.stopPropagation()}>
-                        <button
-                          type="button"
-                          className="ap3-tiny-btn"
-                          disabled={needsSetup || Boolean(activeStats?.isFull) || busyKey === `cast:${ag.id}`}
-                          onClick={() => void handleCastForAngler(ag.id)}
-                          title="让这名钓手抛竿"
-                        >
-                          🎣
-                        </button>
+                        {ag.busy ? (
+                          <button
+                            type="button"
+                            className="ap3-tiny-btn is-stop"
+                            disabled={busyKey === `stop:${ag.id}`}
+                            onClick={() => void handleStopFishing(ag.id)}
+                            title="立即向该钓手发送停止指令，中断当前回合"
+                          >
+                            ⏹
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="ap3-tiny-btn"
+                            disabled={needsSetup || Boolean(activeStats?.isFull) || busyKey === `cast:${ag.id}`}
+                            onClick={() => void handleCastForAngler(ag.id)}
+                            title="让这名钓手抛竿"
+                          >
+                            🎣
+                          </button>
+                        )}
                         {ag.agentId && (
                           <button
                             type="button"
                             className="ap3-tiny-btn"
                             onClick={() => openAgentSession(ag.agentId)}
-                            title="打开该钓手 Agent 会话"
+                            title="打开该钓手 Agent 实时会话"
                           >
                             ↗
                           </button>
@@ -1566,12 +1679,12 @@ export function AgentPondPanel() {
                         {activeAnglers.length > 1 && (
                           <button
                             type="button"
-                            className="ap3-tiny-btn is-rm"
+                            className={`ap3-tiny-btn is-rm${confirmKey === rmConfirmKey ? ' is-confirming' : ''}`}
                             disabled={busyKey === `angler:rm:${ag.id}`}
-                            onClick={() => void handleRemoveAngler(ag.id)}
-                            title="撤回这名钓手"
+                            onClick={() => runWithConfirm(rmConfirmKey, () => handleRemoveAngler(ag.id))}
+                            title="撤回这名钓手（需再次点击确认）"
                           >
-                            ✕
+                            {confirmKey === rmConfirmKey ? '确认?' : '✕'}
                           </button>
                         )}
                       </div>
@@ -1656,11 +1769,107 @@ export function AgentPondPanel() {
                 已放生 <span>{releasedFish.length}</span>
               </button>
               {fishTab === 'hooked' && hookedFish.length > 0 && (
-                <button type="button" className="ap3-link-btn" style={{ marginLeft: 'auto' }} onClick={() => void handleClearHooked()}>
-                  清空
+                <button
+                  type="button"
+                  className={`ap3-link-btn${confirmKey === 'clear-hooked' ? ' is-confirming' : ''}`}
+                  style={{ marginLeft: 'auto' }}
+                  disabled={busyKey === 'clear-hooked'}
+                  onClick={() => runWithConfirm('clear-hooked', handleClearHooked)}
+                  title="归档清空本池全部待提竿鱼（需再次点击确认）"
+                >
+                  {confirmKey === 'clear-hooked' ? '确认清空？' : '清空'}
                 </button>
               )}
             </div>
+
+            {anglerFilteredList.length > 0 && (
+              <div className="ap3-rarity-bar" role="group" aria-label="按稀有度筛选">
+                <button
+                  type="button"
+                  className={`ap3-rarity-chip${rarityFilter === 'all' ? ' is-active' : ''}`}
+                  onClick={() => setRarityFilter('all')}
+                >
+                  全部 {anglerFilteredList.length}
+                </button>
+                {(['legendary', 'epic', 'rare', 'common'] as FishRarity[]).map((rk) => {
+                  const cnt = rarityCounts[rk]
+                  if (cnt === 0 && rarityFilter !== rk) return null
+                  const rm = RARITY_META[rk]
+                  return (
+                    <button
+                      key={rk}
+                      type="button"
+                      className={`ap3-rarity-chip${rarityFilter === rk ? ' is-active' : ''}`}
+                      style={rarityFilter === rk ? { borderColor: rm.color, color: rm.color } : undefined}
+                      onClick={() => setRarityFilter((prev) => (prev === rk ? 'all' : rk))}
+                    >
+                      {rm.label} {cnt}
+                    </button>
+                  )
+                })}
+              </div>
+            )}
+
+            {fishTab === 'hooked' && selectableHookedPaths.length > 0 && (
+              <div className="ap3-batch-wrap">
+                <div className="ap3-batch-bar">
+                  <label className="ap3-batch-check">
+                    <input
+                      type="checkbox"
+                      checked={allVisibleSelected}
+                      onChange={() => {
+                        setBatchSelectedPaths((prev) => {
+                          const next = new Set(prev)
+                          if (allVisibleSelected) {
+                            for (const p of selectableHookedPaths) next.delete(p)
+                          } else {
+                            for (const p of selectableHookedPaths) next.add(p)
+                          }
+                          return next
+                        })
+                      }}
+                    />
+                    <span>
+                      {selectedBatchCount > 0 ? `已选 ${selectedBatchCount} 条` : `全选 (${selectableHookedPaths.length})`}
+                    </span>
+                  </label>
+                  <div className="ap3-btn-row">
+                    <button
+                      type="button"
+                      className="ap3-mini-pill is-add"
+                      disabled={selectedBatchCount === 0 || busyKey !== null}
+                      onClick={() => void handleBatchKeep()}
+                    >
+                      {busyKey === 'batch:keep' ? '入篓中…' : `🧺 批量入篓${selectedBatchCount > 0 ? `(${selectedBatchCount})` : ''}`}
+                    </button>
+                    <button
+                      type="button"
+                      className={`ap3-mini-pill${batchReleasing ? ' is-active' : ''}`}
+                      disabled={selectedBatchCount === 0 || busyKey !== null}
+                      onClick={() => setBatchReleasing((v) => !v)}
+                    >
+                      {busyKey === 'batch:release' ? '放生中…' : '🌊 批量放生'}
+                    </button>
+                  </div>
+                </div>
+                {batchReleasing && selectedBatchCount > 0 && (
+                  <div className="ap3-release-row">
+                    <span>批量放生原因（同步进化水质）：</span>
+                    {RELEASE_REASON_TAGS.map((tag) => (
+                      <button
+                        key={tag}
+                        type="button"
+                        className="ap3-reason-chip"
+                        disabled={busyKey !== null}
+                        onClick={() => void handleBatchRelease(tag)}
+                      >
+                        {tag}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             {activeFilterAngler && (
               <div className="ap3-filter-bar">
@@ -1723,6 +1932,23 @@ export function AgentPondPanel() {
                     >
                       <div className="ap3-fish-head">
                         <div className="ap3-fish-tags">
+                          {fishTab === 'hooked' && fish.state === 'hooked' && (
+                            <input
+                              type="checkbox"
+                              className="ap3-fish-check"
+                              aria-label={`选择「${fish.title}」`}
+                              checked={batchSelectedPaths.has(fish.path)}
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={() => {
+                                setBatchSelectedPaths((prev) => {
+                                  const next = new Set(prev)
+                                  if (next.has(fish.path)) next.delete(fish.path)
+                                  else next.add(fish.path)
+                                  return next
+                                })
+                              }}
+                            />
+                          )}
                           {fishTab === 'hooked' && <span className="ap3-num">#{idx + 1}</span>}
                           <span style={{ color: rarity.color, fontWeight: 600 }}>{rarity.label}</span>
                           <span>{fish.species}</span>
@@ -1914,6 +2140,7 @@ export function AgentPondPanel() {
       {pondModal && (
         <PondModal
           initialPond={pondModal.mode === 'edit' ? activePond : null}
+          initialCloneSourceId={pondModal.mode === 'create' ? pondModal.cloneSourceId : null}
           presetMapPos={pondModal.mode === 'create' ? pondModal.mapPos : null}
           allPonds={ponds}
           agents={state?.agents ?? []}
@@ -3204,6 +3431,132 @@ export const WORLD3D_STYLES = `
     width: calc(100vw - 16px);
     padding: 8px 10px;
   }
+}
+
+/* 3D 钓手头顶 & 列表金币消耗徽章（1 🪙 = 1,000 tokens） */
+.ap3-angler-badge-coin {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.24);
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  color: #fde68a;
+  font-variant-numeric: tabular-nums;
+}
+.ap3-roster-coin {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(251, 191, 36, 0.36);
+  color: #fde68a;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 运行中停止按钮 & 原地 3 秒二次确认高亮 */
+.ap3-cta-pill.is-stop {
+  background: linear-gradient(135deg, #b91c1c, #991b1b);
+  border-color: rgba(252, 165, 165, 0.65);
+  color: #fef2f2;
+  box-shadow: 0 0 0 2px rgba(248, 113, 113, 0.25), 0 8px 22px rgba(38, 10, 14, 0.42);
+}
+.ap3-tiny-btn.is-stop {
+  border-color: rgba(248, 113, 113, 0.62);
+  background: rgba(185, 28, 28, 0.32);
+  color: #fecaca;
+}
+.ap3-tiny-btn.is-stop:hover:not(:disabled) {
+  border-color: #f87171;
+  background: rgba(220, 38, 38, 0.55);
+  color: #fff;
+}
+.ap3-tiny-btn.is-confirming,
+.ap3-mini-pill.is-confirming,
+.ap3-link-btn.is-confirming,
+.ap-btn.is-danger.is-confirming {
+  border-color: #f87171 !important;
+  background: rgba(220, 38, 38, 0.88) !important;
+  color: #fff !important;
+  padding-inline: 7px;
+  width: auto;
+  font-weight: 600;
+}
+
+/* 指标栏第 4 格：全岛实时运行状态 */
+.ap3-metric-run.is-running {
+  border-color: rgba(52, 211, 153, 0.48);
+  background: rgba(16, 185, 129, 0.14);
+}
+.ap3-metric-run.is-running strong {
+  color: #6ee7b7;
+}
+
+/* 稀有度快捷筛选条 + 批量入篓/批量放生工具栏 */
+.ap3-rarity-bar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.ap3-rarity-chip {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(247, 241, 225, 0.18);
+  background: rgba(255, 255, 255, 0.05);
+  color: #cbd5e1;
+  font-size: 11px;
+  cursor: pointer;
+  transition: border-color .14s, background .14s, color .14s;
+}
+.ap3-rarity-chip:hover {
+  border-color: rgba(253, 224, 71, 0.45);
+  color: #fff;
+}
+.ap3-rarity-chip.is-active {
+  background: rgba(247, 241, 225, 0.16);
+  border-color: #fde68a;
+  color: #fff;
+  font-weight: 600;
+}
+.ap3-batch-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ap3-batch-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 10px;
+  background: rgba(14, 44, 46, 0.78);
+  border: 1px solid rgba(110, 231, 183, 0.22);
+}
+.ap3-batch-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: #e2e8f0;
+  cursor: pointer;
+  user-select: none;
+}
+.ap3-batch-check input,
+.ap3-fish-check {
+  accent-color: #34d399;
+  width: 14px;
+  height: 14px;
+  cursor: pointer;
+  margin: 0;
+  flex-shrink: 0;
+}
+.ap3-mini-pill.is-active {
+  border-color: #fde68a;
+  background: rgba(245, 158, 11, 0.25);
+  color: #fef3c7;
 }
 
 /* 尊重系统减少动态效果偏好：停用无限循环动画（ap3MiniPulse / ap3BlobBob / ap3PinFloat）但保持所有元素可见 */

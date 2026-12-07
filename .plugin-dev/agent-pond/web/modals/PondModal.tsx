@@ -23,6 +23,7 @@ const WATER_THEMES = [
 
 export type PondModalProps = {
   initialPond: PondConfig | null
+  initialCloneSourceId?: string | null
   presetMapPos?: PondMapPos | null
   allPonds: PondConfig[]
   agents: AgentOption[]
@@ -34,6 +35,7 @@ export type PondModalProps = {
 
 export function PondModal({
   initialPond,
+  initialCloneSourceId,
   presetMapPos,
   allPonds,
   agents,
@@ -43,30 +45,42 @@ export function PondModal({
   onDelete,
 }: PondModalProps) {
   const isEdit = Boolean(initialPond)
-  const [cloneSourceId, setCloneSourceId] = useState('')
+  const prefillSrc =
+    !isEdit && initialCloneSourceId ? allPonds.find((p) => p.id === initialCloneSourceId) ?? null : null
+  const seed = initialPond ?? prefillSrc
+  const [cloneSourceId, setCloneSourceId] = useState(prefillSrc?.id ?? '')
+  const [confirmDelete, setConfirmDelete] = useState(false)
   const titleId = useId()
   const dialogRef = useRef<HTMLFormElement | null>(null)
   useModalA11y({ open: true, onClose, containerRef: dialogRef })
-  const [templateKey, setTemplateKey] = useState<PondTemplateKey>(initialPond?.templateKey ?? 'requirement')
-  const [name, setName] = useState(initialPond?.name ?? '')
-  const [accentColor, setAccentColor] = useState(initialPond?.accentColor ?? POND_TEMPLATES.requirement.accentColor)
+  const [templateKey, setTemplateKey] = useState<PondTemplateKey>(seed?.templateKey ?? 'requirement')
+  const [name, setName] = useState(
+    initialPond ? initialPond.name : prefillSrc ? `${prefillSrc.name} (副本)` : '',
+  )
+  const [accentColor, setAccentColor] = useState(seed?.accentColor ?? POND_TEMPLATES.requirement.accentColor)
 
   // 硬锚点：目标项目与聚焦主题
-  const [projectName, setProjectName] = useState(initialPond?.subject.projectName ?? '')
-  const [projectPath, setProjectPath] = useState(initialPond?.subject.projectPath ?? '')
-  const [topic, setTopic] = useState(initialPond?.subject.topic ?? '')
-  const [targetUsers, setTargetUsers] = useState(initialPond?.subject.targetUsers ?? '')
+  const [projectName, setProjectName] = useState(seed?.subject.projectName ?? '')
+  const [projectPath, setProjectPath] = useState(seed?.subject.projectPath ?? '')
+  const [topic, setTopic] = useState(seed?.subject.topic ?? '')
+  const [targetUsers, setTargetUsers] = useState(seed?.subject.targetUsers ?? '')
 
-  const [goal, setGoal] = useState(initialPond?.waterMemory.goal ?? POND_TEMPLATES.requirement.defaultGoal)
-  const [maxPendingHooks, setMaxPendingHooks] = useState(initialPond?.maxPendingHooks ?? 5)
-  const [downstreamPondId, setDownstreamPondId] = useState(initialPond?.downstreamPondId ?? '')
-  const [anglerName, setAnglerName] = useState(initialPond?.angler.name ?? '专属钓手')
+  const [goal, setGoal] = useState(seed?.waterMemory.goal ?? POND_TEMPLATES.requirement.defaultGoal)
+  const [maxPendingHooks, setMaxPendingHooks] = useState(seed?.maxPendingHooks ?? 5)
+  const [downstreamPondId, setDownstreamPondId] = useState(seed?.downstreamPondId ?? '')
+  const [anglerName, setAnglerName] = useState(seed?.angler.name ?? '专属钓手')
   const [anglerAgentId, setAnglerAgentId] = useState(initialPond?.angler.agentId ?? '')
-  const [anglerPersona, setAnglerPersona] = useState(initialPond?.angler.persona ?? POND_TEMPLATES.requirement.defaultPersona)
-  const [autoMode, setAutoMode] = useState<'manual' | 'interval'>(initialPond?.angler.autoMode ?? 'manual')
-  const [intervalMinutes, setIntervalMinutes] = useState(initialPond?.angler.intervalMinutes ?? 60)
-  const [rodDepth, setRodDepth] = useState<'shallow' | 'standard' | 'deep'>(initialPond?.angler.rodDepth ?? 'standard')
-  const [sources, setSources] = useState<PondSourceConfig[]>(initialPond?.sources ?? [])
+  const [anglerPersona, setAnglerPersona] = useState(seed?.angler.persona ?? POND_TEMPLATES.requirement.defaultPersona)
+  const [autoMode, setAutoMode] = useState<'manual' | 'interval'>(seed?.angler.autoMode ?? 'manual')
+  const [intervalMinutes, setIntervalMinutes] = useState(seed?.angler.intervalMinutes ?? 60)
+  const [rodDepth, setRodDepth] = useState<'shallow' | 'standard' | 'deep'>(seed?.angler.rodDepth ?? 'standard')
+  const [sources, setSources] = useState<PondSourceConfig[]>(() =>
+    initialPond
+      ? initialPond.sources
+      : prefillSrc
+        ? prefillSrc.sources.map((s, idx) => ({ ...s, id: `src-${Date.now().toString(36)}-${idx + 1}` }))
+        : [],
+  )
 
   const handleCopyFromPond = (sourceId: string) => {
     setCloneSourceId(sourceId)
@@ -205,9 +219,11 @@ export function PondModal({
           <h3 id={titleId}>
             {isEdit
               ? `岛屿池塘设置 · ${initialPond?.name}`
-              : presetMapPos
-                ? `🏝️ 在沙洲 (${presetMapPos.gx}, ${presetMapPos.gz}) 开凿新池塘`
-                : '🏝️ 在大地图开凿新池塘'}
+              : prefillSrc
+                ? `📋 拷贝池塘 · 基于「${prefillSrc.name}」`
+                : presetMapPos
+                  ? `🏝️ 在沙洲 (${presetMapPos.gx}, ${presetMapPos.gz}) 开凿新池塘`
+                  : '🏝️ 在大地图开凿新池塘'}
           </h3>
           <button type="button" className="ap-icon-btn" onClick={onClose} aria-label="关闭">
             ✕
@@ -457,11 +473,19 @@ export function PondModal({
           {isEdit && onDelete && allPonds.length > 1 && initialPond ? (
             <button
               type="button"
-              className="ap-btn is-danger"
+              className={`ap-btn is-danger${confirmDelete ? ' is-confirming' : ''}`}
               disabled={saving}
-              onClick={() => void onDelete(initialPond.id)}
+              onClick={() => {
+                if (!confirmDelete) {
+                  setConfirmDelete(true)
+                  setTimeout(() => setConfirmDelete(false), 3000)
+                  return
+                }
+                setConfirmDelete(false)
+                void onDelete(initialPond.id)
+              }}
             >
-              删除池塘
+              {confirmDelete ? '确认删除？' : '删除池塘'}
             </button>
           ) : (
             <span />
@@ -471,7 +495,7 @@ export function PondModal({
               取消
             </button>
             <button type="submit" className="ap-btn is-primary" disabled={saving}>
-              {saving ? '保存中…' : isEdit ? '保存设置' : '创建池塘'}
+              {saving ? '保存中…' : isEdit ? '保存设置' : prefillSrc ? '确认拷贝并创建' : '创建池塘'}
             </button>
           </div>
         </div>
