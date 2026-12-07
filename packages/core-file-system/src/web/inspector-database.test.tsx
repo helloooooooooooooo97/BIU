@@ -124,4 +124,14 @@ test('DatabaseInspectorTab keeps explicit view breadcrumb even when stale viaDat
   setInspectorDbPath('pane-data', databaseRecordPath('/pages', 'meta_attack_1'))
   const fromDataView = render(<DatabaseInspectorTab active paneId="pane-data" seedCollection="/pages" />)
   assert.match(fromDataView.container.textContent ?? '', /全部数据/)
+  fromDataView.unmount()
+
+  // Detached record opened outside any view (viaData = false, no viewId) must NOT inherit "攻击数据" breadcrumb
+  setViaDataCrumbs(false)
+  setInspectorDbPath('pane-detached', databaseRecordPath('/pages', 'v2-11'))
+  const detachedView = render(<DatabaseInspectorTab active paneId="pane-detached" seedCollection="/pages" />)
+  assert.doesNotMatch(detachedView.container.textContent ?? '', /攻击数据/)
+  assert.doesNotMatch(detachedView.container.textContent ?? '', /全部数据/)
+  assert.equal(detachedView.container.querySelector('button[aria-label="展开父级"]'), null)
+  detachedView.unmount()
 })

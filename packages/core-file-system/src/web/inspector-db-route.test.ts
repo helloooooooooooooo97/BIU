@@ -105,23 +105,23 @@ test('showRecordInInspector opens a new pane without deduplicating already-open 
   assert.equal(panes.length, 2)
 })
 
-test('showRecordInInspector newTab keeps the list pane and opens another tab', () => {
+test('showRecordInInspector newTab keeps the list pane and opens another tab without inheriting list view when viewId is omitted', () => {
   const list = databaseAllViewPath('/pages')
   setInspectorDbPath('database:/pages', list)
   showRecordInInspector('/pages', 'p-new', null, { newTab: true })
   assert.equal(getInspectorDbPath('database:/pages'), list)
   const extra = Object.keys(snapshotInspectorDbPaths()).filter((id) => id.startsWith('database:/pages::'))
   assert.equal(extra.length, 1)
-  assert.equal(getInspectorDbPath(extra[0]!), databaseRecordPath('/pages', 'p-new', 'all'))
+  assert.equal(getInspectorDbPath(extra[0]!), databaseRecordPath('/pages', 'p-new'))
 })
 
-test('showRecordInInspector keeps the collection list pane and opens a separate record pane', () => {
+test('showRecordInInspector keeps the collection list pane and opens a separate detached record pane when viewId is omitted', () => {
   setInspectorDbPath('database:/pages', databaseAllViewPath('/pages'))
   showRecordInInspector('/pages', 'p-new')
   assert.equal(getInspectorDbPath('database:/pages'), databaseAllViewPath('/pages'))
   const extra = Object.keys(snapshotInspectorDbPaths()).filter((id) => id.startsWith('database:/pages::'))
   assert.equal(extra.length, 1)
-  assert.equal(getInspectorDbPath(extra[0]!), databaseRecordPath('/pages', 'p-new', 'all'))
+  assert.equal(getInspectorDbPath(extra[0]!), databaseRecordPath('/pages', 'p-new'))
 })
 
 test('opening a page from the all-pages list then navigating the list pane keeps both tabs without deduplication', () => {
@@ -295,13 +295,13 @@ test('showInInspector opens a collection href in the inspector', async () => {
   window.removeEventListener('biu:inspector-tab', onTab)
 })
 
-test('applyDatabaseReveal opens the table, or the record when an id is present', () => {
+test('applyDatabaseReveal opens the table, or a detached record when an id is present without viewId', () => {
   applyDatabaseReveal({ collection: '/tasks' })
   assert.equal(getInspectorDbPath('database:/tasks'), databaseAllViewPath('/tasks'))
   applyDatabaseReveal({ collection: '/tasks', recordId: 't9' })
-  assert.equal(getInspectorDbPath('database:/tasks'), databaseRecordPath('/tasks', 't9', 'all'))
+  assert.equal(getInspectorDbPath('database:/tasks'), databaseRecordPath('/tasks', 't9'))
   applyDatabaseReveal({ collection: '/' })
-  assert.equal(getInspectorDbPath('database:/tasks'), databaseRecordPath('/tasks', 't9', 'all'))
+  assert.equal(getInspectorDbPath('database:/tasks'), databaseRecordPath('/tasks', 't9'))
 })
 
 test('applyDatabaseChannelPayload marks the table as agent-working until done', () => {
@@ -400,10 +400,10 @@ test('applyDatabaseReveal opens a saved view when viewId is present', () => {
   assert.equal(getInspectorDbPath('database:/tasks'), '/database/tasks/view/board-1')
 })
 
-test('showRecordInInspector keeps the working view on the record path', () => {
+test('showRecordInInspector does not attach working view when viewId is omitted', () => {
   rememberInspectorWorkingView('/pages', 'bug')
   showRecordInInspector('/pages', 'p-new')
-  assert.equal(getInspectorDbPath('database:/pages'), databaseRecordPath('/pages', 'p-new', 'bug'))
+  assert.equal(getInspectorDbPath('database:/pages'), databaseRecordPath('/pages', 'p-new'))
 })
 
 test('creating in a saved view opens a record pane with that view without overwriting the open list', () => {
@@ -415,11 +415,13 @@ test('creating in a saved view opens a record pane with that view without overwr
   assert.equal(getInspectorDbPath(extra[0]!), databaseRecordPath('/pages', 'p-new', 'bug'))
 })
 
-test('applyDatabaseReveal keeps the working view when the tool reveal has no viewId', () => {
+test('applyDatabaseReveal keeps the working view for lists, but leaves records without viewId detached', () => {
   rememberInspectorWorkingView('/pages', 'bug')
   applyDatabaseReveal({ collection: '/pages' })
   assert.equal(getInspectorDbPath('database:/pages'), databaseViewPath('/pages', 'bug'))
   applyDatabaseReveal({ collection: '/pages', recordId: 'p9' })
+  assert.equal(getInspectorDbPath('database:/pages'), databaseRecordPath('/pages', 'p9'))
+  applyDatabaseReveal({ collection: '/pages', recordId: 'p9', viewId: 'bug' })
   assert.equal(getInspectorDbPath('database:/pages'), databaseRecordPath('/pages', 'p9', 'bug'))
 })
 

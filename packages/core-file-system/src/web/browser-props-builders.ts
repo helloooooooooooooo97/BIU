@@ -16,6 +16,7 @@ import type { DataSidebarLive } from './data-sidebar-host.ts'
 import { PAGES_COLLECTION_PATH } from './database-path.ts'
 import { cellFieldWritable } from './use-browser-cell-selection.ts'
 import type { BrowserControllerState, CollectionBrowserProps } from './use-browser-controller.ts'
+import { recordMatchesExternalView } from './view-detail-template.tsx'
 
 const EMPTY_TABLES: CollectionInfo[] = []
 
@@ -461,7 +462,13 @@ export function buildRecordStageNonRefProps(
   held: ComponentProps<typeof BrowserRecordStage>['held'],
   renderers: BrowserPaintRenderers,
 ): Omit<ComponentProps<typeof BrowserRecordStage>, RefKeys<ComponentProps<typeof BrowserRecordStage>>> {
-  const { collectionPath, title, chrome, onOpenRecord, onCloseRecord, inspectorPaneId } = props
+  const { collectionPath, title, chrome, onOpenRecord, onCloseRecord, inspectorPaneId, routeRecordId, routeViewId, crumbFromData } = props
+  const detachedRecord = Boolean(routeRecordId && !routeViewId) || Boolean(crumbFromData)
+  const fullDetailLoaded = Boolean(s.detailRow && s.detailRow.id === s.detailCtrl.detailId)
+  const externalViewEligible =
+    !detachedRecord &&
+    Boolean(s.activeView) &&
+    (!fullDetailLoaded || recordMatchesExternalView(s.detailRow, s.activeView, s.tableModel.schema, s.shellChrome.tagCatalog))
   return {
     detailId: s.detailCtrl.detailId,
     detailAccessDenied: s.detailCtrl.detailAccessDenied,
@@ -539,8 +546,8 @@ export function buildRecordStageNonRefProps(
     rowActionColumn: s.tableModel.rowActionColumn,
     renderRecordActions: renderers.renderRecordActions,
     nested: s.nested,
-    activeViewId: s.activeViewId,
-    activeView: s.activeView,
+    activeViewId: externalViewEligible ? s.activeViewId : null,
+    activeView: externalViewEligible ? s.activeView : undefined,
     patchActiveView: s.viewCrud.patchActiveView,
     detailRow: s.detailRow,
     title,

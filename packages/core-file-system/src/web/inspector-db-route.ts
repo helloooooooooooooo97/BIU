@@ -8,6 +8,7 @@ import { CONTENT_JUMP_EVENT, parseContentJump } from '@biu/type-file-system'
 import { parseAppPath } from '@biu/web-session-view'
 import { normalizeCollectionPath } from '../paths.ts'
 import {
+  DATA_COLLECTION_PATH,
   DATA_MODULE,
   DATA_MODULE_PATH,
   TRASH_COLLECTION_PATH,
@@ -16,6 +17,7 @@ import {
   databaseRecordPath,
   databaseViewPath,
 } from './database-path.ts'
+import { setViaDataCrumbs } from './data-chrome.ts'
 import {
   INSPECTOR_OPEN_EVENT,
   INSPECTOR_PANE_CLOSED_EVENT,
@@ -326,14 +328,14 @@ export function moveInspectorRecordsToTrash(collection: string, recordIds: strin
   }
 }
 
-/** 右侧检查器打开这条记录。newTab 时在当前分栏新建标签页，split === 'right' 时在右侧分栏打开。 */
+/** 右侧检查器打开这条记录。仅在显式传入 viewId 时绑定来源视图；否则无视图归属，避免误挂到当前打开的筛选视图。 */
 export function showRecordInInspector(
   collection: string,
   recordId: string,
   viewId?: string | null,
   opts?: { newTab?: boolean; split?: InspectorSplitSide; sourcePaneId?: string },
 ) {
-  const view = String(viewId ?? '').trim() || openListView(collection) || inspectorWorkingView(collection)
+  const view = String(viewId ?? '').trim()
   if (view) rememberInspectorWorkingView(collection, view)
   showInInspector(collection, databaseRecordPath(collection, recordId, view || undefined), {
     unique: true,
@@ -365,11 +367,12 @@ export function applyDatabaseReveal(reveal: unknown) {
   const explicitView = String(rec.viewId ?? '').trim()
   if (explicitView) rememberInspectorWorkingView(collection, explicitView)
   const recordId = String(rec.recordId ?? '').trim()
-  const viewId = explicitView || openListView(collection) || inspectorWorkingView(collection)
   if (recordId) {
-    showInInspector(collection, databaseRecordPath(collection, recordId, viewId || undefined), opts)
+    if (collection !== DATA_COLLECTION_PATH) setViaDataCrumbs(false)
+    showInInspector(collection, databaseRecordPath(collection, recordId, explicitView || undefined), opts)
     return
   }
+  const viewId = explicitView || openListView(collection) || inspectorWorkingView(collection)
   if (viewId) {
     showInInspector(collection, databaseViewPath(collection, viewId), opts)
     return

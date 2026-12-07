@@ -308,9 +308,12 @@ export function CrumbTrail({
     }
   }, [collapseToLeaf, crumbs])
 
+  const hasMiddleParents = crumbs.length > 2
+  const parentsExpanded = lockRootCrumb && parentsOpen && hasMiddleParents
+
   return (
     <nav
-      className={`${className ?? 'fsdb-crumbs'}${leafOnly ? ' is-leaf-only' : ''}${lockRootCrumb && parentsOpen ? ' is-parents-open' : ''}`}
+      className={`${className ?? 'fsdb-crumbs'}${leafOnly ? ' is-leaf-only' : ''}${parentsExpanded ? ' is-parents-open' : ''}`}
       aria-label={label ?? '位置'}
       ref={(node) => {
         trailRef.current = node
@@ -325,7 +328,7 @@ export function CrumbTrail({
         const leafCrumb = crumbs[crumbs.length - 1]
         const leafCurrent = leafCrumb?.choices.find((item) => item.id === leafCrumb.id)
         const leafEmoji = leafCurrent?.emoji ?? leafCrumb?.emoji
-        const resolvedEmoji = rootLocked && !parentsOpen && leafEmoji ? leafEmoji : current?.emoji ?? crumb.emoji
+        const resolvedEmoji = rootLocked && !parentsExpanded && leafEmoji ? leafEmoji : current?.emoji ?? crumb.emoji
         const glyph = (
           <>
             {!allowMenu && !lockRootCrumb && crumb.kind === 'view' ? <TableGlyph icon={tableIcon} /> : null}
@@ -349,15 +352,15 @@ export function CrumbTrail({
             <span className="fsdb-crumb-pick">
               <button
                 type="button"
-                className={`fsdb-crumb-btn${open || (rootLocked && parentsOpen) ? ' is-open' : ''}`}
-                aria-label={rootLocked ? '展开父级' : crumb.label}
+                className={`fsdb-crumb-btn${open || (rootLocked && parentsExpanded) ? ' is-open' : ''}`}
+                aria-label={rootLocked ? (hasMiddleParents ? '展开父级' : crumb.label) : crumb.label}
                 aria-haspopup={canPick ? 'menu' : undefined}
-                aria-expanded={rootLocked ? (allowMenu ? parentsOpen : undefined) : canPick ? open : undefined}
+                aria-expanded={rootLocked ? (allowMenu && hasMiddleParents ? parentsExpanded : undefined) : canPick ? open : undefined}
                 onClick={(event: MouseEvent<HTMLButtonElement>) => {
                   if (event.button !== 0) return
                   event.stopPropagation()
                   if (rootLocked) {
-                    if (allowMenu) setParentsOpen((value) => !value)
+                    if (allowMenu && hasMiddleParents) setParentsOpen((value) => !value)
                     else onActivate?.()
                     setOpenId(null)
                     return

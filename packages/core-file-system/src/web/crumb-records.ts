@@ -44,7 +44,7 @@ export async function pullCrumbRecords(opts: {
   const collection = String(opts.collection ?? '').trim()
   if (!collection) return []
   const query = String(opts.query ?? '').trim()
-  const view = viewForPath(collection, opts.viewId)
+  const view = opts.viewId ? viewForPath(collection, opts.viewId) : null
   const listed = await listCollection({
     path: collection,
     limit: CRUMB_RECORD_LIMIT,

@@ -153,7 +153,9 @@ function CollectionPage(props: SlotProps) {
   const routeCollection = parsed.kind === 'collection-view' || parsed.kind === 'record' ? parsed : null
   const collectionFromRoute = routeCollection?.collection ?? ''
   const viewFromRoute = routeCollection
-    ? routeCollection.viewId || defaultViewId(routeCollection.collection)
+    ? parsed.kind === 'record'
+      ? routeCollection.viewId
+      : routeCollection.viewId || defaultViewId(routeCollection.collection)
     : undefined
   const recordFromRoute = parsed.kind === 'record' ? parsed.recordId : null
   const currentPath = collectionFromRoute
@@ -233,7 +235,6 @@ function CollectionPage(props: SlotProps) {
     go(
       {
         collection: stamp.collection,
-        viewId: defaultViewId(stamp.collection),
         recordId: stamp.recordId,
       },
       { replace: true },
