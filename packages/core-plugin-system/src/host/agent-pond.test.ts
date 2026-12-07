@@ -29,6 +29,7 @@ import {
   computeEmptyBuildSlots,
   gridToWorld3D,
   resolvePondPositions,
+  resolveWorldAtmosphere,
   sampleCoastSignedDistance,
   sampleTerrainHeight,
 } from '../../../../.plugin-dev/agent-pond/web/atoll-layout.ts'
@@ -277,17 +278,50 @@ test('agent-pond 3D atoll layout, terrain heightfield/coast alignment, PBR SSR f
   assert.equal(landmarkIslands.length, 0)
   assert.equal(constructionIslands.length, 0)
 
-  // BIU 小岛世界地图：1 处已开业（灵池垂钓湾）+ 5 处基础规划「🚧 装修中」独立施工场景
+  // BIU 环球垂钓航海图：1 处已开业旗舰钓场（马尔代夫）+ 5 处全球特色钓场筹备现场
   assert.equal(FISHING_COVE_MAP_META.id, 'fishing-cove')
+  assert.ok(FISHING_COVE_MAP_META.name.includes('马尔代夫'))
+  assert.equal(FISHING_COVE_MAP_META.shortName, '马尔代夫环礁')
+  assert.equal(FISHING_COVE_MAP_META.coordinates, '4.17°N, 73.51°E')
+  assert.equal(FISHING_COVE_MAP_META.localFish.length, 3)
+  assert.equal(FISHING_COVE_MAP_META.localDecor.length, 4)
+
   assert.equal(BIU_TOWN_DISTRICTS.length, 5)
+  assert.deepEqual(
+    BIU_TOWN_DISTRICTS.map((d) => d.key),
+    ['qiandaohu', 'setouchi', 'lofoten', 'santorini', 'floridakeys'],
+  )
   for (const dist of BIU_TOWN_DISTRICTS) {
     assert.equal(dist.kind, 'construction')
+    assert.ok(dist.region.length > 0 && dist.coordinates.length > 0)
+    assert.ok(dist.mascotOutfit.length > 0 && dist.climateLabel.length > 0)
+    assert.equal(dist.localFish.length, 3)
+    assert.equal(dist.localDecor.length, 4)
     assert.ok(dist.plannedFeatures.length >= 3)
+    assert.ok(dist.biome.shoreColor.startsWith('#'))
+    assert.ok(dist.biome.uplandColor.startsWith('#'))
+    assert.ok(dist.biome.waterShallow.startsWith('#'))
+    assert.ok(dist.biome.waterMid.startsWith('#'))
+    assert.ok(dist.biome.waterDeep.startsWith('#'))
+    assert.ok(dist.biome.skyZenith.startsWith('#'))
+    assert.ok(dist.biome.skyHorizon.startsWith('#'))
+
     const siteIslands = buildConstructionScenePlacements(dist)
     assert.equal(siteIslands.length, 1)
     assert.equal(siteIslands[0].x, 0)
     assert.equal(siteIslands[0].z, 0)
     assert.equal(siteIslands[0].kind, 'construction')
+    assert.equal(siteIslands[0].landmarkKey, dist.key)
+    assert.equal(siteIslands[0].radius, dist.radius)
+    assert.ok(Math.abs(siteIslands[0].shoalRadius - (dist.radius + 4.8)) < 1e-6)
+    assert.equal(siteIslands[0].peakHeight, dist.peakHeight)
+
+    const dayAtmo = resolveWorldAtmosphere('atoll', dist.biome)
+    assert.equal(dayAtmo.skyHorizon, dist.biome.skyHorizon)
+    assert.equal(dayAtmo.waterMid, dist.biome.waterMid)
+    const nightAtmo = resolveWorldAtmosphere('night', dist.biome)
+    assert.ok(nightAtmo.causticColor.startsWith('#'))
+    assert.ok(nightAtmo.starOpacity >= 0.9)
   }
 
   assert.equal(Object.keys(WORLD_MOODS).length, 3)

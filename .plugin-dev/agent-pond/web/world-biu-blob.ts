@@ -16,7 +16,17 @@ import { AGENT_MASCOT_REST_EYES, AGENT_MASCOT_SWATCH } from '../shared/types.ts'
 import { buildAgentMascotMesh, fallbackShapePath, type GrokGeoData } from './mascot-avatar.tsx'
 import type { AtollMaterialLibrary } from './pbr-textures.ts'
 
-export type BiuBlobHat = 'straw' | 'bucket' | 'goggles' | 'captain' | 'hardhat' | 'none'
+export type BiuBlobHat =
+  | 'straw'
+  | 'bucket'
+  | 'goggles'
+  | 'captain'
+  | 'hardhat'
+  | 'bamboo'
+  | 'hachimaki'
+  | 'beanie'
+  | 'sailor'
+  | 'none'
 
 export interface BiuBlobRig {
   /** 根容器（用于放置位置与朝向） */
@@ -75,6 +85,24 @@ interface SharedBlobGeos {
   hardhatDome: THREE.SphereGeometry
   hardhatBrim: THREE.CylinderGeometry
   hardhatRidge: THREE.BoxGeometry
+  bambooCone: THREE.ConeGeometry
+  bambooCap: THREE.ConeGeometry
+  bambooRim: THREE.TorusGeometry
+  bambooTie: THREE.SphereGeometry
+  bambooCord: THREE.CylinderGeometry
+  hachimakiBand: THREE.TorusGeometry
+  hachimakiAccent: THREE.TorusGeometry
+  hachimakiDisc: THREE.CylinderGeometry
+  hachimakiKnot: THREE.SphereGeometry
+  hachimakiTail: THREE.BoxGeometry
+  beanieDome: THREE.SphereGeometry
+  beanieCuff: THREE.TorusGeometry
+  beanieStripe: THREE.TorusGeometry
+  beaniePom: THREE.SphereGeometry
+  sailorCrown: THREE.CylinderGeometry
+  sailorTopRim: THREE.TorusGeometry
+  sailorBand: THREE.TorusGeometry
+  sailorTail: THREE.BoxGeometry
   hammerHandle: THREE.CylinderGeometry
   hammerHead: THREE.CylinderGeometry
 }
@@ -221,6 +249,24 @@ function getSharedBlobGeos(): SharedBlobGeos {
     hardhatDome: new THREE.SphereGeometry(0.28, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.56),
     hardhatBrim: new THREE.CylinderGeometry(0.33, 0.35, 0.036, 14),
     hardhatRidge: new THREE.BoxGeometry(0.08, 0.07, 0.42),
+    bambooCone: new THREE.ConeGeometry(0.50, 0.25, 18),
+    bambooCap: new THREE.ConeGeometry(0.11, 0.075, 10),
+    bambooRim: new THREE.TorusGeometry(0.495, 0.019, 6, 20),
+    bambooTie: new THREE.SphereGeometry(0.038, 8, 6),
+    bambooCord: new THREE.CylinderGeometry(0.011, 0.011, 0.14, 5),
+    hachimakiBand: new THREE.TorusGeometry(0.275, 0.042, 8, 22),
+    hachimakiAccent: new THREE.TorusGeometry(0.284, 0.02, 6, 20),
+    hachimakiDisc: new THREE.CylinderGeometry(0.052, 0.052, 0.02, 12),
+    hachimakiKnot: new THREE.SphereGeometry(0.05, 8, 6),
+    hachimakiTail: new THREE.BoxGeometry(0.064, 0.22, 0.018),
+    beanieDome: new THREE.SphereGeometry(0.285, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.62),
+    beanieCuff: new THREE.TorusGeometry(0.272, 0.056, 8, 20),
+    beanieStripe: new THREE.TorusGeometry(0.256, 0.018, 6, 18),
+    beaniePom: new THREE.SphereGeometry(0.092, 10, 8),
+    sailorCrown: new THREE.CylinderGeometry(0.30, 0.23, 0.13, 18),
+    sailorTopRim: new THREE.TorusGeometry(0.276, 0.036, 8, 20),
+    sailorBand: new THREE.TorusGeometry(0.232, 0.028, 6, 20),
+    sailorTail: new THREE.BoxGeometry(0.042, 0.15, 0.014),
     hammerHandle: new THREE.CylinderGeometry(0.024, 0.028, 0.42, 6),
     hammerHead: new THREE.CylinderGeometry(0.065, 0.065, 0.22, 8),
   }
@@ -778,6 +824,164 @@ export function populateBiuBlobHat(
     const badge = new THREE.Mesh(g.capBadge, goldMat)
     badge.position.set(0, 0.09, 0.225)
     mount.add(badge)
+    return
+  }
+
+  if (hat === 'bamboo') {
+    // 🇨🇳 江南竹编斗笠（宽檐尖顶竹编帽 + 深棕包边环 + 朱红帽绳珠结）
+    const weaveMat = new THREE.MeshStandardMaterial({
+      color: '#dfc27c',
+      roughness: 0.78,
+      metalness: 0.02,
+      side: THREE.DoubleSide,
+    })
+    const rimMat = new THREE.MeshStandardMaterial({ color: '#9c6e38', roughness: 0.72 })
+    const redMat = new THREE.MeshStandardMaterial({
+      color: '#dc2626',
+      emissive: '#991b1b',
+      emissiveIntensity: 0.12,
+      roughness: 0.46,
+    })
+    const cone = new THREE.Mesh(g.bambooCone, weaveMat)
+    cone.position.y = 0.135
+    cone.castShadow = true
+    mount.add(cone)
+    const rim = new THREE.Mesh(g.bambooRim, rimMat)
+    rim.rotation.x = Math.PI * 0.5
+    rim.position.y = 0.015
+    rim.castShadow = true
+    mount.add(rim)
+    const topCap = new THREE.Mesh(g.bambooCap, rimMat)
+    topCap.position.y = 0.265
+    topCap.castShadow = true
+    mount.add(topCap)
+    const midBand = new THREE.Mesh(g.strawBand, rimMat)
+    midBand.rotation.x = Math.PI * 0.5
+    midBand.position.y = 0.145
+    mount.add(midBand)
+    // 朱红下颌绳结与垂坠红点
+    const chinDot = new THREE.Mesh(g.bambooTie, redMat)
+    chinDot.position.set(0.14, -0.02, 0.25)
+    mount.add(chinDot)
+    const cord = new THREE.Mesh(g.bambooCord, redMat)
+    cord.position.set(0.14, 0.03, 0.23)
+    cord.rotation.z = 0.25
+    mount.add(cord)
+    return
+  }
+
+  if (hat === 'hachimaki') {
+    // 🇯🇵 濑户内海红白和风祭典头巾（缠绕白巾 + 朱红拧绳饰带 + 正面红日圆徽 + 脑后双飘带）
+    const whiteMat = new THREE.MeshStandardMaterial({ color: '#fffbf5', roughness: 0.62 })
+    const redMat = new THREE.MeshStandardMaterial({
+      color: '#dc2626',
+      emissive: '#991b1b',
+      emissiveIntensity: 0.16,
+      roughness: 0.48,
+    })
+    const band = new THREE.Mesh(g.hachimakiBand, whiteMat)
+    band.rotation.x = Math.PI * 0.5
+    band.position.y = -0.025
+    band.castShadow = true
+    mount.add(band)
+    const accent = new THREE.Mesh(g.hachimakiAccent, redMat)
+    accent.rotation.x = Math.PI * 0.5
+    accent.rotation.y = 0.08
+    accent.position.y = -0.01
+    mount.add(accent)
+    const sunDisc = new THREE.Mesh(g.hachimakiDisc, redMat)
+    sunDisc.rotation.x = Math.PI * 0.5
+    sunDisc.position.set(0, -0.02, 0.312)
+    mount.add(sunDisc)
+    const knot = new THREE.Mesh(g.hachimakiKnot, whiteMat)
+    knot.position.set(0, -0.02, -0.295)
+    mount.add(knot)
+    const tailL = new THREE.Mesh(g.hachimakiTail, whiteMat)
+    tailL.position.set(-0.068, -0.10, -0.345)
+    tailL.rotation.set(0.55, 0.16, -0.34)
+    tailL.castShadow = true
+    mount.add(tailL)
+    const tailR = new THREE.Mesh(g.hachimakiTail, redMat)
+    tailR.position.set(0.068, -0.10, -0.345)
+    tailR.rotation.set(0.55, -0.16, 0.34)
+    tailR.castShadow = true
+    mount.add(tailR)
+    return
+  }
+
+  if (hat === 'beanie') {
+    // 🇳🇴 北欧红毛线帽（猩红针织帽顶 + 洁白罗纹翻边 + 藏蓝条纹 + 蓬松白毛球）
+    const knitRedMat = new THREE.MeshStandardMaterial({
+      color: '#c82832',
+      emissive: '#7f1d1d',
+      emissiveIntensity: 0.08,
+      roughness: 0.88,
+    })
+    const snowWoolMat = new THREE.MeshStandardMaterial({
+      color: '#f8fafc',
+      emissive: '#e2e8f0',
+      emissiveIntensity: 0.14,
+      roughness: 0.9,
+    })
+    const nordicNavyMat = new THREE.MeshStandardMaterial({ color: '#1e3a5f', roughness: 0.84 })
+    const dome = new THREE.Mesh(g.beanieDome, knitRedMat)
+    dome.position.y = -0.03
+    dome.castShadow = true
+    mount.add(dome)
+    const cuff = new THREE.Mesh(g.beanieCuff, snowWoolMat)
+    cuff.rotation.x = Math.PI * 0.5
+    cuff.position.y = -0.03
+    cuff.castShadow = true
+    mount.add(cuff)
+    const stripe = new THREE.Mesh(g.beanieStripe, nordicNavyMat)
+    stripe.rotation.x = Math.PI * 0.5
+    stripe.position.y = 0.075
+    mount.add(stripe)
+    const pom = new THREE.Mesh(g.beaniePom, snowWoolMat)
+    pom.position.y = 0.285
+    pom.castShadow = true
+    mount.add(pom)
+    return
+  }
+
+  if (hat === 'sailor') {
+    // 🇬🇷 爱琴海平顶水手帽（洁白平顶圆帽 + 圣托里尼钴蓝缎带 + 脑后双蓝带 + 金色小船锚点）
+    const crispWhiteMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.42 })
+    const cobaltMat = new THREE.MeshStandardMaterial({
+      color: '#1d4ed8',
+      emissive: '#1e3a8a',
+      emissiveIntensity: 0.14,
+      roughness: 0.48,
+    })
+    const goldMat = new THREE.MeshStandardMaterial({
+      color: '#fbbf24',
+      emissive: '#b45309',
+      emissiveIntensity: 0.2,
+      roughness: 0.24,
+      metalness: 0.72,
+    })
+    const crown = new THREE.Mesh(g.sailorCrown, crispWhiteMat)
+    crown.position.y = 0.068
+    crown.castShadow = true
+    mount.add(crown)
+    const topRim = new THREE.Mesh(g.sailorTopRim, crispWhiteMat)
+    topRim.rotation.x = Math.PI * 0.5
+    topRim.position.y = 0.128
+    topRim.castShadow = true
+    mount.add(topRim)
+    const band = new THREE.Mesh(g.sailorBand, cobaltMat)
+    band.rotation.x = Math.PI * 0.5
+    band.position.y = 0.018
+    mount.add(band)
+    const anchorDot = new THREE.Mesh(g.capBadge, goldMat)
+    anchorDot.position.set(0, 0.025, 0.258)
+    mount.add(anchorDot)
+    for (const dir of [-1, 1]) {
+      const ribbon = new THREE.Mesh(g.sailorTail, cobaltMat)
+      ribbon.position.set(dir * 0.046, -0.055, -0.255)
+      ribbon.rotation.set(0.42, 0, dir * 0.22)
+      mount.add(ribbon)
+    }
     return
   }
 

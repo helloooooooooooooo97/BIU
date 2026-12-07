@@ -13,9 +13,10 @@
 import * as THREE from 'three'
 import {
   SEABED_DEPTH,
-  WORLD_MOODS,
+  resolveWorldAtmosphere,
   sampleCoastSignedDistance,
   sampleTerrainHeight,
+  type FisheryBiomeOverride,
   type IslandPlacement,
   type WorldMood,
 } from './atoll-layout'
@@ -46,7 +47,10 @@ export interface TerrainBuildResult {
   mesh: THREE.Mesh
   geometry: THREE.BufferGeometry
   material: THREE.MeshStandardMaterial
-  updateIslands: (islands: readonly IslandPlacement[]) => void
+  updateIslands: (
+    islands: readonly IslandPlacement[],
+    biome?: FisheryBiomeOverride | null,
+  ) => void
   dispose: () => void
 }
 
@@ -56,6 +60,7 @@ export interface OceanSystem {
   update: (params: {
     time: number
     mood: WorldMood
+    biome?: FisheryBiomeOverride | null
     sunDir: THREE.Vector3
     boatX: number
     boatZ: number
@@ -154,6 +159,7 @@ function warpTerrainCoord(u: number): number {
 export function buildAtollTerrain(
   islands: readonly IslandPlacement[],
   sandDetailNormal?: THREE.CanvasTexture | null,
+  initialBiome?: FisheryBiomeOverride | null,
 ): TerrainBuildResult {
   const segs = TERRAIN_SEGMENTS
   const stride = segs + 1
@@ -204,21 +210,82 @@ export function buildAtollTerrain(
   geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3))
   geometry.setIndex(new THREE.BufferAttribute(indices, 1))
 
-  // 地形高程调色板（THREE.Color 自动 sRGB -> Linear，温润金沙与浓绿草丘，避免强光发白）
-  const colDeepSeabed = new THREE.Color('#0a4866')
-  const colReefSlope = new THREE.Color('#348f94')
-  const colShallowMint = new THREE.Color('#9ed0b4')
-  const colShallowSand = new THREE.Color('#b8d7a8')
-  const colWetSand = new THREE.Color('#b58449')
-  const colDrySand = new THREE.Color('#e4be7e')
-  const colCayDune = new THREE.Color('#b9c07c')
-  const colGrassLight = new THREE.Color('#5ab250')
-  const colGrassLush = new THREE.Color('#388c3e')
-  const colGrassWarm = new THREE.Color('#6ec052')
+  // 默认马尔代夫热带环礁高程调色板（THREE.Color 自动 sRGB -> Linear，温润金沙与浓绿草丘，避免强光发白）
+  const defaultDeepSeabed = new THREE.Color('#0a4866')
+  const defaultReefSlope = new THREE.Color('#348f94')
+  const defaultShallowMint = new THREE.Color('#9ed0b4')
+  const defaultShallowSand = new THREE.Color('#b8d7a8')
+  const defaultWetSand = new THREE.Color('#b58449')
+  const defaultDrySand = new THREE.Color('#e4be7e')
+  const defaultCayDune = new THREE.Color('#b9c07c')
+  const defaultGrassLight = new THREE.Color('#5ab250')
+  const defaultGrassLush = new THREE.Color('#388c3e')
+  const defaultGrassWarm = new THREE.Color('#6ec052')
+
+  const colDeepSeabed = defaultDeepSeabed.clone()
+  const colReefSlope = defaultReefSlope.clone()
+  const colShallowMint = defaultShallowMint.clone()
+  const colShallowSand = defaultShallowSand.clone()
+  const colWetSand = defaultWetSand.clone()
+  const colDrySand = defaultDrySand.clone()
+  const colCayDune = defaultCayDune.clone()
+  const colGrassLight = defaultGrassLight.clone()
+  const colGrassLush = defaultGrassLush.clone()
+  const colGrassWarm = defaultGrassWarm.clone()
+
+  const colBlack = new THREE.Color('#000000')
+  const colWhite = new THREE.Color('#ffffff')
+  const colBiomeShore = new THREE.Color()
+  const colBiomeUpland = new THREE.Color()
+  const colBiomeShallow = new THREE.Color()
+  const colBiomeMid = new THREE.Color()
+  const colBiomeDeep = new THREE.Color()
   const tmpColor = new THREE.Color()
   const tmpGrass = new THREE.Color()
 
-  const applyIslands = (nextIslands: readonly IslandPlacement[]) => {
+  const applyIslands = (
+    nextIslands: readonly IslandPlacement[],
+    biome?: FisheryBiomeOverride | null,
+  ) => {
+    if (!biome) {
+      colDeepSeabed.copy(defaultDeepSeabed)
+      colReefSlope.copy(defaultReefSlope)
+      colShallowMint.copy(defaultShallowMint)
+      colShallowSand.copy(defaultShallowSand)
+      colWetSand.copy(defaultWetSand)
+      colDrySand.copy(defaultDrySand)
+      colCayDune.copy(defaultCayDune)
+      colGrassLight.copy(defaultGrassLight)
+      colGrassLush.copy(defaultGrassLush)
+      colGrassWarm.copy(defaultGrassWarm)
+    } else {
+      colBiomeShore.set(biome.shoreColor)
+      colBiomeUpland.set(biome.uplandColor)
+      colBiomeShallow.set(biome.waterShallow)
+      colBiomeMid.set(biome.waterMid)
+      colBiomeDeep.set(biome.waterDeep)
+
+      colDeepSeabed.copy(colBiomeDeep).lerp(colBlack, 0.25)
+      colReefSlope.copy(colBiomeMid).lerp(colBiomeShore, 0.34)
+      colShallowMint.copy(colBiomeShallow).lerp(colBiomeShore, 0.42)
+      colShallowSand.copy(colBiomeShore).lerp(colBiomeShallow, 0.28)
+      colWetSand.copy(colBiomeShore).multiplyScalar(0.72)
+      colDrySand.copy(colBiomeShore)
+      colCayDune.copy(colBiomeShore).lerp(colBiomeUpland, 0.42)
+      colGrassLight.copy(colBiomeUpland)
+
+      const uplandLum =
+        colBiomeUpland.r * 0.299 + colBiomeUpland.g * 0.587 + colBiomeUpland.b * 0.114
+      if (uplandLum > 0.52) {
+        // 冰雪峰顶（罗弗敦）与明亮石灰岩阶地（圣托里尼）：高处保持晶莹高亮
+        colGrassLush.copy(colBiomeUpland).lerp(colWhite, 0.34)
+        colGrassWarm.copy(colBiomeUpland).lerp(colBiomeShore, 0.16)
+      } else {
+        colGrassLush.copy(colBiomeUpland).multiplyScalar(0.78)
+        colGrassWarm.copy(colBiomeUpland).lerp(colWhite, 0.14)
+      }
+    }
+
     const posAttr = geometry.getAttribute('position') as THREE.BufferAttribute
     const colAttr = geometry.getAttribute('color') as THREE.BufferAttribute
     const posArr = posAttr.array as Float32Array
@@ -299,7 +366,7 @@ export function buildAtollTerrain(
     normalScale: new THREE.Vector2(0.32, 0.32),
   })
 
-  applyIslands(islands)
+  applyIslands(islands, initialBiome ?? null)
 
   const mesh = new THREE.Mesh(geometry, material)
   mesh.name = 'atoll-terrain'
@@ -832,9 +899,10 @@ function moodToIndex(mood: WorldMood): number {
 export function createOceanSystem(
   islands: readonly IslandPlacement[],
   initialMood: WorldMood,
+  initialBiome?: FisheryBiomeOverride | null,
 ): OceanSystem {
   const geometry = createAdaptiveOceanDiscGeometry()
-  const spec = WORLD_MOODS[initialMood]
+  const spec = resolveWorldAtmosphere(initialMood, initialBiome ?? null)
   const terrainTex = bakeTerrainHeightTexture(null, islands)
   const waterNoiseTex = getSharedWaterNoiseTexture()
 
@@ -895,8 +963,10 @@ export function createOceanSystem(
   const targetHorizon = new THREE.Color(spec.skyHorizon)
   const targetZenith = new THREE.Color(spec.skyZenith)
   const targetSun = new THREE.Color(spec.sunColor)
+  let targetFogDensity = spec.fogDensity
 
   let activeMood: WorldMood = initialMood
+  let activeBiome: FisheryBiomeOverride | null = initialBiome ?? null
   let lastTime: number | null = null
 
   const update: OceanSystem['update'] = (params) => {
@@ -911,9 +981,11 @@ export function createOceanSystem(
       uniforms.uSunDir.value.set(0.5, 0.75, 0.4).normalize()
     }
 
-    if (params.mood !== activeMood) {
+    const nextBiome = params.biome ?? null
+    if (params.mood !== activeMood || nextBiome !== activeBiome) {
       activeMood = params.mood
-      const next = WORLD_MOODS[activeMood]
+      activeBiome = nextBiome
+      const next = resolveWorldAtmosphere(activeMood, activeBiome)
       targetShallow.set(next.waterShallow)
       targetMid.set(next.waterMid)
       targetDeep.set(next.waterDeep)
@@ -922,14 +994,14 @@ export function createOceanSystem(
       targetHorizon.set(next.skyHorizon)
       targetZenith.set(next.skyZenith)
       targetSun.set(next.sunColor)
+      targetFogDensity = next.fogDensity
     }
 
-    const moodSpec = WORLD_MOODS[activeMood]
     const targetMoodIdx = moodToIndex(activeMood)
     const blend = dt > 0 && dt < 0.5 ? 1 - Math.exp(-dt * 5.5) : 1
 
     uniforms.uMoodIndex.value += (targetMoodIdx - uniforms.uMoodIndex.value) * blend
-    uniforms.uFogDensity.value += (moodSpec.fogDensity - uniforms.uFogDensity.value) * blend
+    uniforms.uFogDensity.value += (targetFogDensity - uniforms.uFogDensity.value) * blend
     uniforms.uWaterShallow.value.lerp(targetShallow, blend)
     uniforms.uWaterMid.value.lerp(targetMid, blend)
     uniforms.uWaterDeep.value.lerp(targetDeep, blend)
