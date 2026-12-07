@@ -71,3 +71,34 @@ test('FlyoutSearch forwards non-Escape keys to onListKeyDown', () => {
   fireEvent.keyDown(input, { key: 'Enter' })
   assert.deepEqual(keys, ['ArrowDown', 'Enter'])
 })
+
+test('SearchableFlyout only enables keyboard highlight (data-kb-nav) after arrow keys or search input, and clears on pointer move', () => {
+  const view = render(
+    createElement(SearchableFlyout, {
+      className: 'tasks-viewdd-menu',
+      children: () => [
+        createElement('div', { key: 'a', role: 'menuitem' }, '全部页面'),
+        createElement('div', { key: 'b', role: 'menuitem' }, '攻击数据'),
+      ],
+    }),
+  )
+  const menu = view.container.querySelector('.tasks-viewdd-menu') as HTMLElement
+  const input = screen.getByTestId('tasks-sort-search') as HTMLInputElement
+
+  // Freshly opened menu must NOT show keyboard cursor highlight on the first item
+  assert.equal(menu.getAttribute('data-kb-nav'), null)
+
+  // Keyboard navigation turns it on
+  fireEvent.keyDown(input, { key: 'ArrowDown' })
+  assert.equal(menu.getAttribute('data-kb-nav'), 'true')
+
+  // Moving the pointer hands highlight back to CSS :hover
+  fireEvent.pointerMove(menu)
+  assert.equal(menu.getAttribute('data-kb-nav'), null)
+
+  // Typing a query highlights top search match; clearing turns it back off
+  fireEvent.input(input, { target: { value: '攻击' } })
+  assert.equal(menu.getAttribute('data-kb-nav'), 'true')
+  fireEvent.input(input, { target: { value: '' } })
+  assert.equal(menu.getAttribute('data-kb-nav'), null)
+})

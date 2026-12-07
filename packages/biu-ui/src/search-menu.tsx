@@ -4,6 +4,7 @@ import {
   useEffect,
   useLayoutEffect,
   useRef,
+  useState,
   type ComponentPropsWithRef,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
@@ -23,12 +24,12 @@ const CSS = `
 .db-search-list{display:flex;flex-direction:column;gap:1px;max-height:220px;overflow:auto}
 .db-search-list [cmdk-list-sizer],.db-pick-list [cmdk-list-sizer]{display:flex;flex-direction:column;gap:1px}
 .db-search-option{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;border:0;border-radius:6px;padding:5px 6px;background:transparent;color:var(--biu-color-text);font-family:inherit;font-size:var(--biu-font-size-4);cursor:pointer;text-align:left}
-.db-search-option:hover,.db-search-option.is-selected,.db-search-option.is-active,.db-search-option.is-cursor,.db-search-option[data-selected="true"]{background:var(--biu-color-bg-hover);color:var(--biu-color-text)}
+.db-search-option:hover,.db-search-option.is-selected,.db-search-option.is-active,.db-search-option.is-cursor,[data-kb-nav="true"] .db-search-option[data-selected="true"]{background:var(--biu-color-bg-hover);color:var(--biu-color-text)}
 .db-pick{display:flex;flex-direction:column;gap:6px;min-width:0}
 .db-pick-picked{display:flex;flex-wrap:wrap;gap:4px;align-items:center;align-content:flex-start;min-width:0;width:100%}
 .db-pick-list{display:flex;flex-direction:column;gap:1px;max-height:240px;overflow:auto}
 .db-pick-option{display:flex;align-items:center;gap:6px;min-width:0;width:100%;box-sizing:border-box;border:0;border-radius:5px;padding:4px 6px;background:transparent;color:var(--biu-color-text-muted);font-family:inherit;font-size:var(--biu-font-size-4);cursor:pointer;text-align:left}
-.db-pick-option.is-on,.db-pick-option:hover,.db-pick-option.is-cursor,.db-pick-option[data-selected="true"]{background:var(--biu-color-bg-hover);color:var(--biu-color-text)}
+.db-pick-option.is-on,.db-pick-option:hover,.db-pick-option.is-cursor,[data-kb-nav="true"] .db-pick-option[data-selected="true"]{background:var(--biu-color-bg-hover);color:var(--biu-color-text)}
 .db-search-option-main{display:inline-flex;align-items:center;gap:6px;min-width:0}
 .db-search-option .fsdb-field-glyph,.db-cell-select-trigger .fsdb-field-glyph{color:var(--biu-color-icon);flex:none}
 .db-search-empty{padding:8px;color:var(--biu-color-text-subtle);font-size:var(--biu-font-size-4)}
@@ -82,11 +83,42 @@ export const DbCommandList = Command.List
 export const DbCommandEmpty = Command.Empty
 export const DbCommandItem = Command.Item
 
-export function DbCommand({ shouldFilter = false, loop = true, children, ...rest }: ComponentPropsWithRef<typeof Command>) {
+export function DbCommand({
+  shouldFilter = false,
+  loop = true,
+  children,
+  onKeyDownCapture,
+  onPointerMove,
+  onInput,
+  ...rest
+}: ComponentPropsWithRef<typeof Command>) {
   useIsomorphicLayoutEffect(ensureCmdkDom, [])
+  const [kbNav, setKbNav] = useState(false)
   return (
     <DbCommandContext value={true}>
-      <Command shouldFilter={shouldFilter} loop={loop} {...rest}>
+      <Command
+        shouldFilter={shouldFilter}
+        loop={loop}
+        data-kb-nav={kbNav ? 'true' : undefined}
+        onKeyDownCapture={(event) => {
+          if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
+            setKbNav(true)
+          }
+          onKeyDownCapture?.(event)
+        }}
+        onInput={(event) => {
+          const target = event.target as HTMLInputElement | null
+          if (target && typeof target.value === 'string') {
+            setKbNav(target.value.trim().length > 0)
+          }
+          onInput?.(event)
+        }}
+        onPointerMove={(event) => {
+          if (kbNav) setKbNav(false)
+          onPointerMove?.(event)
+        }}
+        {...rest}
+      >
         {children}
       </Command>
     </DbCommandContext>
