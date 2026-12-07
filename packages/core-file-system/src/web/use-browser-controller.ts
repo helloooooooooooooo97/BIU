@@ -884,6 +884,8 @@ export function useBrowserController(props: CollectionBrowserProps, dom: Browser
       total,
       page,
       queryFilters,
+      routeViewReady,
+      hasStaticSource,
       onOpenTable,
       onOpenRecord,
       onCloseRecord,

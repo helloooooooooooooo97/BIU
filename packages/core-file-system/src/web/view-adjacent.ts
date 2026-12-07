@@ -28,6 +28,15 @@ export type ViewNeighborHit = {
   id: string
   page: number
   row?: { id: string }
+  items?: Array<{ id: string }>
+  total?: number
+}
+
+export type ViewRecordLocation = {
+  index: number
+  total: number
+  page: number
+  items: Array<{ id: string }>
 }
 
 export async function findViewNeighbor(opts: {
@@ -53,18 +62,22 @@ export async function findViewNeighbor(opts: {
   const pageSize = Math.max(1, opts.pageSize)
   let global = indexOnPage(opts.currentId, opts.items, opts.page, pageSize)
   let total = opts.total
+  let currentItems = opts.items
+  let currentPage = opts.page
   if (global == null) {
     const located = await locateInView(opts.currentId, pageSize, total, opts.query, opts.list)
     if (!located) return null
     global = located.index
     total = located.total
+    currentItems = located.items
+    currentPage = located.page
   }
   const next = neighborIndex(global, opts.delta, total)
   if (next == null) return null
   const nextPage = pageOfIndex(next, pageSize)
-  if (nextPage === opts.page) {
-    const row = opts.items[next - opts.page * pageSize]
-    return row ? { id: row.id, page: nextPage, row } : null
+  if (nextPage === currentPage) {
+    const row = currentItems[next - currentPage * pageSize]
+    return row ? { id: row.id, page: nextPage, row, items: currentItems, total } : null
   }
   const listed = await opts.list({
     path: opts.query.path,
@@ -78,7 +91,7 @@ export async function findViewNeighbor(opts: {
     columns: opts.query.columns,
   })
   const row = listed.items[next - nextPage * pageSize]
-  return row ? { id: row.id, page: nextPage, row } : null
+  return row ? { id: row.id, page: nextPage, row, items: listed.items, total: listed.total } : null
 }
 
 export async function locateViewRecord(
@@ -87,7 +100,7 @@ export async function locateViewRecord(
   knownTotal: number,
   query: ViewNeighborQuery,
   list: Parameters<typeof findViewNeighbor>[0]['list'],
-) {
+): Promise<ViewRecordLocation | null> {
   return locateInView(id, pageSize, knownTotal, query, list)
 }
 
@@ -97,13 +110,13 @@ async function locateInView(
   knownTotal: number,
   query: ViewNeighborQuery,
   list: Parameters<typeof findViewNeighbor>[0]['list'],
-) {
+): Promise<ViewRecordLocation | null> {
+  const step = Math.max(1, pageSize)
   let total = Math.max(0, knownTotal)
-  const cap = total > 0 ? total : pageSize
-  for (let offset = 0; offset < cap; offset += pageSize) {
+  for (let offset = 0; offset === 0 || offset < total; offset += step) {
     const listed = await list({
       path: query.path,
-      limit: pageSize,
+      limit: step,
       offset,
       query: query.query,
       sortField: query.sortField,
@@ -114,7 +127,14 @@ async function locateInView(
     })
     if (listed.total > total) total = listed.total
     const local = listed.items.findIndex((row) => row.id === id)
-    if (local >= 0) return { index: offset + local, total: listed.total }
+    if (local >= 0) {
+      return {
+        index: offset + local,
+        total: listed.total,
+        page: pageOfIndex(offset, step),
+        items: listed.items,
+      }
+    }
     if (listed.items.length === 0) break
   }
   return null

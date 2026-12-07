@@ -578,6 +578,8 @@ export function buildDetailCtrlNonRef(
     total: number
     page: number
     queryFilters: any
+    routeViewReady: boolean
+    hasStaticSource: boolean
     onOpenTable: any
     onOpenRecord: any
     onCloseRecord: any
@@ -607,6 +609,8 @@ export function buildDetailCtrlNonRef(
     inspectorPaneId: p.inspectorPaneId,
     routeRecordId: p.routeRecordId,
     routeViewId: p.routeViewId,
+    routeViewReady: p.routeViewReady,
+    hasStaticSource: p.hasStaticSource,
     activeViewId: p.activeViewId,
     activeView: p.activeView,
     views: p.views,

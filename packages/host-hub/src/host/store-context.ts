@@ -1,5 +1,5 @@
 import type { Context, Plugin } from 'cordis'
-import { runWithPlugin } from '@biu/host-plugin-loader/data-dir'
+import { currentAccountId, currentRequestWorkspaceId, runWithPlugin } from '@biu/host-plugin-loader/data-dir'
 import { runWithToolOrigin } from '@biu/host-tools'
 
 /**
@@ -277,6 +277,12 @@ function createRestrictedHttp(
               `privileged http method "${prop}" is not permitted for store plugins`,
             )
           }
+        }
+        if (prop === 'currentWorkspaceId') {
+          return () => currentRequestWorkspaceId()
+        }
+        if (prop === 'currentAccountId') {
+          return () => currentAccountId()
         }
         if (prop === 'route') {
           return (method: string, pattern: string, ...rest: unknown[]) => {
