@@ -2,8 +2,19 @@ import './shell-search.css'
 import { callApi, callApiResult } from '@biu/biu-ui/typed-api'
 import { CHANNEL_CONTRACTS, FSDB_CONTRACTS } from '@biu/types/api-contracts'
 import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
-import { BoundedMap, registerWorkspaceCache } from '@biu/biu-ui/cache'
-import { startTransition, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { BoundedMap, getActiveWorkspaceScope, registerWorkspaceCache } from '@biu/biu-ui/cache'
+import {
+  hydrateWorkspaceLocalIndex,
+  searchLocalIndex,
+  subscribeLocalIndex,
+  upsertLocalIndexEntries,
+  type LocalIndexEntry,
+  type LocalIndexEntryInput,
+  type LocalIndexKind,
+} from '@biu/biu-ui/local-index'
+import { readActiveWorkspaceId } from '@biu/biu-ui/storage'
+import { getWorkspaceEndpoint } from '@biu/biu-ui/workspace-transport'
+import { startTransition, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   ArchiveBoxArrowDownIcon,
@@ -525,20 +536,150 @@ export function executeSearchHitOpen(
   if (side === 'left' && hit.kind === 'session') requestComposerFocus()
 }
 
+const LOCAL_INDEX_SEARCH_KINDS: readonly SearchKind[] = ['view', 'session', 'member', 'page', 'plugin', 'tag']
+
+function resolveSearchWorkspaceId(explicit?: string): string {
+  const clean = String(explicit ?? '').trim()
+  if (clean) return clean
+  return (
+    getWorkspaceEndpoint().workspaceId ||
+    getActiveWorkspaceScope() ||
+    readActiveWorkspaceId() ||
+    'default'
+  )
+}
+
+function searchKindToLocalKind(kind: SearchKind): LocalIndexKind | null {
+  if (kind === 'message') return null
+  if (kind === 'page') return 'page'
+  if (kind === 'session') return 'session'
+  return 'record'
+}
+
+function localEntryToSearchKind(entry: LocalIndexEntry): SearchKind | null {
+  if (entry.collection === '/pages' || entry.kind === 'page') return 'page'
+  if (entry.collection === '/agents' || entry.kind === 'session' || entry.kind === 'agent') return 'session'
+  if (entry.collection === '/views') return 'view'
+  if (entry.collection === '/workspace-members') return 'member'
+  if (entry.collection === '/plugins') return 'plugin'
+  if (entry.collection === '/tags') return 'tag'
+  return null
+}
+
+function searchHitToLocalEntry(hit: SearchHit, workspaceId: string): LocalIndexEntryInput | null {
+  const localKind = searchKindToLocalKind(hit.kind)
+  if (!localKind || !hit.id) return null
+  const view = hit.kind === 'view' ? viewOpenTarget(hit) : null
+  const subtitle = view
+    ? `${view.collection}#${view.viewId}`
+    : typeof hit.record?.email === 'string'
+      ? hit.record.email
+      : undefined
+  return {
+    id: hit.id,
+    kind: localKind,
+    collection: searchCollection(hit.kind),
+    title: hit.title || hit.id,
+    subtitle,
+    tags: hit.tags,
+    icon: hit.emoji,
+    updatedAt: hit.updatedAt ?? 0,
+    workspaceId,
+  }
+}
+
+function localEntryToSearchHit(
+  entry: LocalIndexEntry,
+  sessionActions?: SearchAction[],
+): SearchHit | null {
+  const kind = localEntryToSearchKind(entry)
+  if (!kind) return null
+  const record: Record<string, unknown> = {
+    id: entry.id,
+    title: entry.title,
+    updatedAt: entry.updatedAt,
+  }
+  if (entry.icon) record.emoji = entry.icon
+  if (kind === 'view' && entry.subtitle && entry.subtitle.startsWith('/')) {
+    const hashIdx = entry.subtitle.indexOf('#')
+    if (hashIdx > 0) {
+      record.tablePath = entry.subtitle.slice(0, hashIdx)
+      record.viewId = entry.subtitle.slice(hashIdx + 1)
+    }
+  }
+  return {
+    kind,
+    id: entry.id,
+    title: entry.title,
+    tags: entry.tags,
+    updatedAt: entry.updatedAt,
+    emoji: entry.icon,
+    record,
+    ...(kind === 'session' && sessionActions ? { actions: sessionActions } : {}),
+  }
+}
+
+function queryLocalIndexHits(
+  workspaceId: string,
+  needle: string,
+  scope: 'all' | SearchKind,
+  sessionActions?: SearchAction[],
+): SearchHit[] {
+  const kinds = scope === 'all'
+    ? LOCAL_INDEX_SEARCH_KINDS
+    : scope === 'message'
+      ? []
+      : [scope]
+  if (kinds.length === 0) return []
+  const out: SearchHit[] = []
+  for (const kind of kinds) {
+    const collection = searchCollection(kind)
+    const entries = searchLocalIndex(workspaceId, needle, {
+      collection,
+      limit: PER_KIND,
+    })
+    for (const entry of entries) {
+      const hit = localEntryToSearchHit(entry, sessionActions)
+      if (hit && hit.kind === kind) out.push(hit)
+    }
+  }
+  return out
+}
+
+function warmLocalIndexFromHits(workspaceId: string, hits: readonly SearchHit[]): void {
+  if (!hits.length) return
+  const entries: LocalIndexEntryInput[] = []
+  for (const hit of hits) {
+    const entry = searchHitToLocalEntry(hit, workspaceId)
+    if (entry) entries.push(entry)
+  }
+  if (entries.length > 0) {
+    upsertLocalIndexEntries(workspaceId, entries)
+  }
+}
+
 export function useGlobalSearch({
   sessions,
   query,
   scope,
   enabled = true,
+  workspaceId,
 }: {
   sessions: SessionHint[]
   query: string
   scope: 'all' | SearchKind
   enabled?: boolean
+  workspaceId?: string
 }) {
-  const [hits, setHits] = useState<SearchHit[]>([])
+  const activeWorkspaceId = resolveSearchWorkspaceId(workspaceId)
+  const [remoteState, setRemoteState] = useState<{
+    needle: string
+    hits: SearchHit[]
+    resolvedKinds: SearchKind[]
+  }>({ needle: '', hits: [], resolvedKinds: [] })
   const [busy, setBusy] = useState(false)
   const [reloadSeq, setReloadSeq] = useState(0)
+  const [localIndexRev, setLocalIndexRev] = useState(0)
   const lastClearedReloadSeqRef = useRef(0)
   const cacheRef = useRef(new BoundedMap<string, SearchHit[]>(MAX_SEARCH_CACHE_ENTRIES))
   const hasLocalSessions = sessions.length > 0
@@ -559,8 +700,35 @@ export function useGlobalSearch({
     return onAppEvent('fsdb:change', () => setReloadSeq((seq) => seq + 1))
   }, [])
 
-  const deferredQuery = useDeferredValue(query)
-  const needle = deferredQuery.trim().toLowerCase()
+  // Background-hydrate persisted IndexedDB metadata index & subscribe to cross-tab updates
+  useEffect(() => {
+    if (!enabled) return
+    void hydrateWorkspaceLocalIndex(activeWorkspaceId)
+    return subscribeLocalIndex((changedWorkspaceId) => {
+      if (changedWorkspaceId === activeWorkspaceId) {
+        setLocalIndexRev((rev) => rev + 1)
+      }
+    })
+  }, [enabled, activeWorkspaceId])
+
+  // Organically warm local index from already-loaded session hints with zero extra API calls
+  useEffect(() => {
+    if (!enabled || !sessions.length) return
+    const entries: LocalIndexEntryInput[] = sessions.map((item) => ({
+      id: item.id,
+      kind: 'session',
+      collection: '/agents',
+      title: item.title || item.id,
+      tags: item.tags,
+      icon: item.emoji,
+      updatedAt: item.updatedAt ?? 0,
+      workspaceId: activeWorkspaceId,
+    }))
+    upsertLocalIndexEntries(activeWorkspaceId, entries)
+  }, [enabled, activeWorkspaceId, sessions])
+
+  // Zero-debounce immediate needle so local metadata search paints on keystroke 1 (0ms)
+  const needle = query.trim().toLowerCase()
 
   const localSessions = useMemo(() => {
     if (!enabled) return []
@@ -587,6 +755,11 @@ export function useGlobalSearch({
     return pickRecentHits(matched)
   }, [enabled, needle, sessions, sessionActions])
 
+  const localIndexHits = useMemo(() => {
+    if (!enabled || localIndexRev < 0) return []
+    return queryLocalIndexHits(activeWorkspaceId, needle, scope, sessionActions)
+  }, [enabled, activeWorkspaceId, needle, scope, sessionActions, localIndexRev])
+
   useEffect(() => {
     if (!enabled) {
       setBusy(false)
@@ -608,15 +781,30 @@ export function useGlobalSearch({
       lastClearedReloadSeqRef.current = reloadSeq
       cacheRef.current.clear()
     }
-    const fromCache = allRemote.flatMap((item) => cacheRef.current.get(keyOf(item.id)) ?? [])
-    if (fromCache.length) startTransition(() => setHits(fromCache))
+    const collectCachedSnapshot = () => {
+      const resolvedKinds: SearchKind[] = []
+      const hits: SearchHit[] = []
+      for (const item of allRemote) {
+        const key = keyOf(item.id)
+        if (cacheRef.current.has(key)) {
+          resolvedKinds.push(item.id)
+          const rows = cacheRef.current.get(key)
+          if (rows?.length) hits.push(...rows)
+        }
+      }
+      return { needle, hits, resolvedKinds }
+    }
+    const cachedSnapshot = collectCachedSnapshot()
+    if (cachedSnapshot.resolvedKinds.length) {
+      startTransition(() => setRemoteState(cachedSnapshot))
+    }
     if (!remote.length) {
       setBusy(false)
       return
     }
     const missing = remote.filter((item) => !cacheRef.current.has(keyOf(item.id)))
     if (!missing.length) {
-      startTransition(() => setHits(fromCache))
+      startTransition(() => setRemoteState(cachedSnapshot))
       setBusy(false)
       return
     }
@@ -627,12 +815,15 @@ export function useGlobalSearch({
         missing.map((item) => fetchRemoteSearchKindHits(item, needle, ac.signal, setSessionActions)),
       ).then((groups) => {
         if (ac.signal.aborted) return
+        const freshHits: SearchHit[] = []
         groups.forEach((rows, index) => {
           const kind = missing[index]?.id
           if (!kind) return
           cacheRef.current.set(keyOf(kind), rows)
+          freshHits.push(...rows)
         })
-        setHits(allRemote.flatMap((item) => cacheRef.current.get(keyOf(item.id)) ?? []))
+        warmLocalIndexFromHits(activeWorkspaceId, freshHits)
+        setRemoteState(collectCachedSnapshot())
         setBusy(false)
       })
     }, needle ? DEBOUNCE_MS : 0)
@@ -640,26 +831,51 @@ export function useGlobalSearch({
       ac.abort()
       window.clearTimeout(timer)
     }
-  }, [enabled, needle, scope, reloadSeq, hasLocalSessions])
+  }, [enabled, needle, scope, reloadSeq, hasLocalSessions, activeWorkspaceId])
 
   const grouped = useMemo<SearchHitGroup[]>(() => {
     if (!enabled) return []
-    const remote = hits.filter((item) => scope === 'all' || item.kind === scope)
+    const isCurrentRemote = remoteState.needle === needle
+    const remote = isCurrentRemote
+      ? remoteState.hits.filter((item) => scope === 'all' || item.kind === scope)
+      : []
+    const resolvedKindSet = new Set<SearchKind>(isCurrentRemote ? remoteState.resolvedKinds : [])
     const order: SearchKind[] = ['view', 'session', 'member', 'message', 'page', 'plugin', 'tag']
     return order
       .map((kind) => {
         const fromRemote = remote.filter((item) => item.kind === kind)
-        const fromLocal = kind === 'session' && (scope === 'all' || scope === 'session') ? localSessions : []
-        const seen = new Set(fromRemote.map((item) => item.id))
-        const merged = [...fromRemote, ...fromLocal.filter((item) => !seen.has(item.id))]
+        const fromSessionProp = kind === 'session' && (scope === 'all' || scope === 'session') ? localSessions : []
+        // For empty query once the server's authoritative recent list arrives, prefer server hits
+        // so deleted/stale items do not linger; for typed queries always merge & dedupe seamlessly.
+        const includeLocalIndex = Boolean(needle) || !resolvedKindSet.has(kind)
+        const fromLocalIndex = includeLocalIndex
+          ? localIndexHits.filter((item) => item.kind === kind)
+          : []
+        const seen = new Set<string>()
+        const merged: SearchHit[] = []
+        for (const item of fromRemote) {
+          if (seen.has(item.id)) continue
+          seen.add(item.id)
+          merged.push(item)
+        }
+        for (const item of fromSessionProp) {
+          if (seen.has(item.id)) continue
+          seen.add(item.id)
+          merged.push(item)
+        }
+        for (const item of fromLocalIndex) {
+          if (seen.has(item.id)) continue
+          seen.add(item.id)
+          merged.push(item)
+        }
         return {
           kind,
           label: SEARCH_SCOPES.find((item) => item.id === kind)?.label ?? kind,
-          items: pickRecentHits(merged),
+          items: needle ? merged.slice(0, PER_KIND) : pickRecentHits(merged),
         }
       })
       .filter((group) => group.items.length)
-  }, [enabled, hits, localSessions, scope])
+  }, [enabled, remoteState, needle, localSessions, localIndexHits, scope])
 
   const flat = useMemo(() => grouped.flatMap((group) => group.items), [grouped])
 
@@ -720,10 +936,12 @@ export function ShellSearchPanel({
   sessions,
   onClose,
   focusSeq = 0,
+  workspaceId,
 }: {
   sessions: SessionHint[]
   onClose: () => void
   focusSeq?: number
+  workspaceId?: string
 }) {
   const navigate = useNavigate()
   const inputRef = useRef<HTMLInputElement>(null)
@@ -743,6 +961,7 @@ export function ShellSearchPanel({
     query,
     scope,
     enabled: true,
+    workspaceId,
   })
 
   const current = flat[Math.min(active, Math.max(0, flat.length - 1))]

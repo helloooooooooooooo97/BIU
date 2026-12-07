@@ -32,6 +32,7 @@
     "./api-client": "./src/api-client.ts",
     "./typed-api": "./src/typed-api.ts",
     "./cache": "./src/cache.ts",
+    "./local-index": "./src/local-index.ts",
     "./workspace-transport": "./src/workspace-transport.ts",
     "./app-events": "./src/app-events.ts",
     "./external-store": "./src/external-store.ts",
