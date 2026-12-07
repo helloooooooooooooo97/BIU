@@ -33,7 +33,7 @@ import {
   tagSourceKey,
   type ViewMode,
 } from './fields.ts'
-import { padColBox, type TablePaintBag, type TablePaintNode } from './windowed-table.tsx'
+import type { TablePaintBag, TablePaintNode } from './windowed-table.tsx'
 import {
   registerNativeTitleHandler,
   type NativeCellDescribe,
@@ -50,7 +50,7 @@ import { recordPreviewMascot } from './record-mark.tsx'
 import { accessText, accessTone, scopeText, scopeTone } from './share-scope-label.tsx'
 import { normalizeRecordEmoji, recordPreviewEmoji } from './sidebar-preview.ts'
 import { persistCollapsedGroups } from './view-storage.ts'
-import { tableColWidthVar, tablePinColOffsets, type PinnedColOffset, type TableColumnSlice } from './table-window.ts'
+import { padColBox, tableColWidthVar, tablePinColOffsets, type PinnedColOffset, type TableColumnSlice } from './table-window.ts'
 import { tableCellRangeKey, tableNavKeys, type TableCellCursor } from './table-keys.ts'
 import { isViewCatalogField } from './view-catalog.ts'
 

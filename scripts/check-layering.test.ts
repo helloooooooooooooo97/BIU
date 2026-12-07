@@ -362,20 +362,11 @@ const ZERO_RUNTIME_CYCLE_FOUNDATION_PACKAGES = [
  * - Phase 3 (#2705): broke 2 cycles (biu-migrate <-> biu-schema, data-dir <-> workspace-shards via @biu/host-storage).
  * - Batch B (#2709): broke 1 cycle (host-sessions: extracted derive-messages.ts from host/index.ts).
  * - Batch C: broke 1 cycle (core-channels: channels-collection.ts imports sniffChannelVisionMime from channel-types.ts & type-only ChannelService).
+ * - Polish Track 1: broke all remaining 7 cycles across core-editor (1), core-plugin-system (1), and core-file-system (5).
  *
- * Remaining 7 cycles (business/domain packages only):
- * - core-editor (1): web/slash-list.tsx <-> web/slash.ts
- * - core-file-system (5):
- *     shared/fields.ts <-> shared/group-strategies.ts
- *     host/doc-asset-edit.ts <-> host/index.ts
- *     web/fsdb-cells.tsx <-> web/tag-chip-helpers.tsx
- *     web/cell-pop-draft.tsx -> web/schema-field.tsx -> web/field-value-pop.tsx -> web/cell-pop-draft.tsx
- *     web/browser-table-paint.tsx -> web/windowed-table.tsx -> web/table-ref-helpers.ts -> web/browser-table-paint.tsx
- * - core-plugin-system (1): host/plugin-create.ts <-> host/plugin-manifest-io.ts
- *
- * Lower this ceiling whenever a remaining cycle is eliminated; never raise it.
+ * Locked at 0: every package in packages/* must maintain 0 intra-package static runtime import cycles.
  */
-const MAX_INTRA_PACKAGE_RUNTIME_CYCLES = 7
+const MAX_INTRA_PACKAGE_RUNTIME_CYCLES = 0
 
 function extractRuntimeRelativeImports(file: string, text: string): string[] {
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, false)

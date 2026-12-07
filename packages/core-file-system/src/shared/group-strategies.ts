@@ -1,23 +1,7 @@
 import type { CollectionSchema, CollectionSchemaPack, DbRecord, FieldSpec, FieldType } from '@biu/type-file-system'
-import { asPersonList, isTagFieldType, normalizeSchemaValue, personKey } from '@biu/type-file-system'
-import { asStringList } from './fields.ts'
+import { asPersonList, normalizeSchemaValue, personKey } from '@biu/type-file-system'
+import { asStringList, enumDisplayLabel as enumLabel, resolveFieldType as fieldKind } from './field-primitives.ts'
 import { parseTagFlatColumnKey, readTagFieldValue } from '../query-logic.ts'
-
-function fieldKind(field: FieldSpec): FieldType {
-  if (isTagFieldType(field.type)) return 'tag'
-  if (field.type === 'string[]') return 'multi-select'
-  if (field.type === 'string' && field.enum?.length) return 'select'
-  if (field.type === 'number' && field.format === 'datetime') return 'datetime'
-  if (field.type === 'string' && (field.format === 'url' || field.format === 'image' || field.format === 'attachment' || field.format === 'document' || field.format === 'file')) {
-    return field.format
-  }
-  return field.type
-}
-
-function enumLabel(field: FieldSpec | undefined, value: unknown) {
-  const key = String(value ?? '')
-  return field?.enumLabels?.[key] || key
-}
 
 export const GROUP_GRAINS = ['day', 'week', 'month', 'quarter', 'year', 'relative'] as const
 export type GroupGrain = (typeof GROUP_GRAINS)[number]

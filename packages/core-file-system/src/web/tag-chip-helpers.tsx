@@ -4,7 +4,7 @@ import { TagIcon } from '@heroicons/react/16/solid'
 import { RecordIconView } from '@biu/biu-ui/record-icon'
 import { TagChip, TagChips, tagTone } from '@biu/biu-ui/tag-chip'
 import { TAGS_COLLECTION_PATH } from './database-path.ts'
-import { FieldGlyph } from './fsdb-cells.tsx'
+import { FieldGlyph } from './field-glyph.tsx'
 import { jumpTag, tagLabel } from './tag-catalog.ts'
 import { peekRecord } from './view-storage.ts'
 

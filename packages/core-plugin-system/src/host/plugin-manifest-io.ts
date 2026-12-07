@@ -4,7 +4,6 @@ import { access, cp, lstat, mkdir, readdir, readFile, readlink, realpath, rename
 import { createHash } from 'node:crypto'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { persistStoreManifestCreatedAt } from './plugin-create.ts'
 import {
   CLOUD_HOST_PLUGIN_ERROR,
   FORBIDDEN_SANDBOX_DIRS,
@@ -14,6 +13,160 @@ import {
   type StoreManifest,
   type StoreState,
 } from './plugin-store-types.ts'
+
+export type StoreManifestContributes = {
+  blocks?: string[]
+  views?: string[]
+  tab?: boolean
+}
+
+export type PluginCreateInput = {
+  id: string
+  name: string
+  blurb?: string
+  version?: string
+  minAppVersion?: string
+  repository?: string
+  license?: string
+  contributes?: StoreManifestContributes
+  tags?: string[]
+  author?: string
+  authorUrl?: string
+  builtin?: boolean
+  headless?: boolean
+  hostJs?: string
+  webJs?: string
+  files?: Record<string, string>
+}
+
+export type StoreManifestFields = {
+  id: string
+  name: string
+  blurb: string
+  version?: string
+  minAppVersion?: string
+  repository?: string
+  license?: string
+  contributes?: StoreManifestContributes
+  tags: string[]
+  author: string
+  authorUrl: string
+  builtin?: boolean
+  createdAt: number
+  headless?: boolean
+}
+
+export function listingCreatedAt(createdAt: unknown) {
+  const n = Number(createdAt)
+  return Number.isFinite(n) && n > 0 ? n : 0
+}
+
+export function parseTags(value: unknown): string[] {
+  const list = Array.isArray(value)
+    ? value
+    : typeof value === 'string'
+      ? value.split(/[,，]/)
+      : []
+  return [...new Set(list.map((item) => String(item).trim()).filter(Boolean))]
+}
+
+function parseContributes(raw: unknown): StoreManifestContributes | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const rec = raw as Record<string, unknown>
+  const blocks = Array.isArray(rec.blocks) ? [...new Set(rec.blocks.map((x) => String(x ?? '').trim()).filter(Boolean))] : undefined
+  const views = Array.isArray(rec.views) ? [...new Set(rec.views.map((x) => String(x ?? '').trim()).filter(Boolean))] : undefined
+  const tab =
+    typeof rec.tab === 'boolean'
+      ? rec.tab
+      : typeof rec.window === 'boolean'
+        ? rec.window
+        : undefined
+  if (!blocks?.length && !views?.length && tab === undefined) return undefined
+  return {
+    ...(blocks?.length ? { blocks } : {}),
+    ...(views?.length ? { views } : {}),
+    ...(tab !== undefined ? { tab } : {}),
+  }
+}
+
+export function buildStoreManifest(
+  input: Pick<
+    PluginCreateInput,
+    'id' | 'name' | 'blurb' | 'version' | 'minAppVersion' | 'repository' | 'license' | 'contributes' | 'tags' | 'author' | 'authorUrl' | 'headless' | 'builtin'
+  >,
+  existing?: Partial<StoreManifestFields>,
+  now = Date.now(),
+): StoreManifestFields {
+  const createdAt = Number(existing?.createdAt)
+  const headless = Boolean(input.headless ?? existing?.headless)
+  const version = String(input.version ?? existing?.version ?? '').trim()
+  const minAppVersion = String(input.minAppVersion ?? existing?.minAppVersion ?? '').trim()
+  const repository = String(input.repository ?? existing?.repository ?? '').trim()
+  const license = String(input.license ?? existing?.license ?? '').trim()
+  const contributes = parseContributes(input.contributes ?? existing?.contributes)
+  return {
+    id: String(input.id).trim(),
+    name: String(input.name).trim(),
+    blurb: String(input.blurb ?? existing?.blurb ?? '').trim() || String(input.name).trim(),
+    ...(version ? { version } : {}),
+    ...(minAppVersion ? { minAppVersion } : {}),
+    ...(repository ? { repository } : {}),
+    ...(license ? { license } : {}),
+    ...(contributes ? { contributes } : {}),
+    tags: input.tags?.length ? parseTags(input.tags) : parseTags(existing?.tags),
+    author: String(input.author ?? existing?.author ?? '').trim(),
+    authorUrl: String(input.authorUrl ?? existing?.authorUrl ?? '').trim(),
+    createdAt: Number.isFinite(createdAt) && createdAt > 0 ? createdAt : now,
+    ...(input.builtin === true || existing?.builtin === true ? { builtin: true as const } : {}),
+    ...(headless ? { headless: true } : {}),
+  }
+}
+
+export function parseStoreManifest(raw: unknown): StoreManifestFields {
+  const data = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
+  const id = String(data.id ?? '').trim()
+  const name = String(data.name ?? '').trim()
+  if (!id || !name) throw new Error('invalid plugin manifest')
+  const createdAt = Number(data.createdAt)
+  return buildStoreManifest(
+    {
+      id,
+      name,
+      blurb: data.blurb != null ? String(data.blurb) : undefined,
+      version: data.version != null ? String(data.version) : undefined,
+      minAppVersion:
+        data.minAppVersion != null
+          ? String(data.minAppVersion)
+          : data.min_app_version != null
+            ? String(data.min_app_version)
+            : undefined,
+      repository: data.repository != null ? String(data.repository) : undefined,
+      license: data.license != null ? String(data.license) : undefined,
+      contributes: parseContributes(data.contributes),
+      tags: parseTags(data.tags),
+      author: data.author != null ? String(data.author) : undefined,
+      authorUrl: data.authorUrl != null ? String(data.authorUrl) : data.author_url != null ? String(data.author_url) : undefined,
+      builtin: data.builtin === true,
+      headless: data.headless === true,
+    },
+    { createdAt },
+    listingCreatedAt(createdAt) || Date.now(),
+  )
+}
+
+/** 缺 createdAt（含 0）时写入 manifest，之后不再用目录 ctime。 */
+export async function persistStoreManifestCreatedAt(dir: string, now = Date.now()): Promise<StoreManifestFields> {
+  const path = join(dir, 'manifest.json')
+  const raw = JSON.parse(await readFile(path, 'utf8')) as unknown
+  const data = raw && typeof raw === 'object' ? { ...(raw as Record<string, unknown>) } : {}
+  const stamped = listingCreatedAt(data.createdAt)
+  const manifest = parseStoreManifest({ ...data, createdAt: stamped || now })
+  if (!stamped) {
+    data.createdAt = manifest.createdAt
+    await writeFile(path, `${JSON.stringify(data, null, 2)}\n`)
+  }
+  return manifest
+}
 
 export function isNotFound(error: unknown) {
   return Boolean(error && typeof error === 'object' && 'code' in error && (error as { code?: string }).code === 'ENOENT')

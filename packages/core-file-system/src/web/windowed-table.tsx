@@ -40,10 +40,12 @@ export { rowPaintStamp } from './table-ref-helpers.ts'
 import {
   TABLE_ROW_PX,
   TABLE_VIEWPORT_OVERSCAN,
+  padColBox,
   tableColWidthVar,
   tableColumnWidth,
   type TableColumnSlice,
 } from './table-window.ts'
+export { padColBox } from './table-window.ts'
 import {
   getNativeTitleHandler,
   NativeRowPool,
@@ -338,11 +340,6 @@ export function windowedColumnsOf<T>(columns: T[], colWindow: TableColumnSlice) 
   const next = columns.slice(0, colWindow.pin)
   for (let i = colWindow.start; i < colWindow.end; i += 1) next.push(columns[i]!)
   return next
-}
-
-export function padColBox(px: number) {
-  const v = `${Math.max(0, Math.round(px))}px`
-  return { width: v, minWidth: v, maxWidth: v }
 }
 
 /** 1px rules at each column edge, so a fast scroll shows the grid instead of a blank slab. */

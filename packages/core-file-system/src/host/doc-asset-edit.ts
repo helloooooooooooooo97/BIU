@@ -15,7 +15,7 @@ import {
 } from '../mention-markup.ts'
 import { normalizeCollectionPath } from '../paths.ts'
 
-import { splitPath } from './index.ts'
+import { splitPath } from './db-query-helpers.ts'
 import {
   collectAssetNames,
   isAssetFileName,

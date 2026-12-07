@@ -13,8 +13,8 @@ import {
   RectangleGroupIcon,
   TableCellsIcon,
 } from '@heroicons/react/16/solid'
-import type { SlashItem } from './slash.ts'
-import { filterSlashItems, slashGroups } from './slash.ts'
+import type { SlashItem } from './slash-catalog.ts'
+import { filterSlashItems, slashGroups } from './slash-catalog.ts'
 import { useBlockEditorVersion } from './service.ts'
 import { openAppPath, useSlashCatalogVersion } from './slash-memory.ts'
 
