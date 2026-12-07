@@ -80,7 +80,7 @@ test('sessionsCollection maps summaries and writes title/tag without exposing sh
     ['delete', 's1'],
   ])
   const actionIds = (spec.actions ?? []).map((item) => item.id)
-  assert.deepEqual(actionIds, ['chat', 'fork', 'rename', 'send', 'inspect', 'query', 'progress', 'compact', 'clear', 'retrieve', 'status'])
+  assert.deepEqual(actionIds, ['chat', 'fork', 'rename', 'send', 'cancel', 'inspect', 'query', 'progress', 'compact', 'clear', 'retrieve', 'status'])
   assert.equal(spec.actions?.find((item) => item.id === 'chat')?.for, 'user')
   assert.equal(spec.actions?.find((item) => item.id === 'chat')?.requiredAction, 'resource:read')
   assert.deepEqual(spec.actions?.find((item) => item.id === 'chat')?.placement, ['row', 'detail'])
@@ -439,5 +439,57 @@ test('SessionsService.deriveMessages incremental cache matches full deriveMessag
   await checkEq()
   await ctx.sessions.append(id, { type: 'user/message', text: 'after compact', kind: 'wake' })
   await checkEq()
+})
+
+test('cancel action aborts an active agent and progress reports cumulative token usage', async () => {
+  const cancelled: string[] = []
+  const spec = sessionsCollection({
+    listSummaries: async () => [],
+    rename: async () => undefined,
+    patchConfig: async () => undefined,
+    delete: async () => true,
+    require: async (id) => ({
+      id,
+      events: [
+        { type: 'turn/start', turn: 1, seq: 1, ts: 1 },
+        {
+          type: 'assistant/message',
+          text: 'step 1',
+          seq: 2,
+          ts: 2,
+          usage: { inputTokens: 1200, outputTokens: 300, totalTokens: 1500 },
+        },
+        {
+          type: 'assistant/message',
+          text: 'step 2',
+          seq: 3,
+          ts: 3,
+          usage: { inputTokens: 2100, outputTokens: 450, totalTokens: 2550 },
+        },
+      ],
+    }),
+    cancel: (id) => {
+      cancelled.push(id)
+      return true
+    },
+  })
+
+  const cancel = spec.actions?.find((item) => item.id === 'cancel')
+  assert.ok(cancel)
+  assert.equal(cancel.requiredAction, 'resource:manage-permissions')
+  const cancelRes = (await cancel.run!('ag-1', { id: 'ag-1' }, { reason: 'full' })) as {
+    ok: boolean
+    sessionId: string
+    cancelled: boolean
+    wasBusy: boolean
+  }
+  assert.deepEqual(cancelRes, { ok: true, sessionId: 'ag-1', cancelled: true, wasBusy: true })
+  assert.deepEqual(cancelled, ['ag-1'])
+
+  const progress = spec.actions?.find((item) => item.id === 'progress')
+  const progRes = (await progress?.run!('ag-1', { id: 'ag-1' }, {})) as {
+    usage: { inputTokens: number; outputTokens: number; totalTokens: number }
+  }
+  assert.deepEqual(progRes.usage, { inputTokens: 3300, outputTokens: 750, totalTokens: 4050 })
 })
 

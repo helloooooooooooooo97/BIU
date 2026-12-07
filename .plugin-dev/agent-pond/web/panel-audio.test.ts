@@ -457,7 +457,7 @@ describe('panel.tsx source & live render checks', () => {
       expect(view.container.querySelector('.ap3-mini-num.is-full')).not.toBeNull()
     })
 
-    const drawerBtn = view.getByTitle('打开收菜抽屉')
+    const drawerBtn = view.getByTitle('打开鱼获面板')
     fireEvent.click(drawerBtn)
 
     // Buoy full warning styling on metric & inline actionable banner

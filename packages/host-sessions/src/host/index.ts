@@ -447,7 +447,11 @@ export class SessionsService extends Service {
   private transientSeq = -1_000_000
   private defaultSessionPromise: Promise<string> | null = null
   private autoRenaming = new Set<string>()
-  private agents?: { isBusy(id: string): boolean; inboxPending(id: string): number }
+  private agents?: {
+    isBusy(id: string): boolean
+    inboxPending(id: string): number
+    get?(id: string): { cancel(): void } | undefined
+  }
   /** 视图授权能不能看见这条会话。由数据库在启动时接上。 */
   viewAccess: (id: string, record?: { id?: unknown }) => boolean = DEFAULT_VIEW_ACCESS
 
@@ -514,7 +518,11 @@ export class SessionsService extends Service {
   constructor(ctx: Context) {
     super(ctx, 'sessions')
     ctx.inject(['agents'], (inner) => {
-      const next = inner.agents as { isBusy(id: string): boolean; inboxPending(id: string): number }
+      const next = inner.agents as {
+        isBusy(id: string): boolean
+        inboxPending(id: string): number
+        get?(id: string): { cancel(): void } | undefined
+      }
       this.agents = next
       return () => {
         if (this.agents === next) this.agents = undefined
@@ -552,6 +560,11 @@ export class SessionsService extends Service {
           suggestTitle: (id, messages) => this.suggestTitleFromUserMessages(id, messages),
           sendMessage: (id, text, opts) => this.sendMessage(id, text, opts),
           fork: (id) => this.fork(id),
+          cancel: (id) => {
+            const wasBusy = Boolean(this.agents?.isBusy(id))
+            this.agents?.get?.(id)?.cancel()
+            return wasBusy
+          },
         }),
       )
     })

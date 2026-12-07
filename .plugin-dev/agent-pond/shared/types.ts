@@ -490,6 +490,22 @@ export type AnglerRuntimeView = {
   targetFishRarity?: FishRarity
   /** 当前绑定在这名钓手名下的咬钩待提鱼数量 */
   hookedCount: number
+  /** 该钓手对应 Agent 累计消耗总 token 数（UI 按 1 🪙 = 1,000 tokens 换算为金币展示） */
+  tokensUsed?: number
+  inputTokens?: number
+  outputTokens?: number
+  /** 最近一次停竿原因（满标自动停竿 / 连续未发现新鱼 / 手动暂停），便于 UI 清晰解释为何未继续运行 */
+  stopReason?: string
+}
+
+/** 将累计 token 消耗换算为游戏化「金币」显示文本（1 🪙 = 1,000 tokens） */
+export function formatTokenCoins(totalTokens?: number): string {
+  const n = Number(totalTokens) || 0
+  if (n <= 0) return ''
+  const coins = n / 1000
+  if (coins < 0.1) return '0.1'
+  if (coins < 100) return coins.toFixed(1).replace(/\.0$/, '')
+  return String(Math.round(coins))
 }
 
 export type PondRuntimeStats = {

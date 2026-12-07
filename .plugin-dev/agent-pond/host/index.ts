@@ -127,7 +127,9 @@ export function apply(ctx: PondHostContext) {
         route.send(400, { error: '缺少 pondId' })
         return
       }
-      const res = await orchestrator.stopFishing(ctx, pondId, wsId)
+      const body: { anglerId?: string } =
+        (await route.json<{ anglerId?: string }>().catch(() => ({}))) ?? {}
+      const res = await orchestrator.stopFishing(ctx, pondId, wsId, body.anglerId)
       const state = await orchestrator.readState(ctx, { autoBootstrap: false, wsId })
       route.send(200, { ...res, state })
     } catch (error) {
@@ -238,6 +240,36 @@ export function apply(ctx: PondHostContext) {
         return
       }
       const result = await orchestrator.actOnFish(ctx, body, wsId)
+      const state = await orchestrator.readState(ctx, { autoBootstrap: false, wsId })
+      route.send(200, { ...result, state })
+    } catch (error) {
+      route.send(400, { error: String(error) })
+    }
+  })
+
+  ctx.http.route('POST', '/api/agent-pond/fish/batch-action', async (route) => {
+    try {
+      const wsId = workspaceIdFromRoute(route)
+      const body = await route.json<{
+        fishPaths?: string[]
+        action?: 'keep' | 'release'
+        reasonTag?: string
+        note?: string
+      }>()
+      if (!Array.isArray(body.fishPaths) || body.fishPaths.length === 0 || (body.action !== 'keep' && body.action !== 'release')) {
+        route.send(400, { error: '缺少有效的 fishPaths 或 action（仅支持 keep / release）' })
+        return
+      }
+      const result = await orchestrator.batchActOnFish(
+        ctx,
+        {
+          fishPaths: body.fishPaths,
+          action: body.action,
+          reasonTag: body.reasonTag,
+          note: body.note,
+        },
+        wsId,
+      )
       const state = await orchestrator.readState(ctx, { autoBootstrap: false, wsId })
       route.send(200, { ...result, state })
     } catch (error) {
