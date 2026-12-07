@@ -13,6 +13,11 @@ web:
 install:
 	npm install
 
+# 拉取新代码后 package*.json 变更但 node_modules 未同步时自动补装依赖
+node_modules/.package-lock.json: package.json package-lock.json $(wildcard packages/*/package.json electron/host-runtime/package.json)
+	npm install
+	@touch $@
+
 # 停掉 dev 进程并等到它们退出。
 # 只看端口会提前返回：node 关掉监听之后还占着 sqlite，马上再起就会锁库或端口冲突。
 # 页面开着时 Vite 不会自己退出，所以只等一小段时间，没退就结束进程。
@@ -30,7 +35,7 @@ test:
 	npm test
 
 # Vite 生产构建。全仓 tsc 仍有历史债，不挡这条。
-build:
+build: node_modules/.package-lock.json
 	npm run build
 
 # 打包后同时跑云端和本机：先停，再 vite build。无 Vite，两边都直接提供 dist。
@@ -39,5 +44,5 @@ rebuild: stop build
 	npm run start:both
 
 # macOS dmg / Windows exe：见 docs/desktop-install.md；CI tag v* 走 GitHub Release
-pack:
+pack: node_modules/.package-lock.json
 	npm run electron:pack
