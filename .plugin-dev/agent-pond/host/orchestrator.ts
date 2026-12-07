@@ -3,6 +3,7 @@ import {
   ANGLER_ROLE_PRESETS,
   createDefaultPondPluginConfig,
   createPondFromTemplate,
+  deriveAgentMascot,
   FISH_STATE_FROM_LABEL,
   FISH_STATE_LABEL,
   formatDecorUnlockHint,
@@ -12,7 +13,10 @@ import {
   ISLAND_DECOR_SLOT_IDS,
   isDecorItemUnlocked,
   isPondSubjectConfigured,
+  mascotColorHex,
+  normalizeAgentMascot,
   POND_TEMPLATES,
+  type AgentMascot,
   type AgentOption,
   type AnglerHatStyle,
   type AnglerLivePhase,
@@ -43,8 +47,27 @@ import {
 } from './dedup.ts'
 import { ensureFishTag, mergeRecordTag, normalizeRecordTag } from './tags-bootstrap.ts'
 
-export const AUTO_CAST_TICK_MS = 30_000
+export const AUTO_CAST_TICK_MS = 15_000
 const MAX_LOGS = 60
+const AUTO_RECAST_COOLDOWN_MS = 10_000
+const MAX_CONSECUTIVE_EMPTY_ROUNDS = 2
+
+type AgentLiveProgress = {
+  running: boolean
+  inboxPending: number
+  lastToolName?: string
+}
+
+function formatToolActionLabel(toolName?: string): string {
+  const name = (toolName ?? '').trim().toLowerCase()
+  if (!name) return '垂钓探索中'
+  if (name.includes('pond_catch_fish')) return '提竿落鱼'
+  if (name.includes('search') || name.includes('web') || name.includes('fetch') || name.includes('http')) return '检索网页'
+  if (name.includes('read') || name.includes('grep') || name.includes('glob') || name.includes('fs_')) return '查阅代码'
+  if (name.includes('db_')) return '查阅文档'
+  if (name.includes('bash') || name.includes('exec')) return '验证排查'
+  return '检索思考中'
+}
 
 function asString(v: unknown): string {
   return typeof v === 'string' ? v.trim() : v == null ? '' : String(v).trim()
@@ -78,6 +101,7 @@ type ActiveCastLock = {
   targetFishPath?: string
   note: string
   startedAt: number
+  fishCountAtStart: number
 }
 
 type WorkspaceRuntime = {
@@ -85,6 +109,8 @@ type WorkspaceRuntime = {
   nextCastAt: Map<string, number>
   activeCasts: Map<string, ActiveCastLock>
   prevStateBeforeDive: Map<string, FishState>
+  lastCastFinishedAt: Map<string, number>
+  emptyRounds: Map<string, number>
 }
 
 export type CatchFishInput = {
@@ -97,6 +123,9 @@ export type CatchFishInput = {
   sourceUrl?: string
   excerpt?: string
   payload?: Record<string, string>
+  anglerId?: string
+  anglerName?: string
+  agentId?: string
   parentFishPath?: string
   targetFishPath?: string
   userHint?: string
@@ -152,6 +181,15 @@ export class AgentPondOrchestrator {
   private readonly workspaces = new Map<string, WorkspaceRuntime>()
   private autoTickRunning = false
   private logSeq = 0
+  private lastDbBroadcastAt = 0
+
+  private safeBroadcast(ctx: PondHostContext, payload: unknown) {
+    try {
+      ctx.http.broadcast?.('agent-pond:update', payload)
+    } catch {
+      /* 商店插件沙箱存在 http.broadcast 速率限制（60/10s），超限时静默跳过避免中断主业务流程 */
+    }
+  }
 
   private wsKey(wsId?: string): string {
     const clean = typeof wsId === 'string' ? wsId.trim() : ''
@@ -166,6 +204,8 @@ export class AgentPondOrchestrator {
         nextCastAt: new Map(),
         activeCasts: new Map(),
         prevStateBeforeDive: new Map(),
+        lastCastFinishedAt: new Map(),
+        emptyRounds: new Map(),
       }
       this.workspaces.set(wsId, rt)
     }
@@ -182,15 +222,27 @@ export class AgentPondOrchestrator {
     if (rt.logs.length > MAX_LOGS) rt.logs.length = MAX_LOGS
   }
 
-  private pruneExpiredCasts(rt: WorkspaceRuntime, busyAgents: Set<string>, now = Date.now()) {
+  private pruneExpiredCasts(
+    rt: WorkspaceRuntime,
+    busyAgents: Set<string>,
+    hookedCountByPond: Map<string, number>,
+    now = Date.now(),
+  ) {
     for (const [key, lock] of rt.activeCasts.entries()) {
       const elapsed = now - lock.startedAt
-      if (elapsed > 10 * 60_000) {
+      const timedOut = elapsed > 10 * 60_000
+      const finished = !busyAgents.has(lock.agentId) && elapsed > 12_000
+      if (timedOut || finished) {
         rt.activeCasts.delete(key)
-        continue
-      }
-      if (!busyAgents.has(lock.agentId) && elapsed > 20_000) {
-        rt.activeCasts.delete(key)
+        rt.lastCastFinishedAt.set(key, now)
+        if (lock.mode === 'cast') {
+          const curCount = hookedCountByPond.get(lock.pondId) ?? 0
+          if (curCount > lock.fishCountAtStart) {
+            rt.emptyRounds.set(key, 0)
+          } else {
+            rt.emptyRounds.set(key, (rt.emptyRounds.get(key) ?? 0) + 1)
+          }
+        }
       }
     }
   }
@@ -213,18 +265,66 @@ export class AgentPondOrchestrator {
     return { fishTagId: ensured.fishTagId, created: ensured.created, updated: ensured.updated, config: saved }
   }
 
-  private async listAgents(db: DatabaseLike): Promise<AgentOption[]> {
+  private async probeBoundAgentsProgress(
+    db: DatabaseLike,
+    agentIds: readonly string[],
+  ): Promise<Map<string, AgentLiveProgress>> {
+    const map = new Map<string, AgentLiveProgress>()
+    if (!db.action || agentIds.length === 0) return map
+    const uniqueIds = [...new Set(agentIds.filter(Boolean))]
+    await Promise.all(
+      uniqueIds.map(async (id) => {
+        try {
+          const res = (await db.action!(`/agents/${id}`, 'progress', { textLimit: 120 })) as
+            | { status?: unknown; inboxPending?: unknown; lastTool?: { name?: unknown } | null }
+            | undefined
+          if (!res || typeof res !== 'object') return
+          const inboxPending = Number(res.inboxPending) || 0
+          const running = res.status === 'running' || inboxPending > 0
+          const lastToolName =
+            res.lastTool && typeof res.lastTool === 'object' && typeof res.lastTool.name === 'string'
+              ? res.lastTool.name
+              : undefined
+          map.set(id, { running, inboxPending, lastToolName })
+        } catch {
+          /* 部分测试桩未实现 progress action，静默回退 */
+        }
+      }),
+    )
+    return map
+  }
+
+  private async listAgents(
+    db: DatabaseLike,
+    progressMap?: Map<string, AgentLiveProgress>,
+  ): Promise<AgentOption[]> {
     try {
       const res = await db.list('/agents', undefined, { limit: 100, offset: 0 })
       const rows = Array.isArray(res.items) ? res.items : []
       return rows
-        .map((row) => ({
-          id: asString(row.id),
-          title: asString(row.title) || asString(row.name) || asString(row.id),
-          emoji: typeof row.emoji === 'string' ? row.emoji : undefined,
-          busy: Boolean(row.busy || row.running || row.status === 'running'),
-        }))
-        .filter((a) => a.id)
+        .map((row): AgentOption | null => {
+          const id = asString(row.id)
+          if (!id) return null
+          const rawMascot =
+            row.mascot && typeof row.mascot === 'object'
+              ? row.mascot
+              : row.mascotShape && row.mascotColor
+                ? { shape: row.mascotShape, color: row.mascotColor, eye: row.mascotEye }
+                : undefined
+          const mascot: AgentMascot = normalizeAgentMascot(rawMascot, id)
+          const prog = progressMap?.get(id)
+          const busy = Boolean(
+            prog?.running || row.busy || row.running || row.status === 'running',
+          )
+          return {
+            id,
+            title: asString(row.title) || asString(row.name) || id,
+            emoji: typeof row.emoji === 'string' ? row.emoji : undefined,
+            mascot,
+            busy,
+          }
+        })
+        .filter((a): a is AgentOption => a !== null)
     } catch {
       return []
     }
@@ -285,6 +385,8 @@ export class AgentPondOrchestrator {
       const content = await this.readPageContent(db, path, row)
 
       const pondId = asString(vals['池塘']) || defaultPondId
+      const pond = config.ponds.find((p) => p.id === pondId)
+      const pondAnglers = pond ? getPondAnglers(pond) : []
       const title = asString(row.title) || '未命名鱼获'
       const summary = asString(vals['摘要']) || content.split('\n').find((l) => l.trim() && !l.startsWith('#') && !l.startsWith('>'))?.trim() || ''
       const sourceLabel = asString(vals['来源']) || '手动/代理探索'
@@ -300,6 +402,30 @@ export class AgentPondOrchestrator {
       const fedDownstreamCount = Math.max(0, Math.round(asNumber(vals['投喂次数'], 0)))
       const exportedCount = Math.max(0, Math.round(asNumber(vals['导出次数'], 0)))
       const hasUnreadUpdate = Boolean(vals['未读更新'])
+
+      // 解析归属钓手：优先读取 #鱼获 标签字段，其次自动回退到 BIU 原生 createdBy.sessionId（兼容已钓上来的历史鱼获！）
+      const createdBy =
+        row.createdBy && typeof row.createdBy === 'object'
+          ? (row.createdBy as { kind?: unknown; sessionId?: unknown; name?: unknown })
+          : null
+      const creatorSessionId = createdBy?.kind === 'agent' ? asString(createdBy.sessionId) : ''
+      const creatorName = createdBy?.kind === 'agent' ? asString(createdBy.name) : ''
+
+      let anglerId = asString(vals['钓手ID']) || undefined
+      let agentId = asString(vals['Agent']) || creatorSessionId || undefined
+      let anglerName = asString(vals['钓手']) || undefined
+
+      const matchedAngler =
+        (anglerId ? pondAnglers.find((a) => a.id === anglerId) : undefined) ??
+        (agentId ? pondAnglers.find((a) => a.agentId && a.agentId === agentId) : undefined) ??
+        (anglerName ? pondAnglers.find((a) => a.name === anglerName) : undefined)
+      if (matchedAngler) {
+        anglerId = matchedAngler.id
+        anglerName = matchedAngler.name
+        if (!agentId && matchedAngler.agentId) agentId = matchedAngler.agentId
+      } else if (!anglerName && creatorName) {
+        anglerName = creatorName
+      }
 
       const evidences = this.extractEvidencesFromMarkdown(content, sourceLabel, sourceUrl)
       const payload = this.extractPayloadFromMarkdown(content)
@@ -324,6 +450,9 @@ export class AgentPondOrchestrator {
         corroborationCount,
         sourceLabel,
         sourceUrl,
+        anglerId,
+        anglerName,
+        agentId,
         parentFishPath,
         releaseReason,
         hasUnreadUpdate,
@@ -397,6 +526,7 @@ export class AgentPondOrchestrator {
     agents: AgentOption[],
     baits: BaitRecord[],
     rt: WorkspaceRuntime,
+    progressMap: Map<string, AgentLiveProgress>,
     now: number,
   ): PondRuntimeStats {
     let hookedCount = 0
@@ -436,45 +566,87 @@ export class AgentPondOrchestrator {
     const needsSetup = !isPondSubjectConfigured(pond, activeBait)
     const roster = getPondAnglers(pond)
     const hookedFishSorted = pondFish
-      .filter((f) => f.state === 'hooked')
+      .filter((f) => f.state === 'hooked' || f.state === 'diving')
       .sort((a, b) => (b.rarity === 'legendary' ? 1 : 0) - (a.rarity === 'legendary' ? 1 : 0) || b.weight - a.weight)
 
     const anglerViews: AnglerRuntimeView[] = roster.map((entry, idx) => {
       const bound = entry.agentId ? agents.find((a) => a.id === entry.agentId) : undefined
+      const liveProg = entry.agentId ? progressMap.get(entry.agentId) : undefined
       const lockKey = `${pond.id}:${entry.id}`
       const castLock = rt.activeCasts.get(lockKey) ?? (idx === 0 ? rt.activeCasts.get(pond.id) : undefined)
-      const busy = Boolean(bound?.busy || castLock || (idx === 0 && divingCount > 0))
-      const assignedHook = hookedFishSorted[idx]
-
-      let phase: AnglerLivePhase = 'idle'
-      if (needsSetup) {
-        phase = 'needs_setup'
-      } else if (castLock && now - castLock.startedAt < 5_000) {
-        phase = 'casting'
-      } else if (busy) {
-        phase = 'searching'
-      } else if (assignedHook) {
-        phase = 'biting'
-      } else if (isFull) {
-        phase = 'resting'
-      } else if (!entry.enabled || pond.status === 'paused') {
-        phase = 'resting'
-      }
+      const myHookedFish = hookedFishSorted.filter(
+        (f) =>
+          f.anglerId === entry.id ||
+          (Boolean(entry.agentId) && f.agentId === entry.agentId),
+      )
+      const myDiving = myHookedFish.some((f) => f.state === 'diving')
+      const busy = Boolean(liveProg?.running || bound?.busy || castLock || myDiving || (idx === 0 && divingCount > 0))
+      const assignedHook = myHookedFish.find((f) => f.state === 'hooked')
 
       const preset = ANGLER_ROLE_PRESETS[idx % ANGLER_ROLE_PRESETS.length]
+      // 严格同步创建出来的 /agents 真实吉祥物（shape + color + eye），游戏里外完全一致！
+      const mascot = bound?.mascot ?? deriveAgentMascot(entry.agentId || entry.id)
+      const outfitColor = mascotColorHex(mascot.color, entry.outfitColor ?? preset.outfitColor)
+
+      let phase: AnglerLivePhase = 'idle'
+      let actionLabel = '待命中'
+      if (needsSetup) {
+        phase = 'needs_setup'
+        actionLabel = '待立题'
+      } else if (castLock && now - castLock.startedAt < 4_500) {
+        phase = 'casting'
+        actionLabel = '抛竿中'
+      } else if (busy) {
+        phase = 'searching'
+        actionLabel = liveProg?.running
+          ? formatToolActionLabel(liveProg.lastToolName)
+          : castLock?.mode === 'deep_dive'
+            ? '深挖升级'
+            : '垂钓探索'
+      } else if (isFull) {
+        phase = 'resting'
+        actionLabel = '满标歇息'
+      } else if (!entry.enabled || pond.status === 'paused') {
+        phase = 'resting'
+        actionLabel = '停竿歇息'
+      } else if (assignedHook) {
+        phase = 'biting'
+        actionLabel = assignedHook.rarity === 'legendary' ? '鱼王咬钩!' : '溜鱼中'
+      } else if (pond.autoContinue) {
+        phase = 'idle'
+        actionLabel = '准备续竿'
+      }
+
+      const note =
+        castLock?.note ??
+        (liveProg?.running
+          ? `执行中：${formatToolActionLabel(liveProg.lastToolName)}`
+          : assignedHook
+            ? myHookedFish.length > 1
+              ? `已钓 ${myHookedFish.length} 条 · ${assignedHook.title.slice(0, 14)}`
+              : `拉线中：${assignedHook.title.slice(0, 14)}`
+            : isFull
+              ? '浮标已满，等待收菜'
+              : pond.autoContinue
+                ? '未钓满，即将自动续竿'
+                : undefined)
+
       return {
         id: entry.id,
         name: entry.name,
         persona: entry.persona,
         agentId: entry.agentId,
         hatStyle: entry.hatStyle ?? preset.hatStyle,
-        outfitColor: entry.outfitColor ?? preset.outfitColor,
+        outfitColor,
+        mascot,
         phase,
         busy,
-        note: castLock?.note ?? (assignedHook ? `拉线中：${assignedHook.title.slice(0, 14)}` : undefined),
+        actionLabel,
+        note,
         seatIndex: idx,
         startedAt: castLock?.startedAt,
         targetFishRarity: assignedHook?.rarity,
+        hookedCount: myHookedFish.filter((f) => f.state === 'hooked').length,
       }
     })
 
@@ -510,6 +682,7 @@ export class AgentPondOrchestrator {
       maxPendingHooks: pond.maxPendingHooks,
       isFull,
       needsSetup,
+      autoFishing: Boolean(pond.autoContinue && !isFull && !needsSetup && pond.status === 'active'),
       fertilityScore,
       keepRate,
       kingFishPath,
@@ -535,18 +708,33 @@ export class AgentPondOrchestrator {
     }
 
     const config = loaded.config
-    const [fish, agents] = await Promise.all([
+    const boundAgentIds: string[] = []
+    for (const pond of config.ponds) {
+      for (const ag of getPondAnglers(pond)) {
+        if (ag.agentId) boundAgentIds.push(ag.agentId)
+      }
+    }
+
+    const [fish, progressMap] = await Promise.all([
       this.scanFishRecords(ctx.database, config),
-      this.listAgents(ctx.database),
+      this.probeBoundAgentsProgress(ctx.database, boundAgentIds),
     ])
+    const agents = await this.listAgents(ctx.database, progressMap)
+
+    const hookedCountByPond = new Map<string, number>()
+    for (const f of fish) {
+      if (f.state === 'hooked') {
+        hookedCountByPond.set(f.pondId, (hookedCountByPond.get(f.pondId) ?? 0) + 1)
+      }
+    }
 
     const busyAgents = new Set(agents.filter((a) => a.busy).map((a) => a.id))
-    this.pruneExpiredCasts(rt, busyAgents, now)
+    this.pruneExpiredCasts(rt, busyAgents, hookedCountByPond, now)
 
     const pondStats: Record<string, PondRuntimeStats> = {}
     for (const pond of config.ponds) {
       const pondFish = fish.filter((f) => f.pondId === pond.id)
-      pondStats[pond.id] = this.computePondStats(pond, pondFish, agents, config.baits, rt, now)
+      pondStats[pond.id] = this.computePondStats(pond, pondFish, agents, config.baits, rt, progressMap, now)
     }
 
     const totalKept = fish.filter((f) => f.state === 'kept').length
@@ -584,7 +772,7 @@ export class AgentPondOrchestrator {
       tone: 'info',
       text: `⚙️ 已更新灵池配置（当前共 ${saved.ponds.length} 个池塘）`,
     })
-    ctx.http.broadcast?.('agent-pond:update', { reason: 'config' })
+    this.safeBroadcast(ctx, { reason: 'config' })
     return saved
   }
 
@@ -623,7 +811,7 @@ export class AgentPondOrchestrator {
       tone: 'good',
       text: `${existingIdx >= 0 ? '🛠️ 更新' : '🏞️ 新建'}池塘「${nextPond.name}」（浮标上限 ${nextPond.maxPendingHooks} 条）`,
     })
-    ctx.http.broadcast?.('agent-pond:update', { reason: 'pond', pondId: nextPond.id })
+    this.safeBroadcast(ctx, { reason: 'pond', pondId: nextPond.id })
     return { pond: nextPond, config: saved }
   }
 
@@ -645,7 +833,7 @@ export class AgentPondOrchestrator {
         text: `🗑️ 已移除池塘「${target.name}」`,
       })
     }
-    ctx.http.broadcast?.('agent-pond:update', { reason: 'delete-pond', pondId })
+    this.safeBroadcast(ctx, { reason: 'delete-pond', pondId })
     return saved
   }
 
@@ -733,7 +921,7 @@ export class AgentPondOrchestrator {
             pond.subject.projectName ? `你服务的目标项目是「${pond.subject.projectName}」。` : '',
             pond.subject.topic ? `本池塘聚焦主题：${pond.subject.topic}。` : '',
             slot.persona,
-            `每次钓鱼后，优先调用 pond_catch_fish 工具将紧扣目标项目与主题的发现上报到池塘（pondId="${pond.id}"），并附带真实来源证据；严禁脱离目标项目捞无关泛资讯。`,
+            `每次钓鱼后，务必调用 pond_catch_fish 工具将紧扣目标项目与主题的发现上报到池塘（pondId="${pond.id}", anglerId="${slot.id}", agentId="${newId}"），并附带真实来源证据；严禁脱离目标项目捞无关泛资讯。`,
           ]
             .filter(Boolean)
             .join('\n'),
@@ -769,7 +957,16 @@ export class AgentPondOrchestrator {
     return null
   }
 
-  private buildCastPrompt(pond: PondConfig, bait: BaitRecord | null, remainingSlots: number, customPrompt?: string): string {
+  private buildCastPrompt(
+    pond: PondConfig,
+    slot: PondAnglerConfig,
+    agentId: string,
+    bait: BaitRecord | null,
+    remainingSlots: number,
+    quotaHint: number,
+    currentHooked: number,
+    customPrompt?: string,
+  ): string {
     const enabledSources = pond.sources.filter((s) => s.enabled && s.target.trim())
     const sourceLines =
       enabledSources.length > 0
@@ -798,13 +995,14 @@ export class AgentPondOrchestrator {
 
     const parts = [
       `【灵池垂钓 · 抛竿任务】`,
-      `池塘：${pond.name}（pondId="${pond.id}"）`,
+      `池塘：${pond.name}（pondId="${pond.id}" · 当前浮标 ${currentHooked}/${pond.maxPendingHooks}，还剩 ${remainingSlots} 个空位）`,
+      `你的身份：驻岛钓手「${slot.name}」（anglerId="${slot.id}", agentId="${agentId}"）`,
       '',
       `【目标项目与水域主题（硬锚点，严禁偏题）】`,
       ...(subjectLines.length > 0 ? subjectLines : ['- 基于下方指定的鱼饵与指令聚焦探索']),
       `水域目标：${pond.waterMemory.goal}`,
-      `钓手视角：${pond.angler.persona}`,
-      `探测深度：${pond.angler.rodDepth} · 本次最多上报 ${remainingSlots} 条高质量鱼获（当前浮标剩余坑位）`,
+      `钓手视角：${slot.persona}`,
+      `探测深度：${slot.rodDepth} · 建议本轮产出 ${quotaHint} 条（最多不超过剩余 ${remainingSlots} 席）不重复的高质量鱼获`,
       '',
       `【双水源输入】`,
       sourceLines,
@@ -829,6 +1027,8 @@ export class AgentPondOrchestrator {
       `【上报方式（务必执行）】`,
       `每发现一条高价值线索，请调用工具 \`pond_catch_fish\`：`,
       `- pondId: "${pond.id}"`,
+      `- anglerId: "${slot.id}"`,
+      `- agentId: "${agentId}"`,
       `- title / summary / species（可选：${pond.fishSpeciesOptions.join(' / ')}）`,
       `- sourceTitle / sourceUrl / excerpt（尽量附带原始引用）`,
       `- payload 建议包含字段：${schemaHint}`,
@@ -838,12 +1038,13 @@ export class AgentPondOrchestrator {
     return parts.join('\n')
   }
 
-  /** 抛竿：先过立题闸门与浮标上限背压闸门，再调度钓手 Agent 执行。 */
+  /** 抛竿：先过立题闸门与浮标上限背压闸门，再调度钓手 Agent 执行（未指定单个钓手时，同步派出岛上全部空闲钓手并开启未满续钓）。 */
   async castLine(ctx: PondHostContext, input: CastLineInput, wsId = 'local'): Promise<{
     ok: boolean
     blockedByCap?: boolean
     needsSetup?: boolean
     sessionId?: string
+    dispatchedCount?: number
     message: string
   }> {
     const key = this.wsKey(wsId)
@@ -862,60 +1063,144 @@ export class AgentPondOrchestrator {
     }
 
     const stats = state.pondStats[pond.id]
-    if (stats && stats.hookedCount >= pond.maxPendingHooks) {
-      const msg = `浮标已满（${stats.hookedCount}/${pond.maxPendingHooks} 条待提竿），已自动停竿，请先收菜或放生`
+    const currentHooked = stats?.hookedCount ?? 0
+    if (stats && currentHooked >= pond.maxPendingHooks) {
+      if (pond.autoContinue) {
+        pond.autoContinue = false
+        await savePondConfig(ctx.database, state.config).catch(() => undefined)
+      }
+      const msg = `浮标已满（${currentHooked}/${pond.maxPendingHooks} 条待提竿），已自动停竿，请先收菜或放生`
       this.pushLog(key, { pondId: pond.id, action: 'cast-blocked', tone: 'warn', text: `🛟 「${pond.name}」${msg}` })
       return { ok: false, blockedByCap: true, message: msg }
     }
 
-    const roster = getPondAnglers(pond)
-    const chosenSlot =
-      (input.anglerId ? roster.find((a) => a.id === input.anglerId) : undefined) ??
-      roster.find((a) => !rt.activeCasts.has(`${pond.id}:${a.id}`)) ??
-      roster[0] ??
-      pond.angler
-
-    const angler = await this.ensurePondAnglerAgent(ctx, state.config, pond, key, chosenSlot)
-    if (!angler || !ctx.database.action) {
+    if (!ctx.database.action) {
       const msg = '未找到可调度的 Agent（请先在 /agents 创建或绑定钓手代理）'
       this.pushLog(key, { pondId: pond.id, action: 'cast-error', tone: 'error', text: `⚠️ 「${pond.name}」${msg}` })
       return { ok: false, message: msg }
     }
 
-    const remainingSlots = Math.max(1, pond.maxPendingHooks - (stats?.hookedCount ?? 0))
-    const prompt = this.buildCastPrompt(pond, bait, remainingSlots, input.customPrompt)
+    const roster = getPondAnglers(pond)
+    const busyAnglerIds = new Set(
+      (stats?.anglers ?? []).filter((a) => a.busy).map((a) => a.id),
+    )
+    const remainingSlots = Math.max(1, pond.maxPendingHooks - currentHooked)
 
-    await ctx.database.action(`/agents/${angler.id}`, 'send', { text: prompt, wait: false })
+    let targetSlots: PondAnglerConfig[]
+    if (input.anglerId) {
+      const found = roster.find((a) => a.id === input.anglerId)
+      targetSlots = found ? [found] : [roster[0] ?? pond.angler]
+    } else if (input.manual !== false) {
+      // 用户点击整岛「抛竿垂钓」：并行派出本岛所有空闲钓手（上限为剩余空位数），避免只动 1 人其他人干站着
+      const idleSlots = roster.filter(
+        (a) => a.enabled && !busyAnglerIds.has(a.id) && !rt.activeCasts.has(`${pond.id}:${a.id}`),
+      )
+      targetSlots = (idleSlots.length > 0 ? idleSlots : [roster[0] ?? pond.angler]).slice(0, remainingSlots)
+    } else {
+      const firstIdle =
+        roster.find((a) => a.enabled && !busyAnglerIds.has(a.id) && !rt.activeCasts.has(`${pond.id}:${a.id}`)) ??
+        roster[0] ??
+        pond.angler
+      targetSlots = [firstIdle]
+    }
 
+    const dispatched: Array<{ id: string; title: string; anglerId: string; anglerName: string }> = []
+    const perAnglerQuota = Math.max(1, Math.min(remainingSlots, Math.ceil(remainingSlots / Math.max(1, targetSlots.length))))
+    const now = Date.now()
+
+    for (const slot of targetSlots) {
+      const angler = await this.ensurePondAnglerAgent(ctx, state.config, pond, key, slot)
+      if (!angler) continue
+
+      const prompt = this.buildCastPrompt(
+        pond,
+        slot,
+        angler.id,
+        bait,
+        remainingSlots,
+        perAnglerQuota,
+        currentHooked,
+        input.customPrompt,
+      )
+      await ctx.database.action(`/agents/${angler.id}`, 'send', { text: prompt, wait: false })
+
+      const castKey = `${pond.id}:${angler.anglerId}`
+      if (input.manual !== false) {
+        rt.emptyRounds.set(castKey, 0)
+      }
+      rt.activeCasts.set(castKey, {
+        pondId: pond.id,
+        anglerId: angler.anglerId,
+        agentId: angler.id,
+        mode: 'cast',
+        note: bait ? `挂饵「${bait.name}」垂钓中` : '持续垂钓探索中',
+        startedAt: now,
+        fishCountAtStart: currentHooked,
+      })
+      dispatched.push({ ...angler, anglerName: slot.name })
+    }
+
+    if (dispatched.length === 0) {
+      const msg = '未找到可调度的 Agent（请先在 /agents 创建或绑定钓手代理）'
+      this.pushLog(key, { pondId: pond.id, action: 'cast-error', tone: 'error', text: `⚠️ 「${pond.name}」${msg}` })
+      return { ok: false, message: msg }
+    }
+
+    // 手动开竿时自动开启「未钓满持续续钓」，直到钓满 maxPendingHooks 才自动歇息
+    let configDirty = false
+    if (input.manual !== false && !pond.autoContinue) {
+      pond.autoContinue = true
+      configDirty = true
+    }
     if (bait) {
       bait.timesUsed += 1
+      configDirty = true
+    }
+    if (configDirty) {
       await savePondConfig(ctx.database, state.config).catch(() => undefined)
     }
 
-    const castKey = `${pond.id}:${angler.anglerId}`
-    rt.activeCasts.set(castKey, {
-      pondId: pond.id,
-      anglerId: angler.anglerId,
-      agentId: angler.id,
-      mode: 'cast',
-      note: bait ? `挂饵「${bait.name}」垂钓中` : '常规巡钓中',
-      startedAt: Date.now(),
-    })
-
     if (pond.angler.autoMode === 'interval') {
-      rt.nextCastAt.set(pond.id, Date.now() + pond.angler.intervalMinutes * 60_000)
+      rt.nextCastAt.set(pond.id, now + pond.angler.intervalMinutes * 60_000)
     }
 
-    const msg = `已派钓手「${angler.title}」向「${pond.name}」抛竿${bait ? `（鱼饵：${bait.name}）` : ''}，剩余浮标 ${remainingSlots} 席`
+    const namesText =
+      dispatched.length === 1
+        ? `「${dispatched[0].title}」`
+        : `${dispatched.length} 名钓手（${dispatched.map((d) => d.anglerName).join('、')}）`
+    const msg = `已派${namesText}向「${pond.name}」抛竿${bait ? `（鱼饵：${bait.name}）` : ''}，剩余浮标 ${remainingSlots} 席（未满将自动续钓）`
     this.pushLog(key, {
       pondId: pond.id,
       action: input.manual ? 'manual-cast' : 'auto-cast',
-      sessionId: angler.id,
+      sessionId: dispatched[0].id,
       tone: 'good',
       text: `🎣 ${msg}`,
     })
-    ctx.http.broadcast?.('agent-pond:update', { reason: 'cast', pondId: pond.id })
-    return { ok: true, sessionId: angler.id, message: msg }
+    this.safeBroadcast(ctx, { reason: 'cast', pondId: pond.id })
+    return {
+      ok: true,
+      sessionId: dispatched[0].id,
+      dispatchedCount: dispatched.length,
+      message: msg,
+    }
+  }
+
+  /** 手动停止池塘的未满自动续钓。 */
+  async stopFishing(ctx: PondHostContext, pondId: string, wsId = 'local'): Promise<{ ok: boolean; message: string }> {
+    const key = this.wsKey(wsId)
+    const rt = this.runtimeOf(key)
+    const loaded = await loadPondConfig(ctx.database)
+    const pond = loaded.config.ponds.find((p) => p.id === pondId)
+    if (!pond) throw new Error(`找不到池塘：${pondId}`)
+    pond.autoContinue = false
+    await savePondConfig(ctx.database, loaded.config)
+    for (const [ck, cv] of rt.activeCasts.entries()) {
+      if (cv.pondId === pondId) rt.activeCasts.delete(ck)
+    }
+    const msg = `已暂停「${pond.name}」自动续钓`
+    this.pushLog(key, { pondId, action: 'stop-fishing', tone: 'info', text: `⏸ ${msg}` })
+    this.safeBroadcast(ctx, { reason: 'stop-fishing', pondId })
+    return { ok: true, message: msg }
   }
 
   /** 落鱼核心入口：支持新建鱼获、浮标背压拦截、判重拦截已放生杂鱼、老鱼合体增重、以及深挖原地进化。 */
@@ -982,13 +1267,17 @@ export class AgentPondOrchestrator {
         摘要: summary || target.summary,
         未读更新: true,
       })
-      for (const [ck, cv] of rt.activeCasts.entries()) {
-        if (cv.pondId === pond.id && cv.mode === 'deep_dive') rt.activeCasts.delete(ck)
+      for (const wsRt of this.workspaces.values()) {
+        for (const [ck, cv] of wsRt.activeCasts.entries()) {
+          if (cv.pondId === pond.id && cv.mode === 'deep_dive' && (!cv.targetFishPath || cv.targetFishPath === target.path)) {
+            wsRt.activeCasts.delete(ck)
+          }
+        }
       }
 
       const msg = `深挖升级完成：「${target.title}」升至 v${nextVersion}（${nextWeight} 斤 / ${nextRarity}）`
       this.pushLog(key, { pondId: pond.id, action: 'deep-dive-done', tone: 'good', text: `✨ ${msg}` })
-      ctx.http.broadcast?.('agent-pond:update', { reason: 'evolved', pondId: pond.id, path: target.path })
+      this.safeBroadcast(ctx, { reason: 'evolved', pondId: pond.id, path: target.path })
       return {
         ok: true,
         outcome: 'evolved',
@@ -1048,7 +1337,7 @@ export class AgentPondOrchestrator {
       })
       const msg = `合体增重：「${target.title}」+${delta} 斤 → ${nextWeight} 斤（${nextCorr} 份独立佐证，${nextRarity}）`
       this.pushLog(key, { pondId: pond.id, action: 'fish-merged', tone: 'good', text: `🐋 ${msg}` })
-      ctx.http.broadcast?.('agent-pond:update', { reason: 'merged', pondId: pond.id, path: target.path })
+      this.safeBroadcast(ctx, { reason: 'merged', pondId: pond.id, path: target.path })
       return { ok: true, outcome: 'merged', path: target.path, message: msg, weight: nextWeight, rarity: nextRarity }
     }
 
@@ -1087,6 +1376,38 @@ export class AgentPondOrchestrator {
 
     const fishPath = `${collection}/${recordId}`
     await this.writePageContent(ctx.database, fishPath, markdown)
+
+    // 精确解析这条鱼归属哪名驻岛钓手 / Agent：显式入参 > /pages 原生 createdBy.sessionId > 当前唯一活跃抛竿锁
+    const pondAnglers = getPondAnglers(pond)
+    const createdBy =
+      entry?.value?.createdBy && typeof entry.value.createdBy === 'object'
+        ? (entry.value.createdBy as { kind?: unknown; sessionId?: unknown; name?: unknown })
+        : null
+    const creatorAgentId = createdBy?.kind === 'agent' ? asString(createdBy.sessionId) : ''
+    const creatorAgentName = createdBy?.kind === 'agent' ? asString(createdBy.name) : ''
+
+    let resolvedAnglerId = asString(input.anglerId)
+    let resolvedAgentId = asString(input.agentId) || creatorAgentId
+    let resolvedAnglerName = asString(input.anglerName)
+
+    const activePondCasts = [...rt.activeCasts.values()].filter((c) => c.pondId === pond.id && c.mode === 'cast')
+    if (!resolvedAnglerId && !resolvedAgentId && activePondCasts.length === 1) {
+      resolvedAnglerId = activePondCasts[0].anglerId
+      resolvedAgentId = activePondCasts[0].agentId
+    }
+
+    const matchedSlot =
+      (resolvedAnglerId ? pondAnglers.find((a) => a.id === resolvedAnglerId) : undefined) ??
+      (resolvedAgentId ? pondAnglers.find((a) => a.agentId && a.agentId === resolvedAgentId) : undefined) ??
+      (resolvedAnglerName ? pondAnglers.find((a) => a.name === resolvedAnglerName) : undefined)
+    if (matchedSlot) {
+      resolvedAnglerId = matchedSlot.id
+      resolvedAnglerName = matchedSlot.name
+      if (!resolvedAgentId && matchedSlot.agentId) resolvedAgentId = matchedSlot.agentId
+    } else if (!resolvedAnglerName && creatorAgentName) {
+      resolvedAnglerName = creatorAgentName
+    }
+
     await mergeRecordTag(ctx.database, fishPath, config.fishTagId, {
       状态: FISH_STATE_LABEL.hooked,
       池塘: pond.id,
@@ -1098,6 +1419,9 @@ export class AgentPondOrchestrator {
       摘要: summary,
       来源: sourceTitle,
       来源链接: sourceUrl ?? '',
+      钓手: resolvedAnglerName,
+      钓手ID: resolvedAnglerId,
+      Agent: resolvedAgentId,
       父鱼: input.parentFishPath ?? '',
       放生原因: '',
       投喂次数: 0,
@@ -1105,16 +1429,32 @@ export class AgentPondOrchestrator {
       未读更新: false,
     })
     ctx.database.rememberScope?.(collection, recordId, 'workspace')
-    for (const [ck, cv] of rt.activeCasts.entries()) {
-      if (cv.pondId === pond.id && cv.mode === 'cast') {
-        rt.activeCasts.delete(ck)
-        break
+
+    const nextHookedCount = hookedCount + 1
+    if (resolvedAnglerId) {
+      for (const wsRt of this.workspaces.values()) {
+        wsRt.emptyRounds.set(`${pond.id}:${resolvedAnglerId}`, 0)
+      }
+    }
+    // 只有钓满浮标时才立刻收竿清理全部锁；未满时保留对应钓手的活跃锁直到该 Agent 回合真正结束
+    if (nextHookedCount >= pond.maxPendingHooks) {
+      for (const wsRt of this.workspaces.values()) {
+        for (const [ck, cv] of wsRt.activeCasts.entries()) {
+          if (cv.pondId === pond.id && cv.mode === 'cast') {
+            wsRt.activeCasts.delete(ck)
+          }
+        }
+      }
+      if (pond.autoContinue) {
+        pond.autoContinue = false
+        await savePondConfig(ctx.database, config).catch(() => undefined)
       }
     }
 
-    const msg = `新鱼咬钩：「${title}」（${species} · 落盘 ${fishPath}）`
-    this.pushLog(key, { pondId: pond.id, action: 'fish-caught', tone: 'good', text: `🐟 ${msg}` })
-    ctx.http.broadcast?.('agent-pond:update', { reason: 'caught', pondId: pond.id, path: fishPath })
+    const anglerSuffix = resolvedAnglerName ? ` · 钓手：${resolvedAnglerName}` : ''
+    const msg = `新鱼咬钩：「${title}」（${species}${anglerSuffix} · 落盘 ${fishPath}）`
+    this.pushLog(key, { pondId: pond.id, action: 'fish-caught', sessionId: resolvedAgentId || undefined, tone: 'good', text: `🐟 ${msg}` })
+    this.safeBroadcast(ctx, { reason: 'caught', pondId: pond.id, path: fishPath })
     return { ok: true, outcome: 'spawned', path: fishPath, message: msg, weight: 1, rarity, version: 1 }
   }
 
@@ -1202,7 +1542,7 @@ export class AgentPondOrchestrator {
       await savePondConfig(ctx.database, config)
       const msg = `已将「${fish.title}」收入鱼篓`
       this.pushLog(key, { pondId: fish.pondId, action: 'keep', tone: 'good', text: `🧺 ${msg}` })
-      ctx.http.broadcast?.('agent-pond:update', { reason: 'keep', path: fish.path })
+      this.safeBroadcast(ctx, { reason: 'keep', path: fish.path })
       return { ok: true, action: 'keep', message: msg }
     }
 
@@ -1220,7 +1560,7 @@ export class AgentPondOrchestrator {
       await savePondConfig(ctx.database, config)
       const msg = `已放生「${fish.title}」（原因：${reason}），水质偏好已同步进化`
       this.pushLog(key, { pondId: fish.pondId, action: 'release', tone: 'info', text: `🌊 ${msg}` })
-      ctx.http.broadcast?.('agent-pond:update', { reason: 'release', path: fish.path })
+      this.safeBroadcast(ctx, { reason: 'release', path: fish.path })
       return { ok: true, action: 'release', message: msg }
     }
 
@@ -1234,7 +1574,11 @@ export class AgentPondOrchestrator {
 
       let sessionId: string | undefined
       if (pond && ctx.database.action) {
-        const angler = await this.ensurePondAnglerAgent(ctx, config, pond, key)
+        const pondRoster = getPondAnglers(pond)
+        const ownerSlot =
+          (fish.anglerId ? pondRoster.find((a) => a.id === fish.anglerId) : undefined) ??
+          (fish.agentId ? pondRoster.find((a) => a.agentId === fish.agentId) : undefined)
+        const angler = await this.ensurePondAnglerAgent(ctx, config, pond, key, ownerSlot)
         if (angler) {
           sessionId = angler.id
           const hint = input.note?.trim() || '补充更多独立来源证据、具体细节与落地风险评估'
@@ -1248,6 +1592,8 @@ export class AgentPondOrchestrator {
             '',
             `请围绕上述追问做深度检索或分析，完成后务必调用 \`pond_catch_fish\` 并传入：`,
             `- pondId: "${pond.id}"`,
+            `- anglerId: "${angler.anglerId}"`,
+            `- agentId: "${angler.id}"`,
             `- targetFishPath: "${fish.path}"`,
             `- userHint: ${JSON.stringify(hint)}`,
             `- title: ${JSON.stringify(fish.title)}`,
@@ -1264,6 +1610,7 @@ export class AgentPondOrchestrator {
             targetFishPath: fish.path,
             note: `深潜升级「${fish.title.slice(0, 14)}」`,
             startedAt: Date.now(),
+            fishCountAtStart: state.pondStats[pond.id]?.hookedCount ?? 0,
           })
         }
       }
@@ -1274,7 +1621,7 @@ export class AgentPondOrchestrator {
         ? `已将「${fish.title}」放回深水区，钓手正在专项深挖升级`
         : `已将「${fish.title}」标记为深潜挖掘中（绑定 Agent 后将自动派单深挖）`
       this.pushLog(key, { pondId: fish.pondId, action: 'dig_deeper', sessionId, tone: 'good', text: `🤿 ${msg}` })
-      ctx.http.broadcast?.('agent-pond:update', { reason: 'dig_deeper', path: fish.path })
+      this.safeBroadcast(ctx, { reason: 'dig_deeper', path: fish.path })
       return { ok: true, action: 'dig_deeper', message: msg, sessionId }
     }
 
@@ -1323,7 +1670,7 @@ export class AgentPondOrchestrator {
 
       const msg = `已将「${fish.title}」做成鱼饵投喂给「${targetPond.name}」${sessionId ? '并立刻抛竿' : ''}`
       this.pushLog(key, { pondId: targetPond.id, action: 'feed_to_pond', sessionId, tone: 'good', text: `🪱 ${msg}` })
-      ctx.http.broadcast?.('agent-pond:update', { reason: 'feed_to_pond', path: fish.path, targetPondId: targetPond.id })
+      this.safeBroadcast(ctx, { reason: 'feed_to_pond', path: fish.path, targetPondId: targetPond.id })
       return { ok: true, action: 'feed_to_pond', message: msg, createdBait: bait, sessionId }
     }
 
@@ -1410,7 +1757,7 @@ export class AgentPondOrchestrator {
           ? `🫧 「${nextAngler.name}」登岛就位并同步创建专属 Agent「${syncedAgent.title}」（${pond.name} 现有 ${roster.length} 名钓手）`
           : `🧑‍🌾 「${nextAngler.name}」登岛就位（${pond.name} 现有 ${roster.length} 名钓手）`,
       })
-      ctx.http.broadcast?.('agent-pond:update', { reason: 'anglers', pondId: pond.id })
+      this.safeBroadcast(ctx, { reason: 'anglers', pondId: pond.id })
       return {
         ok: true,
         anglers: roster,
@@ -1436,7 +1783,7 @@ export class AgentPondOrchestrator {
         tone: 'info',
         text: `👋 钓手「${removed?.name ?? targetId}」已收竿离岛`,
       })
-      ctx.http.broadcast?.('agent-pond:update', { reason: 'anglers', pondId: pond.id })
+      this.safeBroadcast(ctx, { reason: 'anglers', pondId: pond.id })
       return { ok: true, anglers: nextRoster, message: `已撤回钓手「${removed?.name ?? ''}」` }
     }
 
@@ -1456,7 +1803,7 @@ export class AgentPondOrchestrator {
     pond.anglers = roster
     pond.angler = roster[0]
     await savePondConfig(ctx.database, config)
-    ctx.http.broadcast?.('agent-pond:update', { reason: 'anglers', pondId: pond.id })
+    this.safeBroadcast(ctx, { reason: 'anglers', pondId: pond.id })
     return { ok: true, anglers: roster, message: `已更新钓手「${roster[idx].name}」设定` }
   }
 
@@ -1484,7 +1831,7 @@ export class AgentPondOrchestrator {
           tone: 'info',
           text: `🧹 已清空「${pond.name}」全部 ${prevCount} 件海岛装饰，恢复清爽荒岛沙滩`,
         })
-        ctx.http.broadcast?.('agent-pond:update', { reason: 'decorations', pondId: pond.id })
+        this.safeBroadcast(ctx, { reason: 'decorations', pondId: pond.id })
       }
       return { ok: true, decorations: [], message: prevCount > 0 ? `已清空本岛 ${prevCount} 件装饰` : '本岛已经是空沙滩啦' }
     }
@@ -1509,7 +1856,7 @@ export class AgentPondOrchestrator {
         tone: 'info',
         text: `🧹 已收起「${pond.name}」上的 ${spec?.name ?? removed.itemId}`,
       })
-      ctx.http.broadcast?.('agent-pond:update', { reason: 'decorations', pondId: pond.id })
+      this.safeBroadcast(ctx, { reason: 'decorations', pondId: pond.id })
       return { ok: true, decorations: current, message: `已收起 ${spec?.name ?? '装饰'}` }
     }
 
@@ -1521,7 +1868,7 @@ export class AgentPondOrchestrator {
       }
       pond.decorations = current
       await savePondConfig(ctx.database, config)
-      ctx.http.broadcast?.('agent-pond:update', { reason: 'decorations', pondId: pond.id })
+      this.safeBroadcast(ctx, { reason: 'decorations', pondId: pond.id })
       return { ok: true, decorations: current, message: '已旋转朝向 90°' }
     }
 
@@ -1548,7 +1895,7 @@ export class AgentPondOrchestrator {
       tone: 'good',
       text: `🎨 已在「${pond.name}」摆上 ${spec.emoji} ${spec.name}`,
     })
-    ctx.http.broadcast?.('agent-pond:update', { reason: 'decorations', pondId: pond.id })
+    this.safeBroadcast(ctx, { reason: 'decorations', pondId: pond.id })
     return { ok: true, decorations: current, message: `已摆上 ${spec.emoji} ${spec.name}！` }
   }
 
@@ -1570,7 +1917,7 @@ export class AgentPondOrchestrator {
         tone: 'info',
         text: `🧹 已清理本池 ${targets.length} 条待提竿鱼，水面已清空`,
       })
-      ctx.http.broadcast?.('agent-pond:update', { reason: 'clear-hooked', pondId })
+      this.safeBroadcast(ctx, { reason: 'clear-hooked', pondId })
     }
     return { cleared: targets.length }
   }
@@ -1695,21 +2042,67 @@ export class AgentPondOrchestrator {
       tone: 'good',
       text: `✨ 已投放灵池体验预设（共 ${created.length} 条活鱼，含 1 条传说鱼王与跨池血缘示例）`,
     })
-    ctx.http.broadcast?.('agent-pond:update', { reason: 'preset' })
+    this.safeBroadcast(ctx, { reason: 'preset' })
     return { created }
   }
 
-  /** 挂机自动巡钓定时器：遍历所有启用定时模式且未触碰浮标上限的池塘。 */
+  /** 挂机自动巡钓 + 未满持续续钓定时器：未触碰浮标上限时，自动把空闲钓手重新派出直到钓满！ */
   async tickAutoCast(ctx: PondHostContext): Promise<void> {
     if (this.autoTickRunning) return
     this.autoTickRunning = true
     try {
       const state = await this.readState(ctx, { autoBootstrap: false, wsId: 'local' })
+      const rt = this.runtimeOf('local')
       const now = Date.now()
       for (const pond of state.config.ponds) {
-        if (pond.status !== 'active' || !pond.angler.enabled || pond.angler.autoMode !== 'interval') continue
+        if (pond.status !== 'active') continue
         const stats = state.pondStats[pond.id]
-        if (!stats || stats.isFull || stats.anglerBusy) continue
+        if (!stats || stats.needsSetup) continue
+
+        // 若已钓满浮标，自动关闭持续续钓并让全体钓手进入满标歇息
+        if (stats.isFull) {
+          if (pond.autoContinue) {
+            pond.autoContinue = false
+            await savePondConfig(ctx.database, state.config).catch(() => undefined)
+            this.pushLog('local', {
+              pondId: pond.id,
+              action: 'auto-full-stop',
+              tone: 'good',
+              text: `🎉 「${pond.name}」已钓满（${stats.hookedCount}/${pond.maxPendingHooks}），全体钓手自动收竿歇息`,
+            })
+            this.safeBroadcast(ctx, { reason: 'full-stop', pondId: pond.id })
+          }
+          continue
+        }
+
+        // 1. 持续续钓模式（用户开竿后只要还没钓满，空闲钓手会自动接力继续钓）
+        if (pond.autoContinue) {
+          const remaining = Math.max(0, pond.maxPendingHooks - stats.hookedCount)
+          const roster = getPondAnglers(pond)
+          let dispatchedHere = 0
+          for (const ag of stats.anglers) {
+            if (dispatchedHere >= remaining) break
+            const slotCfg = roster.find((r) => r.id === ag.id)
+            if (!slotCfg?.enabled || ag.busy) continue
+            const aKey = `${pond.id}:${ag.id}`
+            if (rt.activeCasts.has(aKey)) continue
+            if ((rt.emptyRounds.get(aKey) ?? 0) >= MAX_CONSECUTIVE_EMPTY_ROUNDS) continue
+            const lastFin = rt.lastCastFinishedAt.get(aKey) ?? 0
+            if (lastFin > 0 && now - lastFin < AUTO_RECAST_COOLDOWN_MS) continue
+
+            const res = await this.castLine(
+              ctx,
+              { pondId: pond.id, anglerId: ag.id, manual: false },
+              'local',
+            ).catch(() => null)
+            if (res?.ok) dispatchedHere += 1
+          }
+          continue
+        }
+
+        // 2. 传统定时巡钓模式（interval）
+        if (!pond.angler.enabled || pond.angler.autoMode !== 'interval') continue
+        if (stats.anglerBusy) continue
         if (stats.nextCastAt && now >= stats.nextCastAt) {
           await this.castLine(ctx, { pondId: pond.id, manual: false }, 'local').catch(() => undefined)
         }
@@ -1721,7 +2114,10 @@ export class AgentPondOrchestrator {
 
   onDatabaseChange(ctx: PondHostContext, changedPath?: string) {
     if (!changedPath || changedPath.startsWith('/pages') || changedPath.startsWith('/tags') || changedPath.startsWith('/agents')) {
-      ctx.http.broadcast?.('agent-pond:update', { reason: 'db-change', path: changedPath })
+      const now = Date.now()
+      if (now - this.lastDbBroadcastAt < 280) return
+      this.lastDbBroadcastAt = now
+      this.safeBroadcast(ctx, { reason: 'db-change', path: changedPath })
     }
   }
 

@@ -82,6 +82,120 @@ export type PondWaterMemory = {
 export type AnglerHatStyle = 'straw' | 'bucket' | 'goggles' | 'captain'
 export type AnglerLivePhase = 'idle' | 'needs_setup' | 'casting' | 'searching' | 'biting' | 'resting'
 
+export const AGENT_MASCOT_SHAPES = [
+  'blob',
+  'pebble',
+  'bean',
+  'egg',
+  'squircle',
+  'tablet',
+  'capsule',
+  'cylinder',
+  'hex',
+  'gem',
+  'crystal',
+  'wedge',
+  'shield',
+  'dome',
+  'arch',
+  'cloud',
+  'teardrop',
+  'leaf',
+] as const
+
+export const AGENT_MASCOT_COLORS = [
+  'black',
+  'brown',
+  'red',
+  'orange',
+  'yellow',
+  'green',
+  'cyan',
+  'blue',
+  'violet',
+  'magenta',
+  'gray',
+] as const
+
+export const AGENT_MASCOT_REST_EYES = [
+  0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24,
+] as const
+
+export type AgentMascotShape = (typeof AGENT_MASCOT_SHAPES)[number]
+export type AgentMascotColor = (typeof AGENT_MASCOT_COLORS)[number]
+
+export type AgentMascot = {
+  shape: AgentMascotShape
+  color: AgentMascotColor
+  eye: number
+}
+
+/** 与 BIU 主应用 mascot-palette.ts 保持完全一致的 11 色主色板 */
+export const AGENT_MASCOT_SWATCH: Record<AgentMascotColor, string> = {
+  black: '#27272a',
+  brown: '#ea580c',
+  red: '#ef4444',
+  orange: '#f97316',
+  yellow: '#fbbf24',
+  green: '#34d399',
+  cyan: '#22d3ee',
+  blue: '#38bdf8',
+  violet: '#a855f7',
+  magenta: '#e879f9',
+  gray: '#94a3b8',
+}
+
+function hashMascotSeed(id: string): number {
+  let h = 2166136261
+  for (let i = 0; i < id.length; i += 1) {
+    h ^= id.charCodeAt(i)
+    h = Math.imul(h, 16777619)
+  }
+  return h >>> 0
+}
+
+/** 与 BIU host-sessions/session-mascot.ts 完全一致的稳定回退算法 */
+export function deriveAgentMascot(seedId: string): AgentMascot {
+  const seed = hashMascotSeed(seedId || 'biu-angler')
+  const shape = AGENT_MASCOT_SHAPES[seed % AGENT_MASCOT_SHAPES.length]
+  const color = AGENT_MASCOT_COLORS[Math.floor(seed / AGENT_MASCOT_SHAPES.length) % AGENT_MASCOT_COLORS.length]
+  const eye =
+    AGENT_MASCOT_REST_EYES[
+      Math.floor(seed / (AGENT_MASCOT_SHAPES.length * AGENT_MASCOT_COLORS.length)) % AGENT_MASCOT_REST_EYES.length
+    ]
+  return { shape, color, eye }
+}
+
+export function normalizeAgentMascot(raw: unknown, fallbackSeed: string): AgentMascot {
+  if (raw && typeof raw === 'object') {
+    const obj = raw as { shape?: unknown; color?: unknown; eye?: unknown }
+    const shapeOk =
+      typeof obj.shape === 'string' && (AGENT_MASCOT_SHAPES as readonly string[]).includes(obj.shape)
+    const colorOk =
+      typeof obj.color === 'string' && (AGENT_MASCOT_COLORS as readonly string[]).includes(obj.color)
+    if (shapeOk && colorOk) {
+      const fallback = deriveAgentMascot(fallbackSeed)
+      const eye =
+        typeof obj.eye === 'number' && Number.isInteger(obj.eye) && obj.eye >= 0 && obj.eye < 25
+          ? obj.eye
+          : fallback.eye
+      return {
+        shape: obj.shape as AgentMascotShape,
+        color: obj.color as AgentMascotColor,
+        eye,
+      }
+    }
+  }
+  return deriveAgentMascot(fallbackSeed)
+}
+
+export function mascotColorHex(color: AgentMascotColor | string | undefined, fallback = '#22d3ee'): string {
+  if (color && color in AGENT_MASCOT_SWATCH) {
+    return AGENT_MASCOT_SWATCH[color as AgentMascotColor]
+  }
+  return fallback
+}
+
 export type PondAnglerConfig = {
   id: string
   name: string
@@ -258,6 +372,8 @@ export type PondConfig = {
   anglers?: PondAnglerConfig[]
   /** 岛屿 8 格装饰插槽已摆放的 3D 道具列表 */
   decorations?: IslandDecorPlacement[]
+  /** 浮标未满时自动持续续钓，直到钓满 maxPendingHooks 后自动停竿歇息 */
+  autoContinue?: boolean
   status: PondStatus
   noiseBlockedCount: number
   createdAt: number
@@ -329,6 +445,12 @@ export type FishRecordView = {
   corroborationCount: number
   sourceLabel: string
   sourceUrl?: string
+  /** 钓起这条鱼的钓手槽位 ID */
+  anglerId?: string
+  /** 钓起这条鱼的钓手名称 */
+  anglerName?: string
+  /** 钓起这条鱼的 BIU /agents 会话 ID */
+  agentId?: string
   parentFishPath?: string
   releaseReason?: string
   hasUnreadUpdate: boolean
@@ -347,12 +469,18 @@ export type AnglerRuntimeView = {
   agentId: string
   hatStyle: AnglerHatStyle
   outfitColor: string
+  /** 与 BIU /agents 一致的真实吉祥物形象（shape + color + eye） */
+  mascot: AgentMascot
   phase: AnglerLivePhase
   busy: boolean
+  /** 头顶实时动作短文案（如：检索网页 / 读代码中 / 溜鱼中 / 抛竿中 / 待命） */
+  actionLabel: string
   note?: string
   seatIndex: number
   startedAt?: number
   targetFishRarity?: FishRarity
+  /** 当前绑定在这名钓手名下的咬钩待提鱼数量 */
+  hookedCount: number
 }
 
 export type PondRuntimeStats = {
@@ -365,6 +493,8 @@ export type PondRuntimeStats = {
   maxPendingHooks: number
   isFull: boolean
   needsSetup: boolean
+  /** 当前是否开启「未钓满自动续钓」 */
+  autoFishing: boolean
   fertilityScore: number
   keepRate: number
   kingFishPath: string | null
@@ -383,6 +513,7 @@ export type AgentOption = {
   id: string
   title: string
   emoji?: string
+  mascot?: AgentMascot
   busy: boolean
 }
 
@@ -507,6 +638,9 @@ export const FISH_TAG_TEMPLATE = {
     { key: '摘要', type: 'string' },
     { key: '来源', type: 'string' },
     { key: '来源链接', type: 'url' },
+    { key: '钓手', type: 'string' },
+    { key: '钓手ID', type: 'string' },
+    { key: 'Agent', type: 'string' },
     { key: '父鱼', type: 'string' },
     { key: '放生原因', type: 'string' },
     { key: '投喂次数', type: 'number', example: 0 },

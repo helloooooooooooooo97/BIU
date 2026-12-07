@@ -26,10 +26,28 @@ export interface BoatActor {
   ) => void
 }
 
+export interface BobberFishSpec {
+  path: string
+  rarity: string
+  index: number
+  /** 归属钓手标识（用于按钓手分组排布浮漂） */
+  anglerKey?: string
+  /** 归属钓手实时竿尖世界坐标（直接引用 Vector3，每帧自动跟随竿尖摆动） */
+  anchorPos?: THREE.Vector3
+  /** 归属钓手面向海面的单位方向向量 */
+  outDirX?: number
+  outDirZ?: number
+  /** 归属钓手默认落水中心 */
+  castCenterX?: number
+  castCenterZ?: number
+  /** 归属 Agent 主题色（浮漂上半球与水波环跟随该 Agent 颜色） */
+  color?: string
+}
+
 export interface BobberSyncEntry {
   pondId: string
   dockTip: THREE.Vector3
-  fishList: Array<{ path: string; rarity: string; index: number }>
+  fishList: BobberFishSpec[]
   isActive: boolean
 }
 
@@ -606,16 +624,19 @@ interface BobberActor {
   key: string
   group: THREE.Group
   floatGroup: THREE.Group
+  topMat: THREE.MeshStandardMaterial
   line: THREE.Line
   linePos: Float32Array
   ripples: THREE.Mesh[]
   leapFish: THREE.Group
   leapTail: THREE.Mesh
   goldAura: THREE.Group | null
-  dockTip: THREE.Vector3
+  /** 指向归属钓手竿尖（或回退 dockTip）的实时坐标引用 */
+  anchorPos: THREE.Vector3
   baseX: number
   baseZ: number
   rarity: string
+  colorHex: string
   isActive: boolean
   phase: number
   leapCooldown: number
@@ -1016,6 +1037,7 @@ export function createLagoonLifeSystem(
   const disposeBobberActor = (actor: BobberActor): void => {
     bobberGroup.remove(actor.group)
     actor.line.geometry.dispose()
+    actor.topMat.dispose()
     for (const r of actor.ripples) {
       ;(r.material as THREE.Material).dispose()
     }
@@ -1023,10 +1045,11 @@ export function createLagoonLifeSystem(
 
   const createBobberActor = (
     key: string,
-    dockTip: THREE.Vector3,
+    anchorPos: THREE.Vector3,
     bx: number,
     bz: number,
     rarity: string,
+    colorHex: string,
     isActive: boolean,
   ): BobberActor => {
     const root = new THREE.Group()
@@ -1035,9 +1058,19 @@ export function createLagoonLifeSystem(
     const baseScale = isLeg ? 1.24 : rarity === 'epic' ? 1.12 : isActive ? 1.06 : 0.94
     floatGroup.scale.setScalar(baseScale)
 
-    floatGroup.add(new THREE.Mesh(bobberTopGeo, bobberRedMat))
+    // 浮漂上半球跟随归属 Agent 的主题色，下半球保持乳白，区分度一目了然
+    const tint = new THREE.Color(colorHex || '#ff4d45')
+    const topMat = new THREE.MeshStandardMaterial({
+      color: tint,
+      emissive: tint.clone().multiplyScalar(0.32),
+      emissiveIntensity: 0.45,
+      roughness: 0.24,
+      metalness: 0.06,
+    })
+
+    floatGroup.add(new THREE.Mesh(bobberTopGeo, topMat))
     floatGroup.add(new THREE.Mesh(bobberBotGeo, bobberWhiteMat))
-    const stem = new THREE.Mesh(bobberStemGeo, bobberTipMat)
+    const stem = new THREE.Mesh(bobberStemGeo, isLeg ? bobberTipMat : bobberWhiteMat)
     stem.position.y = 0.16
     floatGroup.add(stem)
     floatGroup.position.set(bx, 0.03, bz)
@@ -1051,13 +1084,14 @@ export function createLagoonLifeSystem(
     line.frustumCulled = false
     root.add(line)
 
-    // 双层同心水面涟漪环
+    // 双层同心水面涟漪环（淡染 Agent 主题色，传说鱼王保留金环）
+    const rippleColor = isLeg ? new THREE.Color('#ffe588') : tint.clone().lerp(new THREE.Color('#ffffff'), 0.48)
     const ripples: THREE.Mesh[] = []
     for (let r = 0; r < 2; r += 1) {
       const rMat = new THREE.MeshBasicMaterial({
-        color: isLeg ? '#ffe588' : '#e6ffff',
+        color: rippleColor,
         transparent: true,
-        opacity: 0.45,
+        opacity: 0.48,
         side: THREE.DoubleSide,
         depthWrite: false,
       })
@@ -1099,16 +1133,18 @@ export function createLagoonLifeSystem(
       key,
       group: root,
       floatGroup,
+      topMat,
       line,
       linePos,
       ripples,
       leapFish,
       leapTail,
       goldAura,
-      dockTip: dockTip.clone(),
+      anchorPos,
       baseX: bx,
       baseZ: bz,
       rarity,
+      colorHex: colorHex || '#ff4d45',
       isActive,
       phase,
       leapCooldown: 2.2 + hashUnit(key, 73) * 7.5,
@@ -1123,52 +1159,86 @@ export function createLagoonLifeSystem(
     const keepKeys = new Set<string>()
 
     for (const entry of entries) {
-      // 查找码头向外海的基准方向，保证浮标落在开阔水面上
-      let outX = 0
-      let outZ = 1
+      // 查找码头向外海的默认方向（仅无归属钓手的历史鱼回退用）
+      let defaultOutX = 0
+      let defaultOutZ = 1
       const hostIsland = islands.find((isl) => isl.id === entry.pondId)
       if (hostIsland) {
         const dx = entry.dockTip.x - hostIsland.x
         const dz = entry.dockTip.z - hostIsland.z
         const len = Math.hypot(dx, dz)
         if (len > 0.05) {
-          outX = dx / len
-          outZ = dz / len
+          defaultOutX = dx / len
+          defaultOutZ = dz / len
         }
       }
-      const baseAngle = Math.atan2(outZ, outX)
-      const total = entry.fishList.length
 
-      for (let i = 0; i < total; i += 1) {
-        const f = entry.fishList[i]
-        const key = `${entry.pondId}:${f.path}`
-        keepKeys.add(key)
+      // 按归属钓手分组排布浮漂：每个 Agent 钓到的鱼整齐扇形展开在「该 Agent 自己的竿前水域」
+      const groups = new Map<string, BobberFishSpec[]>()
+      for (const f of entry.fishList) {
+        const gk = f.anglerKey || '__dock__'
+        const bucket = groups.get(gk)
+        if (bucket) bucket.push(f)
+        else groups.set(gk, [f])
+      }
 
-        const spread = total <= 1 ? 0 : ((i / (total - 1)) - 0.5) * 1.55
-        const jitter = (hashUnit(f.path, 13) - 0.5) * 0.22
-        const ang = baseAngle + spread + jitter
-        const dist = 1.65 + (f.index % 3) * 0.62 + hashUnit(f.path, 29) * 0.45
-        let bx = entry.dockTip.x + Math.cos(ang) * dist
-        let bz = entry.dockTip.z + Math.sin(ang) * dist
+      for (const bucket of groups.values()) {
+        const groupTotal = bucket.length
+        for (let i = 0; i < groupTotal; i += 1) {
+          const f = bucket[i]
+          const key = `${entry.pondId}:${f.path}`
+          keepKeys.add(key)
 
-        // 若落点过浅，向外微推一步确保浮在清澈浅海
-        if (sampleTerrainHeight(bx, bz, islands) > -0.18) {
-          bx += Math.cos(ang) * 1.15
-          bz += Math.sin(ang) * 1.15
-        }
+          const anchorRef = f.anchorPos ?? entry.dockTip.clone()
+          const outX = f.outDirX ?? defaultOutX
+          const outZ = f.outDirZ ?? defaultOutZ
+          const baseAngle = Math.atan2(outZ, outX)
 
-        const existing = bobbers.get(key)
-        if (existing && existing.rarity === f.rarity) {
-          existing.dockTip.copy(entry.dockTip)
-          existing.baseX = bx
-          existing.baseZ = bz
-          existing.isActive = entry.isActive
-        } else {
-          if (existing) disposeBobberActor(existing)
-          bobbers.set(
-            key,
-            createBobberActor(key, entry.dockTip, bx, bz, f.rarity, entry.isActive),
-          )
+          // 依据该钓手名下鱼数紧凑展开为 1~2 排扇面，绝不杂乱拥挤
+          const maxSpan = Math.min(1.25, 0.32 + groupTotal * 0.14)
+          const spread = groupTotal <= 1 ? 0 : (i / (groupTotal - 1) - 0.5) * maxSpan
+          const jitter = (hashUnit(f.path, 13) - 0.5) * 0.14
+          const ang = baseAngle + spread + jitter
+          const rowIdx = i % 3
+          const distFromOrigin = 2.25 + rowIdx * 0.62 + hashUnit(f.path, 29) * 0.35
+
+          const originX = f.castCenterX !== undefined ? f.castCenterX - outX * 2.6 : entry.dockTip.x
+          const originZ = f.castCenterZ !== undefined ? f.castCenterZ - outZ * 2.6 : entry.dockTip.z
+          let bx = originX + Math.cos(ang) * distFromOrigin
+          let bz = originZ + Math.sin(ang) * distFromOrigin
+
+          // 若落点过浅，向外海微推一步确保浮在清澈浅海
+          for (let guard = 0; guard < 2; guard += 1) {
+            if (sampleTerrainHeight(bx, bz, islands) <= -0.18) break
+            bx += Math.cos(ang) * 0.95
+            bz += Math.sin(ang) * 0.95
+          }
+
+          const colorHex = f.color || '#ff4d45'
+          const existing = bobbers.get(key)
+          if (existing && existing.rarity === f.rarity) {
+            existing.anchorPos = anchorRef
+            existing.baseX = bx
+            existing.baseZ = bz
+            existing.isActive = entry.isActive
+            if (existing.colorHex !== colorHex) {
+              existing.colorHex = colorHex
+              existing.topMat.color.set(colorHex)
+              existing.topMat.emissive.copy(existing.topMat.color).multiplyScalar(0.32)
+              if (f.rarity !== 'legendary') {
+                const rc = new THREE.Color(colorHex).lerp(new THREE.Color('#ffffff'), 0.48)
+                for (const r of existing.ripples) {
+                  ;(r.material as THREE.MeshBasicMaterial).color.copy(rc)
+                }
+              }
+            }
+          } else {
+            if (existing) disposeBobberActor(existing)
+            bobbers.set(
+              key,
+              createBobberActor(key, anchorRef, bx, bz, f.rarity, colorHex, entry.isActive),
+            )
+          }
         }
       }
     }
@@ -1332,11 +1402,11 @@ export function createLagoonLifeSystem(
       b.floatGroup.rotation.z = Math.sin(time * 2.2 + b.phase) * 0.14
       b.floatGroup.rotation.x = Math.cos(time * 1.9 + b.phase) * 0.11
 
-      // 更新 6 段轻垂钓线
+      // 更新 6 段轻垂钓线（动态追踪归属钓手 3D 竿尖位置）
       const lp = b.linePos
-      const startX = b.dockTip.x
-      const startY = b.dockTip.y
-      const startZ = b.dockTip.z
+      const startX = b.anchorPos.x
+      const startY = b.anchorPos.y
+      const startZ = b.anchorPos.z
       const endY = bobY + 0.22
       for (let s = 0; s < LINE_SEGMENTS; s += 1) {
         const u = s / (LINE_SEGMENTS - 1)

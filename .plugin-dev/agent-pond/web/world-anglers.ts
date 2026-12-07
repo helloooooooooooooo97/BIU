@@ -8,6 +8,7 @@
  */
 import * as THREE from 'three'
 import type {
+  AgentMascot,
   AnglerHatStyle,
   AnglerLivePhase,
   AnglerRuntimeView,
@@ -18,8 +19,10 @@ import {
   sampleTerrainHeight,
   type IslandPlacement,
 } from './atoll-layout.ts'
+import { loadGrokGeoData } from './mascot-avatar.tsx'
 import type { AtollMaterialLibrary } from './pbr-textures.ts'
 import {
+  applyBiuBlobMascot,
   createBiuBlobCharacter,
   populateBiuBlobHat,
   updateBiuBlobBlink,
@@ -33,13 +36,30 @@ export interface AnglerIslandAnchor {
   anglers: readonly AnglerRuntimeView[]
 }
 
+export interface AnglerCastAnchor {
+  key: string
+  pondId: string
+  anglerId: string
+  agentId: string
+  color: string
+  /** 实时 3D 竿尖世界坐标（每帧原地更新，供鱼获浮漂钓线动态牵引） */
+  rodTipPos: THREE.Vector3
+  castX: number
+  castZ: number
+  outDirX: number
+  outDirZ: number
+}
+
 export interface AnglerScreenAnchor {
   key: string // `${pondId}:${anglerId}`
   pondId: string
   anglerId: string
   agentId: string
   name: string
+  color: string
   phase: AnglerLivePhase
+  actionLabel: string
+  hookedCount: number
   note?: string
   isLegendaryBite: boolean
   worldHeadPos: THREE.Vector3
@@ -63,6 +83,8 @@ export interface IslandAnglerSystem {
   resolveHit: (obj: THREE.Object3D) => AnglerPickInfo | null
   /** World-space head anchor points for crisp lightweight status micro-badges */
   getScreenAnchors: () => readonly AnglerScreenAnchor[]
+  /** World-space rod tip & water cast sector anchors for binding hooked fish bobbers to their owning angler */
+  getCastAnchors: () => ReadonlyMap<string, AnglerCastAnchor>
   dispose: () => void
 }
 
@@ -480,10 +502,12 @@ function buildAnglerCharacter(
   hatStyle: AnglerHatStyle,
   atollMats: AtollMaterialLibrary,
   seed: number,
+  mascot?: AgentMascot,
 ): BiuBlobRig {
   return createBiuBlobCharacter({
     color: outfitHex,
-    hat: hatStyle,
+    hat: mascot ? 'none' : hatStyle,
+    mascot,
     mats: atollMats,
     scale: BLOB_CHARACTER_SCALE,
     withCreel: true,
@@ -560,7 +584,10 @@ interface AnglerRig {
   name: string
   hatStyle: AnglerHatStyle
   outfitColor: string
+  mascot?: AgentMascot
   phase: AnglerLivePhase
+  actionLabel: string
+  hookedCount: number
   note?: string
   targetFishRarity?: FishRarity
   seatVariant: 0 | 1 | 2 | 3
@@ -599,6 +626,7 @@ interface AnglerRig {
   // 独立世界空间水域部件（钓线、浮标、涟漪、搜寻粒子、鱼王金环）
   waterGroup: THREE.Group
   bobberGroup: THREE.Group
+  bobberTopMat: THREE.MeshStandardMaterial
   rippleMesh: THREE.Mesh
   rippleMat: THREE.MeshBasicMaterial
   legendaryGroup: THREE.Group
@@ -614,8 +642,9 @@ interface AnglerRig {
   linePositions: Float32Array
   lineMat: THREE.LineBasicMaterial
 
-  // 复用屏幕锚点与点击信息
+  // 复用屏幕锚点、鱼获浮漂挂载锚点与点击信息
   screenAnchor: AnglerScreenAnchor
+  castAnchor: AnglerCastAnchor
   pickInfo: AnglerPickInfo
 }
 
@@ -646,11 +675,11 @@ function createAnglerRig(
   characterPivot.position.y = pose.seatHeightOffset
   root.add(characterPivot)
 
-  // 3D 珠光果冻小 Biu 钓手（含背负鱼篓、可爱大白眼、腮红、小鳍与可热切换帽饰）
-  const blobRig = buildAnglerCharacter(outfitHex, angler.hatStyle, atollMats, seed)
+  // 3D 真实 Agent 吉祥物钓手（与创建的 /agents 头像 1:1 一致：造型 / 渐变色 / 眼型）
+  const blobRig = buildAnglerCharacter(outfitHex, angler.hatStyle, atollMats, seed, angler.mascot)
   characterPivot.add(blobRig.root)
 
-  // 头顶标签世界坐标标记（略高于小 Biu 头顶与帽饰）
+  // 头顶标签世界坐标标记（略高于角色头顶）
   const headAnchorMarker = new THREE.Object3D()
   headAnchorMarker.position.set(0, 1.18, 0)
   blobRig.squashGroup.add(headAnchorMarker)
@@ -730,12 +759,20 @@ function createAnglerRig(
   fishingLine.frustumCulled = false
   waterGroup.add(fishingLine)
 
-  // 红白双色 3D 浮标
+  // 与 Agent 同色的专属 3D 浮漂（上半球为 Agent 主题色 + 下半球乳白，一眼区分是谁的竿）
   const bobberGroup = new THREE.Group()
   bobberGroup.position.set(pose.castX, 0.04, pose.castZ)
   waterGroup.add(bobberGroup)
 
-  const bTop = new THREE.Mesh(geos.bobberTop, mats.bobberRed)
+  const bobberColor = new THREE.Color(outfitHex)
+  const bobberTopMat = new THREE.MeshStandardMaterial({
+    color: bobberColor,
+    emissive: bobberColor.clone().multiplyScalar(0.32),
+    emissiveIntensity: 0.45,
+    roughness: 0.26,
+    metalness: 0.06,
+  })
+  const bTop = new THREE.Mesh(geos.bobberTop, bobberTopMat)
   bTop.castShadow = true
   const bBot = new THREE.Mesh(geos.bobberBottom, mats.bobberWhite)
   const bPin = new THREE.Mesh(geos.bobberPin, mats.bobberWhite)
@@ -795,13 +832,39 @@ function createAnglerRig(
   }
 
   const worldHeadPos = new THREE.Vector3(pose.x, pose.y + 1.38 * ANGLER_SCALE, pose.z)
+  const outDx = pose.castX - pose.x
+  const outDz = pose.castZ - pose.z
+  const outLen = Math.hypot(outDx, outDz) || 1
+  const outDirX = outDx / outLen
+  const outDirZ = outDz / outLen
+
+  const castAnchor: AnglerCastAnchor = {
+    key,
+    pondId,
+    anglerId: angler.id,
+    agentId: angler.agentId,
+    color: outfitHex,
+    rodTipPos: new THREE.Vector3(
+      pose.x + outDirX * 1.15,
+      pose.y + pose.seatHeightOffset + 1.45,
+      pose.z + outDirZ * 1.15,
+    ),
+    castX: pose.castX,
+    castZ: pose.castZ,
+    outDirX,
+    outDirZ,
+  }
+
   const screenAnchor: AnglerScreenAnchor = {
     key,
     pondId,
     anglerId: angler.id,
     agentId: angler.agentId,
     name: angler.name,
+    color: outfitHex,
     phase: angler.phase,
+    actionLabel: angler.actionLabel || '待命中',
+    hookedCount: angler.hookedCount ?? 0,
     note: angler.note,
     isLegendaryBite: angler.phase === 'biting' && angler.targetFishRarity === 'legendary',
     worldHeadPos,
@@ -824,7 +887,10 @@ function createAnglerRig(
     name: angler.name,
     hatStyle: angler.hatStyle,
     outfitColor: outfitHex,
+    mascot: angler.mascot,
     phase: angler.phase,
+    actionLabel: angler.actionLabel || '待命中',
+    hookedCount: angler.hookedCount ?? 0,
     note: angler.note,
     targetFishRarity: angler.targetFishRarity,
     seatVariant: pose.seatVariant,
@@ -855,6 +921,7 @@ function createAnglerRig(
     hitMesh,
     waterGroup,
     bobberGroup,
+    bobberTopMat,
     rippleMesh,
     rippleMat,
     legendaryGroup,
@@ -870,6 +937,7 @@ function createAnglerRig(
     linePositions,
     lineMat,
     screenAnchor,
+    castAnchor,
     pickInfo,
   }
 }
@@ -877,6 +945,7 @@ function createAnglerRig(
 function disposeAnglerRig(rig: AnglerRig): void {
   rig.lineGeo.dispose()
   rig.lineMat.dispose()
+  rig.bobberTopMat.dispose()
   rig.rippleMat.dispose()
   rig.legendaryRingMat.dispose()
   rig.searchMoteMat.dispose()
@@ -894,6 +963,18 @@ export function createIslandAnglerSystem(mats: AtollMaterialLibrary): IslandAngl
   const shared = createSharedAnglerAssets()
   const rigs = new Map<string, AnglerRig>()
   const hitMeshMap = new Map<THREE.Object3D, AnglerRig>()
+  const castAnchorMap = new Map<string, AnglerCastAnchor>()
+
+  // 预加载 BIU GROK_GEO 矢量几何，就绪后自动热升级全部已渲染的 3D Agent 吉祥物造型与眼型
+  let disposed = false
+  void loadGrokGeoData().then((geo) => {
+    if (disposed || !geo) return
+    for (const rig of rigs.values()) {
+      if (rig.mascot) {
+        applyBiuBlobMascot(rig.blobRig, rig.mascot)
+      }
+    }
+  })
 
   let cachedHitMeshes: THREE.Mesh[] = []
   let cachedScreenAnchors: AnglerScreenAnchor[] = []
@@ -907,10 +988,12 @@ export function createIslandAnglerSystem(mats: AtollMaterialLibrary): IslandAngl
     cachedHitMeshes = []
     cachedScreenAnchors = []
     hitMeshMap.clear()
+    castAnchorMap.clear()
     for (const rig of rigs.values()) {
       cachedHitMeshes.push(rig.hitMesh)
       cachedScreenAnchors.push(rig.screenAnchor)
       hitMeshMap.set(rig.hitMesh, rig)
+      castAnchorMap.set(rig.key, rig.castAnchor)
     }
   }
 
@@ -954,19 +1037,28 @@ export function createIslandAnglerSystem(mats: AtollMaterialLibrary): IslandAngl
 
           existing.agentId = angler.agentId
           existing.name = angler.name
+          existing.actionLabel = angler.actionLabel || '待命中'
+          existing.hookedCount = angler.hookedCount ?? 0
           existing.note = angler.note
           existing.targetFishRarity = angler.targetFishRarity
+          existing.mascot = angler.mascot
 
-          // 更新果冻小 Biu 极光主题色与自发光（无重新分配）
+          // 同步 3D 真实 Agent 吉祥物（造型 / 渐变色 / 眼型）与同色专属浮漂
           const nextHex = resolveOutfitHex(angler.outfitColor, seatIndex)
-          if (existing.outfitColor !== nextHex) {
-            existing.outfitColor = nextHex
+          if (angler.mascot) {
+            applyBiuBlobMascot(existing.blobRig, angler.mascot)
+          } else if (existing.outfitColor !== nextHex) {
             existing.blobRig.bodyMat.color.set(nextHex)
             existing.blobRig.bodyMat.emissive.copy(existing.blobRig.bodyMat.color).multiplyScalar(0.22)
           }
+          if (existing.outfitColor !== nextHex) {
+            existing.outfitColor = nextHex
+            existing.bobberTopMat.color.set(nextHex)
+            existing.bobberTopMat.emissive.copy(existing.bobberTopMat.color).multiplyScalar(0.32)
+          }
 
-          // 若帽子款式改变则原地热切换小 Biu 配饰帽
-          if (existing.hatStyle !== angler.hatStyle) {
+          // 仅非吉祥物角色切换配饰帽
+          if (!angler.mascot && existing.hatStyle !== angler.hatStyle) {
             existing.hatStyle = angler.hatStyle
             populateBiuBlobHat(existing.blobRig.hatMount, angler.hatStyle, mats)
           }
@@ -990,10 +1082,24 @@ export function createIslandAnglerSystem(mats: AtollMaterialLibrary): IslandAngl
           existing.root.position.set(pose.x, pose.y, pose.z)
           existing.root.rotation.y = pose.facingYaw
 
+          // 同步鱼获浮漂挂载锚点
+          const outDx = pose.castX - pose.x
+          const outDz = pose.castZ - pose.z
+          const outLen = Math.hypot(outDx, outDz) || 1
+          existing.castAnchor.agentId = angler.agentId
+          existing.castAnchor.color = nextHex
+          existing.castAnchor.castX = pose.castX
+          existing.castAnchor.castZ = pose.castZ
+          existing.castAnchor.outDirX = outDx / outLen
+          existing.castAnchor.outDirZ = outDz / outLen
+
           // 同步复用元信息
           existing.screenAnchor.agentId = angler.agentId
           existing.screenAnchor.name = angler.name
+          existing.screenAnchor.color = nextHex
           existing.screenAnchor.phase = angler.phase
+          existing.screenAnchor.actionLabel = existing.actionLabel
+          existing.screenAnchor.hookedCount = existing.hookedCount
           existing.screenAnchor.note = angler.note
           existing.screenAnchor.isLegendaryBite =
             angler.phase === 'biting' && angler.targetFishRarity === 'legendary'
@@ -1297,7 +1403,14 @@ export function createIslandAnglerSystem(mats: AtollMaterialLibrary): IslandAngl
       // 刷新角色局部世界矩阵，以零分配读取精确竿尖与头顶锚点坐标
       rig.root.updateMatrixWorld(true)
       rig.rodTipMarker.getWorldPosition(scratchTip)
+      rig.castAnchor.rodTipPos.copy(scratchTip)
       rig.headAnchorMarker.getWorldPosition(rig.screenAnchor.worldHeadPos)
+
+      // 当该钓手名下已有真实鱼获浮漂挂载在 lagoonLife 中且当前不在主动抛竿/搜寻时，隐藏自身占位浮漂避免重叠
+      const showOwnWater =
+        rig.hookedCount === 0 || rig.phase === 'casting' || rig.phase === 'searching'
+      rig.waterGroup.visible = showOwnWater
+      if (!showOwnWater) continue
 
       // 5. 若处于抛竿飞行阶段，计算浮标从竿尖到落水点的抛物线轨迹
       if (bobberInFlight) {
@@ -1404,8 +1517,10 @@ export function createIslandAnglerSystem(mats: AtollMaterialLibrary): IslandAngl
   }
 
   const getScreenAnchors = (): readonly AnglerScreenAnchor[] => cachedScreenAnchors
+  const getCastAnchors = (): ReadonlyMap<string, AnglerCastAnchor> => castAnchorMap
 
   const dispose = (): void => {
+    disposed = true
     for (const rig of rigs.values()) {
       group.remove(rig.root)
       group.remove(rig.waterGroup)
@@ -1413,6 +1528,7 @@ export function createIslandAnglerSystem(mats: AtollMaterialLibrary): IslandAngl
     }
     rigs.clear()
     hitMeshMap.clear()
+    castAnchorMap.clear()
     cachedHitMeshes = []
     cachedScreenAnchors = []
     shared.dispose()
@@ -1425,6 +1541,7 @@ export function createIslandAnglerSystem(mats: AtollMaterialLibrary): IslandAngl
     getHitMeshes,
     resolveHit,
     getScreenAnchors,
+    getCastAnchors,
     dispose,
   }
 }

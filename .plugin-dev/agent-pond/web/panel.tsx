@@ -15,7 +15,6 @@ import {
   RARITY_META,
   RELEASE_REASON_TAGS,
   SOURCE_KIND_META,
-  type AnglerHatStyle,
   type AnglerLivePhase,
   type FishRecordView,
   type IslandDecorCategory,
@@ -35,6 +34,7 @@ import {
   managePondAnglerApi,
   openAgentSession,
   revealRecordInWorkbench,
+  stopFishingApi,
   updatePondDecorationApi,
   upsertPondApi,
 } from './api.ts'
@@ -47,18 +47,14 @@ import {
   type WorldMood,
 } from './atoll-layout.ts'
 import { Atoll3DView, type Atoll3DViewHandle } from './atoll3d-view.tsx'
-import { IslandMiniMapWidget, IslandWorldMapModal, type IslandMapStats } from './island-minimap.tsx'
+import { IslandWorldMapModal, type IslandMapStats } from './island-minimap.tsx'
+import { AgentMascotAvatar } from './mascot-avatar.tsx'
 import { DeepDiveModal } from './modals/DeepDiveModal.tsx'
 import { PondModal } from './modals/PondModal.tsx'
 import { createPondAudioEngine, type PondAudioEngine } from './pond-audio.ts'
 import type { AnglerPickInfo } from './world-anglers.ts'
 
-const HAT_EMOJI: Record<AnglerHatStyle, string> = {
-  straw: '👒',
-  bucket: '🧢',
-  goggles: '🥽',
-  captain: '⚓',
-}
+const MOOD_ORDER: readonly WorldMood[] = ['atoll', 'sunset', 'night']
 
 const ANGLER_PHASE_META: Record<AnglerLivePhase, { icon: string; label: string; cls: string }> = {
   idle: { icon: '💤', label: '待命', cls: 'is-idle' },
@@ -104,6 +100,7 @@ export function AgentPondPanel() {
   const [fishTab, setFishTab] = useState<FishTab>('hooked')
   const [selectedFishPath, setSelectedFishPath] = useState<string | null>(null)
   const [releasingPath, setReleasingPath] = useState<string | null>(null)
+  const [anglerFilterId, setAnglerFilterId] = useState<string | null>(null)
 
   const [pondModal, setPondModal] = useState<{ mode: 'create' | 'edit'; mapPos?: PondMapPos | null } | null>(null)
   const [actionModal, setActionModal] = useState<{ mode: 'dig_deeper' | 'feed_to_pond'; fish: FishRecordView } | null>(null)
@@ -318,6 +315,7 @@ export function AgentPondPanel() {
   const activeStats = activePond ? state?.pondStats[activePond.id] : undefined
 
   useEffect(() => {
+    setAnglerFilterId(null)
     if (!activePond) return
     setQuickProject(activePond.subject.projectName)
     setQuickProjectPath(activePond.subject.projectPath)
@@ -342,7 +340,20 @@ export function AgentPondPanel() {
     () => pondFish.filter((f) => f.state === 'released'),
     [pondFish],
   )
-  const activeList = fishTab === 'hooked' ? hookedFish : fishTab === 'kept' ? keptFish : releasedFish
+  const rawActiveList = fishTab === 'hooked' ? hookedFish : fishTab === 'kept' ? keptFish : releasedFish
+  const activeAnglers = activeStats?.anglers ?? []
+  const activeFilterAngler = useMemo(
+    () => (anglerFilterId ? activeAnglers.find((a) => a.id === anglerFilterId) ?? null : null),
+    [anglerFilterId, activeAnglers],
+  )
+  const activeList = useMemo(() => {
+    if (!activeFilterAngler) return rawActiveList
+    return rawActiveList.filter(
+      (f) =>
+        f.anglerId === activeFilterAngler.id ||
+        (Boolean(activeFilterAngler.agentId) && f.agentId === activeFilterAngler.agentId),
+    )
+  }, [rawActiveList, activeFilterAngler])
   const pondBaits = useMemo(() => {
     if (!state || !activePond) return []
     return state.config.baits.filter((b) => !b.pondId || b.pondId === activePond.id)
@@ -443,6 +454,34 @@ export function AgentPondPanel() {
       setBusyKey(null)
     }
   }
+
+  const handleStopFishing = async () => {
+    if (!activePond) return
+    setBusyKey('cast')
+    audioRef.current?.play('ui_click')
+    try {
+      const res = await stopFishingApi(activePond.id)
+      setState(res.state)
+      showToast(res.message)
+    } catch (err) {
+      showToast(`停竿失败：${String(err)}`)
+    } finally {
+      setBusyKey(null)
+    }
+  }
+
+  const handleCycleMood = useCallback(() => {
+    audioRef.current?.play('ui_click')
+    setMood((prev) => {
+      const next = MOOD_ORDER[(MOOD_ORDER.indexOf(prev) + 1) % MOOD_ORDER.length]
+      try {
+        window.localStorage.setItem(MOOD_STORAGE_KEY, next)
+      } catch {
+        /* ignore */
+      }
+      return next
+    })
+  }, [])
 
   const handleClearHooked = async () => {
     if (!activePond) return
@@ -810,7 +849,6 @@ export function AgentPondPanel() {
     return m
   }, [activePond?.decorations])
   const selectedSlotItemId = activeDecorMap.get(selectedDecorSlotId) ?? null
-  const activeAnglers = activeStats?.anglers ?? []
   const maxAnglers = activePond ? getMaxAnglersForPond(activePond) : 3
   const isFishingScene = activeScene.kind === 'fishing'
 
@@ -858,209 +896,191 @@ export function AgentPondPanel() {
         onHoverIsland={handleHoverIsland}
       />
 
-      {/* === 顶部左上极简深松绿胶囊（按当前所在地点切换专属导航） === */}
-      <div className="ap3-hud-tl">
-        <button
-          type="button"
-          className="ap3-brand-pill is-clickable"
-          onClick={() => {
-            audioRef.current?.play('ui_click')
-            setWorldMapOpen(true)
-          }}
-          title="点击打开 BIU 小岛世界地图"
-        >
-          <span className="ap3-biu-blob-logo" aria-hidden="true">
-            <svg viewBox="0 0 36 36" width="22" height="22" fill="none">
-              <defs>
-                <radialGradient id="biuBlobGrad" cx="35%" cy="28%" r="72%">
-                  <stop offset="0%" stopColor="#6ef7d8" />
-                  <stop offset="55%" stopColor="#20c997" />
-                  <stop offset="100%" stopColor="#0b7285" />
-                </radialGradient>
-              </defs>
-              <path
-                d="M18 4C25.8 4 31.5 9.8 31.5 18.2C31.5 26.2 25.8 31.5 18 31.5C10.2 31.5 4.5 26.2 4.5 18.2C4.5 9.8 10.2 4 18 4Z"
-                fill="url(#biuBlobGrad)"
-              />
-              <ellipse cx="14.2" cy="18.2" rx="2.1" ry="4.4" transform="rotate(-8 14.2 18.2)" fill="#fff" />
-              <ellipse cx="22.1" cy="17.2" rx="2.1" ry="4.4" transform="rotate(8 22.1 17.2)" fill="#fff" />
-            </svg>
-          </span>
-          <div>
-            <strong>BIU 小岛</strong>
-            <small>{isFishingScene ? '🎣 灵池垂钓湾' : `🚧 ${activeConstructionDistrict?.name ?? '装修中'}`}</small>
-          </div>
-        </button>
+      {/* === 顶部极简统一 Flex HUD 栏（零重叠、窄屏自适配、精简按钮） === */}
+      <header className="ap3-hud-top">
+        <div className="ap3-hud-left">
+          <button
+            type="button"
+            className="ap3-brand-pill is-clickable"
+            onClick={() => {
+              audioRef.current?.play('ui_click')
+              setWorldMapOpen(true)
+            }}
+            title="打开 BIU 小岛海域地图"
+          >
+            <span className="ap3-biu-blob-logo" aria-hidden="true">
+              <svg viewBox="0 0 36 36" width="20" height="20" fill="none">
+                <defs>
+                  <radialGradient id="biuBlobGrad" cx="35%" cy="28%" r="72%">
+                    <stop offset="0%" stopColor="#6ef7d8" />
+                    <stop offset="55%" stopColor="#20c997" />
+                    <stop offset="100%" stopColor="#0b7285" />
+                  </radialGradient>
+                </defs>
+                <path
+                  d="M18 4C25.8 4 31.5 9.8 31.5 18.2C31.5 26.2 25.8 31.5 18 31.5C10.2 31.5 4.5 26.2 4.5 18.2C4.5 9.8 10.2 4 18 4Z"
+                  fill="url(#biuBlobGrad)"
+                />
+                <ellipse cx="14.2" cy="18.2" rx="2.1" ry="4.4" transform="rotate(-8 14.2 18.2)" fill="#fff" />
+                <ellipse cx="22.1" cy="17.2" rx="2.1" ry="4.4" transform="rotate(8 22.1 17.2)" fill="#fff" />
+              </svg>
+            </span>
+            <span className="ap3-brand-text">
+              <strong>BIU 小岛</strong>
+              <small>{isFishingScene ? '地图' : activeConstructionDistrict?.name ?? '装修中'}</small>
+            </span>
+          </button>
 
-        {isFishingScene ? (
+          {isFishingScene ? (
+            <div className="ap3-nav-pill ap3-pond-strip">
+              <button
+                type="button"
+                className="ap3-nav-btn ap3-icon-only"
+                onClick={flyToOverview}
+                title="环礁全景"
+                aria-label="环礁全景"
+              >
+                🔍
+              </button>
+              <span className="ap3-nav-sep" />
+              <div className="ap3-pond-scroll">
+                {ponds.map((p) => {
+                  const st = state?.pondStats[p.id]
+                  const active = p.id === activePond?.id
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      className={`ap3-nav-btn${active ? ' is-active' : ''}`}
+                      onClick={() => handleSelectPond(p.id)}
+                    >
+                      <span className="ap3-tag-dot" style={{ background: p.accentColor }} />
+                      <span className="ap3-pond-btn-name">{p.name}</span>
+                      <span className="ap3-mini-num">{st?.hookedCount ?? 0}/{p.maxPendingHooks}</span>
+                    </button>
+                  )
+                })}
+              </div>
+              <button
+                type="button"
+                className="ap3-nav-btn is-create ap3-icon-only"
+                onClick={() => {
+                  audioRef.current?.play('ui_click')
+                  setPondModal({ mode: 'create' })
+                }}
+                title="新建池塘"
+                aria-label="新建池塘"
+              >
+                ＋
+              </button>
+            </div>
+          ) : (
+            <div className="ap3-nav-pill">
+              <button
+                type="button"
+                className="ap3-nav-btn is-back"
+                onClick={() => handleTravelToScene({ kind: 'fishing' })}
+              >
+                ← 回垂钓湾
+              </button>
+              {activeConstructionDistrict && (
+                <>
+                  <span className="ap3-nav-sep" />
+                  <span className="ap3-scene-crumb">
+                    {activeConstructionDistrict.emoji} {activeConstructionDistrict.name}
+                    <em>🚧 {activeConstructionDistrict.progress}%</em>
+                  </span>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="ap3-hud-right">
           <div className="ap3-nav-pill">
             <button
               type="button"
-              className="ap3-nav-btn is-map"
-              onClick={() => {
-                audioRef.current?.play('ui_click')
-                setWorldMapOpen(true)
-              }}
+              className="ap3-nav-btn ap3-icon-only"
+              onClick={handleCycleMood}
+              title={`切换氛围（当前：${WORLD_MOODS[mood].label}）`}
+              aria-label={`切换氛围（当前：${WORLD_MOODS[mood].label}）`}
             >
-              🗺️ 小岛地图
+              {WORLD_MOODS[mood].emoji}
             </button>
-            <button type="button" className="ap3-nav-btn" onClick={flyToOverview}>
-              🔍 环礁全景
-            </button>
-            <span className="ap3-nav-sep" />
-            {ponds.map((p) => {
-              const st = state?.pondStats[p.id]
-              const active = p.id === activePond?.id
-              return (
-                <button
-                  key={p.id}
-                  type="button"
-                  className={`ap3-nav-btn${active ? ' is-active' : ''}`}
-                  onClick={() => handleSelectPond(p.id)}
-                >
-                  <span className="ap3-tag-dot" style={{ background: p.accentColor }} />
-                  <span>{p.name}</span>
-                  <span className="ap3-mini-num">{st?.hookedCount ?? 0}/{p.maxPendingHooks}</span>
-                </button>
-              )
-            })}
             <button
               type="button"
-              className="ap3-nav-btn is-create"
-              onClick={() => {
-                audioRef.current?.play('ui_click')
-                setPondModal({ mode: 'create' })
-              }}
+              className={`ap3-nav-btn ap3-icon-only${audioMuted ? ' is-muted' : ''}`}
+              onClick={handleToggleMute}
+              title={audioMuted ? '开启海浪与垂钓音效' : '静音'}
+              aria-label={audioMuted ? '取消静音' : '静音'}
             >
-              ＋ 新建池塘
+              {audioMuted ? '🔇' : '🔊'}
             </button>
           </div>
-        ) : (
-          <div className="ap3-nav-pill">
-            <button
-              type="button"
-              className="ap3-nav-btn is-map"
-              onClick={() => {
-                audioRef.current?.play('ui_click')
-                setWorldMapOpen(true)
-              }}
-            >
-              🗺️ 小岛地图
-            </button>
-            <button
-              type="button"
-              className="ap3-nav-btn is-back"
-              onClick={() => handleTravelToScene({ kind: 'fishing' })}
-            >
-              ← 返回灵池垂钓湾
-            </button>
-            {activeConstructionDistrict && (
-              <>
-                <span className="ap3-nav-sep" />
-                <span className="ap3-scene-crumb">
-                  {activeConstructionDistrict.emoji} {activeConstructionDistrict.name}
-                  <em>🚧 装修中 {activeConstructionDistrict.progress}%</em>
-                </span>
-              </>
-            )}
-          </div>
-        )}
-      </div>
 
-      {/* === 顶部右上极简深松绿胶囊（施工场景绝不出现钓鱼按钮） === */}
-      <div className="ap3-hud-tr">
-        <div className="ap3-nav-pill">
-          {(['atoll', 'sunset', 'night'] as WorldMood[]).map((k) => (
+          {isFishingScene && activePond && (
             <button
-              key={k}
               type="button"
-              className={`ap3-nav-btn${mood === k ? ' is-active' : ''}`}
+              className={`ap3-cta-pill${needsSetup ? ' is-amber' : activeStats?.isFull ? ' is-warn' : activeStats?.autoFishing ? ' is-autofish' : ''}`}
+              disabled={busyKey === 'cast'}
+              title={
+                activeStats?.autoFishing
+                  ? '未钓满将自动续钓，点击暂停'
+                  : needsSetup
+                    ? '先设定目标项目与主题'
+                    : '派出全部空闲钓手并持续钓至满标'
+              }
               onClick={() => {
-                audioRef.current?.play('ui_click')
-                setMood(k)
-                try {
-                  window.localStorage.setItem(MOOD_STORAGE_KEY, k)
-                } catch {
-                  /* ignore */
+                if (needsSetup) {
+                  audioRef.current?.play('ui_click')
+                  setDrawerOpen(true)
+                } else if (activeStats?.autoFishing) {
+                  void handleStopFishing()
+                } else {
+                  void handleCast()
                 }
               }}
             >
-              {WORLD_MOODS[k].emoji} {WORLD_MOODS[k].label.slice(0, 2)}
+              {busyKey === 'cast'
+                ? '处理中…'
+                : needsSetup
+                  ? '🧭 立题'
+                  : activeStats?.isFull
+                    ? `🛟 已满 ${activeStats.hookedCount}/${activePond.maxPendingHooks}`
+                    : activeStats?.autoFishing
+                      ? '⏸ 续钓中'
+                      : '🎣 抛竿'}
             </button>
-          ))}
-        </div>
+          )}
 
-        <button
-          type="button"
-          className={`ap3-nav-pill ap3-mute-btn${audioMuted ? ' is-muted' : ''}`}
-          onClick={handleToggleMute}
-          title={audioMuted ? '开启海浪与垂钓音效' : '静音'}
-          aria-label={audioMuted ? '取消静音' : '静音'}
-        >
-          {audioMuted ? '🔇' : '🔊'}
-        </button>
+          {isFishingScene && activePond && (
+            <button
+              type="button"
+              className={`ap3-nav-pill ap3-decor-toggle${decorateMode ? ' is-active' : ''}`}
+              onClick={handleToggleDecorateMode}
+              title="开启海岛 8 格插槽装扮模式"
+            >
+              {decorateMode ? '✓ 完成' : '🎨'}
+            </button>
+          )}
 
-        {isFishingScene && activePond && (
-          <button
-            type="button"
-            className={`ap3-cta-pill${needsSetup ? ' is-amber' : activeStats?.isFull ? ' is-warn' : ''}`}
-            disabled={busyKey === 'cast'}
-            onClick={() => {
-              if (needsSetup) {
+          {isFishingScene && (
+            <button
+              type="button"
+              className={`ap3-nav-pill ap3-drawer-toggle${drawerOpen ? ' is-active' : ''}`}
+              onClick={() => {
                 audioRef.current?.play('ui_click')
-                setDrawerOpen(true)
-              } else {
-                void handleCast()
-              }
-            }}
-          >
-            {busyKey === 'cast'
-              ? '抛竿中…'
-              : needsSetup
-                ? '🧭 先给岛屿立题'
-                : activeStats?.isFull
-                  ? `🛟 浮标已满 (${activeStats.hookedCount}/${activePond.maxPendingHooks})`
-                  : '🎣 抛竿垂钓'}
-          </button>
-        )}
-
-        {isFishingScene && activePond && (
-          <button
-            type="button"
-            className={`ap3-nav-pill ap3-decor-toggle${decorateMode ? ' is-active' : ''}`}
-            onClick={handleToggleDecorateMode}
-            title="开启海岛 8 格插槽装扮模式"
-          >
-            {decorateMode ? '✓ 完成装扮' : '🎨 装扮小岛'}
-          </button>
-        )}
-
-        {isFishingScene && (
-          <button
-            type="button"
-            className="ap3-nav-pill ap3-drawer-toggle"
-            onClick={() => {
-              audioRef.current?.play('ui_click')
-              setDecorateMode(false)
-              setDrawerOpen((v) => !v)
-            }}
-          >
-            {drawerOpen ? '隐藏抽屉' : '📋 打开收菜抽屉'}
-          </button>
-        )}
-      </div>
-
-      {/* === 左下角常驻可点击「🗺️ BIU 小岛小地图」（装扮模式下自动避让） === */}
-      {!(isFishingScene && decorateMode) && (
-        <IslandMiniMapWidget
-          activeScene={activeScene}
-          stats={mapStats}
-          onOpenWorldMap={() => {
-            audioRef.current?.play('ui_click')
-            setWorldMapOpen(true)
-          }}
-        />
-      )}
+                setDecorateMode(false)
+                setDrawerOpen((v) => !v)
+              }}
+              title={drawerOpen ? '收起收菜抽屉' : '打开收菜抽屉'}
+            >
+              <span>📋</span>
+              <span className="ap3-hide-narrow">{drawerOpen ? '收起' : '收菜'}</span>
+            </button>
+          )}
+        </div>
+      </header>
 
       {/* === 底部：垂钓湾装扮坞 OR 当前场景专属操作提示 === */}
       {isFishingScene && decorateMode && activePond ? (
@@ -1185,8 +1205,8 @@ export function AgentPondPanel() {
       ) : (
         <div className="ap3-hud-bottom">
           {isFishingScene
-            ? '左键拖拽 360° 环视 · 滚轮缩放 · WASD 驾驶快艇 · 点击 3D 钓手看会话 · 点左下角小地图去别的地点'
-            : '左键拖拽 360° 围观小 Biu 施工队 · 滚轮放大看细节 · 点左下角小地图或左上角返回灵池垂钓湾'}
+            ? '左键拖拽 360° 环视 · 滚轮缩放 · WASD 驾驶快艇 · 点击 3D 钓手看会话 · 点左上角切换海域地图'
+            : '左键拖拽 360° 围观小 Biu 施工队 · 滚轮放大看细节 · 点左上角返回灵池垂钓湾'}
         </div>
       )}
 
@@ -1286,6 +1306,7 @@ export function AgentPondPanel() {
         open={worldMapOpen}
         activeScene={activeScene}
         stats={mapStats}
+        mood={mood}
         onClose={() => setWorldMapOpen(false)}
         onTravel={handleTravelToScene}
       />
@@ -1378,21 +1399,42 @@ export function AgentPondPanel() {
               <div className="ap3-roster-list">
                 {activeAnglers.map((ag) => {
                   const meta = ANGLER_PHASE_META[ag.phase]
+                  const isFiltered = anglerFilterId === ag.id
+                  const liveActionText =
+                    ag.actionLabel ||
+                    (ag.phase === 'biting' && ag.targetFishRarity === 'legendary' ? '鱼王咬钩!' : meta.label)
                   return (
-                    <div key={ag.id} className="ap3-roster-row">
-                      <span className="ap3-roster-avatar" style={{ background: ag.outfitColor }}>
-                        {HAT_EMOJI[ag.hatStyle]}
-                      </span>
+                    <div
+                      key={ag.id}
+                      className={`ap3-roster-row is-filterable${isFiltered ? ' is-selected' : ''}`}
+                      onClick={() => {
+                        audioRef.current?.play('ui_click')
+                        setAnglerFilterId((prev) => (prev === ag.id ? null : ag.id))
+                      }}
+                      title={`点击按「${ag.name}」筛选下方鱼获（已绑定 ${ag.hookedCount} 条待提竿鱼）`}
+                    >
+                      <AgentMascotAvatar
+                        mascot={ag.mascot}
+                        fallbackSeed={ag.agentId || ag.id}
+                        size={30}
+                        busy={ag.busy}
+                        title={ag.name}
+                      />
                       <div className="ap3-roster-info">
                         <div className="ap3-roster-name">
-                          <span>{ag.name}</span>
+                          <span className="ap3-roster-title">{ag.name}</span>
                           <span className={`ap3-phase-pill ${meta.cls}`}>
-                            {meta.icon} {ag.phase === 'biting' && ag.targetFishRarity === 'legendary' ? '鱼王咬钩!' : meta.label}
+                            {meta.icon} {liveActionText}
                           </span>
+                          {ag.hookedCount > 0 && (
+                            <span className="ap3-roster-fish-cnt" style={{ borderColor: ag.outfitColor }}>
+                              🐟 {ag.hookedCount}
+                            </span>
+                          )}
                         </div>
                         {ag.note && <small>{ag.note}</small>}
                       </div>
-                      <div className="ap3-roster-ops">
+                      <div className="ap3-roster-ops" onClick={(e) => e.stopPropagation()}>
                         <button
                           type="button"
                           className="ap3-tiny-btn"
@@ -1511,16 +1553,34 @@ export function AgentPondPanel() {
               )}
             </div>
 
+            {activeFilterAngler && (
+              <div className="ap3-filter-bar">
+                <AgentMascotAvatar
+                  mascot={activeFilterAngler.mascot}
+                  fallbackSeed={activeFilterAngler.agentId || activeFilterAngler.id}
+                  size={18}
+                />
+                <span>
+                  只看 <strong>{activeFilterAngler.name}</strong> 钓起的鱼（{activeList.length} 条）
+                </span>
+                <button type="button" className="ap3-link-btn" onClick={() => setAnglerFilterId(null)}>
+                  查看全部
+                </button>
+              </div>
+            )}
+
             {activeList.length === 0 ? (
               <div className="ap3-empty">
                 <p>
-                  {fishTab === 'hooked'
-                    ? needsSetup
-                      ? '填完上方项目与主题即可开竿，也可以直接点击大海里的空白沙洲新建池塘。'
-                      : '当前水面没有待提竿鱼，点右上角「🎣 抛竿垂钓」派钓手出海！'
-                    : fishTab === 'kept'
-                      ? '鱼篓暂无资产，把高价值鱼获收入鱼篓吧。'
-                      : '暂无放生样本。'}
+                  {activeFilterAngler
+                    ? `「${activeFilterAngler.name}」在此分类下暂无鱼获。`
+                    : fishTab === 'hooked'
+                      ? needsSetup
+                        ? '填完上方项目与主题即可开竿，也可以直接点击大海里的空白沙洲新建池塘。'
+                        : '当前水面没有待提竿鱼，点右上角「🎣 抛竿」派钓手出海！'
+                      : fishTab === 'kept'
+                        ? '鱼篓暂无资产，把高价值鱼获收入鱼篓吧。'
+                        : '暂无放生样本。'}
                 </p>
                 {fishTab === 'hooked' && state.fish.length === 0 && (
                   <button type="button" className="ap3-btn" disabled={busyKey === 'preset'} onClick={() => void handlePreset()}>
@@ -1534,6 +1594,13 @@ export function AgentPondPanel() {
                   const rarity = RARITY_META[fish.rarity]
                   const isSel = selectedFishPath === fish.path
                   const showRel = releasingPath === fish.path
+                  const ownerAngler =
+                    (fish.anglerId ? activeAnglers.find((a) => a.id === fish.anglerId) : undefined) ??
+                    (fish.agentId ? activeAnglers.find((a) => a.agentId === fish.agentId) : undefined)
+                  const ownerAgent = fish.agentId ? state.agents.find((a) => a.id === fish.agentId) : undefined
+                  const ownerName = ownerAngler?.name || fish.anglerName || ownerAgent?.title
+                  const ownerMascot = ownerAngler?.mascot ?? ownerAgent?.mascot
+                  const ownerColor = ownerAngler?.outfitColor
                   return (
                     <article
                       key={fish.path}
@@ -1579,6 +1646,29 @@ export function AgentPondPanel() {
                       )}
 
                       <div className="ap3-fish-meta">
+                        {ownerName && (
+                          <button
+                            type="button"
+                            className="ap3-fish-owner-chip"
+                            style={ownerColor ? { borderColor: `${ownerColor}66` } : undefined}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              if (ownerAngler) {
+                                setAnglerFilterId((prev) => (prev === ownerAngler.id ? null : ownerAngler.id))
+                              } else if (fish.agentId) {
+                                openAgentSession(fish.agentId)
+                              }
+                            }}
+                            title={ownerAngler ? `由「${ownerName}」钓起 — 点击筛选该钓手鱼获` : `由「${ownerName}」钓起`}
+                          >
+                            <AgentMascotAvatar
+                              mascot={ownerMascot}
+                              fallbackSeed={fish.agentId || fish.anglerId || ownerName}
+                              size={15}
+                            />
+                            <span>{ownerName}</span>
+                          </button>
+                        )}
                         <span>{fish.sourceLabel}</span>
                         <span>{FISH_STATE_LABEL[fish.state]}</span>
                         {fish.releaseReason && <span className="is-warn">放生：{fish.releaseReason}</span>}
@@ -1871,33 +1961,60 @@ const WORLD3D_STYLES = `
 .ap3-district-ops .ap3-btn { flex: 1; }
 .ap3-district-quickjump { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11px; color: #94a3b8; padding-top: 4px; border-top: 1px solid rgba(247, 241, 225, 0.1); }
 
-/* 3D 活体钓手头顶实时状态微标（无毛玻璃，零合成开销） */
+/* 3D 活体钓手头顶「名字 + 实时动作」标牌（无毛玻璃，零合成开销） */
 .ap3-angler-badge {
   position: absolute;
   top: 0;
   left: 0;
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  padding: 2px 7px;
+  gap: 5px;
+  padding: 3px 8px 3px 7px;
   border-radius: 999px;
-  background: rgba(12, 42, 40, 0.92);
-  border: 1px solid rgba(148, 224, 205, 0.45);
+  background: rgba(10, 34, 38, 0.92);
+  border: 1px solid rgba(148, 224, 205, 0.42);
   color: #ecfdf5;
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
-  box-shadow: 0 4px 12px rgba(4, 20, 28, 0.34);
+  box-shadow: 0 4px 14px rgba(4, 20, 28, 0.42);
   will-change: transform;
   transition: opacity .15s, border-color .15s;
 }
 .ap3-angler-badge:hover { border-color: #fde68a; background: rgba(18, 62, 56, 0.96); }
-.ap3-angler-badge.is-searching, .ap3-angler-badge.is-casting { border-color: #38bdf8; color: #e0f2fe; }
-.ap3-angler-badge.is-biting { border-color: #f97316; background: rgba(124, 45, 18, 0.92); color: #ffedd5; }
-.ap3-angler-badge.is-legendary { border-color: #fbbf24; background: rgba(120, 74, 12, 0.95); color: #fef08a; box-shadow: 0 0 12px rgba(251, 191, 36, 0.45); }
-.ap3-angler-badge.is-resting { border-color: rgba(148, 163, 184, 0.45); color: #cbd5e1; }
-.ap3-angler-badge-txt { font-size: 10px; }
+.ap3-angler-badge-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  box-shadow: 0 0 6px currentColor;
+}
+.ap3-angler-badge-name {
+  font-size: 11px;
+  font-weight: 600;
+  color: #f8fafc;
+  max-width: 84px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ap3-angler-badge-act {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  color: #ccfbf1;
+}
+.ap3-angler-badge.is-searching, .ap3-angler-badge.is-casting { border-color: #38bdf8; }
+.ap3-angler-badge.is-searching .ap3-angler-badge-act,
+.ap3-angler-badge.is-casting .ap3-angler-badge-act { background: rgba(56, 189, 248, 0.24); color: #e0f2fe; }
+.ap3-angler-badge.is-biting { border-color: #f97316; background: rgba(68, 28, 16, 0.92); }
+.ap3-angler-badge.is-biting .ap3-angler-badge-act { background: rgba(249, 115, 22, 0.3); color: #ffedd5; }
+.ap3-angler-badge.is-legendary { border-color: #fbbf24; background: rgba(88, 52, 12, 0.95); box-shadow: 0 0 12px rgba(251, 191, 36, 0.45); }
+.ap3-angler-badge.is-legendary .ap3-angler-badge-act { background: rgba(251, 191, 36, 0.28); color: #fef08a; }
+.ap3-angler-badge.is-resting { border-color: rgba(148, 163, 184, 0.45); }
+.ap3-angler-badge.is-resting .ap3-angler-badge-act { color: #cbd5e1; }
 
 .ap3-decor-toggle { padding: 7px 12px; font-size: 12px; cursor: pointer; color: #fef3c7; }
 .ap3-decor-toggle:hover { background: rgba(26, 74, 67, 0.96); border-color: rgba(253, 224, 71, 0.55); }
@@ -2005,20 +2122,67 @@ const WORLD3D_STYLES = `
   border-radius: 10px;
   background: rgba(7, 25, 29, 0.56);
   border: 1px solid rgba(247, 241, 225, 0.1);
+  transition: border-color .14s, background .14s;
 }
-.ap3-roster-avatar {
-  width: 26px;
-  height: 26px;
-  border-radius: 999px;
+.ap3-roster-row.is-filterable { cursor: pointer; }
+.ap3-roster-row.is-filterable:hover { border-color: rgba(110, 231, 183, 0.42); background: rgba(12, 38, 42, 0.78); }
+.ap3-roster-row.is-selected { border-color: #fde047; background: rgba(20, 56, 54, 0.88); }
+.ap3-mascot-avatar {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 13px;
   flex-shrink: 0;
-  border: 1px solid rgba(255, 255, 255, 0.35);
+}
+.ap3-mascot-busy-dot {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #34d399;
+  border: 1.5px solid #092024;
+  box-shadow: 0 0 6px rgba(52, 211, 153, 0.85);
 }
 .ap3-roster-info { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
-.ap3-roster-name { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: #f8fafc; }
+.ap3-roster-name { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; font-size: 12px; font-weight: 600; color: #f8fafc; }
+.ap3-roster-title { max-width: 102px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ap3-roster-fish-cnt {
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(110, 231, 183, 0.4);
+  color: #e2f8f3;
+}
+.ap3-filter-bar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 9px;
+  border-radius: 9px;
+  background: rgba(253, 224, 71, 0.1);
+  border: 1px solid rgba(253, 224, 71, 0.34);
+  font-size: 11.5px;
+  color: #fef3c7;
+}
+.ap3-filter-bar span { flex: 1; min-width: 0; }
+.ap3-fish-owner-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px 1px 4px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 224, 205, 0.34);
+  background: rgba(16, 52, 54, 0.72);
+  color: #e2f8f3;
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ap3-fish-owner-chip:hover { border-color: #fde68a; background: rgba(24, 72, 70, 0.9); }
 .ap3-roster-info small { font-size: 10.5px; color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ap3-phase-pill { padding: 1px 6px; border-radius: 999px; font-size: 10px; font-weight: 600; background: rgba(148, 163, 184, 0.2); color: #e2e8f0; }
 .ap3-phase-pill.is-active { background: rgba(56, 189, 248, 0.24); color: #bae6fd; }
@@ -2101,45 +2265,54 @@ const WORLD3D_STYLES = `
 .ap3-tag-count { padding: 1px 6px; border-radius: 999px; background: rgba(0, 0, 0, 0.28); font-size: 10.5px; color: #d1fae5; }
 .ap3-tag-count.is-full { background: rgba(245, 158, 11, 0.32); color: #fde68a; }
 
-.ap3-hud-tl {
+.ap3-hud-top {
   position: absolute;
-  top: 14px;
+  top: 12px;
   left: 14px;
-  z-index: 20;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  max-width: calc(100% - 410px);
-}
-.ap3-hud-tr {
-  position: absolute;
-  top: 14px;
   right: 14px;
   z-index: 20;
   display: flex;
   align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 10px;
+  pointer-events: none;
 }
+.ap3-hud-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+  pointer-events: none;
+}
+.ap3-hud-left > * { pointer-events: auto; }
+.ap3-hud-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  pointer-events: none;
+}
+.ap3-hud-right > * { pointer-events: auto; }
 .ap3-brand-pill {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 13px;
+  gap: 7px;
+  padding: 5px 11px;
   border-radius: 999px;
   background: rgba(16, 50, 46, 0.93);
   border: 1px solid rgba(247, 241, 225, 0.24);
   box-shadow: 0 8px 24px rgba(5, 25, 36, 0.26);
+  flex-shrink: 0;
 }
-.ap3-brand-icon { font-size: 15px; }
-.ap3-brand-pill strong { display: block; font-size: 12.5px; line-height: 1.1; color: #f7f1e1; }
-.ap3-brand-pill small { display: block; font-size: 9px; letter-spacing: 0.1em; color: #9fd4c5; }
+.ap3-brand-text { display: flex; flex-direction: column; }
+.ap3-brand-pill strong { display: block; font-size: 12px; line-height: 1.15; color: #f7f1e1; }
+.ap3-brand-pill small { display: block; font-size: 9.5px; color: #9fd4c5; }
 
 .ap3-nav-pill {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
   padding: 3px;
   border-radius: 999px;
   background: rgba(16, 50, 46, 0.92);
@@ -2147,32 +2320,57 @@ const WORLD3D_STYLES = `
   box-shadow: 0 8px 24px rgba(5, 25, 36, 0.24);
   color: #f7f1e1;
 }
+.ap3-pond-strip {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+.ap3-pond-scroll {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.ap3-pond-scroll::-webkit-scrollbar { display: none; }
+.ap3-pond-btn-name {
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .ap3-nav-btn {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 5px 10px;
+  padding: 5px 9px;
   border-radius: 999px;
   border: none;
   background: transparent;
   color: #d7e8e2;
   font-size: 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   transition: all .14s;
 }
+.ap3-nav-btn.ap3-icon-only { padding: 5px 8px; font-size: 13px; line-height: 1; }
+.ap3-nav-btn.is-muted { opacity: 0.65; }
 .ap3-nav-btn:hover { background: rgba(255, 255, 255, 0.12); color: #fff; }
 .ap3-nav-btn.is-active { background: rgba(247, 241, 225, 0.18); color: #fff; font-weight: 600; }
-.ap3-nav-btn.is-create { color: #fde68a; font-weight: 500; }
+.ap3-nav-btn.is-create { color: #fde68a; font-weight: 600; }
 .ap3-mini-num { font-size: 10.5px; opacity: .8; }
 
 .ap3-cta-pill {
-  padding: 7px 14px;
+  padding: 6px 13px;
   border-radius: 999px;
   border: 1px solid rgba(254, 243, 199, 0.45);
   background: linear-gradient(135deg, #259687, #167a72);
   color: #fffdf7;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
   box-shadow: 0 8px 22px rgba(6, 36, 40, 0.32);
 }
@@ -2180,12 +2378,25 @@ const WORLD3D_STYLES = `
 .ap3-cta-pill:disabled { opacity: .55; cursor: not-allowed; }
 .ap3-cta-pill.is-amber { background: linear-gradient(135deg, #d97706, #c2641a); }
 .ap3-cta-pill.is-warn { background: rgba(180, 98, 22, 0.9); }
+.ap3-cta-pill.is-autofish {
+  background: linear-gradient(135deg, #0d9488, #0f766e);
+  border-color: #6ee7b7;
+  box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.28), 0 8px 22px rgba(6, 36, 40, 0.36);
+}
 
-.ap3-drawer-toggle { padding: 7px 12px; font-size: 12px; cursor: pointer; }
-.ap3-drawer-toggle:hover { background: rgba(26, 74, 67, 0.94); }
-.ap3-mute-btn { padding: 6px 10px; font-size: 13px; cursor: pointer; line-height: 1; }
-.ap3-mute-btn:hover { background: rgba(26, 74, 67, 0.94); border-color: rgba(253, 224, 71, 0.45); }
-.ap3-mute-btn.is-muted { opacity: 0.72; border-color: rgba(248, 113, 113, 0.42); }
+.ap3-drawer-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 11px;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.ap3-drawer-toggle:hover, .ap3-drawer-toggle.is-active { background: rgba(26, 74, 67, 0.94); border-color: rgba(253, 224, 71, 0.42); }
+@media (max-width: 860px) {
+  .ap3-brand-text small, .ap3-hide-narrow { display: none; }
+}
 
 .ap3-hud-bottom {
   position: absolute;
@@ -2453,134 +2664,16 @@ const WORLD3D_STYLES = `
   color: #fde047;
 }
 
-/* 左下角常驻 BIU 小岛手绘缩略小地图（零 backdrop-filter，保 60fps） */
-@keyframes ap3MiniPulse {
-  0% { transform: translate(-50%, -50%) scale(0.75); opacity: 0.95; }
-  75% { transform: translate(-50%, -50%) scale(1.85); opacity: 0; }
-  100% { transform: translate(-50%, -50%) scale(1.85); opacity: 0; }
-}
-@keyframes ap3BlobBob {
-  0%, 100% { transform: translate(-50%, -50%) translateY(0px); }
-  50% { transform: translate(-50%, -50%) translateY(-4px); }
-}
-.ap3-minimap-card {
-  position: absolute;
-  left: 14px;
-  bottom: 14px;
-  z-index: 22;
-  width: 214px;
-  padding: 0;
-  border-radius: 15px;
-  overflow: hidden;
-  border: 2px solid rgba(253, 230, 138, 0.52);
-  background: rgba(9, 32, 42, 0.96);
-  box-shadow: 0 14px 34px rgba(3, 16, 26, 0.56);
-  cursor: pointer;
-  display: flex;
-  flex-direction: column;
-  text-align: left;
-  transition: transform .16s ease, border-color .16s ease, box-shadow .16s ease;
-}
-.ap3-minimap-card:hover {
-  transform: translateY(-2px);
-  border-color: #fde047;
-  box-shadow: 0 18px 40px rgba(3, 18, 28, 0.68);
-}
-.ap3-minimap-card:hover .ap3-minimap-img {
-  transform: scale(1.05);
-}
-.ap3-minimap-sea {
-  position: relative;
-  width: 100%;
-  aspect-ratio: 16 / 9;
-  overflow: hidden;
-  background: #0d4b63;
-}
-.ap3-minimap-img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-  transition: transform .25s ease;
-}
-.ap3-minimap-here-pulse {
-  position: absolute;
-  width: 22px;
-  height: 22px;
-  border-radius: 999px;
-  border: 2.5px solid #fef08a;
-  box-shadow: 0 0 10px rgba(250, 204, 21, 0.75);
-  pointer-events: none;
-  animation: ap3MiniPulse 1.8s ease-out infinite;
-}
-.ap3-minimap-avatar {
-  position: absolute;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  pointer-events: none;
-  filter: drop-shadow(0 2px 4px rgba(3, 18, 28, 0.65));
-  animation: ap3BlobBob 1.7s ease-in-out infinite;
-}
-.ap3-minimap-compass {
-  position: absolute;
-  left: 6px;
-  top: 5px;
-  font-size: 13px;
-  line-height: 1;
-  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.65));
-  pointer-events: none;
-}
-.ap3-minimap-fish-dot {
-  position: absolute;
-  top: 6px;
-  right: 6px;
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: rgba(180, 83, 9, 0.94);
-  border: 1px solid rgba(254, 240, 138, 0.8);
-  color: #fffbeb;
-  font-size: 10px;
-  font-weight: 700;
-  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.4);
-}
-.ap3-minimap-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  padding: 6px 9px;
-  background: rgba(11, 38, 44, 0.98);
-  border-top: 1px solid rgba(253, 230, 138, 0.22);
-}
-.ap3-minimap-loc {
-  font-size: 11px;
-  font-weight: 700;
-  color: #fffaf0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.ap3-minimap-open-pill {
-  flex-shrink: 0;
-  font-size: 10px;
-  font-weight: 700;
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: rgba(253, 224, 71, 0.22);
-  color: #fde047;
-}
-
-/* 手绘全景世界地图弹窗（动物森友会 × QQ 企鹅小镇质感） */
+/* 深海星图风全景世界地图弹窗（与 3D 环礁视觉 100% 统一） */
 .ap3-wmap-backdrop {
   background: rgba(4, 18, 28, 0.8);
 }
 .ap3-wmap-shell {
-  width: min(960px, 94vw);
+  width: min(920px, 94vw);
   max-height: 92vh;
-  border-radius: 22px;
-  background: #0d2e38;
-  border: 2px solid rgba(253, 230, 138, 0.48);
+  border-radius: 20px;
+  background: #08232d;
+  border: 1.5px solid rgba(110, 231, 183, 0.34);
   box-shadow: 0 32px 84px rgba(2, 12, 24, 0.78);
   overflow: hidden;
   display: flex;
@@ -2593,8 +2686,8 @@ const WORLD3D_STYLES = `
   justify-content: space-between;
   gap: 12px;
   padding: 11px 18px;
-  background: linear-gradient(180deg, rgba(14, 46, 54, 0.98), rgba(10, 35, 44, 0.98));
-  border-bottom: 1px solid rgba(253, 230, 138, 0.2);
+  background: linear-gradient(180deg, rgba(12, 40, 48, 0.98), rgba(8, 30, 38, 0.98));
+  border-bottom: 1px solid rgba(110, 231, 183, 0.16);
 }
 .ap3-wmap-title {
   display: flex;
@@ -2602,8 +2695,8 @@ const WORLD3D_STYLES = `
   gap: 10px;
 }
 .ap3-wmap-emblem { display: inline-flex; align-items: center; }
-.ap3-wmap-title h3 { margin: 0; font-size: 15.5px; color: #fffaf0; letter-spacing: 0.02em; }
-.ap3-wmap-title p { margin: 2px 0 0; font-size: 11.5px; color: #a8d4ce; }
+.ap3-wmap-title h3 { margin: 0; font-size: 15px; color: #fffaf0; letter-spacing: 0.02em; }
+.ap3-wmap-title p { margin: 2px 0 0; font-size: 11.5px; color: #9fd4c5; }
 .ap3-wmap-legend {
   display: flex;
   align-items: center;
@@ -2633,21 +2726,20 @@ const WORLD3D_STYLES = `
   max-height: 62vh;
   overflow: hidden;
   user-select: none;
-  background: #1479a6;
+  background: #052236;
 }
-.ap3-wmap-art {
+.ap3-wmap-svg {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
-  object-fit: cover;
   display: block;
 }
 .ap3-wmap-vignette {
   position: absolute;
   inset: 0;
   pointer-events: none;
-  box-shadow: inset 0 0 36px rgba(4, 24, 40, 0.36);
+  box-shadow: inset 0 0 42px rgba(2, 14, 26, 0.58);
 }
 
 /* 透明海岛热区：完全露出手绘建筑，悬停浮现柔光环 + 底部轻巧地标彩带 */

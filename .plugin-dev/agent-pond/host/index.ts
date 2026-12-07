@@ -102,6 +102,22 @@ export function apply(ctx: PondHostContext) {
     }
   })
 
+  ctx.http.route('POST', '/api/agent-pond/ponds/:pondId/stop-fishing', async (route) => {
+    try {
+      const wsId = workspaceIdFromRoute(route)
+      const pondId = route.params.pondId || ''
+      if (!pondId) {
+        route.send(400, { error: '缺少 pondId' })
+        return
+      }
+      const res = await orchestrator.stopFishing(ctx, pondId, wsId)
+      const state = await orchestrator.readState(ctx, { autoBootstrap: false, wsId })
+      route.send(200, { ...res, state })
+    } catch (error) {
+      route.send(400, { error: String(error) })
+    }
+  })
+
   ctx.http.route('POST', '/api/agent-pond/ponds/:pondId/anglers', async (route) => {
     try {
       const wsId = workspaceIdFromRoute(route)
@@ -240,6 +256,9 @@ export function apply(ctx: PondHostContext) {
         sourceUrl: { type: 'string', description: '可选来源链接' },
         excerpt: { type: 'string', description: '关键原文引用或推理依据' },
         payload: { type: 'object', description: '符合池塘 schemaFields 的结构化键值对' },
+        anglerId: { type: 'string', description: '上报本条鱼获的驻岛钓手槽位 ID（用于绑定归属钓手与浮漂）' },
+        anglerName: { type: 'string', description: '可选：钓手名称' },
+        agentId: { type: 'string', description: '可选：上报本条鱼获的 /agents 会话 ID' },
         parentFishPath: { type: 'string', description: '若由上游池塘鱼获派生，填写上游鱼页路径如 /pages/p-1' },
         targetFishPath: { type: 'string', description: '深挖模式必填：指向待原地升级的原鱼路径' },
         userHint: { type: 'string', description: '深挖模式可选：本次追问方向摘要' },
@@ -269,6 +288,9 @@ export function apply(ctx: PondHostContext) {
         sourceUrl: typeof args.sourceUrl === 'string' ? args.sourceUrl : undefined,
         excerpt: typeof args.excerpt === 'string' ? args.excerpt : undefined,
         payload,
+        anglerId: typeof args.anglerId === 'string' ? args.anglerId : undefined,
+        anglerName: typeof args.anglerName === 'string' ? args.anglerName : undefined,
+        agentId: typeof args.agentId === 'string' ? args.agentId : undefined,
         parentFishPath: typeof args.parentFishPath === 'string' ? args.parentFishPath : undefined,
         targetFishPath: typeof args.targetFishPath === 'string' ? args.targetFishPath : undefined,
         userHint: typeof args.userHint === 'string' ? args.userHint : undefined,
