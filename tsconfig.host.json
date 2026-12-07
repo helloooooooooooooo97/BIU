@@ -33,7 +33,6 @@
     "pack-host",
     "release",
     "web",
-    "packages/host-*/src/web/**",
     "packages/core-*/src/web/**",
     "packages/cap-*/src/web/**",
     "packages/public-*/src/web/**"

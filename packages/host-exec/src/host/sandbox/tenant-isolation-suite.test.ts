@@ -13,7 +13,7 @@ import * as subprocess from '@biu/host-exec/subprocess'
 import * as jobs from '@biu/host-exec/jobs'
 import * as approvals from '@biu/host-tools/approvals'
 import * as lsp from '@biu/host-lsp'
-import * as mcp from '@biu/host-mcp'
+import * as mcp from '@biu/core-mcp'
 
 function withTenant<T>(accountId: string, workspaceId: string, fn: () => T): T {
   return runWithAccount(accountId, () => runWithRequestWorkspace(workspaceId, fn))

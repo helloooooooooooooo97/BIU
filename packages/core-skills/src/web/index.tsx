@@ -8,7 +8,7 @@ import type { Context } from 'cordis'
 import type { CollectionChrome, DatabaseUi, FsActionProps, FsCellProps, FsViewProps } from '@biu/type-file-system/ui'
 import { AttachmentList } from '@biu/biu-ui'
 
-export const name = 'host-skills-ui'
+export const name = 'core-skills-ui'
 export const inject = ['databaseUi']
 
 function fileHref(recordId: string, path: string) {

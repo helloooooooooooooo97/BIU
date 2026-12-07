@@ -749,7 +749,6 @@ biu
     ├── host-subprocess/
     ├── host-shell/
     ├── host-jobs/
-    ├── host-mcp/
     ├── host-lsp/
     ├── host-context/
     ├── host-approvals/
@@ -757,7 +756,6 @@ biu
     ├── host-agents/
     ├── host-subagents/
     ├── host-hub/              # 挂 plugins 表、snapshot
-    ├── host-skills/           # /skills 表：技能包 + 文件目录
     │
     ├── web-slots/
     ├── web-app-modules/
@@ -780,6 +778,8 @@ biu
     ├── core-chat/             # 代理表 + 轨迹 / 用量
     ├── core-page/             # 页面表 + 页面块反向索引
     ├── core-pick/             # 点选数据句柄
+    ├── core-mcp/              # MCP 外部挂载 / 暴露 + /mcp UI
+    ├── core-skills/           # /skills 表：技能包 + 文件目录
     │
     └── cap-mascot-easter-egg/
 ```
