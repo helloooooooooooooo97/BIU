@@ -1466,6 +1466,11 @@ export const Workbench = memo(function Workbench({
                     {topLeftControls}
                     {tabBar}
                     <WorkbenchPaneMenuSlot paneId={tab} className="inspector-head-tools">
+                      <div
+                        className="inspector-pane-presence-slot"
+                        data-presence-slot-leaf={leaf.id}
+                        data-testid="inspector-pane-presence"
+                      />
                       <WorkbenchPaneMoreMenu
                         leafId={leaf.id}
                         isSplit={false}
@@ -1492,6 +1497,11 @@ export const Workbench = memo(function Workbench({
                     {leaf.id === topLeftLeafId ? topLeftControls : null}
                     {tabBar}
                     <WorkbenchPaneMenuSlot paneId={leaf.activeTab} className="inspector-pane-tools">
+                      <div
+                        className="inspector-pane-presence-slot"
+                        data-presence-slot-leaf={leaf.id}
+                        data-testid={`inspector-pane-presence-${leaf.id}`}
+                      />
                       <WorkbenchPaneMoreMenu
                         leafId={leaf.id}
                         isSplit

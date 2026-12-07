@@ -532,6 +532,8 @@ html:not(.dark) .inspector-split-leaf:not(.is-focused) .inspector-crumb-tab.is-a
 }
 
 .inspector-pane-head {
+  position: relative;
+  z-index: 3;
   display: flex;
   align-items: center;
   gap: 2px;
@@ -963,6 +965,18 @@ html:not(.dark) .inspector-split-leaf:not(.is-focused) .inspector-crumb-tab.is-a
 }
 
 .inspector-head-tools:empty {
+  display: none;
+}
+
+.inspector-pane-presence-slot {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  margin-right: 4px;
+}
+
+.inspector-pane-presence-slot:empty {
   display: none;
 }
 
