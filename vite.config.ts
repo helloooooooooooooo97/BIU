@@ -4,13 +4,17 @@ import tailwindcss from '@tailwindcss/vite'
 import { createHash } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   cordisPluginsVite,
   isPathOwnedByRoot,
   linkConfiguredPackages,
 } from './packages/host-plugin-loader/src/host/plugin-loader.ts'
+import {
+  cachedReactCompilerPlugin,
+  resolveVitestReactCompilerMode,
+} from './scripts/react-compiler-cache.mjs'
 
 const root = dirname(fileURLToPath(import.meta.url))
 linkConfiguredPackages(root)
@@ -73,28 +77,44 @@ function releaseDevServerOnStop() {
   }
 }
 
-export default defineConfig({
+export default defineConfig(({ command }) => {
+  const vitestCompilerMode = isVitest ? resolveVitestReactCompilerMode() : 'off'
+  const reactPlugins = isVitest
+    ? vitestCompilerMode === 'off'
+      ? // Vitest 默认跳过重型 Babel React Compiler（静态门禁 check-react-compiler.mjs --all 已 100% 强制 0 bailout），
+        // 走原生 esbuild JSX 变换大幅提速；设 BIU_VITEST_REACT_COMPILER=1|tsx|all 可按需启用。
+        [react()]
+      : [
+          react({
+            include: vitestCompilerMode === 'all' ? /\.[jt]sx?$/ : /\.[jt]sx$/,
+            babel: {
+              plugins: [['babel-plugin-react-compiler', { target: '19' }]],
+            },
+          }),
+        ]
+    : command === 'build'
+      ? [
+          react(),
+          cachedReactCompilerPlugin({
+            cacheDir: join(resolve(root, viteCacheDir), 'react-compiler-v1'),
+            target: '19',
+          }),
+        ]
+      : [
+          react({
+            babel: {
+              plugins: [['babel-plugin-react-compiler', { target: '19' }]],
+            },
+          }),
+        ]
+
+  return {
   // 5173（云端）与 5174（本机）两个 Vite dev server 并行运行，按端口隔离预构建缓存，
   // 防止两边互相覆写 node_modules/.vite/deps 导致 504 (Outdated Optimize Dep)。
   // 当临时 worktree 借用主仓 node_modules 软链时，缓存隔离到系统 tmpdir，避免污染主仓缓存。
   cacheDir: viteCacheDir,
   plugins: [
-    react(
-      isVitest
-        ? {
-            // Vitest 默认对所有 JSX/TSX 启用 React 19 Compiler，避免“测试过、生产炸”；
-            // 纯 .ts 后端单测跳过 Babel 以保持测试启动速度（设 BIU_VITEST_REACT_COMPILER=all 可全量覆盖 .ts）
-            include: process.env.BIU_VITEST_REACT_COMPILER === 'all' ? /\.[jt]sx?$/ : /\.[jt]sx$/,
-            babel: {
-              plugins: [['babel-plugin-react-compiler', { target: '19' }]],
-            },
-          }
-        : {
-            babel: {
-              plugins: [['babel-plugin-react-compiler', { target: '19' }]],
-            },
-          },
-    ),
+    ...reactPlugins,
     tailwindcss(),
     stripLegacyKatexFonts(),
     markSucrasePure(),
@@ -242,4 +262,5 @@ export default defineConfig({
       ['scripts/**', 'node'],
     ],
   },
+  }
 })

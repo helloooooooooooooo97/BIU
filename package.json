@@ -44,6 +44,7 @@
     "start:both": "concurrently -k -n online,desktop \"npm:start\" \"npm:start:desktop\"",
     "test": "vitest run",
     "test:smoke": "vitest run tests/smoke/",
+    "test:smoke:compiler": "BIU_VITEST_REACT_COMPILER=1 vitest run tests/smoke/",
     "typecheck": "tsc --noEmit",
     "typecheck:incremental": "tsc --noEmit --incremental",
     "typecheck:host": "tsc -p tsconfig.host.json --noEmit",
