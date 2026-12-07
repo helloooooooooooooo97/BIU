@@ -138,6 +138,45 @@ export function ViewSettingsMenu({
       ? '默认视图'
       : (detailLayouts.find((item) => item.id === activeDetailLayoutId)?.name ?? '默认视图')
 
+  function commitRenameDetail(layoutId: string, raw: string) {
+    setRenamingDetailId('')
+    if (!activeView || !canEdit) return
+    const trimmed = raw.trim()
+    if (!trimmed) return
+    const layouts = activeView.detailLayouts ?? []
+    const target = layouts.find((item) => item.id === layoutId)
+    if (!target || target.name === trimmed) return
+    const nextLayouts = layouts.map((item) => (item.id === layoutId ? { ...item, name: trimmed } : item))
+    const nextPropViews = (activeView.detailPropViews ?? []).map((item) =>
+      item.id === target.propViewId && item.name === target.name ? { ...item, name: trimmed } : item,
+    )
+    const nextViews = (activeView.detailViews ?? []).map((item) =>
+      item.id === target.contentViewId && item.name === target.name ? { ...item, name: trimmed } : item,
+    )
+    patchActiveView({
+      detailLayouts: nextLayouts,
+      ...(activeView.detailPropViews?.length ? { detailPropViews: nextPropViews } : {}),
+      ...(activeView.detailViews?.length ? { detailViews: nextViews } : {}),
+    })
+  }
+
+  function removeDetailLayout(layoutId: string) {
+    if (!activeView || !canEdit) return
+    const nextLayouts = (activeView.detailLayouts ?? []).filter((item) => item.id !== layoutId)
+    const usedPropIds = new Set(nextLayouts.map((item) => item.propViewId))
+    const usedContentIds = new Set(nextLayouts.map((item) => item.contentViewId))
+    const nextPropViews = (activeView.detailPropViews ?? []).filter((item) => usedPropIds.has(item.id))
+    const nextViews = (activeView.detailViews ?? []).filter((item) => usedContentIds.has(item.id))
+    const nextDefault =
+      activeView.defaultDetailLayoutId === layoutId ? undefined : activeView.defaultDetailLayoutId
+    patchActiveView({
+      detailLayouts: nextLayouts.length ? nextLayouts : undefined,
+      detailPropViews: nextPropViews.length ? nextPropViews : undefined,
+      detailViews: nextViews.length ? nextViews : undefined,
+      defaultDetailLayoutId: nextDefault,
+    })
+  }
+
   const modeOptions = [
     ...VIEW_MODES.map((opt) => ({
       value: opt.id,
@@ -417,20 +456,20 @@ export function ViewSettingsMenu({
                                   autoFocus
                                   onChange={(event) => setRenameDetailDraft(event.target.value)}
                                   onKeyDown={(event) => {
+                                    if (event.nativeEvent.isComposing) return
                                     if (event.key === 'Enter') {
                                       event.preventDefault()
-                                      void import('./view-detail-template.tsx').then((m) =>
-                                        m.renameViewDetailLayout(activeView, item.id, renameDetailDraft, patchActiveView),
-                                      )
+                                      commitRenameDetail(item.id, renameDetailDraft)
+                                    }
+                                    if (event.key === 'Escape') {
+                                      event.preventDefault()
                                       setRenamingDetailId('')
                                     }
-                                    if (event.key === 'Escape') setRenamingDetailId('')
                                   }}
                                   onBlur={() => {
-                                    void import('./view-detail-template.tsx').then((m) =>
-                                      m.renameViewDetailLayout(activeView, item.id, renameDetailDraft, patchActiveView),
-                                    )
-                                    setRenamingDetailId('')
+                                    if (renamingDetailId === item.id) {
+                                      commitRenameDetail(item.id, renameDetailDraft)
+                                    }
                                   }}
                                 />
                               </div>
@@ -480,9 +519,7 @@ export function ViewSettingsMenu({
                                   onClick={(event) => {
                                     event.preventDefault()
                                     event.stopPropagation()
-                                    void import('./view-detail-template.tsx').then((m) =>
-                                      m.deleteViewDetailLayout(activeView, item.id, patchActiveView),
-                                    )
+                                    removeDetailLayout(item.id)
                                   }}
                                 >
                                   <TrashIcon aria-hidden className="size-[14px]" />
@@ -493,66 +530,76 @@ export function ViewSettingsMenu({
                         )
                       })}
                       {canEdit ? (
-                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
-                          <button
-                            type="button"
-                            className="fsdb-vset-mode-add"
-                            data-testid="fsdb-vset-detail-create-prop"
-                            disabled={creatingDetail !== null}
-                            onClick={() => {
-                              if (creatingDetail) return
-                              setCreatingDetail('prop')
-                              void import('./view-detail-template.tsx')
-                                .then((m) =>
-                                  m.createViewDetailSandboxTemplate({
-                                    collectionPath,
-                                    activeView,
-                                    kind: 'prop',
-                                    fallbackContent: recordContentFallback(collectionPath),
-                                    patchView: patchActiveView,
-                                  }),
-                                )
-                                .catch((error) => {
-                                  console.warn('[view-settings] create detail prop template failed', error)
-                                })
-                                .finally(() => {
-                                  setCreatingDetail(null)
-                                })
-                            }}
-                          >
-                            <PlusIcon aria-hidden className="size-[14px]" />
-                            <span>{creatingDetail === 'prop' ? '正在创建…' : '新建属性模板'}</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="fsdb-vset-mode-add"
-                            data-testid="fsdb-vset-detail-create-content"
-                            disabled={creatingDetail !== null}
-                            onClick={() => {
-                              if (creatingDetail) return
-                              setCreatingDetail('content')
-                              void import('./view-detail-template.tsx')
-                                .then((m) =>
-                                  m.createViewDetailSandboxTemplate({
-                                    collectionPath,
-                                    activeView,
-                                    kind: 'content',
-                                    fallbackContent: recordContentFallback(collectionPath),
-                                    patchView: patchActiveView,
-                                  }),
-                                )
-                                .catch((error) => {
-                                  console.warn('[view-settings] create detail content template failed', error)
-                                })
-                                .finally(() => {
-                                  setCreatingDetail(null)
-                                })
-                            }}
-                          >
-                            <PlusIcon aria-hidden className="size-[14px]" />
-                            <span>{creatingDetail === 'content' ? '正在创建…' : '新建内容模板'}</span>
-                          </button>
-                        </div>
+                        <>
+                          <div className="tasks-viewdd-item">
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="tasks-viewdd-item-main fsdb-tool-row"
+                              data-testid="fsdb-vset-detail-create-prop"
+                              disabled={creatingDetail !== null}
+                              onClick={() => {
+                                if (creatingDetail) return
+                                setCreatingDetail('prop')
+                                void import('./view-detail-template.tsx')
+                                  .then((m) =>
+                                    m.createViewDetailSandboxTemplate({
+                                      collectionPath,
+                                      activeView,
+                                      kind: 'prop',
+                                      fallbackContent: recordContentFallback(collectionPath),
+                                      patchView: patchActiveView,
+                                    }),
+                                  )
+                                  .catch((error) => {
+                                    console.warn('[view-settings] create detail prop template failed', error)
+                                  })
+                                  .finally(() => {
+                                    setCreatingDetail(null)
+                                  })
+                              }}
+                            >
+                              <PlusIcon aria-hidden className="tasks-viewdd-item-ico" />
+                              <span className="tasks-viewdd-item-name">
+                                {creatingDetail === 'prop' ? '正在创建…' : '新建属性模板'}
+                              </span>
+                            </button>
+                          </div>
+                          <div className="tasks-viewdd-item">
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="tasks-viewdd-item-main fsdb-tool-row"
+                              data-testid="fsdb-vset-detail-create-content"
+                              disabled={creatingDetail !== null}
+                              onClick={() => {
+                                if (creatingDetail) return
+                                setCreatingDetail('content')
+                                void import('./view-detail-template.tsx')
+                                  .then((m) =>
+                                    m.createViewDetailSandboxTemplate({
+                                      collectionPath,
+                                      activeView,
+                                      kind: 'content',
+                                      fallbackContent: recordContentFallback(collectionPath),
+                                      patchView: patchActiveView,
+                                    }),
+                                  )
+                                  .catch((error) => {
+                                    console.warn('[view-settings] create detail content template failed', error)
+                                  })
+                                  .finally(() => {
+                                    setCreatingDetail(null)
+                                  })
+                              }}
+                            >
+                              <PlusIcon aria-hidden className="tasks-viewdd-item-ico" />
+                              <span className="tasks-viewdd-item-name">
+                                {creatingDetail === 'content' ? '正在创建…' : '新建内容模板'}
+                              </span>
+                            </button>
+                          </div>
+                        </>
                       ) : null}
                     </div>
                   </div>

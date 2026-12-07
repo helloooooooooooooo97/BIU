@@ -495,7 +495,8 @@ test('detail bar inherits external view layout by default, supports toggling inh
     fireEvent.click(view.getByTestId('page-layout-tab'))
     const toggle = view.getByTestId('page-layout-inherit-toggle')
     assert.equal(toggle.getAttribute('aria-checked'), 'true')
-    assert.ok(view.getByTestId('page-layout-view-badge-attack-data-scene'))
+    const badge = view.getByTestId('page-layout-view-badge-attack-data-scene')
+    assert.equal(badge.textContent?.trim(), '来自 攻击数据')
     assert.ok(view.getByTestId('page-layout-sync-to-view'))
 
     // Toggle inherit OFF -> falls back to 默认视图 and persists inheritExternalView: false
