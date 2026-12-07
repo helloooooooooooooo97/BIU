@@ -4,11 +4,16 @@ import { act, cleanup, render } from '@testing-library/react'
 import { Context, Service } from 'cordis'
 import { CordisProvider } from '@biu/web-slots'
 import type { CollectionInfo } from '@biu/type-file-system'
+import { setViaDataCrumbs } from './data-chrome.ts'
+import { databaseRecordPath } from './database-path.ts'
 import { DatabaseInspectorTab, bindInspectorSnapshot } from './inspector-database.tsx'
+import { setInspectorDbPath } from './inspector-db-route.ts'
 import { listShareOwnerExtras, registerShareOwnerExtra } from './share-owner-corner.tsx'
+import { upsertSavedView } from './view-storage.ts'
 
 afterEach(() => {
   cleanup()
+  setViaDataCrumbs(false)
   bindInspectorSnapshot(undefined)
 })
 
@@ -84,4 +89,39 @@ test('registerShareOwnerExtra binds automatic cleanup to Cordis Fiber when ctx i
   assert.equal(listShareOwnerExtras().some(([id]) => id === 'test-extra-slot'), true)
   await fiber.dispose()
   assert.equal(listShareOwnerExtras().some(([id]) => id === 'test-extra-slot'), false)
+})
+
+test('DatabaseInspectorTab keeps explicit view breadcrumb even when stale viaData flag is set', () => {
+  const snapshot = {
+    collections: [
+      { id: 'data', path: '/data', label: '数据' } as CollectionInfo,
+      { id: 'pages', path: '/pages', label: '页面' } as CollectionInfo,
+    ],
+  }
+  bindInspectorSnapshot({
+    subscribe: () => () => undefined,
+    get: () => snapshot,
+  })
+  upsertSavedView('/pages', {
+    id: 'attack-view-1',
+    name: '攻击数据',
+    mode: 'table',
+    sortField: 'title',
+    sortDir: 'asc',
+    filters: {},
+    columns: ['title'],
+  })
+  setViaDataCrumbs(true, 'all')
+
+  // Record opened from an explicit collection view URL must show "攻击数据", NOT "全部数据"
+  setInspectorDbPath('pane-attack', databaseRecordPath('/pages', 'meta_attack_1', 'attack-view-1'))
+  const explicitView = render(<DatabaseInspectorTab active paneId="pane-attack" seedCollection="/pages" />)
+  assert.match(explicitView.container.textContent ?? '', /攻击数据/)
+  assert.doesNotMatch(explicitView.container.textContent ?? '', /全部数据/)
+  explicitView.unmount()
+
+  // Record opened from "全部数据" (no viewId segment in URL) still keeps "全部数据" breadcrumb
+  setInspectorDbPath('pane-data', databaseRecordPath('/pages', 'meta_attack_1'))
+  const fromDataView = render(<DatabaseInspectorTab active paneId="pane-data" seedCollection="/pages" />)
+  assert.match(fromDataView.container.textContent ?? '', /全部数据/)
 })
