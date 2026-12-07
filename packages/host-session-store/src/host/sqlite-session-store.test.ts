@@ -336,3 +336,150 @@ test('SqliteSessionStore.save and delete use SAVEPOINT cleanly when outer transa
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('SqliteSessionStore ensures covering indexes and uses index scans in EXPLAIN QUERY PLAN', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'biu-session-indexes-'))
+  dirs.push(dir)
+  const biuPath = join(dir, 'biu.sqlite')
+  const eventsPath = join(dir, 'events.sqlite')
+  const store = await ensureSqliteSessionStore(biuPath, eventsPath)
+  try {
+    // Seed sessions & events
+    for (let i = 0; i < 20; i += 1) {
+      await store.save({
+        id: `sess-idx-${i}`,
+        version: SESSION_FORMAT_VERSION,
+        project: { name: 'demo', path: '/tmp/demo', boundAt: 1000 + i },
+        mascot: { shape: 'blob', color: 'blue', eye: 1 },
+        config: { title: `Session ${i}`, createdAt: 1000 + i, pinned: i % 2 === 0 },
+        events: [
+          { seq: 0, ts: 1000 + i * 10, type: 'session/open', version: SESSION_FORMAT_VERSION },
+          { seq: 1, ts: 1005 + i * 10, type: 'user/message', text: `hello ${i}`, kind: 'wake' },
+          { seq: 2, ts: 1009 + i * 10, type: 'assistant/message', text: `world ${i}` },
+        ],
+      })
+    }
+
+    // Trigger resource_policies index check on a table without manual secondary indexes
+    const db = new DatabaseSync(biuPath)
+    try {
+      db.exec(`ATTACH DATABASE '${eventsPath.replace(/'/g, "''")}' AS eventsdb`)
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS resource_policies (
+          workspace_id TEXT NOT NULL,
+          collection TEXT NOT NULL,
+          record_id TEXT NOT NULL,
+          owner_account_id TEXT NOT NULL,
+          access_mode TEXT NOT NULL,
+          member_default_role TEXT NOT NULL DEFAULT 'viewer',
+          parent_collection TEXT NOT NULL DEFAULT '',
+          parent_record_id TEXT NOT NULL DEFAULT '',
+          created_by TEXT NOT NULL,
+          created_at INTEGER NOT NULL,
+          PRIMARY KEY (workspace_id, collection, record_id)
+        );
+      `)
+      db.prepare(
+        `INSERT OR IGNORE INTO resource_policies (workspace_id, collection, record_id, owner_account_id, access_mode, created_by, created_at)
+         VALUES ('ws-idx', '/agents', 'sess-idx-0', 'acc-1', 'workspace', 'acc-1', 1000)`,
+      ).run()
+
+      // Calling listSummaries with workspaceId ensures resource_policies_lookup lazily
+      const scoped = await store.listSummaries({ workspaceId: 'ws-idx', includeUnclaimed: true })
+      assert.equal(scoped.length, 20)
+
+      const agentIndexes = (db.prepare('PRAGMA index_list(agents)').all() as Array<{ name: string }>).map((r) => r.name)
+      assert.ok(agentIndexes.includes('agents_updated_at'), `expected agents_updated_at in ${agentIndexes.join(',')}`)
+      assert.ok(
+        agentIndexes.includes('agents_last_message_at'),
+        `expected agents_last_message_at in ${agentIndexes.join(',')}`,
+      )
+
+      const eventIndexes = (db.prepare('PRAGMA eventsdb.index_list(events)').all() as Array<{ name: string }>).map(
+        (r) => r.name,
+      )
+      assert.ok(eventIndexes.includes('events_session_seq'))
+      assert.ok(eventIndexes.includes('events_session_ts'))
+      assert.ok(eventIndexes.includes('events_type_session_ts'))
+
+      const rpIndexes = (db.prepare('PRAGMA index_list(resource_policies)').all() as Array<{ name: string }>).map(
+        (r) => r.name,
+      )
+      assert.ok(rpIndexes.includes('resource_policies_lookup'))
+
+      const planDetails = (sql: string, ...params: Array<string | number>) =>
+        (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params) as Array<{ detail: string }>)
+          .map((r) => r.detail)
+          .join(' | ')
+
+      // 1. list() uses covering index on agents_updated_at without TEMP B-TREE
+      const listPlan = planDetails('SELECT id FROM agents ORDER BY updated_at DESC')
+      assert.match(listPlan, /USING COVERING INDEX agents_updated_at/i)
+      assert.doesNotMatch(listPlan, /TEMP B-TREE/i)
+
+      // 2. listSummaries() uses agents_updated_at index without TEMP B-TREE
+      const summariesPlan = planDetails(
+        'SELECT id, version, project_json, mascot_json, config_json, event_count, title, updated_at, last_message_at, first_event_at FROM agents ORDER BY updated_at DESC',
+      )
+      assert.match(summariesPlan, /USING INDEX agents_updated_at/i)
+      assert.doesNotMatch(summariesPlan, /TEMP B-TREE/i)
+
+      // 3. listSummaries({ workspaceId, includeUnclaimed: true }) uses covering indexes on both resource_policies subqueries
+      const wsUnclaimedPlan = planDetails(
+        `SELECT a.id FROM agents a
+         WHERE EXISTS (SELECT 1 FROM resource_policies rp WHERE rp.workspace_id = ? AND rp.collection = '/agents' AND rp.record_id = a.id)
+            OR NOT EXISTS (SELECT 1 FROM resource_policies rp2 WHERE rp2.collection = '/agents' AND rp2.record_id = a.id)
+         ORDER BY a.updated_at DESC`,
+        'ws-idx',
+      )
+      assert.match(wsUnclaimedPlan, /SEARCH rp USING COVERING INDEX/i)
+      assert.match(wsUnclaimedPlan, /SEARCH rp2 USING COVERING INDEX resource_policies_lookup/i)
+
+      // 4. loadEventsAfter / latestSeq use index SEARCH on (session_id, seq)
+      const afterPlan = planDetails(
+        'SELECT event_json FROM eventsdb.events WHERE session_id = ? AND seq > ? ORDER BY seq ASC',
+        'sess-idx-0',
+        0,
+      )
+      assert.match(afterPlan, /SEARCH .*events USING (COVERING )?INDEX/i)
+
+      // 5. Event type + session aggregation uses covering index events_type_session_ts (SEARCH, not full table SCAN)
+      const typeAggPlan = planDetails(
+        `SELECT session_id, MAX(ts) FROM eventsdb.events WHERE type = 'user/message' GROUP BY session_id`,
+      )
+      assert.match(typeAggPlan, /SEARCH .*events USING COVERING INDEX events_type_session_ts/i)
+
+      // 6. Session timestamp aggregation uses covering index events_session_ts (skips event_json blobs)
+      const tsAggPlan = planDetails('SELECT session_id, MIN(ts) FROM eventsdb.events GROUP BY session_id')
+      assert.match(tsAggPlan, /USING COVERING INDEX events_session_ts/i)
+    } finally {
+      db.close()
+    }
+
+    // 7. Behavior parity & mutation isolation for cached JSON summary parsing
+    const firstList = await store.listSummaries()
+    const firstItem = firstList.find((s) => s.id === 'sess-idx-0')!
+    assert.equal(firstItem.title, 'Session 0')
+    assert.equal(firstItem.project?.name, 'demo')
+    assert.equal(firstItem.mascot?.shape, 'blob')
+    assert.equal(firstItem.lastMessageAt, 1005)
+    // Mutate returned summary objects to verify cached entries are cloned cleanly
+    firstItem.project!.name = 'mutated'
+    firstItem.mascot!.color = 'mutated'
+    firstItem.config!.title = 'mutated'
+
+    const secondList = await store.listSummaries()
+    const secondItem = secondList.find((s) => s.id === 'sess-idx-0')!
+    assert.equal(secondItem.project?.name, 'demo')
+    assert.equal(secondItem.mascot?.color, 'blue')
+    assert.equal(secondItem.mascot?.shape, 'blob')
+    assert.equal(secondItem.config?.title, 'Session 0')
+
+    const peeked = store.peekSummary('sess-idx-0')
+    assert.equal(peeked?.project?.name, 'demo')
+    assert.equal(peeked?.mascot?.color, 'blue')
+    assert.equal(peeked?.lastMessageAt, 1005)
+  } finally {
+    store.close()
+  }
+})
