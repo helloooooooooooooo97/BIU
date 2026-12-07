@@ -631,6 +631,9 @@ float sampleTerrainHeightGLSL(vec2 xz) {
 
 const OCEAN_VERTEX_SHADER = /* glsl */ `
 uniform float uTime;
+uniform float uWaveScale;
+uniform vec2 uFlowVel;
+uniform vec2 uFlowPhase;
 
 varying vec3 vWorldPos;
 varying vec3 vWaveNormal;
@@ -682,20 +685,30 @@ void main() {
   float shoreDamp = smoothstep(0.16, 2.35, depth);
   // 远海地平线处柔和收敛，保持天际线宁静顺滑
   float farDamp = 1.0 - smoothstep(135.0, 225.0, length(xz));
-  float damp = shoreDamp * (0.25 + 0.75 * farDamp);
+  float waveAmp = max(uWaveScale, 0.05);
+  float damp = shoreDamp * (0.25 + 0.75 * farDamp) * waveAmp;
+  vec2 wavePos = xz - uFlowPhase * 0.65;
 
   vec3 disp = vec3(0.0);
   vec3 tangent = vec3(1.0, 0.0, 0.0);
   vec3 binormal = vec3(0.0, 0.0, 1.0);
 
-  addGerstnerWave(xz, normalize(vec2(0.84, 0.54)), 0.042, 16.5, 1.08, damp, disp, tangent, binormal);
-  addGerstnerWave(xz, normalize(vec2(-0.46, 0.89)), 0.032, 10.8, 1.32, damp, disp, tangent, binormal);
-  addGerstnerWave(xz, normalize(vec2(0.28, -0.96)), 0.020, 6.9, 1.62, damp, disp, tangent, binormal);
+  addGerstnerWave(wavePos, normalize(vec2(0.84, 0.54)), 0.042, 16.5, 1.08, damp, disp, tangent, binormal);
+  addGerstnerWave(wavePos, normalize(vec2(-0.46, 0.89)), 0.032, 10.8, 1.32, damp, disp, tangent, binormal);
+  addGerstnerWave(wavePos, normalize(vec2(0.28, -0.96)), 0.020, 6.9, 1.62, damp, disp, tangent, binormal);
+
+  // 奔腾江河顺流涌浪（黄河峡谷急流、武汉长江东流）
+  float flowMag = length(uFlowVel);
+  if (flowMag > 0.35) {
+    vec2 flowDir = uFlowVel / flowMag;
+    float riverDamp = damp * smoothstep(0.35, 1.45, flowMag) * 0.55;
+    addGerstnerWave(xz, flowDir, 0.036, 8.6, 1.85 + flowMag * 0.9, riverDamp, disp, tangent, binormal);
+  }
 
   vec3 displacedWorld = worldInit.xyz + disp;
   vWorldPos = displacedWorld;
   vWaveNormal = normalize(cross(binormal, tangent));
-  vWaveCrest = clamp(disp.y * 5.2 + 0.5, 0.0, 1.0);
+  vWaveCrest = clamp(disp.y * (5.2 / max(waveAmp, 0.45)) + 0.5, 0.0, 1.0);
 
   gl_Position = projectionMatrix * viewMatrix * vec4(displacedWorld, 1.0);
 }
@@ -705,6 +718,12 @@ const OCEAN_FRAGMENT_SHADER = /* glsl */ `
 uniform float uTime;
 uniform float uMoodIndex;
 uniform float uFogDensity;
+uniform float uCausticStrength;
+uniform float uFoamRingStrength;
+uniform float uWaveScale;
+uniform vec2 uFlowVel;
+uniform vec2 uFlowPhase;
+uniform float uOpenWater;
 uniform sampler2D uWaterNoiseTex;
 uniform vec3 uWaterShallow;
 uniform vec3 uWaterMid;
@@ -730,32 +749,59 @@ void main() {
   vec2 xz = vWorldPos.xz;
   float radialDist = length(xz);
 
-  // 1. 单次硬件纹理查表获取精确水深（比 24 岛循环快 ~20x）
+  // 1. 单次硬件纹理查表获取精确水深（开阔大山水模式无圆形岛屿 SDF）
   float terrainH = sampleTerrainHeightGLSL(xz);
   float depth = -terrainH;
 
-  if (depth < -0.04) discard;
-  float safeDepth = max(depth, 0.0);
+  if (uOpenWater < 0.5 && depth < -0.04) discard;
+  float safeDepth = uOpenWater > 0.5 ? 4.6 : max(depth, 0.0);
 
-  // 2. Nowsome 风格三段透亮水深色彩渐层
-  float tMid = smoothstep(0.32, 1.85, safeDepth);
-  float tDeep = smoothstep(1.65, 4.10, safeDepth);
+  // 2. 水体三段色彩渐层（支持水流方向平流与东方湖/江/河开阔层次）
+  vec2 flowOffset = -uFlowPhase;
+  float flowMag = length(uFlowVel);
+  vec4 macroSample = texture2D(
+    uWaterNoiseTex,
+    xz * 0.011 + vec2(uTime * 0.0045, -uTime * 0.0032) + flowOffset * 0.018
+  );
+
+  float openDepth = mix(0.82, 3.85, smoothstep(5.0, 38.0, radialDist + (macroSample.g - 0.5) * 12.0));
+  float colorDepth = mix(safeDepth, openDepth, uOpenWater);
+
+  float tMid = smoothstep(0.32, 1.85, colorDepth);
+  float tDeep = smoothstep(1.65, 4.10, colorDepth);
   vec3 waterCol = mix(uWaterShallow, uWaterMid, tMid);
   waterCol = mix(waterCol, uWaterDeep, tDeep);
 
-  // 单次纹理采样同时得到大洋洋流明暗与柔云投影
-  vec4 macroSample = texture2D(uWaterNoiseTex, xz * 0.011 + vec2(uTime * 0.0045, -uTime * 0.0032));
   waterCol *= mix(0.92, 1.08, macroSample.g) * (0.96 + 0.08 * vWaveCrest);
   float cloudShadow = smoothstep(0.58, 0.86, macroSample.a);
   waterCol *= 1.0 - cloudShadow * (uMoodIndex > 1.5 ? 0.06 : 0.11);
 
-  // 3. 预烘焙双层域扭曲 Voronoi 焦散（仅浅/中海 depth < 2.8 采样，零循环！）
-  float causticMask = smoothstep(0.08, 0.42, safeDepth) * (1.0 - smoothstep(1.55, 2.80, safeDepth));
+  // 江河顺流丝绢波纹（仅黄河急流 / 武汉长江东流触发，静谧湖泊不触发）
+  float riverFlowMask = smoothstep(0.55, 1.65, flowMag) * (1.0 - smoothstep(26.0, 72.0, radialDist));
+  if (riverFlowMask > 0.004) {
+    vec2 fDir = uFlowVel / max(flowMag, 0.001);
+    vec2 fPerp = vec2(-fDir.y, fDir.x);
+    float alongPhase = dot(uFlowPhase, fDir);
+    vec2 riverUV = vec2(dot(xz, fPerp) * 0.18, dot(xz, fDir) * 0.036 - alongPhase * 0.075);
+    vec2 riverUV2 = vec2(dot(xz, fPerp) * 0.31 + 0.37, dot(xz, fDir) * 0.055 - alongPhase * 0.11);
+    float streakA = texture2D(uWaterNoiseTex, riverUV).b;
+    float streakB = texture2D(uWaterNoiseTex, riverUV2).g;
+    float flowStreak = smoothstep(0.54, 0.88, streakA * 0.62 + streakB * 0.38) * riverFlowMask;
+    waterCol = mix(waterCol, mix(uWaterShallow, uFoamColor, 0.45), flowStreak * 0.28);
+  }
+
+  // 3. 预烘焙双层域扭曲 Voronoi 焦散（由 uCausticStrength 精确调控：热带珊瑚海 1.0，内陆湖河克制至 0.12–0.45）
+  float atollCausticMask = smoothstep(0.08, 0.42, safeDepth) * (1.0 - smoothstep(1.55, 2.80, safeDepth));
+  float openCausticMask = (1.0 - smoothstep(11.0, 26.0, radialDist)) * 0.72;
+  float causticMask = mix(atollCausticMask, openCausticMask, uOpenWater) * clamp(uCausticStrength, 0.0, 1.5);
   if (causticMask > 0.004) {
-    vec2 warpSample = texture2D(uWaterNoiseTex, xz * 0.036 + vec2(uTime * 0.012, -uTime * 0.009)).ga - 0.5;
-    vec2 uvA = (xz + warpSample * 2.1) * 0.105 + vec2(uTime * 0.018, uTime * 0.011);
+    vec2 warpSample = texture2D(
+      uWaterNoiseTex,
+      xz * 0.036 + vec2(uTime * 0.012, -uTime * 0.009) + flowOffset * 0.035
+    ).ga - 0.5;
+    vec2 uvA = (xz + warpSample * 2.1) * 0.105 + vec2(uTime * 0.018, uTime * 0.011) + flowOffset * 0.055;
     mat2 rot37 = mat2(0.7986, -0.6018, 0.6018, 0.7986);
-    vec2 uvB = rot37 * ((xz - warpSample * 1.8) * 0.145) + vec2(-uTime * 0.014, uTime * 0.019);
+    vec2 uvB = rot37 * ((xz - warpSample * 1.8) * 0.145) + vec2(-uTime * 0.014, uTime * 0.019) + flowOffset * 0.042;
     float c1 = texture2D(uWaterNoiseTex, uvA).r;
     float c2 = texture2D(uWaterNoiseTex, uvB).r;
     float caustic = clamp(c1 * 0.62 + c2 * 0.50, 0.0, 1.0) * causticMask;
@@ -763,20 +809,27 @@ void main() {
     waterCol = mix(waterCol, uCausticColor, caustic * causticStrength);
   }
 
-  // 4. 轻量双采样海面涟漪法线 + 菲涅尔天空反射 + 日光碎闪
+  // 4. 轻量双采样水面涟漪法线 + 镜面/菲涅尔天空反射 + 日光碎闪（随 uWaveScale 调控镜面感）
   vec3 V = normalize(cameraPosition - vWorldPos);
   vec3 L = normalize(uSunDir);
   float farNormalAtten = 1.0 - smoothstep(85.0, 195.0, radialDist);
-  vec4 ripA = texture2D(uWaterNoiseTex, xz * 0.048 + vec2(uTime * 0.022, -uTime * 0.015));
-  vec4 ripB = texture2D(uWaterNoiseTex, xz * 0.082 + vec2(-uTime * 0.017, uTime * 0.024));
-  vec2 rSlope = (vec2(ripA.g - ripB.g, ripA.a - ripB.a)) * (0.34 * farNormalAtten * smoothstep(0.05, 0.9, safeDepth));
+  vec4 ripA = texture2D(uWaterNoiseTex, xz * 0.048 + vec2(uTime * 0.022, -uTime * 0.015) + flowOffset * 0.052);
+  vec4 ripB = texture2D(uWaterNoiseTex, xz * 0.082 + vec2(-uTime * 0.017, uTime * 0.024) + flowOffset * 0.082);
+  float rippleAmp = mix(0.28, 1.0, clamp(uWaveScale, 0.2, 1.25));
+  vec2 rSlope = (vec2(ripA.g - ripB.g, ripA.a - ripB.a)) * (0.34 * rippleAmp * farNormalAtten * smoothstep(0.05, 0.9, colorDepth));
   vec3 N = normalize(vWaveNormal + vec3(-rSlope.x, 0.0, -rSlope.y));
 
   float NdotV = clamp(dot(N, V), 0.0, 1.0);
   float fresnel = 0.04 + 0.96 * pow(max(1.0 - NdotV, 0.0), 4.2);
   vec3 R = reflect(-V, N);
   vec3 skyReflect = mix(uSkyHorizon, uSkyZenith, smoothstep(0.02, 0.52, max(R.y, 0.0)));
-  float reflectStrength = fresnel * mix(0.24, 0.62, smoothstep(0.25, 2.2, safeDepth));
+  float calmMirror = uOpenWater * smoothstep(0.75, 0.35, uWaveScale);
+  float mirrorFresnel = pow(max(1.0 - NdotV, 0.0), 2.8) * calmMirror * 0.34;
+  float reflectStrength = clamp(
+    fresnel * mix(0.24, 0.62, smoothstep(0.25, 2.2, colorDepth)) + mirrorFresnel,
+    0.0,
+    0.78
+  );
   waterCol = mix(waterCol, skyReflect, reflectStrength);
 
   vec3 H = normalize(L + V);
@@ -784,12 +837,12 @@ void main() {
   float broadGlint = pow(NdotH, 46.0) * 0.24;
   float crispSparkle = smoothstep(0.935, 0.992, pow(NdotH, 18.0)) * 0.48 * farNormalAtten;
   float sunVis = smoothstep(0.02, 0.16, L.y);
-  waterCol += uSunColor * (broadGlint + crispSparkle) * sunVis * smoothstep(0.05, 0.35, safeDepth);
+  waterCol += uSunColor * (broadGlint + crispSparkle) * sunVis * smoothstep(0.05, 0.35, colorDepth);
 
-  // 5. 紧贴 3D 湿沙滩呼吸涌动的有机海蕾丝泡沫（仅近岸 safeDepth < 0.95 采样）
+  // 5. 紧贴 3D 湿沙滩呼吸涌动的有机海蕾丝泡沫（由 uFoamRingStrength 控制，开阔大山水模式彻底关闭圆形浅滩白线）
   float coastFoam = 0.0;
   float foamLaceVal = ripB.b;
-  if (safeDepth < 0.95) {
+  if (uOpenWater < 0.5 && safeDepth < 0.95 && uFoamRingStrength > 0.005) {
     vec4 fSample = texture2D(uWaterNoiseTex, xz * 0.085 + vec2(uTime * 0.014, -uTime * 0.011));
     float foamNoise = fSample.g;
     float foamLace = fSample.b;
@@ -808,7 +861,7 @@ void main() {
       * (1.0 - smoothstep(0.34, 0.50, warpedDepth))
       * laceMask;
 
-    coastFoam = clamp(innerRibbon * 0.88 + outerRibbon * 0.66, 0.0, 0.92);
+    coastFoam = clamp(innerRibbon * 0.88 + outerRibbon * 0.66, 0.0, 0.92) * clamp(uFoamRingStrength, 0.0, 1.5);
   }
 
   // 6. 3D 快艇 V 形浪花尾迹（仅在快艇 18m 范围内执行，92%+ 像素直接跳过！）
@@ -866,13 +919,20 @@ void main() {
   float totalFoam = clamp(coastFoam + wakeMask, 0.0, 0.94);
   waterCol = mix(waterCol, uFoamColor, totalFoam);
 
-  // 7. 玻璃般清透浅滩透明度曲线
-  float alphaEdge = smoothstep(0.005, 0.18, safeDepth) * 0.07;
-  float alphaShelf = smoothstep(0.14, 0.85, safeDepth) * 0.19;
-  float alphaMid = smoothstep(0.82, 2.55, safeDepth) * 0.60;
-  float alphaDeep = smoothstep(2.50, 4.40, safeDepth) * 0.11;
-  float baseAlpha = clamp(alphaEdge + alphaShelf + alphaMid + alphaDeep, 0.0, 0.97);
-  float waterAlpha = clamp(max(baseAlpha, totalFoam * 0.90 * smoothstep(0.004, 0.024, safeDepth)), 0.0, 0.98);
+  // 7. 玻璃般清透浅滩透明度曲线（开阔湖河模式前景清透可见水下鱼群，远景顺滑不透明）
+  float waterAlpha;
+  if (uOpenWater > 0.5) {
+    float siltOpacity = smoothstep(0.4, 2.2, flowMag) * 0.18;
+    float openAlpha = mix(0.54 + siltOpacity, 0.95, smoothstep(7.0, 28.0, radialDist));
+    waterAlpha = clamp(max(openAlpha, totalFoam * 0.90), 0.0, 0.98);
+  } else {
+    float alphaEdge = smoothstep(0.005, 0.18, safeDepth) * 0.07;
+    float alphaShelf = smoothstep(0.14, 0.85, safeDepth) * 0.19;
+    float alphaMid = smoothstep(0.82, 2.55, safeDepth) * 0.60;
+    float alphaDeep = smoothstep(2.50, 4.40, safeDepth) * 0.11;
+    float baseAlpha = clamp(alphaEdge + alphaShelf + alphaMid + alphaDeep, 0.0, 0.97);
+    waterAlpha = clamp(max(baseAlpha, totalFoam * 0.90 * smoothstep(0.004, 0.024, safeDepth)), 0.0, 0.98);
+  }
 
   // 8. 指数距离雾 + 远海地平线无缝隐入天空
   float distToCam = length(cameraPosition - vWorldPos);
@@ -912,11 +972,18 @@ export function createOceanSystem(
   }
 
   const initialSunDir = new THREE.Vector3(...spec.sunDir).normalize()
+  const initialOpenWater = islands.length === 0
 
   const uniforms = {
     uTime: { value: 0 },
     uMoodIndex: { value: moodToIndex(initialMood) },
     uFogDensity: { value: spec.fogDensity },
+    uCausticStrength: { value: spec.causticStrength },
+    uFoamRingStrength: { value: spec.foamRingStrength },
+    uWaveScale: { value: spec.waveScale },
+    uFlowVel: { value: new THREE.Vector2(spec.flowSpeed[0], spec.flowSpeed[1]) },
+    uFlowPhase: { value: new THREE.Vector2(0, 0) },
+    uOpenWater: { value: initialOpenWater ? 1.0 : 0.0 },
     uTerrainTex: { value: terrainTex },
     uWaterNoiseTex: { value: waterNoiseTex },
     uWaterShallow: { value: new THREE.Color(spec.waterShallow) },
@@ -934,8 +1001,33 @@ export function createOceanSystem(
     uWake: { value: wakeUniforms },
   }
 
+  // 开阔东方湖/江/河模式下的平坦深水底衬垫（位于 y = -4.2，远低于鱼群，避免隐藏圆形环礁地形后透出下方天空底色）
+  const lakebedGeo = new THREE.CircleGeometry(OCEAN_RADIUS, 48)
+  lakebedGeo.rotateX(-Math.PI / 2)
+  const computeLakebedColor = (deep: THREE.Color, mid: THREE.Color, out: THREE.Color) =>
+    out.copy(deep).multiplyScalar(0.56).lerp(mid, 0.16)
+  const initialLakebedColor = computeLakebedColor(
+    uniforms.uWaterDeep.value,
+    uniforms.uWaterMid.value,
+    new THREE.Color(),
+  )
+  const lakebedMat = new THREE.MeshBasicMaterial({
+    color: initialLakebedColor,
+    fog: true,
+    depthWrite: true,
+  })
+  const lakebedMesh = new THREE.Mesh(lakebedGeo, lakebedMat)
+  lakebedMesh.name = 'open-water-lakebed'
+  lakebedMesh.position.y = -4.2
+  lakebedMesh.renderOrder = 0
+  lakebedMesh.frustumCulled = false
+  lakebedMesh.visible = initialOpenWater
+
   const setIslands = (nextIslands: readonly IslandPlacement[]) => {
     bakeTerrainHeightTexture(terrainTex, nextIslands)
+    const isOpenWater = nextIslands.length === 0
+    uniforms.uOpenWater.value = isOpenWater ? 1.0 : 0.0
+    lakebedMesh.visible = isOpenWater
   }
 
   const material = new THREE.ShaderMaterial({
@@ -953,17 +1045,23 @@ export function createOceanSystem(
   mesh.position.y = 0
   mesh.renderOrder = 2
   mesh.frustumCulled = false
+  mesh.add(lakebedMesh)
 
-  // 缓存目标主题色用于帧间平滑过渡
+  // 缓存目标主题色与水体风格参数用于帧间平滑过渡
   const targetShallow = new THREE.Color(spec.waterShallow)
   const targetMid = new THREE.Color(spec.waterMid)
   const targetDeep = new THREE.Color(spec.waterDeep)
+  const targetLakebed = computeLakebedColor(targetDeep, targetMid, new THREE.Color())
   const targetFoam = new THREE.Color(spec.foamColor)
   const targetCaustic = new THREE.Color(spec.causticColor)
   const targetHorizon = new THREE.Color(spec.skyHorizon)
   const targetZenith = new THREE.Color(spec.skyZenith)
   const targetSun = new THREE.Color(spec.sunColor)
   let targetFogDensity = spec.fogDensity
+  let targetCausticStrength = spec.causticStrength
+  let targetFoamRingStrength = spec.foamRingStrength
+  let targetWaveScale = spec.waveScale
+  const targetFlowVel = new THREE.Vector2(spec.flowSpeed[0], spec.flowSpeed[1])
 
   let activeMood: WorldMood = initialMood
   let activeBiome: FisheryBiomeOverride | null = initialBiome ?? null
@@ -989,12 +1087,17 @@ export function createOceanSystem(
       targetShallow.set(next.waterShallow)
       targetMid.set(next.waterMid)
       targetDeep.set(next.waterDeep)
+      computeLakebedColor(targetDeep, targetMid, targetLakebed)
       targetFoam.set(next.foamColor)
       targetCaustic.set(next.causticColor)
       targetHorizon.set(next.skyHorizon)
       targetZenith.set(next.skyZenith)
       targetSun.set(next.sunColor)
       targetFogDensity = next.fogDensity
+      targetCausticStrength = next.causticStrength
+      targetFoamRingStrength = next.foamRingStrength
+      targetWaveScale = next.waveScale
+      targetFlowVel.set(next.flowSpeed[0], next.flowSpeed[1])
     }
 
     const targetMoodIdx = moodToIndex(activeMood)
@@ -1002,9 +1105,18 @@ export function createOceanSystem(
 
     uniforms.uMoodIndex.value += (targetMoodIdx - uniforms.uMoodIndex.value) * blend
     uniforms.uFogDensity.value += (targetFogDensity - uniforms.uFogDensity.value) * blend
+    uniforms.uCausticStrength.value += (targetCausticStrength - uniforms.uCausticStrength.value) * blend
+    uniforms.uFoamRingStrength.value += (targetFoamRingStrength - uniforms.uFoamRingStrength.value) * blend
+    uniforms.uWaveScale.value += (targetWaveScale - uniforms.uWaveScale.value) * blend
+    uniforms.uFlowVel.value.lerp(targetFlowVel, blend)
+    if (dt > 0 && dt < 0.5) {
+      uniforms.uFlowPhase.value.x += uniforms.uFlowVel.value.x * dt
+      uniforms.uFlowPhase.value.y += uniforms.uFlowVel.value.y * dt
+    }
     uniforms.uWaterShallow.value.lerp(targetShallow, blend)
     uniforms.uWaterMid.value.lerp(targetMid, blend)
     uniforms.uWaterDeep.value.lerp(targetDeep, blend)
+    lakebedMat.color.lerp(targetLakebed, blend)
     uniforms.uFoamColor.value.lerp(targetFoam, blend)
     uniforms.uCausticColor.value.lerp(targetCaustic, blend)
     uniforms.uSkyHorizon.value.lerp(targetHorizon, blend)
@@ -1035,6 +1147,8 @@ export function createOceanSystem(
     dispose: () => {
       geometry.dispose()
       material.dispose()
+      lakebedGeo.dispose()
+      lakebedMat.dispose()
       terrainTex.dispose()
     },
   }
