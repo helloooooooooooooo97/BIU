@@ -151,6 +151,7 @@ export function RecordPropHostView({
     isViewTemplate && view.ownerPath?.startsWith(`${VIEWS_COLLECTION_PATH}/`)
       ? view.ownerPath.slice(`${VIEWS_COLLECTION_PATH}/`.length)
       : recordId
+  const pickPath = isViewTemplate && view.ownerPath ? view.ownerPath : recordPath
   const codeWritable = isViewTemplate ? Boolean(externalView?.canEdit) : writable
   const fallback = useMemo(() => defaultPropSandboxSource(String(record.title ?? '')), [record.title])
   const { source, compiledSource, onSourceChange } = useDebouncedSandboxSource({
@@ -239,11 +240,11 @@ export function RecordPropHostView({
   useLayoutEffect(() => {
     if (!showPreview) return
     return bindSandboxPickPane(previewRef.current, recordPropHostPickKey(collectionPath, recordId, view.id), {
-      path: recordPath,
+      path: pickPath,
       name: view.file,
       title: view.name || '属性沙盒',
     })
-  }, [showPreview, collectionPath, recordId, recordPath, view.id, view.file, view.name, compiled, expanded])
+  }, [showPreview, collectionPath, recordId, pickPath, view.id, view.file, view.name, compiled, expanded])
 
   const renameView = useCallback(
     (next: string) => {
@@ -295,7 +296,7 @@ export function RecordPropHostView({
             data-testid="record-prop-host-preview"
             data-sandbox=""
             data-page-path={recordPath}
-            data-biu-path={recordPath}
+            data-biu-path={pickPath}
             data-biu-name={view.file}
             data-biu-title={view.name || '属性沙盒'}
           >
@@ -338,7 +339,7 @@ export function RecordPropHostView({
             data-testid="record-prop-host-code"
             data-biu-kind="sandbox"
             data-biu-id={`sandbox:${recordPropHostPickKey(collectionPath, recordId, view.id)}:code`}
-            data-biu-path={recordPath}
+            data-biu-path={pickPath}
             data-biu-name={view.file}
             data-biu-title={view.name || '属性沙盒'}
             data-biu-label={view.name || '属性沙盒'}

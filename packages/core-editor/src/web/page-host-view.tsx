@@ -216,6 +216,7 @@ export function PageHostView({
     isViewTemplate && view?.ownerPath?.startsWith('/views/')
       ? view.ownerPath.slice('/views/'.length)
       : pageId
+  const pickPath = isViewTemplate && view?.ownerPath ? view.ownerPath : `${path}/${pageId}`
   const codeWritable = isViewTemplate ? Boolean(externalView?.canEdit) : writable
   const fallback = useMemo(() => defaultContentSandboxSource(String(record.title ?? '')), [record.title])
   const { source, compiledSource, onSourceChange } = useDebouncedSandboxSource({
@@ -331,11 +332,11 @@ export function PageHostView({
   useLayoutEffect(() => {
     if (!showPreview) return
     return bindSandboxPickPane(previewRef.current, pageHostPickKey(pageId, viewId), {
-      path: `${path}/${pageId}`,
+      path: pickPath,
       ...(view?.file ? { name: view.file } : {}),
       ...(view?.name ? { title: view.name } : {}),
     })
-  }, [showPreview, pageId, path, viewId, view?.file, view?.name, compiled, expanded])
+  }, [showPreview, pageId, pickPath, viewId, view?.file, view?.name, compiled, expanded])
 
   const card = (
     <div
@@ -380,7 +381,7 @@ export function PageHostView({
             data-testid="page-host-preview"
             data-sandbox=""
             data-page-path={`${path}/${pageId}`}
-            data-biu-path={`${path}/${pageId}`}
+            data-biu-path={pickPath}
             data-biu-name={view?.file || undefined}
             data-biu-title={view?.name || undefined}
           >
@@ -426,7 +427,7 @@ export function PageHostView({
             data-biu-kind="sandbox"
             data-biu-id={`sandbox:${pageHostPickKey(pageId, viewId)}:source`}
             data-biu-label={view?.name || '沙盒'}
-            data-biu-path={`${path}/${pageId}`}
+            data-biu-path={pickPath}
             data-biu-name={view?.file || undefined}
             data-biu-title={view?.name || undefined}
           >

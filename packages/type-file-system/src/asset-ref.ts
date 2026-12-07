@@ -152,6 +152,11 @@ export function collectAssetNames(...chunks: unknown[]): Set<string> {
       if (rec.views != null || rec.propViews != null) {
         for (const name of recordSandboxFileNames(rec)) names.add(name)
       }
+      if (rec.detailViews != null || rec.detailPropViews != null) {
+        for (const name of recordSandboxFileNames({ views: rec.detailViews, propViews: rec.detailPropViews })) {
+          names.add(name)
+        }
+      }
       for (const item of Object.values(rec)) walk(item)
     }
   }

@@ -11,17 +11,20 @@ import {
   normalizeStoredRecordLayouts,
   parseRecordLayoutInherit,
 } from '@biu/type-file-system/record-views'
+import { collectAssetNames } from '../asset-refs.ts'
 import { emptyFilterGroup } from '../query-logic.ts'
 import { normalizeSavedView, type SavedView } from '../shared/saved-view.ts'
 import { SavedViewsStore } from '../host/saved-views.ts'
 import { RecordViewsStore } from '../host/record-views.ts'
 import { buildListChromeLock } from './browser-chrome-locks.ts'
 import { ViewSettingsMenu } from './view-settings-menu.tsx'
+import { RecordProperties } from './record-prop-host.tsx'
 import {
   buildExternalDetailViewContext,
   createViewDetailLayout,
   createViewDetailSlotSandbox,
   deleteViewDetailSlotSandbox,
+  ExternalDetailViewProvider,
   patchViewDetailLayout,
   recordMatchesExternalView,
   resetDetailSessionOverrides,
@@ -536,5 +539,65 @@ describe('view detail templates & per-record inheritance', () => {
     assert.equal(recordMatchesExternalView(unrelatedRecord, attackView), false)
     assert.equal(recordMatchesExternalView(unrelatedRecord, unfilteredView), true)
     assert.equal(recordMatchesExternalView(null, attackView), true)
+  })
+
+  it('collectAssetNames includes detailViews and detailPropViews on /views records for db_file access', () => {
+    const viewRow = {
+      id: 'pages::v-attack',
+      detailPropViews: [{ id: 'prop-1', name: '属性模板', kind: 'sandbox', file: 'attack-data-scene-v3.jsx', dataFile: '' }],
+      detailViews: [{ id: 'content-1', name: '内容模板', kind: 'sandbox', file: 'view-content-1.jsx', dataFile: '' }],
+    }
+    const names = collectAssetNames(viewRow)
+    assert.equal(names.has('attack-data-scene-v3.jsx'), true)
+    assert.equal(names.has('view-content-1.jsx'), true)
+  })
+
+  it('RecordProperties stamps external view ownerPath on data-biu-path for sandbox pick', async () => {
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = (async () =>
+      new Response('export default function View() { return <section>攻击数据卡片</section> }', {
+        status: 200,
+        headers: { 'content-type': 'text/plain; charset=utf-8' },
+      })) as typeof fetch
+    try {
+      const attackView = makeView({
+        id: '1796606596303-84btp0sc',
+        name: '攻击数据',
+        viewRole: 'editor',
+        detailPropViews: [
+          { id: 'attack-data-scene', name: '攻击数据展示', kind: 'sandbox', file: 'attack-data-scene-v3.jsx', dataFile: '' },
+        ],
+        detailLayouts: [
+          { id: 'attack-data-scene', name: '攻击数据展示', contentViewId: 'doc', propViewId: 'attack-data-scene', sort: 'doc', filterKinds: [] },
+        ],
+        defaultDetailLayoutId: 'attack-data-scene',
+      })
+      const extCtx = buildExternalDetailViewContext('/pages', attackView)
+      const rendered = render(
+        <ExternalDetailViewProvider value={extCtx}>
+          <RecordProperties
+            collectionPath="/pages"
+            record={{ id: 'meta_attack_1', title: 'P1037' }}
+            schema={{
+              labelField: 'title',
+              fields: {
+                title: { type: 'string', label: '标题' },
+                createdAt: { type: 'datetime', label: '创建时间' },
+                updatedAt: { type: 'datetime', label: '更新时间' },
+              },
+            }}
+            writable
+          >
+            <div />
+          </RecordProperties>
+        </ExternalDetailViewProvider>,
+      )
+      const preview = rendered.getByTestId('record-prop-host-preview')
+      assert.equal(preview.getAttribute('data-page-path'), '/pages/meta_attack_1')
+      assert.equal(preview.getAttribute('data-biu-path'), '/views/pages::1796606596303-84btp0sc')
+      assert.equal(preview.getAttribute('data-biu-name'), 'attack-data-scene-v3.jsx')
+    } finally {
+      globalThis.fetch = originalFetch
+    }
   })
 })
