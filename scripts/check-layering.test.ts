@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync, existsSync } from 'node:fs'
-import { join, relative, resolve } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
+import ts from 'typescript'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 
@@ -316,5 +317,239 @@ test('runtime policy boundary: core-* and cap-* plugins query @biu/host-runtime/
     violations,
     [],
     `Business plugins must query getRuntimePolicy() from @biu/host-runtime/runtime instead of reading isOnlineRuntime/BIU_ONLINE directly:\n${violations.join('\n')}`,
+  )
+})
+
+/**
+ * Foundation packages strictly enforced at 0 intra-package runtime import cycles.
+ */
+const ZERO_RUNTIME_CYCLE_FOUNDATION_PACKAGES = [
+  'types',
+  'type-file-system',
+  'type-session',
+  'biu-ui',
+  'web-client',
+  'web-sandbox',
+  'host-runtime',
+  'host-storage',
+  'host-plugin-loader',
+] as const
+
+/**
+ * Ratchet ceiling for intra-package static runtime import cycles across all packages.
+ *
+ * Baseline before Phases 2-3 package splits: 12 intra-package runtime cycles.
+ * - Phase 2 (#2707): broke 1 cycle (api-client <-> workspace-transport via @biu/web-client).
+ * - Phase 3 (#2705): broke 2 cycles (biu-migrate <-> biu-schema, data-dir <-> workspace-shards via @biu/host-storage).
+ *
+ * Remaining 9 cycles (business/domain packages only):
+ * - core-chat (1): host/channels-collection.ts <-> host/channels.ts
+ * - core-editor (1): web/slash-list.tsx <-> web/slash.ts
+ * - core-file-system (5):
+ *     shared/fields.ts <-> shared/group-strategies.ts
+ *     host/doc-asset-edit.ts <-> host/index.ts
+ *     web/fsdb-cells.tsx <-> web/tag-chip-helpers.tsx
+ *     web/cell-pop-draft.tsx -> web/schema-field.tsx -> web/field-value-pop.tsx -> web/cell-pop-draft.tsx
+ *     web/browser-table-paint.tsx -> web/windowed-table.tsx -> web/table-ref-helpers.ts -> web/browser-table-paint.tsx
+ * - core-plugin-system (1): host/plugin-create.ts <-> host/plugin-manifest-io.ts
+ * - host-sessions (1): host/index.ts -> host/sessions-collection.ts -> host/trajectory-index.ts -> host/index.ts
+ *
+ * Lower this ceiling whenever a remaining cycle is eliminated; never raise it.
+ */
+const MAX_INTRA_PACKAGE_RUNTIME_CYCLES = 9
+
+function extractRuntimeRelativeImports(file: string, text: string): string[] {
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, false)
+  const specs: string[] = []
+  for (const stmt of sf.statements) {
+    if (ts.isImportDeclaration(stmt) && ts.isStringLiteral(stmt.moduleSpecifier)) {
+      const clause = stmt.importClause
+      if (clause) {
+        if (clause.isTypeOnly) continue
+        if (
+          !clause.name &&
+          clause.namedBindings &&
+          ts.isNamedImports(clause.namedBindings) &&
+          clause.namedBindings.elements.length > 0 &&
+          clause.namedBindings.elements.every((el) => el.isTypeOnly)
+        ) {
+          continue
+        }
+      }
+      if (stmt.moduleSpecifier.text.startsWith('.')) {
+        specs.push(stmt.moduleSpecifier.text)
+      }
+    } else if (
+      ts.isExportDeclaration(stmt) &&
+      stmt.moduleSpecifier &&
+      ts.isStringLiteral(stmt.moduleSpecifier)
+    ) {
+      if (stmt.isTypeOnly) continue
+      if (
+        stmt.exportClause &&
+        ts.isNamedExports(stmt.exportClause) &&
+        stmt.exportClause.elements.length > 0 &&
+        stmt.exportClause.elements.every((el) => el.isTypeOnly)
+      ) {
+        continue
+      }
+      if (stmt.moduleSpecifier.text.startsWith('.')) {
+        specs.push(stmt.moduleSpecifier.text)
+      }
+    }
+  }
+  return specs
+}
+
+function resolveRelativeTsTarget(fromFile: string, spec: string, fileSet: ReadonlySet<string>): string | null {
+  const base = resolve(dirname(fromFile), spec)
+  const candidates = [
+    base,
+    `${base}.ts`,
+    `${base}.tsx`,
+    `${base}.mts`,
+    join(base, 'index.ts'),
+    join(base, 'index.tsx'),
+  ]
+  if (base.endsWith('.js') || base.endsWith('.jsx')) {
+    const stem = base.replace(/\.jsx?$/, '')
+    candidates.push(`${stem}.ts`, `${stem}.tsx`)
+  }
+  for (const candidate of candidates) {
+    if (fileSet.has(candidate)) return candidate
+  }
+  return null
+}
+
+function findNonTrivialSccs(graph: Map<string, string[]>): string[][] {
+  let nextIndex = 0
+  const indices = new Map<string, number>()
+  const lowlink = new Map<string, number>()
+  const onStack = new Set<string>()
+  const stack: string[] = []
+  const sccs: string[][] = []
+
+  const strongConnect = (v: string) => {
+    indices.set(v, nextIndex)
+    lowlink.set(v, nextIndex)
+    nextIndex += 1
+    stack.push(v)
+    onStack.add(v)
+
+    for (const w of graph.get(v) ?? []) {
+      if (!indices.has(w)) {
+        strongConnect(w)
+        lowlink.set(v, Math.min(lowlink.get(v)!, lowlink.get(w)!))
+      } else if (onStack.has(w)) {
+        lowlink.set(v, Math.min(lowlink.get(v)!, indices.get(w)!))
+      }
+    }
+
+    if (lowlink.get(v) === indices.get(v)) {
+      const comp: string[] = []
+      while (true) {
+        const w = stack.pop()!
+        onStack.delete(w)
+        comp.push(w)
+        if (w === v) break
+      }
+      if (comp.length > 1 || (comp.length === 1 && (graph.get(comp[0]) ?? []).includes(comp[0]))) {
+        sccs.push(comp.sort())
+      }
+    }
+  }
+
+  for (const node of graph.keys()) {
+    if (!indices.has(node)) strongConnect(node)
+  }
+  return sccs
+}
+
+function findElementaryCyclesInScc(scc: string[], graph: Map<string, string[]>): string[][] {
+  if (scc.length === 1) return [[scc[0], scc[0]]]
+  const cycles: string[][] = []
+  for (let startIdx = 0; startIdx < scc.length; startIdx += 1) {
+    const start = scc[startIdx]
+    const allowed = new Set(scc.slice(startIdx))
+    const trail = [start]
+    const onTrail = new Set([start])
+    const dfs = (u: string) => {
+      for (const v of graph.get(u) ?? []) {
+        if (!allowed.has(v)) continue
+        if (v === start) {
+          cycles.push([...trail, start])
+        } else if (!onTrail.has(v)) {
+          onTrail.add(v)
+          trail.push(v)
+          dfs(v)
+          trail.pop()
+          onTrail.delete(v)
+        }
+      }
+    }
+    dfs(start)
+  }
+  return cycles
+}
+
+function detectIntraPackageRuntimeCycles(pkgDir: string): string[] {
+  const srcDir = join(PACKAGES_DIR, pkgDir, 'src')
+  const files = walkTsFiles(srcDir).sort()
+  if (files.length === 0) return []
+  const fileSet = new Set(files)
+  const graph = new Map<string, string[]>()
+  for (const file of files) {
+    const text = readFileSync(file, 'utf8')
+    const deps = new Set<string>()
+    for (const spec of extractRuntimeRelativeImports(file, text)) {
+      const target = resolveRelativeTsTarget(file, spec, fileSet)
+      if (target) deps.add(target)
+    }
+    graph.set(file, [...deps].sort())
+  }
+  const cycles: string[] = []
+  for (const scc of findNonTrivialSccs(graph)) {
+    for (const cycle of findElementaryCyclesInScc(scc, graph)) {
+      cycles.push(cycle.map((f) => relative(srcDir, f).replace(/\\/g, '/')).join(' -> '))
+    }
+  }
+  return cycles.sort()
+}
+
+test('intra-package runtime cycles: 0 in foundation packages and ratchet ceiling across all packages', () => {
+  const allPackages = readdirSync(PACKAGES_DIR).sort()
+  const cyclesByPackage = new Map<string, string[]>()
+  for (const pkg of allPackages) {
+    const cycles = detectIntraPackageRuntimeCycles(pkg)
+    if (cycles.length > 0) cyclesByPackage.set(pkg, cycles)
+  }
+
+  const foundationViolations: string[] = []
+  for (const pkg of ZERO_RUNTIME_CYCLE_FOUNDATION_PACKAGES) {
+    assert.ok(
+      existsSync(join(PACKAGES_DIR, pkg, 'src')),
+      `Expected foundation package directory packages/${pkg}/src to exist`,
+    )
+    const cycles = cyclesByPackage.get(pkg) ?? []
+    for (const cycle of cycles) {
+      foundationViolations.push(`${pkg}: ${cycle}`)
+    }
+  }
+  assert.deepEqual(
+    foundationViolations,
+    [],
+    `Foundation packages must have 0 intra-package runtime import cycles:\n${foundationViolations.join('\n')}`,
+  )
+
+  const allCycles: string[] = []
+  for (const [pkg, cycles] of cyclesByPackage) {
+    for (const cycle of cycles) {
+      allCycles.push(`${pkg}: ${cycle}`)
+    }
+  }
+  assert.ok(
+    allCycles.length <= MAX_INTRA_PACKAGE_RUNTIME_CYCLES,
+    `Intra-package runtime import cycle count (${allCycles.length}) exceeded ratchet ceiling MAX_INTRA_PACKAGE_RUNTIME_CYCLES (${MAX_INTRA_PACKAGE_RUNTIME_CYCLES}).\n` +
+      `Detected cycles:\n${allCycles.join('\n')}`,
   )
 })

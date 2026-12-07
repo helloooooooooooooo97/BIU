@@ -70,7 +70,6 @@ function allConfiguredNames() {
   const base = join(root, 'packages')
   if (existsSync(base)) {
     for (const dir of readdirSync(base)) {
-      if (!dir.startsWith('host-drivers-')) continue
       const pkgFile = join(base, dir, 'package.json')
       if (!existsSync(pkgFile)) continue
       try {

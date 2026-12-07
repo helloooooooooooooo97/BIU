@@ -224,7 +224,9 @@ test('cache hygiene: no new unbounded module-level cache Maps in frontend web/ m
   const mapRe = /^(?:export\s+)?const\s+([A-Za-z0-9_]*(?:cache|Cache|store|Store|inflight|Inflight|Records|Views|Meta|Titles)[A-Za-z0-9_]*)\s*=\s*new\s+Map</gm
   for (const dir of readdirSync(PACKAGES_DIR)) {
     const roots =
-      dir === 'web-sandbox' || dir === 'web-client' ? [join(PACKAGES_DIR, dir, 'src')] : [join(PACKAGES_DIR, dir, 'src', 'web')]
+      dir === 'biu-ui' || dir === 'web-sandbox' || dir === 'web-client'
+        ? [join(PACKAGES_DIR, dir, 'src')]
+        : [join(PACKAGES_DIR, dir, 'src', 'web')]
     for (const rootDir of roots) {
       for (const file of walkSourceFiles(rootDir)) {
         const rel = relative(REPO_ROOT, file)
