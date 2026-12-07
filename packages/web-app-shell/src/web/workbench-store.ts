@@ -3,7 +3,7 @@ import { emitAppEvent } from '@biu/web-client/app-events'
 import { registerWorkspaceCache } from '@biu/web-client/cache'
 import { readStorageString, writeStorageString, writeStorageStringDeferred } from '@biu/web-client/client-storage'
 import { createExternalStore } from '@biu/web-client/external-store'
-import { normalizeInspectorBind, type SessionInspectorBind } from '@biu/type-session'
+import { normalizeInspectorBind, type SessionInspectorBind } from '@biu/types/session'
 import { getInspectorCaption } from './inspector-captions.ts'
 import { nextRepeatableTabId, slotTabId } from './inspector-panels.ts'
 

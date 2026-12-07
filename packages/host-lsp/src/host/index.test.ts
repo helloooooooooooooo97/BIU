@@ -5,7 +5,7 @@ import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { Context } from 'cordis'
 import * as tools from '@biu/host-tools'
-import * as fs from '@biu/host-fs'
+import * as fs from '@biu/host-exec/fs'
 import * as lsp from './index.ts'
 
 test('lsp_hover falls back to the line when no server is started', async () => {

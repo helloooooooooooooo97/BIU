@@ -326,13 +326,15 @@ test('runtime policy boundary: core-* and cap-* plugins query @biu/host-runtime/
 const ZERO_RUNTIME_CYCLE_FOUNDATION_PACKAGES = [
   'types',
   'type-file-system',
-  'type-session',
   'biu-ui',
   'web-client',
   'web-sandbox',
   'host-runtime',
   'host-storage',
   'host-plugin-loader',
+  'host-tools',
+  'host-exec',
+  'host-sessions',
 ] as const
 
 /**
@@ -341,8 +343,9 @@ const ZERO_RUNTIME_CYCLE_FOUNDATION_PACKAGES = [
  * Baseline before Phases 2-3 package splits: 12 intra-package runtime cycles.
  * - Phase 2 (#2707): broke 1 cycle (api-client <-> workspace-transport via @biu/web-client).
  * - Phase 3 (#2705): broke 2 cycles (biu-migrate <-> biu-schema, data-dir <-> workspace-shards via @biu/host-storage).
+ * - Batch B: broke 1 cycle (host-sessions: extracted derive-messages.ts from host/index.ts).
  *
- * Remaining 9 cycles (business/domain packages only):
+ * Remaining 8 cycles (business/domain packages only):
  * - core-chat (1): host/channels-collection.ts <-> host/channels.ts
  * - core-editor (1): web/slash-list.tsx <-> web/slash.ts
  * - core-file-system (5):
@@ -352,11 +355,10 @@ const ZERO_RUNTIME_CYCLE_FOUNDATION_PACKAGES = [
  *     web/cell-pop-draft.tsx -> web/schema-field.tsx -> web/field-value-pop.tsx -> web/cell-pop-draft.tsx
  *     web/browser-table-paint.tsx -> web/windowed-table.tsx -> web/table-ref-helpers.ts -> web/browser-table-paint.tsx
  * - core-plugin-system (1): host/plugin-create.ts <-> host/plugin-manifest-io.ts
- * - host-sessions (1): host/index.ts -> host/sessions-collection.ts -> host/trajectory-index.ts -> host/index.ts
  *
  * Lower this ceiling whenever a remaining cycle is eliminated; never raise it.
  */
-const MAX_INTRA_PACKAGE_RUNTIME_CYCLES = 9
+const MAX_INTRA_PACKAGE_RUNTIME_CYCLES = 8
 
 function extractRuntimeRelativeImports(file: string, text: string): string[] {
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, false)

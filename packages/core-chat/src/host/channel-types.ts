@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { extname } from 'node:path'
 import type { LlmClient } from '@biu/host-llm'
-import type { SessionMascot } from '@biu/type-session'
+import type { SessionMascot } from '@biu/types/session'
 import {
   workspaceDefaultChannelId,
   type ChannelAgentContextMode,

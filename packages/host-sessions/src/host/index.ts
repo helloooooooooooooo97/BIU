@@ -12,7 +12,7 @@ import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { basename, isAbsolute, resolve } from 'node:path'
 import { realpath, stat } from 'node:fs/promises'
 import { platform } from 'node:os'
-import { assistantContentForApi, isVisionImageUrl, stampMessageSeqs, type LlmMessage } from '@biu/host-llm'
+import type { LlmMessage } from '@biu/host-llm'
 import { allocateRecordId } from '@biu/type-file-system'
 import type { AgentSendOptions, AgentHandle, AgentTurn } from '@biu/types/agent-loop'
 import {
@@ -29,10 +29,15 @@ import {
   mergeSessionConfig,
   normalizeSessionConfig,
   isSessionCompactPoint,
-  sessionCompactSummaryText,
   mergeContentEditFiles,
-} from '@biu/type-session'
-import { isVisionArtifactUrl } from './artifacts.ts'
+} from '@biu/types/session'
+import {
+  advanceDerivedState,
+  createDerivedState,
+  deriveMessages,
+  finalizeDerivedMessages,
+  type DerivedState,
+} from './derive-messages.ts'
 import {
   ensureSessionMascot,
   isSessionMascot,
@@ -51,161 +56,13 @@ import {
 import type { AuthorizationService } from '@biu/host-account/authorization'
 
 export type { SessionEvent, SessionEventBody, SessionProject, SessionRecord, SessionMascot, SessionConfig }
-export { SESSION_FORMAT_VERSION, normalizeSessionConfig, mergeSessionConfig }
+export { SESSION_FORMAT_VERSION, normalizeSessionConfig, mergeSessionConfig, deriveMessages }
 export {
   findOpenTurnStep,
   healInterruptedTurnBodies,
   rebuildHealedEvents,
   type RebuildHealedEventsOptions,
 } from './session-heal.ts'
-
-function pushDerived(messages: LlmMessage[], message: LlmMessage, seq: number) {
-  messages.push(stampMessageSeqs(message, [seq]))
-}
-
-interface DerivedState {
-  system: string
-  body: LlmMessage[]
-  pendingOrder: string[]
-  pendingNames: Map<string, string>
-  readyDetail: Map<string, { detail: string; seq: number }>
-  partialToolDetail: Map<string, string>
-}
-
-function createDerivedState(): DerivedState {
-  return {
-    system: '',
-    body: [],
-    pendingOrder: [],
-    pendingNames: new Map(),
-    readyDetail: new Map(),
-    partialToolDetail: new Map(),
-  }
-}
-
-function advanceDerivedState(state: DerivedState, events: readonly SessionEvent[], omit: Set<number>): void {
-  const emitReadyTools = () => {
-    while (state.pendingOrder.length && state.readyDetail.has(state.pendingOrder[0]!)) {
-      const id = state.pendingOrder.shift()!
-      const ready = state.readyDetail.get(id)!
-      pushDerived(state.body, { role: 'tool', tool_call_id: id, content: ready.detail }, ready.seq)
-      state.readyDetail.delete(id)
-      state.pendingNames.delete(id)
-      state.partialToolDetail.delete(id)
-    }
-  }
-
-  const flushOrphanTools = () => {
-    if (!state.pendingOrder.length) return
-    for (const id of state.pendingOrder) {
-      const name = state.pendingNames.get(id) || id
-      const content =
-        state.readyDetail.get(id)?.detail ||
-        state.partialToolDetail.get(id) ||
-        `interrupted: missing tool result for ${name}`
-      pushDerived(state.body, { role: 'tool', tool_call_id: id, content }, state.readyDetail.get(id)?.seq ?? 0)
-    }
-    state.pendingOrder = []
-    state.pendingNames.clear()
-    state.readyDetail.clear()
-    state.partialToolDetail.clear()
-  }
-
-  for (const event of events) {
-    // 压缩点：sessions 的 compact/clear（含旧独立工具名）。从此处重起，摘要取调用参数。
-    if (isSessionCompactPoint(event)) {
-      state.body.length = 0
-      state.pendingOrder = []
-      state.pendingNames.clear()
-      state.readyDetail.clear()
-      state.partialToolDetail.clear()
-      const text = sessionCompactSummaryText(event)
-      if (text) {
-        pushDerived(state.body, { role: 'system', content: `[已压缩的历史摘要] ${text}` }, event.seq)
-      }
-    } else if (event.type === 'system/prompt') {
-      state.system = event.text
-    } else if (event.type === 'user/message') {
-      flushOrphanTools()
-      const images = omit.has(event.seq)
-        ? []
-        : event.images?.filter(
-            (item) => item?.url && (isVisionImageUrl(item.url) || isVisionArtifactUrl(item.url)),
-          ) ?? []
-      if (images.length) {
-        pushDerived(
-          state.body,
-          {
-            role: 'user',
-            content: [
-              ...(event.text.trim() ? [{ type: 'text' as const, text: event.text }] : []),
-              ...images.map((item) => ({ type: 'image_url' as const, image_url: { url: item.url } })),
-            ],
-          },
-          event.seq,
-        )
-      } else {
-        pushDerived(state.body, { role: 'user', content: event.text }, event.seq)
-      }
-    } else if (event.type === 'assistant/message') {
-      flushOrphanTools()
-      const hasToolCalls = Boolean(event.tool_calls?.length)
-      pushDerived(
-        state.body,
-        {
-          role: 'assistant',
-          content: assistantContentForApi(event.text, hasToolCalls),
-          ...(hasToolCalls
-            ? {
-                tool_calls: event.tool_calls!.map((call) => ({
-                  id: call.id,
-                  type: 'function',
-                  function: { name: call.name, arguments: call.arguments },
-                })),
-              }
-            : {}),
-        },
-        event.seq,
-      )
-      if (hasToolCalls) {
-        state.pendingOrder = event.tool_calls!.map((call) => call.id)
-        for (const call of event.tool_calls!) state.pendingNames.set(call.id, call.name)
-      }
-    } else if (event.type === 'tool/result') {
-      // 错位/重复的 tool/result 不能进 LLM（否则报 tool 必须跟在 tool_calls 后）
-      if (!state.pendingNames.has(event.id)) continue
-      if (event.partial) {
-        state.partialToolDetail.set(event.id, event.detail)
-        continue
-      }
-      state.readyDetail.set(event.id, { detail: event.detail, seq: event.seq })
-      emitReadyTools()
-    }
-  }
-}
-
-function finalizeDerivedMessages(state: DerivedState): LlmMessage[] {
-  const out: LlmMessage[] = state.system
-    ? [stampMessageSeqs({ role: 'system', content: state.system }, [0]), ...state.body]
-    : [...state.body]
-  if (state.pendingOrder.length > 0) {
-    for (const id of state.pendingOrder) {
-      const name = state.pendingNames.get(id) || id
-      const content =
-        state.readyDetail.get(id)?.detail ||
-        state.partialToolDetail.get(id) ||
-        `interrupted: missing tool result for ${name}`
-      pushDerived(out, { role: 'tool', tool_call_id: id, content }, state.readyDetail.get(id)?.seq ?? 0)
-    }
-  }
-  return out
-}
-
-export function deriveMessages(events: SessionEvent[], omitImageSeqs?: Iterable<number>): LlmMessage[] {
-  const state = createDerivedState()
-  advanceDerivedState(state, events, new Set(omitImageSeqs))
-  return finalizeDerivedMessages(state)
-}
 
 export interface InputComposition {
   totalChars: number

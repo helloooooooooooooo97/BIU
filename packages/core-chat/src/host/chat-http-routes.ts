@@ -15,7 +15,7 @@ import {
 import { DEFAULT_TAIL_TURNS, compactSessionEvents, sliceBeforeTurns } from '@biu/host-sessions/window'
 import { isAgentToolMode, runWithToolPolicy, type AgentToolMode } from '@biu/host-tools'
 import { allocateRecordId, isAssignableRecordId } from '@biu/type-file-system'
-import { isSessionCompactPoint, sanitizeLiveUiContext, type SessionConfig, type SessionRecord } from '@biu/type-session'
+import { isSessionCompactPoint, sanitizeLiveUiContext, type SessionConfig, type SessionRecord } from '@biu/types/session'
 import type { ChatConfigPatch } from './chat-config.ts'
 import { IMMUTABLE_PRIVATE_CACHE_CONTROL, sendBinaryResponse } from './binary-http.ts'
 import { computeTurnStats, databaseOf, liveSessionItems, openSessionHttpPayload, type TurnStat } from './chat-runtime.ts'
@@ -607,7 +607,7 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
     try {
       const record = await requireWritableSession(route.params.id, route)
       if (!record) return
-      const { pickHostDirectory } = await import('@biu/host-fs/workspace-pick')
+      const { pickHostDirectory } = await import('@biu/host-exec/workspace-pick')
       const current = record.project?.path
       const path = await pickHostDirectory(current)
       const project = await ctx.sessions.setProject(route.params.id, { path })

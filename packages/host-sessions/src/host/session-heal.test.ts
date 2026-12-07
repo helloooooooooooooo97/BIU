@@ -7,7 +7,7 @@ import {
   INTERRUPTED_TOOL_DETAIL,
   rebuildHealedEvents,
 } from './session-heal.ts'
-import type { SessionEvent, SessionEventBody } from '@biu/type-session'
+import type { SessionEvent, SessionEventBody } from '@biu/types/session'
 import { deriveMessages } from './index.ts'
 
 function ev(partial: SessionEventBody & { seq?: number; ts?: number }): SessionEvent {

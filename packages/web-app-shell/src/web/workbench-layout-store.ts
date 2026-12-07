@@ -1,6 +1,6 @@
 import { createStore, type StoreApi } from 'zustand/vanilla'
 import { readStorageString, writeStorageStringDeferred } from '@biu/web-client/client-storage'
-import { normalizeInspectorBind, type SessionInspectorBind } from '@biu/type-session'
+import { normalizeInspectorBind, type SessionInspectorBind } from '@biu/types/session'
 import { orderOpenedTabsWithPinned } from './workbench-store.ts'
 import {
   ROOT_LEAF_ID,

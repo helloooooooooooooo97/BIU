@@ -16,7 +16,7 @@ import {
   type SessionMascot,
   type SessionProject,
   type SessionSummary,
-} from '@biu/type-session'
+} from '@biu/types/session'
 import { COMPACT_GUIDE, lastUsageBeforeCompact, retrieveHistory } from './session-compact.ts'
 import { projectTrajectoryRows } from './trajectory-index.ts'
 import { GROK_COLORS, GROK_SHAPES, ensureSessionMascot, isSessionMascot, mascotFromSessionId } from './session-mascot.ts'

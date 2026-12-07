@@ -5,7 +5,7 @@ import type { Editor } from '@tiptap/react'
 import type { DragEvent } from 'react'
 import { pickKey, type PickService } from '@biu/core-pick/web'
 import type { InboxQueueItem } from '@biu/web-session-view'
-import type { SessionGoal } from '@biu/type-session'
+import type { SessionGoal } from '@biu/types/session'
 import type { ContextWindow, ModelCapabilities, ReasoningEffort, SpeedMode, ThinkingMode } from '../shared/model-catalog.ts'
 import { collectImageFiles } from './clipboard-images.ts'
 import {

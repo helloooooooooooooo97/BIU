@@ -1,6 +1,6 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import type { SessionEvent } from '@biu/type-session'
+import type { SessionEvent } from '@biu/types/session'
 import { computeTurnStats, type TurnStat } from './index.ts'
 
 test('computeTurnStats aggregates step count, timing and usage per turn', () => {

@@ -4,9 +4,10 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "工具注册表",
+  "description": "工具注册表与工具审批",
   "exports": {
-    ".": "./src/host/index.ts"
+    ".": "./src/host/index.ts",
+    "./approvals": "./src/host/approvals/index.ts"
   },
   "peerDependencies": {
     "cordis": "4.0.0-rc.8"

@@ -1,5 +1,5 @@
 import { deepEqual } from 'fast-equals'
-import { mergeContentEditFiles, type SessionGoal, type SessionInspectorBind } from '@biu/type-session'
+import { mergeContentEditFiles, type SessionGoal, type SessionInspectorBind } from '@biu/types/session'
 import type { ChatNode, SessionEvent, TrajectoryRow } from './session-project.ts'
 
 export interface ApprovalItem {

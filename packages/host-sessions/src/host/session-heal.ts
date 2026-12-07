@@ -1,4 +1,4 @@
-import type { SessionEvent, SessionEventBody } from '@biu/type-session'
+import type { SessionEvent, SessionEventBody } from '@biu/types/session'
 
 export type OpenTurnStep = {
   openTurn: number | null

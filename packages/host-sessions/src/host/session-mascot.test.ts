@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { Context } from 'cordis'
-import * as sessionStore from '@biu/host-session-store'
+import * as sessionStore from '@biu/host-sessions/store'
 import * as sessions from './index.ts'
 import { SESSION_FORMAT_VERSION } from './index.ts'
 import { mascotFromSessionId } from './session-mascot.ts'
-import { nameFromSessionMascot } from '@biu/type-session'
+import { nameFromSessionMascot } from '@biu/types/session'
 
 test('create persists mascot on the session record', async () => {
   const ctx = new Context()

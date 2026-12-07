@@ -1,6 +1,6 @@
-import type { SessionEvent } from '@biu/type-session'
+import type { SessionEvent } from '@biu/types/session'
 import { compactSessionEvents, sliceBeforeTurns, sliceTailTurns } from './session-window.ts'
-import { deriveMessages } from './index.ts'
+import { deriveMessages } from './derive-messages.ts'
 import type { LlmMessage } from '@biu/host-llm'
 
 export interface TrajectoryUsage {

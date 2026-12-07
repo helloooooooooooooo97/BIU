@@ -1,4 +1,4 @@
-import type { InboxKind, MessageSender, LiveUiContext, SessionConfig } from '@biu/type-session'
+import type { InboxKind, MessageSender, LiveUiContext, SessionConfig } from './session/index.ts'
 
 export interface AgentTurn {
   text: string
