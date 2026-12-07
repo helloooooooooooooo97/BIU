@@ -459,9 +459,10 @@ export function RecordDetailBar({
                         >
                           <Squares2X2Icon aria-hidden className="tasks-viewdd-item-ico" />
                           <span className="tasks-viewdd-item-name">{item.name}</span>
-                          {isViewTemplate ? (
+                          {isViewTemplate && externalView ? (
                             <span
                               data-testid={`page-layout-view-badge-${item.id}`}
+                              title={`来自外部视图「${externalView.viewName}」`}
                               style={{
                                 fontSize: 10,
                                 padding: '0 5px',
@@ -469,9 +470,13 @@ export function RecordDetailBar({
                                 background: 'var(--bg-subtle, rgba(127,127,127,0.14))',
                                 color: 'var(--text-muted, #9aa0a6)',
                                 flexShrink: 0,
+                                maxWidth: 112,
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
                               }}
                             >
-                              视图
+                              来自 {externalView.viewName}
                             </span>
                           ) : null}
                         </button>
@@ -866,6 +871,25 @@ export function RecordDetailBar({
                                         >
                                           <SandboxKindIcon className="tasks-viewdd-item-ico" />
                                           <span className="tasks-viewdd-item-name">{item.name}</span>
+                                          {isViewTemplate && externalView ? (
+                                            <span
+                                              title={`来自外部视图「${externalView.viewName}」`}
+                                              style={{
+                                                fontSize: 10,
+                                                padding: '0 5px',
+                                                borderRadius: 4,
+                                                background: 'var(--bg-subtle, rgba(127,127,127,0.14))',
+                                                color: 'var(--text-muted, #9aa0a6)',
+                                                flexShrink: 0,
+                                                maxWidth: 96,
+                                                overflow: 'hidden',
+                                                textOverflow: 'ellipsis',
+                                                whiteSpace: 'nowrap',
+                                              }}
+                                            >
+                                              来自 {externalView.viewName}
+                                            </span>
+                                          ) : null}
                                           {active ? <CheckIcon aria-hidden className="size-3.5 fsdb-col-menu-check ml-auto" /> : null}
                                         </button>
                                       )}
@@ -1006,6 +1030,25 @@ export function RecordDetailBar({
                                       >
                                         <SandboxKindIcon className="tasks-viewdd-item-ico" />
                                         <span className="tasks-viewdd-item-name">{item.name}</span>
+                                        {isViewTemplate && externalView ? (
+                                          <span
+                                            title={`来自外部视图「${externalView.viewName}」`}
+                                            style={{
+                                              fontSize: 10,
+                                              padding: '0 5px',
+                                              borderRadius: 4,
+                                              background: 'var(--bg-subtle, rgba(127,127,127,0.14))',
+                                              color: 'var(--text-muted, #9aa0a6)',
+                                              flexShrink: 0,
+                                              maxWidth: 96,
+                                              overflow: 'hidden',
+                                              textOverflow: 'ellipsis',
+                                              whiteSpace: 'nowrap',
+                                            }}
+                                          >
+                                            来自 {externalView.viewName}
+                                          </span>
+                                        ) : null}
                                         {active ? <CheckIcon aria-hidden className="size-3.5 fsdb-col-menu-check ml-auto" /> : null}
                                       </button>
                                       {isViewTemplate ? null : (

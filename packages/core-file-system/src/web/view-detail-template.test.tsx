@@ -15,6 +15,7 @@ import { emptyFilterGroup } from '../query-logic.ts'
 import { normalizeSavedView, type SavedView } from '../shared/saved-view.ts'
 import { SavedViewsStore } from '../host/saved-views.ts'
 import { RecordViewsStore } from '../host/record-views.ts'
+import { buildListChromeLock } from './browser-chrome-locks.ts'
 import { ViewSettingsMenu } from './view-settings-menu.tsx'
 import {
   buildExternalDetailViewContext,
@@ -344,5 +345,90 @@ describe('view detail templates & per-record inheritance', () => {
     } finally {
       globalThis.fetch = originalFetch
     }
+  })
+
+  it('buildListChromeLock invalidates when activeView detail template name or default changes', () => {
+    const baseView = makeView({
+      detailPropViews: [
+        { id: 'attack-data-scene', name: '金字塔场景详情', kind: 'sandbox', file: 'attack-data-scene-v3.jsx', dataFile: '' },
+      ],
+      detailLayouts: [
+        { id: 'attack-data-scene', name: '金字塔场景详情', contentViewId: 'doc', propViewId: 'attack-data-scene', sort: 'doc', filterKinds: [] },
+      ],
+      defaultDetailLayoutId: 'attack-data-scene',
+    })
+    const renamedView = makeView({
+      ...baseView,
+      detailPropViews: [
+        { id: 'attack-data-scene', name: '攻击数据展示', kind: 'sandbox', file: 'attack-data-scene-v3.jsx', dataFile: '' },
+      ],
+      detailLayouts: [
+        { id: 'attack-data-scene', name: '攻击数据展示', contentViewId: 'doc', propViewId: 'attack-data-scene', sort: 'doc', filterKinds: [] },
+      ],
+    })
+    const lockArgs = (activeView: SavedView) => ({
+      sheet: false,
+      searchExpanded: false,
+      query: '',
+      viewMenuOpen: false,
+      modeMenuOpen: false,
+      sortMenuOpen: false,
+      filterOpen: false,
+      groupOpen: false,
+      columnMenuOpen: false,
+      configOpen: true,
+      createScopeOpen: false,
+      createScope: 'personal',
+      createTypeOpen: false,
+      createTypePath: '',
+      isDataOverview: false,
+      overviewCreateTables: [],
+      hasExternalViews: false,
+      localData: false,
+      canCreate: true,
+      canAskNewPlugin: false,
+      refreshing: false,
+      notice: '',
+      activeViewId: activeView.id,
+      views: [activeView],
+      lockedSource: '',
+      lockedKind: '',
+      lockedKindLabel: '',
+      mode: 'table' as const,
+      extraViews: [],
+      viewsSaveError: '',
+      extraRows: [],
+      sandboxViews: [],
+      sortCustom: false,
+      sorts: [],
+      filterActive: false,
+      catalogLocks: {},
+      filterTree: emptyFilterGroup(),
+      grouping: false,
+      groupBy: '',
+      groupConfig: undefined,
+      panelGroups: [],
+      wrapCells: false,
+      truncateCells: true,
+      showRowNumbers: false,
+      showTree: false,
+      freezeTitle: false,
+      pageSize: 100,
+      columns: [],
+      allColumnKeys: [],
+      schema: undefined,
+      tagCatalog: [],
+      viewBanner: null,
+      viewEmoji: '',
+      activeView,
+      title: '页面',
+      pickedIds: [],
+      bulkMenuOpen: false,
+      bulkMenuBox: { top: 0, left: 0 },
+    })
+
+    const beforeLock = buildListChromeLock(lockArgs(baseView))
+    const afterLock = buildListChromeLock(lockArgs(renamedView))
+    assert.notEqual(beforeLock, afterLock)
   })
 })

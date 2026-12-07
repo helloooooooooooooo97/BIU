@@ -138,6 +138,12 @@ export function buildListChromeLock(params: {
     params.viewEmoji || params.activeView?.emoji || '',
     params.activeView?.name ?? params.title,
     params.activeView?.mode ?? '',
+    params.activeView?.defaultDetailLayoutId ?? '',
+    (params.activeView?.detailLayouts ?? [])
+      .map((item) => `${item.id}:${item.name}:${item.propViewId}:${item.contentViewId}`)
+      .join(','),
+    (params.activeView?.detailPropViews ?? []).map((item) => `${item.id}:${item.name}`).join(','),
+    (params.activeView?.detailViews ?? []).map((item) => `${item.id}:${item.name}`).join(','),
     params.pickedIds.join('\n'),
     Number(params.bulkMenuOpen),
     `${params.bulkMenuBox.top},${params.bulkMenuBox.left}`,
