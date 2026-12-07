@@ -19,12 +19,20 @@ export type RecordSandboxView = {
   kind: 'sandbox'
   file: string
   dataFile: string
+  /** 运行时来源标记：'view' 表示继承自外部视图模板，'record' 或省略表示记录自有。 */
+  source?: 'record' | 'view'
+  /** 运行时归属资源路径（视图模板为 /views/<tableId>::<viewId>），用于读写源码权限校验。 */
+  ownerPath?: string
 }
 
 export type RecordLayoutView = {
   id: string
   name: string
   builtin?: boolean
+  /** 仅用于 builtin-default 元数据项：false 表示本条记录不继承外部视图的详情模板（默认 true）。 */
+  inheritExternalView?: boolean
+  /** 运行时来源标记：'view' 表示继承自外部视图模板，'record' 或省略表示记录自有。 */
+  source?: 'record' | 'view'
   contentViewId: string
   propViewId: string
   sort: RecordLayoutSort
@@ -76,12 +84,13 @@ export function parseRecordSandboxes(raw: unknown, fallbackName = '新视图'): 
     const file = String(rec.file ?? '').trim()
     if (!id || seen.has(id) || !file) continue
     seen.add(id)
+    const hasExplicitDataFile = 'dataFile' in rec && rec.dataFile !== undefined && rec.dataFile !== null
     out.push({
       id,
       name: String(rec.name ?? '').trim() || fallbackName,
       kind: 'sandbox',
       file,
-      dataFile: String(rec.dataFile ?? '').trim() || `view-data-${id}.json`,
+      dataFile: hasExplicitDataFile ? String(rec.dataFile).trim() : `view-data-${id}.json`,
     })
   }
   return out
@@ -204,10 +213,54 @@ export function parseRecordLayoutDefaultName(raw: unknown) {
   return ''
 }
 
+export function parseRecordLayoutInherit(raw: unknown): boolean {
+  let list: unknown = raw
+  if (typeof raw === 'string' && raw.trim()) {
+    try {
+      list = JSON.parse(raw) as unknown
+    } catch {
+      return true
+    }
+  }
+  if (!Array.isArray(list)) return true
+  for (const item of list) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+    const rec = item as Record<string, unknown>
+    if (String(rec.id ?? '').trim() !== DEFAULT_RECORD_LAYOUT_ID) continue
+    if (rec.inheritExternalView === false) return false
+  }
+  return true
+}
+
+/** 落库规范化：保留 builtin-default 的自定义名称或 inheritExternalView=false 元数据，以及所有自定义布局。 */
+export function normalizeStoredRecordLayouts(raw: unknown, fallbackContent = 'doc'): unknown[] {
+  const custom = parseRecordLayouts(raw, fallbackContent)
+  const defaultName = parseRecordLayoutDefaultName(raw)
+  const inheritExternalView = parseRecordLayoutInherit(raw)
+  const hasCustomName = Boolean(defaultName && defaultName !== defaultRecordLayout(fallbackContent).name)
+  if (!hasCustomName && inheritExternalView !== false) return custom
+  return [
+    {
+      id: DEFAULT_RECORD_LAYOUT_ID,
+      ...(hasCustomName ? { name: defaultName } : {}),
+      ...(inheritExternalView === false ? { inheritExternalView: false } : {}),
+    },
+    ...custom,
+  ]
+}
+
 export function listedRecordLayouts(raw: unknown, fallbackContent = 'doc'): RecordLayoutView[] {
   const base = defaultRecordLayout(fallbackContent)
   const name = parseRecordLayoutDefaultName(raw)
-  return [{ ...base, ...(name ? { name } : {}) }, ...parseRecordLayouts(raw, fallbackContent)]
+  const inheritExternalView = parseRecordLayoutInherit(raw)
+  return [
+    {
+      ...base,
+      ...(name ? { name } : {}),
+      ...(inheritExternalView === false ? { inheritExternalView: false } : {}),
+    },
+    ...parseRecordLayouts(raw, fallbackContent),
+  ]
 }
 
 function sandboxFileBaseName(raw: unknown) {

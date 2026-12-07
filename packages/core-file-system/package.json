@@ -15,6 +15,7 @@
     "./record-layouts": "./src/web/record-layouts.ts",
     "./record-sandboxes": "./src/web/record-sandboxes.ts",
     "./record-view-catalog": "./src/web/record-view-catalog.ts",
+    "./view-detail-template": "./src/web/view-detail-template.tsx",
     "./view-catalog": "./src/web/view-catalog.ts",
     "./host-source-editor": "./src/web/host-source-editor.tsx",
     "./record-prop-host": "./src/web/record-prop-host.tsx",

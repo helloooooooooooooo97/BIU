@@ -358,6 +358,10 @@ function patchWirePayload(patch: SavedViewFieldPatch) {
   if ('columnSummaries' in patch && patch.columnSummaries === undefined) out.columnSummaries = {}
   if ('columnViews' in patch && patch.columnViews === undefined) out.columnViews = {}
   if ('sandboxViews' in patch && patch.sandboxViews === undefined) out.sandboxViews = []
+  if ('detailViews' in patch && patch.detailViews === undefined) out.detailViews = []
+  if ('detailPropViews' in patch && patch.detailPropViews === undefined) out.detailPropViews = []
+  if ('detailLayouts' in patch && patch.detailLayouts === undefined) out.detailLayouts = []
+  if ('defaultDetailLayoutId' in patch && patch.defaultDetailLayoutId === undefined) out.defaultDetailLayoutId = null
   return out
 }
 
@@ -519,6 +523,10 @@ export function savedViewFromRecord(row: Record<string, unknown>): SavedView | n
     columnSummaries: row.columnSummaries as SavedView['columnSummaries'],
     columnViews: row.columnViews as SavedView['columnViews'],
     sandboxViews: row.sandboxViews as SavedView['sandboxViews'],
+    detailViews: row.detailViews as SavedView['detailViews'],
+    detailPropViews: row.detailPropViews as SavedView['detailPropViews'],
+    detailLayouts: row.detailLayouts as SavedView['detailLayouts'],
+    defaultDetailLayoutId: typeof row.defaultDetailLayoutId === 'string' ? row.defaultDetailLayoutId : undefined,
     rank: Number.isFinite(Number(row.rank)) ? Math.round(Number(row.rank)) : undefined,
     updatedAt: Number(row.updatedAt) || 0,
   })

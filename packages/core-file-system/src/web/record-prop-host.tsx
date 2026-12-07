@@ -16,7 +16,6 @@ import {
   DEFAULT_RECORD_PROP_VIEW_ID,
   SOURCE_RECORD_PROP_VIEW_ID,
   defaultPropSandboxSource,
-  parseRecordSandboxes,
   type RecordSandboxView,
 } from '@biu/type-file-system/record-views'
 import { RenderBoundary } from '@biu/biu-ui'
@@ -43,11 +42,13 @@ import {
   type HostTab,
 } from './sandbox-host-shell.tsx'
 import { writeRecordViewCatalog } from './record-sandboxes.ts'
-import { loadRecordLayouts, useActiveRecordLayout } from './record-layouts.ts'
-import { getRecordViewCatalog, hydrateRecordViewCatalog, useRecordViewCatalog } from './record-view-catalog.ts'
+import { loadRecordLayouts } from './record-layouts.ts'
+import { getRecordViewCatalog, hydrateRecordViewCatalog } from './record-view-catalog.ts'
 import { recordContentFallback } from './database-ui.ts'
 import { useLiveDbRecord } from './live-db-record.ts'
 import { recordPropSourceText, reviveJsonValue } from './record-prop-source.ts'
+import { useEffectiveRecordDetailViews, useExternalDetailView } from './view-detail-template.tsx'
+import { VIEWS_COLLECTION_PATH } from '../paths.ts'
 
 const LazyHostSourceEditor = lazy(() =>
   import('./host-source-editor.tsx').then((m) => ({ default: m.HostSourceEditor })),
@@ -143,13 +144,21 @@ export function RecordPropHostView({
 }) {
   const recordId = String(record.id ?? '').trim()
   const recordPath = recordResourcePath(collectionPath, recordId)
+  const externalView = useExternalDetailView()
+  const isViewTemplate = view.source === 'view' && Boolean(view.ownerPath)
+  const fileCollectionPath = isViewTemplate ? VIEWS_COLLECTION_PATH : collectionPath
+  const fileRecordId =
+    isViewTemplate && view.ownerPath?.startsWith(`${VIEWS_COLLECTION_PATH}/`)
+      ? view.ownerPath.slice(`${VIEWS_COLLECTION_PATH}/`.length)
+      : recordId
+  const codeWritable = isViewTemplate ? Boolean(externalView?.canEdit) : writable
   const fallback = useMemo(() => defaultPropSandboxSource(String(record.title ?? '')), [record.title])
   const { source, compiledSource, onSourceChange } = useDebouncedSandboxSource({
-    collectionPath,
-    recordId,
+    collectionPath: fileCollectionPath,
+    recordId: fileRecordId,
     file: view.file,
     fallback,
-    writable,
+    writable: codeWritable,
   })
   const [tab, setTab] = useState<HostTab>('preview')
   const [expanded, setExpanded] = useState(false)
@@ -240,12 +249,22 @@ export function RecordPropHostView({
     (next: string) => {
       const nextName = next.trim()
       if (!nextName || nextName === view.name) return
+      if (isViewTemplate && externalView?.canEdit && externalView.patchView) {
+        const nextPropViews = externalView.detailPropViews.map(({ source: _s, ownerPath: _o, ...item }) =>
+          item.id === view.id ? { ...item, name: nextName } : item,
+        )
+        const nextLayouts = externalView.detailLayouts.map(({ source: _s, ...item }) =>
+          item.propViewId === view.id && item.name === view.name ? { ...item, name: nextName } : item,
+        )
+        externalView.patchView({ detailPropViews: nextPropViews, detailLayouts: nextLayouts })
+        return
+      }
       const listed = getRecordViewCatalog(collectionPath, recordId).propViews.map((item) =>
         item.id === view.id ? { ...item, name: nextName } : item,
       )
       void writeRecordViewCatalog(collectionPath, recordId, 'propViews', listed)
     },
-    [collectionPath, recordId, view.id, view.name],
+    [collectionPath, externalView, isViewTemplate, recordId, view.id, view.name],
   )
 
   const card = (
@@ -258,13 +277,13 @@ export function RecordPropHostView({
       <SandboxHostBar
         tab={tab}
         onTab={setTab}
-        ro={!writable}
+        ro={!codeWritable}
         expanded={expanded}
         onExpand={() => setExpanded((open) => !open)}
         title={view.name || '属性沙盒'}
         onTitle={renameView}
         testIdPrefix="record-prop-host"
-        kindLabel="属性沙盒"
+        kindLabel={isViewTemplate ? '视图属性模板' : '属性沙盒'}
       />
       <SandboxToastBanner toast={toast} testId="record-prop-host-toast" />
       <div className="page-host-stage">
@@ -328,9 +347,9 @@ export function RecordPropHostView({
               <LazyHostSourceEditor
                 value={source}
                 language="javascript"
-                writable={writable}
+                writable={codeWritable}
                 pickHost={{
-                  path: recordPath,
+                  path: isViewTemplate && view.ownerPath ? view.ownerPath : recordPath,
                   name: view.file,
                   title: view.name || '属性沙盒',
                 }}
@@ -354,11 +373,9 @@ export function RecordProperties({ record, schema, collectionPath, writable, chi
   const [liveRecord] = useLiveDbRecord(path, record)
   const id = String(record.id ?? '').trim()
   const fallback = recordContentFallback(path)
-  const layout = useActiveRecordLayout(path, id, fallback)
-  const catalog = useRecordViewCatalog(path, id)
-  const listed = catalog.propViews.length ? catalog.propViews : parseRecordSandboxes(liveRecord.propViews)
-  const present = catalog.propViewId.trim() || layout.propViewId || DEFAULT_RECORD_PROP_VIEW_ID
-  const sandbox = listed.find((item) => item.id === present)
+  const effective = useEffectiveRecordDetailViews(path, liveRecord, fallback)
+  const present = effective.propViewId || DEFAULT_RECORD_PROP_VIEW_ID
+  const sandbox = effective.propViews.find((item) => item.id === present)
   useEffect(() => {
     if (!path || !id) return
     hydrateRecordViewCatalog(path, id, liveRecord)

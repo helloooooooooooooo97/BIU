@@ -1,9 +1,11 @@
 import { useState, type ReactElement } from 'react'
-import { LockOpenIcon, PlusIcon } from '@heroicons/react/16/solid'
+import { CheckIcon, ChevronRightIcon, LockOpenIcon, PencilSquareIcon, PlusIcon, Squares2X2Icon, TrashIcon } from '@heroicons/react/16/solid'
 import type { CollectionRowViewType, CollectionViewType } from '@biu/type-file-system/ui'
+import { DEFAULT_RECORD_LAYOUT_ID } from '@biu/type-file-system/record-views'
 import { WORKSPACE_MEMBERS_COLLECTION_PATH, normalizeCollectionPath } from '../paths.ts'
 import type { FilterGroup, SortRule } from '../query-logic.ts'
 import { LocalText } from './controls.tsx'
+import { recordContentFallback } from './database-ui.ts'
 import type { ViewMode } from './fields.ts'
 import { ModeGlyph, VIEW_MODES } from './fsdb-cells.tsx'
 import {
@@ -120,12 +122,21 @@ export function ViewSettingsMenu({
   setGroupSettings: (next: GroupConfig | undefined) => void
   onClose: () => void
 }) {
-  const [openAcc, setOpenAcc] = useState<'mode' | 'pageSize' | null>(null)
+  const [openAcc, setOpenAcc] = useState<'mode' | 'detail' | 'pageSize' | null>(null)
+  const [creatingDetail, setCreatingDetail] = useState<'prop' | 'content' | null>(null)
+  const [renamingDetailId, setRenamingDetailId] = useState('')
+  const [renameDetailDraft, setRenameDetailDraft] = useState('')
   const isMembersCollection = normalizeCollectionPath(collectionPath) === WORKSPACE_MEMBERS_COLLECTION_PATH
   const isLocked = Boolean(activeView?.locked)
   const canEdit = Boolean(!sheet && activeView && canEditSavedView(activeView))
   const canManage = Boolean(!sheet && activeView && canManageSavedView(activeView))
   const readOnlyOrLocked = Boolean(!sheet && activeView && !canEdit)
+  const detailLayouts = activeView?.detailLayouts ?? []
+  const activeDetailLayoutId = activeView?.defaultDetailLayoutId || DEFAULT_RECORD_LAYOUT_ID
+  const activeDetailLabel =
+    activeDetailLayoutId === DEFAULT_RECORD_LAYOUT_ID
+      ? '默认视图'
+      : (detailLayouts.find((item) => item.id === activeDetailLayoutId)?.name ?? '默认视图')
 
   const modeOptions = [
     ...VIEW_MODES.map((opt) => ({
@@ -349,6 +360,204 @@ export function ViewSettingsMenu({
                   </div>
                 ) : null}
               </>
+            ) : null}
+
+            {!sheet && activeView ? (
+              <div className="fsdb-group-acc-row" data-testid="fsdb-vset-detail-row">
+                <button
+                  type="button"
+                  className={`fsdb-group-acc-btn${openAcc === 'detail' ? ' is-open' : ''}`}
+                  aria-expanded={openAcc === 'detail'}
+                  onClick={() => setOpenAcc((prev) => (prev === 'detail' ? null : 'detail'))}
+                >
+                  <span className="fsdb-group-panel-label">详情页展示</span>
+                  <span className="fsdb-group-acc-val">
+                    <span className="fsdb-group-acc-val-text">{activeDetailLabel}</span>
+                    <ChevronRightIcon
+                      aria-hidden
+                      className={`size-3.5 fsdb-col-menu-chev sidebar-chevron${openAcc === 'detail' ? ' is-open' : ''}`}
+                    />
+                  </span>
+                </button>
+                <div className={`fsdb-inline-fold${openAcc === 'detail' ? ' is-open' : ''}`} aria-hidden={openAcc !== 'detail'}>
+                  <div className="fsdb-inline-fold-inner">
+                    <div className="fsdb-inline-sub" role="menu">
+                      <div className={`tasks-viewdd-item${activeDetailLayoutId === DEFAULT_RECORD_LAYOUT_ID ? ' is-active' : ''}`}>
+                        <button
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={activeDetailLayoutId === DEFAULT_RECORD_LAYOUT_ID}
+                          className="tasks-viewdd-item-main fsdb-tool-row"
+                          data-testid="fsdb-vset-detail-default"
+                          disabled={!canEdit}
+                          onClick={() => {
+                            if (!canEdit) return
+                            patchActiveView({ defaultDetailLayoutId: undefined })
+                            setOpenAcc(null)
+                          }}
+                        >
+                          <Squares2X2Icon aria-hidden className="tasks-viewdd-item-ico" />
+                          <span className="tasks-viewdd-item-name">默认视图</span>
+                          {activeDetailLayoutId === DEFAULT_RECORD_LAYOUT_ID ? (
+                            <CheckIcon aria-hidden className="size-3.5 fsdb-col-menu-check ml-auto" />
+                          ) : null}
+                        </button>
+                      </div>
+                      {detailLayouts.map((item) => {
+                        const active = item.id === activeDetailLayoutId
+                        return (
+                          <div key={item.id} className={`tasks-viewdd-item${active ? ' is-active' : ''}`}>
+                            {renamingDetailId === item.id ? (
+                              <div className="tasks-viewdd-item-main fsdb-tool-row">
+                                <SandboxKindIcon className="tasks-viewdd-item-ico" />
+                                <input
+                                  className="tasks-viewdd-item-name"
+                                  aria-label={`详情模板名称 ${item.name}`}
+                                  value={renameDetailDraft}
+                                  autoFocus
+                                  onChange={(event) => setRenameDetailDraft(event.target.value)}
+                                  onKeyDown={(event) => {
+                                    if (event.key === 'Enter') {
+                                      event.preventDefault()
+                                      void import('./view-detail-template.tsx').then((m) =>
+                                        m.renameViewDetailLayout(activeView, item.id, renameDetailDraft, patchActiveView),
+                                      )
+                                      setRenamingDetailId('')
+                                    }
+                                    if (event.key === 'Escape') setRenamingDetailId('')
+                                  }}
+                                  onBlur={() => {
+                                    void import('./view-detail-template.tsx').then((m) =>
+                                      m.renameViewDetailLayout(activeView, item.id, renameDetailDraft, patchActiveView),
+                                    )
+                                    setRenamingDetailId('')
+                                  }}
+                                />
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                role="menuitemradio"
+                                aria-checked={active}
+                                className="tasks-viewdd-item-main fsdb-tool-row"
+                                data-testid={`fsdb-vset-detail-${item.id}`}
+                                disabled={!canEdit}
+                                onClick={() => {
+                                  if (!canEdit) return
+                                  patchActiveView({ defaultDetailLayoutId: item.id })
+                                  setOpenAcc(null)
+                                }}
+                              >
+                                <SandboxKindIcon className="tasks-viewdd-item-ico" />
+                                <span className="tasks-viewdd-item-name">{item.name}</span>
+                                {active ? <CheckIcon aria-hidden className="size-3.5 fsdb-col-menu-check ml-auto" /> : null}
+                              </button>
+                            )}
+                            {canEdit ? (
+                              <span className="tasks-viewdd-item-actions">
+                                <button
+                                  type="button"
+                                  className="tasks-viewdd-act"
+                                  title="重命名"
+                                  aria-label={`重命名 ${item.name}`}
+                                  onMouseDown={(event) => event.preventDefault()}
+                                  onClick={(event) => {
+                                    event.preventDefault()
+                                    event.stopPropagation()
+                                    setRenamingDetailId(item.id)
+                                    setRenameDetailDraft(item.name)
+                                  }}
+                                >
+                                  <PencilSquareIcon aria-hidden className="size-[14px]" />
+                                </button>
+                                <button
+                                  type="button"
+                                  className="tasks-viewdd-act is-danger"
+                                  title="删除"
+                                  aria-label={`删除 ${item.name}`}
+                                  data-testid={`fsdb-vset-detail-delete-${item.id}`}
+                                  onMouseDown={(event) => event.preventDefault()}
+                                  onClick={(event) => {
+                                    event.preventDefault()
+                                    event.stopPropagation()
+                                    void import('./view-detail-template.tsx').then((m) =>
+                                      m.deleteViewDetailLayout(activeView, item.id, patchActiveView),
+                                    )
+                                  }}
+                                >
+                                  <TrashIcon aria-hidden className="size-[14px]" />
+                                </button>
+                              </span>
+                            ) : null}
+                          </div>
+                        )
+                      })}
+                      {canEdit ? (
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
+                          <button
+                            type="button"
+                            className="fsdb-vset-mode-add"
+                            data-testid="fsdb-vset-detail-create-prop"
+                            disabled={creatingDetail !== null}
+                            onClick={() => {
+                              if (creatingDetail) return
+                              setCreatingDetail('prop')
+                              void import('./view-detail-template.tsx')
+                                .then((m) =>
+                                  m.createViewDetailSandboxTemplate({
+                                    collectionPath,
+                                    activeView,
+                                    kind: 'prop',
+                                    fallbackContent: recordContentFallback(collectionPath),
+                                    patchView: patchActiveView,
+                                  }),
+                                )
+                                .catch((error) => {
+                                  console.warn('[view-settings] create detail prop template failed', error)
+                                })
+                                .finally(() => {
+                                  setCreatingDetail(null)
+                                })
+                            }}
+                          >
+                            <PlusIcon aria-hidden className="size-[14px]" />
+                            <span>{creatingDetail === 'prop' ? '正在创建…' : '新建属性模板'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="fsdb-vset-mode-add"
+                            data-testid="fsdb-vset-detail-create-content"
+                            disabled={creatingDetail !== null}
+                            onClick={() => {
+                              if (creatingDetail) return
+                              setCreatingDetail('content')
+                              void import('./view-detail-template.tsx')
+                                .then((m) =>
+                                  m.createViewDetailSandboxTemplate({
+                                    collectionPath,
+                                    activeView,
+                                    kind: 'content',
+                                    fallbackContent: recordContentFallback(collectionPath),
+                                    patchView: patchActiveView,
+                                  }),
+                                )
+                                .catch((error) => {
+                                  console.warn('[view-settings] create detail content template failed', error)
+                                })
+                                .finally(() => {
+                                  setCreatingDetail(null)
+                                })
+                            }}
+                          >
+                            <PlusIcon aria-hidden className="size-[14px]" />
+                            <span>{creatingDetail === 'content' ? '正在创建…' : '新建内容模板'}</span>
+                          </button>
+                        </div>
+                      ) : null}
+                    </div>
+                  </div>
+                </div>
+              </div>
             ) : null}
 
             <GroupAccordionSelect

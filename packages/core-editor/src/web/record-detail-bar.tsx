@@ -5,6 +5,7 @@ import { HeadlessPopover } from '@biu/biu-ui/headless-popover'
 import type { FsDetailBarProps } from '@biu/type-file-system/ui'
 import {
   ArrowPathIcon,
+  ArrowUpOnSquareIcon,
   ChatBubbleBottomCenterTextIcon,
   CheckIcon,
   ChevronDownIcon,
@@ -35,12 +36,18 @@ import {
 import { recordContentFallback, useDatabaseUi } from '@biu/core-file-system/database-ui'
 import { EDITOR_CONTENT_VIEWS, EDITOR_DETAIL_TOOLS } from './editor-content-views.ts'
 import {
+  copyRecordLayout,
   loadRecordLayouts,
   patchActiveRecordLayout,
-  useActiveRecordLayout,
-  useRecordLayouts,
+  setRecordInheritExternalView,
 } from '@biu/core-file-system/record-layouts'
 import { hydrateRecordViewCatalog, useRecordViewCatalog } from '@biu/core-file-system/record-view-catalog'
+import {
+  clearDetailSessionOverride,
+  setDetailSessionOverride,
+  syncRecordLayoutToExternalView,
+  useEffectiveRecordDetailViews,
+} from '@biu/core-file-system/view-detail-template'
 import { copyViewCatalog, createViewCatalog, deleteViewCatalog, renameViewCatalog, selectViewCatalog, selectedViewCatalogId } from '@biu/core-file-system/view-catalog'
 import {
   isRecordStarred,
@@ -144,11 +151,16 @@ export function RecordDetailBar({
   const recordTitle = String(record.title ?? record.name ?? record.label ?? '').trim() || record.id
   const recordEmoji = typeof record.emoji === 'string' ? record.emoji.trim() : ''
   const fallback = recordContentFallback(path)
-  const layouts = useRecordLayouts(path, record.id, fallback)
-  const activeLayout = useActiveRecordLayout(path, record.id, fallback)
   const catalog = useRecordViewCatalog(path, record.id)
-  const listedPropViews = catalog.propViews
-  const listedContentViews = catalog.views
+  const effective = useEffectiveRecordDetailViews(path, record, fallback)
+  const layouts = effective.layouts
+  const activeLayout = effective.activeLayout
+  const listedPropViews = effective.propViews
+  const listedContentViews = effective.contentViews
+  const externalView = effective.externalView
+  const inheritExternalView = effective.inheritExternalView
+  const [syncingToView, setSyncingToView] = useState(false)
+  const [syncMessage, setSyncMessage] = useState('')
   const ui = useDatabaseUi()
   const uiKey = useSyncExternalStore(
     (fn) => (ui ? ui.subscribe(fn) : () => undefined),
@@ -176,7 +188,7 @@ export function RecordDetailBar({
   const bindToolbar = useToolbarOverflow(toolbarRef)
   useStickyToolbar(toolbarRef)
   const contentId =
-    catalog.contentViewId || activeLayout.contentViewId || selectedViewCatalogId(path, record, 'views')
+    effective.contentViewId || selectedViewCatalogId(path, record, 'views')
   const builtinModes = [...registeredModes, HIDDEN_MODE]
   const contentMode = listedContentViews.find((item) => item.id === contentId)
     ? { id: contentId, label: listedContentViews.find((item) => item.id === contentId)!.name, Icon: SandboxKindIcon }
@@ -193,7 +205,7 @@ export function RecordDetailBar({
   const [createKind, setCreateKind] = useState<'prop' | 'content'>('prop')
   const [creatingAny, setCreatingAny] = useState(false)
   const createRef = useRef<HTMLDivElement>(null)
-  const livePropId = catalog.propViewId || activeLayout.propViewId
+  const livePropId = effective.propViewId
   const propSandbox = listedPropViews.find((item) => item.id === livePropId)
   const propViewId = livePropId === HIDDEN_CONTENT_VIEW_ID || livePropId === SOURCE_RECORD_PROP_VIEW_ID
     ? livePropId
@@ -212,7 +224,56 @@ export function RecordDetailBar({
   const visibleKeys = visiblePropertyKeys ?? props.map((item) => item.key).filter((key) => !hiddenPropertyKeys.includes(key))
 
   async function setPropView(next: string) {
+    if (effective.isInheriting && externalView && activeLayout.source === 'view') {
+      setDetailSessionOverride(externalView.viewId, path, record.id, { propViewId: next })
+      return
+    }
     selectViewCatalog(path, record, 'propViews', next)
+  }
+
+  function selectContentView(next: string) {
+    if (effective.isInheriting && externalView && activeLayout.source === 'view') {
+      setDetailSessionOverride(externalView.viewId, path, record.id, { contentViewId: next })
+      return
+    }
+    selectViewCatalog(path, record, 'views', next)
+  }
+
+  function selectLayoutItem(item: (typeof layouts)[number]) {
+    if (effective.isInheriting && externalView) {
+      setDetailSessionOverride(externalView.viewId, path, record.id, {
+        layoutId: item.id,
+        propViewId: item.propViewId,
+        contentViewId: item.contentViewId,
+      })
+      return
+    }
+    selectViewCatalog(path, record, 'layouts', item.id)
+  }
+
+  async function syncLayoutToView(targetLayout = activeLayout, targetPropId = propViewId, targetContentId = contentId) {
+    if (!externalView?.canEdit || syncingToView) return
+    setSyncingToView(true)
+    setSyncMessage('')
+    try {
+      const result = await syncRecordLayoutToExternalView({
+        collectionPath: path,
+        record,
+        externalView,
+        layout: targetLayout,
+        propViewId: targetPropId,
+        contentViewId: targetContentId,
+        recordPropViews: catalog.propViews,
+        recordContentViews: catalog.views,
+        fallbackContent: fallback,
+      })
+      setSyncMessage(`已同步「${result.layoutName}」到「${externalView.viewName}」`)
+    } catch (error) {
+      console.warn('[record-detail-bar] sync layout to external view failed', error)
+      setSyncMessage('同步失败，请稍后重试')
+    } finally {
+      setSyncingToView(false)
+    }
   }
 
   async function patchLayout(patch: { contentViewId?: string; sort?: typeof activeLayout.sort; filterKinds?: string[] }) {
@@ -238,6 +299,7 @@ export function RecordDetailBar({
 
   useEffect(() => {
     setOpen(null)
+    setSyncMessage('')
     hydrateRecordViewCatalog(path, record.id, {
       views: record.views,
       propViews: record.propViews,
@@ -318,10 +380,45 @@ export function RecordDetailBar({
           {open === 'view' ? (
             <HeadlessDismiss onDismiss={() => setOpen(null)} insideRef={viewRef}>
               <div className="fsdb-tool-flyout tasks-viewdd-menu" role="menu">
+                {externalView ? (
+                  <div
+                    className="fsdb-group-panel-row"
+                    data-testid="page-layout-inherit-row"
+                    style={{
+                      padding: '6px 10px',
+                      borderBottom: '1px solid var(--biu-color-border, rgba(255,255,255,0.08))',
+                      marginBottom: 4,
+                    }}
+                    title={`继承「${externalView.viewName}」的详情页配置`}
+                  >
+                    <span className="fsdb-group-panel-label" style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+                      <span>继承外部视图</span>
+                      <span style={{ fontSize: 11, color: 'var(--text-muted, #9aa0a6)', fontWeight: 400 }}>
+                        {externalView.viewName}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={inheritExternalView}
+                      aria-label="继承外部视图"
+                      data-testid="page-layout-inherit-toggle"
+                      className={`fsdb-group-switch${inheritExternalView ? ' is-on' : ''}`}
+                      onClick={() => {
+                        clearDetailSessionOverride(externalView.viewId, path, record.id)
+                        void setRecordInheritExternalView(path, record.id, !inheritExternalView)
+                      }}
+                    >
+                      <span className="fsdb-group-switch-thumb" />
+                    </button>
+                  </div>
+                ) : null}
                 <div className="tasks-sort-list">
-                  {layouts.map((item) => (
+                  {layouts.map((item) => {
+                    const isViewTemplate = item.source === 'view'
+                    return (
                     <div key={item.id} className={`tasks-viewdd-item${item.id === activeLayout.id ? ' is-active' : ''}`}>
-                      {renamingView === item.id ? (
+                      {renamingView === item.id && !isViewTemplate ? (
                         <div className="tasks-viewdd-item-main fsdb-tool-row">
                           <Squares2X2Icon aria-hidden className="tasks-viewdd-item-ico" />
                           <input
@@ -356,15 +453,48 @@ export function RecordDetailBar({
                           className="tasks-viewdd-item-main fsdb-tool-row"
                           data-testid={`page-layout-${item.id}`}
                           onClick={() => {
-                            selectViewCatalog(path, record, 'layouts', item.id)
+                            selectLayoutItem(item)
                             setOpen(null)
                           }}
                         >
                           <Squares2X2Icon aria-hidden className="tasks-viewdd-item-ico" />
                           <span className="tasks-viewdd-item-name">{item.name}</span>
+                          {isViewTemplate ? (
+                            <span
+                              data-testid={`page-layout-view-badge-${item.id}`}
+                              style={{
+                                fontSize: 10,
+                                padding: '0 5px',
+                                borderRadius: 4,
+                                background: 'var(--bg-subtle, rgba(127,127,127,0.14))',
+                                color: 'var(--text-muted, #9aa0a6)',
+                                flexShrink: 0,
+                              }}
+                            >
+                              视图
+                            </span>
+                          ) : null}
                         </button>
                       )}
                       <span className="tasks-viewdd-item-actions">
+                        {externalView?.canEdit && !isViewTemplate && !item.builtin ? (
+                          <button
+                            type="button"
+                            className="tasks-viewdd-act"
+                            title={`同步到视图「${externalView.viewName}」`}
+                            aria-label={`同步 ${item.name} 到外部视图`}
+                            data-testid={`page-layout-sync-${item.id}`}
+                            disabled={syncingToView}
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={(event) => {
+                              event.preventDefault()
+                              event.stopPropagation()
+                              void syncLayoutToView(item, item.propViewId, item.contentViewId)
+                            }}
+                          >
+                            <ArrowUpOnSquareIcon aria-hidden className="size-[14px]" />
+                          </button>
+                        ) : null}
                         <button
                           type="button"
                           className="tasks-viewdd-act"
@@ -373,27 +503,33 @@ export function RecordDetailBar({
                           onClick={(event) => {
                             event.preventDefault()
                             event.stopPropagation()
+                            if (isViewTemplate) {
+                              void copyRecordLayout(path, record.id, item, fallback)
+                              return
+                            }
                             copyViewCatalog(path, record, 'layouts', item.id)
                           }}
                         >
                           <Square2StackIcon aria-hidden className="size-[14px]" />
                         </button>
-                        <button
-                          type="button"
-                          className="tasks-viewdd-act"
-                          title="重命名"
-                          aria-label={`重命名 ${item.name}`}
-                          onMouseDown={(event) => event.preventDefault()}
-                          onClick={(event) => {
-                            event.preventDefault()
-                            event.stopPropagation()
-                            setRenamingView(item.id)
-                            setRenameDraft(item.name)
-                          }}
-                        >
-                          <PencilSquareIcon aria-hidden className="size-[14px]" />
-                        </button>
-                        {item.builtin ? null : (
+                        {isViewTemplate ? null : (
+                          <button
+                            type="button"
+                            className="tasks-viewdd-act"
+                            title="重命名"
+                            aria-label={`重命名 ${item.name}`}
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={(event) => {
+                              event.preventDefault()
+                              event.stopPropagation()
+                              setRenamingView(item.id)
+                              setRenameDraft(item.name)
+                            }}
+                          >
+                            <PencilSquareIcon aria-hidden className="size-[14px]" />
+                          </button>
+                        )}
+                        {item.builtin || isViewTemplate ? null : (
                           <button
                             type="button"
                             className="tasks-viewdd-act is-danger"
@@ -412,9 +548,38 @@ export function RecordDetailBar({
                         )}
                       </span>
                     </div>
-                  ))}
+                    )
+                  })}
                 </div>
+                {syncMessage ? (
+                  <div
+                    role="status"
+                    data-testid="page-layout-sync-status"
+                    style={{
+                      padding: '4px 10px',
+                      fontSize: 11,
+                      color: 'var(--text-muted, #9aa0a6)',
+                    }}
+                  >
+                    {syncMessage}
+                  </div>
+                ) : null}
                 <div className="tasks-viewdd-foot">
+                  {externalView?.canEdit ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="tasks-viewdd-saveas fsdb-tool-row font-medium"
+                      data-testid="page-layout-sync-to-view"
+                      disabled={syncingToView}
+                      onClick={() => {
+                        void syncLayoutToView(activeLayout, propViewId, contentId)
+                      }}
+                    >
+                      <ArrowUpOnSquareIcon aria-hidden className="size-[14px]" />
+                      {syncingToView ? '正在同步…' : `同步到视图「${externalView.viewName}」`}
+                    </button>
+                  ) : null}
                   <button
                     type="button"
                     role="menuitem"
@@ -425,6 +590,13 @@ export function RecordDetailBar({
                       if (creatingLayout) return
                       setCreatingLayout(true)
                       void Promise.resolve(createViewCatalog(path, record, 'layouts'))
+                        .then(() => {
+                          if (externalView && inheritExternalView) {
+                            clearDetailSessionOverride(externalView.viewId, path, record.id)
+                            return setRecordInheritExternalView(path, record.id, false)
+                          }
+                          return undefined
+                        })
                         .catch((error) => {
                           console.warn('[record-detail-bar] create layout failed', path, error)
                         })
@@ -650,9 +822,10 @@ export function RecordDetailBar({
                                 </div>
                                 {listedPropViews.map((item) => {
                                   const active = item.id === propViewId
+                                  const isViewTemplate = item.source === 'view'
                                   return (
                                     <div key={item.id} className={`tasks-viewdd-item${active ? ' is-active' : ''}`}>
-                                      {renamingPropView === item.id ? (
+                                      {renamingPropView === item.id && !isViewTemplate ? (
                                         <div className="tasks-viewdd-item-main fsdb-tool-row">
                                           <SandboxKindIcon className="tasks-viewdd-item-ico" />
                                           <input
@@ -696,51 +869,53 @@ export function RecordDetailBar({
                                           {active ? <CheckIcon aria-hidden className="size-3.5 fsdb-col-menu-check ml-auto" /> : null}
                                         </button>
                                       )}
-                                      <span className="tasks-viewdd-item-actions">
-                                        <button
-                                          type="button"
-                                          className="tasks-viewdd-act"
-                                          title="拷贝视图"
-                                          onMouseDown={(event) => event.preventDefault()}
-                                          onClick={(event) => {
-                                            event.preventDefault()
-                                            event.stopPropagation()
-                                            copyViewCatalog(path, record, 'propViews', item.id)
-                                          }}
-                                        >
-                                          <Square2StackIcon aria-hidden className="size-[14px]" />
-                                        </button>
-                                        <button
-                                          type="button"
-                                          className="tasks-viewdd-act"
-                                          title="重命名"
-                                          aria-label={`重命名 ${item.name}`}
-                                          onMouseDown={(event) => event.preventDefault()}
-                                          onClick={(event) => {
-                                            event.preventDefault()
-                                            event.stopPropagation()
-                                            setRenamingPropView(item.id)
-                                            setRenamePropDraft(item.name)
-                                          }}
-                                        >
-                                          <PencilSquareIcon aria-hidden className="size-[14px]" />
-                                        </button>
-                                        <button
-                                          type="button"
-                                          className="tasks-viewdd-act is-danger"
-                                          title="删除"
-                                          aria-label={`删除 ${item.name}`}
-                                          data-testid={`page-prop-view-delete-${item.id}`}
-                                          onMouseDown={(event) => event.preventDefault()}
-                                          onClick={(event) => {
-                                            event.preventDefault()
-                                            event.stopPropagation()
-                                            deleteViewCatalog(path, record, 'propViews', item.id)
-                                          }}
-                                        >
-                                          <TrashGlyph aria-hidden className="size-[14px]" />
-                                        </button>
-                                      </span>
+                                      {isViewTemplate ? null : (
+                                        <span className="tasks-viewdd-item-actions">
+                                          <button
+                                            type="button"
+                                            className="tasks-viewdd-act"
+                                            title="拷贝视图"
+                                            onMouseDown={(event) => event.preventDefault()}
+                                            onClick={(event) => {
+                                              event.preventDefault()
+                                              event.stopPropagation()
+                                              copyViewCatalog(path, record, 'propViews', item.id)
+                                            }}
+                                          >
+                                            <Square2StackIcon aria-hidden className="size-[14px]" />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            className="tasks-viewdd-act"
+                                            title="重命名"
+                                            aria-label={`重命名 ${item.name}`}
+                                            onMouseDown={(event) => event.preventDefault()}
+                                            onClick={(event) => {
+                                              event.preventDefault()
+                                              event.stopPropagation()
+                                              setRenamingPropView(item.id)
+                                              setRenamePropDraft(item.name)
+                                            }}
+                                          >
+                                            <PencilSquareIcon aria-hidden className="size-[14px]" />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            className="tasks-viewdd-act is-danger"
+                                            title="删除"
+                                            aria-label={`删除 ${item.name}`}
+                                            data-testid={`page-prop-view-delete-${item.id}`}
+                                            onMouseDown={(event) => event.preventDefault()}
+                                            onClick={(event) => {
+                                              event.preventDefault()
+                                              event.stopPropagation()
+                                              deleteViewCatalog(path, record, 'propViews', item.id)
+                                            }}
+                                          >
+                                            <TrashGlyph aria-hidden className="size-[14px]" />
+                                          </button>
+                                        </span>
+                                      )}
                                     </div>
                                   )
                                 })}
@@ -802,7 +977,7 @@ export function RecordDetailBar({
                                         className="tasks-viewdd-item-main fsdb-tool-row"
                                         data-testid={item.id === HIDDEN_CONTENT_VIEW_ID ? 'page-view-hidden' : undefined}
                                         onClick={() => {
-                                          selectViewCatalog(path, record, 'views', item.id)
+                                          selectContentView(item.id)
                                           setOpenAcc(null)
                                         }}
                                       >
@@ -815,6 +990,7 @@ export function RecordDetailBar({
                                 })}
                                 {listedContentViews.map((item) => {
                                   const active = item.id === contentId
+                                  const isViewTemplate = item.source === 'view'
                                   return (
                                     <div key={item.id} className={`tasks-viewdd-item${active ? ' is-active' : ''}`}>
                                       <button
@@ -824,7 +1000,7 @@ export function RecordDetailBar({
                                         className="tasks-viewdd-item-main fsdb-tool-row"
                                         data-testid={`page-view-${item.id}`}
                                         onClick={() => {
-                                          selectViewCatalog(path, record, 'views', item.id)
+                                          selectContentView(item.id)
                                           setOpenAcc(null)
                                         }}
                                       >
@@ -832,36 +1008,38 @@ export function RecordDetailBar({
                                         <span className="tasks-viewdd-item-name">{item.name}</span>
                                         {active ? <CheckIcon aria-hidden className="size-3.5 fsdb-col-menu-check ml-auto" /> : null}
                                       </button>
-                                      <span className="tasks-viewdd-item-actions">
-                                        <button
-                                          type="button"
-                                          className="tasks-viewdd-act"
-                                          title="拷贝视图"
-                                          onMouseDown={(event) => event.preventDefault()}
-                                          onClick={(event) => {
-                                            event.preventDefault()
-                                            event.stopPropagation()
-                                            copyViewCatalog(path, record, 'views', item.id)
-                                          }}
-                                        >
-                                          <Square2StackIcon aria-hidden className="size-[14px]" />
-                                        </button>
-                                        <button
-                                          type="button"
-                                          className="tasks-viewdd-act is-danger"
-                                          title="删除"
-                                          aria-label={`删除 ${item.name}`}
-                                          data-testid={`page-view-delete-${item.id}`}
-                                          onMouseDown={(event) => event.preventDefault()}
-                                          onClick={(event) => {
-                                            event.preventDefault()
-                                            event.stopPropagation()
-                                            deleteViewCatalog(path, record, 'views', item.id)
-                                          }}
-                                        >
-                                          <TrashGlyph aria-hidden className="size-[14px]" />
-                                        </button>
-                                      </span>
+                                      {isViewTemplate ? null : (
+                                        <span className="tasks-viewdd-item-actions">
+                                          <button
+                                            type="button"
+                                            className="tasks-viewdd-act"
+                                            title="拷贝视图"
+                                            onMouseDown={(event) => event.preventDefault()}
+                                            onClick={(event) => {
+                                              event.preventDefault()
+                                              event.stopPropagation()
+                                              copyViewCatalog(path, record, 'views', item.id)
+                                            }}
+                                          >
+                                            <Square2StackIcon aria-hidden className="size-[14px]" />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            className="tasks-viewdd-act is-danger"
+                                            title="删除"
+                                            aria-label={`删除 ${item.name}`}
+                                            data-testid={`page-view-delete-${item.id}`}
+                                            onMouseDown={(event) => event.preventDefault()}
+                                            onClick={(event) => {
+                                              event.preventDefault()
+                                              event.stopPropagation()
+                                              deleteViewCatalog(path, record, 'views', item.id)
+                                            }}
+                                          >
+                                            <TrashGlyph aria-hidden className="size-[14px]" />
+                                          </button>
+                                        </span>
+                                      )}
                                     </div>
                                   )
                                 })}

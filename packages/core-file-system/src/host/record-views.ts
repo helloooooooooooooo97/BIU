@@ -8,7 +8,7 @@ import {
   openWorkspaceBiuForBase,
 } from '@biu/host-plugin-loader/data-dir'
 import { resolveBuiltinFieldKeys, type CollectionSpec, type DbRecord } from '@biu/type-file-system'
-import { listedRecordLayouts, parseRecordLayouts, parseRecordSandboxes } from '@biu/type-file-system/record-views'
+import { listedRecordLayouts, normalizeStoredRecordLayouts, parseRecordSandboxes } from '@biu/type-file-system/record-views'
 import { normalizeCollectionPath } from '../paths.ts'
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
@@ -65,7 +65,7 @@ export class RecordViewsStore {
     return {
       views: parseRecordSandboxes(row.views_json),
       propViews: parseRecordSandboxes(row.prop_views_json),
-      layouts: parseRecordLayouts(row.layouts_json),
+      layouts: normalizeStoredRecordLayouts(row.layouts_json),
     }
   }
 
@@ -80,7 +80,7 @@ export class RecordViewsStore {
       out.set(row.record_id, {
         views: parseRecordSandboxes(row.views_json),
         propViews: parseRecordSandboxes(row.prop_views_json),
-        layouts: parseRecordLayouts(row.layouts_json),
+        layouts: normalizeStoredRecordLayouts(row.layouts_json),
       })
     }
     return out
@@ -97,7 +97,7 @@ export class RecordViewsStore {
       const next: RecordViewCatalog = {
         views: patch.views !== undefined ? parseRecordSandboxes(patch.views) : current.views,
         propViews: patch.propViews !== undefined ? parseRecordSandboxes(patch.propViews) : current.propViews,
-        layouts: patch.layouts !== undefined ? parseRecordLayouts(patch.layouts) : current.layouts,
+        layouts: patch.layouts !== undefined ? normalizeStoredRecordLayouts(patch.layouts) : current.layouts,
       }
       db
         .prepare(

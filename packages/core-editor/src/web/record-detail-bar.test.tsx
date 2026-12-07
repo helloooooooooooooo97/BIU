@@ -6,6 +6,7 @@ import { DEFAULT_RECORD_LAYOUT_ID, DEFAULT_RECORD_PROP_VIEW_ID } from '@biu/type
 import { getRecordViewCatalog, patchRecordViewCatalog } from '@biu/core-file-system/record-view-catalog'
 import { getPageFind, patchPageFind } from './editor-view-state.ts'
 import { getActiveRecordLayout, persistRecordLayoutDisplay } from '@biu/core-file-system/record-layouts'
+import { ExternalDetailViewProvider, resetDetailSessionOverrides, type ExternalDetailViewContextValue } from '@biu/core-file-system/view-detail-template'
 
 function ensureSettingsOpen(queries: ReturnType<typeof render>) {
   if (!queries.queryByTestId('fsdb-detail-view-settings')) {
@@ -426,5 +427,137 @@ test('detail bar star button toggles record favorite and posts to /api/account/s
     })
   } finally {
     globalThis.fetch = original
+  }
+})
+
+test('detail bar inherits external view layout by default, supports toggling inherit off/on, and supports reverse sync to external view', async () => {
+  const original = globalThis.fetch
+  const updates: Array<{ path?: string; content?: Record<string, unknown> }> = []
+  const viewPatches: Array<Record<string, unknown>> = []
+  globalThis.fetch = (async (input, init) => {
+    const url = String(input)
+    if (url.includes('/api/db/update') && init?.method === 'POST') {
+      updates.push(JSON.parse(String(init.body ?? '{}')) as { path?: string; content?: Record<string, unknown> })
+      return new Response('{}', { status: 200 })
+    }
+    if (!init?.method || init.method === 'GET') {
+      return new Response('export default function App() { return <div>local</div> }', { status: 200 })
+    }
+    return new Response('{}', { status: 200 })
+  }) as typeof fetch
+
+  try {
+    resetDetailSessionOverrides()
+    const extView: ExternalDetailViewContextValue = {
+      collectionPath: '/pages',
+      viewId: 'v-attack',
+      viewName: '攻击数据',
+      ownerPath: '/views/pages::v-attack',
+      ownerRecordId: 'pages::v-attack',
+      canEdit: true,
+      detailViews: [],
+      detailPropViews: [
+        {
+          id: 'attack-data-scene',
+          name: '金字塔场景详情',
+          kind: 'sandbox',
+          file: 'attack-data-scene-v3.jsx',
+          dataFile: '',
+          source: 'view',
+          ownerPath: '/views/pages::v-attack',
+        },
+      ],
+      detailLayouts: [
+        {
+          id: 'attack-data-scene',
+          name: '金字塔场景详情',
+          source: 'view',
+          contentViewId: 'doc',
+          propViewId: 'attack-data-scene',
+          sort: 'doc',
+          filterKinds: [],
+        },
+      ],
+      defaultDetailLayoutId: 'attack-data-scene',
+      patchView: (patch) => viewPatches.push(patch as Record<string, unknown>),
+    }
+
+    const view = render(
+      <ExternalDetailViewProvider value={extView}>
+        <RecordDetailBar record={{ id: 'p-inh-1', title: '攻击记录' }} collectionPath="/pages" />
+      </ExternalDetailViewProvider>,
+    )
+
+    // Inherit is ON by default -> tab displays external view's 金字塔场景详情
+    assert.ok(view.getByTestId('page-layout-tab').textContent?.includes('金字塔场景详情'))
+
+    // Open menu -> switch is checked, view badge present, sync button visible
+    fireEvent.click(view.getByTestId('page-layout-tab'))
+    const toggle = view.getByTestId('page-layout-inherit-toggle')
+    assert.equal(toggle.getAttribute('aria-checked'), 'true')
+    assert.ok(view.getByTestId('page-layout-view-badge-attack-data-scene'))
+    assert.ok(view.getByTestId('page-layout-sync-to-view'))
+
+    // Toggle inherit OFF -> falls back to 默认视图 and persists inheritExternalView: false
+    fireEvent.click(toggle)
+    await waitFor(() => {
+      assert.equal(view.getByTestId('page-layout-inherit-toggle').getAttribute('aria-checked'), 'false')
+      assert.ok(view.getByTestId('page-layout-tab').textContent?.includes('默认视图'))
+    })
+    assert.ok(
+      updates.some(
+        (u) =>
+          u.path === '/pages/p-inh-1' &&
+          String(u.content?.layouts ?? '').includes('"inheritExternalView":false'),
+      ),
+    )
+
+    // Reverse sync a local custom layout back to the external view
+    patchRecordViewCatalog('/pages', 'p-inh-1', {
+      propViews: [
+        {
+          id: 'custom-prop',
+          name: '新模板',
+          kind: 'sandbox',
+          file: 'prop-local.jsx',
+          dataFile: 'prop-local.json',
+        },
+      ],
+      layouts: [
+        {
+          id: 'custom-layout',
+          name: '新模板',
+          contentViewId: 'doc',
+          propViewId: 'custom-prop',
+          sort: 'doc',
+          filterKinds: [],
+        },
+      ],
+      activeLayoutId: 'custom-layout',
+      propViewId: 'custom-prop',
+      contentViewId: 'doc',
+    })
+
+    await waitFor(() => {
+      assert.ok(view.getByTestId('page-layout-sync-custom-layout'))
+    })
+    fireEvent.click(view.getByTestId('page-layout-sync-custom-layout'))
+    await waitFor(() => {
+      assert.equal(viewPatches.length, 1)
+      assert.equal(viewPatches[0]?.defaultDetailLayoutId, 'custom-layout')
+    })
+
+    // Viewer on external view does not see reverse sync button
+    cleanup()
+    const roView = render(
+      <ExternalDetailViewProvider value={{ ...extView, canEdit: false }}>
+        <RecordDetailBar record={{ id: 'p-inh-2', title: '只读视图记录' }} collectionPath="/pages" />
+      </ExternalDetailViewProvider>,
+    )
+    fireEvent.click(roView.getByTestId('page-layout-tab'))
+    assert.equal(roView.queryByTestId('page-layout-sync-to-view'), null)
+  } finally {
+    globalThis.fetch = original
+    resetDetailSessionOverrides()
   }
 })

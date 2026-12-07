@@ -7,6 +7,8 @@ import { PLUGINS_COLLECTION_PATH, isAccessRequestableCollection, isShareableColl
 import { getDatabaseUi } from './database-ui.ts'
 import { PageContentLoading } from './page-content-status.tsx'
 import { RecordDetail } from './record-detail.tsx'
+import type { SavedView } from './saved-view.ts'
+import { buildExternalDetailViewContext, ExternalDetailViewProvider } from './view-detail-template.tsx'
 
 const AccessRequestGate = lazy(() => import('./access-request-gate.tsx').then((m) => ({ default: m.AccessRequestGate })))
 const AccessUpgradeBar = lazy(() => import('./access-request-gate.tsx').then((m) => ({ default: m.AccessUpgradeBar })))
@@ -48,6 +50,8 @@ export interface BrowserDetailStageProps {
   rowActionColumn: boolean
   renderRecordActions: (row: DbRecord) => ReactNode
   activeViewId: string | null
+  activeView?: SavedView
+  patchActiveView?: (patch: Partial<SavedView>) => void
   detailRow: DbRecord | null
   title: string
   canDelete: boolean
@@ -93,6 +97,8 @@ export function BrowserDetailStage(props: BrowserDetailStageProps) {
     rowActionColumn,
     renderRecordActions,
     activeViewId,
+    activeView,
+    patchActiveView,
     detailRow,
     title,
     canDelete,
@@ -130,10 +136,13 @@ export function BrowserDetailStage(props: BrowserDetailStageProps) {
     normalizeAuthzRole(selected.shareRole) === 'viewer' &&
     !(collectionPath === PLUGINS_COLLECTION_PATH && selected.builtin === true)
 
+  const externalDetailView = buildExternalDetailViewContext(collectionPath, activeView, patchActiveView)
+
   return (
     <Suspense fallback={<PageContentLoading />}>
       {isViewerUpgradeable ? <AccessUpgradeBar collection={collectionPath} recordId={selected.id} /> : null}
-      <RecordDetail
+      <ExternalDetailViewProvider value={externalDetailView}>
+        <RecordDetail
         selected={selected}
         schema={schema}
         chrome={
@@ -203,6 +212,7 @@ export function BrowserDetailStage(props: BrowserDetailStageProps) {
         onVisibleColumns={setVisibleColumns}
         columnMenu={renderVisibleColumnsFlyout()}
       />
+      </ExternalDetailViewProvider>
     </Suspense>
   )
 }

@@ -2,16 +2,16 @@ import { lazy, Suspense, useEffect } from 'react'
 import {
   DEFAULT_RECORD_PROP_VIEW_ID,
   SOURCE_RECORD_PROP_VIEW_ID,
-  parseRecordSandboxes,
 } from '@biu/type-file-system/record-views'
 import { RenderBoundary } from '@biu/biu-ui'
 import { SidebarFold } from '@biu/biu-ui/sidebar-fold'
 import type { FsPropertiesProps } from '@biu/type-file-system/ui'
-import { loadRecordLayouts, useActiveRecordLayout } from './record-layouts.ts'
-import { hydrateRecordViewCatalog, useRecordViewCatalog } from './record-view-catalog.ts'
+import { loadRecordLayouts } from './record-layouts.ts'
+import { hydrateRecordViewCatalog } from './record-view-catalog.ts'
 import { recordContentFallback } from './database-ui.ts'
 import { useLiveDbRecord } from './live-db-record.ts'
 import { recordPropSourceText } from './record-prop-source.ts'
+import { useEffectiveRecordDetailViews } from './view-detail-template.tsx'
 
 const LazyHostSourceEditor = lazy(() =>
   import('./host-source-editor.tsx').then((m) => ({ default: m.HostSourceEditor })),
@@ -29,11 +29,9 @@ export function RecordProperties({ record, schema, collectionPath, writable, chi
   const [liveRecord] = useLiveDbRecord(path, record)
   const id = String(record.id ?? '').trim()
   const fallback = recordContentFallback(path)
-  const layout = useActiveRecordLayout(path, id, fallback)
-  const catalog = useRecordViewCatalog(path, id)
-  const listed = catalog.propViews.length ? catalog.propViews : parseRecordSandboxes(liveRecord.propViews)
-  const present = catalog.propViewId.trim() || layout.propViewId || DEFAULT_RECORD_PROP_VIEW_ID
-  const sandbox = listed.find((item) => item.id === present)
+  const effective = useEffectiveRecordDetailViews(path, liveRecord, fallback)
+  const present = effective.propViewId || DEFAULT_RECORD_PROP_VIEW_ID
+  const sandbox = effective.propViews.find((item) => item.id === present)
   useEffect(() => {
     if (!path || !id) return
     hydrateRecordViewCatalog(path, id, liveRecord)
