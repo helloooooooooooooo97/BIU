@@ -28,11 +28,26 @@ export type GrokBotAvatarProps = {
   title?: string
 }
 
+export type GrokColorScheme = 'light' | 'dark'
+
+const LIGHT_EYE_COLOR = '#ffffff'
+const DARK_EYE_COLOR = '#e2e8f0'
+
+function detectColorScheme(): GrokColorScheme {
+  if (typeof document === 'undefined') return 'light'
+  return document.documentElement.classList.contains('dark') ? 'dark' : 'light'
+}
+
+export function eyeColorForScheme(scheme: GrokColorScheme): string {
+  return scheme === 'dark' ? DARK_EYE_COLOR : LIGHT_EYE_COLOR
+}
+
 type BotInternal = GrokCharacterLike & {
   paused: boolean
   last: number
   _raf: number
   _tick: (now: number) => void
+  setEyeColor?: (color: string | null) => void
   trickAt?: number
   celebrateAt?: number
   trick?: unknown
@@ -69,12 +84,14 @@ export const GrokBotAvatar = memo(function GrokBotAvatar({
 }: GrokBotAvatarProps) {
   const wrapRef = useRef<HTMLSpanElement>(null)
   const svgRef = useRef<SVGSVGElement>(null)
-  const botRef = useRef<GrokCharacterLike | null>(null)
+  const botRef = useRef<BotInternal | null>(null)
   const [ready, setReady] = useState(false)
   const [visible, setVisible] = useState(true)
   const [introActive, setIntroActive] = useState(introMs > 0)
+  const [scheme, setScheme] = useState<GrokColorScheme>(detectColorScheme)
   const shapeRef = useRef(shape)
   const colorRef = useRef(color)
+  const schemeRef = useRef(scheme)
   const busyRef = useRef(busy)
   const introRef = useRef(introActive)
   const danceRef = useRef(dancing)
@@ -84,12 +101,26 @@ export const GrokBotAvatar = memo(function GrokBotAvatar({
   useEffect(() => {
     shapeRef.current = shape
     colorRef.current = color
+    schemeRef.current = scheme
     busyRef.current = busy
     introRef.current = introActive
     danceRef.current = dancing
     pausedRef.current = paused
     visibleRef.current = visible
-  }, [shape, color, busy, introActive, dancing, paused, visible])
+  }, [shape, color, scheme, busy, introActive, dancing, paused, visible])
+
+  useEffect(() => {
+    if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return
+    const root = document.documentElement
+    const syncScheme = () => {
+      const next = detectColorScheme()
+      setScheme((prev) => (prev === next ? prev : next))
+    }
+    syncScheme()
+    const observer = new MutationObserver(syncScheme)
+    observer.observe(root, { attributes: true, attributeFilter: ['class'] })
+    return () => observer.disconnect()
+  }, [])
 
   const shouldAnimate = busy || introActive || dancing
 
@@ -136,17 +167,18 @@ export const GrokBotAvatar = memo(function GrokBotAvatar({
         botRef.current.destroy()
       }
       const mood = moodFor(busyRef.current, introRef.current, danceRef.current)
+      const activeScheme = schemeRef.current
       const bot = new window.GrokCharacter(svgRef.current, {
         shape: shapeRef.current,
         color: colorRef.current,
-        scheme: 'light',
+        scheme: activeScheme,
         loginWrap: true,
         sizePx: size,
         mode: mood === 'intro' ? 'onboarding' : 'hold',
         state: mood === 'busy' ? 'thinking' : 'idle',
         followPointer,
         paused: true,
-        eyeColor: '#ffffff',
+        eyeColor: eyeColorForScheme(activeScheme),
         meshGradient: buildMascotMesh(colorRef.current, shapeRef.current),
       }) as BotInternal
       applySidebarMood(bot, mood)
@@ -170,11 +202,12 @@ export const GrokBotAvatar = memo(function GrokBotAvatar({
     const bot = botRef.current
     if (!bot || !ready) return
     bot.setShape(shape)
-    bot.setColor(color, 'light')
+    bot.setColor(color, scheme)
+    bot.setEyeColor?.(eyeColorForScheme(scheme))
     bot.setMeshGradient?.(buildMascotMesh(color, shape))
     suppressSidebarTricks(bot)
     applySidebarMood(bot, moodFor(busy, introActive, dancing))
-  }, [shape, color, ready, busy, introActive, dancing])
+  }, [shape, color, scheme, ready, busy, introActive, dancing])
 
   useEffect(() => {
     const bot = botRef.current
@@ -213,7 +246,7 @@ export const GrokBotAvatar = memo(function GrokBotAvatar({
           width: size,
           height: size,
           overflow: 'visible',
-          colorScheme: 'light',
+          colorScheme: scheme,
           opacity: ready ? 1 : 0.35,
           transform: 'translateZ(0)',
         }}
