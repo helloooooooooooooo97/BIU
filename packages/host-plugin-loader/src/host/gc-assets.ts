@@ -393,6 +393,24 @@ function scanBodies(db: DatabaseSync, live: Set<string>) {
       for (const name of collectAssetNames({ views: row.views_json, propViews: row.prop_views_json })) live.add(name)
     }
   }
+  if (tables.has('saved_views')) {
+    for (const row of db
+      .prepare(
+        `SELECT payload_json FROM saved_views
+         WHERE payload_json LIKE '%detailViews%' OR payload_json LIKE '%detailPropViews%'`,
+      )
+      .iterate() as Iterable<{ payload_json?: string }>) {
+      if (!row.payload_json) continue
+      try {
+        const parsed = JSON.parse(row.payload_json) as { detailViews?: unknown; detailPropViews?: unknown }
+        for (const name of collectAssetNames({ views: parsed.detailViews, propViews: parsed.detailPropViews })) {
+          live.add(name)
+        }
+      } catch {
+        /* ignore malformed saved_views payload */
+      }
+    }
+  }
 }
 
 export function liveAssetNames(

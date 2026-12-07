@@ -15,7 +15,8 @@ import { RenderBoundary } from '@biu/biu-ui'
 const HostSourceEditor = lazy(() =>
   import('@biu/core-file-system/host-source-editor').then((m) => ({ default: m.HostSourceEditor })),
 )
-import { getRecordViewCatalog, useRecordViewCatalog } from '@biu/core-file-system/record-view-catalog'
+import { getRecordViewCatalog } from '@biu/core-file-system/record-view-catalog'
+import { useEffectiveRecordDetailViews, useExternalDetailView } from '@biu/core-file-system/view-detail-template'
 import { writeRecordViewCatalog } from '@biu/core-file-system/record-sandboxes'
 import { SandboxHostField, useLiveDbRecord } from '@biu/core-file-system/record-prop-host'
 import { loadSandboxComponent, SandboxPreview } from '@biu/core-file-system/sandbox-compile'
@@ -206,15 +207,23 @@ export function PageHostView({
   const editorVersion = useBlockEditorVersion()
   const pageId = String(record.id)
   const path = String(collectionPath ?? '').trim()
-  useRecordViewCatalog(path, pageId)
-  const view = viewOf(path, pageId, viewId)
+  const externalView = useExternalDetailView()
+  const effective = useEffectiveRecordDetailViews(path, record)
+  const view = effective.contentViews.find((item) => item.id === viewId) ?? viewOf(path, pageId, viewId)
+  const isViewTemplate = view?.source === 'view' && Boolean(view.ownerPath)
+  const fileCollectionPath = isViewTemplate ? '/views' : path
+  const fileRecordId =
+    isViewTemplate && view?.ownerPath?.startsWith('/views/')
+      ? view.ownerPath.slice('/views/'.length)
+      : pageId
+  const codeWritable = isViewTemplate ? Boolean(externalView?.canEdit) : writable
   const fallback = useMemo(() => defaultContentSandboxSource(String(record.title ?? '')), [record.title])
   const { source, compiledSource, onSourceChange } = useDebouncedSandboxSource({
-    collectionPath: path,
-    recordId: pageId,
+    collectionPath: fileCollectionPath,
+    recordId: fileRecordId,
     file: view?.file ?? '',
     fallback,
-    writable,
+    writable: codeWritable,
   })
   const [tab, setTab] = useState<HostTab>('preview')
   const [expanded, setExpanded] = useState(false)
@@ -338,15 +347,28 @@ export function PageHostView({
       <SandboxHostBar
         tab={tab}
         onTab={setHostTab}
-        ro={!writable}
+        ro={!codeWritable}
         expanded={expanded}
         onExpand={() => setExpanded((open) => !open)}
         title={view?.name?.trim() || '沙盒'}
         onTitle={(next) => {
-          if (view) void renameSandboxView(path, pageId, view.id, next)
+          if (!view) return
+          const nextName = next.trim()
+          if (!nextName || nextName === view.name) return
+          if (isViewTemplate && externalView?.canEdit && externalView.patchView) {
+            const nextViews = externalView.detailViews.map(({ source: _s, ownerPath: _o, ...item }) =>
+              item.id === view.id ? { ...item, name: nextName } : item,
+            )
+            const nextLayouts = externalView.detailLayouts.map(({ source: _s, ...item }) =>
+              item.contentViewId === view.id && item.name === view.name ? { ...item, name: nextName } : item,
+            )
+            externalView.patchView({ detailViews: nextViews, detailLayouts: nextLayouts })
+            return
+          }
+          void renameSandboxView(path, pageId, view.id, nextName)
         }}
         testIdPrefix="page-host"
-        kindLabel="沙盒"
+        kindLabel={isViewTemplate ? '视图内容模板' : '沙盒'}
       />
       <SandboxToastBanner toast={toast} testId="page-host-toast" />
       <div className="page-host-stage">
@@ -412,9 +434,9 @@ export function PageHostView({
               <HostSourceEditor
                 value={source}
                 language="javascript"
-                writable={writable}
+                writable={codeWritable}
                 pickHost={{
-                  path: `${path}/${pageId}`,
+                  path: isViewTemplate && view?.ownerPath ? view.ownerPath : `${path}/${pageId}`,
                   name: view?.file,
                   title: view?.name || String(record.title ?? '').trim(),
                 }}

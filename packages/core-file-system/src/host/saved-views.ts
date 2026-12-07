@@ -9,11 +9,15 @@ import {
 } from '@biu/host-plugin-loader/data-dir'
 import type { CollectionInfo, CollectionSpec, DbRecord } from '@biu/type-file-system'
 import { normalizeSchemaValue, recordBuiltinValues } from '@biu/type-file-system'
+import { recordSandboxFileNames } from '@biu/type-file-system/record-views'
 import { defaultSeedViewsForCollection, type TableRef } from '../catalog-views.ts'
 import {
   normalizeColumnWidths,
+  normalizeDefaultDetailLayoutId,
   normalizeGroupConfig,
   normalizePageSize,
+  normalizeViewDetailLayouts,
+  normalizeViewDetailSandboxes,
   parseViewColumns,
   type SavedView,
   type SavedViewFieldPatch,
@@ -464,6 +468,19 @@ export class SavedViewsStore {
       )
     }
     const delView = targetDb.prepare('DELETE FROM saved_views WHERE workspace_id = ? AND collection = ? AND view_id = ?')
+    let delRefs: ReturnType<DatabaseSync['prepare']> | null = null
+    let insRef: ReturnType<DatabaseSync['prepare']> | null = null
+    try {
+      delRefs = targetDb.prepare(
+        `DELETE FROM content_refs WHERE collection = ? AND record_id = ? AND source = 'view-detail'`,
+      )
+      insRef = targetDb.prepare(
+        `INSERT OR IGNORE INTO content_refs (collection, record_id, name, source) VALUES (?, ?, ?, 'view-detail')`,
+      )
+    } catch {
+      delRefs = null
+      insRef = null
+    }
     targetDb.exec('BEGIN IMMEDIATE')
     try {
       for (const view of upserted) {
@@ -473,10 +490,25 @@ export class SavedViewsStore {
         const storedPayload = stripTransientFields({ ...view, revision: rev })
         if (hasRevisionCol) upsert.run(workspaceId, path, id, JSON.stringify(storedPayload), now, rev)
         else upsert.run(workspaceId, path, id, JSON.stringify(storedPayload), now)
+        if (delRefs && insRef) {
+          const recId = viewRecordId(path, id)
+          if (recId) {
+            delRefs.run(VIEWS_COLLECTION_PATH, recId)
+            for (const name of recordSandboxFileNames({ views: view.detailViews, propViews: view.detailPropViews })) {
+              insRef.run(VIEWS_COLLECTION_PATH, recId, name)
+            }
+          }
+        }
       }
       for (const rawId of removedKeys) {
         const viewId = String(rawId ?? '').trim()
-        if (viewId) delView.run(workspaceId, path, viewId)
+        if (viewId) {
+          delView.run(workspaceId, path, viewId)
+          if (delRefs) {
+            const recId = viewRecordId(path, viewId)
+            if (recId) delRefs.run(VIEWS_COLLECTION_PATH, recId)
+          }
+        }
       }
       targetDb.exec('COMMIT')
     } catch (error) {
@@ -984,6 +1016,30 @@ function normalizeOptionalViewFields(view: StoredView, raw: Record<string, unkno
     else if (clearEmpty) delete view.sandboxViews
     else view.sandboxViews = undefined
   }
+  if ('detailViews' in raw) {
+    const dv = normalizeViewDetailSandboxes(raw.detailViews)
+    if (dv) view.detailViews = dv
+    else if (clearEmpty) delete view.detailViews
+    else view.detailViews = undefined
+  }
+  if ('detailPropViews' in raw) {
+    const dpv = normalizeViewDetailSandboxes(raw.detailPropViews)
+    if (dpv) view.detailPropViews = dpv
+    else if (clearEmpty) delete view.detailPropViews
+    else view.detailPropViews = undefined
+  }
+  if ('detailLayouts' in raw) {
+    const dl = normalizeViewDetailLayouts(raw.detailLayouts)
+    if (dl) view.detailLayouts = dl
+    else if (clearEmpty) delete view.detailLayouts
+    else view.detailLayouts = undefined
+  }
+  if ('defaultDetailLayoutId' in raw) {
+    const did = normalizeDefaultDetailLayoutId(raw.defaultDetailLayoutId)
+    if (did) view.defaultDetailLayoutId = did
+    else if (clearEmpty) delete view.defaultDetailLayoutId
+    else view.defaultDetailLayoutId = undefined
+  }
   if ('columnWidths' in raw) {
     const cw = normalizeColumnWidths(raw.columnWidths)
     if (Object.keys(cw).length) view.columnWidths = cw
@@ -1144,6 +1200,10 @@ function asRecord(
     columnSummaries: view.columnSummaries ?? {},
     columnViews: view.columnViews ?? {},
     sandboxViews: view.sandboxViews ?? [],
+    detailViews: view.detailViews ?? [],
+    detailPropViews: view.detailPropViews ?? [],
+    detailLayouts: view.detailLayouts ?? [],
+    defaultDetailLayoutId: view.defaultDetailLayoutId ?? '',
     rank: Number.isFinite(Number(view.rank)) ? Math.round(Number(view.rank)) : 0,
     filters: JSON.stringify(filters),
     sorts: JSON.stringify(sorts.map((item) => ({ field: item.field, dir: item.dir }))),
@@ -1207,6 +1267,10 @@ export function clientViewFromDbRow(row: Record<string, unknown> | undefined) {
     columnSummaries: normalizeColumnSummaries(parseJsonValue(row.columnSummaries) ?? row.columnSummaries),
     columnViews: normalizeColumnViews(row.columnViews),
     sandboxViews: normalizeTableSandboxViews(row.sandboxViews),
+    detailViews: normalizeViewDetailSandboxes(row.detailViews),
+    detailPropViews: normalizeViewDetailSandboxes(row.detailPropViews),
+    detailLayouts: normalizeViewDetailLayouts(row.detailLayouts),
+    defaultDetailLayoutId: normalizeDefaultDetailLayoutId(row.defaultDetailLayoutId),
     rank: Number.isFinite(Number(row.rank)) ? Math.round(Number(row.rank)) : undefined,
     updatedAt: Number(row.updatedAt) || 0,
   }
@@ -1270,6 +1334,10 @@ export function viewsCollection(
         columnSummaries: { type: 'string', label: '列统计', writable: true, description: '每列底部统计方式，JSON 对象：{ "<columnKey>": "sum"|"avg"|"count"|... }' },
         columnViews: { type: 'string', label: '属性视图', writable: true, description: '每列的属性沙箱视图选择，JSON 对象：标签属性列仅存 { activeId }（代码由标签字段 fields[*].views 持有），原生非标签列可内联 { activeId, items: [{ id, name, code }] }。' },
         sandboxViews: { type: 'string', label: '表级沙箱视图', writable: true, description: '表级自定义沙箱呈现视图列表，JSON 数组：[{ id, name, code, data }]。' },
+        detailViews: { type: 'string', label: '详情内容模板', writable: true, description: '外部视图持有的记录详情内容沙箱模板列表。' },
+        detailPropViews: { type: 'string', label: '详情属性模板', writable: true, description: '外部视图持有的记录详情属性沙箱模板列表。' },
+        detailLayouts: { type: 'string', label: '详情布局模板', writable: true, description: '外部视图持有的记录详情布局列表。' },
+        defaultDetailLayoutId: { type: 'string', label: '默认详情布局', writable: true, description: '从本视图打开记录详情时默认继承的布局 ID。' },
       },
     },
     list,

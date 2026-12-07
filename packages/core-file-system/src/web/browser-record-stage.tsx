@@ -10,6 +10,7 @@ import { PluginSurface } from './browser-row-title.tsx'
 import { UiGlyph } from './nav-glyphs.tsx'
 import { PageContentLoading } from './page-content-status.tsx'
 import type { TableColumnSlice } from './table-window.ts'
+import type { SavedView } from './saved-view.ts'
 import type { TableSandboxItem } from '../shared/table-sandbox-model.ts'
 
 const LazyBrowserDetailStage = lazy(() =>
@@ -95,6 +96,8 @@ export type BrowserRecordStageProps = {
   renderRecordActions: (row: DbRecord) => ReactNode
   nested: boolean
   activeViewId: string | null
+  activeView?: SavedView
+  patchActiveView?: (patch: Partial<SavedView>) => void
   detailRow: DbRecord | null
   title: string
   canDelete: boolean
@@ -189,6 +192,8 @@ export const BrowserRecordStage = memo(function BrowserRecordStage(props: Browse
     renderRecordActions,
     nested,
     activeViewId,
+    activeView,
+    patchActiveView,
     detailRow,
     title,
     canDelete,
@@ -356,6 +361,8 @@ export const BrowserRecordStage = memo(function BrowserRecordStage(props: Browse
         rowActionColumn={rowActionColumn}
         renderRecordActions={renderRecordActions}
         activeViewId={activeViewId}
+        activeView={activeView}
+        patchActiveView={patchActiveView}
         detailRow={detailRow}
         title={title}
         canDelete={canDelete}

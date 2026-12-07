@@ -1,0 +1,348 @@
+/** @vitest-environment jsdom */
+import assert from 'node:assert/strict'
+import { createElement } from 'react'
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { afterEach, describe, it, vi } from 'vitest'
+import {
+  DEFAULT_RECORD_LAYOUT_ID,
+  DEFAULT_RECORD_PROP_VIEW_ID,
+  defaultRecordLayout,
+  listedRecordLayouts,
+  normalizeStoredRecordLayouts,
+  parseRecordLayoutInherit,
+} from '@biu/type-file-system/record-views'
+import { emptyFilterGroup } from '../query-logic.ts'
+import { normalizeSavedView, type SavedView } from '../shared/saved-view.ts'
+import { SavedViewsStore } from '../host/saved-views.ts'
+import { RecordViewsStore } from '../host/record-views.ts'
+import { ViewSettingsMenu } from './view-settings-menu.tsx'
+import {
+  buildExternalDetailViewContext,
+  resetDetailSessionOverrides,
+  resolveEffectiveRecordDetailViews,
+  syncRecordLayoutToExternalView,
+} from './view-detail-template.tsx'
+
+afterEach(() => {
+  cleanup()
+  resetDetailSessionOverrides()
+  vi.restoreAllMocks()
+})
+
+function makeView(overrides: Partial<SavedView> = {}): SavedView {
+  return normalizeSavedView({
+    id: 'v-attack',
+    name: '攻击数据',
+    mode: 'table',
+    sortField: 'title',
+    sortDir: 'asc',
+    filters: {},
+    columns: ['title'],
+    ...overrides,
+  })
+}
+
+describe('view detail templates & per-record inheritance', () => {
+  it('persists detailViews, detailPropViews, detailLayouts, defaultDetailLayoutId and syncs content_refs on SavedViewsStore', () => {
+    const store = new SavedViewsStore()
+    store.open(':memory:')
+    store.setWorkspaceResolver(() => 'ws-1')
+
+    const propSandbox = {
+      id: 'attack-data-scene',
+      name: '金字塔场景详情',
+      kind: 'sandbox' as const,
+      file: 'attack-data-scene-v3.jsx',
+      dataFile: '',
+    }
+    const layout = {
+      id: 'attack-data-scene',
+      name: '金字塔场景详情',
+      contentViewId: 'doc',
+      propViewId: 'attack-data-scene',
+      sort: 'doc' as const,
+      filterKinds: [],
+    }
+
+    const res = store.applyPatch(
+      '/pages',
+      {
+        upsert: [
+          {
+            id: 'v-attack',
+            name: '攻击数据',
+            detailPropViews: [propSandbox],
+            detailLayouts: [layout],
+            defaultDetailLayoutId: 'attack-data-scene',
+          },
+          { id: 'v-all', name: '全部页面' },
+        ],
+      },
+      'acc-owner',
+      'ws-1',
+    )
+
+    const saved = res.views.find((v) => v.id === 'v-attack')
+    assert.equal(saved?.defaultDetailLayoutId, 'attack-data-scene')
+    assert.equal(saved?.detailPropViews?.[0]?.file, 'attack-data-scene-v3.jsx')
+    assert.equal(saved?.detailPropViews?.[0]?.dataFile, '')
+    assert.equal(saved?.detailLayouts?.[0]?.name, '金字塔场景详情')
+
+    // Clearing defaultDetailLayoutId via null removes it cleanly
+    const cleared = store.applyPatch(
+      '/pages',
+      { upsert: [{ id: 'v-attack', defaultDetailLayoutId: null }] },
+      'acc-owner',
+      'ws-1',
+    )
+    assert.equal(cleared.views.find((v) => v.id === 'v-attack')?.defaultDetailLayoutId, undefined)
+  })
+
+  it('round-trips inheritExternalView=false through RecordViewsStore without schema migration', () => {
+    const store = new RecordViewsStore()
+    store.open(':memory:')
+
+    // Default record has empty layouts -> inheritExternalView defaults to true
+    const initial = store.read('/pages', 'p1')
+    assert.equal(parseRecordLayoutInherit(initial.layouts), true)
+
+    // Write inheritExternalView=false metadata alongside custom layout
+    const payload = normalizeStoredRecordLayouts([
+      { id: DEFAULT_RECORD_LAYOUT_ID, inheritExternalView: false },
+      { id: 'custom-1', name: '个人视角', contentViewId: 'doc', propViewId: 'source', sort: 'doc', filterKinds: [] },
+    ])
+    store.write('/pages', 'p1', { layouts: payload })
+
+    const reloaded = store.read('/pages', 'p1')
+    assert.equal(parseRecordLayoutInherit(reloaded.layouts), false)
+    const listed = listedRecordLayouts(reloaded.layouts)
+    assert.equal(listed[0]?.id, DEFAULT_RECORD_LAYOUT_ID)
+    assert.equal(listed[0]?.inheritExternalView, false)
+    assert.equal(listed[1]?.id, 'custom-1')
+
+    // Turning inherit back on removes the builtin-default metadata entry when name is default
+    store.write('/pages', 'p1', { layouts: [{ id: 'custom-1', name: '个人视角', contentViewId: 'doc', propViewId: 'source', sort: 'doc', filterKinds: [] }] })
+    assert.equal(parseRecordLayoutInherit(store.read('/pages', 'p1').layouts), true)
+  })
+
+  it('resolves inherited view template when inheritExternalView is ON and falls back to record layout when OFF or in another view', () => {
+    const attackView = makeView({
+      id: 'v-attack',
+      name: '攻击数据',
+      detailPropViews: [
+        { id: 'attack-data-scene', name: '金字塔场景详情', kind: 'sandbox', file: 'attack-data-scene-v3.jsx', dataFile: '' },
+      ],
+      detailLayouts: [
+        { id: 'attack-data-scene', name: '金字塔场景详情', contentViewId: 'doc', propViewId: 'attack-data-scene', sort: 'doc', filterKinds: [] },
+      ],
+      defaultDetailLayoutId: 'attack-data-scene',
+    })
+    const allPagesView = makeView({ id: 'v-all', name: '全部页面' })
+
+    const attackCtx = buildExternalDetailViewContext('/pages', attackView)
+    const allCtx = buildExternalDetailViewContext('/pages', allPagesView)
+    const builtin = defaultRecordLayout('doc')
+
+    // 1. Inherit ON inside 攻击数据 view -> automatically activates 金字塔场景详情
+    const inherited = resolveEffectiveRecordDetailViews({
+      recordLayouts: [builtin],
+      recordActiveLayout: builtin,
+      recordPropViews: [],
+      recordContentViews: [],
+      recordPropViewId: DEFAULT_RECORD_PROP_VIEW_ID,
+      recordContentViewId: 'doc',
+      inheritExternalView: true,
+      externalView: attackCtx,
+    })
+    assert.equal(inherited.activeLayout.id, 'attack-data-scene')
+    assert.equal(inherited.activeLayout.source, 'view')
+    assert.equal(inherited.propViewId, 'attack-data-scene')
+    assert.equal(inherited.propViews[0]?.ownerPath, '/views/pages::v-attack')
+
+    // 2. Inherit OFF inside 攻击数据 view -> uses record's own default layout
+    const decoupled = resolveEffectiveRecordDetailViews({
+      recordLayouts: [builtin],
+      recordActiveLayout: builtin,
+      recordPropViews: [],
+      recordContentViews: [],
+      recordPropViewId: DEFAULT_RECORD_PROP_VIEW_ID,
+      recordContentViewId: 'doc',
+      inheritExternalView: false,
+      externalView: attackCtx,
+    })
+    assert.equal(decoupled.activeLayout.id, DEFAULT_RECORD_LAYOUT_ID)
+    assert.equal(decoupled.propViewId, DEFAULT_RECORD_PROP_VIEW_ID)
+    assert.equal(decoupled.propViews.length, 0)
+
+    // 3. Same record opened in 全部页面 (no defaultDetailLayoutId) -> uses default table
+    const inAllPages = resolveEffectiveRecordDetailViews({
+      recordLayouts: [builtin],
+      recordActiveLayout: builtin,
+      recordPropViews: [],
+      recordContentViews: [],
+      recordPropViewId: DEFAULT_RECORD_PROP_VIEW_ID,
+      recordContentViewId: 'doc',
+      inheritExternalView: true,
+      externalView: allCtx,
+    })
+    assert.equal(inAllPages.activeLayout.id, DEFAULT_RECORD_LAYOUT_ID)
+    assert.equal(inAllPages.propViewId, DEFAULT_RECORD_PROP_VIEW_ID)
+  })
+
+  it('ViewSettingsMenu configures detail templates and respects canEditSavedView permissions', async () => {
+    const patches: Array<Partial<SavedView>> = []
+    const puts: string[] = []
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (init?.method === 'PUT') puts.push(url)
+      return new Response('{}', { status: 200 })
+    }) as typeof fetch
+
+    try {
+      const editableView = makeView({
+        viewRole: 'editor',
+        detailPropViews: [
+          { id: 'attack-data-scene', name: '金字塔场景详情', kind: 'sandbox', file: 'attack-data-scene-v3.jsx', dataFile: '' },
+        ],
+        detailLayouts: [
+          { id: 'attack-data-scene', name: '金字塔场景详情', contentViewId: 'doc', propViewId: 'attack-data-scene', sort: 'doc', filterKinds: [] },
+        ],
+        defaultDetailLayoutId: 'attack-data-scene',
+      })
+
+      const commonProps = {
+        tab: 'view' as const,
+        onTabChange: () => undefined,
+        sheet: false,
+        collectionPath: '/pages',
+        commitViewName: () => undefined,
+        mode: 'table' as const,
+        setMode: () => undefined,
+        extraViews: [],
+        extraRows: [],
+        patchActiveView: (p: Partial<SavedView>) => patches.push(p),
+        wrapCells: false,
+        setWrap: () => undefined,
+        truncateCells: true,
+        setTruncate: () => undefined,
+        showRowNumbers: false,
+        setRowNumbers: () => undefined,
+        showTree: false,
+        setTree: () => undefined,
+        pageSize: 20,
+        changePageSize: () => undefined,
+        renderVisibleColumnsFlyout: () => createElement('div'),
+        filterActive: false,
+        filterTree: emptyFilterGroup(),
+        filterFields: [],
+        filterValueOptions: () => [],
+        applyFilterTree: () => undefined,
+        sortCustom: false,
+        sorts: [],
+        sortFields: [],
+        applySorts: () => undefined,
+        grouping: false,
+        groupBy: '',
+        panelGroups: [],
+        groupFields: [],
+        setGroupKey: () => undefined,
+        setGroupSettings: () => undefined,
+        onClose: () => undefined,
+      }
+
+      const view = render(createElement(ViewSettingsMenu, { ...commonProps, activeView: editableView }))
+      const row = view.getByTestId('fsdb-vset-detail-row')
+      assert.ok(row.textContent?.includes('金字塔场景详情'))
+
+      // Open detail accordion and switch back to 默认视图
+      fireEvent.click(row.querySelector('button.fsdb-group-acc-btn')!)
+      fireEvent.click(view.getByTestId('fsdb-vset-detail-default'))
+      assert.deepEqual(patches[0], { defaultDetailLayoutId: undefined })
+
+      // Re-open and create a new prop template
+      fireEvent.click(row.querySelector('button.fsdb-group-acc-btn')!)
+      fireEvent.click(view.getByTestId('fsdb-vset-detail-create-prop'))
+      await waitFor(() => {
+        assert.equal(puts.length, 1)
+        assert.ok(puts[0]?.includes('/api/db/file/view-prop-'))
+        assert.ok(puts[0]?.includes('path=%2Fviews%2Fpages%3A%3Av-attack'))
+        assert.equal(patches.length, 2)
+        assert.equal(patches[1]?.detailLayouts?.length, 2)
+      })
+
+      // Viewer role cannot create or delete detail templates
+      cleanup()
+      const viewerView = makeView({ ...editableView, viewRole: 'viewer' })
+      const ro = render(createElement(ViewSettingsMenu, { ...commonProps, activeView: viewerView }))
+      fireEvent.click(ro.getByTestId('fsdb-vset-detail-row').querySelector('button.fsdb-group-acc-btn')!)
+      assert.equal(ro.queryByTestId('fsdb-vset-detail-create-prop'), null)
+      assert.equal(ro.queryByTestId('fsdb-vset-detail-delete-attack-data-scene'), null)
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+
+  it('syncRecordLayoutToExternalView clones record sandbox JSX into /views and sets external view default template', async () => {
+    const patches: Array<Partial<SavedView>> = []
+    const uploaded: Array<{ url: string; body: string }> = []
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (!init?.method || init.method === 'GET') {
+        return new Response('export default function App() { return <div>synced</div> }', { status: 200 })
+      }
+      if (init.method === 'PUT') {
+        uploaded.push({ url, body: String(init.body ?? '') })
+        return new Response('{}', { status: 200 })
+      }
+      return new Response('{}', { status: 200 })
+    }) as typeof fetch
+
+    try {
+      const extView = buildExternalDetailViewContext(
+        '/pages',
+        makeView({ id: 'v-attack', name: '攻击数据', viewRole: 'editor' }),
+        (patch) => patches.push(patch),
+      )!
+      const result = await syncRecordLayoutToExternalView({
+        collectionPath: '/pages',
+        record: { id: 'p-local', title: '测试攻击页' },
+        externalView: extView,
+        layout: {
+          id: 'my-scene',
+          name: '金字塔场景详情',
+          contentViewId: 'doc',
+          propViewId: 'prop-local-1',
+          sort: 'doc',
+          filterKinds: [],
+        },
+        propViewId: 'prop-local-1',
+        contentViewId: 'doc',
+        recordPropViews: [
+          {
+            id: 'prop-local-1',
+            name: '金字塔场景详情',
+            kind: 'sandbox',
+            file: 'prop-view-p-local-1.jsx',
+            dataFile: 'prop-view-data-p-local-1.json',
+          },
+        ],
+        recordContentViews: [],
+      })
+
+      assert.equal(result.layoutId, 'my-scene')
+      assert.equal(result.layoutName, '金字塔场景详情')
+      assert.equal(uploaded.length, 1)
+      assert.ok(uploaded[0]?.url.includes('path=%2Fviews%2Fpages%3A%3Av-attack'))
+      assert.ok(uploaded[0]?.body.includes('synced'))
+      assert.equal(patches.length, 1)
+      assert.equal(patches[0]?.defaultDetailLayoutId, 'my-scene')
+      assert.equal(patches[0]?.detailPropViews?.[0]?.id, 'prop-local-1')
+      assert.equal(patches[0]?.detailPropViews?.[0]?.dataFile, '')
+      assert.equal(patches[0]?.detailLayouts?.[0]?.id, 'my-scene')
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+})

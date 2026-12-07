@@ -1,3 +1,10 @@
+import {
+  DEFAULT_RECORD_LAYOUT_ID,
+  parseRecordLayouts,
+  parseRecordSandboxes,
+  type RecordLayoutView,
+  type RecordSandboxView,
+} from '@biu/type-file-system/record-views'
 import { normalizeAuthzScope, type AuthzRole, type AuthzShareScope } from './authz-labels.ts'
 import { isViewModeId, type ViewMode } from './fields.ts'
 import { normalizeColumnSummaries, type ColumnSummaryOp } from './column-summary.ts'
@@ -101,6 +108,14 @@ export type SavedView = {
   columnViews?: Record<string, ColumnViewConfig>
   /** 表级沙箱呈现视图列表。 */
   sandboxViews?: TableSandboxItem[]
+  /** 详情页模板：外部视图持有的内容沙箱视图列表（供本视图内打开的记录继承）。 */
+  detailViews?: RecordSandboxView[]
+  /** 详情页模板：外部视图持有的属性沙箱视图列表（供本视图内打开的记录继承）。 */
+  detailPropViews?: RecordSandboxView[]
+  /** 详情页模板：外部视图持有的详情布局列表。 */
+  detailLayouts?: RecordLayoutView[]
+  /** 详情页默认布局 ID（指向 detailLayouts 中某项；空表示使用默认视图）。 */
+  defaultDetailLayoutId?: string
   /** 最后修改时间（ms，仅用于展示/审计，不再用于客户端冲突丢弃）。 */
   updatedAt?: number
   /** 视图浮窗/Tab 的排列顺序，越小越靠前。 */
@@ -108,15 +123,40 @@ export type SavedView = {
 }
 
 /** 字段级增量更新载荷（可选字段支持传 null 显式清空）。 */
-export type SavedViewFieldPatch = Partial<Omit<SavedView, 'id' | 'freezeUntil' | 'groupConfig' | 'filterTree'>> & {
+export type SavedViewFieldPatch = Partial<
+  Omit<
+    SavedView,
+    'id' | 'freezeUntil' | 'groupConfig' | 'filterTree' | 'detailViews' | 'detailPropViews' | 'detailLayouts' | 'defaultDetailLayoutId'
+  >
+> & {
   id: string
   freezeUntil?: string | null
   groupConfig?: GroupConfig | null
   filterTree?: FilterGroup | null
+  detailViews?: RecordSandboxView[] | null
+  detailPropViews?: RecordSandboxView[] | null
+  detailLayouts?: RecordLayoutView[] | null
+  defaultDetailLayoutId?: string | null
   baseRevision?: number
   /** 仅建新视图时指定初始访问模式（不覆盖已有记录权限）。 */
   accessMode?: 'private' | 'members'
   memberDefaultRole?: 'viewer' | 'editor'
+}
+
+export function normalizeViewDetailSandboxes(value: unknown): RecordSandboxView[] | undefined {
+  const parsed = parseRecordSandboxes(value)
+  return parsed.length ? parsed : undefined
+}
+
+export function normalizeViewDetailLayouts(value: unknown): RecordLayoutView[] | undefined {
+  const parsed = parseRecordLayouts(value)
+  return parsed.length ? parsed : undefined
+}
+
+export function normalizeDefaultDetailLayoutId(value: unknown): string | undefined {
+  const id = typeof value === 'string' ? value.trim() : ''
+  if (!id || id === DEFAULT_RECORD_LAYOUT_ID) return undefined
+  return id
 }
 
 export const COL_WIDTH_MIN = 56
@@ -316,6 +356,10 @@ export function normalizeSavedView(view: SavedView): SavedView {
     columnSummaries: normalizeColumnSummaries(view.columnSummaries),
     columnViews: normalizeColumnViews(view.columnViews),
     sandboxViews: normalizeTableSandboxViews(view.sandboxViews),
+    detailViews: normalizeViewDetailSandboxes(view.detailViews),
+    detailPropViews: normalizeViewDetailSandboxes(view.detailPropViews),
+    detailLayouts: normalizeViewDetailLayouts(view.detailLayouts),
+    defaultDetailLayoutId: normalizeDefaultDetailLayoutId(view.defaultDetailLayoutId),
     updatedAt: Number(view.updatedAt) || 0,
     rank: Number.isFinite(Number(view.rank)) ? Math.round(Number(view.rank)) : undefined,
   }
@@ -373,7 +417,7 @@ export function normalizePageSize(value: unknown) {
 }
 
 export function viewStateKey(
-  view: Pick<SavedView, 'mode' | 'sortField' | 'sortDir' | 'sorts' | 'filters' | 'filterTree' | 'columns' | 'groupBy' | 'groupConfig' | 'tree' | 'wrap' | 'truncate' | 'rowNumbers' | 'freezeTitle' | 'freezeUntil' | 'query' | 'pageSize' | 'columnWidths' | 'columnSummaries' | 'columnViews' | 'sandboxViews'>,
+  view: Pick<SavedView, 'mode' | 'sortField' | 'sortDir' | 'sorts' | 'filters' | 'filterTree' | 'columns' | 'groupBy' | 'groupConfig' | 'tree' | 'wrap' | 'truncate' | 'rowNumbers' | 'freezeTitle' | 'freezeUntil' | 'query' | 'pageSize' | 'columnWidths' | 'columnSummaries' | 'columnViews' | 'sandboxViews' | 'detailViews' | 'detailPropViews' | 'detailLayouts' | 'defaultDetailLayoutId'>,
 ) {
   return JSON.stringify({
     mode: view.mode,
@@ -397,5 +441,9 @@ export function viewStateKey(
     columnSummaries: normalizeColumnSummaries(view.columnSummaries),
     columnViews: normalizeColumnViews(view.columnViews),
     sandboxViews: normalizeTableSandboxViews(view.sandboxViews),
+    detailViews: normalizeViewDetailSandboxes(view.detailViews),
+    detailPropViews: normalizeViewDetailSandboxes(view.detailPropViews),
+    detailLayouts: normalizeViewDetailLayouts(view.detailLayouts),
+    defaultDetailLayoutId: normalizeDefaultDetailLayoutId(view.defaultDetailLayoutId),
   })
 }

@@ -540,6 +540,8 @@ export function buildRecordStageNonRefProps(
     renderRecordActions: renderers.renderRecordActions,
     nested: s.nested,
     activeViewId: s.activeViewId,
+    activeView: s.activeView,
+    patchActiveView: s.viewCrud.patchActiveView,
     detailRow: s.detailRow,
     title,
     canDelete: s.canDelete,

@@ -3,6 +3,7 @@ import { apiFetch } from '@biu/biu-ui/api-client'
 import { createExternalStore } from '@biu/biu-ui/external-store'
 import { FSDB_CHANGE_EVENT, emitFsdbChange, parseFsdbChange } from '@biu/type-file-system'
 import {
+  parseRecordLayoutInherit,
   parseRecordLayouts,
   parseRecordSandboxes,
   type RecordLayoutView,
@@ -16,6 +17,8 @@ export type RecordViewCatalog = {
   views: RecordSandboxView[]
   propViews: RecordSandboxView[]
   layouts: RecordLayoutView[]
+  /** 是否继承外部视图的详情模板（默认 true；显式关闭时在 layouts_json 的 builtin-default 项落盘 false）。 */
+  inheritExternalView: boolean
   activeLayoutId: string
   contentViewId: string
   propViewId: string
@@ -25,6 +28,7 @@ const EMPTY: RecordViewCatalog = {
   views: [],
   propViews: [],
   layouts: [],
+  inheritExternalView: true,
   activeLayoutId: '',
   contentViewId: '',
   propViewId: '',
@@ -92,6 +96,13 @@ function withSelection(collectionPath: string, recordId: string, catalog: Record
   return { ...catalog, ...sel }
 }
 
+export function hasRecordViewCatalog(collectionPath: string, recordId: string): boolean {
+  const path = normalizeCollectionPath(collectionPath)
+  const id = String(recordId ?? '').trim()
+  if (!path || !id) return false
+  return store.has(recordViewCatalogKey(path, id))
+}
+
 export function getRecordViewCatalog(collectionPath: string, recordId: string): RecordViewCatalog {
   const path = normalizeCollectionPath(collectionPath)
   const id = String(recordId ?? '').trim()
@@ -113,6 +124,7 @@ export function patchRecordViewCatalog(
     views: patch.views ?? current.views,
     propViews: patch.propViews ?? current.propViews,
     layouts: patch.layouts ?? current.layouts,
+    inheritExternalView: patch.inheritExternalView ?? current.inheritExternalView,
     activeLayoutId: patch.activeLayoutId ?? current.activeLayoutId,
     contentViewId: patch.contentViewId ?? current.contentViewId,
     propViewId: patch.propViewId ?? current.propViewId,
@@ -152,6 +164,9 @@ export function hydrateRecordViewCatalog(
     views: take(record.views, parseRecordSandboxes(record.views), current.views),
     propViews: take(record.propViews, parseRecordSandboxes(record.propViews), current.propViews),
     layouts: take(record.layouts, parseRecordLayouts(record.layouts), current.layouts),
+    ...(record.layouts !== undefined && record.layouts !== null && record.layouts !== ''
+      ? { inheritExternalView: parseRecordLayoutInherit(record.layouts) }
+      : {}),
   })
 }
 

@@ -12,6 +12,7 @@ import {
   defaultRecordLayout,
   listedRecordLayouts as mergeListed,
   parseRecordLayoutDefaultName,
+  parseRecordLayoutInherit,
   parseRecordLayouts,
   uniqueViewName,
   type RecordLayoutView,
@@ -131,12 +132,17 @@ export function useActiveRecordLayout(collectionPath: string, recordId: string, 
     : ({ id: DEFAULT_RECORD_LAYOUT_ID, name: '', contentViewId: fallbackContent } as ReturnType<typeof getActiveRecordLayout>)
 }
 
+export function getRecordInheritExternalView(collectionPath: string, recordId: string): boolean {
+  return getRecordViewCatalog(collectionPath, recordId).inheritExternalView !== false
+}
+
 export async function loadRecordLayouts(collectionPath: string, recordId: string, seed?: unknown, fallbackContent = 'doc') {
   const id = String(recordId ?? '').trim()
   if (!id) return []
   hydrateDisplay()
   if (seed != null && seed !== '') {
     setRecordLayouts(collectionPath, id, parseRecordLayouts(seed, fallbackContent))
+    patchRecordViewCatalog(collectionPath, id, { inheritExternalView: parseRecordLayoutInherit(seed) })
     const name = parseRecordLayoutDefaultName(seed)
     if (name) persistDisplay(recordViewKey(collectionPath, id), DEFAULT_RECORD_LAYOUT_ID, { name })
   } else if (!getRecordLayouts(collectionPath, id).length) {
@@ -145,16 +151,34 @@ export async function loadRecordLayouts(collectionPath: string, recordId: string
   return getRecordLayouts(collectionPath, id)
 }
 
-export async function saveRecordLayouts(collectionPath: string, recordId: string, views: RecordLayoutView[]) {
+export async function saveRecordLayouts(
+  collectionPath: string,
+  recordId: string,
+  views: RecordLayoutView[],
+  opts?: { inheritExternalView?: boolean },
+) {
   const id = String(recordId ?? '').trim()
   const path = String(collectionPath ?? '').trim()
   if (!id || !path) return false
   const next = parseRecordLayouts(views)
+  const inheritExternalView =
+    opts?.inheritExternalView !== undefined
+      ? opts.inheritExternalView
+      : getRecordInheritExternalView(path, id)
   setRecordLayouts(path, id, next)
+  patchRecordViewCatalog(path, id, { inheritExternalView })
   const defaultName = String(display.get(displayKey(recordViewKey(path, id), DEFAULT_RECORD_LAYOUT_ID))?.name ?? '').trim()
+  const hasCustomName = Boolean(defaultName && defaultName !== defaultRecordLayout().name)
   const payload =
-    defaultName && defaultName !== defaultRecordLayout().name
-      ? [{ id: DEFAULT_RECORD_LAYOUT_ID, name: defaultName }, ...next]
+    hasCustomName || inheritExternalView === false
+      ? [
+          {
+            id: DEFAULT_RECORD_LAYOUT_ID,
+            ...(hasCustomName ? { name: defaultName } : {}),
+            ...(inheritExternalView === false ? { inheritExternalView: false } : {}),
+          },
+          ...next,
+        ]
       : next
   const res = await apiFetch('/api/db/update', {
     method: 'POST',
@@ -162,9 +186,22 @@ export async function saveRecordLayouts(collectionPath: string, recordId: string
     body: JSON.stringify({ path: `${path}/${id}`, content: { layouts: JSON.stringify(payload) } }),
   })
   if (!res.ok) return false
-  patchRecordViewCatalog(path, id, { layouts: next })
+  patchRecordViewCatalog(path, id, { layouts: next, inheritExternalView })
   emitViewCatalogChange(path, id)
   return true
+}
+
+export async function setRecordInheritExternalView(
+  collectionPath: string,
+  recordId: string,
+  inherit: boolean,
+) {
+  const path = String(collectionPath ?? '').trim()
+  const id = String(recordId ?? '').trim()
+  if (!path || !id) return false
+  patchRecordViewCatalog(path, id, { inheritExternalView: inherit })
+  bump()
+  return saveRecordLayouts(path, id, getRecordLayouts(path, id), { inheritExternalView: inherit })
 }
 
 function persistDisplay(key: string, layoutId: string, patch: Partial<RecordLayoutView>) {

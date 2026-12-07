@@ -3,8 +3,8 @@ import type { CollectionChrome, FsContentProps } from '@biu/type-file-system/ui'
 import type { DbRecord } from '@biu/type-file-system'
 import { HIDDEN_CONTENT_VIEW_ID } from '@biu/type-file-system/record-views'
 import { getDatabaseUi, recordContentFallback, useDatabaseUi, type DatabaseUiService } from './database-ui.ts'
-import { loadRecordLayouts, useActiveRecordLayout } from './record-layouts.ts'
-import { useRecordViewCatalog } from './record-view-catalog.ts'
+import { loadRecordLayouts } from './record-layouts.ts'
+import { useEffectiveRecordDetailViews } from './view-detail-template.tsx'
 
 const EDITOR_PLUGIN = 'core-editor'
 
@@ -33,9 +33,8 @@ export function useRecordContentBody(
   const path = String(collectionPath ?? '').trim()
   const id = String(record.id ?? '').trim()
   const fallback = ui ? String(ui.contentViews(path)[0]?.id ?? '').trim() || 'doc' : recordContentFallback(path)
-  const catalog = useRecordViewCatalog(path, id)
-  const layout = useActiveRecordLayout(path, id, fallback)
-  const contentViewId = catalog.contentViewId || layout.contentViewId
+  const effective = useEffectiveRecordDetailViews(path, record, fallback)
+  const contentViewId = effective.contentViewId
   const uiKey = useSyncExternalStore(
     (fn) => ui?.subscribe(fn) ?? (() => undefined),
     () =>

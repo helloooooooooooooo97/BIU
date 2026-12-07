@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
-import { loadRecordLayouts, useActiveRecordLayout } from '@biu/core-file-system/record-layouts'
-import { hydrateRecordViewCatalog, useRecordViewCatalog } from '@biu/core-file-system/record-view-catalog'
+import { loadRecordLayouts } from '@biu/core-file-system/record-layouts'
+import { hydrateRecordViewCatalog } from '@biu/core-file-system/record-view-catalog'
+import { useEffectiveRecordDetailViews } from '@biu/core-file-system/view-detail-template'
 import { recordContentFallback } from '@biu/core-file-system/database-ui'
 import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
 import { matchesHotkey } from '@biu/biu-ui/hotkeys'
@@ -186,9 +187,8 @@ function stampLiveEditor(
 export function RecordEditor(props: FsContentProps) {
   const collection = collectionOf(props.path)
   const fallback = recordContentFallback(collection)
-  const catalog = useRecordViewCatalog(collection, props.record.id)
-  const fsLayout = useActiveRecordLayout(collection, props.record.id, fallback)
-  const present = catalog.contentViewId || fsLayout.contentViewId || fallback
+  const effective = useEffectiveRecordDetailViews(collection, props.record, fallback)
+  const present = effective.contentViewId || fallback
   useEffect(() => {
     hydrateRecordViewCatalog(collection, props.record.id, {
       views: props.record.views,
@@ -200,7 +200,7 @@ export function RecordEditor(props: FsContentProps) {
   if (props.status === 'loading') return <RecordEditorLoading />
   if (props.status === 'failed') return <RecordEditorFailed onRetry={props.onRetry} />
   if (present === 'hidden') return null
-  if (catalog.views.some((item) => item.id === present)) {
+  if (effective.contentViews.some((item) => item.id === present)) {
     return <PageHostShell {...props} viewId={present} />
   }
   return <PageDocEditor {...props} present={present} />
