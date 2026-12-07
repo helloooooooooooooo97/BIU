@@ -19,6 +19,10 @@ import { buildListChromeLock } from './browser-chrome-locks.ts'
 import { ViewSettingsMenu } from './view-settings-menu.tsx'
 import {
   buildExternalDetailViewContext,
+  createViewDetailLayout,
+  createViewDetailSlotSandbox,
+  deleteViewDetailSlotSandbox,
+  patchViewDetailLayout,
   recordMatchesExternalView,
   resetDetailSessionOverrides,
   resolveEffectiveRecordDetailViews,
@@ -256,30 +260,109 @@ describe('view detail templates & per-record inheritance', () => {
       const view = render(createElement(ViewSettingsMenu, { ...commonProps, activeView: editableView }))
       const row = view.getByTestId('fsdb-vset-detail-row')
       assert.ok(row.textContent?.includes('金字塔场景详情'))
+      assert.ok(view.getByTestId('fsdb-vset-detail-slots'))
 
       // Open detail accordion and switch back to 默认视图
       fireEvent.click(row.querySelector('button.fsdb-group-acc-btn')!)
       fireEvent.click(view.getByTestId('fsdb-vset-detail-default'))
       assert.deepEqual(patches[0], { defaultDetailLayoutId: undefined })
 
-      // Re-open and create a new prop template
+      // Create a new combined detail template
       fireEvent.click(row.querySelector('button.fsdb-group-acc-btn')!)
+      fireEvent.click(view.getByTestId('fsdb-vset-detail-create-layout'))
+      assert.equal(patches.length, 2)
+      assert.equal(patches[1]?.detailLayouts?.length, 2)
+      assert.equal(patches[1]?.defaultDetailLayoutId, patches[1]?.detailLayouts?.[1]?.id)
+
+      // Configure BOTH prop sandbox and content sandbox/builtin on the active template
+      const propRow = view.getByTestId('fsdb-vset-detail-prop-row')
+      fireEvent.click(propRow.querySelector('button.fsdb-group-acc-btn')!)
       fireEvent.click(view.getByTestId('fsdb-vset-detail-create-prop'))
       await waitFor(() => {
         assert.equal(puts.length, 1)
         assert.ok(puts[0]?.includes('/api/db/file/view-prop-'))
         assert.ok(puts[0]?.includes('path=%2Fviews%2Fpages%3A%3Av-attack'))
-        assert.equal(patches.length, 2)
-        assert.equal(patches[1]?.detailLayouts?.length, 2)
+        assert.equal(patches.length, 3)
+        assert.equal(patches[2]?.detailPropViews?.length, 2)
+        // Keeps contentViewId intact when attaching a prop sandbox
+        assert.equal(patches[2]?.detailLayouts?.[0]?.contentViewId, 'doc')
       })
 
-      // Viewer role cannot create or delete detail templates
+      const contentRow = view.getByTestId('fsdb-vset-detail-content-row')
+      fireEvent.click(contentRow.querySelector('button.fsdb-group-acc-btn')!)
+      fireEvent.click(view.getByTestId('fsdb-vset-detail-create-content'))
+      await waitFor(() => {
+        assert.equal(puts.length, 2)
+        assert.ok(puts[1]?.includes('/api/db/file/view-content-'))
+        assert.equal(patches.length, 4)
+        assert.equal(patches[3]?.detailViews?.length, 1)
+        // Keeps propViewId intact when attaching a content sandbox
+        assert.equal(patches[3]?.detailLayouts?.[0]?.propViewId, 'attack-data-scene')
+      })
+
+      // Switch content slot to 隐藏 without overwriting propViewId
+      fireEvent.click(contentRow.querySelector('button.fsdb-group-acc-btn')!)
+      fireEvent.click(view.getByTestId('fsdb-vset-detail-content-hidden'))
+      assert.equal(patches.length, 5)
+      assert.equal(patches[4]?.detailLayouts?.[0]?.propViewId, 'attack-data-scene')
+      assert.equal(patches[4]?.detailLayouts?.[0]?.contentViewId, 'hidden')
+
+      // Viewer role cannot create or delete detail templates or slot sandboxes
       cleanup()
       const viewerView = makeView({ ...editableView, viewRole: 'viewer' })
       const ro = render(createElement(ViewSettingsMenu, { ...commonProps, activeView: viewerView }))
       fireEvent.click(ro.getByTestId('fsdb-vset-detail-row').querySelector('button.fsdb-group-acc-btn')!)
+      assert.equal(ro.queryByTestId('fsdb-vset-detail-create-layout'), null)
       assert.equal(ro.queryByTestId('fsdb-vset-detail-create-prop'), null)
+      assert.equal(ro.queryByTestId('fsdb-vset-detail-create-content'), null)
       assert.equal(ro.queryByTestId('fsdb-vset-detail-delete-attack-data-scene'), null)
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+
+  it('combined detail layout helpers allow independent prop + content sandboxes and safe deletion', async () => {
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = (async () => new Response('{}', { status: 200 })) as typeof fetch
+    try {
+      let current = makeView({ id: 'v-combo', name: '组合视图', viewRole: 'editor' })
+      const apply = (patch: Partial<SavedView>) => {
+        current = makeView({ ...current, ...patch })
+      }
+      const layout = createViewDetailLayout({ activeView: current, name: '复合模板', fallbackContent: 'doc', patchView: apply })
+      assert.equal(current.defaultDetailLayoutId, layout.id)
+      assert.equal(layout.propViewId, DEFAULT_RECORD_PROP_VIEW_ID)
+      assert.equal(layout.contentViewId, 'doc')
+
+      const propSb = await createViewDetailSlotSandbox({
+        collectionPath: '/pages',
+        activeView: current,
+        layoutId: layout.id,
+        kind: 'prop',
+        name: '属性看板',
+        patchView: apply,
+      })
+      const contentSb = await createViewDetailSlotSandbox({
+        collectionPath: '/pages',
+        activeView: current,
+        layoutId: layout.id,
+        kind: 'content',
+        name: '正文渲染',
+        patchView: apply,
+      })
+      assert.equal(current.detailLayouts?.[0]?.propViewId, propSb.id)
+      assert.equal(current.detailLayouts?.[0]?.contentViewId, contentSb.id)
+      assert.equal(current.detailPropViews?.length, 1)
+      assert.equal(current.detailViews?.length, 1)
+
+      patchViewDetailLayout(current, layout.id, { contentViewId: 'outline' }, apply)
+      assert.equal(current.detailLayouts?.[0]?.propViewId, propSb.id)
+      assert.equal(current.detailLayouts?.[0]?.contentViewId, 'outline')
+
+      deleteViewDetailSlotSandbox(current, 'prop', propSb.id, 'doc', apply)
+      assert.equal(current.detailPropViews, undefined)
+      assert.equal(current.detailLayouts?.[0]?.propViewId, DEFAULT_RECORD_PROP_VIEW_ID)
+      assert.equal(current.detailLayouts?.[0]?.contentViewId, 'outline')
     } finally {
       globalThis.fetch = originalFetch
     }

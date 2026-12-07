@@ -331,6 +331,131 @@ export function useEffectiveRecordDetailViews(
   })
 }
 
+export function createViewDetailLayout(opts: {
+  activeView: SavedView
+  name?: string
+  fallbackContent?: string
+  patchView: (patch: Partial<SavedView>) => void
+}): RecordLayoutView {
+  const existingLayouts = opts.activeView.detailLayouts ?? []
+  const id = createRecordViewId()
+  const baseName = opts.name?.trim() || '详情模板'
+  const name = uniqueViewName(baseName, existingLayouts.map((item) => item.name))
+  const fallbackContent = opts.fallbackContent ?? 'doc'
+  const layout: RecordLayoutView = {
+    id,
+    name,
+    contentViewId: fallbackContent,
+    propViewId: DEFAULT_RECORD_PROP_VIEW_ID,
+    sort: fallbackContent === 'chat' ? 'time-asc' : 'doc',
+    filterKinds: [],
+  }
+  opts.patchView({
+    detailLayouts: [...existingLayouts, layout],
+    defaultDetailLayoutId: layout.id,
+  })
+  return layout
+}
+
+export function patchViewDetailLayout(
+  activeView: SavedView,
+  layoutId: string,
+  patch: { propViewId?: string; contentViewId?: string },
+  patchView: (patch: Partial<SavedView>) => void,
+) {
+  const layouts = activeView.detailLayouts ?? []
+  const target = layouts.find((item) => item.id === layoutId)
+  if (!target) return
+  const nextPropViewId = patch.propViewId ?? target.propViewId
+  const nextContentViewId = patch.contentViewId ?? target.contentViewId
+  if (nextPropViewId === target.propViewId && nextContentViewId === target.contentViewId) return
+  patchView({
+    detailLayouts: layouts.map((item) =>
+      item.id === layoutId
+        ? { ...item, propViewId: nextPropViewId, contentViewId: nextContentViewId }
+        : item,
+    ),
+  })
+}
+
+export async function createViewDetailSlotSandbox(opts: {
+  collectionPath: string
+  activeView: SavedView
+  layoutId: string
+  kind: 'prop' | 'content'
+  name?: string
+  patchView: (patch: Partial<SavedView>) => void
+}): Promise<RecordSandboxView> {
+  const ownerRecordId = viewOwnerRecordId(opts.collectionPath, opts.activeView.id)
+  if (!ownerRecordId) throw new Error('missing view id')
+  const existingLayouts = opts.activeView.detailLayouts ?? []
+  const targetLayout = existingLayouts.find((item) => item.id === opts.layoutId)
+  if (!targetLayout) throw new Error('missing detail layout')
+  const existingPropViews = opts.activeView.detailPropViews ?? []
+  const existingViews = opts.activeView.detailViews ?? []
+  const id = createRecordViewId()
+  const list = opts.kind === 'prop' ? existingPropViews : existingViews
+  const baseName = opts.name?.trim() || (opts.kind === 'prop' ? '自定义属性' : '自定义内容')
+  const name = uniqueViewName(baseName, list.map((item) => item.name))
+  const file = opts.kind === 'prop' ? `view-prop-${id}.jsx` : `view-content-${id}.jsx`
+  const source =
+    opts.kind === 'prop'
+      ? defaultPropSandboxSource(opts.activeView.name || name)
+      : defaultContentSandboxSource(opts.activeView.name || name)
+  await putRecordViewFile(VIEWS_COLLECTION_PATH, ownerRecordId, file, source, 'text/plain; charset=utf-8')
+  const sandbox: RecordSandboxView = {
+    id,
+    name,
+    kind: 'sandbox',
+    file,
+    dataFile: '',
+  }
+  const nextLayouts = existingLayouts.map((item) =>
+    item.id === opts.layoutId
+      ? {
+          ...item,
+          ...(opts.kind === 'prop' ? { propViewId: id } : { contentViewId: id }),
+        }
+      : item,
+  )
+  opts.patchView({
+    ...(opts.kind === 'prop'
+      ? { detailPropViews: [...existingPropViews, sandbox] }
+      : { detailViews: [...existingViews, sandbox] }),
+    detailLayouts: nextLayouts,
+  })
+  return sandbox
+}
+
+export function deleteViewDetailSlotSandbox(
+  activeView: SavedView,
+  kind: 'prop' | 'content',
+  sandboxId: string,
+  fallbackContent: string,
+  patchView: (patch: Partial<SavedView>) => void,
+) {
+  const layouts = activeView.detailLayouts ?? []
+  if (kind === 'prop') {
+    const nextPropViews = (activeView.detailPropViews ?? []).filter((item) => item.id !== sandboxId)
+    const nextLayouts = layouts.map((item) =>
+      item.propViewId === sandboxId ? { ...item, propViewId: DEFAULT_RECORD_PROP_VIEW_ID } : item,
+    )
+    patchView({
+      detailPropViews: nextPropViews.length ? nextPropViews : undefined,
+      detailLayouts: nextLayouts.length ? nextLayouts : undefined,
+    })
+    return
+  }
+  const nextViews = (activeView.detailViews ?? []).filter((item) => item.id !== sandboxId)
+  const nextLayouts = layouts.map((item) =>
+    item.contentViewId === sandboxId ? { ...item, contentViewId: fallbackContent } : item,
+  )
+  patchView({
+    detailViews: nextViews.length ? nextViews : undefined,
+    detailLayouts: nextLayouts.length ? nextLayouts : undefined,
+  })
+}
+
 export async function createViewDetailSandboxTemplate(opts: {
   collectionPath: string
   activeView: SavedView
