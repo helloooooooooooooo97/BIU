@@ -917,24 +917,29 @@ export function createBiuBlobCharacter(opts: {
 
   const leftArmPivot = new THREE.Group()
   leftArmPivot.position.set(-0.37, 0.34, 0.08)
-  const leftArm = new THREE.Mesh(g.arm, armMat)
-  leftArm.position.set(-0.04, -0.05, 0.06)
-  leftArm.rotation.set(0.4, 0, 0.65)
-  leftArm.castShadow = true
-  leftArmPivot.add(leftArm)
   squashGroup.add(leftArmPivot)
 
   const rightArmPivot = new THREE.Group()
   rightArmPivot.position.set(0.37, 0.34, 0.08)
-  const rightArm = new THREE.Mesh(g.arm, armMat)
-  rightArm.position.set(0.04, -0.05, 0.06)
-  rightArm.rotation.set(0.4, 0, -0.65)
-  rightArm.castShadow = true
-  rightArmPivot.add(rightArm)
   squashGroup.add(rightArmPivot)
 
+  // 仅经典 NPC（如敲锤施工小 Biu / 船长）挂小短臂；真实 Agent 3D 吉祥物保持纯净无肢体无尾巴轮廓，钓竿从隐形枢轴自然探出
+  if (!mascot) {
+    const leftArm = new THREE.Mesh(g.arm, armMat)
+    leftArm.position.set(-0.04, -0.05, 0.06)
+    leftArm.rotation.set(0.4, 0, 0.65)
+    leftArm.castShadow = true
+    leftArmPivot.add(leftArm)
+
+    const rightArm = new THREE.Mesh(g.arm, armMat)
+    rightArm.position.set(0.04, -0.05, 0.06)
+    rightArm.rotation.set(0.4, 0, -0.65)
+    rightArm.castShadow = true
+    rightArmPivot.add(rightArm)
+  }
+
   let creelMesh: THREE.Object3D | null = null
-  if (opts.withCreel) {
+  if (opts.withCreel && !mascot) {
     const creel = new THREE.Mesh(g.creel, opts.mats.wood)
     creel.position.set(0, 0.2, -0.38)
     creel.rotation.x = -0.18
