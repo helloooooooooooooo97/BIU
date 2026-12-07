@@ -12,7 +12,7 @@ import {
   deliverTenantEvent,
   rewriteLegacyAgentApi,
 } from './index.ts'
-import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-plugin-loader/data-dir'
+import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 
 async function freePort() {
   return await new Promise<number>((resolve, reject) => {

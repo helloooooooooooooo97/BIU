@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { dirname, extname, join, resolve } from 'node:path'
 import type { Plugin as EsbuildPlugin } from 'esbuild'
-import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
+import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { pathExists } from './plugin-manifest-io.ts'
 import { verifyWebPluginContract, type WebContractReport, type WebContractSource } from './web-verify.ts'
 

@@ -6,60 +6,34 @@
  * - 批量启停（群聊 / 成员视图 / Agent 视图）通过一次性写入对应 account / agent 独立开关完成。
  */
 
+import type {
+  ActivationResourceKind,
+  ActivationRule,
+  ActivationScopeKind,
+  ActivationTargetMode,
+  EffectiveAgentActivation,
+  EffectiveViewerActivation,
+  ResourceActivationBundle,
+  ResourceActivationRow,
+  ResourceActivationStorePort,
+} from '@biu/host-runtime/ports'
 import { unwrapSqliteHandle } from './sqlite-pool.ts'
+
+export type {
+  ActivationResourceKind,
+  ActivationRule,
+  ActivationScopeKind,
+  ActivationTargetMode,
+  EffectiveAgentActivation,
+  EffectiveViewerActivation,
+  ResourceActivationBundle,
+  ResourceActivationRow,
+  ResourceActivationStorePort,
+}
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
 
 const ensuredActivationDbs = new WeakSet<DatabaseSync>()
-
-export type ActivationResourceKind = 'plugin' | 'mcp' | 'skill'
-export type ActivationScopeKind = 'account' | 'agent'
-export type ActivationTargetMode = 'all' | 'selected' | 'manual'
-
-export interface ActivationRule {
-  enabled: boolean
-  targetMode: ActivationTargetMode
-  agentIds: string[]
-  updatedBy?: string
-  updatedAt?: number
-}
-
-export interface ResourceActivationRow {
-  workspaceId: string
-  resourceKind: ActivationResourceKind
-  resourceId: string
-  scopeKind: ActivationScopeKind
-  accountId: string
-  agentId: string
-  enabled: boolean
-  targetMode: ActivationTargetMode
-  agentIds: string[]
-  updatedBy: string
-  updatedAt: number
-}
-
-export interface ResourceActivationBundle {
-  personalRule: ActivationRule | null
-  agentRules: Map<string, boolean>
-}
-
-export interface EffectiveViewerActivation {
-  enabled: boolean
-  targetMode: ActivationTargetMode
-  agentIds: string[]
-  source: 'personal' | 'legacy' | 'agent-only' | 'off'
-  summary: string
-  personalRule: ActivationRule | null
-  agentOnIds: string[]
-  agentOffIds: string[]
-}
-
-export interface EffectiveAgentActivation {
-  active: boolean
-  autoInject: boolean
-  reason: 'agent-on' | 'agent-off' | 'all' | 'selected' | 'manual' | 'off'
-  sourceLabel: string
-}
 
 export function normalizeTargetMode(raw: unknown, kind: ActivationResourceKind): ActivationTargetMode {
   if (kind === 'plugin') return 'all'
@@ -230,7 +204,7 @@ export function resolveAgentActivation(
   }
 }
 
-export class ResourceActivationStore {
+export class ResourceActivationStore implements ResourceActivationStorePort {
   constructor(private readonly db: DatabaseSync) {}
 
   private ensureTable() {

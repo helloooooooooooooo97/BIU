@@ -1,6 +1,99 @@
 import type { Context } from 'cordis'
-import type { McpTenant } from './data-dir.ts'
-import type { ResourceActivationStore } from './activation.ts'
+import type { McpTenant } from './data-paths.ts'
+
+export type ActivationResourceKind = 'plugin' | 'mcp' | 'skill'
+export type ActivationScopeKind = 'account' | 'agent'
+export type ActivationTargetMode = 'all' | 'selected' | 'manual'
+
+export interface ActivationRule {
+  enabled: boolean
+  targetMode: ActivationTargetMode
+  agentIds: string[]
+  updatedBy?: string
+  updatedAt?: number
+}
+
+export interface ResourceActivationRow {
+  workspaceId: string
+  resourceKind: ActivationResourceKind
+  resourceId: string
+  scopeKind: ActivationScopeKind
+  accountId: string
+  agentId: string
+  enabled: boolean
+  targetMode: ActivationTargetMode
+  agentIds: string[]
+  updatedBy: string
+  updatedAt: number
+}
+
+export interface ResourceActivationBundle {
+  personalRule: ActivationRule | null
+  agentRules: Map<string, boolean>
+}
+
+export interface EffectiveViewerActivation {
+  enabled: boolean
+  targetMode: ActivationTargetMode
+  agentIds: string[]
+  source: 'personal' | 'legacy' | 'agent-only' | 'off'
+  summary: string
+  personalRule: ActivationRule | null
+  agentOnIds: string[]
+  agentOffIds: string[]
+}
+
+export interface EffectiveAgentActivation {
+  active: boolean
+  autoInject: boolean
+  reason: 'agent-on' | 'agent-off' | 'all' | 'selected' | 'manual' | 'off'
+  sourceLabel: string
+}
+
+export interface ResourceActivationStorePort {
+  setRule(input: {
+    workspaceId: string
+    resourceKind: ActivationResourceKind
+    resourceId: string
+    scopeKind: ActivationScopeKind
+    accountId?: string
+    agentId?: string
+    enabled: boolean
+    targetMode?: ActivationTargetMode
+    agentIds?: string[]
+    updatedBy?: string
+    now?: number
+  }): ResourceActivationRow
+  clearRule(input: {
+    workspaceId: string
+    resourceKind: ActivationResourceKind
+    resourceId: string
+    scopeKind: ActivationScopeKind
+    accountId?: string
+    agentId?: string
+  }): void
+  deleteResource(resourceKind: ActivationResourceKind, resourceId: string, workspaceId?: string): void
+  deleteResourceForWorkspace(workspaceId: string, resourceKind: ActivationResourceKind, resourceId: string): void
+  bundleFor(input: {
+    workspaceId: string
+    resourceKind: ActivationResourceKind
+    resourceId: string
+    accountId?: string
+    agentOwnerAccountId?: string
+  }): ResourceActivationBundle
+  bundlesForKind(input: {
+    workspaceId: string
+    resourceKind: ActivationResourceKind
+    accountId?: string
+    agentOwnerAccountId?: string
+  }): Map<string, ResourceActivationBundle>
+  hasAnyEnabledRule(workspaceId: string, resourceKind: ActivationResourceKind, resourceId: string): boolean
+  hasAnyEnabledRuleAcrossWorkspaces(
+    resourceKind: ActivationResourceKind,
+    resourceId: string,
+    exclude?: { workspaceId?: string; accountId?: string },
+  ): boolean
+}
 
 export type MaybePromise<T> = T | Promise<T>
 
@@ -48,7 +141,7 @@ export interface AccountStorePort {
   isRecordTakenByOtherWorkspace?(workspaceId: string, collection: string, recordId: string): boolean
   memberRole?(accountId: string, workspaceId: string): string | null
   canManageWorkspaceActivation?(accountId: string, workspaceId: string): boolean
-  activations?: ResourceActivationStore
+  activations?: ResourceActivationStorePort
 }
 
 export type AccountActorPort =
@@ -588,8 +681,6 @@ export interface ObservabilityPort {
   getDiagnostics(window?: '5m' | '15m' | '60m'): DiagnosticsSnapshot
   renderPrometheusMetrics(): Promise<string>
 }
-
-export { setSqliteObserver, getSqliteObserver, sharedSqlitePoolStats } from './sqlite-pool.ts'
 
 function safeGet<T>(ctx: Context, name: string): T | undefined {
   try {

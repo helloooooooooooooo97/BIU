@@ -436,7 +436,8 @@ test('observedFieldOptions aggregates select values sorted by frequency', () => 
 
 test('sharded TagStore.ensure backfills tag_attr_index without re-entrant nested transaction error', async () => {
   const { rm } = await import('node:fs/promises')
-  const { openWorkspaceBiuForBase, runWithRequestWorkspace } = await import('@biu/host-plugin-loader/data-dir')
+  const { openWorkspaceBiuForBase } = await import('@biu/host-storage/shards')
+  const { runWithRequestWorkspace } = await import('@biu/host-runtime/data-paths')
   const dir = await mkdtemp(join(tmpdir(), 'tag-shard-backfill-'))
   const basePath = join(dir, 'biu.sqlite')
   const wsId = 'ws_backfill_reentrancy_test'

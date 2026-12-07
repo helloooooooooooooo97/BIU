@@ -10,7 +10,7 @@ import type {
   SqlRow,
   SqlRunResult,
   SqlTx,
-} from './ports.ts'
+} from '@biu/host-runtime/ports'
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
 

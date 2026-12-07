@@ -1,5 +1,5 @@
 import { BoundedMap } from '@biu/biu-ui/cache'
-import type { DiagnosticsSnapshot } from '@biu/host-plugin-loader/ports'
+import type { DiagnosticsSnapshot } from '@biu/host-runtime/ports'
 import { round2 } from './metrics-registry.ts'
 
 const MAX_WORKSPACES = 500

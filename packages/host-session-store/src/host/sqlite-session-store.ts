@@ -3,18 +3,15 @@ import { mkdir } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import {
   WorkspaceShardLruCache,
-  configureSqlite,
-  currentRequestWorkspaceId,
   ensureWorkspaceEventsSeeded,
   ensureWorkspaceShardSeeded,
   isWorkspaceShardingEnabled,
-  migrateEvents,
-  openAndMigrateBiu,
-  quoteSqlitePath,
-  renameSessionsTableToAgents,
   workspaceEventsPathForBase,
   workspaceShardPathForBase,
-} from '@biu/host-plugin-loader/data-dir'
+} from '@biu/host-storage/shards'
+import { configureSqlite, quoteSqlitePath } from '@biu/host-storage/sqlite'
+import { currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
+import { migrateEvents, openAndMigrateBiu, renameSessionsTableToAgents } from '@biu/host-storage/migrate'
 import {
   SESSION_FORMAT_VERSION,
   type SessionEvent,

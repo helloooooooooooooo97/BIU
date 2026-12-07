@@ -6,12 +6,15 @@ import { assetNamesFromMarkdown, collectAssetNames } from '@biu/type-file-system
 import { collectBlockDataAssetNames, extractDocAssets, isEditorDoc } from '@biu/type-file-system/editor-doc'
 import { listCasAssetFiles, listDocAssetFiles } from './adopt-cas-assets.ts'
 import { isHashedAssetName } from './asset-cas.ts'
+import { parseFrontmatterBody } from './content-refs.ts'
 import { hasEditorContent } from './editor-content.ts'
 import { tableColumnNames, tableNames } from './biu-schema.ts'
-import type { BlobStorePort } from './ports.ts'
+import type { BlobStorePort } from '@biu/host-runtime/ports'
 import { openSqlite } from './sqlite-open.ts'
 import { unwrapSqliteHandle } from './sqlite-pool.ts'
 import { WORKSPACES_DIR_NAME } from './workspace-shards.ts'
+
+export { parseFrontmatterBody }
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
 
@@ -198,14 +201,6 @@ export const ASSET_GC_CANDIDATE_MS = 30 * 24 * 60 * 60 * 1000
 const ASSET_GC_FUSE_RATIO = 0.2
 const ASSET_GC_FUSE_MIN = 8
 export const ASSET_GC_INTERVAL_MS = 6 * 60 * 60 * 1000
-
-export function parseFrontmatterBody(text: string) {
-  const normalized = text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n')
-  if (!normalized.startsWith('---\n')) return normalized
-  const end = normalized.indexOf('\n---', 3)
-  if (end < 0) return normalized
-  return normalized.slice(end + 4).replace(/^[^\n]*\n?/, '').trim()
-}
 
 function addPrecise(live: Set<string>, markdown: string) {
   for (const name of assetNamesFromMarkdown(markdown)) live.add(name)

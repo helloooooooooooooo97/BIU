@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import type { Redis, RedisOptions } from 'ioredis'
 import { Service, type Context } from 'cordis'
-import { resolveHostProfile } from '@biu/host-plugin-loader'
-import { runWithAccount, runWithRequestWorkspace } from '@biu/host-plugin-loader/data-dir'
-import { getAgentsPort, type AgentDispatchPort } from '@biu/host-plugin-loader/ports'
+import { resolveHostProfile } from '@biu/host-runtime/runtime'
+import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
+import { getAgentsPort, type AgentDispatchPort } from '@biu/host-runtime/ports'
 import { RELEASE_LOCK_LUA, openRedisClient } from './redis-realtime.ts'
 
 const DEFAULT_DISPATCH_TIMEOUT_MS = 10 * 60 * 1000

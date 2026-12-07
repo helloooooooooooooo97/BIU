@@ -4,7 +4,7 @@ import type {
   CollectionSpec,
   DbRecord,
 } from '@biu/type-file-system'
-import { hostCtxBudget } from '@biu/host-plugin-loader/env'
+import { hostCtxBudget } from '@biu/host-runtime/env'
 import { recordBuiltinValues, normalizeSchemaValue } from '@biu/type-file-system'
 import {
   isSessionCompactPoint,
@@ -21,11 +21,7 @@ import { COMPACT_GUIDE, lastUsageBeforeCompact, retrieveHistory } from './sessio
 import { projectTrajectoryRows } from './trajectory-index.ts'
 import { GROK_COLORS, GROK_SHAPES, ensureSessionMascot, isSessionMascot, mascotFromSessionId } from './session-mascot.ts'
 import { currentSessionId } from './session-scope.ts'
-import {
-  currentAgentCallChain,
-  runWithAgentCallChain,
-  type AgentCallChain,
-} from '@biu/host-plugin-loader/data-dir'
+import { currentAgentCallChain, runWithAgentCallChain, type AgentCallChain } from '@biu/host-runtime/data-paths'
 
 const DEFAULT_AGENT_MAX_HOPS = 6
 const DEFAULT_AGENT_SEND_TIMEOUT_MS = 120_000

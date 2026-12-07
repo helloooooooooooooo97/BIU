@@ -1,12 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
-import {
-  WorkspaceShardLruCache,
-  isWorkspaceShardingEnabled,
-  openAndMigrateBiu,
-  openWorkspaceBiuForBase,
-} from '@biu/host-plugin-loader/data-dir'
+import { WorkspaceShardLruCache, isWorkspaceShardingEnabled, openWorkspaceBiuForBase } from '@biu/host-storage/shards'
+import { openAndMigrateBiu } from '@biu/host-storage/migrate'
 import type { CollectionInfo, CollectionSpec, DbRecord } from '@biu/type-file-system'
 import { normalizeSchemaValue, recordBuiltinValues } from '@biu/type-file-system'
 import { recordSandboxFileNames } from '@biu/type-file-system/record-views'

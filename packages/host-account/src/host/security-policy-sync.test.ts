@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { afterEach, test } from 'vitest'
 import { Context } from 'cordis'
 import * as realtimePlugin from '@biu/host-drivers-local/realtime'
-import { getRealtimePort } from '@biu/host-plugin-loader/ports'
+import { getRealtimePort } from '@biu/host-runtime/ports'
 import * as account from './index.ts'
 
 const dirs: string[] = []

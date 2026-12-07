@@ -5,7 +5,7 @@ import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promise
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from 'cordis'
-import { runWithAccount, runWithRequestWorkspace } from '@biu/host-plugin-loader/data-dir'
+import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import type { CatalogEntry } from '@biu/host-hub'
 import { PluginStoreService, defaultPluginDir, defaultStatePath } from './index.ts'
 import { hashInstalledPluginCode, storeFileCacheControl } from './store.ts'

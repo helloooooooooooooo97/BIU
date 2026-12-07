@@ -2,7 +2,7 @@ import { statSync } from 'node:fs'
 import { resolve, sep } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { openSqlite } from './sqlite-open.ts'
-import type { SqlMetricEvent } from './ports.ts'
+import type { SqlMetricEvent } from '@biu/host-runtime/ports'
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
 type StatementSync = ReturnType<DatabaseSync['prepare']>

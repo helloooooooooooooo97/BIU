@@ -81,12 +81,12 @@ test('abstraction boundary: HTTP route modules must not directly couple to SQLit
   )
 })
 
-test('abstraction boundary: no isOnlineRuntime or BIU_ONLINE references outside packages/host-plugin-loader/', () => {
+test('abstraction boundary: no isOnlineRuntime or BIU_ONLINE references outside packages/host-runtime/', () => {
   const onlineLeakRe = /\bisOnlineRuntime\b|\bBIU_ONLINE\b/
   const violations: string[] = []
 
   for (const pkg of readdirSync(PACKAGES_DIR)) {
-    if (pkg === 'host-plugin-loader') continue
+    if (pkg === 'host-runtime') continue
     for (const file of walkSourceFiles(join(PACKAGES_DIR, pkg, 'src'))) {
       const rel = toPosix(relative(REPO_ROOT, file))
       const text = readFileSync(file, 'utf8')
@@ -99,6 +99,6 @@ test('abstraction boundary: no isOnlineRuntime or BIU_ONLINE references outside 
   assert.deepEqual(
     violations,
     [],
-    `Packages outside host-plugin-loader must query getRuntimePolicy() instead of referencing isOnlineRuntime / BIU_ONLINE directly:\n${violations.join('\n')}`,
+    `Packages outside host-runtime must query getRuntimePolicy() instead of referencing isOnlineRuntime / BIU_ONLINE directly:\n${violations.join('\n')}`,
   )
 })

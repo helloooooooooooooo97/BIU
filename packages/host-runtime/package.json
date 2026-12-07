@@ -1,0 +1,21 @@
+{
+  "name": "@biu/host-runtime",
+  "license": "Apache-2.0",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Lean server runtime contracts: ports, runtime policy, env, data paths, tenant state, cloud folders",
+  "exports": {
+    ".": "./src/host/index.ts",
+    "./ports": "./src/host/ports.ts",
+    "./runtime": "./src/host/runtime.ts",
+    "./env": "./src/host/env.ts",
+    "./data-paths": "./src/host/data-paths.ts",
+    "./tenant-state": "./src/host/tenant-state.ts",
+    "./cloud-folders": "./src/host/cloud-folders.ts",
+    "./cordis-types": "./src/host/cordis-types.ts"
+  },
+  "peerDependencies": {
+    "cordis": "4.0.0-rc.8"
+  }
+}

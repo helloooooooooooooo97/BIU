@@ -27,7 +27,7 @@ import {
   type EditorDocPatch,
   type EditorNode,
 } from '@biu/type-file-system/editor-doc'
-import { replacePageBlockRefs } from './adopt-cas-assets.ts'
+import { replacePageBlockRefs } from './content-refs.ts'
 import { tableColumnNames, tableNames } from './biu-schema.ts'
 import { unwrapSqliteHandle } from './sqlite-pool.ts'
 

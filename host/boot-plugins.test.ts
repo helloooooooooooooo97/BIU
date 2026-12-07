@@ -2,10 +2,7 @@ import assert from 'node:assert/strict'
 import { resolve } from 'node:path'
 import { test } from 'vitest'
 import { Context } from 'cordis'
-import {
-  resolveWorkspacePackageSpecifier,
-  type CordisPluginEntry,
-} from '@biu/host-plugin-loader'
+import { resolveWorkspacePackageSpecifier, type CordisPluginEntry } from '@biu/host-plugin-loader'
 import { loadAndRegisterHostPlugins, resolveConfiguredHostEntries } from './boot-plugins.ts'
 
 const REPO_ROOT = resolve(import.meta.dirname, '..')

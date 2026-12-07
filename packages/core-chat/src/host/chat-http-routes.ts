@@ -1,8 +1,8 @@
 import type { Context } from 'cordis'
-import { CLOUD_VIRTUAL_ROOT, createCloudFolder, listCloudFolders } from '@biu/host-plugin-loader/cloud-folders'
-import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-plugin-loader/data-dir'
-import { getAccountPort, getAgentDispatchPort, getBlobPort } from '@biu/host-plugin-loader/ports'
-import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
+import { CLOUD_VIRTUAL_ROOT, createCloudFolder, listCloudFolders } from '@biu/host-runtime/cloud-folders'
+import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
+import { getAccountPort, getAgentDispatchPort, getBlobPort } from '@biu/host-runtime/ports'
+import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { estimateTokens, liftToolImages } from '@biu/host-sessions'
 import { persistDroppedFile, persistPastedImages, readArtifactFile, withPastedImagePicks } from '@biu/host-sessions/artifacts'
 import {

@@ -1,8 +1,8 @@
 import { Service, type Context } from 'cordis'
 import { posixShellArgv } from '@biu/host-subprocess'
-import { currentTenantScope } from '@biu/host-plugin-loader/data-dir'
-import { getObservabilityPort, type ObservabilityPort } from '@biu/host-plugin-loader/ports'
-import '@biu/host-plugin-loader/tenant-state'
+import { currentTenantScope } from '@biu/host-runtime/data-paths'
+import { getObservabilityPort, type ObservabilityPort } from '@biu/host-runtime/ports'
+import '@biu/host-runtime/tenant-state'
 
 export const DEFAULT_JOB_HISTORY_TTL_MS = 10 * 60_000
 export const DEFAULT_JOB_PRUNE_INTERVAL_MS = 60_000

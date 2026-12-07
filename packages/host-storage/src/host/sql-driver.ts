@@ -8,7 +8,7 @@ import type {
   SqlRow,
   SqlRunResult,
   SqlTx,
-} from './ports.ts'
+} from '@biu/host-runtime/ports'
 
 export { SqliteAsyncDriver, type SqliteAsyncDriverOptions } from './sqlite-async-driver.ts'
 export {

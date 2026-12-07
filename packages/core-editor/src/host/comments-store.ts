@@ -2,7 +2,8 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { allocateRecordId, isAssignableRecordId, recordBuiltinValues, type DbRecord } from '@biu/type-file-system'
-import { CREATE_EDITOR_V2_SQL, currentRequestWorkspaceId } from '@biu/host-plugin-loader/data-dir'
+import { CREATE_EDITOR_V2_SQL } from '@biu/host-storage/sqlite'
+import { currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
 type SQLInputValue = import('node:sqlite').SQLInputValue

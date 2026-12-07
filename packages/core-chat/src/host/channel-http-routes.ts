@@ -1,7 +1,7 @@
 import type { Context } from 'cordis'
 import type { LlmClient, LlmConfig, LlmMessage } from '@biu/host-llm'
-import { runWithAccount } from '@biu/host-plugin-loader/data-dir'
-import { getLlmPort } from '@biu/host-plugin-loader/ports'
+import { runWithAccount } from '@biu/host-runtime/data-paths'
+import { getLlmPort } from '@biu/host-runtime/ports'
 import type {
   ChannelAccessMode,
   ChannelAgentContextMode,

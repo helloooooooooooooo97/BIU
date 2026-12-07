@@ -1,4 +1,4 @@
-import { hostPluginDevDir, hostPluginDir, hostPluginVersionsDir } from '@biu/host-plugin-loader/env'
+import { hostPluginDevDir, hostPluginDir, hostPluginVersionsDir } from '@biu/host-runtime/env'
 import { existsSync, readFileSync, type Dirent } from 'node:fs'
 import { access, cp, lstat, mkdir, readdir, readFile, readlink, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'

@@ -5,29 +5,27 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
-  WorkspaceShardLruCache,
-  biuSqlitePath,
-  closeAllSharedBiuConnections,
   currentRequestWorkspaceId,
-  deleteWorkspaceShard,
-  eventsSqlitePath,
-  openAndMigrateBiu,
-  openAndMigrateEvents,
-  openWorkspaceBiu,
-  resetWorkspaceShardSeedCache,
   runWithAccount,
   runWithRequestWorkspace,
   runWithWorkspace,
-  safeWorkspaceDirName,
+} from '@biu/host-runtime/data-paths'
+import {
+  biuSqlitePath,
+  deleteWorkspaceShard,
+  eventsSqlitePath,
+  openWorkspaceBiu,
   scopedBiuSqlitePath,
   scopedEventsSqlitePath,
-  sharedWorkspaceShardCount,
   workspaceBiuSqlitePath,
   workspaceDataDir,
   workspaceEventsSqlitePath,
-  writeEditorContent,
-  readEditorContent,
 } from './data-dir.ts'
+import { WorkspaceShardLruCache, resetWorkspaceShardSeedCache, safeWorkspaceDirName } from './workspace-shards.ts'
+import { closeAllSharedBiuConnections, openAndMigrateBiu } from './biu-migrate.ts'
+import { openAndMigrateEvents } from './events-migrate.ts'
+import { sharedWorkspaceShardCount } from './sqlite-pool.ts'
+import { readEditorContent, writeEditorContent } from './editor-content.ts'
 import { CollabStore } from '../../../host-account/src/host/store.ts'
 import { ensureSqliteSessionStore } from '../../../host-session-store/src/host/sqlite-session-store.ts'
 import { TagStore } from '../../../core-file-system/src/host/tags-store.ts'

@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
-import { profilePath } from '@biu/host-plugin-loader/data-dir'
+import { profilePath } from '@biu/host-storage/data-dir'
 import { DEFAULT_PAGE_PREFS, parsePagePrefs, type BodyScale, type PagePrefs } from '../shared/page-prefs.ts'
 
 export { DEFAULT_PAGE_PREFS, parsePagePrefs, type BodyScale, type PagePrefs }

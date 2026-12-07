@@ -8,16 +8,10 @@ import {
   type ActivationResourceKind,
   type ActivationScopeKind,
   type ActivationTargetMode,
-} from '@biu/host-plugin-loader/activation'
-import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-plugin-loader/data-dir'
-import {
-  getDatabasePort,
-  getHttpPort,
-  getMcpPort,
-  getPluginStorePort,
-  getSkillsPort,
-} from '@biu/host-plugin-loader/ports'
-import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
+} from '@biu/host-storage/activation'
+import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
+import { getDatabasePort, getHttpPort, getMcpPort, getPluginStorePort, getSkillsPort } from '@biu/host-runtime/ports'
+import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import type { RouteContext } from '@biu/types/http'
 import type { AccountService } from './index.ts'
 import { CollabError } from './store.ts'

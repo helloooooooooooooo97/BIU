@@ -2,17 +2,15 @@ import { createHash, randomBytes } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import {
   WorkspaceShardLruCache,
-  currentAccountId,
-  currentRequestWorkspaceId,
   deleteWorkspaceShardForBase,
   openWorkspaceBiuForBase,
-  superAdminEmail,
-  superAdminPassword,
   workspaceShardExistsForBase,
-  wrapPreparedStmtCache,
-} from '@biu/host-plugin-loader/data-dir'
-import { ResourceActivationStore } from '@biu/host-plugin-loader/activation'
-import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
+} from '@biu/host-storage/shards'
+import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
+import { superAdminEmail, superAdminPassword } from '@biu/host-runtime/env'
+import { wrapPreparedStmtCache } from '@biu/host-storage/sqlite'
+import { ResourceActivationStore } from '@biu/host-storage/activation'
+import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { AuthorizationService, type ResourceRole, type WorkspaceRole } from './authorization.ts'
 import {
   agentShareRoleCeiling,

@@ -9,14 +9,9 @@ import {
   currentRequestWorkspaceId,
   runWithAccount,
   runWithRequestWorkspace,
-} from '@biu/host-plugin-loader/data-dir'
-import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
-import {
-  getAccountPort,
-  getObservabilityPort,
-  getRealtimePort,
-  type RealtimeBusPort,
-} from '@biu/host-plugin-loader/ports'
+} from '@biu/host-runtime/data-paths'
+import { getRuntimePolicy } from '@biu/host-runtime/runtime'
+import { getAccountPort, getObservabilityPort, getRealtimePort, type RealtimeBusPort } from '@biu/host-runtime/ports'
 import {
   GLOBAL_BROADCAST_EVENTS,
   WS_HEARTBEAT_INTERVAL_MS,

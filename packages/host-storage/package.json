@@ -1,0 +1,30 @@
+{
+  "name": "@biu/host-storage",
+  "license": "Apache-2.0",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Host persistence layer: SQLite/Postgres drivers, schema, migrations, workspace shards, CAS assets, GC, editor content",
+  "exports": {
+    ".": "./src/host/index.ts",
+    "./sqlite": "./src/host/sqlite.ts",
+    "./migrate": "./src/host/migrate.ts",
+    "./shards": "./src/host/workspace-shards.ts",
+    "./cas": "./src/host/cas.ts",
+    "./editor-content": "./src/host/editor-content.ts",
+    "./gc": "./src/host/gc-assets.ts",
+    "./sql-driver": "./src/host/sql-driver.ts",
+    "./activation": "./src/host/activation.ts",
+    "./pack-editor-assets": "./src/host/pack-editor-assets.ts",
+    "./data-dir": "./src/host/data-dir.ts"
+  },
+  "dependencies": {
+    "@biu/host-runtime": "0.1.0",
+    "@biu/type-file-system": "0.1.0",
+    "pg": "^8.23.1",
+    "piscina": "^5.4.0"
+  },
+  "peerDependencies": {
+    "cordis": "4.0.0-rc.8"
+  }
+}

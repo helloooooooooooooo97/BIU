@@ -1,91 +1,14 @@
 import { cpSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs'
-import { AsyncLocalStorage } from 'node:async_hooks'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
-export { BIU_SQLITE, EVENTS_SQLITE, adoptTwoSqlite } from './sqlite-two.ts'
-export {
-  contentAddressHash,
-  hashedAssetName,
-  hashedAssetRel,
-  isHashedAssetName,
-  writeContentAddressed,
-  readContentAddressed,
-  writeDocument,
-  readDocument,
-  AssetConflictError,
-  parseIfMatch,
-} from './asset-cas.ts'
-export { adoptCasAssets, listCasAssetFiles, listDocAssetFiles, rewriteAssetText, upsertAttachmentRow, replacePageBlockRefs, ensureRefTables } from './adopt-cas-assets.ts'
-export {
-  openSqlite,
-  configureSqlite,
-  quoteSqlitePath,
-  SQLITE_BUSY_TIMEOUT_MS,
-  SQLITE_WAL_AUTOCHECKPOINT,
-  SQLITE_CACHE_SIZE_KB,
-  SQLITE_MMAP_SIZE_BYTES,
-  getSchemaVersion,
-  setSchemaVersion,
-} from './sqlite-open.ts'
-export { wrapPreparedStmtCache, closeSharedSqliteConnectionsByPrefix, sharedWorkspaceShardCount } from './sqlite-pool.ts'
-export {
-  WORKSPACES_DIR_NAME,
-  isWorkspaceShardingEnabled,
-  maxOpenWorkspaceShards,
-  safeWorkspaceDirName,
-  workspaceDirForBase,
-  workspaceShardPathForBase,
-  workspaceEventsPathForBase,
-  workspaceShardExistsForBase,
-  WorkspaceShardLruCache,
-  ensureWorkspaceShardSeeded,
-  ensureWorkspaceEventsSeeded,
-  openWorkspaceBiuForBase,
-  deleteWorkspaceShardForBase,
-  resetWorkspaceShardSeedCache,
-} from './workspace-shards.ts'
-export {
-  ensureBiuAssetSchema,
-  ensureChannelsSchema,
-  ensureEditorBlockStorageSchema,
-  LATEST_BIU_SCHEMA,
-  createLatestSchema,
-  CREATE_CHANNELS_SQL,
-  CREATE_EDITOR_V2_SQL,
-} from './biu-schema.ts'
-export { migrateBiu, openAndMigrateBiu, renameSessionsTableToAgents, sharedBiuPoolStats, closeAllSharedBiuConnections } from './biu-migrate.ts'
-export { migrateEvents, openAndMigrateEvents, LATEST_EVENTS_SCHEMA } from './events-migrate.ts'
-export {
-  EditorContentConflictError,
-  writeEditorContent,
-  readEditorContent,
-  readEditorContentRecord,
-  readEditorDocRecord,
-  listEditorBlocks,
-  getEditorBlock,
-  deleteEditorContent,
-  patchEditorBlock,
-  mutateEditorBlock,
-  rebuildContentRefs,
-  replaceContentRefs,
-  type EditorContentRecord,
-  type EditorDocRecord,
-  type EditorBlockMutation,
-  type WriteEditorContentResult,
-} from './editor-content.ts'
-export {
-  liveAssetNames,
-  gcCasAssets,
-  gcCasAssetsAsync,
-  previewGcCasAssets,
-  previewGcCasAssetsAsync,
-  listGcCandidates,
-  ASSET_GC_GRACE_MS,
-  ASSET_GC_CANDIDATE_MS,
-  ASSET_GC_INTERVAL_MS,
-  workspaceFromSqlite,
-  type GcAssetsOptions,
-} from './gc-assets.ts'
-export { copyReferencedEditorAssets } from './pack-editor-assets.ts'
+import {
+  DATA_DIR_NAME,
+  LEGACY_DATA_DIR_NAME,
+  LEGACY_PAGE_ROOT,
+  PAGE_ASSETS,
+  PAGE_ROOT,
+  currentRequestWorkspaceId,
+  dataHome,
+} from '@biu/host-runtime/data-paths'
 import { adoptTwoSqlite } from './sqlite-two.ts'
 import { adoptCasAssets } from './adopt-cas-assets.ts'
 import { openAndMigrateBiu } from './biu-migrate.ts'
@@ -97,27 +20,6 @@ import {
   workspaceShardExistsForBase,
   workspaceShardPathForBase,
 } from './workspace-shards.ts'
-
-export const DATA_DIR_NAME = '.biu'
-export const LEGACY_DATA_DIR_NAME = '.cordis'
-export const LEGACY_PAGE_ROOT = '.page'
-export const PAGE_ROOT = `${DATA_DIR_NAME}/page`
-export const PAGE_DB = `${DATA_DIR_NAME}/biu.sqlite`
-
-/** Runtime mode is read lazily so tests and embedded hosts can set it before boot. */
-export const isOnlineRuntime = () => process.env.BIU_ONLINE === '1'
-export {
-  DEFAULT_SUPER_ADMIN_EMAIL,
-  DEFAULT_SUPER_ADMIN_PASSWORD,
-  isSuperAdminEmail,
-  loadBiuEnv,
-  superAdminEmail,
-  superAdminPassword,
-} from './env.ts'
-
-/** Leftover page-only folder; new files go under `.biu/assets`. */
-export const PAGE_ASSETS = `${DATA_DIR_NAME}/page/assets`
-export const ASSETS_ROOT = `${DATA_DIR_NAME}/assets`
 
 function mergeDir(src: string, dest: string) {
   mkdirSync(dest, { recursive: true })
@@ -270,145 +172,6 @@ export function migrateDataDir(parent: string): string {
   }
   if (initialized) rememberInitializedDataDir(parent, dest)
   return dest
-}
-
-export type WorkspaceScope = { id: string; root: string }
-
-const workspaceScope = new AsyncLocalStorage<WorkspaceScope>()
-
-export function currentWorkspace() {
-  return workspaceScope.getStore()
-}
-
-/** 当前请求或任务里的工区。调用方不用把 workspaceId 逐层传下去。 */
-export function runWithWorkspace<T>(scope: WorkspaceScope, fn: () => T): T {
-  return workspaceScope.run(scope, fn)
-}
-
-const accountScope = new AsyncLocalStorage<string>()
-const requestWorkspaceScope = new AsyncLocalStorage<string>()
-const pluginScope = new AsyncLocalStorage<string>()
-
-export type McpTenant = {
-  credentialId: string
-  accountId: string
-  workspaceId: string
-  role: string
-  allowedTools: string[]
-}
-
-export type ActorRoomContext = {
-  channelId: string
-  /** 群内默认禁止访问任何人的私人记录（personal），防止主人或他人通过群聊泄露私密数据。 */
-  denyPersonal: boolean
-  /** 群内是否存在外部协作者/访客成员。 */
-  hasExternalMember?: boolean
-  /** 群内所有人类成员的 accountId 列表；用于做群可见交集下界（RoomFloor）。 */
-  audienceAccountIds?: string[]
-}
-
-export type DelegatedActorContext = {
-  type: 'agent' | 'mcp'
-  actorId: string
-  delegatedBy: string
-  invokerId?: string
-  maxRole?: 'viewer' | 'commenter' | 'editor' | 'manager' | 'owner'
-  allowedCollections?: string[] | null
-  roomContext?: ActorRoomContext
-  runId?: string
-}
-
-const mcpTenantScope = new AsyncLocalStorage<McpTenant>()
-const actorContextScope = new AsyncLocalStorage<DelegatedActorContext>()
-const sessionIdScope = new AsyncLocalStorage<string>()
-
-export type AgentCallChain = {
-  /** 代理互发调用链（有序去重前的完整路径，用于检测 A→B→A 死循环与限制最大跳数）。 */
-  chain: readonly string[]
-}
-
-const agentCallChainScope = new AsyncLocalStorage<AgentCallChain>()
-
-export function currentAgentCallChain(): AgentCallChain | null {
-  return agentCallChainScope.getStore() ?? null
-}
-
-export function runWithAgentCallChain<T>(chain: AgentCallChain | null | undefined, fn: () => T): T {
-  if (!chain) return fn()
-  return agentCallChainScope.run(chain, fn)
-}
-
-export function currentSessionId(): string | undefined {
-  return sessionIdScope.getStore()
-}
-
-export function runWithSession<T>(sessionId: string, fn: () => T): T {
-  return sessionIdScope.run(sessionId, fn)
-}
-
-export function currentMcpTenant() {
-  return mcpTenantScope.getStore() ?? null
-}
-
-export function runWithMcpTenant<T>(tenant: McpTenant, fn: () => T): T {
-  return mcpTenantScope.run(tenant, fn)
-}
-
-export function currentActorContext(): DelegatedActorContext | null {
-  return actorContextScope.getStore() ?? null
-}
-
-export function runWithActorContext<T>(actor: DelegatedActorContext | null | undefined, fn: () => T): T {
-  if (!actor) return fn()
-  return actorContextScope.run(actor, fn)
-}
-
-export function currentAccountId() {
-  return accountScope.getStore() || ''
-}
-
-/** 这次请求绑定的空间。没有请求头时用当前账号的活动空间。 */
-export function currentRequestWorkspaceId() {
-  return requestWorkspaceScope.getStore() || ''
-}
-
-export interface TenantScope {
-  accountId: string
-  workspaceId: string
-  key: string
-}
-
-/** 统一当前请求/任务的租户隔离键，供各 host 有状态服务复用。 */
-export function currentTenantScope(): TenantScope {
-  const accountId = currentAccountId().trim()
-  const workspaceId = currentRequestWorkspaceId().trim()
-  return { accountId, workspaceId, key: `${accountId}\0${workspaceId}` }
-}
-
-/** Store 插件 apply/执行期间的包 ID，供 HTTP、WS 和工具注册边界捕获。 */
-export function currentPluginId() {
-  return pluginScope.getStore() || ''
-}
-
-export function runWithPlugin<T>(pluginId: string, fn: () => T): T {
-  if (!pluginId) return fn()
-  return pluginScope.run(pluginId, fn)
-}
-
-/** 这次 HTTP 请求是哪个登录账号。没有 token 时是空字符串。 */
-export function runWithAccount<T>(accountId: string, fn: () => T): T {
-  if (!accountId) return fn()
-  return accountScope.run(accountId, fn)
-}
-
-export function runWithRequestWorkspace<T>(workspaceId: string, fn: () => T): T {
-  if (!workspaceId) return fn()
-  return requestWorkspaceScope.run(workspaceId, fn)
-}
-
-/** Packaged Electron sets BIU_HOME to userData so replacing the .app does not wipe notes. */
-export function dataHome(): string {
-  return currentWorkspace()?.root || process.env.BIU_HOME || process.cwd()
 }
 
 export function dataDir(parent = dataHome()): string {

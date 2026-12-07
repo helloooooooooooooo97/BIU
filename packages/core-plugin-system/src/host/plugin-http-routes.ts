@@ -8,11 +8,7 @@ import {
   mergeVaryHeader,
   sendNotModified,
 } from '@biu/host-http'
-import {
-  currentAccountId,
-  currentRequestWorkspaceId,
-  runWithRequestWorkspace,
-} from '@biu/host-plugin-loader/data-dir'
+import { currentAccountId, currentRequestWorkspaceId, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { storeFileCacheControl } from './plugin-manifest-io.ts'
 import { rbacEnforced } from './plugin-store-types.ts'
 import type { PluginStoreService } from './store.ts'

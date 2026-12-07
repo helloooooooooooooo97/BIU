@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
-import { currentAccountId } from '@biu/host-plugin-loader/data-dir'
+import { currentAccountId } from '@biu/host-runtime/data-paths'
 import {
   collectionScanKey,
   normalizeStoredAccessMode,

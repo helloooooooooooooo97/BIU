@@ -11,9 +11,9 @@ import {
   runWithAgentCallChain,
   runWithRequestWorkspace,
   type AgentCallChain,
-} from '@biu/host-plugin-loader/data-dir'
-import { getAccountPort, getChatPort, getObservabilityPort, type ObservabilityPort } from '@biu/host-plugin-loader/ports'
-import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
+} from '@biu/host-runtime/data-paths'
+import { getAccountPort, getChatPort, getObservabilityPort, type ObservabilityPort } from '@biu/host-runtime/ports'
+import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import {
   continuationPrompt,
   decideGoalContinuation,

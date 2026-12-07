@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { Context, Service } from 'cordis'
-import type { BlobStorePort } from '@biu/host-plugin-loader/ports'
+import type { BlobStorePort } from '@biu/host-runtime/ports'
 import { DatabaseService } from './index.ts'
 
 class MockBlobDriver extends Service implements BlobStorePort {

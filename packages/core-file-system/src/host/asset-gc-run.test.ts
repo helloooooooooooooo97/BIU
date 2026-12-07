@@ -2,7 +2,7 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
-import type { BlobStorePort } from '@biu/host-plugin-loader/ports'
+import type { BlobStorePort } from '@biu/host-runtime/ports'
 import {
   assetNoticeFiles,
   purgeLegacyAssetGcNotices,

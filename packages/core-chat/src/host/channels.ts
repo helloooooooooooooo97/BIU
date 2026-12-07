@@ -4,9 +4,9 @@ import { BoundedMap } from '@biu/biu-ui/cache'
 import type { CollectionSpec } from '@biu/type-file-system'
 import { allocateRecordId } from '@biu/type-file-system'
 import type { LlmConfig } from '@biu/host-llm'
-import { runWithAccount, runWithRequestWorkspace } from '@biu/host-plugin-loader/data-dir'
-import { getNoticesPort } from '@biu/host-plugin-loader/ports'
-import type { TenantRevokedEvent } from '@biu/host-plugin-loader/tenant-state'
+import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
+import { getNoticesPort } from '@biu/host-runtime/ports'
+import type { TenantRevokedEvent } from '@biu/host-runtime/tenant-state'
 import {
   buildDefaultChannelName,
   normalizeChannelKind,

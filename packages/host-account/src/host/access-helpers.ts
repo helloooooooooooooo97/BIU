@@ -1,5 +1,5 @@
 import type { Context } from 'cordis'
-import { getDatabasePort } from '@biu/host-plugin-loader/ports'
+import { getDatabasePort } from '@biu/host-runtime/ports'
 
 export function roleLabelZh(role: string): string {
   return role === 'manager'

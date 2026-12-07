@@ -131,7 +131,7 @@ describe('SessionsService incremental deriveMessages, appendBatch, getEventsAfte
     clearToolImageCache()
     let getCasCalls = 0
     const casName = `${'b'.repeat(64)}.png`
-    const blob: import('@biu/host-plugin-loader/ports').BlobStorePort = {
+    const blob: import('@biu/host-runtime/ports').BlobStorePort = {
       driver: 'test-blob',
       async put() {
         return { key: '', size: 0 }

@@ -2,10 +2,9 @@ import { createReadStream } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { BoundedMap } from '@biu/biu-ui/cache'
+import { assetsRootPath } from '@biu/host-storage/data-dir'
 import {
-  assetsRootPath,
   contentAddressHash,
-  dataHome,
   hashedAssetRel,
   isHashedAssetName,
   parseIfMatch,
@@ -14,12 +13,13 @@ import {
   writeContentAddressed,
   writeDocument,
   AssetConflictError,
-} from '@biu/host-plugin-loader/data-dir'
-import type { BlobStorePort } from '@biu/host-plugin-loader/ports'
+} from '@biu/host-storage/cas'
+import { dataHome } from '@biu/host-runtime/data-paths'
+import type { BlobStorePort } from '@biu/host-runtime/ports'
 import { collectAssetNames, isAssetFileName } from '../asset-refs.ts'
 
 export { collectAssetNames, isAssetFileName, assetNamesFromMarkdown, assetNamesFromHtml } from '../asset-refs.ts'
-export { isHashedAssetName, AssetConflictError, parseIfMatch } from '@biu/host-plugin-loader/data-dir'
+export { isHashedAssetName, AssetConflictError, parseIfMatch } from '@biu/host-storage/cas'
 
 export const FILE_SYSTEM_ASSET_PREFIX = '/api/db/file/'
 

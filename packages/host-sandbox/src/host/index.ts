@@ -4,9 +4,9 @@ import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { Service, type Context } from 'cordis'
 import type { SpawnRequest } from '@biu/host-subprocess'
-import { dataHome } from '@biu/host-plugin-loader/data-dir'
-import { resolveExecutionRoot } from '@biu/host-plugin-loader/cloud-folders'
-import { assertSandboxDriverAllowed, getRuntimePolicy, type SandboxDriverKind } from '@biu/host-plugin-loader/runtime'
+import { dataHome } from '@biu/host-runtime/data-paths'
+import { resolveExecutionRoot } from '@biu/host-runtime/cloud-folders'
+import { assertSandboxDriverAllowed, getRuntimePolicy, type SandboxDriverKind } from '@biu/host-runtime/runtime'
 
 export type SandboxDriver = SandboxDriverKind
 

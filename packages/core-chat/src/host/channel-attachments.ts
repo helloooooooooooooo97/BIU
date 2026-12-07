@@ -1,7 +1,8 @@
 import { access, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { basename, extname, join } from 'node:path'
 import type { LlmContentPart } from '@biu/host-llm'
-import { dataHome, dataPath } from '@biu/host-plugin-loader/data-dir'
+import { dataHome } from '@biu/host-runtime/data-paths'
+import { dataPath } from '@biu/host-storage/data-dir'
 import { allocateRecordId } from '@biu/type-file-system'
 import type { ChannelAttachment } from '../shared/channel-types.ts'
 import {

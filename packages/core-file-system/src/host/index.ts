@@ -1,13 +1,8 @@
 import { BoundedMap } from '@biu/biu-ui/cache'
-import {
-  biuSqlitePath,
-  dataHome,
-  dataPath,
-  currentAccountId,
-  readEditorContent,
-  replaceContentRefs as replaceContentRefsInDb,
-  ASSET_GC_INTERVAL_MS,
-} from '@biu/host-plugin-loader/data-dir'
+import { biuSqlitePath, dataPath } from '@biu/host-storage/data-dir'
+import { dataHome, currentAccountId } from '@biu/host-runtime/data-paths'
+import { readEditorContent, replaceContentRefs as replaceContentRefsInDb } from '@biu/host-storage/editor-content'
+import { ASSET_GC_INTERVAL_MS } from '@biu/host-storage/gc'
 import {
   getAccountPort,
   getAgentsPort,
@@ -17,8 +12,8 @@ import {
   getRealtimePort,
   getSessionsPort,
   type ObservabilityPort,
-} from '@biu/host-plugin-loader/ports'
-import { getRuntimePolicy, resolveScopedWorkspaceId } from '@biu/host-plugin-loader/runtime'
+} from '@biu/host-runtime/ports'
+import { getRuntimePolicy, resolveScopedWorkspaceId } from '@biu/host-runtime/runtime'
 import { getAccountService } from '@biu/host-account'
 import { type Action as PermissionAction, type AuthorizationService } from '@biu/host-account/authorization'
 import { retainArchivedSchemaValue } from '../shared/tag-value-compat.ts'

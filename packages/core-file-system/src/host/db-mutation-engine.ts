@@ -1,10 +1,6 @@
-import {
-  currentAccountId,
-  currentRequestWorkspaceId,
-  deleteEditorContent,
-  readEditorDocRecord,
-} from '@biu/host-plugin-loader/data-dir'
-import { getRuntimePolicy, resolveScopedWorkspaceId } from '@biu/host-plugin-loader/runtime'
+import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
+import { deleteEditorContent, readEditorDocRecord } from '@biu/host-storage/editor-content'
+import { getRuntimePolicy, resolveScopedWorkspaceId } from '@biu/host-runtime/runtime'
 import type { AccountService } from '@biu/host-account'
 import type { Action as PermissionAction, AuthorizationService } from '@biu/host-account/authorization'
 import type { Context } from 'cordis'

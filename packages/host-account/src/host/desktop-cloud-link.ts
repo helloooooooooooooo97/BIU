@@ -1,5 +1,5 @@
 import type { Context } from 'cordis'
-import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
+import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import type { RouteContext } from '@biu/types/http'
 import { DesktopCloudBridgeService } from './cloud-bridge-service.ts'
 import { CollabError } from './store.ts'

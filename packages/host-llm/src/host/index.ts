@@ -1,7 +1,7 @@
 import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
 import { Service, type Context } from 'cordis'
-import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
+import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { createAnthropic } from '@ai-sdk/anthropic'
 import { createDeepSeek } from '@ai-sdk/deepseek'
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible'

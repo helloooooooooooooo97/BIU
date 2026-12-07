@@ -1,7 +1,7 @@
 import type { CollectionSpec, DbRecord } from '@biu/type-file-system'
 import { recordBuiltinValues } from '@biu/type-file-system'
 import { parsePageBlockRecordId } from '@biu/core-editor/host'
-import { patchEditorBlock } from '@biu/host-plugin-loader/data-dir'
+import { patchEditorBlock } from '@biu/host-storage/editor-content'
 import type { PagesStore } from './store.ts'
 import { PageBlocksIndex } from './page-blocks-index.ts'
 

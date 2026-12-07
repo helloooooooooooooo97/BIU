@@ -5,12 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'vitest'
 import { Context, Service } from 'cordis'
-import {
-  DATA_DIR_NAME,
-  openAndMigrateBiu,
-  runWithAccount,
-  runWithRequestWorkspace,
-} from '@biu/host-plugin-loader/data-dir'
+import { DATA_DIR_NAME, runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
+import { openAndMigrateBiu } from '@biu/host-storage/migrate'
 import { fetchGitHubPluginZip } from './github-registry.ts'
 import { withPluginPackLock } from './plugin-create.ts'
 import { PluginStoreService } from './store.ts'

@@ -1,6 +1,6 @@
 import { performance } from 'node:perf_hooks'
 import { BoundedMap } from '@biu/biu-ui/cache'
-import type { DiagnosticsSnapshot, SqlMetricEvent } from '@biu/host-plugin-loader/ports'
+import type { DiagnosticsSnapshot, SqlMetricEvent } from '@biu/host-runtime/ports'
 import { RingBuffer, computePercentile, round2 } from './metrics-registry.ts'
 
 const FINGERPRINT_CACHE_MAX = 2048

@@ -1,5 +1,5 @@
 import type { Context } from 'cordis'
-import { currentTenantScope, type TenantScope } from './data-dir.ts'
+import { currentTenantScope, type TenantScope } from './data-paths.ts'
 
 export interface TenantRevokedEvent {
   accountId: string

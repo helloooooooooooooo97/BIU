@@ -7,7 +7,13 @@ import { recordBuiltinValues } from '@biu/type-file-system'
 import { listPageBlockFences, pageBlockData, pageBlockRecordId, parsePageBlockRecordId, uniquifyPageBlockMarkdown, defaultPageBlockTitle } from '@biu/core-editor/host'
 import { assetNamesFromBlock, assetNamesFromHtml } from '@biu/type-file-system'
 import { collectBlockDataAssetNames, extractDocEditorBlocks } from '@biu/type-file-system/editor-doc'
-import { EditorContentConflictError, readEditorContent, readEditorDocRecord, replacePageBlockRefs, writeEditorContent } from '@biu/host-plugin-loader/data-dir'
+import {
+  EditorContentConflictError,
+  readEditorContent,
+  readEditorDocRecord,
+  writeEditorContent,
+} from '@biu/host-storage/editor-content'
+import { replacePageBlockRefs } from '@biu/host-storage/cas'
 import type { PagesStore, PageRow } from './store.ts'
 
 export const PAGE_BLOCK_HOT_WINDOW_MS = 5 * 60 * 1000

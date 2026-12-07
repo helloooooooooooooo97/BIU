@@ -1,6 +1,6 @@
 import { networkInterfaces } from 'node:os'
 import type { IncomingMessage } from 'node:http'
-import { hostPort, hostSharePort, hostShareProxyUi, hostSharePublicUrl } from '@biu/host-plugin-loader/env'
+import { hostPort, hostSharePort, hostShareProxyUi, hostSharePublicUrl } from '@biu/host-runtime/env'
 
 export function firstLanIPv4() {
   for (const addrs of Object.values(networkInterfaces())) {

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { findRepoRoot } from '@biu/host-plugin-loader'
-import { hostPluginRegistryUrl } from '@biu/host-plugin-loader/env'
+import { hostPluginRegistryUrl } from '@biu/host-runtime/env'
 import { buildZipArchiveAsync, parseZipArchiveAsync, type ZipEntry } from './zip.ts'
 import type { StoreManifestContributes } from './plugin-create.ts'
 

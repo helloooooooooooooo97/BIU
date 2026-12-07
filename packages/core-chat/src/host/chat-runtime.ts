@@ -1,6 +1,6 @@
 import type { Context } from 'cordis'
 import { probeLlmConnection, type LlmConfig } from '@biu/host-llm'
-import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
+import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { sliceTailTurns } from '@biu/host-sessions/window'
 import { runWithToolPolicy } from '@biu/host-tools'
 import type { SessionConfig, SessionEvent } from '@biu/type-session'

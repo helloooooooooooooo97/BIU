@@ -1,12 +1,14 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { contentAddressHash, hashedAssetName, hashedAssetRel, isHashedAssetName } from './asset-cas.ts'
-import { ensureBiuAssetSchema, tableColumnNames } from './biu-schema.ts'
+import { tableColumnNames } from './biu-schema.ts'
+import { ASSET_NAME_RE, UPSERT_ATTACHMENT_SQL, ensureRefTables, replacePageBlockRefs, upsertAttachmentRow } from './content-refs.ts'
 import { openSqlite } from './sqlite-open.ts'
 import { rebuildContentRefs } from './editor-content.ts'
 
+export { ensureRefTables, replacePageBlockRefs, upsertAttachmentRow }
+
 const HEX2 = /^[0-9a-f]{2}$/i
-const ASSET_NAME_RE = /^[\p{L}\p{N}._-]+$/u
 
 function isHex2(name: string) {
   return HEX2.test(name)
@@ -137,10 +139,6 @@ export function rewriteAssetText(text: string, map: Map<string, string>) {
   return out
 }
 
-export function ensureRefTables(db: import('node:sqlite').DatabaseSync) {
-  ensureBiuAssetSchema(db)
-}
-
 function hasTable(db: import('node:sqlite').DatabaseSync, name: string) {
   const row = db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`).get(name) as { name?: string } | undefined
   return Boolean(row?.name)
@@ -160,26 +158,6 @@ function mimeGuess(name: string) {
   if (ext === '.mp3') return 'audio/mpeg'
   if (ext === '.mp4') return 'video/mp4'
   return 'application/octet-stream'
-}
-
-const UPSERT_ATTACHMENT_SQL = `INSERT INTO attachments (name, etag, mime, bytes, kind, storage, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(name) DO UPDATE SET
-       etag = excluded.etag,
-       mime = excluded.mime,
-       bytes = excluded.bytes,
-       storage = excluded.storage,
-       kind = CASE WHEN attachments.kind = 'core' OR excluded.kind = 'core' THEN 'core' ELSE excluded.kind END`
-
-export function upsertAttachmentRow(
-  db: import('node:sqlite').DatabaseSync,
-  row: { name: string; etag: string; mime: string; bytes: number; kind?: string; storage?: string },
-  opts?: { skipEnsureSchema?: boolean },
-) {
-  if (!opts?.skipEnsureSchema) ensureRefTables(db)
-  const kind = row.kind === 'core' ? 'core' : 'asset'
-  const storage = row.storage === 'name' || row.storage === 'doc' ? 'name' : 'hash'
-  db.prepare(UPSERT_ATTACHMENT_SQL).run(row.name, row.etag, row.mime, row.bytes, kind, storage, Date.now())
 }
 
 function parseIndexAssets(raw: string): string[] {
@@ -217,33 +195,6 @@ function rebuildBlockRefsFromIndex(db: import('node:sqlite').DatabaseSync, opts?
   }
   const markCore = db.prepare(`UPDATE attachments SET kind = 'core' WHERE name = ?`)
   for (const name of core) markCore.run(name)
-}
-
-export function replacePageBlockRefs(
-  db: import('node:sqlite').DatabaseSync,
-  collection: string,
-  pageId: string,
-  blocks: Array<{ blockId: string; names: Iterable<string> }>,
-  opts?: { skipEnsureSchema?: boolean },
-) {
-  if (!opts?.skipEnsureSchema) ensureRefTables(db)
-  db.prepare(`DELETE FROM block_refs WHERE collection = ? AND record_id = ?`).run(collection, pageId)
-  const insert = db.prepare(
-    'INSERT INTO block_refs (collection, record_id, block_id, name, source) VALUES (?, ?, ?, ?, ?)',
-  )
-  const core = new Set<string>()
-  for (const block of blocks) {
-    for (const raw of block.names) {
-      const name = String(raw).replace(/^assets\//, '')
-      if (!ASSET_NAME_RE.test(name)) continue
-      insert.run(collection, pageId, block.blockId, name, `block:${block.blockId}:core`)
-      core.add(name)
-    }
-  }
-  if (core.size > 0) {
-    const markCore = db.prepare(`UPDATE attachments SET kind = 'core' WHERE name = ?`)
-    for (const name of core) markCore.run(name)
-  }
 }
 
 function ledgerFromDisk(biuDir: string) {

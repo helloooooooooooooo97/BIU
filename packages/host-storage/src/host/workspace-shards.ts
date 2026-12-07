@@ -10,7 +10,7 @@ export const WORKSPACES_DIR_NAME = 'workspaces'
 const DEFAULT_MAX_WORKSPACE_SHARDS = 512
 
 /**
- * 是否启用按空间拆库（云端 `BIU_ONLINE=1` 与本地 `BIU_ONLINE=0` 统一默认开启）。
+ * 是否启用按空间拆库（云端与本地模式统一默认开启）。
  * 设置 `BIU_WORKSPACE_SHARDING=0` 可回退到单库模式（便于对照基准测试或紧急回滚）。
  */
 export function isWorkspaceShardingEnabled(): boolean {

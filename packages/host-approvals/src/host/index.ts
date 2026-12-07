@@ -1,8 +1,8 @@
 import { Service, type Context } from 'cordis'
 import type { ToolRequest } from '@biu/host-tools'
-import { currentActorContext, currentTenantScope } from '@biu/host-plugin-loader/data-dir'
-import { getNoticesPort } from '@biu/host-plugin-loader/ports'
-import { TenantStateMap } from '@biu/host-plugin-loader/tenant-state'
+import { currentActorContext, currentTenantScope } from '@biu/host-runtime/data-paths'
+import { getNoticesPort } from '@biu/host-runtime/ports'
+import { TenantStateMap } from '@biu/host-runtime/tenant-state'
 
 const DEFAULT_HOLD_TIMEOUT_MS = 60_000
 

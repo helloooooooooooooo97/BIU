@@ -4,13 +4,9 @@ import { Context, Service } from 'cordis'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import {
-  closeAllSharedBiuConnections,
-  openAndMigrateBiu,
-  openWorkspaceBiuForBase,
-  runWithAccount,
-  runWithRequestWorkspace,
-} from '@biu/host-plugin-loader/data-dir'
+import { closeAllSharedBiuConnections, openAndMigrateBiu } from '@biu/host-storage/migrate'
+import { openWorkspaceBiuForBase } from '@biu/host-storage/shards'
+import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { CollabStore } from '@biu/host-account/store'
 import { workspaceMembersCollection } from '@biu/host-account/workspace-members-collection'
 import { REQUIRED_RECORD_FIELDS, type CollectionSpec, type DbRecord } from '@biu/type-file-system'

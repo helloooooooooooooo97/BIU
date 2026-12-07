@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, test } from 'vitest'
 import { Context } from 'cordis'
-import { getAccountPort, getCloudBridgePort } from '@biu/host-plugin-loader/ports'
+import { getAccountPort, getCloudBridgePort } from '@biu/host-runtime/ports'
 import * as account from './index.ts'
 import * as desktopCloudLink from './desktop-cloud-link.ts'
 

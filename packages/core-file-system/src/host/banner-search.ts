@@ -1,7 +1,7 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { BoundedMap } from '@biu/biu-ui/cache'
-import { dataHome } from '@biu/host-plugin-loader/data-dir'
+import { dataHome } from '@biu/host-runtime/data-paths'
 import { searchCuratedPhotoPresets, type BannerPreset } from '../banner-presets.ts'
 
 export type BannerSearchSource = 'unsplash' | 'wikimedia' | 'openverse' | 'curated'

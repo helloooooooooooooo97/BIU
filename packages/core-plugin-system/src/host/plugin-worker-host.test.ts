@@ -12,7 +12,7 @@ import {
   currentRequestWorkspaceId,
   runWithAccount,
   runWithRequestWorkspace,
-} from '@biu/host-plugin-loader/data-dir'
+} from '@biu/host-runtime/data-paths'
 import type { Method, RouteContext, RouteHandler } from '@biu/types/http'
 import {
   PluginStoreService,

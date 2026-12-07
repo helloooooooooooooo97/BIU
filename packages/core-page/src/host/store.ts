@@ -11,37 +11,26 @@ import type {
 } from '@biu/type-file-system'
 import { allocateRecordId, emptySchemaValue, isAssetFileName, isAssignableRecordId, normalizeSchemaValue } from '@biu/type-file-system'
 import { queryPagesGroupPage, queryPagesListPage, rowFromSql, type SqlPageRow } from './sql-query.ts'
+import { DATA_DIR_NAME, currentRequestWorkspaceId, dataHome, PAGE_DB, PAGE_ROOT } from '@biu/host-runtime/data-paths'
+import { WorkspaceShardLruCache, isWorkspaceShardingEnabled, openWorkspaceBiuForBase } from '@biu/host-storage/shards'
 import {
-  DATA_DIR_NAME,
-  WorkspaceShardLruCache,
   adoptCasAssets,
-  assetsRootPath,
   contentAddressHash,
-  currentRequestWorkspaceId,
-  dataHome,
-  isWorkspaceShardingEnabled,
-  migrateLegacyPageDir,
-  openAndMigrateBiu,
-  openWorkspaceBiuForBase,
-  PAGE_DB,
-  PAGE_ROOT,
   parseIfMatch,
   readDocument,
   writeDocument,
   AssetConflictError,
   upsertAttachmentRow,
-  writeEditorContent,
-  readEditorContent,
-  deleteEditorContent,
-  gcCasAssets,
-  ASSET_GC_GRACE_MS as SHARED_ASSET_GC_GRACE_MS,
-  workspaceFromSqlite,
-} from '@biu/host-plugin-loader/data-dir'
-import type { BlobStorePort } from '@biu/host-plugin-loader/ports'
+} from '@biu/host-storage/cas'
+import { assetsRootPath, migrateLegacyPageDir } from '@biu/host-storage/data-dir'
+import { openAndMigrateBiu } from '@biu/host-storage/migrate'
+import { writeEditorContent, readEditorContent, deleteEditorContent } from '@biu/host-storage/editor-content'
+import { gcCasAssets, ASSET_GC_GRACE_MS as SHARED_ASSET_GC_GRACE_MS, workspaceFromSqlite } from '@biu/host-storage/gc'
+import type { BlobStorePort } from '@biu/host-runtime/ports'
 import { splitMarkdown } from './markdown.ts'
 
-export { PAGE_ROOT, PAGE_DB, PAGE_ASSETS } from '@biu/host-plugin-loader/data-dir'
-export { AssetConflictError as PageAssetConflictError } from '@biu/host-plugin-loader/data-dir'
+export { PAGE_ROOT, PAGE_DB, PAGE_ASSETS } from '@biu/host-runtime/data-paths'
+export { AssetConflictError as PageAssetConflictError } from '@biu/host-storage/cas'
 export const ASSET_GC_GRACE_MS = SHARED_ASSET_GC_GRACE_MS
 
 const ID_RE = /^[A-Za-z0-9._-]+$/

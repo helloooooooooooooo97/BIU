@@ -1,4 +1,4 @@
-import { runWithAccount, runWithRequestWorkspace } from '@biu/host-plugin-loader/data-dir'
+import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { allocateRecordId } from '@biu/type-file-system'
 import {
   normalizeChannelKind,

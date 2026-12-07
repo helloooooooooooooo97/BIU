@@ -10,8 +10,8 @@ import {
   type S3Client,
 } from '@aws-sdk/client-s3'
 import { Context } from 'cordis'
-import { hashedAssetName, hashedAssetRel } from '@biu/host-plugin-loader'
-import { getBlobPort } from '@biu/host-plugin-loader/ports'
+import { hashedAssetName, hashedAssetRel } from '@biu/host-storage/cas'
+import { getBlobPort } from '@biu/host-runtime/ports'
 import * as s3Plugin from './s3-blob.ts'
 
 interface StoredObject {

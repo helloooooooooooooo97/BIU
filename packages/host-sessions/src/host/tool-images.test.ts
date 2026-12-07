@@ -190,7 +190,7 @@ test('liftToolImages unwraps db_action result.channelAttachment without duplicat
 test('liftToolImages reads session artifacts, CAS/named DB assets, and channel uploads via BlobStorePort when supplied', async () => {
   const baseDir = await mkdtemp(join(tmpdir(), 'biu-lift-blob-'))
   const casName = `${'a'.repeat(64)}.png`
-  const blob: import('@biu/host-plugin-loader/ports').BlobStorePort = {
+  const blob: import('@biu/host-runtime/ports').BlobStorePort = {
     driver: 'mock-blob',
     async put() {
       return { key: '', size: 0 }

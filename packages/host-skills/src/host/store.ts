@@ -4,8 +4,10 @@ import { copyFileSync, mkdirSync, readdirSync, readFileSync, realpathSync, renam
 import { access, copyFile, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, posix, resolve, sep } from 'node:path'
 import { tmpdir } from 'node:os'
-import { biuSqlitePath, dataHome, dataPath, openWorkspaceBiu, readEditorContent, writeEditorContent } from '@biu/host-plugin-loader/data-dir'
-import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
+import { biuSqlitePath, dataPath, openWorkspaceBiu } from '@biu/host-storage/data-dir'
+import { dataHome } from '@biu/host-runtime/data-paths'
+import { readEditorContent, writeEditorContent } from '@biu/host-storage/editor-content'
+import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 
 export type SkillRecord = {
   id: string

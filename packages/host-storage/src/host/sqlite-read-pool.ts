@@ -1,4 +1,5 @@
 import { availableParallelism } from 'node:os'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import Piscina from 'piscina'
 
@@ -22,7 +23,12 @@ export interface SqliteReadPoolStats {
   destroyed: boolean
 }
 
-const WORKER_FILENAME = fileURLToPath(new URL('./sqlite-read-worker.mjs', import.meta.url))
+function resolveWorkerFilename(): string {
+  if (typeof import.meta.dirname === 'string' && import.meta.dirname) {
+    return join(import.meta.dirname, 'sqlite-read-worker.mjs')
+  }
+  return fileURLToPath(new URL('./sqlite-read-worker.mjs', import.meta.url))
+}
 
 function defaultMaxThreads(): number {
   const envRaw = Number(process.env.BIU_SQLITE_READ_WORKERS)
@@ -43,7 +49,7 @@ export class SqliteReadPool {
     const maxThreads = Math.max(1, options.maxThreads ?? defaultMaxThreads())
     const minThreads = Math.max(0, Math.min(maxThreads, options.minThreads ?? 1))
     this.pool = new Piscina({
-      filename: WORKER_FILENAME,
+      filename: resolveWorkerFilename(),
       minThreads,
       maxThreads,
       idleTimeout: options.idleTimeout ?? 30_000,

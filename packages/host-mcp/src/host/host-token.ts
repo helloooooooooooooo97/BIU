@@ -1,7 +1,8 @@
 import { randomBytes, createHash, timingSafeEqual } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { dataHome, dataPath } from '@biu/host-plugin-loader/data-dir'
+import { dataHome } from '@biu/host-runtime/data-paths'
+import { dataPath } from '@biu/host-storage/data-dir'
 
 type McpHostConfig = {
   token: string
