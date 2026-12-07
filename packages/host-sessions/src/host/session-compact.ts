@@ -1,4 +1,4 @@
-import { isSessionCompactPoint, type SessionEvent } from '@biu/type-session'
+import { isSessionCompactPoint, type SessionEvent } from '@biu/types/session'
 
 export const COMPACT_GUIDE = [
   '【压缩目标】把代理中此前的必要上下文浓缩为一段结构化摘要，作为新前缀，之后不再重复发送旧历史。',

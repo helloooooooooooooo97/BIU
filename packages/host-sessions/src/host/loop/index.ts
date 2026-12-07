@@ -1,0 +1,812 @@
+import { getBlobPort, getChatPort, getObservabilityPort, type ObservabilityPort } from '@biu/host-runtime/ports'
+import { Service, type Context } from 'cordis'
+import { hostCtxBudget } from '@biu/host-runtime/env'
+import { currentAccountId, currentActorContext, runWithActorContext } from '@biu/host-runtime/data-paths'
+import type { AssistantReply, ChatOptions, LlmClient, LlmConfig, LlmMessage, LlmUsage } from '@biu/host-llm'
+import { classifyLlmError, messagesHaveImages, omitImageContent, omitRejectedImages } from '@biu/host-llm'
+import { runWithSession } from '../session-scope.ts'
+import { applyContextBudget } from '../index.ts'
+import { liftToolImages } from '../tool-images.ts'
+import { contextWindowTokens, mechanicalCompactText, shouldAutoCompact } from './auto-compact.ts'
+import { runWithToolPolicy, runWithToolProgress, type AgentToolMode } from '@biu/host-tools'
+
+/** 工具结果写入事件日志( tool/result )时统一上限字符数；超长裁剪，避免上下文被单次工具输出撑爆。 */
+export const MAX_TOOL_RESULT_CHARS = 16_000
+export const DEFAULT_MAX_AGENT_STEPS = 64
+const DEFAULT_TOOL_CONCURRENCY = 4
+
+type ReplyToolCall = AssistantReply['toolCalls'][number]
+type ToolOutcome = { name: string; ok: boolean; detail: string; cancelled: boolean }
+
+export interface AgentLoopPluginConfig {
+  /** 单步内可并行执行的只读工具上限（默认读 `BIU_TOOL_CONCURRENCY` 或 4，范围 1..32）。 */
+  toolConcurrency?: number
+  /** 上下文 token/字符裁剪预算（默认读 `BIU_CTX_BUDGET`）。 */
+  ctxBudget?: number
+  /** 单回合最大工具循环步数上限（默认读 `BIU_AGENT_MAX_STEPS` 或 64），防止失控工具死循环。 */
+  maxSteps?: number
+  /** 连续重复触发相同工具失败的熔断阈值（默认读 `BIU_AGENT_MAX_REPEAT_FAILURES` 或 5，设 0 关闭）。 */
+  maxRepeatFailures?: number
+}
+
+const DEFAULT_MAX_REPEAT_FAILURES = 5
+
+function resolveMaxRepeatFailures(override?: number): number {
+  if (override !== undefined) {
+    return Number.isInteger(override) && override >= 0 ? override : DEFAULT_MAX_REPEAT_FAILURES
+  }
+  const raw = process.env.BIU_AGENT_MAX_REPEAT_FAILURES
+  if (raw === undefined || raw === '') return DEFAULT_MAX_REPEAT_FAILURES
+  const n = Number(raw)
+  return Number.isInteger(n) && n >= 0 ? n : DEFAULT_MAX_REPEAT_FAILURES
+}
+
+function failureBatchSignature(
+  calls: readonly ReplyToolCall[],
+  outcomes: readonly ToolOutcome[],
+): string | null {
+  if (!outcomes.length || outcomes.some((item) => item.ok)) return null
+  return outcomes
+    .map((item, idx) => {
+      const args = calls[idx]?.arguments ?? ''
+      const errHead = item.detail.replace(/\s+/g, ' ').trim().slice(0, 160)
+      return `${item.name}|${args.slice(0, 200)}|${errHead}`
+    })
+    .join('\n')
+}
+
+function toolConcurrency(override?: number) {
+  const raw = override ?? Number(process.env.BIU_TOOL_CONCURRENCY ?? DEFAULT_TOOL_CONCURRENCY)
+  const configured = Number(raw)
+  return Number.isInteger(configured) && configured > 0 ? Math.min(configured, 32) : DEFAULT_TOOL_CONCURRENCY
+}
+
+function resolveMaxSteps(override?: number) {
+  const raw = override ?? Number(process.env.BIU_AGENT_MAX_STEPS ?? DEFAULT_MAX_AGENT_STEPS)
+  const configured = Number(raw)
+  return Number.isInteger(configured) && configured > 0 ? Math.min(configured, 1000) : DEFAULT_MAX_AGENT_STEPS
+}
+
+async function mapConcurrent<T, R>(items: readonly T[], limit: number, run: (item: T) => Promise<R>): Promise<R[]> {
+  if (!items.length) return []
+  const results = new Array<R>(items.length)
+  let cursor = 0
+  const worker = async () => {
+    while (cursor < items.length) {
+      const index = cursor++
+      results[index] = await run(items[index]!)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, () => worker()))
+  return results
+}
+
+export type { AgentTurn, ClaimedInput, PreStepReq, PostStepReq, AgentRunner } from '@biu/types/agent-loop'
+import type { AgentTurn, ClaimedInput, AgentRunner, PreStepReq, PostStepReq } from '@biu/types/agent-loop'
+
+export type AgentLoopFactory = (config: LlmConfig, sessionId: string, signal: AbortSignal) => AgentRunner
+
+export class AgentLoop implements AgentRunner {
+  constructor(
+    private ctx: Context,
+    private llm: LlmClient,
+    private sessionId: string,
+    private signal: AbortSignal,
+    private readonly options: AgentLoopPluginConfig = {},
+  ) {}
+
+  private resolveCtxBudget() {
+    if (typeof this.options.ctxBudget === 'number' && Number.isFinite(this.options.ctxBudget)) {
+      return this.options.ctxBudget
+    }
+    return hostCtxBudget()
+  }
+
+  async run(claimed: ClaimedInput[]): Promise<AgentTurn> {
+    let extras = [
+      ...new Set(claimed.flatMap((item) => item.extraTools ?? []).map((name) => name.trim()).filter(Boolean)),
+    ]
+    const effective = getChatPort(this.ctx)?.resolveEffective?.(this.sessionId)?.effective
+    const mode: AgentToolMode = (effective?.agentMode as AgentToolMode | undefined) ?? 'standard'
+    if (mode === 'minimal' && effective?.extraTools?.length) {
+      for (const name of effective.extraTools) {
+        if (!extras.includes(name)) extras.push(name)
+      }
+    }
+    // 极简是底座；Slash 增量放开。文件模式只开放 db_*。商店插件跟标准模式一起可见。
+    if (mode === 'minimal') {
+      extras = extras.filter((name) => this.ctx.tools.originOf(name) !== 'store')
+    }
+    if (mode === 'file') extras = []
+    return runWithSession(this.sessionId, () =>
+      runWithToolPolicy({ mode, extras }, () => this.runInSession(claimed)),
+    )
+  }
+
+  private throwIfAborted() {
+    if (this.signal.aborted) throw new Error('cancelled')
+  }
+
+  private async recoverLlmChat(
+    session: AgentLoop['ctx']['sessions'],
+    messages: LlmMessage[],
+    error: unknown,
+    chatOptions: ChatOptions,
+  ): Promise<{ kind: 'cancel' } | { kind: 'fail'; detail: string } | { kind: 'ok'; reply: AssistantReply }> {
+    const kind = classifyLlmError(error)
+    if (this.signal.aborted || kind === 'cancel') return { kind: 'cancel' }
+    let next = messages
+    if (kind === 'images') {
+      const omitted = omitRejectedImages(messages, error)
+      await session.quarantineLlmImages(this.sessionId, omitted.seqs)
+      if (!messagesHaveImages(messages)) return { kind: 'fail', detail: String(error) }
+      next = omitted.next
+    } else if (kind === 'orphan-tools') {
+      // Mid-turn recovery: repair orphan tool calls without synthetically closing the currently open turn/step.
+      const healed = await session.healOpenLog(this.sessionId, { closeOpenTurn: false })
+      if (!healed) return { kind: 'fail', detail: String(error) }
+      const lifted = await liftToolImages(session.deriveMessages(this.sessionId), this.sessionId, {
+        blob: getBlobPort(this.ctx),
+      })
+      const budget = this.resolveCtxBudget()
+      next = budget > 0 ? applyContextBudget(lifted, budget) : lifted
+    } else {
+      return { kind: 'fail', detail: String(error) }
+    }
+    try {
+      const reply = await this.llm.chat(next, this.ctx.tools.schemas(), this.signal, chatOptions)
+      return { kind: 'ok', reply }
+    } catch (retry) {
+      if (this.signal.aborted || classifyLlmError(retry) === 'cancel') return { kind: 'cancel' }
+      return { kind: 'fail', detail: String(retry) }
+    }
+  }
+
+  /** 落 assistant/message 前走 agent/post-step。钩子只能往 text 上追加。 */
+  private async applyPostStep(
+    turn: number,
+    step: number,
+    text: string,
+    inputTokens: number | undefined,
+    toolCalls: PostStepReq['toolCalls'],
+  ): Promise<string> {
+    const config = (await this.ctx.sessions.get(this.sessionId))?.config
+    const chat = getChatPort(this.ctx)
+    const req: PostStepReq = {
+      sessionId: this.sessionId,
+      turn,
+      step,
+      text,
+      toolCalls,
+      contextWindowTokens: contextWindowTokens(chat?.contextWindowFor?.(this.sessionId)),
+      ...(inputTokens != null ? { inputTokens } : {}),
+      ...(config ? { config } : {}),
+    }
+    return this.ctx.waterfall('agent/post-step', req, () => req).text
+  }
+
+  private async appendMany(
+    session: AgentLoop['ctx']['sessions'],
+    bodies: Parameters<AgentLoop['ctx']['sessions']['append']>[1][],
+  ) {
+    if (bodies.length === 0) return
+    if (bodies.length > 1 && typeof session.appendBatch === 'function') {
+      await session.appendBatch(this.sessionId, bodies)
+      return
+    }
+    for (const body of bodies) {
+      await session.append(this.sessionId, body)
+    }
+  }
+
+  /** 超过上限时在本步工具结果之后写压缩点，不插进 tool/call 和 tool/result 中间。 */
+  private async writeAutoCompact(inputTokens: number | undefined, toolCalls: PostStepReq['toolCalls']) {
+    const session = this.ctx.sessions
+    const config = (await session.get(this.sessionId))?.config
+    const chat = getChatPort(this.ctx)
+    if (!shouldAutoCompact({
+      inputTokens,
+      toolCalls,
+      contextWindowTokens: contextWindowTokens(chat?.contextWindowFor?.(this.sessionId)),
+      ...(config ? { config } : {}),
+    })) return
+    const events = (await session.get(this.sessionId))?.events ?? []
+    const text = mechanicalCompactText(events)
+    const id = `auto-compact-${Date.now().toString(36)}`
+    await this.appendMany(session, [
+      {
+        type: 'tool/call',
+        id,
+        name: 'context_compact_submit',
+        arguments: JSON.stringify({ text }),
+      },
+      {
+        type: 'tool/result',
+        id,
+        name: 'context_compact_submit',
+        ok: true,
+        detail: '已自动压缩。旧内容可用检索找回。',
+      },
+    ])
+  }
+
+  private async runInSession(claimed: ClaimedInput[]): Promise<AgentTurn> {
+    const session = this.ctx.sessions
+    this.throwIfAborted()
+    // turn = 已有 turn/start 数 + 1，即「回合」序号（每次用户输入=一个回合）。
+    // 不用 deriveMessages 的 user 数：会受上下文压缩影响而回跳；也不用 user/message 数：
+    // 一个回合可能 append 多条 user/message（多段输入/派工），不等价于回合数。
+    // turn/start 是唯一可靠的回合边界。
+    const record = await session.get(this.sessionId)
+    const turn = record ? record.events.filter((event) => event.type === 'turn/start').length + 1 : 1
+    await session.append(this.sessionId, { type: 'turn/start', turn })
+
+    let req: PreStepReq = { sessionId: this.sessionId, messages: claimed }
+    req = this.ctx.waterfall('agent/pre-step', req, () => req)
+    if (req.reject) {
+      await session.append(this.sessionId, { type: 'turn/end', turn, reason: req.reject })
+      this.ctx.emit('agent/status', { sessionId: this.sessionId, status: 'idle' })
+      return { text: req.reject, steps: [] }
+    }
+    if (!req.messages.length) {
+      await session.append(this.sessionId, { type: 'turn/end', turn, reason: 'empty' })
+      this.ctx.emit('agent/status', { sessionId: this.sessionId, status: 'idle' })
+      return { text: '（空回合）', steps: [] }
+    }
+
+    const hasNewImages = req.messages.some((item) => Boolean(item.images?.length))
+    if (hasNewImages) await session.allowLlmImages(this.sessionId)
+
+    if (this.signal.aborted) {
+      await session.append(this.sessionId, { type: 'turn/end', turn, reason: 'cancelled' })
+      throw new Error('cancelled')
+    }
+    // 分段 prompt 只在 turn 开头写入一次，避免每 step 污染权威日志；derive 取最后一条 system/prompt。
+    const live = [...claimed].reverse().find((item) => item.liveContext)?.liveContext
+    await this.appendMany(session, [
+      ...req.messages.map((item) => ({
+        type: 'user/message' as const,
+        text: item.text,
+        kind: item.kind,
+        ...(item.sender ? { sender: item.sender } : {}),
+        ...(item.images?.length ? { images: item.images } : {}),
+      })),
+      { type: 'system/prompt' as const, text: this.ctx.systemPrompt.assemble(live) },
+    ])
+
+    const steps: AgentTurn['steps'] = []
+    let final = '（空回复）'
+    let chunkBuf = ''
+    let chunkChannel: 'text' | 'reasoning' = 'text'
+    let chunkFlush: Promise<void> = Promise.resolve()
+    let chunkTimer: ReturnType<typeof setTimeout> | null = null
+    let toolPreviewSeq = 0
+    const toolPreviewSeqById = new Map<string, number>()
+    const toolPreviewSent = new Set<string>()
+    const toolPreviewLastArgs = new Map<string, string>()
+    const toolPreviewLastName = new Map<string, string>()
+    let toolPreviewBuf = new Map<string, { id: string; name: string; arguments: string }>()
+    let toolPreviewTimer: ReturnType<typeof setTimeout> | null = null
+
+    const emitToolPreview = (call: { id: string; name: string; arguments: string }) => {
+      if (this.signal.aborted) return
+      let seq = toolPreviewSeqById.get(call.id)
+      if (seq == null) {
+        toolPreviewSeq -= 1
+        seq = toolPreviewSeq
+        toolPreviewSeqById.set(call.id, seq)
+      }
+      const prevArgs = toolPreviewLastArgs.get(call.id)
+      const prevName = toolPreviewLastName.get(call.id)
+      if (prevArgs !== undefined && prevArgs === call.arguments && prevName === call.name) {
+        return
+      }
+      toolPreviewLastArgs.set(call.id, call.arguments)
+      toolPreviewLastName.set(call.id, call.name)
+      const isDelta =
+        prevArgs !== undefined &&
+        prevArgs.length > 0 &&
+        call.arguments.length >= prevArgs.length &&
+        call.arguments.startsWith(prevArgs)
+      this.ctx.emit('session/event', {
+        sessionId: this.sessionId,
+        event: isDelta
+          ? {
+              type: 'tool/call',
+              id: call.id,
+              name: call.name,
+              arguments: '',
+              argumentsDelta: call.arguments.slice(prevArgs.length),
+              partial: true,
+              seq,
+              ts: Date.now(),
+            }
+          : {
+              type: 'tool/call',
+              id: call.id,
+              name: call.name,
+              arguments: call.arguments,
+              partial: true,
+              seq,
+              ts: Date.now(),
+            },
+      })
+    }
+
+    const flushToolPreviews = () => {
+      if (toolPreviewTimer != null) {
+        clearTimeout(toolPreviewTimer)
+        toolPreviewTimer = null
+      }
+      if (!toolPreviewBuf.size) return
+      const pending = [...toolPreviewBuf.values()]
+      toolPreviewBuf = new Map()
+      for (const call of pending) emitToolPreview(call)
+    }
+
+    const clearToolPreviews = () => {
+      if (toolPreviewTimer != null) {
+        clearTimeout(toolPreviewTimer)
+        toolPreviewTimer = null
+      }
+      toolPreviewBuf.clear()
+      toolPreviewSent.clear()
+      toolPreviewSeqById.clear()
+      toolPreviewLastArgs.clear()
+      toolPreviewLastName.clear()
+    }
+
+    const queueToolPreview = (call: { id: string; name: string; arguments: string }) => {
+      if (this.signal.aborted || !call.id || !call.name) return
+      if (chunkBuf) void flushChunks()
+      if (!toolPreviewSent.has(call.id)) {
+        toolPreviewSent.add(call.id)
+        emitToolPreview(call)
+        return
+      }
+      toolPreviewBuf.set(call.id, call)
+      if (toolPreviewTimer != null) return
+      toolPreviewTimer = setTimeout(() => {
+        toolPreviewTimer = null
+        flushToolPreviews()
+      }, 64)
+    }
+
+    const flushChunks = () => {
+      if (chunkTimer != null) {
+        clearTimeout(chunkTimer)
+        chunkTimer = null
+      }
+      if (!chunkBuf) return chunkFlush
+      const text = chunkBuf
+      const channel = chunkChannel
+      chunkBuf = ''
+      chunkFlush = chunkFlush.then(async () => {
+        await session.append(this.sessionId, {
+          type: 'assistant/chunk',
+          text,
+          ...(channel === 'reasoning' ? { channel: 'reasoning' as const } : {}),
+        })
+      })
+      return chunkFlush
+    }
+
+    const queueChunk = (text: string, channel: 'text' | 'reasoning' = 'text') => {
+      if (!text) return
+      if (chunkBuf && chunkChannel !== channel) void flushChunks()
+      chunkChannel = channel
+      chunkBuf += text
+      if (chunkTimer != null) return
+      chunkTimer = setTimeout(() => {
+        chunkTimer = null
+        void flushChunks()
+      }, 48)
+    }
+
+    const maxSteps = resolveMaxSteps(this.options.maxSteps)
+    const maxRepeatFailures = resolveMaxRepeatFailures(this.options.maxRepeatFailures)
+    let lastFailureSig = ''
+    let repeatFailureStreak = 0
+    try {
+      for (let step = 0; ; step++) {
+        if (this.signal.aborted) {
+          await flushChunks()
+          await session.append(this.sessionId, { type: 'turn/end', turn, reason: 'cancelled' })
+          throw new Error('cancelled')
+        }
+        if (step >= maxSteps) {
+          const text = `已达到单回合最大步数上限（${maxSteps} 步），已自动停止。`
+          await this.appendMany(session, [
+            { type: 'assistant/message', text },
+            { type: 'turn/end', turn, reason: 'max-steps' },
+          ])
+          this.ctx.emit('agent/status', { sessionId: this.sessionId, status: 'idle', step })
+          return { text, steps, halt: true }
+        }
+        this.ctx.emit('agent/status', { sessionId: this.sessionId, status: 'running', step })
+        await session.append(this.sessionId, { type: 'step/start', turn, step })
+        if (this.signal.aborted) {
+          await session.append(this.sessionId, { type: 'turn/end', turn, reason: 'cancelled' })
+          throw new Error('cancelled')
+        }
+        // 让 step/start 先从 WS 出去，再去做可能很重的 derive / 等首 token
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        if (this.signal.aborted) {
+          await session.append(this.sessionId, { type: 'turn/end', turn, reason: 'cancelled' })
+          throw new Error('cancelled')
+        }
+
+        const skipImages = session.llmImagesBlocked(this.sessionId)
+        const derived = session.deriveMessages(this.sessionId)
+        const omitSeqs = (await session.get(this.sessionId))?.config?.omitImageSeqs
+        const rawMessages = skipImages && !omitSeqs?.length
+          ? omitImageContent(derived)
+          : await liftToolImages(derived, this.sessionId, { skipSeqs: omitSeqs, blob: getBlobPort(this.ctx) })
+        if (this.signal.aborted) {
+          await session.append(this.sessionId, { type: 'turn/end', turn, reason: 'cancelled' })
+          throw new Error('cancelled')
+        }
+        const inputComp = session.statInputComposition(this.sessionId)
+        const attachUsage = (usage?: LlmUsage) =>
+          usage !== undefined
+            ? { ...usage, histPct: inputComp.histPct }
+            : undefined
+        // 预算默认 100 万 token（约 1M），仅在显式超界时才考虑截断；不主动压缩/不偷跑窗口丢弃。
+        // 压缩只应发生：你显式调用 compact_submit 写入压缩点。设 CTX_BUDGET=0 可完全禁用预算保护（原样发送）。
+        const budget = this.resolveCtxBudget()
+        const messages = budget > 0 ? applyContextBudget(rawMessages, budget) : rawMessages
+        let reply: AssistantReply
+        const chatOptions: ChatOptions = {
+          onDelta: async (text) => {
+            queueChunk(text)
+          },
+          onReasoningDelta: (text) => {
+            queueChunk(text, 'reasoning')
+          },
+          onToolDelta: (call) => {
+            queueToolPreview(call)
+          },
+        }
+        try {
+          reply = await this.llm.chat(messages, this.ctx.tools.schemas(), this.signal, chatOptions)
+          clearToolPreviews()
+          await flushChunks()
+        } catch (error) {
+          clearToolPreviews()
+          await flushChunks()
+          const recovered = await this.recoverLlmChat(session, messages, error, chatOptions)
+          clearToolPreviews()
+          if (recovered.kind === 'cancel') {
+            await session.append(this.sessionId, { type: 'turn/end', turn, reason: 'cancelled' })
+            this.ctx.emit('agent/status', { sessionId: this.sessionId, status: 'idle' })
+            throw new Error('cancelled')
+          }
+          if (recovered.kind === 'fail') {
+            const text = `模型调用失败：${recovered.detail}`
+            await this.appendMany(session, [
+              { type: 'assistant/message', text },
+              { type: 'step/end', turn, step },
+              { type: 'turn/end', turn, reason: 'llm-error' },
+            ])
+            this.ctx.emit('agent/status', { sessionId: this.sessionId, status: 'idle' })
+            return { text, steps, halt: true }
+          }
+          reply = recovered.reply
+          await flushChunks()
+        }
+
+        if (!reply.toolCalls.length) {
+          const usage = attachUsage(reply.usage)
+          final = await this.applyPostStep(turn, step, reply.content?.trim() || '（空回复）', usage?.inputTokens, [])
+          await session.append(this.sessionId, {
+            type: 'assistant/message',
+            text: final,
+            ...(usage ? { usage } : {}),
+          })
+          await this.writeAutoCompact(usage?.inputTokens, [])
+          await this.appendMany(session, [
+            { type: 'step/end', turn, step },
+            { type: 'turn/end', turn, reason: 'complete' },
+          ])
+          this.ctx.emit('session/finished', { sessionId: this.sessionId, text: final })
+          this.ctx.emit('agent/status', { sessionId: this.sessionId, status: 'idle', step })
+          void session.autoRenameOnFirstReply?.(this.sessionId)
+          return { text: final, steps }
+        }
+
+        const usage = attachUsage(reply.usage)
+        const text = await this.applyPostStep(turn, step, reply.content ?? '', usage?.inputTokens, reply.toolCalls)
+        await session.append(this.sessionId, {
+          type: 'assistant/message',
+          text,
+          tool_calls: reply.toolCalls,
+          ...(usage ? { usage } : {}),
+        })
+
+        const prepared = reply.toolCalls.map((call) => {
+          let args: Record<string, unknown> = {}
+          try {
+            args = JSON.parse(call.arguments || '{}') as Record<string, unknown>
+          } catch {
+            args = {}
+          }
+          return { call, args, mode: this.ctx.tools.executionMode(call.name, args) }
+        })
+
+        // 先把整批调用在单次批写里落盘并推给前端，这样并行工具会同时显示为“运行中”。
+        await this.appendMany(
+          session,
+          prepared.map(({ call }) => ({
+            type: 'tool/call' as const,
+            id: call.id,
+            name: call.name,
+            arguments: call.arguments,
+          })),
+        )
+
+        let appendQueue = Promise.resolve()
+        const enqueueAppend = (body: Parameters<typeof session.append>[1]) => {
+          const next = appendQueue.then(() => session.append(this.sessionId, body))
+          appendQueue = next.then(
+            () => undefined,
+            () => undefined,
+          )
+          return next
+        }
+        const enqueueBatch = (bodies: Parameters<typeof session.append>[1][]) => {
+          const next = appendQueue.then(() => this.appendMany(session, bodies))
+          appendQueue = next.then(
+            () => undefined,
+            () => undefined,
+          )
+          return next
+        }
+
+        const executeCall = async (
+          call: ReplyToolCall,
+          args: Record<string, unknown>,
+          deferPersist = false,
+        ): Promise<ToolOutcome & { callId: string }> => {
+          let detail = ''
+          let ok = true
+          try {
+            if (this.signal.aborted) throw new Error('cancelled')
+            let lastPartialAt = 0
+            detail = truncateToolResult(
+              stringify(
+                await runWithToolProgress((partial) => {
+                  const now = Date.now()
+                  if (now - lastPartialAt < 40) return
+                  lastPartialAt = now
+                  void enqueueAppend({
+                    type: 'tool/result',
+                    id: call.id,
+                    name: call.name,
+                    ok: true,
+                    detail: truncateToolResult(partial),
+                    partial: true,
+                  })
+                }, () => {
+                  const accountId = currentAccountId()
+                  const outerActor = currentActorContext()
+                  const agentActor =
+                    outerActor?.type === 'agent'
+                      ? { ...outerActor, actorId: this.sessionId }
+                      : accountId
+                        ? {
+                            type: 'agent' as const,
+                            actorId: this.sessionId,
+                            delegatedBy: accountId,
+                            invokerId: accountId,
+                          }
+                        : null
+                  return runWithActorContext(agentActor, () => this.ctx.tools.invoke(call.name, args, this.signal))
+                }),
+              ),
+            )
+          } catch (error) {
+            ok = false
+            detail = String(error)
+            if (!deferPersist) {
+              await enqueueAppend({ type: 'tool/result', id: call.id, name: call.name, ok, detail })
+            }
+            return { callId: call.id, name: call.name, ok, detail, cancelled: this.signal.aborted || isCancelError(error) }
+          }
+          if (!deferPersist) {
+            await enqueueAppend({ type: 'tool/result', id: call.id, name: call.name, ok, detail })
+          }
+          return { callId: call.id, name: call.name, ok, detail, cancelled: this.signal.aborted }
+        }
+
+        const stepOutcomes: ToolOutcome[] = []
+        const recordOutcomes = async (outcomes: ToolOutcome[]) => {
+          stepOutcomes.push(...outcomes)
+          steps.push(...outcomes.map(({ name, ok, detail }) => ({ name, ok, detail })))
+          if (outcomes.some((item) => item.cancelled) || this.signal.aborted) {
+            await enqueueAppend({ type: 'turn/end', turn, reason: 'cancelled' })
+            this.ctx.emit('agent/status', { sessionId: this.sessionId, status: 'idle' })
+            throw new Error('cancelled')
+          }
+        }
+
+        let parallel: typeof prepared = []
+        const flushParallel = async () => {
+          if (!parallel.length) return
+          const batch = parallel
+          parallel = []
+          const deferBatch = batch.length > 1
+          const outcomes = await mapConcurrent(
+            batch,
+            toolConcurrency(this.options.toolConcurrency),
+            ({ call, args }) => executeCall(call, args, deferBatch),
+          )
+          if (deferBatch) {
+            await enqueueBatch(
+              outcomes.map((item) => ({
+                type: 'tool/result' as const,
+                id: item.callId,
+                name: item.name,
+                ok: item.ok,
+                detail: item.detail,
+              })),
+            )
+          }
+          await recordOutcomes(outcomes)
+        }
+
+        for (const item of prepared) {
+          if (item.mode === 'parallel') {
+            parallel.push(item)
+            continue
+          }
+          await flushParallel()
+          await recordOutcomes([await executeCall(item.call, item.args)])
+        }
+        await flushParallel()
+        await this.writeAutoCompact(usage?.inputTokens, reply.toolCalls)
+        await enqueueAppend({ type: 'step/end', turn, step })
+        final = steps.at(-1)?.detail ?? final
+
+        // 连续重复失败熔断：同一批工具调用与报错连续出现 N 次，自动中止回合防止原地死循环空转。
+        const failSig = failureBatchSignature(reply.toolCalls, stepOutcomes)
+        if (failSig) {
+          if (failSig === lastFailureSig) repeatFailureStreak += 1
+          else {
+            lastFailureSig = failSig
+            repeatFailureStreak = 1
+          }
+          if (maxRepeatFailures > 0 && repeatFailureStreak >= maxRepeatFailures) {
+            const toolNames = [...new Set(stepOutcomes.map((o) => o.name))].join(', ')
+            const notice = `检测到连续 ${repeatFailureStreak} 步重复触发相同的工具失败（${toolNames}），为避免原地打转已自动熔断。`
+            await enqueueBatch([
+              { type: 'assistant/message', text: notice },
+              { type: 'turn/end', turn, reason: 'tool-loop-detected' },
+            ])
+            this.ctx.emit('session/finished', { sessionId: this.sessionId, text: notice })
+            this.ctx.emit('agent/status', { sessionId: this.sessionId, status: 'idle', step })
+            return { text: notice, steps, halt: true }
+          }
+        } else {
+          lastFailureSig = ''
+          repeatFailureStreak = 0
+        }
+      }
+    } finally {
+      clearToolPreviews()
+      if (chunkTimer != null) {
+        clearTimeout(chunkTimer)
+        chunkTimer = null
+      }
+    }
+  }
+}
+
+export class AgentLoopService extends Service {
+  private factory: AgentLoopFactory
+  private activeLoops = 0
+  readonly config: AgentLoopPluginConfig
+
+  constructor(ctx: Context, config: AgentLoopPluginConfig = {}) {
+    super(ctx, 'agentLoop')
+    this.config = config
+    this.factory = (llmConfig, sessionId, signal) => this.defaultCreate(llmConfig, sessionId, signal)
+
+    let attachedObs: ObservabilityPort | undefined
+    let detachObs: (() => void) | undefined
+    const bindObs = (obs: ObservabilityPort | undefined) => {
+      if (!obs || obs === attachedObs) return
+      detachObs?.()
+      attachedObs = obs
+      detachObs = obs.registerGauge('agentLoop', () => ({ activeLoops: this.activeLoops }))
+    }
+    ctx.effect(() => {
+      bindObs(getObservabilityPort(ctx))
+      return () => {
+        detachObs?.()
+        detachObs = undefined
+        attachedObs = undefined
+      }
+    }, 'agentLoop.observability')
+    ctx.inject(['observability'], (obsCtx) => {
+      const obs = getObservabilityPort(obsCtx)
+      bindObs(obs)
+      return () => {
+        if (attachedObs === obs) {
+          detachObs?.()
+          detachObs = undefined
+          attachedObs = undefined
+        }
+      }
+    })
+  }
+
+  /** 换策略（回声 / 真模型 / 评测）而不改 agents 句柄与 inbox。 */
+  setFactory(factory: AgentLoopFactory) {
+    this.factory = factory
+  }
+
+  create(config: LlmConfig, sessionId: string, signal: AbortSignal): AgentRunner {
+    const runner = this.factory(config, sessionId, signal)
+    return {
+      run: async (claimed) => {
+        this.activeLoops += 1
+        try {
+          return await runner.run(claimed)
+        } finally {
+          this.activeLoops = Math.max(0, this.activeLoops - 1)
+        }
+      },
+    }
+  }
+
+  private defaultCreate(config: LlmConfig, sessionId: string, signal: AbortSignal): AgentRunner {
+    const llm = config.apiKey
+      ? this.ctx.llm.forConfig(config)
+      : {
+          chat: async (messages: LlmMessage[], _tools?: unknown[], _signal?: AbortSignal, options?: ChatOptions) => {
+            const last = [...messages].reverse().find((item) => item.role === 'user')?.content
+            const preview = typeof last === 'string' ? last : Array.isArray(last) ? '（含图片）' : ''
+            const text = `未配置 API Key，本地回声：${preview}`
+            await options?.onDelta?.(text)
+            return { content: text, toolCalls: [] }
+          },
+        }
+    return new AgentLoop(this.ctx, llm, sessionId, signal, this.config)
+  }
+}
+
+function isCancelError(error: unknown) {
+  return /cancelled|AbortError|aborted/i.test(String(error))
+}
+
+function stringify(value: unknown) {
+  if (typeof value === 'string') return value
+  try {
+    return JSON.stringify(value)
+  } catch {
+    return String(value)
+  }
+}
+
+/**
+ * 工具结果落库(tool/result)前统一裁剪上限，防单次工具输出（大文件/目录/big JSON）撑爆事件日志与 LLM 上下文。
+ * 超长时保留「头半段 + 尾半段」各 N 字符，中间用省略号拼接，兼顾开头（文件头/报错上下文）与结尾（命令输出尾部）。
+ */
+export function truncateToolResult(detail: string): string {
+  if (detail.length <= MAX_TOOL_RESULT_CHARS) return detail
+  const half = MAX_TOOL_RESULT_CHARS >> 1 // 前后各保留一半（≈8k）
+  return `${detail.slice(0, half)}…[${detail.length - MAX_TOOL_RESULT_CHARS} chars clipped]…${detail.slice(-half)}`
+}
+
+export const name = 'agent-loop'
+export const inject = ['llm', 'tools', 'sessions', 'systemPrompt']
+
+export function apply(ctx: Context, config: AgentLoopPluginConfig = {}) {
+  new AgentLoopService(ctx, config)
+}
+
+declare module 'cordis' {
+  interface Events {
+    'session/finished'(payload: { sessionId: string; text: string }): void
+  }
+}

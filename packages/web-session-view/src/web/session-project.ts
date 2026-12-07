@@ -1,4 +1,4 @@
-import { mergeContentEditFiles } from '@biu/type-session'
+import { mergeContentEditFiles } from '@biu/types/session'
 
 /** 与 host SessionEvent 对齐的瘦客户端类型（只投影 UI 需要的字段）。 */
 export type SessionEvent = {

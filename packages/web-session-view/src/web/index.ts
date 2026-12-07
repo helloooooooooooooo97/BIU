@@ -3,7 +3,7 @@ import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
 import { BoundedMap, registerWorkspaceCache } from '@biu/web-client/cache'
 import { useSyncExternalStore } from 'react'
 import { Service, type Context } from 'cordis'
-import { mergeInspectorBind, type SessionInspectorBind, type SessionGoal } from '@biu/type-session'
+import { mergeInspectorBind, type SessionInspectorBind, type SessionGoal } from '@biu/types/session'
 import { captureLiveUiContext } from './live-ui-context.ts'
 import {
   compactSessionEvents,

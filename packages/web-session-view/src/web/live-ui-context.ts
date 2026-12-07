@@ -1,4 +1,4 @@
-import { sanitizeLiveUiContext, type LiveUiContext } from '@biu/type-session'
+import { sanitizeLiveUiContext, type LiveUiContext } from '@biu/types/session'
 import { decodeCollectionSeg, normalizePath } from './session-route.ts'
 
 type LiveView = {

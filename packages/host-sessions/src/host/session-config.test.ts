@@ -1,9 +1,9 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { Context } from 'cordis'
-import * as sessionStore from '@biu/host-session-store'
+import * as sessionStore from '@biu/host-sessions/store'
 import * as sessions from '@biu/host-sessions'
-import { sessionDisplayTitle } from '@biu/type-session'
+import { sessionDisplayTitle } from '@biu/types/session'
 
 test('session config title overrides derived title', async () => {
   const ctx = new Context()

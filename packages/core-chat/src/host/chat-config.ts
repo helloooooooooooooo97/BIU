@@ -6,7 +6,7 @@ import { dataDir, dataPath } from '@biu/host-storage/data-dir'
 import { dataHome } from '@biu/host-runtime/data-paths'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { isAgentToolMode, normalizeAgentMode, type AgentToolMode } from '@biu/host-tools'
-import type { SessionRecord } from '@biu/type-session'
+import type { SessionRecord } from '@biu/types/session'
 import {
   CHAT_PROVIDERS,
   LLM_ENDPOINT_PRESETS,

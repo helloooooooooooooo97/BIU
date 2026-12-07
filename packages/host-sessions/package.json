@@ -4,14 +4,19 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Session 运行时（含 ALS scope；不是 type 包）",
+  "description": "Session 运行时、持久化、Agent Loop 与代理编排（含 ALS scope；不是 type 包）",
   "exports": {
     ".": "./src/host/index.ts",
     "./scope": "./src/host/session-scope.ts",
     "./artifacts": "./src/host/artifacts.ts",
     "./window": "./src/host/session-window.ts",
     "./trajectory": "./src/host/trajectory-index.ts",
-    "./mascot": "./src/host/session-mascot.ts"
+    "./mascot": "./src/host/session-mascot.ts",
+    "./store": "./src/host/store/index.ts",
+    "./loop": "./src/host/loop/index.ts",
+    "./agents": "./src/host/agents/index.ts",
+    "./subagents": "./src/host/agents/subagents.ts",
+    "./system-prompt": "./src/host/agents/system-prompt.ts"
   },
   "peerDependencies": {
     "cordis": "4.0.0-rc.8"
@@ -21,8 +26,8 @@
     "@biu/host-llm": "0.1.0",
     "@biu/host-runtime": "0.1.0",
     "@biu/host-storage": "0.1.0",
+    "@biu/host-tools": "0.1.0",
     "@biu/type-file-system": "0.1.0",
-    "@biu/type-session": "0.1.0",
     "@biu/types": "0.1.0"
   }
 }

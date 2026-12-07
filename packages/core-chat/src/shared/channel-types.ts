@@ -1,4 +1,4 @@
-import type { SessionMascot } from '@biu/type-session'
+import type { SessionMascot } from '@biu/types/session'
 
 export type ChannelKind = 'channel' | 'dm' | 'announcement' | 'forum'
 export type GroupChannelKind = 'channel' | 'announcement' | 'forum'

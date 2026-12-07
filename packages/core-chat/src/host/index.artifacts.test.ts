@@ -8,7 +8,7 @@ import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { Context } from 'cordis'
 import * as http from '@biu/host-http'
-import * as sessionStore from '@biu/host-session-store'
+import * as sessionStore from '@biu/host-sessions/store'
 import * as sessions from '@biu/host-sessions'
 import { artifactsDir, readArtifactFile } from '@biu/host-sessions/artifacts'
 

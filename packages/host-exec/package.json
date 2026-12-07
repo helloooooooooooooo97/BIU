@@ -1,0 +1,23 @@
+{
+  "name": "@biu/host-exec",
+  "license": "Apache-2.0",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "宿主执行缝（文件系统 / 沙箱 / 子进程 / Shell / 后台作业）",
+  "exports": {
+    "./subprocess": "./src/host/subprocess/index.ts",
+    "./shell": "./src/host/subprocess/shell.ts",
+    "./jobs": "./src/host/subprocess/jobs.ts",
+    "./sandbox": "./src/host/sandbox/index.ts",
+    "./fs": "./src/host/fs/index.ts",
+    "./workspace-pick": "./src/host/fs/workspace-pick.ts"
+  },
+  "peerDependencies": {
+    "cordis": "4.0.0-rc.8"
+  },
+  "dependencies": {
+    "@biu/host-runtime": "0.1.0",
+    "@biu/host-sessions": "0.1.0"
+  }
+}

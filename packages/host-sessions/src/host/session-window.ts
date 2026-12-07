@@ -1,4 +1,4 @@
-import type { SessionEvent } from '@biu/type-session'
+import type { SessionEvent } from '@biu/types/session'
 
 export const DEFAULT_TAIL_TURNS = 100
 

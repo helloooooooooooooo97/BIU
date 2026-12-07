@@ -1,6 +1,6 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import type { SessionEvent, SessionEventBody } from '@biu/type-session'
+import type { SessionEvent, SessionEventBody } from '@biu/types/session'
 import { buildTrajectoryWindow, findEvent, buildRequestMessages } from './trajectory-index.ts'
 
 function ev(partial: SessionEventBody & { seq: number; ts?: number }): SessionEvent {

@@ -1,11 +1,11 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import type { SessionEvent } from '@biu/type-session'
+import type { SessionEvent } from '@biu/types/session'
 import { formatUserMessagesForTitle, lastUserMessages, sanitizeGeneratedTitle, sessionsCollection } from './sessions-collection.ts'
 import { runWithSession } from './session-scope.ts'
 import { runWithAgentCallChain } from '@biu/host-runtime/data-paths'
 import { Context } from 'cordis'
-import * as sessionStore from '@biu/host-session-store'
+import * as sessionStore from '@biu/host-sessions/store'
 import * as sessionsPlugin from './index.ts'
 import { deriveMessages } from './index.ts'
 

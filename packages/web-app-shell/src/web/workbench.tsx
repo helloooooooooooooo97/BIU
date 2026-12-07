@@ -61,7 +61,7 @@ import {
   snapshotInspectorDbPaths,
   subscribeInspectorDbPath,
 } from './data-bridge.ts'
-import { mergeInspectorBind, type SessionInspectorBind } from '@biu/type-session'
+import { mergeInspectorBind, type SessionInspectorBind } from '@biu/types/session'
 import {
   getCustomWorkbenchBind,
   INDEPENDENT_INSPECTOR_BIND_KEY,

@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { Context } from 'cordis'
-import * as sessionStore from '@biu/host-session-store'
+import * as sessionStore from '@biu/host-sessions/store'
 import * as sessions from '@biu/host-sessions'
 import { openSessionHttpPayload } from './index.ts'
 

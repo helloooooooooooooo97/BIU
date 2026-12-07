@@ -1,6 +1,6 @@
 import type { Context } from 'cordis'
 import { FILE_TOOL_NAMES, MINIMAL_TOOL_NAMES, normalizeAgentMode, type AgentToolMode } from '@biu/host-tools'
-import type { SessionRecord } from '@biu/type-session'
+import type { SessionRecord } from '@biu/types/session'
 
 export type ToolSourceId = 'minimal' | 'db' | 'plugin' | 'store'
 
