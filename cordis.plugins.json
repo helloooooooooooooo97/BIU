@@ -59,6 +59,16 @@
       "enabled": true
     },
     {
+      "id": "core-channels",
+      "name": "Core-Channels",
+      "layer": "core",
+      "blurb": "频道表 /channels：多人/多 Agent 群聊、私聊、公告与论坛频道。列表 db_list /channels；读频道与近期消息 db_read /channels/<id>；发消息/翻历史/读附件/搜索/标记已读通过 db_action 执行。",
+      "package": "@biu/core-channels/host",
+      "web": "@biu/core-channels/web",
+      "togglable": false,
+      "enabled": true
+    },
+    {
       "id": "mascot-easter-egg",
       "name": "Mascot 彩蛋",
       "layer": "capability",

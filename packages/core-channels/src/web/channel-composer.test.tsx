@@ -16,7 +16,7 @@ import {
   serializeChannelComposer,
   writeChannelDraft,
 } from './channel-composer-tiptap.ts'
-import { editorWrapsInCompactRow } from './composer-tiptap.ts'
+import { editorWrapsInCompactRow } from '@biu/core-chat/composer-tiptap'
 import { resetChannelStore } from './channel-store.ts'
 import type { ChannelMemberView } from '../shared/channel-types.ts'
 

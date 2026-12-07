@@ -1398,7 +1398,7 @@ export class ChannelService {
 export function registerChannelRoutes(ctx: Context, resolveLlm: (sessionId?: string | null) => LlmConfig): ChannelService {
   const resolveLlmClient = createChannelLlmResolver(ctx, resolveLlm)
   const service = new ChannelService(ctx, resolveLlmClient)
-  ctx.effect(() => () => service.dispose(), 'core-chat.channels')
+  ctx.effect(() => () => service.dispose(), 'core-channels.channels')
   ctx.inject(['database'], (inner) => {
     const db = inner.database as { register: (spec: CollectionSpec) => void }
     db.register(channelsCollection(service))

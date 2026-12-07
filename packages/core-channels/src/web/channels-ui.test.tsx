@@ -292,7 +292,7 @@ test('iconRail always shows create-channel entry and MemberDmAction renders visi
   assert.equal(btn.textContent?.includes('会话'), true)
 })
 
-test('chat-ui plugin places chat-sidebar-channels and channel-stage slots', async () => {
+test('channels-ui plugin places chat-sidebar-channels and channel-stage slots', async () => {
   const { apply } = await import('./index.ts')
   const placed: string[] = []
   const fakeCtx = {

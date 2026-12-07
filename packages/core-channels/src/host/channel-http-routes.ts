@@ -12,7 +12,7 @@ import type {
   GroupChannelKind,
 } from '../shared/channel-types.ts'
 import { normalizeAgentContextMode, type ChannelLlmResolver } from './channel-types.ts'
-import { IMMUTABLE_PRIVATE_CACHE_CONTROL, sendBinaryResponse } from './binary-http.ts'
+import { IMMUTABLE_PRIVATE_CACHE_CONTROL, sendBinaryResponse } from '@biu/core-chat/binary-http'
 import type { ChannelService } from './channels.ts'
 
 export function createChannelLlmResolver(

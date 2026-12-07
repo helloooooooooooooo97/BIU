@@ -18,7 +18,7 @@ import type {
 } from '../shared/channel-types.ts'
 import type { ChannelFloatingSummaryState } from './channel-floating-sidebar.tsx'
 import { formatCompactTime } from './channel-floating-shared.tsx'
-import { MarkdownBody } from './markdown.tsx'
+import { MarkdownBody } from '@biu/core-chat/markdown'
 
 export function ChannelFloatingSearchTab({
   channelPath,

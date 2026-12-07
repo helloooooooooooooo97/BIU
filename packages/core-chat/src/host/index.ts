@@ -29,7 +29,6 @@ import {
 } from './chat-runtime.ts'
 import { registerChatHttpRoutes } from './chat-http-routes.ts'
 import { registerChatInspectorRoutes } from './inspector.ts'
-import { registerChannelRoutes } from './channels.ts'
 
 export type {
   ChatProvider,
@@ -272,7 +271,6 @@ declare module 'cordis' {
 
 export function apply(ctx: Context) {
   const chat = new ChatService(ctx)
-  registerChannelRoutes(ctx, (sessionId) => chat.resolveLlm(sessionId))
   ctx.inject(['http'], (httpCtx) => {
     const { visibleSession } = registerChatHttpRoutes(httpCtx, chat)
     registerChatInspectorRoutes(httpCtx, visibleSession)

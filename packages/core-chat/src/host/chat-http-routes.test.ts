@@ -5,13 +5,11 @@ import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { Context, Service } from 'cordis'
 import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
-import type { AgentDispatchPort, BlobStorePort, RealtimeBusPort } from '@biu/host-runtime/ports'
+import type { AgentDispatchPort, BlobStorePort } from '@biu/host-runtime/ports'
 import * as sessionStore from '@biu/host-sessions/store'
 import * as sessions from '@biu/host-sessions'
 import { readArtifactFile } from '@biu/host-sessions/artifacts'
 import * as tools from '@biu/host-tools'
-import { ChannelAccessHelper } from './channel-access.ts'
-import type { ChannelDbHandle } from './channel-db.ts'
 import { registerChatHttpRoutes } from './chat-http-routes.ts'
 import { ChatService } from './index.ts'
 
@@ -381,62 +379,4 @@ test('chat-http-routes dispatches turns & cancels via distributed async AgentDis
     workspaceId: 'ws-cloud-2',
     accountId: 'acc-worker-2',
   })
-})
-
-test('ChannelAccessHelper catches async RealtimeBusPort.publish rejections without unhandledRejection', async () => {
-  const ctx = new Context()
-  const unhandled: unknown[] = []
-  const onUnhandled = (reason: unknown) => unhandled.push(reason)
-  process.on('unhandledRejection', onUnhandled)
-
-  class FailingAsyncRealtime extends Service implements RealtimeBusPort {
-    readonly driver = 'redis-fail-test'
-    readonly nodeId = 'n1'
-    readonly isDistributed = true
-    constructor(c: Context) {
-      super(c, 'realtime')
-    }
-    publish() {
-      return new Promise<void>((_, reject) => setTimeout(() => reject(new Error('redis down')), 2))
-    }
-    subscribe() {
-      return () => {}
-    }
-    issueWsTicket() {
-      return Promise.resolve({ ticket: 't', exp: 0, workspaceId: 'w' })
-    }
-    consumeWsTicket() {
-      return Promise.resolve(null)
-    }
-    checkRateLimit() {
-      return Promise.resolve({ allowed: true, remaining: 1, retryAfterSec: 0 })
-    }
-    setEphemeral() {
-      return Promise.resolve()
-    }
-    getEphemeral() {
-      return Promise.resolve(null)
-    }
-    deleteEphemeral() {
-      return Promise.resolve()
-    }
-    acquireLock() {
-      return Promise.resolve(true)
-    }
-    releaseLock() {
-      return Promise.resolve(true)
-    }
-  }
-
-  new FailingAsyncRealtime(ctx)
-  const access = new ChannelAccessHelper(ctx, {} as ChannelDbHandle)
-  try {
-    access.broadcastWorkspace('channel/msg', { ok: true }, 'ws-1', 'acc-1')
-    access.broadcastAccount('acc-1', 'channel/msg', { ok: true })
-    access.broadcastToAccounts(['acc-1', 'acc-2'], 'ws-1', 'channel/msg', { ok: true })
-    await new Promise((r) => setTimeout(r, 20))
-    assert.deepEqual(unhandled, [], 'ChannelAccessHelper must catch async publish rejections')
-  } finally {
-    process.off('unhandledRejection', onUnhandled)
-  }
 })

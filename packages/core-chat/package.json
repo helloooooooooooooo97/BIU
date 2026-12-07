@@ -7,7 +7,15 @@
   "description": "Core-Chat：代理表 /agents、对话与轨迹",
   "exports": {
     "./host": "./src/host/index.ts",
-    "./web": "./src/web/index.ts"
+    "./web": "./src/web/index.ts",
+    "./binary-http": "./src/host/binary-http.ts",
+    "./composer-helpers": "./src/web/composer-helpers.ts",
+    "./composer-pick-node": "./src/web/composer-pick-node.tsx",
+    "./composer-tiptap": "./src/web/composer-tiptap.ts",
+    "./image-thumbs": "./src/web/image-thumbs.tsx",
+    "./markdown": "./src/web/markdown.tsx",
+    "./composer.css": "./src/web/composer.css",
+    "./chat-dock.css": "./src/web/chat-dock.css"
   },
   "dependencies": {
     "@biu/biu-ui": "0.1.0",

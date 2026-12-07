@@ -31,8 +31,8 @@ const HOT_PATH_FILES = [
   'packages/web-app-shell/src/web/shell-auth-gate.tsx',
   'packages/web-app-shell/src/web/shell-workspace-switcher.tsx',
   'packages/web-app-shell/src/web/shell-notices.tsx',
-  'packages/core-chat/src/web/channel-view.tsx',
-  'packages/core-chat/src/web/channel-message-list.tsx',
+  'packages/core-channels/src/web/channel-view.tsx',
+  'packages/core-channels/src/web/channel-message-list.tsx',
   'packages/core-chat/src/web/thread.tsx',
   'packages/core-chat/src/web/composer.tsx',
   'packages/core-chat/src/web/composer-lazy-shell.tsx',
@@ -44,6 +44,7 @@ const HOT_PATH_FILES = [
 const ZERO_BAILOUT_PACKAGES = new Set([
   'biu-ui',
   'core-chat',
+  'core-channels',
   'core-editor',
   'core-file-system',
   'host-mcp',

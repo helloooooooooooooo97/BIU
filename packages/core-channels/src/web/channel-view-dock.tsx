@@ -1,5 +1,5 @@
 import { lazy, memo, Suspense, type RefObject } from 'react'
-import './composer.css'
+import '@biu/core-chat/composer.css'
 import { ArrowDownIcon, EyeIcon, LockClosedIcon, MegaphoneIcon } from '@heroicons/react/16/solid'
 import { Button } from '@biu/biu-ui'
 import { ChatDockStack } from '@biu/biu-ui/chat-pane'

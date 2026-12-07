@@ -32,6 +32,7 @@ const FULL_PLUGIN_IDS = [
   'ui-hub',
   'core-pick',
   'core-chat',
+  'core-channels',
   'core-file-system',
   'core-notices',
   'core-editor',
@@ -62,6 +63,7 @@ describe('Two-tier boot partitioning & route-aware promotion', () => {
     assert.ok(deferred.some((x) => x.id === 'ui-hub'))
     assert.ok(deferred.some((x) => x.id === 'core-pick'))
     assert.ok(deferred.some((x) => x.id === 'core-chat'))
+    assert.ok(deferred.some((x) => x.id === 'core-channels'))
     assert.ok(deferred.some((x) => x.id === 'core-file-system'))
     assert.ok(deferred.some((x) => x.id === 'core-notices'))
     assert.ok(deferred.some((x) => x.id === 'core-editor'))
@@ -86,15 +88,26 @@ describe('Two-tier boot partitioning & route-aware promotion', () => {
     assert.ok(critIds.indexOf('core-file-system') < critIds.indexOf('core-page'))
     assert.ok(defIds.includes('ui-hub'))
     assert.ok(defIds.includes('core-chat'))
+    assert.ok(defIds.includes('core-channels'))
     assert.ok(defIds.includes('core-editor'))
     assert.ok(defIds.includes('skills'))
     assert.ok(defIds.includes('mcp'))
   })
 
-  test('route-aware promotion promotes core-chat on /channels and /agents routes', () => {
+  test('route-aware promotion promotes core-channels on /channels and core-chat on /agents routes', () => {
     const loaders = makeLoaders(FULL_PLUGIN_IDS)
 
-    for (const pathname of ['/channels', '/channels/ch-general', '/agents', '/agents/agent-1']) {
+    for (const pathname of ['/channels', '/channels/ch-general']) {
+      const { critical, deferred } = partitionBootLoaders(loaders, pathname)
+      const critIds = critical.map((x) => x.id)
+      const defIds = deferred.map((x) => x.id)
+      assert.ok(critIds.includes('core-channels'), `${pathname} should promote core-channels`)
+      assert.ok(!critIds.includes('core-page'), `${pathname} should not promote core-page`)
+      assert.ok(defIds.includes('ui-hub'))
+      assert.ok(defIds.includes('core-notices'))
+    }
+
+    for (const pathname of ['/agents', '/agents/agent-1']) {
       const { critical, deferred } = partitionBootLoaders(loaders, pathname)
       const critIds = critical.map((x) => x.id)
       const defIds = deferred.map((x) => x.id)

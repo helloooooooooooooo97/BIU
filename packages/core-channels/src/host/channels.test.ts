@@ -17,7 +17,7 @@ import {
   type ChannelLlmResolver,
 } from './channels.ts'
 import { buildDefaultChannelName } from '../shared/channel-types.ts'
-import { inject as coreChatInject } from './index.ts'
+import { inject as coreChannelsInject } from './index.ts'
 
 function waitFor(check: () => boolean, timeoutMs = 2500): Promise<void> {
   const start = Date.now()
@@ -444,8 +444,8 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
     assert.equal(memberRedacted.every((e) => e.kind === 'status' || e.kind === 'done'), true)
   })
 
-  it('declares llm in core-chat inject and invokes ctx.get("llm").forConfig without Cordis inject error', async () => {
-    assert.equal(Array.isArray(coreChatInject) && coreChatInject.includes('llm'), true, 'core-chat host inject must declare llm')
+  it('declares llm in core-channels inject and invokes ctx.get("llm").forConfig without Cordis inject error', async () => {
+    assert.equal(Array.isArray(coreChannelsInject) && coreChannelsInject.includes('llm'), true, 'core-channels host inject must declare llm')
 
     const dir = mkdtempSync(join(tmpdir(), 'biu-channels-cordis-'))
     const prevDataHome = process.env.BIU_DATA_HOME
