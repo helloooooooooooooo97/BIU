@@ -1,10 +1,12 @@
 /**
- * BIU 小岛（BIU Island）小镇核心地标（kind: 'landmark'）与「🚧 装修中」施工岛屿（kind: 'construction'）3D 建模模块
- * 灵感融合 QQ 企鹅小镇 × 《Nowsome: The Atoll》 × 《动物森友会》：
- * - 4 座 BIU 小镇地标：🏛️ BIU 市政厅、🧭 Agent 冒险者公会、🌾 海风牧场、🏪 贝壳百货码头
- * - 4 座「🚧 装修中」未来地标：☕ 自动化咖啡馆、📮 漂流瓶邮局、🔭 记忆观星台、♨️ 小 Biu 温泉广场
- * - 全岛由可爱 Q 弹的 3D 珠光果冻小 Biu 居民与戴安全帽敲木锤的施工小 Biu 镇守
- * - 共享几何体与程序化 Canvas 贴图缓存，update() 严格零分配，60fps 丝滑稳定
+ * BIU 环球钓场 · 🇨🇳 中国六大钓场（5 座施工筹备地域名胜 + 历史小镇地标）3D 建模模块
+ * 5 座中国绝美名胜筹备钓场（全部 100% 本地植被地貌，严禁热带椰子树）：
+ * - 'jiuzhaigou' 💧 四川·九寨沟：珍珠滩叠水瀑布、金黄钙华浅池埂、藏式彩绘木栈道与五彩经幡亭、红枫白桦彩林、水中沉木、山谷轻雾、呆萌 3D 小熊猫、藏式红檐毡帽小 Biu
+ * - 'wuhan'      🌉 湖北·武汉长江：多层金顶飞檐黄鹤楼（配轻型竹木修缮架）、跨江双层钢架长江大桥 + 往返 3D 迷你小火车、江城霓虹码头牌、热干面小推车、江滩梧桐树
+ * - 'duanqiao'   ❄️ 杭州·断桥残雪：半雪半青石拱断桥、水中 3 座发光三潭印月石塔、远景微缩雷峰塔剪影、覆雪垂柳与傲雪红梅、枯荷叶、江南乌篷画舫、3D 江南细雪
+ * - 'huanghe'    🐉 陕晋·黄河钓场：阶梯琥珀熔金壶口瀑布 + 上升水雾 + 3D 七色彩虹拱、持续旋转巨型木质黄河古水车、红灯笼拱形黄土窑洞、威武龙门石牌坊、非遗羊皮筏子、白羊肚手巾小 Biu
+ * - 'sailimu'    💎 新疆·赛里木湖：洁白彩纹哈萨克毡房、环湖灯塔与 S 弯木栈道、高大覆雪天山云杉、金黄高原野花丛与远处雪峰岩块、湖畔晶莹蓝冰微光点、新疆花帽小 Biu
+ * 共享几何体与程序化 Canvas 贴图缓存，update() 严格零 GC 分配，60fps 丝滑稳定。
  */
 import * as THREE from 'three'
 import {
@@ -111,18 +113,41 @@ interface FallingParticle {
   phase: number
 }
 
-interface LeapingMarlinRig {
-  pivot: THREE.Group
-  tail: THREE.Object3D
-  splashRing: THREE.Mesh
-  centerX: number
-  centerZ: number
-  headingY: number
-  arcRadius: number
-  peakHeight: number
-  cycleSec: number
-  leapDurationSec: number
-  phaseOffset: number
+interface WaterfallStripAnim {
+  mesh: THREE.Mesh
+  x: number
+  startY: number
+  endY: number
+  startZ: number
+  endZ: number
+  speed: number
+  phase: number
+  baseScaleX: number
+  baseScaleY: number
+}
+
+interface ShuttleTrainAnim {
+  group: THREE.Group
+  minX: number
+  maxX: number
+  y: number
+  z: number
+  transitSec: number
+  pauseSec: number
+}
+
+interface WheelRotorAnim {
+  obj: THREE.Object3D
+  axis: 'x' | 'y' | 'z'
+  speed: number
+}
+
+interface TwinkleNode {
+  mesh: THREE.Mesh
+  baseScale: number
+  amp: number
+  speed: number
+  phase: number
 }
 
 interface SharedLandmarkCache {
@@ -141,8 +166,16 @@ interface SharedLandmarkCache {
   petalGeo: THREE.BufferGeometry
   snowflakeGeo: THREE.BufferGeometry
   lotusPadGeo: THREE.BufferGeometry
-  codFishGeo: THREE.BufferGeometry
   buntingFlagGeo: THREE.BufferGeometry
+  waterfallStreakGeo: THREE.BufferGeometry
+  prayerFlagGeo: THREE.BufferGeometry
+  spruceTierGeo: THREE.BufferGeometry
+  spruceSnowCapGeo: THREE.BufferGeometry
+  wildflowerGeo: THREE.BufferGeometry
+  iceCrystalGeo: THREE.BufferGeometry
+  iceSparkleGeo: THREE.BufferGeometry
+  sheepskinBladderGeo: THREE.BufferGeometry
+  plumBlossomGeo: THREE.BufferGeometry
   plazaStoneMat: THREE.MeshStandardMaterial
   creamTrimMat: THREE.MeshStandardMaterial
   goldMat: THREE.MeshStandardMaterial
@@ -172,61 +205,78 @@ interface SharedLandmarkCache {
   coralMat: THREE.MeshStandardMaterial
   cautionGlowMat: THREE.MeshStandardMaterial
   stoneFoundationMat: THREE.MeshStandardMaterial
-  // 🇨🇳 千岛湖材质
-  bambooCulmMat: THREE.MeshStandardMaterial
-  bambooNodeMat: THREE.MeshStandardMaterial
-  bambooLeafMat: THREE.MeshStandardMaterial
-  willowLeafMat: THREE.MeshStandardMaterial
-  huiPlasterMat: THREE.MeshStandardMaterial
-  huiSlateRoofMat: THREE.MeshStandardMaterial
-  vermilionLacquerMat: THREE.MeshStandardMaterial
-  lotusPadMat: THREE.MeshStandardMaterial
-  lotusPinkMat: THREE.MeshStandardMaterial
-  wupengCanopyMat: THREE.MeshStandardMaterial
-  // 🇯🇵 濑户内海材质
-  sakuraBarkMat: THREE.MeshStandardMaterial
-  sakuraPinkLightMat: THREE.MeshStandardMaterial
-  sakuraPinkDeepMat: THREE.MeshStandardMaterial
-  sakuraWhiteMat: THREE.MeshStandardMaterial
-  sakuraPetalMat: THREE.MeshStandardMaterial
-  toriiRedMat: THREE.MeshStandardMaterial
-  toriiDarkMat: THREE.MeshStandardMaterial
-  shojiGlowMat: THREE.MeshStandardMaterial
-  koinoRedMat: THREE.MeshStandardMaterial
-  koinoBlueMat: THREE.MeshStandardMaterial
+  // 共享中式建筑 / 自然材质
   graniteStoneMat: THREE.MeshStandardMaterial
-  // 🇳🇴 罗弗敦材质
-  nordicRedMat: THREE.MeshStandardMaterial
+  vermilionLacquerMat: THREE.MeshStandardMaterial
+  huiSlateRoofMat: THREE.MeshStandardMaterial
   snowWhiteMat: THREE.MeshStandardMaterial
-  fjordCragMat: THREE.MeshStandardMaterial
-  nordicPineMat: THREE.MeshStandardMaterial
-  iceFloeTopMat: THREE.MeshStandardMaterial
-  iceFloeKeelMat: THREE.MeshStandardMaterial
-  silverFishMat: THREE.MeshStandardMaterial
   snowflakeMat: THREE.MeshStandardMaterial
-  // 🇬🇷 圣托里尼材质
-  aegeanWhiteMat: THREE.MeshStandardMaterial
-  santoriniCobaltMat: THREE.MeshStandardMaterial
-  terracottaPotMat: THREE.MeshStandardMaterial
-  bougainvilleaMat: THREE.MeshStandardMaterial
-  bougainvilleaDeepMat: THREE.MeshStandardMaterial
-  cypressGreenMat: THREE.MeshStandardMaterial
-  oliveLeafMat: THREE.MeshStandardMaterial
-  aegeanStripeMat: THREE.MeshStandardMaterial
-  volcanicRockMat: THREE.MeshStandardMaterial
-  // 🇺🇸 佛罗里达礁岛材质
-  lighthouseStripeMat: THREE.MeshStandardMaterial
+  shojiGlowMat: THREE.MeshStandardMaterial
+  wupengCanopyMat: THREE.MeshStandardMaterial
   lighthouseBeamMat: THREE.MeshBasicMaterial
-  yachtHullMat: THREE.MeshStandardMaterial
-  yachtTealMat: THREE.MeshStandardMaterial
-  yachtGlassMat: THREE.MeshStandardMaterial
-  keyLimeLeafMat: THREE.MeshStandardMaterial
-  keyLimeFruitMat: THREE.MeshStandardMaterial
-  marlinBackMat: THREE.MeshStandardMaterial
-  marlinBellyMat: THREE.MeshStandardMaterial
-  pelicanWhiteMat: THREE.MeshStandardMaterial
-  pelicanBeakMat: THREE.MeshStandardMaterial
-  splashRingMat: THREE.MeshBasicMaterial
+  // 💧 九寨沟材质
+  travertineGoldMat: THREE.MeshStandardMaterial
+  jiuzhaiPoolMat: THREE.MeshStandardMaterial
+  jiuzhaiFallMat: THREE.MeshStandardMaterial
+  waterFoamWhiteMat: THREE.MeshStandardMaterial
+  tibetanTrimMat: THREE.MeshStandardMaterial
+  birchBarkMat: THREE.MeshStandardMaterial
+  mapleRedMat: THREE.MeshStandardMaterial
+  mapleOrangeMat: THREE.MeshStandardMaterial
+  birchGoldMat: THREE.MeshStandardMaterial
+  sunkenLogMat: THREE.MeshStandardMaterial
+  prayerBlueMat: THREE.MeshStandardMaterial
+  prayerWhiteMat: THREE.MeshStandardMaterial
+  prayerRedMat: THREE.MeshStandardMaterial
+  prayerGreenMat: THREE.MeshStandardMaterial
+  prayerYellowMat: THREE.MeshStandardMaterial
+  pandaRussetMat: THREE.MeshStandardMaterial
+  pandaDarkMat: THREE.MeshStandardMaterial
+  pandaCreamMat: THREE.MeshStandardMaterial
+  // 🌉 武汉长江材质
+  wuhanStoneMat: THREE.MeshStandardMaterial
+  huangheTileGoldMat: THREE.MeshStandardMaterial
+  wuhanPlaqueMat: THREE.MeshStandardMaterial
+  bridgeSteelMat: THREE.MeshStandardMaterial
+  bridgeTowerMat: THREE.MeshStandardMaterial
+  trainGreenMat: THREE.MeshStandardMaterial
+  wuhanNeonSignMat: THREE.MeshStandardMaterial
+  neonCyanMat: THREE.MeshStandardMaterial
+  neonCoralMat: THREE.MeshStandardMaterial
+  reganmianSignMat: THREE.MeshStandardMaterial
+  sycamoreBarkMat: THREE.MeshStandardMaterial
+  sycamoreLeafMat: THREE.MeshStandardMaterial
+  sycamoreGoldLeafMat: THREE.MeshStandardMaterial
+  // ❄️ 杭州断桥残雪材质
+  duanqiaoBluestoneMat: THREE.MeshStandardMaterial
+  leifengBronzeMat: THREE.MeshStandardMaterial
+  winterWillowMat: THREE.MeshStandardMaterial
+  plumRedMat: THREE.MeshStandardMaterial
+  plumPinkMat: THREE.MeshStandardMaterial
+  witheredLotusMat: THREE.MeshStandardMaterial
+  moonGlintMat: THREE.MeshBasicMaterial
+  // 🐉 陕晋黄河材质
+  loessCliffMat: THREE.MeshStandardMaterial
+  loessLightMat: THREE.MeshStandardMaterial
+  hukouWaterMat: THREE.MeshStandardMaterial
+  hukouFoamMat: THREE.MeshStandardMaterial
+  waterwheelWoodMat: THREE.MeshStandardMaterial
+  longmenStoneMat: THREE.MeshStandardMaterial
+  longmenPlaqueMat: THREE.MeshStandardMaterial
+  sheepskinMat: THREE.MeshStandardMaterial
+  loessFoliageMat: THREE.MeshStandardMaterial
+  rainbowMats: readonly THREE.MeshBasicMaterial[]
+  // 💎 新疆赛里木湖材质
+  yurtWhiteMat: THREE.MeshStandardMaterial
+  kazakhBandMat: THREE.MeshStandardMaterial
+  sailimuBlueMat: THREE.MeshStandardMaterial
+  tianshanSpruceMat: THREE.MeshStandardMaterial
+  alpineRockMat: THREE.MeshStandardMaterial
+  wildflowerGoldMat: THREE.MeshStandardMaterial
+  wildflowerAmberMat: THREE.MeshStandardMaterial
+  wildflowerVioletMat: THREE.MeshStandardMaterial
+  sailimuIceMat: THREE.MeshStandardMaterial
+  iceSparkleMat: THREE.MeshBasicMaterial
 }
 
 let sharedCache: SharedLandmarkCache | null = null
@@ -642,35 +692,155 @@ function bakeShojiLatticeTexture(): THREE.CanvasTexture | null {
   })
 }
 
-function bakeLighthouseSpiralTexture(): THREE.CanvasTexture | null {
-  return createProceduralCanvasTexture(256, 256, (ctx, w, h) => {
-    ctx.fillStyle = '#fffaf4'
+function bakeTibetanTrimTexture(): THREE.CanvasTexture | null {
+  return createProceduralCanvasTexture(256, 64, (ctx, w, h) => {
+    ctx.fillStyle = '#8b1e24'
     ctx.fillRect(0, 0, w, h)
-    ctx.fillStyle = '#dc2626'
-    const bandW = 52
-    for (let x = -h * 1.5; x < w + h * 1.5; x += bandW * 2.2) {
+    // 顶部金色与青绿松石饰带
+    ctx.fillStyle = '#fbbf24'
+    ctx.fillRect(0, 0, w, 10)
+    ctx.fillStyle = '#14b8a6'
+    ctx.fillRect(0, 12, w, 10)
+    ctx.fillStyle = '#1d4ed8'
+    ctx.fillRect(0, h - 12, w, 12)
+    // 藏式回纹金色方格与雪白圆珠
+    ctx.strokeStyle = '#fde68a'
+    ctx.lineWidth = 3
+    for (let x = 8; x < w; x += 32) {
+      ctx.strokeRect(x, 26, 20, 20)
+      ctx.fillStyle = '#fffbeb'
       ctx.beginPath()
-      ctx.moveTo(x, h)
-      ctx.lineTo(x + bandW, h)
-      ctx.lineTo(x + bandW + h * 0.72, 0)
-      ctx.lineTo(x + h * 0.72, 0)
-      ctx.closePath()
+      ctx.arc(x + 10, 36, 4.5, 0, TAU)
       ctx.fill()
     }
   })
 }
 
-function bakeNordicPlankTexture(): THREE.CanvasTexture | null {
+function bakeBirchBarkTexture(): THREE.CanvasTexture | null {
   return createProceduralCanvasTexture(128, 128, (ctx, w, h) => {
-    ctx.fillStyle = '#9f1d22'
+    ctx.fillStyle = '#f5f3ed'
     ctx.fillRect(0, 0, w, h)
-    ctx.fillStyle = 'rgba(20, 4, 6, 0.22)'
-    for (let x = 0; x < w; x += 16) {
-      ctx.fillRect(x, 0, 2, h)
+    // 白桦经典横向墨褐树皮皮孔条纹
+    ctx.fillStyle = '#3f3a34'
+    const marks: Array<[number, number, number, number]> = [
+      [10, 14, 38, 4],
+      [68, 26, 44, 5],
+      [20, 48, 52, 4],
+      [78, 64, 36, 6],
+      [8, 86, 48, 5],
+      [58, 104, 54, 4],
+      [34, 118, 28, 3],
+    ]
+    for (const [x, y, rw, rh] of marks) {
+      ctx.fillRect(x, y, rw, rh)
     }
-    ctx.fillStyle = 'rgba(255, 220, 200, 0.06)'
-    for (let x = 4; x < w; x += 16) {
-      ctx.fillRect(x, 0, 4, h)
+    ctx.fillStyle = 'rgba(120, 110, 95, 0.22)'
+    for (let y = 6; y < h; y += 18) {
+      ctx.fillRect(0, y, w, 2)
+    }
+  })
+}
+
+function bakeWuhanPlaqueTexture(): THREE.CanvasTexture | null {
+  return createProceduralCanvasTexture(128, 256, (ctx, w, h) => {
+    ctx.fillStyle = '#7f1d1d'
+    ctx.fillRect(0, 0, w, h)
+    ctx.strokeStyle = '#fbbf24'
+    ctx.lineWidth = 10
+    ctx.strokeRect(8, 8, w - 16, h - 16)
+    ctx.strokeStyle = '#fef08a'
+    ctx.lineWidth = 3
+    ctx.strokeRect(18, 18, w - 36, h - 36)
+    ctx.fillStyle = '#fde047'
+    ctx.font = 'bold 52px serif'
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillText('黄', w * 0.5, 68)
+    ctx.fillText('鹤', w * 0.5, 132)
+    ctx.fillText('楼', w * 0.5, 196)
+  })
+}
+
+function bakeWuhanNeonTexture(): THREE.CanvasTexture | null {
+  return createProceduralCanvasTexture(256, 128, (ctx, w, h) => {
+    ctx.fillStyle = '#0f172a'
+    ctx.fillRect(0, 0, w, h)
+    // 赛博霓虹青框与橙粉横条
+    ctx.strokeStyle = '#22d3ee'
+    ctx.lineWidth = 6
+    ctx.strokeRect(6, 6, w - 12, h - 12)
+    ctx.strokeStyle = '#fb7185'
+    ctx.lineWidth = 3
+    ctx.strokeRect(14, 14, w - 28, h - 28)
+    ctx.fillStyle = '#fde047'
+    ctx.font = 'bold 40px sans-serif'
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillText('江城码头', w * 0.5, 52)
+    ctx.fillStyle = '#38bdf8'
+    ctx.font = 'bold 20px sans-serif'
+    ctx.fillText('WUHAN · YANGTZE', w * 0.5, 94)
+  })
+}
+
+function bakeReganmianSignTexture(): THREE.CanvasTexture | null {
+  return createProceduralCanvasTexture(256, 96, (ctx, w, h) => {
+    ctx.fillStyle = '#fff7ed'
+    ctx.fillRect(0, 0, w, h)
+    ctx.strokeStyle = '#ea580c'
+    ctx.lineWidth = 8
+    ctx.strokeRect(4, 4, w - 8, h - 8)
+    ctx.fillStyle = '#c2410c'
+    ctx.font = 'bold 40px sans-serif'
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillText('武汉热干面', w * 0.5, h * 0.52)
+  })
+}
+
+function bakeLongmenPlaqueTexture(): THREE.CanvasTexture | null {
+  return createProceduralCanvasTexture(256, 96, (ctx, w, h) => {
+    ctx.fillStyle = '#5c341d'
+    ctx.fillRect(0, 0, w, h)
+    ctx.strokeStyle = '#f59e0b'
+    ctx.lineWidth = 8
+    ctx.strokeRect(6, 6, w - 12, h - 12)
+    ctx.fillStyle = '#fde047'
+    ctx.font = 'bold 46px serif'
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillText('跃 龙 门', w * 0.5, h * 0.52)
+  })
+}
+
+function bakeKazakhBandTexture(): THREE.CanvasTexture | null {
+  return createProceduralCanvasTexture(256, 64, (ctx, w, h) => {
+    ctx.fillStyle = '#f8fafc'
+    ctx.fillRect(0, 0, w, h)
+    // 哈萨克毡房红蓝彩纹几何织带
+    ctx.fillStyle = '#1d4ed8'
+    ctx.fillRect(0, 0, w, 10)
+    ctx.fillRect(0, h - 10, w, 10)
+    ctx.fillStyle = '#dc2626'
+    ctx.fillRect(0, 12, w, h - 24)
+    for (let x = 16; x < w; x += 32) {
+      // 金白菱形羊角几何纹
+      ctx.fillStyle = '#fef08a'
+      ctx.beginPath()
+      ctx.moveTo(x, 16)
+      ctx.lineTo(x + 12, 32)
+      ctx.lineTo(x, 48)
+      ctx.lineTo(x - 12, 32)
+      ctx.closePath()
+      ctx.fill()
+      ctx.fillStyle = '#1d4ed8'
+      ctx.beginPath()
+      ctx.moveTo(x, 23)
+      ctx.lineTo(x + 6, 32)
+      ctx.lineTo(x, 41)
+      ctx.lineTo(x - 6, 32)
+      ctx.closePath()
+      ctx.fill()
     }
   })
 }
@@ -724,9 +894,6 @@ function getSharedCache(): SharedLandmarkCache {
 
   const lotusPadGeo = new THREE.CylinderGeometry(0.42, 0.42, 0.028, 14, 1, false, 0.22, TAU - 0.44)
 
-  const codFishGeo = new THREE.ConeGeometry(0.065, 0.38, 6)
-  codFishGeo.scale(0.55, 1, 1)
-
   const buntingShape = new THREE.Shape()
   buntingShape.moveTo(-0.12, 0)
   buntingShape.lineTo(0.12, 0)
@@ -734,16 +901,43 @@ function getSharedCache(): SharedLandmarkCache {
   buntingShape.closePath()
   const buntingFlagGeo = new THREE.ShapeGeometry(buntingShape)
 
+  const waterfallStreakGeo = new THREE.BoxGeometry(0.11, 0.36, 0.06)
+  const prayerFlagGeo = new THREE.PlaneGeometry(0.24, 0.19)
+  const spruceTierGeo = new THREE.ConeGeometry(0.72, 1.05, 8)
+  const spruceSnowCapGeo = new THREE.ConeGeometry(0.56, 0.42, 8)
+  const wildflowerGeo = new THREE.DodecahedronGeometry(0.085, 0)
+  const iceCrystalGeo = new THREE.OctahedronGeometry(0.18, 0)
+  iceCrystalGeo.scale(0.85, 1.45, 0.75)
+  const iceSparkleGeo = new THREE.OctahedronGeometry(0.065, 0)
+  const sheepskinBladderGeo = new THREE.CapsuleGeometry(0.13, 0.34, 5, 8)
+  const plumBlossomGeo = new THREE.IcosahedronGeometry(0.14, 0)
+
   const hazardTex = bakeHazardStripeTexture()
   const blueprintTex = bakeBlueprintTexture()
   const clockTex = bakeClockFaceTexture()
   const coralStripeTex = bakeStripedAwningTexture('#fb7185')
   const mintStripeTex = bakeStripedAwningTexture('#2dd4bf')
   const sunnyStripeTex = bakeStripedAwningTexture('#fbbf24')
-  const aegeanStripeTex = bakeStripedAwningTexture('#1d4ed8')
   const shojiTex = bakeShojiLatticeTexture()
-  const lighthouseSpiralTex = bakeLighthouseSpiralTexture()
-  const nordicPlankTex = bakeNordicPlankTexture()
+  const tibetanTrimTex = bakeTibetanTrimTexture()
+  const birchBarkTex = bakeBirchBarkTexture()
+  const wuhanPlaqueTex = bakeWuhanPlaqueTexture()
+  const wuhanNeonTex = bakeWuhanNeonTexture()
+  const reganmianSignTex = bakeReganmianSignTexture()
+  const longmenPlaqueTex = bakeLongmenPlaqueTexture()
+  const kazakhBandTex = bakeKazakhBandTexture()
+
+  const rainbowColors = ['#ef4444', '#f97316', '#facc15', '#22c55e', '#06b6d4', '#3b82f6', '#a855f7']
+  const rainbowMats = rainbowColors.map(
+    (hex) =>
+      new THREE.MeshBasicMaterial({
+        color: hex,
+        transparent: true,
+        opacity: 0.44,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      }),
+  )
 
   sharedCache = {
     frondLong,
@@ -761,8 +955,16 @@ function getSharedCache(): SharedLandmarkCache {
     petalGeo,
     snowflakeGeo,
     lotusPadGeo,
-    codFishGeo,
     buntingFlagGeo,
+    waterfallStreakGeo,
+    prayerFlagGeo,
+    spruceTierGeo,
+    spruceSnowCapGeo,
+    wildflowerGeo,
+    iceCrystalGeo,
+    iceSparkleGeo,
+    sheepskinBladderGeo,
+    plumBlossomGeo,
     plazaStoneMat: new THREE.MeshStandardMaterial({
       color: '#e6ded0',
       roughness: 0.86,
@@ -942,105 +1144,35 @@ function getSharedCache(): SharedLandmarkCache {
       roughness: 0.88,
       metalness: 0.04,
     }),
-    // 🇨🇳 千岛湖 · 烟雨江南湾
-    bambooCulmMat: new THREE.MeshStandardMaterial({
-      color: '#5fa852',
-      roughness: 0.52,
+    // 共享中式建筑 / 自然材质
+    graniteStoneMat: new THREE.MeshStandardMaterial({
+      color: '#8e99a6',
+      roughness: 0.88,
       metalness: 0.04,
     }),
-    bambooNodeMat: new THREE.MeshStandardMaterial({
-      color: '#3c6e35',
-      roughness: 0.64,
-    }),
-    bambooLeafMat: new THREE.MeshStandardMaterial({
-      color: '#2f854a',
-      emissive: '#14532d',
-      emissiveIntensity: 0.12,
-      roughness: 0.58,
-      side: THREE.DoubleSide,
-    }),
-    willowLeafMat: new THREE.MeshStandardMaterial({
-      color: '#6ec97a',
-      emissive: '#166534',
-      emissiveIntensity: 0.1,
-      roughness: 0.62,
-      side: THREE.DoubleSide,
-    }),
-    huiPlasterMat: new THREE.MeshStandardMaterial({
-      color: '#f6f7f5',
-      roughness: 0.82,
-      metalness: 0.02,
+    vermilionLacquerMat: new THREE.MeshStandardMaterial({
+      color: '#c9362b',
+      emissive: '#7f1d1d',
+      emissiveIntensity: 0.14,
+      roughness: 0.34,
+      metalness: 0.08,
     }),
     huiSlateRoofMat: new THREE.MeshStandardMaterial({
       color: '#25303d',
       roughness: 0.68,
       metalness: 0.12,
     }),
-    vermilionLacquerMat: new THREE.MeshStandardMaterial({
-      color: '#c9362b',
-      emissive: '#7f1d1d',
-      emissiveIntensity: 0.12,
-      roughness: 0.34,
-      metalness: 0.08,
-    }),
-    lotusPadMat: new THREE.MeshStandardMaterial({
-      color: '#2e8b57',
-      roughness: 0.56,
-      side: THREE.DoubleSide,
-    }),
-    lotusPinkMat: new THREE.MeshStandardMaterial({
-      color: '#f9a8d4',
-      emissive: '#ec4899',
-      emissiveIntensity: 0.18,
-      roughness: 0.44,
-      side: THREE.DoubleSide,
-    }),
-    wupengCanopyMat: new THREE.MeshStandardMaterial({
-      color: '#1f2937',
-      roughness: 0.86,
-      side: THREE.DoubleSide,
-    }),
-    // 🇯🇵 濑户内海 · 樱花渔港
-    sakuraBarkMat: new THREE.MeshStandardMaterial({
-      color: '#4a3531',
-      roughness: 0.88,
-    }),
-    sakuraPinkLightMat: new THREE.MeshStandardMaterial({
-      color: '#fbcfe8',
-      emissive: '#f472b6',
+    snowWhiteMat: new THREE.MeshStandardMaterial({
+      color: '#f8fafc',
+      emissive: '#dbeafe',
       emissiveIntensity: 0.16,
-      roughness: 0.68,
+      roughness: 0.76,
     }),
-    sakuraPinkDeepMat: new THREE.MeshStandardMaterial({
-      color: '#f472b6',
-      emissive: '#db2777',
-      emissiveIntensity: 0.14,
-      roughness: 0.66,
-    }),
-    sakuraWhiteMat: new THREE.MeshStandardMaterial({
-      color: '#fff1f5',
-      emissive: '#fbcfe8',
-      emissiveIntensity: 0.16,
-      roughness: 0.66,
-    }),
-    sakuraPetalMat: new THREE.MeshStandardMaterial({
-      color: '#fbcfe8',
-      emissive: '#f472b6',
-      emissiveIntensity: 0.28,
-      roughness: 0.45,
-      side: THREE.DoubleSide,
-    }),
-    toriiRedMat: new THREE.MeshStandardMaterial({
-      color: '#dc2626',
-      emissive: '#991b1b',
-      emissiveIntensity: 0.18,
-      roughness: 0.38,
-      metalness: 0.06,
-    }),
-    toriiDarkMat: new THREE.MeshStandardMaterial({
-      color: '#1e1f24',
-      roughness: 0.64,
-      metalness: 0.14,
+    snowflakeMat: new THREE.MeshStandardMaterial({
+      color: '#ffffff',
+      emissive: '#e0f2fe',
+      emissiveIntensity: 0.65,
+      roughness: 0.25,
     }),
     shojiGlowMat: new THREE.MeshStandardMaterial({
       color: shojiTex ? '#ffffff' : '#fef3c7',
@@ -1049,130 +1181,10 @@ function getSharedCache(): SharedLandmarkCache {
       emissiveIntensity: 0.58,
       roughness: 0.5,
     }),
-    koinoRedMat: new THREE.MeshStandardMaterial({
-      color: '#ef4444',
-      emissive: '#b91c1c',
-      emissiveIntensity: 0.18,
-      roughness: 0.46,
+    wupengCanopyMat: new THREE.MeshStandardMaterial({
+      color: '#1f2937',
+      roughness: 0.86,
       side: THREE.DoubleSide,
-    }),
-    koinoBlueMat: new THREE.MeshStandardMaterial({
-      color: '#0ea5e9',
-      emissive: '#0369a1',
-      emissiveIntensity: 0.18,
-      roughness: 0.46,
-      side: THREE.DoubleSide,
-    }),
-    graniteStoneMat: new THREE.MeshStandardMaterial({
-      color: '#8e99a6',
-      roughness: 0.88,
-      metalness: 0.04,
-    }),
-    // 🇳🇴 罗弗敦 · 极光峡湾
-    nordicRedMat: new THREE.MeshStandardMaterial({
-      color: nordicPlankTex ? '#ffffff' : '#9f1d22',
-      ...(nordicPlankTex ? { map: nordicPlankTex } : {}),
-      roughness: 0.72,
-      metalness: 0.04,
-    }),
-    snowWhiteMat: new THREE.MeshStandardMaterial({
-      color: '#f8fafc',
-      emissive: '#dbeafe',
-      emissiveIntensity: 0.18,
-      roughness: 0.76,
-    }),
-    fjordCragMat: new THREE.MeshStandardMaterial({
-      color: '#334155',
-      roughness: 0.9,
-      metalness: 0.08,
-    }),
-    nordicPineMat: new THREE.MeshStandardMaterial({
-      color: '#165336',
-      roughness: 0.78,
-    }),
-    iceFloeTopMat: new THREE.MeshStandardMaterial({
-      color: '#f0f9ff',
-      emissive: '#bae6fd',
-      emissiveIntensity: 0.24,
-      roughness: 0.34,
-      metalness: 0.08,
-    }),
-    iceFloeKeelMat: new THREE.MeshStandardMaterial({
-      color: '#38bdf8',
-      emissive: '#0284c7',
-      emissiveIntensity: 0.28,
-      roughness: 0.18,
-      transparent: true,
-      opacity: 0.84,
-    }),
-    silverFishMat: new THREE.MeshStandardMaterial({
-      color: '#cbd5e1',
-      emissive: '#64748b',
-      emissiveIntensity: 0.14,
-      roughness: 0.26,
-      metalness: 0.62,
-    }),
-    snowflakeMat: new THREE.MeshStandardMaterial({
-      color: '#ffffff',
-      emissive: '#e0f2fe',
-      emissiveIntensity: 0.65,
-      roughness: 0.25,
-    }),
-    // 🇬🇷 圣托里尼 · 爱琴海崖港
-    aegeanWhiteMat: new THREE.MeshStandardMaterial({
-      color: '#ffffff',
-      emissive: '#f1f5f9',
-      emissiveIntensity: 0.08,
-      roughness: 0.72,
-    }),
-    santoriniCobaltMat: new THREE.MeshStandardMaterial({
-      color: '#1d4ed8',
-      emissive: '#1e3a8a',
-      emissiveIntensity: 0.22,
-      roughness: 0.34,
-      metalness: 0.1,
-    }),
-    terracottaPotMat: new THREE.MeshStandardMaterial({
-      color: '#d96543',
-      roughness: 0.78,
-    }),
-    bougainvilleaMat: new THREE.MeshStandardMaterial({
-      color: '#ec4899',
-      emissive: '#be185d',
-      emissiveIntensity: 0.24,
-      roughness: 0.56,
-    }),
-    bougainvilleaDeepMat: new THREE.MeshStandardMaterial({
-      color: '#db2777',
-      emissive: '#9d174d',
-      emissiveIntensity: 0.22,
-      roughness: 0.58,
-    }),
-    cypressGreenMat: new THREE.MeshStandardMaterial({
-      color: '#195434',
-      roughness: 0.74,
-    }),
-    oliveLeafMat: new THREE.MeshStandardMaterial({
-      color: '#88a88b',
-      roughness: 0.72,
-    }),
-    aegeanStripeMat: new THREE.MeshStandardMaterial({
-      color: aegeanStripeTex ? '#ffffff' : '#1d4ed8',
-      ...(aegeanStripeTex ? { map: aegeanStripeTex } : {}),
-      roughness: 0.56,
-      side: THREE.DoubleSide,
-    }),
-    volcanicRockMat: new THREE.MeshStandardMaterial({
-      color: '#57534e',
-      roughness: 0.92,
-      metalness: 0.04,
-    }),
-    // 🇺🇸 佛罗里达 · 落日海明威港
-    lighthouseStripeMat: new THREE.MeshStandardMaterial({
-      color: lighthouseSpiralTex ? '#ffffff' : '#dc2626',
-      ...(lighthouseSpiralTex ? { map: lighthouseSpiralTex } : {}),
-      roughness: 0.46,
-      metalness: 0.06,
     }),
     lighthouseBeamMat: new THREE.MeshBasicMaterial({
       color: '#fde68a',
@@ -1182,63 +1194,361 @@ function getSharedCache(): SharedLandmarkCache {
       depthWrite: false,
       side: THREE.DoubleSide,
     }),
-    yachtHullMat: new THREE.MeshStandardMaterial({
-      color: '#ffffff',
-      roughness: 0.28,
+    // 💧 四川 · 九寨沟
+    travertineGoldMat: new THREE.MeshStandardMaterial({
+      color: '#e0ba66',
+      roughness: 0.72,
+      metalness: 0.04,
+    }),
+    jiuzhaiPoolMat: new THREE.MeshStandardMaterial({
+      color: '#2ee8d4',
+      emissive: '#0d9488',
+      emissiveIntensity: 0.38,
+      roughness: 0.12,
+      metalness: 0.12,
+      transparent: true,
+      opacity: 0.9,
+    }),
+    jiuzhaiFallMat: new THREE.MeshStandardMaterial({
+      color: '#99f6e4',
+      emissive: '#2dd4bf',
+      emissiveIntensity: 0.35,
+      roughness: 0.18,
+      transparent: true,
+      opacity: 0.78,
+      side: THREE.DoubleSide,
+    }),
+    waterFoamWhiteMat: new THREE.MeshStandardMaterial({
+      color: '#f8ffff',
+      emissive: '#ccfbf1',
+      emissiveIntensity: 0.52,
+      roughness: 0.3,
+      transparent: true,
+      opacity: 0.92,
+    }),
+    tibetanTrimMat: new THREE.MeshStandardMaterial({
+      color: tibetanTrimTex ? '#ffffff' : '#991b1b',
+      ...(tibetanTrimTex ? { map: tibetanTrimTex } : {}),
+      roughness: 0.54,
       metalness: 0.08,
     }),
-    yachtTealMat: new THREE.MeshStandardMaterial({
-      color: '#0d9488',
-      emissive: '#115e59',
+    birchBarkMat: new THREE.MeshStandardMaterial({
+      color: birchBarkTex ? '#ffffff' : '#f5f3ed',
+      ...(birchBarkTex ? { map: birchBarkTex } : {}),
+      roughness: 0.78,
+    }),
+    mapleRedMat: new THREE.MeshStandardMaterial({
+      color: '#dc2626',
+      emissive: '#991b1b',
+      emissiveIntensity: 0.16,
+      roughness: 0.62,
+    }),
+    mapleOrangeMat: new THREE.MeshStandardMaterial({
+      color: '#ea580c',
+      emissive: '#9a3412',
+      emissiveIntensity: 0.14,
+      roughness: 0.64,
+    }),
+    birchGoldMat: new THREE.MeshStandardMaterial({
+      color: '#facc15',
+      emissive: '#ca8a04',
+      emissiveIntensity: 0.18,
+      roughness: 0.58,
+    }),
+    sunkenLogMat: new THREE.MeshStandardMaterial({
+      color: '#c7b89c',
+      roughness: 0.88,
+      metalness: 0.02,
+    }),
+    prayerBlueMat: new THREE.MeshStandardMaterial({
+      color: '#2563eb',
+      emissive: '#1d4ed8',
+      emissiveIntensity: 0.18,
+      roughness: 0.52,
+      side: THREE.DoubleSide,
+    }),
+    prayerWhiteMat: new THREE.MeshStandardMaterial({
+      color: '#f8fafc',
+      emissive: '#e2e8f0',
+      emissiveIntensity: 0.16,
+      roughness: 0.56,
+      side: THREE.DoubleSide,
+    }),
+    prayerRedMat: new THREE.MeshStandardMaterial({
+      color: '#dc2626',
+      emissive: '#991b1b',
+      emissiveIntensity: 0.18,
+      roughness: 0.52,
+      side: THREE.DoubleSide,
+    }),
+    prayerGreenMat: new THREE.MeshStandardMaterial({
+      color: '#16a34a',
+      emissive: '#15803d',
+      emissiveIntensity: 0.18,
+      roughness: 0.52,
+      side: THREE.DoubleSide,
+    }),
+    prayerYellowMat: new THREE.MeshStandardMaterial({
+      color: '#eab308',
+      emissive: '#a16207',
+      emissiveIntensity: 0.18,
+      roughness: 0.52,
+      side: THREE.DoubleSide,
+    }),
+    pandaRussetMat: new THREE.MeshStandardMaterial({
+      color: '#c84b18',
+      emissive: '#7c2d12',
+      emissiveIntensity: 0.1,
+      roughness: 0.72,
+    }),
+    pandaDarkMat: new THREE.MeshStandardMaterial({
+      color: '#292524',
+      roughness: 0.78,
+    }),
+    pandaCreamMat: new THREE.MeshStandardMaterial({
+      color: '#fff7ed',
+      roughness: 0.72,
+    }),
+    // 🌉 湖北 · 武汉长江
+    wuhanStoneMat: new THREE.MeshStandardMaterial({
+      color: '#738290',
+      roughness: 0.86,
+      metalness: 0.06,
+    }),
+    huangheTileGoldMat: new THREE.MeshStandardMaterial({
+      color: '#eab308',
+      emissive: '#a16207',
+      emissiveIntensity: 0.22,
+      roughness: 0.3,
+      metalness: 0.45,
+    }),
+    wuhanPlaqueMat: new THREE.MeshStandardMaterial({
+      color: wuhanPlaqueTex ? '#ffffff' : '#7f1d1d',
+      ...(wuhanPlaqueTex ? { map: wuhanPlaqueTex } : {}),
+      emissive: '#b45309',
+      emissiveIntensity: 0.26,
+      roughness: 0.36,
+    }),
+    bridgeSteelMat: new THREE.MeshStandardMaterial({
+      color: '#475569',
+      roughness: 0.44,
+      metalness: 0.62,
+    }),
+    bridgeTowerMat: new THREE.MeshStandardMaterial({
+      color: '#d6cfc2',
+      roughness: 0.82,
+      metalness: 0.05,
+    }),
+    trainGreenMat: new THREE.MeshStandardMaterial({
+      color: '#15803d',
+      emissive: '#14532d',
+      emissiveIntensity: 0.16,
+      roughness: 0.34,
+      metalness: 0.24,
+    }),
+    wuhanNeonSignMat: new THREE.MeshStandardMaterial({
+      color: wuhanNeonTex ? '#ffffff' : '#0f172a',
+      ...(wuhanNeonTex ? { map: wuhanNeonTex } : {}),
+      emissive: '#38bdf8',
+      ...(wuhanNeonTex ? { emissiveMap: wuhanNeonTex } : {}),
+      emissiveIntensity: 0.85,
+      roughness: 0.24,
+    }),
+    neonCyanMat: new THREE.MeshStandardMaterial({
+      color: '#22d3ee',
+      emissive: '#06b6d4',
+      emissiveIntensity: 1.45,
+      roughness: 0.18,
+    }),
+    neonCoralMat: new THREE.MeshStandardMaterial({
+      color: '#fb7185',
+      emissive: '#f43f5e',
+      emissiveIntensity: 1.35,
+      roughness: 0.18,
+    }),
+    reganmianSignMat: new THREE.MeshStandardMaterial({
+      color: reganmianSignTex ? '#ffffff' : '#fff7ed',
+      ...(reganmianSignTex ? { map: reganmianSignTex } : {}),
+      emissive: '#fed7aa',
+      emissiveIntensity: 0.28,
+      roughness: 0.46,
+    }),
+    sycamoreBarkMat: new THREE.MeshStandardMaterial({
+      color: '#8f8472',
+      roughness: 0.88,
+    }),
+    sycamoreLeafMat: new THREE.MeshStandardMaterial({
+      color: '#4d8b46',
+      emissive: '#1f4d24',
+      emissiveIntensity: 0.08,
+      roughness: 0.68,
+    }),
+    sycamoreGoldLeafMat: new THREE.MeshStandardMaterial({
+      color: '#d9a43b',
+      emissive: '#854d0e',
       emissiveIntensity: 0.12,
+      roughness: 0.66,
+    }),
+    // ❄️ 杭州 · 断桥残雪
+    duanqiaoBluestoneMat: new THREE.MeshStandardMaterial({
+      color: '#4b5a69',
+      roughness: 0.72,
+      metalness: 0.08,
+    }),
+    leifengBronzeMat: new THREE.MeshStandardMaterial({
+      color: '#8c6d46',
+      emissive: '#4a351c',
+      emissiveIntensity: 0.14,
+      roughness: 0.48,
+      metalness: 0.42,
+    }),
+    winterWillowMat: new THREE.MeshStandardMaterial({
+      color: '#7fa18b',
+      roughness: 0.74,
+      side: THREE.DoubleSide,
+    }),
+    plumRedMat: new THREE.MeshStandardMaterial({
+      color: '#e11d48',
+      emissive: '#9f1239',
+      emissiveIntensity: 0.24,
+      roughness: 0.52,
+    }),
+    plumPinkMat: new THREE.MeshStandardMaterial({
+      color: '#fb7185',
+      emissive: '#be123c',
+      emissiveIntensity: 0.2,
+      roughness: 0.54,
+    }),
+    witheredLotusMat: new THREE.MeshStandardMaterial({
+      color: '#7a5a3a',
+      roughness: 0.86,
+      side: THREE.DoubleSide,
+    }),
+    moonGlintMat: new THREE.MeshBasicMaterial({
+      color: '#fde68a',
+      transparent: true,
+      opacity: 0.42,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    }),
+    // 🐉 陕晋 · 黄河钓场
+    loessCliffMat: new THREE.MeshStandardMaterial({
+      color: '#b46535',
+      roughness: 0.9,
+      metalness: 0.02,
+    }),
+    loessLightMat: new THREE.MeshStandardMaterial({
+      color: '#d4945a',
+      roughness: 0.88,
+      metalness: 0.02,
+    }),
+    hukouWaterMat: new THREE.MeshStandardMaterial({
+      color: '#f59e0b',
+      emissive: '#d97706',
+      emissiveIntensity: 0.42,
+      roughness: 0.18,
+      metalness: 0.12,
+      transparent: true,
+      opacity: 0.88,
+      side: THREE.DoubleSide,
+    }),
+    hukouFoamMat: new THREE.MeshStandardMaterial({
+      color: '#fef3c7',
+      emissive: '#fde68a',
+      emissiveIntensity: 0.52,
+      roughness: 0.34,
+      transparent: true,
+      opacity: 0.9,
+    }),
+    waterwheelWoodMat: new THREE.MeshStandardMaterial({
+      color: '#7c4a26',
+      roughness: 0.82,
+      metalness: 0.04,
+    }),
+    longmenStoneMat: new THREE.MeshStandardMaterial({
+      color: '#c4ab8c',
+      roughness: 0.82,
+      metalness: 0.05,
+    }),
+    longmenPlaqueMat: new THREE.MeshStandardMaterial({
+      color: longmenPlaqueTex ? '#ffffff' : '#5c341d',
+      ...(longmenPlaqueTex ? { map: longmenPlaqueTex } : {}),
+      emissive: '#b45309',
+      emissiveIntensity: 0.24,
+      roughness: 0.4,
+    }),
+    sheepskinMat: new THREE.MeshStandardMaterial({
+      color: '#e8c99b',
+      roughness: 0.62,
+      metalness: 0.02,
+    }),
+    loessFoliageMat: new THREE.MeshStandardMaterial({
+      color: '#7f8c38',
+      roughness: 0.78,
+    }),
+    rainbowMats,
+    // 💎 新疆 · 赛里木湖
+    yurtWhiteMat: new THREE.MeshStandardMaterial({
+      color: '#fbfdff',
+      emissive: '#e2e8f0',
+      emissiveIntensity: 0.08,
+      roughness: 0.72,
+    }),
+    kazakhBandMat: new THREE.MeshStandardMaterial({
+      color: kazakhBandTex ? '#ffffff' : '#dc2626',
+      ...(kazakhBandTex ? { map: kazakhBandTex } : {}),
+      roughness: 0.54,
+    }),
+    sailimuBlueMat: new THREE.MeshStandardMaterial({
+      color: '#0284c7',
+      emissive: '#0369a1',
+      emissiveIntensity: 0.22,
       roughness: 0.34,
       metalness: 0.14,
     }),
-    yachtGlassMat: new THREE.MeshStandardMaterial({
-      color: '#0f172a',
-      emissive: '#1e3a5f',
-      emissiveIntensity: 0.24,
-      roughness: 0.14,
-      metalness: 0.42,
+    tianshanSpruceMat: new THREE.MeshStandardMaterial({
+      color: '#175436',
+      roughness: 0.76,
     }),
-    keyLimeLeafMat: new THREE.MeshStandardMaterial({
-      color: '#4ea832',
-      roughness: 0.64,
+    alpineRockMat: new THREE.MeshStandardMaterial({
+      color: '#475569',
+      roughness: 0.9,
+      metalness: 0.06,
     }),
-    keyLimeFruitMat: new THREE.MeshStandardMaterial({
-      color: '#bef264',
-      emissive: '#84cc16',
-      emissiveIntensity: 0.2,
-      roughness: 0.36,
+    wildflowerGoldMat: new THREE.MeshStandardMaterial({
+      color: '#facc15',
+      emissive: '#eab308',
+      emissiveIntensity: 0.28,
+      roughness: 0.52,
     }),
-    marlinBackMat: new THREE.MeshStandardMaterial({
-      color: '#1d4ed8',
-      emissive: '#1e40af',
+    wildflowerAmberMat: new THREE.MeshStandardMaterial({
+      color: '#fb923c',
+      emissive: '#ea580c',
       emissiveIntensity: 0.22,
-      roughness: 0.22,
-      metalness: 0.52,
+      roughness: 0.54,
     }),
-    marlinBellyMat: new THREE.MeshStandardMaterial({
-      color: '#e2e8f0',
-      emissive: '#94a3b8',
-      emissiveIntensity: 0.18,
-      roughness: 0.2,
-      metalness: 0.62,
+    wildflowerVioletMat: new THREE.MeshStandardMaterial({
+      color: '#a78bfa',
+      emissive: '#7c3aed',
+      emissiveIntensity: 0.22,
+      roughness: 0.54,
     }),
-    pelicanWhiteMat: new THREE.MeshStandardMaterial({
-      color: '#f8fafc',
-      roughness: 0.58,
+    sailimuIceMat: new THREE.MeshStandardMaterial({
+      color: '#38bdf8',
+      emissive: '#0ea5e9',
+      emissiveIntensity: 0.46,
+      roughness: 0.12,
+      metalness: 0.16,
+      transparent: true,
+      opacity: 0.84,
     }),
-    pelicanBeakMat: new THREE.MeshStandardMaterial({
-      color: '#f59e0b',
-      roughness: 0.42,
-    }),
-    splashRingMat: new THREE.MeshBasicMaterial({
+    iceSparkleMat: new THREE.MeshBasicMaterial({
       color: '#e0f2fe',
       transparent: true,
-      opacity: 0.55,
+      opacity: 0.88,
+      blending: THREE.AdditiveBlending,
       depthWrite: false,
-      side: THREE.DoubleSide,
     }),
   }
 
@@ -1528,8 +1838,10 @@ interface DistrictBuildResult {
   swayNodes?: SwayNode[]
   bobbingProps?: BobbingProp[]
   fallingParticles?: FallingParticle[]
-  auroraUniforms?: { uTime: { value: number } }
-  leapingMarlin?: LeapingMarlinRig
+  waterfallStrips?: WaterfallStripAnim[]
+  shuttleTrains?: ShuttleTrainAnim[]
+  wheelRotors?: WheelRotorAnim[]
+  twinkleNodes?: TwinkleNode[]
 }
 
 /** 2a. 🏛️ BIU 市政厅 · 知识图书馆（'hall'） */
@@ -2636,7 +2948,7 @@ function buildConstructionIsland(
   group.position.y = baseY
   outer.add(group)
 
-  const key: string = placement.landmarkKey ?? 'qiandaohu'
+  const key: string = placement.landmarkKey ?? 'jiuzhaigou'
 
   // 1. 未完工石木地基（深埋入地形，四周露出铺设一半的木梁）
   const foundation = new THREE.Mesh(
@@ -2857,12 +3169,12 @@ function buildConstructionIsland(
 }
 
 // ============================================================================
-// 4. 全球 5 大特色筹备钓场 3D 区域实景微缩景观（Regional 3D Dioramas）
-//    - qiandaohu   🇨🇳 千岛湖 · 烟雨江南湾
-//    - setouchi    🇯🇵 濑户内海 · 樱花渔港
-//    - lofoten     🇳🇴 罗弗敦 · 极光峡湾
-//    - santorini   🇬🇷 圣托里尼 · 爱琴海崖港
-//    - floridakeys 🇺🇸 佛罗里达 · 落日海明威港
+// 4. 🇨🇳 中国 5 大绝美名胜筹备钓场 3D 区域实景微缩景观（全部本地地貌，严禁热带椰子树）
+//    - jiuzhaigou 💧 四川 · 九寨沟钓场
+//    - wuhan      🌉 湖北 · 武汉长江钓场
+//    - duanqiao   ❄️ 杭州 · 断桥残雪钓场
+//    - huanghe    🐉 陕晋 · 黄河钓场
+//    - sailimu    💎 新疆 · 赛里木湖钓场
 // ============================================================================
 
 /** 非热带海岸浅滩礁石圈（花岗岩 / 火山玄武岩 / 江南青石，替代热带珊瑚） */
@@ -3115,8 +3427,1724 @@ function attachRegionalConstructionCrew(opts: {
   }
 }
 
-/** 🇨🇳 4a. 千岛湖 · 烟雨江南湾（'qiandaohu'） */
-function buildQiandaohuDiorama(
+
+/** 💧 4a. 四川 · 九寨沟钓场（'jiuzhaigou'）：珍珠滩叠水瀑布 + 金黄钙华池 + 藏式彩绘栈道与五彩经幡亭 + 红枫白桦彩林 + 沉木轻雾 + 呆萌 3D 小熊猫 */
+function buildJiuzhaigouDiorama(
+  placement: IslandPlacement,
+  islands: readonly IslandPlacement[],
+  mats: AtollMaterialLibrary,
+  cache: SharedLandmarkCache,
+  lanternMat: THREE.MeshStandardMaterial,
+  baseY: number,
+): DistrictBuildResult {
+  const outer = new THREE.Group()
+  const group = new THREE.Group()
+  group.position.y = baseY
+  outer.add(group)
+
+  const blobs: TownBlobActor[] = []
+  const sparkMotes: SparkMote[] = []
+  const steamPuffs: SteamPuff[] = []
+  const cautionLights: THREE.Mesh[] = []
+  const lanternSwings: THREE.Object3D[] = []
+  const swayNodes: SwayNode[] = []
+  const fallingParticles: FallingParticle[] = []
+  const waterfallStrips: WaterfallStripAnim[] = []
+
+  // 金黄钙华浅滩礁石（替代热带珊瑚，严禁椰子树）
+  outer.add(buildRegionalShoreRocks(placement, islands, cache.travertineGoldMat, cache, 14, 0.96))
+
+  // 1. 珍珠滩多层阶梯钙华叠水瀑布（3 级金黄钙华浅池埂 + 孔雀蓝浅池 + 流动水花条动画）
+  const falls = new THREE.Group()
+  falls.position.set(-0.85, 0, -0.85)
+  group.add(falls)
+
+  // 后山钙华岩壁基座（深埋地形防悬空）
+  const cliffBase = new THREE.Mesh(
+    createOrganicBlobGeometry(1.75, 1.3, 1.05, 0.18),
+    cache.travertineGoldMat,
+  )
+  cliffBase.position.set(0, 0.72, -1.05)
+  cliffBase.scale.set(1.38, 1.32, 0.88)
+  falls.add(cliffBase)
+
+  const cliffPeak = new THREE.Mesh(
+    createOrganicBlobGeometry(1.15, 2.9, 1.12, 0.2),
+    cache.graniteStoneMat,
+  )
+  cliffPeak.position.set(-0.35, 1.92, -1.45)
+  cliffPeak.scale.set(1.25, 0.92, 0.85)
+  falls.add(cliffPeak)
+
+  // 3 级阶梯钙华池埂（自上而下逐级拓宽扇形展布）
+  const tiers: Array<{ y: number; z: number; rx: number; rz: number; dropH: number; dropW: number }> = [
+    { y: 2.02, z: -0.78, rx: 1.25, rz: 0.78, dropH: 0.78, dropW: 1.55 },
+    { y: 1.24, z: 0.02, rx: 1.72, rz: 0.92, dropH: 0.78, dropW: 2.15 },
+    { y: 0.46, z: 0.92, rx: 2.15, rz: 1.02, dropH: 0.88, dropW: 2.65 },
+  ]
+  const poolRimGeo = new THREE.TorusGeometry(1, 0.14, 8, 22)
+  const poolDiscGeo = new THREE.CylinderGeometry(0.95, 0.98, 0.12, 20)
+  const splashGeo = new THREE.SphereGeometry(0.18, 8, 6)
+
+  for (let t = 0; t < tiers.length; t += 1) {
+    const tr = tiers[t]
+    // 钙华基底承托块
+    const ledge = new THREE.Mesh(
+      new THREE.CylinderGeometry(tr.rx * 1.02, tr.rx * 1.12, 0.56, 18),
+      cache.travertineGoldMat,
+    )
+    ledge.position.set(0, tr.y - 0.32, tr.z)
+    ledge.scale.set(1, 1, tr.rz / tr.rx)
+    falls.add(ledge)
+
+    // 金黄钙华圆润池埂堤唇
+    const rim = new THREE.Mesh(poolRimGeo, cache.travertineGoldMat)
+    rim.rotation.x = Math.PI * 0.5
+    rim.position.set(0, tr.y + 0.02, tr.z)
+    rim.scale.set(tr.rx, tr.rz, 1)
+    falls.add(rim)
+
+    // 孔雀蓝玻璃感浅彩池水面
+    const pool = new THREE.Mesh(poolDiscGeo, cache.jiuzhaiPoolMat)
+    pool.position.set(0, tr.y - 0.02, tr.z)
+    pool.scale.set(tr.rx * 0.95, 1, tr.rz * 0.92)
+    pool.receiveShadow = true
+    falls.add(pool)
+
+    // 半透明叠水瀑布水帘
+    const curtainZ = tr.z + tr.rz * 0.96
+    const curtain = new THREE.Mesh(
+      new THREE.PlaneGeometry(tr.dropW, tr.dropH + 0.1),
+      cache.jiuzhaiFallMat,
+    )
+    curtain.position.set(0, tr.y - tr.dropH * 0.48, curtainZ + 0.06)
+    curtain.rotation.x = -0.22
+    curtain.castShadow = false
+    falls.add(curtain)
+
+    // 6 条流动水花条动画（沿瀑布斜面顺流滑落）
+    const streakCount = 6
+    for (let s = 0; s < streakCount; s += 1) {
+      const sx = ((s + 0.5) / streakCount - 0.5) * (tr.dropW * 0.88)
+      const streak = new THREE.Mesh(cache.waterfallStreakGeo, cache.waterFoamWhiteMat)
+      streak.rotation.x = -0.22
+      streak.castShadow = false
+      falls.add(streak)
+      waterfallStrips.push({
+        mesh: streak,
+        x: sx,
+        startY: tr.y + 0.02,
+        endY: tr.y - tr.dropH + 0.06,
+        startZ: curtainZ + 0.05,
+        endZ: curtainZ + 0.22,
+        speed: 1.05 + (s % 3) * 0.22,
+        phase: (t * 0.31 + s * 0.17) % 1,
+        baseScaleX: 0.75 + (s % 2) * 0.35,
+        baseScaleY: 0.72 + (t === 2 ? 0.24 : 0),
+      })
+    }
+
+    // 跌水底部翻涌珍珠白浪泡
+    for (let b = 0; b < 5; b += 1) {
+      const bx = ((b + 0.5) / 5 - 0.5) * tr.dropW * 0.85
+      const foam = new THREE.Mesh(splashGeo, cache.waterFoamWhiteMat)
+      foam.position.set(bx, tr.y - tr.dropH + 0.06, curtainZ + 0.24)
+      foam.scale.set(1.25, 0.55, 0.88)
+      foam.castShadow = false
+      falls.add(foam)
+    }
+  }
+  enableShadows(falls, true, true)
+  // 保持水帘与水花不投硬阴影
+  for (let i = 0; i < waterfallStrips.length; i += 1) {
+    waterfallStrips[i].mesh.castShadow = false
+  }
+
+  // 2. 藏式五彩经幡亭 + 藏式彩绘木栈道（位于彩池右侧高坡）
+  const pav = new THREE.Group()
+  pav.position.set(1.92, 0.04, -0.35)
+  pav.rotation.y = -0.34
+  group.add(pav)
+
+  const pavPlinth = new THREE.Mesh(
+    createRoundedSolid(2.35, 2.15, 1.38, 0.14, 0.03),
+    cache.travertineGoldMat,
+  )
+  pavPlinth.position.set(0, -1.06, 0)
+  pav.add(pavPlinth)
+
+  // 4 根朱红藏式木柱 + 石柱础
+  const pillarGeo = new THREE.CylinderGeometry(0.088, 0.105, 1.88, 9)
+  const pOffsets: Array<[number, number]> = [
+    [-0.82, -0.74],
+    [0.82, -0.74],
+    [0.82, 0.74],
+    [-0.82, 0.74],
+  ]
+  for (const [px, pz] of pOffsets) {
+    const p = new THREE.Mesh(pillarGeo, cache.vermilionLacquerMat)
+    p.position.set(px, 1.08, pz)
+    pav.add(p)
+  }
+
+  // 藏式彩绘檐带（程序化红金蓝绿彩绘织锦纹）
+  const frieze = new THREE.Mesh(new THREE.BoxGeometry(2.08, 0.32, 1.88), cache.tibetanTrimMat)
+  frieze.position.set(0, 2.06, 0)
+  pav.add(frieze)
+
+  // 藏式金顶歇山重檐 + 金色宝瓶刹顶
+  const lowerRoof = new THREE.Mesh(new THREE.ConeGeometry(1.92, 0.68, 4), cache.goldMat)
+  lowerRoof.position.set(0, 2.52, 0)
+  lowerRoof.rotation.y = Math.PI * 0.25
+  pav.add(lowerRoof)
+
+  const upperTier = new THREE.Mesh(new THREE.BoxGeometry(1.06, 0.34, 1.06), cache.tibetanTrimMat)
+  upperTier.position.set(0, 2.86, 0)
+  pav.add(upperTier)
+
+  const upperRoof = new THREE.Mesh(new THREE.ConeGeometry(1.16, 0.56, 4), cache.goldMat)
+  upperRoof.position.set(0, 3.26, 0)
+  upperRoof.rotation.y = Math.PI * 0.25
+  pav.add(upperRoof)
+
+  const kalasha = new THREE.Mesh(new THREE.SphereGeometry(0.14, 10, 8), cache.goldMat)
+  kalasha.position.set(0, 3.62, 0)
+  pav.add(kalasha)
+  const kalashaTip = new THREE.Mesh(new THREE.ConeGeometry(0.075, 0.28, 8), cache.goldMat)
+  kalashaTip.position.set(0, 3.84, 0)
+  pav.add(kalashaTip)
+
+  // 檐下暖光藏风灯笼
+  const pavLantern = new THREE.Group()
+  pavLantern.position.set(0, 1.92, 0.88)
+  const lBody = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.32, 8), lanternMat)
+  lBody.position.y = -0.24
+  pavLantern.add(lBody)
+  const lCap = new THREE.Mesh(new THREE.ConeGeometry(0.19, 0.12, 8), cache.goldMat)
+  lCap.position.y = -0.04
+  pavLantern.add(lCap)
+  pav.add(pavLantern)
+  lanternSwings.push(pavLantern)
+
+  // 轻巧局部木质修缮架（仅依附亭后右侧）
+  const scaff = buildPartialScaffolding(
+    1.18,
+    0.16,
+    -0.25,
+    0.92,
+    1.28,
+    2.18,
+    mats.wood,
+    mats.darkWood,
+    cache,
+  )
+  pav.add(scaff.group)
+  cautionLights.push(scaff.beacon)
+  enableShadows(pav, true, true)
+
+  // 五彩经幡柱 + 2 道随风轻摆的五色经幡绳（蓝/白/红/绿/黄）
+  const prayerMats = [
+    cache.prayerBlueMat,
+    cache.prayerWhiteMat,
+    cache.prayerRedMat,
+    cache.prayerGreenMat,
+    cache.prayerYellowMat,
+  ]
+  const poleCoords: Array<[number, number]> = [
+    [-2.55, 0.68],
+    [0.65, 2.35],
+  ]
+  const prayerPoleGeo = new THREE.CylinderGeometry(0.055, 0.075, 3.05, 7)
+  const ropeTargets: Array<[THREE.Vector3, THREE.Vector3]> = [
+    [new THREE.Vector3(1.18, baseY + 2.18, -0.15), new THREE.Vector3(-2.55, baseY + 2.25, 0.68)],
+    [new THREE.Vector3(1.65, baseY + 2.12, 0.35), new THREE.Vector3(0.65, baseY + 1.88, 2.35)],
+  ]
+  for (let p = 0; p < poleCoords.length; p += 1) {
+    const [px, pz] = poleCoords[p]
+    const gy = Math.max(0.2, sampleTerrainHeight(placement.x + px, placement.z + pz, islands))
+    const pole = new THREE.Mesh(prayerPoleGeo, mats.darkWood)
+    pole.position.set(px, gy + 1.38, pz)
+    pole.castShadow = true
+    pole.receiveShadow = true
+    outer.add(pole)
+    const cap = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.24, 7), cache.goldMat)
+    cap.position.set(px, gy + 2.96, pz)
+    outer.add(cap)
+  }
+  for (let r = 0; r < ropeTargets.length; r += 1) {
+    const [a, b] = ropeTargets[r]
+    const flagCount = 10
+    outer.add(createStrutBetween(a, b, 0.014, cache.creamTrimMat, 4))
+    const heading = Math.atan2(b.x - a.x, b.z - a.z) + Math.PI * 0.5
+    for (let f = 0; f < flagCount; f += 1) {
+      const t = (f + 0.6) / (flagCount + 0.2)
+      const sag = Math.sin(t * Math.PI) * 0.22
+      const fx = THREE.MathUtils.lerp(a.x, b.x, t)
+      const fy = THREE.MathUtils.lerp(a.y, b.y, t) - sag
+      const fz = THREE.MathUtils.lerp(a.z, b.z, t)
+      const flagPivot = new THREE.Group()
+      flagPivot.position.set(fx, fy, fz)
+      flagPivot.rotation.y = heading
+      const flag = new THREE.Mesh(cache.prayerFlagGeo, prayerMats[(f + r * 2) % prayerMats.length])
+      flag.position.y = -0.11
+      flag.castShadow = true
+      flagPivot.add(flag)
+      outer.add(flagPivot)
+      swayNodes.push({
+        obj: flagPivot,
+        baseRotX: 0.08,
+        baseRotY: heading,
+        baseRotZ: 0,
+        ampX: 0.26,
+        ampY: 0.06,
+        ampZ: 0.14,
+        speed: 3.1 + (f % 3) * 0.45,
+        phase: f * 0.55 + r * 1.4,
+      })
+    }
+  }
+
+  // 藏式彩绘木栈道（蜿蜒沿彩池右侧直抵水畔观景台）
+  const walkwayCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(1.85, baseY + 0.22, 0.68),
+    new THREE.Vector3(1.45, baseY + 0.02, 1.88),
+    new THREE.Vector3(0.45, 0.34, 2.72),
+    new THREE.Vector3(-0.78, 0.24, 3.32),
+  ])
+  const plankGeo = createRoundedSolid(0.95, 0.24, 0.075, 0.02, 0.01)
+  const railPostGeo = new THREE.CylinderGeometry(0.036, 0.042, 0.52, 6)
+  const walkwayGroup = new THREE.Group()
+  const plankCount = 15
+  for (let i = 0; i < plankCount; i += 1) {
+    const t = i / (plankCount - 1)
+    const pt = walkwayCurve.getPointAt(t)
+    const tan = walkwayCurve.getTangentAt(t)
+    const yaw = Math.atan2(tan.x, tan.z)
+    const pMesh = new THREE.Mesh(plankGeo, i % 3 === 0 ? mats.darkWood : mats.wood)
+    pMesh.position.copy(pt)
+    pMesh.rotation.y = yaw
+    walkwayGroup.add(pMesh)
+
+    if (i % 3 === 0) {
+      const nx = Math.cos(yaw) * 0.42
+      const nz = -Math.sin(yaw) * 0.42
+      for (const side of [-1, 1]) {
+        const post = new THREE.Mesh(railPostGeo, cache.vermilionLacquerMat)
+        post.position.set(pt.x + nx * side, pt.y + 0.26, pt.z + nz * side)
+        walkwayGroup.add(post)
+        const knob = new THREE.Mesh(new THREE.SphereGeometry(0.052, 7, 6), cache.goldMat)
+        knob.position.set(pt.x + nx * side, pt.y + 0.54, pt.z + nz * side)
+        walkwayGroup.add(knob)
+      }
+      // 栈道木桩深入池底
+      const stilt = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, 0.95, 6), mats.darkWood)
+      stilt.position.set(pt.x, pt.y - 0.48, pt.z)
+      walkwayGroup.add(stilt)
+    }
+  }
+  enableShadows(walkwayGroup, true, true)
+  outer.add(walkwayGroup)
+
+  // 3. 秋日红枫与金黄白桦彩林（4 棵红枫 + 4 棵金黄白桦，100% 非热带！）
+  const mapleSpots: Array<[number, number, number]> = [
+    [-2.95, -1.65, 1.08],
+    [-3.45, -0.15, 0.95],
+    [2.95, -1.68, 1.02],
+    [3.15, 0.85, 0.88],
+  ]
+  const trunkGeo = new THREE.CylinderGeometry(0.095, 0.165, 1.85, 7)
+  const mapleCanopyA = createOrganicBlobGeometry(0.78, 3.1, 0.66, 0.18)
+  const mapleCanopyB = createOrganicBlobGeometry(0.58, 7.4, 0.64, 0.16)
+
+  for (let i = 0; i < mapleSpots.length; i += 1) {
+    const [mx, mz, sc] = mapleSpots[i]
+    const gy = sampleTerrainHeight(placement.x + mx, placement.z + mz, islands)
+    if (gy < 0.08) continue
+    const tree = new THREE.Group()
+    tree.position.set(mx, gy - 0.08, mz)
+    tree.scale.setScalar(sc)
+
+    const trunk = new THREE.Mesh(trunkGeo, mats.darkWood)
+    trunk.position.y = 0.88
+    trunk.rotation.z = (i % 2 === 0 ? 1 : -1) * 0.08
+    tree.add(trunk)
+
+    const crown = new THREE.Group()
+    crown.position.set(0, 1.82, 0)
+    const c1 = new THREE.Mesh(mapleCanopyA, i % 2 === 0 ? cache.mapleRedMat : cache.mapleOrangeMat)
+    c1.position.set(0, 0.12, 0)
+    crown.add(c1)
+    const c2 = new THREE.Mesh(mapleCanopyB, i % 2 === 0 ? cache.mapleOrangeMat : cache.mapleRedMat)
+    c2.position.set(0.46, -0.06, 0.24)
+    crown.add(c2)
+    const c3 = new THREE.Mesh(mapleCanopyB, cache.mapleRedMat)
+    c3.position.set(-0.42, 0.24, -0.22)
+    crown.add(c3)
+    tree.add(crown)
+
+    enableShadows(tree, true, true)
+    outer.add(tree)
+    swayNodes.push({
+      obj: crown,
+      baseRotX: 0,
+      baseRotY: i * 0.8,
+      baseRotZ: 0,
+      ampX: 0.04,
+      ampY: 0,
+      ampZ: 0.05,
+      speed: 1.4 + i * 0.18,
+      phase: i * 1.1,
+    })
+  }
+
+  const birchSpots: Array<[number, number, number]> = [
+    [-1.75, -2.65, 1.12],
+    [0.65, -2.55, 1.06],
+    [2.15, -2.25, 0.96],
+    [-2.55, 1.12, 0.9],
+  ]
+  const birchTrunkGeo = new THREE.CylinderGeometry(0.068, 0.105, 2.35, 8)
+  const birchCrownGeo = createOrganicBlobGeometry(0.68, 5.2, 0.78, 0.16)
+  for (let i = 0; i < birchSpots.length; i += 1) {
+    const [bx, bz, sc] = birchSpots[i]
+    const gy = sampleTerrainHeight(placement.x + bx, placement.z + bz, islands)
+    if (gy < 0.08) continue
+    const birch = new THREE.Group()
+    birch.position.set(bx, gy - 0.08, bz)
+    birch.scale.setScalar(sc)
+
+    const trunk = new THREE.Mesh(birchTrunkGeo, cache.birchBarkMat)
+    trunk.position.y = 1.14
+    birch.add(trunk)
+
+    const crown = new THREE.Group()
+    crown.position.set(0, 2.28, 0)
+    const g1 = new THREE.Mesh(birchCrownGeo, cache.birchGoldMat)
+    crown.add(g1)
+    const g2 = new THREE.Mesh(birchCrownGeo, cache.birchGoldMat)
+    g2.position.set(0.32, 0.36, 0.16)
+    g2.scale.setScalar(0.68)
+    crown.add(g2)
+    birch.add(crown)
+
+    enableShadows(birch, true, true)
+    outer.add(birch)
+    swayNodes.push({
+      obj: crown,
+      baseRotX: 0,
+      baseRotY: i * 0.9,
+      baseRotZ: 0,
+      ampX: 0.045,
+      ampY: 0,
+      ampZ: 0.055,
+      speed: 1.55 + i * 0.14,
+      phase: i * 1.3 + 0.5,
+    })
+  }
+
+  // 飘落秋叶（12 片红枫/金桦落叶）
+  for (let i = 0; i < 12; i += 1) {
+    const leaf = new THREE.Mesh(
+      cache.petalGeo,
+      i % 3 === 0 ? cache.birchGoldMat : i % 2 === 0 ? cache.mapleRedMat : cache.mapleOrangeMat,
+    )
+    leaf.scale.setScalar(1.35)
+    outer.add(leaf)
+    fallingParticles.push({
+      mesh: leaf,
+      baseX: (hashUnit(`${placement.id}:leafx:${i}`) - 0.5) * 6.8,
+      baseZ: (hashUnit(`${placement.id}:leafz:${i}`) - 0.5) * 6.2,
+      minY: 0.12,
+      maxY: 4.55,
+      speed: 0.12 + hashUnit(`${placement.id}:leafs:${i}`) * 0.07,
+      swirlRadius: 0.48 + (i % 3) * 0.18,
+      swirlSpeed: 0.95 + (i % 3) * 0.25,
+      tumbleSpeed: 1.8 + (i % 4) * 0.4,
+      phase: hashUnit(`${placement.id}:leafp:${i}`),
+    })
+  }
+
+  // 4. 水中沉木（3 根钙化浅白古沉木静卧在清澈孔雀蓝浅滩中）
+  const logConfigs: Array<[number, number, number, number]> = [
+    [-2.65, 3.85, 0.55, 2.35],
+    [2.75, 3.72, -0.72, 2.05],
+    [-4.15, 1.55, 1.18, 1.9],
+  ]
+  for (let i = 0; i < logConfigs.length; i += 1) {
+    const [lx, lz, rotY, len] = logConfigs[i]
+    const logGroup = new THREE.Group()
+    logGroup.position.set(lx, -0.04, lz)
+    logGroup.rotation.set(0.06, rotY, 0.08)
+    const mainLog = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.11, 0.16, len, 8),
+      cache.sunkenLogMat,
+    )
+    mainLog.rotation.z = Math.PI * 0.5
+    logGroup.add(mainLog)
+    const branch = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.055, 0.085, len * 0.45, 6),
+      cache.sunkenLogMat,
+    )
+    branch.position.set(len * 0.16, 0.12, 0.22)
+    branch.rotation.set(0.55, 0.2, 0.9)
+    logGroup.add(branch)
+    enableShadows(logGroup, true, true)
+    outer.add(logGroup)
+  }
+
+  // 5. 岸边探头摇尾的呆萌 3D 小熊猫（蹲在彩池岸边探头好奇张望并欢快摇尾巴）
+  const pandaX = -2.18
+  const pandaZ = 2.05
+  const pandaGy = Math.max(0.24, sampleTerrainHeight(placement.x + pandaX, placement.z + pandaZ, islands))
+  const redPanda = new THREE.Group()
+  redPanda.position.set(pandaX, pandaGy - 0.02, pandaZ)
+  redPanda.rotation.y = 0.62
+
+  // 圆润橘红身体
+  const pBody = new THREE.Mesh(new THREE.SphereGeometry(0.26, 12, 10), cache.pandaRussetMat)
+  pBody.scale.set(0.95, 0.85, 1.32)
+  pBody.position.set(0, 0.24, 0)
+  redPanda.add(pBody)
+
+  // 4 只深咖小短腿
+  const pawGeo = new THREE.CapsuleGeometry(0.065, 0.1, 4, 6)
+  const pawCoords: Array<[number, number]> = [
+    [-0.14, 0.18],
+    [0.14, 0.18],
+    [-0.14, -0.18],
+    [0.14, -0.18],
+  ]
+  for (const [px, pz] of pawCoords) {
+    const paw = new THREE.Mesh(pawGeo, cache.pandaDarkMat)
+    paw.position.set(px, 0.1, pz)
+    redPanda.add(paw)
+  }
+
+  // 可左右歪头探望的呆萌大脑袋
+  const headPivot = new THREE.Group()
+  headPivot.position.set(0, 0.42, 0.28)
+  const pHead = new THREE.Mesh(new THREE.SphereGeometry(0.21, 12, 10), cache.pandaRussetMat)
+  pHead.scale.set(1.12, 0.96, 1.0)
+  headPivot.add(pHead)
+  // 洁白萌脸腮与吻部
+  const muzzle = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8), cache.pandaCreamMat)
+  muzzle.position.set(0, -0.04, 0.15)
+  muzzle.scale.set(1.25, 0.82, 0.78)
+  headPivot.add(muzzle)
+  const nose = new THREE.Mesh(new THREE.SphereGeometry(0.036, 8, 6), cache.pandaDarkMat)
+  nose.position.set(0, -0.01, 0.23)
+  headPivot.add(nose)
+  const earGeo = new THREE.ConeGeometry(0.075, 0.13, 6)
+  for (const dir of [-1, 1]) {
+    const ear = new THREE.Mesh(earGeo, cache.pandaCreamMat)
+    ear.position.set(dir * 0.14, 0.16, 0.02)
+    ear.rotation.z = -dir * 0.32
+    headPivot.add(ear)
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.034, 8, 6), cache.pandaDarkMat)
+    eye.position.set(dir * 0.088, 0.045, 0.185)
+    headPivot.add(eye)
+    const cheek = new THREE.Mesh(new THREE.SphereGeometry(0.068, 8, 6), cache.pandaCreamMat)
+    cheek.position.set(dir * 0.13, -0.02, 0.12)
+    headPivot.add(cheek)
+  }
+  redPanda.add(headPivot)
+  swayNodes.push({
+    obj: headPivot,
+    baseRotX: 0.08,
+    baseRotY: 0,
+    baseRotZ: 0,
+    ampX: 0.08,
+    ampY: 0.24,
+    ampZ: 0.14,
+    speed: 1.9,
+    phase: 0.3,
+  })
+
+  // 标志性橘白环纹蓬松大尾巴（欢快左右摇摆！）
+  const tailPivot = new THREE.Group()
+  tailPivot.position.set(0, 0.24, -0.28)
+  const tailSegGeo = new THREE.SphereGeometry(0.105, 8, 6)
+  for (let s = 0; s < 5; s += 1) {
+    const seg = new THREE.Mesh(tailSegGeo, s % 2 === 0 ? cache.pandaRussetMat : cache.pandaCreamMat)
+    seg.position.set(0, 0.05 + s * 0.04, -0.1 - s * 0.12)
+    seg.scale.set(1.05 - s * 0.08, 1.0 - s * 0.06, 1.15)
+    tailPivot.add(seg)
+  }
+  redPanda.add(tailPivot)
+  swayNodes.push({
+    obj: tailPivot,
+    baseRotX: 0.12,
+    baseRotY: 0,
+    baseRotZ: 0,
+    ampX: 0.05,
+    ampY: 0.42,
+    ampZ: 0.08,
+    speed: 3.4,
+    phase: 0.9,
+  })
+
+  enableShadows(redPanda, true, true)
+  outer.add(redPanda)
+
+  // 6. 山谷轻雾（7 团轻柔白雾在瀑布水潭与秋林间缓缓蒸腾）
+  const mistCoords: Array<[number, number, number]> = [
+    [-1.4, 0.42, 1.65],
+    [-0.1, 0.48, 1.85],
+    [-2.5, 0.55, 0.25],
+    [1.6, 0.55, 1.95],
+    [-0.85, 1.25, 0.45],
+    [2.65, 0.62, -0.95],
+    [-1.95, 0.62, -1.65],
+  ]
+  for (let i = 0; i < mistCoords.length; i += 1) {
+    const [mx, my, mz] = mistCoords[i]
+    const puff = new THREE.Mesh(cache.steamSphere, cache.steamMat)
+    puff.position.set(mx, my, mz)
+    puff.castShadow = false
+    outer.add(puff)
+    steamPuffs.push({
+      mesh: puff,
+      baseX: mx,
+      baseY: my,
+      baseZ: mz,
+      phase: i / mistCoords.length,
+      driftX: Math.cos(i * 1.3) * 0.48,
+      driftZ: Math.sin(i * 1.3) * 0.36,
+    })
+  }
+
+  // 7. 施工道具 + 2 只戴藏式红檐毡帽（'tibetan'）的小 Biu 工匠
+  attachRegionalConstructionCrew({
+    outer,
+    placement,
+    islands,
+    mats,
+    cache,
+    easelPos: [2.25, 1.72, -0.58],
+    cones: [
+      [1.22, 2.38],
+      [-0.35, 2.68],
+      [2.65, 0.88],
+    ],
+    lumberPos: [2.42, 0.48, -0.45],
+    barricadePos: [1.85, 2.15, -0.35],
+    builders: [
+      {
+        color: '#06b6d4',
+        hat: 'tibetan',
+        x: 1.05,
+        z: 1.38,
+        rotY: -2.25,
+        mode: 'builder',
+        withHammer: true,
+        scale: 0.96,
+        phase: 0.2,
+      },
+      {
+        color: '#f59e0b',
+        hat: 'tibetan',
+        x: -0.95,
+        z: 2.28,
+        rotY: 1.85,
+        mode: 'bounce',
+        withHammer: false,
+        scale: 0.9,
+        phase: 1.7,
+      },
+    ],
+    blobs,
+    sparkMotes,
+    cautionLights,
+  })
+
+  const pointLight = new THREE.PointLight('#67e8f9', 0.95, 11, 1.7)
+  pointLight.position.set(1.6, baseY + 2.2, 0.4)
+  outer.add(pointLight)
+
+  return {
+    group: outer,
+    peakOffset: 4.55,
+    dockTip: computeSouthernDockTip(placement, islands),
+    blobs,
+    sparkMotes,
+    steamPuffs,
+    cautionLights,
+    lanternSwings,
+    swayNodes,
+    fallingParticles,
+    waterfallStrips,
+    pointLight,
+  }
+}
+
+/** 🌉 4b. 湖北 · 武汉长江钓场（'wuhan'）：多层金顶飞檐黄鹤楼 + 跨江双层钢架长江大桥与往返 3D 小火车 + 霓虹码头牌 + 热干面小推车 + 江滩梧桐 */
+function buildWuhanDiorama(
+  placement: IslandPlacement,
+  islands: readonly IslandPlacement[],
+  mats: AtollMaterialLibrary,
+  cache: SharedLandmarkCache,
+  lanternMat: THREE.MeshStandardMaterial,
+  baseY: number,
+): DistrictBuildResult {
+  const outer = new THREE.Group()
+  const group = new THREE.Group()
+  group.position.y = baseY
+  outer.add(group)
+
+  const blobs: TownBlobActor[] = []
+  const sparkMotes: SparkMote[] = []
+  const steamPuffs: SteamPuff[] = []
+  const cautionLights: THREE.Mesh[] = []
+  const lanternSwings: THREE.Object3D[] = []
+  const swayNodes: SwayNode[] = []
+  const shuttleTrains: ShuttleTrainAnim[] = []
+  const twinkleNodes: TwinkleNode[] = []
+
+  // 青灰江滩石堤礁石（严禁热带椰子树与珊瑚）
+  outer.add(buildRegionalShoreRocks(placement, islands, cache.wuhanStoneMat, cache, 14, 0.98))
+
+  // 1. 多层金顶飞檐黄鹤楼主体（位于蛇山高台）
+  const tower = new THREE.Group()
+  tower.position.set(-0.75, 0, -0.92)
+  group.add(tower)
+
+  // 厚重青石江崖台基（深埋入地形）
+  const basePlinth = new THREE.Mesh(
+    createRoundedSolid(3.35, 3.05, 1.48, 0.14, 0.03),
+    cache.wuhanStoneMat,
+  )
+  basePlinth.position.set(0, -1.04, 0)
+  tower.add(basePlinth)
+
+  // 汉白玉围栏台座与正面阶梯
+  const terraceRim = new THREE.Mesh(
+    createRoundedSolid(3.05, 2.75, 0.24, 0.1, 0.02),
+    cache.creamTrimMat,
+  )
+  terraceRim.position.set(0, 0.38, 0)
+  tower.add(terraceRim)
+
+  const stair = new THREE.Mesh(
+    createRoundedSolid(1.18, 0.65, 0.34, 0.03, 0.015),
+    cache.plazaStoneMat,
+  )
+  stair.position.set(0, 0.16, 1.56)
+  tower.add(stair)
+
+  // 3 层递收八角重檐金顶主体
+  const stories: Array<{ y: number; bodyR: number; bodyH: number; roofR: number; roofH: number }> = [
+    { y: 0.62, bodyR: 1.24, bodyH: 1.02, roofR: 1.98, roofH: 0.68 },
+    { y: 1.88, bodyR: 0.96, bodyH: 0.88, roofR: 1.56, roofH: 0.58 },
+    { y: 2.98, bodyR: 0.72, bodyH: 0.76, roofR: 1.22, roofH: 0.62 },
+  ]
+  const cornerEaveGeo = new THREE.BoxGeometry(0.46, 0.09, 0.2)
+
+  for (let s = 0; s < stories.length; s += 1) {
+    const st = stories[s]
+    // 八角朱红回廊柱身
+    const core = new THREE.Mesh(
+      new THREE.CylinderGeometry(st.bodyR * 0.94, st.bodyR, st.bodyH, 8),
+      cache.vermilionLacquerMat,
+    )
+    core.position.y = st.y + st.bodyH * 0.5
+    core.rotation.y = Math.PI / 8
+    tower.add(core)
+
+    // 暖光镂空花窗环带
+    const winBand = new THREE.Mesh(
+      new THREE.CylinderGeometry(st.bodyR * 0.98, st.bodyR * 0.98, st.bodyH * 0.44, 8),
+      lanternMat,
+    )
+    winBand.position.y = st.y + st.bodyH * 0.52
+    winBand.rotation.y = Math.PI / 8
+    tower.add(winBand)
+
+    // 8 根朱红立柱绕廊
+    for (let c = 0; c < 8; c += 1) {
+      const a = (c / 8) * TAU + Math.PI / 8
+      const col = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.055, 0.062, st.bodyH + 0.08, 6),
+        cache.vermilionLacquerMat,
+      )
+      col.position.set(Math.cos(a) * (st.bodyR + 0.06), st.y + st.bodyH * 0.5, Math.sin(a) * (st.bodyR + 0.06))
+      tower.add(col)
+    }
+
+    // 灿烂金黄琉璃瓦飞檐大屋顶
+    const roof = new THREE.Mesh(
+      new THREE.ConeGeometry(st.roofR, st.roofH, 8),
+      cache.huangheTileGoldMat,
+    )
+    roof.position.y = st.y + st.bodyH + st.roofH * 0.44
+    roof.rotation.y = Math.PI / 8
+    tower.add(roof)
+
+    // 8 翼高翘飞檐翅角
+    for (let c = 0; c < 8; c += 1) {
+      const a = (c / 8) * TAU + Math.PI / 8
+      const wing = new THREE.Mesh(cornerEaveGeo, cache.huangheTileGoldMat)
+      wing.position.set(
+        Math.cos(a) * (st.roofR * 0.94),
+        st.y + st.bodyH + 0.14,
+        Math.sin(a) * (st.roofR * 0.94),
+      )
+      wing.rotation.y = -a
+      wing.rotation.z = 0.46
+      wing.scale.setScalar(1 - s * 0.16)
+      tower.add(wing)
+    }
+  }
+
+  // 顶层攒尖金色葫芦宝顶
+  const spireBase = new THREE.Mesh(new THREE.SphereGeometry(0.2, 10, 8), cache.goldMat)
+  spireBase.position.y = 4.38
+  tower.add(spireBase)
+  const spireMid = new THREE.Mesh(new THREE.SphereGeometry(0.13, 8, 6), cache.goldMat)
+  spireMid.position.y = 4.62
+  tower.add(spireMid)
+  const spireTip = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.36, 8), cache.goldMat)
+  spireTip.position.y = 4.88
+  tower.add(spireTip)
+
+  // 正面竖悬「黄鹤楼」金字红底匾额
+  const plaque = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.88, 0.08), cache.wuhanPlaqueMat)
+  plaque.position.set(0, 2.38, 1.18)
+  tower.add(plaque)
+
+  // 底层檐下 2 盏摇曳宫灯
+  for (const lx of [-0.88, 0.88]) {
+    const lGroup = new THREE.Group()
+    lGroup.position.set(lx, 1.62, 1.38)
+    const cord = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.2, 5), cache.goldMat)
+    cord.position.y = -0.1
+    lGroup.add(cord)
+    const globe = new THREE.Mesh(new THREE.SphereGeometry(0.15, 10, 8), cache.vermilionLacquerMat)
+    globe.scale.set(1, 1.25, 1)
+    globe.position.y = -0.32
+    lGroup.add(globe)
+    const core = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 6), lanternMat)
+    core.position.y = -0.32
+    lGroup.add(core)
+    tower.add(lGroup)
+    lanternSwings.push(lGroup)
+  }
+
+  // 右侧轻型竹木修缮架（仅包覆一角，保持黄鹤楼正立面全貌雄伟清晰）
+  const scaff = buildPartialScaffolding(
+    1.56,
+    0.42,
+    -0.28,
+    0.96,
+    1.25,
+    2.55,
+    mats.wood,
+    mats.darkWood,
+    cache,
+  )
+  tower.add(scaff.group)
+  cautionLights.push(scaff.beacon)
+  enableShadows(tower, true, true)
+
+  // 2. 跨江双层钢架武汉长江大桥 + 定时往返滑行的 3D 迷你小火车
+  const bridge = new THREE.Group()
+  bridge.position.set(0, 0, 3.25)
+  outer.add(bridge)
+
+  const spanLen = 7.8
+  const lowerDeckY = 1.08
+  const upperDeckY = 1.98
+  const deckW = 1.12
+
+  // 双座古典苏中合璧桥头堡石塔墩（扎根江底）
+  for (const dir of [-1, 1]) {
+    const px = dir * (spanLen * 0.44)
+    const pier = new THREE.Mesh(new THREE.BoxGeometry(0.88, 3.45, 1.52), cache.bridgeTowerMat)
+    pier.position.set(px, 0.92, 0)
+    bridge.add(pier)
+    const archBand = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.22, 1.62), cache.wuhanStoneMat)
+    archBand.position.set(px, 2.02, 0)
+    bridge.add(archBand)
+    // 桥头堡顶层琉璃亭顶
+    const capPav = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.48, 0.96), cache.creamTrimMat)
+    capPav.position.set(px, 2.82, 0)
+    bridge.add(capPav)
+    const capRoof = new THREE.Mesh(new THREE.ConeGeometry(0.76, 0.42, 4), cache.huangheTileGoldMat)
+    capRoof.position.set(px, 3.24, 0)
+    capRoof.rotation.y = Math.PI * 0.25
+    bridge.add(capRoof)
+  }
+
+  // 下层铁路桥面 + 上层公路桥面
+  const lowerDeck = new THREE.Mesh(new THREE.BoxGeometry(spanLen, 0.14, deckW), cache.bridgeSteelMat)
+  lowerDeck.position.set(0, lowerDeckY, 0)
+  bridge.add(lowerDeck)
+
+  const upperDeck = new THREE.Mesh(new THREE.BoxGeometry(spanLen, 0.14, deckW + 0.14), cache.wuhanStoneMat)
+  upperDeck.position.set(0, upperDeckY, 0)
+  bridge.add(upperDeck)
+
+  // 双层钢架 X 形桁架（南北两侧 8 跨）
+  const bayCount = 8
+  const bayW = (spanLen * 0.84) / bayCount
+  const startX = -spanLen * 0.42
+  for (const sideZ of [-deckW * 0.48, deckW * 0.48]) {
+    // 上下水平钢弦杆
+    bridge.add(
+      createStrutBetween(
+        new THREE.Vector3(startX, lowerDeckY + 0.06, sideZ),
+        new THREE.Vector3(-startX, lowerDeckY + 0.06, sideZ),
+        0.042,
+        cache.bridgeSteelMat,
+        5,
+      ),
+    )
+    bridge.add(
+      createStrutBetween(
+        new THREE.Vector3(startX, upperDeckY - 0.04, sideZ),
+        new THREE.Vector3(-startX, upperDeckY - 0.04, sideZ),
+        0.042,
+        cache.bridgeSteelMat,
+        5,
+      ),
+    )
+    for (let b = 0; b <= bayCount; b += 1) {
+      const bx = startX + b * bayW
+      bridge.add(
+        createStrutBetween(
+          new THREE.Vector3(bx, lowerDeckY + 0.06, sideZ),
+          new THREE.Vector3(bx, upperDeckY - 0.04, sideZ),
+          0.036,
+          cache.bridgeSteelMat,
+          5,
+        ),
+      )
+      if (b < bayCount) {
+        const nx = bx + bayW
+        bridge.add(
+          createStrutBetween(
+            new THREE.Vector3(bx, lowerDeckY + 0.06, sideZ),
+            new THREE.Vector3(nx, upperDeckY - 0.04, sideZ),
+            0.026,
+            cache.bridgeSteelMat,
+            4,
+          ),
+        )
+        bridge.add(
+          createStrutBetween(
+            new THREE.Vector3(nx, lowerDeckY + 0.06, sideZ),
+            new THREE.Vector3(bx, upperDeckY - 0.04, sideZ),
+            0.026,
+            cache.bridgeSteelMat,
+            4,
+          ),
+        )
+      }
+    }
+  }
+
+  // 上层公路暖黄玉兰路灯（6 盏）
+  const lampPostGeo = new THREE.CylinderGeometry(0.02, 0.025, 0.42, 5)
+  const lampGlobeGeo = new THREE.SphereGeometry(0.065, 7, 6)
+  for (let i = 0; i < 6; i += 1) {
+    const lx = THREE.MathUtils.lerp(-2.5, 2.5, i / 5)
+    const lp = new THREE.Mesh(lampPostGeo, cache.bridgeSteelMat)
+    lp.position.set(lx, upperDeckY + 0.24, deckW * 0.45)
+    bridge.add(lp)
+    const lg = new THREE.Mesh(lampGlobeGeo, lanternMat)
+    lg.position.set(lx, upperDeckY + 0.48, deckW * 0.45)
+    bridge.add(lg)
+  }
+
+  // 定时往返滑行的 3D 迷你小火车（经典复古绿皮+金腰线车厢，行驶在长江大桥下层铁路层！）
+  const trainGroup = new THREE.Group()
+  const carCount = 3
+  const carBodyGeo = createRoundedSolid(0.76, 0.36, 0.42, 0.06, 0.015)
+  const carStripeGeo = new THREE.BoxGeometry(0.78, 0.065, 0.38)
+  const carWinGeo = new THREE.BoxGeometry(0.56, 0.13, 0.39)
+  for (let c = 0; c < carCount; c += 1) {
+    const cx = (1 - c) * 0.84
+    const body = new THREE.Mesh(carBodyGeo, cache.trainGreenMat)
+    body.position.set(cx, 0.04, 0)
+    trainGroup.add(body)
+    const stripe = new THREE.Mesh(carStripeGeo, cache.goldMat)
+    stripe.position.set(cx, 0.16, 0)
+    trainGroup.add(stripe)
+    const win = new THREE.Mesh(carWinGeo, lanternMat)
+    win.position.set(cx, 0.31, 0)
+    trainGroup.add(win)
+    if (c === 0) {
+      // 车头明亮暖白车灯
+      const headLight = new THREE.Mesh(new THREE.SphereGeometry(0.07, 7, 6), lanternMat)
+      headLight.position.set(cx + 0.4, 0.2, 0)
+      trainGroup.add(headLight)
+    }
+  }
+  trainGroup.position.set(-2.2, lowerDeckY + 0.08, 0.06)
+  bridge.add(trainGroup)
+  shuttleTrains.push({
+    group: trainGroup,
+    minX: -2.35,
+    maxX: 2.35,
+    y: lowerDeckY + 0.08,
+    z: 0.06,
+    transitSec: 5.5,
+    pauseSec: 2.2,
+  })
+  enableShadows(bridge, true, true)
+
+  // 3. 江城霓虹码头牌（赛博霓虹青粉灯管 + 发光江城码头匾）
+  const neonX = 2.48
+  const neonZ = 1.48
+  const neonGy = Math.max(0.24, sampleTerrainHeight(placement.x + neonX, placement.z + neonZ, islands))
+  const neonGate = new THREE.Group()
+  neonGate.position.set(neonX, neonGy - 0.04, neonZ)
+  neonGate.rotation.y = -0.45
+
+  const gantryPostGeo = new THREE.CylinderGeometry(0.065, 0.075, 2.25, 7)
+  for (const sx of [-0.88, 0.88]) {
+    const post = new THREE.Mesh(gantryPostGeo, cache.bridgeSteelMat)
+    post.position.set(sx, 1.12, 0)
+    neonGate.add(post)
+  }
+  const signBoard = new THREE.Mesh(new THREE.BoxGeometry(1.92, 0.92, 0.14), cache.wuhanNeonSignMat)
+  signBoard.position.set(0, 1.88, 0)
+  neonGate.add(signBoard)
+
+  // 上下脉冲霓虹灯管
+  const topTube = new THREE.Mesh(new THREE.BoxGeometry(2.04, 0.08, 0.18), cache.neonCyanMat)
+  topTube.position.set(0, 2.38, 0)
+  neonGate.add(topTube)
+  const botTube = new THREE.Mesh(new THREE.BoxGeometry(2.04, 0.08, 0.18), cache.neonCoralMat)
+  botTube.position.set(0, 1.38, 0)
+  neonGate.add(botTube)
+  twinkleNodes.push(
+    { mesh: topTube, baseScale: 1, amp: 0.06, speed: 3.4, phase: 0.2 },
+    { mesh: botTube, baseScale: 1, amp: 0.06, speed: 3.4, phase: 1.8 },
+  )
+  enableShadows(neonGate, true, true)
+  outer.add(neonGate)
+
+  // 4. 武汉热干面小推车（带条纹雨棚、招牌、铜面锅与袅袅热气！）
+  const cartX = 1.62
+  const cartZ = 0.22
+  const cartGy = Math.max(0.28, sampleTerrainHeight(placement.x + cartX, placement.z + cartZ, islands))
+  const cart = new THREE.Group()
+  cart.position.set(cartX, cartGy - 0.02, cartZ)
+  cart.rotation.y = -0.35
+
+  const cartBody = new THREE.Mesh(createRoundedSolid(1.28, 0.76, 0.72, 0.05, 0.015), mats.wood)
+  cartBody.position.set(0, 0.26, 0)
+  cart.add(cartBody)
+
+  // 2 只车轮 + 推手
+  const wheelGeo = new THREE.CylinderGeometry(0.24, 0.24, 0.08, 12)
+  wheelGeo.rotateX(Math.PI * 0.5)
+  for (const wz of [-0.42, 0.42]) {
+    const wheel = new THREE.Mesh(wheelGeo, mats.darkWood)
+    wheel.position.set(-0.32, 0.24, wz)
+    cart.add(wheel)
+  }
+  const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.76, 6), cache.bridgeSteelMat)
+  handle.rotation.x = Math.PI * 0.5
+  handle.position.set(0.78, 0.88, 0)
+  cart.add(handle)
+
+  // 4 根顶棚支柱 + 珊瑚条纹小遮阳棚 + 「武汉热干面」招牌
+  for (const [px, pz] of [
+    [-0.56, -0.32],
+    [0.56, -0.32],
+    [0.56, 0.32],
+    [-0.56, 0.32],
+  ]) {
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.026, 0.96, 6), mats.darkWood)
+    pole.position.set(px, 1.42, pz)
+    cart.add(pole)
+  }
+  const awning = new THREE.Mesh(new THREE.BoxGeometry(1.48, 0.09, 0.96), cache.awningCoralMat)
+  awning.position.set(0, 1.92, 0)
+  awning.rotation.x = 0.08
+  cart.add(awning)
+
+  const noodleSign = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.38, 0.07), cache.reganmianSignMat)
+  noodleSign.position.set(0, 1.96, 0.49)
+  cart.add(noodleSign)
+
+  // 铜制热干面烫面锅 + 芝麻酱调味碗
+  const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.21, 0.18, 0.24, 12), cache.copperMat)
+  pot.position.set(-0.24, 1.08, 0.02)
+  cart.add(pot)
+  const bowlA = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.07, 0.11, 10), cache.creamTrimMat)
+  bowlA.position.set(0.24, 1.03, 0.14)
+  cart.add(bowlA)
+  const bowlB = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.07, 0.11, 10), cache.creamTrimMat)
+  bowlB.position.set(0.32, 1.03, -0.14)
+  cart.add(bowlB)
+  enableShadows(cart, true, true)
+  outer.add(cart)
+
+  // 热干面锅升腾香气热雾（4 团）
+  for (let i = 0; i < 4; i += 1) {
+    const puff = new THREE.Mesh(cache.steamSphere, cache.steamMat)
+    puff.castShadow = false
+    outer.add(puff)
+    steamPuffs.push({
+      mesh: puff,
+      baseX: cartX - 0.18,
+      baseY: cartGy + 1.24,
+      baseZ: cartZ + 0.04,
+      phase: i / 4,
+      driftX: 0.15,
+      driftZ: 0.12,
+    })
+  }
+
+  // 5. 江滩梧桐树（3 棵茂密斑驳树皮法国梧桐，叶冠青绿交错金秋暖色，零椰子树！）
+  const sycamoreSpots: Array<[number, number, number]> = [
+    [-3.15, -1.25, 1.08],
+    [2.75, -1.65, 1.02],
+    [-3.05, 1.22, 0.92],
+  ]
+  const sycTrunkGeo = new THREE.CylinderGeometry(0.12, 0.19, 1.95, 8)
+  const sycLeafBig = createOrganicBlobGeometry(0.92, 4.4, 0.68, 0.15)
+  const sycLeafSmall = createOrganicBlobGeometry(0.65, 8.9, 0.7, 0.16)
+  for (let i = 0; i < sycamoreSpots.length; i += 1) {
+    const [sx, sz, sc] = sycamoreSpots[i]
+    const gy = sampleTerrainHeight(placement.x + sx, placement.z + sz, islands)
+    if (gy < 0.08) continue
+    const tree = new THREE.Group()
+    tree.position.set(sx, gy - 0.08, sz)
+    tree.scale.setScalar(sc)
+
+    const trunk = new THREE.Mesh(sycTrunkGeo, cache.sycamoreBarkMat)
+    trunk.position.y = 0.94
+    tree.add(trunk)
+
+    const crown = new THREE.Group()
+    crown.position.set(0, 2.02, 0)
+    const c1 = new THREE.Mesh(sycLeafBig, cache.sycamoreLeafMat)
+    crown.add(c1)
+    const c2 = new THREE.Mesh(sycLeafSmall, i % 2 === 0 ? cache.sycamoreGoldLeafMat : cache.sycamoreLeafMat)
+    c2.position.set(0.55, 0.14, 0.25)
+    crown.add(c2)
+    const c3 = new THREE.Mesh(sycLeafSmall, cache.sycamoreGoldLeafMat)
+    c3.position.set(-0.52, -0.05, -0.22)
+    crown.add(c3)
+    tree.add(crown)
+
+    enableShadows(tree, true, true)
+    outer.add(tree)
+    swayNodes.push({
+      obj: crown,
+      baseRotX: 0,
+      baseRotY: i * 1.1,
+      baseRotZ: 0,
+      ampX: 0.035,
+      ampY: 0,
+      ampZ: 0.045,
+      speed: 1.32 + i * 0.18,
+      phase: i * 0.95,
+    })
+  }
+
+  // 6. 施工小道具 + 戴 'bucket'（渔夫帽）和 'goggles'（墨镜/护目镜）的武汉施工小 Biu
+  attachRegionalConstructionCrew({
+    outer,
+    placement,
+    islands,
+    mats,
+    cache,
+    easelPos: [-2.12, 1.48, 0.48],
+    cones: [
+      [-1.08, 2.05],
+      [0.45, 2.02],
+      [2.25, 0.72],
+    ],
+    lumberPos: [1.82, -1.05, -0.35],
+    barricadePos: [0.88, 1.92, -0.25],
+    builders: [
+      {
+        color: '#f97316',
+        hat: 'bucket',
+        x: 0.55,
+        z: 1.18,
+        rotY: -2.4,
+        mode: 'builder',
+        withHammer: true,
+        scale: 0.96,
+        phase: 0.3,
+      },
+      {
+        color: '#38bdf8',
+        hat: 'goggles',
+        x: -1.18,
+        z: 1.38,
+        rotY: 2.15,
+        mode: 'bounce',
+        withHammer: false,
+        scale: 0.92,
+        phase: 1.6,
+      },
+    ],
+    blobs,
+    sparkMotes,
+    cautionLights,
+  })
+
+  const pointLight = new THREE.PointLight('#ffb86c', 1.15, 13, 1.6)
+  pointLight.position.set(-0.4, baseY + 3.4, 0.5)
+  outer.add(pointLight)
+
+  return {
+    group: outer,
+    peakOffset: 5.25,
+    dockTip: computeSouthernDockTip(placement, islands),
+    blobs,
+    sparkMotes,
+    steamPuffs,
+    cautionLights,
+    lanternSwings,
+    swayNodes,
+    shuttleTrains,
+    twinkleNodes,
+    pointLight,
+  }
+}
+
+/** ❄️ 4c. 杭州 · 断桥残雪钓场（'duanqiao'）：半雪半青石拱断桥 + 3 座发光三潭印月石塔 + 微缩雷峰塔 + 覆雪垂柳与傲雪红梅 + 枯荷 + 乌篷画舫 + 3D 细雪 */
+function buildDuanqiaoDiorama(
+  placement: IslandPlacement,
+  islands: readonly IslandPlacement[],
+  mats: AtollMaterialLibrary,
+  cache: SharedLandmarkCache,
+  lanternMat: THREE.MeshStandardMaterial,
+  baseY: number,
+): DistrictBuildResult {
+  const outer = new THREE.Group()
+  const group = new THREE.Group()
+  group.position.y = baseY
+  outer.add(group)
+
+  const blobs: TownBlobActor[] = []
+  const sparkMotes: SparkMote[] = []
+  const cautionLights: THREE.Mesh[] = []
+  const swayNodes: SwayNode[] = []
+  const bobbingProps: BobbingProp[] = []
+  const fallingParticles: FallingParticle[] = []
+  const twinkleNodes: TwinkleNode[] = []
+
+  // 西湖冬日青石浅岸（严禁热带椰子树与珊瑚）
+  outer.add(buildRegionalShoreRocks(placement, islands, cache.graniteStoneMat, cache, 12, 0.92))
+
+  // 1. 标志性「半雪半青」石拱断桥（向阳青石、背阴覆白雪，形成「断桥不断」冬雪奇观！）
+  const bridge = new THREE.Group()
+  bridge.position.set(-0.15, 0.18, 1.68)
+  bridge.rotation.y = 0.24
+  outer.add(bridge)
+
+  const archSpan = 4.65
+  const archH = 1.24
+  const segCount = 13
+  const halfSlabGeo = createRoundedSolid(0.42, 0.72, 0.16, 0.03, 0.01)
+  const snowBlanketGeo = createRoundedSolid(0.44, 0.74, 0.09, 0.04, 0.015)
+  const postGeo = new THREE.CylinderGeometry(0.048, 0.056, 0.48, 6)
+  const finialGeo = new THREE.SphereGeometry(0.068, 7, 6)
+
+  for (let i = 0; i < segCount; i += 1) {
+    const t = (i + 0.5) / segCount
+    const bx = (t - 0.5) * archSpan
+    const by = Math.sin(t * Math.PI) * archH
+    const slope = Math.cos(t * Math.PI) * ((archH * Math.PI) / archSpan)
+    const rotZ = Math.atan(slope)
+
+    // 向阳前侧（+Z）：融雪露出的润泽江南青石板
+    const sunnySlab = new THREE.Mesh(halfSlabGeo, cache.duanqiaoBluestoneMat)
+    sunnySlab.position.set(bx, by, 0.34)
+    sunnySlab.rotation.z = rotZ
+    bridge.add(sunnySlab)
+
+    // 背阴后侧（-Z）：覆盖皑皑冬雪的半边桥面（并在拱肩两端自然微延，呈现残雪视觉）
+    const shadedSlab = new THREE.Mesh(halfSlabGeo, cache.graniteStoneMat)
+    shadedSlab.position.set(bx, by, -0.34)
+    shadedSlab.rotation.z = rotZ
+    bridge.add(shadedSlab)
+
+    const snowCap = new THREE.Mesh(snowBlanketGeo, cache.snowWhiteMat)
+    snowCap.position.set(bx, by + 0.09, -0.34)
+    snowCap.rotation.z = rotZ
+    bridge.add(snowCap)
+
+    // 两侧低洼桥肩向阳端也点缀少量残雪
+    if (i <= 2 || i >= segCount - 3) {
+      const shoulderSnow = new THREE.Mesh(snowBlanketGeo, cache.snowWhiteMat)
+      shoulderSnow.position.set(bx, by + 0.09, 0.34)
+      shoulderSnow.rotation.z = rotZ
+      shoulderSnow.scale.set(0.88, 0.8, 0.72)
+      bridge.add(shoulderSnow)
+    }
+
+    if (i % 2 === 0) {
+      for (const side of [-1, 1]) {
+        const rz = side * 0.66
+        const post = new THREE.Mesh(postGeo, cache.graniteStoneMat)
+        post.position.set(bx, by + 0.28, rz)
+        bridge.add(post)
+        const ball = new THREE.Mesh(finialGeo, side < 0 ? cache.snowWhiteMat : cache.plazaStoneMat)
+        ball.position.set(bx, by + 0.54, rz)
+        bridge.add(ball)
+      }
+    }
+  }
+  // 桥头石墩深埋水底
+  for (const dir of [-1, 1]) {
+    const pier = new THREE.Mesh(new THREE.BoxGeometry(0.68, 1.35, 1.56), cache.duanqiaoBluestoneMat)
+    pier.position.set(dir * (archSpan * 0.48), -0.42, 0)
+    bridge.add(pier)
+  }
+  enableShadows(bridge, true, true)
+
+  // 2. 水中 3 座发光「三潭印月」石塔（呈经典品字形矗立西湖碧波中）
+  const moonTowerCoords: Array<[number, number]> = [
+    [-3.55, 3.65],
+    [3.42, 3.45],
+    [0.05, 4.95],
+  ]
+  const towerBaseGeo = new THREE.CylinderGeometry(0.32, 0.42, 0.78, 6)
+  const towerSphereGeo = new THREE.SphereGeometry(0.28, 12, 10)
+  const towerRoofGeo = new THREE.ConeGeometry(0.42, 0.28, 6)
+  const glintDiscGeo = new THREE.CircleGeometry(0.55, 18)
+
+  for (let i = 0; i < moonTowerCoords.length; i += 1) {
+    const [tx, tz] = moonTowerCoords[i]
+    const pagoda = new THREE.Group()
+    pagoda.position.set(tx, 0, tz)
+
+    const plinth = new THREE.Mesh(towerBaseGeo, cache.graniteStoneMat)
+    plinth.position.y = -0.14
+    pagoda.add(plinth)
+
+    // 3 根立柱支托镂空石球
+    for (let p = 0; p < 3; p += 1) {
+      const pa = (p / 3) * TAU
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.055, 0.46, 6), cache.graniteStoneMat)
+      leg.position.set(Math.cos(pa) * 0.16, 0.42, Math.sin(pa) * 0.16)
+      pagoda.add(leg)
+    }
+
+    // 标志性镂空球形石灯体 + 暖金透光内芯 + 5 枚圆孔月窗
+    const sphere = new THREE.Mesh(towerSphereGeo, cache.graniteStoneMat)
+    sphere.position.y = 0.84
+    pagoda.add(sphere)
+    const coreGlow = new THREE.Mesh(new THREE.SphereGeometry(0.22, 10, 8), lanternMat)
+    coreGlow.position.y = 0.84
+    pagoda.add(coreGlow)
+    for (let w = 0; w < 5; w += 1) {
+      const wa = (w / 5) * TAU
+      const moonHole = new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.072, 0.08, 10), lanternMat)
+      moonHole.position.set(Math.cos(wa) * 0.265, 0.84, Math.sin(wa) * 0.265)
+      moonHole.rotation.z = Math.PI * 0.5
+      moonHole.rotation.y = -wa
+      pagoda.add(moonHole)
+    }
+
+    // 六角石檐顶 + 覆雪薄帽 + 葫芦刹
+    const roof = new THREE.Mesh(towerRoofGeo, cache.graniteStoneMat)
+    roof.position.y = 1.24
+    pagoda.add(roof)
+    const roofSnow = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.16, 6), cache.snowWhiteMat)
+    roofSnow.position.y = 1.32
+    pagoda.add(roofSnow)
+    const finial = new THREE.Mesh(new THREE.SphereGeometry(0.085, 8, 6), cache.graniteStoneMat)
+    finial.position.y = 1.46
+    pagoda.add(finial)
+
+    enableShadows(pagoda, true, true)
+    outer.add(pagoda)
+
+    // 湖面金色印月倒影微光
+    const glint = new THREE.Mesh(glintDiscGeo, cache.moonGlintMat)
+    glint.rotation.x = -Math.PI * 0.5
+    glint.position.set(tx, 0.05, tz)
+    glint.castShadow = false
+    outer.add(glint)
+    twinkleNodes.push({
+      mesh: glint,
+      baseScale: 1.0,
+      amp: 0.16,
+      speed: 2.1 + i * 0.4,
+      phase: i * 1.4,
+    })
+  }
+
+  // 3. 远景微缩雷峰塔剪影（矗立在北侧覆雪孤山坡顶）
+  const leifeng = new THREE.Group()
+  leifeng.position.set(-1.35, 0.08, -1.68)
+  group.add(leifeng)
+
+  const lfPlinth = new THREE.Mesh(
+    new THREE.CylinderGeometry(1.12, 1.32, 1.15, 8),
+    cache.duanqiaoBluestoneMat,
+  )
+  lfPlinth.position.y = -0.35
+  leifeng.add(lfPlinth)
+
+  for (let tier = 0; tier < 5; tier += 1) {
+    const ty = 0.28 + tier * 0.64
+    const rBody = 0.84 - tier * 0.11
+    const rRoof = 1.18 - tier * 0.14
+    const body = new THREE.Mesh(
+      new THREE.CylinderGeometry(rBody * 0.94, rBody, 0.44, 8),
+      cache.leifengBronzeMat,
+    )
+    body.position.y = ty + 0.22
+    leifeng.add(body)
+
+    const glowSlit = new THREE.Mesh(
+      new THREE.CylinderGeometry(rBody * 0.98, rBody * 0.98, 0.16, 8),
+      lanternMat,
+    )
+    glowSlit.position.y = ty + 0.24
+    leifeng.add(glowSlit)
+
+    const roof = new THREE.Mesh(new THREE.ConeGeometry(rRoof, 0.28, 8), cache.huiSlateRoofMat)
+    roof.position.y = ty + 0.54
+    leifeng.add(roof)
+
+    const snowRim = new THREE.Mesh(new THREE.ConeGeometry(rRoof * 0.88, 0.14, 8), cache.snowWhiteMat)
+    snowRim.position.y = ty + 0.62
+    leifeng.add(snowRim)
+  }
+  const lfSpire = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.72, 8), cache.goldMat)
+  lfSpire.position.y = 3.92
+  leifeng.add(lfSpire)
+  enableShadows(leifeng, true, true)
+
+  // 东侧宋风石台与轻型修缮木架（体现断桥筹备维护氛围）
+  const songPav = new THREE.Group()
+  songPav.position.set(1.88, 0.02, -1.15)
+  group.add(songPav)
+  const spBase = new THREE.Mesh(
+    createRoundedSolid(1.85, 1.65, 1.1, 0.12, 0.02),
+    cache.graniteStoneMat,
+  )
+  spBase.position.y = -0.78
+  songPav.add(spBase)
+  const spSnow = new THREE.Mesh(
+    createRoundedSolid(1.72, 1.52, 0.12, 0.1, 0.02),
+    cache.snowWhiteMat,
+  )
+  spSnow.position.y = -0.2
+  songPav.add(spSnow)
+  const scaff = buildPartialScaffolding(
+    0.08,
+    -0.14,
+    0.05,
+    1.18,
+    1.12,
+    1.78,
+    mats.wood,
+    mats.darkWood,
+    cache,
+  )
+  songPav.add(scaff.group)
+  cautionLights.push(scaff.beacon)
+  enableShadows(songPav, true, true)
+
+  // 4. 覆雪垂柳（2 棵冬日覆雪垂柳，枝条随寒风轻摆）
+  const willowSpots: Array<[number, number, number]> = [
+    [-2.95, 0.45, 1.0],
+    [2.75, 0.15, 0.92],
+  ]
+  const tendrilGeo = new THREE.CylinderGeometry(0.016, 0.036, 1.48, 5)
+  tendrilGeo.translate(0, -0.74, 0)
+  for (let w = 0; w < willowSpots.length; w += 1) {
+    const [wx, wz, sc] = willowSpots[w]
+    const gy = Math.max(0.2, sampleTerrainHeight(placement.x + wx, placement.z + wz, islands))
+    const willow = new THREE.Group()
+    willow.position.set(wx, gy - 0.08, wz)
+    willow.scale.setScalar(sc)
+
+    const curve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, -0.2, 0),
+      new THREE.Vector3(w === 0 ? 0.16 : -0.16, 0.95, 0.12),
+      new THREE.Vector3(w === 0 ? 0.35 : -0.35, 2.08, 0.28),
+    ])
+    willow.add(new THREE.Mesh(createTaperedTubeGeometry(curve, 8, 6, 0.2, 0.095, 0.03, 5), mats.darkWood))
+
+    const crown = new THREE.Group()
+    crown.position.set(w === 0 ? 0.35 : -0.35, 2.15, 0.28)
+    const canopy = new THREE.Mesh(createOrganicBlobGeometry(0.88, 2.5 + w, 0.62, 0.14), cache.winterWillowMat)
+    crown.add(canopy)
+    const snowTop = new THREE.Mesh(createOrganicBlobGeometry(0.76, 6.2 + w, 0.42, 0.12), cache.snowWhiteMat)
+    snowTop.position.set(0, 0.32, 0)
+    crown.add(snowTop)
+
+    for (let i = 0; i < 9; i += 1) {
+      const a = (i / 9) * TAU
+      const r = 0.52 + (i % 2) * 0.24
+      const tMesh = new THREE.Mesh(tendrilGeo, cache.winterWillowMat)
+      tMesh.position.set(Math.cos(a) * r, -0.05, Math.sin(a) * r)
+      crown.add(tMesh)
+      swayNodes.push({
+        obj: tMesh,
+        baseRotX: 0,
+        baseRotY: 0,
+        baseRotZ: 0,
+        ampX: 0.08,
+        ampY: 0,
+        ampZ: 0.12,
+        speed: 1.5 + (i % 3) * 0.2,
+        phase: i * 0.7 + w * 1.5,
+      })
+    }
+    willow.add(crown)
+    enableShadows(willow, true, true)
+    outer.add(willow)
+  }
+
+  // 5. 傲雪盛放红梅树（2 株虬枝寒梅，红梅瓣与白雪交相辉映！）
+  const plumSpots: Array<[number, number, number]> = [
+    [-2.05, -0.45, 0.55],
+    [1.65, 0.65, -0.78],
+  ]
+  for (let p = 0; p < plumSpots.length; p += 1) {
+    const [px, pz, rotY] = plumSpots[p]
+    const gy = Math.max(0.24, sampleTerrainHeight(placement.x + px, placement.z + pz, islands))
+    const plum = new THREE.Group()
+    plum.position.set(px, gy - 0.06, pz)
+    plum.rotation.y = rotY
+
+    const trunkCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, -0.15, 0),
+      new THREE.Vector3(0.18, 0.72, 0.08),
+      new THREE.Vector3(-0.08, 1.48, 0.26),
+      new THREE.Vector3(0.45, 2.02, 0.42),
+    ])
+    plum.add(new THREE.Mesh(createTaperedTubeGeometry(trunkCurve, 8, 6, 0.16, 0.06, 0.05, 6), mats.darkWood))
+
+    const branchCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0.05, 1.18, 0.18),
+      new THREE.Vector3(-0.55, 1.55, -0.12),
+      new THREE.Vector3(-0.92, 1.72, 0.15),
+    ])
+    plum.add(new THREE.Mesh(createTaperedTubeGeometry(branchCurve, 6, 5, 0.085, 0.035, 0.04, 4), mats.darkWood))
+
+    // 傲雪红梅花簇（红梅 + 粉梅 + 点点残雪）
+    const bloomCoords: Array<[number, number, number, number]> = [
+      [0.45, 2.04, 0.42, 1.25],
+      [0.12, 1.88, 0.35, 1.08],
+      [-0.48, 1.62, -0.05, 1.18],
+      [-0.88, 1.75, 0.16, 1.12],
+      [0.72, 1.92, 0.18, 0.96],
+      [-0.18, 1.46, 0.42, 0.92],
+      [0.24, 2.22, 0.22, 0.88],
+      [-0.65, 1.88, 0.02, 0.85],
+    ]
+    for (let b = 0; b < bloomCoords.length; b += 1) {
+      const [bx, by, bz, sc] = bloomCoords[b]
+      const blossom = new THREE.Mesh(
+        cache.plumBlossomGeo,
+        b % 3 === 0 ? cache.plumPinkMat : cache.plumRedMat,
+      )
+      blossom.position.set(bx, by, bz)
+      blossom.scale.setScalar(sc * 1.45)
+      plum.add(blossom)
+      if (b % 2 === 0) {
+        const snowDot = new THREE.Mesh(cache.plumBlossomGeo, cache.snowWhiteMat)
+        snowDot.position.set(bx, by + 0.14, bz)
+        snowDot.scale.set(sc * 0.9, sc * 0.55, sc * 0.9)
+        plum.add(snowDot)
+      }
+    }
+    enableShadows(plum, true, true)
+    outer.add(plum)
+  }
+
+  // 6. 枯荷叶（8 片冬日枯棕残荷摇曳湖面）
+  const witheredSpots: Array<[number, number, number]> = [
+    [-1.65, 4.15, 0.98],
+    [-2.42, 4.45, 0.82],
+    [-0.82, 4.35, 0.88],
+    [1.62, 4.18, 0.92],
+    [2.15, 4.65, 0.78],
+    [-3.75, 2.15, 0.85],
+    [3.85, 2.05, 0.88],
+    [0.92, 4.58, 0.74],
+  ]
+  const stemGeo = new THREE.CylinderGeometry(0.014, 0.018, 0.42, 5)
+  for (let i = 0; i < witheredSpots.length; i += 1) {
+    const [lx, lz, sc] = witheredSpots[i]
+    const padGroup = new THREE.Group()
+    padGroup.position.set(lx, 0.04, lz)
+    padGroup.rotation.y = i * 1.25
+    const pad = new THREE.Mesh(cache.lotusPadGeo, cache.witheredLotusMat)
+    pad.scale.set(sc, 1, sc * 0.86)
+    pad.rotation.x = 0.08 * (i % 2 === 0 ? 1 : -1)
+    pad.receiveShadow = true
+    padGroup.add(pad)
+    if (i % 2 === 0) {
+      const stem = new THREE.Mesh(stemGeo, cache.witheredLotusMat)
+      stem.position.set(0.08, 0.18, 0)
+      stem.rotation.z = 0.42
+      padGroup.add(stem)
+    }
+    outer.add(padGroup)
+    bobbingProps.push({
+      obj: padGroup,
+      baseY: 0.04,
+      baseRotX: 0,
+      baseRotZ: 0,
+      bobAmp: 0.022,
+      tiltAmp: 0.028,
+      speed: 1.25 + (i % 3) * 0.22,
+      phase: i * 0.85,
+    })
+  }
+
+  // 7. 水面轻晃江南乌篷画舫（雕花画舫舱 + 乌黑竹篷 + 暖光花窗 + 摇橹 + 红灯笼）
+  const boat = new THREE.Group()
+  boat.position.set(2.58, 0.09, 2.95)
+  boat.rotation.y = -0.68
+  const hullPts = [
+    new THREE.Vector2(0.01, -1.35),
+    new THREE.Vector2(0.35, -0.88),
+    new THREE.Vector2(0.5, 0.0),
+    new THREE.Vector2(0.36, 0.88),
+    new THREE.Vector2(0.01, 1.38),
+  ]
+  const hullGeo = new THREE.LatheGeometry(hullPts, 10)
+  hullGeo.rotateX(Math.PI * 0.5)
+  hullGeo.scale(1.0, 0.46, 1.0)
+  const hull = new THREE.Mesh(hullGeo, mats.darkWood)
+  hull.position.y = 0.05
+  boat.add(hull)
+
+  // 朱红描金画舫舱壁 + 暖光窗
+  const cabin = new THREE.Mesh(new THREE.BoxGeometry(0.74, 0.34, 1.15), cache.vermilionLacquerMat)
+  cabin.position.set(0, 0.24, -0.05)
+  boat.add(cabin)
+  const cabinWin = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.18, 0.84), lanternMat)
+  cabinWin.position.set(0, 0.26, -0.05)
+  boat.add(cabinWin)
+
+  // 标志性乌黑拱形竹篷（顶部薄覆白雪）
+  const canopy = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.46, 0.48, 1.36, 12, 1, true, -Math.PI * 0.5, Math.PI),
+    cache.wupengCanopyMat,
+  )
+  canopy.rotation.x = Math.PI * 0.5
+  canopy.rotation.z = Math.PI * 0.5
+  canopy.position.set(0, 0.26, -0.05)
+  boat.add(canopy)
+
+  const oar = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.03, 1.48, 6), mats.wood)
+  oar.position.set(0.26, 0.24, -1.2)
+  oar.rotation.set(1.18, 0.22, -0.18)
+  boat.add(oar)
+
+  const bowLantern = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 6), lanternMat)
+  bowLantern.position.set(0, 0.48, 1.18)
+  boat.add(bowLantern)
+  const bowPole = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.02, 0.48, 5), mats.darkWood)
+  bowPole.position.set(0, 0.28, 1.12)
+  boat.add(bowPole)
+  enableShadows(boat, true, true)
+  outer.add(boat)
+  bobbingProps.push({
+    obj: boat,
+    baseY: 0.09,
+    baseRotX: 0,
+    baseRotZ: 0,
+    bobAmp: 0.058,
+    tiltAmp: 0.048,
+    speed: 1.42,
+    phase: 0.5,
+  })
+
+  // 8. 慢飘 3D 江南细雪粒子（28 枚晶莹细雪在断桥与红梅间缓缓飞舞）
+  for (let i = 0; i < 28; i += 1) {
+    const flake = new THREE.Mesh(cache.snowflakeGeo, cache.snowflakeMat)
+    flake.scale.setScalar(0.75 + (i % 3) * 0.28)
+    flake.castShadow = false
+    outer.add(flake)
+    fallingParticles.push({
+      mesh: flake,
+      baseX: (hashUnit(`${placement.id}:snx:${i}`) - 0.5) * 8.4,
+      baseZ: (hashUnit(`${placement.id}:snz:${i}`) - 0.5) * 8.2,
+      minY: 0.08,
+      maxY: 5.2,
+      speed: 0.09 + hashUnit(`${placement.id}:sns:${i}`) * 0.055,
+      swirlRadius: 0.36 + (i % 4) * 0.14,
+      swirlSpeed: 0.72 + (i % 3) * 0.22,
+      tumbleSpeed: 1.15 + (i % 3) * 0.35,
+      phase: hashUnit(`${placement.id}:snp:${i}`),
+    })
+  }
+
+  // 9. 施工小道具 + 2 只戴宋风斗笠（'bamboo'）的小 Biu 工匠
+  attachRegionalConstructionCrew({
+    outer,
+    placement,
+    islands,
+    mats,
+    cache,
+    easelPos: [1.62, -0.05, -0.52],
+    cones: [
+      [-1.45, 0.68],
+      [1.25, 0.85],
+      [2.15, -0.45],
+    ],
+    lumberPos: [0.65, -1.72, 0.32],
+    barricadePos: [0.35, -0.45, 0.18],
+    builders: [
+      {
+        color: '#93c5fd',
+        hat: 'bamboo',
+        x: 0.65,
+        z: 0.32,
+        rotY: -2.1,
+        mode: 'builder',
+        withHammer: true,
+        scale: 0.95,
+        phase: 0.35,
+      },
+      {
+        color: '#fb7185',
+        hat: 'bamboo',
+        x: -1.12,
+        z: 0.42,
+        rotY: 2.2,
+        mode: 'bounce',
+        withHammer: false,
+        scale: 0.9,
+        phase: 1.95,
+      },
+    ],
+    blobs,
+    sparkMotes,
+    cautionLights,
+  })
+
+  const pointLight = new THREE.PointLight('#fde68a', 0.92, 12, 1.7)
+  pointLight.position.set(0.15, baseY + 2.2, 1.2)
+  outer.add(pointLight)
+
+  return {
+    group: outer,
+    peakOffset: 4.85,
+    dockTip: computeSouthernDockTip(placement, islands),
+    blobs,
+    sparkMotes,
+    cautionLights,
+    swayNodes,
+    bobbingProps,
+    fallingParticles,
+    twinkleNodes,
+    pointLight,
+  }
+}
+
+/** 🐉 4d. 陕晋 · 黄河钓场（'huanghe'）：阶梯琥珀熔金壶口瀑布 + 3D 七色彩虹拱 + 旋转巨型黄河古水车 + 红灯笼拱形黄土窑洞 + 龙门石牌坊 + 非遗羊皮筏子 */
+function buildHuangheDiorama(
   placement: IslandPlacement,
   islands: readonly IslandPlacement[],
   mats: AtollMaterialLibrary,
@@ -3136,483 +5164,459 @@ function buildQiandaohuDiorama(
   const lanternSwings: THREE.Object3D[] = []
   const swayNodes: SwayNode[] = []
   const bobbingProps: BobbingProp[] = []
+  const waterfallStrips: WaterfallStripAnim[] = []
+  const wheelRotors: WheelRotorAnim[] = []
 
-  // 青石岸边卵石（替代珊瑚）
-  outer.add(buildRegionalShoreRocks(placement, islands, cache.graniteStoneMat, cache, 12, 0.92))
+  // 黄土高原红褐河岸砾石（严禁热带椰子树与珊瑚）
+  outer.add(buildRegionalShoreRocks(placement, islands, cache.loessCliffMat, cache, 14, 1.02))
 
-  // 1. 徽派江南水榭凉亭（白墙黛瓦马头墙 + 朱红漆柱 + 重檐翘角飞檐 + 大红灯笼）
-  const pav = new THREE.Group()
-  pav.position.set(-0.2, 0, -0.55)
-  group.add(pav)
+  // 1. 阶梯琥珀熔金壶口瀑布跌水 + 上升水雾 + 半透明 3D 七色彩虹拱
+  const hukou = new THREE.Group()
+  hukou.position.set(-1.35, 0, -0.82)
+  group.add(hukou)
 
-  // 青石台基（深埋入地形防悬空）
-  const plinth = new THREE.Mesh(
-    createRoundedSolid(3.35, 2.9, 1.32, 0.16, 0.03),
-    cache.graniteStoneMat,
+  // 层叠红褐黄土峡谷崖壁（深埋入地形防悬空）
+  const cliffLeft = new THREE.Mesh(
+    createRoundedSolid(1.45, 2.55, 2.75, 0.14, 0.04),
+    cache.loessCliffMat,
   )
-  plinth.position.set(0, -1.04, 0)
-  pav.add(plinth)
+  cliffLeft.position.set(-1.42, -0.35, -0.45)
+  hukou.add(cliffLeft)
 
-  // 阶梯青石踏步
-  const stepMesh = new THREE.Mesh(
-    createRoundedSolid(1.42, 0.56, 0.22, 0.04, 0.015),
-    cache.plazaStoneMat,
+  const cliffRight = new THREE.Mesh(
+    createRoundedSolid(1.25, 2.35, 2.45, 0.14, 0.04),
+    cache.loessLightMat,
   )
-  stepMesh.position.set(0, 0.06, 1.56)
-  pav.add(stepMesh)
+  cliffRight.position.set(1.38, -0.35, -0.55)
+  hukou.add(cliffRight)
 
-  // 后侧经典徽派白墙马头墙（三级阶梯山墙 + 黛瓦翘顶 + 圆形月亮门洞意象）
-  const wallTiers: Array<[number, number, number, number]> = [
-    [0, 1.35, 1.75, 2.55],
-    [-1.12, 1.05, 0.72, 1.98],
-    [1.12, 1.05, 0.72, 1.98],
-  ]
-  for (const [wx, wy, ww, wh] of wallTiers) {
-    const wMesh = new THREE.Mesh(createRoundedSolid(ww, 0.28, wh, 0.03, 0.015), cache.huiPlasterMat)
-    wMesh.position.set(wx, 0.24, -1.16)
-    pav.add(wMesh)
-    // 黛瓦马头墙翘檐帽
-    const cap = new THREE.Mesh(createRoundedSolid(ww + 0.24, 0.44, 0.14, 0.03, 0.015), cache.huiSlateRoofMat)
-    cap.position.set(wx, 0.24 + wh, -1.16)
-    pav.add(cap)
-    // 墙檐两端微翘脊饰
-    for (const dir of [-1, 1]) {
-      const tip = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.16, 0.36), cache.huiSlateRoofMat)
-      tip.position.set(wx + dir * (ww * 0.5 + 0.08), 0.36 + wh, -1.16)
-      tip.rotation.z = dir * 0.36
-      pav.add(tip)
-    }
-    void wy
-  }
-  // 白墙中央圆形月亮门框（深木圆环 + 淡暖影壁）
-  const moonRing = new THREE.Mesh(new THREE.TorusGeometry(0.56, 0.065, 8, 22), mats.darkWood)
-  moonRing.position.set(0, 1.24, -1.01)
-  pav.add(moonRing)
-  const moonInner = new THREE.Mesh(new THREE.CircleGeometry(0.52, 20), cache.creamTrimMat)
-  moonInner.position.set(0, 1.24, -1.015)
-  pav.add(moonInner)
-
-  // 4 根朱红漆柱 + 青石柱础
-  const pillarCoords: Array<[number, number]> = [
-    [-1.15, 0.98],
-    [1.15, 0.98],
-    [-1.15, -0.78],
-    [1.15, -0.78],
-  ]
-  const pillarGeo = new THREE.CylinderGeometry(0.105, 0.12, 2.02, 10)
-  const drumGeo = new THREE.CylinderGeometry(0.16, 0.19, 0.22, 10)
-  for (const [px, pz] of pillarCoords) {
-    const drum = new THREE.Mesh(drumGeo, cache.graniteStoneMat)
-    drum.position.set(px, 0.35, pz)
-    pav.add(drum)
-    const pillar = new THREE.Mesh(pillarGeo, cache.vermilionLacquerMat)
-    pillar.position.set(px, 1.38, pz)
-    pav.add(pillar)
-  }
-
-  // 朱红额枋横梁与飞檐斗拱层
-  const beamFront = new THREE.Mesh(createRoundedSolid(2.55, 0.16, 0.2, 0.03, 0.01), cache.vermilionLacquerMat)
-  beamFront.position.set(0, 2.24, 0.98)
-  pav.add(beamFront)
-  for (const sx of [-1.15, 1.15]) {
-    const sideBeam = new THREE.Mesh(createRoundedSolid(0.16, 1.92, 0.2, 0.03, 0.01), cache.vermilionLacquerMat)
-    sideBeam.position.set(sx, 2.24, 0.1)
-    pav.add(sideBeam)
-  }
-
-  // 下层重檐黛瓦攒尖顶（宽大飘逸）
-  const lowerRoof = new THREE.Mesh(new THREE.ConeGeometry(2.58, 0.92, 4), cache.huiSlateRoofMat)
-  lowerRoof.position.set(0, 2.74, 0.1)
-  lowerRoof.rotation.y = Math.PI * 0.25
-  pav.add(lowerRoof)
-
-  // 四角翘起飞檐翅角
-  for (let i = 0; i < 4; i += 1) {
-    const a = (i / 4) * TAU + Math.PI * 0.25
-    const wing = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.1, 0.26), cache.huiSlateRoofMat)
-    wing.position.set(Math.cos(a) * 1.84, 2.42, 0.1 + Math.sin(a) * 1.84)
-    wing.rotation.y = -a
-    wing.rotation.z = 0.42
-    pav.add(wing)
-  }
-
-  // 上层收束二层小檐 + 金色宝顶葫芦
-  const upperDrum = new THREE.Mesh(new THREE.BoxGeometry(1.38, 0.48, 1.38), cache.vermilionLacquerMat)
-  upperDrum.position.set(0, 3.24, 0.1)
-  pav.add(upperDrum)
-  const upperRoof = new THREE.Mesh(new THREE.ConeGeometry(1.68, 0.92, 4), cache.huiSlateRoofMat)
-  upperRoof.position.set(0, 3.84, 0.1)
-  upperRoof.rotation.y = Math.PI * 0.25
-  pav.add(upperRoof)
-  const finialBase = new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 8), cache.goldMat)
-  finialBase.position.set(0, 4.35, 0.1)
-  pav.add(finialBase)
-  const finialTip = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.34, 8), cache.goldMat)
-  finialTip.position.set(0, 4.6, 0.1)
-  pav.add(finialTip)
-
-  // 檐下 2 盏摇曳江南大红丝绸灯笼
-  for (const lx of [-0.62, 0.62]) {
-    const swing = new THREE.Group()
-    swing.position.set(lx, 2.26, 1.08)
-    const cord = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.22, 5), cache.goldMat)
-    cord.position.y = -0.11
-    swing.add(cord)
-    const body = new THREE.Mesh(new THREE.SphereGeometry(0.18, 12, 10), cache.vermilionLacquerMat)
-    body.scale.set(1.0, 1.24, 1.0)
-    body.position.y = -0.34
-    swing.add(body)
-    const glowCore = new THREE.Mesh(new THREE.SphereGeometry(0.13, 8, 6), lanternMat)
-    glowCore.position.y = -0.34
-    swing.add(glowCore)
-    const capT = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.11, 0.06, 8), cache.goldMat)
-    capT.position.y = -0.16
-    swing.add(capT)
-    const tassel = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.22, 6), cache.vermilionLacquerMat)
-    tassel.position.y = -0.62
-    swing.add(tassel)
-    pav.add(swing)
-    lanternSwings.push(swing)
-  }
-
-  // 右翼轻巧翠竹脚手架（体现江南筹备修缮感，丝毫不挡亭台）
-  const bambooScaff = buildPartialScaffolding(
-    1.58,
-    0.24,
-    0.35,
-    1.28,
-    1.55,
-    2.45,
-    cache.bambooCulmMat,
-    mats.wood,
-    cache,
+  const cliffBack = new THREE.Mesh(
+    createRoundedSolid(2.55, 1.35, 2.55, 0.12, 0.04),
+    cache.loessCliffMat,
   )
-  pav.add(bambooScaff.group)
-  cautionLights.push(bambooScaff.beacon)
+  cliffBack.position.set(0, -0.22, -1.22)
+  hukou.add(cliffBack)
 
-  // 2. 太湖假山石（置于水榭左前侧）
-  const taihu = new THREE.Group()
-  const rockA = new THREE.Mesh(createOrganicBlobGeometry(0.56, 2.1, 1.38, 0.24), cache.graniteStoneMat)
-  rockA.position.set(0, 0.56, 0)
-  taihu.add(rockA)
-  const rockB = new THREE.Mesh(createOrganicBlobGeometry(0.36, 4.7, 1.15, 0.22), cache.graniteStoneMat)
-  rockB.position.set(0.34, 0.34, 0.22)
-  taihu.add(rockB)
-  enableShadows(taihu, true, true)
-  const taihuY = sampleTerrainHeight(placement.x - 2.28, placement.z + 0.65, islands)
-  taihu.position.set(-2.28, Math.max(0.18, taihuY - 0.06), 0.65)
-  outer.add(taihu)
-
-  // 3. 摇曳翠竹林（左右后方 2 簇竹林，分节竹竿 + 层叠竹叶簇 — 零椰子树！）
-  const bambooGroves: Array<{ cx: number; cz: number; count: number; seedOff: number }> = [
-    { cx: -2.95, cz: -1.65, count: 6, seedOff: 1.1 },
-    { cx: 2.85, cz: -1.55, count: 6, seedOff: 3.7 },
+  // 2 级气势磅礴的琥珀熔金阶梯跌水
+  const fallSteps: Array<{ y: number; z: number; w: number; h: number }> = [
+    { y: 2.02, z: -0.52, w: 1.85, h: 0.92 },
+    { y: 1.08, z: 0.25, w: 2.15, h: 1.12 },
   ]
-  const culmSegGeo = new THREE.CylinderGeometry(0.068, 0.076, 0.68, 7)
-  const nodeRingGeo = new THREE.TorusGeometry(0.076, 0.015, 5, 10)
-  const leafClusterGeo = new THREE.ConeGeometry(0.42, 0.96, 6)
-  leafClusterGeo.scale(1.25, 0.55, 0.72)
+  for (let s = 0; s < fallSteps.length; s += 1) {
+    const st = fallSteps[s]
+    // 上方奔涌金色河床池面
+    const basin = new THREE.Mesh(new THREE.BoxGeometry(st.w, 0.16, 0.85), cache.hukouWaterMat)
+    basin.position.set(0, st.y, st.z - 0.35)
+    hukou.add(basin)
 
-  for (const grove of bambooGroves) {
-    for (let i = 0; i < grove.count; i += 1) {
-      const ang = (i / grove.count) * TAU + grove.seedOff
-      const rad = 0.25 + (i % 3) * 0.34
-      const bx = grove.cx + Math.cos(ang) * rad
-      const bz = grove.cz + Math.sin(ang) * rad
-      const gy = sampleTerrainHeight(placement.x + bx, placement.z + bz, islands)
-      if (gy < 0.08) continue
+    // 倾斜熔金水帘
+    const curtain = new THREE.Mesh(new THREE.PlaneGeometry(st.w, st.h + 0.12), cache.hukouWaterMat)
+    curtain.position.set(0, st.y - st.h * 0.48, st.z + 0.12)
+    curtain.rotation.x = -0.2
+    curtain.castShadow = false
+    hukou.add(curtain)
 
-      const culmPivot = new THREE.Group()
-      culmPivot.position.set(bx, gy - 0.08, bz)
-      const tiltX = (hashUnit(`${placement.id}:bmx:${i}:${grove.seedOff}`) - 0.5) * 0.16
-      const tiltZ = (hashUnit(`${placement.id}:bmz:${i}:${grove.seedOff}`) - 0.5) * 0.16
-      culmPivot.rotation.set(tiltX, ang, tiltZ)
-
-      const segs = 4 + (i % 3)
-      for (let s = 0; s < segs; s += 1) {
-        const seg = new THREE.Mesh(culmSegGeo, cache.bambooCulmMat)
-        seg.position.y = s * 0.66 + 0.34
-        seg.scale.setScalar(1 - s * 0.05)
-        culmPivot.add(seg)
-        const ring = new THREE.Mesh(nodeRingGeo, cache.bambooNodeMat)
-        ring.rotation.x = Math.PI * 0.5
-        ring.position.y = (s + 1) * 0.66
-        ring.scale.setScalar(1 - s * 0.05)
-        culmPivot.add(ring)
-      }
-      // 顶部 3 簇飘逸翠竹叶
-      const topH = segs * 0.66
-      for (let l = 0; l < 3; l += 1) {
-        const la = (l / 3) * TAU + i
-        const leaf = new THREE.Mesh(leafClusterGeo, cache.bambooLeafMat)
-        leaf.position.set(Math.cos(la) * 0.32, topH - l * 0.26, Math.sin(la) * 0.32)
-        leaf.rotation.set(0.32, la, 0.45)
-        culmPivot.add(leaf)
-      }
-      enableShadows(culmPivot, true, true)
-      outer.add(culmPivot)
-      swayNodes.push({
-        obj: culmPivot,
-        baseRotX: tiltX,
-        baseRotY: ang,
-        baseRotZ: tiltZ,
-        ampX: 0.045,
-        ampY: 0,
-        ampZ: 0.055,
-        speed: 1.45 + (i % 3) * 0.2,
-        phase: i * 0.8 + grove.seedOff,
+    // 8 条奔腾金白水花条动画
+    for (let k = 0; k < 8; k += 1) {
+      const kx = ((k + 0.5) / 8 - 0.5) * (st.w * 0.88)
+      const streak = new THREE.Mesh(cache.waterfallStreakGeo, cache.hukouFoamMat)
+      streak.rotation.x = -0.2
+      streak.castShadow = false
+      hukou.add(streak)
+      waterfallStrips.push({
+        mesh: streak,
+        x: kx,
+        startY: st.y + 0.04,
+        endY: st.y - st.h + 0.05,
+        startZ: st.z + 0.08,
+        endZ: st.z + 0.28,
+        speed: 1.35 + (k % 3) * 0.28,
+        phase: (s * 0.37 + k * 0.13) % 1,
+        baseScaleX: 0.88 + (k % 2) * 0.36,
+        baseScaleY: 0.92,
       })
     }
   }
 
-  // 4. 岸边婆娑垂柳（曲干 + 柳冠 + 10 缕随风轻摆的细长垂柳枝条）
-  const willowX = -3.25
-  const willowZ = 1.05
-  const willowGy = Math.max(0.22, sampleTerrainHeight(placement.x + willowX, placement.z + willowZ, islands))
-  const willow = new THREE.Group()
-  willow.position.set(willowX, willowGy - 0.08, willowZ)
-  const wCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(0, -0.25, 0),
-    new THREE.Vector3(-0.18, 0.95, 0.14),
-    new THREE.Vector3(0.22, 1.95, 0.32),
-    new THREE.Vector3(0.42, 2.55, 0.45),
-  ])
-  willow.add(new THREE.Mesh(createTaperedTubeGeometry(wCurve, 9, 7, 0.24, 0.11, 0.03, 5), mats.darkWood))
-  const willowCrown = new THREE.Group()
-  willowCrown.position.set(0.42, 2.65, 0.45)
-  const canopyOffsets: Array<[number, number, number, number]> = [
-    [0, 0.28, 0, 0.96],
-    [-0.65, 0.05, 0.25, 0.72],
-    [0.68, 0.08, -0.18, 0.75],
-    [0.12, 0.12, 0.62, 0.68],
-  ]
-  for (const [cx, cy, cz, r] of canopyOffsets) {
-    const puff = new THREE.Mesh(createOrganicBlobGeometry(r, cx * 4 + cz, 0.68, 0.14), cache.willowLeafMat)
-    puff.position.set(cx, cy, cz)
-    willowCrown.add(puff)
-  }
-  const tendrilGeo = new THREE.CylinderGeometry(0.018, 0.042, 1.55, 5)
-  tendrilGeo.translate(0, -0.78, 0)
-  for (let i = 0; i < 10; i += 1) {
-    const a = (i / 10) * TAU
-    const r = 0.56 + (i % 2) * 0.28
-    const tendril = new THREE.Mesh(tendrilGeo, cache.willowLeafMat)
-    tendril.position.set(Math.cos(a) * r, -0.04, Math.sin(a) * r)
-    willowCrown.add(tendril)
-    swayNodes.push({
-      obj: tendril,
-      baseRotX: 0,
-      baseRotY: 0,
-      baseRotZ: 0,
-      ampX: 0.09,
-      ampY: 0,
-      ampZ: 0.13,
-      speed: 1.65 + (i % 3) * 0.18,
-      phase: i * 0.65,
-    })
-  }
-  willow.add(willowCrown)
-  enableShadows(willow, true, true)
-  outer.add(willow)
-
-  // 5. 江南青石小拱桥（跨过南西浅水湾）
-  const bridge = new THREE.Group()
-  bridge.position.set(-2.25, 0.02, 3.65)
-  bridge.rotation.y = 0.58
-  const bridgeSegs = 9
-  const archSpan = 3.2
-  const archH = 0.92
-  const slabGeo = createRoundedSolid(0.46, 1.18, 0.14, 0.03, 0.01)
-  const postGeo = new THREE.CylinderGeometry(0.045, 0.052, 0.44, 6)
-  for (let i = 0; i < bridgeSegs; i += 1) {
-    const t = (i + 0.5) / bridgeSegs
-    const bx = (t - 0.5) * archSpan
-    const by = Math.sin(t * Math.PI) * archH
-    const slope = Math.cos(t * Math.PI) * (archH * Math.PI / archSpan)
-    const slab = new THREE.Mesh(slabGeo, cache.plazaStoneMat)
-    slab.position.set(bx, by, 0)
-    slab.rotation.z = Math.atan(slope)
-    bridge.add(slab)
-    if (i % 2 === 0) {
-      for (const rz of [-0.52, 0.52]) {
-        const post = new THREE.Mesh(postGeo, cache.graniteStoneMat)
-        post.position.set(bx, by + 0.28, rz)
-        bridge.add(post)
-        const ball = new THREE.Mesh(new THREE.SphereGeometry(0.06, 7, 6), cache.creamTrimMat)
-        ball.position.set(bx, by + 0.52, rz)
-        bridge.add(ball)
-      }
-    }
-  }
-  // 拱桥石墩扎根水底
-  for (const dir of [-1, 1]) {
-    const pier = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.85, 1.24), cache.graniteStoneMat)
-    pier.position.set(dir * (archSpan * 0.48), -0.32, 0)
-    bridge.add(pier)
-  }
-  enableShadows(bridge, true, true)
-  outer.add(bridge)
-
-  // 6. 摇曳在水面的江南黑篷乌篷船（船身 + 弧形黑竹篷 + 摇橹桨 + 暖黄船头小灯笼）
-  const wupeng = new THREE.Group()
-  wupeng.position.set(2.55, 0.09, 4.35)
-  wupeng.rotation.y = -0.62
-  const hullPts = [
-    new THREE.Vector2(0.01, -1.25),
-    new THREE.Vector2(0.32, -0.82),
-    new THREE.Vector2(0.46, 0.0),
-    new THREE.Vector2(0.34, 0.84),
-    new THREE.Vector2(0.01, 1.28),
-  ]
-  const hullGeo = new THREE.LatheGeometry(hullPts, 10)
-  hullGeo.rotateX(Math.PI * 0.5)
-  hullGeo.scale(1.0, 0.46, 1.0)
-  const hull = new THREE.Mesh(hullGeo, mats.darkWood)
-  hull.position.y = 0.04
-  wupeng.add(hull)
-  // 标志性乌黑拱形竹编船篷
-  const canopy = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.42, 0.44, 1.24, 12, 1, true, -Math.PI * 0.5, Math.PI),
-    cache.wupengCanopyMat,
-  )
-  canopy.rotation.x = Math.PI * 0.5
-  canopy.rotation.z = Math.PI * 0.5
-  canopy.position.set(0, 0.14, -0.05)
-  wupeng.add(canopy)
-  // 船尾摇橹木桨
-  const oar = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.032, 1.45, 6), mats.wood)
-  oar.position.set(0.24, 0.24, -1.15)
-  oar.rotation.set(1.18, 0.22, -0.18)
-  wupeng.add(oar)
-  // 船头暖黄小灯笼
-  const bowLantern = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 6), lanternMat)
-  bowLantern.position.set(0, 0.42, 1.12)
-  wupeng.add(bowLantern)
-  const bowPole = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.02, 0.44, 5), mats.darkWood)
-  bowPole.position.set(0, 0.26, 1.08)
-  wupeng.add(bowPole)
-  enableShadows(wupeng, true, true)
-  outer.add(wupeng)
-  bobbingProps.push({
-    obj: wupeng,
-    baseY: 0.09,
-    baseRotX: 0,
-    baseRotZ: 0,
-    bobAmp: 0.065,
-    tiltAmp: 0.055,
-    speed: 1.55,
-    phase: 0.4,
-  })
-
-  // 7. 碧水荷叶与盛开粉荷花（8 片荷叶 + 4 朵层叠粉荷）
-  const lotusSpots: Array<[number, number, number, boolean]> = [
-    [-0.15, 4.95, 1.05, true],
-    [0.75, 5.25, 0.86, false],
-    [1.35, 4.55, 0.96, true],
-    [-1.12, 4.78, 0.84, false],
-    [3.85, 2.85, 1.02, true],
-    [4.45, 2.15, 0.78, false],
-    [-3.75, 2.85, 0.94, true],
-    [-4.35, 2.1, 0.76, false],
-  ]
-  const petalCone = new THREE.ConeGeometry(0.095, 0.24, 5)
-  for (let i = 0; i < lotusSpots.length; i += 1) {
-    const [lx, lz, sc, hasBloom] = lotusSpots[i]
-    const padGroup = new THREE.Group()
-    padGroup.position.set(lx, 0.04, lz)
-    padGroup.rotation.y = i * 1.15
-    const pad = new THREE.Mesh(cache.lotusPadGeo, cache.lotusPadMat)
-    pad.scale.setScalar(sc)
-    pad.receiveShadow = true
-    padGroup.add(pad)
-    if (hasBloom) {
-      for (let p = 0; p < 6; p += 1) {
-        const pa = (p / 6) * TAU
-        const pet = new THREE.Mesh(petalCone, cache.lotusPinkMat)
-        pet.position.set(Math.cos(pa) * 0.11, 0.11, Math.sin(pa) * 0.11)
-        pet.rotation.set(Math.sin(pa) * 0.55, pa, -Math.cos(pa) * 0.55)
-        padGroup.add(pet)
-      }
-      const center = new THREE.Mesh(new THREE.SphereGeometry(0.075, 7, 6), cache.goldMat)
-      center.position.y = 0.12
-      padGroup.add(center)
-    }
-    outer.add(padGroup)
-    bobbingProps.push({
-      obj: padGroup,
-      baseY: 0.04,
-      baseRotX: 0,
-      baseRotZ: 0,
-      bobAmp: 0.025,
-      tiltAmp: 0.03,
-      speed: 1.3 + (i % 3) * 0.25,
-      phase: i * 0.9,
-    })
+  // 底部翻滚金色壶口水潭泡沫
+  const churnPool = new THREE.Mesh(new THREE.CylinderGeometry(1.32, 1.4, 0.16, 18), cache.hukouWaterMat)
+  churnPool.position.set(0, 0.02, 0.92)
+  churnPool.scale.set(1.1, 1, 0.78)
+  hukou.add(churnPool)
+  enableShadows(hukou, true, true)
+  for (let i = 0; i < waterfallStrips.length; i += 1) {
+    waterfallStrips[i].mesh.castShadow = false
   }
 
-  // 8. 袅袅湖面烟雨晨雾（7 团柔和白雾在水榭与垂柳间缓缓升腾）
-  const mistCoords: Array<[number, number, number]> = [
-    [-2.4, 0.35, 2.4],
-    [1.8, 0.35, 3.1],
-    [-3.6, 0.45, 0.4],
-    [3.2, 0.42, 1.5],
-    [0.2, 0.38, 3.8],
-    [-1.4, 0.5, -2.1],
-    [2.1, 0.45, -1.8],
-  ]
-  for (let i = 0; i < mistCoords.length; i += 1) {
-    const [mx, my, mz] = mistCoords[i]
+  // 半透明 3D 七色彩虹拱（横跨在壶口瀑布腾起的水雾之上！）
+  const rainbowGroup = new THREE.Group()
+  rainbowGroup.position.set(-1.25, baseY + 0.42, 0.38)
+  rainbowGroup.rotation.y = 0.28
+  for (let r = 0; r < cache.rainbowMats.length; r += 1) {
+    const rad = 1.65 - r * 0.068
+    const arcGeo = new THREE.TorusGeometry(rad, 0.036, 6, 28, Math.PI)
+    const arc = new THREE.Mesh(arcGeo, cache.rainbowMats[r])
+    arc.castShadow = false
+    arc.receiveShadow = false
+    rainbowGroup.add(arc)
+  }
+  outer.add(rainbowGroup)
+
+  // 壶口腾起金色水雾（8 团持续上升雾团）
+  for (let i = 0; i < 8; i += 1) {
     const puff = new THREE.Mesh(cache.steamSphere, cache.steamMat)
-    puff.position.set(mx, my, mz)
+    puff.castShadow = false
     outer.add(puff)
     steamPuffs.push({
       mesh: puff,
-      baseX: mx,
-      baseY: my,
-      baseZ: mz,
-      phase: i / mistCoords.length,
-      driftX: Math.cos(i * 1.4) * 0.55,
-      driftZ: Math.sin(i * 1.4) * 0.42,
+      baseX: -1.35 + ((i % 4) - 1.5) * 0.55,
+      baseY: baseY + 0.12 + (i % 2) * 0.25,
+      baseZ: 0.08 + (i % 3) * 0.24,
+      phase: i / 8,
+      driftX: Math.cos(i * 1.1) * 0.38,
+      driftZ: 0.42 + (i % 2) * 0.22,
     })
   }
 
-  // 9. 筹备施工道具 + 2 只戴竹编斗笠（'bamboo'）的江南施工小 Biu 工匠
+  // 2. 持续旋转的巨型木质黄河古水车（置于西侧临水急流岸边）
+  const wheelSite = new THREE.Group()
+  const wheelX = -2.88
+  const wheelZ = 1.92
+  wheelSite.position.set(wheelX, 0.12, wheelZ)
+  wheelSite.rotation.y = 0.42
+  outer.add(wheelSite)
+
+  // 稳固木质人字支架 + 引水高架木槽（水槽）
+  const legSpread = 0.82
+  const axleY = 1.56
+  for (const sideX of [-0.46, 0.46]) {
+    wheelSite.add(
+      createStrutBetween(
+        new THREE.Vector3(sideX, -0.45, -legSpread),
+        new THREE.Vector3(sideX, axleY + 0.06, 0),
+        0.075,
+        cache.waterwheelWoodMat,
+        6,
+      ),
+    )
+    wheelSite.add(
+      createStrutBetween(
+        new THREE.Vector3(sideX, -0.45, legSpread),
+        new THREE.Vector3(sideX, axleY + 0.06, 0),
+        0.075,
+        cache.waterwheelWoodMat,
+        6,
+      ),
+    )
+  }
+  // 水平木轴
+  const axle = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.11, 0.11, 1.22, 10),
+    cache.waterwheelWoodMat,
+  )
+  axle.rotation.z = Math.PI * 0.5
+  axle.position.set(0, axleY, 0)
+  wheelSite.add(axle)
+
+  // 顶部接水木槽（将古水车舀起的黄河水引入岸上）
+  const flume = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.18, 1.95), mats.wood)
+  flume.position.set(0.58, axleY + 1.02, -0.58)
+  flume.rotation.x = 0.12
+  wheelSite.add(flume)
+
+  // 巨型双轮辐木水车转子（直径 2.55m，12 根辐条 + 12 只斜挂木水斗，持续匀速旋转！）
+  const wheelRotor = new THREE.Group()
+  wheelRotor.position.set(0, axleY, 0)
+  const wheelR = 1.28
+  const rimGeo = new THREE.TorusGeometry(wheelR, 0.068, 7, 24)
+  const innerRimGeo = new THREE.TorusGeometry(wheelR * 0.62, 0.042, 6, 20)
+  for (const sx of [-0.18, 0.18]) {
+    const outerRim = new THREE.Mesh(rimGeo, cache.waterwheelWoodMat)
+    outerRim.rotation.y = Math.PI * 0.5
+    outerRim.position.x = sx
+    wheelRotor.add(outerRim)
+    const innerRim = new THREE.Mesh(innerRimGeo, mats.wood)
+    innerRim.rotation.y = Math.PI * 0.5
+    innerRim.position.x = sx
+    wheelRotor.add(innerRim)
+  }
+  const spokeGeo = new THREE.BoxGeometry(0.055, wheelR * 1.96, 0.085)
+  const bucketGeo = new THREE.BoxGeometry(0.38, 0.16, 0.24)
+  for (let i = 0; i < 6; i += 1) {
+    const a = (i / 6) * Math.PI
+    const spoke = new THREE.Mesh(spokeGeo, mats.darkWood)
+    spoke.rotation.x = a
+    wheelRotor.add(spoke)
+  }
+  for (let i = 0; i < 12; i += 1) {
+    const a = (i / 12) * TAU
+    const bucket = new THREE.Mesh(bucketGeo, mats.wood)
+    bucket.position.set(0, Math.cos(a) * wheelR, Math.sin(a) * wheelR)
+    bucket.rotation.x = a + 0.35
+    wheelRotor.add(bucket)
+  }
+  wheelSite.add(wheelRotor)
+  wheelRotors.push({ obj: wheelRotor, axis: 'x', speed: 0.78 })
+  enableShadows(wheelSite, true, true)
+
+  // 3. 挂红灯笼的拱形黄土窑洞（依东北黄土山坡而筑的双孔窑洞）
+  const yaodong = new THREE.Group()
+  yaodong.position.set(1.75, 0.05, -1.25)
+  yaodong.rotation.y = -0.42
+  group.add(yaodong)
+
+  // 黄土崖体与窑顶土丘（深埋地形防悬空）
+  const mound = new THREE.Mesh(
+    createRoundedSolid(2.85, 2.05, 2.35, 0.22, 0.05),
+    cache.loessLightMat,
+  )
+  mound.position.set(0, -0.78, -0.22)
+  yaodong.add(mound)
+
+  const roofCap = new THREE.Mesh(
+    createOrganicBlobGeometry(1.45, 3.8, 0.45, 0.12),
+    cache.loessCliffMat,
+  )
+  roofCap.position.set(0, 1.56, -0.26)
+  roofCap.scale.set(1.15, 0.72, 0.85)
+  yaodong.add(roofCap)
+
+  // 双孔标志性砖砌拱形窑洞门窗
+  const archFrameGeo = new THREE.TorusGeometry(0.46, 0.075, 8, 16, Math.PI)
+  const doorGlowGeo = new THREE.BoxGeometry(0.76, 0.72, 0.08)
+  const archGlowGeo = new THREE.CircleGeometry(0.42, 14, 0, Math.PI)
+  for (const dx of [-0.66, 0.66]) {
+    const recess = new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.86, 0.22), mats.darkWood)
+    recess.position.set(dx, 0.44, 0.78)
+    yaodong.add(recess)
+
+    const archFrame = new THREE.Mesh(archFrameGeo, cache.longmenStoneMat)
+    archFrame.position.set(dx, 0.86, 0.84)
+    yaodong.add(archFrame)
+
+    const lowerWin = new THREE.Mesh(doorGlowGeo, cache.shojiGlowMat)
+    lowerWin.position.set(dx, 0.48, 0.9)
+    yaodong.add(lowerWin)
+
+    const upperArchWin = new THREE.Mesh(archGlowGeo, lanternMat)
+    upperArchWin.position.set(dx, 0.86, 0.905)
+    yaodong.add(upperArchWin)
+
+    // 窑洞拱门旁红辣椒/金玉米丰收挂串点缀
+    const chili = new THREE.Mesh(new THREE.ConeGeometry(0.055, 0.24, 6), cache.vermilionLacquerMat)
+    chili.position.set(dx + 0.5, 0.76, 0.88)
+    chili.rotation.x = Math.PI
+    yaodong.add(chili)
+  }
+
+  // 窑洞檐前 2 盏摇曳陕北大红灯笼
+  for (const lx of [-1.18, 1.18]) {
+    const lPivot = new THREE.Group()
+    lPivot.position.set(lx, 1.38, 0.94)
+    const cord = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.18, 5), cache.goldMat)
+    cord.position.y = -0.09
+    lPivot.add(cord)
+    const globe = new THREE.Mesh(new THREE.SphereGeometry(0.18, 10, 8), cache.vermilionLacquerMat)
+    globe.scale.set(1.05, 1.18, 1.05)
+    globe.position.y = -0.32
+    lPivot.add(globe)
+    const glow = new THREE.Mesh(new THREE.SphereGeometry(0.12, 8, 6), lanternMat)
+    glow.position.y = -0.32
+    lPivot.add(glow)
+    const tassel = new THREE.Mesh(new THREE.ConeGeometry(0.04, 0.18, 6), cache.goldMat)
+    tassel.position.y = -0.58
+    lPivot.add(tassel)
+    yaodong.add(lPivot)
+    lanternSwings.push(lPivot)
+  }
+
+  // 窑洞右侧轻型修缮木架
+  const scaff = buildPartialScaffolding(
+    1.52,
+    0.04,
+    0.15,
+    0.85,
+    1.05,
+    1.62,
+    mats.wood,
+    mats.darkWood,
+    cache,
+  )
+  yaodong.add(scaff.group)
+  cautionLights.push(scaff.beacon)
+  enableShadows(yaodong, true, true)
+
+  // 4. 威武「跃龙门」石牌坊（四柱三间重檐飞角石牌楼）
+  const archway = new THREE.Group()
+  const archX = 1.25
+  const archZ = 1.48
+  const archGy = Math.max(0.24, sampleTerrainHeight(placement.x + archX, placement.z + archZ, islands))
+  archway.position.set(archX, archGy - 0.06, archZ)
+  archway.rotation.y = -0.32
+  outer.add(archway)
+
+  const pillarXs = [-1.18, -0.48, 0.48, 1.18]
+  const pillarHs = [1.82, 2.28, 2.28, 1.82]
+  for (let i = 0; i < 4; i += 1) {
+    const px = pillarXs[i]
+    const ph = pillarHs[i]
+    const drum = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.34, 0.32), cache.longmenStoneMat)
+    drum.position.set(px, 0.17, 0)
+    archway.add(drum)
+    const col = new THREE.Mesh(new THREE.BoxGeometry(0.14, ph, 0.16), cache.longmenStoneMat)
+    col.position.set(px, ph * 0.5 + 0.15, 0)
+    archway.add(col)
+  }
+  // 主次横梁与斗拱檐顶
+  const mainBeam = new THREE.Mesh(new THREE.BoxGeometry(2.58, 0.18, 0.22), cache.longmenStoneMat)
+  mainBeam.position.set(0, 1.86, 0)
+  archway.add(mainBeam)
+
+  const centerRoof = new THREE.Mesh(
+    createCurvedGableRoof(0.68, 1.38, 0.36, 0.14),
+    cache.huangheTileGoldMat,
+  )
+  centerRoof.rotation.y = Math.PI * 0.5
+  centerRoof.position.set(0, 2.48, 0)
+  archway.add(centerRoof)
+
+  for (const sx of [-0.88, 0.88]) {
+    const sideRoof = new THREE.Mesh(
+      createCurvedGableRoof(0.54, 0.82, 0.26, 0.1),
+      cache.huangheTileGoldMat,
+    )
+    sideRoof.rotation.y = Math.PI * 0.5
+    sideRoof.position.set(sx, 2.02, 0)
+    archway.add(sideRoof)
+  }
+
+  // 牌坊正中「跃龙门」金字匾额
+  const longmenPlaque = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.34, 0.12), cache.longmenPlaqueMat)
+  longmenPlaque.position.set(0, 2.18, 0.04)
+  archway.add(longmenPlaque)
+  enableShadows(archway, true, true)
+
+  // 5. 岸边漂浮非遗「羊皮筏子」（12 只鼓胀羊皮气囊 + 井字木排框架 + 撑篙木桨，随黄河波浪轻晃）
+  const raft = new THREE.Group()
+  raft.position.set(2.55, 0.08, 3.68)
+  raft.rotation.y = -0.58
+
+  // 3 排 × 4 只充气羊皮浑脱气囊
+  for (let row = 0; row < 3; row += 1) {
+    for (let col = 0; col < 4; col += 1) {
+      const bladder = new THREE.Mesh(cache.sheepskinBladderGeo, cache.sheepskinMat)
+      bladder.rotation.x = Math.PI * 0.5
+      bladder.position.set((col - 1.5) * 0.32, 0.04, (row - 1) * 0.58)
+      raft.add(bladder)
+    }
+  }
+  // 顶部井字绑扎杨木杆框架
+  const longPoleGeo = new THREE.CylinderGeometry(0.03, 0.032, 1.88, 6)
+  for (const rx of [-0.46, 0, 0.46]) {
+    const pole = new THREE.Mesh(longPoleGeo, mats.wood)
+    pole.rotation.x = Math.PI * 0.5
+    pole.position.set(rx, 0.19, 0)
+    raft.add(pole)
+  }
+  const crossPoleGeo = new THREE.CylinderGeometry(0.028, 0.03, 1.24, 6)
+  for (const rz of [-0.66, 0, 0.66]) {
+    const pole = new THREE.Mesh(crossPoleGeo, mats.darkWood)
+    pole.rotation.z = Math.PI * 0.5
+    pole.position.set(0, 0.23, rz)
+    raft.add(pole)
+  }
+  // 筏边长柄木桨
+  const paddle = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.03, 1.68, 6), mats.wood)
+  paddle.position.set(0.42, 0.36, -0.78)
+  paddle.rotation.set(1.12, 0.16, -0.22)
+  raft.add(paddle)
+  enableShadows(raft, true, true)
+  outer.add(raft)
+  bobbingProps.push({
+    obj: raft,
+    baseY: 0.08,
+    baseRotX: 0,
+    baseRotZ: 0,
+    bobAmp: 0.072,
+    tiltAmp: 0.062,
+    speed: 1.72,
+    phase: 0.65,
+  })
+
+  // 6. 黄土高原耐旱枣树 / 河岸旱柳（3 棵，严禁椰子树！）
+  const treeSpots: Array<[number, number, number]> = [
+    [2.88, -0.55, 0.96],
+    [-2.95, -1.65, 1.02],
+    [0.12, -2.52, 0.9],
+  ]
+  const lTrunkGeo = new THREE.CylinderGeometry(0.09, 0.15, 1.48, 7)
+  const lCanopyGeo = createOrganicBlobGeometry(0.72, 6.1, 0.64, 0.2)
+  for (let i = 0; i < treeSpots.length; i += 1) {
+    const [tx, tz, sc] = treeSpots[i]
+    const gy = sampleTerrainHeight(placement.x + tx, placement.z + tz, islands)
+    if (gy < 0.08) continue
+    const tree = new THREE.Group()
+    tree.position.set(tx, gy - 0.08, tz)
+    tree.scale.setScalar(sc)
+    const trunk = new THREE.Mesh(lTrunkGeo, mats.darkWood)
+    trunk.position.y = 0.72
+    trunk.rotation.z = (i % 2 === 0 ? 1 : -1) * 0.14
+    tree.add(trunk)
+    const crown = new THREE.Mesh(lCanopyGeo, cache.loessFoliageMat)
+    crown.position.set(0, 1.56, 0)
+    tree.add(crown)
+    enableShadows(tree, true, true)
+    outer.add(tree)
+    swayNodes.push({
+      obj: crown,
+      baseRotX: 0,
+      baseRotY: i * 0.9,
+      baseRotZ: 0,
+      ampX: 0.035,
+      ampY: 0,
+      ampZ: 0.045,
+      speed: 1.5 + i * 0.2,
+      phase: i * 1.2,
+    })
+  }
+
+  // 7. 施工小道具 + 2 只扎陕北白羊肚手巾（'shaanbei'）的施工小 Biu 工匠
   attachRegionalConstructionCrew({
     outer,
     placement,
     islands,
     mats,
     cache,
-    easelPos: [-1.75, 1.75, 0.52],
+    easelPos: [-0.28, 1.88, 0.42],
     cones: [
-      [-0.42, 2.48],
-      [0.82, 2.38],
-      [2.25, 1.45],
+      [-1.12, 2.38],
+      [0.32, 2.52],
+      [2.45, 0.82],
     ],
-    lumberPos: [2.15, 0.72, -0.35],
-    barricadePos: [1.45, 2.25, -0.38],
+    lumberPos: [2.42, 0.25, -0.45],
+    barricadePos: [-0.55, 2.48, 0.28],
     builders: [
       {
-        color: '#2dd4bf',
-        hat: 'bamboo',
-        x: 0.78,
-        z: 1.32,
-        rotY: -2.55,
+        color: '#f59e0b',
+        hat: 'shaanbei',
+        x: 0.42,
+        z: 1.02,
+        rotY: -2.15,
         mode: 'builder',
         withHammer: true,
         scale: 0.96,
-        phase: 0.2,
+        phase: 0.25,
       },
       {
-        color: '#f59e0b',
-        hat: 'bamboo',
-        x: -0.95,
-        z: 1.55,
-        rotY: 2.35,
-        mode: 'builder',
-        withHammer: true,
-        scale: 0.9,
-        phase: 1.9,
+        color: '#ef4444',
+        hat: 'shaanbei',
+        x: -1.15,
+        z: 1.65,
+        rotY: 1.85,
+        mode: 'bounce',
+        withHammer: false,
+        scale: 0.92,
+        phase: 1.75,
       },
     ],
     blobs,
@@ -3620,14 +5624,13 @@ function buildQiandaohuDiorama(
     cautionLights,
   })
 
-  const pointLight = new THREE.PointLight('#ff9a62', 0.9, 10, 1.8)
-  pointLight.position.set(-0.2, baseY + 2.1, 0.65)
+  const pointLight = new THREE.PointLight('#ffbb66', 1.15, 13, 1.6)
+  pointLight.position.set(0.4, baseY + 2.4, 0.6)
   outer.add(pointLight)
-  enableShadows(pav, true, true)
 
   return {
     group: outer,
-    peakOffset: 4.95,
+    peakOffset: 4.35,
     dockTip: computeSouthernDockTip(placement, islands),
     blobs,
     sparkMotes,
@@ -3636,12 +5639,14 @@ function buildQiandaohuDiorama(
     lanternSwings,
     swayNodes,
     bobbingProps,
+    waterfallStrips,
+    wheelRotors,
     pointLight,
   }
 }
 
-/** 🇯🇵 4b. 濑户内海 · 樱花渔港（'setouchi'） */
-function buildSetouchiDiorama(
+/** 💎 4e. 新疆 · 赛里木湖钓场（'sailimu'）：洁白彩纹哈萨克毡房 + 环湖灯塔与 S 弯木栈道 + 覆雪天山云杉 + 金黄高原野花丛与雪峰岩块 + 晶莹蓝冰微光点 */
+function buildSailimuDiorama(
   placement: IslandPlacement,
   islands: readonly IslandPlacement[],
   mats: AtollMaterialLibrary,
@@ -3656,1475 +5661,417 @@ function buildSetouchiDiorama(
 
   const blobs: TownBlobActor[] = []
   const sparkMotes: SparkMote[] = []
+  const steamPuffs: SteamPuff[] = []
   const cautionLights: THREE.Mesh[] = []
-  const lanternSwings: THREE.Object3D[] = []
   const swayNodes: SwayNode[] = []
-  const fallingParticles: FallingParticle[] = []
+  const twinkleNodes: TwinkleNode[] = []
 
-  // 濑户内海花岗岩礁石（替代热带珊瑚）
-  outer.add(buildRegionalShoreRocks(placement, islands, cache.graniteStoneMat, cache, 14, 0.96))
+  // 高原冰川青灰岸石（严禁热带椰子树与珊瑚）
+  outer.add(buildRegionalShoreRocks(placement, islands, cache.alpineRockMat, cache, 14, 0.96))
 
-  // 1. 标志性朱红「海上大鸟居」（矗立于岛屿右前方浅海之中！）
-  const torii = new THREE.Group()
-  torii.position.set(2.35, 0.0, 5.15)
-  torii.rotation.y = -0.34
-  outer.add(torii)
+  // 1. 洁白带红蓝彩纹围带的哈萨克毡房（圆顶 + 烟囱 + 红蓝彩纹织带 + 雕花木门 + 袅袅炊烟）
+  const yurt = new THREE.Group()
+  yurt.position.set(-0.78, 0.04, -0.48)
+  yurt.rotation.y = 0.24
+  group.add(yurt)
 
-  const pillarSpan = 2.1
-  const toriiH = 3.25
-  for (const dir of [-1, 1]) {
-    // 水线黑色石座（根卷）
-    const baseStone = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.3, 0.72, 10), cache.toriiDarkMat)
-    baseStone.position.set(dir * (pillarSpan * 0.5), 0.14, 0)
-    torii.add(baseStone)
-    // 主朱红立柱
-    const mainPillar = new THREE.Mesh(new THREE.CylinderGeometry(0.155, 0.185, toriiH, 12), cache.toriiRedMat)
-    mainPillar.position.set(dir * (pillarSpan * 0.5), toriiH * 0.5 + 0.1, 0)
-    mainPillar.rotation.z = -dir * 0.03
-    torii.add(mainPillar)
-    // 严岛神社风格前后四脚稚儿柱支撑
-    for (const fz of [-0.46, 0.46]) {
-      const subP = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.11, 1.85, 8), cache.toriiRedMat)
-      subP.position.set(dir * (pillarSpan * 0.5), 0.86, fz)
-      torii.add(subP)
-      const tie = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.12, 0.98), cache.toriiRedMat)
-      tie.position.set(dir * (pillarSpan * 0.5), 1.68, 0)
-      torii.add(tie)
-    }
-  }
-  // 下层贯木（Nuki）
-  const nuki = new THREE.Mesh(createRoundedSolid(3.05, 0.16, 0.24, 0.03, 0.01), cache.toriiRedMat)
-  nuki.position.set(0, 2.55, 0)
-  torii.add(nuki)
-  // 顶层反翘笠木（Kasagi）+ 乌黑瓦顶（Shimaki）
-  const kasagi = new THREE.Mesh(createRoundedSolid(3.55, 0.32, 0.24, 0.04, 0.015), cache.toriiRedMat)
-  kasagi.position.set(0, 3.24, 0)
-  torii.add(kasagi)
-  const shimaki = new THREE.Mesh(createRoundedSolid(3.72, 0.38, 0.14, 0.04, 0.01), cache.toriiDarkMat)
-  shimaki.position.set(0, 3.46, 0)
-  torii.add(shimaki)
-  // 笠木左右优雅上翘翼尖
-  for (const dir of [-1, 1]) {
-    const tip = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.18, 0.34), cache.toriiDarkMat)
-    tip.position.set(dir * 1.96, 3.6, 0)
-    tip.rotation.z = dir * 0.38
-    torii.add(tip)
-  }
-  // 中央黑底金字额束牌匾（Gakuzuka）
-  const plaque = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.56, 0.18), cache.toriiDarkMat)
-  plaque.position.set(0, 2.95, 0.04)
-  torii.add(plaque)
-  const plaqueGold = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.34, 0.2), cache.goldMat)
-  plaqueGold.position.set(0, 2.95, 0.05)
-  torii.add(plaqueGold)
-  enableShadows(torii, true, true)
+  // 圆石垫基（深埋入地形防悬空）
+  const yurtBase = new THREE.Mesh(
+    new THREE.CylinderGeometry(1.62, 1.76, 1.15, 22),
+    cache.alpineRockMat,
+  )
+  yurtBase.position.y = -0.52
+  yurt.add(yurtBase)
 
-  // 2. 传统日式町家渔港木屋（深瓦入母屋顶 + 暖光障子格窗 + 摇曳红白提灯）
-  const machiya = new THREE.Group()
-  machiya.position.set(-0.35, 0, -0.58)
-  group.add(machiya)
+  // 洁白毛毡圆柱壁
+  const yurtWall = new THREE.Mesh(
+    new THREE.CylinderGeometry(1.46, 1.5, 1.12, 22),
+    cache.yurtWhiteMat,
+  )
+  yurtWall.position.y = 0.58
+  yurt.add(yurtWall)
 
-  const mBase = new THREE.Mesh(createRoundedSolid(3.25, 2.55, 1.24, 0.12, 0.025), cache.graniteStoneMat)
-  mBase.position.set(0, -1.0, 0)
-  machiya.add(mBase)
+  // 标志性哈萨克红蓝金几何彩纹围带（程序化 Canvas 织带贴图！）
+  const yurtBand = new THREE.Mesh(
+    new THREE.CylinderGeometry(1.515, 1.525, 0.36, 24, 1, true),
+    cache.kazakhBandMat,
+  )
+  yurtBand.position.y = 0.72
+  yurt.add(yurtBand)
 
-  // 一楼深色烤杉木壁板 + 障子暖光拉门
-  const body = new THREE.Mesh(createRoundedSolid(2.92, 2.24, 1.62, 0.06, 0.02), cache.huiPlasterMat)
-  body.position.set(0, 0.22, 0)
-  machiya.add(body)
+  // 顶部蓝红滚边环
+  const eaveTrim = new THREE.Mesh(new THREE.TorusGeometry(1.48, 0.055, 8, 24), cache.sailimuBlueMat)
+  eaveTrim.rotation.x = Math.PI * 0.5
+  eaveTrim.position.y = 1.12
+  yurt.add(eaveTrim)
 
-  // 木格子墙裙与立柱
-  for (const sx of [-1.42, 0, 1.42]) {
-    const col = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.66, 0.14), mats.darkWood)
-    col.position.set(sx, 1.05, 1.1)
-    machiya.add(col)
-  }
-  const shojiWinL = new THREE.Mesh(new THREE.PlaneGeometry(1.06, 1.12), cache.shojiGlowMat)
-  shojiWinL.position.set(-0.7, 1.02, 1.14)
-  machiya.add(shojiWinL)
-  const shojiWinR = new THREE.Mesh(new THREE.PlaneGeometry(1.06, 1.12), cache.shojiGlowMat)
-  shojiWinR.position.set(0.7, 1.02, 1.14)
-  machiya.add(shojiWinR)
+  // 饱满白色毛毡圆穹顶
+  const yurtDome = new THREE.Mesh(
+    new THREE.SphereGeometry(1.48, 22, 14, 0, TAU, 0, Math.PI * 0.48),
+    cache.yurtWhiteMat,
+  )
+  yurtDome.scale.set(1, 0.68, 1)
+  yurtDome.position.y = 1.1
+  yurt.add(yurtDome)
 
-  // 日式暖帘（Noren）挂在门口上方
-  for (let n = 0; n < 3; n += 1) {
-    const flap = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.42, 0.04), cache.guildStripeBlueMat)
-    flap.position.set(0.36 + n * 0.35, 1.48, 1.22)
-    machiya.add(flap)
-  }
+  // 穹顶天窗木轮（恰木拉克）+ 红彩饰环
+  const crownRing = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.06, 8, 18), cache.vermilionLacquerMat)
+  crownRing.rotation.x = Math.PI * 0.5
+  crownRing.position.y = 2.02
+  yurt.add(crownRing)
 
-  // 优雅曲面深色本瓦屋顶（Irimoya 屋檐）
-  const roof = new THREE.Mesh(createCurvedGableRoof(3.15, 2.55, 1.26, 0.42), cache.toriiDarkMat)
-  roof.position.set(0, 1.88, 0)
-  machiya.add(roof)
-  // 白色屋脊端头鬼瓦
-  const ridge = new THREE.Mesh(createRoundedSolid(0.24, 3.05, 0.2, 0.04, 0.01), cache.huiPlasterMat)
-  ridge.position.set(0, 3.12, 0)
-  machiya.add(ridge)
+  const crownCap = new THREE.Mesh(new THREE.ConeGeometry(0.46, 0.24, 14), cache.sailimuBlueMat)
+  crownCap.position.y = 2.16
+  yurt.add(crownCap)
 
-  // 檐下 2 盏红白和风提灯（Chochin）
-  for (const lx of [-1.22, 1.22]) {
-    const swing = new THREE.Group()
-    swing.position.set(lx, 1.82, 1.38)
-    const capT = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.06, 8), cache.toriiDarkMat)
-    capT.position.y = -0.14
-    swing.add(capT)
-    const bodyL = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.15, 0.34, 10), lanternMat)
-    bodyL.position.y = -0.34
-    swing.add(bodyL)
-    const redBand = new THREE.Mesh(new THREE.CylinderGeometry(0.156, 0.156, 0.1, 10), cache.toriiRedMat)
-    redBand.position.y = -0.34
-    swing.add(redBand)
-    const capB = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.06, 8), cache.toriiDarkMat)
-    capB.position.y = -0.52
-    swing.add(capB)
-    machiya.add(swing)
-    lanternSwings.push(swing)
+  // 毡房铁皮暖炉烟囱（带防雨小帽 + 柔和炊烟）
+  const chimney = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.065, 0.072, 0.78, 8),
+    cache.alpineRockMat,
+  )
+  chimney.position.set(0.46, 2.18, -0.22)
+  yurt.add(chimney)
+  const chimneyHat = new THREE.Mesh(new THREE.ConeGeometry(0.13, 0.09, 8), cache.alpineRockMat)
+  chimneyHat.position.set(0.46, 2.62, -0.22)
+  yurt.add(chimneyHat)
+
+  // 毡房雕花朱红木门框 + 温暖室内透光 + 门口彩毯
+  const doorFrame = new THREE.Mesh(createRoundedSolid(0.76, 0.22, 1.02, 0.05, 0.015), cache.vermilionLacquerMat)
+  doorFrame.position.set(0, 0.06, 1.44)
+  yurt.add(doorFrame)
+  const doorGlow = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.84, 0.08), lanternMat)
+  doorGlow.position.set(0, 0.52, 1.54)
+  yurt.add(doorGlow)
+  const welcomeRug = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.04, 0.62), cache.kazakhBandMat)
+  welcomeRug.position.set(0, 0.07, 1.88)
+  yurt.add(welcomeRug)
+  enableShadows(yurt, true, true)
+
+  // 毡房烟囱缓缓升腾的 4 团白色炊烟
+  for (let i = 0; i < 4; i += 1) {
+    const puff = new THREE.Mesh(cache.steamSphere, cache.steamMat)
+    puff.castShadow = false
+    outer.add(puff)
+    steamPuffs.push({
+      mesh: puff,
+      baseX: -0.32,
+      baseY: baseY + 2.68,
+      baseZ: -0.68,
+      phase: i / 4,
+      driftX: 0.45,
+      driftZ: -0.18,
+    })
   }
 
-  // 町家左前侧轻木脚手架（筹备感）
-  const woodScaff = buildPartialScaffolding(
-    -1.66,
-    0.22,
-    0.42,
-    1.15,
-    1.45,
-    2.15,
-    mats.darkWood,
+  // 2. 赛里木湖环湖灯塔（蓝白圣湖灯塔 + 旋转金色灯束）与 S 弯木栈道
+  const lhX = 2.48
+  const lhZ = 0.92
+  const lhGy = Math.max(0.24, sampleTerrainHeight(placement.x + lhX, placement.z + lhZ, islands))
+  const lighthouse = new THREE.Group()
+  lighthouse.position.set(lhX, lhGy - 0.12, lhZ)
+  outer.add(lighthouse)
+
+  const lhPlinth = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.78, 0.92, 0.95, 10),
+    cache.alpineRockMat,
+  )
+  lhPlinth.position.y = 0.25
+  lighthouse.add(lhPlinth)
+
+  const lhBody = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.46, 0.66, 2.75, 14),
+    cache.yurtWhiteMat,
+  )
+  lhBody.position.y = 2.02
+  lighthouse.add(lhBody)
+
+  // 赛里木蓝宝石环带装饰
+  for (const by of [1.45, 2.45]) {
+    const ring = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.56 - (by - 1.45) * 0.08, 0.58 - (by - 1.45) * 0.08, 0.26, 14),
+      cache.sailimuBlueMat,
+    )
+    ring.position.y = by
+    lighthouse.add(ring)
+  }
+
+  // 观景廊台 + 暖光灯笼室 + 蓝顶穹帽
+  const gallery = new THREE.Mesh(new THREE.CylinderGeometry(0.68, 0.56, 0.16, 14), cache.sailimuBlueMat)
+  gallery.position.y = 3.42
+  lighthouse.add(gallery)
+
+  const lampChamber = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.4, 0.52, 12), lanternMat)
+  lampChamber.position.y = 3.76
+  lighthouse.add(lampChamber)
+
+  const lhCap = new THREE.Mesh(new THREE.ConeGeometry(0.52, 0.44, 12), cache.sailimuBlueMat)
+  lhCap.position.y = 4.24
+  lighthouse.add(lhCap)
+
+  // 旋转灯塔光束
+  const beaconRotor = new THREE.Group()
+  beaconRotor.position.y = 3.76
+  const beamGeo = new THREE.ConeGeometry(0.62, 3.6, 12, 1, true)
+  beamGeo.rotateX(Math.PI * 0.5)
+  beamGeo.translate(0, 0, 1.8)
+  const beamA = new THREE.Mesh(beamGeo, cache.lighthouseBeamMat)
+  beamA.castShadow = false
+  beaconRotor.add(beamA)
+  const beamB = new THREE.Mesh(beamGeo, cache.lighthouseBeamMat)
+  beamB.rotation.y = Math.PI
+  beamB.castShadow = false
+  beaconRotor.add(beamB)
+  lighthouse.add(beaconRotor)
+
+  // 灯塔旁轻型木质修缮架
+  const scaff = buildPartialScaffolding(
+    -0.68,
+    0.52,
+    -0.38,
+    0.82,
+    0.92,
+    1.88,
     mats.wood,
+    mats.darkWood,
     cache,
   )
-  machiya.add(woodScaff.group)
-  cautionLights.push(woodScaff.beacon)
-  enableShadows(machiya, true, true)
+  lighthouse.add(scaff.group)
+  cautionLights.push(scaff.beacon)
+  enableShadows(lighthouse, true, true)
+  beamA.castShadow = false
+  beamB.castShadow = false
 
-  // 3. 3 棵盛开粉色樱花树（苍劲深棕树干 + 层叠蓬松粉白樱花冠 — 零椰子树！）
-  const sakuraSpecs: Array<{ x: number; z: number; scale: number; rotY: number }> = [
-    { x: -2.95, z: -1.45, scale: 1.15, rotY: 0.4 },
-    { x: 2.75, z: -1.65, scale: 1.05, rotY: 2.1 },
-    { x: -3.15, z: 1.15, scale: 0.92, rotY: -0.9 },
-  ]
-  const blossomMats = [cache.sakuraPinkLightMat, cache.sakuraPinkDeepMat, cache.sakuraWhiteMat]
-  for (let i = 0; i < sakuraSpecs.length; i += 1) {
-    const sp = sakuraSpecs[i]
-    const gy = Math.max(0.18, sampleTerrainHeight(placement.x + sp.x, placement.z + sp.z, islands))
-    const tree = new THREE.Group()
-    tree.position.set(sp.x, gy - 0.1, sp.z)
-    tree.rotation.y = sp.rotY
-    tree.scale.setScalar(sp.scale)
+  // 网红 S 弯木栈道（优美 S 曲线从毡房坡地盘旋延伸至湖畔与灯塔！）
+  const sCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-0.35, baseY + 0.14, 1.18),
+    new THREE.Vector3(-1.38, baseY - 0.18, 2.02),
+    new THREE.Vector3(0.18, 0.42, 2.75),
+    new THREE.Vector3(1.65, 0.34, 2.42),
+    new THREE.Vector3(2.32, 0.38, 1.72),
+  ])
+  const sPlankGeo = createRoundedSolid(0.82, 0.22, 0.075, 0.02, 0.01)
+  const sPostGeo = new THREE.CylinderGeometry(0.032, 0.038, 0.48, 6)
+  const sWalkway = new THREE.Group()
+  const sCount = 20
+  for (let i = 0; i < sCount; i += 1) {
+    const t = i / (sCount - 1)
+    const pt = sCurve.getPointAt(t)
+    const tan = sCurve.getTangentAt(t)
+    const yaw = Math.atan2(tan.x, tan.z)
+    const plank = new THREE.Mesh(sPlankGeo, i % 2 === 0 ? mats.wood : mats.darkWood)
+    plank.position.copy(pt)
+    plank.rotation.y = yaw
+    sWalkway.add(plank)
 
-    const trunkCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(0, -0.25, 0),
-      new THREE.Vector3(-0.14, 0.85, 0.08),
-      new THREE.Vector3(0.18, 1.72, 0.22),
-      new THREE.Vector3(0.32, 2.38, 0.28),
-    ])
-    tree.add(new THREE.Mesh(createTaperedTubeGeometry(trunkCurve, 9, 7, 0.24, 0.1, 0.03, 5), cache.sakuraBarkMat))
-    const branchCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(0.08, 1.35, 0.14),
-      new THREE.Vector3(-0.55, 1.85, -0.22),
-      new THREE.Vector3(-0.92, 2.18, -0.35),
-    ])
-    tree.add(new THREE.Mesh(createTaperedTubeGeometry(branchCurve, 6, 6, 0.11, 0.05, 0, 1), cache.sakuraBarkMat))
-
-    const crown = new THREE.Group()
-    crown.position.set(0.15, 2.48, 0.18)
-    const puffSpecs: Array<[number, number, number, number, number]> = [
-      [0.12, 0.22, 0.08, 0.92, 0],
-      [-0.78, -0.1, -0.26, 0.78, 1],
-      [0.72, -0.05, 0.32, 0.74, 2],
-      [-0.22, 0.42, 0.48, 0.68, 0],
-      [0.34, 0.06, -0.58, 0.66, 1],
-    ]
-    for (const [px, py, pz, r, mIdx] of puffSpecs) {
-      const puff = new THREE.Mesh(
-        createOrganicBlobGeometry(r, px * 3 + i * 2, 0.72, 0.16),
-        blossomMats[mIdx],
-      )
-      puff.position.set(px, py, pz)
-      crown.add(puff)
+    if (i % 4 === 0) {
+      const nx = Math.cos(yaw) * 0.36
+      const nz = -Math.sin(yaw) * 0.36
+      for (const side of [-1, 1]) {
+        const post = new THREE.Mesh(sPostGeo, mats.darkWood)
+        post.position.set(pt.x + nx * side, pt.y + 0.24, pt.z + nz * side)
+        sWalkway.add(post)
+      }
+      const stilt = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.055, 0.85, 5), mats.darkWood)
+      stilt.position.set(pt.x, pt.y - 0.42, pt.z)
+      sWalkway.add(stilt)
     }
-    tree.add(crown)
-    enableShadows(tree, true, true)
-    outer.add(tree)
-    swayNodes.push({
-      obj: crown,
-      baseRotX: 0,
-      baseRotY: 0,
-      baseRotZ: 0,
-      ampX: 0.035,
-      ampY: 0.02,
-      ampZ: 0.045,
-      speed: 1.35 + i * 0.22,
-      phase: i * 1.4,
-    })
   }
+  enableShadows(sWalkway, true, true)
+  outer.add(sWalkway)
 
-  // 4. 传统日式石灯笼（Toro）
-  const toro = new THREE.Group()
-  const toroY = Math.max(0.16, sampleTerrainHeight(placement.x - 2.38, placement.z + 2.12, islands))
-  toro.position.set(-2.38, toroY - 0.04, 2.12)
-  toro.add(new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.34, 0.22, 6), cache.graniteStoneMat))
-  const tShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.16, 0.68, 6), cache.graniteStoneMat)
-  tShaft.position.y = 0.44
-  toro.add(tShaft)
-  const tFirebox = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.34, 0.32), lanternMat)
-  tFirebox.position.y = 0.94
-  toro.add(tFirebox)
-  const tCap = new THREE.Mesh(new THREE.ConeGeometry(0.46, 0.34, 6), cache.graniteStoneMat)
-  tCap.position.y = 1.28
-  toro.add(tCap)
-  enableShadows(toro, true, true)
-  outer.add(toro)
-
-  // 5. 高耸竹竿 + 2 条随海风飘扬的彩色鲤鱼旗（Koinobori）
-  const koinoBaseY = Math.max(0.2, sampleTerrainHeight(placement.x + 2.35, placement.z - 0.15, islands))
-  const koinoPoleGroup = new THREE.Group()
-  koinoPoleGroup.position.set(2.35, koinoBaseY - 0.06, -0.15)
-  const kPole = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.08, 4.45, 8), cache.bambooCulmMat)
-  kPole.position.y = 2.22
-  koinoPoleGroup.add(kPole)
-  // 金色旋转矢车风轮（Yaguruma）
-  const yaguruma = new THREE.Mesh(new THREE.TorusGeometry(0.2, 0.032, 6, 12), cache.goldMat)
-  yaguruma.position.y = 4.42
-  koinoPoleGroup.add(yaguruma)
-
-  const koinoSpecs: Array<{ y: number; len: number; r: number; mat: THREE.Material; phase: number }> = [
-    { y: 3.92, len: 1.38, r: 0.21, mat: cache.koinoRedMat, phase: 0.2 },
-    { y: 3.16, len: 1.08, r: 0.17, mat: cache.koinoBlueMat, phase: 1.7 },
+  // 3. 远处天山雪峰岩块（北侧矗立 3 座棱角雪顶冰峰）
+  const peakConfigs: Array<[number, number, number, number]> = [
+    [-2.15, -2.55, 1.38, 2.85],
+    [0.15, -2.85, 1.62, 3.45],
+    [2.12, -2.35, 1.24, 2.55],
   ]
-  for (const ks of koinoSpecs) {
-    const carpPivot = new THREE.Group()
-    carpPivot.position.set(0.08, ks.y, 0)
-    const body = new THREE.Mesh(new THREE.ConeGeometry(ks.r, ks.len, 10), ks.mat)
-    body.rotation.z = -Math.PI * 0.5
-    body.position.x = ks.len * 0.5
-    carpPivot.add(body)
-    // 白色鱼头环与大眼睛
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(ks.r * 0.92, 0.024, 6, 12), cache.aegeanWhiteMat)
-    ring.rotation.y = Math.PI * 0.5
-    ring.position.x = 0.06
-    carpPivot.add(ring)
-    for (const ez of [-ks.r * 0.72, ks.r * 0.72]) {
-      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.052, 7, 6), cache.aegeanWhiteMat)
-      eye.position.set(0.24, 0.04, ez)
-      carpPivot.add(eye)
-    }
-    // 分叉燕尾鳍
-    const tail = new THREE.Mesh(new THREE.ConeGeometry(ks.r * 0.85, 0.34, 4), ks.mat)
-    tail.rotation.z = Math.PI * 0.5
-    tail.position.x = ks.len + 0.12
-    carpPivot.add(tail)
-    koinoPoleGroup.add(carpPivot)
-    swayNodes.push({
-      obj: carpPivot,
-      baseRotX: 0,
-      baseRotY: 0.35,
-      baseRotZ: -0.08,
-      ampX: 0.06,
-      ampY: 0.26,
-      ampZ: 0.12,
-      speed: 3.4,
-      phase: ks.phase,
-    })
-  }
-  enableShadows(koinoPoleGroup, true, true)
-  outer.add(koinoPoleGroup)
+  for (let i = 0; i < peakConfigs.length; i += 1) {
+    const [px, pz, rad, h] = peakConfigs[i]
+    const gy = Math.max(0.16, sampleTerrainHeight(placement.x + px, placement.z + pz, islands))
+    const peakGroup = new THREE.Group()
+    peakGroup.position.set(px, gy - 0.35, pz)
+    peakGroup.rotation.y = i * 1.15
 
-  // 6. 渔港木栈桥（左前方伸入海湾）
-  const jetty = buildSouthernJetty(placement, islands, mats, placement.radius * 0.44, 2.5, 1.38)
-  jetty.group.position.x = -1.25
-  outer.add(jetty.group)
+    const crag = new THREE.Mesh(new THREE.ConeGeometry(rad, h, 6), cache.alpineRockMat)
+    crag.position.y = h * 0.5
+    peakGroup.add(crag)
 
-  // 7. 20 片随海风缓缓飘落旋转的 3D 粉色樱花花瓣粒子
-  for (let i = 0; i < 20; i += 1) {
-    const petal = new THREE.Mesh(cache.petalGeo, cache.sakuraPetalMat)
-    const ang = hashUnit(`${placement.id}:skpA:${i}`, 61) * TAU
-    const dist = 0.6 + hashUnit(`${placement.id}:skpR:${i}`, 67) * 3.8
-    const bx = Math.cos(ang) * dist
-    const bz = Math.sin(ang) * dist
-    petal.position.set(bx, 2.2, bz)
-    outer.add(petal)
-    fallingParticles.push({
-      mesh: petal,
-      baseX: bx,
-      baseZ: bz,
-      minY: 0.35,
-      maxY: 4.85,
-      speed: 0.14 + hashUnit(`${placement.id}:skpS:${i}`, 71) * 0.09,
-      swirlRadius: 0.42 + hashUnit(`${placement.id}:skpW:${i}`, 73) * 0.45,
-      swirlSpeed: 1.4 + (i % 4) * 0.35,
-      tumbleSpeed: 2.6 + (i % 3) * 0.9,
-      phase: i / 20,
-    })
-  }
-
-  // 8. 筹备施工道具 + 2 只戴和风红白头巾（'hachimaki'）的樱花港施工小 Biu
-  attachRegionalConstructionCrew({
-    outer,
-    placement,
-    islands,
-    mats,
-    cache,
-    easelPos: [1.85, 1.55, -0.58],
-    cones: [
-      [-1.78, 2.15],
-      [0.48, 2.48],
-      [1.45, 2.32],
-    ],
-    lumberPos: [2.25, 0.95, 0.35],
-    barricadePos: [0.95, 2.22, -0.25],
-    builders: [
-      {
-        color: '#fb7185',
-        hat: 'hachimaki',
-        x: -1.12,
-        z: 1.38,
-        rotY: 2.6,
-        mode: 'builder',
-        withHammer: true,
-        scale: 0.95,
-        phase: 0.3,
-      },
-      {
-        color: '#38bdf8',
-        hat: 'hachimaki',
-        x: 0.68,
-        z: 1.48,
-        rotY: -2.4,
-        mode: 'builder',
-        withHammer: true,
-        scale: 0.9,
-        phase: 1.75,
-      },
-    ],
-    blobs,
-    sparkMotes,
-    cautionLights,
-  })
-
-  const pointLight = new THREE.PointLight('#ffb884', 0.95, 11, 1.7)
-  pointLight.position.set(-0.35, baseY + 1.9, 1.15)
-  outer.add(pointLight)
-
-  return {
-    group: outer,
-    peakOffset: 4.75,
-    dockTip: jetty.dockTip.clone().setX(placement.x - 1.25),
-    blobs,
-    sparkMotes,
-    cautionLights,
-    lanternSwings,
-    swayNodes,
-    fallingParticles,
-    pointLight,
-  }
-}
-
-/** 🇳🇴 4c. 罗弗敦 · 极光峡湾（'lofoten'） */
-function buildLofotenDiorama(
-  placement: IslandPlacement,
-  islands: readonly IslandPlacement[],
-  mats: AtollMaterialLibrary,
-  cache: SharedLandmarkCache,
-  lanternMat: THREE.MeshStandardMaterial,
-  baseY: number,
-): DistrictBuildResult {
-  const outer = new THREE.Group()
-  const group = new THREE.Group()
-  group.position.y = baseY
-  outer.add(group)
-
-  const blobs: TownBlobActor[] = []
-  const sparkMotes: SparkMote[] = []
-  const cautionLights: THREE.Mesh[] = []
-  const swayNodes: SwayNode[] = []
-  const bobbingProps: BobbingProp[] = []
-  const fallingParticles: FallingParticle[] = []
-
-  // 北极深灰花岗岩海岸礁石（绝无热带珊瑚！）
-  outer.add(buildRegionalShoreRocks(placement, islands, cache.fjordCragMat, cache, 14, 1.08))
-
-  // 1. 巍峨覆雪暗黑花岗岩峡湾绝壁峰岩（环抱岛屿北侧背景）
-  const cragSpecs: Array<{ x: number; z: number; r: number; h: number; rotY: number }> = [
-    { x: -2.4, z: -2.55, r: 1.55, h: 4.35, rotY: 0.4 },
-    { x: 0.25, z: -3.05, r: 1.85, h: 5.25, rotY: 1.1 },
-    { x: 2.65, z: -2.35, r: 1.48, h: 3.95, rotY: 2.2 },
-    { x: -3.65, z: -1.15, r: 1.18, h: 2.85, rotY: 0.9 },
-  ]
-  for (const cs of cragSpecs) {
-    const crag = new THREE.Group()
-    crag.position.set(cs.x, 0.35, cs.z)
-    crag.rotation.y = cs.rotY
-    const rock = new THREE.Mesh(new THREE.ConeGeometry(cs.r, cs.h, 6), cache.fjordCragMat)
-    rock.position.y = cs.h * 0.45
-    crag.add(rock)
-    // 尖峰覆雪帽
+    // 峰顶洁白万年积雪冠
     const snowCap = new THREE.Mesh(
-      new THREE.ConeGeometry(cs.r * 0.52, cs.h * 0.46, 6),
+      new THREE.ConeGeometry(rad * 0.54, h * 0.48, 6),
       cache.snowWhiteMat,
     )
-    snowCap.position.y = cs.h * 0.72
-    crag.add(snowCap)
-    enableShadows(crag, true, true)
-    outer.add(crag)
+    snowCap.position.y = h * 0.78
+    peakGroup.add(snowCap)
+
+    enableShadows(peakGroup, true, true)
+    outer.add(peakGroup)
   }
 
-  // 2. 标志性挪威暗红木高脚渔屋（Rorbu Stilt Cabin：覆雪陡坡屋顶 + 白框暖灯窗 + 伸入峡湾的高脚木桩平台）
-  const rorbu = new THREE.Group()
-  rorbu.position.set(0.35, 0, 0.45)
-  group.add(rorbu)
-
-  // 木桩高脚甲板平台（后接山岩、前伸峡湾水面）
-  const deck = new THREE.Mesh(createRoundedSolid(3.35, 3.15, 0.16, 0.06, 0.015), mats.darkWood)
-  deck.position.set(0, 0.18, 0.48)
-  rorbu.add(deck)
-  for (const sx of [-1.42, 0, 1.42]) {
-    for (const sz of [-0.88, 0.48, 1.84]) {
-      const stilt = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.1, 2.25, 7), mats.darkWood)
-      stilt.position.set(sx, -0.92, sz)
-      rorbu.add(stilt)
-    }
-  }
-
-  // 挪威深红垂直木板屋身
-  const cabinBody = new THREE.Mesh(createRoundedSolid(2.55, 2.05, 1.58, 0.05, 0.015), cache.nordicRedMat)
-  cabinBody.position.set(0, 0.28, -0.05)
-  rorbu.add(cabinBody)
-
-  // 洁白转角木框线（极具北欧辨识度！）
-  for (const cx of [-1.26, 1.26]) {
-    for (const cz of [-1.06, 0.96]) {
-      const trim = new THREE.Mesh(new THREE.BoxGeometry(0.11, 1.62, 0.11), cache.snowWhiteMat)
-      trim.position.set(cx, 1.08, cz)
-      rorbu.add(trim)
-    }
-  }
-
-  // 正面两扇洁白窗框 + 温暖橘黄室内灯火
-  for (const wx of [-0.62, 0.62]) {
-    const wFrame = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.68, 0.1), cache.snowWhiteMat)
-    wFrame.position.set(wx, 1.12, 0.97)
-    rorbu.add(wFrame)
-    const wGlass = new THREE.Mesh(new THREE.PlaneGeometry(0.48, 0.54), lanternMat)
-    wGlass.position.set(wx, 1.12, 1.03)
-    rorbu.add(wGlass)
-    // 十字窗棂
-    const barV = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.56, 0.03), cache.snowWhiteMat)
-    barV.position.set(wx, 1.12, 1.04)
-    rorbu.add(barV)
-    const barH = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.045, 0.03), cache.snowWhiteMat)
-    barH.position.set(wx, 1.12, 1.04)
-    rorbu.add(barH)
-  }
-
-  // 陡峭北欧人字屋顶 + 厚实蓬松洁白积雪层
-  const gableRoof = new THREE.Mesh(createCurvedGableRoof(2.72, 2.28, 1.38, 0.34), cache.fjordCragMat)
-  gableRoof.position.set(0, 1.88, -0.05)
-  rorbu.add(gableRoof)
-  const snowRoof = new THREE.Mesh(createCurvedGableRoof(2.82, 2.36, 1.42, 0.38), cache.snowWhiteMat)
-  snowRoof.position.set(0, 1.98, -0.05)
-  rorbu.add(snowRoof)
-
-  // 屋顶烟囱
-  const chimney = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.72, 0.32), cache.fjordCragMat)
-  chimney.position.set(-0.68, 3.05, -0.45)
-  rorbu.add(chimney)
-
-  // 渔屋右翼木脚手架（筹备感）
-  const rorbuScaff = buildPartialScaffolding(
-    1.48,
-    0.26,
-    0.15,
-    1.08,
-    1.55,
-    2.25,
-    mats.darkWood,
-    mats.wood,
-    cache,
-  )
-  rorbu.add(rorbuScaff.group)
-  cautionLights.push(rorbuScaff.beacon)
-  enableShadows(rorbu, true, true)
-
-  // 3. 传统北极鳕鱼晾晒木架（Hjell：A 字风化木架 + 8 条随风轻晃的银蓝北极鳕鱼）
-  const hjell = new THREE.Group()
-  const hjellY = Math.max(0.24, sampleTerrainHeight(placement.x - 2.25, placement.z + 1.05, islands))
-  hjell.position.set(-2.25, hjellY - 0.04, 1.05)
-  hjell.rotation.y = 0.42
-  for (const sx of [-0.92, 0.92]) {
-    hjell.add(createStrutBetween(new THREE.Vector3(sx, 0, -0.48), new THREE.Vector3(sx, 1.62, 0), 0.05, mats.darkWood))
-    hjell.add(createStrutBetween(new THREE.Vector3(sx, 0, 0.48), new THREE.Vector3(sx, 1.62, 0), 0.05, mats.darkWood))
-  }
-  const topPole = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 2.25, 6), mats.wood)
-  topPole.rotation.z = Math.PI * 0.5
-  topPole.position.y = 1.56
-  hjell.add(topPole)
-  for (let f = 0; f < 8; f += 1) {
-    const fx = -0.78 + (f / 7) * 1.56
-    const fishPivot = new THREE.Group()
-    fishPivot.position.set(fx, 1.54, (f % 2 === 0 ? 1 : -1) * 0.06)
-    const fish = new THREE.Mesh(cache.codFishGeo, cache.silverFishMat)
-    fish.position.y = -0.24
-    fishPivot.add(fish)
-    hjell.add(fishPivot)
-    swayNodes.push({
-      obj: fishPivot,
-      baseRotX: 0,
-      baseRotY: 0,
-      baseRotZ: 0,
-      ampX: 0.08,
-      ampY: 0.14,
-      ampZ: 0.16,
-      speed: 2.1 + (f % 3) * 0.35,
-      phase: f * 0.6,
-    })
-  }
-  enableShadows(hjell, true, true)
-  outer.add(hjell)
-
-  // 4. 5 棵覆雪北欧云杉 / 冷杉（深绿锥形层叠树冠 + 洁白积雪顶帽 — 零椰子树！）
-  const spruceSpecs: Array<{ x: number; z: number; scale: number }> = [
-    { x: -3.25, z: -0.25, scale: 1.12 },
-    { x: -1.55, z: -1.85, scale: 1.02 },
-    { x: 2.85, z: -0.85, scale: 1.18 },
-    { x: 3.35, z: 0.55, scale: 0.88 },
-    { x: -2.95, z: 2.05, scale: 0.84 },
+  // 4. 高大覆雪天山云杉（6 棵苍翠层叠塔松 + 枝头覆白雪，100% 高原寒温带，严禁椰子树！）
+  const spruceSpots: Array<[number, number, number]> = [
+    [-3.18, -1.25, 1.15],
+    [-2.55, -1.95, 1.02],
+    [-3.32, 0.42, 0.94],
+    [1.12, -2.15, 1.12],
+    [2.95, -1.35, 1.05],
+    [3.25, -0.25, 0.88],
   ]
-  for (let i = 0; i < spruceSpecs.length; i += 1) {
-    const sp = spruceSpecs[i]
-    const gy = Math.max(0.16, sampleTerrainHeight(placement.x + sp.x, placement.z + sp.z, islands))
-    const tree = new THREE.Group()
-    tree.position.set(sp.x, gy - 0.1, sp.z)
-    tree.scale.setScalar(sp.scale)
+  const spruceTrunkGeo = new THREE.CylinderGeometry(0.085, 0.14, 1.2, 6)
+  for (let i = 0; i < spruceSpots.length; i += 1) {
+    const [sx, sz, sc] = spruceSpots[i]
+    const gy = sampleTerrainHeight(placement.x + sx, placement.z + sz, islands)
+    if (gy < 0.08) continue
+    const spruce = new THREE.Group()
+    spruce.position.set(sx, gy - 0.1, sz)
+    spruce.scale.setScalar(sc)
 
-    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.15, 1.0, 7), mats.darkWood)
-    trunk.position.y = 0.45
-    tree.add(trunk)
+    const trunk = new THREE.Mesh(spruceTrunkGeo, mats.darkWood)
+    trunk.position.y = 0.56
+    spruce.add(trunk)
 
-    const tiers = 4
-    for (let t = 0; t < tiers; t += 1) {
-      const r = 0.92 - t * 0.18
-      const h = 0.92 - t * 0.1
-      const ty = 0.98 + t * 0.56
-      const pine = new THREE.Mesh(new THREE.ConeGeometry(r, h, 7), cache.nordicPineMat)
-      pine.position.y = ty
-      tree.add(pine)
-      const snow = new THREE.Mesh(new THREE.ConeGeometry(r * 0.72, h * 0.54, 7), cache.snowWhiteMat)
-      snow.position.y = ty + h * 0.26
-      tree.add(snow)
+    const foliage = new THREE.Group()
+    foliage.position.y = 0.95
+    for (let t = 0; t < 4; t += 1) {
+      const tierScale = 1.05 - t * 0.21
+      const ty = t * 0.58
+      const tier = new THREE.Mesh(cache.spruceTierGeo, cache.tianshanSpruceMat)
+      tier.position.y = ty + 0.35
+      tier.scale.set(tierScale, 0.95, tierScale)
+      tier.rotation.y = t * 0.6
+      foliage.add(tier)
+
+      const cap = new THREE.Mesh(cache.spruceSnowCapGeo, cache.snowWhiteMat)
+      cap.position.y = ty + 0.68
+      cap.scale.set(tierScale * 0.92, 0.85, tierScale * 0.92)
+      cap.rotation.y = t * 0.6
+      foliage.add(cap)
     }
-    enableShadows(tree, true, true)
-    outer.add(tree)
+    spruce.add(foliage)
+    enableShadows(spruce, true, true)
+    outer.add(spruce)
     swayNodes.push({
-      obj: tree,
-      baseRotX: 0,
-      baseRotY: i * 0.7,
-      baseRotZ: 0,
-      ampX: 0.022,
-      ampY: 0,
-      ampZ: 0.028,
-      speed: 1.15 + (i % 2) * 0.25,
-      phase: i * 1.1,
-    })
-  }
-
-  // 5. 4 块漂浮在深蓝峡湾水面的晶莹冰山浮冰（白色冰盖 + 冰蓝半透明水下冰脊）
-  const floeSpecs: Array<[number, number, number, number]> = [
-    [-4.65, 3.25, 1.15, 0.3],
-    [4.75, 2.75, 1.02, 1.4],
-    [-3.55, 5.25, 0.88, 2.5],
-    [3.45, 5.1, 0.96, 3.8],
-  ]
-  for (let i = 0; i < floeSpecs.length; i += 1) {
-    const [fx, fz, sc, rot] = floeSpecs[i]
-    const floe = new THREE.Group()
-    floe.position.set(fx, 0.06, fz)
-    floe.rotation.y = rot
-    floe.scale.setScalar(sc)
-    const topSlab = new THREE.Mesh(new THREE.CylinderGeometry(0.76, 0.92, 0.26, 6), cache.iceFloeTopMat)
-    topSlab.position.y = 0.1
-    floe.add(topSlab)
-    const ridge = new THREE.Mesh(new THREE.ConeGeometry(0.44, 0.42, 5), cache.snowWhiteMat)
-    ridge.position.set(0.14, 0.32, -0.08)
-    floe.add(ridge)
-    const keel = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 0.48, 0.42, 6), cache.iceFloeKeelMat)
-    keel.position.y = -0.2
-    floe.add(keel)
-    enableShadows(floe, true, true)
-    outer.add(floe)
-    bobbingProps.push({
-      obj: floe,
-      baseY: 0.06,
-      baseRotX: 0,
-      baseRotZ: 0,
-      bobAmp: 0.06,
-      tiltAmp: 0.055,
-      speed: 1.2 + i * 0.18,
-      phase: i * 1.3,
-    })
-  }
-
-  // 6. 凌空舞动的 3D 极光光幕丝带（Additive Translucent GPU Shader：翡翠绿 -> 电光青 -> 梦幻紫）
-  const auroraUniforms = { uTime: { value: 0 } }
-  const segsX = 32
-  const segsY = 4
-  const aPositions: number[] = []
-  const aUvs: number[] = []
-  const aIndices: number[] = []
-  for (let iy = 0; iy <= segsY; iy += 1) {
-    const v = iy / segsY
-    for (let ix = 0; ix <= segsX; ix += 1) {
-      const u = ix / segsX
-      const angle = (u - 0.5) * 1.55
-      const arcR = 7.4
-      const x = Math.sin(angle) * arcR
-      const z = -4.2 - (arcR - Math.cos(angle) * arcR) * 0.55 + Math.sin(u * Math.PI * 3.0) * 0.9
-      const y = 4.55 + Math.sin(u * Math.PI) * 1.15 + v * 3.35
-      aPositions.push(x, y, z)
-      aUvs.push(u, v)
-    }
-  }
-  const stride = segsX + 1
-  for (let iy = 0; iy < segsY; iy += 1) {
-    for (let ix = 0; ix < segsX; ix += 1) {
-      const a = iy * stride + ix
-      const b = a + 1
-      const c = a + stride
-      const d = c + 1
-      aIndices.push(a, c, b, b, c, d)
-    }
-  }
-  const auroraGeo = new THREE.BufferGeometry()
-  auroraGeo.setAttribute('position', new THREE.Float32BufferAttribute(aPositions, 3))
-  auroraGeo.setAttribute('uv', new THREE.Float32BufferAttribute(aUvs, 2))
-  auroraGeo.setIndex(aIndices)
-
-  const auroraMat = new THREE.ShaderMaterial({
-    uniforms: auroraUniforms,
-    transparent: true,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-    side: THREE.DoubleSide,
-    vertexShader: `
-      uniform float uTime;
-      varying vec2 vUv;
-      void main() {
-        vUv = uv;
-        vec3 p = position;
-        float wave = sin(uv.x * 10.5 + uTime * 1.15) * 0.52 + cos(uv.x * 18.0 - uTime * 0.85) * 0.26;
-        p.z += wave * (0.45 + uv.y * 0.85);
-        p.y += sin(uv.x * 7.0 + uTime * 0.7) * 0.22;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
-      }
-    `,
-    fragmentShader: `
-      uniform float uTime;
-      varying vec2 vUv;
-      void main() {
-        float edgeFade = smoothstep(0.0, 0.16, vUv.x) * smoothstep(1.0, 0.84, vUv.x);
-        float vertFade = smoothstep(0.0, 0.22, vUv.y) * smoothstep(1.0, 0.12, vUv.y);
-        float rays = 0.55 + 0.45 * sin(vUv.x * 38.0 + uTime * 1.9 + sin(vUv.x * 11.0 - uTime * 0.9) * 2.2);
-        vec3 emerald = vec3(0.18, 0.96, 0.64);
-        vec3 cyan = vec3(0.16, 0.86, 0.98);
-        vec3 violet = vec3(0.68, 0.34, 0.98);
-        vec3 col = mix(emerald, cyan, smoothstep(0.15, 0.58, vUv.y));
-        col = mix(col, violet, smoothstep(0.55, 0.96, vUv.y));
-        float alpha = edgeFade * vertFade * rays * 0.62;
-        gl_FragColor = vec4(col, alpha);
-      }
-    `,
-  })
-  const auroraMesh = new THREE.Mesh(auroraGeo, auroraMat)
-  auroraMesh.frustumCulled = false
-  outer.add(auroraMesh)
-
-  // 7. 20 颗轻柔飘落的 3D 洁白雪花粒子
-  for (let i = 0; i < 20; i += 1) {
-    const flake = new THREE.Mesh(cache.snowflakeGeo, cache.snowflakeMat)
-    const ang = hashUnit(`${placement.id}:snA:${i}`, 79) * TAU
-    const dist = 0.5 + hashUnit(`${placement.id}:snR:${i}`, 83) * 4.1
-    const bx = Math.cos(ang) * dist
-    const bz = Math.sin(ang) * dist
-    flake.position.set(bx, 2.8, bz)
-    outer.add(flake)
-    fallingParticles.push({
-      mesh: flake,
-      baseX: bx,
-      baseZ: bz,
-      minY: 0.35,
-      maxY: 5.3,
-      speed: 0.12 + hashUnit(`${placement.id}:snS:${i}`, 89) * 0.08,
-      swirlRadius: 0.34 + hashUnit(`${placement.id}:snW:${i}`, 97) * 0.38,
-      swirlSpeed: 1.1 + (i % 4) * 0.25,
-      tumbleSpeed: 1.8 + (i % 3) * 0.7,
-      phase: i / 20,
-    })
-  }
-
-  // 8. 筹备施工道具 + 2 只戴北欧红毛线绒球帽（'beanie'）的极光峡湾小 Biu 工匠
-  attachRegionalConstructionCrew({
-    outer,
-    placement,
-    islands,
-    mats,
-    cache,
-    easelPos: [-1.45, 2.32, 0.45],
-    cones: [
-      [-0.55, 2.75],
-      [1.75, 2.45],
-      [-2.45, 2.38],
-    ],
-    lumberPos: [2.25, 1.38, -0.45],
-    barricadePos: [-0.85, 2.78, 0.32],
-    builders: [
-      {
-        color: '#38bdf8',
-        hat: 'beanie',
-        x: 0.45,
-        z: 1.98,
-        yOverride: baseY + 0.26,
-        rotY: 2.95,
-        mode: 'builder',
-        withHammer: true,
-        scale: 0.95,
-        phase: 0.25,
-      },
-      {
-        color: '#f43f5e',
-        hat: 'beanie',
-        x: -1.42,
-        z: 1.48,
-        rotY: -1.85,
-        mode: 'builder',
-        withHammer: true,
-        scale: 0.9,
-        phase: 1.75,
-      },
-    ],
-    blobs,
-    sparkMotes,
-    cautionLights,
-  })
-
-  const pointLight = new THREE.PointLight('#ffbd7a', 1.0, 11, 1.65)
-  pointLight.position.set(0.35, baseY + 1.55, 1.65)
-  outer.add(pointLight)
-
-  return {
-    group: outer,
-    peakOffset: 5.45,
-    dockTip: computeSouthernDockTip(placement, islands),
-    blobs,
-    sparkMotes,
-    cautionLights,
-    swayNodes,
-    bobbingProps,
-    fallingParticles,
-    auroraUniforms,
-    pointLight,
-  }
-}
-
-/** 🇬🇷 4d. 圣托里尼 · 爱琴海崖港（'santorini'） */
-function buildSantoriniDiorama(
-  placement: IslandPlacement,
-  islands: readonly IslandPlacement[],
-  mats: AtollMaterialLibrary,
-  cache: SharedLandmarkCache,
-  lanternMat: THREE.MeshStandardMaterial,
-  baseY: number,
-): DistrictBuildResult {
-  const outer = new THREE.Group()
-  const group = new THREE.Group()
-  group.position.y = baseY
-  outer.add(group)
-
-  const blobs: TownBlobActor[] = []
-  const sparkMotes: SparkMote[] = []
-  const cautionLights: THREE.Mesh[] = []
-  const lanternSwings: THREE.Object3D[] = []
-  const swayNodes: SwayNode[] = []
-
-  // 爱琴海深褐火山崖岸礁石（绝无热带珊瑚！）
-  outer.add(buildRegionalShoreRocks(placement, islands, cache.volcanicRockMat, cache, 14, 1.02))
-
-  // 1. 标志性白色蓝顶爱琴海悬崖教堂（阶梯白墙 + 钴蓝穹顶 + 金色十字架 + 三孔钟楼拱墙）
-  const chapel = new THREE.Group()
-  chapel.position.set(-0.78, 0, -0.45)
-  group.add(chapel)
-
-  // 层叠白色悬崖露台基座（深埋入地形零悬空）
-  const terraceA = new THREE.Mesh(createRoundedSolid(3.25, 2.75, 1.35, 0.14, 0.03), cache.aegeanWhiteMat)
-  terraceA.position.set(0.15, -1.06, 0.15)
-  chapel.add(terraceA)
-
-  // 蓝白相间阶梯石阶（顺着南侧悬崖蜿蜒而下）
-  for (let s = 0; s < 4; s += 1) {
-    const step = new THREE.Mesh(
-      createRoundedSolid(1.18, 0.36, 0.16, 0.03, 0.01),
-      s % 2 === 0 ? cache.aegeanWhiteMat : cache.santoriniCobaltMat,
-    )
-    step.position.set(0.15, 0.18 - s * 0.14, 1.56 + s * 0.32)
-    chapel.add(step)
-  }
-
-  // 主礼拜堂白墙方体 + 钴蓝拱门
-  const nave = new THREE.Mesh(createRoundedSolid(2.15, 2.05, 1.72, 0.14, 0.04), cache.aegeanWhiteMat)
-  nave.position.set(0, 0.24, -0.05)
-  chapel.add(nave)
-  const blueDoor = new THREE.Mesh(createRoundedSolid(0.68, 0.14, 1.04, 0.08, 0.015), cache.santoriniCobaltMat)
-  blueDoor.position.set(0, 0.26, 0.95)
-  chapel.add(blueDoor)
-  const doorArch = new THREE.Mesh(
-    new THREE.TorusGeometry(0.34, 0.06, 8, 16, Math.PI),
-    cache.santoriniCobaltMat,
-  )
-  doorArch.position.set(0, 1.26, 0.99)
-  chapel.add(doorArch)
-
-  // 圆柱形白鼓座 + 圣托里尼钴蓝穹顶 + 金色小十字架
-  const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.76, 0.82, 0.56, 18), cache.aegeanWhiteMat)
-  drum.position.set(0, 2.18, -0.05)
-  chapel.add(drum)
-  const blueDome = new THREE.Mesh(
-    new THREE.SphereGeometry(0.77, 18, 12, 0, TAU, 0, Math.PI * 0.52),
-    cache.santoriniCobaltMat,
-  )
-  blueDome.position.set(0, 2.45, -0.05)
-  chapel.add(blueDome)
-  const crossV = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.42, 0.06), cache.goldMat)
-  crossV.position.set(0, 3.42, -0.05)
-  chapel.add(crossV)
-  const crossH = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.06, 0.06), cache.goldMat)
-  crossH.position.set(0, 3.48, -0.05)
-  chapel.add(crossH)
-
-  // 左侧白墙双孔钟楼拱门（悬挂金色小钟 + 暖光吊灯）
-  const bellWall = new THREE.Mesh(createRoundedSolid(0.95, 0.28, 1.52, 0.08, 0.02), cache.aegeanWhiteMat)
-  bellWall.position.set(-1.32, 0.98, 0.42)
-  chapel.add(bellWall)
-  for (const bx of [-1.52, -1.12]) {
-    const bell = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.2, 8), cache.goldMat)
-    bell.position.set(bx, 1.98, 0.42)
-    chapel.add(bell)
-    const bArch = new THREE.Mesh(new THREE.TorusGeometry(0.17, 0.045, 6, 12, Math.PI), cache.aegeanWhiteMat)
-    bArch.position.set(bx, 2.48, 0.42)
-    chapel.add(bArch)
-  }
-  const bellLantern = new THREE.Group()
-  bellLantern.position.set(-1.32, 1.56, 0.62)
-  const bGlow = new THREE.Mesh(new THREE.SphereGeometry(0.13, 8, 6), lanternMat)
-  bGlow.position.y = -0.18
-  bellLantern.add(bGlow)
-  chapel.add(bellLantern)
-  lanternSwings.push(bellLantern)
-
-  // 教堂右侧轻巧施工木脚手架
-  const chapelScaff = buildPartialScaffolding(
-    1.28,
-    0.26,
-    0.25,
-    1.02,
-    1.32,
-    2.18,
-    mats.wood,
-    mats.darkWood,
-    cache,
-  )
-  chapel.add(chapelScaff.group)
-  cautionLights.push(chapelScaff.beacon)
-  enableShadows(chapel, true, true)
-
-  // 2. 圣托里尼标志性白色圆筒风车塔（8 辐木架 + 缓慢旋转的洁白三角布帆！）
-  const mill = new THREE.Group()
-  mill.position.set(2.08, 0, -0.82)
-  group.add(mill)
-
-  const millBase = new THREE.Mesh(new THREE.CylinderGeometry(0.92, 1.08, 1.05, 16), cache.aegeanWhiteMat)
-  millBase.position.y = -0.45
-  mill.add(millBase)
-  const millTower = new THREE.Mesh(new THREE.CylinderGeometry(0.76, 0.94, 2.38, 18), cache.aegeanWhiteMat)
-  millTower.position.y = 1.24
-  mill.add(millTower)
-  const millCap = new THREE.Mesh(new THREE.ConeGeometry(0.92, 0.96, 16), mats.wood)
-  millCap.position.y = 2.86
-  mill.add(millCap)
-  const millWin = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.44, 0.1), cache.santoriniCobaltMat)
-  millWin.position.set(0, 1.2, 0.86)
-  mill.add(millWin)
-
-  const windmillRotor = new THREE.Group()
-  windmillRotor.position.set(0, 2.28, 0.92)
-  const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.14, 0.36, 10), mats.darkWood)
-  hub.rotation.x = Math.PI * 0.5
-  windmillRotor.add(hub)
-  const sailShape = new THREE.Shape()
-  sailShape.moveTo(0.03, 0.32)
-  sailShape.lineTo(0.42, 1.48)
-  sailShape.lineTo(0.03, 1.56)
-  sailShape.closePath()
-  const sailGeo = new THREE.ShapeGeometry(sailShape)
-  for (let i = 0; i < 8; i += 1) {
-    const arm = new THREE.Group()
-    arm.rotation.z = (i / 8) * TAU
-    const spar = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.032, 1.68, 5), mats.darkWood)
-    spar.position.y = 0.84
-    arm.add(spar)
-    const sail = new THREE.Mesh(sailGeo, mats.sailCloth)
-    sail.material.side = THREE.DoubleSide
-    sail.position.z = 0.03
-    arm.add(sail)
-    windmillRotor.add(arm)
-  }
-  mill.add(windmillRotor)
-  enableShadows(mill, true, true)
-
-  // 3. 飘扬在教堂钟楼与风车之间的蓝白爱琴海三角彩旗串（Bunting Flags）
-  const buntingStart = new THREE.Vector3(-1.32, 2.55, -0.02)
-  const buntingEnd = new THREE.Vector3(2.08, 2.75, -0.78)
-  const ropePts: THREE.Vector3[] = []
-  const flagCount = 9
-  for (let i = 0; i <= flagCount; i += 1) {
-    const t = i / flagCount
-    const p = new THREE.Vector3().lerpVectors(buntingStart, buntingEnd, t)
-    p.y -= Math.sin(t * Math.PI) * 0.45
-    ropePts.push(p)
-  }
-  const ropeCurve = new THREE.CatmullRomCurve3(ropePts)
-  group.add(new THREE.Mesh(createTaperedTubeGeometry(ropeCurve, 14, 4, 0.016, 0.016, 0, 1), mats.darkWood))
-  for (let i = 1; i < flagCount; i += 1) {
-    const pt = ropePts[i]
-    const flag = new THREE.Mesh(
-      cache.buntingFlagGeo,
-      i % 2 === 0 ? cache.santoriniCobaltMat : cache.aegeanWhiteMat,
-    )
-    flag.material.side = THREE.DoubleSide
-    flag.position.copy(pt)
-    flag.rotation.y = 0.22
-    group.add(flag)
-    swayNodes.push({
-      obj: flag,
-      baseRotX: 0,
-      baseRotY: 0.22,
-      baseRotZ: 0,
-      ampX: 0.28,
-      ampY: 0.12,
-      ampZ: 0.08,
-      speed: 3.4 + (i % 3) * 0.35,
-      phase: i * 0.55,
-    })
-  }
-
-  // 4. 纤细地中海柏树（3 棵）+ 银绿橄榄树（1 棵）+ 垂坠九重葛洋红花瀑（零椰子树！）
-  const cypressCoords: Array<[number, number, number]> = [
-    [-2.75, -1.75, 1.18],
-    [0.65, -2.55, 1.06],
-    [3.25, -0.45, 0.94],
-  ]
-  for (let i = 0; i < cypressCoords.length; i += 1) {
-    const [cx, cz, sc] = cypressCoords[i]
-    const gy = Math.max(0.18, sampleTerrainHeight(placement.x + cx, placement.z + cz, islands))
-    const cyp = new THREE.Group()
-    cyp.position.set(cx, gy - 0.08, cz)
-    cyp.scale.setScalar(sc)
-    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.11, 0.72, 6), mats.darkWood)
-    trunk.position.y = 0.32
-    cyp.add(trunk)
-    const flameA = new THREE.Mesh(new THREE.ConeGeometry(0.42, 2.65, 9), cache.cypressGreenMat)
-    flameA.position.y = 1.72
-    cyp.add(flameA)
-    const flameB = new THREE.Mesh(new THREE.SphereGeometry(0.4, 9, 8), cache.cypressGreenMat)
-    flameB.scale.set(1.0, 1.55, 1.0)
-    flameB.position.y = 1.15
-    cyp.add(flameB)
-    enableShadows(cyp, true, true)
-    outer.add(cyp)
-    swayNodes.push({
-      obj: cyp,
+      obj: foliage,
       baseRotX: 0,
       baseRotY: 0,
       baseRotZ: 0,
       ampX: 0.028,
       ampY: 0,
       ampZ: 0.036,
-      speed: 1.35 + i * 0.2,
-      phase: i * 1.2,
+      speed: 1.35 + (i % 3) * 0.18,
+      phase: i * 0.88,
     })
   }
 
-  // 银绿橄榄树（左侧悬崖）
-  const oliveGy = Math.max(0.18, sampleTerrainHeight(placement.x - 2.95, placement.z + 0.95, islands))
-  const olive = new THREE.Group()
-  olive.position.set(-2.95, oliveGy - 0.08, 0.95)
-  const oCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(0, -0.15, 0),
-    new THREE.Vector3(0.14, 0.65, -0.06),
-    new THREE.Vector3(-0.08, 1.35, 0.12),
-  ])
-  olive.add(new THREE.Mesh(createTaperedTubeGeometry(oCurve, 7, 6, 0.19, 0.1, 0.04, 4), mats.darkWood))
-  for (const [ox, oy, oz, r] of [
-    [-0.08, 1.65, 0.12, 0.74],
-    [-0.58, 1.48, -0.18, 0.56],
-    [0.48, 1.52, 0.26, 0.58],
-  ]) {
-    const puff = new THREE.Mesh(createOrganicBlobGeometry(r, ox * 5 + oz, 0.72, 0.15), cache.oliveLeafMat)
-    puff.position.set(ox, oy, oz)
-    olive.add(puff)
+  // 5. 坡面金黄高原野花丛（28 簇金莲花/毛茛/紫菀点缀阳光草坡）
+  const flowerMats = [cache.wildflowerGoldMat, cache.wildflowerGoldMat, cache.wildflowerAmberMat, cache.wildflowerVioletMat]
+  const flowerGroup = new THREE.Group()
+  for (let i = 0; i < 28; i += 1) {
+    const ang = hashUnit(`${placement.id}:wfa:${i}`, 17) * TAU
+    const r = 1.65 + hashUnit(`${placement.id}:wfr:${i}`, 29) * 2.55
+    const fx = Math.cos(ang) * r
+    const fz = Math.sin(ang) * r
+    // 避开毡房正中心
+    if (Math.hypot(fx + 0.78, fz + 0.48) < 1.72) continue
+    const gy = sampleTerrainHeight(placement.x + fx, placement.z + fz, islands)
+    if (gy < 0.24) continue
+    const fl = new THREE.Mesh(cache.wildflowerGeo, flowerMats[i % flowerMats.length])
+    const sc = 0.82 + hashUnit(`${placement.id}:wfs:${i}`, 37) * 0.75
+    fl.position.set(fx, gy + 0.05, fz)
+    fl.scale.set(sc * 1.2, sc * 0.85, sc * 1.2)
+    fl.rotation.y = i * 0.9
+    flowerGroup.add(fl)
   }
-  enableShadows(olive, true, true)
-  outer.add(olive)
+  enableShadows(flowerGroup, false, true)
+  outer.add(flowerGroup)
 
-  // 艳丽洋红九重葛花瀑（垂坠在白墙、钟楼与露台边）
-  const bougClusters: Array<[number, number, number, number]> = [
-    [-1.72, 1.28, 0.56, 0.34],
-    [-1.54, 0.88, 0.78, 0.3],
-    [-1.82, 0.56, 0.92, 0.28],
-    [-0.52, 1.72, 0.98, 0.32],
-    [0.52, 1.72, 0.98, 0.3],
-    [0.82, 0.68, 1.12, 0.32],
-    [1.15, 0.42, 1.24, 0.26],
+  // 6. 湖畔晶莹蓝冰块与璀璨蓝冰微光点（赛里木湖「大西洋最后一滴眼泪」晶莹蓝冰奇观）
+  const iceSpots: Array<[number, number, number]> = [
+    [-3.45, 2.85, 1.15],
+    [-2.35, 3.92, 0.96],
+    [-0.65, 4.45, 1.08],
+    [1.35, 4.28, 1.0],
+    [3.12, 3.35, 1.12],
+    [4.12, 1.85, 0.92],
+    [-4.22, 1.12, 0.98],
+    [0.35, 4.78, 0.86],
   ]
-  for (let i = 0; i < bougClusters.length; i += 1) {
-    const [bx, by, bz, r] = bougClusters[i]
-    const flower = new THREE.Mesh(
-      createOrganicBlobGeometry(r, i * 2.1, 0.85, 0.22),
-      i % 2 === 0 ? cache.bougainvilleaMat : cache.bougainvilleaDeepMat,
-    )
-    flower.position.set(bx, by, bz)
-    chapel.add(flower)
+  for (let i = 0; i < iceSpots.length; i += 1) {
+    const [ix, iz, sc] = iceSpots[i]
+    const shard = new THREE.Mesh(cache.iceCrystalGeo, cache.sailimuIceMat)
+    shard.position.set(ix, 0.14, iz)
+    shard.scale.setScalar(sc * 1.25)
+    shard.rotation.set(0.18 * (i % 2 === 0 ? 1 : -1), i * 0.85, 0.22 * (i % 3 - 1))
+    shard.castShadow = true
+    shard.receiveShadow = true
+    outer.add(shard)
+
+    // 冰晶旁悬浮微光菱点（柔和呼吸闪烁）
+    const glint = new THREE.Mesh(cache.iceSparkleGeo, cache.iceSparkleMat)
+    glint.position.set(ix + 0.14, 0.42 + (i % 3) * 0.12, iz + 0.08)
+    glint.castShadow = false
+    outer.add(glint)
+    twinkleNodes.push({
+      mesh: glint,
+      baseScale: 1.0,
+      amp: 0.48,
+      speed: 2.6 + (i % 4) * 0.55,
+      phase: i * 0.9,
+    })
+  }
+  // 额外 6 枚湖面蓝冰气泡微光点
+  for (let i = 0; i < 6; i += 1) {
+    const ang = (i / 6) * TAU + 0.45
+    const dist = 4.65 + (i % 2) * 0.42
+    const bubble = new THREE.Mesh(cache.iceSparkleGeo, cache.iceSparkleMat)
+    bubble.position.set(Math.cos(ang) * dist, 0.08, Math.sin(ang) * dist)
+    bubble.castShadow = false
+    outer.add(bubble)
+    twinkleNodes.push({
+      mesh: bubble,
+      baseScale: 0.88,
+      amp: 0.52,
+      speed: 2.2 + i * 0.35,
+      phase: i * 1.25,
+    })
   }
 
-  // 5. 希腊红陶双耳罐（Amphora）+ 蓝白条纹爱琴海遮阳伞
-  const amphoraPts = [
-    new THREE.Vector2(0.01, 0),
-    new THREE.Vector2(0.11, 0.04),
-    new THREE.Vector2(0.22, 0.26),
-    new THREE.Vector2(0.19, 0.46),
-    new THREE.Vector2(0.09, 0.58),
-    new THREE.Vector2(0.14, 0.68),
-  ]
-  const amphoraGeo = new THREE.LatheGeometry(amphoraPts, 10)
-  for (const [ax, az, sc] of [
-    [-1.95, 1.65, 1.0],
-    [-1.58, 1.88, 0.78],
-    [1.18, 1.15, 0.88],
-  ]) {
-    const ay = Math.max(0.18, sampleTerrainHeight(placement.x + ax, placement.z + az, islands))
-    const pot = new THREE.Mesh(amphoraGeo, cache.terracottaPotMat)
-    pot.position.set(ax, ay - 0.02, az)
-    pot.scale.setScalar(sc)
-    pot.castShadow = true
-    pot.receiveShadow = true
-    outer.add(pot)
-  }
-
-  // 蓝白条纹海景遮阳伞 + 小圆桌
-  const umbY = Math.max(0.18, sampleTerrainHeight(placement.x + 2.15, placement.z + 1.52, islands))
-  const umbrella = new THREE.Group()
-  umbrella.position.set(2.15, umbY - 0.04, 1.52)
-  const uPole = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.045, 1.75, 7), mats.wood)
-  uPole.position.y = 0.88
-  umbrella.add(uPole)
-  const uTop = new THREE.Mesh(new THREE.ConeGeometry(1.06, 0.44, 12), cache.aegeanStripeMat)
-  uTop.position.y = 1.78
-  umbrella.add(uTop)
-  const tableTop = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.45, 0.07, 12), cache.aegeanWhiteMat)
-  tableTop.position.y = 0.66
-  umbrella.add(tableTop)
-  enableShadows(umbrella, true, true)
-  outer.add(umbrella)
-
-  // 6. 筹备施工道具 + 2 只戴爱琴海水手帽（'sailor'）的小 Biu 工匠
+  // 7. 施工小道具 + 2 只戴新疆花帽朵帕（'doppa'）的施工小 Biu 工匠
   attachRegionalConstructionCrew({
     outer,
     placement,
     islands,
     mats,
     cache,
-    easelPos: [-2.18, 2.25, 0.62],
+    easelPos: [1.15, 1.02, -0.45],
     cones: [
-      [-1.08, 2.55],
-      [0.45, 2.58],
-      [2.65, 0.65],
+      [-1.78, 1.55],
+      [0.65, 2.05],
+      [1.85, 0.25],
     ],
-    lumberPos: [2.72, 0.35, 0.25],
-    barricadePos: [1.35, 2.45, -0.34],
+    lumberPos: [1.28, -0.82, 0.35],
+    barricadePos: [-2.12, 0.82, 0.55],
     builders: [
       {
-        color: '#0ea5e9',
-        hat: 'sailor',
-        x: -0.35,
-        z: 1.75,
-        rotY: 2.85,
-        mode: 'builder',
-        withHammer: true,
-        scale: 0.95,
-        phase: 0.35,
-      },
-      {
-        color: '#fbbf24',
-        hat: 'sailor',
-        x: 1.15,
-        z: 1.48,
-        rotY: -2.2,
-        mode: 'builder',
-        withHammer: true,
-        scale: 0.9,
-        phase: 1.85,
-      },
-    ],
-    blobs,
-    sparkMotes,
-    cautionLights,
-  })
-
-  const pointLight = new THREE.PointLight('#ffe2a8', 0.85, 10, 1.8)
-  pointLight.position.set(-1.1, baseY + 1.8, 0.65)
-  outer.add(pointLight)
-
-  return {
-    group: outer,
-    peakOffset: 4.35,
-    dockTip: computeSouthernDockTip(placement, islands),
-    blobs,
-    windmillRotor,
-    sparkMotes,
-    cautionLights,
-    lanternSwings,
-    swayNodes,
-    pointLight,
-  }
-}
-
-/** 🇺🇸 4e. 佛罗里达 · 落日海明威港（'floridakeys'） */
-function buildFloridaKeysDiorama(
-  placement: IslandPlacement,
-  islands: readonly IslandPlacement[],
-  mats: AtollMaterialLibrary,
-  cache: SharedLandmarkCache,
-  lanternMat: THREE.MeshStandardMaterial,
-  baseY: number,
-): DistrictBuildResult {
-  const outer = new THREE.Group()
-  const group = new THREE.Group()
-  group.position.y = baseY
-  outer.add(group)
-
-  const blobs: TownBlobActor[] = []
-  const sparkMotes: SparkMote[] = []
-  const cautionLights: THREE.Mesh[] = []
-  const bobbingProps: BobbingProp[] = []
-
-  // 1. 高耸红白螺旋纹佛罗里达礁岛灯塔（+ 旋转金色体积光束锥！）
-  const lighthouse = new THREE.Group()
-  lighthouse.position.set(-1.12, 0, -0.68)
-  group.add(lighthouse)
-
-  const lhBase = new THREE.Mesh(new THREE.CylinderGeometry(1.18, 1.38, 1.25, 18), cache.plazaStoneMat)
-  lhBase.position.y = -0.45
-  lighthouse.add(lhBase)
-
-  const lhTower = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.62, 0.98, 3.85, 20),
-    cache.lighthouseStripeMat,
-  )
-  lhTower.position.y = 2.02
-  lighthouse.add(lhTower)
-
-  // 观景廊台与黑色铸铁栏杆
-  const gallery = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 0.78, 0.22, 18), cache.toriiDarkMat)
-  gallery.position.y = 3.98
-  lighthouse.add(gallery)
-  const railRing = new THREE.Mesh(new THREE.TorusGeometry(0.9, 0.032, 6, 20), cache.toriiDarkMat)
-  railRing.rotation.x = Math.PI * 0.5
-  railRing.position.y = 4.35
-  lighthouse.add(railRing)
-
-  // 暖光玻璃灯室 + 暗红圆顶 + 金色避雷尖顶
-  const lanternRoom = new THREE.Mesh(new THREE.CylinderGeometry(0.54, 0.54, 0.72, 14), lanternMat)
-  lanternRoom.position.y = 4.44
-  lighthouse.add(lanternRoom)
-  const cupola = new THREE.Mesh(new THREE.ConeGeometry(0.66, 0.68, 14), cache.toriiRedMat)
-  cupola.position.y = 5.1
-  lighthouse.add(cupola)
-  const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.045, 0.42, 6), cache.goldMat)
-  spire.position.y = 5.6
-  lighthouse.add(spire)
-
-  // 旋转暖金体积光束双锥（Additive Blending，白天落日黑夜都一眼震撼！）
-  const beaconRotor = new THREE.Group()
-  beaconRotor.position.set(0, 4.46, 0)
-  const beamGeo = new THREE.ConeGeometry(1.22, 6.2, 16, 1, true)
-  beamGeo.translate(0, -3.1, 0)
-  beamGeo.rotateX(Math.PI * 0.5)
-  for (const dir of [-1, 1]) {
-    const beam = new THREE.Mesh(beamGeo, cache.lighthouseBeamMat)
-    beam.rotation.y = dir > 0 ? 0 : Math.PI
-    beam.rotation.x = 0.14
-    beaconRotor.add(beam)
-  }
-  lighthouse.add(beaconRotor)
-
-  // 环绕灯塔中上部的轻巧施工木脚手架
-  const lhScaff = buildPartialScaffolding(
-    0.85,
-    1.15,
-    0.35,
-    1.05,
-    1.25,
-    2.55,
-    mats.wood,
-    mats.darkWood,
-    cache,
-  )
-  lighthouse.add(lhScaff.group)
-  cautionLights.push(lhScaff.beacon)
-  enableShadows(lighthouse, true, true)
-
-  // 2. 茂密佛罗里达青柠灌木丛（Key-Lime Shrubs，配椰子树！）
-  const limeSpots: Array<[number, number, number]> = [
-    [-2.48, -0.15, 0.95],
-    [-2.25, -1.55, 0.82],
-    [0.35, -1.65, 0.88],
-    [-0.18, 0.72, 0.72],
-  ]
-  for (let i = 0; i < limeSpots.length; i += 1) {
-    const [sx, sz, sc] = limeSpots[i]
-    const gy = Math.max(0.18, sampleTerrainHeight(placement.x + sx, placement.z + sz, islands))
-    const bush = new THREE.Group()
-    bush.position.set(sx, gy - 0.04, sz)
-    bush.scale.setScalar(sc)
-    const mound = new THREE.Mesh(createOrganicBlobGeometry(0.56, i * 1.9, 0.72, 0.18), cache.keyLimeLeafMat)
-    mound.position.y = 0.34
-    bush.add(mound)
-    for (let k = 0; k < 4; k += 1) {
-      const ka = (k / 4) * TAU + i
-      const lime = new THREE.Mesh(new THREE.SphereGeometry(0.085, 7, 6), cache.keyLimeFruitMat)
-      lime.position.set(Math.cos(ka) * 0.42, 0.42 + (k % 2) * 0.12, Math.sin(ka) * 0.42)
-      bush.add(lime)
-    }
-    enableShadows(bush, true, true)
-    outer.add(bush)
-  }
-
-  // 3. 海明威基韦斯特木栈桥 + 马林鱼过磅龙门架（Marlin Weigh-In Gantry）+ 栖息在木桩上的可爱鹈鹕
-  const jetty = buildSouthernJetty(placement, islands, mats, placement.radius * 0.38, 3.05, 1.56)
-  jetty.group.position.x = 1.15
-  outer.add(jetty.group)
-
-  // 马林鱼过磅木质龙门架（矗立在栈桥入口处）
-  const gantryY = Math.max(0.24, sampleTerrainHeight(placement.x + 1.15, placement.z + 2.15, islands))
-  const gantry = new THREE.Group()
-  gantry.position.set(1.15, gantryY - 0.04, 2.15)
-  for (const gx of [-0.92, 0.92]) {
-    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.105, 2.38, 7), mats.darkWood)
-    post.position.set(gx, 1.19, 0)
-    gantry.add(post)
-    // 斜撑
-    gantry.add(
-      createStrutBetween(
-        new THREE.Vector3(gx, 1.72, 0),
-        new THREE.Vector3(gx * 0.48, 2.28, 0),
-        0.048,
-        mats.wood,
-      ),
-    )
-  }
-  const crossBeam = new THREE.Mesh(createRoundedSolid(2.26, 0.22, 0.24, 0.03, 0.01), mats.wood)
-  crossBeam.position.set(0, 2.26, 0)
-  gantry.add(crossBeam)
-  // 复古过磅木牌与黄铜大秤钩
-  const board = new THREE.Mesh(createRoundedSolid(1.18, 0.1, 0.34, 0.03, 0.01), cache.yachtTealMat)
-  board.position.set(0, 2.52, 0.04)
-  gantry.add(board)
-  const scaleChain = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.56, 5), cache.goldMat)
-  scaleChain.position.set(0, 1.96, 0)
-  gantry.add(scaleChain)
-  const hook = new THREE.Mesh(new THREE.TorusGeometry(0.11, 0.028, 6, 12, Math.PI * 1.4), cache.goldMat)
-  hook.position.set(0, 1.62, 0)
-  hook.rotation.z = Math.PI
-  gantry.add(hook)
-  enableShadows(gantry, true, true)
-  outer.add(gantry)
-
-  // 栈桥尽头木桩上的 2 只可爱佛罗里达海滨鹈鹕（Pelicans）
-  for (const [px, pz, rot] of [
-    [0.48, 5.12, 0.5],
-    [1.82, 5.12, -0.6],
-  ]) {
-    const peli = new THREE.Group()
-    peli.position.set(px, 1.0, pz)
-    peli.rotation.y = rot
-    const pBody = new THREE.Mesh(new THREE.SphereGeometry(0.18, 8, 7), cache.pelicanWhiteMat)
-    pBody.scale.set(0.85, 1.15, 1.15)
-    pBody.position.y = 0.14
-    peli.add(pBody)
-    const pHead = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 7), cache.pelicanWhiteMat)
-    pHead.position.set(0, 0.36, 0.08)
-    peli.add(pHead)
-    const pBeak = new THREE.Mesh(new THREE.ConeGeometry(0.065, 0.32, 6), cache.pelicanBeakMat)
-    pBeak.rotation.x = Math.PI * 0.52
-    pBeak.position.set(0, 0.33, 0.28)
-    peli.add(pBeak)
-    enableShadows(peli, true, false)
-    outer.add(peli)
-  }
-
-  // 4. 海明威复古远洋海钓游艇（白船身 + 青绿水线饰带 + 飞桥驾驶舱 + 双斜撑远洋海钓支架！）
-  const yacht = new THREE.Group()
-  yacht.position.set(3.65, 0.14, 4.45)
-  yacht.rotation.y = -0.22
-  // 流线型游艇白船身
-  const yHull = new THREE.Mesh(createRoundedSolid(1.52, 3.65, 0.68, 0.42, 0.08), cache.yachtHullMat)
-  yHull.position.set(0, -0.04, 0)
-  yacht.add(yHull)
-  // 经典复古青绿水线腰带
-  const tealBand = new THREE.Mesh(createRoundedSolid(1.58, 3.55, 0.16, 0.4, 0.02), cache.yachtTealMat)
-  tealBand.position.set(0, 0.24, 0)
-  yacht.add(tealBand)
-  // 船尾柚木海钓甲板与钓椅
-  const sternDeck = new THREE.Mesh(createRoundedSolid(1.32, 1.25, 0.08, 0.1, 0.01), mats.wood)
-  sternDeck.position.set(0, 0.62, -1.05)
-  yacht.add(sternDeck)
-  const chair = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.14, 0.36, 8), cache.yachtHullMat)
-  chair.position.set(0, 0.84, -1.12)
-  yacht.add(chair)
-  // 白色船舱与环绕深色防风玻璃
-  const cabin = new THREE.Mesh(createRoundedSolid(1.24, 1.55, 0.68, 0.18, 0.04), cache.yachtHullMat)
-  cabin.position.set(0, 0.64, 0.35)
-  yacht.add(cabin)
-  const windshield = new THREE.Mesh(createRoundedSolid(1.16, 0.92, 0.36, 0.12, 0.02), cache.yachtGlassMat)
-  windshield.position.set(0, 0.9, 0.66)
-  yacht.add(windshield)
-  // 飞桥（Flying Bridge）与顶棚
-  const bridgeRail = new THREE.Mesh(createRoundedSolid(0.96, 0.85, 0.34, 0.12, 0.02), cache.yachtHullMat)
-  bridgeRail.position.set(0, 1.32, 0.22)
-  yacht.add(bridgeRail)
-  const bimini = new THREE.Mesh(createRoundedSolid(1.18, 1.05, 0.08, 0.08, 0.01), cache.yachtTealMat)
-  bimini.position.set(0, 2.02, 0.15)
-  yacht.add(bimini)
-  for (const bx of [-0.48, 0.48]) {
-    for (const bz of [-0.24, 0.56]) {
-      const strut = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.68, 5), cache.silverFishMat)
-      strut.position.set(bx, 1.68, bz)
-      yacht.add(strut)
-    }
-  }
-  // 标志性双斜撑远洋海钓支架（Outrigger Fishing Poles）
-  for (const dir of [-1, 1]) {
-    const outrigger = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.032, 3.05, 6), cache.silverFishMat)
-    outrigger.position.set(dir * 1.25, 2.15, -0.45)
-    outrigger.rotation.set(-0.48, 0, -dir * 0.62)
-    yacht.add(outrigger)
-  }
-  enableShadows(yacht, true, true)
-  outer.add(yacht)
-  bobbingProps.push({
-    obj: yacht,
-    baseY: 0.14,
-    baseRotX: 0,
-    baseRotZ: 0,
-    bobAmp: 0.08,
-    tiltAmp: 0.06,
-    speed: 1.48,
-    phase: 0.8,
-  })
-
-  // 5. 周期性凌空跃出水面的 3D 银蓝大旗鱼（Leaping Atlantic Blue Marlin！）
-  const marlinPivot = new THREE.Group()
-  const marlinBody = new THREE.Mesh(new THREE.ConeGeometry(0.18, 1.48, 9), cache.marlinBackMat)
-  marlinBody.rotation.x = Math.PI * 0.5
-  marlinBody.scale.set(0.72, 1.0, 1.08)
-  marlinPivot.add(marlinBody)
-  const marlinBelly = new THREE.Mesh(new THREE.ConeGeometry(0.145, 1.32, 8), cache.marlinBellyMat)
-  marlinBelly.rotation.x = Math.PI * 0.5
-  marlinBelly.position.set(0, -0.055, -0.04)
-  marlinPivot.add(marlinBelly)
-  // 锐利细长枪嘴（Spear Bill）
-  const bill = new THREE.Mesh(new THREE.ConeGeometry(0.032, 0.62, 6), cache.marlinBackMat)
-  bill.rotation.x = Math.PI * 0.5
-  bill.position.set(0, 0.01, 0.98)
-  marlinPivot.add(bill)
-  // 高耸旗鱼帆状背鳍
-  const sailFin = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.56, 4), cache.marlinBackMat)
-  sailFin.scale.set(0.14, 1.0, 1.55)
-  sailFin.position.set(0, 0.26, 0.04)
-  sailFin.rotation.x = -0.32
-  marlinPivot.add(sailFin)
-  // 新月形分叉尾鳍（独立尾枢轴实现空中甩尾！）
-  const tailPivot = new THREE.Group()
-  tailPivot.position.set(0, 0, -0.72)
-  const tailTop = new THREE.Mesh(new THREE.ConeGeometry(0.12, 0.44, 4), cache.marlinBackMat)
-  tailTop.scale.set(0.18, 1.0, 0.65)
-  tailTop.position.set(0, 0.16, -0.14)
-  tailTop.rotation.x = -0.62
-  tailPivot.add(tailTop)
-  const tailBot = new THREE.Mesh(new THREE.ConeGeometry(0.12, 0.44, 4), cache.marlinBellyMat)
-  tailBot.scale.set(0.18, 1.0, 0.65)
-  tailBot.position.set(0, -0.16, -0.14)
-  tailBot.rotation.x = Math.PI + 0.62
-  tailPivot.add(tailBot)
-  marlinPivot.add(tailPivot)
-  enableShadows(marlinPivot, true, false)
-  outer.add(marlinPivot)
-
-  const splashRing = new THREE.Mesh(new THREE.RingGeometry(0.25, 0.58, 18), cache.splashRingMat)
-  splashRing.rotation.x = -Math.PI * 0.5
-  splashRing.position.set(-3.15, 0.06, 4.45)
-  splashRing.visible = false
-  outer.add(splashRing)
-
-  const leapingMarlin: LeapingMarlinRig = {
-    pivot: marlinPivot,
-    tail: tailPivot,
-    splashRing,
-    centerX: -3.15,
-    centerZ: 4.45,
-    headingY: 0.65,
-    arcRadius: 1.55,
-    peakHeight: 2.15,
-    cycleSec: 4.4,
-    leapDurationSec: 1.55,
-    phaseOffset: 0.8,
-  }
-
-  // 6. 筹备施工道具 + 2 只戴船长帽（'captain'）与潜水面镜（'goggles'）的小 Biu 工匠
-  attachRegionalConstructionCrew({
-    outer,
-    placement,
-    islands,
-    mats,
-    cache,
-    easelPos: [-2.12, 1.78, 0.55],
-    cones: [
-      [-1.02, 2.38],
-      [-0.08, 2.48],
-      [2.32, 1.48],
-    ],
-    lumberPos: [2.25, 0.48, -0.35],
-    barricadePos: [-0.88, 2.55, 0.25],
-    builders: [
-      {
-        color: '#14b8a6',
-        hat: 'captain',
-        x: 0.48,
-        z: 1.62,
-        rotY: -2.4,
+        color: '#38bdf8',
+        hat: 'doppa',
+        x: 0.92,
+        z: 0.45,
+        rotY: -2.25,
         mode: 'builder',
         withHammer: true,
         scale: 0.96,
         phase: 0.2,
       },
       {
-        color: '#fb923c',
-        hat: 'goggles',
-        x: -1.18,
-        z: 1.38,
-        rotY: 2.75,
-        mode: 'builder',
-        withHammer: true,
-        scale: 0.9,
+        color: '#facc15',
+        hat: 'doppa',
+        x: -1.62,
+        z: 1.15,
+        rotY: 1.95,
+        mode: 'bounce',
+        withHammer: false,
+        scale: 0.92,
         phase: 1.65,
       },
     ],
@@ -5133,26 +6080,45 @@ function buildFloridaKeysDiorama(
     cautionLights,
   })
 
-  const pointLight = new THREE.PointLight('#ffe08a', 1.15, 13, 1.6)
-  pointLight.position.set(-1.12, baseY + 4.45, -0.68)
+  const pointLight = new THREE.PointLight('#bae6fd', 1.05, 13, 1.6)
+  pointLight.position.set(1.2, baseY + 2.8, 0.5)
   outer.add(pointLight)
 
   return {
     group: outer,
-    peakOffset: 5.95,
-    dockTip: jetty.dockTip.clone().setX(placement.x + 1.15),
+    peakOffset: 5.05,
+    dockTip: computeSouthernDockTip(placement, islands),
     blobs,
     beaconRotor,
     sparkMotes,
+    steamPuffs,
     cautionLights,
-    bobbingProps,
-    leapingMarlin,
+    swayNodes,
+    twinkleNodes,
     pointLight,
   }
 }
 
+type ChinaDioramaBuilder = (
+  placement: IslandPlacement,
+  islands: readonly IslandPlacement[],
+  mats: AtollMaterialLibrary,
+  cache: SharedLandmarkCache,
+  lanternMat: THREE.MeshStandardMaterial,
+  baseY: number,
+) => DistrictBuildResult
+
+/** 🇨🇳 中国 5 大绝美筹备钓场 3D 实景构建映射表（TypeScript 编译期 100% 强制覆盖所有 TownLandmarkKey） */
+const CHINA_DIORAMA_BUILDERS: Record<TownLandmarkKey, ChinaDioramaBuilder> = {
+  jiuzhaigou: buildJiuzhaigouDiorama,
+  wuhan: buildWuhanDiorama,
+  duanqiao: buildDuanqiaoDiorama,
+  huanghe: buildHuangheDiorama,
+  sailimu: buildSailimuDiorama,
+}
+
 // ============================================================================
-// 主导出入口：构建 BIU 小镇地标岛屿或 5 大全球特色筹备钓场 3D 实景岛屿
+// 主导出入口：构建中国 5 大名胜筹备钓场 3D 实景岛屿或历史地标岛屿
 // ============================================================================
 
 export function buildTownDistrictIsland(
@@ -5186,36 +6152,18 @@ export function buildTownDistrictIsland(
   }
   group.add(hitMesh)
 
-  const landmarkKey: string = placement.landmarkKey ?? ''
-  const isNonTropicalGlobalFishery =
-    placement.kind === 'construction' &&
-    (landmarkKey === 'qiandaohu' ||
-      landmarkKey === 'setouchi' ||
-      landmarkKey === 'lofoten' ||
-      landmarkKey === 'santorini')
+  const chinaBuilder =
+    placement.kind === 'construction' && placement.landmarkKey
+      ? CHINA_DIORAMA_BUILDERS[placement.landmarkKey]
+      : undefined
 
-  // 2. 热带浅滩珊瑚礁与曲干椰林仅用于佛罗里达礁岛及热带岛屿（中/日/挪/希全部使用 100% 本地植被与海岸！）
+  // 2. 热带浅滩珊瑚礁与曲干椰林绝不用于中国 5 大名胜钓场（严禁出现热带椰子树！）
   let palms: PalmRig[] = []
-  if (!isNonTropicalGlobalFishery) {
+  if (!chinaBuilder) {
     group.add(buildTownCoralEdge(placement, islands, mats, cache))
     const palmBundle = buildFramingPalms(placement, islands, mats, cache)
     group.add(palmBundle.group)
     palms = palmBundle.palms
-    if (landmarkKey === 'floridakeys') {
-      // 佛罗里达礁岛额外点缀 2 棵经典优雅海风椰树（灯塔右后与海岸西翼）
-      const extraPalms: Array<[number, number, number, number, number]> = [
-        [2.35, -1.75, 4.1, 1.15, -0.55],
-        [-2.95, 0.95, 3.55, 0.95, 2.55],
-      ]
-      for (let i = 0; i < extraPalms.length; i += 1) {
-        const [px, pz, h, lean, az] = extraPalms[i]
-        const gy = Math.max(0.24, sampleTerrainHeight(placement.x + px, placement.z + pz, islands))
-        const builtPalm = buildCurvedPalm(mats, cache, h, lean, az, placement.seed + 2.3 + i * 0.7)
-        builtPalm.group.position.set(px, gy, pz)
-        group.add(builtPalm.group)
-        palms.push(builtPalm.rig)
-      }
-    }
   }
 
   // 3. 岛屿独立暖光窗灯材质（响应昼夜氛围与选中高亮）
@@ -5223,28 +6171,19 @@ export function buildTownDistrictIsland(
   const centerY = sampleTerrainHeight(placement.x, placement.z, islands)
   const baseY = Math.max(0.82, centerY - 0.16)
 
-  // 4. 分发构建 5 大全球特色筹备钓场 3D 微缩实景，或历史地标/通用施工岛
+  // 4. 分发构建中国 5 大名胜筹备钓场 3D 微缩实景，或历史小镇地标/通用施工岛
   let built: DistrictBuildResult
-  if (placement.kind === 'construction') {
-    if (landmarkKey === 'qiandaohu') {
-      built = buildQiandaohuDiorama(placement, islands, mats, cache, lanternMat, baseY)
-    } else if (landmarkKey === 'setouchi') {
-      built = buildSetouchiDiorama(placement, islands, mats, cache, lanternMat, baseY)
-    } else if (landmarkKey === 'lofoten') {
-      built = buildLofotenDiorama(placement, islands, mats, cache, lanternMat, baseY)
-    } else if (landmarkKey === 'santorini') {
-      built = buildSantoriniDiorama(placement, islands, mats, cache, lanternMat, baseY)
-    } else if (landmarkKey === 'floridakeys') {
-      built = buildFloridaKeysDiorama(placement, islands, mats, cache, lanternMat, baseY)
-    } else {
-      built = buildConstructionIsland(placement, islands, mats, cache, baseY)
-    }
+  if (chinaBuilder) {
+    built = chinaBuilder(placement, islands, mats, cache, lanternMat, baseY)
+  } else if (placement.kind === 'construction') {
+    built = buildConstructionIsland(placement, islands, mats, cache, baseY)
   } else {
-    if (landmarkKey === 'guild') {
+    const legacyKey: string = placement.landmarkKey ?? ''
+    if (legacyKey === 'guild') {
       built = buildGuildHallLandmark(placement, islands, mats, cache, lanternMat, baseY)
-    } else if (landmarkKey === 'farm') {
+    } else if (legacyKey === 'farm') {
       built = buildFarmLandmark(placement, islands, mats, cache, lanternMat, baseY)
-    } else if (landmarkKey === 'market') {
+    } else if (legacyKey === 'market') {
       built = buildMarketLandmark(placement, islands, mats, cache, lanternMat, baseY)
     } else {
       built = buildTownHallLandmark(placement, islands, mats, cache, lanternMat, baseY)
@@ -5270,7 +6209,7 @@ export function buildTownDistrictIsland(
 
   const labelAnchor = new THREE.Vector3(placement.x, baseY + built.peakOffset + 0.72, placement.z)
 
-  // 缓存句柄字段，确保 update() 严格零分配
+  // 缓存句柄字段，确保 update() 严格零 GC 分配
   const blobs = built.blobs
   const windmillRotor = built.windmillRotor
   const beaconRotor = built.beaconRotor
@@ -5285,8 +6224,10 @@ export function buildTownDistrictIsland(
   const swayNodes = built.swayNodes
   const bobbingProps = built.bobbingProps
   const fallingParticles = built.fallingParticles
-  const auroraUniforms = built.auroraUniforms
-  const leapingMarlin = built.leapingMarlin
+  const waterfallStrips = built.waterfallStrips
+  const shuttleTrains = built.shuttleTrains
+  const wheelRotors = built.wheelRotors
+  const twinkleNodes = built.twinkleNodes
   const seed = placement.seed
   const isConstruction = placement.kind === 'construction'
 
@@ -5301,7 +6242,7 @@ export function buildTownDistrictIsland(
     update(time, dt, opts) {
       const clampedDt = dt > 0.05 ? 0.05 : dt
 
-      // 1. 椰林海风轻拂（仅热带岛屿）
+      // 1. 椰林海风轻拂（仅限历史热带岛屿）
       for (let i = 0; i < palms.length; i += 1) {
         const p = palms[i]
         p.crown.rotation.x = p.baseRotX + Math.sin(time * 1.12 + p.phase) * 0.05
@@ -5353,7 +6294,7 @@ export function buildTownDistrictIsland(
         }
       }
 
-      // 3. 地标与区域特色动态机关（风车、灯塔光束、旗帜、喷泉、灯笼）
+      // 3. 地标与区域特色动态机关（风车、赛里木灯塔光束、旗帜、喷泉、灯笼、黄河古水车）
       if (windmillRotor) {
         const spin = 0.85 + (opts.hovered || opts.selected ? 0.45 : 0)
         windmillRotor.rotation.z -= spin * clampedDt
@@ -5361,6 +6302,16 @@ export function buildTownDistrictIsland(
 
       if (beaconRotor) {
         beaconRotor.rotation.y += (0.72 + (opts.selected ? 0.35 : 0)) * clampedDt
+      }
+
+      if (wheelRotors) {
+        for (let i = 0; i < wheelRotors.length; i += 1) {
+          const wr = wheelRotors[i]
+          const delta = wr.speed * clampedDt
+          if (wr.axis === 'x') wr.obj.rotation.x += delta
+          else if (wr.axis === 'y') wr.obj.rotation.y += delta
+          else wr.obj.rotation.z += delta
+        }
       }
 
       if (flagPivot) {
@@ -5393,7 +6344,7 @@ export function buildTownDistrictIsland(
         }
       }
 
-      // 4. 区域自然风动（竹林/垂柳/樱花冠/鲤鱼旗/云杉/晾晒鳕鱼/彩旗）
+      // 4. 区域自然风动与生灵互动（五彩经幡 / 红枫白桦 / 呆萌小熊猫探头摇尾 / 梧桐 / 覆雪垂柳 / 天山云杉）
       if (swayNodes) {
         for (let i = 0; i < swayNodes.length; i += 1) {
           const s = swayNodes[i]
@@ -5405,7 +6356,7 @@ export function buildTownDistrictIsland(
         }
       }
 
-      // 5. 水面轻摇漂浮物（乌篷船 / 荷叶 / 北极浮冰 / 海明威海钓游艇）
+      // 5. 水面轻摇漂浮物（江南乌篷画舫 / 枯荷叶 / 非遗羊皮筏子）
       if (bobbingProps) {
         for (let i = 0; i < bobbingProps.length; i += 1) {
           const bp = bobbingProps[i]
@@ -5417,7 +6368,7 @@ export function buildTownDistrictIsland(
         }
       }
 
-      // 6. 3D 飘落樱花花瓣 / 北极雪花粒子（零分配循环飘洒）
+      // 6. 3D 飘落江南细雪 / 九寨秋叶粒子（零分配循环飘洒）
       if (fallingParticles) {
         for (let i = 0; i < fallingParticles.length; i += 1) {
           const fp = fallingParticles[i]
@@ -5437,61 +6388,66 @@ export function buildTownDistrictIsland(
         }
       }
 
-      // 7. 挪威峡湾极光光幕 GPU 波动
-      if (auroraUniforms) {
-        auroraUniforms.uTime.value = time
-      }
-
-      // 8. 佛罗里达大西洋蓝枪鱼周期性破水凌空跃弧
-      if (leapingMarlin) {
-        const m = leapingMarlin
-        const localT = (time + m.phaseOffset) % m.cycleSec
-        if (localT < m.leapDurationSec) {
-          const u = localT / m.leapDurationSec
-          const sinU = Math.sin(u * Math.PI)
-          const cosU = Math.cos(u * Math.PI)
-          const along = (u - 0.5) * 2 * m.arcRadius
-          const dirX = Math.sin(m.headingY)
-          const dirZ = Math.cos(m.headingY)
-          const y = sinU * m.peakHeight - 0.52
-          const dy = cosU * Math.PI * m.peakHeight
-          const dAlong = 2 * m.arcRadius
-          const pitch = -Math.atan2(dy, dAlong)
-
-          m.pivot.visible = true
-          m.pivot.position.set(m.centerX + dirX * along, y, m.centerZ + dirZ * along)
-          m.pivot.rotation.set(pitch, m.headingY, Math.sin(u * Math.PI * 3) * 0.14)
-          m.tail.rotation.y = Math.sin(time * 22) * 0.34
-
-          // 破水与入水瞬间的白浪涟漪环
-          if (u < 0.28) {
-            const su = u / 0.28
-            m.splashRing.visible = true
-            m.splashRing.position.set(
-              m.centerX - dirX * m.arcRadius * 0.82,
-              0.06,
-              m.centerZ - dirZ * m.arcRadius * 0.82,
-            )
-            m.splashRing.scale.setScalar(0.6 + su * 1.45)
-          } else if (u > 0.74) {
-            const su = (u - 0.74) / 0.26
-            m.splashRing.visible = true
-            m.splashRing.position.set(
-              m.centerX + dirX * m.arcRadius * 0.82,
-              0.06,
-              m.centerZ + dirZ * m.arcRadius * 0.82,
-            )
-            m.splashRing.scale.setScalar(0.6 + su * 1.55)
-          } else {
-            m.splashRing.visible = false
-          }
-        } else {
-          m.pivot.visible = false
-          m.splashRing.visible = false
+      // 7. 瀑布流动水花条动画（九寨珍珠滩叠水 / 壶口熔金瀑布，严格零分配）
+      if (waterfallStrips) {
+        for (let i = 0; i < waterfallStrips.length; i += 1) {
+          const wf = waterfallStrips[i]
+          const u = (time * wf.speed + wf.phase) % 1
+          wf.mesh.position.set(
+            wf.x,
+            wf.startY + (wf.endY - wf.startY) * u,
+            wf.startZ + (wf.endZ - wf.startZ) * u,
+          )
+          const fade = Math.sin(u * Math.PI)
+          wf.mesh.scale.set(
+            wf.baseScaleX * (0.72 + fade * 0.45),
+            wf.baseScaleY * (0.45 + fade * 0.85),
+            1,
+          )
         }
       }
 
-      // 9. 施工敲击火星 + 江南烟雨/温泉蒸汽 + 警示灯闪烁
+      // 8. 武汉长江大桥 3D 迷你小火车定时往返滑行（平滑加减速 + 桥头停靠）
+      if (shuttleTrains) {
+        for (let i = 0; i < shuttleTrains.length; i += 1) {
+          const tr = shuttleTrains[i]
+          const halfCycle = tr.transitSec + tr.pauseSec
+          const fullCycle = halfCycle * 2
+          const ct = time % fullCycle
+          let x = tr.minX
+          let heading = 0
+          if (ct < tr.transitSec) {
+            const u = ct / tr.transitSec
+            const s = u * u * (3 - 2 * u)
+            x = tr.minX + (tr.maxX - tr.minX) * s
+            heading = 0
+          } else if (ct < halfCycle) {
+            x = tr.maxX
+            heading = 0
+          } else if (ct < halfCycle + tr.transitSec) {
+            const u = (ct - halfCycle) / tr.transitSec
+            const s = u * u * (3 - 2 * u)
+            x = tr.maxX + (tr.minX - tr.maxX) * s
+            heading = Math.PI
+          } else {
+            x = tr.minX
+            heading = Math.PI
+          }
+          tr.group.position.set(x, tr.y, tr.z)
+          tr.group.rotation.y = heading
+        }
+      }
+
+      // 9. 微光点呼吸闪烁（赛里木蓝冰微光 / 三潭印月水光 / 江城霓虹灯管）
+      if (twinkleNodes) {
+        for (let i = 0; i < twinkleNodes.length; i += 1) {
+          const tw = twinkleNodes[i]
+          const sc = tw.baseScale * (1 + Math.sin(time * tw.speed + tw.phase) * tw.amp)
+          tw.mesh.scale.setScalar(sc > 0.01 ? sc : 0.01)
+        }
+      }
+
+      // 10. 施工敲击火星 + 山谷雾气/热干面热气/壶口水雾/毡房炊烟 + 警示灯闪烁
       if (sparkMotes) {
         for (let i = 0; i < sparkMotes.length; i += 1) {
           const sp = sparkMotes[i]
@@ -5529,7 +6485,7 @@ export function buildTownDistrictIsland(
         }
       }
 
-      // 10. 暖光灯笼与点光源响应昼夜主题
+      // 11. 暖光灯笼与点光源响应昼夜主题
       lanternMat.emissiveIntensity =
         Math.max(0.38, opts.lanternIntensity) + (opts.selected ? 0.55 : opts.hovered ? 0.28 : 0)
       if (pointLight) {
@@ -5537,7 +6493,7 @@ export function buildTownDistrictIsland(
           Math.max(0.22, opts.lanternIntensity * 0.9) * (0.94 + 0.06 * Math.sin(time * 4.6 + seed * 8))
       }
 
-      // 11. 海平面主题选中 / 悬停柔光环
+      // 12. 海平面主题选中 / 悬停柔光环
       const baseIdle = isConstruction ? 0.12 : 0
       const targetOpacity = opts.selected ? 0.62 : opts.hovered ? 0.36 : baseIdle
       haloMat.opacity += (targetOpacity - haloMat.opacity) * Math.min(1, clampedDt * 8)

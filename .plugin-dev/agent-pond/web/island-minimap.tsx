@@ -1,6 +1,9 @@
 /**
- * BIU 环球垂钓航海图 · 角落世界缩略小地图（IslandMiniMapWidget）+ 手绘真实世界全景航海图弹窗（IslandWorldMapModal）
- * - 展示 6 处真实世界传奇钓场：🇲🇻 马尔代夫（已开业）+ 🇨🇳 千岛湖 / 🇯🇵 濑户内海 / 🇳🇴 罗弗敦 / 🇬🇷 圣托里尼 / 🇺🇸 佛罗里达礁岛（勘探筹备中）
+ * BIU 环球钓场（BIU WORLD FISHERY）· 双级缩放航图组件
+ * - 左下角缩略小地图（IslandMiniMapWidget）：聚焦中国舆图底图，实时展示 6 座中国钓场与脉冲小 Biu 头像
+ * - 世界地图弹窗（IslandWorldMapModal）：支持「🇨🇳 聚焦中国」↔「🌍 全球航图」两档切换
+ *   - 聚焦中国：铺开 6 座中国传奇钓场（海南·西沙玻璃海✨已开业 + 九寨沟/武汉长江/断桥残雪/黄河/赛里木湖🚧筹备中）
+ *   - 全球航图：中国 6 站主锚点 + 7 处海外远航迷雾预告钓场（🔒 远航迷雾）
  * - 严格零 backdrop-filter，保证 macOS Chrome WebGL 视口锁定 60fps
  * - 键盘焦点陷阱与关闭快捷键由 useModalA11y 统一管理
  */
@@ -8,15 +11,20 @@ import { useEffect, useId, useRef, useState } from 'react'
 import {
   BIU_TOWN_DISTRICTS,
   FISHING_COVE_MAP_META,
+  OVERSEAS_FOG_FISHERIES,
   type FisheryLocalDecorSpec,
   type FisheryLocalFishSpec,
   type IslandScene,
+  type OverseasFogFisherySpec,
   type TownDistrictSpec,
   type TownLandmarkKey,
   type WorldMood,
 } from './atoll-layout.ts'
 import { useModalA11y } from './hooks/use-modal-a11y.ts'
-import { BIU_ISLAND_WORLD_MAP_DATA_URI } from './world-map-art.ts'
+import {
+  BIU_CHINA_FISHERY_MAP_DATA_URI,
+  BIU_ISLAND_WORLD_MAP_DATA_URI,
+} from './world-map-art.ts'
 
 export interface IslandMapStats {
   pondCount: number
@@ -57,7 +65,7 @@ interface IslandMiniMapWidgetProps {
   onOpenWorldMap: () => void
 }
 
-/** 左下角环球垂钓缩略小地图卡片 */
+/** 左下角中国六大钓场缩略小地图卡片 */
 export function IslandMiniMapWidget({
   activeScene,
   stats,
@@ -68,8 +76,8 @@ export function IslandMiniMapWidget({
       ? BIU_TOWN_DISTRICTS.find((d) => d.id === activeScene.districtId) ?? null
       : null
   const currentLabel = activeDistrict
-    ? `${activeDistrict.flag} ${activeDistrict.shortName}`
-    : `${FISHING_COVE_MAP_META.flag} ${FISHING_COVE_MAP_META.shortName}`
+    ? `${activeDistrict.emoji} ${activeDistrict.shortName}`
+    : `${FISHING_COVE_MAP_META.emoji} ${FISHING_COVE_MAP_META.shortName}`
   const hereX = activeDistrict ? activeDistrict.mapX : FISHING_COVE_MAP_META.mapX
   const hereY = activeDistrict ? activeDistrict.mapY : FISHING_COVE_MAP_META.mapY
 
@@ -78,18 +86,18 @@ export function IslandMiniMapWidget({
       type="button"
       className="ap3-minimap-card"
       onClick={onOpenWorldMap}
-      title="点击展开 BIU 环球垂钓航海图，前往全球 6 大传奇钓场"
-      aria-label="打开 BIU 环球垂钓航海图"
+      title="点击展开 BIU 环球钓场世界地图，畅游中国 6 大传奇钓场与全球航图"
+      aria-label="打开 BIU 环球钓场世界地图"
     >
       <div className="ap3-minimap-sea">
         <img
-          src={BIU_ISLAND_WORLD_MAP_DATA_URI}
-          alt="BIU 环球垂钓航海图缩略图"
+          src={BIU_CHINA_FISHERY_MAP_DATA_URI}
+          alt="BIU 环球钓场中国舆图缩略图"
           className="ap3-minimap-img"
           draggable={false}
         />
 
-        {/* 其余 5 处全球钓场发光微点，让小地图同样充满航海生命力 */}
+        {/* 其余 5 座中国钓场发光微点 */}
         {activeScene.kind !== 'fishing' && (
           <span
             className="ap3-minimap-dot is-open"
@@ -135,11 +143,11 @@ export function IslandMiniMapWidget({
           🧭
         </span>
 
-        {/* 马尔代夫主钓场有待提竿鱼时亮起轻量鱼获角标 */}
+        {/* 西沙玻璃海主钓场有待提竿鱼时亮起轻量鱼获角标 */}
         {stats.totalHooked > 0 && (
           <span
             className="ap3-minimap-fish-dot"
-            title={`马尔代夫珊瑚环礁有 ${stats.totalHooked} 条鱼待提竿`}
+            title={`海南 · 西沙玻璃海有 ${stats.totalHooked} 条鱼待提竿`}
           >
             🐟 {stats.totalHooked}
           </span>
@@ -163,25 +171,33 @@ interface IslandWorldMapModalProps {
   onTravel: (scene: IslandScene) => void
 }
 
+type MapZoomLevel = 'china' | 'world'
+
 type HoveredTarget =
   | { kind: 'fishing' }
   | { kind: 'construction'; district: TownDistrictSpec }
+  | { kind: 'fog'; fog: OverseasFogFisherySpec }
 
-type RibbonDock = 'bottom' | 'bottom-left' | 'top-right'
+type RibbonDock = 'bottom' | 'bottom-left' | 'bottom-right' | 'top-left' | 'top-right'
 
-/** 为东亚相邻钓场与高纬度钓场分配错位停靠方向，确保 6 枚地标彩带零重叠、不遮挡手绘建筑 */
+/** 为中国六大相邻钓场分配错位停靠方向，确保 6 枚地标彩带 100% 零重叠 */
 const DISTRICT_RIBBON_DOCK: Record<TownLandmarkKey, RibbonDock> = {
-  qiandaohu: 'bottom-left',
-  setouchi: 'top-right',
-  lofoten: 'bottom',
-  santorini: 'bottom',
-  floridakeys: 'bottom',
+  jiuzhaigou: 'bottom-left',
+  huanghe: 'top-right',
+  wuhan: 'bottom-left',
+  duanqiao: 'top-right',
+  sailimu: 'bottom',
 }
 
-/** 提炼超紧凑地名用于海图地标彩带（如「千岛湖 · 烟雨江南湾」→「千岛湖」） */
-function mapRibbonTitle(fullName: string): string {
-  const idx = fullName.indexOf(' · ')
-  return idx > 0 ? fullName.slice(0, idx) : fullName
+/** 为全球航图 7 处海外迷雾钓场分配边角安全停靠方向，避免裁切或遮挡邻近航标 */
+const OVERSEAS_FOG_DOCK: Record<string, RibbonDock> = {
+  'fog-alaska': 'bottom-right',
+  'fog-floridakeys': 'bottom',
+  'fog-iceland': 'bottom-left',
+  'fog-lofoten': 'bottom-right',
+  'fog-santorini': 'bottom',
+  'fog-setouchi': 'top-left',
+  'fog-gbr': 'bottom-left',
 }
 
 interface PostcardPreviewData {
@@ -193,6 +209,7 @@ interface PostcardPreviewData {
   coordinates: string
   climateLabel: string
   mascotOutfit: string
+  boatLabel: string
   description: string
   accentColor: string
   localFish: readonly FisheryLocalFishSpec[]
@@ -210,14 +227,18 @@ export function IslandWorldMapModal({
   onClose,
   onTravel,
 }: IslandWorldMapModalProps) {
+  const [mapZoom, setMapZoom] = useState<MapZoomLevel>('china')
   const [hovered, setHovered] = useState<HoveredTarget | null>(null)
+  const [pinnedFog, setPinnedFog] = useState<OverseasFogFisherySpec | null>(null)
   const dialogRef = useRef<HTMLDivElement | null>(null)
 
   useModalA11y({ open, onClose, containerRef: dialogRef })
 
   useEffect(() => {
     if (!open) return
+    setMapZoom('china')
     setHovered(null)
+    setPinnedFog(null)
   }, [open])
 
   if (!open) return null
@@ -232,56 +253,74 @@ export function IslandWorldMapModal({
         }
       : { kind: 'fishing' }
 
-  const preview = hovered ?? fallbackTarget
+  const preview: HoveredTarget =
+    mapZoom === 'world'
+      ? hovered ?? (pinnedFog ? { kind: 'fog', fog: pinnedFog } : { kind: 'fishing' })
+      : hovered && hovered.kind !== 'fog'
+        ? hovered
+        : fallbackTarget
+
   const isPreviewHere =
     preview.kind === 'fishing'
       ? activeScene.kind === 'fishing'
-      : activeScene.kind === 'construction' &&
-        activeScene.districtId === preview.district.id
+      : preview.kind === 'construction'
+        ? activeScene.kind === 'construction' &&
+          activeScene.districtId === preview.district.id
+        : false
 
-  const card: PostcardPreviewData =
-    preview.kind === 'fishing'
-      ? {
-          flag: FISHING_COVE_MAP_META.flag,
-          emoji: FISHING_COVE_MAP_META.emoji,
-          name: FISHING_COVE_MAP_META.name,
-          shortName: FISHING_COVE_MAP_META.shortName,
-          region: FISHING_COVE_MAP_META.region,
-          coordinates: FISHING_COVE_MAP_META.coordinates,
-          climateLabel: FISHING_COVE_MAP_META.climateLabel,
-          mascotOutfit: FISHING_COVE_MAP_META.mascotOutfit,
-          description: FISHING_COVE_MAP_META.description,
-          accentColor: FISHING_COVE_MAP_META.accentColor,
-          localFish: FISHING_COVE_MAP_META.localFish,
-          localDecor: FISHING_COVE_MAP_META.localDecor,
-          isOpen: true,
-          progress: 100,
-          targetScene: { kind: 'fishing' },
-        }
-      : {
-          flag: preview.district.flag,
-          emoji: preview.district.emoji,
-          name: preview.district.name,
-          shortName: preview.district.shortName,
-          region: preview.district.region,
-          coordinates: preview.district.coordinates,
-          climateLabel: preview.district.climateLabel,
-          mascotOutfit: preview.district.mascotOutfit,
-          description: preview.district.description,
-          accentColor: preview.district.accentColor,
-          localFish: preview.district.localFish,
-          localDecor: preview.district.localDecor,
-          isOpen: false,
-          progress: preview.district.progress,
-          targetScene: { kind: 'construction', districtId: preview.district.id },
-        }
+  const card: PostcardPreviewData | null =
+    preview.kind === 'fog'
+      ? null
+      : preview.kind === 'fishing'
+        ? {
+            flag: FISHING_COVE_MAP_META.flag,
+            emoji: FISHING_COVE_MAP_META.emoji,
+            name: FISHING_COVE_MAP_META.name,
+            shortName: FISHING_COVE_MAP_META.shortName,
+            region: FISHING_COVE_MAP_META.region,
+            coordinates: FISHING_COVE_MAP_META.coordinates,
+            climateLabel: FISHING_COVE_MAP_META.climateLabel,
+            mascotOutfit: FISHING_COVE_MAP_META.mascotOutfit,
+            boatLabel: FISHING_COVE_MAP_META.boatLabel,
+            description: FISHING_COVE_MAP_META.description,
+            accentColor: FISHING_COVE_MAP_META.accentColor,
+            localFish: FISHING_COVE_MAP_META.localFish,
+            localDecor: FISHING_COVE_MAP_META.localDecor,
+            isOpen: true,
+            progress: 100,
+            targetScene: { kind: 'fishing' },
+          }
+        : {
+            flag: preview.district.flag,
+            emoji: preview.district.emoji,
+            name: preview.district.name,
+            shortName: preview.district.shortName,
+            region: preview.district.region,
+            coordinates: preview.district.coordinates,
+            climateLabel: preview.district.climateLabel,
+            mascotOutfit: preview.district.mascotOutfit,
+            boatLabel: preview.district.boatLabel,
+            description: preview.district.description,
+            accentColor: preview.district.accentColor,
+            localFish: preview.district.localFish,
+            localDecor: preview.district.localDecor,
+            isOpen: false,
+            progress: preview.district.progress,
+            targetScene: { kind: 'construction', districtId: preview.district.id },
+          }
+
+  const switchZoom = (next: MapZoomLevel) => {
+    setMapZoom(next)
+    setHovered(null)
+    setPinnedFog(null)
+  }
 
   return (
     <div
       className="ap-modal-backdrop ap3-wmap-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="BIU 小岛世界地图"
+      aria-label="BIU 环球钓场世界地图"
       data-mood={mood}
       onClick={onClose}
     >
@@ -297,21 +336,53 @@ export function IslandWorldMapModal({
               <BiuBlobPinSvg size={28} />
             </span>
             <div>
-              <h3>BIU 环球垂钓航海图</h3>
+              <h3>
+                BIU 环球钓场 · {mapZoom === 'china' ? '中国六大传奇钓场' : '全球远航迷雾航图'}
+              </h3>
               <p>
-                已开航 1 处传奇钓场（🇲🇻 马尔代夫）· 5 处全球特色钓场筹备勘探中 ·
-                点击任意钓场立即启航
+                {mapZoom === 'china'
+                  ? 'BIU WORLD FISHERY · 🇨🇳 已开业 1 站（西沙玻璃海）· 5 处中国特色钓场筹备中 · 点击立即启航'
+                  : 'BIU WORLD FISHERY · 🇨🇳 中国 6 站已开启 · 7 处海外远航钓场迷雾待揭 · 点击迷雾查看探索预告'}
               </p>
             </div>
           </div>
+
+          <div className="ap3-wmap-zoom-tabs" role="group" aria-label="地图缩放层级切换">
+            <button
+              type="button"
+              className={`ap3-wmap-zoom-btn${mapZoom === 'china' ? ' is-active' : ''}`}
+              aria-pressed={mapZoom === 'china'}
+              onClick={() => switchZoom('china')}
+            >
+              🇨🇳 聚焦中国
+            </button>
+            <button
+              type="button"
+              className={`ap3-wmap-zoom-btn${mapZoom === 'world' ? ' is-active' : ''}`}
+              aria-pressed={mapZoom === 'world'}
+              onClick={() => switchZoom('world')}
+            >
+              🌍 全球航图
+            </button>
+          </div>
+
           <div className="ap3-wmap-legend">
-            <span className="ap3-wmap-leg is-open">✨ 已开业</span>
-            <span className="ap3-wmap-leg is-wip">🚧 筹备中</span>
+            {mapZoom === 'china' ? (
+              <>
+                <span className="ap3-wmap-leg is-open">✨ 已开业</span>
+                <span className="ap3-wmap-leg is-wip">🚧 筹备中</span>
+              </>
+            ) : (
+              <>
+                <span className="ap3-wmap-leg is-open">🇨🇳 中国6站</span>
+                <span className="ap3-wmap-leg is-fog">🔒 远航迷雾</span>
+              </>
+            )}
             <button
               type="button"
               className="ap3-icon-btn"
               onClick={onClose}
-              title="关闭地图 (Esc)"
+              title="关闭地图"
               aria-label="关闭世界地图"
             >
               ✕
@@ -319,156 +390,283 @@ export function IslandWorldMapModal({
           </div>
         </header>
 
-        {/* 中部：16:9 手绘真实世界航海底图 + 6 处透明发光区域热区（绝不遮挡手绘地标与金色航线） */}
-        <div className="ap3-wmap-canvas">
+        {/* 中部：16:9 双级高清手绘底图（聚焦中国舆图 ↔ 全球远航航图） */}
+        <div className={`ap3-wmap-canvas is-zoom-${mapZoom}`}>
           <img
-            src={BIU_ISLAND_WORLD_MAP_DATA_URI}
-            alt="BIU 环球垂钓航海图手绘底图"
+            src={
+              mapZoom === 'china'
+                ? BIU_CHINA_FISHERY_MAP_DATA_URI
+                : BIU_ISLAND_WORLD_MAP_DATA_URI
+            }
+            alt={
+              mapZoom === 'china'
+                ? 'BIU 环球钓场聚焦中国六大钓场手绘舆图'
+                : 'BIU 环球钓场全球远航手绘地图'
+            }
             className="ap3-wmap-art"
             draggable={false}
           />
 
           <div className="ap3-wmap-vignette" aria-hidden="true" />
 
-          {/* 已开航传奇主钓场热区：🇲🇻 马尔代夫 · 珊瑚环礁 */}
-          <button
-            type="button"
-            className={`ap3-wmap-hotspot is-open is-hero is-dock-bottom${activeScene.kind === 'fishing' ? ' is-here' : ''}`}
-            style={{
-              left: `${FISHING_COVE_MAP_META.mapX}%`,
-              top: `${FISHING_COVE_MAP_META.mapY}%`,
-            }}
-            onMouseEnter={() => setHovered({ kind: 'fishing' })}
-            onFocus={() => setHovered({ kind: 'fishing' })}
-            onClick={() => onTravel({ kind: 'fishing' })}
-          >
-            <span className="ap3-wmap-halo" aria-hidden="true" />
-            {activeScene.kind === 'fishing' && (
-              <span className="ap3-wmap-here-avatar">
-                <BiuBlobPinSvg size={20} />
-                <em>我在这里</em>
-              </span>
-            )}
-            <span className="ap3-wmap-ribbon is-open">
-              <span className="ap3-wmap-r-flag">{FISHING_COVE_MAP_META.flag}</span>
-              <strong>{mapRibbonTitle(FISHING_COVE_MAP_META.name)}</strong>
-              <span className="ap3-wmap-badge is-open">已开业</span>
-              {stats.totalHooked > 0 && (
-                <span className="ap3-wmap-fish-chip">🐟 {stats.totalHooked}</span>
-              )}
-            </span>
-          </button>
-
-          {/* 5 处全球筹备勘探特色钓场热区 */}
-          {BIU_TOWN_DISTRICTS.map((dist) => {
-            const isHere =
-              activeScene.kind === 'construction' && activeScene.districtId === dist.id
-            const dock = DISTRICT_RIBBON_DOCK[dist.key] ?? 'bottom'
-            const herePosClass =
-              dist.key === 'setouchi'
-                ? ' is-here-below'
-                : dist.key === 'lofoten'
-                  ? ' is-here-side'
-                  : ''
-            return (
+          {mapZoom === 'china' ? (
+            <>
+              {/* 🇨🇳 已开业旗舰钓场：海南 · 西沙玻璃海 */}
               <button
-                key={dist.id}
                 type="button"
-                className={`ap3-wmap-hotspot is-wip is-dock-${dock}${isHere ? ' is-here' : ''}${herePosClass}`}
+                className={`ap3-wmap-hotspot is-open is-hero is-dock-bottom${activeScene.kind === 'fishing' ? ' is-here' : ''}`}
                 style={{
-                  left: `${dist.mapX}%`,
-                  top: `${dist.mapY}%`,
+                  left: `${FISHING_COVE_MAP_META.mapX}%`,
+                  top: `${FISHING_COVE_MAP_META.mapY}%`,
                 }}
-                onMouseEnter={() => setHovered({ kind: 'construction', district: dist })}
-                onFocus={() => setHovered({ kind: 'construction', district: dist })}
-                onClick={() => onTravel({ kind: 'construction', districtId: dist.id })}
+                onMouseEnter={() => setHovered({ kind: 'fishing' })}
+                onFocus={() => setHovered({ kind: 'fishing' })}
+                onClick={() => onTravel({ kind: 'fishing' })}
               >
-                <span
-                  className="ap3-wmap-halo"
-                  style={{ borderColor: isHere ? dist.accentColor : undefined }}
-                  aria-hidden="true"
-                />
-                {isHere && (
+                <span className="ap3-wmap-halo" aria-hidden="true" />
+                {activeScene.kind === 'fishing' && (
                   <span className="ap3-wmap-here-avatar">
                     <BiuBlobPinSvg size={20} />
                     <em>我在这里</em>
                   </span>
                 )}
-                <span className="ap3-wmap-ribbon is-wip">
-                  <span className="ap3-wmap-r-flag">{dist.flag}</span>
-                  <strong>{mapRibbonTitle(dist.name)}</strong>
-                  <span className="ap3-wmap-badge is-wip">🚧 {dist.progress}%</span>
+                <span className="ap3-wmap-ribbon is-open">
+                  <span className="ap3-wmap-r-flag">{FISHING_COVE_MAP_META.flag}</span>
+                  <strong>{FISHING_COVE_MAP_META.shortName}</strong>
+                  <span className="ap3-wmap-badge is-open">✨ 已开业</span>
+                  {stats.totalHooked > 0 && (
+                    <span className="ap3-wmap-fish-chip">🐟 {stats.totalHooked}</span>
+                  )}
                 </span>
               </button>
-            )
-          })}
+
+              {/* 🇨🇳 5 处中国筹备钓场：九寨沟 / 武汉长江 / 断桥残雪 / 黄河 / 赛里木湖 */}
+              {BIU_TOWN_DISTRICTS.map((dist) => {
+                const isHere =
+                  activeScene.kind === 'construction' && activeScene.districtId === dist.id
+                const dock = DISTRICT_RIBBON_DOCK[dist.key] ?? 'bottom'
+                const herePosClass = dock === 'top-right' ? ' is-here-below' : ''
+                return (
+                  <button
+                    key={dist.id}
+                    type="button"
+                    className={`ap3-wmap-hotspot is-wip is-dock-${dock}${isHere ? ' is-here' : ''}${herePosClass}`}
+                    style={{
+                      left: `${dist.mapX}%`,
+                      top: `${dist.mapY}%`,
+                    }}
+                    onMouseEnter={() => setHovered({ kind: 'construction', district: dist })}
+                    onFocus={() => setHovered({ kind: 'construction', district: dist })}
+                    onClick={() => onTravel({ kind: 'construction', districtId: dist.id })}
+                  >
+                    <span
+                      className="ap3-wmap-halo"
+                      style={{ borderColor: isHere ? dist.accentColor : undefined }}
+                      aria-hidden="true"
+                    />
+                    {isHere && (
+                      <span className="ap3-wmap-here-avatar">
+                        <BiuBlobPinSvg size={20} />
+                        <em>我在这里</em>
+                      </span>
+                    )}
+                    <span className="ap3-wmap-ribbon is-wip">
+                      <span className="ap3-wmap-r-flag">{dist.emoji}</span>
+                      <strong>{dist.shortName}</strong>
+                      <span className="ap3-wmap-badge is-wip">🚧 {dist.progress}%</span>
+                    </span>
+                  </button>
+                )
+              })}
+            </>
+          ) : (
+            <>
+              {/* 🌍 全球航图模式：中国核心主锚点（点击一键切回聚焦中国 6 站） */}
+              <button
+                type="button"
+                className="ap3-wmap-hotspot is-open is-hero is-dock-bottom-left is-here"
+                style={{
+                  left: `${FISHING_COVE_MAP_META.worldMapX}%`,
+                  top: `${FISHING_COVE_MAP_META.worldMapY}%`,
+                }}
+                onMouseEnter={() => setHovered({ kind: 'fishing' })}
+                onFocus={() => setHovered({ kind: 'fishing' })}
+                onClick={() => switchZoom('china')}
+              >
+                <span className="ap3-wmap-halo" aria-hidden="true" />
+                <span className="ap3-wmap-here-avatar">
+                  <BiuBlobPinSvg size={20} />
+                  <em>我在这里</em>
+                </span>
+                <span className="ap3-wmap-ribbon is-open">
+                  <span className="ap3-wmap-r-flag">🇨🇳</span>
+                  <strong>西沙玻璃海（中国6站）</strong>
+                  <span className="ap3-wmap-badge is-open">✨ 已开业</span>
+                  {stats.totalHooked > 0 && (
+                    <span className="ap3-wmap-fish-chip">🐟 {stats.totalHooked}</span>
+                  )}
+                </span>
+              </button>
+
+              {/* 🌍 7 处海外远航迷雾预告锚点 */}
+              {OVERSEAS_FOG_FISHERIES.map((fog) => {
+                const fogDock = OVERSEAS_FOG_DOCK[fog.id] ?? 'bottom'
+                const isSelectedFog =
+                  (hovered?.kind === 'fog' && hovered.fog.id === fog.id) ||
+                  pinnedFog?.id === fog.id
+                return (
+                  <button
+                    key={fog.id}
+                    type="button"
+                    className={`ap3-wmap-hotspot is-fog is-dock-${fogDock}${isSelectedFog ? ' is-selected-fog' : ''}`}
+                    style={{
+                      left: `${fog.worldMapX}%`,
+                      top: `${fog.worldMapY}%`,
+                    }}
+                    onMouseEnter={() => setHovered({ kind: 'fog', fog })}
+                    onFocus={() => setHovered({ kind: 'fog', fog })}
+                    onClick={() => {
+                      setPinnedFog(fog)
+                      setHovered({ kind: 'fog', fog })
+                    }}
+                  >
+                    <span className="ap3-wmap-halo is-fog" aria-hidden="true" />
+                    <span className="ap3-wmap-ribbon is-fog">
+                      <span className="ap3-wmap-r-flag">{fog.flag}</span>
+                      <strong>{fog.shortName}</strong>
+                      <span className="ap3-wmap-badge is-fog">🔒 远航迷雾</span>
+                    </span>
+                  </button>
+                )
+              })}
+            </>
+          )}
         </div>
 
-        {/* 底部旅行明信片简报与启航直达按钮 */}
+        {/* 底部旅行明信片预览条：支持中国钓场详情与海外迷雾探索预告 */}
         <footer className="ap3-wmap-foot">
-          <div className="ap3-wmap-preview-info">
-            <div className="ap3-wmap-preview-head">
-              <span className="ap3-wmap-preview-flag">{card.flag}</span>
-              <span>{card.emoji}</span>
-              <strong>{card.name}</strong>
-              {card.isOpen ? (
-                <span className="ap3-wmap-badge is-open">✨ 已开业 · 印度洋旗舰</span>
-              ) : (
-                <span className="ap3-wmap-badge is-wip">🚧 筹备勘探中 {card.progress}%</span>
-              )}
-              <span className="ap3-wmap-coord-pill">📍 {card.coordinates}</span>
-              {card.isOpen && (
-                <span className="ap3-wmap-stat-inline">
-                  🏝️ {stats.pondCount} 池 · 🫧 {stats.totalAnglers} 钓手 · 🐟 {stats.totalHooked}{' '}
-                  待提竿
-                </span>
-              )}
-            </div>
+          {preview.kind === 'fog' ? (
+            <>
+              <div className="ap3-wmap-preview-info">
+                <div className="ap3-wmap-preview-head">
+                  <span className="ap3-wmap-preview-flag">{preview.fog.flag}</span>
+                  <span>{preview.fog.emoji}</span>
+                  <strong>{preview.fog.name}</strong>
+                  <span className="ap3-wmap-badge is-fog">🔒 远航迷雾 · 敬请期待</span>
+                  <span className="ap3-wmap-coord-pill">📍 {preview.fog.coordinates}</span>
+                </div>
 
-            <div className="ap3-wmap-meta-pills">
-              <span className="ap3-wmap-meta-pill is-region">{card.region}</span>
-              <span
-                className="ap3-wmap-meta-pill is-biome"
-                style={{ borderColor: `${card.accentColor}77` }}
-              >
-                🌤️ {card.climateLabel}
-              </span>
-              <span className="ap3-wmap-meta-pill is-outfit">{card.mascotOutfit}</span>
-            </div>
-
-            <p className="ap3-wmap-desc">{card.description}</p>
-
-            <div className="ap3-wmap-postcard-rows">
-              <div className="ap3-wmap-chip-group">
-                <span className="ap3-wmap-group-label">🐟 当地特色鱼种</span>
-                {card.localFish.map((fish) => (
+                <div className="ap3-wmap-meta-pills">
+                  <span className="ap3-wmap-meta-pill is-region">{preview.fog.region}</span>
                   <span
-                    key={fish.name}
-                    className="ap3-wmap-fish-tag"
-                    title={`${fish.name} · ${fish.trait}`}
+                    className="ap3-wmap-meta-pill is-biome"
+                    style={{ borderColor: `${preview.fog.accentColor}77` }}
                   >
-                    {fish.emoji} {fish.name}
+                    🌤️ {preview.fog.climateLabel}
                   </span>
-                ))}
-              </div>
-              <div className="ap3-wmap-chip-group">
-                <span className="ap3-wmap-group-label">🏡 本地限定装饰</span>
-                {card.localDecor.map((decor) => (
-                  <span key={decor.name} className="ap3-wmap-decor-tag">
-                    {decor.emoji} {decor.name}
-                  </span>
-                ))}
-              </div>
-            </div>
-          </div>
+                </div>
 
-          <button
-            type="button"
-            className={`ap3-btn ap3-wmap-go${isPreviewHere ? ' is-here-btn' : ' is-primary'}`}
-            onClick={() => (isPreviewHere ? onClose() : onTravel(card.targetScene))}
-          >
-            {isPreviewHere ? '✓ 正在此钓场' : `⛵ 启航前往「${card.shortName}」`}
-          </button>
+                <p className="ap3-wmap-desc">{preview.fog.teaser}</p>
+
+                <div className="ap3-wmap-fog-unlock">
+                  <span>🧭 探索解锁条件：</span>
+                  <strong>{preview.fog.unlockHint}</strong>
+                </div>
+              </div>
+
+              <div className="ap3-wmap-foot-actions">
+                <button
+                  type="button"
+                  className="ap3-btn is-primary ap3-wmap-go"
+                  onClick={() => switchZoom('china')}
+                >
+                  🇨🇳 返回聚焦中国
+                </button>
+              </div>
+            </>
+          ) : (
+            card && (
+              <>
+                <div className="ap3-wmap-preview-info">
+                  <div className="ap3-wmap-preview-head">
+                    <span className="ap3-wmap-preview-flag">{card.flag}</span>
+                    <span>{card.emoji}</span>
+                    <strong>{card.name}</strong>
+                    {card.isOpen ? (
+                      <span className="ap3-wmap-badge is-open">✨ 已开业 · 南海玻璃海旗舰</span>
+                    ) : (
+                      <span className="ap3-wmap-badge is-wip">
+                        🚧 筹备勘探中 {card.progress}%
+                      </span>
+                    )}
+                    <span className="ap3-wmap-coord-pill">📍 {card.coordinates}</span>
+                    {card.isOpen && (
+                      <span className="ap3-wmap-stat-inline">
+                        🏝️ {stats.pondCount} 池 · 🫧 {stats.totalAnglers} 钓手 · 🐟{' '}
+                        {stats.totalHooked} 待提竿
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="ap3-wmap-meta-pills">
+                    <span className="ap3-wmap-meta-pill is-region">{card.region}</span>
+                    <span
+                      className="ap3-wmap-meta-pill is-biome"
+                      style={{ borderColor: `${card.accentColor}77` }}
+                    >
+                      🌤️ {card.climateLabel}
+                    </span>
+                    <span className="ap3-wmap-meta-pill is-outfit">{card.mascotOutfit}</span>
+                    <span className="ap3-wmap-meta-pill is-boat">{card.boatLabel}</span>
+                  </div>
+
+                  <p className="ap3-wmap-desc">{card.description}</p>
+
+                  <div className="ap3-wmap-postcard-rows">
+                    <div className="ap3-wmap-chip-group">
+                      <span className="ap3-wmap-group-label">🐟 当地特色鱼种</span>
+                      {card.localFish.map((fish) => (
+                        <span
+                          key={fish.name}
+                          className="ap3-wmap-fish-tag"
+                          title={`${fish.name} · ${fish.trait}`}
+                        >
+                          {fish.emoji} {fish.name}
+                        </span>
+                      ))}
+                    </div>
+                    <div className="ap3-wmap-chip-group">
+                      <span className="ap3-wmap-group-label">🎁 旅游伴手礼</span>
+                      {card.localDecor.map((decor) => (
+                        <span key={decor.name} className="ap3-wmap-decor-tag">
+                          {decor.emoji} {decor.name}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="ap3-wmap-foot-actions">
+                  {mapZoom === 'world' && (
+                    <button
+                      type="button"
+                      className="ap3-btn is-primary ap3-wmap-go"
+                      onClick={() => switchZoom('china')}
+                    >
+                      🇨🇳 展开中国 6 站
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className={`ap3-btn ap3-wmap-go${isPreviewHere ? ' is-here-btn' : mapZoom === 'world' ? '' : ' is-primary'}`}
+                    onClick={() => (isPreviewHere ? onClose() : onTravel(card.targetScene))}
+                  >
+                    {isPreviewHere ? '✓ 正在此钓场' : `⛵ 启航前往「${card.shortName}」`}
+                  </button>
+                </div>
+              </>
+            )
+          )}
         </footer>
       </div>
     </div>

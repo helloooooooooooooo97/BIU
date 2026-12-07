@@ -1,7 +1,7 @@
 /**
- * 灵池环礁 · 全实时 Three.js 3D 热带珊瑚环礁视口（Atoll3DView）
- * 灵感融合《Nowsome: The Atoll》《Saltline》《塞尔达：风之杖》：
- * - ACESFilmic 色调映射 + 2048×2048 PCFSoftShadowMap 柔和椰林沙滩树影 + 程序化海天 PMREM 环境反射 + 无缝天空穹顶与指数远雾
+ * BIU 环球钓场 · 全实时 Three.js 3D 中国六大钓场视口（Atoll3DView）
+ * 覆盖海南西沙玻璃海旗舰环礁 + 九寨沟 / 武汉长江 / 杭州断桥残雪 / 陕晋黄河 / 新疆赛里木湖六大实景钓场：
+ * - ACESFilmic 色调映射 + PCFSoftShadowMap 柔和日照树影 + 程序化海天 PMREM 环境反射 + 无缝天空穹顶与指数远雾
  * - 34° 长焦等距微缩风镜头、丝滑 360° 阻尼旋转 / 右键与 Shift 平移 / 滚轮缩放 + 一键飞向岛屿/大地图全景
  * - WASD / 方向键实时驾驶 V 型热带快艇、16 点动态船尾 V 形浪花尾迹与音频航速联动
  * - 3D 岛屿射线拾取 + 零 60fps React 重渲染的防重叠悬浮胶囊标签与极简 `+` 空沙洲按钮
@@ -439,7 +439,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
     const activeFisheryKey: FisheryKey =
       activeScene.kind === 'construction' && activeConstructionDistrict
         ? activeConstructionDistrict.key
-        : 'maldives'
+        : 'xisha'
 
     const islands = useMemo<IslandPlacement[]>(() => {
       if (activeScene.kind === 'construction' && activeConstructionDistrict) {
@@ -565,7 +565,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       }
     }
 
-    // 同步受控 boatCamMode prop，并在离开马尔代夫钓场或进入装扮模式时自动退出第一视角开船
+    // 同步受控 boatCamMode prop，并在离开西沙玻璃海钓场或进入装扮模式时自动退出第一视角开船
     useEffect(() => {
       if (!isFishingScene || decorateMode) {
         if (boatCamActiveRef.current) {
@@ -988,7 +988,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
           keysDown.add(k)
           engine.dirty = true
           if (k.startsWith('arrow')) e.preventDefault()
-          // 在马尔代夫钓场按下驾驶键即自动切入第一视角开船！
+          // 在西沙玻璃海钓场按下驾驶键即自动切入第一视角开船！
           if (
             latestRef.current.isFishingScene &&
             !latestRef.current.decorateMode &&
@@ -1338,7 +1338,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         engine.dirty = false
         const animDt = prefersReducedMotion ? 0 : dt
 
-        // 昼夜情绪 + 全球钓场区域 Biome 联合切换（光照、雾、天空穹顶、PMREM 反射）
+        // 昼夜情绪 + 中国六大钓场区域 Biome 联合切换（光照、雾、天空穹顶、PMREM 反射）
         if (cur.mood !== appliedMoodRef.current || cur.activeBiome !== appliedBiomeRef.current) {
           appliedMoodRef.current = cur.mood
           appliedBiomeRef.current = cur.activeBiome
@@ -1381,7 +1381,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         currentLanternIntensity +=
           (targetLanternIntensity - currentLanternIntensity) * moodBlend
 
-        // 仅在马尔代夫垂钓湾场景显示并驱动 3D 快艇、钓手与海岛装扮（先于相机计算以消除 1 帧滞后）
+        // 仅在西沙玻璃海垂钓湾场景显示并驱动 3D 快艇、钓手与海岛装扮（先于相机计算以消除 1 帧滞后）
         boat.group.visible = inFishing
         engine.anglerSystem.group.visible = inFishing
         engine.decorSystem.group.visible = inFishing
@@ -1861,7 +1861,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         eng.islandHandles.push(handle)
       }
 
-      // 更新浅海/峡湾/湖泊特色鱼群栖息地
+      // 更新中国六大钓场专属水域鱼群与生灵栖息地
       eng.scene.remove(eng.lagoonLife.group)
       eng.lagoonLife.dispose()
       eng.lagoonLife = createLagoonLifeSystem(islands, eng.mats, activeFisheryKey)
