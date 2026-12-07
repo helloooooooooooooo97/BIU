@@ -12,7 +12,7 @@ import { applyStoredTheme } from '@biu/web-app-shell/theme'
 import { parseSharePath } from '../packages/core-file-system/src/share-snapshot.ts'
 import { DEFAULT_PAGE_PREFS, parsePagePrefs } from '../packages/core-file-system/src/shared/page-prefs.ts'
 import { seedHomeSessionFetches } from '../packages/web-session-view/src/web/session-seed.ts'
-import { seedChannelFetches } from '../packages/core-chat/src/web/channel-seed.ts'
+import { seedChannelFetches } from '../packages/core-channels/src/web/channel-seed.ts'
 import { webRuntimeLoaders } from 'virtual:cordis-web-runtime'
 
 const SNAPSHOT_SEED_KEY = Symbol.for('biu.snapshotSeed')
@@ -43,6 +43,7 @@ const BOOT_PLUGIN_DEPS: Record<string, readonly string[]> = {
   'ui-hub': ['slots', 'snapshot'],
   'core-pick': ['slots'],
   'core-chat': ['slots', 'session-view', 'project-view'],
+  'core-channels': ['slots', 'session-view', 'project-view'],
   'core-file-system': ['slots', 'app-modules'],
   'core-notices': ['core-file-system'],
   'core-editor': ['core-file-system'],
@@ -103,7 +104,10 @@ export function routePromotedPluginIds(pathname = '/'): string[] {
   if (clean === '/database' || clean.startsWith('/database/') || clean.startsWith('/w/') || clean.includes('/w/')) {
     promoted.add('core-file-system')
   }
-  if (clean === '/channels' || clean.startsWith('/channels/') || clean === '/agents' || clean.startsWith('/agents/')) {
+  if (clean === '/channels' || clean.startsWith('/channels/')) {
+    promoted.add('core-channels')
+  }
+  if (clean === '/agents' || clean.startsWith('/agents/')) {
     promoted.add('core-chat')
   }
   return [...promoted]

@@ -140,7 +140,7 @@ export function resetChannelStore() {
   emit()
 }
 
-registerWorkspaceCache('core-chat-channel-store', resetChannelStore)
+registerWorkspaceCache('core-channels-store', resetChannelStore)
 
 export function setActiveChannelId(channelId: string | null) {
   setState((prev) => (prev.activeChannelId === channelId ? prev : { ...prev, activeChannelId: channelId }))

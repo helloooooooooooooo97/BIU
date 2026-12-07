@@ -4,7 +4,6 @@ import { afterEach, beforeEach, test, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { EmbeddedChatComposer, type ChatComposerTarget } from './composer.tsx'
-import { ChannelImageLightbox } from './channel-view-overlays.tsx'
 
 beforeEach(() => {
   localStorage.clear()
@@ -111,16 +110,4 @@ test('EmbeddedChatComposer /slash suggestion supports ArrowDown, IME guard, Esca
     assert.equal(sent.length, 1)
     assert.deepEqual(sent[0]?.extraTools, ['search'])
   })
-})
-
-test('ChannelImageLightbox renders role="dialog" via shared ImageLightbox and closes on Escape', () => {
-  const onClose = vi.fn()
-  render(<ChannelImageLightbox image={{ url: '/img/demo.png', name: 'demo.png' }} onClose={onClose} />)
-
-  const dialog = screen.getByRole('dialog', { name: 'demo.png' })
-  assert.equal(dialog.getAttribute('data-testid'), 'channel-image-lightbox')
-  assert.ok(screen.getByText('下载原图'))
-
-  fireEvent.keyDown(dialog, { key: 'Escape' })
-  assert.equal(onClose.mock.calls.length, 1)
 })

@@ -12,7 +12,8 @@ import {
   type ChannelMessageView,
   type ChannelSummary,
 } from '../shared/channel-types.ts'
-import { sniffChannelVisionMime, type ChannelService } from './channels.ts'
+import { sniffChannelVisionMime } from './channel-types.ts'
+import type { ChannelService } from './channels.ts'
 
 const MAX_TEXT_ATTACHMENT_CHARS = 64 * 1024
 const TEXT_EXTS = new Set([

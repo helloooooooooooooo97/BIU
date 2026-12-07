@@ -11,8 +11,6 @@ import * as sessionStore from '@biu/host-sessions/store'
 import * as sessions from '@biu/host-sessions'
 import { artifactsDir, readArtifactFile } from '@biu/host-sessions/artifacts'
 import { IMMUTABLE_PRIVATE_CACHE_CONTROL, sendBinaryResponse } from './binary-http.ts'
-import { registerChannelHttpRoutes } from './channel-http-routes.ts'
-import type { ChannelService } from './channels.ts'
 
 async function freePort() {
   return await new Promise<number>((resolve, reject) => {
@@ -170,75 +168,6 @@ test('GET /api/agents/:id/artifacts/:name supports ETag/304, Range 206/416, CORS
   } finally {
     await httpFiber.dispose()
     process.chdir(prev)
-    await rm(base, { recursive: true, force: true })
-  }
-})
-
-test('GET /api/channels/:id/uploads/:fileId delivers ETag/304, Range 206/416, CORS/CORP, immutable Cache-Control, and compression', async () => {
-  const base = await mkdtemp(join(tmpdir(), 'biu-bin-ch-'))
-  const port = await freePort()
-  const publicDir = join(base, 'public')
-  await mkdir(publicDir, { recursive: true })
-  await writeFile(join(publicDir, 'index.html'), '<html></html>')
-
-  const ctx = new Context()
-  const ready = new Promise<void>((resolve) => {
-    ctx.on('http/ready', () => resolve())
-  })
-  const httpFiber = await ctx.plugin(http, { port, publicDir })
-  await ready
-
-  const svgBody = Buffer.from(
-    '<svg xmlns="http://www.w3.org/2000/svg">' + '<rect width="10" height="10" fill="red"/>'.repeat(80) + '</svg>',
-    'utf8',
-  )
-  const fakeService = {
-    readUploadAsync: async (channelId: string, fileId: string) => {
-      if (channelId === 'ch-1' && fileId === 'f-svg.svg') {
-        return { name: 'diagram.svg', mime: 'image/svg+xml', data: svgBody }
-      }
-      return null
-    },
-  } as unknown as ChannelService
-  registerChannelHttpRoutes(ctx, fakeService)
-
-  try {
-    const res = await rawGet(port, '/api/channels/ch-1/uploads/f-svg.svg', {
-      'accept-encoding': 'br, gzip',
-    })
-    assert.equal(res.status, 200)
-    assert.equal(res.headers['content-type'], 'image/svg+xml')
-    assert.equal(res.headers['content-disposition'], 'inline')
-    assert.equal(res.headers['cache-control'], 'private, max-age=31536000, immutable')
-    assert.equal(res.headers['access-control-allow-origin'], '*')
-    assert.equal(res.headers['cross-origin-resource-policy'], 'cross-origin')
-    assert.equal(res.headers['accept-ranges'], 'bytes')
-    assert.equal(res.headers['content-encoding'], 'br')
-    assert.deepEqual(brotliDecompressSync(res.body), svgBody)
-
-    const etag = String(res.headers.etag ?? '')
-    assert.ok(etag.length > 4)
-
-    const cached = await rawGet(port, '/api/channels/ch-1/uploads/f-svg.svg', {
-      'if-none-match': `W/${etag}`,
-    })
-    assert.equal(cached.status, 304)
-    assert.equal(cached.headers['access-control-allow-origin'], '*')
-    assert.equal(cached.headers['cross-origin-resource-policy'], 'cross-origin')
-
-    const partial = await rawGet(port, '/api/channels/ch-1/uploads/f-svg.svg', {
-      range: 'bytes=0-15',
-      'accept-encoding': 'br',
-    })
-    assert.equal(partial.status, 206)
-    assert.equal(partial.headers['content-encoding'], undefined)
-    assert.equal(partial.headers['content-range'], `bytes 0-15/${svgBody.byteLength}`)
-    assert.equal(partial.body.toString('utf8'), svgBody.subarray(0, 16).toString('utf8'))
-
-    const missing = await rawGet(port, '/api/channels/ch-1/uploads/missing.png')
-    assert.equal(missing.status, 404)
-  } finally {
-    await httpFiber.dispose()
     await rm(base, { recursive: true, force: true })
   }
 })

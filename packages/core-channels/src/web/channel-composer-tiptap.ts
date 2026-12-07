@@ -13,8 +13,8 @@ import { readStorageString, writeStorageString } from '@biu/web-client/client-st
 import { mentionPickFromAttrs } from '@biu/core-editor/mention'
 import { formatPick, pickChipAttrs, pickRefFromAttrs, type PickRef } from '@biu/core-pick/web'
 import type { ChannelMention } from '../shared/channel-types.ts'
-import { PickChipNode } from './composer-pick-node.tsx'
-import { composerEditorReady } from './composer-tiptap.ts'
+import { PickChipNode } from '@biu/core-chat/composer-pick-node'
+import { composerEditorReady } from '@biu/core-chat/composer-tiptap'
 import { ChannelMentionNode } from './channel-mention-node.tsx'
 
 export { exitSuggestion }

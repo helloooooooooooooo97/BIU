@@ -1,0 +1,37 @@
+{
+  "name": "@biu/core-channels",
+  "license": "Apache-2.0",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Core-Channels：多人/多 Agent 频道 /channels、群聊与私聊",
+  "exports": {
+    "./host": "./src/host/index.ts",
+    "./web": "./src/web/index.ts",
+    "./shared": "./src/shared/channel-types.ts",
+    "./channel-seed": "./src/web/channel-seed.ts"
+  },
+  "dependencies": {
+    "@biu/biu-ui": "0.1.0",
+    "@biu/core-chat": "0.1.0",
+    "@biu/core-editor": "0.1.0",
+    "@biu/core-pick": "0.1.0",
+    "@biu/host-http": "0.1.0",
+    "@biu/host-llm": "0.1.0",
+    "@biu/host-runtime": "0.1.0",
+    "@biu/host-sessions": "0.1.0",
+    "@biu/host-storage": "0.1.0",
+    "@biu/host-tools": "0.1.0",
+    "@biu/public-mascot": "0.1.0",
+    "@biu/type-file-system": "0.1.0",
+    "@biu/types": "0.1.0",
+    "@biu/web-app-shell": "0.1.0",
+    "@biu/web-client": "0.1.0",
+    "@biu/web-session-view": "0.1.0",
+    "@biu/web-slots": "0.1.0"
+  },
+  "peerDependencies": {
+    "cordis": "4.0.0-rc.8",
+    "react": "^19.1.1"
+  }
+}

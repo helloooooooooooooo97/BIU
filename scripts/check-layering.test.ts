@@ -335,6 +335,8 @@ const ZERO_RUNTIME_CYCLE_FOUNDATION_PACKAGES = [
   'host-tools',
   'host-exec',
   'host-sessions',
+  'core-chat',
+  'core-channels',
 ] as const
 
 /**
@@ -343,10 +345,10 @@ const ZERO_RUNTIME_CYCLE_FOUNDATION_PACKAGES = [
  * Baseline before Phases 2-3 package splits: 12 intra-package runtime cycles.
  * - Phase 2 (#2707): broke 1 cycle (api-client <-> workspace-transport via @biu/web-client).
  * - Phase 3 (#2705): broke 2 cycles (biu-migrate <-> biu-schema, data-dir <-> workspace-shards via @biu/host-storage).
- * - Batch B: broke 1 cycle (host-sessions: extracted derive-messages.ts from host/index.ts).
+ * - Batch B (#2709): broke 1 cycle (host-sessions: extracted derive-messages.ts from host/index.ts).
+ * - Batch C: broke 1 cycle (core-channels: channels-collection.ts imports sniffChannelVisionMime from channel-types.ts & type-only ChannelService).
  *
- * Remaining 8 cycles (business/domain packages only):
- * - core-chat (1): host/channels-collection.ts <-> host/channels.ts
+ * Remaining 7 cycles (business/domain packages only):
  * - core-editor (1): web/slash-list.tsx <-> web/slash.ts
  * - core-file-system (5):
  *     shared/fields.ts <-> shared/group-strategies.ts
@@ -358,7 +360,7 @@ const ZERO_RUNTIME_CYCLE_FOUNDATION_PACKAGES = [
  *
  * Lower this ceiling whenever a remaining cycle is eliminated; never raise it.
  */
-const MAX_INTRA_PACKAGE_RUNTIME_CYCLES = 8
+const MAX_INTRA_PACKAGE_RUNTIME_CYCLES = 7
 
 function extractRuntimeRelativeImports(file: string, text: string): string[] {
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, false)

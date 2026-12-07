@@ -148,7 +148,7 @@ export function runtimeWebPlugin(loaded: unknown): Plugin | undefined {
 }
 
 /** 会话输入框在这两块挂上之后就能画。其余界面（文件库、编辑器）再加载。 */
-export const SESSION_UI_FIRST = ['core-pick', 'core-chat'] as const
+export const SESSION_UI_FIRST = ['core-pick', 'core-chat', 'core-channels'] as const
 
 export function orderUiPlugins<T extends { id: string }>(rows: T[]): T[] {
   const rank = (id: string) => {

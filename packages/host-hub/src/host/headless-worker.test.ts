@@ -14,6 +14,7 @@ import * as agents from '@biu/host-sessions/agents'
 import * as hubPlugin from './index.ts'
 import * as fileSystemPlugin from '@biu/core-file-system/host'
 import * as chatPlugin from '@biu/core-chat/host'
+import * as channelsPlugin from '@biu/core-channels/host'
 import * as editorPlugin from '@biu/core-editor/host'
 import * as pluginSystemPlugin from '@biu/core-plugin-system/host'
 import * as skillsPlugin from '@biu/host-skills'
@@ -93,6 +94,7 @@ test('domain plugins do not declare hard http inject at top level', () => {
     ['host-hub', hubPlugin.inject],
     ['core-file-system', fileSystemPlugin.inject],
     ['core-chat', chatPlugin.inject],
+    ['core-channels', channelsPlugin.inject],
     ['core-editor', editorPlugin.inject],
     ['core-plugin-system', pluginSystemPlugin.inject],
     ['host-skills', skillsPlugin.inject],

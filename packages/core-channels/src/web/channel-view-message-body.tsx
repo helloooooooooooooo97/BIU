@@ -3,7 +3,7 @@ import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { useWorkspaceProfile } from '@biu/biu-ui/use-workspace-profile'
 import { PickChip, splitPickStream } from '@biu/core-pick/web'
 import type { ChannelMention } from '../shared/channel-types.ts'
-import { MarkdownBody } from './markdown.tsx'
+import { MarkdownBody } from '@biu/core-chat/markdown'
 import { useSharedWorkspaceMembers } from './workspace-members-cache.ts'
 import { formatChannelMessageMarkdown } from './channel-view-helpers.ts'
 

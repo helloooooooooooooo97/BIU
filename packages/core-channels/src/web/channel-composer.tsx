@@ -55,7 +55,7 @@ import {
   editorWrapsInCompactRow,
   insertPickChips,
   runComposerCommands,
-} from './composer-tiptap.ts'
+} from '@biu/core-chat/composer-tiptap'
 import {
   CHANNEL_MENTION_PLUGIN_KEY,
   channelComposerExtensions,
@@ -71,8 +71,8 @@ import {
   writeChannelDraft,
   type ChannelMentionSuggestionHandlers,
 } from './channel-composer-tiptap.ts'
-import { handleComposerFormDragOver, runWithBoolFlag } from './composer-helpers.ts'
-import { ImageThumbs } from './image-thumbs.tsx'
+import { handleComposerFormDragOver, runWithBoolFlag } from '@biu/core-chat/composer-helpers'
+import { ImageThumbs } from '@biu/core-chat/image-thumbs'
 import { notifyChannelTyping, sendChannelMessage, uploadChannelAttachment } from './channel-store.ts'
 
 const INPUT_DEBOUNCE_MS = 120

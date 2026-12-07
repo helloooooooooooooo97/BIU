@@ -19,7 +19,7 @@ export function resetChannelSeed() {
   channelDetailSeeds.clear()
 }
 
-registerWorkspaceCache('core-chat-channel-seed', resetChannelSeed)
+registerWorkspaceCache('core-channels-seed', resetChannelSeed)
 
 export function clearSeededChannelsList() {
   channelsListSeed = null

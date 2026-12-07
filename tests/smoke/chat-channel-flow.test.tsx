@@ -2,9 +2,9 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { act, fireEvent, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
-import type { ChannelDetailPayload } from '../../packages/core-chat/src/shared/channel-types.ts'
-import { ChannelStage } from '../../packages/core-chat/src/web/channel-view.tsx'
-import { resetChannelStore } from '../../packages/core-chat/src/web/channel-store.ts'
+import type { ChannelDetailPayload } from '../../packages/core-channels/src/shared/channel-types.ts'
+import { ChannelStage } from '../../packages/core-channels/src/web/channel-view.tsx'
+import { resetChannelStore } from '../../packages/core-channels/src/web/channel-store.ts'
 import { EmbeddedChatComposer } from '../../packages/core-chat/src/web/composer.tsx'
 import type { ChatComposerTarget } from '../../packages/core-chat/src/web/composer-helpers.ts'
 import {

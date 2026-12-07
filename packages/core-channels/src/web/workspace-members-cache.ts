@@ -43,7 +43,7 @@ export function resetWorkspaceMembersCache() {
   emit()
 }
 
-registerWorkspaceCache('core-chat-workspace-members', resetWorkspaceMembersCache)
+registerWorkspaceCache('core-channels-workspace-members', resetWorkspaceMembersCache)
 
 function ensureEventsBound() {
   if (eventsBound || typeof window === 'undefined') return
