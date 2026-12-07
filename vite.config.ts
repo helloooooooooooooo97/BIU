@@ -54,7 +54,7 @@ function markSucrasePure() {
   return {
     name: 'mark-sucrase-pure',
     transform(code: string, id: string) {
-      if (id.includes('node_modules/sucrase/') || id.endsWith('/packages/core-file-system/src/web/sandbox-compile.ts')) {
+      if (id.includes('node_modules/sucrase/') || id.endsWith('/packages/web-sandbox/src/sandbox-compile.ts')) {
         return { code, map: null, moduleSideEffects: false }
       }
       return null

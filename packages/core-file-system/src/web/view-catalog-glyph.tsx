@@ -9,7 +9,7 @@ import {
 } from '@heroicons/react/16/solid'
 import type { ComponentType } from 'react'
 import type { ViewCatalogIcon } from './view-catalog.ts'
-import { SandboxKindIcon } from './sandbox-kind-icon.tsx'
+import { SandboxKindIcon } from '@biu/web-sandbox/kind-icon'
 
 export function ViewCatalogGlyph({
   icon,

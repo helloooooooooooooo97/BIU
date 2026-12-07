@@ -1,10 +1,16 @@
 import React from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot, type Root } from 'react-dom/client'
-import { hasForbiddenModuleSyntax, stripReactImports } from '@biu/core-file-system/sandbox-compile'
-import { compileSandboxSource, looksLikeJsx, transpileJsx, type SandboxCompileResult } from './compile.ts'
+import {
+  compileSandboxSource,
+  hasForbiddenModuleSyntax,
+  looksLikeJsx,
+  stripReactImports,
+  transpileJsx,
+  type SandboxCompileResult,
+} from '@biu/web-sandbox/compile'
 import { sandboxGlobals } from './gate.ts'
-import { sandboxUi } from '@biu/core-file-system/sandbox-ui'
+import { sandboxUi } from '@biu/web-sandbox/ui'
 const roots = new WeakMap<ShadowRoot, Root>()
 
 let cachedThemeKey = ''

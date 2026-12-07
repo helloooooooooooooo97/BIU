@@ -6,8 +6,8 @@ import { emitFsdbChange, type CollectionSchema, type DbRecord, type FieldSpec, t
 import { defaultTableSandboxCode, type TableSandboxItem } from '../shared/table-sandbox-model.ts'
 import { withClientTabHeaders } from './db-client.ts'
 import { createBiuProxy } from './sandbox-biu.ts'
-import { loadSandboxComponent, SandboxPreview } from './sandbox-compile.ts'
-import { useCompiledHostSource } from './sandbox-compile-worker-client.ts'
+import { loadSandboxComponent, SandboxPreview } from '@biu/web-sandbox/compile'
+import { useCompiledHostSource } from '@biu/web-sandbox/compile-worker'
 import {
   SandboxHostBar,
   SandboxSplitResize,

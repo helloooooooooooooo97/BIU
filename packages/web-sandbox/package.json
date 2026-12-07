@@ -1,0 +1,27 @@
+{
+  "name": "@biu/web-sandbox",
+  "license": "Apache-2.0",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "沙箱编译器、Worker 与安全运行容器（不是 Cordis 插件）",
+  "exports": {
+    "./syntax": "./src/sandbox-syntax.ts",
+    "./runtime": "./src/sandbox-runtime.ts",
+    "./compile": "./src/sandbox-compile.ts",
+    "./compile-worker": "./src/sandbox-compile-worker-client.ts",
+    "./ui": "./src/sandbox-ui.ts",
+    "./kind-icon": "./src/sandbox-kind-icon.tsx",
+    "./pick-pane": "./src/sandbox-pick-pane.ts"
+  },
+  "dependencies": {
+    "@biu/biu-ui": "0.1.0",
+    "@biu/core-pick": "0.1.0",
+    "@heroicons/react": "^2.2.0",
+    "comlink": "^4.4.2",
+    "sucrase": "^3.35.1"
+  },
+  "peerDependencies": {
+    "react": "^19.1.1"
+  }
+}

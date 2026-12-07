@@ -10,7 +10,7 @@ import {
 } from '@heroicons/react/16/solid'
 import React, { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { compileSandboxSource, looksLikeJsx, sandboxModuleFile } from './compile.ts'
+import { compileSandboxSource, looksLikeJsx, sandboxModuleFile } from '@biu/web-sandbox/compile'
 import { createPageBlockId } from '../../page-block-fence.ts'
 import { BASIC_BLOCK_TYPE, type BlockEditorService } from '../service.ts'
 import {

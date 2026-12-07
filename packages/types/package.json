@@ -12,7 +12,8 @@
     "./host-context": "./src/host-context.ts",
     "./api-schema": "./src/api-schema.ts",
     "./api-contracts": "./src/api-contracts.ts",
-    "./text-diff": "./src/text-diff.ts"
+    "./text-diff": "./src/text-diff.ts",
+    "./workspace-permissions": "./src/workspace-permissions.ts"
   },
   "dependencies": {
     "@biu/type-session": "0.1.0",

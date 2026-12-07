@@ -67,7 +67,9 @@ test('test hygiene: packages/**/*.test.{ts,tsx} source-regex readFileSync count 
   }
   offenders.sort()
 
-  const webOffenders = offenders.filter((p) => p.includes('/src/web/') || p.startsWith('packages/biu-ui/'))
+  const webOffenders = offenders.filter(
+    (p) => p.includes('/src/web/') || p.startsWith('packages/biu-ui/') || p.startsWith('packages/web-'),
+  )
   assert.ok(
     webOffenders.length <= MAX_WEB_SOURCE_REGEX_TESTS,
     `Web source-regex test count (${webOffenders.length}) exceeded ceiling MAX_WEB_SOURCE_REGEX_TESTS (${MAX_WEB_SOURCE_REGEX_TESTS}).\n` +

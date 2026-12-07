@@ -24,48 +24,107 @@ function walkTsFiles(dir: string, out: string[] = []): string[] {
   return out
 }
 
-test('monorepo layering: host/ never imports ../web/ and web/ never imports ../host/', () => {
+const IMPORT_SPEC_RE = /(?:from|import)\s+['"]([^'"]+)['"]/g
+const ALL_IMPORT_SPEC_RE = /(?:from|import)\s+['"]([^'"]+)['"]|\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g
+
+function extractImportSpecs(text: string, includeDynamic = false): string[] {
+  const re = includeDynamic ? ALL_IMPORT_SPEC_RE : IMPORT_SPEC_RE
+  const specs: string[] = []
+  let match: RegExpExecArray | null
+  re.lastIndex = 0
+  while ((match = re.exec(text))) {
+    const spec = match[1] ?? match[2]
+    if (spec) specs.push(spec)
+  }
+  return specs
+}
+
+type PackageMeta = {
+  dir: string
+  name: string
+  exports: Record<string, unknown>
+}
+
+function loadPackageNameMap() {
+  const nameToDir = new Map<string, string>()
+  const dirToName = new Map<string, string>()
+  const nameToMeta = new Map<string, PackageMeta>()
+  for (const dir of readdirSync(PACKAGES_DIR)) {
+    const pkgJson = join(PACKAGES_DIR, dir, 'package.json')
+    if (!existsSync(pkgJson)) continue
+    const meta = JSON.parse(readFileSync(pkgJson, 'utf8')) as {
+      name?: string
+      exports?: Record<string, unknown>
+    }
+    const name = meta.name || dir
+    nameToDir.set(name, dir)
+    dirToName.set(dir, name)
+    nameToMeta.set(name, { dir, name, exports: meta.exports ?? {} })
+  }
+  return { nameToDir, dirToName, nameToMeta }
+}
+
+function resolveBiuExportTarget(spec: string, nameToMeta: Map<string, PackageMeta>): string | null {
+  if (!spec.startsWith('@biu/')) return null
+  const parts = spec.split('/')
+  if (parts.length < 2) return null
+  const pkgName = `${parts[0]}/${parts[1]}`
+  const meta = nameToMeta.get(pkgName)
+  if (!meta) return null
+  const subpath = parts.length > 2 ? `./${parts.slice(2).join('/')}` : '.'
+  let entry = meta.exports[subpath]
+  if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+    const obj = entry as Record<string, unknown>
+    entry = obj.import ?? obj.default ?? obj.types
+  }
+  if (typeof entry !== 'string') return null
+  return `packages/${meta.dir}/${entry.replace(/^\.\//, '')}`
+}
+
+test('monorepo layering: host/ never imports web/ and web/ or packages/web-* never imports host/ (including resolved @biu/* exports)', () => {
+  const { nameToMeta } = loadPackageNameMap()
   const violations: string[] = []
   for (const pkg of readdirSync(PACKAGES_DIR)) {
     const hostDir = join(PACKAGES_DIR, pkg, 'src', 'host')
     for (const file of walkTsFiles(hostDir)) {
       const text = readFileSync(file, 'utf8')
-      const matches = text.match(/from\s+['"][^'"]*\/web\/[^'"]*['"]/g)
-      if (matches?.length) {
-        violations.push(`${relative(REPO_ROOT, file)}: ${matches.join(', ')}`)
+      const literalMatches = text.match(/from\s+['"][^'"]*\/web\/[^'"]*['"]/g)
+      if (literalMatches?.length) {
+        violations.push(`${relative(REPO_ROOT, file)}: ${literalMatches.join(', ')}`)
+      }
+      for (const spec of extractImportSpecs(text, true)) {
+        const resolved = resolveBiuExportTarget(spec, nameToMeta)
+        if (resolved && resolved.includes('/src/web/')) {
+          violations.push(`${relative(REPO_ROOT, file)}: ${spec} -> ${resolved}`)
+        }
       }
     }
-    const webDir = join(PACKAGES_DIR, pkg, 'src', 'web')
-    for (const file of walkTsFiles(webDir)) {
-      const text = readFileSync(file, 'utf8')
-      const matches = text.match(/from\s+['"][^'"]*\/host\/[^'"]*['"]/g)
-      if (matches?.length) {
-        violations.push(`${relative(REPO_ROOT, file)}: ${matches.join(', ')}`)
+    const webRoots =
+      pkg.startsWith('web-') || pkg === 'biu-ui'
+        ? [join(PACKAGES_DIR, pkg, 'src')]
+        : [join(PACKAGES_DIR, pkg, 'src', 'web')]
+    for (const webDir of webRoots) {
+      for (const file of walkTsFiles(webDir)) {
+        const text = readFileSync(file, 'utf8')
+        const literalMatches = text.match(/from\s+['"][^'"]*\/host\/[^'"]*['"]/g)
+        if (literalMatches?.length) {
+          violations.push(`${relative(REPO_ROOT, file)}: ${literalMatches.join(', ')}`)
+        }
+        for (const spec of extractImportSpecs(text, true)) {
+          const resolved = resolveBiuExportTarget(spec, nameToMeta)
+          if (resolved && resolved.includes('/src/host/')) {
+            violations.push(`${relative(REPO_ROOT, file)}: ${spec} -> ${resolved}`)
+          }
+        }
       }
     }
   }
   assert.deepEqual(
     violations,
     [],
-    `Found cross-layer host <-> web imports (move isomorphic logic to src/shared/):\n${violations.join('\n')}`,
+    `Found cross-layer host <-> web imports (move isomorphic logic to @biu/types or src/shared/):\n${violations.join('\n')}`,
   )
 })
-
-const IMPORT_SPEC_RE = /(?:from|import)\s+['"]([^'"]+)['"]/g
-
-function loadPackageNameMap() {
-  const nameToDir = new Map<string, string>()
-  const dirToName = new Map<string, string>()
-  for (const dir of readdirSync(PACKAGES_DIR)) {
-    const pkgJson = join(PACKAGES_DIR, dir, 'package.json')
-    if (!existsSync(pkgJson)) continue
-    const meta = JSON.parse(readFileSync(pkgJson, 'utf8')) as { name?: string }
-    const name = meta.name || dir
-    nameToDir.set(name, dir)
-    dirToName.set(dir, name)
-  }
-  return { nameToDir, dirToName }
-}
 
 test('unified entrypoints: no relative imports escaping package root', () => {
   const escapes: string[] = []
@@ -74,10 +133,7 @@ test('unified entrypoints: no relative imports escaping package root', () => {
     const srcDir = join(pkgRoot, 'src')
     for (const file of walkTsFiles(srcDir)) {
       const text = readFileSync(file, 'utf8')
-      let match: RegExpExecArray | null
-      IMPORT_SPEC_RE.lastIndex = 0
-      while ((match = IMPORT_SPEC_RE.exec(text))) {
-        const spec = match[1]
+      for (const spec of extractImportSpecs(text)) {
         if (!spec.startsWith('.')) continue
         const target = resolve(file, '..', spec)
         if (!target.startsWith(pkgRoot + '/') && target !== pkgRoot) {
@@ -100,10 +156,7 @@ test('unidirectional dependencies: package source import graph is acyclic (DAG)'
     const deps = new Set<string>()
     for (const file of walkTsFiles(join(PACKAGES_DIR, dir, 'src'))) {
       const text = readFileSync(file, 'utf8')
-      let match: RegExpExecArray | null
-      IMPORT_SPEC_RE.lastIndex = 0
-      while ((match = IMPORT_SPEC_RE.exec(text))) {
-        const spec = match[1]
+      for (const spec of extractImportSpecs(text)) {
         if (!spec.startsWith('@biu/')) continue
         const targetPkg = spec.split('/').slice(0, 2).join('/')
         if (targetPkg !== pkgName && nameToDir.has(targetPkg)) deps.add(targetPkg)
@@ -198,10 +251,7 @@ test('dependency hygiene: every imported @biu/* package is declared in package.j
     ])
     for (const file of walkTsFiles(join(PACKAGES_DIR, dir, 'src'))) {
       const text = readFileSync(file, 'utf8')
-      let match: RegExpExecArray | null
-      IMPORT_SPEC_RE.lastIndex = 0
-      while ((match = IMPORT_SPEC_RE.exec(text))) {
-        const spec = match[1]
+      for (const spec of extractImportSpecs(text)) {
         if (!spec.startsWith('@biu/')) continue
         const targetPkg = spec.split('/').slice(0, 2).join('/')
         if (targetPkg !== selfName && nameToDir.has(targetPkg) && !declared.has(targetPkg)) {
@@ -217,11 +267,9 @@ test('unidirectional dependencies: L2 web-app-shell never imports L3 @biu/core-*
   const violations: string[] = []
   for (const file of walkTsFiles(join(PACKAGES_DIR, 'web-app-shell', 'src'))) {
     const text = readFileSync(file, 'utf8')
-    let match: RegExpExecArray | null
-    IMPORT_SPEC_RE.lastIndex = 0
-    while ((match = IMPORT_SPEC_RE.exec(text))) {
-      if (match[1].startsWith('@biu/core-')) {
-        violations.push(`${relative(REPO_ROOT, file)} -> ${match[1]}`)
+    for (const spec of extractImportSpecs(text)) {
+      if (spec.startsWith('@biu/core-')) {
+        violations.push(`${relative(REPO_ROOT, file)} -> ${spec}`)
       }
     }
   }

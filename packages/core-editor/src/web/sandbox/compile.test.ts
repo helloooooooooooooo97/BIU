@@ -1,6 +1,6 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { compileSandboxSource, looksLikeJsx, sandboxModuleFile } from './compile.ts'
+import { compileSandboxSource, looksLikeJsx, sandboxModuleFile } from '@biu/web-sandbox/compile'
 import { SANDBOX_SAMPLE } from './sample.ts'
 
 test('board json is not a sandbox module file', () => {
