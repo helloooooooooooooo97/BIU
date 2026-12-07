@@ -70,9 +70,11 @@ export function FlyoutEmpty() {
 
 export function SearchableFlyout({
   className,
+  defaultValue,
   children,
 }: {
   className: string
+  defaultValue?: string
   children: (q: string) => ReactNode
 }) {
   const [q, setQ] = useState('')
@@ -81,6 +83,7 @@ export function SearchableFlyout({
       className={`fsdb-tool-flyout ${className}`}
       role="menu"
       label="搜索"
+      defaultValue={defaultValue}
       onKeyDown={(event) => {
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Enter') {
           event.stopPropagation()
