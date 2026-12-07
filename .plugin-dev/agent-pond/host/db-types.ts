@@ -71,6 +71,7 @@ export type PondHostContext = {
   http: HttpLike
   database: DatabaseLike
   tools?: ToolsLike
+  logger?: { warn?: (msg: string) => void; info?: (msg: string) => void }
   on?: (event: string, listener: (...args: unknown[]) => void) => () => void
   effect?: (callback: () => (() => void) | void, label?: string) => void
 }

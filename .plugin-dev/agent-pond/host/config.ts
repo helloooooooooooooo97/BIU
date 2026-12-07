@@ -203,6 +203,7 @@ export function normalizePond(raw: Partial<PondConfig>, fallbackIdx = 0): PondCo
     angler: leadAngler,
     anglers,
     decorations,
+    autoContinue: Boolean(raw.autoContinue),
     status: raw.status === 'paused' || raw.status === 'depleted' ? raw.status : 'active',
     noiseBlockedCount: clampInt(raw.noiseBlockedCount, 0, 0, 1_000_000),
     createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : base.createdAt,

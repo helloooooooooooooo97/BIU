@@ -81,7 +81,14 @@ function createPagesCollection() {
 
 function createAgentsCollection(sent: Array<{ sessionId: string; text: string; wait: unknown }>) {
   let seq = 0
-  const rows: Array<Record<string, unknown>> = [{ id: 'agent-angler-1', title: '默认钓手', busy: false }]
+  const rows: Array<Record<string, unknown>> = [
+    {
+      id: 'agent-angler-1',
+      title: '默认钓手',
+      mascot: { shape: 'crystal', color: 'violet', eye: 5 },
+      busy: false,
+    },
+  ]
   return {
     rows,
     spec: {
@@ -102,7 +109,17 @@ function createAgentsCollection(sent: Array<{ sessionId: string; text: string; w
       create: (items: Array<Record<string, unknown>>) =>
         items.map((item) => {
           const id = String(item.id ?? `agent-auto-${++seq}`)
-          const rec = { ...item, id, title: String(item.title ?? id), busy: false }
+          const rec = {
+            ...item,
+            id,
+            title: String(item.title ?? id),
+            mascot:
+              item.mascot ??
+              (seq % 2 === 1
+                ? { shape: 'cloud', color: 'cyan', eye: 3 }
+                : { shape: 'gem', color: 'orange', eye: 7 }),
+            busy: false,
+          }
           rows.push(rec)
           return rec as { id: string }
         }),
@@ -115,6 +132,21 @@ function createAgentsCollection(sent: Array<{ sessionId: string; text: string; w
           run: async (id: string, _rec: Record<string, unknown>, args?: Record<string, unknown>) => {
             sent.push({ sessionId: id, text: String(args?.text ?? ''), wait: args?.wait })
             return { ok: true, sessionId: id, queued: true, wait: false }
+          },
+        },
+        {
+          id: 'progress',
+          label: '进度',
+          for: 'agent' as const,
+          placement: [] as const,
+          run: async (id: string) => {
+            const rec = rows.find((r) => r.id === id)
+            return {
+              sessionId: id,
+              status: rec?.busy ? 'running' : 'idle',
+              inboxPending: 0,
+              lastTool: rec?.lastTool ?? null,
+            }
           },
         },
       ],
@@ -546,6 +578,56 @@ test('agent-pond packs cleanly, mounts inside StoreCapability sandbox, and execu
       stateAfterAddAngler.agents.some((a) => a.id === addedAngler.agentId && a.title.includes('夜航观察员')),
       'expected synced /agents record for newly added resident angler',
     )
+    // 真实 /agents 吉祥物形象（shape + color + eye）严格同步到驻岛钓手，确保游戏里外 1:1 一致
+    const addedAgentOpt = stateAfterAddAngler.agents.find((a) => a.id === addedAngler.agentId)
+    assert.deepEqual(addedAngler.mascot, addedAgentOpt?.mascot)
+    assert.ok(addedAngler.actionLabel.length > 0, 'expected live actionLabel on angler')
+
+    // 14.5 不同 Agent 钓到的鱼严格绑定到对应钓手 + 多钓手并行开竿 & 未满续钓 / 停竿闭环
+    const leadAngler = stateAfterAddAngler.pondStats['pond-req'].anglers[0]
+    const sentBeforeMultiCast = sent.length
+    const multiCastRes = await callRoute(routes, 'POST /api/agent-pond/cast', {
+      workspaceId: 'ws-pond',
+      body: { pondId: 'pond-req' },
+    })
+    assert.equal(multiCastRes.status, 200, JSON.stringify(multiCastRes.body))
+    assert.equal(multiCastRes.body.ok, true)
+    assert.equal(multiCastRes.body.dispatchedCount, 2, 'expected both idle resident anglers to cast in parallel')
+    assert.equal(sent.length, sentBeforeMultiCast + 2)
+    assert.equal((multiCastRes.body.state as PondStatePayload).pondStats['pond-req'].autoFishing, true)
+
+    // 钓手 2 上报鱼获 -> 严格绑定到钓手 2（anglerId + agentId + anglerName + hookedCount）
+    const fishFromSecond = (await catchTool({
+      pondId: 'pond-req',
+      anglerId: addedAngler.id,
+      agentId: addedAngler.agentId,
+      title: '插件调试日志需要按 Agent 维度聚合过滤',
+      summary: '多 Agent 并行工作时，日志混在一起很难定位单个代理的问题。',
+      species: '痛点鱼',
+      sourceTitle: '夜航实测',
+    })) as { ok: boolean; outcome: string; path: string }
+    assert.equal(fishFromSecond.ok, true)
+    assert.equal(fishFromSecond.outcome, 'spawned')
+
+    const stateAfterBoundCatch = (
+      await callRoute(routes, 'GET /api/agent-pond/state', { query: 'bootstrap=0', workspaceId: 'ws-pond' })
+    ).body as unknown as PondStatePayload
+    const caughtRec = stateAfterBoundCatch.fish.find((f) => f.path === fishFromSecond.path)
+    assert.equal(caughtRec?.anglerId, addedAngler.id)
+    assert.equal(caughtRec?.agentId, addedAngler.agentId)
+    assert.equal(caughtRec?.anglerName, addedAngler.name)
+    const leadAfter = stateAfterBoundCatch.pondStats['pond-req'].anglers.find((a) => a.id === leadAngler.id)!
+    const secondAfter = stateAfterBoundCatch.pondStats['pond-req'].anglers.find((a) => a.id === addedAngler.id)!
+    assert.equal(leadAfter.hookedCount, 0)
+    assert.equal(secondAfter.hookedCount, 1)
+
+    // 手动暂停未满续钓
+    const stopRes = await callRoute(routes, 'POST /api/agent-pond/ponds/:pondId/stop-fishing', {
+      workspaceId: 'ws-pond',
+      params: { pondId: 'pond-req' },
+    })
+    assert.equal(stopRes.status, 200)
+    assert.equal((stopRes.body.state as PondStatePayload).pondStats['pond-req'].autoFishing, false)
 
     const addedId = addedAngler.id
     const rmAnglerRes = await callRoute(routes, 'POST /api/agent-pond/ponds/:pondId/anglers', {

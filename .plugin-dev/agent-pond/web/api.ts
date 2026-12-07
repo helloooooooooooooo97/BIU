@@ -49,6 +49,13 @@ export async function clearHookedFishApi(pondId: string): Promise<{ cleared: num
   return readJson(res)
 }
 
+export async function stopFishingApi(pondId: string): Promise<{ ok: boolean; message: string; state: PondStatePayload }> {
+  const res = await fetch(`/api/agent-pond/ponds/${encodeURIComponent(pondId)}/stop-fishing`, {
+    method: 'POST',
+  })
+  return readJson(res)
+}
+
 export async function managePondAnglerApi(
   pondId: string,
   payload: {

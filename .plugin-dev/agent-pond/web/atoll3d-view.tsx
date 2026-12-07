@@ -350,7 +350,10 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         anglerId: string
         agentId: string
         name: string
+        color: string
         phase: PondRuntimeStats['anglers'][number]['phase']
+        actionLabel: string
+        hookedCount: number
         note?: string
         isLegendary: boolean
       }> = []
@@ -364,7 +367,10 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
             anglerId: a.id,
             agentId: a.agentId,
             name: a.name,
+            color: a.outfitColor,
             phase: a.phase,
+            actionLabel: a.actionLabel || '待命中',
+            hookedCount: a.hookedCount ?? 0,
             note: a.note,
             isLegendary: a.phase === 'biting' && a.targetFishRarity === 'legendary',
           })
@@ -373,24 +379,44 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       return list
     }, [isFishingScene, ponds, pondStats])
 
-    // 同步浮标数据到 LagoonLifeSystem
+    // 同步浮标数据到 LagoonLifeSystem（按归属 Agent 绑定到对应钓手竿尖与同色浮漂）
     const syncBobbersNow = () => {
       const eng = engineRef.current
       if (!eng) return
       const { hookedByPond: hMap, activePondId: actId } = latestRef.current
+      const castAnchors = eng.anglerSystem.getCastAnchors()
       const entries: BobberSyncEntry[] = []
       for (const h of eng.islandHandles) {
         if (h.kind !== 'pond') continue
         const list = hMap.get(h.id) ?? []
+        const pondAnchors = [...castAnchors.values()].filter((a) => a.pondId === h.id)
+        const byAnglerId = new Map(pondAnchors.map((a) => [a.anglerId, a]))
+        const byAgentId = new Map(
+          pondAnchors.filter((a) => a.agentId).map((a) => [a.agentId, a]),
+        )
+
         entries.push({
           pondId: h.id,
           dockTip: h.dockTip,
           isActive: h.id === actId,
-          fishList: list.map((f, idx) => ({
-            path: f.path,
-            rarity: f.rarity,
-            index: idx,
-          })),
+          fishList: list.map((f, idx) => {
+            const owner =
+              (f.anglerId ? byAnglerId.get(f.anglerId) : undefined) ??
+              (f.agentId ? byAgentId.get(f.agentId) : undefined) ??
+              pondAnchors[0]
+            return {
+              path: f.path,
+              rarity: f.rarity,
+              index: idx,
+              anglerKey: owner?.key,
+              anchorPos: owner?.rodTipPos,
+              outDirX: owner?.outDirX,
+              outDirZ: owner?.outDirZ,
+              castCenterX: owner?.castX,
+              castCenterZ: owner?.castZ,
+              color: owner?.color,
+            }
+          }),
         })
       }
       eng.lagoonLife.syncBobbers(entries)
@@ -651,8 +677,8 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       }
       engineRef.current = engine
       appliedMoodRef.current = initMood
-      syncBobbersNow()
       syncAnglersAndDecorNow()
+      syncBobbersNow()
 
       // --- 键盘快艇控制（忽略输入框） ---
       const keysDown = new Set<string>()
@@ -1081,13 +1107,13 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
           })
         }
 
-        engine.lagoonLife.update(elapsed, dt)
         if (inFishing) {
           engine.anglerSystem.update(elapsed, dt, (sx, sz, gold) => {
             engine.lagoonLife.spawnSplash(sx, sz, gold ? 1.45 : 1.05, Boolean(gold))
           })
           engine.decorSystem.update(elapsed, dt, moodSpec.lanternIntensity)
         }
+        engine.lagoonLife.update(elapsed, dt)
 
         renderer.render(scene, camera)
 
@@ -1156,7 +1182,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
           el.style.pointerEvents = 'auto'
         }
 
-        // 投影 3D 活体钓手头顶状态微标 + 轻量防重叠排斥（彻底避免多个「溜鱼中」气泡糊在一起）
+        // 投影 3D 活体钓手头顶「名字 + 实时动作」标签 + 防重叠排斥
         if (inFishing) {
           const activeIdNow = cur.activePondId
           const isDecoratingNow = cur.decorateMode
@@ -1170,7 +1196,8 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
               anchor.phase === 'searching' ||
               anchor.phase === 'biting'
             const shouldShow =
-              !isDecoratingNow && (isImportantPhase || (anchor.pondId === activeIdNow && engine.distance < 46))
+              !isDecoratingNow &&
+              (isImportantPhase || anchor.pondId === activeIdNow || engine.distance < 68)
             if (!shouldShow) {
               el.style.opacity = '0'
               el.style.pointerEvents = 'none'
@@ -1180,24 +1207,24 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
             const inFront = projVec.z >= -1 && projVec.z <= 1
             const ax = (projVec.x * 0.5 + 0.5) * viewportW
             const ay = (-projVec.y * 0.5 + 0.5) * viewportH
-            if (!inFront || ax < 24 || ax > viewportW - 24 || ay < 84 || ay > viewportH - 60) {
+            if (!inFront || ax < 24 || ax > viewportW - 24 || ay < 76 || ay > viewportH - 52) {
               el.style.opacity = '0'
               el.style.pointerEvents = 'none'
               continue
             }
             visibleAnglers.push({ key: anchor.key, x: ax, y: ay, el })
           }
-          // 2 轮轻量排斥，确保同一岛上多位钓手气泡错落散开
-          for (let iter = 0; iter < 2; iter += 1) {
+          // 3 轮轻量排斥，确保同一岛上多位钓手名字+动作牌错落散开不重叠
+          for (let iter = 0; iter < 3; iter += 1) {
             for (let i = 0; i < visibleAnglers.length; i += 1) {
               const a = visibleAnglers[i]
               for (let j = i + 1; j < visibleAnglers.length; j += 1) {
                 const b = visibleAnglers[j]
                 const dx = b.x - a.x
                 const dy = b.y - a.y
-                if (Math.abs(dx) < 76 && Math.abs(dy) < 26) {
-                  const pushX = (76 - Math.abs(dx)) * 0.28 * (dx >= 0 ? 1 : -1)
-                  const pushY = (26 - Math.abs(dy)) * 0.42 * (dy >= 0 ? 1 : -1)
+                if (Math.abs(dx) < 138 && Math.abs(dy) < 32) {
+                  const pushX = (138 - Math.abs(dx)) * 0.24 * (dx >= 0 ? 1 : -1)
+                  const pushY = (32 - Math.abs(dy)) * 0.44 * (dy >= 0 ? 1 : -1)
                   a.x -= pushX
                   b.x += pushX
                   a.y -= pushY
@@ -1284,8 +1311,8 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       eng.lagoonLife.dispose()
       eng.lagoonLife = createLagoonLifeSystem(islands, eng.mats)
       eng.scene.add(eng.lagoonLife.group)
-      syncBobbersNow()
       syncAnglersAndDecorNow()
+      syncBobbersNow()
 
       // 若初次加载完成，则将镜头对准当前场景的英雄构图
       if (!eng.hasCenteredInitially) {
@@ -1328,15 +1355,11 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       }
     }, [sceneKey, activeScene.kind, islands, ponds.length])
 
-    // 3. 鱼获或活动池塘变更时轻量增量同步 3D 浮标、涟漪与传说金光环
-    useEffect(() => {
-      syncBobbersNow()
-    }, [hookedByPond, activePondId, layoutSignature])
-
-    // 4. 钓手编队、实时阶段或海岛装扮变化时增量同步 3D 活体钓手与装饰系统
+    // 3. 钓手编队、实时阶段、海岛装扮与归属浮标统一按顺序增量同步（先同步钓手锚点再同步浮标）
     useEffect(() => {
       syncAnglersAndDecorNow()
-    }, [ponds, pondStats, activePondId, decorateMode, selectedDecorSlotId, layoutSignature])
+      syncBobbersNow()
+    }, [ponds, pondStats, hookedByPond, activePondId, decorateMode, selectedDecorSlotId, layoutSignature])
 
     return (
       <div ref={containerRef} className="ap3-world-wrap">
@@ -1438,7 +1461,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
             )
           })}
 
-          {/* 3D 活体钓手实时状态微标（点击直达 Agent 会话） */}
+          {/* 3D 活体钓手头顶「名字 + 实时动作」标牌（点击直达 Agent 会话） */}
           {anglerBadges.map((b) => {
             const phaseIcon =
               b.phase === 'biting'
@@ -1455,19 +1478,20 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
                         ? '❓'
                         : '💤'
             const phaseLabel =
-              b.phase === 'biting'
+              b.actionLabel ||
+              (b.phase === 'biting'
                 ? b.isLegendary
                   ? '鱼王咬钩!'
                   : '溜鱼中'
                 : b.phase === 'casting'
-                  ? '抛竿'
+                  ? '抛竿中'
                   : b.phase === 'searching'
                     ? '检索中'
                     : b.phase === 'resting'
                       ? '歇息中'
                       : b.phase === 'needs_setup'
                         ? '待立题'
-                        : '待命'
+                        : '待命中')
             return (
               <button
                 key={b.key}
@@ -1488,8 +1512,12 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
                 }
                 title={`${b.name} · ${phaseLabel}${b.note ? `（${b.note}）` : ''} — 点击查看 Agent 会话`}
               >
-                <span>{phaseIcon}</span>
-                <span className="ap3-angler-badge-txt">{phaseLabel}</span>
+                <span className="ap3-angler-badge-dot" style={{ background: b.color }} />
+                <span className="ap3-angler-badge-name">{b.name}</span>
+                <span className="ap3-angler-badge-act">
+                  {phaseIcon} {phaseLabel}
+                  {b.hookedCount > 0 ? `(${b.hookedCount})` : ''}
+                </span>
               </button>
             )
           })}
