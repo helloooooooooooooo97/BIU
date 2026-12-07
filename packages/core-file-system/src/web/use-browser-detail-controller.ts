@@ -694,6 +694,7 @@ export function useBrowserDetailController(opts: UseBrowserDetailControllerOptio
   ])
 
   const crumbs = useMemo(() => {
+    const detachedRecord = Boolean(routeRecordId && !routeViewId)
     const dataViewId = crumbFromData ? viaDataViewId() : ''
     const dataView = crumbFromData ? viewForPath(DATA_COLLECTION_PATH, dataViewId) : null
     const dataViews = crumbFromData ? paintCollectionViews(DATA_COLLECTION_PATH, tables) : []
@@ -706,17 +707,21 @@ export function useBrowserDetailController(opts: UseBrowserDetailControllerOptio
         label: table.view?.title ?? table.label,
         icon: table.view?.icon,
       })),
-      viewId: crumbFromData ? dataViewId : (routeViewId ?? activeViewId ?? undefined),
+      viewId: crumbFromData ? dataViewId : detachedRecord ? undefined : (routeViewId ?? activeViewId ?? undefined),
       viewName: crumbFromData
         ? displayNameForView(
             dataViewId,
             { path: DATA_COLLECTION_PATH, label: '数据', view: { title: '数据' } },
             dataView?.name,
           )
-        : activeView?.name,
+        : detachedRecord
+          ? undefined
+          : activeView?.name,
       views: crumbFromData
         ? dataViews.map((view) => ({ id: view.id, name: view.name, mode: view.mode }))
-        : views.map((view) => ({ id: view.id, name: view.name, mode: view.mode })),
+        : detachedRecord
+          ? []
+          : views.map((view) => ({ id: view.id, name: view.name, mode: view.mode })),
       recordId: crumbFromData ? stampId : selected?.id,
       recordLabel: selected ? crumbRecordLabel(selected, schema?.labelField) : undefined,
       records: selected
@@ -736,6 +741,7 @@ export function useBrowserDetailController(opts: UseBrowserDetailControllerOptio
     crumbFromData,
     originNav,
     originStamp,
+    routeRecordId,
     routeViewId,
     schema?.labelField,
     selected,

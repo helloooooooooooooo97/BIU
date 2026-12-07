@@ -19,6 +19,7 @@ import { buildListChromeLock } from './browser-chrome-locks.ts'
 import { ViewSettingsMenu } from './view-settings-menu.tsx'
 import {
   buildExternalDetailViewContext,
+  recordMatchesExternalView,
   resetDetailSessionOverrides,
   resolveEffectiveRecordDetailViews,
   syncRecordLayoutToExternalView,
@@ -430,5 +431,27 @@ describe('view detail templates & per-record inheritance', () => {
     const beforeLock = buildListChromeLock(lockArgs(baseView))
     const afterLock = buildListChromeLock(lockArgs(renamedView))
     assert.notEqual(beforeLock, afterLock)
+  })
+
+  it('recordMatchesExternalView rejects records that do not match the filtered external view', () => {
+    const attackView = makeView({
+      id: 'v-attack',
+      name: '攻击数据',
+      filterTree: {
+        kind: 'group',
+        id: 'g-attack',
+        combinator: 'and',
+        children: [{ kind: 'rule', id: 'r-tag', field: 'tag', op: 'eq', value: 'tag' }],
+      },
+    })
+    const unfilteredView = makeView({ id: 'all', name: '全部页面' })
+
+    const attackRecord = { id: 'p01', title: 'P01', tag: { tags: ['tag'], values: {} } }
+    const unrelatedRecord = { id: 'v2-11', title: 'V2-11', tag: { tags: ['safety-agent-os-2'], values: {} } }
+
+    assert.equal(recordMatchesExternalView(attackRecord, attackView), true)
+    assert.equal(recordMatchesExternalView(unrelatedRecord, attackView), false)
+    assert.equal(recordMatchesExternalView(unrelatedRecord, unfilteredView), true)
+    assert.equal(recordMatchesExternalView(null, attackView), true)
   })
 })

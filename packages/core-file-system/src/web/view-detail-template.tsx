@@ -1,6 +1,6 @@
 import { createContext, useContext, type ReactNode } from 'react'
 import { createExternalStore } from '@biu/web-client/external-store'
-import type { DbRecord } from '@biu/type-file-system'
+import type { CollectionSchema, CollectionSchemaPack, DbRecord } from '@biu/type-file-system'
 import {
   DEFAULT_RECORD_LAYOUT_ID,
   DEFAULT_RECORD_PROP_VIEW_ID,
@@ -17,6 +17,7 @@ import {
   type RecordSandboxView,
 } from '@biu/type-file-system/record-views'
 import { VIEWS_COLLECTION_PATH, normalizeCollectionPath } from '../paths.ts'
+import { encodeListFilter, matchListFilterRecord, resolveViewFilterTree } from '../query-logic.ts'
 import { canEditSavedView, type SavedView } from '../shared/saved-view.ts'
 import { BoundedMap } from './bounded-map.ts'
 import { putRecordViewFile, readRecordViewFile } from './record-sandboxes.ts'
@@ -66,6 +67,21 @@ export function viewOwnerRecordId(collectionPath: string, viewId: string): strin
   const table = normalizeCollectionPath(collectionPath).replace(/^\/+/, '')
   const id = String(viewId ?? '').trim()
   return table && id ? `${table}::${id}` : ''
+}
+
+/**
+ * 校验完整记录是否满足外部视图的筛选条件；视图无筛选或记录未加载完整时放行。
+ */
+export function recordMatchesExternalView(
+  record: DbRecord | null | undefined,
+  activeView: SavedView | undefined,
+  schema?: CollectionSchema,
+  tagCatalog: CollectionSchemaPack[] = [],
+): boolean {
+  if (!record || !activeView) return true
+  const filter = encodeListFilter(activeView.filters ?? {}, resolveViewFilterTree(activeView))
+  if (!Object.keys(filter).length) return true
+  return matchListFilterRecord(record, filter, schema, tagCatalog)
 }
 
 export function buildExternalDetailViewContext(

@@ -212,8 +212,10 @@ function crumbsForRoute(
   const urlViewId =
     parsed.kind === 'collection-view' || parsed.kind === 'record' ? parsed.viewId : undefined
   const recordId = parsed.kind === 'record' ? parsed.recordId : undefined
-  const resolvedView = collection ? viewForPath(collection, urlViewId) : null
-  const activeViewId = resolvedView?.id ?? urlViewId
+  // 视图外直接打开的记录（URL 不带 view/<viewId>）不归属任何视图，不回退到上次活跃视图。
+  const detachedRecord = Boolean(recordId && !urlViewId)
+  const resolvedView = collection && !detachedRecord ? viewForPath(collection, urlViewId) : null
+  const activeViewId = detachedRecord ? undefined : (resolvedView?.id ?? urlViewId)
   // 只有从「全部数据」打开的无 viewId 记录 URL 才沿用「全部数据」面包屑；
   // 明确带 view/<viewId> 的记录（如从「攻击数据」打开）或集合列表页本身不受全局 viaData 标志影响。
   const effectiveViaData = Boolean(
