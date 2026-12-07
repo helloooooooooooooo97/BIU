@@ -649,11 +649,26 @@ export const WorkbenchHome = memo(function WorkbenchHome({
   const [reloadTick, setReloadTick] = useState(0)
 
   const scrollRef = useRef<HTMLDivElement>(null)
+  const searchWrapRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const resultsRef = useRef<HTMLDivElement>(null)
+  const [resultsDismissed, setResultsDismissed] = useState(false)
 
   const trimmedQuery = query.trim()
   const isSearching = Boolean(trimmedQuery) || scope !== 'all'
+  const showResults = isSearching && !resultsDismissed
+
+  useEffect(() => {
+    if (!showResults) return
+    const onPointerDown = (event: PointerEvent) => {
+      const wrap = searchWrapRef.current
+      if (!wrap) return
+      if (event.target instanceof Node && wrap.contains(event.target)) return
+      setResultsDismissed(true)
+    }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    return () => document.removeEventListener('pointerdown', onPointerDown, true)
+  }, [showResults])
 
   useEffect(() => {
     const offFsdb = onAppEvent('fsdb:change', () => setReloadTick((tick) => tick + 1))
@@ -960,6 +975,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
     setQuery('')
     setScope('all')
     setActiveIndex(0)
+    setResultsDismissed(false)
   }, [])
 
   const openOffer = useCallback(
@@ -1112,14 +1128,17 @@ export const WorkbenchHome = memo(function WorkbenchHome({
   }, [matchingCatalogOffers.length, remoteGroups])
 
   const renderSearchBarAndResults = () => (
-    <div className="workbench-home-search-wrap">
-      <div className={`workbench-home-search${isSearching ? ' is-active' : ''}`}>
+    <div ref={searchWrapRef} className="workbench-home-search-wrap">
+      <div className={`workbench-home-search${showResults ? ' is-active' : ''}`}>
         <button
           type="button"
           className="workbench-home-search-icon"
           aria-label="全局搜索"
           aria-busy={busy}
-          onClick={() => inputRef.current?.focus()}
+          onClick={() => {
+            setResultsDismissed(false)
+            inputRef.current?.focus()
+          }}
         >
           <MagnifyingGlassIcon className="size-4 shrink-0" />
         </button>
@@ -1131,11 +1150,18 @@ export const WorkbenchHome = memo(function WorkbenchHome({
           placeholder="搜索页面、视图、代理、标签、插件或数据目录…"
           aria-label="全局搜索"
           data-testid="workbench-home-search-input"
+          onFocus={() => setResultsDismissed(false)}
           onChange={(event) => {
             setQuery(event.target.value)
             setActiveIndex(0)
+            setResultsDismissed(false)
           }}
-          onKeyDown={handleSearchKeyDown}
+          onKeyDown={(event) => {
+            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+              setResultsDismissed(false)
+            }
+            handleSearchKeyDown(event)
+          }}
         />
         {busy ? (
           <span className="workbench-home-search-status" aria-live="polite">
@@ -1171,7 +1197,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
         )}
       </div>
 
-      {isSearching ? (
+      {showResults ? (
         <section
           ref={resultsRef}
           className="workbench-home-results"
