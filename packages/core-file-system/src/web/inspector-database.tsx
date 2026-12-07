@@ -13,7 +13,7 @@ import { defaultViewId, loadRecords, loadViews, peekRecord, peekViewEmoji, remem
 import { readJson } from './db-client.ts'
 import { displayNameForView, stampRecordId, stampRowOpenTarget } from '../catalog-views.ts'
 import { DATA_COLLECTION_PATH, DATA_MODULE, DATA_MODULE_ID, databaseAllViewPath, databaseRecordPath, databaseViewPath } from './database-path.ts'
-import { subscribeViaDataCrumbs, viaDataCrumbsOn, viaDataViewId } from './data-chrome.ts'
+import { setViaDataCrumbs, subscribeViaDataCrumbs, viaDataCrumbsOn, viaDataViewId } from './data-chrome.ts'
 import {
   getInspectorDbPath,
   isInspectorAgentWorking,
@@ -190,8 +190,8 @@ function splitHref(href: string) {
   return { pathname: href.slice(0, cut), search: href.slice(cut) }
 }
 
-function hrefForInspectorCrumb(target: CrumbTarget) {
-  if (target.kind === 'record' && viaDataCrumbsOn()) {
+function hrefForInspectorCrumb(target: CrumbTarget, useViaData = false) {
+  if (target.kind === 'record' && useViaData) {
     const stamp = stampRowOpenTarget({ id: target.recordId, tablePath: target.collection })
     if (stamp) return databaseRecordPath(stamp.collection, stamp.recordId)
   }
@@ -204,7 +204,7 @@ function crumbsForRoute(
   viaData = false,
   lightweight = false,
   _cacheVersion = 0,
-): { crumbs: Crumb[]; collection: string; viewId?: string; recordId?: string } {
+): { crumbs: Crumb[]; collection: string; viewId?: string; recordId?: string; viaData: boolean } {
   const pathname = href.split('?')[0] || href
   const parsed = parseAppPath(pathname, [DATA_MODULE])
   const collection = parsed.kind === 'collection-view' || parsed.kind === 'record' ? parsed.collection : ''
@@ -214,33 +214,35 @@ function crumbsForRoute(
   const recordId = parsed.kind === 'record' ? parsed.recordId : undefined
   const resolvedView = collection ? viewForPath(collection, urlViewId) : null
   const activeViewId = resolvedView?.id ?? urlViewId
+  // 只有从「全部数据」打开的无 viewId 记录 URL 才沿用「全部数据」面包屑；
+  // 明确带 view/<viewId> 的记录（如从「攻击数据」打开）或集合列表页本身不受全局 viaData 标志影响。
+  const effectiveViaData = Boolean(
+    viaData && collection && collection !== DATA_COLLECTION_PATH && recordId && !urlViewId,
+  )
   if (lightweight) {
     const recordHit = recordId
       ? peekRecord(collection, recordId) ?? loadRecords(collection, activeViewId).find((row) => row.id === recordId)
       : undefined
     const crumbs = buildCrumbs({
-      collection: viaData && collection && collection !== DATA_COLLECTION_PATH && recordId ? DATA_COLLECTION_PATH : collection,
-      collectionLabel:
-        viaData && collection && collection !== DATA_COLLECTION_PATH && recordId
-          ? '数据'
-          : table
-            ? tableLabel(table)
-            : collection,
+      collection: effectiveViaData ? DATA_COLLECTION_PATH : collection,
+      collectionLabel: effectiveViaData
+        ? '数据'
+        : table
+          ? tableLabel(table)
+          : collection,
       tables: table ? [{ path: table.path, label: tableLabel(table), icon: table.view?.icon }] : [],
-      viewId:
-        viaData && collection && collection !== DATA_COLLECTION_PATH && recordId
-          ? viaDataViewId()
-          : collection
-            ? activeViewId
-            : undefined,
-      viewName:
-        viaData && collection && collection !== DATA_COLLECTION_PATH && recordId
-          ? displayNameForView(
-              viaDataViewId(),
-              { path: DATA_COLLECTION_PATH, label: '数据', view: { title: '数据' } },
-              viewForPath(DATA_COLLECTION_PATH, viaDataViewId())?.name,
-            )
-          : resolvedView?.name,
+      viewId: effectiveViaData
+        ? viaDataViewId()
+        : collection
+          ? activeViewId
+          : undefined,
+      viewName: effectiveViaData
+        ? displayNameForView(
+            viaDataViewId(),
+            { path: DATA_COLLECTION_PATH, label: '数据', view: { title: '数据' } },
+            viewForPath(DATA_COLLECTION_PATH, viaDataViewId())?.name,
+          )
+        : resolvedView?.name,
       views: resolvedView
         ? [
             {
@@ -251,14 +253,13 @@ function crumbsForRoute(
             },
           ]
         : [],
-      recordId:
-        viaData && collection && collection !== DATA_COLLECTION_PATH && recordId
-          ? stampRecordId(collection, recordId)
-          : recordId,
+      recordId: effectiveViaData && recordId
+        ? stampRecordId(collection, recordId)
+        : recordId,
       recordLabel: recordHit?.label,
       records: recordHit ? [recordHit] : [],
     })
-    return { crumbs, collection, viewId: activeViewId, recordId }
+    return { crumbs, collection, viewId: activeViewId, recordId, viaData: effectiveViaData }
   }
   const stored = collection ? loadViews(collection) : []
   const views = collection ? paintCollectionViews(collection, tables, stored) : []
@@ -267,7 +268,7 @@ function crumbsForRoute(
     recordId ? listed.find((row) => row.id === recordId) ?? peekRecord(collection, recordId) : undefined
   const records =
     recordId && recordHit && !listed.some((row) => row.id === recordId) ? [...listed, recordHit] : listed
-  const crumbs = viaData && collection && collection !== DATA_COLLECTION_PATH && recordId
+  const crumbs = effectiveViaData && recordId
     ? buildCrumbs({
         collection: DATA_COLLECTION_PATH,
         collectionLabel: '数据',
@@ -304,11 +305,17 @@ function crumbsForRoute(
         recordLabel: recordHit?.label,
         records,
       })
-  return { crumbs, collection, viewId: activeViewId, recordId }
+  return { crumbs, collection, viewId: activeViewId, recordId, viaData: effectiveViaData }
 }
 
-function goInspector(paneId: string, target: CrumbTarget) {
-  setInspectorDbPath(paneId, hrefForInspectorCrumb(target))
+function goInspector(paneId: string, target: CrumbTarget, useViaData = false) {
+  if (
+    (target.kind === 'view' || target.kind === 'collection') &&
+    target.collection !== DATA_COLLECTION_PATH
+  ) {
+    setViaDataCrumbs(false)
+  }
+  setInspectorDbPath(paneId, hrefForInspectorCrumb(target, useViaData))
 }
 
 const preloadInspectorBrowserChunks = () => {
@@ -378,7 +385,7 @@ export const DatabaseInspectorTab = memo(function DatabaseInspectorTab({
         hydratedTabRecords.delete(key)
       })
   }, [parsedRoute.collection, parsedRoute.recordId, tick])
-  const { crumbs } = useMemo(
+  const { crumbs, viaData: effectiveViaData } = useMemo(
     () => crumbsForRoute(inspectorPath, tables, viaData, !active, tick),
     [active, inspectorPath, tables, tick, viaData],
   )
@@ -399,11 +406,11 @@ export const DatabaseInspectorTab = memo(function DatabaseInspectorTab({
       event.preventDefault()
       event.stopPropagation()
       onActivate?.()
-      goInspector(id, parent)
+      goInspector(id, parent, effectiveViaData)
     }
     window.addEventListener('keydown', onCrumbBack, true)
     return () => window.removeEventListener('keydown', onCrumbBack, true)
-  }, [active, id, onActivate])
+  }, [active, effectiveViaData, id, onActivate])
   useEffect(() => {
     emitAppEvent(INSPECTOR_CAPTION_EVENT, {
       id,
@@ -474,7 +481,7 @@ export const DatabaseInspectorTab = memo(function DatabaseInspectorTab({
           lockRootCrumb
           onPick={(target) => {
             onActivate?.()
-            goInspector(id, target)
+            goInspector(id, target, effectiveViaData)
           }}
           navRef={crumbRef}
           className="inspector-crumb-full fsdb-crumbs"
@@ -521,7 +528,7 @@ export function DatabaseInspectorBrowse(props: SlotProps) {
   const agentWorking = useInspectorAgentWorking(seedOf(extra) || '')
   const { pathname, search } = splitHref(inspectorPath)
   const viaData = useSyncExternalStore(subscribeViaDataCrumbs, viaDataCrumbsOn, () => false)
-  const { collection, viewId, recordId } = crumbsForRoute(pathname, tables, viaData)
+  const { collection, viewId, recordId, viaData: effectiveViaData } = crumbsForRoute(pathname, tables, viaData)
   const currentPath = collection
   useViewTick(currentPath, recordId ?? '')
   const chrome = useSyncExternalStore(
@@ -587,8 +594,9 @@ export function DatabaseInspectorBrowse(props: SlotProps) {
       lockedFilters={lockedFilters}
       routeRecordId={recordId ?? null}
       routeViewId={viewId}
-      crumbFromData={viaData && currentPath !== DATA_COLLECTION_PATH}
+      crumbFromData={effectiveViaData}
       onOpenTable={(path, nextViewId, opts) => {
+        if (path !== DATA_COLLECTION_PATH) setViaDataCrumbs(false)
         const href = databaseViewPath(path, nextViewId ?? defaultViewId(path))
         if (opts?.split === 'right') {
           showInInspector(path, href, { newTab: true, split: 'right', sourcePaneId: id })
@@ -600,7 +608,10 @@ export function DatabaseInspectorBrowse(props: SlotProps) {
         }
         setInspectorDbPath(id, href)
       }}
-      onOpenView={(nextViewId) => setInspectorDbPath(id, databaseViewPath(currentPath, nextViewId))}
+      onOpenView={(nextViewId) => {
+        if (currentPath !== DATA_COLLECTION_PATH) setViaDataCrumbs(false)
+        setInspectorDbPath(id, databaseViewPath(currentPath, nextViewId))
+      }}
       onOpenRecord={(recordIdNext, nextViewId, nextCollection) => {
         setInspectorDbPath(
           id,
@@ -609,7 +620,7 @@ export function DatabaseInspectorBrowse(props: SlotProps) {
       }}
       resolveViews={(path, user) => viewsForRegisteredCollection(path, tables, user)}
       onCloseRecord={() => {
-        if (viaData) {
+        if (effectiveViaData) {
           const dataViewId = viaDataViewId()
           setInspectorDbPath(id, databaseViewPath(DATA_COLLECTION_PATH, dataViewId))
           return
@@ -619,7 +630,7 @@ export function DatabaseInspectorBrowse(props: SlotProps) {
           viewId ? databaseViewPath(currentPath, viewId) : databaseAllViewPath(currentPath),
         )
       }}
-      onCrumbTarget={(target) => goInspector(id, target)}
+      onCrumbTarget={(target) => goInspector(id, target, effectiveViaData)}
       inspectorPaneId={id}
     />
     )}

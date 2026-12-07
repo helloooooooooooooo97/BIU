@@ -283,7 +283,7 @@ function CollectionPage(props: SlotProps) {
       routeViewId={viewFromRoute}
       expandedViewKey={expandedViewKey}
       onExpandedViewKeyChange={setExpandedViewKey}
-      crumbFromData={viaDataCrumbs}
+      crumbFromData={viaDataCrumbs && Boolean(recordFromRoute)}
       onOpenTable={(path, viewId) => {
           setViaDataCrumbs(false)
           go({
@@ -291,7 +291,10 @@ function CollectionPage(props: SlotProps) {
             viewId: viewId ?? defaultViewId(path),
           })
         }}
-      onOpenView={(viewId) => go({ collection: currentPath, viewId })}
+      onOpenView={(viewId) => {
+        setViaDataCrumbs(false)
+        go({ collection: currentPath, viewId })
+      }}
       onOpenRecord={(recordId, viewId, collection) =>
         go({ collection: collection ?? currentPath, viewId: viewId ?? viewFromRoute, recordId })
       }

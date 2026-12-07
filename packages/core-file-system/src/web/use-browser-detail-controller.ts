@@ -215,9 +215,10 @@ export function useBrowserDetailController(opts: UseBrowserDetailControllerOptio
   const openRow = (row: DbRecord, onOpenRow?: (row: DbRecord) => boolean) => {
     setCellPop(null)
     const jump = chrome?.openRow?.(row)
-    const fromData = isDataOverview || crumbFromData
+    const fromData = isDataOverview || (crumbFromData && Boolean(detailId))
     if (inspectorPaneId) {
       if (fromData) setViaDataCrumbs(true, isDataOverview ? (activeViewId ?? undefined) : viaDataViewId())
+      else setViaDataCrumbs(false)
       if (jump && jump.kind === 'table') {
         onOpenTable?.(jump.path, jump.viewId, { newTab: true })
         return
@@ -254,8 +255,9 @@ export function useBrowserDetailController(opts: UseBrowserDetailControllerOptio
 
   const openRowSplit = (row: DbRecord) => {
     const jump = chrome?.openRow?.(row)
-    const fromData = isDataOverview || crumbFromData
+    const fromData = isDataOverview || (crumbFromData && Boolean(detailId))
     if (fromData) setViaDataCrumbs(true, isDataOverview ? (activeViewId ?? undefined) : viaDataViewId())
+    else setViaDataCrumbs(false)
     const splitOpts = nested
       ? { newTab: true, split: 'right' as const, ...(inspectorPaneId ? { sourcePaneId: inspectorPaneId } : {}) }
       : undefined
