@@ -1,5 +1,5 @@
-/** 空间共享超标签（#鱼获）初始化与记录贴标工具。 */
-import { FISH_TAG_TEMPLATE, type TagFieldSpec } from '../shared/types.ts'
+/** 空间共享超标签（#小岛 / #鱼获）初始化与记录贴标工具。 */
+import { FISH_TAG_TEMPLATE, ISLAND_TAG_TEMPLATE, type TagFieldSpec } from '../shared/types.ts'
 import type { DatabaseLike, DbRecordLike } from './db-types.ts'
 
 export type ExistingTagRow = {
@@ -8,6 +8,13 @@ export type ExistingTagRow = {
   stampCount: number
   fields: TagFieldSpec[]
   notes: string
+}
+
+type ManagedTagTemplate = {
+  preferredId: string
+  defaultTitle: string
+  description: string
+  fields: TagFieldSpec[]
 }
 
 function parseFieldsJson(raw: unknown): TagFieldSpec[] {
@@ -46,6 +53,18 @@ export async function listWorkspaceTags(db: DatabaseLike): Promise<ExistingTagRo
   }
 }
 
+export function findManagedTag(
+  tags: readonly ExistingTagRow[],
+  template: ManagedTagTemplate,
+  configuredTagId?: string,
+): ExistingTagRow | undefined {
+  return (
+    (configuredTagId ? tags.find((t) => t.id === configuredTagId) : undefined) ??
+    tags.find((t) => t.id === template.preferredId) ??
+    tags.find((t) => t.title.trim() === template.defaultTitle)
+  )
+}
+
 function mergeTagFields(existing: TagFieldSpec[], required: TagFieldSpec[]): { fields: TagFieldSpec[]; changed: boolean } {
   const byKey = new Map<string, TagFieldSpec>()
   for (const field of existing) {
@@ -64,46 +83,64 @@ function mergeTagFields(existing: TagFieldSpec[], required: TagFieldSpec[]): { f
   return { fields: next, changed }
 }
 
-function extractCreatedId(res: { items?: Array<{ value?: DbRecordLike; id?: string }>; created?: Array<{ value?: DbRecordLike; id?: string }> }): string {
+function extractCreatedId(res: {
+  items?: Array<{ value?: DbRecordLike; id?: string }>
+  created?: Array<{ value?: DbRecordLike; id?: string }>
+}): string {
   const first = (Array.isArray(res.items) && res.items[0]) || (Array.isArray(res.created) && res.created[0]) || undefined
   const id = first?.value?.id ?? first?.id
   return id ? String(id) : ''
 }
 
-export async function ensureFishTag(
+async function ensureManagedTag(
   db: DatabaseLike,
+  template: ManagedTagTemplate,
   configuredTagId?: string,
-): Promise<{ fishTagId: string; created: boolean; updated: boolean }> {
+): Promise<{ tagId: string; created: boolean; updated: boolean }> {
   const existing = await listWorkspaceTags(db)
-  const found =
-    (configuredTagId ? existing.find((t) => t.id === configuredTagId) : undefined) ??
-    existing.find((t) => t.id === FISH_TAG_TEMPLATE.preferredId) ??
-    existing.find((t) => t.title.trim() === FISH_TAG_TEMPLATE.defaultTitle)
+  const found = findManagedTag(existing, template, configuredTagId)
 
   if (!found) {
     const res = await db.create(
       '/tags',
       [
         {
-          title: FISH_TAG_TEMPLATE.defaultTitle,
-          fields: FISH_TAG_TEMPLATE.fields,
-          notes: FISH_TAG_TEMPLATE.description,
+          id: template.preferredId,
+          title: template.defaultTitle,
+          fields: template.fields,
+          notes: template.description,
         },
       ],
       { scope: 'workspace' },
     )
-    const id = extractCreatedId(res) || FISH_TAG_TEMPLATE.preferredId
-    await db.update(`/tags/${id}`, { fields: FISH_TAG_TEMPLATE.fields })
+    const id = extractCreatedId(res) || template.preferredId
+    await db.update(`/tags/${id}`, { fields: template.fields })
     db.rememberScope?.('/tags', id, 'workspace')
-    return { fishTagId: id, created: true, updated: false }
+    return { tagId: id, created: true, updated: false }
   }
 
-  const merged = mergeTagFields(found.fields, FISH_TAG_TEMPLATE.fields)
+  const merged = mergeTagFields(found.fields, template.fields)
   if (merged.changed) {
     await db.update(`/tags/${found.id}`, { fields: merged.fields })
   }
   db.rememberScope?.('/tags', found.id, 'workspace')
-  return { fishTagId: found.id, created: false, updated: merged.changed }
+  return { tagId: found.id, created: false, updated: merged.changed }
+}
+
+export async function ensureIslandTag(
+  db: DatabaseLike,
+  configuredTagId?: string,
+): Promise<{ islandTagId: string; created: boolean; updated: boolean }> {
+  const res = await ensureManagedTag(db, ISLAND_TAG_TEMPLATE, configuredTagId)
+  return { islandTagId: res.tagId, created: res.created, updated: res.updated }
+}
+
+export async function ensureFishTag(
+  db: DatabaseLike,
+  configuredTagId?: string,
+): Promise<{ fishTagId: string; created: boolean; updated: boolean }> {
+  const res = await ensureManagedTag(db, FISH_TAG_TEMPLATE, configuredTagId)
+  return { fishTagId: res.tagId, created: res.created, updated: res.updated }
 }
 
 export type RecordTagPayload = {
@@ -165,5 +202,28 @@ export async function mergeRecordTag(
     },
   }
   const updated = await db.update(cleanPath, { tag: nextPayload })
+  return updated.value
+}
+
+/** 从记录上移除指定标签及其属性值，保留其它标签。 */
+export async function removeRecordTag(
+  db: DatabaseLike,
+  recordPath: string,
+  tagId: string,
+): Promise<DbRecordLike | undefined> {
+  const cleanPath = recordPath.startsWith('/') ? recordPath : `/${recordPath}`
+  let current: RecordTagPayload = { tags: [], values: {} }
+  try {
+    const read = await db.read(cleanPath)
+    current = normalizeRecordTag(read.value?.tag)
+  } catch {
+    return undefined
+  }
+  const tags = current.tags.filter((t) => t !== tagId)
+  const values: Record<string, Record<string, unknown>> = {}
+  for (const [k, v] of Object.entries(current.values)) {
+    if (k !== tagId) values[k] = v
+  }
+  const updated = await db.update(cleanPath, { tag: { tags, values } })
   return updated.value
 }

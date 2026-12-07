@@ -29,6 +29,7 @@ import {
   type FishState,
   type PondAnglerConfig,
   type PondConfig,
+  type PondFeedbackRecord,
   type PondLogEntry,
   type PondPluginConfig,
   type PondProgression,
@@ -36,7 +37,14 @@ import {
   type PondStatePayload,
   type PondTemplateKey,
 } from '../shared/types.ts'
-import { loadPondConfig, normalizePond, normalizePondPluginConfig, savePondConfig } from './config.ts'
+import {
+  deletePondPage,
+  loadPondConfig,
+  normalizePond,
+  normalizePondPluginConfig,
+  savePondConfig,
+  savePondPage,
+} from './config.ts'
 import type { DatabaseLike, DbRecordLike, PondHostContext } from './db-types.ts'
 import {
   buildFishMarkdown,
@@ -45,7 +53,7 @@ import {
   evaluateFishDedup,
   hashEvidence,
 } from './dedup.ts'
-import { ensureFishTag, mergeRecordTag, normalizeRecordTag } from './tags-bootstrap.ts'
+import { ensureFishTag, ensureIslandTag, mergeRecordTag, normalizeRecordTag } from './tags-bootstrap.ts'
 
 export const AUTO_CAST_TICK_MS = 15_000
 const MAX_LOGS = 60
@@ -106,6 +114,7 @@ type ActiveCastLock = {
 
 type WorkspaceRuntime = {
   logs: PondLogEntry[]
+  recentFeedback: PondFeedbackRecord[]
   nextCastAt: Map<string, number>
   activeCasts: Map<string, ActiveCastLock>
   prevStateBeforeDive: Map<string, FishState>
@@ -201,6 +210,7 @@ export class AgentPondOrchestrator {
     if (!rt) {
       rt = {
         logs: [],
+        recentFeedback: [],
         nextCastAt: new Map(),
         activeCasts: new Map(),
         prevStateBeforeDive: new Map(),
@@ -247,22 +257,65 @@ export class AgentPondOrchestrator {
     }
   }
 
-  async bootstrap(ctx: PondHostContext, wsId = 'local'): Promise<{ fishTagId: string; created: boolean; updated: boolean; config: PondPluginConfig }> {
+  private async persistSinglePond(
+    db: DatabaseLike,
+    config: PondPluginConfig,
+    pond: PondConfig,
+  ): Promise<PondConfig> {
+    const collection = config.defaultCollection || '/pages'
+    const originalId = pond.id
+    const pondBaits = config.baits.filter((b) => b.pondId === originalId)
+    const saved = await savePondPage(db, config.islandTagId, pond, pondBaits, collection)
+    if (saved.id !== originalId) {
+      for (const b of config.baits) {
+        if (b.pondId === originalId) b.pondId = saved.id
+      }
+    }
+    const idx = config.ponds.findIndex((p) => p.id === originalId || p.id === saved.id)
+    if (idx >= 0) config.ponds[idx] = saved
+    return saved
+  }
+
+  async bootstrap(
+    ctx: PondHostContext,
+    wsId = 'local',
+  ): Promise<{ islandTagId: string; fishTagId: string; created: boolean; updated: boolean; config: PondPluginConfig }> {
+    const ensuredIsland = await ensureIslandTag(ctx.database)
+    const ensuredFish = await ensureFishTag(ctx.database)
     const loaded = await loadPondConfig(ctx.database)
-    const ensured = await ensureFishTag(ctx.database, loaded.config.fishTagId)
-    const nextConfig = normalizePondPluginConfig({
+
+    let config: PondPluginConfig = {
       ...loaded.config,
-      fishTagId: ensured.fishTagId,
-    })
-    const saved = await savePondConfig(ctx.database, nextConfig)
-    if (ensured.created) {
+      islandTagId: ensuredIsland.islandTagId,
+      fishTagId: ensuredFish.fishTagId,
+    }
+    let islandsCreated = false
+    if (!loaded.hasIslands) {
+      const starter = createDefaultPondPluginConfig()
+      config = await savePondConfig(ctx.database, {
+        ...starter,
+        islandTagId: ensuredIsland.islandTagId,
+        fishTagId: ensuredFish.fishTagId,
+      })
+      islandsCreated = true
+    }
+
+    const created = ensuredIsland.created || ensuredFish.created || islandsCreated
+    const updated = ensuredIsland.updated || ensuredFish.updated
+    if (created) {
       this.pushLog(this.wsKey(wsId), {
         action: 'bootstrap',
         tone: 'good',
-        text: `🎣 已自动初始化空间共享超标签 #鱼获（${ensured.fishTagId}）与默认三连池塘`,
+        text: `🏝️ 已自动初始化 #小岛（${ensuredIsland.islandTagId}）、#鱼获（${ensuredFish.fishTagId}）超标签与默认三连小岛页面`,
       })
     }
-    return { fishTagId: ensured.fishTagId, created: ensured.created, updated: ensured.updated, config: saved }
+    return {
+      islandTagId: ensuredIsland.islandTagId,
+      fishTagId: ensuredFish.fishTagId,
+      created,
+      updated,
+      config,
+    }
   }
 
   private async probeBoundAgentsProgress(
@@ -373,6 +426,7 @@ export class AgentPondOrchestrator {
     }
 
     const defaultPondId = config.ponds[0]?.id ?? 'pond-req'
+    const pondIdSet = new Set(config.ponds.map((p) => p.id))
     const results: FishRecordView[] = []
 
     for (const row of rows) {
@@ -384,7 +438,12 @@ export class AgentPondOrchestrator {
       const path = `${collection}/${recordId}`
       const content = await this.readPageContent(db, path, row)
 
-      const pondId = asString(vals['池塘']) || defaultPondId
+      const parentId = asString(row.parentId)
+      const refIslandId = asString(vals['所属小岛'])
+      const pondId =
+        (parentId && pondIdSet.has(parentId) ? parentId : '') ||
+        (refIslandId && pondIdSet.has(refIslandId) ? refIslandId : '') ||
+        defaultPondId
       const pond = config.ponds.find((p) => p.id === pondId)
       const pondAnglers = pond ? getPondAnglers(pond) : []
       const title = asString(row.title) || '未命名鱼获'
@@ -702,12 +761,20 @@ export class AgentPondOrchestrator {
     const now = Date.now()
 
     let loaded = await loadPondConfig(ctx.database)
-    if (!loaded.carrierTagId && opts?.autoBootstrap !== false) {
+    if ((!loaded.islandTagId || !loaded.fishTagId || !loaded.hasIslands) && opts?.autoBootstrap !== false) {
       const booted = await this.bootstrap(ctx, wsId)
-      loaded = { config: booted.config, carrierTagId: booted.fishTagId }
+      loaded = {
+        config: booted.config,
+        islandTagId: booted.islandTagId,
+        fishTagId: booted.fishTagId,
+        hasIslands: booted.config.ponds.length > 0,
+      }
     }
 
-    const config = loaded.config
+    const config: PondPluginConfig = {
+      ...loaded.config,
+      recentFeedback: [...rt.recentFeedback],
+    }
     const boundAgentIds: string[] = []
     for (const pond of config.ponds) {
       for (const ag of getPondAnglers(pond)) {
@@ -749,6 +816,7 @@ export class AgentPondOrchestrator {
 
     return {
       config,
+      islandTagId: config.islandTagId,
       fishTagId: config.fishTagId,
       fish,
       pondStats,
@@ -760,10 +828,20 @@ export class AgentPondOrchestrator {
   }
 
   async updateConfig(ctx: PondHostContext, patch: Partial<PondPluginConfig>, wsId = 'local'): Promise<PondPluginConfig> {
-    const loaded = await loadPondConfig(ctx.database)
+    let loaded = await loadPondConfig(ctx.database)
+    if (!loaded.islandTagId || !loaded.fishTagId) {
+      const booted = await this.bootstrap(ctx, wsId)
+      loaded = {
+        config: booted.config,
+        islandTagId: booted.islandTagId,
+        fishTagId: booted.fishTagId,
+        hasIslands: booted.config.ponds.length > 0,
+      }
+    }
     const merged = normalizePondPluginConfig({
       ...loaded.config,
       ...patch,
+      islandTagId: loaded.config.islandTagId || patch.islandTagId,
       fishTagId: loaded.config.fishTagId || patch.fishTagId,
     })
     const saved = await savePondConfig(ctx.database, merged)
@@ -781,22 +859,31 @@ export class AgentPondOrchestrator {
     input: Partial<PondConfig> & { templateKey?: PondTemplateKey },
     wsId = 'local',
   ): Promise<{ pond: PondConfig; config: PondPluginConfig }> {
-    const loaded = await loadPondConfig(ctx.database)
+    let loaded = await loadPondConfig(ctx.database)
+    if (!loaded.islandTagId || !loaded.fishTagId) {
+      const booted = await this.bootstrap(ctx, wsId)
+      loaded = {
+        config: booted.config,
+        islandTagId: booted.islandTagId,
+        fishTagId: booted.fishTagId,
+        hasIslands: booted.config.ponds.length > 0,
+      }
+    }
     const config = loaded.config
     const existingIdx = input.id ? config.ponds.findIndex((p) => p.id === input.id) : -1
 
     let nextPond: PondConfig
     if (existingIdx >= 0) {
-      nextPond = normalizePond({ ...config.ponds[existingIdx], ...input }, existingIdx)
+      nextPond = normalizePond({ ...config.ponds[existingIdx], ...input }, existingIdx, config.defaultCollection)
       config.ponds[existingIdx] = nextPond
     } else {
       const newId = input.id?.trim() || uid('pond')
       const base = createPondFromTemplate(newId, input.name || POND_TEMPLATES[input.templateKey ?? 'requirement'].label, input.templateKey ?? 'requirement')
-      nextPond = normalizePond({ ...base, ...input, id: newId }, config.ponds.length)
+      nextPond = normalizePond({ ...base, ...input, id: newId }, config.ponds.length, config.defaultCollection)
       config.ponds.push(nextPond)
     }
 
-    let saved = await savePondConfig(ctx.database, config)
+    nextPond = await this.persistSinglePond(ctx.database, config, nextPond)
     // 新建池塘时同步为所有未绑定 Agent 的驻岛钓手创建专属 /agents 代理（绝不误绑已有闲聊会话）
     if (existingIdx < 0) {
       let boundAny = false
@@ -807,7 +894,7 @@ export class AgentPondOrchestrator {
         }
       }
       if (boundAny) {
-        saved = await savePondConfig(ctx.database, config)
+        nextPond = await this.persistSinglePond(ctx.database, config, nextPond)
       }
     }
     this.pushLog(this.wsKey(wsId), {
@@ -817,20 +904,26 @@ export class AgentPondOrchestrator {
       text: `${existingIdx >= 0 ? '🛠️ 更新' : '🏞️ 新建'}池塘「${nextPond.name}」（浮标上限 ${nextPond.maxPendingHooks} 条）`,
     })
     this.safeBroadcast(ctx, { reason: 'pond', pondId: nextPond.id })
-    return { pond: nextPond, config: saved }
+    return { pond: nextPond, config }
   }
 
   async deletePond(ctx: PondHostContext, pondId: string, wsId = 'local'): Promise<PondPluginConfig> {
     const loaded = await loadPondConfig(ctx.database)
-    if (loaded.config.ponds.length <= 1) {
+    const config = loaded.config
+    if (config.ponds.length <= 1) {
       throw new Error('至少保留一个池塘，不能全部删除')
     }
-    const target = loaded.config.ponds.find((p) => p.id === pondId)
-    const nextPonds = loaded.config.ponds.filter((p) => p.id !== pondId)
+    const target = config.ponds.find((p) => p.id === pondId)
+    await deletePondPage(ctx.database, config.islandTagId, pondId, config.defaultCollection || '/pages')
+    const nextPonds = config.ponds.filter((p) => p.id !== pondId)
+    config.ponds = nextPonds
+    config.baits = config.baits.filter((b) => b.pondId !== pondId)
     for (const p of nextPonds) {
-      if (p.downstreamPondId === pondId) p.downstreamPondId = null
+      if (p.downstreamPondId === pondId) {
+        p.downstreamPondId = null
+        await this.persistSinglePond(ctx.database, config, p)
+      }
     }
-    const saved = await savePondConfig(ctx.database, { ...loaded.config, ponds: nextPonds })
     if (target) {
       this.pushLog(this.wsKey(wsId), {
         action: 'delete-pond',
@@ -839,7 +932,7 @@ export class AgentPondOrchestrator {
       })
     }
     this.safeBroadcast(ctx, { reason: 'delete-pond', pondId })
-    return saved
+    return config
   }
 
   /** 按已有池塘一键拷贝新池塘（完整复用项目锚点、数据源、水质记忆、浮标上限与钓手编队设定，并为新岛独立创建专属 /agents）。 */
@@ -878,7 +971,7 @@ export class AgentPondOrchestrator {
       id: `src-${newId}-${idx + 1}`,
     }))
 
-    const clonedPond = normalizePond(
+    let clonedPond = normalizePond(
       {
         ...source,
         id: newId,
@@ -902,16 +995,17 @@ export class AgentPondOrchestrator {
         createdAt: Date.now(),
       },
       config.ponds.length,
+      config.defaultCollection,
     )
 
     config.ponds.push(clonedPond)
-    await savePondConfig(ctx.database, config)
+    clonedPond = await this.persistSinglePond(ctx.database, config, clonedPond)
 
     // 为新拷贝岛屿上的每位驻岛钓手自动孵化独立专属 /agents（不与原池塘共用会话）
     for (const slot of getPondAnglers(clonedPond)) {
       await this.ensurePondAnglerAgent(ctx, config, clonedPond, key, slot, { allowFallback: false })
     }
-    const saved = await savePondConfig(ctx.database, config)
+    clonedPond = await this.persistSinglePond(ctx.database, config, clonedPond)
 
     this.pushLog(key, {
       pondId: clonedPond.id,
@@ -920,7 +1014,7 @@ export class AgentPondOrchestrator {
       text: `📋 已按「${source.name}」拷贝新建池塘「${clonedPond.name}」（保留全部配置与 ${getPondAnglers(clonedPond).length} 名钓手编队）`,
     })
     this.safeBroadcast(ctx, { reason: 'pond', pondId: clonedPond.id })
-    return { pond: clonedPond, config: saved }
+    return { pond: clonedPond, config }
   }
 
   async addBait(
@@ -930,9 +1024,11 @@ export class AgentPondOrchestrator {
   ): Promise<{ bait: BaitRecord; config: PondPluginConfig }> {
     const loaded = await loadPondConfig(ctx.database)
     const config = loaded.config
+    const pond = config.ponds.find((p) => p.id === input.pondId)
+    if (!pond) throw new Error(`找不到池塘：${input.pondId}`)
     const bait: BaitRecord = {
       id: uid('bait'),
-      pondId: input.pondId,
+      pondId: pond.id,
       name: input.name.trim() || '自定义鱼饵',
       kind: input.kind ?? 'instruction',
       prompt: input.prompt.trim(),
@@ -942,17 +1038,16 @@ export class AgentPondOrchestrator {
     }
     config.baits.unshift(bait)
     if (input.equipNow !== false) {
-      const pond = config.ponds.find((p) => p.id === input.pondId)
-      if (pond) pond.angler.activeBaitId = bait.id
+      pond.angler.activeBaitId = bait.id
     }
-    const saved = await savePondConfig(ctx.database, config)
+    await this.persistSinglePond(ctx.database, config, pond)
     this.pushLog(this.wsKey(wsId), {
-      pondId: input.pondId,
+      pondId: pond.id,
       action: 'add-bait',
       tone: 'info',
       text: `🪱 已调制鱼饵「${bait.name}」${input.equipNow !== false ? '并挂上钓钩' : ''}`,
     })
-    return { bait, config: saved }
+    return { bait, config }
   }
 
   /** 自动解析或孵化池塘专属钓手 Agent（支持同岛多钓手各自独立会话）。 */
@@ -990,7 +1085,7 @@ export class AgentPondOrchestrator {
     )
     if (byName) {
       syncSlot(byName.id)
-      await savePondConfig(ctx.database, config).catch(() => undefined)
+      await this.persistSinglePond(ctx.database, config, pond).catch(() => undefined)
       return { id: byName.id, title: byName.title, anglerId: slot.id }
     }
 
@@ -1017,7 +1112,7 @@ export class AgentPondOrchestrator {
         }
         await ctx.database.update(`/agents/${newId}`, patch).catch(() => undefined)
         syncSlot(newId)
-        await savePondConfig(ctx.database, config).catch(() => undefined)
+        await this.persistSinglePond(ctx.database, config, pond).catch(() => undefined)
         this.pushLog(wsId, {
           pondId: pond.id,
           action: 'spawn-angler',
@@ -1037,7 +1132,7 @@ export class AgentPondOrchestrator {
     const fallback = agents.find((a) => !usedAgentIds.has(a.id)) ?? agents[0]
     if (fallback) {
       syncSlot(fallback.id)
-      await savePondConfig(ctx.database, config).catch(() => undefined)
+      await this.persistSinglePond(ctx.database, config, pond).catch(() => undefined)
       return { id: fallback.id, title: fallback.title, anglerId: slot.id }
     }
     return null
@@ -1153,7 +1248,7 @@ export class AgentPondOrchestrator {
     if (stats && currentHooked >= pond.maxPendingHooks) {
       if (pond.autoContinue) {
         pond.autoContinue = false
-        await savePondConfig(ctx.database, state.config).catch(() => undefined)
+        await this.persistSinglePond(ctx.database, state.config, pond).catch(() => undefined)
       }
       const msg = `浮标已满（${currentHooked}/${pond.maxPendingHooks} 条待提竿），已自动停竿，请先收菜或放生`
       this.pushLog(key, { pondId: pond.id, action: 'cast-blocked', tone: 'warn', text: `🛟 「${pond.name}」${msg}` })
@@ -1243,7 +1338,7 @@ export class AgentPondOrchestrator {
       configDirty = true
     }
     if (configDirty) {
-      await savePondConfig(ctx.database, state.config).catch(() => undefined)
+      await this.persistSinglePond(ctx.database, state.config, pond).catch(() => undefined)
     }
 
     if (pond.angler.autoMode === 'interval') {
@@ -1279,7 +1374,7 @@ export class AgentPondOrchestrator {
     const pond = loaded.config.ponds.find((p) => p.id === pondId)
     if (!pond) throw new Error(`找不到池塘：${pondId}`)
     pond.autoContinue = false
-    await savePondConfig(ctx.database, loaded.config)
+    await this.persistSinglePond(ctx.database, loaded.config, pond)
     for (const [ck, cv] of rt.activeCasts.entries()) {
       if (cv.pondId === pondId) rt.activeCasts.delete(ck)
     }
@@ -1379,7 +1474,7 @@ export class AgentPondOrchestrator {
     const dedup = evaluateFishDedup(`${title} ${summary}`, pondFish)
     if (dedup.kind === 'blocked_released') {
       pond.noiseBlockedCount += 1
-      await savePondConfig(ctx.database, config).catch(() => undefined)
+      await this.persistSinglePond(ctx.database, config, pond).catch(() => undefined)
       const msg = `已自动拦截与曾放生鱼「${dedup.matched.title}」高度相似的杂鱼（相似度 ${Math.round(dedup.score * 100)}%）`
       this.pushLog(key, { pondId: pond.id, action: 'noise-blocked', tone: 'info', text: `🛡️ ${msg}` })
       return { ok: true, outcome: 'blocked_released', message: msg }
@@ -1435,7 +1530,7 @@ export class AgentPondOrchestrator {
       return { ok: false, outcome: 'blocked_cap', message: msg }
     }
 
-    // === 路径 D：新鱼入池（真实落盘为 BIU /pages + #鱼获 超标签） ===
+    // === 路径 D：新鱼入池（真实落盘为对应小岛页面下的 /pages 子页面 + #鱼获 超标签） ===
     const species = (input.species ?? '').trim() || pond.fishSpeciesOptions[0] || '痛点鱼'
     const rarity: FishRarity = input.rarity ?? 'common'
     const payload = input.payload ?? {}
@@ -1453,7 +1548,7 @@ export class AgentPondOrchestrator {
     const collection = config.defaultCollection || '/pages'
     const created = await ctx.database.create(
       collection,
-      [{ title }],
+      [{ title, parentId: pond.id }],
       { scope: 'workspace' },
     )
     const entry = created.items?.[0] ?? created.created?.[0]
@@ -1496,7 +1591,7 @@ export class AgentPondOrchestrator {
 
     await mergeRecordTag(ctx.database, fishPath, config.fishTagId, {
       状态: FISH_STATE_LABEL.hooked,
-      池塘: pond.id,
+      所属小岛: pond.id,
       鱼种: species,
       稀有度: rarity,
       斤两: 1,
@@ -1533,7 +1628,7 @@ export class AgentPondOrchestrator {
       }
       if (pond.autoContinue) {
         pond.autoContinue = false
-        await savePondConfig(ctx.database, config).catch(() => undefined)
+        await this.persistSinglePond(ctx.database, config, pond).catch(() => undefined)
       }
     }
 
@@ -1598,7 +1693,7 @@ export class AgentPondOrchestrator {
     const pond = config.ponds.find((p) => p.id === fish.pondId) ?? config.ponds[0]
 
     const recordFeedback = (extra?: { targetPondId?: string }) => {
-      config.recentFeedback.unshift({
+      rt.recentFeedback.unshift({
         id: uid('fb'),
         pondId: fish.pondId,
         fishPath: fish.path,
@@ -1609,7 +1704,7 @@ export class AgentPondOrchestrator {
         targetPondId: extra?.targetPondId,
         createdAt: Date.now(),
       })
-      if (config.recentFeedback.length > 60) config.recentFeedback.length = 60
+      if (rt.recentFeedback.length > 60) rt.recentFeedback.length = 60
     }
 
     if (input.action === 'keep') {
@@ -1623,9 +1718,9 @@ export class AgentPondOrchestrator {
           ? config.baits.find((b) => b.id === pond.angler.activeBaitId)
           : null
         if (activeBait) activeBait.fishKept += 1
+        await this.persistSinglePond(ctx.database, config, pond)
       }
       recordFeedback()
-      await savePondConfig(ctx.database, config)
       const msg = `已将「${fish.title}」收入鱼篓`
       this.pushLog(key, { pondId: fish.pondId, action: 'keep', tone: 'good', text: `🧺 ${msg}` })
       this.safeBroadcast(ctx, { reason: 'keep', path: fish.path })
@@ -1641,9 +1736,9 @@ export class AgentPondOrchestrator {
       })
       if (pond) {
         this.evolvePondWaterMemory(pond, fish, 'release', reason, input.note)
+        await this.persistSinglePond(ctx.database, config, pond)
       }
       recordFeedback()
-      await savePondConfig(ctx.database, config)
       const msg = `已放生「${fish.title}」（原因：${reason}），水质偏好已同步进化`
       this.pushLog(key, { pondId: fish.pondId, action: 'release', tone: 'info', text: `🌊 ${msg}` })
       this.safeBroadcast(ctx, { reason: 'release', path: fish.path })
@@ -1702,7 +1797,6 @@ export class AgentPondOrchestrator {
       }
 
       recordFeedback()
-      await savePondConfig(ctx.database, config)
       const msg = sessionId
         ? `已将「${fish.title}」放回深水区，钓手正在专项深挖升级`
         : `已将「${fish.title}」标记为深潜挖掘中（绑定 Agent 后将自动派单深挖）`
@@ -1742,7 +1836,7 @@ export class AgentPondOrchestrator {
       config.baits.unshift(bait)
       targetPond.angler.activeBaitId = bait.id
       recordFeedback({ targetPondId: targetPond.id })
-      await savePondConfig(ctx.database, config)
+      await this.persistSinglePond(ctx.database, config, targetPond)
 
       let sessionId: string | undefined
       if (input.autoCastDownstream) {
@@ -1765,7 +1859,6 @@ export class AgentPondOrchestrator {
       导出次数: fish.exportedCount + 1,
     })
     recordFeedback()
-    await savePondConfig(ctx.database, config)
     const markdown =
       fish.content ||
       buildFishMarkdown({
@@ -1823,13 +1916,13 @@ export class AgentPondOrchestrator {
       roster.push(nextAngler)
       pond.anglers = roster
       pond.angler = roster[0]
-      await savePondConfig(ctx.database, config)
+      await this.persistSinglePond(ctx.database, config, pond)
 
       // 同步在 /agents 创建并绑定对应的专属 Agent（allowFallback: false 确保绝不偷偷抢占用户已有闲聊 Agent）
       const syncedAgent = nextAngler.agentId
         ? null
         : await this.ensurePondAnglerAgent(ctx, config, pond, key, nextAngler, { allowFallback: false })
-      await savePondConfig(ctx.database, config)
+      await this.persistSinglePond(ctx.database, config, pond)
 
       this.pushLog(key, {
         pondId: pond.id,
@@ -1859,7 +1952,7 @@ export class AgentPondOrchestrator {
       const nextRoster = roster.filter((a) => a.id !== targetId)
       pond.anglers = nextRoster
       pond.angler = nextRoster[0]
-      await savePondConfig(ctx.database, config)
+      await this.persistSinglePond(ctx.database, config, pond)
       this.pushLog(key, {
         pondId: pond.id,
         action: 'remove-angler',
@@ -1885,7 +1978,7 @@ export class AgentPondOrchestrator {
     }
     pond.anglers = roster
     pond.angler = roster[0]
-    await savePondConfig(ctx.database, config)
+    await this.persistSinglePond(ctx.database, config, pond)
     this.safeBroadcast(ctx, { reason: 'anglers', pondId: pond.id })
     return { ok: true, anglers: roster, message: `已更新钓手「${roster[idx].name}」设定` }
   }
@@ -1906,7 +1999,7 @@ export class AgentPondOrchestrator {
     if (input.action === 'clear_all') {
       const prevCount = pond.decorations?.length ?? 0
       pond.decorations = []
-      await savePondConfig(ctx.database, config)
+      await this.persistSinglePond(ctx.database, config, pond)
       if (prevCount > 0) {
         this.pushLog(key, {
           pondId: pond.id,
@@ -1931,7 +2024,7 @@ export class AgentPondOrchestrator {
       if (existingIdx < 0) return { ok: true, decorations: current, message: '该插槽本就为空' }
       const [removed] = current.splice(existingIdx, 1)
       pond.decorations = current
-      await savePondConfig(ctx.database, config)
+      await this.persistSinglePond(ctx.database, config, pond)
       const spec = ISLAND_DECOR_CATALOG.find((x) => x.id === removed.itemId)
       this.pushLog(key, {
         pondId: pond.id,
@@ -1950,7 +2043,7 @@ export class AgentPondOrchestrator {
         rotation: (current[existingIdx].rotation + 1) % 4,
       }
       pond.decorations = current
-      await savePondConfig(ctx.database, config)
+      await this.persistSinglePond(ctx.database, config, pond)
       this.safeBroadcast(ctx, { reason: 'decorations', pondId: pond.id })
       return { ok: true, decorations: current, message: '已旋转朝向 90°' }
     }
@@ -1971,7 +2064,7 @@ export class AgentPondOrchestrator {
       current.push({ slotId, itemId, rotation })
     }
     pond.decorations = current
-    await savePondConfig(ctx.database, config)
+    await this.persistSinglePond(ctx.database, config, pond)
     this.pushLog(key, {
       pondId: pond.id,
       action: 'decor-place',
@@ -2010,7 +2103,8 @@ export class AgentPondOrchestrator {
     const key = this.wsKey(wsId)
     const booted = await this.bootstrap(ctx, key)
     const config = booted.config
-    const reqPond = config.ponds.find((p) => p.id === 'pond-req')
+    const reqPond = config.ponds.find((p) => p.id === 'pond-req' || p.templateKey === 'requirement') ?? config.ponds[0]
+    const solPond = config.ponds.find((p) => p.id === 'pond-sol' || p.templateKey === 'solution') ?? config.ponds[1] ?? reqPond
     if (reqPond && !reqPond.subject.projectName && !reqPond.subject.topic) {
       reqPond.subject = {
         projectName: 'BIU 协作工作台（示例）',
@@ -2018,15 +2112,16 @@ export class AgentPondOrchestrator {
         topic: '多 Agent 协作中的人类审查与资产沉淀痛点',
         targetUsers: '同时调度多个 AI Agent 的个人开发者与产品团队',
       }
-      await savePondConfig(ctx.database, config)
+      await this.persistSinglePond(ctx.database, config, reqPond)
     }
     const created: string[] = []
+    if (!reqPond) return { created }
 
     // 1. 需求池：两条咬钩待提的新鱼
     const hook1 = await this.catchFish(
       ctx,
       {
-        pondId: 'pond-req',
+        pondId: reqPond.id,
         title: '多 Agent 并行干活时人类频繁被打断，缺乏统一的异步收菜队列',
         summary: '多名重度开发者反馈同时开 4 个 Agent 窗口时，审批弹窗和提问散落各处，希望像策略游戏回合一样集中处理。',
         species: '痛点鱼',
@@ -2048,7 +2143,7 @@ export class AgentPondOrchestrator {
     const hook2 = await this.catchFish(
       ctx,
       {
-        pondId: 'pond-req',
+        pondId: reqPond.id,
         title: 'Agent 探索外部信息时总是吐出换汤不换药的重复观点',
         summary: '定时运行调研 Agent 时，每天都会把之前已经看过甚至否决过的旧需求换个说法再汇报一遍。',
         species: '机会鱼',
@@ -2070,7 +2165,7 @@ export class AgentPondOrchestrator {
     const king = await this.catchFish(
       ctx,
       {
-        pondId: 'pond-req',
+        pondId: reqPond.id,
         title: '需要让 Agent 产出的半成品直接落在真实文档与任务表，而不是死在聊天记录里',
         summary: '聊天框里的好方案一旦关闭会话就难找回，用户强烈希望产出物原生就是可编辑、可追踪、可流转的结构化页面。',
         species: '痛点鱼',
@@ -2100,17 +2195,17 @@ export class AgentPondOrchestrator {
       const sol1 = await this.catchFish(
         ctx,
         {
-          pondId: 'pond-sol',
+          pondId: solPond.id,
           title: '以原生 /pages + 超标签作为唯一真相源，游戏画布仅作实时投影层',
-          summary: '彻底放弃插件私有数据库：每条鱼直接创建为真实 /pages 页面，超标签承载状态、斤两与血缘，实现零搬运闭环。',
+          summary: '彻底放弃插件私有数据库：每座小岛与每条鱼都是真实 /pages 页面，鱼获直接作为子页面沉淀在对应小岛下。',
           species: '架构鱼',
           rarity: 'rare',
           sourceTitle: '架构推演（上游鱼王派生）',
-          excerpt: '直接复用 BIU 原生 /tags 与 /pages，点击鱼卡右侧分屏直接编辑原文，零同步成本。',
+          excerpt: '直接复用 BIU 原生 /tags 与 /pages 页面树，点击鱼卡右侧分屏直接编辑原文，零同步成本。',
           parentFishPath: king.path,
           payload: {
-            approach: '鱼 = /pages + #鱼获超标签；池塘配置与水质记忆存于标签 notes 元数据块',
-            tradeoff: '优势是零私有表且天然多租户共享；取舍是复杂向量检索需增量引入',
+            approach: '小岛 = /pages + #小岛超标签；鱼获 = 小岛子页面 + #鱼获超标签',
+            tradeoff: '优势是零私有表、零隐藏注释且天然多租户共享；取舍是复杂向量检索需增量引入',
             effort: 'M（2~3 天完成 Phase 1 闭环）',
           },
           bypassCap: true,
@@ -2146,7 +2241,7 @@ export class AgentPondOrchestrator {
         if (stats.isFull) {
           if (pond.autoContinue) {
             pond.autoContinue = false
-            await savePondConfig(ctx.database, state.config).catch(() => undefined)
+            await this.persistSinglePond(ctx.database, state.config, pond).catch(() => undefined)
             this.pushLog('local', {
               pondId: pond.id,
               action: 'auto-full-stop',

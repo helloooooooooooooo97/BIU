@@ -226,6 +226,7 @@ function makeFixtureState(opts?: { full?: boolean }): PondStatePayload {
 
   return {
     config: cfg,
+    islandTagId: 'tag-island',
     fishTagId: 'tag-fish',
     fish,
     agents: [],
