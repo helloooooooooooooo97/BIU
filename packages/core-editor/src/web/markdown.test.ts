@@ -396,3 +396,59 @@ test('code fence without language still auto-highlights', async () => {
   editor.destroy()
   host.remove()
 })
+
+test('mixed text and block images in paragraphs, headings, lists, blockquotes, and tables do not crash setContent or block-id', () => {
+  const cases = [
+    '{{![图 1：Run 10 Track A](/api/db/file/a.png)}}\n\n{{![图 2：Run 10 Track B](/api/db/file/b.png)}}',
+    '前文说明 ![图 1](/api/db/file/a.png) 后文说明',
+    '![图 1](/api/db/file/a.png) ![图 2](/api/db/file/b.png)',
+    '[![链接图](/api/db/file/a.png)](https://example.com)\n\n**![粗体图](/api/db/file/b.png)**',
+    '## 标题 ![图](/api/db/file/a.png)',
+    '- ![列表图](/api/db/file/a.png) 说明\n- {{![列表图2](/api/db/file/b.png)}}',
+    '> {{![引用图](/api/db/file/a.png)}}',
+    '| 列1 | 列2 |\n| --- | --- |\n| ![表图](/api/db/file/a.png) | 文本 ![表图2](/api/db/file/b.png) |',
+  ]
+
+  for (const md of cases) {
+    // 1. Direct mount with contentType: 'markdown'
+    const mounted = new Editor({
+      extensions: recordEditorExtensions(),
+      content: encodeBlankParagraphsForParse(md),
+      contentType: 'markdown',
+    })
+    mounted.state.doc.check()
+    mounted.destroy()
+
+    // 2. Hydration via setContent (triggers pageBlockIds appendTransaction -> setNodeMarkup)
+    const editor = new Editor({
+      extensions: recordEditorExtensions(),
+      content: '',
+      contentType: 'markdown',
+    })
+    const { text, ids } = stripBlockIdStamps(md)
+    editor.commands.setContent(encodeBlankParagraphsForParse(text), { contentType: 'markdown', emitUpdate: false })
+    restoreBlankParagraphs(editor)
+    applyStoredBlockIds(editor, ids)
+    editor.state.doc.check()
+
+    const images: string[] = []
+    editor.state.doc.descendants((node) => {
+      if (node.type.name === 'image') images.push(String(node.attrs.src ?? ''))
+    })
+    assert.ok(images.length >= 1, `expected image(s) preserved for: ${md}`)
+    editor.destroy()
+  }
+
+  // Inline raw HTML <img> mixed with text in a paragraph must also hydrate cleanly without throwing
+  const htmlImgEditor = new Editor({
+    extensions: recordEditorExtensions(),
+    content: '',
+    contentType: 'markdown',
+  })
+  htmlImgEditor.commands.setContent('前文 <img src="/api/db/file/a.png" width="240" alt="html图"> 后文', {
+    contentType: 'markdown',
+    emitUpdate: false,
+  })
+  htmlImgEditor.state.doc.check()
+  htmlImgEditor.destroy()
+})

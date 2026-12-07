@@ -1,6 +1,7 @@
-import { mergeAttributes } from '@tiptap/core'
+import { mergeAttributes, type JSONContent } from '@tiptap/core'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { Markdown } from '@tiptap/markdown'
+import { sanitizeTextblockChildren, type EditorNode } from '@biu/type-file-system/editor-doc'
 import { CodeBlockLowlight } from '@tiptap/extension-code-block-lowlight'
 import { pageImage } from './editor-image.ts'
 import Placeholder from '@tiptap/extension-placeholder'
@@ -44,6 +45,32 @@ const pageParagraph = Paragraph.extend({
   renderMarkdown: (node, h) => {
     if (!node || isBlankParagraph(node)) return ''
     return h.renderChildren(Array.isArray(node.content) ? node.content : [])
+  },
+})
+
+function sanitizeMarkdownJson(doc: JSONContent): JSONContent {
+  if (!doc || typeof doc !== 'object' || typeof doc.type !== 'string') return doc
+  return sanitizeTextblockChildren(doc as EditorNode) as JSONContent
+}
+
+/**
+ * `@tiptap/markdown` 会把 `{{![alt](src)}}`、`前文 ![alt](src)`、表格单元格图片或列表项图片
+ * 解析为 `paragraph`/`heading` 内部嵌套块级 `image`（`inline: false`）。
+ * ProseMirror 随后在 `setNodeMarkup`（如 `block-id` 插件分配 ID）校验内容时会抛出
+ * `RangeError: Invalid content for node type paragraph`。
+ * 在 Markdown 解析出口统一把混排块级节点提升为同级块，保证所有解析路径产出合法文档树。
+ */
+const pageMarkdown = Markdown.extend({
+  onBeforeCreate(event) {
+    this.parent?.(event)
+    const manager = this.editor.markdown
+    if (!manager) return
+    const originalParse = manager.parse.bind(manager)
+    manager.parse = (markdown: string) => sanitizeMarkdownJson(originalParse(markdown))
+    const initial = this.editor.options.content
+    if (initial && typeof initial === 'object' && !Array.isArray(initial) && (initial as JSONContent).type === 'doc') {
+      this.editor.options.content = sanitizeMarkdownJson(initial as JSONContent)
+    }
   },
 })
 
@@ -152,7 +179,7 @@ export function recordEditorExtensions() {
     }),
     pageParagraph,
     pageCodeBlock,
-    Markdown,
+    pageMarkdown,
     pageTextStyle,
     Color,
     pageHighlight,

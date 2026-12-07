@@ -168,17 +168,170 @@ export function setEditorNodeBlockId(node: EditorNode, id: string): EditorNode {
   return { ...node, attrs }
 }
 
+const TEXTBLOCK_NODE_TYPES = new Set(['paragraph', 'heading'])
+
+const BLOCK_NODE_TYPES = new Set([
+  'image',
+  'blockMath',
+  'codeBlock',
+  'editorBlock',
+  'horizontalRule',
+  'blockquote',
+  'bulletList',
+  'orderedList',
+  'taskList',
+  'table',
+  'heading',
+  'slide',
+  'paragraph',
+])
+
+const BLOCK_CONTAINER_NODE_TYPES = new Set([
+  'doc',
+  'blockquote',
+  'listItem',
+  'taskItem',
+  'tableCell',
+  'tableHeader',
+  'slide',
+])
+
+const NON_EMPTY_BLOCK_CONTAINERS = new Set([
+  'blockquote',
+  'listItem',
+  'taskItem',
+  'tableCell',
+  'tableHeader',
+])
+
+function isWhitespaceOnlyInlineRun(nodes: readonly EditorNode[]): boolean {
+  for (const item of nodes) {
+    if (item.type === 'hardBreak') continue
+    if (item.type === 'text' && !String(item.text ?? '').trim()) continue
+    return false
+  }
+  return true
+}
+
+function stripBlockIdAttr(attrs: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+  if (!attrs) return undefined
+  if (!('blockId' in attrs)) return attrs
+  const next = { ...attrs }
+  delete next.blockId
+  return Object.keys(next).length ? next : undefined
+}
+
+function stripInlineMarks(node: EditorNode): EditorNode {
+  if (!('marks' in node) || !node.marks) return node
+  const { marks: _dropped, ...rest } = node
+  return rest
+}
+
+function splitTextblockWithBlocks(node: EditorNode): EditorNode[] | null {
+  if (!TEXTBLOCK_NODE_TYPES.has(node.type) || !Array.isArray(node.content)) return null
+  let hasBlockChild = false
+  for (const child of node.content) {
+    if (child && typeof child === 'object' && BLOCK_NODE_TYPES.has(child.type)) {
+      hasBlockChild = true
+      break
+    }
+  }
+  if (!hasBlockChild) return null
+
+  const emitted: EditorNode[] = []
+  let inlineRun: EditorNode[] = []
+  let usedOriginalAttrs = false
+  let usedHeading = false
+
+  const flushInline = () => {
+    if (!inlineRun.length) return
+    if (!isWhitespaceOnlyInlineRun(inlineRun)) {
+      if (node.type === 'heading' && !usedHeading) {
+        usedHeading = true
+        const attrs = usedOriginalAttrs ? stripBlockIdAttr(node.attrs) : node.attrs
+        usedOriginalAttrs = true
+        emitted.push(attrs ? { type: 'heading', attrs, content: inlineRun } : { type: 'heading', content: inlineRun })
+      } else {
+        const attrs = node.type === 'paragraph'
+          ? (usedOriginalAttrs ? stripBlockIdAttr(node.attrs) : node.attrs)
+          : undefined
+        usedOriginalAttrs = true
+        emitted.push(attrs ? { type: 'paragraph', attrs, content: inlineRun } : { type: 'paragraph', content: inlineRun })
+      }
+    }
+    inlineRun = []
+  }
+
+  for (const child of node.content) {
+    if (!child || typeof child !== 'object' || typeof child.type !== 'string') continue
+    if (BLOCK_NODE_TYPES.has(child.type)) {
+      flushInline()
+      emitted.push(sanitizeTextblockChildren(stripInlineMarks(child)))
+    } else {
+      inlineRun.push(child)
+    }
+  }
+  flushInline()
+  return emitted
+}
+
+/**
+ * Lift block-level nodes (such as block `image` with `inline: false`) out of
+ * `paragraph` / `heading` textblocks (`content: 'inline*'`) so ProseMirror never
+ * builds an invalid textblock that later throws `RangeError: Invalid content for node type paragraph`.
+ * Returns the original reference unchanged when the tree is already valid.
+ */
+export function sanitizeTextblockChildren<T extends EditorNode>(node: T): T {
+  if (!node || typeof node !== 'object' || !Array.isArray(node.content)) return node
+  const isBlockContainer = BLOCK_CONTAINER_NODE_TYPES.has(node.type)
+  let changed = false
+  const nextContent: EditorNode[] = []
+
+  for (const child of node.content) {
+    if (!child || typeof child !== 'object' || typeof child.type !== 'string') {
+      changed = true
+      continue
+    }
+    if (isBlockContainer) {
+      const split = splitTextblockWithBlocks(child)
+      if (split) {
+        changed = true
+        nextContent.push(...split)
+        continue
+      }
+    }
+    const sanitized = sanitizeTextblockChildren(child)
+    if (sanitized !== child) changed = true
+    nextContent.push(sanitized)
+  }
+
+  if ((node.type === 'listItem' || node.type === 'taskItem') && nextContent.length > 0 && nextContent[0]!.type !== 'paragraph') {
+    nextContent.unshift({ type: 'paragraph' })
+    changed = true
+  }
+
+  if (NON_EMPTY_BLOCK_CONTAINERS.has(node.type) && nextContent.length === 0) {
+    nextContent.push({ type: 'paragraph' })
+    changed = true
+  }
+
+  if (!changed) return node
+  return { ...node, content: nextContent } as T
+}
+
 /**
  * Normalize an EditorDoc:
  * - Guarantees `{ type: 'doc', content: EditorNode[] }`
+ * - Lifts block-level children out of `paragraph` / `heading` textblocks
  * - Guarantees every top-level block has a valid unique `blockId`
  * - Guarantees every `editorBlock` (including nested inside tables/slides) has a unique `id`
  */
 export function normalizeEditorDoc(raw: unknown): { doc: EditorDoc; changed: boolean } {
-  const source = isEditorDoc(raw) ? raw : { type: 'doc' as const, content: [] }
+  const base = isEditorDoc(raw) ? raw : { type: 'doc' as const, content: [] }
+  const source = sanitizeTextblockChildren(base)
   const seenTop = new Set<string>()
   const seenEditorBlocks = new Set<string>()
-  let changed = !isEditorDoc(raw)
+  let changed = !isEditorDoc(raw) || source !== base
 
   const alloc = (set: Set<string>) => {
     let id = createEditorBlockId()
