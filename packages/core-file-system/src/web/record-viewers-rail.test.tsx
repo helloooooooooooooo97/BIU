@@ -62,6 +62,7 @@ test('RecordViewersRail resolves workspaceId, pulses presence for active record,
 
   // 已通过 portal 挂载到 .fsdb-right，传递了 workspaceId，且仅展示当前页面正在观看的 2 位成员（过滤掉 pg-other）
   assert.equal(view.getByTestId('record-viewers-rail').parentElement, view.getByTestId('portal-host'))
+  assert.equal(view.getByTestId('record-viewers-capsule').classList.contains('is-single'), false)
   assert.ok(view.getByTestId('record-viewer-avatar-acc-97'))
   assert.ok(view.getByTestId('record-viewer-avatar-acc-lulu'))
   assert.equal(view.queryByTestId('record-viewer-avatar-acc-other'), null)
@@ -129,6 +130,7 @@ test('inactive inspector tab does not pulse presence or clobber active tab until
   await waitFor(() => {
     assert.ok(view.getByTestId('record-viewers-rail'))
   })
+  assert.equal(view.getByTestId('record-viewers-capsule').classList.contains('is-single'), true)
   assert.deepEqual(pulsedIds, ['pg-active'])
 
   // 切换标签页后，新激活的 tab 才开始上报自身 recordId

@@ -379,7 +379,7 @@ export const RecordViewersRail = memo(function RecordViewersRail({
             title={`正在观看（${resolvedViewers.length} 人）`}
             aria-label={`正在观看（${resolvedViewers.length} 人）`}
             onClick={() => setOpen(true)}
-            className="fsdb-viewers-capsule"
+            className={`fsdb-viewers-capsule${resolvedViewers.length === 1 ? ' is-single' : ''}`}
           >
             {visible.map((viewer) => (
               <span
