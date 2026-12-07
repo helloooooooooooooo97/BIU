@@ -204,7 +204,7 @@ test('unified entrypoints: no raw fetch("/api/...") outside api-client.ts', () =
   const hits: string[] = []
   for (const dir of readdirSync(PACKAGES_DIR)) {
     for (const file of walkTsFiles(join(PACKAGES_DIR, dir, 'src'))) {
-      if (file.endsWith('web-client/src/api-client.ts') || file.includes('/marketing-site/')) continue
+      if (file.endsWith('web-client/src/api-client.ts') || file.includes('/marketing-site/') || file.includes('/web-marketing-site/')) continue
       const text = readFileSync(file, 'utf8')
       if (/(?<![.\w$])fetch\s*\(\s*[`'"]\/api\//.test(text)) {
         hits.push(relative(REPO_ROOT, file))
@@ -222,7 +222,7 @@ test('unified entrypoints: no raw localStorage/sessionStorage outside client-sto
   const hits: string[] = []
   for (const dir of readdirSync(PACKAGES_DIR)) {
     for (const file of walkTsFiles(join(PACKAGES_DIR, dir, 'src'))) {
-      if (file.endsWith('web-client/src/client-storage.ts') || file.includes('/marketing-site/')) continue
+      if (file.endsWith('web-client/src/client-storage.ts') || file.includes('/marketing-site/') || file.includes('/web-marketing-site/')) continue
       const text = readFileSync(file, 'utf8')
       if (/\b(?:localStorage|sessionStorage)\.(?:getItem|setItem|removeItem)\b/.test(text)) {
         hits.push(relative(REPO_ROOT, file))

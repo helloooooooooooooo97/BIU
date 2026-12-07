@@ -1,0 +1,20 @@
+{
+  "name": "@biu/web-diagnostics",
+  "license": "Apache-2.0",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "SuperAdmin 系统诊断面板",
+  "exports": {
+    ".": "./src/index.tsx"
+  },
+  "dependencies": {
+    "@biu/biu-ui": "0.1.0",
+    "@biu/types": "0.1.0",
+    "@biu/web-client": "0.1.0",
+    "@heroicons/react": "^2.2.0"
+  },
+  "peerDependencies": {
+    "react": "^19.1.1"
+  }
+}

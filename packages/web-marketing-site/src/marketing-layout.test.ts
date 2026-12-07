@@ -7,15 +7,15 @@ import { afterEach, test } from 'vitest'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { SiteFooter } from './marketing-site/site-chrome.tsx'
-import { pageShotName } from './marketing-site/page-shot.ts'
-import { asset, sitePath } from './marketing-site/site-base.ts'
+import { SiteFooter } from './site-chrome.tsx'
+import { pageShotName } from './page-shot.ts'
+import { asset, sitePath } from './site-base.ts'
 
 afterEach(() => {
   cleanup()
 })
 
-const css = readFileSync(resolve(import.meta.dirname, './marketing-site/marketing-site.css'), 'utf8')
+const css = readFileSync(resolve(import.meta.dirname, './marketing-site.css'), 'utf8')
 
 /** 去掉注释后，按 @media 切分，返回 {base, medias:[{cond,seg}]} */
 function split(css: string): { base: string; medias: { cond: string; seg: string }[] } {

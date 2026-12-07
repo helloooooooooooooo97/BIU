@@ -17,7 +17,7 @@ test('web entry boots without top-level await', () => {
   const src = readFileSync(resolve(import.meta.dirname, './main.tsx'), 'utf8')
   const css = readFileSync(resolve(import.meta.dirname, './style.css'), 'utf8')
   const siteCss = readFileSync(
-    resolve(import.meta.dirname, '../packages/web-app-shell/src/web/marketing-site/marketing-site.css'),
+    resolve(import.meta.dirname, '../packages/web-marketing-site/src/marketing-site.css'),
     'utf8',
   )
   assert.match(src, /applyStoredTheme/)

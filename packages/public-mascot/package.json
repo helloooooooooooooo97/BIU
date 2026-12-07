@@ -6,14 +6,17 @@
   "type": "module",
   "description": "Mascot 共享 UI（public：不是 Cordis 插件；壳与 chat 共用）",
   "exports": {
-    ".": "./src/web/index.ts"
+    ".": "./src/web/index.ts",
+    "./host-easter-egg": "./src/host/easter-egg.ts"
   },
   "dependencies": {
     "@biu/biu-ui": "0.1.0",
+    "@biu/host-runtime": "0.1.0",
     "@biu/web-client": "0.1.0",
     "@biu/web-session-view": "0.1.0"
   },
   "peerDependencies": {
+    "cordis": "4.0.0-rc.8",
     "react": "^19.1.1"
   }
 }

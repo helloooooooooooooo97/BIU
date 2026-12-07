@@ -2,8 +2,8 @@ import { afterEach, test } from 'vitest'
 import assert from 'node:assert/strict'
 import { cleanup, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
-import { MarketingSite } from './marketing-site/index.tsx'
-import { USE_CASES } from './marketing-site/use-cases.tsx'
+import { MarketingSite } from './index.tsx'
+import { USE_CASES } from './use-cases.tsx'
 
 afterEach(() => cleanup())
 

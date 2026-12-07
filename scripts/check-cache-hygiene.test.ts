@@ -70,7 +70,7 @@ const WEB_CACHE_REGISTER_ALLOWLIST = new Set([
   // WeakMap render props memo (GC'd with panel objects)
   'packages/web-app-shell/src/web/inspector-panels.ts',
   // Public marketing site GitHub star count cache (workspace-independent)
-  'packages/web-app-shell/src/web/marketing-site/github.ts',
+  'packages/web-marketing-site/src/github.ts',
   // Exported timing constant `BUSY_HOLD_MS` (session view caches are registered in web-session-view/src/web/index.ts)
   'packages/web-session-view/src/web/session-state-helpers.ts',
   // WeakMap keyed by Cordis Context (GC'd with Context and invalidated on internal/service)
@@ -150,7 +150,11 @@ test('cache hygiene: all frontend module-level caches must register with registe
   const violations: string[] = []
   for (const dir of readdirSync(PACKAGES_DIR)) {
     const roots =
-      dir === 'biu-ui' || dir === 'web-sandbox' || dir === 'web-client'
+      dir === 'biu-ui' ||
+      dir === 'web-sandbox' ||
+      dir === 'web-client' ||
+      dir === 'web-marketing-site' ||
+      dir === 'web-diagnostics'
         ? [join(PACKAGES_DIR, dir, 'src')]
         : [join(PACKAGES_DIR, dir, 'src', 'web')]
     for (const rootDir of roots) {
@@ -224,7 +228,11 @@ test('cache hygiene: no new unbounded module-level cache Maps in frontend web/ m
   const mapRe = /^(?:export\s+)?const\s+([A-Za-z0-9_]*(?:cache|Cache|store|Store|inflight|Inflight|Records|Views|Meta|Titles)[A-Za-z0-9_]*)\s*=\s*new\s+Map</gm
   for (const dir of readdirSync(PACKAGES_DIR)) {
     const roots =
-      dir === 'biu-ui' || dir === 'web-sandbox' || dir === 'web-client'
+      dir === 'biu-ui' ||
+      dir === 'web-sandbox' ||
+      dir === 'web-client' ||
+      dir === 'web-marketing-site' ||
+      dir === 'web-diagnostics'
         ? [join(PACKAGES_DIR, dir, 'src')]
         : [join(PACKAGES_DIR, dir, 'src', 'web')]
     for (const rootDir of roots) {

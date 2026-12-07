@@ -49,7 +49,7 @@ export const ShellSettingsPublicPlugins = lazy(() =>
   import('./shell-settings-public-plugins.tsx').then((m) => ({ default: m.ShellSettingsPublicPlugins })),
 )
 export const ShellSettingsDiagnostics = lazy(() =>
-  import('./diagnostics/index.tsx').then((m) => ({ default: m.ShellSettingsDiagnostics })),
+  import('@biu/web-diagnostics').then((m) => ({ default: m.ShellSettingsDiagnostics })),
 )
 
 export function useShellSettings() {

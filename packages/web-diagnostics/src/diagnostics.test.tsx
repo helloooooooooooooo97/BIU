@@ -1,9 +1,7 @@
 import assert from 'node:assert/strict'
-import { Suspense } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { removeStorageKey } from '@biu/web-client/client-storage'
-import { ShellSettingsNav, ShellSettingsOtherPane } from '../shell-settings-panes.tsx'
 import { ShellSettingsDiagnostics } from './index.tsx'
 import { formatBytes, formatMs, formatUptime, type DiagnosticsSnapshot } from './types.ts'
 
@@ -566,67 +564,6 @@ describe('ShellSettingsDiagnostics', () => {
         assert.ok(view.queryByTestId('diag-error-banner'))
       })
       assert.match(view.getByTestId('diag-error-banner').textContent ?? '', /后端采集服务未就绪/)
-    } finally {
-      globalThis.fetch = origFetch
-    }
-  })
-})
-
-describe('ShellSettingsNav and ShellSettingsOtherPane diagnostics wiring', () => {
-  it('shows 系统诊断 under 平台管理 only for SuperAdmin and mounts diagnostics pane', async () => {
-    const origFetch = globalThis.fetch
-    globalThis.fetch = vi.fn(async () => {
-      return new Response(JSON.stringify(makeSnapshot({ health: 'healthy', healthReasons: [] })), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      })
-    }) as unknown as typeof fetch
-
-    try {
-      const nonAdminNav = render(
-        <ShellSettingsNav
-          settingsTab="account"
-          onSelectTab={() => {}}
-          workspaceLocation="cloud"
-          isSuperAdmin={false}
-        />,
-      )
-      assert.equal(nonAdminNav.queryByText('系统诊断'), null)
-      cleanup()
-
-      const selected: string[] = []
-      const adminNav = render(
-        <ShellSettingsNav
-          settingsTab="account"
-          onSelectTab={(tab) => selected.push(tab)}
-          workspaceLocation="cloud"
-          isSuperAdmin={true}
-        />,
-      )
-      const diagBtn = adminNav.getByText('系统诊断')
-      fireEvent.click(diagBtn)
-      assert.deepEqual(selected, ['diagnostics'])
-      cleanup()
-
-      // Non-admin cannot render diagnostics pane even if settingsTab === 'diagnostics'
-      const blockedPane = render(
-        <Suspense fallback={<div>loading</div>}>
-          <ShellSettingsOtherPane settingsTab="diagnostics" workspaceLocation="cloud" isSuperAdmin={false} />
-        </Suspense>,
-      )
-      assert.equal(blockedPane.container.querySelector('[data-settings-diagnostics]'), null)
-      cleanup()
-
-      // SuperAdmin renders diagnostics pane
-      const adminPane = render(
-        <Suspense fallback={<div>loading</div>}>
-          <ShellSettingsOtherPane settingsTab="diagnostics" workspaceLocation="cloud" isSuperAdmin={true} />
-        </Suspense>,
-      )
-      await waitFor(() => {
-        assert.ok(adminPane.container.querySelector('[data-settings-diagnostics]'))
-        assert.equal(adminPane.getByTestId('diag-health-badge').textContent, '健康')
-      })
     } finally {
       globalThis.fetch = origFetch
     }

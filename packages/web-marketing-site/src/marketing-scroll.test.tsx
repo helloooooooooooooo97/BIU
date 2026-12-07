@@ -2,7 +2,7 @@ import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { cleanup, render, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
-import { MarketingSite } from './marketing-site/index.tsx'
+import { MarketingSite } from './index.tsx'
 
 // 回归：官网必须有一个「自身可滚动」的根容器。
 // 之前的 bug：.site 外层套了无高度的 div，height:100% 塌陷，overflow 永不触发 → 整页滚不动。

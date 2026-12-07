@@ -303,7 +303,7 @@ export async function mintWsTicket(ep: WorkspaceEndpoint = activeEndpoint): Prom
  * - In local mode, resolves against `window.location` with the active `workspaceId` attached.
  *
  * Architecture note: `workspace-transport` does NOT open its own background WebSocket connection;
- * it provides the shared URL/ticket/interception layer while `@biu/web-snapshot`'s `SnapshotService`
+ * it provides the shared URL/ticket/interception layer while `@biu/web-app-shell/snapshot`'s `SnapshotService`
  * owns the single multiplexed `/ws` connection for the client.
  */
 export async function resolveWorkspaceWsUrl(
