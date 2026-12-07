@@ -52,7 +52,12 @@ import { IslandWorldMapModal, type IslandMapStats } from './island-minimap.tsx'
 import { AgentMascotAvatar } from './mascot-avatar.tsx'
 import { DeepDiveModal } from './modals/DeepDiveModal.tsx'
 import { PondModal } from './modals/PondModal.tsx'
-import { createPondAudioEngine, type PondAudioEngine } from './pond-audio.ts'
+import {
+  createPondAudioEngine,
+  readStoredAmbientMuted,
+  readStoredAudioMuted,
+  type PondAudioEngine,
+} from './pond-audio.ts'
 import type { AnglerPickInfo } from './world-anglers.ts'
 
 const MOOD_ORDER: readonly WorldMood[] = ['atoll', 'sunset', 'night']
@@ -67,6 +72,11 @@ const ANGLER_PHASE_META: Record<AnglerLivePhase, { icon: string; label: string; 
 }
 
 type FishTab = 'hooked' | 'kept' | 'released'
+type ToastTone = 'info' | 'error'
+interface ToastState {
+  message: string
+  tone: ToastTone
+}
 const MOOD_STORAGE_KEY = 'biu.agent-pond.worldMood'
 
 function readSavedMood(): WorldMood {
@@ -92,7 +102,7 @@ export function AgentPondPanel() {
   const [state, setState] = useState<PondStatePayload | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [toast, setToast] = useState<string | null>(null)
+  const [toast, setToast] = useState<ToastState | null>(null)
   const [busyKey, setBusyKey] = useState<string | null>(null)
 
   const [mood, setMood] = useState<WorldMood>(readSavedMood)
@@ -114,7 +124,8 @@ export function AgentPondPanel() {
 
   const [seedInput, setSeedInput] = useState('')
   const [seedName, setSeedName] = useState('')
-  const [audioMuted, setAudioMuted] = useState(false)
+  const [audioMuted, setAudioMuted] = useState<boolean>(readStoredAudioMuted)
+  const [ambientMuted, setAmbientMuted] = useState<boolean>(readStoredAmbientMuted)
 
   const [decorateMode, setDecorateMode] = useState(false)
   const [selectedDecorSlotId, setSelectedDecorSlotId] = useState<string>('slot-0')
@@ -124,28 +135,32 @@ export function AgentPondPanel() {
   const [travelBanner, setTravelBanner] = useState<string | null>(null)
   const [cheerCounts, setCheerCounts] = useState<Record<string, number>>({})
   const travelTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
+  const rootRef = useRef<HTMLDivElement | null>(null)
   const worldRef = useRef<Atoll3DViewHandle | null>(null)
   const audioRef = useRef<PondAudioEngine | null>(null)
   const prevHookedCountsRef = useRef<Map<string, number> | null>(null)
   const cardRefs = useRef<Map<string, HTMLElement>>(new Map())
 
-  // 初始化 Web Audio 声景与交互音效引擎，并在首次用户交互时解锁
+  // 初始化 Web Audio 声景与交互音效引擎，并在插件根容器首次用户交互时解锁
   useEffect(() => {
     const engine = createPondAudioEngine()
     audioRef.current = engine
     setAudioMuted(engine.isMuted())
+    setAmbientMuted(engine.isAmbientMuted())
     engine.setMood(mood)
 
+    const rootEl = rootRef.current
     const unlockOnce = () => {
       engine.unlock()
     }
-    window.addEventListener('pointerdown', unlockOnce, { passive: true })
-    window.addEventListener('keydown', unlockOnce, { passive: true })
+    rootEl?.addEventListener('pointerdown', unlockOnce, { passive: true })
+    rootEl?.addEventListener('keydown', unlockOnce, { passive: true })
 
     return () => {
-      window.removeEventListener('pointerdown', unlockOnce)
-      window.removeEventListener('keydown', unlockOnce)
+      rootEl?.removeEventListener('pointerdown', unlockOnce)
+      rootEl?.removeEventListener('keydown', unlockOnce)
       engine.dispose()
       audioRef.current = null
     }
@@ -156,10 +171,11 @@ export function AgentPondPanel() {
     audioRef.current?.setMood(mood)
   }, [mood])
 
-  const showToast = useCallback((msg: string) => {
-    setToast(msg)
-    setTimeout(() => {
-      setToast((prev) => (prev === msg ? null : prev))
+  const showToast = useCallback((msg: string, tone: ToastTone = 'info') => {
+    setToast({ message: msg, tone })
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
+    toastTimerRef.current = setTimeout(() => {
+      setToast((prev) => (prev?.message === msg ? null : prev))
     }, 3400)
   }, [])
 
@@ -215,6 +231,7 @@ export function AgentPondPanel() {
   useEffect(() => {
     return () => {
       if (travelTimerRef.current) clearTimeout(travelTimerRef.current)
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
     }
   }, [])
 
@@ -248,7 +265,7 @@ export function AgentPondPanel() {
       }, 120)
       showToast(`🎣 已将「${dist.name}」装修蓝图做成灵感鱼饵挂入「${reqPond.name}」！`)
     } catch (err) {
-      showToast(String(err))
+      showToast(String(err), 'error')
     } finally {
       setBusyKey(null)
     }
@@ -387,6 +404,15 @@ export function AgentPondPanel() {
     if (!nextMuted) engine.play('ui_click')
   }, [])
 
+  const handleToggleAmbient = useCallback(() => {
+    const engine = audioRef.current
+    if (!engine) return
+    engine.unlock()
+    const nextAmbientMuted = engine.toggleAmbientMute()
+    setAmbientMuted(nextAmbientMuted)
+    if (!nextAmbientMuted && !engine.isMuted()) engine.play('ui_click')
+  }, [])
+
   const handleSaveQuickTopic = async (andCast: boolean) => {
     if (!activePond) return
     if (!quickProject.trim() && !quickTopic.trim()) {
@@ -432,7 +458,7 @@ export function AgentPondPanel() {
         showToast(`已立题：${subject.projectName || subject.topic}`)
       }
     } catch (err) {
-      showToast(String(err))
+      showToast(String(err), 'error')
     } finally {
       setBusyKey(null)
     }
@@ -450,7 +476,7 @@ export function AgentPondPanel() {
       showToast(res.message)
       if (res.needsSetup) setDrawerOpen(true)
     } catch (err) {
-      showToast(`抛竿失败：${String(err)}`)
+      showToast(`抛竿失败：${String(err)}`, 'error')
     } finally {
       setBusyKey(null)
     }
@@ -465,7 +491,7 @@ export function AgentPondPanel() {
       setState(res.state)
       showToast(res.message)
     } catch (err) {
-      showToast(`停竿失败：${String(err)}`)
+      showToast(`停竿失败：${String(err)}`, 'error')
     } finally {
       setBusyKey(null)
     }
@@ -495,7 +521,7 @@ export function AgentPondPanel() {
       setSelectedFishPath(null)
       showToast(`已清空本池 ${res.cleared} 条待提竿鱼`)
     } catch (err) {
-      showToast(String(err))
+      showToast(String(err), 'error')
     } finally {
       setBusyKey(null)
     }
@@ -510,7 +536,7 @@ export function AgentPondPanel() {
       syncHookedCountsAndNotifyBite(res.state, true)
       showToast(`已向环礁投放 ${res.created.length} 条体验活鱼`)
     } catch (err) {
-      showToast(String(err))
+      showToast(String(err), 'error')
     } finally {
       setBusyKey(null)
     }
@@ -539,7 +565,7 @@ export function AgentPondPanel() {
         }
       }, 150)
     } catch (err) {
-      showToast(`保存失败：${String(err)}`)
+      showToast(`保存失败：${String(err)}`, 'error')
     } finally {
       setBusyKey(null)
     }
@@ -577,56 +603,57 @@ export function AgentPondPanel() {
       setPondModal(null)
       showToast('已移除池塘岛屿')
     } catch (err) {
-      showToast(`删除失败：${String(err)}`)
+      showToast(`删除失败：${String(err)}`, 'error')
     } finally {
       setBusyKey(null)
     }
   }
 
   const handleQuickKeep = async (fish: FishRecordView) => {
+    if (busyKey !== null) return
     setBusyKey(`keep:${fish.path}`)
     const isKing = fish.rarity === 'legendary'
-    audioRef.current?.play(isKing ? 'kingfish' : 'keep')
-    worldRef.current?.triggerSplash(fish.pondId, isKing)
     try {
       const res = await actOnFishApi({ fishPath: fish.path, action: 'keep' })
       setState(res.state)
       syncHookedCountsAndNotifyBite(res.state, false)
       setReleasingPath(null)
+      audioRef.current?.play(isKing ? 'kingfish' : 'keep')
+      worldRef.current?.triggerSplash(fish.pondId, isKing)
       showToast(res.message)
     } catch (err) {
-      showToast(String(err))
+      showToast(String(err), 'error')
     } finally {
       setBusyKey(null)
     }
   }
 
   const handleQuickRelease = async (fish: FishRecordView, reasonTag: string) => {
+    if (busyKey !== null) return
     setBusyKey(`release:${fish.path}`)
-    audioRef.current?.play('release')
-    worldRef.current?.triggerSplash(fish.pondId, false)
     try {
       const res = await actOnFishApi({ fishPath: fish.path, action: 'release', reasonTag })
       setState(res.state)
       syncHookedCountsAndNotifyBite(res.state, false)
       setReleasingPath(null)
+      audioRef.current?.play('release')
+      worldRef.current?.triggerSplash(fish.pondId, false)
       showToast(res.message)
     } catch (err) {
-      showToast(String(err))
+      showToast(String(err), 'error')
     } finally {
       setBusyKey(null)
     }
   }
 
   const handleConfirmModalAction = async (opts: { note: string; targetPondId?: string; autoCastDownstream?: boolean }) => {
-    if (!actionModal) return
-    setBusyKey(`modal:${actionModal.fish.path}`)
-    audioRef.current?.play(actionModal.mode === 'dig_deeper' ? 'cast' : 'keep')
-    worldRef.current?.triggerSplash(actionModal.fish.pondId, false)
+    if (!actionModal || busyKey !== null) return
+    const { mode, fish } = actionModal
+    setBusyKey(`modal:${fish.path}`)
     try {
       const res = await actOnFishApi({
-        fishPath: actionModal.fish.path,
-        action: actionModal.mode,
+        fishPath: fish.path,
+        action: mode,
         note: opts.note,
         targetPondId: opts.targetPondId,
         autoCastDownstream: opts.autoCastDownstream,
@@ -634,25 +661,28 @@ export function AgentPondPanel() {
       setState(res.state)
       syncHookedCountsAndNotifyBite(res.state, false)
       setActionModal(null)
+      audioRef.current?.play(mode === 'dig_deeper' ? 'cast' : 'keep')
+      worldRef.current?.triggerSplash(fish.pondId, false)
       showToast(res.message)
-      if (actionModal.mode === 'feed_to_pond' && opts.targetPondId) {
+      if (mode === 'feed_to_pond' && opts.targetPondId) {
         setActivePondId(opts.targetPondId)
         flyToPond(opts.targetPondId)
         worldRef.current?.triggerSplash(opts.targetPondId, false)
       }
     } catch (err) {
-      showToast(String(err))
+      showToast(String(err), 'error')
     } finally {
       setBusyKey(null)
     }
   }
 
   const handleExportMd = async (fish: FishRecordView) => {
+    if (busyKey !== null) return
     setBusyKey(`export:${fish.path}`)
-    audioRef.current?.play('ui_click')
     try {
       const res = await actOnFishApi({ fishPath: fish.path, action: 'export' })
       setState(res.state)
+      audioRef.current?.play('ui_click')
       if (res.markdown && navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(res.markdown).catch(() => undefined)
         showToast(`已复制「${fish.title}」Markdown`)
@@ -660,7 +690,7 @@ export function AgentPondPanel() {
         showToast(res.message)
       }
     } catch (err) {
-      showToast(String(err))
+      showToast(String(err), 'error')
     } finally {
       setBusyKey(null)
     }
@@ -692,7 +722,7 @@ export function AgentPondPanel() {
         showToast(`已挂上鱼饵：${res.bait.name}`)
       }
     } catch (err) {
-      showToast(String(err))
+      showToast(String(err), 'error')
     } finally {
       setBusyKey(null)
     }
@@ -733,7 +763,7 @@ export function AgentPondPanel() {
       else audioRef.current?.play('ui_click')
       showToast(res.message)
     } catch (err) {
-      showToast(String(err))
+      showToast(String(err), 'error')
     } finally {
       setBusyKey(null)
     }
@@ -751,7 +781,7 @@ export function AgentPondPanel() {
       audioRef.current?.play('ui_click')
       if (!res.ok) showToast(res.message)
     } catch (err) {
-      showToast(String(err))
+      showToast(String(err), 'error')
     } finally {
       setBusyKey(null)
     }
@@ -769,7 +799,7 @@ export function AgentPondPanel() {
       audioRef.current?.play('ui_click')
       showToast(res.message)
     } catch (err) {
-      showToast(String(err))
+      showToast(String(err), 'error')
     } finally {
       setBusyKey(null)
     }
@@ -784,7 +814,7 @@ export function AgentPondPanel() {
       audioRef.current?.play('ui_click')
       showToast(res.message)
     } catch (err) {
-      showToast(String(err))
+      showToast(String(err), 'error')
     } finally {
       setBusyKey(null)
     }
@@ -804,7 +834,7 @@ export function AgentPondPanel() {
       }
       showToast(res.message)
     } catch (err) {
-      showToast(String(err))
+      showToast(String(err), 'error')
     } finally {
       setBusyKey(null)
     }
@@ -819,7 +849,7 @@ export function AgentPondPanel() {
       audioRef.current?.play('ui_click')
       showToast(res.message)
     } catch (err) {
-      showToast(String(err))
+      showToast(String(err), 'error')
     } finally {
       setBusyKey(null)
     }
@@ -836,7 +866,7 @@ export function AgentPondPanel() {
       syncHookedCountsAndNotifyBite(res.state, false)
       showToast(res.message)
     } catch (err) {
-      showToast(String(err))
+      showToast(String(err), 'error')
     } finally {
       setBusyKey(null)
     }
@@ -891,9 +921,13 @@ export function AgentPondPanel() {
   }, [ponds, state?.pondStats, progression.totalKept])
 
   const needsSetup = Boolean(activeStats?.needsSetup)
+  const activeHookedCount = activeStats?.hookedCount ?? 0
+  const isActiveFull = Boolean(
+    activePond && (activeStats?.isFull || activeHookedCount >= activePond.maxPendingHooks),
+  )
 
   return (
-    <div className="ap3-root">
+    <div ref={rootRef} className="ap3-root">
       <style>{WORLD3D_STYLES}</style>
 
       {/* === 100% 全实时 Three.js 3D 独立场景视口（灵池垂钓湾 OR 规划地点施工现场） === */}
@@ -969,6 +1003,8 @@ export function AgentPondPanel() {
                 {ponds.map((p) => {
                   const st = state?.pondStats[p.id]
                   const active = p.id === activePond?.id
+                  const hookedCount = st?.hookedCount ?? 0
+                  const isPondFull = Boolean(st?.isFull) || hookedCount >= p.maxPendingHooks
                   return (
                     <button
                       key={p.id}
@@ -978,7 +1014,9 @@ export function AgentPondPanel() {
                     >
                       <span className="ap3-tag-dot" style={{ background: p.accentColor }} />
                       <span className="ap3-pond-btn-name">{p.name}</span>
-                      <span className="ap3-mini-num">{st?.hookedCount ?? 0}/{p.maxPendingHooks}</span>
+                      <span className={`ap3-mini-num${isPondFull ? ' is-full' : ''}`}>
+                        {hookedCount}/{p.maxPendingHooks}
+                      </span>
                     </button>
                   )
                 })}
@@ -1031,10 +1069,21 @@ export function AgentPondPanel() {
             </button>
             <button
               type="button"
+              className={`ap3-nav-btn ap3-icon-only${ambientMuted || audioMuted ? ' is-muted' : ''}`}
+              onClick={handleToggleAmbient}
+              title={ambientMuted ? '开启海浪环境声' : '关闭海浪环境声'}
+              aria-label={ambientMuted ? '开启海浪环境声' : '关闭海浪环境声'}
+              aria-pressed={!ambientMuted}
+            >
+              🌊
+            </button>
+            <button
+              type="button"
               className={`ap3-nav-btn ap3-icon-only${audioMuted ? ' is-muted' : ''}`}
               onClick={handleToggleMute}
-              title={audioMuted ? '开启海浪与垂钓音效' : '静音'}
+              title={audioMuted ? '开启垂钓音效' : '静音全部声音'}
               aria-label={audioMuted ? '取消静音' : '静音'}
+              aria-pressed={!audioMuted}
             >
               {audioMuted ? '🔇' : '🔊'}
             </button>
@@ -1043,19 +1092,26 @@ export function AgentPondPanel() {
           {isFishingScene && activePond && (
             <button
               type="button"
-              className={`ap3-cta-pill${needsSetup ? ' is-amber' : activeStats?.isFull ? ' is-warn' : activeStats?.autoFishing ? ' is-autofish' : ''}`}
+              className={`ap3-cta-pill${needsSetup ? ' is-amber' : isActiveFull ? ' is-warn' : activeStats?.autoFishing ? ' is-autofish' : ''}`}
               disabled={busyKey === 'cast'}
               title={
                 activeStats?.autoFishing
                   ? '未钓满将自动续钓，点击暂停'
                   : needsSetup
                     ? '先设定目标项目与主题'
-                    : '派出全部空闲钓手并持续钓至满标'
+                    : isActiveFull
+                      ? '浮标已满，请先留进鱼篓或放生后再抛竿'
+                      : '派出全部空闲钓手并持续钓至满标'
               }
               onClick={() => {
                 if (needsSetup) {
                   audioRef.current?.play('ui_click')
                   setDrawerOpen(true)
+                } else if (isActiveFull) {
+                  audioRef.current?.play('ui_click')
+                  setDrawerOpen(true)
+                  setFishTab('hooked')
+                  showToast('浮标已满，请先将待提竿鱼「留进鱼篓」或「放生」后再继续抛竿')
                 } else if (activeStats?.autoFishing) {
                   void handleStopFishing()
                 } else {
@@ -1067,8 +1123,8 @@ export function AgentPondPanel() {
                 ? '处理中…'
                 : needsSetup
                   ? '🧭 立题'
-                  : activeStats?.isFull
-                    ? `🛟 已满 ${activeStats.hookedCount}/${activePond.maxPendingHooks}`
+                  : isActiveFull
+                    ? `🛟 已满 ${activeHookedCount}/${activePond.maxPendingHooks}`
                     : activeStats?.autoFishing
                       ? '⏸ 续钓中'
                       : '🎣 抛竿'}
@@ -1226,7 +1282,15 @@ export function AgentPondPanel() {
         </div>
       )}
 
-      {toast && <div className="ap3-toast">{toast}</div>}
+      {toast && (
+        <div
+          className={`ap3-toast${toast.tone === 'error' ? ' is-error' : ''}`}
+          role={toast.tone === 'error' ? 'alert' : 'status'}
+          aria-live={toast.tone === 'error' ? 'assertive' : 'polite'}
+        >
+          {toast.message}
+        </div>
+      )}
 
       {/* === 切场航海过渡轻提示条 === */}
       {travelBanner && (
@@ -1366,9 +1430,9 @@ export function AgentPondPanel() {
           </div>
 
           <div className="ap3-metrics-row">
-            <div>
+            <div className={`ap3-metric-buoy${isActiveFull ? ' is-full' : ''}`}>
               <span>浮标</span>
-              <strong>{activeStats?.hookedCount ?? 0}/{activePond.maxPendingHooks}</strong>
+              <strong>{activeHookedCount}/{activePond.maxPendingHooks}</strong>
             </div>
             <div>
               <span>肥沃度</span>
@@ -1392,6 +1456,26 @@ export function AgentPondPanel() {
           </div>
 
           <div className="ap3-drawer-scroll">
+            {isActiveFull && (
+              <div className="ap3-full-banner is-full" role="status">
+                <div className="ap3-full-banner-text">
+                  <strong>🛟 浮标已满（{activeHookedCount}/{activePond.maxPendingHooks}），已暂停抛竿</strong>
+                  <span>请先将待提竿鱼「留进鱼篓」或「放生」，腾出空位即可恢复抛竿。</span>
+                </div>
+                {fishTab !== 'hooked' && (
+                  <button
+                    type="button"
+                    className="ap3-mini-pill is-warn"
+                    onClick={() => {
+                      audioRef.current?.play('ui_click')
+                      setFishTab('hooked')
+                    }}
+                  >
+                    去处理
+                  </button>
+                )}
+              </div>
+            )}
             {/* 驻岛 2.5D 活体钓手编队（1~5 名，实时可见状态、单人抛竿与直达会话） */}
             <div className="ap3-roster-card">
               <div className="ap3-roster-head">
@@ -1699,38 +1783,73 @@ export function AgentPondPanel() {
                         {fish.releaseReason && <span className="is-warn">放生：{fish.releaseReason}</span>}
                       </div>
 
-                      {fish.state !== 'released' && (
-                        <div className="ap3-actions" onClick={(e) => e.stopPropagation()}>
-                          {fish.state === 'hooked' && (
-                            <button type="button" className="ap3-act is-keep" onClick={() => void handleQuickKeep(fish)}>
-                              留进鱼篓
+                      {fish.state !== 'released' && (() => {
+                        const isKeeping = busyKey === `keep:${fish.path}`
+                        const isReleasing = busyKey === `release:${fish.path}`
+                        const isExporting = busyKey === `export:${fish.path}`
+                        const isDivingModal = busyKey === `modal:${fish.path}` && actionModal?.mode === 'dig_deeper'
+                        const isFeedingModal = busyKey === `modal:${fish.path}` && actionModal?.mode === 'feed_to_pond'
+                        return (
+                          <div className="ap3-actions" onClick={(e) => e.stopPropagation()}>
+                            {fish.state === 'hooked' && (
+                              <button
+                                type="button"
+                                className={`ap3-act is-keep${isKeeping ? ' is-busy' : ''}`}
+                                disabled={busyKey !== null}
+                                onClick={() => void handleQuickKeep(fish)}
+                              >
+                                {isKeeping ? '入篓中…' : '留进鱼篓'}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className={`ap3-act is-rel${showRel ? ' is-open' : ''}${isReleasing ? ' is-busy' : ''}`}
+                              disabled={busyKey !== null}
+                              onClick={() => setReleasingPath(showRel ? null : fish.path)}
+                            >
+                              {isReleasing ? '放生中…' : '放生'}
                             </button>
-                          )}
-                          <button
-                            type="button"
-                            className={`ap3-act is-rel${showRel ? ' is-open' : ''}`}
-                            onClick={() => setReleasingPath(showRel ? null : fish.path)}
-                          >
-                            放生
-                          </button>
-                          <button type="button" className="ap3-act" disabled={fish.state === 'diving'} onClick={() => setActionModal({ mode: 'dig_deeper', fish })}>
-                            深挖
-                          </button>
-                          {ponds.length > 1 && (
-                            <button type="button" className="ap3-act" onClick={() => setActionModal({ mode: 'feed_to_pond', fish })}>
-                              投喂下游
+                            <button
+                              type="button"
+                              className={`ap3-act${isDivingModal ? ' is-busy' : ''}`}
+                              disabled={fish.state === 'diving' || busyKey !== null}
+                              onClick={() => setActionModal({ mode: 'dig_deeper', fish })}
+                            >
+                              {isDivingModal ? '深潜中…' : '深挖'}
                             </button>
-                          )}
-                          <button type="button" className="ap3-act" onClick={() => void handleExportMd(fish)}>
-                            MD
-                          </button>
-                        </div>
-                      )}
+                            {ponds.length > 1 && (
+                              <button
+                                type="button"
+                                className={`ap3-act${isFeedingModal ? ' is-busy' : ''}`}
+                                disabled={busyKey !== null}
+                                onClick={() => setActionModal({ mode: 'feed_to_pond', fish })}
+                              >
+                                {isFeedingModal ? '投喂中…' : '投喂下游'}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className={`ap3-act${isExporting ? ' is-busy' : ''}`}
+                              disabled={busyKey !== null}
+                              title="导出 Markdown"
+                              onClick={() => void handleExportMd(fish)}
+                            >
+                              {isExporting ? '导出中…' : 'MD'}
+                            </button>
+                          </div>
+                        )
+                      })()}
 
                       {showRel && (
                         <div className="ap3-rel-bar" onClick={(e) => e.stopPropagation()}>
                           {RELEASE_REASON_TAGS.map((tag) => (
-                            <button key={tag} type="button" className="ap3-rel-pill" onClick={() => void handleQuickRelease(fish, tag)}>
+                            <button
+                              key={tag}
+                              type="button"
+                              className="ap3-rel-pill"
+                              disabled={busyKey !== null}
+                              onClick={() => void handleQuickRelease(fish, tag)}
+                            >
                               {tag}
                             </button>
                           ))}
@@ -1820,11 +1939,13 @@ export function AgentPondPanel() {
   )
 }
 
-const WORLD3D_STYLES = `
+export const WORLD3D_STYLES = `
 .ap3-root {
   position: relative;
   width: 100%;
-  height: 100%;
+  height: 100vh;
+  height: 100dvh;
+  max-height: 100%;
   overflow: hidden;
   background: #0a466e;
   font-family: -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", sans-serif;
@@ -1887,6 +2008,7 @@ const WORLD3D_STYLES = `
   width: 356px;
   max-width: calc(100vw - 28px);
   max-height: calc(100vh - 130px);
+  max-height: calc(100dvh - 130px);
   overflow-y: auto;
   z-index: 26;
   border-radius: 16px;
@@ -2386,6 +2508,15 @@ const WORLD3D_STYLES = `
 .ap3-nav-btn.is-active { background: rgba(247, 241, 225, 0.18); color: #fff; font-weight: 600; }
 .ap3-nav-btn.is-create { color: #fde68a; font-weight: 600; }
 .ap3-mini-num { font-size: 10.5px; opacity: .8; }
+.ap3-mini-num.is-full {
+  opacity: 1;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.3);
+  border: 1px solid rgba(251, 191, 36, 0.6);
+  color: #fde68a;
+  font-weight: 700;
+}
 
 .ap3-cta-pill {
   padding: 6px 13px;
@@ -2419,9 +2550,6 @@ const WORLD3D_STYLES = `
   cursor: pointer;
 }
 .ap3-drawer-toggle:hover, .ap3-drawer-toggle.is-active { background: rgba(26, 74, 67, 0.94); border-color: rgba(253, 224, 71, 0.42); }
-@media (max-width: 860px) {
-  .ap3-brand-text small, .ap3-hide-narrow { display: none; }
-}
 
 .ap3-toast {
   position: absolute;
@@ -2429,13 +2557,23 @@ const WORLD3D_STYLES = `
   left: 50%;
   transform: translateX(-50%);
   z-index: 40;
+  max-width: min(560px, calc(100vw - 32px));
   padding: 8px 15px;
-  border-radius: 999px;
+  border-radius: 18px;
   background: rgba(17, 46, 44, 0.94);
   border: 1px solid rgba(253, 224, 71, 0.48);
   color: #fef9e7;
   font-size: 12.5px;
+  line-height: 1.4;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: center;
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.36);
+}
+.ap3-toast.is-error {
+  background: rgba(68, 18, 24, 0.96);
+  border-color: rgba(248, 113, 113, 0.72);
+  color: #fee2e2;
 }
 .ap3-center-banner {
   position: absolute;
@@ -2501,6 +2639,48 @@ const WORLD3D_STYLES = `
 }
 .ap3-metrics-row span { font-size: 10px; color: #9fc0b7; }
 .ap3-metrics-row strong { font-size: 12px; font-weight: 600; }
+.ap3-metrics-row > div.is-full,
+.ap3-metric-buoy.is-full {
+  background: rgba(245, 158, 11, 0.18);
+  border-color: rgba(251, 191, 36, 0.58);
+}
+.ap3-metrics-row > div.is-full span,
+.ap3-metrics-row > div.is-full strong,
+.ap3-metric-buoy.is-full span,
+.ap3-metric-buoy.is-full strong {
+  color: #fde68a;
+}
+.ap3-full-banner {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  color: #fef3c7;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.ap3-full-banner-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.ap3-full-banner-text strong {
+  color: #fde68a;
+  font-size: 12px;
+}
+.ap3-mini-pill.is-warn {
+  flex-shrink: 0;
+  background: rgba(245, 158, 11, 0.28);
+  border-color: rgba(251, 191, 36, 0.65);
+  color: #fef08a;
+  font-weight: 600;
+}
 .ap3-angler-chip { cursor: pointer; border-color: rgba(253, 224, 71, 0.25); }
 .ap3-angler-chip:hover { background: rgba(255, 255, 255, 0.12); }
 
@@ -2579,11 +2759,13 @@ const WORLD3D_STYLES = `
 .ap3-actions { display: flex; gap: 5px; flex-wrap: wrap; }
 .ap3-act { padding: 3px 8px; border-radius: 6px; border: 1px solid rgba(247, 241, 225, 0.16); background: rgba(255, 255, 255, 0.05); color: #e6f2ed; font-size: 11.5px; cursor: pointer; }
 .ap3-act:hover:not(:disabled) { background: rgba(255, 255, 255, 0.14); color: #fff; }
+.ap3-act:disabled, .ap3-rel-pill:disabled { opacity: 0.45; cursor: not-allowed; }
+.ap3-act.is-busy { opacity: 0.72; }
 .ap3-act.is-keep { background: rgba(36, 143, 130, 0.34); border-color: rgba(60, 192, 176, 0.55); color: #a7f3d0; font-weight: 600; }
-.ap3-act.is-rel.is-open, .ap3-act.is-rel:hover { background: rgba(224, 108, 101, 0.25); border-color: rgba(248, 113, 113, 0.5); color: #fecaca; }
+.ap3-act.is-rel.is-open, .ap3-act.is-rel:hover:not(:disabled) { background: rgba(224, 108, 101, 0.25); border-color: rgba(248, 113, 113, 0.5); color: #fecaca; }
 .ap3-rel-bar { display: flex; gap: 5px; flex-wrap: wrap; padding-top: 2px; }
 .ap3-rel-pill { padding: 2px 8px; border-radius: 999px; border: 1px solid rgba(248, 113, 113, 0.45); background: rgba(127, 29, 29, 0.35); color: #fecaca; font-size: 11px; cursor: pointer; }
-.ap3-rel-pill:hover { background: rgba(220, 38, 38, 0.55); color: #fff; }
+.ap3-rel-pill:hover:not(:disabled) { background: rgba(220, 38, 38, 0.55); color: #fff; }
 
 .ap3-muted { margin: 0; font-size: 11.5px; color: #a7c7be; line-height: 1.45; }
 .ap3-chip-row { display: flex; gap: 5px; flex-wrap: wrap; }
@@ -2591,7 +2773,7 @@ const WORLD3D_STYLES = `
 .ap3-src-mini { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: #b7d3ca; }
 
 .ap-modal-backdrop { position: fixed; inset: 0; z-index: 80; background: rgba(4, 18, 22, 0.78); display: flex; align-items: center; justify-content: center; padding: 16px; }
-.ap-modal { width: min(660px, 94vw); max-height: 86vh; display: flex; flex-direction: column; border-radius: 16px; background: #102a2c; border: 1px solid rgba(247, 241, 225, 0.22); box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55); overflow: hidden; color: #f7f1e1; }
+.ap-modal { width: min(660px, 94vw); max-height: 86vh; max-height: 86dvh; display: flex; flex-direction: column; border-radius: 16px; background: #102a2c; border: 1px solid rgba(247, 241, 225, 0.22); box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55); overflow: hidden; color: #f7f1e1; }
 .ap-modal.is-compact { width: min(460px, 94vw); }
 .ap-modal-head, .ap-modal-foot { padding: 12px 16px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid rgba(247, 241, 225, 0.12); }
 .ap-modal-foot { border-bottom: none; border-top: 1px solid rgba(247, 241, 225, 0.12); }
@@ -2680,6 +2862,7 @@ const WORLD3D_STYLES = `
 .ap3-wmap-shell {
   width: min(920px, 94vw);
   max-height: 92vh;
+  max-height: 92dvh;
   border-radius: 20px;
   background: #08232d;
   border: 1.5px solid rgba(110, 231, 183, 0.34);
@@ -2733,6 +2916,7 @@ const WORLD3D_STYLES = `
   width: 100%;
   aspect-ratio: 16 / 9;
   max-height: 62vh;
+  max-height: 62dvh;
   overflow: hidden;
   user-select: none;
   background: #052236;
@@ -2956,5 +3140,90 @@ const WORLD3D_STYLES = `
   font-size: 13.5px;
   font-weight: 700;
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+}
+
+/* 窄屏响应式布局：防止 HUD、抽屉与底部提示条裁切或重叠 */
+@media (max-width: 860px) {
+  .ap3-brand-text small, .ap3-hide-narrow { display: none; }
+  .ap3-hud-top {
+    top: 8px;
+    left: 8px;
+    right: 8px;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .ap3-hud-left {
+    gap: 6px;
+    flex: 1 1 220px;
+  }
+  .ap3-hud-right {
+    gap: 4px;
+    margin-left: auto;
+  }
+  .ap3-brand-pill {
+    padding: 4px 8px;
+    gap: 5px;
+  }
+  .ap3-pond-btn-name {
+    max-width: 68px;
+  }
+  .ap3-cta-pill {
+    padding: 5px 10px;
+    font-size: 11.5px;
+  }
+  .ap3-drawer,
+  .ap3-district-card {
+    top: 96px;
+    right: 8px;
+    left: 8px;
+    width: auto;
+    max-width: none;
+    bottom: 10px;
+  }
+  .ap3-district-card {
+    bottom: auto;
+    max-height: calc(100vh - 114px);
+    max-height: calc(100dvh - 114px);
+  }
+  .ap3-hud-bottom {
+    bottom: 8px;
+    max-width: calc(100vw - 16px);
+    padding: 5px 10px;
+    font-size: 10.5px;
+    line-height: 1.35;
+    white-space: normal;
+    text-align: center;
+    border-radius: 14px;
+  }
+  .ap3-toast {
+    bottom: 64px;
+    max-width: calc(100vw - 24px);
+  }
+  .ap3-decor-dock {
+    bottom: 8px;
+    width: calc(100vw - 16px);
+    padding: 8px 10px;
+  }
+}
+
+/* 尊重系统减少动态效果偏好：停用无限循环动画（ap3MiniPulse / ap3BlobBob / ap3PinFloat）但保持所有元素可见 */
+@media (prefers-reduced-motion: reduce) {
+  .ap3-wmap-here-avatar,
+  .ap3-minimap-pulse,
+  .ap3-minimap-avatar {
+    animation: none;
+  }
+  .ap3-wmap-here-avatar {
+    transform: translateX(-50%);
+  }
+  .ap3-world-tag,
+  .ap3-angler-badge,
+  .ap3-slot-pin,
+  .ap3-slot-label,
+  .ap3-nav-btn,
+  .ap3-wmap-halo,
+  .ap3-wmap-ribbon {
+    transition: none;
+  }
 }
 `

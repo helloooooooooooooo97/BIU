@@ -1,9 +1,9 @@
 /**
  * 灵池垂钓 · 零外部音频资源 Web Audio API 程序化声景与交互音效引擎
  * - 懒初始化 + Safari/Chrome 自动播放恢复 + Node/Vitest 环境完全安全降级
- * - 氛围海洋底噪：双声道粉/棕噪低通 LFO 呼吸海浪（-24dB 柔和防疲劳）+ 随昼夜主题自适应演变
+ * - 氛围海洋底噪：双声道粉/棕噪低通 LFO 呼吸海浪（-24dB 柔和防疲劳）+ 随昼夜主题自适应演变（与交互音效独立可控）
  * - 渔船动态水花：随航速平滑响应的带通船艏水浪声（停靠静默、航行柔和）
- * - 9 种精致任天堂/治愈系垂钓交互音效（木琴点击、甩竿挥风+落水啵声、咬钩双铃、收鱼大九和弦、鱼王星辉、放生泡泡、开凿新池欢庆）
+ * - 11 种精致任天堂/治愈系垂钓交互音效（悬停轻点、木琴点击、甩竿挥风、落水啵声、咬钩双铃、收鱼大九和弦、鱼王星辉、放生泡泡、开凿新池欢庆、装饰摆放、钓手登岛）
  */
 import type { WorldMood } from './atoll-layout'
 
@@ -24,6 +24,9 @@ export interface PondAudioEngine {
   isMuted: () => boolean
   setMuted: (muted: boolean) => void
   toggleMute: () => boolean
+  isAmbientMuted: () => boolean
+  setAmbientMuted: (muted: boolean) => void
+  toggleAmbientMute: () => boolean
   unlock: () => void
   play: (kind: PondSfxKind) => void
   setBoatSpeed: (speed01: number) => void
@@ -32,7 +35,9 @@ export interface PondAudioEngine {
 }
 
 const STORAGE_KEY = 'biu.agent-pond.audioMuted'
+const AMBIENT_STORAGE_KEY = 'biu.agent-pond.ambientMuted'
 const HOVER_DEBOUNCE_MS = 65
+const UI_CLICK_COOLDOWN_MS = 50
 const MUTE_RAMP_SEC = 0.08
 const MOOD_RAMP_SEC = 1.15
 const BOAT_RAMP_SEC = 0.12
@@ -105,7 +110,7 @@ function getAudioContextCtor(): AudioContextCtor | null {
   return win.AudioContext ?? win.webkitAudioContext ?? null
 }
 
-function readStoredMuted(): boolean {
+export function readStoredAudioMuted(): boolean {
   if (typeof localStorage === 'undefined') return false
   try {
     return localStorage.getItem(STORAGE_KEY) === 'true'
@@ -114,10 +119,30 @@ function readStoredMuted(): boolean {
   }
 }
 
+export function readStoredAmbientMuted(): boolean {
+  if (typeof localStorage === 'undefined') return true
+  try {
+    const raw = localStorage.getItem(AMBIENT_STORAGE_KEY)
+    if (raw === null) return true
+    return raw === 'true'
+  } catch {
+    return true
+  }
+}
+
 function writeStoredMuted(muted: boolean): void {
   if (typeof localStorage === 'undefined') return
   try {
     localStorage.setItem(STORAGE_KEY, muted ? 'true' : 'false')
+  } catch {
+    // 隐私模式或受限环境静默忽略
+  }
+}
+
+function writeStoredAmbientMuted(muted: boolean): void {
+  if (typeof localStorage === 'undefined') return
+  try {
+    localStorage.setItem(AMBIENT_STORAGE_KEY, muted ? 'true' : 'false')
   } catch {
     // 隐私模式或受限环境静默忽略
   }
@@ -240,11 +265,13 @@ function connectWithPan(
 }
 
 export function createPondAudioEngine(): PondAudioEngine {
-  let muted = readStoredMuted()
+  let muted = readStoredAudioMuted()
+  let ambientMuted = readStoredAmbientMuted()
   let currentMood: WorldMood = 'atoll'
   let boatSpeed = 0
   let disposed = false
-  let lastHoverAt = 0
+  let lastHoverAt = Number.NEGATIVE_INFINITY
+  let lastUiClickAt = Number.NEGATIVE_INFINITY
 
   let ctx: AudioContext | null = null
   let masterGain: GainNode | null = null
@@ -298,6 +325,18 @@ export function createPondAudioEngine(): PondAudioEngine {
     }
   }
 
+  function applyAmbientMuteRamp(immediate = false): void {
+    if (!ctx || !ambientBus) return
+    const now = ctx.currentTime
+    const target = ambientMuted ? 0 : 1
+    if (immediate) {
+      ambientBus.gain.cancelScheduledValues(now)
+      ambientBus.gain.setValueAtTime(target, now)
+    } else {
+      rampParam(ambientBus.gain, target, now, MUTE_RAMP_SEC)
+    }
+  }
+
   function applyMoodNodes(immediate = false): void {
     if (!ctx || !surfFilter || !surfLfo || !surfLfoGain || !surfBaseGain || !foamGain) return
     const profile = MOOD_PROFILES[currentMood]
@@ -327,7 +366,7 @@ export function createPondAudioEngine(): PondAudioEngine {
   }
 
   function playMoodAmbientAccent(): void {
-    if (disposed || muted || !ctx || !ambientBus || ctx.state !== 'running') return
+    if (disposed || muted || ambientMuted || !ctx || !ambientBus || ctx.state !== 'running') return
     const now = ctx.currentTime
 
     if (currentMood === 'night') {
@@ -478,7 +517,7 @@ export function createPondAudioEngine(): PondAudioEngine {
     masterGain.gain.setValueAtTime(0, ctx.currentTime)
 
     ambientBus = ctx.createGain()
-    ambientBus.gain.setValueAtTime(1, ctx.currentTime)
+    ambientBus.gain.setValueAtTime(ambientMuted ? 0 : 1, ctx.currentTime)
 
     sfxBus = ctx.createGain()
     sfxBus.gain.setValueAtTime(0.88, ctx.currentTime)
@@ -930,6 +969,10 @@ export function createPondAudioEngine(): PondAudioEngine {
       }
 
       case 'ui_click': {
+        const ts = nowMs()
+        if (ts - lastUiClickAt < UI_CLICK_COOLDOWN_MS) return
+        lastUiClickAt = ts
+
         // 温暖清脆的竹木/马林巴按键声（正弦+三角波短促音高包络）
         const body = ctx.createOscillator()
         const harm = ctx.createOscillator()
@@ -1328,6 +1371,33 @@ export function createPondAudioEngine(): PondAudioEngine {
     return muted
   }
 
+  function setAmbientMuted(nextMuted: boolean): void {
+    const normalized = Boolean(nextMuted)
+    if (ambientMuted === normalized) return
+    ambientMuted = normalized
+    writeStoredAmbientMuted(ambientMuted)
+    if (disposed) return
+    if (!ambientMuted && !muted && ctx && ctx.state === 'suspended') {
+      void ctx
+        .resume()
+        .then(() => {
+          if (!disposed) applyAmbientMuteRamp(false)
+        })
+        .catch(() => {})
+      return
+    }
+    applyAmbientMuteRamp(false)
+  }
+
+  function toggleAmbientMute(): boolean {
+    setAmbientMuted(!ambientMuted)
+    return ambientMuted
+  }
+
+  function isAmbientMuted(): boolean {
+    return ambientMuted
+  }
+
   function setBoatSpeed(speed01: number): void {
     boatSpeed = clamp01(speed01)
     if (disposed || !ctx) return
@@ -1417,6 +1487,9 @@ export function createPondAudioEngine(): PondAudioEngine {
     isMuted,
     setMuted,
     toggleMute,
+    isAmbientMuted,
+    setAmbientMuted,
+    toggleAmbientMute,
     unlock,
     play,
     setBoatSpeed,
