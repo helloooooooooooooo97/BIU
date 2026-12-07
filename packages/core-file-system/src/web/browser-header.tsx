@@ -1,6 +1,6 @@
 import { lazy, memo, Suspense, type RefObject } from 'react'
 import { EllipsisHorizontalIcon } from '@heroicons/react/16/solid'
-import { emitAppEvent } from '@biu/biu-ui/app-events'
+import { emitAppEvent } from '@biu/web-client/app-events'
 import { HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'
 import type { CollectionSchema, DbRecord } from '@biu/type-file-system'
 import { CrumbTrail } from './crumb-trail.tsx'

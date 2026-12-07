@@ -112,7 +112,7 @@ export function tableKeyFromEditingTarget(target: EventTarget | null): boolean {
   return Boolean(el.closest('.fsdb-cell-pop, [role="menu"], [role="listbox"], .fsdb-headless-pop, dialog'))
 }
 
-import { emitAppEvent } from '@biu/biu-ui/app-events'
+import { emitAppEvent } from '@biu/web-client/app-events'
 import { CLEAR_SHELL_TABLE_CELL, FOCUS_SHELL_TABLE, INSPECTOR_OPEN_EVENT } from './fsdb-events.ts'
 
 export { CLEAR_SHELL_TABLE_CELL, FOCUS_SHELL_TABLE }

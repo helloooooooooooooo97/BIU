@@ -1,4 +1,4 @@
-import { createExternalStore } from '@biu/biu-ui/external-store'
+import { createExternalStore } from '@biu/web-client/external-store'
 import type { CollectionInfo, DbRecord } from '@biu/type-file-system'
 import type { DataScope } from '../catalog-views.ts'
 import type { SavedView } from './saved-view.ts'

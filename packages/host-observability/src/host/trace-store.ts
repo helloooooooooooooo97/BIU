@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomBytes } from 'node:crypto'
-import { BoundedMap } from '@biu/biu-ui/cache'
+import { BoundedMap } from '@biu/web-client/cache'
 import type { DiagnosticsSnapshot, RequestTraceContext } from '@biu/host-runtime/ports'
 import { RingBuffer, round2 } from './metrics-registry.ts'
 

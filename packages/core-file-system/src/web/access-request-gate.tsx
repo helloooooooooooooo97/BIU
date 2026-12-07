@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { LockClosedIcon } from '@heroicons/react/16/solid'
-import { runWithFinally } from '@biu/biu-ui/async-utils'
+import { runWithFinally } from '@biu/web-client/async-utils'
 import {
   cancelAccessRequest,
   createAccessRequest,

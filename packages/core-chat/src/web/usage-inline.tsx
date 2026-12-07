@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { onAppEvent } from '@biu/biu-ui/app-events'
+import { onAppEvent } from '@biu/web-client/app-events'
 import {
   formatTokens,
   formatTrajectoryUsage,

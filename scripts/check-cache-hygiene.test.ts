@@ -25,15 +25,20 @@ function walkSourceFiles(dir: string, out: string[] = []): string[] {
   return out
 }
 
-function packageHasBiuUiDep(pkgDir: string): boolean {
-  if (pkgDir === 'biu-ui') return true
+function packageHasWebClientDep(pkgDir: string): boolean {
+  if (pkgDir === 'web-client') return true
   const pkgJson = join(PACKAGES_DIR, pkgDir, 'package.json')
   if (!existsSync(pkgJson)) return false
   const meta = JSON.parse(readFileSync(pkgJson, 'utf8')) as {
     dependencies?: Record<string, string>
     peerDependencies?: Record<string, string>
   }
-  return Boolean(meta.dependencies?.['@biu/biu-ui'] || meta.peerDependencies?.['@biu/biu-ui'])
+  return Boolean(
+    meta.dependencies?.['@biu/web-client'] ||
+      meta.peerDependencies?.['@biu/web-client'] ||
+      meta.dependencies?.['@biu/biu-ui'] ||
+      meta.peerDependencies?.['@biu/biu-ui'],
+  )
 }
 
 /**
@@ -42,7 +47,7 @@ function packageHasBiuUiDep(pkgDir: string): boolean {
  */
 const WEB_CACHE_REGISTER_ALLOWLIST = new Set([
   // Unified registry implementation itself
-  'packages/biu-ui/src/cache.ts',
+  'packages/web-client/src/cache.ts',
   // Pure text -> sanitized HTML memo (content-addressed, workspace-independent)
   'packages/core-chat/src/web/markdown-render.ts',
   // Ephemeral UI scroll position keyed by sessionId
@@ -73,6 +78,8 @@ const WEB_CACHE_REGISTER_ALLOWLIST = new Set([
 ])
 
 const WEB_UNBOUNDED_MAP_ALLOWLIST = new Set([
+  // Unified workspace cache resetter registry itself (keyed by fixed module names)
+  'packages/web-client/src/cache.ts::cacheResetters',
   // Transient in-flight seed deduplication (deleted in finally)
   'packages/core-editor/src/web/sandbox/page-file.ts::seedInflight',
   // Keyed strictly by registered collection paths (small fixed set) and cleared on workspace switch
@@ -81,12 +88,12 @@ const WEB_UNBOUNDED_MAP_ALLOWLIST = new Set([
   'packages/core-file-system/src/web/inspector-db-route.ts::workingViews',
 ])
 
-test('cache hygiene: no hand-rolled HOLD_MS + setTimeout caches outside @biu/biu-ui/cache', () => {
+test('cache hygiene: no hand-rolled HOLD_MS + setTimeout caches outside @biu/web-client/cache', () => {
   const violations: string[] = []
   for (const dir of readdirSync(PACKAGES_DIR)) {
     for (const file of walkSourceFiles(join(PACKAGES_DIR, dir, 'src'))) {
       const rel = relative(REPO_ROOT, file)
-      if (rel === 'packages/biu-ui/src/cache.ts') continue
+      if (rel === 'packages/web-client/src/cache.ts') continue
       const src = readFileSync(file, 'utf8')
       if (/setTimeout\s*\([\s\S]{0,220}?HOLD_MS\b/.test(src)) {
         violations.push(rel)
@@ -96,17 +103,17 @@ test('cache hygiene: no hand-rolled HOLD_MS + setTimeout caches outside @biu/biu
   assert.deepEqual(
     violations,
     [],
-    `Found hand-rolled HOLD_MS setTimeout caches (use KeyedSingleflight from @biu/biu-ui/cache):\n${violations.join('\n')}`,
+    `Found hand-rolled HOLD_MS setTimeout caches (use KeyedSingleflight from @biu/web-client/cache):\n${violations.join('\n')}`,
   )
 })
 
-test('cache hygiene: no hand-rolled LRU Map eviction (.keys().next().value) when @biu/biu-ui is available', () => {
+test('cache hygiene: no hand-rolled LRU Map eviction (.keys().next().value) when @biu/web-client is available', () => {
   const violations: string[] = []
   for (const dir of readdirSync(PACKAGES_DIR)) {
-    if (!packageHasBiuUiDep(dir)) continue
+    if (!packageHasWebClientDep(dir)) continue
     for (const file of walkSourceFiles(join(PACKAGES_DIR, dir, 'src'))) {
       const rel = relative(REPO_ROOT, file)
-      if (rel === 'packages/biu-ui/src/cache.ts') continue
+      if (rel === 'packages/web-client/src/cache.ts') continue
       const src = readFileSync(file, 'utf8')
       if (/\.keys\(\)\.next\(\)\.value/.test(src)) {
         violations.push(rel)
@@ -116,7 +123,7 @@ test('cache hygiene: no hand-rolled LRU Map eviction (.keys().next().value) when
   assert.deepEqual(
     violations,
     [],
-    `Found hand-rolled LRU Map eviction (use BoundedMap from @biu/biu-ui/cache):\n${violations.join('\n')}`,
+    `Found hand-rolled LRU Map eviction (use BoundedMap from @biu/web-client/cache):\n${violations.join('\n')}`,
   )
 })
 
@@ -143,7 +150,9 @@ test('cache hygiene: all frontend module-level caches must register with registe
   const violations: string[] = []
   for (const dir of readdirSync(PACKAGES_DIR)) {
     const roots =
-      dir === 'biu-ui' || dir === 'web-sandbox' ? [join(PACKAGES_DIR, dir, 'src')] : [join(PACKAGES_DIR, dir, 'src', 'web')]
+      dir === 'biu-ui' || dir === 'web-sandbox' || dir === 'web-client'
+        ? [join(PACKAGES_DIR, dir, 'src')]
+        : [join(PACKAGES_DIR, dir, 'src', 'web')]
     for (const rootDir of roots) {
       for (const file of walkSourceFiles(rootDir)) {
         const rel = relative(REPO_ROOT, file)
@@ -214,7 +223,8 @@ test('cache hygiene: no new unbounded module-level cache Maps in frontend web/ m
   const violations: string[] = []
   const mapRe = /^(?:export\s+)?const\s+([A-Za-z0-9_]*(?:cache|Cache|store|Store|inflight|Inflight|Records|Views|Meta|Titles)[A-Za-z0-9_]*)\s*=\s*new\s+Map</gm
   for (const dir of readdirSync(PACKAGES_DIR)) {
-    const roots = dir === 'web-sandbox' ? [join(PACKAGES_DIR, dir, 'src')] : [join(PACKAGES_DIR, dir, 'src', 'web')]
+    const roots =
+      dir === 'web-sandbox' || dir === 'web-client' ? [join(PACKAGES_DIR, dir, 'src')] : [join(PACKAGES_DIR, dir, 'src', 'web')]
     for (const rootDir of roots) {
       for (const file of walkSourceFiles(rootDir)) {
         const rel = relative(REPO_ROOT, file)

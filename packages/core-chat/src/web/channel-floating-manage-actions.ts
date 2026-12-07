@@ -1,5 +1,5 @@
-import { apiFetch } from '@biu/biu-ui/api-client'
-import { getWorkspaceEndpoint } from '@biu/biu-ui/workspace-transport'
+import { apiFetch } from '@biu/web-client/api-client'
+import { getWorkspaceEndpoint } from '@biu/web-client/workspace-transport'
 import type { bindSessionView, SessionListItem } from '@biu/web-session-view'
 import type {
   ChannelAgentContextMode,

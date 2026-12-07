@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from 'react'
-import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
+import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
 import { parseFsdbChange } from '@biu/type-file-system'
 import { getSidebarPersist, setSidebarPersist, SIDEBAR_PERSIST } from '@biu/web-session-view'
 import type { DataScope } from '../catalog-views.ts'

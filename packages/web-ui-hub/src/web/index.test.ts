@@ -7,8 +7,8 @@ import * as snapshot from '@biu/web-snapshot'
 import * as sessionView from '@biu/web-session-view'
 import * as projectView from '@biu/web-slots/project-view'
 import * as uiHub from './index.ts'
-import { emitAppEvent } from '@biu/biu-ui/app-events'
-import { resetWorkspaceEndpoint, setWorkspaceEndpoint } from '@biu/biu-ui/workspace-transport'
+import { emitAppEvent } from '@biu/web-client/app-events'
+import { resetWorkspaceEndpoint, setWorkspaceEndpoint } from '@biu/web-client/workspace-transport'
 import {
   ensureStorePluginGlobals,
   importRuntimeWebModule,

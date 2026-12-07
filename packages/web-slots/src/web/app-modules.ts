@@ -1,4 +1,4 @@
-import { createExternalStore } from '@biu/biu-ui/external-store'
+import { createExternalStore } from '@biu/web-client/external-store'
 import { useSyncExternalStore, type ComponentType } from 'react'
 import { Service, type Context } from 'cordis'
 

@@ -1,4 +1,4 @@
-import { readStorageString, writeStorageStringDeferred } from '@biu/biu-ui/client-storage'
+import { readStorageString, writeStorageStringDeferred } from '@biu/web-client/client-storage'
 import { DATA_MODULE_PATH } from './database-path.ts'
 
 export const MAIN_DATA_ROUTE_KEY = 'fsdb.mainRoute'

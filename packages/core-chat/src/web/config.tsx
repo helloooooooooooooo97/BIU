@@ -6,10 +6,10 @@
  * 2. 右侧只编辑当前 Provider：Key / Base URL / 模型列表 / 设为默认
  * 3. 一处保存，不再拆成三块互相抢焦点
  */
-import { callApiResult } from '@biu/biu-ui/typed-api'
+import { callApiResult } from '@biu/web-client/typed-api'
 import { CONFIG_CONTRACTS, type ContractBody } from '@biu/types/api-contracts'
-import { emitAppEvent } from '@biu/biu-ui/app-events'
-import { runWithFinally } from '@biu/biu-ui/async-utils'
+import { emitAppEvent } from '@biu/web-client/app-events'
+import { runWithFinally } from '@biu/web-client/async-utils'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { CheckIcon, ChevronDownIcon, ArrowPathIcon, PlusIcon, MagnifyingGlassIcon, SignalSlashIcon, XMarkIcon } from '@heroicons/react/16/solid'
 import { HeadlessDismiss } from '@biu/biu-ui'

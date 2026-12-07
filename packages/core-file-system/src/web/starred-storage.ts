@@ -1,7 +1,7 @@
-import { currentStorageWorkspaceId, readStorageString, writeStorageString } from '@biu/biu-ui/client-storage'
-import { apiFetch } from '@biu/biu-ui/api-client'
-import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
-import { createExternalStore } from '@biu/biu-ui/external-store'
+import { currentStorageWorkspaceId, readStorageString, writeStorageString } from '@biu/web-client/client-storage'
+import { apiFetch } from '@biu/web-client/api-client'
+import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
+import { createExternalStore } from '@biu/web-client/external-store'
 import { peekRecord } from './crumb-cache.ts'
 
 export type StarredView = { path: string; viewId: string; name?: string }

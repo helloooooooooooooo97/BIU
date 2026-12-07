@@ -13,8 +13,8 @@ import {
   UserCircleIcon,
   UserGroupIcon,
 } from '@heroicons/react/16/solid'
-import { apiFetch } from '@biu/biu-ui/api-client'
-import { onAppEvents } from '@biu/biu-ui/app-events'
+import { apiFetch } from '@biu/web-client/api-client'
+import { onAppEvents } from '@biu/web-client/app-events'
 import { chromeIcon } from './chrome-icon.ts'
 import { getWorkspaceProfile } from './data-bridge.ts'
 

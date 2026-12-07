@@ -1,7 +1,7 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { Context } from 'cordis'
-import { resetWorkspaceEndpoint, setWorkspaceEndpoint } from '@biu/biu-ui/workspace-transport'
+import { resetWorkspaceEndpoint, setWorkspaceEndpoint } from '@biu/web-client/workspace-transport'
 import * as snapshot from './index.ts'
 
 class FakeSocket extends EventTarget {

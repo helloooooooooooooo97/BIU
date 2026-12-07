@@ -1,5 +1,5 @@
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react'
-import { emitAppEvent } from '@biu/biu-ui/app-events'
+import { emitAppEvent } from '@biu/web-client/app-events'
 import {
   normalizeSchemaValue,
   type CollectionActionInfo,

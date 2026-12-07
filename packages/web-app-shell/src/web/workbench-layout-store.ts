@@ -1,5 +1,5 @@
 import { createStore, type StoreApi } from 'zustand/vanilla'
-import { readStorageString, writeStorageStringDeferred } from '@biu/biu-ui/client-storage'
+import { readStorageString, writeStorageStringDeferred } from '@biu/web-client/client-storage'
 import { normalizeInspectorBind, type SessionInspectorBind } from '@biu/type-session'
 import { orderOpenedTabsWithPinned } from './workbench-store.ts'
 import {

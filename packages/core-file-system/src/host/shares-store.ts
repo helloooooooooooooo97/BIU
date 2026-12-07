@@ -1,7 +1,7 @@
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { promisify } from 'node:util'
-import { BoundedMap } from '@biu/biu-ui/cache'
+import { BoundedMap } from '@biu/web-client/cache'
 import { currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import { openAndMigrateBiu } from '@biu/host-storage/migrate'
 import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto'

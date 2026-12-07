@@ -1,6 +1,6 @@
-import { apiFetch } from '@biu/biu-ui/api-client'
-import { onAppEvent } from '@biu/biu-ui/app-events'
-import { BoundedMap, registerWorkspaceCache } from '@biu/biu-ui/cache'
+import { apiFetch } from '@biu/web-client/api-client'
+import { onAppEvent } from '@biu/web-client/app-events'
+import { BoundedMap, registerWorkspaceCache } from '@biu/web-client/cache'
 import { MENTION_KIND_PATH, parseMentionId } from '@biu/core-file-system/mention-markup'
 
 const MAX_MENTION_TITLES = 500

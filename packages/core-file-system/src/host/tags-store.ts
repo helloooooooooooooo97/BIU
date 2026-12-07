@@ -1,4 +1,4 @@
-import { BoundedMap } from '@biu/biu-ui/cache'
+import { BoundedMap } from '@biu/web-client/cache'
 import { WorkspaceShardLruCache, isWorkspaceShardingEnabled, openWorkspaceBiuForBase } from '@biu/host-storage/shards'
 import { currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import { openAndMigrateBiu } from '@biu/host-storage/migrate'

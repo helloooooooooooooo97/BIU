@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { Service, type Context } from 'cordis'
-import { BoundedMap } from '@biu/biu-ui/cache'
+import { BoundedMap } from '@biu/web-client/cache'
 import {
   emptyActivationBundle,
   resolveAgentActivation,

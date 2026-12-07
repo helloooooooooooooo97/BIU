@@ -1,5 +1,5 @@
-import { writeStorageString } from '@biu/biu-ui/client-storage'
-import { emitAppEvent, onAppEvent, onAppEvents } from '@biu/biu-ui/app-events'
+import { writeStorageString } from '@biu/web-client/client-storage'
+import { emitAppEvent, onAppEvent, onAppEvents } from '@biu/web-client/app-events'
 import {
   ensureShellAccountStore,
   refreshShellAccountStore,

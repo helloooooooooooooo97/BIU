@@ -1,1 +1,1 @@
-export { BoundedMap } from '@biu/biu-ui/cache'
+export { BoundedMap } from '@biu/web-client/cache'

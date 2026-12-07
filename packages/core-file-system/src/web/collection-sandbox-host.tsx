@@ -1,7 +1,7 @@
 import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType } from 'react'
 import { createPortal } from 'react-dom'
 import { RenderBoundary } from '@biu/biu-ui'
-import { apiFetch } from '@biu/biu-ui/api-client'
+import { apiFetch } from '@biu/web-client/api-client'
 import { emitFsdbChange, type CollectionSchema, type DbRecord, type FieldSpec, type FieldType } from '@biu/type-file-system'
 import { defaultTableSandboxCode, type TableSandboxItem } from '../shared/table-sandbox-model.ts'
 import { withClientTabHeaders } from './db-client.ts'

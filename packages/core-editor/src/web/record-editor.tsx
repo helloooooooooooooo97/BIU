@@ -3,7 +3,7 @@ import { loadRecordLayouts } from '@biu/core-file-system/record-layouts'
 import { hydrateRecordViewCatalog } from '@biu/core-file-system/record-view-catalog'
 import { useEffectiveRecordDetailViews } from '@biu/core-file-system/view-detail-template'
 import { recordContentFallback } from '@biu/core-file-system/database-ui'
-import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
+import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
 import { matchesHotkey } from '@biu/biu-ui/hotkeys'
 import type { SourceEditorHandle } from './source-editor.tsx'
 const SourceEditor = lazy(() => import('./source-editor.tsx').then((m) => ({ default: m.SourceEditor })))

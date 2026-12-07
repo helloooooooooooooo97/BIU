@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
-import { apiFetch } from '@biu/biu-ui/api-client'
-import { onAppEvents } from '@biu/biu-ui/app-events'
+import { apiFetch } from '@biu/web-client/api-client'
+import { onAppEvents } from '@biu/web-client/app-events'
 import { TIME_BUCKET_ORDER, timeBucketForTimestamp } from '@biu/biu-ui/sidebar-filter-menu'
 import {
   buildSidebarSections,

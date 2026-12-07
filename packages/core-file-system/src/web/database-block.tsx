@@ -1,4 +1,4 @@
-import { apiFetch } from '@biu/biu-ui/api-client'
+import { apiFetch } from '@biu/web-client/api-client'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CollectionInfo, DbRecord } from '@biu/type-file-system'
 import { stampRowOpenTarget } from '../catalog-views.ts'

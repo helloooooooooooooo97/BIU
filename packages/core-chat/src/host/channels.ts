@@ -1,6 +1,6 @@
 import type { Context } from 'cordis'
 import type { DatabaseSync } from 'node:sqlite'
-import { BoundedMap } from '@biu/biu-ui/cache'
+import { BoundedMap } from '@biu/web-client/cache'
 import type { CollectionSpec } from '@biu/type-file-system'
 import { allocateRecordId } from '@biu/type-file-system'
 import type { LlmConfig } from '@biu/host-llm'

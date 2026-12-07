@@ -1,6 +1,6 @@
-import { apiFetch } from '@biu/biu-ui/api-client'
-import { createExternalStore } from '@biu/biu-ui/external-store'
-import { getWorkspaceEndpoint } from '@biu/biu-ui/workspace-transport'
+import { apiFetch } from '@biu/web-client/api-client'
+import { createExternalStore } from '@biu/web-client/external-store'
+import { getWorkspaceEndpoint } from '@biu/web-client/workspace-transport'
 import { Service, type Context } from 'cordis'
 
 export interface SessionProjectMeta {

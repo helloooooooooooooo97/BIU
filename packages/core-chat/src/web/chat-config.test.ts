@@ -1,6 +1,6 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { resetWorkspaceClientCaches } from '@biu/biu-ui/cache'
+import { resetWorkspaceClientCaches } from '@biu/web-client/cache'
 import { getChatConfig, resetChatConfigGet, seedChatConfig } from './chat-config.ts'
 
 test('getChatConfig shares one in-flight GET', async () => {

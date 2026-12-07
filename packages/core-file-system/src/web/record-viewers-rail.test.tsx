@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { afterEach, test, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
-import { writeWorkspaceProfile } from '@biu/biu-ui/workspace-profile'
+import { writeWorkspaceProfile } from '@biu/web-client/workspace-profile'
 import { RecordViewersRail, resetRecordViewersWorkspaceCache } from './record-viewers-rail.tsx'
 
 afterEach(() => {

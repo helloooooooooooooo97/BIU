@@ -14,7 +14,7 @@ import {
 import { HeadlessDismiss, ImageLightbox } from '@biu/biu-ui'
 import { copyTextToClipboard } from '@biu/biu-ui/clipboard'
 import { overlayPortalRoot } from '@biu/biu-ui/overlay-portal'
-import { resolveAssetUrl } from '@biu/biu-ui/workspace-transport'
+import { resolveAssetUrl } from '@biu/web-client/workspace-transport'
 import type { ChannelMemberView, ChannelMessageView } from '../shared/channel-types.ts'
 import { toggleChannelPinMessage, toggleChannelSaveMessage } from './channel-store.ts'
 

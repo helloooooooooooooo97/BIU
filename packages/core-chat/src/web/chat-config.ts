@@ -1,5 +1,5 @@
-import { apiFetch } from '@biu/biu-ui/api-client'
-import { KeyedSingleflight, registerWorkspaceCache } from '@biu/biu-ui/cache'
+import { apiFetch } from '@biu/web-client/api-client'
+import { KeyedSingleflight, registerWorkspaceCache } from '@biu/web-client/cache'
 
 const CHAT_CONFIG_GET_HOLD_MS = 400
 const chatConfigSingleflight = new KeyedSingleflight<string, Record<string, unknown> | null>()

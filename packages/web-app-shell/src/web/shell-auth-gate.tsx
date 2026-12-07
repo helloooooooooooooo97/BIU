@@ -1,7 +1,7 @@
 import './shell-auth.css'
 import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
-import { onAppEvent } from '@biu/biu-ui/app-events'
-import { syncWorkspaceEndpoint } from '@biu/biu-ui/workspace-transport'
+import { onAppEvent } from '@biu/web-client/app-events'
+import { syncWorkspaceEndpoint } from '@biu/web-client/workspace-transport'
 import { BrandPrint, useBrandConfig } from './marketing-site/brand-mark.tsx'
 import { clearWorkspaceId, writeWorkspaceId } from './tenant-fetch.ts'
 import {

@@ -5,7 +5,7 @@ import {
   CpuChipIcon,
   ExclamationTriangleIcon,
 } from '@heroicons/react/16/solid'
-import { readStorageString, writeStorageString } from '@biu/biu-ui/client-storage'
+import { readStorageString, writeStorageString } from '@biu/web-client/client-storage'
 import {
   captureCpuProfile,
   exportDiagnosticsBundle,

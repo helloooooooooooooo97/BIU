@@ -1,5 +1,5 @@
 import { lazy, memo, Suspense, type ReactNode } from 'react'
-import { emitAppEvent } from '@biu/biu-ui/app-events'
+import { emitAppEvent } from '@biu/web-client/app-events'
 import type { CollectionActionInfo, CollectionSchemaPack, DbRecord, FieldSpec } from '@biu/type-file-system'
 import type { BrowserDialogState } from './browser-dialogs.tsx'
 import type { ColumnHeaderMenuTarget } from './column-header-menu.tsx'

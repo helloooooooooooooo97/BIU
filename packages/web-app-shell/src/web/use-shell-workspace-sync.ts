@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useState, type Dispatch, type SetStateAction } from 'react'
 import type { NavigateFunction } from 'react-router-dom'
-import { emitAppEvent, onAppEvent, onAppEvents } from '@biu/biu-ui/app-events'
+import { emitAppEvent, onAppEvent, onAppEvents } from '@biu/web-client/app-events'
 import { bindHotkeys } from '@biu/biu-ui/hotkeys'
-import { hydrateWorkspaceProfile } from '@biu/biu-ui/workspace-profile'
-import { installGlobalWorkspaceTransport, syncWorkspaceEndpoint } from '@biu/biu-ui/workspace-transport'
+import { hydrateWorkspaceProfile } from '@biu/web-client/workspace-profile'
+import { installGlobalWorkspaceTransport, syncWorkspaceEndpoint } from '@biu/web-client/workspace-transport'
 import {
   parseAppPath,
   sessionAppPath,

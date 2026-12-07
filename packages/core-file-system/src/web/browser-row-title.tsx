@@ -5,7 +5,7 @@ import {
   ChevronRightIcon,
   ViewColumnsIcon,
 } from '@heroicons/react/16/solid'
-import { createExternalStore } from '@biu/biu-ui/external-store'
+import { createExternalStore } from '@biu/web-client/external-store'
 import { useFloatingPosition } from '@biu/biu-ui/floating-position'
 import { RecordIconView } from '@biu/biu-ui/record-icon'
 import { TOOLTIP_OVERLAY_Z, overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'

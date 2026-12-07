@@ -1,4 +1,4 @@
-import { callApi, callApiResult } from '@biu/biu-ui/typed-api'
+import { callApi, callApiResult } from '@biu/web-client/typed-api'
 import { FSDB_CONTRACTS, SESSION_CONTRACTS, type ContractBody } from '@biu/types/api-contracts'
 import './session-config.css'
 import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement } from 'react'
 
 const useIsomorphicLayoutEffect = typeof document !== 'undefined' ? useLayoutEffect : useEffect
-import { emitAppEvent } from './app-events.ts'
+import { emitAppEvent } from '@biu/web-client/app-events'
 import {
   ChatBubbleLeftRightIcon,
   ChevronDownIcon,
@@ -9,7 +9,7 @@ import {
   Squares2X2Icon,
   UsersIcon,
 } from '@heroicons/react/16/solid'
-import { apiFetch } from './api-client.ts'
+import { apiFetch } from '@biu/web-client/api-client'
 import { HeadlessPopover } from './headless-popover.tsx'
 import { ensureStyleTag } from './style-tag.ts'
 

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { afterEach, test, vi } from 'vitest'
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { Context } from 'cordis'
-import { resetWorkspaceEndpoint, setWorkspaceEndpoint } from '@biu/biu-ui/workspace-transport'
+import { resetWorkspaceEndpoint, setWorkspaceEndpoint } from '@biu/web-client/workspace-transport'
 import { bindProjectView, ProjectViewService } from '@biu/web-slots/project-view'
 import { SessionProjectPanel } from './project-panel.tsx'
 

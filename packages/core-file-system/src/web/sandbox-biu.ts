@@ -1,4 +1,4 @@
-import { apiFetch } from '@biu/biu-ui/api-client'
+import { apiFetch } from '@biu/web-client/api-client'
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import { matchSchemaField, resolveSchemaFieldKey, type DbRecord } from '@biu/type-file-system'
 import { normalizeCollectionPath } from '../paths.ts'

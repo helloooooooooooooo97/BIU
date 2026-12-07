@@ -4,7 +4,7 @@ import {
   isMascotDancing,
   subscribeMascotDance,
 } from '@biu/public-mascot'
-import { emitAppEvent } from '@biu/biu-ui/app-events'
+import { emitAppEvent } from '@biu/web-client/app-events'
 import { ChatCount } from '@biu/biu-ui/chat-count'
 import { SidebarFold } from '@biu/biu-ui/sidebar-fold'
 import { useSidebarViewPrefs } from '@biu/biu-ui/sidebar-filter-menu'

@@ -25,36 +25,23 @@
     "./sidebar-filter-menu": "./src/sidebar-filter-menu.tsx",
     "./tag-chip": "./src/tag-chip.tsx",
     "./use-workspace-profile": "./src/use-workspace-profile.ts",
-    "./workspace-profile": "./src/workspace-profile.ts",
     "./anchor-menu": "./src/anchor-menu.tsx",
     "./confirm-dialog": "./src/confirm-dialog.tsx",
     "./render-boundary": "./src/render-boundary.tsx",
-    "./api-client": "./src/api-client.ts",
-    "./typed-api": "./src/typed-api.ts",
-    "./cache": "./src/cache.ts",
-    "./local-index": "./src/local-index.ts",
-    "./workspace-transport": "./src/workspace-transport.ts",
-    "./app-events": "./src/app-events.ts",
-    "./external-store": "./src/external-store.ts",
-    "./client-storage": "./src/client-storage.ts",
-    "./storage": "./src/storage.ts",
     "./clipboard": "./src/clipboard.ts",
     "./clipboard-files": "./src/clipboard-files.ts",
-    "./async-utils": "./src/async-utils.ts",
     "./style-tag": "./src/style-tag.ts",
     "./time-format": "./src/time-format.ts",
     "./ui-utils": "./src/ui-utils.ts",
     "./db-ui": "./src/db-ui.ts",
     "./db-search": "./src/search-menu.tsx",
-    "./event-log": "./src/event-log.ts",
-    "./perf-rum": "./src/perf-rum.ts",
     "./activation-scope-cell": "./src/activation-scope-cell.tsx"
   },
   "peerDependencies": {
     "react": "^19.1.1"
   },
   "dependencies": {
-    "@biu/types": "0.1.0",
+    "@biu/web-client": "0.1.0",
     "@floating-ui/dom": "^1.8.0",
     "@floating-ui/react-dom": "^2.1.9",
     "@radix-ui/react-dismissable-layer": "^1.1.19",
@@ -66,8 +53,6 @@
     "clsx": "^2.1.1",
     "react-day-picker": "^9.14.0",
     "tailwind-merge": "^3.3.1",
-    "tinykeys": "^4.0.1",
-    "web-vitals": "^6.2.3",
-    "zustand": "^5.0.15"
+    "tinykeys": "^4.0.1"
   }
 }

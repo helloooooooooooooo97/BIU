@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import './shell-settings-panes.css'
-import { apiFetch } from '@biu/biu-ui/api-client'
-import { buildContractPath, callApiResult } from '@biu/biu-ui/typed-api'
+import { apiFetch } from '@biu/web-client/api-client'
+import { buildContractPath, callApiResult } from '@biu/web-client/typed-api'
 import { PLUGIN_CONTRACTS } from '@biu/types/api-contracts'
 import { ensureStyleTag } from '@biu/biu-ui/style-tag'
 

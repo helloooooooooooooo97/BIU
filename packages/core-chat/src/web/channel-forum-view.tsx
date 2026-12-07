@@ -13,7 +13,7 @@ import {
 } from '@heroicons/react/16/solid'
 import { Button } from '@biu/biu-ui'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
-import { runWithFinally } from '@biu/biu-ui/async-utils'
+import { runWithFinally } from '@biu/web-client/async-utils'
 import { formatShortDateTime as formatShortTime } from '@biu/biu-ui/time-format'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import {

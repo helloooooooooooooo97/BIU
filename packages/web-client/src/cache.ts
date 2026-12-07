@@ -119,7 +119,7 @@ export class KeyedSingleflight<K, V> {
 
 /**
  * Unified workspace-scoped client cache registry shared across all frontend packages
- * (`biu-ui`, `core-file-system`, `core-editor`, etc.) so switching workspaces/accounts
+ * (`web-client`, `biu-ui`, `core-file-system`, `core-editor`, etc.) so switching workspaces/accounts
  * or isolating tests atomically wipes every registered cache in one call.
  */
 const cacheResetters = new Map<string, () => void>()

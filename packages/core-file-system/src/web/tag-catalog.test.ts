@@ -1,6 +1,6 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { registerApiRequestInterceptor } from '@biu/biu-ui/api-client'
+import { registerApiRequestInterceptor } from '@biu/web-client/api-client'
 import { createTag, tagLabel, loadTags, persistTags, pullTags } from './tag-catalog.ts'
 import { resetWorkspaceClientCaches } from './workspace-client-store.ts'
 

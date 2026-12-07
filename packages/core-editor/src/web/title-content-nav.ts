@@ -1,4 +1,4 @@
-import { emitAppEvent } from '@biu/biu-ui/app-events'
+import { emitAppEvent } from '@biu/web-client/app-events'
 import { isDocStartSelection, shouldLeaveContentForTitle } from '@biu/biu-ui/ui-utils'
 import type { Editor } from '@tiptap/core'
 import { Selection } from '@tiptap/pm/state'

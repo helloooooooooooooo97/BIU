@@ -1,6 +1,6 @@
 import './chat-dock.css'
-import { apiFetch } from '@biu/biu-ui/api-client'
-import { runWithFinally } from '@biu/biu-ui/async-utils'
+import { apiFetch } from '@biu/web-client/api-client'
+import { runWithFinally } from '@biu/web-client/async-utils'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
 import {
   BoltIcon,

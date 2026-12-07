@@ -203,7 +203,7 @@ test('unified entrypoints: no raw fetch("/api/...") outside api-client.ts', () =
   const hits: string[] = []
   for (const dir of readdirSync(PACKAGES_DIR)) {
     for (const file of walkTsFiles(join(PACKAGES_DIR, dir, 'src'))) {
-      if (file.endsWith('biu-ui/src/api-client.ts') || file.includes('/marketing-site/')) continue
+      if (file.endsWith('web-client/src/api-client.ts') || file.includes('/marketing-site/')) continue
       const text = readFileSync(file, 'utf8')
       if (/(?<![.\w$])fetch\s*\(\s*[`'"]\/api\//.test(text)) {
         hits.push(relative(REPO_ROOT, file))
@@ -213,7 +213,7 @@ test('unified entrypoints: no raw fetch("/api/...") outside api-client.ts', () =
   assert.deepEqual(
     hits,
     [],
-    `Found raw fetch("/api/...") calls (use apiFetch from @biu/biu-ui/api-client):\n${hits.join('\n')}`,
+    `Found raw fetch("/api/...") calls (use apiFetch from @biu/web-client/api-client):\n${hits.join('\n')}`,
   )
 })
 
@@ -221,7 +221,7 @@ test('unified entrypoints: no raw localStorage/sessionStorage outside client-sto
   const hits: string[] = []
   for (const dir of readdirSync(PACKAGES_DIR)) {
     for (const file of walkTsFiles(join(PACKAGES_DIR, dir, 'src'))) {
-      if (file.endsWith('biu-ui/src/client-storage.ts') || file.includes('/marketing-site/')) continue
+      if (file.endsWith('web-client/src/client-storage.ts') || file.includes('/marketing-site/')) continue
       const text = readFileSync(file, 'utf8')
       if (/\b(?:localStorage|sessionStorage)\.(?:getItem|setItem|removeItem)\b/.test(text)) {
         hits.push(relative(REPO_ROOT, file))
@@ -231,7 +231,7 @@ test('unified entrypoints: no raw localStorage/sessionStorage outside client-sto
   assert.deepEqual(
     hits,
     [],
-    `Found raw localStorage/sessionStorage calls (use @biu/biu-ui/client-storage):\n${hits.join('\n')}`,
+    `Found raw localStorage/sessionStorage calls (use @biu/web-client/client-storage):\n${hits.join('\n')}`,
   )
 })
 
@@ -284,10 +284,10 @@ test('global singletons: no monkey-patching global window.fetch or globalThis.fe
   const hits: string[] = []
   for (const dir of readdirSync(PACKAGES_DIR)) {
     for (const file of walkTsFiles(join(PACKAGES_DIR, dir, 'src'))) {
-      // `biu-ui/src/workspace-transport.ts` (`installGlobalWorkspaceTransport`) is the sole
+      // `web-client/src/workspace-transport.ts` (`installGlobalWorkspaceTransport`) is the sole
       // authorized global fetch/WebSocket transport router so third-party plugins route
       // directly to the active cloud workspace origin without a local proxy hop.
-      if (file.endsWith('biu-ui/src/workspace-transport.ts')) continue
+      if (file.endsWith('web-client/src/workspace-transport.ts')) continue
       const text = readFileSync(file, 'utf8')
       if (/\b(?:window|globalThis)\.fetch\s*=/.test(text)) {
         hits.push(relative(REPO_ROOT, file))
@@ -297,7 +297,7 @@ test('global singletons: no monkey-patching global window.fetch or globalThis.fe
   assert.deepEqual(
     hits,
     [],
-    `Found global fetch monkey-patching (use registerApiRequestInterceptor from @biu/biu-ui/api-client):\n${hits.join('\n')}`,
+    `Found global fetch monkey-patching (use registerApiRequestInterceptor from @biu/web-client/api-client):\n${hits.join('\n')}`,
   )
 })
 

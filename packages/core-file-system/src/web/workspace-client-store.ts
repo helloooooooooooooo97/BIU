@@ -4,4 +4,4 @@ export {
   registerWorkspaceCache,
   resetWorkspaceClientCaches,
   setActiveWorkspaceScope,
-} from '@biu/biu-ui/cache'
+} from '@biu/web-client/cache'

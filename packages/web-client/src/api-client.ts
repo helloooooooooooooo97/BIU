@@ -1,5 +1,13 @@
 import { KeyedSingleflight, registerWorkspaceCache } from './cache.ts'
-import { getPendingWorkspaceEndpointSync, isHostControlPath, resolveApiRequest } from './workspace-transport.ts'
+import {
+  applyApiRequestInterceptors,
+  getWorkspaceTransportHooks,
+  registerApiRequestInterceptor,
+  registerApiScopeAborter,
+  type ApiRequestInterceptor,
+} from './transport-hooks.ts'
+
+export { registerApiRequestInterceptor, type ApiRequestInterceptor }
 
 /**
  * Unified frontend HTTP API client singleton.
@@ -22,33 +30,6 @@ export class ApiHttpError extends Error {
 const inflightGets = new KeyedSingleflight<string, unknown>()
 const activeControllers = new Set<AbortController>()
 const DEFAULT_INFLIGHT_HOLD_MS = 300
-
-export type ApiRequestInterceptor = (
-  path: string,
-  init: RequestInit,
-) => RequestInit | void
-
-const requestInterceptors = new Set<ApiRequestInterceptor>()
-
-/**
- * Register a request interceptor (e.g. auth token / workspace header injection)
- * without monkey-patching global `window.fetch`.
- */
-export function registerApiRequestInterceptor(fn: ApiRequestInterceptor): () => void {
-  requestInterceptors.add(fn)
-  return () => {
-    requestInterceptors.delete(fn)
-  }
-}
-
-function applyInterceptors(path: string, init: RequestInit): RequestInit {
-  let next = init
-  for (const fn of requestInterceptors) {
-    const out = fn(path, next)
-    if (out) next = out
-  }
-  return next
-}
 
 function mergeSignals(a?: AbortSignal | null, b?: AbortSignal | null): AbortSignal | undefined {
   if (!a) return b ?? undefined
@@ -108,9 +89,10 @@ export async function apiFetch(path: string, init?: ApiFetchOptions): Promise<Re
   // Await any in-flight blocking workspace endpoint sync BEFORE registering `ctrl` in
   // `activeControllers`. Otherwise `syncWorkspaceEndpoint` -> `setWorkspaceEndpoint` ->
   // `resetWorkspaceClientCaches()` -> `abortApiScope()` aborts the very requests waiting on it.
-  if (path.startsWith('/api/') && !isHostControlPath(path)) {
+  const transport = getWorkspaceTransportHooks()
+  if (path.startsWith('/api/') && !transport.isHostControlPath(path)) {
     while (true) {
-      const pendingSync = getPendingWorkspaceEndpointSync()
+      const pendingSync = transport.getPendingWorkspaceEndpointSync()
       if (!pendingSync) break
       try {
         await withCallerAbortSignal(pendingSync, signal)
@@ -121,20 +103,20 @@ export async function apiFetch(path: string, init?: ApiFetchOptions): Promise<Re
       if (signal?.aborted) {
         throw createCallerAbortError(signal)
       }
-      if (getPendingWorkspaceEndpointSync() === pendingSync) break
+      if (transport.getPendingWorkspaceEndpointSync() === pendingSync) break
     }
   }
   if (!scoped) {
-    const prepared = applyInterceptors(path, rest)
-    const resolved = resolveApiRequest(path, prepared)
+    const prepared = applyApiRequestInterceptors(path, rest)
+    const resolved = transport.resolveApiRequest(path, prepared)
     const finalInit = signal ? { ...resolved.init, signal } : resolved.init
     return Object.keys(finalInit).length > 0 ? globalThis.fetch(resolved.url, finalInit) : globalThis.fetch(resolved.url)
   }
   const ctrl = new AbortController()
   activeControllers.add(ctrl)
   try {
-    const prepared = applyInterceptors(path, rest)
-    const resolved = resolveApiRequest(path, prepared)
+    const prepared = applyApiRequestInterceptors(path, rest)
+    const resolved = transport.resolveApiRequest(path, prepared)
     return await globalThis.fetch(resolved.url, { ...resolved.init, signal: mergeSignals(signal, ctrl.signal) })
   } finally {
     activeControllers.delete(ctrl)
@@ -226,6 +208,8 @@ export async function apiJson<T>(path: string, init?: ApiFetchOptions, opts?: Ap
   }) as Promise<T>
   return withCallerAbortSignal(req, callerSignal)
 }
+
+registerApiScopeAborter(abortApiScope)
 
 registerWorkspaceCache('api-client', () => {
   abortApiScope('workspace-cache-reset')

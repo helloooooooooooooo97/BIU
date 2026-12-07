@@ -1,7 +1,7 @@
 /** 打开会话只拉最近 100 轮。和 SESSION_TAIL_TURNS 同值，单独放这个文件是为了入口能早打 GET。 */
-import { readStorageString } from '@biu/biu-ui/client-storage'
-import { apiFetch } from '@biu/biu-ui/api-client'
-import { KeyedSingleflight, registerWorkspaceCache } from '@biu/biu-ui/cache'
+import { readStorageString } from '@biu/web-client/client-storage'
+import { apiFetch } from '@biu/web-client/api-client'
+import { KeyedSingleflight, registerWorkspaceCache } from '@biu/web-client/cache'
 
 export const SESSION_LOAD_TURNS = 100
 

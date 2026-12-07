@@ -15,9 +15,9 @@
     "react": "^19.1.1"
   },
   "dependencies": {
-    "@biu/biu-ui": "0.1.0",
     "@biu/host-runtime": "0.1.0",
     "@biu/host-storage": "0.1.0",
-    "@biu/type-file-system": "0.1.0"
+    "@biu/type-file-system": "0.1.0",
+    "@biu/web-client": "0.1.0"
   }
 }

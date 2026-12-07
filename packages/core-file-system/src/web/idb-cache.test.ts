@@ -1,7 +1,7 @@
 /** @vitest-environment jsdom */
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, test } from 'vitest'
-import { removeStorageKey, writeStorageString } from '@biu/biu-ui/client-storage'
+import { removeStorageKey, writeStorageString } from '@biu/web-client/client-storage'
 import { hydrateListCacheFromIdb, listCache, rememberListCache } from './browser-list-cache.ts'
 import { clearEntityStore, peekEntity } from './entity-store.ts'
 import {

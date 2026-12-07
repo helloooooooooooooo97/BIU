@@ -1,8 +1,8 @@
 import './shell-search.css'
-import { callApi, callApiResult } from '@biu/biu-ui/typed-api'
+import { callApi, callApiResult } from '@biu/web-client/typed-api'
 import { CHANNEL_CONTRACTS, FSDB_CONTRACTS } from '@biu/types/api-contracts'
-import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
-import { BoundedMap, getActiveWorkspaceScope, registerWorkspaceCache } from '@biu/biu-ui/cache'
+import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
+import { BoundedMap, getActiveWorkspaceScope, registerWorkspaceCache } from '@biu/web-client/cache'
 import {
   hydrateWorkspaceLocalIndex,
   searchLocalIndex,
@@ -11,9 +11,9 @@ import {
   type LocalIndexEntry,
   type LocalIndexEntryInput,
   type LocalIndexKind,
-} from '@biu/biu-ui/local-index'
-import { readActiveWorkspaceId } from '@biu/biu-ui/storage'
-import { getWorkspaceEndpoint } from '@biu/biu-ui/workspace-transport'
+} from '@biu/web-client/local-index'
+import { readActiveWorkspaceId } from '@biu/web-client/storage'
+import { getWorkspaceEndpoint } from '@biu/web-client/workspace-transport'
 import { startTransition, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {

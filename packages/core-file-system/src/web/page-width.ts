@@ -1,8 +1,8 @@
-import { readStorageString, writeStorageString } from '@biu/biu-ui/client-storage'
-import { apiFetch } from '@biu/biu-ui/api-client'
-import { emitAppEvent } from '@biu/biu-ui/app-events'
-import { KeyedSingleflight, registerWorkspaceCache } from '@biu/biu-ui/cache'
-import { createExternalStore } from '@biu/biu-ui/external-store'
+import { readStorageString, writeStorageString } from '@biu/web-client/client-storage'
+import { apiFetch } from '@biu/web-client/api-client'
+import { emitAppEvent } from '@biu/web-client/app-events'
+import { KeyedSingleflight, registerWorkspaceCache } from '@biu/web-client/cache'
+import { createExternalStore } from '@biu/web-client/external-store'
 import { DEFAULT_PAGE_PREFS, parsePagePrefs, type BodyScale, type PagePrefs } from '../shared/page-prefs.ts'
 import { PAGE_PREFS_EVENT } from './fsdb-events.ts'
 

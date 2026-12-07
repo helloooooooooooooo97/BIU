@@ -1,7 +1,7 @@
 import { useEffect, useSyncExternalStore } from 'react'
-import { apiFetch } from '@biu/biu-ui/api-client'
-import { onAppEvents } from '@biu/biu-ui/app-events'
-import { KeyedSingleflight, registerWorkspaceCache } from '@biu/biu-ui/cache'
+import { apiFetch } from '@biu/web-client/api-client'
+import { onAppEvents } from '@biu/web-client/app-events'
+import { KeyedSingleflight, registerWorkspaceCache } from '@biu/web-client/cache'
 
 export type CachedWorkspaceMember = {
   id: string

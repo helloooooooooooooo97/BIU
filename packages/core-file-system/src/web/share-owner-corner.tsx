@@ -1,7 +1,7 @@
 import { useCallback, type ReactNode } from 'react'
 import type { Context } from 'cordis'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
-import { createExternalStore } from '@biu/biu-ui/external-store'
+import { createExternalStore } from '@biu/web-client/external-store'
 import { BrandMascot } from '@biu/public-mascot'
 import { HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'
 import type { ShareSnapshot } from '../share-snapshot.ts'

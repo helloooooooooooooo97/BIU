@@ -1,4 +1,4 @@
-import { callApiResult } from '@biu/biu-ui/typed-api'
+import { callApiResult } from '@biu/web-client/typed-api'
 import { CHANNEL_CONTRACTS, FSDB_CONTRACTS, SESSION_CONTRACTS } from '@biu/types/api-contracts'
 import type {
   ChannelAccessMode,

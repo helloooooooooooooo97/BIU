@@ -1,7 +1,11 @@
-import { abortApiScope, apiFetch } from './api-client.ts'
 import { registerWorkspaceCache, resetWorkspaceClientCaches } from './cache.ts'
 import { readStorageJson, removeStorageKey, writeStorageJson } from './client-storage.ts'
 import { readAccountToken, readActiveWorkspaceId } from './storage.ts'
+import {
+  applyApiRequestInterceptors,
+  registerWorkspaceTransportHooks,
+  triggerAbortApiScope,
+} from './transport-hooks.ts'
 
 export type AssetTicket = {
   uid: string
@@ -187,7 +191,7 @@ export function setWorkspaceEndpoint(next: WorkspaceEndpoint): void {
   if (scopeChanged) {
     resetWorkspaceClientCaches()
   } else if (changed) {
-    abortApiScope('workspace-endpoint-changed')
+    triggerAbortApiScope('workspace-endpoint-changed')
   }
   for (const fn of endpointListeners) {
     try {
@@ -805,9 +809,11 @@ export async function syncWorkspaceEndpoint(
   const qs = effectiveWorkspaceId ? `?workspaceId=${encodeURIComponent(effectiveWorkspaceId)}` : ''
   const run = (async (): Promise<WorkspaceEndpoint> => {
     try {
-      const res = await apiFetch(`/api/account/cloud/endpoint${qs}`, {
+      const endpointPath = `/api/account/cloud/endpoint${qs}`
+      const prepared = applyApiRequestInterceptors(endpointPath, {
         headers: localControlHeaders(),
       })
+      const res = await globalThis.fetch(endpointPath, prepared)
       if (seq !== endpointSyncSeq) return getWorkspaceEndpoint()
       if (!res.ok) {
         resetWorkspaceEndpoint()
@@ -876,3 +882,9 @@ export async function syncWorkspaceEndpoint(
     }
   }
 }
+
+registerWorkspaceTransportHooks({
+  isHostControlPath,
+  getPendingWorkspaceEndpointSync,
+  resolveApiRequest,
+})

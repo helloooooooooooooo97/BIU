@@ -14,7 +14,7 @@ import {
   StarIcon,
   UserGroupIcon,
 } from '@heroicons/react/16/solid'
-import { emitAppEvent } from '@biu/biu-ui/app-events'
+import { emitAppEvent } from '@biu/web-client/app-events'
 import type { ChannelSummary, ForumPostStatus } from '../shared/channel-types.ts'
 import type { ChannelFloatingTab } from './channel-floating-sidebar.tsx'
 import { ForumStatusBadge } from './channel-forum-view.tsx'

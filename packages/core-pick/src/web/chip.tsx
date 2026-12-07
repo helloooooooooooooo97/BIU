@@ -1,5 +1,5 @@
 import './pick-overlay.css'
-import { emitAppEvent } from '@biu/biu-ui/app-events'
+import { emitAppEvent } from '@biu/web-client/app-events'
 import {
   CircleStackIcon,
   StopCircleIcon,

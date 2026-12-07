@@ -1,6 +1,6 @@
-import { emitAppEvent } from '@biu/biu-ui/app-events'
-import { readStorageString, writeStorageString } from '@biu/biu-ui/client-storage'
-import { createExternalStore } from '@biu/biu-ui/external-store'
+import { emitAppEvent } from '@biu/web-client/app-events'
+import { readStorageString, writeStorageString } from '@biu/web-client/client-storage'
+import { createExternalStore } from '@biu/web-client/external-store'
 import type { ChatNode } from './session-project.ts'
 
 export type ChatOutlineFilter = 'user' | 'all'

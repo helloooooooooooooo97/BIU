@@ -1,4 +1,4 @@
-import { emitAppEvent } from '@biu/biu-ui/app-events'
+import { emitAppEvent } from '@biu/web-client/app-events'
 import type { MentionKind } from './mention-kind.tsx'
 
 export const MENTION_SCOPES: Array<{ kind: MentionKind; label: string; path: string }> = [

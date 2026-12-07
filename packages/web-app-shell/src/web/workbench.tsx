@@ -52,7 +52,7 @@ import {
   slotTabId,
   touchInspectorMountedPanes,
 } from './inspector-panels.ts'
-import { emitAppEvent, onAppEvent, onAppEvents } from '@biu/biu-ui/app-events'
+import { emitAppEvent, onAppEvent, onAppEvents } from '@biu/web-client/app-events'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import {
   getInspectorDbPath,

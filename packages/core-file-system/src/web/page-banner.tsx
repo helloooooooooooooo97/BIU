@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowsUpDownIcon, PhotoIcon, SparklesIcon, Square2StackIcon, XMarkIcon } from '@heroicons/react/16/solid'
-import { apiFetch } from '@biu/biu-ui/api-client'
+import { apiFetch } from '@biu/web-client/api-client'
 import { HeadlessPopover } from '@biu/biu-ui/headless-popover'
 import {
   BANNER_STYLE_IDS,

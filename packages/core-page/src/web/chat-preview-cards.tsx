@@ -1,5 +1,5 @@
-import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
-import { BoundedMap, KeyedSingleflight, registerWorkspaceCache } from '@biu/biu-ui/cache'
+import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
+import { BoundedMap, KeyedSingleflight, registerWorkspaceCache } from '@biu/web-client/cache'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
@@ -17,9 +17,9 @@ import {
   UserPlusIcon,
   ViewColumnsIcon,
 } from '@heroicons/react/16/solid'
-import { callApiResult } from '@biu/biu-ui/typed-api'
+import { callApiResult } from '@biu/web-client/typed-api'
 import { AUTHZ_CONTRACTS, FSDB_CONTRACTS } from '@biu/types/api-contracts'
-import { onAppEvents } from '@biu/biu-ui/app-events'
+import { onAppEvents } from '@biu/web-client/app-events'
 import type { DbRecord } from '@biu/type-file-system'
 import { PageBlockStage } from '@biu/core-editor/page-blocks-stage'
 import { getBlockEditor, useBlockEditorVersion } from '@biu/core-editor/service'

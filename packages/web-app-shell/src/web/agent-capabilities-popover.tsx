@@ -1,5 +1,5 @@
-import { apiFetch } from '@biu/biu-ui/api-client'
-import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
+import { apiFetch } from '@biu/web-client/api-client'
+import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
 import { HeadlessPopover } from '@biu/biu-ui/headless-popover'
 import { ensureStyleTag } from '@biu/biu-ui/style-tag'
 import {

@@ -1,4 +1,4 @@
-import { apiFetch } from '@biu/biu-ui/api-client'
+import { apiFetch } from '@biu/web-client/api-client'
 import { asAttachmentList, type AttachmentValue } from '@biu/type-file-system'
 import { documentLogicalName, uploadDbAsset, uploadDbDocument } from './cell-media.tsx'
 

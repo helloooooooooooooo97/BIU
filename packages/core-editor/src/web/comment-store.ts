@@ -1,5 +1,5 @@
-import { ApiHttpError } from '@biu/biu-ui/api-client'
-import { callApi, callApiResult } from '@biu/biu-ui/typed-api'
+import { ApiHttpError } from '@biu/web-client/api-client'
+import { callApi, callApiResult } from '@biu/web-client/typed-api'
 import { FSDB_CONTRACTS } from '@biu/types/api-contracts'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { asPerson, emitFsdbChange, FSDB_CHANGE_EVENT, type DbRecord, type PersonValue } from '@biu/type-file-system'

@@ -1,4 +1,4 @@
-import { BoundedMap } from '@biu/biu-ui/cache'
+import { BoundedMap } from '@biu/web-client/cache'
 import type { ChatNode } from '@biu/web-session-view'
 
 /** 每个 user 与其后的回复合成一回合。 */

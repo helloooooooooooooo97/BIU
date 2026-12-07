@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { createExternalStore } from '@biu/biu-ui/external-store'
+import { createExternalStore } from '@biu/web-client/external-store'
 
 const menus = new Map<string, ReactNode>()
 const paneMenuTick = createExternalStore(0)

@@ -9,10 +9,10 @@
     ".": "./src/host/index.ts"
   },
   "dependencies": {
-    "@biu/biu-ui": "0.1.0",
     "@biu/host-runtime": "0.1.0",
     "@biu/host-storage": "0.1.0",
     "@biu/types": "0.1.0",
+    "@biu/web-client": "0.1.0",
     "cordis": "4.0.0-rc.8",
     "prom-client": "^15.1.2"
   }

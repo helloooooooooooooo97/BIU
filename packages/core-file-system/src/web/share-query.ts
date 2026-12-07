@@ -1,4 +1,4 @@
-import { readStorageString, writeStorageString } from '@biu/biu-ui/client-storage'
+import { readStorageString, writeStorageString } from '@biu/web-client/client-storage'
 import type { CollectionSchema, CollectionSchemaPack, DbRecord } from '@biu/type-file-system'
 import { schemaSearchHaystack } from '@biu/type-file-system'
 import {

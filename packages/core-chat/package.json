@@ -24,6 +24,7 @@
     "@biu/type-session": "0.1.0",
     "@biu/types": "0.1.0",
     "@biu/web-app-shell": "0.1.0",
+    "@biu/web-client": "0.1.0",
     "@biu/web-session-view": "0.1.0",
     "@biu/web-slots": "0.1.0"
   },

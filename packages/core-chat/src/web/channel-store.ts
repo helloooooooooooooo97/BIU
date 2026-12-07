@@ -1,4 +1,4 @@
-import { KeyedSingleflight, registerWorkspaceCache } from '@biu/biu-ui/cache'
+import { KeyedSingleflight, registerWorkspaceCache } from '@biu/web-client/cache'
 import { useSyncExternalStore } from 'react'
 import { resetWorkspaceMembersCache } from './workspace-members-cache.ts'
 import type {

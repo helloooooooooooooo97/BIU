@@ -1,7 +1,7 @@
 import v8 from 'node:v8'
 import { Service, type Context } from 'cordis'
 import type { Counter, Histogram } from 'prom-client'
-import { BoundedMap } from '@biu/biu-ui/cache'
+import { BoundedMap } from '@biu/web-client/cache'
 import { currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import { getSqliteObserver, setSqliteObserver } from '@biu/host-storage/sqlite'
 import type {

@@ -9,7 +9,7 @@ import Suggestion, {
   type SuggestionKeyDownProps,
   type SuggestionProps,
 } from '@tiptap/suggestion'
-import { readStorageString, writeStorageString } from '@biu/biu-ui/client-storage'
+import { readStorageString, writeStorageString } from '@biu/web-client/client-storage'
 import { mentionPickFromAttrs } from '@biu/core-editor/mention'
 import { formatPick, pickChipAttrs, pickRefFromAttrs, type PickRef } from '@biu/core-pick/web'
 import type { ChannelMention } from '../shared/channel-types.ts'

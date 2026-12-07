@@ -1,4 +1,4 @@
-import { readStorageString, removeStorageKey, writeStorageString } from '@biu/biu-ui/client-storage'
+import { readStorageString, removeStorageKey, writeStorageString } from '@biu/web-client/client-storage'
 import { copyTextToClipboard } from '@biu/biu-ui/clipboard'
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'

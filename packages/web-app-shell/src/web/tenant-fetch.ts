@@ -1,4 +1,4 @@
-import { readStorageString, removeStorageKey, writeStorageString } from '@biu/biu-ui/client-storage'
+import { readStorageString, removeStorageKey, writeStorageString } from '@biu/web-client/client-storage'
 
 export const WORKSPACE_KEY = 'biu.workspaceId'
 

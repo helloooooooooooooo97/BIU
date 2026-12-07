@@ -1,5 +1,5 @@
-import { apiFetch } from '@biu/biu-ui/api-client'
-import { registerWorkspaceCache } from '@biu/biu-ui/cache'
+import { apiFetch } from '@biu/web-client/api-client'
+import { registerWorkspaceCache } from '@biu/web-client/cache'
 
 export function assetName(file: string) {
   return file.replace(/^assets\//, '')
