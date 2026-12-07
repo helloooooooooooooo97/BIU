@@ -26,6 +26,9 @@ export type BiuBlobHat =
   | 'hachimaki'
   | 'beanie'
   | 'sailor'
+  | 'tibetan'
+  | 'shaanbei'
+  | 'doppa'
   | 'none'
 
 export interface BiuBlobRig {
@@ -103,6 +106,27 @@ interface SharedBlobGeos {
   sailorTopRim: THREE.TorusGeometry
   sailorBand: THREE.TorusGeometry
   sailorTail: THREE.BoxGeometry
+  // 🇨🇳 藏式红檐金边毡帽（四川九寨沟）
+  tibetanCrown: THREE.CylinderGeometry
+  tibetanBrim: THREE.LatheGeometry
+  tibetanGoldRim: THREE.TorusGeometry
+  tibetanGoldBand: THREE.TorusGeometry
+  tibetanTurquoise: THREE.SphereGeometry
+  tibetanSideBead: THREE.SphereGeometry
+  tibetanTopKnot: THREE.SphereGeometry
+  // 🇨🇳 陕北白羊肚手巾（陕晋黄河）
+  shaanbeiWrap: THREE.TorusGeometry
+  shaanbeiUpperFold: THREE.TorusGeometry
+  shaanbeiEdge: THREE.TorusGeometry
+  shaanbeiKnot: THREE.SphereGeometry
+  shaanbeiEar: THREE.CapsuleGeometry
+  // 🇨🇳 新疆花帽朵帕（新疆赛里木湖）
+  doppaBody: THREE.CylinderGeometry
+  doppaCrownPeak: THREE.ConeGeometry
+  doppaCornerTip: THREE.ConeGeometry
+  doppaTrimBand: THREE.CylinderGeometry
+  doppaDiamond: THREE.OctahedronGeometry
+  doppaTopStar: THREE.OctahedronGeometry
   hammerHandle: THREE.CylinderGeometry
   hammerHead: THREE.CylinderGeometry
 }
@@ -229,6 +253,25 @@ function getSharedBlobGeos(): SharedBlobGeos {
   ]
   const creel = new THREE.LatheGeometry(creelPts, 10)
 
+  // 藏式红檐高翘毡帽帽檐旋转体（外展微卷高檐，质感饱满）
+  const tibetanBrimPts = [
+    new THREE.Vector2(0.215, -0.015),
+    new THREE.Vector2(0.305, -0.005),
+    new THREE.Vector2(0.375, 0.045),
+    new THREE.Vector2(0.395, 0.115),
+    new THREE.Vector2(0.365, 0.125),
+    new THREE.Vector2(0.295, 0.045),
+    new THREE.Vector2(0.225, 0.025),
+  ]
+  const tibetanBrim = new THREE.LatheGeometry(tibetanBrimPts, 20)
+  tibetanBrim.computeVertexNormals()
+
+  const doppaDiamond = new THREE.OctahedronGeometry(0.042, 0)
+  doppaDiamond.scale(1.15, 0.92, 0.42)
+
+  const doppaTopStar = new THREE.OctahedronGeometry(0.048, 0)
+  doppaTopStar.scale(1.1, 0.65, 1.1)
+
   sharedBlobGeos = {
     body,
     eye,
@@ -267,6 +310,24 @@ function getSharedBlobGeos(): SharedBlobGeos {
     sailorTopRim: new THREE.TorusGeometry(0.276, 0.036, 8, 20),
     sailorBand: new THREE.TorusGeometry(0.232, 0.028, 6, 20),
     sailorTail: new THREE.BoxGeometry(0.042, 0.15, 0.014),
+    tibetanCrown: new THREE.CylinderGeometry(0.185, 0.232, 0.22, 18),
+    tibetanBrim,
+    tibetanGoldRim: new THREE.TorusGeometry(0.382, 0.02, 8, 22),
+    tibetanGoldBand: new THREE.TorusGeometry(0.232, 0.022, 6, 20),
+    tibetanTurquoise: new THREE.SphereGeometry(0.046, 10, 8),
+    tibetanSideBead: new THREE.SphereGeometry(0.026, 8, 6),
+    tibetanTopKnot: new THREE.SphereGeometry(0.044, 8, 6),
+    shaanbeiWrap: new THREE.TorusGeometry(0.275, 0.052, 9, 22),
+    shaanbeiUpperFold: new THREE.TorusGeometry(0.245, 0.044, 8, 20),
+    shaanbeiEdge: new THREE.TorusGeometry(0.285, 0.016, 6, 22),
+    shaanbeiKnot: new THREE.SphereGeometry(0.056, 10, 8),
+    shaanbeiEar: new THREE.CapsuleGeometry(0.036, 0.12, 5, 8),
+    doppaBody: new THREE.CylinderGeometry(0.278, 0.242, 0.165, 4),
+    doppaCrownPeak: new THREE.ConeGeometry(0.278, 0.095, 4),
+    doppaCornerTip: new THREE.ConeGeometry(0.052, 0.092, 4),
+    doppaTrimBand: new THREE.CylinderGeometry(0.256, 0.248, 0.036, 4),
+    doppaDiamond,
+    doppaTopStar,
     hammerHandle: new THREE.CylinderGeometry(0.024, 0.028, 0.42, 6),
     hammerHead: new THREE.CylinderGeometry(0.065, 0.065, 0.22, 8),
   }
@@ -982,6 +1043,191 @@ export function populateBiuBlobHat(
       ribbon.rotation.set(0.42, 0, dir * 0.22)
       mount.add(ribbon)
     }
+    return
+  }
+
+  if (hat === 'tibetan') {
+    // 🇨🇳 藏式红檐金边毡帽（四川九寨沟：深红高檐 + 金色织锦滚边 + 青绿松石宝石点缀）
+    const crimsonFeltMat = new THREE.MeshStandardMaterial({
+      color: '#a81c24',
+      emissive: '#6e0f16',
+      emissiveIntensity: 0.12,
+      roughness: 0.72,
+      metalness: 0.04,
+    })
+    const darkBurgundyMat = new THREE.MeshStandardMaterial({
+      color: '#6b121b',
+      roughness: 0.78,
+      metalness: 0.04,
+    })
+    const goldBrocadeMat = new THREE.MeshStandardMaterial({
+      color: '#fbbf24',
+      emissive: '#b45309',
+      emissiveIntensity: 0.22,
+      roughness: 0.26,
+      metalness: 0.74,
+    })
+    const turquoiseMat = new THREE.MeshStandardMaterial({
+      color: '#2dd4bf',
+      emissive: '#0d9488',
+      emissiveIntensity: 0.34,
+      roughness: 0.22,
+      metalness: 0.16,
+    })
+    const brim = new THREE.Mesh(g.tibetanBrim, crimsonFeltMat)
+    brim.position.y = 0.005
+    brim.castShadow = true
+    mount.add(brim)
+    const crown = new THREE.Mesh(g.tibetanCrown, darkBurgundyMat)
+    crown.position.y = 0.115
+    crown.castShadow = true
+    mount.add(crown)
+    const goldRim = new THREE.Mesh(g.tibetanGoldRim, goldBrocadeMat)
+    goldRim.rotation.x = Math.PI * 0.5
+    goldRim.position.y = 0.122
+    mount.add(goldRim)
+    const goldBand = new THREE.Mesh(g.tibetanGoldBand, goldBrocadeMat)
+    goldBand.rotation.x = Math.PI * 0.5
+    goldBand.position.y = 0.052
+    mount.add(goldBand)
+    const topKnot = new THREE.Mesh(g.tibetanTopKnot, goldBrocadeMat)
+    topKnot.position.y = 0.242
+    topKnot.castShadow = true
+    mount.add(topKnot)
+    // 正面镶嵌青绿松石主珠 + 左右伴珠
+    const centerGem = new THREE.Mesh(g.tibetanTurquoise, turquoiseMat)
+    centerGem.position.set(0, 0.095, 0.238)
+    centerGem.scale.set(1.1, 0.92, 0.65)
+    mount.add(centerGem)
+    for (const dir of [-1, 1]) {
+      const sideGem = new THREE.Mesh(g.tibetanSideBead, turquoiseMat)
+      sideGem.position.set(dir * 0.095, 0.088, 0.215)
+      mount.add(sideGem)
+    }
+    return
+  }
+
+  if (hat === 'shaanbei') {
+    // 🇨🇳 陕北白羊肚手巾（陕晋黄河：洁白双层缠绕头巾 + 额前双耳俏皮蝴蝶结）
+    const towelWhiteMat = new THREE.MeshStandardMaterial({
+      color: '#fbfbf9',
+      emissive: '#e7e5e4',
+      emissiveIntensity: 0.12,
+      roughness: 0.86,
+      metalness: 0.02,
+    })
+    const towelCreamMat = new THREE.MeshStandardMaterial({
+      color: '#efeae0',
+      roughness: 0.9,
+      metalness: 0.02,
+    })
+    const wrap = new THREE.Mesh(g.shaanbeiWrap, towelWhiteMat)
+    wrap.rotation.x = Math.PI * 0.5
+    wrap.position.y = -0.015
+    wrap.castShadow = true
+    mount.add(wrap)
+    const upperFold = new THREE.Mesh(g.shaanbeiUpperFold, towelWhiteMat)
+    upperFold.rotation.x = Math.PI * 0.5
+    upperFold.rotation.y = 0.08
+    upperFold.position.y = 0.052
+    upperFold.castShadow = true
+    mount.add(upperFold)
+    const edgeRing = new THREE.Mesh(g.shaanbeiEdge, towelCreamMat)
+    edgeRing.rotation.x = Math.PI * 0.5
+    edgeRing.position.y = -0.045
+    mount.add(edgeRing)
+    // 额前中心结 + 左右俏皮翘起的白羊肚双耳
+    const frontKnot = new THREE.Mesh(g.shaanbeiKnot, towelWhiteMat)
+    frontKnot.position.set(0, 0.025, 0.305)
+    frontKnot.castShadow = true
+    mount.add(frontKnot)
+    for (const dir of [-1, 1]) {
+      const ear = new THREE.Mesh(g.shaanbeiEar, towelWhiteMat)
+      ear.position.set(dir * 0.095, 0.078, 0.315)
+      ear.rotation.set(0.28, dir * 0.22, -dir * 0.68)
+      ear.castShadow = true
+      mount.add(ear)
+    }
+    return
+  }
+
+  if (hat === 'doppa') {
+    // 🇨🇳 新疆花帽朵帕（新疆赛里木湖：墨绿靛蓝四棱尖角花帽 + 金白几何绣纹）
+    const emeraldIndigoMat = new THREE.MeshStandardMaterial({
+      color: '#0f4c5c',
+      emissive: '#0c3645',
+      emissiveIntensity: 0.14,
+      roughness: 0.64,
+      metalness: 0.06,
+    })
+    const deepTealMat = new THREE.MeshStandardMaterial({
+      color: '#115e59',
+      emissive: '#0f3f3c',
+      emissiveIntensity: 0.14,
+      roughness: 0.6,
+      metalness: 0.06,
+    })
+    const whiteEmbroideryMat = new THREE.MeshStandardMaterial({
+      color: '#f8fafc',
+      emissive: '#e2e8f0',
+      emissiveIntensity: 0.2,
+      roughness: 0.4,
+    })
+    const goldEmbroideryMat = new THREE.MeshStandardMaterial({
+      color: '#fbbf24',
+      emissive: '#b45309',
+      emissiveIntensity: 0.22,
+      roughness: 0.28,
+      metalness: 0.68,
+    })
+
+    const body = new THREE.Mesh(g.doppaBody, emeraldIndigoMat)
+    body.position.y = 0.072
+    body.rotation.y = Math.PI * 0.25
+    body.castShadow = true
+    mount.add(body)
+
+    const peak = new THREE.Mesh(g.doppaCrownPeak, deepTealMat)
+    peak.position.y = 0.202
+    peak.rotation.y = Math.PI * 0.25
+    peak.castShadow = true
+    mount.add(peak)
+
+    // 底部金色几何包边
+    const trim = new THREE.Mesh(g.doppaTrimBand, goldEmbroideryMat)
+    trim.position.y = 0.002
+    trim.rotation.y = Math.PI * 0.25
+    mount.add(trim)
+
+    // 四棱微翘尖角（新疆朵帕标志性四棱轮廓）
+    for (let i = 0; i < 4; i += 1) {
+      const cornerAng = (i / 4) * Math.PI * 2 + Math.PI * 0.25
+      const tip = new THREE.Mesh(g.doppaCornerTip, deepTealMat)
+      tip.position.set(Math.cos(cornerAng) * 0.235, 0.175, Math.sin(cornerAng) * 0.235)
+      tip.rotation.set(Math.sin(cornerAng) * 0.26, -cornerAng, -Math.cos(cornerAng) * 0.26)
+      tip.castShadow = true
+      mount.add(tip)
+
+      // 四面中心洁白巴旦木几何花纹 + 金色菱形点缀
+      const faceAng = (i / 4) * Math.PI * 2
+      const faceX = Math.sin(faceAng) * 0.195
+      const faceZ = Math.cos(faceAng) * 0.195
+      const whiteMotif = new THREE.Mesh(g.doppaDiamond, whiteEmbroideryMat)
+      whiteMotif.position.set(faceX, 0.088, faceZ)
+      whiteMotif.rotation.y = faceAng
+      mount.add(whiteMotif)
+
+      const goldDot = new THREE.Mesh(g.doppaDiamond, goldEmbroideryMat)
+      goldDot.position.set(faceX * 1.04, 0.088, faceZ * 1.04)
+      goldDot.rotation.y = faceAng
+      goldDot.scale.setScalar(0.55)
+      mount.add(goldDot)
+    }
+
+    const topStar = new THREE.Mesh(g.doppaTopStar, goldEmbroideryMat)
+    topStar.position.y = 0.256
+    topStar.rotation.y = Math.PI * 0.25
+    mount.add(topStar)
     return
   }
 

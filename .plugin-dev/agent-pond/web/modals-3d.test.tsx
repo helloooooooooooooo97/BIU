@@ -234,10 +234,37 @@ describe('BIU Island modal accessibility (useModalA11y)', () => {
     trigger.focus()
     fireEvent.click(trigger)
 
-    const dialog = screen.getByRole('dialog', { name: 'BIU 小岛世界地图' })
+    const dialog = screen.getByRole('dialog', { name: 'BIU 环球钓场世界地图' })
     expect(dialog.getAttribute('aria-modal')).toBe('true')
-    expect(dialog.getAttribute('aria-label')).toBe('BIU 小岛世界地图')
+    expect(dialog.getAttribute('aria-label')).toBe('BIU 环球钓场世界地图')
     expect(dialog.contains(document.activeElement)).toBe(true)
+
+    // 默认「🇨🇳 聚焦中国」高亮，展示海南·西沙玻璃海及 5 处中国筹备钓场与专属船只/旅游伴手礼
+    const chinaBtn = screen.getByRole('button', { name: '🇨🇳 聚焦中国' })
+    const worldBtn = screen.getByRole('button', { name: '🌍 全球航图' })
+    expect(chinaBtn.getAttribute('aria-pressed')).toBe('true')
+    expect(worldBtn.getAttribute('aria-pressed')).toBe('false')
+    expect(dialog.textContent).toContain('西沙玻璃海')
+    expect(dialog.textContent).toContain('九寨彩池')
+    expect(dialog.textContent).toContain('武汉长江')
+    expect(dialog.textContent).toContain('断桥残雪')
+    expect(dialog.textContent).toContain('黄河壶口')
+    expect(dialog.textContent).toContain('赛里木湖')
+    expect(dialog.textContent).toContain('热带木质快艇')
+    expect(dialog.textContent).toContain('旅游伴手礼')
+
+    // 切换至「🌍 全球航图」，展示中国 6 站主锚点与 7 处海外远航迷雾
+    fireEvent.click(worldBtn)
+    expect(worldBtn.getAttribute('aria-pressed')).toBe('true')
+    expect(dialog.textContent).toContain('西沙玻璃海（中国6站）')
+    const fogBtn = screen.getByRole('button', { name: /濑户内海.*远航迷雾/ })
+    fireEvent.click(fogBtn)
+    expect(dialog.textContent).toContain('探索解锁条件')
+    expect(dialog.textContent).toContain('海上朱红大鸟居')
+
+    // 点击底部返回按钮一键切回「🇨🇳 聚焦中国」
+    fireEvent.click(screen.getByRole('button', { name: '🇨🇳 返回聚焦中国' }))
+    expect(screen.getByRole('button', { name: '🇨🇳 聚焦中国' }).getAttribute('aria-pressed')).toBe('true')
 
     fireEvent.keyDown(window, { key: 'Escape' })
     expect(onCloseSpy).toHaveBeenCalledTimes(1)

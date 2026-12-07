@@ -1,11 +1,11 @@
 /**
- * 灵池垂钓 · 零外部音频资源 Web Audio API 程序化声景与交互音效引擎
+ * BIU 环球钓场 · 零外部音频资源 Web Audio API 程序化声景与交互音效引擎
  * - 懒初始化 + Safari/Chrome 自动播放恢复 + Node/Vitest 环境完全安全降级
- * - 氛围海洋底噪：双声道粉/棕噪低通 LFO 呼吸海浪（-24dB 柔和防疲劳）+ 随昼夜主题自适应演变（与交互音效独立可控）
+ * - 氛围水声底噪：双声道粉/棕噪低通 LFO 呼吸水浪（-24dB 柔和防疲劳）+ 随昼夜主题与中国六大钓场自适应演变（与交互音效独立可控）
  * - 渔船动态水花：随航速平滑响应的带通船艏水浪声（停靠静默、航行柔和）
  * - 11 种精致任天堂/治愈系垂钓交互音效（悬停轻点、木琴点击、甩竿挥风、落水啵声、咬钩双铃、收鱼大九和弦、鱼王星辉、放生泡泡、开凿新池欢庆、装饰摆放、钓手登岛）
  */
-import type { WorldMood } from './atoll-layout'
+import type { FisheryKey, WorldMood } from './atoll-layout'
 
 export type PondSfxKind =
   | 'ui_click'
@@ -31,6 +31,7 @@ export interface PondAudioEngine {
   play: (kind: PondSfxKind) => void
   setBoatSpeed: (speed01: number) => void
   setMood: (mood: WorldMood) => void
+  setFishery: (key: FisheryKey) => void
   dispose: () => void
 }
 
@@ -89,6 +90,106 @@ const MOOD_PROFILES: Record<WorldMood, MoodProfile> = {
     shimmerMinMs: 3200,
     shimmerMaxMs: 6800,
   },
+}
+
+interface FisherySoundProfile {
+  surfCenterScale: number
+  surfDepthScale: number
+  surfRateScale: number
+  surfQScale: number
+  surfGainScale: number
+  foamGainScale: number
+  foamHpHz: number
+  foamLpHz: number
+  shimmerIntervalScale: number
+}
+
+const FISHERY_SOUND_PROFILES: Record<FisheryKey, FisherySoundProfile> = {
+  // 海南·西沙玻璃海：温暖热带海浪
+  xisha: {
+    surfCenterScale: 1.0,
+    surfDepthScale: 1.0,
+    surfRateScale: 1.0,
+    surfQScale: 1.0,
+    surfGainScale: 1.0,
+    foamGainScale: 1.0,
+    foamHpHz: 950,
+    foamLpHz: 2500,
+    shimmerIntervalScale: 1.0,
+  },
+  // 四川·九寨沟：清亮叠水溪流 + 空灵高音五声
+  jiuzhaigou: {
+    surfCenterScale: 1.48,
+    surfDepthScale: 0.72,
+    surfRateScale: 1.75,
+    surfQScale: 1.15,
+    surfGainScale: 0.92,
+    foamGainScale: 1.9,
+    foamHpHz: 1250,
+    foamLpHz: 3800,
+    shimmerIntervalScale: 0.88,
+  },
+  // 湖北·武汉长江：浑厚开阔江涛
+  wuhan: {
+    surfCenterScale: 0.74,
+    surfDepthScale: 1.12,
+    surfRateScale: 0.82,
+    surfQScale: 0.88,
+    surfGainScale: 1.18,
+    foamGainScale: 0.72,
+    foamHpHz: 680,
+    foamLpHz: 1850,
+    shimmerIntervalScale: 1.12,
+  },
+  // 杭州·断桥残雪：柔和静水 + 清脆宋风风铃
+  duanqiao: {
+    surfCenterScale: 0.82,
+    surfDepthScale: 0.62,
+    surfRateScale: 0.74,
+    surfQScale: 0.92,
+    surfGainScale: 0.72,
+    foamGainScale: 0.48,
+    foamHpHz: 1100,
+    foamLpHz: 2200,
+    shimmerIntervalScale: 0.92,
+  },
+  // 陕晋·黄河钓场：低沉奔腾瀑布水雾
+  huanghe: {
+    surfCenterScale: 0.66,
+    surfDepthScale: 1.32,
+    surfRateScale: 1.48,
+    surfQScale: 0.82,
+    surfGainScale: 1.34,
+    foamGainScale: 2.35,
+    foamHpHz: 620,
+    foamLpHz: 2900,
+    shimmerIntervalScale: 1.05,
+  },
+  // 新疆·赛里木湖：清透高原微风 + 冰晶高音泛音
+  sailimu: {
+    surfCenterScale: 1.24,
+    surfDepthScale: 0.85,
+    surfRateScale: 0.84,
+    surfQScale: 1.28,
+    surfGainScale: 0.82,
+    foamGainScale: 1.45,
+    foamHpHz: 1450,
+    foamLpHz: 4200,
+    shimmerIntervalScale: 0.9,
+  },
+}
+
+function normalizeFisheryKey(key: FisheryKey): FisheryKey {
+  if (
+    key === 'jiuzhaigou' ||
+    key === 'wuhan' ||
+    key === 'duanqiao' ||
+    key === 'huanghe' ||
+    key === 'sailimu'
+  ) {
+    return key
+  }
+  return 'xisha'
 }
 
 const GESTURE_UNLOCK_SFX = new Set<PondSfxKind>([
@@ -268,6 +369,7 @@ export function createPondAudioEngine(): PondAudioEngine {
   let muted = readStoredAudioMuted()
   let ambientMuted = readStoredAmbientMuted()
   let currentMood: WorldMood = 'atoll'
+  let currentFishery: FisheryKey = 'xisha'
   let boatSpeed = 0
   let disposed = false
   let lastHoverAt = Number.NEGATIVE_INFINITY
@@ -293,6 +395,8 @@ export function createPondAudioEngine(): PondAudioEngine {
   let surfSwellLfoGain: GainNode | null = null
 
   let foamSource: AudioBufferSourceNode | null = null
+  let foamHpFilter: BiquadFilterNode | null = null
+  let foamLpFilter: BiquadFilterNode | null = null
   let foamGain: GainNode | null = null
 
   // 渔船水花节点
@@ -340,15 +444,31 @@ export function createPondAudioEngine(): PondAudioEngine {
   function applyMoodNodes(immediate = false): void {
     if (!ctx || !surfFilter || !surfLfo || !surfLfoGain || !surfBaseGain || !foamGain) return
     const profile = MOOD_PROFILES[currentMood]
+    const fishery = FISHERY_SOUND_PROFILES[currentFishery]
     const now = ctx.currentTime
     const dur = immediate ? 0.02 : MOOD_RAMP_SEC
 
-    rampParam(surfFilter.frequency, profile.surfCenterHz, now, dur)
-    rampParam(surfFilter.Q, profile.surfQ, now, dur)
-    rampParam(surfLfo.frequency, profile.surfRateHz, now, dur)
-    rampParam(surfLfoGain.gain, profile.surfDepthHz, now, dur)
-    rampParam(surfBaseGain.gain, profile.surfGain, now, dur)
-    rampParam(foamGain.gain, profile.foamGain, now, dur)
+    const targetCenterHz = Math.max(95, profile.surfCenterHz * fishery.surfCenterScale)
+    const targetDepthHz = Math.max(
+      24,
+      Math.min(targetCenterHz * 0.72, profile.surfDepthHz * fishery.surfDepthScale),
+    )
+    const targetRateHz = Math.max(0.06, profile.surfRateHz * fishery.surfRateScale)
+    const targetQ = Math.max(0.6, Math.min(4.0, profile.surfQ * fishery.surfQScale))
+    const targetSurfGain = Math.min(0.11, profile.surfGain * fishery.surfGainScale)
+    const targetFoamGain = Math.min(
+      0.042,
+      Math.max(profile.foamGain, currentFishery === 'huanghe' ? 0.008 : 0) * fishery.foamGainScale,
+    )
+
+    rampParam(surfFilter.frequency, targetCenterHz, now, dur)
+    rampParam(surfFilter.Q, targetQ, now, dur)
+    rampParam(surfLfo.frequency, targetRateHz, now, dur)
+    rampParam(surfLfoGain.gain, targetDepthHz, now, dur)
+    rampParam(surfBaseGain.gain, targetSurfGain, now, dur)
+    rampParam(foamGain.gain, targetFoamGain, now, dur)
+    if (foamHpFilter) rampParam(foamHpFilter.frequency, fishery.foamHpHz, now, dur)
+    if (foamLpFilter) rampParam(foamLpFilter.frequency, fishery.foamLpHz, now, dur)
   }
 
   function applyBoatNodes(immediate = false): void {
@@ -368,6 +488,182 @@ export function createPondAudioEngine(): PondAudioEngine {
   function playMoodAmbientAccent(): void {
     if (disposed || muted || ambientMuted || !ctx || !ambientBus || ctx.state !== 'running') return
     const now = ctx.currentTime
+
+    // 地域特色点缀音色（非西沙时按中国名胜地貌奏响专属氛围泛音/风铃/五声音阶）
+    if (currentFishery === 'jiuzhaigou') {
+      // 九寨沟：空灵高音五声清泉泛音（C6–D6–E6–G6–A6–C7）
+      const notes = [1046.5, 1174.66, 1318.51, 1567.98, 1760.0, 2093.0]
+      const count = Math.random() < 0.55 ? 2 : 1
+      for (let i = 0; i < count; i += 1) {
+        const start = now + i * (0.24 + Math.random() * 0.2)
+        const freq = notes[Math.floor(Math.random() * notes.length)]
+        const pan = (Math.random() - 0.5) * 1.1
+        const peak = 0.011 + Math.random() * 0.005
+
+        const osc = ctx.createOscillator()
+        const harm = ctx.createOscillator()
+        const gain = ctx.createGain()
+        const harmGain = ctx.createGain()
+
+        osc.type = 'sine'
+        osc.frequency.setValueAtTime(freq, start)
+        harm.type = 'sine'
+        harm.frequency.setValueAtTime(freq * 2, start)
+
+        gain.gain.setValueAtTime(0.0001, start)
+        gain.gain.linearRampToValueAtTime(peak, start + 0.03)
+        gain.gain.exponentialRampToValueAtTime(0.0001, start + 1.85)
+
+        harmGain.gain.setValueAtTime(0.0001, start)
+        harmGain.gain.linearRampToValueAtTime(peak * 0.2, start + 0.02)
+        harmGain.gain.exponentialRampToValueAtTime(0.0001, start + 0.65)
+
+        const panOut = connectWithPan(ctx, gain, ambientBus, pan)
+        osc.connect(gain)
+        harm.connect(harmGain)
+        harmGain.connect(gain)
+
+        osc.start(start)
+        harm.start(start)
+        osc.stop(start + 1.92)
+        harm.stop(start + 0.72)
+        osc.onended = () => {
+          osc.disconnect()
+          harm.disconnect()
+          harmGain.disconnect()
+          gain.disconnect()
+          if (panOut !== gain) panOut.disconnect()
+        }
+      }
+      return
+    }
+
+    if (currentFishery === 'duanqiao') {
+      // 杭州断桥：清脆宋风风铃（柔和金属泛音，D/G 羽五声高音）
+      const notes = [783.99, 880.0, 1046.5, 1174.66, 1318.51, 1567.98]
+      const count = Math.random() < 0.45 ? 2 : 1
+      for (let i = 0; i < count; i += 1) {
+        const start = now + i * (0.16 + Math.random() * 0.18)
+        const freq = notes[Math.floor(Math.random() * notes.length)]
+        const pan = (Math.random() - 0.5) * 0.95
+        const peak = 0.012 + Math.random() * 0.006
+
+        const osc = ctx.createOscillator()
+        const bellOver = ctx.createOscillator()
+        const gain = ctx.createGain()
+        const overGain = ctx.createGain()
+
+        osc.type = 'sine'
+        osc.frequency.setValueAtTime(freq, start)
+        bellOver.type = 'sine'
+        bellOver.frequency.setValueAtTime(freq * 2.756, start)
+
+        gain.gain.setValueAtTime(0.0001, start)
+        gain.gain.linearRampToValueAtTime(peak, start + 0.01)
+        gain.gain.exponentialRampToValueAtTime(0.0001, start + 1.55)
+
+        overGain.gain.setValueAtTime(0.0001, start)
+        overGain.gain.linearRampToValueAtTime(peak * 0.28, start + 0.008)
+        overGain.gain.exponentialRampToValueAtTime(0.0001, start + 0.52)
+
+        const panOut = connectWithPan(ctx, gain, ambientBus, pan)
+        osc.connect(gain)
+        bellOver.connect(overGain)
+        overGain.connect(gain)
+
+        osc.start(start)
+        bellOver.start(start)
+        osc.stop(start + 1.62)
+        bellOver.stop(start + 0.58)
+        osc.onended = () => {
+          osc.disconnect()
+          bellOver.disconnect()
+          overGain.disconnect()
+          gain.disconnect()
+          if (panOut !== gain) panOut.disconnect()
+        }
+      }
+      return
+    }
+
+    if (currentFishery === 'sailimu') {
+      // 新疆赛里木湖：清透高原冰晶高音泛音（失谐晶体双正弦微光）
+      const notes = [1318.51, 1479.98, 1760.0, 1975.53, 2349.32, 2637.02]
+      const freq = notes[Math.floor(Math.random() * notes.length)]
+      const pan = (Math.random() - 0.5) * 1.15
+
+      const mix = ctx.createGain()
+      mix.gain.setValueAtTime(0.0001, now)
+      mix.gain.linearRampToValueAtTime(0.01, now + 0.45)
+      mix.gain.exponentialRampToValueAtTime(0.0001, now + 2.75)
+
+      const panOut = connectWithPan(ctx, mix, ambientBus, pan)
+      const o1 = ctx.createOscillator()
+      const o2 = ctx.createOscillator()
+      o1.type = 'sine'
+      o2.type = 'sine'
+      o1.frequency.setValueAtTime(freq, now)
+      o2.frequency.setValueAtTime(freq * 1.5, now)
+      o2.detune.setValueAtTime(6, now)
+
+      o1.connect(mix)
+      o2.connect(mix)
+      o1.start(now)
+      o2.start(now)
+      o1.stop(now + 2.85)
+      o2.stop(now + 2.85)
+      o1.onended = () => {
+        o1.disconnect()
+        o2.disconnect()
+        mix.disconnect()
+        if (panOut !== mix) panOut.disconnect()
+      }
+      return
+    }
+
+    if (currentFishery === 'wuhan' || currentFishery === 'huanghe') {
+      // 武汉长江 / 陕晋黄河：浑厚开阔大江大河低中频纯五度泛音共鸣
+      const chords: Array<[number, number]> =
+        currentFishery === 'huanghe'
+          ? [
+              [196.0, 293.66], // G3 + D4
+              [220.0, 329.63], // A3 + E4
+              [261.63, 392.0], // C4 + G4
+            ]
+          : [
+              [246.94, 369.99], // B3 + F#4
+              [261.63, 392.0], // C4 + G4
+              [293.66, 440.0], // D4 + A4
+            ]
+      const [f1, f2] = chords[Math.floor(Math.random() * chords.length)]
+      const pan = (Math.random() - 0.5) * 0.7
+      const mix = ctx.createGain()
+      mix.gain.setValueAtTime(0.0001, now)
+      mix.gain.linearRampToValueAtTime(0.011, now + 1.15)
+      mix.gain.exponentialRampToValueAtTime(0.0001, now + 3.6)
+
+      const panOut = connectWithPan(ctx, mix, ambientBus, pan)
+      const o1 = ctx.createOscillator()
+      const o2 = ctx.createOscillator()
+      o1.type = 'sine'
+      o2.type = 'sine'
+      o1.frequency.setValueAtTime(f1, now)
+      o2.frequency.setValueAtTime(f2, now)
+
+      o1.connect(mix)
+      o2.connect(mix)
+      o1.start(now)
+      o2.start(now)
+      o1.stop(now + 3.7)
+      o2.stop(now + 3.7)
+      o1.onended = () => {
+        o1.disconnect()
+        o2.disconnect()
+        mix.disconnect()
+        if (panOut !== mix) panOut.disconnect()
+      }
+      return
+    }
 
     if (currentMood === 'night') {
       // 荧光夜海：清透细碎的生物荧光铃星点（D 大调五声音阶高音区）
@@ -483,8 +779,10 @@ export function createPondAudioEngine(): PondAudioEngine {
     clearShimmerTimer()
     if (disposed || !ctx) return
     const profile = MOOD_PROFILES[currentMood]
-    const delay =
+    const fishery = FISHERY_SOUND_PROFILES[currentFishery]
+    const baseDelay =
       profile.shimmerMinMs + Math.random() * (profile.shimmerMaxMs - profile.shimmerMinMs)
+    const delay = Math.max(1800, baseDelay * fishery.shimmerIntervalScale)
     shimmerTimer = setTimeout(() => {
       shimmerTimer = null
       if (disposed) return
@@ -564,20 +862,20 @@ export function createPondAudioEngine(): PondAudioEngine {
     surfBaseGain.connect(surfWaveGain)
     surfWaveGain.connect(ambientBus)
 
-    // 浅滩细浪白沫层（极低音量提升热带海滩空气感，随主浪一起起伏呼吸）
+    // 浅滩细浪白沫 / 溪流叠水 / 瀑布水雾层（随主浪一起起伏呼吸，并随钓场自适应滤波）
     foamSource = ctx.createBufferSource()
     foamSource.buffer = crispNoiseBuffer
     foamSource.loop = true
-    const foamHp = ctx.createBiquadFilter()
-    foamHp.type = 'highpass'
-    foamHp.frequency.setValueAtTime(950, ctx.currentTime)
-    const foamLp = ctx.createBiquadFilter()
-    foamLp.type = 'lowpass'
-    foamLp.frequency.setValueAtTime(2500, ctx.currentTime)
+    foamHpFilter = ctx.createBiquadFilter()
+    foamHpFilter.type = 'highpass'
+    foamHpFilter.frequency.setValueAtTime(950, ctx.currentTime)
+    foamLpFilter = ctx.createBiquadFilter()
+    foamLpFilter.type = 'lowpass'
+    foamLpFilter.frequency.setValueAtTime(2500, ctx.currentTime)
     foamGain = ctx.createGain()
-    foamSource.connect(foamHp)
-    foamHp.connect(foamLp)
-    foamLp.connect(foamGain)
+    foamSource.connect(foamHpFilter)
+    foamHpFilter.connect(foamLpFilter)
+    foamLpFilter.connect(foamGain)
     foamGain.connect(surfWaveGain)
 
     // 2) 渔船水花尾迹层
@@ -1412,6 +1710,15 @@ export function createPondAudioEngine(): PondAudioEngine {
     scheduleNextShimmer()
   }
 
+  function setFishery(key: FisheryKey): void {
+    const normalized = normalizeFisheryKey(key)
+    if (currentFishery === normalized) return
+    currentFishery = normalized
+    if (disposed || !ctx) return
+    applyMoodNodes(false)
+    scheduleNextShimmer()
+  }
+
   function safeStop(node: { stop: () => void; disconnect: () => void } | null): void {
     if (!node) return
     try {
@@ -1438,7 +1745,7 @@ export function createPondAudioEngine(): PondAudioEngine {
     safeStop(boatSource)
     safeStop(boatLfo)
 
-    for (const node of [ambientBus, sfxBus, compressor, masterGain]) {
+    for (const node of [foamHpFilter, foamLpFilter, ambientBus, sfxBus, compressor, masterGain]) {
       try {
         node?.disconnect()
       } catch {
@@ -1458,6 +1765,8 @@ export function createPondAudioEngine(): PondAudioEngine {
     surfBaseGain = null
     surfLfoGain = null
     surfSwellLfoGain = null
+    foamHpFilter = null
+    foamLpFilter = null
     foamGain = null
     boatFilter = null
     boatBodyFilter = null
@@ -1494,6 +1803,7 @@ export function createPondAudioEngine(): PondAudioEngine {
     play,
     setBoatSpeed,
     setMood,
+    setFishery,
     dispose,
   }
 }

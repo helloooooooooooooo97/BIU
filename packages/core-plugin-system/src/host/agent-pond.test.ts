@@ -22,6 +22,7 @@ import {
 import {
   BIU_TOWN_DISTRICTS,
   FISHING_COVE_MAP_META,
+  OVERSEAS_FOG_FISHERIES,
   WORLD_MOODS,
   archetypeForPond,
   buildConstructionScenePlacements,
@@ -278,23 +279,27 @@ test('agent-pond 3D atoll layout, terrain heightfield/coast alignment, PBR SSR f
   assert.equal(landmarkIslands.length, 0)
   assert.equal(constructionIslands.length, 0)
 
-  // BIU 环球垂钓航海图：1 处已开业旗舰钓场（马尔代夫）+ 5 处全球特色钓场筹备现场
+  // BIU 环球钓场：1 处已开业旗舰钓场（海南·西沙玻璃海）+ 5 处中国传奇筹备钓场 + 7 处海外迷雾钓场
   assert.equal(FISHING_COVE_MAP_META.id, 'fishing-cove')
-  assert.ok(FISHING_COVE_MAP_META.name.includes('马尔代夫'))
-  assert.equal(FISHING_COVE_MAP_META.shortName, '马尔代夫环礁')
-  assert.equal(FISHING_COVE_MAP_META.coordinates, '4.17°N, 73.51°E')
+  assert.ok(FISHING_COVE_MAP_META.name.includes('西沙玻璃海'))
+  assert.equal(FISHING_COVE_MAP_META.shortName, '西沙玻璃海')
+  assert.equal(FISHING_COVE_MAP_META.coordinates, '16.8°N, 112.3°E')
+  assert.ok(FISHING_COVE_MAP_META.boatLabel.length > 0)
+  assert.ok(FISHING_COVE_MAP_META.worldMapX > 0 && FISHING_COVE_MAP_META.worldMapY > 0)
   assert.equal(FISHING_COVE_MAP_META.localFish.length, 3)
   assert.equal(FISHING_COVE_MAP_META.localDecor.length, 4)
 
   assert.equal(BIU_TOWN_DISTRICTS.length, 5)
   assert.deepEqual(
     BIU_TOWN_DISTRICTS.map((d) => d.key),
-    ['qiandaohu', 'setouchi', 'lofoten', 'santorini', 'floridakeys'],
+    ['jiuzhaigou', 'wuhan', 'duanqiao', 'huanghe', 'sailimu'],
   )
   for (const dist of BIU_TOWN_DISTRICTS) {
     assert.equal(dist.kind, 'construction')
     assert.ok(dist.region.length > 0 && dist.coordinates.length > 0)
     assert.ok(dist.mascotOutfit.length > 0 && dist.climateLabel.length > 0)
+    assert.ok(dist.boatLabel.length > 0)
+    assert.ok(dist.worldMapX > 0 && dist.worldMapY > 0)
     assert.equal(dist.localFish.length, 3)
     assert.equal(dist.localDecor.length, 4)
     assert.ok(dist.plannedFeatures.length >= 3)
@@ -322,6 +327,12 @@ test('agent-pond 3D atoll layout, terrain heightfield/coast alignment, PBR SSR f
     const nightAtmo = resolveWorldAtmosphere('night', dist.biome)
     assert.ok(nightAtmo.causticColor.startsWith('#'))
     assert.ok(nightAtmo.starOpacity >= 0.9)
+  }
+
+  assert.equal(OVERSEAS_FOG_FISHERIES.length, 7)
+  for (const fog of OVERSEAS_FOG_FISHERIES) {
+    assert.ok(fog.teaser.length > 0 && fog.unlockHint.length > 0)
+    assert.ok(fog.worldMapX > 0 && fog.worldMapY > 0)
   }
 
   assert.equal(Object.keys(WORLD_MOODS).length, 3)
@@ -435,7 +446,7 @@ test('agent-pond packs cleanly, mounts inside StoreCapability sandbox, and execu
     const packedManifest = JSON.parse(await readFile(join(pluginDir, 'agent-pond', 'manifest.json'), 'utf8')) as {
       name: string
     }
-    assert.equal(packedManifest.name, 'BIU 小岛')
+    assert.equal(packedManifest.name, 'BIU 环球钓场')
     const packedWeb = await readFile(join(pluginDir, 'agent-pond', 'web.js'), 'utf8')
     assert.ok(packedWeb.length > 50_000, `expected bundled 3D web.js bundle, got ${packedWeb.length} bytes`)
 
