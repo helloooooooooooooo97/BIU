@@ -1,5 +1,5 @@
 /** 自建 / 编辑池塘弹窗：置顶目标项目与聚焦主题锚点、水域主题色、双水源、浮标上限与钓手设置。 */
-import { useState } from 'react'
+import { useId, useRef, useState } from 'react'
 import {
   createPondFromTemplate,
   POND_TEMPLATES,
@@ -11,6 +11,7 @@ import {
   type PondTemplateKey,
   type SourceKind,
 } from '../../shared/types.ts'
+import { useModalA11y } from '../hooks/use-modal-a11y.ts'
 
 const WATER_THEMES = [
   { label: '青黛', color: '#38bdf8' },
@@ -43,6 +44,9 @@ export function PondModal({
 }: PondModalProps) {
   const isEdit = Boolean(initialPond)
   const [cloneSourceId, setCloneSourceId] = useState('')
+  const titleId = useId()
+  const dialogRef = useRef<HTMLFormElement | null>(null)
+  useModalA11y({ open: true, onClose, containerRef: dialogRef })
   const [templateKey, setTemplateKey] = useState<PondTemplateKey>(initialPond?.templateKey ?? 'requirement')
   const [name, setName] = useState(initialPond?.name ?? '')
   const [accentColor, setAccentColor] = useState(initialPond?.accentColor ?? POND_TEMPLATES.requirement.accentColor)
@@ -187,16 +191,25 @@ export function PondModal({
 
   return (
     <div className="ap-modal-backdrop" onClick={onClose}>
-      <form className="ap-modal" onClick={(e) => e.stopPropagation()} onSubmit={(e) => void handleSubmit(e)}>
+      <form
+        ref={dialogRef}
+        className="ap-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        onClick={(e) => e.stopPropagation()}
+        onSubmit={(e) => void handleSubmit(e)}
+      >
         <div className="ap-modal-head">
-          <h3>
+          <h3 id={titleId}>
             {isEdit
               ? `岛屿池塘设置 · ${initialPond?.name}`
               : presetMapPos
                 ? `🏝️ 在沙洲 (${presetMapPos.gx}, ${presetMapPos.gz}) 开凿新池塘`
                 : '🏝️ 在大地图开凿新池塘'}
           </h3>
-          <button type="button" className="ap-icon-btn" onClick={onClose}>
+          <button type="button" className="ap-icon-btn" onClick={onClose} aria-label="关闭">
             ✕
           </button>
         </div>

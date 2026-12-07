@@ -66,6 +66,10 @@
   animation: brand-corner-tap-dance 0.7s ease-in-out 2;
 }
 
+.brand-corner-mascot-btn.is-dancing.is-dancing-alt {
+  animation-name: brand-corner-tap-dance-alt;
+}
+
 .brand-corner-mascot-btn.is-active,
 .brand-corner-mascot-btn:hover,
 .brand-corner-mascot-btn:focus,
@@ -76,6 +80,26 @@
 }
 
 @keyframes brand-corner-tap-dance {
+
+  0%,
+  100% {
+    transform: translateY(0) rotate(0deg);
+  }
+
+  25% {
+    transform: translateY(-4px) rotate(-8deg);
+  }
+
+  50% {
+    transform: translateY(-2px) rotate(8deg);
+  }
+
+  75% {
+    transform: translateY(-5px) rotate(-4deg);
+  }
+}
+
+@keyframes brand-corner-tap-dance-alt {
 
   0%,
   100% {
@@ -152,6 +176,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .brand-corner-mascot-btn.is-dancing {
+    animation: none;
+  }
+
   .session-mascot-mark.is-busy svg {
     animation: none;
     opacity: 0.85;

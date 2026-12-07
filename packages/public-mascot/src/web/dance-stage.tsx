@@ -1,10 +1,17 @@
-import { memo } from 'react'
+import { memo, useEffect, useState } from 'react'
 import './mascot-dance.css'
 import type { SessionListItem } from '@biu/web-session-view'
 import type { MascotDanceShape } from './mascot-dance.ts'
 import type { SessionMascotIdentity } from './grok-bot-types.ts'
 import { resolveSessionMascot } from './session-mascot.ts'
 import { SidebarMascot } from './sidebar-mascot.tsx'
+
+export const DANCER_POP_DURATION_MS = 520
+
+export function dancerAnimationDelay(index: number): string {
+  const popDelay = (index % 10) * 20
+  return `${popDelay}ms, ${popDelay + DANCER_POP_DURATION_MS}ms`
+}
 
 type Dancer = {
   id: string
@@ -61,22 +68,91 @@ function biuPixels(): { x: number; y: number }[] {
   return pts
 }
 
+const BIU_SCALE_X = 46 // 横向格距：≥ 单个 mascot 直径，相邻不重叠又能拉开字母宽度
+const BIU_SCALE_Y = 38 // 纵向格距：比横向略小，整体矮胖块面感
+const BIU_HALO_RING_CAPACITY = 32
+const BIU_HALO_PAD_X = 72
+const BIU_HALO_PAD_Y = 84
+const BIU_HALO_RING_STEP = 48
+const BIU_VIEWPORT_MARGIN = 28
+
+function biuLayoutMetrics(pts: { x: number; y: number }[], n: number) {
+  const maxY = Math.max(...pts.map((p) => p.y), 0)
+  const minY = Math.min(...pts.map((p) => p.y), 0)
+  const maxX = Math.max(...pts.map((p) => p.x), 0)
+  const minX = Math.min(...pts.map((p) => p.x), 0)
+  const centerX = (minX + maxX) / 2
+  const centerY = (minY + maxY) / 2
+  const halfW = ((maxX - minX) / 2) * BIU_SCALE_X
+  const halfH = ((maxY - minY) / 2) * BIU_SCALE_Y
+  const extraCount = Math.max(0, Math.floor(n) - pts.length)
+  const maxRing = extraCount > 0 ? Math.floor((extraCount - 1) / BIU_HALO_RING_CAPACITY) : -1
+  const unscaledHalfSpan =
+    maxRing >= 0 ? halfW + BIU_HALO_PAD_X + maxRing * BIU_HALO_RING_STEP : halfW
+  return { centerX, centerY, halfW, halfH, extraCount, unscaledHalfSpan }
+}
+
+function computeBiuFitScale(unscaledHalfSpan: number, viewportWidth?: number): number {
+  if (
+    typeof viewportWidth !== 'number' ||
+    !Number.isFinite(viewportWidth) ||
+    viewportWidth <= 0 ||
+    unscaledHalfSpan <= 0
+  ) {
+    return 1
+  }
+  const availableHalf = Math.max(40, viewportWidth / 2 - BIU_VIEWPORT_MARGIN)
+  return Math.min(1, availableHalf / unscaledHalfSpan)
+}
+
+function rawSquareSlot(i: number, n: number): { x: number; y: number } {
+  // 沿正方形周长均分分布，若点极少则稳定落在顶点
+  const half = 150
+  const seg = i % 4 // 哪条边（上、右、下、左）
+  const along = ((Math.floor(i / 4) + 1) / Math.max(1, Math.ceil(n / 4))) * 2 - 1 // -1..1
+  if (seg === 0) return { x: along * half, y: -half }
+  if (seg === 1) return { x: half, y: along * half }
+  if (seg === 2) return { x: -along * half, y: half }
+  return { x: -half, y: -along * half }
+}
+
 /** 计算某 shape 队形下第 i 个 dancer（共 n 个）的 (x, y) 偏移（px，中心为锚点）。 */
-export function danceSlot(shape: MascotDanceShape, i: number, n: number): { x: number; y: number } {
+export function danceSlot(
+  shape: MascotDanceShape,
+  i: number,
+  n: number,
+  viewportWidth?: number,
+): { x: number; y: number } {
   if (shape === 'biu') {
     const pts = biuPixels()
-    const maxY = Math.max(...pts.map((p) => p.y), 0)
-    const minY = Math.min(...pts.map((p) => p.y), 0)
-    const maxX = Math.max(...pts.map((p) => p.x), 0)
-    const minX = Math.min(...pts.map((p) => p.x), 0)
-    const scaleX = 46 // 横向格距：≥ 单个 mascot 直径，相邻不重叠又能拉开字母宽度
-    const scaleY = 38 // 纵向格距：比横向略小，整体矮胖块面感
-    // 依次落位：第 i 个 mascot 排在点阵第 i 个像素（mascot 多余则取模环绕填满）
-    // 用实际像素范围的中心做锚点，B比U胖导致的"重心偏左"也能整体居中
-    const p = pts[i % pts.length]
+    const totalCount = Math.max(Math.floor(n), i + 1)
+    const { centerX, centerY, halfW, halfH, extraCount, unscaledHalfSpan } = biuLayoutMetrics(
+      pts,
+      totalCount,
+    )
+    const fitScale = computeBiuFitScale(unscaledHalfSpan, viewportWidth)
+    // 前 32 个 mascot 依次落位构成「biu」字形，用实际像素范围中心做锚点
+    if (i < pts.length) {
+      const p = pts[i]
+      return {
+        x: (p.x - centerX) * BIU_SCALE_X * fitScale,
+        y: (p.y - centerY) * BIU_SCALE_Y * fitScale,
+      }
+    }
+    // 超出 32 个的 dancer 均匀分布在外圈椭圆光环上，避免坐标重叠
+    const extraIdx = i - pts.length
+    const ring = Math.floor(extraIdx / BIU_HALO_RING_CAPACITY)
+    const posInRing = extraIdx % BIU_HALO_RING_CAPACITY
+    const ringCount = Math.max(
+      1,
+      Math.min(BIU_HALO_RING_CAPACITY, extraCount - ring * BIU_HALO_RING_CAPACITY),
+    )
+    const theta = -Math.PI / 2 + (posInRing / ringCount) * Math.PI * 2 + ring * 0.25
+    const rx = (halfW + BIU_HALO_PAD_X + ring * BIU_HALO_RING_STEP) * fitScale
+    const ry = (halfH + BIU_HALO_PAD_Y + ring * BIU_HALO_RING_STEP) * fitScale
     return {
-      x: (p.x - (minX + maxX) / 2) * scaleX,
-      y: (p.y - (minY + maxY) / 2) * scaleY,
+      x: Math.cos(theta) * rx,
+      y: Math.sin(theta) * ry,
     }
   }
   if (shape === 'heart') {
@@ -112,14 +188,23 @@ export function danceSlot(shape: MascotDanceShape, i: number, n: number): { x: n
     return { x: Math.cos(t) * r, y: Math.sin(t) * r }
   }
   if (shape === 'square') {
-    // 沿正方形周长均分分布，若点极少则稳定落在顶点
-    const half = 150
-    const seg = i % 4 // 哪条边（上、右、下、左）
-    const along = ((Math.floor(i / 4) + 1) / Math.max(1, Math.ceil(n / 4))) * 2 - 1 // -1..1
-    if (seg === 0) return { x: along * half, y: -half }
-    if (seg === 1) return { x: half, y: along * half }
-    if (seg === 2) return { x: -along * half, y: half }
-    return { x: -half, y: -along * half }
+    const count = Math.max(1, Math.floor(n))
+    let sumX = 0
+    let sumY = 0
+    for (let k = 0; k < count; k++) {
+      const pt = rawSquareSlot(k, count)
+      sumX += pt.x
+      sumY += pt.y
+    }
+    const avgX = sumX / count
+    const avgY = sumY / count
+    const pt = rawSquareSlot(i, count)
+    const x = pt.x - avgX
+    const y = pt.y - avgY
+    return {
+      x: Math.abs(x) < 1e-9 ? 0 : x,
+      y: Math.abs(y) < 1e-9 ? 0 : y,
+    }
   }
   // row：默认一排，多行换行
   const perRow = 8
@@ -146,12 +231,29 @@ export const DanceStage = memo(function DanceStage({
   size?: number
   shape?: MascotDanceShape
 }) {
+  const [viewportWidth, setViewportWidth] = useState<number | undefined>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : undefined,
+  )
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const onResize = () => setViewportWidth(window.innerWidth)
+    onResize()
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
+
   if (!on || sessions.length === 0) return null
 
   const dancers: Dancer[] = []
   for (const item of sessions) {
     dancers.push({ id: item.id, identity: resolveSessionMascot(item.id, item.mascot) })
   }
+
+  const biuScale =
+    shape === 'biu'
+      ? computeBiuFitScale(biuLayoutMetrics(biuPixels(), dancers.length).unscaledHalfSpan, viewportWidth)
+      : 1
 
   return (
     <div
@@ -160,9 +262,10 @@ export const DanceStage = memo(function DanceStage({
       aria-hidden
     >
       {dancers.map((d, i) => {
-        const { x, y } = danceSlot(shape, i, dancers.length)
-        // 拼字母（biu）时仍追求可读的字形，但放大到更清晰可见的尺寸
-        const dancerSize = shape === 'biu' ? Math.min(size, 46) : size
+        const { x, y } = danceSlot(shape, i, dancers.length, viewportWidth)
+        // 拼字母（biu）时仍追求可读的字形，窄视口下随整体缩放避免溢出
+        const dancerSize =
+          shape === 'biu' ? Math.max(20, Math.round(Math.min(size, 46) * biuScale)) : size
         return (
           <span
             key={d.id}
@@ -171,7 +274,7 @@ export const DanceStage = memo(function DanceStage({
               {
                 '--dancer-x': `${x}px`,
                 '--dancer-y': `${y}px`,
-                animationDelay: `${(i % 10) * 20}ms, ${420 + (i % 10) * 20}ms`,
+                animationDelay: dancerAnimationDelay(i),
               } as React.CSSProperties
             }
           >

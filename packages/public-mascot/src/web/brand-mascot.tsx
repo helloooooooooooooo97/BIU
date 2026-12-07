@@ -115,7 +115,7 @@ export function BrandAgentMenu({
   )
 }
 
-export const CORNER_TAP_DANCE_MS = 3200
+export const CORNER_TAP_DANCE_MS = 1400
 
 export function BrandCornerMascot({
   agents = [],
@@ -198,6 +198,8 @@ export function BrandCornerMascot({
 
   if (!face && !(identity && current)) return null
 
+  const danceAlt = tapDance && playNonce % 2 === 0
+
   return (
     <div className="brand-corner-cluster" data-testid="brand-corner-mascot" data-session-id={current?.id ?? activeId ?? ''}>
       <div className="brand-corner-leading">
@@ -206,12 +208,13 @@ export function BrandCornerMascot({
       <div className="brand-corner-mascot">
         <button
           type="button"
-          className={`brand-corner-mascot-btn${expanded ? ' is-active' : ''}${tapDance ? ' is-dancing' : ''}`}
+          className={`brand-corner-mascot-btn${expanded ? ' is-active' : ''}${tapDance ? ' is-dancing' : ''}${danceAlt ? ' is-dancing-alt' : ''}`}
           title={tip}
           aria-label={tip}
           aria-haspopup={face || tapToDance ? undefined : onToggle ? 'dialog' : menu ? 'dialog' : 'menu'}
           aria-expanded={face || tapToDance ? undefined : expanded}
           data-dock-tip={tip}
+          data-dance-nonce={tapDance ? playNonce : undefined}
           data-testid="brand-corner-mascot-toggle"
           onPointerDown={(event) => {
             if (face || tapToDance) return

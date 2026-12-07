@@ -61,3 +61,40 @@ test('cap-mascot-easter-egg uses http.broadcast when http is mounted', async () 
   })
   assert.equal(realtime.published.length, 0)
 })
+
+test('mascot_dance clamps durationMs to [1500, 60000] and defaults invalid inputs to 8000', async () => {
+  assert.equal(mascot.MASCOT_DANCE_MIN_MS, 1500)
+  assert.equal(mascot.MASCOT_DANCE_MAX_MS, 60_000)
+  assert.equal(mascot.MASCOT_DANCE_DEFAULT_MS, 8000)
+  assert.equal(mascot.clampMascotDanceDurationMs(undefined), 8000)
+  assert.equal(mascot.clampMascotDanceDurationMs(Number.NaN), 8000)
+  assert.equal(mascot.clampMascotDanceDurationMs(Number.POSITIVE_INFINITY), 8000)
+
+  const ctx = new Context()
+  const http = new FakeHttp(ctx)
+  await ctx.plugin(tools)
+  await ctx.plugin(mascot)
+
+  const cases: Array<{ input: Record<string, unknown>; expectedMs: number }> = [
+    { input: {}, expectedMs: 8000 },
+    { input: { durationMs: -500 }, expectedMs: 1500 },
+    { input: { durationMs: 0 }, expectedMs: 1500 },
+    { input: { durationMs: 500 }, expectedMs: 1500 },
+    { input: { durationMs: 1499 }, expectedMs: 1500 },
+    { input: { durationMs: 1500 }, expectedMs: 1500 },
+    { input: { durationMs: 2500 }, expectedMs: 2500 },
+    { input: { durationMs: 60_000 }, expectedMs: 60_000 },
+    { input: { durationMs: 60_001 }, expectedMs: 60_000 },
+    { input: { durationMs: 120_000 }, expectedMs: 60_000 },
+  ]
+
+  for (const { input, expectedMs } of cases) {
+    http.broadcasts.length = 0
+    const res = await ctx.tools.invoke('mascot_dance', input)
+    assert.match(String(res), new RegExp(`${expectedMs}ms`))
+    assert.deepEqual(http.broadcasts[0], {
+      type: 'mascot',
+      payload: { action: 'dance', durationMs: expectedMs, shape: 'circle' },
+    })
+  }
+})

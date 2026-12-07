@@ -1,7 +1,16 @@
 import { createExternalStore } from '@biu/web-client/external-store'
 
 /** 全局彩蛋：所有 session 的 mascot 一起跳舞。 */
-const MASCOT_DANCE_DEFAULT_MS = 8000
+export const MASCOT_DANCE_MIN_MS = 1500
+export const MASCOT_DANCE_MAX_MS = 60_000
+export const MASCOT_DANCE_DEFAULT_MS = 8000
+
+export function clampMascotDanceDurationMs(durationMs: unknown): number {
+  if (typeof durationMs !== 'number' || !Number.isFinite(durationMs)) {
+    return MASCOT_DANCE_DEFAULT_MS
+  }
+  return Math.min(MASCOT_DANCE_MAX_MS, Math.max(MASCOT_DANCE_MIN_MS, Math.round(durationMs)))
+}
 
 export type MascotDanceShape = 'heart' | 'circle' | 'square' | 'row' | 'biu'
 
@@ -22,12 +31,13 @@ export function startMascotDance(
   shape: MascotDanceShape = 'circle',
 ) {
   if (!shape || !['heart', 'circle', 'square', 'row', 'biu'].includes(shape)) shape = 'circle'
-  const until = Date.now() + Math.max(1500, durationMs)
+  const now = Date.now()
+  const until = now + clampMascotDanceDurationMs(durationMs)
   const prev = danceStore.getSnapshot()
   // 取较晚的结束点，让连续触发顺延结束
   const nextUntil = Math.max(prev.until, until)
   if (danceTimer) clearTimeout(danceTimer)
-  const left = nextUntil - Date.now()
+  const left = Math.max(0, nextUntil - now)
   danceStore.set({ until: nextUntil, shape })
   danceTimer = setTimeout(() => {
     danceTimer = null
