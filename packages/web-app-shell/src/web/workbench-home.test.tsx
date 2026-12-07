@@ -319,6 +319,12 @@ test('supports inline global search, keyboard navigation, Escape reset, and quic
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(picked).toEqual(['database:/pages'])
 
+    // Clicking outside dismisses floating results; refocusing input reopens them
+    fireEvent.pointerDown(view.getByTestId('workbench-home-greeting'))
+    expect(view.queryByTestId('workbench-home-results')).toBeNull()
+    fireEvent.focus(input)
+    expect(view.getByTestId('workbench-home-results')).toBeTruthy()
+
     // Click quick-create row from query
     fireEvent.click(view.getByTestId('workbench-home-create-from-query'))
     await waitFor(() => {

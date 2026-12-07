@@ -383,12 +383,12 @@
 
 .workbench-home-search-wrap {
   position: relative;
+  z-index: 30;
   display: flex;
   flex-direction: column;
   align-items: center;
   width: 100%;
   max-width: 660px;
-  gap: 8px;
 }
 
 .workbench-home-search {
@@ -499,15 +499,20 @@
   cursor: default;
 }
 
-/* Search Results Panel */
+/* Floating Search Results Overlay (never pushes content below) */
 .workbench-home-results {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  right: 0;
+  z-index: var(--biu-z-dropdown, 90);
   display: flex;
   flex-direction: column;
   width: 100%;
   border: var(--biu-stroke-width) solid var(--biu-color-border-strong);
   border-radius: 14px;
   background: var(--biu-color-bg-elevated);
-  box-shadow: var(--biu-shadow-md);
+  box-shadow: var(--biu-shadow-lg, var(--biu-shadow-md));
   overflow: hidden;
 }
 
