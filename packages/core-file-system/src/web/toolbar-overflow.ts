@@ -32,7 +32,11 @@ export function fitToolbarTools(toolbar: HTMLElement) {
   const paddingLeft = parseFloat(toolbarStyle.paddingLeft) || 0
   const paddingRight = parseFloat(toolbarStyle.paddingRight) || 0
   const toolbarGap = parseFloat(toolbarStyle.columnGap) || 0
-  const contentWidth = toolbar.clientWidth - paddingLeft - paddingRight
+  const toolbarRect = toolbar.getBoundingClientRect()
+  const leftRect = left.getBoundingClientRect()
+  // Sticky toolbars keep a constant full-width layout box and inset left/right via GPU translate3d.
+  const visualShift = Math.max(0, leftRect.left - toolbarRect.left - paddingLeft)
+  const contentWidth = Math.max(0, toolbar.clientWidth - paddingLeft - paddingRight - visualShift * 2)
 
   for (const child of children) {
     const width = child.getBoundingClientRect().width
@@ -48,13 +52,15 @@ export function fitToolbarTools(toolbar: HTMLElement) {
   for (let i = 0; i < fixedWidths.length; i += 1) reserved += fixedWidths[i]!
 
   const nextMaxWidth = `${Math.max(0, contentWidth - reserved - toolbarGap)}px`
+  let leftRight = leftRect.right
   if (left.style.maxWidth !== nextMaxWidth) {
     left.style.maxWidth = nextMaxWidth
+    leftRight = left.getBoundingClientRect().right
   }
 
   const available = Math.max(
     0,
-    toolbar.getBoundingClientRect().right - paddingRight - left.getBoundingClientRect().right - toolbarGap,
+    toolbarRect.right - paddingRight - visualShift - leftRight - toolbarGap,
   )
 
   let used = reserved
@@ -112,8 +118,13 @@ export function useToolbarOverflow(ref: RefObject<HTMLDivElement | null>) {
     }
     const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(schedule)
     resize?.observe(node)
-    const left = node.querySelector(':scope > .tasks-toolbar-left')
+    const left = node.querySelector<HTMLElement>(':scope > .tasks-toolbar-left')
     if (left) resize?.observe(left)
+    const onTransformEnd = (event: TransitionEvent) => {
+      if (event.target === left && event.propertyName === 'transform') schedule()
+    }
+    left?.addEventListener('transitionend', onTransformEnd)
+    left?.addEventListener('transitioncancel', onTransformEnd)
     const mutation = new MutationObserver(schedule)
     mutation.observe(node, { childList: true, subtree: true, characterData: true })
     const stopPaneActive = observePaneActive(node, schedule)
@@ -126,6 +137,8 @@ export function useToolbarOverflow(ref: RefObject<HTMLDivElement | null>) {
     cleanup.current = () => {
       if (raf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf)
       raf = 0
+      left?.removeEventListener('transitionend', onTransformEnd)
+      left?.removeEventListener('transitioncancel', onTransformEnd)
       resize?.disconnect()
       mutation.disconnect()
       stopPaneActive()

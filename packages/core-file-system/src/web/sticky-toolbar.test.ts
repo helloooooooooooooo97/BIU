@@ -84,6 +84,12 @@ describe('sticky toolbar reading progress bar', () => {
     expect(css).toContain('transform:scaleX(var(--page-read,0))')
     expect(css).not.toContain('calc(var(--page-read,0)*100%)')
 
+    // Sticky toolbar widening stays zero-reflow via GPU translate3d on left/right slots instead of max-width/padding transitions
+    expect(css).not.toContain('transition:max-width')
+    expect(css).toContain('transform:translate3d(var(--fsdb-toolbar-shift),0,0)')
+    expect(css).toContain('transform:translate3d(calc(-1 * var(--fsdb-toolbar-shift)),0,0)')
+    expect(css).toContain('transform:translate3d(0,0,0)')
+
     // Native CSS Scroll-Driven Animation binds to .fsdb-right-body
     expect(css).toContain('@supports (animation-timeline:scroll())')
     expect(css).toContain('scroll-timeline-name:--fsdb-page-read')
