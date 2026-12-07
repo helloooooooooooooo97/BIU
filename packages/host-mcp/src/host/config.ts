@@ -1,7 +1,8 @@
 import { randomBytes } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { dataHome, dataPath } from '@biu/host-plugin-loader/data-dir'
+import { dataHome } from '@biu/host-runtime/data-paths'
+import { dataPath } from '@biu/host-storage/data-dir'
 
 export function writeFileAtomicSync(path: string, content: string) {
   mkdirSync(dirname(path), { recursive: true })

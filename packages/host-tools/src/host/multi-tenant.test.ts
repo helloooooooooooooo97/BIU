@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { Context } from 'cordis'
-import { runWithAccount } from '@biu/host-plugin-loader/data-dir'
+import { runWithAccount } from '@biu/host-runtime/data-paths'
 import * as tools from './index.ts'
 
 test('ToolsService isolates agent mode and pinnedExtras per account', async () => {

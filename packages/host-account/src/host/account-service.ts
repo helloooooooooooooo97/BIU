@@ -1,14 +1,15 @@
 import { Service, type Context } from 'cordis'
-import { biuSqlitePath, openAndMigrateBiu } from '@biu/host-plugin-loader/data-dir'
-import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
+import { biuSqlitePath } from '@biu/host-storage/data-dir'
+import { openAndMigrateBiu } from '@biu/host-storage/migrate'
+import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import {
   getCloudBridgePort,
   getObservabilityPort,
   type AccountServicePort,
   type CloudConnectionPort,
   type ObservabilityPort,
-} from '@biu/host-plugin-loader/ports'
-import { emitTenantRevoked } from '@biu/host-plugin-loader/tenant-state'
+} from '@biu/host-runtime/ports'
+import { emitTenantRevoked } from '@biu/host-runtime/tenant-state'
 import { CollabError, CollabStore } from './store.ts'
 import type { AuthorizationService } from './authorization.ts'
 import { workspaceMembersCollection } from './workspace-members-collection.ts'

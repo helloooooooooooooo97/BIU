@@ -1,4 +1,4 @@
-import type { SqlDriverPort } from './ports.ts'
+import type { SqlDriverPort } from '@biu/host-runtime/ports'
 
 /**
  * Idempotent PostgreSQL DDL mirroring BIU's core relational schema.

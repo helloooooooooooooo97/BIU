@@ -1,6 +1,6 @@
 import { Session } from 'node:inspector/promises'
 import v8 from 'node:v8'
-import type { DiagnosticsSnapshot } from '@biu/host-plugin-loader/ports'
+import type { DiagnosticsSnapshot } from '@biu/host-runtime/ports'
 
 const MIN_PROFILE_SEC = 3
 const MAX_PROFILE_SEC = 30

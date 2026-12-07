@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events'
 import { afterEach, test, vi } from 'vitest'
 import { Context } from 'cordis'
 import { ReplyError, type Redis } from 'ioredis'
-import { getAgentDispatchPort } from '@biu/host-plugin-loader/ports'
+import { getAgentDispatchPort } from '@biu/host-runtime/ports'
 import * as redisDispatchPlugin from './redis-agent-dispatch.ts'
 
 class MockRedisBroker {

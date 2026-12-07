@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { openAndMigrateBiu, runWithAccount, runWithActorContext, runWithRequestWorkspace } from '@biu/host-plugin-loader/data-dir'
+import { openAndMigrateBiu } from '@biu/host-storage/migrate'
+import { runWithAccount, runWithActorContext, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { CollabStore } from './store.ts'
 
 const dirs: string[] = []

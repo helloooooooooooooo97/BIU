@@ -1,7 +1,7 @@
 import type { Context } from 'cordis'
-import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-plugin-loader/data-dir'
-import { getAccountPort, getChatPort, getLlmPort, getSessionsPort } from '@biu/host-plugin-loader/ports'
-import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
+import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
+import { getAccountPort, getChatPort, getLlmPort, getSessionsPort } from '@biu/host-runtime/ports'
+import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 
 export const INLINE_EDIT_SYSTEM_PROMPT = [
   '你是文档原地编辑助手。用户会提供一段文档选区（或光标上下文）以及一条修改指令。',

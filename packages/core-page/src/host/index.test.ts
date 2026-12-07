@@ -19,7 +19,8 @@ function dumpMarkdown(matter: Record<string, unknown>, body: string): string {
   const yaml = stringifyYaml(matter, { lineWidth: 0 }).trimEnd()
   return `---\n${yaml}\n---\n${body}`
 }
-import { hashedAssetName, hashedAssetRel, writeEditorContent } from '@biu/host-plugin-loader/data-dir'
+import { hashedAssetName, hashedAssetRel } from '@biu/host-storage/cas'
+import { writeEditorContent } from '@biu/host-storage/editor-content'
 import { assetNamesFromBlock, collectAssetNames } from '@biu/type-file-system'
 import { ASSET_GC_GRACE_MS, PAGE_DB, PAGE_ROOT, PageAssetConflictError, PagesStore } from './store.ts'
 import { PageBlocksIndex } from './page-blocks-index.ts'
@@ -682,7 +683,7 @@ test('PagesStore routes asset reads/writes through BlobStorePort and enforces ET
 
   const objects = new Map<string, Buffer>()
   const ops: string[] = []
-  const memoryBlob: import('@biu/host-plugin-loader/ports').BlobStorePort = {
+  const memoryBlob: import('@biu/host-runtime/ports').BlobStorePort = {
     driver: 'mock-s3',
     async put(key, data) {
       ops.push(`put:${key}`)

@@ -9,7 +9,7 @@ import { brotliDecompressSync } from 'node:zlib'
 import { describe, it } from 'vitest'
 import { Context } from 'cordis'
 import { WebSocket } from 'ws'
-import { runWithPlugin } from '@biu/host-plugin-loader/data-dir'
+import { runWithPlugin } from '@biu/host-runtime/data-paths'
 import { MemoryRealtimeDriver } from '@biu/host-drivers-local/realtime'
 import * as http from './index.ts'
 import {

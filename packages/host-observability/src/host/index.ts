@@ -2,16 +2,15 @@ import v8 from 'node:v8'
 import { Service, type Context } from 'cordis'
 import type { Counter, Histogram } from 'prom-client'
 import { BoundedMap } from '@biu/biu-ui/cache'
-import { currentRequestWorkspaceId } from '@biu/host-plugin-loader/data-dir'
-import {
-  getSqliteObserver,
-  setSqliteObserver,
-  type CacheStatSnapshot,
-  type DiagnosticsSnapshot,
-  type ObservabilityPort,
-  type RequestTraceContext,
-  type SqlMetricEvent,
-} from '@biu/host-plugin-loader/ports'
+import { currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
+import { getSqliteObserver, setSqliteObserver } from '@biu/host-storage/sqlite'
+import type {
+  CacheStatSnapshot,
+  DiagnosticsSnapshot,
+  ObservabilityPort,
+  RequestTraceContext,
+  SqlMetricEvent,
+} from '@biu/host-runtime/ports'
 import {
   MetricsRegistry,
   RingBuffer,

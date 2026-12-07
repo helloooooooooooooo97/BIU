@@ -1,4 +1,4 @@
-import type { ActorRoomContext } from '@biu/host-plugin-loader/data-dir'
+import type { ActorRoomContext } from '@biu/host-runtime/data-paths'
 
 export type { ActorRoomContext }
 

@@ -8,7 +8,7 @@ import type {
   SqlRow,
   SqlRunResult,
   SqlTx,
-} from './ports.ts'
+} from '@biu/host-runtime/ports'
 
 interface SqlToken {
   kind: 'code' | 'opaque'

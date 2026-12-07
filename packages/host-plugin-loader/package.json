@@ -6,20 +6,10 @@
   "type": "module",
   "description": "读 cordis.plugins.json、解析 workspace 包、Vite virtual 模块",
   "exports": {
-    ".": "./src/host/index.ts",
-    "./activation": "./src/host/activation.ts",
-    "./cloud-folders": "./src/host/cloud-folders.ts",
-    "./data-dir": "./src/host/data-dir.ts",
-    "./env": "./src/host/env.ts",
-    "./pack-editor-assets": "./src/host/pack-editor-assets.ts",
-    "./ports": "./src/host/ports.ts",
-    "./runtime": "./src/host/runtime.ts",
-    "./sql-driver": "./src/host/sql-driver.ts",
-    "./tenant-state": "./src/host/tenant-state.ts"
+    ".": "./src/host/index.ts"
   },
   "dependencies": {
-    "@biu/type-file-system": "0.1.0",
-    "pg": "^8.23.1"
+    "@biu/host-runtime": "0.1.0"
   },
   "peerDependencies": {
     "vite": "^7.1.2"

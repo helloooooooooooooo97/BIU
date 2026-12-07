@@ -3,14 +3,10 @@ import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { LRUCache } from 'lru-cache'
-import {
-  biuSqlitePath,
-  currentRequestWorkspaceId,
-  ensureChannelsSchema,
-  maxOpenWorkspaceShards,
-  openWorkspaceBiuForBase,
-  scopedBiuSqlitePath,
-} from '@biu/host-plugin-loader/data-dir'
+import { biuSqlitePath, scopedBiuSqlitePath } from '@biu/host-storage/data-dir'
+import { currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
+import { ensureChannelsSchema } from '@biu/host-storage/sqlite'
+import { maxOpenWorkspaceShards, openWorkspaceBiuForBase } from '@biu/host-storage/shards'
 
 const PROD_INODE_RECHECK_MS = 60_000
 let savepointSeq = 0

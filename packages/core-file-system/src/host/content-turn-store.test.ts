@@ -167,7 +167,7 @@ test('ContentTurnStore SQLite backing auto-imports legacy content-turns.json onc
 })
 
 test('ContentTurnStore SQLite mode has no 40-session ceiling, enforces per-session 32-turn cap, and supports bounded retention', async () => {
-  const { openAndMigrateBiu } = await import('@biu/host-plugin-loader/data-dir')
+  const { openAndMigrateBiu } = await import('@biu/host-storage/migrate')
   const { MAX_CONTENT_TURNS_PER_SESSION } = await import('./content-turn-store.ts')
   const db = openAndMigrateBiu(':memory:', { foreignKeys: false })
   const store = new ContentTurnStore().open(db)

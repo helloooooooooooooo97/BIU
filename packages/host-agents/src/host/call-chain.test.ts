@@ -7,7 +7,7 @@ import * as tools from '@biu/host-tools'
 import * as systemPrompt from '@biu/host-agents/system-prompt'
 import * as llm from '@biu/host-llm'
 import * as agentLoop from '@biu/host-agent-loop'
-import { currentAgentCallChain, runWithAgentCallChain } from '@biu/host-plugin-loader/data-dir'
+import { currentAgentCallChain, runWithAgentCallChain } from '@biu/host-runtime/data-paths'
 import * as agents from './index.ts'
 
 test('LiveAgent propagates AgentCallChain across async send({ wait: false })', async () => {

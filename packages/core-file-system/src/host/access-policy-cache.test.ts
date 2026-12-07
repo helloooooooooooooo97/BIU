@@ -2,11 +2,11 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
 import {
   currentRequestWorkspaceId,
-  openAndMigrateBiu,
   runWithAccount,
   runWithActorContext,
   runWithRequestWorkspace,
-} from '@biu/host-plugin-loader/data-dir'
+} from '@biu/host-runtime/data-paths'
+import { openAndMigrateBiu } from '@biu/host-storage/migrate'
 import { Context } from 'cordis'
 import { CollabStore } from '@biu/host-account/store'
 import {

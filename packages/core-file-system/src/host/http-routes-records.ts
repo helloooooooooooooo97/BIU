@@ -1,13 +1,10 @@
-import {
-  EditorContentConflictError,
-  currentAccountId,
-  currentRequestWorkspaceId,
-} from '@biu/host-plugin-loader/data-dir'
+import { EditorContentConflictError } from '@biu/host-storage/editor-content'
+import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import { getAccountService } from '@biu/host-account'
 import { parseContractBody, sendValidationError } from '@biu/host-http/contract-route'
 import { FSDB_CONTRACTS } from '@biu/types/api-contracts'
-import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
-import { getToolsPort } from '@biu/host-plugin-loader/ports'
+import { getRuntimePolicy } from '@biu/host-runtime/runtime'
+import { getToolsPort } from '@biu/host-runtime/ports'
 import { asPublicProfileAsync, writeWorkspaceProfileAsync } from './workspace-profile.ts'
 import {
   PAGES_COLLECTION_PATH,

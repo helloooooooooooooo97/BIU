@@ -2,9 +2,10 @@ import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { monitorEventLoopDelay, type IntervalHistogram } from 'node:perf_hooks'
 import { collectDefaultMetrics, type Registry } from 'prom-client'
-import { DATA_DIR_NAME, dataHome } from '@biu/host-plugin-loader/data-dir'
-import { sharedSqlitePoolStats, type DiagnosticsSnapshot } from '@biu/host-plugin-loader/ports'
-import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
+import { DATA_DIR_NAME, dataHome } from '@biu/host-runtime/data-paths'
+import { sharedSqlitePoolStats } from '@biu/host-storage/sqlite'
+import type { DiagnosticsSnapshot } from '@biu/host-runtime/ports'
+import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { RingBuffer, round2 } from './metrics-registry.ts'
 
 const TIMESERIES_INTERVAL_MS = 5_000

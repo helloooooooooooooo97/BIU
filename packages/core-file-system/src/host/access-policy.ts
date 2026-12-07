@@ -1,6 +1,6 @@
 import { BoundedMap } from '@biu/biu-ui/cache'
-import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-plugin-loader/data-dir'
-import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
+import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
+import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { type Action as PermissionAction, type AuthorizationService } from '@biu/host-account/authorization'
 import { isRegisteredBuiltinPlugin } from '@biu/host-account/store'
 import type { CollectionSpec, DbRecord } from '@biu/type-file-system'

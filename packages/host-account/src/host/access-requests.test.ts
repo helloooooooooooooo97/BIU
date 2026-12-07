@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'vitest'
-import { openAndMigrateBiu, runWithAccount } from '@biu/host-plugin-loader/data-dir'
+import { openAndMigrateBiu } from '@biu/host-storage/migrate'
+import { runWithAccount } from '@biu/host-runtime/data-paths'
 import { CollabStore } from './store.ts'
 
 function setupStore() {

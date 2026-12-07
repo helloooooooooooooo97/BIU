@@ -1,5 +1,5 @@
 import type { Context } from 'cordis'
-import { getObservabilityPort, type ObservabilityPort } from '@biu/host-plugin-loader/ports'
+import { getObservabilityPort, type ObservabilityPort } from '@biu/host-runtime/ports'
 import { duckDuckGoSearchProvider } from './ddg.ts'
 import { getWebHttpGaugeStats, onWebTimeout } from './http.ts'
 import { httpFetchProvider } from './http-fetch.ts'

@@ -10,12 +10,8 @@ import {
   WEB_ENTRIES,
   type PluginCreateInput,
 } from './plugin-create.ts'
-import {
-  currentAccountId,
-  currentRequestWorkspaceId,
-  readEditorContent,
-  writeEditorContent,
-} from '@biu/host-plugin-loader/data-dir'
+import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
+import { readEditorContent, writeEditorContent } from '@biu/host-storage/editor-content'
 import {
   isDirectory,
   isNotFound,

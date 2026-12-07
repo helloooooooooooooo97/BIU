@@ -8,18 +8,18 @@ import {
   resolveViewerActivation,
   type EffectiveAgentActivation,
   type EffectiveViewerActivation,
-} from '@biu/host-plugin-loader/activation'
+} from '@biu/host-storage/activation'
 import {
   currentAccountId,
   currentRequestWorkspaceId,
   currentSessionId,
   currentTenantScope,
   dataHome,
-  dataPath,
-} from '@biu/host-plugin-loader/data-dir'
-import { getAccountPort, getObservabilityPort, type ObservabilityPort } from '@biu/host-plugin-loader/ports'
-import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
-import { TenantStateMap } from '@biu/host-plugin-loader/tenant-state'
+} from '@biu/host-runtime/data-paths'
+import { dataPath } from '@biu/host-storage/data-dir'
+import { getAccountPort, getObservabilityPort, type ObservabilityPort } from '@biu/host-runtime/ports'
+import { getRuntimePolicy } from '@biu/host-runtime/runtime'
+import { TenantStateMap } from '@biu/host-runtime/tenant-state'
 import { mcpCollection } from './collection.ts'
 import { McpConnection, type McpToolInfo } from './client.ts'
 import { applyHostServer } from './serve.ts'

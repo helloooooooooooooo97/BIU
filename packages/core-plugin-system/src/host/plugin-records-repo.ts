@@ -1,7 +1,7 @@
 import { readdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { emptyActivationBundle, resolveViewerActivation } from '@biu/host-plugin-loader/activation'
-import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-plugin-loader/data-dir'
+import { emptyActivationBundle, resolveViewerActivation } from '@biu/host-storage/activation'
+import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import { findEntryAsync, HOST_ENTRIES, listingCreatedAt, WEB_ENTRIES } from './plugin-create.ts'
 import {
   fetchGitHubPluginRegistry,

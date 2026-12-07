@@ -1,8 +1,10 @@
 import { readFile, stat } from 'node:fs/promises'
 import { basename, isAbsolute, resolve } from 'node:path'
 import { LRUCache } from 'lru-cache'
-import { assetsRootPath, dataHome, dataPath, hashedAssetRel, isHashedAssetName } from '@biu/host-plugin-loader/data-dir'
-import type { BlobStorePort } from '@biu/host-plugin-loader/ports'
+import { assetsRootPath, dataPath } from '@biu/host-storage/data-dir'
+import { dataHome } from '@biu/host-runtime/data-paths'
+import { hashedAssetRel, isHashedAssetName } from '@biu/host-storage/cas'
+import type { BlobStorePort } from '@biu/host-runtime/ports'
 import { messageEventSeqs, stampMessageSeqs, type LlmContentPart, type LlmMessage } from '@biu/host-llm'
 import { artifactMime, isVisionImagePath, parseArtifactUrl, readArtifactFile, resolveArtifactFile } from './artifacts.ts'
 

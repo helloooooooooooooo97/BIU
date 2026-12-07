@@ -7,7 +7,7 @@ import { Context } from 'cordis'
 import { WebSocket } from 'ws'
 import * as realtimePlugin from '@biu/host-drivers-local/realtime'
 import * as blobPlugin from '@biu/host-drivers-local/blob'
-import { getRealtimePort } from '@biu/host-plugin-loader/ports'
+import { getRealtimePort } from '@biu/host-runtime/ports'
 import * as http from './index.ts'
 
 const dirs: string[] = []

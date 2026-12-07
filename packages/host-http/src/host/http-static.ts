@@ -3,8 +3,8 @@ import { readFile, stat } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { extname, join } from 'node:path'
 import { LRUCache } from 'lru-cache'
-import { hostShareProxyUi } from '@biu/host-plugin-loader/env'
-import { profilePath } from '@biu/host-plugin-loader/data-dir'
+import { hostShareProxyUi } from '@biu/host-runtime/env'
+import { profilePath } from '@biu/host-storage/data-dir'
 import {
   COMPRESS_MIN_BYTES,
   type HttpEncoding,

@@ -1,9 +1,20 @@
 import type { Context } from 'cordis'
-import { currentRequestWorkspaceId, isOnlineRuntime } from './data-dir.ts'
-import { resolveHostProfile, type ConcreteHostProfile, type HostProfile } from './plugin-loader.ts'
+import { currentRequestWorkspaceId, isOnlineRuntime } from './data-paths.ts'
 import { getAccountPort, type AccountServicePort } from './ports.ts'
 
-export type { HostProfile, ConcreteHostProfile }
+export type HostProfile = 'desktop' | 'cloud-api' | 'cloud-worker' | 'all'
+export type ConcreteHostProfile = Exclude<HostProfile, 'all'>
+
+const VALID_HOST_PROFILES = new Set<HostProfile>(['desktop', 'cloud-api', 'cloud-worker', 'all'])
+
+export function resolveHostProfile(env: Record<string, string | undefined> = process.env): HostProfile {
+  const raw = String(env.BIU_PROFILE ?? '').trim().toLowerCase() as HostProfile
+  if (VALID_HOST_PROFILES.has(raw)) return raw
+  if (env.BIU_ONLINE === '0') return 'desktop'
+  if (env.BIU_ONLINE === '1') return 'cloud-api'
+  return 'all'
+}
+
 export type HostMode = 'cloud' | 'desktop'
 export type AuthzMode = 'rbac' | 'local-allow-all'
 export type SandboxPolicy = 'required' | 'off'

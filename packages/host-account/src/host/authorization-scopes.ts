@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
-import { currentAccountId, currentActorContext } from '@biu/host-plugin-loader/data-dir'
+import { currentAccountId, currentActorContext } from '@biu/host-runtime/data-paths'
 import {
   minRole,
   PERSONAL_ONLY_COLLECTIONS,

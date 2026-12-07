@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { afterEach, describe, it } from 'vitest'
-import { openAndMigrateBiu } from '@biu/host-plugin-loader/data-dir'
+import { openAndMigrateBiu } from '@biu/host-storage/migrate'
 import { queryPagesGroupPage, queryPagesListPage } from './sql-query.ts'
 
 const temps: string[] = []

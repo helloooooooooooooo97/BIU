@@ -10,11 +10,11 @@ import {
   currentRequestWorkspaceId,
   runWithAccount,
   runWithRequestWorkspace,
-} from '@biu/host-plugin-loader/data-dir'
+} from '@biu/host-runtime/data-paths'
 import { clientIp, getAccountService } from '@biu/host-account'
-import { getRuntimePolicy, resolveScopedWorkspaceId } from '@biu/host-plugin-loader/runtime'
-import { getPluginStorePort } from '@biu/host-plugin-loader/ports'
-import { hostPluginDevDir, hostPluginDir, hostPluginVersionsDir } from '@biu/host-plugin-loader/env'
+import { getRuntimePolicy, resolveScopedWorkspaceId } from '@biu/host-runtime/runtime'
+import { getPluginStorePort } from '@biu/host-runtime/ports'
+import { hostPluginDevDir, hostPluginDir, hostPluginVersionsDir } from '@biu/host-runtime/env'
 import { DATABASE_CHANNEL, databaseChannelPayload } from '@biu/type-file-system'
 import {
   VIEWS_COLLECTION_PATH,

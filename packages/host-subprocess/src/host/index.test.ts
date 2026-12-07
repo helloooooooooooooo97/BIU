@@ -92,7 +92,7 @@ test.skipIf(process.platform === 'win32')('disposing subprocess service terminat
 })
 
 test('D8: SubprocessService.run rejects NUL-byte argv and releases concurrency slots on synchronous spawn throws', async () => {
-  const { runWithAccount, runWithRequestWorkspace } = await import('@biu/host-plugin-loader/data-dir')
+  const { runWithAccount, runWithRequestWorkspace } = await import('@biu/host-runtime/data-paths')
   const prevMax = process.env.BIU_SANDBOX_MAX_CONCURRENCY
   const prevTenantMax = process.env.BIU_TENANT_SUBPROCESS_MAX_CONCURRENCY
   process.env.BIU_SANDBOX_MAX_CONCURRENCY = '2'

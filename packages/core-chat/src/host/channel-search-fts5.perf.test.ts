@@ -5,11 +5,8 @@ import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { describe, it } from 'vitest'
 import { Context } from 'cordis'
-import {
-  openAndMigrateBiu,
-  runWithAccount,
-  runWithRequestWorkspace,
-} from '@biu/host-plugin-loader/data-dir'
+import { openAndMigrateBiu } from '@biu/host-storage/migrate'
+import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { CollabStore } from '@biu/host-account/store'
 import { ChannelService } from './channels.ts'
 import { buildChannelFtsMatchQuery } from './channel-messages-repo.ts'

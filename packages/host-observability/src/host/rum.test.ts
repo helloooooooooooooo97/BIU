@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Context } from 'cordis'
 import { afterEach, describe, test } from 'vitest'
 import type { Method, RouteContext, RouteHandler, RouteOptions } from '@biu/types/http'
-import { runWithAccount } from '@biu/host-plugin-loader/data-dir'
+import { runWithAccount } from '@biu/host-runtime/data-paths'
 import { ObservabilityService, registerObservabilityRoutes } from './index.ts'
 
 const prevProfile = process.env.BIU_PROFILE

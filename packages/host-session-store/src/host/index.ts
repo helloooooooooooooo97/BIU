@@ -1,4 +1,4 @@
-import { biuSqlitePath, eventsSqlitePath } from '@biu/host-plugin-loader/data-dir'
+import { biuSqlitePath, eventsSqlitePath } from '@biu/host-storage/data-dir'
 import { Service, type Context } from 'cordis'
 import {
   type SessionRecord,

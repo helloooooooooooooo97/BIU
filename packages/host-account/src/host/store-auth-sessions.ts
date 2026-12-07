@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
+import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import {
   TOKEN_AUTH_CACHE_MAX_ENTRIES,
   TOKEN_AUTH_CACHE_TTL_MS,

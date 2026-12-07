@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { Context } from 'cordis'
-import { runWithAccount, runWithRequestWorkspace } from '@biu/host-plugin-loader/data-dir'
-import { emitTenantRevoked, emitWorkspaceDeleted } from '@biu/host-plugin-loader/tenant-state'
+import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
+import { emitTenantRevoked, emitWorkspaceDeleted } from '@biu/host-runtime/tenant-state'
 import { AgentsService } from './index.ts'
 
 test('host-agents disposes live agents on tenant/revoked and workspace/deleted events', async () => {

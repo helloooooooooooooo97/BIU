@@ -5,7 +5,7 @@ import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { Context } from 'cordis'
-import { openAndMigrateBiu } from '@biu/host-plugin-loader/data-dir'
+import { openAndMigrateBiu } from '@biu/host-storage/migrate'
 import { DatabaseService } from './index.ts'
 import { PagesStore } from '../../../core-page/src/host/store.ts'
 import { pagesCollection } from '../../../core-page/src/host/index.ts'

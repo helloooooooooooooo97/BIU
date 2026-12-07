@@ -15,7 +15,7 @@ import {
   previewGcCasAssets,
   previewGcCasAssetsAsync,
 } from './gc-assets.ts'
-import type { BlobObjectMeta, BlobSignedTicket, BlobStorePort } from './ports.ts'
+import type { BlobObjectMeta, BlobSignedTicket, BlobStorePort } from '@biu/host-runtime/ports'
 import { writeEditorContent } from './editor-content.ts'
 
 test('orphan files wait out the candidate window even after grace', async () => {

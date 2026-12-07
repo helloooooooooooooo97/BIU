@@ -1,6 +1,7 @@
 import { Service, type Context } from 'cordis'
-import { biuSqlitePath, currentTenantScope, dataHome, dataPath } from '@biu/host-plugin-loader/data-dir'
-import { getHttpPort } from '@biu/host-plugin-loader/ports'
+import { biuSqlitePath, dataPath } from '@biu/host-storage/data-dir'
+import { currentTenantScope, dataHome } from '@biu/host-runtime/data-paths'
+import { getHttpPort } from '@biu/host-runtime/ports'
 import { noticesCollection } from './notices-collection.ts'
 import { NoticesStore, type NoticeInput, type NoticesStoreOpenOptions } from './notices-store.ts'
 

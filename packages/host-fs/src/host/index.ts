@@ -3,9 +3,9 @@ import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve } from 'node:path'
 import { Service, type Context } from 'cordis'
 import { currentSessionId } from '@biu/host-sessions/scope'
-import { cloudUserWorkRoot, resolveCloudProjectSync } from '@biu/host-plugin-loader/cloud-folders'
-import { getSessionsPort } from '@biu/host-plugin-loader/ports'
-import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
+import { cloudUserWorkRoot, resolveCloudProjectSync } from '@biu/host-runtime/cloud-folders'
+import { getSessionsPort } from '@biu/host-runtime/ports'
+import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import {
   STR_REPLACE_EDITOR_DESCRIPTION,
   STR_REPLACE_EDITOR_PARAMETERS,

@@ -12,7 +12,7 @@
     "cordis": "4.0.0-rc.8"
   },
   "dependencies": {
-    "@biu/host-plugin-loader": "0.1.0",
+    "@biu/host-runtime": "0.1.0",
     "cheerio": "^1.2.0"
   }
 }

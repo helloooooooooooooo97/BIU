@@ -1,5 +1,5 @@
-import { currentAccountId } from '@biu/host-plugin-loader/data-dir'
-import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
+import { currentAccountId } from '@biu/host-runtime/data-paths'
+import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { currentSessionId } from '@biu/host-sessions/scope'
 import { readWorkspaceProfile } from './workspace-profile.ts'
 import {

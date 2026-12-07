@@ -1,5 +1,5 @@
 import type { Context } from 'cordis'
-import { getHttpPort, getRealtimePort } from '@biu/host-plugin-loader/ports'
+import { getHttpPort, getRealtimePort } from '@biu/host-runtime/ports'
 
 export const name = 'mascot-easter-egg'
 export const inject = ['tools']

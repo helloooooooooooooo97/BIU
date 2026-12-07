@@ -1,11 +1,11 @@
+import { currentAccountId } from '@biu/host-runtime/data-paths'
 import {
-  currentAccountId,
   listEditorBlocks,
   mutateEditorBlock,
   patchEditorBlock,
   readEditorDocRecord,
   writeEditorContent,
-} from '@biu/host-plugin-loader/data-dir'
+} from '@biu/host-storage/editor-content'
 import {
   isEditorContentPayload,
   isEditorDoc,

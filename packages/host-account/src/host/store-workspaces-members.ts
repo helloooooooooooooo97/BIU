@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-plugin-loader/data-dir'
+import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import type { ResourceRole, WorkspaceRole } from './authorization.ts'
 import type { StoreCore } from './store-core.ts'
 import { CollabError, id, inviteToken, tokenHash, type Workspace } from './store-types.ts'

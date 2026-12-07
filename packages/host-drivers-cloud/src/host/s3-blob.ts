@@ -10,9 +10,9 @@ import {
 } from '@aws-sdk/client-s3'
 import aws4 from 'aws4'
 import { Service, type Context } from 'cordis'
-import { contentAddressHash, hashedAssetRel, isHashedAssetName } from '@biu/host-plugin-loader'
-import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
-import type { BlobObjectMeta, BlobSignedTicket, BlobStorePort } from '@biu/host-plugin-loader/ports'
+import { contentAddressHash, hashedAssetRel, isHashedAssetName } from '@biu/host-storage/cas'
+import { getRuntimePolicy } from '@biu/host-runtime/runtime'
+import type { BlobObjectMeta, BlobSignedTicket, BlobStorePort } from '@biu/host-runtime/ports'
 
 const MAX_PRESIGN_TTL_SEC = 7 * 24 * 60 * 60
 

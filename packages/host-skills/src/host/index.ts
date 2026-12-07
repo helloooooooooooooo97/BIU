@@ -11,10 +11,10 @@ import {
   resolveViewerActivation,
   type EffectiveAgentActivation,
   type EffectiveViewerActivation,
-} from '@biu/host-plugin-loader/activation'
-import { currentAccountId, currentRequestWorkspaceId, currentSessionId } from '@biu/host-plugin-loader/data-dir'
-import { getAccountPort } from '@biu/host-plugin-loader/ports'
-import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
+} from '@biu/host-storage/activation'
+import { currentAccountId, currentRequestWorkspaceId, currentSessionId } from '@biu/host-runtime/data-paths'
+import { getAccountPort } from '@biu/host-runtime/ports'
+import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { skillsCollection } from './collection.ts'
 import {
   LEGACY_MIGRATED,

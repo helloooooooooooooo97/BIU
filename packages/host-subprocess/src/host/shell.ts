@@ -2,9 +2,9 @@ import { Service, type Context } from 'cordis'
 import type { SpawnResult } from '@biu/host-subprocess'
 import { posixShellArgv, describeHostRuntime, hostShellKind } from '@biu/host-subprocess'
 import { currentSessionId } from '@biu/host-sessions/scope'
-import { resolveExecutionRoot } from '@biu/host-plugin-loader/cloud-folders'
-import { dataHome } from '@biu/host-plugin-loader/data-dir'
-import { getBlobPort } from '@biu/host-plugin-loader/ports'
+import { resolveExecutionRoot } from '@biu/host-runtime/cloud-folders'
+import { dataHome } from '@biu/host-runtime/data-paths'
+import { getBlobPort } from '@biu/host-runtime/ports'
 import {
   extractImagePathCandidates,
   findRecentImageFiles,

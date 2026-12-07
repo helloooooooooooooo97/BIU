@@ -1,5 +1,5 @@
-import { currentAccountId } from '@biu/host-plugin-loader/data-dir'
-import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
+import { currentAccountId } from '@biu/host-runtime/data-paths'
+import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { ROLE_RANK, type ResourcePolicyInput, type ResourceRole } from './authorization.ts'
 import type { StoreCore } from './store-core.ts'
 import {

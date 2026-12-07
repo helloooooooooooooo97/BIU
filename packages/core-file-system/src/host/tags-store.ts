@@ -1,13 +1,8 @@
 import { BoundedMap } from '@biu/biu-ui/cache'
-import {
-  WorkspaceShardLruCache,
-  currentRequestWorkspaceId,
-  isWorkspaceShardingEnabled,
-  openAndMigrateBiu,
-  openWorkspaceBiuForBase,
-  writeEditorContent,
-  readEditorContent,
-} from '@biu/host-plugin-loader/data-dir'
+import { WorkspaceShardLruCache, isWorkspaceShardingEnabled, openWorkspaceBiuForBase } from '@biu/host-storage/shards'
+import { currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
+import { openAndMigrateBiu } from '@biu/host-storage/migrate'
+import { writeEditorContent, readEditorContent } from '@biu/host-storage/editor-content'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import {

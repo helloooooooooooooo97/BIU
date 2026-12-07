@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
 import { Context, Service } from 'cordis'
-import { runWithRequestWorkspace } from './data-dir.ts'
+import { runWithRequestWorkspace } from './data-paths.ts'
 import {
   assertSandboxDriverAllowed,
   getRuntimePolicy,

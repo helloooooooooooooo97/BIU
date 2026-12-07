@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import pino, { type Logger as PinoLogger } from 'pino'
 import { Counter, Gauge, Histogram, Registry, collectDefaultMetrics } from 'prom-client'
-import type { ObservabilityPort } from '@biu/host-plugin-loader/ports'
+import type { ObservabilityPort } from '@biu/host-runtime/ports'
 
 export const REQUEST_ID_HEADER = 'x-request-id'
 export const MAX_REQUEST_ID_LENGTH = 64

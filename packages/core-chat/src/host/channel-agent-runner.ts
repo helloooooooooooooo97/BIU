@@ -7,8 +7,8 @@ import {
   type LlmContentPart,
   type LlmMessage,
 } from '@biu/host-llm'
-import { runWithAccount, runWithActorContext, runWithRequestWorkspace } from '@biu/host-plugin-loader/data-dir'
-import { getBlobPort } from '@biu/host-plugin-loader/ports'
+import { runWithAccount, runWithActorContext, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
+import { getBlobPort } from '@biu/host-runtime/ports'
 import { liftToolImages } from '@biu/host-sessions'
 import { runWithSession } from '@biu/host-sessions/scope'
 import { runWithToolPolicy, type AgentToolMode } from '@biu/host-tools'

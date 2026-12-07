@@ -161,7 +161,7 @@ test('ingestSessionImages, persistPastedImages, persistDroppedFile, and readArti
   await writeFile(join(workspace, 'shots', 'demo.png'), TINY_PNG)
 
   const stored = new Map<string, { data: Buffer; contentType?: string }>()
-  const blob: import('@biu/host-plugin-loader/ports').BlobStorePort = {
+  const blob: import('@biu/host-runtime/ports').BlobStorePort = {
     driver: 'mock-blob',
     async put(key, data, opts) {
       const fullKey = `${opts?.rootDir ?? ''}::${key}`

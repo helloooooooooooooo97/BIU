@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
-import type { ResourceActivationStore } from '@biu/host-plugin-loader/activation'
+import type { ResourceActivationStore } from '@biu/host-storage/activation'
 import type { AuthorizationService, ResourcePolicyInput, ResourceRole, WorkspaceRole } from './authorization.ts'
 import {
   PERMISSION_MANAGED_COLLECTIONS,

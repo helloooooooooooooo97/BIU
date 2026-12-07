@@ -1,14 +1,11 @@
 import { lstat, mkdir, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import {
-  assetsRootPath,
-  copyReferencedEditorAssets,
-  currentAccountId,
-  currentRequestWorkspaceId,
-  isHashedAssetName,
-} from '@biu/host-plugin-loader/data-dir'
-import { rewritePackedAssetName } from '@biu/host-plugin-loader/pack-editor-assets'
-import { getBlobPort, type BlobStorePort } from '@biu/host-plugin-loader/ports'
+import { assetsRootPath } from '@biu/host-storage/data-dir'
+import { copyReferencedEditorAssets } from '@biu/host-storage/pack-editor-assets'
+import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
+import { isHashedAssetName } from '@biu/host-storage/cas'
+import { rewritePackedAssetName } from '@biu/host-storage/pack-editor-assets'
+import { getBlobPort, type BlobStorePort } from '@biu/host-runtime/ports'
 import { assetNamesFromMarkdown } from '@biu/type-file-system/asset-ref'
 import {
   bundleAndVerifyWebEntry,

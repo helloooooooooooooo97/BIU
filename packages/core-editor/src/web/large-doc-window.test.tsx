@@ -22,8 +22,8 @@ import {
   slideLargeDocWindow,
 } from './large-doc-window.ts'
 import { computeEditorDocPatchChunked } from '../../../core-file-system/src/web/use-browser-mutations.ts'
-import { listEditorBlocks, writeEditorContent } from '../../../host-plugin-loader/src/host/editor-content.ts'
-import { openAndMigrateBiu } from '@biu/host-plugin-loader/data-dir'
+import { listEditorBlocks, writeEditorContent } from '@biu/host-storage/editor-content'
+import { openAndMigrateBiu } from '@biu/host-storage/migrate'
 
 afterEach(() => {
   cleanup()

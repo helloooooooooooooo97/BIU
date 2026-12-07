@@ -5,12 +5,8 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from 'cordis'
-import {
-  closeAllSharedBiuConnections,
-  openAndMigrateBiu,
-  runWithAccount,
-  runWithRequestWorkspace,
-} from '@biu/host-plugin-loader/data-dir'
+import { closeAllSharedBiuConnections, openAndMigrateBiu } from '@biu/host-storage/migrate'
+import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import * as tools from '@biu/host-tools'
 import * as accountPlugin from '@biu/host-account'
 import * as fsPlugin from './index.ts'

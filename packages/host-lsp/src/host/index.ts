@@ -1,7 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { Service, type Context } from 'cordis'
-import { currentTenantScope } from '@biu/host-plugin-loader/data-dir'
-import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
+import { currentTenantScope } from '@biu/host-runtime/data-paths'
+import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 
 class StdioLsp {
   private child?: ChildProcessWithoutNullStreams

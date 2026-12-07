@@ -1,6 +1,6 @@
 import type { Context } from 'cordis'
-import { getDatabasePort, getNoticesPort, getRealtimePort } from '@biu/host-plugin-loader/ports'
-import { resolveScopedWorkspaceId } from '@biu/host-plugin-loader/runtime'
+import { getDatabasePort, getNoticesPort, getRealtimePort } from '@biu/host-runtime/ports'
+import { resolveScopedWorkspaceId } from '@biu/host-runtime/runtime'
 import type { ResourceRole } from './authorization.ts'
 import { AccountService, type AccountConfig } from './account-service.ts'
 import { registerActivationRoutes } from './activations-routes.ts'

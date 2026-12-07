@@ -2,9 +2,10 @@ import { mkdir, readFile, writeFile, access, readdir, stat } from 'node:fs/promi
 import { basename, extname, isAbsolute, join, resolve, relative } from 'node:path'
 import { constants, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { DATA_DIR_NAME, LEGACY_DATA_DIR_NAME, dataDir, dataHome } from '@biu/host-plugin-loader/data-dir'
-import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
-import type { BlobStorePort } from '@biu/host-plugin-loader/ports'
+import { DATA_DIR_NAME, LEGACY_DATA_DIR_NAME, dataHome } from '@biu/host-runtime/data-paths'
+import { dataDir } from '@biu/host-storage/data-dir'
+import { getRuntimePolicy } from '@biu/host-runtime/runtime'
+import type { BlobStorePort } from '@biu/host-runtime/ports'
 
 /** 视觉模型可识别的光栅图片扩展名。 */
 const VISION_IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp'])

@@ -14,7 +14,7 @@ import type {
   RealtimeBusPort,
   RealtimeMessage,
   WsTicketRecord,
-} from '@biu/host-plugin-loader/ports'
+} from '@biu/host-runtime/ports'
 import * as http from './index.ts'
 
 const dirs: string[] = []

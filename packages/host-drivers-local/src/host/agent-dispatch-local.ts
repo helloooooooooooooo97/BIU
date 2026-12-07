@@ -1,6 +1,6 @@
 import { Service, type Context } from 'cordis'
-import { runWithAccount, runWithRequestWorkspace } from '@biu/host-plugin-loader/data-dir'
-import { getAgentsPort, type AgentDispatchPort } from '@biu/host-plugin-loader/ports'
+import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
+import { getAgentsPort, type AgentDispatchPort } from '@biu/host-runtime/ports'
 
 export class LocalAgentDispatchDriver extends Service implements AgentDispatchPort {
   readonly driver = 'in-process'

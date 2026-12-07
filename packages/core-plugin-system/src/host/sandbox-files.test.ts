@@ -5,7 +5,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context, Service } from 'cordis'
-import { runWithAccount, runWithRequestWorkspace } from '@biu/host-plugin-loader/data-dir'
+import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { CLOUD_HOST_PLUGIN_ERROR, PluginStoreService } from './store.ts'
 import { pluginsCollection } from './collection.ts'
 

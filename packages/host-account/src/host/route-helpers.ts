@@ -1,4 +1,4 @@
-import type { CloudBridgePort } from '@biu/host-plugin-loader/ports'
+import type { CloudBridgePort } from '@biu/host-runtime/ports'
 import type { RouteContext } from '@biu/types/http'
 import { CollabError } from './store.ts'
 import type { AccountService } from './index.ts'

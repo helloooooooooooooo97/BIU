@@ -1,7 +1,7 @@
 import type { IncomingMessage } from 'node:http'
 import { isIP } from 'node:net'
-import type { RealtimeBusPort } from '@biu/host-plugin-loader/ports'
-import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
+import type { RealtimeBusPort } from '@biu/host-runtime/ports'
+import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { RateLimiterMemory, RateLimiterRes } from 'rate-limiter-flexible'
 
 const DEFAULT_WINDOW_MS = 60_000

@@ -5,8 +5,8 @@ import {
   runWithAccount,
   runWithRequestWorkspace,
   type ActorRoomContext,
-} from '@biu/host-plugin-loader/data-dir'
-import { getAccountPort, getHttpPort, getRealtimePort } from '@biu/host-plugin-loader/ports'
+} from '@biu/host-runtime/data-paths'
+import { getAccountPort, getHttpPort, getRealtimePort } from '@biu/host-runtime/ports'
 import type { ChannelDbHandle } from './channel-db.ts'
 import {
   buildReadonlySessionContextSummary,

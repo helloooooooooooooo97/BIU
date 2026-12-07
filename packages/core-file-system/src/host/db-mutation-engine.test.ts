@@ -9,13 +9,12 @@ import { REQUIRED_RECORD_FIELDS } from '@biu/type-file-system'
 import {
   deleteEditorContent,
   mutateEditorBlock,
-  openAndMigrateBiu,
   patchEditorBlock,
   readEditorContent,
-  runWithAccount,
-  runWithRequestWorkspace,
   writeEditorContent,
-} from '@biu/host-plugin-loader/data-dir'
+} from '@biu/host-storage/editor-content'
+import { openAndMigrateBiu } from '@biu/host-storage/migrate'
+import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { CollabStore } from '@biu/host-account/store'
 import { DatabaseService } from './index.ts'
 import { isSqliteTxActive, runInSqliteTx } from './db-mutation-engine.ts'

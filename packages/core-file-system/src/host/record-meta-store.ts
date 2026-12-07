@@ -1,7 +1,5 @@
-import {
-  replaceContentRefs as replaceContentRefsRows,
-  upsertAttachmentRow,
-} from '@biu/host-plugin-loader/data-dir'
+import { replaceContentRefs as replaceContentRefsRows } from '@biu/host-storage/editor-content'
+import { upsertAttachmentRow } from '@biu/host-storage/cas'
 import {
   asPerson,
   asPersonList,

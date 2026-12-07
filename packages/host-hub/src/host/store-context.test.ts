@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { Context, Service } from 'cordis'
-import { runWithAccount, runWithRequestWorkspace } from '@biu/host-plugin-loader/data-dir'
+import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import * as tools from '@biu/host-tools'
 import { HubService, StoreCapabilityError, wrapStorePlugin } from './index.ts'
 

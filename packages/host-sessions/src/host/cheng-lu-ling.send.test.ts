@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { test } from 'vitest'
 import { buildSdkProviderOptions } from '@biu/host-llm'
-import { openSqlite } from '@biu/host-plugin-loader/data-dir'
+import { openSqlite } from '@biu/host-storage/sqlite'
 import { applyContextBudget, deriveMessages, estimateTokens, type SessionEvent } from './index.ts'
 
 const SESSION_ID = '881253d6-c6bf-4239-9007-f1b9dfa46f8b'

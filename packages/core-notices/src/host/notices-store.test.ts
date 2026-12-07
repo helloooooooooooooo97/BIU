@@ -85,7 +85,7 @@ test('object notice content persists to disk and updateBySource updates all appr
   const { mkdtempSync, rmSync } = await import('node:fs')
   const { tmpdir } = await import('node:os')
   const { join } = await import('node:path')
-  const { runWithAccount, runWithRequestWorkspace } = await import('@biu/host-plugin-loader/data-dir')
+  const { runWithAccount, runWithRequestWorkspace } = await import('@biu/host-runtime/data-paths')
   const dir = mkdtempSync(join(tmpdir(), 'biu-notices-ar-'))
   const file = join(dir, 'notices.json')
   try {
@@ -181,7 +181,7 @@ test('NoticesStore indexes by accountId/sourceKey for 200 concurrent accounts an
   const { mkdtempSync, readdirSync, readFileSync, rmSync } = await import('node:fs')
   const { tmpdir } = await import('node:os')
   const { join } = await import('node:path')
-  const { runWithAccount, runWithRequestWorkspace } = await import('@biu/host-plugin-loader/data-dir')
+  const { runWithAccount, runWithRequestWorkspace } = await import('@biu/host-runtime/data-paths')
   const dir = mkdtempSync(join(tmpdir(), 'biu-notices-scale-'))
   const file = join(dir, 'notices.json')
   try {
@@ -237,7 +237,7 @@ test('NoticesStore SQLite backing auto-imports legacy notices.json once and pers
   const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs')
   const { tmpdir } = await import('node:os')
   const { join } = await import('node:path')
-  const { runWithAccount, runWithRequestWorkspace } = await import('@biu/host-plugin-loader/data-dir')
+  const { runWithAccount, runWithRequestWorkspace } = await import('@biu/host-runtime/data-paths')
   const dir = mkdtempSync(join(tmpdir(), 'biu-notices-sql-'))
   const sqliteFile = join(dir, 'biu.sqlite')
   const legacyFile = join(dir, 'notices.json')
@@ -351,7 +351,8 @@ test('NoticesStore SQLite backing auto-imports legacy notices.json once and pers
 })
 
 test('NoticesStore SQLite mode enforces per-account SQL cap (dropping oldest read first) and supports injected DatabaseSync', async () => {
-  const { openAndMigrateBiu, runWithAccount, runWithRequestWorkspace } = await import('@biu/host-plugin-loader/data-dir')
+  const { openAndMigrateBiu } = await import('@biu/host-storage/migrate')
+  const { runWithAccount, runWithRequestWorkspace } = await import('@biu/host-runtime/data-paths')
   const { MAX_NOTICES_PER_ACCOUNT } = await import('./notices-store.ts')
   const db = openAndMigrateBiu(':memory:', { foreignKeys: false })
   const store = new NoticesStore().open(db)

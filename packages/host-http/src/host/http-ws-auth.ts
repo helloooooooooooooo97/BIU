@@ -1,9 +1,9 @@
 import type { IncomingMessage } from 'node:http'
 import type { Context } from 'cordis'
 import type { WebSocket } from 'ws'
-import { runWithAccount } from '@biu/host-plugin-loader/data-dir'
-import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
-import { getAccountPort, getRealtimePort } from '@biu/host-plugin-loader/ports'
+import { runWithAccount } from '@biu/host-runtime/data-paths'
+import { getRuntimePolicy } from '@biu/host-runtime/runtime'
+import { getAccountPort, getRealtimePort } from '@biu/host-runtime/ports'
 import { consumeWsTicket } from './ws-ticket.ts'
 import { extractRequestTokens } from './http-router.ts'
 

@@ -8,14 +8,10 @@ import {
   type CollectionListPageResult,
   type DbRecord,
 } from '@biu/type-file-system'
-import {
-  WorkspaceShardLruCache,
-  biuSqlitePath,
-  currentTenantScope,
-  isWorkspaceShardingEnabled,
-  openAndMigrateBiu,
-  openWorkspaceBiuForBase,
-} from '@biu/host-plugin-loader/data-dir'
+import { WorkspaceShardLruCache, isWorkspaceShardingEnabled, openWorkspaceBiuForBase } from '@biu/host-storage/shards'
+import { biuSqlitePath } from '@biu/host-storage/data-dir'
+import { currentTenantScope } from '@biu/host-runtime/data-paths'
+import { openAndMigrateBiu } from '@biu/host-storage/migrate'
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
 

@@ -11,7 +11,7 @@ import {
   currentRequestWorkspaceId,
   runWithAccount,
   runWithRequestWorkspace,
-} from '@biu/host-plugin-loader/data-dir'
+} from '@biu/host-runtime/data-paths'
 import { HubService, registerSnapshotRoute } from './index.ts'
 
 async function rawGet(

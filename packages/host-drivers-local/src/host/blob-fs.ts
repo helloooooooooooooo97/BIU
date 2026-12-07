@@ -2,13 +2,9 @@ import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { Service, type Context } from 'cordis'
-import {
-  assetsRootPath,
-  contentAddressHash,
-  hashedAssetRel,
-  isHashedAssetName,
-} from '@biu/host-plugin-loader'
-import type { BlobObjectMeta, BlobSignedTicket, BlobStorePort } from '@biu/host-plugin-loader/ports'
+import { assetsRootPath } from '@biu/host-storage/data-dir'
+import { contentAddressHash, hashedAssetRel, isHashedAssetName } from '@biu/host-storage/cas'
+import type { BlobObjectMeta, BlobSignedTicket, BlobStorePort } from '@biu/host-runtime/ports'
 
 const DEFAULT_ASSET_TICKET_TTL_MS = 15 * 60 * 1000
 const MAX_ASSET_TICKET_TTL_MS = 60 * 60 * 1000

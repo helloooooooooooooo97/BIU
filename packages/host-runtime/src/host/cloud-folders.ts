@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, realpathSync, statSync } from 'node:fs'
 import { mkdir, readdir, realpath, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { Context } from 'cordis'
-import { currentAccountId, currentRequestWorkspaceId, currentSessionId, dataHome } from './data-dir.ts'
+import { currentAccountId, currentRequestWorkspaceId, currentSessionId, dataHome } from './data-paths.ts'
 import { getSessionsPort } from './ports.ts'
 import { getRuntimePolicy } from './runtime.ts'
 

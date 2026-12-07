@@ -1,4 +1,4 @@
-import { currentAccountId } from '@biu/host-plugin-loader/data-dir'
+import { currentAccountId } from '@biu/host-runtime/data-paths'
 import {
   recordBuiltinValues,
   type CollectionListQuery,

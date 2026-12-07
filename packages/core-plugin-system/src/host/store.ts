@@ -9,14 +9,10 @@ import { BoundedMap } from '@biu/biu-ui/cache'
 import type { CatalogEntry } from '@biu/host-hub'
 import { getAccountService } from '@biu/host-account'
 import { registerBuiltinPluginLookup } from '@biu/host-account/store'
-import {
-  biuSqlitePath,
-  currentAccountId,
-  currentRequestWorkspaceId,
-  DATA_DIR_NAME,
-  openAndMigrateBiu,
-} from '@biu/host-plugin-loader/data-dir'
-import { getHttpPort, getRealtimePort } from '@biu/host-plugin-loader/ports'
+import { biuSqlitePath } from '@biu/host-storage/data-dir'
+import { currentAccountId, currentRequestWorkspaceId, DATA_DIR_NAME } from '@biu/host-runtime/data-paths'
+import { openAndMigrateBiu } from '@biu/host-storage/migrate'
+import { getHttpPort, getRealtimePort } from '@biu/host-runtime/ports'
 import {
   findEntryAsync,
   HOST_ENTRIES,

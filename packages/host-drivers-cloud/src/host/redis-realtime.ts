@@ -1,12 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { Redis, ReplyError, type RedisOptions } from 'ioredis'
 import { Service, type Context } from 'cordis'
-import type {
-  RateLimitCheckResult,
-  RealtimeBusPort,
-  RealtimeMessage,
-  WsTicketRecord,
-} from '@biu/host-plugin-loader/ports'
+import type { RateLimitCheckResult, RealtimeBusPort, RealtimeMessage, WsTicketRecord } from '@biu/host-runtime/ports'
 
 const DEFAULT_WS_TICKET_TTL_MS = 30_000
 const MAX_WS_TICKET_TTL_MS = 2 * 60_000

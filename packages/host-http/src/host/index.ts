@@ -3,10 +3,10 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { Service, type Context } from 'cordis'
 import type { WebSocket } from 'ws'
-import { hostPort, hostSharePort } from '@biu/host-plugin-loader/env'
+import { hostPort, hostSharePort } from '@biu/host-runtime/env'
 import { HUB_CHANGE, type Method, type RouteHandler, type RouteOptions } from '@biu/types/http'
-import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-plugin-loader/data-dir'
-import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
+import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
+import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import {
   getAccountPort,
   getBlobPort,
@@ -14,7 +14,7 @@ import {
   getObservabilityPort,
   getRealtimePort,
   type ObservabilityPort,
-} from '@biu/host-plugin-loader/ports'
+} from '@biu/host-runtime/ports'
 import { signAssetTicket } from './asset-ticket.ts'
 import { issueWsTicket } from './ws-ticket.ts'
 import {

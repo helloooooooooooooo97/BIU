@@ -4,7 +4,7 @@ import type {
   CollectionSpec,
   DbRecord,
 } from '@biu/type-file-system'
-import { currentRequestWorkspaceId } from '@biu/host-plugin-loader/data-dir'
+import { currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import {
   commentToRecord,
   normalizeCommentAnchor,

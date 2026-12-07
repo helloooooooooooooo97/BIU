@@ -1,5 +1,5 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
-import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
+import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 
 export const DEFAULT_ASSET_TICKET_TTL_MS = 15 * 60 * 1000
 const MAX_ASSET_TICKET_TTL_MS = 60 * 60 * 1000

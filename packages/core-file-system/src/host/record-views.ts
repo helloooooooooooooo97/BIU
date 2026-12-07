@@ -1,12 +1,8 @@
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
-import {
-  WorkspaceShardLruCache,
-  currentRequestWorkspaceId,
-  isWorkspaceShardingEnabled,
-  openAndMigrateBiu,
-  openWorkspaceBiuForBase,
-} from '@biu/host-plugin-loader/data-dir'
+import { WorkspaceShardLruCache, isWorkspaceShardingEnabled, openWorkspaceBiuForBase } from '@biu/host-storage/shards'
+import { currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
+import { openAndMigrateBiu } from '@biu/host-storage/migrate'
 import { resolveBuiltinFieldKeys, type CollectionSpec, type DbRecord } from '@biu/type-file-system'
 import { listedRecordLayouts, normalizeStoredRecordLayouts, parseRecordSandboxes } from '@biu/type-file-system/record-views'
 import { normalizeCollectionPath } from '../paths.ts'

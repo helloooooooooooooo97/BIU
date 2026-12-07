@@ -12,9 +12,9 @@ import {
   runWithActorContext,
   runWithMcpTenant,
   runWithRequestWorkspace,
-} from '@biu/host-plugin-loader/data-dir'
-import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
-import { getAccountPort, getCloudBridgePort } from '@biu/host-plugin-loader/ports'
+} from '@biu/host-runtime/data-paths'
+import { getRuntimePolicy } from '@biu/host-runtime/runtime'
+import { getAccountPort, getCloudBridgePort } from '@biu/host-runtime/ports'
 import type { Context } from 'cordis'
 import type { RouteContext } from '@biu/types/http'
 import {

@@ -4,8 +4,8 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'vitest'
-import { writeContentAddressed } from '@biu/host-plugin-loader/data-dir'
-import type { BlobStorePort } from '@biu/host-plugin-loader/ports'
+import { writeContentAddressed } from '@biu/host-storage/cas'
+import type { BlobStorePort } from '@biu/host-runtime/ports'
 import { copyReferencedPluginAssets, writePluginPackAsset } from './plugin-install-ops.ts'
 
 test('writePluginPackAsset and copyReferencedPluginAssets route through BlobStorePort when supplied', async () => {

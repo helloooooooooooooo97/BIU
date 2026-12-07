@@ -10,8 +10,8 @@ import { kernelCatalogRows } from './kernel-rows.ts'
 import { resolveCatalog } from './resolve-catalog.ts'
 import { HUB_CHANGE } from '@biu/types/http'
 import { runWithToolOrigin } from '@biu/host-tools'
-import { currentAccountId, currentRequestWorkspaceId, runWithPlugin } from '@biu/host-plugin-loader/data-dir'
-import { getAccountPort, getHttpPort, getRealtimePort } from '@biu/host-plugin-loader/ports'
+import { currentAccountId, currentRequestWorkspaceId, runWithPlugin } from '@biu/host-runtime/data-paths'
+import { getAccountPort, getHttpPort, getRealtimePort } from '@biu/host-runtime/ports'
 import { wrapStorePlugin } from './store-context.ts'
 
 export { HUB_CHANGE }

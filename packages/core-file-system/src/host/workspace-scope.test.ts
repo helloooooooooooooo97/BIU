@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
-import { runWithRequestWorkspace } from '@biu/host-plugin-loader/data-dir'
+import { runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { DatabaseAccessPolicy, type AccessPolicyHost, type WorkspaceFiles } from './access-policy.ts'
 
 function createMultiWorkspacePolicy() {

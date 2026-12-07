@@ -1,13 +1,8 @@
 import { dirname, extname } from 'node:path'
-import * as gcMod from '@biu/host-plugin-loader/data-dir'
-import {
-  adoptCasAssets,
-  gcCasAssets,
-  listGcCandidates,
-  previewGcCasAssets,
-  workspaceFromSqlite,
-} from '@biu/host-plugin-loader/data-dir'
-import type { BlobStorePort } from '@biu/host-plugin-loader/ports'
+import * as gcMod from '@biu/host-storage/gc'
+import { adoptCasAssets } from '@biu/host-storage/cas'
+import { gcCasAssets, listGcCandidates, previewGcCasAssets, workspaceFromSqlite } from '@biu/host-storage/gc'
+import type { BlobStorePort } from '@biu/host-runtime/ports'
 import { runInSqliteTx } from './sqlite-tx.ts'
 type DatabaseSync = import('node:sqlite').DatabaseSync
 

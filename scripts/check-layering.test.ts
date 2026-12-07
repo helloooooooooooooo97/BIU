@@ -301,7 +301,7 @@ test('global singletons: no monkey-patching global window.fetch or globalThis.fe
   )
 })
 
-test('runtime policy boundary: core-* and cap-* plugins query @biu/host-plugin-loader/runtime instead of isOnlineRuntime/BIU_ONLINE', () => {
+test('runtime policy boundary: core-* and cap-* plugins query @biu/host-runtime/runtime instead of isOnlineRuntime/BIU_ONLINE', () => {
   const violations: string[] = []
   for (const dir of readdirSync(PACKAGES_DIR)) {
     if (!dir.startsWith('core-') && !dir.startsWith('cap-')) continue
@@ -315,6 +315,6 @@ test('runtime policy boundary: core-* and cap-* plugins query @biu/host-plugin-l
   assert.deepEqual(
     violations,
     [],
-    `Business plugins must query getRuntimePolicy() from @biu/host-plugin-loader/runtime instead of reading isOnlineRuntime/BIU_ONLINE directly:\n${violations.join('\n')}`,
+    `Business plugins must query getRuntimePolicy() from @biu/host-runtime/runtime instead of reading isOnlineRuntime/BIU_ONLINE directly:\n${violations.join('\n')}`,
   )
 })

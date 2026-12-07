@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { Context } from 'cordis'
 import type { Pool, PoolClient, QueryResult } from 'pg'
 import { test } from 'vitest'
-import { getSqlDriverPort } from './ports.ts'
+import { getSqlDriverPort } from '@biu/host-runtime/ports'
 import * as sqlDriverPlugin from './sql-driver.ts'
 import {
   PG_SCHEMA_DDL,

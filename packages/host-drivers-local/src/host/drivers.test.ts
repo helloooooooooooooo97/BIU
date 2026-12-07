@@ -4,15 +4,15 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, test } from 'vitest'
 import { Context } from 'cordis'
-import { hashedAssetName, hashedAssetRel } from '@biu/host-plugin-loader'
-import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-plugin-loader/data-dir'
+import { hashedAssetName, hashedAssetRel } from '@biu/host-storage/cas'
+import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import {
   getAgentDispatchPort,
   getBlobPort,
   getRealtimePort,
   toAsyncAccountStore,
   type AccountStorePort,
-} from '@biu/host-plugin-loader/ports'
+} from '@biu/host-runtime/ports'
 import * as realtimePlugin from './realtime-memory.ts'
 import * as blobPlugin from './blob-fs.ts'
 import * as agentDispatchPlugin from './agent-dispatch-local.ts'

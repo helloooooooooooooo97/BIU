@@ -1,5 +1,5 @@
-import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-plugin-loader/data-dir'
-import { resolveScopedWorkspaceId } from '@biu/host-plugin-loader/runtime'
+import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
+import { resolveScopedWorkspaceId } from '@biu/host-runtime/runtime'
 import type { Action as PermissionAction, AuthorizationService } from '@biu/host-account/authorization'
 import type { AccountService } from '@biu/host-account'
 import { BoundedMap } from '@biu/biu-ui/cache'

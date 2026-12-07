@@ -1,8 +1,8 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { Service, type Context } from 'cordis'
-import { currentTenantScope } from '@biu/host-plugin-loader/data-dir'
-import { getObservabilityPort, type ObservabilityPort } from '@biu/host-plugin-loader/ports'
-import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
+import { currentTenantScope } from '@biu/host-runtime/data-paths'
+import { getObservabilityPort, type ObservabilityPort } from '@biu/host-runtime/ports'
+import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 export { posixShellArgv, posixShellBin, hostShellKind, describeHostRuntime } from './posix-shell.ts'
 
 export interface SpawnProgress {

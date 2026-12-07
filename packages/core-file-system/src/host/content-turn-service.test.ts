@@ -60,7 +60,7 @@ test('ContentTurnService.open upgrades legacy content-turns.json path to sibling
   const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs')
   const { tmpdir } = await import('node:os')
   const { join } = await import('node:path')
-  const { openAndMigrateBiu } = await import('@biu/host-plugin-loader/data-dir')
+  const { openAndMigrateBiu } = await import('@biu/host-storage/migrate')
 
   const dir = mkdtempSync(join(tmpdir(), 'biu-cts-upgrade-'))
   const sqliteFile = join(dir, 'biu.sqlite')

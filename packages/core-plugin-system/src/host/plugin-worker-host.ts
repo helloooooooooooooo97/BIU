@@ -20,7 +20,7 @@ import {
   assertStoreServicesAllowed,
   createRestrictedStoreContext,
 } from '@biu/host-hub'
-import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
+import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import type { Method, RouteContext, RouteOptions } from '@biu/types/http'
 import type {
   HostToWorkerMessage,

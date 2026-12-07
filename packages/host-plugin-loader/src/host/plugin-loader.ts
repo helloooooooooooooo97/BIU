@@ -2,12 +2,10 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSy
 import { dirname, join, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import type { Plugin as VitePlugin } from 'vite'
+import type { ConcreteHostProfile, HostProfile } from '@biu/host-runtime/runtime'
 
-export type HostProfile = 'desktop' | 'cloud-api' | 'cloud-worker' | 'all'
-export type ConcreteHostProfile = Exclude<HostProfile, 'all'>
+export type { HostProfile, ConcreteHostProfile }
 export type WebBootTier = 'critical' | 'deferred'
-
-const VALID_HOST_PROFILES = new Set<HostProfile>(['desktop', 'cloud-api', 'cloud-worker', 'all'])
 
 /**
  * Tier 0 (critical) web runtime plugins required for immediate `#app` shell first paint.
@@ -81,14 +79,6 @@ export function splitPackageRef(specifier: string): { name: string; subpath: str
   const slash = specifier.indexOf('/')
   if (slash === -1) return { name: specifier, subpath: '.' }
   return { name: specifier.slice(0, slash), subpath: `.${specifier.slice(slash)}` }
-}
-
-export function resolveHostProfile(env: Record<string, string | undefined> = process.env): HostProfile {
-  const raw = String(env.BIU_PROFILE ?? '').trim().toLowerCase() as HostProfile
-  if (VALID_HOST_PROFILES.has(raw)) return raw
-  if (env.BIU_ONLINE === '0') return 'desktop'
-  if (env.BIU_ONLINE === '1') return 'cloud-api'
-  return 'all'
 }
 
 export function entryMatchesProfile(entry: CordisPluginEntry, profile: HostProfile): boolean {

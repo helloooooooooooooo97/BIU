@@ -5,7 +5,7 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
-import { DATA_DIR_NAME } from './data-dir.ts'
+import { DATA_DIR_NAME } from '@biu/host-runtime/data-paths'
 import { adoptTwoSqlite } from './sqlite-two.ts'
 
 test('adoptTwoSqlite merges module sqlite files into biu + events', () => {

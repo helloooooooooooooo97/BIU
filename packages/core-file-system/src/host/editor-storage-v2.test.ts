@@ -10,7 +10,7 @@ import {
   listEditorBlocks,
   readEditorDocRecord,
   writeEditorContent,
-} from '@biu/host-plugin-loader/data-dir'
+} from '@biu/host-storage/editor-content'
 import { makeEditorContentPayload, type EditorDoc } from '@biu/type-file-system/editor-doc'
 import type { CollectionSpec, DbRecord } from '@biu/type-file-system'
 

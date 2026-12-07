@@ -1,5 +1,5 @@
 import { extname } from 'node:path'
-import { currentActorContext } from '@biu/host-plugin-loader/data-dir'
+import { currentActorContext } from '@biu/host-runtime/data-paths'
 import { currentSessionId } from '@biu/host-sessions/scope'
 import { recordBuiltinValues, type CollectionSpec, type DbRecord } from '@biu/type-file-system'
 import {

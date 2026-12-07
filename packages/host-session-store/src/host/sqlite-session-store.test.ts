@@ -10,7 +10,7 @@ import {
   SESSION_DIRTY_SEQS,
   SESSION_FORCE_REPLACE,
 } from './sqlite-session-store.ts'
-import { openAndMigrateBiu } from '@biu/host-plugin-loader/data-dir'
+import { openAndMigrateBiu } from '@biu/host-storage/migrate'
 import { rebuildHealedEvents } from '@biu/host-sessions'
 
 const require = createRequire(import.meta.url)

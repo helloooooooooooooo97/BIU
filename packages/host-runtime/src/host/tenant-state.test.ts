@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { Context } from 'cordis'
-import { runWithAccount, runWithRequestWorkspace } from './data-dir.ts'
+import { runWithAccount, runWithRequestWorkspace } from './data-paths.ts'
 import { emitTenantRevoked, emitWorkspaceDeleted, TenantStateMap } from './tenant-state.ts'
 
 function withTenant<T>(accountId: string, workspaceId: string, fn: () => T): T {

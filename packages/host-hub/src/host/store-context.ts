@@ -1,5 +1,5 @@
 import type { Context, Plugin } from 'cordis'
-import { currentAccountId, currentRequestWorkspaceId, runWithPlugin } from '@biu/host-plugin-loader/data-dir'
+import { currentAccountId, currentRequestWorkspaceId, runWithPlugin } from '@biu/host-runtime/data-paths'
 import { runWithToolOrigin } from '@biu/host-tools'
 
 /**

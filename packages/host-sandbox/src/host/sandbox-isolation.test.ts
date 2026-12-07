@@ -10,7 +10,7 @@ import * as sessionStore from '@biu/host-session-store'
 import * as sessions from '@biu/host-sessions'
 import * as subprocess from '@biu/host-subprocess'
 import * as shell from '@biu/host-subprocess/shell'
-import { runWithAccount, runWithRequestWorkspace } from '@biu/host-plugin-loader/data-dir'
+import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { runWithSession } from '@biu/host-sessions/scope'
 import * as sandbox from './index.ts'
 

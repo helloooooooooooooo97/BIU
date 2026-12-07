@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test } from 'vitest'
 import { Context, Service } from 'cordis'
-import { runWithAccount, runWithRequestWorkspace, runWithSession } from './data-dir.ts'
+import { runWithAccount, runWithRequestWorkspace, runWithSession } from './data-paths.ts'
 import {
   CLOUD_VIRTUAL_ROOT,
   cloudUserWorkRoot,

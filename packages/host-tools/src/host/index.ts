@@ -1,9 +1,9 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { Service, type Context } from 'cordis'
 import { toolNameForApi, stripToolApiName } from './tool-name.ts'
-import { currentAccountId, currentPluginId, currentRequestWorkspaceId } from '@biu/host-plugin-loader/data-dir'
-import { getAccountPort } from '@biu/host-plugin-loader/ports'
-import { TenantStateMap } from '@biu/host-plugin-loader/tenant-state'
+import { currentAccountId, currentPluginId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
+import { getAccountPort } from '@biu/host-runtime/ports'
+import { TenantStateMap } from '@biu/host-runtime/tenant-state'
 
 export { toolNameForApi, stripToolApiName, TOOL_API_NAME } from './tool-name.ts'
 
