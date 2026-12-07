@@ -6,7 +6,11 @@
  * - 程序化 PMREM 热带海天反射环境贴图 + 无缝衔接 FogExp2 的渐变天空穹顶着色器
  */
 import * as THREE from 'three'
-import { WORLD_MOODS, type WorldMood } from './atoll-layout'
+import {
+  resolveWorldAtmosphere,
+  type FisheryBiomeOverride,
+  type WorldMood,
+} from './atoll-layout'
 
 const TEX_SIZE = 256
 const TEX_MASK = TEX_SIZE - 1
@@ -1601,8 +1605,9 @@ void main() {
 export function createSkyEnvironmentTexture(
   renderer: THREE.WebGLRenderer,
   mood: WorldMood,
+  biome?: FisheryBiomeOverride | null,
 ): THREE.Texture {
-  const spec = WORLD_MOODS[mood]
+  const spec = resolveWorldAtmosphere(mood, biome ?? null)
   const sunDir = new THREE.Vector3(
     spec.sunDir[0],
     spec.sunDir[1],
@@ -1771,13 +1776,18 @@ function moodSkyParams(mood: WorldMood): {
   }
 }
 
-export function createSkyDomeMesh(mood: WorldMood): {
+export function createSkyDomeMesh(
+  mood: WorldMood,
+  initialBiome?: FisheryBiomeOverride | null,
+): {
   mesh: THREE.Mesh
-  setMood: (mood: WorldMood) => void
+  setMood: (mood: WorldMood, biome?: FisheryBiomeOverride | null) => void
+  setCustomColors: (zenith: string, horizon: string, sunColor?: string) => void
   dispose: () => void
 } {
-  const initialSpec = WORLD_MOODS[mood]
+  const initialSpec = resolveWorldAtmosphere(mood, initialBiome ?? null)
   const initialMeta = moodSkyParams(mood)
+  const initStars = Math.max(initialMeta.params[3], initialSpec.starOpacity)
 
   const geometry = new THREE.SphereGeometry(260, 48, 32)
   const material = new THREE.ShaderMaterial({
@@ -1798,8 +1808,15 @@ export function createSkyDomeMesh(mood: WorldMood): {
           initialSpec.sunDir[2],
         ).normalize(),
       },
-      uCloudTint: { value: new THREE.Color(initialMeta.cloudTint) },
-      uMoodParams: { value: new THREE.Vector4(...initialMeta.params) },
+      uCloudTint: { value: new THREE.Color(initialBiome ? initialSpec.hemiSky : initialMeta.cloudTint) },
+      uMoodParams: {
+        value: new THREE.Vector4(
+          initialMeta.params[0],
+          initialMeta.params[1],
+          initialMeta.params[2],
+          initStars,
+        ),
+      },
     },
   })
 
@@ -1808,17 +1825,42 @@ export function createSkyDomeMesh(mood: WorldMood): {
   mesh.renderOrder = -10
   mesh.frustumCulled = false
 
-  const setMood = (nextMood: WorldMood): void => {
-    const spec = WORLD_MOODS[nextMood]
+  const setMood = (
+    nextMood: WorldMood,
+    biome?: FisheryBiomeOverride | null,
+  ): void => {
+    const spec = resolveWorldAtmosphere(nextMood, biome ?? null)
     const meta = moodSkyParams(nextMood)
+    const stars = Math.max(meta.params[3], spec.starOpacity)
+    const cloudOpacity =
+      biome && (biome.fogDensity ?? 0) >= 0.006
+        ? Math.max(meta.params[2], 0.36)
+        : stars > 0.5
+          ? Math.min(meta.params[2], 0.14)
+          : meta.params[2]
     material.uniforms.uZenithColor.value.set(spec.skyZenith)
     material.uniforms.uHorizonColor.value.set(spec.skyHorizon)
     material.uniforms.uSunColor.value.set(spec.sunColor)
     material.uniforms.uSunDir.value
       .set(spec.sunDir[0], spec.sunDir[1], spec.sunDir[2])
       .normalize()
-    material.uniforms.uCloudTint.value.set(meta.cloudTint)
-    material.uniforms.uMoodParams.value.set(...meta.params)
+    material.uniforms.uCloudTint.value.set(biome ? spec.hemiSky : meta.cloudTint)
+    material.uniforms.uMoodParams.value.set(
+      meta.params[0],
+      meta.params[1],
+      cloudOpacity,
+      stars,
+    )
+  }
+
+  const setCustomColors = (
+    zenith: string,
+    horizon: string,
+    sunColor?: string,
+  ): void => {
+    material.uniforms.uZenithColor.value.set(zenith)
+    material.uniforms.uHorizonColor.value.set(horizon)
+    if (sunColor) material.uniforms.uSunColor.value.set(sunColor)
   }
 
   let disposed = false
@@ -1829,5 +1871,5 @@ export function createSkyDomeMesh(mood: WorldMood): {
     material.dispose()
   }
 
-  return { mesh, setMood, dispose }
+  return { mesh, setMood, setCustomColors, dispose }
 }

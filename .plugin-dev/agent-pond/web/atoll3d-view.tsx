@@ -24,9 +24,11 @@ import {
 } from '../shared/types.ts'
 import {
   BIU_TOWN_DISTRICTS,
-  WORLD_MOODS,
   buildConstructionScenePlacements,
   buildIslandPlacements,
+  resolveWorldAtmosphere,
+  type FisheryBiomeOverride,
+  type FisheryKey,
   type IslandPlacement,
   type IslandScene,
   type TownDistrictSpec,
@@ -75,6 +77,7 @@ export interface Atoll3DViewHandle {
   flyToPond: (pondId: string, closeUp?: boolean) => void
   flyToOverview: () => void
   triggerSplash: (pondId: string, gold?: boolean) => void
+  setBoatCamMode: (active: boolean) => void
 }
 
 export interface Atoll3DViewProps {
@@ -86,6 +89,8 @@ export interface Atoll3DViewProps {
   mood: WorldMood
   decorateMode?: boolean
   selectedDecorSlotId?: string | null
+  boatCamMode?: boolean
+  onBoatCamModeChange?: (active: boolean) => void
   onSelectPond: (pondId: string) => void
   onClickBuildPlot: (pos: PondMapPos) => void
   onSelectDecorSlot?: (pondId: string, slotId: string) => void
@@ -104,6 +109,9 @@ const MAX_PAN_RADIUS = 88
 const HERO_DISTANCE = 54
 const HERO_POLAR = 47 * DEG2RAD
 const HERO_AZIMUTH = 0.42
+const AERIAL_FOV = 34
+const HELM_FOV = 54
+const MAX_FREELOOK_YAW = 55 * DEG2RAD
 
 export const ADAPTIVE_DPR_MAX = 1.5
 export const ADAPTIVE_DPR_MIN = 0.75
@@ -376,6 +384,14 @@ interface EngineRuntime {
   polarGoal: number
   distance: number
   distanceGoal: number
+  // 第一视角开船阻尼状态
+  boatCamBlend: number
+  freelookYaw: number
+  freelookYawGoal: number
+  freelookPitch: number
+  freelookPitchGoal: number
+  smoothBoatRoll: number
+  lastAppliedFov: number
   hasCenteredInitially: boolean
   dirty: boolean
   requestImmediateRender: () => void
@@ -392,6 +408,8 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       mood,
       decorateMode = false,
       selectedDecorSlotId = null,
+      boatCamMode,
+      onBoatCamModeChange,
       onSelectPond,
       onClickBuildPlot,
       onSelectDecorSlot,
@@ -416,6 +434,12 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       if (activeScene.kind !== 'construction') return null
       return BIU_TOWN_DISTRICTS.find((d) => d.id === activeScene.districtId) ?? BIU_TOWN_DISTRICTS[0] ?? null
     }, [activeScene])
+
+    const activeBiome = activeConstructionDistrict?.biome ?? null
+    const activeFisheryKey: FisheryKey =
+      activeScene.kind === 'construction' && activeConstructionDistrict
+        ? activeConstructionDistrict.key
+        : 'maldives'
 
     const islands = useMemo<IslandPlacement[]>(() => {
       if (activeScene.kind === 'construction' && activeConstructionDistrict) {
@@ -463,6 +487,8 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
     const latestRef = useRef({
       activeScene,
       isFishingScene,
+      activeBiome,
+      activeFisheryKey,
       ponds,
       islands,
       pondStats,
@@ -471,6 +497,8 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       mood,
       decorateMode,
       selectedDecorSlotId,
+      boatCamMode,
+      onBoatCamModeChange,
       onSelectPond,
       onClickBuildPlot,
       onSelectDecorSlot,
@@ -481,6 +509,8 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
     latestRef.current = {
       activeScene,
       isFishingScene,
+      activeBiome,
+      activeFisheryKey,
       ponds,
       islands,
       pondStats,
@@ -489,6 +519,8 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       mood,
       decorateMode,
       selectedDecorSlotId,
+      boatCamMode,
+      onBoatCamModeChange,
       onSelectPond,
       onClickBuildPlot,
       onSelectDecorSlot,
@@ -499,6 +531,52 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
 
     const hoveredIdRef = useRef<string | null>(null)
     const appliedMoodRef = useRef<WorldMood>(mood)
+    const appliedBiomeRef = useRef<FisheryBiomeOverride | null>(activeBiome)
+    const boatCamActiveRef = useRef<boolean>(
+      Boolean(boatCamMode && isFishingScene && !decorateMode),
+    )
+
+    const applyBoatCamState = (
+      next: boolean,
+      notifyParent: boolean,
+      flyOverviewOnExit: boolean,
+    ) => {
+      const cur = latestRef.current
+      const effective = Boolean(next && cur.isFishingScene && !cur.decorateMode)
+      const changed = boatCamActiveRef.current !== effective
+      boatCamActiveRef.current = effective
+      const eng = engineRef.current
+      if (eng) {
+        eng.freelookYawGoal = 0
+        eng.freelookPitchGoal = 0
+        eng.boat.setFirstPersonMode(effective)
+        if (!effective && changed && flyOverviewOnExit && cur.isFishingScene) {
+          const center = computeArchipelagoCenter(cur.islands)
+          if (center) eng.camTargetGoal.copy(center)
+          else eng.camTargetGoal.set(0, 0.75, 0)
+          eng.distanceGoal = cur.ponds.length <= 1 ? 42 : HERO_DISTANCE
+          eng.polarGoal = HERO_POLAR
+          eng.azimuthGoal = HERO_AZIMUTH
+        }
+        eng.requestImmediateRender()
+      }
+      if (changed && notifyParent) {
+        cur.onBoatCamModeChange?.(effective)
+      }
+    }
+
+    // 同步受控 boatCamMode prop，并在离开马尔代夫钓场或进入装扮模式时自动退出第一视角开船
+    useEffect(() => {
+      if (!isFishingScene || decorateMode) {
+        if (boatCamActiveRef.current) {
+          applyBoatCamState(false, true, !decorateMode)
+        }
+        return
+      }
+      if (boatCamMode !== undefined && boatCamMode !== boatCamActiveRef.current) {
+        applyBoatCamState(boatCamMode, false, true)
+      }
+    }, [boatCamMode, isFishingScene, decorateMode])
 
     // 扁平化每座池塘上的 3D 钓手列表（仅垂钓湾场景展示）
     const anglerBadges = useMemo(() => {
@@ -639,6 +717,9 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         flyToPond(pondId: string, closeUp = false) {
           const eng = engineRef.current
           if (!eng) return
+          if (boatCamActiveRef.current) {
+            applyBoatCamState(false, true, false)
+          }
           const targetIsl = latestRef.current.islands.find(
             (i) => i.id === pondId,
           )
@@ -655,6 +736,9 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         flyToOverview() {
           const eng = engineRef.current
           if (!eng) return
+          if (boatCamActiveRef.current) {
+            applyBoatCamState(false, true, false)
+          }
           if (!latestRef.current.isFishingScene) {
             eng.camTargetGoal.set(0, 1.0, 0)
             eng.distanceGoal = 23.5
@@ -686,6 +770,9 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
           }
           eng.requestImmediateRender()
         },
+        setBoatCamMode(active: boolean) {
+          applyBoatCamState(active, true, true)
+        },
       }),
       [],
     )
@@ -712,10 +799,12 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       const initW = Math.max(container.clientWidth, 1)
       const initH = Math.max(container.clientHeight, 1)
       const initMood = latestRef.current.mood
-      const initMoodSpec = WORLD_MOODS[initMood]
+      const initBiome = latestRef.current.activeBiome
+      const initFisheryKey = latestRef.current.activeFisheryKey
+      const initAtmo = resolveWorldAtmosphere(initMood, initBiome)
 
       renderer.toneMapping = THREE.ACESFilmicToneMapping
-      renderer.toneMappingExposure = initMoodSpec.exposure
+      renderer.toneMappingExposure = initAtmo.exposure
       renderer.outputColorSpace = THREE.SRGBColorSpace
       renderer.shadowMap.enabled = true
       renderer.shadowMap.type = THREE.PCFSoftShadowMap
@@ -725,18 +814,18 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       renderer.setSize(initW, initH, false)
 
       const scene = new THREE.Scene()
-      scene.background = new THREE.Color(initMoodSpec.skyHorizon)
-      const fog = new THREE.FogExp2(initMoodSpec.skyHorizon, initMoodSpec.fogDensity)
+      scene.background = new THREE.Color(initAtmo.skyHorizon)
+      const fog = new THREE.FogExp2(initAtmo.skyHorizon, initAtmo.fogDensity)
       scene.fog = fog
 
-      const camera = new THREE.PerspectiveCamera(34, initW / initH, 0.5, 420)
+      const camera = new THREE.PerspectiveCamera(AERIAL_FOV, initW / initH, 0.25, 420)
 
       // 热带暖阳主光 + 1024 高性价比紧凑阴影贴图（4x 降低每帧阴影开销，树影依然清晰）
       const sunLight = new THREE.DirectionalLight(
-        initMoodSpec.sunColor,
-        initMoodSpec.sunIntensity,
+        initAtmo.sunColor,
+        initAtmo.sunIntensity,
       )
-      sunLight.position.set(...initMoodSpec.sunDir)
+      sunLight.position.set(...initAtmo.sunDir)
       sunLight.castShadow = true
       sunLight.shadow.mapSize.set(1024, 1024)
       sunLight.shadow.camera.left = -34
@@ -753,21 +842,21 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
 
       // 天空 / 碧海半球补光，避免阴影面发灰死黑
       const hemiLight = new THREE.HemisphereLight(
-        initMoodSpec.hemiSky,
-        initMoodSpec.hemiGround,
-        initMoodSpec.hemiIntensity,
+        initAtmo.hemiSky,
+        initAtmo.hemiGround,
+        initAtmo.hemiIntensity,
       )
       scene.add(hemiLight)
 
       // PMREM 海天反射环境贴图 + 无缝渐变天空穹顶
       let envTexture: THREE.Texture | null = null
       try {
-        envTexture = createSkyEnvironmentTexture(renderer, initMood)
+        envTexture = createSkyEnvironmentTexture(renderer, initMood, initBiome)
         scene.environment = envTexture
       } catch {
         envTexture = null
       }
-      const skyDome = createSkyDomeMesh(initMood)
+      const skyDome = createSkyDomeMesh(initMood, initBiome)
       scene.add(skyDome.mesh)
 
       // 程序化 PBR 材质库 + 地形 + 大洋 + 快艇 + 生态
@@ -775,10 +864,10 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       const sharedMatSet = new Set<THREE.Material>(mats.materials)
       const initIslands = latestRef.current.islands
 
-      const terrain = buildAtollTerrain(initIslands, mats.sandNormalMap)
+      const terrain = buildAtollTerrain(initIslands, mats.sandNormalMap, initBiome)
       scene.add(terrain.mesh)
 
-      const ocean = createOceanSystem(initIslands, initMood)
+      const ocean = createOceanSystem(initIslands, initMood, initBiome)
       scene.add(ocean.mesh)
 
       const islandsRoot = new THREE.Group()
@@ -797,9 +886,10 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
 
       const [boatX0, boatZ0] = findSafeBoatSpawn(initIslands)
       const boat = createBoatActor(mats, boatX0, boatZ0)
+      boat.setFirstPersonMode(boatCamActiveRef.current)
       scene.add(boat.group)
 
-      const lagoonLife = createLagoonLifeSystem(initIslands, mats)
+      const lagoonLife = createLagoonLifeSystem(initIslands, mats, initFisheryKey)
       scene.add(lagoonLife.group)
 
       const anglerSystem = createIslandAnglerSystem(mats)
@@ -843,6 +933,13 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         polarGoal: HERO_POLAR,
         distance: HERO_DISTANCE,
         distanceGoal: HERO_DISTANCE,
+        boatCamBlend: boatCamActiveRef.current ? 1 : 0,
+        freelookYaw: 0,
+        freelookYawGoal: 0,
+        freelookPitch: 0,
+        freelookPitchGoal: 0,
+        smoothBoatRoll: 0,
+        lastAppliedFov: AERIAL_FOV,
         hasCenteredInitially: archipelagoCenter !== null,
         dirty: true,
         requestImmediateRender: () => {
@@ -851,14 +948,33 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       }
       engineRef.current = engine
       appliedMoodRef.current = initMood
+      appliedBiomeRef.current = initBiome
       syncAnglersAndDecorNow()
       syncBobbersNow()
 
-      // --- 键盘快艇控制（忽略输入框） ---
+      // --- 键盘快艇控制与第一视角船长镜头切换（忽略输入框） ---
       const keysDown = new Set<string>()
       const onKeyDown = (e: KeyboardEvent) => {
         if (isEditableEventTarget(e.target)) return
         const k = e.key.toLowerCase()
+        if (k === 'escape' && boatCamActiveRef.current) {
+          e.preventDefault()
+          keysDown.clear()
+          applyBoatCamState(false, true, true)
+          return
+        }
+        if (
+          k === 'v' &&
+          !e.metaKey &&
+          !e.ctrlKey &&
+          !e.altKey &&
+          latestRef.current.isFishingScene &&
+          !latestRef.current.decorateMode
+        ) {
+          e.preventDefault()
+          applyBoatCamState(!boatCamActiveRef.current, true, true)
+          return
+        }
         if (
           k === 'w' ||
           k === 'a' ||
@@ -872,6 +988,14 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
           keysDown.add(k)
           engine.dirty = true
           if (k.startsWith('arrow')) e.preventDefault()
+          // 在马尔代夫钓场按下驾驶键即自动切入第一视角开船！
+          if (
+            latestRef.current.isFishingScene &&
+            !latestRef.current.decorateMode &&
+            !boatCamActiveRef.current
+          ) {
+            applyBoatCamState(true, true, false)
+          }
         }
       }
       const onKeyUp = (e: KeyboardEvent) => {
@@ -942,6 +1066,22 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
           dragState.lastX = e.clientX
           dragState.lastY = e.clientY
           dragState.movedDist += Math.hypot(dx, dy)
+
+          if (boatCamActiveRef.current) {
+            // 第一视角驾驶模式：拖拽鼠标自由环视（±55°），油门前进时柔和回正
+            engine.freelookYawGoal = clamp(
+              engine.freelookYawGoal - dx * 0.0052,
+              -MAX_FREELOOK_YAW,
+              MAX_FREELOOK_YAW,
+            )
+            engine.freelookPitchGoal = clamp(
+              engine.freelookPitchGoal - dy * 0.0038,
+              -0.24,
+              0.32,
+            )
+            engine.dirty = true
+            return
+          }
 
           if (dragState.mode === 'orbit') {
             engine.azimuthGoal -= dx * 0.0056
@@ -1036,9 +1176,12 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
             }
           }
 
-          // 3. 拾取岛屿或空沙洲（仅垂钓湾场景响应点击）
+          // 3. 拾取岛屿或空沙洲（仅垂钓湾场景响应点击；第一视角开船中点击岛屿平滑退回俯视并聚焦该岛）
           const hit = pickIslandAtClient(e.clientX, e.clientY)
           if (hit && latestRef.current.isFishingScene) {
+            if (boatCamActiveRef.current) {
+              applyBoatCamState(false, true, false)
+            }
             if (hit.kind === 'pond') {
               latestRef.current.onSelectPond(hit.id)
             } else if (hit.kind === 'slot') {
@@ -1121,13 +1264,25 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         }
       }
 
-      const sunDirVec = new THREE.Vector3(...initMoodSpec.sunDir)
-      const targetSunColor = new THREE.Color(initMoodSpec.sunColor)
-      const targetHemiSky = new THREE.Color(initMoodSpec.hemiSky)
-      const targetHemiGround = new THREE.Color(initMoodSpec.hemiGround)
-      const targetFogColor = new THREE.Color(initMoodSpec.skyHorizon)
-      const targetSunPos = new THREE.Vector3(...initMoodSpec.sunDir)
+      const sunDirVec = new THREE.Vector3(...initAtmo.sunDir)
+      const targetSunColor = new THREE.Color(initAtmo.sunColor)
+      const targetHemiSky = new THREE.Color(initAtmo.hemiSky)
+      const targetHemiGround = new THREE.Color(initAtmo.hemiGround)
+      const targetFogColor = new THREE.Color(initAtmo.skyHorizon)
+      const targetSunPos = new THREE.Vector3(...initAtmo.sunDir)
+      let targetSunIntensity = initAtmo.sunIntensity
+      let targetHemiIntensity = initAtmo.hemiIntensity
+      let targetFogDensity = initAtmo.fogDensity
+      let targetExposure = initAtmo.exposure
+      let targetLanternIntensity = initAtmo.lanternIntensity
+      let currentLanternIntensity = initAtmo.lanternIntensity
+
       const projVec = new THREE.Vector3()
+      const aerialPos = new THREE.Vector3()
+      const helmPos = new THREE.Vector3()
+      const helmLook = new THREE.Vector3()
+      const finalLook = new THREE.Vector3()
+      const camUpVec = new THREE.Vector3(0, 1, 0)
       let lastReportedBoatSpeed = -1
 
       const tick = (nowMs: number) => {
@@ -1142,8 +1297,8 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         prevMs = nowMs
 
         const cur = latestRef.current
-        const moodSpec = WORLD_MOODS[cur.mood]
         const inFishing = cur.isFishingScene
+        const wantBoatCam = inFishing && boatCamActiveRef.current
 
         // 减弱动效模式：无交互且镜头/氛围已稳定时节流空闲渲染，同时保持点击/悬停拾取即时响应
         if (prefersReducedMotion) {
@@ -1151,10 +1306,12 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
             engine.camTarget.distanceToSquared(engine.camTargetGoal) > 1e-4 ||
             Math.abs(engine.azimuth - engine.azimuthGoal) > 1e-4 ||
             Math.abs(engine.polar - engine.polarGoal) > 1e-4 ||
-            Math.abs(engine.distance - engine.distanceGoal) > 1e-3
+            Math.abs(engine.distance - engine.distanceGoal) > 1e-3 ||
+            Math.abs(engine.boatCamBlend - (wantBoatCam ? 1 : 0)) > 1e-3
           const isMoodTransitioning =
             cur.mood !== appliedMoodRef.current ||
-            Math.abs(sunLight.intensity - moodSpec.sunIntensity) > 1e-3
+            cur.activeBiome !== appliedBiomeRef.current ||
+            Math.abs(sunLight.intensity - targetSunIntensity) > 1e-3
           const isBoatMoving =
             inFishing && (keysDown.size > 0 || Math.abs(boat.speed) > 0.02)
           const needsImmediate =
@@ -1181,17 +1338,24 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         engine.dirty = false
         const animDt = prefersReducedMotion ? 0 : dt
 
-        // 昼夜主题切换（光照、雾、天空穹顶、PMREM 反射）
-        if (cur.mood !== appliedMoodRef.current) {
+        // 昼夜情绪 + 全球钓场区域 Biome 联合切换（光照、雾、天空穹顶、PMREM 反射）
+        if (cur.mood !== appliedMoodRef.current || cur.activeBiome !== appliedBiomeRef.current) {
           appliedMoodRef.current = cur.mood
-          skyDome.setMood(cur.mood)
-          targetSunColor.set(moodSpec.sunColor)
-          targetHemiSky.set(moodSpec.hemiSky)
-          targetHemiGround.set(moodSpec.hemiGround)
-          targetFogColor.set(moodSpec.skyHorizon)
-          targetSunPos.set(...moodSpec.sunDir)
+          appliedBiomeRef.current = cur.activeBiome
+          const nextAtmo = resolveWorldAtmosphere(cur.mood, cur.activeBiome)
+          skyDome.setMood(cur.mood, cur.activeBiome)
+          targetSunColor.set(nextAtmo.sunColor)
+          targetHemiSky.set(nextAtmo.hemiSky)
+          targetHemiGround.set(nextAtmo.hemiGround)
+          targetFogColor.set(nextAtmo.skyHorizon)
+          targetSunPos.set(...nextAtmo.sunDir)
+          targetSunIntensity = nextAtmo.sunIntensity
+          targetHemiIntensity = nextAtmo.hemiIntensity
+          targetFogDensity = nextAtmo.fogDensity
+          targetExposure = nextAtmo.exposure
+          targetLanternIntensity = nextAtmo.lanternIntensity
           try {
-            const nextEnv = createSkyEnvironmentTexture(renderer, cur.mood)
+            const nextEnv = createSkyEnvironmentTexture(renderer, cur.mood, cur.activeBiome)
             scene.environment = nextEnv
             if (engine.envTexture) engine.envTexture.dispose()
             engine.envTexture = nextEnv
@@ -1202,62 +1366,44 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
 
         const moodBlend = prefersReducedMotion ? 1 : 1 - Math.exp(-dt * 5.2)
         sunLight.color.lerp(targetSunColor, moodBlend)
-        sunLight.intensity += (moodSpec.sunIntensity - sunLight.intensity) * moodBlend
+        sunLight.intensity += (targetSunIntensity - sunLight.intensity) * moodBlend
         sunDirVec.lerp(targetSunPos, moodBlend)
         hemiLight.color.lerp(targetHemiSky, moodBlend)
         hemiLight.groundColor.lerp(targetHemiGround, moodBlend)
-        hemiLight.intensity += (moodSpec.hemiIntensity - hemiLight.intensity) * moodBlend
+        hemiLight.intensity += (targetHemiIntensity - hemiLight.intensity) * moodBlend
         fog.color.lerp(targetFogColor, moodBlend)
-        fog.density += (moodSpec.fogDensity - fog.density) * moodBlend
+        fog.density += (targetFogDensity - fog.density) * moodBlend
         if (scene.background instanceof THREE.Color) {
           scene.background.lerp(targetFogColor, moodBlend)
         }
         renderer.toneMappingExposure +=
-          (moodSpec.exposure - renderer.toneMappingExposure) * moodBlend
+          (targetExposure - renderer.toneMappingExposure) * moodBlend
+        currentLanternIntensity +=
+          (targetLanternIntensity - currentLanternIntensity) * moodBlend
 
-        // 相机球面阻尼更新（减弱动效时快速收敛，消除持续镜头晃动）
-        const camBlend = prefersReducedMotion ? 1 : 1 - Math.exp(-dt * 8.5)
-        engine.camTarget.lerp(engine.camTargetGoal, camBlend)
-        engine.azimuth += (engine.azimuthGoal - engine.azimuth) * camBlend
-        engine.polar += (engine.polarGoal - engine.polar) * camBlend
-        engine.distance += (engine.distanceGoal - engine.distance) * camBlend
-
-        const sinP = Math.sin(engine.polar)
-        const cosP = Math.cos(engine.polar)
-        camera.position.set(
-          engine.camTarget.x + engine.distance * sinP * Math.sin(engine.azimuth),
-          engine.camTarget.y + engine.distance * cosP,
-          engine.camTarget.z + engine.distance * sinP * Math.cos(engine.azimuth),
-        )
-        camera.lookAt(engine.camTarget)
-
-        // 天空穹顶跟随相机中心，确保平移至边界依然海天无缝
-        skyDome.mesh.position.copy(camera.position)
-
-        // 太阳阴影视锥跟随当前注视中心，确保任何岛屿树影都锐利细腻
-        sunLight.target.position.set(engine.camTarget.x, 0, engine.camTarget.z)
-        sunLight.position.set(
-          engine.camTarget.x + sunDirVec.x,
-          sunDirVec.y,
-          engine.camTarget.z + sunDirVec.z,
-        )
-
-        // 仅在灵池垂钓湾场景显示并驱动 3D 快艇、钓手与海岛装扮
+        // 仅在马尔代夫垂钓湾场景显示并驱动 3D 快艇、钓手与海岛装扮（先于相机计算以消除 1 帧滞后）
         boat.group.visible = inFishing
         engine.anglerSystem.group.visible = inFishing
         engine.decorSystem.group.visible = inFishing
 
+        let boatForwardInput = 0
         if (inFishing) {
           // 读取键盘输入并驱动 3D 快艇
-          const forward =
+          boatForwardInput =
             (keysDown.has('w') || keysDown.has('arrowup') ? 1 : 0) -
             (keysDown.has('s') || keysDown.has('arrowdown') ? 1 : 0)
           const turn =
             (keysDown.has('d') || keysDown.has('arrowright') ? 1 : 0) -
             (keysDown.has('a') || keysDown.has('arrowleft') ? 1 : 0)
 
-          const boatDt = prefersReducedMotion && forward === 0 && turn === 0 && Math.abs(boat.speed) <= 0.02 ? 0 : dt
-          boat.update(animTime, boatDt, { forward, turn }, cur.islands)
+          const boatDt =
+            prefersReducedMotion &&
+            boatForwardInput === 0 &&
+            turn === 0 &&
+            Math.abs(boat.speed) <= 0.02
+              ? 0
+              : dt
+          boat.update(animTime, boatDt, { forward: boatForwardInput, turn }, cur.islands)
 
           // 记录船尾 16 点动态浪花尾迹
           for (let i = engine.wakeTrail.length - 1; i >= 0; i -= 1) {
@@ -1303,10 +1449,111 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
           }
         }
 
+        // 相机球面阻尼更新 + 第一视角船长舵位丝滑过渡（零每帧对象分配）
+        const camBlend = prefersReducedMotion ? 1 : 1 - Math.exp(-dt * 8.5)
+        engine.camTarget.lerp(engine.camTargetGoal, camBlend)
+        engine.azimuth += (engine.azimuthGoal - engine.azimuth) * camBlend
+        engine.polar += (engine.polarGoal - engine.polar) * camBlend
+        engine.distance += (engine.distanceGoal - engine.distance) * camBlend
+
+        const sinP = Math.sin(engine.polar)
+        const cosP = Math.cos(engine.polar)
+        aerialPos.set(
+          engine.camTarget.x + engine.distance * sinP * Math.sin(engine.azimuth),
+          engine.camTarget.y + engine.distance * cosP,
+          engine.camTarget.z + engine.distance * sinP * Math.cos(engine.azimuth),
+        )
+
+        const helmBlendTarget = wantBoatCam ? 1 : 0
+        const helmRate = prefersReducedMotion ? 1 : 1 - Math.exp(-dt * 6.2)
+        engine.boatCamBlend += (helmBlendTarget - engine.boatCamBlend) * helmRate
+        if (Math.abs(engine.boatCamBlend - helmBlendTarget) < 1e-4) {
+          engine.boatCamBlend = helmBlendTarget
+        }
+
+        // 前进加油且未拖拽鼠标时，第一视角自由环视柔和回正船头方向
+        if (wantBoatCam && !dragState.active && boatForwardInput > 0) {
+          const recenter = Math.exp(-dt * 2.4)
+          engine.freelookYawGoal *= recenter
+          engine.freelookPitchGoal *= recenter
+        }
+        engine.freelookYaw += (engine.freelookYawGoal - engine.freelookYaw) * camBlend
+        engine.freelookPitch += (engine.freelookPitchGoal - engine.freelookPitch) * camBlend
+
+        const b = engine.boatCamBlend
+        const sb = b * b * (3 - 2 * b)
+
+        if (sb > 1e-4 && inFishing) {
+          const fwdX = Math.sin(boat.heading)
+          const fwdZ = Math.cos(boat.heading)
+          const rightX = -fwdZ
+          const rightZ = fwdX
+          const waveY = boat.group.position.y
+
+          // 舵位镜头落于船长小 Biu 后上方，清晰越过木质船头、挡风与飘动船首旗远眺碧海群岛
+          helmPos.set(
+            boat.x - fwdX * 1.15,
+            waveY + 1.50,
+            boat.z - fwdZ * 1.15,
+          )
+          const lookYaw = boat.heading + engine.freelookYaw
+          const lookFwdX = Math.sin(lookYaw)
+          const lookFwdZ = Math.cos(lookYaw)
+          helmLook.set(
+            boat.x + lookFwdX * 18.0,
+            0.85 + engine.freelookPitch * 6.0 - boat.pitch * 3.8,
+            boat.z + lookFwdZ * 18.0,
+          )
+
+          const targetRoll = boat.roll * 0.42 * sb
+          engine.smoothBoatRoll += (targetRoll - engine.smoothBoatRoll) * camBlend
+          const rollSin = Math.sin(engine.smoothBoatRoll)
+          const rollCos = Math.cos(engine.smoothBoatRoll)
+          camUpVec.set(rightX * rollSin, rollCos, rightZ * rollSin).normalize()
+          camera.up.copy(camUpVec)
+
+          camera.position.copy(aerialPos).lerp(helmPos, sb)
+          finalLook.copy(engine.camTarget).lerp(helmLook, sb)
+          camera.lookAt(finalLook)
+        } else {
+          engine.smoothBoatRoll = 0
+          camera.up.set(0, 1, 0)
+          camera.position.copy(aerialPos)
+          finalLook.copy(engine.camTarget)
+          camera.lookAt(finalLook)
+        }
+
+        const targetFov = AERIAL_FOV + (HELM_FOV - AERIAL_FOV) * sb
+        if (Math.abs(targetFov - engine.lastAppliedFov) > 0.02) {
+          camera.fov = targetFov
+          engine.lastAppliedFov = targetFov
+          camera.updateProjectionMatrix()
+        }
+
+        // 天空穹顶跟随相机中心，确保平移至边界依然海天无缝
+        skyDome.mesh.position.copy(camera.position)
+
+        // 太阳阴影视锥跟随当前注视中心（第一视角开船时平滑前移至航向焦点），确保任何岛屿树影都锐利细腻
+        const shadowFocusX =
+          sb > 1e-4 && inFishing
+            ? engine.camTarget.x + (boat.x + Math.sin(boat.heading) * 7.5 - engine.camTarget.x) * sb
+            : engine.camTarget.x
+        const shadowFocusZ =
+          sb > 1e-4 && inFishing
+            ? engine.camTarget.z + (boat.z + Math.cos(boat.heading) * 7.5 - engine.camTarget.z) * sb
+            : engine.camTarget.z
+        sunLight.target.position.set(shadowFocusX, 0, shadowFocusZ)
+        sunLight.position.set(
+          shadowFocusX + sunDirVec.x,
+          sunDirVec.y,
+          shadowFocusZ + sunDirVec.z,
+        )
+
         // 更新大洋着色器、所有岛屿与生态（减弱动效时冻结持续波浪与起伏时钟）
         ocean.update({
           time: animTime,
           mood: cur.mood,
+          biome: cur.activeBiome,
           sunDir: sunDirVec,
           boatX: inFishing ? boat.x : 999,
           boatZ: inFishing ? boat.z : 999,
@@ -1325,7 +1572,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
           h.update(animTime, animDt, {
             selected: isSelectedIsland,
             hovered: h.id === hoveredIdRef.current,
-            lanternIntensity: moodSpec.lanternIntensity,
+            lanternIntensity: currentLanternIntensity,
             hookedCount: list?.length ?? 0,
             hasLegendary,
             islandLevel: st?.islandLevel ?? 1,
@@ -1341,7 +1588,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
             },
             camera.position,
           )
-          engine.decorSystem.update(animTime, animDt, moodSpec.lanternIntensity)
+          engine.decorSystem.update(animTime, animDt, currentLanternIntensity)
         }
         engine.lagoonLife.update(animTime, animDt)
 
@@ -1597,7 +1844,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       const eng = engineRef.current
       if (!eng) return
 
-      eng.terrain.updateIslands(islands)
+      eng.terrain.updateIslands(islands, activeBiome)
       eng.ocean.setIslands(islands)
 
       for (const old of eng.islandHandles) {
@@ -1614,10 +1861,10 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         eng.islandHandles.push(handle)
       }
 
-      // 更新浅海鱼群栖息地
+      // 更新浅海/峡湾/湖泊特色鱼群栖息地
       eng.scene.remove(eng.lagoonLife.group)
       eng.lagoonLife.dispose()
-      eng.lagoonLife = createLagoonLifeSystem(islands, eng.mats)
+      eng.lagoonLife = createLagoonLifeSystem(islands, eng.mats, activeFisheryKey)
       eng.scene.add(eng.lagoonLife.group)
       syncAnglersAndDecorNow()
       syncBobbersNow()
@@ -1768,7 +2015,12 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
                       type="button"
                       className={`ap3-fallback-card${isSelected ? ' is-selected' : ''}${isFull ? ' is-full' : ''}`}
                       aria-pressed={isSelected}
-                      onClick={() => onSelectPond(pond.id)}
+                      onClick={() => {
+                  if (boatCamActiveRef.current) {
+                    applyBoatCamState(false, true, false)
+                  }
+                  onSelectPond(pond.id)
+                }}
                       style={{
                         display: 'flex',
                         flexDirection: 'column',
@@ -1920,7 +2172,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
                     {activeConstructionDistrict.name}
                   </strong>
                   <p style={{ margin: '6px 0 0', fontSize: '12.5px', opacity: 0.85 }}>
-                    🚧 装修中 {activeConstructionDistrict.progress}% · {activeConstructionDistrict.tagline}
+                    🚧 筹备中 {activeConstructionDistrict.progress}% · {activeConstructionDistrict.region} · {activeConstructionDistrict.tagline}
                   </p>
                 </div>
               )
@@ -1943,7 +2195,12 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
                   }}
                   className="ap3-slot-pin"
                   style={{ opacity: 0, pointerEvents: 'none' }}
-                  onClick={() => onClickBuildPlot({ gx: isl.gx, gz: isl.gz })}
+                  onClick={() => {
+                    if (boatCamActiveRef.current) {
+                      applyBoatCamState(false, true, false)
+                    }
+                    onClickBuildPlot({ gx: isl.gx, gz: isl.gz })
+                  }}
                   title="在此空白沙洲开凿新池塘"
                 >
                   <span className="ap3-slot-plus">＋</span>
@@ -1967,9 +2224,9 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
                   style={{ opacity: 0, pointerEvents: 'none', cursor: 'default' }}
                   title={`${dist.name} · ${dist.tagline}`}
                 >
-                  <span>{dist.emoji}</span>
+                  <span>{dist.flag}</span>
                   <span className="ap3-pin-name">{dist.name}</span>
-                  <span className="ap3-pin-wip">🚧 装修中 {dist.progress}%</span>
+                  <span className="ap3-pin-wip">🚧 筹备中 {dist.progress}%</span>
                 </button>
               )
             }
@@ -1993,7 +2250,12 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
                 }}
                 className={`ap3-world-tag${isSelected ? ' is-selected' : ''}${needsSetup ? ' is-setup' : ''}`}
                 style={{ opacity: 0, pointerEvents: 'none' }}
-                onClick={() => onSelectPond(pond.id)}
+                onClick={() => {
+                  if (boatCamActiveRef.current) {
+                    applyBoatCamState(false, true, false)
+                  }
+                  onSelectPond(pond.id)
+                }}
               >
                 <span
                   className="ap3-tag-dot"
