@@ -279,6 +279,13 @@ export const ANGLER_ROLE_PRESETS: Array<{
     rodDepth: 'deep',
     persona: '统筹上游投喂与全局视角，擅长把零散线索收敛成可落地的大鱼王。',
   },
+  {
+    name: '细节巡航钓手',
+    hatStyle: 'straw',
+    outfitColor: '#a855f7',
+    rodDepth: 'standard',
+    persona: '专注查漏补缺与边缘场景，善于挖掘被忽略的体验细节与隐性风险。',
+  },
 ]
 
 export const ISLAND_DECOR_CATALOG: IslandDecorItemSpec[] = [
@@ -297,7 +304,7 @@ export const ISLAND_DECOR_CATALOG: IslandDecorItemSpec[] = [
   { id: 'drying_rack', name: '海风晒鱼架', emoji: '🐟', category: 'fishing', blurb: '木架随池塘累计留鱼数自动挂满咸香鱼干', unlock: { kind: 'free' } },
   { id: 'bait_barrels', name: '秘制鱼饵桶', emoji: '🪣', category: 'fishing', blurb: '装满秘制鱼饵的橡木桶与盘绳渔具角', unlock: { kind: 'free' } },
   { id: 'sonar_buoy', name: '声呐探测浮标', emoji: '📡', category: 'fishing', blurb: '池塘接入数据源时自动旋转并扩散青色探测波纹', unlock: { kind: 'free' } },
-  { id: 'floating_pier', name: '延伸浮桥钓台', emoji: '🪵', category: 'fishing', blurb: '留鱼解锁：扩建水上浮台，该岛最大钓手席位升至 4 名', unlock: { kind: 'kept', minKept: 2 } },
+  { id: 'floating_pier', name: '延伸浮桥钓台', emoji: '🪵', category: 'fishing', blurb: '留鱼解锁：扩建水上浮桥钓台，为满编 5 人垂钓小队增添开阔栈道视野', unlock: { kind: 'kept', minKept: 2 } },
 
   // 👑 稀有纪念雕像（3 款靠真实收菜 / 鱼王解锁）
   { id: 'lighthouse', name: '红白导航灯塔', emoji: '🗼', category: 'trophy', blurb: '留鱼 3 条解锁：夜晚自动旋转扫射柔和航海光束', unlock: { kind: 'kept', minKept: 3 } },
@@ -336,9 +343,8 @@ export function getPondAnglers(pond: Pick<PondConfig, 'angler' | 'anglers'>): Po
   return [pond.angler]
 }
 
-export function getMaxAnglersForPond(pond: Pick<PondConfig, 'decorations'>): number {
-  const hasFloatingPier = Boolean(pond.decorations?.some((d) => d.itemId === 'floating_pier'))
-  return hasFloatingPier ? 4 : 3
+export function getMaxAnglersForPond(_pond: Pick<PondConfig, 'decorations'>): number {
+  return 5
 }
 
 export type PondSubject = {

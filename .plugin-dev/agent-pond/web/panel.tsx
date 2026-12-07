@@ -29,6 +29,7 @@ import {
   applyStarterPresetApi,
   castLineApi,
   clearHookedFishApi,
+  clonePondApi,
   deletePondApi,
   fetchPondState,
   managePondAnglerApi,
@@ -544,6 +545,27 @@ export function AgentPondPanel() {
     }
   }
 
+  const handleClonePond = async (sourcePondId: string) => {
+    setBusyKey('clone-pond')
+    try {
+      const res = await clonePondApi(sourcePondId)
+      setState(res.state)
+      syncHookedCountsAndNotifyBite(res.state, false)
+      setActivePondId(res.pond.id)
+      setDrawerOpen(true)
+      audioRef.current?.play('dig_pond')
+      showToast(res.message || `📋 已拷贝出新池塘「${res.pond.name}」！`)
+      setTimeout(() => {
+        flyToPond(res.pond.id)
+        worldRef.current?.triggerSplash(res.pond.id, true)
+      }, 150)
+    } catch (err) {
+      showToast(`拷贝池塘失败：${String(err)}`)
+    } finally {
+      setBusyKey(null)
+    }
+  }
+
   const handleDeletePond = async (pondId: string) => {
     setBusyKey('delete-pond')
     audioRef.current?.play('ui_click')
@@ -849,7 +871,7 @@ export function AgentPondPanel() {
     return m
   }, [activePond?.decorations])
   const selectedSlotItemId = activeDecorMap.get(selectedDecorSlotId) ?? null
-  const maxAnglers = activePond ? getMaxAnglersForPond(activePond) : 3
+  const maxAnglers = activePond ? getMaxAnglersForPond(activePond) : 5
   const isFishingScene = activeScene.kind === 'fishing'
 
   const mapStats = useMemo<IslandMapStats>(() => {
@@ -1082,8 +1104,8 @@ export function AgentPondPanel() {
         </div>
       </header>
 
-      {/* === 底部：垂钓湾装扮坞 OR 当前场景专属操作提示 === */}
-      {isFishingScene && decorateMode && activePond ? (
+      {/* === 底部：仅装扮模式展示装扮坞（日常隐藏底部说明文字，保持海面纯净） === */}
+      {isFishingScene && decorateMode && activePond && (
         <div className="ap3-decor-dock">
           <div className="ap3-decor-dock-top">
             <div className="ap3-decor-dock-title">
@@ -1201,12 +1223,6 @@ export function AgentPondPanel() {
               )
             })}
           </div>
-        </div>
-      ) : (
-        <div className="ap3-hud-bottom">
-          {isFishingScene
-            ? '左键拖拽 360° 环视 · 滚轮缩放 · WASD 驾驶快艇 · 点击 3D 钓手看会话 · 点左上角切换海域地图'
-            : '左键拖拽 360° 围观小 Biu 施工队 · 滚轮放大看细节 · 点左上角返回灵池垂钓湾'}
         </div>
       )}
 
@@ -1331,6 +1347,15 @@ export function AgentPondPanel() {
               </div>
             </div>
             <div className="ap3-btn-row">
+              <button
+                type="button"
+                className="ap3-mini-pill"
+                disabled={busyKey === 'clone-pond'}
+                onClick={() => void handleClonePond(activePond.id)}
+                title="一键按当前池塘的配置（主题、水源、浮标上限与钓手编队）拷贝出新池塘"
+              >
+                {busyKey === 'clone-pond' ? '拷贝中…' : '拷贝'}
+              </button>
               <button type="button" className="ap3-mini-pill" onClick={() => setPondModal({ mode: 'edit' })}>
                 设置
               </button>
@@ -1367,7 +1392,7 @@ export function AgentPondPanel() {
           </div>
 
           <div className="ap3-drawer-scroll">
-            {/* 驻岛 3D 活体钓手编队（1~4 名，实时可见状态、单人抛竿与直达会话） */}
+            {/* 驻岛 2.5D 活体钓手编队（1~5 名，实时可见状态、单人抛竿与直达会话） */}
             <div className="ap3-roster-card">
               <div className="ap3-roster-head">
                 <strong>
@@ -1387,8 +1412,8 @@ export function AgentPondPanel() {
                     disabled={busyKey === 'angler:add' || activeAnglers.length >= maxAnglers}
                     onClick={() => void handleAddAngler()}
                     title={
-                      activeAnglers.length >= maxAnglers && maxAnglers < 4
-                        ? '在装扮模式摆上「延伸浮桥钓台」即可解锁第 4 名钓手席位'
+                      activeAnglers.length >= maxAnglers
+                        ? `当前岛屿已满员（最多 ${maxAnglers} 名钓手）`
                         : '增派一名新钓手登岛垂钓'
                     }
                   >
@@ -2398,25 +2423,9 @@ const WORLD3D_STYLES = `
   .ap3-brand-text small, .ap3-hide-narrow { display: none; }
 }
 
-.ap3-hud-bottom {
-  position: absolute;
-  bottom: 14px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 15;
-  padding: 5px 14px;
-  border-radius: 999px;
-  background: rgba(14, 45, 42, 0.90);
-  border: 1px solid rgba(247, 241, 225, 0.22);
-  color: #e4efe9;
-  font-size: 11.5px;
-  pointer-events: none;
-  white-space: nowrap;
-}
-
 .ap3-toast {
   position: absolute;
-  bottom: 48px;
+  bottom: 22px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 40;

@@ -96,11 +96,11 @@ export interface Atoll3DViewProps {
 const DEG2RAD = Math.PI / 180
 const MIN_POLAR = 24 * DEG2RAD
 const MAX_POLAR = 68 * DEG2RAD
-const MIN_DISTANCE = 14
-const MAX_DISTANCE = 112
-const MAX_PAN_RADIUS = 72
+const MIN_DISTANCE = 15
+const MAX_DISTANCE = 128
+const MAX_PAN_RADIUS = 88
 
-const HERO_DISTANCE = 48
+const HERO_DISTANCE = 54
 const HERO_POLAR = 47 * DEG2RAD
 const HERO_AZIMUTH = 0.42
 
@@ -163,11 +163,11 @@ function findSafeBoatSpawn(islands: readonly IslandPlacement[]): [number, number
   const baseX = firstPond ? firstPond.x : 0
   const baseZ = firstPond ? firstPond.z : 0
   const offsets: Array<[number, number]> = [
-    [5.8, 7.6],
-    [-6.5, 7.8],
-    [8.2, 4.2],
-    [0.0, 10.2],
-    [10.5, 9.5],
+    [8.2, 10.2],
+    [-8.8, 10.2],
+    [10.8, 5.4],
+    [0.0, 12.6],
+    [12.5, 11.5],
   ]
   for (const [ox, oz] of offsets) {
     const cx = baseX + ox
@@ -483,7 +483,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
             0.85,
             clamp(targetIsl.z, -MAX_PAN_RADIUS, MAX_PAN_RADIUS),
           )
-          eng.distanceGoal = closeUp ? 21.5 : 27
+          eng.distanceGoal = closeUp ? 25 : 32
           eng.polarGoal = (closeUp ? 41 : 44) * DEG2RAD
         },
         flyToOverview() {
@@ -500,7 +500,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
           if (center) eng.camTargetGoal.copy(center)
           else eng.camTargetGoal.set(0, 0.75, 0)
           const pondCount = latestRef.current.ponds.length
-          eng.distanceGoal = pondCount <= 1 ? 38 : 54
+          eng.distanceGoal = pondCount <= 1 ? 42 : 60
           eng.polarGoal = HERO_POLAR
           eng.azimuthGoal = HERO_AZIMUTH
         },
@@ -1108,9 +1108,14 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         }
 
         if (inFishing) {
-          engine.anglerSystem.update(elapsed, dt, (sx, sz, gold) => {
-            engine.lagoonLife.spawnSplash(sx, sz, gold ? 1.45 : 1.05, Boolean(gold))
-          })
+          engine.anglerSystem.update(
+            elapsed,
+            dt,
+            (sx, sz, gold) => {
+              engine.lagoonLife.spawnSplash(sx, sz, gold ? 1.45 : 1.05, Boolean(gold))
+            },
+            camera.position,
+          )
           engine.decorSystem.update(elapsed, dt, moodSpec.lanternIntensity)
         }
         engine.lagoonLife.update(elapsed, dt)

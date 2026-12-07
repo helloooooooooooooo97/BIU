@@ -77,8 +77,12 @@ test('Workbench opens session-independent workbench-tabs plugins and toggles act
       sessionView={sessionView as never}
       slots={slotSvc}
       renderSlot={() => null}
+      cornerDock={<div data-testid="corner-dock-stub">CornerMascot</div>}
     />,
   )
+
+  // Corner dock is visible on non-plugin home tab
+  expect(view.queryByTestId('corner-dock-stub')).not.toBeNull()
 
   // Open plugin tab in independent workbench with sessionId === null
   act(() => {
@@ -88,6 +92,8 @@ test('Workbench opens session-independent workbench-tabs plugins and toggles act
     const body = view.getByTestId('demo-plugin-body')
     expect(body.getAttribute('data-active')).toBe('true')
   })
+  // Corner dock is hidden while a plugin tab is active
+  expect(view.queryByTestId('corner-dock-stub')).toBeNull()
 
   // Switching to another tab sets active=false on the hidden plugin tab
   act(() => {

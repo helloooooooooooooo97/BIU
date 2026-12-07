@@ -675,7 +675,59 @@ test('agent-pond packs cleanly, mounts inside StoreCapability sandbox, and execu
     assert.equal(lockedRes.status, 200)
     const prog = (lockedRes.body.state as PondStatePayload).progression
     assert.equal(lockedRes.body.ok, prog.totalLegendary >= 1)
+
+    // 16. 50 条鱼浮标上限 + 5 名钓手编队上限 + 按已有池塘一键拷贝新池塘（独立新 /agents 不冲突）
+    const curPond = (lockedRes.body.state as PondStatePayload).config.ponds.find((p) => p.id === 'pond-req')!
+    const raiseCapRes = await callRoute(routes, 'POST /api/agent-pond/ponds', {
+      workspaceId: 'ws-pond',
+      body: { ...curPond, maxPendingHooks: 50 },
+    })
+    assert.equal(raiseCapRes.status, 200)
+    const capPond = (raiseCapRes.body.state as PondStatePayload).config.ponds.find((p) => p.id === 'pond-req')!
+    assert.equal(capPond.maxPendingHooks, 50)
+
+    // 从 1 名钓手陆续增派至 5 名满员，第 6 名被上限拦截
+    for (let seat = 2; seat <= 5; seat += 1) {
+      const addSeatRes = await callRoute(routes, 'POST /api/agent-pond/ponds/:pondId/anglers', {
+        workspaceId: 'ws-pond',
+        params: { pondId: 'pond-req' },
+        body: { action: 'add', name: `海岛钓手#${seat}` },
+      })
+      assert.equal(addSeatRes.status, 200)
+      assert.equal(addSeatRes.body.ok, true, `expected seat #${seat} to be added`)
+    }
+    const sixthRes = await callRoute(routes, 'POST /api/agent-pond/ponds/:pondId/anglers', {
+      workspaceId: 'ws-pond',
+      params: { pondId: 'pond-req' },
+      body: { action: 'add', name: '第6名溢出钓手' },
+    })
+    assert.equal(sixthRes.status, 200)
+    assert.equal(sixthRes.body.ok, false)
+    const stateBeforeClone = sixthRes.body.state as PondStatePayload
+    assert.equal(stateBeforeClone.pondStats['pond-req'].anglers.length, 5)
+
+    // 按 pond-req 一键拷贝新池塘：保留主题、水源、50 上限与 5 名钓手设定，但所有 /agents 均独立新建不与源池塘碰撞
+    const srcAgentIds = new Set(stateBeforeClone.pondStats['pond-req'].anglers.map((a) => a.agentId))
+    const cloneRes = await callRoute(routes, 'POST /api/agent-pond/ponds/:pondId/clone', {
+      workspaceId: 'ws-pond',
+      params: { pondId: 'pond-req' },
+      body: {},
+    })
+    assert.equal(cloneRes.status, 200, JSON.stringify(cloneRes.body))
+    assert.equal(cloneRes.body.ok, true)
+    const clonedPond = cloneRes.body.pond as PondStatePayload['config']['ponds'][number]
+    const stateAfterClone = cloneRes.body.state as PondStatePayload
+    assert.notEqual(clonedPond.id, 'pond-req')
+    assert.ok(clonedPond.name.includes('副本'))
+    assert.equal(clonedPond.maxPendingHooks, 50)
+    assert.deepEqual(clonedPond.subject, capPond.subject)
+    const clonedAnglers = stateAfterClone.pondStats[clonedPond.id].anglers
+    assert.equal(clonedAnglers.length, 5)
+    for (const ca of clonedAnglers) {
+      assert.ok(ca.agentId, 'expected cloned angler to spawn its own /agents id')
+      assert.equal(srcAgentIds.has(ca.agentId), false, 'expected cloned angler agentId not to collide with source pond')
+    }
   } finally {
     await rm(tempRoot, { recursive: true, force: true })
   }
-})
+}, 20_000)

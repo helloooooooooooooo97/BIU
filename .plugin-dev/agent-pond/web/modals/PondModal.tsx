@@ -42,6 +42,7 @@ export function PondModal({
   onDelete,
 }: PondModalProps) {
   const isEdit = Boolean(initialPond)
+  const [cloneSourceId, setCloneSourceId] = useState('')
   const [templateKey, setTemplateKey] = useState<PondTemplateKey>(initialPond?.templateKey ?? 'requirement')
   const [name, setName] = useState(initialPond?.name ?? '')
   const [accentColor, setAccentColor] = useState(initialPond?.accentColor ?? POND_TEMPLATES.requirement.accentColor)
@@ -62,6 +63,37 @@ export function PondModal({
   const [intervalMinutes, setIntervalMinutes] = useState(initialPond?.angler.intervalMinutes ?? 60)
   const [rodDepth, setRodDepth] = useState<'shallow' | 'standard' | 'deep'>(initialPond?.angler.rodDepth ?? 'standard')
   const [sources, setSources] = useState<PondSourceConfig[]>(initialPond?.sources ?? [])
+
+  const handleCopyFromPond = (sourceId: string) => {
+    setCloneSourceId(sourceId)
+    if (!sourceId) return
+    const src = allPonds.find((p) => p.id === sourceId)
+    if (!src) return
+    const nowTag = Date.now().toString(36)
+    setTemplateKey(src.templateKey)
+    setName(`${src.name} (副本)`)
+    setAccentColor(src.accentColor)
+    setProjectName(src.subject.projectName)
+    setProjectPath(src.subject.projectPath)
+    setTopic(src.subject.topic)
+    setTargetUsers(src.subject.targetUsers)
+    setGoal(src.waterMemory.goal)
+    setMaxPendingHooks(src.maxPendingHooks)
+    setDownstreamPondId(src.downstreamPondId ?? '')
+    setAnglerName(src.angler.name)
+    // 清空绑定 Agent，让新池塘自动孵化独立专属 Agent 避免与原池塘冲突
+    setAnglerAgentId('')
+    setAnglerPersona(src.angler.persona)
+    setAutoMode(src.angler.autoMode)
+    setIntervalMinutes(src.angler.intervalMinutes)
+    setRodDepth(src.angler.rodDepth)
+    setSources(
+      src.sources.map((s, idx) => ({
+        ...s,
+        id: `src-${nowTag}-${idx + 1}`,
+      })),
+    )
+  }
 
   const handleSelectTemplate = (key: PondTemplateKey) => {
     setTemplateKey(key)
@@ -101,7 +133,21 @@ export function PondModal({
     const finalName =
       name.trim() ||
       (projectName.trim() ? `${projectName.trim()}·${POND_TEMPLATES[templateKey].label}` : POND_TEMPLATES[templateKey].label)
+    const clonedSrc = !isEdit && cloneSourceId ? allPonds.find((p) => p.id === cloneSourceId) : undefined
     const base = initialPond ?? createPondFromTemplate(`pond-${Date.now().toString(36)}`, finalName, templateKey)
+    const clonedAnglers =
+      clonedSrc && clonedSrc.anglers && clonedSrc.anglers.length > 0
+        ? clonedSrc.anglers.slice(0, 5).map((a, idx) => ({
+            ...a,
+            id: `angler-${Date.now().toString(36)}-${idx + 1}`,
+            name: idx === 0 ? anglerName.trim() || a.name : a.name,
+            agentId: idx === 0 ? anglerAgentId : '',
+            persona: idx === 0 ? anglerPersona.trim() || a.persona : a.persona,
+            autoMode: idx === 0 ? autoMode : a.autoMode,
+            intervalMinutes: idx === 0 ? intervalMinutes : a.intervalMinutes,
+            rodDepth: idx === 0 ? rodDepth : a.rodDepth,
+          }))
+        : undefined
     await onSave({
       ...base,
       id: initialPond?.id,
@@ -117,9 +163,11 @@ export function PondModal({
       },
       maxPendingHooks,
       downstreamPondId: downstreamPondId || null,
+      schemaFields: clonedSrc ? clonedSrc.schemaFields.map((f) => ({ ...f })) : base.schemaFields,
+      fishSpeciesOptions: clonedSrc ? [...clonedSrc.fishSpeciesOptions] : base.fishSpeciesOptions,
       sources: sources.filter((s) => s.name.trim() || s.target.trim()),
       waterMemory: {
-        ...base.waterMemory,
+        ...(clonedSrc ? clonedSrc.waterMemory : base.waterMemory),
         goal: goal.trim() || POND_TEMPLATES[templateKey].defaultGoal,
       },
       angler: {
@@ -131,6 +179,7 @@ export function PondModal({
         intervalMinutes,
         rodDepth,
       },
+      ...(clonedAnglers ? { anglers: clonedAnglers } : {}),
     })
   }
 
@@ -153,6 +202,21 @@ export function PondModal({
         </div>
 
         <div className="ap-modal-body">
+          {/* 0. 新建模式：支持从已有池塘一键拷贝全套配置 */}
+          {!isEdit && allPonds.length > 0 && (
+            <div className="ap-field">
+              <label>📋 从已有池塘拷贝配置（可选，免重复配置主题/水源/钓手）</label>
+              <select value={cloneSourceId} onChange={(e) => handleCopyFromPond(e.target.value)}>
+                <option value="">（从空白模板新建）</option>
+                {allPonds.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    拷贝「{p.name}」{p.subject.projectName ? ` · ${p.subject.projectName}` : ''}（{p.anglers?.length ?? 1} 名钓手 · 上限 {p.maxPendingHooks} 条）
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           {/* 1. 项目与主题硬锚点（放最顶部！） */}
           <div className="ap-section-box">
             <div className="ap-section-title">1. 目标项目与聚焦主题（决定钓手去哪捞、绝不跑偏）</div>
@@ -224,13 +288,13 @@ export function PondModal({
               <input value={name} onChange={(e) => setName(e.target.value)} placeholder="留空则按项目+类型命名" />
             </div>
             <div className="ap-field">
-              <label>浮标上限（满额自动停竿）</label>
+              <label>浮标上限（1~50，满额自动停竿）</label>
               <input
                 type="number"
                 min={1}
-                max={30}
+                max={50}
                 value={maxPendingHooks}
-                onChange={(e) => setMaxPendingHooks(Math.max(1, Math.min(30, Number(e.target.value) || 5)))}
+                onChange={(e) => setMaxPendingHooks(Math.max(1, Math.min(50, Number(e.target.value) || 5)))}
               />
             </div>
             <div className="ap-field">
