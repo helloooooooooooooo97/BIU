@@ -104,6 +104,162 @@ const HERO_DISTANCE = 54
 const HERO_POLAR = 47 * DEG2RAD
 const HERO_AZIMUTH = 0.42
 
+export const ADAPTIVE_DPR_MAX = 1.5
+export const ADAPTIVE_DPR_MIN = 0.75
+export const ADAPTIVE_DPR_LOW_FPS = 35
+export const ADAPTIVE_DPR_HIGH_FPS = 52
+export const ADAPTIVE_DPR_LOW_SUSTAIN_MS = 1500
+export const ADAPTIVE_DPR_HIGH_SUSTAIN_MS = 3000
+const ADAPTIVE_DPR_WINDOW_SIZE = 20
+const ADAPTIVE_DPR_MAX_VALID_INTERVAL_MS = 500
+const REDUCED_MOTION_IDLE_INTERVAL_MS = 500
+
+export interface AdaptiveDprState {
+  currentDpr: number
+  maxDpr: number
+  frameIntervalsMs: number[]
+  lowFpsDurationMs: number
+  highFpsDurationMs: number
+}
+
+export interface AdaptiveDprStepResult {
+  nextDpr: number
+  changed: boolean
+  direction: 'down' | 'up' | 'none'
+  avgFps: number
+  state: AdaptiveDprState
+}
+
+function buildDprLadder(maxDpr: number): number[] {
+  const capped = Math.max(ADAPTIVE_DPR_MIN, Math.min(maxDpr, ADAPTIVE_DPR_MAX))
+  const candidates = [capped, 1.0, ADAPTIVE_DPR_MIN].filter((v) => v <= capped + 1e-6)
+  const unique: number[] = []
+  for (const tier of candidates) {
+    if (unique.every((existing) => Math.abs(existing - tier) > 1e-4)) {
+      unique.push(tier)
+    }
+  }
+  return unique.sort((a, b) => b - a)
+}
+
+export function createAdaptiveDprState(devicePixelRatio = 1): AdaptiveDprState {
+  const safeDpr = Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1
+  const maxDpr = Math.max(ADAPTIVE_DPR_MIN, Math.min(safeDpr, ADAPTIVE_DPR_MAX))
+  return {
+    currentDpr: maxDpr,
+    maxDpr,
+    frameIntervalsMs: [],
+    lowFpsDurationMs: 0,
+    highFpsDurationMs: 0,
+  }
+}
+
+/**
+ * Pure adaptive DPR step helper for rolling FPS monitoring:
+ * - Sustained <35fps for >=1.5s steps pixel ratio down: Math.min(dpr, 1.5) -> 1.0 -> 0.75
+ * - Sustained >52fps for >=3.0s recovers progressively one tier back toward maxDpr
+ */
+export function computeNextAdaptiveDpr(
+  prev: AdaptiveDprState,
+  frameIntervalMs: number,
+): AdaptiveDprStepResult {
+  if (
+    !Number.isFinite(frameIntervalMs) ||
+    frameIntervalMs <= 0 ||
+    frameIntervalMs > ADAPTIVE_DPR_MAX_VALID_INTERVAL_MS
+  ) {
+    const existingAvg =
+      prev.frameIntervalsMs.length > 0
+        ? 1000 / (prev.frameIntervalsMs.reduce((a, b) => a + b, 0) / prev.frameIntervalsMs.length)
+        : 60
+    return {
+      nextDpr: prev.currentDpr,
+      changed: false,
+      direction: 'none',
+      avgFps: existingAvg,
+      state: prev,
+    }
+  }
+
+  const nextIntervals =
+    prev.frameIntervalsMs.length >= ADAPTIVE_DPR_WINDOW_SIZE
+      ? [...prev.frameIntervalsMs.slice(1), frameIntervalMs]
+      : [...prev.frameIntervalsMs, frameIntervalMs]
+
+  const avgInterval =
+    nextIntervals.reduce((acc, v) => acc + v, 0) / nextIntervals.length
+  const avgFps = 1000 / Math.max(avgInterval, 1)
+
+  let lowFpsDurationMs = prev.lowFpsDurationMs
+  let highFpsDurationMs = prev.highFpsDurationMs
+
+  if (avgFps < ADAPTIVE_DPR_LOW_FPS) {
+    lowFpsDurationMs += frameIntervalMs
+    highFpsDurationMs = 0
+  } else if (avgFps > ADAPTIVE_DPR_HIGH_FPS) {
+    highFpsDurationMs += frameIntervalMs
+    lowFpsDurationMs = 0
+  } else {
+    lowFpsDurationMs = Math.max(0, lowFpsDurationMs - frameIntervalMs * 0.5)
+    highFpsDurationMs = 0
+  }
+
+  const ladder = buildDprLadder(prev.maxDpr)
+  let tierIdx = ladder.findIndex((t) => Math.abs(t - prev.currentDpr) < 1e-4)
+  if (tierIdx === -1) {
+    tierIdx = ladder.findIndex((t) => t <= prev.currentDpr + 1e-4)
+    if (tierIdx === -1) tierIdx = ladder.length - 1
+  }
+
+  if (lowFpsDurationMs >= ADAPTIVE_DPR_LOW_SUSTAIN_MS && tierIdx < ladder.length - 1) {
+    const nextDpr = ladder[tierIdx + 1]
+    return {
+      nextDpr,
+      changed: true,
+      direction: 'down',
+      avgFps,
+      state: {
+        currentDpr: nextDpr,
+        maxDpr: prev.maxDpr,
+        frameIntervalsMs: [],
+        lowFpsDurationMs: 0,
+        highFpsDurationMs: 0,
+      },
+    }
+  }
+
+  if (highFpsDurationMs >= ADAPTIVE_DPR_HIGH_SUSTAIN_MS && tierIdx > 0) {
+    const nextDpr = ladder[tierIdx - 1]
+    return {
+      nextDpr,
+      changed: true,
+      direction: 'up',
+      avgFps,
+      state: {
+        currentDpr: nextDpr,
+        maxDpr: prev.maxDpr,
+        frameIntervalsMs: [],
+        lowFpsDurationMs: 0,
+        highFpsDurationMs: 0,
+      },
+    }
+  }
+
+  return {
+    nextDpr: prev.currentDpr,
+    changed: false,
+    direction: 'none',
+    avgFps,
+    state: {
+      currentDpr: prev.currentDpr,
+      maxDpr: prev.maxDpr,
+      frameIntervalsMs: nextIntervals,
+      lowFpsDurationMs,
+      highFpsDurationMs,
+    },
+  }
+}
+
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v
 }
@@ -220,6 +376,8 @@ interface EngineRuntime {
   distance: number
   distanceGoal: number
   hasCenteredInitially: boolean
+  dirty: boolean
+  requestImmediateRender: () => void
 }
 
 export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
@@ -485,6 +643,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
           )
           eng.distanceGoal = closeUp ? 25 : 32
           eng.polarGoal = (closeUp ? 41 : 44) * DEG2RAD
+          eng.requestImmediateRender()
         },
         flyToOverview() {
           const eng = engineRef.current
@@ -494,6 +653,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
             eng.distanceGoal = 23.5
             eng.polarGoal = 43 * DEG2RAD
             eng.azimuthGoal = 0.4
+            eng.requestImmediateRender()
             return
           }
           const center = computeArchipelagoCenter(latestRef.current.islands)
@@ -503,6 +663,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
           eng.distanceGoal = pondCount <= 1 ? 42 : 60
           eng.polarGoal = HERO_POLAR
           eng.azimuthGoal = HERO_AZIMUTH
+          eng.requestImmediateRender()
         },
         triggerSplash(pondId: string, gold = false) {
           const eng = engineRef.current
@@ -516,6 +677,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
           } else {
             eng.lagoonLife.spawnSplash(eng.boat.x, eng.boat.z, gold ? 1.4 : 1.05, gold)
           }
+          eng.requestImmediateRender()
         },
       }),
       [],
@@ -550,8 +712,9 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       renderer.outputColorSpace = THREE.SRGBColorSpace
       renderer.shadowMap.enabled = true
       renderer.shadowMap.type = THREE.PCFSoftShadowMap
-      // 封顶 1.5x DPR：Retina 屏削减 44% 像素填充率的同时保持 MSAA 锐利观感
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5))
+      // 封顶 1.5x DPR：Retina 屏削减 44% 像素填充率的同时保持 MSAA 锐利观感，并支持自适应降阶
+      let adaptiveDpr = createAdaptiveDprState(window.devicePixelRatio || 1)
+      renderer.setPixelRatio(adaptiveDpr.currentDpr)
       renderer.setSize(initW, initH, false)
 
       const scene = new THREE.Scene()
@@ -674,6 +837,10 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         distance: HERO_DISTANCE,
         distanceGoal: HERO_DISTANCE,
         hasCenteredInitially: archipelagoCenter !== null,
+        dirty: true,
+        requestImmediateRender: () => {
+          engine.dirty = true
+        },
       }
       engineRef.current = engine
       appliedMoodRef.current = initMood
@@ -696,6 +863,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
           k === 'arrowright'
         ) {
           keysDown.add(k)
+          engine.dirty = true
           if (k.startsWith('arrow')) e.preventDefault()
         }
       }
@@ -794,6 +962,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
               MAX_PAN_RADIUS,
             )
           }
+          engine.dirty = true
           return
         }
 
@@ -805,6 +974,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         const nextId = hit ? hit.id : null
         if (nextId !== hoveredIdRef.current) {
           hoveredIdRef.current = nextId
+          engine.dirty = true
           latestRef.current.onHoverIsland?.(nextId)
         }
         canvas.style.cursor = nextId ? 'pointer' : 'grab'
@@ -878,6 +1048,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       const onPointerLeave = () => {
         if (!dragState.active && hoveredIdRef.current !== null) {
           hoveredIdRef.current = null
+          engine.dirty = true
           latestRef.current.onHoverIsland?.(null)
         }
       }
@@ -896,6 +1067,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
           MIN_DISTANCE,
           MAX_DISTANCE,
         )
+        engine.dirty = true
       }
 
       const onContextMenu = (e: MouseEvent) => {
@@ -910,24 +1082,38 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       canvas.addEventListener('wheel', onWheel, { passive: false })
       canvas.addEventListener('contextmenu', onContextMenu)
 
-      // --- 响应式画布尺寸 ---
+      // --- 响应式画布尺寸 + 面板可见性 / 减弱动效订阅 ---
       let viewportW = initW
       let viewportH = initH
-      const handleResize = () => {
-        const w = Math.max(container.clientWidth, 1)
-        const h = Math.max(container.clientHeight, 1)
-        if (w === viewportW && h === viewportH) return
-        viewportW = w
-        viewportH = h
-        camera.aspect = w / h
-        camera.updateProjectionMatrix()
-        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5))
-        renderer.setSize(w, h, false)
-      }
-      const resizeObserver = new ResizeObserver(handleResize)
-      resizeObserver.observe(container)
+      let isIntersecting = true
+      let destroyed = false
+      let rafId = 0
+      let prevMs = performance.now()
+      let lastReducedRenderMs = 0
+      let animTime = 0
 
-      // --- 60fps 主渲染与物理动画循环 ---
+      const reducedMotionMql =
+        typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+          ? window.matchMedia('(prefers-reduced-motion: reduce)')
+          : null
+      let prefersReducedMotion = Boolean(reducedMotionMql?.matches)
+
+      const hasVisibleRect = () => {
+        if (container.clientWidth > 0 && container.clientHeight > 0) return true
+        const rect = container.getBoundingClientRect()
+        return rect.width > 0 && rect.height > 0
+      }
+
+      const canRunLoop = () =>
+        !destroyed && !document.hidden && isIntersecting && hasVisibleRect()
+
+      const stopLoop = () => {
+        if (rafId !== 0) {
+          cancelAnimationFrame(rafId)
+          rafId = 0
+        }
+      }
+
       const sunDirVec = new THREE.Vector3(...initMoodSpec.sunDir)
       const targetSunColor = new THREE.Color(initMoodSpec.sunColor)
       const targetHemiSky = new THREE.Color(initMoodSpec.hemiSky)
@@ -936,25 +1122,57 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       const targetSunPos = new THREE.Vector3(...initMoodSpec.sunDir)
       const projVec = new THREE.Vector3()
       let lastReportedBoatSpeed = -1
-      let rafId = 0
-      let prevMs = performance.now()
-      let elapsed = 0
-      let destroyed = false
 
       const tick = (nowMs: number) => {
-        if (destroyed) return
-        if (document.hidden) {
+        if (!canRunLoop()) {
           rafId = 0
           return
         }
         rafId = requestAnimationFrame(tick)
 
-        const dt = clamp((nowMs - prevMs) * 0.001, 0.001, 0.05)
+        const rawIntervalMs = nowMs - prevMs
+        const dt = clamp(rawIntervalMs * 0.001, 0.001, 0.05)
         prevMs = nowMs
-        elapsed += dt
 
         const cur = latestRef.current
         const moodSpec = WORLD_MOODS[cur.mood]
+        const inFishing = cur.isFishingScene
+
+        // 减弱动效模式：无交互且镜头/氛围已稳定时节流空闲渲染，同时保持点击/悬停拾取即时响应
+        if (prefersReducedMotion) {
+          const isCameraSettling =
+            engine.camTarget.distanceToSquared(engine.camTargetGoal) > 1e-4 ||
+            Math.abs(engine.azimuth - engine.azimuthGoal) > 1e-4 ||
+            Math.abs(engine.polar - engine.polarGoal) > 1e-4 ||
+            Math.abs(engine.distance - engine.distanceGoal) > 1e-3
+          const isMoodTransitioning =
+            cur.mood !== appliedMoodRef.current ||
+            Math.abs(sunLight.intensity - moodSpec.sunIntensity) > 1e-3
+          const isBoatMoving =
+            inFishing && (keysDown.size > 0 || Math.abs(boat.speed) > 0.02)
+          const needsImmediate =
+            dragState.active ||
+            engine.dirty ||
+            isCameraSettling ||
+            isMoodTransitioning ||
+            isBoatMoving
+          if (!needsImmediate && nowMs - lastReducedRenderMs < REDUCED_MOTION_IDLE_INTERVAL_MS) {
+            return
+          }
+          lastReducedRenderMs = nowMs
+        } else {
+          // 常规动画模式：采样滚动帧间隔并动态调节像素比（无需重建 WebGL 上下文）
+          const dprStep = computeNextAdaptiveDpr(adaptiveDpr, rawIntervalMs)
+          adaptiveDpr = dprStep.state
+          if (dprStep.changed) {
+            renderer.setPixelRatio(dprStep.nextDpr)
+            renderer.setSize(viewportW, viewportH, false)
+          }
+          animTime += dt
+        }
+
+        engine.dirty = false
+        const animDt = prefersReducedMotion ? 0 : dt
 
         // 昼夜主题切换（光照、雾、天空穹顶、PMREM 反射）
         if (cur.mood !== appliedMoodRef.current) {
@@ -975,7 +1193,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
           }
         }
 
-        const moodBlend = 1 - Math.exp(-dt * 5.2)
+        const moodBlend = prefersReducedMotion ? 1 : 1 - Math.exp(-dt * 5.2)
         sunLight.color.lerp(targetSunColor, moodBlend)
         sunLight.intensity += (moodSpec.sunIntensity - sunLight.intensity) * moodBlend
         sunDirVec.lerp(targetSunPos, moodBlend)
@@ -990,8 +1208,8 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         renderer.toneMappingExposure +=
           (moodSpec.exposure - renderer.toneMappingExposure) * moodBlend
 
-        // 相机球面阻尼更新
-        const camBlend = 1 - Math.exp(-dt * 8.5)
+        // 相机球面阻尼更新（减弱动效时快速收敛，消除持续镜头晃动）
+        const camBlend = prefersReducedMotion ? 1 : 1 - Math.exp(-dt * 8.5)
         engine.camTarget.lerp(engine.camTargetGoal, camBlend)
         engine.azimuth += (engine.azimuthGoal - engine.azimuth) * camBlend
         engine.polar += (engine.polarGoal - engine.polar) * camBlend
@@ -1018,7 +1236,6 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         )
 
         // 仅在灵池垂钓湾场景显示并驱动 3D 快艇、钓手与海岛装扮
-        const inFishing = cur.isFishingScene
         boat.group.visible = inFishing
         engine.anglerSystem.group.visible = inFishing
         engine.decorSystem.group.visible = inFishing
@@ -1032,7 +1249,8 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
             (keysDown.has('d') || keysDown.has('arrowright') ? 1 : 0) -
             (keysDown.has('a') || keysDown.has('arrowleft') ? 1 : 0)
 
-          boat.update(elapsed, dt, { forward, turn }, cur.islands)
+          const boatDt = prefersReducedMotion && forward === 0 && turn === 0 && Math.abs(boat.speed) <= 0.02 ? 0 : dt
+          boat.update(animTime, boatDt, { forward, turn }, cur.islands)
 
           // 记录船尾 16 点动态浪花尾迹
           for (let i = engine.wakeTrail.length - 1; i >= 0; i -= 1) {
@@ -1078,9 +1296,9 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
           }
         }
 
-        // 更新大洋着色器、所有岛屿与生态
+        // 更新大洋着色器、所有岛屿与生态（减弱动效时冻结持续波浪与起伏时钟）
         ocean.update({
-          time: elapsed,
+          time: animTime,
           mood: cur.mood,
           sunDir: sunDirVec,
           boatX: inFishing ? boat.x : 999,
@@ -1097,7 +1315,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
           )
           const st = h.kind === 'pond' ? cur.pondStats[h.id] : undefined
           const isSelectedIsland = h.kind === 'pond' ? h.id === cur.activePondId : true
-          h.update(elapsed, dt, {
+          h.update(animTime, animDt, {
             selected: isSelectedIsland,
             hovered: h.id === hoveredIdRef.current,
             lanternIntensity: moodSpec.lanternIntensity,
@@ -1109,16 +1327,16 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
 
         if (inFishing) {
           engine.anglerSystem.update(
-            elapsed,
-            dt,
+            animTime,
+            animDt,
             (sx, sz, gold) => {
               engine.lagoonLife.spawnSplash(sx, sz, gold ? 1.45 : 1.05, Boolean(gold))
             },
             camera.position,
           )
-          engine.decorSystem.update(elapsed, dt, moodSpec.lanternIntensity)
+          engine.decorSystem.update(animTime, animDt, moodSpec.lanternIntensity)
         }
-        engine.lagoonLife.update(elapsed, dt)
+        engine.lagoonLife.update(animTime, animDt)
 
         renderer.render(scene, camera)
 
@@ -1246,21 +1464,99 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         }
       }
 
-      const onVisibilityChange = () => {
-        if (!document.hidden && !destroyed && rafId === 0) {
-          prevMs = performance.now()
-          rafId = requestAnimationFrame(tick)
+      const syncLoopState = () => {
+        if (canRunLoop()) {
+          if (rafId === 0) {
+            prevMs = performance.now()
+            engine.dirty = true
+            rafId = requestAnimationFrame(tick)
+          }
+        } else {
+          stopLoop()
         }
+      }
+
+      engine.requestImmediateRender = () => {
+        engine.dirty = true
+        syncLoopState()
+      }
+
+      const handleResize = () => {
+        const rawW = container.clientWidth
+        const rawH = container.clientHeight
+        if (rawW <= 0 || rawH <= 0) {
+          syncLoopState()
+          return
+        }
+        if (rawW !== viewportW || rawH !== viewportH) {
+          viewportW = rawW
+          viewportH = rawH
+          camera.aspect = rawW / rawH
+          camera.updateProjectionMatrix()
+          const maxAllowedDpr = Math.max(
+            ADAPTIVE_DPR_MIN,
+            Math.min(window.devicePixelRatio || 1, ADAPTIVE_DPR_MAX),
+          )
+          const clampedDpr = Math.min(adaptiveDpr.currentDpr, maxAllowedDpr)
+          adaptiveDpr = { ...adaptiveDpr, maxDpr: maxAllowedDpr, currentDpr: clampedDpr }
+          renderer.setPixelRatio(clampedDpr)
+          renderer.setSize(rawW, rawH, false)
+          engine.dirty = true
+        }
+        syncLoopState()
+      }
+
+      const resizeObserver =
+        typeof ResizeObserver !== 'undefined' ? new ResizeObserver(handleResize) : null
+      resizeObserver?.observe(container)
+
+      const intersectionObserver =
+        typeof IntersectionObserver !== 'undefined'
+          ? new IntersectionObserver(
+              (entries) => {
+                const entry = entries[entries.length - 1]
+                if (!entry) return
+                isIntersecting = entry.isIntersecting && entry.intersectionRatio > 0
+                syncLoopState()
+              },
+              { threshold: [0, 0.01] },
+            )
+          : null
+      intersectionObserver?.observe(container)
+
+      const onReducedMotionChange = (e: MediaQueryListEvent) => {
+        prefersReducedMotion = e.matches
+        engine.dirty = true
+        syncLoopState()
+      }
+      if (reducedMotionMql) {
+        if (typeof reducedMotionMql.addEventListener === 'function') {
+          reducedMotionMql.addEventListener('change', onReducedMotionChange)
+        } else if (typeof reducedMotionMql.addListener === 'function') {
+          reducedMotionMql.addListener(onReducedMotionChange)
+        }
+      }
+
+      const onVisibilityChange = () => {
+        syncLoopState()
       }
       document.addEventListener('visibilitychange', onVisibilityChange)
 
-      rafId = requestAnimationFrame(tick)
+      syncLoopState()
 
       return () => {
         destroyed = true
-        cancelAnimationFrame(rafId)
+        stopLoop()
         document.removeEventListener('visibilitychange', onVisibilityChange)
-        resizeObserver.disconnect()
+        if (reducedMotionMql) {
+          if (typeof reducedMotionMql.removeEventListener === 'function') {
+            reducedMotionMql.removeEventListener('change', onReducedMotionChange)
+          } else if (typeof reducedMotionMql.removeListener === 'function') {
+            reducedMotionMql.removeListener(onReducedMotionChange)
+          }
+        }
+        intersectionObserver?.disconnect()
+        resizeObserver?.disconnect()
         window.removeEventListener('keydown', onKeyDown)
         window.removeEventListener('keyup', onKeyUp)
         window.removeEventListener('blur', onWindowBlur)
@@ -1328,6 +1624,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
           eng.camTargetGoal.copy(center)
         }
       }
+      eng.requestImmediateRender()
     }, [layoutSignature])
 
     // 2.5 场景切换（灵池垂钓湾 <-> 独立施工现场）时自动切入最佳专属镜头
@@ -1358,23 +1655,274 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         eng.azimuth = HERO_AZIMUTH
         eng.azimuthGoal = HERO_AZIMUTH
       }
+      eng.requestImmediateRender()
     }, [sceneKey, activeScene.kind, islands, ponds.length])
 
     // 3. 钓手编队、实时阶段、海岛装扮与归属浮标统一按顺序增量同步（先同步钓手锚点再同步浮标）
     useEffect(() => {
       syncAnglersAndDecorNow()
       syncBobbersNow()
-    }, [ponds, pondStats, hookedByPond, activePondId, decorateMode, selectedDecorSlotId, layoutSignature])
+      engineRef.current?.requestImmediateRender()
+    }, [ponds, pondStats, hookedByPond, activePondId, mood, decorateMode, selectedDecorSlotId, layoutSignature])
+
+    const firstEmptyBuildSlot = useMemo(
+      () => islands.find((isl) => isl.kind === 'slot') ?? null,
+      [islands],
+    )
+
+    const fallbackBackdrop =
+      mood === 'sunset'
+        ? 'radial-gradient(circle at 50% 30%, #2d4c68 0%, #162a44 55%, #0d182b 100%)'
+        : mood === 'night'
+          ? 'radial-gradient(circle at 50% 30%, #0d455e 0%, #062138 55%, #03101f 100%)'
+          : 'radial-gradient(circle at 50% 30%, #15758a 0%, #0a4665 55%, #062a42 100%)'
 
     return (
       <div ref={containerRef} className="ap3-world-wrap">
-        <canvas ref={canvasRef} className="ap3-canvas" />
+        <canvas
+          ref={canvasRef}
+          className="ap3-canvas"
+          style={webglError ? { display: 'none' } : undefined}
+        />
 
         {webglError && (
-          <div className="ap3-center-banner">{webglError}</div>
+          <div
+            className="ap3-fallback-2d"
+            data-testid="atoll-2d-fallback"
+            style={{
+              position: 'absolute',
+              inset: 0,
+              background: fallbackBackdrop,
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: '84px 24px 68px',
+              overflowY: 'auto',
+              gap: '18px',
+              boxSizing: 'border-box',
+              color: '#f6f1e3',
+            }}
+          >
+            <div
+              role="status"
+              className="ap3-fallback-notice"
+              title={webglError}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '8px',
+                padding: '7px 14px',
+                borderRadius: '999px',
+                background: 'rgba(11, 38, 42, 0.86)',
+                border: '1px solid rgba(110, 231, 183, 0.34)',
+                fontSize: '12.5px',
+                color: '#d1fae5',
+                maxWidth: 'min(640px, 100%)',
+                textAlign: 'center',
+              }}
+            >
+              <span>🗺️</span>
+              <span>3D WebGL 暂不可用，已自动切换至 2D 环礁平面模式 · 点击池塘继续管理</span>
+            </div>
+
+            {isFishingScene ? (
+              <div
+                className="ap3-fallback-grid"
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 260px))',
+                  justifyContent: 'center',
+                  gap: '14px',
+                  width: '100%',
+                  maxWidth: '920px',
+                }}
+              >
+                {ponds.map((pond) => {
+                  const st = pondStats[pond.id]
+                  const hookedList = hookedByPond.get(pond.id) ?? []
+                  const hookedCount = st?.hookedCount ?? hookedList.length
+                  const isFull = Boolean(st?.isFull) || hookedCount >= pond.maxPendingHooks
+                  const needsSetup = Boolean(st?.needsSetup)
+                  const isSelected = pond.id === activePondId
+                  const hasLegendary = hookedList.some((f) => f.rarity === 'legendary')
+                  const anglerCount = st?.anglers?.length ?? pond.anglers?.length ?? 1
+                  const statusLabel = needsSetup
+                    ? '⚠ 待立题'
+                    : isFull
+                      ? '🛟 已满标'
+                      : st?.autoFishing || st?.anglerBusy
+                        ? '🎣 垂钓中'
+                        : '💤 待命中'
+
+                  return (
+                    <button
+                      key={pond.id}
+                      type="button"
+                      className={`ap3-fallback-card${isSelected ? ' is-selected' : ''}${isFull ? ' is-full' : ''}`}
+                      aria-pressed={isSelected}
+                      onClick={() => onSelectPond(pond.id)}
+                      style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        alignItems: 'stretch',
+                        gap: '10px',
+                        padding: '14px 16px',
+                        borderRadius: '16px',
+                        textAlign: 'left',
+                        cursor: 'pointer',
+                        color: '#f6f1e3',
+                        background: isSelected
+                          ? 'rgba(18, 66, 58, 0.94)'
+                          : 'rgba(10, 42, 44, 0.86)',
+                        border: isSelected
+                          ? '1.5px solid #fde047'
+                          : '1px solid rgba(246, 241, 227, 0.24)',
+                        boxShadow: isSelected
+                          ? '0 0 0 2px rgba(253, 224, 71, 0.2), 0 10px 24px rgba(3, 18, 28, 0.36)'
+                          : '0 6px 18px rgba(3, 18, 28, 0.28)',
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '8px',
+                        }}
+                      >
+                        <span
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '8px',
+                            fontWeight: 700,
+                            fontSize: '14px',
+                            color: '#fffaf0',
+                          }}
+                        >
+                          <span
+                            className="ap3-tag-dot"
+                            style={{
+                              width: '10px',
+                              height: '10px',
+                              borderRadius: '999px',
+                              background: pond.accentColor,
+                              flexShrink: 0,
+                            }}
+                          />
+                          <span>{pond.name}</span>
+                        </span>
+                        {hasLegendary && <span title="传说鱼王咬钩！">👑</span>}
+                      </div>
+
+                      <div
+                        style={{
+                          fontSize: '12px',
+                          color: 'rgba(226, 244, 238, 0.78)',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {pond.subject.projectName || pond.subject.topic || '点击进入池塘配置主题'}
+                      </div>
+
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '8px',
+                          fontSize: '12px',
+                        }}
+                      >
+                        <span
+                          style={{
+                            padding: '2px 8px',
+                            borderRadius: '999px',
+                            background: isFull
+                              ? 'rgba(245, 158, 11, 0.28)'
+                              : 'rgba(45, 212, 191, 0.18)',
+                            border: isFull
+                              ? '1px solid rgba(251, 191, 36, 0.55)'
+                              : '1px solid rgba(94, 234, 212, 0.34)',
+                            color: isFull ? '#fde68a' : '#ccfbf1',
+                            fontWeight: 600,
+                          }}
+                        >
+                          浮标 {hookedCount}/{pond.maxPendingHooks}
+                        </span>
+                        <span style={{ color: 'rgba(226, 244, 238, 0.85)' }}>
+                          🧑‍🌾 {anglerCount} · {statusLabel}
+                        </span>
+                      </div>
+                    </button>
+                  )
+                })}
+
+                {firstEmptyBuildSlot && (
+                  <button
+                    type="button"
+                    className="ap3-fallback-card is-build-slot"
+                    onClick={() =>
+                      onClickBuildPlot({
+                        gx: firstEmptyBuildSlot.gx,
+                        gz: firstEmptyBuildSlot.gz,
+                      })
+                    }
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '6px',
+                      minHeight: '104px',
+                      padding: '14px 16px',
+                      borderRadius: '16px',
+                      cursor: 'pointer',
+                      color: '#ccfbf1',
+                      background: 'rgba(10, 42, 44, 0.56)',
+                      border: '1px dashed rgba(94, 234, 212, 0.42)',
+                      fontSize: '13px',
+                      fontWeight: 600,
+                    }}
+                  >
+                    <span style={{ fontSize: '20px', lineHeight: 1 }}>＋</span>
+                    <span>开凿新池塘</span>
+                  </button>
+                )}
+              </div>
+            ) : (
+              activeConstructionDistrict && (
+                <div
+                  className="ap3-fallback-construction"
+                  style={{
+                    padding: '18px 22px',
+                    borderRadius: '18px',
+                    background: 'rgba(10, 42, 44, 0.88)',
+                    border: '1px solid rgba(246, 241, 227, 0.25)',
+                    maxWidth: '420px',
+                    textAlign: 'center',
+                  }}
+                >
+                  <div style={{ fontSize: '28px', marginBottom: '6px' }}>
+                    {activeConstructionDistrict.emoji}
+                  </div>
+                  <strong style={{ display: 'block', fontSize: '16px' }}>
+                    {activeConstructionDistrict.name}
+                  </strong>
+                  <p style={{ margin: '6px 0 0', fontSize: '12.5px', opacity: 0.85 }}>
+                    🚧 装修中 {activeConstructionDistrict.progress}% · {activeConstructionDistrict.tagline}
+                  </p>
+                </div>
+              )
+            )}
+          </div>
         )}
 
         {/* 悬浮岛屿胶囊与极简 '+' 空沙洲按钮层（坐标由 rAF 直接更新 transform，零重渲染） */}
+        {!webglError && (
         <div className="ap3-labels-layer">
           {islands.map((isl) => {
             if (isl.kind === 'slot') {
@@ -1527,6 +2075,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
             )
           })}
         </div>
+        )}
       </div>
     )
   },

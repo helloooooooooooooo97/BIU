@@ -3,7 +3,7 @@
  * - 与 3D 热带深海环礁和深松绿玻璃 HUD 100% 统一视觉语言（矢量等深线海图 + 发光环礁礁盘 + 虚线航路 + 罗盘）
  * - 零外部图片负担、零 backdrop-filter，瞬时渲染且支持昼/落日/夜光三套光影联动
  */
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   BIU_TOWN_DISTRICTS,
   FISHING_COVE_MAP_META,
@@ -11,6 +11,7 @@ import {
   type TownDistrictSpec,
   type WorldMood,
 } from './atoll-layout.ts'
+import { useModalA11y } from './hooks/use-modal-a11y.ts'
 
 export interface IslandMapStats {
   pondCount: number
@@ -105,16 +106,14 @@ export function IslandWorldMapModal({
   onTravel,
 }: IslandWorldMapModalProps) {
   const [hovered, setHovered] = useState<HoveredTarget | null>(null)
+  const dialogRef = useRef<HTMLDivElement | null>(null)
+
+  useModalA11y({ open, onClose, containerRef: dialogRef })
 
   useEffect(() => {
     if (!open) return
     setHovered(null)
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [open, onClose])
+  }, [open])
 
   if (!open) return null
 
@@ -148,7 +147,7 @@ export function IslandWorldMapModal({
       aria-label="BIU 小岛世界地图"
       onClick={onClose}
     >
-      <div className="ap3-wmap-shell" onClick={(e) => e.stopPropagation()}>
+      <div ref={dialogRef} className="ap3-wmap-shell" tabIndex={-1} onClick={(e) => e.stopPropagation()}>
         <header className="ap3-wmap-head">
           <div className="ap3-wmap-title">
             <span className="ap3-wmap-emblem" aria-hidden="true">

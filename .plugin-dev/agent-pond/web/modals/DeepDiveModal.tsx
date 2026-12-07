@@ -1,6 +1,7 @@
 /** 放回深挖 / 投喂下游池塘轻量弹窗。 */
-import { useState } from 'react'
+import { useId, useRef, useState } from 'react'
 import { POND_TEMPLATES, type FishRecordView, type PondConfig } from '../../shared/types.ts'
+import { useModalA11y } from '../hooks/use-modal-a11y.ts'
 
 export type DeepDiveModalProps = {
   mode: 'dig_deeper' | 'feed_to_pond'
@@ -21,6 +22,10 @@ export function DeepDiveModal({
   onClose,
   onConfirm,
 }: DeepDiveModalProps) {
+  const titleId = useId()
+  const dialogRef = useRef<HTMLFormElement | null>(null)
+  useModalA11y({ open: true, onClose, containerRef: dialogRef })
+
   const candidates = ponds.filter((p) => p.id !== fish.pondId)
   const [note, setNote] = useState('')
   const [targetPondId, setTargetPondId] = useState(
@@ -41,10 +46,19 @@ export function DeepDiveModal({
 
   return (
     <div className="ap-modal-backdrop" onClick={onClose}>
-      <form className="ap-modal is-compact" onClick={(e) => e.stopPropagation()} onSubmit={(e) => void handleSubmit(e)}>
+      <form
+        ref={dialogRef}
+        className="ap-modal is-compact"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        onClick={(e) => e.stopPropagation()}
+        onSubmit={(e) => void handleSubmit(e)}
+      >
         <div className="ap-modal-head">
-          <h3>{mode === 'dig_deeper' ? '🤿 放回深挖（原地升级）' : '🪱 投喂下游池塘（鱼变饵）'}</h3>
-          <button type="button" className="ap-icon-btn" onClick={onClose}>
+          <h3 id={titleId}>{mode === 'dig_deeper' ? '🤿 放回深挖（原地升级）' : '🪱 投喂下游池塘（鱼变饵）'}</h3>
+          <button type="button" className="ap-icon-btn" onClick={onClose} aria-label="关闭">
             ✕
           </button>
         </div>

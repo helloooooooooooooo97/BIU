@@ -1,0 +1,396 @@
+// @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { useState } from 'react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import {
+  createPondFromTemplate,
+  type FishRecordView,
+  type PondConfig,
+  type PondRuntimeStats,
+} from '../shared/types.ts'
+import { PondModal } from './modals/PondModal.tsx'
+import { DeepDiveModal } from './modals/DeepDiveModal.tsx'
+import { IslandWorldMapModal } from './island-minimap.tsx'
+import {
+  Atoll3DView,
+  computeNextAdaptiveDpr,
+  createAdaptiveDprState,
+} from './atoll3d-view.tsx'
+
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+})
+
+function makePond(id: string, name: string, templateKey: PondConfig['templateKey'] = 'requirement'): PondConfig {
+  const pond = createPondFromTemplate(id, name, templateKey)
+  pond.subject = {
+    projectName: 'BIU Island',
+    projectPath: '/tmp/biu',
+    topic: `${name}主题`,
+    targetUsers: '开发者',
+  }
+  return pond
+}
+
+function makeFish(pondId: string): FishRecordView {
+  return {
+    id: 'fish-1',
+    path: '/pages/fish-1',
+    collection: 'pages',
+    recordId: 'fish-1',
+    pondId,
+    title: '支持快捷键关闭弹窗',
+    summary: '为所有岛屿弹窗补齐无障碍键盘交互',
+    content: '正文',
+    species: '体验需求',
+    rarity: 'rare',
+    weight: 4.2,
+    state: 'hooked',
+    version: 1,
+    corroborationCount: 2,
+    sourceLabel: 'GitHub',
+    hasUnreadUpdate: false,
+    fedDownstreamCount: 0,
+    exportedCount: 0,
+    evidences: [],
+    payload: {},
+    caughtAt: Date.now(),
+    updatedAt: Date.now(),
+  }
+}
+
+function makeStats(
+  pond: PondConfig,
+  overrides: Partial<PondRuntimeStats> = {},
+): PondRuntimeStats {
+  return {
+    pondId: pond.id,
+    hookedCount: 2,
+    divingCount: 0,
+    keptCount: 1,
+    releasedCount: 0,
+    archivedCount: 0,
+    maxPendingHooks: pond.maxPendingHooks,
+    isFull: false,
+    needsSetup: false,
+    autoFishing: false,
+    fertilityScore: 72,
+    keepRate: 0.65,
+    kingFishPath: null,
+    kingFishWeight: 0,
+    anglerState: 'idle',
+    anglerBusy: false,
+    nextCastAt: null,
+    anglers: [],
+    islandLevel: 1,
+    ...overrides,
+  }
+}
+
+describe('BIU Island modal accessibility (useModalA11y)', () => {
+  it('PondModal renders dialog ARIA attributes, ignores IME Escape, closes on Escape, traps Tab, and restores focus', () => {
+    const pond = makePond('pond-1', '需求灵池')
+    const onCloseSpy = vi.fn()
+
+    function Harness() {
+      const [open, setOpen] = useState(false)
+      return (
+        <div>
+          <button type="button" onClick={() => setOpen(true)}>
+            打开池塘设置
+          </button>
+          {open && (
+            <PondModal
+              initialPond={pond}
+              allPonds={[pond]}
+              agents={[]}
+              saving={false}
+              onClose={() => {
+                onCloseSpy()
+                setOpen(false)
+              }}
+              onSave={async () => undefined}
+            />
+          )}
+        </div>
+      )
+    }
+
+    render(<Harness />)
+    const trigger = screen.getByRole('button', { name: '打开池塘设置' })
+    trigger.focus()
+    expect(document.activeElement).toBe(trigger)
+
+    fireEvent.click(trigger)
+    const dialog = screen.getByRole('dialog')
+    expect(dialog.getAttribute('aria-modal')).toBe('true')
+    const labelledBy = dialog.getAttribute('aria-labelledby')
+    expect(labelledBy).toBeTruthy()
+    const heading = labelledBy ? document.getElementById(labelledBy) : null
+    expect(heading).not.toBeNull()
+    expect(heading?.textContent).toContain('需求灵池')
+    expect(dialog.contains(document.activeElement)).toBe(true)
+
+    // Focus trapping: Shift+Tab from first focusable wraps to last, Tab from last wraps to first
+    const closeBtn = screen.getByRole('button', { name: '关闭' })
+    const submitBtn = screen.getByRole('button', { name: '保存设置' })
+    closeBtn.focus()
+    fireEvent.keyDown(window, { key: 'Tab', shiftKey: true })
+    expect(document.activeElement).toBe(submitBtn)
+    fireEvent.keyDown(window, { key: 'Tab' })
+    expect(document.activeElement).toBe(closeBtn)
+
+    // IME composing Escape must not close the modal
+    fireEvent.keyDown(window, { key: 'Escape', isComposing: true })
+    expect(onCloseSpy).not.toHaveBeenCalled()
+    expect(screen.queryByRole('dialog')).not.toBeNull()
+
+    // Normal Escape closes modal and restores focus to trigger
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(onCloseSpy).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(document.activeElement).toBe(trigger)
+  })
+
+  it('DeepDiveModal renders dialog ARIA attributes, closes on Escape, and restores focus', () => {
+    const pondA = makePond('pond-a', '需求灵池', 'requirement')
+    const pondB = makePond('pond-b', '方案灵池', 'solution')
+    const fish = makeFish(pondA.id)
+    const onCloseSpy = vi.fn()
+
+    function Harness() {
+      const [open, setOpen] = useState(false)
+      return (
+        <div>
+          <button type="button" onClick={() => setOpen(true)}>
+            打开深挖弹窗
+          </button>
+          {open && (
+            <DeepDiveModal
+              mode="dig_deeper"
+              fish={fish}
+              ponds={[pondA, pondB]}
+              defaultTargetPondId={pondB.id}
+              busy={false}
+              onClose={() => {
+                onCloseSpy()
+                setOpen(false)
+              }}
+              onConfirm={async () => undefined}
+            />
+          )}
+        </div>
+      )
+    }
+
+    render(<Harness />)
+    const trigger = screen.getByRole('button', { name: '打开深挖弹窗' })
+    trigger.focus()
+    fireEvent.click(trigger)
+
+    const dialog = screen.getByRole('dialog')
+    expect(dialog.getAttribute('aria-modal')).toBe('true')
+    const labelledBy = dialog.getAttribute('aria-labelledby')
+    expect(labelledBy).toBeTruthy()
+    const heading = labelledBy ? document.getElementById(labelledBy) : null
+    expect(heading?.textContent).toContain('放回深挖')
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(onCloseSpy).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(document.activeElement).toBe(trigger)
+  })
+
+  it('IslandWorldMapModal keeps dialog ARIA attributes, closes on Escape via useModalA11y, and restores focus', () => {
+    const onCloseSpy = vi.fn()
+
+    function Harness() {
+      const [open, setOpen] = useState(false)
+      return (
+        <div>
+          <button type="button" onClick={() => setOpen(true)}>
+            打开世界地图
+          </button>
+          <IslandWorldMapModal
+            open={open}
+            activeScene={{ kind: 'fishing' }}
+            stats={{ pondCount: 2, totalHooked: 3, totalKept: 5, totalAnglers: 4 }}
+            mood="atoll"
+            onClose={() => {
+              onCloseSpy()
+              setOpen(false)
+            }}
+            onTravel={() => undefined}
+          />
+        </div>
+      )
+    }
+
+    render(<Harness />)
+    const trigger = screen.getByRole('button', { name: '打开世界地图' })
+    trigger.focus()
+    fireEvent.click(trigger)
+
+    const dialog = screen.getByRole('dialog', { name: 'BIU 小岛世界地图' })
+    expect(dialog.getAttribute('aria-modal')).toBe('true')
+    expect(dialog.getAttribute('aria-label')).toBe('BIU 小岛世界地图')
+    expect(dialog.contains(document.activeElement)).toBe(true)
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(onCloseSpy).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(document.activeElement).toBe(trigger)
+  })
+
+  it("centralizes 'Escape' handling in use-modal-a11y.ts and wires visibility/reduced-motion in atoll3d-view.tsx", () => {
+    const webDir = resolve(import.meta.dirname)
+    const hookSrc = readFileSync(resolve(webDir, 'hooks/use-modal-a11y.ts'), 'utf8')
+    const pondModalSrc = readFileSync(resolve(webDir, 'modals/PondModal.tsx'), 'utf8')
+    const deepDiveSrc = readFileSync(resolve(webDir, 'modals/DeepDiveModal.tsx'), 'utf8')
+    const minimapSrc = readFileSync(resolve(webDir, 'island-minimap.tsx'), 'utf8')
+    const atoll3dSrc = readFileSync(resolve(webDir, 'atoll3d-view.tsx'), 'utf8')
+
+    expect(hookSrc).toContain("'Escape'")
+    expect(pondModalSrc).not.toContain("'Escape'")
+    expect(pondModalSrc).not.toContain('"Escape"')
+    expect(deepDiveSrc).not.toContain("'Escape'")
+    expect(deepDiveSrc).not.toContain('"Escape"')
+    expect(minimapSrc).not.toContain("'Escape'")
+    expect(minimapSrc).not.toContain('"Escape"')
+
+    expect(pondModalSrc).toContain('useModalA11y')
+    expect(deepDiveSrc).toContain('useModalA11y')
+    expect(minimapSrc).toContain('useModalA11y')
+
+    expect(atoll3dSrc).toContain('IntersectionObserver')
+    expect(atoll3dSrc).toContain('prefers-reduced-motion: reduce')
+    expect(atoll3dSrc).toContain('computeNextAdaptiveDpr')
+  })
+})
+
+describe('computeNextAdaptiveDpr', () => {
+  it('caps initial DPR at 1.5 and ignores brief dips or tab-switch spikes', () => {
+    let state = createAdaptiveDprState(2)
+    expect(state.currentDpr).toBe(1.5)
+
+    // Brief 1s dip at 25fps (40ms * 25 = 1000ms < 1500ms) should not downscale
+    for (let i = 0; i < 25; i += 1) {
+      const res = computeNextAdaptiveDpr(state, 40)
+      state = res.state
+      expect(res.changed).toBe(false)
+      expect(res.nextDpr).toBe(1.5)
+    }
+
+    // Huge tab-switch pause (2500ms) must be ignored
+    const spikeRes = computeNextAdaptiveDpr(state, 2500)
+    expect(spikeRes.changed).toBe(false)
+    expect(spikeRes.nextDpr).toBe(1.5)
+  })
+
+  it('steps DPR down progressively (1.5 -> 1.0 -> 0.75) under sustained <35fps and recovers on >52fps', () => {
+    let state = createAdaptiveDprState(2)
+    const transitions: Array<{ dir: string; dpr: number }> = []
+
+    // Sustained ~25fps (40ms/frame) for 2s -> should step 1.5 -> 1.0
+    for (let i = 0; i < 50; i += 1) {
+      const res = computeNextAdaptiveDpr(state, 40)
+      state = res.state
+      if (res.changed) transitions.push({ dir: res.direction, dpr: res.nextDpr })
+    }
+    expect(state.currentDpr).toBe(1.0)
+    expect(transitions).toEqual([{ dir: 'down', dpr: 1.0 }])
+
+    // Another sustained ~25fps (40ms/frame) for 2s -> should step 1.0 -> 0.75
+    for (let i = 0; i < 50; i += 1) {
+      const res = computeNextAdaptiveDpr(state, 40)
+      state = res.state
+      if (res.changed) transitions.push({ dir: res.direction, dpr: res.nextDpr })
+    }
+    expect(state.currentDpr).toBe(0.75)
+    expect(transitions).toEqual([
+      { dir: 'down', dpr: 1.0 },
+      { dir: 'down', dpr: 0.75 },
+    ])
+
+    // Further low FPS stays clamped at 0.75
+    for (let i = 0; i < 60; i += 1) {
+      const res = computeNextAdaptiveDpr(state, 45)
+      state = res.state
+      expect(res.changed).toBe(false)
+    }
+    expect(state.currentDpr).toBe(0.75)
+
+    // Smooth ~60fps (16.6ms/frame) for ~3.5s -> recovers 0.75 -> 1.0
+    for (let i = 0; i < 210; i += 1) {
+      const res = computeNextAdaptiveDpr(state, 16.6)
+      state = res.state
+      if (res.changed) transitions.push({ dir: res.direction, dpr: res.nextDpr })
+    }
+    expect(state.currentDpr).toBe(1.0)
+
+    // Continued smooth ~60fps -> recovers 1.0 -> 1.5
+    for (let i = 0; i < 210; i += 1) {
+      const res = computeNextAdaptiveDpr(state, 16.6)
+      state = res.state
+      if (res.changed) transitions.push({ dir: res.direction, dpr: res.nextDpr })
+    }
+    expect(state.currentDpr).toBe(1.5)
+    expect(transitions).toEqual([
+      { dir: 'down', dpr: 1.0 },
+      { dir: 'down', dpr: 0.75 },
+      { dir: 'up', dpr: 1.0 },
+      { dir: 'up', dpr: 1.5 },
+    ])
+  })
+})
+
+describe('Atoll3DView interactive 2D WebGL fallback', () => {
+  it('renders an interactive 2D pond grid when WebGL fails and selects ponds on click', () => {
+    // Silence expected WebGL creation console error in jsdom
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+
+    const pondReq = makePond('pond-req', '需求灵池', 'requirement')
+    const pondSol = makePond('pond-sol', '方案灵池', 'solution')
+    const onSelectPond = vi.fn()
+    const onClickBuildPlot = vi.fn()
+
+    render(
+      <Atoll3DView
+        activeScene={{ kind: 'fishing' }}
+        ponds={[pondReq, pondSol]}
+        fish={[makeFish(pondReq.id)]}
+        pondStats={{
+          [pondReq.id]: makeStats(pondReq, { hookedCount: 2, autoFishing: true }),
+          [pondSol.id]: makeStats(pondSol, { hookedCount: 5, isFull: true }),
+        }}
+        activePondId={pondReq.id}
+        mood="atoll"
+        onSelectPond={onSelectPond}
+        onClickBuildPlot={onClickBuildPlot}
+      />,
+    )
+
+    const fallback = screen.getByTestId('atoll-2d-fallback')
+    expect(fallback).not.toBeNull()
+    expect(screen.getByRole('status').textContent).toContain('2D')
+
+    const reqCard = screen.getByRole('button', { name: /需求灵池/ })
+    const solCard = screen.getByRole('button', { name: /方案灵池/ })
+
+    expect(reqCard.textContent).toContain('2/5')
+    expect(reqCard.textContent).toContain('垂钓中')
+    expect(reqCard.getAttribute('aria-pressed')).toBe('true')
+
+    expect(solCard.textContent).toContain('5/5')
+    expect(solCard.textContent).toContain('已满标')
+    expect(solCard.getAttribute('aria-pressed')).toBe('false')
+
+    fireEvent.click(solCard)
+    expect(onSelectPond).toHaveBeenCalledTimes(1)
+    expect(onSelectPond).toHaveBeenCalledWith('pond-sol')
+  })
+})
