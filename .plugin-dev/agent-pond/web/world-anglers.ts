@@ -534,7 +534,7 @@ function buildAnglerCharacter(
 ): BiuBlobRig {
   return createBiuBlobCharacter({
     color: outfitHex,
-    hat: mascot ? 'none' : hatStyle,
+    hat: hatStyle,
     mascot,
     mats: atollMats,
     scale: BLOB_CHARACTER_SCALE,
@@ -987,6 +987,7 @@ function disposeAnglerRig(rig: AnglerRig): void {
   rig.legendaryRingMat.dispose()
   rig.searchMoteMat.dispose()
   rig.blobRig.bodyMat.dispose()
+  rig.blobRig.armMat.dispose()
   rig.blobRig.spriteMat?.dispose()
 }
 
@@ -1095,8 +1096,8 @@ export function createIslandAnglerSystem(mats: AtollMaterialLibrary): IslandAngl
             existing.bobberTopMat.emissive.copy(existing.bobberTopMat.color).multiplyScalar(0.32)
           }
 
-          // 仅非吉祥物角色切换配饰帽
-          if (!angler.mascot && existing.hatStyle !== angler.hatStyle) {
+          // 同步切换 3D 钓帽（真 3D 吉祥物也能自然戴上草帽/渔夫帽/护目镜/船长帽）
+          if (existing.hatStyle !== angler.hatStyle) {
             existing.hatStyle = angler.hatStyle
             populateBiuBlobHat(existing.blobRig.hatMount, angler.hatStyle, mats)
           }

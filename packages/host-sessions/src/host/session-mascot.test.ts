@@ -4,8 +4,20 @@ import { Context } from 'cordis'
 import * as sessionStore from '@biu/host-sessions/store'
 import * as sessions from './index.ts'
 import { SESSION_FORMAT_VERSION } from './index.ts'
-import { mascotFromSessionId } from './session-mascot.ts'
+import { ensureSessionMascot, GROK_REST_EYES, mascotFromSessionId } from './session-mascot.ts'
 import { nameFromSessionMascot } from '@biu/types/session'
+
+test('ensureSessionMascot keeps curated eyes and remaps legacy droopy/angry eyes into curated pool', () => {
+  const curated = ensureSessionMascot('sess-curated', { shape: 'blob', color: 'cyan', eye: 10 })
+  assert.equal(curated.eye, 10)
+  for (const uglyEye of [0, 4, 5, 7, 8, 9, 12, 13, 14, 15, 16, 17, 18, 20, 22, 23, 24]) {
+    const fixed = ensureSessionMascot('sess-legacy', { shape: 'cloud', color: 'green', eye: uglyEye })
+    assert.ok(
+      (GROK_REST_EYES as readonly number[]).includes(fixed.eye),
+      `expected legacy eye ${uglyEye} to normalize into curated pool, got ${fixed.eye}`,
+    )
+  }
+})
 
 test('create persists mascot on the session record', async () => {
   const ctx = new Context()

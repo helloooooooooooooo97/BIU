@@ -35,10 +35,8 @@ export const GROK_COLORS = [
   'gray',
 ] as const
 
-/** Distinct resting eye morphs — avoid closed/sleep frames for idle marks. */
-export const GROK_REST_EYES = [
-  0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24,
-] as const
+/** Curated lively, centered resting eye morphs — excludes closed, droopy, angry, sunken, and asymmetric frames. */
+export const GROK_REST_EYES = [1, 2, 3, 10, 11, 19] as const
 
 export const GROK_EYE_FRAME_COUNT = 25
 
@@ -67,10 +65,16 @@ export function isSessionMascot(value: unknown): value is SessionMascot {
 }
 
 function normalizeEye(value: unknown, seed: number): number {
-  if (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value < GROK_EYE_FRAME_COUNT) {
+  if (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    (GROK_REST_EYES as readonly number[]).includes(value)
+  ) {
     return value
   }
-  return GROK_REST_EYES[seed % GROK_REST_EYES.length]!
+  const offset =
+    typeof value === 'number' && Number.isInteger(value) && value >= 0 ? seed + value : seed
+  return GROK_REST_EYES[Math.abs(offset) % GROK_REST_EYES.length]!
 }
 
 /** Ensure eye is always present (legacy shape+color records get a stable fill). */

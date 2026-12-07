@@ -26,10 +26,16 @@ function isColor(v: unknown): v is GrokColor {
 }
 
 function normalizeEye(value: unknown, seed: number): number {
-  if (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value < GROK_EYE_FRAME_COUNT) {
+  if (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    (GROK_REST_EYES as readonly number[]).includes(value)
+  ) {
     return value
   }
-  return GROK_REST_EYES[seed % GROK_REST_EYES.length]!
+  const offset =
+    typeof value === 'number' && Number.isInteger(value) && value >= 0 ? seed + value : seed
+  return GROK_REST_EYES[Math.abs(offset) % GROK_REST_EYES.length]!
 }
 
 function isSessionMascotIdentity(value: unknown): value is SessionMascotIdentity {

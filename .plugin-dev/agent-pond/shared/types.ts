@@ -117,9 +117,7 @@ export const AGENT_MASCOT_COLORS = [
   'gray',
 ] as const
 
-export const AGENT_MASCOT_REST_EYES = [
-  0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24,
-] as const
+export const AGENT_MASCOT_REST_EYES = [1, 2, 3, 10, 11, 19] as const
 
 export type AgentMascotShape = (typeof AGENT_MASCOT_SHAPES)[number]
 export type AgentMascotColor = (typeof AGENT_MASCOT_COLORS)[number]
@@ -175,9 +173,14 @@ export function normalizeAgentMascot(raw: unknown, fallbackSeed: string): AgentM
       typeof obj.color === 'string' && (AGENT_MASCOT_COLORS as readonly string[]).includes(obj.color)
     if (shapeOk && colorOk) {
       const fallback = deriveAgentMascot(fallbackSeed)
-      const eye =
-        typeof obj.eye === 'number' && Number.isInteger(obj.eye) && obj.eye >= 0 && obj.eye < 25
-          ? obj.eye
+      const isCurated =
+        typeof obj.eye === 'number' &&
+        Number.isInteger(obj.eye) &&
+        (AGENT_MASCOT_REST_EYES as readonly number[]).includes(obj.eye)
+      const eye = isCurated
+        ? (obj.eye as number)
+        : typeof obj.eye === 'number' && Number.isInteger(obj.eye) && obj.eye >= 0
+          ? AGENT_MASCOT_REST_EYES[(hashMascotSeed(fallbackSeed || 'biu-angler') + obj.eye) % AGENT_MASCOT_REST_EYES.length]
           : fallback.eye
       return {
         shape: obj.shape as AgentMascotShape,

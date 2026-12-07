@@ -19,10 +19,16 @@ describe('session mascot persistence helpers', () => {
     expect(eyes.size).toBeGreaterThan(1)
   })
 
-  it('prefers server-persisted mascot over hash fallback', () => {
-    const server = { shape: 'cloud' as const, color: 'orange' as const, eye: 7 }
+  it('prefers server-persisted curated mascot and normalizes legacy droopy/angry eyes', () => {
+    const server = { shape: 'cloud' as const, color: 'orange' as const, eye: 10 }
     expect(resolveSessionMascot('sess-a', server)).toEqual(server)
     expect(resolveSessionMascot('sess-a')).toEqual(mascotFromSessionId('sess-a'))
+
+    const droopy = { shape: 'cloud' as const, color: 'orange' as const, eye: 8 }
+    const normalized = resolveSessionMascot('sess-a', droopy)
+    expect(normalized.shape).toBe('cloud')
+    expect(normalized.color).toBe('orange')
+    expect(GROK_REST_EYES).toContain(normalized.eye)
   })
 
   it('fills missing eye from session id for legacy shape+color', () => {
