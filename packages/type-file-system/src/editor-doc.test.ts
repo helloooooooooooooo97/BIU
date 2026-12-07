@@ -16,6 +16,7 @@ import {
   parseFenceOpenLine,
   parseMarkdownBlocks,
   patchEditorBlockInDoc,
+  sanitizeTextblockChildren,
   scanEditorBlockFences,
   takeEditorBlockFence,
   type EditorDoc,
@@ -269,5 +270,59 @@ test('parseMarkdownBlocks preserves blockIds without shifting across code and ed
       { type: 'editorBlock', id: 'sand3333' },
       { type: 'paragraph', id: 'para4444' },
     ],
+  )
+})
+
+test('sanitizeTextblockChildren lifts block nodes out of paragraphs/headings and preserves valid references', () => {
+  const clean: EditorDoc = {
+    type: 'doc',
+    content: [{ type: 'paragraph', attrs: { blockId: 'a1111111' }, content: [{ type: 'text', text: 'hello' }] }],
+  }
+  assert.equal(sanitizeTextblockChildren(clean), clean)
+
+  const mixed: EditorDoc = {
+    type: 'doc',
+    content: [
+      {
+        type: 'paragraph',
+        attrs: { blockId: 'b1111111' },
+        content: [
+          { type: 'text', text: '{{' },
+          { type: 'image', attrs: { src: '/api/db/file/a.png', alt: '图 1' }, marks: [{ type: 'link', attrs: { href: 'https://example.com' } }] },
+          { type: 'text', text: '}}' },
+        ],
+      },
+      {
+        type: 'bulletList',
+        content: [
+          {
+            type: 'listItem',
+            content: [
+              {
+                type: 'paragraph',
+                content: [
+                  { type: 'image', attrs: { src: '/api/db/file/b.png' } },
+                  { type: 'text', text: ' 说明' },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  }
+  const { doc, changed } = normalizeEditorDoc(mixed)
+  assert.equal(changed, true)
+  assert.deepEqual(
+    doc.content.map((n) => n.type),
+    ['paragraph', 'image', 'paragraph', 'bulletList'],
+  )
+  assert.equal((doc.content[1] as { marks?: unknown }).marks, undefined)
+  assert.equal(doc.content[0]?.attrs?.blockId, 'b1111111')
+  assert.notEqual(doc.content[2]?.attrs?.blockId, 'b1111111')
+  const listItemContent = doc.content[3]?.content?.[0]?.content ?? []
+  assert.deepEqual(
+    listItemContent.map((n) => n.type),
+    ['paragraph', 'image', 'paragraph'],
   )
 })
