@@ -9,7 +9,7 @@ import { REQUIRED_RECORD_FIELDS, type CollectionSchema } from '@biu/type-file-sy
 import { RecordPropHostView, RecordProperties, recordPropSourceText } from './record-prop-host.tsx'
 import { rememberRecordViewFile } from './record-sandboxes.ts'
 import { patchRecordViewCatalog } from './record-view-catalog.ts'
-import { compileHostSource, loadSandboxComponent, SandboxPreview } from './sandbox-compile.ts'
+import { compileHostSource, loadSandboxComponent, SandboxPreview } from '@biu/web-sandbox/compile'
 
 beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => undefined)

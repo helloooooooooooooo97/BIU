@@ -19,8 +19,8 @@ import { getRecordViewCatalog } from '@biu/core-file-system/record-view-catalog'
 import { useEffectiveRecordDetailViews, useExternalDetailView } from '@biu/core-file-system/view-detail-template'
 import { writeRecordViewCatalog } from '@biu/core-file-system/record-sandboxes'
 import { SandboxHostField, useLiveDbRecord } from '@biu/core-file-system/record-prop-host'
-import { loadSandboxComponent, SandboxPreview } from '@biu/core-file-system/sandbox-compile'
-import { useCompiledHostSource } from '@biu/core-file-system/sandbox-compile-worker'
+import { loadSandboxComponent, SandboxPreview } from '@biu/web-sandbox/compile'
+import { useCompiledHostSource } from '@biu/web-sandbox/compile-worker'
 import { createBiuProxy, createRecordSandboxBiu } from '@biu/core-file-system/sandbox-biu'
 import {
   SandboxHostBar,

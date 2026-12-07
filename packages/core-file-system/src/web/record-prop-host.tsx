@@ -26,9 +26,9 @@ import { FieldValuePop } from './field-value-pop.tsx'
 import { loadTags } from './tag-catalog.ts'
 import { recordResourcePath } from './cell-media.tsx'
 import { useSyncRef } from './table-ref-helpers.ts'
-import { bindSandboxPickPane, recordPropHostPickKey } from './sandbox-pick-pane.ts'
-import { loadSandboxComponent, SandboxPreview } from './sandbox-compile.ts'
-import { useCompiledHostSource } from './sandbox-compile-worker-client.ts'
+import { bindSandboxPickPane, recordPropHostPickKey } from '@biu/web-sandbox/pick-pane'
+import { loadSandboxComponent, SandboxPreview } from '@biu/web-sandbox/compile'
+import { useCompiledHostSource } from '@biu/web-sandbox/compile-worker'
 import { createBiuProxy, createRecordSandboxBiu } from './sandbox-biu.ts'
 import {
   SandboxHostBar,

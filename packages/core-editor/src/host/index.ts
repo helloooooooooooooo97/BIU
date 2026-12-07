@@ -1,7 +1,7 @@
 import { resolve } from 'node:path'
 import type { Context } from 'cordis'
 import { biuSqlitePath, openAndMigrateBiu } from '@biu/host-plugin-loader/data-dir'
-import { compileSandboxSource, formatCompileReport } from '../shared/sandbox-compile.ts'
+import { compileSandboxSource, formatCompileReport } from '@biu/web-sandbox/compile'
 import { CommentsStore } from './comments-store.ts'
 import { commentsCollection } from './comments-collection.ts'
 import { runInlineEdit } from './inline-edit.ts'

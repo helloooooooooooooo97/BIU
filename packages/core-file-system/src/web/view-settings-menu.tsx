@@ -18,7 +18,7 @@ import {
 } from './query-menus.tsx'
 import { canEditSavedView, canManageSavedView, PAGE_SIZES, type GroupConfig, type SavedView } from './saved-view.ts'
 import type { TableSandboxItem } from '../shared/table-sandbox-model.ts'
-import { SandboxKindIcon } from './sandbox-kind-icon.tsx'
+import { SandboxKindIcon } from '@biu/web-sandbox/kind-icon'
 
 export type ViewSettingsTab = 'view' | 'columns' | 'filter' | 'sort' | 'group'
 

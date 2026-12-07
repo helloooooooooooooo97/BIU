@@ -5,4 +5,4 @@ export {
   pageHostPickKey,
   pagePropHostPickKey,
   stampPageHostPickSurfaces,
-} from '@biu/core-file-system/sandbox-pick-pane'
+} from '@biu/web-sandbox/pick-pane'

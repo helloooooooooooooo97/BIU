@@ -1,7 +1,7 @@
 import React, { Component, memo, type ReactNode } from 'react'
 import { BoundedMap } from '@biu/biu-ui/cache'
 import type { FieldType } from '@biu/type-file-system'
-import { hasForbiddenModuleSyntax, stripReactImports, transpileSandboxJsx } from './sandbox-compile.ts'
+import { hasForbiddenModuleSyntax, stripReactImports, transpileSandboxJsx } from '@biu/web-sandbox/compile'
 import { savedViewRecordPath } from '../paths.ts'
 import {
   activeColumnSandboxItem,

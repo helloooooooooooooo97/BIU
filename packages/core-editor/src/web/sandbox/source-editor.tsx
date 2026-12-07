@@ -5,7 +5,7 @@ import { EditorState } from '@codemirror/state'
 import { EditorView, drawSelection, keymap, lineNumbers } from '@codemirror/view'
 import { tags } from '@lezer/highlight'
 import { useEffect, useLayoutEffect, useRef } from 'react'
-import type { SandboxCompileResult } from './compile.ts'
+import type { SandboxCompileResult } from '@biu/web-sandbox/compile'
 
 const field = {
   width: '100%',

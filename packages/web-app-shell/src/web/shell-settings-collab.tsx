@@ -20,7 +20,7 @@ import { ConfirmDialog } from '@biu/biu-ui/confirm-dialog'
 import {
   defaultWorkspacePermissionPolicy,
   type WorkspacePermissionPolicy,
-} from '@biu/host-account/workspace-permissions'
+} from '@biu/types/workspace-permissions'
 import { chromeIcon } from './chrome-icon.ts'
 import { clearWorkspaceId, writeWorkspaceId } from './tenant-fetch.ts'
 import {

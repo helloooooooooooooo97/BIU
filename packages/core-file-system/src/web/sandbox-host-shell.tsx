@@ -7,7 +7,7 @@ import {
   useRecordViewFileTick,
 } from './record-sandboxes.ts'
 import type { SandboxToastTone } from './sandbox-biu.ts'
-import { SandboxKindIcon } from './sandbox-kind-icon.tsx'
+import { SandboxKindIcon } from '@biu/web-sandbox/kind-icon'
 
 export type HostTab = 'preview' | 'code' | 'split'
 
