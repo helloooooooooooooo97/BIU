@@ -7,7 +7,7 @@ import { Context } from 'cordis'
 import * as tools from '@biu/host-tools'
 import * as mcp from './index.ts'
 
-const SERVER = join(process.cwd(), 'packages/host-mcp/src/host/fixtures/mini-mcp-server.mjs')
+const SERVER = join(process.cwd(), 'packages/core-mcp/src/host/fixtures/mini-mcp-server.mjs')
 
 test('the fixture server is where the tests expect it', () => {
   assert.equal(existsSync(SERVER), true, SERVER)

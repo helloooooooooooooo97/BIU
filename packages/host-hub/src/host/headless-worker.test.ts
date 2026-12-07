@@ -17,7 +17,7 @@ import * as chatPlugin from '@biu/core-chat/host'
 import * as channelsPlugin from '@biu/core-channels/host'
 import * as editorPlugin from '@biu/core-editor/host'
 import * as pluginSystemPlugin from '@biu/core-plugin-system/host'
-import * as skillsPlugin from '@biu/host-skills'
+import * as skillsPlugin from '@biu/core-skills'
 import * as mascotPlugin from '@biu/public-mascot/host-easter-egg'
 
 const ENV_KEYS = [
@@ -97,7 +97,7 @@ test('domain plugins do not declare hard http inject at top level', () => {
     ['core-channels', channelsPlugin.inject],
     ['core-editor', editorPlugin.inject],
     ['core-plugin-system', pluginSystemPlugin.inject],
-    ['host-skills', skillsPlugin.inject],
+    ['core-skills', skillsPlugin.inject],
     ['public-mascot/host-easter-egg', mascotPlugin.inject],
   ] as const
 

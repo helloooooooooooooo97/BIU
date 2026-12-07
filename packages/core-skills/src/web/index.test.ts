@@ -6,7 +6,7 @@ import { Context, Service } from 'cordis'
 import { REQUIRED_RECORD_FIELDS } from '@biu/type-file-system'
 import type { CollectionChrome, CollectionViewType, DatabaseUi, FsDetailTools, FsRecordContentView } from '@biu/type-file-system/ui'
 import { afterEach, test, vi } from 'vitest'
-import * as hostSkillsUi from './index.tsx'
+import * as coreSkillsUi from './index.tsx'
 
 afterEach(() => {
   cleanup()
@@ -67,13 +67,13 @@ class FakeDatabaseUi extends Service implements DatabaseUi {
 test('skills plugin registers /skills warehouse view and chrome without overriding Content', async () => {
   const ctx = new Context()
   const ui = new FakeDatabaseUi(ctx)
-  await ctx.plugin(hostSkillsUi)
+  await ctx.plugin(coreSkillsUi)
 
   assert.equal(ui.decorated.length, 1)
   assert.equal(ui.decorated[0].path, '/skills')
-  assert.equal(ui.decorated[0].chrome, hostSkillsUi.skillsChrome)
-  assert.equal(hostSkillsUi.skillsChrome.Content, undefined)
-  assert.equal(hostSkillsUi.skillsChrome.cells?.fileList, hostSkillsUi.SkillFilesCell)
+  assert.equal(ui.decorated[0].chrome, coreSkillsUi.skillsChrome)
+  assert.equal(coreSkillsUi.skillsChrome.Content, undefined)
+  assert.equal(coreSkillsUi.skillsChrome.cells?.fileList, coreSkillsUi.SkillFilesCell)
 
   assert.equal(ui.registeredViews.length, 1)
   assert.equal(ui.registeredViews[0].path, '/skills')
@@ -85,7 +85,7 @@ test('skills plugin registers /skills warehouse view and chrome without overridi
 test('warehouse view renders skill cards, opens on click, and imports a directory via /api/skills/import', async () => {
   const ctx = new Context()
   const ui = new FakeDatabaseUi(ctx)
-  await ctx.plugin(hostSkillsUi)
+  await ctx.plugin(coreSkillsUi)
   const View = ui.registeredViews[0].view.View
 
   const opened: string[] = []
@@ -158,7 +158,7 @@ test('warehouse view renders skill cards, opens on click, and imports a director
 
 test('SkillFilesCell renders read-only /api/skills/file download links and hides when empty', () => {
   const empty = render(
-    createElement(hostSkillsUi.SkillFilesCell, {
+    createElement(coreSkillsUi.SkillFilesCell, {
       field: 'fileList',
       spec: { type: 'string' },
       value: '   \n  ',
@@ -170,7 +170,7 @@ test('SkillFilesCell renders read-only /api/skills/file download links and hides
   empty.unmount()
 
   const view = render(
-    createElement(hostSkillsUi.SkillFilesCell, {
+    createElement(coreSkillsUi.SkillFilesCell, {
       field: 'fileList',
       spec: { type: 'string' },
       value: 'SKILL.md\nscripts/run.sh',

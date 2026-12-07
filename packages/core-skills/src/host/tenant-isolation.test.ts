@@ -36,7 +36,7 @@ type RouteHandler = (route: {
   res: { writeHead: (status: number, headers: Record<string, string>) => void; end: (body: string) => void }
 }) => Promise<void> | void
 
-test('host-skills isolates skills, promptSection, and HTTP endpoints per workspace in cloud RBAC mode', async () => {
+test('core-skills isolates skills, promptSection, and HTTP endpoints per workspace in cloud RBAC mode', async () => {
   const root = mkdtempSync(join(tmpdir(), 'biu-skills-tenant-'))
   tempDirs.push(root)
   process.env.BIU_ONLINE = '1'
@@ -137,7 +137,7 @@ test('host-skills isolates skills, promptSection, and HTTP endpoints per workspa
   assert.throws(() => assertSkillSourcePath(hostFile), /不允许通过宿主机路径/)
 })
 
-test('host-skills isolates enabled/disabled state per account within the same workspace', async () => {
+test('core-skills isolates enabled/disabled state per account within the same workspace', async () => {
   const root = mkdtempSync(join(tmpdir(), 'biu-skills-per-account-'))
   tempDirs.push(root)
   process.env.BIU_ONLINE = '1'
@@ -230,7 +230,7 @@ test('host-skills isolates enabled/disabled state per account within the same wo
   })
 })
 
-test('host-skills allocates globally unique ids across workspaces and recovers from legacy orphan new-skill.md', async () => {
+test('core-skills allocates globally unique ids across workspaces and recovers from legacy orphan new-skill.md', async () => {
   const root = mkdtempSync(join(tmpdir(), 'biu-skills-multi-ws-'))
   tempDirs.push(root)
   process.env.BIU_ONLINE = '1'

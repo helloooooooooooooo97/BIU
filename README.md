@@ -751,7 +751,6 @@ biu
     ├── host-subprocess/
     ├── host-shell/
     ├── host-jobs/
-    ├── host-mcp/
     ├── host-lsp/
     ├── host-context/
     ├── host-approvals/
@@ -759,7 +758,6 @@ biu
     ├── host-agents/
     ├── host-subagents/
     ├── host-hub/              # mounts the plugins table, snapshots
-    ├── host-skills/           # /skills table: skill packs + file directories
     │
     ├── web-slots/
     ├── web-app-modules/
@@ -782,6 +780,8 @@ biu
     ├── core-chat/             # session table + trajectory / usage
     ├── core-page/             # page table + page-block reverse index
     ├── core-pick/             # picked-data handles
+    ├── core-mcp/              # MCP client/server bridge + /mcp UI
+    ├── core-skills/           # /skills table: skill packs + file directories
     │
     └── cap-mascot-easter-egg/
 ```

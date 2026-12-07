@@ -13,6 +13,7 @@ const rootDir = findRepoRoot()
 function pluginCatalogLayer(item: CordisPluginEntry): CatalogEntry['layer'] {
   if (item.layer === 'web') return 'web'
   if (item.layer === 'core') return 'core'
+  if (item.layer === 'capability') return 'capability'
   const pkg = item.package ?? ''
   if (item.id.startsWith('core-') || /(^|\/)core-/.test(pkg)) return 'core'
   return 'capability'

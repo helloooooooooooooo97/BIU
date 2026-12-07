@@ -2,7 +2,7 @@ import type { Context } from 'cordis'
 import type { DatabaseUi } from '@biu/type-file-system/ui'
 import { mcpChrome } from './chrome.tsx'
 
-export const name = 'host-mcp-ui'
+export const name = 'core-mcp-ui'
 export const inject = ['databaseUi']
 
 export function apply(ctx: Context) {

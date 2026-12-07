@@ -127,6 +127,21 @@ test('monorepo layering: host/ never imports web/ and web/ or packages/web-* nev
   )
 })
 
+test('pure host boundary: packages/host-* must be pure server-side (no src/web directory)', () => {
+  const violations: string[] = []
+  for (const dir of readdirSync(PACKAGES_DIR).sort()) {
+    if (!dir.startsWith('host-')) continue
+    if (existsSync(join(PACKAGES_DIR, dir, 'src', 'web'))) {
+      violations.push(`packages/${dir}/src/web`)
+    }
+  }
+  assert.deepEqual(
+    violations,
+    [],
+    `packages/host-* must be pure server-side; full-stack plugins belong in core-* or cap-*:\n${violations.join('\n')}`,
+  )
+})
+
 test('unified entrypoints: no relative imports escaping package root', () => {
   const escapes: string[] = []
   for (const dir of readdirSync(PACKAGES_DIR)) {
