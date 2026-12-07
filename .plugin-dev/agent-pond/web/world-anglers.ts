@@ -25,6 +25,7 @@ import {
   applyBiuBlobMascot,
   createBiuBlobCharacter,
   populateBiuBlobHat,
+  updateBiuBlobBillboard,
   updateBiuBlobBlink,
   type BiuBlobRig,
 } from './world-biu-blob.ts'
@@ -77,7 +78,12 @@ export interface IslandAnglerSystem {
   /** Syncs all 3D anglers across islands (reuses meshes cleanly; spawns pop-in spring animation on new anglers!) */
   sync: (entries: readonly AnglerIslandAnchor[], islands: readonly IslandPlacement[]) => void
   /** Animates all 5 fishing stages at 60fps; calls onCastSplash when an angler throws their bobber! */
-  update: (time: number, dt: number, onCastSplash?: (x: number, z: number, gold?: boolean) => void) => void
+  update: (
+    time: number,
+    dt: number,
+    onCastSplash?: (x: number, z: number, gold?: boolean) => void,
+    cameraPos?: THREE.Vector3,
+  ) => void
   /** Clickable invisible hit spheres for Raycaster picking (clicking an angler opens their BIU agent session) */
   getHitMeshes: () => THREE.Mesh[]
   resolveHit: (obj: THREE.Object3D) => AnglerPickInfo | null
@@ -102,7 +108,7 @@ const LEGENDARY_SPARKLE_COUNT = 4
 const CAST_CYCLE_SEC = 2.45
 const CAST_RELEASE_U = 0.28
 const CAST_PLOP_U = 0.46
-const FALLBACK_OUTFITS = ['#26d09c', '#38bdf8', '#fb923c', '#a78bfa'] as const
+const FALLBACK_OUTFITS = ['#26d09c', '#38bdf8', '#fb923c', '#a78bfa', '#f472b6'] as const
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v
@@ -330,7 +336,7 @@ interface SeatPose {
   facingYaw: number
   castX: number
   castZ: number
-  seatVariant: 0 | 1 | 2 | 3
+  seatVariant: 0 | 1 | 2 | 3 | 4
   isRaft: boolean
   seatHeightOffset: number
 }
@@ -400,9 +406,9 @@ function computeSeatPose(
   const dockAngle = Math.atan2(dockDz, dockDx)
 
   const normSeat = Math.max(0, Math.floor(rawSeatIndex))
-  const seatVariant = (normSeat % 4) as 0 | 1 | 2 | 3
-  const overflowRing = Math.floor(normSeat / 4)
-  const extraAngle = overflowRing > 0 ? overflowRing * 0.44 * (overflowRing % 2 === 0 ? 1 : -1) : 0
+  const seatVariant = (normSeat % 5) as 0 | 1 | 2 | 3 | 4
+  const overflowRing = Math.floor(normSeat / 5)
+  const extraAngle = overflowRing > 0 ? overflowRing * 0.36 * (overflowRing % 2 === 0 ? 1 : -1) : 0
 
   if (seatVariant === 0 && overflowRing === 0) {
     // 席位 0：主木栈桥尽头，双腿自然垂在绿松石潟湖上方
@@ -416,8 +422,8 @@ function computeSeatPose(
       y,
       z,
       facingYaw: Math.atan2(dirX, dirZ),
-      castX: x + dirX * 3.25,
-      castZ: z + dirZ * 3.25,
+      castX: x + dirX * 3.35,
+      castZ: z + dirZ * 3.35,
       seatVariant: 0,
       isRaft: false,
       seatHeightOffset: 0.08,
@@ -425,8 +431,8 @@ function computeSeatPose(
   }
 
   if (seatVariant === 1) {
-    // 席位 1：dockAngle + 0.92 rad 海岸礁石与木凳
-    const ang = dockAngle + 0.92 + extraAngle
+    // 席位 1：dockAngle + 1.18 rad 海岸礁石与木凳
+    const ang = dockAngle + 1.18 + extraAngle
     const dirX = Math.cos(ang)
     const dirZ = Math.sin(ang)
     const { dist, groundY } = findShorelineRadius(placement, ang, islands, 0.22)
@@ -438,8 +444,8 @@ function computeSeatPose(
       y,
       z,
       facingYaw: Math.atan2(dirX, dirZ),
-      castX: x + dirX * 3.35,
-      castZ: z + dirZ * 3.35,
+      castX: x + dirX * 3.45,
+      castZ: z + dirZ * 3.45,
       seatVariant: 1,
       isRaft: false,
       seatHeightOffset: 0.26,
@@ -447,8 +453,8 @@ function computeSeatPose(
   }
 
   if (seatVariant === 2) {
-    // 席位 2：dockAngle - 0.92 rad 海岸浮木长凳
-    const ang = dockAngle - 0.92 + extraAngle
+    // 席位 2：dockAngle - 1.18 rad 海岸浮木长凳
+    const ang = dockAngle - 1.18 + extraAngle
     const dirX = Math.cos(ang)
     const dirZ = Math.sin(ang)
     const { dist, groundY } = findShorelineRadius(placement, ang, islands, 0.22)
@@ -460,19 +466,41 @@ function computeSeatPose(
       y,
       z,
       facingYaw: Math.atan2(dirX, dirZ),
-      castX: x + dirX * 3.35,
-      castZ: z + dirZ * 3.35,
+      castX: x + dirX * 3.45,
+      castZ: z + dirZ * 3.45,
       seatVariant: 2,
       isRaft: false,
       seatHeightOffset: 0.24,
     }
   }
 
-  // 席位 3（或溢出）：浅海绿松石水域系泊木筏，随海浪轻柔起伏
-  const ang = dockAngle + 0.42 + extraAngle
+  if (seatVariant === 3) {
+    // 席位 3：dockAngle + 2.35 rad 沙滩暖阳软垫钓位
+    const ang = dockAngle + 2.35 + extraAngle
+    const dirX = Math.cos(ang)
+    const dirZ = Math.sin(ang)
+    const { dist, groundY } = findShorelineRadius(placement, ang, islands, 0.22)
+    const x = placement.x + dirX * dist
+    const z = placement.z + dirZ * dist
+    const y = clamp(groundY, 0.12, 0.34)
+    return {
+      x,
+      y,
+      z,
+      facingYaw: Math.atan2(dirX, dirZ),
+      castX: x + dirX * 3.45,
+      castZ: z + dirZ * 3.45,
+      seatVariant: 3,
+      isRaft: false,
+      seatHeightOffset: 0.18,
+    }
+  }
+
+  // 席位 4（或溢出）：dockAngle - 2.35 rad 浅海绿松石水域系泊木筏，随海浪轻柔起伏
+  const ang = dockAngle - 2.35 + extraAngle
   const dirX = Math.cos(ang)
   const dirZ = Math.sin(ang)
-  let dist = placement.radius + 2.3
+  let dist = placement.radius + 2.35
   for (let guard = 0; guard < 4; guard += 1) {
     const testY = sampleTerrainHeight(placement.x + dirX * dist, placement.z + dirZ * dist, islands)
     if (testY < -0.22) break
@@ -485,9 +513,9 @@ function computeSeatPose(
     y: 0.06,
     z,
     facingYaw: Math.atan2(dirX, dirZ),
-    castX: x + dirX * 3.1,
-    castZ: z + dirZ * 3.1,
-    seatVariant: 3,
+    castX: x + dirX * 3.25,
+    castZ: z + dirZ * 3.25,
+    seatVariant: 4,
     isRaft: true,
     seatHeightOffset: 0.34,
   }
@@ -516,7 +544,7 @@ function buildAnglerCharacter(
 }
 
 function buildSeatPropGroup(
-  variant: 0 | 1 | 2 | 3,
+  variant: 0 | 1 | 2 | 3 | 4,
   shared: SharedAnglerAssets,
   atollMats: AtollMaterialLibrary,
 ): THREE.Group {
@@ -543,8 +571,17 @@ function buildSeatPropGroup(
     const pad = new THREE.Mesh(geos.stoolPad, mats.cushion)
     pad.position.y = 0.2
     g.add(pad)
+  } else if (variant === 3) {
+    // 席位 3：沙滩原木小方墩 + 暖阳坐垫
+    const crate = new THREE.Mesh(geos.raftCrate, atollMats.wood)
+    crate.scale.set(0.92, 0.56, 0.92)
+    crate.position.set(0, 0.06, 0)
+    g.add(crate)
+    const pad = new THREE.Mesh(geos.dockCushion, mats.cushion)
+    pad.position.y = 0.14
+    g.add(pad)
   } else {
-    // 席位 3：系泊浅海木筏（5 根原木绑扎 + 双横梁 + 诱饵木箱座 + 系缆桩与盘绳）
+    // 席位 4：系泊浅海木筏（5 根原木绑扎 + 双横梁 + 诱饵木箱座 + 系缆桩与盘绳）
     for (let i = -2; i <= 2; i += 1) {
       const log = new THREE.Mesh(geos.raftLog, i % 2 === 0 ? atollMats.wood : atollMats.darkWood)
       log.position.set(i * 0.225, 0.0, 0)
@@ -590,7 +627,7 @@ interface AnglerRig {
   hookedCount: number
   note?: string
   targetFishRarity?: FishRarity
-  seatVariant: 0 | 1 | 2 | 3
+  seatVariant: 0 | 1 | 2 | 3 | 4
   isRaft: boolean
 
   // 空间定位与投竿目标
@@ -679,9 +716,9 @@ function createAnglerRig(
   const blobRig = buildAnglerCharacter(outfitHex, angler.hatStyle, atollMats, seed, angler.mascot)
   characterPivot.add(blobRig.root)
 
-  // 头顶标签世界坐标标记（略高于角色头顶）
+  // 头顶标签世界坐标标记（略高于 2.5D 高清吉祥物头顶）
   const headAnchorMarker = new THREE.Object3D()
-  headAnchorMarker.position.set(0, 1.18, 0)
+  headAnchorMarker.position.set(0, 1.24, 0)
   blobRig.squashGroup.add(headAnchorMarker)
 
   // 4 节铰接可弯曲钓竿（挂在果冻小 Biu 右侧小鳍枢轴上，向前探向海面）
@@ -950,6 +987,7 @@ function disposeAnglerRig(rig: AnglerRig): void {
   rig.legendaryRingMat.dispose()
   rig.searchMoteMat.dispose()
   rig.blobRig.bodyMat.dispose()
+  rig.blobRig.spriteMat?.dispose()
 }
 
 // ============================================================================
@@ -1130,6 +1168,7 @@ export function createIslandAnglerSystem(mats: AtollMaterialLibrary): IslandAngl
     time: number,
     dt: number,
     onCastSplash?: (x: number, z: number, gold?: boolean) => void,
+    cameraPos?: THREE.Vector3,
   ): void => {
     const stepDt = clamp(dt, 0.001, 0.08)
 
@@ -1400,8 +1439,11 @@ export function createIslandAnglerSystem(mats: AtollMaterialLibrary): IslandAngl
       rig.rodSeg2Pivot.rotation.x = rodBend * 0.48
       rig.rodSeg3Pivot.rotation.x = rodBend * 0.72
 
-      // 刷新角色局部世界矩阵，以零分配读取精确竿尖与头顶锚点坐标
+      // 刷新角色局部世界矩阵，以零分配读取精确竿尖与头顶锚点坐标，并让 2.5D 高清吉祥物面朝镜头
       rig.root.updateMatrixWorld(true)
+      if (cameraPos) {
+        updateBiuBlobBillboard(rig.blobRig, cameraPos)
+      }
       rig.rodTipMarker.getWorldPosition(scratchTip)
       rig.castAnchor.rodTipPos.copy(scratchTip)
       rig.headAnchorMarker.getWorldPosition(rig.screenAnchor.worldHeadPos)

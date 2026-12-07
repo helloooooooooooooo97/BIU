@@ -797,11 +797,16 @@ export class AgentPondOrchestrator {
     }
 
     let saved = await savePondConfig(ctx.database, config)
-    // 新建池塘时同步为首位驻岛钓手创建专属 /agents 代理（绝不误绑已有闲聊会话）
+    // 新建池塘时同步为所有未绑定 Agent 的驻岛钓手创建专属 /agents 代理（绝不误绑已有闲聊会话）
     if (existingIdx < 0) {
-      const leadAngler = getPondAnglers(nextPond)[0] ?? nextPond.angler
-      if (leadAngler && !leadAngler.agentId) {
-        await this.ensurePondAnglerAgent(ctx, config, nextPond, this.wsKey(wsId), leadAngler, { allowFallback: false })
+      let boundAny = false
+      for (const slot of getPondAnglers(nextPond)) {
+        if (!slot.agentId) {
+          await this.ensurePondAnglerAgent(ctx, config, nextPond, this.wsKey(wsId), slot, { allowFallback: false })
+          boundAny = true
+        }
+      }
+      if (boundAny) {
         saved = await savePondConfig(ctx.database, config)
       }
     }
@@ -835,6 +840,87 @@ export class AgentPondOrchestrator {
     }
     this.safeBroadcast(ctx, { reason: 'delete-pond', pondId })
     return saved
+  }
+
+  /** 按已有池塘一键拷贝新池塘（完整复用项目锚点、数据源、水质记忆、浮标上限与钓手编队设定，并为新岛独立创建专属 /agents）。 */
+  async clonePond(
+    ctx: PondHostContext,
+    sourcePondId: string,
+    opts?: { name?: string; mapPos?: PondConfig['mapPos'] },
+    wsId = 'local',
+  ): Promise<{ pond: PondConfig; config: PondPluginConfig }> {
+    const key = this.wsKey(wsId)
+    const loaded = await loadPondConfig(ctx.database)
+    const config = loaded.config
+    const source = config.ponds.find((p) => p.id === sourcePondId)
+    if (!source) throw new Error(`找不到待拷贝池塘：${sourcePondId}`)
+
+    const newId = uid('pond')
+    const baseName = (opts?.name?.trim() || `${source.name} (副本)`).slice(0, 32)
+    const existingNames = new Set(config.ponds.map((p) => p.name))
+    let finalName = baseName
+    let suffix = 2
+    while (existingNames.has(finalName)) {
+      finalName = `${source.name} (副本${suffix})`
+      suffix += 1
+    }
+
+    const srcAnglers = getPondAnglers(source)
+    const clonedAnglers: PondAnglerConfig[] = srcAnglers.map((a, idx) => ({
+      ...a,
+      id: idx === 0 ? `angler-${newId}` : uid(`angler-${newId}`),
+      agentId: '',
+      activeBaitId: null,
+    }))
+
+    const clonedSources = source.sources.map((s, idx) => ({
+      ...s,
+      id: `src-${newId}-${idx + 1}`,
+    }))
+
+    const clonedPond = normalizePond(
+      {
+        ...source,
+        id: newId,
+        name: finalName,
+        mapPos: opts?.mapPos ?? undefined,
+        subject: { ...source.subject },
+        fishSpeciesOptions: [...source.fishSpeciesOptions],
+        schemaFields: source.schemaFields.map((f) => ({ ...f })),
+        sources: clonedSources,
+        waterMemory: {
+          ...source.waterMemory,
+          constraints: [...source.waterMemory.constraints],
+          antiPatterns: source.waterMemory.antiPatterns.map((a) => ({ ...a })),
+        },
+        angler: clonedAnglers[0],
+        anglers: clonedAnglers,
+        decorations: [],
+        autoContinue: false,
+        status: 'active',
+        noiseBlockedCount: 0,
+        createdAt: Date.now(),
+      },
+      config.ponds.length,
+    )
+
+    config.ponds.push(clonedPond)
+    await savePondConfig(ctx.database, config)
+
+    // 为新拷贝岛屿上的每位驻岛钓手自动孵化独立专属 /agents（不与原池塘共用会话）
+    for (const slot of getPondAnglers(clonedPond)) {
+      await this.ensurePondAnglerAgent(ctx, config, clonedPond, key, slot, { allowFallback: false })
+    }
+    const saved = await savePondConfig(ctx.database, config)
+
+    this.pushLog(key, {
+      pondId: clonedPond.id,
+      action: 'clone-pond',
+      tone: 'good',
+      text: `📋 已按「${source.name}」拷贝新建池塘「${clonedPond.name}」（保留全部配置与 ${getPondAnglers(clonedPond).length} 名钓手编队）`,
+    })
+    this.safeBroadcast(ctx, { reason: 'pond', pondId: clonedPond.id })
+    return { pond: clonedPond, config: saved }
   }
 
   async addBait(
@@ -1717,10 +1803,7 @@ export class AgentPondOrchestrator {
         return {
           ok: false,
           anglers: roster,
-          message:
-            maxCap < 4
-              ? `当前岛屿最多驻守 ${maxCap} 名钓手，装上「延伸浮桥钓台」后可扩容至 4 名`
-              : `该岛钓手席位已满（${maxCap}/4）`,
+          message: `该岛钓手席位已满（${roster.length}/${maxCap}）`,
         }
       }
       const preset = ANGLER_ROLE_PRESETS[roster.length % ANGLER_ROLE_PRESETS.length]

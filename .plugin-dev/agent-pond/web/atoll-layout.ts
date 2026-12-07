@@ -308,8 +308,8 @@ export const WORLD_MOODS: Record<WorldMood, WorldMoodSpec> = {
 /** 保持兼容旧测试与面板引用 */
 export const OCEAN_MOODS = WORLD_MOODS
 
-export const WORLD_CELL_X = 24.5
-export const WORLD_CELL_Z = 20.5
+export const WORLD_CELL_X = 28.5
+export const WORLD_CELL_Z = 24.0
 
 export function hashUnit(str: string, salt = 0): number {
   let h = 2166136261 ^ salt
@@ -417,7 +417,7 @@ export function buildIslandPlacements(ponds: readonly PondConfig[]): {
     const pos = pondPositions.get(pond.id) ?? { gx: 0, gz: 0 }
     const [x, z] = gridToWorld3D(pos)
     const seed = hashUnit(pond.id, 31)
-    const radius = 5.1 + seed * 0.75
+    const radius = 6.8 + seed * 0.75
     islands.push({
       id: pond.id,
       kind: 'pond',
@@ -425,8 +425,8 @@ export function buildIslandPlacements(ponds: readonly PondConfig[]): {
       x,
       z,
       radius,
-      shoalRadius: radius + 4.4,
-      peakHeight: 1.55 + seed * 0.35,
+      shoalRadius: radius + 5.2,
+      peakHeight: 1.7 + seed * 0.35,
       seed,
       gx: pos.gx,
       gz: pos.gz,

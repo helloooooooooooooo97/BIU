@@ -1,13 +1,13 @@
 /**
- * BIU 小岛核心视觉 IP：3D 珠光果冻小 Biu 与真实 Agent 吉祥物（18 造型 × 11 色系 × 25 眼型）共用程序化建模模块
- * - 当传入 BIU `/agents` 真实 `mascot` 时，直接解析 `window.GROK_GEO.shapes[shape].path` 与 `eyes[eye]` 生成 1:1 对应圆润枕形 3D 角色与渐变珠光贴图，做到「创建出来的头像是啥，游戏里的 Agent 就是啥」
- * - 当未传 `mascot`（如快艇船长 / 施工小 Biu 工匠）时，保持经典果冻团子造型与配饰帽
- * - 共享缓存几何体与贴图，60fps 下支持 Q 弹挤压拉伸（squash & stretch）与周期性可爱眨眼
+ * BIU 小岛核心视觉 IP：
+ * - 真实 Agent 钓手模式（传入 `mascot`）：直接用 Canvas2D 以 512×512 高清渲染 BIU 原生 2D 矢量吉祥物（18 造型 × 11 色系弥散渐变 × 25 眼型 + 可爱眨眼帧），
+ *   以面向镜头的 2.5D 纸片马力欧风立牌 + 地面柔和接触投影呈现在 3D 岛屿上，色彩丝滑通透、100% 还原 2D 头像颜值，且完整保留 Q 弹挤压/弹跳/眨眼/垂钓持竿动画
+ * - 经典 NPC 模式（未传 `mascot`，如快艇船长 / 施工小 Biu）：保留圆润 3D 果冻团子造型与配饰帽
  */
 import * as THREE from 'three'
-import type { AgentMascot, AgentMascotColor, AgentMascotShape } from '../shared/types.ts'
+import type { AgentMascot } from '../shared/types.ts'
 import { AGENT_MASCOT_SWATCH } from '../shared/types.ts'
-import { buildAgentMascotMesh, fallbackShapePath, type GrokGeoShapeSpec } from './mascot-avatar.tsx'
+import { buildAgentMascotMesh, fallbackShapePath, type GrokGeoData } from './mascot-avatar.tsx'
 import type { AtollMaterialLibrary } from './pbr-textures.ts'
 
 export type BiuBlobHat = 'straw' | 'bucket' | 'goggles' | 'captain' | 'hardhat' | 'none'
@@ -17,20 +17,25 @@ export interface BiuBlobRig {
   root: THREE.Group
   /** 弹性缩放容器（所有 Q 弹 squash & stretch 动画施加在此节点，底部原点 y=0 严丝合缝贴地） */
   squashGroup: THREE.Group
-  /** 身体网格（支持运行时切换造型几何） */
+  /** 2.5D 吉祥物立牌水平朝向容器（每帧面向相机，确保 360° 环视始终露出正面五官） */
+  billboardPivot: THREE.Group | null
+  /** 身体网格 */
   bodyMesh: THREE.Mesh
-  /** 脸部眼睛挂点（用于周期性可爱眨眼与运行时热切换眼型） */
-  facePivot: THREE.Group
-  /** 左/右白眼节点（兼容旧动画眨眼控制） */
-  leftEye: THREE.Object3D
-  rightEye: THREE.Object3D
+  /** 左/右白眼节点（经典 3D 果冻模式使用） */
+  leftEye: THREE.Object3D | null
+  rightEye: THREE.Object3D | null
+  /** 2.5D 吉祥物睁眼/闭眼高清贴图（零分配眨眼切换） */
+  openSpriteTex: THREE.CanvasTexture | null
+  blinkSpriteTex: THREE.CanvasTexture | null
+  /** 2.5D 吉祥物材质（与 bodyMat 区分，保证不受夜海光照变灰发脏） */
+  spriteMat: THREE.MeshBasicMaterial | null
   /** 右侧手臂/小鳍枢轴（用于握鱼竿或挥动施工小木锤） */
   rightArmPivot: THREE.Group
   /** 左侧手臂/小鳍枢轴 */
   leftArmPivot: THREE.Group
-  /** 帽子挂点容器（支持运行时热切换帽饰） */
+  /** 帽子挂点容器（经典 3D NPC 模式使用） */
   hatMount: THREE.Group
-  /** 果冻主体材质（支持热切换极光主题色与渐变贴图） */
+  /** 经典 3D 果冻主体材质 */
   bodyMat: THREE.MeshStandardMaterial
   /** 当前应用的吉祥物签名（用于检测变更与 GROK_GEO 加载完成后的热升级） */
   mascotKey: string
@@ -40,6 +45,8 @@ export interface BiuBlobRig {
 
 interface SharedBlobGeos {
   body: THREE.LatheGeometry
+  spritePlane: THREE.PlaneGeometry
+  contactShadow: THREE.CircleGeometry
   eye: THREE.SphereGeometry
   cheek: THREE.SphereGeometry
   arm: THREE.CapsuleGeometry
@@ -63,27 +70,14 @@ interface SharedBlobGeos {
 }
 
 let sharedBlobGeos: SharedBlobGeos | null = null
-const mascotBodyGeoCache = new Map<string, { geo: THREE.BufferGeometry; frontZ: number; scale: number; centerX: number; centerY: number }>()
-const mascotTextureCache = new Map<string, THREE.CanvasTexture>()
-let sharedEyeWhiteMat: THREE.MeshStandardMaterial | null = null
-
-function getSharedEyeWhiteMat(): THREE.MeshStandardMaterial {
-  if (!sharedEyeWhiteMat) {
-    sharedEyeWhiteMat = new THREE.MeshStandardMaterial({
-      color: '#ffffff',
-      emissive: '#ffffff',
-      emissiveIntensity: 0.36,
-      roughness: 0.14,
-      metalness: 0.02,
-    })
-  }
-  return sharedEyeWhiteMat
-}
+let sharedContactShadowMat: THREE.MeshBasicMaterial | null = null
+const mascotSpriteCache = new Map<string, { openTex: THREE.CanvasTexture; blinkTex: THREE.CanvasTexture }>()
+const scratchCamLocal = new THREE.Vector3()
 
 function getSharedBlobGeos(): SharedBlobGeos {
   if (sharedBlobGeos) return sharedBlobGeos
 
-  // 软萌饱满略微上收的果冻团子轮廓（底平贴地 y=0，顶圆 y=0.855）
+  // 软萌饱满略微上收的果冻团子轮廓（经典 NPC 使用）
   const pts: THREE.Vector2[] = [
     new THREE.Vector2(0.001, 0.0),
     new THREE.Vector2(0.24, 0.01),
@@ -97,6 +91,13 @@ function getSharedBlobGeos(): SharedBlobGeos {
   ]
   const body = new THREE.LatheGeometry(pts, 20)
   body.computeVertexNormals()
+
+  // 2.5D 高清吉祥物立牌（宽 1.04m × 高 1.04m，底边自然落于 y=0）
+  const spritePlane = new THREE.PlaneGeometry(1.04, 1.04)
+  spritePlane.translate(0, 0.50, 0)
+
+  const contactShadow = new THREE.CircleGeometry(0.34, 20)
+  contactShadow.rotateX(-Math.PI * 0.5)
 
   const eye = new THREE.SphereGeometry(0.068, 10, 8)
   eye.scale(0.64, 1.42, 0.42)
@@ -117,6 +118,8 @@ function getSharedBlobGeos(): SharedBlobGeos {
 
   sharedBlobGeos = {
     body,
+    spritePlane,
+    contactShadow,
     eye,
     cheek,
     arm,
@@ -141,269 +144,113 @@ function getSharedBlobGeos(): SharedBlobGeos {
   return sharedBlobGeos
 }
 
-// ============================================================================
-// SVG 路径 -> 3D 圆润枕形吉祥物几何体 + 同步多色弥散珠光贴图
-// ============================================================================
-
-/** 解析 GROK_GEO / fallback SVG 路径（支持 M / L / H / V / C / Q / Z）为 THREE.Shape */
-function parseSvgPathToShape(d: string): THREE.Shape | null {
-  const tokens = d.match(/[MLHVCQZmlhvcqz]|-?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?/g)
-  if (!tokens || tokens.length === 0) return null
-
-  const shape = new THREE.Shape()
-  let idx = 0
-  let cmd = ''
-  let cx = 0
-  let cy = 0
-  let sx = 0
-  let sy = 0
-  let started = false
-
-  const nextNum = (): number => {
-    const v = Number(tokens[idx++])
-    return Number.isFinite(v) ? v : 0
+function getSharedContactShadowMat(): THREE.MeshBasicMaterial {
+  if (!sharedContactShadowMat) {
+    sharedContactShadowMat = new THREE.MeshBasicMaterial({
+      color: '#04121c',
+      transparent: true,
+      opacity: 0.34,
+      depthWrite: false,
+    })
   }
-
-  while (idx < tokens.length) {
-    const tk = tokens[idx]
-    if (/^[MLHVCQZmlhvcqz]$/.test(tk)) {
-      cmd = tk
-      idx += 1
-      if (cmd === 'Z' || cmd === 'z') {
-        shape.closePath()
-        cx = sx
-        cy = sy
-        continue
-      }
-    }
-    if (!cmd) break
-
-    if (cmd === 'M' || cmd === 'm') {
-      const nx = nextNum()
-      const ny = nextNum()
-      cx = cmd === 'm' ? cx + nx : nx
-      cy = cmd === 'm' ? cy + ny : ny
-      sx = cx
-      sy = cy
-      shape.moveTo(cx, -cy)
-      started = true
-      cmd = cmd === 'm' ? 'l' : 'L'
-    } else if (cmd === 'L' || cmd === 'l') {
-      const nx = nextNum()
-      const ny = nextNum()
-      cx = cmd === 'l' ? cx + nx : nx
-      cy = cmd === 'l' ? cy + ny : ny
-      shape.lineTo(cx, -cy)
-    } else if (cmd === 'H' || cmd === 'h') {
-      const nx = nextNum()
-      cx = cmd === 'h' ? cx + nx : nx
-      shape.lineTo(cx, -cy)
-    } else if (cmd === 'V' || cmd === 'v') {
-      const ny = nextNum()
-      cy = cmd === 'v' ? cy + ny : ny
-      shape.lineTo(cx, -cy)
-    } else if (cmd === 'C' || cmd === 'c') {
-      const x1 = nextNum()
-      const y1 = nextNum()
-      const x2 = nextNum()
-      const y2 = nextNum()
-      const x = nextNum()
-      const y = nextNum()
-      const ax1 = cmd === 'c' ? cx + x1 : x1
-      const ay1 = cmd === 'c' ? cy + y1 : y1
-      const ax2 = cmd === 'c' ? cx + x2 : x2
-      const ay2 = cmd === 'c' ? cy + y2 : y2
-      const ax = cmd === 'c' ? cx + x : x
-      const ay = cmd === 'c' ? cy + y : y
-      shape.bezierCurveTo(ax1, -ay1, ax2, -ay2, ax, -ay)
-      cx = ax
-      cy = ay
-    } else if (cmd === 'Q' || cmd === 'q') {
-      const x1 = nextNum()
-      const y1 = nextNum()
-      const x = nextNum()
-      const y = nextNum()
-      const ax1 = cmd === 'q' ? cx + x1 : x1
-      const ay1 = cmd === 'q' ? cy + y1 : y1
-      const ax = cmd === 'q' ? cx + x : x
-      const ay = cmd === 'q' ? cy + y : y
-      shape.quadraticCurveTo(ax1, -ay1, ax, -ay)
-      cx = ax
-      cy = ay
-    } else {
-      idx += 1
-    }
-  }
-
-  return started ? shape : null
+  return sharedContactShadowMat
 }
 
-function getMascotBodyGeo(shapeName: AgentMascotShape): {
-  geo: THREE.BufferGeometry
-  frontZ: number
-  scale: number
-  centerX: number
-  centerY: number
-} {
-  const grokGeo = typeof window !== 'undefined' ? window.GROK_GEO : undefined
-  const spec: GrokGeoShapeSpec | undefined = grokGeo?.shapes?.[shapeName]
-  const cacheKey = `${shapeName}:${spec ? 'grok' : 'fallback'}`
-  const cached = mascotBodyGeoCache.get(cacheKey)
-  if (cached) return cached
+// ============================================================================
+// 512×512 高清 2D 矢量吉祥物 Canvas 渲染器（睁眼帧 + 可爱眨眼帧，与侧栏 2D 头像 100% 同画质）
+// ============================================================================
 
-  const pathStr = spec?.path || fallbackShapePath(shapeName)
-  const parsed = parseSvgPathToShape(pathStr)
-  if (!parsed) {
-    const g = getSharedBlobGeos()
-    return { geo: g.body, frontZ: 0.36, scale: 0.82 / 228, centerX: 114.27, centerY: 114.27 }
-  }
-
-  // 采样光滑轮廓并略微降采样（避免 4000 字符复杂路径产生过多微小三角面）
-  const rawPts = parsed.getSpacedPoints(72)
-  const smoothShape = new THREE.Shape()
-  let minX = Infinity
-  let maxX = -Infinity
-  let minY = Infinity
-  let maxY = -Infinity
-  for (const p of rawPts) {
-    if (p.x < minX) minX = p.x
-    if (p.x > maxX) maxX = p.x
-    if (p.y < minY) minY = p.y
-    if (p.y > maxY) maxY = p.y
-  }
-  const spanX = Math.max(1, maxX - minX)
-  const spanY = Math.max(1, maxY - minY)
-  const targetSize = 0.72
-  const normScale = targetSize / Math.max(spanX, spanY)
-  const cx = (minX + maxX) * 0.5
-  const cy = minY
-
-  for (let i = 0; i < rawPts.length; i += 1) {
-    const nx = (rawPts[i].x - cx) * normScale
-    const ny = (rawPts[i].y - cy) * normScale
-    if (i === 0) smoothShape.moveTo(nx, ny)
-    else smoothShape.lineTo(nx, ny)
-  }
-  smoothShape.closePath()
-
-  // 圆润饱满枕形 3D 挤出：保留 100% 2D 轮廓辨识度，同时拥有 Q 弹立体的圆鼓前后弧面
-  const depth = 0.22
-  const bevelThickness = 0.14
-  const bevelSize = 0.065
-  const geo = new THREE.ExtrudeGeometry(smoothShape, {
-    depth,
-    bevelEnabled: true,
-    bevelThickness,
-    bevelSize,
-    bevelSegments: 5,
-    curveSegments: 16,
-  })
-  geo.computeBoundingBox()
-  const bb = geo.boundingBox!
-  const midX = (bb.min.x + bb.max.x) * 0.5
-  const midZ = (bb.min.z + bb.max.z) * 0.5
-  // 底部严格贴地 y=0，X/Z 居中
-  geo.translate(-midX, -bb.min.y, -midZ)
-  geo.computeBoundingBox()
-  const bb2 = geo.boundingBox!
-
-  // 重新映射 UV 至 [0..1, 0..1]，让 BIU 同款多色弥散渐变贴图严丝合缝贴合全身
-  const pos = geo.getAttribute('position') as THREE.BufferAttribute
-  const uv = geo.getAttribute('uv') as THREE.BufferAttribute
-  const w = Math.max(0.001, bb2.max.x - bb2.min.x)
-  const h = Math.max(0.001, bb2.max.y - bb2.min.y)
-  for (let i = 0; i < pos.count; i += 1) {
-    const u = (pos.getX(i) - bb2.min.x) / w
-    const v = (pos.getY(i) - bb2.min.y) / h
-    uv.setXY(i, u, v)
-  }
-  uv.needsUpdate = true
-  geo.computeVertexNormals()
-
-  const result = {
-    geo,
-    frontZ: bb2.max.z,
-    scale: normScale,
-    centerX: cx,
-    centerY: -cy, // 转回 SVG 正 Y 坐标基准
-  }
-  mascotBodyGeoCache.set(cacheKey, result)
-  return result
-}
-
-/** 绘制与 2D `AgentMascotAvatar` 100% 同源的 4 光团径向渐变 CanvasTexture */
-function getMascotGradientTexture(color: AgentMascotColor, shape: AgentMascotShape): THREE.CanvasTexture | null {
-  if (typeof document === 'undefined') return null
-  const key = `${color}:${shape}`
-  const existing = mascotTextureCache.get(key)
-  if (existing) return existing
-
+function drawMascotFrameCanvas(
+  mascot: AgentMascot,
+  grokGeo: GrokGeoData | undefined,
+  blinking: boolean,
+): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined' || typeof Path2D === 'undefined') return null
+  const SIZE = 512
   const canvas = document.createElement('canvas')
-  canvas.width = 128
-  canvas.height = 128
+  canvas.width = SIZE
+  canvas.height = SIZE
   const ctx = canvas.getContext('2d')
   if (!ctx) return null
 
-  const mesh = buildAgentMascotMesh(color, shape)
-  const baseGrad = ctx.createLinearGradient(0, 0, 128, 128)
+  const shapeSpec = grokGeo?.shapes?.[mascot.shape]
+  const pathStr = shapeSpec?.path || fallbackShapePath(mascot.shape)
+  const vb = grokGeo?.viewBox ?? { minX: -15, minY: -15, width: 259, height: 259 }
+  const mesh = buildAgentMascotMesh(mascot.color, mascot.shape)
+
+  const pad = 26
+  const scale = (SIZE - pad * 2) / Math.max(vb.width, vb.height)
+  const offsetX = pad - vb.minX * scale
+  const offsetY = pad - vb.minY * scale
+
+  const bodyPath = new Path2D(pathStr)
+
+  ctx.save()
+  ctx.translate(offsetX, offsetY)
+  ctx.scale(scale, scale)
+
+  // 1. 柔和外轮廓微光（在深色夜海与亮色沙滩上均清晰通透）
+  ctx.save()
+  ctx.shadowColor = 'rgba(4, 16, 28, 0.46)'
+  ctx.shadowBlur = 16
+  ctx.shadowOffsetY = 6
+  ctx.fillStyle = mesh.baseA
+  ctx.fill(bodyPath)
+  ctx.restore()
+
+  // 2. 严格裁剪至吉祥物本体轮廓，逐层绘制 BIU 同款 4 光团弥散珠光渐变
+  ctx.save()
+  ctx.clip(bodyPath)
+
+  const baseGrad = ctx.createLinearGradient(vb.minX, vb.minY, vb.minX + vb.width, vb.minY + vb.height)
   baseGrad.addColorStop(0, mesh.baseA)
   baseGrad.addColorStop(1, mesh.baseB)
   ctx.fillStyle = baseGrad
-  ctx.fillRect(0, 0, 128, 128)
+  ctx.fillRect(vb.minX, vb.minY, vb.width, vb.height)
 
   for (const orb of mesh.orbs) {
-    const ox = (orb.cx / 100) * 128
-    const oy = (orb.cy / 100) * 128
-    const r = (orb.r / 100) * 128
+    const ox = vb.minX + (orb.cx / 100) * vb.width
+    const oy = vb.minY + (orb.cy / 100) * vb.height
+    const r = (orb.r / 100) * Math.max(vb.width, vb.height)
     const g = ctx.createRadialGradient(ox, oy, 0, ox, oy, r)
     g.addColorStop(0, orb.color)
-    g.addColorStop(0.55, orb.color + '88')
-    g.addColorStop(1, orb.color + '00')
+    g.addColorStop(0.46, `${orb.color}73`)
+    g.addColorStop(1, `${orb.color}00`)
     ctx.globalAlpha = orb.opacity
     ctx.fillStyle = g
-    ctx.fillRect(0, 0, 128, 128)
+    ctx.fillRect(vb.minX, vb.minY, vb.width, vb.height)
   }
   ctx.globalAlpha = 1
 
-  // 左上柔光珠光高光
-  const sheen = ctx.createRadialGradient(42, 34, 4, 42, 34, 86)
-  sheen.addColorStop(0, 'rgba(255,255,255,0.42)')
-  sheen.addColorStop(0.45, 'rgba(255,255,255,0.08)')
-  sheen.addColorStop(1, 'rgba(0,0,0,0.16)')
+  // 3. 左上丝滑珠光高光 + 底部轻柔体积暗角
+  const gx = vb.minX + vb.width * 0.34
+  const gy = vb.minY + vb.height * 0.28
+  const gr = Math.max(vb.width, vb.height) * 0.66
+  const sheen = ctx.createRadialGradient(gx, gy, 0, gx, gy, gr)
+  sheen.addColorStop(0, 'rgba(255, 255, 255, 0.48)')
+  sheen.addColorStop(0.42, 'rgba(255, 255, 255, 0.10)')
+  sheen.addColorStop(0.78, 'rgba(0, 0, 0, 0.06)')
+  sheen.addColorStop(1, 'rgba(0, 0, 0, 0.22)')
   ctx.fillStyle = sheen
-  ctx.fillRect(0, 0, 128, 128)
+  ctx.fillRect(vb.minX, vb.minY, vb.width, vb.height)
 
-  const tex = new THREE.CanvasTexture(canvas)
-  tex.colorSpace = THREE.SRGBColorSpace
-  tex.needsUpdate = true
-  mascotTextureCache.set(key, tex)
-  return tex
-}
+  // 4. 精致内描边高光，提升 2D 绘本感
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)'
+  ctx.lineWidth = 4.5
+  ctx.stroke(bodyPath)
+  ctx.restore()
 
-/** 在 3D 角色正脸位置构建与 `GROK_GEO.eyes[eye]` 对应的白眼网格 */
-function populateMascotEyes(
-  facePivot: THREE.Group,
-  mascot: AgentMascot,
-  bodyInfo: { frontZ: number; scale: number; centerX: number; centerY: number },
-): { leftEye: THREE.Object3D; rightEye: THREE.Object3D } {
-  while (facePivot.children.length > 0) {
-    const ch = facePivot.children[0]
-    facePivot.remove(ch)
-    ch.traverse((n: THREE.Object3D) => {
-      if (n instanceof THREE.Mesh && n.userData.__ownedEyeGeo) {
-        n.geometry.dispose()
-      }
-    })
-  }
+  // 5. 精致外轮廓细边，防止深色主题下边缘发虚
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)'
+  ctx.lineWidth = 2.4
+  ctx.stroke(bodyPath)
 
-  const eyeMat = getSharedEyeWhiteMat()
-  const grokGeo = typeof window !== 'undefined' ? window.GROK_GEO : undefined
+  // 6. 绘制精确五官（睁眼帧直接使用 GROK_GEO.eyes[eye]，眨眼帧画可爱弯弯闭眼线）
   const frame =
     grokGeo?.eyes?.[Math.min(Math.max(0, mascot.eye | 0), (grokGeo?.eyes?.length ?? 1) - 1)] ??
     grokGeo?.eyes?.[0]
 
   if (grokGeo && frame && frame.length >= 2) {
-    const shapeSpec = grokGeo.shapes?.[mascot.shape]
     const face = shapeSpec?.face ?? {}
     const Re = grokGeo.Re ?? 114.27
     const fx = face.x ?? 0
@@ -411,57 +258,97 @@ function populateMascotEyes(
     const sx = (face.sx ?? 1) * 1.18
     const sy = face.sy ?? 1
 
-    const buildEyeMesh = (poly: number[][]): THREE.Mesh => {
-      const sh = new THREE.Shape()
-      let cx = 0
-      let cy = 0
-      const mapped: Array<[number, number]> = []
-      for (const [px, py] of poly) {
-        const tx = Re + fx + (px - Re) * sx
-        const ty = Re + fy + (py - Re) * sy
-        const wx = (tx - bodyInfo.centerX) * bodyInfo.scale
-        const wy = (bodyInfo.centerY - ty) * bodyInfo.scale + 0.065
-        mapped.push([wx, wy])
-        cx += wx
-        cy += wy
-      }
-      cx /= Math.max(1, mapped.length)
-      cy /= Math.max(1, mapped.length)
-      for (let i = 0; i < mapped.length; i += 1) {
-        const [wx, wy] = mapped[i]
-        if (i === 0) sh.moveTo(wx - cx, wy - cy)
-        else sh.lineTo(wx - cx, wy - cy)
-      }
-      sh.closePath()
-      const eGeo = new THREE.ExtrudeGeometry(sh, {
-        depth: 0.018,
-        bevelEnabled: true,
-        bevelThickness: 0.008,
-        bevelSize: 0.004,
-        bevelSegments: 2,
-      })
-      const mesh = new THREE.Mesh(eGeo, eyeMat)
-      mesh.userData.__ownedEyeGeo = true
-      mesh.position.set(cx, cy, bodyInfo.frontZ + 0.004)
-      return mesh
-    }
+    ctx.save()
+    ctx.translate(Re + fx, Re + fy)
+    ctx.scale(sx, sy)
+    ctx.translate(-Re, -Re)
 
-    const leftEye = buildEyeMesh(frame[0])
-    const rightEye = buildEyeMesh(frame[1])
-    facePivot.add(leftEye, rightEye)
-    return { leftEye, rightEye }
+    for (const poly of [frame[0], frame[1]]) {
+      if (!poly || poly.length < 3) continue
+      if (blinking) {
+        let minX = Infinity
+        let maxX = -Infinity
+        let sumY = 0
+        for (const [px, py] of poly) {
+          if (px < minX) minX = px
+          if (px > maxX) maxX = px
+          sumY += py
+        }
+        const cy = sumY / poly.length
+        const cx = (minX + maxX) * 0.5
+        const hw = Math.max(8, (maxX - minX) * 0.48)
+        ctx.beginPath()
+        ctx.moveTo(cx - hw, cy + 2)
+        ctx.quadraticCurveTo(cx, cy - 6, cx + hw, cy + 2)
+        ctx.strokeStyle = '#ffffff'
+        ctx.lineWidth = 6.5
+        ctx.lineCap = 'round'
+        ctx.stroke()
+      } else {
+        ctx.beginPath()
+        ctx.moveTo(poly[0][0], poly[0][1])
+        for (let i = 1; i < poly.length; i += 1) {
+          ctx.lineTo(poly[i][0], poly[i][1])
+        }
+        ctx.closePath()
+        ctx.strokeStyle = 'rgba(15, 23, 42, 0.24)'
+        ctx.lineWidth = 3.2
+        ctx.stroke()
+        ctx.fillStyle = '#ffffff'
+        ctx.fill()
+      }
+    }
+    ctx.restore()
+  } else {
+    // 无 GROK_GEO 时的回退可爱大眼
+    for (const cx of [91, 151]) {
+      if (blinking) {
+        ctx.beginPath()
+        ctx.moveTo(cx - 12, 121)
+        ctx.quadraticCurveTo(cx, 113, cx + 12, 121)
+        ctx.strokeStyle = '#ffffff'
+        ctx.lineWidth = 6
+        ctx.lineCap = 'round'
+        ctx.stroke()
+      } else {
+        ctx.beginPath()
+        ctx.ellipse(cx, 119, 13, 18, 0, 0, Math.PI * 2)
+        ctx.strokeStyle = 'rgba(15, 23, 42, 0.24)'
+        ctx.lineWidth = 3
+        ctx.stroke()
+        ctx.fillStyle = '#ffffff'
+        ctx.fill()
+      }
+    }
   }
 
-  // 回退标准白椭圆大眼
-  const g = getSharedBlobGeos()
-  const leftEye = new THREE.Mesh(g.eye, eyeMat)
-  leftEye.position.set(-0.115, 0.44, bodyInfo.frontZ + 0.006)
-  leftEye.rotation.set(-0.06, -0.14, 0.08)
-  const rightEye = new THREE.Mesh(g.eye, eyeMat)
-  rightEye.position.set(0.115, 0.46, bodyInfo.frontZ + 0.006)
-  rightEye.rotation.set(-0.06, 0.14, -0.08)
-  facePivot.add(leftEye, rightEye)
-  return { leftEye, rightEye }
+  ctx.restore()
+
+  const tex = new THREE.CanvasTexture(canvas)
+  tex.colorSpace = THREE.SRGBColorSpace
+  tex.generateMipmaps = true
+  tex.minFilter = THREE.LinearMipmapLinearFilter
+  tex.magFilter = THREE.LinearFilter
+  tex.anisotropy = 4
+  tex.needsUpdate = true
+  return tex
+}
+
+function getMascotSpriteTextures(
+  mascot: AgentMascot,
+): { openTex: THREE.CanvasTexture; blinkTex: THREE.CanvasTexture } | null {
+  const grokGeo = typeof window !== 'undefined' ? window.GROK_GEO : undefined
+  const key = `${mascot.shape}:${mascot.color}:${mascot.eye}:${grokGeo ? '1' : '0'}`
+  const cached = mascotSpriteCache.get(key)
+  if (cached) return cached
+
+  const openTex = drawMascotFrameCanvas(mascot, grokGeo, false)
+  const blinkTex = drawMascotFrameCanvas(mascot, grokGeo, true)
+  if (!openTex || !blinkTex) return null
+
+  const entry = { openTex, blinkTex }
+  mascotSpriteCache.set(key, entry)
+  return entry
 }
 
 export function populateBiuBlobHat(
@@ -585,25 +472,13 @@ export function applyBiuBlobMascot(rig: BiuBlobRig, mascot: AgentMascot): void {
   if (rig.mascotKey === nextKey) return
   rig.mascotKey = nextKey
 
-  const bodyInfo = getMascotBodyGeo(mascot.shape)
-  rig.bodyMesh.geometry = bodyInfo.geo
-
-  const tex = getMascotGradientTexture(mascot.color, mascot.shape)
-  const swatchHex = AGENT_MASCOT_SWATCH[mascot.color] ?? '#22d3ee'
-  const baseColor = new THREE.Color(swatchHex)
-  if (tex) {
-    rig.bodyMat.map = tex
-    rig.bodyMat.color.set('#ffffff')
-  } else {
-    rig.bodyMat.map = null
-    rig.bodyMat.color.copy(baseColor)
+  const pair = getMascotSpriteTextures(mascot)
+  if (pair && rig.spriteMat) {
+    rig.openSpriteTex = pair.openTex
+    rig.blinkSpriteTex = pair.blinkTex
+    rig.spriteMat.map = pair.openTex
+    rig.spriteMat.needsUpdate = true
   }
-  rig.bodyMat.emissive.copy(baseColor).multiplyScalar(0.24)
-  rig.bodyMat.needsUpdate = true
-
-  const eyes = populateMascotEyes(rig.facePivot, mascot, bodyInfo)
-  rig.leftEye = eyes.leftEye
-  rig.rightEye = eyes.rightEye
 }
 
 export function createBiuBlobCharacter(opts: {
@@ -624,72 +499,111 @@ export function createBiuBlobCharacter(opts: {
   const mascot = opts.mascot
   const resolvedHex = mascot ? AGENT_MASCOT_SWATCH[mascot.color] ?? opts.color : opts.color || '#26d09c'
   const baseColor = new THREE.Color(resolvedHex)
-  const mascotTex = mascot ? getMascotGradientTexture(mascot.color, mascot.shape) : null
   const bodyMat = new THREE.MeshStandardMaterial({
-    color: mascotTex ? '#ffffff' : baseColor,
-    map: mascotTex,
-    emissive: baseColor.clone().multiplyScalar(0.24),
+    color: baseColor,
+    emissive: baseColor.clone().multiplyScalar(0.22),
     emissiveIntensity: 0.62,
     roughness: 0.22,
     metalness: 0.06,
   })
 
-  const bodyInfo = mascot ? getMascotBodyGeo(mascot.shape) : null
-  const bodyMesh = new THREE.Mesh(bodyInfo ? bodyInfo.geo : g.body, bodyMat)
+  // === 分支 A：真实 Agent 钓手 -> 512×512 高清 2.5D 矢量吉祥物立牌（100% 还原 2D 颜值，拒绝丑陋棱角建模） ===
+  if (mascot) {
+    const billboardPivot = new THREE.Group()
+    squashGroup.add(billboardPivot)
+
+    const pair = getMascotSpriteTextures(mascot)
+    const spriteMat = new THREE.MeshBasicMaterial({
+      color: '#ffffff',
+      map: pair?.openTex ?? null,
+      transparent: true,
+      alphaTest: 0.06,
+      side: THREE.DoubleSide,
+      toneMapped: false,
+    })
+    const bodyMesh = new THREE.Mesh(g.spritePlane, spriteMat)
+    bodyMesh.renderOrder = 2
+    billboardPivot.add(bodyMesh)
+
+    // 柔和接地接触投影圆片，让 2.5D 立牌自然融于 3D 栈桥/礁石/沙滩
+    const shadowDisc = new THREE.Mesh(g.contactShadow, getSharedContactShadowMat())
+    shadowDisc.position.y = 0.014
+    root.add(shadowDisc)
+
+    // 保留右侧隐形持竿枢轴（不画突兀 3D 肉球手臂，让 3D 竹钓竿自然从吉祥物侧方探出）
+    const leftArmPivot = new THREE.Group()
+    leftArmPivot.position.set(-0.34, 0.34, 0.04)
+    squashGroup.add(leftArmPivot)
+
+    const rightArmPivot = new THREE.Group()
+    rightArmPivot.position.set(0.32, 0.34, 0.08)
+    squashGroup.add(rightArmPivot)
+
+    const hatMount = new THREE.Group()
+    hatMount.position.set(0, 0.96, 0)
+    squashGroup.add(hatMount)
+
+    if (opts.scale && opts.scale !== 1) {
+      root.scale.setScalar(opts.scale)
+    }
+
+    const grokReady = typeof window !== 'undefined' && Boolean(window.GROK_GEO)
+    return {
+      root,
+      squashGroup,
+      billboardPivot,
+      bodyMesh,
+      leftEye: null,
+      rightEye: null,
+      openSpriteTex: pair?.openTex ?? null,
+      blinkSpriteTex: pair?.blinkTex ?? null,
+      spriteMat,
+      rightArmPivot,
+      leftArmPivot,
+      hatMount,
+      bodyMat,
+      mascotKey: `${mascot.shape}:${mascot.color}:${mascot.eye}:${grokReady ? '1' : '0'}`,
+      blinkPhase: (opts.seed ?? Math.random()) * 11.3,
+    }
+  }
+
+  // === 分支 B：经典 3D 果冻小 Biu NPC（快艇船长 / 施工小 Biu 工匠） ===
+  const bodyMesh = new THREE.Mesh(g.body, bodyMat)
   bodyMesh.castShadow = true
   bodyMesh.receiveShadow = true
   squashGroup.add(bodyMesh)
 
-  const facePivot = new THREE.Group()
-  squashGroup.add(facePivot)
+  const eyeMat = new THREE.MeshStandardMaterial({
+    color: '#ffffff',
+    emissive: '#ffffff',
+    emissiveIntensity: 0.35,
+    roughness: 0.12,
+  })
+  const leftEye = new THREE.Mesh(g.eye, eyeMat)
+  leftEye.position.set(-0.115, 0.44, 0.365)
+  leftEye.rotation.set(-0.08, -0.22, 0.11)
+  squashGroup.add(leftEye)
 
-  let leftEye: THREE.Object3D
-  let rightEye: THREE.Object3D
-  if (mascot && bodyInfo) {
-    const eyes = populateMascotEyes(facePivot, mascot, bodyInfo)
-    leftEye = eyes.leftEye
-    rightEye = eyes.rightEye
-  } else {
-    const eyeMat = getSharedEyeWhiteMat()
-    const le = new THREE.Mesh(g.eye, eyeMat)
-    le.position.set(-0.115, 0.44, 0.365)
-    le.rotation.set(-0.08, -0.22, 0.11)
-    facePivot.add(le)
-    const re = new THREE.Mesh(g.eye, eyeMat)
-    re.position.set(0.115, 0.47, 0.365)
-    re.rotation.set(-0.08, 0.22, -0.09)
-    facePivot.add(re)
-    leftEye = le
-    rightEye = re
+  const rightEye = new THREE.Mesh(g.eye, eyeMat)
+  rightEye.position.set(0.115, 0.47, 0.365)
+  rightEye.rotation.set(-0.08, 0.22, -0.09)
+  squashGroup.add(rightEye)
 
-    // 非吉祥物经典小 Biu 保留可爱腮红
-    const cheekMat = new THREE.MeshStandardMaterial({
-      color: '#fda4af',
-      emissive: '#fb7185',
-      emissiveIntensity: 0.18,
-      roughness: 0.45,
-    })
-    for (const dir of [-1, 1]) {
-      const cheek = new THREE.Mesh(g.cheek, cheekMat)
-      cheek.position.set(dir * 0.20, 0.34, 0.34)
-      squashGroup.add(cheek)
-    }
+  const cheekMat = new THREE.MeshStandardMaterial({
+    color: '#fda4af',
+    emissive: '#fb7185',
+    emissiveIntensity: 0.18,
+    roughness: 0.45,
+  })
+  for (const dir of [-1, 1]) {
+    const cheek = new THREE.Mesh(g.cheek, cheekMat)
+    cheek.position.set(dir * 0.20, 0.34, 0.34)
+    squashGroup.add(cheek)
   }
 
-  // 肉嘟嘟小手/小鳍（使用对应主色材质以便持竿自然贴合）
-  const armMat = mascot
-    ? new THREE.MeshStandardMaterial({
-        color: baseColor,
-        emissive: baseColor.clone().multiplyScalar(0.18),
-        emissiveIntensity: 0.48,
-        roughness: 0.26,
-        metalness: 0.06,
-      })
-    : bodyMat
-
   const leftArmPivot = new THREE.Group()
-  leftArmPivot.position.set(-0.37, 0.34, 0.04)
-  const leftArm = new THREE.Mesh(g.arm, armMat)
+  leftArmPivot.position.set(-0.37, 0.34, 0.08)
+  const leftArm = new THREE.Mesh(g.arm, bodyMat)
   leftArm.position.set(-0.04, -0.05, 0.06)
   leftArm.rotation.set(0.4, 0, 0.65)
   leftArm.castShadow = true
@@ -697,8 +611,8 @@ export function createBiuBlobCharacter(opts: {
   squashGroup.add(leftArmPivot)
 
   const rightArmPivot = new THREE.Group()
-  rightArmPivot.position.set(0.37, 0.34, 0.04)
-  const rightArm = new THREE.Mesh(g.arm, armMat)
+  rightArmPivot.position.set(0.37, 0.34, 0.08)
+  const rightArm = new THREE.Mesh(g.arm, bodyMat)
   rightArm.position.set(0.04, -0.05, 0.06)
   rightArm.rotation.set(0.4, 0, -0.65)
   rightArm.castShadow = true
@@ -707,7 +621,7 @@ export function createBiuBlobCharacter(opts: {
 
   if (opts.withCreel) {
     const creel = new THREE.Mesh(g.creel, opts.mats.wood)
-    creel.position.set(0, 0.18, -(bodyInfo ? bodyInfo.frontZ + 0.08 : 0.38))
+    creel.position.set(0, 0.20, -0.38)
     creel.rotation.x = -0.18
     creel.castShadow = true
     squashGroup.add(creel)
@@ -729,40 +643,54 @@ export function createBiuBlobCharacter(opts: {
   }
 
   const hatMount = new THREE.Group()
-  hatMount.position.set(0, 0.80, 0)
+  hatMount.position.set(0, 0.78, 0)
   squashGroup.add(hatMount)
-  // 真实 Agent 吉祥物不戴遮挡头顶造型的帽子，保持与创建头像 1:1 一致
-  if (!mascot && opts.hat !== 'none') {
-    populateBiuBlobHat(hatMount, opts.hat, opts.mats)
-  }
+  populateBiuBlobHat(hatMount, opts.hat, opts.mats)
 
   if (opts.scale && opts.scale !== 1) {
     root.scale.setScalar(opts.scale)
   }
 
-  const grokReady = typeof window !== 'undefined' && Boolean(window.GROK_GEO)
-  const mascotKey = mascot ? `${mascot.shape}:${mascot.color}:${mascot.eye}:${grokReady ? '1' : '0'}` : ''
-
   return {
     root,
     squashGroup,
+    billboardPivot: null,
     bodyMesh,
-    facePivot,
     leftEye,
     rightEye,
+    openSpriteTex: null,
+    blinkSpriteTex: null,
+    spriteMat: null,
     rightArmPivot,
     leftArmPivot,
     hatMount,
     bodyMat,
-    mascotKey,
+    mascotKey: '',
     blinkPhase: (opts.seed ?? Math.random()) * 11.3,
   }
 }
 
-/** 驱动小 Biu / 3D 吉祥物周期性可爱眨眼（零分配，60fps 友好） */
+/** 驱动 2.5D 吉祥物立牌水平朝向相机，保证 360° 环视始终露出精致正面头像（零分配） */
+export function updateBiuBlobBillboard(rig: BiuBlobRig, cameraWorldPos: THREE.Vector3): void {
+  if (!rig.billboardPivot) return
+  scratchCamLocal.copy(cameraWorldPos)
+  rig.squashGroup.worldToLocal(scratchCamLocal)
+  rig.billboardPivot.rotation.y = Math.atan2(scratchCamLocal.x, scratchCamLocal.z)
+}
+
+/** 驱动小 Biu / 2.5D 吉祥物周期性可爱眨眼（零分配，60fps 友好） */
 export function updateBiuBlobBlink(rig: BiuBlobRig, time: number): void {
   const cycle = (time + rig.blinkPhase) % 4.6
+  if (rig.spriteMat && rig.openSpriteTex && rig.blinkSpriteTex) {
+    const isClosed = cycle > 4.46
+    const targetTex = isClosed ? rig.blinkSpriteTex : rig.openSpriteTex
+    if (rig.spriteMat.map !== targetTex) {
+      rig.spriteMat.map = targetTex
+      rig.spriteMat.needsUpdate = true
+    }
+    return
+  }
   const blink = cycle > 4.44 ? Math.max(0.12, Math.abs(Math.cos(((cycle - 4.44) / 0.16) * Math.PI))) : 1
-  rig.leftEye.scale.y = blink
-  rig.rightEye.scale.y = blink
+  if (rig.leftEye) rig.leftEye.scale.y = blink
+  if (rig.rightEye) rig.rightEye.scale.y = blink
 }

@@ -1334,6 +1334,7 @@ export const Workbench = memo(function Workbench({
   const splitActive = isSplitTree(splitTree)
   const splitLayout = useMemo(() => computeSplitLayout(splitTree), [splitTree])
   const leafCount = splitLayout.leaves.length
+  const hasActivePluginTab = splitLayout.leaves.some(({ leaf }) => leaf.activeTab.startsWith('plugin:'))
   const pinnedSet = useMemo(() => new Set(pinned), [pinned])
 
   const topLeftLeafId = splitActive ? findTopLeftLeafId(splitTree) : focusedLeaf.id
@@ -1570,7 +1571,7 @@ export const Workbench = memo(function Workbench({
           onCloseLeaf={closeSplitLeaf}
           onCollapseAll={() => layoutStore.getState().collapseSplits()}
         />
-        {cornerDock}
+        {hasActivePluginTab ? null : cornerDock}
       </aside>
     </>
   )

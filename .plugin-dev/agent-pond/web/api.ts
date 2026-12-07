@@ -42,6 +42,18 @@ export async function deletePondApi(pondId: string): Promise<{ state: PondStateP
   return readJson(res)
 }
 
+export async function clonePondApi(
+  pondId: string,
+  payload?: { name?: string; mapPos?: PondConfig['mapPos'] },
+): Promise<{ ok?: boolean; pond: PondConfig; state: PondStatePayload; message?: string }> {
+  const res = await fetch(`/api/agent-pond/ponds/${encodeURIComponent(pondId)}/clone`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload ?? {}),
+  })
+  return readJson(res)
+}
+
 export async function clearHookedFishApi(pondId: string): Promise<{ cleared: number; state: PondStatePayload }> {
   const res = await fetch(`/api/agent-pond/ponds/${encodeURIComponent(pondId)}/clear-hooked`, {
     method: 'POST',

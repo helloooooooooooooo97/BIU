@@ -1194,13 +1194,13 @@ export function createLagoonLifeSystem(
           const outZ = f.outDirZ ?? defaultOutZ
           const baseAngle = Math.atan2(outZ, outX)
 
-          // 依据该钓手名下鱼数紧凑展开为 1~2 排扇面，绝不杂乱拥挤
-          const maxSpan = Math.min(1.25, 0.32 + groupTotal * 0.14)
+          // 依据该钓手名下鱼数整齐展开为 1~4 排扇面，支持最多 50 条鱼零拥挤
+          const maxSpan = Math.min(1.42, 0.32 + groupTotal * 0.12)
           const spread = groupTotal <= 1 ? 0 : (i / (groupTotal - 1) - 0.5) * maxSpan
-          const jitter = (hashUnit(f.path, 13) - 0.5) * 0.14
+          const jitter = (hashUnit(f.path, 13) - 0.5) * 0.12
           const ang = baseAngle + spread + jitter
-          const rowIdx = i % 3
-          const distFromOrigin = 2.25 + rowIdx * 0.62 + hashUnit(f.path, 29) * 0.35
+          const rowIdx = i % 4
+          const distFromOrigin = 2.0 + rowIdx * 0.56 + hashUnit(f.path, 29) * 0.32
 
           const originX = f.castCenterX !== undefined ? f.castCenterX - outX * 2.6 : entry.dockTip.x
           const originZ = f.castCenterZ !== undefined ? f.castCenterZ - outZ * 2.6 : entry.dockTip.z

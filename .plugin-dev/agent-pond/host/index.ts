@@ -70,6 +70,23 @@ export function apply(ctx: PondHostContext) {
     }
   })
 
+  ctx.http.route('POST', '/api/agent-pond/ponds/:pondId/clone', async (route) => {
+    try {
+      const wsId = workspaceIdFromRoute(route)
+      const pondId = route.params.pondId || ''
+      if (!pondId) {
+        route.send(400, { error: '缺少 pondId' })
+        return
+      }
+      const body = (await route.json<{ name?: string; mapPos?: PondConfig['mapPos'] }>().catch(() => ({}))) ?? {}
+      const res = await orchestrator.clonePond(ctx, pondId, body, wsId)
+      const state = await orchestrator.readState(ctx, { autoBootstrap: false, wsId })
+      route.send(200, { ok: true, ...res, state, message: `📋 已按源池塘拷贝出「${res.pond.name}」！` })
+    } catch (error) {
+      route.send(400, { error: String(error) })
+    }
+  })
+
   ctx.http.route('DELETE', '/api/agent-pond/ponds/:pondId', async (route) => {
     try {
       const wsId = workspaceIdFromRoute(route)

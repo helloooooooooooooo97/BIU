@@ -113,7 +113,7 @@ export function normalizePond(raw: Partial<PondConfig>, fallbackIdx = 0): PondCo
         : [base.angler]
   const seenAnglerIds = new Set<string>()
   const anglers: PondAnglerConfig[] = []
-  for (let i = 0; i < rawAnglers.length && anglers.length < 4; i += 1) {
+  for (let i = 0; i < rawAnglers.length && anglers.length < 5; i += 1) {
     const entry = normalizeAnglerEntry(rawAnglers[i], base.angler, i)
     if (seenAnglerIds.has(entry.id)) continue
     seenAnglerIds.add(entry.id)
@@ -165,7 +165,7 @@ export function normalizePond(raw: Partial<PondConfig>, fallbackIdx = 0): PondCo
       topic: typeof subjectIn.topic === 'string' ? subjectIn.topic.trim() : '',
       targetUsers: typeof subjectIn.targetUsers === 'string' ? subjectIn.targetUsers.trim() : '',
     },
-    maxPendingHooks: clampInt(raw.maxPendingHooks, base.maxPendingHooks, 1, 30),
+    maxPendingHooks: clampInt(raw.maxPendingHooks, base.maxPendingHooks, 1, 50),
     downstreamPondId: typeof raw.downstreamPondId === 'string' && raw.downstreamPondId.trim() ? raw.downstreamPondId.trim() : null,
     fishSpeciesOptions:
       Array.isArray(raw.fishSpeciesOptions) && raw.fishSpeciesOptions.length > 0
