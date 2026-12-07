@@ -226,3 +226,8 @@ export function groupedFullFetchCount(
 ) {
   return Math.max(0, groupCount)
 }
+
+export function padColBox(px: number) {
+  const v = `${Math.max(0, Math.round(px))}px`
+  return { width: v, minWidth: v, maxWidth: v }
+}
