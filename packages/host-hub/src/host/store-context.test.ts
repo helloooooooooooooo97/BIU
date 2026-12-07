@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { Context, Service } from 'cordis'
+import { runWithAccount, runWithRequestWorkspace } from '@biu/host-plugin-loader/data-dir'
 import * as tools from '@biu/host-tools'
 import { HubService, StoreCapabilityError, wrapStorePlugin } from './index.ts'
 
@@ -453,5 +454,40 @@ test('C5: restricted store context blocks tools.invoke host escalation and Cordi
       `expected StoreCapabilityError for "${label}", got: ${String(error)}`,
     )
   }
+  await fiber.dispose()
+})
+
+test('restricted store http exposes read-only currentWorkspaceId and currentAccountId without exposing account service', async () => {
+  const { ctx } = await createHost()
+  const readers: { ws?: () => string; acc?: () => string } = {}
+
+  const wrapped = wrapStorePlugin(
+    {
+      name: 'probe-scope',
+      inject: ['http'],
+      apply(inner: Context) {
+        const http = inner.http as unknown as {
+          currentWorkspaceId: () => string
+          currentAccountId: () => string
+        }
+        readers.ws = () => http.currentWorkspaceId()
+        readers.acc = () => http.currentAccountId()
+      },
+    },
+    'probe-scope',
+  )
+
+  const fiber = ctx.plugin(wrapped)
+  await fiber
+  assert.ok(readers.ws && readers.acc)
+  assert.equal(readers.ws(), '')
+  assert.equal(readers.acc(), '')
+  const observed = await runWithAccount('acc_97', () =>
+    runWithRequestWorkspace('ws_team', async () => ({
+      ws: readers.ws!(),
+      acc: readers.acc!(),
+    })),
+  )
+  assert.deepEqual(observed, { ws: 'ws_team', acc: 'acc_97' })
   await fiber.dispose()
 })

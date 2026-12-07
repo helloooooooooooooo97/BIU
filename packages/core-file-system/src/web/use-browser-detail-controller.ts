@@ -37,7 +37,8 @@ import { buildCrumbs, type CrumbTarget } from './sidebar-nav.ts'
 import { crumbRecordLabel, recordPreviewEmoji } from './sidebar-preview.ts'
 import type { TableCellCursor } from './table-keys.ts'
 import { assignRef } from './table-ref-helpers.ts'
-import { findViewNeighbor, indexOnPage, locateViewRecord, pageOfIndex, type ViewNeighborQuery } from './view-adjacent.ts'
+import { withManualOrderSorts } from './use-browser-list-loader.ts'
+import { findViewNeighbor, indexOnPage, locateViewRecord, type ViewNeighborQuery } from './view-adjacent.ts'
 import { rememberRecords, viewForPath } from './view-storage.ts'
 
 const preloadRecordDetail = () => {
@@ -69,6 +70,8 @@ export interface UseBrowserDetailControllerOptions {
   inspectorPaneId?: string
   routeRecordId: string | null
   routeViewId?: string
+  routeViewReady?: boolean
+  hasStaticSource?: boolean
   activeViewId: string | null
   activeView?: SavedView
   views: SavedView[]
@@ -138,6 +141,8 @@ export function useBrowserDetailController(opts: UseBrowserDetailControllerOptio
     inspectorPaneId,
     routeRecordId,
     routeViewId,
+    routeViewReady = true,
+    hasStaticSource = false,
     activeViewId,
     activeView,
     views,
@@ -187,6 +192,13 @@ export function useBrowserDetailController(opts: UseBrowserDetailControllerOptio
 
   const detailId = openDetailId
   const [detailAccessDenied, setDetailAccessDenied] = useState(false)
+  const [viewNav, setViewNav] = useState<{
+    items: Array<DbRecord & { id: string }>
+    total: number
+    page: number
+    pageSize: number
+    key: string
+  } | null>(null)
   const steppingView = useRef(false)
 
   const setDetailId = (id: string | null, row?: DbRecord | null) => {
@@ -330,14 +342,58 @@ export function useBrowserDetailController(opts: UseBrowserDetailControllerOptio
     return applyPendingDetailPatches(listedSelected ?? { id: detailId })
   }, [applyPendingDetailPatches, detailId, detailRow, listColumns, listedSelected])
 
-  const viewIndex = selected ? indexOnPage(selected.id, items, page, pageSize) : null
+  const effectiveSorts = useMemo(
+    () => withManualOrderSorts(sorts, schema?.labelField ?? 'title'),
+    [schema?.labelField, sorts],
+  )
+  const effectiveSortField = effectiveSorts[0]?.field ?? sortField
+  const effectiveSortDir = effectiveSorts[0]?.dir ?? sortDir
+  const viewNavQueryKey = useMemo(
+    () =>
+      JSON.stringify([
+        dataPath,
+        activeViewId ?? routeViewId ?? '',
+        fetchQuery,
+        effectiveSortField,
+        effectiveSortDir,
+        effectiveSorts,
+        queryFilters ?? null,
+        pageSize,
+        listColumns ?? null,
+      ]),
+    [
+      activeViewId,
+      dataPath,
+      effectiveSortDir,
+      effectiveSortField,
+      effectiveSorts,
+      fetchQuery,
+      listColumns,
+      pageSize,
+      queryFilters,
+      routeViewId,
+    ],
+  )
+
+  const directViewIndex = selected && total > 0 ? indexOnPage(selected.id, items, page, pageSize) : null
+  const activeViewNav = viewNav && viewNav.key === viewNavQueryKey ? viewNav : null
+  const fallbackViewIndex =
+    selected && activeViewNav
+      ? indexOnPage(selected.id, activeViewNav.items, activeViewNav.page, activeViewNav.pageSize)
+      : null
+  const activeNavItems = directViewIndex != null ? items : (activeViewNav?.items ?? items)
+  const activeNavPage = directViewIndex != null ? page : (activeViewNav?.page ?? page)
+  const activeNavPageSize = directViewIndex != null ? pageSize : (activeViewNav?.pageSize ?? pageSize)
+  const activeNavTotal = directViewIndex != null ? total : (activeViewNav?.total ?? total)
+  const viewIndex = directViewIndex ?? fallbackViewIndex
+
   const originStamp = crumbFromData ? overviewStampOf(collectionPath, selected, detailId) : ''
   const originIndex = crumbFromData
     ? originNav
       ? indexOnPage(originStamp, originNav.items, originNav.page, originNav.pageSize)
       : null
     : viewIndex
-  const originTotal = crumbFromData ? (originNav?.total ?? 0) : total
+  const originTotal = crumbFromData ? (originNav?.total ?? 0) : activeNavTotal
   const canStepPrev = originIndex != null && originIndex > 0
   const canStepNext = originIndex != null && originIndex < originTotal - 1
 
@@ -358,6 +414,18 @@ export function useBrowserDetailController(opts: UseBrowserDetailControllerOptio
             list: listCollection,
           })
           if (!hit) return
+          if (hit.items && hit.total != null) {
+            setOriginNav((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    items: hit.items as Array<DbRecord & { id: string }>,
+                    total: hit.total!,
+                    page: hit.page,
+                  }
+                : prev,
+            )
+          }
           const stamp = stampRowOpenTarget(hit.row ?? { id: hit.id })
           if (!stamp) return
           onOpenRecord?.(stamp.recordId, undefined, stamp.collection)
@@ -366,22 +434,31 @@ export function useBrowserDetailController(opts: UseBrowserDetailControllerOptio
         const hit = await findViewNeighbor({
           currentId: selected.id,
           delta,
-          items,
-          page,
-          pageSize,
-          total,
+          items: activeNavItems,
+          page: activeNavPage,
+          pageSize: activeNavPageSize,
+          total: activeNavTotal,
           query: {
             path: dataPath,
             query: fetchQuery,
-            sortField,
-            sortDir,
-            sorts,
+            sortField: effectiveSortField,
+            sortDir: effectiveSortDir,
+            sorts: effectiveSorts,
             filters: queryFilters,
             columns: listColumns,
           },
           list: listCollection,
         })
         if (!hit) return
+        if (hit.items && hit.total != null) {
+          setViewNav({
+            items: hit.items as Array<DbRecord & { id: string }>,
+            total: hit.total,
+            page: hit.page,
+            pageSize: activeNavPageSize,
+            key: viewNavQueryKey,
+          })
+        }
         if (hit.page !== page) setPage(hit.page)
         setDetailId(hit.id, hit.row ?? null)
       },
@@ -390,6 +467,59 @@ export function useBrowserDetailController(opts: UseBrowserDetailControllerOptio
       },
     )
   }
+
+  useEffect(() => {
+    if (crumbFromData || !detailId || hasStaticSource || !routeViewReady) return
+    if (directViewIndex != null) return
+    if (activeViewNav && indexOnPage(detailId, activeViewNav.items, activeViewNav.page, activeViewNav.pageSize) != null) {
+      return
+    }
+    let cancelled = false
+    const reqSize = normalizePageSize(pageSize)
+    const queryObj: ViewNeighborQuery = {
+      path: dataPath,
+      query: fetchQuery,
+      sortField: effectiveSortField,
+      sortDir: effectiveSortDir,
+      sorts: effectiveSorts,
+      filters: queryFilters,
+      columns: listColumns,
+    }
+    void locateViewRecord(detailId, reqSize, total, queryObj, listCollection)
+      .then((located) => {
+        if (cancelled || !located) return
+        setViewNav({
+          items: located.items as Array<DbRecord & { id: string }>,
+          total: located.total,
+          page: located.page,
+          pageSize: reqSize,
+          key: viewNavQueryKey,
+        })
+      })
+      .catch(() => {
+        /* best-effort neighbor lookup */
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [
+    activeViewNav,
+    crumbFromData,
+    dataPath,
+    detailId,
+    directViewIndex,
+    effectiveSortDir,
+    effectiveSortField,
+    effectiveSorts,
+    fetchQuery,
+    hasStaticSource,
+    listColumns,
+    pageSize,
+    queryFilters,
+    routeViewReady,
+    total,
+    viewNavQueryKey,
+  ])
 
   useEffect(() => {
     if (!crumbFromData || !detailId) {
@@ -429,20 +559,14 @@ export function useBrowserDetailController(opts: UseBrowserDetailControllerOptio
         setOriginNav({ items: first.items, total: first.total, page: 0, pageSize: size, viewId, query: queryObj })
         return
       }
-      const nextPage = pageOfIndex(located.index, size)
-      const listed = await listCollection({
-        path: DATA_COLLECTION_PATH,
-        limit: size,
-        offset: nextPage * size,
-        query: queryObj.query,
-        sortField: queryObj.sortField,
-        sortDir: queryObj.sortDir,
-        sorts: queryObj.sorts,
-        filters: queryObj.filters,
-        columns: queryObj.columns,
+      setOriginNav({
+        items: located.items as Array<DbRecord & { id: string }>,
+        total: located.total,
+        page: located.page,
+        pageSize: size,
+        viewId,
+        query: queryObj,
       })
-      if (cancelled) return
-      setOriginNav({ items: listed.items, total: listed.total, page: nextPage, pageSize: size, viewId, query: queryObj })
     })()
     return () => {
       cancelled = true
@@ -594,7 +718,7 @@ export function useBrowserDetailController(opts: UseBrowserDetailControllerOptio
       recordId: crumbFromData ? stampId : selected?.id,
       recordLabel: selected ? crumbRecordLabel(selected, schema?.labelField) : undefined,
       records: selected
-        ? (crumbFromData ? originNav?.items ?? [] : items).map((row) => ({
+        ? (crumbFromData ? originNav?.items ?? [] : activeNavItems).map((row) => ({
             id: row.id,
             label: crumbRecordLabel(row, schema?.labelField),
             emoji: recordPreviewEmoji(row),
@@ -603,6 +727,7 @@ export function useBrowserDetailController(opts: UseBrowserDetailControllerOptio
         : undefined,
     })
   }, [
+    activeNavItems,
     activeView?.name,
     activeViewId,
     collectionPath,
@@ -612,7 +737,6 @@ export function useBrowserDetailController(opts: UseBrowserDetailControllerOptio
     routeViewId,
     schema?.labelField,
     selected,
-    selected ? items : null,
     tables,
     title,
     views,

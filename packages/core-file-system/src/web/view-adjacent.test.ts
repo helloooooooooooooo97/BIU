@@ -1,6 +1,6 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { findViewNeighbor, indexOnPage, neighborIndex, pageOfIndex } from './view-adjacent.ts'
+import { findViewNeighbor, indexOnPage, locateViewRecord, neighborIndex, pageOfIndex } from './view-adjacent.ts'
 
 test('neighborIndex walks the filtered view and stops at the ends', () => {
   assert.equal(neighborIndex(0, -1, 3), null)
@@ -28,7 +28,7 @@ test('findViewNeighbor follows list order across pages', async () => {
     query,
     list,
   })
-  assert.deepEqual(next, { id: 'c', page: 1, row: { id: 'c' } })
+  assert.deepEqual(next, { id: 'c', page: 1, row: { id: 'c' }, items: [{ id: 'c' }, { id: 'd' }], total: 5 })
   const prev = await findViewNeighbor({
     currentId: 'c',
     delta: -1,
@@ -39,7 +39,7 @@ test('findViewNeighbor follows list order across pages', async () => {
     query,
     list,
   })
-  assert.deepEqual(prev, { id: 'b', page: 0, row: { id: 'b' } })
+  assert.deepEqual(prev, { id: 'b', page: 0, row: { id: 'b' }, items: [{ id: 'a' }, { id: 'b' }], total: 5 })
   const samePage = await findViewNeighbor({
     currentId: 'a',
     delta: 1,
@@ -83,4 +83,26 @@ test('findViewNeighbor locates a record that is not on the current page', async 
   })
   assert.equal(hit?.id, 'c')
   assert.equal(hit?.page, 1)
+  assert.deepEqual(hit?.items, [{ id: 'c' }, { id: 'd' }])
+  assert.equal(hit?.total, 4)
+})
+
+test('locateViewRecord scans past page 0 when knownTotal is 0 and returns matched page items', async () => {
+  const ids = ['a', 'b', 'c', 'd', 'e', 'f']
+  const offsets: number[] = []
+  const list = async ({ offset, limit }: { offset: number; limit: number }) => {
+    offsets.push(offset)
+    return {
+      items: ids.slice(offset, offset + limit).map((id) => ({ id })),
+      total: ids.length,
+    }
+  }
+  const located = await locateViewRecord('e', 2, 0, { path: '/pages' }, list)
+  assert.deepEqual(located, {
+    index: 4,
+    total: 6,
+    page: 2,
+    items: [{ id: 'e' }, { id: 'f' }],
+  })
+  assert.deepEqual(offsets, [0, 2, 4])
 })
