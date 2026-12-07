@@ -13,7 +13,7 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import type { Context } from 'cordis'
 import type { SlotProps, SlotsService } from '@biu/web-slots'
 import { useSlotEntries } from '@biu/web-slots'
-import { bindSnapshot, useSnapshotValue, type SnapshotService } from '@biu/web-snapshot'
+import { bindSnapshot, useSnapshotValue, type SnapshotService } from './snapshot/index.ts'
 import {
   bindSessionView,
   getSidebarPersist,

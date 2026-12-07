@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { Context, Service } from 'cordis'
 import * as tools from '@biu/host-tools'
-import * as mascot from './index.ts'
+import * as mascot from './easter-egg.ts'
 
 class FakeHttp extends Service {
   broadcasts: Array<{ type: string; payload: unknown }> = []

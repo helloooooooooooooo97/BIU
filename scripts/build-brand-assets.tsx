@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, statSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { buildFaviconSvg, buildLockupSvg, buildOgImageSvg } from '../packages/web-app-shell/src/web/marketing-site/brand-assets.tsx'
+import { buildFaviconSvg, buildLockupSvg, buildOgImageSvg } from '@biu/web-marketing-site/brand-assets'
 
 const pub = (name: string) => resolve(process.cwd(), 'public', name)
 

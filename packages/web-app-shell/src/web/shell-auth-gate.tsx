@@ -2,7 +2,7 @@ import './shell-auth.css'
 import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
 import { onAppEvent } from '@biu/web-client/app-events'
 import { syncWorkspaceEndpoint } from '@biu/web-client/workspace-transport'
-import { BrandPrint, useBrandConfig } from './marketing-site/brand-mark.tsx'
+import { BrandPrint, useBrandConfig } from '@biu/web-marketing-site/brand-mark'
 import { clearWorkspaceId, writeWorkspaceId } from './tenant-fetch.ts'
 import {
   VERIFY_RETRY_DELAYS,
@@ -17,7 +17,7 @@ import {
   writeAccountToken,
 } from './shell-account-api.ts'
 
-const MarketingSite = lazy(() => import('./marketing-site/index.tsx').then((m) => ({ default: m.MarketingSite })))
+const MarketingSite = lazy(() => import('@biu/web-marketing-site').then((m) => ({ default: m.MarketingSite })))
 
 function readAuthRoute(): 'login' | 'register' | null {
   if (typeof window === 'undefined') return null

@@ -13,7 +13,7 @@
     "packages/web-*/src",
     "packages/biu-ui/src",
     "packages/reui/src",
-    "packages/public-*/src",
+    "packages/public-*/src/web",
     "packages/host-*/src/web",
     "packages/core-*/src/web",
     "packages/core-*/src/shared",

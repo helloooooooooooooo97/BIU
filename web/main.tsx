@@ -62,7 +62,7 @@ registerWorkspaceCache('web-snapshot-boot-seed', () => {
   delete (globalThis as Record<symbol, unknown>)[SNAPSHOT_SEED_KEY]
 })
 
-/** 入口在插件图加载前并行预取 /api/snapshot，由 @biu/web-snapshot 消费，省去冷启动一整轮 RTT。 */
+/** 入口在插件图加载前并行预取 /api/snapshot，由 @biu/web-app-shell/snapshot 消费，省去冷启动一整轮 RTT。 */
 export function seedSnapshotFetch() {
   if (typeof window === 'undefined') return
   const preview = new URLSearchParams(window.location?.search ?? '').get('landingPreview') === '1'

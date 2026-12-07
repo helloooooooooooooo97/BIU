@@ -24,7 +24,7 @@ beforeAll(async () => {
     HTMLElement.prototype.scrollIntoView = () => {}
   }
   await Promise.all([
-    import('./marketing-site/index.tsx'),
+    import('@biu/web-marketing-site'),
     import('./shell-desktop-cloud-panel.tsx'),
   ])
 }, 30_000)

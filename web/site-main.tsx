@@ -2,8 +2,8 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter } from 'react-router-dom'
 import './style.css'
-import { MarketingSite } from '../packages/web-app-shell/src/web/marketing-site/index.tsx'
-import { SITE_BASE } from '../packages/web-app-shell/src/web/marketing-site/site-base.ts'
+import { MarketingSite } from '@biu/web-marketing-site'
+import { SITE_BASE } from '@biu/web-marketing-site/site-base'
 
 const el = document.querySelector<HTMLElement>('#app')
 if (!el) throw new Error('#app missing')

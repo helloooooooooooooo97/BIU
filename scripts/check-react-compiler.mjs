@@ -54,10 +54,11 @@ const ZERO_BAILOUT_PACKAGES = new Set([
   'core-plugin-system',
   'core-notices',
   'web-app-shell',
+  'web-diagnostics',
+  'web-marketing-site',
   'web-sandbox',
   'web-slots',
   'web-session-view',
-  'web-ui-hub',
   'public-mascot',
 ])
 

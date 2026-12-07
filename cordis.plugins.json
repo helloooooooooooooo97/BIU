@@ -32,10 +32,10 @@
     { "id": "app-modules", "package": "@biu/web-slots/app-modules", "togglable": false, "enabled": true },
     { "id": "session-view", "package": "@biu/web-session-view", "togglable": false, "enabled": true },
     { "id": "project-view", "package": "@biu/web-slots/project-view", "togglable": false, "enabled": true },
-    { "id": "snapshot", "package": "@biu/web-snapshot", "togglable": false, "enabled": true },
+    { "id": "snapshot", "package": "@biu/web-app-shell/snapshot", "togglable": false, "enabled": true },
     { "id": "react-host", "package": "@biu/web-slots/react-host", "togglable": false, "enabled": true },
     { "id": "shell", "package": "@biu/web-app-shell", "togglable": false, "enabled": true },
-    { "id": "ui-hub", "package": "@biu/web-ui-hub", "togglable": false, "enabled": true }
+    { "id": "ui-hub", "package": "@biu/web-app-shell/ui-hub", "togglable": false, "enabled": true }
   ],
   "plugins": [
     {
@@ -63,7 +63,7 @@
       "name": "Mascot 彩蛋",
       "layer": "capability",
       "blurb": "提供 mascot_dance 工具，给形象跳舞。不是代理形象配置（那是 /agents 的 mascot 列）。",
-      "package": "@biu/cap-mascot-easter-egg/host",
+      "package": "@biu/public-mascot/host-easter-egg",
       "togglable": true,
       "enabled": true
     },

@@ -4,23 +4,23 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
-import { MarketingHome } from './marketing-site/home.tsx'
-import { MarketingSite } from './marketing-site/index.tsx'
-import { BrandMark, resetBrandConfigCache } from './marketing-site/brand-mark.tsx'
-import { SITE_LOCALE_KEY } from './marketing-site/locale.tsx'
+import { MarketingHome } from './home.tsx'
+import { MarketingSite } from './index.tsx'
+import { BrandMark, resetBrandConfigCache } from './brand-mark.tsx'
+import { SITE_LOCALE_KEY } from './locale.tsx'
 
 beforeAll(async () => {
   await Promise.all([
-    import('./marketing-site/product.tsx'),
-    import('./marketing-site/pricing.tsx'),
-    import('./marketing-site/download.tsx'),
-    import('./marketing-site/security.tsx'),
-    import('./marketing-site/compare.tsx'),
-    import('./marketing-site/use-cases.tsx'),
-    import('./marketing-site/brand.tsx'),
-    import('./marketing-site/invest.tsx'),
-    import('./marketing-site/blog.tsx'),
-    import('./marketing-site/resources.tsx'),
+    import('./product.tsx'),
+    import('./pricing.tsx'),
+    import('./download.tsx'),
+    import('./security.tsx'),
+    import('./compare.tsx'),
+    import('./use-cases.tsx'),
+    import('./brand.tsx'),
+    import('./invest.tsx'),
+    import('./blog.tsx'),
+    import('./resources.tsx'),
   ])
   const lazyPaths = [
     '/product',
@@ -197,7 +197,7 @@ test('landing page embeds real empty product surfaces and opens account actions'
   const finalGitHub = document.querySelector('.site-final-cta a[href*="github.com"]')!
   assert.match(finalGitHub.textContent ?? '', /^GitHub/, '底部按钮直接写 GitHub')
   assert.doesNotMatch(finalGitHub.textContent ?? '', /View source/)
-  assert.match(readFileSync(resolve(import.meta.dirname, './marketing-site/marketing-site.css'), 'utf8'), /\.site-gh-star\s*\{\s*color:\s*#e3b341/, '星标用 GitHub 的黄色')
+  assert.match(readFileSync(resolve(import.meta.dirname, './marketing-site.css'), 'utf8'), /\.site-gh-star\s*\{\s*color:\s*#e3b341/, '星标用 GitHub 的黄色')
 
   const roleShowcase = screen.getByRole('region', { name: 'Role-based plugins' })
   assert.equal(within(roleShowcase).getAllByRole('tab').length, 6, '首页角色展台展示六个角色')
@@ -934,8 +934,8 @@ test('品牌标记：标准 45° 对角严格 2:1:1 切割、层叠铺底零白�
 })
 
 test('标签页图标、README 横条、分享卡片都是当前品牌标记（深海配色），与默认配置同步', async () => {
-  const { buildFaviconSvg, buildLockupSvg, buildOgImageSvg } = await import('./marketing-site/brand-assets.tsx')
-  const { BRAND_DEFAULT } = await import('./marketing-site/brand-mark.tsx')
+  const { buildFaviconSvg, buildLockupSvg, buildOgImageSvg } = await import('./brand-assets.tsx')
+  const { BRAND_DEFAULT } = await import('./brand-mark.tsx')
   assert.equal(BRAND_DEFAULT.strokeWidth, 0, '默认不画圆的描边')
   assert.equal(BRAND_DEFAULT.lineWidth, 0, '默认不画分割线')
   assert.equal(BRAND_DEFAULT.circleRatio, 0.7)
@@ -1075,7 +1075,7 @@ test('品牌页已接入路由与页脚', () => {
 })
 
 test('下载页：按系统给主按钮，命令一键复制', async () => {
-  const { detectPlatform } = await import('./marketing-site/download.tsx')
+  const { detectPlatform } = await import('./download.tsx')
   assert.equal(detectPlatform({ userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)' }), 'mac')
   assert.equal(detectPlatform({ userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }), 'windows')
   assert.equal(detectPlatform({ userAgent: 'Mozilla/5.0 (X11; Linux x86_64)' }), 'linux')
@@ -1091,7 +1091,7 @@ test('下载页：按系统给主按钮，命令一键复制', async () => {
   assert.ok(screen.getAllByRole('link', { name: 'Download for Linux' }).length >= 1)
   cleanup()
 
-  const { GITHUB_CACHE_KEY } = await import('./marketing-site/github.ts')
+  const { GITHUB_CACHE_KEY } = await import('./github.ts')
   // 过期很久的缓存也照样显示：限流时星标数不能消失
   localStorage.setItem(GITHUB_CACHE_KEY, JSON.stringify({ at: 0, stats: { stars: 12, release: { tag: 'v1.0.0', publishedAt: '', url: '', body: '', assets: [] } } }))
   renderSite('/download')
@@ -1159,7 +1159,7 @@ test('文档与更新日志不再是占位页', async () => {
 })
 
 test('博客：不提供 RSS，文章有作者署名', async () => {
-  const { BLOG_POSTS } = await import('./marketing-site/blog.tsx')
+  const { BLOG_POSTS } = await import('./blog.tsx')
   renderSite('/blog')
   assert.equal(screen.queryByRole('link', { name: /RSS/ }), null)
   cleanup()
@@ -1172,7 +1172,7 @@ test('博客：不提供 RSS，文章有作者署名', async () => {
 })
 
 test('更新日志：Release 正文去掉 Markdown 记号', async () => {
-  const { releaseLines } = await import('./marketing-site/resources.tsx')
+  const { releaseLines } = await import('./resources.tsx')
   const body = "## macOS\n```bash\nxattr -dr x\n```\n## What's Changed\n* feat: 代理列表 by @someone in https://github.com/a/b/pull/3\n用 `make` 启动"
   assert.deepEqual(releaseLines(body), ['macOS', 'xattr -dr x', 'feat: 代理列表（#3）', '用 make 启动'])
 })

@@ -1,0 +1,23 @@
+{
+  "name": "@biu/web-marketing-site",
+  "license": "Apache-2.0",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "BIU 官网与营销落地页",
+  "exports": {
+    ".": "./src/index.tsx",
+    "./brand-mark": "./src/brand-mark.tsx",
+    "./brand-assets": "./src/brand-assets.tsx",
+    "./site-base": "./src/site-base.ts",
+    "./marketing-site.css": "./src/marketing-site.css"
+  },
+  "dependencies": {
+    "html-to-image": "^1.11.13"
+  },
+  "peerDependencies": {
+    "react": "^19.1.1",
+    "react-dom": "^19.1.1",
+    "react-router-dom": "^7.18.2"
+  }
+}
