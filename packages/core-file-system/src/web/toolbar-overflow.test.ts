@@ -86,3 +86,44 @@ test('fitToolbarTools skips inactive keep-alive panes and batches reads before w
   expect(firstHide).toBeGreaterThan(0)
   expect(events.slice(firstHide).every((ev) => ev === 'hide')).toBe(true)
 })
+
+test('fitToolbarTools accounts for GPU translate3d visual inset on resting sticky toolbars', () => {
+  const toolbar = document.createElement('div')
+  toolbar.style.columnGap = '12px'
+  toolbar.style.paddingLeft = '12px'
+  toolbar.style.paddingRight = '12px'
+  toolbar.innerHTML = `
+    <div class="tasks-toolbar-left"></div>
+    <div class="tasks-toolbar-right" style="column-gap:2px">
+      <div class="tasks-search-wrap"></div>
+      <div class="tasks-sort-wrap"></div>
+      <div class="tasks-filter-btn-wrap"></div>
+      <div class="fsdb-refresh-wrap"></div>
+      <div class="fsdb-create-group"></div>
+    </div>`
+  document.body.append(toolbar)
+
+  // Full-width outer toolbar is 440px (12px padding each side), while resting GPU shift insets each side by 68px.
+  // Effective visual width = 440 - 24 - 136 = 280px (not 416px).
+  let shift = 68
+  Object.defineProperty(toolbar, 'clientWidth', { get: () => 440 })
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    if (this === toolbar) return { left: 0, right: 440, width: 440, top: 0, bottom: 32, height: 32, x: 0, y: 0, toJSON() {} }
+    if (this.classList.contains('tasks-toolbar-left')) {
+      const left = 12 + shift
+      const width = Math.min(120, parseFloat(this.style.maxWidth) || 120)
+      return { left, right: left + width, width, top: 0, bottom: 32, height: 32, x: left, y: 0, toJSON() {} }
+    }
+    const width = this.classList.contains('fsdb-create-group') ? 70 : 30
+    return { left: 0, right: width, width, top: 0, bottom: 32, height: 32, x: 0, y: 0, toJSON() {} }
+  })
+
+  const hidden = () => [...toolbar.querySelectorAll('[data-toolbar-hidden]')].map((node) => node.className)
+  fitToolbarTools(toolbar)
+  expect(hidden()).toEqual(['tasks-filter-btn-wrap', 'fsdb-refresh-wrap'])
+
+  // Once stuck (shift = 0), all tools fit across the expanded 416px bar.
+  shift = 0
+  fitToolbarTools(toolbar)
+  expect(hidden()).toEqual([])
+})
