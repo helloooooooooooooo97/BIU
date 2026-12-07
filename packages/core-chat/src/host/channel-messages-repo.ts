@@ -20,7 +20,12 @@ import {
   type ForumPostStatus,
 } from '../shared/channel-types.ts'
 import type { ChannelAccessHelper } from './channel-access.ts'
-import { runInImmediateTransaction, type ChannelDbHandle } from './channel-db.ts'
+import {
+  hasChannelMessagesFts,
+  invalidateChannelMessagesFtsCache,
+  runInImmediateTransaction,
+  type ChannelDbHandle,
+} from './channel-db.ts'
 import type { ChannelSummariesRepo } from './channel-summaries-repo.ts'
 import {
   safeJsonParse,
@@ -47,6 +52,23 @@ export type InsertMessageInput = {
 
 export type ChannelMessagesCallbacks = {
   maybeScheduleAutoName: (channelId: string, row: ChannelRow, accountId: string) => void
+}
+
+/**
+ * Converts a user search string into a safe SQLite FTS5 `trigram` MATCH expression.
+ * Uses FTS5 double-quote escaping (`"` -> `""`) so punctuation, quotes, CJK, and ASCII
+ * substrings all match safely. Returns `null` when any token has fewer than 3 codepoints
+ * (FTS5 trigram minimum) or contains NUL bytes, signaling callers to fall back to `LIKE`.
+ */
+export function buildChannelFtsMatchQuery(raw: string): string | null {
+  if (!raw || raw.includes('\0')) return null
+  const tokens = raw
+    .trim()
+    .split(/\s+/)
+    .filter((t) => t.length > 0)
+  if (tokens.length === 0) return null
+  if (tokens.some((t) => [...t].length < 3)) return null
+  return tokens.map((t) => `"${t.replace(/"/g, '""')}"`).join(' ')
 }
 
 /** Message repository: pagination, batch hydration, threads, reactions, pins, saves, search, summarization & mutations. */
@@ -1022,30 +1044,61 @@ export class ChannelMessagesRepo {
         )
     if (readableChannels.length === 0) return []
     const rowById = new Map<string, ChannelRow>(readableChannels.map((c) => [c.id, c]))
-    const placeholders = readableChannels.map(() => '?').join(',')
-    const pattern = `%${q.replace(/[%_\\]/g, '\\$&')}%`
-    const params: Array<string | number> = [...readableChannels.map((c) => c.id), pattern, pattern]
-    let senderClause = ''
-    if (opts.senderId?.trim()) {
-      senderClause = ' AND sender_id = ?'
-      params.push(opts.senderId.trim())
+    const channelIds = readableChannels.map((c) => c.id)
+    const placeholders = channelIds.map(() => '?').join(',')
+    const trimmedSenderId = opts.senderId?.trim() || ''
+    const senderClause = trimmedSenderId ? ' AND m.sender_id = ?' : ''
+
+    let rows: MessageRow[] | null = null
+    const ftsQuery = hasChannelMessagesFts(db) ? buildChannelFtsMatchQuery(q) : null
+    if (ftsQuery) {
+      try {
+        const ftsParams: Array<string | number> = [ftsQuery, ...channelIds]
+        if (trimmedSenderId) ftsParams.push(trimmedSenderId)
+        ftsParams.push(safeLimit)
+        // CROSS JOIN pins SQLite's join order to drive from the selective FTS5 posting list
+        // instead of scanning idx_channel_messages_ch_created for every message in a channel.
+        rows = db
+          .prepare(
+            `SELECT m.*
+             FROM channel_messages_fts fts
+             CROSS JOIN channel_messages m ON m.rowid = fts.rowid
+             WHERE channel_messages_fts MATCH ?
+               AND m.channel_id IN (${placeholders})
+               AND m.ephemeral_to = ''
+               AND m.deleted_at = 0
+               ${senderClause}
+             ORDER BY m.created_at DESC, m.seq DESC
+             LIMIT ?`,
+          )
+          .all(...ftsParams) as MessageRow[]
+      } catch {
+        invalidateChannelMessagesFtsCache(db)
+        rows = null
+      }
     }
-    params.push(safeLimit)
-    const rows = db
-      .prepare(
-        `SELECT * FROM channel_messages
-         WHERE channel_id IN (${placeholders})
-           AND ephemeral_to = ''
-           AND deleted_at = 0
-           AND (
-             text LIKE ? ESCAPE '\\'
-             OR (attachments_json != '' AND attachments_json != '[]' AND attachments_json LIKE ? ESCAPE '\\')
-           )
-           ${senderClause}
-         ORDER BY created_at DESC, seq DESC
-         LIMIT ?`,
-      )
-      .all(...params) as MessageRow[]
+
+    if (!rows) {
+      const pattern = `%${q.replace(/[%_\\]/g, '\\$&')}%`
+      const likeParams: Array<string | number> = [...channelIds, pattern, pattern]
+      if (trimmedSenderId) likeParams.push(trimmedSenderId)
+      likeParams.push(safeLimit)
+      rows = db
+        .prepare(
+          `SELECT m.* FROM channel_messages m
+           WHERE m.channel_id IN (${placeholders})
+             AND m.ephemeral_to = ''
+             AND m.deleted_at = 0
+             AND (
+               m.text LIKE ? ESCAPE '\\'
+               OR (m.attachments_json != '' AND m.attachments_json != '[]' AND m.attachments_json LIKE ? ESCAPE '\\')
+             )
+             ${senderClause}
+           ORDER BY m.created_at DESC, m.seq DESC
+           LIMIT ?`,
+        )
+        .all(...likeParams) as MessageRow[]
+    }
     if (rows.length === 0) return []
     const dmNameCache = new Map<string, string>()
     const channelDisplayName = (ch: ChannelRow | undefined) => {

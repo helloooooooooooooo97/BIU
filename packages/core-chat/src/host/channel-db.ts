@@ -15,6 +15,113 @@ import {
 const PROD_INODE_RECHECK_MS = 60_000
 let savepointSeq = 0
 const activeTxDepth = new WeakMap<DatabaseSync, number>()
+const channelMessagesFtsReady = new WeakMap<DatabaseSync, boolean>()
+
+const CHANNEL_MESSAGES_FTS_TRIGGERS_SQL = `
+  CREATE TRIGGER IF NOT EXISTS channel_messages_fts_ai AFTER INSERT ON channel_messages BEGIN
+    INSERT INTO channel_messages_fts(rowid, text, attachments_json)
+    VALUES (new.rowid, new.text, new.attachments_json);
+  END;
+  CREATE TRIGGER IF NOT EXISTS channel_messages_fts_ad AFTER DELETE ON channel_messages BEGIN
+    INSERT INTO channel_messages_fts(channel_messages_fts, rowid, text, attachments_json)
+    VALUES ('delete', old.rowid, old.text, old.attachments_json);
+  END;
+  CREATE TRIGGER IF NOT EXISTS channel_messages_fts_au AFTER UPDATE OF text, attachments_json ON channel_messages BEGIN
+    INSERT INTO channel_messages_fts(channel_messages_fts, rowid, text, attachments_json)
+    VALUES ('delete', old.rowid, old.text, old.attachments_json);
+    INSERT INTO channel_messages_fts(rowid, text, attachments_json)
+    VALUES (new.rowid, new.text, new.attachments_json);
+  END;
+`
+
+/**
+ * Idempotently ensures the external-content FTS5 trigram virtual table (`channel_messages_fts`),
+ * its real-time INSERT/UPDATE/DELETE sync triggers, and one-time backfill for existing messages.
+ * Returns `false` if SQLite FTS5 trigram is unavailable or the database is read-only.
+ */
+export function ensureChannelMessagesFts(db: DatabaseSync): boolean {
+  try {
+    const hasMessagesTable = Boolean(
+      db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'channel_messages' LIMIT 1`).get(),
+    )
+    if (!hasMessagesTable) {
+      channelMessagesFtsReady.set(db, false)
+      return false
+    }
+
+    const ftsRow = db
+      .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'channel_messages_fts' LIMIT 1`)
+      .get() as { sql?: string } | undefined
+    const ftsSql = String(ftsRow?.sql ?? '')
+    const hasValidTrigramFts = Boolean(
+      ftsRow &&
+        /\btrigram\b/i.test(ftsSql) &&
+        /\battachments_json\b/i.test(ftsSql) &&
+        /\bcontent\s*=\s*['"]?channel_messages['"]?/i.test(ftsSql),
+    )
+
+    if (hasValidTrigramFts) {
+      const trigRow = db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM sqlite_master
+           WHERE type = 'trigger'
+             AND name IN ('channel_messages_fts_ai', 'channel_messages_fts_ad', 'channel_messages_fts_au')`,
+        )
+        .get() as { cnt?: number } | undefined
+      if (Number(trigRow?.cnt ?? 0) < 3) {
+        db.exec(CHANNEL_MESSAGES_FTS_TRIGGERS_SQL)
+      }
+      channelMessagesFtsReady.set(db, true)
+      return true
+    }
+
+    runInImmediateTransaction(db, () => {
+      db.exec(`
+        DROP TRIGGER IF EXISTS channel_messages_fts_ai;
+        DROP TRIGGER IF EXISTS channel_messages_fts_ad;
+        DROP TRIGGER IF EXISTS channel_messages_fts_au;
+        DROP TABLE IF EXISTS channel_messages_fts;
+        CREATE VIRTUAL TABLE channel_messages_fts USING fts5(
+          text,
+          attachments_json,
+          content='channel_messages',
+          content_rowid='rowid',
+          tokenize='trigram'
+        );
+        ${CHANNEL_MESSAGES_FTS_TRIGGERS_SQL}
+        INSERT INTO channel_messages_fts(rowid, text, attachments_json)
+        SELECT rowid, text, attachments_json FROM channel_messages;
+      `)
+    })
+    channelMessagesFtsReady.set(db, true)
+    return true
+  } catch {
+    channelMessagesFtsReady.set(db, false)
+    return false
+  }
+}
+
+/** Returns whether `channel_messages_fts` (trigram) is available on `db`. */
+export function hasChannelMessagesFts(db: DatabaseSync): boolean {
+  const cached = channelMessagesFtsReady.get(db)
+  if (cached !== undefined) return cached
+  try {
+    const ftsRow = db
+      .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'channel_messages_fts' LIMIT 1`)
+      .get() as { sql?: string } | undefined
+    const ready = Boolean(ftsRow?.sql && /\btrigram\b/i.test(ftsRow.sql))
+    channelMessagesFtsReady.set(db, ready)
+    return ready
+  } catch {
+    channelMessagesFtsReady.set(db, false)
+    return false
+  }
+}
+
+/** Clears the cached FTS5 availability flag for `db` (e.g. if the virtual table was dropped externally). */
+export function invalidateChannelMessagesFtsCache(db: DatabaseSync): void {
+  channelMessagesFtsReady.delete(db)
+}
 
 /** Runs `fn` inside a single `BEGIN IMMEDIATE ... COMMIT` transaction (or SAVEPOINT if already in a transaction). */
 export function runInImmediateTransaction<T>(db: DatabaseSync, fn: () => T): T {
@@ -178,6 +285,7 @@ export class ChannelDbHandle {
       conn.exec(
         `CREATE INDEX IF NOT EXISTS idx_channel_messages_ch_created ON channel_messages(channel_id, created_at DESC, seq DESC)`,
       )
+      ensureChannelMessagesFts(conn)
       this.schemaReady.add(conn)
     }
     return conn
