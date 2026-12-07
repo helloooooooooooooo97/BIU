@@ -5,8 +5,23 @@ import type { Plugin as VitePlugin } from 'vite'
 
 export type HostProfile = 'desktop' | 'cloud-api' | 'cloud-worker' | 'all'
 export type ConcreteHostProfile = Exclude<HostProfile, 'all'>
+export type WebBootTier = 'critical' | 'deferred'
 
 const VALID_HOST_PROFILES = new Set<HostProfile>(['desktop', 'cloud-api', 'cloud-worker', 'all'])
+
+/**
+ * Tier 0 (critical) web runtime plugins required for immediate `#app` shell first paint.
+ * Everything else (e.g. `ui-hub` and non-critical capability loaders) defaults to Tier 1 (`deferred`).
+ */
+export const CRITICAL_WEB_BOOT_IDS: ReadonlySet<string> = new Set([
+  'slots',
+  'app-modules',
+  'session-view',
+  'project-view',
+  'snapshot',
+  'react-host',
+  'shell',
+])
 
 export interface CordisPluginEntry {
   id: string
@@ -18,9 +33,16 @@ export interface CordisPluginEntry {
   blurb?: string
   togglable?: boolean
   enabled?: boolean
+  /** Web 冷启动分级：critical（首屏壳必选）或 deferred（首屏挂载后延后注册）。 */
+  tier?: WebBootTier
   /** 仅在指定部署 profile 加载；缺省表示全 profile 通用。 */
   profiles?: ConcreteHostProfile[]
   config?: unknown
+}
+
+export function resolveWebBootTier(item: Pick<CordisPluginEntry, 'id' | 'tier'>): WebBootTier {
+  if (item.tier === 'critical' || item.tier === 'deferred') return item.tier
+  return CRITICAL_WEB_BOOT_IDS.has(item.id) ? 'critical' : 'deferred'
 }
 
 export type CordisConfig = {
@@ -386,8 +408,9 @@ export function cordisPluginsVite(root = process.cwd()): VitePlugin {
             continue
           }
           const entry = posix(packageEntryFile(dir, item.package))
+          const tier = resolveWebBootTier(item)
           lines.push(
-            `  { id: ${JSON.stringify(item.id)}, load: () => import(${JSON.stringify(entry)}), config: ${JSON.stringify(item.config ?? null)} },`,
+            `  { id: ${JSON.stringify(item.id)}, tier: ${JSON.stringify(tier)}, load: () => import(${JSON.stringify(entry)}), config: ${JSON.stringify(item.config ?? null)} },`,
           )
         }
         return `export const webRuntimeLoaders = [\n${lines.join('\n')}\n]\n`
