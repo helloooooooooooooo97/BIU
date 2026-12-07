@@ -1,9 +1,11 @@
 import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
 import type { ChatNode, SessionEvent } from './session-project.ts'
 import {
+  applySessionEvent,
   BUSY_HOLD_MS,
   forgetStaleListBusy,
   hydrateSessionDeltaEvent,
+  matchesOptimisticUserMessage,
   patchSessionBusyList,
   patchStreamingNodes,
   patchStreamingToolCall,
@@ -219,21 +221,7 @@ export class SessionRealtimeController {
     this.flushChunkFrame()
     const cur = this.host.getState()
     const base = cur.sessionId === sessionId ? cur.events : []
-    const event = hydrateSessionDeltaEvent(base, rawEvent)
-    const dropPartialTools =
-      event.type === 'step/end' ||
-      event.type === 'turn/end' ||
-      (event.type === 'assistant/message' && !event.tool_calls?.length)
-    const cleaned = dropPartialTools
-      ? base.filter((item) => !(item.type === 'tool/call' && item.partial))
-      : base
-    const withoutOptimistic =
-      event.type === 'user/message'
-        ? cleaned.filter(
-            (item) => !(item.type === 'user/message' && item.seq < 0 && item.text === event.text),
-          )
-        : cleaned
-    const events = upsertEvent(withoutOptimistic, event)
+    const events = applySessionEvent(base, rawEvent)
     this.host.replace({
       sessionId,
       events,
@@ -241,7 +229,7 @@ export class SessionRealtimeController {
       error: undefined,
     })
     this.host.stashCurrent()
-    if (event.type === 'user/message' || event.type === 'turn/end') this.scheduleRecordDetailBump(sessionId)
+    if (rawEvent.type === 'user/message' || rawEvent.type === 'turn/end') this.scheduleRecordDetailBump(sessionId)
     // 检查器打开后 trajectoryLive=true：即使 URL 仍是 chat 也要刷新右侧轨迹
     if (this.host.wantsTrajectory()) this.scheduleRefreshTrajectoryIndex()
     if (wantsSessionListRefresh) this.scheduleRefreshSessions()
@@ -597,7 +585,10 @@ export class SessionRealtimeController {
     if (state.sessionId !== sessionId) return
     if (this.holdPreviousThread) return
     const exists = state.events.some(
-      (item) => item.type === 'user/message' && item.text === text && item.ts > Date.now() - 8000,
+      (item) =>
+        item.type === 'user/message' &&
+        item.ts > Date.now() - 8000 &&
+        (item.text === text || matchesOptimisticUserMessage({ text, images }, item)),
     )
     if (exists) return
     this.ingest(sessionId, {

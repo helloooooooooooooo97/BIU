@@ -329,6 +329,40 @@ export function hydrateSessionDeltaEvent(existingList: SessionEvent[], event: Se
   return event
 }
 
+const PASTED_IMAGE_PICK_LINE_RE = /(?:\r?\n)?<pick>\{[^\n]*"id":"file:paste:[^\n]*\}<\/pick>/g
+
+function stripPastedImagePicks(text: string): string {
+  return text.replace(PASTED_IMAGE_PICK_LINE_RE, '').trim()
+}
+
+/**
+ * 判断一条本地乐观 `user/message`（`seq < 0`）是否对应服务端回推的落盘 `user/message`。
+ * 带粘贴图片发送时，服务端会经 `withPastedImagePicks` 在正文末尾追加 `<pick>{"kind":"file","id":"file:paste:..."}</pick>`，
+ * 因此不能只用 `item.text === event.text` 精确相等判断，否则乐观气泡永远删不掉并被 `seq < 0` 排到所有真实回复下方。
+ */
+export function matchesOptimisticUserMessage(
+  optimistic: { text: string; images?: ReadonlyArray<unknown> },
+  incoming: Extract<SessionEvent, { type: 'user/message' }>,
+): boolean {
+  if (incoming.seq < 0) return false
+  if (incoming.sender?.type === 'session') return false
+  if (optimistic.text === incoming.text) return true
+  const optTrim = optimistic.text.trim()
+  const incTrim = incoming.text.trim()
+  if (optTrim === incTrim) return true
+  const incStripped = stripPastedImagePicks(incTrim)
+  if (optTrim && incStripped === optTrim) return true
+  if (
+    (optTrim === '（图片）' || optTrim === '') &&
+    (incStripped === '（图片）' || incStripped === '') &&
+    Boolean(optimistic.images?.length) &&
+    (Boolean(incoming.images?.length) || incTrim !== incStripped)
+  ) {
+    return true
+  }
+  return false
+}
+
 /** 将单条实时 SessionEvent（含增量 chunk / tool delta / 乐观消息替换）纯函数式并入事件列表。 */
 export function applySessionEvent(base: SessionEvent[], rawEvent: SessionEvent): SessionEvent[] {
   const event = hydrateSessionDeltaEvent(base, rawEvent)
@@ -336,13 +370,32 @@ export function applySessionEvent(base: SessionEvent[], rawEvent: SessionEvent):
     event.type === 'step/end' ||
     event.type === 'turn/end' ||
     (event.type === 'assistant/message' && !event.tool_calls?.length)
-  const cleaned = dropPartialTools
-    ? base.filter((item) => !(item.type === 'tool/call' && item.partial))
-    : base
+  const dropTransientTextChunks =
+    event.type === 'assistant/message' || event.type === 'turn/end'
+  const cleaned =
+    dropPartialTools || dropTransientTextChunks
+      ? base.filter((item) => {
+          if (dropPartialTools && item.type === 'tool/call' && item.partial) return false
+          if (
+            dropTransientTextChunks &&
+            item.type === 'assistant/chunk' &&
+            item.seq < 0 &&
+            item.channel !== 'reasoning'
+          ) {
+            return false
+          }
+          return true
+        })
+      : base
   const withoutOptimistic =
     event.type === 'user/message'
       ? cleaned.filter(
-          (item) => !(item.type === 'user/message' && item.seq < 0 && item.text === event.text),
+          (item) =>
+            !(
+              item.type === 'user/message' &&
+              item.seq < 0 &&
+              matchesOptimisticUserMessage(item, event)
+            ),
         )
       : cleaned
   return upsertEvent(withoutOptimistic, event)
@@ -386,7 +439,7 @@ export function upsertEvent(events: SessionEvent[], event: SessionEvent): Sessio
       if (last.seq === event.seq) return events
       return replaceLast(events, { ...last, text: last.text + event.text, ts: event.ts })
     }
-    if (!last || (last.seq >= 0 && event.seq > last.seq)) {
+    if (!last || (last.seq >= 0 && (event.seq < 0 || event.seq > last.seq))) {
       return [...events, event]
     }
   }

@@ -2129,3 +2129,126 @@ test('revalidate and onSocketReconnect send afterSeq and merge incremental delta
   assert.equal(view.get().events.length, 6)
   assert.equal(view.get().events.at(-1)?.seq, 5)
 })
+
+test('sending a message with pasted image replaces optimistic user/message even when server appends <pick> tag, keeping reply below user', async () => {
+  mockFetch({
+    '/api/agents/s-img/messages': () => ({ sessionId: 's-img', queued: true, inbox: [] }),
+    '/api/agents/s-img': () => ({
+      id: 's-img',
+      busy: false,
+      events: [{ type: 'session/open', version: 1, seq: 0, ts: 1 }],
+    }),
+    '/api/agents': () => ({
+      sessions: [{ id: 's-img', title: 'img', busy: false, eventCount: 1, updatedAt: 1 }],
+    }),
+    '/api/approvals': () => ({ mode: 'auto', pending: [] }),
+  })
+  const ctx = new Context()
+  await ctx.plugin(sessionView)
+  const view = ctx.sessionView as SessionViewService
+  await view.load('s-img', { wait: true })
+
+  await view.send('你过一遍标签为pr的，谢谢', 'wake', [], [
+    { name: 'shot.png', mime: 'image/png', url: 'data:image/png;base64,AAAA' },
+  ])
+  // Optimistic user/message (seq < 0) is painted immediately
+  assert.equal(view.get().events.filter((e) => e.type === 'user/message').length, 1)
+  assert.ok((view.get().events.find((e) => e.type === 'user/message')?.seq ?? 0) < 0)
+
+  // Server persists user/message with appended pasted-image <pick> line + positive seq
+  const serverText =
+    '你过一遍标签为pr的，谢谢\n<pick>{"kind":"file","id":"file:paste:shot.png","label":"shot.png","title":"shot.png","path":"/tmp/shot.png"}</pick>'
+  view.ingest('s-img', { type: 'turn/start', turn: 1, seq: 1, ts: 100 })
+  view.ingest('s-img', {
+    type: 'user/message',
+    text: serverText,
+    kind: 'wake',
+    images: [{ name: 'shot.png', mime: 'image/png', url: '/api/agents/s-img/artifacts/shot.png' }],
+    seq: 2,
+    ts: 101,
+  })
+  view.ingest('s-img', { type: 'step/start', turn: 1, step: 0, seq: 3, ts: 102 })
+  view.ingest('s-img', { type: 'assistant/chunk', text: '先查 PR 表', seq: -1_000_001, ts: 103 })
+  view.flushPendingStreamEvents()
+  view.ingest('s-img', {
+    type: 'assistant/message',
+    text: '先查 PR 表',
+    tool_calls: [{ id: 'c1', name: 'db_list', arguments: '{}' }],
+    seq: 4,
+    ts: 104,
+  })
+  view.ingest('s-img', { type: 'tool/call', id: 'c1', name: 'db_list', arguments: '{}', seq: 5, ts: 105 })
+  view.ingest('s-img', { type: 'tool/result', id: 'c1', name: 'db_list', ok: true, detail: '20 条', seq: 6, ts: 106 })
+  view.ingest('s-img', { type: 'step/end', turn: 1, step: 0, seq: 7, ts: 107 })
+  view.ingest('s-img', { type: 'step/start', turn: 1, step: 1, seq: 8, ts: 108 })
+  view.ingest('s-img', { type: 'assistant/chunk', text: 'PR 表共 92 条', seq: -1_000_002, ts: 109 })
+  view.flushPendingStreamEvents()
+
+  // Optimistic user/message must be gone; only 1 user node followed by 1 reply node
+  const userEvents = view.get().events.filter((e) => e.type === 'user/message')
+  assert.equal(userEvents.length, 1)
+  assert.equal(userEvents[0]?.seq, 2)
+
+  const nodes = view.get().nodes
+  assert.deepEqual(
+    nodes.map((n) => n.kind),
+    ['user', 'reply'],
+  )
+  const reply = nodes[1]
+  assert.equal(reply?.kind, 'reply')
+  // Step 1's transient chunk must NOT glue onto Step 2's streaming chunk
+  const assistantTexts = reply.parts.filter((p) => p.kind === 'assistant').map((p) => p.text)
+  assert.deepEqual(assistantTexts, ['先查 PR 表', 'PR 表共 92 条'])
+  assert.equal(reply.parts.filter((p) => p.kind === 'tool').length, 1)
+})
+
+test('image-only optimistic message ("（图片）") is replaced when server sends <pick>-only user/message, and transient chunks drop when partial tool/call interleaves', async () => {
+  mockFetch({
+    '/api/agents/s-img2/messages': () => ({ sessionId: 's-img2', queued: true, inbox: [] }),
+    '/api/agents/s-img2': () => ({
+      id: 's-img2',
+      busy: false,
+      events: [{ type: 'session/open', version: 1, seq: 0, ts: 1 }],
+    }),
+    '/api/agents': () => ({
+      sessions: [{ id: 's-img2', title: 'img2', busy: false, eventCount: 1, updatedAt: 1 }],
+    }),
+    '/api/approvals': () => ({ mode: 'auto', pending: [] }),
+  })
+  const ctx = new Context()
+  await ctx.plugin(sessionView)
+  const view = ctx.sessionView as SessionViewService
+  await view.load('s-img2', { wait: true })
+
+  await view.send('', 'wake', [], [
+    { name: 'only.png', mime: 'image/png', url: 'data:image/png;base64,AAAA' },
+  ])
+  view.ingest('s-img2', { type: 'turn/start', turn: 1, seq: 1, ts: 100 })
+  view.ingest('s-img2', {
+    type: 'user/message',
+    text: '<pick>{"kind":"file","id":"file:paste:only.png","label":"only.png","title":"only.png","path":"/tmp/only.png"}</pick>',
+    kind: 'wake',
+    images: [{ name: 'only.png', mime: 'image/png', url: '/api/agents/s-img2/artifacts/only.png' }],
+    seq: 2,
+    ts: 101,
+  })
+  view.ingest('s-img2', { type: 'step/start', turn: 1, step: 0, seq: 3, ts: 102 })
+  view.ingest('s-img2', { type: 'assistant/chunk', text: '正在调用工具', seq: -1_000_001, ts: 103 })
+  view.ingest('s-img2', { type: 'tool/call', id: 'c1', name: 'db_list', arguments: '{', partial: true, seq: -1, ts: 104 })
+  view.flushPendingStreamEvents()
+  // assistant/message arrives while partial tool/call sits at tail after the transient chunk
+  view.ingest('s-img2', {
+    type: 'assistant/message',
+    text: '正在调用工具',
+    tool_calls: [{ id: 'c1', name: 'db_list', arguments: '{}' }],
+    seq: 4,
+    ts: 105,
+  })
+
+  assert.equal(view.get().events.filter((e) => e.type === 'user/message').length, 1)
+  assert.equal(view.get().events.some((e) => e.type === 'assistant/chunk' && e.seq < 0), false)
+  assert.deepEqual(
+    view.get().nodes.map((n) => n.kind),
+    ['user', 'reply'],
+  )
+})
