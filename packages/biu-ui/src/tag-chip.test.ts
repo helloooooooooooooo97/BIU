@@ -102,3 +102,12 @@ test('actionTone maps actions into a unified semantic tag ink palette with gray 
   assert.equal(actionTone('sandbox'), 'var(--biu-color-ink-purple)')
   assert.equal(actionTone('custom-act'), 'var(--biu-color-ink-gray)')
 })
+
+test('TagChip base stylesheet lives in @layer components so table layout overrides win by specificity', () => {
+  render(createElement(TagChips, null, createElement(TagChip, { id: 'pr', label: 'PR 18' })))
+  const style = document.getElementById('biu-public-ui-tag-chip')
+  assert.ok(style)
+  const css = style.textContent ?? ''
+  assert.match(css, /^@layer components \{/)
+  assert.match(css, /\.biu-tag\{[^}]*overflow:hidden/)
+})
