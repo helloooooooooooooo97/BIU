@@ -538,7 +538,7 @@ function buildAnglerCharacter(
     mascot,
     mats: atollMats,
     scale: BLOB_CHARACTER_SCALE,
-    withCreel: true,
+    withCreel: false,
     seed,
   })
 }
