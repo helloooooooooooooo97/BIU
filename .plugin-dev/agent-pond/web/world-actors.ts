@@ -703,6 +703,8 @@ interface ReefFishAgent {
   tailAmp: number
   prevX: number
   prevZ: number
+  /** 西沙环礁保留地形避障；中国五大山水钓场使用专属开阔水道/湖湾坐标 */
+  useTerrainClamp: boolean
 }
 
 interface HeroMarineActor {
@@ -734,9 +736,11 @@ interface HeroMarineActor {
   tail?: THREE.Object3D
   leftPec?: THREE.Object3D
   rightPec?: THREE.Object3D
-  // Waterfowl (Mandarin Duck / White Swan) neck & surface wake rings
+  // Waterfowl (Mandarin Duck / White Swan) neck, wake rings & soft V-wake
   neckGroup?: THREE.Group
   wakeRings?: THREE.Mesh[]
+  vWakeGroup?: THREE.Group
+  vWakeMats?: THREE.MeshBasicMaterial[]
   pairOffsetSide?: number
   pairOffsetAlong?: number
   // Breaching / Leaping state (Smiling Porpoise & Yellow River Carp Dragon-Gate Leap)
@@ -750,6 +754,12 @@ interface HeroMarineActor {
   breachHeight: number
   breachSpeed: number
   breachGoldSplash: boolean
+  breachEndAngle?: number
+  // Yellow River Dragon-Gate dedicated staging loop (z = +4.6 -> z = +1.8, y = +2.6 -> z = -1.2)
+  returnProgress?: number
+  returnSpeed?: number
+  leapLaneX?: number
+  leapSide?: 1 | -1
 }
 
 interface BobberActor {
@@ -1063,26 +1073,46 @@ function createPorpoiseBodyGeometry(): THREE.BufferGeometry {
   return geo
 }
 
-/** 江豚水平新月尾叶（上下拍打推进） */
+/** 江豚舒展水平新月尾叶（上下拍打推进，剪影清晰醒目） */
 function createPorpoiseFlukesGeometry(): THREE.BufferGeometry {
   const shape = new THREE.Shape()
-  shape.moveTo(0, 0.10)
-  shape.quadraticCurveTo(0.25, 0.04, 0.46, -0.18)
-  shape.quadraticCurveTo(0.18, -0.14, 0.04, -0.05)
-  shape.lineTo(0, -0.10)
-  shape.lineTo(-0.04, -0.05)
-  shape.quadraticCurveTo(-0.18, -0.14, -0.46, -0.18)
-  shape.quadraticCurveTo(-0.25, 0.04, 0, 0.10)
+  shape.moveTo(0, 0.13)
+  shape.quadraticCurveTo(0.28, 0.06, 0.56, -0.22)
+  shape.quadraticCurveTo(0.22, -0.15, 0.045, -0.05)
+  shape.lineTo(0, -0.12)
+  shape.lineTo(-0.045, -0.05)
+  shape.quadraticCurveTo(-0.22, -0.15, -0.56, -0.22)
+  shape.quadraticCurveTo(-0.28, 0.06, 0, 0.13)
   shape.closePath()
   const geo = new THREE.ExtrudeGeometry(shape, {
-    depth: 0.036,
+    depth: 0.04,
     bevelEnabled: true,
-    bevelThickness: 0.012,
-    bevelSize: 0.01,
+    bevelThickness: 0.014,
+    bevelSize: 0.012,
     bevelSegments: 2,
   })
   geo.rotateX(-Math.PI / 2)
-  geo.translate(0, -0.018, 0)
+  geo.translate(0, -0.02, 0)
+  geo.computeVertexNormals()
+  return geo
+}
+
+/** 江豚流畅低矮背脊廓线（增强中低机位跃出江面时的背部轮廓辨识度） */
+function createPorpoiseDorsalRidgeGeometry(): THREE.BufferGeometry {
+  const shape = new THREE.Shape()
+  shape.moveTo(-0.38, 0)
+  shape.quadraticCurveTo(-0.08, 0.14, 0.12, 0.09)
+  shape.quadraticCurveTo(0.28, 0.04, 0.36, 0)
+  shape.closePath()
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.044,
+    bevelEnabled: true,
+    bevelThickness: 0.018,
+    bevelSize: 0.014,
+    bevelSegments: 2,
+  })
+  geo.rotateY(-Math.PI / 2)
+  geo.translate(0.022, 0, 0)
   geo.computeVertexNormals()
   return geo
 }
@@ -1105,58 +1135,92 @@ function createWaterfowlBodyGeometry(): THREE.BufferGeometry {
   return geo
 }
 
-/** 雄鸳鸯标志性竖立橙金帆羽（两侧对称斜立于背部） */
+/** 雄鸳鸯标志性竖立橙金帆羽（两侧对称斜立于背部，高挑醒目） */
 function createDuckSailFeatherGeometry(): THREE.BufferGeometry {
   const shape = new THREE.Shape()
-  shape.moveTo(-0.10, 0)
-  shape.quadraticCurveTo(-0.15, 0.18, -0.03, 0.26)
-  shape.quadraticCurveTo(0.08, 0.22, 0.12, 0.04)
-  shape.lineTo(0.08, 0)
+  shape.moveTo(-0.12, 0)
+  shape.quadraticCurveTo(-0.18, 0.21, -0.02, 0.31)
+  shape.quadraticCurveTo(0.10, 0.25, 0.14, 0.05)
+  shape.lineTo(0.09, 0)
   shape.closePath()
   const geo = new THREE.ExtrudeGeometry(shape, {
-    depth: 0.026,
+    depth: 0.028,
     bevelEnabled: true,
-    bevelThickness: 0.008,
-    bevelSize: 0.006,
+    bevelThickness: 0.009,
+    bevelSize: 0.007,
     bevelSegments: 2,
   })
   geo.rotateY(-Math.PI / 2)
-  geo.translate(0.013, 0, 0)
+  geo.translate(0.014, 0, 0)
   geo.computeVertexNormals()
   return geo
 }
 
-/** 赛里木湖白天鹅优雅 S 形修长曲颈 */
+/** 赛里木湖白天鹅优雅修长渐细 S 形曲颈 */
 function createSwanNeckGeometry(): THREE.BufferGeometry {
   const curve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(0, 0.0, 0.0),
-    new THREE.Vector3(0, 0.22, 0.10),
-    new THREE.Vector3(0, 0.50, 0.04),
-    new THREE.Vector3(0, 0.72, 0.12),
-    new THREE.Vector3(0, 0.76, 0.24),
+    new THREE.Vector3(0, 0.20, 0.14),
+    new THREE.Vector3(0, 0.48, 0.03),
+    new THREE.Vector3(0, 0.74, 0.09),
+    new THREE.Vector3(0, 0.85, 0.23),
   ])
-  const geo = new THREE.TubeGeometry(curve, 14, 0.062, 8, false)
+  const tubularSegments = 18
+  const radialSegments = 8
+  const geo = new THREE.TubeGeometry(curve, tubularSegments, 0.062, radialSegments, false)
+  const pos = geo.getAttribute('position') as THREE.BufferAttribute
+  const center = new THREE.Vector3()
+  const ringStride = radialSegments + 1
+  for (let i = 0; i <= tubularSegments; i += 1) {
+    const u = i / tubularSegments
+    curve.getPointAt(u, center)
+    const smooth = u * u * (3 - 2 * u)
+    const taper = 1.18 - 0.44 * smooth + 0.07 * u * u * u
+    const baseIdx = i * ringStride
+    for (let j = 0; j < ringStride; j += 1) {
+      const idx = baseIdx + j
+      pos.setXYZ(
+        idx,
+        center.x + (pos.getX(idx) - center.x) * taper,
+        center.y + (pos.getY(idx) - center.y) * taper,
+        center.z + (pos.getZ(idx) - center.z) * taper,
+      )
+    }
+  }
   geo.computeVertexNormals()
   return geo
 }
 
-/** 白天鹅背部蓬松弧形折叠白羽翼 */
+/** 白天鹅背部微微蓬起展开的优雅弧形白羽翼（用于多层叠翼雕塑） */
 function createSwanWingPlumeGeometry(): THREE.BufferGeometry {
   const shape = new THREE.Shape()
-  shape.moveTo(-0.34, 0)
-  shape.quadraticCurveTo(-0.22, 0.24, 0.06, 0.20)
-  shape.quadraticCurveTo(0.28, 0.14, 0.34, 0.02)
-  shape.quadraticCurveTo(0.0, -0.03, -0.34, 0)
+  shape.moveTo(-0.38, 0)
+  shape.quadraticCurveTo(-0.24, 0.29, 0.08, 0.24)
+  shape.quadraticCurveTo(0.32, 0.16, 0.38, 0.02)
+  shape.quadraticCurveTo(0.02, -0.04, -0.38, 0)
   const geo = new THREE.ExtrudeGeometry(shape, {
-    depth: 0.085,
+    depth: 0.068,
     bevelEnabled: true,
-    bevelThickness: 0.03,
-    bevelSize: 0.02,
+    bevelThickness: 0.024,
+    bevelSize: 0.018,
     bevelSegments: 2,
   })
   geo.rotateY(-Math.PI / 2)
-  geo.translate(0.042, 0, 0)
+  geo.translate(0.034, 0, 0)
   geo.computeVertexNormals()
+  return geo
+}
+
+/** 白天鹅划水拖出的柔白 V 形微浪单侧浪带（位于 XZ 平面，向 -Z 展开） */
+function createSwanVWakeArmGeometry(): THREE.BufferGeometry {
+  const shape = new THREE.Shape()
+  shape.moveTo(0, 0)
+  shape.quadraticCurveTo(0.06, 0.48, 0.12, 1.42)
+  shape.lineTo(0.025, 1.56)
+  shape.quadraticCurveTo(-0.02, 0.58, -0.02, 0)
+  shape.closePath()
+  const geo = new THREE.ShapeGeometry(shape, 5)
+  geo.rotateX(-Math.PI / 2)
   return geo
 }
 
@@ -1308,7 +1372,6 @@ export function createLagoonLifeSystem(
   const primaryHome = homePool[0] ?? null
   const primaryCx = primaryHome ? primaryHome.x : 0
   const primaryCz = primaryHome ? primaryHome.z : 0
-  const primaryR = primaryHome ? primaryHome.radius : 5.8
   const primaryShoalR = primaryHome ? primaryHome.shoalRadius : 10.6
 
   const pushSchoolFish = (
@@ -1325,12 +1388,19 @@ export function createLagoonLifeSystem(
       tailFreq?: number
       tailAmp?: number
       wobbleAmp?: number
+      homeX?: number
+      homeZ?: number
+      orbitRx?: number
+      orbitRz?: number
+      startAngle?: number
+      angularDir?: 1 | -1
+      useTerrainClamp?: boolean
     },
   ): void => {
     const home = homePool.length > 0 ? homePool[idx % homePool.length] : null
     const schoolIdx = Math.floor(idx / 3)
     const rSeed = hashUnit(`${activeFishery}-fish:${idx}`, 19)
-    const dir = schoolIdx % 2 === 0 ? 1 : -1
+    const dir = opts?.angularDir ?? (schoolIdx % 2 === 0 ? 1 : -1)
     const rExtra = opts?.radiusBoost ?? 0
     const baseR = home
       ? home.radius +
@@ -1338,18 +1408,26 @@ export function createLagoonLifeSystem(
         rExtra +
         rSeed * Math.max(1.8, home.shoalRadius - home.radius - 1.2)
       : 5.0 + rExtra + rSeed * 6.0
-    const rx = baseR * (0.92 + hashUnit(`${activeFishery}-rfx:${idx}`, 5) * 0.24)
-    const rz = baseR * (0.86 + hashUnit(`${activeFishery}-rfz:${idx}`, 11) * 0.24)
-    const angle = (schoolIdx * 1.48 + (idx % 3) * 0.24) % TAU
+    const rx = opts?.orbitRx ?? baseR * (0.92 + hashUnit(`${activeFishery}-rfx:${idx}`, 5) * 0.24)
+    const rz = opts?.orbitRz ?? baseR * (0.86 + hashUnit(`${activeFishery}-rfz:${idx}`, 11) * 0.24)
+    const angle = opts?.startAngle ?? (schoolIdx * 1.48 + (idx % 3) * 0.24) % TAU
 
-    const hx = home ? home.x : 0
-    const hz = home ? home.z : 0
+    const hx = opts?.homeX ?? (home ? home.x : 0)
+    const hz = opts?.homeZ ?? (home ? home.z : 0)
+    const angularVel =
+      dir * (0.24 + hashUnit(`${activeFishery}-rfv:${idx}`, 37) * 0.16) * (opts?.speedScale ?? 1)
     const initX = hx + Math.cos(angle) * rx
     const initZ = hz + Math.sin(angle) * rz
+    const prevAng = angle - angularVel * 0.02
+    const prevX = hx + Math.cos(prevAng) * rx
+    const prevZ = hz + Math.sin(prevAng) * rz
     const baseDepth =
       (opts?.depthMin ?? -0.19) - hashUnit(`${activeFishery}-rfd:${idx}`, 43) * (opts?.depthSpread ?? 0.22)
 
     root.position.set(initX, baseDepth, initZ)
+    if ((initX - prevX) * (initX - prevX) + (initZ - prevZ) * (initZ - prevZ) > 1e-8) {
+      root.rotation.y = Math.atan2(initX - prevX, initZ - prevZ)
+    }
     fishGroup.add(root)
 
     fishAgents.push({
@@ -1362,15 +1440,15 @@ export function createLagoonLifeSystem(
       orbitRx: rx,
       orbitRz: rz,
       angle,
-      angularVel:
-        dir * (0.24 + hashUnit(`${activeFishery}-rfv:${idx}`, 37) * 0.16) * (opts?.speedScale ?? 1),
+      angularVel,
       baseDepth,
       wobblePhase: rSeed * TAU,
       wobbleAmp: opts?.wobbleAmp ?? 0.42,
       tailFreq: (opts?.tailFreq ?? 7.8) + rSeed * 3.2,
       tailAmp: opts?.tailAmp ?? 0.46,
-      prevX: initX,
-      prevZ: initZ,
+      prevX,
+      prevZ,
+      useTerrainClamp: opts?.useTerrainClamp ?? true,
     })
   }
 
@@ -1548,57 +1626,58 @@ export function createLagoonLifeSystem(
       breachGoldSplash: false,
     })
   } else if (activeFishery === 'jiuzhaigou') {
-    // 💧 四川·九寨沟：清透钙华彩池成群银青高原裸鲤 + 侧线泛粉彩虹光泽翡翠虹鳟
+    // 💧 四川·九寨沟：阶梯钙华叠水瀑布正前方孔雀蓝玻璃彩池开阔湾 (x: -7.5..+7.5, z: +3.2..+10.2)
+    // 成群清透银青高原裸鲤 + 侧线泛彩虹粉光翡翠虹鳟（提亮水下通透度，清晰可见）
     const torpedoBodyGeo = trackGeo(createTorpedoBodyGeometry())
     const pecFinGeo = trackGeo(createPectoralFinGeometry())
     const ridgeGeo = trackGeo(new THREE.SphereGeometry(0.052, 8, 6))
     ridgeGeo.scale(0.62, 0.48, 2.75)
-    const rainbowBandGeo = trackGeo(new THREE.BoxGeometry(0.098, 0.022, 0.34))
+    const rainbowBandGeo = trackGeo(new THREE.BoxGeometry(0.104, 0.026, 0.36))
 
-    const nakedCarpSilverMat = makeFishMat('#d9f2f7', {
-      emissive: '#67e8f9',
-      emissiveIntensity: 0.24,
-      roughness: 0.16,
-      metalness: 0.36,
+    const nakedCarpSilverMat = makeFishMat('#e8fcff', {
+      emissive: '#7dd3fc',
+      emissiveIntensity: 0.4,
+      roughness: 0.14,
+      metalness: 0.42,
     })
-    const nakedCarpBackMat = makeFishMat('#48828e', {
-      emissive: '#0e7490',
-      emissiveIntensity: 0.2,
-      roughness: 0.22,
-      metalness: 0.26,
+    const nakedCarpBackMat = makeFishMat('#4ea8b8', {
+      emissive: '#22d3ee',
+      emissiveIntensity: 0.32,
+      roughness: 0.18,
+      metalness: 0.3,
     })
-    const nakedCarpFinMat = makeFishMat('#a5f3fc', {
-      emissive: '#67e8f9',
-      emissiveIntensity: 0.22,
+    const nakedCarpFinMat = makeFishMat('#ccf9ff', {
+      emissive: '#7dd3fc',
+      emissiveIntensity: 0.34,
       doubleSide: true,
       transparent: true,
-      opacity: 0.84,
+      opacity: 0.88,
     })
 
-    const troutJadeMat = makeFishMat('#2dd4bf', {
-      emissive: '#14b8a6',
-      emissiveIntensity: 0.26,
-      roughness: 0.16,
-      metalness: 0.38,
+    const troutJadeMat = makeFishMat('#34f5d6', {
+      emissive: '#2dd4bf',
+      emissiveIntensity: 0.4,
+      roughness: 0.14,
+      metalness: 0.4,
     })
-    const troutBellyMat = makeFishMat('#ecfeff', {
-      emissive: '#a5f3fc',
-      emissiveIntensity: 0.22,
-      roughness: 0.18,
-      metalness: 0.32,
+    const troutBellyMat = makeFishMat('#f2feff', {
+      emissive: '#bae6fd',
+      emissiveIntensity: 0.36,
+      roughness: 0.15,
+      metalness: 0.34,
     })
     const troutPinkLineMat = makeFishMat('#f472b6', {
       emissive: '#fb7185',
-      emissiveIntensity: 0.44,
-      roughness: 0.18,
+      emissiveIntensity: 0.62,
+      roughness: 0.15,
       metalness: 0.28,
     })
-    const troutFinMat = makeFishMat('#fda4af', {
+    const troutFinMat = makeFishMat('#fbcfe8', {
       emissive: '#f472b6',
-      emissiveIntensity: 0.26,
+      emissiveIntensity: 0.36,
       doubleSide: true,
       transparent: true,
-      opacity: 0.85,
+      opacity: 0.88,
     })
 
     const buildRainbowTrout = (scale: number) => {
@@ -1633,9 +1712,49 @@ export function createLagoonLifeSystem(
       return { root, tail, leftPec, rightPec }
     }
 
+    // 瀑布脚下前景玻璃彩池分布：x: -7.5..+7.5, z: +3.2..+10.2
+    const jzgBayConfig = (idx: number) => {
+      const zone = idx % 3
+      const u1 = hashUnit(`jzg-u1:${idx}`, 13)
+      const u2 = hashUnit(`jzg-u2:${idx}`, 29)
+      const schoolIdx = Math.floor(idx / 3)
+      const startAngle = (schoolIdx * 1.42 + (idx % 3) * 0.26) % TAU
+      if (zone === 0) {
+        // 瀑布脚下近景彩池 (z: 3.5 .. 6.5)
+        return {
+          homeX: (u1 - 0.5) * 3.0,
+          homeZ: 5.0 + (u2 - 0.5) * 0.5,
+          orbitRx: 2.0 + u2 * 2.1,
+          orbitRz: 1.05 + u1 * 0.45,
+          startAngle,
+          angularDir: (schoolIdx % 2 === 0 ? 1 : -1) as 1 | -1,
+        }
+      }
+      if (zone === 1) {
+        // 孔雀蓝玻璃彩池中央主湾 (z: 4.1 .. 9.5)
+        return {
+          homeX: (u1 - 0.5) * 2.0,
+          homeZ: 6.75 + (u2 - 0.5) * 0.4,
+          orbitRx: 2.9 + u2 * 2.6,
+          orbitRz: 1.55 + u1 * 0.95,
+          startAngle,
+          angularDir: (schoolIdx % 2 === 0 ? -1 : 1) as 1 | -1,
+        }
+      }
+      // 彩池外缘广角巡游 (x: -7.1..+7.1, z: 3.7..9.9)
+      return {
+        homeX: 0,
+        homeZ: 6.8,
+        orbitRx: 4.9 + u1 * 1.8,
+        orbitRz: 2.15 + u2 * 0.72,
+        startAngle,
+        angularDir: (schoolIdx % 2 === 0 ? 1 : -1) as 1 | -1,
+      }
+    }
+
     // 16 条清透彩池成群游弋的银青高原裸鲤
     for (let i = 0; i < 16; i += 1) {
-      const scale = 0.92 + hashUnit(`jzg-carp:${i}`, 19) * 0.42
+      const scale = 1.02 + hashUnit(`jzg-carp:${i}`, 19) * 0.44
       const root = new THREE.Group()
       root.scale.setScalar(scale)
       root.add(new THREE.Mesh(torpedoBodyGeo, nakedCarpSilverMat))
@@ -1659,59 +1778,66 @@ export function createLagoonLifeSystem(
       rightPec.scale.x = -1
       root.add(leftPec, rightPec)
 
+      const cfg = jzgBayConfig(i)
       pushSchoolFish(i, root, tail, {
+        ...cfg,
         leftPec,
         rightPec,
-        speedScale: 0.94,
-        depthMin: -0.15,
-        depthSpread: 0.16,
-        tailFreq: 7.4,
-        tailAmp: 0.44,
-        wobbleAmp: 0.34,
+        speedScale: 1.08,
+        depthMin: -0.11,
+        depthSpread: 0.11,
+        tailFreq: 7.6,
+        tailAmp: 0.45,
+        wobbleAmp: 0.24,
+        useTerrainClamp: false,
       })
     }
 
     // 12 条轻盈清透翡翠虹鳟（侧线泛粉彩虹光泽）
     for (let i = 0; i < 12; i += 1) {
-      const scale = 0.98 + hashUnit(`jzg-trout:${i}`, 31) * 0.44
+      const scale = 1.08 + hashUnit(`jzg-trout:${i}`, 31) * 0.46
       const trout = buildRainbowTrout(scale)
+      const cfg = jzgBayConfig(16 + i)
       pushSchoolFish(16 + i, trout.root, trout.tail, {
+        ...cfg,
         leftPec: trout.leftPec,
         rightPec: trout.rightPec,
-        radiusBoost: 0.65,
-        speedScale: 1.08,
-        depthMin: -0.14,
-        depthSpread: 0.15,
-        tailFreq: 8.6,
-        tailAmp: 0.46,
-        wobbleAmp: 0.38,
+        speedScale: 1.18,
+        depthMin: -0.10,
+        depthSpread: 0.11,
+        tailFreq: 8.8,
+        tailAmp: 0.48,
+        wobbleAmp: 0.26,
+        useTerrainClamp: false,
       })
     }
 
-    // 2 条格外耀眼的彩池翡翠虹鳟王，在五花海清浅处轻盈悠游
+    // 2 条格外耀眼的彩池翡翠虹鳟王，就在瀑布脚下前景孔雀蓝玻璃彩池清浅处轻盈悠游
     for (let k = 0; k < 2; k += 1) {
-      const monarch = buildRainbowTrout(1.66)
+      const monarch = buildRainbowTrout(1.82)
       const mRoot = new THREE.Group()
       mRoot.add(monarch.root)
-      const rx = primaryR + 2.3 + k * 1.4
-      const rz = primaryR + 2.0 + k * 1.2
-      const startAng = 0.95 + k * Math.PI
-      const ix = primaryCx + Math.cos(startAng) * rx
-      const iz = primaryCz + Math.sin(startAng) * rz
-      mRoot.position.set(ix, -0.16, iz)
+      const hx = 0
+      const hz = 6.35 + k * 0.25
+      const rx = 3.9 + k * 1.25
+      const rz = 1.95 + k * 0.5
+      const startAng = 0.65 + k * Math.PI
+      const ix = hx + Math.cos(startAng) * rx
+      const iz = hz + Math.sin(startAng) * rz
+      mRoot.position.set(ix, -0.12, iz)
       fishGroup.add(mRoot)
 
       heroCreatures.push({
         kind: 'trout-monarch',
         root: mRoot,
         bodyPivot: monarch.root,
-        homeX: primaryCx,
-        homeZ: primaryCz,
+        homeX: hx,
+        homeZ: hz,
         orbitRx: rx,
         orbitRz: rz,
         angle: startAng,
-        angularVel: (k === 0 ? 1 : -1) * 0.21,
-        baseDepth: -0.16,
+        angularVel: (k === 0 ? 1 : -1) * 0.26,
+        baseDepth: -0.12,
         phase: k * 2.5,
         prevX: ix,
         prevZ: iz,
@@ -1731,7 +1857,8 @@ export function createLagoonLifeSystem(
       })
     }
   } else if (activeFishery === 'wuhan') {
-    // 🌉 湖北·武汉长江：银白扁身武昌鱼 + 硕大墨青长江大青鱼 + 2 头跃水微笑江豚
+    // 🌉 湖北·武汉长江：南北两岸间宽阔长江主航道 (x: -11..+11, z: -2.6..+4.4)
+    // 银白扁身武昌鱼 + 墨青长江大青鱼 + 2 头前景江心高频交替跃水的「微笑江豚」
     const discBodyGeo = trackGeo(createDiscFishBodyGeometry())
     const blackCarpGeo = trackGeo(createBlackCarpBodyGeometry())
     const broadTailGeo = trackGeo(createBroadTailGeometry())
@@ -1740,45 +1867,45 @@ export function createLagoonLifeSystem(
     bellyPatchGeo.scale(1.15, 0.56, 2.15)
     const dorsalRidgeGeo = trackGeo(new THREE.BoxGeometry(0.044, 0.036, 0.28))
 
-    const wuchangSilverMat = makeFishMat('#eef4f8', {
+    const wuchangSilverMat = makeFishMat('#f2f8fc', {
       emissive: '#cbd5e1',
-      emissiveIntensity: 0.24,
+      emissiveIntensity: 0.28,
       roughness: 0.14,
-      metalness: 0.52,
+      metalness: 0.54,
     })
     const wuchangBackMat = makeFishMat('#64748b', {
       emissive: '#475569',
-      emissiveIntensity: 0.16,
+      emissiveIntensity: 0.18,
       roughness: 0.22,
       metalness: 0.35,
     })
-    const wuchangFinMat = makeFishMat('#cbd5e1', {
+    const wuchangFinMat = makeFishMat('#d5e2ee', {
       emissive: '#94a3b8',
-      emissiveIntensity: 0.18,
+      emissiveIntensity: 0.22,
       doubleSide: true,
     })
 
     const blackCarpMat = makeFishMat('#1d3e48', {
       emissive: '#134e4a',
-      emissiveIntensity: 0.2,
-      roughness: 0.24,
-      metalness: 0.26,
+      emissiveIntensity: 0.24,
+      roughness: 0.22,
+      metalness: 0.28,
     })
-    const blackCarpBellyMat = makeFishMat('#9fb6bc', {
+    const blackCarpBellyMat = makeFishMat('#a6bec4', {
       emissive: '#64748b',
-      emissiveIntensity: 0.16,
+      emissiveIntensity: 0.18,
       roughness: 0.24,
       metalness: 0.22,
     })
     const blackCarpFinMat = makeFishMat('#2d5662', {
       emissive: '#1e3a46',
-      emissiveIntensity: 0.18,
+      emissiveIntensity: 0.2,
       doubleSide: true,
     })
 
-    // 14 条银白扁身武昌鱼
+    // 14 条银白扁身武昌鱼沿长江主航道顺流巡游 (x: -10.4..+10.4, z: -2.2..+4.0)
     for (let i = 0; i < 14; i += 1) {
-      const scale = 0.98 + hashUnit(`wh-bream:${i}`, 17) * 0.44
+      const scale = 1.04 + hashUnit(`wh-bream:${i}`, 17) * 0.44
       const root = new THREE.Group()
       root.scale.setScalar(scale)
       root.add(new THREE.Mesh(discBodyGeo, wuchangSilverMat))
@@ -1795,16 +1922,27 @@ export function createLagoonLifeSystem(
       dorsal.position.set(0, 0.14, 0.01)
       root.add(dorsal)
 
+      const schoolIdx = Math.floor(i / 3)
+      const u1 = hashUnit(`wh-bx:${i}`, 11)
+      const u2 = hashUnit(`wh-bz:${i}`, 23)
       pushSchoolFish(i, root, tail, {
-        depthMin: -0.18,
-        depthSpread: 0.2,
-        speedScale: 0.96,
+        homeX: (u1 - 0.5) * 1.4,
+        homeZ: 0.9 + (u2 - 0.5) * 1.1,
+        orbitRx: 5.2 + u1 * 4.2,
+        orbitRz: 0.95 + u2 * 1.35,
+        startAngle: (schoolIdx * 1.25 + (i % 3) * 0.22) % TAU,
+        angularDir: schoolIdx % 2 === 0 ? 1 : -1,
+        depthMin: -0.14,
+        depthSpread: 0.16,
+        speedScale: 1.06,
+        wobbleAmp: 0.22,
+        useTerrainClamp: false,
       })
     }
 
-    // 8 条硕大墨青长江大青鱼
+    // 8 条硕大墨青长江大青鱼沿主航道沉稳巡游 (x: -10.2..+10.2, z: -2.1..+3.9)
     for (let i = 0; i < 8; i += 1) {
-      const scale = 1.28 + hashUnit(`wh-qyu:${i}`, 29) * 0.48
+      const scale = 1.32 + hashUnit(`wh-qyu:${i}`, 29) * 0.46
       const root = new THREE.Group()
       root.scale.setScalar(scale)
       root.add(new THREE.Mesh(blackCarpGeo, blackCarpMat))
@@ -1829,120 +1967,162 @@ export function createLagoonLifeSystem(
       dorsal.scale.set(1.1, 1.05, 1.35)
       root.add(dorsal)
 
+      const u1 = hashUnit(`wh-qx:${i}`, 37)
+      const u2 = hashUnit(`wh-qz:${i}`, 43)
       pushSchoolFish(14 + i, root, tail, {
+        homeX: (u1 - 0.5) * 1.2,
+        homeZ: 0.85 + (u2 - 0.5) * 0.9,
+        orbitRx: 5.5 + u1 * 3.8,
+        orbitRz: 1.05 + u2 * 1.25,
+        startAngle: (i * 0.82) % TAU,
+        angularDir: i % 2 === 0 ? 1 : -1,
         leftPec,
         rightPec,
-        radiusBoost: 1.15,
-        speedScale: 0.72,
-        depthMin: -0.26,
-        depthSpread: 0.22,
-        tailFreq: 5.4,
+        speedScale: 0.82,
+        depthMin: -0.22,
+        depthSpread: 0.18,
+        tailFreq: 5.6,
+        wobbleAmp: 0.2,
+        useTerrainClamp: false,
       })
     }
 
-    // 2 头长江标志性「微笑江豚」（灰白圆润无背鳍流线豚身，周期性优雅拱背跃出江面并激起白色水波涟漪）
+    // 2 头长江标志性「微笑江豚」（放大至 ~1.25x，强化流线背脊/宽阔新月尾鳍/治愈微笑弧度）
+    // 就在前景江心主航道 (x: -7..+7, z: -0.6..+3.4) 高频交替优雅拱背跃出江面！
     const porpoiseBodyGeo = trackGeo(createPorpoiseBodyGeometry())
     const porpoiseFlukesGeo = trackGeo(createPorpoiseFlukesGeometry())
+    const porpoiseDorsalRidgeGeo = trackGeo(createPorpoiseDorsalRidgeGeometry())
     const porpoiseBellyGeo = trackGeo(new THREE.SphereGeometry(0.28, 12, 8))
     porpoiseBellyGeo.scale(0.76, 0.56, 2.75)
-    const porpoiseFlipperGeo = trackGeo(new THREE.SphereGeometry(0.15, 10, 8))
-    porpoiseFlipperGeo.scale(1.65, 0.18, 0.82)
-    const porpoiseEyeGeo = trackGeo(new THREE.SphereGeometry(0.026, 8, 6))
-    const porpoiseSmileGeo = trackGeo(new THREE.TorusGeometry(0.095, 0.012, 6, 12, Math.PI * 0.78))
+    const porpoiseFlipperGeo = trackGeo(new THREE.SphereGeometry(0.165, 10, 8))
+    porpoiseFlipperGeo.scale(1.78, 0.18, 0.86)
+    const porpoiseEyeGeo = trackGeo(new THREE.SphereGeometry(0.03, 8, 6))
+    const porpoiseEyeGlintGeo = trackGeo(new THREE.SphereGeometry(0.011, 6, 6))
+    const porpoiseSmileGeo = trackGeo(new THREE.TorusGeometry(0.112, 0.016, 8, 16, Math.PI * 0.86))
+    const porpoiseChinGeo = trackGeo(new THREE.SphereGeometry(0.135, 10, 8))
+    porpoiseChinGeo.scale(1.12, 0.52, 0.85)
 
-    const porpoiseGreyMat = makeFishMat('#c4d3df', {
-      emissive: '#94a3b8',
-      emissiveIntensity: 0.2,
-      roughness: 0.18,
-      metalness: 0.12,
+    const porpoiseGreyMat = makeFishMat('#c9dae8', {
+      emissive: '#93b4cf',
+      emissiveIntensity: 0.26,
+      roughness: 0.14,
+      metalness: 0.18,
     })
-    const porpoiseBellyMat = makeFishMat('#eef6fb', {
-      emissive: '#e2e8f0',
-      emissiveIntensity: 0.24,
-      roughness: 0.22,
+    const porpoiseRidgeMat = makeFishMat('#9fb8cc', {
+      emissive: '#7a9ab5',
+      emissiveIntensity: 0.22,
+      roughness: 0.16,
+      metalness: 0.2,
+    })
+    const porpoiseBellyMat = makeFishMat('#f5fbff', {
+      emissive: '#e2f0fa',
+      emissiveIntensity: 0.28,
+      roughness: 0.18,
       metalness: 0.08,
     })
-    const porpoiseDarkMat = makeFishMat('#1e293b', {
+    const porpoiseDarkMat = makeFishMat('#132032', {
       emissiveIntensity: 0.04,
-      roughness: 0.15,
+      roughness: 0.12,
+    })
+    const porpoiseGlintMat = makeFishMat('#ffffff', {
+      emissive: '#ffffff',
+      emissiveIntensity: 0.65,
+      roughness: 0.1,
     })
 
     for (let p = 0; p < 2; p += 1) {
       const pRoot = new THREE.Group()
-      pRoot.scale.setScalar(1.08 - p * 0.1)
+      pRoot.scale.setScalar(p === 0 ? 1.28 : 1.22)
       const pPivot = new THREE.Group()
       pRoot.add(pPivot)
 
       pPivot.add(new THREE.Mesh(porpoiseBodyGeo, porpoiseGreyMat))
 
+      // 流畅背脊与饱满腹部光影对比
+      const dorsalRidge = new THREE.Mesh(porpoiseDorsalRidgeGeo, porpoiseRidgeMat)
+      dorsalRidge.position.set(0, 0.26, -0.08)
+      pPivot.add(dorsalRidge)
+
       const pBelly = new THREE.Mesh(porpoiseBellyGeo, porpoiseBellyMat)
       pBelly.position.set(0, -0.14, 0.14)
       pPivot.add(pBelly)
 
-      // 治愈系「微笑」唇线与圆溜溜黑眼睛
+      // 柔白下颌衬托治愈系上扬「微笑」唇线 + 灵动高光黑眼
+      const chin = new THREE.Mesh(porpoiseChinGeo, porpoiseBellyMat)
+      chin.position.set(0, -0.075, 0.99)
+      pPivot.add(chin)
+
       const smile = new THREE.Mesh(porpoiseSmileGeo, porpoiseDarkMat)
-      smile.position.set(0, -0.02, 1.05)
-      smile.rotation.set(Math.PI * 0.55, 0, Math.PI * 0.11)
+      smile.position.set(0, -0.015, 1.04)
+      smile.rotation.set(Math.PI * 0.46, 0, Math.PI * 0.07)
       pPivot.add(smile)
 
       const eyeL = new THREE.Mesh(porpoiseEyeGeo, porpoiseDarkMat)
-      eyeL.position.set(0.18, 0.05, 0.88)
+      eyeL.position.set(0.185, 0.055, 0.87)
       const eyeR = new THREE.Mesh(porpoiseEyeGeo, porpoiseDarkMat)
-      eyeR.position.set(-0.18, 0.05, 0.88)
-      pPivot.add(eyeL, eyeR)
+      eyeR.position.set(-0.185, 0.055, 0.87)
+      const glintL = new THREE.Mesh(porpoiseEyeGlintGeo, porpoiseGlintMat)
+      glintL.position.set(0.203, 0.068, 0.888)
+      const glintR = new THREE.Mesh(porpoiseEyeGlintGeo, porpoiseGlintMat)
+      glintR.position.set(-0.203, 0.068, 0.888)
+      pPivot.add(eyeL, eyeR, glintL, glintR)
 
-      // 优雅弧形胸鳍
-      const flipL = new THREE.Mesh(porpoiseFlipperGeo, porpoiseGreyMat)
+      // 舒展弧形胸鳍
+      const flipL = new THREE.Mesh(porpoiseFlipperGeo, porpoiseRidgeMat)
       flipL.position.set(0.30, -0.09, 0.36)
-      flipL.rotation.set(0.08, -0.35, -0.32)
-      const flipR = new THREE.Mesh(porpoiseFlipperGeo, porpoiseGreyMat)
+      flipL.rotation.set(0.08, -0.38, -0.34)
+      const flipR = new THREE.Mesh(porpoiseFlipperGeo, porpoiseRidgeMat)
       flipR.position.set(-0.30, -0.09, 0.36)
-      flipR.rotation.set(0.08, 0.35, 0.32)
+      flipR.rotation.set(0.08, 0.38, 0.34)
       pPivot.add(flipL, flipR)
 
-      // 水平新月尾叶（上下拍打）
+      // 宽阔水平新月尾叶（上下拍打）
       const flukePivot = new THREE.Group()
       flukePivot.position.set(0, 0, -1.10)
-      flukePivot.add(new THREE.Mesh(porpoiseFlukesGeo, porpoiseGreyMat))
+      flukePivot.add(new THREE.Mesh(porpoiseFlukesGeo, porpoiseRidgeMat))
       pPivot.add(flukePivot)
 
-      const rx = primaryShoalR + 1.0 + p * 1.9
-      const rz = primaryShoalR + 0.6 + p * 1.5
-      const startAng = 1.08 + p * 2.65
-      const ix = primaryCx + Math.cos(startAng) * rx
-      const iz = primaryCz + Math.sin(startAng) * rz
-      pRoot.position.set(ix, -0.30, iz)
+      // 黄金前景江心航道 (x: -7..+7, z: -0.6..+3.4)，紧邻长江大桥与黄鹤楼正前方
+      const hx = 0
+      const hz = p === 0 ? 1.35 : 1.55
+      const rx = p === 0 ? 5.4 : 4.7
+      const rz = p === 0 ? 1.4 : 1.25
+      const startAng = p === 0 ? 1.25 : 4.35
+      const ix = hx + Math.cos(startAng) * rx
+      const iz = hz + Math.sin(startAng) * rz
+      pRoot.position.set(ix, -0.26, iz)
       fishGroup.add(pRoot)
 
       heroCreatures.push({
         kind: 'porpoise',
         root: pRoot,
         bodyPivot: pPivot,
-        homeX: primaryCx,
-        homeZ: primaryCz,
+        homeX: hx,
+        homeZ: hz,
         orbitRx: rx,
         orbitRz: rz,
         angle: startAng,
-        angularVel: (p === 0 ? 1 : -1) * 0.19,
-        baseDepth: -0.30,
+        angularVel: (p === 0 ? 1 : -1) * 0.34,
+        baseDepth: -0.26,
         phase: p * 2.8,
         prevX: ix,
         prevZ: iz,
         tail: flukePivot,
-        breachCooldown: 1.1 + p * 2.5,
+        breachCooldown: p === 0 ? 0.55 : 2.15,
         breachProgress: -1,
         breachStartX: ix,
         breachStartZ: iz,
-        breachDirX: 0,
-        breachDirZ: 1,
-        breachSpan: 3.8,
-        breachHeight: 0.94,
-        breachSpeed: 0.88,
+        breachDirX: 1,
+        breachDirZ: 0,
+        breachSpan: 3.2,
+        breachHeight: 1.18,
+        breachSpeed: 0.84,
         breachGoldSplash: false,
       })
     }
   } else if (activeFishery === 'duanqiao') {
-    // ❄️ 杭州·断桥残雪：红白/金白飘逸西湖锦鲤 + 花斑宋嫂鳜鱼 + 一对水面画 8 字的彩色 3D 鸳鸯
+    // ❄️ 杭州·断桥残雪：前景开阔西湖镜面湾 (x: -7..+7, z: +2.6..+9.2) + 断桥拱洞正下方水道 (x: -2.2..+2.2, z: -2.2..+3.5)
+    // 红白/金白飘逸西湖锦鲤 + 花斑宋嫂鳜鱼 + 一对紧邻断桥前方湖面画 8 字的 1.28x 彩色 3D 鸳鸯
     const koiBodyGeo = trackGeo(createKoiBodyGeometry())
     const koiTailGeo = trackGeo(createFlowingKoiTailGeometry())
     const mandarinBodyGeo = trackGeo(createMandarinFishBodyGeometry())
@@ -1952,47 +2132,91 @@ export function createLagoonLifeSystem(
     koiPatchGeo.scale(0.86, 0.44, 1.38)
     const spotBandGeo = trackGeo(new THREE.BoxGeometry(0.115, 0.15, 0.036))
 
-    const koiWhiteMat = makeFishMat('#fffdf8', { emissive: '#fff7ed', emissiveIntensity: 0.24, roughness: 0.2 })
-    const koiRedMat = makeFishMat('#e63946', { emissive: '#ef4444', emissiveIntensity: 0.26, roughness: 0.22 })
-    const koiGoldMat = makeFishMat('#f59e0b', { emissive: '#fbbf24', emissiveIntensity: 0.28, roughness: 0.2 })
-    const koiVeilMat = makeFishMat('#fff7ed', {
+    const koiWhiteMat = makeFishMat('#fffefb', { emissive: '#fff7ed', emissiveIntensity: 0.32, roughness: 0.18 })
+    const koiRedMat = makeFishMat('#ef3340', { emissive: '#f43f5e', emissiveIntensity: 0.34, roughness: 0.2 })
+    const koiGoldMat = makeFishMat('#fbbf24', { emissive: '#f59e0b', emissiveIntensity: 0.36, roughness: 0.18 })
+    const koiVeilMat = makeFishMat('#fffaf0', {
       emissive: '#fef3c7',
-      emissiveIntensity: 0.22,
-      roughness: 0.28,
+      emissiveIntensity: 0.28,
+      roughness: 0.26,
       doubleSide: true,
       transparent: true,
-      opacity: 0.88,
+      opacity: 0.9,
     })
     const koiGoldVeilMat = makeFishMat('#fde68a', {
       emissive: '#fbbf24',
-      emissiveIntensity: 0.24,
-      roughness: 0.28,
+      emissiveIntensity: 0.3,
+      roughness: 0.26,
       doubleSide: true,
       transparent: true,
-      opacity: 0.88,
+      opacity: 0.9,
     })
 
-    const mandarinBodyMat = makeFishMat('#caa654', {
-      emissive: '#927029',
-      emissiveIntensity: 0.18,
-      roughness: 0.26,
-      metalness: 0.18,
+    const mandarinBodyMat = makeFishMat('#d4b05d', {
+      emissive: '#a67f2e',
+      emissiveIntensity: 0.24,
+      roughness: 0.24,
+      metalness: 0.2,
     })
     const mandarinSpotMat = makeFishMat('#46522e', {
       emissive: '#2c361d',
-      emissiveIntensity: 0.12,
-      roughness: 0.34,
+      emissiveIntensity: 0.14,
+      roughness: 0.32,
     })
-    const mandarinFinMat = makeFishMat('#d9bc72', {
-      emissive: '#a6863c',
-      emissiveIntensity: 0.18,
+    const mandarinFinMat = makeFishMat('#e2c77d', {
+      emissive: '#b59344',
+      emissiveIntensity: 0.22,
       doubleSide: true,
     })
+
+    // 断桥水域编排：zone 0 穿过断桥拱洞正下方水道 (x:-2.2..+2.2, z:-2.2..+3.5)；
+    // zone 1 & 2 绕行三潭印月石塔与前景西湖镜面湾 (x:-7..+7, z:+2.6..+9.2)
+    const duanqiaoZoneConfig = (idx: number) => {
+      const zone = idx % 3
+      const u1 = hashUnit(`dq-z1:${idx}`, 13)
+      const u2 = hashUnit(`dq-z2:${idx}`, 29)
+      const schoolIdx = Math.floor(idx / 3)
+      const startAngle = (schoolIdx * 1.38 + (idx % 3) * 0.26) % TAU
+      if (zone === 0) {
+        // 断桥拱洞正下方穿桥通道
+        return {
+          homeX: (u1 - 0.5) * 0.45,
+          homeZ: 0.72 + (u2 - 0.5) * 0.25,
+          orbitRx: 1.0 + u1 * 0.62,
+          orbitRz: 2.15 + u2 * 0.42,
+          startAngle,
+          angularDir: (schoolIdx % 2 === 0 ? 1 : -1) as 1 | -1,
+          wobbleAmp: 0.16,
+        }
+      }
+      if (zone === 1) {
+        // 断桥前方与三潭印月石塔周围清透湖湾
+        return {
+          homeX: (u1 - 0.5) * 2.4,
+          homeZ: 5.55 + (u2 - 0.5) * 0.5,
+          orbitRx: 2.6 + u2 * 2.2,
+          orbitRz: 1.55 + u1 * 0.95,
+          startAngle,
+          angularDir: (schoolIdx % 2 === 0 ? -1 : 1) as 1 | -1,
+          wobbleAmp: 0.22,
+        }
+      }
+      // 西湖开阔前景镜面湾大环游
+      return {
+        homeX: 0,
+        homeZ: 5.9,
+        orbitRx: 4.8 + u1 * 1.55,
+        orbitRz: 2.1 + u2 * 0.72,
+        startAngle,
+        angularDir: (schoolIdx % 2 === 0 ? 1 : -1) as 1 | -1,
+        wobbleAmp: 0.22,
+      }
+    }
 
     // 14 条红白 / 金白飘逸西湖锦鲤
     for (let i = 0; i < 14; i += 1) {
       const isGold = i % 3 === 1
-      const scale = 1.02 + hashUnit(`dq-koi:${i}`, 23) * 0.48
+      const scale = 1.08 + hashUnit(`dq-koi:${i}`, 23) * 0.48
       const root = new THREE.Group()
       root.scale.setScalar(scale)
       root.add(new THREE.Mesh(koiBodyGeo, koiWhiteMat))
@@ -2021,20 +2245,23 @@ export function createLagoonLifeSystem(
       dorsal.scale.set(0.85, 0.95, 1.45)
       root.add(dorsal)
 
+      const cfg = duanqiaoZoneConfig(i)
       pushSchoolFish(i, root, tail, {
+        ...cfg,
         leftPec,
         rightPec,
-        speedScale: 0.78,
-        depthMin: -0.16,
-        depthSpread: 0.16,
-        tailFreq: 5.8,
-        tailAmp: 0.52,
+        speedScale: 0.94,
+        depthMin: -0.12,
+        depthSpread: 0.12,
+        tailFreq: 6.2,
+        tailAmp: 0.54,
+        useTerrainClamp: false,
       })
     }
 
     // 10 条花斑宋嫂鳜鱼
     for (let i = 0; i < 10; i += 1) {
-      const scale = 1.06 + hashUnit(`dq-guiyu:${i}`, 31) * 0.44
+      const scale = 1.1 + hashUnit(`dq-guiyu:${i}`, 31) * 0.44
       const root = new THREE.Group()
       root.scale.setScalar(scale)
       root.add(new THREE.Mesh(mandarinBodyGeo, mandarinBodyMat))
@@ -2058,54 +2285,57 @@ export function createLagoonLifeSystem(
       dorsal.scale.set(1.0, 1.15, 1.65)
       root.add(dorsal)
 
+      const cfg = duanqiaoZoneConfig(14 + i)
       pushSchoolFish(14 + i, root, tail, {
-        radiusBoost: 0.75,
-        speedScale: 0.72,
-        depthMin: -0.22,
-        depthSpread: 0.18,
-        tailFreq: 6.2,
+        ...cfg,
+        speedScale: 0.86,
+        depthMin: -0.16,
+        depthSpread: 0.14,
+        tailFreq: 6.6,
+        useTerrainClamp: false,
       })
     }
 
-    // 一对水面并肩画 8 字悠游的彩色 3D 鸳鸯（雄鸟橙金帆羽+翠绿羽冠，雌鸟温润灰褐）
+    // 一对放大至 ~1.28x、紧邻断桥前方西湖水面 (x: -3.5..+3.5, z: +2.8..+6.4) 并肩画 8 字的彩色 3D 鸳鸯
     const duckBodyGeo = trackGeo(createWaterfowlBodyGeometry())
     const duckSailGeo = trackGeo(createDuckSailFeatherGeometry())
-    const duckHeadGeo = trackGeo(new THREE.SphereGeometry(0.145, 12, 10))
-    const duckCrestGeo = trackGeo(new THREE.ConeGeometry(0.075, 0.22, 6))
+    const duckHeadGeo = trackGeo(new THREE.SphereGeometry(0.148, 12, 10))
+    const duckCrestGeo = trackGeo(new THREE.ConeGeometry(0.082, 0.27, 7))
     duckCrestGeo.rotateX(-Math.PI * 0.62)
-    const duckBeakGeo = trackGeo(new THREE.ConeGeometry(0.042, 0.14, 6))
+    const duckBeakGeo = trackGeo(new THREE.ConeGeometry(0.044, 0.15, 6))
     duckBeakGeo.rotateX(Math.PI / 2)
-    const duckWingSideGeo = trackGeo(new THREE.SphereGeometry(0.15, 10, 8))
-    duckWingSideGeo.scale(0.45, 0.72, 1.55)
-    const duckTailGeo = trackGeo(new THREE.ConeGeometry(0.065, 0.22, 6))
+    const duckWingSideGeo = trackGeo(new THREE.SphereGeometry(0.155, 10, 8))
+    duckWingSideGeo.scale(0.46, 0.74, 1.58)
+    const duckShoulderBarGeo = trackGeo(new THREE.BoxGeometry(0.036, 0.15, 0.05))
+    const duckTailGeo = trackGeo(new THREE.ConeGeometry(0.068, 0.24, 6))
     duckTailGeo.rotateX(-Math.PI * 0.36)
-    const duckEyeGeo = trackGeo(new THREE.SphereGeometry(0.02, 6, 6))
-    const duckWakeGeo = trackGeo(new THREE.RingGeometry(0.32, 0.42, 24))
+    const duckEyeGeo = trackGeo(new THREE.SphereGeometry(0.022, 6, 6))
+    const duckWakeGeo = trackGeo(new THREE.RingGeometry(0.34, 0.44, 24))
     duckWakeGeo.rotateX(-Math.PI / 2)
 
-    const drakeChestMat = makeFishMat('#b9482e', { emissive: '#9a3412', emissiveIntensity: 0.16, roughness: 0.45 })
-    const drakeFlankMat = makeFishMat('#f5d08a', { emissive: '#eab308', emissiveIntensity: 0.16, roughness: 0.42 })
-    const drakeSailMat = makeFishMat('#f97316', { emissive: '#fb923c', emissiveIntensity: 0.3, roughness: 0.36 })
-    const drakeCrestMat = makeFishMat('#059669', { emissive: '#10b981', emissiveIntensity: 0.28, roughness: 0.28, metalness: 0.25 })
-    const drakeWhiteStripeMat = makeFishMat('#ffffff', { emissive: '#f8fafc', emissiveIntensity: 0.22, roughness: 0.35 })
-    const drakeBeakMat = makeFishMat('#ef4444', { emissive: '#dc2626', emissiveIntensity: 0.2, roughness: 0.3 })
+    const drakeChestMat = makeFishMat('#b93d2b', { emissive: '#9a3412', emissiveIntensity: 0.2, roughness: 0.4 })
+    const drakeFlankMat = makeFishMat('#f8d58a', { emissive: '#eab308', emissiveIntensity: 0.22, roughness: 0.38 })
+    const drakeSailMat = makeFishMat('#ff8418', { emissive: '#fb923c', emissiveIntensity: 0.42, roughness: 0.3 })
+    const drakeCrestMat = makeFishMat('#059669', { emissive: '#10b981', emissiveIntensity: 0.36, roughness: 0.24, metalness: 0.3 })
+    const drakeWhiteStripeMat = makeFishMat('#ffffff', { emissive: '#f8fafc', emissiveIntensity: 0.3, roughness: 0.3 })
+    const drakeBeakMat = makeFishMat('#ef4444', { emissive: '#f43f5e', emissiveIntensity: 0.28, roughness: 0.26 })
 
-    const henBodyMat = makeFishMat('#8e8175', { emissive: '#57534e', emissiveIntensity: 0.12, roughness: 0.52 })
-    const henBreastMat = makeFishMat('#d8cec2', { emissive: '#a8a29e', emissiveIntensity: 0.12, roughness: 0.5 })
-    const henWingMat = makeFishMat('#6e6258', { emissive: '#44403c', emissiveIntensity: 0.1, roughness: 0.54 })
-    const henBeakMat = makeFishMat('#b58d7c', { emissiveIntensity: 0.08, roughness: 0.4 })
+    const henBodyMat = makeFishMat('#96887c', { emissive: '#645c54', emissiveIntensity: 0.16, roughness: 0.48 })
+    const henBreastMat = makeFishMat('#e2d8cc', { emissive: '#b5ada4', emissiveIntensity: 0.16, roughness: 0.46 })
+    const henWingMat = makeFishMat('#73665b', { emissive: '#4b443e', emissiveIntensity: 0.14, roughness: 0.5 })
+    const henBeakMat = makeFishMat('#be9583', { emissiveIntensity: 0.1, roughness: 0.38 })
     const birdEyeMat = makeFishMat('#0f172a', { emissiveIntensity: 0.04, roughness: 0.15 })
 
-    // 将 8 字轨迹中心置于岛屿前景开阔静水区，永不穿岛且开场即在最佳取景框内
-    const fig8CenterX = primaryCx + 2.4
-    const fig8CenterZ = primaryCz + primaryR + 3.6
-    const fig8Rx = 2.45
-    const fig8Rz = 1.45
+    // 紧邻断桥前方湖面黄金视域 (x: -3.5..+3.5, z: +2.8..+6.4)
+    const fig8CenterX = 0.0
+    const fig8CenterZ = 4.6
+    const fig8Rx = 2.75
+    const fig8Rz = 1.26
 
     for (let d = 0; d < 2; d += 1) {
       const isDrake = d === 0
       const dRoot = new THREE.Group()
-      dRoot.scale.setScalar(isDrake ? 1.16 : 1.06)
+      dRoot.scale.setScalar(isDrake ? 1.32 : 1.24)
       const dPivot = new THREE.Group()
       dRoot.add(dPivot)
 
@@ -2113,71 +2343,78 @@ export function createLagoonLifeSystem(
       dPivot.add(new THREE.Mesh(duckBodyGeo, isDrake ? drakeFlankMat : henBodyMat))
       const breast = new THREE.Mesh(duckHeadGeo, isDrake ? drakeChestMat : henBreastMat)
       breast.position.set(0, -0.01, 0.22)
-      breast.scale.set(1.22, 1.02, 1.05)
+      breast.scale.set(1.24, 1.04, 1.06)
       dPivot.add(breast)
 
       // 侧翼与翘尾
       const wingL = new THREE.Mesh(duckWingSideGeo, isDrake ? drakeChestMat : henWingMat)
-      wingL.position.set(0.17, 0.05, -0.02)
+      wingL.position.set(0.175, 0.05, -0.02)
       const wingR = new THREE.Mesh(duckWingSideGeo, isDrake ? drakeChestMat : henWingMat)
-      wingR.position.set(-0.17, 0.05, -0.02)
+      wingR.position.set(-0.175, 0.05, -0.02)
       dPivot.add(wingL, wingR)
 
       const tailFeather = new THREE.Mesh(duckTailGeo, isDrake ? drakeCrestMat : henWingMat)
-      tailFeather.position.set(0, 0.12, -0.40)
+      tailFeather.position.set(0, 0.125, -0.41)
       dPivot.add(tailFeather)
 
-      // 雄鸳鸯标志性竖立橙金双帆羽
+      // 雄鸳鸯标志性高挑发光金橙双帆羽 + 鲜明胸侧白条纹
       if (isDrake) {
         const sailL = new THREE.Mesh(duckSailGeo, drakeSailMat)
-        sailL.position.set(0.11, 0.11, -0.10)
-        sailL.rotation.set(0.08, 0.14, -0.16)
+        sailL.position.set(0.115, 0.115, -0.10)
+        sailL.rotation.set(0.08, 0.15, -0.18)
+        sailL.scale.setScalar(1.12)
         const sailR = new THREE.Mesh(duckSailGeo, drakeSailMat)
-        sailR.position.set(-0.11, 0.11, -0.10)
-        sailR.rotation.set(0.08, -0.14, 0.16)
-        dPivot.add(sailL, sailR)
+        sailR.position.set(-0.115, 0.115, -0.10)
+        sailR.rotation.set(0.08, -0.15, 0.18)
+        sailR.scale.setScalar(1.12)
+
+        const barL = new THREE.Mesh(duckShoulderBarGeo, drakeWhiteStripeMat)
+        barL.position.set(0.20, 0.03, 0.14)
+        const barR = new THREE.Mesh(duckShoulderBarGeo, drakeWhiteStripeMat)
+        barR.position.set(-0.20, 0.03, 0.14)
+        dPivot.add(sailL, sailR, barL, barR)
       }
 
-      // 头部、羽冠、眼纹与嘴喙
+      // 头部、翠绿羽冠、眼纹与红喙
       const neckGroup = new THREE.Group()
-      neckGroup.position.set(0, 0.19, 0.26)
+      neckGroup.position.set(0, 0.195, 0.26)
       const head = new THREE.Mesh(duckHeadGeo, isDrake ? drakeCrestMat : henBodyMat)
       neckGroup.add(head)
 
       if (isDrake) {
         const crest = new THREE.Mesh(duckCrestGeo, drakeCrestMat)
-        crest.position.set(0, 0.06, -0.12)
+        crest.position.set(0, 0.068, -0.13)
         neckGroup.add(crest)
         const stripe = new THREE.Mesh(duckHeadGeo, drakeWhiteStripeMat)
-        stripe.position.set(0, 0.04, 0.01)
-        stripe.scale.set(1.06, 0.34, 0.88)
+        stripe.position.set(0, 0.042, 0.01)
+        stripe.scale.set(1.08, 0.36, 0.92)
         neckGroup.add(stripe)
       } else {
         const eyeRing = new THREE.Mesh(duckHeadGeo, drakeWhiteStripeMat)
-        eyeRing.position.set(0, 0.03, 0.02)
-        eyeRing.scale.set(1.04, 0.24, 0.42)
+        eyeRing.position.set(0, 0.032, 0.02)
+        eyeRing.scale.set(1.05, 0.25, 0.45)
         neckGroup.add(eyeRing)
       }
 
       const beak = new THREE.Mesh(duckBeakGeo, isDrake ? drakeBeakMat : henBeakMat)
-      beak.position.set(0, -0.02, 0.17)
+      beak.position.set(0, -0.02, 0.175)
       neckGroup.add(beak)
 
       const eyeL = new THREE.Mesh(duckEyeGeo, birdEyeMat)
-      eyeL.position.set(0.105, 0.035, 0.08)
+      eyeL.position.set(0.108, 0.035, 0.082)
       const eyeR = new THREE.Mesh(duckEyeGeo, birdEyeMat)
-      eyeR.position.set(-0.105, 0.035, 0.08)
+      eyeR.position.set(-0.108, 0.035, 0.082)
       neckGroup.add(eyeL, eyeR)
       dPivot.add(neckGroup)
 
-      // 柔和静水涟漪环（放入 fishGroup 保持水平贴水）
+      // 3 层柔和西湖静水涟漪环（放入 fishGroup 保持水平贴水）
       const wakeRings: THREE.Mesh[] = []
-      for (let r = 0; r < 2; r += 1) {
+      for (let r = 0; r < 3; r += 1) {
         const wMat = trackMat(
           new THREE.MeshBasicMaterial({
             color: '#f0fdfa',
             transparent: true,
-            opacity: 0.32,
+            opacity: 0.34,
             side: THREE.DoubleSide,
             depthWrite: false,
           }),
@@ -2200,16 +2437,16 @@ export function createLagoonLifeSystem(
         homeZ: fig8CenterZ,
         orbitRx: fig8Rx,
         orbitRz: fig8Rz,
-        angle: 0.35,
+        angle: 0.45,
         angularVel: 0.34,
         baseDepth: 0.02,
-        phase: d * 1.1,
+        phase: d * 1.15,
         prevX: fig8CenterX,
         prevZ: fig8CenterZ,
         neckGroup,
         wakeRings,
         pairOffsetSide: isDrake ? 1 : -1,
-        pairOffsetAlong: isDrake ? 0.14 : -0.14,
+        pairOffsetAlong: isDrake ? 0.16 : -0.16,
         breachCooldown: 0,
         breachProgress: -1,
         breachStartX: 0,
@@ -2223,7 +2460,9 @@ export function createLagoonLifeSystem(
       })
     }
   } else if (activeFishery === 'huanghe') {
-    // 🐉 陕晋·黄河钓场：长须黄河大鲶鱼 + 多条金鳞红尾黄河大鲤鱼 + 2 条「鲤鱼跃龙门」高抛物线金色飞跃大鲤鱼
+    // 🐉 陕晋·黄河钓场：东西赤红黄土峡谷奔腾黄河河道 (x: -3.6..+3.6, z: -4.2..+9.2)
+    // 龙门石牌坊正横跨 x = 0, z = +1.8 (水门净宽 5.2m、净高 3.8m)
+    // 2 条 1.32x 金鳞红尾英雄大鲤鱼从 z=+4.6 起跳，经 (x=±0.7, z=+1.8, y=+2.6) 凌空跃过龙门，落回 z=-1.2 激起耀眼金花！
     const catfishBodyGeo = trackGeo(createCatfishBodyGeometry())
     const barbelLGeo = trackGeo(createCatfishBarbelGeometry(1))
     const barbelRGeo = trackGeo(createCatfishBarbelGeometry(-1))
@@ -2233,52 +2472,60 @@ export function createLagoonLifeSystem(
     const pecFinGeo = trackGeo(createPectoralFinGeometry())
     const bellyGeo = trackGeo(new THREE.SphereGeometry(0.064, 8, 6))
     bellyGeo.scale(1.18, 0.45, 1.95)
-    const carpScalePatchGeo = trackGeo(new THREE.SphereGeometry(0.072, 8, 6))
-    carpScalePatchGeo.scale(0.86, 0.48, 1.55)
+    const carpScalePatchGeo = trackGeo(new THREE.SphereGeometry(0.075, 10, 8))
+    carpScalePatchGeo.scale(0.88, 0.5, 1.6)
+    const carpScaleRowGeo = trackGeo(new THREE.SphereGeometry(0.036, 7, 6))
+    carpScaleRowGeo.scale(1.35, 0.42, 0.95)
 
-    const catBackMat = makeFishMat('#4b3f30', {
+    const catBackMat = makeFishMat('#574836', {
       emissive: '#3b2d1d',
-      emissiveIntensity: 0.16,
+      emissiveIntensity: 0.2,
       roughness: 0.24,
-      metalness: 0.16,
+      metalness: 0.18,
     })
-    const catBellyMat = makeFishMat('#c8b08a', {
-      emissive: '#8f7249',
-      emissiveIntensity: 0.14,
-      roughness: 0.3,
+    const catBellyMat = makeFishMat('#d4ba92', {
+      emissive: '#9c7d52',
+      emissiveIntensity: 0.18,
+      roughness: 0.28,
     })
-    const catBarbelMat = makeFishMat('#785e3e', {
+    const catBarbelMat = makeFishMat('#826644', {
       emissive: '#574229',
-      emissiveIntensity: 0.14,
-      roughness: 0.35,
+      emissiveIntensity: 0.16,
+      roughness: 0.34,
     })
-    const catFinMat = makeFishMat('#63533d', {
+    const catFinMat = makeFishMat('#6d5c44', {
       emissive: '#443726',
-      emissiveIntensity: 0.14,
+      emissiveIntensity: 0.16,
       doubleSide: true,
     })
 
-    const carpGoldMat = makeFishMat('#f5b82e', {
+    const carpGoldMat = makeFishMat('#f7be38', {
       emissive: '#d97706',
-      emissiveIntensity: 0.3,
-      roughness: 0.18,
-      metalness: 0.46,
-    })
-    const carpCrownGoldMat = makeFishMat('#ffd859', {
-      emissive: '#f59e0b',
-      emissiveIntensity: 0.42,
+      emissiveIntensity: 0.36,
       roughness: 0.16,
-      metalness: 0.56,
+      metalness: 0.52,
+    })
+    const carpCrownGoldMat = makeFishMat('#ffe169', {
+      emissive: '#f59e0b',
+      emissiveIntensity: 0.56,
+      roughness: 0.12,
+      metalness: 0.68,
+    })
+    const carpScaleGlintMat = makeFishMat('#fff3b0', {
+      emissive: '#fbbf24',
+      emissiveIntensity: 0.62,
+      roughness: 0.1,
+      metalness: 0.78,
     })
     const carpRedTailMat = makeFishMat('#e11d48', {
-      emissive: '#f43f5e',
-      emissiveIntensity: 0.36,
-      roughness: 0.22,
+      emissive: '#fb295a',
+      emissiveIntensity: 0.48,
+      roughness: 0.18,
       doubleSide: true,
     })
     const carpAmberFinMat = makeFishMat('#fb923c', {
       emissive: '#f97316',
-      emissiveIntensity: 0.28,
+      emissiveIntensity: 0.34,
       doubleSide: true,
     })
 
@@ -2287,42 +2534,83 @@ export function createLagoonLifeSystem(
       root.scale.setScalar(scale)
       root.add(new THREE.Mesh(koiBodyGeo, heroic ? carpCrownGoldMat : carpGoldMat))
 
-      const goldBack = new THREE.Mesh(carpScalePatchGeo, heroic ? carpCrownGoldMat : carpAmberFinMat)
-      goldBack.position.set(0, 0.052, 0.04)
+      const goldBack = new THREE.Mesh(carpScalePatchGeo, heroic ? carpScaleGlintMat : carpAmberFinMat)
+      goldBack.position.set(0, 0.054, 0.04)
       root.add(goldBack)
 
-      // 标志性朱红飘逸大尾鳍与背鳍
+      // 英雄跃龙门金鲤增加闪耀金鳞脊纹，凌空日光下鳞光熠熠
+      if (heroic) {
+        for (let s = 0; s < 4; s += 1) {
+          const glint = new THREE.Mesh(carpScaleRowGeo, carpScaleGlintMat)
+          glint.position.set(0, 0.068 - s * 0.004, 0.14 - s * 0.085)
+          root.add(glint)
+        }
+      }
+
+      // 标志性绯红飘逸大尾鳍与背鳍（英雄鱼尾羽更宽大舒展）
       const tail = new THREE.Mesh(koiTailGeo, carpRedTailMat)
       tail.position.set(0, 0, -0.24)
+      if (heroic) tail.scale.set(1.18, 1.24, 1.26)
       root.add(tail)
 
       const dorsal = new THREE.Mesh(dorsalGeo, carpRedTailMat)
-      dorsal.position.set(0, 0.082, 0.0)
-      dorsal.scale.set(0.95, 1.1, 1.55)
+      dorsal.position.set(0, 0.084, 0.0)
+      dorsal.scale.set(heroic ? 1.1 : 0.95, heroic ? 1.28 : 1.1, heroic ? 1.75 : 1.55)
       root.add(dorsal)
 
-      const leftPec = new THREE.Mesh(pecFinGeo, carpAmberFinMat)
+      const leftPec = new THREE.Mesh(pecFinGeo, heroic ? carpRedTailMat : carpAmberFinMat)
       leftPec.position.set(0.054, -0.022, 0.09)
-      const rightPec = new THREE.Mesh(pecFinGeo, carpAmberFinMat)
+      if (heroic) leftPec.scale.setScalar(1.22)
+      const rightPec = new THREE.Mesh(pecFinGeo, heroic ? carpRedTailMat : carpAmberFinMat)
       rightPec.position.set(-0.054, -0.022, 0.09)
-      rightPec.scale.x = -1
+      rightPec.scale.set(heroic ? -1.22 : -1, heroic ? 1.22 : 1, heroic ? 1.22 : 1)
       root.add(leftPec, rightPec)
 
       // 精致金鲤口须
-      const bL = new THREE.Mesh(barbelLGeo, carpAmberFinMat)
+      const bL = new THREE.Mesh(barbelLGeo, heroic ? carpScaleGlintMat : carpAmberFinMat)
       bL.position.set(0.036, -0.01, 0.24)
-      bL.scale.setScalar(0.45)
-      const bR = new THREE.Mesh(barbelRGeo, carpAmberFinMat)
+      bL.scale.setScalar(heroic ? 0.56 : 0.45)
+      const bR = new THREE.Mesh(barbelRGeo, heroic ? carpScaleGlintMat : carpAmberFinMat)
       bR.position.set(-0.036, -0.01, 0.24)
-      bR.scale.setScalar(0.45)
+      bR.scale.setScalar(heroic ? 0.56 : 0.45)
       root.add(bL, bR)
 
       return { root, tail, leftPec, rightPec }
     }
 
-    // 8 条浑厚滑溜、带长须的黄河大鲶鱼
+    // 峡谷急流河道分布 (x: -3.4..+3.4, z: -3.5..+8.8)，穿过龙门石牌坊 (z=+1.8) 时严格保持 |x| <= 2.25 零穿模
+    const huangheChannelConfig = (idx: number) => {
+      const u1 = hashUnit(`hh-c1:${idx}`, 13)
+      const u2 = hashUnit(`hh-c2:${idx}`, 29)
+      const isSouthPool = idx % 5 < 2
+      const startAngle = (idx * 0.74) % TAU
+      if (isSouthPool) {
+        // 龙门前方急流峡谷深潭 (x: -3.1..+3.1, z: +2.8..+8.4)
+        return {
+          homeX: (u1 - 0.5) * 0.7,
+          homeZ: 5.55 + (u2 - 0.5) * 0.5,
+          orbitRx: 1.05 + u1 * 1.45,
+          orbitRz: 1.55 + u2 * 1.0,
+          startAngle,
+          angularDir: (idx % 2 === 0 ? 1 : -1) as 1 | -1,
+          wobbleAmp: 0.18,
+        }
+      }
+      // 纵贯龙门水门的奔腾主河道 (x: -2.2..+2.2, z: -3.2..+8.2)
+      return {
+        homeX: (u1 - 0.5) * 0.35,
+        homeZ: 2.45 + (u2 - 0.5) * 0.4,
+        orbitRx: 0.65 + u1 * 1.15,
+        orbitRz: 3.25 + u2 * 1.95,
+        startAngle,
+        angularDir: (idx % 2 === 0 ? 1 : -1) as 1 | -1,
+        wobbleAmp: 0.18,
+      }
+    }
+
+    // 8 条浑厚滑溜、带长须的黄河大鲶鱼在峡谷急流逆流摆尾穿梭
     for (let i = 0; i < 8; i += 1) {
-      const scale = 1.24 + hashUnit(`hh-cat:${i}`, 19) * 0.46
+      const scale = 1.24 + hashUnit(`hh-cat:${i}`, 19) * 0.42
       const root = new THREE.Group()
       root.scale.setScalar(scale)
       root.add(new THREE.Mesh(catfishBodyGeo, catBackMat))
@@ -2355,77 +2643,88 @@ export function createLagoonLifeSystem(
       rightPec.scale.x = -1
       root.add(leftPec, rightPec)
 
+      const cfg = huangheChannelConfig(i)
       pushSchoolFish(i, root, tail, {
+        ...cfg,
         leftPec,
         rightPec,
-        radiusBoost: 1.0,
-        speedScale: 0.76,
-        depthMin: -0.25,
-        depthSpread: 0.22,
-        tailFreq: 5.8,
-        tailAmp: 0.5,
+        speedScale: 1.02,
+        depthMin: -0.19,
+        depthSpread: 0.16,
+        tailFreq: 8.6,
+        tailAmp: 0.54,
+        useTerrainClamp: false,
       })
     }
 
-    // 14 条金鳞红尾黄河大鲤鱼
+    // 14 条金鳞红尾黄河大鲤鱼在峡谷急流河道内逆流穿梭
     for (let i = 0; i < 14; i += 1) {
-      const scale = 1.06 + hashUnit(`hh-carp:${i}`, 31) * 0.46
+      const scale = 1.12 + hashUnit(`hh-carp:${i}`, 31) * 0.44
       const carp = buildYellowRiverCarp(scale, false)
+      const cfg = huangheChannelConfig(8 + i)
       pushSchoolFish(8 + i, carp.root, carp.tail, {
+        ...cfg,
         leftPec: carp.leftPec,
         rightPec: carp.rightPec,
-        speedScale: 0.94,
-        depthMin: -0.18,
-        depthSpread: 0.18,
-        tailFreq: 6.8,
-        tailAmp: 0.5,
+        speedScale: 1.18,
+        depthMin: -0.14,
+        depthSpread: 0.14,
+        tailFreq: 9.6,
+        tailAmp: 0.56,
+        useTerrainClamp: false,
       })
     }
 
-    // 2 条执行「鲤鱼跃龙门」高抛物线凌空飞跃并激起金色水花涟漪的英雄大鲤鱼
+    // 2 条放大 1.32x 的英雄黄河大鲤鱼：精准对准龙门石牌坊 (x = ±0.7, z = +1.8, y = +2.6) 高抛物线交替飞跃！
     for (let m = 0; m < 2; m += 1) {
-      const heroCarp = buildYellowRiverCarp(1.92, true)
+      const heroCarp = buildYellowRiverCarp(m === 0 ? 2.52 : 2.42, true)
       const cRoot = new THREE.Group()
       cRoot.add(heroCarp.root)
-      const rx = primaryShoalR + 0.9 + m * 1.8
-      const rz = primaryShoalR + 0.5 + m * 1.4
-      const startAng = 1.02 + m * 2.75
-      const ix = primaryCx + Math.cos(startAng) * rx
-      const iz = primaryCz + Math.sin(startAng) * rz
-      cRoot.position.set(ix, -0.26, iz)
+      const leapSide: 1 | -1 = m === 0 ? -1 : 1
+      const leapLaneX = leapSide * 0.7
+      // 交错初始进度：第 1 条开场约 0.5s 即腾空跃龙门，第 2 条间隔半周期交替接力
+      const initReturn = m === 0 ? 0.86 : 0.36
+      const ix = leapLaneX + leapSide * 1.32 * 0.5 * (1 - Math.cos(initReturn * TAU))
+      const iz = -1.2 + 5.8 * initReturn - 2.4 * Math.sin(initReturn * TAU)
+      cRoot.position.set(ix, -0.24, iz)
       fishGroup.add(cRoot)
 
       heroCreatures.push({
         kind: 'carp-dragon-leap',
         root: cRoot,
         bodyPivot: heroCarp.root,
-        homeX: primaryCx,
-        homeZ: primaryCz,
-        orbitRx: rx,
-        orbitRz: rz,
-        angle: startAng,
-        angularVel: (m === 0 ? 1 : -1) * 0.22,
-        baseDepth: -0.26,
+        homeX: leapLaneX,
+        homeZ: 1.8,
+        orbitRx: 1.32,
+        orbitRz: 3.4,
+        angle: 0,
+        angularVel: 0,
+        baseDepth: -0.24,
         phase: m * 3.1,
         prevX: ix,
         prevZ: iz,
         tail: heroCarp.tail,
         leftPec: heroCarp.leftPec,
         rightPec: heroCarp.rightPec,
-        breachCooldown: 1.2 + m * 2.7,
+        breachCooldown: 0,
         breachProgress: -1,
-        breachStartX: ix,
-        breachStartZ: iz,
+        breachStartX: leapLaneX,
+        breachStartZ: 4.6,
         breachDirX: 0,
-        breachDirZ: 1,
-        breachSpan: 5.0,
-        breachHeight: 2.38,
-        breachSpeed: 0.72,
+        breachDirZ: -1,
+        breachSpan: 5.8,
+        breachHeight: 2.86, // sin(0.483*PI)*2.86 - 0.26 = +2.60m 正好凌空穿过龙门石牌坊 (净高 3.8m)
+        breachSpeed: 0.68,
         breachGoldSplash: true,
+        returnProgress: initReturn,
+        returnSpeed: 0.28,
+        leapLaneX,
+        leapSide,
       })
     }
   } else {
-    // 💎 新疆·赛里木湖：冰川冷水银白透亮高白鲑 + 金背斑点天山金鳟 + 2 只优雅划水 3D 白天鹅
+    // 💎 新疆·赛里木湖：月牙草甸南东侧广阔蓝宝石镜面湖湾 (x: -7..+9, z: +2.0..+10.5，S 弯栈道终点 (+5.2, +3.2))
+    // 银白透亮高白鲑 + 金背斑点天山金鳟 + 2 只 1.35x 优雅划水 3D 白天鹅（修长 S 曲颈、红黑喙、层叠微展白翼、柔白 V 形微浪）
     const torpedoBodyGeo = trackGeo(createTorpedoBodyGeometry())
     const koiBodyGeo = trackGeo(createKoiBodyGeometry())
     const pecFinGeo = trackGeo(createPectoralFinGeometry())
@@ -2433,52 +2732,83 @@ export function createLagoonLifeSystem(
     ridgeGeo.scale(0.64, 0.46, 2.65)
     const spotGeo = trackGeo(new THREE.SphereGeometry(0.024, 6, 6))
 
-    const whitefishSilverMat = makeFishMat('#f0f9ff', {
+    const whitefishSilverMat = makeFishMat('#f2fbff', {
       emissive: '#bae6fd',
-      emissiveIntensity: 0.3,
+      emissiveIntensity: 0.36,
       roughness: 0.12,
-      metalness: 0.48,
+      metalness: 0.5,
     })
     const whitefishBackMat = makeFishMat('#7dd3fc', {
       emissive: '#38bdf8',
-      emissiveIntensity: 0.24,
+      emissiveIntensity: 0.28,
       roughness: 0.16,
-      metalness: 0.36,
+      metalness: 0.38,
     })
-    const whitefishFinMat = makeFishMat('#e0f2fe', {
+    const whitefishFinMat = makeFishMat('#e6f5ff', {
       emissive: '#bae6fd',
-      emissiveIntensity: 0.26,
+      emissiveIntensity: 0.3,
       doubleSide: true,
       transparent: true,
-      opacity: 0.86,
+      opacity: 0.88,
     })
 
     const goldTroutBackMat = makeFishMat('#fbbf24', {
       emissive: '#f59e0b',
-      emissiveIntensity: 0.32,
-      roughness: 0.18,
-      metalness: 0.38,
+      emissiveIntensity: 0.38,
+      roughness: 0.16,
+      metalness: 0.42,
     })
     const goldTroutSideMat = makeFishMat('#fef9c3', {
       emissive: '#fde68a',
-      emissiveIntensity: 0.22,
+      emissiveIntensity: 0.28,
       roughness: 0.18,
-      metalness: 0.3,
+      metalness: 0.32,
     })
     const goldTroutSpotMat = makeFishMat('#92400e', {
       emissive: '#78350f',
-      emissiveIntensity: 0.12,
-      roughness: 0.3,
+      emissiveIntensity: 0.14,
+      roughness: 0.28,
     })
     const goldTroutFinMat = makeFishMat('#fb923c', {
       emissive: '#f97316',
-      emissiveIntensity: 0.26,
+      emissiveIntensity: 0.3,
       doubleSide: true,
     })
 
+    // 赛里木湖水域分布：蓝宝石浅湾 (x: -7..+9, z: +2.0..+10.5) + S 弯木栈道下方 (+5.2, +3.2)
+    const sailimuBayConfig = (idx: number) => {
+      const isBoardwalkZone = idx % 5 < 2
+      const u1 = hashUnit(`slm-b1:${idx}`, 13)
+      const u2 = hashUnit(`slm-b2:${idx}`, 29)
+      const schoolIdx = Math.floor(idx / 3)
+      const startAngle = (schoolIdx * 1.35 + (idx % 3) * 0.25) % TAU
+      if (isBoardwalkZone) {
+        // S 弯木栈道终点 (+5.2, +3.2) 周边与东侧浅湾 (x: +1.0..+8.4, z: +2.2..+8.3)
+        return {
+          homeX: 4.65 + (u1 - 0.5) * 1.2,
+          homeZ: 5.25 + (u2 - 0.5) * 0.8,
+          orbitRx: 1.9 + u1 * 1.65,
+          orbitRz: 1.75 + u2 * 1.05,
+          startAngle,
+          angularDir: (schoolIdx % 2 === 0 ? 1 : -1) as 1 | -1,
+          wobbleAmp: 0.22,
+        }
+      }
+      // 广阔蓝宝石前景镜面主湾 (x: -6.6..+5.0, z: +2.5..+9.8)
+      return {
+        homeX: -0.8 + (u1 - 0.5) * 1.6,
+        homeZ: 6.2 + (u2 - 0.5) * 0.8,
+        orbitRx: 2.6 + u1 * 2.8,
+        orbitRz: 1.75 + u2 * 1.55,
+        startAngle,
+        angularDir: (schoolIdx % 2 === 0 ? -1 : 1) as 1 | -1,
+        wobbleAmp: 0.24,
+      }
+    }
+
     // 15 条冰川冷水银白透亮高白鲑
     for (let i = 0; i < 15; i += 1) {
-      const scale = 0.96 + hashUnit(`slm-wf:${i}`, 19) * 0.44
+      const scale = 1.02 + hashUnit(`slm-wf:${i}`, 19) * 0.44
       const root = new THREE.Group()
       root.scale.setScalar(scale)
       root.add(new THREE.Mesh(torpedoBodyGeo, whitefishSilverMat))
@@ -2495,17 +2825,20 @@ export function createLagoonLifeSystem(
       dorsal.position.set(0, 0.088, 0.01)
       root.add(dorsal)
 
+      const cfg = sailimuBayConfig(i)
       pushSchoolFish(i, root, tail, {
-        speedScale: 1.06,
-        depthMin: -0.17,
-        depthSpread: 0.18,
+        ...cfg,
+        speedScale: 1.12,
+        depthMin: -0.12,
+        depthSpread: 0.13,
         tailFreq: 8.8,
+        useTerrainClamp: false,
       })
     }
 
     // 10 条金背斑点天山金鳟
     for (let i = 0; i < 10; i += 1) {
-      const scale = 1.0 + hashUnit(`slm-gt:${i}`, 29) * 0.46
+      const scale = 1.06 + hashUnit(`slm-gt:${i}`, 29) * 0.46
       const root = new THREE.Group()
       root.scale.setScalar(scale)
       root.add(new THREE.Mesh(koiBodyGeo, goldTroutSideMat))
@@ -2535,115 +2868,187 @@ export function createLagoonLifeSystem(
       rightPec.scale.x = -1
       root.add(leftPec, rightPec)
 
+      const cfg = sailimuBayConfig(15 + i)
       pushSchoolFish(15 + i, root, tail, {
+        ...cfg,
         leftPec,
         rightPec,
-        radiusBoost: 0.7,
-        speedScale: 0.96,
-        depthMin: -0.19,
-        depthSpread: 0.18,
-        tailFreq: 7.6,
+        speedScale: 1.02,
+        depthMin: -0.14,
+        depthSpread: 0.14,
+        tailFreq: 7.8,
+        useTerrainClamp: false,
       })
     }
 
-    // 2 只湖面修长优雅划水的 3D 白天鹅（曲颈红喙 + 蓬松白羽 + 尾迹微浪）
+    // 2 只放大至 ~1.35x 的优雅 3D 白天鹅：位于前景蓝宝石镜面黄金位 (x: -4.5..+3.8, z: +3.2..+8.0)
+    // 雕塑修长渐细 S 曲颈、标志性红黑喙、三层微微蓬起展开的白羽翼，缓缓交错划水带出柔白 V 形微浪！
     const swanBodyGeo = trackGeo(createWaterfowlBodyGeometry())
     const swanNeckGeo = trackGeo(createSwanNeckGeometry())
     const swanWingGeo = trackGeo(createSwanWingPlumeGeometry())
-    const swanHeadGeo = trackGeo(new THREE.SphereGeometry(0.115, 12, 10))
-    swanHeadGeo.scale(0.88, 0.92, 1.15)
-    const swanBeakGeo = trackGeo(new THREE.ConeGeometry(0.042, 0.17, 6))
+    const swanVWakeArmGeo = trackGeo(createSwanVWakeArmGeometry())
+    const swanHeadGeo = trackGeo(new THREE.SphereGeometry(0.112, 12, 10))
+    swanHeadGeo.scale(0.86, 0.9, 1.18)
+    const swanBeakGeo = trackGeo(new THREE.ConeGeometry(0.04, 0.175, 7))
     swanBeakGeo.rotateX(Math.PI / 2)
+    const swanBeakTipGeo = trackGeo(new THREE.ConeGeometry(0.02, 0.055, 6))
+    swanBeakTipGeo.rotateX(Math.PI / 2)
     const swanLoreGeo = trackGeo(new THREE.SphereGeometry(0.036, 8, 6))
-    const swanTailGeo = trackGeo(new THREE.ConeGeometry(0.09, 0.28, 6))
-    swanTailGeo.rotateX(-Math.PI * 0.34)
-    const swanWakeGeo = trackGeo(new THREE.RingGeometry(0.42, 0.56, 28))
+    const swanKnobGeo = trackGeo(new THREE.SphereGeometry(0.032, 8, 6))
+    const swanEyeGeo = trackGeo(new THREE.SphereGeometry(0.017, 6, 6))
+    const swanTailGeo = trackGeo(new THREE.ConeGeometry(0.088, 0.30, 6))
+    swanTailGeo.rotateX(-Math.PI * 0.32)
+    const swanWakeGeo = trackGeo(new THREE.RingGeometry(0.46, 0.60, 28))
     swanWakeGeo.rotateX(-Math.PI / 2)
 
     const swanWhiteMat = makeFishMat('#ffffff', {
       emissive: '#e0f2fe',
-      emissiveIntensity: 0.22,
-      roughness: 0.38,
+      emissiveIntensity: 0.28,
+      roughness: 0.32,
       metalness: 0.04,
     })
-    const swanPlumeMat = makeFishMat('#f8fafc', {
+    const swanPlumeMat = makeFishMat('#f8fbff', {
       emissive: '#dbeafe',
-      emissiveIntensity: 0.18,
-      roughness: 0.44,
+      emissiveIntensity: 0.24,
+      roughness: 0.38,
+      metalness: 0.03,
+    })
+    const swanPlumeOuterMat = makeFishMat('#eff6ff', {
+      emissive: '#e0f2fe',
+      emissiveIntensity: 0.22,
+      roughness: 0.42,
       metalness: 0.02,
     })
-    const swanBeakMat = makeFishMat('#f97316', {
+    const swanBeakMat = makeFishMat('#f9572a', {
       emissive: '#ea580c',
-      emissiveIntensity: 0.24,
-      roughness: 0.28,
+      emissiveIntensity: 0.3,
+      roughness: 0.24,
     })
     const swanLoreMat = makeFishMat('#0f172a', {
       emissiveIntensity: 0.04,
-      roughness: 0.2,
+      roughness: 0.16,
     })
 
     for (let s = 0; s < 2; s += 1) {
       const sRoot = new THREE.Group()
-      sRoot.scale.setScalar(1.24 - s * 0.08)
+      sRoot.scale.setScalar(s === 0 ? 1.38 : 1.32)
       const sPivot = new THREE.Group()
       sRoot.add(sPivot)
 
       // 丰盈雪白浮水躯干
       const torso = new THREE.Mesh(swanBodyGeo, swanWhiteMat)
-      torso.scale.set(1.12, 1.05, 1.32)
+      torso.scale.set(1.14, 1.06, 1.34)
       sPivot.add(torso)
 
-      // 蓬松微拱双侧白羽翼
-      const wingL = new THREE.Mesh(swanWingGeo, swanPlumeMat)
-      wingL.position.set(0.19, 0.08, -0.02)
-      wingL.rotation.set(0.05, 0.08, -0.14)
-      const wingR = new THREE.Mesh(swanWingGeo, swanPlumeMat)
-      wingR.position.set(-0.19, 0.08, -0.02)
-      wingR.rotation.set(0.05, -0.08, 0.14)
-      sPivot.add(wingL, wingR)
+      // 三层微微蓬起展开的层叠白羽翼（内层覆羽 + 中层隆起弧翼 + 外层微展飞羽）
+      for (const side of [1, -1] as const) {
+        const wingInner = new THREE.Mesh(swanWingGeo, swanWhiteMat)
+        wingInner.position.set(side * 0.16, 0.11, -0.02)
+        wingInner.rotation.set(0.08, side * 0.08, -side * 0.14)
+        wingInner.scale.set(0.86, 0.92, 0.92)
 
-      // 轻翘尾羽
+        const wingMid = new THREE.Mesh(swanWingGeo, swanPlumeMat)
+        wingMid.position.set(side * 0.21, 0.13, -0.06)
+        wingMid.rotation.set(0.14, side * 0.18, -side * 0.28)
+        wingMid.scale.set(0.95, 1.06, 1.04)
+
+        const wingOuter = new THREE.Mesh(swanWingGeo, swanPlumeOuterMat)
+        wingOuter.position.set(side * 0.25, 0.11, -0.14)
+        wingOuter.rotation.set(0.18, side * 0.28, -side * 0.42)
+        wingOuter.scale.set(0.82, 0.94, 0.96)
+
+        sPivot.add(wingInner, wingMid, wingOuter)
+      }
+
+      // 优雅轻翘双层尾羽
       const tailPlume = new THREE.Mesh(swanTailGeo, swanWhiteMat)
-      tailPlume.position.set(0, 0.14, -0.52)
-      sPivot.add(tailPlume)
+      tailPlume.position.set(0, 0.15, -0.53)
+      const tailUpper = new THREE.Mesh(swanTailGeo, swanPlumeMat)
+      tailUpper.position.set(0, 0.19, -0.49)
+      tailUpper.rotation.x = 0.16
+      tailUpper.scale.setScalar(0.8)
+      sPivot.add(tailPlume, tailUpper)
 
-      // 修长优雅 S 形曲颈 + 头部 + 黑眼先 + 橙红喙
+      // 优雅修长渐细 S 形曲颈 + 头部 + 黑眼先/黑额瘤 + 鲜明红黑喙
       const neckGroup = new THREE.Group()
       neckGroup.position.set(0, 0.10, 0.34)
       neckGroup.add(new THREE.Mesh(swanNeckGeo, swanWhiteMat))
 
       const head = new THREE.Mesh(swanHeadGeo, swanWhiteMat)
-      head.position.set(0, 0.76, 0.26)
+      head.position.set(0, 0.85, 0.25)
       neckGroup.add(head)
 
       const lore = new THREE.Mesh(swanLoreGeo, swanLoreMat)
-      lore.position.set(0, 0.76, 0.36)
-      lore.scale.set(1.35, 0.65, 0.7)
+      lore.position.set(0, 0.845, 0.355)
+      lore.scale.set(1.38, 0.62, 0.78)
       neckGroup.add(lore)
 
+      const knob = new THREE.Mesh(swanKnobGeo, swanLoreMat)
+      knob.position.set(0, 0.885, 0.375)
+      knob.scale.set(0.9, 0.85, 0.95)
+      neckGroup.add(knob)
+
+      const eyeL = new THREE.Mesh(swanEyeGeo, swanLoreMat)
+      eyeL.position.set(0.082, 0.865, 0.31)
+      const eyeR = new THREE.Mesh(swanEyeGeo, swanLoreMat)
+      eyeR.position.set(-0.082, 0.865, 0.31)
+      neckGroup.add(eyeL, eyeR)
+
       const beak = new THREE.Mesh(swanBeakGeo, swanBeakMat)
-      beak.position.set(0, 0.73, 0.45)
-      beak.rotation.x = 0.2
+      beak.position.set(0, 0.82, 0.45)
+      beak.rotation.x = 0.22
       neckGroup.add(beak)
+
+      const beakTip = new THREE.Mesh(swanBeakTipGeo, swanLoreMat)
+      beakTip.position.set(0, 0.798, 0.535)
+      beakTip.rotation.x = 0.22
+      neckGroup.add(beakTip)
 
       sPivot.add(neckGroup)
 
-      const rx = primaryR + 3.0 + s * 1.4
-      const rz = primaryR + 2.6 + s * 1.2
-      const startAng = 1.0 + s * 0.56
-      const ix = primaryCx + Math.cos(startAng) * rx
-      const iz = primaryCz + Math.sin(startAng) * rz
+      // 黄金前景蓝宝石镜面湖湾 (x: -4.5..+3.8, z: +3.2..+8.0) 缓缓交错划水
+      const hx = -0.35
+      const hz = s === 0 ? 5.35 : 5.95
+      const rx = s === 0 ? 3.55 : 3.05
+      const rz = s === 0 ? 1.75 : 1.55
+      const startAng = s === 0 ? 0.45 : 3.05
+      const ix = hx + Math.cos(startAng) * rx
+      const iz = hz + Math.sin(startAng) * rz
       sRoot.position.set(ix, 0.025, iz)
       fishGroup.add(sRoot)
 
-      // 尾迹微浪环（置于 fishGroup 贴水扩展）
+      // 柔白 V 形微浪双臂（贴水跟随天鹅航向展开）
+      const vWakeGroup = new THREE.Group()
+      vWakeGroup.position.set(ix, 0.029, iz)
+      const vWakeMats: THREE.MeshBasicMaterial[] = []
+      for (const side of [1, -1] as const) {
+        const armMat = trackMat(
+          new THREE.MeshBasicMaterial({
+            color: '#f5fbff',
+            transparent: true,
+            opacity: 0.42,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+          }),
+        )
+        const arm = new THREE.Mesh(swanVWakeArmGeo, armMat)
+        arm.position.set(side * 0.22, 0, -0.05)
+        arm.rotation.y = side * 0.36
+        if (side === -1) arm.scale.x = -1
+        arm.renderOrder = 3
+        vWakeGroup.add(arm)
+        vWakeMats.push(armMat)
+      }
+      fishGroup.add(vWakeGroup)
+
+      // 柔和同心尾迹微浪环
       const wakeRings: THREE.Mesh[] = []
       for (let r = 0; r < 2; r += 1) {
         const wMat = trackMat(
           new THREE.MeshBasicMaterial({
             color: '#f0f9ff',
             transparent: true,
-            opacity: 0.4,
+            opacity: 0.38,
             side: THREE.DoubleSide,
             depthWrite: false,
           }),
@@ -2659,18 +3064,20 @@ export function createLagoonLifeSystem(
         kind: 'white-swan',
         root: sRoot,
         bodyPivot: sPivot,
-        homeX: primaryCx,
-        homeZ: primaryCz,
+        homeX: hx,
+        homeZ: hz,
         orbitRx: rx,
         orbitRz: rz,
         angle: startAng,
-        angularVel: 0.145 - s * 0.015,
+        angularVel: s === 0 ? 0.135 : -0.125,
         baseDepth: 0.025,
         phase: s * 2.1,
         prevX: ix,
         prevZ: iz,
         neckGroup,
         wakeRings,
+        vWakeGroup,
+        vWakeMats,
         breachCooldown: 0,
         breachProgress: -1,
         breachStartX: 0,
@@ -3136,18 +3543,23 @@ export function createLagoonLifeSystem(
   const update = (time: number, dt: number): void => {
     const step = clamp(dt, 0.001, 0.05)
 
-    // 1. 区域特色游鱼巡游与尾鳍/胸鳍摆动（零分配）
+    // 1. 区域特色游鱼巡游与尾鳍/胸鳍摆动（严格零分配）
     for (let i = 0; i < fishAgents.length; i += 1) {
       const f = fishAgents[i]
       f.angle += f.angularVel * step
       const wobble = Math.sin(time * 1.35 + f.wobblePhase) * f.wobbleAmp
       const nx = f.homeX + Math.cos(f.angle) * (f.orbitRx + wobble)
       const nz = f.homeZ + Math.sin(f.angle) * (f.orbitRz + wobble * 0.7)
-      const floorY = sampleTerrainHeight(nx, nz, islands)
-      const ny = Math.min(
-        -0.14,
-        Math.max(floorY + 0.18, f.baseDepth + Math.sin(time * 1.8 + f.wobblePhase) * 0.045),
-      )
+      let ny: number
+      if (f.useTerrainClamp) {
+        const floorY = sampleTerrainHeight(nx, nz, islands)
+        ny = Math.min(
+          -0.14,
+          Math.max(floorY + 0.18, f.baseDepth + Math.sin(time * 1.8 + f.wobblePhase) * 0.045),
+        )
+      } else {
+        ny = Math.min(-0.09, f.baseDepth + Math.sin(time * 1.8 + f.wobblePhase) * 0.038)
+      }
 
       const vx = nx - f.prevX
       const vz = nz - f.prevZ
@@ -3169,44 +3581,38 @@ export function createLagoonLifeSystem(
     for (let i = 0; i < heroCreatures.length; i += 1) {
       const h = heroCreatures[i]
 
-      if (h.kind === 'porpoise' || h.kind === 'carp-dragon-leap') {
-        const isPorpoise = h.kind === 'porpoise'
+      if (h.kind === 'porpoise') {
+        // 武汉长江：2 头微笑江豚在前景江心主航道 (x:-7..+7, z:-0.6..+3.4) 高频交替优雅拱背跃出江面
         if (h.breachProgress >= 0) {
           h.breachProgress += step * h.breachSpeed
           const u = h.breachProgress
           if (u >= 1) {
             const landX = h.breachStartX + h.breachDirX * h.breachSpan
             const landZ = h.breachStartZ + h.breachDirZ * h.breachSpan
-            spawnSplash(landX, landZ, isPorpoise ? 1.24 : 1.6, h.breachGoldSplash)
-            // 落水后平滑续接轨道角度，零跳变
-            h.angle = Math.atan2((landZ - h.homeZ) / h.orbitRz, (landX - h.homeX) / h.orbitRx)
+            spawnSplash(landX, landZ, 1.38, false)
+            if (h.breachEndAngle !== undefined) {
+              h.angle = h.breachEndAngle
+            } else {
+              h.angle = Math.atan2((landZ - h.homeZ) / h.orbitRz, (landX - h.homeX) / h.orbitRx)
+            }
             h.prevX = landX
             h.prevZ = landZ
             h.breachProgress = -1
-            h.breachCooldown =
-              (isPorpoise ? 3.4 : 3.8) + hashUnit(`br:${i}`, Math.floor(time * 2)) * 2.8
+            h.breachCooldown = 1.85 + (Math.sin(time * 1.7 + i * 2.3) * 0.5 + 0.5) * 1.15
             h.bodyPivot.rotation.set(0, 0, 0)
           } else {
             const along = u * h.breachSpan
             const nx = h.breachStartX + h.breachDirX * along
             const nz = h.breachStartZ + h.breachDirZ * along
-            const ny = Math.sin(u * Math.PI) * h.breachHeight - (isPorpoise ? 0.24 : 0.26)
+            const ny = Math.sin(u * Math.PI) * h.breachHeight - 0.24
             const dydu = Math.cos(u * Math.PI) * Math.PI * h.breachHeight
             const pitchAngle = -Math.atan2(dydu, h.breachSpan)
 
             h.root.position.set(nx, ny, nz)
             h.root.rotation.set(0, Math.atan2(h.breachDirX, h.breachDirZ), 0)
-            h.bodyPivot.rotation.set(
-              pitchAngle,
-              0,
-              Math.sin(u * Math.PI) * (isPorpoise ? 0.1 : 0.32),
-            )
+            h.bodyPivot.rotation.set(pitchAngle, 0, Math.sin(u * Math.PI) * 0.11)
             if (h.tail) {
-              if (isPorpoise) {
-                h.tail.rotation.x = Math.sin(time * 9.5 + h.phase) * 0.34
-              } else {
-                h.tail.rotation.y = Math.sin(time * 24 + h.phase) * 0.58
-              }
+              h.tail.rotation.x = Math.sin(time * 10.5 + h.phase) * 0.36
             }
             h.prevX = nx
             h.prevZ = nz
@@ -3214,55 +3620,148 @@ export function createLagoonLifeSystem(
           continue
         }
 
-        // 水下巡游 + 冷却到点触发跃水拱背 / 鲤鱼跃龙门
         h.angle += h.angularVel * step
         const nx = h.homeX + Math.cos(h.angle) * h.orbitRx
         const nz = h.homeZ + Math.sin(h.angle) * h.orbitRz
-        const floorY = sampleTerrainHeight(nx, nz, islands)
-        const ny = Math.min(
-          -0.2,
-          Math.max(floorY + 0.34, h.baseDepth + Math.sin(time * 1.45 + h.phase) * 0.06),
-        )
+        const ny = h.baseDepth + Math.sin(time * 1.6 + h.phase) * 0.055
         const vx = nx - h.prevX
         const vz = nz - h.prevZ
         const vLen = Math.hypot(vx, vz)
         if (vLen > 1e-4) {
           h.root.rotation.set(0, Math.atan2(vx, vz), 0)
         }
-        h.bodyPivot.rotation.set(0, 0, Math.sign(h.angularVel) * 0.12)
+        h.bodyPivot.rotation.set(0, 0, Math.sign(h.angularVel) * 0.1)
         h.root.position.set(nx, ny, nz)
         if (h.tail) {
-          if (isPorpoise) {
-            h.tail.rotation.x = Math.sin(time * 4.2 + h.phase) * 0.28
-          } else {
-            h.tail.rotation.y = Math.sin(time * 10.5 + h.phase) * 0.45
-          }
+          h.tail.rotation.x = Math.sin(time * 4.6 + h.phase) * 0.28
         }
         h.prevX = nx
         h.prevZ = nz
 
         h.breachCooldown -= step
-        if (h.breachCooldown <= 0 && vLen > 1e-4 && floorY < -0.3) {
-          const dirX = vx / vLen
-          const dirZ = vz / vLen
-          const predLandX = nx + dirX * h.breachSpan
-          const predLandZ = nz + dirZ * h.breachSpan
-          if (sampleTerrainHeight(predLandX, predLandZ, islands) < -0.28) {
-            h.breachProgress = 0
-            h.breachStartX = nx
-            h.breachStartZ = nz
-            h.breachDirX = dirX
-            h.breachDirZ = dirZ
-            spawnSplash(nx, nz, isPorpoise ? 1.12 : 1.48, h.breachGoldSplash)
+        if (h.breachCooldown <= 0 && Math.abs(nx) <= 4.6) {
+          let peerMidBreach = false
+          for (let j = 0; j < heroCreatures.length; j += 1) {
+            if (j === i) continue
+            const other = heroCreatures[j]
+            if (other.kind === 'porpoise' && other.breachProgress >= 0 && other.breachProgress < 0.72) {
+              peerMidBreach = true
+              break
+            }
+          }
+          if (peerMidBreach) {
+            h.breachCooldown = 0.45
           } else {
-            h.breachCooldown = 0.9
+            const endAngle = h.angle + Math.sign(h.angularVel) * 0.64
+            const endX = h.homeX + Math.cos(endAngle) * h.orbitRx
+            const endZ = h.homeZ + Math.sin(endAngle) * h.orbitRz
+            const dx = endX - nx
+            const dz = endZ - nz
+            const span = Math.hypot(dx, dz)
+            if (span >= 1.9 && Math.abs(endX) <= 6.8 && endZ >= -0.6 && endZ <= 3.4) {
+              h.breachProgress = 0
+              h.breachStartX = nx
+              h.breachStartZ = nz
+              h.breachDirX = dx / span
+              h.breachDirZ = dz / span
+              h.breachSpan = span
+              h.breachEndAngle = endAngle
+              spawnSplash(nx, nz, 1.28, false)
+            } else {
+              h.breachCooldown = 0.35
+            }
           }
         }
         continue
       }
 
+      if (h.kind === 'carp-dragon-leap') {
+        // 陕晋黄河「鲤鱼跃龙门」：从 z = +4.6 起跳 -> 经 (x = ±0.7, z = +1.8, y = +2.6) 飞跃龙门牌坊 -> 落回 z = -1.2 激起耀眼金花
+        const laneX = h.leapLaneX ?? h.homeX
+        const side = h.leapSide ?? -1
+        if (h.breachProgress >= 0) {
+          h.breachProgress += step * h.breachSpeed
+          const u = h.breachProgress
+          if (u >= 1) {
+            const landX = h.breachStartX + h.breachDirX * h.breachSpan
+            const landZ = h.breachStartZ + h.breachDirZ * h.breachSpan
+            spawnSplash(landX, landZ, 1.8, true)
+            h.breachProgress = -1
+            h.returnProgress = 0
+            h.root.position.set(landX, h.baseDepth, landZ)
+            h.bodyPivot.rotation.set(0, 0, 0)
+            h.prevX = landX
+            h.prevZ = landZ
+          } else {
+            const along = u * h.breachSpan
+            const nx = h.breachStartX + h.breachDirX * along
+            const nz = h.breachStartZ + h.breachDirZ * along
+            const ny = Math.sin(u * Math.PI) * h.breachHeight - 0.26
+            const dydu = Math.cos(u * Math.PI) * Math.PI * h.breachHeight
+            const pitchAngle = -Math.atan2(dydu, h.breachSpan)
+
+            h.root.position.set(nx, ny, nz)
+            h.root.rotation.set(0, Math.atan2(h.breachDirX, h.breachDirZ), 0)
+            h.bodyPivot.rotation.set(pitchAngle, 0, Math.sin(u * Math.PI * 2) * 0.22)
+            if (h.tail) {
+              h.tail.rotation.y = Math.sin(time * 26 + h.phase) * 0.62
+            }
+            if (h.leftPec && h.rightPec) {
+              const flare = 0.22 + Math.sin(u * Math.PI) * 0.28
+              h.leftPec.rotation.y = flare
+              h.rightPec.rotation.y = -flare
+            }
+            h.prevX = nx
+            h.prevZ = nz
+          }
+          continue
+        }
+
+        // 水下顺滑回游蓄力环线 (C1 切线连续衔接落水点 z=-1.2 与起跳点 z=+4.6，严格位于龙门水门内 |x|<=2.05)
+        const nextReturn = (h.returnProgress ?? 0) + step * (h.returnSpeed ?? 0.28)
+        if (nextReturn >= 1) {
+          h.returnProgress = 0
+          h.breachProgress = 0
+          h.breachStartX = laneX
+          h.breachStartZ = 4.6
+          h.breachDirX = 0
+          h.breachDirZ = -1
+          h.breachSpan = 5.8
+          h.breachHeight = 2.86
+          h.root.position.set(laneX, -0.26, 4.6)
+          h.root.rotation.set(0, Math.PI, 0)
+          h.prevX = laneX
+          h.prevZ = 4.6
+          spawnSplash(laneX, 4.6, 1.58, true)
+        } else {
+          h.returnProgress = nextReturn
+          const s = nextReturn
+          const sTau = s * TAU
+          const nx = laneX + side * 1.32 * 0.5 * (1 - Math.cos(sTau))
+          const nz = -1.2 + 5.8 * s - 2.4 * Math.sin(sTau)
+          const dxds = side * 1.32 * 0.5 * TAU * Math.sin(sTau)
+          const dzds = 5.8 - 2.4 * TAU * Math.cos(sTau)
+          const ny = h.baseDepth - Math.sin(s * Math.PI) * 0.1 + Math.sin(time * 2.2 + h.phase) * 0.04
+
+          h.root.position.set(nx, ny, nz)
+          h.root.rotation.set(0, Math.atan2(dxds, dzds), 0)
+          h.bodyPivot.rotation.set(0, 0, clamp(dxds * 0.035, -0.2, 0.2))
+          if (h.tail) {
+            h.tail.rotation.y = Math.sin(time * (10.5 + s * 6.5) + h.phase) * 0.48
+          }
+          if (h.leftPec && h.rightPec) {
+            const scull = Math.sin(time * 5.2 + h.phase) * 0.26
+            h.leftPec.rotation.y = scull
+            h.rightPec.rotation.y = -scull
+          }
+          h.prevX = nx
+          h.prevZ = nz
+        }
+        continue
+      }
+
       if (h.kind === 'mandarin-duck') {
-        // 断桥残雪：一对彩色 3D 鸳鸯成双并肩在水面画 8 字悠游
+        // 断桥残雪：一对 1.28x 彩色 3D 鸳鸯紧邻断桥前方湖面 (x:-3.5..+3.5, z:+2.8..+6.4) 成双画 8 字悠游
         h.angle += h.angularVel * step
         const cx = h.homeX + Math.sin(h.angle) * h.orbitRx
         const cz = h.homeZ + Math.sin(h.angle * 2) * h.orbitRz
@@ -3274,19 +3773,10 @@ export function createLagoonLifeSystem(
         const sideX = fz
         const sideZ = -fx
 
-        const pairLat = (h.pairOffsetSide ?? 0) * (0.42 + Math.sin(time * 0.9 + h.phase) * 0.05)
+        const pairLat = (h.pairOffsetSide ?? 0) * (0.45 + Math.sin(time * 0.9 + h.phase) * 0.05)
         const pairAlong = h.pairOffsetAlong ?? 0
-        let nx = cx + sideX * pairLat + fx * pairAlong
-        let nz = cz + sideZ * pairLat + fz * pairAlong
-
-        // 避岸保护，确保永不穿插陆地
-        if (sampleTerrainHeight(nx, nz, islands) > -0.12) {
-          const outX = nx - primaryCx
-          const outZ = nz - primaryCz
-          const outLen = Math.hypot(outX, outZ) || 1
-          nx += (outX / outLen) * 1.1
-          nz += (outZ / outLen) * 1.1
-        }
+        const nx = cx + sideX * pairLat + fx * pairAlong
+        const nz = cz + sideZ * pairLat + fz * pairAlong
 
         const bob = Math.sin(time * 2.5 + h.phase) * 0.018
         h.root.position.set(nx, h.baseDepth + bob, nz)
@@ -3300,12 +3790,13 @@ export function createLagoonLifeSystem(
           h.neckGroup.rotation.x = Math.sin(time * 2.3 + h.phase) * 0.06
         }
         if (h.wakeRings) {
-          for (let r = 0; r < h.wakeRings.length; r += 1) {
-            const u = (time * 0.52 + r * 0.5 + h.phase * 0.2) % 1
+          const ringCount = h.wakeRings.length
+          for (let r = 0; r < ringCount; r += 1) {
+            const u = (time * 0.5 + r / ringCount + h.phase * 0.2) % 1
             const ring = h.wakeRings[r]
-            ring.position.set(nx - fx * (0.14 + u * 0.42), 0.026, nz - fz * (0.14 + u * 0.42))
-            ring.scale.setScalar(0.55 + u * 1.65)
-            ;(ring.material as THREE.MeshBasicMaterial).opacity = (1 - u) * (1 - u) * 0.34
+            ring.position.set(nx - fx * (0.16 + u * 0.48), 0.026, nz - fz * (0.16 + u * 0.48))
+            ring.scale.setScalar(0.6 + u * 1.8)
+            ;(ring.material as THREE.MeshBasicMaterial).opacity = (1 - u) * (1 - u) * 0.36
           }
         }
         h.prevX = nx
@@ -3314,9 +3805,9 @@ export function createLagoonLifeSystem(
       }
 
       if (h.kind === 'white-swan') {
-        // 赛里木湖：2 只修长优雅 3D 白天鹅在蓝宝石镜面湖缓缓划水并拖出尾迹微浪
+        // 赛里木湖：2 只 1.35x 优雅 3D 白天鹅在前景蓝宝石镜面湖湾 (x:-4.5..+3.8, z:+3.2..+8.0) 缓缓交错划水并带出柔白 V 形微浪
         h.angle += h.angularVel * step
-        const sway = Math.sin(time * 0.55 + h.phase) * 0.38
+        const sway = Math.sin(time * 0.55 + h.phase) * 0.22
         const nx = h.homeX + Math.cos(h.angle) * (h.orbitRx + sway)
         const nz = h.homeZ + Math.sin(h.angle) * (h.orbitRz + sway * 0.7)
         const vx = nx - h.prevX
@@ -3324,29 +3815,41 @@ export function createLagoonLifeSystem(
         const vLen = Math.hypot(vx, vz)
         let fx = 0
         let fz = 1
+        let yaw = h.root.rotation.y
         if (vLen > 1e-4) {
           fx = vx / vLen
           fz = vz / vLen
-          h.root.rotation.y = Math.atan2(fx, fz)
+          yaw = Math.atan2(fx, fz)
+          h.root.rotation.y = yaw
         }
-        const bob = Math.sin(time * 1.9 + h.phase) * 0.02
+        const bob = Math.sin(time * 1.85 + h.phase) * 0.02
         h.root.position.set(nx, h.baseDepth + bob, nz)
         h.bodyPivot.rotation.set(
-          Math.sin(time * 1.6 + h.phase) * 0.03,
+          Math.sin(time * 1.55 + h.phase) * 0.028,
           0,
-          Math.cos(time * 1.9 + h.phase) * 0.035,
+          Math.cos(time * 1.85 + h.phase) * 0.032,
         )
         if (h.neckGroup) {
-          h.neckGroup.rotation.x = Math.sin(time * 1.45 + h.phase) * 0.065
-          h.neckGroup.rotation.z = Math.cos(time * 1.05 + h.phase) * 0.045
+          h.neckGroup.rotation.x = Math.sin(time * 1.4 + h.phase) * 0.068
+          h.neckGroup.rotation.z = Math.cos(time * 1.0 + h.phase) * 0.048
+        }
+        if (h.vWakeGroup && h.vWakeMats) {
+          h.vWakeGroup.position.set(nx, 0.029, nz)
+          h.vWakeGroup.rotation.y = yaw
+          const wakePulse = 0.94 + Math.sin(time * 2.4 + h.phase) * 0.08
+          h.vWakeGroup.scale.set(wakePulse, 1, 0.96 + Math.cos(time * 2.0 + h.phase) * 0.07)
+          const wakeOpacity = 0.34 + Math.sin(time * 2.1 + h.phase) * 0.07
+          for (let w = 0; w < h.vWakeMats.length; w += 1) {
+            h.vWakeMats[w].opacity = wakeOpacity
+          }
         }
         if (h.wakeRings) {
           for (let r = 0; r < h.wakeRings.length; r += 1) {
-            const u = (time * 0.48 + r * 0.5 + h.phase * 0.25) % 1
+            const u = (time * 0.44 + r * 0.5 + h.phase * 0.25) % 1
             const ring = h.wakeRings[r]
-            ring.position.set(nx - fx * (0.28 + u * 0.78), 0.028, nz - fz * (0.28 + u * 0.78))
-            ring.scale.setScalar(0.65 + u * 2.05)
-            ;(ring.material as THREE.MeshBasicMaterial).opacity = (1 - u) * (1 - u) * 0.4
+            ring.position.set(nx - fx * (0.34 + u * 0.88), 0.028, nz - fz * (0.34 + u * 0.88))
+            ring.scale.setScalar(0.72 + u * 2.2)
+            ;(ring.material as THREE.MeshBasicMaterial).opacity = (1 - u) * (1 - u) * 0.38
           }
         }
         h.prevX = nx
@@ -3354,19 +3857,20 @@ export function createLagoonLifeSystem(
         continue
       }
 
-      // 其余奇观生物平滑轨道巡航（西沙蝠鲼 / 九寨翡翠虹鳟王）
+      // 其余奇观生物平滑轨道巡航（西沙蝠鲼保持原环礁避障 / 九寨翡翠虹鳟王巡游前景玻璃彩池）
       h.angle += h.angularVel * step
-      const sway = Math.sin(time * 0.8 + h.phase) * 0.55
+      const isManta = h.kind === 'manta'
+      const sway = Math.sin(time * 0.8 + h.phase) * (isManta ? 0.55 : 0.24)
       const nx = h.homeX + Math.cos(h.angle) * (h.orbitRx + sway)
       const nz = h.homeZ + Math.sin(h.angle) * (h.orbitRz + sway * 0.7)
-      const floorY = sampleTerrainHeight(nx, nz, islands)
       const vx = nx - h.prevX
       const vz = nz - h.prevZ
       if (vx * vx + vz * vz > 1e-8) {
         h.root.rotation.y = Math.atan2(vx, vz)
       }
 
-      if (h.kind === 'manta') {
+      if (isManta) {
+        const floorY = sampleTerrainHeight(nx, nz, islands)
         const ny = Math.min(-0.28, Math.max(floorY + 0.34, h.baseDepth + Math.sin(time * 1.15 + h.phase) * 0.10))
         h.root.position.set(nx, ny, nz)
         h.bodyPivot.rotation.set(
@@ -3386,12 +3890,12 @@ export function createLagoonLifeSystem(
         }
         if (h.tail) h.tail.rotation.y = Math.sin(time * 2.1 + h.phase - 1.2) * 0.16
       } else {
-        // 九寨沟翡翠虹鳟王
-        const ny = Math.min(-0.14, Math.max(floorY + 0.22, h.baseDepth + Math.sin(time * 1.55 + h.phase) * 0.04))
+        // 九寨沟翡翠虹鳟王（瀑布脚下前景孔雀蓝玻璃彩池清浅悠游）
+        const ny = Math.min(-0.09, h.baseDepth + Math.sin(time * 1.55 + h.phase) * 0.035)
         h.root.position.set(nx, ny, nz)
-        if (h.tail) h.tail.rotation.y = Math.sin(time * 7.8 + h.phase) * 0.46
+        if (h.tail) h.tail.rotation.y = Math.sin(time * 8.2 + h.phase) * 0.48
         if (h.leftPec && h.rightPec) {
-          const scull = Math.sin(time * 3.4 + h.phase) * 0.3
+          const scull = Math.sin(time * 3.6 + h.phase) * 0.3
           h.leftPec.rotation.y = scull
           h.rightPec.rotation.y = -scull
         }

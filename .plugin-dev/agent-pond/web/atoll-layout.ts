@@ -35,6 +35,15 @@ export interface OverseasFogFisherySpec {
   accentColor: string
 }
 
+export interface FisheryCameraPreset {
+  azimuth: number
+  polar: number
+  distance: number
+  targetX: number
+  targetY: number
+  targetZ: number
+}
+
 export interface FisheryBiomeOverride {
   shoreColor: string
   uplandColor: string
@@ -56,6 +65,13 @@ export interface FisheryBiomeOverride {
   hemiIntensity?: number
   exposure?: number
   starOpacity?: number
+  /** 东方水体着色器专属风格参数（热带珊瑚海默认 1.0 / 1.0 / 1.0 / [0, 0]） */
+  causticStrength?: number
+  foamRingStrength?: number
+  waveScale?: number
+  flowSpeed?: [number, number]
+  /** 电影级风景低仰角构图机位预设（targetX 右偏避让右侧明信片） */
+  cameraPreset?: FisheryCameraPreset
 }
 
 export interface FisheryLocalFishSpec {
@@ -193,6 +209,18 @@ export const BIU_TOWN_DISTRICTS: TownDistrictSpec[] = [
       sunIntensity: 2.28,
       hemiIntensity: 0.78,
       exposure: 0.97,
+      causticStrength: 0.45,
+      foamRingStrength: 0.08,
+      waveScale: 0.5,
+      flowSpeed: [0.0, 0.36],
+      cameraPreset: {
+        azimuth: 0.16,
+        polar: 1.0,
+        distance: 25.5,
+        targetX: 2.2,
+        targetY: 1.7,
+        targetZ: -0.8,
+      },
     },
     localFish: [
       { emoji: '🐟', name: '高原裸鲤', trait: '清澈钙华池高频巡游' },
@@ -258,6 +286,18 @@ export const BIU_TOWN_DISTRICTS: TownDistrictSpec[] = [
       sunIntensity: 2.32,
       hemiIntensity: 0.85,
       exposure: 1.0,
+      causticStrength: 0.22,
+      foamRingStrength: 0.1,
+      waveScale: 0.85,
+      flowSpeed: [1.4, 0.2],
+      cameraPreset: {
+        azimuth: 0.26,
+        polar: 1.08,
+        distance: 31.5,
+        targetX: 2.2,
+        targetY: 2.6,
+        targetZ: -0.8,
+      },
     },
     localFish: [
       { emoji: '🐟', name: '长江武昌鱼', trait: '江城名产高频稳收' },
@@ -323,6 +363,18 @@ export const BIU_TOWN_DISTRICTS: TownDistrictSpec[] = [
       sunIntensity: 2.02,
       hemiIntensity: 0.82,
       exposure: 0.98,
+      causticStrength: 0.12,
+      foamRingStrength: 0.04,
+      waveScale: 0.42,
+      flowSpeed: [0.12, 0.08],
+      cameraPreset: {
+        azimuth: 0.12,
+        polar: 1.12,
+        distance: 25.8,
+        targetX: 2.0,
+        targetY: 1.6,
+        targetZ: -0.3,
+      },
     },
     localFish: [
       { emoji: '🎏', name: '西湖红白锦鲤', trait: '断桥静水幸运连竿' },
@@ -388,6 +440,18 @@ export const BIU_TOWN_DISTRICTS: TownDistrictSpec[] = [
       sunIntensity: 2.48,
       hemiIntensity: 0.84,
       exposure: 1.0,
+      causticStrength: 0.28,
+      foamRingStrength: 0.14,
+      waveScale: 1.15,
+      flowSpeed: [0.0, 2.2],
+      cameraPreset: {
+        azimuth: 0.24,
+        polar: 1.06,
+        distance: 29.5,
+        targetX: 1.8,
+        targetY: 2.2,
+        targetZ: -1.0,
+      },
     },
     localFish: [
       { emoji: '🐉', name: '金鳞黄河大鲤鱼', trait: '定时触发「鲤鱼跃龙门」奇观' },
@@ -453,6 +517,18 @@ export const BIU_TOWN_DISTRICTS: TownDistrictSpec[] = [
       sunIntensity: 2.62,
       hemiIntensity: 0.76,
       exposure: 0.96,
+      causticStrength: 0.16,
+      foamRingStrength: 0.04,
+      waveScale: 0.38,
+      flowSpeed: [0.14, -0.06],
+      cameraPreset: {
+        azimuth: -0.18,
+        polar: 1.16,
+        distance: 24.0,
+        targetX: 2.4,
+        targetY: 1.4,
+        targetZ: 0.6,
+      },
     },
     localFish: [
       { emoji: '🐟', name: '赛里木湖高白鲑', trait: '冰川冷水银白透亮名鱼' },
@@ -725,6 +801,10 @@ export interface ResolvedWorldAtmosphere {
   lanternIntensity: number
   exposure: number
   starOpacity: number
+  causticStrength: number
+  foamRingStrength: number
+  waveScale: number
+  flowSpeed: [number, number]
 }
 
 function parseHexRgb(hex: string): [number, number, number] {
@@ -773,10 +853,20 @@ export function resolveWorldAtmosphere(
       lanternIntensity: base.lanternIntensity,
       exposure: base.exposure,
       starOpacity: mood === 'night' ? 0.9 : 0,
+      causticStrength: 1.0,
+      foamRingStrength: 1.0,
+      waveScale: 1.0,
+      flowSpeed: [0, 0],
     }
   }
 
   const biomeFog = biome.fogDensity ?? base.fogDensity
+  const waterStyle = {
+    causticStrength: biome.causticStrength ?? 1.0,
+    foamRingStrength: biome.foamRingStrength ?? 1.0,
+    waveScale: biome.waveScale ?? 1.0,
+    flowSpeed: (biome.flowSpeed ?? [0, 0]) as [number, number],
+  }
 
   if (mood === 'atoll') {
     return {
@@ -797,6 +887,7 @@ export function resolveWorldAtmosphere(
       lanternIntensity: biome.lanternIntensity ?? base.lanternIntensity,
       exposure: biome.exposure ?? base.exposure,
       starOpacity: biome.starOpacity ?? 0,
+      ...waterStyle,
     }
   }
 
@@ -819,6 +910,7 @@ export function resolveWorldAtmosphere(
       lanternIntensity: Math.max(base.lanternIntensity, biome.lanternIntensity ?? 0),
       exposure: base.exposure,
       starOpacity: (biome.starOpacity ?? 0) * 0.45,
+      ...waterStyle,
     }
   }
 
@@ -841,6 +933,7 @@ export function resolveWorldAtmosphere(
     lanternIntensity: Math.max(base.lanternIntensity, biome.lanternIntensity ?? 0),
     exposure: base.exposure,
     starOpacity: Math.max(0.9, biome.starOpacity ?? 0),
+    ...waterStyle,
   }
 }
 
