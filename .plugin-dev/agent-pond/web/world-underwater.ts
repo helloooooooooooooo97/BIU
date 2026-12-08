@@ -2377,6 +2377,51 @@ export function createXishaUnderwaterWorld(
   const sunsetRayColor = new THREE.Color('#ffcb8e')
   const nightRayColor = new THREE.Color('#42e3ff')
 
+  // 零 GC 水下防登岛 & 绝对水面天花板约束：水平绕开所有岛屿陆地与极浅滩，且任何水下生物永不可突破 maxY (< 0)
+  const uwPosScratch = { x: 0, z: 0, y: -2.0, visible: true }
+  const resolveUnderwaterPos = (
+    x: number,
+    z: number,
+    targetY: number,
+    coastMargin: number,
+    bottomClearance: number,
+    maxY: number,
+  ) => {
+    let sx = x
+    let sz = z
+    for (let pass = 0; pass < 2; pass += 1) {
+      for (let i = 0; i < islands.length; i += 1) {
+        const isl = islands[i]
+        const safeR = isl.radius * 1.16 + coastMargin
+        const dx = sx - isl.x
+        const dz = sz - isl.z
+        const distSq = dx * dx + dz * dz
+        if (distSq < safeR * safeR) {
+          const dist = Math.sqrt(distSq)
+          if (dist > 1e-4) {
+            sx = isl.x + (dx / dist) * safeR
+            sz = isl.z + (dz / dist) * safeR
+          } else {
+            sx = isl.x + safeR
+          }
+        }
+      }
+    }
+    const seabedY = sampleTerrainHeight(sx, sz, islands)
+    const floorY = seabedY + bottomClearance
+    uwPosScratch.x = sx
+    uwPosScratch.z = sz
+    if (floorY > maxY) {
+      // 极浅双岛夹缝：绝不顶出水面，直接压在水面下并隐藏该帧避免穿沙
+      uwPosScratch.y = maxY
+      uwPosScratch.visible = seabedY < maxY - 0.12
+      return uwPosScratch
+    }
+    uwPosScratch.y = Math.max(floorY, Math.min(maxY, targetY))
+    uwPosScratch.visible = true
+    return uwPosScratch
+  }
+
   return {
     group: root,
     update(time, dt, { diverPos, isDiving, underwaterBlend, mood }) {
@@ -2397,7 +2442,7 @@ export function createXishaUnderwaterWorld(
         c.pearl.position.y = 0.20 + open01 * 0.08
       }
 
-      // 3. 近身伴游鱼群中心平滑跟随潜水员所在水深（覆盖 -1.6m .. -19.5m 全深度）
+      // 3. 近身伴游鱼群中心平滑跟随潜水员所在水深（覆盖 -1.8m .. -19.5m 全深度）
       const targetEscortY = Math.min(-1.8, Math.max(-19.5, diverPos.y - 0.35))
       if (!escortInitialized) {
         escortCenter.set(diverPos.x, targetEscortY, diverPos.z)
@@ -2409,7 +2454,7 @@ export function createXishaUnderwaterWorld(
         escortCenter.z += (diverPos.z - escortCenter.z) * followRate
       }
 
-      // 4. 740 条 InstancedMesh 海洋世界高密度鱼群更新（GPU 顶点摆尾 + 地形防穿模 + 潜水员近身避让分流）
+      // 4. 780 条 InstancedMesh 海洋世界高密度鱼群更新（GPU 顶点摆尾 + 绕岛避让 + 绝对水面下限 + 潜水员近身避让分流）
       for (let b = 0; b < instancedBatches.length; b += 1) {
         const batch = instancedBatches[b]
         batch.timeUniform.value = time
@@ -2447,9 +2492,8 @@ export function createXishaUnderwaterWorld(
             }
           }
 
-          // 精确地形净空兜底：绝不让任何一条鱼钻进浅坡或珊瑚山丘地下！
-          const floorY = sampleTerrainHeight(nx, nz, islands) + 0.44
-          ny = Math.max(floorY, Math.min(-0.62, ny))
+          // 水平绕开岛屿陆地与极浅滩，同时强制严格低于海平面 (-0.75m)
+          const safe = resolveUnderwaterPos(nx, nz, ny, 1.35, 0.44, -0.75)
 
           // 解析切线方向确定鱼头朝向 + 轻微侧倾
           const vx = -sinA * f.orbitRx * f.angularVel
@@ -2458,10 +2502,10 @@ export function createXishaUnderwaterWorld(
           const yaw = Math.atan2(vx, vz) + wiggle
           const pitch = -Math.cos(time * f.bobFreq + f.phase) * 0.12
 
-          dummyPos.set(nx, ny, nz)
+          dummyPos.set(safe.x, safe.y, safe.z)
           dummyEuler.set(pitch, yaw, wiggle * 0.35)
           dummyQuat.setFromEuler(dummyEuler)
-          dummyScale.setScalar(f.scale)
+          dummyScale.setScalar(safe.visible ? f.scale : 0)
           dummyMat.compose(dummyPos, dummyQuat, dummyScale)
           batch.mesh.setMatrixAt(i, dummyMat)
         }
@@ -2472,57 +2516,62 @@ export function createXishaUnderwaterWorld(
       for (let i = 0; i < heroFish.length; i += 1) {
         const f = heroFish[i]
         f.angle += f.angularVel * dt
-        const nx = f.homeX + Math.cos(f.angle) * f.orbitRx
-        const nz = f.homeZ + Math.sin(f.angle) * f.orbitRz
-        const floorY = sampleTerrainHeight(nx, nz, islands) + 0.52
+        const rawX = f.homeX + Math.cos(f.angle) * f.orbitRx
+        const rawZ = f.homeZ + Math.sin(f.angle) * f.orbitRz
         const targetY = f.baseY + Math.sin(time * f.bobFreq + f.phase) * f.bobAmp
-        const ny = Math.max(floorY, Math.min(-0.75, targetY))
+        const safe = resolveUnderwaterPos(rawX, rawZ, targetY, 1.55, 0.52, -0.88)
 
-        const dx = nx - f.prevX
-        const dz = nz - f.prevZ
+        f.root.visible = safe.visible
+        const dx = safe.x - f.prevX
+        const dz = safe.z - f.prevZ
         if (dx * dx + dz * dz > 1e-8) {
           f.root.rotation.y = Math.atan2(dx, dz)
         }
-        f.root.position.set(nx, ny, nz)
+        f.root.position.set(safe.x, safe.y, safe.z)
         f.tail.rotation.y = Math.sin(time * f.tailFreq + f.phase) * 0.42
         if (f.pufferPulse) {
           const puff = 1 + 0.13 * (0.5 + 0.5 * Math.sin(time * 1.45 + f.phase))
           f.root.scale.setScalar(f.baseScale * puff)
         }
-        f.prevX = nx
-        f.prevZ = nz
+        f.prevX = safe.x
+        f.prevZ = safe.z
       }
 
       // 5B. 6 条钴蓝金边丝带海鳗 S 形蜿蜒穿行
       for (let i = 0; i < ribbonEels.length; i += 1) {
         const e = ribbonEels[i]
         e.angle += e.angularVel * dt
-        const nx = e.homeX + Math.cos(e.angle) * e.orbitRx
-        const nz = e.homeZ + Math.sin(e.angle) * e.orbitRz
-        const floorY = sampleTerrainHeight(nx, nz, islands) + 0.42
-        const ny = Math.min(-1.0, floorY + 0.28 + Math.sin(time * 1.6 + e.phase) * 0.18)
-        const dx = nx - e.prevX
-        const dz = nz - e.prevZ
+        const rawX = e.homeX + Math.cos(e.angle) * e.orbitRx
+        const rawZ = e.homeZ + Math.sin(e.angle) * e.orbitRz
+        const safe = resolveUnderwaterPos(rawX, rawZ, -18.0, 1.85, 0.55 + Math.sin(time * 1.6 + e.phase) * 0.16, -1.05)
+        e.root.visible = safe.visible
+        const dx = safe.x - e.prevX
+        const dz = safe.z - e.prevZ
         if (dx * dx + dz * dz > 1e-8) {
           e.root.rotation.y = Math.atan2(dx, dz)
         }
-        e.root.position.set(nx, ny, nz)
+        e.root.position.set(safe.x, safe.y, safe.z)
         for (let s = 1; s < e.segments.length; s += 1) {
           e.segments[s].position.x = Math.sin(time * 5.6 - s * 0.72 + e.phase) * (0.06 + s * 0.022)
           e.segments[s].position.y = Math.cos(time * 3.8 - s * 0.55 + e.phase) * 0.035
         }
-        e.prevX = nx
-        e.prevZ = nz
+        e.prevX = safe.x
+        e.prevZ = safe.z
       }
 
       // 5C. 10 只珊瑚海马优雅直立起伏
       for (let i = 0; i < seahorses.length; i += 1) {
         const h = seahorses[i]
-        h.root.position.set(
+        const safe = resolveUnderwaterPos(
           h.baseX + Math.sin(time * 0.75 + h.phase) * 0.18,
-          h.baseY + Math.sin(time * 1.4 + h.phase) * 0.16,
           h.baseZ + Math.cos(time * 0.65 + h.phase) * 0.18,
+          h.baseY + Math.sin(time * 1.4 + h.phase) * 0.16,
+          1.2,
+          0.35,
+          -0.95,
         )
+        h.root.visible = safe.visible
+        h.root.position.set(safe.x, safe.y, safe.z)
         h.root.rotation.z = Math.sin(time * 1.2 + h.phase) * 0.08
       }
 
@@ -2530,16 +2579,16 @@ export function createXishaUnderwaterWorld(
       for (let i = 0; i < whaleSharks.length; i += 1) {
         const w = whaleSharks[i]
         w.angle += w.angularVel * dt
-        const nx = w.homeX + Math.cos(w.angle) * w.orbitRx
-        const nz = w.homeZ + Math.sin(w.angle) * w.orbitRz
-        const floorY = sampleTerrainHeight(nx, nz, islands) + 2.4
-        const ny = Math.max(floorY, Math.min(-2.8, w.baseY + Math.sin(time * 0.38 + w.phase) * 1.25))
-        const dx = nx - w.prevX
-        const dz = nz - w.prevZ
+        const rawX = w.homeX + Math.cos(w.angle) * w.orbitRx
+        const rawZ = w.homeZ + Math.sin(w.angle) * w.orbitRz
+        const safe = resolveUnderwaterPos(rawX, rawZ, w.baseY + Math.sin(time * 0.38 + w.phase) * 1.25, 4.2, 2.4, -3.0)
+        w.root.visible = safe.visible
+        const dx = safe.x - w.prevX
+        const dz = safe.z - w.prevZ
         if (dx * dx + dz * dz > 1e-8) {
           w.root.rotation.y = Math.atan2(dx, dz)
         }
-        w.root.position.set(nx, ny, nz)
+        w.root.position.set(safe.x, safe.y, safe.z)
         w.root.rotation.z = w.angularVel > 0 ? -0.07 : 0.07
         w.tailPivot.rotation.y = Math.sin(time * 1.55 + w.phase) * 0.28
         w.pectoralL.rotation.z = Math.sin(time * 0.9 + w.phase) * 0.06
@@ -2547,107 +2596,110 @@ export function createXishaUnderwaterWorld(
         for (let r = 0; r < w.remoras.length; r += 1) {
           w.remoras[r].rotation.y = Math.sin(time * 6.5 + w.phase + r * 1.4) * 0.14
         }
-        w.prevX = nx
-        w.prevZ = nz
+        w.prevX = safe.x
+        w.prevZ = safe.z
       }
 
       // 6B. 2 条黑鳍礁鲨流畅巡游
       for (let i = 0; i < reefSharks.length; i += 1) {
         const s = reefSharks[i]
         s.angle += s.angularVel * dt
-        const nx = s.homeX + Math.cos(s.angle) * s.orbitRx
-        const nz = s.homeZ + Math.sin(s.angle) * s.orbitRz
-        const floorY = sampleTerrainHeight(nx, nz, islands) + 1.45
-        const ny = Math.max(floorY, Math.min(-1.8, s.baseY + Math.sin(time * 0.65 + s.phase) * 0.85))
-        const dx = nx - s.prevX
-        const dz = nz - s.prevZ
+        const rawX = s.homeX + Math.cos(s.angle) * s.orbitRx
+        const rawZ = s.homeZ + Math.sin(s.angle) * s.orbitRz
+        const safe = resolveUnderwaterPos(rawX, rawZ, s.baseY + Math.sin(time * 0.65 + s.phase) * 0.85, 3.0, 1.45, -2.0)
+        s.root.visible = safe.visible
+        const dx = safe.x - s.prevX
+        const dz = safe.z - s.prevZ
         if (dx * dx + dz * dz > 1e-8) {
           s.root.rotation.y = Math.atan2(dx, dz)
         }
-        s.root.position.set(nx, ny, nz)
+        s.root.position.set(safe.x, safe.y, safe.z)
         s.tailPivot.rotation.y = Math.sin(time * 3.8 + s.phase) * 0.34
-        s.prevX = nx
-        s.prevZ = nz
+        s.prevX = safe.x
+        s.prevZ = safe.z
       }
 
       // 6C. 3 只编队瓶鼻海豚（水平尾鳍上下优雅打水）
       for (let i = 0; i < dolphins.length; i += 1) {
         const d = dolphins[i]
         d.angle += d.angularVel * dt
-        const nx = d.homeX + Math.cos(d.angle) * d.orbitRx
-        const nz = d.homeZ + Math.sin(d.angle) * d.orbitRz
-        const floorY = sampleTerrainHeight(nx, nz, islands) + 1.35
-        const ny = Math.max(floorY, Math.min(-1.3, d.baseY + Math.sin(time * 1.15 + d.phase) * 0.72))
-        const dx = nx - d.prevX
-        const dz = nz - d.prevZ
+        const rawX = d.homeX + Math.cos(d.angle) * d.orbitRx
+        const rawZ = d.homeZ + Math.sin(d.angle) * d.orbitRz
+        const safe = resolveUnderwaterPos(rawX, rawZ, d.baseY + Math.sin(time * 1.15 + d.phase) * 0.72, 2.8, 1.35, -1.5)
+        d.root.visible = safe.visible
+        const dx = safe.x - d.prevX
+        const dz = safe.z - d.prevZ
         if (dx * dx + dz * dz > 1e-8) {
           d.root.rotation.y = Math.atan2(dx, dz)
         }
-        d.root.position.set(nx, ny, nz)
+        d.root.position.set(safe.x, safe.y, safe.z)
         d.root.rotation.x = -Math.cos(time * 1.15 + d.phase) * 0.14
         d.flukePivot.rotation.x = Math.sin(time * 4.6 + d.phase) * 0.38
-        d.prevX = nx
-        d.prevZ = nz
+        d.prevX = safe.x
+        d.prevZ = safe.z
       }
 
       // 6D. 4 只南海巨型魔鬼鱼（蝠鲼）展翼滑翔
       for (let i = 0; i < mantaRays.length; i += 1) {
         const m = mantaRays[i]
         m.angle += m.angularVel * dt
-        const nx = m.homeX + Math.cos(m.angle) * m.orbitRx
-        const nz = m.homeZ + Math.sin(m.angle) * m.orbitRz
-        const floorY = sampleTerrainHeight(nx, nz, islands) + 1.35
-        const ny = Math.max(floorY, Math.min(-1.6, m.baseY + Math.sin(time * 0.55 + m.phase) * 0.95))
-
-        const dx = nx - m.prevX
-        const dz = nz - m.prevZ
+        const rawX = m.homeX + Math.cos(m.angle) * m.orbitRx
+        const rawZ = m.homeZ + Math.sin(m.angle) * m.orbitRz
+        const safe = resolveUnderwaterPos(rawX, rawZ, m.baseY + Math.sin(time * 0.55 + m.phase) * 0.95, 3.2, 1.35, -1.8)
+        m.root.visible = safe.visible
+        const dx = safe.x - m.prevX
+        const dz = safe.z - m.prevZ
         if (dx * dx + dz * dz > 1e-8) {
           m.root.rotation.y = Math.atan2(dx, dz)
         }
         const flap = Math.sin(time * 1.45 + m.phase)
-        m.root.position.set(nx, ny, nz)
+        m.root.position.set(safe.x, safe.y, safe.z)
         m.root.rotation.z = (m.angularVel > 0 ? -0.14 : 0.14) + flap * 0.04
         m.root.rotation.x = Math.cos(time * 0.55 + m.phase) * 0.08
         m.wingL.rotation.z = flap * 0.34
         m.wingR.rotation.z = -flap * 0.34
         m.tail.rotation.y = Math.sin(time * 1.9 + m.phase) * 0.16
-        m.prevX = nx
-        m.prevZ = nz
+        m.prevX = safe.x
+        m.prevZ = safe.z
       }
 
       // 7. 5 只绿海龟舒缓巡游
       for (let i = 0; i < turtles.length; i += 1) {
         const t = turtles[i]
         t.angle += t.angularVel * dt
-        const nx = t.homeX + Math.cos(t.angle) * t.orbitRx
-        const nz = t.homeZ + Math.sin(t.angle) * t.orbitRz
-        const floorY = sampleTerrainHeight(nx, nz, islands) + 0.85
-        const ny = Math.max(floorY, Math.min(-1.1, t.baseY + Math.sin(time * 0.65 + t.phase) * 0.65))
-
-        const dx = nx - t.prevX
-        const dz = nz - t.prevZ
+        const rawX = t.homeX + Math.cos(t.angle) * t.orbitRx
+        const rawZ = t.homeZ + Math.sin(t.angle) * t.orbitRz
+        const safe = resolveUnderwaterPos(rawX, rawZ, t.baseY + Math.sin(time * 0.65 + t.phase) * 0.65, 2.2, 0.85, -1.25)
+        t.root.visible = safe.visible
+        const dx = safe.x - t.prevX
+        const dz = safe.z - t.prevZ
         if (dx * dx + dz * dz > 1e-8) {
           t.root.rotation.y = Math.atan2(dx, dz)
         }
-        t.root.position.set(nx, ny, nz)
+        t.root.position.set(safe.x, safe.y, safe.z)
         const stroke = Math.sin(time * 1.95 + t.phase)
         t.flipperL.rotation.z = stroke * 0.44
         t.flipperL.rotation.y = Math.cos(time * 1.95 + t.phase) * 0.28
         t.flipperR.rotation.z = -stroke * 0.44
         t.flipperR.rotation.y = -Math.cos(time * 1.95 + t.phase) * 0.28
-        t.prevX = nx
-        t.prevZ = nz
+        t.prevX = safe.x
+        t.prevZ = safe.z
       }
 
       // 8. 14 只深海发光水母律动上浮
       for (let i = 0; i < jellyfishes.length; i += 1) {
         const j = jellyfishes[i]
         const pulse = Math.sin(time * j.pulseFreq + j.phase)
-        j.root.position.set(
+        const safe = resolveUnderwaterPos(
           j.baseX + Math.cos(time * 0.25 + j.phase) * j.driftR,
-          j.baseY + Math.sin(time * 0.48 + j.phase) * 0.85,
           j.baseZ + Math.sin(time * 0.22 + j.phase) * j.driftR,
+          j.baseY + Math.sin(time * 0.48 + j.phase) * 0.85,
+          2.0,
+          1.1,
+          -1.6,
         )
+        j.root.visible = safe.visible
+        j.root.position.set(safe.x, safe.y, safe.z)
         j.bell.scale.set(1 + pulse * 0.14, 1 - pulse * 0.16, 1 + pulse * 0.14)
         j.tentacles.rotation.z = Math.sin(time * 1.2 + j.phase) * 0.14
         j.tentacles.rotation.x = Math.cos(time * 1.05 + j.phase) * 0.14
