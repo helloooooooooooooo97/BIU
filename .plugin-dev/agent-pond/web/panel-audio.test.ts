@@ -528,6 +528,8 @@ describe('panel.tsx source & live render checks', () => {
     await waitFor(() => {
       expect(view.container.querySelector('.ap3-dive-toggle')).not.toBeNull()
     })
+    // Bottom-left minimap card must never be rendered
+    expect(view.container.querySelector('.ap3-minimap-card')).toBeNull()
 
     const diveBtn = view.container.querySelector('.ap3-dive-toggle') as HTMLButtonElement
     expect(diveBtn.getAttribute('aria-pressed')).toBe('false')
