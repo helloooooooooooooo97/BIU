@@ -76,6 +76,12 @@ import {
   createXishaUnderwaterWorld,
   type XishaUnderwaterWorld,
 } from './world-underwater.ts'
+import {
+  createUnderwaterOpticsSystem,
+  createUnderwaterPostProcess,
+  type UnderwaterOpticsSystem,
+  type UnderwaterPostProcess,
+} from './underwater-optics.ts'
 
 export interface Atoll3DViewHandle {
   flyToPond: (pondId: string, closeUp?: boolean) => void
@@ -531,6 +537,8 @@ interface EngineRuntime {
   islandHandles: AnimatedIslandHandle[]
   lagoonLife: LagoonLifeSystem
   underwaterWorld: XishaUnderwaterWorld | null
+  underwaterOptics: UnderwaterOpticsSystem
+  underwaterPost: UnderwaterPostProcess
   diverLight: THREE.PointLight
   anglerSystem: IslandAnglerSystem
   decorSystem: IslandDecorSystem
@@ -1168,14 +1176,22 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       const skyDome = createSkyDomeMesh(initMood, initBiome)
       scene.add(skyDome.mesh)
 
-      // 程序化 PBR 材质库 + 地形 + 大洋 + 快艇 + 生态
+      // 程序化 PBR 材质库 + 水下物理光学系统 + 地形 + 大洋 + 快艇 + 生态
       const mats = createAtollMaterialLibrary()
       const sharedMatSet = new Set<THREE.Material>(mats.materials)
+      const underwaterOptics = createUnderwaterOpticsSystem()
+      const underwaterPost = createUnderwaterPostProcess(renderer)
+      underwaterPost.resize(initW, initH, adaptiveDpr.currentDpr)
       const initIslands = latestRef.current.islands
       const initIsFishing = latestRef.current.isFishingScene
       const initTerrainIslands = latestRef.current.terrainIslands
 
-      const terrain = buildAtollTerrain(initTerrainIslands, mats.sandNormalMap, initBiome)
+      const terrain = buildAtollTerrain(
+        initTerrainIslands,
+        mats.sandNormalMap,
+        initBiome,
+        underwaterOptics.applyToMaterial,
+      )
       terrain.mesh.visible = initTerrainIslands.length > 0
       scene.add(terrain.mesh)
 
@@ -1211,7 +1227,11 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
 
       const underwaterWorld =
         initFisheryKey === 'xisha'
-          ? createXishaUnderwaterWorld(initTerrainIslands, mats)
+          ? createXishaUnderwaterWorld(
+              initTerrainIslands,
+              mats,
+              underwaterOptics.applyToMaterial,
+            )
           : null
       if (underwaterWorld) {
         scene.add(underwaterWorld.group)
@@ -1252,6 +1272,8 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         islandHandles,
         lagoonLife,
         underwaterWorld,
+        underwaterOptics,
+        underwaterPost,
         diverLight,
         anglerSystem,
         decorSystem,
@@ -1729,6 +1751,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
           if (dprStep.changed) {
             renderer.setPixelRatio(dprStep.nextDpr)
             renderer.setSize(viewportW, viewportH, false)
+            engine.underwaterPost.resize(viewportW, viewportH, dprStep.nextDpr)
           }
           animTime += dt
         }
@@ -2129,7 +2152,8 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
           )
         }
         fog.color.copy(surfaceFogColor).lerp(UNDERWATER_FOG_SCRATCH, uwBlend)
-        const targetUwDensity = 0.0145 + depthGrad01 * 0.0055
+        // 略降指数雾密度，让 Beer-Lambert 光谱吸收与太阳 Mie 前向散射主导层次感而非平涂灰雾
+        const targetUwDensity = 0.0085 + depthGrad01 * 0.004
         fog.density = surfaceFogDensity + (targetUwDensity - surfaceFogDensity) * uwBlend
         if (scene.background instanceof THREE.Color) {
           scene.background.copy(fog.color)
@@ -2208,8 +2232,19 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
           underwaterBlend: engine.underwaterBlend,
           mood: cur.mood,
         })
+        engine.underwaterOptics.update({
+          time: animTime,
+          underwaterBlend: engine.underwaterBlend,
+          camera,
+          sunDir: sunDirVec,
+          mood: cur.mood,
+        })
 
-        renderer.render(scene, camera)
+        engine.underwaterPost.render(scene, camera, {
+          underwaterBlend: engine.underwaterBlend,
+          time: animTime,
+          reducedMotion: prefersReducedMotion,
+        })
 
         // 潜水模式隐藏水面以上的 2D 岛屿与钓手悬浮标签，让海底世界 100% 纯净沉浸
         const hideSurfaceOverlays = wantDive || engine.underwaterBlend > 0.12
@@ -2381,6 +2416,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
           adaptiveDpr = { ...adaptiveDpr, maxDpr: maxAllowedDpr, currentDpr: clampedDpr }
           renderer.setPixelRatio(clampedDpr)
           renderer.setSize(rawW, rawH, false)
+          engine.underwaterPost.resize(rawW, rawH, clampedDpr)
           engine.dirty = true
         }
         syncLoopState()
@@ -2465,6 +2501,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         skyDome.dispose()
         if (engine.envTexture) engine.envTexture.dispose()
         mats.dispose()
+        engine.underwaterPost.dispose()
         renderer.dispose()
         engineRef.current = null
       }
@@ -2506,7 +2543,11 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         eng.underwaterWorld = null
       }
       if (activeFisheryKey === 'xisha') {
-        eng.underwaterWorld = createXishaUnderwaterWorld(terrainIslands, eng.mats)
+        eng.underwaterWorld = createXishaUnderwaterWorld(
+          terrainIslands,
+          eng.mats,
+          eng.underwaterOptics.applyToMaterial,
+        )
         eng.scene.add(eng.underwaterWorld.group)
       }
 

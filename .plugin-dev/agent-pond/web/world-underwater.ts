@@ -14,6 +14,18 @@ import * as THREE from 'three'
 import { hashUnit, sampleTerrainHeight, type IslandPlacement, type WorldMood } from './atoll-layout.ts'
 import type { AtollMaterialLibrary } from './pbr-textures.ts'
 
+export interface UnderwaterMaterialOpticsOptions {
+  caustics?: number
+  translucency?: number
+  organicNoise?: number
+  absorptionScale?: number
+}
+
+export type UnderwaterMaterialOpticsFn = (
+  mat: THREE.MeshStandardMaterial,
+  opts?: UnderwaterMaterialOpticsOptions,
+) => void
+
 export interface XishaUnderwaterWorld {
   group: THREE.Group
   update: (
@@ -473,6 +485,859 @@ void main() {
 }
 `
 
+/** 钳制数值到 [0, 1] */
+function clamp01(v: number): number {
+  return v < 0 ? 0 : v > 1 ? 1 : v
+}
+
+/** 线性插值 */
+function lerpNum(a: number, b: number, t: number): number {
+  return a + (b - a) * t
+}
+
+/** 快速确定性 3D 格点哈希（零外部依赖，返回值域 [0, 1)） */
+function hash3(ix: number, iy: number, iz: number): number {
+  const n = Math.sin(ix * 127.1 + iy * 311.7 + iz * 74.7) * 43758.5453123
+  return n - Math.floor(n)
+}
+
+/** 连续平滑 3D 数值噪声（返回值域 [0, 1]） */
+function noise3(x: number, y: number, z: number): number {
+  const ix = Math.floor(x)
+  const iy = Math.floor(y)
+  const iz = Math.floor(z)
+  const fx = x - ix
+  const fy = y - iy
+  const fz = z - iz
+  const ux = fx * fx * (3 - 2 * fx)
+  const uy = fy * fy * (3 - 2 * fy)
+  const uz = fz * fz * (3 - 2 * fz)
+
+  const n000 = hash3(ix, iy, iz)
+  const n100 = hash3(ix + 1, iy, iz)
+  const n010 = hash3(ix, iy + 1, iz)
+  const n110 = hash3(ix + 1, iy + 1, iz)
+  const n001 = hash3(ix, iy, iz + 1)
+  const n101 = hash3(ix + 1, iy, iz + 1)
+  const n011 = hash3(ix, iy + 1, iz + 1)
+  const n111 = hash3(ix + 1, iy + 1, iz + 1)
+
+  const nx00 = n000 + (n100 - n000) * ux
+  const nx10 = n010 + (n110 - n010) * ux
+  const nx01 = n001 + (n101 - n001) * ux
+  const nx11 = n011 + (n111 - n011) * ux
+
+  const nxy0 = nx00 + (nx10 - nx00) * uy
+  const nxy1 = nx01 + (nx11 - nx01) * uy
+  return nxy0 + (nxy1 - nxy0) * uz
+}
+
+/** 确定性 3D 分形布朗运动噪声 FBM（零依赖，返回值域约 [-1, 1]） */
+function fbm3(x: number, y: number, z: number, octaves = 4): number {
+  let sum = 0
+  let amp = 0.5
+  let freq = 1.0
+  let norm = 0
+  for (let o = 0; o < octaves; o += 1) {
+    sum += (noise3(x * freq, y * freq, z * freq) * 2 - 1) * amp
+    norm += amp
+    freq *= 2.07
+    amp *= 0.5
+  }
+  return norm > 0 ? sum / norm : 0
+}
+
+/** 对非索引 PolyhedronGeometry 按空间重合顶点焊接平均法线，消除硬边低模棱角感 */
+function computeWeldedSmoothNormals(geo: THREE.BufferGeometry): void {
+  geo.computeVertexNormals()
+  const pos = geo.attributes.position
+  const norm = geo.attributes.normal
+  if (!pos || !norm) return
+  const accum = new Map<string, [number, number, number]>()
+  const keys = new Array<string>(pos.count)
+  for (let i = 0; i < pos.count; i += 1) {
+    const key = `${Math.round(pos.getX(i) * 500)},${Math.round(pos.getY(i) * 500)},${Math.round(pos.getZ(i) * 500)}`
+    keys[i] = key
+    const existing = accum.get(key)
+    const nx = norm.getX(i)
+    const ny = norm.getY(i)
+    const nz = norm.getZ(i)
+    if (existing) {
+      existing[0] += nx
+      existing[1] += ny
+      existing[2] += nz
+    } else {
+      accum.set(key, [nx, ny, nz])
+    }
+  }
+  for (let i = 0; i < pos.count; i += 1) {
+    const v = accum.get(keys[i])!
+    const len = Math.hypot(v[0], v[1], v[2]) || 1
+    norm.setXYZ(i, v[0] / len, v[1] / len, v[2] / len)
+  }
+  norm.needsUpdate = true
+}
+
+/** 写入岩石/礁塔/拱门底部暗苔岩→顶层石灰赭石的顶点色 AO 与钙化渐变 */
+function writeLimestoneVertexColors(
+  geo: THREE.BufferGeometry,
+  getCrevice01: (idx: number, x: number, y: number, z: number, ny: number) => number,
+  getHeight01: (idx: number, x: number, y: number, z: number) => number,
+): void {
+  const pos = geo.attributes.position
+  const norm = geo.attributes.normal
+  const colors = new Float32Array(pos.count * 3)
+  // 深青苔石板底色 → 海洋风化石灰中灰 → 日晒钙化暖赭顶层
+  const cDarkR = 0.16, cDarkG = 0.25, cDarkB = 0.29
+  const cMidR = 0.50, cMidG = 0.56, cMidB = 0.54
+  const cTopR = 0.84, cTopG = 0.79, cTopB = 0.66
+
+  for (let i = 0; i < pos.count; i += 1) {
+    const x = pos.getX(i)
+    const y = pos.getY(i)
+    const z = pos.getZ(i)
+    const ny = norm ? norm.getY(i) : 0.5
+    const h01 = clamp01(getHeight01(i, x, y, z))
+    const crev = clamp01(getCrevice01(i, x, y, z, ny))
+    const upness = clamp01(ny * 0.55 + 0.45)
+    // 顶部受光钙化因子 + 缝隙/底部深暗 AO
+    const shade = clamp01((0.28 + 0.72 * h01) * (0.45 + 0.55 * upness) * (0.58 + 0.42 * crev))
+    const calcify = clamp01((upness - 0.52) * 1.45 * (0.35 + 0.65 * h01))
+
+    let r: number
+    let g: number
+    let b: number
+    if (shade < 0.52) {
+      const t = shade / 0.52
+      r = lerpNum(cDarkR, cMidR, t)
+      g = lerpNum(cDarkG, cMidG, t)
+      b = lerpNum(cDarkB, cMidB, t)
+    } else {
+      const t = (shade - 0.52) / 0.48
+      r = lerpNum(cMidR, cTopR, t * 0.78)
+      g = lerpNum(cMidG, cTopG, t * 0.78)
+      b = lerpNum(cMidB, cTopB, t * 0.78)
+    }
+    // 上表面石灰白化层叠
+    r = lerpNum(r, cTopR * 1.06, calcify * 0.55)
+    g = lerpNum(g, cTopG * 1.05, calcify * 0.55)
+    b = lerpNum(b, cTopB * 1.04, calcify * 0.55)
+
+    colors[i * 3] = r
+    colors[i * 3 + 1] = g
+    colors[i * 3 + 2] = b
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3))
+}
+
+/** 3D FBM 噪声雕刻的层状侵蚀珊瑚石灰岩（带光滑焊接法线与底部/缝隙 AO 顶点色） */
+function createSculptedRockGeometry(radius: number, detail: number, seed: number): THREE.BufferGeometry {
+  const geo = new THREE.IcosahedronGeometry(radius, detail)
+  const pos = geo.attributes.position
+  const sx = seed * 17.31
+  const sy = seed * 31.17
+  const sz = seed * 47.53
+  const dispArr = new Float32Array(pos.count)
+
+  for (let i = 0; i < pos.count; i += 1) {
+    const ox = pos.getX(i)
+    const oy = pos.getY(i)
+    const oz = pos.getZ(i)
+    const len = Math.hypot(ox, oy, oz) || 1
+    const nx = ox / len
+    const ny = oy / len
+    const nz = oz / len
+
+    const macro = fbm3(nx * 1.65 + sx, ny * 1.65 + sy, nz * 1.65 + sz, 4)
+    // 水平沉积岩层阶梯纹理
+    const strata = Math.sin(ny * 10.5 + macro * 2.5 + seed * 1.3) * 0.085
+    // 脊状碎岩细节
+    const ridge = (0.48 - Math.abs(fbm3(nx * 3.7 - sy, ny * 3.7 + sz, nz * 3.7 + sx, 3))) * 0.24
+    const disp = 1.0 + macro * 0.34 + strata + ridge
+    dispArr[i] = disp
+
+    // 底部轻微压平以稳固嵌入海床沙坡
+    const flatBot = ny < -0.22 ? 1.0 - (-0.22 - ny) * 0.36 : 1.0
+    const r = radius * disp
+    pos.setXYZ(i, nx * r, ny * r * flatBot, nz * r)
+  }
+
+  computeWeldedSmoothNormals(geo)
+  writeLimestoneVertexColors(
+    geo,
+    (idx) => (dispArr[idx] - 0.68) / 0.64,
+    (_idx, _x, y) => (y / (radius * 1.25)) * 0.5 + 0.5,
+  )
+  return geo
+}
+
+/** 3D FBM 噪声雕刻的深海阶梯状珊瑚礁塔（悬挑岩檐 + 底部扩根 + 垂直沟槽 + 底到顶 AO 顶点色） */
+function createSculptedBommieGeometry(seed: number): THREE.BufferGeometry {
+  const geo = new THREE.CylinderGeometry(0.64, 1.32, 1.0, 22, 14, false)
+  const pos = geo.attributes.position
+  const sx = seed * 13.7
+  const sy = seed * 7.13
+  const sz = seed * 19.4
+  const dispArr = new Float32Array(pos.count)
+
+  for (let i = 0; i < pos.count; i += 1) {
+    const ox = pos.getX(i)
+    const oy = pos.getY(i)
+    const oz = pos.getZ(i)
+    const h01 = clamp01(oy + 0.5) // 0 = seabed base, 1 = crown
+    const radial = Math.hypot(ox, oz)
+    const ang = Math.atan2(oz, ox)
+
+    const n = fbm3(ox * 1.75 + sx, h01 * 3.4 + sy, oz * 1.75 - sz, 4)
+    // 阶梯状悬挑岩台（2~3 层自然凸起珊瑚檐）
+    const terrace = Math.sin(h01 * Math.PI * 5.2 + n * 1.9 + seed) * 0.16 * (0.35 + 0.65 * Math.sin(h01 * Math.PI))
+    // 底部宽厚扎根外扩
+    const rootFlare = Math.pow(Math.max(0, 1 - h01 * 3.2), 2.0) * 0.32
+    // 海流侵蚀纵向棱槽
+    const flute = Math.sin(ang * 5.0 + n * 2.4 + seed * 1.7) * 0.13
+    const radialScale = Math.max(0.45, 1.0 + n * 0.28 + terrace + rootFlare + flute)
+    dispArr[i] = radialScale
+
+    // 自然微弯倾斜（打破机械垂直柱感）
+    const leanX = Math.sin(h01 * Math.PI * 1.15 + seed * 2.1) * 0.14
+    const leanZ = Math.cos(h01 * Math.PI * 1.05 - seed * 1.6) * 0.14
+    // 顶部岩冠高低起伏而非一刀切平
+    const topBump = h01 > 0.92 ? (n * 0.11 + (1 - clamp01(radial / 0.8)) * 0.08) : n * 0.03
+
+    pos.setXYZ(i, ox * radialScale + leanX, oy + topBump, oz * radialScale + leanZ)
+  }
+
+  geo.computeVertexNormals()
+  writeLimestoneVertexColors(
+    geo,
+    (idx, _x, _y, _z, ny) => clamp01((dispArr[idx] - 0.65) / 0.72) * (ny < -0.15 ? 0.55 : 1.0),
+    (_idx, _x, y) => clamp01(y + 0.5),
+  )
+  return geo
+}
+
+/** 3D FBM 噪声侵蚀雕刻的巨型海底珊瑚石灰岩拱门（厚实桥墩 + 沧桑岩缝 + 拱腹暗部 AO 顶点色） */
+function createSculptedArchGeometry(seed: number): THREE.BufferGeometry {
+  const geo = new THREE.TorusGeometry(4.2, 0.84, 16, 40, Math.PI)
+  const pos = geo.attributes.position
+  const sx = seed * 23.1
+  const sy = seed * 11.7
+  const sz = seed * 37.3
+  const dispArr = new Float32Array(pos.count)
+
+  for (let i = 0; i < pos.count; i += 1) {
+    const ox = pos.getX(i)
+    const oy = pos.getY(i)
+    const oz = pos.getZ(i)
+
+    // 拱门环脊中心参考点（半径 4.2 在 XY 平面内）
+    const theta = Math.atan2(Math.max(0, oy), ox) // 0..PI
+    const spineX = Math.cos(theta) * 4.2
+    const spineY = Math.sin(theta) * 4.2
+    const dx = ox - spineX
+    const dy = oy - spineY
+    const dz = oz
+    const tubeDist = Math.hypot(dx, dy, dz) || 0.84
+
+    const nMacro = fbm3(ox * 0.42 + sx, oy * 0.42 + sy, oz * 0.42 + sz, 4)
+    const nCrag = (0.5 - Math.abs(fbm3(ox * 1.15 - sz, oy * 1.15 + sx, oz * 1.15 + sy, 3))) * 0.28
+    const strata = Math.sin(oy * 2.6 + nMacro * 2.2) * 0.10
+    // 两侧拱脚桥墩粗壮扎实，拱顶略收窄更具自然海蚀洞感
+    const footFactor = Math.pow(Math.abs(Math.cos(theta)), 2.2)
+    const radiusScale = Math.max(0.55, 0.92 + footFactor * 0.46 + nMacro * 0.34 + nCrag + strata)
+    dispArr[i] = radiusScale
+
+    const scaleRatio = (0.84 * radiusScale) / tubeDist
+    // 拱门轮廓轻微有机扭曲
+    const spanWobble = Math.sin(theta * 3.0 + seed) * 0.22
+    pos.setXYZ(
+      i,
+      spineX + dx * scaleRatio,
+      spineY + dy * scaleRatio + Math.sin(theta * 2.0 + seed) * 0.16,
+      dz * scaleRatio * 1.12 + spanWobble,
+    )
+  }
+
+  geo.computeVertexNormals()
+  writeLimestoneVertexColors(
+    geo,
+    (idx, _x, _y, _z, ny) => clamp01((dispArr[idx] - 0.65) / 0.85) * (ny < -0.1 ? 0.52 : 1.0),
+    (_idx, _x, y) => clamp01(y / 5.2),
+  )
+  return geo
+}
+
+/** 零 DOM 依赖：程序化多孔石珊瑚微凹凸切线空间法线贴图（无缝平铺 64×64 DataTexture） */
+function createCoralPorousNormalTexture(size = 64): THREE.DataTexture {
+  const height = new Float32Array(size * size)
+  const cells = 8
+  const poreX = new Float32Array(cells * cells)
+  const poreY = new Float32Array(cells * cells)
+  const poreR = new Float32Array(cells * cells)
+
+  for (let cy = 0; cy < cells; cy += 1) {
+    for (let cx = 0; cx < cells; cx += 1) {
+      const ci = cy * cells + cx
+      poreX[ci] = cx + 0.18 + hash3(cx, cy, 11) * 0.64
+      poreY[ci] = cy + 0.18 + hash3(cx, cy, 29) * 0.64
+      poreR[ci] = 0.24 + hash3(cx, cy, 47) * 0.18
+    }
+  }
+
+  for (let y = 0; y < size; y += 1) {
+    const v = (y / size) * cells
+    const gy = Math.floor(v)
+    for (let x = 0; x < size; x += 1) {
+      const u = (x / size) * cells
+      const gx = Math.floor(u)
+      let minDist = 99
+      let bestR = 0.3
+      for (let oy = -1; oy <= 1; oy += 1) {
+        const ny = (gy + oy + cells) % cells
+        for (let ox = -1; ox <= 1; ox += 1) {
+          const nx = (gx + ox + cells) % cells
+          const ci = ny * cells + nx
+          let dx = poreX[ci] - u
+          let dy = poreY[ci] - v
+          if (dx > cells * 0.5) dx -= cells
+          if (dx < -cells * 0.5) dx += cells
+          if (dy > cells * 0.5) dy -= cells
+          if (dy < -cells * 0.5) dy += cells
+          const d = Math.hypot(dx, dy)
+          if (d < minDist) {
+            minDist = d
+            bestR = poreR[ci]
+          }
+        }
+      }
+      const normD = minDist / bestR
+      const pit = normD < 1.0 ? -Math.pow(1.0 - normD, 1.8) * 0.72 : 0
+      const rim = Math.exp(-Math.pow((normD - 1.05) / 0.32, 2)) * 0.32
+      const px = (x / size) * TAU
+      const py = (y / size) * TAU
+      const grain =
+        Math.sin(px * 6 + py * 5) * 0.08 +
+        Math.cos(px * 11 - py * 9) * 0.06 +
+        (hash3(x, y, 73) - 0.5) * 0.14
+      height[y * size + x] = 0.5 + pit + rim + grain
+    }
+  }
+
+  const data = new Uint8Array(size * size * 4)
+  const strength = 2.6
+  for (let y = 0; y < size; y += 1) {
+    const ym = (y - 1 + size) % size
+    const yp = (y + 1) % size
+    for (let x = 0; x < size; x += 1) {
+      const xm = (x - 1 + size) % size
+      const xp = (x + 1) % size
+      const hL = height[y * size + xm]
+      const hR = height[y * size + xp]
+      const hD = height[ym * size + x]
+      const hU = height[yp * size + x]
+      let nx = (hL - hR) * strength
+      let ny = (hD - hU) * strength
+      let nz = 1.0
+      const invLen = 1 / (Math.hypot(nx, ny, nz) || 1)
+      nx *= invLen
+      ny *= invLen
+      nz *= invLen
+      const idx = (y * size + x) * 4
+      data[idx] = Math.round((nx * 0.5 + 0.5) * 255)
+      data[idx + 1] = Math.round((ny * 0.5 + 0.5) * 255)
+      data[idx + 2] = Math.round((nz * 0.5 + 0.5) * 255)
+      data[idx + 3] = 255
+    }
+  }
+
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat, THREE.UnsignedByteType)
+  tex.wrapS = THREE.RepeatWrapping
+  tex.wrapT = THREE.RepeatWrapping
+  tex.repeat.set(3, 3)
+  tex.magFilter = THREE.LinearFilter
+  tex.minFilter = THREE.LinearFilter
+  tex.needsUpdate = true
+  return tex
+}
+
+/** 零 DOM 依赖：柔和径向接触阴影 AO 贴图（用于礁石/礁塔/拱门/砗磲贝贴地扎根感） */
+function createContactShadowTexture(size = 64): THREE.DataTexture {
+  const data = new Uint8Array(size * size * 4)
+  const half = (size - 1) * 0.5
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) {
+      const dx = (x - half) / half
+      const dy = (y - half) / half
+      const ang = Math.atan2(dy, dx)
+      const edgeWarp = 1.0 + Math.sin(ang * 3.0 + 0.6) * 0.06 + Math.cos(ang * 5.0 - 0.9) * 0.04
+      const d = Math.hypot(dx, dy) / edgeWarp
+      const alpha = d >= 1 ? 0 : Math.pow(Math.max(0, 1 - d * d), 2.15)
+      const idx = (y * size + x) * 4
+      data[idx] = 255
+      data[idx + 1] = 255
+      data[idx + 2] = 255
+      data[idx + 3] = Math.round(alpha * 255)
+    }
+  }
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat, THREE.UnsignedByteType)
+  tex.magFilter = THREE.LinearFilter
+  tex.minFilter = THREE.LinearFilter
+  tex.needsUpdate = true
+  return tex
+}
+
+/** 多级分叉渐细有机鹿角珊瑚几何体（带暗根→浅色活体生长尖端顶点色渐变与 UV） */
+function createFractalCoralGeometry(seed: number): THREE.BufferGeometry {
+  const positions: number[] = []
+  const uvs: number[] = []
+  const colors: number[] = []
+  const indices: number[] = []
+
+  const radialSegs = 6
+  const upRef = new THREE.Vector3(0, 1, 0)
+  const altRef = new THREE.Vector3(1, 0, 0)
+  const vDir = new THREE.Vector3()
+  const vRight = new THREE.Vector3()
+  const vFwd = new THREE.Vector3()
+
+  const emitTube = (
+    origin: THREE.Vector3,
+    dir: THREE.Vector3,
+    length: number,
+    rStart: number,
+    rEnd: number,
+    progStart: number,
+    progEnd: number,
+    isTip: boolean,
+    salt: number,
+  ): THREE.Vector3 => {
+    const steps = 3
+    vDir.copy(dir).normalize()
+    const ref = Math.abs(vDir.y) > 0.92 ? altRef : upRef
+    vRight.crossVectors(vDir, ref).normalize()
+    vFwd.crossVectors(vRight, vDir).normalize()
+
+    const ringCount = isTip ? steps + 2 : steps + 1
+    const baseVertex = positions.length / 3
+    let curX = origin.x
+    let curY = origin.y
+    let curZ = origin.z
+    const endPoint = new THREE.Vector3()
+
+    for (let s = 0; s < ringCount; s += 1) {
+      const isCap = isTip && s === ringCount - 1
+      const t = isCap ? 1.04 : Math.min(1, s / steps)
+      const prog = lerpNum(progStart, progEnd, Math.min(1, t))
+      // 有机弧度偏移（让枝条自然向外微弯）
+      const curve = Math.sin(t * Math.PI) * length * 0.14
+      const bendA = Math.sin(salt * 1.9 + seed) * curve
+      const bendB = Math.cos(salt * 2.3 - seed) * curve
+      curX = origin.x + vDir.x * length * t + vRight.x * bendA + vFwd.x * bendB
+      curY = origin.y + vDir.y * length * t + vRight.y * bendA + vFwd.y * bendB
+      curZ = origin.z + vDir.z * length * t + vRight.z * bendA + vFwd.z * bendB
+      if (s === steps) {
+        endPoint.set(curX, curY, curZ)
+      }
+
+      const r = isCap ? rEnd * 0.25 : lerpNum(rStart, rEnd, t)
+      // 暗根 (0.45) → 饱满珊瑚中段 (0.92) → 浅白活体生长芽尖 (1.18)
+      const tipGlow = Math.pow(clamp01((prog - 0.62) / 0.38), 1.6)
+      const cr = lerpNum(0.45, 0.94, prog) + tipGlow * 0.24
+      const cg = lerpNum(0.43, 0.91, prog) + tipGlow * 0.24
+      const cb = lerpNum(0.46, 0.90, prog) + tipGlow * 0.20
+
+      for (let k = 0; k < radialSegs; k += 1) {
+        const ang = (k / radialSegs) * TAU
+        const ca = Math.cos(ang)
+        const sa = Math.sin(ang)
+        const bump = 1.0 + Math.sin(ang * 3 + s * 2.1 + salt) * 0.11
+        const px = curX + (vRight.x * ca + vFwd.x * sa) * r * bump
+        const py = curY + (vRight.y * ca + vFwd.y * sa) * r * bump
+        const pz = curZ + (vRight.z * ca + vFwd.z * sa) * r * bump
+        positions.push(px, py, pz)
+        uvs.push(k / radialSegs, prog * 2.2)
+        colors.push(cr, cg, cb)
+      }
+    }
+
+    for (let s = 0; s < ringCount - 1; s += 1) {
+      const rowA = baseVertex + s * radialSegs
+      const rowB = baseVertex + (s + 1) * radialSegs
+      for (let k = 0; k < radialSegs; k += 1) {
+        const kn = (k + 1) % radialSegs
+        indices.push(rowA + k, rowB + k, rowB + kn)
+        indices.push(rowA + k, rowB + kn, rowA + kn)
+      }
+    }
+
+    if (isTip) {
+      // 闭合圆润活体芽尖
+      const tipIdx = positions.length / 3
+      const tipX = curX + vDir.x * rEnd * 0.55
+      const tipY = curY + vDir.y * rEnd * 0.55
+      const tipZ = curZ + vDir.z * rEnd * 0.55
+      positions.push(tipX, tipY, tipZ)
+      uvs.push(0.5, 2.4)
+      colors.push(1.20, 1.18, 1.12)
+      const lastRow = baseVertex + (ringCount - 1) * radialSegs
+      for (let k = 0; k < radialSegs; k += 1) {
+        const kn = (k + 1) % radialSegs
+        indices.push(lastRow + k, tipIdx, lastRow + kn)
+      }
+    }
+
+    return endPoint
+  }
+
+  // 4 根主枝呈自然放射状生长，每根主枝分叉 2 级细枝
+  const primaryCount = 4
+  for (let p = 0; p < primaryCount; p += 1) {
+    const yaw = (p / primaryCount) * TAU + (hash3(seed, p, 1) - 0.5) * 0.55
+    const tilt = 0.24 + hash3(seed, p, 2) * 0.34
+    const pDir = new THREE.Vector3(Math.cos(yaw) * Math.sin(tilt), Math.cos(tilt), Math.sin(yaw) * Math.sin(tilt)).normalize()
+    const pOrigin = new THREE.Vector3(Math.cos(yaw) * 0.08, 0, Math.sin(yaw) * 0.08)
+    const pLen = 0.44 + hash3(seed, p, 3) * 0.22
+    const pEnd = emitTube(pOrigin, pDir, pLen, 0.095, 0.068, 0.0, 0.44, false, p * 7 + 1)
+
+    const secCount = 2 + (p % 2)
+    for (let c = 0; c < secCount; c += 1) {
+      const sYaw = yaw + (c - (secCount - 1) * 0.5) * 0.92 + (hash3(seed, p * 5 + c, 4) - 0.5) * 0.35
+      const sTilt = Math.min(1.05, tilt + 0.16 + hash3(seed, p * 5 + c, 5) * 0.28)
+      const sDir = new THREE.Vector3(Math.cos(sYaw) * Math.sin(sTilt), Math.cos(sTilt), Math.sin(sYaw) * Math.sin(sTilt)).normalize()
+      const sLen = 0.34 + hash3(seed, p * 5 + c, 6) * 0.18
+      const sEnd = emitTube(pEnd, sDir, sLen, 0.064, 0.044, 0.42, 0.74, false, p * 13 + c * 3 + 2)
+
+      for (let t = 0; t < 2; t += 1) {
+        const tYaw = sYaw + (t === 0 ? -0.58 : 0.58) + (hash3(seed, p * 11 + c * 3 + t, 7) - 0.5) * 0.3
+        const tTilt = Math.max(0.08, sTilt + (t === 0 ? -0.18 : 0.22))
+        const tDir = new THREE.Vector3(Math.cos(tYaw) * Math.sin(tTilt), Math.cos(tTilt), Math.sin(tYaw) * Math.sin(tTilt)).normalize()
+        const tLen = 0.20 + hash3(seed, p * 11 + c * 3 + t, 8) * 0.14
+        emitTube(sEnd, tDir, tLen, 0.042, 0.026, 0.72, 1.0, true, p * 19 + c * 7 + t)
+      }
+    }
+  }
+
+  const geo = new THREE.BufferGeometry()
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2))
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3))
+  geo.setIndex(indices)
+  geo.computeVertexNormals()
+  return geo
+}
+
+/** 荷叶波浪边缘多层桌形珊瑚（Acropora table coral，有机扇贝褶皱边 + 底座暗影→边缘浅色生长纹） */
+function createRuffledTableCoralGeometry(seed: number): THREE.BufferGeometry {
+  const radSegs = 28
+  const ringSegs = 7
+  const positions: number[] = []
+  const uvs: number[] = []
+  const colors: number[] = []
+  const indices: number[] = []
+
+  // 构建闭合回转截面：从底托柄(0) → 阴影底盘(1..2) → 波浪外缘(3) → 顶面荷叶盘(4..6) → 盘心(7)
+  const profile: Array<{ r: number; y: number; isTop: boolean; rimWeight: number }> = [
+    { r: 0.17, y: -0.16, isTop: false, rimWeight: 0.0 },
+    { r: 0.28, y: -0.04, isTop: false, rimWeight: 0.08 },
+    { r: 0.74, y: 0.05, isTop: false, rimWeight: 0.55 },
+    { r: 1.02, y: 0.11, isTop: true, rimWeight: 1.0 },
+    { r: 0.86, y: 0.16, isTop: true, rimWeight: 0.85 },
+    { r: 0.54, y: 0.17, isTop: true, rimWeight: 0.45 },
+    { r: 0.22, y: 0.14, isTop: true, rimWeight: 0.18 },
+  ]
+
+  for (let ri = 0; ri < ringSegs; ri += 1) {
+    const p = profile[ri]
+    for (let k = 0; k < radSegs; k += 1) {
+      const theta = (k / radSegs) * TAU
+      const ct = Math.cos(theta)
+      const st = Math.sin(theta)
+      const n = fbm3(ct * 1.8 + seed * 5.1, p.y * 2.0, st * 1.8 - seed * 3.7, 3)
+      // 扇贝波浪花瓣外轮廓
+      const scallop =
+        1.0 +
+        p.rimWeight *
+          (0.14 * Math.sin(theta * 5.0 + seed * 1.7) +
+            0.09 * Math.cos(theta * 9.0 - seed * 2.3) +
+            0.08 * n)
+      const r = p.r * scallop
+      // 荷叶边缘柔和起伏波浪
+      const ruffleY =
+        p.rimWeight *
+        p.rimWeight *
+        (0.085 * Math.sin(theta * 6.0 + seed * 1.3) +
+          0.05 * Math.cos(theta * 11.0 - seed) +
+          0.045 * n)
+      const growthRidge = p.isTop ? Math.sin(p.r * Math.PI * 7.0) * 0.014 : 0
+      const x = ct * r
+      const y = p.y + ruffleY + growthRidge
+      const z = st * r
+
+      positions.push(x, y, z)
+      uvs.push(x * 0.55 + 0.5, z * 0.55 + 0.5)
+
+      if (!p.isTop) {
+        // 桌形珊瑚阴暗底部与基柄 AO
+        const ao = lerpNum(0.38, 0.62, p.rimWeight)
+        colors.push(ao * 0.94, ao * 0.96, ao * 1.04)
+      } else {
+        // 顶盘同心生长纹 + 亮白边缘活体生长圈
+        const rimGlow = Math.pow(p.rimWeight, 2.2)
+        const baseShade = 0.84 + growthRidge * 3.2
+        colors.push(
+          baseShade + rimGlow * 0.30,
+          baseShade * 0.99 + rimGlow * 0.28,
+          baseShade * 0.96 + rimGlow * 0.22,
+        )
+      }
+    }
+  }
+
+  for (let ri = 0; ri < ringSegs - 1; ri += 1) {
+    const rowA = ri * radSegs
+    const rowB = (ri + 1) * radSegs
+    for (let k = 0; k < radSegs; k += 1) {
+      const kn = (k + 1) % radSegs
+      indices.push(rowA + k, rowB + kn, rowA + kn)
+      indices.push(rowA + k, rowB + k, rowB + kn)
+    }
+  }
+
+  // 闭合中心顶盘与底柄中心（保证法线严格朝外）
+  const topCenterIdx = positions.length / 3
+  positions.push(0, 0.13, 0)
+  uvs.push(0.5, 0.5)
+  colors.push(0.76, 0.76, 0.76)
+  const topRingStart = (ringSegs - 1) * radSegs
+  for (let k = 0; k < radSegs; k += 1) {
+    const kn = (k + 1) % radSegs
+    indices.push(topRingStart + kn, topRingStart + k, topCenterIdx)
+  }
+
+  const botCenterIdx = positions.length / 3
+  positions.push(0, -0.17, 0)
+  uvs.push(0.5, 0.5)
+  colors.push(0.36, 0.38, 0.42)
+  for (let k = 0; k < radSegs; k += 1) {
+    const kn = (k + 1) % radSegs
+    indices.push(0 + k, 0 + kn, botCenterIdx)
+  }
+
+  const geo = new THREE.BufferGeometry()
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2))
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3))
+  geo.setIndex(indices)
+  geo.computeVertexNormals()
+  return geo
+}
+
+/** 迷宫沟壑脑纹珊瑚几何体（域扭曲条纹凹凸 + 沟谷 AO 与脊顶高亮顶点色） */
+function createBrainCoralGeometry(seed: number): THREE.BufferGeometry {
+  const geo = new THREE.SphereGeometry(0.62, 20, 14, 0, TAU, 0, Math.PI * 0.68)
+  const pos = geo.attributes.position
+  const colors = new Float32Array(pos.count * 3)
+
+  for (let i = 0; i < pos.count; i += 1) {
+    const ox = pos.getX(i)
+    const oy = pos.getY(i)
+    const oz = pos.getZ(i)
+    const len = Math.hypot(ox, oy, oz) || 1
+    const nx = ox / len
+    const ny = oy / len
+    const nz = oz / len
+
+    const warpX = fbm3(nx * 2.2 + seed * 3.1, ny * 2.2, nz * 2.2 - seed * 2.7, 3)
+    const warpZ = fbm3(nx * 2.2 - seed * 1.9, ny * 2.2 + seed * 2.3, nz * 2.2, 3)
+    const groove = Math.sin((nx + warpX * 0.48) * 14.5 + Math.cos((nz + warpZ * 0.48) * 13.5) * 2.1 + ny * 6.5)
+    const ridge01 = 0.5 + 0.5 * groove
+    const macro = fbm3(nx * 1.8 + seed, ny * 1.8, nz * 1.8 + seed, 3)
+    const disp = 1.0 + (ridge01 - 0.5) * 0.085 + macro * 0.14
+    const r = len * disp
+    pos.setXYZ(i, nx * r, ny * r, nz * r)
+
+    const h01 = clamp01((ny + 0.35) / 1.35)
+    const shade = lerpNum(0.46, 1.12, ridge01 * 0.65 + h01 * 0.35)
+    colors[i * 3] = shade
+    colors[i * 3 + 1] = shade * 0.99
+    colors[i * 3 + 2] = shade * 0.96
+  }
+
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3))
+  geo.computeVertexNormals()
+  return geo
+}
+
+/** 有机褶皱镂空轮廓柳珊瑚大海扇几何体（3D 波浪飘逸 + 暗茎→半透亮缘顶点色） */
+function createSculptedSeaFanGeometry(seed: number): THREE.BufferGeometry {
+  const angSegs = 20
+  const radSegs = 6
+  const positions: number[] = []
+  const uvs: number[] = []
+  const colors: number[] = []
+  const indices: number[] = []
+
+  for (let ri = 0; ri <= radSegs; ri += 1) {
+    const u = ri / radSegs
+    for (let ai = 0; ai <= angSegs; ai += 1) {
+      const v = ai / angSegs
+      const theta = 0.10 + v * (Math.PI - 0.20)
+      const fringe =
+        1.0 +
+        u *
+          (0.13 * Math.sin(theta * 9.0 + seed * 1.7) +
+            0.07 * Math.sin(theta * 17.0 - seed * 2.1))
+      const r = (0.06 + u * 1.12) * fringe
+      const x = Math.cos(theta) * r
+      const y = Math.sin(theta) * r
+      const z =
+        Math.sin(theta * 3.0 + seed) * 0.15 * u +
+        Math.cos(u * Math.PI * 2.0 + theta * 5.0) * 0.05 * u
+
+      positions.push(x, y, z)
+      uvs.push(v, u)
+
+      const shade = lerpNum(0.44, 1.14, Math.pow(u, 0.72))
+      colors.push(shade, shade * 0.98, shade * 0.99)
+    }
+  }
+
+  const stride = angSegs + 1
+  for (let ri = 0; ri < radSegs; ri += 1) {
+    for (let ai = 0; ai < angSegs; ai += 1) {
+      const a = ri * stride + ai
+      const b = a + 1
+      const c = (ri + 1) * stride + ai
+      const d = c + 1
+      indices.push(a, b, d)
+      indices.push(a, d, c)
+    }
+  }
+
+  const geo = new THREE.BufferGeometry()
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2))
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3))
+  geo.setIndex(indices)
+  geo.computeVertexNormals()
+  return geo
+}
+
+/** 贴地丛生海草/珊瑚苔地被簇几何体（8 片弧形渐细草叶合批，根暗梢亮顶点色） */
+function createSeagrassTuftGeometry(): THREE.BufferGeometry {
+  const positions: number[] = []
+  const uvs: number[] = []
+  const colors: number[] = []
+  const indices: number[] = []
+
+  const bladeCount = 8
+  const segs = 4
+  for (let b = 0; b < bladeCount; b += 1) {
+    const yaw = (b / bladeCount) * TAU + (hash3(b, 7, 3) - 0.5) * 0.42
+    const cy = Math.cos(yaw)
+    const sy = Math.sin(yaw)
+    // 叶片垂直方向（展开宽度）
+    const tx = -sy
+    const tz = cy
+    const rootR = 0.04 + hash3(b, 11, 5) * 0.14
+    const height = 0.30 + hash3(b, 17, 9) * 0.34
+    const archOut = 0.12 + hash3(b, 23, 13) * 0.22
+    const halfW = 0.036 + hash3(b, 29, 19) * 0.022
+    const baseVertex = positions.length / 3
+
+    for (let s = 0; s <= segs; s += 1) {
+      const t = s / segs
+      const w = halfW * (1 - t * 0.86)
+      const reach = rootR + t * t * archOut
+      const cx = cy * reach
+      const cz = sy * reach
+      const py = height * Math.sin(t * Math.PI * 0.56)
+
+      const cr = lerpNum(0.34, 1.14, t)
+      const cg = lerpNum(0.42, 1.18, t)
+      const cb = lerpNum(0.36, 0.96, t)
+
+      positions.push(cx - tx * w, py, cz - tz * w)
+      uvs.push(0, t)
+      colors.push(cr, cg, cb)
+
+      positions.push(cx + tx * w, py, cz + tz * w)
+      uvs.push(1, t)
+      colors.push(cr, cg, cb)
+    }
+
+    for (let s = 0; s < segs; s += 1) {
+      const a = baseVertex + s * 2
+      const bIdx = a + 1
+      const c = a + 2
+      const d = a + 3
+      indices.push(a, bIdx, d)
+      indices.push(a, d, c)
+    }
+  }
+
+  const geo = new THREE.BufferGeometry()
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2))
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3))
+  geo.setIndex(indices)
+  geo.computeVertexNormals()
+  return geo
+}
+
+/** 采样海床局部表面法线（用于接触阴影圆盘、碎石与海草贴合海床坡度） */
+function sampleSeabedNormal(
+  x: number,
+  z: number,
+  islands: readonly IslandPlacement[],
+  out: THREE.Vector3,
+): THREE.Vector3 {
+  const eps = 0.55
+  const hL = sampleTerrainHeight(x - eps, z, islands)
+  const hR = sampleTerrainHeight(x + eps, z, islands)
+  const hD = sampleTerrainHeight(x, z - eps, islands)
+  const hU = sampleTerrainHeight(x, z + eps, islands)
+  return out.set(hL - hR, 2 * eps, hD - hU).normalize()
+}
+
+/** 创建带 GPU 微风海流摇曳动画的海草地被材质（零 CPU 负担，且可与 applyOptics 安全串联） */
+function createSwayingSeagrassMaterial(): {
+  material: THREE.MeshStandardMaterial
+  timeUniform: { value: number }
+} {
+  const timeUniform = { value: 0 }
+  const material = new THREE.MeshStandardMaterial({
+    color: '#ffffff',
+    vertexColors: true,
+    roughness: 0.74,
+    metalness: 0.02,
+    side: THREE.DoubleSide,
+  })
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uGrassTime = timeUniform
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+uniform float uGrassTime;`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+float grassLift = clamp(position.y / 0.55, 0.0, 1.0);
+float grassPhase = 0.0;
+#ifdef USE_INSTANCING
+grassPhase = instanceMatrix[3][0] * 0.43 + instanceMatrix[3][2] * 0.37;
+#endif
+float grassSway = sin(uGrassTime * 1.45 + grassPhase) * 0.11 * grassLift * grassLift;
+transformed.x += grassSway;
+transformed.z += cos(uGrassTime * 1.12 + grassPhase * 1.3) * 0.08 * grassLift * grassLift;`,
+      )
+  }
+  material.customProgramCacheKey = () => 'xisha-seagrass-tuft-sway'
+  return { material, timeUniform }
+}
+
 function pickDeepWaterPoint(
   seedKey: string,
   salt: number,
@@ -497,10 +1362,11 @@ function pickDeepWaterPoint(
   return null
 }
 
-/** 创建海南西沙玻璃海 14m 深海珊瑚礁峡谷、320+ 热带鱼群、魔鬼鱼、绿海龟与柔化圣光柱 */
+/** 创建海南西沙玻璃海 22m 深海珊瑚礁峡谷、高密度热带鱼群、魔鬼鱼、绿海龟与柔化圣光柱 */
 export function createXishaUnderwaterWorld(
   islands: readonly IslandPlacement[],
   mats: AtollMaterialLibrary,
+  applyOptics?: UnderwaterMaterialOpticsFn,
 ): XishaUnderwaterWorld {
   const root = new THREE.Group()
   root.name = 'xisha-underwater-world'
@@ -530,17 +1396,29 @@ export function createXishaUnderwaterWorld(
     ownedMats.push(m)
     return m
   }
+  const trackTex = <T extends THREE.Texture>(t: T): T => {
+    ownedTextures.push(t)
+    return t
+  }
 
-  // --- 共享基础几何体 ---
-  const rockGeo = trackGeo(new THREE.DodecahedronGeometry(1, 2))
-  const bommieGeo = trackGeo(new THREE.CylinderGeometry(0.68, 1.28, 1, 12, 3))
-  const archGeo = trackGeo(new THREE.TorusGeometry(4.2, 0.78, 10, 24, Math.PI))
-  const branchGeo = trackGeo(new THREE.CylinderGeometry(0.055, 0.145, 1, 7))
-  branchGeo.translate(0, 0.5, 0)
-  const branchTipGeo = trackGeo(new THREE.SphereGeometry(0.075, 7, 6))
-  const tableDiscGeo = trackGeo(new THREE.CylinderGeometry(0.95, 0.24, 0.24, 14))
-  const brainCoralGeo = trackGeo(new THREE.SphereGeometry(0.62, 14, 10, 0, TAU, 0, Math.PI * 0.65))
-  const seaFanGeo = trackGeo(new THREE.CircleGeometry(1.15, 12, 0, Math.PI))
+  // --- 程序化多孔石珊瑚法线贴图 & 贴地接触阴影 AO 贴图（零 DOM 依赖 DataTexture） ---
+  const coralPorousNormalTex = trackTex(createCoralPorousNormalTexture(64))
+  const contactShadowTex = trackTex(createContactShadowTexture(64))
+
+  // --- 3D FBM 有机雕刻基础几何体（彻底告别光滑塑料几何原语） ---
+  const rockGeos = [1, 2, 3].map((seed) => trackGeo(createSculptedRockGeometry(1.0, 3, seed)))
+  const rubbleRockGeo = trackGeo(createSculptedRockGeometry(0.42, 2, 91))
+  const bommieGeos = [1, 2, 3].map((seed) => trackGeo(createSculptedBommieGeometry(seed)))
+  const archGeos = [1, 2].map((seed) => trackGeo(createSculptedArchGeometry(seed)))
+  const staghornGeos = [1, 2, 3].map((seed) => trackGeo(createFractalCoralGeometry(seed)))
+  const tableDiscGeos = [1, 2].map((seed) => trackGeo(createRuffledTableCoralGeometry(seed)))
+  const brainCoralGeos = [1, 2].map((seed) => trackGeo(createBrainCoralGeometry(seed)))
+  const seaFanGeos = [1, 2].map((seed) => trackGeo(createSculptedSeaFanGeometry(seed)))
+  const seagrassTuftGeo = trackGeo(createSeagrassTuftGeometry())
+
+  const shadowDiscGeo = trackGeo(new THREE.CircleGeometry(1, 16))
+  shadowDiscGeo.rotateX(-Math.PI * 0.5)
+
   const kelpBladeGeo = trackGeo(new THREE.PlaneGeometry(0.32, 1.0, 2, 6))
   {
     const pos = kelpBladeGeo.attributes.position
@@ -555,121 +1433,204 @@ export function createXishaUnderwaterWorld(
     }
     kelpBladeGeo.computeVertexNormals()
   }
-  const tentacleGeo = trackGeo(new THREE.CylinderGeometry(0.024, 0.062, 0.62, 6))
+
+  // 海葵触手：根部暗肉色 → 尖端微发光荧光渐变顶点色
+  const tentacleGeo = trackGeo(new THREE.CylinderGeometry(0.028, 0.062, 0.62, 6, 4))
   tentacleGeo.translate(0, 0.31, 0)
+  {
+    const pos = tentacleGeo.attributes.position
+    const colors = new Float32Array(pos.count * 3)
+    for (let i = 0; i < pos.count; i += 1) {
+      const h01 = clamp01(pos.getY(i) / 0.62)
+      // 尖端略微膨大成小珠状发光触须头
+      if (h01 > 0.82) {
+        const bulb = 1.0 + Math.sin(((h01 - 0.82) / 0.18) * Math.PI) * 0.55
+        pos.setX(i, pos.getX(i) * bulb)
+        pos.setZ(i, pos.getZ(i) * bulb)
+      }
+      const tipBoost = Math.pow(clamp01((h01 - 0.55) / 0.45), 1.8)
+      colors[i * 3] = lerpNum(0.36, 0.72, h01) + tipBoost * 0.62
+      colors[i * 3 + 1] = lerpNum(0.34, 0.70, h01) + tipBoost * 0.62
+      colors[i * 3 + 2] = lerpNum(0.38, 0.72, h01) + tipBoost * 0.62
+    }
+    tentacleGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3))
+    tentacleGeo.computeVertexNormals()
+  }
+
   const clamShellGeo = trackGeo(new THREE.SphereGeometry(0.68, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.52))
   const pearlGeo = trackGeo(new THREE.SphereGeometry(0.18, 12, 10))
   const starfishArmGeo = trackGeo(new THREE.ConeGeometry(0.12, 0.44, 5))
   starfishArmGeo.rotateX(Math.PI * 0.5)
   starfishArmGeo.translate(0, 0, 0.22)
 
-  // --- 共享高饱和 PBR 热带珊瑚材质 ---
+  // --- 写实印太热带珊瑚礁 PBR 材质（去塑料霓虹自发光 + 多孔法线 + 光学焦散/半透注入） ---
   const reefRockMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: '#4e6f78',
-      roughness: 0.90,
-      metalness: 0.04,
+      color: '#dce2de',
+      vertexColors: true,
+      roughness: 0.92,
+      metalness: 0.03,
       map: mats.coralRock.map,
-      normalMap: mats.coralRock.normalMap,
-      normalScale: new THREE.Vector2(0.75, 0.75),
+      normalMap: mats.coralRock.normalMap ?? coralPorousNormalTex,
+      normalScale: new THREE.Vector2(0.88, 0.88),
     }),
   )
+  applyOptics?.(reefRockMat, { caustics: 0.92, translucency: 0.04, organicNoise: 0.42 })
+
   const coralPalette = [
-    '#ff6b6b', // 珊瑚红
-    '#ff8fab', // 粉嫩鹿角
-    '#ffa94d', // 热带橘金
-    '#c77dff', // 梦幻珊瑚紫
-    '#38d9a9', // 翡翠薄荷
-    '#ffd43b', // 暖阳柠檬黄
-    '#4dabf7', // 湛蓝海葵蓝
+    '#d96b52', // 陶土红珊瑚 (terracotta coral)
+    '#d49a54', // 暖阳赭金珊瑚 (sun-warmed ochre)
+    '#c96a7e', // 柔粉玫瑰珊瑚 (muted reef rose)
+    '#9b4260', // 深海海扇酒红 (deep sea-fan burgundy)
+    '#5d8f78', // 橄榄玉脑纹珊瑚 (olive-jade brain coral)
+    '#c9be9e', // 钙化石灰奶白 (stony cream)
+    '#7e68a8', // 深礁幽兰紫 (deep lagoon violet)
   ]
-  const coralMats = coralPalette.map((hex, i) =>
-    trackMat(
+  const coralMats = coralPalette.map((hex, i) => {
+    const mat = trackMat(
       new THREE.MeshStandardMaterial({
         color: hex,
+        vertexColors: true,
         emissive: hex,
-        emissiveIntensity: i === 4 || i === 6 ? 0.16 : 0.09,
-        roughness: 0.60,
-        metalness: 0.04,
+        emissiveIntensity: i === 4 || i === 6 ? 0.035 : 0.025,
+        roughness: 0.78,
+        metalness: 0.02,
+        normalMap: coralPorousNormalTex,
+        normalScale: new THREE.Vector2(0.85, 0.85),
       }),
-    ),
-  )
-  const seaFanMats = ['#f06595', '#cc5de8', '#ff922b', '#20c997'].map((hex) =>
-    trackMat(
+    )
+    applyOptics?.(mat, { caustics: 0.95, translucency: 0.18, organicNoise: 0.35 })
+    return mat
+  })
+
+  const seaFanMats = ['#a63d58', '#c46d4e', '#864878', '#4d8774'].map((hex) => {
+    const mat = trackMat(
       new THREE.MeshStandardMaterial({
         color: hex,
+        vertexColors: true,
         emissive: hex,
-        emissiveIntensity: 0.14,
-        roughness: 0.72,
+        emissiveIntensity: 0.04,
+        roughness: 0.74,
+        metalness: 0.02,
         side: THREE.DoubleSide,
       }),
-    ),
-  )
-  const kelpMats = ['#1e9e68', '#2bb673', '#15826a', '#35b87c'].map((hex) =>
-    trackMat(
+    )
+    applyOptics?.(mat, { caustics: 0.75, translucency: 0.55, organicNoise: 0.18 })
+    return mat
+  })
+
+  const kelpMats = ['#246e4b', '#2f7d52', '#1f5c4c', '#3d8458'].map((hex) => {
+    const mat = trackMat(
       new THREE.MeshStandardMaterial({
         color: hex,
-        emissive: '#0c523c',
-        emissiveIntensity: 0.14,
-        roughness: 0.70,
+        emissive: '#0a3324',
+        emissiveIntensity: 0.035,
+        roughness: 0.68,
+        metalness: 0.02,
         side: THREE.DoubleSide,
       }),
-    ),
-  )
+    )
+    applyOptics?.(mat, { caustics: 0.75, translucency: 0.55, organicNoise: 0.18 })
+    return mat
+  })
+
+  // 海葵触须：保留柔和微光尖端（仅在深海发光水母与海葵尖端保留温柔生物荧光）
   const anemoneGlowMats = [
-    trackMat(
+    { color: '#d988a8', emissive: '#e0578e', emissiveIntensity: 0.28 },
+    { color: '#6ec4b4', emissive: '#2da69a', emissiveIntensity: 0.28 },
+    { color: '#a892cf', emissive: '#7f54b8', emissiveIntensity: 0.26 },
+  ].map((spec) => {
+    const mat = trackMat(
       new THREE.MeshStandardMaterial({
-        color: '#ff94c2',
-        emissive: '#ff5d9e',
-        emissiveIntensity: 0.34,
-        roughness: 0.44,
+        color: spec.color,
+        vertexColors: true,
+        emissive: spec.emissive,
+        emissiveIntensity: spec.emissiveIntensity,
+        roughness: 0.48,
       }),
-    ),
-    trackMat(
-      new THREE.MeshStandardMaterial({
-        color: '#72efdd',
-        emissive: '#2ec4b6',
-        emissiveIntensity: 0.36,
-        roughness: 0.42,
-      }),
-    ),
-    trackMat(
-      new THREE.MeshStandardMaterial({
-        color: '#c8b6ff',
-        emissive: '#9d4edd',
-        emissiveIntensity: 0.34,
-        roughness: 0.44,
-      }),
-    ),
-  ]
+    )
+    applyOptics?.(mat, { caustics: 0.65, translucency: 0.45, organicNoise: 0.15 })
+    return mat
+  })
+
   const clamOuterMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: '#c4b8a8', roughness: 0.84 }),
+    new THREE.MeshStandardMaterial({
+      color: '#bfb4a2',
+      roughness: 0.86,
+      normalMap: coralPorousNormalTex,
+      normalScale: new THREE.Vector2(0.65, 0.65),
+    }),
   )
+  applyOptics?.(clamOuterMat, { caustics: 0.90, translucency: 0.05, organicNoise: 0.30 })
+
   const clamMantleMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: '#19b5fe',
-      emissive: '#00a8e8',
-      emissiveIntensity: 0.42,
-      roughness: 0.34,
+      color: '#1b99d4',
+      emissive: '#0a6fa3',
+      emissiveIntensity: 0.22,
+      roughness: 0.36,
     }),
   )
+  applyOptics?.(clamMantleMat, { caustics: 0.72, translucency: 0.34, organicNoise: 0.14 })
+
   const pearlMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: '#fff9eb',
-      emissive: '#ffe9b8',
-      emissiveIntensity: 0.65,
+      color: '#fff8e8',
+      emissive: '#f2dfb8',
+      emissiveIntensity: 0.32,
       roughness: 0.14,
       metalness: 0.25,
     }),
   )
-  const starfishMats = ['#ff7555', '#ffb703', '#fb5607', '#ff6b9d'].map((hex) =>
-    trackMat(new THREE.MeshStandardMaterial({ color: hex, roughness: 0.72 })),
+  applyOptics?.(pearlMat, { caustics: 0.45, translucency: 0.15, organicNoise: 0.04 })
+
+  const starfishMats = ['#c95b42', '#d4943a', '#b85038', '#bf5e74'].map((hex) => {
+    const mat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: hex,
+        roughness: 0.76,
+        normalMap: coralPorousNormalTex,
+        normalScale: new THREE.Vector2(0.45, 0.45),
+      }),
+    )
+    applyOptics?.(mat, { caustics: 0.92, translucency: 0.12, organicNoise: 0.26 })
+    return mat
+  })
+
+  // 贴地接触 AO 阴影材质（消除漂浮贴纸感，锚定礁石/礁塔/拱门/砗磲贝重量感）
+  const contactShadowMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: '#041524',
+      map: contactShadowTex,
+      transparent: true,
+      opacity: 0.48,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    }),
   )
+
+  const shadowUpVec = new THREE.Vector3(0, 1, 0)
+  const shadowNormScratch = new THREE.Vector3()
+  const shadowTwistScratch = new THREE.Quaternion()
+  const addContactShadow = (x: number, z: number, rx: number, rz: number, rotY: number) => {
+    const sy = sampleTerrainHeight(x, z, islands)
+    const disc = new THREE.Mesh(shadowDiscGeo, contactShadowMat)
+    disc.position.set(x, sy + 0.055, z)
+    disc.scale.set(rx, 1, rz)
+    sampleSeabedNormal(x, z, islands, shadowNormScratch)
+    shadowTwistScratch.setFromAxisAngle(shadowUpVec, rotY)
+    disc.quaternion.setFromUnitVectors(shadowUpVec, shadowNormScratch).multiply(shadowTwistScratch)
+    disc.renderOrder = 1
+    reefGroup.add(disc)
+  }
 
   const swayPlants: SwayPlant[] = []
   const clams: ClamActor[] = []
   const anemoneAnchors: Array<{ x: number; y: number; z: number }> = []
   const bommieAnchors: Array<{ x: number; topY: number; z: number }> = []
+  const reefClusterAnchors: Array<{ x: number; y: number; z: number; radius: number }> = []
 
   // --- 1. 宏伟深海珊瑚礁塔 (6 座，高达 10m+) + 2 座海底珊瑚石拱门 ---
   for (let i = 0; i < 6; i += 1) {
@@ -677,17 +1638,22 @@ export function createXishaUnderwaterWorld(
     if (!pt) continue
     const h = 5.4 + hashUnit('bommie-h', i) * 4.8
     const rad = 2.0 + hashUnit('bommie-r', i) * 1.55
+    const radZ = rad * (0.85 + hashUnit('bommie-z', i) * 0.35)
+    const rotY = hashUnit('bommie-rot', i) * TAU
     const tower = new THREE.Group()
     tower.position.set(pt.x, pt.y - 0.35, pt.z)
 
-    const pillar = new THREE.Mesh(bommieGeo, reefRockMat)
-    pillar.scale.set(rad, h, rad * (0.85 + hashUnit('bommie-z', i) * 0.35))
+    const pillar = new THREE.Mesh(bommieGeos[i % bommieGeos.length], reefRockMat)
+    pillar.scale.set(rad, h, radZ)
     pillar.position.y = h * 0.5
-    pillar.rotation.y = hashUnit('bommie-rot', i) * TAU
+    pillar.rotation.y = rotY
     pillar.receiveShadow = true
     tower.add(pillar)
 
-    // 礁塔分层巨型桌形珊瑚与脑纹珊瑚
+    // 礁塔底座贴地接触阴影 AO
+    addContactShadow(pt.x, pt.z, rad * 1.95, radZ * 1.95, rotY)
+
+    // 礁塔分层巨型荷叶桌形珊瑚与迷宫脑纹珊瑚
     const tierCount = 5 + Math.floor(hashUnit('bommie-tc', i) * 4)
     for (let t = 0; t < tierCount; t += 1) {
       const ty = h * (0.28 + (t / tierCount) * 0.72)
@@ -695,14 +1661,14 @@ export function createXishaUnderwaterWorld(
       const rOff = rad * (1 - (ty / h) * 0.42) * 0.78
       const cMat = coralMats[(i * 3 + t) % coralMats.length]
       if (t % 2 === 0) {
-        const disc = new THREE.Mesh(tableDiscGeo, cMat)
+        const disc = new THREE.Mesh(tableDiscGeos[(i + t) % tableDiscGeos.length], cMat)
         const s = 0.85 + hashUnit('bt-s', i * 23 + t) * 0.95
-        disc.scale.set(s, s * 0.85, s * 0.88)
+        disc.scale.set(s, s * 0.92, s * 0.88)
         disc.position.set(Math.cos(ang) * rOff, ty, Math.sin(ang) * rOff)
-        disc.rotation.set(0.12, ang, (hashUnit('bt-z', t) - 0.5) * 0.16)
+        disc.rotation.set(0.10, ang, (hashUnit('bt-z', t) - 0.5) * 0.16)
         tower.add(disc)
       } else {
-        const brain = new THREE.Mesh(brainCoralGeo, cMat)
+        const brain = new THREE.Mesh(brainCoralGeos[(i + t) % brainCoralGeos.length], cMat)
         const s = 0.7 + hashUnit('bt-bs', i * 29 + t) * 0.75
         brain.scale.set(s, s * 0.85, s)
         brain.position.set(Math.cos(ang) * rOff * 0.82, ty, Math.sin(ang) * rOff * 0.82)
@@ -710,11 +1676,11 @@ export function createXishaUnderwaterWorld(
       }
     }
 
-    // 礁塔顶部巨型摇曳海扇 + 盛放鹿角珊瑚冠
+    // 礁塔顶部巨型摇曳柳珊瑚海扇 + 分叉鹿角珊瑚冠
     for (let f = 0; f < 3; f += 1) {
-      const fan = new THREE.Mesh(seaFanGeo, seaFanMats[(i + f) % seaFanMats.length])
+      const fan = new THREE.Mesh(seaFanGeos[(i + f) % seaFanGeos.length], seaFanMats[(i + f) % seaFanMats.length])
       const fScale = 1.05 + hashUnit('fan-s', i * 11 + f) * 0.85
-      fan.scale.set(fScale, fScale * 1.15, 1)
+      fan.scale.set(fScale, fScale * 1.15, fScale)
       const fa = (f / 3) * TAU + i * 0.7
       fan.position.set(Math.cos(fa) * rad * 0.42, h * 0.88, Math.sin(fa) * rad * 0.42)
       fan.rotation.y = fa + Math.PI * 0.5
@@ -729,35 +1695,59 @@ export function createXishaUnderwaterWorld(
       })
     }
 
+    const crownCoral = new THREE.Mesh(staghornGeos[i % staghornGeos.length], coralMats[(i + 1) % coralMats.length])
+    crownCoral.scale.setScalar(1.05 + hashUnit('bt-cr', i) * 0.45)
+    crownCoral.position.set(0, h * 0.94, 0)
+    crownCoral.rotation.y = i * 1.3
+    tower.add(crownCoral)
+
     reefGroup.add(tower)
     bommieAnchors.push({ x: pt.x, topY: pt.y + h, z: pt.z })
+    reefClusterAnchors.push({ x: pt.x, y: pt.y, z: pt.z, radius: rad * 1.8 })
   }
 
-  // 2 座标志性深海珊瑚石拱门（潜水员可以直接从拱门下穿游而过！）
+  // 2 座标志性深海海蚀珊瑚石拱门（潜水员可以直接从拱门下穿游而过！）
   for (let a = 0; a < 2; a += 1) {
     const pt = pickDeepWaterPoint('arch', a * 53 + 29, islands, 11, 28, -8.0, -24.0)
     if (!pt) continue
+    const archRotY = a * 1.35 + 0.45
+    const scaleX = 1.0 + a * 0.18
     const archGroup = new THREE.Group()
     archGroup.position.set(pt.x, pt.y - 0.5, pt.z)
-    archGroup.rotation.y = a * 1.35 + 0.45
+    archGroup.rotation.y = archRotY
 
-    const archMesh = new THREE.Mesh(archGeo, reefRockMat)
-    archMesh.scale.set(1.0 + a * 0.18, 1.15, 1.1)
+    const archMesh = new THREE.Mesh(archGeos[a % archGeos.length], reefRockMat)
+    archMesh.scale.set(scaleX, 1.15, 1.1)
     archMesh.receiveShadow = true
     archGroup.add(archMesh)
 
-    // 拱门脊背点缀彩色珊瑚与海扇
+    // 拱门左右两座桥墩底座分别铺设贴地接触阴影 AO
+    const footOffset = 4.2 * scaleX
+    const cosY = Math.cos(archRotY)
+    const sinY = Math.sin(archRotY)
+    for (const side of [-1, 1]) {
+      const fx = pt.x + cosY * (side * footOffset)
+      const fz = pt.z - sinY * (side * footOffset)
+      addContactShadow(fx, fz, 2.35, 2.15, archRotY)
+      reefClusterAnchors.push({ x: fx, y: sampleTerrainHeight(fx, fz, islands), z: fz, radius: 2.6 })
+    }
+
+    // 拱门脊背点缀荷叶桌形珊瑚、迷宫脑纹珊瑚与鹿角珊瑚
     for (let k = 0; k < 7; k += 1) {
       const theta = 0.25 + (k / 6) * (Math.PI - 0.5)
-      const ax = Math.cos(theta) * 4.2 * (1.0 + a * 0.18)
+      const ax = Math.cos(theta) * 4.2 * scaleX
       const ay = Math.sin(theta) * 4.2 * 1.15 + 0.55
-      const cMesh = new THREE.Mesh(
-        k % 2 === 0 ? tableDiscGeo : brainCoralGeo,
-        coralMats[(a * 2 + k) % coralMats.length],
-      )
+      const cGeo =
+        k % 3 === 0
+          ? tableDiscGeos[(a + k) % tableDiscGeos.length]
+          : k % 3 === 1
+            ? brainCoralGeos[(a + k) % brainCoralGeos.length]
+            : staghornGeos[(a + k) % staghornGeos.length]
+      const cMesh = new THREE.Mesh(cGeo, coralMats[(a * 2 + k) % coralMats.length])
       const sc = 0.68 + hashUnit('arch-c', a * 13 + k) * 0.55
       cMesh.scale.setScalar(sc)
       cMesh.position.set(ax, ay, (hashUnit('arch-z', k) - 0.5) * 0.6)
+      cMesh.rotation.y = k * 0.9
       archGroup.add(cMesh)
     }
 
@@ -765,7 +1755,7 @@ export function createXishaUnderwaterWorld(
     bommieAnchors.push({ x: pt.x, topY: pt.y + 4.8, z: pt.z })
   }
 
-  // --- 2. 64 组多深度热带珊瑚礁群（浅坡 -2.2m..-6m + 深海海底 -6m..-14.5m 全覆盖） ---
+  // --- 2. 64 组多深度热带珊瑚礁群（浅坡 -1.8m..-6m + 深海海底 -5.5m..-24m 全覆盖） ---
   const reefClusterCount = 64
   for (let i = 0; i < reefClusterCount; i += 1) {
     const isShallowSlope = i < 20
@@ -785,49 +1775,59 @@ export function createXishaUnderwaterWorld(
     cluster.position.set(x, gy - 0.12, z)
 
     const rockScale = 0.72 + hashUnit('rock-s2', i) * 1.25
-    const rock = new THREE.Mesh(rockGeo, reefRockMat)
-    rock.scale.set(rockScale * 1.25, rockScale * 0.55, rockScale * 1.08)
+    const rockRotY = hashUnit('rky2', i) * TAU
+    const rock = new THREE.Mesh(rockGeos[i % rockGeos.length], reefRockMat)
+    rock.scale.set(rockScale * 1.25, rockScale * 0.58, rockScale * 1.08)
     rock.rotation.set(
-      hashUnit('rkx2', i) * 0.5,
-      hashUnit('rky2', i) * TAU,
-      hashUnit('rkz2', i) * 0.5,
+      (hashUnit('rkx2', i) - 0.5) * 0.32,
+      rockRotY,
+      (hashUnit('rkz2', i) - 0.5) * 0.32,
     )
     rock.receiveShadow = true
     cluster.add(rock)
 
+    // 珊瑚礁底座贴地接触阴影 AO
+    addContactShadow(x, z, rockScale * 1.85, rockScale * 1.62, rockRotY)
+    reefClusterAnchors.push({ x, y: gy, z, radius: rockScale * 1.6 })
+
     const mainMat = coralMats[i % coralMats.length]
     const subMat = coralMats[(i + 3) % coralMats.length]
 
-    // 鹿角珊瑚枝干簇
-    const branchCount = 4 + Math.floor(hashUnit('bc2', i) * 5)
-    for (let b = 0; b < branchCount; b += 1) {
-      const h = 0.55 + hashUnit('bh2', i * 19 + b) * 0.95
-      const tilt = 0.16 + hashUnit('bt2', i * 23 + b) * 0.44
-      const yaw = (b / branchCount) * TAU + hashUnit('by2', i * 29 + b) * 0.55
-      const br = new THREE.Mesh(branchGeo, b % 2 === 0 ? mainMat : subMat)
-      br.scale.set(1.05, h, 1.05)
-      br.position.set(Math.cos(yaw) * rockScale * 0.32, rockScale * 0.2, Math.sin(yaw) * rockScale * 0.32)
-      br.rotation.set(Math.cos(yaw) * tilt, yaw, Math.sin(yaw) * tilt)
-      cluster.add(br)
-
-      const tip = new THREE.Mesh(branchTipGeo, b % 2 === 0 ? mainMat : subMat)
-      tip.position.set(0, 1.0, 0)
-      tip.scale.set(1 / 1.05, 1 / h, 1 / 1.05)
-      br.add(tip)
+    // 多级分叉有机鹿角珊瑚丛（暗根→浅白活体生长芽尖）
+    const stagCount = 1 + (i % 2)
+    for (let s = 0; s < stagCount; s += 1) {
+      const yaw = (s * Math.PI) + hashUnit('by2', i * 29 + s) * 1.8
+      const stag = new THREE.Mesh(
+        staghornGeos[(i + s) % staghornGeos.length],
+        s === 0 ? mainMat : subMat,
+      )
+      const sc = (0.72 + hashUnit('bh2', i * 19 + s) * 0.58) * Math.min(1.25, 0.75 + rockScale * 0.32)
+      stag.scale.set(sc, sc * (0.88 + hashUnit('bt2', i * 23 + s) * 0.34), sc)
+      stag.position.set(
+        Math.cos(yaw) * rockScale * (s === 0 ? 0.16 : 0.38),
+        rockScale * 0.24,
+        Math.sin(yaw) * rockScale * (s === 0 ? 0.16 : 0.38),
+      )
+      stag.rotation.set(
+        (hashUnit('stx', i * 11 + s) - 0.5) * 0.22,
+        yaw,
+        (hashUnit('stz', i * 13 + s) - 0.5) * 0.22,
+      )
+      cluster.add(stag)
     }
 
-    // 桌形或脑纹珊瑚叠加
+    // 荷叶波浪桌形珊瑚 / 迷宫脑纹珊瑚 / 摇曳柳珊瑚海扇叠加
     if (i % 2 === 0) {
-      const disc = new THREE.Mesh(tableDiscGeo, subMat)
+      const disc = new THREE.Mesh(tableDiscGeos[i % tableDiscGeos.length], subMat)
       const ds = 0.65 + hashUnit('ds2', i) * 0.72
-      disc.scale.set(ds, ds * 0.85, ds * 0.9)
-      disc.position.set(rockScale * 0.36, rockScale * 0.32, -rockScale * 0.18)
-      disc.rotation.z = (hashUnit('dz2', i) - 0.5) * 0.22
+      disc.scale.set(ds, ds * 0.92, ds * 0.9)
+      disc.position.set(rockScale * 0.36, rockScale * 0.34, -rockScale * 0.18)
+      disc.rotation.set(0.06, hashUnit('dr2', i) * TAU, (hashUnit('dz2', i) - 0.5) * 0.22)
       cluster.add(disc)
     } else if (i % 3 === 1) {
-      const fan = new THREE.Mesh(seaFanGeo, seaFanMats[i % seaFanMats.length])
+      const fan = new THREE.Mesh(seaFanGeos[i % seaFanGeos.length], seaFanMats[i % seaFanMats.length])
       const fs = 0.72 + hashUnit('fs2', i) * 0.65
-      fan.scale.set(fs, fs * 1.1, 1)
+      fan.scale.set(fs, fs * 1.1, fs)
       fan.position.set(-rockScale * 0.22, rockScale * 0.28, rockScale * 0.25)
       fan.rotation.y = hashUnit('fy2', i) * TAU
       cluster.add(fan)
@@ -839,9 +1839,16 @@ export function createXishaUnderwaterWorld(
         speed: 1.1,
         amp: 0.11,
       })
+    } else {
+      const brain = new THREE.Mesh(brainCoralGeos[i % brainCoralGeos.length], subMat)
+      const bs = 0.52 + hashUnit('bs2', i) * 0.45
+      brain.scale.set(bs, bs * 0.85, bs)
+      brain.position.set(-rockScale * 0.28, rockScale * 0.26, -rockScale * 0.22)
+      brain.rotation.y = hashUnit('bry2', i) * TAU
+      cluster.add(brain)
     }
 
-    // 14 株发光摇曳海葵（小丑鱼栖息之家）
+    // 14 株尖端柔光摇曳海葵（小丑鱼栖息之家）
     if (anemoneAnchors.length < 14 && i % 4 === 1) {
       const anemGroup = new THREE.Group()
       anemGroup.position.set(-rockScale * 0.26, rockScale * 0.32, rockScale * 0.22)
@@ -868,11 +1875,14 @@ export function createXishaUnderwaterWorld(
       anemoneAnchors.push({ x, y: gy + rockScale * 0.62, z })
     }
 
-    // 10 只西沙巨型开合珍珠砗磲贝
+    // 10 只西沙巨型开合珍珠砗磲贝 + 专属贴地接触阴影
     if (clams.length < 10 && i % 6 === 2) {
       const clamGroup = new THREE.Group()
-      clamGroup.position.set(rockScale * 0.48, rockScale * 0.22, rockScale * 0.34)
-      clamGroup.rotation.y = hashUnit('clam-y2', i) * TAU
+      const clamOffX = rockScale * 0.48
+      const clamOffZ = rockScale * 0.34
+      clamGroup.position.set(clamOffX, rockScale * 0.22, clamOffZ)
+      const clamRotY = hashUnit('clam-y2', i) * TAU
+      clamGroup.rotation.y = clamRotY
       const clamScale = 0.85 + hashUnit('clam-s2', i) * 0.42
       clamGroup.scale.setScalar(clamScale)
 
@@ -897,10 +1907,179 @@ export function createXishaUnderwaterWorld(
       clamGroup.add(upperPivot)
 
       cluster.add(clamGroup)
+      addContactShadow(x + clamOffX, z + clamOffZ, clamScale * 1.15, clamScale * 1.05, clamRotY)
       clams.push({ upperShell: upperPivot, pearl, phase: i * 1.7 })
     }
 
     reefGroup.add(cluster)
+  }
+
+  // --- 2B. 繁茂海床地被层（彻底消除光秃沙丘感：220 块石灰碎岩砾石 + 240 丛低矮海草/珊瑚苔） ---
+  const rubbleMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: '#ffffff',
+      vertexColors: true,
+      roughness: 0.90,
+      metalness: 0.03,
+      map: mats.coralRock.map,
+      normalMap: mats.coralRock.normalMap ?? coralPorousNormalTex,
+      normalScale: new THREE.Vector2(0.80, 0.80),
+    }),
+  )
+  applyOptics?.(rubbleMat, { caustics: 1.0, translucency: 0.02, organicNoise: 0.25 })
+
+  const rubblePalette = [
+    new THREE.Color('#c2baa6'), // 暖灰石灰沙岩
+    new THREE.Color('#808f78'), // 青苔橄榄礁石
+    new THREE.Color('#cfc0a3'), // 珊瑚钙化米黄石
+    new THREE.Color('#9ea7a1'), // 风化海蚀灰岩
+    new THREE.Color('#d4c9b2'), // 贝壳白灰鹅卵石
+    new THREE.Color('#6f7e82'), // 深水青石板碎石
+  ]
+  const rubblePlacements: Array<{
+    x: number
+    y: number
+    z: number
+    sx: number
+    sy: number
+    sz: number
+    rotY: number
+    color: THREE.Color
+  }> = []
+  for (let i = 0; i < 220; i += 1) {
+    let pt: { x: number; z: number; y: number } | null = null
+    // 前 45% 紧贴礁石/礁塔/拱门基座外圈散落成自然崩积碎岩裙带
+    if (i < 100 && reefClusterAnchors.length > 0) {
+      const anchor = reefClusterAnchors[i % reefClusterAnchors.length]
+      const ang = hashUnit('rbl-ang', i) * TAU
+      const dist = anchor.radius * (0.85 + hashUnit('rbl-d', i) * 1.45)
+      const rx = anchor.x + Math.cos(ang) * dist
+      const rz = anchor.z + Math.sin(ang) * dist
+      const gy = sampleTerrainHeight(rx, rz, islands)
+      if (gy <= -1.2 && gy >= -24.0) {
+        pt = { x: rx, z: rz, y: gy }
+      }
+    }
+    if (!pt) {
+      const isSlope = i < 165
+      pt =
+        pickDeepWaterPoint(
+          'rubble',
+          i * 23 + 11,
+          islands,
+          isSlope ? 4 : 8,
+          isSlope ? 34 : 44,
+          isSlope ? -1.3 : -5.0,
+          -24.0,
+        ) ??
+        pickDeepWaterPoint('rubble-fb', i * 31 + 7, islands, 4, 46, -1.1, -24.0)
+    }
+    if (!pt) continue
+    const baseS = 0.48 + hashUnit('rbl-s', i) * 1.35
+    rubblePlacements.push({
+      x: pt.x,
+      y: pt.y,
+      z: pt.z,
+      sx: baseS * (0.9 + hashUnit('rbl-sx', i) * 0.55),
+      sy: baseS * (0.38 + hashUnit('rbl-sy', i) * 0.42),
+      sz: baseS * (0.85 + hashUnit('rbl-sz', i) * 0.55),
+      rotY: hashUnit('rbl-r', i) * TAU,
+      color: rubblePalette[i % rubblePalette.length],
+    })
+  }
+  if (rubblePlacements.length > 0) {
+    const rubbleMesh = new THREE.InstancedMesh(rubbleRockGeo, rubbleMat, rubblePlacements.length)
+    rubbleMesh.name = 'xisha-seabed-rubble'
+    rubbleMesh.receiveShadow = true
+    const m4 = new THREE.Matrix4()
+    const posV = new THREE.Vector3()
+    const scaleV = new THREE.Vector3()
+    const quatQ = new THREE.Quaternion()
+    const twistQ = new THREE.Quaternion()
+    const normV = new THREE.Vector3()
+    const upV = new THREE.Vector3(0, 1, 0)
+    for (let i = 0; i < rubblePlacements.length; i += 1) {
+      const r = rubblePlacements[i]
+      sampleSeabedNormal(r.x, r.z, islands, normV)
+      twistQ.setFromAxisAngle(upV, r.rotY)
+      quatQ.setFromUnitVectors(upV, normV).multiply(twistQ)
+      posV.set(r.x, r.y - r.sy * 0.14, r.z)
+      scaleV.set(r.sx, r.sy, r.sz)
+      m4.compose(posV, quatQ, scaleV)
+      rubbleMesh.setMatrixAt(i, m4)
+      rubbleMesh.setColorAt(i, r.color)
+    }
+    rubbleMesh.instanceMatrix.needsUpdate = true
+    if (rubbleMesh.instanceColor) rubbleMesh.instanceColor.needsUpdate = true
+    reefGroup.add(rubbleMesh)
+  }
+
+  // 240 丛浅坡至中层贴地海草/珊瑚苔地被簇（覆盖 -1.4m .. -10m 沙坡，带 GPU 微流摇曳）
+  const { material: seagrassMat, timeUniform: seagrassTimeUniform } = createSwayingSeagrassMaterial()
+  trackMat(seagrassMat)
+  applyOptics?.(seagrassMat, { caustics: 1.0, translucency: 0.45, organicNoise: 0.25 })
+
+  const seagrassPalette = [
+    new THREE.Color('#3b8558'), // 翠绿海草
+    new THREE.Color('#5a8b52'), // 暖橄榄海苔
+    new THREE.Color('#2f8570'), // 碧青浅滩草
+    new THREE.Color('#6c924e'), // 日照黄绿海草
+    new THREE.Color('#286d54'), // 深礁苔藓绿
+  ]
+  const seagrassPlacements: Array<{
+    x: number
+    y: number
+    z: number
+    sx: number
+    sy: number
+    sz: number
+    rotY: number
+    color: THREE.Color
+  }> = []
+  for (let i = 0; i < 240; i += 1) {
+    const pt =
+      pickDeepWaterPoint('seagrass', i * 19 + 5, islands, 4, 34, -1.4, -10.0) ??
+      pickDeepWaterPoint('seagrass-fb', i * 29 + 13, islands, 4, 42, -1.3, -18.0)
+    if (!pt) continue
+    const sc = 0.72 + hashUnit('sg-s', i) * 1.15
+    seagrassPlacements.push({
+      x: pt.x,
+      y: pt.y,
+      z: pt.z,
+      sx: sc * (0.9 + hashUnit('sg-sx', i) * 0.4),
+      sy: sc * (0.75 + hashUnit('sg-sy', i) * 0.65),
+      sz: sc * (0.9 + hashUnit('sg-sz', i) * 0.4),
+      rotY: hashUnit('sg-r', i) * TAU,
+      color: seagrassPalette[i % seagrassPalette.length],
+    })
+  }
+  if (seagrassPlacements.length > 0) {
+    const seagrassMesh = new THREE.InstancedMesh(seagrassTuftGeo, seagrassMat, seagrassPlacements.length)
+    seagrassMesh.name = 'xisha-seabed-seagrass'
+    seagrassMesh.receiveShadow = true
+    const m4 = new THREE.Matrix4()
+    const posV = new THREE.Vector3()
+    const scaleV = new THREE.Vector3()
+    const quatQ = new THREE.Quaternion()
+    const twistQ = new THREE.Quaternion()
+    const normV = new THREE.Vector3()
+    const upV = new THREE.Vector3(0, 1, 0)
+    for (let i = 0; i < seagrassPlacements.length; i += 1) {
+      const g = seagrassPlacements[i]
+      sampleSeabedNormal(g.x, g.z, islands, normV)
+      // 海草在贴合坡度的同时略偏向竖直生长（0.55 法线 + 0.45 竖直）
+      normV.lerp(upV, 0.45).normalize()
+      twistQ.setFromAxisAngle(upV, g.rotY)
+      quatQ.setFromUnitVectors(upV, normV).multiply(twistQ)
+      posV.set(g.x, g.y - 0.04, g.z)
+      scaleV.set(g.sx, g.sy, g.sz)
+      m4.compose(posV, quatQ, scaleV)
+      seagrassMesh.setMatrixAt(i, m4)
+      seagrassMesh.setColorAt(i, g.color)
+    }
+    seagrassMesh.instanceMatrix.needsUpdate = true
+    if (seagrassMesh.instanceColor) seagrassMesh.instanceColor.needsUpdate = true
+    reefGroup.add(seagrassMesh)
   }
 
   // --- 3. 26 只海底五角海星 ---
@@ -921,7 +2100,7 @@ export function createXishaUnderwaterWorld(
     reefGroup.add(star)
   }
 
-  // --- 4. 95 株高大深海海带林与摇曳海草（最高 7.2m，营造深海纵深感！） ---
+  // --- 4. 95 株高大深海海带林与摇曳海草（最高 10.5m，营造深海纵深感！） ---
   for (let i = 0; i < 95; i += 1) {
     const pt = pickDeepWaterPoint('kelp2', i * 31 + 13, islands, 6, 40, -2.0, -24.0)
     if (!pt) continue
@@ -1256,6 +2435,7 @@ export function createXishaUnderwaterWorld(
       swimFreq: spec.swimFreq,
       swimAmp: spec.swimAmp,
     })
+    applyOptics?.(material, { caustics: 0.72, translucency: 0.35, organicNoise: 0.10 })
     trackMat(material)
 
     const mesh = new THREE.InstancedMesh(geo, material, spec.members.length)
@@ -1318,6 +2498,23 @@ export function createXishaUnderwaterWorld(
     new THREE.MeshStandardMaterial({ color: '#fef3c7', roughness: 0.42 }),
   )
   const darkEyeMat = trackMat(new THREE.MeshStandardMaterial({ color: '#0b1016', roughness: 0.18 }))
+  for (const heroMat of [
+    tangBodyMat,
+    tangYellowMat,
+    clownBodyMat,
+    whiteStripeMat,
+    idolBlackMat,
+    parrotGreenMat,
+    parrotPinkMat,
+    lionRedMat,
+    emperorBlueMat,
+    grammaPurpleMat,
+    pufferGoldMat,
+    pufferBellyMat,
+  ]) {
+    applyOptics?.(heroMat, { caustics: 0.85, translucency: 0.28, organicNoise: 0.08 })
+  }
+  applyOptics?.(darkEyeMat, { caustics: 0.25, translucency: 0.0, organicNoise: 0.02 })
 
   type HeroFishSpecies = 'tang' | 'idol' | 'clown' | 'parrot' | 'puffer' | 'lionfish' | 'emperor' | 'gramma'
   const heroFish: HeroFishActor[] = []
@@ -1663,6 +2860,7 @@ export function createXishaUnderwaterWorld(
   const eelBodyMat = trackMat(
     new THREE.MeshStandardMaterial({ color: '#0284c7', emissive: '#0369a1', emissiveIntensity: 0.28, roughness: 0.26 }),
   )
+  applyOptics?.(eelBodyMat, { caustics: 0.85, translucency: 0.28, organicNoise: 0.08 })
   const ribbonEels: RibbonEelActor[] = []
   for (let e = 0; e < 6; e += 1) {
     const pt = pickDeepWaterPoint('eel', e * 47 + 13, islands, 5, 24, -2.5, -14.0) ?? {
@@ -1722,9 +2920,13 @@ export function createXishaUnderwaterWorld(
   const shSnoutGeo = trackGeo(new THREE.CylinderGeometry(0.018, 0.032, 0.16, 6))
   shSnoutGeo.rotateX(Math.PI * 0.5)
   const shTailGeo = trackGeo(new THREE.TorusGeometry(0.085, 0.026, 6, 10, Math.PI * 1.45))
-  const seahorseMats = ['#f59e0b', '#fb7185', '#fde047', '#fb923c'].map((hex) =>
-    trackMat(new THREE.MeshStandardMaterial({ color: hex, emissive: hex, emissiveIntensity: 0.20, roughness: 0.42 })),
-  )
+  const seahorseMats = ['#f59e0b', '#fb7185', '#fde047', '#fb923c'].map((hex) => {
+    const mat = trackMat(
+      new THREE.MeshStandardMaterial({ color: hex, emissive: hex, emissiveIntensity: 0.20, roughness: 0.42 }),
+    )
+    applyOptics?.(mat, { caustics: 0.85, translucency: 0.32, organicNoise: 0.12 })
+    return mat
+  })
   const seahorses: SeahorseActor[] = []
   for (let h = 0; h < 10; h += 1) {
     const pt = pickDeepWaterPoint('seahorse', h * 37 + 3, islands, 4, 22, -1.6, -11.0)
@@ -1782,6 +2984,8 @@ export function createXishaUnderwaterWorld(
   const whaleBellyMat = trackMat(
     new THREE.MeshStandardMaterial({ color: '#e6f4fa', emissive: '#94d2e8', emissiveIntensity: 0.14, roughness: 0.44 }),
   )
+  applyOptics?.(whaleSkinMat, { caustics: 0.85, translucency: 0.28, organicNoise: 0.08 })
+  applyOptics?.(whaleBellyMat, { caustics: 0.85, translucency: 0.28, organicNoise: 0.08 })
 
   const whaleSharks: WhaleSharkActor[] = []
   for (let w = 0; w < 2; w += 1) {
@@ -1895,6 +3099,7 @@ export function createXishaUnderwaterWorld(
   const sharkSkinMat = trackMat(
     new THREE.MeshStandardMaterial({ color: '#70899c', emissive: '#1e3a5f', emissiveIntensity: 0.15, roughness: 0.30, metalness: 0.18 }),
   )
+  applyOptics?.(sharkSkinMat, { caustics: 0.85, translucency: 0.28, organicNoise: 0.08 })
   const reefSharks: ReefSharkActor[] = []
   for (let s = 0; s < 2; s += 1) {
     const sRoot = new THREE.Group()
@@ -1962,6 +3167,7 @@ export function createXishaUnderwaterWorld(
   const dolphinTopMat = trackMat(
     new THREE.MeshStandardMaterial({ color: '#5c7c99', emissive: '#1e4060', emissiveIntensity: 0.16, roughness: 0.22, metalness: 0.16 }),
   )
+  applyOptics?.(dolphinTopMat, { caustics: 0.85, translucency: 0.28, organicNoise: 0.08 })
   const dolphinSnoutGeo = trackGeo(new THREE.CylinderGeometry(0.06, 0.14, 0.48, 8))
   dolphinSnoutGeo.rotateX(Math.PI * 0.5)
   const dolphins: DolphinActor[] = []
@@ -2050,6 +3256,8 @@ export function createXishaUnderwaterWorld(
       roughness: 0.42,
     }),
   )
+  applyOptics?.(mantaTopMat, { caustics: 0.85, translucency: 0.28, organicNoise: 0.08 })
+  applyOptics?.(mantaBellyMat, { caustics: 0.85, translucency: 0.28, organicNoise: 0.08 })
 
   const mantaRays: MantaRayActor[] = []
   for (let m = 0; m < 4; m += 1) {
@@ -2127,6 +3335,9 @@ export function createXishaUnderwaterWorld(
   const turtleShellMat = trackMat(new THREE.MeshStandardMaterial({ color: '#3b7352', roughness: 0.60 }))
   const turtleRimMat = trackMat(new THREE.MeshStandardMaterial({ color: '#8f9e66', roughness: 0.68 }))
   const turtleSkinMat = trackMat(new THREE.MeshStandardMaterial({ color: '#5fa378', roughness: 0.64 }))
+  applyOptics?.(turtleShellMat, { caustics: 0.85, translucency: 0.28, organicNoise: 0.08 })
+  applyOptics?.(turtleRimMat, { caustics: 0.85, translucency: 0.28, organicNoise: 0.08 })
+  applyOptics?.(turtleSkinMat, { caustics: 0.85, translucency: 0.28, organicNoise: 0.08 })
 
   const turtles: SeaTurtleActor[] = []
   for (let t = 0; t < 5; t += 1) {
@@ -2207,8 +3418,8 @@ export function createXishaUnderwaterWorld(
   const jellyBellGeo = trackGeo(new THREE.SphereGeometry(0.42, 14, 10, 0, TAU, 0, Math.PI * 0.58))
   const jellyStrandGeo = trackGeo(new THREE.CylinderGeometry(0.012, 0.006, 0.95, 5))
   jellyStrandGeo.translate(0, -0.475, 0)
-  const jellyMats = ['#9cf6ff', '#d8b4fe', '#fda4af'].map((hex) =>
-    trackMat(
+  const jellyMats = ['#9cf6ff', '#d8b4fe', '#fda4af'].map((hex) => {
+    const mat = trackMat(
       new THREE.MeshStandardMaterial({
         color: hex,
         emissive: hex,
@@ -2218,8 +3429,10 @@ export function createXishaUnderwaterWorld(
         opacity: 0.68,
         side: THREE.DoubleSide,
       }),
-    ),
-  )
+    )
+    applyOptics?.(mat, { caustics: 0.42, translucency: 0.72, organicNoise: 0.06 })
+    return mat
+  })
 
   const jellyfishes: JellyfishActor[] = []
   for (let j = 0; j < 14; j += 1) {
@@ -2425,7 +3638,8 @@ export function createXishaUnderwaterWorld(
   return {
     group: root,
     update(time, dt, { diverPos, isDiving, underwaterBlend, mood }) {
-      // 1. 摇曳海草、海带林、海葵与大海扇
+      // 1. 摇曳海草、海带林、海葵与大海扇（含 GPU 海草地被微流时间同步）
+      seagrassTimeUniform.value = time
       for (let i = 0; i < swayPlants.length; i += 1) {
         const p = swayPlants[i]
         const s1 = Math.sin(time * p.speed + p.phase)
