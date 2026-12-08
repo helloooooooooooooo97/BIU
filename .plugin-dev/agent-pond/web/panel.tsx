@@ -44,6 +44,7 @@ import {
 import {
   BIU_TOWN_DISTRICTS,
   FISHING_COVE_MAP_META,
+  isFisheryUnlocked,
   resolvePondFisheryKey,
   WORLD_MOODS,
   type FisheryKey,
@@ -295,6 +296,13 @@ export function AgentPondPanel() {
   const handleTravelToScene = useCallback(
     (nextScene: IslandScene) => {
       audioRef.current?.play('ui_click')
+      if (nextScene.kind === 'construction') {
+        const targetDist = BIU_TOWN_DISTRICTS.find((x) => x.id === nextScene.districtId)
+        if (!targetDist || !isFisheryUnlocked(targetDist.key)) {
+          showToast(`🔒 「${targetDist?.shortName ?? '该钓场'}」暂未解锁，当前仅开放海南 · 西沙玻璃海`)
+          return
+        }
+      }
       setWorldMapOpen(false)
       const isSame =
         activeScene.kind === nextScene.kind &&
@@ -364,7 +372,7 @@ export function AgentPondPanel() {
         setVoyageToast(null)
       }, 2400)
     },
-    [activeScene, state?.config.ponds],
+    [activeScene, showToast, state?.config.ponds],
   )
 
   useEffect(() => {
@@ -402,7 +410,7 @@ export function AgentPondPanel() {
       audioRef.current?.play('keep')
       setBoatCamMode(false)
       const targetFishery = resolvePondFisheryKey(reqPond)
-      if (targetFishery === 'xisha') {
+      if (targetFishery === 'xisha' || !isFisheryUnlocked(targetFishery)) {
         setActiveScene({ kind: 'fishing' })
       } else {
         const targetDist = BIU_TOWN_DISTRICTS.find((d) => d.key === targetFishery)
@@ -888,7 +896,7 @@ export function AgentPondPanel() {
         if (targetPond) {
           const targetFishery = resolvePondFisheryKey(targetPond)
           if (targetFishery !== activeFisheryKey) {
-            if (targetFishery === 'xisha') {
+            if (targetFishery === 'xisha' || !isFisheryUnlocked(targetFishery)) {
               setActiveScene({ kind: 'fishing' })
             } else {
               const targetDist = BIU_TOWN_DISTRICTS.find((d) => d.key === targetFishery)
@@ -1282,7 +1290,7 @@ export function AgentPondPanel() {
                 audioRef.current?.play('ui_click')
                 setWorldMapOpen(true)
               }}
-              title="打开 BIU 环球钓场世界地图，畅游全部 6 大已开业中国传奇钓场"
+              title="打开 BIU 环球钓场世界地图，当前已开放海南 · 西沙玻璃海旗舰钓场"
             >
               🌍 <span className="ap3-hide-narrow">世界地图</span>
             </button>
@@ -1806,7 +1814,7 @@ export function AgentPondPanel() {
 
             <div className="ap3-district-quickjump">
               <div className="ap3-quickjump-head">
-                <span>✈️ 畅游全部 6 大中国已开业钓场</span>
+                <span>🗺️ 中国钓场航点</span>
                 <button
                   type="button"
                   className="ap3-link-btn"
@@ -1829,20 +1837,24 @@ export function AgentPondPanel() {
                   <em>{FISHING_COVE_MAP_META.shortName}</em>
                 </button>
                 {BIU_TOWN_DISTRICTS.filter((d) => d.id !== activeConstructionDistrict.id).map(
-                  (other) => (
-                    <button
-                      key={other.id}
-                      type="button"
-                      className="ap3-quickjump-chip"
-                      onClick={() =>
-                        handleTravelToScene({ kind: 'construction', districtId: other.id })
-                      }
-                      title={`启航前往 ${other.name}`}
-                    >
-                      <span>{other.emoji}</span>
-                      <em>{other.shortName}</em>
-                    </button>
-                  ),
+                  (other) => {
+                    const unlocked = isFisheryUnlocked(other.key)
+                    return (
+                      <button
+                        key={other.id}
+                        type="button"
+                        className="ap3-quickjump-chip"
+                        disabled={!unlocked}
+                        onClick={() =>
+                          handleTravelToScene({ kind: 'construction', districtId: other.id })
+                        }
+                        title={unlocked ? `启航前往 ${other.name}` : `🔒 ${other.name} 暂未解锁`}
+                      >
+                        <span>{unlocked ? other.emoji : '🔒'}</span>
+                        <em>{other.shortName}</em>
+                      </button>
+                    )
+                  },
                 )}
               </div>
             </div>

@@ -21,6 +21,13 @@ export type TownLandmarkKey =
 
 export type FisheryKey = PondFisheryKey
 
+/** 当前已正式对外开放进入的钓场白名单（其余中国与海外钓场统一锁定展示预告） */
+export const OPEN_FISHERY_KEYS: ReadonlySet<FisheryKey> = new Set<FisheryKey>(['xisha'])
+
+export function isFisheryUnlocked(key: FisheryKey): boolean {
+  return OPEN_FISHERY_KEYS.has(key)
+}
+
 const VALID_FISHERY_KEY_SET = new Set<string>(POND_FISHERY_KEYS)
 
 /** 解析池塘归属钓场键名（缺省或非法回退为 'xisha' 西沙玻璃海，100% 兼容历史数据）。 */

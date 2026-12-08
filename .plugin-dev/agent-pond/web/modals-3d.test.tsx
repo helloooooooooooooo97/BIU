@@ -206,6 +206,7 @@ describe('BIU Island modal accessibility (useModalA11y)', () => {
 
   it('IslandWorldMapModal keeps dialog ARIA attributes, closes on Escape via useModalA11y, and restores focus', () => {
     const onCloseSpy = vi.fn()
+    const onTravelSpy = vi.fn()
 
     function Harness() {
       const [open, setOpen] = useState(false)
@@ -223,7 +224,7 @@ describe('BIU Island modal accessibility (useModalA11y)', () => {
               onCloseSpy()
               setOpen(false)
             }}
-            onTravel={() => undefined}
+            onTravel={onTravelSpy}
           />
         </div>
       )
@@ -239,7 +240,7 @@ describe('BIU Island modal accessibility (useModalA11y)', () => {
     expect(dialog.getAttribute('aria-label')).toBe('BIU 环球钓场世界地图')
     expect(dialog.contains(document.activeElement)).toBe(true)
 
-    // 默认「🇨🇳 聚焦中国」高亮，展示海南·西沙玻璃海及 5 处中国筹备钓场与专属船只/旅游伴手礼
+    // 默认「🇨🇳 聚焦中国」高亮，仅西沙玻璃海已开业，其余 5 处中国钓场锁定预览且点击不触发启航
     const chinaBtn = screen.getByRole('button', { name: '🇨🇳 聚焦中国' })
     const worldBtn = screen.getByRole('button', { name: '🌍 全球航图' })
     expect(chinaBtn.getAttribute('aria-pressed')).toBe('true')
@@ -252,6 +253,13 @@ describe('BIU Island modal accessibility (useModalA11y)', () => {
     expect(dialog.textContent).toContain('赛里木湖')
     expect(dialog.textContent).toContain('热带木质快艇')
     expect(dialog.textContent).toContain('旅游伴手礼')
+
+    // 点击已锁定的武汉长江：仅展示未解锁预告明信片与禁用按钮，不触发 onTravel
+    const wuhanBtn = screen.getByRole('button', { name: /武汉长江.*未解锁/ })
+    fireEvent.click(wuhanBtn)
+    expect(onTravelSpy).not.toHaveBeenCalled()
+    const lockedGoBtn = screen.getByRole('button', { name: '🔒 暂未解锁' })
+    expect((lockedGoBtn as HTMLButtonElement).disabled).toBe(true)
 
     // 切换至「🌍 全球航图」，展示中国 6 站主锚点与 7 处海外远航迷雾
     fireEvent.click(worldBtn)
