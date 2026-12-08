@@ -1299,7 +1299,7 @@ export function buildFisheryScenePlacements(
 // 共享解析地形高度场数学（零 Three.js / DOM 依赖，与 GLSL 着色器逐项完全等价）
 // ============================================================================
 
-export const SEABED_DEPTH = -4.6
+export const SEABED_DEPTH = -14.0
 
 function clampNum(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v
@@ -1395,18 +1395,19 @@ export function sampleTerrainHeight(
       const qa = clampNum(q, 0, 1)
       const shelfCurve = qa * (0.85 + qa * (1.30 - 1.15 * qa))
       const shelf = -1.50 * shelfCurve
-      const drop = -3.10 * smoothstepNum(0.70, 2.35, q)
+      const drop = -(Math.abs(SEABED_DEPTH) - 1.50) * smoothstepNum(0.55, 2.25, q)
       h = shelf + drop
     }
 
     const islandElev = Math.max(0, h - SEABED_DEPTH)
-    elev = smaxElev(elev, islandElev, 0.45)
+    elev = smaxElev(elev, islandElev, 0.75)
   }
 
-  const deepMask = 1 - smoothstepNum(0, 1.2, elev)
+  const deepMask = 1 - smoothstepNum(0, 2.6, elev)
   const seabedWave =
-    (Math.sin(x * 0.065 + 0.4) * Math.cos(z * 0.058 - 0.7) * 0.18 +
-      Math.sin((x + z) * 0.035) * 0.12) *
+    (Math.sin(x * 0.075 + 0.4) * Math.cos(z * 0.068 - 0.7) * 0.65 +
+      Math.sin((x + z) * 0.042) * 0.48 +
+      Math.cos((x - z) * 0.095 + 1.2) * 0.24) *
     deepMask
 
   return SEABED_DEPTH + elev + seabedWave

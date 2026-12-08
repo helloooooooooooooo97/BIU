@@ -301,11 +301,18 @@ export function buildAtollTerrain(
       const nFine = valueNoise2D(wx * 0.68 - 7.2, wz * 0.68 + 5.9)
       const noiseOffset = (nLarge - 0.5) * 0.14 + (nFine - 0.5) * 0.05
 
-      // 1. 海底 -> 礁坡 -> 透亮浅海沙台
+      // 1. 深海珊瑚白沙海床 (-14m) -> 碧蓝珊瑚断崖坡 (-8m..-2m) -> 透亮浅海沙台
       if (y < -1.45) {
-        const tReef = smoothstep(-3.0, -1.9, y + noiseOffset)
-        const tShelf = smoothstep(-2.1, -1.42, y + noiseOffset * 0.6)
-        tmpColor.copy(colDeepSeabed).lerp(colReefSlope, tReef).lerp(colShallowMint, tShelf)
+        const tWall = smoothstep(-11.5, -4.2, y + noiseOffset * 2.2)
+        const tReef = smoothstep(-5.2, -2.2, y + noiseOffset * 1.4)
+        const tShelf = smoothstep(-2.4, -1.42, y + noiseOffset * 0.6)
+        // 深海海底加入日光珊瑚沙斑层次，避免深潜时一片死黑
+        const sandPatch = smoothstep(0.32, 0.78, nLarge * 0.72 + nFine * 0.28)
+        tmpColor
+          .copy(colDeepSeabed)
+          .lerp(colReefSlope, Math.max(tWall * 0.62, sandPatch * 0.44))
+          .lerp(colReefSlope, tReef * 0.55)
+          .lerp(colShallowMint, tShelf)
       } else if (y < -0.08) {
         const tSand = smoothstep(-1.45, -0.14, y + noiseOffset * 0.8)
         tmpColor.copy(colShallowMint).lerp(colShallowSand, tSand)
@@ -585,7 +592,7 @@ function bakeTerrainHeightTexture(
     for (let ix = 0; ix < size; ix += 1) {
       const x = -TERRAIN_WORLD_HALF + ix * inv * span
       const h = sampleTerrainHeight(x, z, islands)
-      const r = Math.round(clamp((h + 4.8) / 7.2, 0, 1) * 255)
+      const r = Math.round(clamp((h + 15.0) / 18.0, 0, 1) * 255)
       const g = Math.round(clamp((h + 1.2) / 1.8, 0, 1) * 255)
       const idx = (rowOff + ix) * 4
       data[idx] = r
@@ -612,7 +619,7 @@ function bakeTerrainHeightTexture(
 /** 共享 GLSL 地形高度纹理查表（单次硬件双线性采样替代 24 岛循环） */
 const SHARED_GLSL_TERRAIN = /* glsl */ `
 uniform sampler2D uTerrainTex;
-const float SEABED_DEPTH = -4.6;
+const float SEABED_DEPTH = -14.0;
 const float TERRAIN_HALF = ${TERRAIN_WORLD_HALF.toFixed(1)};
 const float TERRAIN_SPAN = ${(TERRAIN_WORLD_HALF * 2).toFixed(1)};
 
@@ -622,7 +629,7 @@ float sampleTerrainHeightGLSL(vec2 xz) {
     return SEABED_DEPTH;
   }
   vec2 rg = texture2D(uTerrainTex, uv).rg;
-  float hFull = rg.r * 7.2 - 4.8;
+  float hFull = rg.r * 18.0 - 15.0;
   float hNear = rg.g * 1.8 - 1.2;
   float nearBlend = smoothstep(-1.16, -0.94, hFull) * (1.0 - smoothstep(0.36, 0.56, hFull));
   return mix(hFull, hNear, nearBlend);
@@ -770,14 +777,14 @@ void main() {
     col += uSunColor * sunThrough * 1.15;
 
     float distUw = length(cameraPosition - vWorldPos);
-    float uwFog = 1.0 - exp(-(0.032 * distUw) * (0.032 * distUw));
+    float uwFog = 1.0 - exp(-(0.017 * distUw) * (0.017 * distUw));
     vec3 uwFogCol = (uMoodIndex > 1.5)
-      ? vec3(0.028, 0.14, 0.23)
+      ? vec3(0.025, 0.12, 0.24)
       : (uMoodIndex > 0.5)
-        ? vec3(0.085, 0.29, 0.39)
-        : vec3(0.055, 0.42, 0.52);
+        ? vec3(0.075, 0.27, 0.40)
+        : vec3(0.045, 0.42, 0.56);
     vec3 finalUwCol = mix(col, uwFogCol, clamp(uwFog, 0.0, 1.0));
-    float finalUwAlpha = mix(0.76, 0.96, 1.0 - snellWindow * 0.65);
+    float finalUwAlpha = mix(0.72, 0.95, 1.0 - snellWindow * 0.65);
     gl_FragColor = vec4(finalUwCol, finalUwAlpha);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
