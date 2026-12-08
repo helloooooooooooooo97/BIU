@@ -289,21 +289,41 @@ export function apply(ctx: PondHostContext) {
   })
 
   // 注册给 BIU Agent 使用的原生工具：钓手可直接把钓上的需求/方案/任务写入对应池塘，自动过判重、增重与浮标上限
+  const KNOWN_CATCH_FISH_ARG_KEYS = new Set([
+    'pondId',
+    'title',
+    'summary',
+    'species',
+    'rarity',
+    'sourceTitle',
+    'sourceUrl',
+    'excerpt',
+    'payload',
+    'anglerId',
+    'anglerName',
+    'agentId',
+    'parentFishPath',
+    'targetFishPath',
+    'userHint',
+    'bypassCap',
+  ])
+
   ctx.tools?.register?.({
     name: 'pond_catch_fish',
     description:
       '将钓手 Agent 发现的需求/方案/任务作为一条“鱼获”落入灵池垂钓（自动写入原生 /pages 并贴 #鱼获 超标签，内置浮标上限背压、已放生杂鱼拦截、重复鱼合体增重以及 targetFishPath 深挖原地升级）。',
     parameters: {
       type: 'object',
+      additionalProperties: true,
       properties: {
-        pondId: { type: 'string', description: '目标池塘 ID，例如 pond-req / pond-sol / pond-task' },
+        pondId: { type: 'string', description: '目标池塘 ID，例如 pond-req / pond-sol / pond-task（省略时自动按 anglerId / agentId / 活跃抛竿锁推断）' },
         title: { type: 'string', description: '一句话清晰标题' },
         summary: { type: 'string', description: '高信息密度核心摘要' },
         species: { type: 'string', description: '鱼种标签，如 痛点鱼 / 机会鱼 / 架构鱼' },
         rarity: { type: 'string', enum: ['common', 'rare', 'epic', 'legendary'], description: '初始稀有度评估' },
         sourceTitle: { type: 'string', description: '来源名称，如 GitHub Issue #123 或 社区讨论' },
         sourceUrl: { type: 'string', description: '可选来源链接' },
-        excerpt: { type: 'string', description: '关键原文引用或推理依据' },
+        excerpt: { type: 'string', description: '关键原文引用或推理依据（建议 <= 250 字）' },
         payload: { type: 'object', description: '符合池塘 schemaFields 的结构化键值对' },
         anglerId: { type: 'string', description: '上报本条鱼获的驻岛钓手槽位 ID（用于绑定归属钓手与浮漂）' },
         anglerName: { type: 'string', description: '可选：钓手名称' },
@@ -312,20 +332,31 @@ export function apply(ctx: PondHostContext) {
         targetFishPath: { type: 'string', description: '深挖模式必填：指向待原地升级的原鱼路径' },
         userHint: { type: 'string', description: '深挖模式可选：本次追问方向摘要' },
       },
-      required: ['pondId', 'title', 'summary'],
+      required: ['title', 'summary'],
     },
     execute: async (args) => {
       const pondId = String(args.pondId ?? '').trim()
       const title = String(args.title ?? '').trim()
       const summary = String(args.summary ?? '').trim()
-      if (!pondId || !title) return { ok: false, error: 'pondId and title are required' }
-      const rawPayload = args.payload && typeof args.payload === 'object' ? (args.payload as Record<string, unknown>) : {}
+      if (!title) return { ok: false, error: 'title is required' }
+
+      // 容错归一化：把模型不小心平铺在顶层的结构化 schema 字段（如 targetUser / painPoint / workaround）自动折叠进 payload
       const payload: Record<string, string> = {}
+      for (const [k, v] of Object.entries(args)) {
+        if (KNOWN_CATCH_FISH_ARG_KEYS.has(k)) continue
+        if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+          payload[k] = String(v)
+        }
+      }
+      const rawPayload =
+        args.payload && typeof args.payload === 'object' && !Array.isArray(args.payload)
+          ? (args.payload as Record<string, unknown>)
+          : {}
       for (const [k, v] of Object.entries(rawPayload)) {
         if (v !== undefined && v !== null) payload[k] = String(v)
       }
       return orchestrator.catchFish(ctx, {
-        pondId,
+        pondId: pondId || undefined,
         title,
         summary,
         species: typeof args.species === 'string' ? args.species : undefined,
