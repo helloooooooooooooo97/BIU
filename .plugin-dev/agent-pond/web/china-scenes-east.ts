@@ -2762,16 +2762,114 @@ function buildDuanqiaoScenic(
 
 function buildWuhanScenic(
   mats: AtollMaterialLibrary,
-  cache: SharedEastCache,
+  baseCache: SharedEastCache,
 ): AnimatedIslandHandle {
   const group = new THREE.Group()
   group.name = 'china-scenic-wuhan'
 
+  // 复刻西沙玻璃海同款 256×256 三通道 PBR（法线凹凸 + 粗糙度 + 微表面肌理），彻底告别纯色塑料低模感！
+  const withPbr = (
+    src: THREE.MeshStandardMaterial,
+    donor: THREE.MeshStandardMaterial,
+    normalStrength = 0.65,
+    inheritAlbedo = false,
+  ): THREE.MeshStandardMaterial => {
+    const m = src.clone()
+    if (inheritAlbedo && donor.map) m.map = donor.map
+    if (donor.normalMap) {
+      m.normalMap = donor.normalMap
+      m.normalScale = new THREE.Vector2(normalStrength, normalStrength)
+    }
+    if (donor.roughnessMap) m.roughnessMap = donor.roughnessMap
+    return m
+  }
+
+  const cache: SharedEastCache = {
+    ...baseCache,
+    // 苍翠蛇山与江滩草坡：挂载西沙同款草地 Albedo/Normal/Roughness
+    snakeHillGrassMat: withPbr(baseCache.snakeHillGrassMat, mats.grass, 0.72, true),
+    // 岩壁与亲水青石：挂载珊瑚礁石法线与粗糙度凹凸
+    snakeHillCliffMat: withPbr(baseCache.snakeHillCliffMat, mats.coralRock, 0.85, true),
+    wetBluestoneMat: withPbr(baseCache.wetBluestoneMat, mats.coralRock, 0.68, false),
+    bluestoneMat: withPbr(baseCache.bluestoneMat, mats.coralRock, 0.56, false),
+    // 花岗岩、汉白玉、江汉关、武大老斋舍与桥头堡：挂载灰泥/石材微表面法线
+    wuhanStoneMat: withPbr(baseCache.wuhanStoneMat, mats.stucco, 0.58, false),
+    graniteMat: withPbr(baseCache.graniteMat, mats.stucco, 0.52, false),
+    marbleMat: withPbr(baseCache.marbleMat, mats.stucco, 0.34, false),
+    bridgeTowerMat: withPbr(baseCache.bridgeTowerMat, mats.stucco, 0.56, false),
+    jianghanguanStoneMat: withPbr(baseCache.jianghanguanStoneMat, mats.stucco, 0.52, false),
+    whuWallStoneMat: withPbr(baseCache.whuWallStoneMat, mats.stucco, 0.54, false),
+    bridgeDeckRoadMat: withPbr(baseCache.bridgeDeckRoadMat, mats.stucco, 0.45, false),
+    // 黄鹤楼金顶、武大孔雀绿瓦、桥头堡翡翠瓦、晴川阁青瓦：挂载瓦片起伏法线！阳光下有真实瓦垄高光！
+    huangheGoldRoofMat: withPbr(baseCache.huangheGoldRoofMat, mats.terracottaRoof, 0.78, false),
+    whuPeacockTileMat: withPbr(baseCache.whuPeacockTileMat, mats.terracottaRoof, 0.76, false),
+    bridgeGreenRoofMat: withPbr(baseCache.bridgeGreenRoofMat, mats.terracottaRoof, 0.74, false),
+    slateRoofMat: withPbr(baseCache.slateRoofMat, mats.slateRoof, 0.72, false),
+    // 朱红廊柱、深木与船体木作：挂载真实木纹法线与粗糙度
+    vermilionMat: withPbr(baseCache.vermilionMat, mats.wood, 0.48, false),
+    darkTimberMat: withPbr(baseCache.darkTimberMat, mats.darkWood, 0.62, false),
+    zhiyinHullMat: withPbr(baseCache.zhiyinHullMat, mats.wood, 0.36, false),
+    // 法国梧桐与武大樱花树冠：挂载树叶法线凹凸，告别光滑粘土球
+    sycamoreGreenMat: withPbr(baseCache.sycamoreGreenMat, mats.foliage, 0.72, false),
+    sycamoreAmberMat: withPbr(baseCache.sycamoreAmberMat, mats.foliage, 0.7, false),
+    sycamoreBronzeMat: withPbr(baseCache.sycamoreBronzeMat, mats.foliage, 0.7, false),
+    cherryBlossomPinkMat: withPbr(baseCache.cherryBlossomPinkMat, mats.foliage, 0.62, false),
+    cherryBlossomLightMat: withPbr(baseCache.cherryBlossomLightMat, mats.foliage, 0.58, false),
+  }
+
+  // 有机江畔湿沙卵石浅滩材质（与西沙岛屿自然海岸线呼应）
+  const riverBeachMat = mats.sand.clone()
+  riverBeachMat.color.set('#b7b09d')
+  riverBeachMat.roughness = 0.86
+
+  // 临水江滩芦苇簇材质
+  const reedMat = mats.foliage.clone()
+  reedMat.color.set('#6f8f5c')
+
+  // 通用有机岸礁与芦苇包边助手（彻底打碎“矩形蛋糕底托”硬边！）
+  const addOrganicShoreTrim = (
+    parent: THREE.Group,
+    boulderSpecs: Array<[number, number, number, number, number, number]>,
+    reedSpecs: Array<[number, number, number]>,
+  ) => {
+    for (let i = 0; i < boulderSpecs.length; i += 1) {
+      const [bx, by, bz, sx, sy, sz] = boulderSpecs[i]
+      const rock = new THREE.Mesh(
+        createOrganicBlobGeometry(1.0, i * 4.13 + bx * 0.7 + bz * 0.5, 0.54, 0.22, 2),
+        i % 3 === 0 ? riverBeachMat : i % 2 === 0 ? cache.wetBluestoneMat : cache.snakeHillCliffMat,
+      )
+      rock.position.set(bx, by, bz)
+      rock.scale.set(sx, sy, sz)
+      rock.rotation.y = (i * 1.37) % TAU
+      parent.add(rock)
+    }
+    for (let i = 0; i < reedSpecs.length; i += 1) {
+      const [rx, ry, rz] = reedSpecs[i]
+      const tuft = new THREE.Group()
+      tuft.position.set(rx, ry, rz)
+      for (let k = 0; k < 5; k += 1) {
+        const a = (k / 5) * TAU + i
+        const blade = new THREE.Mesh(
+          new THREE.ConeGeometry(0.055, 0.68 + (k % 2) * 0.24, 5),
+          reedMat,
+        )
+        blade.position.set(Math.cos(a) * 0.14, 0.28, Math.sin(a) * 0.14)
+        blade.rotation.set(Math.sin(a) * 0.24, a, Math.cos(a) * 0.24)
+        tuft.add(blade)
+      }
+      parent.add(tuft)
+    }
+  }
+
   const lanternMat = mats.lanternGlow.clone()
   lanternMat.emissiveIntensity = 1.6
 
-  const skylineCoolDynamicMat = cache.skylineTowerMat.clone()
-  const skylineWarmDynamicMat = cache.skylineTowerWarmMat.clone()
+  const distantShoreGlowMat = new THREE.MeshBasicMaterial({
+    color: '#fde68a',
+    transparent: true,
+    opacity: 0.0,
+    fog: true,
+  })
 
   const blobs: ScenicBlobActor[] = []
   const swayNodes: SwayNode[] = []
@@ -2784,28 +2882,28 @@ function buildWuhanScenic(
   const clockHandHourPivots: THREE.Object3D[] = []
 
   // --------------------------------------------------------------------------
-  // 1. 南岸 · 武昌蛇山高台、珞珈樱花山坡与青石江滩（x = -15.4 .. +15.2, z = -14.8 .. -4.0）
+  // 1. 南岸 · 武昌蛇山高台、珞珈樱花山坡与有机亲水青石江滩（x = -15.4 .. +15.2, z = -14.8 .. -4.0）
   // --------------------------------------------------------------------------
   const southBank = new THREE.Group()
   group.add(southBank)
 
-  // 1a. 阶梯青石江滩大堤（从水底 y = -2.0 逐级升至江滩广场 y = 0.88，向东延展承载武大樱花坡）
+  // 1a. 阶梯青石江滩大堤 + 柔和缓坡浅滩裙边（不再一刀切垂直插入水面！）
   const lowerEmbankment = new THREE.Mesh(
-    createRoundedSolid(30.6, 4.6, 2.25, 0.85, 0.03),
+    createRoundedSolid(30.2, 4.6, 2.25, 1.35, 0.05),
     cache.wetBluestoneMat,
   )
-  lowerEmbankment.position.set(-0.2, -1.92, -6.0)
+  lowerEmbankment.position.set(-0.2, -1.92, -6.05)
   southBank.add(lowerEmbankment)
 
   const midStep = new THREE.Mesh(
-    createRoundedSolid(29.8, 4.0, 0.44, 0.72, 0.025),
+    createRoundedSolid(29.4, 4.0, 0.44, 1.15, 0.04),
     cache.wuhanStoneMat,
   )
-  midStep.position.set(-0.2, 0.24, -6.2)
+  midStep.position.set(-0.2, 0.24, -6.22)
   southBank.add(midStep)
 
   const plazaSlab = new THREE.Mesh(
-    createRoundedSolid(29.0, 3.8, 0.36, 0.65, 0.02),
+    createRoundedSolid(28.6, 3.8, 0.36, 1.05, 0.03),
     cache.graniteMat,
   )
   plazaSlab.position.set(-0.2, 0.54, -6.3)
@@ -2847,48 +2945,71 @@ function buildWuhanScenic(
     southBank.add(step)
   }
 
-  // 1b. 苍翠蛇山 + 珞珈东坡山丘（西托黄鹤楼，东托武大牌坊与樱顶老斋舍！）
+  // 1b. 有机起伏的苍翠蛇山 + 珞珈东坡山丘（融合平滑山包与西沙同款 PBR 草地！）
   const snakeHillLower = new THREE.Mesh(
-    createRoundedSolid(29.2, 7.8, 2.38, 3.0, 0.14),
+    createRoundedSolid(28.6, 7.6, 2.28, 3.6, 0.18),
     cache.snakeHillGrassMat,
   )
-  snakeHillLower.position.set(0.0, -0.35, -10.6)
+  snakeHillLower.position.set(0.0, -0.32, -10.6)
   southBank.add(snakeHillLower)
 
   const snakeHillUpper = new THREE.Mesh(
-    createRoundedSolid(14.2, 6.2, 1.48, 2.2, 0.12),
+    createRoundedSolid(13.8, 6.0, 1.48, 2.8, 0.16),
     cache.snakeHillGrassMat,
   )
   snakeHillUpper.position.set(-2.2, 1.48, -10.5)
   southBank.add(snakeHillUpper)
 
-  // 东侧珞珈樱花高坡（抬升武大樱花林与老斋舍，稳居大桥上方、视野完全无遮挡！）
   const luojiaHill = new THREE.Mesh(
-    createRoundedSolid(10.4, 6.4, 1.85, 2.4, 0.14),
+    createRoundedSolid(10.2, 6.2, 1.82, 2.8, 0.18),
     cache.snakeHillGrassMat,
   )
   luojiaHill.position.set(9.4, 1.12, -10.6)
   southBank.add(luojiaHill)
 
-  // 蛇山与珞珈山有机岩壁层次
-  const hillBoulders: Array<[number, number, number, number, number]> = [
-    [-12.2, 1.05, -8.8, 2.7, 1.35],
-    [-8.8, 1.5, -9.2, 2.3, 1.25],
-    [3.8, 1.4, -9.6, 2.2, 1.25],
-    [13.8, 1.2, -9.2, 2.6, 1.3],
-    [-14.6, 0.45, -5.2, 1.6, 0.85],
-    [14.2, 0.45, -5.2, 1.6, 0.85],
+  // 有机柔和起伏的翠绿山肩（包裹硬边，打造吉卜力风格丘陵轮廓）
+  const hillKnolls: Array<[number, number, number, number, number, number]> = [
+    [-11.8, 0.7, -11.4, 5.4, 2.3, 4.2],
+    [-6.6, 1.25, -13.2, 5.8, 2.6, 3.6],
+    [3.4, 1.1, -12.6, 5.2, 2.4, 3.8],
+    [13.8, 0.9, -11.4, 4.8, 2.2, 4.0],
+    [9.4, 1.4, -13.4, 5.2, 2.4, 3.2],
   ]
-  for (let i = 0; i < hillBoulders.length; i += 1) {
-    const [bx, by, bz, sx, sy] = hillBoulders[i]
-    const cliff = new THREE.Mesh(
-      createOrganicBlobGeometry(1.0, i * 3.7 + 2.2, 0.65, 0.25, 2),
-      cache.snakeHillCliffMat,
+  for (let i = 0; i < hillKnolls.length; i += 1) {
+    const [kx, ky, kz, sx, sy, sz] = hillKnolls[i]
+    const knoll = new THREE.Mesh(
+      createOrganicBlobGeometry(1.0, i * 5.1 + 1.3, 0.56, 0.16, 3),
+      cache.snakeHillGrassMat,
     )
-    cliff.position.set(bx, by, bz)
-    cliff.scale.set(sx, sy, sx * 0.85)
-    southBank.add(cliff)
+    knoll.position.set(kx, ky, kz)
+    knoll.scale.set(sx, sy, sz)
+    southBank.add(knoll)
   }
+
+  // 蛇山、珞珈山自然岩壁与武昌亲水岸礁、芦苇丛
+  addOrganicShoreTrim(
+    southBank,
+    [
+      [-12.2, 1.05, -8.8, 2.7, 1.35, 2.3],
+      [-8.8, 1.5, -9.2, 2.3, 1.25, 2.0],
+      [3.8, 1.4, -9.6, 2.2, 1.25, 1.9],
+      [13.8, 1.2, -9.2, 2.6, 1.3, 2.2],
+      [-15.2, 0.15, -5.0, 2.6, 1.05, 2.1],
+      [-14.6, 0.05, -7.8, 2.8, 1.1, 2.5],
+      [14.8, 0.15, -5.1, 2.5, 1.05, 2.0],
+      [14.6, 0.1, -7.6, 2.6, 1.15, 2.4],
+      [-6.8, -0.05, -3.7, 2.2, 0.65, 1.1],
+      [4.2, -0.05, -3.7, 2.4, 0.65, 1.1],
+      [10.8, -0.05, -3.7, 2.1, 0.65, 1.1],
+    ],
+    [
+      [-14.2, 0.18, -3.9],
+      [-5.4, 0.15, -3.8],
+      [3.2, 0.15, -3.8],
+      [12.4, 0.18, -3.9],
+      [14.4, 0.18, -6.2],
+    ],
+  )
 
   // 蛇山正中登楼青石御道长阶
   for (let st = 0; st < 7; st += 1) {
@@ -3334,25 +3455,42 @@ function buildWuhanScenic(
   group.add(hankouBank)
 
   const hkSub = new THREE.Mesh(
-    createRoundedSolid(8.4, 5.8, 2.32, 1.65, 0.04),
+    createRoundedSolid(8.4, 5.8, 2.32, 2.45, 0.08),
     cache.wetBluestoneMat,
   )
   hkSub.position.set(-10.5, -1.96, 7.8)
   hankouBank.add(hkSub)
 
   const hkPromenade = new THREE.Mesh(
-    createRoundedSolid(7.8, 5.2, 0.38, 1.45, 0.03),
+    createRoundedSolid(7.8, 5.2, 0.38, 2.1, 0.05),
     cache.graniteMat,
   )
   hkPromenade.position.set(-10.5, 0.36, 7.8)
   hankouBank.add(hkPromenade)
 
   const hkLawn = new THREE.Mesh(
-    createRoundedSolid(6.6, 3.8, 0.24, 1.15, 0.03),
+    createRoundedSolid(6.6, 3.8, 0.24, 1.65, 0.05),
     cache.snakeHillGrassMat,
   )
   hkLawn.position.set(-10.7, 0.64, 8.2)
   hankouBank.add(hkLawn)
+
+  // 汉口江滩有机自然岸礁、卵石浅滩与江畔芦苇
+  addOrganicShoreTrim(
+    hankouBank,
+    [
+      [-14.6, 0.12, 7.8, 2.1, 0.85, 2.4],
+      [-13.4, 0.05, 5.4, 2.2, 0.72, 1.5],
+      [-6.5, 0.06, 8.6, 1.8, 0.72, 1.9],
+      [-10.8, 0.02, 10.7, 2.8, 0.68, 1.3],
+      [-13.8, 0.04, 10.1, 1.9, 0.66, 1.5],
+    ],
+    [
+      [-14.0, 0.16, 6.1],
+      [-6.8, 0.16, 9.8],
+      [-12.2, 0.14, 10.5],
+    ],
+  )
 
   // 汉口江滩临水码头石阶（面向江心知音号）
   for (let s = 0; s < 3; s += 1) {
@@ -3552,25 +3690,43 @@ function buildWuhanScenic(
   group.add(hanyangBank)
 
   const hySub = new THREE.Mesh(
-    createRoundedSolid(9.4, 6.2, 2.34, 1.75, 0.04),
+    createRoundedSolid(9.4, 6.2, 2.34, 2.55, 0.08),
     cache.wetBluestoneMat,
   )
   hySub.position.set(10.8, -1.96, 8.0)
   hanyangBank.add(hySub)
 
   const hyPromenade = new THREE.Mesh(
-    createRoundedSolid(8.8, 5.6, 0.38, 1.55, 0.03),
+    createRoundedSolid(8.8, 5.6, 0.38, 2.25, 0.05),
     cache.graniteMat,
   )
   hyPromenade.position.set(10.8, 0.38, 8.0)
   hanyangBank.add(hyPromenade)
 
   const hyLawn = new THREE.Mesh(
-    createRoundedSolid(6.4, 3.8, 0.24, 1.15, 0.03),
+    createRoundedSolid(6.4, 3.8, 0.24, 1.65, 0.05),
     cache.snakeHillGrassMat,
   )
   hyLawn.position.set(12.0, 0.64, 8.5)
   hanyangBank.add(hyLawn)
+
+  // 汉阳晴川阁禹稷矶头自然岩崖、卵石滩与临水芦苇（呼应“晴川历历汉阳树”）
+  addOrganicShoreTrim(
+    hanyangBank,
+    [
+      [15.4, 0.16, 8.2, 2.3, 0.96, 2.6],
+      [14.2, 0.1, 10.8, 2.4, 0.78, 1.7],
+      [10.2, 0.04, 11.1, 2.9, 0.66, 1.3],
+      [6.2, 0.06, 9.4, 1.8, 0.68, 1.7],
+      [13.8, 0.12, 5.6, 2.1, 0.76, 1.5],
+    ],
+    [
+      [14.8, 0.18, 6.6],
+      [12.6, 0.16, 10.8],
+      [6.4, 0.15, 7.6],
+      [8.6, 0.14, 10.9],
+    ],
+  )
 
   // 汉阳江滩亲水石阶（面朝江豚跃水湾）
   for (let s = 0; s < 3; s += 1) {
@@ -4395,178 +4551,134 @@ function buildWuhanScenic(
     }
   }
 
-  // 7b. 完整入画的标志性「龟山电视塔」（西北远岸龟山苍翠山脊，精准缩放确保观光球与红灯塔尖绝不被视口裁断！）
+  // 7b. 精修细长优雅「龟山电视塔」（西北远岸龟山苍翠缓坡之上，亭亭玉立完整入画，绝不贴顶截断！）
   const tvTower = new THREE.Group()
-  tvTower.position.set(-44.0, -1.2, -82.0)
-  tvTower.scale.setScalar(1.12)
+  tvTower.position.set(-42.0, -1.4, -88.0)
+  tvTower.scale.setScalar(0.96)
   skyline.add(tvTower)
 
   const tvHill = new THREE.Mesh(
-    createOrganicBlobGeometry(9.6, 4.4, 0.34, 0.18, 2),
+    createOrganicBlobGeometry(12.5, 4.4, 0.26, 0.14, 3),
     cache.skylineHillMat,
   )
-  tvHill.scale.set(1.5, 0.85, 1.15)
-  tvHill.position.y = 0.4
+  tvHill.scale.set(1.85, 0.72, 1.15)
+  tvHill.position.y = 0.2
   tvTower.add(tvHill)
 
   const tvShaftLow = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.4, 0.82, 10.8, 8),
+    new THREE.CylinderGeometry(0.32, 0.68, 11.4, 12),
     cache.tvTowerShaftMat,
   )
-  tvShaftLow.position.y = 6.8
+  tvShaftLow.position.y = 6.9
   tvTower.add(tvShaftLow)
 
-  // 龟山电视塔发光观光球舱 + 赛博青/玫红霓虹双环
-  const tvPod = new THREE.Mesh(
-    new THREE.SphereGeometry(1.42, 14, 10),
+  // 龟山电视塔上下双层飞碟观光球舱 + 精致发光霓虹双环
+  const tvPodLower = new THREE.Mesh(
+    new THREE.SphereGeometry(1.18, 16, 10),
     cache.tvTowerShaftMat,
   )
-  tvPod.scale.set(1.12, 0.68, 1.12)
-  tvPod.position.y = 12.6
-  tvTower.add(tvPod)
+  tvPodLower.scale.set(1.22, 0.42, 1.22)
+  tvPodLower.position.y = 12.2
+  tvTower.add(tvPodLower)
+  const tvPodUpper = new THREE.Mesh(
+    new THREE.SphereGeometry(0.86, 14, 10),
+    cache.tvTowerShaftMat,
+  )
+  tvPodUpper.scale.set(1.15, 0.56, 1.15)
+  tvPodUpper.position.y = 13.45
+  tvTower.add(tvPodUpper)
   const tvCyanRing = new THREE.Mesh(
-    new THREE.TorusGeometry(1.62, 0.12, 8, 22),
+    new THREE.TorusGeometry(1.42, 0.09, 8, 24),
     cache.neonCyanMat,
   )
   tvCyanRing.rotation.x = Math.PI * 0.5
-  tvCyanRing.position.y = 12.6
+  tvCyanRing.position.y = 12.2
   tvTower.add(tvCyanRing)
   const tvCoralRing = new THREE.Mesh(
-    new THREE.TorusGeometry(1.26, 0.09, 8, 20),
+    new THREE.TorusGeometry(1.02, 0.075, 8, 22),
     cache.neonCoralMat,
   )
   tvCoralRing.rotation.x = Math.PI * 0.5
-  tvCoralRing.position.y = 13.6
+  tvCoralRing.position.y = 13.45
   tvTower.add(tvCoralRing)
 
   const tvMast = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.07, 0.3, 6.2, 6),
+    new THREE.CylinderGeometry(0.055, 0.22, 6.4, 8),
     cache.tvTowerShaftMat,
   )
-  tvMast.position.y = 16.6
+  tvMast.position.y = 16.9
   tvTower.add(tvMast)
 
   const tvBeacon = new THREE.Mesh(
-    new THREE.SphereGeometry(0.32, 8, 6),
+    new THREE.SphereGeometry(0.28, 10, 8),
     cache.trainHeadlightRedMat,
   )
-  tvBeacon.position.y = 19.9
+  tvBeacon.position.y = 20.2
   tvTower.add(tvBeacon)
   twinkleNodes.push({
     mesh: tvBeacon,
     baseScale: 1.0,
-    amp: 0.45,
+    amp: 0.42,
     speed: 3.4,
     phase: 0.3,
   })
 
-  // 7c. 武昌滨江超高层地标「武汉绿地中心」（标志性流线子弹头锥顶 + 两江灯光秀环带！）
-  const greenland = new THREE.Group()
-  greenland.position.set(48.0, -2.0, -82.0)
-  skyline.add(greenland)
+  // 7c. 吉卜力 / 东方水墨风格双层柔和雾化远山（彻底移除廉价方盒“筒子楼”，留出西沙级通透江天留白！）
+  const nearRidgeMat = new THREE.MeshStandardMaterial({
+    color: '#5f8799',
+    roughness: 0.96,
+    metalness: 0.0,
+    fog: true,
+  })
+  const farRidgeMat = new THREE.MeshStandardMaterial({
+    color: '#88adc0',
+    roughness: 0.98,
+    metalness: 0.0,
+    fog: true,
+  })
 
-  const glLower = new THREE.Mesh(
-    new THREE.CylinderGeometry(3.2, 4.3, 14.5, 12),
-    skylineCoolDynamicMat,
-  )
-  glLower.position.y = 7.25
-  greenland.add(glLower)
-  const glMid = new THREE.Mesh(
-    new THREE.CylinderGeometry(2.15, 3.2, 9.5, 12),
-    skylineCoolDynamicMat,
-  )
-  glMid.position.y = 19.25
-  greenland.add(glMid)
-  const glDome = new THREE.Mesh(
-    new THREE.SphereGeometry(2.15, 14, 10, 0, TAU, 0, Math.PI * 0.5),
-    skylineCoolDynamicMat,
-  )
-  glDome.scale.set(1, 1.55, 1)
-  glDome.position.y = 24.0
-  greenland.add(glDome)
-  for (const [ry, rr, mat] of [
-    [12.5, 3.55, cache.neonCyanMat],
-    [19.5, 2.7, cache.neonGoldMat],
-    [24.0, 2.2, cache.neonCyanMat],
-  ] as Array<[number, number, THREE.Material]>) {
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(rr, 0.14, 6, 20), mat)
-    ring.rotation.x = Math.PI * 0.5
-    ring.position.y = ry
-    greenland.add(ring)
-  }
-
-  // 7d. 精致错落退台式「两江四岸」现代江城建筑群（控制合理高度避免顶边裁断，去除突兀大像素块！）
-  const neonStripMats = [cache.neonCyanMat, cache.neonGoldMat, cache.neonCoralMat]
-  const skyscraperCount = 32
-  for (let i = 0; i < skyscraperCount; i += 1) {
-    const a = (i / skyscraperCount) * TAU + (seededUnit(i * 3.7) - 0.5) * 0.06
-    // 东西长江主航道方向保持水天通透
-    if (Math.abs(Math.sin(a)) < 0.34) continue
-    const dist = 104.0 + seededUnit(i * 7.9) * 28.0
+  // 近层青黛远山（环绕南北远岸，东西长江主航道保持辽阔水天一色）
+  for (let i = 0; i < 16; i += 1) {
+    const a = (i / 16) * TAU + 0.14
+    if (Math.abs(Math.sin(a)) < 0.36) continue
+    const dist = 114 + (i % 3) * 8.0
     const sx = Math.cos(a) * dist
     const sz = Math.sin(a) * dist
-    // 避开龟山电视塔、绿地中心与鹦鹉洲大桥视野走廊
-    if (Math.hypot(sx + 44, sz + 82) < 18.0) continue
-    if (Math.hypot(sx - 48, sz + 82) < 16.0) continue
-    if (Math.hypot(sx + 54, sz + 40) < 28.0) continue
+    const hill = new THREE.Mesh(
+      createOrganicBlobGeometry(1.0, i * 4.3 + 1.5, 0.28, 0.12, 3),
+      nearRidgeMat,
+    )
+    hill.scale.set(36.0 + (i % 3) * 10.0, 7.6 + (i % 3) * 2.4, 20.0)
+    hill.position.set(sx, -1.9, sz)
+    hill.rotation.y = -a + Math.PI * 0.5
+    skyline.add(hill)
 
-    const bw = 3.8 + seededUnit(i * 5.3) * 3.8
-    const bd = 3.4 + seededUnit(i * 8.1) * 3.4
-    const bh = 9.5 + seededUnit(i * 11.7) * 13.5
-    const warm = i % 2 === 0
-    const towerMat = warm ? skylineWarmDynamicMat : skylineCoolDynamicMat
-    const rotY = -a + Math.PI * 0.5
-
-    const bldg = new THREE.Mesh(new THREE.BoxGeometry(bw, bh, bd), towerMat)
-    bldg.position.set(sx, bh * 0.5 - 2.2, sz)
-    bldg.rotation.y = rotY
-    bldg.castShadow = false
-    bldg.receiveShadow = false
-    skyline.add(bldg)
-
-    // 退台二段收分，塑造精致真实摩天楼剪影而非方盒积木
-    if (bh > 14.5) {
-      const upperH = 3.4 + seededUnit(i * 13.1) * 3.2
-      const upper = new THREE.Mesh(
-        new THREE.BoxGeometry(bw * 0.72, upperH, bd * 0.72),
-        towerMat,
+    // 仅在黄昏/夜晚亮起的极简远岸灯火星点（白天完全隐形，零方盒建筑！）
+    for (let d = -1; d <= 1; d += 1) {
+      const offsetA = a + d * 0.055
+      const dot = new THREE.Mesh(new THREE.SphereGeometry(0.45, 6, 5), distantShoreGlowMat)
+      dot.position.set(
+        Math.cos(offsetA) * (dist - 10),
+        0.5 + ((i + d + 3) % 3) * 0.45,
+        Math.sin(offsetA) * (dist - 10),
       )
-      upper.position.set(sx, bh - 2.2 + upperH * 0.5, sz)
-      upper.rotation.y = rotY
-      skyline.add(upper)
-
-      const crown = new THREE.Mesh(
-        new THREE.BoxGeometry(bw * 0.76, 0.28, bd * 0.76),
-        neonStripMats[i % neonStripMats.length],
-      )
-      crown.position.set(sx, bh - 2.2 + upperH, sz)
-      crown.rotation.y = rotY
-      skyline.add(crown)
-
-      if (i % 5 === 0) {
-        const spire = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.08, 0.24, 4.2, 5),
-          cache.tvTowerShaftMat,
-        )
-        spire.position.set(sx, bh - 2.2 + upperH + 2.1, sz)
-        skyline.add(spire)
-      }
+      skyline.add(dot)
     }
   }
 
-  // 远岸平缓连绵江城远山衬底（柔和起伏，底部沉入江雾）
-  for (let i = 0; i < 18; i += 1) {
-    const a = (i / 18) * TAU + 0.18
-    if (Math.abs(Math.sin(a)) < 0.34) continue
-    const dist = 112 + (i % 3) * 9.0
-    const hill = new THREE.Mesh(
-      createOrganicBlobGeometry(1.0, i * 4.3 + 1.5, 0.32, 0.16, 2),
-      cache.skylineHillMat,
+  // 远层淡岚水墨群峰（更远更淡，自然融进淡蓝天空雾里）
+  for (let i = 0; i < 14; i += 1) {
+    const a = (i / 14) * TAU + 0.29
+    if (Math.abs(Math.sin(a)) < 0.38) continue
+    const dist = 142 + (i % 3) * 10.0
+    const farHill = new THREE.Mesh(
+      createOrganicBlobGeometry(1.0, i * 6.7 + 3.1, 0.26, 0.14, 3),
+      farRidgeMat,
     )
-    hill.scale.set(34.0 + (i % 3) * 8.0, 8.2 + (i % 3) * 2.6, 18.0)
-    hill.position.set(Math.cos(a) * dist, -1.8, Math.sin(a) * dist)
-    hill.rotation.y = -a + Math.PI * 0.5
-    skyline.add(hill)
+    farHill.scale.set(48.0 + (i % 3) * 12.0, 12.5 + (i % 3) * 3.8, 24.0)
+    farHill.position.set(Math.cos(a) * dist, -2.4, Math.sin(a) * dist)
+    farHill.rotation.y = -a + Math.PI * 0.5
+    skyline.add(farHill)
   }
 
   // 不可见拾取热区
@@ -4758,12 +4870,9 @@ function buildWuhanScenic(
       towerLight.intensity =
         Math.max(0.9, opts.lanternIntensity * 1.05) *
         (0.95 + 0.05 * Math.sin(time * 4.2))
-      // 白天远岸大厦呈克制城市剪影，黄昏/夜晚亮起柔和呼吸的两江四岸灯光秀
-      const nightFactor = Math.max(0, Math.min(1, (opts.lanternIntensity - 0.8) / 1.8))
-      const lightShowPulse = 0.92 + 0.08 * Math.sin(time * 1.35)
-      skylineCoolDynamicMat.emissiveIntensity = (0.08 + nightFactor * 0.36) * lightShowPulse
-      skylineWarmDynamicMat.emissiveIntensity =
-        (0.1 + nightFactor * 0.4) * (0.92 + 0.08 * Math.cos(time * 1.15))
+      // 白天远岸纯水墨青山隐入晴空，黄昏/夜晚亮起柔和星点江岸远灯
+      const nightFactor = Math.max(0, Math.min(1, (opts.lanternIntensity - 1.2) / 1.4))
+      distantShoreGlowMat.opacity = nightFactor * (0.62 + 0.14 * Math.sin(time * 1.6))
     },
   }
 }
