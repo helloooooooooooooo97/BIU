@@ -19,6 +19,8 @@ export type PondSfxKind =
   | 'kingfish'
   | 'decor_place'
   | 'angler_join'
+  | 'dive_in'
+  | 'surface_up'
 
 export interface PondAudioEngine {
   isMuted: () => boolean
@@ -32,6 +34,7 @@ export interface PondAudioEngine {
   setBoatSpeed: (speed01: number) => void
   setMood: (mood: WorldMood) => void
   setFishery: (key: FisheryKey) => void
+  setUnderwater: (active: boolean) => void
   dispose: () => void
 }
 
@@ -200,6 +203,8 @@ const GESTURE_UNLOCK_SFX = new Set<PondSfxKind>([
   'dig_pond',
   'decor_place',
   'angler_join',
+  'dive_in',
+  'surface_up',
 ])
 
 function getAudioContextCtor(): AudioContextCtor | null {
@@ -371,6 +376,7 @@ export function createPondAudioEngine(): PondAudioEngine {
   let currentMood: WorldMood = 'atoll'
   let currentFishery: FisheryKey = 'xisha'
   let boatSpeed = 0
+  let isUnderwater = false
   let disposed = false
   let lastHoverAt = Number.NEGATIVE_INFINITY
   let lastUiClickAt = Number.NEGATIVE_INFINITY
@@ -379,6 +385,7 @@ export function createPondAudioEngine(): PondAudioEngine {
   let masterGain: GainNode | null = null
   let compressor: DynamicsCompressorNode | null = null
   let ambientBus: GainNode | null = null
+  let underwaterFilter: BiquadFilterNode | null = null
   let sfxBus: GainNode | null = null
 
   let surfNoiseBuffer: AudioBuffer | null = null
@@ -485,9 +492,54 @@ export function createPondAudioEngine(): PondAudioEngine {
     rampParam(boatLfoGain.gain, chopDepth, now, dur)
   }
 
+  function applyUnderwaterFilter(immediate = false): void {
+    if (!ctx || !underwaterFilter) return
+    const now = ctx.currentTime
+    const dur = immediate ? 0.02 : 0.42
+    const targetFreq = isUnderwater ? 440 : 18000
+    const targetQ = isUnderwater ? 1.65 : 0.707
+    if (immediate) {
+      underwaterFilter.frequency.cancelScheduledValues(now)
+      underwaterFilter.frequency.setValueAtTime(targetFreq, now)
+      underwaterFilter.Q.cancelScheduledValues(now)
+      underwaterFilter.Q.setValueAtTime(targetQ, now)
+    } else {
+      rampParam(underwaterFilter.frequency, targetFreq, now, dur)
+      rampParam(underwaterFilter.Q, targetQ, now, dur)
+    }
+  }
+
   function playMoodAmbientAccent(): void {
     if (disposed || muted || ambientMuted || !ctx || !ambientBus || ctx.state !== 'running') return
     const now = ctx.currentTime
+
+    // 潜水状态：水下柔和上升气泡串，营造宁静深海呼吸感
+    if (isUnderwater) {
+      const bubbleCount = 3 + Math.floor(Math.random() * 3)
+      for (let i = 0; i < bubbleCount; i += 1) {
+        const start = now + i * (0.095 + Math.random() * 0.09)
+        const baseFreq = 250 + Math.random() * 210
+        const pan = (Math.random() - 0.5) * 0.9
+        const osc = ctx.createOscillator()
+        const gain = ctx.createGain()
+        osc.type = 'sine'
+        osc.frequency.setValueAtTime(baseFreq, start)
+        osc.frequency.exponentialRampToValueAtTime(baseFreq * 1.85, start + 0.085)
+        gain.gain.setValueAtTime(0.0001, start)
+        gain.gain.linearRampToValueAtTime(0.022 + Math.random() * 0.012, start + 0.012)
+        gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.12)
+        const panOut = connectWithPan(ctx, gain, ambientBus, pan)
+        osc.connect(gain)
+        osc.start(start)
+        osc.stop(start + 0.14)
+        osc.onended = () => {
+          osc.disconnect()
+          gain.disconnect()
+          if (panOut !== gain) panOut.disconnect()
+        }
+      }
+      return
+    }
 
     // 地域特色点缀音色（非西沙时按中国名胜地貌奏响专属氛围泛音/风铃/五声音阶）
     if (currentFishery === 'jiuzhaigou') {
@@ -887,9 +939,10 @@ export function createPondAudioEngine(): PondAudioEngine {
     if (disposed || !ctx) return
     const profile = MOOD_PROFILES[currentMood]
     const fishery = FISHERY_SOUND_PROFILES[currentFishery]
-    const baseDelay =
-      profile.shimmerMinMs + Math.random() * (profile.shimmerMaxMs - profile.shimmerMinMs)
-    const delay = Math.max(1800, baseDelay * fishery.shimmerIntervalScale)
+    const baseDelay = isUnderwater
+      ? 2200 + Math.random() * 2400
+      : profile.shimmerMinMs + Math.random() * (profile.shimmerMaxMs - profile.shimmerMinMs)
+    const delay = Math.max(1800, baseDelay * (isUnderwater ? 1 : fishery.shimmerIntervalScale))
     shimmerTimer = setTimeout(() => {
       shimmerTimer = null
       if (disposed) return
@@ -924,10 +977,17 @@ export function createPondAudioEngine(): PondAudioEngine {
     ambientBus = ctx.createGain()
     ambientBus.gain.setValueAtTime(ambientMuted ? 0 : 1, ctx.currentTime)
 
+    // 潜水低通滤波器：水面以上 18kHz 全通，潜入西沙海底平滑降至 440Hz 营造深海隔音质感
+    underwaterFilter = ctx.createBiquadFilter()
+    underwaterFilter.type = 'lowpass'
+    underwaterFilter.frequency.setValueAtTime(isUnderwater ? 440 : 18000, ctx.currentTime)
+    underwaterFilter.Q.setValueAtTime(isUnderwater ? 1.65 : 0.707, ctx.currentTime)
+
     sfxBus = ctx.createGain()
     sfxBus.gain.setValueAtTime(0.88, ctx.currentTime)
 
-    ambientBus.connect(compressor)
+    ambientBus.connect(underwaterFilter)
+    underwaterFilter.connect(compressor)
     sfxBus.connect(compressor)
     compressor.connect(masterGain)
     masterGain.connect(ctx.destination)
@@ -1722,6 +1782,80 @@ export function createPondAudioEngine(): PondAudioEngine {
         triggerBellChime(ctx, sfxBus, 783.99, now + 0.13, 0.38, 0.11, 0.18)
         return
       }
+
+      case 'dive_in': {
+        // 跳海入水：清澈大型水花飞溅 + 低频水压闷沉入水 + 一串灵动上升潜水气泡
+        triggerNoiseSweep(ctx, sfxBus, {
+          startTime: now,
+          durationSec: 0.46,
+          startFreq: 2150,
+          midFreq: 860,
+          midRatio: 0.32,
+          endFreq: 220,
+          q: 1.15,
+          peakGain: 0.22,
+          attackSec: 0.012,
+        })
+
+        // 入水瞬间低频水压闷响
+        const sub = ctx.createOscillator()
+        const subGain = ctx.createGain()
+        sub.type = 'sine'
+        sub.frequency.setValueAtTime(132, now)
+        sub.frequency.exponentialRampToValueAtTime(44, now + 0.28)
+        subGain.gain.setValueAtTime(0.0001, now)
+        subGain.gain.linearRampToValueAtTime(0.24, now + 0.014)
+        subGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.34)
+        sub.connect(subGain)
+        subGain.connect(sfxBus)
+        sub.start(now)
+        sub.stop(now + 0.36)
+        sub.onended = () => {
+          sub.disconnect()
+          subGain.disconnect()
+        }
+
+        // 入水后上升的一串晶莹气泡
+        const bubbleFreqs = [290, 360, 440, 530, 640]
+        bubbleFreqs.forEach((bf, idx) => {
+          const bt = now + 0.12 + idx * 0.072
+          const bo = ctx!.createOscillator()
+          const bg = ctx!.createGain()
+          bo.type = 'sine'
+          bo.frequency.setValueAtTime(bf, bt)
+          bo.frequency.exponentialRampToValueAtTime(bf * 1.72, bt + 0.068)
+          bg.gain.setValueAtTime(0.0001, bt)
+          bg.gain.linearRampToValueAtTime(0.095 - idx * 0.01, bt + 0.008)
+          bg.gain.exponentialRampToValueAtTime(0.0001, bt + 0.09)
+          const panOut = connectWithPan(ctx!, bg, sfxBus!, (idx - 2) * 0.24)
+          bo.connect(bg)
+          bo.start(bt)
+          bo.stop(bt + 0.11)
+          bo.onended = () => {
+            bo.disconnect()
+            bg.disconnect()
+            if (panOut !== bg) panOut.disconnect()
+          }
+        })
+        return
+      }
+
+      case 'surface_up': {
+        // 破水而出：上扬清透水花 + 轻快水滴啵声
+        triggerNoiseSweep(ctx, sfxBus, {
+          startTime: now,
+          durationSec: 0.34,
+          startFreq: 420,
+          midFreq: 2250,
+          midRatio: 0.45,
+          endFreq: 980,
+          q: 1.25,
+          peakGain: 0.17,
+          attackSec: 0.02,
+        })
+        triggerPlopAt(ctx, sfxBus, now + 0.06)
+        return
+      }
     }
   }
 
@@ -1826,6 +1960,15 @@ export function createPondAudioEngine(): PondAudioEngine {
     scheduleNextShimmer()
   }
 
+  function setUnderwater(active: boolean): void {
+    const next = Boolean(active)
+    if (isUnderwater === next) return
+    isUnderwater = next
+    if (disposed || !ctx) return
+    applyUnderwaterFilter(false)
+    scheduleNextShimmer()
+  }
+
   function safeStop(node: { stop: () => void; disconnect: () => void } | null): void {
     if (!node) return
     try {
@@ -1852,7 +1995,15 @@ export function createPondAudioEngine(): PondAudioEngine {
     safeStop(boatSource)
     safeStop(boatLfo)
 
-    for (const node of [foamHpFilter, foamLpFilter, ambientBus, sfxBus, compressor, masterGain]) {
+    for (const node of [
+      foamHpFilter,
+      foamLpFilter,
+      underwaterFilter,
+      ambientBus,
+      sfxBus,
+      compressor,
+      masterGain,
+    ]) {
       try {
         node?.disconnect()
       } catch {
@@ -1879,6 +2030,7 @@ export function createPondAudioEngine(): PondAudioEngine {
     boatBodyFilter = null
     boatGain = null
     boatLfoGain = null
+    underwaterFilter = null
     ambientBus = null
     sfxBus = null
     compressor = null
@@ -1911,6 +2063,7 @@ export function createPondAudioEngine(): PondAudioEngine {
     setBoatSpeed,
     setMood,
     setFishery,
+    setUnderwater,
     dispose,
   }
 }

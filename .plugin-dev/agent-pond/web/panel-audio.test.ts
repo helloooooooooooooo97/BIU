@@ -506,4 +506,49 @@ describe('panel.tsx source & live render checks', () => {
       expect(statusToast.className).not.toContain('is-error')
     })
   })
+
+  test('supports Xisha underwater diving HUD toggle and underwater audio filter/SFX', async () => {
+    const { MockAudioContext, instances } = createMockAudioContextClass()
+    ;(window as unknown as { AudioContext?: unknown }).AudioContext = MockAudioContext
+
+    // 1. Verify underwater filter & dive_in / surface_up SFX directly on audio engine
+    const engine = createPondAudioEngine()
+    engine.unlock()
+    expect(instances.length).toBe(1)
+    engine.setUnderwater(true)
+    engine.play('dive_in')
+    engine.setUnderwater(false)
+    engine.play('surface_up')
+    engine.dispose()
+
+    // 2. Verify Xisha "跳海潜水" button shows dive mask + depth HUD and cleanly surfaces
+    mockFetchPondState.mockResolvedValue(makeFixtureState({ full: false }))
+    const view = render(React.createElement(AgentPondPanel))
+
+    await waitFor(() => {
+      expect(view.container.querySelector('.ap3-dive-toggle')).not.toBeNull()
+    })
+
+    const diveBtn = view.container.querySelector('.ap3-dive-toggle') as HTMLButtonElement
+    expect(diveBtn.getAttribute('aria-pressed')).toBe('false')
+    expect(view.container.querySelector('.ap3-dive-hud')).toBeNull()
+
+    fireEvent.click(diveBtn)
+    await waitFor(() => {
+      expect(diveBtn.getAttribute('aria-pressed')).toBe('true')
+      expect(view.container.querySelector('.ap3-dive-mask')).not.toBeNull()
+      const diveHud = view.container.querySelector('.ap3-dive-hud')
+      assert.ok(diveHud, 'expected dive depth HUD while diving in Xisha')
+      expect(diveHud.textContent).toContain('水深')
+    })
+
+    // Click surface button in dive HUD to return to surface
+    const surfaceBtn = view.container.querySelector('.ap3-dive-hud .is-surface') as HTMLButtonElement
+    fireEvent.click(surfaceBtn)
+    await waitFor(() => {
+      expect(diveBtn.getAttribute('aria-pressed')).toBe('false')
+      expect(view.container.querySelector('.ap3-dive-hud')).toBeNull()
+      expect(view.container.querySelector('.ap3-dive-mask')).toBeNull()
+    })
+  })
 })

@@ -749,6 +749,41 @@ void main() {
   vec2 xz = vWorldPos.xz;
   float radialDist = length(xz);
 
+  // 0. 水下仰视海面（Snell's Window 斯涅尔折射天窗）：潜水时抬头可看到波光粼粼的透光海面、日光折射与船影！
+  if (!gl_FrontFacing) {
+    vec2 flowOffsetUw = -uFlowPhase;
+    vec4 ripA = texture2D(uWaterNoiseTex, xz * 0.055 + vec2(uTime * 0.025, -uTime * 0.018) + flowOffsetUw * 0.05);
+    vec4 ripB = texture2D(uWaterNoiseTex, xz * 0.092 + vec2(-uTime * 0.019, uTime * 0.024) + flowOffsetUw * 0.075);
+    vec3 Ndown = normalize(vec3((ripA.g - ripB.g) * 0.34, -1.0, (ripA.a - ripB.a) * 0.34));
+    vec3 V = normalize(cameraPosition - vWorldPos);
+    float upDot = clamp(dot(Ndown, V), 0.0, 1.0);
+    // 斯涅尔临界角天窗：正上方通透映出蔚蓝晴空与太阳柔光，远角呈全反射翡翠深青
+    float snellWindow = smoothstep(0.32, 0.84, upDot);
+    vec3 underWaterTint = mix(uWaterDeep, uWaterMid, 0.55);
+    vec3 skyThrough = mix(uWaterShallow * 1.18, mix(uSkyHorizon, uSkyZenith, 0.35), 0.62);
+    vec3 col = mix(underWaterTint, skyThrough, snellWindow);
+    // 水面波动焦散高光与日光折射光斑
+    float causticRip = smoothstep(0.45, 0.88, ripA.r * 0.6 + ripB.r * 0.4);
+    col += uCausticColor * causticRip * (0.22 + 0.34 * snellWindow);
+    vec3 L = normalize(uSunDir);
+    float sunThrough = pow(max(dot(normalize(-V), L), 0.0), 18.0) * smoothstep(0.02, 0.2, L.y);
+    col += uSunColor * sunThrough * 1.15;
+
+    float distUw = length(cameraPosition - vWorldPos);
+    float uwFog = 1.0 - exp(-(0.032 * distUw) * (0.032 * distUw));
+    vec3 uwFogCol = (uMoodIndex > 1.5)
+      ? vec3(0.028, 0.14, 0.23)
+      : (uMoodIndex > 0.5)
+        ? vec3(0.085, 0.29, 0.39)
+        : vec3(0.055, 0.42, 0.52);
+    vec3 finalUwCol = mix(col, uwFogCol, clamp(uwFog, 0.0, 1.0));
+    float finalUwAlpha = mix(0.76, 0.96, 1.0 - snellWindow * 0.65);
+    gl_FragColor = vec4(finalUwCol, finalUwAlpha);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+    return;
+  }
+
   // 1. 单次硬件纹理查表获取精确水深（开阔大山水模式无圆形岛屿 SDF）
   float terrainH = sampleTerrainHeightGLSL(xz);
   float depth = -terrainH;
@@ -1037,7 +1072,7 @@ export function createOceanSystem(
     transparent: true,
     depthWrite: false,
     depthTest: true,
-    side: THREE.FrontSide,
+    side: THREE.DoubleSide,
   })
 
   const mesh = new THREE.Mesh(geometry, material)
