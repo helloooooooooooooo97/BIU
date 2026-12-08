@@ -54,7 +54,6 @@ import {
 } from './atoll-layout.ts'
 import { Atoll3DView, type Atoll3DViewHandle } from './atoll3d-view.tsx'
 import {
-  IslandMiniMapWidget,
   IslandWorldMapModal,
   type IslandMapStats,
 } from './island-minimap.tsx'
@@ -1708,18 +1707,6 @@ export function AgentPondPanel() {
         >
           {toast.message}
         </div>
-      )}
-
-      {/* === 左下角环球垂钓缩略世界小地图（装扮模式与海底潜水模式自动避让） === */}
-      {!(decorateMode && activePond) && !diveMode && (
-        <IslandMiniMapWidget
-          activeScene={activeScene}
-          stats={mapStats}
-          onOpenWorldMap={() => {
-            audioRef.current?.play('ui_click')
-            setWorldMapOpen(true)
-          }}
-        />
       )}
 
       {/* === 潜水模式：透蓝潜水面镜边缘微光晕（纯渐变、零重绘滤镜） === */}
