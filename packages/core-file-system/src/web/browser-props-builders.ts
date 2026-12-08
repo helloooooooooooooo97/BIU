@@ -93,6 +93,7 @@ export function buildTablePaintNonRefOpts(
     writePatch: s.mutations.writePatch,
     writeCellValue: s.mutations.writeCellValue,
     items: s.items,
+    findPaintedRow: s.tableNav.findPaintedRow,
     loadTreeKids: s.tableModel.loadTreeKids,
     flattenRows: s.tableModel.flattenRows,
   }
