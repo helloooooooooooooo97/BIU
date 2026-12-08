@@ -167,6 +167,8 @@ export function AgentPondPanel() {
 
   const [decorateMode, setDecorateMode] = useState(false)
   const [boatCamMode, setBoatCamMode] = useState(false)
+  const [diveMode, setDiveMode] = useState(false)
+  const [diveDepth, setDiveDepth] = useState(0)
   const [selectedDecorSlotId, setSelectedDecorSlotId] = useState<string>('slot-0')
   const [decorCat, setDecorCat] = useState<IslandDecorCategory>('leisure')
   const [activeScene, setActiveScene] = useState<IslandScene>({ kind: 'fishing' })
@@ -243,6 +245,9 @@ export function AgentPondPanel() {
     audioRef.current?.play('ui_click')
     setDecorateMode(false)
     setBoatCamMode(false)
+    setDiveMode(false)
+    setDiveDepth(0)
+    audioRef.current?.setUnderwater(false)
     worldRef.current?.flyToOverview()
   }, [])
 
@@ -251,6 +256,9 @@ export function AgentPondPanel() {
     if (active) {
       setDrawerOpen(false)
       setDecorateMode(false)
+      setDiveMode(false)
+      setDiveDepth(0)
+      audioRef.current?.setUnderwater(false)
     }
   }, [])
 
@@ -262,10 +270,53 @@ export function AgentPondPanel() {
         setDrawerOpen(false)
         setScenicGuideOpen(false)
         setDecorateMode(false)
+        setDiveMode(false)
+        setDiveDepth(0)
+        audioRef.current?.setUnderwater(false)
       }
       worldRef.current?.setBoatCamMode?.(next)
       return next
     })
+  }, [])
+
+  const handleDiveModeChange = useCallback((active: boolean) => {
+    setDiveMode(active)
+    if (active) {
+      setBoatCamMode(false)
+      setDrawerOpen(false)
+      setScenicGuideOpen(false)
+      setDecorateMode(false)
+    } else {
+      setDiveDepth(0)
+      audioRef.current?.setUnderwater(false)
+    }
+  }, [])
+
+  const handleToggleDiveMode = useCallback(() => {
+    audioRef.current?.play('ui_click')
+    setDiveMode((prev) => {
+      const next = !prev
+      if (next) {
+        setBoatCamMode(false)
+        setDrawerOpen(false)
+        setScenicGuideOpen(false)
+        setDecorateMode(false)
+      } else {
+        setDiveDepth(0)
+        audioRef.current?.setUnderwater(false)
+      }
+      worldRef.current?.setDiveMode?.(next)
+      return next
+    })
+  }, [])
+
+  const handleDiveDepthChange = useCallback((depthMeters: number) => {
+    setDiveDepth(depthMeters)
+  }, [])
+
+  const handleDiveEvent = useCallback((kind: 'dive_in' | 'surface_up') => {
+    audioRef.current?.play(kind)
+    audioRef.current?.setUnderwater(kind === 'dive_in')
   }, [])
 
   const activeConstructionDistrict = useMemo<TownDistrictSpec | null>(() => {
@@ -313,6 +364,9 @@ export function AgentPondPanel() {
 
       setDecorateMode(false)
       setBoatCamMode(false)
+      setDiveMode(false)
+      setDiveDepth(0)
+      audioRef.current?.setUnderwater(false)
       setDrawerOpen(false)
       setScenicGuideOpen(false)
       const nextToast: VoyageToastState =
@@ -984,6 +1038,9 @@ export function AgentPondPanel() {
       if (next) {
         setDrawerOpen(false)
         setBoatCamMode(false)
+        setDiveMode(false)
+        setDiveDepth(0)
+        audioRef.current?.setUnderwater(false)
         setSelectedDecorSlotId((cur) => cur || 'slot-0')
         worldRef.current?.flyToPond(activePond.id, true)
       }
@@ -1229,10 +1286,15 @@ export function AgentPondPanel() {
         selectedDecorSlotId={selectedDecorSlotId}
         boatCamMode={boatCamMode}
         onBoatCamModeChange={handleBoatCamModeChange}
+        diveMode={diveMode && isFishingScene}
+        onDiveModeChange={handleDiveModeChange}
+        onDiveDepthChange={handleDiveDepthChange}
+        onDiveEvent={handleDiveEvent}
         onSelectPond={handleSelectPond}
         onClickBuildPlot={(pos) => {
           audioRef.current?.play('ui_click')
           setBoatCamMode(false)
+          setDiveMode(false)
           setPondModal({ mode: 'create', mapPos: pos, fisheryKey: activeFisheryKey })
         }}
         onSelectDecorSlot={handleSelectDecorSlot}
@@ -1408,7 +1470,24 @@ export function AgentPondPanel() {
             <span className="ap3-hide-narrow">{boatCamMode ? '退出船视角' : '第一视角开船'}</span>
           </button>
 
-          {!boatCamMode && activePond && (
+          {isFishingScene && (
+            <button
+              type="button"
+              className={`ap3-nav-pill ap3-dive-toggle${diveMode ? ' is-active' : ''}`}
+              onClick={handleToggleDiveMode}
+              title={
+                diveMode
+                  ? '上浮返回西沙海面（按 ESC 或 F）'
+                  : '从游船纵身跳入西沙玻璃海潜水，观赏珊瑚礁、热带鱼群与海龟（按 F 键切换）'
+              }
+              aria-pressed={diveMode}
+            >
+              <span>{diveMode ? '⛵' : '🤿'}</span>
+              <span className="ap3-hide-narrow">{diveMode ? '返回水面' : '跳海潜水'}</span>
+            </button>
+          )}
+
+          {!boatCamMode && !diveMode && activePond && (
             <button
               type="button"
               className={`ap3-cta-pill${needsSetup ? ' is-amber' : isActiveFull ? ' is-warn' : isFishingActive ? ' is-stop' : ''}`}
@@ -1452,7 +1531,7 @@ export function AgentPondPanel() {
             </button>
           )}
 
-          {!boatCamMode && activePond && (
+          {!boatCamMode && !diveMode && activePond && (
             <button
               type="button"
               className={`ap3-nav-pill ap3-decor-toggle${decorateMode ? ' is-active' : ''}`}
@@ -1480,7 +1559,7 @@ export function AgentPondPanel() {
             </button>
           )}
 
-          {!boatCamMode && activePond && (
+          {!boatCamMode && !diveMode && activePond && (
             <button
               type="button"
               className={`ap3-nav-pill ap3-drawer-toggle${drawerOpen ? ' is-active' : ''}`}
@@ -1631,8 +1710,8 @@ export function AgentPondPanel() {
         </div>
       )}
 
-      {/* === 左下角环球垂钓缩略世界小地图（装扮模式自动避让底部道具坞） === */}
-      {!(decorateMode && activePond) && (
+      {/* === 左下角环球垂钓缩略世界小地图（装扮模式与海底潜水模式自动避让） === */}
+      {!(decorateMode && activePond) && !diveMode && (
         <IslandMiniMapWidget
           activeScene={activeScene}
           stats={mapStats}
@@ -1641,6 +1720,28 @@ export function AgentPondPanel() {
             setWorldMapOpen(true)
           }}
         />
+      )}
+
+      {/* === 潜水模式：透蓝潜水面镜边缘微光晕（纯渐变、零重绘滤镜） === */}
+      {diveMode && isFishingScene && <div className="ap3-dive-mask" aria-hidden="true" />}
+
+      {/* === 底部居中：西沙玻璃海潜水深度与操作提示条 === */}
+      {diveMode && isFishingScene && (
+        <div className="ap3-dive-hud" role="status" aria-live="polite">
+          <span className="ap3-dive-depth-badge">
+            🤿 水深 {diveDepth.toFixed(1)}m
+          </span>
+          <span className="ap3-dive-hint">
+            西沙珊瑚海底 · WASD 潜泳 · 鼠标 360° 环视 · Space 上浮 · Shift 下潜 · ESC / F 返回水面
+          </span>
+          <button
+            type="button"
+            className="ap3-mini-pill is-surface"
+            onClick={handleToggleDiveMode}
+          >
+            ⛵ 返回水面
+          </button>
+        </div>
       )}
 
       {/* === 底部居中：第一视角开船掌舵轻量提示条（全中国 6 大钓场第一视角驾驶均可显示） === */}
@@ -1652,6 +1753,16 @@ export function AgentPondPanel() {
               : activeConstructionDistrict?.boatLabel ?? FISHING_COVE_MAP_META.boatLabel)}{' '}
             · 第一视角驾驶中 · WASD 掌舵 · 鼠标环视 · 按 ESC / V 退出船视角
           </span>
+          {isFishingScene && (
+            <button
+              type="button"
+              className="ap3-mini-pill is-dive-jump"
+              onClick={handleToggleDiveMode}
+              title="从当前游船位置纵身跳入西沙玻璃海潜水（F 键）"
+            >
+              🤿 跳海潜水
+            </button>
+          )}
           <button
             type="button"
             className="ap3-mini-pill"
@@ -4609,6 +4720,92 @@ export const WORLD3D_STYLES = `
   border-color: #fde68a;
   background: rgba(245, 158, 11, 0.25);
   color: #fef3c7;
+}
+.ap3-dive-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 11px;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  border-color: rgba(56, 224, 240, 0.42);
+  background: rgba(8, 56, 74, 0.88);
+  color: #cffafe;
+}
+.ap3-dive-toggle:hover {
+  background: rgba(12, 78, 102, 0.94);
+  border-color: rgba(103, 232, 249, 0.72);
+  color: #ffffff;
+}
+.ap3-dive-toggle.is-active {
+  background: linear-gradient(135deg, rgba(8, 145, 178, 0.94), rgba(13, 148, 136, 0.94));
+  border-color: rgba(165, 243, 252, 0.85);
+  color: #ffffff;
+  box-shadow: 0 0 0 2px rgba(34, 211, 238, 0.28), 0 8px 22px rgba(4, 34, 48, 0.44);
+}
+.ap3-dive-mask {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 8;
+  background: radial-gradient(
+    ellipse at 50% 48%,
+    rgba(24, 180, 210, 0) 56%,
+    rgba(6, 78, 108, 0.22) 84%,
+    rgba(3, 38, 58, 0.46) 100%
+  );
+  box-shadow: inset 0 0 42px rgba(103, 232, 249, 0.14);
+}
+.ap3-dive-hud {
+  position: absolute;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  z-index: 24;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100vw - 28px);
+  padding: 7px 12px 7px 10px;
+  border-radius: 999px;
+  background: rgba(5, 38, 54, 0.90);
+  border: 1px solid rgba(103, 232, 249, 0.45);
+  box-shadow: 0 12px 30px rgba(2, 20, 32, 0.48);
+  color: #ecfeff;
+  font-size: 12px;
+}
+.ap3-dive-depth-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(34, 211, 238, 0.20);
+  border: 1px solid rgba(103, 232, 249, 0.50);
+  color: #a5f3fc;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.ap3-dive-hint {
+  color: #cffafe;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ap3-mini-pill.is-dive-jump,
+.ap3-mini-pill.is-surface {
+  background: rgba(14, 116, 144, 0.38);
+  border-color: rgba(103, 232, 249, 0.58);
+  color: #ecfeff;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.ap3-mini-pill.is-dive-jump:hover,
+.ap3-mini-pill.is-surface:hover {
+  background: rgba(8, 145, 178, 0.62);
+  color: #ffffff;
 }
 
 /* 尊重系统减少动态效果偏好：停用无限循环动画（ap3MiniPulse / ap3BlobBob / ap3PinFloat）但保持所有元素可见 */

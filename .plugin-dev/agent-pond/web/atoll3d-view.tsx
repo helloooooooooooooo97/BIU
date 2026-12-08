@@ -72,12 +72,17 @@ import {
   type DecorIslandInput,
   type IslandDecorSystem,
 } from './world-decor.ts'
+import {
+  createXishaUnderwaterWorld,
+  type XishaUnderwaterWorld,
+} from './world-underwater.ts'
 
 export interface Atoll3DViewHandle {
   flyToPond: (pondId: string, closeUp?: boolean) => void
   flyToOverview: () => void
   triggerSplash: (pondId: string, gold?: boolean) => void
   setBoatCamMode: (active: boolean) => void
+  setDiveMode: (active: boolean) => void
 }
 
 export interface Atoll3DViewProps {
@@ -91,6 +96,10 @@ export interface Atoll3DViewProps {
   selectedDecorSlotId?: string | null
   boatCamMode?: boolean
   onBoatCamModeChange?: (active: boolean) => void
+  diveMode?: boolean
+  onDiveModeChange?: (active: boolean) => void
+  onDiveDepthChange?: (depthMeters: number) => void
+  onDiveEvent?: (kind: 'dive_in' | 'surface_up') => void
   onSelectPond: (pondId: string) => void
   onClickBuildPlot: (pos: PondMapPos) => void
   onSelectDecorSlot?: (pondId: string, slotId: string) => void
@@ -127,7 +136,63 @@ function wrapAngleNear(current: number, target: number): number {
 }
 const AERIAL_FOV = 34
 const HELM_FOV = 54
+const DIVE_FOV = 62
 const MAX_FREELOOK_YAW = 55 * DEG2RAD
+const DIVE_PITCH_LIMIT = 1.18
+const DIVE_MIN_Y = -4.05
+const DIVE_MAX_Y = -0.32
+const DIVE_SPEED_XZ = 6.4
+const DIVE_SPEED_Y = 3.6
+const UNDERWATER_FOG_DAY = new THREE.Color('#0b6e88')
+const UNDERWATER_FOG_SUNSET = new THREE.Color('#154f68')
+const UNDERWATER_FOG_NIGHT = new THREE.Color('#06243d')
+
+/** 在游船附近寻找水深充足的安全跳海落水点，避开浅滩与岛屿岸线 */
+function findSafeDiveDrop(
+  boatX: number,
+  boatZ: number,
+  boatHeading: number,
+  islands: readonly IslandPlacement[],
+): { x: number; y: number; z: number } {
+  const fwdX = Math.sin(boatHeading)
+  const fwdZ = Math.cos(boatHeading)
+  const rightX = -fwdZ
+  const rightZ = fwdX
+
+  const candidates: Array<[number, number]> = [
+    [boatX + rightX * 2.8, boatZ + rightZ * 2.8],
+    [boatX - rightX * 2.8, boatZ - rightZ * 2.8],
+    [boatX + fwdX * 3.4, boatZ + fwdZ * 3.4],
+    [boatX - fwdX * 3.4, boatZ - fwdZ * 3.4],
+  ]
+
+  for (const r of [4.8, 7.2, 10.5, 14.0]) {
+    for (let i = 0; i < 12; i += 1) {
+      const a = boatHeading + (i / 12) * Math.PI * 2
+      candidates.push([boatX + Math.sin(a) * r, boatZ + Math.cos(a) * r])
+    }
+  }
+
+  let bestX = boatX + rightX * 2.6
+  let bestZ = boatZ + rightZ * 2.6
+  let bestH = sampleTerrainHeight(bestX, bestZ, islands)
+
+  for (const [cx, cz] of candidates) {
+    const h = sampleTerrainHeight(cx, cz, islands)
+    if (h <= -1.45) {
+      const dropY = clamp(Math.max(h + 1.15, -2.05), DIVE_MIN_Y + 0.4, -1.25)
+      return { x: cx, y: dropY, z: cz }
+    }
+    if (h < bestH) {
+      bestH = h
+      bestX = cx
+      bestZ = cz
+    }
+  }
+
+  const fallbackY = clamp(Math.max(bestH + 0.9, -1.75), DIVE_MIN_Y + 0.3, -0.95)
+  return { x: bestX, y: fallbackY, z: bestZ }
+}
 
 export const ADAPTIVE_DPR_MAX = 1.5
 export const ADAPTIVE_DPR_MIN = 0.75
@@ -461,6 +526,8 @@ interface EngineRuntime {
   islandsRoot: THREE.Group
   islandHandles: AnimatedIslandHandle[]
   lagoonLife: LagoonLifeSystem
+  underwaterWorld: XishaUnderwaterWorld | null
+  diverLight: THREE.PointLight
   anglerSystem: IslandAnglerSystem
   decorSystem: IslandDecorSystem
   wakeTrail: BoatWakeSample[]
@@ -483,6 +550,21 @@ interface EngineRuntime {
   freelookPitch: number
   freelookPitchGoal: number
   smoothBoatRoll: number
+  // 西沙玻璃海跳海潜水物理与相机状态
+  diveJumpProgress: number
+  diveJumpSplashed: boolean
+  diveStartPos: THREE.Vector3
+  diveLandingPos: THREE.Vector3
+  diverPos: THREE.Vector3
+  diverVel: THREE.Vector3
+  diverYaw: number
+  diverYawGoal: number
+  diverPitch: number
+  diverPitchGoal: number
+  smoothDiveRoll: number
+  underwaterBlend: number
+  surfaceHoldSec: number
+  lastReportedDepth: number
   lastAppliedFov: number
   hasCenteredInitially: boolean
   dirty: boolean
@@ -502,6 +584,10 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       selectedDecorSlotId = null,
       boatCamMode,
       onBoatCamModeChange,
+      diveMode,
+      onDiveModeChange,
+      onDiveDepthChange,
+      onDiveEvent,
       onSelectPond,
       onClickBuildPlot,
       onSelectDecorSlot,
@@ -596,6 +682,10 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       selectedDecorSlotId,
       boatCamMode,
       onBoatCamModeChange,
+      diveMode,
+      onDiveModeChange,
+      onDiveDepthChange,
+      onDiveEvent,
       onSelectPond,
       onClickBuildPlot,
       onSelectDecorSlot,
@@ -619,6 +709,10 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       selectedDecorSlotId,
       boatCamMode,
       onBoatCamModeChange,
+      diveMode,
+      onDiveModeChange,
+      onDiveDepthChange,
+      onDiveEvent,
       onSelectPond,
       onClickBuildPlot,
       onSelectDecorSlot,
@@ -631,6 +725,9 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
     const appliedMoodRef = useRef<WorldMood>(mood)
     const appliedBiomeRef = useRef<FisheryBiomeOverride | null>(activeBiome)
     const boatCamActiveRef = useRef<boolean>(Boolean(boatCamMode && !decorateMode))
+    const diveActiveRef = useRef<boolean>(
+      Boolean(diveMode && activeFisheryKey === 'xisha' && !decorateMode),
+    )
 
     const applyBoatCamState = (
       next: boolean,
@@ -639,6 +736,9 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
     ) => {
       const cur = latestRef.current
       const effective = Boolean(next && !cur.decorateMode)
+      if (effective && diveActiveRef.current) {
+        applyDiveState(false, true, false)
+      }
       const changed = boatCamActiveRef.current !== effective
       boatCamActiveRef.current = effective
       const eng = engineRef.current
@@ -666,6 +766,91 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       }
     }
 
+    const applyDiveState = (
+      next: boolean,
+      notifyParent: boolean,
+      flyOverviewOnExit: boolean,
+    ) => {
+      const cur = latestRef.current
+      const effective = Boolean(next && cur.activeFisheryKey === 'xisha' && !cur.decorateMode)
+      const changed = diveActiveRef.current !== effective
+      diveActiveRef.current = effective
+      const eng = engineRef.current
+
+      if (effective && boatCamActiveRef.current) {
+        boatCamActiveRef.current = false
+        if (eng) {
+          eng.boat.setFirstPersonMode(false)
+          eng.boatCamBlend = 0
+        }
+        cur.onBoatCamModeChange?.(false)
+      }
+
+      if (eng) {
+        if (effective && changed) {
+          // 从游船甲板纵身一跃跳入西沙玻璃海深处
+          const drop = findSafeDiveDrop(
+            eng.boat.x,
+            eng.boat.z,
+            eng.boat.heading,
+            cur.terrainIslands,
+          )
+          eng.boat.setFirstPersonMode(false)
+          eng.boat.speed *= 0.25
+          eng.diveJumpProgress = 0
+          eng.diveJumpSplashed = false
+          eng.surfaceHoldSec = 0
+          eng.diverVel.set(0, 0, 0)
+          eng.smoothDiveRoll = 0
+          eng.diveStartPos.set(
+            eng.boat.x,
+            eng.boat.group.position.y + 1.55,
+            eng.boat.z,
+          )
+          eng.diveLandingPos.set(drop.x, drop.y, drop.z)
+          eng.diverPos.copy(eng.diveStartPos)
+          const jumpYaw = Math.atan2(drop.x - eng.boat.x, drop.z - eng.boat.z)
+          eng.diverYaw = jumpYaw
+          eng.diverYawGoal = jumpYaw
+          eng.diverPitch = -0.22
+          eng.diverPitchGoal = -0.14
+          eng.lastReportedDepth = -1
+        } else if (!effective && changed) {
+          // 浮出水面并返回全景视角
+          eng.lagoonLife.spawnSplash(eng.diverPos.x, eng.diverPos.z, 1.35, false)
+          cur.onDiveEvent?.('surface_up')
+          eng.surfaceHoldSec = 0
+          eng.diverVel.set(0, 0, 0)
+          eng.smoothDiveRoll = 0
+          eng.underwaterBlend = 0
+          eng.diverLight.intensity = 0
+          eng.skyDome.mesh.visible = true
+          if (eng.lastReportedDepth !== 0) {
+            eng.lastReportedDepth = 0
+            cur.onDiveDepthChange?.(0)
+          }
+          if (flyOverviewOnExit) {
+            const pose = computeFisheryOverviewPose(
+              cur.isFishingScene,
+              cur.islands,
+              cur.activeBiome,
+              false,
+            )
+            eng.camTargetGoal.copy(pose.target)
+            eng.distanceGoal = pose.distance
+            eng.polarGoal = pose.polar
+            eng.azimuth = wrapAngleNear(eng.azimuth, pose.azimuth)
+            eng.azimuthGoal = pose.azimuth
+          }
+        }
+        eng.requestImmediateRender()
+      }
+
+      if (changed && notifyParent) {
+        cur.onDiveModeChange?.(effective)
+      }
+    }
+
     // 同步受控 boatCamMode prop，并在进入装扮模式时自动退出第一视角开船（全中国 6 大钓场均可驾船漫游）
     useEffect(() => {
       if (decorateMode) {
@@ -678,6 +863,19 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         applyBoatCamState(boatCamMode, false, true)
       }
     }, [boatCamMode, decorateMode])
+
+    // 同步受控 diveMode prop（仅西沙玻璃海支持跳海潜水；进入装扮模式或切离西沙自动上浮）
+    useEffect(() => {
+      if (decorateMode || activeFisheryKey !== 'xisha') {
+        if (diveActiveRef.current) {
+          applyDiveState(false, true, false)
+        }
+        return
+      }
+      if (diveMode !== undefined && diveMode !== diveActiveRef.current) {
+        applyDiveState(diveMode, false, true)
+      }
+    }, [diveMode, decorateMode, activeFisheryKey])
 
     // 扁平化每座池塘上的 3D 钓手列表（全中国 6 大钓场通用展示）
     const anglerBadges = useMemo(() => {
@@ -818,6 +1016,9 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         flyToPond(pondId: string, closeUp = false) {
           const eng = engineRef.current
           if (!eng) return
+          if (diveActiveRef.current) {
+            applyDiveState(false, true, false)
+          }
           if (boatCamActiveRef.current) {
             applyBoatCamState(false, true, false)
           }
@@ -837,6 +1038,9 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         flyToOverview() {
           const eng = engineRef.current
           if (!eng) return
+          if (diveActiveRef.current) {
+            applyDiveState(false, true, false)
+          }
           if (boatCamActiveRef.current) {
             applyBoatCamState(false, true, false)
           }
@@ -870,6 +1074,9 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         },
         setBoatCamMode(active: boolean) {
           applyBoatCamState(active, true, true)
+        },
+        setDiveMode(active: boolean) {
+          applyDiveState(active, true, true)
         },
       }),
       [],
@@ -998,6 +1205,18 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       const lagoonLife = createLagoonLifeSystem(initIslands, mats, initFisheryKey)
       scene.add(lagoonLife.group)
 
+      const underwaterWorld =
+        initFisheryKey === 'xisha'
+          ? createXishaUnderwaterWorld(initTerrainIslands, mats)
+          : null
+      if (underwaterWorld) {
+        scene.add(underwaterWorld.group)
+      }
+
+      // 潜水员随身珊瑚探照补光（水面之上 intensity = 0，潜入海底后柔和点亮珊瑚、砗磲贝与鱼群）
+      const diverLight = new THREE.PointLight('#a6f4ff', 0, 24, 1.35)
+      scene.add(diverLight)
+
       const anglerSystem = createIslandAnglerSystem(mats)
       scene.add(anglerSystem.group)
 
@@ -1028,6 +1247,8 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         islandsRoot,
         islandHandles,
         lagoonLife,
+        underwaterWorld,
+        diverLight,
         anglerSystem,
         decorSystem,
         wakeTrail: [],
@@ -1048,6 +1269,20 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         freelookPitch: 0,
         freelookPitchGoal: 0,
         smoothBoatRoll: 0,
+        diveJumpProgress: 1,
+        diveJumpSplashed: true,
+        diveStartPos: new THREE.Vector3(boatX0, 1.55, boatZ0),
+        diveLandingPos: new THREE.Vector3(boatX0 + 2.4, -1.85, boatZ0),
+        diverPos: new THREE.Vector3(boatX0 + 2.4, -1.85, boatZ0),
+        diverVel: new THREE.Vector3(),
+        diverYaw: 0,
+        diverYawGoal: 0,
+        diverPitch: -0.14,
+        diverPitchGoal: -0.14,
+        smoothDiveRoll: 0,
+        underwaterBlend: 0,
+        surfaceHoldSec: 0,
+        lastReportedDepth: 0,
         lastAppliedFov: AERIAL_FOV,
         hasCenteredInitially:
           !initIsFishing || computeArchipelagoCenter(initIslands) !== null,
@@ -1062,15 +1297,34 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       syncAnglersAndDecorNow()
       syncBobbersNow()
 
-      // --- 键盘快艇控制与第一视角船长镜头切换（忽略输入框） ---
+      // --- 键盘快艇控制、西沙跳海潜水控制与视角切换（忽略输入框） ---
       const keysDown = new Set<string>()
       const onKeyDown = (e: KeyboardEvent) => {
         if (isEditableEventTarget(e.target)) return
         const k = e.key.toLowerCase()
+        if (k === 'escape' && diveActiveRef.current) {
+          e.preventDefault()
+          keysDown.clear()
+          applyDiveState(false, true, true)
+          return
+        }
         if (k === 'escape' && boatCamActiveRef.current) {
           e.preventDefault()
           keysDown.clear()
           applyBoatCamState(false, true, true)
+          return
+        }
+        if (
+          k === 'f' &&
+          !e.metaKey &&
+          !e.ctrlKey &&
+          !e.altKey &&
+          latestRef.current.activeFisheryKey === 'xisha' &&
+          !latestRef.current.decorateMode
+        ) {
+          e.preventDefault()
+          keysDown.clear()
+          applyDiveState(!diveActiveRef.current, true, true)
           return
         }
         if (
@@ -1082,6 +1336,15 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         ) {
           e.preventDefault()
           applyBoatCamState(!boatCamActiveRef.current, true, true)
+          return
+        }
+        if (
+          diveActiveRef.current &&
+          (k === ' ' || k === 'e' || k === 'shift' || k === 'q' || k === 'c')
+        ) {
+          keysDown.add(k)
+          engine.dirty = true
+          if (k === ' ') e.preventDefault()
           return
         }
         if (
@@ -1097,8 +1360,12 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
           keysDown.add(k)
           engine.dirty = true
           if (k.startsWith('arrow')) e.preventDefault()
-          // 在中国 6 大已开业钓场按下驾驶键即自动切入第一视角开船！
-          if (!latestRef.current.decorateMode && !boatCamActiveRef.current) {
+          // 潜水模式下 WASD 控制水下游动；非潜水模式下自动切入第一视角开船
+          if (
+            !diveActiveRef.current &&
+            !latestRef.current.decorateMode &&
+            !boatCamActiveRef.current
+          ) {
             applyBoatCamState(true, true, false)
           }
         }
@@ -1172,6 +1439,18 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
           dragState.lastY = e.clientY
           dragState.movedDist += Math.hypot(dx, dy)
 
+          if (diveActiveRef.current) {
+            // 潜水模式：拖拽鼠标 360° 自由环视海底珊瑚礁、鱼群与头顶波光水面
+            engine.diverYawGoal -= dx * 0.0054
+            engine.diverPitchGoal = clamp(
+              engine.diverPitchGoal - dy * 0.0044,
+              -DIVE_PITCH_LIMIT,
+              DIVE_PITCH_LIMIT,
+            )
+            engine.dirty = true
+            return
+          }
+
           if (boatCamActiveRef.current) {
             // 第一视角驾驶模式：拖拽鼠标自由环视（±55°），油门前进时柔和回正
             engine.freelookYawGoal = clamp(
@@ -1244,6 +1523,10 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         }
 
         if (wasClick) {
+          if (diveActiveRef.current) {
+            canvas.style.cursor = 'grab'
+            return
+          }
           const rect = canvas.getBoundingClientRect()
           if (rect.width > 0 && rect.height > 0) {
             pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1
@@ -1310,6 +1593,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
 
       const onWheel = (e: WheelEvent) => {
         e.preventDefault()
+        if (diveActiveRef.current) return
         const rawDelta =
           e.deltaMode === 1
             ? e.deltaY * 18
@@ -1374,10 +1658,12 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       const targetHemiSky = new THREE.Color(initAtmo.hemiSky)
       const targetHemiGround = new THREE.Color(initAtmo.hemiGround)
       const targetFogColor = new THREE.Color(initAtmo.skyHorizon)
+      const surfaceFogColor = new THREE.Color(initAtmo.skyHorizon)
       const targetSunPos = new THREE.Vector3(...initAtmo.sunDir)
       let targetSunIntensity = initAtmo.sunIntensity
       let targetHemiIntensity = initAtmo.hemiIntensity
       let targetFogDensity = initAtmo.fogDensity
+      let surfaceFogDensity = initAtmo.fogDensity
       let targetExposure = initAtmo.exposure
       let targetLanternIntensity = initAtmo.lanternIntensity
       let currentLanternIntensity = initAtmo.lanternIntensity
@@ -1387,6 +1673,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       const helmPos = new THREE.Vector3()
       const helmLook = new THREE.Vector3()
       const finalLook = new THREE.Vector3()
+      const diverTargetVel = new THREE.Vector3()
       const camUpVec = new THREE.Vector3(0, 1, 0)
       const boatNavScratch: IslandPlacement[] = []
       let lastReportedBoatSpeed = -1
@@ -1403,7 +1690,8 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         prevMs = nowMs
 
         const cur = latestRef.current
-        const wantBoatCam = boatCamActiveRef.current
+        const wantDive = diveActiveRef.current && cur.activeFisheryKey === 'xisha' && !cur.decorateMode
+        const wantBoatCam = !wantDive && boatCamActiveRef.current
 
         // 减弱动效模式：无交互且镜头/氛围已稳定时节流空闲渲染，同时保持点击/悬停拾取即时响应
         if (prefersReducedMotion) {
@@ -1412,7 +1700,8 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
             Math.abs(engine.azimuth - engine.azimuthGoal) > 1e-4 ||
             Math.abs(engine.polar - engine.polarGoal) > 1e-4 ||
             Math.abs(engine.distance - engine.distanceGoal) > 1e-3 ||
-            Math.abs(engine.boatCamBlend - (wantBoatCam ? 1 : 0)) > 1e-3
+            Math.abs(engine.boatCamBlend - (wantBoatCam ? 1 : 0)) > 1e-3 ||
+            (wantDive && engine.diveJumpProgress < 1)
           const isMoodTransitioning =
             cur.mood !== appliedMoodRef.current ||
             cur.activeBiome !== appliedBiomeRef.current ||
@@ -1423,7 +1712,8 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
             engine.dirty ||
             isCameraSettling ||
             isMoodTransitioning ||
-            isBoatMoving
+            isBoatMoving ||
+            wantDive
           if (!needsImmediate && nowMs - lastReducedRenderMs < REDUCED_MOTION_IDLE_INTERVAL_MS) {
             return
           }
@@ -1475,31 +1765,32 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         hemiLight.color.lerp(targetHemiSky, moodBlend)
         hemiLight.groundColor.lerp(targetHemiGround, moodBlend)
         hemiLight.intensity += (targetHemiIntensity - hemiLight.intensity) * moodBlend
-        fog.color.lerp(targetFogColor, moodBlend)
-        fog.density += (targetFogDensity - fog.density) * moodBlend
-        if (scene.background instanceof THREE.Color) {
-          scene.background.lerp(targetFogColor, moodBlend)
-        }
+        surfaceFogColor.lerp(targetFogColor, moodBlend)
+        surfaceFogDensity += (targetFogDensity - surfaceFogDensity) * moodBlend
         renderer.toneMappingExposure +=
           (targetExposure - renderer.toneMappingExposure) * moodBlend
         currentLanternIntensity +=
           (targetLanternIntensity - currentLanternIntensity) * moodBlend
 
-        // 全中国 6 大钓场统一显示地形（仅含池塘/空沙洲时显形）、驻岛钓手、海岛装扮与 3D 驾船巡航
-        terrain.mesh.visible = cur.terrainIslands.length > 0
+        // 全中国 6 大钓场统一显示地形（西沙玻璃海始终保留珊瑚海底）、驻岛钓手、海岛装扮与 3D 驾船巡航
+        terrain.mesh.visible =
+          cur.terrainIslands.length > 0 || cur.activeFisheryKey === 'xisha'
         boat.group.visible = true
         engine.anglerSystem.group.visible = true
         engine.decorSystem.group.visible = true
 
         let boatForwardInput = 0
+        let maxSailRadius = 24
         {
-          // 读取键盘输入并驱动 3D 游船
-          boatForwardInput =
-            (keysDown.has('w') || keysDown.has('arrowup') ? 1 : 0) -
-            (keysDown.has('s') || keysDown.has('arrowdown') ? 1 : 0)
-          const turn =
-            (keysDown.has('d') || keysDown.has('arrowright') ? 1 : 0) -
-            (keysDown.has('a') || keysDown.has('arrowleft') ? 1 : 0)
+          // 潜水时游船原地系泊随波轻晃，按键改由潜水员接管
+          boatForwardInput = wantDive
+            ? 0
+            : (keysDown.has('w') || keysDown.has('arrowup') ? 1 : 0) -
+              (keysDown.has('s') || keysDown.has('arrowdown') ? 1 : 0)
+          const turn = wantDive
+            ? 0
+            : (keysDown.has('d') || keysDown.has('arrowright') ? 1 : 0) -
+              (keysDown.has('a') || keysDown.has('arrowleft') ? 1 : 0)
 
           const boatDt =
             prefersReducedMotion &&
@@ -1527,7 +1818,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
             const d = Math.hypot(isl.x, isl.z) + isl.radius
             if (d > maxIslandDist) maxIslandDist = d
           }
-          const maxSailRadius = Math.max(18, maxIslandDist + 14)
+          maxSailRadius = Math.max(18, maxIslandDist + 14)
           const distFromOrigin = Math.hypot(boat.x, boat.z)
           if (distFromOrigin > maxSailRadius) {
             const scale = maxSailRadius / distFromOrigin
@@ -1609,7 +1900,158 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         const b = engine.boatCamBlend
         const sb = b * b * (3 - 2 * b)
 
-        if (sb > 1e-4) {
+        if (wantDive) {
+          // === 西沙玻璃海跳海潜水模式（抛物线跃入 + 3D 自由水下潜泳 + 珊瑚海底防穿模） ===
+          const lookBlend = prefersReducedMotion ? 1 : 1 - Math.exp(-dt * 11.5)
+          engine.diverYaw += (engine.diverYawGoal - engine.diverYaw) * lookBlend
+          engine.diverPitch += (engine.diverPitchGoal - engine.diverPitch) * lookBlend
+
+          let pitchNow = engine.diverPitch
+          let swimRollTarget = 0
+
+          if (engine.diveJumpProgress < 1) {
+            // 1.12 秒纵身跃入玻璃海抛物线入水动画
+            const jumpStep = prefersReducedMotion ? 1 : dt / 1.12
+            engine.diveJumpProgress = Math.min(1, engine.diveJumpProgress + jumpStep)
+            const jt = engine.diveJumpProgress
+            const easeXZ = jt * jt * (3 - 2 * jt)
+            engine.diverPos.x =
+              engine.diveStartPos.x +
+              (engine.diveLandingPos.x - engine.diveStartPos.x) * easeXZ
+            engine.diverPos.z =
+              engine.diveStartPos.z +
+              (engine.diveLandingPos.z - engine.diveStartPos.z) * easeXZ
+
+            if (jt < 0.48) {
+              // 空中起跳弧线：离开甲板跃起再俯冲入水
+              const u = jt / 0.48
+              const arcPeak = Math.sin(u * Math.PI) * 1.18
+              engine.diverPos.y = engine.diveStartPos.y * (1 - u) + arcPeak
+              pitchNow = -0.22 - u * 0.34
+            } else {
+              // 破水瞬间触发大型水花 + 入水音效
+              if (!engine.diveJumpSplashed) {
+                engine.diveJumpSplashed = true
+                engine.lagoonLife.spawnSplash(engine.diverPos.x, engine.diverPos.z, 2.05, false)
+                cur.onDiveEvent?.('dive_in')
+              }
+              const u = (jt - 0.48) / 0.52
+              const plungeEase = 1 - Math.pow(1 - u, 2.6)
+              const overshoot = Math.sin(u * Math.PI) * 0.28
+              engine.diverPos.y = engine.diveLandingPos.y * plungeEase - overshoot
+              pitchNow = -0.56 + (engine.diverPitch - -0.56) * plungeEase
+            }
+          } else {
+            // 自由 3D 潜水游动：WASD 沿视线方向游动与横移，Space/E 上浮，Shift/Q/C 下潜
+            const fwdInput =
+              (keysDown.has('w') || keysDown.has('arrowup') ? 1 : 0) -
+              (keysDown.has('s') || keysDown.has('arrowdown') ? 1 : 0)
+            const strafeInput =
+              (keysDown.has('d') || keysDown.has('arrowright') ? 1 : 0) -
+              (keysDown.has('a') || keysDown.has('arrowleft') ? 1 : 0)
+            const upInput =
+              (keysDown.has(' ') || keysDown.has('e') ? 1 : 0) -
+              (keysDown.has('shift') || keysDown.has('q') || keysDown.has('c') ? 1 : 0)
+
+            const cosPitch = Math.cos(engine.diverPitch)
+            const sinPitch = Math.sin(engine.diverPitch)
+            const sinYaw = Math.sin(engine.diverYaw)
+            const cosYaw = Math.cos(engine.diverYaw)
+            const rightX = -cosYaw
+            const rightZ = sinYaw
+
+            diverTargetVel.set(
+              (sinYaw * cosPitch * fwdInput + rightX * strafeInput) * DIVE_SPEED_XZ,
+              sinPitch * fwdInput * DIVE_SPEED_XZ * 0.72 + upInput * DIVE_SPEED_Y,
+              (cosYaw * cosPitch * fwdInput + rightZ * strafeInput) * DIVE_SPEED_XZ,
+            )
+
+            const swimDrag = prefersReducedMotion ? 1 : 1 - Math.exp(-dt * 5.2)
+            engine.diverVel.lerp(diverTargetVel, swimDrag)
+
+            const prevX = engine.diverPos.x
+            const prevZ = engine.diverPos.z
+            engine.diverPos.x += engine.diverVel.x * dt
+            engine.diverPos.y += engine.diverVel.y * dt
+            engine.diverPos.z += engine.diverVel.z * dt
+
+            // 限制潜水边界半径（保持在西沙环礁丰富珊瑚海床范围内）
+            const maxDiveRadius = Math.max(26, maxSailRadius + 6)
+            const radialDist = Math.hypot(engine.diverPos.x, engine.diverPos.z)
+            if (radialDist > maxDiveRadius) {
+              const rScale = maxDiveRadius / radialDist
+              engine.diverPos.x *= rScale
+              engine.diverPos.z *= rScale
+            }
+
+            // 岛屿海岸防穿模：靠近海岛浅滩斜坡时平滑回弹，永不穿入陆地内部
+            let seabedH = sampleTerrainHeight(
+              engine.diverPos.x,
+              engine.diverPos.z,
+              cur.terrainIslands,
+            )
+            if (seabedH > -0.78) {
+              engine.diverPos.x = prevX
+              engine.diverPos.z = prevZ
+              engine.diverVel.x *= -0.25
+              engine.diverVel.z *= -0.25
+              seabedH = sampleTerrainHeight(
+                engine.diverPos.x,
+                engine.diverPos.z,
+                cur.terrainIslands,
+              )
+            }
+
+            const minAllowedY = Math.max(DIVE_MIN_Y, seabedH + 0.56)
+            engine.diverPos.y = clamp(engine.diverPos.y, minAllowedY, DIVE_MAX_Y)
+
+            // 靠近海面持续按住 Space / E 上浮 0.42s 自动浮出水面回到全景
+            if (engine.diverPos.y >= DIVE_MAX_Y - 0.04 && upInput > 0) {
+              engine.surfaceHoldSec += dt
+              if (engine.surfaceHoldSec >= 0.42) {
+                keysDown.clear()
+                applyDiveState(false, true, true)
+              }
+            } else {
+              engine.surfaceHoldSec = 0
+            }
+
+            swimRollTarget = -strafeInput * 0.045
+          }
+
+          const bobY =
+            engine.diveJumpProgress >= 1 ? Math.sin(animTime * 1.45) * 0.045 : 0
+          const sinYaw = Math.sin(engine.diverYaw)
+          const cosYaw = Math.cos(engine.diverYaw)
+          const cosPitch = Math.cos(pitchNow)
+          const sinPitch = Math.sin(pitchNow)
+          const rightX = -cosYaw
+          const rightZ = sinYaw
+
+          engine.smoothDiveRoll += (swimRollTarget - engine.smoothDiveRoll) * lookBlend
+          const rollSin = Math.sin(engine.smoothDiveRoll)
+          const rollCos = Math.cos(engine.smoothDiveRoll)
+          camUpVec.set(rightX * rollSin, rollCos, rightZ * rollSin).normalize()
+          camera.up.copy(camUpVec)
+
+          camera.position.set(
+            engine.diverPos.x,
+            engine.diverPos.y + bobY,
+            engine.diverPos.z,
+          )
+          finalLook.set(
+            camera.position.x + sinYaw * cosPitch * 12,
+            camera.position.y + sinPitch * 12,
+            camera.position.z + cosYaw * cosPitch * 12,
+          )
+          camera.lookAt(finalLook)
+
+          const depthMeters = Math.max(0, -camera.position.y)
+          if (Math.abs(depthMeters - engine.lastReportedDepth) >= 0.1) {
+            engine.lastReportedDepth = depthMeters
+            cur.onDiveDepthChange?.(Math.round(depthMeters * 10) / 10)
+          }
+        } else if (sb > 1e-4) {
           const fwdX = Math.sin(boat.heading)
           const fwdZ = Math.cos(boat.heading)
           const rightX = -fwdZ
@@ -1649,23 +2091,50 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
           camera.lookAt(finalLook)
         }
 
-        const targetFov = AERIAL_FOV + (HELM_FOV - AERIAL_FOV) * sb
+        const targetFov = wantDive
+          ? DIVE_FOV
+          : AERIAL_FOV + (HELM_FOV - AERIAL_FOV) * sb
         if (Math.abs(targetFov - engine.lastAppliedFov) > 0.02) {
-          camera.fov = targetFov
-          engine.lastAppliedFov = targetFov
+          const fovStep = prefersReducedMotion
+            ? targetFov
+            : engine.lastAppliedFov + (targetFov - engine.lastAppliedFov) * clamp(dt * 8.5, 0, 1)
+          const nextFov = Math.abs(fovStep - targetFov) < 0.05 ? targetFov : fovStep
+          camera.fov = nextFov
+          engine.lastAppliedFov = nextFov
           camera.updateProjectionMatrix()
         }
+
+        // 水下透蓝雾气、随身探照补光与天空穹顶过渡（水下由大洋背面 Snell 窗口与珊瑚雾气接管）
+        const uwBlend = clamp(-camera.position.y / 0.42, 0, 1)
+        engine.underwaterBlend = uwBlend
+        const uwFogColor =
+          cur.mood === 'night'
+            ? UNDERWATER_FOG_NIGHT
+            : cur.mood === 'sunset'
+              ? UNDERWATER_FOG_SUNSET
+              : UNDERWATER_FOG_DAY
+        fog.color.copy(surfaceFogColor).lerp(uwFogColor, uwBlend)
+        fog.density = surfaceFogDensity + (0.030 - surfaceFogDensity) * uwBlend
+        if (scene.background instanceof THREE.Color) {
+          scene.background.copy(fog.color)
+        }
+        skyDome.mesh.visible = uwBlend < 0.85
+        engine.diverLight.position.copy(camera.position)
+        engine.diverLight.intensity =
+          uwBlend > 0.005 ? (cur.mood === 'night' ? 2.4 : 1.55) * uwBlend : 0
 
         // 天空穹顶跟随相机中心，确保平移至边界依然海天无缝
         skyDome.mesh.position.copy(camera.position)
 
-        // 太阳阴影视锥跟随当前注视中心（第一视角开船时平滑前移至航向焦点），确保任何岛屿树影都锐利细腻
-        const shadowFocusX =
-          sb > 1e-4
+        // 太阳阴影视锥跟随当前注视中心（潜水/开船时平滑前移至当前区域），确保海底与岛屿阴影锐利
+        const shadowFocusX = wantDive
+          ? camera.position.x
+          : sb > 1e-4
             ? engine.camTarget.x + (boat.x + Math.sin(boat.heading) * 7.5 - engine.camTarget.x) * sb
             : engine.camTarget.x
-        const shadowFocusZ =
-          sb > 1e-4
+        const shadowFocusZ = wantDive
+          ? camera.position.z
+          : sb > 1e-4
             ? engine.camTarget.z + (boat.z + Math.cos(boat.heading) * 7.5 - engine.camTarget.z) * sb
             : engine.camTarget.z
         sunLight.target.position.set(shadowFocusX, 0, shadowFocusZ)
@@ -1715,13 +2184,26 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         )
         engine.decorSystem.update(animTime, animDt, currentLanternIntensity)
         engine.lagoonLife.update(animTime, animDt)
+        engine.underwaterWorld?.update(animTime, animDt, {
+          diverPos: camera.position,
+          isDiving: wantDive,
+          underwaterBlend: engine.underwaterBlend,
+          mood: cur.mood,
+        })
 
         renderer.render(scene, camera)
+
+        // 潜水模式隐藏水面以上的 2D 岛屿与钓手悬浮标签，让海底世界 100% 纯净沉浸
+        const hideSurfaceOverlays = wantDive || engine.underwaterBlend > 0.12
 
         // 将每座岛屿的 labelAnchor 投影至 2D 屏幕坐标 + 轻量防重叠排斥（零 React 重渲染；中国大山水隐藏多余浮空黑底牌）
         const projected: ProjectedPin[] = []
         for (const h of engine.islandHandles) {
           if (h.kind === 'construction') continue
+          if (hideSurfaceOverlays) {
+            projected.push({ id: h.id, kind: h.kind, x: -999, y: -999, visible: false })
+            continue
+          }
           projVec.copy(h.labelAnchor).project(camera)
           const inFront = projVec.z >= -1 && projVec.z <= 1
           const sx = (projVec.x * 0.5 + 0.5) * viewportW
@@ -1798,6 +2280,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
               anchor.phase === 'searching' ||
               anchor.phase === 'biting'
             const shouldShow =
+              !hideSurfaceOverlays &&
               !isDecoratingNow &&
               (isImportantPhase || anchor.pondId === activeIdNow || engine.distance < 68)
             if (!shouldShow) {
@@ -1951,6 +2434,11 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
           disposeIslandGroup(h.group, engine.sharedMatSet)
         }
         engine.lagoonLife.dispose()
+        if (engine.underwaterWorld) {
+          scene.remove(engine.underwaterWorld.group)
+          engine.underwaterWorld.dispose()
+          engine.underwaterWorld = null
+        }
         engine.anglerSystem.dispose()
         engine.decorSystem.dispose()
         disposeIslandGroup(boat.group, engine.sharedMatSet)
@@ -1992,6 +2480,18 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       eng.lagoonLife.dispose()
       eng.lagoonLife = createLagoonLifeSystem(islands, eng.mats, activeFisheryKey)
       eng.scene.add(eng.lagoonLife.group)
+
+      // 同步重建西沙玻璃海专属 3D 海底珊瑚世界与中深层热带鱼群
+      if (eng.underwaterWorld) {
+        eng.scene.remove(eng.underwaterWorld.group)
+        eng.underwaterWorld.dispose()
+        eng.underwaterWorld = null
+      }
+      if (activeFisheryKey === 'xisha') {
+        eng.underwaterWorld = createXishaUnderwaterWorld(terrainIslands, eng.mats)
+        eng.scene.add(eng.underwaterWorld.group)
+      }
+
       syncAnglersAndDecorNow()
       syncBobbersNow()
 
