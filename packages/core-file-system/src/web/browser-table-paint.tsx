@@ -146,6 +146,7 @@ export type BrowserTablePaintDeps = {
   writePatch: (row: DbRecord, patch: Record<string, unknown>) => Promise<void>
   writeCellValue?: (row: DbRecord, key: string, field: FieldSpec, value: unknown) => Promise<void> | void
   items?: DbRecord[]
+  findPaintedRow?: (rowId: string) => DbRecord | undefined
   loadTreeKids: (parentId: string) => Promise<void>
   flattenRows: (rows: DbRecord[]) => Array<{ row: DbRecord; depth: number; hasKids: boolean; kidCount: number }>
 }
@@ -331,6 +332,7 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
     writePatch,
     writeCellValue,
     items,
+    findPaintedRow,
     loadTreeKids,
     flattenRows,
   } = deps
@@ -864,8 +866,20 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
     }
   }
 
+  function resolveRowById(rowId: string): DbRecord | undefined {
+    const heldNodes = tableHoldRef.current?.nodes
+    if (heldNodes && heldNodes !== EMPTY_HOLD_NODES) {
+      const heldNode = heldNodes.find(
+        (item): item is Extract<TablePaintNode, { kind: 'row' }> =>
+          item.kind === 'row' && String(item.row.id) === rowId,
+      )
+      if (heldNode) return heldNode.row
+    }
+    return findPaintedRow?.(rowId) ?? items?.find((item) => String(item.id) === rowId)
+  }
+
   function onNativeTitleAction(rowId: string, action: NativeTitleAction, payload?: { emoji?: string }) {
-    const row = items?.find((item) => String(item.id) === rowId)
+    const row = resolveRowById(rowId)
     if (!row) return
     if (action === 'open') {
       openRow(row)
@@ -929,10 +943,10 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
   }
 
   function onNativeBoolToggle(rowId: string, colKey: string) {
-    if (!writeCellValue || !items) return
+    if (!writeCellValue) return
     const col = resolvePaintColumn(colKey)
     if (!col || !col.field.writable) return
-    const row = items.find((item) => String(item.id) === rowId)
+    const row = resolveRowById(rowId)
     if (!row) return
     const flat = parseTagFlatColumnKey(colKey)
     const raw = flat ? readTagFlatValue(row, colKey, tagSourceKey(schema ?? undefined)) : row[colKey]

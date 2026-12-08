@@ -339,12 +339,13 @@ export function createBrowserTableNav(opts: BrowserTableNavOptions) {
   }
 
   function findPaintedRow(id: string) {
-    const node = tablePaintNodes.find((item) => item.kind === 'row' && item.row.id === id)
+    const node = tablePaintNodes.find((item) => item.kind === 'row' && String(item.row.id) === id)
     if (node?.kind === 'row') return node.row
-    const listed = items.find((item) => item.id === id) ?? itemsRef.current.find((item) => item.id === id)
+    const listed =
+      items.find((item) => String(item.id) === id) ?? itemsRef.current.find((item) => String(item.id) === id)
     if (listed) return listed
     for (const kids of Object.values(treeKidsByParentRef.current)) {
-      const hit = kids.find((item) => item.id === id)
+      const hit = kids.find((item) => String(item.id) === id)
       if (hit) return hit
     }
     return undefined

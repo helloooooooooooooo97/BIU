@@ -4,8 +4,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import type { DbRecord } from '@biu/type-file-system'
 import { WindowedTable, type TableChromeBag, type TablePaintBag, type TablePaintNode } from './windowed-table.tsx'
-import { createBrowserTablePaint, type BrowserTablePaintDeps } from './browser-table-paint.tsx'
-import { NativeRowPool, type NativeCellDescribe, type NativePoolFrame } from './table-native-pool.ts'
+import { createBrowserTablePaint, type BrowserTableColumn, type BrowserTablePaintDeps } from './browser-table-paint.tsx'
+import {
+  getNativeTitleHandler,
+  NativeRowPool,
+  type NativeCellDescribe,
+  type NativePoolFrame,
+} from './table-native-pool.ts'
 import type { TableColumnSlice } from './table-window.ts'
 
 const COLUMNS = [
@@ -1000,5 +1005,177 @@ describe('Before vs After benchmark: React TableBody vs NativeRowPool + Portal H
     })
     const portalDesc = customPaint.describeNativeCell(rowNode, 'title')
     expect(portalDesc?.spec.kind).toBe('portal')
+  })
+
+  it('dispatches native title open/split/tree-toggle/emoji and bool toggle for expanded tree child rows not in top-level items', () => {
+    const titleCol: BrowserTableColumn = {
+      key: 'title',
+      kind: 'string',
+      field: { type: 'string', label: '标题', writable: true },
+    }
+    const doneCol: BrowserTableColumn = {
+      key: 'done',
+      kind: 'boolean',
+      field: { type: 'boolean', label: '完成', writable: true },
+    }
+    const schema = { labelField: 'title', fields: { title: titleCol.field, done: doneCol.field } }
+    const parentRow: DbRecord = { id: 'root-1', title: '123·需求池塘', done: false }
+    const childRow: DbRecord = { id: 'child-1', parentId: 'root-1', title: '子页面 A', done: false }
+    const nodes: TablePaintNode[] = [
+      { kind: 'row', key: 'personal:root-1', keyPrefix: 'personal:', row: parentRow, depth: 0, hasKids: true, kidCount: 1, fold: false, treeOn: true },
+      { kind: 'row', key: 'personal:child-1', keyPrefix: 'personal:', row: childRow, depth: 1, hasKids: true, kidCount: 1, fold: true, treeOn: true },
+    ]
+    const opened: DbRecord[] = []
+    const splitOpened: DbRecord[] = []
+    const loadedKids: string[] = []
+    const patched: Array<{ row: DbRecord; patch: Record<string, unknown> }> = []
+    const boolWrites: Array<{ row: DbRecord; key: string; value: unknown }> = []
+    let collapsedState: Record<string, boolean> = { 'root-1': false }
+
+    const paint = createBrowserTablePaint({
+      collectionPath: '/pages',
+      activeViewId: 'all',
+      detailId: null,
+      mode: 'table',
+      sheet: false,
+      embed: false,
+      schema,
+      columns: [titleCol, doneCol],
+      columnsByKey: new Map<string, BrowserTableColumn>([
+        ['title', titleCol],
+        ['done', doneCol],
+      ]),
+      tableIcons: { byPath: new Map(), byLabel: new Map() },
+      groupBy: 'shareScope',
+      collapsedGroups: {},
+      setCollapsedGroups: () => {},
+      collapsed: collapsedState,
+      setCollapsed: (next: Record<string, boolean> | ((prev: Record<string, boolean>) => Record<string, boolean>)) => {
+        collapsedState = typeof next === 'function' ? next(collapsedState) : next
+      },
+      treeOn: true,
+      canCreate: true,
+      creatingGroup: null,
+      freezeTitle: false,
+      pinOffsets: new Map(),
+      queryFields: new Set<string>(),
+      resizingCol: null,
+      columnSummaries: {},
+      columnViews: {},
+      openColMenuKey: null,
+      pageSize: 20,
+      error: '',
+      setGroupPages: () => {},
+      changePageSize: () => {},
+      tableHoldRef: { current: null },
+      cellPickRef: { current: null },
+      cellRangeSetRef: { current: new Set<string>() },
+      colWindowRef: { current: { pin: 1, start: 1, end: 2, padLeft: 0, padRight: 0 } },
+      tablePaintRef: { current: { colSpan: 3, error: '', renderNode: () => null } as TablePaintBag },
+      listReadySent: { current: true },
+      captureTableFoldSnapshot: () => {},
+      groupCreateSeed: () => null,
+      createInGroup: async () => {},
+      startColResize: () => {},
+      renderCell: () => null,
+      cellValueText: () => '',
+      cellPickOf: () => ({}),
+      cellFieldWritable: () => true,
+      recordPick: () => ({}),
+      renderRecordActions: () => null,
+      openRow: (row: DbRecord) => opened.push(row),
+      openRowSplit: (row: DbRecord) => splitOpened.push(row),
+      writePatch: async (row: DbRecord, patch: Record<string, unknown>) => {
+        patched.push({ row, patch })
+      },
+      writeCellValue: (row: DbRecord, key: string, _field: unknown, value: unknown) => {
+        boolWrites.push({ row, key, value })
+      },
+      // Tree mode: top-level items only holds root rows; child rows live in treeKidsByParent / tablePaintNodes
+      items: [parentRow],
+      findPaintedRow: (id: string) => {
+        const hit = nodes.find((node) => node.kind === 'row' && String(node.row.id) === id)
+        return hit?.kind === 'row' ? hit.row : undefined
+      },
+      loadTreeKids: async (id: string) => {
+        loadedKids.push(id)
+      },
+      flattenRows: (rows: DbRecord[]) => rows.map((row) => ({ row, depth: 0, hasKids: false, kidCount: 0 })),
+    } as unknown as BrowserTablePaintDeps)
+
+    const wrapRef = createRef<HTMLDivElement>()
+    const stageRef = createRef<HTMLDivElement>()
+    const tableRef = createRef<HTMLTableElement>()
+    const checkStackRef = createRef<HTMLDivElement>()
+    const checkHoverRef = { current: null as string | null }
+    const colWindowRef = { current: { pin: 1, start: 1, end: 2, padLeft: 0, padRight: 0 } as TableColumnSlice }
+    const paintRef = {
+      current: {
+        colSpan: 3,
+        error: '',
+        renderNode: () => null,
+        describeNativeCell: paint.describeNativeCell,
+        renderPortalCellContent: paint.renderPortalCellContent,
+        onNativeBoolToggle: paint.onNativeBoolToggle,
+      } as TablePaintBag,
+    }
+    const chromeRef = {
+      current: {
+        paintHeadTh: (col) => <th key={col.key}>{col.key}</th>,
+        onPointerDown: undefined,
+        onPointerMove: undefined,
+        onClick: () => {},
+        onMouseOver: undefined,
+      } as TableChromeBag,
+    }
+
+    const { container } = render(
+      <div className="fsdb-right-body" style={{ height: 600, width: 1200, overflow: 'auto' }}>
+        <div ref={wrapRef} className="tasks-table-wrap" style={{ width: 1200, overflowX: 'auto' }}>
+          <WindowedTable
+            columns={[{ key: 'title' }, { key: 'done' }]}
+            columnWidths={{ title: 260, done: 80 }}
+            columnPinCount={1}
+            wrapCells={false}
+            truncateCells={false}
+            resizingCol={null}
+            nodes={nodes}
+            error=""
+            pickMode={false}
+            resetKey="tree-child-open"
+            forceLiveChecks={false}
+            checkLayoutExtra=""
+            paintRef={paintRef}
+            chromeRef={chromeRef}
+            colWindowRef={colWindowRef}
+            tableRef={tableRef}
+            wrapRef={wrapRef}
+            stageRef={stageRef}
+            checkStackRef={checkStackRef}
+            checkHoverRef={checkHoverRef}
+            paintCheckHover={() => {}}
+            renderCheckHead={() => null}
+            renderCheckRow={() => null}
+            activeRowId={null}
+          />
+        </div>
+      </div>,
+    )
+
+    const childTr = container.querySelector<HTMLTableRowElement>('tbody.fsdb-grid-body tr[data-record-id="child-1"]')!
+    expect(childTr).toBeTruthy()
+
+    fireEvent.click(childTr.querySelector('[data-testid="record-title-split"]')!)
+    fireEvent.click(childTr.querySelector('[data-testid="record-title-open"]')!)
+    fireEvent.click(childTr.querySelector('button.tasks-tree-toggle')!)
+    fireEvent.click(childTr.querySelector('button.fsdb-boolbtn[data-native-bool="1"]')!)
+    getNativeTitleHandler(paint.describeNativeCell)?.('child-1', 'emoji', { emoji: '🔥' })
+
+    expect(splitOpened).toEqual([childRow])
+    expect(opened).toEqual([childRow])
+    expect(collapsedState['child-1']).toBe(false)
+    expect(loadedKids).toEqual(['child-1'])
+    expect(boolWrites).toEqual([{ row: childRow, key: 'done', value: true }])
+    expect(patched).toEqual([{ row: childRow, patch: { emoji: '🔥' } }])
   })
 })
