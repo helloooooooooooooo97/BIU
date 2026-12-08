@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events'
+import { writeFileSync } from 'node:fs'
 import { PassThrough } from 'node:stream'
 import type { ChildProcess } from 'node:child_process'
 import { test } from 'vitest'
@@ -10,6 +11,7 @@ import * as systemPrompt from '@biu/host-sessions/system-prompt'
 import * as web from './index.ts'
 import { extractPageImages, parseBingHtml, parseDuckDuckGoHtml, stripTags, unwrapBingHref, unwrapDuckHref, WebError, WebService } from './index.ts'
 import { loadRaw, loadText, runCurl, WebConcurrencyLimiter } from './http.ts'
+import { httpFetchProvider } from './http-fetch.ts'
 import { MAX_SEARCH_QUERIES } from './tools.ts'
 
 const SAMPLE = `
@@ -387,4 +389,276 @@ test('cheerio html parsing decodes full HTML5 entities, preserves block spacing,
     'https://site.example.com/tw.webp',
     'https://site.example.com/a.jpg?x=1&y=2',
   ])
+})
+
+test('loadText and loadRaw pass --compressed to curl', async () => {
+  const capturedArgvs: string[][] = []
+  const makeSpawn = (handler: (argv: string[], stdout: PassThrough, stderr: PassThrough, proc: ChildProcess) => void) => {
+    return (_cmd: string, argv: string[]) => {
+      capturedArgvs.push([...argv])
+      const proc = new EventEmitter() as ChildProcess
+      const stdout = new PassThrough()
+      const stderr = new PassThrough()
+      proc.stdout = stdout
+      proc.stderr = stderr
+      proc.kill = () => true
+      queueMicrotask(() => handler(argv, stdout, stderr, proc))
+      return proc
+    }
+  }
+
+  const text = await loadText('https://example.com/compressed-text', {
+    forceCurl: true,
+    spawnFn: makeSpawn((_argv, stdout, stderr, proc) => {
+      stdout.end('hello compressed text')
+      stderr.end()
+      proc.emit('close', 0)
+    }),
+  })
+  assert.equal(text, 'hello compressed text')
+  assert.ok(capturedArgvs[0]?.includes('--compressed'))
+
+  const raw = await loadRaw('https://example.com/compressed-raw', {
+    forceCurl: true,
+    spawnFn: makeSpawn((argv, stdout, stderr, proc) => {
+      const outIdx = argv.indexOf('-o')
+      const outFile = outIdx >= 0 ? argv[outIdx + 1]! : ''
+      if (outFile) writeFileSync(outFile, '<html><body>compressed html</body></html>')
+      stdout.end('200\ntext/html; charset=utf-8\nhttps://example.com/compressed-raw\n')
+      stderr.end()
+      proc.emit('close', 0)
+    }),
+  })
+  assert.equal(raw.status, 200)
+  assert.equal(raw.bytes.toString('utf8'), '<html><body>compressed html</body></html>')
+  assert.ok(capturedArgvs[1]?.includes('--compressed'))
+})
+
+test('loadRaw returns partial HTML with truncated:true on curl exit 28 (>=8KB) and rejects small/image/binary timeouts', async () => {
+  const makeTimeoutSpawn = (payload: Buffer | string) => (_cmd: string, argv: string[]) => {
+    const proc = new EventEmitter() as ChildProcess
+    const stdout = new PassThrough()
+    const stderr = new PassThrough()
+    proc.stdout = stdout
+    proc.stderr = stderr
+    proc.kill = () => true
+    const outIdx = argv.indexOf('-o')
+    const outFile = outIdx >= 0 ? argv[outIdx + 1]! : ''
+    queueMicrotask(() => {
+      if (outFile) writeFileSync(outFile, payload)
+      stderr.end('curl: (28) Operation timed out after 20001 milliseconds')
+      stdout.end()
+      proc.emit('close', 28)
+    })
+    return proc
+  }
+
+  // >= 8192 bytes of HTML on exit 28 -> graceful partial fallback with truncated: true
+  const partialHtml = `<!doctype html><html><body><p>${'Hello partial docs '.repeat(500)}</p>`
+  assert.ok(Buffer.byteLength(partialHtml) >= 8192)
+  const partial = await loadRaw('https://example.com/slow-docs', {
+    forceCurl: true,
+    spawnFn: makeTimeoutSpawn(partialHtml),
+  })
+  assert.equal(partial.status, 200)
+  assert.equal(partial.url, 'https://example.com/slow-docs')
+  assert.equal(partial.type, 'text/html; charset=utf-8')
+  assert.equal(partial.truncated, true)
+  assert.equal(partial.bytes.toString('utf8'), partialHtml)
+
+  // Propagate raw.truncated into WebFetchResult.truncated even when extracted text <= MAX_CHARS
+  const provider = httpFetchProvider({
+    loadRaw: async (url, init) => loadRaw(url, { ...init, forceCurl: true, spawnFn: makeTimeoutSpawn(partialHtml) }),
+  })
+  const fetched = await provider.fetch({ url: 'https://example.com/slow-docs' })
+  assert.equal(fetched.statusCode, 200)
+  assert.equal(fetched.truncated, true)
+  assert.match(fetched.body.content, /Hello partial docs/)
+
+  // < 8192 bytes HTML on exit 28 -> still rejects
+  const tinyHtml = '<html><body>too small</body></html>'
+  await assert.rejects(
+    () => loadRaw('https://example.com/tiny-timeout', { forceCurl: true, spawnFn: makeTimeoutSpawn(tinyHtml) }),
+    /curl exited 28/,
+  )
+
+  // Image URL timeout (>= 8192 bytes) -> still rejects
+  await assert.rejects(
+    () => loadRaw('https://cdn.example.com/photo.png', { forceCurl: true, spawnFn: makeTimeoutSpawn(partialHtml) }),
+    /curl exited 28/,
+  )
+
+  // Non-image URL whose bytes sniff as PNG (>= 8192 bytes) -> still rejects
+  const fakePng = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(9000, 0x41)])
+  await assert.rejects(
+    () => loadRaw('https://example.com/dynamic-image', { forceCurl: true, spawnFn: makeTimeoutSpawn(fakePng) }),
+    /curl exited 28/,
+  )
+
+  // Binary payload containing NUL bytes in first 1024 bytes (>= 8192 bytes) -> still rejects
+  const binaryWithNul = Buffer.alloc(9000, 0x41)
+  binaryWithNul[512] = 0x00
+  await assert.rejects(
+    () => loadRaw('https://example.com/binary-blob', { forceCurl: true, spawnFn: makeTimeoutSpawn(binaryWithNul) }),
+    /curl exited 28/,
+  )
+})
+
+test('httpFetchProvider singleflights concurrent requests, isolates caller aborts, and caches 200 text/HTML with 60s LRU TTL', async () => {
+  const originalFetch = globalThis.fetch
+  const counts = new Map<string, number>()
+  const gates = new Map<string, { promise: Promise<void>; release: () => void }>()
+  const makeGate = (url: string) => {
+    let release!: () => void
+    const promise = new Promise<void>((r) => {
+      release = r
+    })
+    gates.set(url, { promise, release })
+    return { promise, release }
+  }
+
+  let abortSeenCount = 0
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    counts.set(url, (counts.get(url) ?? 0) + 1)
+    const gate = gates.get(url)
+    if (gate) {
+      await new Promise<void>((resolve, reject) => {
+        const onAbort = () => {
+          abortSeenCount += 1
+          reject(new DOMException('aborted', 'AbortError'))
+        }
+        if (init?.signal?.aborted) return onAbort()
+        init?.signal?.addEventListener('abort', onAbort, { once: true })
+        void gate.promise.then(() => {
+          init?.signal?.removeEventListener('abort', onAbort)
+          resolve()
+        })
+      })
+    }
+    if (url.includes('/not-found')) {
+      return new Response('missing', { status: 404, headers: { 'content-type': 'text/plain' } })
+    }
+    if (url.includes('/img.png') || url.includes('/dynamic-img')) {
+      return new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]), {
+        status: 200,
+        headers: { 'content-type': 'image/png' },
+      })
+    }
+    return new Response(`<html><p>Body for ${url} #${counts.get(url)}</p></html>`, {
+      status: 200,
+      headers: { 'content-type': 'text/html' },
+    })
+  }) as typeof fetch
+
+  try {
+    let clock = 1_000_000
+    const provider = httpFetchProvider({
+      now: () => clock,
+      cacheTtlMs: 60_000,
+      cacheMaxEntries: 2,
+    })
+
+    // 1. Singleflight deduplicates concurrent fetches (including normalized #hash)
+    const sharedGate = makeGate('https://example.com/shared')
+    const p1 = provider.fetch({ url: 'https://example.com/shared' })
+    const p2 = provider.fetch({ url: 'https://example.com/shared#intro' })
+    const p3 = provider.fetch({ url: 'HTTPS://EXAMPLE.COM/shared' })
+    await new Promise((r) => setTimeout(r, 10))
+    assert.equal(counts.get('https://example.com/shared'), 1)
+    sharedGate.release()
+    const [r1, r2, r3] = await Promise.all([p1, p2, p3])
+    assert.equal(r1.statusCode, 200)
+    assert.equal(r1.body.content, r2.body.content)
+    assert.equal(r1.body.content, r3.body.content)
+    assert.equal(counts.get('https://example.com/shared'), 1)
+
+    // 2. 60s TTL cache hit before expiry, miss after expiry
+    clock += 59_999
+    const cachedHit = await provider.fetch({ url: 'https://example.com/shared' })
+    assert.equal(cachedHit.body.content, r1.body.content)
+    assert.equal(counts.get('https://example.com/shared'), 1)
+
+    // Already-aborted caller must NOT receive cached entry
+    const preAborted = new AbortController()
+    preAborted.abort()
+    await assert.rejects(
+      () => provider.fetch({ url: 'https://example.com/shared' }, preAborted.signal),
+      (err: unknown) => err instanceof WebError && err.code === 'WEB_ABORTED',
+    )
+
+    // Separate provider instance has an isolated cache
+    const otherProvider = httpFetchProvider({ now: () => clock })
+    await otherProvider.fetch({ url: 'https://example.com/shared' })
+    assert.equal(counts.get('https://example.com/shared'), 2)
+
+    // After 60s TTL expires on original provider -> refetches
+    gates.delete('https://example.com/shared')
+    clock += 2
+    await provider.fetch({ url: 'https://example.com/shared' })
+    assert.equal(counts.get('https://example.com/shared'), 3)
+
+    // 3. One caller aborting does NOT cancel another concurrent caller's shared fetch
+    const isoGate = makeGate('https://example.com/iso')
+    const acA = new AbortController()
+    const acB = new AbortController()
+    const reqA = provider.fetch({ url: 'https://example.com/iso' }, acA.signal)
+    const reqB = provider.fetch({ url: 'https://example.com/iso' }, acB.signal)
+    await new Promise((r) => setTimeout(r, 10))
+    acA.abort()
+    await assert.rejects(
+      () => reqA,
+      (err: unknown) => err instanceof WebError && err.code === 'WEB_ABORTED',
+    )
+    assert.equal(abortSeenCount, 0)
+    isoGate.release()
+    const resB = await reqB
+    assert.equal(resB.statusCode, 200)
+    assert.equal(counts.get('https://example.com/iso'), 1)
+
+    // 4. If the sole caller aborts, underlying fetch IS cancelled and not cached
+    const soloGate = makeGate('https://example.com/solo-abort')
+    const acSolo = new AbortController()
+    const reqSolo = provider.fetch({ url: 'https://example.com/solo-abort' }, acSolo.signal)
+    await new Promise((r) => setTimeout(r, 10))
+    acSolo.abort()
+    await assert.rejects(
+      () => reqSolo,
+      (err: unknown) => err instanceof WebError && err.code === 'WEB_ABORTED',
+    )
+    assert.equal(abortSeenCount, 1)
+    soloGate.release()
+    gates.delete('https://example.com/solo-abort')
+    await provider.fetch({ url: 'https://example.com/solo-abort' })
+    assert.equal(counts.get('https://example.com/solo-abort'), 2)
+
+    // 5. LRU eviction (cacheMaxEntries = 2)
+    const lruProvider = httpFetchProvider({ now: () => clock, cacheTtlMs: 60_000, cacheMaxEntries: 2 })
+    await lruProvider.fetch({ url: 'https://example.com/lru-a' })
+    await lruProvider.fetch({ url: 'https://example.com/lru-b' })
+    // Touch lru-a so lru-b becomes least recently used
+    await lruProvider.fetch({ url: 'https://example.com/lru-a' })
+    await lruProvider.fetch({ url: 'https://example.com/lru-c' })
+    // lru-a should still be cached, lru-b should have been evicted
+    await lruProvider.fetch({ url: 'https://example.com/lru-a' })
+    await lruProvider.fetch({ url: 'https://example.com/lru-b' })
+    assert.equal(counts.get('https://example.com/lru-a'), 1)
+    assert.equal(counts.get('https://example.com/lru-b'), 2)
+    assert.equal(counts.get('https://example.com/lru-c'), 1)
+
+    // 6. Never cache non-200 or image/file responses
+    await lruProvider.fetch({ url: 'https://example.com/not-found' })
+    await lruProvider.fetch({ url: 'https://example.com/not-found' })
+    assert.equal(counts.get('https://example.com/not-found'), 2)
+
+    await lruProvider.fetch({ url: 'https://example.com/img.png' })
+    await lruProvider.fetch({ url: 'https://example.com/img.png' })
+    assert.equal(counts.get('https://example.com/img.png'), 2)
+
+    await lruProvider.fetch({ url: 'https://example.com/dynamic-img' })
+    await lruProvider.fetch({ url: 'https://example.com/dynamic-img' })
+    assert.equal(counts.get('https://example.com/dynamic-img'), 2)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
 })

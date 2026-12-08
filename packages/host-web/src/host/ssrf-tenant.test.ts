@@ -232,3 +232,49 @@ test('resolveSafeHttpUrl pins validated IP for curl (--resolve & --proto =http,h
   assert.equal(capturedArgvs[1]![capturedArgvs[1]!.indexOf('--proto') + 1], '=http,https')
   assert.equal(capturedArgvs[1]![capturedArgvs[1]!.indexOf('--resolve') + 1], 'cdn.example.com:443:1.1.1.1')
 })
+
+test('httpFetchProvider always runs SSRF DNS validation before serving cached results', async () => {
+  const originalFetch = globalThis.fetch
+  let fetchCalls = 0
+  globalThis.fetch = (async () => {
+    fetchCalls += 1
+    return new Response('<html><p>Public content</p></html>', {
+      status: 200,
+      headers: { 'content-type': 'text/html' },
+    })
+  }) as typeof fetch
+
+  try {
+    let resolvedIp = '93.184.216.34'
+    let lookupCalls = 0
+    const provider = httpFetchProvider({
+      lookup: async () => {
+        lookupCalls += 1
+        return [{ address: resolvedIp, family: 4 }]
+      },
+    })
+
+    // First fetch populates 60s cache while DNS resolves to a public IP
+    const first = await provider.fetch({ url: 'https://rebind-cache.example.com/page' })
+    assert.equal(first.statusCode, 200)
+    assert.equal(fetchCalls, 1)
+    assert.equal(lookupCalls, 1)
+
+    // Second fetch while still public hits cache, but still runs DNS SSRF validation
+    const second = await provider.fetch({ url: 'https://rebind-cache.example.com/page' })
+    assert.equal(second.statusCode, 200)
+    assert.equal(fetchCalls, 1)
+    assert.equal(lookupCalls, 2)
+
+    // If DNS rebinds to a private IP within the 60s cache window, SSRF check MUST block it
+    resolvedIp = '127.0.0.1'
+    await assert.rejects(
+      () => provider.fetch({ url: 'https://rebind-cache.example.com/page' }),
+      (err: unknown) => err instanceof WebError && err.code === 'WEB_BLOCKED_URL',
+    )
+    assert.equal(lookupCalls, 3)
+    assert.equal(fetchCalls, 1)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})

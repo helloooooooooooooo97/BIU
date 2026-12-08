@@ -12,6 +12,8 @@ export { webImageDir }
 const PRIVATE_HOSTNAME = /^(localhost|.*\.localhost|.*\.local|.*\.internal)$/i
 const MAX_CHARS = 16_000
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024
+const FETCH_CACHE_TTL_MS = 60_000
+const FETCH_CACHE_MAX_ENTRIES = 64
 
 export type DnsLookupFn = (hostname: string) => Promise<Array<{ address: string; family: number }>>
 
@@ -209,57 +211,269 @@ function sniffOrFallback(bytes: Buffer, url: string) {
   return looksLikeImageUrl(url) ? 'image/jpeg' : 'application/octet-stream'
 }
 
-export function httpFetchProvider(options?: { lookup?: DnsLookupFn }): WebFetchProvider {
+export type HttpFetchProviderOptions = {
+  lookup?: DnsLookupFn
+  now?: () => number
+  cacheTtlMs?: number
+  cacheMaxEntries?: number
+  loadRaw?: typeof loadRaw
+}
+
+type FetchCacheEntry = {
+  value: WebFetchResult
+  expiresAt: number
+}
+
+type SharedFetchOutcome =
+  | {
+      kind: 'text'
+      result: WebFetchResult
+    }
+  | {
+      kind: 'image'
+      url: string
+      status: number
+      mime: string
+      bytes: Buffer
+    }
+
+type InFlightEntry = {
+  controller: AbortController
+  waiters: number
+  promise: Promise<SharedFetchOutcome>
+}
+
+function normalizeCacheKey(url: URL): string {
+  const normalized = new URL(url.href)
+  normalized.hash = ''
+  return normalized.href
+}
+
+function cloneWebFetchResult(result: WebFetchResult): WebFetchResult {
+  return {
+    ...result,
+    body: { ...result.body },
+    ...(result.images ? { images: [...result.images] } : {}),
+  }
+}
+
+async function awaitSharedFetch(
+  inFlight: Map<string, InFlightEntry>,
+  cacheKey: string,
+  entry: InFlightEntry,
+  signal?: AbortSignal,
+): Promise<SharedFetchOutcome> {
+  if (signal?.aborted) {
+    entry.waiters -= 1
+    if (entry.waiters <= 0) {
+      if (inFlight.get(cacheKey) === entry) inFlight.delete(cacheKey)
+      entry.controller.abort()
+    }
+    throw new WebError('WEB_ABORTED', 'web fetch aborted')
+  }
+  if (!signal) return entry.promise
+  return new Promise<SharedFetchOutcome>((resolve, reject) => {
+    let settled = false
+    const onAbort = () => {
+      if (settled) return
+      settled = true
+      entry.waiters -= 1
+      if (entry.waiters <= 0) {
+        if (inFlight.get(cacheKey) === entry) inFlight.delete(cacheKey)
+        entry.controller.abort()
+      }
+      reject(new WebError('WEB_ABORTED', 'web fetch aborted'))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    entry.promise.then(
+      (value) => {
+        if (settled) return
+        settled = true
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      (error) => {
+        if (settled) return
+        settled = true
+        signal.removeEventListener('abort', onAbort)
+        reject(error)
+      },
+    )
+  })
+}
+
+export function httpFetchProvider(options?: HttpFetchProviderOptions): WebFetchProvider {
+  const now = options?.now ?? Date.now
+  const cacheTtlMs = options?.cacheTtlMs ?? FETCH_CACHE_TTL_MS
+  const cacheMaxEntries = options?.cacheMaxEntries ?? FETCH_CACHE_MAX_ENTRIES
+  const loadRawFn = options?.loadRaw ?? loadRaw
+  const cache = new Map<string, FetchCacheEntry>()
+  const inFlight = new Map<string, InFlightEntry>()
+
+  const getCached = (key: string): WebFetchResult | undefined => {
+    const entry = cache.get(key)
+    if (!entry) return undefined
+    if (now() >= entry.expiresAt) {
+      cache.delete(key)
+      return undefined
+    }
+    // Refresh LRU order on hit.
+    cache.delete(key)
+    cache.set(key, entry)
+    return entry.value
+  }
+
+  const setCached = (key: string, value: WebFetchResult) => {
+    if (cacheMaxEntries <= 0 || cacheTtlMs <= 0) return
+    const ts = now()
+    if (cache.has(key)) cache.delete(key)
+    cache.set(key, { value, expiresAt: ts + cacheTtlMs })
+    if (cache.size > cacheMaxEntries) {
+      for (const [k, v] of cache) {
+        if (ts >= v.expiresAt) cache.delete(k)
+      }
+      while (cache.size > cacheMaxEntries) {
+        const oldestKey = cache.keys().next().value
+        if (oldestKey === undefined) break
+        cache.delete(oldestKey)
+      }
+    }
+  }
+
+  const executeNetworkFetch = async (
+    resolved: ResolvedSafeHttpUrl,
+    fetchSignal?: AbortSignal,
+  ): Promise<SharedFetchOutcome> => {
+    const target = resolved.url
+    let raw
+    try {
+      raw = await loadRawFn(target.href, {
+        signal: fetchSignal,
+        resolvedTarget: resolved,
+        headers: looksLikeImageUrl(target.href)
+          ? { Accept: 'image/*,*/*;q=0.8' }
+          : { Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8' },
+        validateUrl: async (nextUrl) => resolveSafeHttpUrl(nextUrl, options?.lookup),
+      })
+    } catch (error) {
+      if (error instanceof WebError) throw error
+      throw new WebError('WEB_PROVIDER_ERROR', `fetch failed: ${String(error)}`)
+    }
+    const type = raw.type.toLowerCase()
+    const asImage = isImageContentType(type) || (looksLikeImageUrl(target.href) && !type.includes('html'))
+    if (asImage) {
+      const mime =
+        sniffImageMime(raw.bytes) ??
+        (isImageContentType(type) ? type.split(';')[0]!.trim() : sniffOrFallback(raw.bytes, target.href))
+      return {
+        kind: 'image',
+        url: raw.url || target.href,
+        status: raw.status,
+        mime,
+        bytes: raw.bytes,
+      }
+    }
+    const text = raw.bytes.toString('utf8')
+    const html = type.includes('html') || /<html[\s>]/i.test(text)
+    const content = html ? stripTags(text) : text.replace(/\s+/g, ' ').trim()
+    const contentTruncated = content.length > MAX_CHARS
+    const truncated = Boolean(raw.truncated) || contentTruncated
+    const images = html ? extractPageImages(text, raw.url || target.href) : undefined
+    return {
+      kind: 'text',
+      result: {
+        url: raw.url || target.href,
+        statusCode: raw.status,
+        body: { kind: html ? 'html' : 'text', content: contentTruncated ? content.slice(0, MAX_CHARS) : content },
+        truncated,
+        ...(images?.length ? { images } : {}),
+      },
+    }
+  }
+
+  const finalizeOutcome = async (outcome: SharedFetchOutcome): Promise<WebFetchResult> => {
+    if (outcome.kind === 'image') {
+      const path = await saveImageFile(outcome.url, outcome.mime, outcome.bytes)
+      return {
+        url: outcome.url,
+        statusCode: outcome.status,
+        body: {
+          kind: 'file',
+          content: `saved image ${outcome.mime} ${outcome.bytes.length} bytes → ${path}`,
+          path,
+          mime: outcome.mime,
+          bytes: outcome.bytes.length,
+        },
+        truncated: false,
+      }
+    }
+    return cloneWebFetchResult(outcome.result)
+  }
+
   return {
     id: 'http',
     available: () => true,
     async fetch(request: WebFetchRequest, signal?: AbortSignal): Promise<WebFetchResult> {
+      // ALWAYS run URL + SSRF validation before touching cache or in-flight state.
       const resolved = await resolveSafeHttpUrl(request.url, options?.lookup)
+      if (signal?.aborted) {
+        throw new WebError('WEB_ABORTED', 'web fetch aborted')
+      }
       const target = resolved.url
-      let raw
-      try {
-        raw = await loadRaw(target.href, {
-          signal,
-          resolvedTarget: resolved,
-          headers: looksLikeImageUrl(target.href)
-            ? { Accept: 'image/*,*/*;q=0.8' }
-            : { Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8' },
-          validateUrl: async (nextUrl) => resolveSafeHttpUrl(nextUrl, options?.lookup),
-        })
-      } catch (error) {
-        if (error instanceof WebError) throw error
-        throw new WebError('WEB_PROVIDER_ERROR', `fetch failed: ${String(error)}`)
+
+      // Never cache or singleflight image URLs (images write to workspace-isolated disk).
+      if (looksLikeImageUrl(target.href)) {
+        const outcome = await executeNetworkFetch(resolved, signal)
+        return finalizeOutcome(outcome)
       }
-      const type = raw.type.toLowerCase()
-      const asImage = isImageContentType(type) || (looksLikeImageUrl(target.href) && !type.includes('html'))
-      if (asImage) {
-        const mime = sniffImageMime(raw.bytes) ?? (isImageContentType(type) ? type.split(';')[0]!.trim() : sniffOrFallback(raw.bytes, target.href))
-        const path = await saveImageFile(raw.url || target.href, mime, raw.bytes)
-        return {
-          url: raw.url || target.href,
-          statusCode: raw.status,
-          body: {
-            kind: 'file',
-            content: `saved image ${mime} ${raw.bytes.length} bytes → ${path}`,
-            path,
-            mime,
-            bytes: raw.bytes.length,
-          },
-          truncated: false,
+
+      const cacheKey = normalizeCacheKey(target)
+      const cached = getCached(cacheKey)
+      if (cached) {
+        if (cached.url && cached.url !== target.href) {
+          await resolveSafeHttpUrl(cached.url, options?.lookup)
+          if (signal?.aborted) {
+            throw new WebError('WEB_ABORTED', 'web fetch aborted')
+          }
         }
+        return cloneWebFetchResult(cached)
       }
-      const text = raw.bytes.toString('utf8')
-      const html = type.includes('html') || /<html[\s>]/i.test(text)
-      const content = html ? stripTags(text) : text.replace(/\s+/g, ' ').trim()
-      const truncated = content.length > MAX_CHARS
-      const images = html ? extractPageImages(text, raw.url || target.href) : undefined
-      return {
-        url: raw.url || target.href,
-        statusCode: raw.status,
-        body: { kind: html ? 'html' : 'text', content: truncated ? content.slice(0, MAX_CHARS) : content },
-        truncated,
-        ...(images?.length ? { images } : {}),
+
+      let entry = inFlight.get(cacheKey)
+      if (entry) {
+        entry.waiters += 1
+      } else {
+        const controller = new AbortController()
+        let createdEntry!: InFlightEntry
+        const sharedPromise = executeNetworkFetch(resolved, controller.signal)
+          .then((outcome) => {
+            if (
+              !controller.signal.aborted &&
+              outcome.kind === 'text' &&
+              outcome.result.statusCode === 200 &&
+              outcome.result.body.kind !== 'file'
+            ) {
+              setCached(cacheKey, outcome.result)
+            }
+            return outcome
+          })
+          .finally(() => {
+            if (inFlight.get(cacheKey) === createdEntry) {
+              inFlight.delete(cacheKey)
+            }
+          })
+        void sharedPromise.catch(() => undefined)
+        createdEntry = {
+          controller,
+          waiters: 1,
+          promise: sharedPromise,
+        }
+        inFlight.set(cacheKey, createdEntry)
+        entry = createdEntry
       }
+
+      const outcome = await awaitSharedFetch(inFlight, cacheKey, entry, signal)
+      return finalizeOutcome(outcome)
     },
   }
 }
