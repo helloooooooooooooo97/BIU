@@ -26,9 +26,11 @@ import {
   WORLD_MOODS,
   archetypeForPond,
   buildConstructionScenePlacements,
+  buildFisheryScenePlacements,
   buildIslandPlacements,
   computeEmptyBuildSlots,
   gridToWorld3D,
+  resolvePondFisheryKey,
   resolvePondPositions,
   resolveWorldAtmosphere,
   sampleCoastSignedDistance,
@@ -958,6 +960,91 @@ test('agent-pond packs cleanly, mounts inside StoreCapability sandbox, and execu
     assert.equal(
       (batchRelRes.body.state as PondStatePayload).fish.find((f) => f.path === fishB.path)?.state,
       'released',
+    )
+
+    // 18. 多钓场独立多池塘群岛：在新疆赛里木湖创建 2 座独立池塘，持久化 fisheryKey 且与西沙池塘完全隔离
+    const sailimuPond1Res = await callRoute(routes, 'POST /api/agent-pond/ponds', {
+      workspaceId: 'ws-pond',
+      body: {
+        name: '天山高白鲑池',
+        templateKey: 'requirement',
+        fisheryKey: 'sailimu',
+        accentColor: '#38bdf8',
+        subject: {
+          projectName: '赛里木湖生态研究',
+          projectPath: '',
+          topic: '冷水鱼高价值线索',
+          targetUsers: '高原垂钓者',
+        },
+      },
+    })
+    assert.equal(sailimuPond1Res.status, 200)
+    const sailimuPond1 = sailimuPond1Res.body.pond as PondStatePayload['config']['ponds'][number]
+    assert.equal(sailimuPond1.fisheryKey, 'sailimu')
+    assert.equal(resolvePondFisheryKey(sailimuPond1), 'sailimu')
+
+    const sailimuPond2Res = await callRoute(routes, 'POST /api/agent-pond/ponds', {
+      workspaceId: 'ws-pond',
+      body: {
+        name: '蓝冰金鳟池',
+        templateKey: 'solution',
+        fisheryKey: 'sailimu',
+        mapPos: { gx: 0, gz: 0 }, // 刻意传 (0,0) 验证布局自动避开中央名胜主景
+        accentColor: '#60a5fa',
+        subject: {
+          projectName: '赛里木湖生态研究',
+          projectPath: '',
+          topic: '天山雪峰观测方案',
+          targetUsers: '高原垂钓者',
+        },
+      },
+    })
+    assert.equal(sailimuPond2Res.status, 200)
+    const sailimuPond2 = sailimuPond2Res.body.pond as PondStatePayload['config']['ponds'][number]
+    assert.equal(sailimuPond2.fisheryKey, 'sailimu')
+
+    // 重新读取完整 state 验证 fisheryKey 真实持久化且与西沙 3 池互不干扰
+    const multiFisheryState = (
+      await callRoute(routes, 'GET /api/agent-pond/state', { query: 'bootstrap=0', workspaceId: 'ws-pond' })
+    ).body as unknown as PondStatePayload
+    const sailimuPonds = multiFisheryState.config.ponds.filter((p) => resolvePondFisheryKey(p) === 'sailimu')
+    const xishaPonds = multiFisheryState.config.ponds.filter((p) => resolvePondFisheryKey(p) === 'xisha')
+    assert.equal(sailimuPonds.length, 2, 'expected 2 persisted sailimu ponds')
+    assert.equal(xishaPonds.length, 3, 'expected original 3 xisha ponds to remain isolated')
+
+    // 验证 buildFisheryScenePlacements('sailimu', sailimuPonds) 生成 1 座主景 + 2 座独立池塘岛 + 空开凿沙洲
+    const sailimuScene = buildFisheryScenePlacements('sailimu', sailimuPonds)
+    const sailimuConstruction = sailimuScene.islands.filter((i) => i.kind === 'construction')
+    const sailimuPondIslands = sailimuScene.islands.filter((i) => i.kind === 'pond')
+    const sailimuSlotIslands = sailimuScene.islands.filter((i) => i.kind === 'slot')
+    assert.equal(sailimuConstruction.length, 1)
+    assert.equal(sailimuConstruction[0].landmarkKey, 'sailimu')
+    assert.equal(sailimuConstruction[0].x, 0)
+    assert.equal(sailimuConstruction[0].z, 0)
+    assert.equal(sailimuPondIslands.length, 2)
+    assert.ok(sailimuSlotIslands.length >= 1, 'expected clickable empty build slots around sailimu landmark')
+    for (const isl of [...sailimuPondIslands, ...sailimuSlotIslands]) {
+      assert.notEqual(`${isl.gx},${isl.gz}`, '0,0', 'pond/slot must never overlap central (0,0) landmark')
+    }
+    assert.notEqual(
+      `${sailimuPondIslands[0].gx},${sailimuPondIslands[0].gz}`,
+      `${sailimuPondIslands[1].gx},${sailimuPondIslands[1].gz}`,
+      'sailimu ponds must occupy distinct grid cells',
+    )
+
+    // 验证 0 池塘钓场也生成 1 座主景 + 可点击空开凿沙洲，且西沙场景绝不混入赛里木湖池塘或主景
+    const emptyJzgScene = buildFisheryScenePlacements('jiuzhaigou', [])
+    assert.equal(emptyJzgScene.islands.filter((i) => i.kind === 'construction').length, 1)
+    assert.equal(emptyJzgScene.islands.filter((i) => i.kind === 'pond').length, 0)
+    assert.ok(emptyJzgScene.islands.filter((i) => i.kind === 'slot').length >= 1)
+
+    const xishaScene = buildFisheryScenePlacements('xisha', xishaPonds)
+    assert.equal(xishaScene.islands.filter((i) => i.kind === 'construction').length, 0)
+    assert.equal(xishaScene.islands.filter((i) => i.kind === 'pond').length, 3)
+    assert.equal(
+      xishaScene.islands.some((i) => i.id === sailimuPond1.id || i.id === sailimuPond2.id),
+      false,
+      'xisha scene must not contain sailimu ponds',
     )
   } finally {
     await rm(tempRoot, { recursive: true, force: true })

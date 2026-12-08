@@ -24,8 +24,7 @@ import {
 } from '../shared/types.ts'
 import {
   BIU_TOWN_DISTRICTS,
-  buildConstructionScenePlacements,
-  buildIslandPlacements,
+  buildFisheryScenePlacements,
   resolveWorldAtmosphere,
   type FisheryBiomeOverride,
   type FisheryCameraPreset,
@@ -104,7 +103,7 @@ const DEG2RAD = Math.PI / 180
 const MIN_POLAR = 24 * DEG2RAD
 const MAX_POLAR = 74 * DEG2RAD
 const MIN_DISTANCE = 15
-const MAX_DISTANCE = 128
+const MAX_DISTANCE = 72
 const MAX_PAN_RADIUS = 88
 
 const HERO_DISTANCE = 54
@@ -339,6 +338,61 @@ function computeArchipelagoCenter(
   )
 }
 
+/** 计算当前钓场全景构图（0 池塘中国名胜居中赏景；含池塘群岛时按质心舒适构图） */
+function computeFisheryOverviewPose(
+  isFishingScene: boolean,
+  islands: readonly IslandPlacement[],
+  biome: FisheryBiomeOverride | null,
+  wide = false,
+): { target: THREE.Vector3; distance: number; polar: number; azimuth: number } {
+  const pondIslands = islands.filter((i) => i.kind === 'pond')
+  if (!isFishingScene && pondIslands.length === 0) {
+    const preset = biome?.cameraPreset ?? DEFAULT_SCENIC_CAMERA
+    return {
+      target: new THREE.Vector3(preset.targetX, preset.targetY, preset.targetZ),
+      distance: clamp(preset.distance, MIN_DISTANCE, MAX_DISTANCE),
+      polar: clamp(preset.polar, MIN_POLAR, MAX_POLAR),
+      azimuth: preset.azimuth,
+    }
+  }
+  if (!isFishingScene && pondIslands.length > 0) {
+    const focusNodes = islands.filter((i) => i.kind === 'pond' || i.kind === 'construction')
+    let cx = 0
+    let cz = 0
+    for (const n of focusNodes) {
+      cx += n.x
+      cz += n.z
+    }
+    cx /= focusNodes.length
+    cz /= focusNodes.length
+    let maxSpan = 0
+    for (const n of focusNodes) {
+      const d = Math.hypot(n.x - cx, n.z - cz) + n.radius
+      if (d > maxSpan) maxSpan = d
+    }
+    const baseDist = wide ? 38 : 34
+    const distance = clamp(baseDist + maxSpan * 0.82, 46, MAX_DISTANCE - 4)
+    return {
+      target: new THREE.Vector3(
+        clamp(cx, -MAX_PAN_RADIUS, MAX_PAN_RADIUS),
+        0.95,
+        clamp(cz, -MAX_PAN_RADIUS, MAX_PAN_RADIUS),
+      ),
+      distance,
+      polar: HERO_POLAR,
+      azimuth: biome?.cameraPreset?.azimuth ?? HERO_AZIMUTH,
+    }
+  }
+  const center = computeArchipelagoCenter(islands) ?? new THREE.Vector3(0, 0.75, 0)
+  const targetDist = pondIslands.length <= 1 ? 42 : wide ? 60 : HERO_DISTANCE
+  return {
+    target: center,
+    distance: clamp(targetDist, MIN_DISTANCE, MAX_DISTANCE),
+    polar: HERO_POLAR,
+    azimuth: HERO_AZIMUTH,
+  }
+}
+
 /** 为初始小艇寻找靠近主岛但水深安全的出生坐标 */
 function findSafeBoatSpawn(islands: readonly IslandPlacement[]): [number, number] {
   const firstPond = islands.find((i) => i.kind === 'pond')
@@ -458,12 +512,16 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         ? activeConstructionDistrict.key
         : 'xisha'
 
-    const islands = useMemo<IslandPlacement[]>(() => {
-      if (activeScene.kind === 'construction' && activeConstructionDistrict) {
-        return buildConstructionScenePlacements(activeConstructionDistrict)
-      }
-      return buildIslandPlacements(ponds).islands
-    }, [activeScene.kind, activeConstructionDistrict, ponds])
+    const islands = useMemo<IslandPlacement[]>(
+      () => buildFisheryScenePlacements(activeFisheryKey, ponds).islands,
+      [activeFisheryKey, ponds],
+    )
+
+    // 仅对真实池塘岛与空沙洲生成地域地形与浅滩；中央 (0,0) 的名胜主景不生成圆饼底座
+    const terrainIslands = useMemo<IslandPlacement[]>(
+      () => islands.filter((i) => i.kind !== 'construction'),
+      [islands],
+    )
 
     const layoutSignature = useMemo(
       () =>
@@ -508,6 +566,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       activeFisheryKey,
       ponds,
       islands,
+      terrainIslands,
       pondStats,
       hookedByPond,
       activePondId,
@@ -530,6 +589,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       activeFisheryKey,
       ponds,
       islands,
+      terrainIslands,
       pondStats,
       hookedByPond,
       activePondId,
@@ -566,20 +626,17 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         eng.freelookPitchGoal = 0
         eng.boat.setFirstPersonMode(effective)
         if (!effective && changed && flyOverviewOnExit) {
-          if (cur.isFishingScene) {
-            const center = computeArchipelagoCenter(cur.islands)
-            if (center) eng.camTargetGoal.copy(center)
-            else eng.camTargetGoal.set(0, 0.75, 0)
-            eng.distanceGoal = cur.ponds.length <= 1 ? 42 : HERO_DISTANCE
-            eng.polarGoal = HERO_POLAR
-            eng.azimuthGoal = HERO_AZIMUTH
-          } else {
-            const preset = cur.activeBiome?.cameraPreset ?? DEFAULT_SCENIC_CAMERA
-            eng.camTargetGoal.set(preset.targetX, preset.targetY, preset.targetZ)
-            eng.distanceGoal = preset.distance
-            eng.polarGoal = clamp(preset.polar, MIN_POLAR, MAX_POLAR)
-            eng.azimuthGoal = preset.azimuth
-          }
+          const pose = computeFisheryOverviewPose(
+            cur.isFishingScene,
+            cur.islands,
+            cur.activeBiome,
+            false,
+          )
+          eng.camTargetGoal.copy(pose.target)
+          eng.distanceGoal = pose.distance
+          eng.polarGoal = pose.polar
+          eng.azimuth = wrapAngleNear(eng.azimuth, pose.azimuth)
+          eng.azimuthGoal = pose.azimuth
         }
         eng.requestImmediateRender()
       }
@@ -601,9 +658,8 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       }
     }, [boatCamMode, decorateMode])
 
-    // 扁平化每座池塘上的 3D 钓手列表（仅垂钓湾场景展示）
+    // 扁平化每座池塘上的 3D 钓手列表（全中国 6 大钓场通用展示）
     const anglerBadges = useMemo(() => {
-      if (!isFishingScene) return []
       const list: Array<{
         key: string
         pondId: string
@@ -643,7 +699,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         }
       }
       return list
-    }, [isFishingScene, ponds, pondStats])
+    }, [ponds, pondStats])
 
     // 同步浮标数据到 LagoonLifeSystem（按归属 Agent 绑定到对应钓手竿尖与同色浮漂）
     const syncBobbersNow = () => {
@@ -694,7 +750,8 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       if (!eng) return
       const {
         ponds: curPonds,
-        islands: curIslands,
+        terrainIslands: curTerrainIslands,
+        activeFisheryKey: curFisheryKey,
         pondStats: curStats,
         decorateMode: curDecorMode,
         activePondId: curActiveId,
@@ -729,8 +786,8 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
           })
         }
       }
-      eng.anglerSystem.sync(anglerEntries, curIslands)
-      eng.decorSystem.sync(decorEntries, curIslands)
+      eng.anglerSystem.sync(anglerEntries, curTerrainIslands, curFisheryKey)
+      eng.decorSystem.sync(decorEntries, curTerrainIslands)
       eng.decorSystem.setDecorateTarget(curDecorMode ? curActiveId : null, curSlotId)
     }
 
@@ -762,23 +819,18 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
           if (boatCamActiveRef.current) {
             applyBoatCamState(false, true, false)
           }
-          if (!latestRef.current.isFishingScene) {
-            const preset = latestRef.current.activeBiome?.cameraPreset ?? DEFAULT_SCENIC_CAMERA
-            eng.camTargetGoal.set(preset.targetX, preset.targetY, preset.targetZ)
-            eng.distanceGoal = preset.distance
-            eng.polarGoal = clamp(preset.polar, MIN_POLAR, MAX_POLAR)
-            eng.azimuth = wrapAngleNear(eng.azimuth, preset.azimuth)
-            eng.azimuthGoal = preset.azimuth
-            eng.requestImmediateRender()
-            return
-          }
-          const center = computeArchipelagoCenter(latestRef.current.islands)
-          if (center) eng.camTargetGoal.copy(center)
-          else eng.camTargetGoal.set(0, 0.75, 0)
-          const pondCount = latestRef.current.ponds.length
-          eng.distanceGoal = pondCount <= 1 ? 42 : 60
-          eng.polarGoal = HERO_POLAR
-          eng.azimuthGoal = HERO_AZIMUTH
+          const cur = latestRef.current
+          const pose = computeFisheryOverviewPose(
+            cur.isFishingScene,
+            cur.islands,
+            cur.activeBiome,
+            true,
+          )
+          eng.camTargetGoal.copy(pose.target)
+          eng.distanceGoal = pose.distance
+          eng.polarGoal = pose.polar
+          eng.azimuth = wrapAngleNear(eng.azimuth, pose.azimuth)
+          eng.azimuthGoal = pose.azimuth
           eng.requestImmediateRender()
         },
         triggerSplash(pondId: string, gold = false) {
@@ -889,10 +941,10 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       const sharedMatSet = new Set<THREE.Material>(mats.materials)
       const initIslands = latestRef.current.islands
       const initIsFishing = latestRef.current.isFishingScene
-      const initTerrainIslands = initIsFishing ? initIslands : []
+      const initTerrainIslands = latestRef.current.terrainIslands
 
       const terrain = buildAtollTerrain(initTerrainIslands, mats.sandNormalMap, initBiome)
-      terrain.mesh.visible = initIsFishing
+      terrain.mesh.visible = initTerrainIslands.length > 0
       scene.add(terrain.mesh)
 
       const ocean = createOceanSystem(initTerrainIslands, initMood, initBiome)
@@ -907,12 +959,17 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         const handle =
           isl.kind === 'landmark' || isl.kind === 'construction'
             ? buildTownDistrictIsland(isl, initIslands, mats)
-            : buildIslandGroup(isl, initIslands, mats)
+            : buildIslandGroup(isl, initTerrainIslands, mats, { fisheryKey: initFisheryKey })
         islandsRoot.add(handle.group)
         islandHandles.push(handle)
       }
 
-      const [boatX0, boatZ0] = findSafeBoatSpawn(initIslands)
+      const initPreferredBoat = !initIsFishing ? initBiome?.boatSpawn : undefined
+      const [boatX0, boatZ0] =
+        initPreferredBoat &&
+        sampleTerrainHeight(initPreferredBoat[0], initPreferredBoat[1], initTerrainIslands) < -0.55
+          ? initPreferredBoat
+          : findSafeBoatSpawn(initTerrainIslands)
       const boat = createBoatActor(mats, boatX0, boatZ0)
       boat.setFirstPersonMode(boatCamActiveRef.current)
       scene.add(boat.group)
@@ -926,19 +983,12 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       const decorSystem = createIslandDecorSystem(mats)
       scene.add(decorSystem.group)
 
-      // 初始明信片构图：西沙玻璃海以群岛质心为焦点，中国大山水直接切入专属电影感低仰角机位
-      const archipelagoCenter = computeArchipelagoCenter(initIslands)
-      const initScenicCam = !initIsFishing
-        ? (initBiome?.cameraPreset ?? DEFAULT_SCENIC_CAMERA)
-        : null
-      const startTarget = initScenicCam
-        ? new THREE.Vector3(initScenicCam.targetX, initScenicCam.targetY, initScenicCam.targetZ)
-        : (archipelagoCenter ?? new THREE.Vector3(0, 0.75, 0))
-      const startAzimuth = initScenicCam ? initScenicCam.azimuth : HERO_AZIMUTH
-      const startPolar = initScenicCam
-        ? clamp(initScenicCam.polar, MIN_POLAR, MAX_POLAR)
-        : HERO_POLAR
-      const startDistance = initScenicCam ? initScenicCam.distance : HERO_DISTANCE
+      // 初始明信片构图：含池塘按群岛质心舒适构图，0 池塘中国大山水直接切入专属低仰角机位
+      const initPose = computeFisheryOverviewPose(initIsFishing, initIslands, initBiome, false)
+      const startTarget = initPose.target
+      const startAzimuth = initPose.azimuth
+      const startPolar = initPose.polar
+      const startDistance = initPose.distance
 
       const engine: EngineRuntime = {
         scene,
@@ -978,7 +1028,8 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         freelookPitchGoal: 0,
         smoothBoatRoll: 0,
         lastAppliedFov: AERIAL_FOV,
-        hasCenteredInitially: initScenicCam !== null || archipelagoCenter !== null,
+        hasCenteredInitially:
+          !initIsFishing || computeArchipelagoCenter(initIslands) !== null,
         dirty: true,
         requestImmediateRender: () => {
           engine.dirty = true
@@ -1209,9 +1260,9 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
             }
           }
 
-          // 3. 拾取岛屿或空沙洲（仅垂钓湾场景响应点击；第一视角开船中点击岛屿平滑退回俯视并聚焦该岛）
+          // 3. 拾取岛屿或空沙洲（全中国 6 大钓场均可点击池塘选中或点击空沙洲开新池；第一视角开船中点击岛屿平滑退回俯视）
           const hit = pickIslandAtClient(e.clientX, e.clientY)
-          if (hit && latestRef.current.isFishingScene) {
+          if (hit && (hit.kind === 'pond' || hit.kind === 'slot')) {
             if (boatCamActiveRef.current) {
               applyBoatCamState(false, true, false)
             }
@@ -1330,7 +1381,6 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         prevMs = nowMs
 
         const cur = latestRef.current
-        const inFishing = cur.isFishingScene
         const wantBoatCam = boatCamActiveRef.current
 
         // 减弱动效模式：无交互且镜头/氛围已稳定时节流空闲渲染，同时保持点击/悬停拾取即时响应
@@ -1413,11 +1463,11 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         currentLanternIntensity +=
           (targetLanternIntensity - currentLanternIntensity) * moodBlend
 
-        // 西沙玻璃海展示环礁地形、驻岛钓手与海岛装扮；全中国 6 大开业钓场均支持 3D 驾船巡航与第一视角开船
-        terrain.mesh.visible = inFishing
+        // 全中国 6 大钓场统一显示地形（仅含池塘/空沙洲时显形）、驻岛钓手、海岛装扮与 3D 驾船巡航
+        terrain.mesh.visible = cur.terrainIslands.length > 0
         boat.group.visible = true
-        engine.anglerSystem.group.visible = inFishing
-        engine.decorSystem.group.visible = inFishing
+        engine.anglerSystem.group.visible = true
+        engine.decorSystem.group.visible = true
 
         let boatForwardInput = 0
         {
@@ -1436,18 +1486,23 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
             Math.abs(boat.speed) <= 0.02
               ? 0
               : dt
-          const boatNavIslands = inFishing ? cur.islands : []
+          const boatNavIslands = cur.terrainIslands
           boat.update(animTime, boatDt, { forward: boatForwardInput, turn }, boatNavIslands)
-          if (!inFishing) {
-            // 中国大山水开阔湖湾柔边界约束，避免驶入过远景山幕后方
-            const distFromOrigin = Math.hypot(boat.x, boat.z)
-            if (distFromOrigin > 14.5) {
-              const scale = 14.5 / distFromOrigin
-              boat.x *= scale
-              boat.z *= scale
-              boat.group.position.x = boat.x
-              boat.group.position.z = boat.z
-            }
+          // 航行半径随当前钓场群岛范围动态扩展，避开所有池塘岛并避免驶入远景山幕后方
+          let maxIslandDist = 0
+          for (let i = 0; i < boatNavIslands.length; i += 1) {
+            const isl = boatNavIslands[i]
+            const d = Math.hypot(isl.x, isl.z) + isl.radius
+            if (d > maxIslandDist) maxIslandDist = d
+          }
+          const maxSailRadius = Math.max(18, maxIslandDist + 14)
+          const distFromOrigin = Math.hypot(boat.x, boat.z)
+          if (distFromOrigin > maxSailRadius) {
+            const scale = maxSailRadius / distFromOrigin
+            boat.x *= scale
+            boat.z *= scale
+            boat.group.position.x = boat.x
+            boat.group.position.z = boat.z
           }
 
           // 记录船尾 16 点动态浪花尾迹
@@ -1574,11 +1629,11 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
 
         // 太阳阴影视锥跟随当前注视中心（第一视角开船时平滑前移至航向焦点），确保任何岛屿树影都锐利细腻
         const shadowFocusX =
-          sb > 1e-4 && inFishing
+          sb > 1e-4
             ? engine.camTarget.x + (boat.x + Math.sin(boat.heading) * 7.5 - engine.camTarget.x) * sb
             : engine.camTarget.x
         const shadowFocusZ =
-          sb > 1e-4 && inFishing
+          sb > 1e-4
             ? engine.camTarget.z + (boat.z + Math.cos(boat.heading) * 7.5 - engine.camTarget.z) * sb
             : engine.camTarget.z
         sunLight.target.position.set(shadowFocusX, 0, shadowFocusZ)
@@ -1594,10 +1649,10 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
           mood: cur.mood,
           biome: cur.activeBiome,
           sunDir: sunDirVec,
-          boatX: inFishing ? boat.x : 999,
-          boatZ: inFishing ? boat.z : 999,
+          boatX: boat.x,
+          boatZ: boat.z,
           boatHeading: boat.heading,
-          boatSpeed: inFishing ? Math.abs(boat.speed) : 0,
+          boatSpeed: Math.abs(boat.speed),
           wakeTrail: engine.wakeTrail,
         })
 
@@ -1618,17 +1673,15 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
           })
         }
 
-        if (inFishing) {
-          engine.anglerSystem.update(
-            animTime,
-            animDt,
-            (sx, sz, gold) => {
-              engine.lagoonLife.spawnSplash(sx, sz, gold ? 1.45 : 1.05, Boolean(gold))
-            },
-            camera.position,
-          )
-          engine.decorSystem.update(animTime, animDt, currentLanternIntensity)
-        }
+        engine.anglerSystem.update(
+          animTime,
+          animDt,
+          (sx, sz, gold) => {
+            engine.lagoonLife.spawnSplash(sx, sz, gold ? 1.45 : 1.05, Boolean(gold))
+          },
+          camera.position,
+        )
+        engine.decorSystem.update(animTime, animDt, currentLanternIntensity)
         engine.lagoonLife.update(animTime, animDt)
 
         renderer.render(scene, camera)
@@ -1699,8 +1752,8 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
           el.style.pointerEvents = 'auto'
         }
 
-        // 投影 3D 活体钓手头顶「名字 + 实时动作」标签 + 防重叠排斥
-        if (inFishing) {
+        // 投影 3D 活体钓手头顶「名字 + 实时动作」标签 + 防重叠排斥（全中国 6 大钓场通用）
+        {
           const activeIdNow = cur.activePondId
           const isDecoratingNow = cur.decorateMode
           const anglerAnchors = engine.anglerSystem.getScreenAnchors()
@@ -1884,8 +1937,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       const eng = engineRef.current
       if (!eng) return
 
-      const terrainIslands = isFishingScene ? islands : []
-      eng.terrain.mesh.visible = isFishingScene
+      eng.terrain.mesh.visible = terrainIslands.length > 0
       eng.terrain.updateIslands(terrainIslands, activeBiome)
       eng.ocean.setIslands(terrainIslands)
 
@@ -1898,7 +1950,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         const handle =
           isl.kind === 'landmark' || isl.kind === 'construction'
             ? buildTownDistrictIsland(isl, islands, eng.mats)
-            : buildIslandGroup(isl, islands, eng.mats)
+            : buildIslandGroup(isl, terrainIslands, eng.mats, { fisheryKey: activeFisheryKey })
         eng.islandsRoot.add(handle.group)
         eng.islandHandles.push(handle)
       }
@@ -1912,7 +1964,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       syncBobbersNow()
 
       // 若初次加载完成，则将镜头对准当前场景的英雄构图
-      if (!eng.hasCenteredInitially && isFishingScene) {
+      if (!eng.hasCenteredInitially) {
         const center = computeArchipelagoCenter(islands)
         if (center) {
           eng.hasCenteredInitially = true
@@ -1923,7 +1975,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       eng.requestImmediateRender()
     }, [layoutSignature])
 
-    // 2.5 场景切换（西沙玻璃海 <-> 中国大山水风景钓场）时自动切入专属电影级低仰角镜头
+    // 2.5 场景切换（全中国 6 大钓场之间穿梭）时按群岛质心或 0 池塘名胜机位自动构图
     const prevSceneKeyRef = useRef(sceneKey)
     useEffect(() => {
       if (prevSceneKeyRef.current === sceneKey) return
@@ -1931,25 +1983,28 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       prevSceneKeyRef.current = sceneKey
       const eng = engineRef.current
       if (!eng) return
+      const pose = computeFisheryOverviewPose(isFishingScene, islands, activeBiome, false)
+      eng.camTargetGoal.copy(pose.target)
+      eng.distanceGoal = pose.distance
+      eng.polarGoal = pose.polar
       if (activeScene.kind === 'construction') {
-        const preset = activeBiome?.cameraPreset ?? DEFAULT_SCENIC_CAMERA
-        const goalPolar = clamp(preset.polar, MIN_POLAR, MAX_POLAR)
-        eng.camTargetGoal.set(preset.targetX, preset.targetY, preset.targetZ)
-        eng.distanceGoal = preset.distance
-        eng.polarGoal = goalPolar
         if (!prevWasConstruction) {
-          // 从西沙切入中国大山水：直接落位在风景前方并丝滑推进定格，避免横跨远海视野
-          eng.camTarget.set(preset.targetX, preset.targetY + 0.3, preset.targetZ)
-          eng.distance = preset.distance + 3.0
-          eng.polar = clamp(goalPolar - 0.07, MIN_POLAR, MAX_POLAR)
-          eng.azimuth = preset.azimuth - 0.12
+          // 从西沙切入中国大山水：落位在风景前方并丝滑推进定格，避免横跨远海视野
+          eng.camTarget.set(pose.target.x, pose.target.y + 0.3, pose.target.z)
+          eng.distance = clamp(pose.distance + 3.0, MIN_DISTANCE, MAX_DISTANCE)
+          eng.polar = clamp(pose.polar - 0.07, MIN_POLAR, MAX_POLAR)
+          eng.azimuth = pose.azimuth - 0.12
         } else {
           // 中国各大山水之间切换：取最短方位角丝滑运镜
-          eng.azimuth = wrapAngleNear(eng.azimuth, preset.azimuth)
+          eng.azimuth = wrapAngleNear(eng.azimuth, pose.azimuth)
         }
-        eng.azimuthGoal = preset.azimuth
-        // 将小船平滑移至该山水钓场前景开阔水域出生点
-        const [bx, bz] = activeBiome?.boatSpawn ?? [0, 6.2]
+        eng.azimuthGoal = pose.azimuth
+        // 将小船平滑移至该山水钓场前景开阔水域出生点（避开已建池塘岛）
+        const preferred = activeBiome?.boatSpawn
+        const [bx, bz] =
+          preferred && sampleTerrainHeight(preferred[0], preferred[1], terrainIslands) < -0.55
+            ? preferred
+            : findSafeBoatSpawn(terrainIslands)
         eng.boat.x = bx
         eng.boat.z = bz
         eng.boat.heading = activeBiome?.boatHeading ?? Math.PI
@@ -1960,17 +2015,12 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         eng.lastBoatZ = bz
         eng.wakeTrail.length = 0
       } else {
-        const center = computeArchipelagoCenter(islands) ?? new THREE.Vector3(0, 0.75, 0)
-        eng.camTarget.copy(center)
-        eng.camTargetGoal.copy(center)
-        const targetDist = ponds.length <= 1 ? 38 : 54
-        eng.distance = targetDist + 6
-        eng.distanceGoal = targetDist
-        eng.polar = HERO_POLAR
-        eng.polarGoal = HERO_POLAR
-        eng.azimuth = wrapAngleNear(eng.azimuth, HERO_AZIMUTH)
-        eng.azimuthGoal = HERO_AZIMUTH
-        const [bx, bz] = findSafeBoatSpawn(islands)
+        eng.camTarget.copy(pose.target)
+        eng.distance = clamp(pose.distance + 6, MIN_DISTANCE, MAX_DISTANCE)
+        eng.polar = pose.polar
+        eng.azimuth = wrapAngleNear(eng.azimuth, pose.azimuth)
+        eng.azimuthGoal = pose.azimuth
+        const [bx, bz] = findSafeBoatSpawn(terrainIslands)
         eng.boat.x = bx
         eng.boat.z = bz
         eng.boat.speed = 0
@@ -1980,14 +2030,14 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         eng.wakeTrail.length = 0
       }
       eng.requestImmediateRender()
-    }, [sceneKey, activeScene.kind, activeBiome, islands, ponds.length])
+    }, [sceneKey, isFishingScene, activeScene.kind, activeBiome, islands, terrainIslands, ponds.length])
 
     // 3. 钓手编队、实时阶段、海岛装扮与归属浮标统一按顺序增量同步（先同步钓手锚点再同步浮标）
     useEffect(() => {
       syncAnglersAndDecorNow()
       syncBobbersNow()
       engineRef.current?.requestImmediateRender()
-    }, [ponds, pondStats, hookedByPond, activePondId, mood, decorateMode, selectedDecorSlotId, layoutSignature])
+    }, [activeFisheryKey, ponds, pondStats, hookedByPond, activePondId, mood, decorateMode, selectedDecorSlotId, layoutSignature])
 
     const firstEmptyBuildSlot = useMemo(
       () => islands.find((isl) => isl.kind === 'slot') ?? null,
@@ -2050,9 +2100,29 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
               <span>3D WebGL 暂不可用，已自动切换至 2D 环礁平面模式 · 点击池塘继续管理</span>
             </div>
 
-            {isFishingScene ? (
+            {!isFishingScene && activeConstructionDistrict && (
               <div
-                className="ap3-fallback-grid"
+                className="ap3-fallback-construction"
+                style={{
+                  padding: '12px 18px',
+                  borderRadius: '14px',
+                  background: 'rgba(10, 42, 44, 0.88)',
+                  border: `1px solid ${activeConstructionDistrict.accentColor}66`,
+                  maxWidth: '520px',
+                  textAlign: 'center',
+                }}
+              >
+                <strong style={{ display: 'block', fontSize: '15px' }}>
+                  {activeConstructionDistrict.emoji} {activeConstructionDistrict.name}
+                </strong>
+                <p style={{ margin: '4px 0 0', fontSize: '12px', opacity: 0.85 }}>
+                  ✨ 已开业 · {activeConstructionDistrict.region} · {activeConstructionDistrict.tagline}
+                </p>
+              </div>
+            )}
+
+            <div
+              className="ap3-fallback-grid"
                 style={{
                   display: 'grid',
                   gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 260px))',
@@ -2222,31 +2292,6 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
                   </button>
                 )}
               </div>
-            ) : (
-              activeConstructionDistrict && (
-                <div
-                  className="ap3-fallback-construction"
-                  style={{
-                    padding: '18px 22px',
-                    borderRadius: '18px',
-                    background: 'rgba(10, 42, 44, 0.88)',
-                    border: '1px solid rgba(246, 241, 227, 0.25)',
-                    maxWidth: '420px',
-                    textAlign: 'center',
-                  }}
-                >
-                  <div style={{ fontSize: '28px', marginBottom: '6px' }}>
-                    {activeConstructionDistrict.emoji}
-                  </div>
-                  <strong style={{ display: 'block', fontSize: '16px' }}>
-                    {activeConstructionDistrict.name}
-                  </strong>
-                  <p style={{ margin: '6px 0 0', fontSize: '12.5px', opacity: 0.85 }}>
-                    🚧 筹备中 {activeConstructionDistrict.progress}% · {activeConstructionDistrict.region} · {activeConstructionDistrict.tagline}
-                  </p>
-                </div>
-              )
-            )}
           </div>
         )}
 

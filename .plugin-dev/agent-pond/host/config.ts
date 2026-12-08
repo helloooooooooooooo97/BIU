@@ -7,12 +7,14 @@ import {
   ISLAND_DECOR_CATALOG,
   ISLAND_DECOR_SLOT_IDS,
   ISLAND_TAG_TEMPLATE,
+  POND_FISHERY_KEYS,
   POND_TEMPLATES,
   type AnglerHatStyle,
   type BaitRecord,
   type IslandDecorPlacement,
   type PondAnglerConfig,
   type PondConfig,
+  type PondFisheryKey,
   type PondMapPos,
   type PondPluginConfig,
   type PondSourceConfig,
@@ -53,6 +55,19 @@ function nonEmpty(value: unknown, fallback: string): string {
 
 function asString(value: unknown): string {
   return typeof value === 'string' ? value.trim() : value == null ? '' : String(value).trim()
+}
+
+const VALID_FISHERY_KEYS = new Set<string>(POND_FISHERY_KEYS)
+
+/** 白名单校验并标准化所属中国钓场键名，非法或缺失默认回退至 'xisha'（西沙玻璃海）。 */
+export function parseFisheryKey(raw: unknown): PondFisheryKey {
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    if (VALID_FISHERY_KEYS.has(trimmed)) {
+      return trimmed as PondFisheryKey
+    }
+  }
+  return 'xisha'
 }
 
 function asTemplateKey(value: unknown): PondTemplateKey {
@@ -236,12 +251,14 @@ export function normalizePond(raw: Partial<PondConfig>, fallbackIdx = 0, collect
 
   const subjectIn = (raw.subject ?? {}) as Partial<PondConfig['subject']>
   const mapPos = parseMapPos(raw.mapPos)
+  const fisheryKey = parseFisheryKey(raw.fisheryKey)
 
   return {
     id,
     pagePath: `${collection}/${id}`,
     name: nonEmpty(raw.name, base.name),
     templateKey,
+    fisheryKey,
     description: typeof raw.description === 'string' ? raw.description.trim() : base.description,
     accentColor: nonEmpty(raw.accentColor, base.accentColor),
     mapPos,
@@ -336,6 +353,7 @@ export function pondToIslandTagValues(pond: PondConfig, pondBaits: readonly Bait
     简介: pond.description,
     主色: pond.accentColor,
     坐标: formatMapPos(pond.mapPos),
+    钓场: parseFisheryKey(pond.fisheryKey),
     目标项目: pond.subject.projectName,
     项目目录: pond.subject.projectPath,
     聚焦主题: pond.subject.topic,
@@ -397,6 +415,7 @@ export function islandRecordToPond(
       id: recordId,
       name: asString(row.title) || base.name,
       templateKey,
+      fisheryKey: parseFisheryKey(vals['钓场']),
       status: (asString(vals['状态']) as PondConfig['status']) || 'active',
       description: typeof vals['简介'] === 'string' ? vals['简介'] : base.description,
       accentColor: asString(vals['主色']) || base.accentColor,

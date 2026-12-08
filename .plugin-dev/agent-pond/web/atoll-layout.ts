@@ -2,7 +2,13 @@
  * 灵池环礁 3D 大地图共享布局、光影主题配置与地形坐标纯函数（零 DOM 依赖）。
  * 供 3D 地形、海洋着色器、岛屿模型、交互视图与单元测试共同引用。
  */
-import type { PondConfig, PondMapPos, PondTemplateKey } from '../shared/types.ts'
+import {
+  POND_FISHERY_KEYS,
+  type PondConfig,
+  type PondFisheryKey,
+  type PondMapPos,
+  type PondTemplateKey,
+} from '../shared/types.ts'
 
 export type WorldMood = 'atoll' | 'sunset' | 'night'
 export type IslandArchetype = 'harbour' | 'workshop' | 'shipyard'
@@ -13,7 +19,20 @@ export type TownLandmarkKey =
   | 'huanghe'
   | 'sailimu'
 
-export type FisheryKey = 'xisha' | TownLandmarkKey
+export type FisheryKey = PondFisheryKey
+
+const VALID_FISHERY_KEY_SET = new Set<string>(POND_FISHERY_KEYS)
+
+/** 解析池塘归属钓场键名（缺省或非法回退为 'xisha' 西沙玻璃海，100% 兼容历史数据）。 */
+export function resolvePondFisheryKey(
+  pond: Pick<PondConfig, 'fisheryKey'> | null | undefined,
+): FisheryKey {
+  const key = pond?.fisheryKey
+  if (typeof key === 'string' && VALID_FISHERY_KEY_SET.has(key)) {
+    return key as FisheryKey
+  }
+  return 'xisha'
+}
 
 export type IslandScene =
   | { kind: 'fishing' }
@@ -1120,6 +1139,153 @@ export function buildConstructionScenePlacements(district: TownDistrictSpec): Is
       accentColor: district.accentColor,
     },
   ]
+}
+
+const FISHERY_RING_POSITIONS: readonly PondMapPos[] = [
+  { gx: 1, gz: 0 },
+  { gx: -1, gz: 0 },
+  { gx: 0, gz: 1 },
+  { gx: -1, gz: 1 },
+  { gx: 1, gz: 1 },
+  { gx: 0, gz: -1 },
+  { gx: -1, gz: -1 },
+  { gx: 1, gz: -1 },
+  { gx: 2, gz: 0 },
+  { gx: -2, gz: 0 },
+]
+
+/**
+ * 构建任意中国钓场的 3D 场景群岛布局：
+ * - `'xisha'`：100% 沿用西沙玻璃海原逻辑（`buildIslandPlacements`）；
+ * - 其余 5 座中国名胜钓场：中心 `(0, 0)` 保留名胜主景节点，周围环绕格位排布本钓场独立池塘岛与最多 4 个可点击 `+` 空湖心洲/沙洲。
+ */
+export function buildFisheryScenePlacements(
+  fisheryKey: FisheryKey,
+  scenePonds: readonly PondConfig[],
+): {
+  pondPositions: Map<string, PondMapPos>
+  emptySlots: PondMapPos[]
+  islands: IslandPlacement[]
+} {
+  if (fisheryKey === 'xisha') {
+    return buildIslandPlacements(scenePonds)
+  }
+
+  const dist = BIU_TOWN_DISTRICTS.find((d) => d.key === fisheryKey)
+  if (!dist) {
+    return buildIslandPlacements(scenePonds)
+  }
+
+  const islands: IslandPlacement[] = [...buildConstructionScenePlacements(dist)]
+  const occupied = new Set<string>(['0,0'])
+  const pondPositions = new Map<string, PondMapPos>()
+
+  // 优先尊重有效且不与中央名胜 (0,0) 或其他池塘重叠的显式网格坐标
+  for (const pond of scenePonds) {
+    if (!pond.mapPos) continue
+    const key = `${pond.mapPos.gx},${pond.mapPos.gz}`
+    if (key === '0,0' || occupied.has(key)) continue
+    occupied.add(key)
+    pondPositions.set(pond.id, pond.mapPos)
+  }
+
+  // 缺失坐标或恰好位于 (0,0) / 发生碰撞的池塘，自动顺延到首个空闲环绕格位
+  for (const pond of scenePonds) {
+    if (pondPositions.has(pond.id)) continue
+    let free = FISHERY_RING_POSITIONS.find((pos) => !occupied.has(`${pos.gx},${pos.gz}`))
+    if (!free) {
+      for (let r = 2; r <= 6 && !free; r += 1) {
+        for (let gz = -r; gz <= r && !free; gz += 1) {
+          for (let gx = -r; gx <= r && !free; gx += 1) {
+            if (!occupied.has(`${gx},${gz}`)) {
+              free = { gx, gz }
+            }
+          }
+        }
+      }
+      free ??= { gx: pondPositions.size + 1, gz: 0 }
+    }
+    occupied.add(`${free.gx},${free.gz}`)
+    pondPositions.set(pond.id, free)
+  }
+
+  for (const pond of scenePonds) {
+    const pos = pondPositions.get(pond.id) ?? { gx: 1, gz: 0 }
+    const [x, z] = gridToWorld3D(pos)
+    const seed = hashUnit(pond.id, 31)
+    const radius = 6.8 + seed * 0.75
+    islands.push({
+      id: pond.id,
+      kind: 'pond',
+      archetype: archetypeForPond(pond.templateKey, pond.id),
+      x,
+      z,
+      radius,
+      shoalRadius: radius + 5.2,
+      peakHeight: 1.7 + seed * 0.35,
+      seed,
+      gx: pos.gx,
+      gz: pos.gz,
+      accentColor: pond.accentColor || dist.accentColor || '#38bdf8',
+    })
+  }
+
+  // 选取最多 4 个避开 (0,0) 与已有池塘的可点击 '+' 空湖心洲/沙洲格位
+  const slotMap = new Map<string, PondMapPos>()
+  for (const candidate of FISHERY_RING_POSITIONS) {
+    if (slotMap.size >= 4) break
+    const key = `${candidate.gx},${candidate.gz}`
+    if (!occupied.has(key) && !slotMap.has(key)) {
+      slotMap.set(key, candidate)
+    }
+  }
+  if (slotMap.size < 4) {
+    const neighborOffsets: Array<[number, number]> = [
+      [0, 1],
+      [1, 0],
+      [-1, 0],
+      [0, -1],
+      [1, -1],
+      [-1, 1],
+    ]
+    for (const pos of pondPositions.values()) {
+      if (slotMap.size >= 4) break
+      for (const [dx, dz] of neighborOffsets) {
+        if (slotMap.size >= 4) break
+        const gx = pos.gx + dx
+        const gz = pos.gz + dz
+        if (Math.abs(gx) > 3 || Math.abs(gz) > 2) continue
+        const key = `${gx},${gz}`
+        if (!occupied.has(key) && !slotMap.has(key)) {
+          slotMap.set(key, { gx, gz })
+        }
+      }
+    }
+  }
+
+  const emptySlots = [...slotMap.values()].slice(0, 4)
+  for (const slot of emptySlots) {
+    const [x, z] = gridToWorld3D(slot)
+    const key = `slot:${slot.gx},${slot.gz}`
+    const seed = hashUnit(key, 47)
+    const radius = 2.6 + seed * 0.35
+    islands.push({
+      id: key,
+      kind: 'slot',
+      archetype: 'harbour',
+      x,
+      z,
+      radius,
+      shoalRadius: radius + 2.6,
+      peakHeight: 0.68 + seed * 0.16,
+      seed,
+      gx: slot.gx,
+      gz: slot.gz,
+      accentColor: dist.accentColor || '#34d399',
+    })
+  }
+
+  return { pondPositions, emptySlots, islands }
 }
 
 // ============================================================================

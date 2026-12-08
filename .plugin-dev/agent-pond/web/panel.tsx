@@ -44,6 +44,7 @@ import {
 import {
   BIU_TOWN_DISTRICTS,
   FISHING_COVE_MAP_META,
+  resolvePondFisheryKey,
   WORLD_MOODS,
   type FisheryKey,
   type IslandScene,
@@ -133,7 +134,7 @@ export function AgentPondPanel() {
   const [busyKey, setBusyKey] = useState<string | null>(null)
 
   const [mood, setMood] = useState<WorldMood>(readSavedMood)
-  const [activePondId, setActivePondId] = useState<string>('pond-req')
+  const [activePondId, setActivePondId] = useState<string | null>('pond-req')
   const [drawerOpen, setDrawerOpen] = useState<boolean>(false)
   const [fishTab, setFishTab] = useState<FishTab>('hooked')
   const [selectedFishPath, setSelectedFishPath] = useState<string | null>(null)
@@ -148,6 +149,7 @@ export function AgentPondPanel() {
     mode: 'create' | 'edit'
     mapPos?: PondMapPos | null
     cloneSourceId?: string | null
+    fisheryKey?: FisheryKey
   } | null>(null)
   const [actionModal, setActionModal] = useState<{ mode: 'dig_deeper' | 'feed_to_pond'; fish: FishRecordView } | null>(null)
 
@@ -279,6 +281,11 @@ export function AgentPondPanel() {
     return activeConstructionDistrict?.key ?? 'xisha'
   }, [activeScene.kind, activeConstructionDistrict])
 
+  const activeFisheryShortName = useMemo<string>(() => {
+    if (activeScene.kind === 'fishing') return FISHING_COVE_MAP_META.shortName
+    return activeConstructionDistrict?.shortName ?? FISHING_COVE_MAP_META.shortName
+  }, [activeScene.kind, activeConstructionDistrict])
+
   // 切换钓场时同步地域化程序声景
   useEffect(() => {
     const engine = audioRef.current as FisheryAwareAudioEngine | null
@@ -345,12 +352,19 @@ export function AgentPondPanel() {
             })()
       setVoyageToast(nextToast)
       setActiveScene(nextScene)
+      const nextFisheryKey: FisheryKey =
+        nextScene.kind === 'fishing'
+          ? 'xisha'
+          : (BIU_TOWN_DISTRICTS.find((x) => x.id === nextScene.districtId)?.key ?? 'xisha')
+      const nextFirstPond =
+        (state?.config.ponds ?? []).find((p) => resolvePondFisheryKey(p) === nextFisheryKey) ?? null
+      setActivePondId(nextFirstPond?.id ?? null)
       if (travelTimerRef.current) clearTimeout(travelTimerRef.current)
       travelTimerRef.current = setTimeout(() => {
         setVoyageToast(null)
       }, 2400)
     },
-    [activeScene],
+    [activeScene, state?.config.ponds],
   )
 
   useEffect(() => {
@@ -368,7 +382,12 @@ export function AgentPondPanel() {
   }
 
   const handleTurnDistrictIntoBait = async (dist: TownDistrictSpec) => {
-    const reqPond = ponds.find((p) => p.templateKey === 'requirement') ?? ponds[0]
+    const distPonds = ponds.filter((p) => resolvePondFisheryKey(p) === dist.key)
+    const reqPond =
+      distPonds.find((p) => p.templateKey === 'requirement') ??
+      distPonds[0] ??
+      ponds.find((p) => p.templateKey === 'requirement') ??
+      ponds[0]
     if (!reqPond) return
     setBusyKey(`dist-bait:${dist.id}`)
     try {
@@ -382,7 +401,13 @@ export function AgentPondPanel() {
       setState(res.state)
       audioRef.current?.play('keep')
       setBoatCamMode(false)
-      setActiveScene({ kind: 'fishing' })
+      const targetFishery = resolvePondFisheryKey(reqPond)
+      if (targetFishery === 'xisha') {
+        setActiveScene({ kind: 'fishing' })
+      } else {
+        const targetDist = BIU_TOWN_DISTRICTS.find((d) => d.key === targetFishery)
+        if (targetDist) setActiveScene({ kind: 'construction', districtId: targetDist.id })
+      }
       setActivePondId(reqPond.id)
       setDrawerOpen(true)
       setTimeout(() => {
@@ -431,8 +456,8 @@ export function AgentPondPanel() {
         setState(next)
         setError(null)
         setActivePondId((prev) => {
-          if (next.config.ponds.some((p) => p.id === prev)) return prev
-          return next.config.ponds[0]?.id ?? prev
+          if (prev && next.config.ponds.some((p) => p.id === prev)) return prev
+          return prev
         })
       } catch (err) {
         setError(String(err))
@@ -452,11 +477,26 @@ export function AgentPondPanel() {
   }, [refresh])
 
   const ponds = state?.config.ponds ?? []
+  const scenePonds = useMemo(
+    () => ponds.filter((p) => resolvePondFisheryKey(p) === activeFisheryKey),
+    [ponds, activeFisheryKey],
+  )
   const activePond = useMemo(
-    () => ponds.find((p) => p.id === activePondId) ?? ponds[0] ?? null,
-    [ponds, activePondId],
+    () =>
+      activePondId
+        ? scenePonds.find((p) => p.id === activePondId) ?? scenePonds[0] ?? null
+        : scenePonds[0] ?? null,
+    [scenePonds, activePondId],
   )
   const activeStats = activePond ? state?.pondStats[activePond.id] : undefined
+
+  // 切换钓场或当前钓场池塘列表变更时，自动将 activePondId 对齐到该钓场第 1 个池塘（0 池塘时为 null）
+  useEffect(() => {
+    setActivePondId((prev) => {
+      if (prev && scenePonds.some((p) => p.id === prev)) return prev
+      return scenePonds[0]?.id ?? null
+    })
+  }, [activeFisheryKey, scenePonds])
 
   useEffect(() => {
     setAnglerFilterId(null)
@@ -696,8 +736,11 @@ export function AgentPondPanel() {
   const handleSavePond = async (payload: Partial<PondConfig> & { templateKey?: PondTemplateKey }) => {
     setBusyKey('save-pond')
     const isCreating = !payload.id
+    const targetFisheryKey: FisheryKey = isCreating
+      ? (pondModal?.fisheryKey ?? activeFisheryKey)
+      : (payload.fisheryKey ?? activePond?.fisheryKey ?? activeFisheryKey)
     try {
-      const res = await upsertPondApi(payload)
+      const res = await upsertPondApi({ ...payload, fisheryKey: targetFisheryKey })
       setState(res.state)
       syncHookedCountsAndNotifyBite(res.state, false)
       setActivePondId(res.pond.id)
@@ -708,7 +751,7 @@ export function AgentPondPanel() {
       } else {
         audioRef.current?.play('ui_click')
       }
-      showToast(`🏝️ 岛屿池塘「${res.pond.name}」已落成！`)
+      showToast(`🏝️ 岛屿池塘「${res.pond.name}」已在「${activeFisheryShortName}」落成！`)
       setTimeout(() => {
         flyToPond(res.pond.id)
         if (isCreating) {
@@ -769,7 +812,13 @@ export function AgentPondPanel() {
       const res = await deletePondApi(pondId)
       setState(res.state)
       syncHookedCountsAndNotifyBite(res.state, false)
-      setActivePondId(res.state.config.ponds[0]?.id ?? '')
+      const nextSceneFirst =
+        res.state.config.ponds.find((p) => resolvePondFisheryKey(p) === activeFisheryKey) ?? null
+      setActivePondId(nextSceneFirst?.id ?? null)
+      if (!nextSceneFirst) {
+        setDrawerOpen(false)
+        setDecorateMode(false)
+      }
       setPondModal(null)
       showToast('已移除池塘岛屿')
     } catch (err) {
@@ -835,9 +884,23 @@ export function AgentPondPanel() {
       worldRef.current?.triggerSplash(fish.pondId, false)
       showToast(res.message)
       if (mode === 'feed_to_pond' && opts.targetPondId) {
+        const targetPond = res.state.config.ponds.find((p) => p.id === opts.targetPondId)
+        if (targetPond) {
+          const targetFishery = resolvePondFisheryKey(targetPond)
+          if (targetFishery !== activeFisheryKey) {
+            if (targetFishery === 'xisha') {
+              setActiveScene({ kind: 'fishing' })
+            } else {
+              const targetDist = BIU_TOWN_DISTRICTS.find((d) => d.key === targetFishery)
+              if (targetDist) setActiveScene({ kind: 'construction', districtId: targetDist.id })
+            }
+          }
+        }
         setActivePondId(opts.targetPondId)
-        flyToPond(opts.targetPondId)
-        worldRef.current?.triggerSplash(opts.targetPondId, false)
+        setTimeout(() => {
+          flyToPond(opts.targetPondId!)
+          worldRef.current?.triggerSplash(opts.targetPondId!, false)
+        }, 80)
       }
     } catch (err) {
       showToast(String(err), 'error')
@@ -1088,16 +1151,35 @@ export function AgentPondPanel() {
   const mapStats = useMemo<IslandMapStats>(() => {
     let totalHooked = 0
     let totalAnglers = 0
+    const byFishery: Partial<
+      Record<FisheryKey, { pondCount: number; hookedCount: number; anglerCount: number }>
+    > = {
+      xisha: { pondCount: 0, hookedCount: 0, anglerCount: 0 },
+      jiuzhaigou: { pondCount: 0, hookedCount: 0, anglerCount: 0 },
+      wuhan: { pondCount: 0, hookedCount: 0, anglerCount: 0 },
+      duanqiao: { pondCount: 0, hookedCount: 0, anglerCount: 0 },
+      huanghe: { pondCount: 0, hookedCount: 0, anglerCount: 0 },
+      sailimu: { pondCount: 0, hookedCount: 0, anglerCount: 0 },
+    }
     for (const p of ponds) {
       const st = state?.pondStats[p.id]
-      totalHooked += st?.hookedCount ?? 0
-      totalAnglers += st?.anglers?.length ?? p.anglers?.length ?? 1
+      const hooked = st?.hookedCount ?? 0
+      const anglers = st?.anglers?.length ?? p.anglers?.length ?? 1
+      totalHooked += hooked
+      totalAnglers += anglers
+      const fk = resolvePondFisheryKey(p)
+      const bucket = byFishery[fk] ?? { pondCount: 0, hookedCount: 0, anglerCount: 0 }
+      bucket.pondCount += 1
+      bucket.hookedCount += hooked
+      bucket.anglerCount += anglers
+      byFishery[fk] = bucket
     }
     return {
       pondCount: ponds.length,
       totalHooked,
       totalKept: progression.totalKept,
       totalAnglers,
+      byFishery,
     }
   }, [ponds, state?.pondStats, progression.totalKept])
 
@@ -1126,24 +1208,24 @@ export function AgentPondPanel() {
     <div ref={rootRef} className="ap3-root">
       <style>{WORLD3D_STYLES}</style>
 
-      {/* === 100% 全实时 Three.js 3D 独立场景视口（灵池垂钓湾 OR 规划地点施工现场） === */}
+      {/* === 100% 全实时 Three.js 3D 独立场景视口（全中国 6 大钓场各自拥有独立多池塘群岛） === */}
       <Atoll3DView
         ref={worldRef}
         activeScene={activeScene}
-        ponds={ponds}
+        ponds={scenePonds}
         fish={state?.fish ?? []}
         pondStats={state?.pondStats ?? {}}
-        activePondId={activePondId}
+        activePondId={activePond?.id ?? ''}
         mood={mood}
-        decorateMode={isFishingScene && decorateMode}
+        decorateMode={Boolean(decorateMode && activePond)}
         selectedDecorSlotId={selectedDecorSlotId}
-        boatCamMode={isFishingScene && boatCamMode}
+        boatCamMode={boatCamMode}
         onBoatCamModeChange={handleBoatCamModeChange}
         onSelectPond={handleSelectPond}
         onClickBuildPlot={(pos) => {
           audioRef.current?.play('ui_click')
           setBoatCamMode(false)
-          setPondModal({ mode: 'create', mapPos: pos })
+          setPondModal({ mode: 'create', mapPos: pos, fisheryKey: activeFisheryKey })
         }}
         onSelectDecorSlot={handleSelectDecorSlot}
         onClickAngler={handleClick3DAngler}
@@ -1216,39 +1298,57 @@ export function AgentPondPanel() {
             </button>
             <span className="ap3-nav-sep" />
             <div className="ap3-pond-scroll">
-              {ponds.map((p) => {
-                const st = state?.pondStats[p.id]
-                const active = p.id === activePond?.id
-                const hookedCount = st?.hookedCount ?? 0
-                const isPondFull = Boolean(st?.isFull) || hookedCount >= p.maxPendingHooks
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    className={`ap3-nav-btn${active ? ' is-active' : ''}`}
-                    onClick={() => handleSelectPond(p.id)}
-                  >
-                    <span className="ap3-tag-dot" style={{ background: p.accentColor }} />
-                    <span className="ap3-pond-btn-name">{p.name}</span>
-                    <span className={`ap3-mini-num${isPondFull ? ' is-full' : ''}`}>
-                      {hookedCount}/{p.maxPendingHooks}
-                    </span>
-                  </button>
-                )
-              })}
+              {scenePonds.length === 0 ? (
+                <button
+                  type="button"
+                  className="ap3-nav-btn is-create is-first-pond"
+                  onClick={() => {
+                    audioRef.current?.play('ui_click')
+                    setBoatCamMode(false)
+                    setPondModal({ mode: 'create', fisheryKey: activeFisheryKey })
+                  }}
+                  title={`在「${activeFisheryShortName}」开凿首座池塘`}
+                >
+                  ＋ 在「{activeFisheryShortName}」开凿首座池塘
+                </button>
+              ) : (
+                scenePonds.map((p) => {
+                  const st = state?.pondStats[p.id]
+                  const active = p.id === activePond?.id
+                  const hookedCount = st?.hookedCount ?? 0
+                  const isPondFull = Boolean(st?.isFull) || hookedCount >= p.maxPendingHooks
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      className={`ap3-nav-btn${active ? ' is-active' : ''}`}
+                      onClick={() => handleSelectPond(p.id)}
+                    >
+                      <span className="ap3-tag-dot" style={{ background: p.accentColor }} />
+                      <span className="ap3-pond-btn-name">{p.name}</span>
+                      <span className={`ap3-mini-num${isPondFull ? ' is-full' : ''}`}>
+                        {hookedCount}/{p.maxPendingHooks}
+                      </span>
+                    </button>
+                  )
+                })
+              )}
             </div>
-            <button
-              type="button"
-              className="ap3-nav-btn is-create ap3-icon-only"
-              onClick={() => {
-                audioRef.current?.play('ui_click')
-                setPondModal({ mode: 'create' })
-              }}
-              title="新建池塘"
-              aria-label="新建池塘"
-            >
-              ＋
-            </button>
+            {scenePonds.length > 0 && (
+              <button
+                type="button"
+                className="ap3-nav-btn is-create ap3-icon-only"
+                onClick={() => {
+                  audioRef.current?.play('ui_click')
+                  setBoatCamMode(false)
+                  setPondModal({ mode: 'create', fisheryKey: activeFisheryKey })
+                }}
+                title={`在「${activeFisheryShortName}」新建池塘`}
+                aria-label="新建池塘"
+              >
+                ＋
+              </button>
+            )}
           </div>
         </div>
 
@@ -1344,7 +1444,7 @@ export function AgentPondPanel() {
             </button>
           )}
 
-          {isFishingScene && !boatCamMode && activePond && (
+          {!boatCamMode && activePond && (
             <button
               type="button"
               className={`ap3-nav-pill ap3-decor-toggle${decorateMode ? ' is-active' : ''}`}
@@ -1372,7 +1472,7 @@ export function AgentPondPanel() {
             </button>
           )}
 
-          {!boatCamMode && (
+          {!boatCamMode && activePond && (
             <button
               type="button"
               className={`ap3-nav-pill ap3-drawer-toggle${drawerOpen ? ' is-active' : ''}`}
@@ -1391,8 +1491,8 @@ export function AgentPondPanel() {
         </div>
       </header>
 
-      {/* === 底部：仅装扮模式展示装扮坞（日常隐藏底部说明文字，保持海面纯净） === */}
-      {isFishingScene && decorateMode && activePond && (
+      {/* === 底部：仅装扮模式展示装扮坞（全中国 6 大钓场有池塘时均可装扮） === */}
+      {decorateMode && activePond && (
         <div className="ap3-decor-dock">
           <div className="ap3-decor-dock-top">
             <div className="ap3-decor-dock-title">
@@ -1524,7 +1624,7 @@ export function AgentPondPanel() {
       )}
 
       {/* === 左下角环球垂钓缩略世界小地图（装扮模式自动避让底部道具坞） === */}
-      {!(isFishingScene && decorateMode) && (
+      {!(decorateMode && activePond) && (
         <IslandMiniMapWidget
           activeScene={activeScene}
           stats={mapStats}
@@ -1785,7 +1885,7 @@ export function AgentPondPanel() {
                 className="ap3-mini-pill"
                 onClick={() => {
                   audioRef.current?.play('ui_click')
-                  setPondModal({ mode: 'create', cloneSourceId: activePond.id })
+                  setPondModal({ mode: 'create', cloneSourceId: activePond.id, fisheryKey: activeFisheryKey })
                 }}
                 title="基于当前池塘的配置（主题、水源、浮标上限与钓手编队）打开预填拷贝弹窗"
               >
@@ -3173,6 +3273,18 @@ export const WORLD3D_STYLES = `
 .ap3-nav-btn:hover { background: rgba(255, 255, 255, 0.12); color: #fff; }
 .ap3-nav-btn.is-active { background: rgba(247, 241, 225, 0.18); color: #fff; font-weight: 600; }
 .ap3-nav-btn.is-create { color: #fde68a; font-weight: 600; }
+.ap3-nav-btn.is-first-pond {
+  padding: 5px 12px;
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.28), rgba(16, 185, 129, 0.26));
+  border: 1px solid rgba(253, 224, 71, 0.56);
+  color: #fef08a;
+  font-weight: 700;
+}
+.ap3-nav-btn.is-first-pond:hover {
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.42), rgba(16, 185, 129, 0.38));
+  border-color: #fde047;
+  color: #fffbeb;
+}
 .ap3-mini-num { font-size: 10.5px; opacity: .8; }
 .ap3-mini-num.is-full {
   opacity: 1;
@@ -4034,6 +4146,15 @@ export const WORLD3D_STYLES = `
   background: rgba(241, 245, 249, 0.2);
   border-color: rgba(226, 232, 240, 0.52);
   color: #f8fafc;
+}
+.ap3-wmap-pond-chip {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #fde047;
+  color: #14532d;
+  white-space: nowrap;
 }
 .ap3-wmap-fish-chip {
   font-size: 10px;

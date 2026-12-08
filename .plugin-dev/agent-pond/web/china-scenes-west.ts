@@ -509,7 +509,7 @@ function createSculptedTerrainGeometry(
   return geo
 }
 
-/** 360° 远山天际线环带（支持川西青黛秋山 / 黄土高原赤红沟壑 / 天山连绵雪峰） */
+/** 360° 远山天际线环带（支持川西青黛秋山 / 黄土高原赤红沟壑 / 天山连绵雪峰，支持自然湖谷缺口与远雾地平线融合） */
 function buildPanoramicMountainRing(opts: {
   innerRadius: number
   outerRadius: number
@@ -537,8 +537,10 @@ function buildPanoramicMountainRing(opts: {
   const cAccent = opts.accentColorHex ? new THREE.Color(opts.accentColorHex) : null
   const tmp = new THREE.Color()
 
-  const rFracs = [0.0, 0.34, 0.56, 0.78, 1.0]
-  const hFracs = [0.0, 0.44, 1.0, 0.52, 0.0]
+  // 更宽广平缓的山麓坡度，避免陡峭“火山口”边缘感
+  const rFracs = [0.0, 0.28, 0.54, 0.8, 1.0]
+  const hFracs = [0.0, 0.36, 1.0, 0.46, 0.0]
+  const radialSpan = Math.max(8, opts.outerRadius - opts.innerRadius)
 
   for (let r = 0; r <= rings; r += 1) {
     const rf = rFracs[r]
@@ -546,14 +548,18 @@ function buildPanoramicMountainRing(opts: {
     for (let i = 0; i <= segs; i += 1) {
       const u = i / segs
       const ang = u * TAU
-      const peakH = Math.max(2.0, opts.peakFn(ang))
+      const peakH = Math.max(0.0, opts.peakFn(ang))
+      // 自然的非圆形山脚蜿蜒起伏，消除几何正圆环感
+      const meander =
+        Math.sin(ang * 2 + 0.5) * (radialSpan * 0.22) +
+        Math.cos(ang * 3 - 0.9) * (radialSpan * 0.16)
       const radJitter =
         r === 2
-          ? Math.sin(ang * 7 + 1.3) * 1.8 + Math.cos(ang * 11) * 1.1
+          ? Math.sin(ang * 7 + 1.3) * (radialSpan * 0.14) + Math.cos(ang * 11) * (radialSpan * 0.08)
           : r === 1
-            ? Math.sin(ang * 5 + 0.6) * 1.4
+            ? Math.sin(ang * 5 + 0.6) * (radialSpan * 0.1)
             : 0
-      const rad = THREE.MathUtils.lerp(opts.innerRadius, opts.outerRadius, rf) + radJitter
+      const rad = THREE.MathUtils.lerp(opts.innerRadius, opts.outerRadius, rf) + meander + radJitter
       const y = opts.baseY + peakH * hf
       const idx = r * stride + i
       positions[idx * 3] = Math.cos(ang) * rad
@@ -593,10 +599,11 @@ function buildPanoramicMountainRing(opts: {
 
   const mat = new THREE.MeshStandardMaterial({
     vertexColors: true,
-    roughness: 0.92,
+    roughness: 0.94,
     metalness: 0.02,
     flatShading: opts.flatShading ?? false,
     side: THREE.DoubleSide,
+    fog: true,
   })
   const mesh = new THREE.Mesh(geo, mat)
   mesh.castShadow = false
@@ -2499,19 +2506,25 @@ function buildJiuzhaigouScene(mats: AtollMaterialLibrary): WestSceneBuildResult 
   })
 
   // ------------------------------------------------------------------
-  // 8. 360° 川西青黛微染秋色远山天际线剪影（半径 38–54m）
+  // 8. 远景地平线川西青黛微染秋色连绵远山（半径 95–135m，含开阔山谷缺口与远雾融合）
   // ------------------------------------------------------------------
   const nearMountains = buildPanoramicMountainRing({
-    innerRadius: 38,
-    outerRadius: 48,
-    segments: 88,
-    baseY: -0.6,
-    peakFn: (a) =>
-      9.2 +
-      Math.sin(a * 4 + 0.6) * 3.6 +
-      Math.cos(a * 7 - 0.8) * 2.4 +
-      Math.sin(a * 11 + 1.9) * 1.3 +
-      (Math.sin(a) < 0 ? 3.4 : 0),
+    innerRadius: 95,
+    outerRadius: 118,
+    segments: 112,
+    baseY: -2.0,
+    peakFn: (a) => {
+      // 东南与西南留出宽阔幽谷缺口，避免拉远视角形成闭合圆墙
+      const valleyGapSE = 1 - 0.88 * Math.exp(-Math.pow(Math.atan2(Math.sin(a - 0.92), Math.cos(a - 0.92)) / 0.48, 2))
+      const valleyGapSW = 1 - 0.72 * Math.exp(-Math.pow(Math.atan2(Math.sin(a - 2.38), Math.cos(a - 2.38)) / 0.42, 2))
+      const raw =
+        14.5 +
+        Math.sin(a * 4 + 0.6) * 5.2 +
+        Math.cos(a * 7 - 0.8) * 3.4 +
+        Math.sin(a * 11 + 1.9) * 1.8 +
+        (Math.sin(a) < 0 ? 5.2 : -1.5)
+      return Math.max(0.4, raw * valleyGapSE * valleyGapSW)
+    },
     baseColorHex: '#9ac6c4',
     midColorHex: '#3f6e78',
     peakColorHex: '#254a62',
@@ -2522,15 +2535,20 @@ function buildJiuzhaigouScene(mats: AtollMaterialLibrary): WestSceneBuildResult 
   group.add(nearMountains)
 
   const farMountains = buildPanoramicMountainRing({
-    innerRadius: 46,
-    outerRadius: 56,
-    segments: 96,
-    baseY: -0.6,
-    peakFn: (a) =>
-      13.8 +
-      Math.cos(a * 3 + 1.1) * 4.5 +
-      Math.sin(a * 8 + 0.4) * 2.8 +
-      Math.cos(a * 13) * 1.4,
+    innerRadius: 113,
+    outerRadius: 135,
+    segments: 120,
+    baseY: -2.2,
+    peakFn: (a) => {
+      const valleyGap = 1 - 0.78 * Math.exp(-Math.pow(Math.atan2(Math.sin(a - 0.95), Math.cos(a - 0.95)) / 0.52, 2))
+      const raw =
+        21.0 +
+        Math.cos(a * 3 + 1.1) * 7.2 +
+        Math.sin(a * 8 + 0.4) * 4.2 +
+        Math.cos(a * 13) * 2.1 +
+        (Math.sin(a) < 0 ? 5.5 : -2.0)
+      return Math.max(0.6, raw * valleyGap)
+    },
     baseColorHex: '#b8dbd8',
     midColorHex: '#5c88a2',
     peakColorHex: '#3b6488',
@@ -3468,21 +3486,24 @@ function buildHuangheScene(mats: AtollMaterialLibrary): WestSceneBuildResult {
   })
 
   // ------------------------------------------------------------------
-  // 6. 360° 连绵雄浑黄土高原赤红沟壑远山山脊（半径 38–55m）
+  // 6. 远景地平线连绵雄浑黄土高原台塬远山（半径 95–135m，南北大河峡谷开阔缺口）
   // ------------------------------------------------------------------
   const loessNearRing = buildPanoramicMountainRing({
-    innerRadius: 38,
-    outerRadius: 48,
-    segments: 84,
-    baseY: -0.6,
+    innerRadius: 96,
+    outerRadius: 119,
+    segments: 108,
+    baseY: -2.0,
     peakFn: (a) => {
-      // 平顶台塬 + 陡峭沟壑轮廓
+      // 顺南北黄河奔流方向留出开阔河谷缺口（z 轴正负两侧自然敞开地平线）
+      const northRiverGap = 1 - 0.9 * Math.exp(-Math.pow(Math.atan2(Math.sin(a + Math.PI * 0.5), Math.cos(a + Math.PI * 0.5)) / 0.36, 2))
+      const southRiverGap = 1 - 0.92 * Math.exp(-Math.pow(Math.atan2(Math.sin(a - Math.PI * 0.5), Math.cos(a - Math.PI * 0.5)) / 0.44, 2))
+      // 平顶台塬 + 宽缓黄土梁峁轮廓
       const raw =
-        8.4 +
-        Math.sin(a * 5 + 0.5) * 3.1 +
-        Math.cos(a * 9 - 0.7) * 2.2 +
-        Math.sin(a * 14) * 0.9
-      return Math.min(12.2, raw)
+        13.2 +
+        Math.sin(a * 5 + 0.5) * 4.6 +
+        Math.cos(a * 9 - 0.7) * 3.1 +
+        Math.sin(a * 14) * 1.3
+      return Math.max(0.3, Math.min(18.5, raw) * northRiverGap * southRiverGap)
     },
     baseColorHex: '#d7a576',
     midColorHex: '#b25e32',
@@ -3492,14 +3513,19 @@ function buildHuangheScene(mats: AtollMaterialLibrary): WestSceneBuildResult {
   group.add(loessNearRing)
 
   const loessFarRing = buildPanoramicMountainRing({
-    innerRadius: 46,
-    outerRadius: 56,
-    segments: 92,
-    baseY: -0.6,
-    peakFn: (a) =>
-      12.4 +
-      Math.cos(a * 4 + 1.2) * 3.4 +
-      Math.sin(a * 7 - 0.3) * 2.5,
+    innerRadius: 113,
+    outerRadius: 135,
+    segments: 116,
+    baseY: -2.2,
+    peakFn: (a) => {
+      const southRiverGap = 1 - 0.84 * Math.exp(-Math.pow(Math.atan2(Math.sin(a - Math.PI * 0.5), Math.cos(a - Math.PI * 0.5)) / 0.48, 2))
+      const northRiverGap = 1 - 0.76 * Math.exp(-Math.pow(Math.atan2(Math.sin(a + Math.PI * 0.5), Math.cos(a + Math.PI * 0.5)) / 0.38, 2))
+      const raw =
+        18.6 +
+        Math.cos(a * 4 + 1.2) * 5.2 +
+        Math.sin(a * 7 - 0.3) * 3.8
+      return Math.max(0.5, raw * southRiverGap * northRiverGap)
+    },
     baseColorHex: '#e6c298',
     midColorHex: '#c67d4c',
     peakColorHex: '#9c522c',
@@ -3813,21 +3839,34 @@ function createSailimuLighthouse(
   return lh
 }
 
-/** 构造 360° 14 座雄伟天山雪峰群天际线（皑皑白雪向阳面 + 冰川蓝背光面 + 苍蓝山麓基座） */
+/** 构造辽阔地平线天山雪峰群天际线（半径 95–135m，宽缓绵延 + 南侧开阔湖谷缺口 + 底部自然融雾，彻底告别“火山口”环） */
 function createTianshanSnowPeaksRing(): THREE.Group {
   const range = new THREE.Group()
 
-  // 底层连绵雪山山麓环带，确保 360° 地平线毫无断裂缝隙
+  // 南/东南宽阔湖谷衰减因子：让赛里木湖开阔湖面向天际线敞开，北/西/东连绵天山雄伟起伏
+  const lakeHorizonEnvelope = (a: number): number => {
+    const southGap = Math.exp(-Math.pow(Math.atan2(Math.sin(a - 1.38), Math.cos(a - 1.38)) / 0.72, 2))
+    const eastGap = Math.exp(-Math.pow(Math.atan2(Math.sin(a - 0.18), Math.cos(a - 0.18)) / 0.42, 2))
+    return clamp(1 - southGap * 0.92 - eastGap * 0.55, 0.05, 1)
+  }
+
+  // 底层宽缓天山山麓带（半径 95–122m，自然沉入远雾地平线）
   const baseCollar = buildPanoramicMountainRing({
-    innerRadius: 38,
-    outerRadius: 56,
-    segments: 112,
-    baseY: -0.6,
-    peakFn: (a) =>
-      9.6 +
-      Math.sin(a * 7 + 0.4) * 3.4 +
-      Math.cos(a * 11 - 0.9) * 2.6 +
-      Math.sin(a * 5 + 2.1) * 2.2,
+    innerRadius: 95,
+    outerRadius: 122,
+    segments: 128,
+    baseY: -2.4,
+    peakFn: (a) => {
+      const env = lakeHorizonEnvelope(a)
+      const northBoost = Math.sin(a) < 0 ? 1.26 : 0.78
+      const raw =
+        (13.5 +
+          Math.sin(a * 6 + 0.4) * 4.8 +
+          Math.cos(a * 10 - 0.9) * 3.4 +
+          Math.sin(a * 4 + 2.1) * 3.2) *
+        northBoost
+      return Math.max(0.2, raw * env)
+    },
     baseColorHex: '#9ac4e2',
     midColorHex: '#5b88b8',
     peakColorHex: '#edf6ff',
@@ -3835,8 +3874,31 @@ function createTianshanSnowPeaksRing(): THREE.Group {
   })
   range.add(baseCollar)
 
-  // 14 座独立雕琢的雄伟棱脊天山主雪峰（半径 40–55m 环绕湖湾！）
-  const peakCount = 14
+  // 远层绵延冰川雪山背景带（半径 114–135m），增添纵深层叠感
+  const farSnowRidge = buildPanoramicMountainRing({
+    innerRadius: 114,
+    outerRadius: 135,
+    segments: 128,
+    baseY: -2.6,
+    peakFn: (a) => {
+      const env = lakeHorizonEnvelope(a)
+      const northBoost = Math.sin(a) < 0 ? 1.3 : 0.72
+      const raw =
+        (18.5 +
+          Math.cos(a * 5 + 1.1) * 6.2 +
+          Math.sin(a * 9 - 0.4) * 4.1 +
+          Math.cos(a * 13 + 0.8) * 2.0) *
+        northBoost
+      return Math.max(0.2, raw * env)
+    },
+    baseColorHex: '#b4d6ee',
+    midColorHex: '#7da8d4',
+    peakColorHex: '#f4faff',
+  })
+  range.add(farSnowRidge)
+
+  // 16 座宽肩远景天山主雪峰（半径 104–130m 沿北/西/东天际线连绵错落，敞开南侧广阔湖谷）
+  const peakCount = 16
   const cRock = new THREE.Color('#4b6b8c')
   const cGlacierBlue = new THREE.Color('#7fb5e2')
   const cSnowBright = new THREE.Color('#f8fcff')
@@ -3844,14 +3906,17 @@ function createTianshanSnowPeaksRing(): THREE.Group {
 
   for (let i = 0; i < peakCount; i += 1) {
     const baseAng = (i / peakCount) * TAU + (i % 2 === 0 ? 0.08 : -0.06)
-    // 让北/西北背景方位（z < 0, sin(a) < 0）的雪峰更加巍峨雄壮，正对镜头震撼入画！
-    const northBonus = Math.sin(baseAng) < 0 ? 1.24 : 0.88
-    const dist = 42.5 + ((i * 3.7) % 11.5)
-    const peakH = (14.5 + ((i * 5.3) % 8.5)) * northBonus
-    const peakR = 8.6 + ((i * 2.9) % 4.6)
+    const env = lakeHorizonEnvelope(baseAng)
+    // 开阔湖谷方位不立陡峰，保持水天一色的辽阔湖景
+    if (env < 0.28) continue
 
-    // 7 棱阿尔卑斯尖锐山脊锥体，叠加山脊棱线起伏与背光冰川蓝顶点色
-    const geo = new THREE.ConeGeometry(peakR, peakH, 7, 5)
+    const northBonus = Math.sin(baseAng) < 0 ? 1.24 : 0.86
+    const dist = 104 + ((i * 5.7) % 24)
+    const peakH = (20.5 + ((i * 6.1) % 11.5)) * northBonus * env
+    const peakR = 16.5 + ((i * 4.3) % 9.5)
+
+    // 8 棱宽广平缓山肩雪峰，消除细窄尖刺感，底缘深埋水雾之下
+    const geo = new THREE.ConeGeometry(peakR, peakH, 8, 5)
     const pos = geo.getAttribute('position') as THREE.BufferAttribute
     const colors = new Float32Array(pos.count * 3)
 
@@ -3861,10 +3926,12 @@ function createTianshanSnowPeaksRing(): THREE.Group {
       let z = pos.getZ(vi)
       const hNorm = clamp((y + peakH * 0.5) / peakH, 0, 1) // 0=base, 1=summit
       const ang = Math.atan2(z, x)
-      // 雕刻峻峭刀脊感与侧肩副峰
-      const ridge = 1 + Math.cos(ang * 3 + i * 1.7) * 0.24 * (1 - hNorm * 0.65)
-      x *= ridge
-      z *= ridge
+      // 宽广自然山脊与副肩轮廓
+      const ridge = 1 + Math.cos(ang * 3 + i * 1.7) * 0.28 * (1 - hNorm * 0.62)
+      // 底部微向外舒展呈宽缓山脚裙边
+      const skirt = 1 + Math.pow(1 - hNorm, 2.0) * 0.24
+      x *= ridge * skirt
+      z *= ridge * skirt
       pos.setXYZ(vi, x, y, z)
 
       // 朝向太阳（+X/+Z 方向）呈皑皑纯白积雪，背光面呈梦幻冰川蓝，山麓露苍蓝岩脊
@@ -3890,12 +3957,13 @@ function createTianshanSnowPeaksRing(): THREE.Group {
       geo,
       new THREE.MeshStandardMaterial({
         vertexColors: true,
-        roughness: 0.78,
-        metalness: 0.04,
+        roughness: 0.8,
+        metalness: 0.03,
         flatShading: true,
+        fog: true,
       }),
     )
-    peakMesh.position.set(Math.cos(baseAng) * dist, peakH * 0.5 - 0.85, Math.sin(baseAng) * dist)
+    peakMesh.position.set(Math.cos(baseAng) * dist, peakH * 0.5 - 2.6, Math.sin(baseAng) * dist)
     peakMesh.rotation.y = baseAng + i * 0.7
     peakMesh.castShadow = false
     peakMesh.receiveShadow = false

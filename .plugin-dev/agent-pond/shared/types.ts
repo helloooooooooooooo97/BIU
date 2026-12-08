@@ -9,6 +9,15 @@ export type TagFieldSpec = {
 }
 
 export type PondTemplateKey = 'requirement' | 'solution' | 'task' | 'custom'
+export type PondFisheryKey = 'xisha' | 'jiuzhaigou' | 'wuhan' | 'duanqiao' | 'huanghe' | 'sailimu'
+export const POND_FISHERY_KEYS: readonly PondFisheryKey[] = [
+  'xisha',
+  'jiuzhaigou',
+  'wuhan',
+  'duanqiao',
+  'huanghe',
+  'sailimu',
+] as const
 export type PondStatus = 'active' | 'paused' | 'depleted'
 export type SourceKind = 'web_search' | 'rss_feed' | 'github_repo' | 'doc_collection' | 'user_seed' | 'upstream_pond'
 export type BaitKind = 'instruction' | 'seed_idea' | 'fish_ref'
@@ -368,6 +377,8 @@ export type PondConfig = {
   pagePath?: string
   name: string
   templateKey: PondTemplateKey
+  /** 所属中国钓场站点（缺省表示 'xisha' 海南·西沙玻璃海，兼容历史数据与默认 3 池） */
+  fisheryKey?: PondFisheryKey
   description: string
   accentColor: string
   mapPos?: PondMapPos
@@ -388,6 +399,17 @@ export type PondConfig = {
   status: PondStatus
   noiseBlockedCount: number
   createdAt: number
+}
+
+export type UpsertPondPayload = Partial<PondConfig> & {
+  templateKey?: PondTemplateKey
+  fisheryKey?: PondFisheryKey
+}
+
+export type ClonePondPayload = {
+  name?: string
+  mapPos?: PondMapPos
+  fisheryKey?: PondFisheryKey
 }
 
 export function isPondSubjectConfigured(pond: PondConfig, activeBait?: BaitRecord | null): boolean {
@@ -662,6 +684,7 @@ export const ISLAND_TAG_TEMPLATE = {
     { key: '简介', type: 'string' },
     { key: '主色', type: 'string', example: '#38bdf8' },
     { key: '坐标', type: 'string', example: '-1,0' },
+    { key: '钓场', type: 'string', example: 'xisha' },
     { key: '目标项目', type: 'string' },
     { key: '项目目录', type: 'string' },
     { key: '聚焦主题', type: 'string' },

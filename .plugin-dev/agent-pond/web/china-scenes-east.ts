@@ -802,11 +802,13 @@ function getSharedEastCache(): SharedEastCache {
       color: '#5a7384',
       roughness: 0.96,
       metalness: 0.0,
+      fog: true,
     }),
     inkMountainFarMat: new THREE.MeshStandardMaterial({
       color: '#88a1b2',
       roughness: 0.98,
       metalness: 0.0,
+      fog: true,
     }),
     inkPineMat: new THREE.MeshStandardMaterial({
       color: '#2c484c',
@@ -904,9 +906,9 @@ function getSharedEastCache(): SharedEastCache {
       roughness: 0.28,
       metalness: 0.12,
     }),
-    neonCyanMat: new THREE.MeshBasicMaterial({ color: '#22d3ee' }),
-    neonCoralMat: new THREE.MeshBasicMaterial({ color: '#fb7185' }),
-    neonGoldMat: new THREE.MeshBasicMaterial({ color: '#fde047' }),
+    neonCyanMat: new THREE.MeshBasicMaterial({ color: '#22d3ee', fog: true }),
+    neonCoralMat: new THREE.MeshBasicMaterial({ color: '#fb7185', fog: true }),
+    neonGoldMat: new THREE.MeshBasicMaterial({ color: '#fde047', fog: true }),
     reganmianSignMat: new THREE.MeshStandardMaterial({
       color: '#ffffff',
       map: reganmianSignTex,
@@ -958,6 +960,7 @@ function getSharedEastCache(): SharedEastCache {
       emissiveIntensity: 0.42,
       roughness: 0.58,
       metalness: 0.22,
+      fog: true,
     }),
     skylineTowerWarmMat: new THREE.MeshStandardMaterial({
       color: '#94a3bd',
@@ -967,11 +970,13 @@ function getSharedEastCache(): SharedEastCache {
       emissiveIntensity: 0.46,
       roughness: 0.58,
       metalness: 0.2,
+      fog: true,
     }),
     skylineHillMat: new THREE.MeshStandardMaterial({
       color: '#465874',
       roughness: 0.95,
       metalness: 0.0,
+      fog: true,
     }),
     tvTowerShaftMat: new THREE.MeshStandardMaterial({
       color: '#b6c4d8',
@@ -979,6 +984,7 @@ function getSharedEastCache(): SharedEastCache {
       emissiveIntensity: 0.16,
       roughness: 0.46,
       metalness: 0.35,
+      fog: true,
     }),
   }
 
@@ -2189,49 +2195,55 @@ function buildDuanqiaoScenic(
   leifeng.add(lfSpire)
   enableShadows(leifengIsland, true, true)
 
-  // 360° 淡雅水墨黛青远山群（半径 38–55m，宝石山/北山连绵起伏）
+  // 远景地平线淡雅水墨黛青西湖远山群（半径 95–135m，宝石山/北山连绵起伏 + 东南开阔水天缺口，自然融雾）
   const mountainRing = new THREE.Group()
-  const peakCount = 24
+  const peakCount = 28
   for (let i = 0; i < peakCount; i += 1) {
     const a = (i / peakCount) * TAU + (seededUnit(i * 4.7) - 0.5) * 0.14
+    // 东南主湖面方向留出宽阔水天一色缺口，告别闭合圆环感
+    const seGap = Math.exp(-Math.pow(Math.atan2(Math.sin(a - 0.85), Math.cos(a - 0.85)) / 0.58, 2))
+    if (seGap > 0.62) continue
+
     const isFar = i % 2 === 1
     const dist = isFar
-      ? 47 + seededUnit(i * 9.3) * 8
-      : 38.5 + seededUnit(i * 6.1) * 7.5
-    // 北/西北主视背景山势稍显连绵起伏，南侧柔和开阔
-    const northBoost = Math.sin(a) < 0 ? 1.28 : 0.82
-    const h = (7.2 + seededUnit(i * 13.1) * 8.4) * northBoost
-    const rx = 10.5 + seededUnit(i * 5.3) * 8.5
-    const rz = 6.2 + seededUnit(i * 8.7) * 4.4
+      ? 114 + seededUnit(i * 9.3) * 20
+      : 96 + seededUnit(i * 6.1) * 18
+    // 北/西北主视背景山势连绵宽缓，南侧轻柔低伏
+    const northBoost = Math.sin(a) < 0 ? 1.24 : 0.72
+    const gapDamp = 1 - seGap * 0.75
+    const h = (11.5 + seededUnit(i * 13.1) * 12.0) * northBoost * gapDamp
+    const rx = 22.0 + seededUnit(i * 5.3) * 16.0
+    const rz = 13.5 + seededUnit(i * 8.7) * 9.5
 
     const peak = new THREE.Mesh(
-      createOrganicBlobGeometry(1.0, i * 2.9 + 4.1, 1.0, 0.24, 2),
+      createOrganicBlobGeometry(1.0, i * 2.9 + 4.1, 0.86, 0.22, 2),
       isFar ? cache.inkMountainFarMat : cache.inkMountainNearMat,
     )
     peak.scale.set(rx, h, rz)
-    peak.position.set(Math.cos(a) * dist, h * 0.18 - 1.2, Math.sin(a) * dist)
+    peak.position.set(Math.cos(a) * dist, h * 0.12 - 2.8, Math.sin(a) * dist)
     peak.rotation.y = -a + Math.PI * 0.5
     peak.castShadow = false
     peak.receiveShadow = false
     mountainRing.add(peak)
 
     // 山脊顶部淡雪雾冠
-    if (h > 10.5 && !isFar) {
+    if (h > 15.5 && !isFar) {
       const ridgeSnow = new THREE.Mesh(
-        createOrganicBlobGeometry(1.0, i * 3.7 + 1.2, 0.52, 0.18, 1),
+        createOrganicBlobGeometry(1.0, i * 3.7 + 1.2, 0.48, 0.18, 1),
         cache.snowShadeMat,
       )
-      ridgeSnow.scale.set(rx * 0.55, h * 0.26, rz * 0.45)
-      ridgeSnow.position.set(Math.cos(a) * dist, h * 0.84 - 1.2, Math.sin(a) * dist)
+      ridgeSnow.scale.set(rx * 0.55, h * 0.22, rz * 0.44)
+      ridgeSnow.position.set(Math.cos(a) * dist, h * 0.74 - 2.6, Math.sin(a) * dist)
       ridgeSnow.rotation.y = -a + Math.PI * 0.5
       ridgeSnow.castShadow = false
       mountainRing.add(ridgeSnow)
     }
   }
 
-  // 东北宝石山脊纤细保俶塔剪影（西湖画魂点睛！）
+  // 东北宝石山脊纤细保俶塔远景剪影（外扩至 r ≈ 103m，绝不遮挡周围池塘岛！）
   const baochu = new THREE.Group()
-  baochu.position.set(22.0, 7.6, -37.5)
+  baochu.position.set(54.0, 11.4, -88.0)
+  baochu.scale.setScalar(1.85)
   const bcShaft = new THREE.Mesh(
     new THREE.CylinderGeometry(0.18, 0.52, 5.2, 6),
     cache.inkMountainNearMat,
@@ -3331,18 +3343,19 @@ function buildWuhanScenic(
   }
 
   // --------------------------------------------------------------------------
-  // 7. 360° 江城霓虹天际线远景（半径 38–54m）：高耸发光龟山电视塔 + 错落摩天楼群
+  // 7. 远景地平线江城霓虹天际线（半径 95–135m）：高耸发光龟山电视塔 + 错落摩天楼群 + 东西开阔长江水道
   // --------------------------------------------------------------------------
   const skyline = new THREE.Group()
   group.add(skyline)
 
-  // 7a. 标志性高耸发光「龟山电视塔」剪影（置于西北远岸，与黄鹤楼遥相辉映）
+  // 7a. 标志性高耸发光「龟山电视塔」剪影（置于西北远岸 r ≈ 103m，与黄鹤楼遥相辉映且不遮挡周边池塘岛）
   const tvTower = new THREE.Group()
-  tvTower.position.set(-28.0, 0, -34.0)
+  tvTower.position.set(-62.0, -1.6, -82.0)
+  tvTower.scale.setScalar(1.85)
   skyline.add(tvTower)
 
   const tvHill = new THREE.Mesh(
-    createOrganicBlobGeometry(6.2, 4.4, 0.48, 0.22, 1),
+    createOrganicBlobGeometry(7.2, 4.4, 0.46, 0.22, 1),
     cache.skylineHillMat,
   )
   tvHill.position.y = 0.2
@@ -3399,68 +3412,68 @@ function buildWuhanScenic(
     phase: 0.3,
   })
 
-  // 7b. 28 座错落暖金 / 青紫江城摩天楼群灯光剪影（环绕南北远岸，留出东西江面开阔视野）
+  // 7b. 34 座错落暖金 / 青紫江城摩天楼群灯光剪影（半径 96–130m 环绕南北远岸，留出宽阔东西长江出海口）
   const neonStripMats = [cache.neonCyanMat, cache.neonGoldMat, cache.neonCoralMat]
-  const skyscraperCount = 28
+  const skyscraperCount = 34
   for (let i = 0; i < skyscraperCount; i += 1) {
-    const a = (i / skyscraperCount) * TAU + (seededUnit(i * 3.7) - 0.5) * 0.09
-    // 东西长江出海口方向（|sin(a)| < 0.22）保持江面通透开阔
-    if (Math.abs(Math.sin(a)) < 0.22) continue
-    // 避开龟山电视塔正前方重叠
-    const dist = 40.0 + seededUnit(i * 7.9) * 13.5
+    const a = (i / skyscraperCount) * TAU + (seededUnit(i * 3.7) - 0.5) * 0.08
+    // 东西长江主航道方向（|sin(a)| < 0.32）保持宽阔江面水天通透
+    if (Math.abs(Math.sin(a)) < 0.32) continue
+    const dist = 96.0 + seededUnit(i * 7.9) * 34.0
     const sx = Math.cos(a) * dist
     const sz = Math.sin(a) * dist
-    if (Math.hypot(sx + 28, sz + 34) < 7.0) continue
+    // 避开龟山电视塔正前方重叠
+    if (Math.hypot(sx + 62, sz + 82) < 16.0) continue
 
-    const bw = 2.4 + seededUnit(i * 5.3) * 2.8
-    const bd = 2.2 + seededUnit(i * 8.1) * 2.4
-    const bh = 8.5 + seededUnit(i * 11.7) * 14.5
+    const bw = 4.6 + seededUnit(i * 5.3) * 5.0
+    const bd = 4.2 + seededUnit(i * 8.1) * 4.4
+    const bh = 16.0 + seededUnit(i * 11.7) * 23.0
     const warm = i % 2 === 0
 
     const bldg = new THREE.Mesh(
       new THREE.BoxGeometry(bw, bh, bd),
       warm ? cache.skylineTowerWarmMat : cache.skylineTowerMat,
     )
-    bldg.position.set(sx, bh * 0.5 - 1.2, sz)
+    bldg.position.set(sx, bh * 0.5 - 2.4, sz)
     bldg.rotation.y = -a + Math.PI * 0.5
     bldg.castShadow = false
     bldg.receiveShadow = false
     skyline.add(bldg)
 
     // 高楼顶层赛博霓虹光冠条
-    if (bh > 13.5) {
+    if (bh > 24.0) {
       const crown = new THREE.Mesh(
-        new THREE.BoxGeometry(bw + 0.16, 0.24, bd + 0.16),
+        new THREE.BoxGeometry(bw + 0.32, 0.42, bd + 0.32),
         neonStripMats[i % neonStripMats.length],
       )
-      crown.position.set(sx, bh - 1.25, sz)
+      crown.position.set(sx, bh - 2.45, sz)
       crown.rotation.y = bldg.rotation.y
       skyline.add(crown)
 
       // 少量标志性地标摩天楼加修长塔尖
       if (i % 5 === 0) {
         const spire = new THREE.Mesh(
-          new THREE.ConeGeometry(bw * 0.36, 3.8, 4),
+          new THREE.ConeGeometry(bw * 0.34, 6.8, 4),
           cache.tvTowerShaftMat,
         )
-        spire.position.set(sx, bh + 0.7, sz)
+        spire.position.set(sx, bh + 0.9, sz)
         spire.rotation.y = bldg.rotation.y + Math.PI * 0.25
         skyline.add(spire)
       }
     }
   }
 
-  // 远岸低缓江城山影衬底
-  for (let i = 0; i < 12; i += 1) {
-    const a = (i / 12) * TAU + 0.24
-    if (Math.abs(Math.sin(a)) < 0.26) continue
-    const dist = 48 + (i % 3) * 3.5
+  // 远岸低缓连绵江城山影衬底（半径 108–135m，底部自然沉入江雾）
+  for (let i = 0; i < 16; i += 1) {
+    const a = (i / 16) * TAU + 0.24
+    if (Math.abs(Math.sin(a)) < 0.34) continue
+    const dist = 108 + (i % 4) * 8.5
     const hill = new THREE.Mesh(
-      createOrganicBlobGeometry(1.0, i * 4.3 + 1.5, 0.45, 0.22, 1),
+      createOrganicBlobGeometry(1.0, i * 4.3 + 1.5, 0.42, 0.22, 1),
       cache.skylineHillMat,
     )
-    hill.scale.set(14.5, 6.5 + (i % 3) * 2.2, 7.2)
-    hill.position.set(Math.cos(a) * dist, 0.4, Math.sin(a) * dist)
+    hill.scale.set(28.0 + (i % 3) * 6.0, 10.5 + (i % 3) * 3.8, 16.0)
+    hill.position.set(Math.cos(a) * dist, -1.6, Math.sin(a) * dist)
     hill.rotation.y = -a + Math.PI * 0.5
     skyline.add(hill)
   }

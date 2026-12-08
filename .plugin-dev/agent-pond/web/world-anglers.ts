@@ -17,6 +17,7 @@ import type {
 import {
   hashUnit,
   sampleTerrainHeight,
+  type FisheryKey,
   type IslandPlacement,
 } from './atoll-layout.ts'
 import { loadGrokGeoData } from './mascot-avatar.tsx'
@@ -27,6 +28,7 @@ import {
   populateBiuBlobHat,
   updateBiuBlobBillboard,
   updateBiuBlobBlink,
+  type BiuBlobHat,
   type BiuBlobRig,
 } from './world-biu-blob.ts'
 
@@ -76,7 +78,11 @@ export interface AnglerPickInfo {
 export interface IslandAnglerSystem {
   group: THREE.Group
   /** Syncs all 3D anglers across islands (reuses meshes cleanly; spawns pop-in spring animation on new anglers!) */
-  sync: (entries: readonly AnglerIslandAnchor[], islands: readonly IslandPlacement[]) => void
+  sync: (
+    entries: readonly AnglerIslandAnchor[],
+    islands: readonly IslandPlacement[],
+    fisheryKey?: FisheryKey,
+  ) => void
   /** Animates all 5 fishing stages at 60fps; calls onCastSplash when an angler throws their bobber! */
   update: (
     time: number,
@@ -128,6 +134,33 @@ function resolveOutfitHex(raw: string | undefined, seatIndex: number): string {
     return raw.trim()
   }
   return FALLBACK_OUTFITS[((seatIndex % FALLBACK_OUTFITS.length) + FALLBACK_OUTFITS.length) % FALLBACK_OUTFITS.length]
+}
+
+/** 按中国 6 大钓场地域特色自动切换驻岛 Agent 小 Biu 钓手的限定帽饰 */
+function resolveRegionalAnglerHat(
+  baseHat: AnglerHatStyle,
+  fisheryKey: FisheryKey,
+  seatIndex: number,
+  seed: number,
+): BiuBlobHat {
+  switch (fisheryKey) {
+    case 'sailimu':
+      return 'doppa'
+    case 'jiuzhaigou':
+      return 'tibetan'
+    case 'duanqiao':
+      return 'bamboo'
+    case 'huanghe':
+      return 'shaanbei'
+    case 'wuhan':
+      if (baseHat === 'bucket' || baseHat === 'goggles') return baseHat
+      return (Math.abs(Math.floor(seatIndex)) + (seed >= 0.5 ? 1 : 0)) % 2 === 0
+        ? 'bucket'
+        : 'goggles'
+    case 'xisha':
+    default:
+      return baseHat
+  }
 }
 
 function setShadowFlags(obj: THREE.Object3D, cast: boolean, receive: boolean): void {
@@ -527,7 +560,7 @@ function computeSeatPose(
 
 function buildAnglerCharacter(
   outfitHex: string,
-  hatStyle: AnglerHatStyle,
+  hatStyle: BiuBlobHat,
   atollMats: AtollMaterialLibrary,
   seed: number,
   mascot?: AgentMascot,
@@ -619,7 +652,7 @@ interface AnglerRig {
   anglerId: string
   agentId: string
   name: string
-  hatStyle: AnglerHatStyle
+  hatStyle: BiuBlobHat
   outfitColor: string
   mascot?: AgentMascot
   phase: AnglerLivePhase
@@ -689,6 +722,7 @@ function createAnglerRig(
   key: string,
   pondId: string,
   angler: AnglerRuntimeView,
+  hatStyle: BiuBlobHat,
   pose: SeatPose,
   shared: SharedAnglerAssets,
   atollMats: AtollMaterialLibrary,
@@ -712,8 +746,8 @@ function createAnglerRig(
   characterPivot.position.y = pose.seatHeightOffset
   root.add(characterPivot)
 
-  // 3D 真实 Agent 吉祥物钓手（与创建的 /agents 头像 1:1 一致：造型 / 渐变色 / 眼型）
-  const blobRig = buildAnglerCharacter(outfitHex, angler.hatStyle, atollMats, seed, angler.mascot)
+  // 3D 真实 Agent 吉祥物钓手（与创建的 /agents 头像 1:1 一致：造型 / 渐变色 / 眼型 + 当地限定帽饰）
+  const blobRig = buildAnglerCharacter(outfitHex, hatStyle, atollMats, seed, angler.mascot)
   characterPivot.add(blobRig.root)
 
   // 头顶标签世界坐标标记（略高于 2.5D 高清吉祥物头顶）
@@ -922,7 +956,7 @@ function createAnglerRig(
     anglerId: angler.id,
     agentId: angler.agentId,
     name: angler.name,
-    hatStyle: angler.hatStyle,
+    hatStyle,
     outfitColor: outfitHex,
     mascot: angler.mascot,
     phase: angler.phase,
@@ -1039,6 +1073,7 @@ export function createIslandAnglerSystem(mats: AtollMaterialLibrary): IslandAngl
   const sync = (
     entries: readonly AnglerIslandAnchor[],
     islands: readonly IslandPlacement[],
+    fisheryKey: FisheryKey = 'xisha',
   ): void => {
     scratchSeenKeys.clear()
     let rosterChanged = false
@@ -1052,11 +1087,17 @@ export function createIslandAnglerSystem(mats: AtollMaterialLibrary): IslandAngl
         scratchSeenKeys.add(key)
 
         const seatIndex = Number.isFinite(angler.seatIndex) ? angler.seatIndex : aIdx
+        const resolvedHat = resolveRegionalAnglerHat(
+          angler.hatStyle,
+          fisheryKey,
+          seatIndex,
+          hashUnit(key, 37),
+        )
         const pose = computeSeatPose(entry.placement, entry.dockTip, seatIndex, islands)
         const existing = rigs.get(key)
 
         if (!existing) {
-          const rig = createAnglerRig(key, entry.pondId, angler, pose, shared, mats)
+          const rig = createAnglerRig(key, entry.pondId, angler, resolvedHat, pose, shared, mats)
           group.add(rig.root)
           group.add(rig.waterGroup)
           rigs.set(key, rig)
@@ -1096,10 +1137,10 @@ export function createIslandAnglerSystem(mats: AtollMaterialLibrary): IslandAngl
             existing.bobberTopMat.emissive.copy(existing.bobberTopMat.color).multiplyScalar(0.32)
           }
 
-          // 同步切换 3D 钓帽（真 3D 吉祥物也能自然戴上草帽/渔夫帽/护目镜/船长帽）
-          if (existing.hatStyle !== angler.hatStyle) {
-            existing.hatStyle = angler.hatStyle
-            populateBiuBlobHat(existing.blobRig.hatMount, angler.hatStyle, mats)
+          // 同步切换 3D 钓帽（随钓场自动热更新当地限定帽饰：新疆花帽/藏帽/斗笠/白羊肚手巾/渔夫帽等）
+          if (existing.hatStyle !== resolvedHat) {
+            existing.hatStyle = resolvedHat
+            populateBiuBlobHat(existing.blobRig.hatMount, resolvedHat, mats)
           }
 
           // 若席位类型变化则替换坐具道具
