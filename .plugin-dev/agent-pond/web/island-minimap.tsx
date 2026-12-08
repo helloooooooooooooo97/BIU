@@ -11,6 +11,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import {
   BIU_TOWN_DISTRICTS,
   FISHING_COVE_MAP_META,
+  isFisheryUnlocked,
   OVERSEAS_FOG_FISHERIES,
   type FisheryKey,
   type FisheryLocalDecorSpec,
@@ -251,6 +252,7 @@ export function IslandWorldMapModal({
 }: IslandWorldMapModalProps) {
   const [mapZoom, setMapZoom] = useState<MapZoomLevel>('china')
   const [hovered, setHovered] = useState<HoveredTarget | null>(null)
+  const [pinnedDistrict, setPinnedDistrict] = useState<TownDistrictSpec | null>(null)
   const [pinnedFog, setPinnedFog] = useState<OverseasFogFisherySpec | null>(null)
   const dialogRef = useRef<HTMLDivElement | null>(null)
 
@@ -260,6 +262,7 @@ export function IslandWorldMapModal({
     if (!open) return
     setMapZoom('china')
     setHovered(null)
+    setPinnedDistrict(null)
     setPinnedFog(null)
   }, [open])
 
@@ -280,7 +283,9 @@ export function IslandWorldMapModal({
       ? hovered ?? (pinnedFog ? { kind: 'fog', fog: pinnedFog } : { kind: 'fishing' })
       : hovered && hovered.kind !== 'fog'
         ? hovered
-        : fallbackTarget
+        : pinnedDistrict
+          ? { kind: 'construction', district: pinnedDistrict }
+          : fallbackTarget
 
   const isPreviewHere =
     preview.kind === 'fishing'
@@ -328,8 +333,8 @@ export function IslandWorldMapModal({
             accentColor: preview.district.accentColor,
             localFish: preview.district.localFish,
             localDecor: preview.district.localDecor,
-            isOpen: true,
-            progress: 100,
+            isOpen: isFisheryUnlocked(preview.district.key),
+            progress: isFisheryUnlocked(preview.district.key) ? 100 : preview.district.progress,
             targetScene: { kind: 'construction', districtId: preview.district.id },
           }
 
@@ -347,6 +352,7 @@ export function IslandWorldMapModal({
   const switchZoom = (next: MapZoomLevel) => {
     setMapZoom(next)
     setHovered(null)
+    setPinnedDistrict(null)
     setPinnedFog(null)
   }
 
@@ -376,8 +382,8 @@ export function IslandWorldMapModal({
               </h3>
               <p>
                 {mapZoom === 'china'
-                  ? 'BIU WORLD FISHERY · 🇨🇳 中国 6 大绝美钓场全员正式开张营业 · 点击任意钓场即刻启航开竿'
-                  : 'BIU WORLD FISHERY · 🇨🇳 中国 6 站已全员开张 · 7 处海外远航钓场迷雾待揭 · 点击迷雾查看探索预告'}
+                  ? 'BIU WORLD FISHERY · 🇨🇳 海南·西沙玻璃海旗舰钓场已开业 · 其余 5 大中国钓场锁定筹备中'
+                  : 'BIU WORLD FISHERY · 🇨🇳 西沙玻璃海已开业 · 其余国内及海外远航钓场暂未解锁 · 点击查看预告'}
               </p>
             </div>
           </div>
@@ -402,14 +408,8 @@ export function IslandWorldMapModal({
           </div>
 
           <div className="ap3-wmap-legend">
-            {mapZoom === 'china' ? (
-              <span className="ap3-wmap-leg is-open">✨ 6 站全部已开业</span>
-            ) : (
-              <>
-                <span className="ap3-wmap-leg is-open">🇨🇳 中国6站已开张</span>
-                <span className="ap3-wmap-leg is-fog">🔒 远航迷雾</span>
-              </>
-            )}
+            <span className="ap3-wmap-leg is-open">✨ 西沙玻璃海已开业</span>
+            <span className="ap3-wmap-leg is-fog">🔒 未解锁</span>
             <button
               type="button"
               className="ap3-icon-btn"
@@ -476,10 +476,17 @@ export function IslandWorldMapModal({
                 </span>
               </button>
 
-              {/* 🇨🇳 其余 5 座中国绝美钓场（全部正式开张营业）：九寨沟 / 武汉长江 / 断桥残雪 / 黄河 / 赛里木湖 */}
+              {/* 🇨🇳 其余 5 座中国钓场（未解锁时显示锁定预览态，仅西沙玻璃海开放进入） */}
               {BIU_TOWN_DISTRICTS.map((dist) => {
+                const unlocked = isFisheryUnlocked(dist.key)
                 const isHere =
-                  activeScene.kind === 'construction' && activeScene.districtId === dist.id
+                  unlocked &&
+                  activeScene.kind === 'construction' &&
+                  activeScene.districtId === dist.id
+                const isSelectedLocked =
+                  !unlocked &&
+                  ((hovered?.kind === 'construction' && hovered.district.id === dist.id) ||
+                    pinnedDistrict?.id === dist.id)
                 const dock = DISTRICT_RIBBON_DOCK[dist.key] ?? 'bottom'
                 const herePosClass = dock === 'top-right' ? ' is-here-below' : ''
                 const distStats = getFisheryStats(stats, dist.key)
@@ -487,17 +494,24 @@ export function IslandWorldMapModal({
                   <button
                     key={dist.id}
                     type="button"
-                    className={`ap3-wmap-hotspot is-open is-dock-${dock}${isHere ? ' is-here' : ''}${herePosClass}`}
+                    className={`ap3-wmap-hotspot ${unlocked ? 'is-open' : 'is-fog'} is-dock-${dock}${isHere ? ' is-here' : ''}${isSelectedLocked ? ' is-selected-fog' : ''}${herePosClass}`}
                     style={{
                       left: `${dist.mapX}%`,
                       top: `${dist.mapY}%`,
                     }}
                     onMouseEnter={() => setHovered({ kind: 'construction', district: dist })}
                     onFocus={() => setHovered({ kind: 'construction', district: dist })}
-                    onClick={() => onTravel({ kind: 'construction', districtId: dist.id })}
+                    onClick={() => {
+                      if (unlocked) {
+                        onTravel({ kind: 'construction', districtId: dist.id })
+                      } else {
+                        setPinnedDistrict(dist)
+                        setHovered({ kind: 'construction', district: dist })
+                      }
+                    }}
                   >
                     <span
-                      className="ap3-wmap-halo"
+                      className={`ap3-wmap-halo${unlocked ? '' : ' is-fog'}`}
                       style={{ borderColor: isHere ? dist.accentColor : undefined }}
                       aria-hidden="true"
                     />
@@ -507,16 +521,22 @@ export function IslandWorldMapModal({
                         <em>我在这里</em>
                       </span>
                     )}
-                    <span className="ap3-wmap-ribbon is-open">
+                    <span className={`ap3-wmap-ribbon ${unlocked ? 'is-open' : 'is-fog'}`}>
                       <span className="ap3-wmap-r-flag">{dist.emoji}</span>
                       <strong>{dist.shortName}</strong>
-                      {distStats.pondCount > 0 ? (
-                        <span className="ap3-wmap-pond-chip">🏝️ {distStats.pondCount}池</span>
+                      {unlocked ? (
+                        <>
+                          {distStats.pondCount > 0 ? (
+                            <span className="ap3-wmap-pond-chip">🏝️ {distStats.pondCount}池</span>
+                          ) : (
+                            <span className="ap3-wmap-badge is-open">✨ 已开业</span>
+                          )}
+                          {distStats.hookedCount > 0 && (
+                            <span className="ap3-wmap-fish-chip">🐟 {distStats.hookedCount}</span>
+                          )}
+                        </>
                       ) : (
-                        <span className="ap3-wmap-badge is-open">✨ 已开业</span>
-                      )}
-                      {distStats.hookedCount > 0 && (
-                        <span className="ap3-wmap-fish-chip">🐟 {distStats.hookedCount}</span>
+                        <span className="ap3-wmap-badge is-fog">🔒 未解锁</span>
                       )}
                     </span>
                   </button>
@@ -640,16 +660,20 @@ export function IslandWorldMapModal({
                     <span className="ap3-wmap-preview-flag">{card.flag}</span>
                     <span>{card.emoji}</span>
                     <strong>{card.name}</strong>
-                    <span className="ap3-wmap-badge is-open">
+                    <span className={`ap3-wmap-badge ${card.isOpen ? 'is-open' : 'is-fog'}`}>
                       {card.targetScene.kind === 'fishing'
                         ? '✨ 已开业 · 南海玻璃海旗舰'
-                        : '✨ 已开业 · 正式开竿迎客'}
+                        : card.isOpen
+                          ? '✨ 已开业 · 正式开竿迎客'
+                          : '🔒 未解锁 · 筹备敬请期待'}
                     </span>
                     <span className="ap3-wmap-coord-pill">📍 {card.coordinates}</span>
-                    <span className="ap3-wmap-stat-inline">
-                      🏝️ {cardStats?.pondCount ?? 0} 池 · 🫧 {cardStats?.anglerCount ?? 0} 钓手 · 🐟{' '}
-                      {cardStats?.hookedCount ?? 0} 待提竿
-                    </span>
+                    {card.isOpen && (
+                      <span className="ap3-wmap-stat-inline">
+                        🏝️ {cardStats?.pondCount ?? 0} 池 · 🫧 {cardStats?.anglerCount ?? 0} 钓手 · 🐟{' '}
+                        {cardStats?.hookedCount ?? 0} 待提竿
+                      </span>
+                    )}
                   </div>
 
                   <div className="ap3-wmap-meta-pills">
@@ -700,13 +724,23 @@ export function IslandWorldMapModal({
                       🇨🇳 展开中国 6 站
                     </button>
                   )}
-                  <button
-                    type="button"
-                    className={`ap3-btn ap3-wmap-go${isPreviewHere ? ' is-here-btn' : mapZoom === 'world' ? '' : ' is-primary'}`}
-                    onClick={() => (isPreviewHere ? onClose() : onTravel(card.targetScene))}
-                  >
-                    {isPreviewHere ? '✓ 正在此钓场' : `⛵ 启航前往「${card.shortName}」`}
-                  </button>
+                  {card.isOpen ? (
+                    <button
+                      type="button"
+                      className={`ap3-btn ap3-wmap-go${isPreviewHere ? ' is-here-btn' : mapZoom === 'world' ? '' : ' is-primary'}`}
+                      onClick={() => (isPreviewHere ? onClose() : onTravel(card.targetScene))}
+                    >
+                      {isPreviewHere ? '✓ 正在此钓场' : `⛵ 启航前往「${card.shortName}」`}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="ap3-btn ap3-wmap-go"
+                      disabled
+                    >
+                      🔒 暂未解锁
+                    </button>
+                  )}
                 </div>
               </>
             )
