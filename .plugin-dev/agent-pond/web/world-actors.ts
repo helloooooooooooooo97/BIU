@@ -30,6 +30,8 @@ export interface BoatActor {
   readonly pitch: number
   /** 切换第一视角船舵模式（保持船首甲板、挡风玻璃、舵盘与船长小 Biu 优雅入镜且不遮挡镜头） */
   setFirstPersonMode: (enabled: boolean) => void
+  /** 按钓场切换船只涂装与上层建筑（如武汉专属双层白绿复古长江小轮渡） */
+  setStyle: (fisheryKey?: FisheryKey) => void
   update: (
     time: number,
     dt: number,
@@ -211,6 +213,7 @@ export function createBoatActor(
   mats: AtollMaterialLibrary,
   startX: number,
   startZ: number,
+  initialFisheryKey?: FisheryKey,
 ): BoatActor {
   const group = new THREE.Group()
   group.name = 'atoll-motorboat'
@@ -218,6 +221,13 @@ export function createBoatActor(
   // 倾斜与浮沉子节点，将位置/航向与横滚/纵倾解耦
   const body = new THREE.Group()
   group.add(body)
+
+  // 默认热带快艇外壳/部件组 vs 武汉专属双层复古长江小轮渡上层建筑组
+  const speedboatGroup = new THREE.Group()
+  body.add(speedboatGroup)
+  const wuhanFerryGroup = new THREE.Group()
+  wuhanFerryGroup.visible = false
+  body.add(wuhanFerryGroup)
 
   // 1. 光滑放样奶油白 V 型船体
   const hullGeo = createSculptedHullGeometry()
@@ -240,7 +250,7 @@ export function createBoatActor(
   const rimMesh = new THREE.Mesh(new THREE.TubeGeometry(rimCurve, 44, 0.042, 8, true), mats.boatTrim)
   rimMesh.castShadow = true
   rimMesh.receiveShadow = true
-  body.add(rimMesh)
+  speedboatGroup.add(rimMesh)
 
   // 3. 薄荷青前甲板盖 + 暖柚木驾驶舱地板与长椅
   const foredeckShape = createDeckShape(0.03, 0.44, 1.36)
@@ -257,7 +267,7 @@ export function createBoatActor(
   foredeck.rotation.x = -0.11
   foredeck.castShadow = true
   foredeck.receiveShadow = true
-  body.add(foredeck)
+  speedboatGroup.add(foredeck)
 
   const floorShape = createDeckShape(0.11, -1.14, 0.44)
   const floorGeo = new THREE.ExtrudeGeometry(floorShape, { depth: 0.035, bevelEnabled: false })
@@ -277,8 +287,86 @@ export function createBoatActor(
     bench.position.set(0, 0.19, zPos)
     bench.castShadow = true
     bench.receiveShadow = true
-    body.add(bench)
+    speedboatGroup.add(bench)
   }
+
+  // ⛴️ 武汉专属：经典双层白绿复古「长江小轮渡」上层建筑（奶白客舱 + 复古江绿舷带 + 红线吃水饰条 + 暖金客舱窗 + 顶层观景围栏 + 复古小烟囱）
+  const ferryGreenMat = new THREE.MeshStandardMaterial({
+    color: '#1b6d52',
+    roughness: 0.44,
+    metalness: 0.18,
+  })
+  const ferryCreamMat = new THREE.MeshStandardMaterial({
+    color: '#f8f5ec',
+    roughness: 0.48,
+    metalness: 0.06,
+  })
+  const ferryRedMat = new THREE.MeshStandardMaterial({
+    color: '#c9382e',
+    roughness: 0.48,
+    metalness: 0.12,
+  })
+  const ferryRim = new THREE.Mesh(new THREE.TubeGeometry(rimCurve, 44, 0.048, 8, true), ferryGreenMat)
+  ferryRim.castShadow = true
+  wuhanFerryGroup.add(ferryRim)
+
+  const ferryDeckMain = new THREE.Mesh(new THREE.BoxGeometry(1.14, 0.1, 2.25), ferryCreamMat)
+  ferryDeckMain.position.set(0, 0.26, -0.06)
+  ferryDeckMain.castShadow = true
+  wuhanFerryGroup.add(ferryDeckMain)
+  const ferryBand = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.08, 2.18), ferryRedMat)
+  ferryBand.position.set(0, 0.2, -0.06)
+  wuhanFerryGroup.add(ferryBand)
+
+  // 一层客舱与暖光全景长窗
+  const ferryLowerCabin = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.42, 1.56), ferryCreamMat)
+  ferryLowerCabin.position.set(0, 0.52, -0.22)
+  ferryLowerCabin.castShadow = true
+  wuhanFerryGroup.add(ferryLowerCabin)
+  const ferryLowerTrim = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.1, 1.58), ferryGreenMat)
+  ferryLowerTrim.position.set(0, 0.36, -0.22)
+  wuhanFerryGroup.add(ferryLowerTrim)
+  const ferryLowerWin = new THREE.Mesh(new THREE.BoxGeometry(1.01, 0.17, 1.32), mats.lanternGlow)
+  ferryLowerWin.position.set(0, 0.56, -0.22)
+  wuhanFerryGroup.add(ferryLowerWin)
+
+  // 二层观景甲板顶棚、复古白色护栏与小驾驶室（保留正前方通透，确保第一视角视野开阔！）
+  const ferryUpperDeck = new THREE.Mesh(new THREE.BoxGeometry(1.06, 0.07, 1.72), ferryCreamMat)
+  ferryUpperDeck.position.set(0, 0.75, -0.18)
+  ferryUpperDeck.castShadow = true
+  wuhanFerryGroup.add(ferryUpperDeck)
+  for (const side of [-1, 1]) {
+    const railTop = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.035, 1.66), ferryCreamMat)
+    railTop.position.set(side * 0.5, 0.94, -0.18)
+    wuhanFerryGroup.add(railTop)
+    for (let r = -0.82; r <= 0.55; r += 0.34) {
+      const stanchion = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.2, 5), ferryCreamMat)
+      stanchion.position.set(side * 0.5, 0.85, r)
+      wuhanFerryGroup.add(stanchion)
+    }
+  }
+  // 船尾复古轮渡小红绿烟囱 + 顶部观景遮阳棚
+  const ferryCanopy = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.06, 0.98), ferryGreenMat)
+  ferryCanopy.position.set(0, 1.18, -0.56)
+  ferryCanopy.castShadow = true
+  wuhanFerryGroup.add(ferryCanopy)
+  for (const [px, pz] of [
+    [-0.4, -0.96],
+    [0.4, -0.96],
+    [-0.4, -0.14],
+    [0.4, -0.14],
+  ]) {
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.42, 6), ferryCreamMat)
+    post.position.set(px, 0.96, pz)
+    wuhanFerryGroup.add(post)
+  }
+  const ferryFunnel = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 0.44, 10), ferryRedMat)
+  ferryFunnel.position.set(0, 1.38, -0.78)
+  ferryFunnel.castShadow = true
+  wuhanFerryGroup.add(ferryFunnel)
+  const ferryFunnelRing = new THREE.Mesh(new THREE.CylinderGeometry(0.084, 0.084, 0.1, 10), mats.darkWood)
+  ferryFunnelRing.position.set(0, 1.56, -0.78)
+  wuhanFerryGroup.add(ferryFunnelRing)
 
   const consoleBox = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.26, 0.24), mats.boatHull)
   consoleBox.position.set(0, 0.20, 0.24)
@@ -353,7 +441,7 @@ export function createBoatActor(
   )
   windshield.position.set(0, 0.38, 0.18)
   windshield.rotation.x = -0.22
-  body.add(windshield)
+  speedboatGroup.add(windshield)
 
   const shieldRim = new THREE.Mesh(
     new THREE.TorusGeometry(0.46, 0.016, 6, 20, Math.PI * 0.84),
@@ -362,12 +450,12 @@ export function createBoatActor(
   shieldRim.position.set(0, 0.49, 0.15)
   shieldRim.rotation.x = Math.PI / 2 - 0.22
   shieldRim.rotation.z = Math.PI * 0.08
-  body.add(shieldRim)
+  speedboatGroup.add(shieldRim)
 
   // 5. 船尾薄荷绿舷外挂机与高速旋转螺旋桨
   const outboardPivot = new THREE.Group()
   outboardPivot.position.set(0, 0.21, -1.17)
-  body.add(outboardPivot)
+  speedboatGroup.add(outboardPivot)
 
   const cowling = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.26, 0.30), mats.boatTrim)
   cowling.position.set(0, 0.15, -0.05)
@@ -434,12 +522,20 @@ export function createBoatActor(
   let speed = 0
   let isManual = false
   let firstPersonMode = false
+  let isWuhanFerry = initialFisheryKey === 'wuhan'
   let fpBlend = 0
   let idleTimer = 5.0
   let smoothTurn = 0
   let smoothPitch = 0
   let currentRoll = 0
   let currentPitch = 0
+
+  const applyBoatStyle = (fisheryKey?: FisheryKey) => {
+    isWuhanFerry = fisheryKey === 'wuhan'
+    speedboatGroup.visible = !isWuhanFerry
+    wuhanFerryGroup.visible = isWuhanFerry
+  }
+  applyBoatStyle(initialFisheryKey)
 
   group.position.set(x, 0, z)
   group.rotation.y = heading
@@ -490,6 +586,9 @@ export function createBoatActor(
         idleTimer = 0
         isManual = true
       }
+    },
+    setStyle(fisheryKey?: FisheryKey) {
+      applyBoatStyle(fisheryKey)
     },
     update(time, dt, input, islands) {
       const step = clamp(dt, 0.001, 0.05)
@@ -637,8 +736,17 @@ export function createBoatActor(
       // 船首甲板/护栏/舵盘与戴船长帽的小 Biu 优雅落于画面下方，绝不遮挡海面视野
       const fpTarget = firstPersonMode ? 1 : 0
       fpBlend += (fpTarget - fpBlend) * (1 - Math.exp(-9.0 * step))
-      captainBlob.root.position.set(0, 0.22 - fpBlend * 0.06, -0.19 + fpBlend * 0.12)
-      captainBlob.root.scale.setScalar(0.68 - fpBlend * 0.14)
+      if (isWuhanFerry) {
+        // 武汉双层复古轮渡：第三视角站上层观景前甲板领航，第一视角无缝下移避开镜头
+        const ferryCapY = 0.78 + (0.16 - 0.78) * fpBlend
+        const ferryCapZ = 0.34 + (-0.07 - 0.34) * fpBlend
+        captainBlob.root.position.set(0, ferryCapY, ferryCapZ)
+        captainBlob.root.scale.setScalar(0.64 - fpBlend * 0.14)
+        wuhanFerryGroup.visible = fpBlend < 0.72
+      } else {
+        captainBlob.root.position.set(0, 0.22 - fpBlend * 0.06, -0.19 + fpBlend * 0.12)
+        captainBlob.root.scale.setScalar(0.68 - fpBlend * 0.14)
+      }
       glassMat.opacity = 0.44 - fpBlend * 0.18
 
       // 船长小 Biu：周期性可爱眨眼 + 随航速律动的 Q 弹果冻微弹跳 + 转弯探身 + 欢快招手
@@ -2082,12 +2190,12 @@ export function createLagoonLifeSystem(
       flukePivot.add(new THREE.Mesh(porpoiseFlukesGeo, porpoiseRidgeMat))
       pPivot.add(flukePivot)
 
-      // 黄金前景江心航道 (x: -7..+7, z: -0.6..+3.4)，紧邻长江大桥与黄鹤楼正前方
-      const hx = 0
-      const hz = p === 0 ? 1.35 : 1.55
-      const rx = p === 0 ? 5.4 : 4.7
-      const rz = p === 0 ? 1.4 : 1.25
-      const startAng = p === 0 ? 1.25 : 4.35
+      // 黄金前景开阔江心湾 (x: -4.4..+3.8, z: +2.6..+6.2)，彻底脱离桥墩与两岸遮挡！
+      const hx = -0.3
+      const hz = p === 0 ? 4.35 : 4.65
+      const rx = p === 0 ? 4.0 : 3.45
+      const rz = p === 0 ? 1.25 : 1.05
+      const startAng = p === 0 ? 1.15 : 4.25
       const ix = hx + Math.cos(startAng) * rx
       const iz = hz + Math.sin(startAng) * rz
       pRoot.position.set(ix, -0.26, iz)
@@ -2102,21 +2210,21 @@ export function createLagoonLifeSystem(
         orbitRx: rx,
         orbitRz: rz,
         angle: startAng,
-        angularVel: (p === 0 ? 1 : -1) * 0.34,
+        angularVel: (p === 0 ? 1 : -1) * 0.36,
         baseDepth: -0.26,
         phase: p * 2.8,
         prevX: ix,
         prevZ: iz,
         tail: flukePivot,
-        breachCooldown: p === 0 ? 0.55 : 2.15,
+        breachCooldown: p === 0 ? 0.5 : 1.95,
         breachProgress: -1,
         breachStartX: ix,
         breachStartZ: iz,
         breachDirX: 1,
         breachDirZ: 0,
-        breachSpan: 3.2,
-        breachHeight: 1.18,
-        breachSpeed: 0.84,
+        breachSpan: 3.1,
+        breachHeight: 1.26,
+        breachSpeed: 0.86,
         breachGoldSplash: false,
       })
     }
@@ -3658,7 +3766,7 @@ export function createLagoonLifeSystem(
             const dx = endX - nx
             const dz = endZ - nz
             const span = Math.hypot(dx, dz)
-            if (span >= 1.9 && Math.abs(endX) <= 6.8 && endZ >= -0.6 && endZ <= 3.4) {
+            if (span >= 1.75 && endX >= -4.6 && endX <= 4.1 && endZ >= 2.5 && endZ <= 6.4) {
               h.breachProgress = 0
               h.breachStartX = nx
               h.breachStartZ = nz

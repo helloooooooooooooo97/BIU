@@ -1798,8 +1798,8 @@ function getRegionalCache(): RegionalSharedCache {
       roughness: 0.86,
       metalness: 0.02,
     }),
-    sycamoreGreenMat: new THREE.MeshStandardMaterial({ color: '#4d7c47', roughness: 0.78 }),
-    sycamoreAmberMat: new THREE.MeshStandardMaterial({ color: '#ca8a2e', roughness: 0.74 }),
+    sycamoreGreenMat: new THREE.MeshStandardMaterial({ color: '#527848', roughness: 0.8 }),
+    sycamoreAmberMat: new THREE.MeshStandardMaterial({ color: '#c9a056', roughness: 0.78 }),
     bluestoneMat: new THREE.MeshStandardMaterial({ color: '#6b7b8c', roughness: 0.78, metalness: 0.08 }),
     vermilionMat: new THREE.MeshStandardMaterial({ color: '#b82524', roughness: 0.46, metalness: 0.1 }),
     huangheGoldRoofMat: new THREE.MeshStandardMaterial({
