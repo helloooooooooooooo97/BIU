@@ -81,7 +81,8 @@ interface SharedBlobGeos {
   bucketCrown: THREE.CylinderGeometry
   goggleStrap: THREE.TorusGeometry
   goggleRim: THREE.TorusGeometry
-  goggleLens: THREE.CylinderGeometry
+  goggleLens: THREE.SphereGeometry
+  goggleBridge: THREE.CapsuleGeometry
   capCrown: THREE.CylinderGeometry
   capVisor: THREE.BoxGeometry
   capBadge: THREE.SphereGeometry
@@ -220,29 +221,33 @@ const FALLBACK_FACE_TUNE: Partial<
 function getSharedBlobGeos(): SharedBlobGeos {
   if (sharedBlobGeos) return sharedBlobGeos
 
-  // 软萌饱满略微上收的果冻团子轮廓（经典 NPC 使用）
-  const pts: THREE.Vector2[] = [
+  // 软萌饱满略微上收的丝滑高模果冻团子轮廓（经典 NPC 使用：Catmull-Rom 细密样条 + 40 径向分段）
+  const rawProfile = new THREE.SplineCurve([
     new THREE.Vector2(0.001, 0.0),
-    new THREE.Vector2(0.24, 0.01),
+    new THREE.Vector2(0.24, 0.012),
     new THREE.Vector2(0.37, 0.12),
-    new THREE.Vector2(0.41, 0.30),
-    new THREE.Vector2(0.39, 0.50),
-    new THREE.Vector2(0.32, 0.68),
-    new THREE.Vector2(0.20, 0.80),
-    new THREE.Vector2(0.08, 0.845),
-    new THREE.Vector2(0.001, 0.855),
-  ]
-  const body = new THREE.LatheGeometry(pts, 20)
+    new THREE.Vector2(0.415, 0.30),
+    new THREE.Vector2(0.395, 0.50),
+    new THREE.Vector2(0.325, 0.68),
+    new THREE.Vector2(0.205, 0.80),
+    new THREE.Vector2(0.082, 0.848),
+    new THREE.Vector2(0.001, 0.858),
+  ])
+  const pts = rawProfile.getPoints(28)
+  pts[0].set(0.001, 0.0)
+  pts[pts.length - 1].set(0.001, 0.858)
+  const body = new THREE.LatheGeometry(pts, 40)
   body.computeVertexNormals()
 
-  // 单位球体：通过 scale 精确拉伸为任意眼型比例的 3D 微凸光滑白眼
-  const eye = new THREE.SphereGeometry(0.068, 12, 10)
+  // 高细分丝滑微凸立体白眼（近景特写完全无折线）
+  const eye = new THREE.SphereGeometry(0.068, 24, 18)
   eye.scale(0.64, 1.42, 0.42)
 
-  const cheek = new THREE.SphereGeometry(0.044, 10, 8)
-  cheek.scale(1.25, 0.72, 0.45)
+  // 柔润椭球腮红（近景平滑圆润）
+  const cheek = new THREE.SphereGeometry(0.044, 20, 14)
+  cheek.scale(1.28, 0.72, 0.36)
 
-  const arm = new THREE.CapsuleGeometry(0.056, 0.13, 5, 8)
+  const arm = new THREE.CapsuleGeometry(0.056, 0.13, 10, 20)
 
   const creelPts = [
     new THREE.Vector2(0.001, 0),
@@ -251,7 +256,7 @@ function getSharedBlobGeos(): SharedBlobGeos {
     new THREE.Vector2(0.125, 0.27),
     new THREE.Vector2(0.095, 0.30),
   ]
-  const creel = new THREE.LatheGeometry(creelPts, 10)
+  const creel = new THREE.LatheGeometry(creelPts, 24)
 
   // 藏式红檐高翘毡帽帽檐旋转体（外展微卷高檐，质感饱满）
   const tibetanBrimPts = [
@@ -263,8 +268,12 @@ function getSharedBlobGeos(): SharedBlobGeos {
     new THREE.Vector2(0.295, 0.045),
     new THREE.Vector2(0.225, 0.025),
   ]
-  const tibetanBrim = new THREE.LatheGeometry(tibetanBrimPts, 20)
+  const tibetanBrim = new THREE.LatheGeometry(tibetanBrimPts, 32)
   tibetanBrim.computeVertexNormals()
+
+  // 微凸穹面护目镜镜片（近景光滑圆润带高光，彻底告别 10 边形多边形饼）
+  const goggleLens = new THREE.SphereGeometry(0.062, 24, 16)
+  goggleLens.scale(1.0, 1.0, 0.34)
 
   const doppaDiamond = new THREE.OctahedronGeometry(0.042, 0)
   doppaDiamond.scale(1.15, 0.92, 0.42)
@@ -278,58 +287,59 @@ function getSharedBlobGeos(): SharedBlobGeos {
     cheek,
     arm,
     creel,
-    strawBrim: new THREE.CylinderGeometry(0.42, 0.46, 0.038, 16),
-    strawCrown: new THREE.CylinderGeometry(0.18, 0.24, 0.18, 14),
-    strawBand: new THREE.TorusGeometry(0.225, 0.022, 6, 16),
-    bucketBrim: new THREE.CylinderGeometry(0.30, 0.36, 0.075, 14),
-    bucketCrown: new THREE.CylinderGeometry(0.195, 0.235, 0.175, 14),
-    goggleStrap: new THREE.TorusGeometry(0.25, 0.022, 6, 18),
-    goggleRim: new THREE.TorusGeometry(0.068, 0.017, 6, 12),
-    goggleLens: new THREE.CylinderGeometry(0.058, 0.058, 0.022, 10),
-    capCrown: new THREE.CylinderGeometry(0.23, 0.195, 0.14, 14),
+    strawBrim: new THREE.CylinderGeometry(0.42, 0.46, 0.038, 32),
+    strawCrown: new THREE.CylinderGeometry(0.18, 0.24, 0.18, 28),
+    strawBand: new THREE.TorusGeometry(0.225, 0.022, 12, 32),
+    bucketBrim: new THREE.CylinderGeometry(0.30, 0.36, 0.075, 32),
+    bucketCrown: new THREE.CylinderGeometry(0.195, 0.235, 0.175, 28),
+    goggleStrap: new THREE.TorusGeometry(0.255, 0.022, 14, 42),
+    goggleRim: new THREE.TorusGeometry(0.068, 0.017, 16, 36),
+    goggleLens,
+    goggleBridge: new THREE.CapsuleGeometry(0.014, 0.036, 6, 12),
+    capCrown: new THREE.CylinderGeometry(0.23, 0.195, 0.14, 28),
     capVisor: new THREE.BoxGeometry(0.30, 0.03, 0.20),
-    capBadge: new THREE.SphereGeometry(0.032, 8, 6),
-    hardhatDome: new THREE.SphereGeometry(0.28, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.56),
-    hardhatBrim: new THREE.CylinderGeometry(0.33, 0.35, 0.036, 14),
+    capBadge: new THREE.SphereGeometry(0.032, 16, 12),
+    hardhatDome: new THREE.SphereGeometry(0.28, 28, 18, 0, Math.PI * 2, 0, Math.PI * 0.56),
+    hardhatBrim: new THREE.CylinderGeometry(0.33, 0.35, 0.036, 28),
     hardhatRidge: new THREE.BoxGeometry(0.08, 0.07, 0.42),
-    bambooCone: new THREE.ConeGeometry(0.50, 0.25, 18),
-    bambooCap: new THREE.ConeGeometry(0.11, 0.075, 10),
-    bambooRim: new THREE.TorusGeometry(0.495, 0.019, 6, 20),
-    bambooTie: new THREE.SphereGeometry(0.038, 8, 6),
-    bambooCord: new THREE.CylinderGeometry(0.011, 0.011, 0.14, 5),
-    hachimakiBand: new THREE.TorusGeometry(0.275, 0.042, 8, 22),
-    hachimakiAccent: new THREE.TorusGeometry(0.284, 0.02, 6, 20),
-    hachimakiDisc: new THREE.CylinderGeometry(0.052, 0.052, 0.02, 12),
-    hachimakiKnot: new THREE.SphereGeometry(0.05, 8, 6),
+    bambooCone: new THREE.ConeGeometry(0.50, 0.25, 32),
+    bambooCap: new THREE.ConeGeometry(0.11, 0.075, 20),
+    bambooRim: new THREE.TorusGeometry(0.495, 0.019, 12, 36),
+    bambooTie: new THREE.SphereGeometry(0.038, 14, 10),
+    bambooCord: new THREE.CylinderGeometry(0.011, 0.011, 0.14, 10),
+    hachimakiBand: new THREE.TorusGeometry(0.275, 0.042, 14, 36),
+    hachimakiAccent: new THREE.TorusGeometry(0.284, 0.02, 12, 36),
+    hachimakiDisc: new THREE.CylinderGeometry(0.052, 0.052, 0.02, 24),
+    hachimakiKnot: new THREE.SphereGeometry(0.05, 16, 12),
     hachimakiTail: new THREE.BoxGeometry(0.064, 0.22, 0.018),
-    beanieDome: new THREE.SphereGeometry(0.285, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.62),
-    beanieCuff: new THREE.TorusGeometry(0.272, 0.056, 8, 20),
-    beanieStripe: new THREE.TorusGeometry(0.256, 0.018, 6, 18),
-    beaniePom: new THREE.SphereGeometry(0.092, 10, 8),
-    sailorCrown: new THREE.CylinderGeometry(0.30, 0.23, 0.13, 18),
-    sailorTopRim: new THREE.TorusGeometry(0.276, 0.036, 8, 20),
-    sailorBand: new THREE.TorusGeometry(0.232, 0.028, 6, 20),
+    beanieDome: new THREE.SphereGeometry(0.285, 28, 18, 0, Math.PI * 2, 0, Math.PI * 0.62),
+    beanieCuff: new THREE.TorusGeometry(0.272, 0.056, 14, 36),
+    beanieStripe: new THREE.TorusGeometry(0.256, 0.018, 12, 32),
+    beaniePom: new THREE.SphereGeometry(0.092, 18, 14),
+    sailorCrown: new THREE.CylinderGeometry(0.30, 0.23, 0.13, 32),
+    sailorTopRim: new THREE.TorusGeometry(0.276, 0.036, 14, 36),
+    sailorBand: new THREE.TorusGeometry(0.232, 0.028, 12, 32),
     sailorTail: new THREE.BoxGeometry(0.042, 0.15, 0.014),
-    tibetanCrown: new THREE.CylinderGeometry(0.185, 0.232, 0.22, 18),
+    tibetanCrown: new THREE.CylinderGeometry(0.185, 0.232, 0.22, 32),
     tibetanBrim,
-    tibetanGoldRim: new THREE.TorusGeometry(0.382, 0.02, 8, 22),
-    tibetanGoldBand: new THREE.TorusGeometry(0.232, 0.022, 6, 20),
-    tibetanTurquoise: new THREE.SphereGeometry(0.046, 10, 8),
-    tibetanSideBead: new THREE.SphereGeometry(0.026, 8, 6),
-    tibetanTopKnot: new THREE.SphereGeometry(0.044, 8, 6),
-    shaanbeiWrap: new THREE.TorusGeometry(0.275, 0.052, 9, 22),
-    shaanbeiUpperFold: new THREE.TorusGeometry(0.245, 0.044, 8, 20),
-    shaanbeiEdge: new THREE.TorusGeometry(0.285, 0.016, 6, 22),
-    shaanbeiKnot: new THREE.SphereGeometry(0.056, 10, 8),
-    shaanbeiEar: new THREE.CapsuleGeometry(0.036, 0.12, 5, 8),
+    tibetanGoldRim: new THREE.TorusGeometry(0.382, 0.02, 14, 36),
+    tibetanGoldBand: new THREE.TorusGeometry(0.232, 0.022, 12, 32),
+    tibetanTurquoise: new THREE.SphereGeometry(0.046, 16, 12),
+    tibetanSideBead: new THREE.SphereGeometry(0.026, 12, 10),
+    tibetanTopKnot: new THREE.SphereGeometry(0.044, 14, 10),
+    shaanbeiWrap: new THREE.TorusGeometry(0.275, 0.052, 14, 36),
+    shaanbeiUpperFold: new THREE.TorusGeometry(0.245, 0.044, 14, 32),
+    shaanbeiEdge: new THREE.TorusGeometry(0.285, 0.016, 12, 36),
+    shaanbeiKnot: new THREE.SphereGeometry(0.056, 16, 12),
+    shaanbeiEar: new THREE.CapsuleGeometry(0.036, 0.12, 8, 16),
     doppaBody: new THREE.CylinderGeometry(0.278, 0.242, 0.165, 4),
     doppaCrownPeak: new THREE.ConeGeometry(0.278, 0.095, 4),
     doppaCornerTip: new THREE.ConeGeometry(0.052, 0.092, 4),
     doppaTrimBand: new THREE.CylinderGeometry(0.256, 0.248, 0.036, 4),
     doppaDiamond,
     doppaTopStar,
-    hammerHandle: new THREE.CylinderGeometry(0.024, 0.028, 0.42, 6),
-    hammerHead: new THREE.CylinderGeometry(0.065, 0.065, 0.22, 8),
+    hammerHandle: new THREE.CylinderGeometry(0.024, 0.028, 0.42, 12),
+    hammerHead: new THREE.CylinderGeometry(0.065, 0.065, 0.22, 16),
   }
   return sharedBlobGeos
 }
@@ -455,16 +465,15 @@ function getMascot3DGeometry(shapeName: AgentMascotShape): Mascot3DShapeEntry {
   const sCx = (sMinX + sMaxX) * 0.5
   const sCy = (sMinY + sMaxY) * 0.5 // 注意：此为翻转后的 -svgY
 
-  // 规整目标主体高度 ~0.68m，再加大圆角 bevel 后总高约 ~0.88m，与经典 3D 果冻小 Biu 高度完全协调
-  const targetSpan = 0.66
+  // 规整目标总跨度 ~0.86m，与经典 3D 果冻小 Biu 高度完全协调
+  const targetSpan = 0.85
   const svgScale = targetSpan / Math.max(sW, sH)
 
-  // 将轮廓重采样为归一化后的平滑 THREE.Shape，并做 2 轮轻量拉普拉斯圆角柔化，杜绝尖顶（如 teardrop/gem/leaf）大 bevel 折痕
+  // 将 2D 轮廓重采样为 72 点平滑闭环，做轻量拉普拉斯柔化并保证严格逆时针（CCW）绕序
   const normPts: Array<{ x: number; y: number }> = rawShape.getSpacedPoints(72).map((p) => ({
     x: (p.x - sCx) * svgScale,
     y: (p.y - sCy) * svgScale,
   }))
-  // 去掉末尾重复闭合点再做闭环柔化
   if (
     normPts.length > 4 &&
     Math.hypot(
@@ -486,68 +495,112 @@ function getMascot3DGeometry(shapeName: AgentMascotShape): Mascot3DShapeEntry {
       normPts[i].y = a.y * 0.22 + b.y * 0.56 + c.y * 0.22
     }
   }
-  const normShape = new THREE.Shape()
+  // 确保 2D 轮廓严格逆时针（有向面积 > 0），保证 3D 索引网格所有法线严格朝外
+  let signedArea2 = 0
   for (let i = 0; i < normPts.length; i += 1) {
-    if (i === 0) normShape.moveTo(normPts[i].x, normPts[i].y)
-    else normShape.lineTo(normPts[i].x, normPts[i].y)
+    const p0 = normPts[i]
+    const p1 = normPts[(i + 1) % normPts.length]
+    signedArea2 += p0.x * p1.y - p1.x * p0.y
   }
-  normShape.closePath()
-
-  // 饱满充气软糖大圆角挤出
-  const depth = 0.14
-  const bevelThickness = 0.21
-  const bevelSize = 0.095
-  const geo = new THREE.ExtrudeGeometry(normShape, {
-    depth,
-    bevelEnabled: true,
-    bevelThickness,
-    bevelSize,
-    bevelSegments: 7,
-    curveSegments: 16,
-  })
-
-  // 居中 Z 到 [-halfZ, +halfZ]，并让前后中心自然微鼓（盲盒枕面立体感），同时把底面严丝合缝贴到 y = 0
-  geo.computeBoundingBox()
-  const bb0 = geo.boundingBox!
-  const midX0 = (bb0.min.x + bb0.max.x) * 0.5
-  const midY0 = (bb0.min.y + bb0.max.y) * 0.5
-  const midZ0 = (bb0.min.z + bb0.max.z) * 0.5
-  const halfW0 = Math.max(0.05, (bb0.max.x - bb0.min.x) * 0.5)
-  const halfH0 = Math.max(0.05, (bb0.max.y - bb0.min.y) * 0.5)
-
-  const pos = geo.getAttribute('position') as THREE.BufferAttribute
-  for (let i = 0; i < pos.count; i += 1) {
-    const vx = pos.getX(i) - midX0
-    const vy = pos.getY(i) - midY0
-    let vz = pos.getZ(i) - midZ0
-    const rx = vx / halfW0
-    const ry = vy / halfH0
-    const r2 = rx * rx + ry * ry
-    const dome = Math.max(0, 1 - r2 * 0.78)
-    // 前后微鼓 0.075m，告别平板挤出感，呈现圆润软萌的 3D 潮玩弧面
-    if (vz > 0.005) vz += dome * 0.078
-    else if (vz < -0.005) vz -= dome * 0.072
-    pos.setXYZ(i, vx, vy, vz)
+  if (signedArea2 < 0) {
+    normPts.reverse()
   }
-  pos.needsUpdate = true
-  geo.computeBoundingBox()
-  const bb1 = geo.boundingBox!
-  const liftY = -bb1.min.y
-  geo.translate(0, liftY, 0)
+
+  // 真·丝滑超椭球充气枕面网格（全共享索引顶点 + 24 道纬环 × 72 周向分段）：
+  // 彻底取代 ExtrudeGeometry 的非索引硬棱斜切与平顶长三角折痕，近景 500% 放大仍如泡泡玛特珠光搪胶手办般丝滑！
+  const segCount = normPts.length
+  const rings = 24
+  const halfThick = 0.275
+  const superExp = 2.35
+
+  const positions: number[] = []
+  const uvs: number[] = []
+  const indices: number[] = []
+
+  // 计算归一化轮廓包围盒，用于干净连续的极光 UV 映射
+  let pMinX = Infinity
+  let pMaxX = -Infinity
+  let pMinY = Infinity
+  let pMaxY = -Infinity
+  for (let i = 0; i < segCount; i += 1) {
+    const pt = normPts[i]
+    if (pt.x < pMinX) pMinX = pt.x
+    if (pt.x > pMaxX) pMaxX = pt.x
+    if (pt.y < pMinY) pMinY = pt.y
+    if (pt.y > pMaxY) pMaxY = pt.y
+  }
+  const pSpanX = Math.max(0.01, pMaxX - pMinX)
+  const pSpanY = Math.max(0.01, pMaxY - pMinY)
+  const liftY = -pMinY
+
+  const pushVert = (vx: number, vy: number, vz: number) => {
+    const wy = vy + liftY
+    positions.push(vx, wy, vz)
+    uvs.push(
+      THREE.MathUtils.clamp((vx - pMinX) / pSpanX, 0, 1),
+      THREE.MathUtils.clamp((vy - pMinY) / pSpanY, 0, 1),
+    )
+  }
+
+  // 0 号顶点：正面极点 (0, 0, +halfThick)
+  pushVert(0, 0, halfThick)
+
+  // 中间 (rings - 1) 道光滑超椭球纬环（从正面 phi -> 0 平滑绕过饱满赤道轮廓到背面 phi -> PI）
+  for (let r = 1; r < rings; r += 1) {
+    const phi = (r / rings) * Math.PI
+    const s = Math.sin(phi)
+    const c = Math.cos(phi)
+    const denom = Math.pow(
+      Math.pow(Math.abs(s), superExp) + Math.pow(Math.abs(c), superExp),
+      1 / superExp,
+    )
+    const radial = s / denom
+    const zNorm = c / denom
+    const vz = zNorm * halfThick
+    for (let i = 0; i < segCount; i += 1) {
+      const pt = normPts[i]
+      pushVert(pt.x * radial, pt.y * radial, vz)
+    }
+  }
+
+  // 末尾顶点：背面极点 (0, 0, -halfThick)
+  const backPoleIdx = 1 + (rings - 1) * segCount
+  pushVert(0, 0, -halfThick)
+
+  // 正面极点扇形三角
+  for (let i = 0; i < segCount; i += 1) {
+    const iNext = (i + 1) % segCount
+    indices.push(0, 1 + i, 1 + iNext)
+  }
+
+  // 中间环形连续平滑面片
+  for (let r = 0; r < rings - 2; r += 1) {
+    const rowA = 1 + r * segCount
+    const rowB = rowA + segCount
+    for (let i = 0; i < segCount; i += 1) {
+      const iNext = (i + 1) % segCount
+      const a0 = rowA + i
+      const a1 = rowA + iNext
+      const b0 = rowB + i
+      const b1 = rowB + iNext
+      indices.push(a0, b0, b1, a0, b1, a1)
+    }
+  }
+
+  // 背面极点扇形三角
+  const lastRow = 1 + (rings - 2) * segCount
+  for (let i = 0; i < segCount; i += 1) {
+    const iNext = (i + 1) % segCount
+    indices.push(lastRow + i, backPoleIdx, lastRow + iNext)
+  }
+
+  const geo = new THREE.BufferGeometry()
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2))
+  geo.setIndex(indices)
+  geo.computeVertexNormals()
   geo.computeBoundingBox()
   const bb = geo.boundingBox!
-
-  // 重算干净的平面极光 UV（正面/侧面/背面连续平滑映射 BIU 4 光团弥散渐变）
-  const spanX = Math.max(0.01, bb.max.x - bb.min.x)
-  const spanY = Math.max(0.01, bb.max.y - bb.min.y)
-  const uv = geo.getAttribute('uv') as THREE.BufferAttribute
-  for (let i = 0; i < pos.count; i += 1) {
-    const u = THREE.MathUtils.clamp((pos.getX(i) - bb.min.x) / spanX, 0, 1)
-    const v = THREE.MathUtils.clamp((pos.getY(i) - bb.min.y) / spanY, 0, 1)
-    uv.setXY(i, u, v)
-  }
-  uv.needsUpdate = true
-  geo.computeVertexNormals()
 
   const entry: Mascot3DShapeEntry = {
     geometry: geo,
@@ -721,12 +774,13 @@ function layoutMascotFaceAndAnchors(
   const faceCenterX = (face.x ?? 0) * shapeEntry.svgScale
   const faceCenterY = shapeEntry.worldCenterY - (face.y ?? 0) * shapeEntry.svgScale + totalH * 0.03
 
-  // 估算曲面在 (ex, ey) 处的真实前凸 Z，使 3D 立体眼和腮红严丝合缝贴在果冻表面
+  // 精确计算超椭球曲面在 (wx, wy) 处的真实前凸 Z，使 3D 立体眼和腮红严丝合缝贴合果冻曲面
   const surfaceZAt = (wx: number, wy: number) => {
     const rx = wx / Math.max(0.08, halfW)
     const ry = (wy - shapeEntry.worldCenterY) / Math.max(0.08, totalH * 0.5)
-    const r2 = Math.min(0.95, rx * rx + ry * ry)
-    return shapeEntry.frontZ * (0.97 - r2 * 0.19)
+    const r = Math.min(0.95, Math.hypot(rx, ry))
+    const p = 2.35
+    return shapeEntry.frontZ * Math.pow(Math.max(0.02, 1 - Math.pow(r, p)), 1 / p)
   }
 
   const eyeNodes = [rig.leftEye, rig.rightEye]
@@ -841,26 +895,38 @@ export function populateBiuBlobHat(
   }
 
   if (hat === 'goggles') {
-    const strapMat = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.6 })
-    const rimMat = new THREE.MeshStandardMaterial({ color: '#f59e0b', roughness: 0.35, metalness: 0.25 })
-    const lensMat = new THREE.MeshStandardMaterial({
+    const strapMat = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.48, metalness: 0.12 })
+    const rimMat = new THREE.MeshPhysicalMaterial({
+      color: '#f5b025',
+      roughness: 0.24,
+      metalness: 0.52,
+      clearcoat: 0.6,
+      clearcoatRoughness: 0.2,
+    })
+    const lensMat = new THREE.MeshPhysicalMaterial({
       color: '#38bdf8',
-      emissive: '#0ea5e9',
-      emissiveIntensity: 0.35,
-      roughness: 0.15,
-      metalness: 0.2,
+      emissive: '#0284c7',
+      emissiveIntensity: 0.28,
+      roughness: 0.06,
+      metalness: 0.14,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.05,
     })
     const strap = new THREE.Mesh(g.goggleStrap, strapMat)
     strap.rotation.x = Math.PI * 0.5
-    strap.position.y = 0.02
+    strap.scale.set(1.04, 0.92, 1.0)
+    strap.position.y = -0.015
     mount.add(strap)
+    const bridge = new THREE.Mesh(g.goggleBridge, strapMat)
+    bridge.rotation.z = Math.PI * 0.5
+    bridge.position.set(0, 0.018, 0.238)
+    mount.add(bridge)
     for (const dir of [-1, 1]) {
       const rim = new THREE.Mesh(g.goggleRim, rimMat)
-      rim.position.set(dir * 0.092, 0.04, 0.245)
+      rim.position.set(dir * 0.09, 0.018, 0.236)
       mount.add(rim)
       const lens = new THREE.Mesh(g.goggleLens, lensMat)
-      lens.rotation.x = Math.PI * 0.5
-      lens.position.set(dir * 0.092, 0.04, 0.25)
+      lens.position.set(dir * 0.09, 0.018, 0.242)
       mount.add(lens)
     }
     return
@@ -1311,33 +1377,41 @@ export function createBiuBlobCharacter(opts: {
   const resolvedHex = mascot ? AGENT_MASCOT_SWATCH[mascot.color] ?? opts.color : opts.color || '#26d09c'
   const baseColor = new THREE.Color(resolvedHex)
 
-  const bodyMat = new THREE.MeshStandardMaterial({
+  const bodyMat = new THREE.MeshPhysicalMaterial({
     color: baseColor,
-    emissive: baseColor.clone().multiplyScalar(0.22),
-    emissiveIntensity: 0.62,
-    roughness: 0.24,
-    metalness: 0.06,
-  })
-
-  const armMat = new THREE.MeshStandardMaterial({
-    color: baseColor.clone(),
-    emissive: baseColor.clone().multiplyScalar(0.22),
+    emissive: baseColor.clone().multiplyScalar(0.2),
     emissiveIntensity: 0.52,
-    roughness: 0.26,
-    metalness: 0.06,
+    roughness: 0.22,
+    metalness: 0.04,
+    clearcoat: 0.88,
+    clearcoatRoughness: 0.14,
+    sheen: 0.32,
+    sheenRoughness: 0.55,
   })
 
-  // 真 3D 躯干网格（传入 mascot 时使用对应 shape 的充气 3D 手办体，否则使用经典圆润果冻团子）
+  const armMat = new THREE.MeshPhysicalMaterial({
+    color: baseColor.clone(),
+    emissive: baseColor.clone().multiplyScalar(0.2),
+    emissiveIntensity: 0.48,
+    roughness: 0.24,
+    metalness: 0.04,
+    clearcoat: 0.82,
+    clearcoatRoughness: 0.16,
+  })
+
+  // 真 3D 躯干网格（传入 mascot 时使用丝滑超椭球充气 3D 手办体，否则使用经典圆润果冻团子）
   const bodyMesh = new THREE.Mesh(g.body, bodyMat)
   bodyMesh.castShadow = true
   bodyMesh.receiveShadow = true
   squashGroup.add(bodyMesh)
 
-  const eyeMat = new THREE.MeshStandardMaterial({
+  const eyeMat = new THREE.MeshPhysicalMaterial({
     color: '#ffffff',
     emissive: '#ffffff',
-    emissiveIntensity: 0.38,
-    roughness: 0.12,
+    emissiveIntensity: 0.34,
+    roughness: 0.08,
+    clearcoat: 0.9,
+    clearcoatRoughness: 0.08,
   })
   const leftEye = new THREE.Mesh(g.eye, eyeMat)
   leftEye.position.set(-0.115, 0.44, 0.365)
@@ -1354,8 +1428,10 @@ export function createBiuBlobCharacter(opts: {
   const cheekMat = new THREE.MeshStandardMaterial({
     color: '#fda4af',
     emissive: '#fb7185',
-    emissiveIntensity: 0.18,
-    roughness: 0.45,
+    emissiveIntensity: 0.16,
+    roughness: 0.52,
+    transparent: true,
+    opacity: 0.72,
   })
   const leftCheek = new THREE.Mesh(g.cheek, cheekMat)
   leftCheek.position.set(-0.2, 0.34, 0.34)

@@ -512,7 +512,7 @@ function buildCoastalPier(
       const topY = i === pilingStops - 1 ? deckY + 0.42 : deckY + 0.14
       const bottomY = Math.min(groundY - 0.45, deckY - 0.8)
       const h = topY - bottomY
-      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.105, h, 8), mats.darkWood)
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.105, h, 16), mats.darkWood)
       post.position.set(lx, bottomY + h * 0.5, lz)
       post.castShadow = true
       post.receiveShadow = true
@@ -524,23 +524,24 @@ function buildCoastalPier(
   const lanternLights: THREE.PointLight[] = []
   const lampSide = pierW * 0.44
   const lampLoc = toLocal(endDist - 0.24, lampSide)
-  const lampPost = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.07, 1.55, 7), mats.darkWood)
+  const lampPost = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.07, 1.55, 14), mats.darkWood)
   lampPost.position.set(lampLoc.lx, deckY + 0.78, lampLoc.lz)
   lampPost.castShadow = true
   group.add(lampPost)
 
   const armLoc = toLocal(endDist - 0.24, lampSide - 0.22)
-  const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.038, 0.48, 6), mats.darkWood)
+  const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.038, 0.48, 12), mats.darkWood)
   arm.rotation.z = Math.PI * 0.5
   arm.rotation.y = facingAngle
   arm.position.set(armLoc.lx, deckY + 1.48, armLoc.lz)
   group.add(arm)
 
   const globeLoc = toLocal(endDist - 0.24, lampSide - 0.38)
-  const lanternCap = new THREE.Mesh(new THREE.ConeGeometry(0.17, 0.14, 6), mats.darkWood)
+  const lanternCap = new THREE.Mesh(new THREE.ConeGeometry(0.17, 0.14, 18), mats.darkWood)
   lanternCap.position.set(globeLoc.lx, deckY + 1.37, globeLoc.lz)
   group.add(lanternCap)
-  const lanternBulb = new THREE.Mesh(new THREE.OctahedronGeometry(0.115, 1), lanternMat)
+  const lanternBulb = new THREE.Mesh(new THREE.SphereGeometry(0.112, 18, 14), lanternMat)
+  lanternBulb.scale.set(1, 1.08, 1)
   lanternBulb.position.set(globeLoc.lx, deckY + 1.24, globeLoc.lz)
   group.add(lanternBulb)
 
