@@ -70,8 +70,11 @@ export interface FisheryBiomeOverride {
   foamRingStrength?: number
   waveScale?: number
   flowSpeed?: [number, number]
-  /** 电影级风景低仰角构图机位预设（targetX 右偏避让右侧明信片） */
+  /** 电影级风景低仰角构图机位预设（全宽屏居中构图） */
   cameraPreset?: FisheryCameraPreset
+  /** 中国大山水场景前景开阔水域小船出生点 [x, z] 与初始朝向（弧度） */
+  boatSpawn?: [number, number]
+  boatHeading?: number
 }
 
 export interface FisheryLocalFishSpec {
@@ -214,13 +217,15 @@ export const BIU_TOWN_DISTRICTS: TownDistrictSpec[] = [
       waveScale: 0.5,
       flowSpeed: [0.0, 0.36],
       cameraPreset: {
-        azimuth: 0.16,
+        azimuth: 0.14,
         polar: 1.0,
-        distance: 25.5,
-        targetX: 2.2,
-        targetY: 1.7,
+        distance: 25.0,
+        targetX: 0.0,
+        targetY: 1.65,
         targetZ: -0.8,
       },
+      boatSpawn: [0.4, 6.4],
+      boatHeading: Math.PI,
     },
     localFish: [
       { emoji: '🐟', name: '高原裸鲤', trait: '清澈钙华池高频巡游' },
@@ -233,13 +238,13 @@ export const BIU_TOWN_DISTRICTS: TownDistrictSpec[] = [
       { emoji: '🍁', name: '秋日彩林红枫' },
       { emoji: '🪵', name: '藏式彩绘木栈道' },
     ],
-    progress: 38,
+    progress: 100,
     plannedFeatures: [
       '珍珠滩阶梯钙华池水质折射，晴雨雾气越灵动，高价值深度思考鱼获越高',
       '泛舟彩绘藏风木舟漫游五花海，岸边偶遇呆萌小熊猫投喂互动彩蛋',
       '解锁钙华瀑布小景、五彩经幡门与秋日彩林红枫伴手礼，可带回西沙混搭',
     ],
-    builderQuote: '五彩经幡刚挂上珍珠滩栈道！戴好藏式毡帽，小熊猫都跑来验收彩池啦～',
+    builderQuote: '珍珠滩彩池正式开竿迎客啦！戴好藏式毡帽，小熊猫陪你边赏红枫边钓高原裸鲤～',
     seedPrompt: '为 BIU 环球钓场「四川 · 九寨沟钓场」设计钙华玻璃彩池、高原裸鲤虹鳟垂钓与小熊猫彩蛋玩法',
   },
   {
@@ -291,13 +296,15 @@ export const BIU_TOWN_DISTRICTS: TownDistrictSpec[] = [
       waveScale: 0.85,
       flowSpeed: [1.4, 0.2],
       cameraPreset: {
-        azimuth: 0.26,
+        azimuth: 0.24,
         polar: 1.08,
-        distance: 31.5,
-        targetX: 2.2,
-        targetY: 2.6,
+        distance: 31.0,
+        targetX: 0.0,
+        targetY: 2.5,
         targetZ: -0.8,
       },
+      boatSpawn: [-1.8, 2.2],
+      boatHeading: 0.4,
     },
     localFish: [
       { emoji: '🐟', name: '长江武昌鱼', trait: '江城名产高频稳收' },
@@ -310,13 +317,13 @@ export const BIU_TOWN_DISTRICTS: TownDistrictSpec[] = [
       { emoji: '🌃', name: '江城霓虹码头牌' },
       { emoji: '🌉', name: '长江钢架大桥模型' },
     ],
-    progress: 32,
+    progress: 100,
     plannedFeatures: [
       '黄鹤楼江城日落与赛博灯光秀轮替，桥面小火车定时鸣笛驶过触发鱼讯爆发',
       '乘复古长江小轮渡跨江巡航，钓遇「微笑江豚」自动颁发公益放归守护勋章',
       '热干面小推车与迷你黄鹤楼灯座限定伴手礼解锁，烟火气拉满',
     ],
-    builderQuote: '长江大桥双层钢架刚通迷你小火车！来碗热干面，武昌鱼马上就能开钓咯～',
+    builderQuote: '黄鹤楼与长江大桥正式开张迎客！来碗热干面，开船看绿皮小火车与微笑江豚跃水吧～',
     seedPrompt: '为 BIU 环球钓场「湖北 · 武汉长江钓场」设计黄鹤楼江景、微笑江豚保护放归勋章与长江小轮渡玩法',
   },
   {
@@ -368,13 +375,15 @@ export const BIU_TOWN_DISTRICTS: TownDistrictSpec[] = [
       waveScale: 0.42,
       flowSpeed: [0.12, 0.08],
       cameraPreset: {
-        azimuth: 0.12,
+        azimuth: 0.1,
         polar: 1.12,
-        distance: 25.8,
-        targetX: 2.0,
-        targetY: 1.6,
+        distance: 25.2,
+        targetX: 0.0,
+        targetY: 1.5,
         targetZ: -0.3,
       },
+      boatSpawn: [-0.2, 5.4],
+      boatHeading: Math.PI,
     },
     localFish: [
       { emoji: '🎏', name: '西湖红白锦鲤', trait: '断桥静水幸运连竿' },
@@ -387,13 +396,13 @@ export const BIU_TOWN_DISTRICTS: TownDistrictSpec[] = [
       { emoji: '🕯️', name: '宋韵石灯笼' },
       { emoji: '🛶', name: '江南乌篷画舫' },
     ],
-    progress: 28,
+    progress: 100,
     plannedFeatures: [
       '江南细雪与晨雾水墨氛围：漫天飞雪时点亮水中三潭印月石灯，沉淀深度长文鱼获',
       '手摇乌篷画舫穿行断桥残雪与残荷鸳鸯群，独享宋风静谧慢钓节奏',
       '三潭印月石灯、傲雪红梅与宋韵石灯笼限定伴手礼可自由摆放到西沙主岛',
     ],
-    builderQuote: '断桥半边扫出青石板、半边留住冬雪啦！戴好宋风斗笠，红梅正香呢～',
+    builderQuote: '西湖断桥残雪雅集正式开竿！戴好宋风斗笠，泛舟穿桥洞、赏红梅与成双鸳鸯吧～',
     seedPrompt: '为 BIU 环球钓场「杭州 · 断桥残雪钓场」设计西湖细雪水墨氛围、三潭印月夜灯与乌篷画舫玩法',
   },
   {
@@ -445,13 +454,15 @@ export const BIU_TOWN_DISTRICTS: TownDistrictSpec[] = [
       waveScale: 1.15,
       flowSpeed: [0.0, 2.2],
       cameraPreset: {
-        azimuth: 0.24,
+        azimuth: 0.22,
         polar: 1.06,
-        distance: 29.5,
-        targetX: 1.8,
-        targetY: 2.2,
+        distance: 29.0,
+        targetX: 0.0,
+        targetY: 2.1,
         targetZ: -1.0,
       },
+      boatSpawn: [0.0, 6.2],
+      boatHeading: Math.PI,
     },
     localFish: [
       { emoji: '🐉', name: '金鳞黄河大鲤鱼', trait: '定时触发「鲤鱼跃龙门」奇观' },
@@ -464,13 +475,13 @@ export const BIU_TOWN_DISTRICTS: TownDistrictSpec[] = [
       { emoji: '🛟', name: '非遗羊皮筏子' },
       { emoji: '🏮', name: '陕北红灯笼窑洞' },
     ],
-    progress: 22,
+    progress: 100,
     plannedFeatures: [
       '「鲤鱼跃龙门」定时奇观事件：金鳞大鲤鱼飞跃壶口彩虹时提竿触发传说升阶',
       '乘坐非遗羊皮筏子顺流飘荡黄土峡谷，巨型古水车带动自动挂机提效',
       '解锁旋转古水车、跃龙门牌坊与羊皮筏子非遗伴手礼',
     ],
-    builderQuote: '黄河古水车转起来啦！扎紧白羊肚手巾，快看那条金鳞大鲤鱼在跃龙门！',
+    builderQuote: '黄河壶口大峡谷豪迈开竿啦！扎紧白羊肚手巾，乘舟看金鳞大鲤鱼腾空跃龙门！',
     seedPrompt: '为 BIU 环球钓场「陕晋 · 黄河钓场」设计鲤鱼跃龙门传说事件、非遗羊皮筏子与壶口彩虹古水车玩法',
   },
   {
@@ -522,13 +533,15 @@ export const BIU_TOWN_DISTRICTS: TownDistrictSpec[] = [
       waveScale: 0.38,
       flowSpeed: [0.14, -0.06],
       cameraPreset: {
-        azimuth: -0.18,
-        polar: 1.16,
-        distance: 24.0,
-        targetX: 2.4,
+        azimuth: -0.16,
+        polar: 1.15,
+        distance: 23.6,
+        targetX: 0.0,
         targetY: 1.4,
-        targetZ: 0.6,
+        targetZ: 0.5,
       },
+      boatSpawn: [-0.8, 6.4],
+      boatHeading: Math.PI * 0.9,
     },
     localFish: [
       { emoji: '🐟', name: '赛里木湖高白鲑', trait: '冰川冷水银白透亮名鱼' },
@@ -541,13 +554,13 @@ export const BIU_TOWN_DISTRICTS: TownDistrictSpec[] = [
       { emoji: '❄️', name: '蓝冰气泡水晶球' },
       { emoji: '🗼', name: 'S 弯环湖灯塔' },
     ],
-    progress: 16,
+    progress: 100,
     plannedFeatures: [
       '极净高原晴空与冬夜蓝冰气泡奇观，夜海模式下湖面浮现梦幻发光冰泡',
       '哈萨克毡房营地与 S 弯木栈道观景台，伴随白天鹅群静心垂钓高白鲑',
       '解锁哈萨克毡房灯、蓝冰水晶球与新疆花帽限定装扮伴手礼',
     ],
-    builderQuote: '白色哈萨克毡房搭好花纹围带啦！戴上新疆花帽，湖边白天鹅都在等开竿呢～',
+    builderQuote: '大西洋最后一滴眼泪正式迎客啦！戴上新疆花帽，与白天鹅同游蓝宝石圣湖开竿吧～',
     seedPrompt: '为 BIU 环球钓场「新疆 · 赛里木湖钓场」设计高白鲑天山金鳟垂钓、白天鹅生态与冬夜蓝冰气泡玩法',
   },
 ]
