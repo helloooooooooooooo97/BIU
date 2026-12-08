@@ -20,6 +20,7 @@ import {
   type IslandPlacement,
   type WorldMood,
 } from './atoll-layout'
+import type { UnderwaterMaterialOpticsFn } from './underwater-optics.ts'
 
 export { sampleCoastSignedDistance, sampleTerrainHeight }
 
@@ -156,10 +157,86 @@ function warpTerrainCoord(u: number): number {
   return TERRAIN_INNER_SPAN * u + TERRAIN_OUTER_BOOST * u * u * u
 }
 
+/**
+ * 程序化高频海床波纹沙法线贴图（零 DOM 依赖 DataTexture，Node/Vitest 100% 兼容）：
+ * - 非对称海流冲刷平行沙脊 + 柔和蜿蜒分叉 + 细密珊瑚白沙颗粒
+ * - 周期无缝平铺，潜水近观海床呈现清晰真实的波浪塑形沙纹质感
+ */
+export function createSandRipplesNormalTexture(size = 128): THREE.DataTexture {
+  const safeSize = Math.max(32, size)
+  const heights = new Float32Array(safeSize * safeSize)
+  const twoPi = Math.PI * 2
+
+  for (let iy = 0; iy < safeSize; iy += 1) {
+    const v = iy / safeSize
+    for (let ix = 0; ix < safeSize; ix += 1) {
+      const u = ix / safeSize
+      // 主海流波纹：带有机蜿蜒偏移的非对称沙脊（每块平铺 6 道波峰）
+      const meander =
+        Math.sin(v * twoPi * 1.0 + Math.cos(u * twoPi * 1.0) * 0.65) * 0.42 +
+        Math.sin(v * twoPi * 2.0 + 1.15) * 0.18 +
+        (periodicValueNoise(u, v, 4, 31) - 0.5) * 0.62
+      const phase1 = (u * 6.0 + v * 2.0 + meander) * twoPi
+      // 非对称沙脊波型（迎流面缓、背流面陡）
+      const ripplePrimary = Math.sin(phase1 + 0.36 * Math.sin(phase1))
+
+      // 次级交叉细波纹（营造自然浅海潮汐叠纹）
+      const phase2 = (u * 12.0 - v * 4.0 + meander * 0.55) * twoPi
+      const rippleSecondary = Math.sin(phase2) * 0.22
+
+      // 细密珊瑚砂颗粒感
+      const grainCoarse = (periodicValueNoise(u, v, 32, 73) - 0.5) * 0.32
+      const grainFine = (periodicValueNoise(u, v, 64, 139) - 0.5) * 0.18
+
+      heights[iy * safeSize + ix] =
+        ripplePrimary * 0.68 + rippleSecondary + grainCoarse + grainFine
+    }
+  }
+
+  const data = new Uint8Array(safeSize * safeSize * 4)
+  const bumpStrength = 2.35
+  for (let iy = 0; iy < safeSize; iy += 1) {
+    const ym = (iy - 1 + safeSize) % safeSize
+    const yp = (iy + 1) % safeSize
+    for (let ix = 0; ix < safeSize; ix += 1) {
+      const xm = (ix - 1 + safeSize) % safeSize
+      const xp = (ix + 1) % safeSize
+
+      const hL = heights[iy * safeSize + xm]
+      const hR = heights[iy * safeSize + xp]
+      const hD = heights[ym * safeSize + ix]
+      const hU = heights[yp * safeSize + ix]
+
+      const dx = (hR - hL) * 0.5 * bumpStrength
+      const dy = (hU - hD) * 0.5 * bumpStrength
+      const invLen = 1 / Math.hypot(-dx, -dy, 1.0)
+      const nx = -dx * invLen
+      const ny = -dy * invLen
+      const nz = invLen
+
+      const idx = (iy * safeSize + ix) * 4
+      data[idx] = Math.round(clamp(nx * 0.5 + 0.5, 0, 1) * 255)
+      data[idx + 1] = Math.round(clamp(ny * 0.5 + 0.5, 0, 1) * 255)
+      data[idx + 2] = Math.round(clamp(nz * 0.5 + 0.5, 0, 1) * 255)
+      data[idx + 3] = 255
+    }
+  }
+
+  const tex = new THREE.DataTexture(data, safeSize, safeSize, THREE.RGBAFormat, THREE.UnsignedByteType)
+  tex.wrapS = THREE.RepeatWrapping
+  tex.wrapT = THREE.RepeatWrapping
+  tex.magFilter = THREE.LinearFilter
+  tex.minFilter = THREE.LinearFilter
+  tex.generateMipmaps = false
+  tex.needsUpdate = true
+  return tex
+}
+
 export function buildAtollTerrain(
   islands: readonly IslandPlacement[],
   sandDetailNormal?: THREE.CanvasTexture | null,
   initialBiome?: FisheryBiomeOverride | null,
+  applyUnderwaterOptics?: UnderwaterMaterialOpticsFn,
 ): TerrainBuildResult {
   const segs = TERRAIN_SEGMENTS
   const stride = segs + 1
@@ -355,23 +432,28 @@ export function buildAtollTerrain(
     geometry.computeBoundingSphere()
   }
 
-  let clonedNormal: THREE.CanvasTexture | null = null
-  if (sandDetailNormal) {
-    clonedNormal = sandDetailNormal.clone()
-    clonedNormal.wrapS = THREE.RepeatWrapping
-    clonedNormal.wrapT = THREE.RepeatWrapping
-    clonedNormal.repeat.set(36, 36)
-    clonedNormal.needsUpdate = true
-  }
+  // 优先使用零 DOM 依赖的程序化高频海床波纹沙法线贴图（兼顾深潜海床波浪沙脊与水面之上细腻沙滩质感）
+  const sandRipplesNormal = createSandRipplesNormalTexture(128)
+  sandRipplesNormal.repeat.set(46, 46)
+  sandRipplesNormal.needsUpdate = true
+  void sandDetailNormal
 
   const material = new THREE.MeshStandardMaterial({
     vertexColors: true,
-    roughness: 0.9,
+    roughness: 0.88,
     metalness: 0.02,
-    envMapIntensity: 0.32,
-    normalMap: clonedNormal,
-    normalScale: new THREE.Vector2(0.32, 0.32),
+    envMapIntensity: 0.34,
+    normalMap: sandRipplesNormal,
+    normalScale: new THREE.Vector2(0.56, 0.56),
   })
+
+  if (applyUnderwaterOptics) {
+    applyUnderwaterOptics(material, {
+      caustics: 1.15,
+      organicNoise: 0.22,
+      absorptionScale: 0.95,
+    })
+  }
 
   applyIslands(islands, initialBiome ?? null)
 
@@ -388,7 +470,7 @@ export function buildAtollTerrain(
     dispose: () => {
       geometry.dispose()
       material.dispose()
-      if (clonedNormal) clonedNormal.dispose()
+      sandRipplesNormal.dispose()
     },
   }
 }
@@ -756,35 +838,76 @@ void main() {
   vec2 xz = vWorldPos.xz;
   float radialDist = length(xz);
 
-  // 0. 水下仰视海面（Snell's Window 斯涅尔折射天窗）：潜水时抬头可看到波光粼粼的透光海面、日光折射与船影！
+  // 0. 水下仰视海面（物理斯涅尔天窗 Snell's Window + 临界角外全内反射深海镜面）：
+  //    - 临界锥内 (cosTheta > 0.62, 平滑过渡 0.56..0.76)：通透折射晴空渐变 + 跃动耀眼太阳光盘 + 细碎色散水波高光
+  //    - 临界锥外 (cosTheta < 0.56)：物理全内反射（Total Internal Reflection），呈深邃蓝宝石深渊倒影与柔暗波镜
   if (!gl_FrontFacing) {
     vec2 flowOffsetUw = -uFlowPhase;
-    vec4 ripA = texture2D(uWaterNoiseTex, xz * 0.055 + vec2(uTime * 0.025, -uTime * 0.018) + flowOffsetUw * 0.05);
-    vec4 ripB = texture2D(uWaterNoiseTex, xz * 0.092 + vec2(-uTime * 0.019, uTime * 0.024) + flowOffsetUw * 0.075);
-    vec3 Ndown = normalize(vec3((ripA.g - ripB.g) * 0.34, -1.0, (ripA.a - ripB.a) * 0.34));
+    // 双层平滑有机涌浪 + 细密毛细涟漪（绝不采样 Voronoi 粗白网格通道 .r）
+    vec4 ripA = texture2D(uWaterNoiseTex, xz * 0.044 + vec2(uTime * 0.022, -uTime * 0.016) + flowOffsetUw * 0.045);
+    vec4 ripB = texture2D(uWaterNoiseTex, xz * 0.086 + vec2(-uTime * 0.018, uTime * 0.025) + flowOffsetUw * 0.072);
+    vec4 ripC = texture2D(uWaterNoiseTex, xz * 0.165 + vec2(uTime * 0.031, uTime * 0.021));
+
+    vec2 slopeMacro = vec2(ripA.g - ripB.g, ripA.a - ripB.a) * 0.30;
+    vec2 slopeCapillary = vec2(ripC.g - 0.5, ripC.a - 0.5) * 0.16;
+    vec3 Ndown = normalize(vec3(
+      -vWaveNormal.x * 0.58 + slopeMacro.x + slopeCapillary.x,
+      -1.0,
+      -vWaveNormal.z * 0.58 + slopeMacro.y + slopeCapillary.y
+    ));
+
     vec3 V = normalize(cameraPosition - vWorldPos);
-    float upDot = clamp(dot(Ndown, V), 0.0, 1.0);
-    // 斯涅尔临界角天窗：正上方通透映出蔚蓝晴空与太阳柔光，远角呈全反射翡翠深青
-    float snellWindow = smoothstep(0.32, 0.84, upDot);
-    vec3 underWaterTint = mix(uWaterDeep, uWaterMid, 0.55);
-    vec3 skyThrough = mix(uWaterShallow * 1.18, mix(uSkyHorizon, uSkyZenith, 0.35), 0.62);
-    vec3 col = mix(underWaterTint, skyThrough, snellWindow);
-    // 水面波动焦散高光与日光折射光斑
-    float causticRip = smoothstep(0.45, 0.88, ripA.r * 0.6 + ripB.r * 0.4);
-    col += uCausticColor * causticRip * (0.22 + 0.34 * snellWindow);
+    float cosTheta = clamp(dot(Ndown, V), 0.0, 1.0);
+
+    // 物理斯涅尔临界角天窗（水-空气临界角 48.6° -> cosTheta ≈ 0.66，波面扰动形成自然锯齿破碎环）
+    float snellWindow = smoothstep(0.56, 0.76, cosTheta);
+    float snellRim = smoothstep(0.50, 0.63, cosTheta) * (1.0 - smoothstep(0.67, 0.82, cosTheta));
+
+    // A. 临界锥外：Total Internal Reflection（深海蓝宝石暗面 + 轻柔液态暗波镜面）
+    float mirrorUndulate = clamp(ripA.g * 0.52 + ripB.a * 0.34 + ripC.g * 0.14, 0.0, 1.0);
+    vec3 abyssDeep = uWaterDeep * (uMoodIndex > 1.5 ? 0.14 : 0.24);
+    vec3 abyssMid = mix(uWaterDeep, uWaterMid, 0.38) * (uMoodIndex > 1.5 ? 0.24 : 0.42);
+    vec3 tirCol = mix(abyssDeep, abyssMid, smoothstep(0.28, 0.82, mirrorUndulate));
+    // 全内反射水波暗谷与微弱深海天顶回光
+    float tirFresnel = pow(1.0 - cosTheta, 1.85);
+    tirCol += uWaterMid * smoothstep(0.58, 0.90, ripB.g * 0.6 + ripC.a * 0.4) * (0.14 + 0.16 * tirFresnel) * (uMoodIndex > 1.5 ? 0.35 : 0.72);
+
+    // B. 临界锥内：通透折射晴空渐变 + 太阳耀斑 + 色散水波涟漪
+    vec3 rayUp = normalize(-V + vec3(Ndown.x, 0.0, Ndown.z) * 0.42);
+    float skyElev = smoothstep(0.06, 0.88, clamp(rayUp.y, 0.0, 1.0));
+    vec3 refractedSky = mix(uSkyHorizon * 1.08, uSkyZenith * 1.15, skyElev);
+    vec3 windowBase = mix(uWaterShallow * 1.24, refractedSky, uMoodIndex > 1.5 ? 0.55 : 0.80);
+
+    // 天窗内细碎色散水波亮纹（沿波坡微小 RGB 通道相移）
+    vec2 chromaShift = normalize(vec2(Ndown.x, Ndown.z) + vec2(0.01, 0.01)) * 0.016;
+    float wR = texture2D(uWaterNoiseTex, xz * 0.135 + chromaShift + vec2(uTime * 0.024, -uTime * 0.017)).b;
+    float wG = texture2D(uWaterNoiseTex, xz * 0.135 + vec2(uTime * 0.024, -uTime * 0.017)).b;
+    float wB = texture2D(uWaterNoiseTex, xz * 0.135 - chromaShift + vec2(uTime * 0.024, -uTime * 0.017)).b;
+    vec3 chromaRipples = smoothstep(vec3(0.56), vec3(0.92), vec3(wR, wG, wB));
+    windowBase += chromaRipples * mix(uWaterShallow, vec3(1.0), 0.55) * (0.28 + 0.32 * snellRim) * (uMoodIndex > 1.5 ? 0.32 : 0.85);
+
+    // 跃动太阳光盘折射耀斑（受水面波浪法线打碎成钻石般的碎光晕）
     vec3 L = normalize(uSunDir);
-    float sunThrough = pow(max(dot(normalize(-V), L), 0.0), 18.0) * smoothstep(0.02, 0.2, L.y);
-    col += uSunColor * sunThrough * 1.15;
+    float sunVisUw = smoothstep(0.02, 0.18, L.y);
+    float sunAlign = max(dot(rayUp, L), 0.0);
+    float sunCore = pow(sunAlign, 54.0) * 2.15;
+    float sunCorona = pow(sunAlign, 8.0) * 0.62;
+    float sunWaveSpark = smoothstep(0.42, 0.88, ripC.b) * pow(sunAlign, 18.0) * 0.85;
+    windowBase += uSunColor * (sunCore + sunCorona + sunWaveSpark) * sunVisUw;
+
+    vec3 col = mix(tirCol, windowBase, snellWindow);
+    // 斯涅尔临界环波浪破碎的晶莹青银折射边
+    col += mix(uWaterShallow, uSunColor, 0.32) * snellRim * smoothstep(0.45, 0.86, ripB.b) * (uMoodIndex > 1.5 ? 0.18 : 0.42);
 
     float distUw = length(cameraPosition - vWorldPos);
-    float uwFog = 1.0 - exp(-(0.017 * distUw) * (0.017 * distUw));
-    vec3 uwFogCol = (uMoodIndex > 1.5)
-      ? vec3(0.025, 0.12, 0.24)
+    float uwScatter = 1.0 - exp(-distUw * 0.024);
+    vec3 uwHorizonCol = (uMoodIndex > 1.5)
+      ? vec3(0.016, 0.08, 0.18)
       : (uMoodIndex > 0.5)
-        ? vec3(0.075, 0.27, 0.40)
-        : vec3(0.045, 0.42, 0.56);
-    vec3 finalUwCol = mix(col, uwFogCol, clamp(uwFog, 0.0, 1.0));
-    float finalUwAlpha = mix(0.72, 0.95, 1.0 - snellWindow * 0.65);
+        ? vec3(0.055, 0.22, 0.34)
+        : vec3(0.032, 0.31, 0.48);
+    vec3 finalUwCol = mix(col, uwHorizonCol, clamp(uwScatter, 0.0, 0.94));
+    float finalUwAlpha = mix(0.96, 0.86, snellWindow);
     gl_FragColor = vec4(finalUwCol, finalUwAlpha);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
