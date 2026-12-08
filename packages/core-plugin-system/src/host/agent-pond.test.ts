@@ -9,6 +9,7 @@ import { Context, type Plugin } from 'cordis'
 import { DatabaseService } from '../../../core-file-system/src/host/index.ts'
 import { tagsCollection } from '../../../core-file-system/src/host/tags-collection.ts'
 import { wrapStorePlugin } from '../../../host-hub/src/host/store-context.ts'
+import { ToolsService } from '../../../host-tools/src/host/index.ts'
 import { REQUIRED_RECORD_FIELDS } from '@biu/type-file-system'
 import { PluginStoreService } from './store.ts'
 import type { HttpRouteLike } from '../../../../.plugin-dev/agent-pond/host/db-types.ts'
@@ -18,7 +19,10 @@ import {
   computeUpgradedRarity,
   evaluateFishDedup,
   hashEvidence,
+  normalizeSourceUrl,
 } from '../../../../.plugin-dev/agent-pond/host/dedup.ts'
+import { AgentPondOrchestrator } from '../../../../.plugin-dev/agent-pond/host/orchestrator.ts'
+import * as agentPondPlugin from '../../../../.plugin-dev/agent-pond/host/index.ts'
 import {
   BIU_TOWN_DISTRICTS,
   FISHING_COVE_MAP_META,
@@ -60,6 +64,7 @@ function createPagesCollection() {
           title: { type: 'string' as const, label: '标题', writable: true },
           emoji: { type: 'string' as const, label: '图标', writable: true },
           parentId: { type: 'ref' as const, label: '父级', writable: true },
+          body: { type: 'string' as const, label: '正文', writable: true },
         },
       },
       records: { create: true, update: true, delete: true },
@@ -115,10 +120,13 @@ function createAgentsCollection(
         fields: {
           ...REQUIRED_RECORD_FIELDS,
           title: { type: 'string' as const, writable: true },
+          emoji: { type: 'string' as const, writable: true },
+          systemPrompt: { type: 'string' as const, writable: true },
+          projectPath: { type: 'string' as const, writable: true },
           busy: { type: 'boolean' as const },
         },
       },
-      records: { create: true, update: false },
+      records: { create: true, update: true },
       list: () => rows,
       get: (id: string) => rows.find((r) => r.id === id),
       create: (items: Array<Record<string, unknown>>) =>
@@ -138,6 +146,13 @@ function createAgentsCollection(
           rows.push(rec)
           return rec as { id: string }
         }),
+      update: (id: string, patch: Record<string, unknown>) => {
+        const idx = rows.findIndex((r) => r.id === id)
+        if (idx < 0) throw new Error(`missing agent ${id}`)
+        const next = { ...rows[idx], ...patch, id }
+        rows[idx] = next
+        return next as { id: string }
+      },
       actions: [
         {
           id: 'send',
@@ -912,7 +927,7 @@ test('agent-pond packs cleanly, mounts inside StoreCapability sandbox, and execu
     assert.equal(cancelled.length, cancelledBeforeSingleStop + 1)
     assert.equal(cancelled[cancelled.length - 1].sessionId, reqAnglersNow[0].agentId)
 
-    // 17.3 满标（2/2）自动向全岛所有绑定钓手下发 cancel 停止指令！
+    // 17.3 满标（2/2）两阶段停机：先同步 cancel 其余 4 名队友（避免落鱼钓手工具调用中途被自杀），延迟 80ms 后再硬停落鱼钓手本人！
     const cancelledBeforeFull = cancelled.length
     const fishA = (await catchTool({
       pondId: 'pond-req',
@@ -929,15 +944,35 @@ test('agent-pond packs cleanly, mounts inside StoreCapability sandbox, and execu
       anglerId: reqAnglersNow[1].id,
       agentId: reqAnglersNow[1].agentId,
       title: '批量测试鱼获 B：满标立刻向全岛发 cancel',
-      summary: '落入第 2 条达到上限 2/2，应自动向全岛 5 名钓手下发 cancel。',
+      summary: '落入第 2 条达到上限 2/2，应先同步 cancel 其余 4 名队友，随后延迟硬停自己。',
       species: '机会鱼',
       rarity: 'rare',
       sourceTitle: '单测 B',
     })) as { ok: boolean; path: string }
     assert.equal(fishA.ok, true)
     assert.equal(fishB.ok, true)
-    const fullCancels = cancelled.slice(cancelledBeforeFull)
-    assert.ok(fullCancels.length >= 5, `expected full cap to cancel all 5 bound anglers, got ${fullCancels.length}`)
+    const syncFullCancels = cancelled.slice(cancelledBeforeFull)
+    assert.equal(
+      syncFullCancels.length,
+      4,
+      `expected sync phase to cancel the 4 peer anglers without self-cancelling caller, got ${syncFullCancels.length}`,
+    )
+    assert.equal(
+      syncFullCancels.some((c) => c.sessionId === reqAnglersNow[1].agentId),
+      false,
+      'expected calling angler NOT to be cancelled synchronously mid-tool-call',
+    )
+    await new Promise((r) => setTimeout(r, 120))
+    const totalFullCancels = cancelled.slice(cancelledBeforeFull)
+    assert.equal(
+      totalFullCancels.length,
+      5,
+      `expected two-phase full cap to cancel all 5 bound anglers including deferred caller cancel, got ${totalFullCancels.length}`,
+    )
+    assert.ok(
+      totalFullCancels.some((c) => c.sessionId === reqAnglersNow[1].agentId && c.reason === '已满标自动停竿'),
+      'expected calling angler to receive deferred hard cancel after tool returns cleanly',
+    )
 
     // 17.4 批量入篓 / 批量放生接口测试
     const batchKeepRes = await callRoute(routes, 'POST /api/agent-pond/fish/batch-action', {
@@ -1048,5 +1083,435 @@ test('agent-pond packs cleanly, mounts inside StoreCapability sandbox, and execu
     )
   } finally {
     await rm(tempRoot, { recursive: true, force: true })
+  }
+}, 20_000)
+
+test('agent-pond upgraded dedup: URL normalization, same-URL lower threshold, domain/numeric keyword overlap, and no project-name over-merging', () => {
+  // 1. URL 标准化：去掉 hash、尾斜杠、utm_* 等追踪参数并保留语义 query
+  assert.equal(
+    normalizeSourceUrl('https://Docs.Example.com/api/rate-limits/?utm_source=twitter&utm_medium=social&v=2#section-1'),
+    'https://docs.example.com/api/rate-limits?v=2',
+  )
+  assert.equal(
+    normalizeSourceUrl('https://docs.example.com/api/rate-limits?v=2&ref=hn'),
+    'https://docs.example.com/api/rate-limits?v=2',
+  )
+
+  const makeFish = (overrides: Partial<PondStatePayload['fish'][number]>): PondStatePayload['fish'][number] => ({
+    id: 'f-1',
+    path: '/pages/f-1',
+    collection: '/pages',
+    recordId: 'f-1',
+    pondId: 'pond-req',
+    title: 'API 接口频控 180 req/min 触发 429 报错',
+    summary: '批量导入超过 180 req/min (3 req/s) 触发 rate limit 导致同步中断。',
+    content: '',
+    species: '痛点鱼',
+    rarity: 'common',
+    weight: 1,
+    state: 'hooked',
+    version: 1,
+    corroborationCount: 1,
+    sourceLabel: '官方文档',
+    sourceUrl: 'https://docs.example.com/api/limits#quota?utm_source=rss',
+    hasUnreadUpdate: false,
+    fedDownstreamCount: 0,
+    exportedCount: 0,
+    evidences: [
+      {
+        sourceTitle: '官方文档',
+        sourceUrl: 'https://docs.example.com/api/limits#quota?utm_source=rss',
+        excerpt: 'Default limit is 180 req/min (3 req/s)',
+        contentHash: 'ev-1',
+        addedAt: 1,
+      },
+    ],
+    payload: {},
+    caughtAt: 1,
+    updatedAt: 1,
+    ...overrides,
+  })
+
+  const rateLimitFish = makeFish({})
+
+  // 2. 同标准化 URL + 中等主题相似度（>= 0.25）-> 触发合体增重
+  const sameUrlDecision = evaluateFishDedup(
+    '同步接口频控报错 批量拉取经常撞限流并中断',
+    [rateLimitFish],
+    { sourceUrl: 'https://docs.example.com/api/limits/' },
+  )
+  assert.equal(sameUrlDecision.kind, 'merge_existing')
+
+  // 3. 同 URL 但主题完全无关（例如同一更新日志页的不同条目）-> 不误合并
+  const sameUrlUnrelated = evaluateFishDedup(
+    '移动端手势滑动切换深色主题配色方案',
+    [rateLimitFish],
+    { sourceUrl: 'https://docs.example.com/api/limits/' },
+  )
+  assert.equal(sameUrlUnrelated.kind, 'novel')
+
+  // 4. 不同 URL 但高区分度技术数值/领域关键词重合（180 req/min, 3 req/s, rate limit）-> 触发合体增重
+  const domainOverlapDecision = evaluateFishDedup(
+    'Batch sync hits API rate limit at 180 req/min (3 req/s) with HTTP 429 errors',
+    [rateLimitFish],
+    { sourceUrl: 'https://github.com/org/repo/issues/999' },
+  )
+  assert.equal(domainOverlapDecision.kind, 'merge_existing')
+
+  // 5. 仅共享项目名称的完全无关两条鱼 -> 严禁误合并
+  const projectFish = makeFish({
+    id: 'f-proj',
+    path: '/pages/f-proj',
+    title: 'BIU 工作台支持快捷键 1-9 快速切换小岛',
+    summary: '希望在 BIU 工作台用键盘快捷键高效切岛。',
+    sourceUrl: 'https://github.com/org/biu/issues/10',
+    evidences: [],
+  })
+  const unrelatedSameProject = evaluateFishDedup(
+    'BIU 工作台鱼获详情页希望支持一键导出 PDF 周报',
+    [projectFish],
+    { sourceUrl: 'https://github.com/org/biu/issues/25' },
+  )
+  assert.equal(unrelatedSameProject.kind, 'novel')
+})
+
+test('agent-pond orchestrator fixes: prompt sync, in-flight slot cap, two-phase stop, cast idempotency, prompt briefing/peers/board, and fault-tolerant tool args', async () => {
+  const ctx = new Context()
+  const db = new DatabaseService(ctx)
+  const tools = new ToolsService(ctx)
+  const pages = createPagesCollection()
+  const sent: Array<{ sessionId: string; text: string; wait: unknown }> = []
+  const cancelled: Array<{ sessionId: string; reason?: string }> = []
+  const agents = createAgentsCollection(sent, cancelled)
+
+  db.register(pages.spec as never)
+  db.register(tagsCollection(db.tags, () => [{ id: 'pages', path: '/pages', label: '页面' }]))
+  db.register(agents.spec as never)
+
+  const routes = new Map<string, (route: HttpRouteLike) => Promise<void> | void>()
+  ;(ctx as unknown as { provide: (name: string, val: unknown) => void }).provide('http', {
+    route: (method: string, path: string, handler: (route: HttpRouteLike) => Promise<void> | void) => {
+      routes.set(`${method} ${path}`, handler)
+    },
+    broadcast: () => {},
+  })
+
+  // 挂载真实插件入口与真实 ToolsService，完整覆盖 validateToolArgs 校验链路
+  agentPondPlugin.apply({
+    http: (ctx as unknown as { http: { route: typeof routes.set; broadcast: () => void } }).http as never,
+    database: db as never,
+    tools: tools as never,
+  })
+
+  // 另建一个直连 orchestrator 用于精确测试 tickAutoCast 与 dispose()
+  const orch = new AgentPondOrchestrator()
+  const hostCtx = {
+    http: { route: () => {}, broadcast: () => {} },
+    database: db as never,
+    tools: tools as never,
+  }
+
+  try {
+    await orch.bootstrap(hostCtx, 'local')
+
+    // === Fix 1: 新建池塘 + 多钓手，更新池塘与更新钓手均同步 systemPrompt 与 projectPath 到 /agents ===
+    const createdPond = await orch.upsertPond(
+      hostCtx,
+      {
+        name: '武汉·需求池塘',
+        templateKey: 'requirement',
+        fisheryKey: 'wuhan',
+        maxPendingHooks: 3,
+        subject: {
+          projectName: 'BIU 初始项目',
+          projectPath: '/workspace/init-proj',
+          topic: '初始主题',
+          targetUsers: '独立开发者',
+        },
+      },
+      'local',
+    )
+    const pondId = createdPond.pond.id
+    const addPeer1 = await orch.managePondAngler(
+      hostCtx,
+      pondId,
+      { action: 'add', name: '竞品侦察手', persona: '专注挖掘竞品社区痛点与差评', rodDepth: 'shallow' },
+      'local',
+    )
+    const addPeer2 = await orch.managePondAngler(
+      hostCtx,
+      pondId,
+      { action: 'add', name: '深潜架构手', persona: '专注深挖性能瓶颈与架构方案', rodDepth: 'deep' },
+      'local',
+    )
+    const addPeer3 = await orch.managePondAngler(
+      hostCtx,
+      pondId,
+      { action: 'add', name: '合规审计手', persona: '专注安全权限与多租户边界', rodDepth: 'standard' },
+      'local',
+    )
+    assert.equal(addPeer1.ok, true)
+    assert.equal(addPeer2.ok, true)
+    assert.equal(addPeer3.ok, true)
+    const roster = addPeer3.anglers
+    assert.equal(roster.length, 4)
+
+    // 更新池塘的 name / subject / waterMemory -> 全部已绑定 /agents 同步更新 systemPrompt 与 projectPath
+    await orch.upsertPond(
+      hostCtx,
+      {
+        id: pondId,
+        name: '123·需求池塘',
+        subject: {
+          projectName: 'BIU 2.0 协作台',
+          projectPath: '/workspace/biu-v2',
+          topic: '多 Agent 令牌治理与降本增效',
+          targetUsers: 'AI 研发团队',
+        },
+        waterMemory: {
+          goal: '持续挖掘真实高价值令牌浪费痛点',
+          constraints: ['必须附带真实出处'],
+          tasteProfile: '偏好可量化实证，拒绝空泛观点',
+          antiPatterns: [],
+          lastEvolvedAt: null,
+        },
+      },
+      'local',
+    )
+
+    for (const slot of roster) {
+      const agRow = agents.rows.find((r) => r.id === slot.agentId)
+      assert.ok(agRow, `expected /agents row for ${slot.id}`)
+      assert.equal(agRow.projectPath, '/workspace/biu-v2')
+      const sp = String(agRow.systemPrompt ?? '')
+      assert.ok(sp.includes('123·需求池塘'), `expected synced pond name in systemPrompt: ${sp}`)
+      assert.ok(sp.includes('BIU 2.0 协作台'), `expected synced projectName in systemPrompt: ${sp}`)
+      assert.ok(sp.includes('多 Agent 令牌治理与降本增效'), `expected synced topic in systemPrompt: ${sp}`)
+      assert.ok(sp.includes('偏好可量化实证'), `expected synced waterMemory in systemPrompt: ${sp}`)
+    }
+
+    // 更新单名钓手的 name 与 persona -> 对应 /agents 的 systemPrompt 实时同步
+    await orch.managePondAngler(
+      hostCtx,
+      pondId,
+      {
+        action: 'update',
+        anglerId: roster[1].id,
+        name: '一线客诉捕手',
+        persona: '只抓 GitHub Issue 与工单里的真实崩溃复现步骤',
+      },
+      'local',
+    )
+    const updatedPeerRow = agents.rows.find((r) => r.id === roster[1].agentId)!
+    assert.ok(String(updatedPeerRow.systemPrompt ?? '').includes('一线客诉捕手'))
+    assert.ok(String(updatedPeerRow.systemPrompt ?? '').includes('只抓 GitHub Issue 与工单里的真实崩溃复现步骤'))
+
+    // === Fix 4: buildCastPrompt 公共简报（未编辑跳过 / 编辑后截断 <=1200 字）、本岛已有鱼获榜、队友分工、防猜链/节流节奏/4行JSON示例 ===
+    // 4a. 先种一条活跃鱼获和一条已放生鱼获（用于验证鱼获榜包含活跃鱼且排除已放生鱼）
+    const existingFish = await orch.catchFish(
+      hostCtx,
+      {
+        pondId,
+        title: '高并发抓取同一 URL 缺乏单飞合并导致重复耗流',
+        summary: '5 个代理同时抓取相同文档页，浪费 5 倍带宽和上下文。',
+        species: '痛点鱼',
+        rarity: 'rare',
+        sourceTitle: '生产日志 #1',
+      },
+      'local',
+    )
+    assert.equal(existingFish.ok, true)
+
+    const noiseFish = await orch.catchFish(
+      hostCtx,
+      {
+        pondId,
+        title: '放生样本：泛泛而谈的 AI 趋势总结',
+        summary: '缺少实际场景与证据的宏大叙事。',
+        species: '脑洞鱼',
+        sourceTitle: '水帖',
+      },
+      'local',
+    )
+    assert.equal(noiseFish.ok, true)
+    await orch.actOnFish(hostCtx, { fishPath: noiseFish.path!, action: 'release', reasonTag: '缺证据' }, 'local')
+
+    // 4b. 未修改自动生成的岛页正文 -> 不注入【本岛公共简报】
+    const sentBeforeBriefTest = sent.length
+    const castWithoutCustomBrief = await orch.castLine(
+      hostCtx,
+      { pondId, anglerId: roster[1].id, manual: true },
+      'local',
+    )
+    assert.equal(castWithoutCustomBrief.ok, true)
+    const promptNoBrief = sent[sentBeforeBriefTest].text
+    assert.equal(promptNoBrief.includes('【本岛公共简报】'), false, 'boilerplate island page must NOT inject public briefing')
+    assert.ok(promptNoBrief.includes('【本岛已有鱼获（严禁重复上报同类观点）】'))
+    const catchBoardSection =
+      promptNoBrief.split('【本岛已有鱼获（严禁重复上报同类观点）】\n')[1]?.split('\n\n【')[0] ?? ''
+    assert.ok(catchBoardSection.includes('高并发抓取同一 URL 缺乏单飞合并导致重复耗流'))
+    assert.equal(
+      catchBoardSection.includes('放生样本：泛泛而谈的 AI 趋势总结'),
+      false,
+      'released fish must not appear in active catch board',
+    )
+    assert.ok(promptNoBrief.includes('【同岛队友分工】'))
+    assert.ok(promptNoBrief.includes('深潜架构手'))
+    assert.ok(promptNoBrief.includes('严禁凭记忆猜造文档/社区 URL'))
+    assert.ok(promptNoBrief.includes('shallow（浅水速扫）：每条鱼 1 次 web_search + 1~2 次 web_fetch'))
+    assert.ok(promptNoBrief.includes('"payload":'))
+    assert.ok(promptNoBrief.includes('<= 250 字'))
+
+    // 4c. 写入超过 1200 字的用户手写简报 -> 注入【本岛公共简报】并截断至 <= 1200 字
+    const longBrief = `本岛聚焦武汉钓场实测优化。\n${'重点关注并发去重与限流退避策略。'.repeat(100)}`
+    await db.writeContent(`/pages/${pondId}`, longBrief)
+    const castWithCustomBrief = await orch.castLine(
+      hostCtx,
+      { pondId, anglerId: roster[2].id, manual: true },
+      'local',
+    )
+    assert.equal(castWithCustomBrief.ok, true)
+    const promptWithBrief = sent[sent.length - 1].text
+    assert.ok(promptWithBrief.includes('【本岛公共简报】'))
+    const briefSection = promptWithBrief.split('【本岛公共简报】\n')[1]?.split('\n\n【')[0] ?? ''
+    assert.ok(briefSection.length > 0 && briefSection.length <= 1200, `expected briefing <= 1200 chars, got ${briefSection.length}`)
+    assert.ok(promptWithBrief.includes('deep（深水精挖）：每条鱼 2 次 web_search + 3~4 次 web_fetch'))
+
+    // === Fix 2: 在岗钓手已覆盖剩余空位时，tickAutoCast 与 castLine 不得浪费唤醒空闲钓手 ===
+    // 当前池塘 maxPendingHooks = 3，已勾 1 条（remainingSlots = 2），roster[1] 与 roster[2] 正在岗（inFlightCount = 2）
+    // => effectiveRemaining = 0！此时 roster[0] 和 roster[3] 空闲但都不应被自动续竿唤醒
+    const sentBeforeTick = sent.length
+    await orch.tickAutoCast(hostCtx)
+    assert.equal(sent.length, sentBeforeTick, 'tickAutoCast must NOT dispatch idle anglers when in-flight anglers cover remaining slots')
+
+    const autoCastSkipped = await orch.castLine(hostCtx, { pondId, manual: false }, 'local')
+    assert.equal(autoCastSkipped.ok, false)
+    assert.equal(autoCastSkipped.alreadyRunning, true)
+    assert.equal(sent.length, sentBeforeTick)
+
+    const manualWholeSkipped = await orch.castLine(hostCtx, { pondId, manual: true }, 'local')
+    assert.equal(manualWholeSkipped.ok, false)
+    assert.equal(manualWholeSkipped.alreadyRunning, true)
+    assert.equal(sent.length, sentBeforeTick)
+
+    // 停掉 roster[2] 后：inFlightCount = 1，remainingSlots = 2 => effectiveRemaining = 1
+    // 手动整岛抛竿（3 名空闲钓手）必须受 effectiveRemaining = 1 封顶，只派 1 名！
+    await orch.stopFishing(hostCtx, pondId, 'local', roster[2].id)
+    const manualCapped = await orch.castLine(hostCtx, { pondId, manual: true }, 'local')
+    assert.equal(manualCapped.ok, true)
+    assert.equal(manualCapped.dispatchedCount, 1, 'whole-pond manual cast must be capped by effectiveRemaining')
+
+    // === Fix 3b: 短窗口整岛抛竿幂等守卫（防双击/0.3s 重复整岛派单）===
+    // 调高上限让池塘有充足空位，但短窗口内连点两次整岛抛竿只允许放行一次
+    await orch.upsertPond(hostCtx, { id: pondId, maxPendingHooks: 10 }, 'local')
+    await orch.stopFishing(hostCtx, pondId, 'local')
+    const sentBeforeRapid = sent.length
+    const [r1, r2] = await Promise.all([
+      orch.castLine(hostCtx, { pondId, manual: true }, 'local'),
+      orch.castLine(hostCtx, { pondId, manual: true }, 'local'),
+    ])
+    const okCount = [r1, r2].filter((r) => r.ok).length
+    assert.equal(okCount, 1, 'concurrent duplicate whole-pond castLine must only dispatch once')
+    assert.equal(sent.length, sentBeforeRapid + 4)
+
+    // 0.01s 后再次顺序点击整岛抛竿，即使再把全部钓手设为非忙，2000ms 去重窗口仍会拦截重复整岛派单
+    const r3 = await orch.castLine(hostCtx, { pondId, manual: true }, 'local')
+    assert.equal(r3.ok, false)
+    assert.equal(r3.alreadyRunning, true)
+    assert.equal(sent.length, sentBeforeRapid + 4)
+
+    // === Fix 5: 真实 ToolsService 校验下的容错 pond_catch_fish（平铺顶层字段自动折叠入 payload + 省略 pondId 自动推断目标池塘）===
+    const toolResult = (await tools.invoke('pond_catch_fish', {
+      // 刻意省略 pondId，并通过 anglerId 定位到非默认池塘 pondId
+      anglerId: roster[1].id,
+      title: '省略 pondId 且平铺结构化字段的容错测试鱼',
+      summary: '验证 additionalProperties: true 允许顶层 schema 字段自动折叠进 payload 且按 anglerId 定位到正确池塘。',
+      species: '痛点鱼',
+      sourceTitle: '容错单测',
+      targetUser: '多 Agent 开发者',
+      painPoint: '模型偶发将 schema 字段写到顶层导致工具校验报错',
+      workaround: '重复重试浪费大量 Token',
+    })) as { ok: boolean; outcome: string; path: string }
+    assert.equal(toolResult.ok, true, JSON.stringify(toolResult))
+    assert.equal(toolResult.outcome, 'spawned')
+
+    const stateAfterFaultTolerant = await orch.readState(hostCtx, { autoBootstrap: false, wsId: 'local' })
+    const foldedFish = stateAfterFaultTolerant.fish.find((f) => f.path === toolResult.path)
+    assert.ok(foldedFish, 'expected fault-tolerant caught fish to be persisted')
+    assert.equal(foldedFish.pondId, pondId, 'expected missing pondId to auto-resolve to angler pond rather than ponds[0]')
+    assert.equal(foldedFish.payload['目标用户'], '多 Agent 开发者')
+    assert.equal(foldedFish.payload['核心痛点'], '模型偶发将 schema 字段写到顶层导致工具校验报错')
+    assert.equal(foldedFish.payload['现有替代'], '重复重试浪费大量 Token')
+
+    // 若省略 pondId 且无法从 anglerId / agentId / 活跃锁推断出唯一池塘（且有多座池塘）-> 返回清晰错误而非错落入 ponds[0]
+    await orch.stopFishing(hostCtx, pondId, 'local')
+    const unresolvedRes = (await tools.invoke('pond_catch_fish', {
+      title: '无法定位池塘的孤立鱼获',
+      summary: '没有任何池塘或钓手归属线索。',
+    })) as { ok: boolean; outcome: string }
+    assert.equal(unresolvedRes.ok, false)
+    assert.equal(unresolvedRes.outcome, 'error')
+
+    // === Fix 3a: 两阶段满标停机（先同步 cancel 队友 + 清理自身活跃锁与 stopReason，80ms 后再延迟 cancel 自己）===
+    await orch.upsertPond(hostCtx, { id: pondId, maxPendingHooks: 3 }, 'local')
+    await orch.castLine(hostCtx, { pondId, manual: true }, 'local')
+    // 此时已有 2 条 hooked（existingFish + foldedFish），第 3 条由 roster[0] 触发满标 3/3
+    const cancelsBeforeTwoPhase = cancelled.length
+    const capHit = await orch.catchFish(
+      hostCtx,
+      {
+        pondId,
+        anglerId: roster[0].id,
+        agentId: roster[0].agentId,
+        title: '满标第 3 条鱼：验证两阶段安全停机',
+        summary: '落鱼时先停队友不自杀，再延迟硬停自己。',
+        sourceTitle: '两阶段测试',
+      },
+      'local',
+    )
+    assert.equal(capHit.ok, true)
+    assert.equal(capHit.outcome, 'spawned')
+
+    // 同步阶段：其余 3 名队友已立刻 cancel，落鱼钓手本人尚未被 cancel
+    const syncPhaseCancels = cancelled.slice(cancelsBeforeTwoPhase)
+    assert.equal(syncPhaseCancels.length, 3)
+    assert.equal(syncPhaseCancels.some((c) => c.sessionId === roster[0].agentId), false)
+
+    // 且落鱼钓手自身的 activeCast 锁已被清理、stopReason 已设为「已满标自动停竿」
+    const stateRightAfterCap = await orch.readState(hostCtx, { autoBootstrap: false, wsId: 'local' })
+    const callerView = stateRightAfterCap.pondStats[pondId].anglers.find((a) => a.id === roster[0].id)!
+    assert.equal(callerView.busy, false, 'caller activeCast lock should be cleared immediately on full cap')
+    assert.equal(callerView.stopReason, '已满标自动停竿')
+
+    // 延迟阶段（>80ms）：落鱼钓手本人也收到硬停 cancel
+    await new Promise((r) => setTimeout(r, 120))
+    const allPhaseCancels = cancelled.slice(cancelsBeforeTwoPhase)
+    assert.equal(allPhaseCancels.length, 4)
+    assert.ok(allPhaseCancels.some((c) => c.sessionId === roster[0].agentId && c.reason === '已满标自动停竿'))
+
+    // 验证 dispose() 清理未触发的延迟 cancel 定时器（不会在销毁后继续调用 cancel）
+    const cancelsBeforeDisposeTest = cancelled.length
+    await orch.catchFish(
+      hostCtx,
+      {
+        pondId,
+        anglerId: roster[1].id,
+        agentId: roster[1].agentId,
+        title: '已满标溢出鱼：用于测试 dispose 清理延迟定时器',
+        summary: '触发 Path C 满标拦截并排程延迟 cancel，随即 dispose 取消。',
+      },
+      'local',
+    )
+    orch.dispose()
+    const cancelsRightAfterDispose = cancelled.length
+    await new Promise((r) => setTimeout(r, 120))
+    assert.equal(
+      cancelled.length,
+      cancelsRightAfterDispose,
+      'dispose() must cancel pending deferred self-cancel timers',
+    )
+    assert.ok(cancelsRightAfterDispose >= cancelsBeforeDisposeTest)
+  } finally {
+    orch.dispose()
   }
 }, 20_000)

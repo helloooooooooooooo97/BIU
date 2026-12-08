@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
-import { combineSignals, fetchHeaders } from './html.ts'
+import { combineSignals, fetchHeaders, looksLikeImageUrl } from './html.ts'
 import { WebError } from './types.ts'
 
 const NATIVE_FETCH = globalThis.fetch
@@ -22,6 +22,8 @@ export const DEFAULT_MAX_WEB_RESPONSE_BYTES = 10 * 1024 * 1024
 const MAX_CURL_STDERR_BYTES = 8 * 1024
 const CURL_KILL_GRACE_MS = 800
 const CURL_FILE_WATCH_MS = 250
+const PARTIAL_HTML_MIN_BYTES = 8192
+const PARTIAL_BINARY_SNIFF_BYTES = 1024
 
 function positiveIntEnv(name: string, fallback: number): number {
   const raw = Number(process.env[name])
@@ -378,6 +380,9 @@ export type LoadTextOptions = {
   headers?: Record<string, string>
   signal?: AbortSignal
   maxBytes?: number
+  /** Test/internal hook to exercise the curl path deterministically. */
+  forceCurl?: boolean
+  spawnFn?: RunCurlOptions['spawnFn']
 }
 
 async function fetchText(url: string, init: LoadTextOptions) {
@@ -406,11 +411,12 @@ async function fetchText(url: string, init: LoadTextOptions) {
 
 export async function loadText(url: string, init: LoadTextOptions = {}) {
   const maxBytes = init.maxBytes ?? maxWebResponseBytes()
-  if (process.env.VITEST === 'true') return fetchText(url, { ...init, maxBytes })
+  if (process.env.VITEST === 'true' && !init.forceCurl) return fetchText(url, { ...init, maxBytes })
   const method = init.method ?? 'GET'
-  if (await hasCurl()) {
+  if (init.forceCurl || (await hasCurl())) {
     const argv = [
       '-sS',
+      '--compressed',
       '--proto',
       '=http,https',
       '--proto-redir',
@@ -431,7 +437,10 @@ export async function loadText(url: string, init: LoadTextOptions = {}) {
     if (method === 'POST') argv.push('--data', init.body ?? '')
     else argv.push('-L')
     argv.push(url)
-    return runCurl(argv, init.signal, { maxStdoutBytes: maxBytes })
+    return runCurl(argv, init.signal, {
+      maxStdoutBytes: maxBytes,
+      ...(init.spawnFn ? { spawnFn: init.spawnFn } : {}),
+    })
   }
   return fetchText(url, { ...init, maxBytes })
 }
@@ -623,6 +632,14 @@ async function fetchRaw(url: string, init: LoadRawOptions = {}) {
   })
 }
 
+export type LoadRawResult = {
+  status: number
+  url: string
+  type: string
+  bytes: Buffer
+  truncated?: boolean
+}
+
 function sniffImageType(bytes: Buffer, url: string) {
   if (bytes[0] === 0x89 && bytes[1] === 0x50) return 'image/png'
   if (bytes[0] === 0xff && bytes[1] === 0xd8) return 'image/jpeg'
@@ -632,7 +649,40 @@ function sniffImageType(bytes: Buffer, url: string) {
   return url
 }
 
-export async function loadRaw(url: string, init: LoadRawOptions = {}) {
+function isCurlTimeoutError(error: unknown): boolean {
+  return error instanceof Error && /^curl exited 28\b/.test(error.message)
+}
+
+async function readPartialHtmlOnTimeout(dest: string, maxBytes: number): Promise<Buffer | null> {
+  let fileInfo
+  try {
+    fileInfo = await stat(dest)
+  } catch {
+    return null
+  }
+  if (fileInfo.size < PARTIAL_HTML_MIN_BYTES || fileInfo.size > maxBytes) {
+    return null
+  }
+  let bytes: Buffer
+  try {
+    bytes = await readFile(dest)
+  } catch {
+    return null
+  }
+  if (bytes.byteLength < PARTIAL_HTML_MIN_BYTES || bytes.byteLength > maxBytes) {
+    return null
+  }
+  if (sniffImageType(bytes, '').startsWith('image/')) {
+    return null
+  }
+  const probe = bytes.subarray(0, Math.min(PARTIAL_BINARY_SNIFF_BYTES, bytes.byteLength))
+  if (probe.includes(0)) {
+    return null
+  }
+  return bytes
+}
+
+export async function loadRaw(url: string, init: LoadRawOptions = {}): Promise<LoadRawResult> {
   const maxBytes = init.maxBytes ?? maxWebResponseBytes()
   if (process.env.VITEST === 'true' && !init.forceCurl) return fetchRaw(url, { ...init, maxBytes })
   if (init.forceCurl || (await hasCurl())) {
@@ -646,6 +696,7 @@ export async function loadRaw(url: string, init: LoadRawOptions = {}) {
         const resolveArg = buildCurlResolveArg(currentTarget)
         const argv = [
           '-sS',
+          '--compressed',
           '--proto',
           '=http,https',
           '--proto-redir',
@@ -667,13 +718,29 @@ export async function loadRaw(url: string, init: LoadRawOptions = {}) {
           argv.push('-H', `${key}: ${value}`)
         }
         argv.push(currentUrl)
-        const meta = (
-          await runCurl(argv, init.signal, {
+        let metaText: string
+        try {
+          metaText = await runCurl(argv, init.signal, {
             maxStdoutBytes: 64 * 1024,
             watchFile: { path: dest, maxBytes },
             ...(init.spawnFn ? { spawnFn: init.spawnFn } : {}),
           })
-        ).split('\n')
+        } catch (error) {
+          if (!init.signal?.aborted && isCurlTimeoutError(error) && !looksLikeImageUrl(currentUrl)) {
+            const partial = await readPartialHtmlOnTimeout(dest, maxBytes)
+            if (partial) {
+              return {
+                status: 200,
+                url: currentUrl,
+                type: 'text/html; charset=utf-8',
+                bytes: partial,
+                truncated: true,
+              }
+            }
+          }
+          throw error
+        }
+        const meta = metaText.split('\n')
         const status = Number(meta[0]?.trim() || 0) || 200
         const type = (meta[1] || '').trim()
         const finalUrl = (meta[2] || currentUrl).trim() || currentUrl
