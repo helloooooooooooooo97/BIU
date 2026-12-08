@@ -621,20 +621,127 @@ export function createPondAudioEngine(): PondAudioEngine {
       return
     }
 
-    if (currentFishery === 'wuhan' || currentFishery === 'huanghe') {
-      // 武汉长江 / 陕晋黄河：浑厚开阔大江大河低中频纯五度泛音共鸣
-      const chords: Array<[number, number]> =
-        currentFishery === 'huanghe'
-          ? [
-              [196.0, 293.66], // G3 + D4
-              [220.0, 329.63], // A3 + E4
-              [261.63, 392.0], // C4 + G4
-            ]
-          : [
-              [246.94, 369.99], // B3 + F#4
-              [261.63, 392.0], // C4 + G4
-              [293.66, 440.0], // D4 + A4
-            ]
+    if (currentFishery === 'wuhan') {
+      // 湖北·武汉长江：轮替播放「远景长江轮渡/绿皮火车柔和双音汽笛」「江汉关悠扬钟声泛音」与「开阔大江低频共鸣」
+      const roll = Math.random()
+      const pan = (Math.random() - 0.5) * 0.78
+      if (roll < 0.36) {
+        // 远景长江轮渡 / 绿皮小火车低沉双音汽笛（经低通滤波柔和消散在江面）
+        const hornChords: Array<[number, number]> = [
+          [185.0, 233.08], // F#3 + Bb3 浑厚江船汽笛
+          [220.0, 277.18], // A3 + C#4 复古火车鸣笛
+          [196.0, 246.94], // G3 + B3 悠远江城汽笛
+        ]
+        const [f1, f2] = hornChords[Math.floor(Math.random() * hornChords.length)]
+        const lp = ctx.createBiquadFilter()
+        lp.type = 'lowpass'
+        lp.frequency.setValueAtTime(520, now)
+        const mix = ctx.createGain()
+        mix.gain.setValueAtTime(0.0001, now)
+        mix.gain.linearRampToValueAtTime(0.011, now + 0.32)
+        mix.gain.setValueAtTime(0.0095, now + 1.15)
+        mix.gain.exponentialRampToValueAtTime(0.0001, now + 2.55)
+
+        lp.connect(mix)
+        const panOut = connectWithPan(ctx, mix, ambientBus, pan)
+        const o1 = ctx.createOscillator()
+        const o2 = ctx.createOscillator()
+        o1.type = 'triangle'
+        o2.type = 'sine'
+        o1.frequency.setValueAtTime(f1, now)
+        o2.frequency.setValueAtTime(f2, now)
+        o1.connect(lp)
+        o2.connect(lp)
+        o1.start(now)
+        o2.start(now)
+        o1.stop(now + 2.65)
+        o2.stop(now + 2.65)
+        o1.onended = () => {
+          o1.disconnect()
+          o2.disconnect()
+          lp.disconnect()
+          mix.disconnect()
+          if (panOut !== mix) panOut.disconnect()
+        }
+        return
+      }
+      if (roll < 0.64) {
+        // 远景江汉关百年钟楼悠扬钟声泛音（2 响西敏寺风格清越钟韵）
+        const chimeNotes = [523.25, 659.25, 587.33, 440.0]
+        const baseFreq = chimeNotes[Math.floor(Math.random() * chimeNotes.length)]
+        for (let i = 0; i < 2; i += 1) {
+          const start = now + i * 0.62
+          const f = i === 0 ? baseFreq : baseFreq * 0.75
+          const mix = ctx.createGain()
+          mix.gain.setValueAtTime(0.0001, start)
+          mix.gain.linearRampToValueAtTime(0.0095, start + 0.03)
+          mix.gain.exponentialRampToValueAtTime(0.0001, start + 2.4)
+          const panOut = connectWithPan(ctx, mix, ambientBus, pan * 0.8)
+          const o1 = ctx.createOscillator()
+          const o2 = ctx.createOscillator()
+          o1.type = 'sine'
+          o2.type = 'sine'
+          o1.frequency.setValueAtTime(f, start)
+          o2.frequency.setValueAtTime(f * 2.0, start)
+          const g2 = ctx.createGain()
+          g2.gain.setValueAtTime(0.26, start)
+          o1.connect(mix)
+          o2.connect(g2)
+          g2.connect(mix)
+          o1.start(start)
+          o2.start(start)
+          o1.stop(start + 2.5)
+          o2.stop(start + 2.5)
+          o1.onended = () => {
+            o1.disconnect()
+            o2.disconnect()
+            g2.disconnect()
+            mix.disconnect()
+            if (panOut !== mix) panOut.disconnect()
+          }
+        }
+        return
+      }
+      // 其余概率走浑厚开阔长江低中频纯五度泛音共鸣
+      const wuhanChords: Array<[number, number]> = [
+        [246.94, 369.99], // B3 + F#4
+        [261.63, 392.0], // C4 + G4
+        [293.66, 440.0], // D4 + A4
+      ]
+      const [f1, f2] = wuhanChords[Math.floor(Math.random() * wuhanChords.length)]
+      const mix = ctx.createGain()
+      mix.gain.setValueAtTime(0.0001, now)
+      mix.gain.linearRampToValueAtTime(0.011, now + 1.15)
+      mix.gain.exponentialRampToValueAtTime(0.0001, now + 3.6)
+      const panOut = connectWithPan(ctx, mix, ambientBus, pan)
+      const o1 = ctx.createOscillator()
+      const o2 = ctx.createOscillator()
+      o1.type = 'sine'
+      o2.type = 'sine'
+      o1.frequency.setValueAtTime(f1, now)
+      o2.frequency.setValueAtTime(f2, now)
+      o1.connect(mix)
+      o2.connect(mix)
+      o1.start(now)
+      o2.start(now)
+      o1.stop(now + 3.7)
+      o2.stop(now + 3.7)
+      o1.onended = () => {
+        o1.disconnect()
+        o2.disconnect()
+        mix.disconnect()
+        if (panOut !== mix) panOut.disconnect()
+      }
+      return
+    }
+
+    if (currentFishery === 'huanghe') {
+      // 陕晋黄河：浑厚开阔大江大河低中频纯五度泛音共鸣
+      const chords: Array<[number, number]> = [
+        [196.0, 293.66], // G3 + D4
+        [220.0, 329.63], // A3 + E4
+        [261.63, 392.0], // C4 + G4
+      ]
       const [f1, f2] = chords[Math.floor(Math.random() * chords.length)]
       const pan = (Math.random() - 0.5) * 0.7
       const mix = ctx.createGain()

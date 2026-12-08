@@ -338,7 +338,24 @@ function computeArchipelagoCenter(
   )
 }
 
-/** 计算当前钓场全景构图（0 池塘中国名胜居中赏景；含池塘群岛时按质心舒适构图） */
+/** 武汉三镇江岸与桥墩虚拟避障圆（供小轮渡平滑绕岸巡航，不影响地形/水面渲染） */
+const WUHAN_SCENIC_NAV_OBSTACLES: readonly IslandPlacement[] = [
+  // 武昌南岸蛇山与珞珈樱花山坡（左/中/右三段）
+  { id: 'wh-nav-s1', kind: 'slot', archetype: 'harbour', x: -10.5, z: -8.6, radius: 5.4, shoalRadius: 6.2, peakHeight: 1.8, seed: 0.1, gx: 0, gz: 0, accentColor: '#768391' },
+  { id: 'wh-nav-s2', kind: 'slot', archetype: 'harbour', x: -1.6, z: -9.4, radius: 6.0, shoalRadius: 6.8, peakHeight: 2.0, seed: 0.2, gx: 0, gz: 0, accentColor: '#768391' },
+  { id: 'wh-nav-s3', kind: 'slot', archetype: 'harbour', x: 9.2, z: -8.8, radius: 5.8, shoalRadius: 6.6, peakHeight: 2.0, seed: 0.3, gx: 0, gz: 0, accentColor: '#768391' },
+  // 前景左翼：汉口江汉关半岛 & 知音号停泊区
+  { id: 'wh-nav-hk', kind: 'slot', archetype: 'harbour', x: -10.4, z: 7.6, radius: 4.5, shoalRadius: 5.2, peakHeight: 1.4, seed: 0.4, gx: 0, gz: 0, accentColor: '#768391' },
+  { id: 'wh-nav-zy', kind: 'slot', archetype: 'harbour', x: -7.1, z: 3.45, radius: 2.1, shoalRadius: 2.6, peakHeight: 1.0, seed: 0.45, gx: 0, gz: 0, accentColor: '#768391' },
+  // 前景右翼：汉阳晴川阁与户部巷江滩半岛
+  { id: 'wh-nav-hy', kind: 'slot', archetype: 'harbour', x: 10.8, z: 8.0, radius: 4.8, shoalRadius: 5.5, peakHeight: 1.4, seed: 0.5, gx: 0, gz: 0, accentColor: '#768391' },
+  // 长江大桥 3 座水中桥墩
+  { id: 'wh-nav-p1', kind: 'slot', archetype: 'harbour', x: -7.0, z: -1.75, radius: 1.4, shoalRadius: 1.8, peakHeight: 1.2, seed: 0.6, gx: 0, gz: 0, accentColor: '#768391' },
+  { id: 'wh-nav-p2', kind: 'slot', archetype: 'harbour', x: -0.6, z: 0.6, radius: 1.4, shoalRadius: 1.8, peakHeight: 1.2, seed: 0.7, gx: 0, gz: 0, accentColor: '#768391' },
+  { id: 'wh-nav-p3', kind: 'slot', archetype: 'harbour', x: 5.8, z: 2.95, radius: 1.4, shoalRadius: 1.8, peakHeight: 1.2, seed: 0.8, gx: 0, gz: 0, accentColor: '#768391' },
+]
+
+/** 计算当前钓场全景构图（0 池塘中国名胜居中赏景；含池塘群岛时加权居中确保名胜主景居于视觉焦点） */
 function computeFisheryOverviewPose(
   isFishingScene: boolean,
   islands: readonly IslandPlacement[],
@@ -359,27 +376,31 @@ function computeFisheryOverviewPose(
     const focusNodes = islands.filter((i) => i.kind === 'pond' || i.kind === 'construction')
     let cx = 0
     let cz = 0
+    let totalWeight = 0
     for (const n of focusNodes) {
-      cx += n.x
-      cz += n.z
+      // 给中央名胜主景更高构图权重，避免少量池塘岛把黄鹤楼/断桥等核心地标挤到画面边缘
+      const w = n.kind === 'construction' ? 2.6 : 1.0
+      cx += n.x * w
+      cz += n.z * w
+      totalWeight += w
     }
-    cx /= focusNodes.length
-    cz /= focusNodes.length
+    cx /= Math.max(1, totalWeight)
+    cz /= Math.max(1, totalWeight)
     let maxSpan = 0
     for (const n of focusNodes) {
       const d = Math.hypot(n.x - cx, n.z - cz) + n.radius
       if (d > maxSpan) maxSpan = d
     }
-    const baseDist = wide ? 38 : 34
-    const distance = clamp(baseDist + maxSpan * 0.82, 46, MAX_DISTANCE - 4)
+    const baseDist = wide ? 37 : 32
+    const distance = clamp(baseDist + maxSpan * 0.72, 42, MAX_DISTANCE - 4)
     return {
       target: new THREE.Vector3(
         clamp(cx, -MAX_PAN_RADIUS, MAX_PAN_RADIUS),
-        0.95,
+        1.55,
         clamp(cz, -MAX_PAN_RADIUS, MAX_PAN_RADIUS),
       ),
       distance,
-      polar: HERO_POLAR,
+      polar: biome?.cameraPreset?.polar ?? HERO_POLAR,
       azimuth: biome?.cameraPreset?.azimuth ?? HERO_AZIMUTH,
     }
   }
@@ -970,7 +991,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         sampleTerrainHeight(initPreferredBoat[0], initPreferredBoat[1], initTerrainIslands) < -0.55
           ? initPreferredBoat
           : findSafeBoatSpawn(initTerrainIslands)
-      const boat = createBoatActor(mats, boatX0, boatZ0)
+      const boat = createBoatActor(mats, boatX0, boatZ0, initFisheryKey)
       boat.setFirstPersonMode(boatCamActiveRef.current)
       scene.add(boat.group)
 
@@ -1367,6 +1388,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       const helmLook = new THREE.Vector3()
       const finalLook = new THREE.Vector3()
       const camUpVec = new THREE.Vector3(0, 1, 0)
+      const boatNavScratch: IslandPlacement[] = []
       let lastReportedBoatSpeed = -1
 
       const tick = (nowMs: number) => {
@@ -1486,7 +1508,17 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
             Math.abs(boat.speed) <= 0.02
               ? 0
               : dt
-          const boatNavIslands = cur.terrainIslands
+          let boatNavIslands: readonly IslandPlacement[] = cur.terrainIslands
+          if (cur.activeFisheryKey === 'wuhan') {
+            boatNavScratch.length = 0
+            for (let i = 0; i < cur.terrainIslands.length; i += 1) {
+              boatNavScratch.push(cur.terrainIslands[i])
+            }
+            for (let i = 0; i < WUHAN_SCENIC_NAV_OBSTACLES.length; i += 1) {
+              boatNavScratch.push(WUHAN_SCENIC_NAV_OBSTACLES[i])
+            }
+            boatNavIslands = boatNavScratch
+          }
           boat.update(animTime, boatDt, { forward: boatForwardInput, turn }, boatNavIslands)
           // 航行半径随当前钓场群岛范围动态扩展，避开所有池塘岛并避免驶入远景山幕后方
           let maxIslandDist = 0
@@ -1983,6 +2015,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       prevSceneKeyRef.current = sceneKey
       const eng = engineRef.current
       if (!eng) return
+      eng.boat.setStyle(activeFisheryKey)
       const pose = computeFisheryOverviewPose(isFishingScene, islands, activeBiome, false)
       eng.camTargetGoal.copy(pose.target)
       eng.distanceGoal = pose.distance

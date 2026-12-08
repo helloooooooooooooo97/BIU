@@ -110,9 +110,32 @@ interface ShuttleTrainAnim {
   whistleBeacon: THREE.Mesh
 }
 
+interface CherryPetal {
+  mesh: THREE.Mesh
+  baseX: number
+  baseY: number
+  baseZ: number
+  phase: number
+  speed: number
+  driftX: number
+  driftZ: number
+}
+
+interface BridgeBusAnim {
+  group: THREE.Group
+  minX: number
+  maxX: number
+  y: number
+  laneZ: number
+  dir: 1 | -1
+  speed: number
+  phase: number
+}
+
 interface SharedEastCache {
   // 共享基础与自然几何体
   snowflakeGeo: THREE.BufferGeometry
+  cherryPetalGeo: THREE.BufferGeometry
   lotusPadGeo: THREE.BufferGeometry
   steamSphereGeo: THREE.BufferGeometry
   moonGlintGeo: THREE.BufferGeometry
@@ -157,9 +180,26 @@ interface SharedEastCache {
   snakeHillCliffMat: THREE.MeshStandardMaterial
   wuhanStoneMat: THREE.MeshStandardMaterial
   wuhanPlaqueMat: THREE.MeshStandardMaterial
+  wuhanUniArchMat: THREE.MeshStandardMaterial
+  whuPeacockTileMat: THREE.MeshStandardMaterial
+  whuWallStoneMat: THREE.MeshStandardMaterial
+  cherryBlossomPinkMat: THREE.MeshStandardMaterial
+  cherryBlossomLightMat: THREE.MeshStandardMaterial
+  cherryPetalMat: THREE.MeshBasicMaterial
   bridgeSteelMat: THREE.MeshStandardMaterial
   bridgeDeckRoadMat: THREE.MeshStandardMaterial
   bridgeTowerMat: THREE.MeshStandardMaterial
+  bridgeGreenRoofMat: THREE.MeshStandardMaterial
+  yingwuzhouOrangeMat: THREE.MeshStandardMaterial
+  jianghanguanStoneMat: THREE.MeshStandardMaterial
+  copperDomeMat: THREE.MeshStandardMaterial
+  jianghanguanClockMat: THREE.MeshStandardMaterial
+  qingchuanPlaqueMat: THREE.MeshStandardMaterial
+  hubuxiangArchMat: THREE.MeshStandardMaterial
+  zhiyinHullMat: THREE.MeshStandardMaterial
+  zhiyinSignMat: THREE.MeshStandardMaterial
+  busRedMat: THREE.MeshStandardMaterial
+  busCreamMat: THREE.MeshStandardMaterial
   railSteelMat: THREE.MeshStandardMaterial
   trainGreenMat: THREE.MeshStandardMaterial
   trainStripeMat: THREE.MeshStandardMaterial
@@ -178,6 +218,7 @@ interface SharedEastCache {
   sycamoreBarkMat: THREE.MeshStandardMaterial
   sycamoreGreenMat: THREE.MeshStandardMaterial
   sycamoreAmberMat: THREE.MeshStandardMaterial
+  sycamoreBronzeMat: THREE.MeshStandardMaterial
   skylineTowerMat: THREE.MeshStandardMaterial
   skylineTowerWarmMat: THREE.MeshStandardMaterial
   skylineHillMat: THREE.MeshStandardMaterial
@@ -509,6 +550,104 @@ function bakeReganmianSignTexture(): THREE.CanvasTexture | null {
   })
 }
 
+function bakeWuhanUniArchTexture(): THREE.CanvasTexture | null {
+  return createProceduralCanvasTexture(320, 96, (ctx, w, h) => {
+    ctx.fillStyle = '#f1eee6'
+    ctx.fillRect(0, 0, w, h)
+    ctx.strokeStyle = '#156d6e'
+    ctx.lineWidth = 7
+    ctx.strokeRect(5, 5, w - 10, h - 10)
+    ctx.strokeStyle = '#b48a3e'
+    ctx.lineWidth = 2.5
+    ctx.strokeRect(13, 13, w - 26, h - 26)
+    ctx.fillStyle = '#144c4d'
+    ctx.font = 'bold 40px serif'
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillText('国立武汉大学', w * 0.5, h * 0.52)
+  })
+}
+
+function bakeJianghanguanClockTexture(): THREE.CanvasTexture | null {
+  return createProceduralCanvasTexture(192, 192, (ctx, w, h) => {
+    const cx = w * 0.5
+    const cy = h * 0.5
+    ctx.fillStyle = '#fef7e6'
+    ctx.fillRect(0, 0, w, h)
+    ctx.strokeStyle = '#293548'
+    ctx.lineWidth = 10
+    ctx.beginPath()
+    ctx.arc(cx, cy, 82, 0, TAU)
+    ctx.stroke()
+    ctx.strokeStyle = '#b48a3e'
+    ctx.lineWidth = 3
+    ctx.beginPath()
+    ctx.arc(cx, cy, 72, 0, TAU)
+    ctx.stroke()
+    // 12 刻度
+    for (let i = 0; i < 12; i += 1) {
+      const a = (i / 12) * TAU
+      const r0 = i % 3 === 0 ? 52 : 60
+      const r1 = 70
+      ctx.strokeStyle = '#1e293b'
+      ctx.lineWidth = i % 3 === 0 ? 5 : 2.5
+      ctx.beginPath()
+      ctx.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0)
+      ctx.lineTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1)
+      ctx.stroke()
+    }
+    ctx.fillStyle = '#b48a3e'
+    ctx.beginPath()
+    ctx.arc(cx, cy, 6, 0, TAU)
+    ctx.fill()
+  })
+}
+
+function bakeQingchuanPlaqueTexture(): THREE.CanvasTexture | null {
+  return createProceduralCanvasTexture(224, 96, (ctx, w, h) => {
+    ctx.fillStyle = '#123632'
+    ctx.fillRect(0, 0, w, h)
+    ctx.strokeStyle = '#eab308'
+    ctx.lineWidth = 7
+    ctx.strokeRect(5, 5, w - 10, h - 10)
+    ctx.fillStyle = '#fde047'
+    ctx.font = 'bold 46px serif'
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillText('晴川阁', w * 0.5, h * 0.52)
+  })
+}
+
+function bakeHubuxiangArchTexture(): THREE.CanvasTexture | null {
+  return createProceduralCanvasTexture(256, 88, (ctx, w, h) => {
+    ctx.fillStyle = '#7f1d1d'
+    ctx.fillRect(0, 0, w, h)
+    ctx.strokeStyle = '#f59e0b'
+    ctx.lineWidth = 6
+    ctx.strokeRect(5, 5, w - 10, h - 10)
+    ctx.fillStyle = '#fef08a'
+    ctx.font = 'bold 42px serif'
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillText('户部巷', w * 0.5, h * 0.53)
+  })
+}
+
+function bakeZhiyinShipSignTexture(): THREE.CanvasTexture | null {
+  return createProceduralCanvasTexture(224, 72, (ctx, w, h) => {
+    ctx.fillStyle = '#172336'
+    ctx.fillRect(0, 0, w, h)
+    ctx.strokeStyle = '#f59e0b'
+    ctx.lineWidth = 4
+    ctx.strokeRect(4, 4, w - 8, h - 8)
+    ctx.fillStyle = '#fde68a'
+    ctx.font = 'bold 34px serif'
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillText('知音号', w * 0.5, h * 0.54)
+  })
+}
+
 function bakeDuanqiaoSteleTexture(): THREE.CanvasTexture | null {
   return createProceduralCanvasTexture(128, 288, (ctx, w, h) => {
     ctx.fillStyle = '#475569'
@@ -559,22 +698,34 @@ function bakeSkylineWindowTexture(warmBias: boolean): THREE.CanvasTexture | null
     128,
     256,
     (ctx, w, h) => {
-      ctx.fillStyle = '#1e2b45'
+      // 高级玻璃幕墙渐层底色（避免卡通大黑块）
+      const bg = ctx.createLinearGradient(0, 0, 0, h)
+      bg.addColorStop(0, warmBias ? '#293852' : '#243550')
+      bg.addColorStop(1, '#1a263b')
+      ctx.fillStyle = bg
       ctx.fillRect(0, 0, w, h)
-      const cols = 8
-      const rows = 24
+
+      // 细密玻璃幕墙窗带（16x42 高密度，远看像真实江城夜景玻璃幕墙）
+      const cols = 16
+      const rows = 42
       const cw = w / cols
       const rh = h / rows
-      for (let r = 1; r < rows - 1; r += 1) {
+      for (let r = 2; r < rows - 2; r += 1) {
+        // 每隔 8 层一条极细的建筑结构腰线
+        if (r % 8 === 0) {
+          ctx.fillStyle = warmBias ? 'rgba(253, 224, 71, 0.22)' : 'rgba(103, 232, 249, 0.22)'
+          ctx.fillRect(0, r * rh, w, 1.5)
+          continue
+        }
         for (let c = 0; c < cols; c += 1) {
-          const hVal = seededUnit(r * 19 + c * 7 + (warmBias ? 13 : 41))
-          if (hVal < 0.36) continue
+          const hVal = seededUnit(r * 23 + c * 11 + (warmBias ? 17 : 53))
+          if (hVal < 0.56) continue
           if (warmBias) {
-            ctx.fillStyle = hVal > 0.78 ? '#fde68a' : hVal > 0.56 ? '#fb923c' : '#93c5fd'
+            ctx.fillStyle = hVal > 0.86 ? '#fef3c7' : hVal > 0.72 ? '#fcd34d' : '#93c5fd'
           } else {
-            ctx.fillStyle = hVal > 0.76 ? '#67e8f9' : hVal > 0.54 ? '#fde047' : '#c084fc'
+            ctx.fillStyle = hVal > 0.86 ? '#a5f3fc' : hVal > 0.72 ? '#fde68a' : '#7dd3fc'
           }
-          ctx.fillRect(c * cw + 3, r * rh + 3, cw - 6, rh - 5)
+          ctx.fillRect(c * cw + 1.5, r * rh + 1.5, Math.max(1.5, cw - 3.0), Math.max(1.5, rh - 2.8))
         }
       }
     },
@@ -588,6 +739,9 @@ function getSharedEastCache(): SharedEastCache {
   // 共享几何体
   const snowflakeGeo = new THREE.OctahedronGeometry(0.068, 0)
   snowflakeGeo.scale(1.18, 0.34, 1.18)
+
+  const cherryPetalGeo = new THREE.CircleGeometry(0.085, 5)
+  cherryPetalGeo.scale(1.25, 0.78, 1)
 
   const lotusPadGeo = new THREE.CylinderGeometry(
     0.42,
@@ -622,11 +776,16 @@ function getSharedEastCache(): SharedEastCache {
   const plumBlossomClusterGeo = mergeGeometries(plumParts)
 
   const willowLeafPuffGeo = createOrganicBlobGeometry(0.68, 9.2, 0.66, 0.24, 2)
-  const sycamorePuffGeo = createOrganicBlobGeometry(0.86, 5.4, 0.72, 0.25, 2)
+  const sycamorePuffGeo = createOrganicBlobGeometry(0.86, 5.4, 0.66, 0.22, 2)
   const pineTierGeo = new THREE.ConeGeometry(0.85, 1.45, 7)
 
   // 共享程序化贴图
   const wuhanPlaqueTex = bakeWuhanPlaqueTexture()
+  const wuhanUniArchTex = bakeWuhanUniArchTexture()
+  const jianghanguanClockTex = bakeJianghanguanClockTexture()
+  const qingchuanPlaqueTex = bakeQingchuanPlaqueTexture()
+  const hubuxiangArchTex = bakeHubuxiangArchTexture()
+  const zhiyinSignTex = bakeZhiyinShipSignTexture()
   const wuhanNeonTex = bakeWuhanNeonTexture()
   const hanyangCheckinTex = bakeHanyangCheckinTexture()
   const reganmianSignTex = bakeReganmianSignTexture()
@@ -637,6 +796,7 @@ function getSharedEastCache(): SharedEastCache {
 
   sharedEastCache = {
     snowflakeGeo,
+    cherryPetalGeo,
     lotusPadGeo,
     steamSphereGeo,
     moonGlintGeo,
@@ -839,6 +999,46 @@ function getSharedEastCache(): SharedEastCache {
       roughness: 0.38,
       metalness: 0.2,
     }),
+    wuhanUniArchMat: new THREE.MeshStandardMaterial({
+      color: '#ffffff',
+      map: wuhanUniArchTex,
+      emissive: '#f5f0e1',
+      emissiveIntensity: 0.14,
+      roughness: 0.54,
+      metalness: 0.06,
+    }),
+    whuPeacockTileMat: new THREE.MeshStandardMaterial({
+      color: '#176e70',
+      emissive: '#0e4547',
+      emissiveIntensity: 0.14,
+      roughness: 0.34,
+      metalness: 0.32,
+    }),
+    whuWallStoneMat: new THREE.MeshStandardMaterial({
+      color: '#d6d1c4',
+      roughness: 0.82,
+      metalness: 0.04,
+    }),
+    cherryBlossomPinkMat: new THREE.MeshStandardMaterial({
+      color: '#f9b4c8',
+      emissive: '#f472b6',
+      emissiveIntensity: 0.14,
+      roughness: 0.68,
+      metalness: 0.02,
+    }),
+    cherryBlossomLightMat: new THREE.MeshStandardMaterial({
+      color: '#fde2ea',
+      emissive: '#fbcfe8',
+      emissiveIntensity: 0.18,
+      roughness: 0.66,
+      metalness: 0.02,
+    }),
+    cherryPetalMat: new THREE.MeshBasicMaterial({
+      color: '#fbcfe8',
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.88,
+    }),
     bridgeSteelMat: new THREE.MeshStandardMaterial({
       color: '#344759',
       roughness: 0.44,
@@ -853,6 +1053,84 @@ function getSharedEastCache(): SharedEastCache {
       color: '#dfd0b8',
       roughness: 0.7,
       metalness: 0.06,
+    }),
+    bridgeGreenRoofMat: new THREE.MeshStandardMaterial({
+      color: '#1b6d52',
+      emissive: '#0c3f30',
+      emissiveIntensity: 0.14,
+      roughness: 0.34,
+      metalness: 0.3,
+    }),
+    yingwuzhouOrangeMat: new THREE.MeshStandardMaterial({
+      color: '#e85124',
+      emissive: '#b83214',
+      emissiveIntensity: 0.22,
+      roughness: 0.44,
+      metalness: 0.24,
+      fog: true,
+    }),
+    jianghanguanStoneMat: new THREE.MeshStandardMaterial({
+      color: '#dcd6c8',
+      roughness: 0.76,
+      metalness: 0.04,
+    }),
+    copperDomeMat: new THREE.MeshStandardMaterial({
+      color: '#3f8a75',
+      emissive: '#1e4d41',
+      emissiveIntensity: 0.12,
+      roughness: 0.42,
+      metalness: 0.42,
+    }),
+    jianghanguanClockMat: new THREE.MeshStandardMaterial({
+      color: '#ffffff',
+      map: jianghanguanClockTex,
+      emissive: '#fef3c7',
+      emissiveMap: jianghanguanClockTex,
+      emissiveIntensity: 0.68,
+      roughness: 0.32,
+      metalness: 0.06,
+    }),
+    qingchuanPlaqueMat: new THREE.MeshStandardMaterial({
+      color: '#ffffff',
+      map: qingchuanPlaqueTex,
+      emissive: '#854d0e',
+      emissiveIntensity: 0.28,
+      roughness: 0.4,
+      metalness: 0.16,
+    }),
+    hubuxiangArchMat: new THREE.MeshStandardMaterial({
+      color: '#ffffff',
+      map: hubuxiangArchTex,
+      emissive: '#92400e',
+      emissiveIntensity: 0.3,
+      roughness: 0.4,
+      metalness: 0.12,
+    }),
+    zhiyinHullMat: new THREE.MeshStandardMaterial({
+      color: '#f3ede0',
+      roughness: 0.46,
+      metalness: 0.1,
+    }),
+    zhiyinSignMat: new THREE.MeshStandardMaterial({
+      color: '#ffffff',
+      map: zhiyinSignTex,
+      emissive: '#f59e0b',
+      emissiveMap: zhiyinSignTex,
+      emissiveIntensity: 0.55,
+      roughness: 0.34,
+      metalness: 0.14,
+    }),
+    busRedMat: new THREE.MeshStandardMaterial({
+      color: '#dc2626',
+      emissive: '#7f1d1d',
+      emissiveIntensity: 0.16,
+      roughness: 0.36,
+      metalness: 0.22,
+    }),
+    busCreamMat: new THREE.MeshStandardMaterial({
+      color: '#fef3c7',
+      roughness: 0.42,
+      metalness: 0.12,
     }),
     railSteelMat: new THREE.MeshStandardMaterial({
       color: '#94a3b8',
@@ -943,45 +1221,50 @@ function getSharedEastCache(): SharedEastCache {
       metalness: 0.03,
     }),
     sycamoreGreenMat: new THREE.MeshStandardMaterial({
-      color: '#4d7c47',
-      roughness: 0.78,
+      color: '#527848',
+      roughness: 0.8,
       metalness: 0.02,
     }),
     sycamoreAmberMat: new THREE.MeshStandardMaterial({
-      color: '#c98a32',
-      roughness: 0.74,
-      metalness: 0.04,
+      color: '#c9a056',
+      roughness: 0.78,
+      metalness: 0.03,
+    }),
+    sycamoreBronzeMat: new THREE.MeshStandardMaterial({
+      color: '#9c7844',
+      roughness: 0.82,
+      metalness: 0.03,
     }),
     skylineTowerMat: new THREE.MeshStandardMaterial({
-      color: '#8da4c4',
+      color: '#6b7f9e',
       map: skylineCoolTex,
-      emissive: '#67e8f9',
+      emissive: '#38bdf8',
       emissiveMap: skylineCoolTex,
-      emissiveIntensity: 0.42,
-      roughness: 0.58,
-      metalness: 0.22,
+      emissiveIntensity: 0.22,
+      roughness: 0.62,
+      metalness: 0.26,
       fog: true,
     }),
     skylineTowerWarmMat: new THREE.MeshStandardMaterial({
-      color: '#94a3bd',
+      color: '#7385a1',
       map: skylineWarmTex,
-      emissive: '#fbbf24',
+      emissive: '#f59e0b',
       emissiveMap: skylineWarmTex,
-      emissiveIntensity: 0.46,
-      roughness: 0.58,
-      metalness: 0.2,
+      emissiveIntensity: 0.24,
+      roughness: 0.62,
+      metalness: 0.22,
       fog: true,
     }),
     skylineHillMat: new THREE.MeshStandardMaterial({
-      color: '#465874',
-      roughness: 0.95,
+      color: '#4c6278',
+      roughness: 0.96,
       metalness: 0.0,
       fog: true,
     }),
     tvTowerShaftMat: new THREE.MeshStandardMaterial({
       color: '#b6c4d8',
       emissive: '#3b82f6',
-      emissiveIntensity: 0.16,
+      emissiveIntensity: 0.14,
       roughness: 0.46,
       metalness: 0.35,
       fog: true,
@@ -1221,7 +1504,7 @@ function buildSnowWeepingWillow(
   return willow
 }
 
-/** 武汉江滩法国梧桐：斑驳树皮弯曲分叉主干 + 多簇翠绿/秋金有机大树冠 */
+/** 武汉江滩法国梧桐：斑驳树皮弯曲分叉主干 + 舒展三色橄榄绿/秋金/焦糖大树冠 */
 function buildSycamoreTree(
   cache: SharedEastCache,
   seed: number,
@@ -1229,16 +1512,16 @@ function buildSycamoreTree(
   scale = 1.0,
 ): THREE.Group {
   const tree = new THREE.Group()
-  const leanX = (seededUnit(seed * 4.1) - 0.5) * 0.4
-  const leanZ = (seededUnit(seed * 6.3) - 0.5) * 0.4
+  const leanX = (seededUnit(seed * 4.1) - 0.5) * 0.36
+  const leanZ = (seededUnit(seed * 6.3) - 0.5) * 0.36
 
   const trunkCurve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(0, -0.2, 0),
     new THREE.Vector3(leanX * 0.35, 1.05, leanZ * 0.35),
-    new THREE.Vector3(leanX, 2.25, leanZ),
+    new THREE.Vector3(leanX, 2.2, leanZ),
   ])
   const trunk = new THREE.Mesh(
-    createTaperedTubeGeometry(trunkCurve, 9, 7, 0.24, 0.12, 0.03, 5),
+    createTaperedTubeGeometry(trunkCurve, 9, 7, 0.22, 0.11, 0.03, 5),
     cache.sycamoreBarkMat,
   )
   tree.add(trunk)
@@ -1248,38 +1531,41 @@ function buildSycamoreTree(
   crownGroup.position.copy(crownBase)
   tree.add(crownGroup)
 
-  const branchOffsets: Array<[number, number, number, number, boolean]> = [
-    [0.0, 0.95, 0.0, 1.18, false],
-    [0.92, 0.55, 0.52, 0.96, true],
-    [-0.95, 0.62, 0.38, 0.98, false],
-    [0.42, 0.58, -0.88, 0.92, false],
-    [-0.56, 0.48, -0.78, 0.88, true],
-    [0.18, 1.28, -0.22, 0.82, true],
+  const branchOffsets: Array<[number, number, number, number, 0 | 1 | 2]> = [
+    [0.0, 0.84, 0.0, 1.24, 0],
+    [0.98, 0.44, 0.48, 0.98, 1],
+    [-0.98, 0.5, 0.36, 1.0, 0],
+    [0.44, 0.48, -0.9, 0.94, 2],
+    [-0.58, 0.42, -0.78, 0.9, 1],
+    [0.16, 1.12, -0.2, 0.84, 2],
   ]
 
   for (let i = 0; i < branchOffsets.length; i += 1) {
-    const [ox, oy, oz, rScale, isAmber] = branchOffsets[i]
+    const [ox, oy, oz, rScale, tone] = branchOffsets[i]
     if (i > 0 && i < 5) {
       const limb = createStrutBetween(
         new THREE.Vector3(0, -0.1, 0),
         new THREE.Vector3(ox * 0.78, oy * 0.78, oz * 0.78),
-        0.075,
+        0.07,
         cache.sycamoreBarkMat,
         6,
       )
       crownGroup.add(limb)
     }
-    const puff = new THREE.Mesh(
-      cache.sycamorePuffGeo,
-      isAmber ? cache.sycamoreAmberMat : cache.sycamoreGreenMat,
-    )
+    const mat =
+      tone === 1
+        ? cache.sycamoreAmberMat
+        : tone === 2
+          ? cache.sycamoreBronzeMat
+          : cache.sycamoreGreenMat
+    const puff = new THREE.Mesh(cache.sycamorePuffGeo, mat)
     puff.position.set(ox, oy, oz)
     puff.rotation.set(
-      seededUnit(seed + i * 3.1) * 1.4,
+      seededUnit(seed + i * 3.1) * 1.1,
       seededUnit(seed + i * 7.3) * TAU,
-      seededUnit(seed + i * 5.9) * 1.1,
+      seededUnit(seed + i * 5.9) * 0.9,
     )
-    puff.scale.set(rScale * 1.08, rScale * 0.78, rScale)
+    puff.scale.set(rScale * 1.2, rScale * 0.64, rScale * 1.12)
     crownGroup.add(puff)
   }
 
@@ -1288,11 +1574,90 @@ function buildSycamoreTree(
     baseRotX: 0,
     baseRotY: 0,
     baseRotZ: 0,
-    ampX: 0.028,
-    ampY: 0.015,
-    ampZ: 0.036,
+    ampX: 0.026,
+    ampY: 0.014,
+    ampZ: 0.032,
     speed: 1.05 + seededUnit(seed * 9.7) * 0.45,
     phase: seed * 4.3,
+  })
+
+  tree.scale.setScalar(scale)
+  return tree
+}
+
+/** 武汉大学樱花大道浪漫樱花树：深褐曲干 + 蓬松粉白/樱粉多层花云 */
+function buildCherryBlossomTree(
+  cache: SharedEastCache,
+  seed: number,
+  swayNodes: SwayNode[],
+  scale = 1.0,
+): THREE.Group {
+  const tree = new THREE.Group()
+  const leanX = (seededUnit(seed * 5.3) - 0.5) * 0.52
+  const leanZ = (seededUnit(seed * 7.1) - 0.5) * 0.46
+
+  const trunkCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, -0.18, 0),
+    new THREE.Vector3(leanX * 0.4, 0.92, leanZ * 0.4),
+    new THREE.Vector3(leanX, 1.92, leanZ),
+  ])
+  const trunk = new THREE.Mesh(
+    createTaperedTubeGeometry(trunkCurve, 8, 7, 0.19, 0.09, 0.025, 4),
+    cache.plumBarkMat,
+  )
+  tree.add(trunk)
+
+  const crownGroup = new THREE.Group()
+  crownGroup.position.copy(trunkCurve.getPointAt(0.9))
+  tree.add(crownGroup)
+
+  const blossomClouds: Array<[number, number, number, number, boolean]> = [
+    [0.0, 0.88, 0.0, 1.16, true],
+    [0.92, 0.52, 0.42, 0.96, false],
+    [-0.94, 0.56, 0.36, 0.98, true],
+    [0.48, 0.46, -0.82, 0.88, false],
+    [-0.56, 0.44, -0.76, 0.92, true],
+    [0.14, 1.18, -0.16, 0.84, false],
+    [0.08, 0.32, 0.84, 0.78, true],
+  ]
+
+  for (let i = 0; i < blossomClouds.length; i += 1) {
+    const [ox, oy, oz, rScale, isLight] = blossomClouds[i]
+    if (i > 0 && i < 5) {
+      crownGroup.add(
+        createStrutBetween(
+          new THREE.Vector3(0, -0.06, 0),
+          new THREE.Vector3(ox * 0.76, oy * 0.72, oz * 0.76),
+          0.056,
+          cache.plumBarkMat,
+          5,
+        ),
+      )
+    }
+    const cloud = new THREE.Mesh(
+      cache.sycamorePuffGeo,
+      isLight ? cache.cherryBlossomLightMat : cache.cherryBlossomPinkMat,
+    )
+    cloud.position.set(ox, oy, oz)
+    cloud.rotation.set(
+      seededUnit(seed + i * 2.9) * 1.2,
+      seededUnit(seed + i * 6.7) * TAU,
+      seededUnit(seed + i * 4.3) * 0.8,
+    )
+    cloud.scale.set(rScale * 1.16, rScale * 0.62, rScale * 1.1)
+    crownGroup.add(cloud)
+  }
+
+  swayNodes.push({
+    obj: crownGroup,
+    baseRotX: 0,
+    baseRotY: 0,
+    baseRotZ: 0,
+    ampX: 0.032,
+    ampY: 0.016,
+    ampZ: 0.038,
+    speed: 1.12 + seededUnit(seed * 8.1) * 0.42,
+    phase: seed * 3.7,
   })
 
   tree.scale.setScalar(scale)
@@ -2392,7 +2757,7 @@ function buildDuanqiaoScenic(
 }
 
 // ============================================================================
-// 🌉 场景 2：湖北 · 武汉长江（真双岸夹江、30m 双层大桥小火车、5 层黄鹤楼与赛博江城）
+// 🌉 场景 2：湖北 · 武汉长江（武汉三镇全景：黄鹤楼 + 武大樱花牌坊老斋舍 + 长江大桥公铁双层 + 江汉关钟楼 + 知音号 + 晴川阁 + 户部巷热干面 + 鹦鹉洲大桥 + 龟山电视塔 + 武汉绿地中心）
 // ============================================================================
 
 function buildWuhanScenic(
@@ -2405,100 +2770,114 @@ function buildWuhanScenic(
   const lanternMat = mats.lanternGlow.clone()
   lanternMat.emissiveIntensity = 1.6
 
+  const skylineCoolDynamicMat = cache.skylineTowerMat.clone()
+  const skylineWarmDynamicMat = cache.skylineTowerWarmMat.clone()
+
   const blobs: ScenicBlobActor[] = []
   const swayNodes: SwayNode[] = []
   const steamPuffs: SteamPuff[] = []
   const twinkleNodes: TwinkleNode[] = []
   const lanternSwings: THREE.Object3D[] = []
+  const cherryPetals: CherryPetal[] = []
+  const bridgeBuses: BridgeBusAnim[] = []
+  const clockHandMinutePivots: THREE.Object3D[] = []
+  const clockHandHourPivots: THREE.Object3D[] = []
 
   // --------------------------------------------------------------------------
-  // 1. 南岸武昌蛇山高台与青石江滩（x = -16 .. +12, z = -14 .. -3.8）
+  // 1. 南岸 · 武昌蛇山高台、珞珈樱花山坡与青石江滩（x = -15.4 .. +15.2, z = -14.8 .. -4.0）
   // --------------------------------------------------------------------------
   const southBank = new THREE.Group()
   group.add(southBank)
 
-  // 1a. 阶梯青石江滩大堤（从水底 y = -2.0 逐级升至江滩广场 y = 0.88）
+  // 1a. 阶梯青石江滩大堤（从水底 y = -2.0 逐级升至江滩广场 y = 0.88，向东延展承载武大樱花坡）
   const lowerEmbankment = new THREE.Mesh(
-    createRoundedSolid(28.5, 4.4, 2.25, 0.55, 0.03),
+    createRoundedSolid(30.6, 4.6, 2.25, 0.85, 0.03),
     cache.wetBluestoneMat,
   )
-  lowerEmbankment.position.set(-2.0, -1.92, -5.85)
+  lowerEmbankment.position.set(-0.2, -1.92, -6.0)
   southBank.add(lowerEmbankment)
 
   const midStep = new THREE.Mesh(
-    createRoundedSolid(27.8, 3.8, 0.44, 0.42, 0.025),
+    createRoundedSolid(29.8, 4.0, 0.44, 0.72, 0.025),
     cache.wuhanStoneMat,
   )
-  midStep.position.set(-2.0, 0.24, -6.1)
+  midStep.position.set(-0.2, 0.24, -6.2)
   southBank.add(midStep)
 
   const plazaSlab = new THREE.Mesh(
-    createRoundedSolid(27.0, 3.8, 0.36, 0.35, 0.02),
+    createRoundedSolid(29.0, 3.8, 0.36, 0.65, 0.02),
     cache.graniteMat,
   )
-  plazaSlab.position.set(-2.0, 0.54, -6.2)
+  plazaSlab.position.set(-0.2, 0.54, -6.3)
   southBank.add(plazaSlab)
 
-  // 滨江青石护栏与暖光柱灯（沿 z = -4.45，中央留出亲水石阶码头口）
+  // 滨江青石护栏与暖光柱灯（沿 z = -4.5，中央留出亲水石阶码头口）
   const southRailPostGeo = new THREE.BoxGeometry(0.14, 0.56, 0.14)
-  for (let rx = -14.2; rx <= 10.6; rx += 1.65) {
-    if (rx > -3.5 && rx < 0.2) continue // 亲水江滩石阶通道
+  for (let rx = -13.8; rx <= 13.4; rx += 1.7) {
+    if (rx > -3.6 && rx < -0.2) continue // 亲水江滩石阶通道
     const post = new THREE.Mesh(southRailPostGeo, cache.wuhanStoneMat)
-    post.position.set(rx, 1.12, -4.45)
+    post.position.set(rx, 1.12, -4.5)
     southBank.add(post)
     if (Math.round(rx) % 3 === 0) {
       const orb = new THREE.Mesh(new THREE.SphereGeometry(0.095, 8, 6), lanternMat)
-      orb.position.set(rx, 1.48, -4.45)
+      orb.position.set(rx, 1.48, -4.5)
       southBank.add(orb)
     }
   }
-  // 护栏横梁（左右两段）
   const leftRailBeam = new THREE.Mesh(
-    new THREE.BoxGeometry(10.8, 0.08, 0.1),
+    new THREE.BoxGeometry(10.2, 0.08, 0.1),
     cache.wuhanStoneMat,
   )
-  leftRailBeam.position.set(-8.8, 1.32, -4.45)
+  leftRailBeam.position.set(-8.8, 1.32, -4.5)
   southBank.add(leftRailBeam)
   const rightRailBeam = new THREE.Mesh(
-    new THREE.BoxGeometry(10.4, 0.08, 0.1),
+    new THREE.BoxGeometry(13.6, 0.08, 0.1),
     cache.wuhanStoneMat,
   )
-  rightRailBeam.position.set(5.4, 1.32, -4.45)
+  rightRailBeam.position.set(6.6, 1.32, -4.5)
   southBank.add(rightRailBeam)
 
-  // 亲水石阶下水码头（-3.2 .. -0.2）
+  // 亲水石阶下水码头（-3.4 .. -0.4）
   for (let s = 0; s < 4; s += 1) {
     const step = new THREE.Mesh(
-      createRoundedSolid(3.2, 0.45, 0.2, 0.03, 0.01),
+      createRoundedSolid(3.0, 0.44, 0.2, 0.03, 0.01),
       cache.bluestoneMat,
     )
-    step.position.set(-1.7, 0.68 - s * 0.2, -4.25 + s * 0.34)
+    step.position.set(-1.9, 0.68 - s * 0.2, -4.3 + s * 0.32)
     southBank.add(step)
   }
 
-  // 1b. 苍翠蛇山缓坡与高台（z = -7.2 .. -14.2，托举 5 层雄伟黄鹤楼）
+  // 1b. 苍翠蛇山 + 珞珈东坡山丘（西托黄鹤楼，东托武大牌坊与樱顶老斋舍！）
   const snakeHillLower = new THREE.Mesh(
-    createRoundedSolid(25.2, 7.6, 2.35, 2.6, 0.14),
+    createRoundedSolid(29.2, 7.8, 2.38, 3.0, 0.14),
     cache.snakeHillGrassMat,
   )
-  snakeHillLower.position.set(-2.0, -0.35, -10.4)
+  snakeHillLower.position.set(0.0, -0.35, -10.6)
   southBank.add(snakeHillLower)
 
   const snakeHillUpper = new THREE.Mesh(
-    createRoundedSolid(14.6, 6.4, 1.45, 2.1, 0.12),
+    createRoundedSolid(14.2, 6.2, 1.48, 2.2, 0.12),
     cache.snakeHillGrassMat,
   )
-  snakeHillUpper.position.set(-2.2, 1.48, -10.2)
+  snakeHillUpper.position.set(-2.2, 1.48, -10.5)
   southBank.add(snakeHillUpper)
 
-  // 蛇山有机岩壁与山坡层次
+  // 东侧珞珈樱花高坡（抬升武大樱花林与老斋舍，稳居大桥上方、视野完全无遮挡！）
+  const luojiaHill = new THREE.Mesh(
+    createRoundedSolid(10.4, 6.4, 1.85, 2.4, 0.14),
+    cache.snakeHillGrassMat,
+  )
+  luojiaHill.position.set(9.4, 1.12, -10.6)
+  southBank.add(luojiaHill)
+
+  // 蛇山与珞珈山有机岩壁层次
   const hillBoulders: Array<[number, number, number, number, number]> = [
-    [-11.8, 1.1, -8.8, 2.8, 1.4],
-    [-8.6, 1.5, -9.2, 2.4, 1.3],
-    [4.6, 1.4, -9.4, 2.5, 1.35],
-    [8.2, 1.0, -9.0, 2.9, 1.25],
-    [-14.8, 0.45, -5.2, 1.6, 0.85],
-    [11.4, 0.45, -5.0, 1.7, 0.85],
+    [-12.2, 1.05, -8.8, 2.7, 1.35],
+    [-8.8, 1.5, -9.2, 2.3, 1.25],
+    [3.8, 1.4, -9.6, 2.2, 1.25],
+    [13.8, 1.2, -9.2, 2.6, 1.3],
+    [-14.6, 0.45, -5.2, 1.6, 0.85],
+    [14.2, 0.45, -5.2, 1.6, 0.85],
   ]
   for (let i = 0; i < hillBoulders.length; i += 1) {
     const [bx, by, bz, sx, sy] = hillBoulders[i]
@@ -2514,22 +2893,32 @@ function buildWuhanScenic(
   // 蛇山正中登楼青石御道长阶
   for (let st = 0; st < 7; st += 1) {
     const stair = new THREE.Mesh(
-      createRoundedSolid(3.4 - st * 0.08, 0.56, 0.34, 0.04, 0.01),
+      createRoundedSolid(3.3 - st * 0.08, 0.54, 0.34, 0.04, 0.01),
       cache.graniteMat,
     )
-    stair.position.set(-2.2, 0.92 + st * 0.29, -6.2 - st * 0.38)
+    stair.position.set(-2.2, 0.92 + st * 0.29, -6.3 - st * 0.38)
+    southBank.add(stair)
+  }
+
+  // 珞珈樱花坡登顶白石台阶（连接江滩与武大牌坊/老斋舍）
+  for (let st = 0; st < 6; st += 1) {
+    const stair = new THREE.Mesh(
+      createRoundedSolid(2.6 - st * 0.05, 0.48, 0.3, 0.03, 0.01),
+      cache.marbleMat,
+    )
+    stair.position.set(9.4, 0.92 + st * 0.29, -6.2 - st * 0.36)
     southBank.add(stair)
   }
   enableShadows(southBank, true, true)
 
   // --------------------------------------------------------------------------
-  // 2. 雄伟华丽的 5 层八角重檐攒尖金顶「黄鹤楼」（坐镇蛇山高台正中！）
+  // 2. 雄伟华丽的 5 层八角重檐攒尖金顶「黄鹤楼」（坐镇蛇山高台 C 位！）
   // --------------------------------------------------------------------------
   const huangheLou = new THREE.Group()
-  huangheLou.position.set(-2.2, 2.85, -10.0)
+  huangheLou.position.set(-2.2, 2.88, -10.4)
   group.add(huangheLou)
 
-  // 汉白玉双层须弥台基与围栏
+  // 汉白玉双层须弥台基与精致白玉石栏杆
   const hlBase = new THREE.Mesh(
     createRoundedSolid(6.8, 6.2, 0.95, 0.28, 0.04),
     cache.wuhanStoneMat,
@@ -2538,11 +2927,35 @@ function buildWuhanScenic(
   huangheLou.add(hlBase)
 
   const hlTerrace = new THREE.Mesh(
-    createRoundedSolid(6.1, 5.5, 0.32, 0.22, 0.03),
+    createRoundedSolid(6.2, 5.6, 0.32, 0.22, 0.03),
     cache.marbleMat,
   )
   hlTerrace.position.y = 0.54
   huangheLou.add(hlTerrace)
+
+  // 汉白玉台基四边石栏柱与横栏（前中央留出登楼通道）
+  const balustradePostGeo = new THREE.BoxGeometry(0.11, 0.42, 0.11)
+  for (let bx = -2.8; bx <= 2.81; bx += 0.93) {
+    if (Math.abs(bx) < 0.95) continue
+    const fPost = new THREE.Mesh(balustradePostGeo, cache.marbleMat)
+    fPost.position.set(bx, 1.04, 2.68)
+    huangheLou.add(fPost)
+  }
+  for (const sx of [-2.96, 2.96]) {
+    for (let bz = -2.4; bz <= 2.5; bz += 1.2) {
+      const sPost = new THREE.Mesh(balustradePostGeo, cache.marbleMat)
+      sPost.position.set(sx, 1.04, bz)
+      huangheLou.add(sPost)
+    }
+    const sideRail = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 5.15), cache.marbleMat)
+    sideRail.position.set(sx, 1.18, 0.08)
+    huangheLou.add(sideRail)
+  }
+  for (const fx of [-1.96, 1.96]) {
+    const frontRail = new THREE.Mesh(new THREE.BoxGeometry(1.96, 0.08, 0.08), cache.marbleMat)
+    frontRail.position.set(fx, 1.18, 2.68)
+    huangheLou.add(frontRail)
+  }
 
   // 正面汉白玉登楼短阶
   const hlFrontStair = new THREE.Mesh(
@@ -2563,15 +2976,14 @@ function buildWuhanScenic(
   }> = [
     { y: 0.86, bodyR: 2.38, bodyH: 1.48, roofR: 3.45, roofH: 0.96, hasSubEave: true },
     { y: 2.58, bodyR: 1.98, bodyH: 1.28, roofR: 2.92, roofH: 0.86, hasSubEave: true },
-    { y: 4.12, bodyR: 1.62, bodyH: 1.14, roofR: 2.44, roofH: 0.78, hasSubEave: false },
-    { y: 5.52, bodyR: 1.28, bodyH: 1.0, roofR: 1.98, roofH: 0.7, hasSubEave: false },
-    { y: 6.76, bodyR: 0.98, bodyH: 0.92, roofR: 1.68, roofH: 0.95, hasSubEave: false },
+    { y: 4.12, bodyR: 1.62, bodyH: 1.18, roofR: 2.48, roofH: 0.8, hasSubEave: false },
+    { y: 5.56, bodyR: 1.28, bodyH: 1.02, roofR: 2.0, roofH: 0.72, hasSubEave: false },
+    { y: 6.82, bodyR: 0.98, bodyH: 0.92, roofR: 1.7, roofH: 0.96, hasSubEave: false },
   ]
   const wingGeo = createRoundedSolid(0.68, 0.26, 0.1, 0.03, 0.01)
 
   for (let s = 0; s < hlStories.length; s += 1) {
     const st = hlStories[s]
-    // 朱红八角殿身
     const core = new THREE.Mesh(
       new THREE.CylinderGeometry(st.bodyR * 0.95, st.bodyR, st.bodyH, 8),
       cache.vermilionMat,
@@ -2580,7 +2992,6 @@ function buildWuhanScenic(
     core.rotation.y = Math.PI / 8
     huangheLou.add(core)
 
-    // 暖金花窗透光带
     const winBand = new THREE.Mesh(
       new THREE.CylinderGeometry(st.bodyR * 0.99, st.bodyR * 0.99, st.bodyH * 0.44, 8),
       lanternMat,
@@ -2589,7 +3000,6 @@ function buildWuhanScenic(
     winBand.rotation.y = Math.PI / 8
     huangheLou.add(winBand)
 
-    // 八角朱红回廊立柱
     for (let c = 0; c < 8; c += 1) {
       const a = (c / 8) * TAU + Math.PI / 8
       const col = new THREE.Mesh(
@@ -2604,7 +3014,6 @@ function buildWuhanScenic(
       huangheLou.add(col)
     }
 
-    // 斗拱金边檐圈
     const bracketRing = new THREE.Mesh(
       new THREE.CylinderGeometry(st.bodyR + 0.2, st.bodyR + 0.1, 0.14, 8),
       cache.goldTrimMat,
@@ -2613,7 +3022,6 @@ function buildWuhanScenic(
     bracketRing.rotation.y = Math.PI / 8
     huangheLou.add(bracketRing)
 
-    // 下重檐裙檐（前 3 层呈现经典重檐错落气势）
     if (st.hasSubEave) {
       const subRoof = new THREE.Mesh(
         createCurvedEaveRoofGeometry(st.bodyR * 0.92, st.roofR * 0.94, 0.34, 8, 0.1),
@@ -2624,7 +3032,6 @@ function buildWuhanScenic(
       huangheLou.add(subRoof)
     }
 
-    // 主金顶凹曲面飞檐大屋顶
     const mainRoof = new THREE.Mesh(
       createCurvedEaveRoofGeometry(
         s === hlStories.length - 1 ? 0.12 : st.bodyR * 0.68,
@@ -2639,7 +3046,6 @@ function buildWuhanScenic(
     mainRoof.rotation.y = Math.PI / 8
     huangheLou.add(mainRoof)
 
-    // 8 翼昂扬飞檐翅角
     for (let c = 0; c < 8; c += 1) {
       const a = (c / 8) * TAU + Math.PI / 8
       const wing = new THREE.Mesh(wingGeo, cache.goldTrimMat)
@@ -2657,28 +3063,31 @@ function buildWuhanScenic(
 
   // 顶层金色葫芦攒尖宝顶
   const spireBase = new THREE.Mesh(new THREE.SphereGeometry(0.32, 12, 9), cache.goldTrimMat)
-  spireBase.position.y = 8.68
+  spireBase.position.y = 8.76
   huangheLou.add(spireBase)
   const spireMid = new THREE.Mesh(new THREE.SphereGeometry(0.2, 10, 8), cache.goldTrimMat)
-  spireMid.position.y = 9.08
+  spireMid.position.y = 9.16
   huangheLou.add(spireMid)
-  const spireTip = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.65, 8), cache.goldTrimMat)
-  spireTip.position.y = 9.56
+  const spireTip = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.66, 8), cache.goldTrimMat)
+  spireTip.position.y = 9.64
   huangheLou.add(spireTip)
 
-  // 正立面清晰巨幅「黄鹤楼」金字红底竖匾（端悬于三层飞檐正下，零穿模）
+  // 正立面巨幅「黄鹤楼」金字红底竖匾（精确外挑悬于三层飞檐正外侧，彻底消除与二层屋面穿模！）
+  const plaqueGroup = new THREE.Group()
+  plaqueGroup.position.set(0, 4.92, 2.26)
+  plaqueGroup.rotation.x = 0.08
   const plaqueFrame = new THREE.Mesh(
-    createRoundedSolid(0.84, 0.16, 1.38, 0.04, 0.015),
+    new THREE.BoxGeometry(0.92, 1.48, 0.14),
     cache.goldTrimMat,
   )
-  plaqueFrame.position.set(0, 4.1, 1.92)
-  huangheLou.add(plaqueFrame)
+  plaqueGroup.add(plaqueFrame)
   const plaqueFace = new THREE.Mesh(
-    new THREE.BoxGeometry(0.74, 1.26, 0.08),
+    new THREE.BoxGeometry(0.8, 1.36, 0.06),
     cache.wuhanPlaqueMat,
   )
-  plaqueFace.position.set(0, 4.79, 1.98)
-  huangheLou.add(plaqueFace)
+  plaqueFace.position.z = 0.06
+  plaqueGroup.add(plaqueFace)
+  huangheLou.add(plaqueGroup)
 
   // 层层摇曳大红暖光宫灯
   const palaceLanternCoords: Array<[number, number, number]> = [
@@ -2686,8 +3095,8 @@ function buildWuhanScenic(
     [1.65, 2.28, 2.38],
     [-1.35, 3.82, 1.98],
     [1.35, 3.82, 1.98],
-    [-1.08, 5.22, 1.62],
-    [1.08, 5.22, 1.62],
+    [-1.08, 5.26, 1.66],
+    [1.08, 5.26, 1.66],
   ]
   for (const [lx, ly, lz] of palaceLanternCoords) {
     const lPivot = new THREE.Group()
@@ -2716,20 +3125,546 @@ function buildWuhanScenic(
   }
   enableShadows(huangheLou, true, true)
 
+  // 黄鹤楼脚下网红「红墙黄瓦打卡长廊 + 千禧吉祥青铜钟亭」（x = +2.4, z = -7.2）
+  const bellPavilion = new THREE.Group()
+  bellPavilion.position.set(2.45, 2.18, -8.2)
+  const bpBase = new THREE.Mesh(
+    createRoundedSolid(2.1, 2.1, 0.34, 0.2, 0.02),
+    cache.marbleMat,
+  )
+  bellPavilion.add(bpBase)
+  for (const [cx, cz] of [
+    [-0.72, -0.72],
+    [0.72, -0.72],
+    [-0.72, 0.72],
+    [0.72, 0.72],
+  ]) {
+    const col = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.075, 1.55, 6), cache.vermilionMat)
+    col.position.set(cx, 1.05, cz)
+    bellPavilion.add(col)
+  }
+  // 吉祥青铜大钟
+  const bronzeBell = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.24, 0.42, 0.72, 10),
+    cache.leifengBronzeMat,
+  )
+  bronzeBell.position.y = 1.15
+  bellPavilion.add(bronzeBell)
+  const bpRoof = new THREE.Mesh(
+    createCurvedEaveRoofGeometry(0.16, 1.55, 0.68, 4, 0.14),
+    cache.huangheGoldRoofMat,
+  )
+  bpRoof.position.y = 1.82
+  bpRoof.rotation.y = Math.PI * 0.25
+  bellPavilion.add(bpRoof)
+  // 网红红墙黄瓦背景段
+  const redWall = new THREE.Mesh(new THREE.BoxGeometry(2.8, 1.28, 0.22), cache.vermilionMat)
+  redWall.position.set(-0.2, 0.64, -1.32)
+  bellPavilion.add(redWall)
+  const redWallCap = new THREE.Mesh(new THREE.BoxGeometry(2.96, 0.16, 0.34), cache.huangheGoldRoofMat)
+  redWallCap.position.set(-0.2, 1.32, -1.32)
+  bellPavilion.add(redWallCap)
+  enableShadows(bellPavilion, true, true)
+  group.add(bellPavilion)
+
   // 黄鹤楼暖金泛光点光源
   const towerLight = new THREE.PointLight('#ffd27d', 2.4, 24, 1.5)
   towerLight.position.set(-2.2, 8.2, -6.5)
   group.add(towerLight)
 
   // --------------------------------------------------------------------------
-  // 3. 江滩烟火气：「武汉热干面」小推车 + 霓虹「江城码头」光牌 + 法国梧桐林
+  // 2b. 东侧珞珈山：「国立武汉大学」牌坊 + 孔雀绿瓦「老斋舍樱顶」+ 浪漫樱花大道与飘落花瓣！
   // --------------------------------------------------------------------------
+  const whuCampus = new THREE.Group()
+  group.add(whuCampus)
+
+  // 标志性四柱三门冲天式「国立武汉大学」汉白玉琉璃牌坊（立于珞珈坡前沿，视野完全无遮挡！）
+  const whuArch = new THREE.Group()
+  whuArch.position.set(9.4, 2.55, -7.8)
+  whuArch.rotation.y = -0.18
+  whuCampus.add(whuArch)
+
+  const archBase = new THREE.Mesh(
+    createRoundedSolid(4.8, 1.1, 0.28, 0.12, 0.02),
+    cache.marbleMat,
+  )
+  whuArch.add(archBase)
+  const archPillarXs = [-1.92, -0.78, 0.78, 1.92]
+  for (let p = 0; p < archPillarXs.length; p += 1) {
+    const px = archPillarXs[p]
+    const isInner = p === 1 || p === 2
+    const h = isInner ? 2.85 : 2.25
+    const pillar = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.11, 0.14, h, 8),
+      cache.marbleMat,
+    )
+    pillar.position.set(px, 0.25 + h * 0.5, 0)
+    whuArch.add(pillar)
+    // 柱头抱鼓石
+    const drum = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.36, 0.42), cache.marbleMat)
+    drum.position.set(px, 0.36, 0)
+    whuArch.add(drum)
+    // 冲天云龙顶柱冠
+    const finial = new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 6), cache.whuPeacockTileMat)
+    finial.position.set(px, 0.28 + h + 0.1, 0)
+    whuArch.add(finial)
+  }
+  // 三门横额与孔雀蓝琉璃瓦顶
+  const mainBeam = new THREE.Mesh(new THREE.BoxGeometry(1.72, 0.24, 0.22), cache.marbleMat)
+  mainBeam.position.set(0, 2.38, 0)
+  whuArch.add(mainBeam)
+  const mainSign = new THREE.Mesh(new THREE.BoxGeometry(1.66, 0.52, 0.14), cache.wuhanUniArchMat)
+  mainSign.position.set(0, 2.74, 0.04)
+  whuArch.add(mainSign)
+  const mainArchRoof = new THREE.Mesh(
+    createCurvedEaveRoofGeometry(0.32, 1.48, 0.44, 4, 0.12),
+    cache.whuPeacockTileMat,
+  )
+  mainArchRoof.position.set(0, 3.04, 0)
+  mainArchRoof.rotation.y = Math.PI * 0.25
+  mainArchRoof.scale.set(1.22, 1.0, 0.56)
+  whuArch.add(mainArchRoof)
+
+  for (const side of [-1, 1]) {
+    const sx = side * 1.35
+    const sideBeam = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.2, 0.2), cache.marbleMat)
+    sideBeam.position.set(sx, 2.02, 0)
+    whuArch.add(sideBeam)
+    const sideRoof = new THREE.Mesh(
+      createCurvedEaveRoofGeometry(0.22, 0.94, 0.34, 4, 0.1),
+      cache.whuPeacockTileMat,
+    )
+    sideRoof.position.set(sx, 2.24, 0)
+    sideRoof.rotation.y = Math.PI * 0.25
+    sideRoof.scale.set(1.12, 1.0, 0.56)
+    whuArch.add(sideRoof)
+  }
+
+  // 武大「老斋舍 / 樱顶城堡」经典孔雀绿歇山瓦顶建筑（矗立牌坊后方山顶！）
+  const cherryDorm = new THREE.Group()
+  cherryDorm.position.set(10.0, 2.95, -11.4)
+  cherryDorm.rotation.y = -0.16
+  whuCampus.add(cherryDorm)
+
+  const dormPlinth = new THREE.Mesh(
+    createRoundedSolid(5.4, 2.9, 0.55, 0.16, 0.02),
+    cache.wuhanStoneMat,
+  )
+  cherryDorm.add(dormPlinth)
+  const dormBody = new THREE.Mesh(
+    createRoundedSolid(4.8, 2.3, 2.15, 0.12, 0.02),
+    cache.whuWallStoneMat,
+  )
+  dormBody.position.y = 0.52
+  cherryDorm.add(dormBody)
+  // 樱顶两层拱券暖光窗排
+  for (let row = 0; row < 2; row += 1) {
+    for (let col = -2; col <= 2; col += 1) {
+      const win = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.58, 0.08), lanternMat)
+      win.position.set(col * 0.86, 1.18 + row * 0.88, 1.16)
+      cherryDorm.add(win)
+    }
+  }
+  // 标志性大面积孔雀蓝绿歇山重檐瓦顶
+  const dormRoofMain = new THREE.Mesh(
+    createCurvedEaveRoofGeometry(0.7, 3.6, 1.18, 4, 0.18),
+    cache.whuPeacockTileMat,
+  )
+  dormRoofMain.position.y = 2.66
+  dormRoofMain.rotation.y = Math.PI * 0.25
+  dormRoofMain.scale.set(1.16, 1.0, 0.68)
+  cherryDorm.add(dormRoofMain)
+  // 屋脊正中琉璃小亭阁
+  const dormCupola = new THREE.Mesh(new THREE.BoxGeometry(1.36, 0.72, 1.04), cache.whuWallStoneMat)
+  dormCupola.position.y = 3.55
+  cherryDorm.add(dormCupola)
+  const dormCupolaWin = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.34, 1.08), lanternMat)
+  dormCupolaWin.position.y = 3.58
+  cherryDorm.add(dormCupolaWin)
+  const dormCupolaRoof = new THREE.Mesh(
+    createCurvedEaveRoofGeometry(0.14, 1.28, 0.56, 4, 0.14),
+    cache.whuPeacockTileMat,
+  )
+  dormCupolaRoof.position.y = 3.92
+  dormCupolaRoof.rotation.y = Math.PI * 0.25
+  cherryDorm.add(dormCupolaRoof)
+
+  enableShadows(whuCampus, true, true)
+
+  // 7 株浪漫粉白「武大樱花大道」樱花树（环绕牌坊、老斋舍与东坡，层次如粉云！）
+  const cherryTreeCoords: Array<[number, number, number, number, number]> = [
+    [6.1, 2.35, -8.4, 1.3, 1.08],
+    [12.7, 2.45, -8.2, 2.7, 1.12],
+    [7.0, 2.85, -10.8, 4.1, 1.04],
+    [13.4, 2.8, -10.9, 5.5, 1.06],
+    [8.2, 1.55, -6.4, 6.9, 0.92],
+    [11.4, 1.48, -6.2, 8.3, 0.95],
+    [5.1, 1.38, -6.6, 9.6, 0.88],
+  ]
+  for (const [cx, cy, cz, seed, sc] of cherryTreeCoords) {
+    const cTree = buildCherryBlossomTree(cache, seed, swayNodes, sc)
+    cTree.position.set(cx, cy, cz)
+    enableShadows(cTree, true, true)
+    group.add(cTree)
+  }
+
+  // 36 片零 GC 飘落樱花瓣粒子（在武大樱花大道上空轻盈飘舞！）
+  for (let i = 0; i < 36; i += 1) {
+    const petal = new THREE.Mesh(cache.cherryPetalGeo, cache.cherryPetalMat)
+    petal.castShadow = false
+    petal.receiveShadow = false
+    group.add(petal)
+    cherryPetals.push({
+      mesh: petal,
+      baseX: 5.8 + seededUnit(i * 5.7) * 8.2,
+      baseY: 6.4 + seededUnit(i * 3.1) * 2.4,
+      baseZ: -12.4 + seededUnit(i * 7.9) * 6.8,
+      phase: seededUnit(i * 11.3),
+      speed: 0.14 + seededUnit(i * 13.7) * 0.1,
+      driftX: -0.9 - seededUnit(i * 4.3) * 0.9,
+      driftZ: 0.55 + seededUnit(i * 6.1) * 0.75,
+    })
+  }
+
+  // --------------------------------------------------------------------------
+  // 3. 前景左翼 · 汉口江滩半岛：「江汉关」百年欧式钟楼 + 民国「知音号」发光游轮！
+  //    （左右分翼布局，正中央 x = -6.0 .. +6.0 彻底留空为宽阔长江主航道！）
+  // --------------------------------------------------------------------------
+  const hankouBank = new THREE.Group()
+  group.add(hankouBank)
+
+  const hkSub = new THREE.Mesh(
+    createRoundedSolid(8.4, 5.8, 2.32, 1.65, 0.04),
+    cache.wetBluestoneMat,
+  )
+  hkSub.position.set(-10.5, -1.96, 7.8)
+  hankouBank.add(hkSub)
+
+  const hkPromenade = new THREE.Mesh(
+    createRoundedSolid(7.8, 5.2, 0.38, 1.45, 0.03),
+    cache.graniteMat,
+  )
+  hkPromenade.position.set(-10.5, 0.36, 7.8)
+  hankouBank.add(hkPromenade)
+
+  const hkLawn = new THREE.Mesh(
+    createRoundedSolid(6.6, 3.8, 0.24, 1.15, 0.03),
+    cache.snakeHillGrassMat,
+  )
+  hkLawn.position.set(-10.7, 0.64, 8.2)
+  hankouBank.add(hkLawn)
+
+  // 汉口江滩临水码头石阶（面向江心知音号）
+  for (let s = 0; s < 3; s += 1) {
+    const step = new THREE.Mesh(
+      createRoundedSolid(2.4, 0.38, 0.18, 0.03, 0.01),
+      cache.bluestoneMat,
+    )
+    step.position.set(-8.2, 0.58 - s * 0.18, 5.0 - s * 0.28)
+    hankouBank.add(step)
+  }
+
+  // 🕰️ 百年地标「江汉关大楼」欧式花岗岩钟楼（含四面发光圆钟与转动指针！）
+  const jianghanguan = new THREE.Group()
+  jianghanguan.position.set(-10.6, 0.86, 7.9)
+  jianghanguan.rotation.y = 0.28
+  hankouBank.add(jianghanguan)
+
+  // 欧式三层主楼主体与柱廊
+  const jhgBase = new THREE.Mesh(
+    createRoundedSolid(4.2, 2.5, 0.34, 0.08, 0.02),
+    cache.wuhanStoneMat,
+  )
+  jianghanguan.add(jhgBase)
+  const jhgMain = new THREE.Mesh(
+    createRoundedSolid(3.9, 2.2, 1.95, 0.08, 0.02),
+    cache.jianghanguanStoneMat,
+  )
+  jhgMain.position.y = 0.32
+  jianghanguan.add(jhgMain)
+  // 古典山花门廊立柱
+  for (const cx of [-1.45, -0.82, 0.82, 1.45]) {
+    const col = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.085, 0.1, 1.85, 8),
+      cache.marbleMat,
+    )
+    col.position.set(cx, 1.24, 1.12)
+    jianghanguan.add(col)
+  }
+  // 欧式暖光拱窗排
+  for (let row = 0; row < 2; row += 1) {
+    for (let cx = -1.35; cx <= 1.36; cx += 0.675) {
+      const win = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.48, 0.08), lanternMat)
+      win.position.set(cx, 0.88 + row * 0.82, 1.1)
+      jianghanguan.add(win)
+    }
+  }
+  // 顶部檐口线脚
+  const jhgCornice = new THREE.Mesh(
+    new THREE.BoxGeometry(4.15, 0.16, 2.42),
+    cache.marbleMat,
+  )
+  jhgCornice.position.y = 2.34
+  jianghanguan.add(jhgCornice)
+
+  // 中央高耸方形钟塔（四面发光大圆钟 + 实时转动指针 + 氧化绿铜穹顶！）
+  const clockTowerShaft = new THREE.Mesh(
+    new THREE.BoxGeometry(1.48, 2.45, 1.48),
+    cache.jianghanguanStoneMat,
+  )
+  clockTowerShaft.position.y = 3.56
+  jianghanguan.add(clockTowerShaft)
+  const clockTowerTrim = new THREE.Mesh(
+    new THREE.BoxGeometry(1.66, 0.16, 1.66),
+    cache.marbleMat,
+  )
+  clockTowerTrim.position.y = 4.82
+  jianghanguan.add(clockTowerTrim)
+
+  const clockFaceGeo = new THREE.CircleGeometry(0.54, 18)
+  const clockFrameGeo = new THREE.TorusGeometry(0.55, 0.055, 8, 20)
+  const clockDirs: Array<[number, number, number, number]> = [
+    [0, 3.85, 0.76, 0],
+    [0, 3.85, -0.76, Math.PI],
+    [0.76, 3.85, 0, Math.PI * 0.5],
+    [-0.76, 3.85, 0, -Math.PI * 0.5],
+  ]
+  for (const [fx, fy, fz, rotY] of clockDirs) {
+    const faceGroup = new THREE.Group()
+    faceGroup.position.set(fx, fy, fz)
+    faceGroup.rotation.y = rotY
+    const face = new THREE.Mesh(clockFaceGeo, cache.jianghanguanClockMat)
+    faceGroup.add(face)
+    const bezel = new THREE.Mesh(clockFrameGeo, cache.goldTrimMat)
+    bezel.position.z = 0.01
+    faceGroup.add(bezel)
+
+    // 分针 & 时针（随时间缓缓旋转）
+    const minPivot = new THREE.Group()
+    minPivot.position.z = 0.03
+    const minHand = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.38, 0.02), cache.darkTimberMat)
+    minHand.position.y = 0.16
+    minPivot.add(minHand)
+    faceGroup.add(minPivot)
+    clockHandMinutePivots.push(minPivot)
+
+    const hrPivot = new THREE.Group()
+    hrPivot.position.z = 0.025
+    const hrHand = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.25, 0.02), cache.darkTimberMat)
+    hrHand.position.y = 0.1
+    hrPivot.add(hrHand)
+    faceGroup.add(hrPivot)
+    clockHandHourPivots.push(hrPivot)
+
+    jianghanguan.add(faceGroup)
+  }
+
+  // 钟楼顶部八角望亭 + 标志性绿铜圆穹顶 + 避雷塔尖
+  const cupolaCols = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.58, 0.64, 0.65, 8),
+    lanternMat,
+  )
+  cupolaCols.position.y = 5.2
+  jianghanguan.add(cupolaCols)
+  const copperDome = new THREE.Mesh(
+    new THREE.SphereGeometry(0.68, 14, 10, 0, TAU, 0, Math.PI * 0.55),
+    cache.copperDomeMat,
+  )
+  copperDome.position.y = 5.5
+  jianghanguan.add(copperDome)
+  const jhgSpire = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.025, 0.06, 0.92, 6),
+    cache.goldTrimMat,
+  )
+  jhgSpire.position.y = 6.52
+  jianghanguan.add(jhgSpire)
+
+  enableShadows(hankouBank, true, true)
+
+  // 🚢 民国风情「知音号」三层复古发光游轮（停泊在汉口江滩码头外侧，随江波轻缓摇曳！）
+  const zhiyinShip = new THREE.Group()
+  zhiyinShip.position.set(-7.1, 0.06, 3.45)
+  zhiyinShip.rotation.y = 0.22
+  group.add(zhiyinShip)
+
+  const shipHullLow = new THREE.Mesh(
+    createRoundedSolid(3.9, 1.15, 0.42, 0.42, 0.02),
+    cache.bridgeSteelMat,
+  )
+  shipHullLow.position.y = -0.14
+  zhiyinShip.add(shipHullLow)
+  const shipRedStripe = new THREE.Mesh(
+    createRoundedSolid(3.75, 1.18, 0.09, 0.4, 0.01),
+    cache.vermilionMat,
+  )
+  shipRedStripe.position.y = 0.26
+  zhiyinShip.add(shipRedStripe)
+  // 两层民国乳白船舱与暖金走廊窗灯
+  const deck1 = new THREE.Mesh(
+    createRoundedSolid(3.2, 0.98, 0.52, 0.22, 0.02),
+    cache.zhiyinHullMat,
+  )
+  deck1.position.y = 0.34
+  zhiyinShip.add(deck1)
+  const deck1Win = new THREE.Mesh(new THREE.BoxGeometry(2.75, 0.22, 1.02), lanternMat)
+  deck1Win.position.y = 0.62
+  zhiyinShip.add(deck1Win)
+
+  const deck2 = new THREE.Mesh(
+    createRoundedSolid(2.55, 0.86, 0.46, 0.18, 0.02),
+    cache.zhiyinHullMat,
+  )
+  deck2.position.y = 0.88
+  zhiyinShip.add(deck2)
+  const deck2Win = new THREE.Mesh(new THREE.BoxGeometry(2.15, 0.2, 0.9), lanternMat)
+  deck2Win.position.y = 1.12
+  zhiyinShip.add(deck2Win)
+
+  // 复古双烟囱（黑顶红环）
+  for (const fx of [-0.46, 0.34]) {
+    const funnel = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.11, 0.14, 0.68, 8),
+      cache.vermilionMat,
+    )
+    funnel.position.set(fx, 1.62, 0)
+    zhiyinShip.add(funnel)
+    const funnelCap = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.115, 0.115, 0.18, 8),
+      cache.darkTimberMat,
+    )
+    funnelCap.position.set(fx, 1.98, 0)
+    zhiyinShip.add(funnelCap)
+  }
+  // 船顶清晰发光「知音号」复古船招
+  const zhiyinBoard = new THREE.Mesh(
+    new THREE.BoxGeometry(1.42, 0.44, 0.08),
+    cache.zhiyinSignMat,
+  )
+  zhiyinBoard.position.set(0.05, 1.62, 0.48)
+  zhiyinShip.add(zhiyinBoard)
+  enableShadows(zhiyinShip, true, true)
+
+  // --------------------------------------------------------------------------
+  // 4. 前景右翼 · 汉阳江滩公园：「晴川阁」+ 「户部巷」牌坊 + 「武汉热干面」+ 「江城码头」霓虹牌！
+  //    （完全位于大桥前景无遮挡开阔岸线，热干面与小 Biu 一眼看清！）
+  // --------------------------------------------------------------------------
+  const hanyangBank = new THREE.Group()
+  group.add(hanyangBank)
+
+  const hySub = new THREE.Mesh(
+    createRoundedSolid(9.4, 6.2, 2.34, 1.75, 0.04),
+    cache.wetBluestoneMat,
+  )
+  hySub.position.set(10.8, -1.96, 8.0)
+  hanyangBank.add(hySub)
+
+  const hyPromenade = new THREE.Mesh(
+    createRoundedSolid(8.8, 5.6, 0.38, 1.55, 0.03),
+    cache.graniteMat,
+  )
+  hyPromenade.position.set(10.8, 0.38, 8.0)
+  hanyangBank.add(hyPromenade)
+
+  const hyLawn = new THREE.Mesh(
+    createRoundedSolid(6.4, 3.8, 0.24, 1.15, 0.03),
+    cache.snakeHillGrassMat,
+  )
+  hyLawn.position.set(12.0, 0.64, 8.5)
+  hanyangBank.add(hyLawn)
+
+  // 汉阳江滩亲水石阶（面朝江豚跃水湾）
+  for (let s = 0; s < 3; s += 1) {
+    const step = new THREE.Mesh(
+      createRoundedSolid(2.4, 0.36, 0.18, 0.03, 0.01),
+      cache.bluestoneMat,
+    )
+    step.position.set(7.6, 0.56 - s * 0.18, 5.2 - s * 0.28)
+    hanyangBank.add(step)
+  }
+
+  // 🏯 临江名阁「晴川阁」（"晴川历历汉阳树"，与对岸黄鹤楼隔江相望！）
+  const qingchuan = new THREE.Group()
+  qingchuan.position.set(12.7, 0.88, 8.6)
+  qingchuan.rotation.y = -0.34
+  hanyangBank.add(qingchuan)
+
+  // 临江禹稷高台石基
+  const qcStoneBase = new THREE.Mesh(
+    createRoundedSolid(3.4, 2.8, 0.72, 0.28, 0.03),
+    cache.wuhanStoneMat,
+  )
+  qingchuan.add(qcStoneBase)
+  const qcHall = new THREE.Mesh(
+    createRoundedSolid(2.6, 2.0, 1.38, 0.12, 0.02),
+    cache.vermilionMat,
+  )
+  qcHall.position.y = 0.7
+  qingchuan.add(qcHall)
+  const qcWin1 = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.56, 2.06), lanternMat)
+  qcWin1.position.y = 1.4
+  qingchuan.add(qcWin1)
+  // 下层黛青重檐
+  const qcRoof1 = new THREE.Mesh(
+    createCurvedEaveRoofGeometry(0.64, 2.36, 0.64, 4, 0.16),
+    cache.slateRoofMat,
+  )
+  qcRoof1.position.y = 2.08
+  qcRoof1.rotation.y = Math.PI * 0.25
+  qcRoof1.scale.set(1.12, 1.0, 0.88)
+  qingchuan.add(qcRoof1)
+  // 二层阁身与顶檐
+  const qcUpper = new THREE.Mesh(
+    createRoundedSolid(1.86, 1.46, 0.96, 0.1, 0.02),
+    cache.vermilionMat,
+  )
+  qcUpper.position.y = 2.66
+  qingchuan.add(qcUpper)
+  const qcWin2 = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.42, 1.52), lanternMat)
+  qcWin2.position.y = 3.16
+  qingchuan.add(qcWin2)
+  const qcRoof2 = new THREE.Mesh(
+    createCurvedEaveRoofGeometry(0.14, 1.92, 0.78, 4, 0.16),
+    cache.slateRoofMat,
+  )
+  qcRoof2.position.y = 3.62
+  qcRoof2.rotation.y = Math.PI * 0.25
+  qcRoof2.scale.set(1.12, 1.0, 0.88)
+  qingchuan.add(qcRoof2)
+  // 正面清晰「晴川阁」匾额
+  const qcPlaque = new THREE.Mesh(
+    new THREE.BoxGeometry(1.06, 0.42, 0.08),
+    cache.qingchuanPlaqueMat,
+  )
+  qcPlaque.position.set(0, 2.52, 1.08)
+  qingchuan.add(qcPlaque)
+
+  // 🍜 户部巷过早广场：「户部巷」小牌坊 + 「武汉热干面」小推车 + 过早圆桌红板凳（前景无遮挡！）
+  const hubuxiangArch = new THREE.Group()
+  hubuxiangArch.position.set(9.1, 0.76, 6.2)
+  hubuxiangArch.rotation.y = -0.22
+  for (const px of [-0.95, 0.95]) {
+    const col = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.08, 2.25, 7), cache.vermilionMat)
+    col.position.set(px, 1.12, 0)
+    hubuxiangArch.add(col)
+  }
+  const hxBoard = new THREE.Mesh(new THREE.BoxGeometry(1.86, 0.56, 0.12), cache.hubuxiangArchMat)
+  hxBoard.position.set(0, 2.02, 0)
+  hubuxiangArch.add(hxBoard)
+  const hxRoof = new THREE.Mesh(
+    createCurvedEaveRoofGeometry(0.24, 1.48, 0.36, 4, 0.1),
+    cache.huangheGoldRoofMat,
+  )
+  hxRoof.position.set(0, 2.34, 0)
+  hxRoof.rotation.y = Math.PI * 0.25
+  hxRoof.scale.set(1.25, 1.0, 0.48)
+  hubuxiangArch.add(hxRoof)
+  hanyangBank.add(hubuxiangArch)
+
   const noodleCart = new THREE.Group()
-  noodleCart.position.set(3.2, 0.88, -5.2)
-  noodleCart.rotation.y = -0.16
+  noodleCart.position.set(9.2, 0.76, 7.95)
+  noodleCart.rotation.y = -0.22
   group.add(noodleCart)
 
-  // 推车车身与木轮
   const cartBody = new THREE.Mesh(
     createRoundedSolid(1.95, 1.08, 0.82, 0.06, 0.015),
     cache.vermilionMat,
@@ -2751,7 +3686,6 @@ function buildWuhanScenic(
     wheel.position.set(wx, 0.28, 0.56)
     noodleCart.add(wheel)
   }
-  // 4 根棚柱 + 红白条纹帐篷顶
   for (const px of [-0.9, 0.9]) {
     for (const pz of [-0.48, 0.48]) {
       const pole = new THREE.Mesh(
@@ -2771,14 +3705,12 @@ function buildWuhanScenic(
     stripe.rotation.x = 0.14
     noodleCart.add(stripe)
   }
-  // 清晰「武汉热干面」店招
   const noodleSign = new THREE.Mesh(
-    new THREE.BoxGeometry(1.88, 0.56, 0.08),
+    new THREE.BoxGeometry(1.96, 0.58, 0.08),
     cache.reganmianSignMat,
   )
   noodleSign.position.set(0, 2.18, 0.58)
   noodleCart.add(noodleSign)
-  // 煮面大锅与热气腾腾芝麻酱碗
   const boilerPot = new THREE.Mesh(
     new THREE.CylinderGeometry(0.3, 0.26, 0.28, 12),
     cache.railSteelMat,
@@ -2793,41 +3725,65 @@ function buildWuhanScenic(
     bowl.position.set(0.35 + b * 0.34, 1.24, 0.14)
     noodleCart.add(bowl)
   }
+  // 武汉过早灵魂：小木圆桌 + 经典红塑料矮凳 + 热干面碗！
+  const diningTable = new THREE.Group()
+  diningTable.position.set(0.25, 0, 1.35)
+  const tblTop = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.46, 0.06, 12), cache.darkTimberMat)
+  tblTop.position.y = 0.54
+  diningTable.add(tblTop)
+  const tblLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.12, 0.52, 8), cache.darkTimberMat)
+  tblLeg.position.y = 0.26
+  diningTable.add(tblLeg)
+  const tblBowl = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.08, 0.1, 10), cache.awningWhiteMat)
+  tblBowl.position.set(0.08, 0.62, 0.04)
+  diningTable.add(tblBowl)
+  for (const [sx, sz] of [
+    [-0.58, 0.12],
+    [0.58, -0.06],
+  ]) {
+    const stool = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.16, 0.2, 0.34, 8),
+      cache.awningRedMat,
+    )
+    stool.position.set(sx, 0.17, sz)
+    diningTable.add(stool)
+  }
+  noodleCart.add(diningTable)
   enableShadows(noodleCart, true, true)
 
-  // 6 团升腾的热干面热气（零分配循环）
+  // 6 团升腾的热干面热气（跟随新推车坐标，零分配循环）
   for (let i = 0; i < 6; i += 1) {
     const puff = new THREE.Mesh(cache.steamSphereGeo, cache.steamMat)
     puff.castShadow = false
     group.add(puff)
     steamPuffs.push({
       mesh: puff,
-      baseX: 2.86 + (i % 2) * 0.16,
-      baseY: 2.38,
-      baseZ: -5.12 + (i % 3) * 0.08,
+      baseX: 8.85 + (i % 2) * 0.16,
+      baseY: 2.26,
+      baseZ: 7.95 + (i % 3) * 0.08,
       phase: i / 6,
-      driftX: 0.24 + (i % 3) * 0.08,
-      driftZ: -0.1,
+      driftX: -0.22 - (i % 3) * 0.07,
+      driftZ: 0.12,
     })
   }
 
-  // 霓虹「江城码头」光牌（武昌江滩左侧）
+  // 🌃 赛博「江城码头」霓虹光牌（移至前景无遮挡江滩前沿！）
   const neonPier = new THREE.Group()
-  neonPier.position.set(-7.6, 0.88, -4.8)
-  neonPier.rotation.y = 0.18
+  neonPier.position.set(7.05, 0.76, 9.25)
+  neonPier.rotation.y = -0.34
   group.add(neonPier)
-  for (const px of [-1.55, 1.55]) {
+  for (const px of [-1.28, 1.28]) {
     const post = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.08, 0.1, 3.25, 8),
+      new THREE.CylinderGeometry(0.07, 0.09, 2.7, 8),
       cache.bridgeSteelMat,
     )
-    post.position.set(px, 1.62, 0)
+    post.position.set(px, 1.35, 0)
     neonPier.add(post)
     const tube = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.032, 0.032, 2.6, 6),
+      new THREE.CylinderGeometry(0.03, 0.03, 2.15, 6),
       px < 0 ? cache.neonCyanMat : cache.neonCoralMat,
     )
-    tube.position.set(px, 1.65, 0.11)
+    tube.position.set(px, 1.38, 0.1)
     neonPier.add(tube)
     twinkleNodes.push({
       mesh: tube,
@@ -2838,106 +3794,50 @@ function buildWuhanScenic(
     })
   }
   const neonBoard = new THREE.Mesh(
-    new THREE.BoxGeometry(2.96, 1.32, 0.16),
+    new THREE.BoxGeometry(2.48, 1.12, 0.15),
     cache.wuhanNeonSignMat,
   )
-  neonBoard.position.set(0, 2.58, 0)
+  neonBoard.position.set(0, 2.14, 0)
   neonPier.add(neonBoard)
   const neonTopBar = new THREE.Mesh(
-    new THREE.BoxGeometry(3.2, 0.09, 0.22),
+    new THREE.BoxGeometry(2.68, 0.08, 0.2),
     cache.neonCyanMat,
   )
-  neonTopBar.position.set(0, 3.3, 0)
+  neonTopBar.position.set(0, 2.75, 0)
   neonPier.add(neonTopBar)
   enableShadows(neonPier, true, true)
 
-  // --------------------------------------------------------------------------
-  // 4. 北岸汉阳江滩公园（x = -10 .. +16, z = +5.6 .. +13，低矮通透不遮江景！）
-  // --------------------------------------------------------------------------
-  const northBank = new THREE.Group()
-  group.add(northBank)
-
-  const northSub = new THREE.Mesh(
-    createRoundedSolid(26.5, 7.6, 2.35, 0.65, 0.03),
-    cache.wetBluestoneMat,
-  )
-  northSub.position.set(3.0, -1.96, 9.4)
-  northBank.add(northSub)
-
-  const northPromenade = new THREE.Mesh(
-    createRoundedSolid(25.8, 3.6, 0.36, 0.36, 0.02),
-    cache.graniteMat,
-  )
-  northPromenade.position.set(3.0, 0.38, 7.4)
-  northBank.add(northPromenade)
-
-  const northLawn = new THREE.Mesh(
-    createRoundedSolid(25.0, 4.4, 0.44, 0.52, 0.04),
-    cache.snakeHillGrassMat,
-  )
-  northLawn.position.set(3.0, 0.48, 10.9)
-  northBank.add(northLawn)
-
-  // 汉阳滨江步道细灯柱（精致低矮不遮挡前景江豚与大桥）
-  for (let lx = -8.2; lx <= 13.8; lx += 3.6) {
+  // 汉口与汉阳江滩暖光滨江灯柱（精致低矮，点缀左右岸线）
+  const shoreLamps: Array<[number, number, number]> = [
+    [-13.4, 0.74, 6.2],
+    [-8.0, 0.74, 9.6],
+    [-12.6, 0.74, 9.8],
+    [7.2, 0.76, 6.4],
+    [10.8, 0.76, 10.3],
+    [14.2, 0.76, 6.5],
+  ]
+  for (const [lx, ly, lz] of shoreLamps) {
     const pole = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.045, 0.06, 1.48, 6),
+      new THREE.CylinderGeometry(0.042, 0.055, 1.45, 6),
       cache.bridgeSteelMat,
     )
-    pole.position.set(lx, 1.46, 6.0)
-    northBank.add(pole)
-    const lampHead = new THREE.Mesh(
-      new THREE.SphereGeometry(0.11, 8, 6),
-      lanternMat,
-    )
-    lampHead.position.set(lx, 2.22, 6.0)
-    northBank.add(lampHead)
+    pole.position.set(lx, ly + 0.72, lz)
+    hanyangBank.add(pole)
+    const lampHead = new THREE.Mesh(new THREE.SphereGeometry(0.1, 8, 6), lanternMat)
+    lampHead.position.set(lx, ly + 1.48, lz)
+    hanyangBank.add(lampHead)
   }
+  enableShadows(hanyangBank, true, true)
 
-  // 汉阳现代江城霓虹打卡灯牌（置于右侧 +8.8 避开主视中央走廊）
-  const hanyangSign = new THREE.Group()
-  hanyangSign.position.set(8.8, 0.72, 8.1)
-  hanyangSign.rotation.y = -0.36
-  for (const sx of [-1.2, 1.2]) {
-    const leg = new THREE.Mesh(
-      new THREE.BoxGeometry(0.12, 2.2, 0.12),
-      cache.bridgeSteelMat,
-    )
-    leg.position.set(sx, 1.1, 0)
-    hanyangSign.add(leg)
-  }
-  const hanyangFace = new THREE.Mesh(
-    new THREE.BoxGeometry(2.3, 0.96, 0.14),
-    cache.hanyangCheckinMat,
-  )
-  hanyangFace.position.set(0, 1.72, 0)
-  hanyangSign.add(hanyangFace)
-  const hanyangAccent = new THREE.Mesh(
-    new THREE.BoxGeometry(2.5, 0.07, 0.18),
-    cache.neonCoralMat,
-  )
-  hanyangAccent.position.set(0, 2.25, 0)
-  hanyangSign.add(hanyangAccent)
-  twinkleNodes.push({
-    mesh: hanyangAccent,
-    baseScale: 1.0,
-    amp: 0.08,
-    speed: 2.6,
-    phase: 1.1,
-  })
-  northBank.add(hanyangSign)
-  enableShadows(northBank, true, true)
-
-  // 江滩与蛇山多株茂密法国梧桐树（避开正中视廊）
+  // 柔美三色秋金法国梧桐林（环绕蛇山、汉口与汉阳江滩，避开核心地标视廊）
   const sycamoreCoords: Array<[number, number, number, number, number]> = [
-    [-11.2, 0.88, -5.8, 1.2, 1.12],
-    [-7.2, 1.85, -8.8, 2.6, 1.05],
-    [6.6, 0.88, -5.5, 3.8, 1.14],
-    [9.4, 1.35, -8.6, 5.1, 1.08],
-    [-13.2, 1.45, -10.2, 6.4, 1.02],
-    [2.8, 2.1, -12.0, 7.9, 1.0],
-    [-7.8, 0.82, 9.8, 9.2, 1.04],
-    [12.4, 0.85, 9.6, 10.6, 1.06],
+    [-11.6, 0.88, -6.2, 1.2, 1.08],
+    [-7.4, 1.85, -9.2, 2.6, 1.04],
+    [3.8, 0.88, -5.6, 3.8, 1.02],
+    [-13.2, 1.45, -10.5, 6.4, 1.02],
+    [-13.2, 0.82, 8.6, 9.2, 0.96],
+    [-7.6, 0.82, 9.4, 10.1, 0.9],
+    [14.2, 0.85, 9.8, 10.6, 0.98],
   ]
   for (const [tx, ty, tz, seed, sc] of sycamoreCoords) {
     const tree = buildSycamoreTree(cache, seed, swayNodes, sc)
@@ -2947,13 +3847,13 @@ function buildWuhanScenic(
   }
 
   // --------------------------------------------------------------------------
-  // 5. 贯穿画面的宏伟 30m「武汉长江大桥」双层公铁钢架桥 + 4 节高辨识绿皮小火车
+  // 5. 宏伟「武汉长江大桥」双层公铁钢架桥 + 绿琉璃桥头堡 + 下层绿皮小火车 + 上层双层观光巴士
   // --------------------------------------------------------------------------
-  const pSouth = new THREE.Vector3(-13.6, 0, -3.7)
-  const pNorth = new THREE.Vector3(14.6, 0, 6.3)
+  const pSouth = new THREE.Vector3(-13.6, 0, -4.2)
+  const pNorth = new THREE.Vector3(12.4, 0, 5.4)
   const bridgeDx = pNorth.x - pSouth.x
   const bridgeDz = pNorth.z - pSouth.z
-  const totalBridgeLen = Math.hypot(bridgeDx, bridgeDz) // ~29.92m (~30m!)
+  const totalBridgeLen = Math.hypot(bridgeDx, bridgeDz) // ~27.7m
   const bridgeRotY = -Math.atan2(bridgeDz, bridgeDx)
 
   const bridge = new THREE.Group()
@@ -2961,36 +3861,33 @@ function buildWuhanScenic(
   bridge.rotation.y = bridgeRotY
   group.add(bridge)
 
-  const lowerDeckY = 2.65
-  const upperDeckY = 4.25
+  const lowerDeckY = 2.82
+  const upperDeckY = 4.42
   const deckW = 2.04
-  const mainSpanHalf = 12.6 // 两座经典桥头堡相距 25.2m，连同引桥全长 30m
+  const mainSpanHalf = 11.4 // 两座经典绿琉璃桥头堡稳落南北双岸，连同斜坡引桥无缝入岸
 
-  // 5a. 3 座深入长江的典雅苏式拱门桥墩（精准错开前景微笑江豚跃水椭圆航道，零穿模）
-  const pierXs = [-7.6, 0.0, 7.6]
+  // 5a. 3 座深入长江的典雅苏式拱门桥墩（精准错开前景微笑江豚跃水湾，零穿模）
+  const pierXs = [-6.8, 0.0, 6.8]
   for (const px of pierXs) {
     const pierGroup = new THREE.Group()
     pierGroup.position.set(px, 0, 0)
 
-    // 底部防撞流线分水尖底座（深入水下 -2.4m，流线收窄确保江豚绕墩跃水通透）
     const cutwater = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.72, 0.88, 2.95, 6),
+      new THREE.CylinderGeometry(0.7, 0.86, 3.0, 6),
       cache.wetBluestoneMat,
     )
     cutwater.scale.set(0.68, 1.0, 0.96)
     cutwater.position.y = -0.82
     pierGroup.add(cutwater)
 
-    // 双柱苏式拱门桥墩身
     for (const sz of [-0.62, 0.62]) {
       const pierCol = new THREE.Mesh(
-        createRoundedSolid(0.92, 0.72, 2.25, 0.08, 0.02),
+        createRoundedSolid(0.92, 0.72, 2.42, 0.08, 0.02),
         cache.bridgeTowerMat,
       )
       pierCol.position.set(0, 0.42, sz)
       pierGroup.add(pierCol)
     }
-    // 顶部拱额石帽
     const pierCap = new THREE.Mesh(
       createRoundedSolid(1.24, 2.38, 0.34, 0.08, 0.02),
       cache.wuhanStoneMat,
@@ -3000,46 +3897,59 @@ function buildWuhanScenic(
     bridge.add(pierGroup)
   }
 
-  // 5b. 南北两岸 2 座暖黄经典苏中合璧桥头堡
+  // 5b. 南北两岸 2 座真实风格「翡翠绿琉璃顶」苏中合璧桥头堡 + 顺岸石拱引桥
   for (const dir of [-1, 1]) {
     const tx = dir * mainSpanHalf
     const bt = new THREE.Group()
     bt.position.set(tx, 0, 0)
 
-    // 桥头堡底座扎根岸体，中空留出火车通行门洞！
+    // 稳重花岗岩基座台与桥头堡双塔（中空留出绿皮火车通行门洞）
     for (const sz of [-1.25, 1.25]) {
+      const plinth = new THREE.Mesh(
+        createRoundedSolid(1.78, 1.24, 2.2, 0.08, 0.02),
+        cache.wuhanStoneMat,
+      )
+      plinth.position.set(0, -1.65, sz)
+      bt.add(plinth)
+
       const twinTower = new THREE.Mesh(
-        createRoundedSolid(1.42, 0.92, 8.6, 0.08, 0.02),
+        createRoundedSolid(1.44, 0.94, 7.2, 0.08, 0.02),
         cache.bridgeTowerMat,
       )
-      twinTower.position.set(0, -1.6, sz)
+      twinTower.position.set(0, 0.15, sz)
       bt.add(twinTower)
 
-      // 桥头堡竖条暖光拱窗
       const towerWin = new THREE.Mesh(
-        new THREE.BoxGeometry(0.36, 2.1, 0.96),
+        new THREE.BoxGeometry(0.36, 2.1, 0.98),
         lanternMat,
       )
-      towerWin.position.set(0, 4.4, sz)
+      towerWin.position.set(0, 4.6, sz)
       bt.add(towerWin)
 
-      // 桥头堡顶层琉璃亭顶
+      // 真实武汉长江大桥桥头堡标志性翡翠绿琉璃四角攒尖亭顶
       const pavRoof = new THREE.Mesh(
-        createCurvedEaveRoofGeometry(0.14, 0.98, 0.58, 4, 0.1),
-        cache.huangheGoldRoofMat,
+        createCurvedEaveRoofGeometry(0.14, 1.06, 0.62, 4, 0.12),
+        cache.bridgeGreenRoofMat,
       )
-      pavRoof.position.set(0, 6.96, sz)
+      pavRoof.position.set(0, 7.34, sz)
       pavRoof.rotation.y = Math.PI * 0.25
       bt.add(pavRoof)
     }
 
-    // 桥头堡横跨顶梁（位于公路层上方）
     const lintel = new THREE.Mesh(
-      createRoundedSolid(1.36, 3.25, 0.56, 0.06, 0.02),
+      createRoundedSolid(1.38, 3.28, 0.56, 0.06, 0.02),
       cache.bridgeTowerMat,
     )
     lintel.position.set(0, upperDeckY + 1.55, 0)
     bt.add(lintel)
+
+    // 顺岸石墩引桥（消除桥面两端突兀悬空截断感）
+    const approachPier = new THREE.Mesh(
+      createRoundedSolid(2.5, 2.2, lowerDeckY + 1.2, 0.12, 0.02),
+      cache.wuhanStoneMat,
+    )
+    approachPier.position.set(dir * 1.9, -1.2, 0)
+    bt.add(approachPier)
 
     bridge.add(bt)
   }
@@ -3275,8 +4185,8 @@ function buildWuhanScenic(
 
   const shuttleTrain: ShuttleTrainAnim = {
     group: trainGroup,
-    minX: -mainSpanHalf + totalTrainLen * 0.5 + 0.6,
-    maxX: mainSpanHalf - totalTrainLen * 0.5 - 0.6,
+    minX: -mainSpanHalf + totalTrainLen * 0.5 + 0.55,
+    maxX: mainSpanHalf - totalTrainLen * 0.5 - 0.55,
     y: trainY,
     z: 0,
     transitSec: 7.2,
@@ -3286,8 +4196,57 @@ function buildWuhanScenic(
     whistleBeacon,
   }
 
+  // 5f. 上层公路 2 辆双向穿梭的复古「武汉双层观光巴士」（展现公铁两用“上跑汽车、下跑火车”奇观！）
+  for (let b = 0; b < 2; b += 1) {
+    const dir: 1 | -1 = b === 0 ? 1 : -1
+    const bus = new THREE.Group()
+    const bodyMat = b === 0 ? cache.busRedMat : cache.whuPeacockTileMat
+    const busLower = new THREE.Mesh(
+      createRoundedSolid(1.42, 0.54, 0.36, 0.06, 0.015),
+      bodyMat,
+    )
+    busLower.position.y = 0.08
+    bus.add(busLower)
+    const busUpper = new THREE.Mesh(
+      createRoundedSolid(1.36, 0.5, 0.32, 0.06, 0.015),
+      cache.busCreamMat,
+    )
+    busUpper.position.y = 0.44
+    bus.add(busUpper)
+    const busWin1 = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.16, 0.56), lanternMat)
+    busWin1.position.y = 0.28
+    bus.add(busWin1)
+    const busWin2 = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.16, 0.52), lanternMat)
+    busWin2.position.y = 0.62
+    bus.add(busWin2)
+    const headLight = new THREE.Mesh(
+      new THREE.SphereGeometry(0.055, 6, 5),
+      cache.trainWhistleGlowMat,
+    )
+    headLight.position.set(dir * 0.72, 0.2, 0)
+    bus.add(headLight)
+    const tailLight = new THREE.Mesh(
+      new THREE.SphereGeometry(0.048, 6, 5),
+      cache.trainHeadlightRedMat,
+    )
+    tailLight.position.set(-dir * 0.72, 0.2, 0)
+    bus.add(tailLight)
+    enableShadows(bus, true, false)
+    bridge.add(bus)
+    bridgeBuses.push({
+      group: bus,
+      minX: -mainSpanHalf + 0.6,
+      maxX: mainSpanHalf - 0.6,
+      y: upperDeckY + 0.1,
+      laneZ: dir * 0.46,
+      dir,
+      speed: 0.095 + b * 0.018,
+      phase: b * 0.52,
+    })
+  }
+
   // --------------------------------------------------------------------------
-  // 6. 2 位戴 'bucket' / 'goggles' 的江城小 Biu 在江滩吃热干面赏江景
+  // 6. 2 位戴 'bucket' / 'goggles' 的江城小 Biu 在前景户部巷过早广场吃热干面赏江豚！
   // --------------------------------------------------------------------------
   const wuhanBlobs: Array<{
     x: number
@@ -3299,18 +4258,18 @@ function buildWuhanScenic(
     seed: number
   }> = [
     {
-      x: 1.45,
-      z: -4.95,
-      rotY: 0.45,
+      x: 7.75,
+      z: 7.65,
+      rotY: 0.72,
       color: '#fb923c',
       hat: 'bucket',
       mode: 'bounce',
       seed: 303,
     },
     {
-      x: 4.75,
-      z: -5.05,
-      rotY: -0.58,
+      x: 10.65,
+      z: 8.1,
+      rotY: -0.68,
       color: '#38bdf8',
       hat: 'goggles',
       mode: 'stroll',
@@ -3326,14 +4285,14 @@ function buildWuhanScenic(
       scale: 0.94,
       seed: spec.seed,
     })
-    rig.root.position.set(spec.x, 0.88, spec.z)
+    rig.root.position.set(spec.x, 0.76, spec.z)
     rig.root.rotation.y = spec.rotY
     group.add(rig.root)
     blobs.push({
       rig,
       mode: spec.mode,
       baseX: spec.x,
-      baseY: 0.88,
+      baseY: 0.76,
       baseZ: spec.z,
       baseRotY: spec.rotY,
       phase: i * 1.7 + 0.4,
@@ -3343,66 +4302,155 @@ function buildWuhanScenic(
   }
 
   // --------------------------------------------------------------------------
-  // 7. 远景地平线江城霓虹天际线（半径 95–135m）：高耸发光龟山电视塔 + 错落摩天楼群 + 东西开阔长江水道
+  // 7. 远景地平线「大武汉两江四岸」天际线：鹦鹉洲橙红悬索桥 + 完整入画龟山电视塔 + 武汉绿地中心 + 错落退台江城灯光秀
   // --------------------------------------------------------------------------
   const skyline = new THREE.Group()
   group.add(skyline)
 
-  // 7a. 标志性高耸发光「龟山电视塔」剪影（置于西北远岸 r ≈ 103m，与黄鹤楼遥相辉映且不遮挡周边池塘岛）
+  // 7a. 标志性国际橘红三塔四跨悬索「鹦鹉洲长江大桥」（斜跨西南远江，一眼秒认武汉网红地标！）
+  const yingwuzhou = new THREE.Group()
+  yingwuzhou.position.set(-54.0, 0, -40.0)
+  yingwuzhou.rotation.y = 0.42
+  skyline.add(yingwuzhou)
+
+  const ywzLen = 58.0
+  const ywzDeckY = 4.6
+  const ywzTowerXs = [-18.5, 0.0, 18.5]
+  const ywzTowerTopY = 16.4
+
+  const ywzDeck = new THREE.Mesh(
+    new THREE.BoxGeometry(ywzLen, 0.65, 2.2),
+    cache.yingwuzhouOrangeMat,
+  )
+  ywzDeck.position.y = ywzDeckY
+  yingwuzhou.add(ywzDeck)
+  // 桥面暖金流光灯带
+  const ywzDeckGlow = new THREE.Mesh(
+    new THREE.BoxGeometry(ywzLen - 1.2, 0.24, 2.38),
+    cache.neonGoldMat,
+  )
+  ywzDeckGlow.position.y = ywzDeckY + 0.45
+  yingwuzhou.add(ywzDeckGlow)
+
+  // 3 座醒目国际橘红主塔（门型双柱 + 上中下三道横梁）
+  for (const tx of ywzTowerXs) {
+    for (const tz of [-1.25, 1.25]) {
+      const leg = new THREE.Mesh(
+        new THREE.BoxGeometry(0.95, ywzTowerTopY + 2.0, 0.85),
+        cache.yingwuzhouOrangeMat,
+      )
+      leg.position.set(tx, ywzTowerTopY * 0.5 - 0.8, tz)
+      yingwuzhou.add(leg)
+    }
+    for (const crossY of [ywzDeckY - 0.8, ywzTowerTopY * 0.66, ywzTowerTopY - 0.55]) {
+      const crossBeam = new THREE.Mesh(
+        new THREE.BoxGeometry(0.85, 0.68, 3.1),
+        cache.yingwuzhouOrangeMat,
+      )
+      crossBeam.position.set(tx, crossY, 0)
+      yingwuzhou.add(crossBeam)
+    }
+  }
+
+  // 优美抛物线悬索主缆（4 跨连贯悬链线 + 密集竖吊索）
+  const spanSegs: Array<[number, number, number, number]> = [
+    [-ywzLen * 0.5, ywzDeckY + 0.3, ywzTowerXs[0], ywzTowerTopY - 0.3],
+    [ywzTowerXs[0], ywzTowerTopY - 0.3, ywzTowerXs[1], ywzTowerTopY - 0.3],
+    [ywzTowerXs[1], ywzTowerTopY - 0.3, ywzTowerXs[2], ywzTowerTopY - 0.3],
+    [ywzTowerXs[2], ywzTowerTopY - 0.3, ywzLen * 0.5, ywzDeckY + 0.3],
+  ]
+  for (const sideZ of [-1.15, 1.15]) {
+    for (let seg = 0; seg < spanSegs.length; seg += 1) {
+      const [x0, y0, x1, y1] = spanSegs[seg]
+      const isMainSpan = seg === 1 || seg === 2
+      const sag = isMainSpan ? 9.6 : 2.2
+      const midX = (x0 + x1) * 0.5
+      const midY = (y0 + y1) * 0.5 - sag
+      const cableCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(x0, y0, sideZ),
+        new THREE.Vector3((x0 + midX) * 0.5, (y0 + midY) * 0.5 - sag * 0.16, sideZ),
+        new THREE.Vector3(midX, midY, sideZ),
+        new THREE.Vector3((midX + x1) * 0.5, (midY + y1) * 0.5 - sag * 0.16, sideZ),
+        new THREE.Vector3(x1, y1, sideZ),
+      ])
+      const cable = new THREE.Mesh(
+        new THREE.TubeGeometry(cableCurve, 14, 0.18, 5, false),
+        cache.yingwuzhouOrangeMat,
+      )
+      yingwuzhou.add(cable)
+
+      // 竖向吊索（仅两侧主跨）
+      if (isMainSpan && sideZ > 0) {
+        for (let h = 1; h <= 5; h += 1) {
+          const pt = cableCurve.getPoint(h / 6)
+          const hangerH = Math.max(0.5, pt.y - ywzDeckY)
+          const hanger = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.06, 0.06, hangerH, 4),
+            cache.yingwuzhouOrangeMat,
+          )
+          hanger.position.set(pt.x, ywzDeckY + hangerH * 0.5, 0)
+          yingwuzhou.add(hanger)
+        }
+      }
+    }
+  }
+
+  // 7b. 完整入画的标志性「龟山电视塔」（西北远岸龟山苍翠山脊，精准缩放确保观光球与红灯塔尖绝不被视口裁断！）
   const tvTower = new THREE.Group()
-  tvTower.position.set(-62.0, -1.6, -82.0)
-  tvTower.scale.setScalar(1.85)
+  tvTower.position.set(-44.0, -1.2, -82.0)
+  tvTower.scale.setScalar(1.12)
   skyline.add(tvTower)
 
   const tvHill = new THREE.Mesh(
-    createOrganicBlobGeometry(7.2, 4.4, 0.46, 0.22, 1),
+    createOrganicBlobGeometry(9.6, 4.4, 0.34, 0.18, 2),
     cache.skylineHillMat,
   )
-  tvHill.position.y = 0.2
+  tvHill.scale.set(1.5, 0.85, 1.15)
+  tvHill.position.y = 0.4
   tvTower.add(tvHill)
 
   const tvShaftLow = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.42, 0.88, 12.5, 8),
+    new THREE.CylinderGeometry(0.4, 0.82, 10.8, 8),
     cache.tvTowerShaftMat,
   )
-  tvShaftLow.position.y = 7.4
+  tvShaftLow.position.y = 6.8
   tvTower.add(tvShaftLow)
 
-  // 龟山电视塔发光观光球舱 + 赛博双环霓虹
+  // 龟山电视塔发光观光球舱 + 赛博青/玫红霓虹双环
   const tvPod = new THREE.Mesh(
-    new THREE.SphereGeometry(1.48, 14, 10),
+    new THREE.SphereGeometry(1.42, 14, 10),
     cache.tvTowerShaftMat,
   )
-  tvPod.scale.set(1.1, 0.72, 1.1)
-  tvPod.position.y = 14.0
+  tvPod.scale.set(1.12, 0.68, 1.12)
+  tvPod.position.y = 12.6
   tvTower.add(tvPod)
   const tvCyanRing = new THREE.Mesh(
-    new THREE.TorusGeometry(1.68, 0.12, 8, 22),
+    new THREE.TorusGeometry(1.62, 0.12, 8, 22),
     cache.neonCyanMat,
   )
   tvCyanRing.rotation.x = Math.PI * 0.5
-  tvCyanRing.position.y = 14.0
+  tvCyanRing.position.y = 12.6
   tvTower.add(tvCyanRing)
   const tvCoralRing = new THREE.Mesh(
-    new THREE.TorusGeometry(1.32, 0.09, 8, 20),
+    new THREE.TorusGeometry(1.26, 0.09, 8, 20),
     cache.neonCoralMat,
   )
   tvCoralRing.rotation.x = Math.PI * 0.5
-  tvCoralRing.position.y = 15.1
+  tvCoralRing.position.y = 13.6
   tvTower.add(tvCoralRing)
 
   const tvMast = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.08, 0.34, 7.6, 6),
+    new THREE.CylinderGeometry(0.07, 0.3, 6.2, 6),
     cache.tvTowerShaftMat,
   )
-  tvMast.position.y = 18.8
+  tvMast.position.y = 16.6
   tvTower.add(tvMast)
 
   const tvBeacon = new THREE.Mesh(
     new THREE.SphereGeometry(0.32, 8, 6),
     cache.trainHeadlightRedMat,
   )
-  tvBeacon.position.y = 22.8
+  tvBeacon.position.y = 19.9
   tvTower.add(tvBeacon)
   twinkleNodes.push({
     mesh: tvBeacon,
@@ -3412,68 +4460,111 @@ function buildWuhanScenic(
     phase: 0.3,
   })
 
-  // 7b. 34 座错落暖金 / 青紫江城摩天楼群灯光剪影（半径 96–130m 环绕南北远岸，留出宽阔东西长江出海口）
+  // 7c. 武昌滨江超高层地标「武汉绿地中心」（标志性流线子弹头锥顶 + 两江灯光秀环带！）
+  const greenland = new THREE.Group()
+  greenland.position.set(48.0, -2.0, -82.0)
+  skyline.add(greenland)
+
+  const glLower = new THREE.Mesh(
+    new THREE.CylinderGeometry(3.2, 4.3, 14.5, 12),
+    skylineCoolDynamicMat,
+  )
+  glLower.position.y = 7.25
+  greenland.add(glLower)
+  const glMid = new THREE.Mesh(
+    new THREE.CylinderGeometry(2.15, 3.2, 9.5, 12),
+    skylineCoolDynamicMat,
+  )
+  glMid.position.y = 19.25
+  greenland.add(glMid)
+  const glDome = new THREE.Mesh(
+    new THREE.SphereGeometry(2.15, 14, 10, 0, TAU, 0, Math.PI * 0.5),
+    skylineCoolDynamicMat,
+  )
+  glDome.scale.set(1, 1.55, 1)
+  glDome.position.y = 24.0
+  greenland.add(glDome)
+  for (const [ry, rr, mat] of [
+    [12.5, 3.55, cache.neonCyanMat],
+    [19.5, 2.7, cache.neonGoldMat],
+    [24.0, 2.2, cache.neonCyanMat],
+  ] as Array<[number, number, THREE.Material]>) {
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(rr, 0.14, 6, 20), mat)
+    ring.rotation.x = Math.PI * 0.5
+    ring.position.y = ry
+    greenland.add(ring)
+  }
+
+  // 7d. 精致错落退台式「两江四岸」现代江城建筑群（控制合理高度避免顶边裁断，去除突兀大像素块！）
   const neonStripMats = [cache.neonCyanMat, cache.neonGoldMat, cache.neonCoralMat]
-  const skyscraperCount = 34
+  const skyscraperCount = 32
   for (let i = 0; i < skyscraperCount; i += 1) {
-    const a = (i / skyscraperCount) * TAU + (seededUnit(i * 3.7) - 0.5) * 0.08
-    // 东西长江主航道方向（|sin(a)| < 0.32）保持宽阔江面水天通透
-    if (Math.abs(Math.sin(a)) < 0.32) continue
-    const dist = 96.0 + seededUnit(i * 7.9) * 34.0
+    const a = (i / skyscraperCount) * TAU + (seededUnit(i * 3.7) - 0.5) * 0.06
+    // 东西长江主航道方向保持水天通透
+    if (Math.abs(Math.sin(a)) < 0.34) continue
+    const dist = 104.0 + seededUnit(i * 7.9) * 28.0
     const sx = Math.cos(a) * dist
     const sz = Math.sin(a) * dist
-    // 避开龟山电视塔正前方重叠
-    if (Math.hypot(sx + 62, sz + 82) < 16.0) continue
+    // 避开龟山电视塔、绿地中心与鹦鹉洲大桥视野走廊
+    if (Math.hypot(sx + 44, sz + 82) < 18.0) continue
+    if (Math.hypot(sx - 48, sz + 82) < 16.0) continue
+    if (Math.hypot(sx + 54, sz + 40) < 28.0) continue
 
-    const bw = 4.6 + seededUnit(i * 5.3) * 5.0
-    const bd = 4.2 + seededUnit(i * 8.1) * 4.4
-    const bh = 16.0 + seededUnit(i * 11.7) * 23.0
+    const bw = 3.8 + seededUnit(i * 5.3) * 3.8
+    const bd = 3.4 + seededUnit(i * 8.1) * 3.4
+    const bh = 9.5 + seededUnit(i * 11.7) * 13.5
     const warm = i % 2 === 0
+    const towerMat = warm ? skylineWarmDynamicMat : skylineCoolDynamicMat
+    const rotY = -a + Math.PI * 0.5
 
-    const bldg = new THREE.Mesh(
-      new THREE.BoxGeometry(bw, bh, bd),
-      warm ? cache.skylineTowerWarmMat : cache.skylineTowerMat,
-    )
-    bldg.position.set(sx, bh * 0.5 - 2.4, sz)
-    bldg.rotation.y = -a + Math.PI * 0.5
+    const bldg = new THREE.Mesh(new THREE.BoxGeometry(bw, bh, bd), towerMat)
+    bldg.position.set(sx, bh * 0.5 - 2.2, sz)
+    bldg.rotation.y = rotY
     bldg.castShadow = false
     bldg.receiveShadow = false
     skyline.add(bldg)
 
-    // 高楼顶层赛博霓虹光冠条
-    if (bh > 24.0) {
+    // 退台二段收分，塑造精致真实摩天楼剪影而非方盒积木
+    if (bh > 14.5) {
+      const upperH = 3.4 + seededUnit(i * 13.1) * 3.2
+      const upper = new THREE.Mesh(
+        new THREE.BoxGeometry(bw * 0.72, upperH, bd * 0.72),
+        towerMat,
+      )
+      upper.position.set(sx, bh - 2.2 + upperH * 0.5, sz)
+      upper.rotation.y = rotY
+      skyline.add(upper)
+
       const crown = new THREE.Mesh(
-        new THREE.BoxGeometry(bw + 0.32, 0.42, bd + 0.32),
+        new THREE.BoxGeometry(bw * 0.76, 0.28, bd * 0.76),
         neonStripMats[i % neonStripMats.length],
       )
-      crown.position.set(sx, bh - 2.45, sz)
-      crown.rotation.y = bldg.rotation.y
+      crown.position.set(sx, bh - 2.2 + upperH, sz)
+      crown.rotation.y = rotY
       skyline.add(crown)
 
-      // 少量标志性地标摩天楼加修长塔尖
       if (i % 5 === 0) {
         const spire = new THREE.Mesh(
-          new THREE.ConeGeometry(bw * 0.34, 6.8, 4),
+          new THREE.CylinderGeometry(0.08, 0.24, 4.2, 5),
           cache.tvTowerShaftMat,
         )
-        spire.position.set(sx, bh + 0.9, sz)
-        spire.rotation.y = bldg.rotation.y + Math.PI * 0.25
+        spire.position.set(sx, bh - 2.2 + upperH + 2.1, sz)
         skyline.add(spire)
       }
     }
   }
 
-  // 远岸低缓连绵江城山影衬底（半径 108–135m，底部自然沉入江雾）
-  for (let i = 0; i < 16; i += 1) {
-    const a = (i / 16) * TAU + 0.24
+  // 远岸平缓连绵江城远山衬底（柔和起伏，底部沉入江雾）
+  for (let i = 0; i < 18; i += 1) {
+    const a = (i / 18) * TAU + 0.18
     if (Math.abs(Math.sin(a)) < 0.34) continue
-    const dist = 108 + (i % 4) * 8.5
+    const dist = 112 + (i % 3) * 9.0
     const hill = new THREE.Mesh(
-      createOrganicBlobGeometry(1.0, i * 4.3 + 1.5, 0.42, 0.22, 1),
+      createOrganicBlobGeometry(1.0, i * 4.3 + 1.5, 0.32, 0.16, 2),
       cache.skylineHillMat,
     )
-    hill.scale.set(28.0 + (i % 3) * 6.0, 10.5 + (i % 3) * 3.8, 16.0)
-    hill.position.set(Math.cos(a) * dist, -1.6, Math.sin(a) * dist)
+    hill.scale.set(34.0 + (i % 3) * 8.0, 8.2 + (i % 3) * 2.6, 18.0)
+    hill.position.set(Math.cos(a) * dist, -1.8, Math.sin(a) * dist)
     hill.rotation.y = -a + Math.PI * 0.5
     skyline.add(hill)
   }
@@ -3518,10 +4609,10 @@ function buildWuhanScenic(
     placement: defaultPlacement,
     group,
     hitMesh,
-    dockTip: new THREE.Vector3(-1.7, 0.25, -2.6),
-    labelAnchor: new THREE.Vector3(-2.2, 13.4, -10.0),
+    dockTip: new THREE.Vector3(-1.9, 0.25, -2.8),
+    labelAnchor: new THREE.Vector3(-2.2, 13.5, -10.4),
     update(time, _dt, opts) {
-      // 1. 2 位江城小 Biu 吃热干面赏江景动画
+      // 1. 2 位江城小 Biu 在前景户部巷过早广场吃热干面赏江豚
       for (let i = 0; i < blobs.length; i += 1) {
         const b = blobs[i]
         updateBiuBlobBlink(b.rig, time)
@@ -3549,7 +4640,7 @@ function buildWuhanScenic(
         }
       }
 
-      // 2. 4 节绿皮小火车沿 30m 钢架桥平稳穿梭 + 定时鸣笛闪灯（严格零 GC）
+      // 2. 下层 4 节绿皮小火车沿钢架桥平稳穿梭 + 江心定时鸣笛闪灯（严格零 GC）
       const halfCycle = shuttleTrain.transitSec + shuttleTrain.pauseSec
       const fullCycle = halfCycle * 2
       const ct = time % fullCycle
@@ -3562,7 +4653,6 @@ function buildWuhanScenic(
         const s = u * u * (3 - 2 * u)
         trainX = shuttleTrain.minX + (shuttleTrain.maxX - shuttleTrain.minX) * s
         heading = 0
-        // 行至江心鸣笛闪灯 2 次
         if (u > 0.38 && u < 0.62) {
           whistlePulse = 0.5 + 0.5 * Math.sin((u - 0.38) * Math.PI * 16)
         }
@@ -3591,7 +4681,18 @@ function buildWuhanScenic(
         whistlePulse > 0.08 ? 0.6 + whistlePulse * 1.45 : 0.01,
       )
 
-      // 3. 江滩梧桐树冠微风轻摇
+      // 2b. 上层公路 2 辆双向复古「武汉双层观光巴士」循环过桥
+      for (let i = 0; i < bridgeBuses.length; i += 1) {
+        const bus = bridgeBuses[i]
+        const u = (time * bus.speed + bus.phase) % 1
+        const bx =
+          bus.dir === 1
+            ? bus.minX + (bus.maxX - bus.minX) * u
+            : bus.maxX - (bus.maxX - bus.minX) * u
+        bus.group.position.set(bx, bus.y, bus.laneZ)
+      }
+
+      // 3. 江滩法国梧桐与武大樱花树冠微风轻摇
       for (let i = 0; i < swayNodes.length; i += 1) {
         const s = swayNodes[i]
         const w1 = Math.sin(time * s.speed + s.phase)
@@ -3600,6 +4701,30 @@ function buildWuhanScenic(
         s.obj.rotation.y = s.baseRotY + w2 * s.ampY
         s.obj.rotation.z = s.baseRotZ + w1 * s.ampZ
       }
+
+      // 3b. 武大樱花大道 36 片浪漫樱花瓣零 GC 飘舞循环
+      for (let i = 0; i < cherryPetals.length; i += 1) {
+        const cp = cherryPetals[i]
+        const u = (time * cp.speed + cp.phase) % 1
+        const sway = Math.sin(time * 2.2 + i * 1.7) * 0.36
+        cp.mesh.position.set(
+          cp.baseX + cp.driftX * u + sway,
+          cp.baseY - u * 4.6,
+          cp.baseZ + cp.driftZ * u + Math.cos(time * 1.8 + i) * 0.22,
+        )
+        cp.mesh.rotation.set(time * 1.6 + i, time * 1.2 + i * 0.7, Math.sin(time * 2.1 + i) * 0.9)
+      }
+
+      // 3c. 江汉关百年钟楼四面指针缓转 + 「知音号」民国游轮随江波轻晃
+      const minAngle = -(time * 0.14) % TAU
+      const hrAngle = -(time * 0.012 + 1.2) % TAU
+      for (let i = 0; i < clockHandMinutePivots.length; i += 1) {
+        clockHandMinutePivots[i].rotation.z = minAngle
+        clockHandHourPivots[i].rotation.z = hrAngle
+      }
+      zhiyinShip.position.y = 0.06 + Math.sin(time * 1.55) * 0.055
+      zhiyinShip.rotation.z = Math.sin(time * 1.25 + 0.7) * 0.025
+      zhiyinShip.rotation.x = Math.cos(time * 1.4) * 0.018
 
       // 4. 黄鹤楼檐下宫灯微摆
       for (let i = 0; i < lanternSwings.length; i += 1) {
@@ -3626,13 +4751,19 @@ function buildWuhanScenic(
         tw.mesh.scale.setScalar(sc > 0.05 ? sc : 0.05)
       }
 
-      // 7. 黄鹤楼、小火车窗灯、桥面路灯响应昼夜氛围
+      // 7. 黄鹤楼、小火车窗灯、桥面路灯与两江四岸灯光秀响应昼夜氛围
       lanternMat.emissiveIntensity =
         Math.max(0.85, opts.lanternIntensity * 0.92) +
         (opts.selected ? 0.5 : opts.hovered ? 0.25 : 0)
       towerLight.intensity =
         Math.max(0.9, opts.lanternIntensity * 1.05) *
         (0.95 + 0.05 * Math.sin(time * 4.2))
+      // 白天远岸大厦呈克制城市剪影，黄昏/夜晚亮起柔和呼吸的两江四岸灯光秀
+      const nightFactor = Math.max(0, Math.min(1, (opts.lanternIntensity - 0.8) / 1.8))
+      const lightShowPulse = 0.92 + 0.08 * Math.sin(time * 1.35)
+      skylineCoolDynamicMat.emissiveIntensity = (0.08 + nightFactor * 0.36) * lightShowPulse
+      skylineWarmDynamicMat.emissiveIntensity =
+        (0.1 + nightFactor * 0.4) * (0.92 + 0.08 * Math.cos(time * 1.15))
     },
   }
 }
