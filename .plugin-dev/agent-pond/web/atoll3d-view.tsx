@@ -79,16 +79,9 @@ import {
 import {
   createUnderwaterOpticsSystem,
   createUnderwaterPostProcess,
-  type UnderwaterMaterialOpticsFn,
   type UnderwaterOpticsSystem,
   type UnderwaterPostProcess,
 } from './underwater-optics.ts'
-
-const createUnderwaterWorldWithOptics = createXishaUnderwaterWorld as (
-  islands: readonly IslandPlacement[],
-  mats: AtollMaterialLibrary,
-  applyOptics?: UnderwaterMaterialOpticsFn,
-) => XishaUnderwaterWorld
 
 export interface Atoll3DViewHandle {
   flyToPond: (pondId: string, closeUp?: boolean) => void
@@ -1234,7 +1227,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
 
       const underwaterWorld =
         initFisheryKey === 'xisha'
-          ? createUnderwaterWorldWithOptics(
+          ? createXishaUnderwaterWorld(
               initTerrainIslands,
               mats,
               underwaterOptics.applyToMaterial,
@@ -2550,7 +2543,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         eng.underwaterWorld = null
       }
       if (activeFisheryKey === 'xisha') {
-        eng.underwaterWorld = createUnderwaterWorldWithOptics(
+        eng.underwaterWorld = createXishaUnderwaterWorld(
           terrainIslands,
           eng.mats,
           eng.underwaterOptics.applyToMaterial,
