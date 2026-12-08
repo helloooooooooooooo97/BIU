@@ -139,7 +139,7 @@ const HELM_FOV = 54
 const DIVE_FOV = 64
 const MAX_FREELOOK_YAW = 55 * DEG2RAD
 const DIVE_PITCH_LIMIT = 1.22
-const DIVE_MIN_Y = -13.2
+const DIVE_MIN_Y = -20.8
 const DIVE_MAX_Y = -0.35
 const DIVE_SPEED_XZ = 7.8
 const DIVE_SPEED_Y = 4.6
@@ -183,8 +183,8 @@ function findSafeDiveDrop(
 
   for (const [cx, cz] of candidates) {
     const h = sampleTerrainHeight(cx, cz, islands)
-    if (h <= -6.2) {
-      const dropY = clamp(Math.max(h + 2.4, -4.6), DIVE_MIN_Y + 1.2, -3.4)
+    if (h <= -8.5) {
+      const dropY = clamp(Math.max(h + 3.2, -6.2), DIVE_MIN_Y + 1.5, -4.6)
       return { x: cx, y: dropY, z: cz }
     }
     if (h < bestH) {
@@ -194,7 +194,7 @@ function findSafeDiveDrop(
     }
   }
 
-  const fallbackY = clamp(Math.max(bestH + 1.6, -4.2), DIVE_MIN_Y + 0.8, -2.0)
+  const fallbackY = clamp(Math.max(bestH + 2.0, -5.2), DIVE_MIN_Y + 1.0, -2.6)
   return { x: bestX, y: fallbackY, z: bestZ }
 }
 
@@ -2108,9 +2108,9 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
           camera.updateProjectionMatrix()
         }
 
-        // 水下按水深渐变的透蓝/深海蓝雾气、随身探照补光与天空穹顶过渡（14m 玻璃海高能见度 ~50m）
+        // 水下按水深渐变的透蓝/深海蓝雾气、随身探照补光与天空穹顶过渡（22m 玻璃海高能见度 ~60m）
         const uwBlend = clamp(-camera.position.y / 0.42, 0, 1)
-        const depthGrad01 = clamp((-camera.position.y - 2.0) / 10.5, 0, 1)
+        const depthGrad01 = clamp((-camera.position.y - 2.0) / 18.0, 0, 1)
         engine.underwaterBlend = uwBlend
         if (cur.mood === 'night') {
           UNDERWATER_FOG_SCRATCH.copy(UNDERWATER_FOG_NIGHT).lerp(
@@ -2129,7 +2129,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
           )
         }
         fog.color.copy(surfaceFogColor).lerp(UNDERWATER_FOG_SCRATCH, uwBlend)
-        const targetUwDensity = 0.0175 + depthGrad01 * 0.0055
+        const targetUwDensity = 0.0145 + depthGrad01 * 0.0055
         fog.density = surfaceFogDensity + (targetUwDensity - surfaceFogDensity) * uwBlend
         if (scene.background instanceof THREE.Color) {
           scene.background.copy(fog.color)

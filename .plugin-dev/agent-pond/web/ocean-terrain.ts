@@ -592,7 +592,7 @@ function bakeTerrainHeightTexture(
     for (let ix = 0; ix < size; ix += 1) {
       const x = -TERRAIN_WORLD_HALF + ix * inv * span
       const h = sampleTerrainHeight(x, z, islands)
-      const r = Math.round(clamp((h + 15.0) / 18.0, 0, 1) * 255)
+      const r = Math.round(clamp((h + 24.0) / 28.0, 0, 1) * 255)
       const g = Math.round(clamp((h + 1.2) / 1.8, 0, 1) * 255)
       const idx = (rowOff + ix) * 4
       data[idx] = r
@@ -619,7 +619,7 @@ function bakeTerrainHeightTexture(
 /** 共享 GLSL 地形高度纹理查表（单次硬件双线性采样替代 24 岛循环） */
 const SHARED_GLSL_TERRAIN = /* glsl */ `
 uniform sampler2D uTerrainTex;
-const float SEABED_DEPTH = -14.0;
+const float SEABED_DEPTH = -22.0;
 const float TERRAIN_HALF = ${TERRAIN_WORLD_HALF.toFixed(1)};
 const float TERRAIN_SPAN = ${(TERRAIN_WORLD_HALF * 2).toFixed(1)};
 
@@ -629,7 +629,7 @@ float sampleTerrainHeightGLSL(vec2 xz) {
     return SEABED_DEPTH;
   }
   vec2 rg = texture2D(uTerrainTex, uv).rg;
-  float hFull = rg.r * 18.0 - 15.0;
+  float hFull = rg.r * 28.0 - 24.0;
   float hNear = rg.g * 1.8 - 1.2;
   float nearBlend = smoothstep(-1.16, -0.94, hFull) * (1.0 - smoothstep(0.36, 0.56, hFull));
   return mix(hFull, hNear, nearBlend);
