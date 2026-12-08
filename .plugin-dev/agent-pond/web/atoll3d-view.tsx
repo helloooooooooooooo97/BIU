@@ -136,18 +136,22 @@ function wrapAngleNear(current: number, target: number): number {
 }
 const AERIAL_FOV = 34
 const HELM_FOV = 54
-const DIVE_FOV = 62
+const DIVE_FOV = 64
 const MAX_FREELOOK_YAW = 55 * DEG2RAD
-const DIVE_PITCH_LIMIT = 1.18
-const DIVE_MIN_Y = -4.05
-const DIVE_MAX_Y = -0.32
-const DIVE_SPEED_XZ = 6.4
-const DIVE_SPEED_Y = 3.6
-const UNDERWATER_FOG_DAY = new THREE.Color('#0b6e88')
+const DIVE_PITCH_LIMIT = 1.22
+const DIVE_MIN_Y = -13.2
+const DIVE_MAX_Y = -0.35
+const DIVE_SPEED_XZ = 7.8
+const DIVE_SPEED_Y = 4.6
+const UNDERWATER_FOG_DAY = new THREE.Color('#0c7c96')
+const UNDERWATER_FOG_DAY_DEEP = new THREE.Color('#073d68')
 const UNDERWATER_FOG_SUNSET = new THREE.Color('#154f68')
-const UNDERWATER_FOG_NIGHT = new THREE.Color('#06243d')
+const UNDERWATER_FOG_SUNSET_DEEP = new THREE.Color('#0b2a47')
+const UNDERWATER_FOG_NIGHT = new THREE.Color('#062845')
+const UNDERWATER_FOG_NIGHT_DEEP = new THREE.Color('#031226')
+const UNDERWATER_FOG_SCRATCH = new THREE.Color()
 
-/** 在游船附近寻找水深充足的安全跳海落水点，避开浅滩与岛屿岸线 */
+/** 在游船附近优先寻找水深 >= 6m 的开阔珊瑚海沟落水点，入水即置身壮阔 14m 深海世界 */
 function findSafeDiveDrop(
   boatX: number,
   boatZ: number,
@@ -160,27 +164,27 @@ function findSafeDiveDrop(
   const rightZ = fwdX
 
   const candidates: Array<[number, number]> = [
-    [boatX + rightX * 2.8, boatZ + rightZ * 2.8],
-    [boatX - rightX * 2.8, boatZ - rightZ * 2.8],
-    [boatX + fwdX * 3.4, boatZ + fwdZ * 3.4],
-    [boatX - fwdX * 3.4, boatZ - fwdZ * 3.4],
+    [boatX + rightX * 3.4, boatZ + rightZ * 3.4],
+    [boatX - rightX * 3.4, boatZ - rightZ * 3.4],
+    [boatX + fwdX * 4.2, boatZ + fwdZ * 4.2],
+    [boatX - fwdX * 4.2, boatZ - fwdZ * 4.2],
   ]
 
-  for (const r of [4.8, 7.2, 10.5, 14.0]) {
+  for (const r of [6.0, 9.0, 12.5, 16.5]) {
     for (let i = 0; i < 12; i += 1) {
       const a = boatHeading + (i / 12) * Math.PI * 2
       candidates.push([boatX + Math.sin(a) * r, boatZ + Math.cos(a) * r])
     }
   }
 
-  let bestX = boatX + rightX * 2.6
-  let bestZ = boatZ + rightZ * 2.6
+  let bestX = boatX + rightX * 3.2
+  let bestZ = boatZ + rightZ * 3.2
   let bestH = sampleTerrainHeight(bestX, bestZ, islands)
 
   for (const [cx, cz] of candidates) {
     const h = sampleTerrainHeight(cx, cz, islands)
-    if (h <= -1.45) {
-      const dropY = clamp(Math.max(h + 1.15, -2.05), DIVE_MIN_Y + 0.4, -1.25)
+    if (h <= -6.2) {
+      const dropY = clamp(Math.max(h + 2.4, -4.6), DIVE_MIN_Y + 1.2, -3.4)
       return { x: cx, y: dropY, z: cz }
     }
     if (h < bestH) {
@@ -190,7 +194,7 @@ function findSafeDiveDrop(
     }
   }
 
-  const fallbackY = clamp(Math.max(bestH + 0.9, -1.75), DIVE_MIN_Y + 0.3, -0.95)
+  const fallbackY = clamp(Math.max(bestH + 1.6, -4.2), DIVE_MIN_Y + 0.8, -2.0)
   return { x: bestX, y: fallbackY, z: bestZ }
 }
 
@@ -1213,8 +1217,8 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         scene.add(underwaterWorld.group)
       }
 
-      // 潜水员随身珊瑚探照补光（水面之上 intensity = 0，潜入海底后柔和点亮珊瑚、砗磲贝与鱼群）
-      const diverLight = new THREE.PointLight('#a6f4ff', 0, 24, 1.35)
+      // 潜水员随身珊瑚探照补光（水面之上 intensity = 0，潜入 14m 深海后柔和点亮珊瑚峡谷、砗磲贝与鱼群）
+      const diverLight = new THREE.PointLight('#a6f4ff', 0, 38, 1.15)
       scene.add(diverLight)
 
       const anglerSystem = createIslandAnglerSystem(mats)
@@ -1975,8 +1979,8 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
             engine.diverPos.y += engine.diverVel.y * dt
             engine.diverPos.z += engine.diverVel.z * dt
 
-            // 限制潜水边界半径（保持在西沙环礁丰富珊瑚海床范围内）
-            const maxDiveRadius = Math.max(26, maxSailRadius + 6)
+            // 限制潜水边界半径（完整覆盖西沙 14m 深海珊瑚塔、海底拱门与魔鬼鱼巡游区）
+            const maxDiveRadius = Math.max(44, maxSailRadius + 12)
             const radialDist = Math.hypot(engine.diverPos.x, engine.diverPos.z)
             if (radialDist > maxDiveRadius) {
               const rScale = maxDiveRadius / radialDist
@@ -2104,24 +2108,38 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
           camera.updateProjectionMatrix()
         }
 
-        // 水下透蓝雾气、随身探照补光与天空穹顶过渡（水下由大洋背面 Snell 窗口与珊瑚雾气接管）
+        // 水下按水深渐变的透蓝/深海蓝雾气、随身探照补光与天空穹顶过渡（14m 玻璃海高能见度 ~50m）
         const uwBlend = clamp(-camera.position.y / 0.42, 0, 1)
+        const depthGrad01 = clamp((-camera.position.y - 2.0) / 10.5, 0, 1)
         engine.underwaterBlend = uwBlend
-        const uwFogColor =
-          cur.mood === 'night'
-            ? UNDERWATER_FOG_NIGHT
-            : cur.mood === 'sunset'
-              ? UNDERWATER_FOG_SUNSET
-              : UNDERWATER_FOG_DAY
-        fog.color.copy(surfaceFogColor).lerp(uwFogColor, uwBlend)
-        fog.density = surfaceFogDensity + (0.030 - surfaceFogDensity) * uwBlend
+        if (cur.mood === 'night') {
+          UNDERWATER_FOG_SCRATCH.copy(UNDERWATER_FOG_NIGHT).lerp(
+            UNDERWATER_FOG_NIGHT_DEEP,
+            depthGrad01,
+          )
+        } else if (cur.mood === 'sunset') {
+          UNDERWATER_FOG_SCRATCH.copy(UNDERWATER_FOG_SUNSET).lerp(
+            UNDERWATER_FOG_SUNSET_DEEP,
+            depthGrad01,
+          )
+        } else {
+          UNDERWATER_FOG_SCRATCH.copy(UNDERWATER_FOG_DAY).lerp(
+            UNDERWATER_FOG_DAY_DEEP,
+            depthGrad01,
+          )
+        }
+        fog.color.copy(surfaceFogColor).lerp(UNDERWATER_FOG_SCRATCH, uwBlend)
+        const targetUwDensity = 0.0175 + depthGrad01 * 0.0055
+        fog.density = surfaceFogDensity + (targetUwDensity - surfaceFogDensity) * uwBlend
         if (scene.background instanceof THREE.Color) {
           scene.background.copy(fog.color)
         }
         skyDome.mesh.visible = uwBlend < 0.85
         engine.diverLight.position.copy(camera.position)
         engine.diverLight.intensity =
-          uwBlend > 0.005 ? (cur.mood === 'night' ? 2.4 : 1.55) * uwBlend : 0
+          uwBlend > 0.005
+            ? (cur.mood === 'night' ? 3.0 : 2.15 + depthGrad01 * 0.65) * uwBlend
+            : 0
 
         // 天空穹顶跟随相机中心，确保平移至边界依然海天无缝
         skyDome.mesh.position.copy(camera.position)
