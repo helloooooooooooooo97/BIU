@@ -167,6 +167,7 @@ export function AgentPondPanel() {
   const [selectedDecorSlotId, setSelectedDecorSlotId] = useState<string>('slot-0')
   const [decorCat, setDecorCat] = useState<IslandDecorCategory>('leisure')
   const [activeScene, setActiveScene] = useState<IslandScene>({ kind: 'fishing' })
+  const [scenicGuideOpen, setScenicGuideOpen] = useState(false)
   const [worldMapOpen, setWorldMapOpen] = useState(false)
   const [voyageToast, setVoyageToast] = useState<VoyageToastState | null>(null)
   const [cheerCounts, setCheerCounts] = useState<Record<string, number>>({})
@@ -251,18 +252,18 @@ export function AgentPondPanel() {
   }, [])
 
   const handleToggleBoatCam = useCallback(() => {
-    if (activeScene.kind !== 'fishing') return
     audioRef.current?.play('ui_click')
     setBoatCamMode((prev) => {
       const next = !prev
       if (next) {
         setDrawerOpen(false)
+        setScenicGuideOpen(false)
         setDecorateMode(false)
       }
       worldRef.current?.setBoatCamMode?.(next)
       return next
     })
-  }, [activeScene.kind])
+  }, [])
 
   const activeConstructionDistrict = useMemo<TownDistrictSpec | null>(() => {
     if (activeScene.kind !== 'construction') return null
@@ -298,6 +299,7 @@ export function AgentPondPanel() {
       setDecorateMode(false)
       setBoatCamMode(false)
       setDrawerOpen(false)
+      setScenicGuideOpen(false)
       const nextToast: VoyageToastState =
         nextScene.kind === 'fishing'
           ? {
@@ -325,7 +327,7 @@ export function AgentPondPanel() {
                   boatLabel: '⛵ 探险轻舟',
                   climateLabel: '晴空水域',
                   accentColor: '#38bdf8',
-                  isOpen: false,
+                  isOpen: true,
                 }
               }
               return {
@@ -338,7 +340,7 @@ export function AgentPondPanel() {
                 boatLabel: d.boatLabel,
                 climateLabel: d.climateLabel,
                 accentColor: d.accentColor,
-                isOpen: false,
+                isOpen: true,
               }
             })()
       setVoyageToast(nextToast)
@@ -362,7 +364,7 @@ export function AgentPondPanel() {
     audioRef.current?.play('decor_place')
     worldRef.current?.triggerSplash(dist.id, false)
     setCheerCounts((prev) => ({ ...prev, [dist.id]: (prev[dist.id] ?? 0) + 1 }))
-    showToast(`⛑️ ${dist.mascotOutfit}收到你的加油！${dist.shortName} 施工队干劲拉满！`)
+    showToast(`✨ 已为「${dist.name}」点赞打卡！${dist.mascotOutfit}邀你开竿丰收～`)
   }
 
   const handleTurnDistrictIntoBait = async (dist: TownDistrictSpec) => {
@@ -1185,101 +1187,69 @@ export function AgentPondPanel() {
                   ? FISHING_COVE_MAP_META.name
                   : activeConstructionDistrict
                     ? activeConstructionDistrict.name
-                    : '🌍 筹备中'}
+                    : FISHING_COVE_MAP_META.name}
               </small>
             </span>
           </button>
 
-          {isFishingScene ? (
-            <div className="ap3-nav-pill ap3-pond-strip">
-              <button
-                type="button"
-                className="ap3-nav-btn is-map"
-                onClick={() => {
-                  audioRef.current?.play('ui_click')
-                  setWorldMapOpen(true)
-                }}
-                title="打开 BIU 环球钓场世界地图，探索中国 6 大传奇钓场与全球远航航图"
-              >
-                🌍 <span className="ap3-hide-narrow">世界地图</span>
-              </button>
-              <span className="ap3-nav-sep" />
-              <button
-                type="button"
-                className="ap3-nav-btn ap3-icon-only"
-                onClick={flyToOverview}
-                title="环礁全景"
-                aria-label="环礁全景"
-              >
-                🔍
-              </button>
-              <span className="ap3-nav-sep" />
-              <div className="ap3-pond-scroll">
-                {ponds.map((p) => {
-                  const st = state?.pondStats[p.id]
-                  const active = p.id === activePond?.id
-                  const hookedCount = st?.hookedCount ?? 0
-                  const isPondFull = Boolean(st?.isFull) || hookedCount >= p.maxPendingHooks
-                  return (
-                    <button
-                      key={p.id}
-                      type="button"
-                      className={`ap3-nav-btn${active ? ' is-active' : ''}`}
-                      onClick={() => handleSelectPond(p.id)}
-                    >
-                      <span className="ap3-tag-dot" style={{ background: p.accentColor }} />
-                      <span className="ap3-pond-btn-name">{p.name}</span>
-                      <span className={`ap3-mini-num${isPondFull ? ' is-full' : ''}`}>
-                        {hookedCount}/{p.maxPendingHooks}
-                      </span>
-                    </button>
-                  )
-                })}
-              </div>
-              <button
-                type="button"
-                className="ap3-nav-btn is-create ap3-icon-only"
-                onClick={() => {
-                  audioRef.current?.play('ui_click')
-                  setPondModal({ mode: 'create' })
-                }}
-                title="新建池塘"
-                aria-label="新建池塘"
-              >
-                ＋
-              </button>
+          <div className="ap3-nav-pill ap3-pond-strip">
+            <button
+              type="button"
+              className="ap3-nav-btn is-map"
+              onClick={() => {
+                audioRef.current?.play('ui_click')
+                setWorldMapOpen(true)
+              }}
+              title="打开 BIU 环球钓场世界地图，畅游全部 6 大已开业中国传奇钓场"
+            >
+              🌍 <span className="ap3-hide-narrow">世界地图</span>
+            </button>
+            <span className="ap3-nav-sep" />
+            <button
+              type="button"
+              className="ap3-nav-btn ap3-icon-only"
+              onClick={flyToOverview}
+              title={isFishingScene ? '环礁全景' : '恢复最佳风景机位'}
+              aria-label={isFishingScene ? '环礁全景' : '恢复最佳风景机位'}
+            >
+              🔍
+            </button>
+            <span className="ap3-nav-sep" />
+            <div className="ap3-pond-scroll">
+              {ponds.map((p) => {
+                const st = state?.pondStats[p.id]
+                const active = p.id === activePond?.id
+                const hookedCount = st?.hookedCount ?? 0
+                const isPondFull = Boolean(st?.isFull) || hookedCount >= p.maxPendingHooks
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    className={`ap3-nav-btn${active ? ' is-active' : ''}`}
+                    onClick={() => handleSelectPond(p.id)}
+                  >
+                    <span className="ap3-tag-dot" style={{ background: p.accentColor }} />
+                    <span className="ap3-pond-btn-name">{p.name}</span>
+                    <span className={`ap3-mini-num${isPondFull ? ' is-full' : ''}`}>
+                      {hookedCount}/{p.maxPendingHooks}
+                    </span>
+                  </button>
+                )
+              })}
             </div>
-          ) : (
-            <div className="ap3-nav-pill">
-              <button
-                type="button"
-                className="ap3-nav-btn is-back"
-                onClick={() => handleTravelToScene({ kind: 'fishing' })}
-              >
-                ← 返回西沙玻璃海
-              </button>
-              {activeConstructionDistrict && (
-                <>
-                  <span className="ap3-nav-sep" />
-                  <span className="ap3-scene-crumb">
-                    {activeConstructionDistrict.flag} {activeConstructionDistrict.shortName}
-                    <em>🚧 {activeConstructionDistrict.progress}%</em>
-                  </span>
-                </>
-              )}
-              <span className="ap3-nav-sep" />
-              <button
-                type="button"
-                className="ap3-nav-btn is-map"
-                onClick={() => {
-                  audioRef.current?.play('ui_click')
-                  setWorldMapOpen(true)
-                }}
-              >
-                🌍 世界地图
-              </button>
-            </div>
-          )}
+            <button
+              type="button"
+              className="ap3-nav-btn is-create ap3-icon-only"
+              onClick={() => {
+                audioRef.current?.play('ui_click')
+                setPondModal({ mode: 'create' })
+              }}
+              title="新建池塘"
+              aria-label="新建池塘"
+            >
+              ＋
+            </button>
+          </div>
         </div>
 
         <div className="ap3-hud-right">
@@ -1315,24 +1285,22 @@ export function AgentPondPanel() {
             </button>
           </div>
 
-          {isFishingScene && (
-            <button
-              type="button"
-              className={`ap3-nav-pill ap3-boat-toggle${boatCamMode ? ' is-active' : ''}`}
-              onClick={handleToggleBoatCam}
-              title={
-                boatCamMode
-                  ? '退出第一视角返回高空视角（按 ESC 或 V）'
-                  : '切换至第一视角开船（WASD 掌舵 / V 键切换）'
-              }
-              aria-pressed={boatCamMode}
-            >
-              <span>{boatCamMode ? '🦅' : '🚤'}</span>
-              <span className="ap3-hide-narrow">{boatCamMode ? '退出船视角' : '第一视角开船'}</span>
-            </button>
-          )}
+          <button
+            type="button"
+            className={`ap3-nav-pill ap3-boat-toggle${boatCamMode ? ' is-active' : ''}`}
+            onClick={handleToggleBoatCam}
+            title={
+              boatCamMode
+                ? '退出第一视角返回风景视角（按 ESC 或 V）'
+                : '切换至第一视角开船（WASD 掌舵 / V 键切换）'
+            }
+            aria-pressed={boatCamMode}
+          >
+            <span>{boatCamMode ? '🦅' : '🚤'}</span>
+            <span className="ap3-hide-narrow">{boatCamMode ? '退出船视角' : '第一视角开船'}</span>
+          </button>
 
-          {isFishingScene && !boatCamMode && activePond && (
+          {!boatCamMode && activePond && (
             <button
               type="button"
               className={`ap3-cta-pill${needsSetup ? ' is-amber' : isActiveFull ? ' is-warn' : isFishingActive ? ' is-stop' : ''}`}
@@ -1349,9 +1317,11 @@ export function AgentPondPanel() {
               onClick={() => {
                 if (needsSetup) {
                   audioRef.current?.play('ui_click')
+                  setScenicGuideOpen(false)
                   setDrawerOpen(true)
                 } else if (isActiveFull) {
                   audioRef.current?.play('ui_click')
+                  setScenicGuideOpen(false)
                   setDrawerOpen(true)
                   setFishTab('hooked')
                   showToast('浮标已满，请先将待提竿鱼「留进鱼篓」或「放生」后再继续抛竿')
@@ -1385,13 +1355,31 @@ export function AgentPondPanel() {
             </button>
           )}
 
-          {isFishingScene && !boatCamMode && (
+          {!isFishingScene && !boatCamMode && activeConstructionDistrict && (
+            <button
+              type="button"
+              className={`ap3-nav-pill ap3-decor-toggle${scenicGuideOpen ? ' is-active' : ''}`}
+              onClick={() => {
+                audioRef.current?.play('ui_click')
+                setDrawerOpen(false)
+                setScenicGuideOpen((v) => !v)
+              }}
+              title={scenicGuideOpen ? '收起钓场风物明信片' : '查看本钓场特色鱼种、伴手礼与风物介绍'}
+              aria-pressed={scenicGuideOpen}
+            >
+              <span>📍</span>
+              <span className="ap3-hide-narrow">{scenicGuideOpen ? '收起风物' : '钓场风物'}</span>
+            </button>
+          )}
+
+          {!boatCamMode && (
             <button
               type="button"
               className={`ap3-nav-pill ap3-drawer-toggle${drawerOpen ? ' is-active' : ''}`}
               onClick={() => {
                 audioRef.current?.play('ui_click')
                 setDecorateMode(false)
+                setScenicGuideOpen(false)
                 setDrawerOpen((v) => !v)
               }}
               title={drawerOpen ? '收起鱼获面板' : '打开鱼获面板'}
@@ -1547,11 +1535,14 @@ export function AgentPondPanel() {
         />
       )}
 
-      {/* === 底部居中：第一视角开船掌舵轻量提示条（仅西沙玻璃海第一视角驾驶时显示） === */}
-      {isFishingScene && boatCamMode && (
+      {/* === 底部居中：第一视角开船掌舵轻量提示条（全中国 6 大钓场第一视角驾驶均可显示） === */}
+      {boatCamMode && (
         <div className="ap3-boat-helm-hud" role="status" aria-live="polite">
           <span>
-            {FISHING_COVE_MAP_META.boatLabel} · 第一视角驾驶中 · WASD 掌舵 · 鼠标环视 · 按 ESC / V 退出船视角
+            {(isFishingScene
+              ? FISHING_COVE_MAP_META.boatLabel
+              : activeConstructionDistrict?.boatLabel ?? FISHING_COVE_MAP_META.boatLabel)}{' '}
+            · 第一视角驾驶中 · WASD 掌舵 · 鼠标环视 · 按 ESC / V 退出船视角
           </span>
           <button
             type="button"
@@ -1597,10 +1588,10 @@ export function AgentPondPanel() {
         </div>
       )}
 
-      {/* === 中国筹备钓场专属右侧：区域特色明信片与勘探蓝图卡（严格场景隔离） === */}
-      {!isFishingScene && activeConstructionDistrict && (
+      {/* === 中国名胜钓场可收起右侧「钓场风物明信片」（默认收起，把 100% 宽屏大山水还给画面） === */}
+      {!isFishingScene && !boatCamMode && scenicGuideOpen && activeConstructionDistrict && (
         <aside
-          className="ap3-district-card is-construction"
+          className="ap3-district-card is-open-guide"
           style={{ borderColor: `${activeConstructionDistrict.accentColor}99` }}
         >
           <div className="ap3-district-head">
@@ -1615,11 +1606,11 @@ export function AgentPondPanel() {
             </div>
             <button
               type="button"
-              className="ap3-mini-pill is-return-home"
-              onClick={() => handleTravelToScene({ kind: 'fishing' })}
-              title="乘艇返回海南 · 西沙玻璃海旗舰钓场"
+              className="ap3-mini-pill"
+              onClick={() => setScenicGuideOpen(false)}
+              title="收起风物明信片"
             >
-              🏝️ 回西沙玻璃海
+              ✕ 收起
             </button>
           </div>
 
@@ -1643,28 +1634,19 @@ export function AgentPondPanel() {
               </div>
             </div>
 
-            <div className="ap3-wip-banner">
-              <span>🚧 当地小 Biu 施工队筹备勘探中</span>
-              <strong>{activeConstructionDistrict.progress}%</strong>
-            </div>
-            <div className="ap3-wip-bar">
-              <div
-                className="ap3-wip-fill"
-                style={{
-                  width: `${activeConstructionDistrict.progress}%`,
-                  background: `linear-gradient(90deg, ${activeConstructionDistrict.accentColor}, #fde047)`,
-                }}
-              />
+            <div className="ap3-wip-banner is-grand-open">
+              <span>✨ 已正式开张营业 · 欢迎开竿垂钓与泛舟</span>
+              <strong>100%</strong>
             </div>
             <div className="ap3-builder-quote">
-              <span>⛑️</span>
+              <span>🎣</span>
               <p>「{activeConstructionDistrict.builderQuote}」</p>
             </div>
             <p className="ap3-district-desc">{activeConstructionDistrict.description}</p>
 
-            {/* 当地特色鱼种预览（3 种） */}
+            {/* 当地特色鱼种（3 种） */}
             <div className="ap3-fishery-section">
-              <strong>🐟 当地特色鱼种预览</strong>
+              <strong>🐟 当地特色鱼种与生灵</strong>
               <div className="ap3-fishery-fish-list">
                 {activeConstructionDistrict.localFish.map((fish) => (
                   <div key={fish.name} className="ap3-fishery-fish-item">
@@ -1691,9 +1673,9 @@ export function AgentPondPanel() {
               </div>
             </div>
 
-            {/* 本地专属玩法规划 */}
+            {/* 本地特色玩法亮点 */}
             <div className="ap3-blueprint-box">
-              <strong>📐 本地专属玩法规划</strong>
+              <strong>✨ 本地特色风物亮点</strong>
               <ul>
                 {activeConstructionDistrict.plannedFeatures.map((feat) => (
                   <li key={feat}>{feat}</li>
@@ -1707,7 +1689,7 @@ export function AgentPondPanel() {
                 className="ap3-btn"
                 onClick={() => handleCheerDistrict(activeConstructionDistrict)}
               >
-                👍 给当地施工队加油
+                ✨ 打卡点赞
                 {(cheerCounts[activeConstructionDistrict.id] ?? 0) > 0
                   ? ` (${cheerCounts[activeConstructionDistrict.id]})`
                   : ''}
@@ -1718,13 +1700,13 @@ export function AgentPondPanel() {
                 disabled={busyKey === `dist-bait:${activeConstructionDistrict.id}`}
                 onClick={() => void handleTurnDistrictIntoBait(activeConstructionDistrict)}
               >
-                🎣 催更！丢进需求池
+                🎣 以本景点挂灵感鱼饵
               </button>
             </div>
 
             <div className="ap3-district-quickjump">
               <div className="ap3-quickjump-head">
-                <span>✈️ 畅游其他中国传奇钓场</span>
+                <span>✈️ 畅游全部 6 大中国已开业钓场</span>
                 <button
                   type="button"
                   className="ap3-link-btn"
@@ -1737,6 +1719,15 @@ export function AgentPondPanel() {
                 </button>
               </div>
               <div className="ap3-quickjump-row">
+                <button
+                  type="button"
+                  className="ap3-quickjump-chip"
+                  onClick={() => handleTravelToScene({ kind: 'fishing' })}
+                  title={`启航前往 ${FISHING_COVE_MAP_META.name}`}
+                >
+                  <span>{FISHING_COVE_MAP_META.emoji}</span>
+                  <em>{FISHING_COVE_MAP_META.shortName}</em>
+                </button>
                 {BIU_TOWN_DISTRICTS.filter((d) => d.id !== activeConstructionDistrict.id).map(
                   (other) => (
                     <button
@@ -1748,7 +1739,7 @@ export function AgentPondPanel() {
                       }
                       title={`启航前往 ${other.name}`}
                     >
-                      <span>{other.flag}</span>
+                      <span>{other.emoji}</span>
                       <em>{other.shortName}</em>
                     </button>
                   ),
@@ -1773,8 +1764,8 @@ export function AgentPondPanel() {
         <div className="ap3-center-banner">{loading ? '🏝️ 正在加载 BIU 环球钓场…' : error}</div>
       )}
 
-      {/* === 右侧可收起深松绿玻璃收菜抽屉（仅灵池垂钓湾场景可用） === */}
-      {isFishingScene && drawerOpen && activePond && state && (
+      {/* === 右侧可收起深松绿玻璃收菜抽屉（全中国 6 大已开业钓场通用） === */}
+      {!boatCamMode && drawerOpen && activePond && state && (
         <aside className="ap3-drawer">
           <div className="ap3-drawer-head">
             <div className="ap3-drawer-title">

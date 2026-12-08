@@ -113,7 +113,7 @@ export function IslandMiniMapWidget({
           return (
             <span
               key={dist.id}
-              className="ap3-minimap-dot is-wip"
+              className="ap3-minimap-dot is-open"
               style={{
                 left: `${dist.mapX}%`,
                 top: `${dist.mapY}%`,
@@ -304,8 +304,8 @@ export function IslandWorldMapModal({
             accentColor: preview.district.accentColor,
             localFish: preview.district.localFish,
             localDecor: preview.district.localDecor,
-            isOpen: false,
-            progress: preview.district.progress,
+            isOpen: true,
+            progress: 100,
             targetScene: { kind: 'construction', districtId: preview.district.id },
           }
 
@@ -341,8 +341,8 @@ export function IslandWorldMapModal({
               </h3>
               <p>
                 {mapZoom === 'china'
-                  ? 'BIU WORLD FISHERY · 🇨🇳 已开业 1 站（西沙玻璃海）· 5 处中国特色钓场筹备中 · 点击立即启航'
-                  : 'BIU WORLD FISHERY · 🇨🇳 中国 6 站已开启 · 7 处海外远航钓场迷雾待揭 · 点击迷雾查看探索预告'}
+                  ? 'BIU WORLD FISHERY · 🇨🇳 中国 6 大绝美钓场全员正式开张营业 · 点击任意钓场即刻启航开竿'
+                  : 'BIU WORLD FISHERY · 🇨🇳 中国 6 站已全员开张 · 7 处海外远航钓场迷雾待揭 · 点击迷雾查看探索预告'}
               </p>
             </div>
           </div>
@@ -368,13 +368,10 @@ export function IslandWorldMapModal({
 
           <div className="ap3-wmap-legend">
             {mapZoom === 'china' ? (
-              <>
-                <span className="ap3-wmap-leg is-open">✨ 已开业</span>
-                <span className="ap3-wmap-leg is-wip">🚧 筹备中</span>
-              </>
+              <span className="ap3-wmap-leg is-open">✨ 6 站全部已开业</span>
             ) : (
               <>
-                <span className="ap3-wmap-leg is-open">🇨🇳 中国6站</span>
+                <span className="ap3-wmap-leg is-open">🇨🇳 中国6站已开张</span>
                 <span className="ap3-wmap-leg is-fog">🔒 远航迷雾</span>
               </>
             )}
@@ -440,7 +437,7 @@ export function IslandWorldMapModal({
                 </span>
               </button>
 
-              {/* 🇨🇳 5 处中国筹备钓场：九寨沟 / 武汉长江 / 断桥残雪 / 黄河 / 赛里木湖 */}
+              {/* 🇨🇳 其余 5 座中国绝美钓场（全部正式开张营业）：九寨沟 / 武汉长江 / 断桥残雪 / 黄河 / 赛里木湖 */}
               {BIU_TOWN_DISTRICTS.map((dist) => {
                 const isHere =
                   activeScene.kind === 'construction' && activeScene.districtId === dist.id
@@ -450,7 +447,7 @@ export function IslandWorldMapModal({
                   <button
                     key={dist.id}
                     type="button"
-                    className={`ap3-wmap-hotspot is-wip is-dock-${dock}${isHere ? ' is-here' : ''}${herePosClass}`}
+                    className={`ap3-wmap-hotspot is-open is-dock-${dock}${isHere ? ' is-here' : ''}${herePosClass}`}
                     style={{
                       left: `${dist.mapX}%`,
                       top: `${dist.mapY}%`,
@@ -470,10 +467,10 @@ export function IslandWorldMapModal({
                         <em>我在这里</em>
                       </span>
                     )}
-                    <span className="ap3-wmap-ribbon is-wip">
+                    <span className="ap3-wmap-ribbon is-open">
                       <span className="ap3-wmap-r-flag">{dist.emoji}</span>
                       <strong>{dist.shortName}</strong>
-                      <span className="ap3-wmap-badge is-wip">🚧 {dist.progress}%</span>
+                      <span className="ap3-wmap-badge is-open">✨ 已开业</span>
                     </span>
                   </button>
                 )
@@ -592,20 +589,16 @@ export function IslandWorldMapModal({
                     <span className="ap3-wmap-preview-flag">{card.flag}</span>
                     <span>{card.emoji}</span>
                     <strong>{card.name}</strong>
-                    {card.isOpen ? (
-                      <span className="ap3-wmap-badge is-open">✨ 已开业 · 南海玻璃海旗舰</span>
-                    ) : (
-                      <span className="ap3-wmap-badge is-wip">
-                        🚧 筹备勘探中 {card.progress}%
-                      </span>
-                    )}
+                    <span className="ap3-wmap-badge is-open">
+                      {card.targetScene.kind === 'fishing'
+                        ? '✨ 已开业 · 南海玻璃海旗舰'
+                        : '✨ 已开业 · 正式开竿迎客'}
+                    </span>
                     <span className="ap3-wmap-coord-pill">📍 {card.coordinates}</span>
-                    {card.isOpen && (
-                      <span className="ap3-wmap-stat-inline">
-                        🏝️ {stats.pondCount} 池 · 🫧 {stats.totalAnglers} 钓手 · 🐟{' '}
-                        {stats.totalHooked} 待提竿
-                      </span>
-                    )}
+                    <span className="ap3-wmap-stat-inline">
+                      🏝️ {stats.pondCount} 池 · 🫧 {stats.totalAnglers} 钓手 · 🐟{' '}
+                      {stats.totalHooked} 待提竿
+                    </span>
                   </div>
 
                   <div className="ap3-wmap-meta-pills">
