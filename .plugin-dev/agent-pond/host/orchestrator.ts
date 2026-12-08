@@ -22,6 +22,7 @@ import {
   type AnglerLivePhase,
   type AnglerRuntimeView,
   type BaitRecord,
+  type ClonePondPayload,
   type FeedbackAction,
   type FishEvidenceItem,
   type FishRarity,
@@ -35,13 +36,14 @@ import {
   type PondProgression,
   type PondRuntimeStats,
   type PondStatePayload,
-  type PondTemplateKey,
+  type UpsertPondPayload,
 } from '../shared/types.ts'
 import {
   deletePondPage,
   loadPondConfig,
   normalizePond,
   normalizePondPluginConfig,
+  parseFisheryKey,
   savePondConfig,
   savePondPage,
 } from './config.ts'
@@ -898,7 +900,7 @@ export class AgentPondOrchestrator {
 
   async upsertPond(
     ctx: PondHostContext,
-    input: Partial<PondConfig> & { templateKey?: PondTemplateKey },
+    input: UpsertPondPayload,
     wsId = 'local',
   ): Promise<{ pond: PondConfig; config: PondPluginConfig }> {
     let loaded = await loadPondConfig(ctx.database)
@@ -916,12 +918,31 @@ export class AgentPondOrchestrator {
 
     let nextPond: PondConfig
     if (existingIdx >= 0) {
-      nextPond = normalizePond({ ...config.ponds[existingIdx], ...input }, existingIdx, config.defaultCollection)
+      const existing = config.ponds[existingIdx]
+      const nextFisheryKey =
+        input.fisheryKey !== undefined
+          ? parseFisheryKey(input.fisheryKey)
+          : parseFisheryKey(existing.fisheryKey)
+      nextPond = normalizePond(
+        { ...existing, ...input, fisheryKey: nextFisheryKey },
+        existingIdx,
+        config.defaultCollection,
+      )
       config.ponds[existingIdx] = nextPond
     } else {
       const newId = input.id?.trim() || uid('pond')
-      const base = createPondFromTemplate(newId, input.name || POND_TEMPLATES[input.templateKey ?? 'requirement'].label, input.templateKey ?? 'requirement')
-      nextPond = normalizePond({ ...base, ...input, id: newId }, config.ponds.length, config.defaultCollection)
+      const fisheryKey = parseFisheryKey(input.fisheryKey)
+      const base = createPondFromTemplate(
+        newId,
+        input.name || POND_TEMPLATES[input.templateKey ?? 'requirement'].label,
+        input.templateKey ?? 'requirement',
+        { fisheryKey },
+      )
+      nextPond = normalizePond(
+        { ...base, ...input, id: newId, fisheryKey },
+        config.ponds.length,
+        config.defaultCollection,
+      )
       config.ponds.push(nextPond)
     }
 
@@ -981,7 +1002,7 @@ export class AgentPondOrchestrator {
   async clonePond(
     ctx: PondHostContext,
     sourcePondId: string,
-    opts?: { name?: string; mapPos?: PondConfig['mapPos'] },
+    opts?: ClonePondPayload,
     wsId = 'local',
   ): Promise<{ pond: PondConfig; config: PondPluginConfig }> {
     const key = this.wsKey(wsId)
@@ -1013,11 +1034,17 @@ export class AgentPondOrchestrator {
       id: `src-${newId}-${idx + 1}`,
     }))
 
+    const targetFisheryKey =
+      opts?.fisheryKey !== undefined && String(opts.fisheryKey).trim() !== ''
+        ? parseFisheryKey(opts.fisheryKey)
+        : parseFisheryKey(source.fisheryKey)
+
     let clonedPond = normalizePond(
       {
         ...source,
         id: newId,
         name: finalName,
+        fisheryKey: targetFisheryKey,
         mapPos: opts?.mapPos ?? undefined,
         subject: { ...source.subject },
         fishSpeciesOptions: [...source.fishSpeciesOptions],

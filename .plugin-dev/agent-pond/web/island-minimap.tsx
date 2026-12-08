@@ -12,6 +12,7 @@ import {
   BIU_TOWN_DISTRICTS,
   FISHING_COVE_MAP_META,
   OVERSEAS_FOG_FISHERIES,
+  type FisheryKey,
   type FisheryLocalDecorSpec,
   type FisheryLocalFishSpec,
   type IslandScene,
@@ -26,11 +27,31 @@ import {
   BIU_ISLAND_WORLD_MAP_DATA_URI,
 } from './world-map-art.ts'
 
+export interface FisheryMapStats {
+  pondCount: number
+  hookedCount: number
+  anglerCount: number
+}
+
 export interface IslandMapStats {
   pondCount: number
   totalHooked: number
   totalKept: number
   totalAnglers: number
+  byFishery?: Partial<Record<FisheryKey, FisheryMapStats>>
+}
+
+function getFisheryStats(stats: IslandMapStats, key: FisheryKey): FisheryMapStats {
+  const entry = stats.byFishery?.[key]
+  if (entry) return entry
+  if (key === 'xisha') {
+    return {
+      pondCount: stats.pondCount,
+      hookedCount: stats.totalHooked,
+      anglerCount: stats.totalAnglers,
+    }
+  }
+  return { pondCount: 0, hookedCount: 0, anglerCount: 0 }
 }
 
 /** 可爱 Q 弹的小 Biu 头像定位针（标示「我在这里」） */
@@ -143,11 +164,11 @@ export function IslandMiniMapWidget({
           🧭
         </span>
 
-        {/* 西沙玻璃海主钓场有待提竿鱼时亮起轻量鱼获角标 */}
+        {/* 全国钓场有待提竿鱼时亮起轻量鱼获角标 */}
         {stats.totalHooked > 0 && (
           <span
             className="ap3-minimap-fish-dot"
-            title={`海南 · 西沙玻璃海有 ${stats.totalHooked} 条鱼待提竿`}
+            title={`全国钓场共有 ${stats.totalHooked} 条鱼待提竿`}
           >
             🐟 {stats.totalHooked}
           </span>
@@ -201,6 +222,7 @@ const OVERSEAS_FOG_DOCK: Record<string, RibbonDock> = {
 }
 
 interface PostcardPreviewData {
+  fisheryKey: FisheryKey
   flag: string
   emoji: string
   name: string
@@ -273,6 +295,7 @@ export function IslandWorldMapModal({
       ? null
       : preview.kind === 'fishing'
         ? {
+            fisheryKey: 'xisha',
             flag: FISHING_COVE_MAP_META.flag,
             emoji: FISHING_COVE_MAP_META.emoji,
             name: FISHING_COVE_MAP_META.name,
@@ -291,6 +314,7 @@ export function IslandWorldMapModal({
             targetScene: { kind: 'fishing' },
           }
         : {
+            fisheryKey: preview.district.key,
             flag: preview.district.flag,
             emoji: preview.district.emoji,
             name: preview.district.name,
@@ -308,6 +332,17 @@ export function IslandWorldMapModal({
             progress: 100,
             targetScene: { kind: 'construction', districtId: preview.district.id },
           }
+
+  const xishaStats = getFisheryStats(stats, 'xisha')
+  const cardStats: FisheryMapStats | null = card
+    ? mapZoom === 'china'
+      ? getFisheryStats(stats, card.fisheryKey)
+      : {
+          pondCount: stats.pondCount,
+          hookedCount: stats.totalHooked,
+          anglerCount: stats.totalAnglers,
+        }
+    : null
 
   const switchZoom = (next: MapZoomLevel) => {
     setMapZoom(next)
@@ -430,9 +465,13 @@ export function IslandWorldMapModal({
                 <span className="ap3-wmap-ribbon is-open">
                   <span className="ap3-wmap-r-flag">{FISHING_COVE_MAP_META.flag}</span>
                   <strong>{FISHING_COVE_MAP_META.shortName}</strong>
-                  <span className="ap3-wmap-badge is-open">✨ 已开业</span>
-                  {stats.totalHooked > 0 && (
-                    <span className="ap3-wmap-fish-chip">🐟 {stats.totalHooked}</span>
+                  {xishaStats.pondCount > 0 ? (
+                    <span className="ap3-wmap-pond-chip">🏝️ {xishaStats.pondCount}池</span>
+                  ) : (
+                    <span className="ap3-wmap-badge is-open">✨ 已开业</span>
+                  )}
+                  {xishaStats.hookedCount > 0 && (
+                    <span className="ap3-wmap-fish-chip">🐟 {xishaStats.hookedCount}</span>
                   )}
                 </span>
               </button>
@@ -443,6 +482,7 @@ export function IslandWorldMapModal({
                   activeScene.kind === 'construction' && activeScene.districtId === dist.id
                 const dock = DISTRICT_RIBBON_DOCK[dist.key] ?? 'bottom'
                 const herePosClass = dock === 'top-right' ? ' is-here-below' : ''
+                const distStats = getFisheryStats(stats, dist.key)
                 return (
                   <button
                     key={dist.id}
@@ -470,7 +510,14 @@ export function IslandWorldMapModal({
                     <span className="ap3-wmap-ribbon is-open">
                       <span className="ap3-wmap-r-flag">{dist.emoji}</span>
                       <strong>{dist.shortName}</strong>
-                      <span className="ap3-wmap-badge is-open">✨ 已开业</span>
+                      {distStats.pondCount > 0 ? (
+                        <span className="ap3-wmap-pond-chip">🏝️ {distStats.pondCount}池</span>
+                      ) : (
+                        <span className="ap3-wmap-badge is-open">✨ 已开业</span>
+                      )}
+                      {distStats.hookedCount > 0 && (
+                        <span className="ap3-wmap-fish-chip">🐟 {distStats.hookedCount}</span>
+                      )}
                     </span>
                   </button>
                 )
@@ -498,7 +545,11 @@ export function IslandWorldMapModal({
                 <span className="ap3-wmap-ribbon is-open">
                   <span className="ap3-wmap-r-flag">🇨🇳</span>
                   <strong>西沙玻璃海（中国6站）</strong>
-                  <span className="ap3-wmap-badge is-open">✨ 已开业</span>
+                  {stats.pondCount > 0 ? (
+                    <span className="ap3-wmap-pond-chip">🏝️ {stats.pondCount}池</span>
+                  ) : (
+                    <span className="ap3-wmap-badge is-open">✨ 已开业</span>
+                  )}
                   {stats.totalHooked > 0 && (
                     <span className="ap3-wmap-fish-chip">🐟 {stats.totalHooked}</span>
                   )}
@@ -596,8 +647,8 @@ export function IslandWorldMapModal({
                     </span>
                     <span className="ap3-wmap-coord-pill">📍 {card.coordinates}</span>
                     <span className="ap3-wmap-stat-inline">
-                      🏝️ {stats.pondCount} 池 · 🫧 {stats.totalAnglers} 钓手 · 🐟{' '}
-                      {stats.totalHooked} 待提竿
+                      🏝️ {cardStats?.pondCount ?? 0} 池 · 🫧 {cardStats?.anglerCount ?? 0} 钓手 · 🐟{' '}
+                      {cardStats?.hookedCount ?? 0} 待提竿
                     </span>
                   </div>
 
