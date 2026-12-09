@@ -829,7 +829,7 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
                       kind: 'record' as const,
                       collection: VIEWS_COLLECTION_PATH,
                       recordId: `${normalizeCollectionPath(collectionPath).replace(/^\/+/, '')}::${activeView.id}`,
-                      title: activeView.name || title,
+                      title: localizeSeededViewName(activeView.name, normalizedCollection, activeView.id, locale) || title,
                     }}
                   />
                 </Suspense>

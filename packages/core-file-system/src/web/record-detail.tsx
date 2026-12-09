@@ -5,7 +5,7 @@ import type { CollectionSchema, DbRecord, FieldSpec } from '@biu/type-file-syste
 import type { EditorContentConflictState, EditorDoc } from '@biu/type-file-system/editor-doc'
 import { ChevronDownIcon, ChevronLeftIcon, ChevronUpIcon, ClockIcon, HashtagIcon, ShareIcon } from '@heroicons/react/16/solid'
 import { AnchorMenu, RecordEmojiBoard, RecordIconView, isRecordImageIcon } from '@biu/biu-ui'
-import { useT } from '@biu/public-i18n/react'
+import { useLocale, useT } from '@biu/public-i18n/react'
 import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
 import { TrashGlyph } from '@biu/web-session-view/trash-glyph'
 import { contentFieldKey, fieldHasValue, formatField, resolveFieldType } from './fields.ts'
@@ -17,7 +17,7 @@ import { TagFieldsSummary } from './schema-field.tsx'
 import { idleTableIconKind } from './nav-glyphs.tsx'
 import { DATA_COLLECTION_PATH, PAGES_COLLECTION_PATH, TAGS_COLLECTION_PATH } from './database-path.ts'
 import { FSDB_CHANGE_EVENT, PAGE_OUTLINE_EVENT } from './fsdb-events.ts'
-import { normalizeRecordEmoji, recordPreviewEmoji } from './sidebar-preview.ts'
+import { localizeRecordTitle, normalizeRecordEmoji, recordPreviewEmoji } from './sidebar-preview.ts'
 import { FOCUS_RECORD_CONTENT, FOCUS_RECORD_TITLE, isTextareaAtLastVisualLine, shouldLeaveContentForTitle, shouldLeaveTitleForContent, focusRecordTitleNear, scheduleFocusRecordTitle, type FocusRecordContentDetail, type FocusRecordTitleDetail } from './title-content-nav.ts'
 import { HeadingOutline } from './heading-outline.tsx'
 import { PageBanner } from './page-banner.tsx'
@@ -388,8 +388,11 @@ export function RecordDetail({
   onVisibleColumns?: (keys: string[]) => void
   columnMenu?: ReactNode
 }) {
+  const locale = useLocale()
   const t = useT(FS_NAMESPACE)
   const title = labelOf(selected)
+  const rawTitleDraft = schema.labelField ? (draft[schema.labelField] ?? '') : ''
+  const displayTitleDraft = localizeRecordTitle(selected, rawTitleDraft, collectionPath, locale)
   const { hidden: contentHidden, Body: ContentView } = useRecordContentBody(collectionPath, selected, chrome)
   const recordPath = recordSourcePath(collectionPath, selected.id)
   const propPick = (key: string, field?: FieldSpec, text?: string) =>
@@ -542,7 +545,7 @@ export function RecordDetail({
                       as="textarea"
                       className="fsdb-detail-title-input"
                       controlRef={titleControlRef}
-                      value={draft[schema.labelField] ?? ''}
+                      value={displayTitleDraft}
                       autoSize
                       onKeyDown={(event) => {
                         const el = event.currentTarget
@@ -584,8 +587,11 @@ export function RecordDetail({
                         const labelKey = schema.labelField
                         if (!labelKey) return
                         const next = raw.trim()
+                        const currentRaw = String(selected[labelKey] ?? '')
+                        const currentDisplay = localizeRecordTitle(selected, currentRaw, collectionPath, locale)
+                        if (next === currentDisplay) return
                         setDraft((prev) => ({ ...prev, [labelKey]: next }))
-                        if (next && next !== String(selected[labelKey] ?? '')) {
+                        if (next && next !== currentRaw) {
                           void writeOne(selected, labelKey, schema.fields[labelKey]!, next)
                         }
                       }}

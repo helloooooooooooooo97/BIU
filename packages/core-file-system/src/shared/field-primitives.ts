@@ -1,5 +1,7 @@
 import type { FieldSpec, FieldType } from '@biu/type-file-system'
 import { isTagFieldType } from '@biu/type-file-system'
+import type { Locale } from '@biu/public-i18n'
+import { localizeBuiltinEnumLabel } from './locales/index.ts'
 
 export function resolveFieldType(field: FieldSpec): FieldType {
   if (isTagFieldType(field.type)) return 'tag'
@@ -19,9 +21,9 @@ export function resolveFieldType(field: FieldSpec): FieldType {
   return field.type
 }
 
-export function enumDisplayLabel(field: FieldSpec | undefined, value: unknown) {
+export function enumDisplayLabel(field: FieldSpec | undefined, value: unknown, locale?: Locale) {
   const key = String(value ?? '')
-  return field?.enumLabels?.[key] || key
+  return localizeBuiltinEnumLabel(field, key, locale) ?? (field?.enumLabels?.[key] || key)
 }
 
 export function asStringList(value: unknown): string[] {

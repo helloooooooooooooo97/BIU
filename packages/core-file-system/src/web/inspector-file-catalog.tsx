@@ -1,11 +1,12 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo } from 'react'
 import type { TranslateFn } from '@biu/public-i18n'
-import { useT } from '@biu/public-i18n/react'
+import { useLocale, useT } from '@biu/public-i18n/react'
 import { emitAppEvent } from '@biu/web-client/app-events'
 import { REQUIRED_RECORD_FIELDS, type CollectionSchema, type DbRecord } from '@biu/type-file-system'
 import type { CollectionChrome } from '@biu/type-file-system/ui'
 import type { ShellInspectorCatalogProps } from '@biu/web-app-shell/data-bridge'
 import { INSPECTOR_CATALOG_COLLECTION_PATH } from '../catalog-views.ts'
+import { localizeSeededViewName } from '../shared/locales/index.ts'
 import { ensureFsdbStyle } from './fsdb-style.ts'
 import { INSPECTOR_CAPTION_EVENT } from './fsdb-events.ts'
 import { FS_NAMESPACE } from './locales/index.ts'
@@ -13,6 +14,53 @@ import { TableGlyph } from './nav-glyphs.tsx'
 import type { StaticCollectionSource } from './static-collection.ts'
 
 const CollectionBrowser = lazy(() => import('./browser.tsx').then((m) => ({ default: m.CollectionBrowser })))
+
+const CANONICAL_GROUP_BY_PATH: Record<string, string> = {
+  '/data': '总览',
+  '/channels': '核心数据',
+  '/agents': '核心数据',
+  '/pages': '核心数据',
+  '/tags': '公共数据',
+  '/plugins': '公共数据',
+  '/skills': '公共数据',
+  '/mcp': '公共数据',
+  '/editor-blocks': '系统数据',
+  '/workspace-members': '系统数据',
+  '/views': '系统数据',
+  '/notices': '系统数据',
+  '/comments': '系统数据',
+  '/trash': '系统数据',
+}
+
+const CANONICAL_GROUP_ALIASES: Record<string, string> = {
+  总览: '总览',
+  overview: '总览',
+  核心数据: '核心数据',
+  'core data': '核心数据',
+  core: '核心数据',
+  公共数据: '公共数据',
+  'public data': '公共数据',
+  public: '公共数据',
+  shared: '公共数据',
+  'shared data': '公共数据',
+  系统数据: '系统数据',
+  'system data': '系统数据',
+  system: '系统数据',
+  扩展数据: '扩展数据',
+  'custom data': '扩展数据',
+  'extension data': '扩展数据',
+  extensions: '扩展数据',
+  custom: '扩展数据',
+}
+
+function normalizeCatalogGroup(rawGroup: string | undefined, path: string): string {
+  const trimmed = String(rawGroup ?? '').trim()
+  if (trimmed) {
+    const hit = CANONICAL_GROUP_ALIASES[trimmed] ?? CANONICAL_GROUP_ALIASES[trimmed.toLowerCase()]
+    if (hit) return hit
+  }
+  return CANONICAL_GROUP_BY_PATH[path] ?? '扩展数据'
+}
 
 const FALLBACK_ICON_BY_PATH: Record<string, string> = {
   '/data': 'circle-stack',
@@ -60,6 +108,7 @@ function buildCatalogSchema(t: TranslateFn): CollectionSchema {
 }
 
 export function InspectorFileCatalog({ items, onPick }: ShellInspectorCatalogProps) {
+  const locale = useLocale()
   const t = useT(FS_NAMESPACE)
   useEffect(() => {
     ensureFsdbStyle()
@@ -74,7 +123,7 @@ export function InspectorFileCatalog({ items, onPick }: ShellInspectorCatalogPro
     const rows: Array<DbRecord & { path?: string }> = items.map((item, index) => ({
       id: item.id,
       title: item.label,
-      group: item.group,
+      group: normalizeCatalogGroup(item.group, item.path),
       path: item.path,
       summary: item.description,
       tableIcon: item.icon || FALLBACK_ICON_BY_PATH[item.path] || 'table',
@@ -101,11 +150,13 @@ export function InspectorFileCatalog({ items, onPick }: ShellInspectorCatalogPro
     (caption: { label: string; emoji?: string }) => {
       emitAppEvent(INSPECTOR_CAPTION_EVENT, {
         id: 'directory',
-        label: caption.label || t('inspector.catalog.title'),
+        label:
+          localizeSeededViewName(caption.label, INSPECTOR_CATALOG_COLLECTION_PATH, 'all', locale) ||
+          t('inspector.catalog.title'),
         emoji: caption.emoji || undefined,
       })
     },
-    [t],
+    [locale, t],
   )
 
   return (

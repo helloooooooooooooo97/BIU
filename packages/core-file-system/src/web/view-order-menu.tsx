@@ -260,7 +260,11 @@ export function ViewOrderMenu({
   return (
     <SearchableFlyout className="tasks-viewdd-menu" defaultValue={activeViewId ?? undefined}>
       {(q) => {
-        const hits = views.filter((view) => flyoutQueryMatch(view.name, q))
+        const hits = views.filter(
+          (view) =>
+            flyoutQueryMatch(view.name, q) ||
+            flyoutQueryMatch(localizeSeededViewName(view.name, undefined, view.id, locale), q),
+        )
         const searching = Boolean(q.trim())
         if (!views.length) {
           return (

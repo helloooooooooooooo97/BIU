@@ -1,10 +1,19 @@
-import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { ensureLocaleLoaded, setLocalePreference } from '@biu/public-i18n'
+import { onAppEvent } from '@biu/web-client/app-events'
 import { REQUIRED_RECORD_FIELDS } from '@biu/type-file-system'
 import { INSPECTOR_CATALOG_COLLECTION_PATH, defaultSeedViewsForCollection } from '../catalog-views.ts'
+import { enumDisplayLabel } from '../shared/field-primitives.ts'
+import { localizeSeededViewName } from '../shared/locales/index.ts'
 import { InspectorFileCatalog } from './inspector-file-catalog.tsx'
+import { localizeRecordTitle } from './sidebar-preview.ts'
 import { listStaticAttributeGroups, queryStaticCollection, type StaticCollectionSource } from './static-collection.ts'
 import { rememberViews } from './view-storage.ts'
+
+beforeAll(async () => {
+  await Promise.all([import('./browser.tsx'), import('./view-order-menu.tsx')])
+}, 20000)
 
 beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class {
@@ -21,11 +30,12 @@ beforeEach(() => {
   })
 })
 
-afterEach(() => {
+afterEach(async () => {
   cleanup()
   window.localStorage.clear()
   window.sessionStorage.clear()
   rememberViews(INSPECTOR_CATALOG_COLLECTION_PATH, [])
+  await setLocalePreference('zh-CN')
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
@@ -171,4 +181,77 @@ test('InspectorFileCatalog persists views via /api/db/saved-views without list/s
     expect(savedViewsPosts.some((body) => body.path === INSPECTOR_CATALOG_COLLECTION_PATH)).toBe(true)
     expect(serverViews.length).toBe(2)
   })
+})
+
+test('InspectorFileCatalog renders grouped rows and English tab caption when items carry localized English group names', async () => {
+  setLocalePreference('en-US')
+  await ensureLocaleLoaded('en-US')
+  const serverViews = defaultSeedViewsForCollection({ path: INSPECTOR_CATALOG_COLLECTION_PATH, label: '数据目录' }).map((s) => s.view)
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const url = String(input)
+    if (url.includes('/api/db/saved-views')) {
+      return new Response(JSON.stringify({ views: serverViews }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  })
+
+  const captions: string[] = []
+  const off = onAppEvent('biu:inspector-caption', (detail) => {
+    if (detail?.id === 'directory' && typeof detail?.label === 'string' && detail.label) {
+      captions.push(detail.label)
+    }
+  })
+
+  const enItems = [
+    { id: 'database:/data', label: 'Data', path: '/data', group: 'Overview', description: 'All workspace records.', icon: 'circle-stack' },
+    { id: 'database:/pages', label: 'Pages', path: '/pages', group: 'Core Data', description: 'Docs and notes.', icon: 'document' },
+    { id: 'database:/plugins', label: 'Plugins', path: '/plugins', group: 'Public Data', description: 'Extensions.', icon: 'puzzle-piece' },
+  ]
+
+  try {
+    const view = render(<InspectorFileCatalog items={enItems} onPick={() => {}} />)
+    await waitFor(() => {
+      expect(view.container.querySelector('tbody tr[data-record-id="database:/data"]')).toBeTruthy()
+      expect(view.container.querySelector('tbody tr[data-record-id="database:/pages"]')).toBeTruthy()
+      expect(view.container.querySelector('tbody tr[data-record-id="database:/plugins"]')).toBeTruthy()
+    })
+    expect(view.container.textContent).not.toContain('No records')
+    expect(captions.at(-1)).toBe('Data Catalog')
+  } finally {
+    off()
+  }
+})
+
+test('localizes legacy seeded views, default record titles, and built-in system select enums in en-US and zh-CN', () => {
+  expect(localizeSeededViewName('全部聊天', '/channels', 'all', 'en-US')).toBe('All Channels')
+  expect(localizeSeededViewName('全部聊天', '/channels', 'all', 'zh-CN')).toBe('全部频道')
+  expect(localizeRecordTitle({ id: 'ch-1', title: '空间群' }, '空间群', '/channels', 'en-US')).toBe('Workspace')
+  expect(localizeRecordTitle({ id: 'p-1', title: '未命名页面' }, '未命名页面', '/pages', 'en-US')).toBe('Untitled Page')
+  expect(localizeRecordTitle({ id: 'v-1', title: '全部聊天', tablePath: '/channels', viewId: 'all' }, '全部聊天', '/views', 'en-US')).toBe('All Channels')
+
+  const channelKind = { type: 'select' as const, enum: ['channel', 'dm', 'announcement', 'forum'] }
+  expect(enumDisplayLabel(channelKind, 'channel', 'en-US')).toBe('Channel')
+  expect(enumDisplayLabel(channelKind, 'channel', 'zh-CN')).toBe('频道')
+
+  const memberRole = {
+    type: 'select' as const,
+    enum: ['owner', 'admin', 'member', 'viewer'],
+    enumLabels: { owner: '所有者', admin: '管理员', member: '成员', viewer: '访客' },
+  }
+  expect(enumDisplayLabel(memberRole, 'owner', 'en-US')).toBe('Owner')
+  expect(enumDisplayLabel(memberRole, 'owner', 'zh-CN')).toBe('所有者')
+
+  const commentStatus = { type: 'select' as const, enum: ['open', 'resolved'] }
+  expect(enumDisplayLabel(commentStatus, 'open', 'en-US')).toBe('Open')
+  expect(enumDisplayLabel(commentStatus, 'open', 'zh-CN')).toBe('未解决')
+
+  const mcpStatus = { type: 'select' as const, enum: ['idle', 'connecting', 'ready', 'error'] }
+  expect(enumDisplayLabel(mcpStatus, 'ready', 'en-US')).toBe('Ready')
+  expect(enumDisplayLabel(mcpStatus, 'ready', 'zh-CN')).toBe('就绪')
 })

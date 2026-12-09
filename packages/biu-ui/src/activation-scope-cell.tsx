@@ -799,14 +799,45 @@ function ActivationScopeCellInner({
     return list.filter((a) => a.title.toLowerCase().includes(q) || a.id.toLowerCase().includes(q))
   }, [detail?.agents, query])
 
+  const localizeSummarySegment = (segment: string): string => {
+    const s = segment.trim()
+    if (!s) return ''
+    if (s === '停用') return t('activation.disabled')
+    if (s === '内置') return t('activation.builtin')
+    if (s === '已启用') return t('activation.enabled')
+    if (s === '仅手动') return t('activation.manualOnly')
+    if (s === '全部代理') return t('activation.allAgents')
+    if (s === '仅自己') return t('activation.personalOnly')
+    if (s === '空间默认') return t('activation.workspaceDefault')
+    const enabledAgents = s.match(/^已开启\s*\((\d+)\s*个代理\)$/)
+    if (enabledAgents) return t('activation.enabledAgentsCount', { count: enabledAgents[1]! })
+    const agentsOnly = s.match(/^(\d+)\s*个代理$/)
+    if (agentsOnly) return t('activation.agentsCount', { count: agentsOnly[1]! })
+    return s
+  }
+
+  const localizeSummary = (raw: string): string => {
+    const trimmed = String(raw ?? '').trim()
+    if (!trimmed) return ''
+    if (trimmed.includes('·')) {
+      return trimmed
+        .split('·')
+        .map((part) => localizeSummarySegment(part))
+        .filter(Boolean)
+        .join(' · ')
+    }
+    return localizeSummarySegment(trimmed)
+  }
+
   const isOffSummary = (s: string) => !s || s === '停用' || s === 'Off' || s === 'Disabled' || s === t('activation.disabled')
+  const localizedSummary = localizeSummary(displaySummary)
 
   if (kind === 'mcp' && builtin) {
     if (trigger) return trigger
     if (variant === 'caret') return null
     return (
       <span className={`biu-act-pill is-readonly${!isOffSummary(displaySummary) ? ' is-on' : ''}`}>
-        {displaySummary || t('activation.builtin')}
+        {localizedSummary || t('activation.builtin')}
       </span>
     )
   }
@@ -830,7 +861,7 @@ function ActivationScopeCellInner({
         aria-label={t('activation.configureScopeAria')}
         aria-haspopup="dialog"
         aria-expanded={open}
-        title={displaySummary ? t('activation.scopeTitle', { summary: displaySummary }) : t('activation.configureScopeAria')}
+        title={localizedSummary ? t('activation.scopeTitle', { summary: localizedSummary }) : t('activation.configureScopeAria')}
         data-testid={`activation-scope-caret-${kind}-${resourceId}`}
         disabled={disabled}
         onClick={(e) => e.stopPropagation()}
@@ -845,7 +876,7 @@ function ActivationScopeCellInner({
         disabled={disabled}
         onClick={(e) => e.stopPropagation()}
       >
-        {displaySummary || t('activation.disabled')}
+        {localizedSummary || t('activation.disabled')}
       </button>
     ))
 

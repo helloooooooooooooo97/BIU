@@ -22,6 +22,7 @@ import {
 } from '@biu/type-file-system/record-views'
 import { WORKSPACE_MEMBERS_COLLECTION_PATH, normalizeCollectionPath } from '../paths.ts'
 import type { FilterGroup, SortRule } from '../query-logic.ts'
+import { localizeSeededViewName } from '../shared/locales/index.ts'
 import { LocalText } from './controls.tsx'
 import { recordContentFallback, useDatabaseUi } from './database-ui.ts'
 import {
@@ -44,7 +45,7 @@ import {
 } from './query-menus.tsx'
 import { canEditSavedView, canManageSavedView, PAGE_SIZES, type GroupConfig, type SavedView } from './saved-view.ts'
 import type { TableSandboxItem } from '../shared/table-sandbox-model.ts'
-import { useT } from '@biu/public-i18n/react'
+import { useLocale, useT } from '@biu/public-i18n/react'
 import { SandboxKindIcon } from '@biu/web-sandbox/kind-icon'
 import { FS_NAMESPACE } from './locales/index.ts'
 
@@ -150,6 +151,7 @@ export function ViewSettingsMenu({
   setGroupSettings: (next: GroupConfig | undefined) => void
   onClose: () => void
 }) {
+  const locale = useLocale()
   const t = useT(FS_NAMESPACE)
   const [openAcc, setOpenAcc] = useState<'mode' | 'detail' | 'detailProp' | 'detailContent' | 'pageSize' | null>(null)
   const [creatingDetail, setCreatingDetail] = useState<'prop' | 'content' | null>(null)
@@ -335,7 +337,7 @@ export function ViewSettingsMenu({
             {!sheet && activeView && canEdit ? (
               <LocalText
                 className="fsdb-vset-name-input"
-                value={activeView.name}
+                value={localizeSeededViewName(activeView.name, collectionPath, activeView.id, locale)}
                 aria-label={t('view.settings.viewNameAria')}
                 onKeyDown={(event) => {
                   if (event.nativeEvent.isComposing) return
@@ -343,7 +345,11 @@ export function ViewSettingsMenu({
                   event.preventDefault()
                   event.currentTarget.blur()
                 }}
-                onCommit={(raw) => commitViewName(activeView.id, raw)}
+                onCommit={(raw) => {
+                  const shown = localizeSeededViewName(activeView.name, collectionPath, activeView.id, locale)
+                  if (raw.trim() === shown) return
+                  commitViewName(activeView.id, raw)
+                }}
               />
             ) : null}
 

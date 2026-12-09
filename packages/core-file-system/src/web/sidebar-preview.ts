@@ -2,11 +2,11 @@ import type { CollectionSchema, DbRecord } from '@biu/type-file-system'
 import { BoundedMap, registerWorkspaceCache } from '@biu/web-client/cache'
 import { createExternalStore } from '@biu/web-client/external-store'
 import { localizeSessionMascotTitle } from '@biu/types/session'
-import { getLocale } from '@biu/public-i18n'
-import { localizeDefaultRecordTitle } from '../shared/locales/index.ts'
+import { getLocale, type Locale } from '@biu/public-i18n'
+import { localizeDefaultRecordTitle, localizeSeededViewName } from '../shared/locales/index.ts'
 import { normalizeRecordIconValue } from '@biu/biu-ui/record-icon'
 import type { SavedView } from './saved-view.ts'
-import { DATA_COLLECTION_PATH, TRASH_COLLECTION_PATH } from './database-path.ts'
+import { DATA_COLLECTION_PATH, TRASH_COLLECTION_PATH, VIEWS_COLLECTION_PATH } from './database-path.ts'
 import { listCollection, readJson } from './db-client.ts'
 import { FSDB_LIST_READY_EVENT } from './fsdb-events.ts'
 import { viewForPath } from './view-storage.ts'
@@ -79,24 +79,52 @@ export function recordPreviewEmoji(row: DbRecord) {
   return normalizeRecordEmoji(row.emoji)
 }
 
-function localizePreviewText(row: DbRecord, raw: string): string {
-  const locale = getLocale()
-  const mascot = row.mascot as { shape: string; color: string; eye?: number } | undefined
-  if (mascot && typeof mascot === 'object' && typeof mascot.shape === 'string' && typeof mascot.color === 'string') {
-    const localized = localizeSessionMascotTitle(raw, mascot, locale)
+export function localizeRecordTitle(
+  row: DbRecord,
+  raw: string,
+  collectionPath?: string,
+  locale: Locale = getLocale(),
+): string {
+  if (!raw) return raw
+  const directMascot = row.mascot as { shape?: unknown; color?: unknown; eye?: unknown } | undefined
+  const shape =
+    typeof directMascot?.shape === 'string'
+      ? directMascot.shape
+      : typeof row.mascotShape === 'string'
+        ? row.mascotShape
+        : ''
+  const color =
+    typeof directMascot?.color === 'string'
+      ? directMascot.color
+      : typeof row.mascotColor === 'string'
+        ? row.mascotColor
+        : ''
+  if (shape && color) {
+    const eyeRaw = directMascot?.eye ?? row.mascotEye
+    const eye = typeof eyeRaw === 'number' ? eyeRaw : undefined
+    const localized = localizeSessionMascotTitle(raw, { shape, color, eye }, locale)
     if (localized) return localized
+  }
+  if (collectionPath === VIEWS_COLLECTION_PATH || (typeof row.viewId === 'string' && row.viewId)) {
+    const localizedView = localizeSeededViewName(
+      raw,
+      typeof row.tablePath === 'string' ? row.tablePath : undefined,
+      typeof row.viewId === 'string' ? row.viewId : undefined,
+      locale,
+    )
+    if (localizedView) return localizedView
   }
   return localizeDefaultRecordTitle(raw, locale)
 }
 
-export function recordPreviewLabel(row: DbRecord, labelField?: string) {
+export function recordPreviewLabel(row: DbRecord, labelField?: string, collectionPath?: string) {
   if (labelField) {
     const labeled = row[labelField]
-    if (labeled != null && String(labeled).trim()) return localizePreviewText(row, String(labeled))
+    if (labeled != null && String(labeled).trim()) return localizeRecordTitle(row, String(labeled), collectionPath)
   }
   for (const key of ['title', 'name', 'label']) {
     const value = row[key]
-    if (value != null && String(value).trim()) return localizePreviewText(row, String(value))
+    if (value != null && String(value).trim()) return localizeRecordTitle(row, String(value), collectionPath)
   }
   return String(row.id)
 }

@@ -21,6 +21,7 @@ import {
   type RefObject,
 } from 'react'
 import { createPortal } from 'react-dom'
+import { useLocale } from '@biu/public-i18n/react'
 import type { VirtualItem } from '@tanstack/react-virtual'
 import type { DbRecord } from '@biu/type-file-system'
 import { colWidthStyle } from './saved-view.ts'
@@ -355,6 +356,7 @@ export function padColumnRules(widths: number[]) {
 }
 
 const TableBody = memo(function TableBody({ nodes, items, margin, totalSize, measureRow, colSpan: _colSpan, colKeys, pickMode, activeRowId, cellViewStamp = '', actionStamp = '', scrollDirection = 'idle' }: TableBodyProps) {
+  const locale = useLocale()
   const paintRef = useContext(TablePaintCtx)
   const bag = useSyncExternalStore(NOOP_STORE_SUBSCRIBE, () => paintRef.current, () => paintRef.current)
   const tagRev = useSyncExternalStore(subscribeTagCatalog, tagCatalogRevision, tagCatalogRevision)
@@ -391,7 +393,7 @@ const TableBody = memo(function TableBody({ nodes, items, margin, totalSize, mea
       pickMode,
       activeRowId,
       tagRev,
-      cellViewStamp,
+      cellViewStamp: `${cellViewStamp}\0${locale}`,
       actionStamp,
       layoutNow,
       bag,
@@ -467,6 +469,7 @@ const NativeTableBody = memo(function NativeTableBody({
   actionStamp = '',
   scrollDirection = 'idle',
 }: TableBodyProps) {
+  const locale = useLocale()
   const paintRef = useContext(TablePaintCtx)
   const bag = useSyncExternalStore(NOOP_STORE_SUBSCRIBE, () => paintRef.current, () => paintRef.current)
   const tagRev = useSyncExternalStore(subscribeTagCatalog, tagCatalogRevision, tagCatalogRevision)
@@ -603,7 +606,7 @@ const NativeTableBody = memo(function NativeTableBody({
       paintRef.current.paintSelection?.()
     }
     // 明确列出帧输入依赖，避免 setPortals(nextPortals) 触发的二次 render 重复执行 pool.sync。
-  }, [nodes, items, margin, colKeys, activeRowId, pickMode, cellViewStamp, tagRev, scrollDirection])
+  }, [nodes, items, margin, colKeys, activeRowId, pickMode, cellViewStamp, tagRev, scrollDirection, locale])
 
   useLayoutEffect(() => {
     return () => {
