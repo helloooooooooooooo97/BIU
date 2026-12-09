@@ -1,7 +1,8 @@
 import { useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { useT } from '@biu/public-i18n/react'
+import { useLocale, useT } from '@biu/public-i18n/react'
 import { FS_NAMESPACE } from './locales/index.ts'
+import { localizeBuiltinFieldLabel } from '../shared/locales/index.ts'
 import { CheckIcon, ChevronDownIcon, TagIcon } from '@heroicons/react/16/solid'
 import { useFloatingPosition } from '@biu/biu-ui/floating-position'
 import { HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'
@@ -37,6 +38,7 @@ function BulkFieldSelect({
   fields: Array<{ key: string; field: FieldSpec }>
   onChange: (next: string) => void
 }) {
+  const locale = useLocale()
   const t = useT(FS_NAMESPACE)
   const [open, setOpen] = useState(false)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
@@ -66,7 +68,7 @@ function BulkFieldSelect({
         aria-expanded={open}
         onClick={() => setOpen((prev) => !prev)}
       >
-        <span>{current ? current.field.label || current.key : t('dialog.selectField')}</span>
+        <span>{current ? localizeBuiltinFieldLabel(current.key, current.field.label, locale) : t('dialog.selectField')}</span>
         <ChevronDownIcon aria-hidden className="fsdb-share-select-chevron size-3.5" />
       </button>
       {open && portalRoot
@@ -101,7 +103,7 @@ function BulkFieldSelect({
                       }}
                     >
                       <span className="fsdb-share-select-option-copy">
-                        <strong>{item.field.label || item.key}</strong>
+                        <strong>{localizeBuiltinFieldLabel(item.key, item.field.label, locale)}</strong>
                       </span>
                       {selected ? <CheckIcon aria-hidden className="fsdb-share-select-check size-3.5" /> : null}
                     </button>

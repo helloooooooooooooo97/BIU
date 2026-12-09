@@ -1,6 +1,7 @@
 import { lazy, memo, Suspense, useEffect, useRef, useState, type ReactElement, type RefObject } from 'react'
-import { useT } from '@biu/public-i18n/react'
+import { useLocale, useT } from '@biu/public-i18n/react'
 import { FS_NAMESPACE } from './locales/index.ts'
+import { localizeBuiltinFieldLabel } from '../shared/locales/index.ts'
 import {
   CheckCircleIcon,
   Cog6ToothIcon,
@@ -193,6 +194,7 @@ export type BrowserListChromeProps = {
 }
 
 export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserListChromeProps) {
+  const locale = useLocale()
   const t = useT(FS_NAMESPACE)
   const {
     sheet,
@@ -762,7 +764,7 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
                     aria-label={t('toolbar.group')}
                     title={
                       activeGroup
-                        ? t('toolbar.groupTip', { label: activeGroup.field.label ?? activeGroup.key })
+                        ? t('toolbar.groupTip', { label: localizeBuiltinFieldLabel(activeGroup.key, activeGroup.field.label, locale) })
                         : t('toolbar.group')
                     }
                     onClick={() => openSettingsTab('group')}

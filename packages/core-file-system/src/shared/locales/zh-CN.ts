@@ -32,6 +32,12 @@ export const fsSharedZhCN: Record<string, string> = {
   'builtinField.actions': '动作',
   'builtinField.shareScope': '分享',
   'builtinField.shareRole': '权限',
+  'builtinFieldDesc.shareScope': '计算属性。Notion 对齐三态内部访问范围：私人 / 共享 / 空间（公开外链与外部协作者以独立角标呈现）。',
+  'builtinFieldDesc.shareRole': '计算属性。当前用户对这一条的权限：管理、编辑、评论或查看。',
+  'builtinFieldDesc.tag': '贴标签并填属性。按标签分组记录扩展属性，可在表格中展开对应标签属性列。',
+  'builtinFieldDesc.views': '这条记录的内容沙盒视图配置，与属性视图相互独立。',
+  'builtinFieldDesc.propViews': '这条记录的属性沙盒视图配置，默认以属性表展示。',
+  'builtinFieldDesc.layouts': '这条记录保存的全局布局视图，组合内容展示、属性展示与筛选排序。',
 
   // System collection display names
   'collection.pages': '页面',

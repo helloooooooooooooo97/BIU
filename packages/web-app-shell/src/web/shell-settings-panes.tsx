@@ -8,6 +8,7 @@ import {
   CircleStackIcon,
   CpuChipIcon,
   GlobeAltIcon,
+  LanguageIcon,
   LinkIcon,
   LockClosedIcon,
   ShieldCheckIcon,
@@ -37,6 +38,9 @@ export const ShellSettingsMembers = lazy(() =>
 )
 export const ShellSettingsPermissions = lazy(() =>
   import('./shell-settings-collab.tsx').then((m) => ({ default: m.ShellSettingsPermissions })),
+)
+export const ShellSettingsLanguage = lazy(() =>
+  import('./shell-settings-tools.tsx').then((m) => ({ default: m.ShellSettingsLanguage })),
 )
 export const ShellSettingsAppearance = lazy(() =>
   import('./shell-settings-tools.tsx').then((m) => ({ default: m.ShellSettingsAppearance })),
@@ -155,6 +159,10 @@ export function ShellSettingsNav({
       ].filter((item) => item.key !== 'members' || workspaceLocation === 'cloud'),
     },
     {
+      group: t('settings.nav.group.language'),
+      items: [{ key: 'language', label: t('settings.nav.item.language'), Icon: LanguageIcon }],
+    },
+    {
       group: t('settings.nav.group.preferences'),
       items: [
         { key: 'style', label: t('settings.nav.item.style'), Icon: SwatchIcon },
@@ -214,6 +222,7 @@ export function ShellSettingsOtherPane({
       {settingsTab === 'security' ? <ShellSettingsSecurity /> : null}
       {settingsTab === 'workspace' ? <ShellSettingsWorkspace /> : null}
       {settingsTab === 'members' && workspaceLocation === 'cloud' ? <ShellSettingsMembers /> : null}
+      {settingsTab === 'language' ? <ShellSettingsLanguage /> : null}
       {settingsTab === 'style' ? <ShellSettingsAppearance /> : null}
       {settingsTab === 'permissions' ? <ShellSettingsPermissions /> : null}
       {settingsTab === 'public-plugins' && isSuperAdmin ? <ShellSettingsPublicPlugins /> : null}

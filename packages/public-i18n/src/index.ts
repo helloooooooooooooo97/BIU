@@ -77,10 +77,14 @@ export {
  * split into separate on-demand chunks rather than bloating the entry JS bundle.
  */
 export function registerLazyCommonErrors(): void {
-  registerNamespace(ERRORS_NAMESPACE, {
-    'zh-CN': () => import('./locales/zh-CN.ts'),
-    'en-US': () => import('./locales/en-US.ts'),
-  })
+  registerNamespace(
+    ERRORS_NAMESPACE,
+    {
+      'zh-CN': () => import('./locales/zh-CN.ts'),
+      'en-US': () => import('./locales/en-US.ts'),
+    },
+    { eager: false },
+  )
 }
 
 /**

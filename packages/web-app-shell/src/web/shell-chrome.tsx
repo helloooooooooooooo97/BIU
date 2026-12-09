@@ -27,5 +27,5 @@ export {
   ShellSettingsPermissions,
   ShellSettingsWorkspace,
 } from './shell-settings-collab.tsx'
-export { ShellSettingsAppearance, ShellSettingsMcp, ShellSettingsShortcuts } from './shell-settings-tools.tsx'
+export { ShellSettingsAppearance, ShellSettingsLanguage, ShellSettingsMcp, ShellSettingsShortcuts } from './shell-settings-tools.tsx'
 export { ShellSidePlaces, ShellSidebarAccount } from './shell-notices.tsx'

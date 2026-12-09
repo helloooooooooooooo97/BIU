@@ -49,13 +49,31 @@ const BUILTIN_FIELD_ZH_DEFAULTS: Record<string, string> = {
  * Localize a built-in schema field label when the stored label matches the default Chinese label
  * (or is empty), preserving any user-customized label.
  */
-export function localizeBuiltinFieldLabel(key: string, rawLabel?: string): string {
+export function localizeBuiltinFieldLabel(key: string, rawLabel?: string, locale?: Locale): string {
   const trimmed = String(rawLabel ?? '').trim()
   const zhDefault = BUILTIN_FIELD_ZH_DEFAULTS[key]
-  if (zhDefault && (!trimmed || trimmed === zhDefault)) {
-    return fsSharedT(`builtinField.${key}`)
+  if (
+    zhDefault &&
+    (!trimmed || trimmed === zhDefault || (key === 'createdBy' && trimmed === '创建者'))
+  ) {
+    return fsSharedT(`builtinField.${key}`, undefined, locale ? { locale } : undefined)
   }
   return trimmed || key
+}
+
+const BUILTIN_FIELD_DESC_KEYS = new Set(['shareScope', 'shareRole', 'tag', 'views', 'propViews', 'layouts'])
+
+/**
+ * Localize a built-in schema field description when the field key is a standard system field
+ * whose schema description is the Chinese host default.
+ */
+export function localizeBuiltinFieldDescription(key: string, rawDescription?: string, locale?: Locale): string {
+  const trimmed = String(rawDescription ?? '').trim()
+  if (!trimmed) return ''
+  if (BUILTIN_FIELD_DESC_KEYS.has(key) && /[\u4e00-\u9fff]/.test(trimmed)) {
+    return fsSharedT(`builtinFieldDesc.${key}`, undefined, { fallback: trimmed, ...(locale ? { locale } : {}) })
+  }
+  return trimmed
 }
 
 const SYSTEM_COLLECTION_KEYS: Record<string, { key: string; zhDefault: string }> = {

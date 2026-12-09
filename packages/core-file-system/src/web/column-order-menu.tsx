@@ -17,7 +17,8 @@ import { ChevronRightIcon } from '@heroicons/react/16/solid'
 import type { CollectionSchemaPack, FieldSpec, FieldType } from '@biu/type-file-system'
 import { OVERLAY_Z, overlayZ } from '@biu/biu-ui/overlay-portal'
 import { tagTone as schemaTagTone } from '@biu/biu-ui/tag-chip'
-import { useT } from '@biu/public-i18n/react'
+import { useLocale, useT } from '@biu/public-i18n/react'
+import { localizeBuiltinFieldLabel } from '../shared/locales/index.ts'
 import { moveList } from '../query-logic.ts'
 import { CheckRow } from './controls.tsx'
 import { DndGrip } from './dnd-grip.tsx'
@@ -179,10 +180,11 @@ function ColumnMenuCheck({
   locked?: boolean
   onToggle: () => void
 }) {
+  const locale = useLocale()
   return (
     <CheckRow
       icon={<FieldGlyph kind={col.kind} />}
-      label={label ?? col.field.label ?? col.key}
+      label={label ?? localizeBuiltinFieldLabel(col.key, col.field.label, locale)}
       on={on}
       locked={locked}
       switchControl
