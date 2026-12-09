@@ -119,6 +119,21 @@ function useHtmlSource(
   return { file, html, save }
 }
 
+function mountHtmlSandboxSafe(
+  root: ShadowRoot,
+  html: string,
+  live: boolean,
+  onStamp?: (root: ShadowRoot) => void,
+): string {
+  try {
+    mountHtmlSandbox(root, html, { live })
+    onStamp?.(root)
+    return ''
+  } catch (err) {
+    return err instanceof Error ? err.message : String(err)
+  }
+}
+
 function HtmlSandbox({
   html,
   live,
@@ -140,13 +155,7 @@ function HtmlSandbox({
     const host = hostRef.current
     if (!host) return
     const root = host.shadowRoot ?? host.attachShadow({ mode: 'open' })
-    try {
-      mountHtmlSandbox(root, html, { live })
-      setError('')
-      onStampRef.current?.(root)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    }
+    setError(mountHtmlSandboxSafe(root, html, live, onStampRef.current))
     return () => unmountHtmlSandbox(root)
   }, [html, live])
 

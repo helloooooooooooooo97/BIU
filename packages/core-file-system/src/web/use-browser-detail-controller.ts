@@ -471,8 +471,10 @@ export function useBrowserDetailController(opts: UseBrowserDetailControllerOptio
     )
   }
 
+  const detachedRecord = Boolean(routeRecordId && !routeViewId)
+
   useEffect(() => {
-    if (crumbFromData || !detailId || hasStaticSource || !routeViewReady) return
+    if (crumbFromData || !detailId || detachedRecord || hasStaticSource || !routeViewReady) return
     if (directViewIndex != null) return
     if (activeViewNav && indexOnPage(detailId, activeViewNav.items, activeViewNav.page, activeViewNav.pageSize) != null) {
       return
@@ -509,6 +511,7 @@ export function useBrowserDetailController(opts: UseBrowserDetailControllerOptio
     activeViewNav,
     crumbFromData,
     dataPath,
+    detachedRecord,
     detailId,
     directViewIndex,
     effectiveSortDir,

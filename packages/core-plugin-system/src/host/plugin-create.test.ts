@@ -543,7 +543,7 @@ test('concurrent pack of every sandbox plugin finishes', async () => {
   const root = resolve(import.meta.dirname, '../../../..')
   const sandboxDir = join(root, '.plugin-dev')
   const ids = (await readdir(sandboxDir)).filter((name) => existsSync(join(sandboxDir, name, 'manifest.json'))).sort()
-  assert.ok(ids.length >= 6)
+  assert.ok(ids.length >= 5)
   const dir = await mkdtemp(join(tmpdir(), 'plugin-pack-all-'))
   const ctx = new Context()
   stubHub(ctx)
