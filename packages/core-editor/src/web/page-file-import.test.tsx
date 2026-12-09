@@ -220,6 +220,22 @@ test('EmptyPageImportBar starter block rows replace slide with columns and inser
     assert.equal(view.queryByTestId('page-empty-import') === null, true)
   })
   assert.ok(view.container.querySelector('[data-columns]'), 'inserted Notion-style columns into editor')
+  const cols = [...view.container.querySelectorAll('[data-column]')] as HTMLElement[]
+  assert.equal(cols.length, 2, 'renders 2 interactive columns in DOM')
+
+  // Clicking the 2nd empty column moves caret directly into column index 1
+  fireEvent.mouseDown(cols[1]!)
+  const live = getLivePageEditor()
+  assert.ok(live)
+  const $from = live.state.selection.$from
+  let colIndex = -1
+  for (let d = $from.depth; d > 0; d -= 1) {
+    if ($from.node(d).type.name === 'columns') {
+      colIndex = $from.index(d)
+      break
+    }
+  }
+  assert.equal(colIndex, 1, 'selection moved into 2nd column on mousedown')
 })
 
 test('isEditorDocEmpty treats even a single space or extra empty paragraph as non-empty', () => {
