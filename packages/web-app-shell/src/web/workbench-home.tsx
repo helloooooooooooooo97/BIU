@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type DragEvent,
   type KeyboardEvent,
   type MouseEvent,
 } from 'react'
@@ -14,11 +15,13 @@ import { t as i18nT } from '@biu/public-i18n'
 import { useI18n } from '@biu/public-i18n/react'
 import './locales/index.ts'
 import {
+  AdjustmentsHorizontalIcon,
   BellIcon,
   ClockIcon,
   DocumentTextIcon,
   MagnifyingGlassIcon,
   PlusIcon,
+  SparklesIcon,
   Squares2X2Icon,
   StarIcon,
   TableCellsIcon,
@@ -33,6 +36,12 @@ import { useWorkspaceProfile } from '@biu/biu-ui/use-workspace-profile'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import { FSDB_CONTRACTS } from '@biu/types/api-contracts'
 import {
+  SlotEvent,
+  useOptionalCordisContext,
+  type SlotEntry,
+  type SlotsService,
+} from '@biu/web-slots'
+import {
   InspectorHomeCatalog,
   getPagePrefs,
   subscribePageWidth,
@@ -40,6 +49,27 @@ import {
 } from './data-bridge.ts'
 import { inspectorCollectionMeta, localizeBuiltinViewTitle } from './inspector-panels.ts'
 import { localizeSessionMascotTitle } from '@biu/types/session'
+import {
+  HOME_WIDGET_DND_MIME,
+  addHomeWidgetToLayout,
+  buildDefaultHomeWidgetLayout,
+  decodeHomeWidgetDragPayload,
+  loadHomeWidgetLayout,
+  reconcileHomeWidgetLayout,
+  reorderHomeWidgetLayout,
+  saveHomeWidgetLayout,
+  setHomeWidgetVisible,
+  toggleHomeWidgetSpan,
+  useRegisteredHomeWidgets,
+  type HomeWidgetCategory,
+  type HomeWidgetContext,
+  type HomeWidgetDefinition,
+  type HomeWidgetDragPayload,
+  type HomeWidgetLayoutItem,
+  type HomeWidgetSpan,
+  type HomeWidgetTone,
+} from './home-widgets.ts'
+import { HomeWidgetLibraryDrawer, HomeWidgetSlot } from './home-widget-library.tsx'
 import {
   SEARCH_SCOPES,
   SearchHitRow,
@@ -162,7 +192,76 @@ type EnrichedOffer = {
   item: WorkbenchTabMeta
   path: string
   group: string
+  groupTone: 'overview' | 'core' | 'public' | 'system' | 'custom'
   description: string
+}
+
+const EMPTY_SLOT_ENTRIES: readonly SlotEntry[] = []
+
+function useOptionalHomeSlotEntries(): readonly SlotEntry[] {
+  const cordis = useOptionalCordisContext() as { slots?: SlotsService } | null
+  const slots = cordis?.slots
+  const subscribe = useCallback(
+    (fn: () => void) => (slots ? slots.subscribe('home-widgets', SlotEvent.Entries, fn) : () => {}),
+    [slots],
+  )
+  const getVersion = useCallback(
+    () => (slots ? slots.getVersion('home-widgets') : -1),
+    [slots],
+  )
+  const version = useSyncExternalStore(subscribe, getVersion, getVersion)
+  if (!slots || version < 0) return EMPTY_SLOT_ENTRIES
+  return typeof slots.snapshot === 'function' ? slots.snapshot('home-widgets') : slots.list('home-widgets')
+}
+
+function slotEntryToHomeWidget(entry: SlotEntry): HomeWidgetDefinition {
+  const meta = (entry.props?.() ?? {}) as Record<string, unknown>
+  const Component = entry.Component
+  const title =
+    typeof meta.title === 'string' || typeof meta.title === 'function'
+      ? (meta.title as string | (() => string))
+      : entry.id
+  const description =
+    typeof meta.description === 'string' || typeof meta.description === 'function'
+      ? (meta.description as string | (() => string))
+      : undefined
+  const category =
+    meta.category === 'workspace' ||
+    meta.category === 'activity' ||
+    meta.category === 'navigation' ||
+    meta.category === 'plugin'
+      ? (meta.category as HomeWidgetCategory)
+      : 'plugin'
+  const tone =
+    meta.tone === 'blue' ||
+    meta.tone === 'purple' ||
+    meta.tone === 'green' ||
+    meta.tone === 'orange' ||
+    meta.tone === 'pink' ||
+    meta.tone === 'red' ||
+    meta.tone === 'emphasis'
+      ? (meta.tone as HomeWidgetTone)
+      : 'emphasis'
+  return {
+    id: `slot:${entry.id}`,
+    title,
+    description,
+    category,
+    tone,
+    defaultSpan: meta.defaultSpan === 2 ? 2 : 1,
+    resizable: meta.resizable !== false,
+    defaultVisible: meta.defaultVisible !== false,
+    framed: meta.framed !== false,
+    order: entry.order,
+    render: (widgetCtx, opts) => (
+      <Component
+        {...meta}
+        widgetCtx={widgetCtx}
+        span={opts.span}
+        renderSlot={() => null}
+      />
+    ),
+  }
 }
 
 type UnifiedSearchEntry =
@@ -400,6 +499,7 @@ export const WorkbenchDirectoryView = memo(function WorkbenchDirectoryView({
               item: { ...item, label: meta.label },
               path: meta.path,
               group: meta.group,
+              groupTone: meta.groupTone,
               description: meta.description,
             }
           })
@@ -742,6 +842,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
               item: { ...item, label: meta.label },
               path: meta.path,
               group: meta.group,
+              groupTone: meta.groupTone,
               description: meta.description,
             }
           })
@@ -1335,9 +1436,725 @@ export const WorkbenchHome = memo(function WorkbenchHome({
     </div>
   )
 
+  const externalWidgets = useRegisteredHomeWidgets()
+  const slotEntries = useOptionalHomeSlotEntries()
+  const [libraryOpen, setLibraryOpen] = useState(false)
+  const [activeDrag, setActiveDrag] = useState<HomeWidgetDragPayload | null>(null)
+  const [dropTarget, setDropTarget] = useState<{ id: string; side: 'before' | 'after' } | null>(null)
+  const [canvasDropOver, setCanvasDropOver] = useState(false)
+
+  const groupedOffers = useMemo(() => {
+    const core = enrichedOffers.filter(
+      (offer) => offer.groupTone === 'overview' || offer.groupTone === 'core',
+    )
+    const shared = enrichedOffers.filter(
+      (offer) => offer.groupTone === 'public' || offer.groupTone === 'custom',
+    )
+    const system = enrichedOffers.filter((offer) => offer.groupTone === 'system')
+    const groups: Array<{ id: string; label: string; tone: string; offers: EnrichedOffer[] }> = []
+    if (core.length) {
+      groups.push({
+        id: 'core',
+        label: t('workbench.home.quickGroupCore'),
+        tone: 'core',
+        offers: core,
+      })
+    }
+    if (shared.length) {
+      groups.push({
+        id: 'shared',
+        label: t('workbench.home.quickGroupShared'),
+        tone: 'public',
+        offers: shared,
+      })
+    }
+    if (system.length) {
+      groups.push({
+        id: 'system',
+        label: t('workbench.home.quickGroupSystem'),
+        tone: 'system',
+        offers: system,
+      })
+    }
+    return groups
+  }, [enrichedOffers, t])
+
+  const slotWidgets = useMemo<HomeWidgetDefinition[]>(
+    () => slotEntries.map((entry) => slotEntryToHomeWidget(entry)),
+    [slotEntries],
+  )
+
+  const renderRecentlyVisitedWidget = () => (
+    <section
+      className="workbench-home-section"
+      aria-label={t('workbench.home.recentlyVisited')}
+      data-testid="workbench-home-recent"
+    >
+      <div className="workbench-home-section-head">
+        <span className="workbench-home-section-label">
+          <ClockIcon className="size-3.5 shrink-0" />
+          <span>{t('workbench.home.recentlyVisited')}</span>
+        </span>
+      </div>
+      <div className="workbench-home-recent-rail">
+        {recentVisited.map((card) => {
+          const kindLabel =
+            card.kind === 'page'
+              ? t('search.scope.page')
+              : card.kind === 'view'
+                ? t('search.scope.view')
+                : t('search.scope.session')
+          const timeText = card.updatedAt && locale ? formatRelativeTime(card.updatedAt) : ''
+          return (
+            <button
+              key={card.key}
+              type="button"
+              className="workbench-home-recent-card"
+              data-testid={`workbench-home-recent-${card.kind}-${card.id}`}
+              onClick={() => handleOpenRecentCard(card)}
+            >
+              <RecentCardCover kind={card.kind} banner={card.banner} />
+              <div className="workbench-home-recent-body">
+                <span className="workbench-home-recent-icon" aria-hidden>
+                  {card.kind === 'page' ? (
+                    card.emoji ? (
+                      <RecordIconView value={card.emoji} className="workbench-home-recent-emoji" />
+                    ) : (
+                      <DocumentTextIcon className="size-4 shrink-0" />
+                    )
+                  ) : card.kind === 'view' ? (
+                    <TableCellsIcon className="size-4 shrink-0" />
+                  ) : (
+                    <SidebarMascot
+                      size={20}
+                      sessionId={card.id}
+                      identity={resolveSessionMascot(card.id, card.mascot)}
+                      animate={false}
+                      title=""
+                    />
+                  )}
+                </span>
+                <span className="workbench-home-recent-title">{card.title}</span>
+                <span className="workbench-home-recent-meta">
+                  {timeText ? `${kindLabel} · ${timeText}` : kindLabel}
+                </span>
+              </div>
+            </button>
+          )
+        })}
+        <button
+          type="button"
+          className="workbench-home-recent-card is-new"
+          disabled={creatingPage}
+          onClick={() => void handleCreatePage()}
+        >
+          <PlusIcon className="size-5 shrink-0" />
+          <span>{t('workbench.home.newPage')}</span>
+        </button>
+      </div>
+    </section>
+  )
+
+  const renderFavoritesWidget = () => (
+    <section
+      className="workbench-home-section"
+      aria-label={t('workbench.home.myFavorites')}
+      data-testid="workbench-home-favorites"
+    >
+      <div className="workbench-home-section-head">
+        <span className="workbench-home-section-label">
+          <StarIcon className="size-3.5 shrink-0 workbench-home-fav-head-star" />
+          <span>{t('workbench.home.myFavorites')}</span>
+          {favoriteCards.length ? (
+            <span className="workbench-home-section-count">{favoriteCards.length}</span>
+          ) : null}
+        </span>
+      </div>
+      {favoriteCards.length ? (
+        <div className="workbench-home-recent-rail">
+          {favoriteCards.map((card) => {
+            const coverKind: 'page' | 'view' | 'session' =
+              card.kind === 'view'
+                ? 'view'
+                : card.kind === 'agent' || (card.kind === 'record' && card.path === '/agents')
+                  ? 'session'
+                  : 'page'
+            const metaText =
+              card.kind === 'record'
+                ? card.collectionLabel
+                : card.kind === 'view'
+                  ? card.viewId === COLLECTION_STAR_VIEW_ID
+                    ? t('workbench.home.directory')
+                    : t('workbench.navRail.subView', { collection: card.collectionLabel })
+                  : t('search.scope.session')
+            return (
+              <div
+                key={card.key}
+                role="button"
+                tabIndex={0}
+                className="workbench-home-recent-card workbench-home-fav-card"
+                data-testid={
+                  card.kind === 'record'
+                    ? `workbench-home-fav-record-${card.recordId}`
+                    : card.kind === 'view'
+                      ? `workbench-home-fav-view-${card.viewId}`
+                      : `workbench-home-fav-agent-${card.id}`
+                }
+                onClick={() => handleOpenFavoriteCard(card)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault()
+                    handleOpenFavoriteCard(card)
+                  }
+                }}
+              >
+                <RecentCardCover kind={coverKind} banner={card.banner} />
+                <button
+                  type="button"
+                  className="workbench-home-fav-unstar"
+                  title={t('workbench.home.unstar')}
+                  aria-label={t('workbench.home.unstarItem', { title: card.title })}
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    handleUnstarFavoriteCard(card)
+                  }}
+                >
+                  <StarIcon className="size-3.5 shrink-0" />
+                </button>
+                <div className="workbench-home-recent-body">
+                  <span className="workbench-home-recent-icon" aria-hidden>
+                    {card.kind === 'record' ? (
+                      card.emoji ? (
+                        <RecordIconView value={card.emoji} className="workbench-home-recent-emoji" />
+                      ) : (
+                        <DocumentTextIcon className="size-4 shrink-0" />
+                      )
+                    ) : card.kind === 'view' ? (
+                      <TableCellsIcon className="size-4 shrink-0" />
+                    ) : (
+                      <SidebarMascot
+                        size={20}
+                        sessionId={card.id}
+                        identity={resolveSessionMascot(card.id, card.mascot)}
+                        animate={false}
+                        title=""
+                      />
+                    )}
+                  </span>
+                  <span className="workbench-home-recent-title">{card.title}</span>
+                  <span className="workbench-home-recent-meta">{metaText}</span>
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      ) : (
+        <div className="workbench-home-fav-empty" data-testid="workbench-home-favorites-empty">
+          <span>{t('workbench.home.favoritesEmpty')}</span>
+        </div>
+      )}
+    </section>
+  )
+
+  const renderQuickAccessWidget = () => (
+    <section className="workbench-home-section" aria-label={t('workbench.home.quickShortcuts')}>
+      <div className="workbench-home-section-head">
+        <span className="workbench-home-section-label">
+          <Squares2X2Icon className="size-3.5 shrink-0" />
+          <span>{t('workbench.home.quickShortcuts')}</span>
+        </span>
+        <button
+          type="button"
+          className="workbench-home-subtle-btn"
+          title={t('workbench.home.tableDirectoryTitle')}
+          data-testid="workbench-home-view-table"
+          onClick={(event) => handleSelectSection('catalog', event)}
+        >
+          <TableCellsIcon className="size-3.5 shrink-0" />
+          <span>{t('workbench.home.tableDirectory')}</span>
+        </button>
+      </div>
+      <div className="workbench-home-shortcut-groups" data-testid="workbench-home-grid">
+        {groupedOffers.map((group) => (
+          <div
+            key={group.id}
+            className="workbench-home-shortcut-group"
+            data-group-tone={group.tone}
+          >
+            <div className="workbench-home-shortcut-group-head">
+              <span className={`workbench-home-shortcut-group-dot is-tone-${group.tone}`} aria-hidden />
+              <span>{group.label}</span>
+            </div>
+            <div className="workbench-home-shortcuts">
+              {group.offers.map((offer) => {
+                const Icon = offer.item.Icon ?? Squares2X2Icon
+                return (
+                  <div
+                    key={offer.item.id}
+                    className={`workbench-home-shortcut is-tone-${offer.groupTone}`}
+                    role="button"
+                    tabIndex={0}
+                    title={offer.description}
+                    data-testid={`inspector-empty-${offer.item.id}`}
+                    data-collection-path={offer.path}
+                    onClick={(event) => handleShortcutClick(event, offer.item)}
+                    onAuxClick={(event) => handleShortcutAuxClick(event, offer.item)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault()
+                        openOffer(
+                          offer.item,
+                          event.metaKey || event.ctrlKey ? { newTab: true } : undefined,
+                        )
+                      }
+                    }}
+                  >
+                    <span className={`workbench-home-shortcut-icon is-tone-${offer.groupTone}`} aria-hidden>
+                      <Icon className="size-4 shrink-0" />
+                    </span>
+                    <span className="workbench-home-shortcut-label">{offer.item.label}</span>
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+        ))}
+      </div>
+    </section>
+  )
+
+  const renderRecentPagesWidget = () => (
+    <div className="workbench-home-widget" data-testid="workbench-home-pages-widget">
+      <div className="workbench-home-widget-head">
+        <span className="workbench-home-section-label">
+          <DocumentTextIcon className="size-3.5 shrink-0" />
+          <span>{t('workbench.home.recentPages')}</span>
+        </span>
+        <div className="workbench-home-widget-actions">
+          <button
+            type="button"
+            className="workbench-home-subtle-btn"
+            disabled={creatingPage}
+            onClick={() => void handleCreatePage()}
+          >
+            <PlusIcon className="size-3.5 shrink-0" />
+            <span>{t('workbench.home.new')}</span>
+          </button>
+          <button
+            type="button"
+            className="workbench-home-subtle-btn"
+            onClick={() => openCollectionByPath('/pages')}
+          >
+            {t('workbench.home.all')}
+          </button>
+        </div>
+      </div>
+      <div className="workbench-home-widget-list">
+        {recentPages.length ? (
+          recentPages.slice(0, 5).map((page) => (
+            <button
+              key={page.id}
+              type="button"
+              className="workbench-home-widget-row"
+              onClick={() =>
+                emitAppEvent('biu:inspector-reveal', {
+                  collection: '/pages',
+                  recordId: page.id,
+                  unique: true,
+                })
+              }
+            >
+              <span className="workbench-home-widget-row-icon" aria-hidden>
+                {page.emoji ? (
+                  <RecordIconView value={page.emoji} className="fsdb-record-emoji" />
+                ) : (
+                  <DocumentTextIcon className="size-4 shrink-0" />
+                )}
+              </span>
+              <span className="workbench-home-widget-row-title">
+                {page.title === '未命名页面' ? t('workbench.home.unnamedPage') : page.title}
+              </span>
+              {page.updatedAt && locale ? (
+                <span className="workbench-home-widget-row-time">
+                  {formatRelativeTime(page.updatedAt)}
+                </span>
+              ) : null}
+            </button>
+          ))
+        ) : (
+          <div className="workbench-home-widget-empty">
+            <span>{t('workbench.home.noRecentPages')}</span>
+            <button
+              type="button"
+              className="workbench-home-subtle-btn"
+              disabled={creatingPage}
+              onClick={() => void handleCreatePage()}
+            >
+              {t('workbench.home.createFirstPage')}
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+
+  const renderActivityWidget = () => (
+    <div className="workbench-home-widget" data-testid="workbench-home-activity-widget">
+      <div className="workbench-home-widget-head">
+        <div className="workbench-home-widget-tabs" role="tablist" aria-label={t('workbench.home.activityTabsAria')}>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={effectiveRightTab === 'notices'}
+            className={`workbench-home-widget-tab${effectiveRightTab === 'notices' ? ' is-active' : ''}`}
+            onClick={() => setRightCardTab('notices')}
+          >
+            <BellIcon className="size-3.5 shrink-0" />
+            <span>{t('workbench.home.notices')}</span>
+            {unreadNoticeCount > 0 ? (
+              <span
+                className="workbench-home-unread-dot"
+                aria-label={t('workbench.home.unreadCount', { count: unreadNoticeCount })}
+              >
+                {unreadNoticeCount}
+              </span>
+            ) : null}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={effectiveRightTab === 'views'}
+            className={`workbench-home-widget-tab${effectiveRightTab === 'views' ? ' is-active' : ''}`}
+            onClick={() => setRightCardTab('views')}
+          >
+            <TableCellsIcon className="size-3.5 shrink-0" />
+            <span>{t('workbench.home.views')}</span>
+          </button>
+        </div>
+        <button
+          type="button"
+          className="workbench-home-subtle-btn"
+          onClick={() => openCollectionByPath(effectiveRightTab === 'notices' ? '/notices' : '/views')}
+        >
+          {t('workbench.home.all')}
+        </button>
+      </div>
+      <div className="workbench-home-widget-list">
+        {effectiveRightTab === 'notices' ? (
+          recentNotices.length ? (
+            recentNotices.slice(0, 5).map((notice) => (
+              <button
+                key={notice.id}
+                type="button"
+                className="workbench-home-widget-row"
+                onClick={() => handleOpenNotice(notice)}
+              >
+                <span
+                  className={`workbench-home-notice-dot${notice.read ? '' : ' is-unread'}`}
+                  aria-hidden
+                />
+                <span className="workbench-home-widget-row-title">{notice.title}</span>
+                {notice.updatedAt && locale ? (
+                  <span className="workbench-home-widget-row-time">
+                    {formatRelativeTime(notice.updatedAt)}
+                  </span>
+                ) : null}
+              </button>
+            ))
+          ) : (
+            <div className="workbench-home-widget-empty">
+              <span>{t('workbench.home.noNotices')}</span>
+            </div>
+          )
+        ) : recentViews.length ? (
+          recentViews.slice(0, 5).map((view) => (
+            <button
+              key={view.id}
+              type="button"
+              className="workbench-home-widget-row"
+              onClick={() =>
+                emitAppEvent('biu:inspector-reveal', {
+                  collection: view.tablePath,
+                  viewId: view.viewId,
+                  unique: true,
+                })
+              }
+            >
+              <span className="workbench-home-widget-row-icon" aria-hidden>
+                <TableCellsIcon className="size-4 shrink-0" />
+              </span>
+              <span className="workbench-home-widget-row-title">
+                {localizeBuiltinViewTitle(view.title, view.tablePath, view.viewId, locale)}
+              </span>
+              {view.updatedAt && locale ? (
+                <span className="workbench-home-widget-row-time">
+                  {formatRelativeTime(view.updatedAt)}
+                </span>
+              ) : null}
+            </button>
+          ))
+        ) : (
+          <div className="workbench-home-widget-empty">
+            <span>{t('workbench.home.noViews')}</span>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+
+  const renderActiveAgentsWidget = () => (
+    <div className="workbench-home-widget" data-testid="workbench-home-agents-widget">
+      <div className="workbench-home-widget-head">
+        <span className="workbench-home-section-label">
+          <SparklesIcon className="size-3.5 shrink-0" />
+          <span>{t('workbench.home.widgets.activeAgentsTitle')}</span>
+        </span>
+        <button
+          type="button"
+          className="workbench-home-subtle-btn"
+          onClick={() => openCollectionByPath('/agents')}
+        >
+          {t('workbench.home.all')}
+        </button>
+      </div>
+      <div className="workbench-home-widget-list">
+        {sessions.length ? (
+          sessions.slice(0, 5).map((session) => {
+            const title =
+              localizeSessionMascotTitle(session.title, session.mascot, locale) ||
+              session.title ||
+              session.id
+            return (
+              <button
+                key={session.id}
+                type="button"
+                className="workbench-home-widget-row"
+                onClick={() => {
+                  emitAppEvent('biu:inspector-reveal', {
+                    collection: '/agents',
+                    recordId: session.id,
+                    unique: true,
+                  })
+                }}
+              >
+                <span className="workbench-home-widget-row-icon" aria-hidden>
+                  <SidebarMascot
+                    size={16}
+                    sessionId={session.id}
+                    identity={resolveSessionMascot(session.id, session.mascot)}
+                    animate={false}
+                    title=""
+                  />
+                </span>
+                <span className="workbench-home-widget-row-title">{title}</span>
+                {session.updatedAt && locale ? (
+                  <span className="workbench-home-widget-row-time">
+                    {formatRelativeTime(session.updatedAt)}
+                  </span>
+                ) : null}
+              </button>
+            )
+          })
+        ) : (
+          <div className="workbench-home-widget-empty">
+            <span>{t('workbench.home.widgets.noAgents')}</span>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+
+  const builtinWidgets: HomeWidgetDefinition[] = [
+    {
+      id: 'recently-visited',
+      title: t('workbench.home.recentlyVisited'),
+      description: t('workbench.home.widgets.descRecent'),
+      category: 'workspace',
+      icon: ClockIcon,
+      tone: 'blue',
+      defaultSpan: 2,
+      resizable: true,
+      defaultVisible: true,
+      framed: false,
+      order: 10,
+      render: renderRecentlyVisitedWidget,
+    },
+    {
+      id: 'favorites',
+      title: t('workbench.home.myFavorites'),
+      description: t('workbench.home.widgets.descFavorites'),
+      category: 'workspace',
+      icon: StarIcon,
+      tone: 'orange',
+      defaultSpan: 2,
+      resizable: true,
+      defaultVisible: true,
+      framed: false,
+      order: 20,
+      render: renderFavoritesWidget,
+    },
+    {
+      id: 'quick-access',
+      title: t('workbench.home.quickShortcuts'),
+      description: t('workbench.home.widgets.descQuickAccess'),
+      category: 'navigation',
+      icon: Squares2X2Icon,
+      tone: 'purple',
+      defaultSpan: 2,
+      resizable: true,
+      defaultVisible: true,
+      framed: false,
+      order: 30,
+      render: renderQuickAccessWidget,
+    },
+    {
+      id: 'recent-pages',
+      title: t('workbench.home.recentPages'),
+      description: t('workbench.home.widgets.descRecentPages'),
+      category: 'workspace',
+      icon: DocumentTextIcon,
+      tone: 'green',
+      defaultSpan: 1,
+      resizable: true,
+      defaultVisible: true,
+      framed: false,
+      order: 40,
+      render: renderRecentPagesWidget,
+    },
+    {
+      id: 'activity',
+      title: `${t('workbench.home.notices')} / ${t('workbench.home.views')}`,
+      description: t('workbench.home.widgets.descActivity'),
+      category: 'activity',
+      icon: BellIcon,
+      tone: 'pink',
+      defaultSpan: 1,
+      resizable: true,
+      defaultVisible: true,
+      framed: false,
+      order: 50,
+      render: renderActivityWidget,
+    },
+    {
+      id: 'active-agents',
+      title: t('workbench.home.widgets.activeAgentsTitle'),
+      description: t('workbench.home.widgets.descActiveAgents'),
+      category: 'activity',
+      icon: SparklesIcon,
+      tone: 'emphasis',
+      defaultSpan: 1,
+      resizable: true,
+      defaultVisible: false,
+      framed: false,
+      order: 60,
+      render: renderActiveAgentsWidget,
+    },
+  ]
+
+  const allWidgetDefs: HomeWidgetDefinition[] = [
+    ...builtinWidgets,
+    ...externalWidgets,
+    ...slotWidgets,
+  ]
+
+  const [storedLayout, setStoredLayout] = useState<HomeWidgetLayoutItem[]>(() =>
+    loadHomeWidgetLayout(allWidgetDefs),
+  )
+
+  useEffect(() => {
+    const offWorkspace = onAppEvent('biu:workspace-switch', () => {
+      setStoredLayout(loadHomeWidgetLayout(allWidgetDefs))
+    })
+    return () => offWorkspace()
+  }, [allWidgetDefs])
+
+  const effectiveLayout = reconcileHomeWidgetLayout(allWidgetDefs, storedLayout)
+
+  const commitLayout = (next: HomeWidgetLayoutItem[]) => {
+    setStoredLayout(next)
+    saveHomeWidgetLayout(next)
+  }
+
+  const handleToggleWidgetSpan = (id: string) => {
+    commitLayout(toggleHomeWidgetSpan(effectiveLayout, allWidgetDefs, id))
+  }
+
+  const handleHideWidget = (id: string) => {
+    commitLayout(setHomeWidgetVisible(effectiveLayout, id, false))
+  }
+
+  const handleAddWidget = (id: string) => {
+    commitLayout(addHomeWidgetToLayout(effectiveLayout, allWidgetDefs, id))
+  }
+
+  const handleResetLayout = () => {
+    commitLayout(buildDefaultHomeWidgetLayout(allWidgetDefs))
+  }
+
+  const handleDropOnWidget = (
+    payload: HomeWidgetDragPayload,
+    targetId: string,
+    side: 'before' | 'after',
+  ) => {
+    if (payload.origin === 'library') {
+      commitLayout(addHomeWidgetToLayout(effectiveLayout, allWidgetDefs, payload.id, targetId, side))
+    } else {
+      commitLayout(reorderHomeWidgetLayout(effectiveLayout, payload.id, targetId, side))
+    }
+    setActiveDrag(null)
+    setDropTarget(null)
+    setCanvasDropOver(false)
+  }
+
+  const handleCanvasDragOver = (event: DragEvent<HTMLDivElement>) => {
+    if (!activeDrag && !event.dataTransfer?.types?.includes(HOME_WIDGET_DND_MIME)) return
+    event.preventDefault()
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = activeDrag?.origin === 'library' ? 'copy' : 'move'
+    }
+    if (!canvasDropOver) setCanvasDropOver(true)
+  }
+
+  const handleCanvasDrop = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault()
+    const raw =
+      event.dataTransfer?.getData(HOME_WIDGET_DND_MIME) ||
+      event.dataTransfer?.getData('text/plain') ||
+      ''
+    const payload = decodeHomeWidgetDragPayload(raw) ?? activeDrag
+    if (payload && payload.origin === 'library') {
+      commitLayout(addHomeWidgetToLayout(effectiveLayout, allWidgetDefs, payload.id))
+    }
+    setActiveDrag(null)
+    setDropTarget(null)
+    setCanvasDropOver(false)
+  }
+
+  const widgetContext: HomeWidgetContext = {
+    locale,
+    leafId,
+    sessions,
+    recentPages,
+    recentViews,
+    recentNotices,
+    enrichedOffers,
+    creatingPage,
+    openCollectionByPath,
+    openOffer,
+    openDirectory: (opts) => onOpenDirectory?.(opts, leafId),
+    createPage: handleCreatePage,
+  }
+
+  const defsById = new Map<string, HomeWidgetDefinition>()
+  for (const def of allWidgetDefs) defsById.set(def.id, def)
+
+  const visibleLayoutItems = effectiveLayout.filter(
+    (item) => item.visible && defsById.has(item.id),
+  )
+
   return (
     <div
-      className={`workbench-home${isFullWidth ? ' is-full-width' : ''}`}
+      className={`workbench-home${isFullWidth ? ' is-full-width' : ''}${libraryOpen ? ' is-library-open' : ''}`}
       data-testid="workbench-home"
     >
       {!hideNavRail ? (
@@ -1355,416 +2172,110 @@ export const WorkbenchHome = memo(function WorkbenchHome({
       ) : null}
 
       <div className="workbench-home-scroll" ref={scrollRef}>
-          <div className="workbench-home-inner">
-            {/* 1. Notion Home Hero: Greeting + Minimal Unified Search Bar */}
-            <header className="workbench-home-hero">
-              <h1 className="workbench-home-greeting" data-testid="workbench-home-greeting">
-                {greetingText}
-              </h1>
-              {renderSearchBarAndResults()}
-            </header>
+        <div className="workbench-home-inner">
+          {/* Fixed Skeleton: Greeting + Unified Search Bar + Widget Library trigger */}
+          <header className="workbench-home-hero" data-testid="workbench-home-skeleton">
+            <div className="workbench-home-hero-bar">
+              <button
+                type="button"
+                className={`workbench-home-widgets-btn${libraryOpen ? ' is-active' : ''}`}
+                aria-expanded={libraryOpen}
+                data-testid="workbench-home-widgets-toggle"
+                onClick={() => setLibraryOpen((open) => !open)}
+              >
+                <AdjustmentsHorizontalIcon className="size-3.5 shrink-0" />
+                <span>{t('workbench.home.widgets.customize')}</span>
+              </button>
+            </div>
+            <h1 className="workbench-home-greeting" data-testid="workbench-home-greeting">
+              {greetingText}
+            </h1>
+            {renderSearchBarAndResults()}
+          </header>
 
-                {/* 2. Recently Visited — Notion Home Signature Horizontal Mini Cards */}
-                <section
-                  className="workbench-home-section"
-                  aria-label={t('workbench.home.recentlyVisited')}
-                  data-testid="workbench-home-recent"
-                >
-                  <div className="workbench-home-section-head">
-                    <span className="workbench-home-section-label">
-                      <ClockIcon className="size-3.5 shrink-0" />
-                      <span>{t('workbench.home.recentlyVisited')}</span>
-                    </span>
-                  </div>
-                  <div className="workbench-home-recent-rail">
-                    {recentVisited.map((card) => {
-                      const kindLabel =
-                        card.kind === 'page'
-                          ? t('search.scope.page')
-                          : card.kind === 'view'
-                            ? t('search.scope.view')
-                            : t('search.scope.session')
-                      const timeText = card.updatedAt && locale ? formatRelativeTime(card.updatedAt) : ''
-                      return (
-                        <button
-                          key={card.key}
-                          type="button"
-                          className="workbench-home-recent-card"
-                          data-testid={`workbench-home-recent-${card.kind}-${card.id}`}
-                          onClick={() => handleOpenRecentCard(card)}
-                        >
-                          <RecentCardCover kind={card.kind} banner={card.banner} />
-                          <div className="workbench-home-recent-body">
-                            <span className="workbench-home-recent-icon" aria-hidden>
-                              {card.kind === 'page' ? (
-                                card.emoji ? (
-                                  <RecordIconView value={card.emoji} className="workbench-home-recent-emoji" />
-                                ) : (
-                                  <DocumentTextIcon className="size-4 shrink-0" />
-                                )
-                              ) : card.kind === 'view' ? (
-                                <TableCellsIcon className="size-4 shrink-0" />
-                              ) : (
-                                <SidebarMascot
-                                  size={20}
-                                  sessionId={card.id}
-                                  identity={resolveSessionMascot(card.id, card.mascot)}
-                                  animate={false}
-                                  title=""
-                                />
-                              )}
-                            </span>
-                            <span className="workbench-home-recent-title">{card.title}</span>
-                            <span className="workbench-home-recent-meta">
-                              {timeText ? `${kindLabel} · ${timeText}` : kindLabel}
-                            </span>
-                          </div>
-                        </button>
+          {/* Modular Draggable Home Widgets Canvas */}
+          <div
+            className={`workbench-home-canvas${canvasDropOver ? ' is-drop-active' : ''}`}
+            data-testid="workbench-home-canvas"
+            aria-label={t('workbench.home.widgets.canvasAria')}
+            onDragOver={handleCanvasDragOver}
+            onDragLeave={(event) => {
+              const related = event.relatedTarget as Node | null
+              if (related && event.currentTarget.contains(related)) return
+              setCanvasDropOver(false)
+            }}
+            onDrop={handleCanvasDrop}
+          >
+            {visibleLayoutItems.length ? (
+              visibleLayoutItems.map((item) => {
+                const def = defsById.get(item.id)
+                if (!def) return null
+                const span: HomeWidgetSpan = item.span === 2 ? 2 : 1
+                return (
+                  <HomeWidgetSlot
+                    key={def.id}
+                    def={def}
+                    span={span}
+                    isDragging={activeDrag?.id === def.id}
+                    dropSide={dropTarget?.id === def.id ? dropTarget.side : null}
+                    activeDrag={activeDrag}
+                    onDragStartWidget={(payload) => setActiveDrag(payload)}
+                    onDragEndWidget={() => {
+                      setActiveDrag(null)
+                      setDropTarget(null)
+                      setCanvasDropOver(false)
+                    }}
+                    onDragOverWidget={(targetId, side) => {
+                      setCanvasDropOver(false)
+                      setDropTarget((prev) =>
+                        prev && prev.id === targetId && prev.side === side
+                          ? prev
+                          : { id: targetId, side },
                       )
-                    })}
-                    <button
-                      type="button"
-                      className="workbench-home-recent-card is-new"
-                      disabled={creatingPage}
-                      onClick={() => void handleCreatePage()}
-                    >
-                      <PlusIcon className="size-5 shrink-0" />
-                      <span>{t('workbench.home.newPage')}</span>
-                    </button>
-                  </div>
-                </section>
-
-                {/* 2.5. My Favorites — Account & Workspace Bound Starred Records / Views / Agents */}
-                <section
-                  className="workbench-home-section"
-                  aria-label={t('workbench.home.myFavorites')}
-                  data-testid="workbench-home-favorites"
+                    }}
+                    onDragLeaveWidget={(targetId) => {
+                      setDropTarget((prev) => (prev?.id === targetId ? null : prev))
+                    }}
+                    onDropOnWidget={handleDropOnWidget}
+                    onToggleSpan={handleToggleWidgetSpan}
+                    onHide={handleHideWidget}
+                  >
+                    {def.render(widgetContext, { span })}
+                  </HomeWidgetSlot>
+                )
+              })
+            ) : (
+              <div className="workbench-home-canvas-empty" data-testid="workbench-home-canvas-empty">
+                <p>{t('workbench.home.widgets.emptyCanvas')}</p>
+                <button
+                  type="button"
+                  className="workbench-home-widgets-btn"
+                  onClick={() => setLibraryOpen(true)}
                 >
-                  <div className="workbench-home-section-head">
-                    <span className="workbench-home-section-label">
-                      <StarIcon className="size-3.5 shrink-0 workbench-home-fav-head-star" />
-                      <span>{t('workbench.home.myFavorites')}</span>
-                      {favoriteCards.length ? (
-                        <span className="workbench-home-section-count">{favoriteCards.length}</span>
-                      ) : null}
-                    </span>
-                  </div>
-                  {favoriteCards.length ? (
-                    <div className="workbench-home-recent-rail">
-                      {favoriteCards.map((card) => {
-                        const coverKind: 'page' | 'view' | 'session' =
-                          card.kind === 'view'
-                            ? 'view'
-                            : card.kind === 'agent' || (card.kind === 'record' && card.path === '/agents')
-                              ? 'session'
-                              : 'page'
-                        const metaText =
-                          card.kind === 'record'
-                            ? card.collectionLabel
-                            : card.kind === 'view'
-                              ? card.viewId === COLLECTION_STAR_VIEW_ID
-                                ? t('workbench.home.directory')
-                                : t('workbench.navRail.subView', { collection: card.collectionLabel })
-                              : t('search.scope.session')
-                        return (
-                          <div
-                            key={card.key}
-                            role="button"
-                            tabIndex={0}
-                            className="workbench-home-recent-card workbench-home-fav-card"
-                            data-testid={
-                              card.kind === 'record'
-                                ? `workbench-home-fav-record-${card.recordId}`
-                                : card.kind === 'view'
-                                  ? `workbench-home-fav-view-${card.viewId}`
-                                  : `workbench-home-fav-agent-${card.id}`
-                            }
-                            onClick={() => handleOpenFavoriteCard(card)}
-                            onKeyDown={(event) => {
-                              if (event.key === 'Enter' || event.key === ' ') {
-                                event.preventDefault()
-                                handleOpenFavoriteCard(card)
-                              }
-                            }}
-                          >
-                            <RecentCardCover kind={coverKind} banner={card.banner} />
-                            <button
-                              type="button"
-                              className="workbench-home-fav-unstar"
-                              title={t('workbench.home.unstar')}
-                              aria-label={t('workbench.home.unstarItem', { title: card.title })}
-                              onClick={(event) => {
-                                event.stopPropagation()
-                                handleUnstarFavoriteCard(card)
-                              }}
-                            >
-                              <StarIcon className="size-3.5 shrink-0" />
-                            </button>
-                            <div className="workbench-home-recent-body">
-                              <span className="workbench-home-recent-icon" aria-hidden>
-                                {card.kind === 'record' ? (
-                                  card.emoji ? (
-                                    <RecordIconView value={card.emoji} className="workbench-home-recent-emoji" />
-                                  ) : (
-                                    <DocumentTextIcon className="size-4 shrink-0" />
-                                  )
-                                ) : card.kind === 'view' ? (
-                                  <TableCellsIcon className="size-4 shrink-0" />
-                                ) : (
-                                  <SidebarMascot
-                                    size={20}
-                                    sessionId={card.id}
-                                    identity={resolveSessionMascot(card.id, card.mascot)}
-                                    animate={false}
-                                    title=""
-                                  />
-                                )}
-                              </span>
-                              <span className="workbench-home-recent-title">{card.title}</span>
-                              <span className="workbench-home-recent-meta">{metaText}</span>
-                            </div>
-                          </div>
-                        )
-                      })}
-                    </div>
-                  ) : (
-                    <div className="workbench-home-fav-empty" data-testid="workbench-home-favorites-empty">
-                      <span>{t('workbench.home.favoritesEmpty')}</span>
-                    </div>
-                  )}
-                </section>
-
-                {/* 3. Compact Shortcuts — Clean 2-Row Data Directory Launcher */}
-                <section className="workbench-home-section" aria-label={t('workbench.home.quickShortcuts')}>
-                  <div className="workbench-home-section-head">
-                    <span className="workbench-home-section-label">
-                      <Squares2X2Icon className="size-3.5 shrink-0" />
-                      <span>{t('workbench.home.quickShortcuts')}</span>
-                    </span>
-                    <button
-                      type="button"
-                      className="workbench-home-subtle-btn"
-                      title={t('workbench.home.tableDirectoryTitle')}
-                      data-testid="workbench-home-view-table"
-                      onClick={(event) => handleSelectSection('catalog', event)}
-                    >
-                      <TableCellsIcon className="size-3.5 shrink-0" />
-                      <span>{t('workbench.home.tableDirectory')}</span>
-                    </button>
-                  </div>
-                  <div className="workbench-home-shortcuts" data-testid="workbench-home-grid">
-                    {enrichedOffers.map((offer) => {
-                      const Icon = offer.item.Icon ?? Squares2X2Icon
-                      return (
-                        <div
-                          key={offer.item.id}
-                          className="workbench-home-shortcut"
-                          role="button"
-                          tabIndex={0}
-                          title={offer.description}
-                          data-testid={`inspector-empty-${offer.item.id}`}
-                          data-collection-path={offer.path}
-                          onClick={(event) => handleShortcutClick(event, offer.item)}
-                          onAuxClick={(event) => handleShortcutAuxClick(event, offer.item)}
-                          onKeyDown={(event) => {
-                            if (event.key === 'Enter' || event.key === ' ') {
-                              event.preventDefault()
-                              openOffer(
-                                offer.item,
-                                event.metaKey || event.ctrlKey ? { newTab: true } : undefined,
-                              )
-                            }
-                          }}
-                        >
-                          <span className="workbench-home-shortcut-icon" aria-hidden>
-                            <Icon className="size-4 shrink-0" />
-                          </span>
-                          <span className="workbench-home-shortcut-label">{offer.item.label}</span>
-                        </div>
-                      )
-                    })}
-                  </div>
-                </section>
-
-                {/* 4. Notion Home Bottom 2-Column Live Workspace Panels */}
-                <section className="workbench-home-widgets" aria-label={t('workbench.home.activityAria')}>
-                  <div className="workbench-home-widget" data-testid="workbench-home-pages-widget">
-                    <div className="workbench-home-widget-head">
-                      <span className="workbench-home-section-label">
-                        <DocumentTextIcon className="size-3.5 shrink-0" />
-                        <span>{t('workbench.home.recentPages')}</span>
-                      </span>
-                      <div className="workbench-home-widget-actions">
-                        <button
-                          type="button"
-                          className="workbench-home-subtle-btn"
-                          disabled={creatingPage}
-                          onClick={() => void handleCreatePage()}
-                        >
-                          <PlusIcon className="size-3.5 shrink-0" />
-                          <span>{t('workbench.home.new')}</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="workbench-home-subtle-btn"
-                          onClick={() => openCollectionByPath('/pages')}
-                        >
-                          {t('workbench.home.all')}
-                        </button>
-                      </div>
-                    </div>
-                    <div className="workbench-home-widget-list">
-                      {recentPages.length ? (
-                        recentPages.slice(0, 5).map((page) => (
-                          <button
-                            key={page.id}
-                            type="button"
-                            className="workbench-home-widget-row"
-                            onClick={() =>
-                              emitAppEvent('biu:inspector-reveal', {
-                                collection: '/pages',
-                                recordId: page.id,
-                                unique: true,
-                              })
-                            }
-                          >
-                            <span className="workbench-home-widget-row-icon" aria-hidden>
-                              {page.emoji ? (
-                                <RecordIconView value={page.emoji} className="fsdb-record-emoji" />
-                              ) : (
-                                <DocumentTextIcon className="size-4 shrink-0" />
-                              )}
-                            </span>
-                            <span className="workbench-home-widget-row-title">
-                              {page.title === '未命名页面' ? t('workbench.home.unnamedPage') : page.title}
-                            </span>
-                            {page.updatedAt && locale ? (
-                              <span className="workbench-home-widget-row-time">
-                                {formatRelativeTime(page.updatedAt)}
-                              </span>
-                            ) : null}
-                          </button>
-                        ))
-                      ) : (
-                        <div className="workbench-home-widget-empty">
-                          <span>{t('workbench.home.noRecentPages')}</span>
-                          <button
-                            type="button"
-                            className="workbench-home-subtle-btn"
-                            disabled={creatingPage}
-                            onClick={() => void handleCreatePage()}
-                          >
-                            {t('workbench.home.createFirstPage')}
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="workbench-home-widget" data-testid="workbench-home-activity-widget">
-                    <div className="workbench-home-widget-head">
-                      <div className="workbench-home-widget-tabs" role="tablist" aria-label={t('workbench.home.activityTabsAria')}>
-                        <button
-                          type="button"
-                          role="tab"
-                          aria-selected={effectiveRightTab === 'notices'}
-                          className={`workbench-home-widget-tab${effectiveRightTab === 'notices' ? ' is-active' : ''}`}
-                          onClick={() => setRightCardTab('notices')}
-                        >
-                          <BellIcon className="size-3.5 shrink-0" />
-                          <span>{t('workbench.home.notices')}</span>
-                          {unreadNoticeCount > 0 ? (
-                            <span
-                              className="workbench-home-unread-dot"
-                              aria-label={t('workbench.home.unreadCount', { count: unreadNoticeCount })}
-                            >
-                              {unreadNoticeCount}
-                            </span>
-                          ) : null}
-                        </button>
-                        <button
-                          type="button"
-                          role="tab"
-                          aria-selected={effectiveRightTab === 'views'}
-                          className={`workbench-home-widget-tab${effectiveRightTab === 'views' ? ' is-active' : ''}`}
-                          onClick={() => setRightCardTab('views')}
-                        >
-                          <TableCellsIcon className="size-3.5 shrink-0" />
-                          <span>{t('workbench.home.views')}</span>
-                        </button>
-                      </div>
-                      <button
-                        type="button"
-                        className="workbench-home-subtle-btn"
-                        onClick={() => openCollectionByPath(effectiveRightTab === 'notices' ? '/notices' : '/views')}
-                      >
-                        {t('workbench.home.all')}
-                      </button>
-                    </div>
-                    <div className="workbench-home-widget-list">
-                      {effectiveRightTab === 'notices' ? (
-                        recentNotices.length ? (
-                          recentNotices.slice(0, 5).map((notice) => (
-                            <button
-                              key={notice.id}
-                              type="button"
-                              className="workbench-home-widget-row"
-                              onClick={() => handleOpenNotice(notice)}
-                            >
-                              <span
-                                className={`workbench-home-notice-dot${notice.read ? '' : ' is-unread'}`}
-                                aria-hidden
-                              />
-                              <span className="workbench-home-widget-row-title">{notice.title}</span>
-                              {notice.updatedAt && locale ? (
-                                <span className="workbench-home-widget-row-time">
-                                  {formatRelativeTime(notice.updatedAt)}
-                                </span>
-                              ) : null}
-                            </button>
-                          ))
-                        ) : (
-                          <div className="workbench-home-widget-empty">
-                            <span>{t('workbench.home.noNotices')}</span>
-                          </div>
-                        )
-                      ) : recentViews.length ? (
-                        recentViews.slice(0, 5).map((view) => (
-                          <button
-                            key={view.id}
-                            type="button"
-                            className="workbench-home-widget-row"
-                            onClick={() =>
-                              emitAppEvent('biu:inspector-reveal', {
-                                collection: view.tablePath,
-                                viewId: view.viewId,
-                                unique: true,
-                              })
-                            }
-                          >
-                            <span className="workbench-home-widget-row-icon" aria-hidden>
-                              <TableCellsIcon className="size-4 shrink-0" />
-                            </span>
-                            <span className="workbench-home-widget-row-title">
-                              {localizeBuiltinViewTitle(view.title, view.tablePath, view.viewId, locale)}
-                            </span>
-                            {view.updatedAt && locale ? (
-                              <span className="workbench-home-widget-row-time">
-                                {formatRelativeTime(view.updatedAt)}
-                              </span>
-                            ) : null}
-                          </button>
-                        ))
-                      ) : (
-                        <div className="workbench-home-widget-empty">
-                          <span>{t('workbench.home.noViews')}</span>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </section>
+                  <PlusIcon className="size-3.5 shrink-0" />
+                  <span>{t('workbench.home.widgets.openLibrary')}</span>
+                </button>
+              </div>
+            )}
           </div>
         </div>
+      </div>
+
+      <HomeWidgetLibraryDrawer
+        open={libraryOpen}
+        defs={allWidgetDefs}
+        layout={effectiveLayout}
+        onClose={() => setLibraryOpen(false)}
+        onAddWidget={handleAddWidget}
+        onRemoveWidget={handleHideWidget}
+        onResetLayout={handleResetLayout}
+        onDragStartWidget={(payload) => setActiveDrag(payload)}
+        onDragEndWidget={() => {
+          setActiveDrag(null)
+          setDropTarget(null)
+          setCanvasDropOver(false)
+        }}
+      />
     </div>
   )
 })
