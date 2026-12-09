@@ -1,6 +1,7 @@
 import { Extension, mergeAttributes, Node } from '@tiptap/core'
-import type { Node as PmNode } from '@tiptap/pm/model'
-import { Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from '@tiptap/pm/state'
+import type { Node as PmNode, Slice } from '@tiptap/pm/model'
+import { NodeSelection, Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from '@tiptap/pm/state'
+import { dropPoint } from '@tiptap/pm/transform'
 import type { EditorView } from '@tiptap/pm/view'
 import { ReactNodeViewRenderer } from '@tiptap/react'
 import { ColumnsView } from './columns-view.tsx'
@@ -446,6 +447,166 @@ function selectionFromColumnClick(view: EditorView, event: MouseEvent): Transact
   return view.state.tr.setSelection(sel)
 }
 
+function sliceContainsColumns(slice: Slice): boolean {
+  let found = false
+  slice.content.descendants((node) => {
+    if (node.type.name === 'columns') {
+      found = true
+      return false
+    }
+    return !found
+  })
+  return found
+}
+
+function isEmptySingleParagraphColumn(colNode: PmNode): boolean {
+  return (
+    colNode.childCount === 1 &&
+    colNode.firstChild?.type.name === 'paragraph' &&
+    colNode.firstChild.content.size === 0
+  )
+}
+
+function soleColumnChildRange(state: EditorState): { from: number; to: number } | null {
+  const { from, to } = state.selection
+  const $from = state.doc.resolve(from)
+  const colD = columnDepth($from)
+  if (colD < 1) return null
+  const colNode = $from.node(colD)
+  const colStart = $from.start(colD)
+  const colEnd = $from.end(colD)
+  if (colNode.childCount === 1 && from === colStart && to === colEnd) {
+    return { from: colStart, to: colEnd }
+  }
+  return null
+}
+
+function deleteMovedSelectionSafely(state: EditorState, tr: Transaction) {
+  const sole = soleColumnChildRange(state)
+  const para = state.schema.nodes.paragraph
+  if (sole && para) {
+    tr.replaceWith(sole.from, sole.to, para.create())
+  } else if (state.selection instanceof NodeSelection) {
+    tr.delete(state.selection.from, state.selection.to)
+  } else {
+    tr.deleteSelection()
+  }
+}
+
+function insertDroppedSlice(tr: Transaction, from: number, to: number, slice: Slice) {
+  if (slice.openStart === 0 && slice.openEnd === 0 && slice.content.childCount === 1) {
+    tr.replaceWith(from, to, slice.content.firstChild!)
+    return
+  }
+  tr.replaceRange(from, to, slice)
+}
+
+function setDroppedSelection(tr: Transaction, mappedFrom: number, slice: Slice) {
+  const isSingleNode = slice.openStart === 0 && slice.openEnd === 0 && slice.content.childCount === 1
+  const first = slice.content.firstChild
+  if (isSingleNode && first && NodeSelection.isSelectable(first) && first.isAtom) {
+    try {
+      tr.setSelection(NodeSelection.create(tr.doc, mappedFrom))
+      return
+    } catch {
+      /* fall through to text selection */
+    }
+  }
+  const safePos = Math.min(Math.max(1, mappedFrom + 1), tr.doc.content.size)
+  const sel = TextSelection.findFrom(tr.doc.resolve(safePos), 1, true)
+  if (sel) tr.setSelection(sel)
+}
+
+export function handleColumnsDrop(view: EditorView, event: DragEvent, slice: Slice, moved: boolean): boolean {
+  if (!slice || slice.size === 0) return false
+  const target = event.target
+  const root =
+    target instanceof Element && !target.closest('[data-biu-ignore]')
+      ? target.closest('[data-columns], .react-renderer.node-columns')
+      : null
+
+  // Case 1: Dropping inside a Columns container
+  if (root instanceof HTMLElement) {
+    if (sliceContainsColumns(slice)) return true
+    const columnsPos = columnsPosForElement(view, root)
+    if (columnsPos < 0) return false
+    const columnsNode = view.state.doc.nodeAt(columnsPos)
+    if (!columnsNode || columnsNode.type.name !== 'columns' || columnsNode.childCount === 0) return false
+
+    const colEl = target instanceof Element ? target.closest('[data-column]') : null
+    const cols = [...root.querySelectorAll('[data-column]')]
+    const directIdx = colEl ? cols.indexOf(colEl) : -1
+    const index = directIdx >= 0 ? directIdx : columnIndexFromPoint(root, event.clientX, event.clientY)
+    const clamped = Math.max(0, Math.min(index, columnsNode.childCount - 1))
+
+    let colPos = columnsPos + 1
+    for (let i = 0; i < clamped; i += 1) {
+      colPos += columnsNode.child(i).nodeSize
+    }
+    const colNode = columnsNode.child(clamped)
+    const colStart = colPos + 1
+    const colEnd = colPos + colNode.nodeSize - 1
+
+    let rawFrom = colEnd
+    let rawTo = colEnd
+    if (isEmptySingleParagraphColumn(colNode)) {
+      rawFrom = colStart
+      rawTo = colEnd
+    } else {
+      let picked = false
+      colNode.forEach((_child, offset) => {
+        if (picked) return
+        const childPos = colStart + offset
+        const childDom = view.nodeDOM(childPos)
+        if (childDom instanceof Element) {
+          const rect = childDom.getBoundingClientRect()
+          if (rect.height > 0 && event.clientY < rect.top + rect.height / 2) {
+            rawFrom = childPos
+            rawTo = childPos
+            picked = true
+          }
+        }
+      })
+    }
+
+    // No-op when dropping a moved block back onto its own exact range
+    if (moved && rawFrom >= view.state.selection.from && rawTo <= view.state.selection.to) {
+      return true
+    }
+
+    const tr = view.state.tr
+    const beforeDoc = tr.doc
+    if (moved) {
+      deleteMovedSelectionSafely(view.state, tr)
+    }
+    const mappedFrom = tr.mapping.map(rawFrom)
+    const mappedTo = rawFrom === rawTo ? mappedFrom : tr.mapping.map(rawTo)
+    insertDroppedSlice(tr, mappedFrom, mappedTo, slice)
+    if (tr.doc.eq(beforeDoc)) return true
+    setDroppedSelection(tr, mappedFrom, slice)
+    view.focus()
+    view.dispatch(tr.setMeta('uiEvent', 'drop'))
+    return true
+  }
+
+  // Case 2: Dragging the sole block OUT of a column onto top-level document
+  if (moved && soleColumnChildRange(view.state)) {
+    const coords = view.posAtCoords({ left: event.clientX, top: event.clientY })
+    if (!coords) return false
+    const insertPos = dropPoint(view.state.doc, coords.pos, slice) ?? coords.pos
+    const tr = view.state.tr
+    deleteMovedSelectionSafely(view.state, tr)
+    const mappedPos = tr.mapping.map(insertPos)
+    insertDroppedSlice(tr, mappedPos, mappedPos, slice)
+    setDroppedSelection(tr, mappedPos, slice)
+    view.focus()
+    view.dispatch(tr.setMeta('uiEvent', 'drop'))
+    return true
+  }
+
+  return false
+}
+
 const columnsNavKey = new PluginKey('columns-nav')
 
 export const columnsNav = Extension.create({
@@ -467,6 +628,9 @@ export const columnsNav = Extension.create({
           return tr
         },
         props: {
+          handleDrop(view, event, slice, moved) {
+            return handleColumnsDrop(view, event, slice, moved)
+          },
           handleKeyDown(view, event) {
             if (event.shiftKey || event.altKey || event.metaKey || event.ctrlKey) return false
             const dir = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0
@@ -479,6 +643,15 @@ export const columnsNav = Extension.create({
             return true
           },
           handleDOMEvents: {
+            drop(view, event) {
+              const dragging = (view as unknown as { dragging?: { slice?: Slice; move?: boolean } | null }).dragging
+              if (!dragging?.slice) return false
+              const handled = handleColumnsDrop(view, event, dragging.slice, Boolean(dragging.move))
+              if (!handled) return false
+              event.preventDefault()
+              ;(view as unknown as { dragging: unknown }).dragging = null
+              return true
+            },
             mousedown(view, event) {
               const tr = selectionFromColumnClick(view, event)
               if (!tr) return false

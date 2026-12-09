@@ -13,6 +13,8 @@ import {
   textToDocContent,
 } from './page-file-import.ts'
 import { getLivePageEditor } from './editor-live-instance.ts'
+import { handleColumnsDrop } from './columns.ts'
+import { beginHandleDrag } from './page-block-handle.ts'
 import { RecordEditor } from './record-editor.tsx'
 
 afterEach(() => {
@@ -236,6 +238,78 @@ test('EmptyPageImportBar starter block rows replace slide with columns and inser
     }
   }
   assert.equal(colIndex, 1, 'selection moved into 2nd column on mousedown')
+})
+
+test('dragging a paragraph into an empty column moves it cleanly and moving sole column block preserves column', async () => {
+  const view = render(
+    <RecordEditor
+      record={{ id: 'p-col-drag', title: '分栏拖拽' }}
+      field="body"
+      spec={{ type: 'file', writable: true }}
+      value=""
+      writable
+      path="/pages/p-col-drag"
+      status="ready"
+    />,
+  )
+
+  await view.findByTestId('page-empty-block-columns')
+  const live = getLivePageEditor()
+  assert.ok(live)
+
+  live.commands.setContent({
+    type: 'doc',
+    content: [
+      {
+        type: 'columns',
+        attrs: { ratios: [1, 1, 1, 1] },
+        content: [
+          { type: 'column', content: [{ type: 'paragraph', content: [{ type: 'text', text: '好好好的' }] }] },
+          { type: 'column', content: [{ type: 'paragraph', content: [{ type: 'text', text: '你好吗？' }] }] },
+          { type: 'column', content: [{ type: 'paragraph' }] },
+          { type: 'column', content: [{ type: 'paragraph' }] },
+        ],
+      },
+      { type: 'paragraph', content: [{ type: 'text', text: '你好的' }] },
+    ],
+  })
+
+  await waitFor(() => {
+    assert.equal(view.container.querySelectorAll('[data-column]').length, 4)
+  })
+
+  // 1. Move bottom paragraph "你好的" into empty Column 3 (index 2)
+  let bottomPos = -1
+  live.state.doc.forEach((node, pos) => {
+    if (node.type.name === 'paragraph' && node.textContent === '你好的') bottomPos = pos
+  })
+  assert.ok(bottomPos > 0)
+  assert.equal(beginHandleDrag(live, bottomPos, null), true)
+  const colsBefore = [...view.container.querySelectorAll('[data-column]')] as HTMLElement[]
+  const slice1 = live.view.dragging!.slice
+  const fakeEvent1 = { target: colsBefore[2], clientX: 0, clientY: 0 } as unknown as DragEvent
+  assert.equal(handleColumnsDrop(live.view, fakeEvent1, slice1, true), true)
+
+  const columnsAfter1 = live.state.doc.firstChild!
+  assert.equal(columnsAfter1.type.name, 'columns')
+  assert.equal(columnsAfter1.childCount, 4)
+  assert.equal(columnsAfter1.child(2).childCount, 1, 'replaces empty placeholder paragraph instead of leaving blank line')
+  assert.equal(columnsAfter1.child(2).textContent, '你好的')
+  const trailingAfter1 = live.state.doc.childCount > 1 ? live.state.doc.child(1) : null
+  assert.equal(trailingAfter1 ? trailingAfter1.textContent : '', '', 'removed moved paragraph from below columns')
+
+  // 2. Move sole block "好好好的" from Column 1 (index 0) into empty Column 4 (index 3)
+  const col1BlockPos = 2 // columns(0) -> column0(1) -> paragraph(2)
+  assert.equal(beginHandleDrag(live, col1BlockPos, null), true)
+  const colsMid = [...view.container.querySelectorAll('[data-column]')] as HTMLElement[]
+  const slice2 = live.view.dragging!.slice
+  const fakeEvent2 = { target: colsMid[3], clientX: 0, clientY: 0 } as unknown as DragEvent
+  assert.equal(handleColumnsDrop(live.view, fakeEvent2, slice2, true), true)
+
+  const columnsAfter2 = live.state.doc.firstChild!
+  assert.equal(columnsAfter2.childCount, 4, 'preserves all 4 columns when moving sole block out of Column 1')
+  assert.equal(columnsAfter2.child(0).textContent, '', 'Column 1 kept intact with clean empty paragraph')
+  assert.equal(columnsAfter2.child(3).textContent, '好好好的')
 })
 
 test('isEditorDocEmpty treats even a single space or extra empty paragraph as non-empty', () => {
