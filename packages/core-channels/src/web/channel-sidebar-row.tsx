@@ -380,7 +380,7 @@ export function ChannelSidebarItemRow({
               ) : null}
               {showTime && timeLabel ? (
                 <span
-                  className="shrink-0 text-[11px] leading-none text-(--biu-color-text-subtle) tabular-nums"
+                  className="shrink-0 text-[11.5px] font-medium leading-none text-(--biu-color-text-subtle) tabular-nums"
                   data-testid="sidebar-channel-time"
                 >
                   {timeLabel}
