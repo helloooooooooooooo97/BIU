@@ -42,22 +42,10 @@ export function isEditorDocEmpty(editor: Editor | null | undefined): boolean {
   if (!editor || editor.isDestroyed) return false
   const doc = editor.state.doc
   if (doc.childCount === 0) return true
-  let empty = true
-  doc.forEach((child) => {
-    if (!empty) return
-    if (child.type.name !== 'paragraph') {
-      empty = false
-      return
-    }
-    if (child.textContent.trim().length > 0) {
-      empty = false
-      return
-    }
-    child.forEach((inline) => {
-      if (inline.type.name !== 'text') empty = false
-    })
-  })
-  return empty
+  if (doc.childCount > 1) return false
+  const first = doc.firstChild
+  if (!first || first.type.name !== 'paragraph') return false
+  return first.content.size === 0 && first.textContent.length === 0
 }
 
 function stripFileExt(name: string) {

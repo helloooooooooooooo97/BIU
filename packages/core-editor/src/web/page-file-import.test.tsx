@@ -12,6 +12,7 @@ import {
   prepareMarkdownImport,
   textToDocContent,
 } from './page-file-import.ts'
+import { getLivePageEditor } from './editor-live-instance.ts'
 import { RecordEditor } from './record-editor.tsx'
 
 afterEach(() => {
@@ -217,4 +218,88 @@ test('EmptyPageImportBar starter block rows insert table and hide empty menu', a
     assert.equal(view.queryByTestId('page-empty-import') === null, true)
   })
   assert.ok(view.container.querySelector('table'), 'inserted table into editor')
+})
+
+test('isEditorDocEmpty treats even a single space or extra empty paragraph as non-empty', () => {
+  const editor = new Editor({
+    extensions: recordEditorExtensions(),
+    content: '',
+  })
+  try {
+    assert.equal(isEditorDocEmpty(editor), true)
+
+    editor.commands.insertContent(' ')
+    assert.equal(isEditorDocEmpty(editor), false)
+
+    editor.commands.setContent({ type: 'doc', content: [{ type: 'paragraph' }, { type: 'paragraph' }] })
+    assert.equal(isEditorDocEmpty(editor), false)
+
+    editor.commands.setContent({ type: 'doc', content: [{ type: 'paragraph' }] })
+    assert.equal(isEditorDocEmpty(editor), true)
+  } finally {
+    editor.destroy()
+  }
+})
+
+test('RecordEditor hides EmptyPageImportBar when cursor enters editor body or user types whitespace', async () => {
+  const view = render(
+    <RecordEditor
+      record={{ id: 'p-focus', title: '未命名页面' }}
+      field="body"
+      spec={{ type: 'file', writable: true }}
+      value=""
+      writable
+      path="/pages/p-focus"
+      status="ready"
+    />,
+  )
+
+  await view.findByTestId('page-empty-import')
+  const prose = view.container.querySelector('.ProseMirror') as HTMLElement
+  assert.ok(prose, 'ProseMirror DOM exists')
+
+  // Moving cursor / focus into the editor body hides the starter menu immediately
+  fireEvent.focus(prose)
+  await waitFor(() => {
+    assert.equal(view.queryByTestId('page-empty-import') === null, true)
+  })
+
+  // Blurring back out while still completely empty restores it
+  fireEvent.blur(prose)
+  await view.findByTestId('page-empty-import')
+
+  // Typing even a single space hides it permanently (even after blurring out)
+  const live = getLivePageEditor()
+  assert.ok(live, 'live editor registered')
+  fireEvent.focus(prose)
+  live.commands.insertContent(' ')
+  fireEvent.blur(prose)
+  await waitFor(() => {
+    assert.equal(view.queryByTestId('page-empty-import') === null, true)
+  })
+})
+
+test('clicking Ask AI to write opens InlineEditPopover and keeps it open across animation frames', async () => {
+  const view = render(
+    <RecordEditor
+      record={{ id: 'p-ai-write', title: '未命名页面' }}
+      field="body"
+      spec={{ type: 'file', writable: true }}
+      value=""
+      writable
+      path="/pages/p-ai-write"
+      status="ready"
+    />,
+  )
+
+  const aiBtn = await view.findByTestId('page-empty-import-ai')
+  fireEvent.mouseDown(aiBtn)
+  fireEvent.click(aiBtn)
+
+  await view.findByTestId('editor-inline-edit')
+  assert.equal(view.queryByTestId('page-empty-import') === null, true)
+
+  // Flush animation frames & microtasks to ensure delayed editor focus never dismisses the popover
+  await new Promise((resolve) => setTimeout(resolve, 40))
+  assert.ok(view.queryByTestId('editor-inline-edit'), 'InlineEditPopover remains open after rAF')
 })
