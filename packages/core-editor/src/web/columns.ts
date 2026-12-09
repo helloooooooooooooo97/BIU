@@ -1,6 +1,7 @@
 import { Extension, mergeAttributes, Node } from '@tiptap/core'
 import type { Node as PmNode } from '@tiptap/pm/model'
 import { Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from '@tiptap/pm/state'
+import type { EditorView } from '@tiptap/pm/view'
 import { ReactNodeViewRenderer } from '@tiptap/react'
 import { ColumnsView } from './columns-view.tsx'
 import {
@@ -377,6 +378,74 @@ export const columns = Node.create({
   },
 })
 
+function columnsPosForElement(view: EditorView, root: HTMLElement): number {
+  if (!view.dom.contains(root)) return -1
+  let found = -1
+  view.state.doc.descendants((node, pos) => {
+    if (found >= 0 || node.type.name !== 'columns') return found < 0
+    const dom = view.nodeDOM(pos)
+    if (!(dom instanceof Element)) return true
+    if (dom === root || root.contains(dom) || dom.contains(root)) found = pos
+    return found < 0
+  })
+  return found
+}
+
+function columnIndexFromPoint(root: Element, x: number, y: number): number {
+  const cols = [...root.querySelectorAll('[data-column]')]
+  if (!cols.length) return 0
+  const hit = cols.findIndex((col) => {
+    const box = col.getBoundingClientRect()
+    return x >= box.left && x <= box.right && y >= box.top && y <= box.bottom
+  })
+  if (hit >= 0) return hit
+  let best = 0
+  let dist = Number.POSITIVE_INFINITY
+  cols.forEach((col, index) => {
+    const box = col.getBoundingClientRect()
+    const dx = x < box.left ? box.left - x : x > box.right ? x - box.right : 0
+    const dy = y < box.top ? box.top - y : y > box.bottom ? y - box.bottom : 0
+    const next = dx * dx + dy * dy
+    if (next < dist) {
+      dist = next
+      best = index
+    }
+  })
+  return best
+}
+
+function selectionFromColumnClick(view: EditorView, event: MouseEvent): Transaction | null {
+  const target = event.target
+  if (!(target instanceof Element) || target.closest('[data-biu-ignore]')) return null
+  const root = target.closest('[data-columns], .react-renderer.node-columns')
+  if (!(root instanceof HTMLElement)) return null
+  const colEl = target.closest('[data-column]')
+  // If user clicked directly on populated inner content (not the column backdrop and not an empty column),
+  // let ProseMirror place the caret at the exact character clicked.
+  if (colEl instanceof HTMLElement && target !== colEl && (colEl.textContent ?? '').trim().length > 0) {
+    return null
+  }
+  const columnsPos = columnsPosForElement(view, root)
+  if (columnsPos < 0) return null
+  const columnsNode = view.state.doc.nodeAt(columnsPos)
+  if (!columnsNode || columnsNode.type.name !== 'columns' || columnsNode.childCount === 0) return null
+
+  const cols = [...root.querySelectorAll('[data-column]')]
+  const directIdx = colEl ? cols.indexOf(colEl) : -1
+  const index = directIdx >= 0 ? directIdx : columnIndexFromPoint(root, event.clientX, event.clientY)
+  const clamped = Math.max(0, Math.min(index, columnsNode.childCount - 1))
+
+  let colPos = columnsPos + 1
+  for (let i = 0; i < clamped; i += 1) {
+    colPos += columnsNode.child(i).nodeSize
+  }
+  const colNode = columnsNode.child(clamped)
+  const endPos = Math.min(colPos + colNode.nodeSize - 1, view.state.doc.content.size)
+  const sel = TextSelection.findFrom(view.state.doc.resolve(endPos), -1, true)
+  if (!sel) return null
+  return view.state.tr.setSelection(sel)
+}
+
 const columnsNavKey = new PluginKey('columns-nav')
 
 export const columnsNav = Extension.create({
@@ -408,6 +477,16 @@ export const columnsNav = Extension.create({
             event.preventDefault()
             view.dispatch(tr.scrollIntoView())
             return true
+          },
+          handleDOMEvents: {
+            mousedown(view, event) {
+              const tr = selectionFromColumnClick(view, event)
+              if (!tr) return false
+              event.preventDefault()
+              view.focus()
+              view.dispatch(tr.scrollIntoView())
+              return true
+            },
           },
         },
       }),

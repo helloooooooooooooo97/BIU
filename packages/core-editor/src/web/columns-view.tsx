@@ -214,6 +214,7 @@ export function ColumnsView({ node, editor, getPos, updateAttributes }: NodeView
                 className={`page-columns-divider${draggingIndex === divider.index ? ' is-active' : ''}`}
                 style={{ left: `${divider.leftPct}%` }}
                 contentEditable={false}
+                data-biu-ignore
                 onPointerDown={(event) => onDividerPointerDown(divider.index, event)}
                 onPointerMove={onDividerPointerMove}
                 onPointerUp={finishDrag}

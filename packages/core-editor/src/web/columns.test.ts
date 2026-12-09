@@ -111,10 +111,14 @@ test('columns commands support insert, grow, lossless shrink, resize ratios, mar
   }
 })
 
-test('editor stylesheet hides empty-page placeholder when doc has no text', () => {
+test('editor stylesheet hides empty-page placeholder when doc has no text and unwraps NodeViewContent grid child', () => {
   const css = readFileSync(resolve(import.meta.dirname, './editor.css'), 'utf8')
   assert.match(
     css,
     /\.page-editor \.tiptap p\.is-editor-empty:first-child::before,\.page-editor\.is-outline \.tiptap>p\.page-outline-block\.is-editor-empty::after\{content:none\}/,
+  )
+  assert.match(
+    css,
+    /\.page-editor \.page-columns-grid>\[data-node-view-content-react\],\.page-editor \.page-columns-grid>\[data-node-view-wrapper\]\{display:contents\}/,
   )
 })
