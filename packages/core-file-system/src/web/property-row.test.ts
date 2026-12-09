@@ -4,13 +4,16 @@ import { resolve } from 'node:path'
 import { createElement } from 'react'
 import { afterEach, describe, expect, it } from 'vitest'
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { setLocalePreference } from '@biu/public-i18n'
 import { DockHoverTip } from './browser-row-title.tsx'
 import { PropertyDescriptionPop, PropertyRow } from './property-row.tsx'
 import { TagPackEditor } from './schema-field.tsx'
 import { hydrateTagsFromBootstrap } from './tag-catalog.ts'
 
-afterEach(() => {
+afterEach(async () => {
   cleanup()
+  localStorage.clear()
+  await setLocalePreference('zh-CN')
 })
 
 describe('PropertyRow description popover', () => {
@@ -116,5 +119,45 @@ describe('PropertyRow description popover', () => {
     expect(css).toContain('.fsdb-detail-aside .fsdb-proprow-k{display:flex;width:100%}')
     expect(css).toMatch(/\.fsdb-prop-desc-btn\{[^}]*margin-left:auto/)
     expect(css).toMatch(/\.fsdb-prop-desc-pop\{[^}]*--biu-color-bg-popover/)
+  })
+
+  it('localizes built-in field labels and descriptions reactively when switching to en-US', async () => {
+    await setLocalePreference('zh-CN')
+    const view = render(
+      createElement(
+        'div',
+        null,
+        createElement(PropertyRow, {
+          field: { type: 'person', label: '创建人' },
+          fieldKey: 'createdBy',
+          children: 'Alice',
+        }),
+        createElement(PropertyRow, {
+          field: {
+            type: 'select',
+            label: '分享',
+            description: '计算属性。Notion 对齐三态内部访问范围：私人 / 共享 / 空间（公开外链与外部协作者以独立角标呈现）。',
+          },
+          fieldKey: 'shareScope',
+          children: 'Private',
+        }),
+      ),
+    )
+
+    const labels = () => [...view.container.querySelectorAll('.fsdb-proprow-label')].map((el) => el.textContent)
+    expect(labels()).toEqual(['创建人', '分享'])
+
+    await act(async () => {
+      setLocalePreference('en-US')
+    })
+
+    await waitFor(() => {
+      expect(labels()).toEqual(['Created by', 'Share'])
+    })
+
+    const infoBtn = view.container.querySelector<HTMLButtonElement>('button.fsdb-prop-desc-btn')
+    expect(infoBtn).not.toBeNull()
+    fireEvent.click(infoBtn!)
+    expect(document.body.querySelector('.fsdb-prop-desc-pop')?.textContent).toContain('Internal access scope')
   })
 })

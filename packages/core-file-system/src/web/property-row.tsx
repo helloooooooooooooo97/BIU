@@ -2,10 +2,11 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { FieldSpec } from '@biu/type-file-system'
 import { ChevronRightIcon, InformationCircleIcon } from '@heroicons/react/16/solid'
 import { HeadlessPopover } from '@biu/biu-ui/headless-popover'
-import { useT } from '@biu/public-i18n/react'
+import { useLocale, useT } from '@biu/public-i18n/react'
 import { resolveFieldType } from './fields.ts'
 import { FieldGlyph } from './fsdb-cells.tsx'
 import { FS_NAMESPACE } from './locales/index.ts'
+import { localizeBuiltinFieldDescription, localizeBuiltinFieldLabel } from '../shared/locales/index.ts'
 
 export function PropertyDescriptionPop({
   label,
@@ -123,10 +124,13 @@ export function PropertyRow({
   pick?: Record<string, string>
   table?: boolean
 }) {
+  const locale = useLocale()
   const t = useT(FS_NAMESPACE)
   const kind = resolveFieldType(field)
-  const label = field.label ?? fieldKey ?? ''
-  const desc = String(field.description ?? '').trim()
+  const label = fieldKey ? localizeBuiltinFieldLabel(fieldKey, field.label, locale) : (field.label ?? '')
+  const desc = fieldKey
+    ? localizeBuiltinFieldDescription(fieldKey, field.description, locale)
+    : String(field.description ?? '').trim()
   const foldLabel = label || t('field.propertyFallback')
   const name = (
     <span className="fsdb-proprow-k">

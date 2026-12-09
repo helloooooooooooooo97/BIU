@@ -3,12 +3,74 @@ import './shell-settings-panes.css'
 import './locales/index.ts'
 import { copyTextToClipboard } from '@biu/biu-ui/clipboard'
 import { apiFetch, translateApiError } from '@biu/web-client/api-client'
-import { t as i18nT } from '@biu/public-i18n'
+import { getLocale, t as i18nT, type LocalePreference } from '@biu/public-i18n'
 import { useI18n, useT } from '@biu/public-i18n/react'
 import { ArrowPathIcon, CheckIcon, ClipboardDocumentIcon, EyeIcon, EyeSlashIcon } from '@heroicons/react/16/solid'
 import { ConfirmDialog } from '@biu/biu-ui/confirm-dialog'
 import { chromeIcon } from './chrome-icon.ts'
 import { accountFetch, readAccountToken } from './shell-account-api.ts'
+
+const LANGUAGE_OPTIONS: ReadonlyArray<{ id: LocalePreference; labelKey: string }> = [
+  { id: 'system', labelKey: 'appearance.language.system' },
+  { id: 'zh-CN', labelKey: 'appearance.language.zhCN' },
+  { id: 'en-US', labelKey: 'appearance.language.enUS' },
+]
+
+export function ShellSettingsLanguage() {
+  const { t, locale, preference, setPreference } = useI18n('shell')
+
+  const pickLanguage = (next: LocalePreference) => {
+    const applied = setPreference(next)
+    if (typeof window !== 'undefined') {
+      const biuLocale = (window as unknown as { biuLocale?: { setLocale?: (loc: string) => void } }).biuLocale
+      biuLocale?.setLocale?.(applied || getLocale())
+    }
+  }
+
+  return (
+    <section className="settings-account" data-testid="settings-language">
+      <header className="settings-account-head">
+        <h3 className="settings-account-title">{t('settings.language.title')}</h3>
+        <p className="settings-muted settings-account-lead">{t('settings.language.lead')}</p>
+      </header>
+      <div className="settings-account-row is-stacked">
+        <div className="settings-account-copy">
+          <p className="settings-account-label">{t('appearance.language.label')}</p>
+          <p className="settings-muted settings-account-hint">{t('appearance.language.hint')}</p>
+        </div>
+        <div className="settings-segment-row">
+          <div
+            className="settings-segment"
+            role="group"
+            aria-label={t('appearance.language.ariaLabel')}
+            data-testid="settings-language-grid"
+          >
+            {LANGUAGE_OPTIONS.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                className={`settings-segment-btn${preference === opt.id ? ' is-on' : ''}`}
+                aria-pressed={preference === opt.id}
+                data-testid={`settings-language-${opt.id}`}
+                onClick={() => pickLanguage(opt.id)}
+              >
+                {t(opt.labelKey)}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+      <div className="settings-account-row">
+        <div className="settings-account-copy">
+          <p className="settings-account-label">{t('settings.language.currentLabel')}</p>
+          <p className="settings-muted settings-account-hint" data-testid="settings-language-active">
+            {locale === 'en-US' ? t('settings.language.activeEnUS') : t('settings.language.activeZhCN')}
+          </p>
+        </div>
+      </div>
+    </section>
+  )
+}
 
 const LazyAppearanceStudioSection = lazy(() =>
   import('./appearance-studio.tsx').then((m) => ({ default: m.AppearanceStudioSection })),

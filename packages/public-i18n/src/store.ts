@@ -156,6 +156,8 @@ const storeMessages = new Map<string, Map<Locale, FlatMessages>>()
 const loadedKeys = new Set<string>()
 const loadersMap = new Map<string, NamespaceLoaders>()
 const inflight = new Map<string, Promise<boolean>>()
+const translatorCache = new Map<string, TranslateFn>()
+const serverTranslatorCache = new Map<string, TranslateFn>()
 
 function syncDocLang(locale: Locale): void {
   try {
@@ -178,6 +180,7 @@ function init(): void {
 
 function emitStore(): void {
   version += 1
+  translatorCache.clear()
   for (const fn of [...storeListeners]) {
     try {
       fn()
@@ -284,7 +287,57 @@ export function registerNamespace(
 ): void {
   const prev = loadersMap.get(ns)
   loadersMap.set(ns, prev ? { ...prev, ...loaders } : { ...loaders })
-  if (options?.eager) void ensureNamespaceLoaded(ns, getLocale())
+  const active = getLocale()
+  const shouldAutoLoad =
+    options?.eager === true ||
+    (options?.eager !== false && Boolean(loaders[active]) && !isNamespaceLoaded(ns, active))
+  if (shouldAutoLoad) void ensureNamespaceLoaded(ns, active)
+}
+
+export function getNamespaceReadySnapshot(ns?: string): boolean {
+  init()
+  return ns ? isNamespaceLoaded(ns, currentLocale) : true
+}
+
+/**
+ * Return a store-version-bound translator function whose identity stays stable within
+ * the same store version (safe for `useSyncExternalStore`) and changes whenever the
+ * active locale or loaded dictionaries change (safe under React 19 Compiler memoization).
+ */
+export function getTranslatorSnapshot(ns?: string): TranslateFn {
+  init()
+  const cacheKey = ns ?? ''
+  const cached = translatorCache.get(cacheKey)
+  if (cached) return cached
+  const activeLocale = currentLocale
+  const fn: TranslateFn = (key, params, options) => {
+    const merged =
+      ns && !options?.ns
+        ? { ...options, ns, locale: options?.locale ?? activeLocale }
+        : options?.locale
+          ? options
+          : { ...options, locale: activeLocale }
+    return t(key, params, merged)
+  }
+  translatorCache.set(cacheKey, fn)
+  return fn
+}
+
+export function getServerTranslatorSnapshot(ns?: string): TranslateFn {
+  const cacheKey = ns ?? ''
+  const cached = serverTranslatorCache.get(cacheKey)
+  if (cached) return cached
+  const fn: TranslateFn = (key, params, options) => {
+    const merged =
+      ns && !options?.ns
+        ? { ...options, ns, locale: options?.locale ?? DEFAULT_LOCALE }
+        : options?.locale
+          ? options
+          : { ...options, locale: DEFAULT_LOCALE }
+    return t(key, params, merged)
+  }
+  serverTranslatorCache.set(cacheKey, fn)
+  return fn
 }
 
 export function isNamespaceLoaded(ns: string, locale: Locale = getLocale()): boolean {
@@ -376,6 +429,7 @@ export function resetI18nForTesting(opts?: {
   currentPref = 'system'
   customStorage = undefined
   inflight.clear()
+  translatorCache.clear()
   if (opts?.clearListeners) {
     localeListeners.clear()
     storeListeners.clear()

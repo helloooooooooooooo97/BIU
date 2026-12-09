@@ -1,13 +1,14 @@
-import { useCallback, useEffect, useSyncExternalStore } from 'react'
+import { useEffect, useSyncExternalStore } from 'react'
 import {
   ensureNamespaceLoaded,
   getLocale,
   getLocalePreference,
-  getStoreVersion,
+  getNamespaceReadySnapshot,
+  getServerTranslatorSnapshot,
+  getTranslatorSnapshot,
   isNamespaceLoaded,
   setLocalePreference,
   subscribeStore,
-  t,
 } from './store.ts'
 import {
   DEFAULT_LOCALE,
@@ -22,6 +23,10 @@ function getServerLocale(): Locale {
 
 function getServerLocalePreference(): LocalePreference {
   return 'system'
+}
+
+function getServerReady(): boolean {
+  return true
 }
 
 /**
@@ -41,10 +46,17 @@ export function useLocalePreference(): LocalePreference {
 /**
  * Return a namespace-scoped translation function that re-renders automatically when the
  * active locale changes or the namespace finishes loading lazily.
+ *
+ * All reactive reads flow directly through `useSyncExternalStore` so React 19 Compiler
+ * memoization always sees a fresh translator reference whenever the store version ticks.
  */
 export function useT(namespace?: string): TranslateFn {
-  const version = useSyncExternalStore(subscribeStore, getStoreVersion, getStoreVersion)
-  const locale = getLocale()
+  const locale = useSyncExternalStore(subscribeStore, getLocale, getServerLocale)
+  const translate = useSyncExternalStore(
+    subscribeStore,
+    () => getTranslatorSnapshot(namespace),
+    () => getServerTranslatorSnapshot(namespace),
+  )
 
   useEffect(() => {
     if (namespace && !isNamespaceLoaded(namespace, locale)) {
@@ -52,20 +64,7 @@ export function useT(namespace?: string): TranslateFn {
     }
   }, [namespace, locale])
 
-  return useCallback<TranslateFn>(
-    (key, params, options) => {
-      // Tie callback identity and React Compiler memoization to store version.
-      void version
-      const merged =
-        namespace && !options?.ns
-          ? { ...options, ns: namespace, locale: options?.locale ?? locale }
-          : options?.locale
-            ? options
-            : { ...options, locale }
-      return t(key, params, merged)
-    },
-    [namespace, locale, version],
-  )
+  return translate
 }
 
 export interface UseI18nResult {
@@ -80,12 +79,14 @@ export interface UseI18nResult {
  * Combined React hook exposing `{ locale, preference, setPreference, t, ready }`.
  */
 export function useI18n(namespace?: string): UseI18nResult {
-  const version = useSyncExternalStore(subscribeStore, getStoreVersion, getStoreVersion)
-  const locale = getLocale()
-  const preference = getLocalePreference()
+  const locale = useSyncExternalStore(subscribeStore, getLocale, getServerLocale)
+  const preference = useSyncExternalStore(subscribeStore, getLocalePreference, getServerLocalePreference)
   const translate = useT(namespace)
-  void version
-  const ready = namespace ? isNamespaceLoaded(namespace, locale) : true
+  const ready = useSyncExternalStore(
+    subscribeStore,
+    () => getNamespaceReadySnapshot(namespace),
+    getServerReady,
+  )
 
   return {
     locale,

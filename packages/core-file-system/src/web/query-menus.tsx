@@ -20,7 +20,8 @@ import { CellSelect } from '@biu/biu-ui/db-ui'
 import { HEADLESS_DISMISS_IGNORE } from '@biu/biu-ui/headless-dismiss'
 import { HeadlessPopover } from '@biu/biu-ui/headless-popover'
 import { OVERLAY_Z, overlayZ } from '@biu/biu-ui/overlay-portal'
-import { useT } from '@biu/public-i18n/react'
+import { useLocale, useT } from '@biu/public-i18n/react'
+import { localizeBuiltinFieldLabel } from '../shared/locales/index.ts'
 import { DndGrip } from './dnd-grip.tsx'
 import { FieldGlyph } from './fsdb-cells.tsx'
 import { parseGroupByKey, type GroupGrain } from './group-strategies.ts'
@@ -185,13 +186,14 @@ export function SortQueryMenu({
   fields: QueryField[]
   onChange: (next: SortRule[]) => void
 }) {
+  const locale = useLocale()
   const t = useT(FS_NAMESPACE)
   const [savedSorts, setSavedSorts] = useState<SortRule[]>([])
   const enabled = sorts.length > 0
   const displaySorts = enabled ? sorts : savedSorts
   const options = fields.map((item) => ({
     value: item.key,
-    label: item.field.label ?? item.key,
+    label: localizeBuiltinFieldLabel(item.key, item.field.label, locale),
     icon: <FieldGlyph kind={item.kind} />,
   }))
   const used = new Set(displaySorts.map((item) => item.field))
@@ -482,6 +484,7 @@ function FilterRuleRow({
   onChange: (next: FilterRule) => void
   onRemove: () => void
 }) {
+  const locale = useLocale()
   const t = useT(FS_NAMESPACE)
   const field = fields.find((item) => item.key === rule.field) ?? fields[0]
   const kind = field?.kind ?? 'string'
@@ -502,7 +505,7 @@ function FilterRuleRow({
         value={rule.field}
         options={fields.map((item) => ({
           value: item.key,
-          label: item.field.label ?? item.key,
+          label: localizeBuiltinFieldLabel(item.key, item.field.label, locale),
           icon: <FieldGlyph kind={item.kind} />,
         }))}
         variant="field"
@@ -694,6 +697,7 @@ export function GroupQueryMenu({
   onChangeConfig?: (next: GroupConfig | undefined) => void
   onClose?: () => void
 }) {
+  const locale = useLocale()
   const t = useT(FS_NAMESPACE)
   const [openAcc, setOpenAcc] = useState<'field' | 'grain' | 'sort' | null>(null)
   const [savedGroupBy, setSavedGroupBy] = useState('')
@@ -751,7 +755,7 @@ export function GroupQueryMenu({
     { value: '', label: t('query.group.none') },
     ...fields.map((item) => ({
       value: item.key,
-      label: item.field.label ?? item.key,
+      label: localizeBuiltinFieldLabel(item.key, item.field.label, locale),
       icon: <FieldGlyph kind={item.kind} />,
     })),
   ]

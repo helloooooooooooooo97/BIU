@@ -32,6 +32,12 @@ export const fsSharedEnUS: Record<string, string> = {
   'builtinField.actions': 'Actions',
   'builtinField.shareScope': 'Share',
   'builtinField.shareRole': 'Access',
+  'builtinFieldDesc.shareScope': 'Computed field. Internal access scope: Private / Shared / Workspace (public links and external collaborators appear as separate badges).',
+  'builtinFieldDesc.shareRole': 'Computed field. Your access level on this record: Manage, Edit, Comment, or View.',
+  'builtinFieldDesc.tag': 'Attach tags and fill tag properties. Tag fields can also be expanded as columns in views.',
+  'builtinFieldDesc.views': 'Custom content sandbox views for this record, independent of property views.',
+  'builtinFieldDesc.propViews': 'Custom property sandbox views for this record; defaults to the property table.',
+  'builtinFieldDesc.layouts': 'Saved page layouts combining content presentation, property display, filters, and sorting.',
 
   // System collection display names
   'collection.pages': 'Pages',

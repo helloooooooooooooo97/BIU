@@ -1,8 +1,7 @@
 import { useState, type MouseEvent } from 'react'
 import './appearance-studio.css'
 import './locales/index.ts'
-import { getLocale, type LocalePreference } from '@biu/public-i18n'
-import { useI18n } from '@biu/public-i18n/react'
+import { useT } from '@biu/public-i18n/react'
 import { ArrowPathIcon, CheckIcon, SparklesIcon } from '@heroicons/react/16/solid'
 import {
   AMBIENT_TINTS,
@@ -40,12 +39,6 @@ import {
 function clickOrigin(event: MouseEvent<HTMLElement>) {
   return { x: event.clientX, y: event.clientY }
 }
-
-const LANGUAGE_OPTIONS: ReadonlyArray<{ id: LocalePreference; labelKey: string }> = [
-  { id: 'system', labelKey: 'appearance.language.system' },
-  { id: 'zh-CN', labelKey: 'appearance.language.zhCN' },
-  { id: 'en-US', labelKey: 'appearance.language.enUS' },
-]
 
 const ACCENT_PREVIEW_HEX: Record<ThemeMode, Record<ThemeAccent, string>> = {
   light: {
@@ -85,7 +78,7 @@ const SURFACE_PREVIEW_PALETTE: Record<
 }
 
 export function AppearanceStudioSection() {
-  const { t, preference: localePreference, setPreference: setLocalePref } = useI18n('shell')
+  const t = useT('shell')
   const snap = useThemeSnapshot()
   const theme = snap.mode
   const accent = snap.accent
@@ -130,14 +123,6 @@ export function AppearanceStudioSection() {
   const densityLabel = densityItem
     ? t(densityItem.labelKey, undefined, { fallback: densityItem.label })
     : t('theme.density.comfortable.label')
-
-  const pickLanguage = (next: LocalePreference) => {
-    setLocalePref(next)
-    if (typeof window !== 'undefined') {
-      const biuLocale = (window as unknown as { biuLocale?: { setLocale?: (loc: string) => void } }).biuLocale
-      biuLocale?.setLocale?.(getLocale())
-    }
-  }
 
   const pickTheme = (next: ThemeMode, event: MouseEvent<HTMLButtonElement>) => {
     if (next === theme) return
@@ -190,35 +175,6 @@ export function AppearanceStudioSection() {
           </button>
         ) : null}
       </header>
-
-      {/* 0. 界面语言切换 */}
-      <div className="settings-account-row is-stacked">
-        <div className="settings-account-copy">
-          <p className="settings-account-label">{t('appearance.language.label')}</p>
-          <p className="settings-muted settings-account-hint">{t('appearance.language.hint')}</p>
-        </div>
-        <div className="settings-segment-row">
-          <div
-            className="settings-segment"
-            role="group"
-            aria-label={t('appearance.language.ariaLabel')}
-            data-testid="settings-language-grid"
-          >
-            {LANGUAGE_OPTIONS.map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                className={`settings-segment-btn${localePreference === opt.id ? ' is-on' : ''}`}
-                aria-pressed={localePreference === opt.id}
-                data-testid={`settings-language-${opt.id}`}
-                onClick={() => pickLanguage(opt.id)}
-              >
-                {t(opt.labelKey)}
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
 
       {/* 实时交互式迷你三栏工作台预览 */}
       <div

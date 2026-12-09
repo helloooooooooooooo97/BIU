@@ -4,6 +4,8 @@ import { afterEach, describe, test } from 'vitest'
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { getLocale, setLocalePreference } from '@biu/public-i18n'
 import { AppearanceStudioSection } from './appearance-studio.tsx'
+import { ShellSettingsNav } from './shell-settings-panes.tsx'
+import { ShellSettingsLanguage } from './shell-settings-tools.tsx'
 import {
   readAccent,
   readAmbientTint,
@@ -68,7 +70,7 @@ describe('AppearanceStudioSection', () => {
     assert.equal(readLayout(), 'inspector-left')
   })
 
-  test('language switcher updates locale live and notifies Electron biuLocale bridge', async () => {
+  test('dedicated Language settings section sits above Preferences, updates locale live, and notifies Electron biuLocale bridge', async () => {
     await setLocalePreference('zh-CN')
     const notified: string[] = []
     const win = window as Window & { biuLocale?: { setLocale?: (locale: string) => void } }
@@ -79,7 +81,22 @@ describe('AppearanceStudioSection', () => {
       },
     }
     try {
-      const view = render(<AppearanceStudioSection />)
+      const view = render(
+        <div>
+          <ShellSettingsNav
+            settingsTab="language"
+            onSelectTab={() => {}}
+            workspaceLocation="device"
+            isSuperAdmin={false}
+          />
+          <ShellSettingsLanguage />
+          <AppearanceStudioSection />
+        </div>,
+      )
+      const headings = [...view.container.querySelectorAll('.settings-rail-heading')].map((el) => el.textContent)
+      assert.ok(headings.indexOf('语言') >= 0)
+      assert.equal(headings.indexOf('语言') + 1, headings.indexOf('偏好设置'))
+
       assert.ok(view.getByTestId('settings-language-grid'))
       assert.equal(view.getByTestId('settings-language-zh-CN').getAttribute('aria-pressed'), 'true')
       assert.ok(view.container.textContent?.includes('界面语言'))
@@ -89,6 +106,8 @@ describe('AppearanceStudioSection', () => {
         assert.equal(getLocale(), 'en-US')
         assert.ok(view.container.textContent?.includes('Language'))
         assert.ok(view.container.textContent?.includes('Clean Studio'))
+        const enHeadings = [...view.container.querySelectorAll('.settings-rail-heading')].map((el) => el.textContent)
+        assert.equal(enHeadings.indexOf('Language') + 1, enHeadings.indexOf('Preferences'))
       })
       assert.equal(view.getByTestId('settings-language-en-US').getAttribute('aria-pressed'), 'true')
       assert.equal(notified.includes('en-US'), true)
