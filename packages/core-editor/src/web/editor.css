@@ -484,8 +484,8 @@ html.dark .page-editor .tiptap code:has(.editor-pending-selection){background:co
 .page-editor [data-column]>:first-child{margin-top:0}
 .page-editor [data-column]>:last-child{margin-bottom:0}
 .page-editor .page-columns-divider{position:absolute;top:0;bottom:0;z-index:3;width:14px;transform:translateX(-50%);cursor:col-resize;user-select:none;touch-action:none}
-.page-editor .page-columns-divider::after{content:"";position:absolute;top:2px;bottom:2px;left:50%;width:2px;transform:translateX(-50%);border-radius:999px;background:color-mix(in srgb,var(--biu-color-border) 40%,transparent);transition:background-color 120ms ease}
-.page-editor .page-columns:hover .page-columns-divider::after,.page-editor .page-columns.is-inside .page-columns-divider::after{background:color-mix(in srgb,var(--biu-color-border) 90%,transparent)}
+.page-editor .page-columns-divider::after{content:"";position:absolute;top:2px;bottom:2px;left:50%;width:2px;transform:translateX(-50%);border-radius:999px;background:transparent;transition:background-color 120ms ease}
+.page-editor .page-columns:hover .page-columns-divider::after{background:color-mix(in srgb,var(--biu-color-border) 90%,transparent)}
 .page-editor .page-columns-divider:hover::after,.page-editor .page-columns-divider.is-active::after{background:var(--biu-color-emphasis)!important}
 .page-editor .page-columns.is-resizing{user-select:none}
 .page-editor .page-columns-bar{position:absolute;top:-14px;right:0;z-index:5;display:inline-flex;align-items:center;gap:2px;height:24px;padding:0 4px;border:var(--biu-stroke-width) solid var(--biu-color-border-popover);border-radius:6px;background:var(--biu-color-bg-popover);box-shadow:var(--biu-shadow-sm);opacity:0;pointer-events:none;transition:opacity 120ms ease}
