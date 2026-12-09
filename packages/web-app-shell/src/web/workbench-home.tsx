@@ -1374,7 +1374,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
               inputRef.current?.focus()
             }}
           >
-            <XMarkIcon className="size-3.5 shrink-0" />
+            <XMarkIcon className="size-4 shrink-0" aria-hidden />
           </button>
         ) : (
           <button
