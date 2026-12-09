@@ -7,6 +7,7 @@ import { openAndMigrateBiu } from './biu-migrate.ts'
 import {
   EditorContentConflictError,
   deleteEditorContent,
+  listContentMentionsForTarget,
   listEditorBlocks,
   mutateEditorBlock,
   patchEditorBlock,
@@ -272,5 +273,62 @@ test('Route A: liveAssetNames protects assets referenced in page_revisions histo
   const live = liveAssetNames(db)
   assert.equal(live.has('rev-only-img.png'), true)
   assert.equal(live.has('rev-board.json'), true)
+  db.close()
+})
+
+test('writeEditorContent and deleteEditorContent maintain content_mentions for both AST and Markdown', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'editor-mentions-'))
+  const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
+  const doc = {
+    type: 'doc' as const,
+    content: [
+      {
+        type: 'paragraph',
+        attrs: { blockId: 'aabbcc11' },
+        content: [
+          { type: 'text', text: '本周复盘涉及 ' },
+          { type: 'mention', attrs: { id: 'tag/fish', label: '鱼获' } },
+          { type: 'text', text: ' 和 ' },
+          { type: 'mention', attrs: { id: 'page/p-target', label: '目标页' } },
+        ],
+      },
+      {
+        type: 'codeBlock',
+        attrs: { blockId: 'blk-code' },
+        content: [{ type: 'text', text: '[@ id="page/ignored"]' }],
+      },
+    ],
+  }
+  writeEditorContent(db, '/pages', 'p-src', '本周复盘涉及 [@ id="tag/fish"] 和 [@ id="page/p-target"]', { doc })
+
+  const tagMentions = listContentMentionsForTarget(db, 'tag', 'fish')
+  assert.equal(tagMentions.length, 1)
+  assert.equal(tagMentions[0]?.sourceCollection, '/pages')
+  assert.equal(tagMentions[0]?.sourceId, 'p-src')
+  assert.equal(tagMentions[0]?.blockId, 'aabbcc11')
+  assert.match(tagMentions[0]?.snippet ?? '', /\[@ id="tag\/fish"\]/)
+
+  const pageMentions = listContentMentionsForTarget(db, 'page', 'p-target')
+  assert.equal(pageMentions.length, 1)
+  assert.equal(listContentMentionsForTarget(db, 'page', 'ignored').length, 0)
+
+  // Soft-deleting source hides it from backlinks
+  db.prepare(`INSERT OR REPLACE INTO record_meta (collection, record_id, deleted_at) VALUES (?, ?, ?)`).run(
+    '/pages',
+    'p-src',
+    Date.now(),
+  )
+  assert.equal(listContentMentionsForTarget(db, 'tag', 'fish').length, 0)
+  db.prepare(`UPDATE record_meta SET deleted_at = 0 WHERE collection = ? AND record_id = ?`).run('/pages', 'p-src')
+  assert.equal(listContentMentionsForTarget(db, 'tag', 'fish').length, 1)
+
+  // Updating content replaces mentions
+  writeEditorContent(db, '/pages', 'p-src', '不再提及标签，只提 [@ id="page/p-target"]')
+  assert.equal(listContentMentionsForTarget(db, 'tag', 'fish').length, 0)
+  assert.equal(listContentMentionsForTarget(db, 'page', 'p-target').length, 1)
+
+  // Deleting editor content purges mentions
+  deleteEditorContent(db, '/pages', 'p-src')
+  assert.equal(listContentMentionsForTarget(db, 'page', 'p-target').length, 0)
   db.close()
 })

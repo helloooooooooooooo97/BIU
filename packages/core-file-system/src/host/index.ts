@@ -1208,6 +1208,10 @@ export class DatabaseService extends Service implements Database {
     return computePreviewStatus(this as unknown as PreviewStatusHost, path)
   }
 
+  backlinks(path: string) {
+    return this.queryEngine.backlinks(path)
+  }
+
   resolveViewFilter(collectionPath: string, viewId: string) {
     return this.queryEngine.resolveViewFilter(collectionPath, viewId)
   }

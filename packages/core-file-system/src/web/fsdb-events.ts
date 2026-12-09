@@ -92,7 +92,7 @@ export type FsdbEventMap = {
   [FSDB_DETAIL_REFRESH_EVENT]: { path?: string; id?: string; recordId?: string } | void
   [LISTED_MUTATION_EVENT]: unknown
   [SAVED_VIEW_EVENT]: { collection?: string; view?: unknown } | void
-  [TAG_DETAIL_TAB_EVENT]: { tagId: string; tab: 'fields' | 'collect'; fieldKey?: string }
+  [TAG_DETAIL_TAB_EVENT]: { tagId: string; tab: 'fields' | 'collect' | 'mentions'; fieldKey?: string }
   [INSPECTOR_PANE_CLOSED_EVENT]: void
   [INSPECTOR_CLOSE_EVENT]: void
   [INSPECTOR_TOGGLE_EVENT]: void

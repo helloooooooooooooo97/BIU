@@ -119,9 +119,10 @@ export function tagsCollection(
   const stampRows = (tagId: string) => {
     const found = store.collect(tagId)
     const id = found.tag?.id ?? tagId
-    if (!found.items.length) return []
+    const liveItems = found.items.filter((item) => !store.isDeleted(item.collection, item.id))
+    if (!liveItems.length) return []
     const build = () =>
-      found.items.map((item) => ({
+      liveItems.map((item) => ({
         id: stampRecordId(item.collection, item.id),
         title: item.title || item.id,
         table: tableLabel(item.collection),
@@ -132,7 +133,7 @@ export function tagsCollection(
       }))
     if (typeof store.withPrefetchedOverlays === 'function') {
       return store.withPrefetchedOverlays(
-        found.items.map((item) => ({ collection: item.collection, recordId: item.id })),
+        liveItems.map((item) => ({ collection: item.collection, recordId: item.id })),
         { tags: true },
         build,
       )

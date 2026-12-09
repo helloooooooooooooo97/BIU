@@ -391,6 +391,7 @@ export function ensureWorkspaceShardSeeded(
       copyRowsByCollectionPairs(legacyDb, shardDb, 'tag_attr_index', 'collection', 'record_id', byCollection)
       copyRowsByCollectionPairs(legacyDb, shardDb, 'record_meta', 'collection', 'record_id', byCollection)
       copyRowsByCollectionPairs(legacyDb, shardDb, 'record_views', 'collection', 'record_id', byCollection)
+      copyRowsByCollectionPairs(legacyDb, shardDb, 'content_mentions', 'source_collection', 'source_id', byCollection)
 
       // 3. Saved Views / Notices / Content Turns (directly keyed by workspace_id)
       copyTableRows(legacyDb, shardDb, 'saved_views', 'WHERE workspace_id = ?', [ws])
