@@ -183,6 +183,7 @@ const BLOCK_NODE_TYPES = new Set([
   'table',
   'heading',
   'slide',
+  'columns',
   'paragraph',
 ])
 
@@ -194,6 +195,8 @@ const BLOCK_CONTAINER_NODE_TYPES = new Set([
   'tableCell',
   'tableHeader',
   'slide',
+  'columns',
+  'column',
 ])
 
 const NON_EMPTY_BLOCK_CONTAINERS = new Set([
@@ -982,7 +985,9 @@ export function extractNodePlainText(node: EditorNode | null | undefined): strin
     node.type === 'bulletList' ||
     node.type === 'orderedList' ||
     node.type === 'table' ||
-    node.type === 'slide'
+    node.type === 'slide' ||
+    node.type === 'columns' ||
+    node.type === 'column'
       ? '\n'
       : ''
   return node.content.map((child) => extractNodePlainText(child)).join(sep)
@@ -1145,7 +1150,7 @@ export function parseMarkdownBlocks(rawMarkdown: string): { doc: EditorDoc; rawB
           continue
         }
       }
-      if (fenceOpen.name === 'table' || fenceOpen.name === 'slide') {
+      if (fenceOpen.name === 'table' || fenceOpen.name === 'slide' || fenceOpen.name === 'columns') {
         const rootName = fenceOpen.name
         let depth = 1
         let end = -1
@@ -1175,7 +1180,7 @@ export function parseMarkdownBlocks(rawMarkdown: string): { doc: EditorDoc; rawB
           const raw = lines.slice(i, end + 1).join('\n')
           pushNode(
             {
-              type: rootName === 'table' ? 'table' : 'slide',
+              type: rootName === 'table' ? 'table' : rootName === 'columns' ? 'columns' : 'slide',
               attrs: { rawMarkdown: raw },
               content: [],
             },

@@ -14,6 +14,7 @@ export const enUS = {
   'kind.table': 'Table',
   'kind.editorBlock': 'Block',
   'kind.slide': 'Slide',
+  'kind.columns': 'Columns',
   'kind.blockMath': 'Math',
   'kind.image': 'Image',
 
@@ -334,6 +335,10 @@ export const enUS = {
   'slash.divider.hint': 'Visual divider',
   'slash.image.label': 'Image',
   'slash.image.hint': 'Insert image',
+  'slash.columns.label': '2 columns',
+  'slash.columns.hint': 'Side-by-side resizable columns for any blocks',
+  'slash.columns3.label': '3 columns',
+  'slash.columns3.hint': 'Three side-by-side resizable columns',
   'slash.slide.label': 'Slide',
   'slash.slide.hint': 'Multi-column layout for boards, tables, and blocks',
   'slash.table.label': 'Table',
@@ -362,6 +367,7 @@ export const enUS = {
   'emptyImport.html.hint': 'Upload an .html attachment as a built-in HTML block',
   'emptyImport.blocksSection': 'Blocks',
   'emptyImport.block.table': 'Table',
+  'emptyImport.block.columns': 'Columns',
   'emptyImport.block.slide': 'Slide',
   'emptyImport.block.sandbox': 'Sandbox',
   'emptyImport.block.html': 'Static HTML',
@@ -377,6 +383,15 @@ export const enUS = {
   'slash.listAria': 'Insert block',
   'slash.viewPluginLogs': 'View plugin logs',
   'slash.empty': 'No matching blocks',
+
+  // Columns
+  'columns.setCount': 'Switch to {count} columns',
+  'columns.addColumn': 'Add column',
+  'columns.equalWidths': 'Equalize column widths',
+  'columns.unwrap': 'Turn into single column',
+  'columns.unwrapShort': 'Unwrap',
+  'columns.resizeAria': 'Drag to resize columns',
+  'columns.resizeHint': 'Drag to resize, double-click to equalize',
 
   // Slide
   'slide.defaultTitle': 'Slide',

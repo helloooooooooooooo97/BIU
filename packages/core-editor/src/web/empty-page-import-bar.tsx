@@ -12,7 +12,7 @@ import {
 } from './page-file-import.ts'
 
 type ImportActionId = 'markdown' | 'text' | 'html'
-type StarterBlockId = 'table' | 'slide' | 'sandbox' | 'html' | 'htmlframe' | 'code'
+type StarterBlockId = 'table' | 'columns' | 'sandbox' | 'html' | 'htmlframe' | 'code'
 
 const IMPORT_ACTIONS: Array<{
   id: ImportActionId
@@ -50,7 +50,7 @@ const IMPORT_ACTIONS: Array<{
 
 const STARTER_BLOCKS: Array<{ id: StarterBlockId; labelKey: string }> = [
   { id: 'table', labelKey: 'emptyImport.block.table' },
-  { id: 'slide', labelKey: 'emptyImport.block.slide' },
+  { id: 'columns', labelKey: 'emptyImport.block.columns' },
   { id: 'sandbox', labelKey: 'emptyImport.block.sandbox' },
   { id: 'html', labelKey: 'emptyImport.block.html' },
   { id: 'htmlframe', labelKey: 'emptyImport.block.htmlframe' },
@@ -116,11 +116,11 @@ function RowIcon({ id, busy = false }: { id: 'ai' | ImportActionId | StarterBloc
           <path d="M2.25 6.5h11.5M6.25 6.5V13M10.25 6.5V13" />
         </OutlineSvg>
       )
-    case 'slide':
+    case 'columns':
       return (
         <OutlineSvg>
-          <rect x="2.25" y="3" width="11.5" height="10" rx="1.25" />
-          <path d="M8 3v10" />
+          <rect x="2.25" y="3" width="4.75" height="10" rx="1" />
+          <rect x="9" y="3" width="4.75" height="10" rx="1" />
         </OutlineSvg>
       )
     case 'sandbox':
@@ -158,8 +158,8 @@ function insertStarterBlock(editor: Editor, id: StarterBlockId) {
     editor.chain().focus(undefined, { scrollIntoView: false }).insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()
     return
   }
-  if (id === 'slide') {
-    editor.chain().focus(undefined, { scrollIntoView: false }).insertSlide('split').run()
+  if (id === 'columns') {
+    editor.chain().focus(undefined, { scrollIntoView: false }).insertColumns(2).run()
     return
   }
   if (id === 'code') {

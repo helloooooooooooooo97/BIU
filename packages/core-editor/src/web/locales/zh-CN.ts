@@ -14,6 +14,7 @@ export const zhCN = {
   'kind.table': '表格',
   'kind.editorBlock': '组件',
   'kind.slide': '幻灯片',
+  'kind.columns': '分栏',
   'kind.blockMath': '公式',
   'kind.image': '图片',
 
@@ -334,6 +335,10 @@ export const zhCN = {
   'slash.divider.hint': '分隔内容',
   'slash.image.label': '图片',
   'slash.image.hint': '插入图片',
+  'slash.columns.label': '双栏布局',
+  'slash.columns.hint': '并排 2 列，可拖动调整列宽或增减列',
+  'slash.columns3.label': '三栏布局',
+  'slash.columns3.hint': '并排 3 列，支持任意块并排排版',
   'slash.slide.label': 'Slide',
   'slash.slide.hint': '一页多栏：格子里可再插画板、表格等块',
   'slash.table.label': '表格',
@@ -362,6 +367,7 @@ export const zhCN = {
   'emptyImport.html.hint': '上传 .html 附件并插入内置 HTML 块',
   'emptyImport.blocksSection': '插入模块',
   'emptyImport.block.table': '表格',
+  'emptyImport.block.columns': '分栏',
   'emptyImport.block.slide': 'Slide',
   'emptyImport.block.sandbox': '沙箱',
   'emptyImport.block.html': '静态 HTML',
@@ -377,6 +383,15 @@ export const zhCN = {
   'slash.listAria': '插入模块',
   'slash.viewPluginLogs': '去插件页看日志',
   'slash.empty': '没有匹配的模块',
+
+  // Columns
+  'columns.setCount': '切换为 {count} 栏',
+  'columns.addColumn': '增加一栏',
+  'columns.equalWidths': '等宽分布',
+  'columns.unwrap': '取消分栏（合并为单栏）',
+  'columns.unwrapShort': '单栏',
+  'columns.resizeAria': '拖动调整列宽',
+  'columns.resizeHint': '拖动调整列宽，双击恢复等宽',
 
   // Slide
   'slide.defaultTitle': '幻灯片',

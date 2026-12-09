@@ -15,10 +15,11 @@ export function handleRailLeft(hostLeft: number, contentLeft: number, rail = HAN
 }
 
 export function isSlideInnerBlock(doc: { resolve: (pos: number) => ResolvedPos; content: { size: number } }, pos: number, typeName: string) {
-  if (typeName === 'slide') return false
+  if (typeName === 'slide' || typeName === 'columns') return false
   const $pos = doc.resolve(Math.min(pos + 1, doc.content.size))
   for (let depth = $pos.depth; depth >= 1; depth -= 1) {
-    if ($pos.node(depth).type.name === 'slideCell') return true
+    const name = $pos.node(depth).type.name
+    if (name === 'slideCell' || name === 'column') return true
   }
   return false
 }
@@ -48,7 +49,7 @@ function enclosingSlidePos($pos: ResolvedPos) {
 export function visibleHandleEl(root: Node | null | undefined): HTMLElement | null {
   const el = root instanceof HTMLElement ? root : root instanceof Node ? root.parentElement : null
   if (!(el instanceof HTMLElement)) return null
-  const inner = el.querySelector<HTMLElement>('[data-page-block], [data-slide]')
+  const inner = el.querySelector<HTMLElement>('[data-page-block], [data-slide], [data-columns]')
   return inner ?? el
 }
 
@@ -70,8 +71,8 @@ export function resolveHandleBlock($pos: ResolvedPos): HandleBlock | null {
     const node = $pos.node(depth)
     const parent = $pos.node(depth - 1)
     if (node.type.name === 'listItem') return { pos: $pos.before(depth), node }
-    if (parent.type.name === 'slideCell') return { pos: $pos.before(depth), node }
-    if (node.type.name === 'slide') return { pos: $pos.before(depth), node }
+    if (parent.type.name === 'slideCell' || parent.type.name === 'column') return { pos: $pos.before(depth), node }
+    if (node.type.name === 'slide' || node.type.name === 'columns') return { pos: $pos.before(depth), node }
     if (parent.type.name === 'doc') return { pos: $pos.before(depth), node }
   }
   if ($pos.depth === 0) {
@@ -86,7 +87,7 @@ export function resolveHandleBlock($pos: ResolvedPos): HandleBlock | null {
 function blockAtDocPos(editor: Editor, pos: number): HandleBlock | null {
   if (pos < 0 || pos > editor.state.doc.content.size) return null
   const node = editor.state.doc.nodeAt(pos)
-  if (node?.type.name === 'slideCell') return resolveHandleBlock(editor.state.doc.resolve(pos + 1))
+  if (node?.type.name === 'slideCell' || node?.type.name === 'column') return resolveHandleBlock(editor.state.doc.resolve(pos + 1))
   if (node?.isBlock) return { pos, node }
   return resolveHandleBlock(editor.state.doc.resolve(pos))
 }
@@ -95,12 +96,12 @@ function blockAtDocPos(editor: Editor, pos: number): HandleBlock | null {
 export function handleBlockFromDom(editor: Editor, start: EventTarget | null): HandleBlock | null {
   let el = start instanceof Element ? start : null
   const root = editor.view.dom
-  const cell = el?.closest('[data-slide-cell]')
+  const cell = el?.closest('[data-slide-cell], [data-column]')
   if (cell instanceof HTMLElement && root.contains(cell)) {
     try {
       const pos = editor.view.posAtDOM(el && cell.contains(el) ? el : cell, 0)
       const found = resolveHandleBlock(editor.state.doc.resolve(pos))
-      if (found && found.node.type.name !== 'slide') return found
+      if (found && found.node.type.name !== 'slide' && found.node.type.name !== 'columns') return found
     } catch {
       /* fall through */
     }

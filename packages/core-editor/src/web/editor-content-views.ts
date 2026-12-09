@@ -45,6 +45,7 @@ const FILTER_KINDS = [
   'table',
   'editorBlock',
   'slide',
+  'columns',
   'blockMath',
   'image',
 ]

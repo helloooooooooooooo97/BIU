@@ -13,6 +13,7 @@ import {
   PhotoIcon,
   RectangleGroupIcon,
   TableCellsIcon,
+  ViewColumnsIcon,
 } from '@heroicons/react/16/solid'
 import type { SlashItem } from './slash-catalog.ts'
 import { filterSlashItems, slashGroups } from './slash-catalog.ts'
@@ -44,6 +45,7 @@ function slashIcon(id: string) {
   if (id === 'code') return <CodeBracketIcon aria-hidden className="size-3.5" />
   if (id === 'divider') return <MinusIcon aria-hidden className="size-3.5" />
   if (id === 'image') return <PhotoIcon aria-hidden className="size-3.5" />
+  if (id === 'columns' || id === 'columns3') return <ViewColumnsIcon aria-hidden className="size-3.5" />
   if (id === 'slide') return <RectangleGroupIcon aria-hidden className="size-3.5" />
   if (id === 'table') return <TableCellsIcon aria-hidden className="size-3.5" />
   if (id === 'math') return '∑'
