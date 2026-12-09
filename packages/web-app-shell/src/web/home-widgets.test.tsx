@@ -216,6 +216,8 @@ test('renders built-in Clock and Activity Heatmap by default and toggles Focus T
   )
   expect(css).not.toMatch(/\.workbench-home-canvas\.is-drop-active\s*\{[^}]*(?:padding|margin)\s*:/s)
   expect(css).toMatch(/\.workbench-home-widget-slot\s*\{[^}]*border-radius:\s*0;/s)
+  expect(css).toMatch(/\.workbench-home-shortcut-groups\s*\{[^}]*border:\s*0;/s)
+  expect(css).toMatch(/\.workbench-home-shortcut\s*\{[^}]*border:\s*0;/s)
 
   // Reset restores default order and visibility
   fireEvent.click(view.getByTestId('workbench-home-widget-reset'))
