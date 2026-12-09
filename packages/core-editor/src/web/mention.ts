@@ -1,4 +1,6 @@
 import { apiFetch } from '@biu/web-client/api-client'
+import { getLocale } from '@biu/public-i18n'
+import { localizeSessionMascotTitle } from '@biu/types/session'
 import { mergeAttributes } from '@tiptap/core'
 import Mention, { type MentionNodeAttrs } from '@tiptap/extension-mention'
 import { ReactNodeViewRenderer } from '@tiptap/react'
@@ -16,6 +18,7 @@ import {
 } from './mention-ref.ts'
 import { formatMentionMarkup, takeMentionMarkup } from '@biu/core-file-system/mention-markup'
 import { rememberMentionTitle } from './mention-title-cache.ts'
+import { tEditor } from './locales/index.ts'
 import { slashMayOpen } from './editor-live.ts'
 import { createSuggestionFloatingMiddleware, createSuggestionMenuRenderer } from './slash.ts'
 
@@ -33,10 +36,24 @@ export {
 
 const PER_KIND = 6
 
-function recordTitle(row: Record<string, unknown>) {
+function recordTitle(row: Record<string, unknown>, kind?: string) {
   const title = row.title ?? row.name ?? row.label
   const text = String(title ?? '').trim()
-  return text || String(row.id ?? '')
+  if (!text) return String(row.id ?? '')
+  const locale = getLocale()
+  if (kind === 'agent') {
+    const directMascot = row.mascot as { shape?: unknown; color?: unknown; eye?: unknown } | undefined
+    const shape = typeof directMascot?.shape === 'string' ? directMascot.shape : typeof row.mascotShape === 'string' ? row.mascotShape : ''
+    const color = typeof directMascot?.color === 'string' ? directMascot.color : typeof row.mascotColor === 'string' ? row.mascotColor : ''
+    if (shape && color) {
+      const eyeRaw = directMascot?.eye ?? row.mascotEye
+      const localized = localizeSessionMascotTitle(text, { shape, color, eye: typeof eyeRaw === 'number' ? eyeRaw : undefined }, locale)
+      if (localized) return localized
+    }
+  }
+  if (text === '未命名页面') return tEditor('mention.untitledPage')
+  if (text === '空间群') return tEditor('mention.workspaceChannel')
+  return text
 }
 
 function blockMentionSub(row: Record<string, unknown>) {
@@ -74,7 +91,7 @@ export async function fetchMentionItems(query: string, signal?: AbortSignal): Pr
             const sub = scope.kind === 'block' ? blockMentionSub(row) : ''
             return {
               id: encodeMentionId(scope.kind, recordId),
-              label: recordTitle(row),
+              label: recordTitle(row, scope.kind),
               kind: scope.kind,
               kindLabel: scope.label,
               ...(sub ? { sub } : {}),

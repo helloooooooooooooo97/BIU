@@ -287,8 +287,7 @@ export function ApprovalsRail(props: SlotProps) {
               },
               {
                 id: 'file',
-                label: '数据',
-                labelKey: 'agentMode.file',
+                label: t('agentMode.file'),
                 icon: <CircleStackIcon className="size-4" aria-hidden />,
                 hint: t('agentMode.fileHint'),
               },

@@ -1,5 +1,6 @@
 import type { Editor, JSONContent } from '@tiptap/core'
 import { apiFetch } from '@biu/web-client/api-client'
+import { tEditor } from './locales/index.ts'
 import { createPageBlockId } from '../page-block-fence.ts'
 import { encodeBlankParagraphsForParse, restoreBlankParagraphs } from './block-id.ts'
 import { pageResourcePath } from './editor-image.ts'
@@ -136,7 +137,7 @@ export async function uploadHtmlAsset(filePath: string, html: string, resourcePa
   })
   if (!res.ok) {
     const detail = await res.text().catch(() => '')
-    throw new Error(detail || `HTML 附件上传失败 (${res.status})`)
+    throw new Error(detail || tEditor('import.htmlUploadFailed', { status: res.status }))
   }
 }
 
@@ -145,7 +146,7 @@ async function readFileAsText(file: File): Promise<string> {
   return new Promise<string>((resolve, reject) => {
     const reader = new FileReader()
     reader.onload = () => resolve(String(reader.result ?? ''))
-    reader.onerror = () => reject(reader.error ?? new Error('文件读取失败'))
+    reader.onerror = () => reject(reader.error ?? new Error(tEditor('import.fileReadFailed')))
     reader.readAsText(file)
   })
 }
@@ -197,7 +198,7 @@ export async function importFilesIntoEditor(
     const kind = classifyPageImportFile(file)
     if (!kind) continue
     if (file.size > MAX_IMPORT_FILE_BYTES) {
-      errors.push(`${file.name} 超过 10MB 大小限制`)
+      errors.push(tEditor('import.fileTooLarge', { name: file.name }))
       continue
     }
 

@@ -249,6 +249,21 @@ export function localizeBuiltinViewTitle(
   if (trimmed === '数据目录') {
     return t('shell:workbench.tabs.directory', undefined, opts)
   }
+  if (trimmed === '空间成员') {
+    return t('shell:workbench.store.seedView.member', undefined, opts)
+  }
+  if (trimmed === '外部成员') {
+    return t('shell:workbench.store.seedView.external', undefined, opts)
+  }
+  if (trimmed === '临时访客') {
+    return t('shell:workbench.store.seedView.guest', undefined, opts)
+  }
+  if (trimmed === '默认视图') {
+    return t('shell:workbench.store.seedView.default', undefined, opts)
+  }
+  if (trimmed === '新视图') {
+    return t('shell:workbench.store.seedView.new', undefined, opts)
+  }
   if (tablePath && INSPECTOR_COLLECTION_META_KEYS[tablePath]) {
     const known = INSPECTOR_COLLECTION_META_KEYS[tablePath]
     if (
