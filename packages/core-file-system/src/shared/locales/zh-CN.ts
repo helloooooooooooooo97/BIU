@@ -180,7 +180,7 @@ export const fsSharedZhCN: Record<string, string> = {
   'builtinEnum.mcpStatus.error': '错误',
   'builtinEnum.noticeKind.approval': '审批',
   'builtinEnum.noticeKind.task': '任务',
-  'builtinEnum.noticeKind.session': '会话',
+  'builtinEnum.noticeKind.session': '代理',
   'builtinEnum.noticeKind.channel': '频道',
   'builtinEnum.noticeKind.system': '系统',
   'builtinEnum.memberRole.owner': '所有者',

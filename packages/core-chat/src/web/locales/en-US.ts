@@ -4,9 +4,9 @@ export const enUS = {
 
   // Dock / approvals / agent mode
   'dock.menuAria': '{label}: {current}',
-  'dock.sessionControls': 'Session controls',
-  'dock.collapseSession': 'Collapse session',
-  'dock.viewSession': 'View session',
+  'dock.sessionControls': 'Agent controls',
+  'dock.collapseSession': 'Collapse agent',
+  'dock.viewSession': 'View agent',
   'approval.pending': 'Pending approval',
   'approval.title': 'Approval · {name}',
   'approval.allow': 'Allow',
@@ -25,10 +25,10 @@ export const enUS = {
   'approvalMode.holdHint': 'Pause sensitive tools until you allow or deny them; timed-out requests are denied.',
 
   // Select bubble
-  'selectBubble.addToSession': 'Add to session',
+  'selectBubble.addToSession': 'Add to agent',
 
   // Cloud folder picker & project panel
-  'project.openSessionFirst': 'Open a session first',
+  'project.openSessionFirst': 'Open an agent first',
   'project.folderWithName': 'Project folder: {name}',
   'project.bindFolder': 'Bind project folder',
   'cloudFolder.personalWorkspace': 'Personal Workspace',
@@ -60,7 +60,7 @@ export const enUS = {
   'copy.copyCode': 'Copy code',
 
   // Composer / slash / inbox / goal / images / upload
-  'composer.inputAria': 'Session input',
+  'composer.inputAria': 'Agent input',
   'composer.lazyInputAria': 'Message input',
   'composer.placeholder': 'Add a follow up',
   'composer.placeholderPending': 'Add a follow up…',
@@ -254,7 +254,7 @@ export const enUS = {
   // Trajectory
   'traj.loadEventFailed': 'Failed to load event: {status}',
   'traj.loadRequestFailed': 'Failed to load request: {status}',
-  'traj.noSessionTitle': 'No session',
+  'traj.noSessionTitle': 'No agent selected',
   'traj.noSessionBody': 'Open or create an agent to inspect its debug log here.',
   'traj.loadingLog': 'Loading debug log…',
   'traj.loadEarlierTurns': 'Load earlier turns',

@@ -4,9 +4,9 @@ export const zhCN = {
 
   // Dock / approvals / agent mode
   'dock.menuAria': '{label}：{current}',
-  'dock.sessionControls': '会话控制',
-  'dock.collapseSession': '收起会话',
-  'dock.viewSession': '查看会话',
+  'dock.sessionControls': '代理控制',
+  'dock.collapseSession': '收起代理',
+  'dock.viewSession': '查看代理',
   'approval.pending': '待确认',
   'approval.title': '审批 · {name}',
   'approval.allow': '允许',
@@ -254,7 +254,7 @@ export const zhCN = {
   // Trajectory
   'traj.loadEventFailed': '加载事件失败：{status}',
   'traj.loadRequestFailed': '加载 request 失败：{status}',
-  'traj.noSessionTitle': '暂无会话',
+  'traj.noSessionTitle': '暂无代理',
   'traj.noSessionBody': '打开或新建代理后，可在此查看调试日志。',
   'traj.loadingLog': '正在加载调试日志…',
   'traj.loadEarlierTurns': '加载更早的轮次',

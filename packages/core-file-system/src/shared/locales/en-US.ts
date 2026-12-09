@@ -180,7 +180,7 @@ export const fsSharedEnUS: Record<string, string> = {
   'builtinEnum.mcpStatus.error': 'Error',
   'builtinEnum.noticeKind.approval': 'Approval',
   'builtinEnum.noticeKind.task': 'Task',
-  'builtinEnum.noticeKind.session': 'Session',
+  'builtinEnum.noticeKind.session': 'Agent',
   'builtinEnum.noticeKind.channel': 'Channel',
   'builtinEnum.noticeKind.system': 'System',
   'builtinEnum.memberRole.owner': 'Owner',
