@@ -266,14 +266,18 @@ function PageDocEditor({
     windowMetricsOf(initialDocState.window),
   )
   const [docEmpty, setDocEmpty] = useState(() => {
-    if (initialDocState.markdown.trim()) return false
+    if (initialDocState.markdown.length > 0) return false
     if (initialDocState.doc?.content?.length) {
-      return initialDocState.doc.content.every(
-        (node) => node.type === 'paragraph' && (!Array.isArray(node.content) || node.content.length === 0),
+      return (
+        initialDocState.doc.content.length === 1 &&
+        initialDocState.doc.content[0]?.type === 'paragraph' &&
+        (!Array.isArray(initialDocState.doc.content[0]?.content) ||
+          initialDocState.doc.content[0].content.length === 0)
       )
     }
     return true
   })
+  const [editorFocused, setEditorFocused] = useState(false)
   const [fileDragOver, setFileDragOver] = useState(false)
   const fileDragDepthRef = useRef(0)
   const slidingWindowRef = useRef(false)
@@ -488,6 +492,10 @@ function PageDocEditor({
       },
       onCreate: ({ editor: current }) => {
         setDocEmpty(isEditorDocEmpty(current))
+        setEditorFocused(current.isFocused)
+      },
+      onFocus: () => {
+        setEditorFocused(true)
       },
       onTransaction: ({ editor: current, transaction }) => {
         if (!transaction.docChanged) return
@@ -520,6 +528,7 @@ function PageDocEditor({
         }, 400)
       },
       onBlur: ({ editor: current }) => {
+        setEditorFocused(false)
         if (hydratedId.current !== recordIdRef.current) return
         if (writableRef.current === false) return
         cancelScheduledCommit()
@@ -1268,7 +1277,7 @@ function PageDocEditor({
               />
             ) : null}
             <EditorContent editor={editor} />
-            {docEmpty && !source && present === 'doc' && writable !== false && status === 'ready' ? (
+            {docEmpty && !editorFocused && !inlineEditTarget && !source && present === 'doc' && writable !== false && status === 'ready' ? (
               <EmptyPageImportBar editor={editor} resourcePath={path || undefined} onAskAi={startInlineEditFromSelection} />
             ) : null}
             {windowMetrics.active && windowMetrics.afterHeight > 0 ? (

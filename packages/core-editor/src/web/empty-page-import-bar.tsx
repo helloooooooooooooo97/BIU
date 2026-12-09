@@ -235,8 +235,14 @@ export function EmptyPageImportBar({
             data-testid="page-empty-import-ai"
             title={t('emptyImport.ai.hint')}
             disabled={busyId !== null}
+            onMouseDown={(event) => {
+              event.preventDefault()
+              event.stopPropagation()
+            }}
             onClick={() => {
-              editor.commands.focus('end', { scrollIntoView: false })
+              // Do NOT call editor.commands.focus() here: Tiptap schedules a delayed
+              // requestAnimationFrame(() => view.focus()), which steals focus from the
+              // InlineEditPopover input on the next frame and triggers HeadlessDismiss.
               onAskAi()
             }}
           >
