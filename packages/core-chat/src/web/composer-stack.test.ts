@@ -240,9 +240,9 @@ describe('composer dock stacking above sticky user', () => {
       /\.project-chip\.project-chip-follow-toggle\.is-active:hover:not\(:disabled\)\s*\{[^}]*border-color:\s*var\(--biu-color-border\)/s,
     )
     expect(css).toMatch(/\.project-chip\.project-chip-pick-toggle:hover:not\(:disabled\)/)
-    expect(css).toMatch(/\.project-chip\.project-chip-pick-toggle\.is-active[\s\S]*?color:\s*var\(--biu-color-ink-blue\)/)
+    expect(css).toMatch(/\.project-chip\.project-chip-pick-toggle\.is-active[\s\S]*?color:\s*var\(--biu-color-emphasis\)/)
     expect(css).toMatch(/\.project-chip\.project-chip-follow-toggle:hover:not\(:disabled\)/)
-    expect(css).toMatch(/\.project-chip\.project-chip-follow-toggle\.is-active[\s\S]*?color:\s*var\(--biu-color-ink-blue\)/)
+    expect(css).toMatch(/\.project-chip\.project-chip-follow-toggle\.is-active[\s\S]*?color:\s*var\(--biu-color-emphasis\)/)
     expect(css).toMatch(/\[data-dock-tip-at='ne'\]::after/)
     expect(css).toMatch(/\.dock-approval-card\s*\{[^}]*min-height:\s*148px/s)
     expect(css).toMatch(/\.dock-approval-card-actions\s*\{[^}]*position:\s*absolute/s)

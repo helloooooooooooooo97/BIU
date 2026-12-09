@@ -421,6 +421,14 @@ html.dark ::selection {
   background: color-mix(in srgb, var(--biu-color-emphasis) 36%, transparent);
 }
 
+input,
+textarea,
+[contenteditable="true"],
+[contenteditable=""],
+.ProseMirror {
+  caret-color: var(--biu-color-emphasis);
+}
+
 /* 字体气质 */
 html[data-font="serif"],
 html[data-font="serif"] body {
@@ -1389,7 +1397,7 @@ html.dark .traj-usage-ring.is-hist {
 .project-chip.project-chip-follow-toggle:hover:not(:disabled),
 .project-chip.project-chip-follow-toggle.is-active,
 .project-chip.project-chip-follow-toggle.is-active:hover:not(:disabled) {
-  color: var(--biu-color-ink-blue);
+  color: var(--biu-color-emphasis);
 }
 
 .project-chip:disabled,
@@ -1427,7 +1435,7 @@ html.dark .traj-usage-ring.is-hist {
 .project-chip.project-chip-follow-toggle.is-active:hover:not(:disabled) {
   border-color: var(--biu-color-border);
   background: var(--biu-color-bg-muted);
-  color: var(--biu-color-ink-blue);
+  color: var(--biu-color-emphasis);
 }
 
 [data-dock-tip] {

@@ -11,9 +11,9 @@
   height: var(--biu-space-5);
   border: 0;
   border-radius: 4px;
-  background: color-mix(in srgb, var(--biu-tag, var(--biu-color-ink-blue)) 22%, transparent);
+  background: color-mix(in srgb, var(--biu-tag, var(--biu-color-emphasis)) 22%, transparent);
   padding: 0 6px;
-  color: var(--biu-tag, var(--biu-color-ink-blue));
+  color: var(--biu-tag, var(--biu-color-emphasis));
   font-family: var(--font-sans);
   font-size: var(--biu-chat-chip-font-size);
   font-weight: var(--biu-font-weight-medium);
@@ -73,7 +73,7 @@ button.composer-tool-chip.is-pick {
 }
 
 .composer-tool-chip.is-pick:hover {
-  background: color-mix(in srgb, var(--biu-tag, var(--biu-color-ink-blue)) 34%, transparent);
+  background: color-mix(in srgb, var(--biu-tag, var(--biu-color-emphasis)) 34%, transparent);
 }
 
 .pick-kind-icon {
@@ -96,15 +96,65 @@ button.composer-tool-chip.is-pick {
   color: inherit;
 }
 
+:root,
+html[data-accent="blue"] {
+  --biu-pick-cursor: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2224%22%20height%3D%2224%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20fill%3D%22%23fff%22%20d%3D%22M3.2%201.6v19.8l5.3-5.2%203.3%207.9%202.7-1.1-3.3-7.9h7.1z%22%2F%3E%3Cpath%20fill%3D%22%231a54c4%22%20d%3D%22M4.7%204.1v14.3l3.9-3.8%203%207.1%201.3-.5-3-7.2h5.3z%22%2F%3E%3C%2Fsvg%3E") 1 1, pointer;
+}
+
+html[data-accent="purple"] {
+  --biu-pick-cursor: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2224%22%20height%3D%2224%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20fill%3D%22%23fff%22%20d%3D%22M3.2%201.6v19.8l5.3-5.2%203.3%207.9%202.7-1.1-3.3-7.9h7.1z%22%2F%3E%3Cpath%20fill%3D%22%234227c9%22%20d%3D%22M4.7%204.1v14.3l3.9-3.8%203%207.1%201.3-.5-3-7.2h5.3z%22%2F%3E%3C%2Fsvg%3E") 1 1, pointer;
+}
+
+html[data-accent="green"] {
+  --biu-pick-cursor: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2224%22%20height%3D%2224%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20fill%3D%22%23fff%22%20d%3D%22M3.2%201.6v19.8l5.3-5.2%203.3%207.9%202.7-1.1-3.3-7.9h7.1z%22%2F%3E%3Cpath%20fill%3D%22%23118a1e%22%20d%3D%22M4.7%204.1v14.3l3.9-3.8%203%207.1%201.3-.5-3-7.2h5.3z%22%2F%3E%3C%2Fsvg%3E") 1 1, pointer;
+}
+
+html[data-accent="orange"] {
+  --biu-pick-cursor: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2224%22%20height%3D%2224%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20fill%3D%22%23fff%22%20d%3D%22M3.2%201.6v19.8l5.3-5.2%203.3%207.9%202.7-1.1-3.3-7.9h7.1z%22%2F%3E%3Cpath%20fill%3D%22%23e15305%22%20d%3D%22M4.7%204.1v14.3l3.9-3.8%203%207.1%201.3-.5-3-7.2h5.3z%22%2F%3E%3C%2Fsvg%3E") 1 1, pointer;
+}
+
+html[data-accent="pink"] {
+  --biu-pick-cursor: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2224%22%20height%3D%2224%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20fill%3D%22%23fff%22%20d%3D%22M3.2%201.6v19.8l5.3-5.2%203.3%207.9%202.7-1.1-3.3-7.9h7.1z%22%2F%3E%3Cpath%20fill%3D%22%23bd0070%22%20d%3D%22M4.7%204.1v14.3l3.9-3.8%203%207.1%201.3-.5-3-7.2h5.3z%22%2F%3E%3C%2Fsvg%3E") 1 1, pointer;
+}
+
+html[data-accent="red"] {
+  --biu-pick-cursor: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2224%22%20height%3D%2224%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20fill%3D%22%23fff%22%20d%3D%22M3.2%201.6v19.8l5.3-5.2%203.3%207.9%202.7-1.1-3.3-7.9h7.1z%22%2F%3E%3Cpath%20fill%3D%22%23bc1123%22%20d%3D%22M4.7%204.1v14.3l3.9-3.8%203%207.1%201.3-.5-3-7.2h5.3z%22%2F%3E%3C%2Fsvg%3E") 1 1, pointer;
+}
+
+html.dark,
+html.dark[data-accent="blue"] {
+  --biu-pick-cursor: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2224%22%20height%3D%2224%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20fill%3D%22%23fff%22%20d%3D%22M3.2%201.6v19.8l5.3-5.2%203.3%207.9%202.7-1.1-3.3-7.9h7.1z%22%2F%3E%3Cpath%20fill%3D%22%23308dbf%22%20d%3D%22M4.7%204.1v14.3l3.9-3.8%203%207.1%201.3-.5-3-7.2h5.3z%22%2F%3E%3C%2Fsvg%3E") 1 1, pointer;
+}
+
+html.dark[data-accent="purple"] {
+  --biu-pick-cursor: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2224%22%20height%3D%2224%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20fill%3D%22%23fff%22%20d%3D%22M3.2%201.6v19.8l5.3-5.2%203.3%207.9%202.7-1.1-3.3-7.9h7.1z%22%2F%3E%3Cpath%20fill%3D%22%235b41f1%22%20d%3D%22M4.7%204.1v14.3l3.9-3.8%203%207.1%201.3-.5-3-7.2h5.3z%22%2F%3E%3C%2Fsvg%3E") 1 1, pointer;
+}
+
+html.dark[data-accent="green"] {
+  --biu-pick-cursor: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2224%22%20height%3D%2224%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20fill%3D%22%23fff%22%20d%3D%22M3.2%201.6v19.8l5.3-5.2%203.3%207.9%202.7-1.1-3.3-7.9h7.1z%22%2F%3E%3Cpath%20fill%3D%22%2341af5f%22%20d%3D%22M4.7%204.1v14.3l3.9-3.8%203%207.1%201.3-.5-3-7.2h5.3z%22%2F%3E%3C%2Fsvg%3E") 1 1, pointer;
+}
+
+html.dark[data-accent="orange"] {
+  --biu-pick-cursor: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2224%22%20height%3D%2224%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20fill%3D%22%23fff%22%20d%3D%22M3.2%201.6v19.8l5.3-5.2%203.3%207.9%202.7-1.1-3.3-7.9h7.1z%22%2F%3E%3Cpath%20fill%3D%22%23e36921%22%20d%3D%22M4.7%204.1v14.3l3.9-3.8%203%207.1%201.3-.5-3-7.2h5.3z%22%2F%3E%3C%2Fsvg%3E") 1 1, pointer;
+}
+
+html.dark[data-accent="pink"] {
+  --biu-pick-cursor: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2224%22%20height%3D%2224%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20fill%3D%22%23fff%22%20d%3D%22M3.2%201.6v19.8l5.3-5.2%203.3%207.9%202.7-1.1-3.3-7.9h7.1z%22%2F%3E%3Cpath%20fill%3D%22%23aa2b78%22%20d%3D%22M4.7%204.1v14.3l3.9-3.8%203%207.1%201.3-.5-3-7.2h5.3z%22%2F%3E%3C%2Fsvg%3E") 1 1, pointer;
+}
+
+html.dark[data-accent="red"] {
+  --biu-pick-cursor: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2224%22%20height%3D%2224%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20fill%3D%22%23fff%22%20d%3D%22M3.2%201.6v19.8l5.3-5.2%203.3%207.9%202.7-1.1-3.3-7.9h7.1z%22%2F%3E%3Cpath%20fill%3D%22%23c3353b%22%20d%3D%22M4.7%204.1v14.3l3.9-3.8%203%207.1%201.3-.5-3-7.2h5.3z%22%2F%3E%3C%2Fsvg%3E") 1 1, pointer;
+}
+
 html.pick-mode,
 html.pick-mode * {
-  cursor: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2224%22%20height%3D%2224%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20fill%3D%22%23fff%22%20d%3D%22M3.2%201.6v19.8l5.3-5.2%203.3%207.9%202.7-1.1-3.3-7.9h7.1z%22%2F%3E%3Cpath%20fill%3D%22%231a54c4%22%20d%3D%22M4.7%204.1v14.3l3.9-3.8%203%207.1%201.3-.5-3-7.2h5.3z%22%2F%3E%3C%2Fsvg%3E") 1 1, pointer !important;
+  cursor: var(--biu-pick-cursor, url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2224%22%20height%3D%2224%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20fill%3D%22%23fff%22%20d%3D%22M3.2%201.6v19.8l5.3-5.2%203.3%207.9%202.7-1.1-3.3-7.9h7.1z%22%2F%3E%3Cpath%20fill%3D%22%231a54c4%22%20d%3D%22M4.7%204.1v14.3l3.9-3.8%203%207.1%201.3-.5-3-7.2h5.3z%22%2F%3E%3C%2Fsvg%3E") 1 1, pointer) !important;
   user-select: none !important;
 }
 
 html.dark.pick-mode,
 html.dark.pick-mode * {
-  cursor: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2224%22%20height%3D%2224%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20fill%3D%22%23fff%22%20d%3D%22M3.2%201.6v19.8l5.3-5.2%203.3%207.9%202.7-1.1-3.3-7.9h7.1z%22%2F%3E%3Cpath%20fill%3D%22%23308dbf%22%20d%3D%22M4.7%204.1v14.3l3.9-3.8%203%207.1%201.3-.5-3-7.2h5.3z%22%2F%3E%3C%2Fsvg%3E") 1 1, pointer !important;
+  cursor: var(--biu-pick-cursor, url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2224%22%20height%3D%2224%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20fill%3D%22%23fff%22%20d%3D%22M3.2%201.6v19.8l5.3-5.2%203.3%207.9%202.7-1.1-3.3-7.9h7.1z%22%2F%3E%3Cpath%20fill%3D%22%23308dbf%22%20d%3D%22M4.7%204.1v14.3l3.9-3.8%203%207.1%201.3-.5-3-7.2h5.3z%22%2F%3E%3C%2Fsvg%3E") 1 1, pointer) !important;
 }
 
 html.pick-mode .chat-stage,

@@ -256,15 +256,19 @@ test('pick highlight portals directly to document.body and overlay chat CSS leav
   assert.match(css, /box-shadow: none;\n  pointer-events: none;\n\}\n\n\.chat-overlay-panel \.chat-pane,\n\.chat-overlay-panel \.chat-composer-dock \{\n  pointer-events: auto;/)
 })
 
-test('pick mode uses a blue white-outline pointer and no hit pulse', () => {
+test('pick mode pointer, toggle, and caret follow the active accent color with no hit pulse', () => {
   const css =
     readFileSync(resolve(import.meta.dirname, '../../../../web/style.css'), 'utf8') +
     readFileSync(resolve(import.meta.dirname, './pick-overlay.css'), 'utf8')
-  assert.match(css, /html\.pick-mode[\s\S]*cursor: url\("data:image\/svg\+xml/)
+  assert.match(css, /html\.pick-mode[\s\S]*cursor: var\(--biu-pick-cursor, url\("data:image\/svg\+xml/)
   assert.match(css, /%231a54c4/)
+  assert.match(css, /html\[data-accent="orange"\][\s\S]*%23e15305/)
+  assert.match(css, /html\.dark\[data-accent="orange"\][\s\S]*%23e36921/)
+  assert.match(css, /caret-color:\s*var\(--biu-color-emphasis\)/)
   assert.doesNotMatch(css, /html\.pick-mode[\s\S]*cursor: crosshair/)
   assert.doesNotMatch(css, /pick-hit-pulse/)
   assert.doesNotMatch(css, /pick-hit-in/)
+  assert.match(SANDBOX_PICK_MODE_CSS, /var\(--biu-pick-cursor,url\("data:image\/svg\+xml/)
   assert.match(SANDBOX_PICK_MODE_CSS, /%231a54c4/)
   assert.doesNotMatch(SANDBOX_PICK_MODE_CSS, /cursor:crosshair/)
 })
