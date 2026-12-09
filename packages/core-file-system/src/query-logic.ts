@@ -1,5 +1,6 @@
 import type { CollectionSchema, CollectionSchemaPack, DbRecord, FieldSpec, FieldType } from '@biu/type-file-system'
 import { asPersonList, compareOrderKeys, isTagFieldType, normalizeSchemaValue, personKey } from '@biu/type-file-system'
+import { fsSharedT } from './shared/locales/index.ts'
 
 export const TAG_FLAT_PREFIX = 'tag::'
 
@@ -222,51 +223,51 @@ export function sortsStateKey(sorts: Array<Pick<SortRule, 'field' | 'dir'>> | un
 export function opsForKind(kind: FieldType | string): Array<{ value: FilterOp; label: string }> {
   if (kind === 'datetime') {
     return [
-      { value: 'within', label: '在此范围内' },
-      { value: 'is_empty', label: '为空' },
-      { value: 'not_empty', label: '不为空' },
+      { value: 'within', label: fsSharedT('query.op.within') },
+      { value: 'is_empty', label: fsSharedT('query.op.is_empty') },
+      { value: 'not_empty', label: fsSharedT('query.op.not_empty') },
     ]
   }
   if (kind === 'boolean') {
     return [
-      { value: 'eq', label: '是' },
-      { value: 'neq', label: '不是' },
-      { value: 'is_empty', label: '为空' },
-      { value: 'not_empty', label: '不为空' },
+      { value: 'eq', label: fsSharedT('query.op.is') },
+      { value: 'neq', label: fsSharedT('query.op.is_not') },
+      { value: 'is_empty', label: fsSharedT('query.op.is_empty') },
+      { value: 'not_empty', label: fsSharedT('query.op.not_empty') },
     ]
   }
   if (kind === 'number') {
     return [
-      { value: 'eq', label: '等于' },
-      { value: 'neq', label: '不等于' },
-      { value: 'gt', label: '大于' },
-      { value: 'lt', label: '小于' },
-      { value: 'is_empty', label: '为空' },
-      { value: 'not_empty', label: '不为空' },
+      { value: 'eq', label: fsSharedT('query.op.eq') },
+      { value: 'neq', label: fsSharedT('query.op.neq') },
+      { value: 'gt', label: fsSharedT('query.op.gt') },
+      { value: 'lt', label: fsSharedT('query.op.lt') },
+      { value: 'is_empty', label: fsSharedT('query.op.is_empty') },
+      { value: 'not_empty', label: fsSharedT('query.op.not_empty') },
     ]
   }
   if (kind === 'select' || kind === 'multi-select' || kind === 'tag') {
     return [
-      { value: 'eq', label: '是' },
-      { value: 'neq', label: '不是' },
-      { value: 'is_empty', label: '为空' },
-      { value: 'not_empty', label: '不为空' },
+      { value: 'eq', label: fsSharedT('query.op.is') },
+      { value: 'neq', label: fsSharedT('query.op.is_not') },
+      { value: 'is_empty', label: fsSharedT('query.op.is_empty') },
+      { value: 'not_empty', label: fsSharedT('query.op.not_empty') },
     ]
   }
   return [
-    { value: 'contains', label: '包含' },
-    { value: 'not_contains', label: '不包含' },
-    { value: 'eq', label: '等于' },
-    { value: 'neq', label: '不等于' },
-    { value: 'is_empty', label: '为空' },
-    { value: 'not_empty', label: '不为空' },
+    { value: 'contains', label: fsSharedT('query.op.contains') },
+    { value: 'not_contains', label: fsSharedT('query.op.not_contains') },
+    { value: 'eq', label: fsSharedT('query.op.eq') },
+    { value: 'neq', label: fsSharedT('query.op.neq') },
+    { value: 'is_empty', label: fsSharedT('query.op.is_empty') },
+    { value: 'not_empty', label: fsSharedT('query.op.not_empty') },
   ]
 }
 
 export function sortDirLabel(kind: FieldType | string, dir: 'asc' | 'desc') {
-  if (kind === 'number' || kind === 'datetime') return dir === 'asc' ? '升序' : '降序'
-  if (kind === 'boolean') return dir === 'asc' ? '否 → 是' : '是 → 否'
-  return dir === 'asc' ? 'A → Z' : 'Z → A'
+  if (kind === 'number' || kind === 'datetime') return dir === 'asc' ? fsSharedT('query.sort.asc') : fsSharedT('query.sort.desc')
+  if (kind === 'boolean') return dir === 'asc' ? fsSharedT('query.sort.boolAsc') : fsSharedT('query.sort.boolDesc')
+  return dir === 'asc' ? fsSharedT('query.sort.textAsc') : fsSharedT('query.sort.textDesc')
 }
 
 export function defaultOpForKind(kind: FieldType | string): FilterOp {

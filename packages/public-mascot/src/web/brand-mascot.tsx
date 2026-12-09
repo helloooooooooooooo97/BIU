@@ -2,8 +2,12 @@ import './brand-corner.css'
 import { isValidElement, useCallback, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import { HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'
 import { useWorkspaceProfile } from '@biu/biu-ui/use-workspace-profile'
+import { useT } from '@biu/public-i18n/react'
+import { MASCOT_I18N_NS, ensureMascotLocales } from './locales/index.ts'
 import { SidebarMascot } from './sidebar-mascot.tsx'
 import { resolveSessionMascot } from './session-mascot.ts'
+
+ensureMascotLocales()
 
 export type CornerAgent = {
   id: string
@@ -86,6 +90,7 @@ export function BrandAgentMenu({
   onSelect: (id: string) => void
   busyIds?: Record<string, true>
 }) {
+  const t = useT(MASCOT_I18N_NS)
   const ranked = useMemo(() => rankCornerAgents(agents), [agents])
   const currentId = activeId ?? ranked[0]?.id
   return (
@@ -109,7 +114,7 @@ export function BrandAgentMenu({
           )
         })
       ) : (
-        <p className="inspector-catalog-empty">还没有 Agent</p>
+        <p className="inspector-catalog-empty">{t('agentMenu.empty')}</p>
       )}
     </div>
   )
@@ -147,6 +152,7 @@ export function BrandCornerMascot({
   face?: ReactNode
   label?: string
 }) {
+  const t = useT(MASCOT_I18N_NS)
   const [agentsOpen, setAgentsOpen] = useState(false)
   const [tapDance, setTapDance] = useState(false)
   const [playNonce, setPlayNonce] = useState(0)
@@ -154,7 +160,7 @@ export function BrandCornerMascot({
   const ranked = useMemo(() => rankCornerAgents(agents), [agents])
   const current = ranked.find((item) => item.id === activeId) ?? ranked[0]
   const identity = current ? resolveSessionMascot(current.id, current.mascot) : undefined
-  const name = current?.title?.trim() || (onToggle ? '聊天' : '切换 Agent')
+  const name = current?.title?.trim() || (onToggle ? t('corner.chat') : t('corner.switchAgent'))
   const closeMenu = useCallback(() => setAgentsOpen(false), [])
   const expanded = onToggle ? Boolean(open) : agentsOpen
   const panel = onToggle || !agentsOpen
@@ -188,12 +194,12 @@ export function BrandCornerMascot({
     ? label
     : tapToDance
       ? tapDance
-        ? '跳舞中'
-        : '跳舞'
+        ? t('corner.dancing')
+        : t('corner.dance')
       : onToggle
         ? expanded
-          ? '关闭会话'
-          : '打开会话'
+          ? t('corner.closeSession')
+          : t('corner.openSession')
         : name
 
   if (!face && !(identity && current)) return null

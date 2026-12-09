@@ -1,6 +1,10 @@
 import { useEffect, useState, type ReactNode } from 'react'
+import { useT } from '@biu/public-i18n/react'
 import { TagChip } from './index.ts'
+import { BIU_UI_I18N_NS, ensureBiuUiLocales } from './locales/index.ts'
 import { DbSearchMenu, DbSearchOption, ensureDbSearchStyle } from './search-menu.tsx'
+
+ensureBiuUiLocales()
 
 function CheckMark() {
   return (
@@ -44,6 +48,7 @@ export function CellSelect({
   empty?: ReactNode
 }) {
   ensureDbSearchStyle()
+  const t = useT(BIU_UI_I18N_NS)
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [triggerEl, setTriggerEl] = useState<HTMLButtonElement | null>(null)
@@ -107,7 +112,7 @@ export function CellSelect({
             if (filtered[0]) pick(filtered[0].value)
             else if (canCreate) pick(draft)
           }}
-          empty={!filtered.length && !canCreate ? empty ?? <div className="db-search-empty">没有匹配项</div> : null}
+          empty={!filtered.length && !canCreate ? empty ?? <div className="db-search-empty">{t('select.noMatches')}</div> : null}
         >
           {filtered.map((item) => (
             <DbSearchOption
@@ -127,7 +132,7 @@ export function CellSelect({
           ))}
           {canCreate ? (
             <DbSearchOption value={`__create__:${draft}`} onClick={() => pick(draft)}>
-              添加 <TagChip id={draft} label={draft} />
+              {t('select.addPrefix')} <TagChip id={draft} label={draft} />
             </DbSearchOption>
           ) : null}
         </DbSearchMenu>

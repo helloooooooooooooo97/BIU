@@ -1,5 +1,9 @@
 import { useId, useState } from 'react'
+import { useT } from '@biu/public-i18n/react'
+import { DIAGNOSTICS_I18N_NS, ensureDiagnosticsLocales } from './locales/index.ts'
 import { formatClock } from './types.ts'
+
+ensureDiagnosticsLocales()
 
 export interface ChartSeries {
   id: string
@@ -97,6 +101,7 @@ function computeChartGeometry(
 }
 
 export function TimeseriesChart({ title, subtitle, unit, timestamps, series, testId }: TimeseriesChartProps) {
+  const t = useT(DIAGNOSTICS_I18N_NS)
   const gradBaseId = useId().replace(/[^a-zA-Z0-9_-]/g, '')
   const [hoverIdx, setHoverIdx] = useState<number | null>(null)
   const pointCount = timestamps.length
@@ -126,7 +131,7 @@ export function TimeseriesChart({ title, subtitle, unit, timestamps, series, tes
       <div className="biu-diag-chart-head">
         <div>
           <div className="biu-diag-card-label">{title}</div>
-          {subtitle ? <div className="biu-diag-muted">{hoveredTime ? `采样点 ${hoveredTime}` : subtitle}</div> : null}
+          {subtitle ? <div className="biu-diag-muted">{hoveredTime ? t('chart.sampleAt', { time: hoveredTime }) : subtitle}</div> : null}
         </div>
         <div className="biu-diag-chart-legend">
           {series.map((s) => {
@@ -148,7 +153,7 @@ export function TimeseriesChart({ title, subtitle, unit, timestamps, series, tes
         onMouseLeave={() => setHoverIdx(null)}
       >
         {pointCount < 2 ? (
-          <div className="biu-diag-chart-empty">采样点积累中（每 5s 采样一次）</div>
+          <div className="biu-diag-chart-empty">{t('chart.collecting')}</div>
         ) : (
           <>
             <svg

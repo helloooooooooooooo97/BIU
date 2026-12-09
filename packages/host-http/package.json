@@ -8,7 +8,8 @@
   "exports": {
     ".": "./src/host/index.ts",
     "./compress": "./src/host/compress.ts",
-    "./contract-route": "./src/host/contract-route.ts"
+    "./contract-route": "./src/host/contract-route.ts",
+    "./locale": "./src/host/locale.ts"
   },
   "peerDependencies": {
     "cordis": "4.0.0-rc.8",

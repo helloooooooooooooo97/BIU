@@ -12,6 +12,7 @@ import {
   takeSlideFence,
   type SlideLayout,
 } from './slide-md.ts'
+import { tEditor } from './locales/index.ts'
 
 declare module '@tiptap/core' {
   interface Commands<ReturnType> {
@@ -90,7 +91,7 @@ export const slide = Node.create({
   addAttributes() {
     return {
       layout: { default: 'split' },
-      title: { default: '幻灯片' },
+      title: { default: '' },
       bg: {
         default: '',
         parseHTML: (el) => parseSlideBg(el.getAttribute('data-bg')),
@@ -111,7 +112,7 @@ export const slide = Node.create({
           return {
             layout: isSlideLayout(layout) ? layout : 'split',
             bg: parseSlideBg(el.getAttribute('data-bg')),
-            title: String(el.getAttribute('data-title') ?? '').trim() || '幻灯片',
+            title: String(el.getAttribute('data-title') ?? '').trim() || tEditor('slide.defaultTitle'),
           }
         },
       },
@@ -123,7 +124,7 @@ export const slide = Node.create({
       mergeAttributes(HTMLAttributes, {
         'data-slide': '',
         'data-layout': String(node.attrs.layout ?? 'split'),
-        'data-title': String(node.attrs.title ?? '').trim() || '幻灯片',
+        'data-title': String(node.attrs.title ?? '').trim() || tEditor('slide.defaultTitle'),
         ...(parseSlideBg(node.attrs.bg) ? { 'data-bg': parseSlideBg(node.attrs.bg) } : {}),
       }),
       0,
@@ -132,7 +133,7 @@ export const slide = Node.create({
   parseMarkdown: (token, helpers) => {
     const layout = isSlideLayout((token as { layout?: unknown }).layout) ? (token as { layout: SlideLayout }).layout : 'split'
     const bg = parseSlideBg((token as { bg?: unknown }).bg)
-    const title = String((token as { title?: unknown }).title ?? '').trim() || '幻灯片'
+    const title = String((token as { title?: unknown }).title ?? '').trim() || tEditor('slide.defaultTitle')
     const cells = Array.isArray((token as { cells?: unknown }).cells) ? (token as { cells: unknown[] }).cells : []
     const content = (cells.length ? cells : [[]]).map((tokens) => {
       const kids = helpers.parseChildren(Array.isArray(tokens) ? tokens : [])
@@ -227,7 +228,7 @@ export const slide = Node.create({
           if (slidePos < 0) return false
           const node = state.doc.nodeAt(slidePos)
           if (!node) return false
-          const next = String(title ?? '').trim() || '幻灯片'
+          const next = String(title ?? '').trim() || tEditor('slide.defaultTitle')
           if (dispatch) {
             tr.setNodeMarkup(slidePos, undefined, { ...node.attrs, title: next })
             dispatch(tr)

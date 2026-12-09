@@ -3,7 +3,9 @@ import { emitAppEvent } from '@biu/web-client/app-events'
 import { memo, useEffect, useState } from 'react'
 import { ChevronDownIcon, ChevronRightIcon, CircleStackIcon } from '@heroicons/react/16/solid'
 import { CONTENT_JUMP_EVENT, type ContentJumpHunk } from '@biu/type-file-system'
+import { useT } from '@biu/public-i18n/react'
 import { lineDiff, type DiffLine } from './tool-format.ts'
+import { CHAT_I18N_NS } from './locales/index.ts'
 
 export type ContentEditRow = {
   path: string
@@ -249,6 +251,7 @@ export function compactEqualLines(lines: NumberedDiffLine[], context = 2, minSki
 }
 
 function FileDiffView({ sessionId, turn, path }: { sessionId: string; turn: number; path: string }) {
+  const t = useT(CHAT_I18N_NS)
   const [state, setState] = useState<'load' | 'gone' | 'ok'>('load')
   const [rows, setRows] = useState<CompactDiffRow[]>([])
 
@@ -274,10 +277,10 @@ function FileDiffView({ sessionId, turn, path }: { sessionId: string; turn: numb
   }, [sessionId, turn, path])
 
   if (state === 'load') {
-    return <div className="px-3 py-2 text-[length:var(--biu-font-size-2)] text-(--biu-color-text-subtle)">载入 diff…</div>
+    return <div className="px-3 py-2 text-[length:var(--biu-font-size-2)] text-(--biu-color-text-subtle)">{t('contentEdits.loadingDiff')}</div>
   }
   if (state === 'gone') {
-    return <div className="px-3 py-2 text-[length:var(--biu-font-size-2)] text-(--biu-color-text-subtle)">这份正文已过期，点标题仍可跳到当前文件。</div>
+    return <div className="px-3 py-2 text-[length:var(--biu-font-size-2)] text-(--biu-color-text-subtle)">{t('contentEdits.expiredDiff')}</div>
   }
   return (
     <pre
@@ -289,7 +292,7 @@ function FileDiffView({ sessionId, turn, path }: { sessionId: string; turn: numb
           return (
             <div key={`skip-${index}`} className="flex px-3 py-0.5 text-(--biu-color-text-muted)">
               <span className="w-7 shrink-0" />
-              <span className="min-w-0 flex-1 px-2 text-center">··· 未改 {line.count} 行</span>
+              <span className="min-w-0 flex-1 px-2 text-center">{t('contentEdits.unchangedLines', { count: line.count })}</span>
             </div>
           )
         }
@@ -327,6 +330,7 @@ export const ContentEditsTable = memo(function ContentEditsTable({
   sessionId?: string
   turn?: number
 }) {
+  const t = useT(CHAT_I18N_NS)
   const visible = files.filter((file) => (file.kind === 'content' || !file.kind) && (file.added || file.removed))
   const [diffPath, setDiffPath] = useState<string | null>(null)
   if (!visible.length) return null
@@ -341,7 +345,7 @@ export const ContentEditsTable = memo(function ContentEditsTable({
       <div className="flex items-center justify-between gap-2 border-b border-(--biu-color-border) px-3 py-2">
         <div className="content-edits-ink flex min-w-0 items-center gap-1.5 text-[length:var(--biu-font-size-2)] font-semibold">
           <CircleStackIcon className="content-edits-icon size-3.5 shrink-0" aria-hidden />
-          数据改动
+          {t('contentEdits.title')}
         </div>
         <div className="flex items-center gap-2 text-[length:var(--biu-font-size-2)] font-semibold tabular-nums">
           <span className="text-[var(--biu-color-ink-green)]">+{added}</span>
@@ -351,6 +355,7 @@ export const ContentEditsTable = memo(function ContentEditsTable({
       <ul className="m-0 list-none p-0">
         {visible.map((file) => {
           const shown = diffPath === file.path
+          const label = contentEditLabel(file, visible)
           return (
             <li key={file.path} className="border-t border-(--biu-color-border) first:border-t-0">
               <div className="flex items-center gap-2 px-3 py-1.5">
@@ -358,7 +363,7 @@ export const ContentEditsTable = memo(function ContentEditsTable({
                   type="button"
                   className="content-edits-icon shrink-0"
                   aria-expanded={shown}
-                  aria-label={shown ? `收起 ${contentEditLabel(file, visible)} 的 diff` : `查看 ${contentEditLabel(file, visible)} 的 diff`}
+                  aria-label={shown ? t('contentEdits.collapseDiff', { label }) : t('contentEdits.expandDiff', { label })}
                   onClick={() => setDiffPath(shown ? null : file.path)}
                 >
                   {shown ? <ChevronDownIcon className="size-3.5" /> : <ChevronRightIcon className="size-3.5" />}

@@ -15,19 +15,21 @@ import {
 } from '@biu/web-session-view'
 import { UsageInline } from './usage-inline.tsx'
 import { pickDomAttrs, pickPreview } from '@biu/core-pick/web'
+import { useT } from '@biu/public-i18n/react'
+import { CHAT_I18N_NS, tChat } from './locales/index.ts'
 
 type TagTone = 'user' | 'assistant' | 'tool' | 'system' | 'turn' | 'step'
 
 async function loadEventDetail(sessionId: string, seq: number): Promise<SessionEvent | null> {
   const res = await apiFetch(`/api/agents/${sessionId}/events/${seq}`)
-  if (!res.ok) throw new Error(`加载事件失败：${res.status}`)
+  if (!res.ok) throw new Error(tChat('traj.loadEventFailed', { status: res.status }))
   const body = (await res.json()) as { event?: SessionEvent }
   return body.event ?? null
 }
 
 async function loadEventRequest(sessionId: string, seq: number): Promise<{ messages: DerivedMessage[]; toolsTokens: number }> {
   const res = await apiFetch(`/api/agents/${sessionId}/events/${seq}/request`)
-  if (!res.ok) throw new Error(`加载 request 失败：${res.status}`)
+  if (!res.ok) throw new Error(tChat('traj.loadRequestFailed', { status: res.status }))
   const body = (await res.json()) as { messages?: DerivedMessage[]; toolsTokens?: number }
   return {
     messages: Array.isArray(body.messages) ? body.messages : [],
@@ -109,6 +111,7 @@ async function loadTrajectoryEventDetailBundle(
 }
 
 export const TrajectoryView = memo(function TrajectoryView(props: SlotProps) {
+  const t = useT(CHAT_I18N_NS)
   const useSessionView = props.useSessionView as ReturnType<typeof bindSessionView>
   const sessionView = props.sessionView as SessionViewService | undefined
   const sessionSource = sessionView ?? useSessionView
@@ -216,8 +219,8 @@ export const TrajectoryView = memo(function TrajectoryView(props: SlotProps) {
   if (!sessionId) {
     return (
       <div className="traj-empty">
-        <p className="traj-empty-title">No session</p>
-        <p className="traj-empty-body">打开或新建代理后，可在此查看调试日志。</p>
+        <p className="traj-empty-title">{t('traj.noSessionTitle')}</p>
+        <p className="traj-empty-body">{t('traj.noSessionBody')}</p>
       </div>
     )
   }
@@ -225,7 +228,7 @@ export const TrajectoryView = memo(function TrajectoryView(props: SlotProps) {
   if (!rows.length && trajectoryLoading) {
     return (
       <div className="traj-empty">
-        <p className="traj-empty-title">Loading debug log…</p>
+        <p className="traj-empty-title">{t('traj.loadingLog')}</p>
       </div>
     )
   }
@@ -238,8 +241,8 @@ export const TrajectoryView = memo(function TrajectoryView(props: SlotProps) {
             <button
               type="button"
               className="traj-meta-earlier"
-              title="加载更早的轮次"
-              aria-label="加载更早的轮次"
+              title={t('traj.loadEarlierTurns')}
+              aria-label={t('traj.loadEarlierTurns')}
               disabled={trajectoryLoading || !sessionView}
               onClick={() => void sessionView?.loadOlderTrajectory()}
             >
@@ -251,7 +254,7 @@ export const TrajectoryView = memo(function TrajectoryView(props: SlotProps) {
             <span className="traj-meta-sep">·</span>
             {groups.length} turns
           </span>
-          <span className="traj-meta-usage" title="本代理 + 派工到其它代理的用量">
+          <span className="traj-meta-usage" title={t('traj.usageTitle')}>
             <span className="traj-meta-usage-label">usage</span>
             <UsageInline usage={cumulative} />
           </span>
@@ -353,10 +356,10 @@ export const TrajectoryView = memo(function TrajectoryView(props: SlotProps) {
               <div className="traj-detail-type">{detailEvent?.type ?? (detailLoading ? 'loading…' : '—')}</div>
             </div>
             <button type="button" className="traj-detail-close" onClick={() => setSelectedSeq(null)}>
-              Close
+              {t('traj.close')}
             </button>
           </div>
-          {detailLoading ? <div className="traj-detail-body">Loading detail…</div> : null}
+          {detailLoading ? <div className="traj-detail-body">{t('traj.loadingDetail')}</div> : null}
           {detailError ? <div className="traj-detail-body">{detailError}</div> : null}
           {!detailLoading && detailEvent ? (
             <EventDetailBody event={detailEvent} request={detailRequest ?? undefined} />
@@ -465,6 +468,7 @@ function splitRequest(messages: DerivedMessage[], toolsTokens: number): SplitReq
 
 /** 单个 message 的内容块（含 role 标签与摘要）。 */
 function MessageEntry({ message, index }: { message: DerivedMessage; index: number }) {
+  const t = useT(CHAT_I18N_NS)
   const isTool = message.role === 'tool' || !!message.tool_call_id
   const preview = msgContent(message)
   const truncated = preview.length > 240 ? `${preview.slice(0, 240)}…` : preview
@@ -490,7 +494,7 @@ function MessageEntry({ message, index }: { message: DerivedMessage; index: numb
         </>
       ) : (
         <details className="traj-io-msg-folds">
-          <summary className="traj-io-msg-folds-summary">（{preview.length} chars）</summary>
+          <summary className="traj-io-msg-folds-summary">{t('traj.charsParen', { count: preview.length })}</summary>
           <pre className="traj-io-msg-body">{truncated}</pre>
           {message.tool_calls?.length ? (
             <pre className="traj-io-msg-body traj-io-msg-tools">{JSON.stringify(message.tool_calls, null, 2)}</pre>
@@ -525,6 +529,7 @@ function CollapseSection({
 /** 历史上下文：默认展示最近 HISTORY_PAGE 条，向下滚动加载更早（分页）。 */
 const HISTORY_PAGE = 10
 function HistorySection({ history }: { history: DerivedMessage[] }) {
+  const t = useT(CHAT_I18N_NS)
   const [shown, setShown] = useState(HISTORY_PAGE)
   // 倒序：最近的在前
   const desc = useMemo(() => [...history].reverse(), [history])
@@ -545,10 +550,10 @@ function HistorySection({ history }: { history: DerivedMessage[] }) {
       <div className="traj-sec-history-more">
         {hasMore ? (
           <button type="button" onClick={() => setShown((p) => Math.min(desc.length, p + HISTORY_PAGE))}>
-            向上加载更早（{history.length - shown} 条）
+            {t('traj.loadMoreHistory', { count: history.length - shown })}
           </button>
         ) : (
-          <span>已全部加载（{history.length} 条）</span>
+          <span>{t('traj.allHistoryLoaded', { count: history.length })}</span>
         )}
       </div>
     </div>
@@ -557,36 +562,37 @@ function HistorySection({ history }: { history: DerivedMessage[] }) {
 
 /** 详情：4 个可折叠区块（系统提示 / 工具定义 / 历史上下文 / 本轮消息）。 */
 function RequestDetail({ request, toolsTokens }: { request: DerivedMessage[]; toolsTokens: number }) {
+  const t = useT(CHAT_I18N_NS)
   const split = useMemo(() => splitRequest(request, toolsTokens), [request, toolsTokens])
   return (
     <div className="traj-detail-sections">
-      <CollapseSection label="系统提示" badge={split.system ? `${split.system.content?.length ?? 0} chars` : '—'}>
+      <CollapseSection label={t('traj.section.systemPrompt')} badge={split.system ? `${split.system.content?.length ?? 0} chars` : '—'}>
         {split.system ? (
           <pre className="traj-io-msg-body">{split.system.content}</pre>
         ) : (
-          <pre className="traj-io-msg-body traj-io-msg-empty">（无系统提示）</pre>
+          <pre className="traj-io-msg-body traj-io-msg-empty">{t('traj.section.noSystemPrompt')}</pre>
         )}
       </CollapseSection>
 
-      <CollapseSection label="工具定义" badge={`≈ ${formatTokens(toolsTokens)}`}>
+      <CollapseSection label={t('traj.section.toolDefs')} badge={`≈ ${formatTokens(toolsTokens)}`}>
         <pre className="traj-io-msg-body traj-io-msg-empty">
-          工具 schema 未下发展示，估算 token ≈ {formatTokens(toolsTokens)}
+          {t('traj.section.toolSchemaOmitted', { tokens: formatTokens(toolsTokens) })}
         </pre>
       </CollapseSection>
 
-      <CollapseSection label={`历史上下文`} badge={`${split.history.length} 条`}>
+      <CollapseSection label={t('traj.section.history')} badge={t('traj.section.historyCount', { count: split.history.length })}>
         {split.history.length ? (
           <HistorySection history={split.history} />
         ) : (
-          <pre className="traj-io-msg-body traj-io-msg-empty">（无历史上下文）</pre>
+          <pre className="traj-io-msg-body traj-io-msg-empty">{t('traj.section.noHistory')}</pre>
         )}
       </CollapseSection>
 
-      <CollapseSection label="本轮消息" badge={split.current ? `${split.current.content?.length ?? 0} chars` : '—'}>
+      <CollapseSection label={t('traj.section.currentTurn')} badge={split.current ? `${split.current.content?.length ?? 0} chars` : '—'}>
         {split.current ? (
           <pre className="traj-io-msg-body">{split.current.content}</pre>
         ) : (
-          <pre className="traj-io-msg-body traj-io-msg-empty">（无本轮消息）</pre>
+          <pre className="traj-io-msg-body traj-io-msg-empty">{t('traj.section.noCurrentTurn')}</pre>
         )}
       </CollapseSection>
     </div>

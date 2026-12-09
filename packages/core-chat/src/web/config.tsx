@@ -14,7 +14,16 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { CheckIcon, ChevronDownIcon, ArrowPathIcon, PlusIcon, MagnifyingGlassIcon, SignalSlashIcon, XMarkIcon } from '@heroicons/react/16/solid'
 import { HeadlessDismiss } from '@biu/biu-ui'
 import { TrashGlyph } from '@biu/web-session-view/trash-glyph'
+import { useLocale, useT } from '@biu/public-i18n/react'
+import {
+  localizeEndpointLabel,
+  localizeEndpointNote,
+  localizeEndpointPlaceholder,
+  localizeModelLabel,
+  localizeModelNote,
+} from '../shared/model-catalog.ts'
 import { getChatConfig, seedChatConfig } from './chat-config.ts'
+import { CHAT_I18N_NS } from './locales/index.ts'
 
 type ChatProvider = 'deepseek' | 'openai' | 'anthropic'
 
@@ -108,6 +117,8 @@ async function postChatConfigTest(payload: ContractBody<typeof CONFIG_CONTRACTS.
 }
 
 export function ChatConfig(props?: { onClose?: () => void }) {
+  const t = useT(CHAT_I18N_NS)
+  const locale = useLocale()
   const [activeId, setActiveId] = useState('deepseek')
   const [defaultEndpointId, setDefaultEndpointId] = useState('deepseek')
   const [defaultModel, setDefaultModel] = useState('deepseek-v4-flash')
@@ -159,11 +170,11 @@ export function ChatConfig(props?: { onClose?: () => void }) {
         configured: Boolean(providers?.[id]?.configured),
         hint: providers?.[id]?.hint ?? '',
         placeholder: OFFICIAL_META[id].placeholder,
-        note: '官方',
+        note: t('config.group.official'),
         builtin: true,
       } satisfies EndpointView
     })
-  }, [endpoints, providers])
+  }, [endpoints, providers, t])
 
   /** 已接入的第三方：配过 Key，或自定义，或当前默认 */
   const connectedThird = useMemo(
@@ -195,22 +206,27 @@ export function ChatConfig(props?: { onClose?: () => void }) {
   const filteredPresets = useMemo(() => {
     const q = pickerQuery.trim().toLowerCase()
     if (!q) return presets
-    return presets.filter(
-      (e) =>
+    return presets.filter((e) => {
+      const label = localizeEndpointLabel(e, locale).toLowerCase()
+      const note = localizeEndpointNote(e, locale).toLowerCase()
+      return (
+        label.includes(q) ||
         e.label.toLowerCase().includes(q) ||
         e.id.toLowerCase().includes(q) ||
+        note.includes(q) ||
         (e.note || '').toLowerCase().includes(q) ||
-        (e.defaultBaseUrl || e.baseUrl || '').toLowerCase().includes(q),
-    )
-  }, [presets, pickerQuery])
+        (e.defaultBaseUrl || e.baseUrl || '').toLowerCase().includes(q)
+      )
+    })
+  }, [presets, pickerQuery, locale])
 
   const presetGroups = useMemo(() => {
     const order = ['relay', 'local', 'official', 'custom'] as const
     const labels: Record<string, string> = {
-      relay: '中转站',
-      local: '本地',
-      official: '厂商',
-      custom: '其它',
+      relay: t('config.group.relay'),
+      local: t('config.group.local'),
+      official: t('config.group.vendor'),
+      custom: t('config.group.other'),
     }
     const map = new Map<string, EndpointView[]>()
     for (const ep of filteredPresets) {
@@ -221,7 +237,7 @@ export function ChatConfig(props?: { onClose?: () => void }) {
     return order
       .filter((g) => map.has(g))
       .map((g) => ({ id: g, label: labels[g] || g, items: map.get(g)! }))
-  }, [filteredPresets])
+  }, [filteredPresets, t])
 
   const canCreateFromQuery = useMemo(() => {
     const q = pickerQuery.trim()
@@ -306,9 +322,9 @@ export function ChatConfig(props?: { onClose?: () => void }) {
     void getChatConfig<ChatPublicConfig>()
       .then((data) => {
         if (data) applyPublic(data)
-        else setError('加载配置失败')
+        else setError(t('config.errLoadFailed'))
       })
-      .catch(() => setError('加载配置失败'))
+      .catch(() => setError(t('config.errLoadFailed')))
   }, [])
 
   async function saveCurrent(opts?: { makeDefault?: boolean; model?: string }) {
@@ -344,18 +360,18 @@ export function ChatConfig(props?: { onClose?: () => void }) {
             body.endpointId = activeId
             body.model = opts.model
           } else {
-            setStatus('没有需要保存的更改')
+            setStatus(t('config.statusNoChanges'))
             return
           }
         }
 
         const res = await callApiResult(CONFIG_CONTRACTS.updateChatConfig, { body })
         if (!res.ok) {
-          setError(`保存失败：HTTP ${res.status}`)
+          setError(t('config.errSaveFailed', { status: res.status }))
           return
         }
         applyPublic(res.data as unknown as ChatPublicConfig, activeId)
-        setStatus(opts?.makeDefault ? '已设为默认并保存' : '已保存')
+        setStatus(opts?.makeDefault ? t('config.statusSavedDefault') : t('config.statusSaved'))
       },
       () => setSaving(false),
     )
@@ -377,11 +393,11 @@ export function ChatConfig(props?: { onClose?: () => void }) {
         }
         const res = await callApiResult(CONFIG_CONTRACTS.updateChatConfig, { body })
         if (!res.ok) {
-          setError(`保存失败：HTTP ${res.status}`)
+          setError(t('config.errSaveFailed', { status: res.status }))
           return
         }
         applyPublic(res.data as unknown as ChatPublicConfig, activeId)
-        setStatus(`默认模型：${m.label}`)
+        setStatus(t('config.statusDefaultModel', { label: localizeModelLabel(m, locale) }))
       },
       () => setSaving(false),
     )
@@ -410,11 +426,11 @@ export function ChatConfig(props?: { onClose?: () => void }) {
         if (data.config) applyPublic(data.config, activeId)
         if (data.ok) {
           setKeyDraft('')
-          setTestHint(data.detail || '连接成功')
-          setStatus('连接正常')
+          setTestHint(data.detail || t('config.statusConnected'))
+          setStatus(t('config.statusConnectionOk'))
         } else {
           setTestHint('')
-          setError(data.detail || `连接失败（HTTP ${httpStatus}）· 已从可选模型中移除`)
+          setError(data.detail || t('config.errConnectFailed', { status: httpStatus }))
         }
       },
       () => setTesting(false),
@@ -424,7 +440,7 @@ export function ChatConfig(props?: { onClose?: () => void }) {
   async function onAddModel() {
     const name = newModelName.trim()
     if (!name) {
-      setError('请填写模型 ID')
+      setError(t('config.errModelIdRequired'))
       return
     }
     setError('')
@@ -432,12 +448,12 @@ export function ChatConfig(props?: { onClose?: () => void }) {
       body: { addModel: { endpointId: activeId, model: name, label: name } },
     })
     if (!res.ok) {
-      setError(`添加失败：HTTP ${res.status}`)
+      setError(t('config.errAddFailed', { status: res.status }))
       return
     }
     applyPublic(res.data as unknown as ChatPublicConfig, activeId)
     setNewModelName('')
-    setStatus(`已添加 ${name}`)
+    setStatus(t('config.statusAddedModel', { name }))
   }
 
   async function onRemoveModel(id: string) {
@@ -445,11 +461,11 @@ export function ChatConfig(props?: { onClose?: () => void }) {
       body: { removeCustomModel: id },
     })
     if (!res.ok) {
-      setError(`删除模型失败：HTTP ${res.status}`)
+      setError(t('config.errRemoveModelFailed', { status: res.status }))
       return
     }
     applyPublic(res.data as unknown as ChatPublicConfig, activeId)
-    setStatus('已删除模型')
+    setStatus(t('config.statusRemovedModel'))
   }
 
   async function onAddConnection() {
@@ -457,7 +473,7 @@ export function ChatConfig(props?: { onClose?: () => void }) {
     const label = newLabel.trim() || fromPreset?.label || ''
     const baseUrl = newUrl.trim() || fromPreset?.defaultBaseUrl || fromPreset?.baseUrl || ''
     if (!label || !baseUrl) {
-      setError('请选择预设或填写名称与 Base URL')
+      setError(t('config.errPresetOrUrlRequired'))
       return
     }
     setError('')
@@ -473,7 +489,7 @@ export function ChatConfig(props?: { onClose?: () => void }) {
       if (first) body.model = first.model
       const res = await callApiResult(CONFIG_CONTRACTS.updateChatConfig, { body })
       if (!res.ok) {
-        setError(`接入失败：HTTP ${res.status}`)
+        setError(t('config.errConnectHttpFailed', { status: res.status }))
         return
       }
       applyPublic(res.data as unknown as ChatPublicConfig, fromPreset.id)
@@ -484,7 +500,7 @@ export function ChatConfig(props?: { onClose?: () => void }) {
         },
       })
       if (!res.ok) {
-        setError(`添加失败：HTTP ${res.status}`)
+        setError(t('config.errAddFailed', { status: res.status }))
         return
       }
       let data = res.data as unknown as ChatPublicConfig
@@ -500,7 +516,7 @@ export function ChatConfig(props?: { onClose?: () => void }) {
 
     setAdding(false)
     resetAddForm()
-    setStatus('已接入')
+    setStatus(t('config.statusConnectedAdded'))
   }
 
   async function onRemoveConnection(id: string) {
@@ -510,12 +526,12 @@ export function ChatConfig(props?: { onClose?: () => void }) {
       body: { removeCustomEndpoint: id },
     })
     if (!res.ok) {
-      setError(`删除失败：HTTP ${res.status}`)
+      setError(t('config.errDeleteFailed', { status: res.status }))
       return
     }
     applyPublic(res.data as unknown as ChatPublicConfig, 'deepseek')
     setAdding(false)
-    setStatus('已删除连接')
+    setStatus(t('config.statusDeletedConnection'))
   }
 
   /** 凡能「添加」进列表的第三方连接，都可删除（含预设接入与自定义）。 */
@@ -528,6 +544,7 @@ export function ChatConfig(props?: { onClose?: () => void }) {
     const isDef = ep.id === defaultEndpointId
     const ok = ep.configured || providers?.[ep.id]?.configured
     const removable = opts?.removable ?? canRemoveConnection(ep)
+    const displayLabel = localizeEndpointLabel(ep, locale)
     return (
       <div
         key={ep.id}
@@ -547,9 +564,9 @@ export function ChatConfig(props?: { onClose?: () => void }) {
               ok ? 'bg-(--biu-color-ok)' : 'bg-(--biu-color-text-subtle) opacity-35'
             }`}
           />
-          <span className="min-w-0 flex-1 truncate font-medium">{ep.label}</span>
+          <span className="min-w-0 flex-1 truncate font-medium">{displayLabel}</span>
           {isDef ? (
-            <span className="shrink-0 text-[9px] font-semibold tracking-wide opacity-70">默认</span>
+            <span className="shrink-0 text-[9px] font-semibold tracking-wide opacity-70">{t('config.defaultTag')}</span>
           ) : null}
           {activeRow && !removable ? <CheckIcon className="size-3 shrink-0 opacity-80" /> : null}
         </button>
@@ -559,8 +576,8 @@ export function ChatConfig(props?: { onClose?: () => void }) {
             className={`grid size-7 shrink-0 place-items-center rounded-md text-(--biu-color-text-subtle) transition-opacity hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-danger,var(--biu-color-danger)) ${
               activeRow ? 'opacity-100' : 'opacity-50 group-hover:opacity-100 focus:opacity-100'
             }`}
-            title="删除连接"
-            aria-label={`删除 ${ep.label}`}
+            title={t('config.deleteConnection')}
+            aria-label={t('config.deleteNamed', { name: displayLabel })}
             onClick={(e) => {
               e.stopPropagation()
               void onRemoveConnection(ep.id)
@@ -585,23 +602,23 @@ export function ChatConfig(props?: { onClose?: () => void }) {
       data-testid="assistant-config"
       role={asDialog ? 'dialog' : undefined}
       aria-modal={asDialog ? true : undefined}
-      aria-label={asDialog ? '模型配置' : undefined}
+      aria-label={asDialog ? t('config.title') : undefined}
       onClick={asDialog ? (e) => e.stopPropagation() : undefined}
     >
       <div className="biu-float-head">
-        <h2 className="biu-float-title">模型配置</h2>
+        <h2 className="biu-float-title">{t('config.title')}</h2>
         {asDialog ? (
           <button
             type="button"
             className="biu-float-close"
-            title="关闭"
-            aria-label="关闭"
+            title={t('config.close')}
+            aria-label={t('config.close')}
             onClick={props?.onClose}
           >
             <XMarkIcon className="size-4 shrink-0" />
           </button>
         ) : (
-          <span className="text-[length:var(--biu-font-size-1)] text-(--biu-color-text-subtle)">官方 Key / 第三方 URL</span>
+          <span className="text-[length:var(--biu-font-size-1)] text-(--biu-color-text-subtle)">{t('config.subtitle')}</span>
         )}
       </div>
 
@@ -610,14 +627,14 @@ export function ChatConfig(props?: { onClose?: () => void }) {
         <aside className="flex w-[200px] shrink-0 flex-col border-r border-(--biu-color-border-strong)">
           <div className="min-h-0 flex-1 overflow-y-auto py-1">
             <div className="px-3 pt-2 pb-1 text-[10px] font-semibold tracking-wide text-(--biu-color-text-subtle) uppercase">
-              官方
+              {t('config.group.official')}
             </div>
             {officialList.map((ep) => providerRow(ep, { removable: false }))}
 
             {connectedThird.length > 0 ? (
               <>
                 <div className="px-3 pt-3 pb-1 text-[10px] font-semibold tracking-wide text-(--biu-color-text-subtle) uppercase">
-                  第三方
+                  {t('config.group.thirdParty')}
                 </div>
                 {connectedThird.map((ep) => providerRow(ep, { removable: true }))}
               </>
@@ -642,7 +659,7 @@ export function ChatConfig(props?: { onClose?: () => void }) {
               }}
             >
               <PlusIcon className="size-3.5" />
-              添加连接
+              {t('config.addConnection')}
             </button>
           </div>
         </aside>
@@ -652,15 +669,15 @@ export function ChatConfig(props?: { onClose?: () => void }) {
           {adding ? (
             <>
               <div className="border-b border-(--biu-color-border) px-4 py-3">
-                <h3 className="text-[14px] font-semibold text-(--biu-color-text)">添加连接</h3>
+                <h3 className="text-[14px] font-semibold text-(--biu-color-text)">{t('config.addConnection')}</h3>
                 <p className="mt-0.5 text-[length:var(--biu-font-size-1)] text-(--biu-color-text-subtle)">
-                  搜索预设，或输入名称创建自定义连接
+                  {t('config.addConnectionSubtitle')}
                 </p>
               </div>
               <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-3 py-2">
                 {/* Notion 风格属性行：连接选择 */}
                 <div className="flex items-start gap-3 rounded-md px-2 py-2 hover:bg-(--biu-color-bg-hover)">
-                  <div className="w-18 shrink-0 pt-[7px] text-[length:var(--biu-font-size-2)] text-(--biu-color-text-subtle)">连接</div>
+                  <div className="w-18 shrink-0 pt-[7px] text-[length:var(--biu-font-size-2)] text-(--biu-color-text-subtle)">{t('config.field.connection')}</div>
                   <div className="relative min-w-0 flex-1" ref={pickerRef}>
                     {!pickerOpen && (selectedPreset || newLabel.trim()) ? (
                       <button
@@ -668,7 +685,7 @@ export function ChatConfig(props?: { onClose?: () => void }) {
                         className="flex w-full items-center gap-2 rounded-md border border-transparent px-2 py-[6px] text-left transition-colors hover:border-(--biu-color-border) hover:bg-(--biu-color-bg-faint)"
                         onClick={() => {
                           setPickerOpen(true)
-                          setPickerQuery(selectedPreset?.label || newLabel || '')
+                          setPickerQuery((selectedPreset ? localizeEndpointLabel(selectedPreset, locale) : '') || newLabel || '')
                           requestAnimationFrame(() => {
                             pickerInputRef.current?.focus()
                             pickerInputRef.current?.select()
@@ -676,18 +693,18 @@ export function ChatConfig(props?: { onClose?: () => void }) {
                         }}
                       >
                         <span className="min-w-0 flex-1 truncate text-[length:var(--biu-font-size-3)] text-(--biu-color-text)">
-                          {selectedPreset ? selectedPreset.label : newLabel.trim()}
+                          {selectedPreset ? localizeEndpointLabel(selectedPreset, locale) : newLabel.trim()}
                         </span>
                         {!selectedPreset ? (
                           <span className="shrink-0 rounded-sm bg-(--biu-color-bg-faint) px-1.5 py-0.5 text-[10px] text-(--biu-color-text-subtle)">
-                            自定义
+                            {t('config.customBadge')}
                           </span>
                         ) : null}
                         <span
                           role="button"
                           tabIndex={0}
                           className="grid size-5 shrink-0 place-items-center rounded-sm text-(--biu-color-text-subtle) hover:bg-(--biu-color-bg-hover-strong) hover:text-(--biu-color-text)"
-                          aria-label="清除"
+                          aria-label={t('config.clear')}
                           onClick={(e) => {
                             e.stopPropagation()
                             clearConnectionPick()
@@ -715,7 +732,7 @@ export function ChatConfig(props?: { onClose?: () => void }) {
                         <input
                           ref={pickerInputRef}
                           className="min-w-0 flex-1 bg-transparent text-[length:var(--biu-font-size-3)] text-(--biu-color-text) outline-none placeholder:text-(--biu-color-text-placeholder)"
-                          placeholder="搜索或创建连接…"
+                          placeholder={t('config.searchOrCreatePlaceholder')}
                           value={pickerQuery}
                           onChange={(e) => {
                             setPickerQuery(e.target.value)
@@ -732,7 +749,7 @@ export function ChatConfig(props?: { onClose?: () => void }) {
                               }
                             }
                           }}
-                          aria-label="搜索或创建连接"
+                          aria-label={t('config.searchOrCreateAria')}
                           aria-expanded={pickerOpen}
                           aria-controls="connection-picker-menu"
                         />
@@ -774,10 +791,10 @@ export function ChatConfig(props?: { onClose?: () => void }) {
                                   >
                                     <span className="min-w-0 flex-1">
                                       <span className="block truncate text-[length:var(--biu-font-size-3)] text-(--biu-color-text)">
-                                        {ep.label}
+                                        {localizeEndpointLabel(ep, locale)}
                                       </span>
                                       <span className="block truncate font-mono text-[10px] text-(--biu-color-text-subtle)">
-                                        {ep.note || ep.defaultBaseUrl || ep.baseUrl}
+                                        {localizeEndpointNote(ep, locale) || ep.defaultBaseUrl || ep.baseUrl}
                                       </span>
                                     </span>
                                   </button>
@@ -787,7 +804,7 @@ export function ChatConfig(props?: { onClose?: () => void }) {
                           ))
                         ) : !canCreateFromQuery ? (
                           <div className="px-3 py-4 text-center text-[length:var(--biu-font-size-2)] text-(--biu-color-text-subtle)">
-                            没有匹配的预设
+                            {t('config.noMatchingPresets')}
                           </div>
                         ) : null}
 
@@ -806,9 +823,9 @@ export function ChatConfig(props?: { onClose?: () => void }) {
                                 <PlusIcon className="size-3" />
                               </span>
                               <span className="min-w-0 text-[length:var(--biu-font-size-3)] text-(--biu-color-text)">
-                                创建「
+                                {t('config.createPrefix')}
                                 <span className="font-medium">{pickerQuery.trim()}</span>
-                                」
+                                {t('config.createSuffix')}
                               </span>
                             </button>
                           </>
@@ -830,7 +847,7 @@ export function ChatConfig(props?: { onClose?: () => void }) {
                               <span className="grid size-5 shrink-0 place-items-center rounded-sm bg-(--biu-color-bg-faint) text-(--biu-color-text-muted)">
                                 <PlusIcon className="size-3" />
                               </span>
-                              <span className="text-[length:var(--biu-font-size-3)] text-(--biu-color-text-muted)">自定义 Base URL…</span>
+                              <span className="text-[length:var(--biu-font-size-3)] text-(--biu-color-text-muted)">{t('config.customBaseUrl')}</span>
                             </button>
                           </>
                         ) : null}
@@ -842,7 +859,7 @@ export function ChatConfig(props?: { onClose?: () => void }) {
 
                 {!selectedPreset ? (
                   <div className="flex items-center gap-3 rounded-md px-2 py-2 hover:bg-(--biu-color-bg-hover)">
-                    <div className="w-18 shrink-0 text-[length:var(--biu-font-size-2)] text-(--biu-color-text-subtle)">名称</div>
+                    <div className="w-18 shrink-0 text-[length:var(--biu-font-size-2)] text-(--biu-color-text-subtle)">{t('config.field.name')}</div>
                     <input
                       className="min-w-0 flex-1 rounded-md border border-transparent bg-transparent px-2 py-[6px] text-[length:var(--biu-font-size-3)] text-(--biu-color-text) outline-none placeholder:text-(--biu-color-text-placeholder) hover:border-(--biu-color-border) focus:border-(--biu-color-text-subtle) focus:bg-(--biu-color-bg-input)"
                       placeholder="My OneAPI"
@@ -854,11 +871,11 @@ export function ChatConfig(props?: { onClose?: () => void }) {
 
                 {!selectedPreset ? (
                   <div className="flex items-center gap-3 rounded-md px-2 py-2 hover:bg-(--biu-color-bg-hover)">
-                    <div className="w-18 shrink-0 text-[length:var(--biu-font-size-2)] text-(--biu-color-text-subtle)">协议</div>
+                    <div className="w-18 shrink-0 text-[length:var(--biu-font-size-2)] text-(--biu-color-text-subtle)">{t('config.field.protocol')}</div>
                     <div className="flex gap-1">
                       {(
                         [
-                          { id: 'openai-compat' as const, label: 'OpenAI 兼容' },
+                          { id: 'openai-compat' as const, label: t('config.protocol.openaiCompat') },
                           { id: 'anthropic' as const, label: 'Anthropic' },
                         ] as const
                       ).map((opt) => (
@@ -895,7 +912,7 @@ export function ChatConfig(props?: { onClose?: () => void }) {
                     className="min-w-0 flex-1 rounded-md border border-transparent bg-transparent px-2 py-[6px] text-[length:var(--biu-font-size-3)] text-(--biu-color-text) outline-none placeholder:text-(--biu-color-text-placeholder) hover:border-(--biu-color-border) focus:border-(--biu-color-text-subtle) focus:bg-(--biu-color-bg-input)"
                     type="password"
                     autoComplete="off"
-                    placeholder="sk-…（可选，稍后可补）"
+                    placeholder={t('config.apiKeyOptionalPlaceholder')}
                     value={newKey}
                     onChange={(e) => setNewKey(e.target.value)}
                   />
@@ -913,7 +930,7 @@ export function ChatConfig(props?: { onClose?: () => void }) {
                     resetAddForm()
                   }}
                 >
-                  取消
+                  {t('config.cancel')}
                 </button>
                 <button
                   type="button"
@@ -921,7 +938,7 @@ export function ChatConfig(props?: { onClose?: () => void }) {
                   style={{ background: 'var(--biu-color-text)' }}
                   onClick={() => void onAddConnection()}
                 >
-                  接入
+                  {t('config.connect')}
                 </button>
               </div>
             </>
@@ -930,10 +947,10 @@ export function ChatConfig(props?: { onClose?: () => void }) {
               <div className="flex items-start justify-between gap-3 border-b border-(--biu-color-border) px-4 py-3">
                 <div className="min-w-0">
                   <h3 className="truncate text-[14px] font-semibold text-(--biu-color-text)">
-                    {isOfficial(active.id) ? OFFICIAL_META[active.id].label : active.label}
+                    {isOfficial(active.id) ? OFFICIAL_META[active.id].label : localizeEndpointLabel(active, locale)}
                   </h3>
                   <p className="mt-0.5 truncate text-[length:var(--biu-font-size-1)] text-(--biu-color-text-subtle)">
-                    {active.note || active.baseUrl}
+                    {localizeEndpointNote(active, locale) || active.baseUrl}
                   </p>
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
@@ -944,11 +961,11 @@ export function ChatConfig(props?: { onClose?: () => void }) {
                         : 'bg-(--biu-color-bg-hover) text-(--biu-color-text-subtle)'
                     }`}
                   >
-                    {configured ? '已配置' : '未配置'}
+                    {configured ? t('config.configured') : t('config.unconfigured')}
                   </span>
                   {isDefaultProvider ? (
                     <span className="rounded-md bg-(--biu-color-text-soft) px-2 py-0.5 text-[10px] font-medium text-(--biu-color-text)">
-                      当前默认
+                      {t('config.currentDefault')}
                     </span>
                   ) : null}
                 </div>
@@ -961,8 +978,8 @@ export function ChatConfig(props?: { onClose?: () => void }) {
                     <button
                       type="button"
                       className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[length:var(--biu-font-size-1)] font-medium text-(--biu-color-text-muted) hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text) disabled:opacity-50"
-                      title="测试连接"
-                      aria-label="测试连接"
+                      title={t('config.testConnection')}
+                      aria-label={t('config.testConnection')}
                       data-testid="test-connection"
                       disabled={testing}
                       onClick={() => void onTestConnection()}
@@ -972,7 +989,7 @@ export function ChatConfig(props?: { onClose?: () => void }) {
                       ) : (
                         <SignalSlashIcon className="size-3.5" />
                       )}
-                      {testing ? '测试中' : '测试连接'}
+                      {testing ? t('config.testing') : t('config.testConnection')}
                     </button>
                   </span>
                   <input
@@ -982,10 +999,10 @@ export function ChatConfig(props?: { onClose?: () => void }) {
                     data-testid={isOfficial(active.id) ? `key-${active.id}` : 'key-third'}
                     placeholder={
                       configured
-                        ? `已配置 · 输入新 Key 可覆盖（${active.hint || active.placeholder}）`
+                        ? t('config.keyConfiguredPlaceholder', { hint: active.hint || localizeEndpointPlaceholder(active, locale) })
                         : isOfficial(active.id)
                           ? OFFICIAL_META[active.id].placeholder
-                          : active.placeholder
+                          : localizeEndpointPlaceholder(active, locale)
                     }
                     value={keyDraft}
                     onChange={(e) => setKeyDraft(e.target.value)}
@@ -995,7 +1012,7 @@ export function ChatConfig(props?: { onClose?: () => void }) {
                   ) : null}
                   {!secretsLocalOnly ? (
                     <span className="text-[length:var(--biu-font-size-1)] text-(--biu-color-text-subtle)">
-                      云端按当前账号加密保存，仅用于调用模型，绝不注入到 Agent 沙箱环境。
+                      {t('config.cloudEncryptedHint')}
                     </span>
                   ) : null}
                 </label>
@@ -1014,23 +1031,25 @@ export function ChatConfig(props?: { onClose?: () => void }) {
                   </label>
                 ) : (
                   <p className="text-[length:var(--biu-font-size-1)] text-(--biu-color-text-subtle)">
-                    官方地址：<span className="font-mono text-[10px]">{active.defaultBaseUrl}</span>
+                    {t('config.officialUrlPrefix')}<span className="font-mono text-[10px]">{active.defaultBaseUrl}</span>
                   </p>
                 )}
 
                 <div className="flex flex-col gap-2">
                   <div className="flex items-center justify-between">
                     <span className="text-[length:var(--biu-font-size-1)] font-semibold text-(--biu-color-text-subtle)">
-                      模型
+                      {t('config.modelsLabel')}
                       <span className="ml-1 font-normal">· {activeModels.length}</span>
                     </span>
-                    <span className="text-[10px] text-(--biu-color-text-subtle)">点击设为默认</span>
+                    <span className="text-[10px] text-(--biu-color-text-subtle)">{t('config.clickToSetDefault')}</span>
                   </div>
 
                   {activeModels.length ? (
                     <ul className="flex max-h-[220px] flex-col gap-0.5 overflow-y-auto rounded-lg border border-(--biu-color-border) p-1">
                       {activeModels.map((m) => {
                         const selected = isDefaultProvider && m.model === defaultModel
+                        const modelLabel = localizeModelLabel(m, locale)
+                        const modelNote = localizeModelNote(m.note, locale)
                         return (
                           <li key={m.id}>
                             <button
@@ -1044,10 +1063,10 @@ export function ChatConfig(props?: { onClose?: () => void }) {
                               onClick={() => void pickDefaultModel(m)}
                             >
                               <span className="min-w-0 flex-1">
-                                <span className="block truncate text-[length:var(--biu-font-size-2)] font-medium">{m.label}</span>
+                                <span className="block truncate text-[length:var(--biu-font-size-2)] font-medium">{modelLabel}</span>
                                 <span className="block truncate font-mono text-[10px] opacity-55">
                                   {m.model}
-                                  {m.note ? ` · ${m.note}` : ''}
+                                  {modelNote ? ` · ${modelNote}` : ''}
                                 </span>
                               </span>
                               {m.builtin === false ? (
@@ -1055,8 +1074,8 @@ export function ChatConfig(props?: { onClose?: () => void }) {
                                   role="button"
                                   tabIndex={0}
                                   className="grid size-6 shrink-0 place-items-center rounded-md text-(--biu-color-text-subtle) hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-danger,var(--biu-color-danger))"
-                                  title="删除模型"
-                                  aria-label={`删除 ${m.label}`}
+                                  title={t('config.deleteModel')}
+                                  aria-label={t('config.deleteNamed', { name: modelLabel })}
                                   onClick={(e) => {
                                     e.stopPropagation()
                                     void onRemoveModel(m.id)
@@ -1078,13 +1097,13 @@ export function ChatConfig(props?: { onClose?: () => void }) {
                       })}
                     </ul>
                   ) : (
-                    <p className="text-[length:var(--biu-font-size-1)] text-(--biu-color-text-subtle)">暂无模型，在下方添加 model id</p>
+                    <p className="text-[length:var(--biu-font-size-1)] text-(--biu-color-text-subtle)">{t('config.noModelsHint')}</p>
                   )}
 
                   <div className="flex gap-2">
                     <input
                       className={inputCls}
-                      placeholder="添加模型 ID"
+                      placeholder={t('config.addModelPlaceholder')}
                       value={newModelName}
                       onChange={(e) => setNewModelName(e.target.value)}
                       onKeyDown={(e) => {
@@ -1100,7 +1119,7 @@ export function ChatConfig(props?: { onClose?: () => void }) {
                       onClick={() => void onAddModel()}
                     >
                       <PlusIcon className="size-3.5" />
-                      添加
+                      {t('config.add')}
                     </button>
                   </div>
                 </div>
@@ -1112,7 +1131,7 @@ export function ChatConfig(props?: { onClose?: () => void }) {
                     onClick={() => void onRemoveConnection(active.id)}
                   >
                     <TrashGlyph className="size-3" />
-                    删除此连接
+                    {t('config.deleteThisConnection')}
                   </button>
                 ) : null}
               </div>
@@ -1129,7 +1148,7 @@ export function ChatConfig(props?: { onClose?: () => void }) {
                     disabled={saving}
                     onClick={() => void saveCurrent({ makeDefault: true })}
                   >
-                    设为默认
+                    {t('config.setAsDefault')}
                   </button>
                 ) : null}
                 <button
@@ -1139,13 +1158,13 @@ export function ChatConfig(props?: { onClose?: () => void }) {
                   disabled={saving}
                   onClick={() => void saveCurrent()}
                 >
-                  {saving ? '保存中…' : '保存'}
+                  {saving ? t('config.saving') : t('config.save')}
                 </button>
               </div>
             </>
           ) : (
             <div className="grid flex-1 place-items-center text-[length:var(--biu-font-size-2)] text-(--biu-color-text-subtle)">
-              从左侧选择 Provider
+              {t('config.selectProviderHint')}
             </div>
           )}
         </div>

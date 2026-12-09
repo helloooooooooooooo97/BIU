@@ -1,5 +1,9 @@
 import './outline-nav.css'
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
+import { useT } from '@biu/public-i18n/react'
+import { BIU_UI_I18N_NS, ensureBiuUiLocales } from './locales/index.ts'
+
+ensureBiuUiLocales()
 
 export type OutlineNavItem = {
   id: string
@@ -31,7 +35,7 @@ export function scrollOutlineTarget(el: HTMLElement | null) {
 /** 左侧刻度条 + 悬停展开列表。聊天区和会话详情共用。 */
 export function OutlineNav({
   items,
-  label = '消息大纲',
+  label,
   testId = 'chat-outline',
   onSelect,
 }: {
@@ -40,6 +44,8 @@ export function OutlineNav({
   testId?: string
   onSelect: (id: string) => void
 }) {
+  const t = useT(BIU_UI_I18N_NS)
+  const resolvedLabel = label ?? t('outlineNav.defaultLabel')
   const railRef = useRef<HTMLDivElement>(null)
   const panelRef = useRef<HTMLElement>(null)
   const leaveTimer = useRef(0)
@@ -107,7 +113,7 @@ export function OutlineNav({
   return (
     <aside
       className="chat-outline"
-      aria-label={label}
+      aria-label={resolvedLabel}
       data-testid={testId}
       onMouseEnter={hoverRail}
       onMouseMove={hoverRail}

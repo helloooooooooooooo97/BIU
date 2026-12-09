@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useT } from '@biu/public-i18n/react'
 import { DbCommand, DbCommandInput, DbCommandList, useInsideDbCommand } from '@biu/biu-ui/db-search'
+import { FS_NAMESPACE } from './locales/index.ts'
 
 export function flyoutQueryMatch(text: string, q: string) {
   const needle = q.trim().toLowerCase()
@@ -16,6 +18,7 @@ export function FlyoutSearch({
   onChange: (next: string) => void
   onListKeyDown?: (event: KeyboardEvent<HTMLInputElement>) => void
 }) {
+  const t = useT(FS_NAMESPACE)
   const ref = useRef<HTMLInputElement>(null)
   const insideCommand = useInsideDbCommand()
   useEffect(() => {
@@ -39,8 +42,8 @@ export function FlyoutSearch({
         className="tasks-sort-search font-medium"
         data-testid="tasks-sort-search"
         value={value}
-        placeholder="搜索…"
-        aria-label="搜索"
+        placeholder={t('flyout.searchPlaceholder')}
+        aria-label={t('flyout.searchAria')}
         onValueChange={onChange}
         onKeyDown={handleKeyDown}
       />
@@ -52,8 +55,8 @@ export function FlyoutSearch({
       className="tasks-sort-search font-medium"
       data-testid="tasks-sort-search"
       value={value}
-      placeholder="搜索…"
-      aria-label="搜索"
+      placeholder={t('flyout.searchPlaceholder')}
+      aria-label={t('flyout.searchAria')}
       onChange={(event) => onChange(event.target.value)}
       onKeyDown={handleKeyDown}
     />
@@ -61,9 +64,10 @@ export function FlyoutSearch({
 }
 
 export function FlyoutEmpty() {
+  const t = useT(FS_NAMESPACE)
   return (
     <div className="tasks-viewdd-empty" data-testid="tasks-sort-empty">
-      没有匹配项
+      {t('flyout.empty')}
     </div>
   )
 }
@@ -77,12 +81,13 @@ export function SearchableFlyout({
   defaultValue?: string
   children: (q: string) => ReactNode
 }) {
+  const t = useT(FS_NAMESPACE)
   const [q, setQ] = useState('')
   return (
     <DbCommand
       className={`fsdb-tool-flyout ${className}`}
       role="menu"
-      label="搜索"
+      label={t('flyout.searchAria')}
       defaultValue={defaultValue}
       onKeyDown={(event) => {
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Enter') {
@@ -91,7 +96,7 @@ export function SearchableFlyout({
       }}
     >
       <FlyoutSearch value={q} onChange={setQ} />
-      <DbCommandList className="tasks-sort-list" label="选项">
+      <DbCommandList className="tasks-sort-list" label={t('flyout.optionsLabel')}>
         {children(q)}
       </DbCommandList>
     </DbCommand>

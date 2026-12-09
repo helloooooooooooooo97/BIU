@@ -15,6 +15,7 @@ import { patchEditorCommentsUi, useEditorCommentsUi } from './editor-view-state.
 import type { InlineEditTarget } from './inline-edit-popover.tsx'
 import { markdownLocusFromRange } from './markdown-locus.ts'
 import { recordTitle } from './record-editor-chrome.tsx'
+import { tEditor } from './locales/index.ts'
 
 export function scrollEditorPosIntoView(editor: Editor, pos: number) {
   try {
@@ -268,12 +269,12 @@ export function useRecordEditorComments({
   const askAiForComment = (thread: CommentThread) => {
     const quote = thread.root.anchor?.quote || thread.root.anchor?.originalQuote || ''
     const lines = [
-      quote ? `批注原文：「${quote}」` : '',
-      `批注内容：${thread.root.body}`,
-      ...thread.replies.map((r) => `回复（${r.author}）：${r.body}`),
+      quote ? tEditor('comment.aiQuoteLine', { quote }) : '',
+      tEditor('comment.aiBodyLine', { body: thread.root.body }),
+      ...thread.replies.map((r) => tEditor('comment.aiReplyLine', { author: r.author, body: r.body })),
     ].filter(Boolean)
     const fullText = lines.join('\n')
-    const label = pickPreview(`批注：${thread.root.body}`, 80) || '批注'
+    const label = pickPreview(tEditor('comment.aiLabelPrefix', { body: thread.root.body }), 80) || tEditor('comment.aiLabelFallback')
     const route = typeof window === 'undefined' ? '' : window.location.pathname
     const baseRef = {
       kind: 'text' as const,

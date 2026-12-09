@@ -1,4 +1,8 @@
+import { useT } from '@biu/public-i18n/react'
+import { FS_NAMESPACE } from './locales/index.ts'
+
 export function PageContentLoading() {
+  const t = useT(FS_NAMESPACE)
   return (
     <div
       className="fsdb-content-loading"
@@ -20,7 +24,7 @@ export function PageContentLoading() {
           <div className="fsdb-doc-skel-bar" style={{ width: '48%' }} />
         </div>
       </div>
-      <span className="sr-only">正在加载正文</span>
+      <span className="sr-only">{t('pageStatus.loading')}</span>
     </div>
   )
 }
@@ -32,12 +36,13 @@ export function PageContentFailed({
   error?: string
   onRetry?: () => void
 }) {
+  const t = useT(FS_NAMESPACE)
   return (
     <div className="fsdb-content-failed" data-testid="page-content-failed" role="alert">
-      <p>{error?.trim() || '正文加载失败'}</p>
+      <p>{error?.trim() || t('pageStatus.loadFailed')}</p>
       {onRetry ? (
         <button type="button" className="fsdb-content-retry" onClick={onRetry}>
-          重试
+          {t('pageStatus.retry')}
         </button>
       ) : null}
     </div>

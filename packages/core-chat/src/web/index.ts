@@ -69,7 +69,7 @@ export function apply(ctx: Context) {
       sessions = ui.decorate('/agents', mod.sessionsChrome())
       chatView = ui.registerContentView('/agents', {
         id: 'chat',
-        label: '聊天',
+        label: mod.chatViewLabel(),
         plugin: 'core-chat',
         Icon: ChatBubbleLeftRightIcon,
         Body: (props) =>

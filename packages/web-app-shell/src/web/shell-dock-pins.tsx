@@ -1,6 +1,8 @@
 import { lazy, memo, Suspense, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useLocation, useNavigate } from 'react-router-dom'
+import { useT } from '@biu/public-i18n/react'
+import './locales/index.ts'
 import type { SlotProps, SlotsService } from '@biu/web-slots'
 import { useSlotEntries } from '@biu/web-slots'
 import {
@@ -355,6 +357,7 @@ export const ShellChannelStagePane = memo(function ShellChannelStagePane({
   toggleInspector: () => void
   renderSlot: SlotProps['renderSlot']
 }) {
+  const t = useT('shell')
   const entries = useSlotEntries(slots, 'channel-stage')
   return (
     <>
@@ -369,7 +372,7 @@ export const ShellChannelStagePane = memo(function ShellChannelStagePane({
             expandSidebar={expandSidebar}
             inspectorOpen={canCollapseChat ? true : inspectorOpen}
             toggleInspector={canCollapseChat ? onCollapseChat : toggleInspector}
-            rightToggleTitle={canCollapseChat ? '收起聊天' : undefined}
+            rightToggleTitle={canCollapseChat ? t('shell.collapseChat') : undefined}
             renderSlot={renderSlot}
           />
         )

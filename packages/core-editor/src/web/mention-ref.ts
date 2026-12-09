@@ -1,11 +1,22 @@
 import { emitAppEvent } from '@biu/web-client/app-events'
 import type { MentionKind } from './mention-kind.tsx'
+import { tEditor } from './locales/index.ts'
+
+function mentionScope(kind: MentionKind, key: string, path: string) {
+  return {
+    kind,
+    get label() {
+      return tEditor(key)
+    },
+    path,
+  }
+}
 
 export const MENTION_SCOPES: Array<{ kind: MentionKind; label: string; path: string }> = [
-  { kind: 'page', label: '页面', path: '/pages' },
-  { kind: 'block', label: '组件', path: '/editor-blocks' },
-  { kind: 'tag', label: '标签', path: '/tags' },
-  { kind: 'session', label: '代理', path: '/agents' },
+  mentionScope('page', 'mention.scopePage', '/pages'),
+  mentionScope('block', 'mention.scopeBlock', '/editor-blocks'),
+  mentionScope('tag', 'mention.scopeTag', '/tags'),
+  mentionScope('session', 'mention.scopeSession', '/agents'),
 ]
 
 const KIND_SET = new Set<string>(MENTION_SCOPES.map((item) => item.kind))

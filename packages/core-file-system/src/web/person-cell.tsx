@@ -11,8 +11,10 @@ import { AGENTS_COLLECTION_PATH, WORKSPACE_MEMBERS_COLLECTION_PATH } from './dat
 import { listCollection } from './db-client.ts'
 import { showRecordInInspector } from './inspector-db-route.ts'
 import { registerWorkspaceCache } from './workspace-client-store.ts'
+import { useT } from '@biu/public-i18n/react'
 import { useWorkspaceProfile } from '@biu/biu-ui/use-workspace-profile'
 import { profileDisplayName } from '@biu/web-client/workspace-profile'
+import { FS_NAMESPACE } from './locales/index.ts'
 
 type ChatPerson = {
   id: string
@@ -218,6 +220,7 @@ function isBiuOfficialPerson(person: PersonValue): boolean {
 }
 
 export function PersonFace({ value, empty = '' }: { value: unknown; empty?: string }) {
+  const t = useT(FS_NAMESPACE)
   const profile = useWorkspaceProfile()
   const people = asPersonList(value)
   const hasUserWithAccount = people.some((person) => person.kind === 'user' && Boolean(person.accountId))
@@ -289,7 +292,7 @@ export function PersonFace({ value, empty = '' }: { value: unknown; empty?: stri
               key={personKey(person) || person.name}
               type="button"
               className="fsdb-person is-link"
-              title={label ? `在右侧打开 ${label}` : '在右侧打开'}
+              title={label ? t('person.openInInspectorWithName', { name: label }) : t('person.openInInspector')}
               onClick={(event) => {
                 event.stopPropagation()
                 openPersonInInspector(person)
@@ -334,6 +337,7 @@ export function PersonPickPanel({
   onChange: (next: PersonValue) => void
   onPicked?: () => void
 }) {
+  const t = useT(FS_NAMESPACE)
   const current = asPerson(value)
   const selected = personKey(current)
   const [members, setMembers] = useState<MemberPerson[]>([])
@@ -410,16 +414,16 @@ export function PersonPickPanel({
       className="fsdb-person-pick"
       query={query}
       onQuery={setQuery}
-      placeholder="搜索成员或代理"
+      placeholder={t('person.searchPlaceholder')}
       onEnter={pickFirst}
       empty={
         loading ? (
           <div className="fsdb-person-loading">
             <ArrowPathIcon className="size-[14px] fsdb-spin" aria-hidden />
-            加载成员和代理…
+            {t('person.loading')}
           </div>
         ) : !visibleMembers.length && !visibleAgents.length ? (
-          <div className="fsdb-person-loading">没有匹配的成员或代理</div>
+          <div className="fsdb-person-loading">{t('person.empty')}</div>
         ) : null
       }
     >

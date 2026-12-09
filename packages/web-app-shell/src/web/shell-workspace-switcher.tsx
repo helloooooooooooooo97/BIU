@@ -1,8 +1,11 @@
 import './shell-workspace.css'
+import './locales/index.ts'
 import { lazy, Suspense, useContext, useEffect, useRef, useState } from 'react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { UNSAFE_NavigationContext } from 'react-router-dom'
+import { translateApiError } from '@biu/web-client/api-client'
 import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
+import { useT } from '@biu/public-i18n/react'
 import { resetWorkspaceClientCaches } from '@biu/web-client/cache'
 import { overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
 import { syncWorkspaceEndpoint } from '@biu/web-client/workspace-transport'
@@ -43,6 +46,7 @@ function useOptionalRouterNavigate(): (to: string) => void {
 }
 
 export function ShellWorkspaceSwitcher({ onWorkspaceSettings }: { onWorkspaceSettings?: () => void }) {
+  const t = useT('shell')
   const workspaceProfile = useWorkspaceProfile()
   const navigateInApp = useOptionalRouterNavigate()
   const workspaces = useShellAccountStore((s) => s.workspaces)
@@ -115,7 +119,7 @@ export function ShellWorkspaceSwitcher({ onWorkspaceSettings }: { onWorkspaceSet
   const createWorkspace = (location: 'device' | 'cloud') => {
     const token = readAccountToken()
     if (!token || creatingLocation) return
-    const name = location === 'device' ? '本机空间' : '云端空间'
+    const name = location === 'device' ? t('workspaceSwitcher.defaultDeviceName') : t('workspaceSwitcher.defaultCloudName')
     setCreateError('')
     setCreatingLocation(location)
     void accountFetch(token, '/api/account/workspaces', {
@@ -143,7 +147,7 @@ export function ShellWorkspaceSwitcher({ onWorkspaceSettings }: { onWorkspaceSet
       })
       .catch((error) => {
         setCreatingLocation(null)
-        setCreateError(error instanceof Error ? error.message : '创建失败')
+        setCreateError(translateApiError(error, t('workspaceSwitcher.createFailed')))
       })
   }
   return (
@@ -160,7 +164,7 @@ export function ShellWorkspaceSwitcher({ onWorkspaceSettings }: { onWorkspaceSet
           <button
             type="button"
             className={`shell-workspace-switcher${open ? ' is-open' : ''}`}
-            aria-label="切换空间"
+            aria-label={t('workspaceSwitcher.switchAria')}
             data-testid="shell-workspace-switcher"
             onPointerDown={(event) => {
               if (event.button === 0 && !event.ctrlKey) {
@@ -206,7 +210,7 @@ export function ShellWorkspaceSwitcher({ onWorkspaceSettings }: { onWorkspaceSet
             sideOffset={4}
             collisionPadding={8}
             className="shell-workspace-menu"
-            aria-label="选择空间"
+            aria-label={t('workspaceSwitcher.selectAria')}
             data-testid="shell-workspace-menu"
             style={{ minWidth: 240, zIndex: overlayZ(100) }}
             onCloseAutoFocus={(event) => event.preventDefault()}
@@ -252,7 +256,7 @@ export function ShellWorkspaceSwitcher({ onWorkspaceSettings }: { onWorkspaceSet
                 }}
               >
                 <PlusIcon className="size-4" />
-                <span>{hostOnline && creatingLocation ? '正在创建…' : '创建空间'}</span>
+                <span>{hostOnline && creatingLocation ? t('workspaceSwitcher.creating') : t('workspaceSwitcher.createWorkspace')}</span>
               </DropdownMenu.Item>
               {hostOnline && createError ? <p className="shell-workspace-create-error" role="alert">{createError}</p> : null}
               <DropdownMenu.Item
@@ -263,13 +267,13 @@ export function ShellWorkspaceSwitcher({ onWorkspaceSettings }: { onWorkspaceSet
                 }}
               >
                 <Cog6ToothIcon className="size-4" />
-                <span>空间设置</span>
+                <span>{t('workspaceSwitcher.workspaceSettings')}</span>
               </DropdownMenu.Item>
               {hostOnline ? null : (() => {
                 const isDeviceActive = current.location !== 'cloud'
                 const localShownName = isDeviceActive
-                  ? (workspaceProfile.name || workspaceProfile.fallbackName || localAccount || '本机账号')
-                  : (localAccount || '本机账号')
+                  ? (workspaceProfile.name || workspaceProfile.fallbackName || localAccount || t('workspaceSwitcher.localAccount'))
+                  : (localAccount || t('workspaceSwitcher.localAccount'))
                 const localShownAvatar = isDeviceActive
                   ? (workspaceProfile.hydrated ? workspaceProfile.avatar : (workspaceProfile.avatar || localAvatar))
                   : localAvatar
@@ -287,7 +291,7 @@ export function ShellWorkspaceSwitcher({ onWorkspaceSettings }: { onWorkspaceSet
                   </span>
                   <button
                     type="button"
-                    aria-label="退出"
+                    aria-label={t('workspaceSwitcher.logout')}
                     data-testid="shell-workspace-local-logout"
                     onClick={() => {
                       setOpen(false)
@@ -308,8 +312,8 @@ export function ShellWorkspaceSwitcher({ onWorkspaceSettings }: { onWorkspaceSet
                   ? (workspaceProfile.hydrated ? workspaceProfile.avatar : (workspaceProfile.avatar || activeCloud?.avatar || ''))
                   : (activeCloud?.avatar || '')
                 const cloudShownName = isCloudActive
-                  ? (workspaceProfile.name || workspaceProfile.fallbackName || activeCloud?.name || activeCloud?.email || '暂时无账号')
-                  : (activeCloud?.name || activeCloud?.email || '暂时无账号')
+                  ? (workspaceProfile.name || workspaceProfile.fallbackName || activeCloud?.name || activeCloud?.email || t('workspaceSwitcher.noAccount'))
+                  : (activeCloud?.name || activeCloud?.email || t('workspaceSwitcher.noAccount'))
                 return (
                   <div className="shell-workspace-menu-account" data-testid="shell-workspace-cloud-account">
                     {hostOnline ? (
@@ -333,13 +337,13 @@ export function ShellWorkspaceSwitcher({ onWorkspaceSettings }: { onWorkspaceSet
                     )}
                     <span className="shell-workspace-menu-copy">
                       <strong className={!hostOnline && !activeCloud ? 'is-empty' : ''}>
-                        {hostOnline ? (shownName || '云端账号') : cloudShownName}
+                        {hostOnline ? (shownName || t('workspaceSwitcher.cloudAccount')) : cloudShownName}
                       </strong>
                     </span>
                     <span className="shell-workspace-menu-account-actions">
                       <button
                         type="button"
-                        aria-label="退出"
+                        aria-label={t('workspaceSwitcher.logout')}
                         data-testid="shell-workspace-cloud-logout"
                         onClick={() => {
                           if (hostOnline) {
@@ -375,7 +379,7 @@ export function ShellWorkspaceSwitcher({ onWorkspaceSettings }: { onWorkspaceSet
                           <DropdownMenu.SubTrigger asChild>
                             <button
                               type="button"
-                              aria-label="更多在线账号"
+                              aria-label={t('workspaceSwitcher.moreOnlineAccounts')}
                               aria-expanded={cloudMenuOpen}
                               data-testid="shell-workspace-cloud-expand"
                               onPointerDown={(event) => {
@@ -400,7 +404,7 @@ export function ShellWorkspaceSwitcher({ onWorkspaceSettings }: { onWorkspaceSet
                               sideOffset={8}
                               collisionPadding={8}
                               className="shell-workspace-menu shell-workspace-cloud-accounts"
-                              aria-label="在线账号"
+                              aria-label={t('workspaceSwitcher.onlineAccounts')}
                               data-testid="shell-workspace-cloud-accounts"
                               style={{ minWidth: 220, zIndex: overlayZ(120) }}
                             >
@@ -437,10 +441,10 @@ export function ShellWorkspaceSwitcher({ onWorkspaceSettings }: { onWorkspaceSet
                                     )}
                                   </span>
                                   <span className="shell-workspace-menu-copy">
-                                    <strong>{item.name || item.email || '在线账号'}</strong>
+                                    <strong>{item.name || item.email || t('workspaceSwitcher.onlineAccountFallback')}</strong>
                                   </span>
                                 </DropdownMenu.Item>
-                              )) : <p className="shell-workspace-cloud-empty">暂无在线账号</p>}
+                              )) : <p className="shell-workspace-cloud-empty">{t('workspaceSwitcher.noOnlineAccounts')}</p>}
                             </DropdownMenu.SubContent>
                           </DropdownMenu.Portal>
                         </DropdownMenu.Sub>

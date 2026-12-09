@@ -21,6 +21,7 @@ import {
 } from '@biu/biu-ui/sidebar-filter-menu'
 import { useWorkspaceProfile } from '@biu/biu-ui/use-workspace-profile'
 import { formatRelativeTime as formatSidebarTime } from '@biu/biu-ui/time-format'
+import { useLocale, useT } from '@biu/public-i18n/react'
 import {
   bindSessionView,
   channelAppPath,
@@ -37,6 +38,7 @@ import {
 import { CreateChannelDialog, DisbandChannelDialog } from './channel-sidebar-create-dialog.tsx'
 import { ChannelSidebarIconRail, ChannelSidebarItemRow } from './channel-sidebar-row.tsx'
 import { loadChannels, markChannelRead, useChannelStore } from './channel-store.ts'
+import { CHANNELS_I18N_NS } from './locales/index.ts'
 import { useSharedWorkspaceMembers } from './workspace-members-cache.ts'
 
 export { formatSidebarTime }
@@ -84,6 +86,8 @@ export const ChannelSidebarSections = memo(function ChannelSidebarSections({
   useSessionView?: ReturnType<typeof bindSessionView>
   sessionView?: SessionViewService
 }) {
+  const t = useT(CHANNELS_I18N_NS)
+  const locale = useLocale()
   const navigate = useNavigate()
   const location = useLocation()
   const activeThreadId = useMemo(() => new URLSearchParams(location.search).get('thread') || '', [location.search])
@@ -189,10 +193,10 @@ export const ChannelSidebarSections = memo(function ChannelSidebarSections({
       return true
     })
     if (channelPrefs.orderBy === 'name') {
-      return [...filtered].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
+      return [...filtered].sort((a, b) => a.name.localeCompare(b.name, locale))
     }
     return filtered
-  }, [channelPrefs.kind, channelPrefs.orderBy, channelPrefs.status, channels, routeChannelId])
+  }, [channelPrefs.kind, channelPrefs.orderBy, channelPrefs.status, channels, locale, routeChannelId])
 
   const unreadChannels = useMemo(
     () => channels.filter((ch) => (ch.unreadCount ?? 0) > 0 && ch.id !== routeChannelId),
@@ -207,10 +211,10 @@ export const ChannelSidebarSections = memo(function ChannelSidebarSections({
       const rooms = visibleChannels.filter((ch) => normalizeChannelKind(ch.kind) === 'channel')
       const forums = visibleChannels.filter((ch) => ch.kind === 'forum')
       return [
-        { key: 'kind:dm', label: '私聊', rows: dms },
-        { key: 'kind:announcement', label: '公告', rows: announcements },
-        { key: 'kind:channel', label: '群聊', rows: rooms },
-        { key: 'kind:forum', label: '帖子', rows: forums },
+        { key: 'kind:dm', label: t('kind.dm'), rows: dms },
+        { key: 'kind:announcement', label: t('kind.announcement'), rows: announcements },
+        { key: 'kind:channel', label: t('kind.channel'), rows: rooms },
+        { key: 'kind:forum', label: t('kind.forumPosts'), rows: forums },
       ]
     }
     const now = Date.now()
@@ -225,7 +229,7 @@ export const ChannelSidebarSections = memo(function ChannelSidebarSections({
       const rows = buckets.get(key)
       return rows?.length ? [{ key: `time:${key}`, label, rows }] : []
     })
-  }, [channelPrefs.groupBy, visibleChannels])
+  }, [channelPrefs.groupBy, t, visibleChannels])
 
   const createDialogNode = createOpen ? (
     <CreateChannelDialog
@@ -274,7 +278,7 @@ export const ChannelSidebarSections = memo(function ChannelSidebarSections({
         memberOnlineById={memberOnlineById}
         showAvatars={channelPrefs.showAvatars}
         showTime={channelPrefs.showTime}
-        timeLabel={formatSidebarTime(ch.lastMessageAt || ch.updatedAt)}
+        timeLabel={formatSidebarTime(ch.lastMessageAt || ch.updatedAt, undefined, locale)}
         threadExpanded={threadExpanded}
         popoverClose={popoverClose}
         onToggleThreads={handleToggleThreads}
@@ -297,45 +301,45 @@ export const ChannelSidebarSections = memo(function ChannelSidebarSections({
             aria-expanded={!channelsCollapsed}
             onClick={() => toggleSection('chat.section.channels')}
           >
-            <span className="min-w-0 flex-1 truncate tracking-normal">频道</span>
+            <span className="min-w-0 flex-1 truncate tracking-normal">{t('sidebar.sectionTitle')}</span>
           </button>
           <ChatCount count={visibleChannels.length} />
           <SidebarFilterMenu
             testId="sidebar-channels-filter"
-            title="频道分组、排序与筛选"
+            title={t('sidebar.filterMenuTitle')}
             grouping={{
               id: 'groupBy',
-              label: '分组',
+              label: t('sidebar.groupLabel'),
               value: channelPrefs.groupBy,
               defaultValue: 'none',
               options: [
-                { value: 'none', label: '不分组' },
-                { value: 'kind', label: '类型' },
-                { value: 'updated', label: '更新时间' },
+                { value: 'none', label: t('sidebar.groupNone') },
+                { value: 'kind', label: t('sidebar.groupKind') },
+                { value: 'updated', label: t('sidebar.groupUpdated') },
               ],
               onChange: (value) => patchChannelPrefs({ groupBy: value }),
             }}
             ordering={{
               id: 'orderBy',
-              label: '排序',
+              label: t('sidebar.sortLabel'),
               value: channelPrefs.orderBy,
               defaultValue: 'updated',
               options: [
-                { value: 'updated', label: '最近活跃' },
-                { value: 'name', label: '名称' },
+                { value: 'updated', label: t('sidebar.sortUpdated') },
+                { value: 'name', label: t('sidebar.sortName') },
               ],
               onChange: (value) => patchChannelPrefs({ orderBy: value }),
             }}
             shows={[
               {
                 id: 'showTime',
-                label: '显示时间',
+                label: t('sidebar.showTime'),
                 checked: channelPrefs.showTime,
                 onChange: (checked) => patchChannelPrefs({ showTime: checked }),
               },
               {
                 id: 'showAvatars',
-                label: '显示头像',
+                label: t('sidebar.showAvatars'),
                 checked: channelPrefs.showAvatars,
                 onChange: (checked) => patchChannelPrefs({ showAvatars: checked }),
               },
@@ -343,27 +347,27 @@ export const ChannelSidebarSections = memo(function ChannelSidebarSections({
             filters={[
               {
                 id: 'kind',
-                label: '类型',
+                label: t('sidebar.filterKind'),
                 value: channelPrefs.kind,
                 defaultValue: 'all',
                 options: [
-                  { value: 'all', label: '全部' },
-                  { value: 'dm', label: '仅私聊' },
-                  { value: 'announcement', label: '仅公告' },
-                  { value: 'channel', label: '仅群聊' },
-                  { value: 'forum', label: '仅帖子' },
+                  { value: 'all', label: t('sidebar.filterAll') },
+                  { value: 'dm', label: t('sidebar.filterOnlyDm') },
+                  { value: 'announcement', label: t('sidebar.filterOnlyAnnouncement') },
+                  { value: 'channel', label: t('sidebar.filterOnlyChannel') },
+                  { value: 'forum', label: t('sidebar.filterOnlyForum') },
                 ],
                 onChange: (value) => patchChannelPrefs({ kind: value }),
               },
               {
                 id: 'status',
-                label: '状态',
+                label: t('sidebar.filterStatus'),
                 value: channelPrefs.status,
                 defaultValue: 'all',
                 options: [
-                  { value: 'all', label: '全部' },
-                  { value: 'unread', label: '仅未读' },
-                  { value: 'pinned', label: '仅收藏' },
+                  { value: 'all', label: t('sidebar.filterAll') },
+                  { value: 'unread', label: t('sidebar.filterOnlyUnread') },
+                  { value: 'pinned', label: t('sidebar.filterOnlyPinned') },
                 ],
                 onChange: (value) => patchChannelPrefs({ status: value }),
               },
@@ -371,7 +375,7 @@ export const ChannelSidebarSections = memo(function ChannelSidebarSections({
             onResetFilters={resetChannelPrefs}
             action={{
               id: 'mark-all-read',
-              label: '全部标为已读',
+              label: t('sidebar.markAllRead'),
               disabled: unreadChannels.length === 0,
               onSelect: () => {
                 for (const ch of unreadChannels) {
@@ -383,8 +387,8 @@ export const ChannelSidebarSections = memo(function ChannelSidebarSections({
           <button
             type="button"
             className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md border-0 bg-transparent p-0 text-(--biu-color-text-muted) hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text)"
-            title="新建频道"
-            aria-label="新建频道"
+            title={t('sidebar.newChannel')}
+            aria-label={t('sidebar.newChannel')}
             data-testid="sidebar-create-channel"
             onClick={(event) => {
               event.stopPropagation()

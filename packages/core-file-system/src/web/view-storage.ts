@@ -6,6 +6,7 @@ import {
 } from '../paths.ts'
 import { invalidateListReads, readJson, withClientTabHeaders } from './db-client.ts'
 import { looksLikeFilterTree, normalizeFilterGroup, parseSortsInput } from '../query-logic.ts'
+import { fsT } from './locales/index.ts'
 import {
   canEditSavedView,
   extractViewCreatorId,
@@ -394,7 +395,7 @@ export async function pushSavedViewsMutation(
       }),
     })
     if (workspaceGen !== startGen || currentWorkspaceStorageId() !== startWs) {
-      return { status: 'failed', error: '工作区已切换' }
+      return { status: 'failed', error: fsT('mutation.workspaceSwitched') }
     }
     const text = await res.text()
     let parsed: { views?: unknown; error?: unknown } | null = null
@@ -406,7 +407,10 @@ export async function pushSavedViewsMutation(
       }
     }
     if (!res.ok) {
-      const msg = typeof parsed?.error === 'string' && parsed.error.trim() ? parsed.error.trim() : `保存失败 (${res.status})`
+      const msg =
+        typeof parsed?.error === 'string' && parsed.error.trim()
+          ? parsed.error.trim()
+          : fsT('mutation.saveFailedStatus', { status: res.status })
       return { status: 'failed', error: msg }
     }
     let views: SavedView[] | undefined

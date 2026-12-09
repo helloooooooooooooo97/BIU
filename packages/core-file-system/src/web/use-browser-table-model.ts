@@ -13,6 +13,7 @@ import { runWithFinally as runAsyncFinally } from '@biu/web-client/async-utils'
 import type { CollectionSchema, CollectionSchemaPack, DbRecord, FieldSpec, FieldType } from '@biu/type-file-system'
 import type { CollectionChrome, CollectionViewType } from '@biu/type-file-system/ui'
 import { collectQueryFields, type FilterGroup, type SortRule } from '../query-logic.ts'
+import { fsSharedT } from '../shared/locales/index.ts'
 import { flatMapKey } from './browser-chrome-locks.ts'
 import {
   LIST_SEED_COLUMNS,
@@ -159,7 +160,7 @@ function deriveSchemaColumnsMeta(params: {
       (item) => isListColumn(item.key) && item.key !== bodyKey && resolveFieldType(item.field) !== 'file',
     ),
     ...(rowActionColumn
-      ? [{ key: 'actions', kind: 'action' as const, field: { type: 'action' as const, label: '动作' } }]
+      ? [{ key: 'actions', kind: 'action' as const, field: { type: 'action' as const, label: fsSharedT('builtinField.actions') } }]
       : []),
     ...flattenTagColumns(tagCatalog),
   ]
@@ -294,13 +295,13 @@ function deriveViewColumnsMeta(params: {
       const hit = allColumns.find((item) => item.key === key)
       if (hit) return hit
       if (key === 'actions') {
-        return { key, kind: 'action' as const, field: { type: 'action' as const, label: '动作' } }
+        return { key, kind: 'action' as const, field: { type: 'action' as const, label: fsSharedT('builtinField.actions') } }
       }
       if (key === 'shareScope') {
-        return { key, kind: 'select' as const, field: { type: 'select' as const, label: '分享' } }
+        return { key, kind: 'select' as const, field: { type: 'select' as const, label: fsSharedT('builtinField.shareScope') } }
       }
       if (key === 'shareRole') {
-        return { key, kind: 'select' as const, field: { type: 'select' as const, label: '权限' } }
+        return { key, kind: 'select' as const, field: { type: 'select' as const, label: fsSharedT('builtinField.shareRole') } }
       }
       const tag = parseTagFlatColumnKey(key)
       if (tag) {

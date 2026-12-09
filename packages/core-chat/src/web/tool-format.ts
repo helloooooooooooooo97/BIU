@@ -1,4 +1,5 @@
 import { diffStats, lineDiff, type DiffLine } from '@biu/types/text-diff'
+import { tChat } from './locales/index.ts'
 
 export { diffStats, lineDiff, type DiffLine }
 
@@ -224,7 +225,7 @@ function chartFromRecords(rows: unknown[], text: string): Extract<FormattedDetai
       return { x: parseTs(item[timeKey], idx), y: toFinite(item[name]) }
     }),
   }))
-  return finishChart(`监控指标 (${rows.length} 点)`, series, text)
+  return finishChart(tChat('tool.chartMetricsTitle', { count: rows.length }), series, text)
 }
 
 function chartFromPairs(name: string, list: unknown[], text: string): Extract<FormattedDetail, { kind: 'chart' }> | null {
@@ -527,9 +528,9 @@ function summarizeList(items: unknown[]): string {
     .map((item) => (item && typeof item === 'object' && !Array.isArray(item) ? recordLabel(item as Record<string, unknown>) : typeof item === 'string' ? item : undefined))
     .filter((item): item is string => Boolean(item))
   const head = labels[0]
-  if (!items.length) return '空列表'
-  if (items.length === 1) return clip(head || '1 条')
-  return clip(head ? `${items.length} 条 · ${head}` : `${items.length} 条`)
+  if (!items.length) return tChat('tool.emptyList')
+  if (items.length === 1) return clip(head || tChat('tool.singleItem'))
+  return clip(head ? tChat('tool.listSummaryWithHead', { count: items.length, head }) : tChat('tool.listSummary', { count: items.length }))
 }
 
 function summarizeRecord(value: Record<string, unknown>): string {

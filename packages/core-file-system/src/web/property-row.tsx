@@ -2,8 +2,10 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { FieldSpec } from '@biu/type-file-system'
 import { ChevronRightIcon, InformationCircleIcon } from '@heroicons/react/16/solid'
 import { HeadlessPopover } from '@biu/biu-ui/headless-popover'
+import { useT } from '@biu/public-i18n/react'
 import { resolveFieldType } from './fields.ts'
 import { FieldGlyph } from './fsdb-cells.tsx'
+import { FS_NAMESPACE } from './locales/index.ts'
 
 export function PropertyDescriptionPop({
   label,
@@ -14,6 +16,7 @@ export function PropertyDescriptionPop({
   description?: string
   className?: string
 }) {
+  const t = useT(FS_NAMESPACE)
   const [hovered, setHovered] = useState(false)
   const [pinned, setPinned] = useState(false)
   const closeTimerRef = useRef<number | null>(null)
@@ -38,7 +41,7 @@ export function PropertyDescriptionPop({
 
   if (!desc) return null
   const open = pinned || hovered
-  const ariaLabel = label ? `${label} 属性说明` : '属性说明'
+  const ariaLabel = label ? t('field.description.ariaFor', { label }) : t('field.description.aria')
   return (
     <HeadlessPopover
       open={open}
@@ -120,9 +123,11 @@ export function PropertyRow({
   pick?: Record<string, string>
   table?: boolean
 }) {
+  const t = useT(FS_NAMESPACE)
   const kind = resolveFieldType(field)
   const label = field.label ?? fieldKey ?? ''
   const desc = String(field.description ?? '').trim()
+  const foldLabel = label || t('field.propertyFallback')
   const name = (
     <span className="fsdb-proprow-k">
       {collapsible ? (
@@ -130,7 +135,7 @@ export function PropertyRow({
           type="button"
           className="fsdb-proprow-fold"
           aria-expanded={Boolean(expanded)}
-          aria-label={expanded ? `收起${label || '属性'}` : `展开${label || '属性'}`}
+          aria-label={expanded ? t('field.collapseAria', { label: foldLabel }) : t('field.expandAria', { label: foldLabel })}
           onClick={onToggle}
         >
           <span className="fsdb-proprow-glyph" aria-hidden>

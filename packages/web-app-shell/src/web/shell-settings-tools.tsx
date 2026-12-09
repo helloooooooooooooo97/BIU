@@ -1,7 +1,10 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import './shell-settings-panes.css'
+import './locales/index.ts'
 import { copyTextToClipboard } from '@biu/biu-ui/clipboard'
-import { apiFetch } from '@biu/web-client/api-client'
+import { apiFetch, translateApiError } from '@biu/web-client/api-client'
+import { t as i18nT } from '@biu/public-i18n'
+import { useI18n, useT } from '@biu/public-i18n/react'
 import { ArrowPathIcon, CheckIcon, ClipboardDocumentIcon, EyeIcon, EyeSlashIcon } from '@heroicons/react/16/solid'
 import { ConfirmDialog } from '@biu/biu-ui/confirm-dialog'
 import { chromeIcon } from './chrome-icon.ts'
@@ -83,88 +86,89 @@ function SettingsKbd({ keys }: { keys: string[] }) {
 }
 
 export function ShellSettingsShortcuts() {
+  const t = useT('shell')
   return (
     <section className="settings-account" data-testid="settings-shortcuts">
       <header className="settings-account-head">
-        <h3 className="settings-account-title">快捷键</h3>
-        <p className="settings-muted settings-account-lead">Windows 与 Linux 上 ⌘ 用 Ctrl。编辑器内 ⌘F 为正文查找，⌘⇧F 仍打开全局搜索。</p>
+        <h3 className="settings-account-title">{t('shortcuts.title')}</h3>
+        <p className="settings-muted settings-account-lead">{t('shortcuts.lead')}</p>
       </header>
-      <h4 className="settings-pane-subtitle">全局</h4>
+      <h4 className="settings-pane-subtitle">{t('shortcuts.global')}</h4>
       <ul className="settings-shortcut-list">
         <li>
-          <span>搜索</span>
+          <span>{t('shortcuts.search')}</span>
           <SettingsKbd keys={['cmd', 'F', '/', 'cmd', 'shift', 'F']} />
         </li>
         <li>
-          <span>快速选取</span>
+          <span>{t('shortcuts.quickPick')}</span>
           <SettingsKbd keys={['cmd', '2']} />
         </li>
         <li>
-          <span>编辑器内送到会话</span>
+          <span>{t('shortcuts.sendToSession')}</span>
           <SettingsKbd keys={['cmd', 'L']} />
         </li>
         <li>
-          <span>左右栏切换</span>
+          <span>{t('shortcuts.togglePanes')}</span>
           <SettingsKbd keys={['cmd', 'backslash']} />
         </li>
       </ul>
-      <h4 className="settings-pane-subtitle">表格</h4>
-      <p className="settings-muted settings-pane-lead">先点选一个单元格，再按键。</p>
+      <h4 className="settings-pane-subtitle">{t('shortcuts.table')}</h4>
+      <p className="settings-muted settings-pane-lead">{t('shortcuts.tableLead')}</p>
       <ul className="settings-shortcut-list">
         <li>
-          <span>移动格子</span>
+          <span>{t('shortcuts.moveCell')}</span>
           <SettingsKbd keys={['up', 'down', 'left', 'right']} />
         </li>
         <li>
-          <span>展开 / 收起子记录</span>
+          <span>{t('shortcuts.toggleSubRows')}</span>
           <SettingsKbd keys={['shift', 'right', '/', 'shift', 'left']} />
         </li>
         <li>
-          <span>下一格 / 上一格</span>
+          <span>{t('shortcuts.nextPrevCell')}</span>
           <SettingsKbd keys={['tab', '/', 'shift', 'tab']} />
         </li>
         <li>
-          <span>行首 / 行末</span>
+          <span>{t('shortcuts.rowStartEnd')}</span>
           <SettingsKbd keys={['home', '/', 'end']} />
         </li>
         <li>
-          <span>编辑</span>
+          <span>{t('shortcuts.edit')}</span>
           <SettingsKbd keys={['enter']} />
         </li>
         <li>
-          <span>新建</span>
+          <span>{t('shortcuts.create')}</span>
           <SettingsKbd keys={['shift', 'enter']} />
         </li>
         <li>
-          <span>面包屑上一级</span>
+          <span>{t('shortcuts.breadcrumbUp')}</span>
           <SettingsKbd keys={['cmd', 'left']} />
         </li>
         <li>
-          <span>标题在当前页打开</span>
+          <span>{t('shortcuts.openHere')}</span>
           <SettingsKbd keys={['cmd', 'enter']} />
         </li>
         <li>
-          <span>标题在右侧打开</span>
+          <span>{t('shortcuts.openRight')}</span>
           <SettingsKbd keys={['cmd', 'shift', 'enter']} />
         </li>
         <li>
-          <span>文字 / 数字直接编辑</span>
-          <span className="settings-kbd">字母或数字</span>
+          <span>{t('shortcuts.typeToEdit')}</span>
+          <span className="settings-kbd">{t('shortcuts.typeToEditKey')}</span>
         </li>
         <li>
-          <span>清空单元格</span>
+          <span>{t('shortcuts.clearCell')}</span>
           <SettingsKbd keys={['delete']} />
         </li>
         <li>
-          <span>动作列进入</span>
+          <span>{t('shortcuts.enterActionCol')}</span>
           <SettingsKbd keys={['up', 'down', 'left', 'right']} />
         </li>
         <li>
-          <span>动作列执行</span>
+          <span>{t('shortcuts.runActionCol')}</span>
           <SettingsKbd keys={['enter']} />
         </li>
         <li>
-          <span>退出编辑</span>
+          <span>{t('shortcuts.exitEdit')}</span>
           <SettingsKbd keys={['esc']} />
         </li>
       </ul>
@@ -220,8 +224,8 @@ async function rotateMcpHostToken(
       method: 'POST',
       headers: { Authorization: `Bearer ${info.token}` },
     })
-    const data = (await res.json()) as McpHostInfo & { error?: string }
-    if (!res.ok) return { ok: false, error: data.error || '无法轮换 token' }
+    const data = (await res.json()) as McpHostInfo & { error?: string; code?: string }
+    if (!res.ok) return { ok: false, error: translateApiError({ status: res.status, body: data }, i18nT('shell:mcp.rotateFailed')) }
     return {
       ok: true,
       online: false,
@@ -237,11 +241,12 @@ async function rotateMcpHostToken(
       },
     }
   } catch (err) {
-    return { ok: false, error: String(err instanceof Error ? err.message : err) }
+    return { ok: false, error: translateApiError(err, i18nT('shell:mcp.rotateFailed')) }
   }
 }
 
 export function ShellSettingsMcp(_props?: { onLeave?: () => void }) {
+  const { t, locale } = useI18n('shell')
   const [info, setInfo] = useState<McpHostInfo | null>(null)
   const [error, setError] = useState('')
   const [reveal, setReveal] = useState(false)
@@ -266,8 +271,8 @@ export function ShellSettingsMcp(_props?: { onLeave?: () => void }) {
   const load = useCallback(() => {
     void apiFetch('/api/mcp/info')
       .then(async (res) => {
-        const data = (await res.json()) as McpHostInfo & { error?: string }
-        if (!res.ok) throw new Error(data.error || '无法读取 MCP 连接信息')
+        const data = (await res.json()) as McpHostInfo & { error?: string; code?: string }
+        if (!res.ok) throw new Error(translateApiError({ status: res.status, body: data }, t('mcp.loadFailed')))
         setInfo({
           url: data.url,
           localUrl: data.localUrl,
@@ -285,8 +290,8 @@ export function ShellSettingsMcp(_props?: { onLeave?: () => void }) {
         if (data.online && data.workspaceId) loadCredentialData(data.workspaceId)
         setError('')
       })
-      .catch((err) => setError(String(err instanceof Error ? err.message : err)))
-  }, [loadCredentialData])
+      .catch((err) => setError(translateApiError(err, t('mcp.loadFailed'))))
+  }, [loadCredentialData, t])
 
   useEffect(() => {
     load()
@@ -299,7 +304,7 @@ export function ShellSettingsMcp(_props?: { onLeave?: () => void }) {
       setCopied(key)
       window.setTimeout(() => setCopied((prev) => (prev === key ? '' : prev)), 1600)
     } else {
-      setError('无法复制，请重试')
+      setError(t('mcp.copyFailed'))
     }
   }
 
@@ -326,11 +331,11 @@ export function ShellSettingsMcp(_props?: { onLeave?: () => void }) {
   return (
     <section className="settings-account settings-mcp" data-testid="settings-mcp">
       <header className="settings-account-head">
-        <h3 className="settings-account-title">BIU MCP</h3>
+        <h3 className="settings-account-title">{t('mcp.title')}</h3>
         <p className="settings-muted settings-account-lead">
           {info?.online
-            ? '当前为云端空间，MCP 地址指向远程主机；请先为当前空间生成专属 token（支持工具白名单、撤销与调用审计）。'
-            : '当前为本机空间，MCP 听在分享口（默认 0.0.0.0），局域网其它电脑用下面的地址 + token 即可调用，配置已锁定到当前本机空间。'}
+            ? t('mcp.leadOnline')
+            : t('mcp.leadLocal')}
         </p>
       </header>
       {error ? (
@@ -339,7 +344,7 @@ export function ShellSettingsMcp(_props?: { onLeave?: () => void }) {
         </p>
       ) : null}
       <div className="settings-mcp-subtitle-row">
-        <h4 className="settings-pane-subtitle">连接</h4>
+        <h4 className="settings-pane-subtitle">{t('mcp.connection')}</h4>
         <button
           type="button"
           className="settings-mcp-copy-config"
@@ -348,12 +353,12 @@ export function ShellSettingsMcp(_props?: { onLeave?: () => void }) {
           onClick={() => info && void copy('config', mcpSnippet(info))}
         >
           {copied === 'config' ? <CheckIcon className="size-3.5" /> : <ClipboardDocumentIcon className="size-3.5" />}
-          <span>{copied === 'config' ? '已复制' : '复制配置'}</span>
+          <span>{copied === 'config' ? t('mcp.copied') : t('mcp.copyConfig')}</span>
         </button>
       </div>
       <div className="settings-mcp-fields">
         <label className="settings-mcp-field">
-          <span>{info?.online ? '云端地址' : '局域网地址'}</span>
+          <span>{info?.online ? t('mcp.cloudUrl') : t('mcp.lanUrl')}</span>
           <div className="settings-mcp-field-row">
             <input readOnly value={info?.url ?? ''} data-testid="settings-mcp-url" className="settings-mcp-input" />
             <button
@@ -361,8 +366,8 @@ export function ShellSettingsMcp(_props?: { onLeave?: () => void }) {
               className="settings-mcp-icon-btn"
               disabled={!info?.token}
               data-testid="settings-mcp-copy-url"
-              title={copied === 'url' ? '已复制' : '复制地址'}
-              aria-label={copied === 'url' ? '已复制' : '复制地址'}
+              title={copied === 'url' ? t('mcp.copied') : t('mcp.copyUrl')}
+              aria-label={copied === 'url' ? t('mcp.copied') : t('mcp.copyUrl')}
               onClick={() => info && void copy('url', info.url)}
             >
               {copied === 'url' ? <CheckIcon className="size-4" /> : <ClipboardDocumentIcon className="size-4" />}
@@ -371,14 +376,14 @@ export function ShellSettingsMcp(_props?: { onLeave?: () => void }) {
         </label>
         {info?.localUrl && info.localUrl !== info.url ? (
           <label className="settings-mcp-field">
-            <span>本机地址</span>
+            <span>{t('mcp.localUrl')}</span>
             <div className="settings-mcp-field-row">
               <input readOnly value={info.localUrl} data-testid="settings-mcp-local-url" className="settings-mcp-input" />
             </div>
           </label>
         ) : null}
         <label className="settings-mcp-field">
-          <span>Token</span>
+          <span>{t('mcp.token')}</span>
           <div className="settings-mcp-field-row">
             <input
               readOnly
@@ -392,8 +397,8 @@ export function ShellSettingsMcp(_props?: { onLeave?: () => void }) {
               className="settings-mcp-icon-btn"
               disabled={!info?.token}
               data-testid="settings-mcp-reveal"
-              title={reveal ? '隐藏 token' : '显示 token'}
-              aria-label={reveal ? '隐藏 token' : '显示 token'}
+              title={reveal ? t('mcp.hideToken') : t('mcp.showToken')}
+              aria-label={reveal ? t('mcp.hideToken') : t('mcp.showToken')}
               onClick={() => setReveal((on) => !on)}
             >
               {reveal ? <EyeSlashIcon className="size-4" /> : <EyeIcon className="size-4" />}
@@ -403,8 +408,8 @@ export function ShellSettingsMcp(_props?: { onLeave?: () => void }) {
               className="settings-mcp-icon-btn"
               disabled={!info}
               data-testid="settings-mcp-copy-token"
-              title={copied === 'token' ? '已复制' : '复制 token'}
-              aria-label={copied === 'token' ? '已复制' : '复制 token'}
+              title={copied === 'token' ? t('mcp.copied') : t('mcp.copyToken')}
+              aria-label={copied === 'token' ? t('mcp.copied') : t('mcp.copyToken')}
               onClick={() => info && void copy('token', info.token)}
             >
               {copied === 'token' ? <CheckIcon className="size-4" /> : <ClipboardDocumentIcon className="size-4" />}
@@ -419,13 +424,13 @@ export function ShellSettingsMcp(_props?: { onLeave?: () => void }) {
             data-testid="settings-mcp-rotate"
             onClick={() => setConfirmRotate(true)}
           >
-            {rotating ? '正在生成…' : info?.token ? '重新生成 token' : '生成空间 token'}
+            {rotating ? t('mcp.rotating') : info?.token ? t('mcp.rotateToken') : t('mcp.generateToken')}
           </button>
         </div>
       </div>
       {info?.online ? (
         <>
-          <h4 className="settings-pane-subtitle">允许的工具</h4>
+          <h4 className="settings-pane-subtitle">{t('mcp.allowedTools')}</h4>
           <div className="settings-mcp-grid" data-testid="settings-mcp-allowed-tools">
             {(info.tools ?? []).map((tool) => (
               <label key={tool} className="settings-mcp-card settings-mcp-tool-card">
@@ -442,13 +447,15 @@ export function ShellSettingsMcp(_props?: { onLeave?: () => void }) {
               </label>
             ))}
           </div>
-          <h4 className="settings-pane-subtitle">空间凭证</h4>
+          <h4 className="settings-pane-subtitle">{t('mcp.credentials')}</h4>
           <div className="settings-mcp-fields" data-testid="settings-mcp-credentials">
             {credentials.map((credential) => (
               <div className="settings-mcp-field-row" key={String(credential.id)}>
                 <code>{String(credential.id)}</code>
                 <span className="settings-muted">
-                  {credential.revoked_at ? '已撤销' : `到期：${new Date(Number(credential.expires_at)).toLocaleString()}`}
+                  {credential.revoked_at
+                    ? t('mcp.revoked')
+                    : t('mcp.expiresAt', { time: new Date(Number(credential.expires_at)).toLocaleString(locale) })}
                 </span>
                 {!credential.revoked_at ? (
                   <button
@@ -460,19 +467,19 @@ export function ShellSettingsMcp(_props?: { onLeave?: () => void }) {
                         .then(() => loadCredentialData(String(info.workspaceId ?? '')))
                     }}
                   >
-                    撤销
+                    {t('mcp.revoke')}
                   </button>
                 ) : null}
               </div>
             ))}
           </div>
-          <h4 className="settings-pane-subtitle">最近调用</h4>
+          <h4 className="settings-pane-subtitle">{t('mcp.recentCalls')}</h4>
           <div className="settings-mcp-fields" data-testid="settings-mcp-audit">
             {auditEvents.map((event) => (
               <div className="settings-mcp-field-row" key={String(event.id)}>
                 <code>{String(event.tool_name)}</code>
-                <span className="settings-muted">{event.success ? '成功' : '失败'}</span>
-                <span className="settings-muted">{new Date(Number(event.created_at)).toLocaleString()}</span>
+                <span className="settings-muted">{event.success ? t('mcp.success') : t('mcp.failure')}</span>
+                <span className="settings-muted">{new Date(Number(event.created_at)).toLocaleString(locale)}</span>
               </div>
             ))}
           </div>
@@ -480,9 +487,9 @@ export function ShellSettingsMcp(_props?: { onLeave?: () => void }) {
       ) : null}
       {confirmRotate ? (
         <ConfirmDialog
-          title={info?.token ? '重新生成 MCP token' : '生成空间 MCP token'}
-          message={info?.token ? '重新生成后，当前 token 会立即失效，需要重新复制并更新客户端配置。' : '这个 token 只允许访问当前空间，并会在 90 天后过期。'}
-          confirmLabel={info?.token ? '重新生成' : '生成'}
+          title={info?.token ? t('mcp.rotateDialogTitle') : t('mcp.generateDialogTitle')}
+          message={info?.token ? t('mcp.rotateDialogMsg') : t('mcp.generateDialogMsg')}
+          confirmLabel={info?.token ? t('mcp.rotateConfirm') : t('mcp.generateConfirm')}
           danger
           testId="settings-mcp-rotate-dialog"
           onCancel={() => setConfirmRotate(false)}

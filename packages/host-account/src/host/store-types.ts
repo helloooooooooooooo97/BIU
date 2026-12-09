@@ -3,6 +3,7 @@ import { promisify } from 'node:util'
 
 const scryptAsync = promisify(scrypt) as (password: string, salt: Buffer, keylen: number) => Promise<Buffer>
 import type { ResourceRole, WorkspaceRole } from './authorization.ts'
+import { inferCollabErrorCode } from './error-codes.ts'
 
 export const PRESENCE_STALE_MS = 30_000
 export const DEFAULT_LOCK_MS = 60_000
@@ -29,12 +30,15 @@ export function isRegisteredBuiltinPlugin(pluginId: string) {
 export type PluginAssignmentSubject = { type: 'account'; id: string }
 
 export class CollabError extends Error {
+  readonly code: string
   constructor(
     message: string,
     readonly status: number,
+    code?: string,
   ) {
     super(message)
     this.name = 'CollabError'
+    this.code = code || inferCollabErrorCode(message, status)
   }
 }
 

@@ -12,6 +12,7 @@ import {
   UserGroupIcon,
   UserPlusIcon,
 } from '@heroicons/react/16/solid'
+import { useT } from '@biu/public-i18n/react'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import { useSessionViewValue, type bindSessionView } from '@biu/web-session-view'
 import {
@@ -47,6 +48,7 @@ import {
   updateChannelPreferences,
 } from './channel-store.ts'
 import { fetchCollectionViews, type SavedCollectionViewOption } from './channel-view-import.ts'
+import { CHANNELS_I18N_NS } from './locales/index.ts'
 
 export function ChannelFloatingManageTab({
   channelId,
@@ -75,6 +77,7 @@ export function ChannelFloatingManageTab({
   resolveAvatar: (accountId?: string, serverAvatar?: string) => string | undefined
   onLeftChannel?: () => void
 }) {
+  const t = useT(CHANNELS_I18N_NS)
   const boundSessions = useSessionViewValue(useSessionView, (s) => s.sessions)
   const allSessions = useMemo(
     () => (useSessionView && !useSessionView.source ? readFloatingStubSessions(useSessionView) : boundSessions),
@@ -241,7 +244,7 @@ export function ChannelFloatingManageTab({
       {!isDm ? (
         <div className="space-y-1.5 rounded-[10px] bg-(--biu-color-bg-muted)/45 p-2" data-testid="channel-access-panel">
           <div className="flex items-center justify-between px-0.5">
-            <span className="text-[11px] font-medium text-(--biu-color-text-subtle)">通用访问</span>
+            <span className="text-[11px] font-medium text-(--biu-color-text-subtle)">{t('manage.generalAccess')}</span>
             <span
               className="inline-flex items-center gap-1 rounded-full bg-(--biu-color-bg-elevated) px-2 py-0.5 text-[10.5px] font-medium text-(--biu-color-text)"
               data-testid="channel-share-scope-badge"
@@ -253,15 +256,15 @@ export function ChannelFloatingManageTab({
               ) : (
                 <HashtagIcon className="size-2.5 shrink-0" />
               )}
-              <span>可见范围：{scopeLabel}</span>
+              <span>{t('manage.shareScopeBadge', { scope: scopeLabel })}</span>
             </span>
           </div>
           {canToggleAccess ? (
             <div className="grid grid-cols-2 gap-1">
               {(
                 [
-                  { id: 'private', label: '仅受邀人员', Icon: effectiveScope === 'personal' ? LockClosedIcon : UserGroupIcon },
-                  { id: 'workspace', label: '空间全员', Icon: HashtagIcon },
+                  { id: 'private', label: t('manage.accessPrivate'), Icon: effectiveScope === 'personal' ? LockClosedIcon : UserGroupIcon },
+                  { id: 'workspace', label: t('manage.accessWorkspace'), Icon: HashtagIcon },
                 ] as const
               ).map(({ id, label, Icon }) => {
                 const active = channel.accessMode === id
@@ -294,10 +297,10 @@ export function ChannelFloatingManageTab({
           ) : null}
           <div className="px-0.5 text-[10.5px] leading-relaxed text-(--biu-color-text-subtle)">
             {effectiveScope === 'workspace'
-              ? '空间所有内部成员默认可见（外部协作者与访客仍需显式受邀）。'
+              ? t('manage.accessHintWorkspace')
               : effectiveScope === 'personal'
-                ? '仅你与你的 Agent 可见；拉入其他成员后自动变为共享。'
-                : '仅受邀成员可见；切换通用访问不会清空现有成员列表。'}
+                ? t('manage.accessHintPersonal')
+                : t('manage.accessHintShared')}
           </div>
         </div>
       ) : null}
@@ -305,13 +308,13 @@ export function ChannelFloatingManageTab({
       {/* 频道模式切换 */}
       {!isDm && canManageMembers ? (
         <div className="space-y-1.5 rounded-[10px] bg-(--biu-color-bg-muted)/45 p-2" data-testid="channel-mode-switcher">
-          <div className="px-0.5 text-[11px] font-medium text-(--biu-color-text-subtle)">频道模式</div>
+          <div className="px-0.5 text-[11px] font-medium text-(--biu-color-text-subtle)">{t('manage.channelMode')}</div>
           <div className="grid grid-cols-3 gap-1">
             {(
               [
-                { id: 'channel', label: '群聊', Icon: HashtagIcon },
-                { id: 'announcement', label: '公告', Icon: MegaphoneIcon },
-                { id: 'forum', label: '论坛', Icon: NewspaperIcon },
+                { id: 'channel', label: t('kind.channel'), Icon: HashtagIcon },
+                { id: 'announcement', label: t('kind.announcement'), Icon: MegaphoneIcon },
+                { id: 'forum', label: t('kind.forum'), Icon: NewspaperIcon },
               ] as const
             ).map(({ id, label, Icon }) => {
               const active = (channel.kind || 'channel') === id
@@ -365,7 +368,7 @@ export function ChannelFloatingManageTab({
           }}
         >
           <StarIcon className="size-3.5" />
-          <span>{channel.pinned ? '已收藏频道' : '收藏频道'}</span>
+          <span>{channel.pinned ? t('manage.starredChannel') : t('manage.starChannel')}</span>
         </button>
         <button
           type="button"
@@ -386,7 +389,7 @@ export function ChannelFloatingManageTab({
           }}
         >
           {channel.muted ? <BellSlashIcon className="size-3.5" /> : <BellIcon className="size-3.5" />}
-          <span>{channel.muted ? '已免打扰' : '消息免打扰'}</span>
+          <span>{channel.muted ? t('manage.mutedChannel') : t('manage.muteChannel')}</span>
         </button>
         {canLeaveGroup ? (
           <button
@@ -405,7 +408,7 @@ export function ChannelFloatingManageTab({
             }}
           >
             <ArrowRightStartOnRectangleIcon className="size-3.5" />
-            <span>退出</span>
+            <span>{t('manage.leaveBtn')}</span>
           </button>
         ) : null}
       </div>
@@ -414,7 +417,7 @@ export function ChannelFloatingManageTab({
       <div className="space-y-1.5">
         <div className="flex items-center justify-between px-1">
           <span className="text-[11px] font-medium text-(--biu-color-text-subtle)">
-            Agent · {agentMembers.length}
+            {t('manage.agentsHeading', { count: agentMembers.length })}
           </span>
           <button
             type="button"
@@ -427,7 +430,7 @@ export function ChannelFloatingManageTab({
             onClick={() => setAddAgentOpen((v) => !v)}
           >
             <UserPlusIcon className="size-3 shrink-0" />
-            <span>{addAgentOpen ? '收起' : '添加 Agent'}</span>
+            <span>{addAgentOpen ? t('common.collapse') : t('manage.addAgent')}</span>
           </button>
         </div>
         {addAgentOpen ? (
@@ -435,8 +438,8 @@ export function ChannelFloatingManageTab({
             {agentViews.length > 0 ? (
               <div className="space-y-1" data-testid="channel-import-agent-views">
                 <div className="flex items-center justify-between text-[10.5px] text-(--biu-color-text-subtle)">
-                  <span>按 Agent 视图批量导入</span>
-                  <span>静态快照</span>
+                  <span>{t('manage.importAgentViewsHeading')}</span>
+                  <span>{t('manage.staticSnapshot')}</span>
                 </div>
                 <div className="flex flex-wrap gap-1">
                   {agentViews.map((v) => {
@@ -447,11 +450,11 @@ export function ChannelFloatingManageTab({
                         type="button"
                         disabled={importingViewKey !== null}
                         data-testid={`channel-import-agent-view-${v.id}`}
-                        title={`仅静态导入视图「${v.name}」当前匹配的本人 Agent，不动态绑定视图`}
+                        title={t('manage.importAgentViewTitle', { name: v.name })}
                         className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-[6px] border border-(--biu-color-border-popover) bg-(--biu-color-bg-popover) px-2 text-[11px] text-(--biu-color-text-muted) transition-colors hover:bg-(--biu-color-bg-popover-hover) hover:text-(--biu-color-text) disabled:opacity-50"
                         onClick={() => handleImportFromView('agent', v)}
                       >
-                        <span className="max-w-[140px] truncate">{busyThis ? '导入中…' : v.name}</span>
+                        <span className="max-w-[140px] truncate">{busyThis ? t('manage.importing') : v.name}</span>
                       </button>
                     )
                   })}
@@ -464,7 +467,7 @@ export function ChannelFloatingManageTab({
                   type="text"
                   value={agentSearch}
                   onChange={(e) => setAgentSearch(e.target.value)}
-                  placeholder="搜索我创建的 Agent…"
+                  placeholder={t('manage.searchMyAgentsPlaceholder')}
                   data-testid="channel-add-agent-search"
                   className="h-7 w-full rounded-[7px] border-0 bg-(--biu-color-bg-popover) px-2 text-[11.5px] text-(--biu-color-text) outline-none placeholder:text-(--biu-color-text-subtle)"
                 />
@@ -490,18 +493,18 @@ export function ChannelFloatingManageTab({
                     ))}
                   </div>
                 ) : (
-                  <div className="text-[11px] text-(--biu-color-text-subtle)">未找到匹配的 Agent</div>
+                  <div className="text-[11px] text-(--biu-color-text-subtle)">{t('manage.noMatchingAgents')}</div>
                 )}
               </>
             ) : (
               <div className="text-[11px] leading-relaxed text-(--biu-color-text-subtle)">
-                你创建的 Agent 已全部在该频道中（他人的 Agent 需由归属人本人拉入）。
+                {t('manage.allMyAgentsAdded')}
               </div>
             )}
           </div>
         ) : null}
         {agentMembers.length === 0 ? (
-          <div className="px-1 text-[11.5px] text-(--biu-color-text-subtle)">暂无 Agent 入群</div>
+          <div className="px-1 text-[11.5px] text-(--biu-color-text-subtle)">{t('manage.noAgentsInChannel')}</div>
         ) : (
           <div className="space-y-1">
             {agentMembers.map((a) => {
@@ -525,7 +528,9 @@ export function ChannelFloatingManageTab({
                     </span>
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-[12.5px] font-medium text-(--biu-color-text)">{a.name}</div>
-                      <div className="text-[11px] text-(--biu-color-text-subtle)">归属 {a.ownerName}</div>
+                      <div className="text-[11px] text-(--biu-color-text-subtle)">
+                        {t('roster.ownedBy', { owner: a.ownerName || t('common.otherMember') })}
+                      </div>
                     </div>
                     {a.isOwn || canManageMembers ? (
                       <button
@@ -533,7 +538,7 @@ export function ChannelFloatingManageTab({
                         className="cursor-pointer border-0 bg-transparent p-0 text-[11px] text-(--biu-color-danger) opacity-85 hover:opacity-100"
                         onClick={() => handleRemove('agent', a.memberId)}
                       >
-                        移出
+                        {t('manage.removeAgent')}
                       </button>
                     ) : null}
                   </div>
@@ -546,12 +551,12 @@ export function ChannelFloatingManageTab({
                         className="cursor-pointer rounded-[6px] border-0 bg-(--biu-color-bg-elevated) px-2 py-0.5 text-[11px] text-(--biu-color-text-muted) transition-colors hover:text-(--biu-color-text) disabled:opacity-50"
                         title={
                           mode === 'summary'
-                            ? '当前：单向只读投影项目与 1v1 工作摘要（点击切换为仅群聊隔离）'
-                            : '当前：仅群聊隔离（点击切换为同步工作摘要）'
+                            ? t('manage.contextSummaryTitle')
+                            : t('manage.contextIsolatedTitle')
                         }
                         onClick={() => handleToggleContextMode(a.memberId, mode)}
                       >
-                        {mode === 'summary' ? '同步工作摘要' : '仅群聊隔离'}
+                        {mode === 'summary' ? t('manage.contextSummaryLabel') : t('manage.contextIsolatedLabel')}
                       </button>
                       <button
                         type="button"
@@ -560,7 +565,7 @@ export function ChannelFloatingManageTab({
                         className="cursor-pointer border-0 bg-transparent px-1 py-0.5 text-[11px] text-(--biu-color-text-muted) hover:text-(--biu-color-text) hover:underline disabled:opacity-50"
                         onClick={() => handleSyncAgent(a.memberId, a.name)}
                       >
-                        沉淀到 1v1
+                        {t('manage.syncTo1v1')}
                       </button>
                     </div>
                   ) : null}
@@ -575,7 +580,7 @@ export function ChannelFloatingManageTab({
       <div className="space-y-1.5">
         <div className="flex items-center justify-between px-1">
           <span className="text-[11px] font-medium text-(--biu-color-text-subtle)">
-            成员 · {humanMembers.length}
+            {t('manage.membersHeading', { count: humanMembers.length })}
           </span>
           {!isDm ? (
             <button
@@ -589,7 +594,7 @@ export function ChannelFloatingManageTab({
               onClick={() => setAddMemberOpen((v) => !v)}
             >
               <UserPlusIcon className="size-3 shrink-0" />
-              <span>{addMemberOpen ? '收起' : '添加成员'}</span>
+              <span>{addMemberOpen ? t('common.collapse') : t('manage.addMember')}</span>
             </button>
           ) : null}
         </div>
@@ -598,8 +603,8 @@ export function ChannelFloatingManageTab({
             {memberViews.length > 0 ? (
               <div className="space-y-1" data-testid="channel-import-member-views">
                 <div className="flex items-center justify-between text-[10.5px] text-(--biu-color-text-subtle)">
-                  <span>按成员视图批量导入</span>
-                  <span>静态快照</span>
+                  <span>{t('manage.importMemberViewsHeading')}</span>
+                  <span>{t('manage.staticSnapshot')}</span>
                 </div>
                 <div className="flex flex-wrap gap-1">
                   {memberViews.map((v) => {
@@ -610,11 +615,11 @@ export function ChannelFloatingManageTab({
                         type="button"
                         disabled={importingViewKey !== null}
                         data-testid={`channel-import-member-view-${v.id}`}
-                        title={`仅静态导入视图「${v.name}」当前的成员名单，不动态绑定视图`}
+                        title={t('manage.importMemberViewTitle', { name: v.name })}
                         className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-[6px] border border-(--biu-color-border-popover) bg-(--biu-color-bg-popover) px-2 text-[11px] text-(--biu-color-text-muted) transition-colors hover:bg-(--biu-color-bg-popover-hover) hover:text-(--biu-color-text) disabled:opacity-50"
                         onClick={() => handleImportFromView('account', v)}
                       >
-                        <span className="max-w-[140px] truncate">{busyThis ? '导入中…' : v.name}</span>
+                        <span className="max-w-[140px] truncate">{busyThis ? t('manage.importing') : v.name}</span>
                       </button>
                     )
                   })}
@@ -627,7 +632,7 @@ export function ChannelFloatingManageTab({
                   type="text"
                   value={memberSearch}
                   onChange={(e) => setMemberSearch(e.target.value)}
-                  placeholder="搜索空间成员…"
+                  placeholder={t('manage.searchWsMembersPlaceholder')}
                   data-testid="channel-add-member-search"
                   className="h-7 w-full rounded-[7px] border-0 bg-(--biu-color-bg-popover) px-2 text-[11.5px] text-(--biu-color-text) outline-none placeholder:text-(--biu-color-text-subtle)"
                 />
@@ -647,12 +652,12 @@ export function ChannelFloatingManageTab({
                     ))}
                   </div>
                 ) : (
-                  <div className="text-[11px] text-(--biu-color-text-subtle)">未找到匹配的空间成员</div>
+                  <div className="text-[11px] text-(--biu-color-text-subtle)">{t('manage.noMatchingWsMembers')}</div>
                 )}
               </>
             ) : (
               <div className="text-[11px] leading-relaxed text-(--biu-color-text-subtle)">
-                当前空间的全部成员均已在该频道中。
+                {t('manage.allWsMembersAdded')}
               </div>
             )}
           </div>
@@ -670,14 +675,14 @@ export function ChannelFloatingManageTab({
                 {h.name}
               </span>
               {h.role === 'owner' ? (
-                <span className="shrink-0 text-[11px] text-(--biu-color-text-subtle)">群主</span>
+                <span className="shrink-0 text-[11px] text-(--biu-color-text-subtle)">{t('common.owner')}</span>
               ) : canManageMembers ? (
                 <button
                   type="button"
                   className="cursor-pointer border-0 bg-transparent p-0 text-[11px] text-(--biu-color-danger) opacity-85 hover:opacity-100"
                   onClick={() => handleRemove('account', h.memberId)}
                 >
-                  移除
+                  {t('common.remove')}
                 </button>
               ) : null}
             </div>
@@ -685,7 +690,7 @@ export function ChannelFloatingManageTab({
         </div>
         {isDm ? (
           <div className="px-1 text-[11px] text-(--biu-color-text-subtle)">
-            1v1 私聊不支持添加第 3 位成员，如需多人协作请新建群聊。
+            {t('manage.dmNoThirdMember')}
           </div>
         ) : null}
       </div>
@@ -711,7 +716,7 @@ export function ChannelFloatingManageTab({
               onClick={() => setConfirmDisband(true)}
             >
               <TrashIcon className="size-3.5" />
-              <span>解散并删除频道</span>
+              <span>{t('manage.disbandBtn')}</span>
             </button>
           ) : (
             <div
@@ -719,7 +724,7 @@ export function ChannelFloatingManageTab({
               data-testid="channel-disband-confirm-box"
             >
               <div className="text-[11.5px] leading-relaxed text-(--biu-color-text)">
-                确认解散「{channel.name}」吗？所有成员的消息与讨论串将被永久清空。
+                {t('manage.disbandConfirm', { name: channel.name })}
               </div>
               <div className="flex items-center justify-end gap-1.5">
                 <button
@@ -728,7 +733,7 @@ export function ChannelFloatingManageTab({
                   className="h-7 cursor-pointer rounded-[7px] border-0 bg-(--biu-color-bg-elevated) px-2.5 text-[11.5px] text-(--biu-color-text-muted)"
                   onClick={() => setConfirmDisband(false)}
                 >
-                  取消
+                  {t('common.cancel')}
                 </button>
                 <button
                   type="button"
@@ -747,7 +752,7 @@ export function ChannelFloatingManageTab({
                       })
                   }}
                 >
-                  {disbanding ? '解散中…' : '确认解散'}
+                  {disbanding ? t('manage.disbanding') : t('manage.disbandConfirmBtn')}
                 </button>
               </div>
             </div>

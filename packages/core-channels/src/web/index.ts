@@ -7,6 +7,7 @@ import { bindProjectView, type ProjectViewService } from '@biu/web-slots/project
 import type { PickService } from '@biu/core-pick/web'
 import type { DatabaseUi } from '@biu/type-file-system/ui'
 import { bindChannelRealtime } from './channel-store.ts'
+import { tChannels } from './locales/index.ts'
 
 export const name = 'channels-ui'
 export const inject = ['slots', 'sessionView', 'projectView']
@@ -68,7 +69,7 @@ export function apply(ctx: Context) {
     channelChrome = ui.decorate('/channels', { Content: ChannelRecordBody })
     channelView = ui.registerContentView('/channels', {
       id: 'chat',
-      label: '频道',
+      label: tChannels('view.channel'),
       plugin: 'core-channels',
       Icon: ChatBubbleLeftRightIcon,
       Body: ChannelRecordBody,

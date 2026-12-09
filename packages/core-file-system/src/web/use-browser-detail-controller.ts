@@ -13,6 +13,7 @@ import type { CollectionInfo, CollectionSchema, DbRecord } from '@biu/type-file-
 import type { EditorContentConflictState, EditorDoc } from '@biu/type-file-system/editor-doc'
 import type { CollectionChrome } from '@biu/type-file-system/ui'
 import { displayNameForView, stampRowOpenTarget } from '../catalog-views.ts'
+import { fsT } from './locales/index.ts'
 import { encodeListFilter, resolveViewFilterTree, type SortRule } from '../query-logic.ts'
 import { overviewStampOf } from './browser-list-cache.ts'
 import { paintCollectionViews } from './collection-nav.ts'
@@ -701,7 +702,7 @@ export function useBrowserDetailController(opts: UseBrowserDetailControllerOptio
     const stampId = crumbFromData ? originStamp : ''
     return buildCrumbs({
       collection: crumbFromData ? DATA_COLLECTION_PATH : collectionPath,
-      collectionLabel: crumbFromData ? '数据' : title,
+      collectionLabel: crumbFromData ? fsT('browser.data') : title,
       tables: tables.map((table) => ({
         path: table.path,
         label: table.view?.title ?? table.label,
@@ -711,7 +712,7 @@ export function useBrowserDetailController(opts: UseBrowserDetailControllerOptio
       viewName: crumbFromData
         ? displayNameForView(
             dataViewId,
-            { path: DATA_COLLECTION_PATH, label: '数据', view: { title: '数据' } },
+            { path: DATA_COLLECTION_PATH, label: fsT('browser.data'), view: { title: fsT('browser.data') } },
             dataView?.name,
           )
         : detachedRecord

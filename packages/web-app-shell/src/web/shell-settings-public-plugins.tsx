@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import './shell-settings-panes.css'
+import './locales/index.ts'
 import { apiFetch } from '@biu/web-client/api-client'
 import { buildContractPath, callApiResult } from '@biu/web-client/typed-api'
+import { getLocale, t as i18nT, type Locale } from '@biu/public-i18n'
+import { useI18n } from '@biu/public-i18n/react'
 import { PLUGIN_CONTRACTS } from '@biu/types/api-contracts'
 import { ensureStyleTag } from '@biu/biu-ui/style-tag'
 
@@ -76,10 +79,10 @@ function ensureStyle() {
   ensureStyleTag(STYLE_ID, STYLE_CSS)
 }
 
-function formatTime(ts: number) {
+function formatTime(ts: number, locale: Locale = getLocale()) {
   if (!Number.isFinite(ts) || ts <= 0) return ''
   try {
-    return new Date(ts).toLocaleString('zh-CN', {
+    return new Date(ts).toLocaleString(locale, {
       year: 'numeric',
       month: '2-digit',
       day: '2-digit',
@@ -91,13 +94,6 @@ function formatTime(ts: number) {
   }
 }
 
-const STATUS_LABEL: Record<PublicSubmissionDto['status'], string> = {
-  pending: '待审核',
-  approved: '已通过',
-  rejected: '已驳回',
-  revoked: '已撤销',
-}
-
 function fileToBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
@@ -106,7 +102,7 @@ function fileToBase64(file: File): Promise<string> {
       const comma = str.indexOf(',')
       resolve(comma >= 0 ? str.slice(comma + 1) : str)
     }
-    reader.onerror = () => reject(reader.error ?? new Error('读取文件失败'))
+    reader.onerror = () => reject(reader.error ?? new Error(i18nT('shell:publicPlugins.readFileFailed')))
     reader.readAsDataURL(file)
   })
 }
@@ -210,7 +206,7 @@ async function uploadPublicPluginZipFile(
   try {
     const base64 = await fileToBase64(file)
     const res = await callApiResult(PLUGIN_CONTRACTS.uploadZip, {
-      body: { base64, submitPublic: true, note: `离线上传：${file.name}` },
+      body: { base64, submitPublic: true, note: i18nT('shell:publicPlugins.uploadNote', { name: file.name }) },
       allowEmptyResponse: true,
     })
     if (!res.ok) {
@@ -233,7 +229,7 @@ async function importPublicPluginGitHub(
         url: rawUrl,
         ...(sha256 ? { sha256 } : {}),
         submitPublic: true,
-        note: `GitHub 导入：${rawUrl}`,
+        note: i18nT('shell:publicPlugins.githubNote', { url: rawUrl }),
       },
       allowEmptyResponse: true,
     })
@@ -249,6 +245,13 @@ async function importPublicPluginGitHub(
 
 export function ShellSettingsPublicPlugins() {
   ensureStyle()
+  const { t, locale } = useI18n('shell')
+  const statusLabels: Record<PublicSubmissionDto['status'], string> = {
+    pending: t('publicPlugins.status.pending'),
+    approved: t('publicPlugins.status.approved'),
+    rejected: t('publicPlugins.status.rejected'),
+    revoked: t('publicPlugins.status.revoked'),
+  }
   const [tab, setTab] = useState<'pending' | 'public' | 'all'>('pending')
   const [loading, setLoading] = useState(true)
   const [busyKey, setBusyKey] = useState('')
@@ -284,12 +287,13 @@ export function ShellSettingsPublicPlugins() {
     if (result.ok) {
       setRejectingId('')
       setRejectNote('')
+      const version = sub.versionLabel || sub.versionHash
       setMessage(
         opts.approve
           ? opts.promoteBuiltin
-            ? `已批准 ${sub.pluginId}@${sub.versionLabel || sub.versionHash} 并升级为官方内置插件`
-            : `已批准 ${sub.pluginId}@${sub.versionLabel || sub.versionHash} 上架为全站公共插件`
-          : `已驳回 ${sub.pluginId}@${sub.versionLabel || sub.versionHash}`,
+            ? t('publicPlugins.approvedBuiltin', { pluginId: sub.pluginId, version })
+            : t('publicPlugins.approvedPublic', { pluginId: sub.pluginId, version })
+          : t('publicPlugins.rejected', { pluginId: sub.pluginId, version }),
       )
       await reload()
     } else {
@@ -305,7 +309,7 @@ export function ShellSettingsPublicPlugins() {
     setMessage('')
     const result = await postRevokePublicPlugin(pluginId, versionHash)
     if (result.ok) {
-      setMessage(`已撤销 ${pluginId}${versionHash ? `@${versionHash}` : ''} 的公共上架状态（不影响已安装用户的独立快照）`)
+      setMessage(t('publicPlugins.revokedMsg', { target: `${pluginId}${versionHash ? `@${versionHash}` : ''}` }))
       await reload()
     } else {
       setError(result.error)
@@ -329,7 +333,7 @@ export function ShellSettingsPublicPlugins() {
     setMessage('')
     const result = await uploadPublicPluginZipFile(file)
     if (result.ok) {
-      setMessage(`已导入 ${result.id}@${result.versionLabel || ''} 并加入公共插件待审核列表`)
+      setMessage(t('publicPlugins.uploadedMsg', { id: result.id ?? '', version: result.versionLabel || '' }))
       setTab('pending')
       await reload()
     } else {
@@ -350,7 +354,7 @@ export function ShellSettingsPublicPlugins() {
       setGithubUrl('')
       setGithubSha256('')
       setGithubOpen(false)
-      setMessage(`已从 GitHub 导入 ${result.id}@${result.versionLabel || ''} 并加入公共插件待审核列表`)
+      setMessage(t('publicPlugins.githubImportedMsg', { id: result.id ?? '', version: result.versionLabel || '' }))
       setTab('pending')
       await reload()
     } else {
@@ -366,9 +370,9 @@ export function ShellSettingsPublicPlugins() {
     <div className="biu-pub-root" data-settings-public-plugins="">
       <div className="biu-pub-head">
         <div>
-          <h3 className="settings-account-title">公共插件审核与管理</h3>
+          <h3 className="settings-account-title">{t('publicPlugins.title')}</h3>
           <p className="settings-account-lead">
-            审核各空间投稿的不可变插件版本。仅批准通过的精确版本哈希对全站公开；新版本需重新审核。
+            {t('publicPlugins.lead')}
           </p>
         </div>
         <div className="biu-pub-actions">
@@ -385,7 +389,7 @@ export function ShellSettingsPublicPlugins() {
             disabled={Boolean(busyKey)}
             onClick={() => fileInputRef.current?.click()}
           >
-            {busyKey === 'upload' ? '上传中…' : '上传 .zip 插件包'}
+            {busyKey === 'upload' ? t('publicPlugins.uploading') : t('publicPlugins.uploadZip')}
           </button>
           <button
             type="button"
@@ -393,28 +397,28 @@ export function ShellSettingsPublicPlugins() {
             disabled={Boolean(busyKey)}
             onClick={() => setGithubOpen((v) => !v)}
           >
-            从 GitHub 导入
+            {t('publicPlugins.importGithub')}
           </button>
           <button type="button" className="biu-pub-btn" disabled={loading} onClick={() => void reload()}>
-            刷新
+            {t('publicPlugins.refresh')}
           </button>
         </div>
       </div>
 
       {githubOpen ? (
         <div className="biu-pub-card" data-public-github-import="">
-          <div className="biu-pub-meta">支持 GitHub 仓库、/tree/&lt;分支&gt;/&lt;子目录&gt; 或 Release .zip 直链</div>
+          <div className="biu-pub-meta">{t('publicPlugins.githubHint')}</div>
           <input
             className="biu-pub-input"
             data-testid="public-plugins-github-url"
-            placeholder="例如：https://github.com/owner/repo/releases/download/v1.0.0/my-plugin.zip"
+            placeholder={t('publicPlugins.githubUrlPlaceholder')}
             value={githubUrl}
             onChange={(event) => setGithubUrl(event.target.value)}
           />
           <input
             className="biu-pub-input"
             data-testid="public-plugins-github-sha256"
-            placeholder="可选：64 位 SHA-256 校验和（推荐用于 Release .zip）"
+            placeholder={t('publicPlugins.githubShaPlaceholder')}
             value={githubSha256}
             onChange={(event) => setGithubSha256(event.target.value)}
           />
@@ -428,7 +432,7 @@ export function ShellSettingsPublicPlugins() {
                 setGithubSha256('')
               }}
             >
-              取消
+              {t('publicPlugins.cancel')}
             </button>
             <button
               type="button"
@@ -437,7 +441,7 @@ export function ShellSettingsPublicPlugins() {
               disabled={Boolean(busyKey) || !githubUrl.trim()}
               onClick={() => void onImportGitHub()}
             >
-              {busyKey === 'github' ? '拉取中…' : '拉取并加入审核'}
+              {busyKey === 'github' ? t('publicPlugins.pulling') : t('publicPlugins.pullAndSubmit')}
             </button>
           </div>
         </div>
@@ -449,21 +453,21 @@ export function ShellSettingsPublicPlugins() {
           className={`biu-pub-tab${tab === 'pending' ? ' is-active' : ''}`}
           onClick={() => setTab('pending')}
         >
-          待审核 ({pendingList.length})
+          {t('publicPlugins.tabPending', { count: pendingList.length })}
         </button>
         <button
           type="button"
           className={`biu-pub-tab${tab === 'public' ? ' is-active' : ''}`}
           onClick={() => setTab('public')}
         >
-          已上架公共插件 ({data.publicPlugins.length})
+          {t('publicPlugins.tabPublic', { count: data.publicPlugins.length })}
         </button>
         <button
           type="button"
           className={`biu-pub-tab${tab === 'all' ? ' is-active' : ''}`}
           onClick={() => setTab('all')}
         >
-          全部投稿 ({data.submissions.length})
+          {t('publicPlugins.tabAll', { count: data.submissions.length })}
         </button>
       </div>
 
@@ -471,12 +475,12 @@ export function ShellSettingsPublicPlugins() {
       {message ? <p className="biu-pub-msg">{message}</p> : null}
 
       {loading && data.submissions.length === 0 && data.publicPlugins.length === 0 ? (
-        <div className="biu-pub-empty">正在加载公共插件数据…</div>
+        <div className="biu-pub-empty">{t('publicPlugins.loading')}</div>
       ) : null}
 
       {tab === 'public' ? (
         data.publicPlugins.length === 0 ? (
-          <div className="biu-pub-empty">暂无已上架的全站公共插件</div>
+          <div className="biu-pub-empty">{t('publicPlugins.emptyPublic')}</div>
         ) : (
           <div className="biu-pub-list">
             {data.publicPlugins.map((item) => (
@@ -486,11 +490,11 @@ export function ShellSettingsPublicPlugins() {
                     <strong>{item.name}</strong>
                     <span className="biu-pub-code">{item.pluginId}</span>
                     {item.builtin ? (
-                      <span className="biu-pub-tag is-accent">官方内置</span>
+                      <span className="biu-pub-tag is-accent">{t('publicPlugins.badgeBuiltin')}</span>
                     ) : (
-                      <span className="biu-pub-tag is-accent">公共插件</span>
+                      <span className="biu-pub-tag is-accent">{t('publicPlugins.badgePublic')}</span>
                     )}
-                    {item.takedown?.active ? <span className="biu-pub-tag is-danger">已合规下架</span> : null}
+                    {item.takedown?.active ? <span className="biu-pub-tag is-danger">{t('publicPlugins.badgeTakedown')}</span> : null}
                   </div>
                   <div className="biu-pub-actions">
                     <button
@@ -499,14 +503,14 @@ export function ShellSettingsPublicPlugins() {
                       disabled={Boolean(busyKey)}
                       onClick={() => void revoke(item.pluginId)}
                     >
-                      撤销全部公开
+                      {t('publicPlugins.revokeAll')}
                     </button>
                   </div>
                 </div>
                 {item.blurb ? <p className="biu-pub-note">{item.blurb}</p> : null}
                 <div className="biu-pub-meta">
-                  {item.authorName ? <span>作者：{item.authorName}</span> : null}
-                  <span>已公开版本：{item.versions.length} 个</span>
+                  {item.authorName ? <span>{t('publicPlugins.author', { name: item.authorName })}</span> : null}
+                  <span>{t('publicPlugins.publicVersions', { count: item.versions.length })}</span>
                 </div>
                 <div className="biu-pub-list">
                   {item.versions.map((ver) => (
@@ -514,7 +518,7 @@ export function ShellSettingsPublicPlugins() {
                       <div className="biu-pub-badges">
                         <span className="biu-pub-tag is-accent">{ver.versionLabel || 'v1'}</span>
                         <span className="biu-pub-code">{ver.versionHash}</span>
-                        <span className="biu-pub-meta">{formatTime(ver.approvedAt)}</span>
+                        <span className="biu-pub-meta">{formatTime(ver.approvedAt, locale)}</span>
                       </div>
                       <div className="biu-pub-actions">
                         <button
@@ -523,7 +527,7 @@ export function ShellSettingsPublicPlugins() {
                           disabled={Boolean(busyKey)}
                           onClick={() => void downloadZip(item.pluginId, ver.versionHash, ver.versionLabel)}
                         >
-                          下载
+                          {t('publicPlugins.download')}
                         </button>
                         <button
                           type="button"
@@ -531,7 +535,7 @@ export function ShellSettingsPublicPlugins() {
                           disabled={Boolean(busyKey)}
                           onClick={() => void revoke(item.pluginId, ver.versionHash)}
                         >
-                          撤销此版
+                          {t('publicPlugins.revokeVersion')}
                         </button>
                       </div>
                     </div>
@@ -542,7 +546,7 @@ export function ShellSettingsPublicPlugins() {
           </div>
         )
       ) : shownSubmissions.length === 0 ? (
-        <div className="biu-pub-empty">{tab === 'pending' ? '当前没有待审核的公共插件投稿' : '暂无投稿记录'}</div>
+        <div className="biu-pub-empty">{tab === 'pending' ? t('publicPlugins.emptyPending') : t('publicPlugins.emptyAll')}</div>
       ) : (
         <div className="biu-pub-list">
           {shownSubmissions.map((sub) => {
@@ -560,8 +564,8 @@ export function ShellSettingsPublicPlugins() {
                     <span
                       className={`biu-pub-tag${sub.status === 'approved' ? ' is-accent' : sub.status === 'rejected' ? ' is-danger' : ''}`}
                     >
-                      {STATUS_LABEL[sub.status]}
-                      {sub.promoteBuiltin ? ' · 已升为内置' : ''}
+                      {statusLabels[sub.status]}
+                      {sub.promoteBuiltin ? t('publicPlugins.promotedBuiltin') : ''}
                     </span>
                   </div>
                   <div className="biu-pub-actions">
@@ -571,23 +575,23 @@ export function ShellSettingsPublicPlugins() {
                       disabled={Boolean(busyKey)}
                       onClick={() => void downloadZip(sub.pluginId, sub.versionHash, sub.versionLabel)}
                     >
-                      下载审核包
+                      {t('publicPlugins.downloadPackage')}
                     </button>
                   </div>
                 </div>
                 {blurb ? <div className="biu-pub-meta">{blurb}</div> : null}
                 <div className="biu-pub-meta">
-                  <span>投稿人：{sub.submitterName || sub.submittedBy}</span>
-                  {sub.createdAt ? <span>提交时间：{formatTime(sub.createdAt)}</span> : null}
+                  <span>{t('publicPlugins.submitter', { name: sub.submitterName || sub.submittedBy })}</span>
+                  {sub.createdAt ? <span>{t('publicPlugins.submittedAt', { time: formatTime(sub.createdAt, locale) })}</span> : null}
                 </div>
-                {sub.note ? <p className="biu-pub-note">投稿说明：{sub.note}</p> : null}
-                {sub.reviewNote ? <p className="biu-pub-note">审核意见：{sub.reviewNote}</p> : null}
+                {sub.note ? <p className="biu-pub-note">{t('publicPlugins.submissionNote', { note: sub.note })}</p> : null}
+                {sub.reviewNote ? <p className="biu-pub-note">{t('publicPlugins.reviewNote', { note: sub.reviewNote })}</p> : null}
                 {isPending ? (
                   rejectingId === sub.id ? (
                     <div className="biu-pub-list">
                       <input
                         className="biu-pub-input"
-                        placeholder="输入驳回原因（将展示给插件作者）"
+                        placeholder={t('publicPlugins.rejectPlaceholder')}
                         value={rejectNote}
                         onChange={(event) => setRejectNote(event.target.value)}
                       />
@@ -600,7 +604,7 @@ export function ShellSettingsPublicPlugins() {
                             setRejectNote('')
                           }}
                         >
-                          取消
+                          {t('publicPlugins.cancel')}
                         </button>
                         <button
                           type="button"
@@ -608,7 +612,7 @@ export function ShellSettingsPublicPlugins() {
                           disabled={Boolean(busyKey)}
                           onClick={() => void review(sub, { approve: false, reviewNote: rejectNote.trim() })}
                         >
-                          确认驳回
+                          {t('publicPlugins.confirmReject')}
                         </button>
                       </div>
                     </div>
@@ -620,7 +624,7 @@ export function ShellSettingsPublicPlugins() {
                         disabled={Boolean(busyKey)}
                         onClick={() => void review(sub, { approve: true, promoteBuiltin: false })}
                       >
-                        批准为公共插件
+                        {t('publicPlugins.approvePublic')}
                       </button>
                       <button
                         type="button"
@@ -628,7 +632,7 @@ export function ShellSettingsPublicPlugins() {
                         disabled={Boolean(busyKey)}
                         onClick={() => void review(sub, { approve: true, promoteBuiltin: true })}
                       >
-                        批准并升为官方内置
+                        {t('publicPlugins.approveBuiltin')}
                       </button>
                       <button
                         type="button"
@@ -639,7 +643,7 @@ export function ShellSettingsPublicPlugins() {
                           setRejectNote('')
                         }}
                       >
-                        驳回
+                        {t('publicPlugins.reject')}
                       </button>
                     </div>
                   )

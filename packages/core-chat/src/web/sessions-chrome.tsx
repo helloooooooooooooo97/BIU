@@ -26,6 +26,12 @@ import {
   groupNodesIntoTurns,
   sliceTurnsFrom,
 } from './thread-reveal.ts'
+import { useT } from '@biu/public-i18n/react'
+import { CHAT_I18N_NS, tChat } from './locales/index.ts'
+
+export function chatViewLabel(): string {
+  return tChat('view.chat')
+}
 
 const ChatNodeList = lazy(() => import('./thread.tsx').then((m) => ({ default: m.ChatNodeList })))
 const EmbeddedChatComposer = lazy(() => import('./composer.tsx').then((m) => ({ default: m.EmbeddedChatComposer })))
@@ -218,7 +224,7 @@ async function postSessionRecordMessage(
       opts.onClearLocalId(opts.localId)
     }
     if (!res.ok) {
-      const errMsg = (typeof res.body.error === 'string' && res.body.error) || `发送失败：${res.status}`
+      const errMsg = (typeof res.body.error === 'string' && res.body.error) || tChat('sessions.sendFailed', { status: res.status })
       opts.onSetError(errMsg)
       if (opts.effectiveKind === 'wake') opts.onSetPending(false)
       throw new Error(errMsg)
@@ -243,7 +249,7 @@ async function postSessionRecordMessage(
         })
         .catch(() => undefined)
     }
-    if (typeof data.text === 'string' && data.text.startsWith('模型调用失败：')) {
+    if (typeof data.text === 'string' && (data.text.startsWith('模型调用失败：') || data.text.startsWith('Model call failed:'))) {
       opts.onSetError(data.text)
     }
     opts.onRefreshSessions()
@@ -268,7 +274,7 @@ async function postFlushSessionInbox(
       allowEmptyResponse: true,
     })
     if (!res.ok) {
-      onError((typeof res.body.error === 'string' && res.body.error) || `冲刷队列失败：${res.status}`)
+      onError((typeof res.body.error === 'string' && res.body.error) || tChat('sessions.flushInboxFailed', { status: res.status }))
       return false
     }
     const data = res.data as { flushed?: boolean; inbox?: InboxQueueItem[] }
@@ -300,7 +306,7 @@ async function postDropSessionInboxItem(
         else onRemoveLocal(itemId)
         return false
       }
-      onError(errMsg || `删除排队失败：${res.status}`)
+      onError(errMsg || tChat('sessions.dropInboxFailed', { status: res.status }))
       return false
     }
     const data = res.data as { inbox?: InboxQueueItem[] }
@@ -319,6 +325,7 @@ export function SessionRecordChat({
   sessionView,
   snapshot,
 }: FsContentProps & { sessionView?: SessionViewService; snapshot?: SessionSnapshotBus }) {
+  const t = useT(CHAT_I18N_NS)
   const sessionId = String(record.id)
   const navigate = useNavigate()
   const paneRef = useRef<HTMLDivElement>(null)
@@ -698,16 +705,17 @@ export function SessionRecordChat({
       const effectiveKind: 'wake' | 'inject' =
         kind === 'inject' || (kind === 'wake' && busy && hasWake) ? 'inject' : 'wake'
       const imagePayload = pics.length ? { images: pics } : {}
+      const imageFallback = tChat('composer.imagePlaceholder')
       const body: Record<string, unknown> =
         effectiveKind === 'inject'
           ? {
-              text: content || '（图片）',
+              text: content || imageFallback,
               kind: 'inject',
               ...(tools.length ? { extraTools: tools } : {}),
               ...imagePayload,
             }
           : {
-              text: content || '（图片）',
+              text: content || imageFallback,
               wait: false,
               ...(tools.length ? { extraTools: tools } : {}),
               ...imagePayload,
@@ -715,7 +723,7 @@ export function SessionRecordChat({
 
       const localId = busy ? `local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}` : null
       if (localId) {
-        setLocalInbox((prev) => [...prev, { id: localId, kind: effectiveKind, text: content || '（图片）' }])
+        setLocalInbox((prev) => [...prev, { id: localId, kind: effectiveKind, text: content || imageFallback }])
       }
       if (effectiveKind === 'wake') {
         setLocalPending(true)
@@ -724,7 +732,7 @@ export function SessionRecordChat({
           setEvents((prev) =>
             applySessionEvent(prev, {
               type: 'user/message',
-              text: content || '（图片）',
+              text: content || imageFallback,
               kind: 'wake',
               seq: -Date.now(),
               ts: Date.now(),
@@ -762,7 +770,7 @@ export function SessionRecordChat({
         allowEmptyResponse: true,
       })
       if (!res.ok) {
-        const errMsg = typeof res.body.error === 'string' && res.body.error ? res.body.error : `Goal ${action} 失败`
+        const errMsg = typeof res.body.error === 'string' && res.body.error ? res.body.error : tChat('sessions.goalActionFailed', { action })
         setLocalError(errMsg)
         return
       }
@@ -859,7 +867,7 @@ export function SessionRecordChat({
                 className="cursor-pointer rounded-full border-0 bg-(--biu-color-bg-subtle) px-3 py-1 text-[12px] text-(--biu-color-text-muted) hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text) disabled:opacity-50"
                 onClick={() => void loadMoreOlder()}
               >
-                {loadingOlder ? '加载更早消息中…' : '加载更早消息'}
+                {loadingOlder ? t('sessions.loadingOlder') : t('sessions.loadOlder')}
               </button>
             </div>
           ) : null}

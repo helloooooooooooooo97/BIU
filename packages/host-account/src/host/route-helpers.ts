@@ -1,5 +1,6 @@
 import type { CloudBridgePort } from '@biu/host-runtime/ports'
 import type { RouteContext } from '@biu/types/http'
+import { ACCOUNT_ERROR_CODES } from './error-codes.ts'
 import { CollabError } from './store.ts'
 import type { AccountService } from './index.ts'
 
@@ -17,10 +18,13 @@ export function bearer(route: RouteContext): string {
 
 export function fail(route: RouteContext, error: unknown): void {
   if (error instanceof CollabError) {
-    route.send(error.status, { error: error.message })
+    route.send(error.status, { error: error.message, code: error.code })
     return
   }
-  route.send(500, { error: String(error instanceof Error ? error.message : error) })
+  route.send(500, {
+    error: String(error instanceof Error ? error.message : error),
+    code: ACCOUNT_ERROR_CODES.INTERNAL_ERROR,
+  })
 }
 
 export function cacheWorkspaceList(

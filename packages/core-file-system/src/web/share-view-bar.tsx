@@ -10,9 +10,11 @@ import {
   MagnifyingGlassIcon,
 } from '@heroicons/react/16/solid'
 import { HeadlessDismiss, HEADLESS_DISMISS_IGNORE } from '@biu/biu-ui/headless-dismiss'
+import { useT } from '@biu/public-i18n/react'
 import type { CollectionSchema, CollectionSchemaPack, DbRecord, FieldType } from '@biu/type-file-system'
 import { countFilterRules, isCustomSorts, parseTagFlatColumnKey } from '../query-logic.ts'
 import { defaultColumnKeys, filterFieldValueOptions, flattenTagColumns, resolveFieldType, tagColumnTitle } from './fields.ts'
+import { FS_NAMESPACE } from './locales/index.ts'
 import { loadTags } from './tag-catalog.ts'
 import { FieldGlyph, ModeGlyph, VIEW_MODES } from './fsdb-cells.tsx'
 import { CheckRow } from './controls.tsx'
@@ -62,6 +64,7 @@ export function ShareViewQueryBar({
   refreshing?: boolean
   tags?: CollectionSchemaPack[]
 }) {
+  const t = useT(FS_NAMESPACE)
   const fields = queryFieldsOf(schema, tags)
   const sortFields = fields.filter((item) => item.field.sortable !== false)
   const filterActive = countFilterRules(state.filterTree) > 0
@@ -122,9 +125,9 @@ export function ShareViewQueryBar({
             <button
               type="button"
               className={`tasks-sort-btn${searchExpanded ? ' is-active' : ''}`}
-              aria-label="搜索"
+              aria-label={t('share.viewBar.search')}
               aria-expanded={searchExpanded}
-              title="搜索"
+              title={t('share.viewBar.search')}
               onClick={() => setSearchOpen((open) => (searchExpanded && !state.q ? false : true))}
             >
               <MagnifyingGlassIcon aria-hidden className="size-[14px]" />
@@ -133,8 +136,8 @@ export function ShareViewQueryBar({
               <input
                 className="tasks-search"
                 value={state.q}
-                placeholder="搜索"
-                aria-label="搜索"
+                placeholder={t('share.viewBar.search')}
+                aria-label={t('share.viewBar.search')}
                 data-testid="fsdb-share-search"
                 onChange={(event) => onChange({ ...state, q: event.target.value })}
               />
@@ -147,8 +150,8 @@ export function ShareViewQueryBar({
           <button
             type="button"
             className={`tasks-sort-btn${modeOpen ? ' is-active' : ''}`}
-            aria-label="查看模式"
-            title="模式：表格"
+            aria-label={t('share.viewBar.viewModeAria')}
+            title={t('share.viewBar.modeTableTitle')}
             onClick={() => setModeOpen((open) => !open)}
           >
             <ModeGlyph id="table" />
@@ -182,8 +185,8 @@ export function ShareViewQueryBar({
           <button
             type="button"
             className={`tasks-sort-btn${sortOpen ? ' is-active' : ''}${sortCustom ? ' is-custom' : ''}`}
-            aria-label="排序"
-            title={sortCustom ? `${state.sorts.length} 个排序` : '排序'}
+            aria-label={t('share.viewBar.sort')}
+            title={sortCustom ? t('share.viewBar.sortCount', { count: state.sorts.length }) : t('share.viewBar.sort')}
             onClick={() => setSortOpen((open) => !open)}
           >
             <ArrowsUpDownIcon aria-hidden className="size-[14px]" />
@@ -204,8 +207,8 @@ export function ShareViewQueryBar({
           <button
             type="button"
             className={`tasks-refresh tasks-rbar-btn${filterOpen || filterActive ? ' is-active' : ''}`}
-            aria-label="筛选"
-            title={filterActive ? `${countFilterRules(state.filterTree)} 条筛选` : '筛选'}
+            aria-label={t('share.viewBar.filter')}
+            title={filterActive ? t('share.viewBar.filterCount', { count: countFilterRules(state.filterTree) }) : t('share.viewBar.filter')}
             onClick={() => setFilterOpen((open) => !open)}
           >
             <FunnelIcon aria-hidden className="size-[14px]" />
@@ -231,8 +234,8 @@ export function ShareViewQueryBar({
           <button
             type="button"
             className={`tasks-sort-btn${columnOpen ? ' is-active' : ''}`}
-            aria-label="可见列"
-            title="可见列"
+            aria-label={t('share.viewBar.visibleColumns')}
+            title={t('share.viewBar.visibleColumns')}
             onClick={() => setColumnOpen((open) => !open)}
           >
             <EyeIcon aria-hidden className="size-[14px]" />
@@ -266,8 +269,8 @@ export function ShareViewQueryBar({
           <button
             type="button"
             className={`tasks-refresh tasks-rbar-btn${configOpen ? ' is-active' : ''}`}
-            aria-label="表格配置"
-            title="表格显示"
+            aria-label={t('share.viewBar.tableConfigAria')}
+            title={t('share.viewBar.tableDisplayTitle')}
             onClick={() => setConfigOpen((open) => !open)}
           >
             <AdjustmentsHorizontalIcon aria-hidden className="size-[14px]" />
@@ -276,14 +279,16 @@ export function ShareViewQueryBar({
             <HeadlessDismiss onDismiss={() => setConfigOpen(false)} insideRef={configRef}>
               <SearchableFlyout className="tasks-filter-menu">
                 {(q) => {
-                  const wrap = flyoutQueryMatch('单元格换行', q)
-                  const trunc = flyoutQueryMatch('文本缩略', q)
+                  const wrapLabel = t('share.viewBar.wrapCell')
+                  const truncLabel = t('share.viewBar.truncateText')
+                  const wrap = flyoutQueryMatch(wrapLabel, q)
+                  const trunc = flyoutQueryMatch(truncLabel, q)
                   return (
                     <>
                 {wrap ? (
                 <CheckRow
                   icon={<Bars3BottomLeftIcon aria-hidden className="size-[14px]" />}
-                  label="单元格换行"
+                  label={wrapLabel}
                   on={state.wrap}
                   onToggle={() => onChange({ ...state, wrap: !state.wrap })}
                 />
@@ -291,7 +296,7 @@ export function ShareViewQueryBar({
                 {trunc ? (
                 <CheckRow
                   icon={<EllipsisHorizontalIcon aria-hidden className="size-[14px]" />}
-                  label="文本缩略"
+                  label={truncLabel}
                   on={state.truncate}
                   onToggle={() => onChange({ ...state, truncate: !state.truncate })}
                 />
@@ -308,8 +313,8 @@ export function ShareViewQueryBar({
           <button
             type="button"
             className={`tasks-refresh${refreshing ? ' is-spinning' : ''}`}
-            aria-label="刷新"
-            title="刷新"
+            aria-label={t('share.viewBar.refresh')}
+            title={t('share.viewBar.refresh')}
             disabled={refreshing}
             onClick={() => onRefresh?.()}
           >

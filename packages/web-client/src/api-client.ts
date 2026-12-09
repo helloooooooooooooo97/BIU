@@ -1,4 +1,11 @@
+import { getLocale, subscribeLocale, t } from '@biu/public-i18n'
 import { KeyedSingleflight, registerWorkspaceCache } from './cache.ts'
+import {
+  getApiErrorCode,
+  installApiI18nInterceptor,
+  translateApiError,
+  type ApiErrorLike,
+} from './i18n-interceptor.ts'
 import {
   applyApiRequestInterceptors,
   getWorkspaceTransportHooks,
@@ -7,7 +14,14 @@ import {
   type ApiRequestInterceptor,
 } from './transport-hooks.ts'
 
-export { registerApiRequestInterceptor, type ApiRequestInterceptor }
+export {
+  getApiErrorCode,
+  installApiI18nInterceptor,
+  registerApiRequestInterceptor,
+  translateApiError,
+  type ApiErrorLike,
+  type ApiRequestInterceptor,
+}
 
 /**
  * Unified frontend HTTP API client singleton.
@@ -126,8 +140,18 @@ export async function apiFetch(path: string, init?: ApiFetchOptions): Promise<Re
 async function fetchJsonNow<T>(path: string, init?: ApiFetchOptions, retry = true): Promise<T> {
   const res = await apiFetch(path, init)
   if (res.status === 431) {
+    const cleanPath = path.split('?')[0]
     throw new ApiHttpError(
-      `接口 ${path.split('?')[0]} 的请求头或查询地址过大（HTTP 431）`,
+      t(
+        'errors:REQUEST_HEADERS_TOO_LARGE',
+        { path: cleanPath },
+        {
+          fallback:
+            getLocale() === 'en-US'
+              ? `Request headers or URL too large for ${cleanPath} (HTTP 431)`
+              : `接口 ${cleanPath} 的请求头或查询地址过大（HTTP 431）`,
+        },
+      ),
       res.status,
       { code: 'REQUEST_HEADERS_TOO_LARGE' },
     )
@@ -141,8 +165,18 @@ async function fetchJsonNow<T>(path: string, init?: ApiFetchOptions, retry = tru
     if (retry && res.ok && method === 'GET' && !init?.body && error instanceof SyntaxError) {
       return fetchJsonNow<T>(path, { ...init, cache: 'no-store' }, false)
     }
+    const cleanPath = path.split('?')[0]
     throw new ApiHttpError(
-      `接口 ${path.split('?')[0]} 返回空或无效的 JSON（HTTP ${res.status}），请重试`,
+      t(
+        'errors:INVALID_JSON_RESPONSE',
+        { path: cleanPath, status: res.status },
+        {
+          fallback:
+            getLocale() === 'en-US'
+              ? `Empty or invalid JSON response from ${cleanPath} (HTTP ${res.status}). Please retry`
+              : `接口 ${cleanPath} 返回空或无效的 JSON（HTTP ${res.status}），请重试`,
+        },
+      ),
       res.status,
       { code: 'INVALID_JSON_RESPONSE' },
     )
@@ -201,13 +235,19 @@ export async function apiJson<T>(path: string, init?: ApiFetchOptions, opts?: Ap
   // Never bind an individual caller's AbortSignal to a shared singleflight GET (even when `fresh: true`,
   // because subsequent callers can still coalesce onto its in-flight entry in `inflightGets`).
   const sharedInit = callerSignal ? (({ signal: _ignored, ...rest }) => rest)(init) : init
-  const req = inflightGets.run(path, () => fetchJsonNow<T>(path, sharedInit), {
+  const dedupeKey = `${getLocale()}::${path}`
+  const req = inflightGets.run(dedupeKey, () => fetchJsonNow<T>(path, sharedInit), {
     fresh: opts?.fresh,
     holdMs: opts?.dedupeHoldMs ?? DEFAULT_INFLIGHT_HOLD_MS,
     shareInflightWhenFresh: opts?.shareInflightWhenFresh,
   }) as Promise<T>
   return withCallerAbortSignal(req, callerSignal)
 }
+
+installApiI18nInterceptor()
+subscribeLocale(() => {
+  invalidateApiInflight()
+})
 
 registerApiScopeAborter(abortApiScope)
 

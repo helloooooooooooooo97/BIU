@@ -1,6 +1,8 @@
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
+import { useT } from '@biu/public-i18n/react'
 import { scrollMenuChild } from './slash-list.tsx'
 import { MentionKindGlyph, type MentionKind } from './mention-kind.tsx'
+import { EDITOR_I18N_NS } from './locales/index.ts'
 
 export type MentionPick = {
   id: string
@@ -22,6 +24,7 @@ export const MentionList = forwardRef(function MentionList(
   },
   ref,
 ) {
+  const t = useT(EDITOR_I18N_NS)
   const [active, setActive] = useState(0)
   const activeRef = useRef(0)
   const listRef = useRef<HTMLDivElement>(null)
@@ -90,10 +93,10 @@ export const MentionList = forwardRef(function MentionList(
   )
 
   return (
-    <div className="page-slash" role="listbox" aria-label="引用对象" data-testid="page-mention">
+    <div className="page-slash" role="listbox" aria-label={t('mention.listAria')} data-testid="page-mention">
       <div ref={listRef} className="page-slash-list" onWheel={(event) => event.stopPropagation()}>
         {loading ? (
-          <div className="page-slash-empty">搜索中…</div>
+          <div className="page-slash-empty">{t('mention.searching')}</div>
         ) : items.length ? (
           groups.map((group) => (
             <div key={group.id} className="page-slash-group">
@@ -122,11 +125,11 @@ export const MentionList = forwardRef(function MentionList(
             </div>
           ))
         ) : (
-          <div className="page-slash-empty">没有匹配的对象</div>
+          <div className="page-slash-empty">{t('mention.empty')}</div>
         )}
       </div>
       <div className="page-slash-foot">
-        <span>关闭菜单</span>
+        <span>{t('menu.close')}</span>
         <span className="page-slash-keys">esc</span>
       </div>
     </div>

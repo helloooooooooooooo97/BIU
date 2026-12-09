@@ -1,11 +1,13 @@
 import { useEffect, useState, type MouseEvent } from 'react'
 import { ArrowsPointingInIcon, ArrowsPointingOutIcon, SwatchIcon, ViewColumnsIcon } from '@heroicons/react/16/solid'
 import { HeadlessPopover } from '@biu/biu-ui'
+import { useT } from '@biu/public-i18n/react'
 import type { NodeViewProps } from '@tiptap/react'
 import { NodeViewContent, NodeViewWrapper } from '@tiptap/react'
 import { WASH_TONES } from './color-swatches.ts'
 import { ExpandNavTitle } from './expand-nav-title.tsx'
 import { LayoutPicker } from './layout-picker.tsx'
+import { EDITOR_I18N_NS } from './locales/index.ts'
 import { SLIDE_LAYOUT_PRESETS, isSlideLayout, parseSlideBg, type SlideLayout } from './slide-md.ts'
 
 function hold(event: MouseEvent) {
@@ -30,6 +32,7 @@ function SlideBgPicker({
   disabled?: boolean
   onChange: (bg: string) => void
 }) {
+  const t = useT(EDITOR_I18N_NS)
   const [open, setOpen] = useState(false)
   return (
     <HeadlessPopover
@@ -45,8 +48,8 @@ function SlideBgPicker({
           type="button"
           className={`page-slide-icon page-slide-bg-btn${open ? ' is-on' : ''}${value ? ' has-bg' : ''}`}
           disabled={disabled}
-          title="背景色"
-          aria-label="背景色"
+          title={t('slide.bgColor')}
+          aria-label={t('slide.bgColor')}
           aria-haspopup="menu"
           aria-expanded={open}
           data-testid="slide-bg-picker"
@@ -58,14 +61,14 @@ function SlideBgPicker({
       }
     >
       <div className="page-color-menu page-slide-bg-menu" role="menu" data-biu-ignore onMouseDown={hold}>
-        <div className="page-color-menu-h">背景</div>
+        <div className="page-color-menu-h">{t('slide.bgHeading')}</div>
         <div className="page-color-grid">
           <button
             type="button"
             role="menuitemradio"
             className={!value ? 'page-color-none is-on' : 'page-color-none'}
             aria-checked={!value}
-            aria-label="默认背景"
+            aria-label={t('slide.bgDefault')}
             data-testid="slide-bg-none"
             onMouseDown={hold}
             onClick={() => {
@@ -100,6 +103,7 @@ function SlideBgPicker({
 }
 
 export function SlideView({ node, editor, getPos, selected, updateAttributes }: NodeViewProps) {
+  const t = useT(EDITOR_I18N_NS)
   const [focus, setFocus] = useState(false)
   const [inside, setInside] = useState(false)
   const layout = (isSlideLayout(node.attrs.layout) ? node.attrs.layout : 'split') as SlideLayout
@@ -143,11 +147,11 @@ export function SlideView({ node, editor, getPos, selected, updateAttributes }: 
       style={bg ? { background: bg } : undefined}
     >
       <div className="page-block-expand-nav" data-testid="slide-expand-nav" data-biu-ignore contentEditable={false}>
-        <div className="page-block-expand-nav-type" data-testid="slide-type-icon" title="幻灯片" aria-label="幻灯片">
+        <div className="page-block-expand-nav-type" data-testid="slide-type-icon" title={t('slide.defaultTitle')} aria-label={t('slide.defaultTitle')}>
           <SlideKindIcon />
         </div>
         <ExpandNavTitle
-          value={String(node.attrs.title ?? '').trim() || '幻灯片'}
+          value={String(node.attrs.title ?? '').trim() || t('slide.defaultTitle')}
           readOnly={!editor.isEditable}
           testId="slide-title"
           onCommit={(next) => {
@@ -184,8 +188,8 @@ export function SlideView({ node, editor, getPos, selected, updateAttributes }: 
             type="button"
             className="page-slide-icon"
             data-testid="slide-focus-toggle"
-            title={focus ? '退出放大' : '放大'}
-            aria-label={focus ? '退出放大' : '放大'}
+            title={focus ? t('image.exitZoom') : t('image.zoom')}
+            aria-label={focus ? t('image.exitZoom') : t('image.zoom')}
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => setFocus((on) => !on)}
           >

@@ -1,6 +1,8 @@
 import { memo, useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
+import { useI18n, useT } from '@biu/public-i18n/react'
 import { overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
+import './locales/index.ts'
 import {
   ChevronRightIcon,
   DocumentTextIcon,
@@ -62,6 +64,7 @@ const ChatSidebarTabContextMenu = memo(function ChatSidebarTabContextMenu({
   ctx: SidebarTabContextState
   onClose: () => void
 }) {
+  const t = useT('shell')
   useEffect(() => {
     if (typeof window === 'undefined') return
     const onWindowKeyDown = (event: KeyboardEvent) => {
@@ -102,7 +105,7 @@ const ChatSidebarTabContextMenu = memo(function ChatSidebarTabContextMenu({
           align="start"
           side="bottom"
           collisionPadding={8}
-          aria-label="标签页操作"
+          aria-label={t('workbench.tabMenu.aria')}
           className="inspector-tab-context-menu"
           data-testid="sidebar-workbench-tab-context-menu"
           style={{ zIndex: overlayZ(340) }}
@@ -117,7 +120,7 @@ const ChatSidebarTabContextMenu = memo(function ChatSidebarTabContextMenu({
             }}
           >
             {ctx.isPinned ? <UnpinTabIcon className="size-3.5" /> : <PinTabIcon className="size-3.5" />}
-            <span>{ctx.isPinned ? '取消固定标签页' : '固定标签页'}</span>
+            <span>{ctx.isPinned ? t('workbench.tabMenu.unpin') : t('workbench.tabMenu.pin')}</span>
           </DropdownMenu.Item>
           <DropdownMenu.Item
             className="inspector-tab-context-item"
@@ -127,7 +130,7 @@ const ChatSidebarTabContextMenu = memo(function ChatSidebarTabContextMenu({
             }}
           >
             <DuplicateTabIcon className="size-3.5" />
-            <span>复制标签页</span>
+            <span>{t('workbench.tabMenu.duplicate')}</span>
           </DropdownMenu.Item>
           <DropdownMenu.Separator className="inspector-tab-context-sep" />
           <DropdownMenu.Item
@@ -138,7 +141,7 @@ const ChatSidebarTabContextMenu = memo(function ChatSidebarTabContextMenu({
             }}
           >
             <SplitRightIcon className="size-3.5" />
-            <span>向右拆分</span>
+            <span>{t('workbench.tabMenu.splitRight')}</span>
           </DropdownMenu.Item>
           <DropdownMenu.Item
             className="inspector-tab-context-item"
@@ -148,7 +151,7 @@ const ChatSidebarTabContextMenu = memo(function ChatSidebarTabContextMenu({
             }}
           >
             <SplitDownIcon className="size-3.5" />
-            <span>向下拆分</span>
+            <span>{t('workbench.tabMenu.splitDown')}</span>
           </DropdownMenu.Item>
           {ctx.canClose || ctx.canCloseOthers || ctx.canCloseAfter ? (
             <DropdownMenu.Separator className="inspector-tab-context-sep" />
@@ -162,7 +165,7 @@ const ChatSidebarTabContextMenu = memo(function ChatSidebarTabContextMenu({
               }}
             >
               <XMarkIcon className="size-3.5" />
-              <span>关闭标签页</span>
+              <span>{t('workbench.tabMenu.closeTab')}</span>
             </DropdownMenu.Item>
           ) : null}
           {ctx.canCloseOthers ? (
@@ -173,7 +176,7 @@ const ChatSidebarTabContextMenu = memo(function ChatSidebarTabContextMenu({
                 onClose()
               }}
             >
-              <span>关闭其他标签页</span>
+              <span>{t('workbench.tabMenu.closeOthers')}</span>
             </DropdownMenu.Item>
           ) : null}
           {ctx.canCloseAfter ? (
@@ -184,7 +187,7 @@ const ChatSidebarTabContextMenu = memo(function ChatSidebarTabContextMenu({
                 onClose()
               }}
             >
-              <span>关闭下方标签页</span>
+              <span>{t('workbench.tabMenu.closeBelow')}</span>
             </DropdownMenu.Item>
           ) : null}
         </DropdownMenu.Content>
@@ -198,6 +201,7 @@ export const ChatSidebarWorkbenches = memo(function ChatSidebarWorkbenches({
 }: {
   popoverClose?: () => void
 }) {
+  const { t, locale } = useI18n('shell')
   const workbenchState = useWorkbenchState()
   const captionVersion = useSyncExternalStore(subscribeInspectorCaptions, getInspectorCaptionVersion, () => 0)
   const [editingWorkbenchId, setEditingWorkbenchId] = useState<string | null>(null)
@@ -249,14 +253,14 @@ export const ChatSidebarWorkbenches = memo(function ChatSidebarWorkbenches({
       <section className="min-w-0" data-testid="sidebar-browse-section">
         <div className="sidebar-section-head min-w-0">
           <span className="flex h-full min-h-8 min-w-0 flex-1 items-center text-left text-[12px] font-bold tracking-wider">
-            <span className="min-w-0 flex-1 truncate tracking-normal">浏览</span>
+            <span className="min-w-0 flex-1 truncate tracking-normal">{t('sidebar.browse')}</span>
           </span>
           <ChatCount count={workbenchState.workbenches.length} />
           <button
             type="button"
             className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md border-0 bg-transparent p-0 text-(--biu-color-text-muted) hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text)"
-            title="新建工作台"
-            aria-label="新建工作台"
+            title={t('sidebar.newWorkbench')}
+            aria-label={t('sidebar.newWorkbench')}
             data-testid="sidebar-create-workbench"
             onClick={(event) => {
               event.stopPropagation()
@@ -320,8 +324,8 @@ export const ChatSidebarWorkbenches = memo(function ChatSidebarWorkbenches({
                         <button
                           type="button"
                           className="group/fold relative grid size-6 shrink-0 cursor-pointer place-items-center border-0 bg-transparent p-0 text-inherit"
-                          title={wbExpanded ? `收起 ${wb.name} 的标签页` : `展开 ${wb.name} 的标签页`}
-                          aria-label={wbExpanded ? `收起 ${wb.name} 的标签页` : `展开 ${wb.name} 的标签页`}
+                          title={wbExpanded ? t('sidebar.collapseTabs', { name: wb.name }) : t('sidebar.expandTabs', { name: wb.name })}
+                          aria-label={wbExpanded ? t('sidebar.collapseTabs', { name: wb.name }) : t('sidebar.expandTabs', { name: wb.name })}
                           aria-expanded={wbExpanded}
                           data-testid={`sidebar-workbench-fold-${wb.id}`}
                           onClick={(event) => {
@@ -345,7 +349,7 @@ export const ChatSidebarWorkbenches = memo(function ChatSidebarWorkbenches({
                           type="button"
                           data-testid={`sidebar-workbench-custom-${wb.id}`}
                           className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-left text-inherit"
-                          title={`${wb.name}（独立工作台，不随主代理切换）`}
+                          title={t('sidebar.independentHint', { name: wb.name })}
                           onClick={() => handleSelectCustomWorkbench(wb.id)}
                         >
                           <span className="sidebar-label min-w-0 flex-1 truncate font-medium">{wb.name}</span>
@@ -358,8 +362,8 @@ export const ChatSidebarWorkbenches = memo(function ChatSidebarWorkbenches({
                       <button
                         type="button"
                         className="sidebar-add"
-                        title="新建标签页"
-                        aria-label={`在 ${wb.name} 新建标签页`}
+                        title={t('sidebar.newTab')}
+                        aria-label={t('sidebar.newTabIn', { name: wb.name })}
                         data-testid={`sidebar-workbench-add-tab-${wb.id}`}
                         onClick={(event) => {
                           event.preventDefault()
@@ -377,7 +381,7 @@ export const ChatSidebarWorkbenches = memo(function ChatSidebarWorkbenches({
                       : [
                           {
                             id: 'rename',
-                            label: '重命名',
+                            label: t('sidebar.rename'),
                             icon: <PencilSquareIcon className="size-3.5 shrink-0" />,
                             onSelect: () => {
                               setEditingWorkbenchId(wb.id)
@@ -386,7 +390,7 @@ export const ChatSidebarWorkbenches = memo(function ChatSidebarWorkbenches({
                           },
                           {
                             id: 'delete',
-                            label: '删除',
+                            label: t('sidebar.delete'),
                             icon: <TrashGlyph className="size-3.5 shrink-0" />,
                             danger: true,
                             onSelect: () => {
@@ -395,12 +399,12 @@ export const ChatSidebarWorkbenches = memo(function ChatSidebarWorkbenches({
                           },
                         ]
                   }
-                  moreLabel={`${wb.name} 更多操作`}
+                  moreLabel={t('sidebar.moreActions', { name: wb.name })}
                 />
                 <SidebarFold open={wbExpanded} className="sidebar-session-list min-w-0">
                   <div className="flex min-w-0 flex-col pl-[11px]" data-testid={`sidebar-workbench-tabs-${wb.id}`}>
                     {openedTabs.map((paneId, tabIdx) => {
-                      const tabLabel = captionVersion >= 0 ? workbenchTabLabel(paneId) : ''
+                      const tabLabel = captionVersion >= 0 && locale ? workbenchTabLabel(paneId) : ''
                       const tabCaption = captionVersion >= 0 ? workbenchTabCaption(paneId) : undefined
                       const isTabPinned = pinnedTabSet.has(paneId)
                       const isTabActive = isActive && activeTabId === paneId
@@ -505,7 +509,7 @@ export const ChatSidebarWorkbenches = memo(function ChatSidebarWorkbenches({
                                   type="button"
                                   data-testid={`sidebar-workbench-tab-${wb.id}-${paneId}`}
                                   className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-left text-inherit"
-                                  title={isTabPinned ? `${tabLabel}（已固定）` : tabLabel}
+                                  title={isTabPinned ? t('sidebar.pinnedSuffix', { label: tabLabel }) : tabLabel}
                                   onClick={() => handleSelectCustomWorkbench(wb.id, paneId)}
                                 >
                                   <span className="grid size-6 shrink-0 place-items-center" aria-hidden>
@@ -527,8 +531,8 @@ export const ChatSidebarWorkbenches = memo(function ChatSidebarWorkbenches({
                               isTabPinned ? (
                                 <span
                                   className="grid size-5 shrink-0 place-items-center text-(--biu-color-text-subtle)"
-                                  title="已固定"
-                                  aria-label="已固定"
+                                  title={t('sidebar.pinned')}
+                                  aria-label={t('sidebar.pinned')}
                                 >
                                   <PinTabIcon className="size-3" />
                                 </span>
@@ -537,7 +541,7 @@ export const ChatSidebarWorkbenches = memo(function ChatSidebarWorkbenches({
                             menuItems={[
                               {
                                 id: 'pin',
-                                label: isTabPinned ? '取消固定标签页' : '固定标签页',
+                                label: isTabPinned ? t('workbench.tabMenu.unpin') : t('workbench.tabMenu.pin'),
                                 icon: isTabPinned ? (
                                   <UnpinTabIcon className="size-3.5 shrink-0" />
                                 ) : (
@@ -547,19 +551,19 @@ export const ChatSidebarWorkbenches = memo(function ChatSidebarWorkbenches({
                               },
                               {
                                 id: 'duplicate',
-                                label: '复制标签页',
+                                label: t('workbench.tabMenu.duplicate'),
                                 icon: <DuplicateTabIcon className="size-3.5 shrink-0" />,
                                 onSelect: () => duplicateCustomWorkbenchTab(wb.id, paneId),
                               },
                               {
                                 id: 'split-right',
-                                label: '向右拆分',
+                                label: t('workbench.tabMenu.splitRight'),
                                 icon: <SplitRightIcon className="size-3.5 shrink-0" />,
                                 onSelect: () => splitCustomWorkbenchTab(wb.id, paneId, 'row'),
                               },
                               {
                                 id: 'split-down',
-                                label: '向下拆分',
+                                label: t('workbench.tabMenu.splitDown'),
                                 icon: <SplitDownIcon className="size-3.5 shrink-0" />,
                                 onSelect: () => splitCustomWorkbenchTab(wb.id, paneId, 'column'),
                               },
@@ -567,7 +571,7 @@ export const ChatSidebarWorkbenches = memo(function ChatSidebarWorkbenches({
                                 ? [
                                     {
                                       id: 'close',
-                                      label: '关闭标签页',
+                                      label: t('workbench.tabMenu.closeTab'),
                                       icon: <XMarkIcon className="size-3.5 shrink-0" />,
                                       danger: true,
                                       onSelect: () => closeCustomWorkbenchTab(wb.id, paneId),
@@ -578,7 +582,7 @@ export const ChatSidebarWorkbenches = memo(function ChatSidebarWorkbenches({
                                 ? [
                                     {
                                       id: 'close-others',
-                                      label: '关闭其他标签页',
+                                      label: t('workbench.tabMenu.closeOthers'),
                                       onSelect: () => closeOtherCustomWorkbenchTabs(wb.id, paneId),
                                     },
                                   ]
@@ -587,13 +591,13 @@ export const ChatSidebarWorkbenches = memo(function ChatSidebarWorkbenches({
                                 ? [
                                     {
                                       id: 'close-after',
-                                      label: '关闭下方标签页',
+                                      label: t('workbench.tabMenu.closeBelow'),
                                       onSelect: () => closeCustomWorkbenchTabsAfter(wb.id, paneId),
                                     },
                                   ]
                                 : []),
                             ]}
-                            moreLabel={`${tabLabel} 更多操作`}
+                            moreLabel={t('sidebar.moreActions', { name: tabLabel })}
                           />
                           {showPinSepAfter ? (
                             <div

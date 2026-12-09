@@ -14,6 +14,8 @@ import {
   SunIcon,
 } from '@heroicons/react/16/solid'
 import { HeadlessDismiss } from '@biu/biu-ui'
+import { useT } from '@biu/public-i18n/react'
+import { FS_NAMESPACE, fsT } from './locales/index.ts'
 import { ShareOwnerCorner } from './share-owner-corner.tsx'
 
 export { registerShareOwnerExtra } from './share-owner-corner.tsx'
@@ -84,7 +86,7 @@ async function loadSnapshot(
     try {
       body = JSON.parse(text) as ShareSnapshot & { needsPassword?: boolean; error?: string }
     } catch {
-      return { error: res.ok ? '分享页读不到数据' : `${res.status} ${res.statusText}` }
+      return { error: res.ok ? fsT('share.page.unreadableData') : `${res.status} ${res.statusText}` }
     }
     if (res.status === 401 || body.needsPassword) return { needsPassword: true }
     if (!res.ok) return { error: body.error || res.statusText }
@@ -186,6 +188,7 @@ function SharePage({
   loadPlugins?: (token: string, pluginIds: string[], password: string) => Promise<void>
 }) {
   ensureFsdbStyle()
+  const t = useT(FS_NAMESPACE)
   const navigate = useNavigate()
   const [password, setPassword] = useState(() => readStoredSharePassword(token))
   const [draft, setDraft] = useState('')
@@ -319,7 +322,7 @@ function SharePage({
     return (
       <div className="fsdb-share-page" data-testid="fsdb-share-page">
         <div className="fsdb-share-gate">
-          <h1>无法打开</h1>
+          <h1>{t('share.page.cannotOpen')}</h1>
           <p>{error}</p>
         </div>
       </div>
@@ -337,18 +340,18 @@ function SharePage({
             setPassword(draft)
           }}
         >
-          <div className="fsdb-dlg-title">这份内容已加锁</div>
-          <p className="fsdb-dlg-body">输入密码后即可查看。只有这份被分享的内容可见。</p>
+          <div className="fsdb-dlg-title">{t('share.page.lockedTitle')}</div>
+          <p className="fsdb-dlg-body">{t('share.page.lockedDesc')}</p>
           <input
             className="fsdb-dlg-input"
             type="password"
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
-            placeholder="密码"
+            placeholder={t('share.page.passwordPlaceholder')}
             data-testid="fsdb-share-gate-password"
           />
           <div className="fsdb-dlg-actions">
-            <button type="submit" className="fsdb-dlg-ok">查看</button>
+            <button type="submit" className="fsdb-dlg-ok">{t('share.page.unlockSubmit')}</button>
           </div>
         </form>
       </div>
@@ -358,7 +361,7 @@ function SharePage({
   if (!snapshot || !pluginsReady) {
     return (
       <div className="fsdb-share-page fsdb-share-loading" data-testid="fsdb-share-page">
-        <span className="fsdb-share-spinner" role="status" aria-label="加载中" />
+        <span className="fsdb-share-spinner" role="status" aria-label={t('share.page.loadingAria')} />
       </div>
     )
   }
@@ -380,8 +383,8 @@ function SharePage({
     return (
       <div className="fsdb-share-page" data-testid="fsdb-share-page">
         <div className="fsdb-share-gate">
-          <h1>无法打开</h1>
-          <p>这份分享里没有这条记录。</p>
+          <h1>{t('share.page.cannotOpen')}</h1>
+          <p>{t('share.page.recordMissing')}</p>
         </div>
       </div>
     )
@@ -512,7 +515,7 @@ function SharePage({
               onPick={openShareTarget}
             />
           ) : recordTreeTrail.length > 1 ? (
-            <nav className="fsdb-share-subcrumbs" aria-label="页面路径" data-testid="fsdb-share-subcrumbs">
+            <nav className="fsdb-share-subcrumbs" aria-label={t('share.page.subcrumbsAria')} data-testid="fsdb-share-subcrumbs">
               {recordTreeTrail.map((item, idx) => {
                 const isLast = idx === recordTreeTrail.length - 1
                 const itemLabel = crumbRecordLabel(item, schema.labelField)
@@ -542,8 +545,8 @@ function SharePage({
               <button
                 type="button"
                 className="chat-view-header-expand"
-                title="上一条"
-                aria-label="上一条"
+                title={t('share.page.prevRecord')}
+                aria-label={t('share.page.prevRecord')}
                 disabled={viewIndex <= 0}
                 onClick={() => {
                   const prev = listed[Math.max(0, viewIndex - 1)]
@@ -555,8 +558,8 @@ function SharePage({
               <button
                 type="button"
                 className="chat-view-header-expand"
-                title="下一条"
-                aria-label="下一条"
+                title={t('share.page.nextRecord')}
+                aria-label={t('share.page.nextRecord')}
                 disabled={viewIndex < 0 || viewIndex >= listed.length - 1}
                 onClick={() => {
                   const next = listed[Math.min(listed.length - 1, viewIndex + 1)]
@@ -571,8 +574,8 @@ function SharePage({
             <button
               type="button"
               className={`chat-view-header-expand${layoutOpen ? ' is-active' : ''}`}
-              title="配置"
-              aria-label="配置"
+              title={t('share.page.layoutConfig')}
+              aria-label={t('share.page.layoutConfig')}
               aria-haspopup="menu"
               aria-expanded={layoutOpen}
               data-testid="fsdb-share-layout"
@@ -591,8 +594,8 @@ function SharePage({
               <button
                 type="button"
                 className={`chat-view-header-expand${downloadOpen ? ' is-active' : ''}`}
-                title="下载"
-                aria-label="下载"
+                title={t('share.page.download')}
+                aria-label={t('share.page.download')}
                 aria-haspopup="menu"
                 aria-expanded={downloadOpen}
                 data-testid="fsdb-share-download"
@@ -614,12 +617,12 @@ function SharePage({
                           setDownloadOpen(false)
                         }}
                       >
-                        {live.records.length === 1 ? '页面 Markdown' : '全部页面（zip）'}
+                        {live.records.length === 1 ? t('share.page.downloadMarkdown') : t('share.page.downloadAllZip')}
                       </button>
                     ) : null}
                     {pluginIds.length ? (
                       <>
-                        {canCopy ? <p className="fsdb-share-dl-label">插件</p> : null}
+                        {canCopy ? <p className="fsdb-share-dl-label">{t('share.page.pluginsHeading')}</p> : null}
                         {pluginIds.map((id) => (
                           <button
                             key={id}
@@ -644,8 +647,8 @@ function SharePage({
           <button
             type="button"
             className="chat-view-header-expand"
-            title={theme === 'dark' ? '日间模式' : '夜间模式'}
-            aria-label={theme === 'dark' ? '日间模式' : '夜间模式'}
+            title={theme === 'dark' ? t('share.page.lightMode') : t('share.page.darkMode')}
+            aria-label={theme === 'dark' ? t('share.page.lightMode') : t('share.page.darkMode')}
             data-testid="fsdb-share-theme"
             onClick={() => {
               const next = theme === 'dark' ? 'light' : 'dark'
@@ -714,8 +717,8 @@ function SharePage({
           canNext={viewIndex >= 0 && viewIndex < listed.length - 1}
         />
         {shownSubpages.length > 0 ? (
-          <section className="fsdb-share-subpages" aria-label="子页面" data-testid="fsdb-share-subpages">
-            <h2>子页面</h2>
+          <section className="fsdb-share-subpages" aria-label={t('share.page.subpages')} data-testid="fsdb-share-subpages">
+            <h2>{t('share.page.subpages')}</h2>
             <ul>
               {shownSubpages.map((child) => {
                 const emoji = recordPreviewEmoji(child)
@@ -785,10 +788,10 @@ function SharePage({
                 onOpenLink={openShareRecord}
                 tags={snapshot.tags}
               />
-              {paged.length === 0 ? <p className="fsdb-empty">暂无记录</p> : null}
+              {paged.length === 0 ? <p className="fsdb-empty">{t('share.page.emptyRecords')}</p> : null}
             </div>
             <div className="fsdb-pager" data-testid="fsdb-share-pager">
-              <span className="fsdb-pager-meta" title={total ? `共 ${total} 条` : '暂无记录'}>
+              <span className="fsdb-pager-meta" title={total ? t('share.page.totalRecords', { count: total }) : t('share.page.emptyRecords')}>
                 <HashtagIcon aria-hidden className="size-[14px]" />
                 <span>{total}</span>
               </span>
@@ -802,7 +805,7 @@ function SharePage({
                 <button
                   type="button"
                   className="tasks-icon-btn"
-                  aria-label="上一页"
+                  aria-label={t('share.page.prevPage')}
                   disabled={safePage <= 0}
                   onClick={() => setPage((prev) => Math.max(0, prev - 1))}
                 >
@@ -811,7 +814,7 @@ function SharePage({
                 <button
                   type="button"
                   className="tasks-icon-btn"
-                  aria-label="下一页"
+                  aria-label={t('share.page.nextPage')}
                   disabled={total <= 0 || (safePage + 1) * pageSize >= total || (paged.length > 0 && paged.length < pageSize)}
                   onClick={() => setPage((prev) => prev + 1)}
                 >

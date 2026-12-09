@@ -1,4 +1,5 @@
 import { collectAssetNames } from './asset-refs.ts'
+import { fsSharedT } from './shared/locales/index.ts'
 
 export type ShareResourceStats = {
   pages: number
@@ -30,7 +31,7 @@ export function shareClipboardText(url: string, password = '') {
   const pin = String(password ?? '').trim()
   if (!link) return pin
   if (!pin) return link
-  return `${link}\n密码 ${pin}`
+  return `${link}\n${fsSharedT('common.password')} ${pin}`
 }
 
 export function shareResourceTypeCount(stats: Pick<ShareResourceStats, 'pages' | 'plugins' | 'collections'>) {

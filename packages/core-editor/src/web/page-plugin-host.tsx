@@ -2,7 +2,9 @@ import { useEffect, useLayoutEffect, useRef, type ComponentType, type ReactNode 
 import { PlayIcon } from '@heroicons/react/16/solid'
 import { RenderBoundary } from '@biu/biu-ui'
 import { emitAppEvent } from '@biu/web-client/app-events'
+import { useT } from '@biu/public-i18n/react'
 import { useBlockEditorSpec, type PageBlockViewProps } from './service.ts'
+import { EDITOR_I18N_NS } from './locales/index.ts'
 import {
   ENABLE_PAGE_BLOCK_PLUGIN,
   requestEnablePageBlockPlugin,
@@ -80,6 +82,7 @@ export function PageBlockMissing({
   data: Record<string, unknown>
   phase?: PageBlockPluginPhase
 }) {
+  const t = useT(EDITOR_I18N_NS)
   const source = JSON.stringify(data, null, 2)
   const loading = phase === 'loading'
   const missing = phase === 'missing'
@@ -89,17 +92,17 @@ export function PageBlockMissing({
         {plugin ? (
           <code className="page-block-missing-id">{plugin}</code>
         ) : (
-          <span className="page-block-missing-state">没有插件 id</span>
+          <span className="page-block-missing-state">{t('plugin.noId')}</span>
         )}
-        {loading ? <span className="page-block-missing-state">正在加载</span> : null}
-        {missing ? <span className="page-block-missing-state">插件不存在</span> : null}
+        {loading ? <span className="page-block-missing-state">{t('plugin.loading')}</span> : null}
+        {missing ? <span className="page-block-missing-state">{t('plugin.missing')}</span> : null}
         {plugin && !loading ? (
           <button
             type="button"
             className="page-block-missing-enable"
             data-testid="page-block-enable"
-            title="启用"
-            aria-label="启用"
+            title={t('plugin.enable')}
+            aria-label={t('plugin.enable')}
             onClick={(event) => {
               event.preventDefault()
               event.stopPropagation()

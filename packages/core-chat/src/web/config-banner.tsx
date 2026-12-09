@@ -4,6 +4,8 @@ import { onAppEvent } from '@biu/web-client/app-events'
 import type { SlotProps } from '@biu/web-slots'
 import { getChatConfig } from './chat-config.ts'
 import { ModelConfigDialog } from './model-config-dialog.tsx'
+import { useT } from '@biu/public-i18n/react'
+import { CHAT_I18N_NS } from './locales/index.ts'
 
 async function fetchChatConfigured(): Promise<boolean | null> {
   try {
@@ -16,6 +18,7 @@ async function fetchChatConfigured(): Promise<boolean | null> {
 
 /** 未配置 API Key 时在对话区提示，避免用户以为模型「没响应」。 */
 export function ChatConfigBanner(_props: SlotProps) {
+  const t = useT(CHAT_I18N_NS)
   const [configured, setConfigured] = useState<boolean | null>(null)
   const [configOpen, setConfigOpen] = useState(false)
 
@@ -38,15 +41,15 @@ export function ChatConfigBanner(_props: SlotProps) {
   return (
     <>
       <div className="chat-config-banner" role="status">
-        尚未配置 API KEY：消息会本地回声，不会调用模型。
+        {t('configBanner.prefix')}
         <button
           type="button"
           className="chat-config-banner-action"
           onClick={() => setConfigOpen(true)}
         >
-          点击配置模型的API KEY
+          {t('configBanner.action')}
         </button>
-        。
+        {t('configBanner.suffix')}
       </div>
       <ModelConfigDialog open={configOpen} onClose={() => setConfigOpen(false)} />
     </>

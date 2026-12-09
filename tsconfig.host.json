@@ -21,6 +21,8 @@
     "packages/cap-*/src/host",
     "packages/cap-*/src/shared",
     "packages/public-*/src/host",
+    "packages/public-*/src/*.ts",
+    "packages/public-*/src/locales",
     "packages/type-*/src",
     "packages/types/src",
     "packages/web-slots/src/web/cordis-types.ts"
@@ -35,6 +37,7 @@
     "web",
     "packages/core-*/src/web/**",
     "packages/cap-*/src/web/**",
-    "packages/public-*/src/web/**"
+    "packages/public-*/src/web/**",
+    "packages/public-i18n/src/react.ts"
   ]
 }

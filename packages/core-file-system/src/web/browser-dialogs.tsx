@@ -1,5 +1,7 @@
 import { useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { useT } from '@biu/public-i18n/react'
+import { FS_NAMESPACE } from './locales/index.ts'
 import { CheckIcon, ChevronDownIcon, TagIcon } from '@heroicons/react/16/solid'
 import { useFloatingPosition } from '@biu/biu-ui/floating-position'
 import { HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'
@@ -35,6 +37,7 @@ function BulkFieldSelect({
   fields: Array<{ key: string; field: FieldSpec }>
   onChange: (next: string) => void
 }) {
+  const t = useT(FS_NAMESPACE)
   const [open, setOpen] = useState(false)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
   const [triggerEl, setTriggerEl] = useState<HTMLButtonElement | null>(null)
@@ -58,12 +61,12 @@ function BulkFieldSelect({
         ref={setTriggerNode}
         type="button"
         className={`fsdb-share-select-trigger${open ? ' is-open' : ''}`}
-        aria-label="选择字段"
+        aria-label={t('dialog.selectField')}
         aria-haspopup="listbox"
         aria-expanded={open}
         onClick={() => setOpen((prev) => !prev)}
       >
-        <span>{current ? current.field.label || current.key : '选择字段'}</span>
+        <span>{current ? current.field.label || current.key : t('dialog.selectField')}</span>
         <ChevronDownIcon aria-hidden className="fsdb-share-select-chevron size-3.5" />
       </button>
       {open && portalRoot
@@ -73,7 +76,7 @@ function BulkFieldSelect({
                 ref={menuRef}
                 className="fsdb-share-select-menu"
                 role="listbox"
-                aria-label="选择字段"
+                aria-label={t('dialog.selectField')}
                 style={{
                   position: 'fixed',
                   top: pos.top,
@@ -124,21 +127,20 @@ function ReleaseMemberViewDialog({
   grantCount: number
   onDone: (mode: 'freeze' | 'revoke' | null) => void
 }) {
+  const t = useT(FS_NAMESPACE)
   const [mode, setMode] = useState<'freeze' | 'revoke'>('freeze')
-  const verb = action === 'delete' ? '删除' : '解锁'
+  const verb = action === 'delete' ? t('browser.delete') : t('browser.unlock')
   return (
     <AppDialog
-      title={`${verb}动态成员视图`}
-      confirm={mode === 'freeze' ? `固化名单并${verb}` : `取消授权并${verb}`}
+      title={t('dialog.releaseMemberViewTitle', { verb })}
+      confirm={mode === 'freeze' ? t('dialog.releaseMemberViewFreezeConfirm', { verb }) : t('dialog.releaseMemberViewRevokeConfirm', { verb })}
       danger={mode === 'revoke' || action === 'delete'}
       onCancel={() => onDone(null)}
       onConfirm={() => onDone(mode)}
       body={
         <>
-          <p>
-            锁定成员视图「{viewName}」正被 {grantCount} 条记录动态引用，请选择处理方式：
-          </p>
-          <div className="fsdb-release-choices" role="radiogroup" aria-label="动态引用处理方式">
+          <p>{t('dialog.releaseMemberViewDesc', { viewName, count: grantCount })}</p>
+          <div className="fsdb-release-choices" role="radiogroup" aria-label={t('dialog.releaseMemberViewChoicesLabel')}>
             <button
               type="button"
               role="radio"
@@ -146,8 +148,8 @@ function ReleaseMemberViewDialog({
               className={`fsdb-release-choice${mode === 'freeze' ? ' is-on' : ''}`}
               onClick={() => setMode('freeze')}
             >
-              <strong>固化为当前静态名单</strong>
-              <span>保留这 {grantCount} 条记录现有成员的访问权限，再{verb}视图</span>
+              <strong>{t('dialog.releaseMemberViewFreezeTitle')}</strong>
+              <span>{t('dialog.releaseMemberViewFreezeDesc', { count: grantCount, verb })}</span>
             </button>
             <button
               type="button"
@@ -156,8 +158,8 @@ function ReleaseMemberViewDialog({
               className={`fsdb-release-choice${mode === 'revoke' ? ' is-on' : ''}`}
               onClick={() => setMode('revoke')}
             >
-              <strong>取消所有关联授权</strong>
-              <span>撤销这 {grantCount} 条记录对该成员视图的动态授权，再{verb}视图</span>
+              <strong>{t('dialog.releaseMemberViewRevokeTitle')}</strong>
+              <span>{t('dialog.releaseMemberViewRevokeDesc', { count: grantCount, verb })}</span>
             </button>
           </div>
         </>
@@ -201,12 +203,13 @@ export function BrowserDialogs({
   onBulkTag: (ids: string[], tags: string[]) => void
   onExecuteAction: (row: DbRecord, action: CollectionActionInfo) => void
 }) {
+  const t = useT(FS_NAMESPACE)
   if (!dlg) return null
   if (dlg.kind === 'delete-record') {
     return (
       <AppDialog
-        title="删除记录"
-        confirm="删除"
+        title={t('dialog.deleteRecordTitle')}
+        confirm={t('browser.delete')}
         danger
         onCancel={() => setDlg(null)}
         onConfirm={() => {
@@ -214,15 +217,15 @@ export function BrowserDialogs({
           setDlg(null)
           onDeleteRecord(row)
         }}
-        body={<p>确定删除「{labelOf(dlg.row)}」？会放进回收站，可随时恢复。</p>}
+        body={<p>{t('dialog.deleteRecordBody', { title: labelOf(dlg.row) })}</p>}
       />
     )
   }
   if (dlg.kind === 'delete-records') {
     return (
       <AppDialog
-        title="删除记录"
-        confirm="删除"
+        title={t('dialog.deleteRecordTitle')}
+        confirm={t('browser.delete')}
         danger
         onCancel={() => setDlg(null)}
         onConfirm={() => {
@@ -233,8 +236,8 @@ export function BrowserDialogs({
         body={
           <p>
             {collectionPath === TRASH_COLLECTION_PATH
-              ? `确定彻底删除选中的 ${dlg.ids.length} 条？不可恢复。`
-              : `确定删除选中的 ${dlg.ids.length} 条记录？会放进回收站，可随时恢复。`}
+              ? t('dialog.deleteRecordsPermanentBody', { count: dlg.ids.length })
+              : t('dialog.deleteRecordsTrashBody', { count: dlg.ids.length })}
           </p>
         }
       />
@@ -243,8 +246,8 @@ export function BrowserDialogs({
   if (dlg.kind === 'bulk-edit') {
     return (
       <AppDialog
-        title={`编辑 ${dlg.ids.length} 条`}
-        confirm="写入"
+        title={t('dialog.bulkEditTitle', { count: dlg.ids.length })}
+        confirm={t('dialog.bulkEditConfirm')}
         disabled={!bulkEditKey}
         onCancel={() => setDlg(null)}
         onConfirm={() => {
@@ -257,15 +260,15 @@ export function BrowserDialogs({
         body={
           <div className="fsdb-bulk-form">
             <label className="fsdb-bulk-label">
-              字段
+              {t('dialog.field')}
               <BulkFieldSelect value={bulkEditKey} fields={bulkFields} onChange={setBulkEditKey} />
             </label>
             <label className="fsdb-bulk-label">
-              值
+              {t('dialog.value')}
               <input
                 className="fsdb-dlg-input"
                 value={bulkEditRaw}
-                placeholder="写入到选中记录"
+                placeholder={t('dialog.bulkEditPlaceholder')}
                 onChange={(event) => setBulkEditRaw(event.target.value)}
               />
             </label>
@@ -278,8 +281,8 @@ export function BrowserDialogs({
     const tags = loadTags()
     return (
       <AppDialog
-        title={`标签 · ${dlg.ids.length} 条`}
-        confirm="贴上"
+        title={t('dialog.bulkTagTitle', { count: dlg.ids.length })}
+        confirm={t('dialog.bulkTagConfirm')}
         disabled={!bulkTagIds.length}
         onCancel={() => setDlg(null)}
         onConfirm={() => {
@@ -307,7 +310,7 @@ export function BrowserDialogs({
               })}
             </div>
           ) : (
-            <p>还没有标签。先到标签库里建一个，再回来贴。</p>
+            <p>{t('dialog.bulkTagEmpty')}</p>
           )
         }
       />
@@ -333,7 +336,7 @@ export function BrowserDialogs({
     return (
       <AppDialog
         title={dlg.title}
-        confirm="知道了"
+        confirm={t('browser.gotIt')}
         hideCancel
         onCancel={() => setDlg(null)}
         onConfirm={() => setDlg(null)}

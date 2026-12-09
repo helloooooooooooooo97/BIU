@@ -15,8 +15,11 @@ import {
   roleLabelZh,
 } from './access-helpers.ts'
 
+import { ACCOUNT_ERROR_CODES, inferCollabErrorCode, type AccountErrorCode } from './error-codes.ts'
+
 export type { Actor, Action, ResourceRef, ResourceRole, WorkspaceRole, Decision } from './authorization.ts'
 export { AccountService, type AccountConfig, type AccountSqliteDb } from './account-service.ts'
+export { ACCOUNT_ERROR_CODES, inferCollabErrorCode, type AccountErrorCode }
 export { clientIp } from './rate-limit.ts'
 
 declare module 'cordis' {
@@ -187,7 +190,7 @@ function registerAccountHttpRoutes(ctx: Context, account: AccountService) {
     ) {
       role = body.role
     } else {
-      route.send(400, { error: '无效的权限角色' })
+      route.send(400, { error: '无效的权限角色', code: ACCOUNT_ERROR_CODES.INVALID_ROLE })
       return
     }
     const kind = body.collaboratorKind === 'internal' ? 'internal' : 'external'
@@ -221,7 +224,7 @@ function registerAccountHttpRoutes(ctx: Context, account: AccountService) {
     const memberDefaultRole =
       body.memberDefaultRole === 'viewer' || body.memberDefaultRole === 'editor' ? body.memberDefaultRole : undefined
     if (!collection || !recordId || (!inheritanceMode && !accessMode)) {
-      route.send(400, { error: '参数不完整' })
+      route.send(400, { error: '参数不完整', code: ACCOUNT_ERROR_CODES.BAD_REQUEST })
       return
     }
     const result = accessMode
@@ -361,7 +364,7 @@ function registerAccountHttpRoutes(ctx: Context, account: AccountService) {
     requireCollaborativeWorkspace(activeWorkspace ?? '')
     const body = (await route.json()) as { decision?: string; grantedRole?: string; decisionNote?: string }
     if (body.decision !== 'approve' && body.decision !== 'reject') {
-      route.send(400, { error: 'decision 只能是 approve 或 reject' })
+      route.send(400, { error: 'decision 只能是 approve 或 reject', code: ACCOUNT_ERROR_CODES.INVALID_DECISION })
       return
     }
     const grantedRole =
@@ -372,7 +375,7 @@ function registerAccountHttpRoutes(ctx: Context, account: AccountService) {
         ? body.grantedRole
         : undefined
     if (body.grantedRole !== undefined && !grantedRole) {
-      route.send(400, { error: '无效的授予角色' })
+      route.send(400, { error: '无效的授予角色', code: ACCOUNT_ERROR_CODES.INVALID_ROLE })
       return
     }
     const result = account.store.decideAccessRequest(me.id, String(route.params.id ?? ''), body.decision, {

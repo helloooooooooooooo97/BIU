@@ -20,9 +20,11 @@ import { CellSelect } from '@biu/biu-ui/db-ui'
 import { HEADLESS_DISMISS_IGNORE } from '@biu/biu-ui/headless-dismiss'
 import { HeadlessPopover } from '@biu/biu-ui/headless-popover'
 import { OVERLAY_Z, overlayZ } from '@biu/biu-ui/overlay-portal'
+import { useT } from '@biu/public-i18n/react'
 import { DndGrip } from './dnd-grip.tsx'
 import { FieldGlyph } from './fsdb-cells.tsx'
 import { parseGroupByKey, type GroupGrain } from './group-strategies.ts'
+import { FS_NAMESPACE } from './locales/index.ts'
 import { normalizeGroupConfig, type GroupConfig, type GroupSortMode } from './saved-view.ts'
 
 import {
@@ -46,12 +48,12 @@ const QUERY_FLYOUT_NEST = '.db-search-menu, .fsdb-cellselect-menu, .fsdb-query-d
 
 export type QueryField = { key: string; kind: FieldType; field: FieldSpec }
 
-const WITHIN = [
-  { value: '1h', label: '最近 1 小时' },
-  { value: '24h', label: '最近 1 天' },
-  { value: '7d', label: '最近 7 天' },
-  { value: '30d', label: '最近 30 天' },
-]
+const WITHIN_KEYS = [
+  { value: '1h', labelKey: 'query.within.1h' },
+  { value: '24h', labelKey: 'query.within.24h' },
+  { value: '7d', labelKey: 'query.within.7d' },
+  { value: '30d', labelKey: 'query.within.30d' },
+] as const
 
 type SortFieldOption = { value: string; label: string; icon?: ReactNode }
 
@@ -68,6 +70,7 @@ function SortRuleFields({
   sorts: SortRule[]
   onChange: (next: SortRule[]) => void
 }) {
+  const t = useT(FS_NAMESPACE)
   return (
     <>
       <CellSelect
@@ -90,7 +93,7 @@ function SortRuleFields({
       <button
         type="button"
         className="fsdb-query-x"
-        aria-label="删除这条排序"
+        aria-label={t('query.sort.removeAria')}
         onClick={() => onChange(sorts.filter((item) => item.id !== rule.id))}
       >
         <XMarkIcon aria-hidden className="size-[14px]" />
@@ -112,6 +115,7 @@ function SortableSortRow({
   sorts: SortRule[]
   onChange: (next: SortRule[]) => void
 }) {
+  const t = useT(FS_NAMESPACE)
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: rule.id })
   return (
     <div
@@ -119,7 +123,7 @@ function SortableSortRow({
       className={`fsdb-query-row${isDragging ? ' is-drag' : ''}`}
       style={{ transform: CSS.Transform.toString(transform), transition }}
     >
-      <button type="button" className="fsdb-query-grip" aria-label="拖动调整排序顺序" {...attributes} {...listeners}>
+      <button type="button" className="fsdb-query-grip" aria-label={t('query.sort.dragAria')} {...attributes} {...listeners}>
         <DndGrip />
       </button>
       <SortRuleFields rule={rule} kind={kind} options={options} sorts={sorts} onChange={onChange} />
@@ -181,6 +185,7 @@ export function SortQueryMenu({
   fields: QueryField[]
   onChange: (next: SortRule[]) => void
 }) {
+  const t = useT(FS_NAMESPACE)
   const [savedSorts, setSavedSorts] = useState<SortRule[]>([])
   const enabled = sorts.length > 0
   const displaySorts = enabled ? sorts : savedSorts
@@ -222,14 +227,14 @@ export function SortQueryMenu({
   return (
     <div className="fsdb-tool-flyout fsdb-query-menu is-sort" role="menu">
       <div className="fsdb-query-head">
-        <span className="fsdb-query-head-title">排序设置</span>
+        <span className="fsdb-query-head-title">{t('query.sort.title')}</span>
         <span className="fsdb-query-head-toggle">
-          <span className="fsdb-query-toggle-label">{enabled ? '已生效' : '未生效'}</span>
+          <span className="fsdb-query-toggle-label">{enabled ? t('query.state.active') : t('query.state.inactive')}</span>
           <button
             type="button"
             role="switch"
             aria-checked={enabled}
-            aria-label="启用排序"
+            aria-label={t('query.sort.enableAria')}
             className={`fsdb-group-switch${enabled ? ' is-on' : ''}`}
             onClick={toggleEnabled}
           >
@@ -289,14 +294,14 @@ export function SortQueryMenu({
               : null}
           </DndContext>
         ) : (
-          <div className="tasks-viewdd-empty">还没有排序</div>
+          <div className="tasks-viewdd-empty">{t('query.sort.empty')}</div>
         )}
       </div>
       {leftover ? (
         <div className="fsdb-query-foot">
           <button type="button" className="fsdb-query-add" onClick={() => commitSorts([...displaySorts, emptySortRule(leftover.key)])}>
             <PlusIcon aria-hidden className="size-[14px]" />
-            添加排序
+            {t('query.sort.add')}
           </button>
         </div>
       ) : null}
@@ -317,6 +322,7 @@ export function FilterQueryMenu({
   onChange: (next: FilterGroup) => void
   bare?: boolean
 }) {
+  const t = useT(FS_NAMESPACE)
   const [savedTree, setSavedTree] = useState<FilterGroup | null>(null)
   const enabled = bare || countFilterRules(tree) > 0
   const displayTree = enabled ? tree : (savedTree && countFilterRules(savedTree) > 0 ? savedTree : tree)
@@ -348,14 +354,14 @@ export function FilterQueryMenu({
     <div className={`fsdb-tool-flyout fsdb-query-menu is-filter${bare ? ' is-bare' : ''}`} role="menu">
       {!bare ? (
         <div className="fsdb-query-head">
-          <span className="fsdb-query-head-title">筛选设置</span>
+          <span className="fsdb-query-head-title">{t('query.filter.title')}</span>
           <span className="fsdb-query-head-toggle">
-            <span className="fsdb-query-toggle-label">{enabled ? '已生效' : '未生效'}</span>
+            <span className="fsdb-query-toggle-label">{enabled ? t('query.state.active') : t('query.state.inactive')}</span>
             <button
               type="button"
               role="switch"
               aria-checked={enabled}
-              aria-label="启用筛选"
+              aria-label={t('query.filter.enableAria')}
               className={`fsdb-group-switch${enabled ? ' is-on' : ''}`}
               onClick={toggleEnabled}
             >
@@ -391,6 +397,7 @@ function FilterGroupEditor({
   paused?: boolean
   onChange: (next: FilterGroup) => void
 }) {
+  const t = useT(FS_NAMESPACE)
   function patchChild(id: string, next: FilterNode) {
     onChange({ ...group, children: group.children.map((item) => (item.id === id ? next : item)) })
   }
@@ -405,7 +412,7 @@ function FilterGroupEditor({
         onClick={() => onChange({ ...group, children: [...group.children, emptyFilterRule(fields[0]?.key ?? 'title')] })}
       >
         <PlusIcon aria-hidden className="size-[14px]" />
-        添加筛选条件
+        {t('query.filter.addRule')}
       </button>
       <button
         type="button"
@@ -413,7 +420,7 @@ function FilterGroupEditor({
         onClick={() => onChange({ ...group, children: [...group.children, emptyFilterGroup()] })}
       >
         <PlusIcon aria-hidden className="size-[14px]" />
-        添加筛选分组
+        {t('query.filter.addGroup')}
       </button>
     </>
   )
@@ -423,14 +430,14 @@ function FilterGroupEditor({
         {group.children.map((child, index) => (
           <div key={child.id} className="fsdb-query-line">
             {index === 0 ? (
-              <span className="fsdb-query-join">{root ? '其中' : '其中'}</span>
+              <span className="fsdb-query-join">{t('query.filter.where')}</span>
             ) : (
               <button
                 type="button"
                 className="fsdb-query-join is-btn"
                 onClick={() => onChange({ ...group, combinator: group.combinator === 'and' ? 'or' : 'and' })}
               >
-                {group.combinator === 'and' ? '且' : '或'}
+                {group.combinator === 'and' ? t('query.filter.and') : t('query.filter.or')}
               </button>
             )}
             {child.kind === 'rule' ? (
@@ -449,7 +456,7 @@ function FilterGroupEditor({
                   valueOptions={valueOptions}
                   onChange={(next) => patchChild(child.id, next)}
                 />
-                <button type="button" className="fsdb-query-x is-group" aria-label="删除分组" onClick={() => dropChild(child.id)}>
+                <button type="button" className="fsdb-query-x is-group" aria-label={t('query.filter.removeGroupAria')} onClick={() => dropChild(child.id)}>
                   <XMarkIcon aria-hidden className="size-[14px]" />
                 </button>
               </div>
@@ -475,11 +482,13 @@ function FilterRuleRow({
   onChange: (next: FilterRule) => void
   onRemove: () => void
 }) {
+  const t = useT(FS_NAMESPACE)
   const field = fields.find((item) => item.key === rule.field) ?? fields[0]
   const kind = field?.kind ?? 'string'
   const ops = opsForKind(kind)
   const needsValue = rule.op !== 'is_empty' && rule.op !== 'not_empty'
   const options = field ? valueOptions(field) : []
+  const withinOptions = WITHIN_KEYS.map((item) => ({ value: item.value, label: t(item.labelKey) }))
 
   function setField(next: string) {
     const hit = fields.find((item) => item.key === next)
@@ -507,30 +516,36 @@ function FilterRuleRow({
       />
       {needsValue ? (
         rule.op === 'within' ? (
-          <CellSelect value={rule.value} options={WITHIN} variant="field" placeholder="时间" onSelect={(next) => onChange({ ...rule, value: next })} />
+          <CellSelect
+            value={rule.value}
+            options={withinOptions}
+            variant="field"
+            placeholder={t('query.filter.timePlaceholder')}
+            onSelect={(next) => onChange({ ...rule, value: next })}
+          />
         ) : kind === 'tag' || Boolean(field?.field.enum?.length) || options.length ? (
           <CellSelect
             value={rule.value}
             options={options}
             variant="field"
             allowCreate={(kind === 'select' || kind === 'multi-select') && !field?.field.enum?.length}
-            placeholder={kind === 'tag' && !options.length ? '还没有标签' : '值'}
+            placeholder={kind === 'tag' && !options.length ? t('query.filter.noTags') : t('query.filter.valuePlaceholder')}
             chips={kind === 'select' || kind === 'multi-select' || kind === 'tag'}
-            empty={kind === 'tag' && !options.length ? <div className="db-search-empty">还没有标签</div> : undefined}
+            empty={kind === 'tag' && !options.length ? <div className="db-search-empty">{t('query.filter.noTags')}</div> : undefined}
             onSelect={(next) => onChange({ ...rule, value: next })}
           />
         ) : (
           <input
             className="fsdb-query-input"
             value={rule.value}
-            placeholder="值"
+            placeholder={t('query.filter.valuePlaceholder')}
             onChange={(event) => onChange({ ...rule, value: event.target.value })}
           />
         )
       ) : (
         <span className="fsdb-query-spacer" />
       )}
-      <button type="button" className="fsdb-query-x" aria-label="删除这条筛选" onClick={onRemove}>
+      <button type="button" className="fsdb-query-x" aria-label={t('query.filter.removeRuleAria')} onClick={onRemove}>
         <XMarkIcon aria-hidden className="size-[14px]" />
       </button>
     </div>
@@ -547,10 +562,10 @@ export const GROUP_GRAIN_OPTIONS: ReadonlyArray<{ value: GroupGrain; label: stri
 ]
 export type GroupMenuBucket = { key: string; label: string; count: number }
 
-const GROUP_SORT_OPTIONS: Array<{ value: GroupSortMode; label: string }> = [
-  { value: 'manual', label: '手动排序' },
-  { value: 'asc', label: '升序' },
-  { value: 'desc', label: '降序' },
+const GROUP_SORT_KEYS: Array<{ value: GroupSortMode; labelKey: string }> = [
+  { value: 'manual', labelKey: 'query.group.sort.manual' },
+  { value: 'asc', labelKey: 'query.group.sort.asc' },
+  { value: 'desc', labelKey: 'query.group.sort.desc' },
 ]
 
 function SortableGroupRow({
@@ -560,6 +575,7 @@ function SortableGroupRow({
   item: GroupMenuBucket
   onHide: (key: string) => void
 }) {
+  const t = useT(FS_NAMESPACE)
   const dragId = `g:${item.key}`
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: dragId })
   const style = {
@@ -577,7 +593,7 @@ function SortableGroupRow({
       <button
         type="button"
         className="fsdb-group-panel-grip"
-        aria-label={`拖动排序 ${item.label}`}
+        aria-label={t('query.group.dragAria', { label: item.label })}
         {...attributes}
         {...listeners}
       >
@@ -589,8 +605,8 @@ function SortableGroupRow({
       <button
         type="button"
         className="fsdb-group-panel-eye"
-        aria-label={`隐藏分组 ${item.label}`}
-        title="隐藏分组"
+        aria-label={t('query.group.hideAria', { label: item.label })}
+        title={t('query.group.hideTitle')}
         onClick={() => onHide(item.key)}
       >
         <EyeSlashIcon aria-hidden className="size-[14px]" />
@@ -678,6 +694,7 @@ export function GroupQueryMenu({
   onChangeConfig?: (next: GroupConfig | undefined) => void
   onClose?: () => void
 }) {
+  const t = useT(FS_NAMESPACE)
   const [openAcc, setOpenAcc] = useState<'field' | 'grain' | 'sort' | null>(null)
   const [savedGroupBy, setSavedGroupBy] = useState('')
   const [savedGroupConfig, setSavedGroupConfig] = useState<GroupConfig | undefined>(undefined)
@@ -731,13 +748,21 @@ export function GroupQueryMenu({
   }
 
   const fieldOptions = [
-    { value: '', label: '不分组' },
+    { value: '', label: t('query.group.none') },
     ...fields.map((item) => ({
       value: item.key,
       label: item.field.label ?? item.key,
       icon: <FieldGlyph kind={item.kind} />,
     })),
   ]
+  const grainOptions = GROUP_GRAIN_OPTIONS.map((item) => ({
+    value: item.value,
+    label: t(`query.group.grain.${item.value}`),
+  }))
+  const groupSortOptions = GROUP_SORT_KEYS.map((item) => ({
+    value: item.value,
+    label: t(item.labelKey),
+  }))
   const sortMode: GroupSortMode = displayGroupConfig?.sort ?? 'manual'
   const hideEmpty = displayGroupConfig?.hideEmpty !== false
   const hiddenSet = new Set(displayGroupConfig?.hidden ?? [])
@@ -794,14 +819,14 @@ export function GroupQueryMenu({
   return (
     <div className="fsdb-tool-flyout fsdb-query-menu is-group" role="menu" data-testid="fsdb-group-panel">
       <div className="fsdb-query-head">
-        <span className="fsdb-query-head-title">分组设置</span>
+        <span className="fsdb-query-head-title">{t('query.group.title')}</span>
         <span className="fsdb-query-head-toggle">
-          <span className="fsdb-query-toggle-label">{enabled ? '已生效' : '未生效'}</span>
+          <span className="fsdb-query-toggle-label">{enabled ? t('query.state.active') : t('query.state.inactive')}</span>
           <button
             type="button"
             role="switch"
             aria-checked={enabled}
-            aria-label="启用分组"
+            aria-label={t('query.group.enableAria')}
             className={`fsdb-group-switch${enabled ? ' is-on' : ''}`}
             onClick={toggleEnabled}
           >
@@ -811,12 +836,12 @@ export function GroupQueryMenu({
       </div>
       <div className={`fsdb-query-rules-body${paused ? ' is-paused' : ''}`}>
       <div className="fsdb-group-panel-row" data-testid="fsdb-group-field-row">
-        <span className="fsdb-group-panel-label">分组条件</span>
+        <span className="fsdb-group-panel-label">{t('query.group.byField')}</span>
         <CellSelect
           value={activeField?.key ?? ''}
           options={fieldOptions}
           variant="field"
-          placeholder="不分组"
+          placeholder={t('query.group.none')}
           onSelect={(next) => {
             setOpenAcc(null)
             selectField(next)
@@ -828,9 +853,9 @@ export function GroupQueryMenu({
           {activeField.kind === 'datetime' ? (
             <GroupAccordionSelect
               testId="fsdb-group-grain-row"
-              label="分组方式"
+              label={t('query.group.byGrain')}
               value={activeGrain}
-              options={GROUP_GRAIN_OPTIONS.map((item) => ({ value: item.value, label: item.label }))}
+              options={grainOptions}
               open={openAcc === 'grain'}
               onToggle={() => setOpenAcc((prev) => (prev === 'grain' ? null : 'grain'))}
               onSelect={(next) => {
@@ -846,9 +871,9 @@ export function GroupQueryMenu({
             <>
               <GroupAccordionSelect
                 testId="fsdb-group-sort-row"
-                label="排序"
+                label={t('query.group.sortLabel')}
                 value={sortMode}
-                options={GROUP_SORT_OPTIONS}
+                options={groupSortOptions}
                 open={openAcc === 'sort'}
                 onToggle={() => setOpenAcc((prev) => (prev === 'sort' ? null : 'sort'))}
                 onSelect={(next) => {
@@ -859,12 +884,12 @@ export function GroupQueryMenu({
                 }}
               />
               <div className="fsdb-group-panel-row" data-testid="fsdb-group-hide-empty-row">
-                <span className="fsdb-group-panel-label">隐藏无记录分组</span>
+                <span className="fsdb-group-panel-label">{t('query.group.hideEmpty')}</span>
                 <button
                   type="button"
                   role="switch"
                   aria-checked={hideEmpty}
-                  aria-label="隐藏无记录分组"
+                  aria-label={t('query.group.hideEmpty')}
                   className={`fsdb-group-switch${hideEmpty ? ' is-on' : ''}`}
                   onClick={() => patchConfig({ hideEmpty: !hideEmpty })}
                 >
@@ -874,14 +899,14 @@ export function GroupQueryMenu({
               {displayGroups.length > 0 ? (
                 <div className="fsdb-group-panel-section">
                   <div className="fsdb-group-panel-sec-head">
-                    <span>可见分组</span>
+                    <span>{t('query.group.visibleSection')}</span>
                     {visibleGroups.length > 0 ? (
                       <button type="button" className="fsdb-group-panel-link" onClick={hideAll}>
-                        全部隐藏
+                        {t('query.group.hideAll')}
                       </button>
                     ) : hiddenGroups.length > 0 ? (
                       <button type="button" className="fsdb-group-panel-link" onClick={showAll}>
-                        全部显示
+                        {t('query.group.showAll')}
                       </button>
                     ) : null}
                   </div>
@@ -904,16 +929,16 @@ export function GroupQueryMenu({
                       </SortableContext>
                     </DndContext>
                   ) : (
-                    <div className="fsdb-group-panel-empty">已全部隐藏</div>
+                    <div className="fsdb-group-panel-empty">{t('query.group.allHidden')}</div>
                   )}
                 </div>
               ) : null}
               {hiddenGroups.length > 0 ? (
                 <div className="fsdb-group-panel-section" data-testid="fsdb-group-hidden-section">
                   <div className="fsdb-group-panel-sec-head">
-                    <span>已隐藏分组</span>
+                    <span>{t('query.group.hiddenSection')}</span>
                     <button type="button" className="fsdb-group-panel-link" onClick={showAll}>
-                      全部显示
+                      {t('query.group.showAll')}
                     </button>
                   </div>
                   <div className="fsdb-group-panel-list">
@@ -930,8 +955,8 @@ export function GroupQueryMenu({
                         <button
                           type="button"
                           className="fsdb-group-panel-eye"
-                          aria-label={`显示分组 ${item.label}`}
-                          title="显示分组"
+                          aria-label={t('query.group.showAria', { label: item.label })}
+                          title={t('query.group.showTitle')}
                           onClick={() => showOne(item.key)}
                         >
                           <EyeIcon aria-hidden className="size-[14px]" />
@@ -955,7 +980,7 @@ export function GroupQueryMenu({
             }}
           >
             <TrashGlyph aria-hidden className="size-[14px]" />
-            取消分组
+            {t('query.group.clear')}
           </button>
         </>
       ) : null}

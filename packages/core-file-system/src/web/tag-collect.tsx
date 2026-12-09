@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ListBulletIcon, RectangleStackIcon } from '@heroicons/react/16/solid'
+import { useT } from '@biu/public-i18n/react'
 import type { CollectionInfo } from '@biu/type-file-system'
 import type { CollectionChrome } from '@biu/type-file-system/ui'
 import { CollectionBrowser } from './browser.tsx'
@@ -7,6 +8,7 @@ import { stampRowOpenTarget } from '../catalog-views.ts'
 import { DATA_COLLECTION_PATH } from './database-path.ts'
 import { loadRootCollections, peekRootCollections } from './db-client.ts'
 import { TAG_DETAIL_TAB_EVENT, onFsdbEvent } from './fsdb-events.ts'
+import { FS_NAMESPACE } from './locales/index.ts'
 import { loadTags, subscribeTags } from './tag-catalog.ts'
 import { TagFieldsTable } from './tag-fields-table.tsx'
 
@@ -33,6 +35,7 @@ export function TagCollectBoard({
   record: { id: string; title?: unknown; fieldCount?: unknown; stampCount?: unknown }
   openRecord?: (recordId: string, collection?: string) => void
 }) {
+  const t = useT(FS_NAMESPACE)
   const tagId = String(record.id ?? '').trim()
   const tagTitle = String(record.title ?? tagId)
   const lockedFilters = useMemo(() => ({ tag: tagId }), [tagId])
@@ -86,7 +89,7 @@ export function TagCollectBoard({
   return (
     <div ref={boardRef} className="fsdb-tag-collect" data-testid="fsdb-tag-collect">
       <div className="fsdb-tag-board-tabs-wrap">
-        <div className="fsdb-tag-board-tabs" role="tablist" aria-label="标签详情板块">
+        <div className="fsdb-tag-board-tabs" role="tablist" aria-label={t('tag.collect.tabsAria')}>
           <button
             type="button"
             role="tab"
@@ -98,7 +101,7 @@ export function TagCollectBoard({
             onClick={() => setTab('fields')}
           >
             <ListBulletIcon aria-hidden className="size-3.5" />
-            <span>属性</span>
+            <span>{t('tag.collect.tabFields')}</span>
             <span className="fsdb-tag-board-tab-count">{fieldCount}</span>
           </button>
           <button
@@ -112,7 +115,7 @@ export function TagCollectBoard({
             onClick={() => setTab('collect')}
           >
             <RectangleStackIcon aria-hidden className="size-3.5" />
-            <span>引用</span>
+            <span>{t('tag.collect.tabReferences')}</span>
             <span className="fsdb-tag-board-tab-count">{stampCount}</span>
           </button>
         </div>

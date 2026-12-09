@@ -154,6 +154,14 @@ export default defineConfig(({ command }) => {
           ) {
             return 'text-diff'
           }
+          // Core isomorphic i18n runtime shared across entry and all lazy feature chunks;
+          // pin to its own tiny chunk while keeping per-locale dictionaries (`locales/*.ts`) lazy-split.
+          if (
+            id.includes('/packages/public-i18n/src/') &&
+            !id.includes('/packages/public-i18n/src/locales/')
+          ) {
+            return 'i18n'
+          }
           // Document-editor-only Tiptap extensions (table, markdown+marked, code-block-lowlight,
           // highlight, text-style, bubble/floating menus, math) split out so chat composers
           // only load lean `tiptap-core` without statically pulling `tiptap-editor-ext` or `hljs-core`.

@@ -352,9 +352,10 @@ export function matchesOptimisticUserMessage(
   if (optTrim === incTrim) return true
   const incStripped = stripPastedImagePicks(incTrim)
   if (optTrim && incStripped === optTrim) return true
+  const isImagePlaceholder = (s: string) => s === '' || s === '（图片）' || s === '(Image)'
   if (
-    (optTrim === '（图片）' || optTrim === '') &&
-    (incStripped === '（图片）' || incStripped === '') &&
+    isImagePlaceholder(optTrim) &&
+    isImagePlaceholder(incStripped) &&
     Boolean(optimistic.images?.length) &&
     (Boolean(incoming.images?.length) || incTrim !== incStripped)
   ) {

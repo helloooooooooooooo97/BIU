@@ -12,6 +12,7 @@ import { onAppEvent } from '@biu/web-client/app-events'
 import { writeStorageString } from '@biu/web-client/client-storage'
 import type { CollectionSchema, CollectionSchemaPack, DbRecord } from '@biu/type-file-system'
 import { catalogLockFilters } from '../catalog-views.ts'
+import { fsT } from './locales/index.ts'
 import {
   emptyFilterGroup,
   encodeListFilter,
@@ -556,7 +557,7 @@ export function useBrowserViewLifecycle(opts: UseBrowserViewLifecycleOptions) {
     if (wait) await new Promise((resolve) => window.setTimeout(resolve, wait))
     setRefreshing(false)
     if (!ok) return
-    flashNotice('刷新成功', 1800)
+    flashNotice(fsT('mutation.refreshSuccess'), 1800)
   }
 
   useLayoutEffect(() => {

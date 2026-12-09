@@ -1,6 +1,7 @@
 import { pickIdFromText, type PickRangeCell, type PickRef } from '@biu/core-pick/web'
 import { escapeTsvCell, type TableCellCursor } from './table-keys.ts'
 import { fieldPickId } from './pick-dom.ts'
+import { fsT } from './locales/index.ts'
 
 export type TableSelectionCellInfo = {
   id: string
@@ -88,8 +89,8 @@ export function buildTableSelectionPicks(input: BuildTableSelectionPicksInput): 
 
   const rowCount = rowKeys.length
   const colCount = colKeys.length
-  const host = String(collectionLabel ?? '').trim() || recordKind || '表格'
-  const summary = `${host} · ${rowCount} 行 × ${colCount} 列`
+  const host = String(collectionLabel ?? '').trim() || recordKind || fsT('table.fallbackHost')
+  const summary = fsT('table.pickSummary', { host, rows: rowCount, cols: colCount })
   const plain = rowKeys
     .map((key) => (rowMap.get(key) ?? []).map(escapeTsvCell).join('\t'))
     .join('\n')

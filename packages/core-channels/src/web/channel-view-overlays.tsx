@@ -14,9 +14,11 @@ import {
 import { HeadlessDismiss, ImageLightbox } from '@biu/biu-ui'
 import { copyTextToClipboard } from '@biu/biu-ui/clipboard'
 import { overlayPortalRoot } from '@biu/biu-ui/overlay-portal'
+import { useT } from '@biu/public-i18n/react'
 import { resolveAssetUrl } from '@biu/web-client/workspace-transport'
 import type { ChannelMemberView, ChannelMessageView } from '../shared/channel-types.ts'
 import { toggleChannelPinMessage, toggleChannelSaveMessage } from './channel-store.ts'
+import { CHANNELS_I18N_NS } from './locales/index.ts'
 
 const SKELETON_ROWS = [
   { name: 'w-20', line1: 'w-[76%]', line2: 'w-[48%]' },
@@ -26,6 +28,7 @@ const SKELETON_ROWS = [
 ]
 
 export const ChannelLoadingSkeleton = memo(function ChannelLoadingSkeleton() {
+  const t = useT(CHANNELS_I18N_NS)
   return (
     <div
       className="biu-loading-delayed flex flex-col gap-5 py-3"
@@ -46,7 +49,7 @@ export const ChannelLoadingSkeleton = memo(function ChannelLoadingSkeleton() {
           </div>
         </div>
       ))}
-      <span className="sr-only">正在加载聊天记录</span>
+      <span className="sr-only">{t('skeleton.loadingMessages')}</span>
     </div>
   )
 })
@@ -110,6 +113,7 @@ export const ChannelMessageMenu = memo(function ChannelMessageMenu({
   onStartEdit: (msg: ChannelMessageView) => void
   onRecall: (msg: ChannelMessageView) => void
 }) {
+  const t = useT(CHANNELS_I18N_NS)
   const [menuEl, setMenuEl] = useState<HTMLDivElement | null>(null)
   const [pos, setPos] = useState<{ top: number; left: number }>({ top: 0, left: 0 })
 
@@ -161,13 +165,13 @@ export const ChannelMessageMenu = memo(function ChannelMessageMenu({
       >
         <ChannelMenuItem
           icon={<ArrowUturnLeftIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" />}
-          label="引用回复"
+          label={t('message.menuReply')}
           onClose={onClose}
           onRun={() => onReply(targetMsg)}
         />
         <ChannelMenuItem
           icon={<Square2StackIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" />}
-          label="复制内容"
+          label={t('message.menuCopy')}
           onClose={onClose}
           onRun={() => {
             if (targetMsg.text.trim()) void copyTextToClipboard(targetMsg.text)
@@ -176,21 +180,21 @@ export const ChannelMessageMenu = memo(function ChannelMessageMenu({
         <ChannelMenuItem
           testId={`channel-msg-pin-${targetMsg.id}`}
           icon={<BookmarkIcon className={`size-3.5 shrink-0 ${targetMsg.pinnedAt ? 'text-amber-500' : 'text-(--biu-color-icon)'}`} />}
-          label={targetMsg.pinnedAt ? '取消置顶' : '置顶消息'}
+          label={targetMsg.pinnedAt ? t('message.menuUnpin') : t('message.menuPin')}
           onClose={onClose}
           onRun={() => void toggleChannelPinMessage(channelId, targetMsg.id)}
         />
         <ChannelMenuItem
           testId={`channel-msg-save-${targetMsg.id}`}
           icon={<StarIcon className={`size-3.5 shrink-0 ${targetMsg.savedByMe ? 'text-amber-400' : 'text-(--biu-color-icon)'}`} />}
-          label={targetMsg.savedByMe ? '取消收藏' : '收藏消息'}
+          label={targetMsg.savedByMe ? t('message.menuUnsave') : t('message.menuSave')}
           onClose={onClose}
           onRun={() => void toggleChannelSaveMessage(channelId, targetMsg.id)}
         />
         <ChannelMenuItem
           testId={`channel-msg-to-page-${targetMsg.id}`}
           icon={<DocumentPlusIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" />}
-          label="存为页面"
+          label={t('message.menuSaveAsPage')}
           onClose={onClose}
           onRun={() => onSaveAsPage(targetMsg)}
         />
@@ -204,7 +208,7 @@ export const ChannelMessageMenu = memo(function ChannelMessageMenu({
                 <BookmarkSquareIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" />
               )
             }
-            label={syncedMsgIds[targetMsg.id] ? '已同步到 1v1' : '同步到 1v1'}
+            label={syncedMsgIds[targetMsg.id] ? t('message.menuSyncedTo1v1') : t('message.menuSyncTo1v1')}
             onClose={onClose}
             onRun={() => onSyncToAgent(targetMsg)}
           />
@@ -213,7 +217,7 @@ export const ChannelMessageMenu = memo(function ChannelMessageMenu({
           <ChannelMenuItem
             testId={`channel-msg-edit-${targetMsg.id}`}
             icon={<PencilSquareIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" />}
-            label="编辑"
+            label={t('message.menuEdit')}
             onClose={onClose}
             onRun={() => onStartEdit(targetMsg)}
           />
@@ -223,7 +227,7 @@ export const ChannelMessageMenu = memo(function ChannelMessageMenu({
             testId={`channel-msg-recall-${targetMsg.id}`}
             danger
             icon={<ArrowUturnLeftIcon className="size-3.5 shrink-0" />}
-            label="撤回消息"
+            label={t('message.recall')}
             onClose={onClose}
             onRun={() => onRecall(targetMsg)}
           />
@@ -241,6 +245,7 @@ export const ChannelImageLightbox = memo(function ChannelImageLightbox({
   image: { url: string; name: string } | null
   onClose: () => void
 }) {
+  const t = useT(CHANNELS_I18N_NS)
   if (!image) return null
   const resolvedUrl = resolveAssetUrl(image.url)
   return (
@@ -254,14 +259,14 @@ export const ChannelImageLightbox = memo(function ChannelImageLightbox({
         <div className="flex items-center gap-3 text-[12px] text-white/90">
           <span className="max-w-md truncate">{image.name}</span>
           <a href={resolvedUrl} download={image.name} className="underline hover:text-white">
-            下载原图
+            {t('lightbox.downloadOriginal')}
           </a>
           <button
             type="button"
             className="cursor-pointer rounded bg-white/15 px-2 py-0.5 text-white hover:bg-white/25"
             onClick={onClose}
           >
-            关闭
+            {t('common.close')}
           </button>
         </div>
       }

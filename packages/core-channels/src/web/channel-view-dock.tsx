@@ -4,6 +4,7 @@ import { ArrowDownIcon, EyeIcon, LockClosedIcon, MegaphoneIcon } from '@heroicon
 import { Button } from '@biu/biu-ui'
 import { ChatDockStack } from '@biu/biu-ui/chat-pane'
 import type { PickService } from '@biu/core-pick/web'
+import { useT } from '@biu/public-i18n/react'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import type {
   ChannelAgentActivity,
@@ -14,6 +15,7 @@ import type {
 } from '../shared/channel-types.ts'
 import type { ChannelComposerHandle } from './channel-composer.tsx'
 import { cancelChannelRun } from './channel-store.ts'
+import { CHANNELS_I18N_NS } from './locales/index.ts'
 
 const ChannelComposer = lazy(() =>
   import('./channel-composer.tsx').then((m) => ({ default: m.ChannelComposer })),
@@ -76,6 +78,7 @@ export const ChannelViewDock = memo(function ChannelViewDock({
   onClearReplyTo: () => void
   onError: (msg: string) => void
 }) {
+  const t = useT(CHANNELS_I18N_NS)
   if (isForum && !activeThreadRootId && activities.length === 0 && !error) return null
   if (readOnly && activities.length === 0 && activeTypingUsers.length === 0 && !error) return null
 
@@ -99,7 +102,7 @@ export const ChannelViewDock = memo(function ChannelViewDock({
                 onClick={onScrollToBottom}
               >
                 <ArrowDownIcon className="size-3.5" />
-                <span>{pendingNewCount} 条新消息</span>
+                <span>{t('dock.pendingNew', { count: pendingNewCount })}</span>
               </button>
             </div>
           ) : null}
@@ -122,13 +125,13 @@ export const ChannelViewDock = memo(function ChannelViewDock({
                   <button
                     type="button"
                     className="composer-goal-text cursor-pointer border-0 bg-transparent p-0 text-left hover:underline"
-                    title="点击查看实时执行过程"
+                    title={t('dock.viewTraceTitle')}
                     onClick={() => onOpenTrace(act.runId)}
                   >
                     <span>{act.agentName}</span>
                     <span className="ml-2 font-normal text-(--biu-color-text-muted)">
                       {act.stepLabel}
-                      {act.queueCount > 0 ? ` · 排队 ${act.queueCount}` : ''}
+                      {act.queueCount > 0 ? t('dock.queueCount', { count: act.queueCount }) : ''}
                     </span>
                   </button>
                   {act.canCancel ? (
@@ -136,8 +139,8 @@ export const ChannelViewDock = memo(function ChannelViewDock({
                       <button
                         type="button"
                         className="composer-stop"
-                        title="中止本次回复"
-                        aria-label={`中止 ${act.agentName}`}
+                        title={t('dock.stopReplyTitle')}
+                        aria-label={t('dock.stopAgentAria', { name: act.agentName })}
                         onClick={() => void cancelChannelRun(channelId, act.runId)}
                       >
                         <span className="composer-stop-square" aria-hidden />
@@ -151,7 +154,9 @@ export const ChannelViewDock = memo(function ChannelViewDock({
 
           {activeTypingUsers.length > 0 ? (
             <div className="px-2 text-[12px] text-(--biu-color-text-subtle)" data-testid="channel-typing-indicator">
-              {activeTypingUsers.map((u) => u.accountName).join('、')} 正在输入…
+              {t('dock.typingIndicator', {
+                names: activeTypingUsers.map((u) => u.accountName).join(t('common.listSep')),
+              })}
             </div>
           ) : null}
 
@@ -167,7 +172,7 @@ export const ChannelViewDock = memo(function ChannelViewDock({
               data-testid="channel-readonly-member-bar"
             >
               <EyeIcon className="size-4 shrink-0 text-(--biu-color-icon)" aria-hidden />
-              <span>当前为只读权限（查看者 / 访客），无法发送消息</span>
+              <span>{t('dock.readOnlyMember')}</span>
             </div>
           ) : isAnnouncement && !activeThreadRootId && !canPostAnnouncement ? (
             <div
@@ -175,7 +180,7 @@ export const ChannelViewDock = memo(function ChannelViewDock({
               data-testid="channel-announcement-readonly-bar"
             >
               <MegaphoneIcon className="size-4 shrink-0 text-(--biu-color-icon)" aria-hidden />
-              <span>仅群主或管理员可发布公告 · 点击任意公告下的讨论串图标可参与讨论</span>
+              <span>{t('dock.announcementReadOnly')}</span>
             </div>
           ) : isForum && activeThreadRootId && activeForumPostStatus === 'closed' ? (
             <div
@@ -184,7 +189,7 @@ export const ChannelViewDock = memo(function ChannelViewDock({
             >
               <span className="inline-flex items-center gap-1.5">
                 <LockClosedIcon className="size-3.5 shrink-0" aria-hidden />
-                <span>该帖子已关闭，暂时无法新增回复</span>
+                <span>{t('dock.forumPostClosed')}</span>
               </span>
               {canManageActiveForumPost ? (
                 <Button
@@ -193,7 +198,7 @@ export const ChannelViewDock = memo(function ChannelViewDock({
                   disabled={updatingForumStatus}
                   onClick={() => onUpdateActiveForumStatus('open')}
                 >
-                  重新打开
+                  {t('dock.reopenPost')}
                 </Button>
               ) : null}
             </div>

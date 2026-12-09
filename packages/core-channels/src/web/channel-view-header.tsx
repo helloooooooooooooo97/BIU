@@ -14,11 +14,13 @@ import {
   StarIcon,
   UserGroupIcon,
 } from '@heroicons/react/16/solid'
+import { useT } from '@biu/public-i18n/react'
 import { emitAppEvent } from '@biu/web-client/app-events'
 import type { ChannelSummary, ForumPostStatus } from '../shared/channel-types.ts'
 import type { ChannelFloatingTab } from './channel-floating-sidebar.tsx'
 import { ForumStatusBadge } from './channel-forum-view.tsx'
 import { MemberAvatar } from './channel-view-message-body.tsx'
+import { CHANNELS_I18N_NS } from './locales/index.ts'
 
 export type ChannelViewHeaderProps = {
   channelId: string
@@ -117,7 +119,10 @@ export const ChannelViewHeader = memo(function ChannelViewHeader({
   onOpenSaved,
   onOpenManage,
 }: ChannelViewHeaderProps) {
+  const t = useT(CHANNELS_I18N_NS)
   if (embed && !activeThreadRootId && !activeTraceId) return null
+
+  const channelFallbackName = channel?.name ?? t('common.channel')
 
   return (
     <header className={embed ? 'chat-view-header !px-0' : 'chat-view-header'} data-biu-ignore>
@@ -126,7 +131,7 @@ export const ChannelViewHeader = memo(function ChannelViewHeader({
 
         <nav
           className="group/title flex min-w-0 items-center gap-1"
-          aria-label="聊天面包屑"
+          aria-label={t('header.breadcrumbAria')}
           data-testid="channel-breadcrumb"
         >
           {activeThreadRootId || activeTraceId ? (
@@ -135,7 +140,7 @@ export const ChannelViewHeader = memo(function ChannelViewHeader({
                 type="button"
                 data-testid="channel-breadcrumb-parent"
                 className="inline-flex h-7 max-w-[200px] shrink-0 cursor-pointer items-center gap-1.5 rounded-md border-0 bg-transparent px-1.5 text-[13.5px] font-medium text-(--biu-color-text-muted) transition-colors hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text)"
-                title={`返回 ${channel?.name ?? '频道'}`}
+                title={t('header.backTo', { name: channelFallbackName })}
                 onClick={onCloseThread}
               >
                 {isDm ? (
@@ -147,7 +152,7 @@ export const ChannelViewHeader = memo(function ChannelViewHeader({
                 ) : (
                   <HashtagIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" aria-hidden />
                 )}
-                <span className="truncate">{channel?.name ?? '频道'}</span>
+                <span className="truncate">{channelFallbackName}</span>
               </button>
               <span className="shrink-0 select-none text-[13px] text-(--biu-color-text-subtle)" aria-hidden>
                 /
@@ -159,7 +164,7 @@ export const ChannelViewHeader = memo(function ChannelViewHeader({
                       type="button"
                       data-testid="channel-breadcrumb-thread"
                       className="inline-flex h-7 max-w-[220px] shrink-0 cursor-pointer items-center gap-1.5 rounded-md border-0 bg-transparent px-1.5 text-[13.5px] font-medium text-(--biu-color-text-muted) transition-colors hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text)"
-                      title={`返回 ${threadCrumbTitle}`}
+                      title={t('header.backTo', { name: threadCrumbTitle })}
                       onClick={onCloseTrace}
                     >
                       <ChatBubbleBottomCenterTextIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" aria-hidden />
@@ -179,7 +184,7 @@ export const ChannelViewHeader = memo(function ChannelViewHeader({
                       <span className="truncate">{threadCrumbTitle}</span>
                       {activeForumPostStatus ? <ForumStatusBadge status={activeForumPostStatus} /> : null}
                       <span className="shrink-0 text-[11.5px] font-normal text-(--biu-color-text-subtle) tabular-nums">
-                        {threadRepliesCount} 条回复
+                        {t('message.replyCount', { count: threadRepliesCount })}
                       </span>
                     </span>
                     {canManageActiveForumPost && activeForumPostStatus ? (
@@ -193,7 +198,7 @@ export const ChannelViewHeader = memo(function ChannelViewHeader({
                             onUpdateActiveForumStatus(activeForumPostStatus === 'resolved' ? 'open' : 'resolved')
                           }
                         >
-                          {activeForumPostStatus === 'resolved' ? '重开' : '标为已解决'}
+                          {activeForumPostStatus === 'resolved' ? t('header.reopen') : t('header.markResolved')}
                         </button>
                         <button
                           type="button"
@@ -204,7 +209,7 @@ export const ChannelViewHeader = memo(function ChannelViewHeader({
                             onUpdateActiveForumStatus(activeForumPostStatus === 'closed' ? 'open' : 'closed')
                           }
                         >
-                          {activeForumPostStatus === 'closed' ? '重新打开' : '关闭帖子'}
+                          {activeForumPostStatus === 'closed' ? t('dock.reopenPost') : t('header.closePost')}
                         </button>
                       </div>
                     ) : null}
@@ -215,8 +220,8 @@ export const ChannelViewHeader = memo(function ChannelViewHeader({
                       aria-pressed={isThreadFollowed}
                       title={
                         isThreadFollowed
-                          ? '已关注：会显示在左侧边栏该频道下方（点击取消关注）'
-                          : '关注讨论串后，会固定显示在左侧边栏该频道下方'
+                          ? t('header.threadFollowedTitle')
+                          : t('header.threadUnfollowedTitle')
                       }
                       className={`ml-1 inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md border-0 px-2 text-[11.5px] font-medium transition-colors disabled:opacity-50 ${
                         isThreadFollowed
@@ -226,7 +231,7 @@ export const ChannelViewHeader = memo(function ChannelViewHeader({
                       onClick={onToggleThreadFollow}
                     >
                       {isThreadFollowed ? <BellIcon className="size-3 shrink-0" /> : <BellSlashIcon className="size-3 shrink-0 opacity-75" />}
-                      <span>{isThreadFollowed ? '已关注' : '关注'}</span>
+                      <span>{isThreadFollowed ? t('header.followed') : t('header.follow')}</span>
                     </button>
                   </>
                 )
@@ -238,7 +243,7 @@ export const ChannelViewHeader = memo(function ChannelViewHeader({
                 >
                   <CpuChipIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" aria-hidden />
                   <span className="truncate">
-                    {activeTraceAgentName ? `执行详情 · ${activeTraceAgentName}` : '执行详情'}
+                    {activeTraceAgentName ? t('header.traceWithAgent', { agent: activeTraceAgentName }) : t('header.trace')}
                   </span>
                 </span>
               ) : null}
@@ -252,8 +257,8 @@ export const ChannelViewHeader = memo(function ChannelViewHeader({
                     {peerOnline ? (
                       <span
                         className="absolute -right-0.5 -bottom-0.5 size-2 rounded-full bg-emerald-500 ring-[1.5px] ring-(--biu-color-bg)"
-                        title="在线"
-                        aria-label="在线"
+                        title={t('common.online')}
+                        aria-label={t('common.online')}
                       />
                     ) : null}
                   </span>
@@ -270,7 +275,7 @@ export const ChannelViewHeader = memo(function ChannelViewHeader({
                   ref={titleInputRef}
                   className="chat-view-session-title is-editing pointer-events-auto"
                   value={titleDraft}
-                  aria-label="频道名称"
+                  aria-label={t('header.channelNameAria')}
                   data-testid="channel-title-input"
                   size={Math.max(4, titleDraft.length)}
                   autoFocus
@@ -291,15 +296,15 @@ export const ChannelViewHeader = memo(function ChannelViewHeader({
                 <span
                   className={`truncate text-[14px] font-semibold text-(--biu-color-text)${!isDm && canManageMembers ? ' cursor-text rounded px-1 hover:bg-(--biu-color-bg-hover)' : ''}`}
                   data-testid="channel-title"
-                  title={!isDm && canManageMembers ? '点击重命名' : channel?.name}
+                  title={!isDm && canManageMembers ? t('header.clickToRename') : channel?.name}
                   onClick={onStartEditTitle}
                 >
                   {channel?.name ? (
                     channel.name
                   ) : loading ? (
-                    <span className="biu-skeleton-bar inline-block h-4 w-24 align-middle rounded-md" aria-label="加载中" />
+                    <span className="biu-skeleton-bar inline-block h-4 w-24 align-middle rounded-md" aria-label={t('common.loading')} />
                   ) : (
-                    '频道'
+                    t('common.channel')
                   )}
                 </span>
               )}
@@ -307,8 +312,8 @@ export const ChannelViewHeader = memo(function ChannelViewHeader({
                 <button
                   type="button"
                   className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-(--biu-color-text-subtle) opacity-0 transition-opacity hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text) group-hover/title:opacity-100 focus-visible:opacity-100"
-                  title="根据聊天内容自动命名"
-                  aria-label="根据聊天内容自动命名"
+                  title={t('header.autoName')}
+                  aria-label={t('header.autoName')}
                   data-testid="channel-auto-name"
                   disabled={namingTitle}
                   onMouseDown={(event) => event.preventDefault()}
@@ -335,8 +340,8 @@ export const ChannelViewHeader = memo(function ChannelViewHeader({
           <button
             type="button"
             className={`inline-flex h-[var(--biu-size-control-md)] cursor-pointer items-center gap-1 rounded-[6px] border-0 bg-transparent px-2 text-[12px] font-medium transition-colors hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text)${floatingTab === 'search' ? ' bg-(--biu-color-bg-hover) text-(--biu-color-text)' : ' text-(--biu-color-text-muted)'}`}
-            title="在右侧面板搜索本聊天记录"
-            aria-label="搜索聊天记录"
+            title={t('header.searchTitle')}
+            aria-label={t('header.searchAria')}
             data-testid="channel-search-toggle"
             onClick={onToggleSearch}
           >
@@ -346,8 +351,8 @@ export const ChannelViewHeader = memo(function ChannelViewHeader({
             <button
               type="button"
               className={`inline-flex h-[var(--biu-size-control-md)] cursor-pointer items-center justify-center rounded-[6px] border-0 bg-transparent px-2 text-(--biu-color-text-muted) transition-colors hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text)${headerMenuOpen ? ' bg-(--biu-color-bg-hover) text-(--biu-color-text)' : ''}`}
-              title="更多功能"
-              aria-label="更多功能"
+              title={t('header.moreTitle')}
+              aria-label={t('header.moreTitle')}
               data-testid="channel-more-menu-btn"
               onClick={onToggleHeaderMenu}
             >
@@ -370,7 +375,7 @@ export const ChannelViewHeader = memo(function ChannelViewHeader({
                   }}
                 >
                   <SparklesIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" />
-                  <span>AI 总结要点</span>
+                  <span>{t('header.menuSummarize')}</span>
                 </button>
                 <button
                   type="button"
@@ -383,7 +388,7 @@ export const ChannelViewHeader = memo(function ChannelViewHeader({
                   }}
                 >
                   <BookmarkIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" />
-                  <span className="flex-1">置顶消息</span>
+                  <span className="flex-1">{t('header.menuPins')}</span>
                   {pinnedMessageCount > 0 ? (
                     <span className="text-[11px] text-(--biu-color-text-subtle) tabular-nums">
                       {pinnedMessageCount}
@@ -401,7 +406,7 @@ export const ChannelViewHeader = memo(function ChannelViewHeader({
                   }}
                 >
                   <StarIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" />
-                  <span>我的收藏</span>
+                  <span>{t('header.menuSaved')}</span>
                 </button>
                 <button
                   type="button"
@@ -414,7 +419,7 @@ export const ChannelViewHeader = memo(function ChannelViewHeader({
                   }}
                 >
                   <UserGroupIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" />
-                  <span>成员与设置</span>
+                  <span>{t('header.menuManage')}</span>
                 </button>
               </div>
             ) : null}
@@ -433,13 +438,14 @@ export const ChannelSavedPageNotice = memo(function ChannelSavedPageNotice({
   notice: { id: string; title: string } | null
   onClose: () => void
 }) {
+  const t = useT(CHANNELS_I18N_NS)
   if (!notice) return null
   return (
     <div
       className="flex items-center justify-between gap-3 border-b border-emerald-500/30 bg-emerald-500/10 px-4 py-1.5 text-[12px] text-emerald-400"
       data-testid="channel-saved-page-toast"
     >
-      <span className="truncate">已保存为页面「{notice.title}」</span>
+      <span className="truncate">{t('header.savedPageNotice', { title: notice.title })}</span>
       <div className="flex shrink-0 items-center gap-2">
         <button
           type="button"
@@ -450,12 +456,12 @@ export const ChannelSavedPageNotice = memo(function ChannelSavedPageNotice({
             emitAppEvent('biu:inspector-reveal', { collection: '/pages', recordId: targetId, unique: true })
           }}
         >
-          打开页面
+          {t('header.openPage')}
         </button>
         <button
           type="button"
           className="cursor-pointer border-0 bg-transparent p-0 text-emerald-300/80 hover:text-emerald-200"
-          aria-label="关闭提示"
+          aria-label={t('header.closeNoticeAria')}
           onClick={onClose}
         >
           ×

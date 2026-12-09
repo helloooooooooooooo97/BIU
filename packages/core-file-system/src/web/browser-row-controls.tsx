@@ -1,5 +1,7 @@
 import { Fragment, Suspense, lazy, memo, useState, type CSSProperties, type MouseEventHandler, type ReactNode } from 'react'
+import { useT } from '@biu/public-i18n/react'
 import { CheckIcon, ShareIcon } from '@heroicons/react/16/solid'
+import { FS_NAMESPACE } from './locales/index.ts'
 import { BoolBox } from '@biu/biu-ui/bool-box'
 import { HeadlessPopover } from '@biu/biu-ui/headless-popover'
 import { actionTone } from '@biu/biu-ui/tag-chip'
@@ -24,6 +26,7 @@ function RowShareAction({
   localOnly: boolean
   disabled: boolean
 }) {
+  const t = useT(FS_NAMESPACE)
   const [open, setOpen] = useState(false)
   return (
     <HeadlessPopover
@@ -37,7 +40,7 @@ function RowShareAction({
           type="button"
           className="fsdb-action-btn"
           style={{ '--biu-tag': actionTone('share') } as CSSProperties}
-          aria-label={`分享 ${title}`}
+          aria-label={t('browser.shareTitle', { title })}
           aria-haspopup="dialog"
           aria-expanded={open}
           data-testid={`fsdb-row-share-${recordId}`}
@@ -45,7 +48,7 @@ function RowShareAction({
           onClick={(event) => event.stopPropagation()}
         >
           <ShareIcon aria-hidden className="size-[14px]" />
-          <span>分享</span>
+          <span>{t('browser.share')}</span>
         </button>
       }
     >
@@ -73,6 +76,7 @@ export const RowCheck = memo(function RowCheck({
   pickedIdSet: ReadonlySet<string>
   onTogglePicked: (ids: string[], on: boolean) => void
 }) {
+  const t = useT(FS_NAMESPACE)
   const on = id
     ? pickedIdSet.has(id)
     : Boolean(ids && ids.length > 0 && ids.every((item) => pickedIdSet.has(item)))
@@ -85,8 +89,8 @@ export const RowCheck = memo(function RowCheck({
       data-testid="fsdb-row-check"
       className={`fsdb-boolbtn fsdb-row-check${marked ? ' is-on' : ''}`}
       aria-pressed={marked}
-      aria-label={id ? (on ? '取消选择记录' : '选择记录') : some ? '取消选择' : '全选'}
-      title={id ? (on ? '取消选择' : '选择') : some ? '取消选择' : '全选'}
+      aria-label={id ? (on ? t('browser.deselectRecord') : t('browser.selectRecord')) : some ? t('browser.deselect') : t('browser.selectAll')}
+      title={id ? (on ? t('browser.deselect') : t('browser.select')) : some ? t('browser.deselect') : t('browser.selectAll')}
       onClick={(event) => {
         event.stopPropagation()
         onTogglePicked(id ? [id] : (ids ?? []), header ? !some : !on)
@@ -121,6 +125,7 @@ export const RecordActions = memo(function RecordActions({
   share?: { collectionPath: string; localOnly: boolean } | null
   onRunAction: (row: DbRecord, action: CollectionActionInfo) => void
 }) {
+  const t = useT(FS_NAMESPACE)
   const Actions = useChrome ? chrome?.Actions : undefined
   const Action = useChrome ? chrome?.Action : undefined
   const EmptyActions = useChrome ? chrome?.EmptyActions : undefined
@@ -203,7 +208,7 @@ export const RecordActions = memo(function RecordActions({
     const run = () => finish(action)
     const glyph = actionIcon(action.id)
     const isLoading = busyActionId === action.id
-    const displayLabel = isLoading ? `${action.label}中…` : action.label
+    const displayLabel = isLoading ? t('browser.actionInProgress', { label: action.label }) : action.label
     const renderDefault = (overrides?: { onClick?: MouseEventHandler<HTMLButtonElement> }) => (
       <button
         type="button"

@@ -1,5 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { useT } from '@biu/public-i18n/react'
 import {
   ArrowPathIcon,
   CheckIcon,
@@ -15,6 +16,7 @@ import {
 } from '@heroicons/react/16/solid'
 import type { DbRecord } from '@biu/type-file-system'
 import type { PickRef } from '@biu/core-pick/web'
+import { PAGE_I18N_NS, tPage } from './locales/index.ts'
 import { openSourcePage } from './page-blocks-view.tsx'
 import {
   GRANT_ROLE_OPTIONS,
@@ -164,7 +166,7 @@ async function executeBatchPageGrant(
       okCount += 1
     } catch (err) {
       failCount += 1
-      if (!firstError) firstError = err instanceof Error ? err.message : '授权失败'
+      if (!firstError) firstError = err instanceof Error ? err.message : tPage('grant.failed')
     }
   }
   return { okCount, failCount, firstError }
@@ -178,6 +180,7 @@ export const PageRangePreviewCard = memo(function PageRangePreviewCard({
   peerAccountId,
   peerName,
 }: ChatEmbedSlotProps) {
+  const t = useT(PAGE_I18N_NS)
   const range = useMemo(() => resolvePageRangePick(pick), [pick])
   const rev = usePreviewRevision()
   const [cardNode, setCardNode] = useState<HTMLDivElement | null>(null)
@@ -237,9 +240,9 @@ export const PageRangePreviewCard = memo(function PageRangePreviewCard({
 
   const grantTarget =
     isDm && peerAccountId
-      ? { kind: 'account' as const, id: peerAccountId, label: peerName?.trim() || '对方' }
+      ? { kind: 'account' as const, id: peerAccountId, label: peerName?.trim() || t('grant.targetPeerFallback') }
       : !isDm && channelId
-        ? { kind: 'channel' as const, id: channelId, label: '本群' }
+        ? { kind: 'channel' as const, id: channelId, label: t('grant.targetChannel') }
         : null
 
   const toggleGrantMenu = () => {
@@ -294,14 +297,14 @@ export const PageRangePreviewCard = memo(function PageRangePreviewCard({
         const roleText = grantRoleLabel(role)
         setGrantSummary(
           skipped > 0
-            ? `已授权 ${okCount} 项（${roleText}），跳过 ${skipped} 项`
-            : `已授权 ${okCount} 项（${roleText}）`,
+            ? t('range.batchGrantSummarySkipped', { ok: okCount, role: roleText, skipped })
+            : t('range.batchGrantSummary', { ok: okCount, role: roleText }),
         )
         setGrantPhase('granted')
-        if (failCount > 0 && firstError) setGrantError(`部分失败（${failCount} 项）：${firstError}`)
+        if (failCount > 0 && firstError) setGrantError(t('range.batchGrantPartialError', { count: failCount, error: firstError }))
       } else {
         setGrantPhase('error')
-        setGrantError(firstError || '批量授权失败')
+        setGrantError(firstError || t('grant.batchFailed'))
       }
     })
   }
@@ -331,7 +334,7 @@ export const PageRangePreviewCard = memo(function PageRangePreviewCard({
         }
       }
       setBatchReqPhase('done')
-      setBatchReqSummary(sent > 0 ? `已申请 ${sent} 项` : '申请未提交')
+      setBatchReqSummary(sent > 0 ? t('range.batchReqSummary', { count: sent }) : t('range.batchReqNone'))
     })()
   }
 
@@ -359,11 +362,13 @@ export const PageRangePreviewCard = memo(function PageRangePreviewCard({
               <QueueListIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" />
             )}
             <span className="truncate text-[12.5px] font-semibold text-(--biu-color-text)">
-              页面清单 · {isMultiColumn ? `${range.rowCount} 行 × ${range.colCount} 列` : `${range.rowCount} 项`}
+              {isMultiColumn
+                ? t('range.headerMultiCol', { rows: range.rowCount, cols: range.colCount })
+                : t('range.headerSingleCol', { rows: range.rowCount })}
             </span>
             {rowsById && (forbiddenIds.length > 0 || deletedIds.length > 0) && accessibleIds.length > 0 ? (
               <span className="shrink-0 rounded bg-(--biu-color-bg-muted) px-1.5 py-0.5 text-[10.5px] text-(--biu-color-text-subtle)">
-                可查看 {accessibleIds.length}/{range.rowCount}
+                {t('range.accessibleCount', { accessible: accessibleIds.length, total: range.rowCount })}
               </span>
             ) : null}
           </div>
@@ -383,8 +388,8 @@ export const PageRangePreviewCard = memo(function PageRangePreviewCard({
                   }`}
                   title={
                     grantTarget.kind === 'account'
-                      ? `批量将这 ${manageableIds.length} 个页面授权给 ${grantTarget.label}`
-                      : `批量将这 ${manageableIds.length} 个页面动态授权给本群`
+                      ? t('range.batchGrantTitleAccount', { count: manageableIds.length, target: grantTarget.label })
+                      : t('range.batchGrantTitleChannel', { count: manageableIds.length })
                   }
                   onClick={toggleGrantMenu}
                 >
@@ -402,8 +407,8 @@ export const PageRangePreviewCard = memo(function PageRangePreviewCard({
                       )}
                       <span>
                         {grantPhase === 'granting'
-                          ? '批量授权中…'
-                          : `批量授权给${grantTarget.label}`}
+                          ? t('range.batchGranting')
+                          : t('range.batchGrantTo', { target: grantTarget.label })}
                       </span>
                       <ChevronDownIcon className="size-3 opacity-70" />
                     </>
@@ -426,8 +431,8 @@ export const PageRangePreviewCard = memo(function PageRangePreviewCard({
                       >
                         <div className="px-2 py-1 text-[10.5px] font-medium text-(--biu-color-text-subtle)">
                           {grantTarget.kind === 'account'
-                            ? `批量个人授权（${manageableIds.length} 项）· ${grantTarget.label}`
-                            : `批量动态群授权（${manageableIds.length} 项）`}
+                            ? t('range.batchMenuHeaderAccount', { count: manageableIds.length, target: grantTarget.label })
+                            : t('range.batchMenuHeaderChannel', { count: manageableIds.length })}
                         </div>
                         {GRANT_ROLE_OPTIONS.map((opt) => (
                           <button
@@ -467,8 +472,8 @@ export const PageRangePreviewCard = memo(function PageRangePreviewCard({
                   onClick={requestAllForbidden}
                 >
                   {batchReqPhase === 'submitting'
-                    ? '申请中…'
-                    : `一键申请全部（${forbiddenIds.length}）`}
+                    ? t('range.batchRequesting')
+                    : t('range.batchRequestAll', { count: forbiddenIds.length })}
                 </button>
               )
             ) : null}
@@ -477,8 +482,8 @@ export const PageRangePreviewCard = memo(function PageRangePreviewCard({
               type="button"
               data-testid="chat-page-range-refresh"
               className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-(--biu-color-text-subtle) transition-colors hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text)"
-              title="刷新页面清单"
-              aria-label="刷新页面清单"
+              title={t('range.refreshList')}
+              aria-label={t('range.refreshList')}
               onClick={() => invalidateChatPreviewCache()}
             >
               <ArrowPathIcon className="size-3.5" />
@@ -497,7 +502,7 @@ export const PageRangePreviewCard = memo(function PageRangePreviewCard({
 
         {!rowsById ? (
           <div className="px-3.5 py-3 text-[12px] text-(--biu-color-text-subtle)">
-            正在加载 {range.rowCount} 个页面…
+            {t('range.loadingRows', { count: range.rowCount })}
           </div>
         ) : isMultiColumn ? (
           <div className="overflow-x-auto">
@@ -525,7 +530,7 @@ export const PageRangePreviewCard = memo(function PageRangePreviewCard({
                           >
                             <span className="inline-flex min-w-0 items-center gap-1.5">
                               <TrashIcon className="size-3.5 shrink-0 opacity-70" />
-                              <span className="truncate">页面已删除或移入回收站</span>
+                              <span className="truncate">{t('preview.pageDeleted')}</span>
                             </span>
                           </td>
                         </tr>
@@ -541,11 +546,11 @@ export const PageRangePreviewCard = memo(function PageRangePreviewCard({
                           <div className="flex items-center justify-between gap-2">
                             <span className="inline-flex min-w-0 items-center gap-1.5">
                               <LockClosedIcon className="size-3.5 shrink-0 opacity-70" />
-                              <span className="truncate">无权查看此页面</span>
+                              <span className="truncate">{t('preview.pageLocked')}</span>
                             </span>
                             {reqStatus === 'sent' ? (
                               <span className="shrink-0 text-[11px] text-emerald-600 dark:text-emerald-400">
-                                已申请
+                                {t('range.rowRequested')}
                               </span>
                             ) : (
                               <button
@@ -555,7 +560,7 @@ export const PageRangePreviewCard = memo(function PageRangePreviewCard({
                                 className="shrink-0 cursor-pointer rounded border border-(--biu-color-border) bg-(--biu-color-bg-muted) px-2 py-0.5 text-[11px] text-(--biu-color-text) hover:bg-(--biu-color-bg-hover) disabled:opacity-50"
                                 onClick={() => requestOne(id)}
                               >
-                                {reqStatus === 'submitting' ? '…' : '申请'}
+                                {reqStatus === 'submitting' ? '…' : t('range.rowRequest')}
                               </button>
                             )}
                           </div>
@@ -594,8 +599,8 @@ export const PageRangePreviewCard = memo(function PageRangePreviewCard({
                           type="button"
                           data-testid={`chat-page-range-row-open-${id}`}
                           className="inline-flex cursor-pointer items-center rounded border-0 bg-transparent p-1 text-(--biu-color-text-subtle) hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text)"
-                          title="在右侧打开"
-                          aria-label="在右侧打开"
+                          title={t('blocks.card.openInInspector')}
+                          aria-label={t('blocks.card.openInInspector')}
                           onClick={() => openSourcePage(id)}
                         >
                           <ViewColumnsIcon className="size-3.5" />
@@ -620,7 +625,7 @@ export const PageRangePreviewCard = memo(function PageRangePreviewCard({
                       className="flex items-center gap-1.5 px-3 py-1.5 text-[12px] text-(--biu-color-text-subtle)"
                     >
                       <TrashIcon className="size-3.5 shrink-0 opacity-70" />
-                      <span className="truncate">页面已删除或移入回收站</span>
+                      <span className="truncate">{t('preview.pageDeleted')}</span>
                     </li>
                   )
                 }
@@ -633,10 +638,12 @@ export const PageRangePreviewCard = memo(function PageRangePreviewCard({
                   >
                     <span className="inline-flex min-w-0 items-center gap-1.5">
                       <LockClosedIcon className="size-3.5 shrink-0 opacity-70" />
-                      <span className="truncate">无权查看此页面</span>
+                      <span className="truncate">{t('preview.pageLocked')}</span>
                     </span>
                     {reqStatus === 'sent' ? (
-                      <span className="shrink-0 text-[11px] text-emerald-600 dark:text-emerald-400">已申请</span>
+                      <span className="shrink-0 text-[11px] text-emerald-600 dark:text-emerald-400">
+                        {t('range.rowRequested')}
+                      </span>
                     ) : (
                       <button
                         type="button"
@@ -645,7 +652,7 @@ export const PageRangePreviewCard = memo(function PageRangePreviewCard({
                         className="shrink-0 cursor-pointer rounded border border-(--biu-color-border) bg-(--biu-color-bg-muted) px-2 py-0.5 text-[11px] text-(--biu-color-text) hover:bg-(--biu-color-bg-hover) disabled:opacity-50"
                         onClick={() => requestOne(id)}
                       >
-                        {reqStatus === 'submitting' ? '…' : '申请'}
+                        {reqStatus === 'submitting' ? '…' : t('range.rowRequest')}
                       </button>
                     )}
                   </li>
@@ -665,7 +672,7 @@ export const PageRangePreviewCard = memo(function PageRangePreviewCard({
                     type="button"
                     className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 border-0 bg-transparent p-0 text-left"
                     onClick={() => openSourcePage(id)}
-                    title={`在右侧打开：${title}`}
+                    title={t('range.openInInspectorWithTitle', { title })}
                   >
                     {icon ? (
                       <span className="shrink-0 text-[13px] leading-none" aria-hidden>
@@ -690,8 +697,8 @@ export const PageRangePreviewCard = memo(function PageRangePreviewCard({
                     type="button"
                     data-testid={`chat-page-range-row-open-${id}`}
                     className="inline-flex shrink-0 cursor-pointer items-center rounded border-0 bg-transparent p-1 text-(--biu-color-text-subtle) hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text)"
-                    title="在右侧打开"
-                    aria-label="在右侧打开"
+                    title={t('blocks.card.openInInspector')}
+                    aria-label={t('blocks.card.openInInspector')}
                     onClick={() => openSourcePage(id)}
                   >
                     <ViewColumnsIcon className="size-3.5" />
@@ -709,7 +716,7 @@ export const PageRangePreviewCard = memo(function PageRangePreviewCard({
             className="w-full cursor-pointer border-0 border-t border-(--biu-color-border) bg-(--biu-color-bg-muted)/30 py-1.5 text-center text-[11.5px] font-medium text-(--biu-color-text-muted) transition-colors hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text)"
             onClick={() => setExpandedAll((v) => !v)}
           >
-            {expandedAll ? '收起列表' : `展开其余 ${hiddenCount} 项`}
+            {expandedAll ? t('range.collapseList') : t('range.expandRest', { count: hiddenCount })}
           </button>
         ) : null}
       </article>

@@ -84,6 +84,8 @@ import {
   recordTitle,
 } from './record-editor-chrome.tsx'
 import { useRecordEditorComments } from './use-record-editor-comments.ts'
+import { useT } from '@biu/public-i18n/react'
+import { EDITOR_I18N_NS, tEditor } from './locales/index.ts'
 
 export { pageTextBubbleOpen }
 
@@ -239,6 +241,7 @@ function PageDocEditor({
   onRetry,
   present,
 }: FsContentProps & { present: string }) {
+  const t = useT(EDITOR_I18N_NS)
   const source = present === 'source'
   const [initialDocState] = useState(() => {
     const normalized = doc && isEditorDoc(doc) ? normalizeEditorDoc(doc).doc : null
@@ -421,7 +424,7 @@ function PageDocEditor({
         attributes: {
           class: 'tiptap',
           role: 'textbox',
-          'aria-label': '正文',
+          'aria-label': tEditor('editor.bodyAria'),
           'data-testid': 'page-editor',
         },
         handleKeyDown: (view, event) => {
@@ -1120,7 +1123,11 @@ function PageDocEditor({
             }}
           >
             <span>
-              正文存在并发修改冲突（{conflict.conflicts.length || 1} 处，本地 v{conflict.expectedVersion} / 远端 v{conflict.actualVersion}），已保留你的本地编辑
+              {t('editor.conflictNotice', {
+                count: conflict.conflicts.length || 1,
+                expected: conflict.expectedVersion,
+                actual: conflict.actualVersion,
+              })}
             </span>
             <div style={{ display: 'flex', gap: '6px' }}>
               {conflict.mergedPreview ? (
@@ -1130,7 +1137,7 @@ function PageDocEditor({
                   data-testid="page-editor-conflict-merge"
                   onClick={() => onResolveConflict?.('apply-merged')}
                 >
-                  应用合并结果
+                  {t('editor.conflictApplyMerged')}
                 </button>
               ) : null}
               <button
@@ -1139,7 +1146,7 @@ function PageDocEditor({
                 data-testid="page-editor-conflict-keep-local"
                 onClick={() => onResolveConflict?.('keep-local')}
               >
-                保留本地并覆盖
+                {t('editor.conflictKeepLocal')}
               </button>
               <button
                 type="button"
@@ -1147,7 +1154,7 @@ function PageDocEditor({
                 data-testid="page-editor-conflict-take-remote"
                 onClick={() => onResolveConflict?.('take-remote')}
               >
-                采用远端最新
+                {t('editor.conflictTakeRemote')}
               </button>
             </div>
           </div>

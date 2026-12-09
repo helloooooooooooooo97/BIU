@@ -1,4 +1,39 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react'
+import { getLocale, subscribeStore, t } from '@biu/public-i18n'
+
+const BIU_UI_NS = 'biuUi'
+
+function boundaryText(
+  key: 'unknownSource' | 'fallbackLabel' | 'chunkError' | 'renderFailed' | 'reloadPage' | 'retry',
+  params?: Record<string, string | number>,
+): string {
+  const isEn = getLocale() === 'en-US'
+  const fallback =
+    key === 'unknownSource'
+      ? isEn
+        ? 'Unknown source'
+        : '未知来源'
+      : key === 'fallbackLabel'
+        ? isEn
+          ? 'This section'
+          : '这块内容'
+        : key === 'chunkError'
+          ? isEn
+            ? 'Page assets were updated or failed to load. Please refresh the page'
+            : '页面资源已更新或加载失败，请刷新页面'
+          : key === 'renderFailed'
+            ? isEn
+              ? 'Render failed: {message}'
+              : '渲染失败：{message}'
+            : key === 'reloadPage'
+              ? isEn
+                ? 'Refresh page'
+                : '刷新页面'
+              : isEn
+                ? 'Retry'
+                : '重试'
+  return t(`${BIU_UI_NS}:renderBoundary.${key}`, params, { fallback })
+}
 
 const CHUNK_RELOAD_STORAGE_KEY = 'biu.chunkReloadAt'
 const CHUNK_RELOAD_COOLDOWN_MS = 15_000
@@ -91,16 +126,31 @@ type RenderBoundaryState = { error: Error | null }
  */
 export class RenderBoundary extends Component<RenderBoundaryProps, RenderBoundaryState> {
   state: RenderBoundaryState = { error: null }
+  private unsubscribeI18n: (() => void) | null = null
 
   static getDerivedStateFromError(error: Error): RenderBoundaryState {
     return { error }
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
-    console.error(`[render-boundary] ${this.props.label ?? '未知来源'} 渲染失败`, error, info.componentStack)
+    console.error(
+      `[render-boundary] ${this.props.label ?? boundaryText('unknownSource')} 渲染失败`,
+      error,
+      info.componentStack,
+    )
+    if (!this.unsubscribeI18n) {
+      this.unsubscribeI18n = subscribeStore(() => {
+        if (this.state.error) this.forceUpdate()
+      })
+    }
     if (isChunkLoadError(error)) {
       reloadForChunkError({ reload: this.props.onChunkReload })
     }
+  }
+
+  componentWillUnmount() {
+    this.unsubscribeI18n?.()
+    this.unsubscribeI18n = null
   }
 
   private retry = () => {
@@ -142,9 +192,13 @@ export class RenderBoundary extends Component<RenderBoundaryProps, RenderBoundar
           fontSize: 13,
         }}
       >
-        <span style={{ fontWeight: 'var(--biu-font-weight-semibold)' }}>{this.props.label || '这块内容'}</span>
+        <span style={{ fontWeight: 'var(--biu-font-weight-semibold)' }}>
+          {this.props.label || boundaryText('fallbackLabel')}
+        </span>
         <span style={{ color: 'var(--biu-color-text-muted)', minWidth: 0, overflowWrap: 'anywhere' }}>
-          {chunkError ? '页面资源已更新或加载失败，请刷新页面' : `渲染失败：${error.message || String(error)}`}
+          {chunkError
+            ? boundaryText('chunkError')
+            : boundaryText('renderFailed', { message: error.message || String(error) })}
         </span>
         <button
           type="button"
@@ -163,7 +217,7 @@ export class RenderBoundary extends Component<RenderBoundaryProps, RenderBoundar
             cursor: 'pointer',
           }}
         >
-          {chunkError ? '刷新页面' : '重试'}
+          {chunkError ? boundaryText('reloadPage') : boundaryText('retry')}
         </button>
       </div>
     )

@@ -1,5 +1,7 @@
 import { lazy, useCallback, useEffect, useState } from 'react'
 import './shell-settings.css'
+import './locales/index.ts'
+import { useT } from '@biu/public-i18n/react'
 import {
   CloudIcon,
   CommandLineIcon,
@@ -131,47 +133,48 @@ export function ShellSettingsNav({
   isSuperAdmin: boolean
   extraLabels?: { mcp?: { key: string; label: string }; shortcuts?: { key: string; label: string } }
 }) {
-  const mcpItem = extraLabels?.mcp ?? { key: 'mcp', label: 'MCP' }
-  const shortcutsItem = extraLabels?.shortcuts ?? { key: 'shortcuts', label: '快捷键' }
+  const t = useT('shell')
+  const mcpItem = extraLabels?.mcp ?? { key: 'mcp', label: t('settings.nav.item.mcp') }
+  const shortcutsItem = extraLabels?.shortcuts ?? { key: 'shortcuts', label: t('settings.nav.item.shortcuts') }
   const sections = [
     {
-      group: '账户',
+      group: t('settings.nav.group.account'),
       items: [
-        { key: 'account', label: '账户', Icon: UserCircleIcon },
-        { key: 'connections', label: '连接', Icon: CloudIcon },
-        { key: 'security', label: '安全', Icon: ShieldCheckIcon },
+        { key: 'account', label: t('settings.nav.item.account'), Icon: UserCircleIcon },
+        { key: 'connections', label: t('settings.nav.item.connections'), Icon: CloudIcon },
+        { key: 'security', label: t('settings.nav.item.security'), Icon: ShieldCheckIcon },
       ],
     },
     {
-      group: '工作区',
+      group: t('settings.nav.group.workspace'),
       items: [
-        { key: 'workspace', label: '空间', Icon: CircleStackIcon },
-        { key: 'members', label: '成员', Icon: UserGroupIcon },
+        { key: 'workspace', label: t('settings.nav.item.workspace'), Icon: CircleStackIcon },
+        { key: 'members', label: t('settings.nav.item.members'), Icon: UserGroupIcon },
         { key: mcpItem.key, label: mcpItem.label, Icon: LinkIcon },
-        { key: 'permissions', label: '权限', Icon: LockClosedIcon },
+        { key: 'permissions', label: t('settings.nav.item.permissions'), Icon: LockClosedIcon },
       ].filter((item) => item.key !== 'members' || workspaceLocation === 'cloud'),
     },
     {
-      group: '偏好设置',
+      group: t('settings.nav.group.preferences'),
       items: [
-        { key: 'style', label: '样式', Icon: SwatchIcon },
+        { key: 'style', label: t('settings.nav.item.style'), Icon: SwatchIcon },
         { key: shortcutsItem.key, label: shortcutsItem.label, Icon: CommandLineIcon },
       ],
     },
     ...(isSuperAdmin
       ? [
           {
-            group: '平台管理',
+            group: t('settings.nav.group.platform'),
             items: [
-              { key: 'public-plugins', label: '公共插件', Icon: GlobeAltIcon },
-              { key: 'diagnostics', label: '系统诊断', Icon: CpuChipIcon },
+              { key: 'public-plugins', label: t('settings.nav.item.publicPlugins'), Icon: GlobeAltIcon },
+              { key: 'diagnostics', label: t('settings.nav.item.diagnostics'), Icon: CpuChipIcon },
             ],
           },
         ]
       : []),
   ]
   return (
-    <nav className="settings-rail" aria-label="设置分类">
+    <nav className="settings-rail" aria-label={t('settings.nav.ariaLabel')}>
       {sections.map((section) => (
         <div key={section.group} className="settings-rail-group">
           <div className="settings-rail-heading">{section.group}</div>

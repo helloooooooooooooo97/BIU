@@ -1,4 +1,5 @@
 import { copyText, markCopyDone } from './copy-text.ts'
+import { tChat } from './locales/index.ts'
 
 const COPY_SVG =
   '<svg aria-hidden="true" viewBox="0 0 16 16" class="size-3.5" fill="currentColor"><path d="M5 6.5A1.5 1.5 0 0 1 6.5 5h6A1.5 1.5 0 0 1 14 6.5v6a1.5 1.5 0 0 1-1.5 1.5h-6A1.5 1.5 0 0 1 5 12.5v-6Z"/><path d="M3.5 2A1.5 1.5 0 0 0 2 3.5v6A1.5 1.5 0 0 0 3.5 11V6.5a3 3 0 0 1 3-3H11A1.5 1.5 0 0 0 9.5 2h-6Z"/></svg>'
@@ -9,8 +10,8 @@ function makeCopyButton() {
   const button = document.createElement('button')
   button.type = 'button'
   button.className = 'chat-code-copy'
-  button.title = '复制'
-  button.setAttribute('aria-label', '复制代码')
+  button.title = tChat('copy.copy')
+  button.setAttribute('aria-label', tChat('copy.copyCode'))
   button.setAttribute('data-testid', 'chat-code-copy')
   button.innerHTML = COPY_SVG
   return button
@@ -40,7 +41,7 @@ export function bindCodeCopyClicks(root: HTMLElement) {
       button.innerHTML = CHECK_SVG
       markCopyDone(button, () => {
         button.innerHTML = previous
-        button.setAttribute('aria-label', '复制代码')
+        button.setAttribute('aria-label', tChat('copy.copyCode'))
       })
     })
   }

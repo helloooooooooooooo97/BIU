@@ -232,8 +232,9 @@ export function adaptTagFieldValue(field: FieldSpec | { type?: FieldType; multip
   }
 
   if (kind === 'boolean') {
-    if (raw === true || raw === 'true' || raw === 1 || raw === '1' || raw === '是') return ok(true, raw, rawType)
-    if (raw === false || raw === 'false' || raw === 0 || raw === '0' || raw === '否') return ok(false, raw, rawType)
+    const low = typeof raw === 'string' ? raw.trim().toLowerCase() : raw
+    if (low === true || low === 'true' || low === 1 || low === '1' || low === '是' || low === 'yes') return ok(true, raw, rawType)
+    if (low === false || low === 'false' || low === 0 || low === '0' || low === '否' || low === 'no') return ok(false, raw, rawType)
     return mismatch(raw, rawType)
   }
 

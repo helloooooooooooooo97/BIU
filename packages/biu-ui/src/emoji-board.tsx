@@ -3,7 +3,10 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent
 
 const useIsomorphicLayoutEffect = typeof document !== 'undefined' ? useLayoutEffect : useEffect
 import { createPortal } from 'react-dom'
+import { t as translate } from '@biu/public-i18n'
+import { useT } from '@biu/public-i18n/react'
 import { apiFetch } from '@biu/web-client/api-client'
+import { BIU_UI_I18N_NS, ensureBiuUiLocales } from './locales/index.ts'
 import { ensureStyleTag } from './style-tag.ts'
 import { useFloatingPosition } from './floating-position.ts'
 import { HeadlessDismiss } from './headless-dismiss.tsx'
@@ -20,13 +23,14 @@ import {
   type RecordIconColorId,
 } from './record-icon.tsx'
 
+ensureBiuUiLocales()
+
 type EmojiEntry = { e: string; k: string }
-type EmojiCategory = { id: string; label: string; items: readonly EmojiEntry[] }
+type EmojiCategory = { id: string; items: readonly EmojiEntry[] }
 
 const EMOJI_CATEGORIES: readonly EmojiCategory[] = [
   {
     id: 'popular',
-    label: '常用',
     items: [
       { e: '✨', k: 'sparkles 闪光 灵感 ai' },
       { e: '📄', k: 'page doc file 文档 页面' },
@@ -48,7 +52,6 @@ const EMOJI_CATEGORIES: readonly EmojiCategory[] = [
   },
   {
     id: 'work',
-    label: '工作与文档',
     items: [
       { e: '📁', k: 'folder 文件夹 目录' },
       { e: '🗂️', k: 'index cards 档案 分类' },
@@ -78,7 +81,6 @@ const EMOJI_CATEGORIES: readonly EmojiCategory[] = [
   },
   {
     id: 'tech',
-    label: '创意与科技',
     items: [
       { e: '💻', k: 'laptop code dev 电脑 开发 代码' },
       { e: '🛠️', k: 'tools build 工具 构建 工程' },
@@ -108,7 +110,6 @@ const EMOJI_CATEGORIES: readonly EmojiCategory[] = [
   },
   {
     id: 'nature',
-    label: '自然与生活',
     items: [
       { e: '🌱', k: 'seedling 成长 发芽 新手' },
       { e: '🌿', k: 'herb 植物 清新' },
@@ -138,7 +139,6 @@ const EMOJI_CATEGORIES: readonly EmojiCategory[] = [
   },
   {
     id: 'mood',
-    label: '情绪与人物',
     items: [
       { e: '😊', k: 'smile happy 微笑 开心' },
       { e: '😎', k: 'cool 酷 自信' },
@@ -160,7 +160,6 @@ const EMOJI_CATEGORIES: readonly EmojiCategory[] = [
   },
   {
     id: 'symbols',
-    label: '标志与状态',
     items: [
       { e: '🏆', k: 'trophy 奖杯 里程碑' },
       { e: '🥇', k: 'medal 第一 优秀' },
@@ -261,7 +260,7 @@ async function fileToResizedDataUrl(file: File, maxDim = 256): Promise<string> {
     return await new Promise<string>((resolve, reject) => {
       const reader = new FileReader()
       reader.onload = () => resolve(String(reader.result ?? ''))
-      reader.onerror = () => reject(new Error('读取图片失败'))
+      reader.onerror = () => reject(new Error(translate('emojiBoard.readImageFailed', undefined, { ns: BIU_UI_I18N_NS })))
       reader.readAsDataURL(file)
     })
   }
@@ -283,7 +282,7 @@ async function fileToResizedDataUrl(file: File, maxDim = 256): Promise<string> {
     return await new Promise<string>((resolve, reject) => {
       const reader = new FileReader()
       reader.onload = () => resolve(String(reader.result ?? ''))
-      reader.onerror = () => reject(new Error('读取图片失败'))
+      reader.onerror = () => reject(new Error(translate('emojiBoard.readImageFailed', undefined, { ns: BIU_UI_I18N_NS })))
       reader.readAsDataURL(file)
     })
   }
@@ -355,10 +354,10 @@ async function resolveUploadedAvatar(
   try {
     const uploadedUrl = onUploadImage ? await onUploadImage(file) : await uploadAvatarFile(file, resourcePath)
     const encoded = formatRecordImageIcon(uploadedUrl, avatarShape)
-    if (!encoded) return { ok: false, error: '上传后的图片地址无效' }
+    if (!encoded) return { ok: false, error: translate('emojiBoard.invalidUploadedUrl', undefined, { ns: BIU_UI_I18N_NS }) }
     return { ok: true, uploadedUrl, encoded }
   } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : '上传图片失败' }
+    return { ok: false, error: err instanceof Error ? err.message : translate('emojiBoard.uploadImageFailed', undefined, { ns: BIU_UI_I18N_NS }) }
   }
 }
 
@@ -379,6 +378,7 @@ export function RecordEmojiBoard({
   onClear: () => void
   onClose: () => void
 }) {
+  const t = useT(BIU_UI_I18N_NS)
   useIsomorphicLayoutEffect(() => {
     ensureEmojiBoardStyle()
   }, [])
@@ -449,11 +449,11 @@ export function RecordEmojiBoard({
   const handleFile = async (file: File | null | undefined) => {
     if (!file) return
     if (!file.type.startsWith('image/')) {
-      setError('请选择 PNG、JPG、WebP、GIF 或 SVG 图片')
+      setError(t('emojiBoard.invalidImageType'))
       return
     }
     if (file.size > MAX_UPLOAD_BYTES) {
-      setError('图片不能超过 8 MB')
+      setError(t('emojiBoard.imageTooLarge'))
       return
     }
     setError('')
@@ -484,7 +484,7 @@ export function RecordEmojiBoard({
   const applyAvatarUrl = () => {
     const clean = avatarUrl.trim()
     if (!isSafeRecordIconUrl(clean)) {
-      setError('请输入有效的 http(s):// 或站点图片链接')
+      setError(t('emojiBoard.invalidUrl'))
       return
     }
     setError('')
@@ -503,7 +503,7 @@ export function RecordEmojiBoard({
         className="fsdb-emoji-picker biu-icon-board is-fixed"
         data-biu-ignore
         role="dialog"
-        aria-label="选择图标或头像"
+        aria-label={t('emojiBoard.dialogAria')}
         style={{
           left: pos.left,
           top: pos.top,
@@ -514,7 +514,7 @@ export function RecordEmojiBoard({
         onClick={(event) => event.stopPropagation()}
       >
         <div className="biu-icon-board-head">
-          <div className="biu-icon-board-tabs" role="tablist" aria-label="图标类型">
+          <div className="biu-icon-board-tabs" role="tablist" aria-label={t('emojiBoard.tabsAria')}>
             <button
               type="button"
               role="tab"
@@ -531,7 +531,7 @@ export function RecordEmojiBoard({
               className={`biu-icon-board-tab ${tab === 'icon' ? 'is-on' : ''}`}
               onClick={() => setTab('icon')}
             >
-              图标
+              {t('emojiBoard.tabIcon')}
             </button>
             <button
               type="button"
@@ -540,7 +540,7 @@ export function RecordEmojiBoard({
               className={`biu-icon-board-tab ${tab === 'avatar' ? 'is-on' : ''}`}
               onClick={() => setTab('avatar')}
             >
-              头像
+              {t('emojiBoard.tabAvatar')}
             </button>
           </div>
           <div className="biu-icon-board-head-actions">
@@ -548,8 +548,8 @@ export function RecordEmojiBoard({
               <button
                 type="button"
                 className="biu-icon-board-action"
-                title="随机选择"
-                aria-label="随机选择"
+                title={t('emojiBoard.random')}
+                aria-label={t('emojiBoard.random')}
                 onClick={handleRandom}
               >
                 <ShuffleIcon />
@@ -558,8 +558,8 @@ export function RecordEmojiBoard({
             <button
               type="button"
               className="biu-icon-board-action fsdb-emoji-picker-clear"
-              title="移除图标"
-              aria-label="恢复默认"
+              title={t('emojiBoard.removeIcon')}
+              aria-label={t('emojiBoard.resetDefault')}
               onClick={onClear}
             >
               <TrashIcon />
@@ -573,18 +573,18 @@ export function RecordEmojiBoard({
               <input
                 type="search"
                 className="biu-icon-board-search"
-                placeholder="搜索 Emoji（如 火箭 / 文档 / 咖啡）…"
+                placeholder={t('emojiBoard.searchEmojiPlaceholder')}
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
               />
             </div>
             <div className="biu-icon-board-body fsdb-emoji-picker-presets">
               {filteredEmojiCategories.length === 0 ? (
-                <div className="biu-icon-board-empty">没有匹配的 Emoji</div>
+                <div className="biu-icon-board-empty">{t('emojiBoard.emptyEmoji')}</div>
               ) : (
                 filteredEmojiCategories.map((group) => (
                   <div key={group.id}>
-                    <div className="biu-icon-board-group-title">{group.label}</div>
+                    <div className="biu-icon-board-group-title">{t(`emojiBoard.category.${group.id}`)}</div>
                     <div className="biu-icon-board-grid">
                       {group.items.map((item) => (
                         <button
@@ -612,11 +612,11 @@ export function RecordEmojiBoard({
               <input
                 type="search"
                 className="biu-icon-board-search"
-                placeholder="搜索矢量图标（如 书籍 / 火箭 / 图表）…"
+                placeholder={t('emojiBoard.searchIconPlaceholder')}
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
               />
-              <div className="biu-icon-board-swatches" role="radiogroup" aria-label="图标配色">
+              <div className="biu-icon-board-swatches" role="radiogroup" aria-label={t('emojiBoard.iconColorsAria')}>
                 {RECORD_ICON_COLORS.map((c) => (
                   <button
                     key={c.id}
@@ -640,7 +640,7 @@ export function RecordEmojiBoard({
             </div>
             <div className="biu-icon-board-body">
               {filteredIcons.length === 0 ? (
-                <div className="biu-icon-board-empty">没有匹配的矢量图标</div>
+                <div className="biu-icon-board-empty">{t('emojiBoard.emptyIcon')}</div>
               ) : (
                 <div className="biu-icon-board-grid is-icons">
                   {filteredIcons.map((def) => {
@@ -668,8 +668,8 @@ export function RecordEmojiBoard({
         {tab === 'avatar' && (
           <div className="biu-icon-board-avatar-pane">
             <div className="biu-icon-board-shape-row">
-              <span className="biu-icon-board-shape-label">显示裁切</span>
-              <div className="biu-icon-board-seg" role="radiogroup" aria-label="头像形状">
+              <span className="biu-icon-board-shape-label">{t('emojiBoard.cropLabel')}</span>
+              <div className="biu-icon-board-seg" role="radiogroup" aria-label={t('emojiBoard.avatarShapeAria')}>
                 <button
                   type="button"
                   role="radio"
@@ -680,7 +680,7 @@ export function RecordEmojiBoard({
                     if (parsedCurrent.kind === 'image') onPick(formatRecordImageIcon(parsedCurrent.url, 'rounded'))
                   }}
                 >
-                  圆角方形
+                  {t('emojiBoard.shapeRounded')}
                 </button>
                 <button
                   type="button"
@@ -692,7 +692,7 @@ export function RecordEmojiBoard({
                     if (parsedCurrent.kind === 'image') onPick(formatRecordImageIcon(parsedCurrent.url, 'circle'))
                   }}
                 >
-                  圆形头像
+                  {t('emojiBoard.shapeCircle')}
                 </button>
               </div>
             </div>
@@ -716,8 +716,8 @@ export function RecordEmojiBoard({
               onDrop={onDrop}
             >
               <UploadCloudIcon />
-              <div className="biu-icon-board-drop-title">{uploading ? '正在上传头像…' : '上传图片或拖拽到此处'}</div>
-              <div className="biu-icon-board-drop-hint">推荐 280 × 280 px，支持 PNG / JPG / WebP / GIF</div>
+              <div className="biu-icon-board-drop-title">{uploading ? t('emojiBoard.uploadingAvatar') : t('emojiBoard.dropTitle')}</div>
+              <div className="biu-icon-board-drop-hint">{t('emojiBoard.dropHint')}</div>
               <input
                 ref={fileInputRef}
                 type="file"
@@ -731,7 +731,7 @@ export function RecordEmojiBoard({
               <input
                 type="url"
                 className="biu-icon-board-search"
-                placeholder="粘贴头像或图片链接（https://…）"
+                placeholder={t('emojiBoard.urlPlaceholder')}
                 value={avatarUrl}
                 onChange={(event) => {
                   setAvatarUrl(event.target.value)
@@ -750,14 +750,14 @@ export function RecordEmojiBoard({
                 disabled={!avatarUrl.trim() || uploading}
                 onClick={applyAvatarUrl}
               >
-                应用
+                {t('emojiBoard.apply')}
               </button>
             </div>
 
             {previewEncoded && (
               <div className="biu-icon-board-preview-bar">
-                <RecordIconView value={previewEncoded} size={40} alt="头像预览" />
-                <div className="biu-icon-board-preview-meta">预览效果 · 点击「应用」设为页面头像</div>
+                <RecordIconView value={previewEncoded} size={40} alt={t('emojiBoard.previewAlt')} />
+                <div className="biu-icon-board-preview-meta">{t('emojiBoard.previewMeta')}</div>
               </div>
             )}
 

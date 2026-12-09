@@ -26,6 +26,8 @@ import {
 import { SessionProjectPanel } from './project-panel.tsx'
 import { getChatConfig } from './chat-config.ts'
 import { ChatLiveMetrics } from './live-hud.tsx'
+import { useT } from '@biu/public-i18n/react'
+import { CHAT_I18N_NS } from './locales/index.ts'
 
 type AgentMode = 'minimal' | 'file' | 'standard'
 
@@ -48,7 +50,7 @@ function DockIconMenu<T extends string>({
 }: {
   label: string
   value: T
-  options: { id: T; label: string; icon: ReactNode; hint?: string }[]
+  options: { id: T; label: string; labelKey?: string; icon: ReactNode; hint?: string }[]
   disabled?: boolean
   align?: 'start' | 'end'
   open: boolean
@@ -56,14 +58,18 @@ function DockIconMenu<T extends string>({
   onOpenChange: (open: boolean) => void
   onSelect: (id: T) => void
 }) {
+  const t = useT(CHAT_I18N_NS)
+  const resolveLabel = (opt: { label: string; labelKey?: string }) =>
+    opt.labelKey ? t(opt.labelKey, undefined, { fallback: opt.label }) : opt.label
   const current = options.find((item) => item.id === value) ?? options[0]!
+  const menuAria = t('dock.menuAria', { label, current: resolveLabel(current) })
   return (
     <div className={`dock-icon-wrap${align === 'end' ? ' is-end' : ''}`} ref={wrapRef}>
       <button
         type="button"
         className={`dock-icon-btn${open ? ' is-active' : ''}`}
-        aria-label={`${label}：${current.label}`}
-        data-dock-tip={`${label}：${current.label}`}
+        aria-label={menuAria}
+        data-dock-tip={menuAria}
         aria-haspopup="menu"
         aria-expanded={open}
         disabled={disabled}
@@ -89,7 +95,7 @@ function DockIconMenu<T extends string>({
             >
               <span className="dock-icon-item-label">
                 <span className="dock-icon-item-ico">{opt.icon}</span>
-                {opt.label}
+                {resolveLabel(opt)}
               </span>
               <span className="dock-icon-item-end">
                 {opt.hint ? (
@@ -135,6 +141,7 @@ async function postAgentMode(next: AgentMode): Promise<AgentMode | null> {
 }
 
 export function ApprovalsRail(props: SlotProps) {
+  const t = useT(CHAT_I18N_NS)
   const useSessionView = props.useSessionView as ReturnType<typeof bindSessionView>
   const sessionView = props.sessionView as SessionViewService
   const sessionSource = sessionView ?? useSessionView
@@ -186,13 +193,13 @@ export function ApprovalsRail(props: SlotProps) {
               <div className="dock-approval-card-head">
                 <span
                   className="dock-approval-mark"
-                  data-dock-tip="待确认"
+                  data-dock-tip={t('approval.pending')}
                   data-dock-tip-at="ne"
-                  aria-label="待确认"
+                  aria-label={t('approval.pending')}
                 >
                   <ExclamationCircleIcon aria-hidden className="size-4" />
                 </span>
-                <div className="dock-approval-card-title">Approval · {item.name}</div>
+                <div className="dock-approval-card-title">{t('approval.title', { name: item.name })}</div>
               </div>
               <pre className="dock-approval-card-body">
                 {JSON.stringify(item.args, null, 2)}
@@ -204,14 +211,14 @@ export function ApprovalsRail(props: SlotProps) {
                   style={{ background: 'var(--biu-color-text)' }}
                   onClick={() => void sessionView.decideApproval(item.id, true)}
                 >
-                  Allow
+                  {t('approval.allow')}
                 </button>
                 <button
                   type="button"
                   className="rounded-full border border-(--biu-color-border) px-3 py-1 text-(length:--biu-chat-ui-font-size)"
                   onClick={() => void sessionView.decideApproval(item.id, false)}
                 >
-                  Deny
+                  {t('approval.deny')}
                 </button>
               </div>
             </div>
@@ -222,7 +229,7 @@ export function ApprovalsRail(props: SlotProps) {
       <div
         className="chat-dock-toolbar bg-transparent px-1 text-(length:--biu-chat-ui-font-size)"
         role="toolbar"
-        aria-label="Session controls"
+        aria-label={t('dock.sessionControls')}
       >
         <div className="chat-dock-toolbar-start flex min-w-0 flex-1 items-center gap-1">
           <SessionProjectPanel {...props} />
@@ -250,8 +257,8 @@ export function ApprovalsRail(props: SlotProps) {
             <button
               type="button"
               className={`project-chip project-chip-icon-only${overlayThread ? ' is-active' : ''}`}
-              title={overlayThread ? '收起会话' : '查看会话'}
-              aria-label={overlayThread ? '收起会话' : '查看会话'}
+              title={overlayThread ? t('dock.collapseSession') : t('dock.viewSession')}
+              aria-label={overlayThread ? t('dock.collapseSession') : t('dock.viewSession')}
               aria-pressed={overlayThread}
               data-testid="chat-overlay-thread-toggle"
               onClick={() => toggleOverlayThread()}
@@ -260,7 +267,7 @@ export function ApprovalsRail(props: SlotProps) {
             </button>
           ) : null}
           <DockIconMenu
-            label="Agent 模式"
+            label={t('agentMode.label')}
             value={agentMode}
             disabled={modeBusy}
             align="end"
@@ -274,26 +281,27 @@ export function ApprovalsRail(props: SlotProps) {
             options={[
               {
                 id: 'minimal',
-                label: '极简',
+                label: t('agentMode.minimal'),
                 icon: <CommandLineIcon className="size-4" aria-hidden />,
-                hint: '只开放 bash 和文件编辑。上下文更省，适合改一小段、少打扰。',
+                hint: t('agentMode.minimalHint'),
               },
               {
                 id: 'file',
                 label: '数据',
+                labelKey: 'agentMode.file',
                 icon: <CircleStackIcon className="size-4" aria-hidden />,
-                hint: '只开放 BIU 数据表的 db 工具，用来查表、改记录。',
+                hint: t('agentMode.fileHint'),
               },
               {
                 id: 'standard',
-                label: '标准',
+                label: t('agentMode.standard'),
                 icon: <Squares2X2Icon className="size-4" aria-hidden />,
-                hint: '内置 Agent 工具和已安装商店插件全开。',
+                hint: t('agentMode.standardHint'),
               },
             ]}
           />
           <DockIconMenu
-            label="工具审批"
+            label={t('approvalMode.label')}
             value={approvalMode === 'hold' ? 'hold' : 'auto'}
             align="end"
             open={approvalMenuOpen}
@@ -306,15 +314,15 @@ export function ApprovalsRail(props: SlotProps) {
             options={[
               {
                 id: 'auto',
-                label: 'Auto',
+                label: t('approvalMode.auto'),
                 icon: <BoltIcon className="size-4" aria-hidden />,
-                hint: '工具直接执行，不弹出确认。适合你信任当前代理、想少打断的时候。',
+                hint: t('approvalMode.autoHint'),
               },
               {
                 id: 'hold',
-                label: 'Hold',
+                label: t('approvalMode.hold'),
                 icon: <PauseIcon className="size-4" aria-hidden />,
-                hint: '敏感工具先停住等你点允许或拒绝，超时未处理则拒绝。',
+                hint: t('approvalMode.holdHint'),
               },
             ]}
           />

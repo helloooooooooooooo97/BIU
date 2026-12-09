@@ -26,7 +26,7 @@ test('uploadDbAsset PUTs hash file with the record path', async () => {
     'fetch',
     vi.fn(async (input: RequestInfo, init?: RequestInit) => {
       const url = String(input)
-      calls.push({ url, headers: (init?.headers ?? {}) as Record<string, string> })
+      calls.push({ url, headers: Object.fromEntries(new Headers(init?.headers).entries()) })
       return new Response(JSON.stringify({ name: 'ab.png', href: '/api/db/file/ab.png' }), {
         status: 200,
         headers: { 'content-type': 'application/json' },

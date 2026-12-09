@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
+import { useT } from '@biu/public-i18n/react'
 import type { CollectionSchema, DbRecord, FieldSpec } from '@biu/type-file-system'
 import type { CollectionRowViewType } from '@biu/type-file-system/ui'
 import { useRowsVirtualizer } from './rows-view-virtual.ts'
+import { FS_NAMESPACE } from './locales/index.ts'
 
 export const ROWS_VIEW_VIRTUAL_THRESHOLD = 60
 
@@ -56,6 +58,7 @@ export function CollectionRowsShell({
   /** 仅用于测试在 jsdom 无真实视口高度时强制验证虚拟化路径。 */
   forceVirtualize?: boolean
 }) {
+  const t = useT(FS_NAMESPACE)
   const hostRef = useRef<HTMLDivElement>(null)
   const [scrollEl, setScrollEl] = useState<HTMLElement | null>(null)
 
@@ -73,7 +76,7 @@ export function CollectionRowsShell({
     hostRef,
   })
 
-  if (!rows.length) return <p className="fsdb-empty">暂无记录</p>
+  if (!rows.length) return <p className="fsdb-empty">{t('browser.emptyRecords')}</p>
 
   if (!virtualize) {
     return (

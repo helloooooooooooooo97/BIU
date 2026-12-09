@@ -1,5 +1,6 @@
 import type { DbRecord, FieldSpec, FieldType } from '@biu/type-file-system'
 import { parseTagFlatColumnKey, readTagFlatValue, resolveFieldType } from './fields.ts'
+import { fsSharedT } from './locales/index.ts'
 
 export type ColumnSummaryOp =
   | 'none'
@@ -46,48 +47,62 @@ const VALID_OPS = new Set<ColumnSummaryOp>([
   'latest',
 ])
 
-const BASE_OPTIONS: ColumnSummaryOption[] = [
-  { op: 'none', label: '无' },
-  { op: 'count', label: '计数', shortLabel: '计数' },
-  { op: 'filled', label: '非空数', shortLabel: '非空' },
-  { op: 'empty', label: '空值数', shortLabel: '为空' },
-  { op: 'unique', label: '去重数', shortLabel: '去重' },
-  { op: 'percent-filled', label: '非空占比', shortLabel: '非空' },
-  { op: 'percent-empty', label: '空值占比', shortLabel: '为空' },
+const BASE_OPS: ColumnSummaryOp[] = [
+  'none',
+  'count',
+  'filled',
+  'empty',
+  'unique',
+  'percent-filled',
+  'percent-empty',
 ]
 
-const NUMBER_OPTIONS: ColumnSummaryOption[] = [
-  { op: 'sum', label: '求和', shortLabel: '求和' },
-  { op: 'avg', label: '平均值', shortLabel: '平均' },
-  { op: 'median', label: '中位数', shortLabel: '中位' },
-  { op: 'min', label: '最小值', shortLabel: '最小' },
-  { op: 'max', label: '最大值', shortLabel: '最大' },
-]
+const NUMBER_OPS: ColumnSummaryOp[] = ['sum', 'avg', 'median', 'min', 'max']
 
-const BOOLEAN_OPTIONS: ColumnSummaryOption[] = [
-  { op: 'checked', label: '已勾选', shortLabel: '已勾选' },
-  { op: 'unchecked', label: '未勾选', shortLabel: '未勾选' },
-  { op: 'percent-checked', label: '勾选率', shortLabel: '完成率' },
-]
+const BOOLEAN_OPS: ColumnSummaryOp[] = ['checked', 'unchecked', 'percent-checked']
 
-const DATE_OPTIONS: ColumnSummaryOption[] = [
-  { op: 'earliest', label: '最早', shortLabel: '最早' },
-  { op: 'latest', label: '最晚', shortLabel: '最晚' },
-]
+const DATE_OPS: ColumnSummaryOp[] = ['earliest', 'latest']
 
-const OP_LABELS = new Map<ColumnSummaryOp, ColumnSummaryOption>(
-  [...BASE_OPTIONS, ...NUMBER_OPTIONS, ...BOOLEAN_OPTIONS, ...DATE_OPTIONS].map((item) => [item.op, item]),
-)
+const OP_KEY_MAP: Record<ColumnSummaryOp, { label: string; shortLabel?: string }> = {
+  none: { label: 'summary.none' },
+  count: { label: 'summary.count', shortLabel: 'summary.count.short' },
+  filled: { label: 'summary.filled', shortLabel: 'summary.filled.short' },
+  empty: { label: 'summary.empty', shortLabel: 'summary.empty.short' },
+  unique: { label: 'summary.unique', shortLabel: 'summary.unique.short' },
+  'percent-filled': { label: 'summary.percentFilled', shortLabel: 'summary.percentFilled.short' },
+  'percent-empty': { label: 'summary.percentEmpty', shortLabel: 'summary.percentEmpty.short' },
+  sum: { label: 'summary.sum', shortLabel: 'summary.sum.short' },
+  avg: { label: 'summary.avg', shortLabel: 'summary.avg.short' },
+  median: { label: 'summary.median', shortLabel: 'summary.median.short' },
+  min: { label: 'summary.min', shortLabel: 'summary.min.short' },
+  max: { label: 'summary.max', shortLabel: 'summary.max.short' },
+  checked: { label: 'summary.checked', shortLabel: 'summary.checked.short' },
+  unchecked: { label: 'summary.unchecked', shortLabel: 'summary.unchecked.short' },
+  'percent-checked': { label: 'summary.percentChecked', shortLabel: 'summary.percentChecked.short' },
+  earliest: { label: 'summary.earliest', shortLabel: 'summary.earliest.short' },
+  latest: { label: 'summary.latest', shortLabel: 'summary.latest.short' },
+}
+
+function buildSummaryOption(op: ColumnSummaryOp): ColumnSummaryOption {
+  const keys = OP_KEY_MAP[op]
+  return {
+    op,
+    label: fsSharedT(keys.label),
+    ...(keys.shortLabel ? { shortLabel: fsSharedT(keys.shortLabel) } : {}),
+  }
+}
 
 export function summaryOpLabel(op: ColumnSummaryOp): string {
-  return OP_LABELS.get(op)?.label ?? '无'
+  const keys = OP_KEY_MAP[op]
+  return keys ? fsSharedT(keys.label) : fsSharedT('summary.none')
 }
 
 export function summaryOpsForKind(kind: FieldType): ColumnSummaryOption[] {
-  if (kind === 'number') return [BASE_OPTIONS[0]!, ...NUMBER_OPTIONS, ...BASE_OPTIONS.slice(1)]
-  if (kind === 'boolean') return [BASE_OPTIONS[0]!, ...BOOLEAN_OPTIONS, ...BASE_OPTIONS.slice(1)]
-  if (kind === 'datetime') return [BASE_OPTIONS[0]!, ...DATE_OPTIONS, ...BASE_OPTIONS.slice(1)]
-  return BASE_OPTIONS
+  const base = BASE_OPS.map(buildSummaryOption)
+  if (kind === 'number') return [base[0]!, ...NUMBER_OPS.map(buildSummaryOption), ...base.slice(1)]
+  if (kind === 'boolean') return [base[0]!, ...BOOLEAN_OPS.map(buildSummaryOption), ...base.slice(1)]
+  if (kind === 'datetime') return [base[0]!, ...DATE_OPS.map(buildSummaryOption), ...base.slice(1)]
+  return base
 }
 
 export function normalizeColumnSummaries(raw: unknown): Record<string, ColumnSummaryOp> | undefined {
@@ -188,8 +203,8 @@ export function computeColumnSummary(
   op: ColumnSummaryOp | undefined,
 ): ColumnSummaryResult | null {
   if (!op || op === 'none') return null
-  const meta = OP_LABELS.get(op)
-  const label = meta?.shortLabel ?? meta?.label ?? ''
+  const keys = OP_KEY_MAP[op]
+  const label = keys ? fsSharedT(keys.shortLabel ?? keys.label) : ''
   const total = rows.length
 
   if (op === 'count') return { op, label, value: formatNumber(total) }

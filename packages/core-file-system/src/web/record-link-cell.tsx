@@ -1,10 +1,13 @@
 import { useEffect, useState } from 'react'
+import type { TranslateFn } from '@biu/public-i18n'
+import { useT } from '@biu/public-i18n/react'
 import { parseFsdbChange, type DbRecord, type FieldSpec } from '@biu/type-file-system'
 import { PAGES_COLLECTION_PATH } from './database-path.ts'
 import { listCollection, readJson } from './db-client.ts'
 import { getDatabaseUi } from './database-ui.ts'
 import { FSDB_CHANGE_EVENT, FSDB_SHARES_CHANGE_EVENT } from './fsdb-events.ts'
 import { showRecordInInspector } from './inspector-db-route.ts'
+import { FS_NAMESPACE, fsT } from './locales/index.ts'
 import { RecordMark, recordMarkStub } from './record-mark.tsx'
 import { crumbRecordLabel, normalizeRecordEmoji } from './sidebar-preview.ts'
 import { recordLinkIds } from './fields.ts'
@@ -104,12 +107,12 @@ function isParentRefField(fieldKey: string) {
   return fieldKey === 'parentId' || fieldKey === 'parent'
 }
 
-export function missingPeerLabel(fieldKey: string) {
-  return isParentRefField(fieldKey) ? '上级已移除' : '已移除'
+export function missingPeerLabel(fieldKey: string, t: TranslateFn = fsT) {
+  return isParentRefField(fieldKey) ? t('record.link.missingParent') : t('record.link.missing')
 }
 
-export function missingPeerTitle(fieldKey: string) {
-  return isParentRefField(fieldKey) ? '上级页面已移入回收站或无权查看' : '关联记录已移入回收站或无权查看'
+export function missingPeerTitle(fieldKey: string, t: TranslateFn = fsT) {
+  return isParentRefField(fieldKey) ? t('record.link.missingParentTitle') : t('record.link.missingTitle')
 }
 
 async function fetchSinglePeer(collectionPath: string, id: string, labelField?: string): Promise<RecordLinkPeer | null> {
@@ -277,6 +280,7 @@ export function RecordLinkChips({
   /** 分享页里跳到同一条分享链接下的记录，而不是打开本机检查器。 */
   onOpen?: (id: string) => void
 }) {
+  const t = useT(FS_NAMESPACE)
   const ids = recordLinkIds(field, value, fieldKey)
   const peerPath = linkCollection(field, collectionPath)
   const seedMap = peerMapOf(records, labelField)
@@ -292,9 +296,9 @@ export function RecordLinkChips({
               key={id}
               className="fsdb-ref-chip is-missing"
               data-testid="fsdb-ref-missing"
-              title={missingPeerTitle(fieldKey)}
+              title={missingPeerTitle(fieldKey, t)}
             >
-              <span className="fsdb-ref-chip-title">{missingPeerLabel(fieldKey)}</span>
+              <span className="fsdb-ref-chip-title">{missingPeerLabel(fieldKey, t)}</span>
             </span>
           )
         }
@@ -304,7 +308,13 @@ export function RecordLinkChips({
             key={id}
             type="button"
             className="fsdb-ref-chip"
-            title={onOpen ? (label || '打开') : label ? `在右侧打开 ${label}` : '在右侧打开'}
+            title={
+              onOpen
+                ? label || t('record.link.open')
+                : label
+                  ? t('record.link.openRightNamed', { label })
+                  : t('record.link.openRight')
+            }
             onClick={(event) => {
               event.stopPropagation()
               jumpRecord(peerPath, id, onOpen)

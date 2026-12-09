@@ -1,4 +1,6 @@
 import { Service, type Context } from 'cordis'
+import { t } from '@biu/public-i18n'
+import './locales/index.ts'
 import { emitAppEvent } from '@biu/web-client/app-events'
 import { registerWorkspaceCache } from '@biu/web-client/cache'
 import { readStorageString, writeStorageString, writeStorageStringDeferred } from '@biu/web-client/client-storage'
@@ -86,18 +88,18 @@ export function reorderOpenedTabsRespectingPins(
   return orderOpenedTabsWithPinned(nextOpened, normalized.pinned)
 }
 
-const KNOWN_COLLECTION_LABELS: Record<string, string> = {
-  '/data': '数据',
-  '/pages': '页面',
-  '/agents': '代理',
-  '/channels': '频道',
-  '/tags': '标签',
-  '/plugins': '插件',
-  '/skills': '技能',
-  '/mcp': 'MCP',
-  '/workspace-members': '成员',
-  '/views': '视图',
-  '/page-blocks': '页面块',
+const KNOWN_COLLECTION_LABEL_KEYS: Record<string, string> = {
+  '/data': 'workbench.store.col.data',
+  '/pages': 'workbench.store.col.pages',
+  '/agents': 'workbench.store.col.agents',
+  '/channels': 'workbench.store.col.channels',
+  '/tags': 'workbench.store.col.tags',
+  '/plugins': 'workbench.store.col.plugins',
+  '/skills': 'workbench.store.col.skills',
+  '/mcp': 'workbench.store.col.mcp',
+  '/workspace-members': 'workbench.store.col.members',
+  '/views': 'workbench.store.col.views',
+  '/page-blocks': 'workbench.store.col.pageBlocks',
 }
 
 /** 读取标签页对应的实时 caption（先匹配具体实例 ID，再回退到槽位基 ID 如 catalog）。 */
@@ -105,20 +107,21 @@ export function workbenchTabCaption(paneId: string) {
   return getInspectorCaption(paneId) ?? getInspectorCaption(slotTabId(paneId))
 }
 
-/** 为侧栏二级标签页生成可读名称：优先读取已挂载标签页的实时 caption，否则回退到集合中文名或路径末段。 */
+/** 为侧栏二级标签页生成可读名称：优先读取已挂载标签页的实时 caption，否则回退到集合本地化名称或路径末段。 */
 export function workbenchTabLabel(paneId: string): string {
   const caption = workbenchTabCaption(paneId)
   if (caption?.label?.trim()) return caption.label.trim()
   const base = slotTabId(paneId)
-  if (!base || base === 'catalog') return '主页'
+  if (!base || base === 'catalog') return t('shell:workbench.tabs.home')
   if (base.startsWith('database:')) {
     const path = base.slice('database:'.length)
-    if (KNOWN_COLLECTION_LABELS[path]) return KNOWN_COLLECTION_LABELS[path]
+    const labelKey = KNOWN_COLLECTION_LABEL_KEYS[path]
+    if (labelKey) return t(`shell:${labelKey}`)
     const seg = path.split('/').filter(Boolean).pop()
-    return seg || '数据'
+    return seg || t('shell:workbench.store.col.data')
   }
   if (base.startsWith('plugin:')) {
-    return base.slice('plugin:'.length) || '插件'
+    return base.slice('plugin:'.length) || t('shell:workbench.tabs.plugin')
   }
   return base
 }
@@ -162,7 +165,7 @@ function defaultCustomWorkbench(seedBind?: SessionInspectorBind): CustomWorkbenc
   const now = Date.now()
   return {
     id: DEFAULT_CUSTOM_WORKBENCH_ID,
-    name: '主页',
+    name: t('shell:workbench.tabs.home'),
     createdAt: now,
     updatedAt: now,
     ...(seedBind ? { bind: seedBind } : {}),
@@ -311,8 +314,8 @@ export function setWorkbenchMode(mode: InspectorFollowMode) {
 function nextWorkbenchName(existing: CustomWorkbench[]): string {
   const used = new Set(existing.map((item) => item.name.trim()))
   let n = existing.length + 1
-  while (used.has(`工作台 ${n}`)) n += 1
-  return `工作台 ${n}`
+  while (used.has(t('shell:workbench.store.newWorkbenchName', { n }))) n += 1
+  return t('shell:workbench.store.newWorkbenchName', { n })
 }
 
 export function createCustomWorkbench(customName?: string): CustomWorkbench {

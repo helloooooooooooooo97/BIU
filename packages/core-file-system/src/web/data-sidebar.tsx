@@ -1,4 +1,6 @@
 import { writeStorageString } from '@biu/web-client/client-storage'
+import { useT } from '@biu/public-i18n/react'
+import { FS_NAMESPACE } from './locales/index.ts'
 import { emitAppEvent, onAppEvent, onAppEvents } from '@biu/web-client/app-events'
 import {
   ensureShellAccountStore,
@@ -28,7 +30,7 @@ import { FSDB_CHANGE_EVENT, parseFsdbChange, type CollectionInfo, type Collectio
 import { BoundedMap } from './bounded-map.ts'
 import { registerWorkspaceCache } from './workspace-client-store.ts'
 import { groupField, groupRecords, parentFieldKey, treeChildren } from './fields.ts'
-import type { DataScope } from '../catalog-views.ts'
+import { collectionNoun, type DataScope } from '../catalog-views.ts'
 import { DATA_COLLECTION_PATH, TRASH_COLLECTION_PATH, WORKSPACE_MEMBERS_COLLECTION_PATH, normalizeCollectionPath } from '../paths.ts'
 import { dataSidebarKind, isRecordTreeCollection, sortDataCollections } from './database-path.ts'
 import { rememberInspectorWorkingView } from './inspector-db-route.ts'
@@ -171,15 +173,16 @@ export function DataIconRail({
   collectionPath: string
   onOpenTable?: (path: string, viewId?: string) => void
 }) {
+  const t = useT(FS_NAMESPACE)
   const visible = useMemo(() => {
     const shown = tables.filter((table) => table.view?.sidebar !== false)
     const { user, public: publicTables, system } = sortDataCollections(shown)
     return [...user, ...publicTables, ...system]
   }, [tables])
   return (
-    <nav className="fsdb-icon-rail" aria-label="数据" data-testid="data-icon-rail">
+    <nav className="fsdb-icon-rail" aria-label={t('browser.data')} data-testid="data-icon-rail">
       {visible.map((table) => {
-        const name = table.view?.title ?? table.label
+        const name = collectionNoun(table)
         const active = table.path === collectionPath
         return (
           <button
@@ -381,6 +384,7 @@ function ViewRecordPreview({
   skipFetch?: boolean
   onOpenRecord?: (recordId: string, row?: DbRecord) => void
 }) {
+  const t = useT(FS_NAMESPACE)
   const key = previewCacheKey(path, view)
   const cached = previewCache.get(key)
   const seedKey = skipFetch ? loadRecords(path, view.id).map((row) => row.id).join('\n') : ''
@@ -609,8 +613,12 @@ function ViewRecordPreview({
                 <button
                   type="button"
                   className="grid size-6 place-items-center border-0 bg-transparent p-0 text-[16px] leading-none text-inherit"
-                  title={recordPreviewEmoji(row) ? '更换图标' : '设置图标'}
-                  aria-label={recordPreviewEmoji(row) ? `更换 ${label} 的图标` : `设置 ${label} 的图标`}
+                  title={recordPreviewEmoji(row) ? t('browser.changeIcon') : t('browser.setIcon')}
+                  aria-label={
+                    recordPreviewEmoji(row)
+                      ? t('browser.changeIconOf', { label })
+                      : t('browser.setIconOf', { label })
+                  }
                   onClick={(event) => openEmojiPicker(event, row)}
                 >
                   {recordFace(row)}
@@ -643,7 +651,7 @@ function ViewRecordPreview({
                 <button
                   type="button"
                   className="relative grid size-6 shrink-0 place-items-center border-0 bg-transparent p-0 text-inherit"
-                  title={expanded ? '收起子记录' : '展开子记录'}
+                  title={expanded ? t('browser.collapseChildren') : t('browser.expandChildren')}
                   aria-expanded={expanded}
                   onClick={() => toggleKid(row.id)}
                   onContextMenu={(event) => openEmojiPicker(event, row)}
@@ -671,12 +679,12 @@ function ViewRecordPreview({
             }
             trail={
               <>
-                <ChatCount count={kidCount} title={`${kidCount} 个子记录`} />
+                <ChatCount count={kidCount} title={t('sidebar.childCount', { count: kidCount })} />
                 <button
                   type="button"
                   className="sidebar-add"
-                  title={`在 ${label} 下添加子记录`}
-                  aria-label={`在 ${label} 下添加子记录`}
+                  title={t('sidebar.addChildUnder', { label })}
+                  aria-label={t('sidebar.addChildUnder', { label })}
                   onClick={(event) => {
                     event.stopPropagation()
                     void createChild(row)
@@ -688,7 +696,7 @@ function ViewRecordPreview({
             }
             onStar={() => toggleRecordStar(row)}
             starOn={starred}
-            starLabel={starred ? `取消收藏 ${label}` : `收藏 ${label}`}
+            starLabel={starred ? t('sidebar.unstarItem', { label }) : t('sidebar.starItem', { label })}
             starIcon={<StarIcon className="size-4 shrink-0" />}
           />
           <SidebarFold open={expanded}>
@@ -720,7 +728,7 @@ function ViewRecordPreview({
                   <button
                     type="button"
                     className="grid size-6 shrink-0 place-items-center border-0 bg-transparent p-0 text-inherit"
-                    title={expanded ? '收起分组' : '展开分组'}
+                    title={expanded ? t('table.collapseGroup') : t('table.expandGroup')}
                     aria-expanded={expanded}
                     onClick={() => setOpenGroups((prev) => ({ ...prev, [groupKey]: !expanded }))}
                   >
@@ -752,18 +760,18 @@ function ViewRecordPreview({
         })
       ) : null}
       {state.loading && !state.items.length ? (
-        <div className="fsdb-view-preview-hint">加载中…</div>
+        <div className="fsdb-view-preview-hint">{t('browser.loading')}</div>
       ) : null}
       {state.error ? <div className="fsdb-view-preview-hint">{state.error}</div> : null}
       {!treeRoot && !state.loading && !state.error && !state.items.length ? (
-        <div className="fsdb-view-preview-hint">没有数据</div>
+        <div className="fsdb-view-preview-hint">{t('sidebar.noData')}</div>
       ) : null}
       {!treeRoot && remaining > 0 && !capped ? (
         <button type="button" className="fsdb-view-preview-more" disabled={state.loading} onClick={() => void loadMore()}>
-          {state.loading ? '加载中…' : `还有 ${remaining} 条 · 加载更多`}
+          {state.loading ? t('browser.loading') : t('sidebar.loadMoreRemaining', { count: remaining })}
         </button>
       ) : null}
-      {!treeRoot && capped ? <div className="fsdb-view-preview-hint">侧栏最多预览 {SIDEBAR_PREVIEW_MAX} 条，完整数据在主区</div> : null}
+      {!treeRoot && capped ? <div className="fsdb-view-preview-hint">{t('sidebar.previewCapped', { max: SIDEBAR_PREVIEW_MAX })}</div> : null}
     </div>
   )
 }
@@ -799,6 +807,7 @@ export const DataSidebar = memo(function DataSidebar({
   onCollapse?: () => void
   framed?: boolean
 }) {
+  const t = useT(FS_NAMESPACE)
   const listedTables = useMemo(() => {
     const visible = tables.filter((table) => table.view?.sidebar !== false)
     const raw = visible.length ? visible : ([{ path: collectionPath, label: title, view: { title } }] as CollectionInfo[])
@@ -988,16 +997,16 @@ export const DataSidebar = memo(function DataSidebar({
     const creatorName = sharedByOther ? (membersById.get(creatorId!)?.name || creatorId!.slice(0, 8)) : ''
     const baseTip =
       scope === 'personal'
-        ? '私人视图 · 仅自己可见'
+        ? t('sidebar.viewPersonalTip')
         : scope === 'shared'
           ? sharedByOther
-            ? `共享视图 · 由 ${creatorName} 共享`
-            : '共享视图 · 指定成员可见'
-          : '空间视图 · 全员可见'
+            ? t('sidebar.viewSharedByTip', { name: creatorName })
+            : t('sidebar.viewSharedTip')
+          : t('sidebar.viewWorkspaceTip')
     const lockTip = view.locked
       ? isMembersCol
-        ? ' · 动态成员组（管理员锁定）'
-        : ' · 已锁定配置'
+        ? t('sidebar.viewLockedMembersSuffix')
+        : t('sidebar.viewLockedSuffix')
       : ''
     const fullTip = `${baseTip}${lockTip}`
     const ScopeIcon = scope === 'personal' ? UserIcon : scope === 'shared' ? UsersIcon : UserGroupIcon
@@ -1104,7 +1113,7 @@ export const DataSidebar = memo(function DataSidebar({
 
   function renderTableRows(rows: CollectionInfo[], group: 'user' | 'system' | 'public' = 'system') {
     return rows.map((table) => {
-      const name = table.view?.title ?? table.label
+      const name = collectionNoun(table)
       const tableStateKey = `${group}:${table.path}`
       const open = openTables[tableStateKey] ?? false
       const listed = viewsFor(table.path)
@@ -1125,8 +1134,8 @@ export const DataSidebar = memo(function DataSidebar({
               <button
                 type="button"
                 className="grid size-6 shrink-0 place-items-center border-0 bg-transparent p-0 text-inherit"
-                title={open ? `收起 ${name}` : `展开 ${name}`}
-                aria-label={open ? `收起 ${name}` : `展开 ${name}`}
+                title={open ? t('sidebar.collapseTable', { name }) : t('sidebar.expandTable', { name })}
+                aria-label={open ? t('sidebar.collapseTable', { name }) : t('sidebar.expandTable', { name })}
                 aria-expanded={open}
                 data-testid={`sidebar-toggle-table-${table.path}`}
                 onClick={(event) => {
@@ -1161,8 +1170,8 @@ export const DataSidebar = memo(function DataSidebar({
             <button
               type="button"
               className="sidebar-add"
-              title={`在 ${name} 下添加视图`}
-              aria-label={`在 ${name} 下添加视图`}
+              title={t('sidebar.addViewUnder', { name })}
+              aria-label={t('sidebar.addViewUnder', { name })}
               data-testid={`sidebar-add-view-${table.path}`}
               onClick={(event) => {
                 event.stopPropagation()
@@ -1200,11 +1209,11 @@ export const DataSidebar = memo(function DataSidebar({
                     }
                     trail={renderViewStatusIcons(view, table.path)}
                     onDelete={viewRowDelete(table.path, view, listed)}
-                    deleteLabel={`删除 ${view.name}`}
+                    deleteLabel={t('sidebar.deleteItem', { label: view.name })}
                     deleteIcon={<TrashGlyph className="size-4 shrink-0" />}
                     onStar={() => toggleStar(table.path, view.id)}
                     starOn={starred}
-                    starLabel={starred ? `取消收藏 ${view.name}` : `收藏 ${view.name}`}
+                    starLabel={starred ? t('sidebar.unstarItem', { label: view.name }) : t('sidebar.starItem', { label: view.name })}
                     starIcon={<StarIcon className="size-4 shrink-0" />}
                   />
                 </div>
@@ -1221,11 +1230,11 @@ export const DataSidebar = memo(function DataSidebar({
         <div className="mt-2 space-y-1.5">
           {favCount ? (
             <section className="min-w-0">
-              <SectionHead label="收藏" count={favCount} open={favOpen} onToggle={() => toggleSection(DATA_SECTION_FAV)} />
+              <SectionHead label={t('sidebar.favorites')} count={favCount} open={favOpen} onToggle={() => toggleSection(DATA_SECTION_FAV)} />
               <SidebarFold open={favOpen}>
                 <div className="min-w-0 pt-0.5">
                   {starredRecordRows.map(({ table, item }) => {
-                    const tableName = table.view?.title ?? table.label
+                    const tableName = collectionNoun(table)
                     const label = starredRecordLabel(item)
                     const emoji = starredRecordEmoji(item)
                     const chromeIcon = getDatabaseUi()?.chrome(table.path).Icon
@@ -1253,7 +1262,7 @@ export const DataSidebar = memo(function DataSidebar({
                                 <button
                                   type="button"
                                   className="relative grid size-6 shrink-0 place-items-center border-0 bg-transparent p-0 text-inherit"
-                                  title={expanded ? '收起子记录' : '展开子记录'}
+                                  title={expanded ? t('browser.collapseChildren') : t('browser.expandChildren')}
                                   aria-expanded={expanded}
                                   onClick={() => toggleViewPreview(previewKey)}
                                 >
@@ -1291,7 +1300,7 @@ export const DataSidebar = memo(function DataSidebar({
                           }
                           trail={
                             <>
-                              {nested ? <ChatCount count={kidCount} title={`${kidCount} 个子记录`} /> : null}
+                              {nested ? <ChatCount count={kidCount} title={t('sidebar.childCount', { count: kidCount })} /> : null}
                               <span className="sidebar-trail-icon" title={tableName} aria-label={tableName}>
                                 <TableGlyph icon={table.view?.icon} />
                               </span>
@@ -1299,8 +1308,8 @@ export const DataSidebar = memo(function DataSidebar({
                                 <button
                                   type="button"
                                   className="sidebar-add"
-                                  title={`在 ${label} 下添加子记录`}
-                                  aria-label={`在 ${label} 下添加子记录`}
+                                  title={t('sidebar.addChildUnder', { label })}
+                                  aria-label={t('sidebar.addChildUnder', { label })}
                                   onClick={(event) => {
                                     event.stopPropagation()
                                     void (async () => {
@@ -1322,7 +1331,7 @@ export const DataSidebar = memo(function DataSidebar({
                           }
                           onStar={() => persistStarredRecords(toggleStarredRecord(getStarredRecords(), table.path, item.recordId))}
                           starOn
-                          starLabel={`取消收藏 ${label}`}
+                          starLabel={t('sidebar.unstarItem', { label })}
                           starIcon={<StarIcon className="size-4 shrink-0" />}
                         />
                         {nested && view ? (
@@ -1342,7 +1351,7 @@ export const DataSidebar = memo(function DataSidebar({
                     )
                   })}
                   {starredRows.map(({ table, view }) => {
-                    const tableName = table.view?.title ?? table.label
+                    const tableName = collectionNoun(table)
                     const active = table.path === litPath && view.id === litViewId
                     const previewKey = `star:${table.path}:${view.id}`
                     return (
@@ -1375,11 +1384,11 @@ export const DataSidebar = memo(function DataSidebar({
                             </>
                           }
                           onDelete={viewRowDelete(table.path, view, viewsFor(table.path))}
-                          deleteLabel={`删除 ${view.name}`}
+                          deleteLabel={t('sidebar.deleteItem', { label: view.name })}
                           deleteIcon={<TrashGlyph className="size-4 shrink-0" />}
                           onStar={() => toggleStar(table.path, view.id)}
                           starOn
-                          starLabel={`取消收藏 ${view.name}`}
+                          starLabel={t('sidebar.unstarItem', { label: view.name })}
                           starIcon={<StarIcon className="size-4 shrink-0" />}
                         />
                       </div>
@@ -1392,17 +1401,17 @@ export const DataSidebar = memo(function DataSidebar({
 
           <section className="min-w-0">
             <SectionHead
-              label="核心数据"
+              label={t('sidebar.coreData')}
               count={userTables.length}
               open={userOpen}
-              title="展开或收起核心数据"
+              title={t('sidebar.toggleCoreData')}
               testId="sidebar-user-home"
               onToggle={() => toggleSection(DATA_SECTION_USER)}
             />
             <SidebarFold open={userOpen}>
               <div className="flex min-w-0 flex-col gap-px" data-testid="sidebar-user-collections">
                 {userTables.length ? renderTableRows(userTables, 'user') : (
-                  <div className="px-1 py-1 text-[12px] text-(--biu-color-text-subtle)">还没有核心数据表</div>
+                  <div className="px-1 py-1 text-[12px] text-(--biu-color-text-subtle)">{t('sidebar.noCoreData')}</div>
                 )}
               </div>
             </SidebarFold>
@@ -1410,24 +1419,24 @@ export const DataSidebar = memo(function DataSidebar({
 
           <section className="min-w-0">
             <SectionHead
-              label="公共数据"
+              label={t('sidebar.publicData')}
               count={publicTables.length}
               open={publicOpen}
-              title="展开或收起公共数据"
+              title={t('sidebar.togglePublicData')}
               testId="sidebar-public-home"
               onToggle={() => toggleSection(DATA_SECTION_PUBLIC)}
             />
             <SidebarFold open={publicOpen}>
               <div className="flex min-w-0 flex-col gap-px" data-testid="sidebar-public-collections">
                 {publicTables.length ? renderTableRows(publicTables, 'public') : (
-                  <div className="px-1 py-1 text-[12px] text-(--biu-color-text-subtle)">还没有公共数据</div>
+                  <div className="px-1 py-1 text-[12px] text-(--biu-color-text-subtle)">{t('sidebar.noPublicData')}</div>
                 )}
               </div>
             </SidebarFold>
           </section>
 
           <section className="min-w-0">
-            <SectionHead label="系统数据" count={systemTables.length} title="系统运行时记下的数据" />
+            <SectionHead label={t('sidebar.systemData')} count={systemTables.length} title={t('sidebar.systemDataTip')} />
             <div className="flex min-w-0 flex-col gap-px" data-testid="sidebar-system-collections">
               {renderTableRows(systemTables)}
             </div>
@@ -1439,7 +1448,7 @@ export const DataSidebar = memo(function DataSidebar({
   const rail = <DataIconRail tables={listedTables} collectionPath={collectionPath} onOpenTable={onOpenTable} />
   if (framed) {
     return (
-      <div className="fsdb-views flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" aria-label="数据">
+      <div className="fsdb-views flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" aria-label={t('browser.data')}>
         {body}
         {rail}
       </div>
@@ -1449,15 +1458,15 @@ export const DataSidebar = memo(function DataSidebar({
   return (
     <aside
       className="app-side-bar fsdb-views flex min-h-0 flex-col overflow-hidden border-r border-(--biu-color-border) bg-(--biu-color-bg-subtle)"
-      aria-label="数据"
+      aria-label={t('browser.data')}
     >
       <div className="app-side-bar-head app-side-bar-head-brand" data-biu-ignore>
         <SidebarBrandLockup />
         <button
           type="button"
           className="chat-view-header-expand"
-          title="收起左侧边栏"
-          aria-label="收起左侧边栏"
+          title={t('browser.collapseLeftSidebar')}
+          aria-label={t('browser.collapseLeftSidebar')}
           data-testid="sidebar-collapse"
           onClick={onCollapse}
         >

@@ -9,6 +9,7 @@ import {
   StarIcon,
   UserPlusIcon,
 } from '@heroicons/react/16/solid'
+import { useT } from '@biu/public-i18n/react'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import type {
   ChannelMemberView,
@@ -21,6 +22,7 @@ import {
   ROW_SLOT_PX,
   RosterAvatar,
 } from './channel-floating-shared.tsx'
+import { CHANNELS_I18N_NS } from './locales/index.ts'
 
 export function ChannelFloatingRosterTab({
   channelId,
@@ -57,6 +59,7 @@ export function ChannelFloatingRosterTab({
   onToggleChannelPinned: () => void
   onToggleChannelMuted: () => void
 }) {
+  const t = useT(CHANNELS_I18N_NS)
   const [rosterQuery, setRosterQuery] = useState('')
 
   useEffect(() => {
@@ -81,20 +84,21 @@ export function ChannelFloatingRosterTab({
     <>
       <div className="flex shrink-0 items-center justify-between px-3.5 py-1">
         <span className="text-[11px] font-medium text-(--biu-color-text-subtle) tabular-nums">
-          {humanMembers.length} 人{onlineCount > 0 ? `（${onlineCount} 在线）` : ''}
-          {agentMembers.length > 0 ? ` · ${agentMembers.length} Agent` : ''}
+          {t('roster.humanCount', { count: humanMembers.length })}
+          {onlineCount > 0 ? t('roster.onlineSuffix', { count: onlineCount }) : ''}
+          {agentMembers.length > 0 ? t('roster.agentCountSuffix', { count: agentMembers.length }) : ''}
         </span>
         {!isDm ? (
           <button
             type="button"
             data-testid="channel-floating-add"
-            title="添加成员或 Agent"
-            aria-label="添加成员或 Agent"
+            title={t('roster.addTitle')}
+            aria-label={t('roster.addTitle')}
             className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md border-0 bg-transparent px-1.5 text-[11px] font-medium text-(--biu-color-text-muted) transition-colors hover:bg-(--biu-color-bg-popover-hover) hover:text-(--biu-color-text)"
             onClick={() => onOpenManage({ expandAddMember: true })}
           >
             <UserPlusIcon className="size-3.5 shrink-0" />
-            <span>添加</span>
+            <span>{t('roster.addBtn')}</span>
           </button>
         ) : null}
       </div>
@@ -105,8 +109,8 @@ export function ChannelFloatingRosterTab({
           <input
             type="search"
             value={rosterQuery}
-            placeholder="搜索成员或 Agent…"
-            aria-label="搜索成员或 Agent"
+            placeholder={t('roster.searchPlaceholder')}
+            aria-label={t('roster.searchAria')}
             data-testid="channel-roster-search"
             className="h-7 w-full rounded-[8px] border-0 bg-(--biu-color-bg-muted) pr-2.5 pl-8 text-[12px] text-(--biu-color-text) outline-none placeholder:text-(--biu-color-text-subtle) focus:ring-1 focus:ring-(--biu-color-icon-active)"
             onChange={(e) => setRosterQuery(e.target.value)}
@@ -117,14 +121,14 @@ export function ChannelFloatingRosterTab({
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-2 py-1">
         {filteredHumanMembers.length === 0 && filteredAgentMembers.length === 0 && rosterQuery.trim() ? (
           <div className="py-8 text-center text-[12px] text-(--biu-color-text-subtle)">
-            未找到匹配的成员或 Agent
+            {t('roster.emptySearch')}
           </div>
         ) : null}
 
         {filteredHumanMembers.length > 0 ? (
           <div data-testid="channel-roster-humans-section">
             <div className="mb-1 px-2 text-[10.5px] font-medium tracking-wide text-(--biu-color-text-subtle)">
-              成员
+              {t('common.member')}
             </div>
             <div className="space-y-0.5">
               {filteredHumanMembers.map((member) => {
@@ -152,7 +156,7 @@ export function ChannelFloatingRosterTab({
                       {online ? (
                         <span
                           className="absolute right-0 bottom-0 size-2 rounded-full bg-emerald-500 ring-[1.5px] ring-(--biu-color-bg-popover)"
-                          title="在线"
+                          title={t('common.online')}
                         />
                       ) : null}
                     </span>
@@ -162,22 +166,22 @@ export function ChannelFloatingRosterTab({
                           {member.name}
                         </span>
                         {isMe ? (
-                          <span className="shrink-0 text-[10.5px] text-(--biu-color-text-subtle)">我</span>
+                          <span className="shrink-0 text-[10.5px] text-(--biu-color-text-subtle)">{t('common.me')}</span>
                         ) : null}
                         {!isDm && member.role === 'owner' ? (
-                          <span className="shrink-0 text-[10.5px] text-(--biu-color-text-subtle)">群主</span>
+                          <span className="shrink-0 text-[10.5px] text-(--biu-color-text-subtle)">{t('common.owner')}</span>
                         ) : null}
                       </div>
                       <div className="text-[11px] text-(--biu-color-text-subtle)">
-                        {online ? '在线' : '离线'}
+                        {online ? t('common.online') : t('common.offline')}
                       </div>
                     </div>
                     <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/row:opacity-100 focus-within:opacity-100">
                       <button
                         type="button"
                         data-testid={`channel-roster-mention-account-${member.memberId}`}
-                        title={`@提及 ${member.name}`}
-                        aria-label={`提及 ${member.name}`}
+                        title={t('roster.mentionTitle', { name: member.name })}
+                        aria-label={t('roster.mentionAria', { name: member.name })}
                         className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-(--biu-color-text-muted) hover:bg-(--biu-color-bg-muted) hover:text-(--biu-color-text)"
                         onClick={() => onMention({ kind: 'account', id: member.memberId, label: member.name })}
                       >
@@ -187,8 +191,8 @@ export function ChannelFloatingRosterTab({
                         <button
                           type="button"
                           data-testid={`channel-roster-dm-${member.memberId}`}
-                          title={`给 ${member.name} 发私聊`}
-                          aria-label={`给 ${member.name} 发私聊`}
+                          title={t('roster.dmTitle', { name: member.name })}
+                          aria-label={t('roster.dmTitle', { name: member.name })}
                           className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-(--biu-color-text-muted) hover:bg-(--biu-color-bg-muted) hover:text-(--biu-color-text)"
                           onClick={() => onOpenDm(member.memberId)}
                         >
@@ -206,15 +210,15 @@ export function ChannelFloatingRosterTab({
         {filteredAgentMembers.length > 0 ? (
           <div data-testid="channel-roster-agents-section">
             <div className="mb-1 flex items-center justify-between px-2 text-[10.5px] font-medium tracking-wide text-(--biu-color-text-subtle)">
-              <span>Agent</span>
+              <span>{t('common.agent')}</span>
               {agentMembers.length > 1 ? (
                 <button
                   type="button"
                   className="cursor-pointer border-0 bg-transparent p-0 text-[11px] font-normal text-(--biu-color-text-muted) hover:text-(--biu-color-text)"
-                  title="一键 @所有人 唤醒群内全部 Agent"
-                  onClick={() => onMention({ kind: 'everyone', id: 'everyone', label: '所有人' })}
+                  title={t('roster.mentionEveryoneTitle')}
+                  onClick={() => onMention({ kind: 'everyone', id: 'everyone', label: t('mention.everyone') })}
                 >
-                  @所有人
+                  @{t('mention.everyone')}
                 </button>
               ) : null}
             </div>
@@ -233,7 +237,11 @@ export function ChannelFloatingRosterTab({
                     <button
                       type="button"
                       className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 border-0 bg-transparent p-0 text-left"
-                      title={ag.isOwn ? `进入 ${ag.name} 的 1v1 工作台` : `查看 ${ag.name} 名片`}
+                      title={
+                        ag.isOwn
+                          ? t('roster.openOwnAgentTitle', { name: ag.name })
+                          : t('roster.viewAgentCardTitle', { name: ag.name })
+                      }
                       onClick={() => onAgentClick(ag.memberId)}
                     >
                       <span
@@ -257,21 +265,21 @@ export function ChannelFloatingRosterTab({
                           </span>
                           {busy ? (
                             <span className="shrink-0 rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] leading-none text-emerald-400">
-                              运行中
+                              {t('roster.agentBusy')}
                             </span>
                           ) : null}
                         </div>
                         <div className="truncate text-[11px] text-(--biu-color-text-subtle)">
-                          {ag.ownerName ? `归属 ${ag.ownerName}` : 'Agent'}
-                          {ag.contextMode === 'isolated' ? ' · 隔离' : ''}
+                          {ag.ownerName ? t('roster.ownedBy', { owner: ag.ownerName }) : t('common.agent')}
+                          {ag.contextMode === 'isolated' ? t('roster.isolatedSuffix') : ''}
                         </div>
                       </div>
                     </button>
                     <button
                       type="button"
                       data-testid={`channel-roster-mention-agent-${ag.memberId}`}
-                      title={`@提及 ${ag.name}`}
-                      aria-label={`提及 ${ag.name}`}
+                      title={t('roster.mentionTitle', { name: ag.name })}
+                      aria-label={t('roster.mentionAria', { name: ag.name })}
                       className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-(--biu-color-text-muted) opacity-0 transition-opacity hover:bg-(--biu-color-bg-muted) hover:text-(--biu-color-text) group-hover/row:opacity-100 focus-visible:opacity-100"
                       onClick={() => onMention({ kind: 'agent', id: ag.memberId, label: ag.name })}
                     >
@@ -291,7 +299,7 @@ export function ChannelFloatingRosterTab({
           <button
             type="button"
             data-testid="channel-floating-pref-pin"
-            title={channel?.pinned ? '取消收藏频道' : '收藏频道'}
+            title={channel?.pinned ? t('roster.unstarChannelTitle') : t('roster.starChannelTitle')}
             className={`inline-flex h-6 cursor-pointer items-center gap-1 rounded-[7px] border-0 px-2 text-[11px] transition-colors ${
               channel?.pinned
                 ? 'bg-(--biu-color-bg-elevated) font-medium text-(--biu-color-text) shadow-xs'
@@ -300,12 +308,12 @@ export function ChannelFloatingRosterTab({
             onClick={onToggleChannelPinned}
           >
             <StarIcon className="size-3" />
-            <span>{channel?.pinned ? '已收藏' : '收藏'}</span>
+            <span>{channel?.pinned ? t('roster.starred') : t('roster.star')}</span>
           </button>
           <button
             type="button"
             data-testid="channel-floating-pref-mute"
-            title={channel?.muted ? '取消免打扰' : '开启免打扰'}
+            title={channel?.muted ? t('roster.unmuteTitle') : t('roster.muteTitle')}
             className={`inline-flex h-6 cursor-pointer items-center gap-1 rounded-[7px] border-0 px-2 text-[11px] transition-colors ${
               channel?.muted
                 ? 'bg-(--biu-color-bg-elevated) font-medium text-(--biu-color-text) shadow-xs'
@@ -314,18 +322,18 @@ export function ChannelFloatingRosterTab({
             onClick={onToggleChannelMuted}
           >
             {channel?.muted ? <BellSlashIcon className="size-3" /> : <BellIcon className="size-3" />}
-            <span>{channel?.muted ? '已静音' : '免打扰'}</span>
+            <span>{channel?.muted ? t('roster.muted') : t('roster.mute')}</span>
           </button>
         </div>
         <button
           type="button"
           data-testid="channel-floating-manage"
-          title="成员与群设置"
+          title={t('roster.manageTitle')}
           className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-[7px] border-0 bg-transparent px-2 text-[11px] text-(--biu-color-text-muted) transition-colors hover:bg-(--biu-color-bg-popover-hover) hover:text-(--biu-color-text)"
           onClick={() => onOpenManage()}
         >
           <Cog6ToothIcon className="size-3" />
-          <span>管理</span>
+          <span>{t('roster.manageBtn')}</span>
         </button>
       </div>
     </>

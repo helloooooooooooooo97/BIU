@@ -3,6 +3,7 @@ import { copyTextToClipboard } from '@biu/biu-ui/clipboard'
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowPathIcon, CheckIcon, LinkIcon, ShareIcon } from '@heroicons/react/16/solid'
+import { useT } from '@biu/public-i18n/react'
 import { useFloatingPosition } from '@biu/biu-ui/floating-position'
 import { HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'
 import {
@@ -20,6 +21,7 @@ import {
   saveRecordShare,
 } from './authz-api.ts'
 import { FSDB_OPEN_VIEW_SHARE_EVENT, FSDB_SHARES_CHANGE_EVENT, emitFsdbEvent } from './fsdb-events.ts'
+import { FS_NAMESPACE } from './locales/index.ts'
 import { mintSharePin, shareClipboardText } from '../share-resources.ts'
 import { ShareToggle, notifyViewShareChanged } from './share-controls.tsx'
 import { WorkspaceAccess } from './share-workspace-access.tsx'
@@ -136,6 +138,7 @@ export function ShareButton({
   buttonClassName?: string
   localOnly?: boolean
 }) {
+  const t = useT(FS_NAMESPACE)
   const wrapRef = useRef<HTMLDivElement>(null)
   const buttonRef = useRef<HTMLButtonElement | null>(null)
   const [buttonEl, setButtonEl] = useState<HTMLButtonElement | null>(null)
@@ -216,8 +219,8 @@ export function ShareButton({
         type="button"
         className={`${buttonClassName}${open || hasActiveShare ? ' is-active' : ''}`}
         style={hasActiveShare ? { color: 'var(--biu-color-emphasis)' } : undefined}
-        title={hasActiveShare ? '已开启分享' : '分享'}
-        aria-label="分享"
+        title={hasActiveShare ? t('share.popover.activeTitle') : t('share.popover.share')}
+        aria-label={t('share.popover.share')}
         aria-haspopup="dialog"
         aria-expanded={open}
         data-testid="fsdb-share-toggle"
@@ -263,6 +266,7 @@ export function SharePanel({
   localOnly?: boolean
   defaultTab?: 'public' | 'collaboration'
 }) {
+  const t = useT(FS_NAMESPACE)
   const [tab, setTab] = useState<'public' | 'collaboration'>(
     localOnly
       ? 'public'
@@ -355,7 +359,7 @@ export function SharePanel({
             await refreshPublicShare()
           })
           .catch((err) => {
-            setError(err instanceof Error ? err.message : '无法切换继承模式')
+            setError(err instanceof Error ? err.message : t('share.popover.toggleInheritFailed'))
           }),
       () => setPublicInheritBusy(false),
     )
@@ -369,7 +373,7 @@ export function SharePanel({
       setInheritedCopied(true)
       window.setTimeout(() => setInheritedCopied(false), 1600)
     } else {
-      setError('无法复制，请重试')
+      setError(t('share.popover.copyFailed'))
     }
   }
 
@@ -423,7 +427,7 @@ export function SharePanel({
     if (!live) return
     const locked = usePassword || live.hasPassword
     if (locked && !livePin) {
-      setError('密码已设置。换一组后即可连同链接一起复制。')
+      setError(t('share.popover.pinRequiredToCopy'))
       return
     }
     const ok = await copyTextToClipboard(shareClipboardText(live.url, locked ? livePin : ''))
@@ -431,7 +435,7 @@ export function SharePanel({
       setCopied(true)
       window.setTimeout(() => setCopied(false), 1600)
     } else {
-      setError('无法复制，请重试')
+      setError(t('share.popover.copyFailed'))
     }
   }
 
@@ -455,8 +459,8 @@ export function SharePanel({
   const copyReady = !usePassword || Boolean(pin)
 
   return (
-    <div className={`fsdb-share-panel${embedded ? ' is-embedded' : ''}`} role="dialog" aria-label="分享" data-testid="fsdb-share-panel">
-      <div className="fsdb-share-tabs" role="tablist" aria-label="分享方式">
+    <div className={`fsdb-share-panel${embedded ? ' is-embedded' : ''}`} role="dialog" aria-label={t('share.popover.share')} data-testid="fsdb-share-panel">
+      <div className="fsdb-share-tabs" role="tablist" aria-label={t('share.popover.tabsAria')}>
         <button
           type="button"
           role="tab"
@@ -465,7 +469,7 @@ export function SharePanel({
           data-testid="fsdb-share-public-tab"
           onClick={() => setTab('public')}
         >
-          {localOnly ? '局域网分享' : '公开分享'}
+          {localOnly ? t('share.popover.tabLan') : t('share.popover.tabPublic')}
         </button>
         {!localOnly && target.recordId ? (
           <button
@@ -476,7 +480,7 @@ export function SharePanel({
             data-testid="fsdb-share-collaboration-tab"
             onClick={() => setTab('collaboration')}
           >
-            邀请协作
+            {t('share.popover.tabCollaboration')}
           </button>
         ) : null}
       </div>
@@ -489,17 +493,19 @@ export function SharePanel({
             {!localOnly && publicInheritance?.hasParent ? (
               <div className="fsdb-share-inherit-row" data-testid="fsdb-share-public-inherit">
                 <span>
-                  <strong>继承上级权限</strong>
+                  <strong>{t('share.popover.inheritTitle')}</strong>
                   <em>
                     {publicInheritance.mode === 'inherit'
-                      ? `自动沿用${publicInheritance.parentTitle ? `「${publicInheritance.parentTitle}」` : '上级内容'}的通用访问、协作者与公开分享`
-                      : '已断开继承，不会随上级公开链接对外展示'}
+                      ? publicInheritance.parentTitle
+                        ? t('share.popover.inheritActiveWithParent', { parent: publicInheritance.parentTitle })
+                        : t('share.popover.inheritActiveFallback')
+                      : t('share.popover.inheritBroken')}
                   </em>
                 </span>
                 <ShareToggle
                   on={publicInheritance.mode === 'inherit'}
                   disabled={publicInheritBusy}
-                  label="继承上级权限"
+                  label={t('share.popover.inheritTitle')}
                   testId="fsdb-share-public-inherit-toggle"
                   onChange={(on) => void togglePublicInheritance(on)}
                 />
@@ -508,7 +514,7 @@ export function SharePanel({
             {!localOnly && inheritedShare && publicInheritance?.mode === 'inherit' ? (
               <div className="fsdb-share-inherited-public" data-testid="fsdb-share-inherited-public">
                 <div className="fsdb-share-public-state">
-                  <span><i aria-hidden />已继承自「{inheritedShare.sourceTitle}」的公开分享</span>
+                  <span><i aria-hidden />{t('share.popover.inheritedFrom', { source: inheritedShare.sourceTitle })}</span>
                 </div>
                 <div className="fsdb-share-link-row">
                   <div className="fsdb-share-link-field">
@@ -516,7 +522,7 @@ export function SharePanel({
                     <input
                       readOnly
                       value={inheritedShare.url}
-                      aria-label="继承的公开链接"
+                      aria-label={t('share.popover.inheritedUrlAria')}
                       data-testid="fsdb-share-inherited-url"
                       onFocus={(event) => event.currentTarget.select()}
                     />
@@ -528,12 +534,10 @@ export function SharePanel({
                     onClick={() => void copyInheritedShare()}
                   >
                     {inheritedCopied ? <CheckIcon aria-hidden className="size-4" /> : null}
-                    {inheritedCopied ? '已复制' : '复制链接'}
+                    {inheritedCopied ? t('share.popover.copied') : t('share.popover.copyLink')}
                   </button>
                 </div>
-                <p className="fsdb-share-copy-note">
-                  关闭上方「继承上级权限」即可单独隐藏本条；下方可额外为本条开启独立公开链接。
-                </p>
+                <p className="fsdb-share-copy-note">{t('share.popover.inheritedNote')}</p>
               </div>
             ) : null}
             {target.collection === VIEWS_COLLECTION_PATH ? (
@@ -544,27 +548,34 @@ export function SharePanel({
               >
                 {localOnly
                   ? viewPublicStats
-                    ? `局域网链接将分享当前视图下的全部数据 · 共 ${viewPublicStats.matchedCount} 条记录`
-                    : '局域网链接将分享当前视图下的全部数据。'
+                    ? t('share.popover.viewLanStats', { matched: viewPublicStats.matchedCount })
+                    : t('share.popover.viewLanNote')
                   : viewPublicStats
-                    ? `公开视图仅展示其中已公开的记录 · 当前命中 ${viewPublicStats.matchedCount} 条，其中 ${viewPublicStats.publicCount} 条已公开`
-                    : '公开视图仅展示其中已单独开启公开链接的记录，未公开记录绝不泄露。'}
+                    ? t('share.popover.viewPublicStats', {
+                        matched: viewPublicStats.matchedCount,
+                        publicCount: viewPublicStats.publicCount,
+                      })
+                    : t('share.popover.viewPublicNote')}
               </p>
             ) : null}
             {!share ? (
               <div className="fsdb-share-empty">
                 <span>
                   <p className="fsdb-share-empty-title">
-                    {localOnly ? '局域网链接' : inheritedShare ? '本条独立公开链接' : '公开链接'}
+                    {localOnly
+                      ? t('share.popover.lanLinkTitle')
+                      : inheritedShare
+                        ? t('share.popover.standalonePublicLinkTitle')
+                        : t('share.popover.publicLinkTitle')}
                   </p>
                   <p className="fsdb-share-empty-copy">
                     {!localOnly && !allowExternalShare
-                      ? '当前空间已在「设置 → 工作区 → 权限」中关闭该数据类型的公开分享'
+                      ? t('share.popover.externalDisabled')
                       : localOnly
-                        ? '仅在本机服务运行且处于同一局域网时可访问'
+                        ? t('share.popover.lanLinkDesc')
                         : inheritedShare
-                          ? '可单独为本条生成独立链接与密码（不影响上级继承）'
-                          : '获得链接的人可以查看'}
+                          ? t('share.popover.standalonePublicLinkDesc')
+                          : t('share.popover.publicLinkDesc')}
                   </p>
                 </span>
                 <button
@@ -574,20 +585,27 @@ export function SharePanel({
                   data-testid="fsdb-share-enable"
                   onClick={() => void copyShare()}
                 >
-                  {busy ? '正在开启…' : copied ? '已复制' : '开启并复制'}
+                  {busy
+                    ? t('share.popover.enabling')
+                    : copied
+                      ? t('share.popover.copied')
+                      : t('share.popover.enableAndCopy')}
                 </button>
               </div>
             ) : (
               <>
                 <div className="fsdb-share-public-state">
-                  <span><i aria-hidden />{localOnly ? '局域网链接已开启' : '公开链接已开启'}</span>
+                  <span>
+                    <i aria-hidden />
+                    {localOnly ? t('share.popover.lanLinkEnabled') : t('share.popover.publicLinkEnabled')}
+                  </span>
                   <button
                     type="button"
                     disabled={busy}
                     data-testid="fsdb-share-stop"
                     onClick={() => void publish({ enabled: false })}
                   >
-                    关闭
+                    {t('share.popover.disable')}
                   </button>
                 </div>
                 <div className="fsdb-share-link-row">
@@ -596,7 +614,7 @@ export function SharePanel({
                     <input
                       readOnly
                       value={share.url}
-                      aria-label="分享链接"
+                      aria-label={t('share.popover.shareLinkAria')}
                       data-testid="fsdb-share-url"
                       onFocus={(event) => event.currentTarget.select()}
                     />
@@ -605,27 +623,30 @@ export function SharePanel({
                     type="button"
                     className="fsdb-share-copy"
                     disabled={busy || !copyReady}
-                    title={copyReady ? '复制链接' : '换一组密码后即可复制'}
+                    title={copyReady ? t('share.popover.copyLink') : t('share.popover.rotatePinHint')}
                     data-testid="fsdb-share-copy"
                     onClick={() => void copyShare()}
                   >
                     {copied ? <CheckIcon aria-hidden className="size-4" /> : null}
-                    {copied ? '已复制' : '复制链接'}
+                    {copied ? t('share.popover.copied') : t('share.popover.copyLink')}
                   </button>
                 </div>
-                {usePassword ? <p className="fsdb-share-copy-note">复制时会同时包含链接和密码。</p> : null}
+                {usePassword ? <p className="fsdb-share-copy-note">{t('share.popover.copyWithPasswordNote')}</p> : null}
               </>
             )}
           </section>
           {share ? (
-            <section className="fsdb-share-settings" aria-label={localOnly ? '局域网链接设置' : '公开链接设置'}>
+            <section
+              className="fsdb-share-settings"
+              aria-label={localOnly ? t('share.popover.lanSettingsAria') : t('share.popover.publicSettingsAria')}
+            >
               <div className="fsdb-share-setting">
                 <span className="fsdb-share-setting-copy">
-                  <strong>密码保护</strong>
+                  <strong>{t('share.popover.passwordProtection')}</strong>
                 </span>
                 <ShareToggle
                   on={usePassword}
-                  label="密码保护"
+                  label={t('share.popover.passwordProtection')}
                   testId="fsdb-share-password-toggle"
                   onChange={togglePassword}
                 />
@@ -633,12 +654,12 @@ export function SharePanel({
               {usePassword ? (
                 <div className="fsdb-share-pin">
                   <span>
-                    密码
+                    {t('share.popover.passwordLabel')}
                     <strong data-testid="fsdb-share-password">{pin || '······'}</strong>
                   </span>
                   <button type="button" data-testid="fsdb-share-rotate-pin" onClick={() => togglePassword(true)}>
                     <ArrowPathIcon aria-hidden className="size-4" />
-                    换一组
+                    {t('share.popover.rotatePin')}
                   </button>
                 </div>
               ) : (
@@ -646,11 +667,11 @@ export function SharePanel({
               )}
               <div className="fsdb-share-setting">
                 <span className="fsdb-share-setting-copy">
-                  <strong>分享插件</strong>
+                  <strong>{t('share.popover.sharePlugins')}</strong>
                 </span>
                 <ShareToggle
                   on={share.sharePlugins}
-                  label="分享插件"
+                  label={t('share.popover.sharePlugins')}
                   testId="fsdb-share-plugins"
                   onChange={(on) => {
                     setShare({ ...share, sharePlugins: on })
@@ -660,11 +681,11 @@ export function SharePanel({
               </div>
               <div className="fsdb-share-setting">
                 <span className="fsdb-share-setting-copy">
-                  <strong>允许复制</strong>
+                  <strong>{t('share.popover.allowCopy')}</strong>
                 </span>
                 <ShareToggle
                   on={share.allowCopy !== false}
-                  label="允许复制"
+                  label={t('share.popover.allowCopy')}
                   testId="fsdb-share-allow-copy"
                   onChange={(on) => {
                     setShare({ ...share, allowCopy: on })

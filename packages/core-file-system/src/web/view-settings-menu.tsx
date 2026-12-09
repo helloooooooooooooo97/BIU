@@ -44,16 +44,18 @@ import {
 } from './query-menus.tsx'
 import { canEditSavedView, canManageSavedView, PAGE_SIZES, type GroupConfig, type SavedView } from './saved-view.ts'
 import type { TableSandboxItem } from '../shared/table-sandbox-model.ts'
+import { useT } from '@biu/public-i18n/react'
 import { SandboxKindIcon } from '@biu/web-sandbox/kind-icon'
+import { FS_NAMESPACE } from './locales/index.ts'
 
 export type ViewSettingsTab = 'view' | 'columns' | 'filter' | 'sort' | 'group'
 
-const TABS: Array<{ id: ViewSettingsTab; label: string }> = [
-  { id: 'view', label: '视图' },
-  { id: 'columns', label: '属性' },
-  { id: 'filter', label: '筛选' },
-  { id: 'sort', label: '排序' },
-  { id: 'group', label: '分组' },
+const TABS: Array<{ id: ViewSettingsTab; labelKey: string }> = [
+  { id: 'view', labelKey: 'view.settings.tab.view' },
+  { id: 'columns', labelKey: 'view.settings.tab.columns' },
+  { id: 'filter', labelKey: 'view.settings.tab.filter' },
+  { id: 'sort', labelKey: 'view.settings.tab.sort' },
+  { id: 'group', labelKey: 'view.settings.tab.group' },
 ]
 
 export function ViewSettingsMenu({
@@ -148,6 +150,7 @@ export function ViewSettingsMenu({
   setGroupSettings: (next: GroupConfig | undefined) => void
   onClose: () => void
 }) {
+  const t = useT(FS_NAMESPACE)
   const [openAcc, setOpenAcc] = useState<'mode' | 'detail' | 'detailProp' | 'detailContent' | 'pageSize' | null>(null)
   const [creatingDetail, setCreatingDetail] = useState<'prop' | 'content' | null>(null)
   const [renamingDetailId, setRenamingDetailId] = useState('')
@@ -166,41 +169,41 @@ export function ViewSettingsMenu({
     activeDetailLayoutId === DEFAULT_RECORD_LAYOUT_ID
       ? undefined
       : detailLayouts.find((item) => item.id === activeDetailLayoutId)
-  const activeDetailLabel = activeDetailLayout?.name ?? '默认视图'
+  const activeDetailLabel = activeDetailLayout?.name ?? t('view.defaultName')
 
   const registeredContentModes = dbUi?.contentViews(collectionPath) ?? []
   const fallbackContentId = registeredContentModes[0]?.id || recordContentFallback(collectionPath)
   const builtinContentModes: Array<{ id: string; label: string; Icon?: ComponentType<{ className?: string }> }> =
     registeredContentModes.length
-      ? [...registeredContentModes, { id: HIDDEN_CONTENT_VIEW_ID, label: '隐藏', Icon: EyeSlashIcon }]
+      ? [...registeredContentModes, { id: HIDDEN_CONTENT_VIEW_ID, label: t('view.catalog.builtin.hidden'), Icon: EyeSlashIcon }]
       : fallbackContentId === 'chat'
         ? [
-            { id: 'chat', label: '对话', Icon: DocumentTextIcon },
-            { id: HIDDEN_CONTENT_VIEW_ID, label: '隐藏', Icon: EyeSlashIcon },
+            { id: 'chat', label: t('view.catalog.builtin.dialog'), Icon: DocumentTextIcon },
+            { id: HIDDEN_CONTENT_VIEW_ID, label: t('view.catalog.builtin.hidden'), Icon: EyeSlashIcon },
           ]
         : [
-            { id: 'doc', label: '文档', Icon: DocumentTextIcon },
-            { id: 'outline', label: '大纲', Icon: ListBulletIcon },
-            { id: 'table', label: '表格', Icon: TableCellsIcon },
-            { id: 'source', label: '源码', Icon: CodeBracketIcon },
-            { id: HIDDEN_CONTENT_VIEW_ID, label: '隐藏', Icon: EyeSlashIcon },
+            { id: 'doc', label: t('view.catalog.builtin.doc'), Icon: DocumentTextIcon },
+            { id: 'outline', label: t('view.catalog.builtin.outline'), Icon: ListBulletIcon },
+            { id: 'table', label: t('view.catalog.builtin.table'), Icon: TableCellsIcon },
+            { id: 'source', label: t('view.catalog.builtin.source'), Icon: CodeBracketIcon },
+            { id: HIDDEN_CONTENT_VIEW_ID, label: t('view.catalog.builtin.hidden'), Icon: EyeSlashIcon },
           ]
 
   const activeLayoutPropId = activeDetailLayout?.propViewId || DEFAULT_RECORD_PROP_VIEW_ID
   const activeLayoutContentId = activeDetailLayout?.contentViewId || fallbackContentId
   const activeLayoutPropLabel =
     activeLayoutPropId === DEFAULT_RECORD_PROP_VIEW_ID
-      ? '表格'
+      ? t('view.catalog.builtin.table')
       : activeLayoutPropId === SOURCE_RECORD_PROP_VIEW_ID
-        ? '源码'
+        ? t('view.catalog.builtin.source')
         : activeLayoutPropId === HIDDEN_CONTENT_VIEW_ID
-          ? '隐藏'
-          : (detailPropViews.find((item) => item.id === activeLayoutPropId)?.name ?? '表格')
+          ? t('view.catalog.builtin.hidden')
+          : (detailPropViews.find((item) => item.id === activeLayoutPropId)?.name ?? t('view.catalog.builtin.table'))
   const activeLayoutContentLabel =
     builtinContentModes.find((item) => item.id === activeLayoutContentId)?.label ??
     detailViews.find((item) => item.id === activeLayoutContentId)?.name ??
     builtinContentModes[0]?.label ??
-    '文档'
+    t('view.catalog.builtin.doc')
 
   function commitRenameDetail(layoutId: string, raw: string) {
     setRenamingDetailId('')
@@ -239,7 +242,7 @@ export function ViewSettingsMenu({
 
   const pageSizeOptions = PAGE_SIZES.map((size) => ({
     value: String(size),
-    label: `${size}条`,
+    label: t('view.settings.pageSizeOption', { count: size }),
   }))
 
   const hasDot = (id: ViewSettingsTab) =>
@@ -248,7 +251,7 @@ export function ViewSettingsMenu({
     (id === 'group' && grouping)
 
   return (
-    <div className="fsdb-vset" role="dialog" aria-label="视图设置" data-testid="fsdb-view-settings">
+    <div className="fsdb-vset" role="dialog" aria-label={t('view.settings.dialogAria')} data-testid="fsdb-view-settings">
       <div className="fsdb-vset-tabs" role="tablist">
         {TABS.map((item) => {
           const active = tab === item.id
@@ -265,7 +268,7 @@ export function ViewSettingsMenu({
                 onTabChange(item.id)
               }}
             >
-              <span>{item.label}</span>
+              <span>{t(item.labelKey)}</span>
               {hasDot(item.id) ? <span className="fsdb-vset-tab-dot" aria-hidden /> : null}
             </button>
           )
@@ -290,9 +293,9 @@ export function ViewSettingsMenu({
             <div>
               {isLocked
                 ? isMembersCollection
-                  ? '当前视图已由管理员锁定（动态成员组），筛选与排序仅临时预览，解锁后可修改。'
-                  : '当前视图已锁定，筛选与排序仅临时预览，解锁后可修改配置。'
-                : '当前视图为只读，筛选、排序、分组与排版仅临时预览，不会修改原视图。'}
+                  ? t('view.settings.banner.lockedMembers')
+                  : t('view.settings.banner.locked')
+                : t('view.settings.banner.readonly')}
             </div>
             <div style={{ display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
               {isLocked && canManage && onToggleViewLock ? (
@@ -305,7 +308,7 @@ export function ViewSettingsMenu({
                   }}
                 >
                   <LockOpenIcon aria-hidden className="size-[13px]" />
-                  <span>解锁</span>
+                  <span>{t('view.settings.unlock')}</span>
                 </button>
               ) : null}
               {onSaveAsPersonal ? (
@@ -320,7 +323,7 @@ export function ViewSettingsMenu({
                   }}
                 >
                   <PlusIcon aria-hidden className="size-[14px]" />
-                  <span>另存为我的视图</span>
+                  <span>{t('view.settings.saveAsPersonal')}</span>
                 </button>
               ) : null}
             </div>
@@ -333,7 +336,7 @@ export function ViewSettingsMenu({
               <LocalText
                 className="fsdb-vset-name-input"
                 value={activeView.name}
-                aria-label="视图名称"
+                aria-label={t('view.settings.viewNameAria')}
                 onKeyDown={(event) => {
                   if (event.nativeEvent.isComposing) return
                   if (event.key !== 'Enter') return
@@ -347,7 +350,7 @@ export function ViewSettingsMenu({
             {canEdit || sheet ? (
               <GroupAccordionSelect
                 testId="fsdb-vset-mode-row"
-                label="视图类型"
+                label={t('view.settings.viewType')}
                 value={mode}
                 options={modeOptions}
                 open={openAcc === 'mode'}
@@ -372,19 +375,19 @@ export function ViewSettingsMenu({
                 }}
               >
                 <PlusIcon aria-hidden className="size-[14px]" />
-                <span>新建沙箱视图</span>
+                <span>{t('view.settings.createSandboxView')}</span>
               </button>
             ) : null}
 
             {mode === 'table' ? (
               <>
                 <div className="fsdb-group-panel-row">
-                  <span className="fsdb-group-panel-label">单元格换行</span>
+                  <span className="fsdb-group-panel-label">{t('view.settings.wrapCells')}</span>
                   <button
                     type="button"
                     role="switch"
                     aria-checked={wrapCells}
-                    aria-label="单元格换行"
+                    aria-label={t('view.settings.wrapCells')}
                     className={`fsdb-group-switch${wrapCells ? ' is-on' : ''}`}
                     onClick={() => setWrap(!wrapCells)}
                   >
@@ -393,12 +396,12 @@ export function ViewSettingsMenu({
                 </div>
 
                 <div className="fsdb-group-panel-row">
-                  <span className="fsdb-group-panel-label">显示序号</span>
+                  <span className="fsdb-group-panel-label">{t('view.settings.showRowNumbers')}</span>
                   <button
                     type="button"
                     role="switch"
                     aria-checked={showRowNumbers}
-                    aria-label="显示序号"
+                    aria-label={t('view.settings.showRowNumbers')}
                     className={`fsdb-group-switch${showRowNumbers ? ' is-on' : ''}`}
                     onClick={() => setRowNumbers(!showRowNumbers)}
                   >
@@ -407,12 +410,12 @@ export function ViewSettingsMenu({
                 </div>
 
                 <div className="fsdb-group-panel-row">
-                  <span className="fsdb-group-panel-label">文本缩略</span>
+                  <span className="fsdb-group-panel-label">{t('view.settings.truncateCells')}</span>
                   <button
                     type="button"
                     role="switch"
                     aria-checked={truncateCells}
-                    aria-label="文本缩略"
+                    aria-label={t('view.settings.truncateCells')}
                     className={`fsdb-group-switch${truncateCells ? ' is-on' : ''}`}
                     onClick={() => setTruncate(!truncateCells)}
                   >
@@ -422,12 +425,12 @@ export function ViewSettingsMenu({
 
                 {parentKey ? (
                   <div className="fsdb-group-panel-row">
-                    <span className="fsdb-group-panel-label">树形展示</span>
+                    <span className="fsdb-group-panel-label">{t('view.settings.showTree')}</span>
                     <button
                       type="button"
                       role="switch"
                       aria-checked={showTree}
-                      aria-label="树形展示"
+                      aria-label={t('view.settings.showTree')}
                       className={`fsdb-group-switch${showTree ? ' is-on' : ''}`}
                       onClick={() => setTree(!showTree)}
                     >
@@ -446,7 +449,7 @@ export function ViewSettingsMenu({
                   aria-expanded={openAcc === 'detail'}
                   onClick={() => setOpenAcc((prev) => (prev === 'detail' ? null : 'detail'))}
                 >
-                  <span className="fsdb-group-panel-label">详情页展示</span>
+                  <span className="fsdb-group-panel-label">{t('view.settings.detailDisplay')}</span>
                   <span className="fsdb-group-acc-val">
                     <span className="fsdb-group-acc-val-text">{activeDetailLabel}</span>
                     <ChevronRightIcon
@@ -473,7 +476,7 @@ export function ViewSettingsMenu({
                           }}
                         >
                           <Squares2X2Icon aria-hidden className="tasks-viewdd-item-ico" />
-                          <span className="tasks-viewdd-item-name">默认视图</span>
+                          <span className="tasks-viewdd-item-name">{t('view.defaultName')}</span>
                           {activeDetailLayoutId === DEFAULT_RECORD_LAYOUT_ID ? (
                             <CheckIcon aria-hidden className="size-3.5 fsdb-col-menu-check ml-auto" />
                           ) : null}
@@ -488,7 +491,7 @@ export function ViewSettingsMenu({
                                 <Squares2X2Icon aria-hidden className="tasks-viewdd-item-ico" />
                                 <input
                                   className="tasks-viewdd-item-name"
-                                  aria-label={`详情模板名称 ${item.name}`}
+                                  aria-label={t('view.settings.detailLayoutNameAria', { name: item.name })}
                                   value={renameDetailDraft}
                                   autoFocus
                                   onChange={(event) => setRenameDetailDraft(event.target.value)}
@@ -534,8 +537,8 @@ export function ViewSettingsMenu({
                                 <button
                                   type="button"
                                   className="tasks-viewdd-act"
-                                  title="重命名"
-                                  aria-label={`重命名 ${item.name}`}
+                                  title={t('view.settings.renameTitle')}
+                                  aria-label={t('view.settings.renameAria', { name: item.name })}
                                   onMouseDown={(event) => event.preventDefault()}
                                   onClick={(event) => {
                                     event.preventDefault()
@@ -549,8 +552,8 @@ export function ViewSettingsMenu({
                                 <button
                                   type="button"
                                   className="tasks-viewdd-act is-danger"
-                                  title="删除"
-                                  aria-label={`删除 ${item.name}`}
+                                  title={t('view.catalog.deleteTitle')}
+                                  aria-label={t('view.catalog.deleteAria', { name: item.name })}
                                   data-testid={`fsdb-vset-detail-delete-${item.id}`}
                                   onMouseDown={(event) => event.preventDefault()}
                                   onClick={(event) => {
@@ -583,7 +586,7 @@ export function ViewSettingsMenu({
                             }}
                           >
                             <PlusIcon aria-hidden className="tasks-viewdd-item-ico" />
-                            <span className="tasks-viewdd-item-name">新建详情模板</span>
+                            <span className="tasks-viewdd-item-name">{t('view.settings.createDetailLayout')}</span>
                           </button>
                         </div>
                       ) : null}
@@ -609,7 +612,7 @@ export function ViewSettingsMenu({
                         aria-expanded={openAcc === 'detailProp'}
                         onClick={() => setOpenAcc((prev) => (prev === 'detailProp' ? null : 'detailProp'))}
                       >
-                        <span className="fsdb-group-panel-label">属性视图</span>
+                        <span className="fsdb-group-panel-label">{t('view.settings.propView')}</span>
                         <span className="fsdb-group-acc-val">
                           <span className="fsdb-group-acc-val-text">{activeLayoutPropLabel}</span>
                           <ChevronRightIcon
@@ -626,9 +629,9 @@ export function ViewSettingsMenu({
                           <div className="fsdb-inline-sub" role="menu">
                             {(
                               [
-                                { id: DEFAULT_RECORD_PROP_VIEW_ID, label: '表格', Icon: TableCellsIcon },
-                                { id: SOURCE_RECORD_PROP_VIEW_ID, label: '源码', Icon: CodeBracketIcon },
-                                { id: HIDDEN_CONTENT_VIEW_ID, label: '隐藏', Icon: EyeSlashIcon },
+                                { id: DEFAULT_RECORD_PROP_VIEW_ID, label: t('view.catalog.builtin.table'), Icon: TableCellsIcon },
+                                { id: SOURCE_RECORD_PROP_VIEW_ID, label: t('view.catalog.builtin.source'), Icon: CodeBracketIcon },
+                                { id: HIDDEN_CONTENT_VIEW_ID, label: t('view.catalog.builtin.hidden'), Icon: EyeSlashIcon },
                               ] as const
                             ).map(({ id, label, Icon }) => {
                               const selected = activeLayoutPropId === id
@@ -680,8 +683,8 @@ export function ViewSettingsMenu({
                                       <button
                                         type="button"
                                         className="tasks-viewdd-act is-danger"
-                                        title="删除"
-                                        aria-label={`删除属性沙箱 ${item.name}`}
+                                        title={t('view.catalog.deleteTitle')}
+                                        aria-label={t('view.settings.deletePropSandboxAria', { name: item.name })}
                                         data-testid={`fsdb-vset-detail-prop-delete-${item.id}`}
                                         onMouseDown={(event) => event.preventDefault()}
                                         onClick={(event) => {
@@ -726,7 +729,7 @@ export function ViewSettingsMenu({
                                 >
                                   <PlusIcon aria-hidden className="tasks-viewdd-item-ico" />
                                   <span className="tasks-viewdd-item-name">
-                                    {creatingDetail === 'prop' ? '正在创建…' : '新建属性沙箱'}
+                                    {creatingDetail === 'prop' ? t('view.settings.creating') : t('view.settings.createPropSandbox')}
                                   </span>
                                 </button>
                               </div>
@@ -743,7 +746,7 @@ export function ViewSettingsMenu({
                         aria-expanded={openAcc === 'detailContent'}
                         onClick={() => setOpenAcc((prev) => (prev === 'detailContent' ? null : 'detailContent'))}
                       >
-                        <span className="fsdb-group-panel-label">内容视图</span>
+                        <span className="fsdb-group-panel-label">{t('view.settings.contentView')}</span>
                         <span className="fsdb-group-acc-val">
                           <span className="fsdb-group-acc-val-text">{activeLayoutContentLabel}</span>
                           <ChevronRightIcon
@@ -809,8 +812,8 @@ export function ViewSettingsMenu({
                                       <button
                                         type="button"
                                         className="tasks-viewdd-act is-danger"
-                                        title="删除"
-                                        aria-label={`删除内容沙箱 ${item.name}`}
+                                        title={t('view.catalog.deleteTitle')}
+                                        aria-label={t('view.settings.deleteContentSandboxAria', { name: item.name })}
                                         data-testid={`fsdb-vset-detail-content-delete-${item.id}`}
                                         onMouseDown={(event) => event.preventDefault()}
                                         onClick={(event) => {
@@ -855,7 +858,7 @@ export function ViewSettingsMenu({
                                 >
                                   <PlusIcon aria-hidden className="tasks-viewdd-item-ico" />
                                   <span className="tasks-viewdd-item-name">
-                                    {creatingDetail === 'content' ? '正在创建…' : '新建内容沙箱'}
+                                    {creatingDetail === 'content' ? t('view.settings.creating') : t('view.settings.createContentSandbox')}
                                   </span>
                                 </button>
                               </div>
@@ -871,7 +874,7 @@ export function ViewSettingsMenu({
 
             <GroupAccordionSelect
               testId="fsdb-vset-pagesize-row"
-              label="每页大小"
+              label={t('view.settings.pageSize')}
               value={String(pageSize)}
               options={pageSizeOptions}
               open={openAcc === 'pageSize'}

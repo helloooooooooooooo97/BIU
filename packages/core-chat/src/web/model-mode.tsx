@@ -1,18 +1,20 @@
-import type {
-  ContextWindow,
-  ModelCapabilities,
-  ModelChoiceKnob,
-  ModelKnob,
-  ModelModeValues,
-  ReasoningEffort,
-  SpeedMode,
-  ThinkingMode,
+import {
+  localizeKnobLabel,
+  type ContextWindow,
+  type ModelCapabilities,
+  type ModelChoiceKnob,
+  type ModelKnob,
+  type ModelModeValues,
+  type ReasoningEffort,
+  type SpeedMode,
+  type ThinkingMode,
 } from '../shared/model-catalog.ts'
+import { tChat } from './locales/index.ts'
 
 export type ModelModePatch = Partial<ModelModeValues>
 
 function knobs(caps: ModelCapabilities): ModelKnob[] {
-  return caps.knobs ?? []
+  return (caps.knobs ?? []).map((knob) => ({ ...knob, label: localizeKnobLabel(knob) }))
 }
 
 function valueOf(knob: ModelKnob, mode: ModelModeValues): string {
@@ -32,7 +34,7 @@ function patchKnob(knob: ModelKnob, value: string): ModelModePatch {
 export function modelModeSuffix(mode: ModelModeValues, caps: ModelCapabilities) {
   for (const knob of knobs(caps)) {
     const current = valueOf(knob, mode)
-    if (knob.kind === 'toggle' && knob.id === 'speed' && current === knob.on) return '快'
+    if (knob.kind === 'toggle' && knob.id === 'speed' && current === knob.on) return tChat('knob.speed')
     if (knob.kind === 'toggle' && knob.id === 'thinking' && current === knob.off) return ''
     if (knob.id === 'context' && current === '1m') return '1M'
     if (knob.id === 'effort') return current === 'max' ? 'Max' : 'High'

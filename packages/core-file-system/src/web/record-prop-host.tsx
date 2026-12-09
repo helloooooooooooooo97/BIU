@@ -20,9 +20,11 @@ import {
 } from '@biu/type-file-system/record-views'
 import { RenderBoundary } from '@biu/biu-ui'
 import { SidebarFold } from '@biu/biu-ui/sidebar-fold'
+import { useT } from '@biu/public-i18n/react'
 import type { FsPropertiesProps } from '@biu/type-file-system/ui'
 import { withClientTabHeaders } from './db-client.ts'
 import { FieldValuePop } from './field-value-pop.tsx'
+import { FS_NAMESPACE } from './locales/index.ts'
 import { loadTags } from './tag-catalog.ts'
 import { recordResourcePath } from './cell-media.tsx'
 import { useSyncRef } from './table-ref-helpers.ts'
@@ -88,12 +90,13 @@ export function SandboxHostField({
   onSet: (key: string, value: unknown) => void
   missingTestId?: string
 }) {
+  const t = useT(FS_NAMESPACE)
   const key = resolveSchemaFieldKey(schema, name)
   const field = schema?.fields?.[key] as FieldSpec | undefined
   if (!field) {
     return (
       <div className="page-host-missing" data-testid={missingTestId}>
-        找不到属性 {key}
+        {t('sandbox.missingField', { key })}
       </div>
     )
   }
@@ -142,6 +145,7 @@ export function RecordPropHostView({
   collectionPath: string
   writable?: boolean
 }) {
+  const t = useT(FS_NAMESPACE)
   const recordId = String(record.id ?? '').trim()
   const recordPath = recordResourcePath(collectionPath, recordId)
   const externalView = useExternalDetailView()
@@ -237,14 +241,17 @@ export function RecordPropHostView({
   const envRef = useRef({ Field, biu })
   useSyncRef(envRef, { Field, biu })
 
+  const propSandboxLabel = t('sandbox.kind.prop')
+  const viewTitle = view.name || propSandboxLabel
+
   useLayoutEffect(() => {
     if (!showPreview) return
     return bindSandboxPickPane(previewRef.current, recordPropHostPickKey(collectionPath, recordId, view.id), {
       path: pickPath,
       name: view.file,
-      title: view.name || '属性沙盒',
+      title: viewTitle,
     })
-  }, [showPreview, collectionPath, recordId, pickPath, view.id, view.file, view.name, compiled, expanded])
+  }, [showPreview, collectionPath, recordId, pickPath, view.id, view.file, viewTitle, compiled, expanded])
 
   const renameView = useCallback(
     (next: string) => {
@@ -281,10 +288,10 @@ export function RecordPropHostView({
         ro={!codeWritable}
         expanded={expanded}
         onExpand={() => setExpanded((open) => !open)}
-        title={view.name || '属性沙盒'}
+        title={viewTitle}
         onTitle={renameView}
         testIdPrefix="record-prop-host"
-        kindLabel={isViewTemplate ? '视图属性模板' : '属性沙盒'}
+        kindLabel={isViewTemplate ? t('sandbox.kind.viewPropTemplate') : propSandboxLabel}
       />
       <SandboxToastBanner toast={toast} testId="record-prop-host-toast" />
       <div className="page-host-stage">
@@ -298,11 +305,11 @@ export function RecordPropHostView({
             data-page-path={recordPath}
             data-biu-path={pickPath}
             data-biu-name={view.file}
-            data-biu-title={view.name || '属性沙盒'}
+            data-biu-title={viewTitle}
           >
             {compiled.ok ? (
               <>
-                <RenderBoundary key={compiled.code} label={view.name || view.file || '属性沙盒'}>
+                <RenderBoundary key={compiled.code} label={view.name || view.file || propSandboxLabel}>
                   <SandboxPreview
                     code={compiled.code}
                     revision={`${live.updatedAt ?? ''}:${JSON.stringify(live.tag ?? '')}`}
@@ -321,13 +328,13 @@ export function RecordPropHostView({
                 </RenderBoundary>
                 {patchError ? (
                   <div className="page-host-error" data-testid="record-prop-host-patch-error">
-                    写入失败 · {patchError}
+                    {t('sandbox.writeFailed', { error: patchError })}
                   </div>
                 ) : null}
               </>
             ) : (
               <div className="page-host-error" data-testid="record-prop-host-error">
-                {compiled.error || '无法渲染'}
+                {compiled.error || t('sandbox.compile.cannotRender')}
               </div>
             )}
             {showCode ? <SandboxSplitResize paneRef={previewRef} onWidth={setPreviewWidth} testId="record-prop-host-split-resize" /> : null}
@@ -341,8 +348,8 @@ export function RecordPropHostView({
             data-biu-id={`sandbox:${recordPropHostPickKey(collectionPath, recordId, view.id)}:code`}
             data-biu-path={pickPath}
             data-biu-name={view.file}
-            data-biu-title={view.name || '属性沙盒'}
-            data-biu-label={view.name || '属性沙盒'}
+            data-biu-title={viewTitle}
+            data-biu-label={viewTitle}
           >
             <Suspense fallback={<div className="page-source" data-testid="page-source-editor" />}>
               <LazyHostSourceEditor
@@ -352,13 +359,17 @@ export function RecordPropHostView({
                 pickHost={{
                   path: isViewTemplate && view.ownerPath ? view.ownerPath : recordPath,
                   name: view.file,
-                  title: view.name || '属性沙盒',
+                  title: viewTitle,
                 }}
                 onChange={onSourceChange}
               />
             </Suspense>
             <div className="page-host-compile" data-testid="record-prop-host-compile" data-ok={compiled.ok && !patchError ? '1' : '0'}>
-              {compiled.ok ? (patchError ? `写入失败 · ${patchError}` : '编译通过') : `编译失败 · ${compiled.error}`}
+              {compiled.ok
+                ? patchError
+                  ? t('sandbox.writeFailed', { error: patchError })
+                  : t('sandbox.compile.ok')
+                : t('sandbox.compile.failed', { error: compiled.error })}
             </div>
           </div>
         ) : null}
@@ -370,6 +381,7 @@ export function RecordPropHostView({
 }
 
 export function RecordProperties({ record, schema, collectionPath, writable, children }: FsPropertiesProps) {
+  const t = useT(FS_NAMESPACE)
   const path = String(collectionPath ?? '').trim()
   const [liveRecord] = useLiveDbRecord(path, record)
   const id = String(record.id ?? '').trim()
@@ -391,7 +403,7 @@ export function RecordProperties({ record, schema, collectionPath, writable, chi
     ) : !path || !sandbox ? (
       children
     ) : (
-      <RenderBoundary label={sandbox.name || sandbox.file || '属性沙盒'}>
+      <RenderBoundary label={sandbox.name || sandbox.file || t('sandbox.kind.prop')}>
         <RecordPropHostView
           record={liveRecord}
           view={sandbox}

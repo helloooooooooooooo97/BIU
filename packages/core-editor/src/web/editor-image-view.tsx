@@ -1,5 +1,6 @@
 import { useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
 import { ImageLightbox } from '@biu/biu-ui'
+import { useT } from '@biu/public-i18n/react'
 import {
   ArrowsPointingInIcon,
   ArrowsPointingOutIcon,
@@ -11,6 +12,7 @@ import {
 import type { NodeViewProps } from '@tiptap/react'
 import { NodeViewWrapper } from '@tiptap/react'
 import { clampImageWidth, pageImageAlign, type PageImageAlign } from './editor-image-attrs.ts'
+import { EDITOR_I18N_NS } from './locales/index.ts'
 
 function hold(event: MouseEvent) {
   event.preventDefault()
@@ -45,6 +47,7 @@ function AlignBtn({
 }
 
 export function PageImageView({ node, updateAttributes, selected, editor }: NodeViewProps) {
+  const t = useT(EDITOR_I18N_NS)
   const src = String(node.attrs.src ?? '')
   const alt = String(node.attrs.alt ?? '')
   const align = pageImageAlign(node.attrs.align)
@@ -100,7 +103,7 @@ export function PageImageView({ node, updateAttributes, selected, editor }: Node
         open
         src={src}
         alt={alt}
-        aria-label={alt || '图片'}
+        aria-label={alt || t('image.label')}
         testId="page-image-lightbox"
         onClose={() => setZoom(false)}
       />
@@ -119,21 +122,21 @@ export function PageImageView({ node, updateAttributes, selected, editor }: Node
               <AlignBtn
                 value="left"
                 current={align}
-                label="靠左"
+                label={t('image.alignLeft')}
                 Icon={Bars3BottomLeftIcon}
                 onPick={(next) => updateAttributes({ align: next })}
               />
               <AlignBtn
                 value="center"
                 current={align}
-                label="居中"
+                label={t('image.alignCenter')}
                 Icon={Bars3CenterLeftIcon}
                 onPick={(next) => updateAttributes({ align: next })}
               />
               <AlignBtn
                 value="right"
                 current={align}
-                label="靠右"
+                label={t('image.alignRight')}
                 Icon={Bars3BottomRightIcon}
                 onPick={(next) => updateAttributes({ align: next })}
               />
@@ -141,8 +144,8 @@ export function PageImageView({ node, updateAttributes, selected, editor }: Node
                 <button
                   type="button"
                   className="page-slide-icon"
-                  title="恢复自适应宽度"
-                  aria-label="恢复自适应宽度"
+                  title={t('image.resetWidth')}
+                  aria-label={t('image.resetWidth')}
                   onMouseDown={hold}
                   onClick={() => updateAttributes({ width: null })}
                 >
@@ -154,8 +157,8 @@ export function PageImageView({ node, updateAttributes, selected, editor }: Node
           <button
             type="button"
             className="page-slide-icon"
-            title={zoom ? '退出放大' : '放大'}
-            aria-label={zoom ? '退出放大' : '放大'}
+            title={zoom ? t('image.exitZoom') : t('image.zoom')}
+            aria-label={zoom ? t('image.exitZoom') : t('image.zoom')}
             onMouseDown={hold}
             onClick={() => src && setZoom((on) => !on)}
           >
@@ -182,7 +185,7 @@ export function PageImageView({ node, updateAttributes, selected, editor }: Node
               }}
             />
           ) : (
-            <div className="page-image-empty">图片</div>
+            <div className="page-image-empty">{t('image.label')}</div>
           )}
           {writable ? <span className="page-image-resize" onMouseDown={startResize} /> : null}
         </div>
@@ -190,8 +193,8 @@ export function PageImageView({ node, updateAttributes, selected, editor }: Node
           className="page-image-caption"
           value={alt}
           readOnly={!writable}
-          placeholder="图片名称"
-          aria-label="图片名称"
+          placeholder={t('image.captionPlaceholder')}
+          aria-label={t('image.captionPlaceholder')}
           onChange={(event) => updateAttributes({ alt: event.target.value })}
           onKeyDown={(event: KeyboardEvent<HTMLInputElement>) => {
             if (event.key === 'Enter') {

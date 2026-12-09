@@ -13,6 +13,7 @@
     "./marketing-site.css": "./src/marketing-site.css"
   },
   "dependencies": {
+    "@biu/public-i18n": "0.1.0",
     "html-to-image": "^1.11.13"
   },
   "peerDependencies": {

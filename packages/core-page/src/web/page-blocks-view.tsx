@@ -3,6 +3,7 @@ import { emitAppEvent } from '@biu/web-client/app-events'
 import { BoundedMap, registerWorkspaceCache } from '@biu/web-client/cache'
 import { copyTextToClipboard } from '@biu/biu-ui/clipboard'
 import { useCompilerSafeVirtualizer } from '@biu/biu-ui/virtualizer'
+import { useT } from '@biu/public-i18n/react'
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   ArrowsPointingOutIcon,
@@ -17,6 +18,7 @@ import type { CollectionViewType, FsContentProps, FsViewProps } from '@biu/type-
 import { PageBlockStage } from '@biu/core-editor/page-blocks-stage'
 import { getBlockEditor, useBlockEditorVersion } from '@biu/core-editor/service'
 import { getPick, rememberPickClipboard, type PickRef } from '@biu/core-pick/web'
+import { PAGE_I18N_NS, tPage } from './locales/index.ts'
 
 export const PAGE_BLOCKS_VIEW_ID = 'blocks'
 const PAGE_REVEAL_EVENT = 'biu:inspector-reveal'
@@ -216,6 +218,7 @@ const BlockCard = memo(function BlockCard({
   pageName: string
   onOpen: (row: DbRecord) => void
 }) {
+  const t = useT(PAGE_I18N_NS)
   useBlockEditorVersion()
   const kind = String(row.blockKind ?? row.kind ?? '').trim()
   const spec = getBlockEditor()?.block(kind)
@@ -261,7 +264,7 @@ const BlockCard = memo(function BlockCard({
           className="page-blocks-view-title"
           data-testid="page-blocks-view-title"
           value={draft}
-          aria-label="组件标题"
+          aria-label={t('blocks.card.titleAria')}
           onChange={(event) => setDraft(event.target.value)}
           onBlur={commitTitle}
           onKeyDown={(event) => {
@@ -277,7 +280,7 @@ const BlockCard = memo(function BlockCard({
               type="button"
               className="page-blocks-view-page"
               data-testid="page-blocks-view-page"
-              title={pageLabel ? `打开来源页面 ${pageLabel}` : '打开来源页面'}
+              title={pageLabel ? t('blocks.card.openSourcePageWithTitle', { title: pageLabel }) : t('blocks.card.openSourcePage')}
               onClick={() => openSourcePage(pageId)}
             >
               {pageLabel || '…'}
@@ -287,8 +290,8 @@ const BlockCard = memo(function BlockCard({
             type="button"
             className="page-blocks-view-open"
             data-testid="page-blocks-view-quote"
-            aria-label="引用到对话"
-            title="引用到对话"
+            aria-label={t('blocks.card.quoteToChat')}
+            title={t('blocks.card.quoteToChat')}
             onClick={quoteToChat}
           >
             <ChatBubbleLeftEllipsisIcon />
@@ -297,8 +300,8 @@ const BlockCard = memo(function BlockCard({
             type="button"
             className="page-blocks-view-open"
             data-testid="page-blocks-view-copy-ref"
-            aria-label="复制组件引用"
-            title={copiedRef ? '已复制引用' : '复制组件引用'}
+            aria-label={t('blocks.card.copyRef')}
+            title={copiedRef ? t('blocks.card.copiedRef') : t('blocks.card.copyRef')}
             onClick={copyRef}
           >
             {copiedRef ? <CheckIcon /> : <LinkIcon />}
@@ -307,8 +310,8 @@ const BlockCard = memo(function BlockCard({
             type="button"
             className="page-blocks-view-open"
             data-testid="page-blocks-view-inspector"
-            aria-label="在右侧打开"
-            title="在右侧打开"
+            aria-label={t('blocks.card.openInInspector')}
+            title={t('blocks.card.openInInspector')}
             onClick={() => openBlockInInspector(String(row.id))}
           >
             <ViewColumnsIcon />
@@ -317,8 +320,8 @@ const BlockCard = memo(function BlockCard({
             type="button"
             className="page-blocks-view-zoom"
             data-testid="page-blocks-view-zoom"
-            aria-label="查看详情"
-            title="查看详情"
+            aria-label={t('blocks.card.viewDetails')}
+            title={t('blocks.card.viewDetails')}
             onClick={() => onOpen(row)}
           >
             <ArrowsPointingOutIcon />
@@ -337,6 +340,7 @@ export function PageBlocksView({
   onOpen,
   forceVirtualize = false,
 }: FsViewProps & { forceVirtualize?: boolean }) {
+  const t = useT(PAGE_I18N_NS)
   useBlockEditorVersion()
   const pageNames = usePageNames(rows)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -371,7 +375,7 @@ export function PageBlocksView({
     },
   })
 
-  if (!rows.length) return <p className="fsdb-empty">暂无组件</p>
+  if (!rows.length) return <p className="fsdb-empty">{t('blocks.empty')}</p>
 
   return (
     <div
@@ -431,7 +435,9 @@ export function PageBlocksView({
 
 export const pageBlocksCollectionView: CollectionViewType = {
   id: PAGE_BLOCKS_VIEW_ID,
-  label: '组件',
+  get label() {
+    return tPage('view.blocks')
+  },
   plugin: 'page-ui',
   Icon: RectangleGroupIcon,
   View: PageBlocksView,

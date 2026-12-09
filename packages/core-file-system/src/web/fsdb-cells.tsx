@@ -1,5 +1,8 @@
 import { useSyncExternalStore, type CSSProperties } from 'react'
+import { useT } from '@biu/public-i18n/react'
 import { BoolBox } from '@biu/biu-ui/bool-box'
+import { FS_NAMESPACE, fsT } from './locales/index.ts'
+import { fsSharedT } from '../shared/locales/index.ts'
 import { actionTone, TAG_TONE_PURPLE, TagChip, TagChips } from '@biu/biu-ui/tag-chip'
 import {
   ArchiveBoxArrowDownIcon,
@@ -87,7 +90,12 @@ export function ModeGlyph({
 }
 
 export const VIEW_MODES: Array<{ id: ViewMode; label: string }> = [
-  { id: 'table', label: '表格' },
+  {
+    id: 'table',
+    get label() {
+      return fsT('table.modeTable')
+    },
+  },
 ]
 
 export function fieldDraftValue(field: FieldSpec, value: unknown): string {
@@ -153,6 +161,7 @@ export function BoolCell({
   writable?: boolean
   onToggle?: () => void
 }) {
+  const t = useT(FS_NAMESPACE)
   const mark = (
     <BoolBox on={on} locked={!writable}>
       {on ? <CheckIcon aria-hidden className="size-3" /> : null}
@@ -160,7 +169,7 @@ export function BoolCell({
   )
   if (!writable || !onToggle) {
     return (
-      <span className="fsdb-bool" title={on ? '是' : '否'}>
+      <span className="fsdb-bool" title={on ? t('browser.yes') : t('browser.no')}>
         {mark}
       </span>
     )
@@ -170,7 +179,7 @@ export function BoolCell({
       type="button"
       className="fsdb-boolbtn"
       aria-pressed={on}
-      aria-label={on ? '是，点击改为否' : '否，点击改为是'}
+      aria-label={on ? t('table.boolTrueToggle') : t('table.boolFalseToggle')}
       onClick={(event) => {
         event.stopPropagation()
         onToggle()
@@ -336,6 +345,7 @@ export function DefaultCell({
   plain?: boolean
   onOpenLink?: (id: string) => void
 }) {
+  const t = useT(FS_NAMESPACE)
   const kind = resolveFieldType(field)
   const catalogKey = fieldKey && isViewCatalogField(fieldKey) ? fieldKey : ''
   const catalogTick = useSyncExternalStore(
@@ -398,7 +408,11 @@ export function DefaultCell({
   }
   const adapted = adaptTagFieldValue(field, value)
   if (adapted.incompatible) {
-    const tip = `原值（${adapted.rawType}）：${adapted.rawPreview}，与当前「${kind}」类型不兼容，原始数据已保留`
+    const tip = t('table.compatMismatchTip', {
+      rawType: adapted.rawType,
+      rawPreview: adapted.rawPreview,
+      kind,
+    })
     if (plain) {
       return (
         <span className="fsdb-compat-raw" title={tip}>
@@ -418,7 +432,7 @@ export function DefaultCell({
     const tags = kind === 'multi-select' ? asStringList(effectiveValue) : String(effectiveValue ?? '') ? [String(effectiveValue)] : []
     if (!tags.length) return null
     if (plain) {
-      return <span className="fsdb-select-text">{tags.map((tag) => enumDisplayLabel(field, tag)).join('、')}</span>
+      return <span className="fsdb-select-text">{tags.map((tag) => enumDisplayLabel(field, tag)).join(fsSharedT('common.listSeparator'))}</span>
     }
     return (
       <TagChips>
@@ -436,7 +450,7 @@ export function DefaultCell({
       const text = asPersonList(effectiveValue)
         .map((item) => item.name)
         .filter(Boolean)
-        .join('、')
+        .join(fsSharedT('common.listSeparator'))
       if (!text) return null
       return <span className="fsdb-person-text">{text}</span>
     }
@@ -446,7 +460,7 @@ export function DefaultCell({
     const text = formatField(field, effectiveValue)
     if (!text) {
       if (effectiveValue != null && effectiveValue !== '' && effectiveValue !== 0 && effectiveValue !== '0' && (typeof effectiveValue !== 'string' || effectiveValue.trim())) {
-        return <span className="fsdb-datetime-text" title={String(effectiveValue)}>⚠️ 无法解析</span>
+        return <span className="fsdb-datetime-text" title={String(effectiveValue)}>⚠️ {t('table.datetimeInvalid')}</span>
       }
       return null
     }

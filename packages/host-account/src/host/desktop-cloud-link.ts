@@ -2,6 +2,7 @@ import type { Context } from 'cordis'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import type { RouteContext } from '@biu/types/http'
 import { DesktopCloudBridgeService } from './cloud-bridge-service.ts'
+import { ACCOUNT_ERROR_CODES } from './error-codes.ts'
 import { CollabError } from './store.ts'
 import { bearer, cacheWorkspaceList, fail } from './route-helpers.ts'
 
@@ -159,7 +160,7 @@ export function apply(ctx: Context) {
           }
           const remote = cloudBridge.resolveCloudTarget(targetWorkspace, me.id)
           if (!remote) {
-            route.send(401, { error: '请先登录云端账号' })
+            route.send(401, { error: '请先登录云端账号', code: ACCOUNT_ERROR_CODES.CLOUD_LOGIN_REQUIRED })
             return
           }
           route.send(200, {

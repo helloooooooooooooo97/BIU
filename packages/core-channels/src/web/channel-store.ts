@@ -70,6 +70,7 @@ import {
   resetChannelSeed,
   seedChannelFetches,
 } from './channel-seed.ts'
+import { tChannels } from './locales/index.ts'
 
 export { seedChannelFetches }
 
@@ -391,7 +392,7 @@ export async function editChannelMessage(
   messageId: string,
   text: string,
 ): Promise<ChannelMessageView> {
-  const message = await patchChannelMessageApi(channelId, messageId, { text }, '编辑消息失败')
+  const message = await patchChannelMessageApi(channelId, messageId, { text }, tChannels('error.editMessage'))
   upsertChannelMessage(message, true)
   return message
 }
@@ -406,7 +407,7 @@ export async function updateForumPost(
     postStatus?: ForumPostStatus
   },
 ): Promise<ChannelMessageView> {
-  const message = await patchChannelMessageApi(channelId, messageId, patch, '更新帖子失败')
+  const message = await patchChannelMessageApi(channelId, messageId, patch, tChannels('error.updatePost'))
   upsertChannelMessage(message, true)
   return message
 }

@@ -1,5 +1,6 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type ComponentType } from 'react'
 import { CircleStackIcon, XMarkIcon } from '@heroicons/react/16/solid'
+import { useT } from '@biu/public-i18n/react'
 import { emitAppEvent } from '@biu/web-client/app-events'
 import { RecordIconView } from '@biu/biu-ui/record-icon'
 import type { SlotProps } from '@biu/types/slots'
@@ -28,6 +29,7 @@ import { useDatabaseUi } from './database-ui.ts'
 import { CrumbItemGlyph, TableGlyph } from './nav-glyphs.tsx'
 import { paintCollectionViews, viewsForRegisteredCollection } from './collection-nav.ts'
 import { ensureFsdbStyle } from './fsdb-style.ts'
+import { FS_NAMESPACE, fsT } from './locales/index.ts'
 
 const CollectionBrowser = lazy(() => import('./browser.tsx').then((m) => ({ default: m.CollectionBrowser })))
 const DataOverview = lazy(() => import('./data-overview.tsx').then((m) => ({ default: m.DataOverview })))
@@ -225,10 +227,11 @@ function crumbsForRoute(
     const recordHit = recordId
       ? peekRecord(collection, recordId) ?? loadRecords(collection, activeViewId).find((row) => row.id === recordId)
       : undefined
+    const dataLabel = fsT('inspector.dataLabel')
     const crumbs = buildCrumbs({
       collection: effectiveViaData ? DATA_COLLECTION_PATH : collection,
       collectionLabel: effectiveViaData
-        ? '数据'
+        ? dataLabel
         : table
           ? tableLabel(table)
           : collection,
@@ -241,7 +244,7 @@ function crumbsForRoute(
       viewName: effectiveViaData
         ? displayNameForView(
             viaDataViewId(),
-            { path: DATA_COLLECTION_PATH, label: '数据', view: { title: '数据' } },
+            { path: DATA_COLLECTION_PATH, label: dataLabel, view: { title: dataLabel } },
             viewForPath(DATA_COLLECTION_PATH, viaDataViewId())?.name,
           )
         : resolvedView?.name,
@@ -270,15 +273,16 @@ function crumbsForRoute(
     recordId ? listed.find((row) => row.id === recordId) ?? peekRecord(collection, recordId) : undefined
   const records =
     recordId && recordHit && !listed.some((row) => row.id === recordId) ? [...listed, recordHit] : listed
+  const dataLabel = fsT('inspector.dataLabel')
   const crumbs = effectiveViaData && recordId
     ? buildCrumbs({
         collection: DATA_COLLECTION_PATH,
-        collectionLabel: '数据',
+        collectionLabel: dataLabel,
         tables: tables.map((item) => ({ path: item.path, label: tableLabel(item), icon: item.view?.icon })),
         viewId: viaDataViewId(),
         viewName: displayNameForView(
           viaDataViewId(),
-          { path: DATA_COLLECTION_PATH, label: '数据', view: { title: '数据' } },
+          { path: DATA_COLLECTION_PATH, label: dataLabel, view: { title: dataLabel } },
           viewForPath(DATA_COLLECTION_PATH, viaDataViewId())?.name,
         ),
         views: paintCollectionViews(DATA_COLLECTION_PATH, tables, loadViews(DATA_COLLECTION_PATH)).map((item) => ({
@@ -340,6 +344,7 @@ export const DatabaseInspectorTab = memo(function DatabaseInspectorTab({
   paneId?: string
   seedCollection?: string
 }) {
+  const t = useT(FS_NAMESPACE)
   const id = paneOf({ paneId })
   const collections = useInspectorCollections()
   const tables = useMemo(
@@ -416,16 +421,16 @@ export const DatabaseInspectorTab = memo(function DatabaseInspectorTab({
   useEffect(() => {
     emitAppEvent(INSPECTOR_CAPTION_EVENT, {
       id,
-      label: leaf?.label ?? '数据',
+      label: leaf?.label ?? t('inspector.dataLabel'),
       kind: leaf?.kind,
       mode: leafChoice?.mode,
       icon: leafChoice?.icon ?? leaf?.icon,
       emoji: leafChoice?.emoji ?? leaf?.emoji,
     })
-  }, [id, leaf?.emoji, leaf?.icon, leaf?.id, leaf?.kind, leaf?.label, leafChoice?.emoji, leafChoice?.icon, leafChoice?.mode])
+  }, [id, leaf?.emoji, leaf?.icon, leaf?.id, leaf?.kind, leaf?.label, leafChoice?.emoji, leafChoice?.icon, leafChoice?.mode, t])
 
   if (pinned) {
-    const pinnedTitle = leaf?.label || '数据'
+    const pinnedTitle = leaf?.label || t('inspector.dataLabel')
     const pinnedEmoji = leafChoice?.emoji ?? leaf?.emoji ?? rootChoice?.emoji
     const pinnedIcon = pinnedEmoji ? (
       <RecordIconView value={pinnedEmoji} className="fsdb-record-emoji" />
@@ -487,12 +492,12 @@ export const DatabaseInspectorTab = memo(function DatabaseInspectorTab({
           }}
           navRef={crumbRef}
           className="inspector-crumb-full fsdb-crumbs"
-          label="数据库位置"
+          label={t('inspector.dbLocationAria')}
         />
       ) : (
         <span className="inspector-crumb-leaf">
           <CircleStackIcon aria-hidden className="chat-view-project-icon" />
-          <span className="chat-view-project-name">数据</span>
+          <span className="chat-view-project-name">{t('inspector.dataLabel')}</span>
         </span>
       )}
       <span className="inspector-crumb-actions">
@@ -500,8 +505,8 @@ export const DatabaseInspectorTab = memo(function DatabaseInspectorTab({
           <button
             type="button"
             className="inspector-crumb-close"
-            title="关闭"
-            aria-label="关闭此栏"
+            title={t('inspector.close')}
+            aria-label={t('inspector.closePaneAria')}
             data-testid="inspector-tab-close"
             onClick={(event) => {
               event.preventDefault()
@@ -518,6 +523,7 @@ export const DatabaseInspectorTab = memo(function DatabaseInspectorTab({
 })
 
 export function DatabaseInspectorBrowse(props: SlotProps) {
+  const t = useT(FS_NAMESPACE)
   const extra = props as SlotProps & { paneId?: unknown; seedCollection?: unknown }
   const id = paneOf(extra)
   const ui = useDatabaseUi()
@@ -540,7 +546,7 @@ export function DatabaseInspectorBrowse(props: SlotProps) {
   )
   const lockedFilters = chrome.lockedFiltersFromSearch?.(search) ?? EMPTY_FILTERS
   const table = tables.find((item) => item.path === currentPath)
-  const title = table ? tableLabel(table) : '数据'
+  const title = table ? tableLabel(table) : t('inspector.dataLabel')
   const liveWorking = useInspectorAgentWorking(currentPath)
   useEffect(() => {
     ensureFsdbStyle()
@@ -548,7 +554,7 @@ export function DatabaseInspectorBrowse(props: SlotProps) {
   }, [])
 
   if (!currentPath) {
-    return <p className="fsdb-inspector-empty">没有数据表</p>
+    return <p className="fsdb-inspector-empty">{t('inspector.noTables')}</p>
   }
 
   return (

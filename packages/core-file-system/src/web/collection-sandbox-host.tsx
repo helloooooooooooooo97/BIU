@@ -1,10 +1,12 @@
 import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType } from 'react'
 import { createPortal } from 'react-dom'
 import { RenderBoundary } from '@biu/biu-ui'
+import { useT } from '@biu/public-i18n/react'
 import { apiFetch } from '@biu/web-client/api-client'
 import { emitFsdbChange, type CollectionSchema, type DbRecord, type FieldSpec, type FieldType } from '@biu/type-file-system'
 import { defaultTableSandboxCode, type TableSandboxItem } from '../shared/table-sandbox-model.ts'
 import { withClientTabHeaders } from './db-client.ts'
+import { FS_NAMESPACE } from './locales/index.ts'
 import { createBiuProxy } from './sandbox-biu.ts'
 import { loadSandboxComponent, SandboxPreview } from '@biu/web-sandbox/compile'
 import { useCompiledHostSource } from '@biu/web-sandbox/compile-worker'
@@ -62,6 +64,7 @@ export function CollectionSandboxHost({
   onPatchView: (next: TableSandboxItem) => void
   onReload?: () => Promise<void> | void
 }) {
+  const t = useT(FS_NAMESPACE)
   const [tab, setTab] = useState<HostTab>('preview')
   const [expanded, setExpanded] = useState(false)
   const [splitWidth, setSplitWidth] = useState(0)
@@ -275,7 +278,7 @@ export function CollectionSandboxHost({
           onPatchView({ ...viewRef.current, name: trimmed })
         }}
         testIdPrefix="collection-sandbox"
-        kindLabel="表级沙箱视图"
+        kindLabel={t('sandbox.kind.collection')}
       />
       <SandboxToastBanner toast={toast} testId="collection-sandbox-toast" />
       <div className={`fsdb-collection-sandbox-stage${tab === 'split' ? ' is-split' : ''}`}>

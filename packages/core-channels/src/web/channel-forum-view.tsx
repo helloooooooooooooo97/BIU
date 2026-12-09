@@ -15,6 +15,7 @@ import { Button } from '@biu/biu-ui'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { runWithFinally } from '@biu/web-client/async-utils'
 import { formatShortDateTime as formatShortTime } from '@biu/biu-ui/time-format'
+import { useLocale, useT } from '@biu/public-i18n/react'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import {
   DEFAULT_FORUM_TAGS,
@@ -25,21 +26,22 @@ import {
   type ForumPostStatus,
 } from '../shared/channel-types.ts'
 import { sendChannelMessage, updateForumPost } from './channel-store.ts'
+import { CHANNELS_I18N_NS, tChannels } from './locales/index.ts'
 
 export const FORUM_STATUS_META: Record<
   ForumPostStatus,
-  { label: string; badgeClass: string }
+  { labelKey: string; badgeClass: string }
 > = {
   open: {
-    label: '进行中',
+    labelKey: 'forum.statusOpen',
     badgeClass: 'bg-sky-500/12 text-sky-500',
   },
   resolved: {
-    label: '已解决',
+    labelKey: 'forum.statusResolved',
     badgeClass: 'bg-emerald-500/12 text-emerald-500',
   },
   closed: {
-    label: '已关闭',
+    labelKey: 'forum.statusClosed',
     badgeClass: 'bg-(--biu-color-bg-muted) text-(--biu-color-text-subtle)',
   },
 }
@@ -53,7 +55,7 @@ export function getForumPostTitle(msg: Pick<ChannelMessageView, 'text' | 'attach
     .find(Boolean)
   if (firstLine) return firstLine.slice(0, 80)
   if (msg.attachments?.[0]?.name) return msg.attachments[0].name
-  return '未命名帖子'
+  return tChannels('forum.untitledPost')
 }
 
 export function getForumPostStatus(msg?: Pick<ChannelMessageView, 'meta'> | null): ForumPostStatus {
@@ -67,6 +69,7 @@ export function ForumStatusBadge({
   status: ForumPostStatus
   className?: string
 }) {
+  const t = useT(CHANNELS_I18N_NS)
   const info = FORUM_STATUS_META[status] ?? FORUM_STATUS_META.open
   return (
     <span
@@ -80,7 +83,7 @@ export function ForumStatusBadge({
       ) : (
         <span className="size-1.5 rounded-full bg-current" aria-hidden />
       )}
-      <span>{info.label}</span>
+      <span>{t(info.labelKey)}</span>
     </span>
   )
 }
@@ -133,6 +136,8 @@ export const ChannelForumBoard = memo(function ChannelForumBoard({
   onOpenPost: (postId: string) => void
   onError: (msg: string) => void
 }) {
+  const t = useT(CHANNELS_I18N_NS)
+  const locale = useLocale()
   const [statusFilter, setStatusFilter] = useState<'all' | ForumPostStatus>('all')
   const [tagFilter, setTagFilter] = useState<string>('')
   const [query, setQuery] = useState('')
@@ -266,14 +271,14 @@ export const ChannelForumBoard = memo(function ChannelForumBoard({
         <div
           className="inline-flex items-center rounded-[9px] bg-(--biu-color-bg-muted)/70 p-0.5"
           role="tablist"
-          aria-label="帖子状态筛选"
+          aria-label={t('forum.statusFilterAria')}
         >
           {(
             [
-              { id: 'all', label: '全部', count: statusCounts.all },
-              { id: 'open', label: '进行中', count: statusCounts.open },
-              { id: 'resolved', label: '已解决', count: statusCounts.resolved },
-              { id: 'closed', label: '已关闭', count: statusCounts.closed },
+              { id: 'all', label: t('forum.filterAll'), count: statusCounts.all },
+              { id: 'open', label: t('forum.statusOpen'), count: statusCounts.open },
+              { id: 'resolved', label: t('forum.statusResolved'), count: statusCounts.resolved },
+              { id: 'closed', label: t('forum.statusClosed'), count: statusCounts.closed },
             ] as const
           ).map((item) => {
             const active = statusFilter === item.id
@@ -307,8 +312,8 @@ export const ChannelForumBoard = memo(function ChannelForumBoard({
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索帖子标题、正文或标签…"
-            aria-label="搜索论坛帖子"
+            placeholder={t('forum.searchPlaceholder')}
+            aria-label={t('forum.searchAria')}
             data-testid="forum-search-input"
             className="h-8 w-full rounded-[8px] border border-(--biu-color-border) bg-(--biu-color-bg) pr-2.5 pl-8 text-[12.5px] text-(--biu-color-text) outline-none placeholder:text-(--biu-color-text-subtle) focus:border-(--biu-color-icon-active)"
           />
@@ -319,10 +324,10 @@ export const ChannelForumBoard = memo(function ChannelForumBoard({
           data-testid="forum-sort-toggle"
           className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-[8px] border border-(--biu-color-border) bg-(--biu-color-bg) px-2.5 text-[12px] text-(--biu-color-text-muted) transition-colors hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text)"
           onClick={() => setSortBy((s) => (s === 'active' ? 'newest' : 'active'))}
-          title="切换排序方式"
+          title={t('forum.sortToggleTitle')}
         >
           <ClockIcon className="size-3.5 shrink-0" />
-          <span>{sortBy === 'active' ? '最近活跃' : '最新发布'}</span>
+          <span>{sortBy === 'active' ? t('forum.sortActive') : t('forum.sortNewest')}</span>
         </button>
 
         {channel.canPost !== false ? (
@@ -332,7 +337,7 @@ export const ChannelForumBoard = memo(function ChannelForumBoard({
             onClick={() => setComposerOpen((v) => !v)}
           >
             {composerOpen ? <XMarkIcon className="size-3.5" /> : <PlusIcon className="size-3.5" />}
-            <span>{composerOpen ? '收起发帖' : '新建帖子'}</span>
+            <span>{composerOpen ? t('forum.collapseComposer') : t('forum.newPost')}</span>
           </Button>
         ) : null}
       </div>
@@ -350,7 +355,7 @@ export const ChannelForumBoard = memo(function ChannelForumBoard({
             }`}
             onClick={() => setTagFilter('')}
           >
-            全部标签
+            {t('forum.allTags')}
           </button>
           {availableTags.map((tag) => {
             const active = tagFilter === tag
@@ -383,7 +388,7 @@ export const ChannelForumBoard = memo(function ChannelForumBoard({
             type="text"
             value={titleDraft}
             onChange={(e) => setTitleDraft(e.target.value)}
-            placeholder="帖子标题（简明概括问题或议题）…"
+            placeholder={t('forum.titlePlaceholder')}
             autoFocus
             maxLength={80}
             data-testid="forum-post-title-input"
@@ -393,7 +398,7 @@ export const ChannelForumBoard = memo(function ChannelForumBoard({
             rows={4}
             value={bodyDraft}
             onChange={(e) => setBodyDraft(e.target.value)}
-            placeholder="详细描述背景、方案或待讨论要点… 支持 @Agent名称 并在帖内自动回复"
+            placeholder={t('forum.bodyPlaceholder')}
             data-testid="forum-post-body-input"
             className="w-full resize-y rounded-[8px] border border-(--biu-color-border) bg-(--biu-color-bg) px-3 py-2 text-[13px] leading-relaxed text-(--biu-color-text) outline-none placeholder:text-(--biu-color-text-subtle) focus:border-(--biu-color-icon-active)"
             onKeyDown={(e) => {
@@ -407,7 +412,7 @@ export const ChannelForumBoard = memo(function ChannelForumBoard({
           {/* 快捷 @Agent 召唤 */}
           {channelAgents.length > 0 ? (
             <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-(--biu-color-text-subtle)">
-              <span>召唤 Agent：</span>
+              <span>{t('forum.summonAgent')}</span>
               {channelAgents.map((ag) => (
                 <button
                   key={ag.memberId}
@@ -432,7 +437,7 @@ export const ChannelForumBoard = memo(function ChannelForumBoard({
 
           {/* 标签选择 + 自定义标签 */}
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[11.5px] text-(--biu-color-text-subtle)">标签（最多 5 个）：</span>
+            <span className="text-[11.5px] text-(--biu-color-text-subtle)">{t('forum.tagsLimit')}</span>
             {availableTags.map((tag) => {
               const active = selectedTags.includes(tag)
               return (
@@ -455,7 +460,7 @@ export const ChannelForumBoard = memo(function ChannelForumBoard({
               type="text"
               value={customTag}
               onChange={(e) => setCustomTag(e.target.value)}
-              placeholder="+ 自定义标签"
+              placeholder={t('forum.customTagPlaceholder')}
               maxLength={20}
               data-testid="forum-custom-tag-input"
               className="h-6 w-24 rounded-full border border-dashed border-(--biu-color-border) bg-transparent px-2 text-[11.5px] text-(--biu-color-text) outline-none placeholder:text-(--biu-color-text-subtle) focus:border-(--biu-color-icon-active)"
@@ -471,7 +476,7 @@ export const ChannelForumBoard = memo(function ChannelForumBoard({
 
           <div className="flex items-center justify-between pt-1">
             <span className="text-[11.5px] text-(--biu-color-text-subtle)">
-              发布后每个帖子拥有独立讨论串，⌘/Ctrl + Enter 快捷发布
+              {t('forum.composerHint')}
             </span>
             <div className="flex items-center gap-2">
               <Button
@@ -480,7 +485,7 @@ export const ChannelForumBoard = memo(function ChannelForumBoard({
                 disabled={submitting}
                 onClick={() => setComposerOpen(false)}
               >
-                取消
+                {t('common.cancel')}
               </Button>
               <Button
                 className="h-8 px-3.5 text-[12px]"
@@ -488,7 +493,7 @@ export const ChannelForumBoard = memo(function ChannelForumBoard({
                 data-testid="forum-post-submit"
                 onClick={() => void handleCreatePost()}
               >
-                {submitting ? '发布中…' : '发布帖子'}
+                {submitting ? t('forum.publishing') : t('forum.publishPost')}
               </Button>
             </div>
           </div>
@@ -500,17 +505,15 @@ export const ChannelForumBoard = memo(function ChannelForumBoard({
         <div className="flex flex-col items-center justify-center rounded-[12px] border border-dashed border-(--biu-color-border) py-14 text-center">
           <NewspaperIcon className="mb-2 size-7 text-(--biu-color-text-subtle) opacity-70" aria-hidden />
           <div className="mb-1 text-[14px] font-semibold text-(--biu-color-text)">
-            {posts.length === 0 ? `欢迎来到论坛「${channel.name}」` : '没有匹配的帖子'}
+            {posts.length === 0 ? t('forum.emptyWelcome', { name: channel.name }) : t('forum.emptyFiltered')}
           </div>
           <p className="mb-3 max-w-md text-[12.5px] text-(--biu-color-text-subtle)">
-            {posts.length === 0
-              ? '每条帖子都是一个独立议题，支持标题、标签、解决状态与独立的 Agent 讨论上下文。'
-              : '可以切换状态/标签筛选，或清空搜索关键词查看全部帖子。'}
+            {posts.length === 0 ? t('forum.emptyWelcomeDesc') : t('forum.emptyFilteredDesc')}
           </p>
           {posts.length === 0 && !composerOpen && channel.canPost !== false ? (
             <Button className="h-8 gap-1 px-3.5 text-[12.5px]" onClick={() => setComposerOpen(true)}>
               <PlusIcon className="size-3.5" />
-              <span>发布第一篇帖子</span>
+              <span>{t('forum.createFirstPost')}</span>
             </Button>
           ) : null}
         </div>
@@ -549,7 +552,7 @@ export const ChannelForumBoard = memo(function ChannelForumBoard({
                       {post.pinnedAt ? (
                         <span className="inline-flex items-center gap-0.5 rounded bg-amber-500/12 px-1.5 py-0.5 text-[10.5px] font-medium text-amber-500">
                           <BookmarkIcon className="size-2.5" />
-                          置顶
+                          {t('forum.pinnedTag')}
                         </span>
                       ) : null}
                       <ForumStatusBadge status={status} />
@@ -566,12 +569,12 @@ export const ChannelForumBoard = memo(function ChannelForumBoard({
 
                     {tags.length > 0 ? (
                       <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                        {tags.map((t) => (
+                        {tags.map((tag) => (
                           <span
-                            key={t}
+                            key={tag}
                             className="rounded-full bg-(--biu-color-bg-muted) px-2 py-0.5 text-[11px] text-(--biu-color-text-muted)"
                           >
-                            {t}
+                            {tag}
                           </span>
                         ))}
                       </div>
@@ -594,7 +597,7 @@ export const ChannelForumBoard = memo(function ChannelForumBoard({
                           void handleQuickStatus(post, status === 'resolved' ? 'open' : 'resolved')
                         }}
                       >
-                        {status === 'resolved' ? '重开' : '标为已解决'}
+                        {status === 'resolved' ? t('header.reopen') : t('header.markResolved')}
                       </button>
                     ) : null}
                   </div>
@@ -616,9 +619,9 @@ export const ChannelForumBoard = memo(function ChannelForumBoard({
                       <AiAvatar seed={post.senderId || post.id} size={16} className="shrink-0 rounded-full" />
                     )}
                     <span className="truncate font-medium text-(--biu-color-text-muted)">{post.senderName}</span>
-                    <span>发布于 {formatShortTime(post.createdAt)}</span>
+                    <span>{t('forum.postedAt', { time: formatShortTime(post.createdAt, undefined, locale) })}</span>
                     {post.attachments && post.attachments.length > 0 ? (
-                      <span>· {post.attachments.length} 个附件</span>
+                      <span>{t('forum.attachmentCount', { count: post.attachments.length })}</span>
                     ) : null}
                   </div>
                   <div className="flex items-center gap-2.5 tabular-nums">
@@ -631,7 +634,11 @@ export const ChannelForumBoard = memo(function ChannelForumBoard({
                         ))}
                       </span>
                     ) : null}
-                    <span>{replyCount > 0 ? `最后回复 ${formatShortTime(lastActiveAt)}` : '暂无回复'}</span>
+                    <span>
+                      {replyCount > 0
+                        ? t('forum.lastReplyAt', { time: formatShortTime(lastActiveAt, undefined, locale) })
+                        : t('forum.noReplies')}
+                    </span>
                   </div>
                 </div>
               </div>

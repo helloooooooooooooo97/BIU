@@ -1,3 +1,5 @@
+import { useT } from '@biu/public-i18n/react'
+import { DIAGNOSTICS_I18N_NS, ensureDiagnosticsLocales } from './locales/index.ts'
 import {
   formatBytes,
   formatCount,
@@ -5,6 +7,8 @@ import {
   type DiagnosticsCacheEntry,
   type DiagnosticsSnapshot,
 } from './types.ts'
+
+ensureDiagnosticsLocales()
 
 function utilizationTone(ratio: number): '' | 'is-warn' | 'is-danger' {
   if (ratio >= 0.9) return 'is-danger'
@@ -17,6 +21,7 @@ function sortCaches(caches: DiagnosticsCacheEntry[]): DiagnosticsCacheEntry[] {
 }
 
 export function DiagnosticsCachesHeapTab({ snapshot }: { snapshot: DiagnosticsSnapshot }) {
+  const t = useT(DIAGNOSTICS_I18N_NS)
   const caches = sortCaches(snapshot.caches)
   const heapSpaces = snapshot.profiler.heapSpaces
   const { dbFiles, memory } = snapshot.runtime
@@ -26,12 +31,12 @@ export function DiagnosticsCachesHeapTab({ snapshot }: { snapshot: DiagnosticsSn
     <div className="biu-diag-section" data-testid="diag-tab-caches-heap">
       <div className="biu-diag-section">
         <div className="biu-diag-section-head">
-          <h4 className="biu-diag-section-title">BoundedMap 缓存水位 ({caches.length})</h4>
-          <span className="biu-diag-muted">监控有界缓存容量占用，排查抖动或容量瓶颈</span>
+          <h4 className="biu-diag-section-title">{t('caches.boundedTitle', { count: caches.length })}</h4>
+          <span className="biu-diag-muted">{t('caches.boundedSubtitle')}</span>
         </div>
 
         {caches.length === 0 ? (
-          <div className="biu-diag-empty">当前没有已注册的 BoundedMap 缓存统计</div>
+          <div className="biu-diag-empty">{t('caches.boundedEmpty')}</div>
         ) : (
           <div className="biu-diag-grid-2" data-testid="diag-caches-grid">
             {caches.map((cache) => {
@@ -64,24 +69,24 @@ export function DiagnosticsCachesHeapTab({ snapshot }: { snapshot: DiagnosticsSn
 
       <div className="biu-diag-section">
         <div className="biu-diag-section-head">
-          <h4 className="biu-diag-section-title">V8 堆空间分布 (Heap Spaces)</h4>
+          <h4 className="biu-diag-section-title">{t('caches.heapTitle')}</h4>
           <span className="biu-diag-muted">
             External {formatBytes(memory.externalBytes)} · ArrayBuffers {formatBytes(memory.arrayBuffersBytes)}
           </span>
         </div>
 
         {heapSpaces.length === 0 ? (
-          <div className="biu-diag-empty">暂无 V8 Heap Spaces 统计</div>
+          <div className="biu-diag-empty">{t('caches.heapEmpty')}</div>
         ) : (
           <div className="biu-diag-table-wrap">
             <table className="biu-diag-table" data-testid="diag-heap-spaces-table">
               <thead>
                 <tr>
-                  <th>空间名称</th>
-                  <th className="is-num">已使用</th>
-                  <th className="is-num">总分配</th>
-                  <th className="is-num">可用</th>
-                  <th style={{ width: 120 }}>使用率</th>
+                  <th>{t('caches.colSpaceName')}</th>
+                  <th className="is-num">{t('caches.colUsed')}</th>
+                  <th className="is-num">{t('caches.colTotal')}</th>
+                  <th className="is-num">{t('caches.colAvailable')}</th>
+                  <th style={{ width: 120 }}>{t('caches.colUtilization')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -120,19 +125,19 @@ export function DiagnosticsCachesHeapTab({ snapshot }: { snapshot: DiagnosticsSn
 
       <div className="biu-diag-section">
         <div className="biu-diag-section-head">
-          <h4 className="biu-diag-section-title">SQLite 文件 / WAL 与连接池</h4>
-          <span className="biu-diag-muted">WAL 持续增长通常意味着长读事务阻碍 checkpoint</span>
+          <h4 className="biu-diag-section-title">{t('caches.sqliteTitle')}</h4>
+          <span className="biu-diag-muted">{t('caches.sqliteSubtitle')}</span>
         </div>
         <div className="biu-diag-grid-3" data-testid="diag-db-files-grid">
           <div className="biu-diag-card is-flat">
             <div className="biu-diag-card-label">biu.sqlite</div>
             <div className="biu-diag-kv-list">
               <div className="biu-diag-kv">
-                <span className="biu-diag-kv-key">主库体积</span>
+                <span className="biu-diag-kv-key">{t('caches.mainDbSize')}</span>
                 <span className="biu-diag-kv-val">{formatBytes(dbFiles.biuBytes)}</span>
               </div>
               <div className="biu-diag-kv">
-                <span className="biu-diag-kv-key">WAL 体积</span>
+                <span className="biu-diag-kv-key">{t('caches.walSize')}</span>
                 <span className="biu-diag-kv-val">{formatBytes(dbFiles.biuWalBytes)}</span>
               </div>
             </div>
@@ -142,29 +147,32 @@ export function DiagnosticsCachesHeapTab({ snapshot }: { snapshot: DiagnosticsSn
             <div className="biu-diag-card-label">events.sqlite</div>
             <div className="biu-diag-kv-list">
               <div className="biu-diag-kv">
-                <span className="biu-diag-kv-key">主库体积</span>
+                <span className="biu-diag-kv-key">{t('caches.mainDbSize')}</span>
                 <span className="biu-diag-kv-val">{formatBytes(dbFiles.eventsBytes)}</span>
               </div>
               <div className="biu-diag-kv">
-                <span className="biu-diag-kv-key">WAL 体积</span>
+                <span className="biu-diag-kv-key">{t('caches.walSize')}</span>
                 <span className="biu-diag-kv-val">{formatBytes(dbFiles.eventsWalBytes)}</span>
               </div>
             </div>
           </div>
 
           <div className="biu-diag-card is-flat">
-            <div className="biu-diag-card-label">连接池与会话缓存</div>
+            <div className="biu-diag-card-label">{t('caches.poolCardTitle')}</div>
             <div className="biu-diag-kv-list">
               <div className="biu-diag-kv">
-                <span className="biu-diag-kv-key">SQLite 连接 / 引用</span>
+                <span className="biu-diag-kv-key">{t('caches.poolConnRefs')}</span>
                 <span className="biu-diag-kv-val">
                   {formatCount(dbFiles.poolConnections)} / {formatCount(dbFiles.poolRefs)}
                 </span>
               </div>
               <div className="biu-diag-kv">
-                <span className="biu-diag-kv-key">Session 缓存</span>
+                <span className="biu-diag-kv-key">{t('overview.sessionCache')}</span>
                 <span className="biu-diag-kv-val">
-                  {formatCount(sessionCacheEntries)} 条 · {formatBytes(sessionCacheBytes)}
+                  {t('caches.sessionCacheMeta', {
+                    count: formatCount(sessionCacheEntries),
+                    size: formatBytes(sessionCacheBytes),
+                  })}
                 </span>
               </div>
             </div>

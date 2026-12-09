@@ -1,4 +1,8 @@
 import { useId } from 'react'
+import { t as translate } from '@biu/public-i18n'
+import { BIU_UI_I18N_NS, ensureBiuUiLocales } from './locales/index.ts'
+
+ensureBiuUiLocales()
 
 export type WorkspaceAvatarPreset = {
   id: string
@@ -8,29 +12,42 @@ export type WorkspaceAvatarPreset = {
 
 export const DEFAULT_WORKSPACE_AVATAR_PRESET_ID = 'deep-sea'
 
+function makeWorkspacePreset(
+  id: string,
+  colors: readonly [string, string, string],
+): WorkspaceAvatarPreset {
+  return {
+    id,
+    get label() {
+      return translate(`workspaceAvatar.${id}`, undefined, { ns: BIU_UI_I18N_NS })
+    },
+    colors,
+  }
+}
+
 /**
  * 空间头像预设配色，参考官网 BIU 圆形品牌标记（brand-mark.tsx）。
  * 默认第一项为深海配色（与 public/favicon.svg 默认 BIU icon 一致）。
  */
 export const WORKSPACE_AVATAR_PRESETS: readonly WorkspaceAvatarPreset[] = [
-  { id: 'deep-sea', label: '深海（默认）', colors: ['#1e3a8a', '#0ea5e9', '#0f172a'] },
-  { id: 'polar', label: '极地', colors: ['#a5d8ff', '#4dabf7', '#1864ab'] },
-  { id: 'midnight', label: '午夜', colors: ['#4c1d95', '#7c3aed', '#1e1b4b'] },
-  { id: 'vivid', label: '鲜亮', colors: ['#ff6b35', '#4ecdc4', '#ffe66d'] },
-  { id: 'candy', label: '糖果', colors: ['#ff9ecd', '#7de2d1', '#fdf0a8'] },
-  { id: 'lime', label: '青柠', colors: ['#c3f53c', '#4ade80', '#166534'] },
-  { id: 'sunshine', label: '暖阳', colors: ['#f59e0b', '#ef4444', '#7c2d12'] },
-  { id: 'sunset', label: '落日', colors: ['#fb923c', '#e11d48', '#581c87'] },
-  { id: 'terracotta', label: '赤陶', colors: ['#e07a5f', '#d1495b', '#7d1a2b'] },
-  { id: 'velocity', label: '速度', colors: ['#0066b1', '#662d91', '#e4002b'] },
-  { id: 'racetrack', label: '赛道', colors: ['#1a1a1a', '#e4002b', '#f5f5f5'] },
-  { id: 'forest', label: '森林', colors: ['#86efac', '#16a34a', '#14532d'] },
-  { id: 'desert', label: '沙漠', colors: ['#fcd34d', '#d97706', '#78350f'] },
-  { id: 'cherry-blossom', label: '樱花', colors: ['#fbcfe8', '#f472b6', '#9d174d'] },
-  { id: 'tundra', label: '苔原', colors: ['#a7f3d0', '#5eead4', '#134e4a'] },
-  { id: 'monochrome', label: '单色', colors: ['#8a8a8a', '#5f5f5f', '#333333'] },
-  { id: 'ink', label: '墨阶', colors: ['#f5f5f5', '#a3a3a3', '#404040'] },
-  { id: 'warm-gray', label: '暖灰', colors: ['#e8ddd3', '#b3a498', '#6b5f55'] },
+  makeWorkspacePreset('deep-sea', ['#1e3a8a', '#0ea5e9', '#0f172a']),
+  makeWorkspacePreset('polar', ['#a5d8ff', '#4dabf7', '#1864ab']),
+  makeWorkspacePreset('midnight', ['#4c1d95', '#7c3aed', '#1e1b4b']),
+  makeWorkspacePreset('vivid', ['#ff6b35', '#4ecdc4', '#ffe66d']),
+  makeWorkspacePreset('candy', ['#ff9ecd', '#7de2d1', '#fdf0a8']),
+  makeWorkspacePreset('lime', ['#c3f53c', '#4ade80', '#166534']),
+  makeWorkspacePreset('sunshine', ['#f59e0b', '#ef4444', '#7c2d12']),
+  makeWorkspacePreset('sunset', ['#fb923c', '#e11d48', '#581c87']),
+  makeWorkspacePreset('terracotta', ['#e07a5f', '#d1495b', '#7d1a2b']),
+  makeWorkspacePreset('velocity', ['#0066b1', '#662d91', '#e4002b']),
+  makeWorkspacePreset('racetrack', ['#1a1a1a', '#e4002b', '#f5f5f5']),
+  makeWorkspacePreset('forest', ['#86efac', '#16a34a', '#14532d']),
+  makeWorkspacePreset('desert', ['#fcd34d', '#d97706', '#78350f']),
+  makeWorkspacePreset('cherry-blossom', ['#fbcfe8', '#f472b6', '#9d174d']),
+  makeWorkspacePreset('tundra', ['#a7f3d0', '#5eead4', '#134e4a']),
+  makeWorkspacePreset('monochrome', ['#8a8a8a', '#5f5f5f', '#333333']),
+  makeWorkspacePreset('ink', ['#f5f5f5', '#a3a3a3', '#404040']),
+  makeWorkspacePreset('warm-gray', ['#e8ddd3', '#b3a498', '#6b5f55']),
 ]
 
 /**

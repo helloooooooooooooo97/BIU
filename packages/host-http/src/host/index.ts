@@ -50,6 +50,7 @@ import {
   createStructuredLogger,
   generateRequestId,
   getCurrentRequestId,
+  getCurrentRequestLocale,
   getRequestContext,
   isLoopbackAddress,
   isMetricsRequestLoopback,
@@ -68,6 +69,15 @@ import {
   type StructuredLoggerOptions,
   type WsStatsSnapshot,
 } from './observability.ts'
+import {
+  DEFAULT_LOCALE,
+  LOCALE_HEADER,
+  SUPPORTED_LOCALES,
+  normalizeLocaleTag,
+  parseAcceptLanguage,
+  parseRequestLocale,
+  type SupportedLocale,
+} from './locale.ts'
 
 export const HTTP_KEEP_ALIVE_TIMEOUT_MS = 65_000
 export const HTTP_HEADERS_TIMEOUT_MS = 70_000
@@ -104,12 +114,15 @@ export function applyServerTimeouts(server: Server) {
 }
 
 export {
+  DEFAULT_LOCALE,
   DEFAULT_MAX_METRIC_ROUTES,
   HostMetricsRegistry,
+  LOCALE_HEADER,
   MAX_REQUEST_ID_LENGTH,
   OVERFLOW_ROUTE_KEY,
   PayloadTooLargeError,
   REQUEST_ID_HEADER,
+  SUPPORTED_LOCALES,
   buildCorsHeaders,
   buildSecurityHeaders,
   createStructuredLogger,
@@ -118,6 +131,7 @@ export {
   encodeHttpPayloadAsync,
   generateRequestId,
   getCurrentRequestId,
+  getCurrentRequestLocale,
   getRequestContext,
   isDroppableStreamEvent,
   isLoopbackAddress,
@@ -127,8 +141,11 @@ export {
   maxBodyBytesForPath,
   mergeVaryHeader,
   negotiateEncoding,
+  normalizeLocaleTag,
   normalizeRoutePath,
   paintDocumentTheme,
+  parseAcceptLanguage,
+  parseRequestLocale,
   readBody,
   resolveLogLevel,
   resolveRequestId,
@@ -145,6 +162,7 @@ export {
   type RouteMetricsSnapshot,
   type StructuredLogger,
   type StructuredLoggerOptions,
+  type SupportedLocale,
   type WsStatsSnapshot,
 }
 
@@ -347,7 +365,7 @@ export class HttpService extends Service {
       '/healthz/metrics',
       async (route) => {
         if (!this.canAccessMetrics(route.req, route.query)) {
-          route.send(403, { error: 'metrics endpoint requires loopback or authentication' })
+          route.send(403, { error: 'metrics endpoint requires loopback or authentication', code: 'FORBIDDEN' })
           return
         }
         const formatParam = String(route.query.get('format') ?? '')
@@ -420,7 +438,7 @@ export class HttpService extends Service {
         const accountId = currentAccountId()
         const workspaceId = currentRequestWorkspaceId()
         if (!accountId || !workspaceId) {
-          route.send(401, { error: '需要登录并指定空间' })
+          route.send(401, { error: '需要登录并指定空间', code: 'UNAUTHORIZED' })
           return
         }
         const { token } = extractRequestTokens(route.req)
@@ -447,7 +465,7 @@ export class HttpService extends Service {
         const accountId = currentAccountId()
         const workspaceId = currentRequestWorkspaceId()
         if (!accountId || !workspaceId) {
-          route.send(401, { error: '需要登录并指定空间' })
+          route.send(401, { error: '需要登录并指定空间', code: 'UNAUTHORIZED' })
           return
         }
         const { bearerToken, cookieToken } = extractRequestTokens(route.req)

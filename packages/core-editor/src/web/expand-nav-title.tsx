@@ -1,10 +1,12 @@
 import { useEffect, useState, type KeyboardEvent } from 'react'
+import { useT } from '@biu/public-i18n/react'
+import { EDITOR_I18N_NS } from './locales/index.ts'
 
 export function ExpandNavTitle({
   value,
   readOnly,
   testId,
-  placeholder = '标题',
+  placeholder,
   onCommit,
 }: {
   value: string
@@ -13,6 +15,8 @@ export function ExpandNavTitle({
   placeholder?: string
   onCommit: (next: string) => void
 }) {
+  const t = useT(EDITOR_I18N_NS)
+  const resolvedPlaceholder = placeholder ?? t('common.title')
   const [draft, setDraft] = useState(value)
   useEffect(() => {
     setDraft(value)
@@ -32,8 +36,8 @@ export function ExpandNavTitle({
       data-biu-ignore
       readOnly={readOnly}
       value={draft}
-      placeholder={placeholder}
-      aria-label="标题"
+      placeholder={resolvedPlaceholder}
+      aria-label={t('common.title')}
       onMouseDown={(event) => event.stopPropagation()}
       onChange={(event) => setDraft(event.target.value)}
       onBlur={commit}

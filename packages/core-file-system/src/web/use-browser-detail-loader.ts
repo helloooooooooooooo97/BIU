@@ -13,6 +13,7 @@ import { FSDB_DETAIL_REFRESH_EVENT } from './fsdb-events.ts'
 import { rememberPrefetchedContent, rememberPrefetchedRecord } from './record-prefetch.ts'
 import { KeyedSerialQueue, PendingFieldPatchTracker } from './record-write-queue.ts'
 import { pullTags } from './tag-catalog.ts'
+import { fsT } from './locales/index.ts'
 
 export interface UseBrowserDetailLoaderOptions {
   dataPath: string
@@ -137,7 +138,7 @@ export function useBrowserDetailLoader(opts: UseBrowserDetailLoaderOptions) {
         setDetailBody(null)
         setDetailDoc(null)
         setDetailBodyStatus('failed')
-        setDetailBodyError(error instanceof Error ? error.message : '正文加载失败')
+        setDetailBodyError(error instanceof Error ? error.message : fsT('mutation.bodyLoadFailed'))
       })
       .finally(() => {
         if (bodyAbortRef.current === controller) bodyAbortRef.current = null

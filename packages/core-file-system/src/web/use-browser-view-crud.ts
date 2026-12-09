@@ -6,6 +6,7 @@ import { fetchMemberViews, releaseMemberView } from './authz-api.ts'
 import type { FilterGroup, SortRule } from '../query-logic.ts'
 import type { ViewMode } from './fields.ts'
 import { FSDB_CRUMB_LABELS_EVENT, FSDB_SHARES_CHANGE_EVENT, emitFsdbEvent } from './fsdb-events.ts'
+import { fsT } from './locales/index.ts'
 import {
   canDeleteSavedView,
   canEditSavedView,
@@ -160,7 +161,7 @@ export function createBrowserViewCrud(opts: BrowserViewCrudOptions) {
         rollbackPendingViewOp(path, opId)
         syncPaintedState(path)
         if (viewWriteQueue.isLatest(path, queueGen) && gen === viewsWriteGenRef.current) {
-          setViewsSaveError(outcome.error || '视图保存失败，请重试')
+          setViewsSaveError(outcome.error || fsT('mutation.viewSaveFailed'))
         }
         return false
       }
@@ -237,7 +238,8 @@ export function createBrowserViewCrud(opts: BrowserViewCrudOptions) {
 
   function uniqueViewName(base: string, listed: SavedView[] = paintListedViews(collectionPath)) {
     const names = new Set(listed.map((item) => item.name))
-    if (base === '新视图' || !names.has(base)) return base
+    const newViewLabel = fsT('mutation.newView')
+    if (base === '新视图' || base === newViewLabel || !names.has(base)) return base
     let n = 2
     while (names.has(`${base} ${n}`)) n += 1
     return `${base} ${n}`
@@ -251,7 +253,7 @@ export function createBrowserViewCrud(opts: BrowserViewCrudOptions) {
   ): SavedView {
     return {
       id: newSavedViewId(),
-      name: uniqueViewName('新视图', listed),
+      name: uniqueViewName(fsT('mutation.newView'), listed),
       mode: 'table',
       locked: false,
       sortField: 'title',
@@ -327,7 +329,7 @@ export function createBrowserViewCrud(opts: BrowserViewCrudOptions) {
           ...source,
           ...viewOverrides,
           id: newSavedViewId(),
-          name: uniqueViewName(`${source.name} 副本`),
+          name: uniqueViewName(fsT('mutation.viewCopy', { name: source.name })),
           locked: false,
           ephemeral: undefined,
           createdBy: undefined,
@@ -338,7 +340,7 @@ export function createBrowserViewCrud(opts: BrowserViewCrudOptions) {
         }
       : {
           id: newSavedViewId(),
-          name: uniqueViewName(`${activeView?.name ?? title} 副本`),
+          name: uniqueViewName(fsT('mutation.viewCopy', { name: activeView?.name ?? title })),
           mode,
           locked: false,
           sortField,
@@ -489,7 +491,7 @@ export function createBrowserViewCrud(opts: BrowserViewCrudOptions) {
     setViewMenuOpen(false)
     if (view.ephemeral) return
     if (view.locked) {
-      setViewsSaveError('视图已锁定，请先解锁后再删除')
+      setViewsSaveError(fsT('mutation.viewLockedDelete'))
       return
     }
     if (externalViews) {
@@ -508,7 +510,7 @@ export function createBrowserViewCrud(opts: BrowserViewCrudOptions) {
     const stored = loadViews(path)
     const currentVisible = path === collectionPath ? viewsRef.current : stored
     if (!canRemoveCollectionView(currentVisible, view)) {
-      setViewsSaveError(view.shareScope === 'workspace' ? '至少保留一个空间视图' : '至少保留一个视图')
+      setViewsSaveError(view.shareScope === 'workspace' ? fsT('mutation.keepOneWorkspaceView') : fsT('mutation.keepOneView'))
       return
     }
     const removedId = view.id

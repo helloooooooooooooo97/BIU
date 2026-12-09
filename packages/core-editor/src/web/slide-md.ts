@@ -1,19 +1,41 @@
 import { WASH_TONES } from './color-swatches.ts'
 import { takePageBlockFence } from './page-block-meta.ts'
 import { takeCodeFence } from './code-md.ts'
+import { tEditor } from './locales/index.ts'
 
 export const SLIDE_LAYOUTS = ['title', 'split', 'hero', 'trio', 'stack'] as const
 export type SlideLayout = (typeof SLIDE_LAYOUTS)[number]
 
-export const SLIDE_LAYOUT_META: Record<SlideLayout, { label: string; slots: number; columns: number[]; rows?: number[] }> = {
-  title: { label: '标题', slots: 2, columns: [1], rows: [1, 2] },
-  split: { label: '对开', slots: 2, columns: [1, 1] },
-  hero: { label: '主从', slots: 2, columns: [1.4, 1] },
-  trio: { label: '三列', slots: 3, columns: [1, 1, 1] },
-  stack: { label: '纵叠', slots: 3, columns: [1], rows: [1, 1, 1] },
+type SlideLayoutMeta = { label: string; slots: number; columns: number[]; rows?: number[] }
+
+function layoutMeta(labelKey: string, slots: number, columns: number[], rows?: number[]): SlideLayoutMeta {
+  return {
+    get label() {
+      return tEditor(labelKey)
+    },
+    slots,
+    columns,
+    ...(rows ? { rows } : {}),
+  }
 }
 
-export const SLIDE_LAYOUT_PRESETS = SLIDE_LAYOUTS.map((id) => ({ id, ...SLIDE_LAYOUT_META[id] }))
+export const SLIDE_LAYOUT_META: Record<SlideLayout, SlideLayoutMeta> = {
+  title: layoutMeta('slide.layoutTitle', 2, [1], [1, 2]),
+  split: layoutMeta('slide.layoutSplit', 2, [1, 1]),
+  hero: layoutMeta('slide.layoutHero', 2, [1.4, 1]),
+  trio: layoutMeta('slide.layoutTrio', 3, [1, 1, 1]),
+  stack: layoutMeta('slide.layoutStack', 3, [1], [1, 1, 1]),
+}
+
+export const SLIDE_LAYOUT_PRESETS = SLIDE_LAYOUTS.map((id) => ({
+  id,
+  get label() {
+    return SLIDE_LAYOUT_META[id].label
+  },
+  slots: SLIDE_LAYOUT_META[id].slots,
+  columns: SLIDE_LAYOUT_META[id].columns,
+  ...(SLIDE_LAYOUT_META[id].rows ? { rows: SLIDE_LAYOUT_META[id].rows } : {}),
+}))
 
 export function isSlideLayout(value: unknown): value is SlideLayout {
   return (SLIDE_LAYOUTS as readonly string[]).includes(String(value))
@@ -137,7 +159,11 @@ export function takeSlideFence(src: string): SlideFence | null {
   return { raw, layout, bg: parseSlideBg(slideAttrs.bg), title: slideTitleAttr(head[2] ?? ''), cells: cells.length ? cells : [''] }
 }
 
-export function emptySlideJSON(layout: SlideLayout = 'split', bg = '', title = '幻灯片') {
+export function isDefaultSlideTitle(name: string): boolean {
+  return name === '幻灯片' || name === 'Slide' || name === tEditor('slide.defaultTitle')
+}
+
+export function emptySlideJSON(layout: SlideLayout = 'split', bg = '', title = tEditor('slide.defaultTitle')) {
   const slots = SLIDE_LAYOUT_META[layout].slots
   return {
     type: 'slide',
@@ -154,6 +180,6 @@ export function slideFenceOpen(layout: SlideLayout, bg?: unknown, title?: unknow
   const token = slideBgToken(bg)
   if (token) parts.push(`bg=${token}`)
   const name = String(title ?? '').trim()
-  if (name && name !== '幻灯片') parts.push(`title=${JSON.stringify(name)}`)
+  if (name && !isDefaultSlideTitle(name)) parts.push(`title=${JSON.stringify(name)}`)
   return `:::slide {${parts.join(' ')}}`
 }

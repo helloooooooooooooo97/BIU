@@ -13,6 +13,7 @@ import { DATA_COLLECTION_PATH, DATA_MODULE } from './database-path.ts'
 import { BoundedMap } from './bounded-map.ts'
 import { upsertEntities } from './entity-store.ts'
 import { idbDeletePrefix, idbGet, idbPut } from './idb-cache.ts'
+import { fsSharedT } from '../shared/locales/index.ts'
 import { registerWorkspaceCache } from './workspace-client-store.ts'
 import {
   flattenTagColumns,
@@ -894,7 +895,7 @@ export function seedListCacheSnap(row: DbRecord, groupBy?: string): ListCacheSna
     total: 1,
     stat: null,
     groupBy: groupBy ?? '',
-    groupBuckets: groupBy ? [{ key, label: key || '未填', rows: [row], total: 1 }] : [],
+    groupBuckets: groupBy ? [{ key, label: key || fsSharedT('common.empty'), rows: [row], total: 1 }] : [],
   }
 }
 
@@ -1082,9 +1083,9 @@ export function listHoldFromCache(cached: ListCacheSnap, view: SavedView | null,
   const tagColsByKey = new Map(flattenTagColumns(tags).map((item) => [item.key, item]))
   return {
     columns: keys.map((key) => {
-      if (key === 'actions') return { key, kind: 'action' as const, field: { type: 'action' as const, label: '动作' } }
-      if (key === 'shareScope') return { key, kind: 'select' as const, field: { type: 'select' as const, label: '分享' } }
-      if (key === 'shareRole') return { key, kind: 'select' as const, field: { type: 'select' as const, label: '权限' } }
+      if (key === 'actions') return { key, kind: 'action' as const, field: { type: 'action' as const, label: fsSharedT('builtinField.actions') } }
+      if (key === 'shareScope') return { key, kind: 'select' as const, field: { type: 'select' as const, label: fsSharedT('builtinField.shareScope') } }
+      if (key === 'shareRole') return { key, kind: 'select' as const, field: { type: 'select' as const, label: fsSharedT('builtinField.shareRole') } }
       const tagCol = tagColsByKey.get(key)
       if (tagCol) return tagCol
       const parsedTag = parseTagFlatColumnKey(key)
@@ -1102,7 +1103,7 @@ export function listHoldFromCache(cached: ListCacheSnap, view: SavedView | null,
       return {
         key,
         kind: field ? resolveFieldType(field) : 'string',
-        field: field ?? { type: 'string' as const, label: key === label ? '标题' : key },
+        field: field ?? { type: 'string' as const, label: key === label ? fsSharedT('builtinField.title') : key },
       }
     }),
     columnWidths: normalizeColumnWidths(view?.columnWidths),

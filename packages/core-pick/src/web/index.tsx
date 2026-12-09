@@ -1,6 +1,8 @@
 import type { Context } from 'cordis'
 import type { SlotsService } from '@biu/web-slots'
+import { useT } from '@biu/public-i18n/react'
 import { CursorArrowRaysIcon } from '@heroicons/react/16/solid'
+import { PICK_I18N_NS } from './locales/index.ts'
 import { PickService, usePickService, usePickState } from './service.ts'
 import { PickOverlay } from './overlay.tsx'
 
@@ -16,15 +18,17 @@ export const name = 'pick-ui'
 export const inject = ['slots']
 
 function PickToggle() {
+  const t = useT(PICK_I18N_NS)
   const pick = usePickService()
   const state = usePickState(pick)
+  const label = t('toggle.label')
   return (
     <button
       type="button"
       className={`project-chip project-chip-icon-only project-chip-pick-toggle relative${state.picking ? ' is-active' : ''}`}
       aria-pressed={state.picking}
-      aria-label="选取"
-      data-dock-tip="选取"
+      aria-label={label}
+      data-dock-tip={label}
       data-testid="pick-toggle"
       onClick={() => pick?.toggle()}
     >

@@ -4,12 +4,14 @@ import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
 import { apiFetch, ApiHttpError, registerApiRequestInterceptor } from '@biu/web-client/api-client'
 import { callApi, type CallApiOptions } from '@biu/web-client/typed-api'
 import { KeyedSingleflight, registerWorkspaceCache } from '@biu/web-client/cache'
+import { t } from '@biu/public-i18n'
 import {
   ACCOUNT_CONTRACTS,
   type ApiContract,
   type ContractBody,
   type ContractResponse,
 } from '@biu/types/api-contracts'
+import './locales/index.ts'
 import { clearWorkspaceId, readWorkspaceId, writeSessionWorkspaceId } from './tenant-fetch.ts'
 
 export const ACCOUNT_KEY = 'biu.account.token'
@@ -65,7 +67,7 @@ export async function readAvatarFile(file: File) {
     const image = await new Promise<HTMLImageElement>((resolve, reject) => {
       const img = new Image()
       img.onload = () => resolve(img)
-      img.onerror = () => reject(new Error('无法读取图片'))
+      img.onerror = () => reject(new Error(t('shell:error.readImageFailed')))
       img.src = url
     })
     const canvas = document.createElement('canvas')
@@ -73,7 +75,7 @@ export async function readAvatarFile(file: File) {
     canvas.width = size
     canvas.height = size
     const ctx = canvas.getContext('2d')
-    if (!ctx) throw new Error('无法裁切头像')
+    if (!ctx) throw new Error(t('shell:error.cropAvatarFailed'))
     const edge = Math.min(image.width, image.height)
     ctx.drawImage(image, (image.width - edge) / 2, (image.height - edge) / 2, edge, edge, 0, 0, size, size)
     return canvas.toDataURL('image/jpeg', 0.84)
@@ -112,10 +114,10 @@ export function writeAccountToken(next: string) {
 }
 
 export function workspaceRoleLabel(role: string) {
-  if (role === 'owner') return '所有者'
-  if (role === 'admin') return '管理员'
-  if (role === 'viewer') return '访客'
-  return '成员'
+  if (role === 'owner') return t('shell:collab.role.owner')
+  if (role === 'admin') return t('shell:collab.role.admin')
+  if (role === 'viewer') return t('shell:collab.role.viewer')
+  return t('shell:collab.role.member')
 }
 
 export function canManageWorkspaceRole(role: string | undefined) {
@@ -136,7 +138,11 @@ export function defaultSessionPath(sessions: Array<{ id?: string; updatedAt?: nu
 }
 
 /** 带 HTTP 状态码的请求错误，用于区分「凭证失效」和「网络/服务故障」。 */
-export type AccountFetchError = Error & { status?: number }
+export type AccountFetchError = Error & {
+  status?: number
+  code?: string
+  body?: { error?: string; code?: string }
+}
 
 /** 只有这两个状态码才算凭证真的失效，此时才应该清 token。 */
 export function isAuthFailure(err: unknown): boolean {
@@ -156,8 +162,13 @@ function buildAccountHeaders(token: string, extra?: HeadersInit): Headers {
 function toAccountFetchError(error: unknown): never {
   if (error instanceof ApiHttpError) {
     const bodyErr = typeof error.body?.error === 'string' && error.body.error ? error.body.error : ''
-    const err = new Error(bodyErr || '请求失败') as AccountFetchError
+    const err = new Error(bodyErr || t('shell:error.requestFailed')) as AccountFetchError
     err.status = error.status
+    const bodyCode = typeof error.body?.code === 'string' && error.body.code ? error.body.code : undefined
+    if (bodyCode) err.code = bodyCode
+    if (error.body && typeof error.body === 'object') {
+      err.body = error.body as { error?: string; code?: string }
+    }
     throw err
   }
   throw error
@@ -184,11 +195,13 @@ export async function accountFetch(token: string, path: string, init?: RequestIn
     ...init,
     headers: buildAccountHeaders(token, init?.headers),
   })
-  const body = (await res.json().catch(() => ({}))) as { error?: string }
+  const body = (await res.json().catch(() => ({}))) as { error?: string; code?: string }
   if (!res.ok) {
-    // message 保持原样（调用方按文案判断），另附 status 供上层区分。
-    const err = new Error(body.error || '请求失败') as AccountFetchError
+    // message 保持原样（调用方按文案判断），另附 status / code / body 供上层区分与多语言错误翻译。
+    const err = new Error(body.error || t('shell:error.requestFailed')) as AccountFetchError
     err.status = res.status
+    if (body.code) err.code = body.code
+    err.body = body
     throw err
   }
   return body as Record<string, unknown>

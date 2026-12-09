@@ -1,4 +1,5 @@
 import type { PageBanner, PageBannerKind } from './page-banner.ts'
+import { fsSharedT } from './shared/locales/index.ts'
 
 export const BANNER_STYLE_IDS = ['epic', 'history', 'photo', 'gradient', 'solid', 'minimal', 'ambient'] as const
 export type BannerStyleId = (typeof BANNER_STYLE_IDS)[number]
@@ -11,6 +12,10 @@ export const BANNER_STYLE_LABEL: Record<BannerStyleId, string> = {
   solid: '极简纯色',
   minimal: '极简艺术',
   ambient: '细腻动态',
+}
+
+export function bannerStyleLabel(style: BannerStyleId): string {
+  return fsSharedT(`bannerStyle.${style}`)
 }
 
 export type BannerPreset = {

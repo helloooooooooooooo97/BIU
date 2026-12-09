@@ -9,6 +9,7 @@
     ".": "./src/index.ts",
     "./app-events": "./src/app-events.ts",
     "./api-client": "./src/api-client.ts",
+    "./i18n-interceptor": "./src/i18n-interceptor.ts",
     "./cache": "./src/cache.ts",
     "./client-storage": "./src/client-storage.ts",
     "./external-store": "./src/external-store.ts",
@@ -22,6 +23,7 @@
     "./local-index": "./src/local-index.ts"
   },
   "dependencies": {
+    "@biu/public-i18n": "0.1.0",
     "@biu/types": "0.1.0",
     "web-vitals": "^6.2.3",
     "zustand": "^5.0.15"

@@ -68,6 +68,7 @@ import { normalizeCollectionPath } from '../paths.ts'
 import { ensureFsdbStyle } from './fsdb-style.ts'
 import { listenOpenTag } from './tag-catalog.ts'
 import { DataSidebarSlot } from './data-sidebar-slot.tsx'
+import { fsT } from './locales/index.ts'
 
 const ShareRoot = lazy(() => import('./share-page.tsx').then((m) => ({ default: m.ShareRoot })))
 const CollectionBrowser = lazy(() => import('./browser.tsx').then((m) => ({ default: m.CollectionBrowser })))
@@ -416,9 +417,9 @@ export function apply(ctx: Context) {
     const dbBlock = editor.registerBlock({
       kind: 'database',
       plugin: name,
-      label: '数据库',
+      label: fsT('browser.database'),
       blockType: 'basic',
-      hint: '嵌入数据表视图，视图配置保存在附件 JSON 中',
+      hint: fsT('browser.databaseBlockHint'),
       aliases: ['db', 'database', 'table', '数据', '数据库', '数据表'],
       assets: ['file'],
       defaults: () => {

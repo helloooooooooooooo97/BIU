@@ -34,6 +34,35 @@ let view: BrowserView | null = null
 let win: BrowserWindow | null = null
 let browserPanelReady = false
 
+type DesktopLocale = 'zh-CN' | 'en-US'
+type DesktopLocalePreference = 'system' | DesktopLocale
+
+function normalizeDesktopLocale(raw: unknown): DesktopLocale | null {
+  if (typeof raw !== 'string') return null
+  const cleaned = raw.trim().replace(/_/g, '-').toLowerCase()
+  if (!cleaned || cleaned === 'system' || cleaned === '*') return null
+  if (cleaned === 'zh' || cleaned.startsWith('zh-')) return 'zh-CN'
+  if (cleaned === 'en' || cleaned.startsWith('en-')) return 'en-US'
+  return null
+}
+
+function resolveSystemLocale(): DesktopLocale {
+  let raw = ''
+  try {
+    raw = app.getLocale?.() ?? ''
+  } catch {
+    raw = ''
+  }
+  return (
+    normalizeDesktopLocale(raw) ??
+    normalizeDesktopLocale(Intl.DateTimeFormat().resolvedOptions().locale) ??
+    'zh-CN'
+  )
+}
+
+let uiLocalePreference: DesktopLocalePreference = 'system'
+let activeUiLocale: DesktopLocale = resolveSystemLocale()
+
 /** 前端报上来的矩形（CSS 像素，相对窗口内容区）。 */
 let rect: { x: number; y: number; width: number; height: number } | null = null
 /** 面板没有指针交互需求时（比如被别的 tab 盖住）藏起来。 */
@@ -327,6 +356,28 @@ function attachEvents(wc: Electron.WebContents) {
     send('biu:browser:error', { code, desc, url })
   })
 }
+
+ipcMain.handle('biu:get-system-locale', () => resolveSystemLocale())
+
+ipcMain.handle('biu:set-locale', (_event, rawLocale: unknown) => {
+  const systemLocale = resolveSystemLocale()
+  if (typeof rawLocale === 'string' && rawLocale.trim().toLowerCase() === 'system') {
+    uiLocalePreference = 'system'
+    activeUiLocale = systemLocale
+  } else {
+    const normalized = normalizeDesktopLocale(rawLocale)
+    if (normalized) {
+      uiLocalePreference = normalized
+      activeUiLocale = normalized
+    }
+  }
+  return {
+    ok: true,
+    locale: activeUiLocale,
+    preference: uiLocalePreference,
+    systemLocale,
+  }
+})
 
 ipcMain.on('biu:browser:cmd', async (_event, cmd: Cmd) => {
   if (cmd.type === 'bounds') {
@@ -655,6 +706,7 @@ async function startHost() {
       BIU_PLUGIN_DEV_DIR: pluginDevDir,
       BIU_PLUGIN_VERSIONS_DIR: pluginVersionsDir,
       BIU_PLUGIN_STATE: process.env.BIU_PLUGIN_STATE || join(pluginDir, 'store.json'),
+      BIU_LOCALE: activeUiLocale,
     },
   })
   hostChild = child

@@ -1,6 +1,10 @@
 import { useState, type ReactNode } from 'react'
+import { useT } from '@biu/public-i18n/react'
 import { TagChip, TagChips } from './index.ts'
+import { BIU_UI_I18N_NS, ensureBiuUiLocales } from './locales/index.ts'
 import { DbMenu, PickOption, PickPanel, ensureDbSearchStyle } from './search-menu.tsx'
+
+ensureBiuUiLocales()
 
 export function CellMulti({
   values,
@@ -24,6 +28,8 @@ export function CellMulti({
   onChipClick?: (value: string) => void
 }) {
   ensureDbSearchStyle()
+  const t = useT(BIU_UI_I18N_NS)
+  const resolvedPlaceholder = placeholder ?? t('select.addTag')
   const [open, setOpen] = useState(autoOpen)
   const [query, setQuery] = useState('')
   const [boxEl, setBoxEl] = useState<HTMLDivElement | null>(null)
@@ -65,7 +71,7 @@ export function CellMulti({
         tabIndex={0}
         aria-haspopup="dialog"
         aria-expanded={open}
-        aria-label={placeholder ?? '添加标签'}
+        aria-label={resolvedPlaceholder}
         onClick={() => setOpen(true)}
         onKeyDown={(event) => {
           if (event.key === 'Enter' || event.key === ' ') {
@@ -91,7 +97,7 @@ export function CellMulti({
         <DbMenu anchor={boxEl} onClose={close}>
           <PickPanel
             query={query}
-            placeholder={placeholder ?? '添加标签'}
+            placeholder={resolvedPlaceholder}
             onQuery={setQuery}
             onEnter={() => {
               if (available[0]) add(available[0].value)
@@ -112,7 +118,7 @@ export function CellMulti({
                 </TagChips>
               ) : null
             }
-            empty={!available.length && !canCreate ? <div className="db-search-empty">没有匹配项</div> : null}
+            empty={!available.length && !canCreate ? <div className="db-search-empty">{t('select.noMatches')}</div> : null}
           >
             {available.map((item) => (
               <PickOption key={item.value} value={item.value} selected={values.includes(item.value)} onClick={() => add(item.value)}>
@@ -121,7 +127,7 @@ export function CellMulti({
             ))}
             {canCreate ? (
               <PickOption value={`__create__:${query.trim()}`} onClick={() => add(query.trim())}>
-                添加 <TagChip id={query.trim()} label={query.trim()} />
+                {t('select.addPrefix')} <TagChip id={query.trim()} label={query.trim()} />
               </PickOption>
             ) : null}
           </PickPanel>

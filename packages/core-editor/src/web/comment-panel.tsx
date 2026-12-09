@@ -14,10 +14,12 @@ import { runWithFinally } from '@biu/web-client/async-utils'
 import { HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'
 import { OVERLAY_Z, overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
 import { useMemberDirectory } from '@biu/core-file-system/person-cell'
+import { useT } from '@biu/public-i18n/react'
 import { TrashGlyph } from '@biu/web-session-view/trash-glyph'
 import type { CommentAnchor } from './comment-anchor.ts'
 import type { CommentItem, CommentThread } from './comment-store.ts'
 import type { CommentFilter } from './editor-view-state.ts'
+import { EDITOR_I18N_NS } from './locales/index.ts'
 
 export type { CommentFilter }
 
@@ -54,6 +56,7 @@ function CommentAuthorBadge({
   item: CommentItem
   members: ReadonlyMap<string, CommentMemberInfo>
 }) {
+  const t = useT(EDITOR_I18N_NS)
   const person = item.createdBy
   const accountId = person?.kind === 'user' ? String(person.accountId ?? '').trim() : ''
   const sessionId = person?.kind === 'agent' ? String(person.sessionId ?? '').trim() : ''
@@ -62,7 +65,7 @@ function CommentAuthorBadge({
     member?.name ||
     (person?.name && person.name.trim()) ||
     item.author ||
-    '用户'
+    t('comment.defaultAuthor')
   const avatar =
     member?.avatar ||
     (person?.kind === 'user' && typeof person.avatar === 'string' ? person.avatar.trim() : '')
@@ -84,7 +87,7 @@ function CommentAuthorBadge({
         type="button"
         className="editor-comment-author editor-comment-author-btn"
         data-testid="editor-comment-author-link"
-        title={`查看成员：${displayName}`}
+        title={t('comment.viewMember', { name: displayName })}
         onClick={(e) => {
           e.stopPropagation()
           openCommentAuthor(item)
@@ -153,6 +156,7 @@ function CommentThreadCard({
   onDelete: (id: string) => void
   onAskAi?: (thread: CommentThread) => void
 }) {
+  const t = useT(EDITOR_I18N_NS)
   const { root, replies } = thread
   const quoteText = root.anchor?.quote || root.anchor?.originalQuote || ''
   return (
@@ -167,7 +171,7 @@ function CommentThreadCard({
       {quoteText ? (
         <div className={`editor-comment-quote${detached ? ' is-detached' : ''}`} title={quoteText}>
           <span>{quoteText}</span>
-          {detached ? <em className="editor-comment-detached-tag">原文已变更或删除</em> : null}
+          {detached ? <em className="editor-comment-detached-tag">{t('comment.detachedTag')}</em> : null}
         </div>
       ) : null}
 
@@ -179,8 +183,8 @@ function CommentThreadCard({
             <button
               type="button"
               className="editor-comment-icon-btn"
-              aria-label="交给 AI 处理"
-              title="交给 AI 处理"
+              aria-label={t('comment.askAi')}
+              title={t('comment.askAi')}
               onClick={() => onAskAi(thread)}
             >
               <ChatBubbleLeftRightIcon aria-hidden className="size-[13px]" />
@@ -189,8 +193,8 @@ function CommentThreadCard({
           <button
             type="button"
             className="editor-comment-icon-btn"
-            aria-label={root.status === 'open' ? '解决批注' : '重新打开批注'}
-            title={root.status === 'open' ? '解决' : '重新打开'}
+            aria-label={root.status === 'open' ? t('comment.resolveAria') : t('comment.reopenAria')}
+            title={root.status === 'open' ? t('comment.resolve') : t('comment.reopen')}
             onClick={() => onSetStatus(root.status === 'open' ? 'resolved' : 'open')}
           >
             {root.status === 'open' ? (
@@ -202,8 +206,8 @@ function CommentThreadCard({
           <button
             type="button"
             className="editor-comment-icon-btn is-danger"
-            aria-label="删除批注"
-            title="删除"
+            aria-label={t('comment.deleteAria')}
+            title={t('comment.delete')}
             onClick={() => onDelete(root.id)}
           >
             <TrashGlyph aria-hidden className="size-[13px]" />
@@ -224,8 +228,8 @@ function CommentThreadCard({
                   <button
                     type="button"
                     className="editor-comment-icon-btn is-danger"
-                    aria-label="删除回复"
-                    title="删除回复"
+                    aria-label={t('comment.deleteReply')}
+                    title={t('comment.deleteReply')}
                     onClick={() => onDelete(reply.id)}
                   >
                     <TrashGlyph aria-hidden className="size-[12px]" />
@@ -242,8 +246,8 @@ function CommentThreadCard({
         <input
           type="text"
           className="editor-comment-reply-input"
-          placeholder="回复…"
-          aria-label="回复批注"
+          placeholder={t('comment.replyPlaceholder')}
+          aria-label={t('comment.replyAria')}
           value={replyValue}
           onChange={(e) => onReplyChange(e.target.value)}
           onKeyDown={(e) => {
@@ -290,6 +294,7 @@ export function CommentPanel({
   onSelectThread: (threadId: string) => void
   onAskAi?: (thread: CommentThread) => void
 }) {
+  const t = useT(EDITOR_I18N_NS)
   const [draftBody, setDraftBody] = useState('')
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({})
   const [submitting, setSubmitting] = useState(false)
@@ -399,7 +404,7 @@ export function CommentPanel({
     <aside
       className={`editor-comment-rail${usePositionedRail ? ' is-anchored' : ''}`}
       data-testid="editor-comment-panel"
-      aria-label="文档批注"
+      aria-label={t('comment.panelAria')}
       style={layout ? { minHeight: layout.totalHeight } : undefined}
     >
       <div className="editor-comment-list">
@@ -417,7 +422,7 @@ export function CommentPanel({
               ref={draftInputRef}
               className="editor-comment-input"
               rows={3}
-              placeholder="输入批注内容… (Enter 发送，Shift+Enter 换行)"
+              placeholder={t('comment.composerPlaceholder')}
               value={draftBody}
               onChange={(e) => setDraftBody(e.target.value)}
               onKeyDown={(e) => {
@@ -433,7 +438,7 @@ export function CommentPanel({
             />
             <div className="editor-comment-composer-actions">
               <button type="button" className="editor-comment-btn" onClick={onCancelDraft}>
-                取消
+                {t('comment.cancel')}
               </button>
               <button
                 type="button"
@@ -441,7 +446,7 @@ export function CommentPanel({
                 disabled={!draftBody.trim() || submitting}
                 onClick={() => void submitDraft()}
               >
-                发送
+                {t('comment.send')}
               </button>
             </div>
           </div>
@@ -561,6 +566,7 @@ export function CommentInlinePopover({
   onDelete: (id: string) => Promise<void> | void
   onAskAi?: (thread: CommentThread) => void
 }) {
+  const t = useT(EDITOR_I18N_NS)
   const [draftBody, setDraftBody] = useState('')
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({})
   const [submitting, setSubmitting] = useState(false)
@@ -650,7 +656,7 @@ export function CommentInlinePopover({
         className={target.kind === 'compose' ? 'editor-inline-edit editor-comment-compose-pill' : 'editor-comment-popover'}
         data-testid={target.kind === 'compose' ? 'editor-comment-popover-compose' : 'editor-comment-popover-view'}
         role="dialog"
-        aria-label={target.kind === 'compose' ? '添加批注' : '查看批注'}
+        aria-label={target.kind === 'compose' ? t('comment.addDialogAria') : t('comment.viewDialogAria')}
         style={{ top: pos.top, left: pos.left, zIndex }}
         onMouseDown={(e) => e.stopPropagation()}
       >
@@ -663,8 +669,8 @@ export function CommentInlinePopover({
               ref={draftInputRef}
               type="text"
               className="editor-inline-edit-input"
-              placeholder="添加批注…"
-              aria-label="输入批注内容"
+              placeholder={t('comment.inlinePlaceholder')}
+              aria-label={t('comment.inlineInputAria')}
               value={draftBody}
               disabled={submitting}
               onChange={(e) => setDraftBody(e.target.value)}
@@ -679,7 +685,7 @@ export function CommentInlinePopover({
           <button
             type="button"
             className="editor-inline-edit-submit"
-            aria-label="发送批注"
+            aria-label={t('comment.sendAria')}
             disabled={!draftBody.trim() || submitting}
             onClick={() => void submitDraft()}
           >
@@ -715,7 +721,7 @@ export function CommentInlinePopover({
               className="editor-comment-popover-all"
               onClick={() => onOpenAll(viewedThreads[0]?.root.id)}
             >
-              查看全部批注 ({totalOpenCount})
+              {t('comment.viewAll', { count: totalOpenCount })}
             </button>
           ) : null}
         </div>

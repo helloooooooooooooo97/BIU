@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState, type Dispatch, type SetStateAction } from 'react'
 import type { NavigateFunction } from 'react-router-dom'
+import { useT } from '@biu/public-i18n/react'
 import { emitAppEvent, onAppEvent, onAppEvents } from '@biu/web-client/app-events'
+import './locales/index.ts'
 import { bindHotkeys } from '@biu/biu-ui/hotkeys'
 import { hydrateWorkspaceProfile } from '@biu/web-client/workspace-profile'
 import { installGlobalWorkspaceTransport, syncWorkspaceEndpoint } from '@biu/web-client/workspace-transport'
@@ -88,12 +90,13 @@ export function useShellChatTarget({
     return raw === 'trajectory' ? raw : 'chat'
   }, [locationSearch])
 
+  const t = useT('shell')
   const currentAgentSession = useSessionViewValue(sessionSource, (state) =>
     activeAgentView !== 'chat' && state.sessionId
       ? state.sessions.find((item) => item.id === state.sessionId) ?? null
       : null,
   )
-  const currentAgentTitle = currentAgentSession?.title?.trim() || '对话'
+  const currentAgentTitle = currentAgentSession?.title?.trim() || t('shell.defaultAgentTitle')
   const closeAgentSubView = useCallback(() => {
     sessionView.clearInspectCall()
     const targetId = routeSessionId || sessionId

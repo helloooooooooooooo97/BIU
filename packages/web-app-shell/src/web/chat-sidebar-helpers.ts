@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
+import { getLocale, t } from '@biu/public-i18n'
 import { apiFetch } from '@biu/web-client/api-client'
 import { onAppEvents } from '@biu/web-client/app-events'
 import { TIME_BUCKET_ORDER, timeBucketForTimestamp } from '@biu/biu-ui/sidebar-filter-menu'
+import './locales/index.ts'
 import {
   buildSidebarSections,
   compareSessionRows,
@@ -118,8 +120,9 @@ export function filterSessionsByPrefs(
     return true
   })
   if (prefs.orderBy === 'name') {
+    const loc = getLocale()
     return [...filtered].sort(
-      (a, b) => a.title.localeCompare(b.title, 'zh-CN') || sessionActivityAt(b) - sessionActivityAt(a),
+      (a, b) => a.title.localeCompare(b.title, loc) || sessionActivityAt(b) - sessionActivityAt(a),
     )
   }
   return filtered
@@ -130,9 +133,10 @@ export function groupSessionsForSidebar(
   prefs: Pick<AgentSidebarPrefs, 'groupBy' | 'orderBy'>,
 ): SidebarSection[] {
   const base = buildSidebarSections(filteredSessions)
+  const loc = getLocale()
   const sortRows = (rows: SessionListItem[]) =>
     prefs.orderBy === 'name'
-      ? [...rows].sort((a, b) => a.title.localeCompare(b.title, 'zh-CN') || a.id.localeCompare(b.id))
+      ? [...rows].sort((a, b) => a.title.localeCompare(b.title, loc) || a.id.localeCompare(b.id))
       : [...rows].sort(compareSessionRows)
   if (prefs.groupBy === 'project') {
     if (prefs.orderBy === 'name') {
@@ -152,7 +156,7 @@ export function groupSessionsForSidebar(
     out.push({ ...pinnedSec, sessions: sortRows(pinnedSec.sessions ?? []) })
   }
   if (prefs.groupBy === 'none') {
-    out.push({ kind: 'project', label: '代理', sessions: sortRows(filteredSessions) })
+    out.push({ kind: 'project', label: t('shell:sidebar.agents'), sessions: sortRows(filteredSessions) })
     return out
   }
   const now = Date.now()
@@ -177,7 +181,7 @@ export function groupSessionsForSidebar(
       },
     ]
   })
-  out.push({ kind: 'project', label: '代理', groups })
+  out.push({ kind: 'project', label: t('shell:sidebar.agents'), groups })
   return out
 }
 

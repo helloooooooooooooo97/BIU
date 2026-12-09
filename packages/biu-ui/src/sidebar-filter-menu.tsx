@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { t as translate } from '@biu/public-i18n'
+import { useT } from '@biu/public-i18n/react'
 import { readStorageString, writeStorageString } from '@biu/web-client/client-storage'
 import { HeadlessPopover } from './headless-popover.tsx'
+import { BIU_UI_I18N_NS, ensureBiuUiLocales } from './locales/index.ts'
+
+ensureBiuUiLocales()
 
 export type SidebarFilterOption = {
   value: string
@@ -45,10 +50,10 @@ export type SidebarFilterMenuProps = {
 export type TimeBucketKey = 'today' | 'week' | 'month' | 'older'
 
 export const TIME_BUCKET_ORDER: ReadonlyArray<{ key: TimeBucketKey; label: string }> = [
-  { key: 'today', label: '今天' },
-  { key: 'week', label: '近 7 天' },
-  { key: 'month', label: '近 30 天' },
-  { key: 'older', label: '更早' },
+  { key: 'today', get label() { return translate('sidebarFilter.bucket.today', undefined, { ns: BIU_UI_I18N_NS }) } },
+  { key: 'week', get label() { return translate('sidebarFilter.bucket.week', undefined, { ns: BIU_UI_I18N_NS }) } },
+  { key: 'month', get label() { return translate('sidebarFilter.bucket.month', undefined, { ns: BIU_UI_I18N_NS }) } },
+  { key: 'older', get label() { return translate('sidebarFilter.bucket.older', undefined, { ns: BIU_UI_I18N_NS }) } },
 ]
 
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -189,7 +194,7 @@ function CheckGlyph() {
  */
 export function SidebarFilterMenu({
   testId = 'sidebar-filter',
-  title = '分组、排序与筛选',
+  title,
   grouping,
   ordering,
   shows,
@@ -198,6 +203,8 @@ export function SidebarFilterMenu({
   onResetFilters,
   action,
 }: SidebarFilterMenuProps) {
+  const t = useT(BIU_UI_I18N_NS)
+  const resolvedTitle = title ?? t('sidebarFilter.defaultTitle')
   const [open, setOpen] = useState(false)
   const [expandedId, setExpandedId] = useState<string | null>(null)
 
@@ -285,8 +292,8 @@ export function SidebarFilterMenu({
           type="button"
           data-testid={`${testId}-trigger`}
           data-active={hasNonDefaultView ? 'true' : 'false'}
-          title={title}
-          aria-label={title}
+          title={resolvedTitle}
+          aria-label={resolvedTitle}
           aria-haspopup="menu"
           aria-expanded={open}
           className={`grid size-6 shrink-0 cursor-pointer place-items-center rounded-md border-0 bg-transparent p-0 transition-colors hover:bg-(--biu-color-bg-hover) ${
@@ -320,7 +327,7 @@ export function SidebarFilterMenu({
                 className="flex h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-[8px] border-0 bg-transparent px-2.5 text-[12.5px] text-(--biu-color-text) transition-colors hover:bg-(--biu-color-bg-popover-hover)"
                 onClick={() => setExpandedId((prev) => (prev === '__shows__' ? null : '__shows__'))}
               >
-                <span className="truncate">显示</span>
+                <span className="truncate">{t('sidebarFilter.show')}</span>
                 <ChevronRightGlyph open={showsExpanded} />
               </button>
               {showsExpanded ? (
@@ -349,7 +356,7 @@ export function SidebarFilterMenu({
           <>
             <div className="my-1.5 h-px bg-(--biu-color-border)/60" />
             <div className="flex items-center justify-between px-2.5 py-1 text-[11px] font-medium text-(--biu-color-text-subtle)">
-              <span>筛选</span>
+              <span>{t('sidebarFilter.filter')}</span>
               {onResetFilters ? (
                 <button
                   type="button"
@@ -365,7 +372,7 @@ export function SidebarFilterMenu({
                     setExpandedId(null)
                   }}
                 >
-                  重置
+                  {t('sidebarFilter.reset')}
                 </button>
               ) : null}
             </div>

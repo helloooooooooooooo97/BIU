@@ -7,6 +7,7 @@ import {
   PaperAirplaneIcon,
   PlusIcon,
 } from '@heroicons/react/16/solid'
+import { useLocale, useT } from '@biu/public-i18n/react'
 import type { ChannelMemberView, ChannelWebhookView } from '../shared/channel-types.ts'
 import {
   createWebhookAction,
@@ -18,6 +19,7 @@ import {
   updateWebhookAgentAction,
 } from './channel-floating-manage-actions.ts'
 import { loadChannelWebhooks } from './channel-store.ts'
+import { CHANNELS_I18N_NS } from './locales/index.ts'
 
 export function ChannelFloatingWebhooksSection({
   channelId,
@@ -30,6 +32,8 @@ export function ChannelFloatingWebhooksSection({
   onError: (msg: string) => void
   onNotice: (msg: string) => void
 }) {
+  const t = useT(CHANNELS_I18N_NS)
+  const locale = useLocale()
   const [webhooks, setWebhooks] = useState<ChannelWebhookView[]>([])
   const [webhooksLoading, setWebhooksLoading] = useState(false)
   const [addWebhookOpen, setAddWebhookOpen] = useState(false)
@@ -84,7 +88,7 @@ export function ChannelFloatingWebhooksSection({
         setNewWebhookName('')
         setNewWebhookAgentId('')
         setAddWebhookOpen(false)
-        onNotice(`已生成 Webhook「${created.name}」，可复制链接给外部系统推送消息。`)
+        onNotice(t('webhooks.createdNotice', { name: created.name }))
       },
       onError,
       onFinish: () => setCreatingWebhook(false),
@@ -181,7 +185,7 @@ export function ChannelFloatingWebhooksSection({
       <div className="flex items-center justify-between px-1">
         <span className="inline-flex items-center gap-1 text-[11px] font-medium text-(--biu-color-text-subtle)">
           <BoltIcon className="size-3 text-amber-400" />
-          <span>Webhook 消息源 · {webhooks.length}</span>
+          <span>{t('webhooks.heading', { count: webhooks.length })}</span>
         </span>
         <button
           type="button"
@@ -194,7 +198,7 @@ export function ChannelFloatingWebhooksSection({
           onClick={() => setAddWebhookOpen((v) => !v)}
         >
           <PlusIcon className="size-3 shrink-0" />
-          <span>{addWebhookOpen ? '收起' : '新建'}</span>
+          <span>{addWebhookOpen ? t('common.collapse') : t('webhooks.newBtn')}</span>
         </button>
       </div>
 
@@ -213,20 +217,20 @@ export function ChannelFloatingWebhooksSection({
                 handleCreateWebhook()
               }
             }}
-            placeholder="消息源名称，如 GitHub 通知、监控告警…"
+            placeholder={t('webhooks.namePlaceholder')}
             data-testid="channel-webhook-name-input"
             className="h-7 w-full rounded-[7px] border-0 bg-(--biu-color-bg-popover) px-2 text-[11.5px] text-(--biu-color-text) outline-none placeholder:text-(--biu-color-text-subtle)"
           />
           {agentMembers.length > 0 ? (
             <label className="flex items-center justify-between gap-2 text-[11px] text-(--biu-color-text-subtle)">
-              <span className="shrink-0">自动唤醒 Agent</span>
+              <span className="shrink-0">{t('webhooks.autoTriggerAgent')}</span>
               <select
                 value={newWebhookAgentId}
                 onChange={(e) => setNewWebhookAgentId(e.target.value)}
                 data-testid="channel-webhook-agent-select"
                 className="h-6 min-w-0 flex-1 rounded-[6px] border-0 bg-(--biu-color-bg-popover) px-1.5 text-[11px] text-(--biu-color-text) outline-none"
               >
-                <option value="">不自动唤醒（仅推送）</option>
+                <option value="">{t('webhooks.autoTriggerNonePushOnly')}</option>
                 {agentMembers.map((ag) => (
                   <option key={ag.memberId} value={ag.memberId}>
                     @{ag.name}
@@ -241,7 +245,7 @@ export function ChannelFloatingWebhooksSection({
               className="h-6 cursor-pointer rounded-[6px] border-0 bg-transparent px-2 text-[11px] text-(--biu-color-text-muted) hover:text-(--biu-color-text)"
               onClick={() => setAddWebhookOpen(false)}
             >
-              取消
+              {t('common.cancel')}
             </button>
             <button
               type="button"
@@ -250,17 +254,17 @@ export function ChannelFloatingWebhooksSection({
               className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-[6px] border-0 bg-(--biu-color-text) px-2.5 text-[11px] font-medium text-(--biu-color-bg) transition-opacity hover:opacity-90 disabled:opacity-45"
               onClick={handleCreateWebhook}
             >
-              <span>{creatingWebhook ? '生成中…' : '生成 Webhook'}</span>
+              <span>{creatingWebhook ? t('webhooks.creating') : t('webhooks.createSubmit')}</span>
             </button>
           </div>
         </div>
       ) : null}
 
       {webhooksLoading ? (
-        <div className="px-1 text-[11px] text-(--biu-color-text-subtle)">加载消息源中…</div>
+        <div className="px-1 text-[11px] text-(--biu-color-text-subtle)">{t('webhooks.loading')}</div>
       ) : webhooks.length === 0 ? (
         <div className="px-1 text-[11px] leading-relaxed text-(--biu-color-text-subtle)">
-          生成专属接收链接，外部系统发送 POST（兼容 Slack / Discord 格式）即可推送消息到此频道。
+          {t('webhooks.emptyHint')}
         </div>
       ) : (
         <div className="space-y-1.5">
@@ -269,8 +273,9 @@ export function ChannelFloatingWebhooksSection({
             const isBusy = busyWebhookId === wh.id
             const urlCopied = copiedWebhookKey === `url:${wh.id}`
             const curlCopied = copiedWebhookKey === `curl:${wh.id}`
+            const curlTitle = t('webhooks.curlSampleTitle', { name: wh.name })
             const curlSnippet = fullUrl
-              ? `curl -X POST '${fullUrl}' -H 'Content-Type: application/json' -d '{"title":"来自 ${wh.name}","text":"Hello BIU!"}'`
+              ? `curl -X POST '${fullUrl}' -H 'Content-Type: application/json' -d '{"title":"${curlTitle}","text":"Hello BIU!"}'`
               : ''
             return (
               <div
@@ -298,7 +303,7 @@ export function ChannelFloatingWebhooksSection({
                         }`}
                         onClick={() => handleToggleWebhookEnabled(wh)}
                       >
-                        {wh.enabled ? '已启用' : '已停用'}
+                        {wh.enabled ? t('webhooks.enabled') : t('webhooks.disabled')}
                       </button>
                       <button
                         type="button"
@@ -307,12 +312,12 @@ export function ChannelFloatingWebhooksSection({
                         className="cursor-pointer border-0 bg-transparent p-0 text-[10.5px] text-(--biu-color-danger) opacity-80 hover:opacity-100 disabled:opacity-40"
                         onClick={() => handleDeleteWebhook(wh)}
                       >
-                        删除
+                        {t('common.delete')}
                       </button>
                     </>
                   ) : (
                     <span className="text-[10px] text-(--biu-color-text-subtle)">
-                      {wh.enabled ? '已启用' : '已停用'}
+                      {wh.enabled ? t('webhooks.enabled') : t('webhooks.disabled')}
                     </span>
                   )}
                 </div>
@@ -334,7 +339,7 @@ export function ChannelFloatingWebhooksSection({
                         onClick={() => copyWebhookText(`url:${wh.id}`, fullUrl)}
                       >
                         {urlCopied ? <CheckIcon className="size-2.5 text-emerald-400" /> : <DocumentDuplicateIcon className="size-2.5" />}
-                        <span>{urlCopied ? '已复制' : '复制'}</span>
+                        <span>{urlCopied ? t('common.copied') : t('common.copy')}</span>
                       </button>
                     </div>
 
@@ -346,7 +351,7 @@ export function ChannelFloatingWebhooksSection({
                         className="inline-flex h-5 cursor-pointer items-center gap-1 rounded-[5px] border-0 bg-(--biu-color-bg-elevated) px-1.5 text-[10.5px] text-(--biu-color-text-muted) hover:text-(--biu-color-text) disabled:opacity-50"
                         onClick={() => copyWebhookText(`curl:${wh.id}`, curlSnippet)}
                       >
-                        <span>{curlCopied ? '已复制 curl' : '复制 curl'}</span>
+                        <span>{curlCopied ? t('webhooks.copiedCurl') : t('webhooks.copyCurl')}</span>
                       </button>
                       <button
                         type="button"
@@ -356,7 +361,7 @@ export function ChannelFloatingWebhooksSection({
                         onClick={() => handleTestWebhook(wh)}
                       >
                         <PaperAirplaneIcon className="size-2.5" />
-                        <span>发测试消息</span>
+                        <span>{t('webhooks.sendTest')}</span>
                       </button>
                       <button
                         type="button"
@@ -366,13 +371,13 @@ export function ChannelFloatingWebhooksSection({
                         onClick={() => handleRotateWebhook(wh)}
                       >
                         <ArrowPathIcon className="size-2.5" />
-                        <span>重置密钥</span>
+                        <span>{t('webhooks.rotateSecret')}</span>
                       </button>
                     </div>
 
                     {agentMembers.length > 0 ? (
                       <div className="flex items-center justify-between gap-2 pt-0.5 text-[10.5px] text-(--biu-color-text-subtle)">
-                        <span className="shrink-0">自动唤醒</span>
+                        <span className="shrink-0">{t('webhooks.autoTriggerShort')}</span>
                         <select
                           disabled={isBusy}
                           value={wh.autoTriggerAgentId ?? ''}
@@ -380,7 +385,7 @@ export function ChannelFloatingWebhooksSection({
                           data-testid={`channel-webhook-agent-${wh.id}`}
                           className="h-5 min-w-0 flex-1 rounded-[5px] border-0 bg-(--biu-color-bg-popover)/80 px-1.5 text-[10.5px] text-(--biu-color-text) outline-none disabled:opacity-50"
                         >
-                          <option value="">不自动唤醒</option>
+                          <option value="">{t('webhooks.autoTriggerNone')}</option>
                           {agentMembers.map((ag) => (
                             <option key={ag.memberId} value={ag.memberId}>
                               @{ag.name}
@@ -393,11 +398,16 @@ export function ChannelFloatingWebhooksSection({
                 ) : null}
 
                 <div className="flex items-center justify-between text-[10px] text-(--biu-color-text-subtle)">
-                  <span>由 {wh.createdByName || '成员'} 创建</span>
+                  <span>{t('webhooks.createdBy', { name: wh.createdByName || t('common.member') })}</span>
                   <span>
                     {wh.lastUsedAt > 0
-                      ? `最近推送 ${new Date(wh.lastUsedAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}`
-                      : '尚未使用'}
+                      ? t('webhooks.lastUsed', {
+                          time: new Date(wh.lastUsedAt).toLocaleTimeString(locale, {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          }),
+                        })
+                      : t('webhooks.neverUsed')}
                   </span>
                 </div>
               </div>

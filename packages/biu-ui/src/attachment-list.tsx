@@ -1,5 +1,9 @@
 import { useEffect, useLayoutEffect, type ReactNode } from 'react'
+import { useT } from '@biu/public-i18n/react'
+import { BIU_UI_I18N_NS, ensureBiuUiLocales } from './locales/index.ts'
 import { ensureStyleTag } from './style-tag.ts'
+
+ensureBiuUiLocales()
 
 const useIsomorphicLayoutEffect = typeof document !== 'undefined' ? useLayoutEffect : useEffect
 
@@ -50,6 +54,7 @@ export function AttachmentMark({ href, name, path, onRemove }: {
   path?: string
   onRemove?: () => void
 }) {
+  const t = useT(BIU_UI_I18N_NS)
   useIsomorphicLayoutEffect(() => {
     ensureAttachmentListStyle()
   }, [])
@@ -67,8 +72,8 @@ export function AttachmentMark({ href, name, path, onRemove }: {
           className="biu-attachment-btn"
           href={href}
           download={name}
-          title="下载"
-          aria-label={`下载 ${name}`}
+          title={t('attachment.download')}
+          aria-label={t('attachment.downloadItem', { name })}
         >
           <DownloadMark />
         </a>
@@ -76,8 +81,8 @@ export function AttachmentMark({ href, name, path, onRemove }: {
           <button
             type="button"
             className="biu-attachment-btn is-danger"
-            title="删除"
-            aria-label={`删除 ${name}`}
+            title={t('attachment.delete')}
+            aria-label={t('attachment.deleteItem', { name })}
             onClick={(event) => {
               event.stopPropagation()
               onRemove()

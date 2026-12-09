@@ -1,5 +1,9 @@
 import { useEffect, useLayoutEffect, type CSSProperties, type ReactNode } from 'react'
+import { useT } from '@biu/public-i18n/react'
+import { BIU_UI_I18N_NS, ensureBiuUiLocales } from './locales/index.ts'
 import { ensureStyleTag } from './style-tag.ts'
+
+ensureBiuUiLocales()
 
 const useIsomorphicLayoutEffect = typeof document !== 'undefined' ? useLayoutEffect : useEffect
 
@@ -154,6 +158,7 @@ export function TagChip({
   icon?: ReactNode
   tone?: string
 }) {
+  const t = useT(BIU_UI_I18N_NS)
   useIsomorphicLayoutEffect(() => {
     ensureTagChipStyle()
   }, [])
@@ -170,7 +175,7 @@ export function TagChip({
         <button
           type="button"
           className="biu-tag-x"
-          aria-label={`移除 ${label}`}
+          aria-label={t('tagChip.removeAria', { label })}
           onClick={(event) => {
             event.stopPropagation()
             onRemove()

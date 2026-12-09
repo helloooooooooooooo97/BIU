@@ -1,10 +1,13 @@
 import { useState } from 'react'
 import { AdjustmentsHorizontalIcon, ChevronLeftIcon } from '@heroicons/react/16/solid'
 import { AnchorMenu } from '@biu/biu-ui/anchor-menu'
+import { useT } from '@biu/public-i18n/react'
 import { LayoutPrefsMenu } from './layout-prefs-menu.tsx'
+import { FS_NAMESPACE } from './locales/index.ts'
 import { usePagePrefs } from './page-width.ts'
 
 export function PaneConfigMenuItem() {
+  const t = useT(FS_NAMESPACE)
   const pagePrefs = usePagePrefs()
   const [anchor, setAnchor] = useState<HTMLElement | null>(null)
   return (
@@ -22,7 +25,7 @@ export function PaneConfigMenuItem() {
         }}
       >
         <AdjustmentsHorizontalIcon aria-hidden />
-        布局配置
+        {t('layout.paneConfig')}
         <ChevronLeftIcon aria-hidden className="fsdb-detail-more-caret" />
       </button>
       {anchor ? (

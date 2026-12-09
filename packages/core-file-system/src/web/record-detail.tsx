@@ -5,11 +5,13 @@ import type { CollectionSchema, DbRecord, FieldSpec } from '@biu/type-file-syste
 import type { EditorContentConflictState, EditorDoc } from '@biu/type-file-system/editor-doc'
 import { ChevronDownIcon, ChevronLeftIcon, ChevronUpIcon, ClockIcon, HashtagIcon, ShareIcon } from '@heroicons/react/16/solid'
 import { AnchorMenu, RecordEmojiBoard, RecordIconView, isRecordImageIcon } from '@biu/biu-ui'
+import { useT } from '@biu/public-i18n/react'
 import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
 import { TrashGlyph } from '@biu/web-session-view/trash-glyph'
 import { contentFieldKey, fieldHasValue, formatField, resolveFieldType } from './fields.ts'
 import { LocalText, type LocalTextHandle } from './controls.tsx'
 import { FieldGlyph, FilePreview } from './fsdb-cells.tsx'
+import { FS_NAMESPACE } from './locales/index.ts'
 import { PropertyRow } from './property-row.tsx'
 import { TagFieldsSummary } from './schema-field.tsx'
 import { idleTableIconKind } from './nav-glyphs.tsx'
@@ -75,6 +77,7 @@ function DetailTitleIcon({
   onChange: (next: string) => void
   locked?: boolean
 }) {
+  const t = useT(FS_NAMESPACE)
   const [open, setOpen] = useState(false)
   const [anchor, setAnchor] = useState<HTMLElement | null>(null)
   const active = isRecordActive(record)
@@ -102,8 +105,8 @@ function DetailTitleIcon({
         type="button"
         className={`fsdb-detail-title-icon ${isAvatar ? 'is-avatar' : ''}`}
         data-record-active={active ? '' : undefined}
-        title={emoji ? '更换图标或头像' : '设置图标或头像'}
-        aria-label={emoji ? `更换 ${label} 的图标` : `设置 ${label} 的图标`}
+        title={emoji ? t('record.detail.iconChangeTitle') : t('record.detail.iconSetTitle')}
+        aria-label={emoji ? t('record.detail.iconChangeAria', { label }) : t('record.detail.iconSetAria', { label })}
         onClick={(event) => {
           const btn = event.currentTarget
           setOpen((prev) => {
@@ -168,6 +171,7 @@ function RecordPaneMenu({
   share?: ReactNode
   shareLabel?: string
 }) {
+  const t = useT(FS_NAMESPACE)
   const [shareItem, setShareItem] = useState<HTMLElement | null>(null)
   const close = () => {
     setShareItem(null)
@@ -187,7 +191,7 @@ function RecordPaneMenu({
           }}
         >
           <ClockIcon aria-hidden />
-          历史记录
+          {t('record.detail.history')}
         </button>
       ) : null}
       {onDelete ? (
@@ -219,7 +223,7 @@ function RecordPaneMenu({
           }}
         >
           <ShareIcon aria-hidden />
-          {shareLabel || '分享'}
+          {shareLabel || t('record.detail.share')}
           <ChevronLeftIcon aria-hidden className="fsdb-detail-more-caret" />
         </button>
       ) : null}
@@ -254,6 +258,7 @@ function RecordFloatNav({
   onPrev?: () => void
   onNext?: () => void
 }) {
+  const t = useT(FS_NAMESPACE)
   const mark = useRef<HTMLSpanElement>(null)
   const [host, setHost] = useState<HTMLElement | null>(null)
   const active = Boolean(canPrev || canNext)
@@ -276,14 +281,26 @@ function RecordFloatNav({
   if (!active) return null
   const nav = (
     <div className="fsdb-detail-float-host">
-      <nav className="fsdb-detail-float-nav" aria-label="按视图顺序切换记录">
+      <nav className="fsdb-detail-float-nav" aria-label={t('record.detail.navAria')}>
         {canPrev ? (
-          <button type="button" className="fsdb-detail-float-btn" title="上一条" aria-label="上一条" onClick={onPrev}>
+          <button
+            type="button"
+            className="fsdb-detail-float-btn"
+            title={t('record.detail.prev')}
+            aria-label={t('record.detail.prev')}
+            onClick={onPrev}
+          >
             <ChevronUpIcon aria-hidden />
           </button>
         ) : null}
         {canNext ? (
-          <button type="button" className="fsdb-detail-float-btn" title="下一条" aria-label="下一条" onClick={onNext}>
+          <button
+            type="button"
+            className="fsdb-detail-float-btn"
+            title={t('record.detail.next')}
+            aria-label={t('record.detail.next')}
+            onClick={onNext}
+          >
             <ChevronDownIcon aria-hidden />
           </button>
         ) : null}
@@ -371,6 +388,7 @@ export function RecordDetail({
   onVisibleColumns?: (keys: string[]) => void
   columnMenu?: ReactNode
 }) {
+  const t = useT(FS_NAMESPACE)
   const title = labelOf(selected)
   const { hidden: contentHidden, Body: ContentView } = useRecordContentBody(collectionPath, selected, chrome)
   const recordPath = recordSourcePath(collectionPath, selected.id)
@@ -430,8 +448,8 @@ export function RecordDetail({
     }
   }, [inspectorPaneId, selected.id])
 
-  const shareLabel = collectionPath === PAGES_COLLECTION_PATH ? '分享页面' : '分享记录'
-  const deleteLabel = collectionPath === PAGES_COLLECTION_PATH ? '删除页面' : '删除记录'
+  const shareLabel = collectionPath === PAGES_COLLECTION_PATH ? t('record.detail.sharePage') : t('record.detail.shareRecord')
+  const deleteLabel = collectionPath === PAGES_COLLECTION_PATH ? t('record.detail.deletePage') : t('record.detail.deleteRecord')
   const paneMenu = (
     <RecordPaneMenu
       record={selected}
@@ -483,7 +501,7 @@ export function RecordDetail({
 
   return (
 <div className="fsdb-detail-stage">
-          <div className="fsdb-detail-screen" role="main" aria-label="记录详情">
+          <div className="fsdb-detail-screen" role="main" aria-label={t('record.detail.aria')}>
             <div className="fsdb-detail-split">
               <div className="fsdb-detail-main" ref={mainRef} data-testid="fsdb-detail-main">
                 <PageBanner
@@ -611,7 +629,7 @@ export function RecordDetail({
                             <span className="tasks-th-ico">
                               <FieldGlyph kind="string" />
                             </span>
-                            属性名
+                            {t('record.detail.propNameCol')}
                           </span>
                         </th>
                         <th>
@@ -619,7 +637,7 @@ export function RecordDetail({
                             <span className="tasks-th-ico">
                               <FieldGlyph kind="string" />
                             </span>
-                            属性值
+                            {t('record.detail.propValueCol')}
                           </span>
                         </th>
                       </tr>
@@ -667,7 +685,7 @@ export function RecordDetail({
                     )
                   })}
                   {actionProperty ? (
-                    <PropertyRow table field={{ type: 'action', label: '动作' }} fieldKey="actions">
+                    <PropertyRow table field={{ type: 'action', label: t('record.detail.actionLabel') }} fieldKey="actions">
                       <div className="fsdb-prop-val is-actions">{actionProperty}</div>
                     </PropertyRow>
                   ) : null}

@@ -5,6 +5,7 @@ import { registerBlockAssets } from '@biu/type-file-system'
 import { clientLog } from '@biu/web-client/event-log'
 import { setPageBlockPluginPhase } from './page-block-meta.ts'
 import { rememberSlashBlock } from './slash-memory.ts'
+import { tEditor } from './locales/index.ts'
 
 export type HeadingLevel = 1 | 2 | 3
 
@@ -140,35 +141,52 @@ export class BlockEditorService extends Service {
     if (!plugin) throw new Error('editor block needs plugin id')
     const kind = String(spec.kind ?? '').trim()
     if (!kind) {
-      const hint = 'type' in raw ? '（检测到传入了 type，请改为 kind）' : ''
+      const hint = 'type' in raw ? tEditor('service.typeHint') : ''
       throw new Error(`editor block needs kind${hint}`)
     }
     if (typeof spec.View !== 'function') {
       const wrong = ['render', 'component', 'Component'].find((k) => k in raw)
-      const hint = wrong ? `（检测到传入了 ${wrong}，请改为大写 View）` : ''
+      const hint = wrong ? tEditor('service.viewHint', { wrong }) : ''
       throw new Error(`editor block "${kind}" needs View component function${hint}`)
     }
     if (spec.assets === undefined) {
-      console.warn(`[${plugin}] 块 "${kind}" 未声明 assets，其 data 里的资产引用不会被登记，可能被 GC 回收`)
+      console.warn(tEditor('service.missingAssetsWarn', { plugin, kind }))
     } else {
       registerBlockAssets(kind, plugin, spec.assets)
     }
     const blockType = String(spec.blockType ?? kind).trim() || kind
-    const blockTypeLabel =
-      String(spec.blockTypeLabel ?? '').trim() || (blockType === BASIC_BLOCK_TYPE ? '基础模块' : spec.label)
-    const next = { ...spec, kind, plugin, blockType, blockTypeLabel }
-    clientLog('info', 'page-block', `登记块 ${kind}（${plugin}）`)
+    const hasCustomGroupLabel = Boolean(String(spec.blockTypeLabel ?? '').trim())
+    const next: EditorBlockSpec = Object.defineProperties(
+      { ...spec, kind, plugin, blockType },
+      {
+        label: {
+          enumerable: true,
+          get: () => spec.label,
+        },
+        hint: {
+          enumerable: true,
+          get: () => spec.hint,
+        },
+        blockTypeLabel: {
+          enumerable: true,
+          get: () =>
+            (hasCustomGroupLabel ? String(spec.blockTypeLabel ?? '').trim() : '') ||
+            (blockType === BASIC_BLOCK_TYPE ? tEditor('slash.basicGroup') : spec.label),
+        },
+      },
+    )
+    clientLog('info', 'page-block', tEditor('service.registerBlockLog', { kind, plugin }))
     return this.ctx.effect(() => {
       this.customBlocks.set(kind, next)
       if (spec.slash !== false) {
         rememberSlashBlock({
           kind,
           plugin,
-          label: spec.label,
-          hint: spec.hint ?? '自定义块',
+          label: next.label,
+          hint: next.hint ?? tEditor('slash.customBlock'),
           aliases: spec.aliases ?? [],
           blockType,
-          blockTypeLabel,
+          blockTypeLabel: next.blockTypeLabel ?? next.label,
         })
       }
       setPageBlockPluginPhase(plugin, 'ready')

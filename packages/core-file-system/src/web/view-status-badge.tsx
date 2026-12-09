@@ -1,28 +1,32 @@
 import { LockClosedIcon, UserGroupIcon, UserIcon, UsersIcon } from '@heroicons/react/16/solid'
+import type { TranslateFn } from '@biu/public-i18n'
+import { useT } from '@biu/public-i18n/react'
+import { FS_NAMESPACE, fsT } from './locales/index.ts'
 import type { SavedView, ViewShareScope } from './saved-view.ts'
 
 export function viewScopeMeta(
   view: Pick<SavedView, 'shareScope' | 'locked' | 'ephemeral'>,
-  opts?: { isMembersCollection?: boolean },
+  opts?: { isMembersCollection?: boolean; t?: TranslateFn },
 ) {
+  const t = opts?.t ?? fsT
   const scope: ViewShareScope = view.shareScope ?? 'workspace'
   const ScopeIcon = scope === 'personal' ? UserIcon : scope === 'shared' ? UsersIcon : UserGroupIcon
   const scopeLabel =
     scope === 'personal'
-      ? '私人视图'
+      ? t('view.scope.personal')
       : scope === 'shared'
-        ? '共享视图'
-        : '空间视图'
+        ? t('view.scope.shared')
+        : t('view.scope.workspace')
   const scopeDesc =
     scope === 'personal'
-      ? '私人视图 · 仅自己可见'
+      ? t('view.scope.personalDesc')
       : scope === 'shared'
-        ? '共享视图 · 指定成员可见'
-        : '空间视图 · 全员可见'
+        ? t('view.scope.sharedDesc')
+        : t('view.scope.workspaceDesc')
   const lockSuffix = view.locked
     ? opts?.isMembersCollection
-      ? ' · 动态成员组（管理员锁定）'
-      : ' · 已锁定配置'
+      ? t('view.scope.lockMembersSuffix')
+      : t('view.scope.lockSuffix')
     : ''
   return {
     scope,
@@ -43,7 +47,8 @@ export function ViewStatusBadge({
   isMembersCollection?: boolean
   className?: string
 }) {
-  const { scope, ScopeIcon, scopeLabel, title } = viewScopeMeta(view, { isMembersCollection })
+  const t = useT(FS_NAMESPACE)
+  const { scope, ScopeIcon, scopeLabel, title } = viewScopeMeta(view, { isMembersCollection, t })
   if (!isCloud && !view.locked) return null
   return (
     <span

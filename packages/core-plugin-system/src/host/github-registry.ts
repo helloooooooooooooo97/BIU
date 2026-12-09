@@ -3,9 +3,10 @@ import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { findRepoRoot } from '@biu/host-plugin-loader'
+import { parsePluginLocalesRecord, type PluginLocaleBundles } from '@biu/host-hub'
 import { hostPluginRegistryUrl } from '@biu/host-runtime/env'
 import { buildZipArchiveAsync, parseZipArchiveAsync, type ZipEntry } from './zip.ts'
-import type { StoreManifestContributes } from './plugin-create.ts'
+import { parseContributes, type StoreManifestContributes } from './plugin-manifest-io.ts'
 
 export const ALLOWED_GITHUB_HOSTS = new Set([
   'github.com',
@@ -50,6 +51,7 @@ export type RegistryPluginEntry = {
   hasHost: boolean
   headless?: boolean
   contributes?: StoreManifestContributes
+  locales?: PluginLocaleBundles
 }
 
 export type PluginRegistryDocument = {
@@ -362,10 +364,8 @@ function normalizeRegistryEntry(raw: unknown): RegistryPluginEntry | null {
   const hasWeb = r.hasWeb !== false
   const hasHost = r.hasHost === true
   const headless = r.headless === true ? true : undefined
-  const contributes =
-    r.contributes && typeof r.contributes === 'object' && !Array.isArray(r.contributes)
-      ? (r.contributes as StoreManifestContributes)
-      : undefined
+  const contributes = parseContributes(r.contributes)
+  const locales = parsePluginLocalesRecord(r.locales)
   return {
     id,
     name,
@@ -386,6 +386,7 @@ function normalizeRegistryEntry(raw: unknown): RegistryPluginEntry | null {
     hasHost,
     ...(headless ? { headless } : {}),
     ...(contributes ? { contributes } : {}),
+    ...(locales ? { locales } : {}),
   }
 }
 

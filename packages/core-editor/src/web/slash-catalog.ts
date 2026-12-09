@@ -16,6 +16,7 @@ import {
   pluginRecordPath,
   rememberedPageBlocks,
 } from './slash-memory.ts'
+import { tEditor } from './locales/index.ts'
 
 export type SlashItem = {
   id: string
@@ -35,103 +36,116 @@ function editorPageTitle(editor: Editor) {
   return root instanceof HTMLElement ? String(root.dataset.liveTitle ?? '').trim() : ''
 }
 
-const BASIC_GROUP = { blockType: BASIC_BLOCK_TYPE, blockTypeLabel: '基础模块' } as const
+function builtinSlashItem(spec: {
+  id: string
+  labelKey: string
+  hintKey: string
+  aliases: string[]
+  command: SlashItem['command']
+}): SlashItem {
+  return {
+    id: spec.id,
+    get label() {
+      return tEditor(spec.labelKey)
+    },
+    get hint() {
+      return tEditor(spec.hintKey)
+    },
+    aliases: spec.aliases,
+    blockType: BASIC_BLOCK_TYPE,
+    get blockTypeLabel() {
+      return tEditor('slash.basicGroup')
+    },
+    command: spec.command,
+  }
+}
 
 export const SLASH_ITEMS: SlashItem[] = [
-  {
+  builtinSlashItem({
     id: 'text',
-    label: '文本',
-    hint: '普通段落',
-    aliases: ['text', 'p', 'paragraph', '正文'],
+    labelKey: 'slash.text.label',
+    hintKey: 'slash.text.hint',
+    aliases: ['text', 'p', 'paragraph', '文本', '正文'],
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).toggleNode('paragraph', 'paragraph').run()
     },
-    ...BASIC_GROUP,
-  },
-  {
+  }),
+  builtinSlashItem({
     id: 'h1',
-    label: '标题 1',
-    hint: '大标题',
-    aliases: ['h1', 'heading', 'title', '标题'],
+    labelKey: 'slash.h1.label',
+    hintKey: 'slash.h1.hint',
+    aliases: ['h1', 'heading', 'title', '标题', '标题 1'],
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).setNode('heading', { level: 1 }).run()
     },
-    ...BASIC_GROUP,
-  },
-  {
+  }),
+  builtinSlashItem({
     id: 'h2',
-    label: '标题 2',
-    hint: '中标题',
-    aliases: ['h2', 'heading', '标题'],
+    labelKey: 'slash.h2.label',
+    hintKey: 'slash.h2.hint',
+    aliases: ['h2', 'heading', '标题', '标题 2'],
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).setNode('heading', { level: 2 }).run()
     },
-    ...BASIC_GROUP,
-  },
-  {
+  }),
+  builtinSlashItem({
     id: 'h3',
-    label: '标题 3',
-    hint: '小标题',
-    aliases: ['h3', 'heading', '标题'],
+    labelKey: 'slash.h3.label',
+    hintKey: 'slash.h3.hint',
+    aliases: ['h3', 'heading', '标题', '标题 3'],
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).setNode('heading', { level: 3 }).run()
     },
-    ...BASIC_GROUP,
-  },
-  {
+  }),
+  builtinSlashItem({
     id: 'bullet',
-    label: '无序列表',
-    hint: '项目符号',
-    aliases: ['ul', 'list', 'bullet', '列表'],
+    labelKey: 'slash.bullet.label',
+    hintKey: 'slash.bullet.hint',
+    aliases: ['ul', 'list', 'bullet', '无序列表', '列表'],
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).toggleBulletList().run()
     },
-    ...BASIC_GROUP,
-  },
-  {
+  }),
+  builtinSlashItem({
     id: 'ordered',
-    label: '有序列表',
-    hint: '数字编号',
-    aliases: ['ol', 'number', 'ordered', '列表'],
+    labelKey: 'slash.ordered.label',
+    hintKey: 'slash.ordered.hint',
+    aliases: ['ol', 'number', 'ordered', '有序列表', '列表'],
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).toggleOrderedList().run()
     },
-    ...BASIC_GROUP,
-  },
-  {
+  }),
+  builtinSlashItem({
     id: 'quote',
-    label: '引用',
-    hint: '引用块',
+    labelKey: 'slash.quote.label',
+    hintKey: 'slash.quote.hint',
     aliases: ['quote', 'blockquote', '引用'],
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).toggleNode('paragraph', 'paragraph').toggleBlockquote().run()
     },
-    ...BASIC_GROUP,
-  },
-  {
+  }),
+  builtinSlashItem({
     id: 'code',
-    label: '代码',
-    hint: '代码块',
+    labelKey: 'slash.code.label',
+    hintKey: 'slash.code.hint',
     aliases: ['code', 'pre', '代码'],
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).toggleCodeBlock().run()
     },
-    ...BASIC_GROUP,
-  },
-  {
+  }),
+  builtinSlashItem({
     id: 'divider',
-    label: '分割线',
-    hint: '分隔内容',
-    aliases: ['hr', 'divider', 'line', '分割'],
+    labelKey: 'slash.divider.label',
+    hintKey: 'slash.divider.hint',
+    aliases: ['hr', 'divider', 'line', '分割线', '分割'],
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).setHorizontalRule().run()
     },
-    ...BASIC_GROUP,
-  },
-  {
+  }),
+  builtinSlashItem({
     id: 'image',
-    label: '图片',
-    hint: '插入图片',
+    labelKey: 'slash.image.label',
+    hintKey: 'slash.image.hint',
     aliases: ['image', 'img', 'pic', '图片', 'photo'],
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).run()
@@ -140,48 +154,43 @@ export const SLASH_ITEMS: SlashItem[] = [
         editor.chain().focus().setImage({ src: picked.src, alt: picked.alt }).run()
       })
     },
-    ...BASIC_GROUP,
-  },
-  {
+  }),
+  builtinSlashItem({
     id: 'slide',
-    label: 'Slide',
-    hint: '一页多栏：格子里可再插画板、表格等块',
+    labelKey: 'slash.slide.label',
+    hintKey: 'slash.slide.hint',
     aliases: ['slide', 'deck', 'ppt', 'gamma', '幻灯片', '演示', '卡片'],
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).insertSlide('split').run()
     },
-    ...BASIC_GROUP,
-  },
-  {
+  }),
+  builtinSlashItem({
     id: 'table',
-    label: '表格',
-    hint: '插入表格',
+    labelKey: 'slash.table.label',
+    hintKey: 'slash.table.hint',
     aliases: ['table', 'grid', '表格'],
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()
     },
-    ...BASIC_GROUP,
-  },
-  {
+  }),
+  builtinSlashItem({
     id: 'math',
-    label: '公式',
-    hint: '块级 LaTeX',
+    labelKey: 'slash.math.label',
+    hintKey: 'slash.math.hint',
     aliases: ['math', 'latex', 'katex', 'formula', '公式', '方程'],
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).insertBlockMath({ latex: 'E = mc^2' }).run()
     },
-    ...BASIC_GROUP,
-  },
-  {
+  }),
+  builtinSlashItem({
     id: 'math-inline',
-    label: '行内公式',
-    hint: '行内 LaTeX',
+    labelKey: 'slash.mathInline.label',
+    hintKey: 'slash.mathInline.hint',
     aliases: ['inline math', 'inline latex', '行内公式', '行内'],
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).insertInlineMath({ latex: 'x^2' }).run()
     },
-    ...BASIC_GROUP,
-  },
+  }),
 ]
 
 function pickLocalImageSrc(editor: Editor) {
@@ -257,12 +266,12 @@ export function waitForPageBlock(plugin: string, kind?: string, timeoutMs = 2000
     const editor = getBlockEditor()
     const timer = setTimeout(() => {
       off()
-      reject(new Error(`${plugin} 启动超时`))
+      reject(new Error(tEditor('slash.startTimeout', { plugin })))
     }, timeoutMs)
     const check = () => {
       if (pageBlockPluginPhase(plugin) === 'failed' || pageBlockPluginPhase(plugin) === 'missing') {
         off()
-        reject(new Error(`${plugin} 启动失败`))
+        reject(new Error(tEditor('slash.startFailedError', { plugin })))
         return
       }
       const next = livePageBlock(plugin, kind)
@@ -300,7 +309,11 @@ export async function activateSlashBlock(editor: Editor, range: Range, plugin: s
   } catch (error) {
     const leftover = (getBlockEditor()?.blocks() ?? []).some((block) => block.plugin === id)
     if (!leftover) setPageBlockPluginPhase(id, 'failed')
-    clientLog('error', 'page-block', `${kind || id}（${id}）斜杠启动失败: ${clientLogErrorText(error)}`)
+    clientLog(
+      'error',
+      'page-block',
+      tEditor('slash.startFailedLog', { name: kind || id, plugin: id, error: clientLogErrorText(error) }),
+    )
   }
 }
 
@@ -311,12 +324,12 @@ function decorateSlashStatus(item: SlashItem): SlashItem {
   const hasLive = live.some((block) => block.kind === item.id || (item.id === plugin && block.plugin === plugin))
   if (hasLive) return { ...item, status: undefined, pluginHref: undefined }
   const phase = pageBlockPluginPhase(plugin)
-  if (phase === 'loading') return { ...item, status: 'loading', hint: '正在启动' }
+  if (phase === 'loading') return { ...item, status: 'loading', hint: tEditor('slash.starting') }
   if (phase === 'failed') {
-    return { ...item, status: 'failed', hint: '启动失败', pluginHref: pluginRecordPath(plugin) }
+    return { ...item, status: 'failed', hint: tEditor('slash.startFailed'), pluginHref: pluginRecordPath(plugin) }
   }
   if (phase === 'missing') {
-    return { ...item, status: 'failed', hint: '插件不存在', pluginHref: pluginRecordPath(plugin) }
+    return { ...item, status: 'failed', hint: tEditor('plugin.missing'), pluginHref: pluginRecordPath(plugin) }
   }
   return item
 }
@@ -327,6 +340,7 @@ export function slashCatalog(): SlashItem[] {
   const remembered = rememberedPageBlocks()
   const installed = installedPageBlocks()
   if (!extras.length && !blocks.length && !remembered.length && !installed.length) return SLASH_ITEMS
+  const basicGroupLabel = tEditor('slash.basicGroup')
   const map = new Map(SLASH_ITEMS.map((item) => [item.id, item]))
   for (const extra of extras) {
     if (extra.id === 'tag' || extra.id === 'page-tag') continue
@@ -336,8 +350,8 @@ export function slashCatalog(): SlashItem[] {
       label: extra.label ?? prev?.label ?? extra.id,
       hint: extra.hint ?? prev?.hint ?? '',
       aliases: extra.aliases ?? prev?.aliases ?? [],
-      blockType: prev?.blockType ?? BASIC_GROUP.blockType,
-      blockTypeLabel: prev?.blockTypeLabel ?? BASIC_GROUP.blockTypeLabel,
+      blockType: prev?.blockType ?? BASIC_BLOCK_TYPE,
+      blockTypeLabel: prev?.blockTypeLabel ?? basicGroupLabel,
       command: extra.insert
         ? ({ editor, range }) => runInsert(editor, range, extra.insert!)
         : (prev?.command ?? (({ editor, range }) => editor.chain().focus().deleteRange(range).run())),
@@ -351,10 +365,10 @@ export function slashCatalog(): SlashItem[] {
     map.set(block.kind, {
       id: block.kind,
       label: block.label,
-      hint: block.hint ?? '自定义块',
+      hint: block.hint ?? tEditor('slash.customBlock'),
       aliases: block.aliases ?? [],
       blockType,
-      blockTypeLabel: block.blockTypeLabel ?? (blockType === BASIC_BLOCK_TYPE ? '基础模块' : block.label),
+      blockTypeLabel: block.blockTypeLabel ?? (blockType === BASIC_BLOCK_TYPE ? basicGroupLabel : block.label),
       pluginId: block.plugin,
       command: ({ editor, range }) => {
         insertPageBlock(editor, range, block)
@@ -367,10 +381,10 @@ export function slashCatalog(): SlashItem[] {
     map.set(block.kind, {
       id: block.kind,
       label: block.label,
-      hint: block.hint || '自定义块',
+      hint: block.hint || tEditor('slash.customBlock'),
       aliases: block.aliases,
       blockType: block.blockType,
-      blockTypeLabel: block.blockTypeLabel,
+      blockTypeLabel: block.blockType === BASIC_BLOCK_TYPE ? basicGroupLabel : block.blockTypeLabel,
       pluginId: block.plugin,
       command: ({ editor, range }) => {
         void activateSlashBlock(editor, range, block.plugin, block.kind)
@@ -383,10 +397,10 @@ export function slashCatalog(): SlashItem[] {
     map.set(plugin.id, {
       id: plugin.id,
       label: plugin.label,
-      hint: plugin.hint || '页面块',
+      hint: plugin.hint || tEditor('slash.pageBlock'),
       aliases: [],
       blockType: INSTALLED_PAGE_BLOCK_TYPE,
-      blockTypeLabel: '页面块',
+      blockTypeLabel: tEditor('slash.pageBlock'),
       pluginId: plugin.id,
       command: ({ editor, range }) => {
         void activateSlashBlock(editor, range, plugin.id)
@@ -401,11 +415,12 @@ export type SlashGroup = { id: string; label: string; items: SlashItem[] }
 export function slashGroups(items: SlashItem[]): SlashGroup[] {
   const order: string[] = []
   const map = new Map<string, SlashGroup>()
+  const basicGroupLabel = tEditor('slash.basicGroup')
   for (const item of items) {
     const id = item.blockType || BASIC_BLOCK_TYPE
     let group = map.get(id)
     if (!group) {
-      group = { id, label: item.blockTypeLabel || (id === BASIC_BLOCK_TYPE ? '基础模块' : item.label), items: [] }
+      group = { id, label: item.blockTypeLabel || (id === BASIC_BLOCK_TYPE ? basicGroupLabel : item.label), items: [] }
       map.set(id, group)
       order.push(id)
     }

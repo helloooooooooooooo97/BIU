@@ -5,9 +5,12 @@ import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { useFloatingPosition } from '@biu/biu-ui/floating-position'
 import { HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'
 import { OVERLAY_Z, overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
+import { useT } from '@biu/public-i18n/react'
+import type { TranslateFn } from '@biu/public-i18n'
 import { emitFsdbChange } from '@biu/type-file-system'
-import { roleActionLabel as roleLabel } from '../shared/authz-labels.ts'
+import { normalizeAuthzRole } from '../shared/authz-labels.ts'
 import { VIEWS_COLLECTION_PATH } from './database-path.ts'
+import { FS_NAMESPACE, fsT } from './locales/index.ts'
 
 export type ShareRole = 'viewer' | 'commenter' | 'editor' | 'manager'
 
@@ -17,17 +20,35 @@ export type ShareSelectOption<T extends string = string> = {
   hint?: string
 }
 
-export const ROLE_OPTIONS: ReadonlyArray<ShareSelectOption<ShareRole>> = [
-  { value: 'viewer', label: '可查看', hint: '仅查看内容' },
-  { value: 'commenter', label: '可评论', hint: '查看与添加批注' },
-  { value: 'editor', label: '可编辑', hint: '修改属性与正文' },
-  { value: 'manager', label: '可管理', hint: '分享与权限管理' },
-]
+export function localizedRoleActionLabel(role: unknown, t: TranslateFn = fsT): string {
+  if (role === 'owner') return t('share.role.owner')
+  const normalized = normalizeAuthzRole(role)
+  if (normalized === 'manager') return t('share.role.manager')
+  if (normalized === 'commenter') return t('share.role.commenter')
+  if (normalized === 'viewer') return t('share.role.viewer')
+  return t('share.role.editor')
+}
 
-export const MEMBER_DEFAULT_ROLE_OPTIONS: ReadonlyArray<ShareSelectOption<'viewer' | 'editor'>> = [
-  { value: 'viewer', label: '可查看', hint: '空间成员默认可查看' },
-  { value: 'editor', label: '可编辑', hint: '空间成员默认可编辑' },
-]
+export function getRoleOptions(t: TranslateFn = fsT): ReadonlyArray<ShareSelectOption<ShareRole>> {
+  return [
+    { value: 'viewer', label: t('share.role.viewer'), hint: t('share.roleHint.viewer') },
+    { value: 'commenter', label: t('share.role.commenter'), hint: t('share.roleHint.commenter') },
+    { value: 'editor', label: t('share.role.editor'), hint: t('share.roleHint.editor') },
+    { value: 'manager', label: t('share.role.manager'), hint: t('share.roleHint.manager') },
+  ]
+}
+
+export function getMemberDefaultRoleOptions(t: TranslateFn = fsT): ReadonlyArray<ShareSelectOption<'viewer' | 'editor'>> {
+  return [
+    { value: 'viewer', label: t('share.role.viewer'), hint: t('share.memberDefaultHint.viewer') },
+    { value: 'editor', label: t('share.role.editor'), hint: t('share.memberDefaultHint.editor') },
+  ]
+}
+
+export const ROLE_OPTIONS: ReadonlyArray<ShareSelectOption<ShareRole>> = getRoleOptions(fsT)
+
+export const MEMBER_DEFAULT_ROLE_OPTIONS: ReadonlyArray<ShareSelectOption<'viewer' | 'editor'>> =
+  getMemberDefaultRoleOptions(fsT)
 
 export function notifyViewShareChanged(collection: string, recordId: string) {
   if (collection !== VIEWS_COLLECTION_PATH) return
@@ -106,6 +127,7 @@ export function ShareSelect<T extends string = string>({
   className?: string
   onChange: (value: T) => void
 }) {
+  const t = useT(FS_NAMESPACE)
   const [open, setOpen] = useState(false)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
   const [triggerEl, setTriggerEl] = useState<HTMLButtonElement | null>(null)
@@ -136,7 +158,7 @@ export function ShareSelect<T extends string = string>({
         aria-expanded={open}
         onClick={() => setOpen((prev) => !prev)}
       >
-        <span>{current?.label ?? roleLabel(value)}</span>
+        <span>{current?.label ?? localizedRoleActionLabel(value, t)}</span>
         <ChevronDownIcon aria-hidden className={`fsdb-share-select-chevron ${inline ? 'size-3' : 'size-3.5'}`} />
       </button>
       {open && portalRoot

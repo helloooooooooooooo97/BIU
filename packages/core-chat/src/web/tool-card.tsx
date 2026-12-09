@@ -26,6 +26,8 @@ import {
   type FormattedDetail,
   type ParsedToolCall,
 } from './tool-format.ts'
+import { useLocale, useT } from '@biu/public-i18n/react'
+import { CHAT_I18N_NS } from './locales/index.ts'
 
 function DiffBlock({ lines, path }: { lines: DiffLine[]; path?: string }) {
   const stats = diffStats(lines)
@@ -101,6 +103,8 @@ function fmtChartY(value: number): string {
 }
 
 function MetricChart({ detail, tall = false }: { detail: Extract<FormattedDetail, { kind: 'chart' }>; tall?: boolean }) {
+  const t = useT(CHAT_I18N_NS)
+  const locale = useLocale()
   const width = 800
   const height = tall ? 460 : 200
   const padL = 50
@@ -150,7 +154,7 @@ function MetricChart({ detail, tall = false }: { detail: Extract<FormattedDetail
       if (!point) continue
       xLabels.push({
         x: point.x,
-        label: new Date(point.x).toLocaleTimeString('zh-CN', { hour12: false }),
+        label: new Date(point.x).toLocaleTimeString(locale, { hour12: false }),
       })
     }
   }
@@ -159,7 +163,7 @@ function MetricChart({ detail, tall = false }: { detail: Extract<FormattedDetail
     <div className="tool-chart">
       <div className="tool-chart-head">
         <span>{detail.title}</span>
-        <span>{detail.series.length} 条曲线</span>
+        <span>{t('tool.chartSeriesCount', { count: detail.series.length })}</span>
       </div>
       <svg className="tool-chart-svg" viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="xMidYMid meet">
         {ticks.map((tick) => {
@@ -211,7 +215,7 @@ function MetricChart({ detail, tall = false }: { detail: Extract<FormattedDetail
         </div>
       ) : null}
       <details className="tool-chart-json">
-        <summary>原始 JSON</summary>
+        <summary>{t('tool.rawJson')}</summary>
         <pre>{detail.text}</pre>
       </details>
     </div>
@@ -369,6 +373,7 @@ function ToolZoom({
   detail?: string
   onClose: () => void
 }) {
+  const t = useT(CHAT_I18N_NS)
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onClose()
@@ -384,12 +389,12 @@ function ToolZoom({
         className="biu-float tool-zoom"
         role="dialog"
         aria-modal="true"
-        aria-label={`${title} 全屏`}
+        aria-label={t('tool.fullscreenAria', { title })}
         onClick={(event) => event.stopPropagation()}
       >
         <div className="biu-float-head">
           <h2 className="biu-float-title">{title}</h2>
-          <button type="button" className="biu-float-close" title="关闭" aria-label="关闭" onClick={onClose}>
+          <button type="button" className="biu-float-close" title={t('tool.close')} aria-label={t('tool.close')} onClick={onClose}>
             <XMarkIcon className="size-4" aria-hidden />
           </button>
         </div>
@@ -412,6 +417,7 @@ export const ToolCard = memo(function ToolCard({
   /** 所在回复仍在流式输出时，无 result 才算运行中 */
   live?: boolean
 }) {
+  const t = useT(CHAT_I18N_NS)
   const parsed = useMemo(() => parseToolCall(node.name, node.arguments), [node.name, node.arguments])
   const formatted = useMemo(
     () => formatToolDetail(node.result?.detail, parsed.kind),
@@ -436,11 +442,11 @@ export const ToolCard = memo(function ToolCard({
   const running = !node.result || Boolean(node.result.streaming)
   const status = running
     ? live
-      ? { label: generating ? '生成中' : '运行中', className: 'is-running' }
-      : { label: '成功', className: 'is-ok' }
+      ? { label: generating ? t('tool.statusGenerating') : t('tool.statusRunning'), className: 'is-running' }
+      : { label: t('tool.statusSuccess'), className: 'is-ok' }
     : node.result?.ok
-      ? { label: '成功', className: 'is-ok' }
-      : { label: '失败', className: 'is-fail' }
+      ? { label: t('tool.statusSuccess'), className: 'is-ok' }
+      : { label: t('tool.statusFailed'), className: 'is-fail' }
 
   const copyTextValue = (node.result?.detail || node.arguments || '').trim()
 
@@ -452,7 +458,7 @@ export const ToolCard = memo(function ToolCard({
           className="tool-call-toggle"
           aria-expanded={open}
           title={status.label}
-          aria-label={`${title}，${status.label}`}
+          aria-label={t('tool.toggleAria', { title, status: status.label })}
           onClick={() => setOpen((value) => !value)}
         >
           <span className={`tool-call-chevron ${status.className}`} aria-hidden>
@@ -467,7 +473,7 @@ export const ToolCard = memo(function ToolCard({
         parsed.kind === 'str_replace' ||
         generating ||
         node.result?.streaming ? (
-          <span className="tool-call-chars" title={generating ? '已生成参数字数' : '输出字数'} data-testid="tool-call-chars">
+          <span className="tool-call-chars" title={generating ? t('tool.generatedArgChars') : t('tool.outputChars')} data-testid="tool-call-chars">
             {parsed.kind === 'create'
               ? parsed.fileText.length
               : parsed.kind === 'insert'
@@ -483,8 +489,8 @@ export const ToolCard = memo(function ToolCard({
         <button
           type="button"
           className="tool-call-inspect"
-          title="全屏查看结果"
-          aria-label={`全屏查看 ${title} 的结果`}
+          title={t('tool.zoomTitle')}
+          aria-label={t('tool.zoomAria', { title })}
           data-testid="tool-call-zoom"
           onClick={() => setZoom(true)}
         >
@@ -493,14 +499,14 @@ export const ToolCard = memo(function ToolCard({
         <button
           type="button"
           className="tool-call-inspect"
-          title="在轨迹中查看"
-          aria-label="在轨迹中查看"
+          title={t('tool.inspectTrajectory')}
+          aria-label={t('tool.inspectTrajectory')}
           onClick={() => onInspect(node.callId)}
         >
           <MapIcon className="size-3.5" aria-hidden />
         </button>
         {copyTextValue ? (
-          <CopyIconButton className="tool-call-copy" text={copyTextValue} label="复制工具输出" />
+          <CopyIconButton className="tool-call-copy" text={copyTextValue} label={t('tool.copyOutput')} />
         ) : null}
         </div>
       </div>

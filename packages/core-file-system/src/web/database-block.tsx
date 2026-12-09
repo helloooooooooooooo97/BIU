@@ -1,5 +1,7 @@
 import { apiFetch } from '@biu/web-client/api-client'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useT } from '@biu/public-i18n/react'
+import { FS_NAMESPACE, fsT } from './locales/index.ts'
 import type { CollectionInfo, DbRecord } from '@biu/type-file-system'
 import { stampRowOpenTarget } from '../catalog-views.ts'
 import { normalizeCollectionPath } from '../paths.ts'
@@ -136,7 +138,7 @@ async function saveJsonAsset(
 function defaultBlockView(collectionPath: string): SavedView {
   return normalizeSavedView({
     id: 'default',
-    name: collectionPath === DATA_COLLECTION_PATH ? '全部数据' : '全部',
+    name: collectionPath === DATA_COLLECTION_PATH ? fsT('browser.allData') : fsT('browser.all'),
     mode: 'table',
     sortField: 'updatedAt',
     sortDir: 'desc',
@@ -155,7 +157,7 @@ function parseBlockViews(raw: Record<string, unknown> | null | undefined, collec
     .map((item, idx) =>
       normalizeSavedView({
         id: String(item.id ?? `view-${idx + 1}`),
-        name: String(item.name ?? `视图 ${idx + 1}`),
+        name: String(item.name ?? fsT('browser.viewIndexed', { index: idx + 1 })),
         mode: 'table',
         sortField: 'updatedAt',
         sortDir: 'desc',
@@ -176,6 +178,7 @@ function parseBlockViews(raw: Record<string, unknown> | null | undefined, collec
 }
 
 export function DatabaseBlockView({ data, update, writable, selected }: DatabaseBlockProps) {
+  const t = useT(FS_NAMESPACE)
   const rootRef = useRef<HTMLDivElement>(null)
   const rawPath = String(data.collection ?? DATA_COLLECTION_PATH).trim()
   const collectionPath = normalizeCollectionPath(rawPath) || DATA_COLLECTION_PATH
@@ -296,7 +299,7 @@ export function DatabaseBlockView({ data, update, writable, selected }: Database
           sheet
           chrome={chrome}
           collectionPath={collectionPath}
-          title="全部数据"
+          title={t('browser.allData')}
           blurb=""
           tables={orderedTables}
           externalViews={externalViews}

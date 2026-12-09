@@ -74,6 +74,9 @@ import {
   type FollowDomHints,
 } from './thread-reveal.ts'
 import { splitReplyForDisplay } from './reply-display.ts'
+import { useLocale, useT } from '@biu/public-i18n/react'
+import type { Locale, TranslateFn } from '@biu/public-i18n'
+import { CHAT_I18N_NS } from './locales/index.ts'
 
 export { groupNodesIntoTurns } from './thread-reveal.ts'
 export { splitReplyForDisplay }
@@ -167,6 +170,7 @@ function stepLabel(step: number) {
 }
 
 const StepBar = memo(function StepBar({ stat, replyId }: { stat: ChatStepStat; replyId: string }) {
+  const t = useT(CHAT_I18N_NS)
   const usage: TrajectoryUsage = {
     inputTokens: stat.inputTokens,
     outputTokens: stat.outputTokens,
@@ -186,19 +190,19 @@ const StepBar = memo(function StepBar({ stat, replyId }: { stat: ChatStepStat; r
         <MetaItem
           icon={<CircleStackIcon className="size-3" />}
           value={<UsageInline usage={usage} />}
-          title="本步 Token 用量"
+          title={t('thread.stepTokenUsage')}
         />
-        <MetaItem icon={<WrenchScrewdriverIcon className="size-3" />} value={stat.toolCount} title={`本步 ${stat.toolCount} 个工具`} />
+        <MetaItem icon={<WrenchScrewdriverIcon className="size-3" />} value={stat.toolCount} title={t('thread.stepTools', { count: stat.toolCount })} />
         <MetaItem
           icon={<LanguageIcon className="size-3" />}
           value={formatTokens(stat.messageChars)}
-          title={`本步 Message ${formatTokens(stat.messageChars)} 字`}
+          title={t('thread.stepMessageChars', { chars: formatTokens(stat.messageChars) })}
         />
         {stat.durationMs != null ? (
           <MetaItem
             icon={<ClockIcon className="size-3" />}
             value={formatDuration(stat.durationMs)}
-            title="本步耗时"
+            title={t('thread.stepDuration')}
           />
         ) : null}
       </div>
@@ -213,6 +217,7 @@ function renderReplyPartList({
   showSteps,
   replyId,
   streaming,
+  t,
 }: {
   parts: ChatReplyPart[]
   stepMap: Map<number, ChatStepStat>
@@ -220,6 +225,7 @@ function renderReplyPartList({
   showSteps: boolean
   replyId: string
   streaming: boolean
+  t: TranslateFn
 }) {
   const elements: ReactNode[] = []
   let lastStep: number | undefined
@@ -247,7 +253,7 @@ function renderReplyPartList({
           data-testid="chat-think"
           {...pickDomAttrs('message', part.id, pickPreview(part.text) || 'think')}
         >
-          <div className="mb-1 text-[length:var(--biu-font-size-2)] font-medium tracking-wide">思考</div>
+          <div className="mb-1 text-[length:var(--biu-font-size-2)] font-medium tracking-wide">{t('thread.thinking')}</div>
           {part.text ? (
             <div className="whitespace-pre-wrap">{part.text}</div>
           ) : partStreaming ? (
@@ -299,7 +305,8 @@ const ReplyPartList = memo(function ReplyPartList({
   replyId: string
   streaming: boolean
 }) {
-  return <>{renderReplyPartList({ parts, stepMap, onInspect, showSteps, replyId, streaming })}</>
+  const t = useT(CHAT_I18N_NS)
+  return <>{renderReplyPartList({ parts, stepMap, onInspect, showSteps, replyId, streaming, t })}</>
 })
 
 const ReplyParts = memo(function ReplyParts({
@@ -360,6 +367,7 @@ function ReplyActions({
   text: string
   onFork: () => void | Promise<void>
 }) {
+  const t = useT(CHAT_I18N_NS)
   const [copied, setCopied] = useState(false)
   const [forkBusy, setForkBusy] = useState(false)
 
@@ -382,14 +390,14 @@ function ReplyActions({
 
   return (
     <>
-      <div className="chat-reply-actions" role="group" aria-label="回合操作">
+      <div className="chat-reply-actions" role="group" aria-label={t('thread.turnActions')}>
         {text.trim() ? (
           <>
             <button
               type="button"
               className={`chat-assistant-action${copied ? ' is-done' : ''}`}
-              title={copied ? '已复制' : '复制'}
-              aria-label={copied ? '已复制' : '复制本回合回复'}
+              title={copied ? t('copy.copied') : t('copy.copy')}
+              aria-label={copied ? t('copy.copied') : t('thread.copyReply')}
               onClick={() => void copy()}
             >
               {copied ? <CheckIcon className="size-3.5" /> : <Square2StackIcon className="size-3.5" />}
@@ -397,8 +405,8 @@ function ReplyActions({
             <button
               type="button"
               className="chat-assistant-action"
-              title="Fork 代理"
-              aria-label="Fork 代理"
+              title={t('thread.forkAgent')}
+              aria-label={t('thread.forkAgent')}
               disabled={forkBusy}
               onClick={() => void fork()}
             >
@@ -411,7 +419,7 @@ function ReplyActions({
   )
 }
 
-function formatSentAt(ts: number) {
+function formatSentAt(ts: number, locale: Locale) {
   const date = new Date(ts)
   if (Number.isNaN(date.getTime())) return ''
   const now = new Date()
@@ -419,9 +427,9 @@ function formatSentAt(ts: number) {
     date.getFullYear() === now.getFullYear() &&
     date.getMonth() === now.getMonth() &&
     date.getDate() === now.getDate()
-  const time = date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+  const time = date.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', hour12: false })
   if (sameDay) return time
-  const day = date.toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' })
+  const day = date.toLocaleDateString(locale, { month: 'numeric', day: 'numeric' })
   return `${day} ${time}`
 }
 
@@ -447,16 +455,18 @@ function UserTurnBar({
   senderTitle?: string
   senderMascot?: SessionListItem['mascot']
 }) {
+  const t = useT(CHAT_I18N_NS)
+  const locale = useLocale()
   const streaming = Boolean(reply?.streaming)
   const { hasDetails } = reply && !streaming ? splitReplyForDisplay(reply) : { hasDetails: false }
   const stats = reply ? turnBarStats(reply) : null
   const hasMeta = Boolean(stats && turnBarHasMeta(stats))
-  const sentLabel = user.ts != null ? formatSentAt(user.ts) : ''
+  const sentLabel = user.ts != null ? formatSentAt(user.ts, locale) : ''
 
   return (
     <div
       className="user-turn-bar box-border flex min-h-[30px] w-full items-center justify-between gap-3 overflow-hidden border-0 border-t border-(--biu-color-bg-muted) bg-(--biu-color-bg-subtle) px-(--biu-chat-pad-x) text-(length:--biu-chat-ui-font-size) leading-none text-(--biu-color-text-muted)"
-      aria-label="回合摘要"
+      aria-label={t('thread.turnSummary')}
       data-testid="user-turn-bar"
     >
       <div className="flex min-h-full min-w-0 flex-1 items-center gap-2.5">
@@ -470,7 +480,7 @@ function UserTurnBar({
             onClick={() => onToggleDetails(reply.id)}
           >
             {detailsOpen ? <ChevronDownIcon className="size-3.5" /> : <ChevronRightIcon className="size-3.5" />}
-            <span>Details</span>
+            <span>{t('thread.details')}</span>
           </button>
         ) : null}
         {hasMeta && stats ? <TurnStatsMeta stats={stats} toolTestId="user-tool-count" /> : null}
@@ -481,7 +491,7 @@ function UserTurnBar({
             type="button"
             className="inline-grid size-[22px] cursor-pointer place-items-center rounded-md border-0 bg-transparent p-0 text-(--biu-color-text-muted) hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text)"
             aria-expanded={Boolean(expanded)}
-            aria-label={expanded ? '收起请求全文' : '展开请求全文'}
+            aria-label={expanded ? t('thread.collapsePrompt') : t('thread.expandPrompt')}
             data-testid="user-expand-toggle"
             onClick={onToggleExpand}
           >
@@ -492,7 +502,7 @@ function UserTurnBar({
         {sentLabel ? (
           <span
             className="inline-flex shrink-0 items-center gap-1 text-(length:--biu-chat-ui-font-size) leading-none text-(--biu-color-text-muted) tabular-nums"
-            title="发送时间"
+            title={t('thread.sentAt')}
             data-testid="user-sent-at"
           >
             <ClockIcon className="size-3" aria-hidden />
@@ -503,8 +513,8 @@ function UserTurnBar({
           reply.endReason && reply.endReason !== 'complete' ? (
             <span
               className="chat-reply-end-status tool-call-status is-fail"
-              title="回合已取消"
-              aria-label="回合已取消"
+              title={t('thread.turnCancelled')}
+              aria-label={t('thread.turnCancelled')}
               data-testid="user-turn-end-status"
             >
               <XCircleIcon className="size-3" aria-hidden />
@@ -512,8 +522,8 @@ function UserTurnBar({
           ) : (
             <span
               className="chat-reply-end-status tool-call-status is-ok"
-              title="回合完成"
-              aria-label="回合完成"
+              title={t('thread.turnComplete')}
+              aria-label={t('thread.turnComplete')}
               data-testid="user-turn-end-status"
             >
               <CheckCircleIcon className="size-3" aria-hidden />
@@ -534,12 +544,13 @@ function UserSenderAvatar({
   senderTitle?: string
   senderMascot?: SessionListItem['mascot']
 }) {
+  const t = useT(CHAT_I18N_NS)
   if (sender?.type === 'session') {
     const identity = resolveSessionMascot(sender.sessionId, senderMascot)
     return (
       <span
         className="grid size-[18px] shrink-0 place-items-center text-(--biu-color-text-subtle)"
-        title={senderTitle || '代理'}
+        title={senderTitle || t('thread.senderAgent')}
         data-testid="user-sender-mascot"
       >
         <StaticMascotMark identity={identity} size={16} title={senderTitle || identity.shape} />
@@ -549,7 +560,7 @@ function UserSenderAvatar({
   return (
     <span
       className="grid size-[18px] shrink-0 place-items-center rounded-[5px] bg-(color-mix(in_srgb,var(--biu-color-text-subtle)_14%,transparent)) text-(--biu-color-text-subtle)"
-      title="你"
+      title={t('thread.senderYou')}
       data-testid="user-sender-human"
       aria-hidden
     >
@@ -898,6 +909,7 @@ export const ChatNodeList = memo(function ChatNodeList({
 })
 
 export const ChatThread = memo(function ChatThread(props: SlotProps) {
+  const t = useT(CHAT_I18N_NS)
   const useSessionView = props.useSessionView as ReturnType<typeof bindSessionView>
   const sessionView = props.sessionView as SessionViewService
   const forceVirtualize = Boolean((props as { forceVirtualize?: boolean }).forceVirtualize)
@@ -1315,7 +1327,7 @@ export const ChatThread = memo(function ChatThread(props: SlotProps) {
           <div className="biu-skeleton-bar h-3.5 w-[90%] rounded-md" />
           <div className="biu-skeleton-bar h-3.5 w-[64%] rounded-md" />
         </div>
-        <span className="sr-only">正在加载对话</span>
+        <span className="sr-only">{t('thread.loadingConversation')}</span>
       </div>
     )
   }
@@ -1333,7 +1345,7 @@ export const ChatThread = memo(function ChatThread(props: SlotProps) {
         <div className="mb-3 flex justify-center">
           <span className="inline-flex items-center gap-2 rounded-full bg-(--biu-color-bg-muted) px-3 py-1 text-[11.5px] text-(--biu-color-text-muted)">
             <span className="size-1.5 animate-pulse rounded-full bg-(--biu-color-text-subtle)" aria-hidden />
-            加载更早消息
+            {t('thread.loadingOlder')}
           </span>
         </div>
       ) : null}

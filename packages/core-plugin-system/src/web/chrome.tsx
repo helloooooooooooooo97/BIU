@@ -2,12 +2,15 @@ import type { CSSProperties } from 'react'
 import { ArrowTopRightOnSquareIcon } from '@heroicons/react/16/solid'
 import { ActivationScopeCell } from '@biu/biu-ui/activation-scope-cell'
 import { actionTone } from '@biu/biu-ui/tag-chip'
+import { useT } from '@biu/public-i18n/react'
 import type { DbRecord } from '@biu/type-file-system'
 import type { CollectionChrome, FsActionProps, FsCellProps } from '@biu/type-file-system/ui'
+import { PLUGINS_I18N_NS } from './locales/index.ts'
 import { isTabPluginRow, requestOpenPluginTab } from './page-block-plugin.ts'
 import { PluginVersionCell } from './plugin-version-cell.tsx'
 
 function PluginTitle({ record, label }: { record: DbRecord; label: string }) {
+  const t = useT(PLUGINS_I18N_NS)
   const enabled =
     record.running === true ||
     record.running === 'true' ||
@@ -31,7 +34,7 @@ function PluginTitle({ record, label }: { record: DbRecord; label: string }) {
             flexShrink: 0,
           }}
         >
-          公共
+          {t('badge.public')}
         </span>
       ) : null}
       {detached ? (
@@ -45,7 +48,7 @@ function PluginTitle({ record, label }: { record: DbRecord; label: string }) {
             flexShrink: 0,
           }}
         >
-          独立快照
+          {t('badge.detached')}
         </span>
       ) : null}
       {takedown ? (
@@ -59,7 +62,7 @@ function PluginTitle({ record, label }: { record: DbRecord; label: string }) {
             flexShrink: 0,
           }}
         >
-          已下架
+          {t('badge.takedown')}
         </span>
       ) : null}
     </span>
@@ -67,9 +70,10 @@ function PluginTitle({ record, label }: { record: DbRecord; label: string }) {
 }
 
 function PluginActivationCell({ value, record }: FsCellProps) {
+  const t = useT(PLUGINS_I18N_NS)
   const installed = record?.installed === true || record?.installed === 'true'
   if (!installed) {
-    return <span style={{ color: 'var(--biu-color-text-subtle)', fontSize: 12 }}>未安装</span>
+    return <span style={{ color: 'var(--biu-color-text-subtle)', fontSize: 12 }}>{t('status.uninstalled')}</span>
   }
   return (
     <ActivationScopeCell
@@ -81,6 +85,7 @@ function PluginActivationCell({ value, record }: FsCellProps) {
 }
 
 function PluginActivationAction({ action, record, busy, renderDefault }: FsActionProps) {
+  const t = useT(PLUGINS_I18N_NS)
   const installed = record?.installed === true || record?.installed === 'true'
   if ((action.id === 'start' || action.id === 'stop') && installed) {
     const canOpenTab =
@@ -102,7 +107,7 @@ function PluginActivationAction({ action, record, busy, renderDefault }: FsActio
             }}
           >
             <ArrowTopRightOnSquareIcon aria-hidden className="size-[14px]" />
-            <span>打开</span>
+            <span>{t('action.open')}</span>
           </button>
         ) : null}
         <span className="fsdb-action-split">
@@ -124,6 +129,7 @@ function PluginActivationAction({ action, record, busy, renderDefault }: FsActio
 }
 
 function PluginEmptyActions({ record }: { record: DbRecord; place: 'row' | 'detail' }) {
+  const t = useT(PLUGINS_I18N_NS)
   const installed = record.installed === true || record.installed === 'true'
   if (installed) return null
   const isBuiltin = record.builtin === true || record.builtin === 'true'
@@ -136,7 +142,7 @@ function PluginEmptyActions({ record }: { record: DbRecord; place: 'row' | 'deta
         whiteSpace: 'nowrap',
       }}
     >
-      {isBuiltin ? '未安装（需超管安装）' : '未安装'}
+      {isBuiltin ? t('status.uninstalledSuperAdmin') : t('status.uninstalled')}
     </span>
   )
 }

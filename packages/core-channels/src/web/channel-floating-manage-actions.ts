@@ -18,6 +18,7 @@ import {
   updateChannelWebhook,
 } from './channel-store.ts'
 import { resolveCollectionViewIds, type SavedCollectionViewOption } from './channel-view-import.ts'
+import { tChannels } from './locales/index.ts'
 
 export type WorkspaceMemberOption = {
   id: string
@@ -148,7 +149,7 @@ export async function rotateWebhookAction(params: {
   try {
     const updated = await rotateChannelWebhook(params.channelId, params.webhook.id)
     params.onUpdated(updated)
-    params.onNotice(`已重置「${params.webhook.name}」的 Webhook 密钥，旧链接已失效。`)
+    params.onNotice(tChannels('webhooks.rotatedNotice', { name: params.webhook.name }))
   } catch (err) {
     params.onError(errorMessage(err))
   } finally {
@@ -167,7 +168,7 @@ export async function testWebhookAction(params: {
   params.onStart()
   try {
     await testChannelWebhook(params.channelId, params.webhook.id)
-    params.onNotice(`已通过「${params.webhook.name}」发送一条测试消息到当前频道。`)
+    params.onNotice(tChannels('webhooks.testedNotice', { name: params.webhook.name }))
   } catch (err) {
     params.onError(errorMessage(err))
   } finally {
@@ -234,34 +235,55 @@ export async function importManageViewAction(params: {
   try {
     const path = type === 'account' ? '/workspace-members' : '/agents'
     const snapshot = await resolveCollectionViewIds(path, view.id)
-    const kindLabel = type === 'account' ? '成员' : 'Agent'
-    const unit = type === 'account' ? '位成员' : '个 Agent'
+    const emptyKey = type === 'account' ? 'manage.importEmptyMembers' : 'manage.importEmptyAgents'
     if (snapshot.ids.length === 0) {
-      params.onNotice(`${kindLabel}视图「${view.name}」当前暂无匹配${kindLabel}`)
+      params.onNotice(tChannels(emptyKey, { name: view.name }))
       return
     }
     const res = await addChannelMembers(channelId, type, snapshot.ids)
     const skippedParts: string[] = []
     if (res.skippedExistingIds.length > 0) {
-      skippedParts.push(`${res.skippedExistingIds.length} ${unit}已在群内`)
+      skippedParts.push(
+        tChannels(
+          type === 'account' ? 'manage.importSkippedExistingMembers' : 'manage.importSkippedExistingAgents',
+          { count: res.skippedExistingIds.length },
+        ),
+      )
     }
     if (res.skippedForbiddenIds.length > 0) {
       skippedParts.push(
-        type === 'agent'
-          ? `${res.skippedForbiddenIds.length} 个他人归属已跳过`
-          : `${res.skippedForbiddenIds.length} 位非本空间成员已跳过`,
+        tChannels(
+          type === 'agent' ? 'manage.importSkippedForeignAgents' : 'manage.importSkippedNonWsMembers',
+          { count: res.skippedForbiddenIds.length },
+        ),
       )
     }
+    const note = skippedParts.join(tChannels('common.clauseSep'))
     if (res.addedIds.length > 0) {
+      if (note) {
+        params.onNotice(
+          tChannels(
+            type === 'account' ? 'manage.importAddedMembersWithNote' : 'manage.importAddedAgentsWithNote',
+            { name: view.name, count: res.addedIds.length, note },
+          ),
+        )
+      } else {
+        params.onNotice(
+          tChannels(type === 'account' ? 'manage.importAddedMembers' : 'manage.importAddedAgents', {
+            name: view.name,
+            count: res.addedIds.length,
+          }),
+        )
+      }
+    } else if (note) {
       params.onNotice(
-        `已从${kindLabel}视图「${view.name}」静态导入 ${res.addedIds.length} ${unit}${
-          skippedParts.length > 0 ? `（${skippedParts.join('，')}）` : ''
-        }`,
+        tChannels(type === 'account' ? 'manage.importNoNewMembers' : 'manage.importNoNewAgents', {
+          name: view.name,
+          note,
+        }),
       )
-    } else if (skippedParts.length > 0) {
-      params.onNotice(`${kindLabel}视图「${view.name}」无新增可导入项（${skippedParts.join('，')}）`)
     } else {
-      params.onNotice(`${kindLabel}视图「${view.name}」当前暂无匹配${kindLabel}`)
+      params.onNotice(tChannels(emptyKey, { name: view.name }))
     }
   } catch (err) {
     params.onError(errorMessage(err))
@@ -301,7 +323,7 @@ export async function syncAgentAction(params: {
   params.onStart()
   try {
     await syncChannelToAgent(params.channelId, params.agentId)
-    params.onNotice(`已将近期聊天结论同步到「${params.agentName}」的 1v1 主工作台。`)
+    params.onNotice(tChannels('manage.syncAgentNotice', { name: params.agentName }))
   } catch (err) {
     params.onError(errorMessage(err))
   } finally {

@@ -11,6 +11,7 @@ import {
 } from '@heroicons/react/16/solid'
 import { Button } from '@biu/biu-ui'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
+import { useT } from '@biu/public-i18n/react'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import { useSessionViewValue, type bindSessionView } from '@biu/web-session-view'
 import {
@@ -26,6 +27,7 @@ import {
   type WorkspaceMemberRow,
 } from './channel-sidebar-actions.ts'
 import { fetchCollectionViews, type SavedCollectionViewOption } from './channel-view-import.ts'
+import { CHANNELS_I18N_NS } from './locales/index.ts'
 
 export type CreateChannelDialogProps = {
   members: WorkspaceMemberRow[]
@@ -44,6 +46,7 @@ export function CreateChannelDialog({
   onClose,
   onCreated,
 }: CreateChannelDialogProps) {
+  const t = useT(CHANNELS_I18N_NS)
   const boundSessions = useSessionViewValue(useSessionView?.source, (s) => s.sessions)
   const allSessions = useMemo(
     () => (useSessionView && !useSessionView.source ? readSessionViewStubSessions(useSessionView) : boundSessions),
@@ -133,12 +136,12 @@ export function CreateChannelDialog({
       .map((id) => myAgents.find((a) => a.id === id)?.title ?? '')
       .filter(Boolean)
     if (pickedHumanNames.length === 0 && pickedAgentNames.length === 0) {
-      if (channelKind === 'announcement') return '新公告频道'
-      if (channelKind === 'forum') return '新论坛频道'
+      if (channelKind === 'announcement') return t('defaultName.announcement')
+      if (channelKind === 'forum') return t('defaultName.forum')
     }
     const humanNames = selfName ? [selfName, ...pickedHumanNames] : pickedHumanNames
     return buildDefaultChannelName(humanNames, pickedAgentNames)
-  }, [channelKind, members, myAgents, pickedAgents, pickedMembers, selfName])
+  }, [channelKind, members, myAgents, pickedAgents, pickedMembers, selfName, t])
 
   const hasSelection = pickedMembers.length + pickedAgents.length > 0
   const effectiveName = customName.trim() || defaultName
@@ -169,7 +172,7 @@ export function CreateChannelDialog({
       onClick={onClose}
       role="dialog"
       aria-modal="true"
-      aria-label="新建频道"
+      aria-label={t('createDialog.title')}
       data-testid="create-channel-dialog"
     >
       <div
@@ -177,12 +180,12 @@ export function CreateChannelDialog({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="biu-float-head scfg-head">
-          <h2 className="biu-float-title scfg-title">新建频道</h2>
+          <h2 className="biu-float-title scfg-title">{t('createDialog.title')}</h2>
           <button
             type="button"
             className="biu-float-close"
-            title="关闭"
-            aria-label="关闭"
+            title={t('common.close')}
+            aria-label={t('common.close')}
             onClick={onClose}
           >
             <XMarkIcon className="size-4 shrink-0" />
@@ -206,7 +209,7 @@ export function CreateChannelDialog({
 
           <div className="scfg-sections">
             <div className="scfg-section">
-              <div className="flex gap-1.5" role="radiogroup" aria-label="频道模式">
+              <div className="flex gap-1.5" role="radiogroup" aria-label={t('manage.channelMode')}>
                 <Button
                   variant={channelKind === 'channel' ? 'default' : 'secondary'}
                   className="h-8 flex-1 text-[12px]"
@@ -214,7 +217,7 @@ export function CreateChannelDialog({
                   onClick={() => setChannelKind('channel')}
                 >
                   <HashtagIcon className="size-3.5" />
-                  <span>普通群聊</span>
+                  <span>{t('kind.groupChat')}</span>
                 </Button>
                 <Button
                   variant={channelKind === 'announcement' ? 'default' : 'secondary'}
@@ -223,7 +226,7 @@ export function CreateChannelDialog({
                   onClick={() => setChannelKind('announcement')}
                 >
                   <MegaphoneIcon className="size-3.5" />
-                  <span>公告</span>
+                  <span>{t('kind.announcement')}</span>
                 </Button>
                 <Button
                   variant={channelKind === 'forum' ? 'default' : 'secondary'}
@@ -232,15 +235,15 @@ export function CreateChannelDialog({
                   onClick={() => setChannelKind('forum')}
                 >
                   <NewspaperIcon className="size-3.5" />
-                  <span>论坛</span>
+                  <span>{t('kind.forum')}</span>
                 </Button>
               </div>
               <span className="scfg-hint">
                 {channelKind === 'announcement'
-                  ? '仅群主或管理员可发布顶层公告，成员可表情回应或在单条公告下展开讨论串。'
+                  ? t('createDialog.hintAnnouncement')
                   : channelKind === 'forum'
-                    ? '按独立帖子分话题讨论，支持标题、标签与解决状态，Agent 上下文按帖隔离。'
-                    : '实时流式对话，支持 @Agent 协作与消息讨论串。'}
+                    ? t('createDialog.hintForum')
+                    : t('createDialog.hintChannel')}
               </span>
 
               {channelKind !== 'channel' ? (
@@ -248,7 +251,11 @@ export function CreateChannelDialog({
                   type="text"
                   value={customName}
                   onChange={(e) => setCustomName(e.target.value)}
-                  placeholder={channelKind === 'announcement' ? '频道名称（如：产品发版公告）…' : '频道名称（如：需求评审与讨论）…'}
+                  placeholder={
+                    channelKind === 'announcement'
+                      ? t('createDialog.namePlaceholderAnnouncement')
+                      : t('createDialog.namePlaceholderForum')
+                  }
                   data-testid="create-channel-name"
                   className="scfg-input"
                   maxLength={80}
@@ -264,7 +271,7 @@ export function CreateChannelDialog({
                   type="text"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="搜索空间成员或我的 Agent…"
+                  placeholder={t('createDialog.searchPlaceholder')}
                   autoFocus
                   data-testid="create-channel-search"
                   className="scfg-input !pl-8 !pr-8"
@@ -279,7 +286,7 @@ export function CreateChannelDialog({
                   <button
                     type="button"
                     className="absolute right-2 grid size-5 cursor-pointer place-items-center rounded border-0 bg-transparent p-0 text-(--biu-color-text-subtle) hover:text-(--biu-color-text)"
-                    aria-label="清空搜索"
+                    aria-label={t('createDialog.clearSearchAria')}
                     onClick={() => setSearch('')}
                   >
                     <XMarkIcon className="size-3.5" />
@@ -300,7 +307,7 @@ export function CreateChannelDialog({
                     ) : (
                       <UserGroupIcon className="size-3.5" />
                     )}
-                    <span>仅受邀人员</span>
+                    <span>{t('manage.accessPrivate')}</span>
                   </Button>
                   <Button
                     variant={accessMode === 'workspace' ? 'default' : 'secondary'}
@@ -309,15 +316,15 @@ export function CreateChannelDialog({
                     onClick={() => setAccessMode('workspace')}
                   >
                     <HashtagIcon className="size-3.5" />
-                    <span>空间全员</span>
+                    <span>{t('manage.accessWorkspace')}</span>
                   </Button>
                 </div>
                 <span className="scfg-hint" data-testid="create-channel-scope-hint">
                   {accessMode === 'workspace'
-                    ? '可见范围：空间 · 空间所有内部成员默认可见（不含外部协作者与访客）。'
+                    ? t('createDialog.scopeHintWorkspace')
                     : pickedMembers.length === 0
-                      ? '可见范围：私人 · 仅你与你的 Agent 可见，拉入其他成员后自动变为共享。'
-                      : `可见范围：共享 · 仅你与已选的 ${pickedMembers.length} 位受邀成员可见。`}
+                      ? t('createDialog.scopeHintPersonal')
+                      : t('createDialog.scopeHintShared', { count: pickedMembers.length })}
                 </span>
               </div>
             </div>
@@ -325,12 +332,12 @@ export function CreateChannelDialog({
             {members.length > 0 ? (
               <div className="scfg-section">
                 <div className="scfg-tools-head">
-                  <span className="scfg-label">邀请空间成员</span>
-                  <span className="scfg-hint">已选 {pickedMembers.length} 人</span>
+                  <span className="scfg-label">{t('createDialog.inviteMembers')}</span>
+                  <span className="scfg-hint">{t('createDialog.selectedMembersCount', { count: pickedMembers.length })}</span>
                 </div>
                 {memberViews.length > 0 ? (
                   <div className="mb-1.5 flex flex-wrap items-center gap-1" data-testid="create-import-member-views">
-                    <span className="text-[11px] text-(--biu-color-text-subtle)">从成员视图导入（静态）：</span>
+                    <span className="text-[11px] text-(--biu-color-text-subtle)">{t('createDialog.importMemberViewsLabel')}</span>
                     {memberViews.map((v) => {
                       const busyThis = importingViewKey === `account:${v.id}`
                       return (
@@ -339,18 +346,18 @@ export function CreateChannelDialog({
                           type="button"
                           disabled={importingViewKey !== null}
                           data-testid={`create-import-member-view-${v.id}`}
-                          title={`仅静态勾选视图「${v.name}」当前成员，不动态绑定视图`}
+                          title={t('createDialog.importMemberViewTitle', { name: v.name })}
                           className="inline-flex h-6 cursor-pointer items-center rounded-[6px] border border-(--biu-color-border) bg-(--biu-color-bg-subtle) px-2 text-[11px] text-(--biu-color-text-muted) transition-colors hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text) disabled:opacity-50"
                           onClick={() => handleImportFromView('account', v)}
                         >
-                          <span className="max-w-[140px] truncate">{busyThis ? '导入中…' : v.name}</span>
+                          <span className="max-w-[140px] truncate">{busyThis ? t('manage.importing') : v.name}</span>
                         </button>
                       )
                     })}
                   </div>
                 ) : null}
                 {filteredMembers.length === 0 ? (
-                  <div className="scfg-hint">没有匹配的空间成员</div>
+                  <div className="scfg-hint">{t('createDialog.noMatchingMembers')}</div>
                 ) : (
                   <ul className="scfg-tools-list max-h-36 overflow-y-auto">
                     {filteredMembers.map((m) => (
@@ -379,12 +386,12 @@ export function CreateChannelDialog({
             {myAgents.length > 0 ? (
               <div className="scfg-section">
                 <div className="scfg-tools-head">
-                  <span className="scfg-label">拉入我的 Agent</span>
-                  <span className="scfg-hint">仅归属人可拉入 · 已选 {pickedAgents.length}</span>
+                  <span className="scfg-label">{t('createDialog.addMyAgents')}</span>
+                  <span className="scfg-hint">{t('createDialog.selectedAgentsHint', { count: pickedAgents.length })}</span>
                 </div>
                 {agentViews.length > 0 ? (
                   <div className="mb-1.5 flex flex-wrap items-center gap-1" data-testid="create-import-agent-views">
-                    <span className="text-[11px] text-(--biu-color-text-subtle)">从 Agent 视图导入（静态）：</span>
+                    <span className="text-[11px] text-(--biu-color-text-subtle)">{t('createDialog.importAgentViewsLabel')}</span>
                     {agentViews.map((v) => {
                       const busyThis = importingViewKey === `agent:${v.id}`
                       return (
@@ -393,18 +400,18 @@ export function CreateChannelDialog({
                           type="button"
                           disabled={importingViewKey !== null}
                           data-testid={`create-import-agent-view-${v.id}`}
-                          title={`仅静态勾选视图「${v.name}」内归属你的 Agent，不动态绑定视图`}
+                          title={t('createDialog.importAgentViewTitle', { name: v.name })}
                           className="inline-flex h-6 cursor-pointer items-center rounded-[6px] border border-(--biu-color-border) bg-(--biu-color-bg-subtle) px-2 text-[11px] text-(--biu-color-text-muted) transition-colors hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text) disabled:opacity-50"
                           onClick={() => handleImportFromView('agent', v)}
                         >
-                          <span className="max-w-[140px] truncate">{busyThis ? '导入中…' : v.name}</span>
+                          <span className="max-w-[140px] truncate">{busyThis ? t('manage.importing') : v.name}</span>
                         </button>
                       )
                     })}
                   </div>
                 ) : null}
                 {filteredAgents.length === 0 ? (
-                  <div className="scfg-hint">没有匹配的 Agent</div>
+                  <div className="scfg-hint">{t('createDialog.noMatchingAgents')}</div>
                 ) : (
                   <ul className="scfg-tools-list max-h-44 overflow-y-auto">
                     {filteredAgents.map((agent) => (
@@ -438,7 +445,7 @@ export function CreateChannelDialog({
                         data-testid="create-context-mode-summary"
                         onClick={() => setAgentContextMode('summary')}
                       >
-                        同步工作摘要（只读）
+                        {t('createDialog.contextSummaryBtn')}
                       </Button>
                       <Button
                         variant={agentContextMode === 'isolated' ? 'default' : 'secondary'}
@@ -446,13 +453,13 @@ export function CreateChannelDialog({
                         data-testid="create-context-mode-isolated"
                         onClick={() => setAgentContextMode('isolated')}
                       >
-                        仅群聊隔离
+                        {t('manage.contextIsolatedLabel')}
                       </Button>
                     </div>
                     <span className="scfg-hint">
                       {agentContextMode === 'summary'
-                        ? '单向只读投影项目与近期工作要点，群聊对话绝不写回你的 1v1 主工作台。'
-                        : '仅看当前频道消息，不带入 1v1 主工作台背景。'}
+                        ? t('createDialog.contextSummaryHint')
+                        : t('createDialog.contextIsolatedHint')}
                     </span>
                   </div>
                 ) : null}
@@ -463,13 +470,17 @@ export function CreateChannelDialog({
               <span
                 className="scfg-hint min-w-0 truncate"
                 data-testid="create-channel-default-name"
-                title={canCreate ? `默认名称：${effectiveName}` : undefined}
+                title={canCreate ? t('createDialog.defaultNameLabel', { name: effectiveName }) : undefined}
               >
-                {canCreate ? `${customName.trim() ? '名称：' : '默认名称：'}${effectiveName}` : '请选择成员或 Agent'}
+                {canCreate
+                  ? customName.trim()
+                    ? t('createDialog.customNameLabel', { name: effectiveName })
+                    : t('createDialog.defaultNameLabel', { name: effectiveName })
+                  : t('createDialog.selectHint')}
               </span>
               <div className="flex shrink-0 gap-2">
                 <Button variant="secondary" onClick={onClose}>
-                  取消
+                  {t('common.cancel')}
                 </Button>
                 <Button
                   data-testid="create-channel-submit"
@@ -477,12 +488,12 @@ export function CreateChannelDialog({
                   onClick={submit}
                 >
                   {submitting
-                    ? '创建中…'
+                    ? t('createDialog.creating')
                     : channelKind === 'announcement'
-                      ? '创建公告'
+                      ? t('createDialog.createAnnouncement')
                       : channelKind === 'forum'
-                        ? '创建论坛'
-                        : '创建频道'}
+                        ? t('createDialog.createForum')
+                        : t('createDialog.createChannel')}
                 </Button>
               </div>
             </div>
@@ -505,13 +516,14 @@ export function DisbandChannelDialog({
   onClose: () => void
   onConfirm: () => void
 }) {
+  const t = useT(CHANNELS_I18N_NS)
   if (typeof document === 'undefined') return null
   return createPortal(
     <div
       className="biu-float-overlay"
       role="dialog"
       aria-modal="true"
-      aria-label="确认解散频道"
+      aria-label={t('createDialog.disbandAria')}
       data-testid="sidebar-disband-confirm-dialog"
       onClick={() => {
         if (!disbanding) onClose()
@@ -519,12 +531,12 @@ export function DisbandChannelDialog({
     >
       <div className="biu-float w-[min(400px,92vw)]" onClick={(e) => e.stopPropagation()}>
         <div className="biu-float-head">
-          <h2 className="biu-float-title">解散并删除频道</h2>
+          <h2 className="biu-float-title">{t('manage.disbandBtn')}</h2>
           <button
             type="button"
             className="biu-float-close"
-            title="关闭"
-            aria-label="关闭"
+            title={t('common.close')}
+            aria-label={t('common.close')}
             disabled={disbanding}
             onClick={onClose}
           >
@@ -532,8 +544,9 @@ export function DisbandChannelDialog({
           </button>
         </div>
         <div className="px-4 py-3 text-[13px] leading-relaxed text-(--biu-color-text-muted)">
-          确认解散「<span className="font-medium text-(--biu-color-text)">{target.name}</span>
-          」吗？解散后该频道的所有消息、附件与讨论串将被永久清空，所有成员均无法再查看。
+          {t('createDialog.disbandDescPrefix')}
+          <span className="font-medium text-(--biu-color-text)">{target.name}</span>
+          {t('createDialog.disbandDescSuffix')}
         </div>
         <div className="flex items-center justify-end gap-2 px-4 pb-4">
           <Button
@@ -542,7 +555,7 @@ export function DisbandChannelDialog({
             disabled={disbanding}
             onClick={onClose}
           >
-            取消
+            {t('common.cancel')}
           </Button>
           <Button
             variant="destructive"
@@ -551,7 +564,7 @@ export function DisbandChannelDialog({
             data-testid="sidebar-disband-confirm-btn"
             onClick={onConfirm}
           >
-            {disbanding ? '解散中…' : '确认解散'}
+            {disbanding ? t('manage.disbanding') : t('manage.disbandConfirmBtn')}
           </Button>
         </div>
       </div>

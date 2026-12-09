@@ -1,5 +1,6 @@
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { normalizePluginLocaleFileKey } from '@biu/host-hub'
 import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import { ensureSandboxPackageJson, parseStoreManifest } from './plugin-create.ts'
 import {
@@ -217,6 +218,25 @@ export async function importPluginZipOp(
             const target = join(staging, item.path)
             await mkdir(dirname(target), { recursive: true })
             await writeFile(target, item.data)
+          } else if (lower.startsWith('locales/')) {
+            const relFile = item.path.slice('locales/'.length)
+            if (!relFile.includes('/')) {
+              const localeKey = normalizePluginLocaleFileKey(relFile)
+              if (localeKey) {
+                const rawJson = item.data.toString('utf8')
+                let parsedLocale: unknown
+                try {
+                  parsedLocale = JSON.parse(rawJson)
+                } catch {
+                  parsedLocale = null
+                }
+                if (parsedLocale && typeof parsedLocale === 'object' && !Array.isArray(parsedLocale)) {
+                  const target = join(staging, 'locales', `${localeKey}.json`)
+                  await mkdir(dirname(target), { recursive: true })
+                  await writeFile(target, rawJson, 'utf8')
+                }
+              }
+            }
           }
         }
         codeVersion = (await hashInstalledPluginCode(staging)) ?? ''

@@ -1,4 +1,6 @@
 import { createElement, useRef, type ComponentType } from 'react'
+import { useT } from '@biu/public-i18n/react'
+import { SANDBOX_I18N_NS } from './locales/index.ts'
 import { sandboxUi, type SandboxUi } from './sandbox-ui.ts'
 
 const KEY_EVENT = /^(keydown|keyup|keypress)$/i
@@ -159,6 +161,7 @@ export function SandboxPreview({
   errorTestId?: string
   revision?: string
 }) {
+  const t = useT(SANDBOX_I18N_NS)
   const cache = useRef<{ code: string; Preview: ComponentType } | null>(null)
   try {
     if (!cache.current || cache.current.code !== code) {
@@ -168,6 +171,6 @@ export function SandboxPreview({
   } catch (error) {
     cache.current = null
     const message = error instanceof Error ? error.message : String(error)
-    return createElement('div', { className: 'page-host-error', 'data-testid': errorTestId }, message || '无法渲染')
+    return createElement('div', { className: 'page-host-error', 'data-testid': errorTestId }, message || t('error.cannotRender'))
   }
 }

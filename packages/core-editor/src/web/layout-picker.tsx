@@ -1,5 +1,7 @@
 import { useState, type MouseEvent, type ReactNode } from 'react'
 import { HeadlessPopover } from '@biu/biu-ui'
+import { useT } from '@biu/public-i18n/react'
+import { EDITOR_I18N_NS } from './locales/index.ts'
 
 export type LayoutPreset<Id extends string = string> = {
   id: Id
@@ -66,7 +68,7 @@ export function LayoutPicker<Id extends string>({
   items,
   onChange,
   disabled,
-  label = '调整布局',
+  label,
   side = 'bottom',
   sideOffset = 8,
   alignOffset = 0,
@@ -84,6 +86,8 @@ export function LayoutPicker<Id extends string>({
   avoidCollisions?: boolean
   icon?: ReactNode
 }) {
+  const t = useT(EDITOR_I18N_NS)
+  const resolvedLabel = label ?? t('layout.adjust')
   const [open, setOpen] = useState(false)
   const current = items.find((item) => item.id === value) ?? items[0]
   if (!current) return null
@@ -102,8 +106,8 @@ export function LayoutPicker<Id extends string>({
           type="button"
           className={`layout-picker-btn${open ? ' is-on' : ''}`}
           disabled={disabled}
-          title={label}
-          aria-label={label}
+          title={resolvedLabel}
+          aria-label={resolvedLabel}
           aria-haspopup="menu"
           aria-expanded={open}
           data-testid="layout-picker"

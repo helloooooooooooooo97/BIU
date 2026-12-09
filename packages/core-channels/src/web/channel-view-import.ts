@@ -1,4 +1,5 @@
 import { apiFetch } from '@biu/web-client/api-client'
+import { tChannels } from './locales/index.ts'
 
 export type ImportableCollectionPath = '/workspace-members' | '/agents'
 
@@ -68,7 +69,7 @@ export async function resolveCollectionViewIds(
       error?: string
     }
     if (!res.ok) {
-      throw new Error(body?.error || '读取视图快照失败')
+      throw new Error(body?.error || tChannels('error.resolveViewSnapshot'))
     }
     const items = Array.isArray(body?.items) ? body.items : []
     if (typeof body?.total === 'number' && Number.isFinite(body.total)) {

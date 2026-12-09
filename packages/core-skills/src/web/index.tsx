@@ -3,10 +3,12 @@ import { emitAppEvent } from '@biu/web-client/app-events'
 import { runWithFinally } from '@biu/web-client/async-utils'
 import { ActivationScopeCell } from '@biu/biu-ui/activation-scope-cell'
 import { actionTone } from '@biu/biu-ui/tag-chip'
+import { useT } from '@biu/public-i18n/react'
 import { useRef, useState, type ChangeEvent } from 'react'
 import type { Context } from 'cordis'
 import type { CollectionChrome, DatabaseUi, FsActionProps, FsCellProps, FsViewProps } from '@biu/type-file-system/ui'
 import { AttachmentList } from '@biu/biu-ui'
+import { SKILLS_I18N_NS, tSkills } from './locales/index.ts'
 
 export const name = 'core-skills-ui'
 export const inject = ['databaseUi']
@@ -99,6 +101,7 @@ async function importSkillDirectoryFiles(
 }
 
 function SkillLibraryView({ rows, onOpen }: FsViewProps) {
+  const t = useT(SKILLS_I18N_NS)
   const inputRef = useRef<HTMLInputElement>(null)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
@@ -123,7 +126,7 @@ function SkillLibraryView({ rows, onOpen }: FsViewProps) {
           setMessage(result.error)
           return
         }
-        setMessage(`已导入 ${result.id || 'Skill'}`)
+        setMessage(t('import.success', { name: result.id || 'Skill' }))
         emitAppEvent('fsdb:change')
       },
       () => setBusy(false),
@@ -134,17 +137,17 @@ function SkillLibraryView({ rows, onOpen }: FsViewProps) {
     <div>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '12px 16px 0' }}>
         <span style={{ color: 'var(--biu-color-text-muted)', fontSize: 13 }}>
-          从包含 SKILL.md 的标准目录导入。
+          {t('import.hint')}
         </span>
         <button type="button" disabled={busy} onClick={chooseDirectory}>
-          {busy ? '导入中…' : '导入 Skill'}
+          {busy ? t('import.importing') : t('import.button')}
         </button>
         <input ref={inputRef} type="file" multiple hidden onChange={importDirectory} />
       </div>
       {message ? <div style={{ padding: '8px 16px 0', color: 'var(--biu-color-text-muted)', fontSize: 13 }}>{message}</div> : null}
       {!rows.length ? (
         <div style={{ padding: 40, textAlign: 'center', color: 'var(--biu-color-text-subtle)' }}>
-          还没有 Skill，可以导入目录或点击右上角“新建”。
+          {t('empty.hint')}
         </div>
       ) : (
         <div
@@ -181,7 +184,7 @@ function SkillLibraryView({ rows, onOpen }: FsViewProps) {
                     {String(row.title ?? row.id)}
                   </strong>
                   <span style={{ color: row.enabled ? 'var(--biu-color-emphasis)' : 'var(--biu-color-text-subtle)', fontSize: 12 }}>
-                    {row.enabled ? '已启用' : '已停用'}
+                    {row.enabled ? t('status.enabled') : t('status.disabled')}
                   </span>
                 </span>
                 <span
@@ -197,10 +200,10 @@ function SkillLibraryView({ rows, onOpen }: FsViewProps) {
                     WebkitLineClamp: 2,
                   }}
                 >
-                  {String(row.description ?? '') || '尚未填写使用说明'}
+                  {String(row.description ?? '') || t('card.noDescription')}
                 </span>
                 <span style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 12, color: 'var(--biu-color-text-subtle)', fontSize: 12 }}>
-                  <span>{files ? `${files} 个附加文件` : '仅 SKILL.md'}</span>
+                  <span>{files ? t('card.extraFiles', { count: files }) : t('card.onlySkillMd')}</span>
                   {tags.slice(0, 2).map((tag) => (
                     <span key={tag} style={{ padding: '2px 6px', borderRadius: 999, background: 'var(--biu-color-bg-hover)' }}>
                       {tag}
@@ -222,7 +225,9 @@ export function apply(ctx: Context) {
     const chrome = ui.decorate('/skills', skillsChrome)
     const view = ui.registerView('/skills', {
       id: 'skill-library',
-      label: '仓库',
+      get label() {
+        return tSkills('view.library')
+      },
       plugin: 'skills',
       View: SkillLibraryView,
     })

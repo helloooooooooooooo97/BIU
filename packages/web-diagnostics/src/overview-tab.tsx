@@ -1,4 +1,6 @@
+import { useT } from '@biu/public-i18n/react'
 import { TimeseriesChart } from './charts.tsx'
+import { DIAGNOSTICS_I18N_NS, ensureDiagnosticsLocales } from './locales/index.ts'
 import {
   formatBytes,
   formatCount,
@@ -7,6 +9,8 @@ import {
   type DiagnosticsHttpRoute,
   type DiagnosticsSnapshot,
 } from './types.ts'
+
+ensureDiagnosticsLocales()
 
 function sortHttpRoutes(routes: DiagnosticsHttpRoute[]): DiagnosticsHttpRoute[] {
   return routes.slice().sort((a, b) => b.p95Ms - a.p95Ms || b.count - a.count)
@@ -19,6 +23,7 @@ function lagTone(ms: number): 'ok' | 'warn' | 'danger' {
 }
 
 export function DiagnosticsOverviewTab({ snapshot }: { snapshot: DiagnosticsSnapshot }) {
+  const t = useT(DIAGNOSTICS_I18N_NS)
   const { runtime, timeseries, http, ws, sqlite, agentAndRuntime } = snapshot
   const latestPoint = timeseries.length > 0 ? timeseries[timeseries.length - 1] : null
   const timestamps = timeseries.map((pt) => pt.ts)
@@ -32,7 +37,7 @@ export function DiagnosticsOverviewTab({ snapshot }: { snapshot: DiagnosticsSnap
       <div className="biu-diag-grid-2">
         <div className="biu-diag-card">
           <div className="biu-diag-card-head">
-            <span className="biu-diag-card-label">Event Loop 延迟 &amp; libuv 队列</span>
+            <span className="biu-diag-card-label">{t('overview.elCardTitle')}</span>
             <span className={`biu-diag-tag is-${elTone}`}>P95 {formatMs(runtime.eventLoop.p95Ms)}</span>
           </div>
           <div className={`biu-diag-kpi-val is-${elTone}`}>{formatMs(runtime.eventLoop.p95Ms)}</div>
@@ -55,8 +60,8 @@ export function DiagnosticsOverviewTab({ snapshot }: { snapshot: DiagnosticsSnap
 
         <div className="biu-diag-card">
           <div className="biu-diag-card-head">
-            <span className="biu-diag-card-label">内存、WAL 与 GC 暂停</span>
-            <span className="biu-diag-tag">GC {formatCount(runtime.gc.count)} 次</span>
+            <span className="biu-diag-card-label">{t('overview.memCardTitle')}</span>
+            <span className="biu-diag-tag">{t('overview.gcCountTag', { count: formatCount(runtime.gc.count) })}</span>
           </div>
           <div className="biu-diag-kpi-val">{formatBytes(runtime.memory.rssBytes)}</div>
           <div className="biu-diag-kpi-sub">
@@ -68,7 +73,7 @@ export function DiagnosticsOverviewTab({ snapshot }: { snapshot: DiagnosticsSnap
               WAL <strong>{formatBytes(totalWalBytes)}</strong>
             </span>
             <span>
-              GC 累计 <strong>{formatMs(runtime.gc.totalPauseMs)}</strong> (Max{' '}
+              {t('overview.gcTotalLabel')} <strong>{formatMs(runtime.gc.totalPauseMs)}</strong> (Max{' '}
               {formatMs(runtime.gc.maxPauseMs)})
             </span>
           </div>
@@ -78,8 +83,8 @@ export function DiagnosticsOverviewTab({ snapshot }: { snapshot: DiagnosticsSnap
       <div className="biu-diag-grid-2">
         <TimeseriesChart
           testId="diag-chart-eventloop"
-          title="Event Loop & libuv 趋势"
-          subtitle="单位 ms · 越低越流畅"
+          title={t('overview.elChartTitle')}
+          subtitle={t('overview.elChartSubtitle')}
           unit="ms"
           timestamps={timestamps}
           series={[
@@ -108,8 +113,8 @@ export function DiagnosticsOverviewTab({ snapshot }: { snapshot: DiagnosticsSnap
 
         <TimeseriesChart
           testId="diag-chart-memory"
-          title="内存趋势 (RSS / Heap Used)"
-          subtitle="单位 MB · 关注斜率是否持续攀升"
+          title={t('overview.memChartTitle')}
+          subtitle={t('overview.memChartSubtitle')}
           unit=" MB"
           timestamps={timestamps}
           series={[
@@ -134,8 +139,8 @@ export function DiagnosticsOverviewTab({ snapshot }: { snapshot: DiagnosticsSnap
       <div className="biu-diag-grid-4">
         <div className="biu-diag-card is-flat" data-testid="diag-kpi-http">
           <div className="biu-diag-card-head">
-            <span className="biu-diag-card-label">HTTP 吞吐</span>
-            <span className="biu-diag-tag">{http.inFlight} 处理中</span>
+            <span className="biu-diag-card-label">{t('overview.httpThroughput')}</span>
+            <span className="biu-diag-tag">{t('overview.httpInFlight', { count: http.inFlight })}</span>
           </div>
           <div className="biu-diag-kpi-val">{formatRate(latestPoint?.httpRps ?? 0, ' req/s')}</div>
           <div className="biu-diag-kpi-sub">
@@ -152,7 +157,7 @@ export function DiagnosticsOverviewTab({ snapshot }: { snapshot: DiagnosticsSnap
               5xx <strong>{formatCount(http.error5xx)}</strong>
             </span>
             <span>
-              总计 <strong>{formatCount(http.totalRequests)}</strong>
+              {t('overview.totalLabel')} <strong>{formatCount(http.totalRequests)}</strong>
             </span>
           </div>
         </div>
@@ -161,22 +166,22 @@ export function DiagnosticsOverviewTab({ snapshot }: { snapshot: DiagnosticsSnap
           <div className="biu-diag-card-head">
             <span className="biu-diag-card-label">WebSocket</span>
             <span className={`biu-diag-tag${ws.droppedFrames > 0 || ws.kickedSlowClients > 0 ? ' is-warn' : ''}`}>
-              清扫 {formatMs(ws.lastSweepMs)}
+              {t('overview.wsSweep', { ms: formatMs(ws.lastSweepMs) })}
             </span>
           </div>
-          <div className="biu-diag-kpi-val">{formatCount(ws.connections)} 连接</div>
+          <div className="biu-diag-kpi-val">{t('overview.wsConnections', { count: formatCount(ws.connections) })}</div>
           <div className="biu-diag-kpi-sub">
             <span>
-              广播 <strong>{formatCount(ws.broadcastFrames)}</strong>
+              {t('overview.wsBroadcast')} <strong>{formatCount(ws.broadcastFrames)}</strong>
             </span>
             <span>
-              丢帧 <strong>{formatCount(ws.droppedFrames)}</strong>
+              {t('overview.wsDropped')} <strong>{formatCount(ws.droppedFrames)}</strong>
             </span>
             <span>
-              踢慢客户端 <strong>{formatCount(ws.kickedSlowClients)}</strong>
+              {t('overview.wsKicked')} <strong>{formatCount(ws.kickedSlowClients)}</strong>
             </span>
             <span>
-              最大缓冲 <strong>{formatBytes(ws.maxBufferedBytes)}</strong>
+              {t('overview.wsMaxBuffer')} <strong>{formatBytes(ws.maxBufferedBytes)}</strong>
             </span>
           </div>
         </div>
@@ -191,35 +196,35 @@ export function DiagnosticsOverviewTab({ snapshot }: { snapshot: DiagnosticsSnap
           <div className="biu-diag-kpi-val">{formatRate(latestPoint?.sqlQps ?? 0, ' qps')}</div>
           <div className="biu-diag-kpi-sub">
             <span>
-              慢 SQL <strong>{formatCount(sqlite.slowQueryCount)}</strong>
+              {t('overview.slowSqlLabel')} <strong>{formatCount(sqlite.slowQueryCount)}</strong>
             </span>
             <span>
-              事务 P95 <strong>{formatMs(sqlite.txP95Ms)}</strong>
+              {t('overview.txP95')} <strong>{formatMs(sqlite.txP95Ms)}</strong>
             </span>
             <span>
-              事务 Max <strong>{formatMs(sqlite.txMaxMs)}</strong>
+              {t('overview.txMax')} <strong>{formatMs(sqlite.txMaxMs)}</strong>
             </span>
             <span>
-              总查询 <strong>{formatCount(sqlite.totalQueries)}</strong>
+              {t('overview.totalQueries')} <strong>{formatCount(sqlite.totalQueries)}</strong>
             </span>
           </div>
         </div>
 
         <div className="biu-diag-card is-flat" data-testid="diag-kpi-agent">
           <div className="biu-diag-card-head">
-            <span className="biu-diag-card-label">Agent &amp; 运行时</span>
-            <span className="biu-diag-tag">队列 {formatCount(agentAndRuntime.queuedInbox)}</span>
+            <span className="biu-diag-card-label">{t('overview.agentRuntimeTitle')}</span>
+            <span className="biu-diag-tag">{t('overview.queueTag', { count: formatCount(agentAndRuntime.queuedInbox) })}</span>
           </div>
-          <div className="biu-diag-kpi-val">{formatCount(agentAndRuntime.activeAgents)} 活跃</div>
+          <div className="biu-diag-kpi-val">{t('overview.activeAgents', { count: formatCount(agentAndRuntime.activeAgents) })}</div>
           <div className="biu-diag-kpi-sub">
             <span>
-              子 Agent <strong>{formatCount(agentAndRuntime.activeSubagents)}</strong>
+              {t('overview.subagents')} <strong>{formatCount(agentAndRuntime.activeSubagents)}</strong>
             </span>
             <span>
               LLM TTFT P95 <strong>{formatMs(agentAndRuntime.llm.ttftP95Ms)}</strong>
             </span>
             <span>
-              子进程{' '}
+              {t('overview.subprocess')}{' '}
               <strong>
                 {agentAndRuntime.subprocess.active}/{agentAndRuntime.subprocess.limit}
               </strong>
@@ -233,17 +238,17 @@ export function DiagnosticsOverviewTab({ snapshot }: { snapshot: DiagnosticsSnap
 
       <div className="biu-diag-section">
         <div className="biu-diag-section-head">
-          <h4 className="biu-diag-section-title">Agent / LLM / 子进程 / 网络 / MCP 细项</h4>
+          <h4 className="biu-diag-section-title">{t('overview.detailsTitle')}</h4>
           <span className="biu-diag-muted">
             CPU User {formatMs(runtime.cpu.userMs)} · Sys {formatMs(runtime.cpu.systemMs)}
           </span>
         </div>
         <div className="biu-diag-grid-3">
           <div className="biu-diag-card is-flat">
-            <div className="biu-diag-card-label">LLM 推理</div>
+            <div className="biu-diag-card-label">{t('overview.llmTitle')}</div>
             <div className="biu-diag-kv-list">
               <div className="biu-diag-kv">
-                <span className="biu-diag-kv-key">请求 / 错误 / 超时</span>
+                <span className="biu-diag-kv-key">{t('overview.llmReqErrTimeout')}</span>
                 <span className="biu-diag-kv-val">
                   {formatCount(agentAndRuntime.llm.requests)} / {formatCount(agentAndRuntime.llm.errors)} /{' '}
                   {formatCount(agentAndRuntime.llm.timeouts)}
@@ -256,31 +261,34 @@ export function DiagnosticsOverviewTab({ snapshot }: { snapshot: DiagnosticsSnap
                 </span>
               </div>
               <div className="biu-diag-kv">
-                <span className="biu-diag-kv-key">Session 缓存</span>
+                <span className="biu-diag-kv-key">{t('overview.sessionCache')}</span>
                 <span className="biu-diag-kv-val">
-                  {formatCount(agentAndRuntime.sessionCacheEntries)} 条 ({formatBytes(agentAndRuntime.sessionCacheBytes)})
+                  {t('overview.sessionCacheVal', {
+                    count: formatCount(agentAndRuntime.sessionCacheEntries),
+                    size: formatBytes(agentAndRuntime.sessionCacheBytes),
+                  })}
                 </span>
               </div>
             </div>
           </div>
 
           <div className="biu-diag-card is-flat">
-            <div className="biu-diag-card-label">子进程与任务</div>
+            <div className="biu-diag-card-label">{t('overview.subprocessTitle')}</div>
             <div className="biu-diag-kv-list">
               <div className="biu-diag-kv">
-                <span className="biu-diag-kv-key">并发槽位 (活跃 / 上限)</span>
+                <span className="biu-diag-kv-key">{t('overview.concurrencySlots')}</span>
                 <span className="biu-diag-kv-val">
                   {agentAndRuntime.subprocess.active} / {agentAndRuntime.subprocess.limit}
                 </span>
               </div>
               <div className="biu-diag-kv">
-                <span className="biu-diag-kv-key">排队 / 等待 P95</span>
+                <span className="biu-diag-kv-key">{t('overview.queuedWaitP95')}</span>
                 <span className="biu-diag-kv-val">
                   {formatCount(agentAndRuntime.subprocess.queued)} / {formatMs(agentAndRuntime.subprocess.queueWaitP95Ms)}
                 </span>
               </div>
               <div className="biu-diag-kv">
-                <span className="biu-diag-kv-key">后台 Jobs (活跃 / 保留)</span>
+                <span className="biu-diag-kv-key">{t('overview.backgroundJobs')}</span>
                 <span className="biu-diag-kv-val">
                   {formatCount(agentAndRuntime.jobs.active)} / {formatCount(agentAndRuntime.jobs.retained)}
                 </span>
@@ -289,26 +297,26 @@ export function DiagnosticsOverviewTab({ snapshot }: { snapshot: DiagnosticsSnap
           </div>
 
           <div className="biu-diag-card is-flat">
-            <div className="biu-diag-card-label">Web Fetch / MCP / GC 分布</div>
+            <div className="biu-diag-card-label">{t('overview.networkMcpGcTitle')}</div>
             <div className="biu-diag-kv-list">
               <div className="biu-diag-kv">
-                <span className="biu-diag-kv-key">Web Curl (活跃 / 排队 / 超时)</span>
+                <span className="biu-diag-kv-key">{t('overview.webCurlLabel')}</span>
                 <span className="biu-diag-kv-val">
                   {agentAndRuntime.webCurl.active} / {agentAndRuntime.webCurl.queued} / {agentAndRuntime.webCurl.timeouts}
                 </span>
               </div>
               <div className="biu-diag-kv">
-                <span className="biu-diag-kv-key">MCP (连接 / 调用 / 错误)</span>
+                <span className="biu-diag-kv-key">{t('overview.mcpLabel')}</span>
                 <span className="biu-diag-kv-val">
                   {agentAndRuntime.mcp.connections} / {formatCount(agentAndRuntime.mcp.calls)} /{' '}
                   {formatCount(agentAndRuntime.mcp.errors)}
                 </span>
               </div>
               <div className="biu-diag-kv">
-                <span className="biu-diag-kv-key">GC 分类</span>
+                <span className="biu-diag-kv-key">{t('overview.gcKinds')}</span>
                 <span className="biu-diag-kv-val">
                   {gcKinds.length === 0
-                    ? '暂无记录'
+                    ? t('overview.noRecords')
                     : gcKinds
                         .slice(0, 3)
                         .map(([kind, stat]) => `${kind}:${stat.count}`)
@@ -322,19 +330,19 @@ export function DiagnosticsOverviewTab({ snapshot }: { snapshot: DiagnosticsSnap
 
       <div className="biu-diag-section">
         <div className="biu-diag-section-head">
-          <h4 className="biu-diag-section-title">HTTP 路由延迟排行</h4>
-          <span className="biu-diag-muted">共 {sortedRoutes.length} 条归一化路由 · 按 P95 降序</span>
+          <h4 className="biu-diag-section-title">{t('overview.httpRoutesTitle')}</h4>
+          <span className="biu-diag-muted">{t('overview.httpRoutesMeta', { count: sortedRoutes.length })}</span>
         </div>
         {sortedRoutes.length === 0 ? (
-          <div className="biu-diag-empty">当前时间窗口内暂无 HTTP 路由统计</div>
+          <div className="biu-diag-empty">{t('overview.httpRoutesEmpty')}</div>
         ) : (
           <div className="biu-diag-table-wrap">
             <table className="biu-diag-table">
               <thead>
                 <tr>
-                  <th>路由</th>
-                  <th className="is-num">请求数</th>
-                  <th className="is-num">错误</th>
+                  <th>{t('overview.colRoute')}</th>
+                  <th className="is-num">{t('overview.colRequests')}</th>
+                  <th className="is-num">{t('overview.colErrors')}</th>
                   <th className="is-num">P50</th>
                   <th className="is-num">P95</th>
                   <th className="is-num">P99</th>

@@ -6,6 +6,7 @@ import {
   WrenchScrewdriverIcon,
   XCircleIcon,
 } from '@heroicons/react/16/solid'
+import { useT } from '@biu/public-i18n/react'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import {
   cancelChannelRun,
@@ -13,11 +14,12 @@ import {
   loadChannelRun,
   useChannelStore,
 } from './channel-store.ts'
+import { CHANNELS_I18N_NS } from './locales/index.ts'
 
-const ROLE_BADGE: Record<'owner' | 'invoker' | 'member', string> = {
-  owner: '归属人 · 完整视角',
-  invoker: '触发者 · 脱敏视角',
-  member: '群成员 · 摘要视角',
+const ROLE_BADGE_KEY: Record<'owner' | 'invoker' | 'member', string> = {
+  owner: 'inspector.roleOwner',
+  invoker: 'inspector.roleInvoker',
+  member: 'inspector.roleMember',
 }
 
 export interface ChannelRunInspectorProps {
@@ -26,6 +28,7 @@ export interface ChannelRunInspectorProps {
 }
 
 export const ChannelRunInspector = memo(function ChannelRunInspector(props: ChannelRunInspectorProps) {
+  const t = useT(CHANNELS_I18N_NS)
   const storeInspected = useChannelStore((s) => s.inspected)
   const targetChannelId = props.channelId || storeInspected?.channelId || ''
   const targetRunId = props.runId || storeInspected?.runId || ''
@@ -50,7 +53,7 @@ export const ChannelRunInspector = memo(function ChannelRunInspector(props: Chan
   if (!targetChannelId || !targetRunId) {
     return (
       <div className="flex h-full items-center justify-center p-6 text-center text-[13px] text-(--biu-color-text-subtle)" data-testid="channel-run-inspector-empty">
-        点击群聊中任意一条 Agent 消息的「Details」或忙碌状态条，即可在此查看该次回复的实时吐字与工具轨迹。
+        {t('inspector.empty')}
       </div>
     )
   }
@@ -58,7 +61,7 @@ export const ChannelRunInspector = memo(function ChannelRunInspector(props: Chan
   if (!run) {
     return (
       <div className="p-4 text-[13px] text-(--biu-color-text-subtle)" data-testid="channel-run-inspector-loading">
-        正在加载执行详情…
+        {t('inspector.loading')}
       </div>
     )
   }
@@ -78,11 +81,15 @@ export const ChannelRunInspector = memo(function ChannelRunInspector(props: Chan
           <div className="flex items-center gap-1.5">
             <span className="truncate font-semibold text-(--biu-color-text)">{run.agentName}</span>
             <span className="shrink-0 whitespace-nowrap rounded bg-(--biu-color-bg-muted) px-1.5 py-0.5 text-[10.5px] text-(--biu-color-text-muted)">
-              {ROLE_BADGE[run.viewerRole]}
+              {t(ROLE_BADGE_KEY[run.viewerRole])}
             </span>
           </div>
           <div className="mt-0.5 truncate text-[11.5px] text-(--biu-color-text-subtle)">
-            由 {run.invokerName} 触发 · 归属 {run.agentOwnerName} · {run.status}
+            {t('inspector.metaLine', {
+              invoker: run.invokerName,
+              owner: run.agentOwnerName,
+              status: run.status,
+            })}
           </div>
         </div>
         {run.canCancel ? (
@@ -92,7 +99,7 @@ export const ChannelRunInspector = memo(function ChannelRunInspector(props: Chan
             onClick={() => void cancelChannelRun(run.channelId, run.id)}
           >
             <StopCircleIcon className="size-3.5" />
-            中止
+            {t('inspector.stop')}
           </button>
         ) : null}
       </div>
@@ -100,7 +107,7 @@ export const ChannelRunInspector = memo(function ChannelRunInspector(props: Chan
       {mergedStream.thinking ? (
         <details open className="rounded-[var(--biu-radius-lg)] bg-(--biu-color-bg-subtle) p-3">
           <summary className="cursor-pointer select-none text-[11.5px] font-medium text-(--biu-color-text-subtle)">
-            思考过程
+            {t('inspector.thinking')}
           </summary>
           <pre className="mt-2 whitespace-pre-wrap font-sans text-[12px] leading-relaxed text-(--biu-color-text-muted)">
             {mergedStream.thinking}
@@ -110,7 +117,7 @@ export const ChannelRunInspector = memo(function ChannelRunInspector(props: Chan
 
       {mergedStream.text ? (
         <div className="rounded-[var(--biu-radius-lg)] bg-(--biu-color-bg-subtle) p-3">
-          <div className="mb-1.5 text-[11.5px] font-medium text-(--biu-color-text-subtle)">实时输出</div>
+          <div className="mb-1.5 text-[11.5px] font-medium text-(--biu-color-text-subtle)">{t('inspector.liveOutput')}</div>
           <pre className="whitespace-pre-wrap font-sans text-[12.5px] leading-relaxed text-(--biu-color-text)">
             {mergedStream.text}
           </pre>
@@ -164,14 +171,14 @@ export const ChannelRunInspector = memo(function ChannelRunInspector(props: Chan
                         className="cursor-pointer rounded border-0 bg-emerald-600 px-2 py-0.5 text-[11px] text-white"
                         onClick={() => void decideChannelApproval(ev.approvalId!, true)}
                       >
-                        批准
+                        {t('inspector.approve')}
                       </button>
                       <button
                         type="button"
                         className="cursor-pointer rounded border-0 bg-(--biu-color-bg-muted) px-2 py-0.5 text-[11px] text-(--biu-color-text)"
                         onClick={() => void decideChannelApproval(ev.approvalId!, false)}
                       >
-                        拒绝
+                        {t('message.deny')}
                       </button>
                     </div>
                   ) : null}

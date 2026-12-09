@@ -17,12 +17,14 @@ import { ChevronRightIcon } from '@heroicons/react/16/solid'
 import type { CollectionSchemaPack, FieldSpec, FieldType } from '@biu/type-file-system'
 import { OVERLAY_Z, overlayZ } from '@biu/biu-ui/overlay-portal'
 import { tagTone as schemaTagTone } from '@biu/biu-ui/tag-chip'
+import { useT } from '@biu/public-i18n/react'
 import { moveList } from '../query-logic.ts'
 import { CheckRow } from './controls.tsx'
 import { DndGrip } from './dnd-grip.tsx'
 import { FlyoutEmpty, SearchableFlyout, flyoutQueryMatch } from './flyout-search.tsx'
 import { tagFlatColumnKey, parseTagFlatColumnKey, resolveFieldType, tagColumnTitle } from './fields.ts'
 import { FieldGlyph } from './fsdb-cells.tsx'
+import { FS_NAMESPACE } from './locales/index.ts'
 import { tagChipIcon } from './tag-chip-helpers.tsx'
 import { pullTags, subscribeTagChrome, tagCatalogRevision } from './tag-catalog.ts'
 
@@ -43,6 +45,7 @@ function TagColumnPackRow({
   defaultOpen?: boolean
   filterQuery?: string
 }) {
+  const t = useT(FS_NAMESPACE)
   const [open, setOpen] = useState(defaultOpen)
   const tagRev = useSyncExternalStore(subscribeTagChrome, tagCatalogRevision)
   const tone = tagRev >= 0 ? schemaTagTone(pack.id) : undefined
@@ -76,7 +79,7 @@ function TagColumnPackRow({
         style={{ '--biu-tag': tone } as CSSProperties}
         data-fsdb-col-tag-trigger
         aria-expanded={expanded}
-        aria-label={`${pack.label}属性`}
+        aria-label={t('column.order.packPropsAria', { label: pack.label })}
         onClick={() => {
           const next = !open
           setOpen(next)
@@ -103,8 +106,12 @@ function TagColumnPackRow({
           type="button"
           role="switch"
           aria-checked={allOn}
-          aria-label={allOn ? `隐藏${pack.label}全部属性` : `显示${pack.label}全部属性`}
-          title={allOn ? '隐藏全部属性' : '显示全部属性'}
+          aria-label={
+            allOn
+              ? t('column.order.hideAllPackAria', { label: pack.label })
+              : t('column.order.showAllPackAria', { label: pack.label })
+          }
+          title={allOn ? t('column.order.hideAllTip') : t('column.order.showAllTip')}
           className={`fsdb-group-switch fsdb-col-pack-switch${allOn ? ' is-on' : ''}`}
           onClick={toggleAllPackFields}
         >
@@ -125,7 +132,7 @@ function TagColumnPackRow({
       )}
       <div className={`fsdb-inline-fold${expanded ? ' is-open' : ''}`} aria-hidden={!expanded}>
         <div className="fsdb-inline-fold-inner">
-          <div className="fsdb-inline-sub" data-fsdb-col-flyout role="group" aria-label={`${pack.label}属性列表`}>
+          <div className="fsdb-inline-sub" data-fsdb-col-flyout role="group" aria-label={t('column.order.packListAria', { label: pack.label })}>
             {fields.length ? (
               fields.map((field) => {
                 const key = tagFlatColumnKey(pack.id, field.key)
@@ -141,7 +148,7 @@ function TagColumnPackRow({
                 )
               })
             ) : (
-              <div className="tasks-viewdd-empty">还没有属性</div>
+              <div className="tasks-viewdd-empty">{t('column.order.emptyProps')}</div>
             )}
           </div>
         </div>
@@ -218,6 +225,7 @@ function ColumnDragRow({
   locked?: boolean
   onToggle: () => void
 }) {
+  const t = useT(FS_NAMESPACE)
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: col.key })
   return (
     <ColumnRowShell
@@ -225,7 +233,7 @@ function ColumnDragRow({
       className={isDragging ? 'is-drag' : undefined}
       style={{ transform: DndCSS.Transform.toString(transform), transition }}
       grip={
-        <button type="button" className="fsdb-query-grip" aria-label="拖动调整列顺序" {...attributes} {...listeners}>
+        <button type="button" className="fsdb-query-grip" aria-label={t('column.order.dragAria')} {...attributes} {...listeners}>
           <DndGrip />
         </button>
       }

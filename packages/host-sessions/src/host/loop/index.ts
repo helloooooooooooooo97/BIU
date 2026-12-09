@@ -7,6 +7,7 @@ import { classifyLlmError, messagesHaveImages, omitImageContent, omitRejectedIma
 import { runWithSession } from '../session-scope.ts'
 import { applyContextBudget } from '../index.ts'
 import { liftToolImages } from '../tool-images.ts'
+import { currentPromptLocale, normalizePromptLocale } from '../agents/system-prompt.ts'
 import { contextWindowTokens, mechanicalCompactText, shouldAutoCompact } from './auto-compact.ts'
 import { runWithToolPolicy, runWithToolProgress, type AgentToolMode } from '@biu/host-tools'
 
@@ -263,6 +264,15 @@ export class AgentLoop implements AgentRunner {
     }
     // 分段 prompt 只在 turn 开头写入一次，避免每 step 污染权威日志；derive 取最后一条 system/prompt。
     const live = [...claimed].reverse().find((item) => item.liveContext)?.liveContext
+    const claimedLocale = [...claimed]
+      .reverse()
+      .map((item) => normalizePromptLocale((item as ClaimedInput & { locale?: string | null }).locale))
+      .find((item): item is NonNullable<typeof item> => item !== null)
+    const promptLocale =
+      claimedLocale ??
+      normalizePromptLocale((live as ({ locale?: string | null } | undefined))?.locale) ??
+      currentPromptLocale() ??
+      normalizePromptLocale((record?.config as ({ locale?: string | null } | undefined))?.locale)
     await this.appendMany(session, [
       ...req.messages.map((item) => ({
         type: 'user/message' as const,
@@ -271,7 +281,10 @@ export class AgentLoop implements AgentRunner {
         ...(item.sender ? { sender: item.sender } : {}),
         ...(item.images?.length ? { images: item.images } : {}),
       })),
-      { type: 'system/prompt' as const, text: this.ctx.systemPrompt.assemble(live) },
+      {
+        type: 'system/prompt' as const,
+        text: this.ctx.systemPrompt.assemble(live, promptLocale ? { locale: promptLocale } : undefined),
+      },
     ])
 
     const steps: AgentTurn['steps'] = []

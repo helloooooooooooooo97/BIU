@@ -12,6 +12,8 @@ import { bindSessionView, useSessionViewValue, type SessionViewService } from '@
 import { UsageInline } from './usage-inline.tsx'
 import { MarkdownBody } from './markdown.tsx'
 import { splitReplyForDisplay } from './reply-display.ts'
+import { useT } from '@biu/public-i18n/react'
+import { CHAT_I18N_NS } from './locales/index.ts'
 import {
   extractLiveHud,
   formatDuration,
@@ -53,36 +55,37 @@ export function TurnStatsMeta({
   stats: TurnBarStats
   toolTestId?: string
 }) {
+  const t = useT(CHAT_I18N_NS)
   if (!turnBarHasMeta(stats)) return null
   return (
     <div className="chat-reply-meta">
       {stats.turn != null ? (
-        <MetaItem icon={<HashtagIcon className="size-3" />} value={stats.turn} title={`第 ${stats.turn} 轮`} stat="turn" />
+        <MetaItem icon={<HashtagIcon className="size-3" />} value={stats.turn} title={t('hud.turnTitle', { turn: stats.turn })} stat="turn" />
       ) : null}
       {stats.stepCount != null ? (
         <MetaItem
           icon={<Square3Stack3DIcon className="size-3" />}
           value={stats.stepCount}
-          title={`本回合 ${stats.stepCount} 个 step`}
+          title={t('hud.stepsTitle', { count: stats.stepCount })}
           stat="step"
         />
       ) : null}
       <MetaItem
         icon={<WrenchScrewdriverIcon className="size-3" />}
         value={<span data-testid={toolTestId}>{stats.toolCount}</span>}
-        title={`本回合 ${stats.toolCount} 次工具调用`}
+        title={t('hud.toolsTitle', { count: stats.toolCount })}
         stat="tools"
       />
       {stats.durationMs != null ? (
         <MetaItem
           icon={<ClockIcon className="size-3" />}
           value={formatDuration(stats.durationMs)}
-          title="本回合耗时"
+          title={t('hud.durationTitle')}
           stat="duration"
         />
       ) : null}
       {stats.usage ? (
-        <MetaItem icon={<CircleStackIcon className="size-3" />} value={<UsageInline usage={stats.usage} />} title="Token 用量" stat="usage" />
+        <MetaItem icon={<CircleStackIcon className="size-3" />} value={<UsageInline usage={stats.usage} />} title={t('hud.tokenUsageTitle')} stat="usage" />
       ) : null}
     </div>
   )

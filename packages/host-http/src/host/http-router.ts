@@ -25,6 +25,7 @@ import {
   resolveRequestId,
   runWithRequestContext,
 } from './observability.ts'
+import { parseRequestLocale } from './locale.ts'
 
 export interface Route {
   method: Method
@@ -195,7 +196,7 @@ export function buildCorsHeaders(origin: string | undefined): Record<string, str
     ...(cors.varyOrigin ? { Vary: 'Origin' } : {}),
     'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
     'Access-Control-Allow-Headers':
-      'Content-Type, Content-Encoding, Authorization, X-Biu-Workspace-Id, X-Biu-Resource-Path, X-Biu-Client-Id, X-Request-Id, X-Share-Password, X-Lan-Member, If-Match, If-None-Match, Range, mcp-session-id, mcp-protocol-version, Last-Event-ID',
+      'Content-Type, Content-Encoding, Authorization, X-Biu-Workspace-Id, X-Biu-Resource-Path, X-Biu-Client-Id, X-Biu-Locale, X-Request-Id, X-Share-Password, X-Lan-Member, If-Match, If-None-Match, Range, mcp-session-id, mcp-protocol-version, Last-Event-ID',
     'Access-Control-Expose-Headers':
       'ETag, Content-Disposition, Last-Modified, Accept-Ranges, Content-Range, X-Request-Id, X-Trace-Id, mcp-session-id, mcp-protocol-version',
     'Access-Control-Max-Age': '86400',
@@ -541,7 +542,8 @@ export class HttpRouter {
       res.once?.('close', finalizeMetrics)
     }
 
-    return await runWithRequestContext({ requestId, method, path: url.pathname, startedAt }, async () => {
+    const locale = parseRequestLocale(req)
+    return await runWithRequestContext({ requestId, method, path: url.pathname, startedAt, locale }, async () => {
       try {
         // CORS 预检：跨内网机器的浏览器请求，先给 OPTIONS 放行
         if ((req.method ?? '').toUpperCase() === 'OPTIONS') {
@@ -747,7 +749,7 @@ export class HttpRouter {
         const hostScopedRoute = match.scope === 'host' || isAccountControlRoute(url.pathname) || isOpsRoute(url.pathname)
         if (hasAccountSystem && url.pathname.startsWith('/api/') && !publicApi && !accountId) {
           recordAuthOnce()
-          context.send(401, { error: '需要登录' })
+          context.send(401, { error: '需要登录', code: 'UNAUTHORIZED' })
           if (pendingSend) await pendingSend
           return
         }
@@ -766,7 +768,7 @@ export class HttpRouter {
           !requestedWorkspace
         ) {
           recordAuthOnce()
-          context.send(400, { error: '需要空间' })
+          context.send(400, { error: '需要空间', code: 'WORKSPACE_REQUIRED' })
           if (pendingSend) await pendingSend
           return
         }
@@ -780,7 +782,7 @@ export class HttpRouter {
         ) {
           if (!hostScopedRoute) {
             recordAuthOnce()
-            context.send(403, { error: '不在这个空间' })
+            context.send(403, { error: '不在这个空间', code: 'WORKSPACE_ACCESS_DENIED' })
             if (pendingSend) await pendingSend
             return
           }
@@ -790,7 +792,7 @@ export class HttpRouter {
           const allowed = this.checkPluginAccess(accountStore, accountId, effectiveWorkspace, match.pluginId)
           if (!allowed) {
             recordAuthOnce()
-            context.send(404, { error: 'not found' })
+            context.send(404, { error: 'not found', code: 'NOT_FOUND' })
             if (pendingSend) await pendingSend
             return
           }
@@ -827,11 +829,11 @@ export class HttpRouter {
       } catch (error) {
         recordAuthOnce()
         if (error instanceof PayloadTooLargeError) {
-          if (!pendingSend && !res.headersSent) context.send(413, { error: error.message, maxBytes: error.maxBytes })
+          if (!pendingSend && !res.headersSent) context.send(413, { error: error.message, code: 'PAYLOAD_TOO_LARGE', maxBytes: error.maxBytes })
         } else {
           ctx.logger('http').error(error)
           if (!pendingSend && !res.headersSent) {
-            context.send(500, { error: shouldSanitizeHttpError() ? 'Internal Server Error' : String(error) })
+            context.send(500, { error: shouldSanitizeHttpError() ? 'Internal Server Error' : String(error), code: 'INTERNAL_ERROR' })
           }
         }
         if (pendingSend) await pendingSend

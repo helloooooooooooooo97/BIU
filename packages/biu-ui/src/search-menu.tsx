@@ -11,8 +11,12 @@ import {
   type RefObject,
 } from 'react'
 import { Command } from 'cmdk'
+import { useT } from '@biu/public-i18n/react'
 import { AnchorMenu } from './index.ts'
+import { BIU_UI_I18N_NS, ensureBiuUiLocales } from './locales/index.ts'
 import { ensureStyleTag } from './style-tag.ts'
+
+ensureBiuUiLocales()
 
 const STYLE_ID = 'biu-database-ui-search'
 const CSS = `
@@ -169,7 +173,7 @@ export function DbSearchMenu({
   onClose,
   query,
   onQuery,
-  placeholder = '搜索',
+  placeholder,
   children,
   empty,
   footer,
@@ -190,6 +194,8 @@ export function DbSearchMenu({
   searchRef?: RefObject<HTMLInputElement | null>
   defaultValue?: string
 } & Record<string, unknown>) {
+  const t = useT(BIU_UI_I18N_NS)
+  const resolvedPlaceholder = placeholder ?? t('searchMenu.placeholder')
   const innerRef = useRef<HTMLInputElement>(null)
   const inputRef = searchRef ?? innerRef
   useEffect(() => {
@@ -200,7 +206,7 @@ export function DbSearchMenu({
     <DbMenu anchor={anchor} onClose={onClose} footer={footer} {...rest}>
       <DbCommand
         className="db-search-cmdk"
-        label={placeholder}
+        label={resolvedPlaceholder}
         defaultValue={defaultValue}
         onKeyDown={(event) => handleCommandKeyDown(event, { onClose, onEnter })}
       >
@@ -212,9 +218,9 @@ export function DbSearchMenu({
               clipRule="evenodd"
             />
           </svg>
-          <Command.Input ref={inputRef} value={query} placeholder={placeholder} aria-label={placeholder} onValueChange={onQuery} />
+          <Command.Input ref={inputRef} value={query} placeholder={resolvedPlaceholder} aria-label={resolvedPlaceholder} onValueChange={onQuery} />
         </label>
-        <Command.List className="db-search-list" label={placeholder}>
+        <Command.List className="db-search-list" label={resolvedPlaceholder}>
           {children}
           {empty ? <Command.Empty>{empty}</Command.Empty> : null}
         </Command.List>
@@ -244,19 +250,20 @@ export function PickPanel({
   className?: string
   defaultValue?: string
 }) {
+  const t = useT(BIU_UI_I18N_NS)
   useIsomorphicLayoutEffect(ensureDbSearchStyle, [])
   return (
     <DbCommand
       className={className ? `db-pick ${className}` : 'db-pick'}
-      label={placeholder || '选项'}
+      label={placeholder || t('searchMenu.optionsAria')}
       defaultValue={defaultValue}
       onKeyDown={(event) => handleCommandKeyDown(event, { onEnter })}
     >
       {picked ? <div className="db-pick-picked">{picked}</div> : null}
       <label className="db-search-field">
-        <Command.Input value={query} autoFocus placeholder={placeholder} aria-label={placeholder || '搜索'} onValueChange={onQuery} />
+        <Command.Input value={query} autoFocus placeholder={placeholder} aria-label={placeholder || t('searchMenu.placeholder')} onValueChange={onQuery} />
       </label>
-      <Command.List className="db-pick-list" label={placeholder || '选项'}>
+      <Command.List className="db-pick-list" label={placeholder || t('searchMenu.optionsAria')}>
         {children}
         {empty ? <Command.Empty>{empty}</Command.Empty> : null}
       </Command.List>

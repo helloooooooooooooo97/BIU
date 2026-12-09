@@ -1,4 +1,6 @@
 import React, { useEffect, useRef } from 'react'
+import { useT } from '@biu/public-i18n/react'
+import { EDITOR_I18N_NS } from '../locales/index.ts'
 
 /** Same drag as shell `.sidebar-resize`: left pane keeps a px width, right pane flexes. */
 export function SplitResize({
@@ -10,6 +12,7 @@ export function SplitResize({
   onWidth: (width: number) => void
   testId?: string
 }) {
+  const t = useT(EDITOR_I18N_NS)
   const drag = useRef<{ x: number; w: number } | null>(null)
   const onWidthRef = useRef(onWidth)
   useEffect(() => {
@@ -43,7 +46,7 @@ export function SplitResize({
       className="sandbox-split-resize"
       data-testid={testId}
       data-biu-ignore
-      title="拖动调整宽度"
+      title={t('sandbox.dragWidth')}
       onPointerDown={(event) => {
         event.preventDefault()
         event.stopPropagation()

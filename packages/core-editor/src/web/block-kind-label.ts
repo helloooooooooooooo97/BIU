@@ -1,19 +1,22 @@
+import { tEditor } from './locales/index.ts'
+
+const KIND_KEYS: Record<string, string> = {
+  paragraph: 'kind.paragraph',
+  heading: 'kind.heading',
+  blockquote: 'kind.blockquote',
+  bulletList: 'kind.bulletList',
+  orderedList: 'kind.orderedList',
+  codeBlock: 'kind.codeBlock',
+  horizontalRule: 'kind.horizontalRule',
+  table: 'kind.table',
+  editorBlock: 'kind.editorBlock',
+  pageBlock: 'kind.editorBlock',
+  slide: 'kind.slide',
+  blockMath: 'kind.blockMath',
+  image: 'kind.image',
+}
+
 export function kindLabel(kind: string) {
-  return (
-    {
-      paragraph: '段落',
-      heading: '标题',
-      blockquote: '引用',
-      bulletList: '列表',
-      orderedList: '有序列表',
-      codeBlock: '代码',
-      horizontalRule: '分隔线',
-      table: '表格',
-      editorBlock: '组件',
-      pageBlock: '组件',
-      slide: '幻灯片',
-      blockMath: '公式',
-      image: '图片',
-    }[kind] ?? kind
-  )
+  const key = KIND_KEYS[kind]
+  return key ? tEditor(key) : kind
 }

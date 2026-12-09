@@ -1,4 +1,5 @@
 import { lazy, memo, Suspense, type RefObject } from 'react'
+import { useT } from '@biu/public-i18n/react'
 import { EllipsisHorizontalIcon } from '@heroicons/react/16/solid'
 import { emitAppEvent } from '@biu/web-client/app-events'
 import { HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'
@@ -10,6 +11,7 @@ import type { SavedView } from './saved-view.ts'
 import { EXPAND_SHELL_SIDEBAR_EVENT, INSPECTOR_TOGGLE_EVENT } from './fsdb-events.ts'
 import { UiGlyph } from './nav-glyphs.tsx'
 import type { PagePrefs } from './page-width.ts'
+import { FS_NAMESPACE } from './locales/index.ts'
 
 const LayoutPrefsMenu = lazy(() => import('./layout-prefs-menu.tsx').then((m) => ({ default: m.LayoutPrefsMenu })))
 
@@ -74,6 +76,7 @@ export const BrowserHeader = memo(function BrowserHeader({
   onToggleLayout: () => void
   onCloseLayout: () => void
 }) {
+  const t = useT(FS_NAMESPACE)
   return (
     <header className="chat-view-header" data-biu-ignore>
       <div className="chat-view-header-left">
@@ -81,8 +84,8 @@ export const BrowserHeader = memo(function BrowserHeader({
           <button
             type="button"
             className="chat-view-header-expand"
-            title="展开左侧边栏"
-            aria-label="展开左侧边栏"
+            title={t('browser.expandLeftSidebar')}
+            aria-label={t('browser.expandLeftSidebar')}
             data-testid="header-sidebar-expand"
             onClick={() => emitAppEvent(EXPAND_SHELL_SIDEBAR_EVENT)}
           >
@@ -113,8 +116,8 @@ export const BrowserHeader = memo(function BrowserHeader({
           <button
             type="button"
             className={`chat-view-header-expand${layoutOpen ? ' is-active' : ''}`}
-            title="配置"
-            aria-label="配置"
+            title={t('browser.settings')}
+            aria-label={t('browser.settings')}
             aria-haspopup="menu"
             aria-expanded={layoutOpen}
             data-testid="fsdb-layout-toggle"
@@ -133,8 +136,8 @@ export const BrowserHeader = memo(function BrowserHeader({
         <button
           type="button"
           className={`chat-view-header-expand${inspectorOpen ? ' is-active' : ''}`}
-          title={inspectorOpen ? '收起检查器' : '打开检查器'}
-          aria-label={inspectorOpen ? '收起检查器' : '打开检查器'}
+          title={inspectorOpen ? t('browser.collapseInspector') : t('browser.openInspector')}
+          aria-label={inspectorOpen ? t('browser.collapseInspector') : t('browser.openInspector')}
           aria-pressed={inspectorOpen}
           data-testid="fsdb-inspector-toggle"
           onClick={() => emitAppEvent(INSPECTOR_TOGGLE_EVENT)}

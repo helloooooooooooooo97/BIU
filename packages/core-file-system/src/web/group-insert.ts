@@ -1,5 +1,6 @@
 import type { CollectionSchema, CollectionSchemaPack, DbRecord } from '@biu/type-file-system'
 import { groupRecords, groupRowBucketKeys, type GroupBucket } from './fields.ts'
+import { fsSharedT } from '../shared/locales/index.ts'
 
 const SHARE_SCOPE_ORDER = ['私人', '空间', '共享']
 
@@ -53,7 +54,7 @@ export function placeCreatedRow(
       })
       continue
     }
-    const bucket: GroupBucket = { key, label: labels.get(key) ?? (key || '未填'), rows: [row], total: 1 }
+    const bucket: GroupBucket = { key, label: labels.get(key) ?? (key || fsSharedT('common.empty')), rows: [row], total: 1 }
     if (groupBy === 'shareScope') {
       const order = SHARE_SCOPE_ORDER.indexOf(key)
       const insertAt = order < 0 ? next.length : next.findIndex((group) => SHARE_SCOPE_ORDER.indexOf(group.key) > order)

@@ -1,4 +1,6 @@
 import { apiFetch } from '@biu/web-client/api-client'
+import { useT } from '@biu/public-i18n/react'
+import { FS_NAMESPACE } from './locales/index.ts'
 import {
   collectClipboardFiles,
   collectClipboardImages as collectClipboardImagesBase,
@@ -134,6 +136,7 @@ export function AttachmentFile({
   onRemove?: () => void
   kind?: 'attachment' | 'document'
 }) {
+  const t = useT(FS_NAMESPACE)
   return (
     <span className="fsdb-file is-chip" title={file.name}>
       {kind === 'document' ? (
@@ -147,8 +150,8 @@ export function AttachmentFile({
           className="fsdb-file-act fsdb-file-dl"
           href={assetDownloadHref(file.href, file.name)}
           download={file.name}
-          title="下载"
-          aria-label={`下载 ${file.name}`}
+          title={t('cell.download')}
+          aria-label={t('cell.downloadFile', { name: file.name })}
           data-testid="fsdb-file-download"
           onClick={(event) => event.stopPropagation()}
           onPointerDown={(event) => event.stopPropagation()}
@@ -159,8 +162,8 @@ export function AttachmentFile({
           <button
             type="button"
             className="fsdb-file-act fsdb-file-del"
-            title="删除"
-            aria-label={`删除 ${file.name}`}
+            title={t('browser.delete')}
+            aria-label={t('cell.deleteFile', { name: file.name })}
             data-testid="fsdb-file-remove"
             onClick={(event) => {
               event.stopPropagation()
@@ -177,6 +180,7 @@ export function AttachmentFile({
 }
 
 export function UrlHref({ href }: { href: string }) {
+  const t = useT(FS_NAMESPACE)
   return (
     <span className="fsdb-file">
       <span className="fsdb-file-name">{href}</span>
@@ -186,8 +190,8 @@ export function UrlHref({ href }: { href: string }) {
           href={href}
           target="_blank"
           rel="noopener noreferrer"
-          title="新标签页打开"
-          aria-label="新标签页打开"
+          title={t('browser.openInNewTab')}
+          aria-label={t('browser.openInNewTab')}
           data-testid="fsdb-url-open"
           onClick={(event) => event.stopPropagation()}
           onPointerDown={(event) => event.stopPropagation()}

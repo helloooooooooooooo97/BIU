@@ -4,6 +4,7 @@ import { readJson, type ListPage } from './db-client.ts'
 import { parseTagFlatColumnKey } from '../query-logic.ts'
 import { groupListFilter, groupListKeys, mergeListFilters, recordGroupLabels, uniqueValues, type GroupBucket } from './fields.ts'
 import { cellGroupValue, resolveGroupField, strategyForField } from './group-strategies.ts'
+import { fsSharedT } from '../shared/locales/index.ts'
 
 export type GroupedCollectionPage = {
   buckets: GroupBucket[]
@@ -99,7 +100,7 @@ export async function listGroupedCollection(opts: {
   if (indexed) {
     const labels = new Map(keys.map(item => [item.key, item.label]))
     keys = indexed.filter(item => item.total > 0 || item.key === '').map(item => ({
-      key: item.key, label: labels.get(item.key) ?? (item.key || '未填'),
+      key: item.key, label: labels.get(item.key) ?? (item.key || fsSharedT('common.empty')),
     }))
   }
   if (!keys.length) return null

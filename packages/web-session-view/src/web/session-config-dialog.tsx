@@ -5,6 +5,8 @@ import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from '
 import { WrenchScrewdriverIcon, XMarkIcon } from '@heroicons/react/16/solid'
 import { CellMulti } from '@biu/biu-ui/db-ui'
 import { slugTagId } from '@biu/biu-ui/ui-utils'
+import { t as translate } from '@biu/public-i18n'
+import { useT } from '@biu/public-i18n/react'
 import { normalizeSchemaValue, type CollectionSchemaPack, type SchemaFieldValue } from '@biu/type-file-system'
 import {
   bindSessionView,
@@ -12,6 +14,9 @@ import {
   type SessionViewService,
 } from './index.ts'
 import { ChatOutlineFilterFields } from './chat-outline-fields.tsx'
+import { SESSION_VIEW_I18N_NS, ensureSessionViewLocales } from './locales/index.ts'
+
+ensureSessionViewLocales()
 
 type ToolSourceId = 'minimal' | 'db' | 'plugin' | 'store'
 type AgentMode = 'standard' | 'file' | 'minimal'
@@ -66,6 +71,7 @@ function SessionTagPicker({
   disabled?: boolean
   onChange: (next: SchemaFieldValue) => void
 }) {
+  const t = useT(SESSION_VIEW_I18N_NS)
   const parsed = normalizeSchemaValue(value)
   const [catalog, setCatalog] = useState<CollectionSchemaPack[]>([])
 
@@ -133,7 +139,7 @@ function SessionTagPicker({
         options={catalog.map((tag) => ({ value: tag.id, label: tag.label }))}
         onChange={applyTags}
         multiple
-        placeholder="添加标签"
+        placeholder={t('config.tagPlaceholder')}
       />
     </div>
   )
@@ -171,7 +177,12 @@ async function patchSessionConfigRequest(
       body: patch,
       allowEmptyResponse: true,
     })
-    if (!res.ok) return { ok: false, error: `Error: 保存失败 HTTP ${res.status}` }
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: translate('error.saveConfig', { status: res.status }, { ns: SESSION_VIEW_I18N_NS }),
+      }
+    }
     return { ok: true }
   } catch (err) {
     return { ok: false, error: String(err) }
@@ -185,6 +196,7 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
   sessionView,
   capabilitiesSection,
 }: SessionConfigDialogProps) {
+  const t = useT(SESSION_VIEW_I18N_NS)
   const sessionId = useSessionViewValue(sessionView ?? useSessionView, (state) => state.sessionId)
   const [data, setData] = useState<InspectorPayload | null>(null)
   const [error, setError] = useState('')
@@ -304,7 +316,7 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
       onClick={onClose}
       role="dialog"
       aria-modal="true"
-      aria-label="代理配置"
+      aria-label={t('config.dialogAria')}
       data-testid="session-config-dialog"
     >
       <div
@@ -312,12 +324,12 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
         onClick={(event) => event.stopPropagation()}
       >
         <div className="biu-float-head scfg-head">
-          <h2 className="biu-float-title scfg-title">会话配置</h2>
+          <h2 className="biu-float-title scfg-title">{t('config.title')}</h2>
           <button
             type="button"
             className="biu-float-close"
-            title="关闭"
-            aria-label="关闭"
+            title={t('config.close')}
+            aria-label={t('config.close')}
             onClick={onClose}
           >
             <XMarkIcon className="size-4 shrink-0" />
@@ -330,16 +342,16 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
             </div>
           ) : null}
           {!sessionId ? (
-            <div className="scfg-hint">打开会话后可编辑配置。</div>
+            <div className="scfg-hint">{t('config.openSessionHint')}</div>
           ) : (
             <div className="scfg-sections">
               <div className="scfg-section">
                 <label className="scfg-field">
-                  <span className="scfg-label">名称</span>
+                  <span className="scfg-label">{t('config.nameLabel')}</span>
                   <input
                     className="scfg-input"
                     value={titleDraft}
-                    placeholder={defaults?.title || '未命名（自动推导）'}
+                    placeholder={defaults?.title || t('config.namePlaceholder')}
                     disabled={busy}
                     data-testid="config-session-title"
                     onChange={(event) => setTitleDraft(event.target.value)}
@@ -362,7 +374,7 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
                 </label>
 
                 <div className="scfg-field">
-                  <span className="scfg-label">标签</span>
+                  <span className="scfg-label">{t('config.tagLabel')}</span>
                   <div className="scfg-tag-box">
                     <SessionTagPicker
                       value={data?.config?.tag}
@@ -373,11 +385,11 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
                 </div>
 
                 <label className="scfg-field">
-                  <span className="scfg-label">系统提示词</span>
+                  <span className="scfg-label">{t('config.systemPromptLabel')}</span>
                   <textarea
                     className="scfg-textarea"
                     value={promptDraft}
-                    placeholder="为当前会话设置专属系统提示词"
+                    placeholder={t('config.systemPromptPlaceholder')}
                     disabled={busy}
                     data-testid="config-system-prompt"
                     onChange={(event) => setPromptDraft(event.target.value)}
@@ -402,9 +414,9 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
 
                 <label className="scfg-row">
                   <div className="scfg-row-copy">
-                    <span className="scfg-label">自动压缩上限</span>
+                    <span className="scfg-label">{t('config.autoCompactLabel')}</span>
                     <span className="scfg-hint">
-                      不超过当前模型上下文（{contextCap.toLocaleString()} token）
+                      {t('config.autoCompactHint', { cap: contextCap.toLocaleString() })}
                     </span>
                   </div>
                   <input
@@ -439,8 +451,10 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
               {tools.length > 0 ? (
                 <div className="scfg-section">
                   <div className="scfg-tools-head">
-                    <span className="scfg-label">工具</span>
-                    <span className="scfg-hint">{activeToolCount} / {tools.length} 可用</span>
+                    <span className="scfg-label">{t('config.toolsLabel')}</span>
+                    <span className="scfg-hint">
+                      {t('config.toolsAvailableCount', { active: activeToolCount, total: tools.length })}
+                    </span>
                   </div>
                   <ul className="scfg-tools-list" data-testid="config-tools">
                     {tools.map((tool) => (
@@ -456,7 +470,7 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
                             className="scfg-tool-check"
                             checked={(effective?.extraTools ?? data?.extraTools ?? []).includes(tool.name)}
                             disabled={busy}
-                            aria-label={`启用 ${tool.name}`}
+                            aria-label={t('config.toolEnableAria', { name: tool.name })}
                             onChange={(event) => toggleExtra(tool.name, event.target.checked)}
                           />
                         ) : (
@@ -466,7 +480,7 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
                         )}
                         <span className="scfg-tool-name">{tool.name}</span>
                         <span className={`scfg-tool-status${tool.active ? ' is-active' : ''}`}>
-                          {tool.active ? '可用' : '未开'}
+                          {tool.active ? t('config.toolActive') : t('config.toolInactive')}
                         </span>
                       </li>
                     ))}

@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import * as Select from '@radix-ui/react-select'
 import './shell-settings-panes.css'
+import './locales/index.ts'
+import { translateApiError } from '@biu/web-client/api-client'
 import { readStorageString } from '@biu/web-client/client-storage'
 import { copyTextToClipboard } from '@biu/biu-ui/clipboard'
+import { t as i18nT } from '@biu/public-i18n'
+import { useT } from '@biu/public-i18n/react'
 import { emitAppEvent, onAppEvents } from '@biu/web-client/app-events'
 import { resetWorkspaceClientCaches } from '@biu/web-client/cache'
 import { overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
@@ -120,19 +124,6 @@ function SettingsSelect<T extends string>({
   )
 }
 
-const MEMBER_ROLE_OPTIONS: ReadonlyArray<SettingsSelectOption<'owner' | 'admin' | 'member' | 'viewer'>> = [
-  { value: 'owner', label: '所有者', description: '转让空间所有权' },
-  { value: 'admin', label: '管理员', description: '管理成员、设置与空间规则' },
-  { value: 'member', label: '成员', description: '空间成员' },
-  { value: 'viewer', label: '访客', description: '访客' },
-]
-
-const INVITE_ROLE_OPTIONS: ReadonlyArray<SettingsSelectOption<'viewer' | 'member'>> = [
-  { value: 'member', label: '成员', description: '空间成员' },
-  { value: 'viewer', label: '访客', description: '访客' },
-]
-
-
 async function fetchCollabWorkspaces(token: string): Promise<
   | { ok: true; rows: CollabWorkspace[]; nextWorkspaceId: string; nextWorkspaceName: string }
   | { ok: false; authFailure: boolean; error: string }
@@ -148,12 +139,23 @@ async function fetchCollabWorkspaces(token: string): Promise<
     return {
       ok: false,
       authFailure: isAuthFailure(err),
-      error: err instanceof Error ? err.message : '无法读取账号',
+      error: translateApiError(err, i18nT('shell:collab.error.loadAccount')),
     }
   }
 }
 
 export function ShellSettingsCollab({ panel = 'members' }: { panel?: 'workspace' | 'members' }) {
+  const t = useT('shell')
+  const memberRoleOptions: ReadonlyArray<SettingsSelectOption<'owner' | 'admin' | 'member' | 'viewer'>> = [
+    { value: 'owner', label: t('collab.role.owner'), description: t('collab.role.ownerDesc') },
+    { value: 'admin', label: t('collab.role.admin'), description: t('collab.role.adminDesc') },
+    { value: 'member', label: t('collab.role.member'), description: t('collab.role.memberDesc') },
+    { value: 'viewer', label: t('collab.role.viewer'), description: t('collab.role.viewerDesc') },
+  ]
+  const inviteRoleOptions: ReadonlyArray<SettingsSelectOption<'viewer' | 'member'>> = [
+    { value: 'member', label: t('collab.role.member'), description: t('collab.role.memberDesc') },
+    { value: 'viewer', label: t('collab.role.viewer'), description: t('collab.role.viewerDesc') },
+  ]
   const [token, setToken] = useState(() => readStorageString(ACCOUNT_KEY) ?? '')
   const [workspaces, setWorkspaces] = useState<CollabWorkspace[]>([])
   const [workspaceId, setWorkspaceId] = useState('')
@@ -218,12 +220,12 @@ export function ShellSettingsCollab({ panel = 'members' }: { panel?: 'workspace'
     if (panel !== 'members' || !token || !workspaceId) return
     const sync = () => {
       void loadWorkspace(token, workspaceId).catch((err) => {
-        setError(err instanceof Error ? err.message : '无法读取工作区')
+        setError(translateApiError(err, t('collab.error.loadWorkspace')))
       })
     }
     sync()
     return onAppEvents(['biu:workspace-profile', 'biu:account-token'], sync)
-  }, [panel, token, workspaceId, loadWorkspace])
+  }, [panel, token, workspaceId, loadWorkspace, t])
 
   const currentWorkspace = workspaces.find((row) => row.id === workspaceId)
   const workspaceRole = currentWorkspace?.role
@@ -251,7 +253,7 @@ export function ShellSettingsCollab({ panel = 'members' }: { panel?: 'workspace'
           avatar: updated.avatar ?? '',
         })
       })
-      .catch((err) => setError(err instanceof Error ? err.message : '保存空间头像失败'))
+      .catch((err) => setError(translateApiError(err, t('collab.error.saveAvatar'))))
       .finally(() => setSavingWorkspaceAvatar(false))
   }
   const canManage = canManageWorkspaceRole(workspaceRole)
@@ -268,17 +270,17 @@ export function ShellSettingsCollab({ panel = 'members' }: { panel?: 'workspace'
         setMembers(((body as { members?: CollabMember[] }).members) ?? [])
         setError('')
       })
-      .catch((err) => setError(err instanceof Error ? err.message : '移除成员失败'))
+      .catch((err) => setError(translateApiError(err, t('collab.error.removeMember'))))
   }
 
   return (
     <section className="settings-account" data-testid="settings-collab">
       <header className="settings-account-head">
-        <h3 className="settings-account-title">{panel === 'workspace' ? '空间设置' : '成员设置'}</h3>
+        <h3 className="settings-account-title">{panel === 'workspace' ? t('collab.workspace.title') : t('collab.members.title')}</h3>
         <p className="settings-muted settings-account-lead">
           {panel === 'workspace'
-            ? '设置当前选中的空间。空间切换和新建空间请使用左上角菜单。'
-            : '管理当前空间的成员角色、邀请方式与在线状态。'}
+            ? t('collab.workspace.lead')
+            : t('collab.members.lead')}
         </p>
       </header>
       {error ? <p className="settings-account-error" data-testid="settings-collab-error">{error}</p> : null}
@@ -286,9 +288,9 @@ export function ShellSettingsCollab({ panel = 'members' }: { panel?: 'workspace'
       <>
       <div className="settings-account-row">
         <div className="settings-account-copy">
-          <span className="settings-account-label">空间头像</span>
+          <span className="settings-account-label">{t('collab.workspace.avatar')}</span>
           <p className="settings-muted settings-account-hint">
-            {canManage ? '设置当前空间的头像，将展示在侧边栏与空间数据入口。' : '只有空间所有者或管理员可以修改空间头像。'}
+            {canManage ? t('collab.workspace.avatarHintManage') : t('collab.workspace.avatarHintReadonly')}
           </p>
         </div>
         <div className="settings-account-photo is-compact">
@@ -296,8 +298,8 @@ export function ShellSettingsCollab({ panel = 'members' }: { panel?: 'workspace'
             type="button"
             className="settings-account-avatar is-compact"
             data-testid="settings-workspace-avatar"
-            title={canManage ? '更换空间头像' : '空间头像'}
-            aria-label="更换空间头像"
+            title={canManage ? t('collab.workspace.changeAvatar') : t('collab.workspace.avatar')}
+            aria-label={t('collab.workspace.changeAvatar')}
             disabled={!canManage || savingWorkspaceAvatar}
             onClick={() => workspaceAvatarFileRef.current?.click()}
           >
@@ -323,7 +325,7 @@ export function ShellSettingsCollab({ panel = 'members' }: { panel?: 'workspace'
               disabled={savingWorkspaceAvatar}
               onClick={() => saveWorkspaceAvatar('')}
             >
-              恢复默认
+              {t('collab.workspace.resetDefault')}
             </button>
           ) : null}
           <input
@@ -338,7 +340,7 @@ export function ShellSettingsCollab({ panel = 'members' }: { panel?: 'workspace'
               if (!file) return
               void readAvatarFile(file)
                 .then((dataUrl) => saveWorkspaceAvatar(dataUrl))
-                .catch((err) => setError(err instanceof Error ? err.message : '无法读取头像图片'))
+                .catch((err) => setError(err instanceof Error ? err.message : t('collab.error.readAvatar')))
             }}
           />
         </div>
@@ -346,9 +348,9 @@ export function ShellSettingsCollab({ panel = 'members' }: { panel?: 'workspace'
       <div className="settings-account-row is-stacked settings-avatar-studio" data-testid="settings-workspace-avatar-studio">
         <div className="settings-avatar-group">
           <div className="settings-avatar-group-head">
-            <span className="settings-account-label">预设头像</span>
+            <span className="settings-account-label">{t('collab.workspace.presetAvatars')}</span>
           </div>
-          <div className="settings-avatar-swatches" role="group" aria-label="空间预设头像">
+          <div className="settings-avatar-swatches" role="group" aria-label={t('collab.workspace.presetAvatarsAria')}>
             {WORKSPACE_AVATAR_PRESETS.map((preset) => {
               const previewUrl = buildWorkspaceAvatarDataUrl(preset.id)
               const isSelected = activeWorkspaceAvatarPreset === preset.id
@@ -359,7 +361,7 @@ export function ShellSettingsCollab({ panel = 'members' }: { panel?: 'workspace'
                   className={`settings-avatar-swatch${isSelected ? ' is-on' : ''}`}
                   data-testid={`settings-workspace-avatar-preset-${preset.id}`}
                   title={preset.label}
-                  aria-label={`选择${preset.label}空间头像`}
+                  aria-label={t('collab.workspace.selectPresetAvatar', { label: preset.label })}
                   aria-pressed={isSelected}
                   disabled={!canManage || savingWorkspaceAvatar}
                   onClick={() =>
@@ -394,13 +396,13 @@ export function ShellSettingsCollab({ panel = 'members' }: { panel?: 'workspace'
                 avatar: updated.avatar ?? '',
               })
             })
-            .catch((err) => setError(err instanceof Error ? err.message : '保存失败'))
+            .catch((err) => setError(translateApiError(err, t('collab.error.saveFailed'))))
         }}
       >
         <div className="settings-account-copy">
-          <label className="settings-account-label" htmlFor="settings-collab-workspace">空间名称</label>
+          <label className="settings-account-label" htmlFor="settings-collab-workspace">{t('collab.workspace.name')}</label>
           <p className="settings-muted settings-account-hint" data-testid="settings-current-workspace">
-            {canManage ? '修改当前选中空间的名称。' : '只有空间所有者或管理员可以修改名称。'}
+            {canManage ? t('collab.workspace.nameHintManage') : t('collab.workspace.nameHintReadonly')}
           </p>
         </div>
         <div className="settings-account-actions">
@@ -409,7 +411,7 @@ export function ShellSettingsCollab({ panel = 'members' }: { panel?: 'workspace'
             className="settings-account-input"
             value={workspaceName}
             maxLength={40}
-            placeholder="空间名称"
+            placeholder={t('collab.workspace.namePlaceholder')}
             data-testid="settings-collab-workspace"
             disabled={!canManage}
             onChange={(event) => setWorkspaceName(event.target.value)}
@@ -420,7 +422,7 @@ export function ShellSettingsCollab({ panel = 'members' }: { panel?: 'workspace'
             disabled={!token || !workspaceId || !canManage || !workspaceName.trim()}
             data-testid="settings-collab-save"
           >
-            保存
+            {t('collab.workspace.save')}
           </button>
         </div>
       </form>
@@ -450,13 +452,13 @@ export function ShellSettingsCollab({ panel = 'members' }: { panel?: 'workspace'
               emitAppEvent('biu:account-token', undefined)
               window.location.assign('/')
             })
-            .catch((err) => setError(err instanceof Error ? err.message : '删除空间失败'))
+            .catch((err) => setError(translateApiError(err, t('collab.error.deleteWorkspace'))))
         }}
       >
         <div className="settings-account-copy">
-          <label className="settings-account-label" htmlFor="settings-workspace-delete-name">删除空间</label>
+          <label className="settings-account-label" htmlFor="settings-workspace-delete-name">{t('collab.workspace.deleteTitle')}</label>
           <p className="settings-muted settings-account-hint">
-            删除后无法恢复。请重新输入空间名称「{savedWorkspaceName}」确认。该空间下的页面、任务、代理和其他数据会永久删除。
+            {t('collab.workspace.deleteHint', { name: savedWorkspaceName })}
           </p>
         </div>
         <div className="settings-account-actions">
@@ -465,7 +467,7 @@ export function ShellSettingsCollab({ panel = 'members' }: { panel?: 'workspace'
             className="settings-account-input"
             value={deleteName}
             maxLength={40}
-            placeholder="输入空间名称"
+            placeholder={t('collab.workspace.deletePlaceholder')}
             data-testid="settings-workspace-delete-name"
             onChange={(event) => setDeleteName(event.target.value)}
           />
@@ -475,7 +477,7 @@ export function ShellSettingsCollab({ panel = 'members' }: { panel?: 'workspace'
             disabled={!token || !workspaceId || deleteName !== savedWorkspaceName}
             data-testid="settings-workspace-delete"
           >
-            删除空间
+            {t('collab.workspace.deleteAction')}
           </button>
         </div>
       </form>
@@ -487,11 +489,11 @@ export function ShellSettingsCollab({ panel = 'members' }: { panel?: 'workspace'
       <div className="settings-account-row settings-members-section">
         <div className="settings-account-copy">
           <div className="settings-member-section-head">
-            <label className="settings-account-label" htmlFor="settings-collab-invite">空间成员</label>
+            <label className="settings-account-label" htmlFor="settings-collab-invite">{t('collab.members.sectionTitle')}</label>
             {members.length ? <span className="settings-member-count">{members.length}</span> : null}
           </div>
           <p className="settings-muted settings-account-hint">
-            所有者管理管理员；管理员可以邀请和移除普通成员。
+            {t('collab.members.sectionHint')}
           </p>
           <ul className="settings-account-people settings-member-list" data-testid="settings-collab-members">
             {members.length ? members.map((row) => (
@@ -505,7 +507,7 @@ export function ShellSettingsCollab({ panel = 'members' }: { panel?: 'workspace'
                     )}
                   </span>
                   <span className="settings-member-identity">
-                    <strong title={row.name || row.email}>{row.name || row.email || '未命名成员'}</strong>
+                    <strong title={row.name || row.email}>{row.name || row.email || t('collab.members.unnamed')}</strong>
                     {row.email && row.email !== row.name ? <small title={row.email}>{row.email}</small> : null}
                   </span>
                 </span>
@@ -513,10 +515,10 @@ export function ShellSettingsCollab({ panel = 'members' }: { panel?: 'workspace'
                   {canChangeRoles && row.role !== 'owner' ? (
                   <SettingsSelect
                     className="settings-member-role"
-                    ariaLabel={`修改 ${row.name || row.email} 的角色`}
+                    ariaLabel={t('collab.members.changeRoleAria', { name: row.name || row.email || '' })}
                     testId={`settings-member-role-${row.id}`}
                     value={row.role === 'admin' || row.role === 'viewer' ? row.role : 'member'}
-                    options={MEMBER_ROLE_OPTIONS}
+                    options={memberRoleOptions}
                     menuMinWidth={210}
                     onChange={(nextRole) => {
                       if (nextRole === 'owner') {
@@ -532,7 +534,7 @@ export function ShellSettingsCollab({ panel = 'members' }: { panel?: 'workspace'
                           setMembers(((body as { members?: CollabMember[] }).members) ?? [])
                           setError('')
                         })
-                        .catch((err) => setError(err instanceof Error ? err.message : '修改角色失败'))
+                        .catch((err) => setError(translateApiError(err, t('collab.error.changeRole'))))
                     }}
                   />
                   ) : (
@@ -546,12 +548,12 @@ export function ShellSettingsCollab({ panel = 'members' }: { panel?: 'workspace'
                     className="settings-account-clear settings-member-remove"
                     onClick={() => setPendingRemove(row)}
                   >
-                    移除
+                    {t('collab.members.remove')}
                   </button>
                   ) : null}
                 </span>
               </li>
-            )) : <li className="settings-muted settings-member-empty">当前空间还没有其他成员。</li>}
+            )) : <li className="settings-muted settings-member-empty">{t('collab.members.empty')}</li>}
           </ul>
         </div>
         {canManage ? (
@@ -570,40 +572,40 @@ export function ShellSettingsCollab({ panel = 'members' }: { panel?: 'workspace'
                     setInviteId('')
                     setError('')
                   })
-                  .catch((err) => setError(err instanceof Error ? err.message : '邀请失败'))
+                  .catch((err) => setError(translateApiError(err, t('collab.error.invite'))))
               }}
             >
               <div className="settings-member-invite-copy">
-                <p className="settings-account-label">邀请成员</p>
-                <p className="settings-muted settings-account-hint">通过登录邮箱直接将已有账号加入空间。</p>
+                <p className="settings-account-label">{t('collab.members.inviteTitle')}</p>
+                <p className="settings-muted settings-account-hint">{t('collab.members.inviteHint')}</p>
               </div>
               <div className="settings-member-invite-row">
                 <input
                   id="settings-collab-invite"
                   className="settings-account-input"
                   value={inviteId}
-                  placeholder="成员的登录邮箱"
+                  placeholder={t('collab.members.invitePlaceholder')}
                   type="email"
                   data-testid="settings-collab-invite"
                   onChange={(event) => setInviteId(event.target.value)}
                 />
                 <button type="submit" className="settings-account-action" disabled={!token || !workspaceId || !inviteId.trim()}>
-                  邀请
+                  {t('collab.members.inviteAction')}
                 </button>
               </div>
             </form>
             <div className="settings-member-invite-block">
               <div className="settings-member-invite-copy">
-                <p className="settings-account-label">邀请链接</p>
-                <p className="settings-muted settings-account-hint">选择默认权限并生成 7 天有效的加入链接。</p>
+                <p className="settings-account-label">{t('collab.members.inviteLinkTitle')}</p>
+                <p className="settings-muted settings-account-hint">{t('collab.members.inviteLinkHint')}</p>
               </div>
               <div className="settings-member-invite-row is-link-row">
                 <SettingsSelect
                   className="settings-invite-role"
-                  ariaLabel="邀请链接角色"
+                  ariaLabel={t('collab.members.inviteLinkRoleAria')}
                   testId="settings-invite-role"
                   value={inviteRole}
-                  options={INVITE_ROLE_OPTIONS}
+                  options={inviteRoleOptions}
                   menuMinWidth={190}
                   onChange={(next) => setInviteRole(next)}
                 />
@@ -629,17 +631,17 @@ export function ShellSettingsCollab({ panel = 'members' }: { panel?: 'workspace'
                         }
                         setError('')
                       })
-                      .catch((err) => setError(err instanceof Error ? err.message : '生成邀请链接失败'))
+                      .catch((err) => setError(translateApiError(err, t('collab.error.inviteLink'))))
                   }}
                 >
-                  {inviteCopied ? '已复制链接' : '生成链接'}
+                  {inviteCopied ? t('collab.members.inviteLinkCopied') : t('collab.members.inviteLinkGenerate')}
                 </button>
               </div>
               {workspaceInviteUrl ? (
                 <div className="settings-member-invite-url-row">
                   <input
                     className="settings-account-input settings-member-invite-url"
-                    aria-label="空间邀请链接"
+                    aria-label={t('collab.members.inviteLinkUrlAria')}
                     readOnly
                     value={workspaceInviteUrl}
                     onFocus={(event) => event.currentTarget.select()}
@@ -656,7 +658,7 @@ export function ShellSettingsCollab({ panel = 'members' }: { panel?: 'workspace'
                     }}
                   >
                     {inviteCopied ? <CheckIcon aria-hidden className="size-3.5" /> : <ClipboardDocumentIcon aria-hidden className="size-3.5" />}
-                    <span>{inviteCopied ? '已复制' : '复制'}</span>
+                    <span>{inviteCopied ? t('collab.members.copied') : t('collab.members.copy')}</span>
                   </button>
                 </div>
               ) : null}
@@ -667,7 +669,7 @@ export function ShellSettingsCollab({ panel = 'members' }: { panel?: 'workspace'
       <div className="settings-account-row">
         <div className="settings-account-copy">
           <div className="settings-member-section-head">
-            <p className="settings-account-label">正在看</p>
+            <p className="settings-account-label">{t('collab.members.presenceTitle')}</p>
             {presence.length ? <span className="settings-member-count">{presence.length}</span> : null}
           </div>
           <ul className="settings-account-people settings-presence-list" data-testid="settings-collab-presence">
@@ -690,7 +692,7 @@ export function ShellSettingsCollab({ panel = 'members' }: { panel?: 'workspace'
                   ) : null}
                 </li>
               )
-            }) : <li className="settings-muted">打开工作区后，30 秒内有心跳的人会出现在这里。</li>}
+            }) : <li className="settings-muted">{t('collab.members.presenceEmpty')}</li>}
           </ul>
         </div>
       </div>
@@ -698,9 +700,9 @@ export function ShellSettingsCollab({ panel = 'members' }: { panel?: 'workspace'
       ) : null}
       {pendingRemove ? (
         <ConfirmDialog
-          title="移除空间成员"
-          message={<>确定将“{pendingRemove.name || pendingRemove.email || '该成员'}”移出当前空间吗？移除后，对方将无法继续访问空间数据。</>}
-          confirmLabel="移除成员"
+          title={t('collab.members.removeDialogTitle')}
+          message={t('collab.members.removeDialogMsg', { name: pendingRemove.name || pendingRemove.email || t('collab.members.memberFallback') })}
+          confirmLabel={t('collab.members.removeDialogConfirm')}
           danger
           testId="settings-member-remove-dialog"
           onCancel={() => setPendingRemove(null)}
@@ -709,24 +711,29 @@ export function ShellSettingsCollab({ panel = 'members' }: { panel?: 'workspace'
       ) : null}
       {pendingTransferOwner ? (
         <ConfirmDialog
-          title="移交空间所有者"
+          title={t('collab.members.transferDialogTitle')}
           message={(
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               <p style={{ margin: 0 }}>
-                确定将空间「{savedWorkspaceName}」的所有者移交给「{pendingTransferOwner.name || pendingTransferOwner.email || '该成员'}」吗？移交后你将降级为管理员，且<strong>此操作不可撤回</strong>。
+                {t('collab.members.transferDialogMsgPrefix', {
+                  workspace: savedWorkspaceName,
+                  member: pendingTransferOwner.name || pendingTransferOwner.email || t('collab.members.memberFallback'),
+                })}
+                <strong>{t('collab.members.transferDialogIrreversible')}</strong>
+                {t('collab.members.transferDialogMsgSuffix')}
               </p>
               <input
                 type="text"
                 className="settings-account-input"
                 value={transferConfirmName}
-                placeholder={`请输入空间名称「${savedWorkspaceName}」以确认`}
-                aria-label="输入空间名称以确认移交"
+                placeholder={t('collab.members.transferDialogPlaceholder', { workspace: savedWorkspaceName })}
+                aria-label={t('collab.members.transferDialogAria')}
                 data-testid="settings-member-transfer-owner-input"
                 onChange={(event) => setTransferConfirmName(event.target.value)}
               />
             </div>
           )}
-          confirmLabel="确认移交"
+          confirmLabel={t('collab.members.transferDialogConfirm')}
           danger
           confirmDisabled={!savedWorkspaceName || transferConfirmName.trim() !== savedWorkspaceName}
           testId="settings-member-transfer-owner-dialog"
@@ -750,7 +757,7 @@ export function ShellSettingsCollab({ panel = 'members' }: { panel?: 'workspace'
                 ))
                 setError('')
               })
-              .catch((err) => setError(err instanceof Error ? err.message : '移交所有者失败'))
+              .catch((err) => setError(translateApiError(err, t('collab.error.transferOwner'))))
           }}
         />
       ) : null}
@@ -765,19 +772,6 @@ export function ShellSettingsWorkspace() {
 export function ShellSettingsMembers() {
   return <ShellSettingsCollab panel="members" />
 }
-
-const WORKSPACE_PERMISSION_COLLECTIONS: ReadonlyArray<{
-  path: string
-  label: string
-  desc: string
-}> = [
-  { path: '/pages', label: '页面', desc: '文档、知识库与页面内容' },
-  { path: '/agents', label: '代理', desc: '可查看=看记录+Fork · 可编辑=改名与配置（不可对话） · 仅创建者本人可直接对话执行' },
-  { path: '/tags', label: '标签', desc: '全局标签定义、属性结构与三视图模板' },
-  { path: '/plugins', label: '插件', desc: '扩展插件与能力包' },
-  { path: '/skills', label: '技能', desc: '可复用的提示与技能定义' },
-  { path: '/mcp', label: 'MCP', desc: '外部工具服务连接配置' },
-]
 
 async function fetchWorkspacePermissionsData(token: string): Promise<
   | {
@@ -816,7 +810,7 @@ async function fetchWorkspacePermissionsData(token: string): Promise<
       canEdit: Boolean(res.canEdit),
     }
   } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : '读取空间权限设置失败' }
+    return { ok: false, error: translateApiError(err, i18nT('shell:collab.error.loadPermissions')) }
   }
 }
 
@@ -832,11 +826,20 @@ async function patchWorkspacePermissionsData(
     })) as { policy?: WorkspacePermissionPolicy; canEdit?: boolean }
     return { ok: true, policy: res.policy }
   } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : '更新权限设置失败' }
+    return { ok: false, error: translateApiError(err, i18nT('shell:collab.error.updatePermissions')) }
   }
 }
 
 export function ShellSettingsPermissions() {
+  const t = useT('shell')
+  const permissionCollections: ReadonlyArray<{ path: string; label: string; desc: string }> = [
+    { path: '/pages', label: t('collab.permissions.col.pages.label'), desc: t('collab.permissions.col.pages.desc') },
+    { path: '/agents', label: t('collab.permissions.col.agents.label'), desc: t('collab.permissions.col.agents.desc') },
+    { path: '/tags', label: t('collab.permissions.col.tags.label'), desc: t('collab.permissions.col.tags.desc') },
+    { path: '/plugins', label: t('collab.permissions.col.plugins.label'), desc: t('collab.permissions.col.plugins.desc') },
+    { path: '/skills', label: t('collab.permissions.col.skills.label'), desc: t('collab.permissions.col.skills.desc') },
+    { path: '/mcp', label: t('collab.permissions.col.mcp.label'), desc: t('collab.permissions.col.mcp.desc') },
+  ]
   const [token] = useState(() => readStorageString(ACCOUNT_KEY) ?? '')
   const [workspaceId, setWorkspaceId] = useState('')
   const [workspaceName, setWorkspaceName] = useState('')
@@ -874,7 +877,7 @@ export function ShellSettingsPermissions() {
     }
   }, [token])
 
-  const patchPolicy = async (patch: Record<string, unknown>, message = '已保存权限设置') => {
+  const patchPolicy = async (patch: Record<string, unknown>, message = t('collab.permissions.saved')) => {
     if (!token || !workspaceId || !canEdit || saving) return
     setSaving(true)
     setError('')
@@ -933,39 +936,41 @@ export function ShellSettingsPermissions() {
 
   return (
     <section className="settings-account" data-testid="settings-permissions-pane">
-      <h3 className="settings-account-title">空间权限</h3>
+      <h3 className="settings-account-title">{t('collab.permissions.title')}</h3>
       <p className="settings-muted" style={{ marginTop: -4, marginBottom: 14 }}>
-        统一控制当前工作区{workspaceName ? `「${workspaceName}」` : ''}内各类型数据的外部分享与高风险权限开关。
-        {workspaceLocation === 'device' ? '（本机空间无多成员协作，以下策略在云端空间生效。）' : ''}
+        {t('collab.permissions.lead', {
+          workspacePart: workspaceName ? t('collab.permissions.leadWorkspacePart', { name: workspaceName }) : '',
+          deviceNote: workspaceLocation === 'device' ? t('collab.permissions.leadDeviceNote') : '',
+        })}
       </p>
       {error ? <p className="settings-error" role="alert">{error}</p> : null}
       {notice ? <p className="settings-muted" style={{ color: 'var(--biu-color-emphasis)' }}>{notice}</p> : null}
       {!loading && !canEdit && workspaceLocation === 'cloud' ? (
         <p className="settings-muted" style={{ marginBottom: 12 }}>
-          当前账号非空间管理员，仅可查看以下权限配置。
+          {t('collab.permissions.readonlyNote')}
         </p>
       ) : null}
 
       <div className="settings-card" style={{ display: 'flex', flexDirection: 'column', gap: 14, marginBottom: 16 }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
           <div>
-            <div style={{ fontWeight: 600, fontSize: 13 }}>允许分享到外部（全局总开关）</div>
+            <div style={{ fontWeight: 600, fontSize: 13 }}>{t('collab.permissions.globalTitle')}</div>
             <div className="settings-muted" style={{ fontSize: 12, marginTop: 2 }}>
-              关闭后，空间内所有数据类型均不可创建公开外链、邀请外部协作者或生成临时访客链接。
+              {t('collab.permissions.globalDesc')}
             </div>
           </div>
           {renderSwitch(
             policy.allowExternalShare,
-            '允许分享到外部',
+            t('collab.permissions.globalAria'),
             'settings-perm-allow-external',
-            (next) => void patchPolicy({ allowExternalShare: next }, next ? '已开启空间外部分享' : '已关闭空间外部分享'),
+            (next) => void patchPolicy({ allowExternalShare: next }, next ? t('collab.permissions.globalEnabled') : t('collab.permissions.globalDisabled')),
           )}
         </div>
       </div>
 
-      <h4 style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>按数据类型详细权限</h4>
+      <h4 style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>{t('collab.permissions.byCollection')}</h4>
       <div className="settings-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        {WORKSPACE_PERMISSION_COLLECTIONS.map((item, idx) => {
+        {permissionCollections.map((item, idx) => {
           const colPolicy = policy.collections[item.path] ?? { allowExternalShare: true }
           const externalEffective = policy.allowExternalShare && colPolicy.allowExternalShare
           return (
@@ -986,15 +991,17 @@ export function ShellSettingsPermissions() {
                   <div className="settings-muted" style={{ fontSize: 12, marginTop: 2 }}>{item.desc}</div>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <span className="settings-muted" style={{ fontSize: 12 }}>外部分享</span>
+                  <span className="settings-muted" style={{ fontSize: 12 }}>{t('collab.permissions.externalShare')}</span>
                   {renderSwitch(
                     externalEffective,
-                    `${item.label}允许外部分享`,
+                    t('collab.permissions.colExternalAria', { label: item.label }),
                     `settings-perm-ext-${item.path.replace(/^\//, '')}`,
                     (next) =>
                       void patchPolicy(
                         { collections: { [item.path]: { allowExternalShare: next } } },
-                        `已${next ? '开启' : '关闭'}「${item.label}」外部分享`,
+                        next
+                          ? t('collab.permissions.colExternalEnabled', { label: item.label })
+                          : t('collab.permissions.colExternalDisabled', { label: item.label }),
                       ),
                     !policy.allowExternalShare,
                   )}
@@ -1011,15 +1018,15 @@ export function ShellSettingsPermissions() {
                   }}
                 >
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <span className="settings-muted" style={{ fontSize: 12 }}>允许分享为可编辑（改名/改配置，不可对话）</span>
+                    <span className="settings-muted" style={{ fontSize: 12 }}>{t('collab.permissions.agentsAllowEdit')}</span>
                     {renderSwitch(
                       colPolicy.allowEditShare !== false,
-                      '代理允许分享为可编辑',
+                      t('collab.permissions.agentsAllowEditAria'),
                       'settings-perm-agents-edit',
                       (next) =>
                         void patchPolicy(
                           { collections: { '/agents': { allowEditShare: next } } },
-                          `已${next ? '开启' : '关闭'}代理可编辑分享`,
+                          next ? t('collab.permissions.agentsEditEnabled') : t('collab.permissions.agentsEditDisabled'),
                         ),
                     )}
                   </div>

@@ -9,6 +9,7 @@ import {
   overlayZ,
   releaseOverlayOpen,
 } from '@biu/biu-ui/overlay-portal'
+import { useT } from '@biu/public-i18n/react'
 import {
   VIEWS_COLLECTION_PATH,
   isIndexCollection,
@@ -16,12 +17,13 @@ import {
   isSystemCollection,
   normalizeCollectionPath,
 } from '../paths.ts'
-import { roleActionLabel } from '../shared/authz-labels.ts'
+import { FS_NAMESPACE } from './locales/index.ts'
+import { localizedRoleActionLabel } from './share-controls.tsx'
 import { SHARE_POPOVER_OVERLAY_GROUP, SharePanel } from './share-popover.tsx'
-import { AccessMark, accessText, accessTone, ScopeMark, scopeText, scopeTone } from './share-scope-label.tsx'
+import { AccessMark, accessTone, ScopeMark, scopeTone } from './share-scope-label.tsx'
 
 export function roleLabel(role: string) {
-  return roleActionLabel(role)
+  return localizedRoleActionLabel(role)
 }
 
 function isNonShareableRecord(collection: string, builtin: boolean) {
@@ -162,7 +164,9 @@ export function ShareScopeDetail({
   builtin?: boolean
   localOnly?: boolean | null
 }) {
+  const t = useT(FS_NAMESPACE)
   const chip = scopeTone(label)
+  const displayScope = t(`share.scope.${chip}`)
   return (
     <RecordSharePopoverTrigger
       collection={collection}
@@ -173,7 +177,7 @@ export function ShareScopeDetail({
       defaultTab={localOnly ? 'public' : 'collaboration'}
       className={`fsdb-scope-tag is-${chip}`}
       testId="fsdb-scope-tag"
-      ariaLabel={`${label || scopeText(chip)}的分享与权限设置`}
+      ariaLabel={t('share.chain.settingsAria', { label: displayScope })}
     >
       <ScopeMark scope={chip} />
     </RecordSharePopoverTrigger>
@@ -198,7 +202,9 @@ export function ShareRoleDetail({
   builtin?: boolean
   localOnly?: boolean | null
 }) {
-  const shown = accessText(label)
+  const t = useT(FS_NAMESPACE)
+  const tone = accessTone(label)
+  const shown = t(`share.access.${tone}`)
   return (
     <RecordSharePopoverTrigger
       collection={collection}
@@ -207,11 +213,11 @@ export function ShareRoleDetail({
       builtin={builtin}
       localOnly={localOnly}
       defaultTab={localOnly ? 'public' : 'collaboration'}
-      className={`fsdb-scope-tag is-${accessTone(shown)}`}
+      className={`fsdb-scope-tag is-${tone}`}
       testId="fsdb-role-tag"
-      ariaLabel={`${shown}的分享与权限设置`}
+      ariaLabel={t('share.chain.settingsAria', { label: shown })}
     >
-      <AccessMark role={shown} />
+      <AccessMark role={label} />
     </RecordSharePopoverTrigger>
   )
 }

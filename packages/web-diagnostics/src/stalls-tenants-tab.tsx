@@ -1,3 +1,5 @@
+import { useT } from '@biu/public-i18n/react'
+import { DIAGNOSTICS_I18N_NS, ensureDiagnosticsLocales } from './locales/index.ts'
 import {
   formatClock,
   formatCount,
@@ -6,6 +8,8 @@ import {
   type DiagnosticsSnapshot,
 } from './types.ts'
 
+ensureDiagnosticsLocales()
+
 function sortHotWorkspaces(list: DiagnosticsHotWorkspace[]): DiagnosticsHotWorkspace[] {
   return list
     .slice()
@@ -13,6 +17,7 @@ function sortHotWorkspaces(list: DiagnosticsHotWorkspace[]): DiagnosticsHotWorks
 }
 
 export function DiagnosticsStallsTenantsTab({ snapshot }: { snapshot: DiagnosticsSnapshot }) {
+  const t = useT(DIAGNOSTICS_I18N_NS)
   const stalls = snapshot.stallSnapshots.slice().sort((a, b) => b.ts - a.ts)
   const workspaces = sortHotWorkspaces(snapshot.hotWorkspaces)
   const maxSqlMs = workspaces.reduce((acc, ws) => Math.max(acc, ws.sqlTotalMs), 0)
@@ -21,12 +26,12 @@ export function DiagnosticsStallsTenantsTab({ snapshot }: { snapshot: Diagnostic
     <div className="biu-diag-section" data-testid="diag-tab-stalls-tenants">
       <div className="biu-diag-section">
         <div className="biu-diag-section-head">
-          <h4 className="biu-diag-section-title">主线程卡顿快照 ({stalls.length})</h4>
-          <span className="biu-diag-muted">Event Loop 阻塞超过阈值时自动抓拍现场</span>
+          <h4 className="biu-diag-section-title">{t('stalls.title', { count: stalls.length })}</h4>
+          <span className="biu-diag-muted">{t('stalls.subtitle')}</span>
         </div>
 
         {stalls.length === 0 ? (
-          <div className="biu-diag-empty">当前未捕获到主线程卡顿快照</div>
+          <div className="biu-diag-empty">{t('stalls.empty')}</div>
         ) : (
           <div className="biu-diag-timeline" data-testid="diag-stall-timeline">
             {stalls.map((stall, idx) => {
@@ -40,7 +45,7 @@ export function DiagnosticsStallsTenantsTab({ snapshot }: { snapshot: Diagnostic
                   <div className="biu-diag-card-head">
                     <div className="biu-diag-controls">
                       <span className={`biu-diag-tag ${critical ? 'is-danger' : 'is-warn'}`}>
-                        阻塞 {formatMs(stall.lagMs)}
+                        {t('stalls.lagBadge', { ms: formatMs(stall.lagMs) })}
                       </span>
                       <span className="biu-diag-muted">{formatClock(stall.ts)}</span>
                     </div>
@@ -55,14 +60,14 @@ export function DiagnosticsStallsTenantsTab({ snapshot }: { snapshot: Diagnostic
                         Agent <strong>{stall.activeAgents}</strong>
                       </span>
                       <span>
-                        子进程 <strong>{stall.subprocessActive}</strong>
+                        {t('stalls.subprocess')} <strong>{stall.subprocessActive}</strong>
                       </span>
                     </div>
                   </div>
 
                   {stall.activeSql ? (
                     <div className="biu-diag-topsql-row">
-                      <span className="biu-diag-tag is-warn">活跃 SQL</span>
+                      <span className="biu-diag-tag is-warn">{t('stalls.activeSql')}</span>
                       <code className="biu-diag-code" style={{ flex: 1 }}>
                         {stall.activeSql}
                       </code>
@@ -71,7 +76,7 @@ export function DiagnosticsStallsTenantsTab({ snapshot }: { snapshot: Diagnostic
 
                   {stall.inFlightRoutes.length > 0 ? (
                     <div className="biu-diag-chips">
-                      <span className="biu-diag-muted">在途路由：</span>
+                      <span className="biu-diag-muted">{t('stalls.inFlightRoutes')}</span>
                       {stall.inFlightRoutes.map((route, rIdx) => (
                         <span key={`${route}-${rIdx}`} className="biu-diag-chip">
                           {route}
@@ -88,24 +93,24 @@ export function DiagnosticsStallsTenantsTab({ snapshot }: { snapshot: Diagnostic
 
       <div className="biu-diag-section">
         <div className="biu-diag-section-head">
-          <h4 className="biu-diag-section-title">租户热点空间 Top {workspaces.length}</h4>
-          <span className="biu-diag-muted">按 SQL 累计耗时与请求活跃度排序</span>
+          <h4 className="biu-diag-section-title">{t('stalls.hotWorkspacesTitle', { count: workspaces.length })}</h4>
+          <span className="biu-diag-muted">{t('stalls.hotWorkspacesSubtitle')}</span>
         </div>
 
         {workspaces.length === 0 ? (
-          <div className="biu-diag-empty">暂无租户空间活跃度统计</div>
+          <div className="biu-diag-empty">{t('stalls.hotWorkspacesEmpty')}</div>
         ) : (
           <div className="biu-diag-table-wrap">
             <table className="biu-diag-table" data-testid="diag-hot-workspaces-table">
               <thead>
                 <tr>
-                  <th>空间 ID</th>
-                  <th className="is-num">HTTP 请求</th>
-                  <th className="is-num">SQL 次数</th>
-                  <th className="is-num">SQL 总耗时</th>
-                  <th className="is-num">WS 广播</th>
-                  <th className="is-num">活跃 Agent</th>
-                  <th style={{ width: 96 }}>占比</th>
+                  <th>{t('stalls.colWorkspaceId')}</th>
+                  <th className="is-num">{t('stalls.colHttpRequests')}</th>
+                  <th className="is-num">{t('stalls.colSqlCount')}</th>
+                  <th className="is-num">{t('stalls.colSqlTotalMs')}</th>
+                  <th className="is-num">{t('stalls.colWsBroadcasts')}</th>
+                  <th className="is-num">{t('stalls.colActiveAgents')}</th>
+                  <th style={{ width: 96 }}>{t('stalls.colShare')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -124,7 +129,7 @@ export function DiagnosticsStallsTenantsTab({ snapshot }: { snapshot: Diagnostic
                       <td className="is-num">{formatCount(ws.wsBroadcasts)}</td>
                       <td className="is-num">{formatCount(ws.activeAgents)}</td>
                       <td>
-                        <div className="biu-diag-progress" aria-label={`SQL 占比 ${pct}%`}>
+                        <div className="biu-diag-progress" aria-label={t('stalls.sqlShareAria', { pct })}>
                           <div
                             className={`biu-diag-progress-fill${pct >= 80 ? ' is-warn' : ''}`}
                             style={{ width: `${pct}%` }}

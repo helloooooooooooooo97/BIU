@@ -1,6 +1,8 @@
 import type { CollectionSchema, CollectionSchemaPack, DbRecord, FieldSpec, FieldType } from '@biu/type-file-system'
 import { asPersonList, normalizeSchemaValue, personKey } from '@biu/type-file-system'
 import { asStringList, enumDisplayLabel as enumLabel, resolveFieldType as fieldKind } from './field-primitives.ts'
+import { displayScopeLabel } from './authz-labels.ts'
+import { fsSharedT } from './locales/index.ts'
 import { parseTagFlatColumnKey, readTagFieldValue } from '../query-logic.ts'
 
 export const GROUP_GRAINS = ['day', 'week', 'month', 'quarter', 'year', 'relative'] as const
@@ -262,14 +264,14 @@ function datetimeKeyRange(key: string): { start: number; end: number } | null {
 
 function datetimeLabel(key: string) {
   if (key === 'm:earlier' || key === 'd:earlier' || key === 'w:earlier' || key === 'q:earlier' || key === 'y:earlier' || key === 'rel:earlier') {
-    return '更早'
+    return fsSharedT('group.time.earlier')
   }
-  if (key.endsWith(':later')) return '更晚'
-  if (key === 'rel:today') return '今天'
-  if (key === 'rel:yesterday') return '昨天'
-  if (key === 'rel:week') return '本周'
-  if (key === 'rel:month') return '本月'
-  if (key === 'rel:year') return '本年'
+  if (key.endsWith(':later')) return fsSharedT('group.time.later')
+  if (key === 'rel:today') return fsSharedT('group.time.today')
+  if (key === 'rel:yesterday') return fsSharedT('group.time.yesterday')
+  if (key === 'rel:week') return fsSharedT('group.time.thisWeek')
+  if (key === 'rel:month') return fsSharedT('group.time.thisMonth')
+  if (key === 'rel:year') return fsSharedT('group.time.thisYear')
   if (key.startsWith('m:')) {
     const [y, mo] = key.slice(2).split('-')
     return `${y}/${mo}`
@@ -280,7 +282,7 @@ function datetimeLabel(key: string) {
   }
   if (key.startsWith('w:')) {
     const [y, mo, da] = key.slice(2).split('-')
-    return `${y}/${mo}/${da} 当周`
+    return fsSharedT('group.time.weekOf', { date: `${y}/${mo}/${da}` })
   }
   if (key.startsWith('q:')) return key.slice(2).replace('-', '/')
   if (key.startsWith('y:')) return key.slice(2)
@@ -435,9 +437,14 @@ const booleanStrategy: GroupStrategy = {
   kind: 'boolean',
   keys() {
     return [
-      { key: 'true', label: '是' },
-      { key: 'false', label: '否' },
+      { key: 'true', label: fsSharedT('common.yes') },
+      { key: 'false', label: fsSharedT('common.no') },
     ]
+  },
+  label(key) {
+    if (key === 'true') return fsSharedT('common.yes')
+    if (key === 'false') return fsSharedT('common.no')
+    return key
   },
   bucketOf(row, ctx) {
     const raw = cellGroupValue(row, ctx.fieldKey)
@@ -459,7 +466,9 @@ function refGroupLabel(key: string, ctx?: GroupStrategyContext) {
 
 const refStrategy: GroupStrategy = {
   ...singleValueStrategy('ref', (key) => key),
-  emptyLabel: '未关联',
+  get emptyLabel() {
+    return fsSharedT('common.unlinked')
+  },
   skipEmpty: () => false,
   keys(ctx) {
     return enumOrExtraKeys(ctx, (key) => refGroupLabel(key, ctx))
@@ -470,7 +479,10 @@ const refStrategy: GroupStrategy = {
 }
 
 const multiRefStrategy: GroupStrategy = {
-  ...multiValueStrategy('multi-ref', asStringList, (key) => key, '未关联'),
+  ...multiValueStrategy('multi-ref', asStringList, (key) => key),
+  get emptyLabel() {
+    return fsSharedT('common.unlinked')
+  },
   keys(ctx) {
     return enumOrExtraKeys(ctx, (key) => refGroupLabel(key, ctx))
   },
@@ -482,13 +494,13 @@ const multiRefStrategy: GroupStrategy = {
 function personGroupLabel(key: string, ctx: GroupStrategyContext): string {
   const named = ctx.recordLabels?.[key]?.trim()
   if (named) return named
-  if (key === 'user') return '用户'
-  if (key === 'system') return '系统'
+  if (key === 'user') return fsSharedT('common.user')
+  if (key === 'system') return fsSharedT('common.system')
   return key
 }
 
 export const GROUP_STRATEGIES: Record<string, GroupStrategy> = {
-  select: singleValueStrategy('select', (key, field) => enumLabel(field, key)),
+  select: singleValueStrategy('select', (key, field) => (key in SHARE_SCOPE_FILTER ? displayScopeLabel(key) : enumLabel(field, key))),
   'multi-select': multiValueStrategy('multi-select', asStringList, (key, field) => enumLabel(field, key)),
   tag: {
     ...multiValueStrategy('tag', (raw) => normalizeSchemaValue(raw).tags, (key) => key),
@@ -505,9 +517,11 @@ export const GROUP_STRATEGIES: Record<string, GroupStrategy> = {
     ...multiValueStrategy(
       'person',
       (raw) => asPersonList(raw).map((item) => personKey(item)).filter(Boolean),
-      (key) => (key === 'user' ? '用户' : key === 'system' ? '系统' : key),
-      '未指派',
+      (key) => (key === 'user' ? fsSharedT('common.user') : key === 'system' ? fsSharedT('common.system') : key),
     ),
+    get emptyLabel() {
+      return fsSharedT('common.unassigned')
+    },
     keys(ctx) {
       return enumOrExtraKeys(ctx, (key) => personGroupLabel(key, ctx))
     },

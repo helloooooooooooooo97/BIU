@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import { ArrowsPointingInIcon, ArrowsPointingOutIcon, CodeBracketIcon, EyeIcon, ViewColumnsIcon } from '@heroicons/react/16/solid'
+import { useT } from '@biu/public-i18n/react'
+import { FS_NAMESPACE } from './locales/index.ts'
 import {
   peekRecordViewFile,
   putRecordViewFile,
@@ -30,12 +32,13 @@ export function SandboxSplitResize({
   testId: string
   min?: number
 }) {
+  const t = useT(FS_NAMESPACE)
   return (
     <div
       className="sandbox-split-resize"
       role="separator"
       aria-orientation="vertical"
-      aria-label="调整预览与代码分栏宽度"
+      aria-label={t('sandbox.splitResizeAria')}
       data-testid={testId}
       onMouseDown={(event) => {
         if (event.button !== 0) return
@@ -78,6 +81,7 @@ function SandboxTitleInput({
   testId: string
   onCommit: (next: string) => void
 }) {
+  const t = useT(FS_NAMESPACE)
   const [draft, setDraft] = useState(value)
   useEffect(() => {
     setDraft(value)
@@ -88,7 +92,7 @@ function SandboxTitleInput({
       data-testid={testId}
       value={draft}
       readOnly={readOnly}
-      aria-label="沙盒标题"
+      aria-label={t('sandbox.titleAria')}
       onChange={(event) => setDraft(event.target.value)}
       onBlur={() => {
         const next = draft.trim()
@@ -116,7 +120,7 @@ export function SandboxHostBar({
   title,
   onTitle,
   testIdPrefix,
-  kindLabel = '沙箱',
+  kindLabel,
 }: {
   tab: HostTab
   onTab: (next: HostTab) => void
@@ -128,6 +132,8 @@ export function SandboxHostBar({
   testIdPrefix: 'page-host' | 'record-prop-host' | 'collection-sandbox'
   kindLabel?: string
 }) {
+  const t = useT(FS_NAMESPACE)
+  const resolvedKindLabel = kindLabel ?? t('sandbox.kind.default')
   const coding = tab === 'code'
   return (
     <div
@@ -138,8 +144,8 @@ export function SandboxHostBar({
       <div
         className="page-block-expand-nav-type"
         data-testid={`${testIdPrefix}-type-icon`}
-        title={kindLabel}
-        aria-label={kindLabel}
+        title={resolvedKindLabel}
+        aria-label={resolvedKindLabel}
       >
         <SandboxKindIcon />
       </div>
@@ -155,8 +161,8 @@ export function SandboxHostBar({
             <button
               type="button"
               className={`page-slide-icon${coding ? ' is-on' : ''}`}
-              title={coding ? '预览' : '编辑'}
-              aria-label={coding ? '预览' : '编辑'}
+              title={coding ? t('sandbox.tab.preview') : t('sandbox.tab.edit')}
+              aria-label={coding ? t('sandbox.tab.preview') : t('sandbox.tab.edit')}
               aria-pressed={coding}
               data-testid={`${testIdPrefix}-edit`}
               onMouseDown={hold}
@@ -168,8 +174,8 @@ export function SandboxHostBar({
               type="button"
               className={`page-slide-icon${tab === 'split' ? ' is-on' : ''}`}
               data-testid={`${testIdPrefix}-split`}
-              title={tab === 'split' ? '取消分栏' : '分栏：左预览，右代码'}
-              aria-label={tab === 'split' ? '取消分栏' : '分栏'}
+              title={tab === 'split' ? t('sandbox.tab.unsplit') : t('sandbox.tab.splitTitle')}
+              aria-label={tab === 'split' ? t('sandbox.tab.unsplit') : t('sandbox.tab.splitAria')}
               aria-pressed={tab === 'split'}
               onMouseDown={hold}
               onClick={() => onTab(tab === 'split' ? 'preview' : 'split')}
@@ -183,8 +189,8 @@ export function SandboxHostBar({
           className="page-slide-icon"
           data-page-block-expand=""
           data-testid={`${testIdPrefix}-expand`}
-          title={expanded ? '缩小' : '放大'}
-          aria-label={expanded ? '缩小' : '放大'}
+          title={expanded ? t('sandbox.collapse') : t('sandbox.expand')}
+          aria-label={expanded ? t('sandbox.collapse') : t('sandbox.expand')}
           onMouseDown={hold}
           onClick={onExpand}
         >

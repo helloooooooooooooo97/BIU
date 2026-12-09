@@ -8,6 +8,7 @@ import {
   parseEditorBlockMeta,
   takeEditorBlockFence,
 } from '@biu/type-file-system/editor-doc'
+import { tEditor } from './locales/index.ts'
 
 /** 文档里的块只认自己写下的插件 id，编辑器不猜、不查插件表。 */
 export const ENABLE_PAGE_BLOCK_PLUGIN = 'biu:enable-page-block-plugin'
@@ -162,6 +163,6 @@ export function requestEnablePageBlockPlugin(plugin: string, kind: string, opts?
   if (pageBlockPluginPhase(id) === 'loading') return
   if (!opts?.force && pageBlockPluginPhase(id) === 'deferred') return
   pendingPageBlockEnables().set(id, kind || '')
-  clientLog('info', 'page-block', `${kind || 'unknown'}（${id}）还没有视图，请求启用`)
+  clientLog('info', 'page-block', tEditor('plugin.requestEnableLog', { kind: kind || 'unknown', plugin: id }))
   emitAppEvent(ENABLE_PAGE_BLOCK_PLUGIN, { plugin: id, kind, force: Boolean(opts?.force) })
 }

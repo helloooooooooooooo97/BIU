@@ -6,6 +6,8 @@ import { EditorView, drawSelection, keymap, lineNumbers } from '@codemirror/view
 import { tags } from '@lezer/highlight'
 import { useEffect, useLayoutEffect, useRef } from 'react'
 import type { SandboxCompileResult } from '@biu/web-sandbox/compile'
+import { useT } from '@biu/public-i18n/react'
+import { EDITOR_I18N_NS } from '../locales/index.ts'
 
 const field = {
   width: '100%',
@@ -69,6 +71,7 @@ export function SourceEditor({
   onChange: (v: string) => void
   compile?: SandboxCompileResult
 }) {
+  const t = useT(EDITOR_I18N_NS)
   const host = useRef<HTMLDivElement | null>(null)
   const viewRef = useRef<EditorView | null>(null)
   const focused = useRef(false)
@@ -155,7 +158,9 @@ export function SourceEditor({
           data-ok={compile.ok ? '1' : '0'}
           style={{ marginTop: 6, fontSize: 11, color: compile.ok ? 'var(--biu-color-ok)' : 'var(--biu-color-danger)' }}
         >
-          {compile.ok ? `编译通过 · ${compile.mode}` : `编译失败 · ${compile.error}`}
+          {compile.ok
+            ? t('sandbox.compileOkMode', { mode: compile.mode })
+            : t('host.compileFailed', { error: compile.error })}
         </div>
       ) : null}
     </>

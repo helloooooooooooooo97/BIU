@@ -22,6 +22,7 @@ import {
   parseGoalSlash,
   type GoalSlash,
 } from './goal.ts'
+import { currentPromptLocale, normalizePromptLocale, type PromptLocale } from './system-prompt.ts'
 
 export type { AgentTurn, AgentSendOptions, AgentHandle, LlmConfig }
 
@@ -31,7 +32,7 @@ export type InboxRow = {
   text: string
 }
 
-type QueuedInput = ClaimedInput & { callChain?: AgentCallChain }
+type QueuedInput = ClaimedInput & { callChain?: AgentCallChain; locale?: PromptLocale }
 
 interface LiveAgent {
   handle: AgentHandle
@@ -414,6 +415,10 @@ export class AgentsService extends Service {
         const extraTools = sanitizeExtraTools(opts?.extraTools)
         const wait = opts?.wait !== false
         const activeCallChain = currentAgentCallChain()
+        const resolvedLocale =
+          normalizePromptLocale((opts as (AgentSendOptions & { locale?: string | null }) | undefined)?.locale) ??
+          normalizePromptLocale((opts?.liveContext as ({ locale?: string | null } | undefined))?.locale) ??
+          currentPromptLocale()
         const entry = {
           text: trimmed || '（图片）',
           id: nextInboxId(),
@@ -421,6 +426,7 @@ export class AgentsService extends Service {
           ...(opts?.sender ? { sender: opts.sender } : {}),
           ...(images ? { images } : {}),
           ...(opts?.liveContext ? { liveContext: opts.liveContext } : {}),
+          ...(resolvedLocale ? { locale: resolvedLocale } : {}),
           ...(activeCallChain ? { callChain: activeCallChain } : {}),
         }
 
@@ -449,6 +455,10 @@ export class AgentsService extends Service {
         const images = sanitizeImages(opts?.images)
         if (!trimmed && !images?.length) return
         const extraTools = sanitizeExtraTools(opts?.extraTools)
+        const resolvedLocale =
+          normalizePromptLocale((opts as (AgentSendOptions & { locale?: string | null }) | undefined)?.locale) ??
+          normalizePromptLocale((opts?.liveContext as ({ locale?: string | null } | undefined))?.locale) ??
+          currentPromptLocale()
         pushInboxItem(live, {
           kind: 'inject',
           text: trimmed || '（图片）',
@@ -457,6 +467,7 @@ export class AgentsService extends Service {
           ...(opts?.sender ? { sender: opts.sender } : {}),
           ...(images ? { images } : {}),
           ...(opts?.liveContext ? { liveContext: opts.liveContext } : {}),
+          ...(resolvedLocale ? { locale: resolvedLocale } : {}),
         })
         this.emitInbox(id)
       },

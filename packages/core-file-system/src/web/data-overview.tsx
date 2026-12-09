@@ -1,4 +1,6 @@
 import type { CollectionInfo } from '@biu/type-file-system'
+import { useT } from '@biu/public-i18n/react'
+import { FS_NAMESPACE } from './locales/index.ts'
 import type { FsActionProps } from '@biu/type-file-system/ui'
 import { stampRowOpenTarget } from '../catalog-views.ts'
 import { CollectionBrowser } from './browser.tsx'
@@ -48,12 +50,13 @@ export function DataOverview({
   embed?: boolean
   inspectorPaneId?: string
 }) {
+  const t = useT(FS_NAMESPACE)
   return (
     <div className="fsdb-data-overview" data-testid="fsdb-data-overview">
       <CollectionBrowser
         moduleId={DATA_MODULE_ID}
         collectionPath={DATA_COLLECTION_PATH}
-        title="数据"
+        title={t('browser.data')}
         blurb=""
         chrome={{
           ...dataChrome,

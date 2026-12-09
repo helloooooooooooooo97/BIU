@@ -17,6 +17,7 @@ import {
 } from '@heroicons/react/16/solid'
 import { HeadlessPopover } from '@biu/biu-ui/headless-popover'
 import { OVERLAY_Z } from '@biu/biu-ui/overlay-portal'
+import { useT } from '@biu/public-i18n/react'
 import type { CollectionSchemaPack, FieldSpec, FieldType } from '@biu/type-file-system'
 import {
   summaryOpLabel,
@@ -31,6 +32,7 @@ import {
 } from './column-sandbox-model.ts'
 import { parseTagFlatColumnKey, tagColumnHeadLabel } from './fields.ts'
 import { FieldGlyph } from './fsdb-cells.tsx'
+import { FS_NAMESPACE } from './locales/index.ts'
 import { persistTags, tagFieldLabelOk } from './tag-catalog.ts'
 
 const loadColumnSandboxView = () => import('./column-sandbox-view.tsx')
@@ -103,6 +105,7 @@ export function ColumnHeaderMenu({
   onToggleFreeze,
   onHide,
 }: ColumnHeaderMenuProps) {
+  const t = useT(FS_NAMESPACE)
   const { col, mode } = target
   const flat = parseTagFlatColumnKey(col.key)
   const tagPack = flat ? tagCatalog.find((pack) => pack.id === flat.packId) : undefined
@@ -176,7 +179,7 @@ export function ColumnHeaderMenu({
     if (labelChanged) {
       const others = tagPack.fields.filter((item) => item.key !== tagField.key)
       if (!tagFieldLabelOk(nextLabel, others.map((item) => item.label ?? item.key))) {
-        setNameError('不能与系统字段或已有属性重名')
+        setNameError(t('tag.schema.duplicateNameError'))
         return
       }
     }
@@ -259,7 +262,7 @@ export function ColumnHeaderMenu({
 
   function addSandboxView() {
     const id = `sv-${Date.now().toString(36)}`
-    const name = `沙箱视图 ${viewItems.length + 1}`
+    const name = t('sandbox.column.defaultName', { index: viewItems.length + 1 })
     const code = defaultColumnSandboxCode({ key: col.key, label: initialName, kind: col.kind })
     const created: ColumnSandboxItem = { id, name, code }
     const nextItems = [...viewItems, created]
@@ -325,8 +328,8 @@ export function ColumnHeaderMenu({
         onClick={(event) => event.stopPropagation()}
       >
         {mode === 'summary' ? (
-          <div className="fsdb-col-menu-list" role="menu" aria-label="列统计方式">
-            <div className="fsdb-col-menu-subhead">{initialName} · 统计</div>
+          <div className="fsdb-col-menu-list" role="menu" aria-label={t('column.header.summaryAria')}>
+            <div className="fsdb-col-menu-subhead">{t('column.header.summaryTitle', { name: initialName })}</div>
             {summaryOptions.map((item) => {
               const active = summaryOp === item.op
               return (
@@ -358,7 +361,7 @@ export function ColumnHeaderMenu({
                   <input
                     className="fsdb-col-menu-nameinput"
                     value={nameDraft}
-                    aria-label="属性名称"
+                    aria-label={t('column.header.nameAria')}
                     onChange={(event) => {
                       setNameDraft(event.target.value)
                       if (nameError) setNameError('')
@@ -385,9 +388,9 @@ export function ColumnHeaderMenu({
                   <button
                     type="button"
                     className={`fsdb-col-menu-info${descOpen ? ' is-on' : ''}`}
-                    aria-label={descOpen ? '收起属性说明' : '查看或编辑属性说明'}
+                    aria-label={descOpen ? t('column.header.descCollapseAria') : t('column.header.descToggleAria')}
                     aria-pressed={descOpen}
-                    data-dock-tip="属性说明"
+                    data-dock-tip={t('column.header.descTip')}
                     onClick={() => {
                       const next = !descOpen
                       setDescOpen(next)
@@ -407,8 +410,8 @@ export function ColumnHeaderMenu({
                     ref={descInputRef}
                     className="fsdb-col-menu-descinput"
                     value={descDraft}
-                    placeholder="添加属性说明..."
-                    aria-label="属性说明"
+                    placeholder={t('column.header.descPlaceholder')}
+                    aria-label={t('column.header.descAria')}
                     onChange={(event) => setDescDraft(event.target.value)}
                     onBlur={commitTagMeta}
                     onKeyDown={(event) => {
@@ -441,7 +444,7 @@ export function ColumnHeaderMenu({
                   }}
                 >
                   <FunnelIcon aria-hidden className="size-3.5 fsdb-col-menu-ico" />
-                  <span className="fsdb-col-menu-item-label">筛选</span>
+                  <span className="fsdb-col-menu-item-label">{t('column.header.filter')}</span>
                 </button>
               ) : null}
 
@@ -455,9 +458,11 @@ export function ColumnHeaderMenu({
                     onClick={() => setSub((prev) => (prev === 'sort' ? null : 'sort'))}
                   >
                     <ArrowsUpDownIcon aria-hidden className="size-3.5 fsdb-col-menu-ico" />
-                    <span className="fsdb-col-menu-item-label">排序</span>
+                    <span className="fsdb-col-menu-item-label">{t('column.header.sort')}</span>
                     {activeSortDir ? (
-                      <span className="fsdb-col-menu-meta">{activeSortDir === 'asc' ? '升序' : '降序'}</span>
+                      <span className="fsdb-col-menu-meta">
+                        {activeSortDir === 'asc' ? t('column.header.sortAsc') : t('column.header.sortDesc')}
+                      </span>
                     ) : null}
                     <ChevronRightIcon
                       aria-hidden
@@ -477,7 +482,7 @@ export function ColumnHeaderMenu({
                             onClose()
                           }}
                         >
-                          <span className="fsdb-col-menu-item-label">升序</span>
+                          <span className="fsdb-col-menu-item-label">{t('column.header.sortAsc')}</span>
                           {activeSortDir === 'asc' ? <CheckIcon aria-hidden className="size-3.5 fsdb-col-menu-check" /> : null}
                         </button>
                         <button
@@ -490,7 +495,7 @@ export function ColumnHeaderMenu({
                             onClose()
                           }}
                         >
-                          <span className="fsdb-col-menu-item-label">降序</span>
+                          <span className="fsdb-col-menu-item-label">{t('column.header.sortDesc')}</span>
                           {activeSortDir === 'desc' ? <CheckIcon aria-hidden className="size-3.5 fsdb-col-menu-check" /> : null}
                         </button>
                         {activeSortDir ? (
@@ -503,7 +508,7 @@ export function ColumnHeaderMenu({
                               onClose()
                             }}
                           >
-                            <span className="fsdb-col-menu-item-label">清除排序</span>
+                            <span className="fsdb-col-menu-item-label">{t('column.header.clearSort')}</span>
                           </button>
                         ) : null}
                       </div>
@@ -524,7 +529,7 @@ export function ColumnHeaderMenu({
                   }}
                 >
                   <Squares2X2Icon aria-hidden className="size-3.5 fsdb-col-menu-ico" />
-                  <span className="fsdb-col-menu-item-label">分组</span>
+                  <span className="fsdb-col-menu-item-label">{t('column.header.group')}</span>
                   {activeGrouped ? <CheckIcon aria-hidden className="size-3.5 fsdb-col-menu-check" /> : null}
                 </button>
               ) : null}
@@ -537,7 +542,7 @@ export function ColumnHeaderMenu({
                 onClick={() => setSub((prev) => (prev === 'calculate' ? null : 'calculate'))}
               >
                 <CalculatorIcon aria-hidden className="size-3.5 fsdb-col-menu-ico" />
-                <span className="fsdb-col-menu-item-label">统计</span>
+                <span className="fsdb-col-menu-item-label">{t('column.header.calculate')}</span>
                 {summaryOp !== 'none' ? (
                   <span className="fsdb-col-menu-meta">{summaryOpLabel(summaryOp)}</span>
                 ) : null}
@@ -582,8 +587,10 @@ export function ColumnHeaderMenu({
                     onClick={() => setSub((prev) => (prev === 'views' ? null : 'views'))}
                   >
                     <CodeBracketSquareIcon aria-hidden className="size-3.5 fsdb-col-menu-ico" />
-                    <span className="fsdb-col-menu-item-label">属性视图</span>
-                    <span className="fsdb-col-menu-meta">{activeSandbox ? activeSandbox.name : '默认视图'}</span>
+                    <span className="fsdb-col-menu-item-label">{t('column.header.propView')}</span>
+                    <span className="fsdb-col-menu-meta">
+                      {activeSandbox ? activeSandbox.name : t('column.header.defaultView')}
+                    </span>
                     <ChevronRightIcon
                       aria-hidden
                       className={`size-3.5 fsdb-col-menu-chev sidebar-chevron${sub === 'views' ? ' is-open' : ''}`}
@@ -599,7 +606,7 @@ export function ColumnHeaderMenu({
                           className={`fsdb-col-menu-item${activeViewKey === 'default' ? ' is-on' : ''}`}
                           onClick={() => selectSandboxView('default')}
                         >
-                          <span className="fsdb-col-menu-item-label">默认视图</span>
+                          <span className="fsdb-col-menu-item-label">{t('column.header.defaultView')}</span>
                           {activeViewKey === 'default' ? <CheckIcon aria-hidden className="size-3.5 fsdb-col-menu-check" /> : null}
                         </button>
                         {viewItems.map((item) => {
@@ -622,8 +629,8 @@ export function ColumnHeaderMenu({
                                   <button
                                     type="button"
                                     className="fsdb-col-view-act"
-                                    aria-label={`让 Agent 修改 ${item.name}`}
-                                    data-dock-tip="让 Agent 修改"
+                                    aria-label={t('column.header.askAgentAria', { name: item.name })}
+                                    data-dock-tip={t('column.header.askAgentTip')}
                                     onClick={() => {
                                       void loadColumnSandboxView().then((mod) => {
                                         mod.askAgentEditColumnSandbox({
@@ -646,8 +653,8 @@ export function ColumnHeaderMenu({
                                   <button
                                     type="button"
                                     className={`fsdb-col-view-act${editing ? ' is-on' : ''}`}
-                                    aria-label={`编辑 ${item.name} 代码`}
-                                    data-dock-tip={editing ? '收起代码' : '编辑代码'}
+                                    aria-label={t('column.header.editCodeAria', { name: item.name })}
+                                    data-dock-tip={editing ? t('column.header.collapseCodeTip') : t('column.header.editCodeTip')}
                                     onClick={() => {
                                       if (editing) {
                                         setEditingSandboxId(null)
@@ -662,8 +669,8 @@ export function ColumnHeaderMenu({
                                   <button
                                     type="button"
                                     className="fsdb-col-view-act is-danger"
-                                    aria-label={`删除 ${item.name}`}
-                                    data-dock-tip="删除"
+                                    aria-label={t('column.header.deleteViewAria', { name: item.name })}
+                                    data-dock-tip={t('column.header.deleteTip')}
                                     onClick={() => removeSandboxView(item.id)}
                                   >
                                     <TrashIcon aria-hidden className="size-3.5" />
@@ -673,7 +680,7 @@ export function ColumnHeaderMenu({
                               {editing ? (
                                 <div className="fsdb-col-view-editor">
                                   <div className="fsdb-col-view-cm">
-                                    <Suspense fallback={<div className="fsdb-col-view-loading">加载编辑器…</div>}>
+                                    <Suspense fallback={<div className="fsdb-col-view-loading">{t('column.header.loadingEditor')}</div>}>
                                       <HostSourceEditor
                                         key={item.id}
                                         value={codeDraft}
@@ -689,10 +696,10 @@ export function ColumnHeaderMenu({
                                   </div>
                                   <div className="fsdb-col-view-status">
                                     {compileCheck?.ok ? (
-                                      <span className="fsdb-col-view-ok">编译正常 · 已实时应用</span>
+                                      <span className="fsdb-col-view-ok">{t('column.header.compileApplied')}</span>
                                     ) : (
                                       <span className="fsdb-col-view-fail" title={compileCheck?.error}>
-                                        {compileCheck?.error || '编译失败'}
+                                        {compileCheck?.error || t('column.header.compileFailed')}
                                       </span>
                                     )}
                                   </div>
@@ -709,7 +716,7 @@ export function ColumnHeaderMenu({
                           onClick={addSandboxView}
                         >
                           <PlusIcon aria-hidden className="size-3.5 fsdb-col-menu-ico" />
-                          <span className="fsdb-col-menu-item-label">添加沙箱视图</span>
+                          <span className="fsdb-col-menu-item-label">{t('column.header.addSandboxView')}</span>
                         </button>
                       </div>
                     </div>
@@ -729,7 +736,11 @@ export function ColumnHeaderMenu({
               >
                 <LockClosedIcon aria-hidden className="size-3.5 fsdb-col-menu-ico" />
                 <span className="fsdb-col-menu-item-label">
-                  {isFrozenEdge ? '取消冻结' : isTitle ? '冻结此列' : '冻结至此列'}
+                  {isFrozenEdge
+                    ? t('column.header.unfreeze')
+                    : isTitle
+                      ? t('column.header.freezeThis')
+                      : t('column.header.freezeUpTo')}
                 </span>
                 {isFrozenEdge ? <CheckIcon aria-hidden className="size-3.5 fsdb-col-menu-check" /> : null}
               </button>
@@ -747,7 +758,7 @@ export function ColumnHeaderMenu({
                     }}
                   >
                     <EyeSlashIcon aria-hidden className="size-3.5 fsdb-col-menu-ico" />
-                    <span className="fsdb-col-menu-item-label">隐藏此列</span>
+                    <span className="fsdb-col-menu-item-label">{t('column.header.hideColumn')}</span>
                   </button>
                 </>
               ) : null}

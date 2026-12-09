@@ -1,11 +1,13 @@
 /** ReUI / shadcn 风格日历（底层基于 `react-day-picker` v9），宿主 `@biu/biu-ui` 导出。 */
 import { cva } from 'class-variance-authority'
-import { useState, type ButtonHTMLAttributes, type HTMLAttributes } from 'react'
+import { useMemo, useState, type ButtonHTMLAttributes, type HTMLAttributes } from 'react'
 import { DayPicker, type ChevronProps, type DayButtonProps } from 'react-day-picker'
+import { useT } from '@biu/public-i18n/react'
 import { Button } from './button.tsx'
 import { cn } from './cn.ts'
+import { BIU_UI_I18N_NS, ensureBiuUiLocales } from './locales/index.ts'
 
-const WEEKDAY_BY_DOW = ['日', '一', '二', '三', '四', '五', '六']
+ensureBiuUiLocales()
 
 export function startOfDay(value: Date) {
   return new Date(value.getFullYear(), value.getMonth(), value.getDate())
@@ -13,10 +15,6 @@ export function startOfDay(value: Date) {
 
 export function sameDay(a: Date, b: Date) {
   return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate()
-}
-
-function monthTitle(value: Date) {
-  return `${value.getFullYear()}年${value.getMonth() + 1}月`
 }
 
 function monthHead(value: Date) {
@@ -110,17 +108,6 @@ const CALENDAR_COMPONENTS = {
   DayButton: CalendarDayButton,
 }
 
-const CALENDAR_FORMATTERS = {
-  formatCaption: (date: Date) => monthTitle(date),
-  formatWeekdayName: (date: Date) => WEEKDAY_BY_DOW[date.getDay()] ?? '',
-}
-
-const CALENDAR_LABELS = {
-  labelPrevious: () => '上个月',
-  labelNext: () => '下个月',
-  labelDayButton: (date: Date) => dayKey(date),
-}
-
 const CALENDAR_CLASS_NAMES = {
   root: 'relative',
   months: 'relative',
@@ -158,10 +145,32 @@ export function Calendar({
   disabledDate?: (day: Date) => boolean
   className?: string
 } & Omit<HTMLAttributes<HTMLDivElement>, 'onChange' | 'defaultValue'>) {
+  const t = useT(BIU_UI_I18N_NS)
   const selected = value === undefined ? defaultValue ?? null : value
   const monthControlled = month !== undefined && typeof onMonthChange === 'function'
   const [innerMonth, setInnerMonth] = useState(() => monthHead(month ?? defaultMonth ?? selected ?? new Date()))
   const view = monthHead(monthControlled ? month! : innerMonth)
+
+  const formatters = useMemo(
+    () => ({
+      formatCaption: (date: Date) =>
+        t('calendar.monthTitle', {
+          year: date.getFullYear(),
+          month: t(`calendar.month.${date.getMonth() + 1}`),
+        }),
+      formatWeekdayName: (date: Date) => t(`calendar.weekday.${date.getDay()}`),
+    }),
+    [t],
+  )
+
+  const labels = useMemo(
+    () => ({
+      labelPrevious: () => t('calendar.prevMonth'),
+      labelNext: () => t('calendar.nextMonth'),
+      labelDayButton: (date: Date) => dayKey(date),
+    }),
+    [t],
+  )
 
   function showMonth(next: Date) {
     const head = monthHead(next)
@@ -200,8 +209,8 @@ export function Calendar({
           onChange?.(normalized)
         }}
         components={CALENDAR_COMPONENTS}
-        formatters={CALENDAR_FORMATTERS}
-        labels={CALENDAR_LABELS}
+        formatters={formatters}
+        labels={labels}
         classNames={CALENDAR_CLASS_NAMES}
       />
     </div>

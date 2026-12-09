@@ -4,14 +4,13 @@ import {
   DEFAULT_RECORD_LAYOUT_ID,
   DEFAULT_RECORD_PROP_VIEW_ID,
   HIDDEN_CONTENT_VIEW_ID,
-  HIDDEN_CONTENT_VIEW_LABEL,
   SOURCE_RECORD_PROP_VIEW_ID,
-  SOURCE_RECORD_PROP_VIEW_LABEL,
   listedRecordLayouts as mergeRecordLayouts,
   parseRecordSandboxes,
 } from '@biu/type-file-system/record-views'
 import { getDatabaseUi } from './database-ui.ts'
 import { normalizeCollectionPath, splitResourcePath } from '../paths.ts'
+import { fsT } from './locales/index.ts'
 import {
   addRecordLayout,
   copyRecordLayout,
@@ -53,17 +52,23 @@ export type ViewCatalogHost = {
   subscribe?: (fn: () => void) => () => void
 }
 
-const BUILTIN_CONTENT_NAMES: Record<string, string> = {
-  [HIDDEN_CONTENT_VIEW_ID]: HIDDEN_CONTENT_VIEW_LABEL,
-  doc: '文档',
-  outline: '大纲',
-  table: '表格',
-  source: '源码',
-  chat: '聊天',
+const BUILTIN_CONTENT_KEY_BY_ID: Record<string, string> = {
+  [HIDDEN_CONTENT_VIEW_ID]: 'view.catalog.builtin.hidden',
+  doc: 'view.catalog.builtin.doc',
+  outline: 'view.catalog.builtin.outline',
+  table: 'view.catalog.builtin.table',
+  source: 'view.catalog.builtin.source',
+  chat: 'view.catalog.builtin.chat',
+}
+
+function builtinContentName(id: string): string | undefined {
+  const key = BUILTIN_CONTENT_KEY_BY_ID[id]
+  return key ? fsT(key) : undefined
 }
 
 function catalogName(id: string, name?: string) {
-  if (BUILTIN_CONTENT_NAMES[id]) return BUILTIN_CONTENT_NAMES[id]
+  const builtin = builtinContentName(id)
+  if (builtin) return builtin
   const next = String(name ?? '').trim()
   return next || id
 }
@@ -112,9 +117,9 @@ function named(items: Array<Partial<ViewCatalogOption> & { id: string; name: str
     out.push({
       id,
       name: catalogName(id, item.name),
-      icon: item.Icon ? item.icon : item.icon ?? (BUILTIN_CONTENT_NAMES[id] ? contentIcon(id) : 'sandbox'),
+      icon: item.Icon ? item.icon : item.icon ?? (BUILTIN_CONTENT_KEY_BY_ID[id] ? contentIcon(id) : 'sandbox'),
       Icon: item.Icon,
-      builtin: Boolean(item.builtin) || Boolean(BUILTIN_CONTENT_NAMES[id]),
+      builtin: Boolean(item.builtin) || Boolean(BUILTIN_CONTENT_KEY_BY_ID[id]),
     })
   }
   return out
@@ -129,12 +134,14 @@ function contentIcon(id: string): ViewCatalogIcon {
   return 'sandbox'
 }
 
-const EDITOR_CONTENT_FALLBACK: ViewCatalogOption[] = [
-  { id: 'doc', name: '文档', icon: 'doc', builtin: true },
-  { id: 'outline', name: '大纲', icon: 'outline', builtin: true },
-  { id: 'table', name: '表格', icon: 'table', builtin: true },
-  { id: 'source', name: '源码', icon: 'source', builtin: true },
-]
+function editorContentFallback(): ViewCatalogOption[] {
+  return [
+    { id: 'doc', name: fsT('view.catalog.builtin.doc'), icon: 'doc', builtin: true },
+    { id: 'outline', name: fsT('view.catalog.builtin.outline'), icon: 'outline', builtin: true },
+    { id: 'table', name: fsT('view.catalog.builtin.table'), icon: 'table', builtin: true },
+    { id: 'source', name: fsT('view.catalog.builtin.source'), icon: 'source', builtin: true },
+  ]
+}
 
 function registeredContent(path: string): ViewCatalogOption[] {
   const views = getDatabaseUi()?.contentViews(path) ?? []
@@ -146,7 +153,7 @@ function registeredContent(path: string): ViewCatalogOption[] {
       builtin: true,
     }))
   }
-  return EDITOR_CONTENT_FALLBACK
+  return editorContentFallback()
 }
 
 export function fallbackContent(path: string) {
@@ -169,16 +176,18 @@ function defaultOptions(collectionPath: string, record: DbRecord, fieldKey: View
       : mergeRecordLayouts(record.layouts, fallbackContent(path))
     return listed.map((item) => ({
       id: item.id,
-      name: item.name,
+      name: item.builtin && item.id === DEFAULT_RECORD_LAYOUT_ID && item.name === '默认视图'
+        ? fsT('view.defaultName')
+        : item.name,
       icon: 'layout' as const,
       builtin: Boolean(item.builtin) || item.id === DEFAULT_RECORD_LAYOUT_ID,
     }))
   }
   if (fieldKey === 'propViews') {
     return named([
-      { id: DEFAULT_RECORD_PROP_VIEW_ID, name: '表格', icon: 'table', builtin: true },
-      { id: SOURCE_RECORD_PROP_VIEW_ID, name: SOURCE_RECORD_PROP_VIEW_LABEL, icon: 'source', builtin: true },
-      { id: HIDDEN_CONTENT_VIEW_ID, name: HIDDEN_CONTENT_VIEW_LABEL, icon: 'hidden', builtin: true },
+      { id: DEFAULT_RECORD_PROP_VIEW_ID, name: fsT('view.catalog.builtin.table'), icon: 'table', builtin: true },
+      { id: SOURCE_RECORD_PROP_VIEW_ID, name: fsT('view.catalog.builtin.source'), icon: 'source', builtin: true },
+      { id: HIDDEN_CONTENT_VIEW_ID, name: fsT('view.catalog.builtin.hidden'), icon: 'hidden', builtin: true },
       ...listedSandboxes(path, record, 'propViews').map((item) => ({
         id: item.id,
         name: item.name,
@@ -188,7 +197,7 @@ function defaultOptions(collectionPath: string, record: DbRecord, fieldKey: View
   }
   return named([
     ...registeredContent(path),
-    { id: HIDDEN_CONTENT_VIEW_ID, name: HIDDEN_CONTENT_VIEW_LABEL, icon: 'hidden', builtin: true },
+    { id: HIDDEN_CONTENT_VIEW_ID, name: fsT('view.catalog.builtin.hidden'), icon: 'hidden', builtin: true },
     ...listedSandboxes(path, record, 'views').map((item) => ({
       id: item.id,
       name: item.name,
@@ -251,7 +260,9 @@ async function defaultCopy(collectionPath: string, record: DbRecord, fieldKey: V
     collectionPath: path,
     recordId: id,
     fieldKey: key,
-    name: `${source?.name || (fieldKey === 'propViews' ? '表格' : '新视图')} 副本`,
+    name: fsT('view.catalog.copyName', {
+      name: source?.name || (fieldKey === 'propViews' ? fsT('view.catalog.builtin.table') : fsT('view.catalog.newName')),
+    }),
     title: String(record.title ?? ''),
     source,
   })
@@ -293,7 +304,7 @@ async function defaultCreate(collectionPath: string, record: DbRecord, fieldKey:
     collectionPath: path,
     recordId: id,
     fieldKey: key,
-    name: '新视图',
+    name: fsT('view.catalog.newName'),
     title: String(record.title ?? ''),
   })
   defaultSelect(path, record, fieldKey, view.id)
@@ -363,7 +374,7 @@ export function selectedViewCatalogOption(collectionPath: string, record: DbReco
   return (
     options.find((item) => item.id === id) ??
     options[0] ??
-    (id ? { id, name: catalogName(id), icon: contentIcon(id), builtin: Boolean(BUILTIN_CONTENT_NAMES[id]) } : null)
+    (id ? { id, name: catalogName(id), icon: contentIcon(id), builtin: Boolean(BUILTIN_CONTENT_KEY_BY_ID[id]) } : null)
   )
 }
 

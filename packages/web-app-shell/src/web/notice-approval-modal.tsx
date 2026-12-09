@@ -7,8 +7,11 @@ import {
   XMarkIcon,
 } from '@heroicons/react/16/solid'
 import { emitAppEvent } from '@biu/web-client/app-events'
-import { apiFetch } from '@biu/web-client/api-client'
+import { apiFetch, translateApiError } from '@biu/web-client/api-client'
+import { t as i18nT } from '@biu/public-i18n'
+import { useT } from '@biu/public-i18n/react'
 import { HeadlessDialog } from '@biu/biu-ui/headless-dialog'
+import './locales/index.ts'
 import { revealInspectorRecord } from './notice-open.ts'
 
 export type ApprovalRole = 'viewer' | 'commenter' | 'editor' | 'manager'
@@ -30,20 +33,6 @@ export type ApprovalNoticePayload = {
   grantedRole?: ApprovalRole
   handledByName?: string
   decisionNote?: string
-}
-
-const ROLE_OPTIONS: Array<{ value: ApprovalRole; label: string; desc: string }> = [
-  { value: 'editor', label: '可编辑', desc: '默认 · 查看、评论并修改正文' },
-  { value: 'manager', label: '可管理', desc: '查看、编辑并管理分享与权限' },
-  { value: 'commenter', label: '可评论', desc: '可查看并发表评论' },
-  { value: 'viewer', label: '可查看', desc: '仅可浏览内容' },
-]
-
-const ROLE_LABEL: Record<ApprovalRole, string> = {
-  manager: '可管理',
-  editor: '可编辑',
-  commenter: '可评论',
-  viewer: '可查看',
 }
 
 export function parseApprovalNoticePayload(value: unknown): ApprovalNoticePayload | null {
@@ -77,7 +66,7 @@ export function parseApprovalNoticePayload(value: unknown): ApprovalNoticePayloa
     recordId,
     recordTitle: String(row.recordTitle ?? '').trim() || `${collection}/${recordId}`,
     requesterId: String(row.requesterId ?? '').trim(),
-    requesterName: String(row.requesterName ?? '').trim() || '成员',
+    requesterName: String(row.requesterName ?? '').trim() || i18nT('shell:notices.approval.requesterFallback'),
     requesterEmail: String(row.requesterEmail ?? '').trim(),
     requesterMemberKind:
       row.requesterMemberKind === 'external' || row.requesterMemberKind === 'guest'
@@ -135,16 +124,17 @@ async function postAccessRequestDecision(params: {
     )
     const data = (await res.json().catch(() => ({}))) as {
       error?: string
+      code?: string
       request?: {
         status?: ApprovalStatus
         grantedRole?: ApprovalRole
         handledByName?: string
       }
     }
-    if (!res.ok) return { ok: false, error: data.error || '审批提交失败' }
+    if (!res.ok) return { ok: false, error: translateApiError({ status: res.status, body: data }, i18nT('shell:notices.approval.submitFailed')) }
     return { ok: true, request: data.request }
   } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : '审批提交失败' }
+    return { ok: false, error: translateApiError(err, i18nT('shell:notices.approval.submitFailed')) }
   }
 }
 
@@ -161,6 +151,19 @@ export function NoticeApprovalModal({
   onClose: () => void
   onResolved?: () => void
 }) {
+  const t = useT('shell')
+  const roleOptions: Array<{ value: ApprovalRole; label: string; desc: string }> = [
+    { value: 'editor', label: t('notices.approval.role.editor'), desc: t('notices.approval.role.editorDesc') },
+    { value: 'manager', label: t('notices.approval.role.manager'), desc: t('notices.approval.role.managerDesc') },
+    { value: 'commenter', label: t('notices.approval.role.commenter'), desc: t('notices.approval.role.commenterDesc') },
+    { value: 'viewer', label: t('notices.approval.role.viewer'), desc: t('notices.approval.role.viewerDesc') },
+  ]
+  const roleLabels: Record<ApprovalRole, string> = {
+    manager: t('notices.approval.role.manager'),
+    editor: t('notices.approval.role.editor'),
+    commenter: t('notices.approval.role.commenter'),
+    viewer: t('notices.approval.role.viewer'),
+  }
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [payload, setPayload] = useState<ApprovalNoticePayload | null>(null)
@@ -179,7 +182,7 @@ export function NoticeApprovalModal({
     setError('')
     void apiFetch(`/api/db/content?path=${encodeURIComponent(`/notices/${noticeId}`)}`)
       .then(async (res) => {
-        if (!res.ok) throw new Error('无法读取审批详情')
+        if (!res.ok) throw new Error(t('notices.approval.loadFailed'))
         const body = (await res.json()) as { value?: unknown }
         const parsed = parseApprovalNoticePayload(body.value)
         if (!parsed) {
@@ -188,7 +191,7 @@ export function NoticeApprovalModal({
             emitAppEvent('biu:notices-change')
             onResolved?.()
           })
-          throw new Error('该通知暂不支持弹窗审批')
+          throw new Error(t('notices.approval.unsupported'))
         }
         if (!alive) return
         setPayload(parsed)
@@ -205,7 +208,7 @@ export function NoticeApprovalModal({
       })
       .catch((err) => {
         if (!alive) return
-        setLoadError(err instanceof Error ? err.message : '加载审批通知失败')
+        setLoadError(err instanceof Error ? err.message : t('notices.approval.fetchFailed'))
       })
       .finally(() => {
         if (alive) setLoading(false)
@@ -213,12 +216,12 @@ export function NoticeApprovalModal({
     return () => {
       alive = false
     }
-  }, [noticeId])
+  }, [noticeId, t])
 
   const roleChoices =
     payload?.collection === '/agents'
-      ? ROLE_OPTIONS.filter((opt) => opt.value !== 'commenter')
-      : ROLE_OPTIONS
+      ? roleOptions.filter((opt) => opt.value !== 'commenter')
+      : roleOptions
 
   const submitDecision = async (decision: 'approve' | 'reject') => {
     if (!payload || busy) return
@@ -257,18 +260,18 @@ export function NoticeApprovalModal({
       overlayClassName="fixed inset-0 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
       contentClassName="flex w-full max-w-[440px] flex-col overflow-hidden rounded-2xl border border-(--biu-color-border) bg-(--biu-color-bg-popover) shadow-2xl"
       zIndex={1000}
-      aria-label="权限审批"
+      aria-label={t('notices.approval.title')}
       data-testid="notice-approval-modal"
     >
       <header className="flex items-center justify-between gap-2 border-b border-(--biu-color-border) px-4 py-3">
           <div className="flex items-center gap-2">
             <ShieldCheckIcon className="size-4 text-(--biu-color-icon)" aria-hidden />
-            <h2 className="m-0 text-[14px] font-semibold text-(--biu-color-text)">权限审批</h2>
+            <h2 className="m-0 text-[14px] font-semibold text-(--biu-color-text)">{t('notices.approval.title')}</h2>
           </div>
           <button
             type="button"
             disabled={busy}
-            aria-label="关闭审批弹窗"
+            aria-label={t('notices.approval.closeAria')}
             data-testid="notice-approval-close"
             className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-(--biu-color-text-muted) transition-colors hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text)"
             onClick={onClose}
@@ -280,7 +283,7 @@ export function NoticeApprovalModal({
         <div className="flex flex-col gap-3.5 px-4 py-4">
           {loading ? (
             <div className="py-6 text-center text-[13px] text-(--biu-color-text-subtle)">
-              正在加载审批信息…
+              {t('notices.approval.loading')}
             </div>
           ) : loadError || !payload ? (
             <div className="flex flex-col gap-2 py-2 text-[13px]">
@@ -290,7 +293,7 @@ export function NoticeApprovalModal({
               {noticeBody ? (
                 <div className="text-(--biu-color-text-muted)">{noticeBody}</div>
               ) : null}
-              <div className="text-[12px] text-(--biu-color-danger)">{loadError || '无法解析审批内容'}</div>
+              <div className="text-[12px] text-(--biu-color-danger)">{loadError || t('notices.approval.parseFailed')}</div>
             </div>
           ) : (
             <>
@@ -304,18 +307,20 @@ export function NoticeApprovalModal({
                   ) : null}
                   {payload.requesterMemberKind && payload.requesterMemberKind !== 'member' ? (
                     <span className="rounded-full border border-(--biu-color-border) px-1.5 py-0.5 text-[10.5px] text-(--biu-color-text-muted)">
-                      {payload.requesterMemberKind === 'guest' ? '访客' : '外部协作者'}
+                      {payload.requesterMemberKind === 'guest' ? t('notices.approval.guest') : t('notices.approval.external')}
                     </span>
                   ) : null}
                 </div>
 
                 <div className="flex items-center justify-between gap-2 text-[12.5px] text-(--biu-color-text-muted)">
                   <span className="truncate">
-                    申请「<strong className="font-medium text-(--biu-color-text)">{payload.recordTitle}</strong>」的{' '}
+                    {t('notices.approval.requestPrefix')}
+                    <strong className="font-medium text-(--biu-color-text)">{payload.recordTitle}</strong>
+                    {t('notices.approval.requestMiddle')}
                     <span className="font-medium text-(--biu-color-text)">
-                      {ROLE_LABEL[payload.requestedRole]}
-                    </span>{' '}
-                    权限
+                      {roleLabels[payload.requestedRole]}
+                    </span>
+                    {t('notices.approval.requestSuffix')}
                   </span>
                   <button
                     type="button"
@@ -326,13 +331,13 @@ export function NoticeApprovalModal({
                     }}
                   >
                     <DocumentTextIcon className="size-3" />
-                    查看原页
+                    {t('notices.approval.openRecord')}
                   </button>
                 </div>
 
                 {payload.note ? (
                   <div className="border-t border-(--biu-color-border) pt-2 text-[12px] text-(--biu-color-text-muted)">
-                    申请留言：{payload.note}
+                    {t('notices.approval.note', { note: payload.note })}
                   </div>
                 ) : null}
               </div>
@@ -340,8 +345,8 @@ export function NoticeApprovalModal({
               {status === 'pending' ? (
                 <>
                   <div className="flex flex-col gap-1.5">
-                    <div className="text-[12px] font-medium text-(--biu-color-text-muted)">授予权限级别</div>
-                    <div className="grid grid-cols-2 gap-1.5" role="radiogroup" aria-label="授予权限级别">
+                    <div className="text-[12px] font-medium text-(--biu-color-text-muted)">{t('notices.approval.grantLevel')}</div>
+                    <div className="grid grid-cols-2 gap-1.5" role="radiogroup" aria-label={t('notices.approval.grantLevel')}>
                       {roleChoices.map((opt) => {
                         const active = role === opt.value
                         return (
@@ -373,7 +378,7 @@ export function NoticeApprovalModal({
                     type="text"
                     value={decisionNote}
                     disabled={busy}
-                    placeholder="审批备注（可选）"
+                    placeholder={t('notices.approval.decisionNotePlaceholder')}
                     data-testid="notice-approval-note"
                     onChange={(e) => setDecisionNote(e.target.value)}
                     className="h-8 w-full rounded-lg border border-(--biu-color-border) bg-(--biu-color-bg-subtle) px-2.5 text-[12.5px] text-(--biu-color-text) outline-none placeholder:text-(--biu-color-text-subtle) focus:border-(--biu-color-text-muted)"
@@ -391,11 +396,11 @@ export function NoticeApprovalModal({
                   )}
                   <span>
                     {status === 'approved'
-                      ? `已同意申请（授予${ROLE_LABEL[grantedRole ?? payload.requestedRole]}权限）`
+                      ? t('notices.approval.approvedResult', { role: roleLabels[grantedRole ?? payload.requestedRole] })
                       : status === 'rejected'
-                        ? '已拒绝该权限申请'
-                        : '申请人已撤回'}
-                    {handledByName ? ` · 处理人：${handledByName}` : ''}
+                        ? t('notices.approval.rejectedResult')
+                        : t('notices.approval.cancelledResult')}
+                    {handledByName ? t('notices.approval.handledBy', { name: handledByName }) : ''}
                   </span>
                 </div>
               )}
@@ -419,7 +424,7 @@ export function NoticeApprovalModal({
                 className="h-8 cursor-pointer rounded-lg border border-(--biu-color-border) bg-transparent px-3 text-[12.5px] font-medium text-(--biu-color-text) transition-colors hover:bg-(--biu-color-bg-hover) disabled:opacity-50"
                 onClick={() => void submitDecision('reject')}
               >
-                拒绝
+                {t('notices.approval.reject')}
               </button>
               <button
                 type="button"
@@ -428,7 +433,7 @@ export function NoticeApprovalModal({
                 className="h-8 cursor-pointer rounded-lg border-0 bg-(--biu-color-emphasis) px-3.5 text-[12.5px] font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50"
                 onClick={() => void submitDecision('approve')}
               >
-                {busy ? '处理中…' : `同意（${ROLE_LABEL[role]}）`}
+                {busy ? t('notices.approval.processing') : t('notices.approval.approveWithRole', { role: roleLabels[role] })}
               </button>
             </>
           ) : (
@@ -438,7 +443,7 @@ export function NoticeApprovalModal({
               className="h-8 cursor-pointer rounded-lg border border-(--biu-color-border) bg-(--biu-color-bg-muted) px-3.5 text-[12.5px] font-medium text-(--biu-color-text) transition-colors hover:bg-(--biu-color-bg-hover)"
               onClick={onClose}
             >
-              关闭
+              {t('notices.approval.close')}
             </button>
           )}
         </footer>

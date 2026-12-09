@@ -1,4 +1,5 @@
 import { tableColWidthVar } from './table-window.ts'
+import { fsT } from './locales/index.ts'
 
 export type NativeTagChipItem = {
   id: string
@@ -350,7 +351,7 @@ function paintNativeTitleSpec(slot: PooledCellSlot, spec: NativeTitleSpec) {
       slot.titleTreeSvg = svg
     }
     if (needBtn && slot.titleTreeEl && slot.titleTreeSvg) {
-      slot.titleTreeEl.setAttribute('aria-label', spec.collapsed ? '展开子记录' : '收起子记录')
+      slot.titleTreeEl.setAttribute('aria-label', spec.collapsed ? fsT('browser.expandChildren') : fsT('browser.collapseChildren'))
       slot.titleTreeEl.setAttribute('aria-expanded', spec.collapsed ? 'false' : 'true')
       slot.titleTreeSvg.setAttribute(
         'class',
@@ -367,8 +368,8 @@ function paintNativeTitleSpec(slot: PooledCellSlot, spec: NativeTitleSpec) {
   const iconBtn = slot.titleIconBtn!
   const iconGlyph = slot.titleIconGlyph!
   const emoji = spec.emoji ?? ''
-  iconBtn.title = emoji ? '更换图标' : '设置图标'
-  iconBtn.setAttribute('aria-label', emoji ? `更换 ${spec.label} 的图标` : `设置 ${spec.label} 的图标`)
+  iconBtn.title = emoji ? fsT('browser.changeIcon') : fsT('browser.setIcon')
+  iconBtn.setAttribute('aria-label', emoji ? fsT('browser.changeIconOf', { label: spec.label }) : fsT('browser.setIconOf', { label: spec.label }))
   if (emoji) {
     if (iconGlyph.className !== 'biu-record-icon biu-record-icon-emoji fsdb-record-emoji') {
       iconGlyph.className = 'biu-record-icon biu-record-icon-emoji fsdb-record-emoji'
@@ -463,8 +464,8 @@ function paintNativeTitleSpec(slot: PooledCellSlot, spec: NativeTitleSpec) {
     splitBtn.className = 'tasks-icon-btn tasks-title-open'
     splitBtn.setAttribute('data-testid', 'record-title-split')
     splitBtn.setAttribute('data-native-title-action', 'split')
-    splitBtn.setAttribute('aria-label', '在右侧分栏打开')
-    splitBtn.setAttribute('title', '在右侧分栏打开')
+    splitBtn.setAttribute('aria-label', fsT('browser.openInRightSplit'))
+    splitBtn.setAttribute('title', fsT('browser.openInRightSplit'))
     splitBtn.appendChild(makeIconSvg([VIEW_COLUMNS_D], 'size-[14px]'))
     aside.appendChild(splitBtn)
 
@@ -476,8 +477,8 @@ function paintNativeTitleSpec(slot: PooledCellSlot, spec: NativeTitleSpec) {
     openBtn.setAttribute('data-testid', 'record-title-open')
     openBtn.setAttribute('data-native-title-action', 'open')
     openBtn.setAttribute('data-biu-action', 'open')
-    openBtn.setAttribute('aria-label', '在新标签页打开')
-    openBtn.setAttribute('title', '在新标签页打开')
+    openBtn.setAttribute('aria-label', fsT('browser.openInNewTab'))
+    openBtn.setAttribute('title', fsT('browser.openInNewTab'))
     openBtn.appendChild(makeIconSvg([ARROWS_OUT_D], 'size-[14px]'))
     zoom.appendChild(openBtn)
     aside.appendChild(zoom)
@@ -555,7 +556,7 @@ function paintNativeSpec(slot: PooledCellSlot, spec: Exclude<NativeCellSpec, { k
     if (needBtn) {
       host.setAttribute('aria-pressed', spec.on ? 'true' : 'false')
     } else {
-      host.setAttribute('title', spec.on ? '是' : '否')
+      host.setAttribute('title', spec.on ? fsT('browser.yes') : fsT('browser.no'))
     }
     box.className = `fsdb-boolbox${spec.on ? ' is-on' : ''}${spec.writable ? '' : ' is-locked'}`
     if (spec.on) {

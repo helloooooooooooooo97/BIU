@@ -1,7 +1,9 @@
 import { memo, useCallback, useMemo, useState } from 'react'
 import { splitPickStream, type PickRef } from '@biu/core-pick/web'
 import { RenderBoundary } from '@biu/biu-ui/render-boundary'
+import { useT } from '@biu/public-i18n/react'
 import { SlotOutlet, useSlotEntries, type SlotKind, type SlotsService } from '@biu/web-slots'
+import { CHANNELS_I18N_NS } from './locales/index.ts'
 
 export const CHANNEL_MESSAGE_EMBED_SLOT = 'channel-message-embed'
 
@@ -123,6 +125,7 @@ const ChannelMessageEmbedsInner = memo(function ChannelMessageEmbedsInner({
   peerName?: string
   channelName?: string
 }) {
+  const t = useT(CHANNELS_I18N_NS)
   const entries = useSlotEntries(slots, CHANNEL_MESSAGE_EMBED_SLOT)
   const [expandedAll, setExpandedAll] = useState(false)
   const renderSlot = useCallback(
@@ -173,7 +176,7 @@ const ChannelMessageEmbedsInner = memo(function ChannelMessageEmbedsInner({
           data-testid={`channel-msg-embeds-toggle-${messageId}`}
           onClick={() => setExpandedAll((v) => !v)}
         >
-          {expandedAll ? '收起其余预览' : `展开其余 ${hiddenCount} 个引用预览`}
+          {expandedAll ? t('embeds.collapse') : t('embeds.expandMore', { count: hiddenCount })}
         </button>
       ) : null}
     </div>

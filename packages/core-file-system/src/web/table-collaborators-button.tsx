@@ -1,8 +1,10 @@
 import { useMemo, useState } from 'react'
+import { useT } from '@biu/public-i18n/react'
 import { ShieldCheckIcon } from '@heroicons/react/16/solid'
 import { DATA_COLLECTION_PATH, isIndexCollection, WORKSPACE_MEMBERS_COLLECTION_PATH } from '../paths.ts'
 import { BatchShareDialog } from './batch-share-dialog.tsx'
 import type { SavedView } from './saved-view.ts'
+import { FS_NAMESPACE } from './locales/index.ts'
 
 export function TableCollaboratorsButton({
   collectionPath,
@@ -14,6 +16,7 @@ export function TableCollaboratorsButton({
   viewerAccountId?: string
   localOnly?: boolean
 }) {
+  const t = useT(FS_NAMESPACE)
   const [open, setOpen] = useState(false)
 
   const disabledCollection =
@@ -43,8 +46,8 @@ export function TableCollaboratorsButton({
         type="button"
         className="tasks-refresh tasks-rbar-btn fsdb-collab-btn"
         data-testid="fsdb-table-collaborators-btn"
-        aria-label="批量权限"
-        title="批量权限：对当前视图筛选命中的全部记录批量设置权限"
+        aria-label={t('toolbar.batchPermissions')}
+        title={t('toolbar.batchPermissionsAllTip')}
         onClick={() => setOpen(true)}
       >
         <ShieldCheckIcon aria-hidden className="size-[15px]" />

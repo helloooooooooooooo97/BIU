@@ -1,13 +1,17 @@
 import './confirm-dialog.css'
 import { useRef, type ReactNode } from 'react'
+import { useT } from '@biu/public-i18n/react'
 import { Button } from './button.tsx'
 import { HeadlessDialog } from './headless-dialog.tsx'
+import { BIU_UI_I18N_NS, ensureBiuUiLocales } from './locales/index.ts'
+
+ensureBiuUiLocales()
 
 export function ConfirmDialog({
   title,
   message,
-  confirmLabel = '确认',
-  cancelLabel = '取消',
+  confirmLabel,
+  cancelLabel,
   danger = false,
   confirmDisabled = false,
   onConfirm,
@@ -26,7 +30,10 @@ export function ConfirmDialog({
   icon?: ReactNode
   testId?: string
 }) {
+  const t = useT(BIU_UI_I18N_NS)
   const cancelRef = useRef<HTMLButtonElement>(null)
+  const resolvedConfirmLabel = confirmLabel ?? t('confirmDialog.confirm')
+  const resolvedCancelLabel = cancelLabel ?? t('confirmDialog.cancel')
 
   return (
     <HeadlessDialog
@@ -52,7 +59,7 @@ export function ConfirmDialog({
       </div>
       <div className="biu-confirm-actions">
         <Button ref={cancelRef} variant="secondary" className="biu-confirm-cancel" onClick={onCancel}>
-          {cancelLabel}
+          {resolvedCancelLabel}
         </Button>
         <Button
           danger={danger}
@@ -60,7 +67,7 @@ export function ConfirmDialog({
           className={`biu-confirm-submit${danger ? ' is-danger' : ''}`}
           onClick={onConfirm}
         >
-          {confirmLabel}
+          {resolvedConfirmLabel}
         </Button>
       </div>
     </HeadlessDialog>

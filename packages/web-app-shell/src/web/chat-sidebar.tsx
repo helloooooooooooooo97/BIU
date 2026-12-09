@@ -1,5 +1,7 @@
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type ReactNode } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
+import { useI18n } from '@biu/public-i18n/react'
+import './locales/index.ts'
 import {
   isMascotDancing,
   subscribeMascotDance,
@@ -215,6 +217,7 @@ export const ChatSidebar = memo(function ChatSidebar({
   iconRail = false,
   channelsHeader,
 }: ChatSidebarProps) {
+  const { t, locale } = useI18n('shell')
   const navigate = useNavigate()
   const sessionSource = sessionView ?? useSessionView
   const sessions = useSessionViewValue(sessionSource, (state) => state.sessions)
@@ -244,12 +247,12 @@ export const ChatSidebar = memo(function ChatSidebar({
     showTime: true,
   })
   const filteredSessions = useMemo(
-    () => filterSessionsByPrefs(sessions, busySessions, agentPrefs),
-    [agentPrefs, busySessions, sessions],
+    () => (locale ? filterSessionsByPrefs(sessions, busySessions, agentPrefs) : []),
+    [agentPrefs, busySessions, locale, sessions],
   )
   const sections = useMemo(
-    () => groupSessionsForSidebar(filteredSessions, agentPrefs),
-    [agentPrefs, filteredSessions],
+    () => (locale ? groupSessionsForSidebar(filteredSessions, agentPrefs) : []),
+    [agentPrefs, filteredSessions, locale],
   )
   const railSessions = useMemo(
     () => (iconRail ? flattenRailSessions(sections) : []),
@@ -396,13 +399,13 @@ export const ChatSidebar = memo(function ChatSidebar({
         <button
           type="button"
           className="sidebar-create-agent"
-          aria-label="添加 Agent"
-          data-dock-tip="添加 Agent"
+          aria-label={t('sidebar.addAgent')}
+          data-dock-tip={t('sidebar.addAgent')}
           data-dock-tip-at="e"
           onClick={() => createChat()}
         >
           <PlusIcon {...chromeIcon} />
-          <span className="sidebar-label">添加 Agent</span>
+          <span className="sidebar-label">{t('sidebar.addAgent')}</span>
         </button>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-3" data-chat-scroll="">
@@ -458,7 +461,10 @@ export const ChatSidebar = memo(function ChatSidebar({
                       {section.groups?.map((group) => {
                         const collapsed = Boolean(collapsedProjects[group.key])
                         const isTimeGroup = group.key.startsWith('time:')
-                        const addLabel = group.kind === 'ungrouped' ? '在未分组下添加会话' : `在 ${group.label} 下添加会话`
+                        const addLabel =
+                          group.kind === 'ungrouped'
+                            ? t('sidebar.addInUngrouped')
+                            : t('sidebar.addInGroup', { group: group.label })
                         return (
                           <div key={group.key} className="min-w-0">
                             <div className="sidebar-group-head">
@@ -535,7 +541,7 @@ export const ChatSidebar = memo(function ChatSidebar({
       className="brand-agent-menu chat-sidebar-popover"
       data-testid="dock-chat-sidebar"
       role="dialog"
-      aria-label="会话"
+      aria-label={t('sidebar.sessionsDialogAria')}
     >
       {body}
     </div>

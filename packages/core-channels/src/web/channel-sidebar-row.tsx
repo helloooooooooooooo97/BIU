@@ -16,6 +16,7 @@ import {
 } from '@heroicons/react/16/solid'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { SidebarFold } from '@biu/biu-ui/sidebar-fold'
+import { useT } from '@biu/public-i18n/react'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import { channelAppPath } from '@biu/web-session-view'
 import {
@@ -26,6 +27,7 @@ import {
 } from '@biu/web-session-view/sidebar-row'
 import { computeChannelShareScope, type ChannelSummary } from '../shared/channel-types.ts'
 import { markChannelRead, updateChannelPreferences } from './channel-store.ts'
+import { CHANNELS_I18N_NS } from './locales/index.ts'
 
 export function ChannelSidebarIconRail({
   channels,
@@ -44,14 +46,15 @@ export function ChannelSidebarIconRail({
   onOpenCreate: () => void
   createDialog: React.ReactNode
 }) {
+  const t = useT(CHANNELS_I18N_NS)
   return (
     <div className="mb-1 flex flex-col gap-0.5 border-b border-(--biu-color-bg-muted) pb-1" data-testid="sidebar-channels-rail">
       <button
         type="button"
         className="chat-session-row w-full border-0 bg-transparent"
-        title="新建频道"
-        aria-label="新建频道"
-        data-dock-tip="新建频道"
+        title={t('sidebar.newChannel')}
+        aria-label={t('sidebar.newChannel')}
+        data-dock-tip={t('sidebar.newChannel')}
         data-dock-tip-at="e"
         data-testid="sidebar-rail-create-channel"
         onClick={onOpenCreate}
@@ -74,7 +77,7 @@ export function ChannelSidebarIconRail({
             to={channelAppPath(ch.id)}
             className={`chat-session-row relative${active ? ' is-active' : ''}`}
             title={isDm ? ch.name : `# ${ch.name}`}
-            aria-label={`频道 ${ch.name}`}
+            aria-label={t('sidebar.channelAria', { name: ch.name })}
             data-dock-tip={isDm ? ch.name : `# ${ch.name}`}
             data-dock-tip-at="e"
             onClick={() => popoverClose?.()}
@@ -149,6 +152,7 @@ export function ChannelSidebarItemRow({
   onRequestDisband: (target: { id: string; name: string }) => void
   onUnfollowThread: (channelId: string, rootId: string) => void
 }) {
+  const t = useT(CHANNELS_I18N_NS)
   const isDm = ch.kind === 'dm'
   const isChannelActive = ch.id === routeChannelId
   const active = isChannelActive && !activeThreadId
@@ -160,8 +164,8 @@ export function ChannelSidebarItemRow({
   const mentions = !isChannelActive ? (ch.mentionCount ?? 0) : 0
   const hasUnreadEmphasis = unread > 0 && !ch.muted
   const participants = !isDm ? (ch.participants ?? []).slice(0, 3) : []
-  const participantNames = participants.map((p) => p.name).filter(Boolean).join('、')
-  const linkTitle = [ch.name, ch.topic, participantNames ? `成员：${participantNames}` : '']
+  const participantNames = participants.map((p) => p.name).filter(Boolean).join(t('common.listSep'))
+  const linkTitle = [ch.name, ch.topic, participantNames ? t('sidebar.membersPrefix', { names: participantNames }) : '']
     .filter(Boolean)
     .join(' · ')
   const subThreads = ch.threads ?? []
@@ -200,7 +204,7 @@ export function ChannelSidebarItemRow({
       ? [
           {
             id: 'mark-read',
-            label: '标为已读',
+            label: t('sidebar.markRead'),
             icon: <CheckIcon className="size-4 shrink-0" />,
             onSelect: () => void markChannelRead(ch.id),
           },
@@ -208,7 +212,7 @@ export function ChannelSidebarItemRow({
       : []),
     {
       id: 'mute',
-      label: ch.muted ? '取消免打扰' : '消息免打扰',
+      label: ch.muted ? t('sidebar.unmute') : t('sidebar.mute'),
       icon: ch.muted ? (
         <BellIcon className="size-4 shrink-0" />
       ) : (
@@ -220,7 +224,7 @@ export function ChannelSidebarItemRow({
       ? [
           {
             id: 'hide',
-            label: isDm ? '隐藏对话' : '隐藏频道',
+            label: isDm ? t('sidebar.hideDm') : t('sidebar.hideChannel'),
             icon: <EyeSlashIcon className="size-4 shrink-0" />,
             onSelect: () => onHideChannel(ch.id),
           },
@@ -231,7 +235,7 @@ export function ChannelSidebarItemRow({
         ? [
             {
               id: 'disband',
-              label: '解散频道',
+              label: t('sidebar.disbandChannel'),
               icon: <TrashIcon className="size-4 shrink-0" />,
               danger: true,
               onSelect: () => onRequestDisband({ id: ch.id, name: ch.name }),
@@ -240,7 +244,7 @@ export function ChannelSidebarItemRow({
         : [
             {
               id: 'leave',
-              label: '退出频道',
+              label: t('sidebar.leaveChannel'),
               icon: <ArrowRightStartOnRectangleIcon className="size-4 shrink-0" />,
               danger: true,
               onSelect: () => onLeaveChannel(ch.id),
@@ -267,8 +271,16 @@ export function ChannelSidebarItemRow({
               <button
                 type="button"
                 className="group/fold relative grid size-6 shrink-0 cursor-pointer place-items-center border-0 bg-transparent p-0 text-inherit"
-                title={threadExpanded ? `收起 ${ch.name} 的子话题` : `展开 ${ch.name} 的子话题`}
-                aria-label={threadExpanded ? `收起 ${ch.name} 的子话题` : `展开 ${ch.name} 的子话题`}
+                title={
+                  threadExpanded
+                    ? t('sidebar.collapseThreads', { name: ch.name })
+                    : t('sidebar.expandThreads', { name: ch.name })
+                }
+                aria-label={
+                  threadExpanded
+                    ? t('sidebar.collapseThreads', { name: ch.name })
+                    : t('sidebar.expandThreads', { name: ch.name })
+                }
                 aria-expanded={threadExpanded}
                 data-testid={`sidebar-channel-threads-toggle-${ch.id}`}
                 onClick={(e) => {
@@ -345,7 +357,7 @@ export function ChannelSidebarItemRow({
               {ch.muted ? (
                 <BellSlashIcon
                   className="size-3 shrink-0 text-(--biu-color-text-subtle)"
-                  title="已免打扰"
+                  title={t('sidebar.mutedTitle')}
                   data-testid={`sidebar-channel-muted-${ch.id}`}
                 />
               ) : null}
@@ -353,7 +365,7 @@ export function ChannelSidebarItemRow({
                 <span
                   className="shrink-0 rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] leading-none font-semibold text-white tabular-nums"
                   data-testid={`sidebar-channel-unread-${ch.id}`}
-                  title={`${mentions} 条 @提及`}
+                  title={t('sidebar.mentionCountTitle', { count: mentions })}
                 >
                   @{mentions > 99 ? '99+' : mentions}
                 </span>
@@ -361,7 +373,7 @@ export function ChannelSidebarItemRow({
                 <span
                   className="shrink-0 rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] leading-none font-semibold text-white tabular-nums"
                   data-testid={`sidebar-channel-unread-${ch.id}`}
-                  title={`${unread} 条未读消息`}
+                  title={t('sidebar.unreadCountTitle', { count: unread })}
                 >
                   {unread > 99 ? '99+' : unread}
                 </span>
@@ -379,33 +391,33 @@ export function ChannelSidebarItemRow({
         }
         onStar={() => void updateChannelPreferences(ch.id, { pinned: !ch.pinned })}
         starOn={Boolean(ch.pinned)}
-        starLabel={ch.pinned ? `取消收藏 ${ch.name}` : `收藏 ${ch.name}`}
+        starLabel={ch.pinned ? t('sidebar.unstarItem', { name: ch.name }) : t('sidebar.starItem', { name: ch.name })}
         starIcon={<StarIcon className="size-4 shrink-0" />}
         menuItems={channelMenuItems}
-        moreLabel={`${ch.name} 更多操作`}
+        moreLabel={t('sidebar.moreItem', { name: ch.name })}
       />
       {hasThreads ? (
         <SidebarFold open={threadExpanded} className="sidebar-session-list min-w-0">
           <div className="flex min-w-0 flex-col pl-[11px]" data-testid={`sidebar-channel-threads-${ch.id}`}>
-            {subThreads.map((t) => {
-              const threadActive = isChannelActive && activeThreadId === t.rootId
+            {subThreads.map((thread) => {
+              const threadActive = isChannelActive && activeThreadId === thread.rootId
               return (
                 <SidebarRow
-                  key={t.rootId}
+                  key={thread.rootId}
                   active={threadActive}
                   attrs={{
                     'data-biu-kind': 'thread',
-                    'data-biu-id': `${ch.id}:${t.rootId}`,
-                    'data-biu-label': t.title,
-                    'data-biu-title': t.title,
+                    'data-biu-id': `${ch.id}:${thread.rootId}`,
+                    'data-biu-label': thread.title,
+                    'data-biu-title': thread.title,
                     'data-biu-path': `/channels/${ch.id}`,
                   }}
                   main={
                     <Link
-                      to={`${channelAppPath(ch.id)}?thread=${encodeURIComponent(t.rootId)}`}
-                      data-testid={`sidebar-thread-${t.rootId}`}
+                      to={`${channelAppPath(ch.id)}?thread=${encodeURIComponent(thread.rootId)}`}
+                      data-testid={`sidebar-thread-${thread.rootId}`}
                       className={SIDEBAR_ROW_MAIN_CLASS}
-                      title={`${t.title}（${t.replyCount} 条回复）`}
+                      title={t('sidebar.threadTitleCount', { title: thread.title, count: thread.replyCount })}
                       onClick={() => popoverClose?.()}
                     >
                       <span className="grid size-6 shrink-0 place-items-center" aria-hidden>
@@ -414,22 +426,22 @@ export function ChannelSidebarItemRow({
                         </span>
                       </span>
                       <span className="sidebar-label min-w-0 flex-1 truncate font-medium">
-                        {t.title}
+                        {thread.title}
                       </span>
                       <span className="shrink-0 text-[11px] leading-none text-(--biu-color-text-subtle) tabular-nums">
-                        {t.replyCount}
+                        {thread.replyCount}
                       </span>
                     </Link>
                   }
                   menuItems={[
                     {
                       id: 'unfollow',
-                      label: '取消关注',
+                      label: t('sidebar.unfollow'),
                       icon: <BellSlashIcon className="size-4 shrink-0" />,
-                      onSelect: () => onUnfollowThread(ch.id, t.rootId),
+                      onSelect: () => onUnfollowThread(ch.id, thread.rootId),
                     },
                   ]}
-                  moreLabel={`${t.title} 更多操作`}
+                  moreLabel={t('sidebar.moreItem', { name: thread.title })}
                 />
               )
             })}

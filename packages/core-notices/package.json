@@ -17,6 +17,7 @@
   "dependencies": {
     "@biu/host-runtime": "0.1.0",
     "@biu/host-storage": "0.1.0",
+    "@biu/public-i18n": "0.1.0",
     "@biu/type-file-system": "0.1.0",
     "@biu/web-client": "0.1.0"
   }

@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeftIcon, MapPinIcon, XMarkIcon } from '@heroicons/react/16/solid'
+import { useLocale, useT } from '@biu/public-i18n/react'
 import type { bindSessionView } from '@biu/web-session-view'
 import type {
   ChannelAgentActivity,
@@ -27,6 +28,7 @@ import {
   ChannelFloatingSearchTab,
   ChannelFloatingSummaryTab,
 } from './channel-floating-tool-tabs.tsx'
+import { CHANNELS_I18N_NS } from './locales/index.ts'
 
 export type ChannelFloatingTab = 'roster' | 'search' | 'pins' | 'saved' | 'summary' | 'manage' | 'agent-card'
 
@@ -35,6 +37,7 @@ export type ChannelFloatingSummaryState = {
   summary: string
   messageCount: number
   scopeLabel: string
+  unreadOnly?: boolean
   error: string
 }
 
@@ -137,6 +140,8 @@ export const ChannelFloatingSidebar = memo(function ChannelFloatingSidebar({
   onToggleChannelPinned,
   onToggleChannelMuted,
 }: ChannelFloatingSidebarProps) {
+  const t = useT(CHANNELS_I18N_NS)
+  const locale = useLocale()
   const channelId = channelIdProp || channel?.id || ''
   const [pinned, setPinned] = useState<boolean>(readInitialPinned)
   const [hovered, setHovered] = useState(false)
@@ -246,9 +251,9 @@ export const ChannelFloatingSidebar = memo(function ChannelFloatingSidebar({
           const aBusy = busyAgentIds.has(a.memberId) ? 1 : 0
           const bBusy = busyAgentIds.has(b.memberId) ? 1 : 0
           if (aBusy !== bBusy) return bBusy - aBusy
-          return a.name.localeCompare(b.name, 'zh-CN')
+          return a.name.localeCompare(b.name, locale)
         }),
-    [busyAgentIds, members],
+    [busyAgentIds, locale, members],
   )
 
   const humanMembers = useMemo(
@@ -262,9 +267,9 @@ export const ChannelFloatingSidebar = memo(function ChannelFloatingSidebar({
           const aOwner = a.role === 'owner' ? 1 : 0
           const bOwner = b.role === 'owner' ? 1 : 0
           if (aOwner !== bOwner) return bOwner - aOwner
-          return a.name.localeCompare(b.name, 'zh-CN')
+          return a.name.localeCompare(b.name, locale)
         }),
-    [isOnline, members],
+    [isOnline, locale, members],
   )
 
   const onlineCount = useMemo(
@@ -293,7 +298,7 @@ export const ChannelFloatingSidebar = memo(function ChannelFloatingSidebar({
       data-open={open ? 'true' : 'false'}
       data-pinned={pinned ? 'true' : 'false'}
       data-tab={currentTab}
-      aria-label="频道成员与快捷面板"
+      aria-label={t('floating.asideAria')}
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
     >
@@ -313,13 +318,13 @@ export const ChannelFloatingSidebar = memo(function ChannelFloatingSidebar({
                 onClick={() => selectTab('roster')}
               >
                 <ArrowLeftIcon className="size-3.5 shrink-0" />
-                <span>{currentTab === 'manage' ? '成员与设置' : 'Agent 名片'}</span>
+                <span>{currentTab === 'manage' ? t('header.menuManage') : t('floating.agentCardTitle')}</span>
               </button>
               <button
                 type="button"
                 data-testid="channel-floating-close"
-                title="收起面板"
-                aria-label="收起面板"
+                title={t('floating.closePanel')}
+                aria-label={t('floating.closePanel')}
                 className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-(--biu-color-text-subtle) transition-colors hover:bg-(--biu-color-bg-popover-hover) hover:text-(--biu-color-text)"
                 onClick={closeToolTab}
               >
@@ -331,7 +336,7 @@ export const ChannelFloatingSidebar = memo(function ChannelFloatingSidebar({
               <div
                 className="grid min-w-0 flex-1 grid-cols-5 rounded-[9px] bg-(--biu-color-bg-muted)/75 p-0.5"
                 role="tablist"
-                aria-label="频道快捷视图"
+                aria-label={t('floating.tabsAria')}
               >
                 {PRIMARY_TABS.map((tab) => {
                   const active = currentTab === tab.id
@@ -349,7 +354,7 @@ export const ChannelFloatingSidebar = memo(function ChannelFloatingSidebar({
                       }`}
                       onClick={() => selectTab(tab.id)}
                     >
-                      <span className="truncate">{tab.label}</span>
+                      <span className="truncate">{t(tab.labelKey)}</span>
                       {tab.id === 'pins' && pinnedMessageCount > 0 ? (
                         <span className="ml-0.5 text-[10px] text-(--biu-color-text-subtle) tabular-nums">
                           {pinnedMessageCount}
@@ -363,8 +368,8 @@ export const ChannelFloatingSidebar = memo(function ChannelFloatingSidebar({
                 type="button"
                 data-testid="channel-floating-pin"
                 aria-pressed={pinned}
-                title={pinned ? '取消固定右侧面板' : '固定右侧面板'}
-                aria-label={pinned ? '取消固定右侧面板' : '固定右侧面板'}
+                title={pinned ? t('floating.unpinPanel') : t('floating.pinPanel')}
+                aria-label={pinned ? t('floating.unpinPanel') : t('floating.pinPanel')}
                 className={`inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md border-0 transition-colors ${
                   pinned
                     ? 'bg-(--biu-color-bg-muted) text-(--biu-color-icon-active)'
@@ -378,8 +383,8 @@ export const ChannelFloatingSidebar = memo(function ChannelFloatingSidebar({
                 <button
                   type="button"
                   data-testid="channel-floating-close"
-                  title="收起面板"
-                  aria-label="收起面板"
+                  title={t('floating.closePanel')}
+                  aria-label={t('floating.closePanel')}
                   className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-(--biu-color-text-subtle) transition-colors hover:bg-(--biu-color-bg-popover-hover) hover:text-(--biu-color-text)"
                   onClick={closeToolTab}
                 >
