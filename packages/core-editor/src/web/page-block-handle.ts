@@ -38,11 +38,15 @@ export function handleLeftForBlock({
   return nested ? boxLeft - hostLeft - HANDLE_RAIL : handleRailLeft(hostLeft, contentLeft)
 }
 
+function isContainerBlock(typeName: string) {
+  return typeName === 'slide' || typeName === 'columns'
+}
+
 function enclosingSlidePos($pos: ResolvedPos) {
   for (let depth = $pos.depth; depth >= 1; depth -= 1) {
-    if ($pos.node(depth).type.name === 'slide') return $pos.before(depth)
+    if (isContainerBlock($pos.node(depth).type.name)) return $pos.before(depth)
   }
-  return $pos.nodeAfter?.type.name === 'slide' ? $pos.pos : -1
+  return $pos.nodeAfter && isContainerBlock($pos.nodeAfter.type.name) ? $pos.pos : -1
 }
 
 /** React 节点视图外层还有一层 renderer，把手要贴真正的块盒子，不然会悬在块上方。 */
@@ -56,7 +60,7 @@ export function visibleHandleEl(root: Node | null | undefined): HTMLElement | nu
 function slideBlockForElement(editor: Editor, el: Element): HandleBlock | null {
   let found: HandleBlock | null = null
   editor.state.doc.descendants((node, pos) => {
-    if (found || node.type.name !== 'slide') return !found
+    if (found || !isContainerBlock(node.type.name)) return !found
     const dom = editor.view.nodeDOM(pos)
     if (!(dom instanceof Node)) return true
     if (dom === el || el.contains(dom) || (dom instanceof Element && dom.contains(el))) found = { pos, node }
@@ -107,9 +111,15 @@ export function handleBlockFromDom(editor: Editor, start: EventTarget | null): H
     }
   }
   while (el && el !== root) {
-    if (el instanceof HTMLElement && (el.hasAttribute('data-slide') || el.classList.contains('node-slide'))) {
-      const slide = slideBlockForElement(editor, el)
-      if (slide) return slide
+    if (
+      el instanceof HTMLElement &&
+      (el.hasAttribute('data-slide') ||
+        el.classList.contains('node-slide') ||
+        el.hasAttribute('data-columns') ||
+        el.classList.contains('node-columns'))
+    ) {
+      const container = slideBlockForElement(editor, el)
+      if (container) return container
     }
     if (el instanceof HTMLElement && (el.hasAttribute('data-page-block') || el.classList.contains('page-block') || el.hasAttribute('data-node-view-wrapper'))) {
       try {
@@ -134,12 +144,12 @@ export function handleBlockAtPointer(editor: Editor, clientX: number, clientY: n
   const coords = view.posAtCoords({ left: probeX, top: clientY })
   const fromPos = coords ? resolveHandleBlock(editor.state.doc.resolve(coords.pos)) ?? (coords.inside >= 0 ? blockAtDocPos(editor, coords.inside) : null) : null
   if (fromPos && fromDom) {
-    const slideFromDom = fromDom.node.type.name === 'slide' ? fromDom.pos : enclosingSlidePos(editor.state.doc.resolve(fromDom.pos + 1))
-    const slideFromPos = fromPos.node.type.name === 'slide' ? fromPos.pos : enclosingSlidePos(editor.state.doc.resolve(fromPos.pos + 1))
+    const slideFromDom = isContainerBlock(fromDom.node.type.name) ? fromDom.pos : enclosingSlidePos(editor.state.doc.resolve(fromDom.pos + 1))
+    const slideFromPos = isContainerBlock(fromPos.node.type.name) ? fromPos.pos : enclosingSlidePos(editor.state.doc.resolve(fromPos.pos + 1))
     if (slideFromDom >= 0 && slideFromDom !== slideFromPos) return fromDom
   }
-  if (fromPos && fromPos.node.type.name !== 'slide') return fromPos
-  if (fromDom && fromDom.node.type.name !== 'slide') return fromDom
+  if (fromPos && !isContainerBlock(fromPos.node.type.name)) return fromPos
+  if (fromDom && !isContainerBlock(fromDom.node.type.name)) return fromDom
   return fromPos ?? fromDom
 }
 
