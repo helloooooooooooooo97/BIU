@@ -120,6 +120,9 @@ export const zhCN: Record<string, string> = {
   'settings.language.currentLabel': '当前生效语言',
   'settings.language.activeZhCN': '简体中文（zh-CN）',
   'settings.language.activeEnUS': 'English（en-US）',
+  'settings.language.option.systemDesc': '自动匹配浏览器或系统语言',
+  'settings.language.option.zhCNDesc': '中国大陆 · zh-CN',
+  'settings.language.option.enUSDesc': 'United States · en-US',
 
   // Settings: Account / Connections / Security
   'account.title': '账户',
@@ -696,6 +699,11 @@ export const zhCN: Record<string, string> = {
   'workbench.store.col.members': '成员',
   'workbench.store.col.views': '视图',
   'workbench.store.col.pageBlocks': '页面块',
+  'workbench.store.col.editorBlocks': '组件',
+  'workbench.store.col.notices': '通知',
+  'workbench.store.col.comments': '批注',
+  'workbench.store.col.trash': '回收站',
+  'workbench.store.allView': '全部{name}',
   'workbench.store.newWorkbenchName': '工作台 {n}',
   'workbench.inspector.group.overview': '总览',
   'workbench.inspector.group.core': '核心数据',

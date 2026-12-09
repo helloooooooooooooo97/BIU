@@ -1583,6 +1583,10 @@
   min-width: 120px;
 }
 
+.settings-select-trigger.settings-language-select {
+  min-width: 176px;
+}
+
 .settings-select-value {
   overflow: hidden;
   text-overflow: ellipsis;

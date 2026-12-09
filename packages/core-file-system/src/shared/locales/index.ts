@@ -88,15 +88,23 @@ const SYSTEM_COLLECTION_KEYS: Record<string, { key: string; zhDefault: string }>
   '/views': { key: 'collection.views', zhDefault: '视图' },
   '/tags': { key: 'collection.tags', zhDefault: '标签' },
   '/workspace-members': { key: 'collection.workspaceMembers', zhDefault: '成员' },
-  '/editor-blocks': { key: 'collection.editorBlocks', zhDefault: '编辑块' },
+  '/editor-blocks': { key: 'collection.editorBlocks', zhDefault: '组件' },
+  '/comments': { key: 'collection.comments', zhDefault: '批注' },
+  '/trash': { key: 'collection.trash', zhDefault: '回收站' },
 }
 
-export function localizeSystemCollectionName(path: string, rawLabel?: string): string {
+export function localizeSystemCollectionName(path: string, rawLabel?: string, locale?: Locale): string {
   const normalized = path.startsWith('/') ? path : `/${path}`
   const trimmed = String(rawLabel ?? '').trim()
   const entry = SYSTEM_COLLECTION_KEYS[normalized]
-  if (entry && (!trimmed || trimmed === entry.zhDefault || trimmed === normalized.slice(1))) {
-    return fsSharedT(entry.key)
+  if (
+    entry &&
+    (!trimmed ||
+      trimmed === entry.zhDefault ||
+      trimmed === normalized.slice(1) ||
+      (normalized === '/editor-blocks' && trimmed === '编辑块'))
+  ) {
+    return fsSharedT(entry.key, undefined, locale ? { locale } : undefined)
   }
-  return trimmed || normalized.replace(/^\//, '') || fsSharedT('collection.defaultNoun')
+  return trimmed || normalized.replace(/^\//, '') || fsSharedT('collection.defaultNoun', undefined, locale ? { locale } : undefined)
 }

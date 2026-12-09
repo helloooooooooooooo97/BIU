@@ -95,6 +95,7 @@ type InspectorCollectionGroupTone = 'overview' | 'core' | 'public' | 'system' | 
 
 type InspectorCollectionMeta = {
   path: string
+  label: string
   group: string
   groupTone: InspectorCollectionGroupTone
   description: string
@@ -102,78 +103,158 @@ type InspectorCollectionMeta = {
 
 const INSPECTOR_COLLECTION_META_KEYS: Record<
   string,
-  { groupKey: string; groupTone: InspectorCollectionGroupTone; descKey: string }
+  {
+    labelKey: string
+    zhDefault: string
+    groupKey: string
+    groupTone: InspectorCollectionGroupTone
+    descKey: string
+  }
 > = {
   '/data': {
+    labelKey: 'workbench.store.col.data',
+    zhDefault: '数据',
     groupKey: 'workbench.inspector.group.overview',
     groupTone: 'overview',
     descKey: 'workbench.inspector.desc.data',
   },
   '/channels': {
+    labelKey: 'workbench.store.col.channels',
+    zhDefault: '频道',
     groupKey: 'workbench.inspector.group.core',
     groupTone: 'core',
     descKey: 'workbench.inspector.desc.channels',
   },
   '/agents': {
+    labelKey: 'workbench.store.col.agents',
+    zhDefault: '代理',
     groupKey: 'workbench.inspector.group.core',
     groupTone: 'core',
     descKey: 'workbench.inspector.desc.agents',
   },
   '/pages': {
+    labelKey: 'workbench.store.col.pages',
+    zhDefault: '页面',
     groupKey: 'workbench.inspector.group.core',
     groupTone: 'core',
     descKey: 'workbench.inspector.desc.pages',
   },
   '/editor-blocks': {
+    labelKey: 'workbench.store.col.editorBlocks',
+    zhDefault: '组件',
     groupKey: 'workbench.inspector.group.system',
     groupTone: 'system',
     descKey: 'workbench.inspector.desc.editorBlocks',
   },
   '/tags': {
+    labelKey: 'workbench.store.col.tags',
+    zhDefault: '标签',
     groupKey: 'workbench.inspector.group.public',
     groupTone: 'public',
     descKey: 'workbench.inspector.desc.tags',
   },
   '/plugins': {
+    labelKey: 'workbench.store.col.plugins',
+    zhDefault: '插件',
     groupKey: 'workbench.inspector.group.public',
     groupTone: 'public',
     descKey: 'workbench.inspector.desc.plugins',
   },
   '/skills': {
+    labelKey: 'workbench.store.col.skills',
+    zhDefault: '技能',
     groupKey: 'workbench.inspector.group.public',
     groupTone: 'public',
     descKey: 'workbench.inspector.desc.skills',
   },
   '/mcp': {
+    labelKey: 'workbench.store.col.mcp',
+    zhDefault: 'MCP',
     groupKey: 'workbench.inspector.group.public',
     groupTone: 'public',
     descKey: 'workbench.inspector.desc.mcp',
   },
   '/workspace-members': {
+    labelKey: 'workbench.store.col.members',
+    zhDefault: '成员',
     groupKey: 'workbench.inspector.group.system',
     groupTone: 'system',
     descKey: 'workbench.inspector.desc.workspaceMembers',
   },
   '/views': {
+    labelKey: 'workbench.store.col.views',
+    zhDefault: '视图',
     groupKey: 'workbench.inspector.group.system',
     groupTone: 'system',
     descKey: 'workbench.inspector.desc.views',
   },
   '/notices': {
+    labelKey: 'workbench.store.col.notices',
+    zhDefault: '通知',
     groupKey: 'workbench.inspector.group.system',
     groupTone: 'system',
     descKey: 'workbench.inspector.desc.notices',
   },
   '/comments': {
+    labelKey: 'workbench.store.col.comments',
+    zhDefault: '批注',
     groupKey: 'workbench.inspector.group.system',
     groupTone: 'system',
     descKey: 'workbench.inspector.desc.comments',
   },
   '/trash': {
+    labelKey: 'workbench.store.col.trash',
+    zhDefault: '回收站',
     groupKey: 'workbench.inspector.group.system',
     groupTone: 'system',
     descKey: 'workbench.inspector.desc.trash',
   },
+}
+
+const ZH_DEFAULT_COLLECTION_BY_NAME = new Map<string, string>(
+  Object.entries(INSPECTOR_COLLECTION_META_KEYS).map(([path, entry]) => [entry.zhDefault, path]),
+)
+
+export function localizeInspectorCollectionLabel(path: string, rawLabel?: string, locale?: string): string {
+  const trimmed = String(rawLabel ?? '').trim()
+  const known = path ? INSPECTOR_COLLECTION_META_KEYS[path] : undefined
+  const opts = locale ? { locale: locale as 'zh-CN' | 'en-US' } : undefined
+  if (
+    known &&
+    (!trimmed ||
+      trimmed === known.zhDefault ||
+      trimmed === path.replace(/^\//, '') ||
+      (path === '/editor-blocks' && (trimmed === '编辑块' || trimmed === '页面块')))
+  ) {
+    return t(`shell:${known.labelKey}`, undefined, opts)
+  }
+  return trimmed || path.replace(/^\//, '') || t('shell:workbench.store.col.data', undefined, opts)
+}
+
+export function localizeBuiltinViewTitle(
+  rawTitle: string,
+  tablePath?: string,
+  viewId?: string,
+  locale?: string,
+): string {
+  const trimmed = String(rawTitle ?? '').trim()
+  if (!trimmed) return trimmed
+  const opts = locale ? { locale: locale as 'zh-CN' | 'en-US' } : undefined
+  if (tablePath && INSPECTOR_COLLECTION_META_KEYS[tablePath]) {
+    const known = INSPECTOR_COLLECTION_META_KEYS[tablePath]
+    if (viewId === 'all' && (trimmed === `全部${known.zhDefault}` || trimmed === '全部')) {
+      return t('shell:workbench.store.allView', { name: t(`shell:${known.labelKey}`, undefined, opts) }, opts)
+    }
+  }
+  if (trimmed.startsWith('全部')) {
+    const rest = trimmed.slice(2).trim()
+    const matchedPath = ZH_DEFAULT_COLLECTION_BY_NAME.get(rest)
+    if (matchedPath) {
+      const known = INSPECTOR_COLLECTION_META_KEYS[matchedPath]
+      return t('shell:workbench.store.allView', { name: t(`shell:${known.labelKey}`, undefined, opts) }, opts)
+    }
+  }
+  return trimmed
 }
 
 const AGENT_PROMPT_HINT = /\bdb_(?:list|read|create|update|delete|action|content|file|media)\b/i
@@ -197,20 +278,24 @@ export function inspectorCollectionMeta(
   tabId: string,
   label = '',
   fallbackDescription?: string,
+  locale?: string,
 ): InspectorCollectionMeta {
   const path = inspectorTabCollectionPath(tabId) ?? ''
   const known = path ? INSPECTOR_COLLECTION_META_KEYS[path] : undefined
+  const opts = locale ? { locale: locale as 'zh-CN' | 'en-US' } : undefined
   if (known) {
     return {
       path,
-      group: t(`shell:${known.groupKey}`),
+      label: localizeInspectorCollectionLabel(path, label, locale),
+      group: t(`shell:${known.groupKey}`, undefined, opts),
       groupTone: known.groupTone,
-      description: t(`shell:${known.descKey}`),
+      description: t(`shell:${known.descKey}`, undefined, opts),
     }
   }
   return {
     path,
-    group: t('shell:workbench.inspector.group.custom'),
+    label: localizeInspectorCollectionLabel(path, label, locale),
+    group: t('shell:workbench.inspector.group.custom', undefined, opts),
     groupTone: 'custom',
     description: cleanFallbackDescription(fallbackDescription, label, path),
   }

@@ -1,7 +1,8 @@
 import { apiFetch } from '@biu/web-client/api-client'
 import { memo, useEffect, useRef, useState } from 'react'
 import { SparklesIcon } from '@heroicons/react/16/solid'
-import { useT } from '@biu/public-i18n/react'
+import { useI18n, useT } from '@biu/public-i18n/react'
+import { localizeSessionMascotTitle } from '@biu/types/session'
 import { bindSessionView, useSessionViewValue, type SessionViewService } from '@biu/web-session-view'
 import './locales/index.ts'
 import { ShareButton } from './data-bridge.ts'
@@ -41,14 +42,17 @@ export const ChatSessionTitle = memo(function ChatSessionTitle({
   useSessionView: ReturnType<typeof bindSessionView>
   sessionView: SessionViewService
 }) {
-  const t = useT('shell')
+  const { t, locale } = useI18n('shell')
   const sessionSource = sessionView ?? useSessionView
   const sessionId = useSessionViewValue(sessionSource, (state) => state.sessionId)
-  const title = useSessionViewValue(sessionSource, (state) => {
+  const activeSession = useSessionViewValue(sessionSource, (state) => {
     const id = state.sessionId
-    if (!id) return ''
-    return state.sessions.find((item) => item.id === id)?.title ?? ''
+    if (!id) return undefined
+    return state.sessions.find((item) => item.id === id)
   })
+  const title = activeSession
+    ? localizeSessionMascotTitle(activeSession.title, activeSession.mascot, locale) || activeSession.title || ''
+    : ''
   const [draft, setDraft] = useState(title)
   const [editing, setEditing] = useState(false)
   const [naming, setNaming] = useState(false)

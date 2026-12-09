@@ -1,23 +1,34 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
+import * as Select from '@radix-ui/react-select'
 import './shell-settings-panes.css'
 import './locales/index.ts'
 import { copyTextToClipboard } from '@biu/biu-ui/clipboard'
+import { overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
 import { apiFetch, translateApiError } from '@biu/web-client/api-client'
 import { getLocale, t as i18nT, type LocalePreference } from '@biu/public-i18n'
 import { useI18n, useT } from '@biu/public-i18n/react'
-import { ArrowPathIcon, CheckIcon, ClipboardDocumentIcon, EyeIcon, EyeSlashIcon } from '@heroicons/react/16/solid'
+import {
+  ArrowPathIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  ClipboardDocumentIcon,
+  EyeIcon,
+  EyeSlashIcon,
+} from '@heroicons/react/16/solid'
 import { ConfirmDialog } from '@biu/biu-ui/confirm-dialog'
 import { chromeIcon } from './chrome-icon.ts'
 import { accountFetch, readAccountToken } from './shell-account-api.ts'
 
-const LANGUAGE_OPTIONS: ReadonlyArray<{ id: LocalePreference; labelKey: string }> = [
-  { id: 'system', labelKey: 'appearance.language.system' },
-  { id: 'zh-CN', labelKey: 'appearance.language.zhCN' },
-  { id: 'en-US', labelKey: 'appearance.language.enUS' },
+const LANGUAGE_OPTIONS: ReadonlyArray<{ id: LocalePreference; labelKey: string; descKey: string }> = [
+  { id: 'system', labelKey: 'appearance.language.system', descKey: 'settings.language.option.systemDesc' },
+  { id: 'zh-CN', labelKey: 'appearance.language.zhCN', descKey: 'settings.language.option.zhCNDesc' },
+  { id: 'en-US', labelKey: 'appearance.language.enUS', descKey: 'settings.language.option.enUSDesc' },
 ]
 
 export function ShellSettingsLanguage() {
   const { t, locale, preference, setPreference } = useI18n('shell')
+  const [open, setOpen] = useState(false)
+  const selected = LANGUAGE_OPTIONS.find((opt) => opt.id === preference) ?? LANGUAGE_OPTIONS[0]
 
   const pickLanguage = (next: LocalePreference) => {
     const applied = setPreference(next)
@@ -33,32 +44,67 @@ export function ShellSettingsLanguage() {
         <h3 className="settings-account-title">{t('settings.language.title')}</h3>
         <p className="settings-muted settings-account-lead">{t('settings.language.lead')}</p>
       </header>
-      <div className="settings-account-row is-stacked">
+      <div className="settings-account-row">
         <div className="settings-account-copy">
           <p className="settings-account-label">{t('appearance.language.label')}</p>
           <p className="settings-muted settings-account-hint">{t('appearance.language.hint')}</p>
         </div>
-        <div className="settings-segment-row">
-          <div
-            className="settings-segment"
-            role="group"
+        <Select.Root
+          open={open}
+          onOpenChange={setOpen}
+          value={preference}
+          onValueChange={(next) => {
+            if (next !== preference) pickLanguage(next as LocalePreference)
+          }}
+        >
+          <Select.Trigger
             aria-label={t('appearance.language.ariaLabel')}
-            data-testid="settings-language-grid"
+            data-testid="settings-language-select"
+            className={`settings-select-trigger settings-language-select${open ? ' is-open' : ''}`}
           >
-            {LANGUAGE_OPTIONS.map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                className={`settings-segment-btn${preference === opt.id ? ' is-on' : ''}`}
-                aria-pressed={preference === opt.id}
-                data-testid={`settings-language-${opt.id}`}
-                onClick={() => pickLanguage(opt.id)}
-              >
-                {t(opt.labelKey)}
-              </button>
-            ))}
-          </div>
-        </div>
+            <span className="settings-select-value">
+              <Select.Value>{t(selected.labelKey)}</Select.Value>
+            </span>
+            <Select.Icon asChild>
+              <ChevronDownIcon aria-hidden className="settings-select-chevron size-3.5" />
+            </Select.Icon>
+          </Select.Trigger>
+          <Select.Portal container={overlayPortalRoot() ?? undefined}>
+            <Select.Content
+              position="popper"
+              sideOffset={4}
+              collisionPadding={8}
+              align="end"
+              aria-label={t('appearance.language.ariaLabel')}
+              className="settings-select-menu"
+              style={{ minWidth: 232, zIndex: overlayZ(420) }}
+            >
+              <Select.Viewport>
+                {LANGUAGE_OPTIONS.map((opt) => {
+                  const active = opt.id === preference
+                  return (
+                    <Select.Item
+                      key={opt.id}
+                      value={opt.id}
+                      data-testid={`settings-language-${opt.id}`}
+                      className={`settings-select-option${active ? ' is-active' : ''}`}
+                    >
+                      <Select.ItemText asChild>
+                        <span className="settings-select-option-copy">
+                          <strong>{t(opt.labelKey)}</strong>
+                          <small>{t(opt.descKey)}</small>
+                        </span>
+                      </Select.ItemText>
+                      <Select.ItemIndicator asChild>
+                        <CheckIcon aria-hidden className="settings-select-check size-3.5" />
+                      </Select.ItemIndicator>
+                    </Select.Item>
+                  )
+                })}
+              </Select.Viewport>
+            </Select.Content>
+          </Select.Portal>
+        </Select.Root>
       </div>
       <div className="settings-account-row">
         <div className="settings-account-copy">

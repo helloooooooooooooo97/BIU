@@ -941,9 +941,10 @@ export const Workbench = memo(function Workbench({
         }
         const item = displayTabs.find((tabItem) => tabItem.id === slotTabId(openedId))
         if (!item) return []
-        return [{ ...item, id: openedId }]
+        const meta = inspectorCollectionMeta(item.id, item.label, item.description, locale)
+        return [{ ...item, id: openedId, label: meta.path ? meta.label : item.label }]
       }),
-    [displayTabs, opened, t],
+    [displayTabs, locale, opened, t],
   )
   const headerTabById = useMemo(() => new Map(headerTabs.map((item) => [item.id, item])), [headerTabs])
 
@@ -993,10 +994,10 @@ export const Workbench = memo(function Workbench({
     () =>
       locale
         ? homeOffers.map((item) => {
-            const meta = inspectorCollectionMeta(item.id, item.label, item.description)
+            const meta = inspectorCollectionMeta(item.id, item.label, item.description, locale)
             return {
               id: item.id,
-              label: item.label,
+              label: meta.label,
               path: meta.path,
               group: meta.group,
               description: meta.description,

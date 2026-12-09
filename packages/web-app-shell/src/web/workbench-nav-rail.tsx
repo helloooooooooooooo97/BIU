@@ -348,9 +348,9 @@ export const WorkbenchNavRail = memo(function WorkbenchNavRail({
     () =>
       locale
         ? homeOffers.map((item) => {
-            const meta = inspectorCollectionMeta(item.id, item.label, item.description)
+            const meta = inspectorCollectionMeta(item.id, item.label, item.description, locale)
             return {
-              item,
+              item: { ...item, label: meta.label },
               path: meta.path,
               group: meta.group,
               description: meta.description,

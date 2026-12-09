@@ -120,6 +120,9 @@ export const enUS: Record<string, string> = {
   'settings.language.currentLabel': 'Active language',
   'settings.language.activeZhCN': '简体中文 (zh-CN)',
   'settings.language.activeEnUS': 'English (en-US)',
+  'settings.language.option.systemDesc': 'Match browser or system language',
+  'settings.language.option.zhCNDesc': 'Simplified Chinese · zh-CN',
+  'settings.language.option.enUSDesc': 'United States · en-US',
 
   // Settings: Account / Connections / Security
   'account.title': 'Account',
@@ -696,6 +699,11 @@ export const enUS: Record<string, string> = {
   'workbench.store.col.members': 'Members',
   'workbench.store.col.views': 'Views',
   'workbench.store.col.pageBlocks': 'Page Blocks',
+  'workbench.store.col.editorBlocks': 'Components',
+  'workbench.store.col.notices': 'Notifications',
+  'workbench.store.col.comments': 'Comments',
+  'workbench.store.col.trash': 'Trash',
+  'workbench.store.allView': 'All {name}',
   'workbench.store.newWorkbenchName': 'Workbench {n}',
   'workbench.inspector.group.overview': 'Overview',
   'workbench.inspector.group.core': 'Core',
