@@ -388,6 +388,35 @@ export const zhCN = {
   'slide.bgColor': '背景色',
   'slide.bgHeading': '背景',
   'slide.bgDefault': '默认背景',
+
+  // Mention fallbacks
+  'mention.untitledPage': '未命名页面',
+  'mention.workspaceChannel': '空间群',
+
+  // HTML blocks
+  'html.staticLabel': '静态HTML',
+  'html.staticHint': 'HTML/CSS 卡片和刊头，不跑脚本；源码用 db_file 写 .html 附件，围栏只写 {"file":"assets/….html"}',
+  'html.dynamicLabel': '动态HTML',
+  'html.dynamicHint': '文档内 Shadow 沙箱跑脚本/React，继承全局样式；源码用 db_file 写 .html 附件，围栏只写 {"file":"assets/….html"}',
+  'html.compileOk': '编译通过 · {mode}',
+  'html.compileFailed': '编译失败 · {error}',
+  'html.prevSlideAria': '上一张',
+  'html.nextSlideAria': '下一张',
+  'html.exitFullscreen': '退出放映',
+  'html.resizeHeight': '拖动调整高度',
+  'html.preview': '预览',
+  'html.edit': '编辑',
+  'html.resetSize': '恢复自适应宽高',
+  'html.deckIncludedTitle': '已加入演示，点击移出',
+  'html.deckExcludedTitle': '未加入演示，点击加入',
+  'html.deckRemoveAria': '移出演示',
+  'html.deckAddAria': '加入演示',
+  'html.expandDeck': '放大放映',
+
+  // Page file import
+  'import.htmlUploadFailed': 'HTML 附件上传失败 ({status})',
+  'import.fileReadFailed': '文件读取失败',
+  'import.fileTooLarge': '{name} 超过 10MB 大小限制',
 } as const
 
 export default zhCN

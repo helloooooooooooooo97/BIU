@@ -1,9 +1,11 @@
 import './shell-search.css'
-import { t as i18nT } from '@biu/public-i18n'
-import { useT } from '@biu/public-i18n/react'
+import { getLocale, t as i18nT, type Locale } from '@biu/public-i18n'
+import { useLocale, useT } from '@biu/public-i18n/react'
 import './locales/index.ts'
 import { callApi, callApiResult } from '@biu/web-client/typed-api'
 import { CHANNEL_CONTRACTS, FSDB_CONTRACTS } from '@biu/types/api-contracts'
+import { localizeSessionMascotTitle } from '@biu/types/session'
+import { localizeBuiltinViewTitle } from './inspector-panels.ts'
 import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
 import { BoundedMap, getActiveWorkspaceScope, registerWorkspaceCache } from '@biu/web-client/cache'
 import {
@@ -497,13 +499,19 @@ async function fetchRemoteSearchKindHits(
         text: string
         createdAt: number
       }>
-      return (Array.isArray(hits) ? hits : []).map((h) => ({
-        kind: 'message' as const,
-        id: h.id,
-        title: `${h.senderName} · #${h.channelName}: ${h.text.slice(0, 80)}`,
-        updatedAt: h.createdAt,
-        record: h as unknown as Record<string, unknown>,
-      }))
+      return (Array.isArray(hits) ? hits : []).map((h) => {
+        const channelLabel =
+          h.channelName === '空间群'
+            ? i18nT('shell:workbench.store.workspaceChannel')
+            : h.channelName
+        return {
+          kind: 'message' as const,
+          id: h.id,
+          title: `${h.senderName} · #${channelLabel}: ${h.text.slice(0, 80)}`,
+          updatedAt: h.createdAt,
+          record: h as unknown as Record<string, unknown>,
+        }
+      })
     }
     const listedKind = await listKind(item.path, needle, signal)
     if (item.id === 'session') onSessionActions(listedKind.actions)
@@ -688,6 +696,7 @@ export function useGlobalSearch({
   enabled?: boolean
   workspaceId?: string
 }) {
+  const locale = useLocale()
   const t = useT('shell')
   const activeWorkspaceId = resolveSearchWorkspaceId(workspaceId)
   const [remoteState, setRemoteState] = useState<{
@@ -751,11 +760,14 @@ export function useGlobalSearch({
   const localSessions = useMemo(() => {
     if (!enabled) return []
     const matched = sessions
-      .filter((item) => matchLocal(item.title, item.id, needle))
+      .filter((item) => {
+        const localized = localizeSessionMascotTitle(item.title, item.mascot, locale) || item.title
+        return matchLocal(item.title, item.id, needle) || matchLocal(localized, item.id, needle)
+      })
       .map((item) => ({
         kind: 'session' as const,
         id: item.id,
-        title: item.title || item.id,
+        title: localizeSessionMascotTitle(item.title, item.mascot, locale) || item.title || item.id,
         tags: (item.tags ?? []).map((tag) => tag.trim()).filter(Boolean),
         updatedAt: item.updatedAt ?? 0,
         emoji: item.emoji,
@@ -771,7 +783,7 @@ export function useGlobalSearch({
         actions: sessionActions,
       }))
     return pickRecentHits(matched)
-  }, [enabled, needle, sessions, sessionActions])
+  }, [enabled, locale, needle, sessions, sessionActions])
 
   const localIndexHits = useMemo(() => {
     if (!enabled || localIndexRev < 0) return []
@@ -901,6 +913,23 @@ export function useGlobalSearch({
   return { needle, grouped, flat, busy }
 }
 
+function displaySearchHitTitle(item: SearchHit, locale: Locale = getLocale()): string {
+  const raw = String(item.title ?? '')
+  if (!raw) return raw
+  if (item.kind === 'view') {
+    const view = viewOpenTarget(item)
+    return localizeBuiltinViewTitle(raw, view?.collection, view?.viewId, locale)
+  }
+  if (item.kind === 'page' && raw === '未命名页面') {
+    return i18nT('shell:workbench.home.unnamedPage', undefined, { locale })
+  }
+  if (item.kind === 'session') {
+    const mascot = item.mascot ?? recordMascot(item.record ?? {})
+    return localizeSessionMascotTitle(raw, mascot, locale) || raw
+  }
+  return raw
+}
+
 export function SearchHitRow({
   item,
   index,
@@ -914,6 +943,8 @@ export function SearchHitRow({
   onHover: (index: number) => void
   onSelect: (item: SearchHit, side: 'right' | 'left') => void
 }) {
+  const locale = useLocale()
+  const displayTitle = displaySearchHitTitle(item, locale)
   const tags = (item.kind === 'session' || item.kind === 'page' || item.kind === 'plugin')
     ? item.tags
     : undefined
@@ -935,7 +966,7 @@ export function SearchHitRow({
         <HitMark hit={item} />
       </span>
       <span className="shell-search-hit-title">
-        <span className="shell-search-hit-title-text">{item.title}</span>
+        <span className="shell-search-hit-title-text">{displayTitle}</span>
       </span>
       {tags?.length || actions.length || hasGlyphActions ? (
         <span className="shell-search-hit-aside">

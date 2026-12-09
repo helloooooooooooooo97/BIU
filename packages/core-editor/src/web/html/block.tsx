@@ -14,6 +14,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent
 import { createPortal } from 'react-dom'
 import { compileHtmlSource } from '@biu/web-sandbox/html-compile'
 import { createPageBlockId } from '../../page-block-fence.ts'
+import { tEditor } from '../locales/index.ts'
 import { BASIC_BLOCK_TYPE, type BlockEditorService, type PageBlockViewProps } from '../service.ts'
 import {
   assetEtag,
@@ -275,7 +276,7 @@ function SourceEditor({
           data-ok={compile.ok ? '1' : '0'}
           style={{ marginTop: 6, fontSize: 11, color: compile.ok ? 'var(--biu-color-ok)' : 'var(--biu-color-danger)' }}
         >
-          {compile.ok ? `编译通过 · ${compile.mode}` : `编译失败 · ${compile.error}`}
+          {compile.ok ? tEditor('html.compileOk', { mode: compile.mode }) : tEditor('html.compileFailed', { error: compile.error })}
         </div>
       ) : null}
     </>
@@ -336,8 +337,8 @@ function NavTitle({
       data-biu-ignore
       readOnly={readOnly || !onCommit}
       value={draft}
-      placeholder="标题"
-      aria-label="标题"
+      placeholder={tEditor('common.title')}
+      aria-label={tEditor('common.title')}
       onMouseDown={(event) => event.stopPropagation()}
       onChange={(event) => setDraft(event.target.value)}
       onBlur={commit}
@@ -451,7 +452,7 @@ function HtmlDeckOverlay({
           <HtmlKindIcon />
         </div>
         <NavTitle
-          value={String(slide.title ?? '').trim() || (slide.kind === 'htmlframe' ? '动态HTML' : '静态HTML')}
+          value={String(slide.title ?? '').trim() || (slide.kind === 'htmlframe' ? tEditor('html.dynamicLabel') : tEditor('html.staticLabel'))}
           testId="html-deck-title"
         />
         <div className="page-block-expand-nav-tools">
@@ -461,7 +462,7 @@ function HtmlDeckOverlay({
             disabled={index <= 0}
             style={index <= 0 ? { opacity: 0.35, cursor: 'default' } : undefined}
             onClick={() => onIndex(stepHtmlDeck(index, -1, total))}
-            aria-label="上一张"
+            aria-label={tEditor('html.prevSlideAria')}
           >
             <ChevronLeftIcon aria-hidden className="page-slide-ico" />
           </button>
@@ -474,7 +475,7 @@ function HtmlDeckOverlay({
             disabled={index >= total - 1}
             style={index >= total - 1 ? { opacity: 0.35, cursor: 'default' } : undefined}
             onClick={() => onIndex(stepHtmlDeck(index, 1, total))}
-            aria-label="下一张"
+            aria-label={tEditor('html.nextSlideAria')}
           >
             <ChevronRightIcon aria-hidden className="page-slide-ico" />
           </button>
@@ -483,8 +484,8 @@ function HtmlDeckOverlay({
             className="page-slide-icon"
             data-page-block-expand=""
             data-testid="html-deck-exit"
-            title="退出放映"
-            aria-label="退出放映"
+            title={tEditor('html.exitFullscreen')}
+            aria-label={tEditor('html.exitFullscreen')}
             onClick={onClose}
           >
             <ArrowsPointingInIcon aria-hidden className="page-slide-ico" />
@@ -610,8 +611,8 @@ function HeightGrip({
       data-testid="html-size-grip"
       data-biu-ignore
       tabIndex={-1}
-      title="拖动调整高度"
-      aria-label="拖动调整高度"
+      title={tEditor('html.resizeHeight')}
+      aria-label={tEditor('html.resizeHeight')}
       onPointerDown={(event) => {
         event.preventDefault()
         event.stopPropagation()
@@ -673,8 +674,8 @@ function HtmlSideBar({
             <button
               type="button"
               className={`page-slide-icon${editing ? ' is-on' : ''}`}
-              title={editing ? '预览' : '编辑'}
-              aria-label={editing ? '预览' : '编辑'}
+              title={editing ? tEditor('html.preview') : tEditor('html.edit')}
+              aria-label={editing ? tEditor('html.preview') : tEditor('html.edit')}
               aria-pressed={editing}
               data-testid="html-edit"
               onMouseDown={hold}
@@ -691,8 +692,8 @@ function HtmlSideBar({
                 type="button"
                 className="page-slide-icon"
                 data-testid="html-size-auto"
-                title="恢复自适应宽高"
-                aria-label="恢复自适应宽高"
+                title={tEditor('html.resetSize')}
+                aria-label={tEditor('html.resetSize')}
                 onMouseDown={hold}
                 onClick={() => onResetSize?.()}
               >
@@ -703,8 +704,8 @@ function HtmlSideBar({
               type="button"
               className={`page-slide-icon${deck ? ' is-on' : ''}`}
               data-testid="html-deck-toggle"
-              title={deck ? '已加入演示，点击移出' : '未加入演示，点击加入'}
-              aria-label={deck ? '移出演示' : '加入演示'}
+              title={deck ? tEditor('html.deckIncludedTitle') : tEditor('html.deckExcludedTitle')}
+              aria-label={deck ? tEditor('html.deckRemoveAria') : tEditor('html.deckAddAria')}
               aria-pressed={deck}
               onMouseDown={hold}
               onClick={() => onDeck?.(!deck)}
@@ -718,8 +719,8 @@ function HtmlSideBar({
           className="page-slide-icon"
           data-page-block-expand=""
           data-testid="html-deck-expand"
-          title="放大放映"
-          aria-label="放大放映"
+          title={tEditor('html.expandDeck')}
+          aria-label={tEditor('html.expandDeck')}
           onMouseDown={hold}
           onClick={onExpand}
         >
@@ -976,25 +977,37 @@ export function registerHtmlBlocks(blockEditor: BlockEditorService) {
   const disposeDirect = blockEditor.registerBlock({
     kind: 'html',
     plugin: name,
-    label: '静态HTML',
+    get label() {
+      return tEditor('html.staticLabel')
+    },
     blockType: BASIC_BLOCK_TYPE,
-    blockTypeLabel: '基础模块',
-    hint: 'HTML/CSS 卡片和刊头，不跑脚本；源码用 db_file 写 .html 附件，围栏只写 {"file":"assets/….html"}',
-    aliases: ['html', 'html直', '静态html', '排版', '直接渲染', '静态渲染', '静态演示'],
+    get blockTypeLabel() {
+      return tEditor('slash.basicGroup')
+    },
+    get hint() {
+      return tEditor('html.staticHint')
+    },
+    aliases: ['html', 'static html', 'html直', '静态html', '排版', '直接渲染', '静态渲染', '静态演示'],
     assets: htmlBlockAssets,
-    defaults: () => ({ file: newHtmlFile(), deck: true, title: '静态HTML' }),
+    defaults: () => ({ file: newHtmlFile(), deck: true, title: tEditor('html.staticLabel') }),
     View: HtmlDirectCard,
   })
   const disposeFrame = blockEditor.registerBlock({
     kind: 'htmlframe',
     plugin: name,
-    label: '动态HTML',
+    get label() {
+      return tEditor('html.dynamicLabel')
+    },
     blockType: BASIC_BLOCK_TYPE,
-    blockTypeLabel: '基础模块',
-    hint: '文档内 Shadow 沙箱跑脚本/React，继承全局样式；源码用 db_file 写 .html 附件，围栏只写 {"file":"assets/….html"}',
-    aliases: ['iframe', 'htmlf', 'frame', 'htmlframe', '小网页', '动态html', '动态演示'],
+    get blockTypeLabel() {
+      return tEditor('slash.basicGroup')
+    },
+    get hint() {
+      return tEditor('html.dynamicHint')
+    },
+    aliases: ['iframe', 'htmlf', 'frame', 'htmlframe', 'dynamic html', '小网页', '动态html', '动态演示'],
     assets: htmlBlockAssets,
-    defaults: () => ({ file: newHtmlFile(), height: 400, deck: true, title: '动态HTML' }),
+    defaults: () => ({ file: newHtmlFile(), height: 400, deck: true, title: tEditor('html.dynamicLabel') }),
     View: HtmlFrameCard,
   })
   return () => {

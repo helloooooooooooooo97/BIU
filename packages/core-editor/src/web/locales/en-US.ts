@@ -388,6 +388,35 @@ export const enUS = {
   'slide.bgColor': 'Background color',
   'slide.bgHeading': 'Background',
   'slide.bgDefault': 'Default background',
+
+  // Mention fallbacks
+  'mention.untitledPage': 'Untitled Page',
+  'mention.workspaceChannel': 'Workspace',
+
+  // HTML blocks
+  'html.staticLabel': 'Static HTML',
+  'html.staticHint': 'Static HTML/CSS cards and headers without scripts; write .html attachment via db_file and reference {"file":"assets/….html"}',
+  'html.dynamicLabel': 'Dynamic HTML',
+  'html.dynamicHint': 'Interactive Shadow sandbox running scripts/React inside the page; write .html attachment via db_file and reference {"file":"assets/….html"}',
+  'html.compileOk': 'Compiled · {mode}',
+  'html.compileFailed': 'Compile failed · {error}',
+  'html.prevSlideAria': 'Previous slide',
+  'html.nextSlideAria': 'Next slide',
+  'html.exitFullscreen': 'Exit presentation',
+  'html.resizeHeight': 'Drag to resize height',
+  'html.preview': 'Preview',
+  'html.edit': 'Edit',
+  'html.resetSize': 'Reset to auto size',
+  'html.deckIncludedTitle': 'Included in deck, click to remove',
+  'html.deckExcludedTitle': 'Not in deck, click to add',
+  'html.deckRemoveAria': 'Remove from deck',
+  'html.deckAddAria': 'Add to deck',
+  'html.expandDeck': 'Present fullscreen',
+
+  // Page file import
+  'import.htmlUploadFailed': 'Failed to upload HTML attachment ({status})',
+  'import.fileReadFailed': 'Failed to read file',
+  'import.fileTooLarge': '{name} exceeds the 10MB size limit',
 } as const
 
 export default enUS

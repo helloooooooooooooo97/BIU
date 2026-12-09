@@ -1,5 +1,6 @@
 import { lazy, Suspense } from 'react'
 import { createPageBlockId } from '../../page-block-fence.ts'
+import { tEditor } from '../locales/index.ts'
 import { BASIC_BLOCK_TYPE, type BlockEditorService, type PageBlockViewProps } from '../service.ts'
 import { markFreshSandboxAssets } from '../sandbox/page-file.ts'
 
@@ -53,25 +54,37 @@ export function registerHtmlBlocksLazy(blockEditor: BlockEditorService) {
   const disposeDirect = blockEditor.registerBlock({
     kind: 'html',
     plugin: HTML_BLOCK_PLUGIN_NAME,
-    label: '静态HTML',
+    get label() {
+      return tEditor('html.staticLabel')
+    },
     blockType: BASIC_BLOCK_TYPE,
-    blockTypeLabel: '基础模块',
-    hint: 'HTML/CSS 卡片和刊头，不跑脚本；源码用 db_file 写 .html 附件，围栏只写 {"file":"assets/….html"}',
-    aliases: ['html', 'html直', '静态html', '排版', '直接渲染', '静态渲染', '静态演示'],
+    get blockTypeLabel() {
+      return tEditor('slash.basicGroup')
+    },
+    get hint() {
+      return tEditor('html.staticHint')
+    },
+    aliases: ['html', 'static html', 'html直', '静态html', '排版', '直接渲染', '静态渲染', '静态演示'],
     assets: htmlBlockAssets,
-    defaults: () => ({ file: newHtmlFile(), deck: true, title: '静态HTML' }),
+    defaults: () => ({ file: newHtmlFile(), deck: true, title: tEditor('html.staticLabel') }),
     View: LazyHtmlDirectView,
   })
   const disposeFrame = blockEditor.registerBlock({
     kind: 'htmlframe',
     plugin: HTML_BLOCK_PLUGIN_NAME,
-    label: '动态HTML',
+    get label() {
+      return tEditor('html.dynamicLabel')
+    },
     blockType: BASIC_BLOCK_TYPE,
-    blockTypeLabel: '基础模块',
-    hint: '文档内 Shadow 沙箱跑脚本/React，继承全局样式；源码用 db_file 写 .html 附件，围栏只写 {"file":"assets/….html"}',
-    aliases: ['iframe', 'htmlf', 'frame', 'htmlframe', '小网页', '动态html', '动态演示'],
+    get blockTypeLabel() {
+      return tEditor('slash.basicGroup')
+    },
+    get hint() {
+      return tEditor('html.dynamicHint')
+    },
+    aliases: ['iframe', 'htmlf', 'frame', 'htmlframe', 'dynamic html', '小网页', '动态html', '动态演示'],
     assets: htmlBlockAssets,
-    defaults: () => ({ file: newHtmlFile(), height: HTML_FRAME_DEFAULT_HEIGHT, deck: true, title: '动态HTML' }),
+    defaults: () => ({ file: newHtmlFile(), height: HTML_FRAME_DEFAULT_HEIGHT, deck: true, title: tEditor('html.dynamicLabel') }),
     View: LazyHtmlFrameView,
   })
   return () => {
