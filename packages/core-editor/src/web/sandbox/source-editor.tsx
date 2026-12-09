@@ -43,14 +43,14 @@ const cmTheme = EditorView.theme({
   },
   '&.cm-editor': { outline: 'none', height: '100%' },
   '.cm-scroller': { fontFamily: 'var(--font-mono)', lineHeight: '1.55', overflow: 'auto' },
-  '.cm-content': { caretColor: 'var(--biu-color-text)', padding: '10px 8px 16px', minHeight: '160px' },
+  '.cm-content': { caretColor: 'var(--biu-color-emphasis)', padding: '10px 8px 16px', minHeight: '160px' },
   '.cm-gutters': {
     background: 'transparent',
     border: 'none',
     color: 'var(--biu-color-text-muted)',
   },
   '.cm-activeLine': { background: 'color-mix(in srgb, var(--biu-color-bg-hover) 70%, transparent)' },
-  '.cm-cursor': { borderLeftColor: 'var(--biu-color-text)' },
+  '.cm-cursor': { borderLeftColor: 'var(--biu-color-emphasis)' },
   /* 与正文选中同一蓝。drawSelection 画的是 selectionLayer，不是系统 ::selection。 */
   '.cm-content ::selection': {
     background: 'color-mix(in srgb, var(--biu-color-emphasis) 40%, transparent)',

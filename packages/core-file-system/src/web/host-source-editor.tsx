@@ -31,7 +31,7 @@ const theme = EditorView.theme({
     height: '100%',
   },
   '.cm-scroller': { fontFamily: 'var(--font-mono)', lineHeight: '1.65', overflow: 'auto' },
-  '.cm-content': { caretColor: 'var(--biu-color-text)', padding: '0', minHeight: '0' },
+  '.cm-content': { caretColor: 'var(--biu-color-emphasis)', padding: '0', minHeight: '0' },
   '.cm-gutters': {
     background: 'transparent',
     border: 'none',
@@ -40,7 +40,7 @@ const theme = EditorView.theme({
   },
   '.cm-activeLine': { background: 'color-mix(in srgb, var(--biu-color-bg-hover) 70%, transparent)' },
   '.cm-activeLineGutter': { background: 'transparent', color: 'var(--biu-color-text)' },
-  '.cm-cursor': { borderLeftColor: 'var(--biu-color-text)' },
+  '.cm-cursor': { borderLeftColor: 'var(--biu-color-emphasis)' },
   '.cm-content ::selection': { background: 'color-mix(in srgb, var(--biu-color-emphasis) 40%, transparent)', color: 'inherit' },
   '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionLayer .cm-selectionBackground': {
     background: 'color-mix(in srgb, var(--biu-color-emphasis) 40%, transparent)',
