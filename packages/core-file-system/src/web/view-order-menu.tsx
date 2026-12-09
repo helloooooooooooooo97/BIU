@@ -22,7 +22,8 @@ import {
 } from '@heroicons/react/16/solid'
 import { DbCommandItem } from '@biu/biu-ui/db-search'
 import { OVERLAY_Z, overlayZ } from '@biu/biu-ui/overlay-portal'
-import { useT } from '@biu/public-i18n/react'
+import { useLocale, useT } from '@biu/public-i18n/react'
+import { localizeSeededViewName } from '../shared/locales/index.ts'
 import { TrashGlyph } from '@biu/web-session-view/trash-glyph'
 import { moveList } from '../query-logic.ts'
 import { DndGrip } from './dnd-grip.tsx'
@@ -71,7 +72,9 @@ function ViewRowShell({
   className?: string
   style?: CSSProperties
 }) {
+  const locale = useLocale()
   const t = useT(FS_NAMESPACE)
+  const displayName = localizeSeededViewName(view.name, undefined, view.id, locale)
   const { scope, ScopeIcon, scopeLabel, title: scopeTitle } = viewScopeMeta(view, { isMembersCollection, t })
   const canLock = Boolean(!view.ephemeral && onToggleLock && canManageSavedView(view))
   const lockTitle = view.locked
@@ -103,7 +106,7 @@ function ViewRowShell({
           ) : (
             <ViewModeGlyph mode={view.mode} className="tasks-viewdd-item-ico" />
           )}
-          <span className="tasks-viewdd-item-name font-medium">{view.name}</span>
+          <span className="tasks-viewdd-item-name font-medium">{displayName}</span>
         </button>
         <span className="tasks-viewdd-item-actions">
           {canLock || view.locked ? (
@@ -232,6 +235,7 @@ export function ViewOrderMenu({
   onReorder: (ids: string[]) => void
   onAdd: () => void
 }) {
+  const locale = useLocale()
   const t = useT(FS_NAMESPACE)
   const [activeId, setActiveId] = useState<string | null>(null)
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }))

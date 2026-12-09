@@ -43,6 +43,7 @@ export const enUS = {
   'defaultName.more': ' & {count} total',
   'defaultName.announcement': 'New Announcement Channel',
   'defaultName.forum': 'New Forum Channel',
+  'workspaceDefaultName': 'Workspace',
 
   'view.channel': 'Channels',
 

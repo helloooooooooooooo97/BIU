@@ -1,7 +1,8 @@
 import { Fragment, Suspense, lazy, memo, useState, type CSSProperties, type MouseEventHandler, type ReactNode } from 'react'
-import { useT } from '@biu/public-i18n/react'
+import { useLocale, useT } from '@biu/public-i18n/react'
 import { CheckIcon, ShareIcon } from '@heroicons/react/16/solid'
 import { FS_NAMESPACE } from './locales/index.ts'
+import { localizeBuiltinActionLabel } from '../shared/locales/index.ts'
 import { BoolBox } from '@biu/biu-ui/bool-box'
 import { HeadlessPopover } from '@biu/biu-ui/headless-popover'
 import { actionTone } from '@biu/biu-ui/tag-chip'
@@ -26,6 +27,7 @@ function RowShareAction({
   localOnly: boolean
   disabled: boolean
 }) {
+  const locale = useLocale()
   const t = useT(FS_NAMESPACE)
   const [open, setOpen] = useState(false)
   return (
@@ -76,6 +78,7 @@ export const RowCheck = memo(function RowCheck({
   pickedIdSet: ReadonlySet<string>
   onTogglePicked: (ids: string[], on: boolean) => void
 }) {
+  const locale = useLocale()
   const t = useT(FS_NAMESPACE)
   const on = id
     ? pickedIdSet.has(id)
@@ -125,6 +128,7 @@ export const RecordActions = memo(function RecordActions({
   share?: { collectionPath: string; localOnly: boolean } | null
   onRunAction: (row: DbRecord, action: CollectionActionInfo) => void
 }) {
+  const locale = useLocale()
   const t = useT(FS_NAMESPACE)
   const Actions = useChrome ? chrome?.Actions : undefined
   const Action = useChrome ? chrome?.Action : undefined
@@ -208,7 +212,8 @@ export const RecordActions = memo(function RecordActions({
     const run = () => finish(action)
     const glyph = actionIcon(action.id)
     const isLoading = busyActionId === action.id
-    const displayLabel = isLoading ? t('browser.actionInProgress', { label: action.label }) : action.label
+    const actionLabel = localizeBuiltinActionLabel(action.id, action.label, locale)
+    const displayLabel = isLoading ? t('browser.actionInProgress', { label: actionLabel }) : actionLabel
     const renderDefault = (overrides?: { onClick?: MouseEventHandler<HTMLButtonElement> }) => (
       <button
         type="button"

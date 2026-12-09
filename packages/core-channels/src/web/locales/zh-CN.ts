@@ -43,6 +43,7 @@ export const zhCN = {
   'defaultName.more': ' 等{count}位',
   'defaultName.announcement': '新公告频道',
   'defaultName.forum': '新论坛频道',
+  'workspaceDefaultName': '空间群',
 
   'view.channel': '频道',
 

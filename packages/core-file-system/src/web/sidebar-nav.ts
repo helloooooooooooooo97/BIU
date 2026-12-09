@@ -1,6 +1,11 @@
 /** 侧栏展开/收起与数据路由切换的纯逻辑，UI 和压测共用。 */
 import { parseAppPath } from '@biu/web-session-view'
-import { displayNameForView, type DataScope } from '../catalog-views.ts'
+import { type DataScope } from '../catalog-views.ts'
+import {
+  localizeDefaultRecordTitle,
+  localizeSeededViewName,
+  localizeSystemCollectionName,
+} from '../shared/locales/index.ts'
 import { DATA_COLLECTION_PATH, DATA_MODULE, databaseAllViewPath, databaseRecordPath, databaseViewPath } from './database-path.ts'
 import { defaultViewId } from './view-storage.ts'
 import type { ViewMode } from './fields.ts'
@@ -124,7 +129,7 @@ export function crumbHotkeyPane(target: EventTarget | null): 'inspector' | 'main
 export function recordCrumbLabel(label: string | undefined, id: string) {
   const text = String(label ?? '').trim()
   if (!text || text === id) return ''
-  return text
+  return localizeDefaultRecordTitle(text)
 }
 
 export function buildCrumbs(input: {
@@ -158,14 +163,14 @@ export function buildCrumbs(input: {
   crumbs.push({
     kind: 'collection',
     id: input.collection,
-    label: input.collectionLabel,
+    label: localizeSystemCollectionName(input.collection, input.collectionLabel),
     icon: collectionIcon,
     target: { kind: 'collection', collection: input.collection },
     choices: input.tables
       .filter((item) => item.path && item.path !== '/')
       .map((item) => ({
         id: item.path,
-        label: item.label,
+        label: localizeSystemCollectionName(item.path, item.label),
         icon: item.icon ?? (item.path === DATA_COLLECTION_PATH ? 'circle-stack' : undefined),
         target: { kind: 'collection', collection: item.path },
       })),
@@ -173,7 +178,7 @@ export function buildCrumbs(input: {
   if (input.viewId) {
     const activeView = input.views?.find((view) => view.id === input.viewId)
     const storedName = input.viewName || activeView?.name
-    const viewName = storedName || displayNameForView(input.viewId, { path: input.collection, label: input.collectionLabel })
+    const viewName = localizeSeededViewName(storedName, input.collection, input.viewId)
     crumbs.push({
       kind: 'view',
       id: input.viewId,
@@ -182,7 +187,7 @@ export function buildCrumbs(input: {
       target: { kind: 'view', collection: input.collection, viewId: input.viewId },
       choices: (input.views ?? [{ id: input.viewId, name: viewName }]).map((view) => ({
         id: view.id,
-        label: view.name,
+        label: localizeSeededViewName(view.name, input.collection, view.id),
         mode: view.mode,
         emoji: view.emoji,
         target: { kind: 'view', collection: input.collection, viewId: view.id },

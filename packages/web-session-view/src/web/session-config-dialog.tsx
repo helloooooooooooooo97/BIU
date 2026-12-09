@@ -6,7 +6,7 @@ import { WrenchScrewdriverIcon, XMarkIcon } from '@heroicons/react/16/solid'
 import { CellMulti } from '@biu/biu-ui/db-ui'
 import { slugTagId } from '@biu/biu-ui/ui-utils'
 import { t as translate } from '@biu/public-i18n'
-import { useT } from '@biu/public-i18n/react'
+import { useLocale, useT } from '@biu/public-i18n/react'
 import { normalizeSchemaValue, type CollectionSchemaPack, type SchemaFieldValue } from '@biu/type-file-system'
 import {
   bindSessionView,
@@ -71,6 +71,7 @@ function SessionTagPicker({
   disabled?: boolean
   onChange: (next: SchemaFieldValue) => void
 }) {
+  const locale = useLocale()
   const t = useT(SESSION_VIEW_I18N_NS)
   const parsed = normalizeSchemaValue(value)
   const [catalog, setCatalog] = useState<CollectionSchemaPack[]>([])
@@ -189,6 +190,13 @@ async function patchSessionConfigRequest(
   }
 }
 
+const DEFAULT_HOST_SYSTEM_PROMPT_ZH =
+  '你是控制台里的助手。需要时调用当前已注册的 tools；插件卸载后对应 tool 会消失。回答简洁。'
+
+function displaySystemPrompt(raw: string, localizedDefault: string): string {
+  return raw === DEFAULT_HOST_SYSTEM_PROMPT_ZH ? localizedDefault : raw
+}
+
 export const SessionConfigDialog = memo(function SessionConfigDialog({
   open,
   onClose,
@@ -196,6 +204,7 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
   sessionView,
   capabilitiesSection,
 }: SessionConfigDialogProps) {
+  const locale = useLocale()
   const t = useT(SESSION_VIEW_I18N_NS)
   const sessionId = useSessionViewValue(sessionView ?? useSessionView, (state) => state.sessionId)
   const [data, setData] = useState<InspectorPayload | null>(null)
@@ -220,11 +229,11 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
       setData(body)
       if (!titleFocusedRef.current) setTitleDraft(body.config?.title ?? '')
       if (!promptFocusedRef.current) {
-        setPromptDraft(
+        const rawPrompt =
           typeof body.config?.systemPrompt === 'string'
             ? body.config.systemPrompt
-            : (body.defaults?.systemPrompt ?? ''),
-        )
+            : (body.defaults?.systemPrompt ?? '')
+        setPromptDraft(displaySystemPrompt(rawPrompt, translate('sessionView:config.defaultSystemPrompt')))
       }
       if (!compactFocusedRef.current) {
         const cap = body.contextWindowTokens && body.contextWindowTokens > 0 ? body.contextWindowTokens : 200_000
@@ -398,11 +407,12 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
                     }}
                     onBlur={() => {
                       promptFocusedRef.current = false
-                      const prev =
+                      const rawPrev =
                         typeof data?.config?.systemPrompt === 'string'
                           ? data.config.systemPrompt
                           : (defaults?.systemPrompt ?? '')
-                      if (promptDraft === prev) return
+                      const prevDisplay = displaySystemPrompt(rawPrev, t('config.defaultSystemPrompt'))
+                      if (promptDraft === prevDisplay || promptDraft === rawPrev) return
                       void patchSessionConfig({ systemPrompt: promptDraft })
                     }}
                   />

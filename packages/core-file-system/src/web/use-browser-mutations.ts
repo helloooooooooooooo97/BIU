@@ -1,5 +1,7 @@
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react'
 import { emitAppEvent } from '@biu/web-client/app-events'
+import { getLocale } from '@biu/public-i18n'
+import { fsSharedT, localizeBuiltinActionLabel } from '../shared/locales/index.ts'
 import { fsT } from './locales/index.ts'
 import {
   normalizeSchemaValue,
@@ -319,7 +321,7 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
         const res = await staticAction(row, action)
         quietUntil.current = 0
         await reload({ force: true })
-        flashNotice?.(res?.notice || fsT('mutation.actionSuccess', { label: action.label }))
+        flashNotice?.(res?.notice || fsT('mutation.actionSuccess', { label: localizeBuiltinActionLabel(action.id, action.label) }))
         return
       }
       const cornerSessionId =
@@ -341,7 +343,7 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
       announceListChange()
       quietUntil.current = 0
       await reload({ force: true })
-      flashNotice?.(fsT('mutation.actionSuccess', { label: action.label }))
+      flashNotice?.(fsT('mutation.actionSuccess', { label: localizeBuiltinActionLabel(action.id, action.label) }))
       if (action.id === 'fork') {
         const forkedSessionId = String(actionRes?.result?.sessionId ?? actionRes?.sessionId ?? '').trim()
         if (forkedSessionId) {
@@ -349,7 +351,7 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
         }
       }
     } catch (err) {
-      setDlg({ kind: 'alert', title: fsT('mutation.actionFailed', { label: action.label }), body: String(err) })
+      setDlg({ kind: 'alert', title: fsT('mutation.actionFailed', { label: localizeBuiltinActionLabel(action.id, action.label) }), body: String(err) })
       quietUntil.current = 0
       await reload({ force: true })
     } finally {
@@ -769,7 +771,15 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
     const targetTable = isDataOverview
       ? createTypeTable ?? { path: targetPath, label: targetPath.replace(/^\//, '') }
       : undefined
-    await insertCreatedRecord(targetPath, seedRecordFromViewFilters(catalogLocks, filterTree, schema), targetTable)
+    const seed = seedRecordFromViewFilters(catalogLocks, filterTree, schema)
+    if (getLocale() === 'en-US' && !String(seed.title ?? '').trim()) {
+      if (targetPath === PAGES_COLLECTION_PATH) {
+        seed.title = fsSharedT('defaultTitle.untitledPage', undefined, { locale: 'en-US' })
+      } else if (targetPath === '/tags') {
+        seed.title = fsSharedT('defaultTitle.untitledTag', undefined, { locale: 'en-US' })
+      }
+    }
+    await insertCreatedRecord(targetPath, seed, targetTable)
   }
 
   async function executeDeleteRecord(row: DbRecord) {

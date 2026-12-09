@@ -899,7 +899,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
         key: `page:${page.id}`,
         kind: 'page' as const,
         id: page.id,
-        title: page.title,
+        title: page.title === '未命名页面' ? t('workbench.home.unnamedPage') : page.title,
         emoji: page.emoji,
         banner: page.banner,
         updatedAt: page.updatedAt,
@@ -1635,7 +1635,9 @@ export const WorkbenchHome = memo(function WorkbenchHome({
                                 <DocumentTextIcon className="size-4 shrink-0" />
                               )}
                             </span>
-                            <span className="workbench-home-widget-row-title">{page.title}</span>
+                            <span className="workbench-home-widget-row-title">
+                              {page.title === '未命名页面' ? t('workbench.home.unnamedPage') : page.title}
+                            </span>
                             {page.updatedAt && locale ? (
                               <span className="workbench-home-widget-row-time">
                                 {formatRelativeTime(page.updatedAt)}

@@ -1,6 +1,7 @@
 import { writeStorageString } from '@biu/web-client/client-storage'
-import { useT } from '@biu/public-i18n/react'
+import { useLocale, useT } from '@biu/public-i18n/react'
 import { FS_NAMESPACE } from './locales/index.ts'
+import { localizeSeededViewName } from '../shared/locales/index.ts'
 import { emitAppEvent, onAppEvent, onAppEvents } from '@biu/web-client/app-events'
 import {
   ensureShellAccountStore,
@@ -173,6 +174,7 @@ export function DataIconRail({
   collectionPath: string
   onOpenTable?: (path: string, viewId?: string) => void
 }) {
+  const locale = useLocale()
   const t = useT(FS_NAMESPACE)
   const visible = useMemo(() => {
     const shown = tables.filter((table) => table.view?.sidebar !== false)
@@ -384,6 +386,7 @@ function ViewRecordPreview({
   skipFetch?: boolean
   onOpenRecord?: (recordId: string, row?: DbRecord) => void
 }) {
+  const locale = useLocale()
   const t = useT(FS_NAMESPACE)
   const key = previewCacheKey(path, view)
   const cached = previewCache.get(key)
@@ -807,6 +810,7 @@ export const DataSidebar = memo(function DataSidebar({
   onCollapse?: () => void
   framed?: boolean
 }) {
+  const locale = useLocale()
   const t = useT(FS_NAMESPACE)
   const listedTables = useMemo(() => {
     const visible = tables.filter((table) => table.view?.sidebar !== false)
@@ -1203,7 +1207,7 @@ export const DataSidebar = memo(function DataSidebar({
                           className="min-w-0 flex-1 truncate border-0 bg-transparent p-0 text-left font-medium text-inherit"
                           onClick={() => openView(table.path, view.id)}
                         >
-                          {view.name}
+                          {localizeSeededViewName(view.name, table.path, view.id, locale)}
                         </button>
                       </SidebarRowMain>
                     }
@@ -1371,7 +1375,7 @@ export const DataSidebar = memo(function DataSidebar({
                                 className="min-w-0 flex-1 truncate border-0 bg-transparent p-0 text-left font-medium text-inherit"
                                 onClick={() => openView(table.path, view.id)}
                               >
-                                {view.name}
+                                {localizeSeededViewName(view.name, table.path, view.id, locale)}
                               </button>
                             </SidebarRowMain>
                           }

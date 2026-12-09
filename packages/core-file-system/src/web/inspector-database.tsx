@@ -1,6 +1,6 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type ComponentType } from 'react'
 import { CircleStackIcon, XMarkIcon } from '@heroicons/react/16/solid'
-import { useT } from '@biu/public-i18n/react'
+import { useLocale, useT } from '@biu/public-i18n/react'
 import { emitAppEvent } from '@biu/web-client/app-events'
 import { RecordIconView } from '@biu/biu-ui/record-icon'
 import type { SlotProps } from '@biu/types/slots'
@@ -345,6 +345,7 @@ export const DatabaseInspectorTab = memo(function DatabaseInspectorTab({
   seedCollection?: string
 }) {
   const t = useT(FS_NAMESPACE)
+  const locale = useLocale()
   const id = paneOf({ paneId })
   const collections = useInspectorCollections()
   const tables = useMemo(
@@ -393,8 +394,8 @@ export const DatabaseInspectorTab = memo(function DatabaseInspectorTab({
       })
   }, [parsedRoute.collection, parsedRoute.recordId, tick])
   const { crumbs, viaData: effectiveViaData } = useMemo(
-    () => crumbsForRoute(inspectorPath, tables, viaData, !active, tick),
-    [active, inspectorPath, tables, tick, viaData],
+    () => (locale ? crumbsForRoute(inspectorPath, tables, viaData, !active, tick) : { crumbs: [], viaData }),
+    [active, inspectorPath, locale, tables, tick, viaData],
   )
   const leaf = crumbs.at(-1)
   const leafChoice = leaf?.choices.find((item) => item.id === leaf.id)
