@@ -221,14 +221,13 @@ function isChannelSendAction(req: ToolRequest): boolean {
 
 function needsApproval(req: ToolRequest, mode: 'auto' | 'hold', delegatedGroupCall = false) {
   const { name } = req
-  if (name === 'db_delete') return true
   if (delegatedGroupCall) return sensitive(name) || name.startsWith('mcp_') || isChannelSendAction(req)
   if (mode === 'auto') return false
   return sensitive(name) || isChannelSendAction(req)
 }
 
 function sensitive(name: string) {
-  return /^(fs_write|str_replace_editor|bash|job_start|lsp_start|subagent_spawn|mcp_add_stdio)$/.test(name)
+  return /^(fs_write|str_replace_editor|bash|job_start|lsp_start|subagent_spawn|mcp_add_stdio|db_delete)$/.test(name)
 }
 
 export const name = 'approvals'
