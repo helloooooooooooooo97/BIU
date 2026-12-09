@@ -3,6 +3,7 @@ import {
   CircleStackIcon,
   CodeBracketIcon,
   CodeBracketSquareIcon,
+  DocumentArrowUpIcon,
   FilmIcon,
   GlobeAltIcon,
   ListBulletIcon,
@@ -47,6 +48,7 @@ function slashIcon(id: string) {
   if (id === 'table') return <TableCellsIcon aria-hidden className="size-3.5" />
   if (id === 'math') return '∑'
   if (id === 'math-inline') return '𝑥'
+  if (id === 'import-file') return <DocumentArrowUpIcon aria-hidden className="size-3.5" />
   if (id === 'database') return <CircleStackIcon aria-hidden className="size-3.5" />
   if (id === 'excalidraw' || id === 'page-excalidraw') return <PaintBrushIcon aria-hidden className="size-3.5" />
   if (id === 'html' || id === 'htmlframe' || id === 'page-html-blocks') return <CodeBracketSquareIcon aria-hidden className="size-3.5" />

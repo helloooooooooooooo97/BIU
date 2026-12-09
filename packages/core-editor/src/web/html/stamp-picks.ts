@@ -24,7 +24,7 @@ const HIT = new Set([
 export const HTML_PICK_KIND = 'html'
 export const HTML_PICK_MARK = 'data-html-pick'
 
-function hashText(value: string) {
+export function hashHtmlText(value: string) {
   let hash = 2166136261
   for (let i = 0; i < value.length; i += 1) {
     hash ^= value.charCodeAt(i)
@@ -55,8 +55,8 @@ export function isHtmlPickSurface(el: Element, _root?: Element) {
 export function htmlBlockKey(host: Element | null, html: string) {
   const scope = host?.closest('.tiptap, [data-testid="page-editor"]') ?? host?.parentElement
   const blocks = scope?.querySelectorAll('[data-page-block="html"], [data-page-block="htmlframe"]')
-  const index = host && blocks ? [...blocks].indexOf(host as Element) : 0
-  return `${Math.max(0, index)}-${hashText(html)}`
+  const index = host && blocks ? [...blocks].indexOf(host) : 0
+  return `${Math.max(0, index)}-${hashHtmlText(html)}`
 }
 
 export function clearHtmlPickSurfaces(root: ParentNode) {
@@ -103,6 +103,7 @@ export function stampHtmlPickSurfaces(root: HTMLElement, blockKey: string, opts?
 
 /** 把 pick 写进 HTML 字符串，避免 React 重绘 innerHTML 时冲掉内部属性。 */
 export function stampHtmlSource(html: string, blockKey: string, plugin?: string) {
+  if (typeof document === 'undefined') return html
   const wrap = document.createElement('div')
   wrap.innerHTML = html
   stampHtmlPickSurfaces(wrap, blockKey, { includeRoot: false, plugin })

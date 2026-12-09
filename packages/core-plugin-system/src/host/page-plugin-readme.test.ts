@@ -9,15 +9,25 @@ const sandbox = join(root, '.plugin-dev')
 test('sandbox is a core page block, not a store plugin', () => {
   const src = readFileSync(join(root, 'packages/core-editor/src/web/sandbox/block.tsx'), 'utf8')
   assert.match(src, /export const name = 'page-sandbox'/)
-  assert.match(src, /label: '沙箱'/)
+  assert.match(src, /label: '沙箱'|tEditor\('sandbox\.label'\)/)
   assert.match(src, /function registerSandboxBlock/)
   assert.match(src, /packages\/core-editor|registerSandboxBlock/)
   assert.equal(existsSync(join(root, 'packages/core-editor/src/web/sandbox/block.tsx')), true)
 })
 
+test('html blocks are core page blocks, not a store plugin', () => {
+  const src = readFileSync(join(root, 'packages/core-editor/src/web/html/block.tsx'), 'utf8')
+  assert.match(src, /export const name = 'page-html-blocks'/)
+  assert.match(src, /label: '静态HTML'/)
+  assert.match(src, /label: '动态HTML'/)
+  assert.match(src, /function registerHtmlBlocks/)
+  assert.equal(existsSync(join(root, 'packages/core-editor/src/web/html/block.tsx')), true)
+  assert.equal(existsSync(join(sandbox, 'page-html-blocks')), false)
+})
+
 test('removed store plugins no longer exist in .plugin-dev', () => {
   const page = readFileSync(join(root, 'packages/core-file-system/src/web/index.tsx'), 'utf8')
-  for (const id of ['page-tag', 'arena-rogue', 'page-toc', 'page-code-runner', 'page-terminal']) {
+  for (const id of ['page-tag', 'arena-rogue', 'page-toc', 'page-code-runner', 'page-terminal', 'page-html-blocks']) {
     assert.equal(existsSync(join(sandbox, id)), false, `${id} should be removed from .plugin-dev`)
   }
   assert.doesNotMatch(page, /TagBlockView/)
@@ -41,7 +51,6 @@ test('page plugin READMEs use live :::editorBlock fences, not wrapped in markdow
     'page-algorithm',
     'page-browser',
     'page-excalidraw',
-    'page-html-blocks',
     'page-video',
   ]
   for (const id of ids) {

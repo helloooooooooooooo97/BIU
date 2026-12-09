@@ -342,6 +342,8 @@ export const zhCN = {
   'slash.math.hint': '块级 LaTeX',
   'slash.mathInline.label': '行内公式',
   'slash.mathInline.hint': '行内 LaTeX',
+  'slash.importFile.label': '导入文件',
+  'slash.importFile.hint': '导入 Markdown / 纯文本，或上传 HTML 附件块',
   'slash.startTimeout': '{plugin} 启动超时',
   'slash.startFailedError': '{plugin} 启动失败',
   'slash.startFailedLog': '{name}（{plugin}）斜杠启动失败: {error}',

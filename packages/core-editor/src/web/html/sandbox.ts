@@ -1,7 +1,7 @@
+import React from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { compileHtmlSource, compileJsxSource, looksLikeJsx, transpileJsx } from '../shared/compile.ts'
+import { compileHtmlSource, compileJsxSource, looksLikeJsx, transpileJsx } from '@biu/web-sandbox/html-compile'
 
-const React = globalThis.React
 const roots = new WeakMap<ShadowRoot, Root>()
 
 export function hostThemeCss() {
@@ -29,10 +29,30 @@ export function adoptDocumentStyles(shadow: ShadowRoot) {
   shadow.adoptedStyleSheets = sheets
 }
 
+/**
+ * 完整独立 HTML 文档放进 ShadowRoot 后，`:root` 与 `html`/`body` 选择器在 div.innerHTML 下不会命中，
+ * 将它们映射为 `:host` 与 `[data-html-sandbox-body]`，既保留文档原样变量与背景，又不污染宿主页面。
+ */
+export function scopeShadowDocumentCss(css: string) {
+  return css
+    .replace(/(^|[\s,}])(?::root)(?=[\s,{:.#[>+~])/g, '$1:host')
+    .replace(/(^|[\s,}])(?:html|body)(?=[\s,{:.#[>+~])/gi, '$1[data-html-sandbox-body]')
+}
+
+/** 判断 HTML 是否包含文档级样式或完整文档壳（需走 Shadow DOM 隔离，避免 `<style>` 污染宿主页面）。 */
+export function htmlNeedsShadowIsolation(html: string) {
+  const trimmed = String(html ?? '').trim()
+  if (!trimmed) return false
+  return /<style\b/i.test(trimmed) || /^<!DOCTYPE\b/i.test(trimmed) || /<html[\s>]/i.test(trimmed) || /<head[\s>]/i.test(trimmed)
+}
+
 function shadowDocument(root: ShadowRoot) {
+  const body = () => (root.querySelector('[data-html-sandbox-body]') as HTMLElement | null) ?? root
   return {
     documentElement: root,
-    body: root,
+    get body() {
+      return body()
+    },
     head: root,
     getElementById: (id: string) => root.getElementById(id),
     querySelector: (sel: string) => root.querySelector(sel),
@@ -44,6 +64,7 @@ function shadowDocument(root: ShadowRoot) {
 }
 
 function runScript(body: string, root: ShadowRoot) {
+  // eslint-disable-next-line @typescript-eslint/no-implied-eval
   const factory = new Function('React', 'root', 'document', 'css', `"use strict";\n${body}`)
   factory(React, root, shadowDocument(root), hostThemeCss())
 }
@@ -59,6 +80,7 @@ function prepareJsx(source: string) {
 function mountJsx(source: string, root: ShadowRoot) {
   const compiled = compileJsxSource(source)
   if (!compiled.ok) throw new Error(compiled.error)
+  // eslint-disable-next-line @typescript-eslint/no-implied-eval
   const factory = new Function(
     'React',
     'css',
@@ -70,7 +92,7 @@ function mountJsx(source: string, root: ShadowRoot) {
   const mount = document.createElement('div')
   mount.setAttribute('data-html-react-root', '')
   root.append(mount)
-  if (typeof Component !== 'function' || !React) return
+  if (typeof Component !== 'function') return
   const prev = roots.get(root)
   prev?.unmount()
   const reactRoot = createRoot(mount)
@@ -100,8 +122,11 @@ export function mountHtmlSandbox(root: ShadowRoot, source: string, opts: { live:
   }
   const box = document.createElement('div')
   box.setAttribute('data-html-sandbox-body', '')
-  box.style.height = '100%'
+  box.style.minHeight = '100%'
   box.innerHTML = html
+  for (const styleEl of [...box.querySelectorAll('style')]) {
+    styleEl.textContent = scopeShadowDocumentCss(styleEl.textContent ?? '')
+  }
   if (!opts.live) {
     for (const node of [...box.querySelectorAll('script')]) node.remove()
     root.append(box)

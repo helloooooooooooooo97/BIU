@@ -77,18 +77,19 @@ export async function responseEtag(res: Response) {
   }
 }
 
-export async function seedTextAsset(file: string, text: string, opts?: { json?: boolean; path?: string }) {
+export async function seedTextAsset(file: string, text: string, opts?: { json?: boolean; path?: string; contentType?: string }) {
   const name = assetName(file)
   const pending = seedInflight.get(name)
   if (pending) return pending
   const path = String(opts?.path ?? pageResourcePath()).trim()
+  const contentType = opts?.contentType || (opts?.json ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8')
   const job = (async () => {
     const url = pageFileUrl(name, { path })
     const res = await apiFetch(url, {
       method: 'PUT',
       headers: pageFileHeaders(
         {
-          'Content-Type': opts?.json ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8',
+          'Content-Type': contentType,
         },
         path,
       ),
@@ -123,13 +124,15 @@ export async function seedTextAsset(file: string, text: string, opts?: { json?: 
 export async function loadTextAsset(
   file: string,
   fallback: string,
-  opts?: { bust?: boolean; createOnMiss?: boolean; path?: string; json?: boolean },
+  opts?: { bust?: boolean; createOnMiss?: boolean; path?: string; json?: boolean; contentType?: string },
 ) {
   const name = assetName(file)
   const path = String(opts?.path ?? pageResourcePath()).trim()
   const key = absentKey(name, path)
   const createOnMiss = opts?.createOnMiss !== false
-  if (!opts?.bust && fresh.has(name) && createOnMiss) return seedTextAsset(file, fallback, { json: opts?.json, path })
+  if (!opts?.bust && fresh.has(name) && createOnMiss) {
+    return seedTextAsset(file, fallback, { json: opts?.json, path, contentType: opts?.contentType })
+  }
   if (!createOnMiss && absent.has(key)) return { text: fallback, etag: '' }
   const res = await apiFetch(pageFileUrl(name, { bust: opts?.bust, path }))
   if (res.ok) {
@@ -142,7 +145,7 @@ export async function loadTextAsset(
       if (!createOnMiss) absent.add(key)
       return { text: fallback, etag: '' }
     }
-    return seedTextAsset(file, fallback, { json: opts?.json, path })
+    return seedTextAsset(file, fallback, { json: opts?.json, path, contentType: opts?.contentType })
   }
   return { text: fallback, etag: '' }
 }
@@ -151,16 +154,19 @@ export async function saveTextAsset(
   file: string,
   text: string,
   etag: string,
-  opts?: { json?: boolean; path?: string } | boolean,
+  opts?: { json?: boolean; path?: string; contentType?: string } | boolean,
 ) {
   const json = typeof opts === 'boolean' ? opts : Boolean(opts?.json)
   const path = String((typeof opts === 'boolean' ? undefined : opts?.path) ?? pageResourcePath()).trim()
+  const contentType =
+    (typeof opts === 'object' ? opts?.contentType : undefined) ||
+    (json ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8')
   const name = assetName(file)
   const url = pageFileUrl(name, { path })
   const put = (match: string) => {
     const headers = pageFileHeaders(
       {
-        'Content-Type': json ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8',
+        'Content-Type': contentType,
       },
       path,
     )

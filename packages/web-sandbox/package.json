@@ -9,6 +9,7 @@
     "./syntax": "./src/sandbox-syntax.ts",
     "./runtime": "./src/sandbox-runtime.ts",
     "./compile": "./src/sandbox-compile.ts",
+    "./html-compile": "./src/html-compile.ts",
     "./compile-worker": "./src/sandbox-compile-worker-client.ts",
     "./ui": "./src/sandbox-ui.ts",
     "./kind-icon": "./src/sandbox-kind-icon.tsx",

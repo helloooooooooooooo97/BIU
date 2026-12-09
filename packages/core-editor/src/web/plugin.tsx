@@ -5,6 +5,7 @@ import { BlockEditorService } from './service.ts'
 import './editor.css'
 import { RecordDetailBar } from './record-detail-bar.tsx'
 import { registerSandboxBlockLazy } from './sandbox/register.tsx'
+import { registerHtmlBlocksLazy } from './html/register.tsx'
 import { EDITOR_DETAIL_TOOLS, editorContentViewsWithBody } from './editor-content-views.ts'
 import { bindInlineEditSessionView } from './inline-edit-session.ts'
 
@@ -34,6 +35,7 @@ export function apply(ctx: Context) {
   }, 'core-editor.inline-edit-session')
   new BlockEditorService(ctx)
   registerSandboxBlockLazy(ctx.blockEditor)
+  registerHtmlBlocksLazy(ctx.blockEditor)
   const ui = ctx.databaseUi
   // 凡是有 file 正文的表都走 Markdown；没有 contentField 的表不会用到这份 chrome。
   ctx.effect(() => ui.decorate(DEFAULT_CHROME_PATH, { Content: LazyRecordEditor, DetailBar: RecordDetailBar }).dispose)

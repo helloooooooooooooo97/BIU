@@ -3,6 +3,10 @@ import type { Context } from 'cordis'
 import { biuSqlitePath } from '@biu/host-storage/data-dir'
 import { openAndMigrateBiu } from '@biu/host-storage/migrate'
 import { compileSandboxSource, formatCompileReport } from '@biu/web-sandbox/compile'
+import {
+  compileHtmlSource,
+  formatCompileReport as formatHtmlCompileReport,
+} from '@biu/web-sandbox/html-compile'
 import { CommentsStore } from './comments-store.ts'
 import { commentsCollection } from './comments-collection.ts'
 import { runInlineEdit } from './inline-edit.ts'
@@ -47,10 +51,18 @@ const SANDBOX_FENCE_HINT =
 const SANDBOX_DOC_HINT =
   '沙箱源码用 db_file 写 file 指向的 .jsx 附件（可覆盖）。运行时数据由组件里的 biu.write 写入 dataFile 指向的 .json 附件，不要写进 .jsx，不要写进围栏，不要用 db_media。'
 
-/** 编辑器在 Web；Host 提供沙箱编译闸门。 */
+const HTML_FENCE_HINT =
+  'HTML 是内置块：围栏 :::editorBlock {kind=html plugin=page-html-blocks} 或 {kind=htmlframe plugin=page-html-blocks}，体只写 {"file":"assets/html-….html"}，不要把 HTML 源码写进围栏。'
+
+const HTML_DOC_HINT =
+  'HTML 块源码用 db_file 写 file 指向的 .html 附件（可覆盖），不要写进页面围栏。'
+
+/** 编辑器在 Web；Host 提供沙箱与 HTML 编译闸门。 */
 export function apply(ctx: Context) {
   ctx.tools.annotate('db_content', SANDBOX_FENCE_HINT)
   ctx.tools.annotate('db_file', SANDBOX_DOC_HINT)
+  ctx.tools.annotate('db_content', HTML_FENCE_HINT)
+  ctx.tools.annotate('db_file', HTML_DOC_HINT)
   ctx.inject(['database'], (inner) => {
     const fsSvc = inner.get('fs') as { workspace?: { resolve?: (rel: string) => string } } | undefined
     const legacyFile =
@@ -97,6 +109,28 @@ export function apply(ctx: Context) {
     },
   })
 
+  ctx.tools.register({
+    name: 'html_block_compile',
+    description:
+      '校验内置 HTML 块源码（静态 HTML/CSS 或动态 HTML/JS/JSX）。源码用 db_file 写到 .html 附件，围栏只留 file。本工具只编译、不落盘。外链 script、import/require 会失败。返回 ok + mode，或 error。',
+    parameters: {
+      type: 'object',
+      properties: {
+        source: { type: 'string', description: 'Full HTML document, fragment, or React function/JSX source.' },
+        html: { type: 'string', description: 'Alias of source.' },
+      },
+    },
+    execute: (args) => {
+      const source = String(args.source ?? args.html ?? '')
+      if (Buffer.byteLength(source, 'utf8') > MAX_SANDBOX_SOURCE_BYTES) {
+        return { ok: false, error: `html source too large (max ${MAX_SANDBOX_SOURCE_BYTES} bytes)` }
+      }
+      const result = compileHtmlSource(source)
+      if (!result.ok) return { ok: false, error: result.error, mode: result.mode, report: formatHtmlCompileReport(result) }
+      return { ok: true, mode: result.mode, report: formatHtmlCompileReport(result) }
+    },
+  })
+
   ctx.inject(['http'], (httpCtx) => {
     httpCtx.http.route('POST', '/api/page-sandbox/compile', async (route) => {
       const body = await route.json<{ source?: string }>()
@@ -111,6 +145,21 @@ export function apply(ctx: Context) {
         return
       }
       route.send(200, { ok: true, mode: result.mode, report: formatCompileReport(result) })
+    })
+
+    httpCtx.http.route('POST', '/api/page-html-blocks/compile', async (route) => {
+      const body = await route.json<{ source?: string; html?: string }>()
+      const source = typeof body.source === 'string' ? body.source : typeof body.html === 'string' ? body.html : ''
+      if (Buffer.byteLength(source, 'utf8') > MAX_SANDBOX_SOURCE_BYTES) {
+        route.send(413, { ok: false, error: `html source too large (max ${MAX_SANDBOX_SOURCE_BYTES} bytes)` })
+        return
+      }
+      const result = compileHtmlSource(source)
+      if (!result.ok) {
+        route.send(400, { ok: false, error: result.error, mode: result.mode, report: formatHtmlCompileReport(result) })
+        return
+      }
+      route.send(200, { ok: true, mode: result.mode, report: formatHtmlCompileReport(result) })
     })
 
     httpCtx.http.route('POST', '/api/editor/inline-edit', async (route) => {

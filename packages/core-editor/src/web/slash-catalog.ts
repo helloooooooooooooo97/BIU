@@ -2,6 +2,7 @@ import type { Editor, Range } from '@tiptap/core'
 import { clientLog, clientLogErrorText } from '@biu/web-client/event-log'
 import { defaultPageBlockTitle } from '../page-block-fence.ts'
 import { pageResourcePath, uploadPageImage } from './editor-image.ts'
+import { IMPORT_ACCEPT_ALL, importFilesIntoEditor, pickImportFiles } from './page-file-import.ts'
 import { createPageBlockId } from './page-block.ts'
 import {
   pageBlockPluginPhase,
@@ -189,6 +190,20 @@ export const SLASH_ITEMS: SlashItem[] = [
     aliases: ['inline math', 'inline latex', '行内公式', '行内'],
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).insertInlineMath({ latex: 'x^2' }).run()
+    },
+  }),
+  builtinSlashItem({
+    id: 'import-file',
+    labelKey: 'slash.importFile.label',
+    hintKey: 'slash.importFile.hint',
+    aliases: ['import', 'markdown', 'md', 'txt', 'text', 'file', '导入', '导入文件', '上传'],
+    command: ({ editor, range }) => {
+      const insertPos = range.from
+      editor.chain().focus().deleteRange(range).run()
+      void pickImportFiles(IMPORT_ACCEPT_ALL).then((files) => {
+        if (!files.length || editor.isDestroyed) return
+        void importFilesIntoEditor(editor, files, { pos: insertPos })
+      })
     },
   }),
 ]
