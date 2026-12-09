@@ -1070,6 +1070,89 @@ export const WorkbenchHome = memo(function WorkbenchHome({
     [pinnedAgents, starredRecords, starredViews],
   )
 
+  const isRecentCardStarred = useCallback(
+    (card: RecentVisitedCard): boolean => {
+      if (card.kind === 'page') {
+        return starredRecords.some((item) => item.path === '/pages' && item.recordId === card.id)
+      }
+      if (card.kind === 'view') {
+        return starredViews.some((item) => item.path === card.tablePath && item.viewId === card.viewId)
+      }
+      return (
+        pinnedAgents.includes(card.id) ||
+        starredRecords.some((item) => item.path === '/agents' && item.recordId === card.id)
+      )
+    },
+    [pinnedAgents, starredRecords, starredViews],
+  )
+
+  const handleToggleRecentCardStar = useCallback(
+    (card: RecentVisitedCard) => {
+      if (card.kind === 'page') {
+        const exists = starredRecords.some((item) => item.path === '/pages' && item.recordId === card.id)
+        const next = exists
+          ? starredRecords.filter((item) => item.path !== '/pages' || item.recordId !== card.id)
+          : [
+              {
+                path: '/pages',
+                recordId: card.id,
+                label: card.title,
+                ...(card.emoji ? { emoji: card.emoji } : {}),
+              },
+              ...starredRecords,
+            ]
+        setStarredRecords(next)
+        emitAppEvent('biu:starred-change', { starredRecords: next, source: 'workbench-home' })
+        void apiFetch('/api/account/starred', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ starredRecords: next }),
+        }).catch(() => undefined)
+        return
+      }
+      if (card.kind === 'view') {
+        const exists = starredViews.some((item) => item.path === card.tablePath && item.viewId === card.viewId)
+        const next = exists
+          ? starredViews.filter((item) => item.path !== card.tablePath || item.viewId !== card.viewId)
+          : [{ path: card.tablePath, viewId: card.viewId, name: card.title }, ...starredViews]
+        setStarredViews(next)
+        emitAppEvent('biu:starred-change', { starredViews: next, source: 'workbench-home' })
+        void apiFetch('/api/account/starred', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ starredViews: next }),
+        }).catch(() => undefined)
+        return
+      }
+      const isPinned = pinnedAgents.includes(card.id)
+      const isStarredAgentRecord = starredRecords.some(
+        (item) => item.path === '/agents' && item.recordId === card.id,
+      )
+      if (!isPinned && isStarredAgentRecord) {
+        const nextRecords = starredRecords.filter(
+          (item) => item.path !== '/agents' || item.recordId !== card.id,
+        )
+        setStarredRecords(nextRecords)
+        emitAppEvent('biu:starred-change', { starredRecords: nextRecords, source: 'workbench-home' })
+        void apiFetch('/api/account/starred', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ starredRecords: nextRecords }),
+        }).catch(() => undefined)
+        return
+      }
+      const next = isPinned ? pinnedAgents.filter((id) => id !== card.id) : [card.id, ...pinnedAgents]
+      setPinnedAgents(next)
+      emitAppEvent('biu:starred-change', { pinnedAgents: next, source: 'workbench-home' })
+      void apiFetch(`/api/agents/${encodeURIComponent(card.id)}/pin`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ pinned: !isPinned }),
+      }).catch(() => undefined)
+    },
+    [pinnedAgents, starredRecords, starredViews],
+  )
+
   const recentVisited = useMemo<RecentVisitedCard[]>(() => {
     const cards: RecentVisitedCard[] = [
       ...recentPages.map((page) => ({
@@ -1584,15 +1667,41 @@ export const WorkbenchHome = memo(function WorkbenchHome({
                 ? t('search.scope.view')
                 : t('search.scope.session')
           const timeText = card.updatedAt && locale ? formatRelativeTime(card.updatedAt) : ''
+          const starred = isRecentCardStarred(card)
           return (
-            <button
+            <div
               key={card.key}
-              type="button"
-              className="workbench-home-recent-card"
+              role="button"
+              tabIndex={0}
+              className="workbench-home-recent-card workbench-home-fav-card"
               data-testid={`workbench-home-recent-${card.kind}-${card.id}`}
               onClick={() => handleOpenRecentCard(card)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault()
+                  handleOpenRecentCard(card)
+                }
+              }}
             >
               <RecentCardCover kind={card.kind} banner={card.banner} />
+              <button
+                type="button"
+                className={`workbench-home-card-star${starred ? ' is-starred' : ''}`}
+                aria-pressed={starred}
+                title={starred ? t('workbench.home.unstar') : t('workbench.home.star')}
+                aria-label={
+                  starred
+                    ? t('workbench.home.unstarItem', { title: card.title })
+                    : t('workbench.home.starItem', { title: card.title })
+                }
+                data-testid={`workbench-home-recent-star-${card.kind}-${card.id}`}
+                onClick={(event) => {
+                  event.stopPropagation()
+                  handleToggleRecentCardStar(card)
+                }}
+              >
+                <StarIcon className="size-3.5 shrink-0" />
+              </button>
               <div className="workbench-home-recent-body">
                 <span className="workbench-home-recent-icon" aria-hidden>
                   {card.kind === 'page' ? (
@@ -1618,7 +1727,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
                   {timeText ? `${kindLabel} · ${timeText}` : kindLabel}
                 </span>
               </div>
-            </button>
+            </div>
           )
         })}
         <button
