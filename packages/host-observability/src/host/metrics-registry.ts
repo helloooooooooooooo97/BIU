@@ -7,6 +7,10 @@ import {
   type DefaultMetricsCollectorConfiguration,
   type PrometheusContentType,
 } from 'prom-client'
+import { BoundedMap } from '@biu/web-client/cache'
+
+const SANITIZED_NAME_CACHE_MAX = 1024
+const sanitizedNameCache = new BoundedMap<string, string>(SANITIZED_NAME_CACHE_MAX)
 
 export type MetricLabels = Record<string, string>
 
@@ -86,9 +90,12 @@ export function computePercentiles(values: readonly number[]): { p50: number; p9
 }
 
 export function sanitizePrometheusName(raw: string): string {
+  const cached = sanitizedNameCache.get(raw)
+  if (cached !== undefined) return cached
   const cleaned = raw.replace(/[^a-zA-Z0-9_:]/g, '_').replace(/_+/g, '_').replace(/^_+/, '')
-  if (!cleaned) return 'metric'
-  return /^[0-9]/.test(cleaned) ? `m_${cleaned}` : cleaned
+  const result = !cleaned ? 'metric' : /^[0-9]/.test(cleaned) ? `m_${cleaned}` : cleaned
+  sanitizedNameCache.set(raw, result)
+  return result
 }
 
 export type ScrapeCollector = () => Array<{ name: string; help?: string; value: number; labels?: MetricLabels }>
@@ -98,10 +105,30 @@ export interface MetricsRegistryOptions {
   defaultMetricsConfig?: Omit<DefaultMetricsCollectorConfiguration<PrometheusContentType>, 'register'>
 }
 
+interface DynamicGaugeSlot {
+  help: string
+  labelKey: string
+  labelNames: string[]
+  gauge: Gauge<string>
+  activeLabelSignatures: Set<string> | null
+}
+
+function buildLabelSignature(labelNames: readonly string[], labels?: MetricLabels): string {
+  if (labelNames.length === 1) {
+    return labels?.[labelNames[0]!] ?? ''
+  }
+  let sig = ''
+  for (let i = 0; i < labelNames.length; i += 1) {
+    if (i > 0) sig += '\x00'
+    sig += labels?.[labelNames[i]!] ?? ''
+  }
+  return sig
+}
+
 export class MetricsRegistry {
   readonly promRegistry = new Registry()
   private readonly collectors = new Map<string, ScrapeCollector>()
-  private readonly dynamicGauges = new Map<string, { help: string; labelKey: string; gauge: Gauge<string> }>()
+  private readonly dynamicGauges = new Map<string, DynamicGaugeSlot>()
   private defaultMetricsEnabled = false
 
   constructor(opts?: MetricsRegistryOptions) {
@@ -159,7 +186,7 @@ export class MetricsRegistry {
   private syncDynamicCollectors(): void {
     const grouped = new Map<
       string,
-      { help: string; labelNames: Set<string>; samples: Array<{ labels?: MetricLabels; value: number }> }
+      { help: string; labelNames: Set<string> | null; samples: Array<{ labels?: MetricLabels; value: number }> }
     >()
     for (const collector of this.collectors.values()) {
       let samples: ReturnType<ScrapeCollector>
@@ -174,11 +201,15 @@ export class MetricsRegistry {
         if (!this.dynamicGauges.has(metricName) && this.promRegistry.getSingleMetric(metricName)) continue
         let group = grouped.get(metricName)
         if (!group) {
-          group = { help: sample.help ?? metricName, labelNames: new Set(), samples: [] }
+          group = { help: sample.help ?? metricName, labelNames: null, samples: [] }
           grouped.set(metricName, group)
         }
         if (sample.labels) {
-          for (const key of Object.keys(sample.labels)) group.labelNames.add(key)
+          const keys = Object.keys(sample.labels)
+          if (keys.length > 0) {
+            if (!group.labelNames) group.labelNames = new Set()
+            for (const key of keys) group.labelNames.add(key)
+          }
         }
         group.samples.push({ labels: sample.labels, value: sample.value })
       }
@@ -192,20 +223,46 @@ export class MetricsRegistry {
     }
 
     for (const [metricName, group] of grouped) {
-      const labelNames = [...group.labelNames].sort()
-      const labelKey = labelNames.join(',')
+      const labelNames = group.labelNames ? [...group.labelNames].sort() : []
+      const labelKey = labelNames.length > 0 ? labelNames.join(',') : ''
       let slot = this.dynamicGauges.get(metricName)
-      if (!slot || slot.labelKey !== labelKey || slot.help !== group.help) {
+      const recreated = !slot || slot.labelKey !== labelKey || slot.help !== group.help
+      if (recreated) {
         this.promRegistry.removeSingleMetric(metricName)
         const gauge = new Gauge({ name: metricName, help: group.help, labelNames, registers: [this.promRegistry] })
-        slot = { help: group.help, labelKey, gauge }
+        slot = {
+          help: group.help,
+          labelKey,
+          labelNames,
+          gauge,
+          activeLabelSignatures: labelNames.length > 0 ? new Set() : null,
+        }
         this.dynamicGauges.set(metricName, slot)
-      } else {
-        slot.gauge.reset()
       }
-      for (const s of group.samples) {
-        if (s.labels && Object.keys(s.labels).length > 0) slot.gauge.set(s.labels, s.value)
-        else slot.gauge.set(s.value)
+
+      if (labelNames.length === 0) {
+        // Unlabeled gauge: directly overwrite the single value without reset()
+        for (const s of group.samples) {
+          slot!.gauge.set(s.value)
+        }
+      } else {
+        const nextSignatures = new Set<string>()
+        for (const s of group.samples) {
+          nextSignatures.add(buildLabelSignature(labelNames, s.labels))
+        }
+        if (!recreated && slot!.activeLabelSignatures) {
+          for (const prev of slot!.activeLabelSignatures) {
+            if (!nextSignatures.has(prev)) {
+              slot!.gauge.reset()
+              break
+            }
+          }
+        }
+        slot!.activeLabelSignatures = nextSignatures
+        for (const s of group.samples) {
+          if (s.labels && Object.keys(s.labels).length > 0) slot!.gauge.set(s.labels, s.value)
+          else slot!.gauge.set(s.value)
+        }
       }
     }
   }

@@ -7,7 +7,9 @@ const FINGERPRINT_CACHE_MAX = 2048
 const MAX_CACHEABLE_SQL_LEN = 4096
 const MAX_FINGERPRINT_LEN = 240
 const SLOW_SQL_MAP_MAX = 500
+const HOT_SQL_MAP_MAX = 500
 const TOP_SLOW_SQL_LIMIT = 50
+const TOP_HOT_SQL_LIMIT = 30
 const DEFAULT_SLOW_SQL_MS = 15
 
 const BLOCK_COMMENT_RE = /\/\*[\s\S]*?\*\//g
@@ -73,6 +75,15 @@ interface SlowSqlRecord {
   durations: RingBuffer<number>
 }
 
+interface HotSqlRecord {
+  fingerprint: string
+  count: number
+  totalMs: number
+  maxMs: number
+  lastRoute: string
+  lastSeenAt: number
+}
+
 export interface RecordedSqlOutcome {
   fingerprint: string
   durationMs: number
@@ -89,6 +100,7 @@ export class SqlProfiler {
   private readonly txDurations = new RingBuffer<number>(512)
   private readonly txStartStack: number[] = []
   private readonly slowSql = new BoundedMap<string, SlowSqlRecord>(SLOW_SQL_MAP_MAX)
+  private readonly hotSql = new BoundedMap<string, HotSqlRecord>(HOT_SQL_MAP_MAX)
   private activeSqlValue: string | null = null
   private lastBlockingSql: { fingerprint: string; ts: number; durationMs: number } | null = null
   private readonly slowThresholdOverride?: number
@@ -129,9 +141,14 @@ export class SqlProfiler {
     return { size: this.slowSql.size, maxSize: this.slowSql.maxSize }
   }
 
+  getHotSqlMapStats(): { size: number; maxSize: number } {
+    return { size: this.hotSql.size, maxSize: this.hotSql.maxSize }
+  }
+
   record(ev: SqlMetricEvent, route = ''): RecordedSqlOutcome {
     const fingerprint = normalizeSqlFingerprint(ev.sql)
     const durationMs = Number.isFinite(ev.durationMs) && ev.durationMs >= 0 ? ev.durationMs : 0
+    const now = Date.now()
     const isBusy =
       ev.errorCode === 'SQLITE_BUSY' ||
       ev.errorCode === 5 ||
@@ -141,7 +158,7 @@ export class SqlProfiler {
     this.totalQueries += 1
     if (isSlow) {
       this.slowQueryCount += 1
-      this.lastBlockingSql = { fingerprint, ts: Date.now(), durationMs }
+      this.lastBlockingSql = { fingerprint, ts: now, durationMs }
     }
     if (isBusy) {
       this.busyCount += 1
@@ -159,6 +176,26 @@ export class SqlProfiler {
       this.recordTxDuration(txMs)
     }
 
+    if (fingerprint) {
+      let hotRec = this.hotSql.get(fingerprint)
+      if (!hotRec) {
+        hotRec = {
+          fingerprint,
+          count: 0,
+          totalMs: 0,
+          maxMs: 0,
+          lastRoute: route,
+          lastSeenAt: now,
+        }
+        this.hotSql.set(fingerprint, hotRec)
+      }
+      hotRec.count += 1
+      hotRec.totalMs += durationMs
+      if (durationMs > hotRec.maxMs) hotRec.maxMs = durationMs
+      if (route) hotRec.lastRoute = route
+      hotRec.lastSeenAt = now
+    }
+
     if (isSlow || isBusy) {
       let rec = this.slowSql.get(fingerprint)
       if (!rec) {
@@ -169,7 +206,7 @@ export class SqlProfiler {
           maxMs: 0,
           busyCount: 0,
           lastRoute: route,
-          lastSeenAt: Date.now(),
+          lastSeenAt: now,
           durations: new RingBuffer<number>(64),
         }
         this.slowSql.set(fingerprint, rec)
@@ -179,7 +216,7 @@ export class SqlProfiler {
       if (durationMs > rec.maxMs) rec.maxMs = durationMs
       if (isBusy) rec.busyCount += 1
       if (route) rec.lastRoute = route
-      rec.lastSeenAt = Date.now()
+      rec.lastSeenAt = now
       rec.durations.push(durationMs)
     }
 
@@ -208,6 +245,18 @@ export class SqlProfiler {
       lastSeenAt: rec.lastSeenAt,
     }))
 
+    const hotEntries = [...this.hotSql.values()]
+    hotEntries.sort((a, b) => b.count - a.count || b.totalMs - a.totalMs)
+    const topHotSql = hotEntries.slice(0, TOP_HOT_SQL_LIMIT).map((rec) => ({
+      fingerprint: rec.fingerprint,
+      count: rec.count,
+      totalMs: round2(rec.totalMs),
+      avgMs: rec.count > 0 ? round2(rec.totalMs / rec.count) : 0,
+      maxMs: round2(rec.maxMs),
+      lastRoute: rec.lastRoute,
+      lastSeenAt: rec.lastSeenAt,
+    }))
+
     return {
       totalQueries: this.totalQueries,
       slowQueryCount: this.slowQueryCount,
@@ -217,6 +266,7 @@ export class SqlProfiler {
       txP95Ms: round2(computePercentile(this.txDurations.toArray(), 0.95)),
       activeSql: this.activeSqlValue,
       topSlowSql,
+      topHotSql,
     }
   }
 
@@ -229,6 +279,7 @@ export class SqlProfiler {
     this.txDurations.clear()
     this.txStartStack.length = 0
     this.slowSql.clear()
+    this.hotSql.clear()
     this.lastBlockingSql = null
   }
 }

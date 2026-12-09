@@ -105,6 +105,32 @@ describe('MetricsRegistry', () => {
     active = false
     assert.ok(!(await regB.renderPrometheus()).includes('ephemeral_gauge'))
     unsub()
+
+    // Labeled dynamic gauges update in-place when label set is stable and drop stale series when label set shrinks
+    let labels = [
+      { cache: 'a', val: 1 },
+      { cache: 'b', val: 2 },
+    ]
+    const unsubLabeled = regB.registerCollector('labeled', () =>
+      labels.map((item) => ({ name: 'labeled_dynamic_gauge', help: 'Labeled gauge', value: item.val, labels: { cache: item.cache } })),
+    )
+    let labeledOut = await regB.renderPrometheus()
+    assert.ok(labeledOut.includes('labeled_dynamic_gauge{cache="a"} 1'))
+    assert.ok(labeledOut.includes('labeled_dynamic_gauge{cache="b"} 2'))
+
+    labels = [
+      { cache: 'a', val: 10 },
+      { cache: 'b', val: 20 },
+    ]
+    labeledOut = await regB.renderPrometheus()
+    assert.ok(labeledOut.includes('labeled_dynamic_gauge{cache="a"} 10'))
+    assert.ok(labeledOut.includes('labeled_dynamic_gauge{cache="b"} 20'))
+
+    labels = [{ cache: 'a', val: 11 }]
+    labeledOut = await regB.renderPrometheus()
+    assert.ok(labeledOut.includes('labeled_dynamic_gauge{cache="a"} 11'))
+    assert.ok(!labeledOut.includes('cache="b"'))
+    unsubLabeled()
   })
 })
 
@@ -145,6 +171,33 @@ describe('SqlProfiler & sqlite-pool observer hook', () => {
     assert.equal(snap.topSlowSql[0]!.count, 2)
     assert.equal(snap.topSlowSql[0]!.maxMs, 40)
     assert.equal(snap.topSlowSql[0]!.lastRoute, 'GET /api/tasks')
+  })
+
+  test('tracks topHotSql for high-frequency fast (<slowSqlMs) queries without polluting topSlowSql', () => {
+    const profiler = new SqlProfiler({ slowSqlMs: 15 })
+    for (let i = 0; i < 25; i += 1) {
+      profiler.record({ sql: `SELECT id FROM fast_poll WHERE id = ${i}`, op: 'get', durationMs: 0.2 }, 'GET /api/poll')
+    }
+    profiler.record({ sql: 'SELECT * FROM heavy_table', op: 'all', durationMs: 30 }, 'GET /api/heavy')
+
+    const snap = profiler.getSnapshot()
+    assert.equal(snap.totalQueries, 26)
+    assert.equal(snap.slowQueryCount, 1)
+    assert.equal(snap.topSlowSql.length, 1)
+    assert.equal(snap.topSlowSql[0]!.fingerprint, 'SELECT * FROM heavy_table')
+
+    assert.ok(Array.isArray(snap.topHotSql))
+    assert.equal(snap.topHotSql!.length, 2)
+    assert.equal(snap.topHotSql![0]!.fingerprint, 'SELECT id FROM fast_poll WHERE id = ?')
+    assert.equal(snap.topHotSql![0]!.count, 25)
+    assert.equal(snap.topHotSql![0]!.totalMs, 5)
+    assert.equal(snap.topHotSql![0]!.avgMs, 0.2)
+    assert.equal(snap.topHotSql![0]!.maxMs, 0.2)
+    assert.equal(snap.topHotSql![0]!.lastRoute, 'GET /api/poll')
+    assert.equal(profiler.getHotSqlMapStats().size, 2)
+
+    profiler.reset()
+    assert.equal(profiler.getSnapshot().topHotSql!.length, 0)
   })
 
   test('setSqliteObserver observes pooled and in-memory SQLite without altering results or errors', () => {
@@ -425,6 +478,7 @@ describe('ObservabilityService & HTTP routes', () => {
     assert.equal(snap.stallSnapshots[0]!.lagMs, 180)
     assert.equal(snap.hotWorkspaces[0]!.workspaceId, 'ws-1')
     assert.ok(snap.caches.some((c) => c.name === 'test-cache' && c.utilization === 0.1))
+    assert.ok(snap.caches.some((c) => c.name === 'obs:hot-sql'))
     assert.equal(snap.profiler.cpuProfiling, false)
     assert.ok(snap.profiler.heapSpaces.length > 0)
 
@@ -548,6 +602,69 @@ describe('ObservabilityService & HTTP routes', () => {
       assert.equal(res.status, 200)
       res = await mock.invoke('GET', '/api/ops/diagnostics')
       assert.equal(res.status, 200)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  test('RuntimeCollector removes event-loop resolution bias while capturing real stalls, GC pauses, and libuv queue latency', async () => {
+    const ctx = new Context()
+    const obs = new ObservabilityService(ctx)
+    const collector = obs.runtimeCollector
+
+    try {
+      collector.start()
+
+      // 1. Wait idle briefly and verify P50 is NOT inflated by timer resolution (~20ms)
+      await new Promise((r) => setTimeout(r, 90))
+      const idleSnap = collector.getRuntimeSnapshot()
+      assert.ok(
+        idleSnap.eventLoop.p50Ms < 15,
+        `Expected idle event loop p50Ms < 15ms (no 20ms resolution inflation), got ${idleSnap.eventLoop.p50Ms}ms`,
+      )
+
+      // 2. Introduce a genuine ~110ms synchronous event-loop block and verify maxMs reports it accurately
+      collector.reset()
+      await new Promise((r) => setTimeout(r, 25))
+      const blockUntil = performance.now() + 110
+      while (performance.now() < blockUntil) {
+        // intentional busy-wait to simulate sync stall
+      }
+      await new Promise((r) => setTimeout(r, 35))
+      const stalledSnap = collector.getRuntimeSnapshot()
+      assert.ok(
+        stalledSnap.eventLoop.maxMs >= 80,
+        `Expected event loop maxMs >= 80ms after 110ms sync block, got ${stalledSnap.eventLoop.maxMs}ms`,
+      )
+
+      // 3. Allocate short-lived objects to trigger real V8 GC and verify PerformanceObserver records it
+      const junk: Array<{ n: number; s: string }> = []
+      for (let i = 0; i < 150_000; i += 1) {
+        junk.push({ n: i, s: 'gc-probe-payload-0123456789' })
+      }
+      junk.length = 0
+      await new Promise((r) => setTimeout(r, 30))
+      const gcSnap = collector.getRuntimeSnapshot()
+      assert.ok(gcSnap.gc.count > 0, `Expected real GC count > 0, got ${gcSnap.gc.count}`)
+      assert.ok(gcSnap.gc.totalPauseMs >= 0)
+      assert.ok(gcSnap.gc.maxPauseMs >= 0)
+      assert.ok(Object.keys(gcSnap.gc.byKind).length > 0)
+
+      // 4. Measure real libuv queue latency and verify timeseries + runtime snapshot wire it
+      const probeMs = await collector.probeLibuvQueue()
+      assert.ok(probeMs !== null && Number.isFinite(probeMs) && probeMs >= 0)
+      const pt = collector.sampleTimeseries()
+      const uvSnap = collector.getRuntimeSnapshot()
+      assert.equal(uvSnap.libuvQueueMs.latest, probeMs)
+      assert.ok(uvSnap.libuvQueueMs.max >= probeMs)
+      assert.equal(pt.libuvMs, probeMs)
+
+      // 5. Reset clears GC & libuv metrics cleanly
+      collector.reset()
+      const resetSnap = collector.getRuntimeSnapshot()
+      assert.equal(resetSnap.gc.count, 0)
+      assert.deepEqual(resetSnap.gc.byKind, {})
+      assert.deepEqual(resetSnap.libuvQueueMs, { latest: 0, p95: 0, max: 0 })
     } finally {
       await ctx.fiber.dispose()
     }

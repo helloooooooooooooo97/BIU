@@ -7,8 +7,16 @@ import { getSqliteObserver, setSqliteObserver } from '@biu/host-storage/sqlite'
 import type {
   CacheStatSnapshot,
   DiagnosticsSnapshot,
+  HotSqlEntry,
   ObservabilityPort,
   RequestTraceContext,
+  RumDiagnosticsSnapshot,
+  RumLongTasksSummary,
+  RumMarkSummary,
+  RumMetricName,
+  RumMetricSummary,
+  RumRating,
+  RumRouteSummary,
   SqlMetricEvent,
 } from '@biu/host-runtime/ports'
 import {
@@ -51,9 +59,18 @@ const SUBPROCESS_WAIT_BUCKETS_MS = [5, 15, 50, 100, 250, 500, 1000, 5000]
 const RUM_LATENCY_BUCKETS_MS = [50, 100, 200, 500, 800, 1800, 2500, 4000, 8000]
 const MAX_TRACKED_ROUTES = 500
 const MAX_RUM_ROUTES = 128
+const MAX_RUM_MARKS = 64
 
-export type RumMetricName = 'LCP' | 'INP' | 'CLS' | 'TTFB' | 'FCP'
-export type RumRating = 'good' | 'needs-improvement' | 'poor'
+export type {
+  HotSqlEntry,
+  RumDiagnosticsSnapshot,
+  RumLongTasksSummary,
+  RumMarkSummary,
+  RumMetricName,
+  RumMetricSummary,
+  RumRating,
+  RumRouteSummary,
+}
 
 export interface RumSampleInput {
   name: string
@@ -63,26 +80,10 @@ export interface RumSampleInput {
   ts?: number
 }
 
-export interface RumMetricSummary {
+interface RumMarkBucket {
   count: number
-  p50: number
-  p75: number
-  p95: number
-  max: number
-  goodRate: number
-}
-
-export interface RumDiagnosticsSnapshot {
-  totalSamples: number
-  metrics: Partial<Record<RumMetricName, RumMetricSummary>>
-  byRoute: Array<{
-    route: string
-    count: number
-    lcpP75Ms?: number
-    inpP75Ms?: number
-    clsP75?: number
-    ttfbP75Ms?: number
-  }>
+  maxMs: number
+  samples: RingBuffer<number>
 }
 
 const VALID_RUM_METRICS = new Set<RumMetricName>(['LCP', 'INP', 'CLS', 'TTFB', 'FCP'])
@@ -161,6 +162,10 @@ export class ObservabilityService extends Service implements ObservabilityPort {
   private readonly httpDurations = new RingBuffer<number>(512)
   private readonly rumMetrics = new Map<RumMetricName, RumBucket>()
   private readonly rumRoutes = new BoundedMap<string, RumRouteBucket>(MAX_RUM_ROUTES)
+  private readonly rumMarks = new BoundedMap<string, RumMarkBucket>(MAX_RUM_MARKS)
+  private rumLongTaskCount = 0
+  private rumLongTaskMaxMs = 0
+  private rumLongTaskBlockingMs = 0
   private rumTotalSamples = 0
   private httpTotalRequests = 0
   private httpError4xx = 0
@@ -254,6 +259,7 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     // Register core internal observability caches so utilization is always visible
     this.registerCacheStat('obs:sql-fingerprints', () => getFingerprintCacheStats())
     this.registerCacheStat('obs:slow-sql', () => this.sqlProfiler.getSlowSqlMapStats())
+    this.registerCacheStat('obs:hot-sql', () => this.sqlProfiler.getHotSqlMapStats())
     this.registerCacheStat('obs:traces', () => this.traceStore.getCacheStats())
     this.registerCacheStat('obs:hot-workspaces', () => this.tenantHotspots.getCacheStats())
 
@@ -466,6 +472,67 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     return accepted
   }
 
+  recordRumTelemetry(telemetry: { longTasks?: unknown; marks?: unknown }): number {
+    let accepted = 0
+    const toValidMs = (raw: unknown): number | undefined => {
+      const n = Number(raw)
+      return Number.isFinite(n) && n >= 0 && n <= 3_600_000 ? n : undefined
+    }
+
+    if (telemetry.longTasks && typeof telemetry.longTasks === 'object' && !Array.isArray(telemetry.longTasks)) {
+      const lt = telemetry.longTasks as { count?: unknown; maxMs?: unknown; totalBlockingMs?: unknown }
+      const rawCount = Number(lt.count)
+      if (Number.isFinite(rawCount) && rawCount > 0 && rawCount <= 100_000) {
+        const count = Math.floor(rawCount)
+        const maxMs = toValidMs(lt.maxMs) ?? 0
+        const tbt = toValidMs(lt.totalBlockingMs) ?? 0
+        this.rumLongTaskCount += count
+        if (maxMs > this.rumLongTaskMaxMs) this.rumLongTaskMaxMs = maxMs
+        this.rumLongTaskBlockingMs += tbt
+        this.rumTotalSamples += 1
+        accepted += 1
+      }
+    }
+
+    if (telemetry.marks && typeof telemetry.marks === 'object' && !Array.isArray(telemetry.marks)) {
+      const entries = Object.entries(telemetry.marks as Record<string, unknown>).slice(0, 32)
+      for (const [rawName, rawVal] of entries) {
+        const markName = String(rawName ?? '').trim().slice(0, 64)
+        if (!markName || !rawVal || typeof rawVal !== 'object' || Array.isArray(rawVal)) continue
+        const m = rawVal as { count?: unknown; lastMs?: unknown; p50Ms?: unknown; p95Ms?: unknown; maxMs?: unknown }
+        const rawCount = Number(m.count)
+        if (!Number.isFinite(rawCount) || rawCount <= 0 || rawCount > 100_000) continue
+        const count = Math.floor(rawCount)
+        const p50 = toValidMs(m.p50Ms)
+        const p95 = toValidMs(m.p95Ms)
+        const last = toValidMs(m.lastMs)
+        const max = toValidMs(m.maxMs)
+        const effectiveMax = max ?? p95 ?? p50 ?? last
+        if (effectiveMax === undefined) continue
+
+        let bucket = this.rumMarks.get(markName)
+        if (!bucket) {
+          bucket = { count: 0, maxMs: 0, samples: new RingBuffer<number>(256) }
+          this.rumMarks.set(markName, bucket)
+        }
+        bucket.count += count
+        if (effectiveMax > bucket.maxMs) bucket.maxMs = effectiveMax
+        if (count === 1) {
+          bucket.samples.push(last ?? p50 ?? effectiveMax)
+        } else if (p50 !== undefined && p95 !== undefined) {
+          bucket.samples.push(p50)
+          bucket.samples.push(p95)
+        } else {
+          bucket.samples.push(p50 ?? last ?? effectiveMax)
+        }
+        this.rumTotalSamples += 1
+        accepted += 1
+      }
+    }
+
+    return accepted
+  }
+
   getRumSnapshot(): RumDiagnosticsSnapshot {
     const metrics: Partial<Record<RumMetricName, RumMetricSummary>> = {}
     for (const [name, bucket] of this.rumMetrics) {
@@ -500,10 +567,33 @@ export class ObservabilityService extends Service implements ObservabilityPort {
           ...(ttfbArr.length > 0 ? { ttfbP75Ms: round2(computePercentile(ttfbArr, 0.75)) } : {}),
         }
       })
+    let marksOut: Record<string, RumMarkSummary> | undefined
+    if (this.rumMarks.size > 0) {
+      marksOut = {}
+      for (const [markName, bucket] of this.rumMarks) {
+        const arr = bucket.samples.toArray()
+        marksOut[markName] = {
+          count: bucket.count,
+          p50Ms: round2(computePercentile(arr, 0.5)),
+          p95Ms: round2(computePercentile(arr, 0.95)),
+          maxMs: round2(bucket.maxMs),
+        }
+      }
+    }
     return {
       totalSamples: this.rumTotalSamples,
       metrics,
       byRoute,
+      ...(this.rumLongTaskCount > 0
+        ? {
+            longTasks: {
+              count: this.rumLongTaskCount,
+              maxMs: round2(this.rumLongTaskMaxMs),
+              totalBlockingMs: round2(this.rumLongTaskBlockingMs),
+            },
+          }
+        : {}),
+      ...(marksOut ? { marks: marksOut } : {}),
     }
   }
 
@@ -545,7 +635,39 @@ export class ObservabilityService extends Service implements ObservabilityPort {
   }
 
   private readGaugeValue(keys: string[], fallback = 0, flat?: Map<string, number>): number {
-    const map = flat ?? this.collectAllGauges()
+    if (flat) {
+      for (const k of keys) {
+        const val = flat.get(k)
+        if (val !== undefined) return val
+      }
+      return fallback
+    }
+    let evaluatedGroups: Map<string, Record<string, number> | null> | null = null
+    for (const k of keys) {
+      const dot = k.indexOf('.')
+      if (dot <= 0) continue
+      const group = k.slice(0, dot)
+      const subKey = k.slice(dot + 1)
+      if (!evaluatedGroups) evaluatedGroups = new Map()
+      let values = evaluatedGroups.get(group)
+      if (values === undefined) {
+        const fn = this.gauges.get(group)
+        if (!fn) {
+          evaluatedGroups.set(group, null)
+          continue
+        }
+        try {
+          const res = fn()
+          values = res && typeof res === 'object' ? res : null
+        } catch {
+          values = null
+        }
+        evaluatedGroups.set(group, values)
+      }
+      const val = values?.[subKey]
+      if (typeof val === 'number' && Number.isFinite(val)) return val
+    }
+    const map = this.collectAllGauges()
     for (const k of keys) {
       const val = map.get(k)
       if (val !== undefined) return val
@@ -571,15 +693,15 @@ export class ObservabilityService extends Service implements ObservabilityPort {
   }
 
   private collectDynamicPrometheusSamples() {
-    const runtime = this.runtimeCollector.getRuntimeSnapshot()
+    const dbFiles = this.runtimeCollector.getDbFilesSnapshot()
     const samples: Array<{ name: string; help?: string; value: number; labels?: Record<string, string> }> = [
       { name: 'biu_http_in_flight_requests', help: 'Currently in-flight HTTP requests', value: this.traceStore.getInFlightCount() },
-      { name: 'biu_sqlite_pool_connections', help: 'Active shared SQLite pool connections', value: runtime.dbFiles.poolConnections },
-      { name: 'biu_sqlite_pool_refs', help: 'Active shared SQLite handle references', value: runtime.dbFiles.poolRefs },
-      { name: 'biu_db_file_bytes', help: 'SQLite database file size in bytes', value: runtime.dbFiles.biuBytes, labels: { file: 'biu.sqlite' } },
-      { name: 'biu_db_file_bytes', help: 'SQLite database file size in bytes', value: runtime.dbFiles.biuWalBytes, labels: { file: 'biu.sqlite-wal' } },
-      { name: 'biu_db_file_bytes', help: 'SQLite database file size in bytes', value: runtime.dbFiles.eventsBytes, labels: { file: 'events.sqlite' } },
-      { name: 'biu_db_file_bytes', help: 'SQLite database file size in bytes', value: runtime.dbFiles.eventsWalBytes, labels: { file: 'events.sqlite-wal' } },
+      { name: 'biu_sqlite_pool_connections', help: 'Active shared SQLite pool connections', value: dbFiles.poolConnections },
+      { name: 'biu_sqlite_pool_refs', help: 'Active shared SQLite handle references', value: dbFiles.poolRefs },
+      { name: 'biu_db_file_bytes', help: 'SQLite database file size in bytes', value: dbFiles.biuBytes, labels: { file: 'biu.sqlite' } },
+      { name: 'biu_db_file_bytes', help: 'SQLite database file size in bytes', value: dbFiles.biuWalBytes, labels: { file: 'biu.sqlite-wal' } },
+      { name: 'biu_db_file_bytes', help: 'SQLite database file size in bytes', value: dbFiles.eventsBytes, labels: { file: 'events.sqlite' } },
+      { name: 'biu_db_file_bytes', help: 'SQLite database file size in bytes', value: dbFiles.eventsWalBytes, labels: { file: 'events.sqlite-wal' } },
     ]
 
     for (const [group, fn] of this.gauges) {
@@ -597,19 +719,27 @@ export class ObservabilityService extends Service implements ObservabilityPort {
       }
     }
 
-    for (const cache of this.collectCacheStats()) {
-      samples.push({
-        name: 'biu_cache_entries',
-        help: 'Current entries in bounded caches',
-        value: cache.size,
-        labels: { cache: cache.name },
-      })
-      samples.push({
-        name: 'biu_cache_utilization_ratio',
-        help: 'Bounded cache utilization ratio (size / maxSize)',
-        value: cache.utilization,
-        labels: { cache: cache.name },
-      })
+    for (const [name, fn] of this.cacheStats) {
+      try {
+        const res = fn()
+        const size = Math.max(0, Number(res?.size) || 0)
+        const maxSize = Math.max(0, Number(res?.maxSize) || 0)
+        const utilization = maxSize > 0 ? round2(size / maxSize) : 0
+        samples.push({
+          name: 'biu_cache_entries',
+          help: 'Current entries in bounded caches',
+          value: size,
+          labels: { cache: name },
+        })
+        samples.push({
+          name: 'biu_cache_utilization_ratio',
+          help: 'Bounded cache utilization ratio (size / maxSize)',
+          value: utilization,
+          labels: { cache: name },
+        })
+      } catch {
+        /* ignore faulty cache stat provider */
+      }
     }
 
     return samples
@@ -621,6 +751,7 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     ws: DiagnosticsSnapshot['ws'],
     sqlite: DiagnosticsSnapshot['sqlite'],
     caches: CacheStatSnapshot[],
+    rum: RumDiagnosticsSnapshot,
   ): { health: 'healthy' | 'degraded' | 'critical'; healthReasons: string[] } {
     const reasons: string[] = []
     let level: 'healthy' | 'degraded' | 'critical' = 'healthy'
@@ -680,6 +811,15 @@ export class ObservabilityService extends Service implements ObservabilityPort {
       if (c.maxSize > 0 && c.utilization >= 0.95) {
         bump('degraded', `Cache ${c.name} near capacity (${c.size}/${c.maxSize})`)
       }
+    }
+
+    const lcp = rum.metrics.LCP
+    if (lcp && lcp.count >= 5 && lcp.p75 > 4000) {
+      bump('degraded', `Frontend LCP p75 poor (${lcp.p75}ms across ${lcp.count} samples)`)
+    }
+    const inp = rum.metrics.INP
+    if (inp && inp.count >= 5 && inp.p75 > 500) {
+      bump('degraded', `Frontend INP p75 poor (${inp.p75}ms across ${inp.count} samples)`)
     }
 
     return { health: level, healthReasons: reasons }
@@ -766,7 +906,8 @@ export class ObservabilityService extends Service implements ObservabilityPort {
       },
     }
 
-    const { health, healthReasons } = this.evaluateHealth(runtime, http, ws, sqlite, caches)
+    const rum = this.getRumSnapshot()
+    const { health, healthReasons } = this.evaluateHealth(runtime, http, ws, sqlite, caches, rum)
     const windowMinutes = window === '5m' ? 5 : window === '15m' ? 15 : 60
 
     return {
@@ -788,7 +929,7 @@ export class ObservabilityService extends Service implements ObservabilityPort {
         cpuProfiling: this.profiler.isCpuProfiling(),
         heapSpaces: this.profiler.getHeapSpaces(),
       },
-      rum: this.getRumSnapshot(),
+      rum,
     }
   }
 
@@ -833,6 +974,10 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     this.mcpErrors = 0
     this.rumMetrics.clear()
     this.rumRoutes.clear()
+    this.rumMarks.clear()
+    this.rumLongTaskCount = 0
+    this.rumLongTaskMaxMs = 0
+    this.rumLongTaskBlockingMs = 0
     this.rumTotalSamples = 0
   }
 }

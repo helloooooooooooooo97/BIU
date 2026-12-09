@@ -543,6 +543,58 @@ export interface CacheStatSnapshot {
   utilization: number
 }
 
+export type RumMetricName = 'LCP' | 'INP' | 'CLS' | 'TTFB' | 'FCP'
+export type RumRating = 'good' | 'needs-improvement' | 'poor'
+
+export interface RumMetricSummary {
+  count: number
+  p50: number
+  p75: number
+  p95: number
+  max: number
+  goodRate: number
+}
+
+export interface RumRouteSummary {
+  route: string
+  count: number
+  lcpP75Ms?: number
+  inpP75Ms?: number
+  clsP75?: number
+  ttfbP75Ms?: number
+}
+
+export interface RumLongTasksSummary {
+  count: number
+  maxMs: number
+  totalBlockingMs: number
+}
+
+export interface RumMarkSummary {
+  count: number
+  p50Ms: number
+  p95Ms: number
+  maxMs: number
+}
+
+export interface RumDiagnosticsSnapshot {
+  totalSamples: number
+  metrics: Partial<Record<RumMetricName, RumMetricSummary>>
+  byRoute: RumRouteSummary[]
+  longTasks?: RumLongTasksSummary
+  marks?: Record<string, RumMarkSummary>
+}
+
+export interface HotSqlEntry {
+  fingerprint: string
+  count: number
+  totalMs: number
+  avgMs: number
+  maxMs: number
+  lastRoute: string
+  lastSeenAt: number
+}
+
 export interface DiagnosticsSnapshot {
   ts: number
   window: '5m' | '15m' | '60m'
@@ -601,6 +653,7 @@ export interface DiagnosticsSnapshot {
     txP95Ms: number
     activeSql: string | null
     topSlowSql: Array<{ fingerprint: string; count: number; totalMs: number; avgMs: number; p95Ms: number; maxMs: number; busyCount: number; lastRoute: string; lastSeenAt: number }>
+    topHotSql?: HotSqlEntry[]
   }
   agentAndRuntime: {
     activeAgents: number
@@ -652,6 +705,7 @@ export interface DiagnosticsSnapshot {
     cpuProfiling: boolean
     heapSpaces: Array<{ name: string; usedBytes: number; sizeBytes: number; availableBytes: number }>
   }
+  rum?: RumDiagnosticsSnapshot
 }
 
 export interface ObservabilityPort {

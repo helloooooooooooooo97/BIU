@@ -58,6 +58,9 @@ let vitalsRegistered = false
 let longTaskCount = 0
 let longTaskMaxMs = 0
 let longTaskBlockingMs = 0
+let flushedLongTaskCount = 0
+let flushedLongTaskBlockingMs = 0
+let pendingLongTaskMaxMs = 0
 let interactionSamples: number[] = []
 let interactionCount = 0
 let interactionWorstMs = 0
@@ -176,11 +179,18 @@ export function flushPerfRum(force = false): boolean {
     snap.vitals.fcpMs !== null
   const hasMarks = Object.keys(snap.marks).length > 0
   if (!force && !hasVitals && !hasMarks && snap.longTasks.count === 0) return false
+  const deltaLongTaskCount = Math.max(0, longTaskCount - flushedLongTaskCount)
+  const deltaLongTaskBlockingMs = Math.max(0, round1(longTaskBlockingMs - flushedLongTaskBlockingMs))
+  const deltaLongTaskMaxMs = deltaLongTaskCount > 0 ? round1(pendingLongTaskMaxMs) : 0
   const payload = {
     ts: Date.now(),
     path: typeof window !== 'undefined' && window.location ? window.location.pathname : '/',
     vitals: snap.vitals,
-    longTasks: snap.longTasks,
+    longTasks: {
+      count: deltaLongTaskCount,
+      maxMs: deltaLongTaskMaxMs,
+      totalBlockingMs: deltaLongTaskBlockingMs,
+    },
     interactions: snap.interactions,
     marks: snap.marks,
   }
@@ -191,7 +201,12 @@ export function flushPerfRum(force = false): boolean {
         ? new Blob([serialized], { type: 'application/json' })
         : serialized
     const ok = navigator.sendBeacon(RUM_BEACON_ENDPOINT, body)
-    if (ok) dirtyForBeacon = false
+    if (ok) {
+      dirtyForBeacon = false
+      flushedLongTaskCount = longTaskCount
+      flushedLongTaskBlockingMs = longTaskBlockingMs
+      pendingLongTaskMaxMs = 0
+    }
     return ok
   } catch {
     return false
@@ -211,6 +226,9 @@ export function resetPerfRum(): void {
   longTaskCount = 0
   longTaskMaxMs = 0
   longTaskBlockingMs = 0
+  flushedLongTaskCount = 0
+  flushedLongTaskBlockingMs = 0
+  pendingLongTaskMaxMs = 0
   interactionSamples = []
   interactionCount = 0
   interactionWorstMs = 0
@@ -318,9 +336,11 @@ export function startPerfRum(): () => void {
           if (!Number.isFinite(duration) || duration <= 0) continue
           longTaskCount += 1
           if (duration > longTaskMaxMs) longTaskMaxMs = duration
+          if (duration > pendingLongTaskMaxMs) pendingLongTaskMaxMs = duration
           if (duration > LONG_TASK_LIMIT_MS) {
             longTaskBlockingMs += duration - LONG_TASK_LIMIT_MS
           }
+          dirtyForBeacon = true
         }
       })
       longTaskObs.observe({ type: 'longtask', buffered: true })

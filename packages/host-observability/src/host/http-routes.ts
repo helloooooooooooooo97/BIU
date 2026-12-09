@@ -20,6 +20,7 @@ export interface ObservabilityRouteTarget {
   captureCpuProfile(durationSec?: number): Promise<Record<string, unknown>>
   isCpuProfiling(): boolean
   recordRumSamples?(samples: ReadonlyArray<{ name: string; value: number; route?: string; rating?: 'good' | 'needs-improvement' | 'poor'; ts?: number }>): number
+  recordRumTelemetry?(telemetry: { longTasks?: unknown; marks?: unknown }): number
   reset(): void
 }
 
@@ -276,21 +277,52 @@ export function registerObservabilityRoutes(
       const raw = body as {
         metrics?: unknown
         samples?: unknown
+        vitals?: unknown
+        longTasks?: unknown
+        marks?: unknown
+        path?: unknown
         name?: unknown
         value?: unknown
         route?: unknown
         rating?: unknown
         ts?: unknown
       }
-      const list = Array.isArray(raw.metrics)
-        ? raw.metrics
-        : Array.isArray(raw.samples)
-          ? raw.samples
-          : raw.name !== undefined
-            ? [raw]
-            : []
-      const accepted = obs.recordRumSamples ? obs.recordRumSamples(list as never) : 0
-      route.send(200, { ok: true, accepted })
+      const routePath = typeof raw.path === 'string' ? raw.path : typeof raw.route === 'string' ? raw.route : undefined
+      const ts = typeof raw.ts === 'number' && Number.isFinite(raw.ts) ? raw.ts : undefined
+
+      let list: unknown[]
+      if (Array.isArray(raw.metrics)) {
+        list = raw.metrics
+      } else if (Array.isArray(raw.samples)) {
+        list = raw.samples
+      } else if (raw.name !== undefined) {
+        list = [raw]
+      } else if (raw.vitals && typeof raw.vitals === 'object' && !Array.isArray(raw.vitals)) {
+        const v = raw.vitals as Record<string, unknown>
+        const vitalMap: ReadonlyArray<readonly [string, 'LCP' | 'INP' | 'CLS' | 'TTFB' | 'FCP']> = [
+          ['lcpMs', 'LCP'],
+          ['inpMs', 'INP'],
+          ['cls', 'CLS'],
+          ['ttfbMs', 'TTFB'],
+          ['fcpMs', 'FCP'],
+        ]
+        list = []
+        for (const [key, name] of vitalMap) {
+          const val = v[key]
+          if (typeof val === 'number' && Number.isFinite(val)) {
+            list.push({ name, value: val, route: routePath, ts })
+          }
+        }
+      } else {
+        list = []
+      }
+
+      const acceptedVitals = obs.recordRumSamples ? obs.recordRumSamples(list as never) : 0
+      const acceptedTelemetry =
+        obs.recordRumTelemetry && (raw.longTasks !== undefined || raw.marks !== undefined)
+          ? obs.recordRumTelemetry({ longTasks: raw.longTasks, marks: raw.marks })
+          : 0
+      route.send(200, { ok: true, accepted: acceptedVitals + acceptedTelemetry })
     },
     { scope: 'host' },
   )
