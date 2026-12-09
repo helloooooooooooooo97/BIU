@@ -77,6 +77,25 @@ function releaseDevServerOnStop() {
   }
 }
 
+// .plugin-dev/<id> 拥有独立 package.json（不在根 workspaces 中），CI 或干净 worktree 里可能未安装其
+// 本地 node_modules。Vitest 跑单测时允许 `vi.mock('three', ...)` 在缺少 .plugin-dev/agent-pond/node_modules
+// 时也能通过 Vite 的 import-analysis 解析，不影响真实打包与本地已安装依赖的场景。
+function vitestPluginDevDepsFallback() {
+  const virtualId = '\0virtual:vitest-three-fallback'
+  return {
+    name: 'vitest-plugin-dev-deps-fallback',
+    async resolveId(id: string, importer?: string) {
+      if (id !== 'three' || !importer?.includes('.plugin-dev/')) return null
+      const resolved = await this.resolve(id, importer, { skipSelf: true })
+      return resolved ?? virtualId
+    },
+    load(id: string) {
+      if (id === virtualId) return 'export {}'
+      return null
+    },
+  }
+}
+
 export default defineConfig(({ command }) => {
   const vitestCompilerMode = isVitest ? resolveVitestReactCompilerMode() : 'off'
   const reactPlugins = isVitest
@@ -115,6 +134,7 @@ export default defineConfig(({ command }) => {
   cacheDir: viteCacheDir,
   plugins: [
     ...reactPlugins,
+    ...(isVitest ? [vitestPluginDevDepsFallback()] : []),
     tailwindcss(),
     stripLegacyKatexFonts(),
     markSucrasePure(),

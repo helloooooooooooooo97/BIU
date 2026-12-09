@@ -4,6 +4,47 @@ import { resolve } from 'node:path'
 import { useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+
+vi.mock('three', () => {
+  class MockColor {
+    constructor(_value?: unknown) {}
+    clone() {
+      return new MockColor()
+    }
+    copy() {
+      return this
+    }
+    lerp() {
+      return this
+    }
+    set() {
+      return this
+    }
+  }
+  class MockVector3 {
+    x: number
+    y: number
+    z: number
+    constructor(x = 0, y = 0, z = 0) {
+      this.x = x
+      this.y = y
+      this.z = z
+    }
+    clone() {
+      return new MockVector3(this.x, this.y, this.z)
+    }
+  }
+  class MockWebGLRenderer {
+    constructor() {
+      throw new Error('WebGL not supported in jsdom')
+    }
+  }
+  return {
+    Color: MockColor,
+    Vector3: MockVector3,
+    WebGLRenderer: MockWebGLRenderer,
+  }
+})
 import {
   createPondFromTemplate,
   type FishRecordView,

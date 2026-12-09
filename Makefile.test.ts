@@ -22,5 +22,5 @@ test('make dev starts the online host and the local host', () => {
 
 test('make pack runs electron:pack', () => {
   const make = readFileSync(resolve(import.meta.dirname, './Makefile'), 'utf8')
-  assert.match(make, /^pack:\n\tnpm run electron:pack/m)
+  assert.match(make, /^pack:(?: .*)?\n\tnpm run electron:pack/m)
 })

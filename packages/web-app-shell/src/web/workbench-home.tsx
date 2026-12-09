@@ -929,7 +929,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
     return cards
       .sort((a, b) => b.updatedAt - a.updatedAt || a.key.localeCompare(b.key))
       .slice(0, 10)
-  }, [agentBanners, locale, recentPages, recentViews, sessions])
+  }, [agentBanners, locale, recentPages, recentViews, sessions, t])
 
   const { needle, grouped: remoteGroups, flat: remoteFlat, busy } = useGlobalSearch({
     sessions,
