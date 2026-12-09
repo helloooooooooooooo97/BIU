@@ -209,12 +209,13 @@ test('renders built-in Clock and Activity Heatmap by default and toggles Focus T
   const persisted = Object.keys(window.localStorage).find((k) => k.includes(HOME_WIDGET_LAYOUT_STORAGE_KEY))
   expect(persisted).toBeTruthy()
 
-  // CSS guard: .workbench-home-canvas.is-drop-active must not shift padding/margin (prevents drag jitter)
+  // CSS guards: drop-active avoids layout jitter and edit selection frame uses sharp corners
   const css = readFileSync(
     resolve(process.cwd(), 'packages/web-app-shell/src/web/workbench-home.css'),
     'utf8',
   )
   expect(css).not.toMatch(/\.workbench-home-canvas\.is-drop-active\s*\{[^}]*(?:padding|margin)\s*:/s)
+  expect(css).toMatch(/\.workbench-home-widget-slot\s*\{[^}]*border-radius:\s*0;/s)
 
   // Reset restores default order and visibility
   fireEvent.click(view.getByTestId('workbench-home-widget-reset'))

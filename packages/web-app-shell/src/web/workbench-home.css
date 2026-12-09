@@ -1159,7 +1159,7 @@
 .workbench-home-widget-slot {
   position: relative;
   min-width: 0;
-  border-radius: 14px;
+  border-radius: 0;
 }
 
 .workbench-home-widget-slot.is-span-2 {
