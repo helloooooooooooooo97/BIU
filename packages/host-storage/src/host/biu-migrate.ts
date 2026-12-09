@@ -584,34 +584,24 @@ export const BIU_MIGRATIONS: Migration[] = [
     `)
   } },
   { version: 20, module: 'host-account', name: 'account.password', up: (db) => {
-    const columns = tableColumnNames(db, 'accounts')
-    if (!columns.includes('password_hash')) {
-      db.exec(`ALTER TABLE accounts ADD COLUMN password_hash TEXT NOT NULL DEFAULT ''`)
+    addColumn(db, 'accounts', 'password_hash', `password_hash TEXT NOT NULL DEFAULT ''`)
+    if (hasTable(db, 'accounts')) {
+      db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS accounts_name ON accounts(name)`)
     }
-    db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS accounts_name ON accounts(name)`)
   } },
   { version: 21, module: 'host-account', name: 'account.workspace-profile', up: (db) => {
-    const columns = tableColumnNames(db, 'workspace_members')
-    if (!columns.includes('display_name')) {
-      db.exec(`ALTER TABLE workspace_members ADD COLUMN display_name TEXT NOT NULL DEFAULT ''`)
-    }
-    if (!columns.includes('avatar')) {
-      db.exec(`ALTER TABLE workspace_members ADD COLUMN avatar TEXT NOT NULL DEFAULT ''`)
-    }
+    addColumn(db, 'workspace_members', 'display_name', `display_name TEXT NOT NULL DEFAULT ''`)
+    addColumn(db, 'workspace_members', 'avatar', `avatar TEXT NOT NULL DEFAULT ''`)
   } },
   { version: 22, module: 'host-account', name: 'account.email', up: (db) => {
     db.exec('DROP INDEX IF EXISTS accounts_name')
-    const columns = tableColumnNames(db, 'accounts')
-    if (!columns.includes('email')) {
-      db.exec(`ALTER TABLE accounts ADD COLUMN email TEXT`)
+    addColumn(db, 'accounts', 'email', `email TEXT`)
+    if (hasTable(db, 'accounts')) {
+      db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS accounts_email ON accounts(email) WHERE email IS NOT NULL AND length(email) > 0`)
     }
-    db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS accounts_email ON accounts(email) WHERE email IS NOT NULL AND length(email) > 0`)
   } },
   { version: 23, module: 'host-account', name: 'account.active-workspace', up: (db) => {
-    const columns = tableColumnNames(db, 'accounts')
-    if (!columns.includes('active_workspace_id')) {
-      db.exec(`ALTER TABLE accounts ADD COLUMN active_workspace_id TEXT NOT NULL DEFAULT ''`)
-    }
+    addColumn(db, 'accounts', 'active_workspace_id', `active_workspace_id TEXT NOT NULL DEFAULT ''`)
   } },
   { version: 24, module: 'host-account', name: 'account.record-grants', up: (db) => {
     db.exec(`
@@ -697,9 +687,7 @@ export const BIU_MIGRATIONS: Migration[] = [
     db.exec(`UPDATE workspace_members SET role = 'member' WHERE role NOT IN ('owner', 'admin', 'member', 'viewer')`)
   } },
   { version: 29, module: 'host-account', name: 'account.external-members', up: (db) => {
-    if (!tableColumnNames(db, 'workspace_members').includes('member_kind')) {
-      db.exec(`ALTER TABLE workspace_members ADD COLUMN member_kind TEXT NOT NULL DEFAULT 'member'`)
-    }
+    addColumn(db, 'workspace_members', 'member_kind', `member_kind TEXT NOT NULL DEFAULT 'member'`)
   } },
   { version: 30, module: 'host-account', name: 'account.invites-and-guests', up: (db) => {
     db.exec(`

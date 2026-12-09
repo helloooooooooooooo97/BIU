@@ -5,6 +5,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, it } from 'vitest'
 import { openAndMigrateBiu } from '@biu/host-storage/migrate'
+import { setSqliteObserver } from '@biu/host-storage/sqlite'
+import { deleteEditorContent, writeEditorContent } from '@biu/host-storage/editor-content'
+import type { SqlMetricEvent } from '@biu/host-runtime/ports'
 import { PagesStore, type WorkspaceFs } from './store.ts'
 import { PageBlocksIndex } from './page-blocks-index.ts'
 import { pageBlocksCollection } from './page-blocks-collection.ts'
@@ -180,6 +183,109 @@ describe('core-page concurrency and caching fixes', () => {
     )
 
     db.close()
+  })
+
+  it('PageBlocksIndex.sync performs zero SQLite writes and skips full table scans when idle, while still detecting mutations', async () => {
+    const dir = makeTempDir('biu-page-blocks-idle-')
+    const fs: WorkspaceFs = {
+      resolve: (rel) => join(dir, rel),
+      read: async () => '',
+      write: async () => undefined,
+      list: async () => [],
+    }
+    const store = new PagesStore(fs, join(dir, 'assets'))
+    const created = await store.create({
+      title: 'Page 1',
+      notes: ':::editorBlock {kind=sandbox plugin=page-sandbox id=idle1111}\n<div>v1</div>\n:::\n',
+    })
+    const index = new PageBlocksIndex(store, { syncFreshMs: 5_000 })
+    const db = await store.sqlite()
+
+    const events: SqlMetricEvent[] = []
+    setSqliteObserver((ev) => events.push(ev))
+    try {
+      // Initial sync indexes the dirty page and records meta
+      const first = await index.sync(10_000)
+      assert.equal(first.scanned, 1)
+      assert.equal(first.dirty, 1)
+      assert.equal(first.lastRunAt, 10_000)
+
+      // Idle sync ticks perform ZERO writes (op === 'run') and ZERO full editor_content scans
+      events.length = 0
+      const idle1 = await index.sync(25_000)
+      const idle2 = await index.sync(40_000)
+      assert.equal(idle1.scanned, 0)
+      assert.equal(idle1.dirty, 0)
+      assert.equal(idle1.lastRunAt, 10_000)
+      assert.equal(idle2.lastRunAt, 10_000)
+      const idleWrites = events.filter((ev) => ev.op === 'run')
+      const idleFullScans = events.filter(
+        (ev) => ev.op === 'all' && ev.sql.includes('SELECT collection, record_id AS page_id, updated_at AS page_updated_at FROM editor_content'),
+      )
+      assert.equal(idleWrites.length, 0, `expected 0 SQLite writes on idle ticks, got: ${idleWrites.map((e) => e.sql).join('; ')}`)
+      assert.equal(idleFullScans.length, 0, 'expected idle fast-path to skip full editor_content scans')
+
+      // syncIfStale right after an idle tick stays fresh without querying SQLite at all
+      events.length = 0
+      const fresh = await index.syncIfStale(41_000, 5_000)
+      assert.equal(fresh.scanned, 0)
+      assert.equal(fresh.lastRunAt, 10_000)
+      assert.equal(events.length, 0)
+
+      // Direct reindexPage updates both editor_content and cover; next sync verifies clean with ZERO writes
+      const secondPage = await store.create({
+        title: 'Page 2',
+        notes: ':::editorBlock {kind=sandbox plugin=page-sandbox id=idle2222}\n<div>v2</div>\n:::\n',
+      })
+      await index.reindexPage(secondPage)
+      events.length = 0
+      const afterReindex = await index.sync(55_000)
+      assert.equal(afterReindex.scanned, 0)
+      assert.equal(afterReindex.dirty, 0)
+      assert.equal(events.filter((ev) => ev.op === 'run').length, 0)
+
+      // Delete + replace with the EXACT SAME updated_at timestamp is still detected via rowid change
+      const sameTs = Number(
+        (
+          db
+            .prepare(`SELECT updated_at FROM editor_content WHERE collection = '/pages' AND record_id = ?`)
+            .get(created.id) as { updated_at: number }
+        ).updated_at,
+      )
+      db.prepare(`DELETE FROM editor_content WHERE collection = '/pages' AND record_id = ?`).run(created.id)
+      db.prepare(
+        `INSERT INTO editor_content (collection, record_id, body, updated_at, version, format, doc_json)
+         VALUES ('/pages', 'replaced-page', ':::editorBlock {kind=sandbox plugin=page-sandbox id=repl3333}\n<div>v3</div>\n:::\n', ?, 1, 'markdown', '')`,
+      ).run(sameTs)
+      const afterReplace = await index.sync(70_000)
+      assert.equal(afterReplace.scanned, 1)
+      assert.equal(afterReplace.dirty, 1)
+      const listed = await index.list()
+      assert.equal(listed.some((row) => row.blockId === 'repl3333'), true)
+      assert.equal(listed.some((row) => row.blockId === 'idle1111'), false)
+
+      // Direct non-page editor_content update is also detected after idle
+      writeEditorContent(
+        db,
+        '/skills',
+        's-idle',
+        ':::editorBlock {kind=sandbox plugin=page-sandbox id=skil4444}\n<div>skill</div>\n:::\n',
+      )
+      const afterSkill = await index.sync(85_000)
+      assert.equal(afterSkill.scanned, 1)
+      assert.equal((await index.list()).some((row) => row.blockId === 'skil4444'), true)
+
+      // Deletion cleans up cover and subsequent idle tick returns to 0 writes
+      deleteEditorContent(db, '/skills', 's-idle')
+      await index.sync(100_000)
+      events.length = 0
+      await index.sync(115_000)
+      assert.equal(events.filter((ev) => ev.op === 'run').length, 0)
+      assert.equal(events.filter((ev) => ev.op === 'exec' && ev.errorCode !== undefined).length, 0)
+    } finally {
+      setSqliteObserver(null)
+      db.close()
+    }
   })
 
   it('sql-query caches hasTable(db, name) per DatabaseSync handle without re-querying sqlite_master', () => {

@@ -140,7 +140,7 @@ export function runInImmediateTransaction<T>(db: DatabaseSync, fn: () => T): T {
   }
 
   const depth = activeTxDepth.get(db) ?? 0
-  if (depth > 0) {
+  if (depth > 0 || Boolean((db as unknown as { isTransaction?: boolean }).isTransaction)) {
     return runWithSavepoint()
   }
 
@@ -275,7 +275,7 @@ export class ChannelDbHandle {
     if (!this.schemaReady.has(conn)) {
       ensureChannelsSchema(conn)
       const cols = (conn.prepare(`PRAGMA table_info(channels)`).all() as Array<{ name: string }>).map((c) => c.name)
-      if (!cols.includes('config_json')) {
+      if (cols.length > 0 && !cols.includes('config_json')) {
         conn.exec(`ALTER TABLE channels ADD COLUMN config_json TEXT NOT NULL DEFAULT '{}'`)
       }
       conn.exec(

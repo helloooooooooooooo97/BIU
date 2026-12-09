@@ -22,8 +22,98 @@ export const PAGE_BLOCK_WARM_LIMIT = 8
 export const PAGE_BLOCK_TICK_MS = 15_000
 export const PAGE_BLOCK_SYNC_FRESH_MS = 3_000
 export const EDITOR_BLOCK_COLLECTIONS = ['/pages', '/tags', '/skills', '/plugins'] as const
+const EDITOR_BLOCK_COLLECTION_PLACEHOLDERS = EDITOR_BLOCK_COLLECTIONS.map(() => '?').join(',')
 
 type Cover = { collection: string; page_id: string; page_updated_at: number }
+type SyncSnapshot = {
+  liveCount: number
+  liveMaxUpdatedAt: number
+  liveMinUpdatedAt: number
+  liveSumUpdatedAtMod: number
+  liveMaxRowid: number
+  liveSumRowidMod: number
+  coverCount: number
+  coverMaxUpdatedAt: number
+  coverMinUpdatedAt: number
+  coverSumUpdatedAtMod: number
+  coverMaxRowid: number
+  coverSumRowidMod: number
+}
+
+function readSyncSnapshot(db: import('node:sqlite').DatabaseSync): SyncSnapshot {
+  const live = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt,
+              COALESCE(MAX(updated_at), 0) AS max_at,
+              COALESCE(MIN(updated_at), 0) AS min_at,
+              COALESCE(SUM(updated_at % 1000000000), 0) AS sum_at_mod,
+              COALESCE(MAX(rowid), 0) AS max_rowid,
+              COALESCE(SUM(rowid % 1000000000), 0) AS sum_rowid_mod
+       FROM editor_content
+       WHERE collection IN (${EDITOR_BLOCK_COLLECTION_PLACEHOLDERS})`,
+    )
+    .get(...EDITOR_BLOCK_COLLECTIONS) as
+    | {
+        cnt?: number
+        max_at?: number
+        min_at?: number
+        sum_at_mod?: number
+        max_rowid?: number
+        sum_rowid_mod?: number
+      }
+    | undefined
+  const cover = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt,
+              COALESCE(MAX(page_updated_at), 0) AS max_at,
+              COALESCE(MIN(page_updated_at), 0) AS min_at,
+              COALESCE(SUM(page_updated_at % 1000000000), 0) AS sum_at_mod,
+              COALESCE(MAX(rowid), 0) AS max_rowid,
+              COALESCE(SUM(rowid % 1000000000), 0) AS sum_rowid_mod
+       FROM page_block_cover`,
+    )
+    .get() as
+    | {
+        cnt?: number
+        max_at?: number
+        min_at?: number
+        sum_at_mod?: number
+        max_rowid?: number
+        sum_rowid_mod?: number
+      }
+    | undefined
+  return {
+    liveCount: Number(live?.cnt ?? 0),
+    liveMaxUpdatedAt: Number(live?.max_at ?? 0),
+    liveMinUpdatedAt: Number(live?.min_at ?? 0),
+    liveSumUpdatedAtMod: Number(live?.sum_at_mod ?? 0),
+    liveMaxRowid: Number(live?.max_rowid ?? 0),
+    liveSumRowidMod: Number(live?.sum_rowid_mod ?? 0),
+    coverCount: Number(cover?.cnt ?? 0),
+    coverMaxUpdatedAt: Number(cover?.max_at ?? 0),
+    coverMinUpdatedAt: Number(cover?.min_at ?? 0),
+    coverSumUpdatedAtMod: Number(cover?.sum_at_mod ?? 0),
+    coverMaxRowid: Number(cover?.max_rowid ?? 0),
+    coverSumRowidMod: Number(cover?.sum_rowid_mod ?? 0),
+  }
+}
+
+function sameSyncSnapshot(a: SyncSnapshot, b: SyncSnapshot): boolean {
+  return (
+    a.liveCount === b.liveCount &&
+    a.liveMaxUpdatedAt === b.liveMaxUpdatedAt &&
+    a.liveMinUpdatedAt === b.liveMinUpdatedAt &&
+    a.liveSumUpdatedAtMod === b.liveSumUpdatedAtMod &&
+    a.liveMaxRowid === b.liveMaxRowid &&
+    a.liveSumRowidMod === b.liveSumRowidMod &&
+    a.coverCount === b.coverCount &&
+    a.coverMaxUpdatedAt === b.coverMaxUpdatedAt &&
+    a.coverMinUpdatedAt === b.coverMinUpdatedAt &&
+    a.coverSumUpdatedAtMod === b.coverSumUpdatedAtMod &&
+    a.coverMaxRowid === b.coverMaxRowid &&
+    a.coverSumRowidMod === b.coverSumRowidMod
+  )
+}
 const PAGE_BLOCK_INDEX_COLUMNS =
   'collection, page_id, block_id, kind, plugin, title, page_title, data_json, page_created_at, page_updated_at'
 
@@ -126,7 +216,9 @@ export type PageBlockSyncResult = { scanned: number; dirty: number; lastRunAt: n
 export class PageBlocksIndex {
   private syncInFlight: Promise<PageBlockSyncResult> | null = null
   private lastSyncedAt = 0
+  private lastCheckedAt = 0
   private lastRemainingDirty = 0
+  private cleanSnapshots = new WeakMap<import('node:sqlite').DatabaseSync, SyncSnapshot>()
 
   constructor(
     private store: PagesStore,
@@ -294,7 +386,7 @@ export class PageBlocksIndex {
 
   async syncIfStale(now = Date.now(), maxAgeMs = this.syncFreshMs()): Promise<PageBlockSyncResult> {
     if (this.syncInFlight) return this.syncInFlight
-    if (this.lastSyncedAt > 0 && this.lastRemainingDirty === 0 && now - this.lastSyncedAt < maxAgeMs) {
+    if (this.lastCheckedAt > 0 && this.lastRemainingDirty === 0 && now - this.lastCheckedAt < maxAgeMs) {
       return { scanned: 0, dirty: 0, lastRunAt: this.lastSyncedAt }
     }
     return this.sync(now)
@@ -311,17 +403,29 @@ export class PageBlocksIndex {
 
   private async syncNow(now: number): Promise<PageBlockSyncResult> {
     const db = await this.db()
+    const cachedClean = this.cleanSnapshots.get(db)
+    const canFastPath = this.lastSyncedAt > 0 && this.lastRemainingDirty === 0 && cachedClean !== undefined
+    const beforeSnap = canFastPath ? readSyncSnapshot(db) : null
+    if (canFastPath && beforeSnap && sameSyncSnapshot(cachedClean, beforeSnap)) {
+      this.lastCheckedAt = now
+      return { scanned: 0, dirty: 0, lastRunAt: this.lastSyncedAt }
+    }
+
     const liveRows = db
       .prepare(
         `SELECT collection, record_id AS page_id, updated_at AS page_updated_at FROM editor_content
-         WHERE collection IN (${EDITOR_BLOCK_COLLECTIONS.map(() => '?').join(',')})`,
+         WHERE collection IN (${EDITOR_BLOCK_COLLECTION_PLACEHOLDERS})`,
       )
       .all(...EDITOR_BLOCK_COLLECTIONS) as Cover[]
     const live = new Set(liveRows.map((item) => coverKey(item.collection, item.page_id)))
     const covers = (db.prepare('SELECT collection, page_id, page_updated_at FROM page_block_cover').all() as Cover[])
     const coverAt = new Map(covers.map((item) => [coverKey(item.collection, item.page_id), item.page_updated_at]))
+    let droppedCount = 0
     for (const item of covers) {
-      if (!live.has(coverKey(item.collection, item.page_id))) await this.dropRecord(item.collection, item.page_id)
+      if (!live.has(coverKey(item.collection, item.page_id))) {
+        await this.dropRecord(item.collection, item.page_id)
+        droppedCount += 1
+      }
     }
     const dirty = liveRows.filter((row) => (coverAt.get(coverKey(row.collection, row.page_id)) ?? -1) < row.page_updated_at)
     const hotCut = now - this.hotWindowMs()
@@ -335,18 +439,29 @@ export class PageBlocksIndex {
       .sort((a, b) => b.page_updated_at - a.page_updated_at || coverKey(a.collection, a.page_id).localeCompare(coverKey(b.collection, b.page_id)))
       .slice(0, this.warmLimit())
     const batch = [...takeHot, ...warm]
+    let failedCount = 0
     for (const slim of batch) {
       try {
         await this.reindexRecord(slim.collection, slim.page_id, { updatedAt: slim.page_updated_at })
       } catch {
+        failedCount += 1
         /* 单条索引失败不拖垮 host */
       }
     }
-    await this.writeMeta('last_run_at', String(now))
-    await this.writeMeta('last_batch', String(batch.length))
-    this.lastSyncedAt = now
-    this.lastRemainingDirty = Math.max(0, dirty.length - batch.length)
-    return { scanned: batch.length, dirty: dirty.length, lastRunAt: now }
+    const shouldWriteMeta = batch.length > 0 || droppedCount > 0 || this.lastSyncedAt === 0
+    if (shouldWriteMeta) {
+      await this.writeMeta('last_run_at', String(now))
+      await this.writeMeta('last_batch', String(batch.length))
+      this.lastSyncedAt = now
+    }
+    this.lastCheckedAt = now
+    this.lastRemainingDirty = Math.max(0, dirty.length - batch.length) + failedCount
+    if (this.lastRemainingDirty === 0) {
+      this.cleanSnapshots.set(db, batch.length === 0 && droppedCount === 0 && beforeSnap ? beforeSnap : readSyncSnapshot(db))
+    } else {
+      this.cleanSnapshots.delete(db)
+    }
+    return { scanned: batch.length, dirty: dirty.length, lastRunAt: this.lastSyncedAt }
   }
 
   async list() {

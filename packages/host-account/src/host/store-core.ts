@@ -798,11 +798,14 @@ export class StoreCore {
 
     try {
       let ownTx = false
-      try {
-        this.db.exec('BEGIN IMMEDIATE')
-        ownTx = true
-      } catch (error) {
-        if (!/within a transaction/i.test(String(error))) throw error
+      const inTx = Boolean((this.db as unknown as { isTransaction?: boolean }).isTransaction)
+      if (!inTx) {
+        try {
+          this.db.exec('BEGIN IMMEDIATE')
+          ownTx = true
+        } catch (error) {
+          if (!/within a transaction/i.test(String(error))) throw error
+        }
       }
       try {
         writeBatch()

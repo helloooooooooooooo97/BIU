@@ -11,6 +11,8 @@ import {
   SESSION_FORCE_REPLACE,
 } from './sqlite-session-store.ts'
 import { openAndMigrateBiu } from '@biu/host-storage/migrate'
+import { setSqliteObserver } from '@biu/host-storage/sqlite'
+import type { SqlMetricEvent } from '@biu/host-runtime/ports'
 import { rebuildHealedEvents } from '@biu/host-sessions'
 
 const require = createRequire(import.meta.url)
@@ -481,5 +483,41 @@ test('SqliteSessionStore ensures covering indexes and uses index scans in EXPLAI
     assert.equal(peeked?.lastMessageAt, 1005)
   } finally {
     store.close()
+  }
+})
+
+test('SqliteSessionStore open and reopen produce zero SQLite exec errors', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'biu-session-idempotent-'))
+  dirs.push(dir)
+  const biuPath = join(dir, 'biu.sqlite')
+  const eventsPath = join(dir, 'events.sqlite')
+
+  const events: SqlMetricEvent[] = []
+  setSqliteObserver((ev) => events.push(ev))
+  try {
+    // 1. Fresh open (migrates + adds last_message_at/first_event_at)
+    const first = await ensureSqliteSessionStore(biuPath, eventsPath)
+    await first.save({
+      id: 'sess-idem-1',
+      version: SESSION_FORMAT_VERSION,
+      events: [{ seq: 0, ts: 1000, type: 'session/open', version: SESSION_FORMAT_VERSION }],
+    })
+    first.close()
+
+    const freshExecErrors = events.filter((ev) => ev.op === 'exec' && ev.errorCode !== undefined)
+    assert.deepEqual(freshExecErrors, [], `expected 0 exec errors on fresh open, got: ${JSON.stringify(freshExecErrors)}`)
+
+    // 2. Reopen already-migrated DB (base + workspace shard)
+    events.length = 0
+    const reopened = await ensureSqliteSessionStore(biuPath, eventsPath)
+    try {
+      await reopened.listSummaries({ workspaceId: 'ws-idem-1' })
+      const reopenExecErrors = events.filter((ev) => ev.op === 'exec' && ev.errorCode !== undefined)
+      assert.deepEqual(reopenExecErrors, [], `expected 0 exec errors on reopen, got: ${JSON.stringify(reopenExecErrors)}`)
+    } finally {
+      reopened.close()
+    }
+  } finally {
+    setSqliteObserver(null)
   }
 })
