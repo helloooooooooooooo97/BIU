@@ -7,19 +7,34 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type DragEvent,
   type KeyboardEvent,
   type MouseEvent,
 } from 'react'
+import { createPortal } from 'react-dom'
+import {
+  DndContext,
+  DragOverlay,
+  KeyboardSensor,
+  MeasuringStrategy,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+  type DragOverEvent,
+  type DragStartEvent,
+} from '@dnd-kit/core'
+import { sortableKeyboardCoordinates } from '@dnd-kit/sortable'
 import { t as i18nT } from '@biu/public-i18n'
 import { useI18n } from '@biu/public-i18n/react'
 import './locales/index.ts'
 import {
   AdjustmentsHorizontalIcon,
   BellIcon,
+  CalendarDaysIcon,
   ClockIcon,
   DocumentTextIcon,
+  FireIcon,
   MagnifyingGlassIcon,
+  PencilSquareIcon,
   PlusIcon,
   SparklesIcon,
   Squares2X2Icon,
@@ -50,13 +65,13 @@ import {
 import { inspectorCollectionMeta, localizeBuiltinViewTitle } from './inspector-panels.ts'
 import { localizeSessionMascotTitle } from '@biu/types/session'
 import {
-  HOME_WIDGET_DND_MIME,
+  HOME_CANVAS_DROPPABLE_ID,
   addHomeWidgetToLayout,
   buildDefaultHomeWidgetLayout,
-  decodeHomeWidgetDragPayload,
   loadHomeWidgetLayout,
+  moveHomeWidgetInLayout,
+  parseHomeWidgetDndId,
   reconcileHomeWidgetLayout,
-  reorderHomeWidgetLayout,
   saveHomeWidgetLayout,
   setHomeWidgetVisible,
   toggleHomeWidgetSpan,
@@ -69,7 +84,20 @@ import {
   type HomeWidgetSpan,
   type HomeWidgetTone,
 } from './home-widgets.ts'
-import { HomeWidgetLibraryDrawer, HomeWidgetSlot } from './home-widget-library.tsx'
+import {
+  HomeWidgetCanvas,
+  HomeWidgetDragPreview,
+  HomeWidgetLibraryDrawer,
+  HomeWidgetPointerSensor,
+  HomeWidgetSlot,
+  homeWidgetCollisionDetection,
+} from './home-widget-library.tsx'
+import {
+  HomeActivityHeatmapWidget,
+  HomeClockWidget,
+  HomePomodoroWidget,
+  HomeQuickNoteWidget,
+} from './home-builtin-widgets.tsx'
 import {
   SEARCH_SCOPES,
   SearchHitRow,
@@ -1438,8 +1466,11 @@ export const WorkbenchHome = memo(function WorkbenchHome({
   const slotEntries = useOptionalHomeSlotEntries()
   const [libraryOpen, setLibraryOpen] = useState(false)
   const [activeDrag, setActiveDrag] = useState<HomeWidgetDragPayload | null>(null)
-  const [dropTarget, setDropTarget] = useState<{ id: string; side: 'before' | 'after' } | null>(null)
-  const [canvasDropOver, setCanvasDropOver] = useState(false)
+  const [libraryOverTargetId, setLibraryOverTargetId] = useState<string | null>(null)
+  const dndSensors = useSensors(
+    useSensor(HomeWidgetPointerSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  )
 
   const groupedOffers = useMemo(() => {
     const core = enrichedOffers.filter(
@@ -2034,6 +2065,34 @@ export const WorkbenchHome = memo(function WorkbenchHome({
       render: renderActivityWidget,
     },
     {
+      id: 'clock',
+      title: t('workbench.home.widgets.clockTitle'),
+      description: t('workbench.home.widgets.descClock'),
+      category: 'workspace',
+      icon: ClockIcon,
+      tone: 'emphasis',
+      defaultSpan: 1,
+      resizable: true,
+      defaultVisible: true,
+      framed: false,
+      order: 55,
+      render: (_ctx, { span }) => <HomeClockWidget span={span} />,
+    },
+    {
+      id: 'activity-heatmap',
+      title: t('workbench.home.widgets.heatmapTitle'),
+      description: t('workbench.home.widgets.descHeatmap'),
+      category: 'activity',
+      icon: CalendarDaysIcon,
+      tone: 'green',
+      defaultSpan: 1,
+      resizable: true,
+      defaultVisible: true,
+      framed: false,
+      order: 56,
+      render: (ctx, { span }) => <HomeActivityHeatmapWidget ctx={ctx} span={span} />,
+    },
+    {
       id: 'active-agents',
       title: t('workbench.home.widgets.activeAgentsTitle'),
       description: t('workbench.home.widgets.descActiveAgents'),
@@ -2046,6 +2105,34 @@ export const WorkbenchHome = memo(function WorkbenchHome({
       framed: false,
       order: 60,
       render: renderActiveAgentsWidget,
+    },
+    {
+      id: 'pomodoro',
+      title: t('workbench.home.widgets.pomodoroTitle'),
+      description: t('workbench.home.widgets.descPomodoro'),
+      category: 'workspace',
+      icon: FireIcon,
+      tone: 'orange',
+      defaultSpan: 1,
+      resizable: true,
+      defaultVisible: false,
+      framed: false,
+      order: 65,
+      render: () => <HomePomodoroWidget />,
+    },
+    {
+      id: 'quick-note',
+      title: t('workbench.home.widgets.quickNoteTitle'),
+      description: t('workbench.home.widgets.descQuickNote'),
+      category: 'workspace',
+      icon: PencilSquareIcon,
+      tone: 'blue',
+      defaultSpan: 1,
+      resizable: true,
+      defaultVisible: false,
+      framed: false,
+      order: 70,
+      render: (ctx) => <HomeQuickNoteWidget ctx={ctx} />,
     },
   ]
 
@@ -2089,43 +2176,39 @@ export const WorkbenchHome = memo(function WorkbenchHome({
     commitLayout(buildDefaultHomeWidgetLayout(allWidgetDefs))
   }
 
-  const handleDropOnWidget = (
-    payload: HomeWidgetDragPayload,
-    targetId: string,
-    side: 'before' | 'after',
-  ) => {
-    if (payload.origin === 'library') {
-      commitLayout(addHomeWidgetToLayout(effectiveLayout, allWidgetDefs, payload.id, targetId, side))
-    } else {
-      commitLayout(reorderHomeWidgetLayout(effectiveLayout, payload.id, targetId, side))
-    }
-    setActiveDrag(null)
-    setDropTarget(null)
-    setCanvasDropOver(false)
+  const handleDndStart = (event: DragStartEvent) => {
+    const parsed = parseHomeWidgetDndId(String(event.active.id))
+    setActiveDrag(parsed)
+    setLibraryOverTargetId(null)
   }
 
-  const handleCanvasDragOver = (event: DragEvent<HTMLDivElement>) => {
-    if (!activeDrag && !event.dataTransfer?.types?.includes(HOME_WIDGET_DND_MIME)) return
-    event.preventDefault()
-    if (event.dataTransfer) {
-      event.dataTransfer.dropEffect = activeDrag?.origin === 'library' ? 'copy' : 'move'
-    }
-    if (!canvasDropOver) setCanvasDropOver(true)
+  const handleDndOver = (event: DragOverEvent) => {
+    const parsed = parseHomeWidgetDndId(String(event.active.id))
+    if (!parsed || parsed.origin !== 'library') return
+    const overId = event.over ? String(event.over.id) : null
+    const nextTarget =
+      overId && overId !== HOME_CANVAS_DROPPABLE_ID && overId !== parsed.id ? overId : null
+    setLibraryOverTargetId((prev) => (prev === nextTarget ? prev : nextTarget))
   }
 
-  const handleCanvasDrop = (event: DragEvent<HTMLDivElement>) => {
-    event.preventDefault()
-    const raw =
-      event.dataTransfer?.getData(HOME_WIDGET_DND_MIME) ||
-      event.dataTransfer?.getData('text/plain') ||
-      ''
-    const payload = decodeHomeWidgetDragPayload(raw) ?? activeDrag
-    if (payload && payload.origin === 'library') {
-      commitLayout(addHomeWidgetToLayout(effectiveLayout, allWidgetDefs, payload.id))
+  const handleDndCancel = () => {
+    setActiveDrag(null)
+    setLibraryOverTargetId(null)
+  }
+
+  const handleDndEnd = (event: DragEndEvent) => {
+    const payload = parseHomeWidgetDndId(String(event.active.id))
+    const overId = event.over ? String(event.over.id) : null
+    if (payload && overId) {
+      if (payload.origin === 'library') {
+        const targetWidgetId = overId === HOME_CANVAS_DROPPABLE_ID ? undefined : overId
+        commitLayout(addHomeWidgetToLayout(effectiveLayout, allWidgetDefs, payload.id, targetWidgetId, 'before'))
+      } else if (overId !== HOME_CANVAS_DROPPABLE_ID && overId !== payload.id) {
+        commitLayout(moveHomeWidgetInLayout(effectiveLayout, payload.id, overId))
+      }
     }
     setActiveDrag(null)
-    setDropTarget(null)
-    setCanvasDropOver(false)
+    setLibraryOverTargetId(null)
   }
 
   const widgetContext: HomeWidgetContext = {
@@ -2149,117 +2232,107 @@ export const WorkbenchHome = memo(function WorkbenchHome({
   const visibleLayoutItems = effectiveLayout.filter(
     (item) => item.visible && defsById.has(item.id),
   )
+  const visibleWidgetIds = visibleLayoutItems.map((item) => item.id)
+  const activeDragDef = activeDrag ? defsById.get(activeDrag.id) : undefined
+  const activeDragSpan: HomeWidgetSpan = activeDragDef
+    ? (effectiveLayout.find((item) => item.id === activeDragDef.id)?.span ?? activeDragDef.defaultSpan ?? 1) === 2
+      ? 2
+      : 1
+    : 1
+
+  const dragOverlayNode = (
+    <DragOverlay dropAnimation={null} zIndex={260}>
+      {activeDragDef ? <HomeWidgetDragPreview def={activeDragDef} span={activeDragSpan} /> : null}
+    </DragOverlay>
+  )
 
   return (
-    <div
-      className={`workbench-home${isFullWidth ? ' is-full-width' : ''}${libraryOpen ? ' is-library-open' : ''}`}
-      data-testid="workbench-home"
+    <DndContext
+      sensors={dndSensors}
+      collisionDetection={homeWidgetCollisionDetection}
+      measuring={{ droppable: { strategy: MeasuringStrategy.Always } }}
+      onDragStart={handleDndStart}
+      onDragOver={handleDndOver}
+      onDragEnd={handleDndEnd}
+      onDragCancel={handleDndCancel}
     >
-      <div className="workbench-home-scroll" ref={scrollRef}>
-        <div className="workbench-home-inner">
-          {/* Fixed Skeleton: Greeting + Unified Search Bar + Widget Library trigger */}
-          <header className="workbench-home-hero" data-testid="workbench-home-skeleton">
-            <div className="workbench-home-hero-bar">
-              <button
-                type="button"
-                className={`workbench-home-widgets-btn${libraryOpen ? ' is-active' : ''}`}
-                aria-expanded={libraryOpen}
-                data-testid="workbench-home-widgets-toggle"
-                onClick={() => setLibraryOpen((open) => !open)}
-              >
-                <AdjustmentsHorizontalIcon className="size-3.5 shrink-0" />
-                <span>{t('workbench.home.widgets.customize')}</span>
-              </button>
-            </div>
-            <h1 className="workbench-home-greeting" data-testid="workbench-home-greeting">
-              {greetingText}
-            </h1>
-            {renderSearchBarAndResults()}
-          </header>
-
-          {/* Modular Draggable Home Widgets Canvas */}
-          <div
-            className={`workbench-home-canvas${canvasDropOver ? ' is-drop-active' : ''}`}
-            data-testid="workbench-home-canvas"
-            aria-label={t('workbench.home.widgets.canvasAria')}
-            onDragOver={handleCanvasDragOver}
-            onDragLeave={(event) => {
-              const related = event.relatedTarget as Node | null
-              if (related && event.currentTarget.contains(related)) return
-              setCanvasDropOver(false)
-            }}
-            onDrop={handleCanvasDrop}
-          >
-            {visibleLayoutItems.length ? (
-              visibleLayoutItems.map((item) => {
-                const def = defsById.get(item.id)
-                if (!def) return null
-                const span: HomeWidgetSpan = item.span === 2 ? 2 : 1
-                return (
-                  <HomeWidgetSlot
-                    key={def.id}
-                    def={def}
-                    span={span}
-                    isDragging={activeDrag?.id === def.id}
-                    dropSide={dropTarget?.id === def.id ? dropTarget.side : null}
-                    activeDrag={activeDrag}
-                    onDragStartWidget={(payload) => setActiveDrag(payload)}
-                    onDragEndWidget={() => {
-                      setActiveDrag(null)
-                      setDropTarget(null)
-                      setCanvasDropOver(false)
-                    }}
-                    onDragOverWidget={(targetId, side) => {
-                      setCanvasDropOver(false)
-                      setDropTarget((prev) =>
-                        prev && prev.id === targetId && prev.side === side
-                          ? prev
-                          : { id: targetId, side },
-                      )
-                    }}
-                    onDragLeaveWidget={(targetId) => {
-                      setDropTarget((prev) => (prev?.id === targetId ? null : prev))
-                    }}
-                    onDropOnWidget={handleDropOnWidget}
-                    onToggleSpan={handleToggleWidgetSpan}
-                    onHide={handleHideWidget}
-                  >
-                    {def.render(widgetContext, { span })}
-                  </HomeWidgetSlot>
-                )
-              })
-            ) : (
-              <div className="workbench-home-canvas-empty" data-testid="workbench-home-canvas-empty">
-                <p>{t('workbench.home.widgets.emptyCanvas')}</p>
+      <div
+        className={`workbench-home${isFullWidth ? ' is-full-width' : ''}${libraryOpen ? ' is-library-open' : ''}${activeDrag ? ' is-dnd-active' : ''}`}
+        data-testid="workbench-home"
+      >
+        <div className="workbench-home-scroll" ref={scrollRef}>
+          <div className="workbench-home-inner">
+            {/* Fixed Skeleton: Greeting + Unified Search Bar + Widget Library trigger */}
+            <header className="workbench-home-hero" data-testid="workbench-home-skeleton">
+              <div className="workbench-home-hero-bar">
                 <button
                   type="button"
-                  className="workbench-home-widgets-btn"
-                  onClick={() => setLibraryOpen(true)}
+                  className={`workbench-home-widgets-btn${libraryOpen ? ' is-active' : ''}`}
+                  aria-expanded={libraryOpen}
+                  data-testid="workbench-home-widgets-toggle"
+                  onClick={() => setLibraryOpen((open) => !open)}
                 >
-                  <PlusIcon className="size-3.5 shrink-0" />
-                  <span>{t('workbench.home.widgets.openLibrary')}</span>
+                  <AdjustmentsHorizontalIcon className="size-3.5 shrink-0" />
+                  <span>{t('workbench.home.widgets.customize')}</span>
                 </button>
               </div>
-            )}
+              <h1 className="workbench-home-greeting" data-testid="workbench-home-greeting">
+                {greetingText}
+              </h1>
+              {renderSearchBarAndResults()}
+            </header>
+
+            {/* Modular @dnd-kit Sortable Home Widgets Canvas */}
+            <HomeWidgetCanvas
+              visibleIds={visibleWidgetIds}
+              isLibraryDragActive={activeDrag?.origin === 'library'}
+            >
+              {visibleLayoutItems.length ? (
+                visibleLayoutItems.map((item) => {
+                  const def = defsById.get(item.id)
+                  if (!def) return null
+                  const span: HomeWidgetSpan = item.span === 2 ? 2 : 1
+                  return (
+                    <HomeWidgetSlot
+                      key={def.id}
+                      def={def}
+                      span={span}
+                      isLibraryOver={activeDrag?.origin === 'library' && libraryOverTargetId === def.id}
+                      onToggleSpan={handleToggleWidgetSpan}
+                      onHide={handleHideWidget}
+                    >
+                      {def.render(widgetContext, { span })}
+                    </HomeWidgetSlot>
+                  )
+                })
+              ) : (
+                <div className="workbench-home-canvas-empty" data-testid="workbench-home-canvas-empty">
+                  <p>{t('workbench.home.widgets.emptyCanvas')}</p>
+                  <button
+                    type="button"
+                    className="workbench-home-widgets-btn"
+                    onClick={() => setLibraryOpen(true)}
+                  >
+                    <PlusIcon className="size-3.5 shrink-0" />
+                    <span>{t('workbench.home.widgets.openLibrary')}</span>
+                  </button>
+                </div>
+              )}
+            </HomeWidgetCanvas>
           </div>
         </div>
-      </div>
 
-      <HomeWidgetLibraryDrawer
-        open={libraryOpen}
-        defs={allWidgetDefs}
-        layout={effectiveLayout}
-        onClose={() => setLibraryOpen(false)}
-        onAddWidget={handleAddWidget}
-        onRemoveWidget={handleHideWidget}
-        onResetLayout={handleResetLayout}
-        onDragStartWidget={(payload) => setActiveDrag(payload)}
-        onDragEndWidget={() => {
-          setActiveDrag(null)
-          setDropTarget(null)
-          setCanvasDropOver(false)
-        }}
-      />
-    </div>
+        <HomeWidgetLibraryDrawer
+          open={libraryOpen}
+          defs={allWidgetDefs}
+          layout={effectiveLayout}
+          onClose={() => setLibraryOpen(false)}
+          onAddWidget={handleAddWidget}
+          onRemoveWidget={handleHideWidget}
+          onResetLayout={handleResetLayout}
+        />
+      </div>
+      {typeof document !== 'undefined' ? createPortal(dragOverlayNode, document.body) : dragOverlayNode}
+    </DndContext>
   )
 })

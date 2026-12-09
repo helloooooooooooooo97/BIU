@@ -93,6 +93,18 @@ export interface HomeWidgetLayoutItem {
 
 export const HOME_WIDGET_LAYOUT_STORAGE_KEY = 'biu:home-widget-layout:v1'
 export const HOME_WIDGET_DND_MIME = 'application/x-biu-home-widget'
+export const HOME_CANVAS_DROPPABLE_ID = 'home-canvas-dropzone'
+export const HOME_LIBRARY_DRAG_PREFIX = 'library:'
+
+export function parseHomeWidgetDndId(rawId: string): { id: string; origin: 'canvas' | 'library' } | null {
+  const value = String(rawId ?? '').trim()
+  if (!value || value === HOME_CANVAS_DROPPABLE_ID) return null
+  if (value.startsWith(HOME_LIBRARY_DRAG_PREFIX)) {
+    const id = value.slice(HOME_LIBRARY_DRAG_PREFIX.length).trim()
+    return id ? { id, origin: 'library' } : null
+  }
+  return { id: value, origin: 'canvas' }
+}
 
 const registry = new Map<string, HomeWidgetDefinition>()
 let cachedList: HomeWidgetDefinition[] = []
@@ -253,6 +265,22 @@ export function saveHomeWidgetLayout(layout: readonly HomeWidgetLayoutItem[]): v
   } catch {
     /* ignore storage failures */
   }
+}
+
+export function moveHomeWidgetInLayout(
+  layout: readonly HomeWidgetLayoutItem[],
+  activeId: string,
+  overId: string,
+): HomeWidgetLayoutItem[] {
+  if (!activeId || !overId || activeId === overId) return [...layout]
+  const oldIndex = layout.findIndex((item) => item.id === activeId)
+  const newIndex = layout.findIndex((item) => item.id === overId)
+  if (oldIndex === -1 || newIndex === -1) return [...layout]
+  const next = [...layout]
+  const [moved] = next.splice(oldIndex, 1)
+  if (!moved) return [...layout]
+  next.splice(newIndex, 0, moved)
+  return next
 }
 
 export function reorderHomeWidgetLayout(
