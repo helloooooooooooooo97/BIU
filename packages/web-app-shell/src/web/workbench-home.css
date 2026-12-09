@@ -760,7 +760,8 @@
   outline: none;
 }
 
-.workbench-home-fav-unstar {
+.workbench-home-fav-unstar,
+.workbench-home-card-star {
   position: absolute;
   top: 6px;
   right: 6px;
@@ -778,16 +779,25 @@
   color: var(--biu-color-warning-on-surface);
   opacity: 0;
   cursor: pointer;
-  transition: opacity 120ms ease, background 120ms ease;
+  transition: opacity 120ms ease, background 120ms ease, color 120ms ease;
 }
 
+.workbench-home-card-star:not(.is-starred) {
+  color: var(--biu-color-icon);
+}
+
+.workbench-home-card-star.is-starred,
 .workbench-home-fav-card:hover .workbench-home-fav-unstar,
-.workbench-home-fav-card:focus-within .workbench-home-fav-unstar {
+.workbench-home-fav-card:focus-within .workbench-home-fav-unstar,
+.workbench-home-recent-card:hover .workbench-home-card-star,
+.workbench-home-recent-card:focus-within .workbench-home-card-star {
   opacity: 1;
 }
 
-.workbench-home-fav-unstar:hover {
+.workbench-home-fav-unstar:hover,
+.workbench-home-card-star:hover {
   background: var(--biu-color-bg-elevated);
+  color: var(--biu-color-warning-on-surface);
 }
 
 .workbench-home-fav-empty {
@@ -829,10 +839,14 @@
   gap: 12px;
   overflow-x: auto;
   overflow-y: hidden;
-  padding: 2px 2px 6px;
-  margin: -2px -2px -6px;
-  scrollbar-width: thin;
-  scrollbar-color: color-mix(in srgb, var(--biu-color-text-subtle) 35%, transparent) transparent;
+  padding: 2px;
+  margin: -2px;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.workbench-home-recent-rail::-webkit-scrollbar {
+  display: none;
 }
 
 .workbench-home-recent-card {
@@ -1422,6 +1436,12 @@
   gap: 4px;
   overflow-x: auto;
   padding-bottom: 2px;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.workbench-home-heatmap-grid::-webkit-scrollbar {
+  display: none;
 }
 
 .workbench-home-heatmap-col {

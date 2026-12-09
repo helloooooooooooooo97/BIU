@@ -621,4 +621,25 @@ test('left rail + button opens floating popover to add pages and collections to 
   // Home no longer renders the floating left rail
   expect(view.queryByTestId('workbench-home-rail')).toBeNull()
   expect(view.queryByTestId('workbench-home-rail-add')).toBeNull()
+
+  // Recent section is titled 最近改动 and lets users star/unstar cards directly
+  expect(view.getByTestId('workbench-home-recent').textContent).toContain('最近改动')
+  const starBtn = view.getByTestId('workbench-home-recent-star-page-p-add-1')
+  expect(starBtn.getAttribute('aria-pressed')).toBe('false')
+  fireEvent.click(starBtn)
+  expect(starBtn.getAttribute('aria-pressed')).toBe('true')
+  expect(starBtn.className).toContain('is-starred')
+  await waitFor(() => {
+    expect(view.getByTestId('workbench-home-fav-record-p-add-1')).toBeTruthy()
+  })
+  expect(starredPosts.at(-1)).toEqual({
+    starredRecords: [{ path: '/pages', recordId: 'p-add-1', label: '季度目标文档', emoji: '🎯' }],
+  })
+
+  // Clicking star again unstarring removes it from My Favorites
+  fireEvent.click(starBtn)
+  expect(starBtn.getAttribute('aria-pressed')).toBe('false')
+  await waitFor(() => {
+    expect(view.queryByTestId('workbench-home-fav-record-p-add-1')).toBeNull()
+  })
 })
