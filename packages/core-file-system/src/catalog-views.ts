@@ -8,7 +8,7 @@ import {
   normalizeCollectionPath,
 } from './paths.ts'
 import { displayScopeLabel, type AuthzShareScope } from './shared/authz-labels.ts'
-import { fsSharedT, localizeSystemCollectionName } from './shared/locales/index.ts'
+import { fsSharedT, localizeSeededViewName, localizeSystemCollectionName } from './shared/locales/index.ts'
 import { normalizeSavedView, type SavedView } from './shared/saved-view.ts'
 
 export type DataScope = AuthzShareScope
@@ -52,25 +52,16 @@ export function collectionNoun(table: TableRef) {
   return localizeSystemCollectionName(path, named)
 }
 
-const KNOWN_SEED_VIEW_NAME_KEYS: Record<string, string> = {
-  数据目录: 'collection.dataCatalog',
-  全部数据: 'collection.allData',
-  全部页面: 'collection.allPages',
-  空间成员: 'collection.memberSeed.member',
-  外部成员: 'collection.memberSeed.external',
-  临时访客: 'collection.memberSeed.guest',
-}
-
 export function displayNameForView(viewId: string, table: TableRef, storedName?: string) {
   const named = String(storedName ?? '').trim()
   if (named) {
-    const knownKey = KNOWN_SEED_VIEW_NAME_KEYS[named]
-    if (knownKey) return fsSharedT(knownKey)
+    const localized = localizeSeededViewName(named, table.path, viewId)
+    if (localized !== named) return localized
     if (String(viewId ?? '').trim() === 'all' && named.startsWith('全部')) {
       const rawSuffix = named.slice(2).trim()
-      const localized = collectionNoun(table)
+      const noun = collectionNoun(table)
       if (!rawSuffix || rawSuffix === String(table.view?.title ?? table.label ?? '').trim()) {
-        return fsSharedT('collection.allPrefix', { name: localized })
+        return fsSharedT('collection.allPrefix', { name: noun })
       }
     }
     return named

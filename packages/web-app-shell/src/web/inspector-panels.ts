@@ -211,9 +211,13 @@ const INSPECTOR_COLLECTION_META_KEYS: Record<
   },
 }
 
-const ZH_DEFAULT_COLLECTION_BY_NAME = new Map<string, string>(
-  Object.entries(INSPECTOR_COLLECTION_META_KEYS).map(([path, entry]) => [entry.zhDefault, path]),
-)
+const ZH_DEFAULT_COLLECTION_BY_NAME = new Map<string, string>([
+  ...Object.entries(INSPECTOR_COLLECTION_META_KEYS).map(([path, entry]) => [entry.zhDefault, path] as const),
+  ['聊天', '/channels'],
+  ['会话', '/agents'],
+  ['编辑块', '/editor-blocks'],
+  ['页面块', '/editor-blocks'],
+])
 
 export function localizeInspectorCollectionLabel(path: string, rawLabel?: string, locale?: string): string {
   const trimmed = String(rawLabel ?? '').trim()
@@ -224,6 +228,8 @@ export function localizeInspectorCollectionLabel(path: string, rawLabel?: string
     (!trimmed ||
       trimmed === known.zhDefault ||
       trimmed === path.replace(/^\//, '') ||
+      (path === '/channels' && trimmed === '聊天') ||
+      (path === '/agents' && trimmed === '会话') ||
       (path === '/editor-blocks' && (trimmed === '编辑块' || trimmed === '页面块')))
   ) {
     return t(`shell:${known.labelKey}`, undefined, opts)
@@ -240,9 +246,18 @@ export function localizeBuiltinViewTitle(
   const trimmed = String(rawTitle ?? '').trim()
   if (!trimmed) return trimmed
   const opts = locale ? { locale: locale as 'zh-CN' | 'en-US' } : undefined
+  if (trimmed === '数据目录') {
+    return t('shell:workbench.tabs.directory', undefined, opts)
+  }
   if (tablePath && INSPECTOR_COLLECTION_META_KEYS[tablePath]) {
     const known = INSPECTOR_COLLECTION_META_KEYS[tablePath]
-    if (viewId === 'all' && (trimmed === `全部${known.zhDefault}` || trimmed === '全部')) {
+    if (
+      viewId === 'all' &&
+      (trimmed === `全部${known.zhDefault}` ||
+        trimmed === '全部' ||
+        (tablePath === '/channels' && trimmed === '全部聊天') ||
+        (tablePath === '/agents' && trimmed === '全部会话'))
+    ) {
       return t('shell:workbench.store.allView', { name: t(`shell:${known.labelKey}`, undefined, opts) }, opts)
     }
   }

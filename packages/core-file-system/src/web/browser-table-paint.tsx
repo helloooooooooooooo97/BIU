@@ -50,7 +50,7 @@ import { idleTableIconKind, TableGlyph, UiGlyph } from './nav-glyphs.tsx'
 import { AGENTS_COLLECTION_PATH, TAGS_COLLECTION_PATH } from './database-path.ts'
 import { recordPreviewMascot } from './record-mark.tsx'
 import { accessText, accessTone, scopeText, scopeTone } from './share-scope-label.tsx'
-import { normalizeRecordEmoji, recordPreviewEmoji } from './sidebar-preview.ts'
+import { localizeRecordTitle, normalizeRecordEmoji, recordPreviewEmoji } from './sidebar-preview.ts'
 import { persistCollapsedGroups } from './view-storage.ts'
 import { padColBox, tableColWidthVar, tablePinColOffsets, type PinnedColOffset, type TableColumnSlice } from './table-window.ts'
 import { tableCellRangeKey, tableNavKeys, type TableCellCursor } from './table-keys.ts'
@@ -673,7 +673,7 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
         {col.key === paintSchema?.labelField ? (
           <RecordTitle
             row={row}
-            label={String(row[paintSchema?.labelField ?? 'title'] ?? '')}
+            label={localizeRecordTitle(row, String(row[paintSchema?.labelField ?? 'title'] ?? ''), collectionPath)}
             Title={chrome?.Title}
             depth={depth}
             hasKids={hasKids}
@@ -732,7 +732,7 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
         return { kind: 'portal' }
       }
     }
-    const label = String(row[paintSchema?.labelField ?? 'title'] ?? '')
+    const label = localizeRecordTitle(row, String(row[paintSchema?.labelField ?? 'title'] ?? ''), collectionPath)
     const typeIcon = typeof row.tableIcon === 'string' && row.tableIcon.trim() ? row.tableIcon : currentTable?.view?.icon
     const iconKind = idleTableIconKind(typeIcon)
     const rawScope = typeof row.shareScope === 'string' ? row.shareScope.trim() : ''
@@ -916,7 +916,7 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
       return (
         <RecordTitle
           row={row}
-          label={String(row[paintSchema?.labelField ?? 'title'] ?? '')}
+          label={localizeRecordTitle(row, String(row[paintSchema?.labelField ?? 'title'] ?? ''), collectionPath)}
           Title={chrome?.Title}
           depth={node.depth}
           hasKids={node.hasKids}

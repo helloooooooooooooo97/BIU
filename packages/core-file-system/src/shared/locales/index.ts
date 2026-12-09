@@ -165,6 +165,11 @@ const BUILTIN_FIELD_ZH_DEFAULTS: Record<string, string> = {
   takedownReason: '下架原因',
   headless: '无头',
   readme: '介绍',
+  deletedAt: '删除时间',
+  fileList: '已有文件',
+  allow: '仅允许',
+  deny: '禁用',
+  data: '属性',
 }
 
 /** Collection-specific alternate Chinese default labels for shared field keys (`title`, `body`, etc.). */
@@ -178,6 +183,7 @@ const FIELD_ALT_ZH_LABEL_KEYS: Record<string, Record<string, string>> = {
     标签: 'collection.tags',
     摘要: 'builtinField.body',
   },
+  description: { 何时使用: 'builtinField.whenToUse' },
   body: { 内容: 'builtinField.bodyContent' },
   content: { 近期聊天记录: 'builtinField.recentMessages' },
   parentId: { 父批注: 'builtinField.parentComment' },
@@ -295,7 +301,9 @@ const KNOWN_SEED_VIEW_KEYS: Record<string, string> = {
 const SYSTEM_COLLECTION_BY_ZH = new Map<string, string>([
   ['页面', 'collection.pages'],
   ['代理', 'collection.agents'],
+  ['会话', 'collection.agents'],
   ['频道', 'collection.channels'],
+  ['聊天', 'collection.channels'],
   ['插件', 'collection.plugins'],
   ['通知', 'collection.notices'],
   ['技能', 'collection.skills'],
@@ -306,9 +314,155 @@ const SYSTEM_COLLECTION_BY_ZH = new Map<string, string>([
   ['成员', 'collection.workspaceMembers'],
   ['组件', 'collection.editorBlocks'],
   ['编辑块', 'collection.editorBlocks'],
+  ['页面块', 'collection.editorBlocks'],
   ['批注', 'collection.comments'],
   ['回收站', 'collection.trash'],
+  ['数据目录', 'collection.dataCatalog'],
 ])
+
+type BuiltinEnumRule = {
+  required: readonly string[]
+  labels: Readonly<Record<string, string>>
+  literalLabels?: Readonly<Record<string, string>>
+}
+
+const BUILTIN_ENUM_RULES: readonly BuiltinEnumRule[] = [
+  {
+    required: ['channel', 'dm', 'announcement', 'forum'],
+    labels: {
+      channel: 'builtinEnum.channelKind.channel',
+      dm: 'builtinEnum.channelKind.dm',
+      announcement: 'builtinEnum.channelKind.announcement',
+      forum: 'builtinEnum.channelKind.forum',
+    },
+  },
+  {
+    required: ['private', 'workspace'],
+    labels: {
+      private: 'builtinEnum.accessMode.private',
+      workspace: 'builtinEnum.accessMode.workspace',
+    },
+  },
+  {
+    required: ['私人', '共享'],
+    labels: {
+      私人: 'authz.scope.personal',
+      共享: 'authz.scope.shared',
+      空间: 'authz.scope.workspace',
+    },
+  },
+  {
+    required: ['open', 'resolved'],
+    labels: {
+      open: 'builtinEnum.commentStatus.open',
+      resolved: 'builtinEnum.commentStatus.resolved',
+    },
+  },
+  {
+    required: ['idle', 'connecting', 'ready', 'error'],
+    labels: {
+      idle: 'builtinEnum.mcpStatus.idle',
+      connecting: 'builtinEnum.mcpStatus.connecting',
+      ready: 'builtinEnum.mcpStatus.ready',
+      error: 'builtinEnum.mcpStatus.error',
+    },
+  },
+  {
+    required: ['approval', 'task', 'session', 'channel', 'system'],
+    labels: {
+      approval: 'builtinEnum.noticeKind.approval',
+      task: 'builtinEnum.noticeKind.task',
+      session: 'builtinEnum.noticeKind.session',
+      channel: 'builtinEnum.noticeKind.channel',
+      system: 'builtinEnum.noticeKind.system',
+    },
+  },
+  {
+    required: ['owner', 'admin', 'member', 'viewer'],
+    labels: {
+      owner: 'builtinEnum.memberRole.owner',
+      admin: 'builtinEnum.memberRole.admin',
+      member: 'builtinEnum.memberRole.member',
+      viewer: 'builtinEnum.memberRole.viewer',
+    },
+  },
+  {
+    required: ['online', 'active', 'expired'],
+    labels: {
+      online: 'builtinEnum.memberStatus.online',
+      active: 'builtinEnum.memberStatus.active',
+      expired: 'builtinEnum.memberStatus.expired',
+    },
+  },
+  {
+    required: ['member', 'external', 'guest'],
+    labels: {
+      member: 'builtinEnum.membershipKind.member',
+      external: 'builtinEnum.membershipKind.external',
+      guest: 'builtinEnum.membershipKind.guest',
+    },
+  },
+  {
+    required: ['standard', 'file', 'minimal'],
+    labels: {
+      standard: 'builtinEnum.agentMode.standard',
+      file: 'builtinEnum.agentMode.file',
+      minimal: 'builtinEnum.agentMode.minimal',
+    },
+  },
+  {
+    required: ['deepseek', 'openai', 'anthropic'],
+    labels: {},
+    literalLabels: {
+      deepseek: 'DeepSeek',
+      openai: 'OpenAI',
+      anthropic: 'Anthropic',
+    },
+  },
+  {
+    required: ['asc', 'desc'],
+    labels: {
+      asc: 'builtinEnum.sortDir.asc',
+      desc: 'builtinEnum.sortDir.desc',
+    },
+  },
+]
+
+function matchesEnumRule(values: readonly string[], required: readonly string[]): boolean {
+  if (values.length < required.length) return false
+  return required.every((item) => values.includes(item))
+}
+
+/**
+ * Localize built-in system select enum values (e.g. channel `kind`, workspace member `role`/`status`,
+ * comment `status`, MCP `status`, notice `kind`, agent `agentMode`, overview `table` names) while
+ * leaving user-defined custom select options untouched.
+ */
+export function localizeBuiltinEnumLabel(
+  field: { enum?: readonly string[]; enumLabels?: Readonly<Record<string, string>>; label?: string } | undefined,
+  rawKey: string,
+  locale?: Locale,
+): string | undefined {
+  const key = String(rawKey ?? '')
+  if (!key || !field?.enum?.length) return undefined
+  const opts = locale ? { locale } : undefined
+  for (const rule of BUILTIN_ENUM_RULES) {
+    if (!matchesEnumRule(field.enum, rule.required)) continue
+    const literal = rule.literalLabels?.[key]
+    if (literal) return literal
+    const i18nKey = rule.labels[key]
+    if (i18nKey) return fsSharedT(i18nKey, undefined, opts)
+  }
+  const colKey = SYSTEM_COLLECTION_BY_ZH.get(key)
+  if (colKey) {
+    const label = String(field.label ?? '').trim()
+    const isSourceTableField = label === '来源表' || label === '来源' || label === 'Source table' || label === 'Source'
+    if (isSourceTableField || field.enum.filter((item) => SYSTEM_COLLECTION_BY_ZH.has(item)).length >= 2) {
+      return fsSharedT(colKey, undefined, opts)
+    }
+  }
+  return undefined
+}
 
 /**
  * Localize built-in seeded view names (`全部页面`, `全部代理`, `数据目录`, `空间成员`, `默认视图`, etc.)
