@@ -1269,7 +1269,7 @@ function PageDocEditor({
             ) : null}
             <EditorContent editor={editor} />
             {docEmpty && !source && present === 'doc' && writable !== false && status === 'ready' ? (
-              <EmptyPageImportBar editor={editor} resourcePath={path || undefined} />
+              <EmptyPageImportBar editor={editor} resourcePath={path || undefined} onAskAi={startInlineEditFromSelection} />
             ) : null}
             {windowMetrics.active && windowMetrics.afterHeight > 0 ? (
               <div

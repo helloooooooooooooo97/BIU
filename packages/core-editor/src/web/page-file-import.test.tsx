@@ -196,3 +196,25 @@ test('RecordEditor hides EmptyPageImportBar when page is read-only or already ha
   )
   assert.equal(filled.queryByTestId('page-empty-import') === null, true)
 })
+
+test('EmptyPageImportBar starter block rows insert table and hide empty menu', async () => {
+  const view = render(
+    <RecordEditor
+      record={{ id: 'p-starter', title: '未命名页面' }}
+      field="body"
+      spec={{ type: 'file', writable: true }}
+      value=""
+      writable
+      path="/pages/p-starter"
+      status="ready"
+    />,
+  )
+
+  const tableBtn = await view.findByTestId('page-empty-block-table')
+  fireEvent.click(tableBtn)
+
+  await waitFor(() => {
+    assert.equal(view.queryByTestId('page-empty-import') === null, true)
+  })
+  assert.ok(view.container.querySelector('table'), 'inserted table into editor')
+})
