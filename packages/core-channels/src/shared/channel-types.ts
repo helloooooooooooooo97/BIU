@@ -77,6 +77,21 @@ export function buildDefaultChannelName(
   const joined = `${head}${suffix}`
   return joined.length > 48 ? `${joined.slice(0, 47)}…` : joined
 }
+export function localizeChannelDisplayName(
+  channel: { name?: string; isWorkspaceDefault?: boolean },
+  locale?: string,
+): string {
+  const raw = String(channel.name ?? '').trim()
+  const isDefault = Boolean(channel.isWorkspaceDefault) || raw === '空间群'
+  if (isDefault && (!raw || raw === '空间群' || raw === 'Workspace')) {
+    return t('channels:workspaceDefaultName', undefined, {
+      fallback: locale === 'en-US' ? 'Workspace' : '空间群',
+      ...(locale ? { locale: locale as 'zh-CN' | 'en-US' } : {}),
+    })
+  }
+  return raw
+}
+
 export type ChannelAccessMode = 'private' | 'workspace'
 /** 与系统 resource_policies 一致的实时计算可见范围：私人（仅受邀且仅自己/自己 Agent）/ 共享（仅受邀且含其他成员）/ 空间（空间内部全员） */
 export type ChannelShareScope = 'personal' | 'shared' | 'workspace'

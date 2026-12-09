@@ -1,6 +1,9 @@
 import type { CollectionSchema, DbRecord } from '@biu/type-file-system'
 import { BoundedMap, registerWorkspaceCache } from '@biu/web-client/cache'
 import { createExternalStore } from '@biu/web-client/external-store'
+import { localizeSessionMascotTitle } from '@biu/types/session'
+import { getLocale } from '@biu/public-i18n'
+import { localizeDefaultRecordTitle } from '../shared/locales/index.ts'
 import { normalizeRecordIconValue } from '@biu/biu-ui/record-icon'
 import type { SavedView } from './saved-view.ts'
 import { DATA_COLLECTION_PATH, TRASH_COLLECTION_PATH } from './database-path.ts'
@@ -76,14 +79,24 @@ export function recordPreviewEmoji(row: DbRecord) {
   return normalizeRecordEmoji(row.emoji)
 }
 
+function localizePreviewText(row: DbRecord, raw: string): string {
+  const locale = getLocale()
+  const mascot = row.mascot as { shape: string; color: string; eye?: number } | undefined
+  if (mascot && typeof mascot === 'object' && typeof mascot.shape === 'string' && typeof mascot.color === 'string') {
+    const localized = localizeSessionMascotTitle(raw, mascot, locale)
+    if (localized) return localized
+  }
+  return localizeDefaultRecordTitle(raw, locale)
+}
+
 export function recordPreviewLabel(row: DbRecord, labelField?: string) {
   if (labelField) {
     const labeled = row[labelField]
-    if (labeled != null && String(labeled).trim()) return String(labeled)
+    if (labeled != null && String(labeled).trim()) return localizePreviewText(row, String(labeled))
   }
   for (const key of ['title', 'name', 'label']) {
     const value = row[key]
-    if (value != null && String(value).trim()) return String(value)
+    if (value != null && String(value).trim()) return localizePreviewText(row, String(value))
   }
   return String(row.id)
 }

@@ -16,7 +16,7 @@ import {
 } from '@heroicons/react/16/solid'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { SidebarFold } from '@biu/biu-ui/sidebar-fold'
-import { useT } from '@biu/public-i18n/react'
+import { useLocale, useT } from '@biu/public-i18n/react'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import { channelAppPath } from '@biu/web-session-view'
 import {
@@ -25,7 +25,11 @@ import {
   SidebarRowMain,
   type SidebarRowMenuItem,
 } from '@biu/web-session-view/sidebar-row'
-import { computeChannelShareScope, type ChannelSummary } from '../shared/channel-types.ts'
+import {
+  computeChannelShareScope,
+  localizeChannelDisplayName,
+  type ChannelSummary,
+} from '../shared/channel-types.ts'
 import { markChannelRead, updateChannelPreferences } from './channel-store.ts'
 import { CHANNELS_I18N_NS } from './locales/index.ts'
 
@@ -46,6 +50,7 @@ export function ChannelSidebarIconRail({
   onOpenCreate: () => void
   createDialog: React.ReactNode
 }) {
+  const locale = useLocale()
   const t = useT(CHANNELS_I18N_NS)
   return (
     <div className="mb-1 flex flex-col gap-0.5 border-b border-(--biu-color-bg-muted) pb-1" data-testid="sidebar-channels-rail">
@@ -66,6 +71,7 @@ export function ChannelSidebarIconRail({
       {channels.map((ch) => {
         const active = ch.id === routeChannelId
         const isDm = ch.kind === 'dm'
+        const channelTitle = localizeChannelDisplayName(ch, locale)
         const peerAvatar = isDm
           ? (ch.peerAccountId ? memberAvatarById.get(ch.peerAccountId) : undefined) || ch.peerAvatar
           : undefined
@@ -76,9 +82,9 @@ export function ChannelSidebarIconRail({
             key={ch.id}
             to={channelAppPath(ch.id)}
             className={`chat-session-row relative${active ? ' is-active' : ''}`}
-            title={isDm ? ch.name : `# ${ch.name}`}
-            aria-label={t('sidebar.channelAria', { name: ch.name })}
-            data-dock-tip={isDm ? ch.name : `# ${ch.name}`}
+            title={isDm ? channelTitle : `# ${channelTitle}`}
+            aria-label={t('sidebar.channelAria', { name: channelTitle })}
+            data-dock-tip={isDm ? channelTitle : `# ${channelTitle}`}
             data-dock-tip-at="e"
             onClick={() => popoverClose?.()}
           >
@@ -152,6 +158,7 @@ export function ChannelSidebarItemRow({
   onRequestDisband: (target: { id: string; name: string }) => void
   onUnfollowThread: (channelId: string, rootId: string) => void
 }) {
+  const locale = useLocale()
   const t = useT(CHANNELS_I18N_NS)
   const isDm = ch.kind === 'dm'
   const isChannelActive = ch.id === routeChannelId
@@ -165,7 +172,8 @@ export function ChannelSidebarItemRow({
   const hasUnreadEmphasis = unread > 0 && !ch.muted
   const participants = !isDm ? (ch.participants ?? []).slice(0, 3) : []
   const participantNames = participants.map((p) => p.name).filter(Boolean).join(t('common.listSep'))
-  const linkTitle = [ch.name, ch.topic, participantNames ? t('sidebar.membersPrefix', { names: participantNames }) : '']
+  const displayName = localizeChannelDisplayName(ch, locale)
+  const linkTitle = [displayName, ch.topic, participantNames ? t('sidebar.membersPrefix', { names: participantNames }) : '']
     .filter(Boolean)
     .join(' · ')
   const subThreads = ch.threads ?? []
@@ -316,7 +324,7 @@ export function ChannelSidebarItemRow({
               <span
                 className={`sidebar-label min-w-0 flex-1 truncate ${hasUnreadEmphasis ? 'font-semibold text-(--biu-color-text)' : 'font-medium'}`}
               >
-                {ch.name}
+                {displayName}
               </span>
               {showAvatars && participants.length > 0 ? (
                 <span

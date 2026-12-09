@@ -1,7 +1,11 @@
 import { lazy, memo, Suspense, useEffect, useRef, useState, type ReactElement, type RefObject } from 'react'
 import { useLocale, useT } from '@biu/public-i18n/react'
 import { FS_NAMESPACE } from './locales/index.ts'
-import { localizeBuiltinFieldLabel } from '../shared/locales/index.ts'
+import {
+  localizeBuiltinFieldLabel,
+  localizeSeededViewName,
+  localizeSystemCollectionName,
+} from '../shared/locales/index.ts'
 import {
   CheckCircleIcon,
   Cog6ToothIcon,
@@ -522,7 +526,7 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
                   <LocalText
                     as="textarea"
                     className="fsdb-detail-title-input"
-                    value={activeView.name}
+                    value={localizeSeededViewName(activeView.name, normalizedCollection, activeView.id, locale)}
                     autoSize
                     aria-label={t('toolbar.viewName')}
                     onKeyDown={(event) => {
@@ -531,11 +535,19 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
                       event.preventDefault()
                       event.currentTarget.blur()
                     }}
-                    onCommit={(raw) => commitViewName(activeView.id, raw)}
+                    onCommit={(raw) => {
+                      const shown = localizeSeededViewName(activeView.name, normalizedCollection, activeView.id, locale)
+                      if (raw.trim() === shown) return
+                      commitViewName(activeView.id, raw)
+                    }}
                   />
                 </h1>
               ) : (
-                <h1 className="fsdb-detail-title">{activeView ? activeView.name : title}</h1>
+                <h1 className="fsdb-detail-title">
+                  {activeView
+                    ? localizeSeededViewName(activeView.name, normalizedCollection, activeView.id, locale)
+                    : localizeSystemCollectionName(normalizedCollection, title, locale)}
+                </h1>
               )}
             </div>
           </div>
@@ -580,7 +592,11 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
                   ) : (
                     <UiGlyph icon="squares" />
                   )}
-                  <span className="tasks-viewdd-name">{activeView?.name ?? t('toolbar.unsaved')}</span>
+                  <span className="tasks-viewdd-name">
+                    {activeView
+                      ? localizeSeededViewName(activeView.name, normalizedCollection, activeView.id, locale)
+                      : t('toolbar.unsaved')}
+                  </span>
                   {activeView ? (
                     <ViewStatusBadge view={activeView} isCloud={isCloud} isMembersCollection={isMembersCollection} />
                   ) : null}

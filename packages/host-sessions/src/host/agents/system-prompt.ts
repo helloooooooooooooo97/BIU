@@ -75,17 +75,33 @@ export class SystemPromptService extends Service {
   }
 
   assemble(live?: LiveUiContext, options?: AssemblePromptOptions) {
-    const parts = [...this.sections.entries()]
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([, source]) => source().trim())
-      .filter(Boolean)
-    const tools = this.ctx.tools?.names() ?? []
-    parts.push(`可用工具会随插件装卸变化：${tools.join(', ') || '（无）'}。没有的工具不要调用。`)
     const resolvedLocale =
       normalizePromptLocale(options?.locale) ??
       normalizePromptLocale((live as LiveUiContextWithLocale | undefined)?.locale) ??
       currentPromptLocale() ??
       this.defaultLocale
+    const parts = [...this.sections.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([id, source]) => {
+        const text = source().trim()
+        if (
+          id === 'base' &&
+          resolvedLocale === 'en-US' &&
+          text === DEFAULT_BASE_PROMPT_ZH
+        ) {
+          return DEFAULT_BASE_PROMPT_EN
+        }
+        return text
+      })
+      .filter(Boolean)
+    const tools = this.ctx.tools?.names() ?? []
+    if (resolvedLocale === 'en-US') {
+      parts.push(
+        `Available tools change as plugins load or unload: ${tools.join(', ') || '(none)'}. Do not call tools that are not listed.`,
+      )
+    } else {
+      parts.push(`可用工具会随插件装卸变化：${tools.join(', ') || '（无）'}。没有的工具不要调用。`)
+    }
     const languageHint = formatReplyLanguageHint(resolvedLocale)
     if (languageHint) parts.push(languageHint)
     const ui = formatLiveUiContext(live)
@@ -94,10 +110,14 @@ export class SystemPromptService extends Service {
   }
 }
 
+const DEFAULT_BASE_PROMPT_ZH = '你是控制台里的助手。优先调用已注册 tools 完成操作。回答简洁。'
+const DEFAULT_BASE_PROMPT_EN =
+  'You are an assistant in the BIU workspace. Prefer calling registered tools to complete tasks. Keep answers concise.'
+
 export const name = 'system-prompt'
 export const inject = ['tools']
 
 export function apply(ctx: Context) {
   const prompt = new SystemPromptService(ctx)
-  prompt.register('base', '你是控制台里的助手。优先调用已注册 tools 完成操作。回答简洁。')
+  prompt.register('base', DEFAULT_BASE_PROMPT_ZH)
 }

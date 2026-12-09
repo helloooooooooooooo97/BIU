@@ -2,7 +2,7 @@ import { useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useLocale, useT } from '@biu/public-i18n/react'
 import { FS_NAMESPACE } from './locales/index.ts'
-import { localizeBuiltinFieldLabel } from '../shared/locales/index.ts'
+import { localizeBuiltinActionLabel, localizeBuiltinFieldLabel } from '../shared/locales/index.ts'
 import { CheckIcon, ChevronDownIcon, TagIcon } from '@heroicons/react/16/solid'
 import { useFloatingPosition } from '@biu/biu-ui/floating-position'
 import { HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'
@@ -319,10 +319,11 @@ export function BrowserDialogs({
     )
   }
   if (dlg.kind === 'action') {
+    const actionLabel = localizeBuiltinActionLabel(dlg.action.id, dlg.action.label)
     return (
       <AppDialog
-        title={dlg.action.label}
-        confirm={dlg.action.label}
+        title={actionLabel}
+        confirm={actionLabel}
         danger={dlg.action.tone === 'danger'}
         onCancel={() => setDlg(null)}
         onConfirm={() => {

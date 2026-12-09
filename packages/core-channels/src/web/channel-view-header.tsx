@@ -14,9 +14,13 @@ import {
   StarIcon,
   UserGroupIcon,
 } from '@heroicons/react/16/solid'
-import { useT } from '@biu/public-i18n/react'
+import { useLocale, useT } from '@biu/public-i18n/react'
 import { emitAppEvent } from '@biu/web-client/app-events'
-import type { ChannelSummary, ForumPostStatus } from '../shared/channel-types.ts'
+import {
+  localizeChannelDisplayName,
+  type ChannelSummary,
+  type ForumPostStatus,
+} from '../shared/channel-types.ts'
 import type { ChannelFloatingTab } from './channel-floating-sidebar.tsx'
 import { ForumStatusBadge } from './channel-forum-view.tsx'
 import { MemberAvatar } from './channel-view-message-body.tsx'
@@ -119,10 +123,12 @@ export const ChannelViewHeader = memo(function ChannelViewHeader({
   onOpenSaved,
   onOpenManage,
 }: ChannelViewHeaderProps) {
+  const locale = useLocale()
   const t = useT(CHANNELS_I18N_NS)
+  const channelTitle = channel ? localizeChannelDisplayName(channel, locale) : ''
   if (embed && !activeThreadRootId && !activeTraceId) return null
 
-  const channelFallbackName = channel?.name ?? t('common.channel')
+  const channelFallbackName = channelTitle || t('common.channel')
 
   return (
     <header className={embed ? 'chat-view-header !px-0' : 'chat-view-header'} data-biu-ignore>
@@ -296,11 +302,11 @@ export const ChannelViewHeader = memo(function ChannelViewHeader({
                 <span
                   className={`truncate text-[14px] font-semibold text-(--biu-color-text)${!isDm && canManageMembers ? ' cursor-text rounded px-1 hover:bg-(--biu-color-bg-hover)' : ''}`}
                   data-testid="channel-title"
-                  title={!isDm && canManageMembers ? t('header.clickToRename') : channel?.name}
+                  title={!isDm && canManageMembers ? t('header.clickToRename') : channelTitle}
                   onClick={onStartEditTitle}
                 >
-                  {channel?.name ? (
-                    channel.name
+                  {channelTitle ? (
+                    channelTitle
                   ) : loading ? (
                     <span className="biu-skeleton-bar inline-block h-4 w-24 align-middle rounded-md" aria-label={t('common.loading')} />
                   ) : (
