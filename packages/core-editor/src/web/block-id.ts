@@ -31,6 +31,7 @@ const BLOCK_TYPES = new Set([
   'table',
   'editorBlock',
   'slide',
+  'columns',
   'blockMath',
   'image',
 ])

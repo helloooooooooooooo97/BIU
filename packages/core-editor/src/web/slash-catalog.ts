@@ -157,6 +157,24 @@ export const SLASH_ITEMS: SlashItem[] = [
     },
   }),
   builtinSlashItem({
+    id: 'columns',
+    labelKey: 'slash.columns.label',
+    hintKey: 'slash.columns.hint',
+    aliases: ['columns', 'column', 'col', '2col', 'two columns', '分栏', '双栏', '两栏', '多栏', '列'],
+    command: ({ editor, range }) => {
+      editor.chain().focus().deleteRange(range).insertColumns(2).run()
+    },
+  }),
+  builtinSlashItem({
+    id: 'columns3',
+    labelKey: 'slash.columns3.label',
+    hintKey: 'slash.columns3.hint',
+    aliases: ['3col', 'three columns', 'columns3', '三栏', '三列'],
+    command: ({ editor, range }) => {
+      editor.chain().focus().deleteRange(range).insertColumns(3).run()
+    },
+  }),
+  builtinSlashItem({
     id: 'slide',
     labelKey: 'slash.slide.label',
     hintKey: 'slash.slide.hint',

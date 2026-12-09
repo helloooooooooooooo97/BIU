@@ -12,6 +12,7 @@ const KIND_KEYS: Record<string, string> = {
   editorBlock: 'kind.editorBlock',
   pageBlock: 'kind.editorBlock',
   slide: 'kind.slide',
+  columns: 'kind.columns',
   blockMath: 'kind.blockMath',
   image: 'kind.image',
 }

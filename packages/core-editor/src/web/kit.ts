@@ -15,6 +15,7 @@ import { pageTextStyle, pageHighlight, Color } from './color-marks.ts'
 import { headingSkin } from './heading-skin.ts'
 import { pageBlock } from './page-block.ts'
 import { slideExtensions } from './slide.ts'
+import { columnsExtensions } from './columns.ts'
 import { pageFind } from './find-plugin.ts'
 import { editorComments } from './comment-plugin.ts'
 import { pageBlockIds } from './block-id.ts'
@@ -208,6 +209,7 @@ export function recordEditorExtensions() {
     }),
     headingSkin,
     ...slideExtensions,
+    ...columnsExtensions,
     pageBlock,
     pageBlockIds,
     pageFilter,

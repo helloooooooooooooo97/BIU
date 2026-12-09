@@ -43,7 +43,7 @@ function kindIcon(type: string, heading = 0): Hero {
   if (type === 'horizontalRule') return MinusIcon
   if (type === 'table') return TableCellsIcon
   if (type === 'editorBlock') return CubeIcon
-  if (type === 'slide') return RectangleStackIcon
+  if (type === 'slide' || type === 'columns') return RectangleStackIcon
   if (type === 'blockMath') return VariableIcon
   if (type === 'image') return PhotoIcon
   return Bars3BottomLeftIcon

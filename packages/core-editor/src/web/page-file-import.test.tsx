@@ -198,7 +198,7 @@ test('RecordEditor hides EmptyPageImportBar when page is read-only or already ha
   assert.equal(filled.queryByTestId('page-empty-import') === null, true)
 })
 
-test('EmptyPageImportBar starter block rows insert table and hide empty menu', async () => {
+test('EmptyPageImportBar starter block rows replace slide with columns and insert blocks cleanly', async () => {
   const view = render(
     <RecordEditor
       record={{ id: 'p-starter', title: '未命名页面' }}
@@ -211,13 +211,15 @@ test('EmptyPageImportBar starter block rows insert table and hide empty menu', a
     />,
   )
 
-  const tableBtn = await view.findByTestId('page-empty-block-table')
-  fireEvent.click(tableBtn)
+  await view.findByTestId('page-empty-block-table')
+  assert.equal(view.queryByTestId('page-empty-block-slide'), null)
+  const columnsBtn = view.getByTestId('page-empty-block-columns')
+  fireEvent.click(columnsBtn)
 
   await waitFor(() => {
     assert.equal(view.queryByTestId('page-empty-import') === null, true)
   })
-  assert.ok(view.container.querySelector('table'), 'inserted table into editor')
+  assert.ok(view.container.querySelector('[data-columns]'), 'inserted Notion-style columns into editor')
 })
 
 test('isEditorDocEmpty treats even a single space or extra empty paragraph as non-empty', () => {
