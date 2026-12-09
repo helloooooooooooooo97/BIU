@@ -1536,7 +1536,7 @@
 
 @container (min-width: 1001px) {
   .workbench-home.is-full-width .workbench-home-inner {
-    padding-left: 72px;
+    padding-left: 40px;
     padding-right: 40px;
   }
 }
