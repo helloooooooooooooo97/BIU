@@ -202,6 +202,7 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
     const rawProjectPath = typeof payload.projectPath === 'string' ? payload.projectPath.trim() : ''
     const record = await ctx.sessions.create(sessionId, {
       ...(typeof payload.title === 'string' ? { title: payload.title } : {}),
+      locale: String(route.req.headers['x-biu-locale'] ?? route.req.headers['accept-language'] ?? ''),
     })
     if (rawProjectPath) {
       try {
@@ -318,7 +319,9 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
       })
     }
     if (!items.length) {
-      await ctx.sessions.create()
+      await ctx.sessions.create(undefined, {
+        locale: String(route.req.headers['x-biu-locale'] ?? route.req.headers['accept-language'] ?? ''),
+      })
       items = liveSessionItems(ctx, await ctx.sessions.listSummaries())
       if (accountId && ownerMap) {
         try {

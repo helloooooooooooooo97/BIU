@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import assert from 'node:assert/strict'
-import { afterEach, describe, test } from 'vitest'
+import { afterEach, beforeAll, describe, test } from 'vitest'
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { getLocale, setLocalePreference } from '@biu/public-i18n'
 import { AppearanceStudioSection } from './appearance-studio.tsx'
@@ -16,6 +16,18 @@ import {
   readTheme,
   resetAppearance,
 } from './theme.ts'
+
+beforeAll(() => {
+  if (typeof HTMLElement !== 'undefined' && typeof HTMLElement.prototype.scrollIntoView !== 'function') {
+    HTMLElement.prototype.scrollIntoView = () => {}
+  }
+  if (typeof HTMLElement !== 'undefined' && typeof HTMLElement.prototype.hasPointerCapture !== 'function') {
+    HTMLElement.prototype.hasPointerCapture = () => false
+  }
+  if (typeof HTMLElement !== 'undefined' && typeof HTMLElement.prototype.releasePointerCapture !== 'function') {
+    HTMLElement.prototype.releasePointerCapture = () => {}
+  }
+})
 
 afterEach(async () => {
   cleanup()
@@ -97,11 +109,18 @@ describe('AppearanceStudioSection', () => {
       assert.ok(headings.indexOf('语言') >= 0)
       assert.equal(headings.indexOf('语言') + 1, headings.indexOf('偏好设置'))
 
-      assert.ok(view.getByTestId('settings-language-grid'))
-      assert.equal(view.getByTestId('settings-language-zh-CN').getAttribute('aria-pressed'), 'true')
+      const trigger = view.getByTestId('settings-language-select')
+      assert.ok(trigger)
+      assert.ok(trigger.textContent?.includes('简体中文'))
       assert.ok(view.container.textContent?.includes('界面语言'))
 
-      fireEvent.click(view.getByTestId('settings-language-en-US'))
+      fireEvent.click(trigger)
+      const enOption = await waitFor(() => {
+        const el = document.body.querySelector('[data-testid="settings-language-en-US"]') as HTMLElement | null
+        assert.ok(el)
+        return el
+      })
+      fireEvent.click(enOption)
       await waitFor(() => {
         assert.equal(getLocale(), 'en-US')
         assert.ok(view.container.textContent?.includes('Language'))
@@ -109,12 +128,18 @@ describe('AppearanceStudioSection', () => {
         const enHeadings = [...view.container.querySelectorAll('.settings-rail-heading')].map((el) => el.textContent)
         assert.equal(enHeadings.indexOf('Language') + 1, enHeadings.indexOf('Preferences'))
       })
-      assert.equal(view.getByTestId('settings-language-en-US').getAttribute('aria-pressed'), 'true')
+      assert.ok(trigger.textContent?.includes('English'))
       assert.equal(notified.includes('en-US'), true)
 
-      fireEvent.click(view.getByTestId('settings-language-system'))
+      fireEvent.click(trigger)
+      const sysOption = await waitFor(() => {
+        const el = document.body.querySelector('[data-testid="settings-language-system"]') as HTMLElement | null
+        assert.ok(el)
+        return el
+      })
+      fireEvent.click(sysOption)
       await waitFor(() => {
-        assert.equal(view.getByTestId('settings-language-system').getAttribute('aria-pressed'), 'true')
+        assert.ok(trigger.textContent?.includes('跟随系统') || trigger.textContent?.includes('Follow System'))
       })
       assert.ok(notified.length >= 2)
     } finally {

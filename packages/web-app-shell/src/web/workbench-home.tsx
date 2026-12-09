@@ -38,7 +38,8 @@ import {
   subscribePageWidth,
   type ShellInspectorCatalogItem,
 } from './data-bridge.ts'
-import { inspectorCollectionMeta } from './inspector-panels.ts'
+import { inspectorCollectionMeta, localizeBuiltinViewTitle } from './inspector-panels.ts'
+import { localizeSessionMascotTitle } from '@biu/types/session'
 import {
   SEARCH_SCOPES,
   SearchHitRow,
@@ -394,9 +395,9 @@ export const WorkbenchDirectoryView = memo(function WorkbenchDirectoryView({
     () =>
       locale
         ? homeOffers.map((item) => {
-            const meta = inspectorCollectionMeta(item.id, item.label, item.description)
+            const meta = inspectorCollectionMeta(item.id, item.label, item.description, locale)
             return {
-              item,
+              item: { ...item, label: meta.label },
               path: meta.path,
               group: meta.group,
               description: meta.description,
@@ -736,9 +737,9 @@ export const WorkbenchHome = memo(function WorkbenchHome({
     () =>
       locale
         ? homeOffers.map((item) => {
-            const meta = inspectorCollectionMeta(item.id, item.label, item.description)
+            const meta = inspectorCollectionMeta(item.id, item.label, item.description, locale)
             return {
-              item,
+              item: { ...item, label: meta.label },
               path: meta.path,
               group: meta.group,
               description: meta.description,
@@ -768,12 +769,16 @@ export const WorkbenchHome = memo(function WorkbenchHome({
       const pageHit = item.path === '/pages' ? pageById.get(item.recordId) : undefined
       const sessionHit = item.path === '/agents' ? sessionById.get(item.recordId) : undefined
       if (item.path === '/agents') starredAgentIds.add(item.recordId)
-      const title =
+      const rawTitle =
         meta?.title ||
         pageHit?.title ||
         sessionHit?.title ||
         item.label ||
         item.recordId
+      const title =
+        item.path === '/agents' && sessionHit
+          ? localizeSessionMascotTitle(rawTitle, sessionHit.mascot, locale) || rawTitle
+          : rawTitle
       const emoji =
         meta?.emoji ||
         pageHit?.emoji ||
@@ -804,7 +809,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
         kind: 'view',
         path: item.path,
         viewId: item.viewId,
-        title: viewHit?.title || item.name || item.viewId,
+        title: localizeBuiltinViewTitle(viewHit?.title || item.name || item.viewId, item.path, item.viewId, locale),
         ...(viewHit?.banner ? { banner: viewHit.banner } : {}),
         collectionLabel: colLabel,
       })
@@ -817,14 +822,14 @@ export const WorkbenchHome = memo(function WorkbenchHome({
         key: `fav-agent:${agentId}`,
         kind: 'agent',
         id: agentId,
-        title: sessionHit?.title || agentId,
+        title: (sessionHit ? localizeSessionMascotTitle(sessionHit.title, sessionHit.mascot, locale) : '') || sessionHit?.title || agentId,
         mascot: sessionHit?.mascot,
         ...(agentBanners[agentId] ? { banner: agentBanners[agentId] } : {}),
       })
     }
 
     return cards
-  }, [agentBanners, collectionLabelByPath, pinnedAgents, recentPages, recentViews, sessions, starredMeta, starredRecords, starredViews, t])
+  }, [agentBanners, collectionLabelByPath, locale, pinnedAgents, recentPages, recentViews, sessions, starredMeta, starredRecords, starredViews, t])
 
   const handleOpenFavoriteCard = useCallback(
     (card: FavoriteCard) => {
@@ -904,7 +909,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
         key: `view:${view.id}`,
         kind: 'view' as const,
         id: view.id,
-        title: view.title,
+        title: localizeBuiltinViewTitle(view.title, view.tablePath, view.viewId, locale),
         tablePath: view.tablePath,
         viewId: view.viewId,
         banner: view.banner,
@@ -915,7 +920,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
         key: `session:${session.id}`,
         kind: 'session' as const,
         id: session.id,
-        title: session.title || session.id,
+        title: localizeSessionMascotTitle(session.title, session.mascot, locale) || session.title || session.id,
         mascot: session.mascot,
         banner: agentBanners[session.id],
         updatedAt: session.updatedAt ?? 0,
@@ -924,7 +929,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
     return cards
       .sort((a, b) => b.updatedAt - a.updatedAt || a.key.localeCompare(b.key))
       .slice(0, 10)
-  }, [agentBanners, recentPages, recentViews, sessions])
+  }, [agentBanners, locale, recentPages, recentViews, sessions])
 
   const { needle, grouped: remoteGroups, flat: remoteFlat, busy } = useGlobalSearch({
     sessions,
@@ -1738,7 +1743,9 @@ export const WorkbenchHome = memo(function WorkbenchHome({
                             <span className="workbench-home-widget-row-icon" aria-hidden>
                               <TableCellsIcon className="size-4 shrink-0" />
                             </span>
-                            <span className="workbench-home-widget-row-title">{view.title}</span>
+                            <span className="workbench-home-widget-row-title">
+                              {localizeBuiltinViewTitle(view.title, view.tablePath, view.viewId, locale)}
+                            </span>
                             {view.updatedAt && locale ? (
                               <span className="workbench-home-widget-row-time">
                                 {formatRelativeTime(view.updatedAt)}

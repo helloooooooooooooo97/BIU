@@ -4,6 +4,7 @@ import { useI18n, useT } from '@biu/public-i18n/react'
 import { ChevronRightIcon, FolderMinusIcon, MapIcon, PlusIcon, StarIcon } from '@heroicons/react/16/solid'
 import './locales/index.ts'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
+import { localizeSessionMascotTitle } from '@biu/types/session'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { emitAppEvent } from '@biu/web-client/app-events'
 import { SidebarFilterMenu } from '@biu/biu-ui/sidebar-filter-menu'
@@ -34,11 +35,13 @@ export type SessionRowMainProps = {
 
 export const SessionRowMascot = memo(function SessionRowMascot({
   item,
+  displayTitle,
   size = 16,
   busy,
   dancing,
 }: {
   item: SessionListItem
+  displayTitle?: string
   size?: number
   busy: boolean
   dancing: boolean
@@ -51,7 +54,7 @@ export const SessionRowMascot = memo(function SessionRowMascot({
       busy={busy}
       animate={false}
       dancing={dancing}
-      title={item.title}
+      title={displayTitle ?? item.title}
     />
   )
 })
@@ -91,9 +94,10 @@ export const SessionRow = memo(function SessionRow({
 }) {
   const { t, locale } = useI18n('shell')
   const pinned = Boolean(item.pinned)
+  const displayTitle = localizeSessionMascotTitle(item.title, item.mascot, locale) || item.title
   const timeLabel = showTime && locale ? formatSessionTime(item.updatedAt) : ''
   const label = (
-    <span className="sidebar-label min-w-0 flex-1 truncate font-medium">{item.title}</span>
+    <span className="sidebar-label min-w-0 flex-1 truncate font-medium">{displayTitle}</span>
   )
   const timeNode = timeLabel ? (
     <span
@@ -105,8 +109,8 @@ export const SessionRow = memo(function SessionRow({
   ) : null
   const mascotSize = iconRail ? 18 : 16
   const main = onOpen ? (
-    <button type="button" {...rowMainProps} data-dock-tip={item.title} onClick={() => onOpen(item)}>
-      <SessionRowMascot item={item} size={mascotSize} busy={busy} dancing={dancing} />
+    <button type="button" {...rowMainProps} data-dock-tip={displayTitle} onClick={() => onOpen(item)}>
+      <SessionRowMascot item={item} displayTitle={displayTitle} size={mascotSize} busy={busy} dancing={dancing} />
       {label}
       {timeNode}
     </button>
@@ -115,8 +119,8 @@ export const SessionRow = memo(function SessionRow({
       <button
         type="button"
         className="group/fold relative grid size-6 shrink-0 cursor-pointer place-items-center border-0 bg-transparent p-0 text-inherit"
-        title={expanded ? t('sidebar.collapseTrajectory', { title: item.title }) : t('sidebar.expandTrajectory', { title: item.title })}
-        aria-label={expanded ? t('sidebar.collapseTrajectory', { title: item.title }) : t('sidebar.expandTrajectory', { title: item.title })}
+        title={expanded ? t('sidebar.collapseTrajectory', { title: displayTitle }) : t('sidebar.expandTrajectory', { title: displayTitle })}
+        aria-label={expanded ? t('sidebar.collapseTrajectory', { title: displayTitle }) : t('sidebar.expandTrajectory', { title: displayTitle })}
         aria-expanded={expanded}
         data-testid={`sidebar-session-fold-${item.id}`}
         onClick={(event) => {
@@ -127,7 +131,7 @@ export const SessionRow = memo(function SessionRow({
       >
         <span className="sidebar-rail-icon sidebar-group-fold">
           <span className="sidebar-group-fold-face relative group-hover:hidden! group-hover/fold:hidden!">
-            <SessionRowMascot item={item} size={mascotSize} busy={busy} dancing={dancing} />
+            <SessionRowMascot item={item} displayTitle={displayTitle} size={mascotSize} busy={busy} dancing={dancing} />
           </span>
           <span className="sidebar-group-fold-chevron group-hover:grid! group-hover/fold:grid!">
             <ChevronRightIcon
@@ -150,7 +154,7 @@ export const SessionRow = memo(function SessionRow({
           }
         }}
         className="flex h-full min-w-0 flex-1 items-center gap-1.5 text-inherit no-underline"
-        data-dock-tip={item.title}
+        data-dock-tip={displayTitle}
         data-dock-tip-at="e"
       >
         {label}
@@ -170,9 +174,9 @@ export const SessionRow = memo(function SessionRow({
           emitAppEvent('biu:expand-chat')
         }
       }}
-      data-dock-tip={item.title}
+      data-dock-tip={displayTitle}
     >
-      <SessionRowMascot item={item} size={mascotSize} busy={busy} dancing={dancing} />
+      <SessionRowMascot item={item} displayTitle={displayTitle} size={mascotSize} busy={busy} dancing={dancing} />
       {label}
       {timeNode}
     </Link>
@@ -196,17 +200,17 @@ export const SessionRow = memo(function SessionRow({
         main={main}
         trail={creatorTrail}
         onDelete={() => onDelete(item)}
-        deleteLabel={t('sidebar.deleteSession', { title: item.title })}
+        deleteLabel={t('sidebar.deleteSession', { title: displayTitle })}
         deleteIcon={<TrashGlyph {...chromeIcon} />}
         onStar={() => onPin(item)}
         starOn={pinned}
-        starLabel={pinned ? t('sidebar.unstar', { title: item.title }) : t('sidebar.star', { title: item.title })}
+        starLabel={pinned ? t('sidebar.unstar', { title: displayTitle }) : t('sidebar.star', { title: displayTitle })}
         starIcon={<StarIcon {...chromeIcon} />}
         attrs={{
           'data-biu-kind': 'session',
           'data-biu-id': item.id,
-          'data-biu-label': item.title,
-          'data-dock-tip': item.title,
+          'data-biu-label': displayTitle,
+          'data-dock-tip': displayTitle,
           'data-dock-tip-at': 'e',
         }}
       />
@@ -218,14 +222,14 @@ export const SessionRow = memo(function SessionRow({
               attrs={{
                 'data-biu-kind': 'trajectory',
                 'data-biu-id': item.id,
-                'data-biu-label': t('sidebar.trajectoryLabel', { title: item.title }),
+                'data-biu-label': t('sidebar.trajectoryLabel', { title: displayTitle }),
               }}
               main={
                 <Link
                   to={`${sessionAppPath(item.id)}?view=trajectory`}
                   data-testid={`sidebar-session-trajectory-${item.id}`}
                   className={SIDEBAR_ROW_MAIN_CLASS}
-                  title={t('sidebar.viewTrajectory', { title: item.title })}
+                  title={t('sidebar.viewTrajectory', { title: displayTitle })}
                 >
                   <span className="grid size-6 shrink-0 place-items-center" aria-hidden>
                     <span className="sidebar-rail-icon">

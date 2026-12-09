@@ -25,6 +25,7 @@ import {
   type SessionSummary,
   type SessionConfig,
   type MessageSender,
+  isAutoSessionMascotName,
   nameFromSessionMascot,
   mergeSessionConfig,
   normalizeSessionConfig,
@@ -291,7 +292,7 @@ export function hasDefaultSessionTitle(
   const current = record.config?.title?.trim() ?? ''
   if (!current) return true
   if (current === record.id.slice(0, 8)) return true
-  if (record.mascot && current === nameFromSessionMascot(record.mascot)) return true
+  if (record.mascot && isAutoSessionMascotName(current, record.mascot)) return true
   return false
 }
 
@@ -612,11 +613,11 @@ export class SessionsService extends Service {
 
   async create(
     id: string = allocateRecordId(),
-    opts: { title?: string; config?: SessionConfig } = {},
+    opts: { title?: string; config?: SessionConfig; locale?: string } = {},
   ) {
     const used = await this.collectUsedMascots()
     const mascot = pickSessionMascot(id, used)
-    const title = opts.title?.trim() || nameFromSessionMascot(mascot)
+    const title = opts.title?.trim() || nameFromSessionMascot(mascot, opts.locale)
     const now = Date.now()
     const seeded = normalizeSessionConfig({
       ...(opts.config ?? {}),
