@@ -1,11 +1,7 @@
 import { useState, type ChangeEvent, type MouseEvent } from 'react'
 import type { Editor } from '@tiptap/core'
-import {
-  ArrowPathIcon,
-  CodeBracketSquareIcon,
-  DocumentArrowUpIcon,
-  DocumentTextIcon,
-} from '@heroicons/react/16/solid'
+import { useT } from '@biu/public-i18n/react'
+import { EDITOR_I18N_NS } from './locales/index.ts'
 import {
   IMPORT_ACCEPT_HTML,
   IMPORT_ACCEPT_MARKDOWN,
@@ -17,34 +13,98 @@ type ImportActionId = 'markdown' | 'text' | 'html'
 
 const IMPORT_ACTIONS: Array<{
   id: ImportActionId
-  label: string
   accept: string
-  hint: string
+  labelKey: string
+  ariaKey: string
+  hintKey: string
 }> = [
   {
     id: 'markdown',
-    label: '导入 Markdown',
     accept: IMPORT_ACCEPT_MARKDOWN,
-    hint: '解析 .md 文件为页面正文',
+    labelKey: 'emptyImport.markdown.label',
+    ariaKey: 'emptyImport.markdown.aria',
+    hintKey: 'emptyImport.markdown.hint',
   },
   {
     id: 'text',
-    label: '导入纯文本',
     accept: IMPORT_ACCEPT_TEXT,
-    hint: '导入 .txt 文件为段落',
+    labelKey: 'emptyImport.text.label',
+    ariaKey: 'emptyImport.text.aria',
+    hintKey: 'emptyImport.text.hint',
   },
   {
     id: 'html',
-    label: '上传 HTML',
     accept: IMPORT_ACCEPT_HTML,
-    hint: '作为附件上传并插入内置 HTML 块',
+    labelKey: 'emptyImport.html.label',
+    ariaKey: 'emptyImport.html.aria',
+    hintKey: 'emptyImport.html.hint',
   },
 ]
 
-function ActionIcon({ id }: { id: ImportActionId }) {
-  if (id === 'html') return <CodeBracketSquareIcon aria-hidden className="page-empty-import-ico" />
-  if (id === 'text') return <DocumentTextIcon aria-hidden className="page-empty-import-ico" />
-  return <DocumentArrowUpIcon aria-hidden className="page-empty-import-ico" />
+function ActionIcon({ id, busy }: { id: ImportActionId; busy: boolean }) {
+  if (busy) {
+    return (
+      <svg
+        viewBox="0 0 16 16"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        aria-hidden
+        className="page-empty-import-ico is-spin"
+      >
+        <path d="M13.25 8a5.25 5.25 0 1 1-1.54-3.71" />
+      </svg>
+    )
+  }
+  if (id === 'markdown') {
+    return (
+      <svg
+        viewBox="0 0 16 16"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden
+        className="page-empty-import-ico"
+      >
+        <path d="M3.75 2.5h5.5l3 3v8a1 1 0 0 1-1 1h-7.5a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1Z" />
+        <path d="M9.25 2.5v3h3" />
+        <path d="M5.5 11V8l1.75 1.8L9 8v3" />
+      </svg>
+    )
+  }
+  if (id === 'text') {
+    return (
+      <svg
+        viewBox="0 0 16 16"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden
+        className="page-empty-import-ico"
+      >
+        <path d="M2.75 4.25h10.5M2.75 8h10.5M2.75 11.75h6.5" />
+      </svg>
+    )
+  }
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.4"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
+      className="page-empty-import-ico"
+    >
+      <path d="M5.5 4.5 2.25 8 5.5 11.5M10.5 4.5 13.75 8l-3.25 3.5M9 3.25 7 12.75" />
+    </svg>
+  )
 }
 
 export function EmptyPageImportBar({
@@ -54,6 +114,7 @@ export function EmptyPageImportBar({
   editor: Editor
   resourcePath?: string
 }) {
+  const t = useT(EDITOR_I18N_NS)
   const [busyId, setBusyId] = useState<ImportActionId | null>(null)
   const [error, setError] = useState('')
 
@@ -84,8 +145,8 @@ export function EmptyPageImportBar({
       data-biu-ignore
       onMouseDown={stopBlankFocus}
     >
-      <div className="page-empty-import-label">快速开始</div>
-      <div className="page-empty-import-actions" role="group" aria-label="导入文件到当前页面">
+      <div className="page-empty-import-caption">{t('emptyImport.caption')}</div>
+      <div className="page-empty-import-actions" role="group" aria-label={t('emptyImport.groupAria')}>
         {IMPORT_ACTIONS.map((action) => {
           const busy = busyId === action.id
           return (
@@ -93,7 +154,7 @@ export function EmptyPageImportBar({
               key={action.id}
               className={`page-empty-import-btn${busy ? ' is-busy' : ''}${busyId && !busy ? ' is-disabled' : ''}`}
               data-testid={`page-empty-import-${action.id}`}
-              title={action.hint}
+              title={t(action.hintKey)}
             >
               <input
                 type="file"
@@ -101,7 +162,7 @@ export function EmptyPageImportBar({
                 multiple
                 hidden
                 disabled={busyId !== null}
-                aria-label={action.label}
+                aria-label={t(action.ariaKey)}
                 onChange={(event: ChangeEvent<HTMLInputElement>) => {
                   const files = event.target.files
                   void handleFiles(action.id, files).finally(() => {
@@ -109,17 +170,12 @@ export function EmptyPageImportBar({
                   })
                 }}
               />
-              {busy ? (
-                <ArrowPathIcon aria-hidden className="page-empty-import-ico is-spin" />
-              ) : (
-                <ActionIcon id={action.id} />
-              )}
-              <span>{busy ? '导入中…' : action.label}</span>
+              <ActionIcon id={action.id} busy={busy} />
+              <span>{busy ? t('emptyImport.importing') : t(action.labelKey)}</span>
             </label>
           )
         })}
       </div>
-      <div className="page-empty-import-hint">或直接将 .md、.txt、.html 文件拖拽到页面中</div>
       {error ? (
         <div className="page-empty-import-error" data-testid="page-empty-import-error" role="alert">
           {error}
