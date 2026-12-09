@@ -247,11 +247,6 @@ test('builtin store plugin manifests keep expected metadata and page-tag plugin 
   assert.equal(excalidrawManifest.id, 'page-excalidraw')
   assert.equal(excalidrawManifest.headless, true)
 
-  const htmlManifest = JSON.parse(
-    readFileSync(resolve(import.meta.dirname, '../../../../.plugin-dev/page-html-blocks/manifest.json'), 'utf8'),
-  ) as { id?: string; name?: string }
-  assert.equal(htmlManifest.id, 'page-html-blocks')
-  assert.equal(htmlManifest.name, 'HTML')
-
+  assert.equal(existsSync(resolve(import.meta.dirname, '../../../../.plugin-dev/page-html-blocks')), false)
   assert.equal(existsSync(resolve(import.meta.dirname, '../../../../.plugin-dev/page-tag')), false)
 })

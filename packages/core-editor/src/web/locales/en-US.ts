@@ -342,6 +342,8 @@ export const enUS = {
   'slash.math.hint': 'Block LaTeX equation',
   'slash.mathInline.label': 'Inline math',
   'slash.mathInline.hint': 'Inline LaTeX equation',
+  'slash.importFile.label': 'Import file',
+  'slash.importFile.hint': 'Import Markdown / plain text, or upload an HTML attachment block',
   'slash.startTimeout': '{plugin} activation timed out',
   'slash.startFailedError': '{plugin} failed to activate',
   'slash.startFailedLog': '{name} ({plugin}) slash activation failed: {error}',

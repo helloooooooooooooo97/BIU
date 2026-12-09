@@ -66,27 +66,6 @@
       }
     },
     {
-      "id": "page-html-blocks",
-      "name": "HTML",
-      "blurb": "斜杠插入静态HTML或动态沙箱HTML（React/全局样式，源码走附件）。",
-      "version": "1.0.0",
-      "minAppVersion": "0.1.0",
-      "author": "BIU官方",
-      "authorUrl": "https://github.com/helloooooooooooooo97/BIU",
-      "license": "Apache-2.0",
-      "repository": "https://github.com/helloooooooooooooo97/BIU",
-      "repo": "helloooooooooooooo97/BIU",
-      "ref": "main",
-      "subdir": ".plugin-dev/page-html-blocks",
-      "tags": ["page", "editor", "html", "sandbox", "slide"],
-      "hasWeb": true,
-      "hasHost": true,
-      "headless": true,
-      "contributes": {
-        "blocks": ["html", "htmlframe"]
-      }
-    },
-    {
       "id": "page-video",
       "name": "视频编排",
       "blurb": "Agent 用 <timeline> 声明式脚本剪辑：轨内串行、轨间并行，编译器给出重叠和空镜诊断，前端实时合成。",

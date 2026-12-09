@@ -1,0 +1,198 @@
+import assert from 'node:assert/strict'
+import { afterEach, test, vi } from 'vitest'
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { Editor } from '@tiptap/core'
+import { recordEditorExtensions } from './kit.ts'
+import {
+  classifyPageImportFile,
+  extractHtmlTitle,
+  htmlBlockKindForUpload,
+  importFilesIntoEditor,
+  isEditorDocEmpty,
+  prepareMarkdownImport,
+  textToDocContent,
+} from './page-file-import.ts'
+import { RecordEditor } from './record-editor.tsx'
+
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
+
+test('classifyPageImportFile recognizes markdown, text, and html while ignoring images and binaries', () => {
+  assert.equal(classifyPageImportFile({ name: 'notes.md', type: '' }), 'markdown')
+  assert.equal(classifyPageImportFile({ name: 'README.MARKDOWN', type: '' }), 'markdown')
+  assert.equal(classifyPageImportFile({ name: 'draft.txt', type: '' }), 'text')
+  assert.equal(classifyPageImportFile({ name: 'server.log', type: '' }), 'text')
+  assert.equal(classifyPageImportFile({ name: 'blog.html', type: '' }), 'html')
+  assert.equal(classifyPageImportFile({ name: 'page.htm', type: '' }), 'html')
+  assert.equal(classifyPageImportFile({ name: 'unnamed', type: 'text/markdown' }), 'markdown')
+  assert.equal(classifyPageImportFile({ name: 'unnamed', type: 'text/html; charset=utf-8' }), 'html')
+  assert.equal(classifyPageImportFile({ name: 'unnamed', type: 'text/plain' }), 'text')
+  assert.equal(classifyPageImportFile({ name: 'photo.png', type: 'image/png' }), null)
+  assert.equal(classifyPageImportFile({ name: 'report.pdf', type: 'application/pdf' }), null)
+})
+
+test('prepareMarkdownImport strips BOM and YAML frontmatter while extracting title', () => {
+  const raw = '\uFEFF---\ntitle: "架构笔记"\ntags: [a]\n---\n\n# 章节一\n\n正文内容'
+  const out = prepareMarkdownImport(raw, 'fallback.md')
+  assert.equal(out.title, '架构笔记')
+  assert.equal(out.body, '# 章节一\n\n正文内容')
+
+  const noFm = prepareMarkdownImport('# Hello World\n\nBody', 'fallback.md')
+  assert.equal(noFm.title, 'Hello World')
+  assert.equal(noFm.body, '# Hello World\n\nBody')
+
+  const plain = prepareMarkdownImport('Just text', 'my-note.md')
+  assert.equal(plain.title, 'my-note')
+})
+
+test('textToDocContent splits paragraphs and preserves single line breaks and literal punctuation', () => {
+  const nodes = textToDocContent('# not a heading\nline two\n\nsecond paragraph')
+  assert.equal(nodes.length, 2)
+  assert.deepEqual(nodes[0], {
+    type: 'paragraph',
+    content: [
+      { type: 'text', text: '# not a heading' },
+      { type: 'hardBreak' },
+      { type: 'text', text: 'line two' },
+    ],
+  })
+  assert.deepEqual(nodes[1], {
+    type: 'paragraph',
+    content: [{ type: 'text', text: 'second paragraph' }],
+  })
+})
+
+test('extractHtmlTitle and htmlBlockKindForUpload pick title and isolation kind', () => {
+  const fullDoc = '<!DOCTYPE html><html><head><title>工程博客</title><style>body{margin:0}</style></head><body><h1>Hi</h1></body></html>'
+  assert.equal(extractHtmlTitle(fullDoc, 'blog.html'), '工程博客')
+  assert.equal(htmlBlockKindForUpload(fullDoc), 'htmlframe')
+
+  const snippet = '<div style="padding:8px">Simple card</div>'
+  assert.equal(extractHtmlTitle(snippet, 'card.html'), 'card')
+  assert.equal(htmlBlockKindForUpload(snippet), 'html')
+
+  const scripted = '<div>Hi</div><script>console.log(1)</script>'
+  assert.equal(htmlBlockKindForUpload(scripted), 'htmlframe')
+})
+
+test('importFilesIntoEditor parses markdown, plain text, and uploads html as builtin html block', async () => {
+  const editor = new Editor({
+    extensions: recordEditorExtensions(),
+    content: '',
+  })
+  const uploaded: Array<{ url: string; method?: string; contentType?: string; body?: string }> = []
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = new Headers(init?.headers)
+      uploaded.push({
+        url: String(input),
+        method: init?.method,
+        contentType: headers.get('content-type') ?? undefined,
+        body: typeof init?.body === 'string' ? init.body : undefined,
+      })
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json', etag: '"v1"' },
+      })
+    }),
+  )
+
+  try {
+    assert.equal(isEditorDocEmpty(editor), true)
+
+    const mdFile = new File(['---\ntitle: Demo\n---\n\n# 标题\n\n- 条目 A\n- 条目 B'], 'demo.md', { type: 'text/markdown' })
+    const mdRes = await importFilesIntoEditor(editor, [mdFile], { resourcePath: '/pages/p1' })
+    assert.equal(mdRes.imported, 1)
+    assert.equal(mdRes.errors.length, 0)
+    assert.equal(isEditorDocEmpty(editor), false)
+    assert.match(editor.getText(), /标题/)
+    assert.match(editor.getText(), /条目 A/)
+
+    const txtFile = new File(['# 保留井号\n第二行'], 'plain.txt', { type: 'text/plain' })
+    const txtRes = await importFilesIntoEditor(editor, [txtFile], { resourcePath: '/pages/p1' })
+    assert.equal(txtRes.imported, 1)
+    assert.match(editor.getText(), /# 保留井号/)
+
+    const htmlContent = '<!DOCTYPE html><html><head><title>可视化卡片</title><style>body{color:#111}</style></head><body><div>Card</div></body></html>'
+    const htmlFile = new File([htmlContent], 'card.html', { type: 'text/html' })
+    const htmlRes = await importFilesIntoEditor(editor, [htmlFile], { resourcePath: '/pages/p1' })
+    assert.equal(htmlRes.imported, 1)
+    assert.equal(htmlRes.errors.length, 0)
+    assert.equal(uploaded.length, 1)
+    assert.equal(uploaded[0]?.method, 'PUT')
+    assert.match(uploaded[0]?.url ?? '', /\/api\/db\/file\/html-[a-z0-9]+\.html\?path=%2Fpages%2Fp1/)
+    assert.equal(uploaded[0]?.contentType, 'text/html; charset=utf-8')
+    assert.equal(uploaded[0]?.body, htmlContent)
+
+    const json = editor.getJSON()
+    const htmlBlock = json.content?.find((node) => node.type === 'editorBlock')
+    assert.ok(htmlBlock, 'inserted editorBlock node')
+    assert.equal(htmlBlock?.attrs?.kind, 'htmlframe')
+    assert.equal(htmlBlock?.attrs?.plugin, 'page-html-blocks')
+    assert.equal((htmlBlock?.attrs?.data as Record<string, unknown>)?.title, '可视化卡片')
+    assert.match(String((htmlBlock?.attrs?.data as Record<string, unknown>)?.file ?? ''), /^assets\/html-[a-z0-9]+\.html$/)
+  } finally {
+    editor.destroy()
+  }
+})
+
+test('RecordEditor shows EmptyPageImportBar on empty writable page and hides it after importing markdown', async () => {
+  const changes: unknown[] = []
+  const view = render(
+    <RecordEditor
+      record={{ id: 'p-empty', title: '未命名页面' }}
+      field="body"
+      spec={{ type: 'file', writable: true }}
+      value=""
+      writable
+      path="/pages/p-empty"
+      status="ready"
+      onChange={(next) => changes.push(next)}
+    />,
+  )
+
+  const bar = await view.findByTestId('page-empty-import')
+  assert.ok(bar, 'empty page import bar visible on empty page')
+
+  const mdInput = view.getByLabelText('导入 Markdown') as HTMLInputElement
+  const mdFile = new File(['# 导入成功\n\n这是导入的正文'], 'hello.md', { type: 'text/markdown' })
+  fireEvent.change(mdInput, { target: { files: [mdFile] } })
+
+  await waitFor(() => {
+    assert.equal(view.queryByTestId('page-empty-import') === null, true)
+  })
+  assert.match(view.container.textContent ?? '', /导入成功/)
+})
+
+test('RecordEditor hides EmptyPageImportBar when page is read-only or already has content', () => {
+  const ro = render(
+    <RecordEditor
+      record={{ id: 'p-ro', title: '只读页' }}
+      field="body"
+      spec={{ type: 'file', writable: false }}
+      value=""
+      writable={false}
+      path="/pages/p-ro"
+      status="ready"
+    />,
+  )
+  assert.equal(ro.queryByTestId('page-empty-import') === null, true)
+  ro.unmount()
+
+  const filled = render(
+    <RecordEditor
+      record={{ id: 'p-filled', title: '有内容页' }}
+      field="body"
+      spec={{ type: 'file', writable: true }}
+      value="已有正文"
+      writable
+      path="/pages/p-filled"
+      status="ready"
+    />,
+  )
+  assert.equal(filled.queryByTestId('page-empty-import') === null, true)
+})

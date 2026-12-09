@@ -1,3 +1,4 @@
+import { onAppEvent } from '@biu/web-client/app-events'
 import { ReUI, Textarea } from '@biu/reui'
 import {
   ArrowsPointingInIcon,
@@ -9,49 +10,39 @@ import {
   PlayCircleIcon,
   ViewfinderCircleIcon,
 } from '@heroicons/react/16/solid'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { compileHtmlSource } from '../shared/compile.ts'
-import { bindHtmlSlide, collectHtmlSlides, cssBoxSize, htmlDeckEnabled, htmlDeckIndex, htmlDeckKeyAction, htmlLooksFillLayout, HTML_FILL_HOST_PX, stepHtmlDeck } from './html-deck.ts'
-import { mountHtmlSandbox, unmountHtmlSandbox } from './sandbox.ts'
-import { htmlBlockKey, stampHtmlPickSurfaces, stampHtmlSource } from './stamp-picks.ts'
+import { compileHtmlSource } from '@biu/web-sandbox/html-compile'
+import { createPageBlockId } from '../../page-block-fence.ts'
+import { BASIC_BLOCK_TYPE, type BlockEditorService, type PageBlockViewProps } from '../service.ts'
+import {
+  assetEtag,
+  assetName,
+  loadTextAsset,
+  markFreshSandboxAssets,
+  saveTextAsset,
+} from '../sandbox/page-file.ts'
+import {
+  bindHtmlSlide,
+  collectHtmlSlides,
+  cssBoxSize,
+  htmlDeckEnabled,
+  htmlDeckIndex,
+  htmlDeckKeyAction,
+  htmlLooksFillLayout,
+  HTML_FILL_HOST_PX,
+  stepHtmlDeck,
+} from './html-deck.ts'
+import { htmlNeedsShadowIsolation, mountHtmlSandbox, unmountHtmlSandbox } from './sandbox.ts'
+import { hashHtmlText, htmlBlockKey, stampHtmlPickSurfaces, stampHtmlSource } from './stamp-picks.ts'
 
-const React = globalThis.React
-const { useEffect, useLayoutEffect, useMemo, useRef, useState } = React
+export const name = 'page-html-blocks'
+const HTML_CONTENT_TYPE = 'text/html; charset=utf-8'
 
-function assetName(file: string) {
-  return file.replace(/^assets\//, '')
-}
-
-function newHtmlFile() {
-  return `assets/html-${crypto.randomUUID().slice(0, 8)}.html`
-}
-
-function assetEtag(raw: string) {
-  return raw.replace(/^W\//, '').replaceAll('"', '')
-}
-
-async function loadHtmlAsset(file: string, fallback: string, bust = false) {
-  const name = assetName(file)
-  const res = await fetch(`/api/page/file/${encodeURIComponent(name)}${bust ? `?t=${Date.now()}` : ''}`)
-  if (res.status === 404) {
-    if (bust) return { html: fallback, etag: '' }
-    const created = await fetch(`/api/page/file/${encodeURIComponent(name)}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'text/html; charset=utf-8' },
-      body: fallback,
-    })
-    return { html: fallback, etag: assetEtag(String(created.headers.get('etag') ?? '')) }
-  }
-  if (!res.ok) return { html: fallback, etag: '' }
-  return { html: await res.text(), etag: assetEtag(String(res.headers.get('etag') ?? '')) }
-}
-
-async function saveHtmlAsset(file: string, html: string, etag: string) {
-  const name = assetName(file)
-  const headers: Record<string, string> = { 'Content-Type': 'text/html; charset=utf-8' }
-  if (etag) headers['If-Match'] = etag
-  const res = await fetch(`/api/page/file/${encodeURIComponent(name)}`, { method: 'PUT', headers, body: html })
-  return assetEtag(String(res.headers.get('etag') ?? etag))
+export function newHtmlFile() {
+  const file = `assets/html-${createPageBlockId()}.html`
+  markFreshSandboxAssets(file)
+  return file
 }
 
 function useHtmlSource(
@@ -67,52 +58,64 @@ function useHtmlSource(
   const htmlRef = useRef(html)
   const fileRef = useRef(file)
   const quietUntil = useRef(0)
-  htmlRef.current = html
-  fileRef.current = file
+
+  useEffect(() => {
+    htmlRef.current = html
+    fileRef.current = file
+  }, [html, file])
+
   useEffect(() => {
     if (file) return
     update({ file: newHtmlFile(), html: undefined })
   }, [file, update])
+
   useEffect(() => {
     if (!file) return
     let gone = false
-    void loadHtmlAsset(file, htmlRef.current || inline || sample, rev > 0).then((loaded) => {
+    void loadTextAsset(file, htmlRef.current || inline || sample, {
+      bust: rev > 0,
+      contentType: HTML_CONTENT_TYPE,
+    }).then((loaded) => {
       if (gone) return
+      quietUntil.current = Date.now() + 1200
       etagRef.current = loaded.etag
-      setHtml(loaded.html)
+      setHtml(loaded.text)
       if (inline) update({ html: undefined })
     })
     return () => {
       gone = true
     }
-  }, [file, rev])
+  }, [file, rev, inline, sample, update])
+
   useEffect(() => {
     const onAsset = (event: Event) => {
       const detail = (event as CustomEvent<{ name?: string; etag?: string }>).detail
-      const name = String(detail?.name ?? '')
+      const asset = String(detail?.name ?? '')
       const current = fileRef.current
-      if (!name || !current) return
-      if (assetName(current) !== name && current !== name) return
+      if (!asset || !current) return
+      if (assetName(current) !== asset && current !== asset) return
       if (Date.now() < quietUntil.current) return
       const nextEtag = assetEtag(String(detail?.etag ?? ''))
       if (nextEtag && nextEtag === etagRef.current) return
       setRev((n) => n + 1)
     }
-    window.addEventListener('biu:asset-changed', onAsset)
-    return () => window.removeEventListener('biu:asset-changed', onAsset)
+    return onAppEvent('biu:asset-changed', (_detail, event) => onAsset(event))
   }, [])
+
   const save = (next: string) => {
     setHtml(next)
     htmlRef.current = next
-    if (!file) {
+    const current = fileRef.current
+    if (!current) {
       update({ html: next })
       return
     }
     quietUntil.current = Date.now() + 1200
-    void saveHtmlAsset(file, next, etagRef.current).then((etag) => {
+    void saveTextAsset(current, next, etagRef.current, { contentType: HTML_CONTENT_TYPE }).then((etag) => {
       etagRef.current = etag
     })
   }
+
   return { file, html, save }
 }
 
@@ -126,7 +129,13 @@ function HtmlSandbox({
   onStamp?: (root: ShadowRoot) => void
 }) {
   const hostRef = useRef<HTMLDivElement | null>(null)
+  const onStampRef = useRef(onStamp)
   const [error, setError] = useState('')
+
+  useEffect(() => {
+    onStampRef.current = onStamp
+  }, [onStamp])
+
   useLayoutEffect(() => {
     const host = hostRef.current
     if (!host) return
@@ -134,12 +143,13 @@ function HtmlSandbox({
     try {
       mountHtmlSandbox(root, html, { live })
       setError('')
-      onStamp?.(root)
+      onStampRef.current?.(root)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     }
     return () => unmountHtmlSandbox(root)
   }, [html, live])
+
   return (
     <>
       <div
@@ -164,21 +174,9 @@ function HtmlSandbox({
   )
 }
 
-export const name = 'page-html-blocks'
-export const inject = ['blockEditor']
-
-type BlockProps = {
-  data: Record<string, unknown>
-  update: (patch: Record<string, unknown>) => void
-  writable: boolean
-  selected?: boolean
-}
-
 function selectBorder(_on?: boolean) {
   return 'none'
 }
-
-/* ---------------- shared bits ---------------- */
 
 const field = {
   width: '100%',
@@ -205,65 +203,72 @@ function SourceEditor({
   const draftRef = useRef(draft)
   const htmlRef = useRef(html)
   const onChangeRef = useRef(onChange)
-  draftRef.current = draft
-  htmlRef.current = html
-  onChangeRef.current = onChange
+
+  useEffect(() => {
+    draftRef.current = draft
+    htmlRef.current = html
+    onChangeRef.current = onChange
+  }, [draft, html, onChange])
+
   useEffect(() => {
     if (!focused.current) setDraft(html)
   }, [html])
+
   useEffect(
     () => () => {
       if (draftRef.current !== htmlRef.current) onChangeRef.current(draftRef.current)
     },
     [],
   )
+
   const flush = () => {
     if (draftRef.current !== htmlRef.current) onChangeRef.current(draftRef.current)
   }
+
   return (
     <>
-    <Textarea
-      data-testid="html-source"
-      data-page-block-capture=""
-      data-biu-ignore
-      spellCheck={false}
-      value={draft}
-      onFocus={() => {
-        focused.current = true
-      }}
-      onBlur={() => {
-        focused.current = false
-        flush()
-      }}
-      onKeyDown={(event) => {
-        event.stopPropagation()
-      }}
-      onChange={(e) => setDraft(e.target.value)}
-      placeholder={'<div style="...">…</div>'}
-      style={{
-        ...field,
-        width: '100%',
-        minHeight: 160,
-        padding: 10,
-        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
-        fontSize: 12,
-        lineHeight: 1.55,
-        color: 'var(--biu-color-text)',
-        background: 'var(--biu-color-bg)',
-        border: 'var(--biu-stroke-width) solid var(--biu-color-border)',
-        borderRadius: 10,
-        resize: 'vertical',
-      }}
-    />
-    {compile ? (
-      <div
-        data-testid="html-compile"
-        data-ok={compile.ok ? '1' : '0'}
-        style={{ marginTop: 6, fontSize: 11, color: compile.ok ? 'var(--biu-color-ok)' : 'var(--biu-color-danger)' }}
-      >
-        {compile.ok ? `编译通过 · ${compile.mode}` : `编译失败 · ${compile.error}`}
-      </div>
-    ) : null}
+      <Textarea
+        data-testid="html-source"
+        data-page-block-capture=""
+        data-biu-ignore
+        spellCheck={false}
+        value={draft}
+        onFocus={() => {
+          focused.current = true
+        }}
+        onBlur={() => {
+          focused.current = false
+          flush()
+        }}
+        onKeyDown={(event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+          event.stopPropagation()
+        }}
+        onChange={(e: ChangeEvent<HTMLTextAreaElement>) => setDraft(e.target.value)}
+        placeholder={'<div style="...">…</div>'}
+        style={{
+          ...field,
+          width: '100%',
+          minHeight: 160,
+          padding: 10,
+          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+          fontSize: 12,
+          lineHeight: 1.55,
+          color: 'var(--biu-color-text)',
+          background: 'var(--biu-color-bg)',
+          border: 'var(--biu-stroke-width) solid var(--biu-color-border)',
+          borderRadius: 10,
+          resize: 'vertical',
+        }}
+      />
+      {compile ? (
+        <div
+          data-testid="html-compile"
+          data-ok={compile.ok ? '1' : '0'}
+          style={{ marginTop: 6, fontSize: 11, color: compile.ok ? 'var(--biu-color-ok)' : 'var(--biu-color-danger)' }}
+        >
+          {compile.ok ? `编译通过 · ${compile.mode}` : `编译失败 · ${compile.error}`}
+        </div>
+      ) : null}
     </>
   )
 }
@@ -353,10 +358,14 @@ function HtmlDeckOverlay({
   onClose: () => void
 }) {
   const closeRef = useRef(onClose)
-  closeRef.current = onClose
   const boxRef = useRef<HTMLDivElement | null>(null)
   const slide = slides[index]
   const total = slides.length
+
+  useEffect(() => {
+    closeRef.current = onClose
+  }, [onClose])
+
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const action = htmlDeckKeyAction(event.key)
@@ -393,7 +402,8 @@ function HtmlDeckOverlay({
   }, [])
 
   if (!slide) return null
-  const stamped = slide.kind === 'html' ? stampHtmlSource(slide.html, `deck-${index}`, name) : ''
+  const useShadow = slide.kind === 'htmlframe' || htmlNeedsShadowIsolation(slide.html)
+  const stamped = !useShadow ? stampHtmlSource(slide.html, `deck-${index}`, name) : ''
   const fill = {
     position: 'absolute' as const,
     inset: 0,
@@ -432,7 +442,7 @@ function HtmlDeckOverlay({
           <HtmlKindIcon />
         </div>
         <NavTitle
-          value={String(slide?.title ?? '').trim() || (slide?.kind === 'htmlframe' ? '动态HTML' : '静态HTML')}
+          value={String(slide.title ?? '').trim() || (slide.kind === 'htmlframe' ? '动态HTML' : '静态HTML')}
           testId="html-deck-title"
         />
         <div className="page-block-expand-nav-tools">
@@ -484,9 +494,9 @@ function HtmlDeckOverlay({
           boxSizing: 'border-box',
         }}
       >
-        {slide.kind === 'htmlframe' ? (
-          <div data-testid="html-deck-slide" style={{ ...fill, background: MAG_INK }}>
-            <HtmlSandbox html={slide.html} live />
+        {useShadow ? (
+          <div data-testid="html-deck-slide" style={{ ...fill, background: slide.kind === 'htmlframe' ? MAG_INK : 'transparent' }}>
+            <HtmlSandbox html={slide.html} live={slide.kind === 'htmlframe'} />
           </div>
         ) : (
           <div
@@ -539,7 +549,7 @@ function useHtmlDeck(
 
   const overlay = open ? (
     <HtmlDeckOverlay
-      slides={slides.length ? slides : collectHtmlSlides(hostRef.current?.closest('[data-page-block]') ?? null)}
+      slides={slides}
       index={index}
       onIndex={(next) => {
         const host = hostRef.current?.closest('[data-page-block]') ?? null
@@ -562,7 +572,11 @@ function HeightGrip({
 }) {
   const drag = useRef<{ y: number; h: number } | null>(null)
   const onHeightRef = useRef(onHeight)
-  onHeightRef.current = onHeight
+
+  useEffect(() => {
+    onHeightRef.current = onHeight
+  }, [onHeight])
+
   useEffect(() => {
     const move = (event: PointerEvent) => {
       const start = drag.current
@@ -580,6 +594,7 @@ function HeightGrip({
       window.removeEventListener('pointerup', up)
     }
   }, [])
+
   return (
     <button
       type="button"
@@ -613,6 +628,7 @@ function HeightGrip({
     />
   )
 }
+
 function HtmlSideBar({
   editing,
   setEditing,
@@ -643,73 +659,73 @@ function HtmlSideBar({
       </div>
       <NavTitle value={title} readOnly={ro} testId="html-title" onCommit={onTitle} />
       <div className="page-block-expand-nav-tools">
-      {ro ? null : (
-        <>
-          <button
-            type="button"
-            className={`page-slide-icon${editing ? ' is-on' : ''}`}
-            title={editing ? '预览' : '编辑'}
-            aria-label={editing ? '预览' : '编辑'}
-            aria-pressed={editing}
-            data-testid="html-edit"
-            onMouseDown={hold}
-            onClick={() => setEditing(!editing)}
-          >
-            {editing ? (
-              <EyeIcon aria-hidden className="page-slide-ico" />
-            ) : (
-              <CodeBracketIcon aria-hidden className="page-slide-ico" />
-            )}
-          </button>
-          {sized ? (
+        {ro ? null : (
+          <>
             <button
               type="button"
-              className="page-slide-icon"
-              data-testid="html-size-auto"
-              title="恢复自适应宽高"
-              aria-label="恢复自适应宽高"
+              className={`page-slide-icon${editing ? ' is-on' : ''}`}
+              title={editing ? '预览' : '编辑'}
+              aria-label={editing ? '预览' : '编辑'}
+              aria-pressed={editing}
+              data-testid="html-edit"
               onMouseDown={hold}
-              onClick={() => onResetSize?.()}
+              onClick={() => setEditing(!editing)}
             >
-              <ViewfinderCircleIcon aria-hidden className="page-slide-ico" />
+              {editing ? (
+                <EyeIcon aria-hidden className="page-slide-ico" />
+              ) : (
+                <CodeBracketIcon aria-hidden className="page-slide-ico" />
+              )}
             </button>
-          ) : null}
-          <button
-            type="button"
-            className={`page-slide-icon${deck ? ' is-on' : ''}`}
-            data-testid="html-deck-toggle"
-            title={deck ? '已加入演示，点击移出' : '未加入演示，点击加入'}
-            aria-label={deck ? '移出演示' : '加入演示'}
-            aria-pressed={deck}
-            onMouseDown={hold}
-            onClick={() => onDeck?.(!deck)}
-          >
-            <PlayCircleIcon aria-hidden className="page-slide-ico" />
-          </button>
-        </>
-      )}
-      <button
-        type="button"
-        className="page-slide-icon"
-        data-page-block-expand=""
-        data-testid="html-deck-expand"
-        title="放大放映"
-        aria-label="放大放映"
-        onMouseDown={hold}
-        onClick={onExpand}
-      >
-        <ArrowsPointingOutIcon aria-hidden className="page-slide-ico" />
-      </button>
+            {sized ? (
+              <button
+                type="button"
+                className="page-slide-icon"
+                data-testid="html-size-auto"
+                title="恢复自适应宽高"
+                aria-label="恢复自适应宽高"
+                onMouseDown={hold}
+                onClick={() => onResetSize?.()}
+              >
+                <ViewfinderCircleIcon aria-hidden className="page-slide-ico" />
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className={`page-slide-icon${deck ? ' is-on' : ''}`}
+              data-testid="html-deck-toggle"
+              title={deck ? '已加入演示，点击移出' : '未加入演示，点击加入'}
+              aria-label={deck ? '移出演示' : '加入演示'}
+              aria-pressed={deck}
+              onMouseDown={hold}
+              onClick={() => onDeck?.(!deck)}
+            >
+              <PlayCircleIcon aria-hidden className="page-slide-ico" />
+            </button>
+          </>
+        )}
+        <button
+          type="button"
+          className="page-slide-icon"
+          data-page-block-expand=""
+          data-testid="html-deck-expand"
+          title="放大放映"
+          aria-label="放大放映"
+          onMouseDown={hold}
+          onClick={onExpand}
+        >
+          <ArrowsPointingOutIcon aria-hidden className="page-slide-ico" />
+        </button>
       </div>
     </div>
   )
 }
 
 /* ============================================================
-   1) kind=html：直接渲染（无 iframe，无脚本）——内容裸渲染，无外框
+   1) kind=html：静态 HTML（无脚本；含 <style>/完整文档时自动 Shadow 隔离）
    ============================================================ */
 
-const HTML_EDITORIAL_SAMPLE = `<div style="box-sizing:border-box;min-height:100%;height:100%;width:100%;font-family:'Helvetica Neue','Arial',sans-serif;background:${MAG_INK};border:2px solid ${MAG_PAPER};color:${MAG_PAPER};margin:0;display:flex;flex-direction:column">
+const HTML_DIRECT_SAMPLE = `<div style="box-sizing:border-box;min-height:100%;height:100%;width:100%;font-family:'Helvetica Neue','Arial',sans-serif;background:${MAG_INK};border:2px solid ${MAG_PAPER};color:${MAG_PAPER};margin:0;display:flex;flex-direction:column">
   <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:2px solid ${MAG_PAPER};padding:8px 12px;padding-right:220px;font-size:11px;letter-spacing:.15em">
     <span style="font-weight:700">现代 ・ 美式</span><span style="font-weight:800">创立 2024</span>
   </div>
@@ -724,11 +740,9 @@ const HTML_EDITORIAL_SAMPLE = `<div style="box-sizing:border-box;min-height:100%
   </div>
 </div>`
 
-const HTML_DIRECT_SAMPLE = HTML_EDITORIAL_SAMPLE
-
 const HTML_FILL_CSS = `.html-direct-fill-inner{height:100%;min-height:100%}.html-direct-fill-inner>:first-child{height:100%!important;min-height:100%;box-sizing:border-box}`
 
-function HtmlDirectCard({ data, update, writable, selected }: BlockProps) {
+export function HtmlDirectCard({ data, update, writable, selected }: PageBlockViewProps) {
   const ro = !writable
   const source = useHtmlSource(data, update, HTML_DIRECT_SAMPLE)
   const html = source.html
@@ -742,57 +756,75 @@ function HtmlDirectCard({ data, update, writable, selected }: BlockProps) {
   const [editing, setEditing] = useState(false)
   const hostRef = useRef<HTMLDivElement | null>(null)
   const deck = useHtmlDeck(hostRef, 'html', html, { width, height, deck: deckOn, title })
+  const isolateShadow = htmlNeedsShadowIsolation(html)
   const stamped = useMemo(
-    () => stampHtmlSource(html, htmlBlockKey(hostRef.current?.closest('[data-page-block]') ?? null, html), name),
-    [html],
+    () => (isolateShadow ? '' : stampHtmlSource(html, `${source.file || '0'}-${hashHtmlText(html)}`, name)),
+    [html, isolateShadow, source.file],
   )
   const compiled = useMemo(() => compileHtmlSource(html), [html])
 
   return (
     <ReUI>
-    <div
-      ref={hostRef}
-      data-testid="page-html-direct"
-      data-html-selected={selected ? '1' : undefined}
-      className={fill ? 'html-direct-fill' : undefined}
-      style={{
-        position: 'relative',
-        display: 'flex',
-        flexDirection: 'column',
-        width: cssBoxSize(width) ?? '100%',
-        height: cssBoxSize(height) ?? (fillHost ? HTML_FILL_HOST_PX : undefined),
-        maxWidth: '100%',
-        overflow: 'visible',
-        boxSizing: 'border-box',
-        border: selectBorder(selected),
-        borderRadius: 0,
-      }}
-    >
-      {fill ? <style>{HTML_FILL_CSS}</style> : null}
-      <HtmlSideBar
-        editing={editing}
-        setEditing={setEditing}
-        ro={ro}
-        onExpand={deck.start}
-        deck={deckOn}
-        onDeck={(next) => update({ deck: next })}
-        sized={sized}
-        onResetSize={() => update({ width: undefined, height: undefined })}
-        title={title}
-        onTitle={(next) => update({ title: next })}
-      />
-      {editing ? (
-        <SourceEditor html={html} onChange={source.save} compile={compiled} />
-      ) : (
-        <div
-          className={fill ? 'html-direct-fill-inner' : undefined}
-          style={{ flex: 1, minHeight: 0, overflow: sized ? 'auto' : undefined, overflowX: sized ? undefined : 'auto', height: fill || sized ? '100%' : undefined }}
-          dangerouslySetInnerHTML={{ __html: stamped }}
+      <div
+        ref={hostRef}
+        data-testid="page-html-direct"
+        data-html-selected={selected ? '1' : undefined}
+        className={fill ? 'html-direct-fill' : undefined}
+        style={{
+          position: 'relative',
+          display: 'flex',
+          flexDirection: 'column',
+          width: cssBoxSize(width) ?? '100%',
+          height: cssBoxSize(height) ?? (fillHost ? HTML_FILL_HOST_PX : isolateShadow ? 480 : undefined),
+          maxWidth: '100%',
+          overflow: 'visible',
+          boxSizing: 'border-box',
+          border: selectBorder(selected),
+          borderRadius: 0,
+        }}
+      >
+        {fill && !isolateShadow ? <style>{HTML_FILL_CSS}</style> : null}
+        <HtmlSideBar
+          editing={editing}
+          setEditing={setEditing}
+          ro={ro}
+          onExpand={deck.start}
+          deck={deckOn}
+          onDeck={(next) => update({ deck: next })}
+          sized={sized}
+          onResetSize={() => update({ width: undefined, height: undefined })}
+          title={title}
+          onTitle={(next) => update({ title: next })}
         />
-      )}
-      {ro || editing ? null : <HeightGrip boxRef={hostRef} onHeight={(height) => update({ height })} />}
-      {deck.overlay}
-    </div>
+        {editing ? (
+          <SourceEditor html={html} onChange={source.save} compile={compiled} />
+        ) : isolateShadow ? (
+          <HtmlSandbox
+            html={html}
+            live={false}
+            onStamp={(root) => {
+              const host = hostRef.current?.closest('[data-page-block]') ?? null
+              const key = htmlBlockKey(host, html)
+              const body = root.querySelector('[data-html-sandbox-body]')
+              if (body instanceof HTMLElement) stampHtmlPickSurfaces(body, `${key}-doc`, { plugin: name })
+            }}
+          />
+        ) : (
+          <div
+            className={fill ? 'html-direct-fill-inner' : undefined}
+            style={{
+              flex: 1,
+              minHeight: 0,
+              overflow: sized ? 'auto' : undefined,
+              overflowX: sized ? undefined : 'auto',
+              height: fill || sized ? '100%' : undefined,
+            }}
+            dangerouslySetInnerHTML={{ __html: stamped }}
+          />
+        )}
+        {ro || editing ? null : <HeightGrip boxRef={hostRef} onHeight={(nextHeight) => update({ height: nextHeight })} />}
+        {deck.overlay}
+      </div>
     </ReUI>
   )
 }
@@ -860,7 +892,7 @@ html,body{margin:0;height:100%;background:${MAG_INK};color:${MAG_PAPER}}
 </script>
 </body></html>`
 
-function HtmlFrameCard({ data, update, writable, selected }: BlockProps) {
+export function HtmlFrameCard({ data, update, writable, selected }: PageBlockViewProps) {
   const ro = !writable
   const source = useHtmlSource(data, update, HTML_FRAME_SAMPLE)
   const html = source.html
@@ -874,54 +906,54 @@ function HtmlFrameCard({ data, update, writable, selected }: BlockProps) {
 
   return (
     <ReUI>
-    <div
-      ref={hostRef}
-      data-testid="page-html-frame"
-      data-html-selected={selected ? '1' : undefined}
-      style={{
-        position: 'relative',
-        display: 'flex',
-        flexDirection: 'column',
-        width: '100%',
-        height,
-        overflow: 'visible',
-        boxSizing: 'border-box',
-        border: selectBorder(selected),
-        borderRadius: 0,
-      }}
-    >
-      <HtmlSideBar
-        editing={editing}
-        setEditing={setEditing}
-        ro={ro}
-        onExpand={deck.start}
-        deck={deckOn}
-        onDeck={(next) => update({ deck: next })}
-        title={title}
-        onTitle={(next) => update({ title: next })}
-      />
-      {editing ? (
-        <SourceEditor html={html} onChange={source.save} compile={compiled} />
-      ) : (
-        <HtmlSandbox
-          html={html}
-          live
-          onStamp={(root) => {
-            const host = hostRef.current?.closest('[data-page-block]') ?? null
-            const key = htmlBlockKey(host, html)
-            const body = root.querySelector('[data-html-sandbox-body]')
-            if (body instanceof HTMLElement) stampHtmlPickSurfaces(body, `${key}-doc`, { plugin: name })
-          }}
+      <div
+        ref={hostRef}
+        data-testid="page-html-frame"
+        data-html-selected={selected ? '1' : undefined}
+        style={{
+          position: 'relative',
+          display: 'flex',
+          flexDirection: 'column',
+          width: '100%',
+          height,
+          overflow: 'visible',
+          boxSizing: 'border-box',
+          border: selectBorder(selected),
+          borderRadius: 0,
+        }}
+      >
+        <HtmlSideBar
+          editing={editing}
+          setEditing={setEditing}
+          ro={ro}
+          onExpand={deck.start}
+          deck={deckOn}
+          onDeck={(next) => update({ deck: next })}
+          title={title}
+          onTitle={(next) => update({ title: next })}
         />
-      )}
-      {ro || editing ? null : <HeightGrip boxRef={hostRef} onHeight={(height) => update({ height })} />}
-      {deck.overlay}
-    </div>
+        {editing ? (
+          <SourceEditor html={html} onChange={source.save} compile={compiled} />
+        ) : (
+          <HtmlSandbox
+            html={html}
+            live
+            onStamp={(root) => {
+              const host = hostRef.current?.closest('[data-page-block]') ?? null
+              const key = htmlBlockKey(host, html)
+              const body = root.querySelector('[data-html-sandbox-body]')
+              if (body instanceof HTMLElement) stampHtmlPickSurfaces(body, `${key}-doc`, { plugin: name })
+            }}
+          />
+        )}
+        {ro || editing ? null : <HeightGrip boxRef={hostRef} onHeight={(nextHeight) => update({ height: nextHeight })} />}
+        {deck.overlay}
+      </div>
     </ReUI>
   )
 }
 
-function htmlBlockAssets(data: Record<string, unknown>) {
+export function htmlBlockAssets(data: Record<string, unknown>) {
   const out: string[] = []
   if (typeof data.file === 'string') out.push(data.file)
   const html = String(data.html ?? '')
@@ -931,45 +963,33 @@ function htmlBlockAssets(data: Record<string, unknown>) {
   return out
 }
 
-/* ---------------- apply ---------------- */
-
-export function apply(ctx: {
-  blockEditor: {
-    registerBlock: (spec: {
-      kind: string
-      plugin: string
-      label: string
-      blockType?: string
-      blockTypeLabel?: string
-      hint?: string
-      aliases?: string[]
-      defaults?: Record<string, unknown> | (() => Record<string, unknown>)
-      View: (props: BlockProps) => unknown
-    }) => void
-  }
-}) {
-  ctx.blockEditor.registerBlock({
+export function registerHtmlBlocks(blockEditor: BlockEditorService) {
+  const disposeDirect = blockEditor.registerBlock({
     kind: 'html',
     plugin: name,
     label: '静态HTML',
-    blockType: 'html',
-    blockTypeLabel: 'HTML',
-    hint: 'HTML/CSS 卡片和刊头，不跑脚本；源码必须 db_doc 附件，围栏只写 {"file":"assets/….html"}，写进围栏会被覆盖',
+    blockType: BASIC_BLOCK_TYPE,
+    blockTypeLabel: '基础模块',
+    hint: 'HTML/CSS 卡片和刊头，不跑脚本；源码用 db_file 写 .html 附件，围栏只写 {"file":"assets/….html"}',
     aliases: ['html', 'html直', '静态html', '排版', '直接渲染', '静态渲染', '静态演示'],
     assets: htmlBlockAssets,
     defaults: () => ({ file: newHtmlFile(), deck: true, title: '静态HTML' }),
     View: HtmlDirectCard,
   })
-  ctx.blockEditor.registerBlock({
+  const disposeFrame = blockEditor.registerBlock({
     kind: 'htmlframe',
     plugin: name,
     label: '动态HTML',
-    blockType: 'html',
-    blockTypeLabel: 'HTML',
-    hint: '文档内沙箱跑脚本/React，继承全局样式；源码必须 db_doc 附件，围栏只写 {"file":"assets/….html"}，写进围栏会被覆盖',
-    aliases: ['iframe', 'htmlf', 'frame', '幻灯片', 'slide', '沙箱', '小网页', '动态演示'],
+    blockType: BASIC_BLOCK_TYPE,
+    blockTypeLabel: '基础模块',
+    hint: '文档内 Shadow 沙箱跑脚本/React，继承全局样式；源码用 db_file 写 .html 附件，围栏只写 {"file":"assets/….html"}',
+    aliases: ['iframe', 'htmlf', 'frame', 'htmlframe', '小网页', '动态html', '动态演示'],
     assets: htmlBlockAssets,
     defaults: () => ({ file: newHtmlFile(), height: 400, deck: true, title: '动态HTML' }),
     View: HtmlFrameCard,
   })
+  return () => {
+    disposeDirect()
+    disposeFrame()
+  }
 }

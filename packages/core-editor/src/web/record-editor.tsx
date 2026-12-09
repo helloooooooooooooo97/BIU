@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent } from 'react'
 import { loadRecordLayouts } from '@biu/core-file-system/record-layouts'
 import { hydrateRecordViewCatalog } from '@biu/core-file-system/record-view-catalog'
 import { useEffectiveRecordDetailViews } from '@biu/core-file-system/view-detail-template'
@@ -86,6 +86,8 @@ import {
 import { useRecordEditorComments } from './use-record-editor-comments.ts'
 import { useT } from '@biu/public-i18n/react'
 import { EDITOR_I18N_NS, tEditor } from './locales/index.ts'
+import { EmptyPageImportBar } from './empty-page-import-bar.tsx'
+import { collectPageImportFiles, importFilesIntoEditor, isEditorDocEmpty } from './page-file-import.ts'
 
 export { pageTextBubbleOpen }
 
@@ -263,6 +265,17 @@ function PageDocEditor({
   const [windowMetrics, setWindowMetrics] = useState<LargeDocWindowMetrics>(() =>
     windowMetricsOf(initialDocState.window),
   )
+  const [docEmpty, setDocEmpty] = useState(() => {
+    if (initialDocState.markdown.trim()) return false
+    if (initialDocState.doc?.content?.length) {
+      return initialDocState.doc.content.every(
+        (node) => node.type === 'paragraph' && (!Array.isArray(node.content) || node.content.length === 0),
+      )
+    }
+    return true
+  })
+  const [fileDragOver, setFileDragOver] = useState(false)
+  const fileDragDepthRef = useRef(0)
   const slidingWindowRef = useRef(false)
   const docContainerRef = useRef<HTMLDivElement>(null)
   const saved = useRef(initialDocState.markdown)
@@ -472,6 +485,13 @@ function PageDocEditor({
             insert: locus?.insert,
           })
         }, 150)
+      },
+      onCreate: ({ editor: current }) => {
+        setDocEmpty(isEditorDocEmpty(current))
+      },
+      onTransaction: ({ editor: current, transaction }) => {
+        if (!transaction.docChanged) return
+        setDocEmpty(isEditorDocEmpty(current))
       },
       onUpdate: ({ editor: current }) => {
         if (slidingWindowRef.current) return
@@ -1076,6 +1096,43 @@ function PageDocEditor({
     }
   }
 
+  const hasExternalFiles = (dt: DataTransfer | null | undefined) => {
+    if (!dt) return false
+    return Array.from(dt.types ?? []).includes('Files')
+  }
+
+  const onEditorFileDragEnter = (event: DragEvent<HTMLDivElement>) => {
+    if (source || present === 'table' || writable === false || status !== 'ready') return
+    if (!hasExternalFiles(event.dataTransfer)) return
+    fileDragDepthRef.current += 1
+    setFileDragOver(true)
+  }
+
+  const onEditorFileDragOver = (event: DragEvent<HTMLDivElement>) => {
+    if (source || present === 'table' || writable === false || status !== 'ready') return
+    if (!hasExternalFiles(event.dataTransfer)) return
+    event.preventDefault()
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
+  }
+
+  const onEditorFileDragLeave = (event: DragEvent<HTMLDivElement>) => {
+    if (!hasExternalFiles(event.dataTransfer)) return
+    fileDragDepthRef.current = Math.max(0, fileDragDepthRef.current - 1)
+    if (fileDragDepthRef.current === 0) setFileDragOver(false)
+  }
+
+  const onEditorFileDrop = (event: DragEvent<HTMLDivElement>) => {
+    fileDragDepthRef.current = 0
+    setFileDragOver(false)
+    if (event.defaultPrevented) return
+    if (source || present === 'table' || writable === false || status !== 'ready') return
+    if (!editor || editor.isDestroyed) return
+    const files = collectPageImportFiles(event.dataTransfer?.files)
+    if (!files.length) return
+    event.preventDefault()
+    void importFilesIntoEditor(editor, files, { resourcePath: path || undefined })
+  }
+
   const onEditorBlankMouseDown = (event: MouseEvent<HTMLDivElement>) => {
     if (event.target !== event.currentTarget) return
     event.preventDefault()
@@ -1095,12 +1152,16 @@ function PageDocEditor({
   return (
     <div
       ref={hostRef}
-      className={`page-editor${source ? ' is-source' : ''}${present === 'outline' ? ' is-outline' : ''}${present === 'table' ? ' is-table' : ''}${commentsOpen ? ' has-comments' : ''}`}
+      className={`page-editor${source ? ' is-source' : ''}${present === 'outline' ? ' is-outline' : ''}${present === 'table' ? ' is-table' : ''}${commentsOpen ? ' has-comments' : ''}${fileDragOver ? ' is-file-drag' : ''}`}
       data-page-record={record.id}
       data-page-path={path || ''}
       tabIndex={-1}
       onMouseDown={onEditorBlankMouseDown}
       onKeyDownCapture={onEditorHotkey}
+      onDragEnter={onEditorFileDragEnter}
+      onDragOver={onEditorFileDragOver}
+      onDragLeave={onEditorFileDragLeave}
+      onDrop={onEditorFileDrop}
     >
       <div className="page-editor-main">
         {conflict ? (
@@ -1207,6 +1268,9 @@ function PageDocEditor({
               />
             ) : null}
             <EditorContent editor={editor} />
+            {docEmpty && !source && present === 'doc' && writable !== false && status === 'ready' ? (
+              <EmptyPageImportBar editor={editor} resourcePath={path || undefined} />
+            ) : null}
             {windowMetrics.active && windowMetrics.afterHeight > 0 ? (
               <div
                 className="editor-doc-window-spacer"

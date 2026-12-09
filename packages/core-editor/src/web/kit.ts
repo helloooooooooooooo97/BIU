@@ -4,6 +4,7 @@ import { Markdown } from '@tiptap/markdown'
 import { sanitizeTextblockChildren, type EditorNode } from '@biu/type-file-system/editor-doc'
 import { CodeBlockLowlight } from '@tiptap/extension-code-block-lowlight'
 import { pageImage } from './editor-image.ts'
+import { pageFileDrop } from './page-file-drop.ts'
 import Placeholder from '@tiptap/extension-placeholder'
 import { TableKit } from '@tiptap/extension-table'
 import { pageTable, pageTableCell, pageTableHeader } from './editor-table.ts'
@@ -185,6 +186,7 @@ export function recordEditorExtensions() {
     Color,
     pageHighlight,
     pageImage,
+    pageFileDrop,
     TableKit.configure({
       table: false,
       tableCell: false,

@@ -143,7 +143,6 @@ test('verifyWebPluginContract accepts all built-in .plugin-dev web entries with 
     'page-browser',
     'page-code-runner',
     'page-excalidraw',
-    'page-html-blocks',
     'page-terminal',
     'page-toc',
     'page-video',
