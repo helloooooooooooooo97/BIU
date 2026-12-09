@@ -44,6 +44,10 @@ export const enUS = {
   'defaultName.announcement': 'New Announcement Channel',
   'defaultName.forum': 'New Forum Channel',
   'workspaceDefaultName': 'Workspace',
+  'seedView.member': 'Workspace Members',
+  'seedView.external': 'External Members',
+  'seedView.guest': 'Guests',
+  'seedView.allAgents': 'All Agents',
 
   'view.channel': 'Channels',
 

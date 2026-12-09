@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
-import { useT } from '@biu/public-i18n/react'
+import { useLocale, useT } from '@biu/public-i18n/react'
+import { localizeDefaultRecordTitle, localizeSeededViewName } from '../shared/locales/index.ts'
 import { runWithFinally } from '@biu/web-client/async-utils'
 import { copyTextToClipboard } from '@biu/biu-ui/clipboard'
 import { ChatBubbleLeftRightIcon, LinkIcon, LockClosedIcon, UserGroupIcon, XMarkIcon } from '@heroicons/react/16/solid'
@@ -81,6 +82,7 @@ export function WorkspaceAccess({
   collection: string
   recordId: string
 }) {
+  const locale = useLocale()
   const t = useT(FS_NAMESPACE)
   const [email, setEmail] = useState('')
   const [scope, setScope] = useState<'personal' | 'workspace' | 'shared'>('personal')
@@ -473,11 +475,11 @@ export function WorkspaceAccess({
   const normalizedMemberQuery = memberQuery.trim().toLowerCase()
   const matchingChannels = availableChannels
     .filter((row) => !grantedChannelIds.has(row.id))
-    .filter((row) => !normalizedMemberQuery || `${row.name} 聊天组 群聊 动态组 chat group channel dynamic`.toLowerCase().includes(normalizedMemberQuery))
+    .filter((row) => !normalizedMemberQuery || `${row.name} ${localizeDefaultRecordTitle(row.name, locale)} 聊天组 群聊 动态组 chat group channel dynamic`.toLowerCase().includes(normalizedMemberQuery))
     .slice(0, 6)
   const matchingMemberViews = availableMemberViews
     .filter((row) => !(row.isLocked && grantedViewIds.has(row.id)))
-    .filter((row) => !normalizedMemberQuery || `${row.name} 成员视图 动态组 快捷名单 member view dynamic group list`.toLowerCase().includes(normalizedMemberQuery))
+    .filter((row) => !normalizedMemberQuery || `${row.name} ${localizeSeededViewName(row.name, WORKSPACE_MEMBERS_COLLECTION_PATH, row.id, locale)} 成员视图 动态组 快捷名单 member view dynamic group list`.toLowerCase().includes(normalizedMemberQuery))
     .slice(0, 6)
   const matchingMembers = workspaceMembers
     .filter((row) => row.id !== ownerId && !grantedAccountIds.has(row.id))
@@ -956,16 +958,17 @@ export function WorkspaceAccess({
           {memberViews.map((row) => {
             const canEdit = canManage && row.canEdit !== false
             const canRevoke = canManage && row.canRevoke !== false
+            const displayName = localizeSeededViewName(row.name, WORKSPACE_MEMBERS_COLLECTION_PATH, row.id, locale)
             return (
               <li key={`member_view:${row.id}`}>
                 <span className="fsdb-share-avatar is-view" aria-hidden><LockClosedIcon className="size-3.5" /></span>
-                <span className="fsdb-share-collaborator-copy"><strong>{row.name}</strong><em>{t('share.access.lockedViewMeta')}</em></span>
+                <span className="fsdb-share-collaborator-copy"><strong>{displayName}</strong><em>{t('share.access.lockedViewMeta')}</em></span>
                 {canEdit ? (
                   <ShareSelect
                     inline
                     value={(row.role || 'editor') as ShareRole}
                     options={effectiveRoleOptions}
-                    ariaLabel={t('share.access.adjustRoleAria', { name: row.name })}
+                    ariaLabel={t('share.access.adjustRoleAria', { name: displayName })}
                     placement="bottom-end"
                     minMenuWidth={208}
                     onChange={(next) => {
@@ -982,7 +985,7 @@ export function WorkspaceAccess({
                     type="button"
                     className="fsdb-share-remove"
                     title={t('share.access.removeViewTitle')}
-                    aria-label={t('share.access.removeSubjectAria', { name: row.name })}
+                    aria-label={t('share.access.removeSubjectAria', { name: displayName })}
                     onClick={() => void revoke('member_view', row.id)}
                   >
                     <XMarkIcon aria-hidden className="size-3.5" />
@@ -994,11 +997,12 @@ export function WorkspaceAccess({
           {channels.map((row) => {
             const canEdit = canManage && row.canEdit !== false
             const canRevoke = canManage && row.canRevoke !== false
+            const displayName = localizeDefaultRecordTitle(row.name, locale)
             return (
               <li key={`channel:${row.id}`}>
                 <span className="fsdb-share-avatar is-view" aria-hidden><ChatBubbleLeftRightIcon className="size-3.5" /></span>
                 <span className="fsdb-share-collaborator-copy">
-                  <strong>{row.name}</strong>
+                  <strong>{displayName}</strong>
                   <em>{t('share.access.channelMeta')}</em>
                 </span>
                 {canEdit ? (
@@ -1006,7 +1010,7 @@ export function WorkspaceAccess({
                     inline
                     value={(row.role || 'editor') as ShareRole}
                     options={effectiveRoleOptions}
-                    ariaLabel={t('share.access.adjustRoleAria', { name: row.name })}
+                    ariaLabel={t('share.access.adjustRoleAria', { name: displayName })}
                     placement="bottom-end"
                     minMenuWidth={208}
                     onChange={(next) => {
@@ -1023,7 +1027,7 @@ export function WorkspaceAccess({
                     type="button"
                     className="fsdb-share-remove"
                     title={t('share.access.removeChannelTitle')}
-                    aria-label={t('share.access.removeSubjectAria', { name: row.name })}
+                    aria-label={t('share.access.removeSubjectAria', { name: displayName })}
                     onClick={() => void revoke('channel', row.id)}
                   >
                     <XMarkIcon aria-hidden className="size-3.5" />
@@ -1058,7 +1062,9 @@ export function WorkspaceAccess({
               />
               {memberPickerOpen ? (
                 <div className="fsdb-share-member-options" id="fsdb-share-member-options" role="listbox">
-                  {matchingChannels.map((row) => (
+                  {matchingChannels.map((row) => {
+                    const displayName = localizeDefaultRecordTitle(row.name, locale)
+                    return (
                     <button
                       type="button"
                       role="option"
@@ -1067,8 +1073,8 @@ export function WorkspaceAccess({
                       key={`channel:${row.id}`}
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={() => {
-                        setSelectedTarget({ kind: 'channel', id: row.id, name: row.name, memberCount: row.memberCount })
-                        setMemberQuery(row.name)
+                        setSelectedTarget({ kind: 'channel', id: row.id, name: displayName, memberCount: row.memberCount })
+                        setMemberQuery(displayName)
                         setMemberPickerOpen(false)
                       }}
                     >
@@ -1076,12 +1082,15 @@ export function WorkspaceAccess({
                         <ChatBubbleLeftRightIcon className="size-3.5" />
                       </span>
                       <span className="fsdb-share-member-option-copy">
-                        <strong>{row.name}</strong>
+                        <strong>{displayName}</strong>
                         <em>{t('share.access.channelOptionMeta', { count: row.memberCount })}</em>
                       </span>
                     </button>
-                  ))}
-                  {matchingMemberViews.map((row) => (
+                    )
+                  })}
+                  {matchingMemberViews.map((row) => {
+                    const displayName = localizeSeededViewName(row.name, WORKSPACE_MEMBERS_COLLECTION_PATH, row.id, locale)
+                    return (
                     <button
                       type="button"
                       role="option"
@@ -1090,8 +1099,8 @@ export function WorkspaceAccess({
                       key={`member_view:${row.id}`}
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={() => {
-                        setSelectedTarget({ kind: 'member_view', id: row.id, name: row.name, isLocked: row.isLocked, memberCount: row.memberCount })
-                        setMemberQuery(row.name)
+                        setSelectedTarget({ kind: 'member_view', id: row.id, name: displayName, isLocked: row.isLocked, memberCount: row.memberCount })
+                        setMemberQuery(displayName)
                         setMemberPickerOpen(false)
                       }}
                     >
@@ -1099,7 +1108,7 @@ export function WorkspaceAccess({
                         {row.isLocked ? <LockClosedIcon className="size-3.5" /> : <UserGroupIcon className="size-3.5" />}
                       </span>
                       <span className="fsdb-share-member-option-copy">
-                        <strong>{row.name}</strong>
+                        <strong>{displayName}</strong>
                         <em>
                           {row.isLocked
                             ? t('share.access.lockedViewOptionMeta', { count: row.memberCount })
@@ -1107,7 +1116,8 @@ export function WorkspaceAccess({
                         </em>
                       </span>
                     </button>
-                  ))}
+                    )
+                  })}
                   {matchingMembers.map((row) => (
                     <button
                       type="button"
