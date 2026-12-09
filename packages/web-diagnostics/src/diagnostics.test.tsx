@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { removeStorageKey } from '@biu/web-client/client-storage'
 import { ShellSettingsDiagnostics } from './index.tsx'
-import { formatBytes, formatMs, formatUptime, type DiagnosticsSnapshot } from './types.ts'
+import { formatBytes, formatCls, formatMs, formatUptime, type DiagnosticsSnapshot } from './types.ts'
 
 function makeSnapshot(overrides: Partial<DiagnosticsSnapshot> = {}): DiagnosticsSnapshot {
   const now = 1_760_000_000_000
@@ -260,6 +260,9 @@ describe('diagnostics formatting helpers', () => {
     assert.equal(formatBytes(240 * 1024 * 1024), '240.0 MB')
     assert.equal(formatUptime(7540), '2h 5m')
     assert.equal(formatUptime(90061), '1d 1h 1m')
+    assert.equal(formatCls(0.042), '0.042')
+    assert.equal(formatCls(0), '0.000')
+    assert.equal(formatCls(undefined), '—')
   })
 })
 
@@ -564,6 +567,194 @@ describe('ShellSettingsDiagnostics', () => {
         assert.ok(view.queryByTestId('diag-error-banner'))
       })
       assert.match(view.getByTestId('diag-error-banner').textContent ?? '', /后端采集服务未就绪/)
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
+
+  it('renders Frontend Web Vitals (RUM) KPIs, threshold tones, longTasks, custom marks, and byRoute table', async () => {
+    const origFetch = globalThis.fetch
+    const rumSnapshot = makeSnapshot({
+      rum: {
+        totalSamples: 148,
+        metrics: {
+          LCP: { count: 40, p50: 1200, p75: 1850, p95: 2900, max: 3600, goodRate: 0.85 },
+          INP: { count: 32, p50: 140, p75: 320, p95: 480, max: 620, goodRate: 0.62 },
+          CLS: { count: 30, p50: 0.08, p75: 0.31, p95: 0.42, max: 0.55, goodRate: 0.4 },
+          TTFB: { count: 24, p50: 210, p75: 620, p95: 940, max: 1400, goodRate: 0.92 },
+          FCP: { count: 22, p50: 1100, p75: 2250, p95: 2950, max: 3400, goodRate: 0.73 },
+        },
+        byRoute: [
+          { route: '/workspace/records', count: 96, lcpP75Ms: 1820, inpP75Ms: 310, clsP75: 0.045, ttfbP75Ms: 420 },
+          { route: '/settings', count: 52, lcpP75Ms: 4350, inpP75Ms: 140, clsP75: 0.28 },
+        ],
+        longTasks: {
+          count: 14,
+          maxMs: 280,
+          totalBlockingMs: 740,
+        },
+        marks: {
+          'cold-boot': { count: 12, p50Ms: 640, p95Ms: 1180, maxMs: 1420 },
+          'record-switch': { count: 45, p50Ms: 48, p95Ms: 135, maxMs: 210 },
+        },
+      },
+    })
+
+    globalThis.fetch = vi.fn(async () => {
+      return new Response(JSON.stringify(rumSnapshot), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }) as unknown as typeof fetch
+
+    try {
+      const view = render(<ShellSettingsDiagnostics />)
+      await waitFor(() => assert.ok(view.queryByTestId('diag-rum-section')))
+
+      assert.match(view.getByTestId('diag-rum-total-samples').textContent ?? '', /148 样本/)
+      assert.equal(view.queryByTestId('diag-rum-empty'), null)
+
+      const lcpCard = view.getByTestId('diag-rum-kpi-lcp')
+      assert.equal(lcpCard.getAttribute('data-tone'), 'ok')
+      assert.match(lcpCard.textContent ?? '', /1\.85s/)
+      assert.match(lcpCard.textContent ?? '', /2\.90s/)
+      assert.match(lcpCard.textContent ?? '', /3\.60s/)
+      assert.match(lcpCard.textContent ?? '', /85%/)
+
+      const inpCard = view.getByTestId('diag-rum-kpi-inp')
+      assert.equal(inpCard.getAttribute('data-tone'), 'warn')
+      assert.match(inpCard.textContent ?? '', /320ms/)
+      assert.match(inpCard.textContent ?? '', /62%/)
+
+      const clsCard = view.getByTestId('diag-rum-kpi-cls')
+      assert.equal(clsCard.getAttribute('data-tone'), 'danger')
+      assert.match(clsCard.textContent ?? '', /0\.310/)
+      assert.match(clsCard.textContent ?? '', /40%/)
+
+      const ttfbCard = view.getByTestId('diag-rum-kpi-ttfb')
+      assert.equal(ttfbCard.getAttribute('data-tone'), 'ok')
+      assert.match(ttfbCard.textContent ?? '', /620ms/)
+
+      const fcpCard = view.getByTestId('diag-rum-kpi-fcp')
+      assert.equal(fcpCard.getAttribute('data-tone'), 'warn')
+      assert.match(fcpCard.textContent ?? '', /2\.25s/)
+
+      const longTasksText = view.getByTestId('diag-rum-long-tasks').textContent ?? ''
+      assert.match(longTasksText, /14/)
+      assert.match(longTasksText, /280ms/)
+      assert.match(longTasksText, /740ms/)
+
+      const marksText = view.getByTestId('diag-rum-marks').textContent ?? ''
+      assert.match(marksText, /cold-boot/)
+      assert.match(marksText, /1\.18s/)
+      assert.match(marksText, /record-switch/)
+
+      const routeRows = Array.from(view.getByTestId('diag-rum-routes-table').querySelectorAll('tbody tr'))
+      assert.equal(routeRows.length, 2)
+      assert.match(routeRows[0]?.textContent ?? '', /\/workspace\/records/)
+      assert.match(routeRows[0]?.textContent ?? '', /0\.045/)
+      assert.match(routeRows[1]?.textContent ?? '', /\/settings/)
+      assert.match(routeRows[1]?.textContent ?? '', /4\.35s/)
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
+
+  it('renders RUM empty state when rum is absent or totalSamples is 0', async () => {
+    const origFetch = globalThis.fetch
+    let callCount = 0
+    globalThis.fetch = vi.fn(async () => {
+      callCount += 1
+      const snap =
+        callCount === 1
+          ? makeSnapshot({ rum: undefined })
+          : makeSnapshot({ rum: { totalSamples: 0, metrics: {}, byRoute: [] } })
+      return new Response(JSON.stringify(snap), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }) as unknown as typeof fetch
+
+    try {
+      const view = render(<ShellSettingsDiagnostics />)
+      await waitFor(() => assert.ok(view.queryByTestId('diag-rum-empty')))
+      assert.match(view.getByTestId('diag-rum-total-samples').textContent ?? '', /0 样本/)
+      assert.equal(view.queryByTestId('diag-rum-kpis'), null)
+
+      fireEvent.click(view.getByTestId('diag-manual-refresh-btn'))
+      await waitFor(() => assert.ok(callCount >= 2))
+      assert.ok(view.getByTestId('diag-rum-empty'))
+      assert.equal(view.queryByTestId('diag-rum-routes-table'), null)
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
+
+  it('supports switching between Slow SQL and Hot / High-Frequency SQL when topHotSql is present', async () => {
+    const origFetch = globalThis.fetch
+    const now = 1_760_000_000_000
+    const base = makeSnapshot()
+    const snapWithHotSql = makeSnapshot({
+      sqlite: {
+        ...base.sqlite,
+        topHotSql: [
+          {
+            fingerprint: 'SELECT id FROM permissions WHERE workspace_id = ? AND account_id = ?',
+            count: 9800,
+            totalMs: 4900,
+            avgMs: 0.5,
+            maxMs: 4.2,
+            lastRoute: 'GET /api/records',
+            lastSeenAt: now - 500,
+          },
+          {
+            fingerprint: 'SELECT key, value FROM kv_cache WHERE namespace = ?',
+            count: 3200,
+            totalMs: 6400,
+            avgMs: 2.0,
+            maxMs: 11.8,
+            lastRoute: 'GET /api/workspace/meta',
+            lastSeenAt: now - 1200,
+          },
+        ],
+      },
+    })
+
+    globalThis.fetch = vi.fn(async () => {
+      return new Response(JSON.stringify(snapWithHotSql), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }) as unknown as typeof fetch
+
+    try {
+      const view = render(<ShellSettingsDiagnostics />)
+      await waitFor(() => assert.ok(view.queryByTestId('diag-tab-btn-slow-sql')))
+      fireEvent.click(view.getByTestId('diag-tab-btn-slow-sql'))
+
+      assert.ok(view.getByTestId('diag-sql-mode-slow'))
+      assert.ok(view.getByTestId('diag-sql-mode-hot'))
+      assert.ok(view.getByTestId('diag-slow-sql-table'))
+
+      fireEvent.click(view.getByTestId('diag-sql-mode-hot'))
+      assert.ok(view.getByTestId('diag-hot-sql-table'))
+
+      // Default sort is totalMs -> kv_cache (6400ms) first
+      const rowsByTotal = Array.from(view.getByTestId('diag-hot-sql-table').querySelectorAll('tbody tr'))
+      assert.equal(rowsByTotal.length, 2)
+      assert.match(rowsByTotal[0]?.textContent ?? '', /kv_cache/)
+
+      // Sort by count -> permissions (9800) first
+      fireEvent.click(view.getByTestId('diag-sql-sort-count'))
+      const rowsByCount = Array.from(view.getByTestId('diag-hot-sql-table').querySelectorAll('tbody tr'))
+      assert.match(rowsByCount[0]?.textContent ?? '', /permissions/)
+      assert.match(rowsByCount[0]?.textContent ?? '', /9,800/)
+
+      // Filter works in hot SQL mode too
+      fireEvent.change(view.getByTestId('diag-sql-filter'), { target: { value: 'kv_cache' } })
+      const filteredRows = Array.from(view.getByTestId('diag-hot-sql-table').querySelectorAll('tbody tr'))
+      assert.equal(filteredRows.length, 1)
+      assert.match(filteredRows[0]?.textContent ?? '', /kv_cache/)
     } finally {
       globalThis.fetch = origFetch
     }

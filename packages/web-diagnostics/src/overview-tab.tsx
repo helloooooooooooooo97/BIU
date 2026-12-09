@@ -3,14 +3,45 @@ import { TimeseriesChart } from './charts.tsx'
 import { DIAGNOSTICS_I18N_NS, ensureDiagnosticsLocales } from './locales/index.ts'
 import {
   formatBytes,
+  formatCls,
   formatCount,
   formatMs,
+  formatPercent,
   formatRate,
   type DiagnosticsHttpRoute,
   type DiagnosticsSnapshot,
+  type RumMetricName,
 } from './types.ts'
 
 ensureDiagnosticsLocales()
+
+const RUM_METRIC_ORDER: readonly RumMetricName[] = ['LCP', 'INP', 'CLS', 'TTFB', 'FCP']
+
+const RUM_THRESHOLDS: Record<RumMetricName, { good: number; poor: number }> = {
+  LCP: { good: 2500, poor: 4000 },
+  INP: { good: 200, poor: 500 },
+  CLS: { good: 0.1, poor: 0.25 },
+  TTFB: { good: 800, poor: 1800 },
+  FCP: { good: 1800, poor: 3000 },
+}
+
+function rumMetricTone(name: RumMetricName, value: number | null | undefined): 'ok' | 'warn' | 'danger' | null {
+  if (value == null || !Number.isFinite(value)) return null
+  const { good, poor } = RUM_THRESHOLDS[name]
+  if (value <= good) return 'ok'
+  if (value <= poor) return 'warn'
+  return 'danger'
+}
+
+function rumLongTasksTone(maxMs: number, totalBlockingMs: number): 'ok' | 'warn' | 'danger' {
+  if (totalBlockingMs > 600 || maxMs > 250) return 'danger'
+  if (totalBlockingMs > 200 || maxMs > 100) return 'warn'
+  return 'ok'
+}
+
+function formatRumValue(name: RumMetricName, value: number | null | undefined): string {
+  return name === 'CLS' ? formatCls(value) : formatMs(value)
+}
 
 function sortHttpRoutes(routes: DiagnosticsHttpRoute[]): DiagnosticsHttpRoute[] {
   return routes.slice().sort((a, b) => b.p95Ms - a.p95Ms || b.count - a.count)
@@ -24,13 +55,20 @@ function lagTone(ms: number): 'ok' | 'warn' | 'danger' {
 
 export function DiagnosticsOverviewTab({ snapshot }: { snapshot: DiagnosticsSnapshot }) {
   const t = useT(DIAGNOSTICS_I18N_NS)
-  const { runtime, timeseries, http, ws, sqlite, agentAndRuntime } = snapshot
+  const { runtime, timeseries, http, ws, sqlite, agentAndRuntime, rum } = snapshot
   const latestPoint = timeseries.length > 0 ? timeseries[timeseries.length - 1] : null
   const timestamps = timeseries.map((pt) => pt.ts)
   const totalWalBytes = runtime.dbFiles.biuWalBytes + runtime.dbFiles.eventsWalBytes
   const elTone = lagTone(runtime.eventLoop.p95Ms)
   const sortedRoutes = sortHttpRoutes(http.routes)
   const gcKinds = Object.entries(runtime.gc.byKind)
+  const rumTotalSamples = rum?.totalSamples ?? 0
+  const rumLongTasks = rum?.longTasks
+  const hasLongTasks = Boolean(rumLongTasks && rumLongTasks.count > 0)
+  const rumMarkEntries = rum?.marks
+    ? Object.entries(rum.marks).sort((a, b) => b[1].p95Ms - a[1].p95Ms || b[1].count - a[1].count)
+    : []
+  const hasRumData = rumTotalSamples > 0 || hasLongTasks || rumMarkEntries.length > 0
 
   return (
     <div className="biu-diag-section" data-testid="diag-tab-overview">
@@ -326,6 +364,186 @@ export function DiagnosticsOverviewTab({ snapshot }: { snapshot: DiagnosticsSnap
             </div>
           </div>
         </div>
+      </div>
+
+      <div className="biu-diag-section" data-testid="diag-rum-section">
+        <div className="biu-diag-section-head">
+          <div className="biu-diag-title-row">
+            <h4 className="biu-diag-section-title">{t('overview.rumTitle')}</h4>
+            <span className="biu-diag-tag" data-testid="diag-rum-total-samples">
+              {t('overview.rumTotalSamples', { count: formatCount(rumTotalSamples) })}
+            </span>
+          </div>
+          <span className="biu-diag-muted">{t('overview.rumSubtitle')}</span>
+        </div>
+
+        {!hasRumData ? (
+          <div className="biu-diag-empty" data-testid="diag-rum-empty">
+            {t('overview.rumEmpty')}
+          </div>
+        ) : (
+          <>
+            <div className="biu-diag-grid-5" data-testid="diag-rum-kpis">
+              {RUM_METRIC_ORDER.map((name) => {
+                const summary = rum?.metrics[name]
+                const hasSamples = Boolean(summary && summary.count > 0)
+                const tone = hasSamples ? rumMetricTone(name, summary?.p75) : null
+                return (
+                  <div
+                    key={name}
+                    className="biu-diag-card is-flat"
+                    data-testid={`diag-rum-kpi-${name.toLowerCase()}`}
+                    data-tone={tone ?? 'none'}
+                  >
+                    <div className="biu-diag-card-head">
+                      <span className="biu-diag-card-label">{name} · P75</span>
+                      <span className={tone ? `biu-diag-tag is-${tone}` : 'biu-diag-tag'}>
+                        {hasSamples && summary
+                          ? t('overview.rumGoodRate', { pct: formatPercent(summary.goodRate) })
+                          : '—'}
+                      </span>
+                    </div>
+                    <div className={tone ? `biu-diag-kpi-val is-${tone}` : 'biu-diag-kpi-val'}>
+                      {hasSamples ? formatRumValue(name, summary?.p75) : '—'}
+                    </div>
+                    <div className="biu-diag-kpi-sub">
+                      <span>
+                        P95 <strong>{hasSamples ? formatRumValue(name, summary?.p95) : '—'}</strong>
+                      </span>
+                      <span>
+                        Max <strong>{hasSamples ? formatRumValue(name, summary?.max) : '—'}</strong>
+                      </span>
+                      <span>
+                        {t('overview.rumSamplesLabel')} <strong>{formatCount(summary?.count ?? 0)}</strong>
+                      </span>
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+
+            {hasLongTasks && rumLongTasks ? (
+              <div className="biu-diag-card is-flat" data-testid="diag-rum-long-tasks">
+                <div className="biu-diag-card-head">
+                  <span className="biu-diag-card-label">{t('overview.rumLongTasksTitle')}</span>
+                  <div className="biu-diag-runtime-badges">
+                    <span
+                      className={`biu-diag-tag is-${rumLongTasksTone(rumLongTasks.maxMs, rumLongTasks.totalBlockingMs)}`}
+                    >
+                      {t('overview.rumLongTasksTbt', { ms: formatMs(rumLongTasks.totalBlockingMs) })}
+                    </span>
+                    <span className="biu-diag-tag">
+                      {t('overview.rumLongTasksCount', { count: formatCount(rumLongTasks.count) })}
+                    </span>
+                    <span className="biu-diag-tag">
+                      {t('overview.rumLongTasksMax', { ms: formatMs(rumLongTasks.maxMs) })}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            ) : null}
+
+            {rumMarkEntries.length > 0 ? (
+              <div className="biu-diag-section" data-testid="diag-rum-marks">
+                <div className="biu-diag-section-head">
+                  <span className="biu-diag-card-label">{t('overview.rumMarksTitle')}</span>
+                  <span className="biu-diag-tag">
+                    {t('overview.rumMarksCount', { count: formatCount(rumMarkEntries.length) })}
+                  </span>
+                </div>
+                <div className="biu-diag-table-wrap">
+                  <table className="biu-diag-table">
+                    <thead>
+                      <tr>
+                        <th>{t('overview.rumColMark')}</th>
+                        <th className="is-num">{t('overview.rumColSamples')}</th>
+                        <th className="is-num">P50</th>
+                        <th className="is-num">P95</th>
+                        <th className="is-num">Max</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {rumMarkEntries.map(([markName, stat]) => (
+                        <tr key={markName}>
+                          <td>
+                            <span className="biu-diag-code">{markName}</span>
+                          </td>
+                          <td className="is-num">{formatCount(stat.count)}</td>
+                          <td className="is-num">{formatMs(stat.p50Ms)}</td>
+                          <td className="is-num">
+                            <strong>{formatMs(stat.p95Ms)}</strong>
+                          </td>
+                          <td className="is-num">{formatMs(stat.maxMs)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ) : null}
+
+            {rum && rum.byRoute.length > 0 ? (
+              <div className="biu-diag-table-wrap" data-testid="diag-rum-routes-table">
+                <table className="biu-diag-table">
+                  <thead>
+                    <tr>
+                      <th>{t('overview.rumColRoute')}</th>
+                      <th className="is-num">{t('overview.rumColSamples')}</th>
+                      <th className="is-num">LCP P75</th>
+                      <th className="is-num">INP P75</th>
+                      <th className="is-num">CLS P75</th>
+                      <th className="is-num">TTFB P75</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rum.byRoute.map((row) => {
+                      const lcpTone = rumMetricTone('LCP', row.lcpP75Ms)
+                      const inpTone = rumMetricTone('INP', row.inpP75Ms)
+                      const clsTone = rumMetricTone('CLS', row.clsP75)
+                      const ttfbTone = rumMetricTone('TTFB', row.ttfbP75Ms)
+                      return (
+                        <tr key={row.route}>
+                          <td>
+                            <span className="biu-diag-code">{row.route}</span>
+                          </td>
+                          <td className="is-num">{formatCount(row.count)}</td>
+                          <td className="is-num">
+                            {lcpTone ? (
+                              <span className={`biu-diag-tag is-${lcpTone}`}>{formatMs(row.lcpP75Ms)}</span>
+                            ) : (
+                              '—'
+                            )}
+                          </td>
+                          <td className="is-num">
+                            {inpTone ? (
+                              <span className={`biu-diag-tag is-${inpTone}`}>{formatMs(row.inpP75Ms)}</span>
+                            ) : (
+                              '—'
+                            )}
+                          </td>
+                          <td className="is-num">
+                            {clsTone ? (
+                              <span className={`biu-diag-tag is-${clsTone}`}>{formatCls(row.clsP75)}</span>
+                            ) : (
+                              '—'
+                            )}
+                          </td>
+                          <td className="is-num">
+                            {ttfbTone ? (
+                              <span className={`biu-diag-tag is-${ttfbTone}`}>{formatMs(row.ttfbP75Ms)}</span>
+                            ) : (
+                              '—'
+                            )}
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ) : null}
+          </>
+        )}
       </div>
 
       <div className="biu-diag-section">
