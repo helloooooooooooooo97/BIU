@@ -340,17 +340,25 @@ export function CreateChannelDialog({
                     <span className="text-[11px] text-(--biu-color-text-subtle)">{t('createDialog.importMemberViewsLabel')}</span>
                     {memberViews.map((v) => {
                       const busyThis = importingViewKey === `account:${v.id}`
+                      const viewLabel =
+                        v.name === '空间成员'
+                          ? t('seedView.member')
+                          : v.name === '外部成员'
+                            ? t('seedView.external')
+                            : v.name === '临时访客'
+                              ? t('seedView.guest')
+                              : v.name
                       return (
                         <button
                           key={v.id}
                           type="button"
                           disabled={importingViewKey !== null}
                           data-testid={`create-import-member-view-${v.id}`}
-                          title={t('createDialog.importMemberViewTitle', { name: v.name })}
+                          title={t('createDialog.importMemberViewTitle', { name: viewLabel })}
                           className="inline-flex h-6 cursor-pointer items-center rounded-[6px] border border-(--biu-color-border) bg-(--biu-color-bg-subtle) px-2 text-[11px] text-(--biu-color-text-muted) transition-colors hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text) disabled:opacity-50"
                           onClick={() => handleImportFromView('account', v)}
                         >
-                          <span className="max-w-[140px] truncate">{busyThis ? t('manage.importing') : v.name}</span>
+                          <span className="max-w-[140px] truncate">{busyThis ? t('manage.importing') : viewLabel}</span>
                         </button>
                       )
                     })}
@@ -394,17 +402,18 @@ export function CreateChannelDialog({
                     <span className="text-[11px] text-(--biu-color-text-subtle)">{t('createDialog.importAgentViewsLabel')}</span>
                     {agentViews.map((v) => {
                       const busyThis = importingViewKey === `agent:${v.id}`
+                      const viewLabel = v.name === '全部代理' || v.name === '全部会话' ? t('seedView.allAgents') : v.name
                       return (
                         <button
                           key={v.id}
                           type="button"
                           disabled={importingViewKey !== null}
                           data-testid={`create-import-agent-view-${v.id}`}
-                          title={t('createDialog.importAgentViewTitle', { name: v.name })}
+                          title={t('createDialog.importAgentViewTitle', { name: viewLabel })}
                           className="inline-flex h-6 cursor-pointer items-center rounded-[6px] border border-(--biu-color-border) bg-(--biu-color-bg-subtle) px-2 text-[11px] text-(--biu-color-text-muted) transition-colors hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text) disabled:opacity-50"
                           onClick={() => handleImportFromView('agent', v)}
                         >
-                          <span className="max-w-[140px] truncate">{busyThis ? t('manage.importing') : v.name}</span>
+                          <span className="max-w-[140px] truncate">{busyThis ? t('manage.importing') : viewLabel}</span>
                         </button>
                       )
                     })}

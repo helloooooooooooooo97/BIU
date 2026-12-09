@@ -444,17 +444,18 @@ export function ChannelFloatingManageTab({
                 <div className="flex flex-wrap gap-1">
                   {agentViews.map((v) => {
                     const busyThis = importingViewKey === `agent:${v.id}`
+                    const viewLabel = v.name === '全部代理' || v.name === '全部会话' ? t('seedView.allAgents') : v.name
                     return (
                       <button
                         key={v.id}
                         type="button"
                         disabled={importingViewKey !== null}
                         data-testid={`channel-import-agent-view-${v.id}`}
-                        title={t('manage.importAgentViewTitle', { name: v.name })}
+                        title={t('manage.importAgentViewTitle', { name: viewLabel })}
                         className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-[6px] border border-(--biu-color-border-popover) bg-(--biu-color-bg-popover) px-2 text-[11px] text-(--biu-color-text-muted) transition-colors hover:bg-(--biu-color-bg-popover-hover) hover:text-(--biu-color-text) disabled:opacity-50"
                         onClick={() => handleImportFromView('agent', v)}
                       >
-                        <span className="max-w-[140px] truncate">{busyThis ? t('manage.importing') : v.name}</span>
+                        <span className="max-w-[140px] truncate">{busyThis ? t('manage.importing') : viewLabel}</span>
                       </button>
                     )
                   })}
@@ -609,17 +610,25 @@ export function ChannelFloatingManageTab({
                 <div className="flex flex-wrap gap-1">
                   {memberViews.map((v) => {
                     const busyThis = importingViewKey === `account:${v.id}`
+                    const viewLabel =
+                      v.name === '空间成员'
+                        ? t('seedView.member')
+                        : v.name === '外部成员'
+                          ? t('seedView.external')
+                          : v.name === '临时访客'
+                            ? t('seedView.guest')
+                            : v.name
                     return (
                       <button
                         key={v.id}
                         type="button"
                         disabled={importingViewKey !== null}
                         data-testid={`channel-import-member-view-${v.id}`}
-                        title={t('manage.importMemberViewTitle', { name: v.name })}
+                        title={t('manage.importMemberViewTitle', { name: viewLabel })}
                         className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-[6px] border border-(--biu-color-border-popover) bg-(--biu-color-bg-popover) px-2 text-[11px] text-(--biu-color-text-muted) transition-colors hover:bg-(--biu-color-bg-popover-hover) hover:text-(--biu-color-text) disabled:opacity-50"
                         onClick={() => handleImportFromView('account', v)}
                       >
-                        <span className="max-w-[140px] truncate">{busyThis ? t('manage.importing') : v.name}</span>
+                        <span className="max-w-[140px] truncate">{busyThis ? t('manage.importing') : viewLabel}</span>
                       </button>
                     )
                   })}
