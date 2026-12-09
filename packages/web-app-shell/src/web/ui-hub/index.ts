@@ -27,8 +27,9 @@ export async function ensureStorePluginGlobals(): Promise<void> {
     BiuUi?: unknown
     ReUI?: unknown
     BiuI18n?: unknown
+    BiuHomeWidgets?: unknown
   }
-  if (g.BiuUi && g.ReUI && g.BiuI18n) return
+  if (g.BiuUi && g.ReUI && g.BiuI18n && g.BiuHomeWidgets) return
   if (!storeGlobalsPromise) {
     storeGlobalsPromise = Promise.all([
       g.BiuUi ? Promise.resolve(g.BiuUi) : import('@biu/biu-ui'),
@@ -38,11 +39,13 @@ export async function ensureStorePluginGlobals(): Promise<void> {
         : Promise.all([import('@biu/public-i18n'), import('@biu/public-i18n/react')]).then(
             ([core, reactHooks]) => ({ ...core, ...reactHooks }),
           ),
+      g.BiuHomeWidgets ? Promise.resolve(g.BiuHomeWidgets) : import('../home-widgets.ts'),
     ])
-      .then(([biuUi, reUi, biuI18n]) => {
+      .then(([biuUi, reUi, biuI18n, biuHomeWidgets]) => {
         g.BiuUi = biuUi
         g.ReUI = reUi
         g.BiuI18n = biuI18n
+        g.BiuHomeWidgets = biuHomeWidgets
       })
       .finally(() => {
         storeGlobalsPromise = null

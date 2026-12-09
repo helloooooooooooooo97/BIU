@@ -12,6 +12,7 @@
     "./chat-overlay": "./src/web/chat-overlay.ts",
     "./chat-sidebar": "./src/web/chat-sidebar.tsx",
     "./data-bridge": "./src/web/data-bridge.ts",
+    "./home-widgets": "./src/web/home-widgets.ts",
     "./ui-hub": "./src/web/ui-hub/index.ts",
     "./snapshot": "./src/web/snapshot/index.ts"
   },
