@@ -121,6 +121,15 @@ type ActiveCastLock = {
   fishCountAtStart: number
 }
 
+type AutoCastSummary = {
+  /** 是否有活跃池塘开启了 autoContinue 持续续钓 */
+  hasAutoContinue: boolean
+  /** 是否有活跃池塘启用了 interval 定时巡钓 */
+  hasIntervalMode: boolean
+  /** 最近一次观测是否有活跃池塘存在运行中/深潜中的忙碌钓手 */
+  hasBusyAnglers: boolean
+}
+
 type WorkspaceRuntime = {
   logs: PondLogEntry[]
   recentFeedback: PondFeedbackRecord[]
@@ -137,6 +146,12 @@ type WorkspaceRuntime = {
   castDispatchInFlight: Set<string>
   /** 整岛抛竿短窗口去重时间戳（key = pondId），防止连点/重复请求在 2s 内重复派单 */
   lastWholePondCastAt: Map<string, number>
+  /** 自动巡钓缓存版本号：任何相关 DB 变更或配置/池塘/抛竿变更均递增 */
+  autoCastVersion: number
+  /** 最近一次写入 autoCastSummary 时的版本号（与 autoCastVersion 一致则缓存有效） */
+  autoCastCachedVersion: number
+  /** 最近一次观测到的轻量自动巡钓摘要，用于空转 tick 零 SQL 短路 */
+  autoCastSummary: AutoCastSummary | null
 }
 
 export type CatchFishInput = {
@@ -238,10 +253,56 @@ export class AgentPondOrchestrator {
         manuallyPausedAnglers: new Set(),
         castDispatchInFlight: new Set(),
         lastWholePondCastAt: new Map(),
+        autoCastVersion: 1,
+        autoCastCachedVersion: 0,
+        autoCastSummary: null,
       }
       this.workspaces.set(wsId, rt)
     }
     return rt
+  }
+
+  private invalidateAutoCastCache() {
+    for (const rt of this.workspaces.values()) {
+      rt.autoCastVersion += 1
+    }
+  }
+
+  private buildAutoCastSummary(
+    config: PondPluginConfig,
+    pondStats: Record<string, PondRuntimeStats>,
+  ): AutoCastSummary {
+    let hasAutoContinue = false
+    let hasIntervalMode = false
+    let hasBusyAnglers = false
+    for (const pond of config.ponds) {
+      if (pond.status !== 'active') continue
+      if (pond.autoContinue === true) {
+        hasAutoContinue = true
+      }
+      if (
+        (pond.angler.enabled && pond.angler.autoMode === 'interval') ||
+        getPondAnglers(pond).some((a) => a.enabled && a.autoMode === 'interval')
+      ) {
+        hasIntervalMode = true
+      }
+      const stats = pondStats[pond.id]
+      if (stats && (stats.anglerBusy || stats.anglers.some((a) => a.busy))) {
+        hasBusyAnglers = true
+      }
+    }
+    return { hasAutoContinue, hasIntervalMode, hasBusyAnglers }
+  }
+
+  private canSkipAutoCastTick(rt: WorkspaceRuntime): boolean {
+    if (rt.activeCasts.size > 0) return false
+    if (!rt.autoCastSummary) return false
+    if (rt.autoCastCachedVersion !== rt.autoCastVersion) return false
+    return (
+      !rt.autoCastSummary.hasAutoContinue &&
+      !rt.autoCastSummary.hasIntervalMode &&
+      !rt.autoCastSummary.hasBusyAnglers
+    )
   }
 
   private pushLog(wsId: string, entry: Omit<PondLogEntry, 'id' | 'at'>) {
@@ -295,6 +356,7 @@ export class AgentPondOrchestrator {
     }
     const idx = config.ponds.findIndex((p) => p.id === originalId || p.id === saved.id)
     if (idx >= 0) config.ponds[idx] = saved
+    this.invalidateAutoCastCache()
     return saved
   }
 
@@ -324,6 +386,9 @@ export class AgentPondOrchestrator {
 
     const created = ensuredIsland.created || ensuredFish.created || islandsCreated
     const updated = ensuredIsland.updated || ensuredFish.updated
+    if (created || updated) {
+      this.invalidateAutoCastCache()
+    }
     if (created) {
       this.pushLog(this.wsKey(wsId), {
         action: 'bootstrap',
@@ -457,15 +522,24 @@ export class AgentPondOrchestrator {
   }
 
   /** 扫描集合中所有贴有 #鱼获 超标签的原生页面记录，实时投影为鱼获视图。 */
-  async scanFishRecords(db: DatabaseLike, config: PondPluginConfig): Promise<FishRecordView[]> {
+  async scanFishRecords(
+    db: DatabaseLike,
+    config: PondPluginConfig,
+    opts?: { rows?: readonly DbRecordLike[]; includeContent?: boolean },
+  ): Promise<FishRecordView[]> {
     const collection = config.defaultCollection || '/pages'
     const tagId = config.fishTagId
-    let rows: DbRecordLike[] = []
-    try {
-      const res = await db.list(collection, undefined, { limit: 300, offset: 0 })
-      rows = Array.isArray(res.items) ? res.items : []
-    } catch {
-      return []
+    const includeContent = opts?.includeContent !== false
+    let rows: readonly DbRecordLike[] = []
+    if (opts?.rows) {
+      rows = opts.rows
+    } else {
+      try {
+        const res = await db.list(collection, undefined, { limit: 300, offset: 0 })
+        rows = Array.isArray(res.items) ? res.items : []
+      } catch {
+        return []
+      }
     }
 
     const defaultPondId = config.ponds[0]?.id ?? 'pond-req'
@@ -479,7 +553,7 @@ export class AgentPondOrchestrator {
       if (!tagPayload.tags.includes(tagId)) continue
       const vals = tagPayload.values[tagId] ?? {}
       const path = `${collection}/${recordId}`
-      const content = await this.readPageContent(db, path, row)
+      const content = includeContent ? await this.readPageContent(db, path, row) : ''
 
       const parentId = asString(row.parentId)
       const refIslandId = asString(vals['所属小岛'])
@@ -490,7 +564,11 @@ export class AgentPondOrchestrator {
       const pond = config.ponds.find((p) => p.id === pondId)
       const pondAnglers = pond ? getPondAnglers(pond) : []
       const title = asString(row.title) || '未命名鱼获'
-      const summary = asString(vals['摘要']) || content.split('\n').find((l) => l.trim() && !l.startsWith('#') && !l.startsWith('>'))?.trim() || ''
+      const summary =
+        asString(vals['摘要']) ||
+        (includeContent
+          ? content.split('\n').find((l) => l.trim() && !l.startsWith('#') && !l.startsWith('>'))?.trim() || ''
+          : '')
       const sourceLabel = asString(vals['来源']) || '手动/代理探索'
       const sourceUrl = asString(vals['来源链接']) || undefined
       const state = parseFishState(vals['状态'])
@@ -529,8 +607,12 @@ export class AgentPondOrchestrator {
         anglerName = creatorName
       }
 
-      const evidences = this.extractEvidencesFromMarkdown(content, sourceLabel, sourceUrl)
-      const payload = this.extractPayloadFromMarkdown(content)
+      const evidences = includeContent
+        ? this.extractEvidencesFromMarkdown(content, sourceLabel, sourceUrl)
+        : []
+      const payload = includeContent
+        ? this.extractPayloadFromMarkdown(content)
+        : {}
 
       const caughtAt = asNumber(row.createdAt, Date.now())
       const updatedAt = asNumber(row.updatedAt, caughtAt)
@@ -810,14 +892,19 @@ export class AgentPondOrchestrator {
     }
   }
 
-  async readState(ctx: PondHostContext, opts?: { autoBootstrap?: boolean; wsId?: string }): Promise<PondStatePayload> {
+  async readState(
+    ctx: PondHostContext,
+    opts?: { autoBootstrap?: boolean; wsId?: string; includeFishContent?: boolean },
+  ): Promise<PondStatePayload> {
     const wsId = this.wsKey(opts?.wsId)
     const rt = this.runtimeOf(wsId)
+    let snapshotVersion = rt.autoCastVersion
     const now = Date.now()
 
     let loaded = await loadPondConfig(ctx.database)
     if ((!loaded.islandTagId || !loaded.fishTagId || !loaded.hasIslands) && opts?.autoBootstrap !== false) {
       const booted = await this.bootstrap(ctx, wsId)
+      snapshotVersion = rt.autoCastVersion
       loaded = {
         config: booted.config,
         islandTagId: booted.islandTagId,
@@ -838,8 +925,13 @@ export class AgentPondOrchestrator {
     }
 
     const [fish, progressMap] = await Promise.all([
-      this.scanFishRecords(ctx.database, config),
-      this.probeBoundAgentsProgress(ctx.database, boundAgentIds),
+      this.scanFishRecords(ctx.database, config, {
+        rows: loaded.pageRows,
+        includeContent: opts?.includeFishContent !== false,
+      }),
+      boundAgentIds.length > 0
+        ? this.probeBoundAgentsProgress(ctx.database, boundAgentIds)
+        : Promise.resolve(new Map<string, AgentLiveProgress>()),
     ])
     const agents = await this.listAgents(ctx.database, progressMap)
 
@@ -857,6 +949,11 @@ export class AgentPondOrchestrator {
     for (const pond of config.ponds) {
       const pondFish = fish.filter((f) => f.pondId === pond.id)
       pondStats[pond.id] = this.computePondStats(pond, pondFish, agents, config.baits, rt, progressMap, now)
+    }
+
+    if (rt.autoCastVersion === snapshotVersion) {
+      rt.autoCastSummary = this.buildAutoCastSummary(config, pondStats)
+      rt.autoCastCachedVersion = snapshotVersion
     }
 
     const totalKept = fish.filter((f) => f.state === 'kept').length
@@ -900,6 +997,7 @@ export class AgentPondOrchestrator {
       fishTagId: loaded.config.fishTagId || patch.fishTagId,
     })
     const saved = await savePondConfig(ctx.database, merged)
+    this.invalidateAutoCastCache()
     this.pushLog(this.wsKey(wsId), {
       action: 'config',
       tone: 'info',
@@ -994,6 +1092,7 @@ export class AgentPondOrchestrator {
     }
     const target = config.ponds.find((p) => p.id === pondId)
     await deletePondPage(ctx.database, config.islandTagId, pondId, config.defaultCollection || '/pages')
+    this.invalidateAutoCastCache()
     const nextPonds = config.ponds.filter((p) => p.id !== pondId)
     config.ponds = nextPonds
     config.baits = config.baits.filter((b) => b.pondId !== pondId)
@@ -1506,6 +1605,7 @@ export class AgentPondOrchestrator {
         if (r.status === 'fulfilled') cancelledCount += 1
       }
     }
+    this.invalidateAutoCastCache()
     return cancelledCount
   }
 
@@ -1532,6 +1632,7 @@ export class AgentPondOrchestrator {
         }
       }
     }
+    this.invalidateAutoCastCache()
 
     if (!ctx.database.action) return
     const timer = setTimeout(() => {
@@ -1570,7 +1671,7 @@ export class AgentPondOrchestrator {
 
     rt.castDispatchInFlight.add(inflightKey)
     try {
-      const state = await this.readState(ctx, { autoBootstrap: true, wsId: key })
+      const state = await this.readState(ctx, { autoBootstrap: true, wsId: key, includeFishContent: false })
       const pond = state.config.ponds.find((p) => p.id === input.pondId)
       if (!pond) throw new Error(`找不到池塘：${input.pondId}`)
 
@@ -1738,6 +1839,7 @@ export class AgentPondOrchestrator {
       if (pond.angler.autoMode === 'interval') {
         rt.nextCastAt.set(pond.id, now + pond.angler.intervalMinutes * 60_000)
       }
+      this.invalidateAutoCastCache()
 
       const namesText =
         dispatched.length === 1
@@ -1927,6 +2029,7 @@ export class AgentPondOrchestrator {
       }
 
       const msg = `深挖升级完成：「${target.title}」升至 v${nextVersion}（${nextWeight} 斤 / ${nextRarity}）`
+      this.invalidateAutoCastCache()
       this.pushLog(key, { pondId: pond.id, action: 'deep-dive-done', tone: 'good', text: `✨ ${msg}` })
       this.safeBroadcast(ctx, { reason: 'evolved', pondId: pond.id, path: target.path })
       return {
@@ -1987,6 +2090,7 @@ export class AgentPondOrchestrator {
         未读更新: true,
       })
       const msg = `合体增重：「${target.title}」+${delta} 斤 → ${nextWeight} 斤（${nextCorr} 份独立佐证，${nextRarity}）`
+      this.invalidateAutoCastCache()
       this.pushLog(key, { pondId: pond.id, action: 'fish-merged', tone: 'good', text: `🐋 ${msg}` })
       this.safeBroadcast(ctx, { reason: 'merged', pondId: pond.id, path: target.path })
       return { ok: true, outcome: 'merged', path: target.path, message: msg, weight: nextWeight, rarity: nextRarity }
@@ -2123,6 +2227,7 @@ export class AgentPondOrchestrator {
       ? `；🎉 池塘浮标已满（${nextHookedCount}/${pond.maxPendingHooks}），已向全岛钓手自动发送停止指令，请立即收竿`
       : ''
     const msg = `新鱼咬钩：「${title}」（${species}${anglerSuffix} · 落盘 ${fishPath}）${fullSuffix}`
+    this.invalidateAutoCastCache()
     this.pushLog(key, { pondId: pond.id, action: 'fish-caught', sessionId: resolvedAgentId || undefined, tone: 'good', text: `🐟 ${msg}` })
     this.safeBroadcast(ctx, { reason: fullStopSent ? 'full-stop' : 'caught', pondId: pond.id, path: fishPath })
     return { ok: true, outcome: 'spawned', path: fishPath, message: msg, weight: 1, rarity, version: 1 }
@@ -2210,6 +2315,7 @@ export class AgentPondOrchestrator {
         await this.persistSinglePond(ctx.database, config, pond)
       }
       recordFeedback()
+      this.invalidateAutoCastCache()
       const msg = `已将「${fish.title}」收入鱼篓`
       this.pushLog(key, { pondId: fish.pondId, action: 'keep', tone: 'good', text: `🧺 ${msg}` })
       this.safeBroadcast(ctx, { reason: 'keep', path: fish.path })
@@ -2228,6 +2334,7 @@ export class AgentPondOrchestrator {
         await this.persistSinglePond(ctx.database, config, pond)
       }
       recordFeedback()
+      this.invalidateAutoCastCache()
       const msg = `已放生「${fish.title}」（原因：${reason}），水质偏好已同步进化`
       this.pushLog(key, { pondId: fish.pondId, action: 'release', tone: 'info', text: `🌊 ${msg}` })
       this.safeBroadcast(ctx, { reason: 'release', path: fish.path })
@@ -2286,6 +2393,7 @@ export class AgentPondOrchestrator {
       }
 
       recordFeedback()
+      this.invalidateAutoCastCache()
       const msg = sessionId
         ? `已将「${fish.title}」放回深水区，钓手正在专项深挖升级`
         : `已将「${fish.title}」标记为深潜挖掘中（绑定 Agent 后将自动派单深挖）`
@@ -2372,7 +2480,7 @@ export class AgentPondOrchestrator {
   ): Promise<{ ok: boolean; action: 'keep' | 'release'; processed: number; message: string }> {
     const key = this.wsKey(wsId)
     const rt = this.runtimeOf(key)
-    const state = await this.readState(ctx, { autoBootstrap: true, wsId: key })
+    const state = await this.readState(ctx, { autoBootstrap: true, wsId: key, includeFishContent: false })
     const config = state.config
     const uniquePaths = [...new Set(input.fishPaths.map((p) => p.trim()).filter(Boolean))]
     const fishByPath = new Map(state.fish.map((f) => [f.path, f]))
@@ -2427,6 +2535,7 @@ export class AgentPondOrchestrator {
         ? `已批量将 ${processed} 条鱼留进鱼篓`
         : `已批量放生 ${processed} 条鱼（原因：${reason}），水质偏好已同步进化`
     if (processed > 0) {
+      this.invalidateAutoCastCache()
       this.pushLog(key, {
         pondId: [...dirtyPonds.keys()][0],
         action: `batch-${input.action}`,
@@ -2558,7 +2667,7 @@ export class AgentPondOrchestrator {
     wsId = 'local',
   ): Promise<{ ok: boolean; decorations: NonNullable<PondConfig['decorations']>; message: string }> {
     const key = this.wsKey(wsId)
-    const state = await this.readState(ctx, { autoBootstrap: true, wsId: key })
+    const state = await this.readState(ctx, { autoBootstrap: true, wsId: key, includeFishContent: false })
     const config = state.config
     const pond = config.ponds.find((p) => p.id === pondId)
     if (!pond) throw new Error(`找不到池塘：${pondId}`)
@@ -2645,7 +2754,7 @@ export class AgentPondOrchestrator {
   /** 一键清空指定池塘的当前待提竿鱼（归档处理，不污染水质负样本，便于改主题重开）。 */
   async clearHookedFish(ctx: PondHostContext, pondId: string, wsId = 'local'): Promise<{ cleared: number }> {
     const key = this.wsKey(wsId)
-    const state = await this.readState(ctx, { autoBootstrap: true, wsId: key })
+    const state = await this.readState(ctx, { autoBootstrap: true, wsId: key, includeFishContent: false })
     const targets = state.fish.filter((f) => f.pondId === pondId && (f.state === 'hooked' || f.state === 'diving'))
     for (const f of targets) {
       await mergeRecordTag(ctx.database, f.path, state.config.fishTagId, {
@@ -2654,6 +2763,7 @@ export class AgentPondOrchestrator {
       })
     }
     if (targets.length > 0) {
+      this.invalidateAutoCastCache()
       this.pushLog(key, {
         pondId,
         action: 'clear-hooked',
@@ -2794,10 +2904,16 @@ export class AgentPondOrchestrator {
   /** 挂机自动巡钓 + 未满持续续钓定时器：未触碰浮标上限时，自动把空闲钓手重新派出直到钓满！ */
   async tickAutoCast(ctx: PondHostContext): Promise<void> {
     if (this.autoTickRunning) return
+    const rt = this.runtimeOf('local')
+    if (this.canSkipAutoCastTick(rt)) return
+
     this.autoTickRunning = true
     try {
-      const state = await this.readState(ctx, { autoBootstrap: false, wsId: 'local' })
-      const rt = this.runtimeOf('local')
+      const state = await this.readState(ctx, {
+        autoBootstrap: false,
+        wsId: 'local',
+        includeFishContent: false,
+      })
       const now = Date.now()
       for (const pond of state.config.ponds) {
         if (pond.status !== 'active') continue
@@ -2870,6 +2986,7 @@ export class AgentPondOrchestrator {
 
   onDatabaseChange(ctx: PondHostContext, changedPath?: string) {
     if (!changedPath || changedPath.startsWith('/pages') || changedPath.startsWith('/tags') || changedPath.startsWith('/agents')) {
+      this.invalidateAutoCastCache()
       const now = Date.now()
       if (now - this.lastDbBroadcastAt < 280) return
       this.lastDbBroadcastAt = now
