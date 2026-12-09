@@ -4,8 +4,8 @@ export const enUS = {
   'corner.switchAgent': 'Switch agent',
   'corner.dancing': 'Dancing',
   'corner.dance': 'Dance',
-  'corner.closeSession': 'Close session',
-  'corner.openSession': 'Open session',
+  'corner.closeSession': 'Close agent',
+  'corner.openSession': 'Open agent',
   'danceStage.dancing': 'Dancing 🎉',
 } as const
 

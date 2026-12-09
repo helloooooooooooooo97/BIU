@@ -1,7 +1,8 @@
 /** @vitest-environment jsdom */
 import assert from 'node:assert/strict'
 import { afterEach, describe, it, vi } from 'vitest'
-import { act, cleanup, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { ensureLocaleLoaded, setLocalePreference } from '@biu/public-i18n'
 import { Context } from 'cordis'
 import * as sessionView from './index.ts'
 import { bindSessionView, type SessionViewService } from './index.ts'
@@ -100,6 +101,87 @@ describe('SessionConfigDialog polling visibility', () => {
       })
       assert.equal(inspectorHits, 4)
     } finally {
+      await fiber.dispose()
+      globalThis.fetch = prevFetch
+    }
+  })
+
+  it('renders split sidebar nav, switches panes, filters tools, and uses Agent settings copy in en-US', async () => {
+    setLocalePreference('en-US')
+    await ensureLocaleLoaded('en-US')
+    const prevFetch = globalThis.fetch
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/api/agents/s-ui/inspector') {
+        return new Response(
+          JSON.stringify({
+            sessionId: 's-ui',
+            title: 'Researcher',
+            agentMode: 'standard',
+            extraTools: [],
+            sources: [],
+            tools: [
+              { name: 'db_list', description: 'List records', source: 'db', active: true, configurable: false },
+              { name: 'bash', description: 'Run shell command', source: 'minimal', active: false, configurable: true },
+            ],
+            contextWindowTokens: 200_000,
+          }),
+          { status: 200 },
+        )
+      }
+      if (url === '/api/db/tags') {
+        return new Response(JSON.stringify({ tags: [] }), { status: 200 })
+      }
+      return new Response(JSON.stringify({}), { status: 200 })
+    }) as typeof globalThis.fetch
+
+    const ctx = new Context()
+    const fiber = await ctx.plugin(sessionView)
+    const view = ctx.sessionView as SessionViewService
+    view.ingest('s-ui', { type: 'session/open', version: 1, seq: 0, ts: 1 })
+    const useSessionView = bindSessionView(view)
+    let closed = 0
+
+    try {
+      await act(async () => {
+        render(
+          <SessionConfigDialog
+            open
+            onClose={() => {
+              closed += 1
+            }}
+            useSessionView={useSessionView}
+            sessionView={view}
+            capabilitiesSection={<div data-testid="mock-caps">Skills & MCP</div>}
+          />,
+        )
+        await Promise.resolve()
+      })
+
+      assert.equal(screen.getByRole('heading', { level: 2 }).textContent, 'Agent settings')
+      assert.ok(screen.getByTestId('config-session-title'))
+      assert.ok(screen.getByTestId('config-system-prompt'))
+
+      // Switch to Context & Display pane
+      fireEvent.click(screen.getByTestId('config-nav-context'))
+      assert.ok(screen.getByTestId('config-auto-compact'))
+
+      // Switch to Capabilities pane
+      fireEvent.click(screen.getByTestId('config-nav-capabilities'))
+      assert.ok(screen.getByTestId('config-capabilities-section'))
+      assert.ok(screen.getByTestId('mock-caps'))
+
+      // Switch to Tools pane and search
+      fireEvent.click(screen.getByTestId('config-nav-tools'))
+      assert.equal(screen.getByTestId('config-tools').querySelectorAll('li').length, 2)
+      fireEvent.change(screen.getByTestId('config-tools-search'), { target: { value: 'bash' } })
+      assert.equal(screen.getByTestId('config-tools').querySelectorAll('li').length, 1)
+
+      // Escape closes modal
+      fireEvent.keyDown(window, { key: 'Escape' })
+      assert.equal(closed, 1)
+    } finally {
+      await setLocalePreference('zh-CN')
       await fiber.dispose()
       globalThis.fetch = prevFetch
     }
