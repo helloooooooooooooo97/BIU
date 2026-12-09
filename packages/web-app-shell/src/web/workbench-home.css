@@ -1028,17 +1028,18 @@
 }
 
 .workbench-home-canvas.is-drop-active {
-  background: color-mix(in srgb, var(--biu-color-emphasis) 5%, transparent);
-  box-shadow: inset 0 0 0 1.5px var(--biu-color-emphasis-border);
-  padding: 10px;
-  margin: -10px;
+  background: color-mix(in srgb, var(--biu-color-emphasis) 4%, transparent);
+  box-shadow: 0 0 0 1.5px var(--biu-color-emphasis-border);
+}
+
+.workbench-home.is-dnd-active {
+  user-select: none;
 }
 
 .workbench-home-widget-slot {
   position: relative;
   min-width: 0;
   border-radius: 14px;
-  transition: opacity 120ms ease, transform 120ms ease;
 }
 
 .workbench-home-widget-slot.is-span-2 {
@@ -1050,28 +1051,12 @@
 }
 
 .workbench-home-widget-slot.is-dragging {
-  opacity: 0.42;
-}
-
-.workbench-home-widget-slot.is-drop-before::before,
-.workbench-home-widget-slot.is-drop-after::after {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  height: 2.5px;
-  border-radius: 999px;
-  background: var(--biu-color-emphasis);
-  z-index: 6;
+  opacity: 0.28;
   pointer-events: none;
 }
 
-.workbench-home-widget-slot.is-drop-before::before {
-  top: -10px;
-}
-
-.workbench-home-widget-slot.is-drop-after::after {
-  bottom: -10px;
+.workbench-home-widget-slot.is-library-target {
+  box-shadow: 0 0 0 2px var(--biu-color-emphasis);
 }
 
 .workbench-home-widget-chrome {
@@ -1099,17 +1084,414 @@
   pointer-events: auto;
 }
 
+.workbench-home.is-dnd-active .workbench-home-widget-chrome {
+  opacity: 0;
+  pointer-events: none;
+}
+
 .workbench-home-widget-grip {
   display: grid;
   place-items: center;
   width: 20px;
   height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--biu-radius-full);
+  background: transparent;
   color: var(--biu-color-icon);
   cursor: grab;
+  touch-action: none;
+}
+
+.workbench-home-widget-grip:hover {
+  background: var(--biu-color-bg-hover);
+  color: var(--biu-color-text);
 }
 
 .workbench-home-widget-grip:active {
   cursor: grabbing;
+}
+
+/* Crisp floating @dnd-kit DragOverlay preview card */
+.workbench-home-drag-preview {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 240px;
+  max-width: 360px;
+  padding: 10px 12px;
+  border: 1.5px solid var(--biu-color-emphasis-border);
+  border-radius: 12px;
+  background: var(--biu-color-bg-elevated);
+  box-shadow: var(--biu-shadow-lg, var(--biu-shadow-md));
+  pointer-events: none;
+  cursor: grabbing;
+}
+
+.workbench-home-drag-preview-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+
+.workbench-home-drag-preview-title {
+  font-size: 13px;
+  font-weight: var(--biu-font-weight-semibold);
+  color: var(--biu-color-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.workbench-home-drag-preview-desc {
+  font-size: 11px;
+  color: var(--biu-color-text-subtle);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.workbench-home-drag-preview-badge {
+  flex: none;
+  padding: 2px 6px;
+  border-radius: var(--biu-radius-full);
+  background: var(--biu-color-emphasis-muted);
+  color: var(--biu-color-emphasis);
+  font-size: 10px;
+  font-weight: var(--biu-font-weight-semibold);
+  white-space: nowrap;
+}
+
+.workbench-home-library-item.is-dragging {
+  opacity: 0.4;
+}
+
+/* Built-in Utility Widgets: Clock, Activity Heatmap, Focus Timer, Quick Note */
+.workbench-home-clock-tz {
+  font-size: 11px;
+  color: var(--biu-color-text-subtle);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 140px;
+}
+
+.workbench-home-clock-body {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 18px 16px;
+  min-height: 152px;
+}
+
+.workbench-home-clock-card.is-span-2 .workbench-home-clock-body {
+  justify-content: center;
+  gap: 28px;
+}
+
+.workbench-home-clock-dial {
+  width: 78px;
+  height: 78px;
+  flex: none;
+}
+
+.workbench-home-clock-face {
+  fill: var(--biu-color-bg-elevated);
+  stroke: var(--biu-color-border-strong);
+  stroke-width: 1.5;
+}
+
+.workbench-home-clock-tick {
+  stroke: var(--biu-color-text-subtle);
+  stroke-width: 1;
+  stroke-linecap: round;
+  opacity: 0.55;
+}
+
+.workbench-home-clock-tick.is-major {
+  stroke: var(--biu-color-text-muted);
+  stroke-width: 1.6;
+  opacity: 0.9;
+}
+
+.workbench-home-clock-hand {
+  stroke-linecap: round;
+}
+
+.workbench-home-clock-hand.is-hour {
+  stroke: var(--biu-color-text);
+  stroke-width: 2.6;
+}
+
+.workbench-home-clock-hand.is-minute {
+  stroke: var(--biu-color-text-muted);
+  stroke-width: 1.9;
+}
+
+.workbench-home-clock-hand.is-second {
+  stroke: var(--biu-color-emphasis);
+  stroke-width: 1.25;
+}
+
+.workbench-home-clock-pin {
+  fill: var(--biu-color-emphasis);
+}
+
+.workbench-home-clock-readout {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.workbench-home-clock-time {
+  display: inline-flex;
+  align-items: baseline;
+  font-size: 30px;
+  font-weight: var(--biu-font-weight-semibold);
+  letter-spacing: -0.02em;
+  line-height: 1;
+  color: var(--biu-color-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.workbench-home-clock-sep {
+  margin: 0 2px;
+  color: var(--biu-color-text-subtle);
+}
+
+.workbench-home-clock-sec {
+  margin-left: 5px;
+  font-size: 15px;
+  font-weight: var(--biu-font-weight-medium);
+  color: var(--biu-color-emphasis);
+}
+
+.workbench-home-clock-date {
+  font-size: 13px;
+  color: var(--biu-color-text-muted);
+}
+
+/* Activity Heatmap */
+.workbench-home-heatmap-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.workbench-home-heatmap-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  font-weight: var(--biu-font-weight-medium);
+  color: var(--biu-color-text-subtle);
+}
+
+.workbench-home-heatmap-stat svg {
+  color: var(--biu-color-emphasis);
+}
+
+.workbench-home-heatmap-body {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 14px 12px;
+  min-height: 152px;
+}
+
+.workbench-home-heatmap-grid {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 4px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.workbench-home-heatmap-col {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1 0 auto;
+}
+
+.workbench-home-heatmap-cell {
+  display: block;
+  width: 11px;
+  height: 11px;
+  border-radius: 3px;
+  background: var(--biu-color-bg-muted);
+  border: 1px solid color-mix(in srgb, var(--biu-color-border) 60%, transparent);
+  box-sizing: border-box;
+  transition: transform 100ms ease;
+}
+
+.workbench-home-heatmap-grid .workbench-home-heatmap-cell:hover {
+  transform: scale(1.18);
+}
+
+.workbench-home-heatmap-cell.is-lv-1 {
+  background: color-mix(in srgb, var(--biu-color-emphasis) 24%, var(--biu-color-bg-muted));
+  border-color: transparent;
+}
+
+.workbench-home-heatmap-cell.is-lv-2 {
+  background: color-mix(in srgb, var(--biu-color-emphasis) 46%, var(--biu-color-bg-muted));
+  border-color: transparent;
+}
+
+.workbench-home-heatmap-cell.is-lv-3 {
+  background: color-mix(in srgb, var(--biu-color-emphasis) 72%, var(--biu-color-bg-muted));
+  border-color: transparent;
+}
+
+.workbench-home-heatmap-cell.is-lv-4 {
+  background: var(--biu-color-emphasis);
+  border-color: transparent;
+}
+
+.workbench-home-heatmap-cell.is-today {
+  outline: 1.5px solid var(--biu-color-text-muted);
+  outline-offset: 1px;
+}
+
+.workbench-home-heatmap-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--biu-color-text-subtle);
+}
+
+.workbench-home-heatmap-summary {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workbench-home-heatmap-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+}
+
+.workbench-home-heatmap-legend .workbench-home-heatmap-cell {
+  width: 9px;
+  height: 9px;
+}
+
+/* Focus Timer (Pomodoro) */
+.workbench-home-pomo-body {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 16px;
+  min-height: 152px;
+}
+
+.workbench-home-pomo-ring-wrap {
+  position: relative;
+  width: 78px;
+  height: 78px;
+  flex: none;
+  display: grid;
+  place-items: center;
+}
+
+.workbench-home-pomo-ring {
+  width: 78px;
+  height: 78px;
+  transform: rotate(-90deg);
+}
+
+.workbench-home-pomo-track {
+  fill: none;
+  stroke: var(--biu-color-bg-muted);
+  stroke-width: 4.5;
+}
+
+.workbench-home-pomo-progress {
+  fill: none;
+  stroke: var(--biu-color-emphasis);
+  stroke-width: 4.5;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 300ms ease;
+}
+
+.workbench-home-pomo-time {
+  position: absolute;
+  font-size: 15px;
+  font-weight: var(--biu-font-weight-semibold);
+  color: var(--biu-color-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.workbench-home-pomo-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.workbench-home-pomo-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.workbench-home-pomo-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--biu-radius-full);
+  background: var(--biu-color-emphasis);
+  color: var(--biu-color-on-emphasis);
+  font-size: 12px;
+  font-weight: var(--biu-font-weight-semibold);
+  cursor: pointer;
+}
+
+.workbench-home-pomo-primary:hover {
+  filter: brightness(1.06);
+}
+
+.workbench-home-pomo-meta {
+  font-size: 12px;
+  color: var(--biu-color-text-subtle);
+}
+
+/* Quick Note Scratchpad */
+.workbench-home-note-body {
+  display: flex;
+  padding: 10px 12px 12px;
+  min-height: 152px;
+}
+
+.workbench-home-note-input {
+  width: 100%;
+  min-height: 128px;
+  border: 0;
+  background: transparent;
+  color: var(--biu-color-text);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.6;
+  resize: none;
+  outline: none;
+}
+
+.workbench-home-note-input::placeholder {
+  color: var(--biu-color-text-placeholder);
 }
 
 .workbench-home-widget-chrome-btn {

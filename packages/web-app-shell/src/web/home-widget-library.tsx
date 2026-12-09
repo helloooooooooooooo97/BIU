@@ -1,4 +1,16 @@
-import { useEffect, useState, type DragEvent, type ReactNode } from 'react'
+import { useEffect, useState, type CSSProperties, type ReactNode } from 'react'
+import {
+  PointerSensor,
+  closestCenter,
+  pointerWithin,
+  rectIntersection,
+  useDraggable,
+  useDroppable,
+  type CollisionDetection,
+  type PointerSensorOptions,
+} from '@dnd-kit/core'
+import { SortableContext, rectSortingStrategy, useSortable } from '@dnd-kit/sortable'
+import { CSS as DndCSS } from '@dnd-kit/utilities'
 import { useI18n } from '@biu/public-i18n/react'
 import {
   ArrowPathIcon,
@@ -11,61 +23,104 @@ import {
   XMarkIcon,
 } from '@heroicons/react/16/solid'
 import {
-  HOME_WIDGET_DND_MIME,
-  decodeHomeWidgetDragPayload,
-  encodeHomeWidgetDragPayload,
+  HOME_CANVAS_DROPPABLE_ID,
+  HOME_LIBRARY_DRAG_PREFIX,
   resolveHomeWidgetText,
   type HomeWidgetCategory,
   type HomeWidgetDefinition,
-  type HomeWidgetDragPayload,
   type HomeWidgetLayoutItem,
   type HomeWidgetSpan,
 } from './home-widgets.ts'
 
-function readDragPayload(
-  event: DragEvent,
-  fallback: HomeWidgetDragPayload | null,
-): HomeWidgetDragPayload | null {
-  const raw =
-    event.dataTransfer?.getData(HOME_WIDGET_DND_MIME) ||
-    event.dataTransfer?.getData('text/plain') ||
-    ''
-  return decodeHomeWidgetDragPayload(raw) ?? fallback
+const INTERACTIVE_DRAG_IGNORE =
+  'input, textarea, select, [contenteditable="true"], a, button:not([data-widget-drag-handle]), [role="button"], .workbench-home-recent-rail'
+
+function isIgnoredDragTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false
+  if (target.closest('[data-widget-drag-handle]')) return false
+  return Boolean(target.closest(INTERACTIVE_DRAG_IGNORE))
 }
 
-function writeDragPayload(event: DragEvent, payload: HomeWidgetDragPayload): void {
-  const encoded = encodeHomeWidgetDragPayload(payload)
-  if (!event.dataTransfer) return
-  event.dataTransfer.effectAllowed = payload.origin === 'library' ? 'copyMove' : 'move'
-  event.dataTransfer.setData(HOME_WIDGET_DND_MIME, encoded)
-  event.dataTransfer.setData('text/plain', encoded)
+/**
+ * PointerSensor that allows dragging from widget handles or empty header surfaces
+ * while never hijacking clicks, buttons, inputs, or horizontal scroll rails.
+ */
+export class HomeWidgetPointerSensor extends PointerSensor {
+  static activators = [
+    {
+      eventName: 'onPointerDown' as const,
+      handler: ({ nativeEvent: event }: { nativeEvent: PointerEvent }, { onActivation }: PointerSensorOptions) => {
+        if (!event.isPrimary || event.button !== 0) return false
+        if (isIgnoredDragTarget(event.target)) return false
+        onActivation?.({ event })
+        return true
+      },
+    },
+  ]
+}
+
+/**
+ * Stable zero-jitter collision detection:
+ * - Library drags: check pointerWithin first (then rectIntersection) so dropping onto
+ *   either a specific widget or the empty canvas dropzone is exact and predictable.
+ * - Canvas sorting: use closestCenter strictly across canvas widget slots, ignoring
+ *   the outer canvas dropzone so crossing gaps never flickers.
+ */
+export const homeWidgetCollisionDetection: CollisionDetection = (args) => {
+  const activeId = String(args.active.id)
+  if (activeId.startsWith(HOME_LIBRARY_DRAG_PREFIX)) {
+    const inside = pointerWithin(args)
+    if (inside.length) {
+      const widgetHit = inside.find((item) => String(item.id) !== HOME_CANVAS_DROPPABLE_ID)
+      return widgetHit ? [widgetHit] : inside
+    }
+    const intersected = rectIntersection(args)
+    const widgetHit = intersected.find((item) => String(item.id) !== HOME_CANVAS_DROPPABLE_ID)
+    return widgetHit ? [widgetHit] : intersected
+  }
+  const widgetContainers = args.droppableContainers.filter(
+    (container) => String(container.id) !== HOME_CANVAS_DROPPABLE_ID,
+  )
+  return closestCenter({ ...args, droppableContainers: widgetContainers })
+}
+
+export function HomeWidgetCanvas({
+  visibleIds,
+  isLibraryDragActive,
+  children,
+}: {
+  visibleIds: string[]
+  isLibraryDragActive: boolean
+  children: ReactNode
+}) {
+  const { t } = useI18n('shell')
+  const { setNodeRef, isOver } = useDroppable({ id: HOME_CANVAS_DROPPABLE_ID })
+
+  return (
+    <SortableContext items={visibleIds} strategy={rectSortingStrategy}>
+      <div
+        ref={setNodeRef}
+        className={`workbench-home-canvas${isLibraryDragActive && isOver ? ' is-drop-active' : ''}`}
+        data-testid="workbench-home-canvas"
+        aria-label={t('workbench.home.widgets.canvasAria')}
+      >
+        {children}
+      </div>
+    </SortableContext>
+  )
 }
 
 export function HomeWidgetSlot({
   def,
   span,
-  isDragging,
-  dropSide,
-  activeDrag,
-  onDragStartWidget,
-  onDragEndWidget,
-  onDragOverWidget,
-  onDragLeaveWidget,
-  onDropOnWidget,
+  isLibraryOver,
   onToggleSpan,
   onHide,
   children,
 }: {
   def: HomeWidgetDefinition
   span: HomeWidgetSpan
-  isDragging: boolean
-  dropSide: 'before' | 'after' | null
-  activeDrag: HomeWidgetDragPayload | null
-  onDragStartWidget: (payload: HomeWidgetDragPayload) => void
-  onDragEndWidget: () => void
-  onDragOverWidget: (targetId: string, side: 'before' | 'after') => void
-  onDragLeaveWidget: (targetId: string) => void
-  onDropOnWidget: (payload: HomeWidgetDragPayload, targetId: string, side: 'before' | 'after') => void
+  isLibraryOver: boolean
   onToggleSpan: (id: string) => void
   onHide: (id: string) => void
   children: ReactNode
@@ -75,68 +130,43 @@ export function HomeWidgetSlot({
   const Icon = def.icon ?? Squares2X2Icon
   const resizable = def.resizable !== false
 
-  const resolveDropSide = (event: DragEvent<HTMLDivElement>): 'before' | 'after' => {
-    const rect = event.currentTarget.getBoundingClientRect()
-    if (!rect.width && !rect.height) return 'before'
-    if (span === 2) {
-      return event.clientY >= rect.top + rect.height / 2 ? 'after' : 'before'
-    }
-    return event.clientX >= rect.left + rect.width / 2 ? 'after' : 'before'
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+    id: def.id,
+    data: { origin: 'canvas', widgetId: def.id },
+  })
+
+  // Use Translate (never scaleX/scaleY) so mixed 1-col and 2-col widgets never stretch or oscillate.
+  const style: CSSProperties = {
+    transform: DndCSS.Translate.toString(transform),
+    transition: transition ?? undefined,
   }
 
   return (
     <div
-      className={`workbench-home-widget-slot is-span-${span}${isDragging ? ' is-dragging' : ''}${dropSide === 'before' ? ' is-drop-before' : ''}${dropSide === 'after' ? ' is-drop-after' : ''}`}
+      ref={setNodeRef}
+      style={style}
+      className={`workbench-home-widget-slot is-span-${span}${isDragging ? ' is-dragging' : ''}${isLibraryOver ? ' is-library-target' : ''}`}
       data-testid={`workbench-home-widget-slot-${def.id}`}
       data-widget-id={def.id}
       data-widget-span={span}
-      draggable
-      onDragStart={(event) => {
-        const target = event.target as HTMLElement | null
-        if (target?.closest('input, textarea, [contenteditable="true"]')) {
-          event.preventDefault()
-          return
-        }
-        const payload: HomeWidgetDragPayload = { id: def.id, origin: 'canvas' }
-        writeDragPayload(event, payload)
-        onDragStartWidget(payload)
-      }}
-      onDragEnd={() => onDragEndWidget()}
-      onDragOver={(event) => {
-        if (activeDrag?.id === def.id) return
-        event.preventDefault()
-        if (event.dataTransfer) {
-          event.dataTransfer.dropEffect = activeDrag?.origin === 'library' ? 'copy' : 'move'
-        }
-        onDragOverWidget(def.id, resolveDropSide(event))
-      }}
-      onDragLeave={(event) => {
-        const related = event.relatedTarget as Node | null
-        if (related && event.currentTarget.contains(related)) return
-        onDragLeaveWidget(def.id)
-      }}
-      onDrop={(event) => {
-        event.preventDefault()
-        event.stopPropagation()
-        const payload = readDragPayload(event, activeDrag)
-        if (!payload || payload.id === def.id) {
-          onDragEndWidget()
-          return
-        }
-        onDropOnWidget(payload, def.id, resolveDropSide(event))
-      }}
+      {...listeners}
     >
       <div
         className="workbench-home-widget-chrome"
         data-testid={`workbench-home-widget-chrome-${def.id}`}
       >
-        <span
+        <button
+          type="button"
           className="workbench-home-widget-grip"
+          data-widget-drag-handle=""
+          data-testid={`workbench-home-widget-grip-${def.id}`}
           title={t('workbench.home.widgets.dragHint')}
-          aria-hidden
+          aria-label={`${title} · ${t('workbench.home.widgets.dragHint')}`}
+          {...attributes}
+          {...listeners}
         >
           <Bars2Icon className="size-3.5 shrink-0" />
-        </span>
+        </button>
         {resizable ? (
           <button
             type="button"
@@ -192,6 +222,97 @@ export function HomeWidgetSlot({
   )
 }
 
+export function HomeWidgetDragPreview({
+  def,
+  span,
+}: {
+  def: HomeWidgetDefinition
+  span: HomeWidgetSpan
+}) {
+  const { t } = useI18n('shell')
+  const title = resolveHomeWidgetText(def.title) || def.id
+  const description = resolveHomeWidgetText(def.description)
+  const Icon = def.icon ?? Squares2X2Icon
+  const toneClass = def.tone ? ` is-tone-${def.tone}` : ''
+
+  return (
+    <div
+      className={`workbench-home-drag-preview is-span-${span}`}
+      data-testid="workbench-home-drag-preview"
+    >
+      <span className={`workbench-home-library-icon${toneClass}`} aria-hidden>
+        <Icon className="size-4 shrink-0" />
+      </span>
+      <div className="workbench-home-drag-preview-copy">
+        <span className="workbench-home-drag-preview-title">{title}</span>
+        {description ? <span className="workbench-home-drag-preview-desc">{description}</span> : null}
+      </div>
+      <span className="workbench-home-drag-preview-badge">
+        {span === 2 ? t('workbench.home.widgets.fullWidth') : t('workbench.home.widgets.halfWidth')}
+      </span>
+    </div>
+  )
+}
+
+function HomeWidgetLibraryItem({
+  def,
+  added,
+  onAddWidget,
+  onRemoveWidget,
+}: {
+  def: HomeWidgetDefinition
+  added: boolean
+  onAddWidget: (id: string) => void
+  onRemoveWidget: (id: string) => void
+}) {
+  const { t } = useI18n('shell')
+  const title = resolveHomeWidgetText(def.title) || def.id
+  const description = resolveHomeWidgetText(def.description)
+  const Icon = def.icon ?? Squares2X2Icon
+  const toneClass = def.tone ? ` is-tone-${def.tone}` : ''
+
+  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
+    id: `${HOME_LIBRARY_DRAG_PREFIX}${def.id}`,
+    data: { origin: 'library', widgetId: def.id },
+  })
+
+  return (
+    <div
+      ref={setNodeRef}
+      className={`workbench-home-library-item${added ? ' is-added' : ''}${isDragging ? ' is-dragging' : ''}`}
+      data-testid={`workbench-home-library-item-${def.id}`}
+      {...attributes}
+      {...listeners}
+    >
+      <span className={`workbench-home-library-icon${toneClass}`} aria-hidden>
+        <Icon className="size-4 shrink-0" />
+      </span>
+      <div className="workbench-home-library-copy">
+        <span className="workbench-home-library-name">{title}</span>
+        {description ? <span className="workbench-home-library-desc">{description}</span> : null}
+      </div>
+      <button
+        type="button"
+        className={`workbench-home-library-toggle${added ? ' is-added' : ''}`}
+        data-testid={`workbench-home-library-toggle-${def.id}`}
+        aria-label={
+          added
+            ? t('workbench.home.widgets.hideAria', { title })
+            : t('workbench.home.widgets.addAria', { title })
+        }
+        onClick={(event) => {
+          event.stopPropagation()
+          if (added) onRemoveWidget(def.id)
+          else onAddWidget(def.id)
+        }}
+      >
+        {added ? <CheckIcon className="size-3.5 shrink-0" /> : <PlusIcon className="size-3.5 shrink-0" />}
+        <span>{added ? t('workbench.home.widgets.added') : t('workbench.home.widgets.add')}</span>
+      </button>
+    </div>
+  )
+}
+
 const CATEGORY_TABS: Array<{ id: 'all' | HomeWidgetCategory; labelKey: string }> = [
   { id: 'all', labelKey: 'workbench.home.widgets.catAll' },
   { id: 'workspace', labelKey: 'workbench.home.widgets.catWorkspace' },
@@ -208,8 +329,6 @@ export function HomeWidgetLibraryDrawer({
   onAddWidget,
   onRemoveWidget,
   onResetLayout,
-  onDragStartWidget,
-  onDragEndWidget,
 }: {
   open: boolean
   defs: readonly HomeWidgetDefinition[]
@@ -218,8 +337,6 @@ export function HomeWidgetLibraryDrawer({
   onAddWidget: (id: string) => void
   onRemoveWidget: (id: string) => void
   onResetLayout: () => void
-  onDragStartWidget: (payload: HomeWidgetDragPayload) => void
-  onDragEndWidget: () => void
 }) {
   const { t } = useI18n('shell')
   const [category, setCategory] = useState<'all' | HomeWidgetCategory>('all')
@@ -297,49 +414,15 @@ export function HomeWidgetLibraryDrawer({
       </div>
 
       <div className="workbench-home-library-list">
-        {filtered.map((def) => {
-          const added = visibleIds.has(def.id)
-          const title = resolveHomeWidgetText(def.title) || def.id
-          const description = resolveHomeWidgetText(def.description)
-          const Icon = def.icon ?? Squares2X2Icon
-          const toneClass = def.tone ? ` is-tone-${def.tone}` : ''
-          return (
-            <div
-              key={def.id}
-              className={`workbench-home-library-item${added ? ' is-added' : ''}`}
-              data-testid={`workbench-home-library-item-${def.id}`}
-              draggable
-              onDragStart={(event) => {
-                const payload: HomeWidgetDragPayload = { id: def.id, origin: 'library' }
-                writeDragPayload(event, payload)
-                onDragStartWidget(payload)
-              }}
-              onDragEnd={() => onDragEndWidget()}
-            >
-              <span className={`workbench-home-library-icon${toneClass}`} aria-hidden>
-                <Icon className="size-4 shrink-0" />
-              </span>
-              <div className="workbench-home-library-copy">
-                <span className="workbench-home-library-name">{title}</span>
-                {description ? <span className="workbench-home-library-desc">{description}</span> : null}
-              </div>
-              <button
-                type="button"
-                className={`workbench-home-library-toggle${added ? ' is-added' : ''}`}
-                data-testid={`workbench-home-library-toggle-${def.id}`}
-                aria-label={
-                  added
-                    ? t('workbench.home.widgets.hideAria', { title })
-                    : t('workbench.home.widgets.addAria', { title })
-                }
-                onClick={() => (added ? onRemoveWidget(def.id) : onAddWidget(def.id))}
-              >
-                {added ? <CheckIcon className="size-3.5 shrink-0" /> : <PlusIcon className="size-3.5 shrink-0" />}
-                <span>{added ? t('workbench.home.widgets.added') : t('workbench.home.widgets.add')}</span>
-              </button>
-            </div>
-          )
-        })}
+        {filtered.map((def) => (
+          <HomeWidgetLibraryItem
+            key={def.id}
+            def={def}
+            added={visibleIds.has(def.id)}
+            onAddWidget={onAddWidget}
+            onRemoveWidget={onRemoveWidget}
+          />
+        ))}
       </div>
     </aside>
   )
