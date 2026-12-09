@@ -110,7 +110,7 @@ test('renders Notion Home with greeting, recently visited cards, compact shortcu
     )
 
     expect(view.getByTestId('workbench-home-greeting').textContent).toMatch(/好/)
-    expect(view.getByTestId('workbench-home-rail')).toBeTruthy()
+    expect(view.queryByTestId('workbench-home-rail')).toBeNull()
     expect(view.getByTestId('workbench-home-search-input')).toBeTruthy()
     expect(view.getByTestId('workbench-home-grid')).toBeTruthy()
 
@@ -141,7 +141,7 @@ test('renders Notion Home with greeting, recently visited cards, compact shortcu
   }
 })
 
-test('left navigation rail 目录 and 表格目录 navigate to dedicated directory page while left rail stays Home-only', async () => {
+test('表格目录 navigates to dedicated directory page and Home does not render floating left nav rail', async () => {
   vi.spyOn(globalThis, 'fetch').mockResolvedValue(
     new Response(JSON.stringify({ items: [], schema: { actions: [] } }), {
       status: 200,
@@ -161,14 +161,13 @@ test('left navigation rail 目录 and 表格目录 navigate to dedicated directo
     />,
   )
 
-  // Left rail is present on Home and only contains 首页 / 目录 (no search/shortcuts)
+  // Floating left nav rail is removed from Home
   expect(view.getByTestId('workbench-home-recent')).toBeTruthy()
-  expect(view.getByTestId('workbench-home-rail-dock')).toBeTruthy()
-  expect(view.queryByTestId('workbench-home-nav-search')).toBeNull()
-  expect(view.queryByTestId('workbench-home-nav-shortcuts')).toBeNull()
+  expect(view.queryByTestId('workbench-home-rail-dock')).toBeNull()
+  expect(view.queryByTestId('workbench-home-rail')).toBeNull()
 
-  // Clicking 目录 on left rail or 表格目录 navigates out to dedicated directory page instead of toggling inline
-  fireEvent.click(view.getByTestId('workbench-home-nav-catalog'))
+  // Clicking 表格目录 navigates out to dedicated directory page
+  fireEvent.click(view.getByTestId('workbench-home-view-table'))
   fireEvent.click(view.getByTestId('workbench-home-view-table'), { metaKey: true })
   expect(openedDirs).toEqual([
     { opts: undefined, leafId: 'leaf-1' },
@@ -194,7 +193,7 @@ test('left navigation rail 目录 and 表格目录 navigate to dedicated directo
   expect(pickedFromDir).toEqual(['database:/pages'])
 })
 
-test('left floating rail is slim icon-only and search box avoids focus highlight border', () => {
+test('Home omits floating left rail and search box avoids focus highlight border', () => {
   vi.spyOn(globalThis, 'fetch').mockResolvedValue(
     new Response(JSON.stringify({ items: [], schema: { actions: [] } }), {
       status: 200,
@@ -212,32 +211,17 @@ test('left floating rail is slim icon-only and search box avoids focus highlight
     />,
   )
 
-  for (const [id, label] of [
-    ['home', '主页'],
-    ['catalog', '目录'],
-  ] as const) {
-    const btn = view.getByTestId(`workbench-home-nav-${id}`)
-    expect(btn.textContent?.trim()).toBe('')
-    expect(btn.getAttribute('aria-label')).toBe(label)
-    expect(btn.getAttribute('title')).toBeTruthy()
-  }
-  expect(view.queryByTestId('workbench-home-nav-search')).toBeNull()
-  expect(view.queryByTestId('workbench-home-nav-shortcuts')).toBeNull()
+  expect(view.queryByTestId('workbench-home-rail')).toBeNull()
+  expect(view.queryByTestId('workbench-home-rail-dock')).toBeNull()
+  expect(view.queryByTestId('workbench-home-nav-home')).toBeNull()
+  expect(view.queryByTestId('workbench-home-nav-catalog')).toBeNull()
 
   const css = readFileSync(
     resolve(process.cwd(), 'packages/web-app-shell/src/web/workbench-home.css'),
     'utf8',
   )
-  expect(css).toMatch(/\.workbench-home-rail-dock\s*\{[^}]*position:\s*absolute;[^}]*left:\s*12px;[^}]*top:\s*50%;/s)
-  expect(css).toMatch(/\.workbench-home-rail\s*\{[^}]*padding:\s*4px;[^}]*border-radius:\s*999px;/s)
-  expect(css).toMatch(/\.workbench-home-rail-btn\s*\{[^}]*width:\s*30px;[^}]*height:\s*30px;/s)
   expect(css).toMatch(/\.workbench-home-inner\s*\{[^}]*padding:\s*clamp\(32px,\s*6\.5vh,\s*68px\)\s+32px\s+56px;/s)
   expect(css).not.toMatch(/\.workbench-home-catalog-stage\s*\{[^}]*padding-left:/s)
-  expect(css).not.toMatch(/\.workbench-home-rail\s*\{[^}]*position:\s*static;/s)
-  expect(css).toMatch(/@container\s*\(max-width:\s*1000px\)\s*\{[\s\S]*?\.workbench-home-rail-dock\s*\{[^}]*display:\s*none;/s)
-  expect(css).not.toMatch(/\.workbench-home\.is-catalog-mode\s+\.workbench-home-rail/s)
-  expect(css).not.toMatch(/\.workbench-home-rail\s*\{[^}]*bottom:\s*16px;/s)
-  expect(css).toMatch(/\.workbench-home-add-search\s*\{[^}]*flex:\s*none;[^}]*height:\s*36px;[^}]*min-height:\s*36px;/s)
   expect(css).toMatch(/\.workbench-home-search\s*\{[^}]*border-radius:\s*var\(--biu-radius-full\);/s)
   expect(css).toMatch(
     /\.workbench-home-search:focus-within,\s*\.workbench-home-search\.is-active\s*\{[^}]*border-color:\s*var\(--biu-color-border-strong\);[^}]*outline:\s*none;/s,
@@ -634,38 +618,7 @@ test('left rail + button opens floating popover to add pages and collections to 
     expect(view.getByTestId('workbench-home-recent-page-p-add-1')).toBeTruthy()
   })
 
-  const rail = view.getByTestId('workbench-home-rail')
-  const addBtn = view.getByTestId('workbench-home-rail-add')
-  expect(rail.contains(addBtn)).toBe(true)
-  fireEvent.click(addBtn)
-
-  const popover = await waitFor(() => view.getByTestId('workbench-home-add-popover'))
-  expect(popover).toBeTruthy()
-
-  // Add a page from the floating popover -> appears in 我的收藏 and posts starredRecords
-  fireEvent.click(view.getByTestId('workbench-home-add-item-p-add-1'))
-  await waitFor(() => {
-    expect(view.getByTestId('workbench-home-fav-record-p-add-1').textContent).toContain('季度目标文档')
-  })
-  expect(
-    starredPosts.some(
-      (body) =>
-        Array.isArray(body.starredRecords) &&
-        body.starredRecords.some((r: { recordId?: string }) => r.recordId === 'p-add-1'),
-    ),
-  ).toBe(true)
-
-  // Switch to 目录 tab and add a collection -> appears right above + inside the left rail (not duplicated in 我的收藏)
-  fireEvent.click(view.getByTestId('workbench-home-add-tab-catalog'))
-  fireEvent.click(view.getByTestId('workbench-home-add-item-plugins'))
-  await waitFor(() => {
-    expect(view.getByTestId('workbench-home-rail-dir-plugins')).toBeTruthy()
-  })
-  const dirBtn = view.getByTestId('workbench-home-rail-dir-plugins')
-  expect(rail.contains(dirBtn)).toBe(true)
-  // Pinned directory sits before + inside the left rail
-  expect(Boolean(dirBtn.compareDocumentPosition(addBtn) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
-  expect(view.queryByTestId('workbench-home-fav-view-__collection__')).toBeNull()
-  fireEvent.click(dirBtn)
-  expect(picked).toEqual(['database:/plugins'])
+  // Home no longer renders the floating left rail
+  expect(view.queryByTestId('workbench-home-rail')).toBeNull()
+  expect(view.queryByTestId('workbench-home-rail-add')).toBeNull()
 })

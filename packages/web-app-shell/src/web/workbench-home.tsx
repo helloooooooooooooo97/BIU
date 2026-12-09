@@ -82,7 +82,6 @@ import {
 } from './shell-search.tsx'
 import {
   COLLECTION_STAR_VIEW_ID,
-  WorkbenchNavRail,
   normalizeHomeStarredRecords,
   normalizeHomeStarredViews,
   normalizePinnedAgents,
@@ -730,7 +729,6 @@ export const WorkbenchHome = memo(function WorkbenchHome({
   onNavigate,
   onPickOffer,
   onOpenDirectory,
-  hideNavRail = false,
 }: WorkbenchHomeProps) {
   const { t, locale } = useI18n('shell')
   const workspaceProfile = useWorkspaceProfile()
@@ -2157,20 +2155,6 @@ export const WorkbenchHome = memo(function WorkbenchHome({
       className={`workbench-home${isFullWidth ? ' is-full-width' : ''}${libraryOpen ? ' is-library-open' : ''}`}
       data-testid="workbench-home"
     >
-      {!hideNavRail ? (
-        <WorkbenchNavRail
-          leafId={leafId}
-          activeSection="home"
-          homeOffers={homeOffers}
-          sessions={sessions}
-          onOpenDirectory={onOpenDirectory}
-          onPickOffer={onPickOffer}
-          onResetHome={() => handleSelectSection('home')}
-          recentPages={recentPages}
-          recentViews={recentViews}
-        />
-      ) : null}
-
       <div className="workbench-home-scroll" ref={scrollRef}>
         <div className="workbench-home-inner">
           {/* Fixed Skeleton: Greeting + Unified Search Bar + Widget Library trigger */}
