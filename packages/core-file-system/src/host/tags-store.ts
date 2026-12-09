@@ -598,10 +598,14 @@ export class TagStore {
     )
     const rows = this.ensure()
       .prepare(
-        `SELECT pack_id, field_key, COUNT(*) AS cnt
-         FROM tag_attr_index
-         WHERE trim(val_text) != ''
-         GROUP BY pack_id, field_key`,
+        `SELECT a.pack_id, a.field_key, COUNT(*) AS cnt
+         FROM tag_attr_index a
+         WHERE trim(a.val_text) != ''
+           AND NOT EXISTS (
+             SELECT 1 FROM record_meta m
+             WHERE m.collection = a.collection AND m.record_id = a.record_id AND m.deleted_at > 0
+           )
+         GROUP BY a.pack_id, a.field_key`,
       )
       .all() as Array<{ pack_id: string; field_key: string; cnt: number | bigint }>
     const out: Record<string, Record<string, number>> = {}
@@ -743,7 +747,15 @@ export class TagStore {
 
   stampCounts(): Record<string, number> {
     const rows = this.ensure()
-      .prepare('SELECT tag_id, COUNT(*) AS n FROM tag_stamps GROUP BY tag_id')
+      .prepare(
+        `SELECT s.tag_id, COUNT(*) AS n
+         FROM tag_stamps s
+         WHERE NOT EXISTS (
+           SELECT 1 FROM record_meta m
+           WHERE m.collection = s.collection AND m.record_id = s.record_id AND m.deleted_at > 0
+         )
+         GROUP BY s.tag_id`,
+      )
       .all() as Array<{ tag_id: string; n: number | bigint }>
     const out: Record<string, number> = {}
     for (const row of rows) out[row.tag_id] = Number(row.n)
@@ -1017,12 +1029,14 @@ export class TagStore {
   markDeleted(collection: string, recordId: string, at = Date.now()) {
     this.metaStore.markDeleted(collection, recordId, at)
     this.deletedRev += 1
+    this.invalidateStatsCache()
     this.invalidatePrefetchKey(collection, recordId, 'meta')
   }
 
   restoreDeleted(collection: string, recordId: string) {
     this.metaStore.restoreDeleted(collection, recordId)
     this.deletedRev += 1
+    this.invalidateStatsCache()
     this.invalidatePrefetchKey(collection, recordId, 'meta')
   }
 

@@ -44,7 +44,7 @@ test('empty database fast path matches upgraded v1 fixture', () => {
 test('BIU_MIGRATIONS versions are unique and increasing', () => {
   assertBiuMigrationLog()
   assert.equal(BIU_MIGRATIONS.at(-1)?.version, LATEST_BIU_SCHEMA)
-  assert.equal(BIU_MIGRATIONS.at(-1)?.name, 'notices_and_content_turns_sqlite')
+  assert.equal(BIU_MIGRATIONS.at(-1)?.name, 'content_mentions_index')
   assert.throws(() => assertBiuMigrationLog([{ version: 2 }, { version: 2 }]), /重复/)
   assert.throws(() => assertBiuMigrationLog([{ version: 3 }, { version: 1 }]), /单调递增/)
 })
@@ -608,4 +608,28 @@ test('v74 notices_and_content_turns_sqlite creates tables and indexes idempotent
     }
     db.close()
   }
+})
+
+test('v75 content_mentions_index creates table and backfills mentions from existing editor_content', () => {
+  const staged = openSqlite(':memory:')
+  staged.exec(CREATE_CORE_SQL)
+  setSchemaVersion(staged, 1)
+  migrateBiu(staged, {}, 74)
+  assert.equal(tableNames(staged).includes('content_mentions'), false)
+
+  writeEditorContent(staged, '/pages', 'src-1', '参考 [@ id="page/target-1" label="目标页"] 与 [@ id="tag/fish"] 规范。\n```md\n[@ id="page/ignored"]\n```')
+  migrateBiu(staged)
+  assert.equal(getSchemaVersion(staged), LATEST_BIU_SCHEMA)
+  assert.equal(tableNames(staged).includes('content_mentions'), true)
+
+  const rows = staged
+    .prepare('SELECT source_collection, source_id, target_kind, target_id, snippet FROM content_mentions ORDER BY target_kind, target_id')
+    .all() as Array<{ source_collection: string; source_id: string; target_kind: string; target_id: string; snippet: string }>
+  assert.equal(rows.length, 2)
+  assert.equal(rows[0]?.target_kind, 'page')
+  assert.equal(rows[0]?.target_id, 'target-1')
+  assert.match(rows[0]?.snippet ?? '', /\[@ id="page\/target-1"\]/)
+  assert.equal(rows[1]?.target_kind, 'tag')
+  assert.equal(rows[1]?.target_id, 'fish')
+  staged.close()
 })

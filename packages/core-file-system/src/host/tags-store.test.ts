@@ -477,3 +477,24 @@ test('sharded TagStore.ensure backfills tag_attr_index without re-entrant nested
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('stampCounts and filledFieldCounts exclude soft-deleted records and restore them when undeleted', () => {
+  const store = new TagStore()
+  store.upsert({ id: 'fish', label: '鱼获', fields: [{ key: 'status', type: 'string', label: '状态' }] })
+  store.writeRecordTag('/pages', 'p1', { tags: ['fish'], values: { fish: { status: 'done' } } }, '记录1')
+  store.writeRecordTag('/pages', 'p2', { tags: ['fish'], values: { fish: { status: 'todo' } } }, '记录2')
+  assert.equal(store.stampCounts().fish, 2)
+  assert.equal(store.filledFieldCounts().fish?.status, 2)
+
+  store.markDeleted('/pages', 'p1')
+  assert.equal(store.stampCounts().fish, 1)
+  assert.equal(store.filledFieldCounts().fish?.status, 1)
+
+  store.markDeleted('/pages', 'p2')
+  assert.equal(store.stampCounts().fish ?? 0, 0)
+  assert.equal(store.filledFieldCounts().fish?.status ?? 0, 0)
+
+  store.restoreDeleted('/pages', 'p1')
+  assert.equal(store.stampCounts().fish, 1)
+  assert.equal(store.filledFieldCounts().fish?.status, 1)
+})

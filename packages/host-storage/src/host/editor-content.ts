@@ -28,8 +28,28 @@ import {
   type EditorNode,
 } from '@biu/type-file-system/editor-doc'
 import { replacePageBlockRefs } from './content-refs.ts'
+import {
+  backfillContentMentions,
+  deleteContentMentionsForSource,
+  extractContentMentions,
+  listContentMentionsForTarget,
+  replaceContentMentions,
+  type ContentMentionRow,
+  type ExtractedContentMention,
+  type IndexedMentionKind,
+} from './content-mentions.ts'
 import { tableColumnNames, tableNames } from './biu-schema.ts'
 import { unwrapSqliteHandle } from './sqlite-pool.ts'
+
+export {
+  backfillContentMentions,
+  extractContentMentions,
+  listContentMentionsForTarget,
+  replaceContentMentions,
+  type ContentMentionRow,
+  type ExtractedContentMention,
+  type IndexedMentionKind,
+}
 
 let editorTxSavepointSeq = 0
 
@@ -675,6 +695,7 @@ export function writeEditorContent(
     if (tableNames(db).includes('block_refs')) {
       replacePageBlockRefs(db, collection, recordId, blockAssets)
     }
+    replaceContentMentions(db, collection, recordId, extractContentMentions(finalText, blocksDoc), now)
 
     const nextVersion =
       current.version === 0
@@ -722,6 +743,7 @@ export function deleteEditorContent(
     if (tables.has('block_refs')) {
       db.prepare('DELETE FROM block_refs WHERE collection = ? AND record_id = ?').run(collection, recordId)
     }
+    deleteContentMentionsForSource(db, collection, recordId)
     if (tables.has('page_block_index')) {
       const cols = tableColumnNames(db, 'page_block_index')
       if (cols.includes('collection')) {

@@ -740,6 +740,20 @@ CREATE TABLE IF NOT EXISTS content_turns (
 CREATE INDEX IF NOT EXISTS idx_content_turns_session ON content_turns(session_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_content_turns_path ON content_turns(target_path, created_at DESC);
 
+CREATE TABLE IF NOT EXISTS content_mentions (
+  source_collection TEXT NOT NULL,
+  source_id TEXT NOT NULL,
+  target_kind TEXT NOT NULL,
+  target_id TEXT NOT NULL,
+  occurrence INTEGER NOT NULL DEFAULT 0,
+  block_id TEXT NOT NULL DEFAULT '',
+  snippet TEXT NOT NULL DEFAULT '',
+  updated_at BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (source_collection, source_id, target_kind, target_id, occurrence)
+);
+CREATE INDEX IF NOT EXISTS content_mentions_target ON content_mentions(target_kind, target_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS content_mentions_source ON content_mentions(source_collection, source_id);
+
 CREATE TABLE IF NOT EXISTS plugin_assignments (
   workspace_id TEXT NOT NULL,
   plugin_id TEXT NOT NULL,

@@ -95,7 +95,7 @@ describe('TagFieldsTable (CollectionBrowser reuse), TagFieldsSummary, and TagCol
       },
     }
 
-    const received: Array<{ tagId: string; tab: 'fields' | 'collect'; fieldKey?: string }> = []
+    const received: Array<{ tagId: string; tab: 'fields' | 'collect' | 'mentions'; fieldKey?: string }> = []
     const stop = onFsdbEvent(TAG_DETAIL_TAB_EVENT, (detail) => received.push(detail))
 
     const view = render(
@@ -129,7 +129,7 @@ describe('TagFieldsTable (CollectionBrowser reuse), TagFieldsSummary, and TagCol
 
   it('TagFieldsSummary renders empty button and emits jump event when tag has no live fields', async () => {
     await seedCatalog([{ id: 'tag-empty', label: '空标签', fields: [] }])
-    const received: Array<{ tagId: string; tab: 'fields' | 'collect'; fieldKey?: string }> = []
+    const received: Array<{ tagId: string; tab: 'fields' | 'collect' | 'mentions'; fieldKey?: string }> = []
     const stop = onFsdbEvent(TAG_DETAIL_TAB_EVENT, (detail) => received.push(detail))
 
     const view = render(<TagFieldsSummary tagId="tag-empty" />)
@@ -228,7 +228,7 @@ describe('TagFieldsTable (CollectionBrowser reuse), TagFieldsSummary, and TagCol
     })
   })
 
-  it('TagCollectBoard labels tabs 属性 and 引用, switches cleanly, and keeps equal toolbar spacing in CSS', async () => {
+  it('TagCollectBoard labels tabs 属性, 已应用 and 被提及, supports collapse/expand, and keeps equal toolbar spacing in CSS', async () => {
     const css = readFileSync(resolve(process.cwd(), 'packages/core-file-system/src/web/fsdb.css'), 'utf8')
     assert.match(css, /\.fsdb-tag-collect\{[^}]*gap:0/)
     assert.match(css, /\.fsdb-tag-collect \.fsdb-page\.is-sheet \.fsdb-main\{[^}]*padding-top:10px/)
@@ -249,25 +249,41 @@ describe('TagFieldsTable (CollectionBrowser reuse), TagFieldsSummary, and TagCol
       />,
     )
 
+    const toggle = view.getByTestId('fsdb-tag-board-toggle')
     const fieldsTab = view.getByTestId('fsdb-tag-tab-fields')
     const collectTab = view.getByTestId('fsdb-tag-tab-collect')
+    const mentionsTab = view.getByTestId('fsdb-tag-tab-mentions')
 
     assert.equal(fieldsTab.getAttribute('aria-selected'), 'true')
     assert.equal(collectTab.getAttribute('aria-selected'), 'false')
+    assert.equal(mentionsTab.getAttribute('aria-selected'), 'false')
     assert.ok(fieldsTab.textContent?.includes('属性'))
     assert.ok(fieldsTab.textContent?.includes('1'))
-    assert.ok(collectTab.textContent?.includes('引用'))
+    assert.ok(collectTab.textContent?.includes('已应用'))
     assert.ok(collectTab.textContent?.includes('5'))
+    assert.ok(mentionsTab.textContent?.includes('被提及'))
     assert.ok(view.getByTestId('fsdb-tag-fields-panel'))
 
-    // Switch to 引用 tab
+    // Clicking active tab collapses the board
+    fireEvent.click(fieldsTab)
+    assert.equal(view.getByTestId('fsdb-tag-collect').getAttribute('data-collapsed'), 'true')
+    assert.equal(fieldsTab.getAttribute('aria-selected'), 'false')
+    assert.equal(view.queryByTestId('fsdb-tag-fields-panel'), null)
+
+    // Clicking another tab while collapsed expands and switches in one click
     fireEvent.click(collectTab)
+    assert.equal(view.getByTestId('fsdb-tag-collect').getAttribute('data-collapsed'), 'false')
     assert.equal(collectTab.getAttribute('aria-selected'), 'true')
     assert.equal(view.queryByTestId('fsdb-tag-fields-panel'), null)
 
-    // Emitting TAG_DETAIL_TAB_EVENT switches back to 属性 tab and highlights the target row
+    // Toggle button collapses again
+    fireEvent.click(toggle)
+    assert.equal(view.getByTestId('fsdb-tag-collect').getAttribute('data-collapsed'), 'true')
+
+    // Emitting TAG_DETAIL_TAB_EVENT auto-expands, switches back to 属性 tab, and highlights the target row
     emitFsdbEvent(TAG_DETAIL_TAB_EVENT, { tagId: 'tag-tab', tab: 'fields', fieldKey: 'stage' })
     await waitFor(() => {
+      assert.equal(view.getByTestId('fsdb-tag-collect').getAttribute('data-collapsed'), 'false')
       assert.equal(fieldsTab.getAttribute('aria-selected'), 'true')
       const row = view.container.querySelector('tr[data-record-id="stage"]')
       assert.ok(row?.classList.contains('fsdb-tag-ft-row-hi'))

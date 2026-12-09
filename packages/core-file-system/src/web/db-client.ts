@@ -731,3 +731,54 @@ export function runDbActionApi(
     signal: opts?.signal,
   })
 }
+
+export type BacklinkMentionSnippet = {
+  blockId: string
+  text: string
+}
+
+export type BacklinkMentionItem = {
+  sourceCollection: string
+  sourceCollectionLabel: string
+  sourceId: string
+  sourceTitle: string
+  sourceEmoji?: string
+  updatedAt: number
+  snippets: BacklinkMentionSnippet[]
+}
+
+export type BacklinkRelationItem = {
+  sourceCollection: string
+  sourceCollectionLabel: string
+  sourceId: string
+  sourceTitle: string
+  sourceEmoji?: string
+  fieldKey: string
+  fieldLabel: string
+  tagId?: string
+  tagLabel?: string
+  updatedAt: number
+}
+
+export type RecordBacklinksResult = {
+  path: string
+  collection: string
+  recordId: string
+  mentions: BacklinkMentionItem[]
+  relations: BacklinkRelationItem[]
+  counts: {
+    mentions: number
+    relations: number
+    total: number
+  }
+}
+
+export async function loadRecordBacklinks(
+  path: string,
+  opts?: { signal?: AbortSignal },
+): Promise<RecordBacklinksResult> {
+  const qs = new URLSearchParams({ path })
+  return apiJson<RecordBacklinksResult>(`/api/db/backlinks?${qs}`, {
+    signal: opts?.signal,
+  })
+}

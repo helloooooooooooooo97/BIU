@@ -42,6 +42,7 @@ import {
   shouldBypassActorReadCache,
 } from './access-policy.ts'
 import { applyRecordPersonOverlay, type ActorOverlayHost } from './actor-overlay.ts'
+import { queryRecordBacklinks, type RecordBacklinksResult } from './backlinks.ts'
 import { isDataOverviewSource, overviewRecord } from './data-collection.ts'
 import type { SavedViewsStore } from './saved-views.ts'
 import { asIds } from './schema-coerce.ts'
@@ -1145,6 +1146,10 @@ export class DatabaseQueryEngine {
    */
   previewStatus(path: string) {
     return computePreviewStatus(this.host, path)
+  }
+
+  backlinks(path: string): Promise<RecordBacklinksResult> {
+    return queryRecordBacklinks(this.host, path)
   }
 
   resolveViewFilter(collectionPath: string, viewId: string): {

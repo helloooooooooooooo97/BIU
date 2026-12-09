@@ -374,6 +374,10 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
     await sendDatabaseRoute(route, () => db.previewStatus(route.query.get('path') || '/'))
   })
 
+  ctx.http.route('GET', '/api/db/backlinks', async (route) => {
+    await sendDatabaseRoute(route, () => db.backlinks(route.query.get('path') || '/'))
+  })
+
   ctx.http.route('GET', '/api/db/banner-gallery', (route) =>
     sendDatabaseRoute(route, async () => {
       await db.requirePath(PAGES_COLLECTION_PATH, 'resource:read')
