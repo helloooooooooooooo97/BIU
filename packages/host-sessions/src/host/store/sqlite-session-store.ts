@@ -280,35 +280,31 @@ class SqliteSessionConn {
       CREATE INDEX IF NOT EXISTS ${eventsIdxPrefix}events_session_ts ON events(session_id, ts);
       CREATE INDEX IF NOT EXISTS ${eventsIdxPrefix}events_type_session_ts ON events(type, session_id, ts DESC);
     `)
-    try {
-      this.sessions.exec('ALTER TABLE agents ADD COLUMN mascot_json TEXT')
-    } catch {
-      /* column already exists */
-    }
-    try {
-      this.sessions.exec('ALTER TABLE agents ADD COLUMN config_json TEXT')
-    } catch {
-      /* column already exists */
-    }
-    const agentCols = tableColumns(this.sessions, 'agents')
-    const missingStamps = !agentCols.includes('last_message_at') || !agentCols.includes('first_event_at')
-    try {
-      this.sessions.exec('ALTER TABLE agents ADD COLUMN last_message_at INTEGER NOT NULL DEFAULT 0')
-    } catch {
-      /* column already exists */
-    }
-    try {
-      this.sessions.exec('ALTER TABLE agents ADD COLUMN first_event_at INTEGER NOT NULL DEFAULT 0')
-    } catch {
-      /* column already exists */
-    }
-    this.sessions.exec('CREATE INDEX IF NOT EXISTS agents_last_message_at ON agents(last_message_at DESC, updated_at DESC)')
-    if (missingStamps) this.backfillSummaryStamps()
-    if (agentCols.includes('type')) {
-      try {
-        this.sessions.exec('ALTER TABLE agents DROP COLUMN type')
-      } catch {
-        /* older sqlite without DROP COLUMN */
+    const agentCols = new Set(tableColumns(this.sessions, 'agents'))
+    if (agentCols.size > 0) {
+      if (!agentCols.has('mascot_json')) {
+        this.sessions.exec('ALTER TABLE agents ADD COLUMN mascot_json TEXT')
+      }
+      if (!agentCols.has('config_json')) {
+        this.sessions.exec('ALTER TABLE agents ADD COLUMN config_json TEXT')
+      }
+      const missingLastMessage = !agentCols.has('last_message_at')
+      const missingFirstEvent = !agentCols.has('first_event_at')
+      const missingStamps = missingLastMessage || missingFirstEvent
+      if (missingLastMessage) {
+        this.sessions.exec('ALTER TABLE agents ADD COLUMN last_message_at INTEGER NOT NULL DEFAULT 0')
+      }
+      if (missingFirstEvent) {
+        this.sessions.exec('ALTER TABLE agents ADD COLUMN first_event_at INTEGER NOT NULL DEFAULT 0')
+      }
+      this.sessions.exec('CREATE INDEX IF NOT EXISTS agents_last_message_at ON agents(last_message_at DESC, updated_at DESC)')
+      if (missingStamps) this.backfillSummaryStamps()
+      if (agentCols.has('type')) {
+        try {
+          this.sessions.exec('ALTER TABLE agents DROP COLUMN type')
+        } catch {
+          /* older sqlite without DROP COLUMN */
+        }
       }
     }
     return this

@@ -3,9 +3,21 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { CREATE_CORE_SQL, LATEST_BIU_SCHEMA, tableColumnNames, tableNames } from './biu-schema.ts'
+import {
+  CREATE_CORE_SQL,
+  LATEST_BIU_SCHEMA,
+  ensureBiuAssetSchema,
+  ensureChannelsSchema,
+  ensureConcurrencyPerfIndexes,
+  ensureEditorBlockStorageSchema,
+  ensurePagesPerfIndexes,
+  tableColumnNames,
+  tableNames,
+} from './biu-schema.ts'
 import { assertBiuMigrationLog, BIU_MIGRATIONS, migrateBiu, openAndMigrateBiu } from './biu-migrate.ts'
 import { getSchemaVersion, openSqlite, setSchemaVersion } from './sqlite-open.ts'
+import { setSqliteObserver } from './sqlite-pool.ts'
+import type { SqlMetricEvent } from '@biu/host-runtime/ports'
 import { readEditorContent, writeEditorContent } from './editor-content.ts'
 import { liveAssetNames } from './gc-assets.ts'
 
@@ -632,4 +644,30 @@ test('v75 content_mentions_index creates table and backfills mentions from exist
   assert.equal(rows[1]?.target_kind, 'tag')
   assert.equal(rows[1]?.target_id, 'fish')
   staged.close()
+})
+
+test('reopening an already-migrated biu.sqlite and re-running idempotent schema helpers emits zero exec errors', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'biu-idem-reopen-'))
+  const dbPath = join(dir, 'biu.sqlite')
+  const first = openAndMigrateBiu(dbPath)
+  first.close()
+
+  const events: SqlMetricEvent[] = []
+  setSqliteObserver((ev) => events.push(ev))
+  try {
+    const reopened = openAndMigrateBiu(dbPath)
+    try {
+      ensureChannelsSchema(reopened)
+      ensureEditorBlockStorageSchema(reopened)
+      ensureBiuAssetSchema(reopened)
+      ensurePagesPerfIndexes(reopened)
+      ensureConcurrencyPerfIndexes(reopened)
+    } finally {
+      reopened.close()
+    }
+    const execErrors = events.filter((ev) => ev.op === 'exec' && ev.errorCode !== undefined)
+    assert.deepEqual(execErrors, [], `expected 0 exec errors on reopen, got: ${JSON.stringify(execErrors)}`)
+  } finally {
+    setSqliteObserver(null)
+  }
 })

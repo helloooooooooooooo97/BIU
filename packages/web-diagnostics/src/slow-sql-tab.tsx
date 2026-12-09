@@ -7,6 +7,7 @@ import {
   formatClock,
   formatCount,
   formatMs,
+  type DiagnosticsHotSqlItem,
   type DiagnosticsSlowSqlItem,
   type DiagnosticsSnapshot,
 } from './types.ts'
@@ -14,10 +15,13 @@ import {
 ensureDiagnosticsLocales()
 
 export type SlowSqlSortKey = 'totalMs' | 'maxMs' | 'count' | 'p95Ms'
+type HotSqlSortKey = 'count' | 'totalMs' | 'maxMs'
+type SqlViewMode = 'slow' | 'hot'
 
-const SORT_KEYS: SlowSqlSortKey[] = ['totalMs', 'maxMs', 'p95Ms', 'count']
+const SLOW_SORT_KEYS: SlowSqlSortKey[] = ['totalMs', 'maxMs', 'p95Ms', 'count']
+const HOT_SORT_KEYS: HotSqlSortKey[] = ['count', 'totalMs', 'maxMs']
 
-function filterAndSortSql(
+function filterAndSortSlowSql(
   rows: DiagnosticsSlowSqlItem[],
   query: string,
   sortKey: SlowSqlSortKey,
@@ -32,11 +36,34 @@ function filterAndSortSql(
   return filtered.slice().sort((a, b) => b[sortKey] - a[sortKey] || b.totalMs - a.totalMs)
 }
 
+function filterAndSortHotSql(
+  rows: DiagnosticsHotSqlItem[],
+  query: string,
+  sortKey: HotSqlSortKey,
+): DiagnosticsHotSqlItem[] {
+  const needle = query.trim().toLowerCase()
+  const filtered = needle
+    ? rows.filter(
+        (item) =>
+          item.fingerprint.toLowerCase().includes(needle) || item.lastRoute.toLowerCase().includes(needle),
+      )
+    : rows
+  return filtered.slice().sort((a, b) => b[sortKey] - a[sortKey] || b.count - a.count)
+}
+
 export function DiagnosticsSlowSqlTab({ snapshot }: { snapshot: DiagnosticsSnapshot }) {
   const t = useT(DIAGNOSTICS_I18N_NS)
+  const [viewMode, setViewMode] = useState<SqlViewMode>('slow')
   const [filterText, setFilterText] = useState('')
   const [sortKey, setSortKey] = useState<SlowSqlSortKey>('totalMs')
   const [copiedFingerprint, setCopiedFingerprint] = useState('')
+
+  const hotSqlList = snapshot.sqlite.topHotSql
+  const hasHotSql = Array.isArray(hotSqlList)
+  const activeMode: SqlViewMode = hasHotSql ? viewMode : 'slow'
+  const hotSortKey: HotSqlSortKey = sortKey === 'p95Ms' ? 'count' : sortKey
+  const activeSortKeys: SlowSqlSortKey[] = activeMode === 'hot' ? HOT_SORT_KEYS : SLOW_SORT_KEYS
+  const activeSortKey: SlowSqlSortKey = activeMode === 'hot' ? hotSortKey : sortKey
 
   const sortLabelFor = (key: SlowSqlSortKey): string => {
     if (key === 'totalMs') return t('slowSql.sortTotalMs')
@@ -45,7 +72,8 @@ export function DiagnosticsSlowSqlTab({ snapshot }: { snapshot: DiagnosticsSnaps
     return 'P95'
   }
 
-  const rows = filterAndSortSql(snapshot.sqlite.topSlowSql, filterText, sortKey)
+  const slowRows = filterAndSortSlowSql(snapshot.sqlite.topSlowSql, filterText, sortKey)
+  const hotRows = hasHotSql ? filterAndSortHotSql(hotSqlList, filterText, hotSortKey) : []
 
   const handleCopy = async (fingerprint: string) => {
     const ok = await copyTextToClipboard(fingerprint)
@@ -64,23 +92,45 @@ export function DiagnosticsSlowSqlTab({ snapshot }: { snapshot: DiagnosticsSnaps
       ) : null}
 
       <div className="biu-diag-toolbar">
-        <input
-          type="search"
-          className="biu-diag-input"
-          data-testid="diag-sql-filter"
-          placeholder={t('slowSql.filterPlaceholder')}
-          value={filterText}
-          onChange={(event) => setFilterText(event.target.value)}
-        />
+        <div className="biu-diag-controls">
+          {hasHotSql ? (
+            <div className="biu-diag-seg" role="group" aria-label={t('slowSql.viewModeAria')}>
+              <button
+                type="button"
+                data-testid="diag-sql-mode-slow"
+                className={`biu-diag-seg-btn${activeMode === 'slow' ? ' is-active' : ''}`}
+                onClick={() => setViewMode('slow')}
+              >
+                {t('slowSql.modeSlow', { count: formatCount(snapshot.sqlite.topSlowSql.length) })}
+              </button>
+              <button
+                type="button"
+                data-testid="diag-sql-mode-hot"
+                className={`biu-diag-seg-btn${activeMode === 'hot' ? ' is-active' : ''}`}
+                onClick={() => setViewMode('hot')}
+              >
+                {t('slowSql.modeHot', { count: formatCount(hotSqlList.length) })}
+              </button>
+            </div>
+          ) : null}
+          <input
+            type="search"
+            className="biu-diag-input"
+            data-testid="diag-sql-filter"
+            placeholder={t('slowSql.filterPlaceholder')}
+            value={filterText}
+            onChange={(event) => setFilterText(event.target.value)}
+          />
+        </div>
         <div className="biu-diag-controls">
           <span className="biu-diag-select-label">{t('slowSql.sortLabel')}</span>
           <div className="biu-diag-seg" role="group" aria-label={t('slowSql.sortAria')}>
-            {SORT_KEYS.map((key) => (
+            {activeSortKeys.map((key) => (
               <button
                 key={key}
                 type="button"
                 data-testid={`diag-sql-sort-${key}`}
-                className={`biu-diag-seg-btn${sortKey === key ? ' is-active' : ''}`}
+                className={`biu-diag-seg-btn${activeSortKey === key ? ' is-active' : ''}`}
                 onClick={() => setSortKey(key)}
               >
                 {sortLabelFor(key)}
@@ -90,7 +140,90 @@ export function DiagnosticsSlowSqlTab({ snapshot }: { snapshot: DiagnosticsSnaps
         </div>
       </div>
 
-      {rows.length === 0 ? (
+      {activeMode === 'hot' ? (
+        hotRows.length === 0 ? (
+          <div className="biu-diag-empty" data-testid="diag-hot-sql-empty">
+            {hotSqlList && hotSqlList.length === 0 ? t('slowSql.hotEmptyNone') : t('slowSql.emptyFiltered')}
+          </div>
+        ) : (
+          <div className="biu-diag-table-wrap">
+            <table className="biu-diag-table" data-testid="diag-hot-sql-table">
+              <thead>
+                <tr>
+                  <th>{t('slowSql.colFingerprint')}</th>
+                  <th className="is-num">
+                    <button
+                      type="button"
+                      className={`biu-diag-th-btn${hotSortKey === 'count' ? ' is-active' : ''}`}
+                      onClick={() => setSortKey('count')}
+                    >
+                      {t('slowSql.colCount')}{hotSortKey === 'count' ? ' ↓' : ''}
+                    </button>
+                  </th>
+                  <th className="is-num">
+                    <button
+                      type="button"
+                      className={`biu-diag-th-btn${hotSortKey === 'totalMs' ? ' is-active' : ''}`}
+                      onClick={() => setSortKey('totalMs')}
+                    >
+                      {t('slowSql.colTotal')}{hotSortKey === 'totalMs' ? ' ↓' : ''}
+                    </button>
+                  </th>
+                  <th className="is-num">{t('slowSql.colAvg')}</th>
+                  <th className="is-num">
+                    <button
+                      type="button"
+                      className={`biu-diag-th-btn${hotSortKey === 'maxMs' ? ' is-active' : ''}`}
+                      onClick={() => setSortKey('maxMs')}
+                    >
+                      {t('slowSql.colMax')}{hotSortKey === 'maxMs' ? ' ↓' : ''}
+                    </button>
+                  </th>
+                  <th>{t('slowSql.colLastRoute')}</th>
+                  <th className="is-num">{t('slowSql.colLastSeen')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {hotRows.map((item) => {
+                  const isCopied = copiedFingerprint === item.fingerprint
+                  return (
+                    <tr key={item.fingerprint} data-sql-fingerprint={item.fingerprint}>
+                      <td>
+                        <div className="biu-diag-sql-cell">
+                          <span className="biu-diag-sql-text">{item.fingerprint}</span>
+                          <button
+                            type="button"
+                            className={`biu-diag-copy-btn${isCopied ? ' is-copied' : ''}`}
+                            aria-label={t('slowSql.copyAria')}
+                            onClick={() => void handleCopy(item.fingerprint)}
+                          >
+                            {isCopied ? (
+                              <CheckIcon width={11} height={11} aria-hidden />
+                            ) : (
+                              <ClipboardDocumentIcon width={11} height={11} aria-hidden />
+                            )}
+                            {isCopied ? t('common.copied') : t('common.copy')}
+                          </button>
+                        </div>
+                      </td>
+                      <td className="is-num">
+                        <strong>{formatCount(item.count)}</strong>
+                      </td>
+                      <td className="is-num">{formatMs(item.totalMs)}</td>
+                      <td className="is-num">{formatMs(item.avgMs)}</td>
+                      <td className="is-num">{formatMs(item.maxMs)}</td>
+                      <td>
+                        <span className="biu-diag-code">{item.lastRoute || '—'}</span>
+                      </td>
+                      <td className="is-num">{formatClock(item.lastSeenAt)}</td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        )
+      ) : slowRows.length === 0 ? (
         <div className="biu-diag-empty">
           {snapshot.sqlite.topSlowSql.length === 0
             ? t('slowSql.emptyNone')
@@ -145,7 +278,7 @@ export function DiagnosticsSlowSqlTab({ snapshot }: { snapshot: DiagnosticsSnaps
               </tr>
             </thead>
             <tbody>
-              {rows.map((item) => {
+              {slowRows.map((item) => {
                 const isCopied = copiedFingerprint === item.fingerprint
                 return (
                   <tr key={item.fingerprint} data-sql-fingerprint={item.fingerprint}>

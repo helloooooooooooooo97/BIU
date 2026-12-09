@@ -201,7 +201,7 @@ export class CommentsStore {
 
   private ensureWorkspaceColumn(db: DatabaseSync) {
     const cols = db.prepare('PRAGMA table_info(editor_comments)').all() as Array<{ name: string }>
-    if (!cols.some((col) => col.name === 'workspace_id')) {
+    if (cols.length > 0 && !cols.some((col) => col.name === 'workspace_id')) {
       db.exec(`ALTER TABLE editor_comments ADD COLUMN workspace_id TEXT NOT NULL DEFAULT ''`)
     }
     db.exec('CREATE INDEX IF NOT EXISTS editor_comments_ws_target ON editor_comments(workspace_id, target_path, created_at)')

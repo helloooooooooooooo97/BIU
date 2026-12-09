@@ -513,9 +513,15 @@ export type LoadedPondConfig = {
   islandTagId: string | null
   fishTagId: string | null
   hasIslands: boolean
+  /** 若本次读取已列出集合行，透传给调用方以复用（避免同一次 readState 重复 db.list('/pages')） */
+  pageRows?: DbRecordLike[]
 }
 
-export async function loadPondConfig(db: DatabaseLike, collection = '/pages'): Promise<LoadedPondConfig> {
+export async function loadPondConfig(
+  db: DatabaseLike,
+  collection = '/pages',
+  opts?: { prefetchedRows?: readonly DbRecordLike[] },
+): Promise<LoadedPondConfig> {
   const tags = await listWorkspaceTags(db)
   const islandTag = findManagedTag(tags, ISLAND_TAG_TEMPLATE)
   const fishTag = findManagedTag(tags, FISH_TAG_TEMPLATE)
@@ -524,19 +530,22 @@ export async function loadPondConfig(db: DatabaseLike, collection = '/pages'): P
 
   const ponds: PondConfig[] = []
   const baits: BaitRecord[] = []
+  let pageRows: DbRecordLike[] | undefined = opts?.prefetchedRows ? [...opts.prefetchedRows] : undefined
 
   if (islandTagId) {
     try {
-      const res = await db.list(collection, undefined, { limit: 300, offset: 0 })
-      const rows = Array.isArray(res.items) ? res.items : []
-      for (const row of rows) {
+      if (!pageRows) {
+        const res = await db.list(collection, undefined, { limit: 300, offset: 0 })
+        pageRows = Array.isArray(res.items) ? res.items : []
+      }
+      for (const row of pageRows) {
         const parsed = islandRecordToPond(row, islandTagId, ponds.length, collection)
         if (!parsed) continue
         ponds.push(parsed.pond)
         baits.push(...parsed.baits)
       }
     } catch {
-      /* empty */
+      pageRows = []
     }
   }
 
@@ -558,6 +567,7 @@ export async function loadPondConfig(db: DatabaseLike, collection = '/pages'): P
     islandTagId,
     fishTagId,
     hasIslands,
+    pageRows,
   }
 }
 

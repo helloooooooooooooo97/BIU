@@ -40,6 +40,58 @@ export interface DiagnosticsSlowSqlItem {
   lastSeenAt: number
 }
 
+export interface DiagnosticsHotSqlItem {
+  fingerprint: string
+  count: number
+  totalMs: number
+  avgMs: number
+  maxMs: number
+  lastRoute: string
+  lastSeenAt: number
+}
+
+export type RumMetricName = 'LCP' | 'INP' | 'CLS' | 'TTFB' | 'FCP'
+export type RumRating = 'good' | 'needs-improvement' | 'poor'
+
+export interface RumMetricSummary {
+  count: number
+  p50: number
+  p75: number
+  p95: number
+  max: number
+  goodRate: number
+}
+
+export interface RumRouteSummary {
+  route: string
+  count: number
+  lcpP75Ms?: number
+  inpP75Ms?: number
+  clsP75?: number
+  ttfbP75Ms?: number
+}
+
+export interface RumLongTasksSummary {
+  count: number
+  maxMs: number
+  totalBlockingMs: number
+}
+
+export interface RumMarkSummary {
+  count: number
+  p50Ms: number
+  p95Ms: number
+  maxMs: number
+}
+
+export interface RumDiagnosticsSnapshot {
+  totalSamples: number
+  metrics: Partial<Record<RumMetricName, RumMetricSummary>>
+  byRoute: RumRouteSummary[]
+  longTasks?: RumLongTasksSummary
+  marks?: Record<string, RumMarkSummary>
+}
+
 export interface DiagnosticsTraceItem {
   traceId: string
   ts: number
@@ -154,6 +206,7 @@ export interface DiagnosticsSnapshot {
     txP95Ms: number
     activeSql: string | null
     topSlowSql: DiagnosticsSlowSqlItem[]
+    topHotSql?: DiagnosticsHotSqlItem[]
   }
   agentAndRuntime: {
     activeAgents: number
@@ -175,6 +228,7 @@ export interface DiagnosticsSnapshot {
     cpuProfiling: boolean
     heapSpaces: DiagnosticsHeapSpace[]
   }
+  rum?: RumDiagnosticsSnapshot
 }
 
 export const HEALTH_TONES: Record<DiagnosticsHealth, 'ok' | 'warn' | 'danger'> = {
@@ -240,4 +294,9 @@ export function formatClock(ts: number | null | undefined): string {
 export function formatPercent(ratio: number | null | undefined): string {
   if (ratio == null || !Number.isFinite(ratio)) return '—'
   return `${Math.round(Math.max(0, ratio) * 100)}%`
+}
+
+export function formatCls(value: number | null | undefined): string {
+  if (value == null || !Number.isFinite(value)) return '—'
+  return value.toFixed(3)
 }

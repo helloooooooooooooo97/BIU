@@ -91,6 +91,27 @@ test('records web-vitals (LCP/INP/CLS/TTFB/FCP) and flushes batched sendBeacon t
     assert.equal(beacons.length, 1)
     assert.equal(beacons[0]?.url, '/api/ops/rum')
 
+    const rawBody = beacons[0]?.body
+    const parsed = JSON.parse(
+      rawBody instanceof Blob ? await rawBody.text() : String(rawBody ?? '{}'),
+    ) as {
+      ts: number
+      path: string
+      vitals: { lcpMs: number; inpMs: number; cls: number; ttfbMs: number; fcpMs: number }
+      longTasks: { count: number; maxMs: number; totalBlockingMs: number }
+      marks: Record<string, unknown>
+    }
+    assert.equal(typeof parsed.ts, 'number')
+    assert.equal(parsed.path, '/')
+    assert.deepEqual(parsed.vitals, {
+      lcpMs: 412.3,
+      inpMs: 28.6,
+      cls: 0.0123,
+      ttfbMs: 19.2,
+      fcpMs: 180.5,
+    })
+    assert.deepEqual(parsed.longTasks, { count: 0, maxMs: 0, totalBlockingMs: 0 })
+
     // Subsequent pagehide without new samples does not re-send duplicate beacon
     window.dispatchEvent(new Event('pagehide'))
     assert.equal(beacons.length, 1)

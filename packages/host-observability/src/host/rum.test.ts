@@ -91,4 +91,109 @@ describe('POST /api/ops/rum Web Vitals ingestion', () => {
       await ctx.fiber.dispose()
     }
   })
+
+  test('ingests perf-rum.ts beacon payload (vitals, longTasks, marks) and flags degraded health on poor LCP/INP', async () => {
+    const ctx = new Context()
+    const obs = new ObservabilityService(ctx)
+    const routes: Array<{ method: Method; pattern: string; handler: RouteHandler; options?: RouteOptions }> = []
+    registerObservabilityRoutes(
+      ctx,
+      {
+        route(method, pattern, handler, options) {
+          routes.push({ method, pattern, handler, options })
+        },
+      },
+      obs,
+    )
+
+    const invoke = async (body: unknown) => {
+      const matched = routes.find((r) => r.method === 'POST' && r.pattern === '/api/ops/rum')
+      assert.ok(matched)
+      let status = 200
+      let json: unknown
+      const routeCtx: RouteContext = {
+        req: { headers: {} } as unknown as IncomingMessage,
+        res: { setHeader() {} } as unknown as ServerResponse,
+        params: {},
+        query: new URLSearchParams(),
+        json: async <T = unknown>() => body as T,
+        bytes: async () => Buffer.alloc(0),
+        send(s, payload) {
+          status = s
+          json = payload
+        },
+      }
+      await matched.handler(routeCtx)
+      return { status, json }
+    }
+
+    try {
+      process.env.BIU_PROFILE = 'desktop'
+      const beacon = await invoke({
+        ts: Date.now(),
+        path: '/pages/987654?tab=blocks',
+        vitals: {
+          lcpMs: 1850.5,
+          inpMs: 92.3,
+          cls: 0.032,
+          ttfbMs: 140.2,
+          fcpMs: 620.4,
+        },
+        longTasks: {
+          count: 3,
+          maxMs: 112.5,
+          totalBlockingMs: 95.0,
+        },
+        interactions: {
+          count: 4,
+          worstMs: 92.3,
+          p95Ms: 88.0,
+        },
+        marks: {
+          'cold-boot': { count: 1, lastMs: 310.2, p50Ms: 310.2, p95Ms: 310.2, maxMs: 310.2 },
+          'record-switch': { count: 10, lastMs: 42.0, p50Ms: 30.0, p95Ms: 75.0, maxMs: 90.0 },
+        },
+      })
+      assert.equal(beacon.status, 200)
+      assert.deepEqual(beacon.json, { ok: true, accepted: 8 })
+
+      const diag = obs.getDiagnostics('15m')
+      assert.equal(diag.rum.totalSamples, 8)
+      assert.equal(diag.rum.metrics.LCP?.p75, 1850.5)
+      assert.equal(diag.rum.metrics.INP?.p75, 92.3)
+      assert.equal(diag.rum.metrics.CLS?.p75, 0.032)
+      assert.equal(diag.rum.metrics.TTFB?.p75, 140.2)
+      assert.equal(diag.rum.metrics.FCP?.p75, 620.4)
+      assert.ok(diag.rum.byRoute.some((r) => r.route === '/pages/:id' && r.lcpP75Ms === 1850.5))
+      assert.deepEqual(diag.rum.longTasks, { count: 3, maxMs: 112.5, totalBlockingMs: 95 })
+      assert.deepEqual(diag.rum.marks?.['cold-boot'], { count: 1, p50Ms: 310.2, p95Ms: 310.2, maxMs: 310.2 })
+      assert.deepEqual(diag.rum.marks?.['record-switch'], { count: 10, p50Ms: 30, p95Ms: 75, maxMs: 90 })
+
+      // Fewer than 5 poor samples should NOT degrade health
+      obs.reset()
+      for (let i = 0; i < 4; i += 1) {
+        await invoke({ path: '/pages/1', vitals: { lcpMs: 5200, inpMs: 650, cls: null, ttfbMs: null, fcpMs: null } })
+      }
+      const beforeThreshold = obs.getDiagnostics('15m')
+      assert.equal(
+        beforeThreshold.healthReasons.some((r) => r.includes('Frontend LCP') || r.includes('Frontend INP')),
+        false,
+      )
+
+      // 5th poor sample triggers gentle degraded health reasons for LCP and INP
+      await invoke({ path: '/pages/1', vitals: { lcpMs: 5400, inpMs: 700, cls: null, ttfbMs: null, fcpMs: null } })
+      const afterThreshold = obs.getDiagnostics('15m')
+      assert.equal(afterThreshold.health, 'degraded')
+      assert.ok(afterThreshold.healthReasons.some((r) => r.includes('Frontend LCP p75 poor')))
+      assert.ok(afterThreshold.healthReasons.some((r) => r.includes('Frontend INP p75 poor')))
+
+      obs.reset()
+      const cleared = obs.getDiagnostics('15m')
+      assert.equal(cleared.rum.totalSamples, 0)
+      assert.equal(cleared.rum.longTasks, undefined)
+      assert.equal(cleared.rum.marks, undefined)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
 })

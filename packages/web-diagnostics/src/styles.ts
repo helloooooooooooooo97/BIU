@@ -57,6 +57,7 @@ const STYLE_CSS = `
 
 .biu-diag-grid-2{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:10px}
 .biu-diag-grid-4{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px}
+.biu-diag-grid-5{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px}
 .biu-diag-grid-3{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px}
 
 .biu-diag-card{display:flex;flex-direction:column;gap:8px;padding:11px 12px;border-radius:10px;border:var(--biu-stroke-width) solid var(--biu-color-border);background:var(--biu-color-bg-subtle);min-width:0}

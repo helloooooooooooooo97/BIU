@@ -1151,7 +1151,7 @@ export function ensureBiuAssetSchema(db: DatabaseSync) {
   }
   try {
     const cols = tableColumnNames(db, 'attachments')
-    if (!cols.includes('storage')) {
+    if (cols.length > 0 && !cols.includes('storage')) {
       db.exec(`ALTER TABLE attachments ADD COLUMN storage TEXT NOT NULL DEFAULT 'hash'`)
     }
     db.exec(`CREATE INDEX IF NOT EXISTS attachments_storage ON attachments(storage)`)
