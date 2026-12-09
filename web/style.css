@@ -204,6 +204,9 @@ html.dark {
   --biu-color-bg-hover-weak: color-mix(in srgb, #fff 4%, var(--biu-color-bg));
   --biu-color-bg-hover-strong: color-mix(in srgb, #fff 12%, var(--biu-color-bg));
   --biu-color-text: #d4d4d4;
+  --biu-color-text-muted: color-mix(in srgb, var(--biu-color-text) 78%, var(--biu-color-bg-subtle));
+  --biu-color-text-subtle: color-mix(in srgb, var(--biu-color-text) 56%, transparent);
+  --biu-color-text-placeholder: color-mix(in srgb, var(--biu-color-text) 50%, transparent);
   --biu-color-bg-code: #1e1e1e;
   --biu-color-icon: #bab9b5;
   --biu-color-icon-active: var(--biu-color-text);
