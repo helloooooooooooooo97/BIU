@@ -15,6 +15,7 @@ import {
   unregisterHomeWidget,
   type HomeWidgetDefinition,
 } from './home-widgets.ts'
+import { HOME_BACKDROP_STORAGE_KEY } from './home-backdrop.ts'
 import { buildHeatmapGrid } from './home-builtin-widgets.tsx'
 import { WorkbenchHome } from './workbench-home.tsx'
 import type { WorkbenchTabMeta } from './workbench-stage-pane.tsx'
@@ -111,28 +112,36 @@ test('registerHomeWidget exposes custom plugin widgets in Home canvas and Widget
     expect(view.getByTestId('workbench-home-skeleton')).toBeTruthy()
     expect(view.getByTestId('workbench-home-canvas')).toBeTruthy()
 
-    // Custom registered widget mounts with sortable @dnd-kit grip handle
+    // Custom registered widget mounts cleanly in normal mode WITHOUT hover chrome or drag grip
     const custom = view.getByTestId('custom-pond-widget')
     expect(custom.textContent).toContain('pond-sessions=1')
     expect(custom.textContent).toContain('span=1')
+    expect(view.queryByTestId('workbench-home-widget-chrome-plugin:pond-radar')).toBeNull()
+    expect(view.queryByTestId('workbench-home-widget-grip-plugin:pond-radar')).toBeNull()
+    expect(view.queryByTestId('workbench-home-widget-chrome-quick-access')).toBeNull()
+
+    // Enter Edit Mode (Customize drawer) — widget chrome and sortable @dnd-kit grip now appear
+    fireEvent.click(view.getByTestId('workbench-home-widgets-toggle'))
+    expect(view.getByTestId('workbench-home-widget-library')).toBeTruthy()
+    expect(view.getByTestId('workbench-home-library-item-plugin:pond-radar')).toBeTruthy()
     const grip = view.getByTestId('workbench-home-widget-grip-plugin:pond-radar')
     expect(grip.getAttribute('aria-roledescription')).toBe('sortable')
 
-    // Resize custom widget from 1-col to 2-col
+    // Resize custom widget from 1-col to 2-col in Edit Mode
     fireEvent.click(view.getByTestId('workbench-home-widget-resize-plugin:pond-radar'))
     expect(view.getByTestId('workbench-home-widget-slot-plugin:pond-radar').getAttribute('data-widget-span')).toBe('2')
     expect(view.getByTestId('custom-pond-widget').textContent).toContain('span=2')
 
-    // Hide widget via hover chrome button
+    // Hide widget via Edit Mode chrome button, then re-add it from the drawer
     fireEvent.click(view.getByTestId('workbench-home-widget-hide-plugin:pond-radar'))
     expect(view.queryByTestId('custom-pond-widget')).toBeNull()
-
-    // Open Widget Library drawer and re-add it
-    fireEvent.click(view.getByTestId('workbench-home-widgets-toggle'))
-    expect(view.getByTestId('workbench-home-widget-library')).toBeTruthy()
-    expect(view.getByTestId('workbench-home-library-item-plugin:pond-radar')).toBeTruthy()
     fireEvent.click(view.getByTestId('workbench-home-library-toggle-plugin:pond-radar'))
     expect(view.getByTestId('custom-pond-widget')).toBeTruthy()
+
+    // Exit Edit Mode — widget chrome disappears completely again
+    fireEvent.click(view.getByTestId('workbench-home-widgets-toggle'))
+    expect(view.queryByTestId('workbench-home-widget-library')).toBeNull()
+    expect(view.queryByTestId('workbench-home-widget-chrome-plugin:pond-radar')).toBeNull()
 
     // Disposing removes the widget reactively
     dispose()
@@ -259,4 +268,53 @@ test('pure @dnd-kit layout helpers and buildHeatmapGrid compute order, streak, a
   expect(grid.totalCount).toBe(5)
   expect(grid.activeDays).toBe(4)
   expect(grid.streak).toBe(3)
+})
+
+test('Safari-style Home backdrop supports gradient fade, full-bleed glass, curated presets, minimal none, and persistence', () => {
+  mockEmptyFetch()
+
+  const view = render(
+    <WorkbenchHome
+      leafId="leaf-1"
+      homeOffers={SAMPLE_OFFERS}
+      homeCatalogItems={SAMPLE_CATALOG_ITEMS}
+      sessions={[]}
+      onPickOffer={() => {}}
+    />,
+  )
+
+  // Default backdrop is Accent Glow with top gradient fade
+  const defaultBackdrop = view.getByTestId('workbench-home-backdrop')
+  expect(defaultBackdrop.getAttribute('data-backdrop-preset')).toBe('accent-glow')
+  expect(defaultBackdrop.getAttribute('data-backdrop-mode')).toBe('fade')
+
+  // Open Customize drawer and switch to Backdrop tab
+  fireEvent.click(view.getByTestId('workbench-home-widgets-toggle'))
+  fireEvent.click(view.getByTestId('workbench-home-backdrop-tab'))
+  expect(view.getByTestId('workbench-home-backdrop-panel')).toBeTruthy()
+
+  // Pick a curated photo preset -> enables frosted glass backdrop image
+  fireEvent.click(view.getByTestId('workbench-home-backdrop-preset-misty-peaks'))
+  const photoBackdrop = view.getByTestId('workbench-home-backdrop')
+  expect(photoBackdrop.getAttribute('data-backdrop-preset')).toBe('misty-peaks')
+  expect(photoBackdrop.querySelector('img.workbench-home-backdrop-img')).toBeTruthy()
+  expect(view.getByTestId('workbench-home').className).toContain('has-backdrop-image')
+
+  // Switch display mode to Full-bleed Glass
+  fireEvent.click(view.getByTestId('workbench-home-backdrop-mode-full'))
+  expect(view.getByTestId('workbench-home-backdrop').getAttribute('data-backdrop-mode')).toBe('full')
+  expect(view.getByTestId('workbench-home').className).toContain('is-backdrop-full')
+
+  // Persisted to localStorage
+  const savedKey = Object.keys(window.localStorage).find((k) => k.includes(HOME_BACKDROP_STORAGE_KEY))
+  expect(savedKey).toBeTruthy()
+  expect(JSON.parse(window.localStorage.getItem(savedKey!) ?? '{}')).toEqual({
+    presetId: 'misty-peaks',
+    mode: 'full',
+  })
+
+  // Switch to Minimal Solid ('none') removes the backdrop layer completely
+  fireEvent.click(view.getByTestId('workbench-home-backdrop-preset-none'))
+  expect(view.queryByTestId('workbench-home-backdrop')).toBeNull()
+  expect(view.getByTestId('workbench-home').className).not.toContain('has-backdrop')
 })

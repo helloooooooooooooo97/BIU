@@ -30,6 +30,7 @@ import {
   AdjustmentsHorizontalIcon,
   BellIcon,
   CalendarDaysIcon,
+  CheckIcon,
   ClockIcon,
   DocumentTextIcon,
   FireIcon,
@@ -98,6 +99,13 @@ import {
   HomePomodoroWidget,
   HomeQuickNoteWidget,
 } from './home-builtin-widgets.tsx'
+import {
+  loadHomeBackdrop,
+  resolveHomeBackdrop,
+  saveHomeBackdrop,
+  type HomeBackdropConfig,
+  type ResolvedHomeBackdrop,
+} from './home-backdrop.ts'
 import {
   SEARCH_SCOPES,
   SearchHitRow,
@@ -748,6 +756,48 @@ async function createHomePageRequest(title?: string): Promise<{ ok: boolean; cre
   })
   if (!res.ok) return { ok: false, createdId: null }
   return { ok: true, createdId: extractCreatedId(res.data as Record<string, unknown>) || null }
+}
+
+function HomeBackdropLayer({ backdrop }: { backdrop: ResolvedHomeBackdrop }) {
+  const [imgBroken, setImgBroken] = useState(false)
+  const imageUrl = backdrop.imageUrl ?? ''
+  useEffect(() => {
+    setImgBroken(false)
+  }, [imageUrl])
+
+  if (!backdrop.isActive) return null
+
+  return (
+    <div
+      className={`workbench-home-backdrop is-kind-${backdrop.kind} is-mode-${backdrop.mode}`}
+      data-testid="workbench-home-backdrop"
+      data-backdrop-preset={backdrop.presetId}
+      data-backdrop-mode={backdrop.mode}
+      aria-hidden
+    >
+      {backdrop.kind === 'mesh' ? (
+        <div className="workbench-home-backdrop-mesh" />
+      ) : (
+        <div
+          className="workbench-home-backdrop-media"
+          style={backdrop.fallbackBg ? { background: backdrop.fallbackBg } : undefined}
+        >
+          {backdrop.imageUrl && !imgBroken ? (
+            <img
+              className="workbench-home-backdrop-img"
+              src={backdrop.imageUrl}
+              alt=""
+              draggable={false}
+              referrerPolicy="no-referrer"
+              style={{ objectPosition: `50% ${backdrop.positionY}%` }}
+              onError={() => setImgBroken(true)}
+            />
+          ) : null}
+        </div>
+      )}
+      <div className="workbench-home-backdrop-scrim" />
+    </div>
+  )
 }
 
 export const WorkbenchHome = memo(function WorkbenchHome({
@@ -2145,15 +2195,23 @@ export const WorkbenchHome = memo(function WorkbenchHome({
   const [storedLayout, setStoredLayout] = useState<HomeWidgetLayoutItem[]>(() =>
     loadHomeWidgetLayout(allWidgetDefs),
   )
+  const [backdropConfig, setBackdropConfig] = useState<HomeBackdropConfig>(() => loadHomeBackdrop())
 
   useEffect(() => {
     const offWorkspace = onAppEvent('biu:workspace-switch', () => {
       setStoredLayout(loadHomeWidgetLayout(allWidgetDefs))
+      setBackdropConfig(loadHomeBackdrop())
     })
     return () => offWorkspace()
   }, [allWidgetDefs])
 
   const effectiveLayout = reconcileHomeWidgetLayout(allWidgetDefs, storedLayout)
+  const resolvedBackdrop = resolveHomeBackdrop(backdropConfig)
+
+  const handleChangeBackdrop = (next: HomeBackdropConfig) => {
+    setBackdropConfig(next)
+    saveHomeBackdrop(next)
+  }
 
   const commitLayout = (next: HomeWidgetLayoutItem[]) => {
     setStoredLayout(next)
@@ -2257,12 +2315,13 @@ export const WorkbenchHome = memo(function WorkbenchHome({
       onDragCancel={handleDndCancel}
     >
       <div
-        className={`workbench-home${isFullWidth ? ' is-full-width' : ''}${libraryOpen ? ' is-library-open' : ''}${activeDrag ? ' is-dnd-active' : ''}`}
+        className={`workbench-home${isFullWidth ? ' is-full-width' : ''}${libraryOpen ? ' is-library-open is-edit-mode' : ''}${activeDrag ? ' is-dnd-active' : ''}${resolvedBackdrop.isActive ? ' has-backdrop' : ''}${resolvedBackdrop.isImage ? ' has-backdrop-image' : ''}${resolvedBackdrop.isActive && resolvedBackdrop.mode === 'full' ? ' is-backdrop-full' : ''}`}
         data-testid="workbench-home"
       >
+        <HomeBackdropLayer backdrop={resolvedBackdrop} />
         <div className="workbench-home-scroll" ref={scrollRef}>
           <div className="workbench-home-inner">
-            {/* Fixed Skeleton: Greeting + Unified Search Bar + Widget Library trigger */}
+            {/* Fixed Skeleton: Greeting + Unified Search Bar + Customize trigger */}
             <header className="workbench-home-hero" data-testid="workbench-home-skeleton">
               <div className="workbench-home-hero-bar">
                 <button
@@ -2272,8 +2331,16 @@ export const WorkbenchHome = memo(function WorkbenchHome({
                   data-testid="workbench-home-widgets-toggle"
                   onClick={() => setLibraryOpen((open) => !open)}
                 >
-                  <AdjustmentsHorizontalIcon className="size-3.5 shrink-0" />
-                  <span>{t('workbench.home.widgets.customize')}</span>
+                  {libraryOpen ? (
+                    <CheckIcon className="size-3.5 shrink-0" />
+                  ) : (
+                    <AdjustmentsHorizontalIcon className="size-3.5 shrink-0" />
+                  )}
+                  <span>
+                    {libraryOpen
+                      ? t('workbench.home.widgets.done')
+                      : t('workbench.home.widgets.customize')}
+                  </span>
                 </button>
               </div>
               <h1 className="workbench-home-greeting" data-testid="workbench-home-greeting">
@@ -2282,7 +2349,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
               {renderSearchBarAndResults()}
             </header>
 
-            {/* Modular @dnd-kit Sortable Home Widgets Canvas */}
+            {/* Modular @dnd-kit Sortable Home Widgets Canvas (strictly editable in Edit Mode) */}
             <HomeWidgetCanvas
               visibleIds={visibleWidgetIds}
               isLibraryDragActive={activeDrag?.origin === 'library'}
@@ -2297,6 +2364,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
                       key={def.id}
                       def={def}
                       span={span}
+                      editMode={libraryOpen}
                       isLibraryOver={activeDrag?.origin === 'library' && libraryOverTargetId === def.id}
                       onToggleSpan={handleToggleWidgetSpan}
                       onHide={handleHideWidget}
@@ -2326,6 +2394,8 @@ export const WorkbenchHome = memo(function WorkbenchHome({
           open={libraryOpen}
           defs={allWidgetDefs}
           layout={effectiveLayout}
+          backdrop={backdropConfig}
+          onChangeBackdrop={handleChangeBackdrop}
           onClose={() => setLibraryOpen(false)}
           onAddWidget={handleAddWidget}
           onRemoveWidget={handleHideWidget}
