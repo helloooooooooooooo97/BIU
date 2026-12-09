@@ -344,11 +344,131 @@
 
 /* Main Scroll Stage */
 .workbench-home-scroll {
+  position: relative;
+  z-index: 1;
   flex: 1;
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
+}
+
+/* Safari Start Page-Inspired Backdrop Layer */
+.workbench-home-backdrop {
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: min(460px, 68%);
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+  transition: height 220ms ease, opacity 220ms ease;
+}
+
+.workbench-home-backdrop.is-mode-full {
+  inset: 0;
+  height: 100%;
+}
+
+.workbench-home-backdrop-mesh {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(64% 88% at 50% -18%, color-mix(in srgb, var(--biu-color-emphasis) 20%, transparent) 0%, transparent 72%),
+    radial-gradient(42% 60% at 18% 6%, color-mix(in srgb, var(--biu-color-ink-blue) 11%, transparent) 0%, transparent 70%),
+    radial-gradient(42% 60% at 84% 4%, color-mix(in srgb, var(--biu-color-ink-purple) 10%, transparent) 0%, transparent 70%);
+}
+
+.workbench-home-backdrop.is-mode-full .workbench-home-backdrop-mesh {
+  background:
+    radial-gradient(68% 58% at 50% -10%, color-mix(in srgb, var(--biu-color-emphasis) 18%, transparent) 0%, transparent 70%),
+    radial-gradient(46% 52% at 12% 24%, color-mix(in srgb, var(--biu-color-ink-blue) 10%, transparent) 0%, transparent 68%),
+    radial-gradient(48% 52% at 88% 78%, color-mix(in srgb, var(--biu-color-ink-purple) 10%, transparent) 0%, transparent 68%);
+}
+
+.workbench-home-backdrop-media {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.workbench-home-backdrop-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transform: scale(1.02);
+  pointer-events: none;
+}
+
+.workbench-home-backdrop-scrim {
+  position: absolute;
+  inset: 0;
+}
+
+.workbench-home-backdrop.is-kind-mesh.is-mode-fade .workbench-home-backdrop-scrim {
+  background: linear-gradient(
+    to bottom,
+    transparent 0%,
+    color-mix(in srgb, var(--biu-color-bg) 32%, transparent) 62%,
+    var(--biu-color-bg) 100%
+  );
+}
+
+.workbench-home-backdrop.is-kind-image.is-mode-fade .workbench-home-backdrop-scrim {
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--biu-color-bg) 22%, transparent) 0%,
+    color-mix(in srgb, var(--biu-color-bg) 38%, transparent) 34%,
+    color-mix(in srgb, var(--biu-color-bg) 72%, transparent) 68%,
+    color-mix(in srgb, var(--biu-color-bg) 93%, transparent) 88%,
+    var(--biu-color-bg) 100%
+  );
+}
+
+.workbench-home-backdrop.is-kind-image.is-mode-full .workbench-home-backdrop-scrim {
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--biu-color-bg) 34%, transparent) 0%,
+    color-mix(in srgb, var(--biu-color-bg) 48%, transparent) 45%,
+    color-mix(in srgb, var(--biu-color-bg) 62%, transparent) 100%
+  );
+}
+
+/* Safari-style frosted glass surfaces when a photo backdrop is active */
+.workbench-home.has-backdrop-image .workbench-home-greeting {
+  text-shadow: 0 1px 16px color-mix(in srgb, var(--biu-color-bg) 72%, transparent);
+}
+
+.workbench-home.has-backdrop-image .workbench-home-search {
+  background: color-mix(in srgb, var(--biu-color-bg-elevated) 78%, transparent);
+  backdrop-filter: blur(18px) saturate(1.25);
+  -webkit-backdrop-filter: blur(18px) saturate(1.25);
+}
+
+.workbench-home.has-backdrop-image .workbench-home-widgets-btn:not(.is-active) {
+  background: color-mix(in srgb, var(--biu-color-bg-elevated) 70%, transparent);
+  backdrop-filter: blur(14px) saturate(1.2);
+  -webkit-backdrop-filter: blur(14px) saturate(1.2);
+}
+
+.workbench-home.has-backdrop-image .workbench-home-recent-card,
+.workbench-home.has-backdrop-image .workbench-home-shortcut-groups,
+.workbench-home.has-backdrop-image .workbench-home-widget,
+.workbench-home.has-backdrop-image .workbench-home-fav-empty {
+  background: color-mix(in srgb, var(--biu-color-bg-subtle) 74%, transparent);
+  backdrop-filter: blur(16px) saturate(1.2);
+  -webkit-backdrop-filter: blur(16px) saturate(1.2);
+}
+
+.workbench-home.has-backdrop-image .workbench-home-shortcut {
+  background: color-mix(in srgb, var(--biu-color-bg-elevated) 74%, transparent);
+}
+
+.workbench-home.has-backdrop-image .workbench-home-library {
+  background: color-mix(in srgb, var(--biu-color-bg-elevated) 84%, transparent);
+  backdrop-filter: blur(22px) saturate(1.25);
+  -webkit-backdrop-filter: blur(22px) saturate(1.25);
 }
 
 .workbench-home-inner {
@@ -1050,6 +1170,16 @@
   grid-column: span 1;
 }
 
+.workbench-home-widget-slot.is-editing {
+  outline: 1px dashed color-mix(in srgb, var(--biu-color-border-strong) 75%, transparent);
+  outline-offset: 4px;
+  transition: outline-color 140ms ease;
+}
+
+.workbench-home-widget-slot.is-editing:hover {
+  outline-color: var(--biu-color-emphasis-border);
+}
+
 .workbench-home-widget-slot.is-dragging {
   opacity: 0.28;
   pointer-events: none;
@@ -1061,7 +1191,7 @@
 
 .workbench-home-widget-chrome {
   position: absolute;
-  top: -10px;
+  top: -11px;
   right: 8px;
   z-index: 5;
   display: inline-flex;
@@ -1072,16 +1202,9 @@
   border-radius: var(--biu-radius-full);
   background: var(--biu-color-bg-elevated);
   box-shadow: var(--biu-shadow-sm);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 120ms ease;
-}
-
-.workbench-home-widget-slot:hover > .workbench-home-widget-chrome,
-.workbench-home-widget-slot:focus-within > .workbench-home-widget-chrome,
-.workbench-home.is-library-open .workbench-home-widget-chrome {
   opacity: 1;
   pointer-events: auto;
+  transition: opacity 120ms ease;
 }
 
 .workbench-home.is-dnd-active .workbench-home-widget-chrome {
@@ -1608,6 +1731,248 @@
 .workbench-home-library-close:hover {
   background: var(--biu-color-bg-hover);
   color: var(--biu-color-text);
+}
+
+.workbench-home-drawer-switch {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 8px 10px;
+  border-bottom: var(--biu-stroke-width) solid var(--biu-color-border);
+  background: var(--biu-color-bg-subtle);
+}
+
+.workbench-home-drawer-switch-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 8px;
+  border: var(--biu-stroke-width) solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--biu-color-text-muted);
+  font-size: 12px;
+  font-weight: var(--biu-font-weight-medium);
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.workbench-home-drawer-switch-btn:hover {
+  background: var(--biu-color-bg-hover-weak);
+  color: var(--biu-color-text);
+}
+
+.workbench-home-drawer-switch-btn.is-active {
+  border-color: var(--biu-color-border-strong);
+  background: var(--biu-color-bg-elevated);
+  color: var(--biu-color-text);
+  font-weight: var(--biu-font-weight-semibold);
+  box-shadow: var(--biu-shadow-xs, var(--biu-shadow-sm));
+}
+
+.workbench-home-backdrop-panel {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 12px;
+}
+
+.workbench-home-backdrop-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.workbench-home-backdrop-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.workbench-home-backdrop-section-label {
+  font-size: 11.5px;
+  font-weight: var(--biu-font-weight-semibold);
+  color: var(--biu-color-text-muted);
+}
+
+.workbench-home-backdrop-modes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  padding: 3px;
+  border: var(--biu-stroke-width) solid var(--biu-color-border);
+  border-radius: 10px;
+  background: var(--biu-color-bg-subtle);
+}
+
+.workbench-home-backdrop-mode-btn {
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--biu-color-text-muted);
+  font-size: 12px;
+  font-weight: var(--biu-font-weight-medium);
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.workbench-home-backdrop-mode-btn:hover:not(:disabled) {
+  color: var(--biu-color-text);
+}
+
+.workbench-home-backdrop-mode-btn.is-active {
+  background: var(--biu-color-emphasis-muted);
+  color: var(--biu-color-emphasis);
+  font-weight: var(--biu-font-weight-semibold);
+}
+
+.workbench-home-backdrop-mode-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.workbench-home-backdrop-hint {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--biu-color-text-subtle);
+}
+
+.workbench-home-backdrop-upload-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: var(--biu-stroke-width) solid var(--biu-color-border-strong);
+  border-radius: 7px;
+  background: var(--biu-color-bg-subtle);
+  color: var(--biu-color-text);
+  font-size: 11px;
+  font-weight: var(--biu-font-weight-medium);
+  cursor: pointer;
+  transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
+}
+
+.workbench-home-backdrop-upload-btn:hover:not(:disabled) {
+  border-color: var(--biu-color-emphasis-border);
+  color: var(--biu-color-emphasis);
+}
+
+.workbench-home-backdrop-upload-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.workbench-home-backdrop-error {
+  margin: 0;
+  font-size: 11px;
+  color: var(--biu-color-ink-red);
+}
+
+.workbench-home-backdrop-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 8px;
+}
+
+.workbench-home-backdrop-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--biu-color-text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.workbench-home-backdrop-thumb {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  border-radius: 10px;
+  border: 1.5px solid var(--biu-color-border);
+  background: var(--biu-color-bg);
+  overflow: hidden;
+  transition: border-color 140ms ease, transform 140ms ease, box-shadow 140ms ease;
+}
+
+.workbench-home-backdrop-card:hover .workbench-home-backdrop-thumb {
+  border-color: var(--biu-color-border-strong);
+  transform: translateY(-1px);
+}
+
+.workbench-home-backdrop-card.is-active .workbench-home-backdrop-thumb {
+  border-color: var(--biu-color-emphasis);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--biu-color-emphasis) 28%, transparent);
+}
+
+.workbench-home-backdrop-thumb-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+}
+
+.workbench-home-backdrop-thumb-mesh {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(75% 95% at 50% -15%, color-mix(in srgb, var(--biu-color-emphasis) 42%, transparent) 0%, transparent 72%),
+    radial-gradient(50% 70% at 15% 15%, color-mix(in srgb, var(--biu-color-ink-blue) 22%, transparent) 0%, transparent 70%),
+    radial-gradient(50% 70% at 88% 12%, color-mix(in srgb, var(--biu-color-ink-purple) 20%, transparent) 0%, transparent 70%),
+    var(--biu-color-bg);
+}
+
+.workbench-home-backdrop-thumb-none {
+  position: absolute;
+  inset: 0;
+  background:
+    repeating-linear-gradient(
+      -45deg,
+      color-mix(in srgb, var(--biu-color-border) 28%, transparent) 0 6px,
+      transparent 6px 12px
+    ),
+    var(--biu-color-bg);
+}
+
+.workbench-home-backdrop-check {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: var(--biu-radius-full);
+  background: var(--biu-color-emphasis);
+  color: var(--biu-color-on-emphasis);
+  box-shadow: var(--biu-shadow-sm);
+}
+
+.workbench-home-backdrop-label {
+  font-size: 11.5px;
+  font-weight: var(--biu-font-weight-medium);
+  color: var(--biu-color-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.workbench-home-backdrop-card.is-active .workbench-home-backdrop-label {
+  color: var(--biu-color-text);
+  font-weight: var(--biu-font-weight-semibold);
 }
 
 .workbench-home-library-tabs {
