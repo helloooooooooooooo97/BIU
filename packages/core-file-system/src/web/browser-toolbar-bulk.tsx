@@ -1,5 +1,7 @@
 import { lazy, Suspense, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
+import { useT } from '@biu/public-i18n/react'
+import { FS_NAMESPACE } from './locales/index.ts'
 import {
   ArrowDownTrayIcon,
   ChatBubbleLeftRightIcon,
@@ -61,6 +63,7 @@ export function BrowserToolbarBulkBar({
   batchShareOpen,
   setBatchShareOpen,
 }: BrowserToolbarBulkBarProps) {
+  const t = useT(FS_NAMESPACE)
   return (
     <>
       <div className="fsdb-bulk-slot">
@@ -69,7 +72,7 @@ export function BrowserToolbarBulkBar({
             className="fsdb-bulk-count"
             role="button"
             tabIndex={0}
-            title="取消选择"
+            title={t('browser.deselect')}
             onClick={() => setPickedIds([])}
             onKeyDown={(event) => {
               if (event.key === 'Enter' || event.key === ' ') {
@@ -78,14 +81,14 @@ export function BrowserToolbarBulkBar({
               }
             }}
           >
-            {pickedIds.length} 已选
+            {t('toolbar.bulkSelected', { count: pickedIds.length })}
           </span>
           <button
             type="button"
             className="tasks-icon-btn"
             data-testid="fsdb-bulk-chat"
-            aria-label="送到会话"
-            title="送到会话 ⌘L"
+            aria-label={t('toolbar.sendToChat')}
+            title={t('toolbar.sendToChatShortcut')}
             onClick={() => sendPickedRowsToChat()}
           >
             <ChatBubbleLeftRightIcon aria-hidden className="size-[14px]" />
@@ -95,8 +98,8 @@ export function BrowserToolbarBulkBar({
               type="button"
               className="tasks-icon-btn"
               data-testid="fsdb-bulk-permissions"
-              aria-label="批量权限"
-              title={`对选中的 ${pickedIds.length} 条记录批量设置权限`}
+              aria-label={t('toolbar.batchPermissions')}
+              title={t('toolbar.batchPermissionsSelectedTip', { count: pickedIds.length })}
               onClick={() => setBatchShareOpen(true)}
             >
               <ShieldCheckIcon aria-hidden className="size-[14px]" />
@@ -110,8 +113,12 @@ export function BrowserToolbarBulkBar({
               type="button"
               className="tasks-icon-btn is-danger"
               data-testid="fsdb-bulk-delete"
-              aria-label={inTrash ? '彻底删除选中' : '删除选中'}
-              title={`${inTrash ? '彻底删除' : '删除'}选中的 ${pickedIds.length} 条`}
+              aria-label={inTrash ? t('toolbar.deleteSelectedPermanent') : t('toolbar.deleteSelected')}
+              title={
+                inTrash
+                  ? t('toolbar.deleteSelectedPermanentTip', { count: pickedIds.length })
+                  : t('toolbar.deleteSelectedTip', { count: pickedIds.length })
+              }
               onClick={() =>
                 setDlg({
                   kind: 'delete-records',
@@ -133,9 +140,9 @@ export function BrowserToolbarBulkBar({
               type="button"
               className={`tasks-icon-btn${bulkMenuOpen ? ' is-active' : ''}`}
               data-testid="fsdb-bulk-more"
-              aria-label="更多操作"
+              aria-label={t('toolbar.moreActions')}
               aria-expanded={bulkMenuOpen}
-              title="更多"
+              title={t('toolbar.more')}
               onClick={() => setBulkMenuOpen((open) => !open)}
             >
               <EllipsisHorizontalIcon aria-hidden className="size-[14px]" />
@@ -170,7 +177,7 @@ export function BrowserToolbarBulkBar({
                         >
                           <span className="tasks-sort-item-label">
                             <TagIcon aria-hidden className="size-[14px]" />
-                            标签
+                            {t('toolbar.tag')}
                           </span>
                         </button>
                       ) : null}
@@ -185,7 +192,7 @@ export function BrowserToolbarBulkBar({
                       >
                         <span className="tasks-sort-item-label">
                           <ArrowDownTrayIcon aria-hidden className="size-[14px]" />
-                          导出
+                          {t('toolbar.export')}
                         </span>
                       </button>
                     </div>

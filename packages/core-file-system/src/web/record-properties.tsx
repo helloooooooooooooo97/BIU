@@ -5,11 +5,13 @@ import {
 } from '@biu/type-file-system/record-views'
 import { RenderBoundary } from '@biu/biu-ui'
 import { SidebarFold } from '@biu/biu-ui/sidebar-fold'
+import { useT } from '@biu/public-i18n/react'
 import type { FsPropertiesProps } from '@biu/type-file-system/ui'
 import { loadRecordLayouts } from './record-layouts.ts'
 import { hydrateRecordViewCatalog } from './record-view-catalog.ts'
 import { recordContentFallback } from './database-ui.ts'
 import { useLiveDbRecord } from './live-db-record.ts'
+import { FS_NAMESPACE } from './locales/index.ts'
 import { recordPropSourceText } from './record-prop-source.ts'
 import { useEffectiveRecordDetailViews } from './view-detail-template.tsx'
 
@@ -25,6 +27,7 @@ const LazyRecordPropHostView = lazy(() =>
  * 仅在切到「源码」或自定义属性沙箱视图时按需加载重型分包。
  */
 export function RecordProperties({ record, schema, collectionPath, writable, children }: FsPropertiesProps) {
+  const t = useT(FS_NAMESPACE)
   const path = String(collectionPath ?? '').trim()
   const [liveRecord] = useLiveDbRecord(path, record)
   const id = String(record.id ?? '').trim()
@@ -51,7 +54,7 @@ export function RecordProperties({ record, schema, collectionPath, writable, chi
     ) : !path || !sandbox ? (
       children
     ) : (
-      <RenderBoundary label={sandbox.name || sandbox.file || '属性沙盒'}>
+      <RenderBoundary label={sandbox.name || sandbox.file || t('sandbox.kind.prop')}>
         <Suspense fallback={null}>
           <LazyRecordPropHostView
             record={liveRecord}

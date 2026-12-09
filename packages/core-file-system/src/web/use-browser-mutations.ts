@@ -1,5 +1,6 @@
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react'
 import { emitAppEvent } from '@biu/web-client/app-events'
+import { fsT } from './locales/index.ts'
 import {
   normalizeSchemaValue,
   type CollectionActionInfo,
@@ -318,7 +319,7 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
         const res = await staticAction(row, action)
         quietUntil.current = 0
         await reload({ force: true })
-        flashNotice?.(res?.notice || `${action.label}成功`)
+        flashNotice?.(res?.notice || fsT('mutation.actionSuccess', { label: action.label }))
         return
       }
       const cornerSessionId =
@@ -340,7 +341,7 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
       announceListChange()
       quietUntil.current = 0
       await reload({ force: true })
-      flashNotice?.(`${action.label}成功`)
+      flashNotice?.(fsT('mutation.actionSuccess', { label: action.label }))
       if (action.id === 'fork') {
         const forkedSessionId = String(actionRes?.result?.sessionId ?? actionRes?.sessionId ?? '').trim()
         if (forkedSessionId) {
@@ -348,7 +349,7 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
         }
       }
     } catch (err) {
-      setDlg({ kind: 'alert', title: `${action.label}失败`, body: String(err) })
+      setDlg({ kind: 'alert', title: fsT('mutation.actionFailed', { label: action.label }), body: String(err) })
       quietUntil.current = 0
       await reload({ force: true })
     } finally {
@@ -426,7 +427,7 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
               setDetailBodyError('')
             }
             if (data.merged) {
-              flashNotice?.('已自动合并并发修改')
+              flashNotice?.(fsT('mutation.autoMerged'))
             }
             const touched = Number(data.updatedAt)
             const stamp = Number.isFinite(touched) && touched > 0 ? touched : Date.now()
@@ -538,7 +539,7 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
                 })
                 next = data.value
               }
-              if (!next) throw new Error('保存失败：服务端没有返回记录')
+              if (!next) throw new Error(fsT('mutation.saveNoRecord'))
               if (dataPathRef.current === dataPath) {
                 const displayed = next.id === row.id ? next : overlayListedRow(row, { ...next, id: row.id })
                 const merge = (item: DbRecord) => (item.id === row.id ? overlayListedRow(item, displayed) : item)
@@ -608,7 +609,7 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
       }
       const sourceId = created?.id
       if (!created || !sourceId) {
-        setError('没有写入')
+        setError(fsT('mutation.nothingWritten'))
         return
       }
       const parentField = parentFieldKey(schemaRef.current)
@@ -1093,7 +1094,7 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
                 })
                 next = data.value
               }
-              if (!next) throw new Error('保存失败：服务端没有返回记录')
+              if (!next) throw new Error(fsT('mutation.saveNoRecord'))
               if (dataPathRef.current === dataPath) {
                 const displayed = next.id === row.id ? next : overlayListedRow(row, { ...next, id: row.id })
                 const merge = (item: DbRecord) => (item.id === row.id ? overlayListedRow(item, displayed) : item)
@@ -1140,7 +1141,7 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
       setDetailDoc?.(active.remoteDoc)
       setDetailBodyStatus('ready')
       setDetailBodyError('')
-      flashNotice?.('已采用远端最新版本')
+      flashNotice?.(fsT('mutation.adoptedRemote'))
       return
     }
     if (strategy === 'apply-merged' && active.mergedPreview) {
@@ -1149,7 +1150,7 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
       await writePatch(row, {
         [bodyKey]: makeEditorContentPayload(mergedMd, active.mergedPreview, { force: true }),
       })
-      flashNotice?.('已应用合并结果并保存')
+      flashNotice?.(fsT('mutation.appliedMerged'))
       return
     }
     // keep-local
@@ -1159,7 +1160,7 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
         ? makeEditorContentPayload(active.localBody, active.localDoc, { force: true })
         : active.localBody,
     })
-    flashNotice?.('已保留本地修改并保存')
+    flashNotice?.(fsT('mutation.keptLocal'))
   }
 
   return {

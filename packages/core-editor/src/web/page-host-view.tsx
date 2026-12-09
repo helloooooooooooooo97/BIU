@@ -12,6 +12,8 @@ import {
 import { defaultContentSandboxSource } from '@biu/type-file-system/record-views'
 import type { RecordSandboxView } from '@biu/type-file-system/record-views'
 import { RenderBoundary } from '@biu/biu-ui'
+import { useT } from '@biu/public-i18n/react'
+import { EDITOR_I18N_NS, tEditor } from './locales/index.ts'
 const HostSourceEditor = lazy(() =>
   import('@biu/core-file-system/host-source-editor').then((m) => ({ default: m.HostSourceEditor })),
 )
@@ -90,7 +92,7 @@ function layoutFields(record: DbRecord, schema?: CollectionSchema) {
     return {
       key,
       type: spec?.type ?? 'string',
-      label: spec?.label ?? (key === 'title' ? '标题' : key === 'tag' ? '标签' : key),
+      label: spec?.label ?? (key === 'title' ? tEditor('common.title') : key === 'tag' ? tEditor('host.fieldTag') : key),
       writable: fieldIsWritable(spec),
     }
   })
@@ -147,11 +149,12 @@ function HostBlock({
   writable: boolean
   collectionPath: string
 }) {
+  const t = useT(EDITOR_I18N_NS)
   const hit = blocks.find((item) => item.blockId === id || item.id === id || item.id.endsWith(`::${id}`))
   if (!hit) {
     return (
       <div className="page-host-missing" data-testid="page-host-missing">
-        找不到块 {id}
+        {t('host.blockMissing', { id })}
       </div>
     )
   }
@@ -204,6 +207,7 @@ export function PageHostView({
   schema?: CollectionSchema
   collectionPath?: string
 }) {
+  const t = useT(EDITOR_I18N_NS)
   const editorVersion = useBlockEditorVersion()
   const pageId = String(record.id)
   const path = String(collectionPath ?? '').trim()
@@ -237,7 +241,10 @@ export function PageHostView({
   const blocks = useMemo(() => listPageHostBlocks(pageId, markdown, path), [pageId, markdown, path])
   const [patchError, setPatchError] = useState('')
   const { toast, showToast } = useSandboxToast()
-  const fields = useMemo(() => layoutFields(live, schema), [live, schema])
+  const fields = useMemo(() => {
+    void t
+    return layoutFields(live, schema)
+  }, [live, schema, t])
 
   const liveRef = useRef(live)
   const recordListenersRef = useRef(new Set<() => void>())
@@ -351,7 +358,7 @@ export function PageHostView({
         ro={!codeWritable}
         expanded={expanded}
         onExpand={() => setExpanded((open) => !open)}
-        title={view?.name?.trim() || '沙盒'}
+        title={view?.name?.trim() || t('host.sandboxDefault')}
         onTitle={(next) => {
           if (!view) return
           const nextName = next.trim()
@@ -369,7 +376,7 @@ export function PageHostView({
           void renameSandboxView(path, pageId, view.id, nextName)
         }}
         testIdPrefix="page-host"
-        kindLabel={isViewTemplate ? '视图内容模板' : '沙盒'}
+        kindLabel={isViewTemplate ? t('host.viewTemplateLabel') : t('host.sandboxDefault')}
       />
       <SandboxToastBanner toast={toast} testId="page-host-toast" />
       <div className="page-host-stage">
@@ -387,7 +394,7 @@ export function PageHostView({
           >
             {compiled.ok ? (
               <>
-                <RenderBoundary key={compiled.code} label={view?.name || view?.file || '页面沙盒'}>
+                <RenderBoundary key={compiled.code} label={view?.name || view?.file || t('host.pageSandboxBoundary')}>
                   <SandboxPreview
                     code={compiled.code}
                     revision={`${live.updatedAt ?? ''}:${JSON.stringify(live.tag ?? '')}`}
@@ -408,13 +415,13 @@ export function PageHostView({
                 </RenderBoundary>
                 {patchError ? (
                   <div className="page-host-error" data-testid="page-host-patch-error">
-                    写入失败 · {patchError}
+                    {t('host.writeFailed', { error: patchError })}
                   </div>
                 ) : null}
               </>
             ) : (
               <div className="page-host-error" data-testid="page-host-error">
-                {compiled.error || '无法渲染'}
+                {compiled.error || t('host.renderFailed')}
               </div>
             )}
             {showCode ? <SandboxSplitResize paneRef={previewRef} onWidth={setPreviewWidth} testId="page-host-split-resize" /> : null}
@@ -426,7 +433,7 @@ export function PageHostView({
             data-testid="page-host-code"
             data-biu-kind="sandbox"
             data-biu-id={`sandbox:${pageHostPickKey(pageId, viewId)}:source`}
-            data-biu-label={view?.name || '沙盒'}
+            data-biu-label={view?.name || t('host.sandboxDefault')}
             data-biu-path={pickPath}
             data-biu-name={view?.file || undefined}
             data-biu-title={view?.name || undefined}
@@ -449,7 +456,11 @@ export function PageHostView({
               data-testid="page-host-compile"
               data-ok={compiled.ok && !patchError ? '1' : '0'}
             >
-              {compiled.ok ? (patchError ? `写入失败 · ${patchError}` : '编译通过') : `编译失败 · ${compiled.error}`}
+              {compiled.ok
+                ? patchError
+                  ? t('host.writeFailed', { error: patchError })
+                  : t('host.compileOk')
+                : t('host.compileFailed', { error: compiled.error })}
             </div>
           </div>
         ) : null}

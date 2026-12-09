@@ -38,6 +38,7 @@ import {
   usePickState,
   type PickService,
 } from '@biu/core-pick/web'
+import { useT } from '@biu/public-i18n/react'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import { focusComposerEditor, isComposerFocusPending } from '@biu/web-app-shell/chat-overlay'
 import type {
@@ -74,6 +75,7 @@ import {
 import { handleComposerFormDragOver, runWithBoolFlag } from '@biu/core-chat/composer-helpers'
 import { ImageThumbs } from '@biu/core-chat/image-thumbs'
 import { notifyChannelTyping, sendChannelMessage, uploadChannelAttachment } from './channel-store.ts'
+import { CHANNELS_I18N_NS } from './locales/index.ts'
 
 const INPUT_DEBOUNCE_MS = 120
 const DRAFT_DEBOUNCE_MS = 300
@@ -256,6 +258,7 @@ export const ChannelComposer = memo(
     { channelId, threadRootId, isDm, channelKind, members, resolveAvatar, replyTo, onClearReplyTo, onError, pick, embed = false },
     ref,
   ) {
+    const t = useT(CHANNELS_I18N_NS)
     const draftKey = threadRootId ? `${channelId}:thread:${threadRootId}` : channelId
     const location = useLocation()
     const formRef = useRef<HTMLFormElement>(null)
@@ -310,23 +313,19 @@ export const ChannelComposer = memo(
       if (threadRootId) {
         if (channelKind === 'forum') {
           return hasAgents
-            ? '在帖子中参与讨论… 输入 @ 提及成员、Agent 或引用页面'
-            : '在帖子中参与讨论… 输入 @ 提及成员或引用页面'
+            ? t('composer.placeholderThreadForumAgents')
+            : t('composer.placeholderThreadForum')
         }
-        return hasAgents
-          ? '在讨论串中回复… 输入 @ 提及成员、Agent 或引用页面'
-          : '在讨论串中回复… 输入 @ 提及成员或引用页面'
+        return hasAgents ? t('composer.placeholderThreadAgents') : t('composer.placeholderThread')
       }
-      if (isDm) return '发送私聊消息… 输入 @ 引用页面或粘贴截图'
+      if (isDm) return t('composer.placeholderDm')
       if (channelKind === 'announcement') {
         return hasAgents
-          ? '发布新公告… 输入 @ 提及成员、Agent 或引用页面'
-          : '发布新公告… 输入 @ 提及成员或引用页面'
+          ? t('composer.placeholderAnnouncementAgents')
+          : t('composer.placeholderAnnouncement')
       }
-      return hasAgents
-        ? '发送消息… 输入 @ 提及成员、Agent 或引用页面'
-        : '发送消息… 输入 @ 提及成员或引用页面'
-    }, [channelKind, isDm, members, threadRootId])
+      return hasAgents ? t('composer.placeholderChannelAgents') : t('composer.placeholderChannel')
+    }, [channelKind, isDm, members, t, threadRootId])
     const [editorBundle] = useState(() => createChannelComposerBundle(placeholderText))
     useLayoutEffect(() => {
       editorBundle.setPlaceholder(placeholderText)
@@ -343,8 +342,8 @@ export const ChannelComposer = memo(
           section: 'member',
           kind: 'everyone',
           id: 'everyone',
-          label: '所有人',
-          sub: `唤醒群内全部 ${agents.length} 个 Agent`,
+          label: t('mention.everyone'),
+          sub: t('composer.mentionEveryoneSub', { count: agents.length }),
         })
       }
       for (const a of agents) {
@@ -353,7 +352,7 @@ export const ChannelComposer = memo(
           kind: 'agent',
           id: a.memberId,
           label: a.name,
-          sub: a.ownerName ? `Agent · 归属 ${a.ownerName}` : 'Agent',
+          sub: a.ownerName ? t('composer.agentOwnedBy', { owner: a.ownerName }) : t('common.agent'),
           mascot: a.mascot,
         })
       }
@@ -363,7 +362,7 @@ export const ChannelComposer = memo(
           kind: 'account',
           id: h.memberId,
           label: h.name,
-          sub: '成员',
+          sub: t('common.member'),
           avatar: resolveAvatar(h.memberId, h.avatar),
         })
       }
@@ -372,7 +371,7 @@ export const ChannelComposer = memo(
       return base.filter(
         (opt) => opt.label.toLowerCase().includes(q) || (opt.sub?.toLowerCase().includes(q) ?? false),
       )
-    }, [members, mentionQuery, resolveAvatar])
+    }, [members, mentionQuery, resolveAvatar, t])
 
     const pageOptions = useMemo(
       () => toResourceOptions(pageMentions, 'page', MAX_PAGE_MENTION_ITEMS),
@@ -570,7 +569,7 @@ export const ChannelComposer = memo(
         attributes: {
           class: 'composer-tiptap',
           role: 'textbox',
-          'aria-label': '聊天输入',
+          'aria-label': t('composer.inputAria'),
           'data-testid': 'channel-composer-input',
         },
         handlePaste(_view, event) {
@@ -998,15 +997,15 @@ export const ChannelComposer = memo(
             ref={mentionMenuRef}
             className="composer-slash"
             role="listbox"
-            aria-label="提及成员、Agent 或页面"
+            aria-label={t('composer.mentionMenuAria')}
             data-testid="channel-mention-menu"
           >
             {(
               [
-                { head: '成员与 Agent · 输入过滤 · Enter 选用', items: memberOptions, offset: 0 },
-                { head: '页面与记录 · 插入行内引用芯片', items: pageOptions, offset: memberOptions.length },
+                { head: t('composer.mentionGroupMembers'), items: memberOptions, offset: 0 },
+                { head: t('composer.mentionGroupPages'), items: pageOptions, offset: memberOptions.length },
                 {
-                  head: '页面组件 · 插入活体组件预览',
+                  head: t('composer.mentionGroupBlocks'),
                   items: blockOptions,
                   offset: memberOptions.length + pageOptions.length,
                 },
@@ -1074,18 +1073,21 @@ export const ChannelComposer = memo(
 
         {/* 引用回复 & 非图片文件附件 chip */}
         {replyTo || fileAttachments.length > 0 || uploadingFiles > 0 ? (
-          <div className="composer-tool-chips flex-wrap" aria-label="附件与引用">
+          <div className="composer-tool-chips flex-wrap" aria-label={t('composer.attachmentsAndReplyAria')}>
             {replyTo ? (
               <button
                 type="button"
                 className="composer-tool-chip max-w-full"
-                title="取消引用回复"
+                title={t('composer.cancelReplyTitle')}
                 data-testid="channel-reply-chip"
                 onClick={onClearReplyTo}
               >
                 <ArrowUturnLeftIcon className="size-3 shrink-0" />
                 <span className="truncate">
-                  回复 {replyTo.senderName}：{replyTo.text.slice(0, 60)}
+                  {t('composer.replyPreview', {
+                    sender: replyTo.senderName,
+                    text: replyTo.text.slice(0, 60),
+                  })}
                 </span>
                 <span aria-hidden>×</span>
               </button>
@@ -1101,7 +1103,7 @@ export const ChannelComposer = memo(
                 <button
                   type="button"
                   className="cursor-pointer border-0 bg-transparent p-0 leading-none text-current opacity-70 hover:opacity-100"
-                  aria-label={`移除附件 ${att.name}`}
+                  aria-label={t('composer.removeAttachmentAria', { name: att.name })}
                   onClick={() => setAttachments((prev) => prev.filter((x) => x.id !== att.id))}
                 >
                   ×
@@ -1110,7 +1112,7 @@ export const ChannelComposer = memo(
             ))}
             {uploadingFiles > 0 ? (
               <span className="composer-tool-chip text-(--biu-color-text-subtle)">
-                正在上传 {uploadingFiles} 个文件…
+                {t('composer.uploadingFiles', { count: uploadingFiles })}
               </span>
             ) : null}
           </div>
@@ -1150,8 +1152,8 @@ export const ChannelComposer = memo(
             <button
               type="button"
               className="composer-plus"
-              title="上传图片或文件（也支持粘贴或拖拽）"
-              aria-label="上传图片或文件"
+              title={t('composer.uploadTitle')}
+              aria-label={t('composer.uploadAria')}
               data-testid="channel-upload-btn"
               onClick={() => fileInputRef.current?.click()}
             >
@@ -1161,8 +1163,8 @@ export const ChannelComposer = memo(
             <button
               type="button"
               className="composer-plus"
-              title="提及成员、Agent 或引用页面 (@)"
-              aria-label="提及成员或 Agent"
+              title={t('composer.mentionBtnTitle')}
+              aria-label={t('composer.mentionBtnAria')}
               data-testid="channel-mention-btn"
               onMouseDown={(e) => e.preventDefault()}
               onClick={openMentionPicker}
@@ -1185,8 +1187,8 @@ export const ChannelComposer = memo(
               disabled={!canSubmit || sending || uploadingFiles > 0}
               data-testid="channel-composer-send"
               className="composer-send"
-              aria-label="发送消息"
-              title="发送"
+              aria-label={t('composer.sendAria')}
+              title={t('composer.sendTitle')}
             >
               <ArrowUpIcon className="size-3.5" aria-hidden />
             </button>

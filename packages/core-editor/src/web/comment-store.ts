@@ -4,6 +4,7 @@ import { FSDB_CONTRACTS } from '@biu/types/api-contracts'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { asPerson, emitFsdbChange, FSDB_CHANGE_EVENT, type DbRecord, type PersonValue } from '@biu/type-file-system'
 import type { CommentAnchor } from './comment-anchor.ts'
+import { tEditor } from './locales/index.ts'
 
 export type CommentItem = {
   id: string
@@ -57,11 +58,12 @@ function commentItemFromRecord(row: Record<string, unknown>): CommentItem | null
   const threadId = String(row.threadId ?? '').trim() || parentId || id
   const createdBy = asPerson(row.createdBy)
   const rawAuthor = String(row.author ?? '').trim()
+  const defaultAuthor = tEditor('comment.defaultAuthor')
   const author =
     (createdBy?.name && createdBy.name.trim()) ||
-    (rawAuthor && rawAuthor !== '用户' ? rawAuthor : '') ||
+    (rawAuthor && rawAuthor !== '用户' && rawAuthor !== 'User' ? rawAuthor : '') ||
     rawAuthor ||
-    '用户'
+    defaultAuthor
   return {
     id,
     body: String(row.body ?? row.title ?? ''),

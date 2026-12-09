@@ -8,10 +8,13 @@ import {
   UserIcon,
   XMarkIcon,
 } from '@heroicons/react/16/solid'
+import type { TranslateFn } from '@biu/public-i18n'
+import { useLocale, useT } from '@biu/public-i18n/react'
 import { apiFetch } from '@biu/web-client/api-client'
 import { runWithFinally } from '@biu/web-client/async-utils'
 import { ensureStyleTag } from '@biu/biu-ui/style-tag'
 import { collapseDiffContext, lineDiff } from '@biu/types/text-diff'
+import { FS_NAMESPACE, fsT } from './locales/index.ts'
 
 export type PageRevisionFieldChange = {
   field: string
@@ -115,7 +118,7 @@ function ensureHistoryStyle() {
   ensureStyleTag(STYLE_ID, STYLE_CSS)
 }
 
-function formatRevisionTime(ts: number, now = Date.now()) {
+function formatRevisionTime(ts: number, t: TranslateFn = fsT, now = Date.now()) {
   if (!ts || !Number.isFinite(ts)) return ''
   const d = new Date(ts)
   const cur = new Date(now)
@@ -126,16 +129,16 @@ function formatRevisionTime(ts: number, now = Date.now()) {
   }
   const yest = new Date(cur.getFullYear(), cur.getMonth(), cur.getDate() - 1)
   if (d.getFullYear() === yest.getFullYear() && d.getMonth() === yest.getMonth() && d.getDate() === yest.getDate()) {
-    return `昨天 ${hm}`
+    return t('history.yesterdayTime', { time: hm })
   }
   if (d.getFullYear() === cur.getFullYear()) return `${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${hm}`
   return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${hm}`
 }
 
-function formatFieldVal(val: unknown): string {
-  if (val == null || val === '') return '（空）'
-  if (typeof val === 'boolean') return val ? '是' : '否'
-  if (Array.isArray(val)) return val.length ? val.map((item) => String(item)).join('、') : '（空）'
+function formatFieldVal(val: unknown, t: TranslateFn = fsT): string {
+  if (val == null || val === '') return t('history.fieldEmpty')
+  if (typeof val === 'boolean') return val ? t('history.boolTrue') : t('history.boolFalse')
+  if (Array.isArray(val)) return val.length ? val.map((item) => String(item)).join(t('history.listSeparator')) : t('history.fieldEmpty')
   if (typeof val === 'object') {
     try {
       return JSON.stringify(val)
@@ -155,7 +158,7 @@ async function fetchPageRevisions(recordId: string, offset: number) {
     total?: number
     error?: string
   }
-  if (!res.ok) throw new Error(data.error || '加载历史记录失败')
+  if (!res.ok) throw new Error(data.error || fsT('history.loadFailed'))
   return data
 }
 
@@ -165,7 +168,7 @@ async function restorePageRevision(recordId: string, revisionId: number) {
     { method: 'POST' },
   )
   const data = (await res.json().catch(() => ({}))) as { error?: string; revision?: PageRevisionSummary }
-  if (!res.ok) throw new Error(data.error || '恢复失败')
+  if (!res.ok) throw new Error(data.error || fsT('history.restoreFailed'))
   return data
 }
 
@@ -183,6 +186,8 @@ export function PageHistoryDialog({
   onRestored?: () => void
 }) {
   ensureHistoryStyle()
+  const t = useT(FS_NAMESPACE)
+  const locale = useLocale()
   const [items, setItems] = useState<PageRevisionSummary[]>([])
   const [total, setTotal] = useState(0)
   const [loadingList, setLoadingList] = useState(true)
@@ -215,7 +220,7 @@ export function PageHistoryDialog({
               }
             })
             .catch((err) => {
-              setError(err instanceof Error ? err.message : '加载历史记录失败')
+              setError(err instanceof Error ? err.message : fsT('history.loadFailed'))
             }),
         () => setLoadingList(false),
       )
@@ -240,11 +245,11 @@ export function PageHistoryDialog({
     void apiFetch(`/api/db/pages/${encodeURIComponent(recordId)}/revisions/${selectedId}`)
       .then(async (res) => {
         const data = (await res.json().catch(() => ({}))) as PageRevisionDetail & { error?: string }
-        if (!res.ok) throw new Error(data.error || '读取版本详情失败')
+        if (!res.ok) throw new Error(data.error || fsT('history.detailFailed'))
         if (!cancelled) setDetail(data)
       })
       .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : '读取版本详情失败')
+        if (!cancelled) setError(err instanceof Error ? err.message : fsT('history.detailFailed'))
       })
       .finally(() => {
         if (!cancelled) setLoadingDetail(false)
@@ -297,7 +302,7 @@ export function PageHistoryDialog({
             if (data.revision?.id) setSelectedId(data.revision.id)
           })
           .catch((err) => {
-            setError(err instanceof Error ? err.message : '恢复失败')
+            setError(err instanceof Error ? err.message : t('history.restoreFailed'))
           }),
       () => setRestoring(false),
     )
@@ -319,15 +324,15 @@ export function PageHistoryDialog({
         if (event.target === event.currentTarget) onClose()
       }}
     >
-      <div className="phist-dialog" role="dialog" aria-modal="true" aria-label="页面历史记录" data-testid="page-history-dialog">
+      <div className="phist-dialog" role="dialog" aria-modal="true" aria-label={t('history.dialogAria')} data-testid="page-history-dialog">
         <div className="phist-head">
           <div className="phist-head-left">
             <ClockIcon className="size-4 shrink-0" aria-hidden />
-            <span className="phist-head-title">历史记录</span>
+            <span className="phist-head-title">{t('history.title')}</span>
             {pageTitle ? <span className="phist-head-sub">· {pageTitle}</span> : null}
           </div>
           <div className="phist-head-right">
-            <div className="phist-seg" role="tablist" aria-label="视图模式">
+            <div className="phist-seg" role="tablist" aria-label={t('history.viewModeAria')}>
               <button
                 type="button"
                 role="tab"
@@ -336,7 +341,7 @@ export function PageHistoryDialog({
                 data-testid="page-history-tab-diff"
                 onClick={() => setMode('diff')}
               >
-                变更对比
+                {t('history.tabDiff')}
               </button>
               <button
                 type="button"
@@ -346,14 +351,14 @@ export function PageHistoryDialog({
                 data-testid="page-history-tab-preview"
                 onClick={() => setMode('preview')}
               >
-                完整预览
+                {t('history.tabPreview')}
               </button>
             </div>
             <button
               type="button"
               className="phist-close"
-              aria-label="关闭历史记录"
-              title="关闭"
+              aria-label={t('history.closeAria')}
+              title={t('history.closeTitle')}
               data-testid="page-history-close"
               onClick={onClose}
             >
@@ -365,12 +370,12 @@ export function PageHistoryDialog({
         <div className="phist-body">
           <div className="phist-list-col">
             {loadingList && !items.length ? (
-              <div className="phist-empty">正在加载历史记录…</div>
+              <div className="phist-empty">{t('history.loadingList')}</div>
             ) : !items.length ? (
               <div className="phist-empty" data-testid="page-history-empty">
-                暂无历史版本记录
+                {t('history.emptyLine1')}
                 <br />
-                编辑正文或属性后会自动生成
+                {t('history.emptyLine2')}
               </div>
             ) : (
               <>
@@ -386,9 +391,9 @@ export function PageHistoryDialog({
                         <div className="phist-item-top">
                           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                             <span className="phist-ver">#{item.version}</span>
-                            {idx === 0 ? <span className="phist-tag-latest">当前</span> : null}
+                            {idx === 0 ? <span className="phist-tag-latest">{t('history.latestTag')}</span> : null}
                           </span>
-                          <span className="phist-time">{formatRevisionTime(item.updatedAt)}</span>
+                          <span className="phist-time">{formatRevisionTime(item.updatedAt, t)}</span>
                         </div>
                         <span className={`phist-actor${item.actorKind === 'agent' ? ' is-agent' : ''}`}>
                           {item.actorKind === 'agent' ? (
@@ -396,7 +401,7 @@ export function PageHistoryDialog({
                           ) : (
                             <UserIcon className="size-3 shrink-0" aria-hidden />
                           )}
-                          <span>{item.actorName || (item.actorKind === 'agent' ? 'Agent' : '用户')}</span>
+                          <span>{item.actorName || (item.actorKind === 'agent' ? t('history.actorAgent') : t('history.actorUser'))}</span>
                         </span>
                         <span className="phist-summary">{item.summary}</span>
                         {item.addedLines > 0 || item.removedLines > 0 ? (
@@ -416,7 +421,7 @@ export function PageHistoryDialog({
                     disabled={loadingList}
                     onClick={() => void loadList(items.length, true)}
                   >
-                    {loadingList ? '加载中…' : `加载更多（共 ${total} 条）`}
+                    {loadingList ? t('history.loadingMore') : t('history.loadMore', { total })}
                   </button>
                 ) : null}
               </>
@@ -428,17 +433,19 @@ export function PageHistoryDialog({
               <>
                 <div className="phist-detail-bar">
                   <div className="phist-detail-meta">
-                    <strong style={{ color: 'var(--biu-color-text)' }}>版本 #{detail.version}</strong>
+                    <strong style={{ color: 'var(--biu-color-text)' }}>
+                      {t('history.versionLabel', { version: detail.version })}
+                    </strong>
                     <span>·</span>
-                    <span>{detail.actorName || '用户'}</span>
+                    <span>{detail.actorName || t('history.actorUser')}</span>
                     <span>·</span>
-                    <span>{new Date(detail.updatedAt).toLocaleString()}</span>
+                    <span>{new Date(detail.updatedAt).toLocaleString(locale)}</span>
                   </div>
                   <div className="phist-detail-actions">
                     {mode === 'preview' ? (
                       <button type="button" className="phist-btn" onClick={copyBody}>
                         <DocumentDuplicateIcon className="size-3.5" aria-hidden />
-                        {copied ? '已复制' : '复制正文'}
+                        {copied ? t('history.copied') : t('history.copyBody')}
                       </button>
                     ) : null}
                     {!readOnly && !isLatest ? (
@@ -451,7 +458,7 @@ export function PageHistoryDialog({
                             data-testid="page-history-restore-confirm"
                             onClick={() => void doRestore()}
                           >
-                            {restoring ? '恢复中…' : `确认恢复到 #${detail.version}`}
+                            {restoring ? t('history.restoring') : t('history.confirmRestore', { version: detail.version })}
                           </button>
                           <button
                             type="button"
@@ -459,7 +466,7 @@ export function PageHistoryDialog({
                             disabled={restoring}
                             onClick={() => setConfirmRestore(false)}
                           >
-                            取消
+                            {t('history.cancel')}
                           </button>
                         </>
                       ) : (
@@ -470,7 +477,7 @@ export function PageHistoryDialog({
                           onClick={() => setConfirmRestore(true)}
                         >
                           <ArrowUturnLeftIcon className="size-3.5" aria-hidden />
-                          恢复到此版本
+                          {t('history.restoreToVersion')}
                         </button>
                       )
                     ) : null}
@@ -482,14 +489,14 @@ export function PageHistoryDialog({
 
                   {detail.changes.length > 0 ? (
                     <div>
-                      <div className="phist-section-label">属性变更</div>
+                      <div className="phist-section-label">{t('history.fieldChanges')}</div>
                       <div className="phist-fields" data-testid="page-history-field-changes">
                         {detail.changes.map((chg) => (
                           <div key={chg.field} className="phist-field-row">
                             <span className="phist-field-k">{chg.label}</span>
-                            <span className="phist-val-old">{formatFieldVal(chg.before)}</span>
+                            <span className="phist-val-old">{formatFieldVal(chg.before, t)}</span>
                             <span style={{ color: 'var(--biu-color-text-muted)' }}>→</span>
-                            <span className="phist-val-new">{formatFieldVal(chg.after)}</span>
+                            <span className="phist-val-new">{formatFieldVal(chg.after, t)}</span>
                           </div>
                         ))}
                       </div>
@@ -500,8 +507,10 @@ export function PageHistoryDialog({
                     <div>
                       <div className="phist-section-label">
                         <span>
-                          正文变更
-                          {detail.prevVersion != null ? `（对比版本 #${detail.prevVersion}）` : '（初始版本）'}
+                          {t('history.bodyChanges')}
+                          {detail.prevVersion != null
+                            ? t('history.compareWith', { version: detail.prevVersion })
+                            : t('history.initialVersion')}
                         </span>
                         {hasCollapsedHunks ? (
                           <button
@@ -510,7 +519,7 @@ export function PageHistoryDialog({
                             style={{ height: 22, padding: '0 8px', fontSize: 11 }}
                             onClick={() => setShowFullDiff(true)}
                           >
-                            展开全部行
+                            {t('history.expandAllLines')}
                           </button>
                         ) : null}
                       </div>
@@ -519,7 +528,7 @@ export function PageHistoryDialog({
                           {hunks.map((item, idx) =>
                             item.kind === 'collapse' ? (
                               <div key={`c-${idx}`} className="phist-diff-collapse">
-                                … 已折叠 {item.count} 行未变更内容 …
+                                {t('history.collapsedLines', { count: item.count })}
                               </div>
                             ) : (
                               <div
@@ -538,29 +547,29 @@ export function PageHistoryDialog({
                         </div>
                       ) : (
                         <div className="phist-empty" style={{ padding: 20 }}>
-                          此版本未改动正文
+                          {t('history.noBodyChanges')}
                         </div>
                       )}
                     </div>
                   ) : (
                     <div>
-                      <div className="phist-section-label">版本快照预览</div>
+                      <div className="phist-section-label">{t('history.snapshotPreview')}</div>
                       <div className="phist-preview" data-testid="page-history-preview">
-                        <h3 className="phist-preview-title">{detail.title || '未命名页面'}</h3>
-                        <pre className="phist-preview-body">{detail.body || '（正文为空）'}</pre>
+                        <h3 className="phist-preview-title">{detail.title || t('history.untitledPage')}</h3>
+                        <pre className="phist-preview-body">{detail.body || t('history.emptyBody')}</pre>
                       </div>
                     </div>
                   )}
                 </div>
               </>
             ) : loadingDetail ? (
-              <div className="phist-empty">正在读取版本详情…</div>
+              <div className="phist-empty">{t('history.loadingDetail')}</div>
             ) : error ? (
               <div className="phist-empty">
                 <div className="phist-err">{error}</div>
               </div>
             ) : (
-              <div className="phist-empty">选择左侧版本查看变更详情</div>
+              <div className="phist-empty">{t('history.selectPrompt')}</div>
             )}
           </div>
         </div>

@@ -6,7 +6,7 @@ import { dirname, join, resolve } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { Service, type Context, type Plugin } from 'cordis'
 import { BoundedMap } from '@biu/web-client/cache'
-import type { CatalogEntry } from '@biu/host-hub'
+import { readPluginLocales, type CatalogEntry } from '@biu/host-hub'
 import { getAccountService } from '@biu/host-account'
 import { registerBuiltinPluginLookup } from '@biu/host-account/store'
 import { biuSqlitePath } from '@biu/host-storage/data-dir'
@@ -937,6 +937,7 @@ export class PluginStoreService extends Service {
       }
       mod.setInstallDir?.(dir)
     }
+    const locales = await readPluginLocales(dir)
     const entry: CatalogEntry = {
       id: manifest.id,
       name: manifest.name,
@@ -948,6 +949,8 @@ export class PluginStoreService extends Service {
       enabled: true,
       web: hasWeb ? storeWebUrl(manifest.id, codeVersion) : undefined,
       packageName: `store:${manifest.id}`,
+      ...(manifest.contributes ? { contributes: manifest.contributes } : {}),
+      ...(locales ? { locales } : {}),
     }
     // Re-check takedown after async disk/module I/O so a concurrent takedown cannot be resurrected.
     this.assertNotTakenDown(manifest.id)
@@ -1012,7 +1015,7 @@ export class PluginStoreService extends Service {
     return listVersionsOp(this.internals, id)
   }
 
-  listPublicMarketplace(opts?: { refresh?: boolean; registryUrl?: string; fetcher?: FetchLike }) {
+  listPublicMarketplace(opts?: { refresh?: boolean; registryUrl?: string; fetcher?: FetchLike; locale?: string }) {
     return listPublicMarketplaceOp(this.internals, opts)
   }
 

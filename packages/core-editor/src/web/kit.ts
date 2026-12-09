@@ -26,6 +26,7 @@ import { pageMention } from './mention.ts'
 import { pageMathematics } from './page-math.ts'
 import { formatCodeFence, takeCodeFence } from './code-md.ts'
 import { isPageBlockId } from '../page-block-fence.ts'
+import { tEditor } from './locales/index.ts'
 
 function isBlankParagraph(node: { content?: unknown } | null | undefined) {
   const content = Array.isArray(node?.content) ? node.content : []
@@ -196,8 +197,8 @@ export function recordEditorExtensions() {
     pageMathematics,
     Placeholder.configure({
       placeholder: ({ node }) => {
-        if (node.type.name === 'heading') return `标题 ${node.attrs.level}`
-        return '输入 / 插入模块，@ 引用'
+        if (node.type.name === 'heading') return tEditor('kind.headingLevel', { level: node.attrs.level })
+        return tEditor('kit.placeholder')
       },
       showOnlyWhenEditable: true,
       showOnlyCurrent: true,

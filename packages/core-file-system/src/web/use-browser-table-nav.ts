@@ -10,6 +10,7 @@ import type { CollectionSchema, DbRecord, FieldSpec, FieldType } from '@biu/type
 import type { CellPopState } from './browser-cell-renderer.tsx'
 import { isViewCatalogField } from './view-catalog.ts'
 import { resolveFieldType } from './fields.ts'
+import { fsT } from './locales/index.ts'
 import { tableCursorFromCell, type TableSelectionModel } from './table-cell-selection.ts'
 import { bindTableDragScroll, tableVertScroller } from './table-drag-scroll.ts'
 import {
@@ -753,7 +754,7 @@ export function createBrowserTableNav(opts: BrowserTableNavOptions) {
         }
         if (mutations.length > 1) {
           void writeBatchCellValues(mutations)
-          flashNotice?.(`已批量更新 ${mutations.length} 个单元格`)
+          flashNotice?.(fsT('table.batchUpdatedCells', { count: mutations.length }))
           return
         }
       }

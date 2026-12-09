@@ -3,6 +3,7 @@ import { apiFetch } from '@biu/web-client/api-client'
 import { createExternalStore } from '@biu/web-client/external-store'
 import { useSyncExternalStore } from 'react'
 import { withClientTabHeaders } from './db-client.ts'
+import { fsT } from './locales/index.ts'
 import { emitViewCatalogChange, getRecordViewCatalog, patchRecordViewCatalog, subscribeRecordViewCatalog } from './record-view-catalog.ts'
 import { registerWorkspaceCache } from './workspace-client-store.ts'
 import {
@@ -82,9 +83,13 @@ function hydrateDisplay() {
 function withDisplay(key: string, layout: RecordLayoutView): RecordLayoutView {
   hydrateDisplay()
   const overlay = display.get(displayKey(key, layout.id))
-  if (!overlay) return layout
+  const fallbackName =
+    layout.builtin && layout.id === DEFAULT_RECORD_LAYOUT_ID && layout.name === defaultRecordLayout().name
+      ? fsT('record.layout.defaultName')
+      : layout.name
+  if (!overlay) return fallbackName === layout.name ? layout : { ...layout, name: fallbackName }
   const name = String(overlay.name ?? '').trim()
-  return { ...layout, ...overlay, id: layout.id, name: name || layout.name, builtin: layout.builtin }
+  return { ...layout, ...overlay, id: layout.id, name: name || fallbackName, builtin: layout.builtin }
 }
 
 /** 记录里真实存的布局数组（用于写回服务端）。不含内置默认布局、不含本机 overlay。 */
@@ -168,7 +173,11 @@ export async function saveRecordLayouts(
   setRecordLayouts(path, id, next)
   patchRecordViewCatalog(path, id, { inheritExternalView })
   const defaultName = String(display.get(displayKey(recordViewKey(path, id), DEFAULT_RECORD_LAYOUT_ID))?.name ?? '').trim()
-  const hasCustomName = Boolean(defaultName && defaultName !== defaultRecordLayout().name)
+  const hasCustomName = Boolean(
+    defaultName &&
+      defaultName !== defaultRecordLayout().name &&
+      defaultName !== fsT('record.layout.defaultName'),
+  )
   const payload =
     hasCustomName || inheritExternalView === false
       ? [
@@ -256,7 +265,7 @@ export async function addRecordLayout(collectionPath: string, recordId: string, 
   const listed = listedRecordLayouts(path, id, fallbackContent)
   const view: RecordLayoutView = {
     id: createRecordViewId(),
-    name: uniqueViewName('新视图', listed.map((item) => item.name)),
+    name: uniqueViewName(fsT('record.layout.newName'), listed.map((item) => item.name)),
     contentViewId: fallbackContent,
     propViewId: DEFAULT_RECORD_PROP_VIEW_ID,
     sort: fallbackContent === 'chat' ? 'time-asc' : 'doc',
@@ -276,7 +285,7 @@ export async function copyRecordLayout(collectionPath: string, recordId: string,
   const from = source ?? getActiveRecordLayout(path, id, fallbackContent)
   const view: RecordLayoutView = {
     id: createRecordViewId(),
-    name: uniqueViewName(`${from.name} 副本`, listed.map((item) => item.name)),
+    name: uniqueViewName(fsT('record.layout.copyName', { name: from.name }), listed.map((item) => item.name)),
     contentViewId: from.contentViewId,
     propViewId: from.propViewId,
     sort: from.sort,

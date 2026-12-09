@@ -1,5 +1,7 @@
 import { lazy, Suspense, useSyncExternalStore, type Dispatch, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject, type SetStateAction } from 'react'
+import { useT } from '@biu/public-i18n/react'
 import { PlusIcon } from '@heroicons/react/16/solid'
+import { FS_NAMESPACE, fsT } from './locales/index.ts'
 import type { CollectionInfo, CollectionSchema, DbRecord, FieldSpec, FieldType } from '@biu/type-file-system'
 import type { CollectionChrome } from '@biu/type-file-system/ui'
 import { createExternalStore } from '@biu/web-client/external-store'
@@ -237,6 +239,7 @@ function AsyncSummaryCellButton({
   op: ColumnSummaryOp
   onOpenColMenu?: (target: ColumnHeaderMenuTarget) => void
 }) {
+  const t = useT(FS_NAMESPACE)
   const rev = useSyncExternalStore(subscribeSummaryRevision, getSummaryRevision, getSummaryRevision)
   const result = rev >= 0 ? computeCachedColumnSummary(rows, stamp, col.key, col.field, op) : null
   const pending = op !== 'none' && result === null && rows.length > SUMMARY_WORKER_ROW_THRESHOLD
@@ -260,7 +263,7 @@ function AsyncSummaryCellButton({
           <span className="fsdb-summary-val">{result.value}</span>
         </>
       ) : (
-        <span className="fsdb-summary-hint">{pending ? '计算中…' : '统计'}</span>
+        <span className="fsdb-summary-hint">{pending ? t('table.calculating') : t('table.summary')}</span>
       )}
     </button>
   )
@@ -399,8 +402,8 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
           type="button"
           className="tasks-group-fold"
           aria-expanded={!folded}
-          aria-label={folded ? '展开分组' : '收起分组'}
-          title={folded ? '展开分组' : '收起分组'}
+          aria-label={folded ? fsT('table.expandGroup') : fsT('table.collapseGroup')}
+          title={folded ? fsT('table.expandGroup') : fsT('table.collapseGroup')}
           onClick={() => {
             captureTableFoldSnapshot()
             const next = { ...collapsedGroups, [groupKey]: !collapsedGroups[groupKey] }
@@ -412,8 +415,8 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
             <span className="sidebar-group-fold-face">
               {groupBy === 'shareScope' ? (
                 <UiGlyph
-                  icon={label === '共享' ? 'users' : label === '空间' ? 'user-group' : 'user'}
-                  className={label === '共享' ? 'tasks-queue-gshare' : undefined}
+                  icon={groupKey === '共享' ? 'users' : groupKey === '空间' ? 'user-group' : 'user'}
+                  className={groupKey === '共享' ? 'tasks-queue-gshare' : undefined}
                 />
               ) : groupBy === 'table' || groupBy === 'tablePath' ? (
                 <TableGlyph icon={tableIcon} className="size-4" />
@@ -435,8 +438,8 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
           <button
             type="button"
             className="tasks-icon-btn tasks-group-create"
-            aria-label={`在「${label}」分组中新增`}
-            title={groupCreateSeed(groupKey) ? `在「${label}」分组中新增` : '当前分组属性无法在新建时指定'}
+            aria-label={fsT('table.addInGroup', { label })}
+            title={groupCreateSeed(groupKey) ? fsT('table.addInGroup', { label }) : fsT('table.cannotCreateInGroup')}
             disabled={Boolean(creatingGroup) || !groupCreateSeed(groupKey)}
             onClick={() => void createInGroup(groupKey)}
           >
@@ -472,7 +475,7 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
           data-col-key={col.key}
           className={[pinClassFor(pin), 'fsdb-rownum-th'].filter(Boolean).join(' ')}
           style={thStyle}
-          aria-label="序号"
+          aria-label={fsT('table.rowNumber')}
         >
           <span className="fsdb-rownum-head">#</span>
         </th>
@@ -739,7 +742,7 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
           const text = scopeText(rawScope)
           const tone = scopeTone(rawScope)
           const hasExternal = Boolean((row as { hasExternal?: unknown }).hasExternal)
-          const tip = hasExternal ? `分享范围：${text}（已对外公开或邀请外部访客）` : `分享范围：${text}`
+          const tip = hasExternal ? fsT('browser.shareScopeExternalTip', { scope: text }) : fsT('browser.shareScopeTip', { scope: text })
           return { tone, text, tip }
         })()
       : undefined
@@ -747,7 +750,7 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
       ? (() => {
           const text = accessText(rawRole)
           const tone = accessTone(text)
-          return { tone, text, tip: `我的权限：${text}` }
+          return { tone, text, tip: fsT('browser.myAccessTip', { role: text }) }
         })()
       : undefined
     const prefetchPath = prefetchPathForRow(row)
@@ -1025,7 +1028,7 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
       return (
         <tr key="empty">
           <td colSpan={tablePaintRef.current.colSpan} className="fsdb-empty">
-            {error ? '加载失败' : tableHoldRef.current?.nodes === EMPTY_HOLD_NODES ? '' : listReadySent.current ? '暂无记录' : ''}
+            {error ? fsT('browser.loadFailed') : tableHoldRef.current?.nodes === EMPTY_HOLD_NODES ? '' : listReadySent.current ? fsT('browser.emptyRecords') : ''}
           </td>
         </tr>
       )
@@ -1087,7 +1090,7 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
                   <span className="fsdb-summary-val">{result.value}</span>
                 </>
               ) : (
-                <span className="fsdb-summary-hint">统计</span>
+                <span className="fsdb-summary-hint">{fsT('table.summary')}</span>
               )}
             </button>
           </td>
@@ -1127,7 +1130,7 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
               <button
                 type="button"
                 className="tasks-icon-btn"
-                aria-label="上一页"
+                aria-label={fsT('browser.prevPage')}
                 disabled={pageIndex <= 0}
                 onClick={() => setGroupPages((prev) => ({ ...prev, [node.groupKey]: Math.max(0, pageIndex - 1) }))}
               >
@@ -1136,7 +1139,7 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
               <button
                 type="button"
                 className="tasks-icon-btn"
-                aria-label="下一页"
+                aria-label={fsT('browser.nextPage')}
                 disabled={(pageIndex + 1) * pageSize >= node.count}
                 onClick={() => setGroupPages((prev) => ({ ...prev, [node.groupKey]: pageIndex + 1 }))}
               >

@@ -2,7 +2,9 @@ import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } 
 import { createPortal } from 'react-dom'
 import { Bars3BottomLeftIcon } from '@heroicons/react/16/solid'
 import { HeadlessDismiss, OutlineNav, scrollOutlineTarget } from '@biu/biu-ui'
+import { useT } from '@biu/public-i18n/react'
 import { headingElById, headingsFromRoot, sameOutlineItems } from './heading-outline.ts'
+import { FS_NAMESPACE } from './locales/index.ts'
 
 function detailMain(from: HTMLElement | null) {
   const stage = from?.closest('.fsdb-detail-stage')
@@ -25,6 +27,7 @@ function useSharePhone() {
 }
 
 export function HeadingOutline({ enabled }: { enabled: boolean }) {
+  const t = useT(FS_NAMESPACE)
   const mark = useRef<HTMLSpanElement>(null)
   const sheetRef = useRef<HTMLDivElement>(null)
   const [host, setHost] = useState<HTMLElement | null>(null)
@@ -68,6 +71,7 @@ export function HeadingOutline({ enabled }: { enabled: boolean }) {
   }, [])
 
   if (!enabled) return null
+  const outlineLabel = t('layout.outline.label')
   return (
     <>
       <span ref={mark} hidden aria-hidden="true" data-heading-outline-anchor="" />
@@ -78,8 +82,8 @@ export function HeadingOutline({ enabled }: { enabled: boolean }) {
                 <button
                   type="button"
                   className={`fsdb-share-outline-toggle${open ? ' is-open' : ''}`}
-                  title="标题大纲"
-                  aria-label="标题大纲"
+                  title={outlineLabel}
+                  aria-label={outlineLabel}
                   aria-expanded={open}
                   data-testid="heading-outline-toggle"
                   onClick={() => setOpen((value) => !value)}
@@ -88,7 +92,7 @@ export function HeadingOutline({ enabled }: { enabled: boolean }) {
                 </button>
                 {open ? (
                   <HeadlessDismiss onDismiss={() => setOpen(false)} insideRef={sheetRef}>
-                    <nav className="chat-outline-panel" aria-label="标题大纲" data-testid="heading-outline">
+                    <nav className="chat-outline-panel" aria-label={outlineLabel} data-testid="heading-outline">
                       {items.map((item) => (
                         <button
                           key={item.id}
@@ -105,7 +109,7 @@ export function HeadingOutline({ enabled }: { enabled: boolean }) {
               </div>
             ) : (
               <div className="heading-outline-host">
-                <OutlineNav items={items} label="标题大纲" testId="heading-outline" onSelect={go} />
+                <OutlineNav items={items} label={outlineLabel} testId="heading-outline" onSelect={go} />
               </div>
             ),
             host,

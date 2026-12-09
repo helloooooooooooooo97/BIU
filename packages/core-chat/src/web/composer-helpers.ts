@@ -13,6 +13,7 @@ import {
   editorWrapsInCompactRow,
   serializeComposer,
 } from './composer-tiptap.ts'
+import { tChat } from './locales/index.ts'
 
 export type ChatComposerTarget = {
   sessionId: string | null
@@ -291,8 +292,8 @@ export function composerPlaceholderExtension() {
       typeof ed.options.editorProps.attributes === 'object' &&
       'data-pending' in ed.options.editorProps.attributes &&
       ed.options.editorProps.attributes['data-pending'] === 'true'
-        ? 'Add a follow up…'
-        : 'Add a follow up',
+        ? tChat('composer.placeholderPending')
+        : tChat('composer.placeholder'),
   })
 }
 
@@ -405,7 +406,11 @@ export async function sendComposerPayload(
   pendingImages: PendingImage[],
 ): Promise<boolean | 'read-failed'> {
   const tools = [...picked]
-  const fallback = tools.length ? `请使用工具：${tools.join(', ')}` : pendingImages.length ? '（图片）' : ''
+  const fallback = tools.length
+    ? tChat('composer.useToolsFallback', { tools: tools.join(', ') })
+    : pendingImages.length
+      ? tChat('composer.imagePlaceholder')
+      : ''
   const text = editorText || fallback
   const packed = await readAllPendingImageDataUrls(pendingImages)
   if (!packed) return 'read-failed'

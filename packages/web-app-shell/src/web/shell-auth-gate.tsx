@@ -1,7 +1,10 @@
 import './shell-auth.css'
+import './locales/index.ts'
 import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
+import { getApiErrorCode, translateApiError } from '@biu/web-client/api-client'
 import { onAppEvent } from '@biu/web-client/app-events'
 import { syncWorkspaceEndpoint } from '@biu/web-client/workspace-transport'
+import { useT } from '@biu/public-i18n/react'
 import { BrandPrint, useBrandConfig } from '@biu/web-marketing-site/brand-mark'
 import { clearWorkspaceId, writeWorkspaceId } from './tenant-fetch.ts'
 import {
@@ -34,6 +37,7 @@ function setBrowserPath(path: string, mode: 'push' | 'replace' = 'push') {
 }
 
 export function AuthGate({ children }: { children: ReactNode }) {
+  const t = useT('shell')
   const brand = useBrandConfig()
   const initialRoute = readAuthRoute()
   const [token, setToken] = useState(readAccountToken)
@@ -100,7 +104,12 @@ export function AuthGate({ children }: { children: ReactNode }) {
     const attempt = (round: number) => {
       void confirm()
         .catch(async (err) => {
-          if (err instanceof Error && err.message === '不在这个空间') {
+          const code = getApiErrorCode(err)
+          if (
+            code === 'NOT_IN_WORKSPACE' ||
+            code === 'WORKSPACE_NOT_FOUND' ||
+            (err instanceof Error && err.message === '不在这个空间')
+          ) {
             clearWorkspaceId()
             return confirm()
           }
@@ -115,16 +124,16 @@ export function AuthGate({ children }: { children: ReactNode }) {
           if (isAuthFailure(err)) {
             // 凭证真的失效，才清 token。
             writeAccountToken('')
-            setError(err instanceof Error ? err.message : '登录已失效')
+            setError(translateApiError(err, t('auth.sessionExpired')))
             return
           }
           // 非凭证问题：保留 token，退避后重试，不踢出登录态。
           if (round < VERIFY_RETRY_DELAYS.length) {
-            setError('网络异常，正在重试')
+            setError(t('auth.networkRetrying'))
             timer = setTimeout(() => attempt(round + 1), VERIFY_RETRY_DELAYS[round])
             return
           }
-          setError('网络异常，未能确认登录状态')
+          setError(t('auth.networkVerifyFailed'))
         })
     }
     attempt(0)
@@ -148,7 +157,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
         setError('')
       })
       .catch((err) => {
-        if (live) setError(err instanceof Error ? err.message : '无法加入空间')
+        if (live) setError(translateApiError(err, t('auth.joinWorkspaceFailed')))
       })
       .finally(() => {
         if (live) setJoining(false)
@@ -156,7 +165,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
     return () => {
       live = false
     }
-  }, [token, verified, workspaceInvite])
+  }, [token, verified, workspaceInvite, t])
 
   useEffect(() => {
     if (!token || !verified) return
@@ -173,7 +182,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
     return (
       <Suspense fallback={
         <div className="auth-gate" data-testid="auth-gate">
-          <p className="auth-status">登录</p>
+          <p className="auth-status">{t('auth.login')}</p>
         </div>
       }>
         <MarketingSite
@@ -211,7 +220,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
         <div className="site-print" aria-hidden>
           <BrandPrint config={brand} />
         </div>
-        <p className="auth-status">正在验证登录状态</p>
+        <p className="auth-status">{t('auth.verifying')}</p>
       </div>
     )
   }
@@ -240,25 +249,25 @@ export function AuthGate({ children }: { children: ReactNode }) {
                 if (body.workspaceId) writeWorkspaceId(String(body.workspaceId))
                 setError('')
               })
-              .catch((err) => setError(err instanceof Error ? err.message : '临时访客链接无效'))
+              .catch((err) => setError(translateApiError(err, t('auth.guestLinkInvalid'))))
               .finally(() => setJoining(false))
           }}
         >
-          <h2>访客进入</h2>
+          <h2>{t('auth.guestTitle')}</h2>
           {error ? <p className="auth-error">{error}</p> : null}
           <label className="auth-label">
-            称呼
+            {t('auth.guestName')}
             <input
               className="auth-field"
               value={guestName}
               maxLength={40}
-              placeholder="可选"
+              placeholder={t('auth.guestNamePlaceholder')}
               data-testid="auth-guest-name"
               onChange={(event) => setGuestName(event.target.value)}
             />
           </label>
           <button type="submit" className="auth-go" disabled={joining}>
-            {joining ? '正在进入' : '进入'}
+            {joining ? t('auth.entering') : t('auth.enter')}
           </button>
         </form>
       ) : (
@@ -287,27 +296,27 @@ export function AuthGate({ children }: { children: ReactNode }) {
                   setAuthRoute(null)
                 }
               })
-              .catch((err) => setError(err instanceof Error ? err.message : '登录失败'))
+              .catch((err) => setError(translateApiError(err, t('auth.loginFailed'))))
           }}
         >
-          <h2>{mode === 'register' ? '注册' : '登录'}</h2>
-          {workspaceInvite ? <p className="auth-lead">登录或注册后加入这个空间。</p> : null}
+          <h2>{mode === 'register' ? t('auth.register') : t('auth.login')}</h2>
+          {workspaceInvite ? <p className="auth-lead">{t('auth.inviteLead')}</p> : null}
           {error ? <p className="auth-error">{error}</p> : null}
           {mode === 'register' ? (
             <label className="auth-label">
-              账号名
+              {t('auth.accountName')}
               <input
                 className="auth-field"
                 value={accountName}
                 maxLength={40}
-                placeholder="你的账号名（可选）"
+                placeholder={t('auth.accountNamePlaceholder')}
                 data-testid="auth-account-name"
                 onChange={(event) => setAccountName(event.target.value)}
               />
             </label>
           ) : null}
           <label className="auth-label">
-            邮箱
+            {t('auth.email')}
             <input
               className="auth-field"
               value={name}
@@ -320,19 +329,19 @@ export function AuthGate({ children }: { children: ReactNode }) {
             />
           </label>
           <label className="auth-label">
-            密码
+            {t('auth.password')}
             <input
               className="auth-field"
               type="password"
               value={password}
-              placeholder={mode === 'register' ? '至少 6 位' : '密码'}
+              placeholder={mode === 'register' ? t('auth.passwordPlaceholderRegister') : t('auth.passwordPlaceholderLogin')}
               autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
               data-testid="auth-password"
               onChange={(event) => setPassword(event.target.value)}
             />
           </label>
           <button type="submit" className="auth-go" data-testid="auth-submit">
-            {mode === 'register' ? '注册' : '登录'}
+            {mode === 'register' ? t('auth.register') : t('auth.login')}
           </button>
           <p className="auth-panel-footer">
             <button
@@ -341,11 +350,11 @@ export function AuthGate({ children }: { children: ReactNode }) {
               data-testid="auth-switch"
               onClick={() => goAuth(mode === 'login' ? 'register' : 'login')}
             >
-              {mode === 'register' ? '已有账号，去登录' : '没有账号，去注册'}
+              {mode === 'register' ? t('auth.switchToLogin') : t('auth.switchToRegister')}
             </button>
           </p>
           {workspaceInvite ? null : (
-            <button type="button" className="auth-back" onClick={leaveAuth}>返回</button>
+            <button type="button" className="auth-back" onClick={leaveAuth}>{t('auth.back')}</button>
           )}
         </form>
       )}

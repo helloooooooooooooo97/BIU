@@ -1,24 +1,38 @@
-function pad2(n: number): string {
-  return String(n).padStart(2, '0')
+import {
+  formatDateTimeIntl,
+  formatRelativeUnitIntl,
+  getLocale,
+  type Locale,
+} from '@biu/public-i18n'
+
+function capitalizeInitial(label: string): string {
+  if (!label) return label
+  const first = label.charAt(0)
+  return first >= 'a' && first <= 'z' ? first.toUpperCase() + label.slice(1) : label
 }
 
 /**
  * Compact relative timestamp for sidebar rows and notices:
- * - Today -> `HH:MM`
- * - Yesterday -> `昨天`
- * - Same year -> `MM/DD`
- * - Earlier years -> `YYYY/MM/DD`
+ * - Today -> `HH:MM` (24-hour)
+ * - Yesterday -> localized `Yesterday` / `昨天` via `Intl.RelativeTimeFormat`
+ * - Same year -> localized month/day (`01/07` in `zh-CN`, `01/07` in `en-US`)
+ * - Earlier years -> localized year/month/day (`2025/12/31` in `zh-CN`, `12/31/2025` in `en-US`)
  */
-export function formatRelativeTime(ts?: number, now = Date.now()): string {
+export function formatRelativeTime(
+  ts?: number,
+  now = Date.now(),
+  locale: Locale = getLocale(),
+): string {
   if (!ts || !Number.isFinite(ts) || ts <= 0) return ''
   const d = new Date(ts)
+  if (Number.isNaN(d.getTime())) return ''
   const cur = new Date(now)
   if (
     d.getFullYear() === cur.getFullYear() &&
     d.getMonth() === cur.getMonth() &&
     d.getDate() === cur.getDate()
   ) {
-    return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`
+    return formatDateTimeIntl(d, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }, locale)
   }
   const yest = new Date(cur.getFullYear(), cur.getMonth(), cur.getDate() - 1)
   if (
@@ -26,18 +40,24 @@ export function formatRelativeTime(ts?: number, now = Date.now()): string {
     d.getMonth() === yest.getMonth() &&
     d.getDate() === yest.getDate()
   ) {
-    return '昨天'
+    return capitalizeInitial(formatRelativeUnitIntl(-1, 'day', { locale, numeric: 'auto' }))
   }
-  if (d.getFullYear() === cur.getFullYear()) return `${pad2(d.getMonth() + 1)}/${pad2(d.getDate())}`
-  return `${d.getFullYear()}/${pad2(d.getMonth() + 1)}/${pad2(d.getDate())}`
+  if (d.getFullYear() === cur.getFullYear()) {
+    return formatDateTimeIntl(d, { month: '2-digit', day: '2-digit' }, locale)
+  }
+  return formatDateTimeIntl(d, { year: 'numeric', month: '2-digit', day: '2-digit' }, locale)
 }
 
 /**
  * Short localized timestamp for channel messages and forum posts:
- * - Same day -> `HH:MM` (`zh-CN`, 24-hour)
- * - Other days -> `M/D HH:MM` (`zh-CN`)
+ * - Same day -> `HH:MM` (24-hour)
+ * - Other days -> `<short date> HH:MM` formatted with active locale
  */
-export function formatShortDateTime(ts?: number, now = Date.now()): string {
+export function formatShortDateTime(
+  ts?: number,
+  now = Date.now(),
+  locale: Locale = getLocale(),
+): string {
   if (!ts) return ''
   const date = new Date(ts)
   if (Number.isNaN(date.getTime())) return ''
@@ -46,8 +66,12 @@ export function formatShortDateTime(ts?: number, now = Date.now()): string {
     date.getFullYear() === cur.getFullYear() &&
     date.getMonth() === cur.getMonth() &&
     date.getDate() === cur.getDate()
-  const time = date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+  const time = formatDateTimeIntl(
+    date,
+    { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' },
+    locale,
+  )
   if (sameDay) return time
-  const day = date.toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' })
+  const day = formatDateTimeIntl(date, { month: 'numeric', day: 'numeric' }, locale)
   return `${day} ${time}`
 }

@@ -1,10 +1,14 @@
 import { apiFetch } from '@biu/web-client/api-client'
 import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
 import { BoundedMap, registerWorkspaceCache } from '@biu/web-client/cache'
+import { t } from '@biu/public-i18n'
 import { useSyncExternalStore } from 'react'
 import { Service, type Context } from 'cordis'
 import { mergeInspectorBind, type SessionInspectorBind, type SessionGoal } from '@biu/types/session'
 import { captureLiveUiContext } from './live-ui-context.ts'
+import { SESSION_VIEW_I18N_NS, ensureSessionViewLocales } from './locales/index.ts'
+
+ensureSessionViewLocales()
 import {
   compactSessionEvents,
   projectNodes,
@@ -780,7 +784,9 @@ export class SessionViewService extends Service {
     try {
       const got = await fetchSessionTrajectoryApi(sessionId, { turns: TRAJECTORY_TAIL_TURNS })
       if (gen !== this.trajGen || this.value.sessionId !== sessionId) return
-      if (!got.ok || !got.body) throw new Error(`加载 trajectory 失败：${got.status}`)
+      if (!got.ok || !got.body) {
+        throw new Error(t('error.loadTrajectory', { status: got.status }, { ns: SESSION_VIEW_I18N_NS }))
+      }
       this.replace({
         trajectory: Array.isArray(got.body.rows) ? got.body.rows : [],
         trajectoryHasMore: Boolean(got.body.hasMore),
@@ -846,7 +852,9 @@ export class SessionViewService extends Service {
     this.replace({ trajectoryLoading: true })
     try {
       const got = await fetchSessionTrajectoryApi(sessionId, { beforeSeq, turns: TRAJECTORY_TAIL_TURNS })
-      if (!got.ok || !got.body) throw new Error(`加载更早 trajectory 失败：${got.status}`)
+      if (!got.ok || !got.body) {
+        throw new Error(t('error.loadOlderTrajectory', { status: got.status }, { ns: SESSION_VIEW_I18N_NS }))
+      }
       const older = Array.isArray(got.body.rows) ? got.body.rows : []
       if (!older.length) {
         this.replace({ trajectoryHasMore: false, trajectoryLoading: false })
@@ -914,7 +922,11 @@ export class SessionViewService extends Service {
     markSidebarMascotFresh(body.id)
     const parent = this.value.sessions.find((item) => item.id === sessionId)
     if (parent && !this.value.sessions.some((item) => item.id === body.id)) {
-      const nextTitle = body.title?.trim() || (parent.title ? `${parent.title}的副本` : parent.title)
+      const nextTitle =
+        body.title?.trim() ||
+        (parent.title
+          ? t('session.copyTitle', { title: parent.title }, { ns: SESSION_VIEW_I18N_NS })
+          : parent.title)
       this.replace({
         sessions: [
           {
@@ -1070,26 +1082,28 @@ export class SessionViewService extends Service {
     const effectiveKind: 'wake' | 'inject' =
       kind === 'inject' || (kind === 'wake' && busy && hasWake) ? 'inject' : 'wake'
     const imagePayload = pics.length ? { images: pics } : {}
+    const imageFallbackText = t('message.imageFallback', undefined, { ns: SESSION_VIEW_I18N_NS })
     const body: Record<string, unknown> =
       effectiveKind === 'inject'
-        ? { text: content || '（图片）', kind: 'inject', ...(tools.length ? { extraTools: tools } : {}), ...(liveContext ? { liveContext } : {}), ...imagePayload }
+        ? { text: content || imageFallbackText, kind: 'inject', ...(tools.length ? { extraTools: tools } : {}), ...(liveContext ? { liveContext } : {}), ...imagePayload }
         : {
-            text: content || '（图片）',
+            text: content || imageFallbackText,
             wait: false,
             ...(tools.length ? { extraTools: tools } : {}),
             ...(liveContext ? { liveContext } : {}),
             ...imagePayload,
           }
 
-    const localId = busy ? this.enqueueLocalInbox(effectiveKind, content || '（图片）') : null
+    const localId = busy ? this.enqueueLocalInbox(effectiveKind, content || imageFallbackText) : null
 
     if (effectiveKind === 'inject') {
       try {
         const { ok, status, data } = await postSessionMessageApi(sessionId, body)
         if (localId) this.removeLocalInbox(localId)
         if (!ok) {
-          this.replace({ error: data.error || `注入失败：${status}` })
-          throw new Error(data.error || `注入失败：${status}`)
+          const errMsg = data.error || t('error.injectFailed', { status }, { ns: SESSION_VIEW_I18N_NS })
+          this.replace({ error: errMsg })
+          throw new Error(errMsg)
         }
         if (Array.isArray(data.inbox)) this.setInbox(data.inbox, sessionId)
       } catch (error) {
@@ -1102,18 +1116,21 @@ export class SessionViewService extends Service {
     this.realtime.markBusyHold()
     this.setAgentStatus('running', undefined, sessionId)
     this.replace({ error: undefined })
-    if (!busy) this.realtime.paintOutgoingUser(sessionId, content || '（图片）', pics)
+    if (!busy) this.realtime.paintOutgoingUser(sessionId, content || imageFallbackText, pics)
     try {
       const { ok, status, data } = await postSessionMessageApi(sessionId, body)
       if (localId) this.removeLocalInbox(localId)
-      if (!ok) throw new Error(data.error || `发送失败：${status}`)
+      if (!ok) throw new Error(data.error || t('error.sendFailed', { status }, { ns: SESSION_VIEW_I18N_NS }))
       if (Array.isArray(data.inbox)) this.setInbox(data.inbox, data.sessionId ?? sessionId)
       // 服务端同步执行完（如 /goal 斜杠命令或瞬间结束）且明确回报 busy:false 时，立即结束乐观呼吸态
       if (data.busy === false) {
         this.setAgentStatus('idle', undefined, data.sessionId ?? sessionId)
       }
       // wait:false：HTTP 立刻返回，token / 状态走 WS。不要 GET 整页，会和首包 chunk 抢，看起来像先卡再整段弹出。
-      if (typeof data.text === 'string' && data.text.startsWith('模型调用失败：')) {
+      if (
+        typeof data.text === 'string' &&
+        (data.text.startsWith('模型调用失败：') || data.text.startsWith('Model call failed:'))
+      ) {
         this.replace({ error: data.text })
       }
     } catch (error) {
@@ -1169,7 +1186,7 @@ export class SessionViewService extends Service {
           if (this.value.error === 'unknown inbox item') this.replace({ error: undefined })
           return false
         }
-        this.replace({ error: data.error || `删除排队失败：${status}` })
+        this.replace({ error: data.error || t('error.dropInboxFailed', { status }, { ns: SESSION_VIEW_I18N_NS }) })
         return false
       }
       if (Array.isArray(data.inbox)) this.setInbox(data.inbox, sessionId)
@@ -1200,7 +1217,7 @@ export class SessionViewService extends Service {
           if (this.value.error === 'unknown inbox item') this.replace({ error: undefined })
           return false
         }
-        this.replace({ error: data.error || `修改排队失败：${status}` })
+        this.replace({ error: data.error || t('error.patchInboxFailed', { status }, { ns: SESSION_VIEW_I18N_NS }) })
         return false
       }
       if (Array.isArray(data.inbox)) this.setInbox(data.inbox, sessionId)
@@ -1241,7 +1258,7 @@ export class SessionViewService extends Service {
     if (!sessionId) return
     const { ok, data } = await postControlGoalApi(sessionId, action)
     if (!ok) {
-      this.replace({ error: data.error || `Goal ${action} 失败` })
+      this.replace({ error: data.error || t('error.goalControlFailed', { action }, { ns: SESSION_VIEW_I18N_NS }) })
       return
     }
     const goal = data.goal ?? undefined
@@ -1276,7 +1293,7 @@ export class SessionViewService extends Service {
     try {
       const { ok, status, data } = await postFlushInboxApi(sessionId)
       if (!ok) {
-        this.replace({ error: data.error || `冲刷队列失败：${status}` })
+        this.replace({ error: data.error || t('error.flushInboxFailed', { status }, { ns: SESSION_VIEW_I18N_NS }) })
         return false
       }
       if (Array.isArray(data.inbox)) this.setInbox(data.inbox, sessionId)

@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
 import { LockClosedIcon } from '@heroicons/react/16/solid'
+import type { TranslateFn } from '@biu/public-i18n'
+import { useT } from '@biu/public-i18n/react'
 import { runWithFinally } from '@biu/web-client/async-utils'
 import {
   cancelAccessRequest,
@@ -8,20 +10,24 @@ import {
   type AccessRequestItem,
   type AccessRequestRole,
 } from './authz-api.ts'
-import { roleActionLabel } from '../shared/authz-labels.ts'
+import { FS_NAMESPACE, fsT } from './locales/index.ts'
+import { localizedRoleActionLabel } from './share-controls.tsx'
 export { isAccessRequestableCollection } from './database-path.ts'
 
-export function accessRequestRoleOptions(collection: string): Array<{ value: AccessRequestRole; label: string }> {
+export function accessRequestRoleOptions(
+  collection: string,
+  t: TranslateFn = fsT,
+): Array<{ value: AccessRequestRole; label: string }> {
   if (collection === '/agents') {
     return [
-      { value: 'viewer', label: '可查看' },
-      { value: 'editor', label: '可编辑' },
+      { value: 'viewer', label: t('share.role.viewer') },
+      { value: 'editor', label: t('share.role.editor') },
     ]
   }
   return [
-    { value: 'viewer', label: '可查看' },
-    { value: 'commenter', label: '可评论' },
-    { value: 'editor', label: '可编辑' },
+    { value: 'viewer', label: t('share.role.viewer') },
+    { value: 'commenter', label: t('share.role.commenter') },
+    { value: 'editor', label: t('share.role.editor') },
   ]
 }
 
@@ -36,6 +42,7 @@ export function AccessRequestGate({
   onRetry?: () => void
   onBack?: () => void
 }) {
+  const t = useT(FS_NAMESPACE)
   const [role, setRole] = useState<AccessRequestRole>('editor')
   const [note, setNote] = useState('')
   const [pending, setPending] = useState<AccessRequestItem | null>(null)
@@ -60,7 +67,7 @@ export function AccessRequestGate({
     }
   }, [collection, recordId])
 
-  const options = accessRequestRoleOptions(collection)
+  const options = accessRequestRoleOptions(collection, t)
 
   async function submit() {
     if (busy) return
@@ -77,7 +84,7 @@ export function AccessRequestGate({
             setSubmittedSilent(true)
           }
         } catch (err) {
-          setError(err instanceof Error ? err.message : '申请发送失败')
+          setError(err instanceof Error ? err.message : t('access.request.sendFailed'))
         }
       },
       () => setBusy(false),
@@ -94,7 +101,7 @@ export function AccessRequestGate({
           await cancelAccessRequest(pending.id)
           setPending(null)
         } catch (err) {
-          setError(err instanceof Error ? err.message : '撤回失败')
+          setError(err instanceof Error ? err.message : t('access.request.cancelFailed'))
         }
       },
       () => setBusy(false),
@@ -137,9 +144,9 @@ export function AccessRequestGate({
             <LockClosedIcon aria-hidden className="size-4" />
           </span>
           <div>
-            <div style={{ fontSize: 15, fontWeight: 600 }}>暂无访问权限或内容不存在</div>
+            <div style={{ fontSize: 15, fontWeight: 600 }}>{t('access.request.title')}</div>
             <div style={{ fontSize: 12, color: 'var(--biu-color-text-muted)', marginTop: 2 }}>
-              如果这是空间内的受限内容，可向所有者申请权限；审批通过后系统会通知你。
+              {t('access.request.description')}
             </div>
           </div>
         </div>
@@ -156,9 +163,9 @@ export function AccessRequestGate({
                 lineHeight: 1.5,
               }}
             >
-              已发送权限申请（等待审批）
-              {pending ? ` · 申请角色：${roleActionLabel(pending.requestedRole)}` : ''}
-              {pending?.note ? ` · 留言：${pending.note}` : ''}
+              {t('access.request.pending')}
+              {pending ? t('access.request.pendingRole', { role: localizedRoleActionLabel(pending.requestedRole, t) }) : ''}
+              {pending?.note ? t('access.request.pendingNote', { note: pending.note }) : ''}
             </div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
               {onRetry ? (
@@ -177,7 +184,7 @@ export function AccessRequestGate({
                     cursor: 'pointer',
                   }}
                 >
-                  重试打开
+                  {t('access.request.retryOpen')}
                 </button>
               ) : null}
               {pending ? (
@@ -197,7 +204,7 @@ export function AccessRequestGate({
                     cursor: busy ? 'wait' : 'pointer',
                   }}
                 >
-                  撤回申请
+                  {t('access.request.cancel')}
                 </button>
               ) : null}
               {onBack ? (
@@ -215,7 +222,7 @@ export function AccessRequestGate({
                     cursor: 'pointer',
                   }}
                 >
-                  返回列表
+                  {t('access.request.backToList')}
                 </button>
               ) : null}
             </div>
@@ -223,9 +230,9 @@ export function AccessRequestGate({
         ) : (
           <div style={{ display: 'grid', gap: 10 }}>
             <label style={{ display: 'grid', gap: 4, fontSize: 12 }}>
-              <span style={{ color: 'var(--biu-color-text-muted)' }}>申请角色</span>
+              <span style={{ color: 'var(--biu-color-text-muted)' }}>{t('access.request.roleLabel')}</span>
               <select
-                aria-label="申请权限角色"
+                aria-label={t('access.request.roleAria')}
                 data-testid="fsdb-access-request-role"
                 value={role}
                 disabled={busy}
@@ -248,10 +255,10 @@ export function AccessRequestGate({
               </select>
             </label>
             <label style={{ display: 'grid', gap: 4, fontSize: 12 }}>
-              <span style={{ color: 'var(--biu-color-text-muted)' }}>申请说明（可选）</span>
+              <span style={{ color: 'var(--biu-color-text-muted)' }}>{t('access.request.noteLabel')}</span>
               <textarea
                 rows={2}
-                placeholder="说明为什么需要访问该内容…"
+                placeholder={t('access.request.notePlaceholder')}
                 data-testid="fsdb-access-request-note"
                 value={note}
                 disabled={busy}
@@ -284,7 +291,7 @@ export function AccessRequestGate({
                   cursor: busy ? 'wait' : 'pointer',
                 }}
               >
-                {busy ? '发送中…' : '申请权限'}
+                {busy ? t('access.request.submitting') : t('access.request.submit')}
               </button>
               {onBack ? (
                 <button
@@ -301,7 +308,7 @@ export function AccessRequestGate({
                     cursor: 'pointer',
                   }}
                 >
-                  返回列表
+                  {t('access.request.backToList')}
                 </button>
               ) : null}
             </div>
@@ -325,6 +332,7 @@ export function AccessUpgradeBar({
   collection: string
   recordId: string
 }) {
+  const t = useT(FS_NAMESPACE)
   const [pending, setPending] = useState<AccessRequestItem | null>(null)
   const [expanded, setExpanded] = useState(false)
   const [note, setNote] = useState('')
@@ -359,7 +367,7 @@ export function AccessUpgradeBar({
           if (res.request) setPending(res.request)
           setExpanded(false)
         } catch (err) {
-          setError(err instanceof Error ? err.message : '申请失败')
+          setError(err instanceof Error ? err.message : t('access.upgrade.failed'))
         }
       },
       () => setBusy(false),
@@ -376,7 +384,7 @@ export function AccessUpgradeBar({
           await cancelAccessRequest(pending.id)
           setPending(null)
         } catch (err) {
-          setError(err instanceof Error ? err.message : '撤回失败')
+          setError(err instanceof Error ? err.message : t('access.request.cancelFailed'))
         }
       },
       () => setBusy(false),
@@ -399,7 +407,9 @@ export function AccessUpgradeBar({
       }}
     >
       <span style={{ color: 'var(--biu-color-text-muted)' }}>
-        {pending ? `已申请${roleActionLabel(pending.requestedRole)}权限（待审批）` : '当前为只读权限'}
+        {pending
+          ? t('access.upgrade.pending', { role: localizedRoleActionLabel(pending.requestedRole, t) })
+          : t('access.upgrade.readOnly')}
       </span>
       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
         {pending ? (
@@ -419,13 +429,13 @@ export function AccessUpgradeBar({
               cursor: busy ? 'wait' : 'pointer',
             }}
           >
-            撤回申请
+            {t('access.request.cancel')}
           </button>
         ) : expanded ? (
           <>
             <input
               type="text"
-              placeholder="留言（可选）"
+              placeholder={t('access.upgrade.notePlaceholder')}
               value={note}
               disabled={busy}
               onChange={(e) => setNote(e.target.value)}
@@ -456,7 +466,7 @@ export function AccessUpgradeBar({
                 cursor: busy ? 'wait' : 'pointer',
               }}
             >
-              发送申请
+              {t('access.upgrade.send')}
             </button>
             <button
               type="button"
@@ -473,7 +483,7 @@ export function AccessUpgradeBar({
                 cursor: 'pointer',
               }}
             >
-              取消
+              {t('access.upgrade.cancelAction')}
             </button>
           </>
         ) : (
@@ -492,7 +502,7 @@ export function AccessUpgradeBar({
               cursor: 'pointer',
             }}
           >
-            申请编辑权限
+            {t('access.upgrade.requestEdit')}
           </button>
         )}
       </div>

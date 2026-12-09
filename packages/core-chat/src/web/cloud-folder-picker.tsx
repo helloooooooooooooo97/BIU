@@ -12,6 +12,8 @@ import { Button, Input, overlayPortalRoot, overlayZ } from '@biu/biu-ui'
 import { apiFetch } from '@biu/web-client/api-client'
 import { runWithFinally } from '@biu/web-client/async-utils'
 import type { ProjectViewService } from '@biu/web-slots/project-view'
+import { useT } from '@biu/public-i18n/react'
+import { CHAT_I18N_NS, tChat } from './locales/index.ts'
 
 type CloudFolderItem = {
   name: string
@@ -28,14 +30,14 @@ type CloudFolderListing = {
 
 const CLOUD_ROOT = '/workspace'
 
-function breadcrumbsFor(logicalPath: string): Array<{ label: string; path: string }> {
+function breadcrumbsFor(logicalPath: string, rootLabel: string): Array<{ label: string; path: string }> {
   const clean = logicalPath.trim().replace(/^\/+|\/+$/g, '')
   if (!clean || clean === 'workspace') {
-    return [{ label: '个人工作区', path: CLOUD_ROOT }]
+    return [{ label: rootLabel, path: CLOUD_ROOT }]
   }
   const rest = clean.startsWith('workspace/') ? clean.slice('workspace/'.length) : clean
   const segments = rest.split('/').filter(Boolean)
-  const out: Array<{ label: string; path: string }> = [{ label: '个人工作区', path: CLOUD_ROOT }]
+  const out: Array<{ label: string; path: string }> = [{ label: rootLabel, path: CLOUD_ROOT }]
   let acc = CLOUD_ROOT
   for (const seg of segments) {
     acc = `${acc}/${seg}`
@@ -44,10 +46,10 @@ function breadcrumbsFor(logicalPath: string): Array<{ label: string; path: strin
   return out
 }
 
-function labelForPath(logicalPath: string): string {
-  if (!logicalPath || logicalPath === CLOUD_ROOT) return '个人工作区'
+function labelForPath(logicalPath: string, rootLabel: string): string {
+  if (!logicalPath || logicalPath === CLOUD_ROOT) return rootLabel
   const parts = logicalPath.split('/').filter(Boolean)
-  return parts.at(-1) || '个人工作区'
+  return parts.at(-1) || rootLabel
 }
 
 function initialBrowsePath(boundPath?: string): string {
@@ -63,7 +65,7 @@ async function fetchCloudFolders(
     const qs = new URLSearchParams({ path: targetPath })
     const res = await apiFetch(`/api/workspace/folders?${qs.toString()}`)
     const body = (await res.json().catch(() => ({}))) as Partial<CloudFolderListing> & { error?: string }
-    if (!res.ok) return { ok: false, error: body.error || `加载目录失败：${res.status}` }
+    if (!res.ok) return { ok: false, error: body.error || tChat('cloudFolder.loadFailed', { status: res.status }) }
     return {
       ok: true,
       current: String(body.current || CLOUD_ROOT),
@@ -86,7 +88,7 @@ async function createCloudFolder(
       body: JSON.stringify({ parentPath, name }),
     })
     const body = (await res.json().catch(() => ({}))) as { folder?: CloudFolderItem; error?: string }
-    if (!res.ok || !body.folder) return { ok: false, error: body.error || `新建文件夹失败：${res.status}` }
+    if (!res.ok || !body.folder) return { ok: false, error: body.error || tChat('cloudFolder.createFailed', { status: res.status }) }
     return { ok: true, folder: body.folder }
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) }
@@ -114,6 +116,8 @@ export function CloudFolderPickerDialog({
   projectView: ProjectViewService
   onClose: () => void
 }) {
+  const t = useT(CHAT_I18N_NS)
+  const rootLabel = t('cloudFolder.personalWorkspace')
   const [currentPath, setCurrentPath] = useState<string>(() => initialBrowsePath(currentProjectPath))
   const [parentPath, setParentPath] = useState<string | null>(null)
   const [folders, setFolders] = useState<CloudFolderItem[]>([])
@@ -158,7 +162,7 @@ export function CloudFolderPickerDialog({
     return () => window.removeEventListener('keydown', onKeyDown, true)
   }, [onClose])
 
-  const crumbs = useMemo(() => breadcrumbsFor(currentPath), [currentPath])
+  const crumbs = useMemo(() => breadcrumbsFor(currentPath, rootLabel), [currentPath, rootLabel])
   const bindTarget = selectedPath ?? currentPath
 
   const handleCreate = async () => {
@@ -212,15 +216,15 @@ export function CloudFolderPickerDialog({
         <header className="flex items-start justify-between gap-3 border-b border-(--biu-color-border) px-4 py-3">
           <div className="min-w-0">
             <h2 id="cloud-folder-picker-title" className="text-[14px] font-semibold leading-5">
-              选择云端项目文件夹
+              {t('cloudFolder.dialogTitle')}
             </h2>
             <p className="mt-0.5 text-[12px] text-(--biu-color-text-muted)">
-              个人隔离工作区目录，同空间其他成员不可见
+              {t('cloudFolder.dialogSubtitle')}
             </p>
           </div>
           <button
             type="button"
-            aria-label="关闭"
+            aria-label={t('cloudFolder.close')}
             className="grid size-7 shrink-0 place-items-center rounded-md border-0 bg-transparent text-(--biu-color-text-muted) hover:bg-(--biu-color-bg-muted) hover:text-(--biu-color-text)"
             onClick={onClose}
           >
@@ -232,15 +236,15 @@ export function CloudFolderPickerDialog({
           {parentPath ? (
             <button
               type="button"
-              aria-label="返回上级"
-              title="返回上级"
+              aria-label={t('cloudFolder.goUp')}
+              title={t('cloudFolder.goUp')}
               className="grid size-6 shrink-0 place-items-center rounded border-0 bg-transparent text-(--biu-color-text-muted) hover:bg-(--biu-color-bg-muted) hover:text-(--biu-color-text)"
               onClick={() => void loadFolders(parentPath, null)}
             >
               <ArrowLeftIcon className="size-3.5" aria-hidden />
             </button>
           ) : null}
-          <nav className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto" aria-label="目录路径">
+          <nav className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto" aria-label={t('cloudFolder.pathNav')}>
             {crumbs.map((crumb, idx) => (
               <span key={crumb.path} className="flex shrink-0 items-center gap-0.5">
                 {idx > 0 ? <ChevronRightIcon className="size-3 text-(--biu-color-text-subtle)" aria-hidden /> : null}
@@ -258,17 +262,17 @@ export function CloudFolderPickerDialog({
           </nav>
         </div>
 
-        <div className="max-h-[260px] min-h-[160px] overflow-y-auto p-2" role="listbox" aria-label="云端文件夹列表">
+        <div className="max-h-[260px] min-h-[160px] overflow-y-auto p-2" role="listbox" aria-label={t('cloudFolder.listAria')}>
           {loading ? (
             <div className="flex h-[140px] items-center justify-center text-[12px] text-(--biu-color-text-muted)">
-              正在加载目录…
+              {t('cloudFolder.loading')}
             </div>
           ) : folders.length === 0 ? (
             <div className="flex h-[140px] flex-col items-center justify-center gap-1 px-4 text-center text-[12px] text-(--biu-color-text-muted)">
               <FolderIcon className="size-6 opacity-40" aria-hidden />
-              <span>当前目录还没有子文件夹</span>
+              <span>{t('cloudFolder.emptyTitle')}</span>
               <span className="text-[11px] text-(--biu-color-text-subtle)">
-                可在下方新建项目文件夹，或直接绑定「{labelForPath(currentPath)}」
+                {t('cloudFolder.emptyHint', { name: labelForPath(currentPath, rootLabel) })}
               </span>
             </div>
           ) : (
@@ -300,13 +304,13 @@ export function CloudFolderPickerDialog({
                     {isBound ? (
                       <span className="inline-flex items-center gap-0.5 text-[11px] text-(--biu-color-ink-blue)">
                         <CheckIcon className="size-3.5" aria-hidden />
-                        当前绑定
+                        {t('cloudFolder.currentBound')}
                       </span>
                     ) : null}
                     <button
                       type="button"
-                      aria-label={`进入 ${folder.name}`}
-                      title={`进入 ${folder.name}`}
+                      aria-label={t('cloudFolder.enterFolder', { name: folder.name })}
+                      title={t('cloudFolder.enterFolder', { name: folder.name })}
                       className="grid size-6 shrink-0 place-items-center rounded border-0 bg-transparent text-(--biu-color-text-muted) hover:bg-(--biu-color-bg-muted) hover:text-(--biu-color-text)"
                       onClick={(event) => {
                         event.stopPropagation()
@@ -326,8 +330,8 @@ export function CloudFolderPickerDialog({
           <div className="flex items-center gap-2">
             <Input
               value={newName}
-              placeholder="新建项目文件夹名称…"
-              aria-label="新建项目文件夹名称"
+              placeholder={t('cloudFolder.newPlaceholder')}
+              aria-label={t('cloudFolder.newAria')}
               data-testid="cloud-folder-new-input"
               className="flex-1 text-[12px]"
               disabled={creating}
@@ -346,7 +350,7 @@ export function CloudFolderPickerDialog({
               onClick={() => void handleCreate()}
             >
               <FolderPlusIcon className="size-3.5" aria-hidden />
-              <span>{creating ? '创建中…' : '新建'}</span>
+              <span>{creating ? t('cloudFolder.creating') : t('cloudFolder.create')}</span>
             </Button>
           </div>
           {error ? (
@@ -365,20 +369,20 @@ export function CloudFolderPickerDialog({
                 data-testid="cloud-folder-unbind-btn"
                 onClick={() => void handleUnbind()}
               >
-                解绑当前项目
+                {t('cloudFolder.unbindCurrent')}
               </Button>
             ) : null}
           </div>
           <div className="flex items-center gap-2">
             <Button variant="secondary" disabled={busy} onClick={onClose}>
-              取消
+              {t('cloudFolder.cancel')}
             </Button>
             <Button
               disabled={busy || loading}
               data-testid="cloud-folder-bind-btn"
               onClick={() => void handleBind()}
             >
-              {busy ? '绑定中…' : `绑定「${labelForPath(bindTarget)}」`}
+              {busy ? t('cloudFolder.binding') : t('cloudFolder.bindTarget', { name: labelForPath(bindTarget, rootLabel) })}
             </Button>
           </div>
         </footer>

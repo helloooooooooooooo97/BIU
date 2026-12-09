@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useT } from '@biu/public-i18n/react'
 import { Image } from '@biu/biu-ui'
+import { FS_NAMESPACE } from './locales/index.ts'
 import { ArrowUpTrayIcon, XMarkIcon } from '@heroicons/react/16/solid'
 import { asAttachmentList, asHttpHref, asImageSrcList, commitAttachments } from '@biu/type-file-system'
 import { LocalText } from './controls.tsx'
@@ -62,6 +64,7 @@ export function MediaField({
   compact?: boolean
   onCommit: (next: unknown) => void
 }) {
+  const t = useT(FS_NAMESPACE)
   const inputRef = useRef<HTMLInputElement>(null)
   const takeFilesRef = useRef<(picked: File[]) => Promise<void>>(async () => {})
   const [error, setError] = useState('')
@@ -77,11 +80,11 @@ export function MediaField({
     if (kind === 'url') return
     const nextPicked = kind === 'image' ? picked.filter((item) => item.type.startsWith('image/')) : picked
     if (kind === 'image' && !nextPicked.length) {
-      setError('请选择图片')
+      setError(t('cell.selectImage'))
       return
     }
     if (isFileListKind(kind) && !nextPicked.length) {
-      setError('请选择文件')
+      setError(t('cell.selectFile'))
       return
     }
     uploadPickedMedia(kind, nextPicked, collectionPath, recordId, fieldKey, filesRef.current)
@@ -132,7 +135,7 @@ export function MediaField({
     )
   }
 
-  const label = kind === 'image' ? '上传图片' : kind === 'document' ? '上传文档' : '上传附件'
+  const label = kind === 'image' ? t('cell.uploadImage') : kind === 'document' ? t('cell.uploadDocument') : t('cell.uploadAttachment')
 
   return (
     <div
@@ -149,7 +152,7 @@ export function MediaField({
               <button
                 type="button"
                 className="fsdb-media-remove"
-                aria-label="移除图片"
+                aria-label={t('cell.removeImage')}
                 onClick={() => commitImages(images.filter((_, i) => i !== index), onCommit)}
               >
                 <XMarkIcon aria-hidden className="size-3" />

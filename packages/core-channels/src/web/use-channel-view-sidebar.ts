@@ -25,6 +25,7 @@ import {
   saveChannelMessageAsPageSafe,
   type ChannelSummaryState,
 } from './channel-view-helpers.ts'
+import { tChannels } from './locales/index.ts'
 
 export function useChannelViewSidebar({
   channelId,
@@ -115,7 +116,8 @@ export function useChannelViewSidebar({
         loading: true,
         summary: '',
         messageCount: 0,
-        scopeLabel: unreadOnly ? '未读消息' : '近期消息',
+        scopeLabel: unreadOnly ? tChannels('summary.scopeUnread') : tChannels('summary.scopeRecent'),
+        unreadOnly,
         error: '',
       })
       void summarizeChannel(channelId, unreadOnly)
@@ -126,6 +128,7 @@ export function useChannelViewSidebar({
             summary: res.summary,
             messageCount: res.messageCount,
             scopeLabel: res.scopeLabel,
+            unreadOnly,
             error: '',
           })
         })
@@ -223,7 +226,11 @@ export function useChannelViewSidebar({
   )
 
   const handleSaveSummaryAsPage = useCallback(() => {
-    const title = `${channel?.name || '频道'} · ${summaryState.scopeLabel}总结`
+    const scope = summaryState.scopeLabel || tChannels('summary.scopeRecent')
+    const title = tChannels('summary.savePageTitle', {
+      channel: channel?.name || tChannels('common.channel'),
+      scope,
+    })
     void saveChannelContentAsPage(title, summaryState.summary)
       .then((created) => {
         setSavedPageNotice(created)

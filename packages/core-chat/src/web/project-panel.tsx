@@ -2,7 +2,9 @@ import { useSyncExternalStore } from 'react'
 import type { SlotProps } from '@biu/web-slots'
 import type { ProjectViewService, ProjectViewState } from '@biu/web-slots/project-view'
 import { FolderGlyph } from '@biu/web-session-view/folder-glyph'
+import { useT } from '@biu/public-i18n/react'
 import { CloudFolderPickerDialog } from './cloud-folder-picker.tsx'
+import { CHAT_I18N_NS } from './locales/index.ts'
 
 const EMPTY_PROJECT_VIEW_STATE: ProjectViewState = {
   sessionId: null,
@@ -20,15 +22,17 @@ function useProjectViewState(projectView: ProjectViewService | undefined): Proje
 
 /** 紧凑项目绑定：始终仅文件夹图标；未绑定虚线框，绑定后实线，无文字/高亮。 */
 export function SessionProjectPanel(props: SlotProps) {
+  const t = useT(CHAT_I18N_NS)
   const projectView = props.projectView as ProjectViewService
   const { sessionId, project, busy, pickerOpen, error } = useProjectViewState(projectView)
 
   if (!sessionId) {
+    const openFirstLabel = t('project.openSessionFirst')
     return (
       <div
         className="project-chip project-chip-icon-only project-chip-dashed project-chip-muted"
-        aria-label="先打开一个 Session"
-        data-dock-tip="先打开一个 Session"
+        aria-label={openFirstLabel}
+        data-dock-tip={openFirstLabel}
       >
         <FolderGlyph />
       </div>
@@ -36,6 +40,7 @@ export function SessionProjectPanel(props: SlotProps) {
   }
 
   const bound = Boolean(project)
+  const folderTip = bound ? t('project.folderWithName', { name: project!.name }) : t('project.bindFolder')
 
   return (
     <div className="project-chip-wrap">
@@ -43,8 +48,8 @@ export function SessionProjectPanel(props: SlotProps) {
         type="button"
         className={`project-chip project-chip-icon-only${bound ? '' : ' project-chip-dashed'}${busy ? ' is-busy' : ''}`}
         disabled={busy}
-        aria-label={bound ? `项目文件夹：${project!.name}` : '绑定项目文件夹'}
-        data-dock-tip={bound ? `项目文件夹：${project!.name}` : '绑定项目文件夹'}
+        aria-label={folderTip}
+        data-dock-tip={folderTip}
         onClick={() => void projectView.openFolderForSession(sessionId).catch(() => undefined)}
       >
         <FolderGlyph />

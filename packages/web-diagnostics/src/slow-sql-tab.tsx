@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import { CheckIcon, ClipboardDocumentIcon } from '@heroicons/react/16/solid'
 import { copyTextToClipboard } from '@biu/biu-ui/clipboard'
+import { useT } from '@biu/public-i18n/react'
+import { DIAGNOSTICS_I18N_NS, ensureDiagnosticsLocales } from './locales/index.ts'
 import {
   formatClock,
   formatCount,
@@ -9,14 +11,11 @@ import {
   type DiagnosticsSnapshot,
 } from './types.ts'
 
+ensureDiagnosticsLocales()
+
 export type SlowSqlSortKey = 'totalMs' | 'maxMs' | 'count' | 'p95Ms'
 
-const SORT_OPTIONS: Array<{ key: SlowSqlSortKey; label: string }> = [
-  { key: 'totalMs', label: '总耗时' },
-  { key: 'maxMs', label: '单次最大' },
-  { key: 'p95Ms', label: 'P95' },
-  { key: 'count', label: '执行次数' },
-]
+const SORT_KEYS: SlowSqlSortKey[] = ['totalMs', 'maxMs', 'p95Ms', 'count']
 
 function filterAndSortSql(
   rows: DiagnosticsSlowSqlItem[],
@@ -34,9 +33,17 @@ function filterAndSortSql(
 }
 
 export function DiagnosticsSlowSqlTab({ snapshot }: { snapshot: DiagnosticsSnapshot }) {
+  const t = useT(DIAGNOSTICS_I18N_NS)
   const [filterText, setFilterText] = useState('')
   const [sortKey, setSortKey] = useState<SlowSqlSortKey>('totalMs')
   const [copiedFingerprint, setCopiedFingerprint] = useState('')
+
+  const sortLabelFor = (key: SlowSqlSortKey): string => {
+    if (key === 'totalMs') return t('slowSql.sortTotalMs')
+    if (key === 'maxMs') return t('slowSql.sortMaxMs')
+    if (key === 'count') return t('slowSql.sortCount')
+    return 'P95'
+  }
 
   const rows = filterAndSortSql(snapshot.sqlite.topSlowSql, filterText, sortKey)
 
@@ -51,7 +58,7 @@ export function DiagnosticsSlowSqlTab({ snapshot }: { snapshot: DiagnosticsSnaps
     <div className="biu-diag-section" data-testid="diag-tab-slow-sql">
       {snapshot.sqlite.activeSql ? (
         <div className="biu-diag-banner is-warn" data-testid="diag-active-sql">
-          <div className="biu-diag-banner-title">当前正在执行的 SQL</div>
+          <div className="biu-diag-banner-title">{t('slowSql.activeSqlTitle')}</div>
           <code className="biu-diag-code">{snapshot.sqlite.activeSql}</code>
         </div>
       ) : null}
@@ -61,22 +68,22 @@ export function DiagnosticsSlowSqlTab({ snapshot }: { snapshot: DiagnosticsSnaps
           type="search"
           className="biu-diag-input"
           data-testid="diag-sql-filter"
-          placeholder="筛选 SQL 指纹或路由…"
+          placeholder={t('slowSql.filterPlaceholder')}
           value={filterText}
           onChange={(event) => setFilterText(event.target.value)}
         />
         <div className="biu-diag-controls">
-          <span className="biu-diag-select-label">排序</span>
-          <div className="biu-diag-seg" role="group" aria-label="慢 SQL 排序方式">
-            {SORT_OPTIONS.map((opt) => (
+          <span className="biu-diag-select-label">{t('slowSql.sortLabel')}</span>
+          <div className="biu-diag-seg" role="group" aria-label={t('slowSql.sortAria')}>
+            {SORT_KEYS.map((key) => (
               <button
-                key={opt.key}
+                key={key}
                 type="button"
-                data-testid={`diag-sql-sort-${opt.key}`}
-                className={`biu-diag-seg-btn${sortKey === opt.key ? ' is-active' : ''}`}
-                onClick={() => setSortKey(opt.key)}
+                data-testid={`diag-sql-sort-${key}`}
+                className={`biu-diag-seg-btn${sortKey === key ? ' is-active' : ''}`}
+                onClick={() => setSortKey(key)}
               >
-                {opt.label}
+                {sortLabelFor(key)}
               </button>
             ))}
           </div>
@@ -86,22 +93,22 @@ export function DiagnosticsSlowSqlTab({ snapshot }: { snapshot: DiagnosticsSnaps
       {rows.length === 0 ? (
         <div className="biu-diag-empty">
           {snapshot.sqlite.topSlowSql.length === 0
-            ? '暂未捕获到慢 SQL（默认阈值 15ms）'
-            : '没有匹配当前筛选条件的 SQL 指纹'}
+            ? t('slowSql.emptyNone')
+            : t('slowSql.emptyFiltered')}
         </div>
       ) : (
         <div className="biu-diag-table-wrap">
           <table className="biu-diag-table" data-testid="diag-slow-sql-table">
             <thead>
               <tr>
-                <th>SQL 指纹</th>
+                <th>{t('slowSql.colFingerprint')}</th>
                 <th className="is-num">
                   <button
                     type="button"
                     className={`biu-diag-th-btn${sortKey === 'count' ? ' is-active' : ''}`}
                     onClick={() => setSortKey('count')}
                   >
-                    次数{sortKey === 'count' ? ' ↓' : ''}
+                    {t('slowSql.colCount')}{sortKey === 'count' ? ' ↓' : ''}
                   </button>
                 </th>
                 <th className="is-num">
@@ -110,10 +117,10 @@ export function DiagnosticsSlowSqlTab({ snapshot }: { snapshot: DiagnosticsSnaps
                     className={`biu-diag-th-btn${sortKey === 'totalMs' ? ' is-active' : ''}`}
                     onClick={() => setSortKey('totalMs')}
                   >
-                    总耗时{sortKey === 'totalMs' ? ' ↓' : ''}
+                    {t('slowSql.colTotal')}{sortKey === 'totalMs' ? ' ↓' : ''}
                   </button>
                 </th>
-                <th className="is-num">均值</th>
+                <th className="is-num">{t('slowSql.colAvg')}</th>
                 <th className="is-num">
                   <button
                     type="button"
@@ -129,12 +136,12 @@ export function DiagnosticsSlowSqlTab({ snapshot }: { snapshot: DiagnosticsSnaps
                     className={`biu-diag-th-btn${sortKey === 'maxMs' ? ' is-active' : ''}`}
                     onClick={() => setSortKey('maxMs')}
                   >
-                    最大{sortKey === 'maxMs' ? ' ↓' : ''}
+                    {t('slowSql.colMax')}{sortKey === 'maxMs' ? ' ↓' : ''}
                   </button>
                 </th>
                 <th className="is-num">BUSY</th>
-                <th>最近路由</th>
-                <th className="is-num">最近触发</th>
+                <th>{t('slowSql.colLastRoute')}</th>
+                <th className="is-num">{t('slowSql.colLastSeen')}</th>
               </tr>
             </thead>
             <tbody>
@@ -148,7 +155,7 @@ export function DiagnosticsSlowSqlTab({ snapshot }: { snapshot: DiagnosticsSnaps
                         <button
                           type="button"
                           className={`biu-diag-copy-btn${isCopied ? ' is-copied' : ''}`}
-                          aria-label="复制 SQL 指纹"
+                          aria-label={t('slowSql.copyAria')}
                           onClick={() => void handleCopy(item.fingerprint)}
                         >
                           {isCopied ? (
@@ -156,7 +163,7 @@ export function DiagnosticsSlowSqlTab({ snapshot }: { snapshot: DiagnosticsSnaps
                           ) : (
                             <ClipboardDocumentIcon width={11} height={11} aria-hidden />
                           )}
-                          {isCopied ? '已复制' : '复制'}
+                          {isCopied ? t('common.copied') : t('common.copy')}
                         </button>
                       </div>
                     </td>

@@ -10,6 +10,7 @@ import {
   StopIcon,
 } from '@heroicons/react/16/solid'
 import { resolveSessionMascot, SidebarMascot } from '@biu/public-mascot'
+import { useT } from '@biu/public-i18n/react'
 import { useCordisService } from '@biu/web-slots'
 import { bindFloatingRect } from './comment-panel.tsx'
 import { computeInlineEditDiffStats } from './inline-edit-diff-plugin.ts'
@@ -18,6 +19,7 @@ import {
   getInlineEditSessionView,
   type InlineEditSessionViewLike,
 } from './inline-edit-session.ts'
+import { EDITOR_I18N_NS, tEditor } from './locales/index.ts'
 
 export { bindInlineEditSessionView }
 
@@ -109,7 +111,7 @@ async function consumeSseInlineEdit(
   onDelta?: (accumulated: string) => void,
 ): Promise<string> {
   const reader = res.body?.getReader()
-  if (!reader) throw new Error('原地修改流读取失败')
+  if (!reader) throw new Error(tEditor('inlineEdit.streamReadError'))
   const decoder = new TextDecoder()
   let buffer = ''
   let accumulated = ''
@@ -136,7 +138,7 @@ async function consumeSseInlineEdit(
     } else if (parsed.type === 'done' && typeof parsed.text === 'string') {
       doneText = parsed.text
     } else if (parsed.type === 'error') {
-      throw new Error(parsed.error || '原地修改失败')
+      throw new Error(parsed.error || tEditor('inlineEdit.failed'))
     }
   }
 
@@ -161,7 +163,7 @@ async function consumeSseInlineEdit(
 
   if (doneText !== null) return doneText
   const trimmed = accumulated.trim()
-  if (!trimmed) throw new Error('模型没有返回修改结果')
+  if (!trimmed) throw new Error(tEditor('inlineEdit.emptyResult'))
   return trimmed
 }
 
@@ -185,7 +187,7 @@ export async function requestInlineEdit(
   }
   const data = (await res.json().catch(() => ({}))) as { ok?: boolean; text?: string; error?: string }
   if (!res.ok || !data.ok || typeof data.text !== 'string') {
-    throw new Error(data.error || `原地修改失败 (${res.status})`)
+    throw new Error(data.error || tEditor('inlineEdit.failedWithStatus', { status: res.status }))
   }
   return data.text
 }
@@ -287,6 +289,7 @@ export function InlineEditPopover({
   onApply: (text: string, target: InlineEditTarget) => void
   onClose: () => void
 }) {
+  const t = useT(EDITOR_I18N_NS)
   const agent = useInlineEditAgent()
   const [phase, setPhase] = useState<InlineEditPhase>('prompt')
   const [instruction, setInstruction] = useState('')
@@ -511,12 +514,12 @@ export function InlineEditPopover({
         data-testid="editor-inline-edit"
         data-phase={phase}
         role="dialog"
-        aria-label="原地修改"
+        aria-label={t('inlineEdit.dialogAria')}
         style={{ top: pos.top, left: pos.left, width: pos.width, zIndex }}
         onMouseDown={(event) => event.stopPropagation()}
       >
         <div className="editor-inline-edit-row">
-          <span className="editor-inline-edit-avatar" title={agent?.title || 'AI 助手'}>
+          <span className="editor-inline-edit-avatar" title={agent?.title || t('inlineEdit.aiAssistant')}>
             {agent?.sessionId ? (
               <SidebarMascot
                 size={20}
@@ -535,14 +538,14 @@ export function InlineEditPopover({
             className="editor-inline-edit-input"
             placeholder={
               phase === 'review'
-                ? '继续微调，或直接回车接受…'
+                ? t('inlineEdit.placeholderReview')
                 : busy
-                  ? '正在生成修改…'
+                  ? t('inlineEdit.placeholderStreaming')
                   : target.selection
-                    ? '输入修改指令…'
-                    : '输入要生成的内容…'
+                    ? t('inlineEdit.placeholderEdit')
+                    : t('inlineEdit.placeholderGenerate')
             }
-            aria-label="原地修改指令"
+            aria-label={t('inlineEdit.inputAria')}
             value={instruction}
             disabled={busy}
             onChange={(e) => setInstruction(e.target.value)}
@@ -558,8 +561,8 @@ export function InlineEditPopover({
             <button
               type="button"
               className="editor-inline-edit-stop"
-              aria-label="停止生成"
-              title="停止生成 (Esc)"
+              aria-label={t('inlineEdit.stopAria')}
+              title={t('inlineEdit.stopTitle')}
               onClick={stopStreaming}
             >
               <StopIcon className="size-[13px]" aria-hidden />
@@ -568,7 +571,7 @@ export function InlineEditPopover({
             <button
               type="button"
               className="editor-inline-edit-submit"
-              aria-label={phase === 'review' ? '继续调整' : '发送'}
+              aria-label={phase === 'review' ? t('inlineEdit.refineAria') : t('inlineEdit.sendAria')}
               disabled={!instruction.trim()}
               onClick={submit}
             >
@@ -581,10 +584,10 @@ export function InlineEditPopover({
           <div className="editor-inline-edit-bar" data-testid="editor-inline-edit-streaming">
             <span className="editor-inline-edit-status">
               <ArrowPathIcon className="editor-inline-edit-spin" aria-hidden />
-              正在原地生成对比…
+              {t('inlineEdit.streamingStatus')}
             </span>
             <button type="button" className="editor-inline-edit-btn is-reject" onClick={stopStreaming}>
-              停止
+              {t('inlineEdit.stop')}
               <kbd className="editor-inline-edit-kbd">Esc</kbd>
             </button>
           </div>
@@ -599,26 +602,36 @@ export function InlineEditPopover({
                   data-testid="editor-inline-edit-stats"
                   title={
                     [
-                      diffStats.added > 0 ? `新增 ${diffStats.added} ${diffStats.mode === 'line' ? '段' : '字'}` : '',
-                      diffStats.removed > 0 ? `删除 ${diffStats.removed} ${diffStats.mode === 'line' ? '段' : '字'}` : '',
+                      diffStats.added > 0
+                        ? t('inlineEdit.statsAdded', {
+                            count: diffStats.added,
+                            unit: diffStats.mode === 'line' ? t('inlineEdit.unitLine') : t('inlineEdit.unitChar'),
+                          })
+                        : '',
+                      diffStats.removed > 0
+                        ? t('inlineEdit.statsRemoved', {
+                            count: diffStats.removed,
+                            unit: diffStats.mode === 'line' ? t('inlineEdit.unitLine') : t('inlineEdit.unitChar'),
+                          })
+                        : '',
                     ]
                       .filter(Boolean)
-                      .join('，')
+                      .join(t('inlineEdit.statsSep'))
                   }
                 >
                   {diffStats.added > 0 ? <span className="is-add">+{diffStats.added}</span> : null}
                   {diffStats.removed > 0 ? <span className="is-del">−{diffStats.removed}</span> : null}
-                  <span className="is-unit">{diffStats.mode === 'line' ? '段' : '字'}</span>
+                  <span className="is-unit">{diffStats.mode === 'line' ? t('inlineEdit.unitLine') : t('inlineEdit.unitChar')}</span>
                 </span>
               ) : null}
               <button
                 type="button"
                 className="editor-inline-edit-btn is-subtle"
-                aria-label="重新生成"
+                aria-label={t('inlineEdit.retryAria')}
                 onClick={retry}
               >
                 <ArrowPathIcon className="size-[12px]" aria-hidden />
-                重试
+                {t('inlineEdit.retry')}
               </button>
             </div>
             <div className="editor-inline-edit-bar-right">
@@ -628,7 +641,7 @@ export function InlineEditPopover({
                 data-testid="editor-inline-edit-reject"
                 onClick={reject}
               >
-                拒绝
+                {t('inlineEdit.reject')}
                 <kbd className="editor-inline-edit-kbd">Esc</kbd>
               </button>
               <button
@@ -637,7 +650,7 @@ export function InlineEditPopover({
                 data-testid="editor-inline-edit-accept"
                 onClick={accept}
               >
-                接受
+                {t('inlineEdit.accept')}
                 <kbd className="editor-inline-edit-kbd">
                   <span>{modKey}</span>
                   <ReturnKeyIcon />

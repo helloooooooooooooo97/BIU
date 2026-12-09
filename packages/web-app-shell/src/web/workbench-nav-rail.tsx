@@ -7,6 +7,9 @@ import {
   useState,
   type MouseEvent,
 } from 'react'
+import { t as i18nT } from '@biu/public-i18n'
+import { useI18n } from '@biu/public-i18n/react'
+import './locales/index.ts'
 import {
   CheckIcon,
   DocumentTextIcon,
@@ -38,24 +41,24 @@ export const COLLECTION_STAR_VIEW_ID = '__collection__'
 
 type HomeAddTab = 'all' | 'pages' | 'views' | 'agents' | 'catalog'
 
-const HOME_ADD_TABS: Array<{ id: HomeAddTab; label: string }> = [
-  { id: 'all', label: '全部' },
-  { id: 'pages', label: '页面' },
-  { id: 'views', label: '视图' },
-  { id: 'agents', label: '代理' },
-  { id: 'catalog', label: '目录' },
+const HOME_ADD_TABS: Array<{ id: HomeAddTab; labelKey: string }> = [
+  { id: 'all', labelKey: 'workbench.navRail.tabAll' },
+  { id: 'pages', labelKey: 'workbench.navRail.tabPages' },
+  { id: 'views', labelKey: 'workbench.navRail.tabViews' },
+  { id: 'agents', labelKey: 'workbench.navRail.tabAgents' },
+  { id: 'catalog', labelKey: 'workbench.navRail.tabCatalog' },
 ]
 
 export type HomeSection = 'home' | 'catalog'
 
 const HOME_RAIL_ITEMS: Array<{
   id: HomeSection
-  label: string
-  title: string
+  labelKey: string
+  titleKey: string
   Icon: typeof HomeIcon
 }> = [
-  { id: 'home', label: '主页', title: 'Notion 风格工作台主页', Icon: HomeIcon },
-  { id: 'catalog', label: '目录', title: '完整数据目录表格', Icon: TableCellsIcon },
+  { id: 'home', labelKey: 'workbench.navRail.home', titleKey: 'workbench.navRail.homeTitle', Icon: HomeIcon },
+  { id: 'catalog', labelKey: 'workbench.navRail.catalog', titleKey: 'workbench.navRail.catalogTitle', Icon: TableCellsIcon },
 ]
 
 export type StarredViewItem = { path: string; viewId: string; name?: string }
@@ -154,7 +157,7 @@ export function normalizePinnedAgents(raw: unknown): string[] {
   return out
 }
 
-function rowTitle(row: Record<string, unknown>, fallback = '未命名') {
+function rowTitle(row: Record<string, unknown>, fallback = i18nT('shell:workbench.home.unnamed')) {
   const raw = String(row.title ?? row.name ?? row.label ?? '').trim()
   return raw || fallback
 }
@@ -224,7 +227,7 @@ async function fetchNavRailRecentCandidates(signal: AbortSignal): Promise<{
         return [
           {
             id,
-            title: rowTitle(row, '未命名页面'),
+            title: rowTitle(row, i18nT('shell:workbench.home.unnamedPage')),
             emoji: normalizeRecordIconValue(row.emoji) || undefined,
             updatedAt: recordUpdatedAt(row),
           },
@@ -243,7 +246,7 @@ async function fetchNavRailRecentCandidates(signal: AbortSignal): Promise<{
         return [
           {
             id,
-            title: rowTitle(row, '未命名视图'),
+            title: rowTitle(row, i18nT('shell:workbench.home.unnamedView')),
             tablePath,
             viewId,
             updatedAt: recordUpdatedAt(row),
@@ -288,6 +291,7 @@ export const WorkbenchNavRail = memo(function WorkbenchNavRail({
   recentPages: externalRecentPages,
   recentViews: externalRecentViews,
 }: WorkbenchNavRailProps) {
+  const { t, locale } = useI18n('shell')
   const [starredViews, setStarredViews] = useState<StarredViewItem[]>([])
   const [starredRecords, setStarredRecords] = useState<StarredRecordItem[]>([])
   const [pinnedAgents, setPinnedAgents] = useState<string[]>([])
@@ -342,16 +346,18 @@ export const WorkbenchNavRail = memo(function WorkbenchNavRail({
 
   const enrichedOffers = useMemo(
     () =>
-      homeOffers.map((item) => {
-        const meta = inspectorCollectionMeta(item.id, item.label, item.description)
-        return {
-          item,
-          path: meta.path,
-          group: meta.group,
-          description: meta.description,
-        }
-      }),
-    [homeOffers],
+      locale
+        ? homeOffers.map((item) => {
+            const meta = inspectorCollectionMeta(item.id, item.label, item.description)
+            return {
+              item,
+              path: meta.path,
+              group: meta.group,
+              description: meta.description,
+            }
+          })
+        : [],
+    [homeOffers, locale],
   )
 
   const collectionLabelByPath = useMemo(() => {
@@ -469,7 +475,11 @@ export const WorkbenchNavRail = memo(function WorkbenchNavRail({
             title: hit.title,
             subtitle:
               collectionLabelByPath.get(path) ||
-              (hit.kind === 'plugin' ? '插件' : hit.kind === 'tag' ? '标签' : '页面'),
+              (hit.kind === 'plugin'
+                ? t('search.scope.plugin')
+                : hit.kind === 'tag'
+                  ? t('search.scope.tag')
+                  : t('search.scope.page')),
             ...(hit.emoji ? { emoji: hit.emoji } : {}),
             added: starredRecordKeys.has(`${path}::${hit.id}`),
           })
@@ -483,7 +493,7 @@ export const WorkbenchNavRail = memo(function WorkbenchNavRail({
               path: tablePath,
               viewId,
               title: hit.title,
-              subtitle: `${collectionLabelByPath.get(tablePath) || tablePath} · 视图`,
+              subtitle: t('workbench.navRail.subView', { collection: collectionLabelByPath.get(tablePath) || tablePath }),
               added: starredViewKeys.has(`${tablePath}::${viewId}`),
             })
           }
@@ -493,7 +503,7 @@ export const WorkbenchNavRail = memo(function WorkbenchNavRail({
             kind: 'agent',
             id: hit.id,
             title: hit.title,
-            subtitle: '代理',
+            subtitle: t('search.scope.session'),
             mascot: hit.mascot,
             added: pinnedAgentSet.has(hit.id) || starredRecordKeys.has(`/agents::${hit.id}`),
           })
@@ -508,7 +518,7 @@ export const WorkbenchNavRail = memo(function WorkbenchNavRail({
             path: '/pages',
             recordId: page.id,
             title: page.title,
-            subtitle: '页面',
+            subtitle: t('search.scope.page'),
             ...(page.emoji ? { emoji: page.emoji } : {}),
             added: starredRecordKeys.has(`/pages::${page.id}`),
           })
@@ -522,7 +532,7 @@ export const WorkbenchNavRail = memo(function WorkbenchNavRail({
             path: view.tablePath,
             viewId: view.viewId,
             title: view.title,
-            subtitle: `${collectionLabelByPath.get(view.tablePath) || view.tablePath} · 视图`,
+            subtitle: t('workbench.navRail.subView', { collection: collectionLabelByPath.get(view.tablePath) || view.tablePath }),
             added: starredViewKeys.has(`${view.tablePath}::${view.viewId}`),
           })
         }
@@ -535,7 +545,7 @@ export const WorkbenchNavRail = memo(function WorkbenchNavRail({
             kind: 'agent',
             id: session.id,
             title,
-            subtitle: '代理',
+            subtitle: t('search.scope.session'),
             mascot: session.mascot,
             added: pinnedAgentSet.has(session.id) || starredRecordKeys.has(`/agents::${session.id}`),
           })
@@ -555,7 +565,7 @@ export const WorkbenchNavRail = memo(function WorkbenchNavRail({
           kind: 'collection',
           path: offer.path,
           title: offer.item.label,
-          subtitle: `${offer.group} · 目录`,
+          subtitle: t('workbench.navRail.subCatalog', { group: offer.group }),
           Icon: offer.item.Icon,
           added: starredViewKeys.has(`${offer.path}::${COLLECTION_STAR_VIEW_ID}`),
         })
@@ -575,6 +585,7 @@ export const WorkbenchNavRail = memo(function WorkbenchNavRail({
     sessions,
     starredRecords,
     starredViews,
+    t,
   ])
 
   const handleSelectSection = useCallback(
@@ -597,7 +608,7 @@ export const WorkbenchNavRail = memo(function WorkbenchNavRail({
     <div className="workbench-home-rail-dock" data-testid="workbench-home-rail-dock">
       <nav
         className="workbench-home-rail"
-        aria-label="主页内容导航"
+        aria-label={t('workbench.navRail.aria')}
         data-testid="workbench-home-rail"
       >
         {HOME_RAIL_ITEMS.map((navItem) => {
@@ -609,8 +620,8 @@ export const WorkbenchNavRail = memo(function WorkbenchNavRail({
               type="button"
               className={`workbench-home-rail-btn${active ? ' is-active' : ''}`}
               aria-current={active ? 'page' : undefined}
-              aria-label={navItem.label}
-              title={navItem.title}
+              aria-label={t(navItem.labelKey)}
+              title={t(navItem.titleKey)}
               data-testid={`workbench-home-nav-${navItem.id}`}
               onClick={(event) => handleSelectSection(navItem.id, event)}
             >
@@ -655,10 +666,10 @@ export const WorkbenchNavRail = memo(function WorkbenchNavRail({
           ref={addBtnRef}
           type="button"
           className={`workbench-home-rail-btn workbench-home-rail-add${addOpen ? ' is-active' : ''}`}
-          aria-label="添加内容到主页"
+          aria-label={t('workbench.navRail.addAria')}
           aria-haspopup="dialog"
           aria-expanded={addOpen}
-          title="添加页面、视图、代理或目录到主页"
+          title={t('workbench.navRail.addTitle')}
           data-testid="workbench-home-rail-add"
           onClick={() => {
             const next = !addOpen
@@ -689,15 +700,15 @@ export const WorkbenchNavRail = memo(function WorkbenchNavRail({
           <div
             className="workbench-home-add-popover"
             role="dialog"
-            aria-label="添加到主页"
+            aria-label={t('workbench.navRail.addPopoverTitle')}
             data-testid="workbench-home-add-popover"
           >
             <div className="workbench-home-add-head">
-              <span className="workbench-home-add-title">添加到主页</span>
+              <span className="workbench-home-add-title">{t('workbench.navRail.addPopoverTitle')}</span>
               <button
                 type="button"
                 className="workbench-home-add-close"
-                aria-label="关闭添加到主页"
+                aria-label={t('workbench.navRail.addCloseAria')}
                 onClick={() => setAddOpen(false)}
               >
                 <XMarkIcon className="size-3.5" aria-hidden />
@@ -712,22 +723,22 @@ export const WorkbenchNavRail = memo(function WorkbenchNavRail({
                 className="workbench-home-add-input"
                 value={addQuery}
                 onChange={(event) => setAddQuery(event.target.value)}
-                placeholder="搜索页面、视图、代理或目录..."
-                aria-label="搜索可添加到主页的内容"
+                placeholder={t('workbench.navRail.addSearchPlaceholder')}
+                aria-label={t('workbench.navRail.addSearchAria')}
                 data-testid="workbench-home-add-search"
               />
               {addQuery ? (
                 <button
                   type="button"
                   className="workbench-home-add-clear"
-                  aria-label="清空搜索"
+                  aria-label={t('workbench.home.clearSearchAria')}
                   onClick={() => setAddQuery('')}
                 >
                   <XMarkIcon className="size-3" aria-hidden />
                 </button>
               ) : null}
             </div>
-            <div className="workbench-home-add-tabs" role="tablist" aria-label="添加内容分类">
+            <div className="workbench-home-add-tabs" role="tablist" aria-label={t('workbench.navRail.addTabsAria')}>
               {HOME_ADD_TABS.map((tab) => (
                 <button
                   key={tab.id}
@@ -738,13 +749,13 @@ export const WorkbenchNavRail = memo(function WorkbenchNavRail({
                   data-testid={`workbench-home-add-tab-${tab.id}`}
                   onClick={() => setAddTab(tab.id)}
                 >
-                  {tab.label}
+                  {t(tab.labelKey)}
                 </button>
               ))}
             </div>
             <div className="workbench-home-add-list">
               {addSearchBusy && !addCandidates.length ? (
-                <div className="workbench-home-add-empty">搜索中…</div>
+                <div className="workbench-home-add-empty">{t('workbench.home.searching')}</div>
               ) : addCandidates.length ? (
                 addCandidates.map((item) => {
                   const ColIcon = item.kind === 'collection' ? (item.Icon ?? Squares2X2Icon) : null
@@ -788,12 +799,12 @@ export const WorkbenchNavRail = memo(function WorkbenchNavRail({
                         {item.added ? (
                           <>
                             <CheckIcon className="size-3 shrink-0" aria-hidden />
-                            <span>已添加</span>
+                            <span>{t('workbench.navRail.added')}</span>
                           </>
                         ) : (
                           <>
                             <PlusIcon className="size-3 shrink-0" aria-hidden />
-                            <span>添加</span>
+                            <span>{t('workbench.navRail.add')}</span>
                           </>
                         )}
                       </span>
@@ -802,12 +813,12 @@ export const WorkbenchNavRail = memo(function WorkbenchNavRail({
                 })
               ) : (
                 <div className="workbench-home-add-empty">
-                  {addQuery.trim() ? `未找到「${addQuery.trim()}」` : '暂无可添加内容'}
+                  {addQuery.trim() ? t('workbench.navRail.notFound', { query: addQuery.trim() }) : t('workbench.navRail.empty')}
                 </div>
               )}
             </div>
             <div className="workbench-home-add-foot">
-              <span>页面/视图/代理展示在「我的收藏」，目录添加到左侧导航栏</span>
+              <span>{t('workbench.navRail.footerHint')}</span>
             </div>
           </div>
         </HeadlessPopover>

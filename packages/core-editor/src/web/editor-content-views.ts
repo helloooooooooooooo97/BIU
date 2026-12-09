@@ -1,14 +1,39 @@
 import { CodeBracketIcon, DocumentTextIcon, ListBulletIcon, TableCellsIcon } from '@heroicons/react/16/solid'
-import type { FsDetailTools, FsRecordContentView } from '@biu/type-file-system/ui'
+import type { FsContentProps, FsDetailTools, FsRecordContentView } from '@biu/type-file-system/ui'
+import type { ComponentType } from 'react'
 import { kindLabel } from './block-kind-label.ts'
 import { EditorDetailSearch } from './editor-detail-search.tsx'
+import { tEditor } from './locales/index.ts'
+
+function contentView(id: string, key: string, Icon: FsRecordContentView['Icon']): FsRecordContentView {
+  return {
+    id,
+    get label() {
+      return tEditor(key)
+    },
+    Icon,
+    plugin: 'core-editor',
+  }
+}
 
 export const EDITOR_CONTENT_VIEWS: FsRecordContentView[] = [
-  { id: 'doc', label: '文档', Icon: DocumentTextIcon, plugin: 'core-editor' },
-  { id: 'outline', label: '大纲', Icon: ListBulletIcon, plugin: 'core-editor' },
-  { id: 'table', label: '表格', Icon: TableCellsIcon, plugin: 'core-editor' },
-  { id: 'source', label: '源码', Icon: CodeBracketIcon, plugin: 'core-editor' },
+  contentView('doc', 'view.doc', DocumentTextIcon),
+  contentView('outline', 'view.outline', ListBulletIcon),
+  contentView('table', 'view.table', TableCellsIcon),
+  contentView('source', 'view.source', CodeBracketIcon),
 ]
+
+export function editorContentViewsWithBody(Body: ComponentType<FsContentProps>): FsRecordContentView[] {
+  return EDITOR_CONTENT_VIEWS.map((view) => ({
+    id: view.id,
+    get label() {
+      return view.label
+    },
+    Icon: view.Icon,
+    plugin: view.plugin,
+    Body,
+  }))
+}
 
 const FILTER_KINDS = [
   'paragraph',
@@ -24,14 +49,30 @@ const FILTER_KINDS = [
   'image',
 ]
 
+function sortItem(id: string, key: string) {
+  return {
+    id,
+    get label() {
+      return tEditor(key)
+    },
+  }
+}
+
 export const EDITOR_DETAIL_TOOLS: FsDetailTools = {
   Search: EditorDetailSearch,
   sorts: [
-    { id: 'doc', label: '原文顺序' },
-    { id: 'title-asc', label: '按标题 A→Z' },
-    { id: 'title-desc', label: '按标题 Z→A' },
-    { id: 'kind', label: '按块类型' },
+    sortItem('doc', 'sort.doc'),
+    sortItem('title-asc', 'sort.titleAsc'),
+    sortItem('title-desc', 'sort.titleDesc'),
+    sortItem('kind', 'sort.kind'),
   ],
-  filters: FILTER_KINDS.map((id) => ({ id, label: kindLabel(id) })),
-  filterAllLabel: '全部类型',
+  filters: FILTER_KINDS.map((id) => ({
+    id,
+    get label() {
+      return kindLabel(id)
+    },
+  })),
+  get filterAllLabel() {
+    return tEditor('detailTools.filterAll')
+  },
 }

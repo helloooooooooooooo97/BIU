@@ -1,5 +1,7 @@
 import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
 import { BoundedMap, KeyedSingleflight, registerWorkspaceCache } from '@biu/web-client/cache'
+import { formatDateTimeIntl } from '@biu/public-i18n'
+import { useT } from '@biu/public-i18n/react'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
@@ -25,6 +27,7 @@ import { PageBlockStage } from '@biu/core-editor/page-blocks-stage'
 import { getBlockEditor, useBlockEditorVersion } from '@biu/core-editor/service'
 import { isPageBlockId, pageBlockRecordId, parsePageBlockRecordId } from '@biu/core-editor/page-block-fence'
 import type { PickRef } from '@biu/core-pick/web'
+import { PAGE_I18N_NS, tPage } from './locales/index.ts'
 import { openBlockInInspector, openSourcePage, pageLabelOf, pageNameFromRecord } from './page-blocks-view.tsx'
 
 export const CHAT_MESSAGE_EMBED_SLOT = 'channel-message-embed'
@@ -43,14 +46,46 @@ export type ChatEmbedSlotProps = {
 export type GrantRole = 'viewer' | 'commenter' | 'editor' | 'manager'
 
 export const GRANT_ROLE_OPTIONS: Array<{ role: GrantRole; label: string; desc: string }> = [
-  { role: 'editor', label: '可编辑', desc: '默认 · 可查看、评论并修改正文' },
-  { role: 'manager', label: '可管理', desc: '可查看、编辑并管理分享与权限' },
-  { role: 'commenter', label: '可评论', desc: '可查看并发表评论' },
-  { role: 'viewer', label: '可查看', desc: '仅可浏览页面内容' },
+  {
+    role: 'editor',
+    get label() {
+      return tPage('role.editor')
+    },
+    get desc() {
+      return tPage('role.editorDesc')
+    },
+  },
+  {
+    role: 'manager',
+    get label() {
+      return tPage('role.manager')
+    },
+    get desc() {
+      return tPage('role.managerDesc')
+    },
+  },
+  {
+    role: 'commenter',
+    get label() {
+      return tPage('role.commenter')
+    },
+    get desc() {
+      return tPage('role.commenterDesc')
+    },
+  },
+  {
+    role: 'viewer',
+    get label() {
+      return tPage('role.viewer')
+    },
+    get desc() {
+      return tPage('role.viewerDesc')
+    },
+  },
 ]
 
 export function grantRoleLabel(role: GrantRole): string {
-  return GRANT_ROLE_OPTIONS.find((item) => item.role === role)?.label ?? '可编辑'
+  return GRANT_ROLE_OPTIONS.find((item) => item.role === role)?.label ?? tPage('role.editor')
 }
 
 type PreviewFetchResult<T> =
@@ -85,7 +120,13 @@ async function probePreviewStatus(path: string): Promise<PreviewStatusProbe | nu
 }
 
 function isAlreadyAuthorizedError(message: string): boolean {
-  return message.includes('已经拥有') || message.includes('更高权限')
+  const lower = message.toLowerCase()
+  return (
+    message.includes('已经拥有') ||
+    message.includes('已拥有该权限') ||
+    message.includes('更高权限') ||
+    (lower.includes('already') && lower.includes('access'))
+  )
 }
 
 const CACHE_TTL_MS = 15_000
@@ -212,8 +253,8 @@ export function resolveBlockRecordId(pick: PickRef | undefined): string | null {
 export function extractMarkdownExcerpt(raw: unknown, maxChars = 160): string {
   if (typeof raw !== 'string' || !raw.trim()) return ''
   let text = raw
-    .replace(/^:::(?:editorBlock|pageBlock)[^\n]*\n[\s\S]*?\n:::/gm, '[组件]')
-    .replace(/```[\s\S]*?```/g, '[代码]')
+    .replace(/^:::(?:editorBlock|pageBlock)[^\n]*\n[\s\S]*?\n:::/gm, tPage('excerpt.block'))
+    .replace(/```[\s\S]*?```/g, tPage('excerpt.code'))
     .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
     .replace(/\[@[^\]]*label="([^"]+)"[^\]]*\]/g, '@$1')
@@ -264,14 +305,10 @@ type RecordTagSummary = {
 
 export function formatPropValue(val: unknown): string {
   if (val == null) return ''
-  if (typeof val === 'boolean') return val ? '是' : '否'
+  if (typeof val === 'boolean') return val ? tPage('prop.yes') : tPage('prop.no')
   if (typeof val === 'number') {
     if (val > 1_500_000_000_000 && val < 3_000_000_000_000) {
-      try {
-        return new Date(val).toLocaleDateString('zh-CN', { month: 'short', day: 'numeric' })
-      } catch {
-        return String(val)
-      }
+      return formatDateTimeIntl(val, { month: 'short', day: 'numeric' }) || String(val)
     }
     return String(val)
   }
@@ -281,7 +318,7 @@ export function formatPropValue(val: unknown): string {
       .map((item) => (typeof item === 'string' || typeof item === 'number' ? String(item) : ''))
       .filter(Boolean)
       .slice(0, 3)
-      .join('、')
+      .join(tPage('prop.listSeparator'))
   }
   return ''
 }
@@ -570,12 +607,12 @@ export async function submitAccessRequest(collection: string, recordId: string, 
       collection,
       recordId,
       requestedRole,
-      note: '来自聊天预览卡片申请访问',
+      note: tPage('accessRequest.noteFromChat'),
     },
     allowEmptyResponse: true,
   })
   if (!res.ok) {
-    const errMsg = typeof res.body.error === 'string' && res.body.error ? res.body.error : '提交申请失败'
+    const errMsg = typeof res.body.error === 'string' && res.body.error ? res.body.error : tPage('accessRequest.submitFailed')
     throw new Error(errMsg)
   }
 }
@@ -636,9 +673,9 @@ export async function grantRecordFromChat(payload: {
     allowEmptyResponse: true,
   })
   if (!res.ok) {
-    const errMsg = typeof res.body.error === 'string' && res.body.error ? res.body.error : '授权失败'
+    const errMsg = typeof res.body.error === 'string' && res.body.error ? res.body.error : tPage('grant.failed')
     // 兼容尚未重启/升级到 accountId 路由的后端：自动反查 /workspace-members 邮箱并降级按 email 授权
-    if (payload.accountId && res.status === 400 && errMsg.includes('邮箱')) {
+    if (payload.accountId && res.status === 400 && (errMsg.includes('邮箱') || errMsg.toLowerCase().includes('email'))) {
       const contact = await resolveWorkspaceMemberContact(payload.accountId)
       if (contact) {
         const retryRes = await callApiResult(AUTHZ_CONTRACTS.grantRecordAccess, {
@@ -676,6 +713,7 @@ export const PageRecordPreviewCard = memo(function PageRecordPreviewCard({
   peerAccountId,
   peerName,
 }: ChatEmbedSlotProps) {
+  const t = useT(PAGE_I18N_NS)
   const recordId = useMemo(() => resolvePageRecordId(pick), [pick])
   const rev = usePreviewRevision()
   const [cardNode, setCardNode] = useState<HTMLDivElement | null>(null)
@@ -751,9 +789,9 @@ export const PageRecordPreviewCard = memo(function PageRecordPreviewCard({
   const fallbackLabel = String(pick?.label ?? pick?.title ?? '').trim()
   const grantTarget =
     isDm && peerAccountId
-      ? { kind: 'account' as const, id: peerAccountId, label: peerName?.trim() || '对方' }
+      ? { kind: 'account' as const, id: peerAccountId, label: peerName?.trim() || t('grant.targetPeerFallback') }
       : !isDm && channelId
-        ? { kind: 'channel' as const, id: channelId, label: '本群' }
+        ? { kind: 'channel' as const, id: channelId, label: t('grant.targetChannel') }
         : null
 
   const runGrant = (role: GrantRole) => {
@@ -772,7 +810,7 @@ export const PageRecordPreviewCard = memo(function PageRecordPreviewCard({
       })
       .catch((err) => {
         setGrantPhase('error')
-        setGrantError(err instanceof Error ? err.message : '授权失败')
+        setGrantError(err instanceof Error ? err.message : t('grant.failed'))
       })
   }
 
@@ -784,7 +822,9 @@ export const PageRecordPreviewCard = memo(function PageRecordPreviewCard({
           className="flex items-center gap-2 rounded-xl border border-(--biu-color-border) bg-(--biu-color-bg-subtle) px-3.5 py-2.5 text-[12px] text-(--biu-color-text-subtle)"
         >
           <DocumentTextIcon className="size-4 shrink-0 opacity-50" />
-          <span className="truncate">正在加载页面预览{fallbackLabel ? `：${fallbackLabel}` : '…'}</span>
+          <span className="truncate">
+            {fallbackLabel ? t('preview.loadingPageWithLabel', { label: fallbackLabel }) : t('preview.loadingPage')}
+          </span>
         </div>
       )
     }
@@ -797,13 +837,13 @@ export const PageRecordPreviewCard = memo(function PageRecordPreviewCard({
         >
           <div className="flex min-w-0 items-center gap-2 text-(--biu-color-text-muted)">
             <LockClosedIcon className="size-4 shrink-0 text-(--biu-color-icon)" />
-            <span className="truncate">无权查看此页面</span>
+            <span className="truncate">{t('preview.pageLocked')}</span>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
             {reqPhase === 'sent' ? (
               <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-emerald-600 dark:text-emerald-400">
                 <CheckIcon className="size-3.5" />
-                已提交申请
+                {t('preview.requestSent')}
               </span>
             ) : (
               <button
@@ -817,7 +857,7 @@ export const PageRecordPreviewCard = memo(function PageRecordPreviewCard({
                   void submitAccessRequest('/pages', recordId)
                     .then(() => setReqPhase('sent'))
                     .catch((err) => {
-                      const msg = err instanceof Error ? err.message : '申请失败'
+                      const msg = err instanceof Error ? err.message : t('accessRequest.requestFailed')
                       if (isAlreadyAuthorizedError(msg)) {
                         setReqPhase('idle')
                         setState({ status: 'deleted' })
@@ -828,15 +868,15 @@ export const PageRecordPreviewCard = memo(function PageRecordPreviewCard({
                     })
                 }}
               >
-                {reqPhase === 'submitting' ? '提交中…' : '申请访问'}
+                {reqPhase === 'submitting' ? t('preview.submitting') : t('preview.requestAccess')}
               </button>
             )}
             <button
               type="button"
               data-testid={`chat-page-preview-retry-${recordId}`}
               className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-(--biu-color-text-subtle) transition-colors hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text)"
-              title="重新检查权限"
-              aria-label="重新检查权限"
+              title={t('preview.recheckAccess')}
+              aria-label={t('preview.recheckAccess')}
               onClick={() => invalidateChatPreviewCache()}
             >
               <ArrowPathIcon className="size-3.5" />
@@ -859,8 +899,8 @@ export const PageRecordPreviewCard = memo(function PageRecordPreviewCard({
         >
           <TrashIcon className="size-3.5 shrink-0 opacity-70" />
           <span className="truncate">
-            页面已删除或移入回收站
-            {fallbackLabel && fallbackLabel !== recordId ? `（原引用：${fallbackLabel}）` : ''}
+            {t('preview.pageDeleted')}
+            {fallbackLabel && fallbackLabel !== recordId ? t('preview.originalRef', { label: fallbackLabel }) : ''}
           </span>
         </div>
       )
@@ -870,7 +910,7 @@ export const PageRecordPreviewCard = memo(function PageRecordPreviewCard({
       return (
         <div className="flex items-center gap-2 rounded-xl border border-(--biu-color-border) bg-(--biu-color-bg-subtle) px-3.5 py-2 text-[12px] text-(--biu-color-text-subtle)">
           <DocumentTextIcon className="size-3.5 shrink-0 opacity-60" />
-          <span className="truncate">页面预览加载失败：{state.message}</span>
+          <span className="truncate">{t('preview.pageLoadFailed', { message: state.message })}</span>
         </div>
       )
     }
@@ -895,7 +935,7 @@ export const PageRecordPreviewCard = memo(function PageRecordPreviewCard({
             type="button"
             className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 border-0 bg-transparent p-0 text-left"
             onClick={() => openSourcePage(recordId)}
-            title={`在右侧打开页面：${title}`}
+            title={t('preview.openPageTitle', { title })}
           >
             {icon ? (
               <span className="shrink-0 text-[15px] leading-none" aria-hidden>
@@ -908,7 +948,7 @@ export const PageRecordPreviewCard = memo(function PageRecordPreviewCard({
               {title}
             </span>
             <span className="shrink-0 rounded bg-(--biu-color-bg-muted) px-1.5 py-0.5 text-[10.5px] font-medium text-(--biu-color-text-subtle)">
-              页面
+              {t('preview.badgePage')}
             </span>
             {scopeLabel ? (
               <span className="shrink-0 text-[11px] text-(--biu-color-text-subtle)">
@@ -932,8 +972,8 @@ export const PageRecordPreviewCard = memo(function PageRecordPreviewCard({
                   }`}
                   title={
                     grantTarget.kind === 'account'
-                      ? `将此页面直接授权给 ${grantTarget.label}`
-                      : '将此页面动态授权给当前群聊（退群自动收回）'
+                      ? t('grant.titleAccount', { target: grantTarget.label })
+                      : t('grant.titleChannel')
                   }
                   onClick={toggleGrantMenu}
                 >
@@ -941,7 +981,10 @@ export const PageRecordPreviewCard = memo(function PageRecordPreviewCard({
                     <>
                       <CheckIcon className="size-3.5" />
                       <span>
-                        已授权给{grantTarget.label}（{grantRoleLabel(grantedRole ?? 'editor')}）
+                        {t('grant.grantedTo', {
+                          target: grantTarget.label,
+                          role: grantRoleLabel(grantedRole ?? 'editor'),
+                        })}
                       </span>
                     </>
                   ) : (
@@ -951,7 +994,11 @@ export const PageRecordPreviewCard = memo(function PageRecordPreviewCard({
                       ) : (
                         <UserGroupIcon className="size-3.5" />
                       )}
-                      <span>{grantPhase === 'granting' ? '授权中…' : `授权给${grantTarget.label}`}</span>
+                      <span>
+                        {grantPhase === 'granting'
+                          ? t('grant.granting')
+                          : t('grant.grantTo', { target: grantTarget.label })}
+                      </span>
                       <ChevronDownIcon className="size-3 opacity-70" />
                     </>
                   )}
@@ -973,8 +1020,8 @@ export const PageRecordPreviewCard = memo(function PageRecordPreviewCard({
                       >
                         <div className="px-2 py-1 text-[10.5px] font-medium text-(--biu-color-text-subtle)">
                           {grantTarget.kind === 'account'
-                            ? `个人授权 · ${grantTarget.label}`
-                            : '动态群授权 · 退群收回'}
+                            ? t('grant.menuHeaderAccount', { target: grantTarget.label })
+                            : t('grant.menuHeaderChannel')}
                         </div>
                         {GRANT_ROLE_OPTIONS.map((opt) => (
                           <button
@@ -999,11 +1046,11 @@ export const PageRecordPreviewCard = memo(function PageRecordPreviewCard({
               type="button"
               data-testid={`chat-page-preview-open-${recordId}`}
               className="inline-flex cursor-pointer items-center gap-1 rounded-md border-0 bg-transparent px-1.5 py-1 text-[11px] font-medium text-(--biu-color-text-subtle) transition-colors hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text)"
-              title="在右侧检查器打开"
+              title={t('preview.openInInspectorTitle')}
               onClick={() => openSourcePage(recordId)}
             >
               <ViewColumnsIcon className="size-3.5" />
-              <span>打开</span>
+              <span>{t('preview.open')}</span>
             </button>
           </div>
         </div>
@@ -1013,7 +1060,7 @@ export const PageRecordPreviewCard = memo(function PageRecordPreviewCard({
             data-testid={`chat-page-preview-grant-error-${recordId}`}
             className="text-[11.5px] text-(--biu-color-danger)"
           >
-            授权失败：{grantError}
+            {t('grant.errorPrefix', { error: grantError })}
           </div>
         ) : null}
 
@@ -1047,6 +1094,7 @@ export const PageRecordPreviewCard = memo(function PageRecordPreviewCard({
 export const PageBlockPreviewCard = memo(function PageBlockPreviewCard({
   pick,
 }: ChatEmbedSlotProps) {
+  const t = useT(PAGE_I18N_NS)
   useBlockEditorVersion()
   const recordId = useMemo(() => resolveBlockRecordId(pick), [pick])
   const rev = usePreviewRevision()
@@ -1083,7 +1131,9 @@ export const PageBlockPreviewCard = memo(function PageBlockPreviewCard({
           className="flex items-center gap-2 rounded-xl border border-(--biu-color-border) bg-(--biu-color-bg-subtle) px-3.5 py-2.5 text-[12px] text-(--biu-color-text-subtle)"
         >
           <RectangleGroupIcon className="size-4 shrink-0 opacity-50" />
-          <span className="truncate">正在加载组件预览{fallbackLabel ? `：${fallbackLabel}` : '…'}</span>
+          <span className="truncate">
+            {fallbackLabel ? t('preview.loadingBlockWithLabel', { label: fallbackLabel }) : t('preview.loadingBlock')}
+          </span>
         </div>
       )
     }
@@ -1097,14 +1147,14 @@ export const PageBlockPreviewCard = memo(function PageBlockPreviewCard({
         >
           <div className="flex min-w-0 items-center gap-2 text-(--biu-color-text-muted)">
             <LockClosedIcon className="size-4 shrink-0 text-(--biu-color-icon)" />
-            <span className="truncate">无权查看此组件</span>
+            <span className="truncate">{t('preview.blockLocked')}</span>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
             {canRequestParent && parsedId ? (
               reqPhase === 'sent' ? (
                 <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-emerald-600 dark:text-emerald-400">
                   <CheckIcon className="size-3.5" />
-                  已提交申请
+                  {t('preview.requestSent')}
                 </span>
               ) : (
                 <button
@@ -1118,7 +1168,7 @@ export const PageBlockPreviewCard = memo(function PageBlockPreviewCard({
                     void submitAccessRequest(parsedId.collection, parsedId.pageId)
                       .then(() => setReqPhase('sent'))
                       .catch((err) => {
-                        const msg = err instanceof Error ? err.message : '申请失败'
+                        const msg = err instanceof Error ? err.message : t('accessRequest.requestFailed')
                         if (isAlreadyAuthorizedError(msg)) {
                           setReqPhase('idle')
                           setState({ status: 'removed', sourcePageAlive: true })
@@ -1129,7 +1179,7 @@ export const PageBlockPreviewCard = memo(function PageBlockPreviewCard({
                       })
                   }}
                 >
-                  {reqPhase === 'submitting' ? '提交中…' : '申请访问源页面'}
+                  {reqPhase === 'submitting' ? t('preview.submitting') : t('preview.requestSourcePage')}
                 </button>
               )
             ) : null}
@@ -1137,8 +1187,8 @@ export const PageBlockPreviewCard = memo(function PageBlockPreviewCard({
               type="button"
               data-testid={`chat-block-preview-retry-${recordId}`}
               className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-(--biu-color-text-subtle) transition-colors hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text)"
-              title="重新检查权限"
-              aria-label="重新检查权限"
+              title={t('preview.recheckAccess')}
+              aria-label={t('preview.recheckAccess')}
               onClick={() => invalidateChatPreviewCache()}
             >
               <ArrowPathIcon className="size-3.5" />
@@ -1157,8 +1207,8 @@ export const PageBlockPreviewCard = memo(function PageBlockPreviewCard({
         >
           <TrashIcon className="size-3.5 shrink-0 opacity-70" />
           <span className="truncate">
-            原页面或组件已删除
-            {fallbackLabel && fallbackLabel !== recordId ? `（原引用：${fallbackLabel}）` : ''}
+            {t('preview.blockDeleted')}
+            {fallbackLabel && fallbackLabel !== recordId ? t('preview.originalRef', { label: fallbackLabel }) : ''}
           </span>
         </div>
       )
@@ -1173,8 +1223,8 @@ export const PageBlockPreviewCard = memo(function PageBlockPreviewCard({
           <div className="flex min-w-0 items-center gap-2">
             <TrashIcon className="size-3.5 shrink-0 opacity-70" />
             <span className="truncate">
-              该组件已从原页面移除
-              {fallbackLabel && fallbackLabel !== recordId ? `（原引用：${fallbackLabel}）` : ''}
+              {t('preview.blockRemoved')}
+              {fallbackLabel && fallbackLabel !== recordId ? t('preview.originalRef', { label: fallbackLabel }) : ''}
             </span>
           </div>
           {parsedId?.collection === '/pages' && parsedId.pageId ? (
@@ -1184,7 +1234,7 @@ export const PageBlockPreviewCard = memo(function PageBlockPreviewCard({
               className="shrink-0 cursor-pointer rounded-md border border-(--biu-color-border) bg-(--biu-color-bg-muted) px-2 py-0.5 text-[11.5px] font-medium text-(--biu-color-text) transition-colors hover:bg-(--biu-color-bg-hover)"
               onClick={() => openSourcePage(parsedId.pageId)}
             >
-              查看原页面
+              {t('preview.viewSourcePage')}
             </button>
           ) : null}
         </div>
@@ -1195,7 +1245,7 @@ export const PageBlockPreviewCard = memo(function PageBlockPreviewCard({
       return (
         <div className="flex items-center gap-2 rounded-xl border border-(--biu-color-border) bg-(--biu-color-bg-subtle) px-3.5 py-2 text-[12px] text-(--biu-color-text-subtle)">
           <RectangleGroupIcon className="size-3.5 shrink-0 opacity-60" />
-          <span className="truncate">组件预览加载失败：{state.message}</span>
+          <span className="truncate">{t('preview.blockLoadFailed', { message: state.message })}</span>
         </div>
       )
     }
@@ -1203,7 +1253,7 @@ export const PageBlockPreviewCard = memo(function PageBlockPreviewCard({
     const { record, content, pageTitle } = state
     const kind = String(record.blockKind ?? record.kind ?? '').trim()
     const spec = getBlockEditor()?.block(kind)
-    const kindLabel = spec?.label || kind || '组件'
+    const kindLabel = spec?.label || kind || t('preview.blockFallback')
     const rawTitle = String(record.title ?? '').trim()
     const rawBlockId = String(record.blockId ?? parsedId?.blockId ?? '').trim()
     const title = (rawTitle && rawTitle !== rawBlockId ? rawTitle : fallbackLabel || kindLabel) || kindLabel
@@ -1229,10 +1279,10 @@ export const PageBlockPreviewCard = memo(function PageBlockPreviewCard({
                 type="button"
                 data-testid={`chat-block-preview-breadcrumb-${recordId}`}
                 className="min-w-0 max-w-[140px] cursor-pointer truncate border-0 bg-transparent p-0 text-[11.5px] text-(--biu-color-text-subtle) transition-colors hover:text-(--biu-color-text) hover:underline"
-                title={pageLabel ? `打开来源页面：${pageLabel}` : '打开来源页面'}
+                title={pageLabel ? t('preview.openSourcePageColon', { title: pageLabel }) : t('blocks.card.openSourcePage')}
                 onClick={() => openSourcePage(pageId)}
               >
-                · {pageLabel || '来源页面'}
+                · {pageLabel || t('preview.sourcePageFallback')}
               </button>
             ) : null}
           </div>
@@ -1246,31 +1296,31 @@ export const PageBlockPreviewCard = memo(function PageBlockPreviewCard({
                   ? 'bg-(--biu-color-bg-hover) text-(--biu-color-text) ring-1 ring-inset ring-(--biu-color-border)'
                   : 'bg-transparent text-(--biu-color-text-subtle) hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text)'
               }`}
-              title={interactive ? '切回只读预览（防滚屏误触）' : '启用组件交互'}
+              title={interactive ? t('preview.interactDisableTitle') : t('preview.interactEnableTitle')}
               onClick={() => setInteractive((v) => !v)}
             >
               <CursorArrowRaysIcon className="size-3.5" />
-              <span>{interactive ? '交互中' : '交互'}</span>
+              <span>{interactive ? t('preview.interacting') : t('preview.interact')}</span>
             </button>
             <button
               type="button"
               data-testid={`chat-block-preview-expand-${recordId}`}
               className="inline-flex cursor-pointer items-center gap-1 rounded-md border-0 bg-transparent px-1.5 py-0.5 text-[11px] font-medium text-(--biu-color-text-subtle) transition-colors hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text)"
-              title={expanded ? '收起高度' : '展开完整高度'}
+              title={expanded ? t('preview.collapseHeight') : t('preview.expandFullHeight')}
               onClick={() => setExpanded((v) => !v)}
             >
               {expanded ? <ArrowsPointingInIcon className="size-3.5" /> : <ArrowsPointingOutIcon className="size-3.5" />}
-              <span>{expanded ? '收起' : '展开'}</span>
+              <span>{expanded ? t('preview.collapse') : t('preview.expand')}</span>
             </button>
             <button
               type="button"
               data-testid={`chat-block-preview-open-${recordId}`}
               className="inline-flex cursor-pointer items-center gap-1 rounded-md border-0 bg-transparent px-1.5 py-0.5 text-[11px] font-medium text-(--biu-color-text-subtle) transition-colors hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text)"
-              title="在右侧检查器打开组件"
+              title={t('preview.openBlockInInspector')}
               onClick={() => openBlockInInspector(recordId)}
             >
               <ViewColumnsIcon className="size-3.5" />
-              <span>打开</span>
+              <span>{t('preview.open')}</span>
             </button>
           </div>
         </header>
@@ -1286,7 +1336,7 @@ export const PageBlockPreviewCard = memo(function PageBlockPreviewCard({
             </div>
           ) : (
             <div className="flex h-[120px] items-center justify-center text-[12px] text-(--biu-color-text-subtle)">
-              组件滚出视口已暂停渲染
+              {t('preview.offscreenPaused')}
             </div>
           )}
 

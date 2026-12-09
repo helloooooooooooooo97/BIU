@@ -6,6 +6,7 @@ import { buildCorsHeaders, matchesIfNoneMatch, sendNotModified } from '@biu/host
 import { parseContractBody, sendValidationError } from '@biu/host-http/contract-route'
 import { ACCOUNT_CONTRACTS } from '@biu/types/api-contracts'
 import type { RouteContext } from '@biu/types/http'
+import { ACCOUNT_ERROR_CODES } from './error-codes.ts'
 import { CollabError } from './store.ts'
 import type { AccountService } from './account-service.ts'
 import { authRateLimitMax, checkAuthRateLimit, clientIp, MemoryRateLimiter } from './rate-limit.ts'
@@ -83,7 +84,11 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
     })
     if (result.allowed) return true
     route.res.setHeader('retry-after', String(result.retryAfterSec))
-    route.send(429, { error: '操作过于频繁，请稍后再试', retryAfterSec: result.retryAfterSec })
+    route.send(429, {
+      error: '操作过于频繁，请稍后再试',
+      code: ACCOUNT_ERROR_CODES.RATE_LIMITED,
+      retryAfterSec: result.retryAfterSec,
+    })
     return false
   }
 
@@ -259,7 +264,7 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
       const workspaceId = String(route.query.get('ws') ?? '').trim()
       const version = String(route.query.get('v') ?? '').trim()
       if (!accountId) {
-        route.send(404, { error: 'avatar not found' })
+        route.send(404, { error: 'avatar not found', code: ACCOUNT_ERROR_CODES.AVATAR_NOT_FOUND })
         return
       }
       let rawAvatar = ''
@@ -271,7 +276,7 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
       }
       const decoded = decodeBase64AvatarDataUrl(rawAvatar)
       if (!decoded) {
-        route.send(404, { error: 'avatar not found' })
+        route.send(404, { error: 'avatar not found', code: ACCOUNT_ERROR_CODES.AVATAR_NOT_FOUND })
         return
       }
       const etag = `"${decoded.hash}"`

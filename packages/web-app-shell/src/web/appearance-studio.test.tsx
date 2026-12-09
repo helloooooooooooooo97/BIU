@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
-import { cleanup, fireEvent, render } from '@testing-library/react'
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { getLocale, setLocalePreference } from '@biu/public-i18n'
 import { AppearanceStudioSection } from './appearance-studio.tsx'
 import {
   readAccent,
@@ -14,10 +15,11 @@ import {
   resetAppearance,
 } from './theme.ts'
 
-afterEach(() => {
+afterEach(async () => {
   cleanup()
   localStorage.clear()
   resetAppearance()
+  await setLocalePreference('zh-CN')
 })
 
 describe('AppearanceStudioSection', () => {
@@ -64,5 +66,40 @@ describe('AppearanceStudioSection', () => {
     assert.equal(readDensity(), 'comfortable')
     assert.equal(readAmbientTint(), 'off')
     assert.equal(readLayout(), 'inspector-left')
+  })
+
+  test('language switcher updates locale live and notifies Electron biuLocale bridge', async () => {
+    await setLocalePreference('zh-CN')
+    const notified: string[] = []
+    const win = window as Window & { biuLocale?: { setLocale?: (locale: string) => void } }
+    const prevBridge = win.biuLocale
+    win.biuLocale = {
+      setLocale: (loc: string) => {
+        notified.push(loc)
+      },
+    }
+    try {
+      const view = render(<AppearanceStudioSection />)
+      assert.ok(view.getByTestId('settings-language-grid'))
+      assert.equal(view.getByTestId('settings-language-zh-CN').getAttribute('aria-pressed'), 'true')
+      assert.ok(view.container.textContent?.includes('界面语言'))
+
+      fireEvent.click(view.getByTestId('settings-language-en-US'))
+      await waitFor(() => {
+        assert.equal(getLocale(), 'en-US')
+        assert.ok(view.container.textContent?.includes('Language'))
+        assert.ok(view.container.textContent?.includes('Clean Studio'))
+      })
+      assert.equal(view.getByTestId('settings-language-en-US').getAttribute('aria-pressed'), 'true')
+      assert.equal(notified.includes('en-US'), true)
+
+      fireEvent.click(view.getByTestId('settings-language-system'))
+      await waitFor(() => {
+        assert.equal(view.getByTestId('settings-language-system').getAttribute('aria-pressed'), 'true')
+      })
+      assert.ok(notified.length >= 2)
+    } finally {
+      win.biuLocale = prevBridge
+    }
   })
 })

@@ -1,6 +1,9 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import './shell-settings-panes.css'
+import './locales/index.ts'
+import { translateApiError } from '@biu/web-client/api-client'
 import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
+import { useI18n, useT } from '@biu/public-i18n/react'
 import { ArrowPathIcon, CameraIcon } from '@heroicons/react/16/solid'
 import { AI_AVATAR_THEMES, AiAvatar, buildAiAvatarDataUrl, detectAiAvatarTheme } from '@biu/biu-ui/ai-avatar'
 import { hydrateWorkspaceProfile, resetWorkspaceProfileHydrate, writeWorkspaceProfile } from '@biu/web-client/workspace-profile'
@@ -17,6 +20,7 @@ import type { CloudAccountItem, DesktopCloudState } from './shell-desktop-cloud-
 const ShellDesktopCloudPanel = lazy(() => import('./shell-desktop-cloud-panel.tsx'))
 
 export function ShellSettingsAccount() {
+  const t = useT('shell')
   const workspaceProfile = useWorkspaceProfile()
   const [account, setAccount] = useState<{ id: string; name: string; email: string; avatar: string; online: boolean }>({
     id: '',
@@ -146,7 +150,7 @@ export function ShellSettingsAccount() {
           writeWorkspaceProfile(previousWorkspace)
           setAccount(previousAccount)
         }
-        setProfileMessage(error instanceof Error ? error.message : '保存失败')
+        setProfileMessage(translateApiError(error, t('account.saveFailed')))
       })
       .finally(() => {
         if (!isAvatarOnly && seq === saveSeqRef.current) setSavingProfile(false)
@@ -156,8 +160,8 @@ export function ShellSettingsAccount() {
   return (
     <section className="settings-account" data-testid="settings-account">
       <header className="settings-account-head">
-        <h3 className="settings-account-title">账户</h3>
-        <p className="settings-muted settings-account-lead">管理你在当前空间的昵称、头像与登录信息。</p>
+        <h3 className="settings-account-title">{t('account.title')}</h3>
+        <p className="settings-muted settings-account-lead">{t('account.lead')}</p>
       </header>
       <form
         className="settings-account-row settings-account-profile-row"
@@ -165,10 +169,10 @@ export function ShellSettingsAccount() {
           event.preventDefault()
           const next = accountName.trim()
           if (!next) {
-            setProfileMessage('空间昵称不能为空')
+            setProfileMessage(t('account.nameEmpty'))
             return
           }
-          saveAccountProfile({ name: next }, '空间昵称已保存。')
+          saveAccountProfile({ name: next }, t('account.nameSaved'))
         }}
       >
         <div className="settings-account-photo is-compact">
@@ -176,8 +180,8 @@ export function ShellSettingsAccount() {
             type="button"
             className="settings-account-avatar is-compact"
             data-testid="settings-account-profile-avatar"
-            title="更换头像"
-            aria-label="更换头像"
+            title={t('account.changeAvatar')}
+            aria-label={t('account.changeAvatar')}
             disabled={savingProfile}
             onClick={() => avatarFileRef.current?.click()}
           >
@@ -200,9 +204,9 @@ export function ShellSettingsAccount() {
               className="settings-account-clear"
               data-testid="settings-account-reset-avatar"
               disabled={savingProfile}
-              onClick={() => saveAccountProfile({ avatar: '' }, '已恢复默认头像。')}
+              onClick={() => saveAccountProfile({ avatar: '' }, t('account.avatarReset'))}
             >
-              恢复默认
+              {t('account.resetDefault')}
             </button>
           ) : null}
           <input
@@ -216,13 +220,13 @@ export function ShellSettingsAccount() {
               event.target.value = ''
               if (!file) return
               void readAvatarFile(file)
-                .then((avatar) => saveAccountProfile({ avatar }, '头像已更新。'))
-                .catch((error) => setProfileMessage(error instanceof Error ? error.message : '头像读取失败'))
+                .then((avatar) => saveAccountProfile({ avatar }, t('account.avatarUpdated')))
+                .catch((error) => setProfileMessage(error instanceof Error ? error.message : t('account.avatarReadFailed')))
             }}
           />
         </div>
         <div className="settings-account-profile-fields">
-          <label className="settings-account-label" htmlFor="settings-account-global-name">空间昵称</label>
+          <label className="settings-account-label" htmlFor="settings-account-global-name">{t('account.workspaceNickname')}</label>
           <div className="settings-account-field-row">
             <input
               id="settings-account-global-name"
@@ -230,7 +234,7 @@ export function ShellSettingsAccount() {
               data-testid="settings-account-global-name"
               value={accountName}
               maxLength={40}
-              placeholder="设置空间昵称"
+              placeholder={t('account.workspaceNicknamePlaceholder')}
               onChange={(event) => setAccountName(event.target.value)}
             />
             <button
@@ -239,39 +243,39 @@ export function ShellSettingsAccount() {
               data-testid="settings-account-save-name"
               disabled={savingProfile || !accountName.trim() || accountName.trim() === currentName}
             >
-              保存
+              {t('account.save')}
             </button>
           </div>
           <p className="settings-muted settings-account-hint">
-            {profileMessage || '仅用于当前空间，切换不同空间会展示对应空间的昵称与头像。'}
+            {profileMessage || t('account.nicknameHint')}
           </p>
         </div>
       </form>
       <div className="settings-account-row is-stacked settings-avatar-studio" data-testid="settings-avatar-studio">
         <div className="settings-avatar-group">
           <div className="settings-avatar-group-head">
-            <span className="settings-account-label">头像</span>
+            <span className="settings-account-label">{t('account.avatar')}</span>
             <button
               type="button"
               className="settings-avatar-shuffle"
               data-testid="settings-avatar-ai-shuffle"
               disabled={savingProfile}
-              title="重新生成头像光晕构图"
+              title={t('account.shuffleTitle')}
               onClick={() => {
                 const nextVariant = aiVariant + 1
                 setAiVariant(nextVariant)
                 const themeId = activeAiTheme || AI_AVATAR_THEMES[0]!.id
                 saveAccountProfile(
                   { avatar: buildAiAvatarDataUrl(themeId, `${baseSeed}:${nextVariant}`) },
-                  '已切换为新头像。',
+                  t('account.avatarSwitched'),
                 )
               }}
             >
               <ArrowPathIcon className="size-3.5" />
-              <span>换一版</span>
+              <span>{t('account.shuffle')}</span>
             </button>
           </div>
-          <div className="settings-avatar-swatches" role="group" aria-label="预设头像">
+          <div className="settings-avatar-swatches" role="group" aria-label={t('account.presetAvatars')}>
             {aiAvatarSwatches.map(({ theme, previewUrl }) => (
               <button
                 key={theme.id}
@@ -279,10 +283,10 @@ export function ShellSettingsAccount() {
                 className={`settings-avatar-swatch${activeAiTheme === theme.id ? ' is-on' : ''}`}
                 data-testid={`settings-avatar-theme-${theme.id}`}
                 title={theme.label}
-                aria-label={`选择${theme.label}头像`}
+                aria-label={t('account.selectAvatarTheme', { label: theme.label })}
                 aria-pressed={activeAiTheme === theme.id}
                 disabled={savingProfile}
-                onClick={() => saveAccountProfile({ avatar: previewUrl }, `已切换为${theme.label}头像。`)}
+                onClick={() => saveAccountProfile({ avatar: previewUrl }, t('account.avatarSwitchedTheme', { label: theme.label }))}
               >
                 <img src={previewUrl} alt="" />
               </button>
@@ -292,9 +296,9 @@ export function ShellSettingsAccount() {
       </div>
       <div className="settings-account-row">
         <div className="settings-account-copy">
-          <p className="settings-account-label">登录邮箱</p>
+          <p className="settings-account-label">{t('account.loginEmail')}</p>
           <p className="settings-muted settings-account-hint" data-testid="settings-account-email">
-            {account.email || '未设置'}
+            {account.email || t('account.notSet')}
           </p>
         </div>
       </div>
@@ -303,6 +307,7 @@ export function ShellSettingsAccount() {
 }
 
 export function ShellSettingsConnections() {
+  const t = useT('shell')
   const [account, setAccount] = useState<{ email: string; online: boolean }>({ email: '', online: false })
   const [cloud, setCloud] = useState<DesktopCloudState>({
     available: false,
@@ -376,18 +381,18 @@ export function ShellSettingsConnections() {
           <header className="settings-account-head">
             <div className="settings-cloud-card-head">
               <div>
-                <h3 className="settings-account-title">连接</h3>
+                <h3 className="settings-account-title">{t('account.connections.title')}</h3>
                 <p className="settings-muted settings-account-lead">
-                  本地账号与云端账号相互独立；可添加多个远程连接，每个远程服务器地址仅绑定一个云端账号，同一时间连接其中一个。
+                  {t('account.connections.lead')}
                 </p>
               </div>
             </div>
           </header>
           <div className="settings-account-row">
             <div className="settings-account-copy">
-              <p className="settings-account-label">云端连接</p>
+              <p className="settings-account-label">{t('account.connections.cloudLabel')}</p>
               <p className="settings-muted settings-account-hint">
-                {account.online ? '当前已在云端服务模式运行。' : '当前没有配置中心服务，单机功能可以完整使用。'}
+                {account.online ? t('account.connections.onlineHint') : t('account.connections.offlineHint')}
               </p>
             </div>
           </div>
@@ -398,6 +403,7 @@ export function ShellSettingsConnections() {
 }
 
 export function ShellSettingsSecurity() {
+  const { t, locale } = useI18n('shell')
   const [sessions, setSessions] = useState<Array<Record<string, unknown>>>([])
   const [currentPassword, setCurrentPassword] = useState('')
   const [nextPassword, setNextPassword] = useState('')
@@ -417,8 +423,8 @@ export function ShellSettingsSecurity() {
   return (
     <section className="settings-account" data-testid="settings-security">
       <header className="settings-account-head">
-        <h3 className="settings-account-title">安全</h3>
-        <p className="settings-muted settings-account-lead">管理当前账号的登录密码与已登录设备。</p>
+        <h3 className="settings-account-title">{t('account.security.title')}</h3>
+        <p className="settings-muted settings-account-lead">{t('account.security.lead')}</p>
       </header>
       <form
         className="settings-account-row is-stacked"
@@ -432,50 +438,53 @@ export function ShellSettingsSecurity() {
             .then(() => {
               setCurrentPassword('')
               setNextPassword('')
-              setMessage('密码已修改，其他设备已退出。')
+              setMessage(t('account.security.passwordChanged'))
               void loadSessions()
             })
-            .catch((error) => setMessage(error instanceof Error ? error.message : '修改失败'))
+            .catch((error) => setMessage(translateApiError(error, t('account.security.changeFailed'))))
         }}
       >
         <div className="settings-account-copy">
-          <p className="settings-account-label">修改密码</p>
-          <p className="settings-muted settings-account-hint">修改密码后，其他已登录设备会自动退出。</p>
+          <p className="settings-account-label">{t('account.security.changePassword')}</p>
+          <p className="settings-muted settings-account-hint">{t('account.security.changePasswordHint')}</p>
         </div>
         <div className="settings-cloud-login">
           <input
             className="settings-account-input"
             type="password"
-            placeholder="当前密码"
+            placeholder={t('account.security.currentPasswordPlaceholder')}
             value={currentPassword}
             onChange={(event) => setCurrentPassword(event.target.value)}
           />
           <input
             className="settings-account-input"
             type="password"
-            placeholder="新密码（至少 6 位）"
+            placeholder={t('account.security.newPasswordPlaceholder')}
             value={nextPassword}
             onChange={(event) => setNextPassword(event.target.value)}
           />
           <button className="settings-account-action" type="submit" disabled={!currentPassword || !nextPassword}>
-            修改密码
+            {t('account.security.changePassword')}
           </button>
         </div>
         {message ? <p className="settings-muted settings-account-hint">{message}</p> : null}
       </form>
       <div className="settings-account-row is-stacked">
         <div className="settings-account-copy">
-          <p className="settings-account-label">登录设备</p>
-          <p className="settings-muted settings-account-hint">查看并移除已授权的登录会话。</p>
+          <p className="settings-account-label">{t('account.security.devices')}</p>
+          <p className="settings-muted settings-account-hint">{t('account.security.devicesHint')}</p>
         </div>
         <div className="settings-account-sessions" data-testid="settings-account-sessions">
           {sessions.map((session) => (
             <div className="settings-member-row" key={String(session.id)}>
-              <span>{String(session.device_name || '设备')}</span>
+              <span>{String(session.device_name || t('account.security.deviceFallback'))}</span>
               <span className="settings-muted">
                 {session.revoked_at
-                  ? '已退出'
-                  : `最近使用：${new Date(Number(session.last_seen_at)).toLocaleString()} · 到期：${new Date(Number(session.expires_at)).toLocaleString()}`}
+                  ? t('account.security.revoked')
+                  : t('account.security.deviceMeta', {
+                      lastSeen: new Date(Number(session.last_seen_at)).toLocaleString(locale),
+                      expires: new Date(Number(session.expires_at)).toLocaleString(locale),
+                    })}
               </span>
               {!session.revoked_at ? (
                 <button
@@ -486,7 +495,7 @@ export function ShellSettingsSecurity() {
                       .then(loadSessions)
                   }}
                 >
-                  移除
+                  {t('account.security.remove')}
                 </button>
               ) : null}
             </div>

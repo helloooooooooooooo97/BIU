@@ -177,10 +177,10 @@ export interface DiagnosticsSnapshot {
   }
 }
 
-export const HEALTH_LABELS: Record<DiagnosticsHealth, { label: string; tone: 'ok' | 'warn' | 'danger' }> = {
-  healthy: { label: '健康', tone: 'ok' },
-  degraded: { label: '轻度延迟', tone: 'warn' },
-  critical: { label: '阻塞告警', tone: 'danger' },
+export const HEALTH_TONES: Record<DiagnosticsHealth, 'ok' | 'warn' | 'danger'> = {
+  healthy: 'ok',
+  degraded: 'warn',
+  critical: 'danger',
 }
 
 export function formatMs(ms: number | null | undefined): string {

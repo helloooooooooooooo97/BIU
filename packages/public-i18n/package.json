@@ -1,0 +1,24 @@
+{
+  "name": "@biu/public-i18n",
+  "license": "Apache-2.0",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "description": "零依赖同构国际化基础包（public：支持按命名空间与语言懒加载、ICU 基础复数插值与 React 19 hooks）",
+  "exports": {
+    ".": "./src/index.ts",
+    "./react": "./src/react.ts",
+    "./errors": "./src/errors.ts",
+    "./locales/zh-CN": "./src/locales/zh-CN.ts",
+    "./locales/en-US": "./src/locales/en-US.ts"
+  },
+  "peerDependencies": {
+    "react": "^19.1.1"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    }
+  }
+}

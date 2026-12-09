@@ -1,5 +1,6 @@
 import type { CollectionSchemaPack, DbRecord, FieldType } from '@biu/type-file-system'
 import { parseTagFlatColumnKey } from './fields.ts'
+import { fsSharedT } from './locales/index.ts'
 
 export type ColumnSandboxItem = {
   id: string
@@ -47,7 +48,7 @@ export function normalizeColumnViews(raw: unknown): Record<string, ColumnViewCon
       const id = String(item.id ?? '').trim()
       if (!id || id === 'default' || seen.has(id)) continue
       seen.add(id)
-      const name = String(item.name ?? '').trim() || `沙箱视图 ${items.length + 1}`
+      const name = String(item.name ?? '').trim() || `${fsSharedT('sandboxModel.columnView')} ${items.length + 1}`
       const code = typeof item.code === 'string' ? item.code : ''
       items.push({ id, name, code })
     }

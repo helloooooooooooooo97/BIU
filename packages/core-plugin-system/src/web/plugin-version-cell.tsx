@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
+import { formatDateTimeIntl } from '@biu/public-i18n'
+import { useT } from '@biu/public-i18n/react'
 import { apiFetch } from '@biu/web-client/api-client'
 import { HeadlessPopover } from '@biu/biu-ui/headless-popover'
 import { ensureStyleTag } from '@biu/biu-ui/style-tag'
 import type { FsCellProps } from '@biu/type-file-system/ui'
+import { PLUGINS_I18N_NS, tPlugins } from './locales/index.ts'
 
 interface ReleaseDto {
   seq: number
@@ -104,16 +107,12 @@ function formatBytes(bytes: number) {
 
 function formatTime(ts: number) {
   if (!Number.isFinite(ts) || ts <= 0) return ''
-  try {
-    return new Date(ts).toLocaleString('zh-CN', {
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-    })
-  } catch {
-    return ''
-  }
+  return formatDateTimeIntl(ts, {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
 }
 
 async function fetchPluginVersionsData(
@@ -159,7 +158,7 @@ async function uploadPluginVersionZipFile(
         const comma = str.indexOf(',')
         resolve(comma >= 0 ? str.slice(comma + 1) : str)
       }
-      reader.onerror = () => reject(reader.error ?? new Error('读取文件失败'))
+      reader.onerror = () => reject(reader.error ?? new Error(tPlugins('version.error.readFileFailed')))
       reader.readAsDataURL(file)
     })
     const res = await apiFetch('/api/plugin-store/upload-zip', {
@@ -206,6 +205,7 @@ async function downloadPluginReleaseZip(
 }
 
 export function PluginVersionCell({ value, record }: FsCellProps) {
+  const t = useT(PLUGINS_I18N_NS)
   ensureStyle()
   const pluginId = String(record?.id ?? '').trim()
   const codeVersion = String(value ?? record?.codeVersion ?? '').trim()
@@ -255,14 +255,17 @@ export function PluginVersionCell({ value, record }: FsCellProps) {
 
   const shortHash = codeVersion ? codeVersion.slice(0, 7) : ''
   const pillText = isTakedown
-    ? '已合规下架'
+    ? t('version.pill.takedown')
     : isDetached
-      ? `${versionLabel || shortHash} · 独立快照`
+      ? t('version.pill.detached', { label: versionLabel || shortHash })
       : hasUpdate
-        ? `${versionLabel || shortHash} · 新版 ${latestLabel || latestVersion.slice(0, 7)}`
+        ? t('version.pill.update', {
+            label: versionLabel || shortHash,
+            latest: latestLabel || latestVersion.slice(0, 7),
+          })
         : versionLabel
           ? `${versionLabel} (${shortHash})`
-          : shortHash || '源码快照'
+          : shortHash || t('version.pill.sourceSnapshot')
 
   const pillClass = [
     'biu-pver-pill',
@@ -292,7 +295,7 @@ export function PluginVersionCell({ value, record }: FsCellProps) {
     setNotice('')
     const result = await uploadPluginVersionZipFile(pluginId, file)
     if (result.ok) {
-      setNotice(`已上传导入 ${result.versionLabel || ''}`)
+      setNotice(t('version.notice.uploaded', { label: result.versionLabel || '' }).trim())
       await loadVersions()
     } else {
       setError(result.error)
@@ -330,7 +333,7 @@ export function PluginVersionCell({ value, record }: FsCellProps) {
     >
       <div className="biu-pver-pop" onClick={(event) => event.stopPropagation()}>
         <div className="biu-pver-head">
-          <span className="biu-pver-title">版本与快照</span>
+          <span className="biu-pver-title">{t('version.title')}</span>
           {data?.canManageSource && data.sources.length > 0 ? (
             <div className="biu-pver-tabs">
               <button
@@ -338,28 +341,29 @@ export function PluginVersionCell({ value, record }: FsCellProps) {
                 className={`biu-pver-tab${tab === 'releases' ? ' is-active' : ''}`}
                 onClick={() => setTab('releases')}
               >
-                发布 ({data.releases.length})
+                {t('version.tab.releases', { count: data.releases.length })}
               </button>
               <button
                 type="button"
                 className={`biu-pver-tab${tab === 'sources' ? ' is-active' : ''}`}
                 onClick={() => setTab('sources')}
               >
-                源码 ({data.sources.length})
+                {t('version.tab.sources', { count: data.sources.length })}
               </button>
             </div>
           ) : null}
         </div>
 
-        {loading && !data ? <p className="biu-pver-hint">正在读取版本快照…</p> : null}
+        {loading && !data ? <p className="biu-pver-hint">{t('version.loading')}</p> : null}
         {error ? <p className="biu-pver-error">{error}</p> : null}
         {notice ? <p className="biu-pver-hint" style={{ color: 'var(--biu-color-emphasis)' }}>{notice}</p> : null}
 
         {data?.takedown?.active ? (
           <div className="biu-pver-banner is-danger">
             <span>
-              该插件已被超级管理员合规强制下架
-              {data.takedown.reason ? `：${data.takedown.reason}` : ''}
+              {data.takedown.reason
+                ? t('version.takedown.bannerReason', { reason: data.takedown.reason })
+                : t('version.takedown.banner')}
             </span>
             {data.isSuperAdmin ? (
               <div>
@@ -373,7 +377,7 @@ export function PluginVersionCell({ value, record }: FsCellProps) {
                     })
                   }
                 >
-                  解除合规下架
+                  {t('version.takedown.lift')}
                 </button>
               </div>
             ) : null}
@@ -383,7 +387,7 @@ export function PluginVersionCell({ value, record }: FsCellProps) {
         {data?.detached ? (
           <div className="biu-pver-banner">
             <span>
-              你当前运行在独立锁定的不可变快照上（原插件已移除或收回分享权限），仍可正常运行或下载导出。
+              {t('version.detached.banner')}
             </span>
             <div>
               <button
@@ -394,7 +398,7 @@ export function PluginVersionCell({ value, record }: FsCellProps) {
                   void postAction('uninstall-mine', `/api/plugin-store/${encodeURIComponent(pluginId)}/uninstall-mine`)
                 }
               >
-                移除我的副本
+                {t('version.action.removeCopy')}
               </button>
             </div>
           </div>
@@ -402,7 +406,7 @@ export function PluginVersionCell({ value, record }: FsCellProps) {
 
         {data && tab === 'releases' ? (
           data.releases.length === 0 ? (
-            <p className="biu-pver-hint">暂无已打包版本；打包后会自动按内容哈希归档不可变版本。</p>
+            <p className="biu-pver-hint">{t('version.releases.empty')}</p>
           ) : (
             <div className="biu-pver-list">
               {data.releases.map((rel) => {
@@ -418,15 +422,15 @@ export function PluginVersionCell({ value, record }: FsCellProps) {
                       <div className="biu-pver-badges">
                         <span className="biu-pver-tag is-accent">{rel.label}</span>
                         <span className="biu-pver-code">{rel.codeHash}</span>
-                        {isPinned ? <span className="biu-pver-tag is-accent">当前锁定</span> : null}
-                        {isLatest && !data.detached ? <span className="biu-pver-tag">最新</span> : null}
-                        {rel.isPublic ? <span className="biu-pver-tag is-accent">公共</span> : null}
+                        {isPinned ? <span className="biu-pver-tag is-accent">{t('version.badge.pinned')}</span> : null}
+                        {isLatest && !data.detached ? <span className="biu-pver-tag">{t('version.badge.latest')}</span> : null}
+                        {rel.isPublic ? <span className="biu-pver-tag is-accent">{t('badge.public')}</span> : null}
                         {!rel.isPublic && rel.submissionStatus === 'pending' ? (
-                          <span className="biu-pver-tag">审核中</span>
+                          <span className="biu-pver-tag">{t('version.badge.pending')}</span>
                         ) : null}
                         {!rel.isPublic && rel.submissionStatus === 'rejected' ? (
                           <span className="biu-pver-tag" style={{ color: 'var(--biu-color-danger)' }}>
-                            已驳回
+                            {t('version.badge.rejected')}
                           </span>
                         ) : null}
                       </div>
@@ -443,7 +447,11 @@ export function PluginVersionCell({ value, record }: FsCellProps) {
                             )
                           }
                         >
-                          {isPinned ? '已安装' : busyKey === `install:${rel.codeHash}` ? '切换中…' : '安装此版'}
+                          {isPinned
+                            ? t('version.action.installed')
+                            : busyKey === `install:${rel.codeHash}`
+                              ? t('version.action.switching')
+                              : t('version.action.installThis')}
                         </button>
                         <button
                           type="button"
@@ -451,7 +459,7 @@ export function PluginVersionCell({ value, record }: FsCellProps) {
                           disabled={Boolean(busyKey) || (Boolean(data.takedown?.active) && !data.isSuperAdmin)}
                           onClick={() => void downloadVersion(rel)}
                         >
-                          {busyKey === `dl:${rel.codeHash}` ? '打包…' : '下载'}
+                          {busyKey === `dl:${rel.codeHash}` ? t('version.action.packing') : t('version.action.download')}
                         </button>
                         {data.canManageSource && !isBuiltin && !rel.isPublic && !data.takedown?.active ? (
                           <button
@@ -463,19 +471,19 @@ export function PluginVersionCell({ value, record }: FsCellProps) {
                               setSubmitNote('')
                             }}
                           >
-                            {rel.submissionStatus === 'pending' ? '更新投稿' : '投稿公共'}
+                            {rel.submissionStatus === 'pending' ? t('version.action.updateSubmission') : t('version.action.submitPublic')}
                           </button>
                         ) : null}
                       </div>
                     </div>
                     {rel.reviewNote && rel.submissionStatus === 'rejected' ? (
-                      <p className="biu-pver-error">驳回原因：{rel.reviewNote}</p>
+                      <p className="biu-pver-error">{t('version.rejectReason', { reason: rel.reviewNote })}</p>
                     ) : null}
                     {submittingHash === rel.codeHash ? (
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
                         <input
                           className="biu-pver-input"
-                          placeholder="给超级管理员看的更新说明（可选）"
+                          placeholder={t('version.submitNotePlaceholder')}
                           value={submitNote}
                           onChange={(event) => setSubmitNote(event.target.value)}
                         />
@@ -488,7 +496,7 @@ export function PluginVersionCell({ value, record }: FsCellProps) {
                               setSubmitNote('')
                             }}
                           >
-                            取消
+                            {t('version.action.cancel')}
                           </button>
                           <button
                             type="button"
@@ -499,13 +507,13 @@ export function PluginVersionCell({ value, record }: FsCellProps) {
                                 `submit:${rel.codeHash}`,
                                 `/api/plugin-store/${encodeURIComponent(pluginId)}/submit-public`,
                                 { version: rel.codeHash, note: submitNote.trim() },
-                                `已将 ${rel.label} 提交给超级管理员审核`,
+                                t('version.notice.submitted', { label: rel.label }),
                               )
                               setSubmittingHash('')
                               setSubmitNote('')
                             }}
                           >
-                            提交审核
+                            {t('version.action.submitReview')}
                           </button>
                         </div>
                       </div>
@@ -523,7 +531,7 @@ export function PluginVersionCell({ value, record }: FsCellProps) {
 
         {data && tab === 'sources' && data.canManageSource ? (
           data.sources.length === 0 ? (
-            <p className="biu-pver-hint">暂无源码快照。</p>
+            <p className="biu-pver-hint">{t('version.sources.empty')}</p>
           ) : (
             <div className="biu-pver-list">
               {data.sources.map((src) => (
@@ -547,7 +555,7 @@ export function PluginVersionCell({ value, record }: FsCellProps) {
                           )
                         }
                       >
-                        回溯源码
+                        {t('version.action.rollbackSource')}
                       </button>
                       <button
                         type="button"
@@ -561,12 +569,12 @@ export function PluginVersionCell({ value, record }: FsCellProps) {
                           )
                         }
                       >
-                        回溯并打包
+                        {t('version.action.rollbackAndPack')}
                       </button>
                     </div>
                   </div>
                   <div className="biu-pver-meta">
-                    <span>{src.fileCount} 个文件</span>
+                    <span>{t('version.source.fileCount', { count: src.fileCount })}</span>
                     <span>{formatBytes(src.bytes)}</span>
                     {src.createdAt ? <span>{formatTime(src.createdAt)}</span> : null}
                   </div>
@@ -579,7 +587,7 @@ export function PluginVersionCell({ value, record }: FsCellProps) {
         {data && data.installedVersion && !data.detached && !data.takedown?.active ? (
           <div className="biu-pver-foot">
             <div className="biu-pver-row">
-              <span className="biu-pver-hint">当前已锁定独立版本，不受作者后续改版影响</span>
+              <span className="biu-pver-hint">{t('version.pinnedHint')}</span>
               <button
                 type="button"
                 className="biu-pver-btn"
@@ -588,7 +596,7 @@ export function PluginVersionCell({ value, record }: FsCellProps) {
                   void postAction('uninstall-mine', `/api/plugin-store/${encodeURIComponent(pluginId)}/uninstall-mine`)
                 }
               >
-                移除我的副本
+                {t('version.action.removeCopy')}
               </button>
             </div>
           </div>
@@ -597,7 +605,7 @@ export function PluginVersionCell({ value, record }: FsCellProps) {
         {data?.canManageSource && !data.takedown?.active ? (
           <div className="biu-pver-foot">
             <div className="biu-pver-row">
-              <span className="biu-pver-hint">导入离线 .zip 插件包为新版本</span>
+              <span className="biu-pver-hint">{t('version.uploadZipHint')}</span>
               <input
                 ref={uploadInputRef}
                 type="file"
@@ -611,7 +619,7 @@ export function PluginVersionCell({ value, record }: FsCellProps) {
                 disabled={Boolean(busyKey)}
                 onClick={() => uploadInputRef.current?.click()}
               >
-                {busyKey === 'upload-zip' ? '导入中…' : '上传 .zip'}
+                {busyKey === 'upload-zip' ? t('version.action.importing') : t('version.action.uploadZip')}
               </button>
             </div>
           </div>
@@ -621,20 +629,20 @@ export function PluginVersionCell({ value, record }: FsCellProps) {
           <div className="biu-pver-foot">
             {!takedownOpen ? (
               <div className="biu-pver-row">
-                <span className="biu-pver-hint">超管合规兜底</span>
+                <span className="biu-pver-hint">{t('version.takedown.adminFallback')}</span>
                 <button
                   type="button"
                   className="biu-pver-btn is-danger"
                   onClick={() => setTakedownOpen(true)}
                 >
-                  合规强制下架
+                  {t('version.takedown.trigger')}
                 </button>
               </div>
             ) : (
               <>
                 <input
                   className="biu-pver-input"
-                  placeholder="输入下架原因（如：违规/安全风险）"
+                  placeholder={t('version.takedown.reasonPlaceholder')}
                   value={takedownReason}
                   onChange={(event) => setTakedownReason(event.target.value)}
                 />
@@ -647,7 +655,7 @@ export function PluginVersionCell({ value, record }: FsCellProps) {
                       setTakedownReason('')
                     }}
                   >
-                    取消
+                    {t('version.action.cancel')}
                   </button>
                   <button
                     type="button"
@@ -662,7 +670,7 @@ export function PluginVersionCell({ value, record }: FsCellProps) {
                       setTakedownReason('')
                     }}
                   >
-                    确认强制下架
+                    {t('version.takedown.confirm')}
                   </button>
                 </div>
               </>

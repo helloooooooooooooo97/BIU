@@ -28,8 +28,10 @@ import { kindLabel, nodeBlockId } from './block-id.ts'
 import { comparePageBlocks } from './filter-plugin.ts'
 import { useActiveRecordLayout } from '@biu/core-file-system/record-layouts'
 import { recordContentFallback } from '@biu/core-file-system/database-ui'
+import { useT } from '@biu/public-i18n/react'
 import { getBlockEditor, useBlockEditorVersion } from './service.ts'
 import { rememberedPageBlocks, useSlashCatalogVersion } from './slash-memory.ts'
+import { EDITOR_I18N_NS, tEditor } from './locales/index.ts'
 
 type Hero = ComponentType<SVGProps<SVGSVGElement>>
 
@@ -71,7 +73,7 @@ export function listPageTableBlocks(doc: Node) {
   doc.forEach((node, pos) => {
     const type = node.type.name
     const heading = type === 'heading' ? Math.min(3, Math.max(1, Number(node.attrs.level) || 1)) : 0
-    const kind = heading ? `标题 ${heading}` : type === 'editorBlock' ? pageBlockKindLabel(node) : kindLabel(type)
+    const kind = heading ? tEditor('kind.headingLevel', { level: heading }) : type === 'editorBlock' ? pageBlockKindLabel(node) : kindLabel(type)
     const imageName = type === 'image' ? String(node.attrs.alt ?? '').trim() : ''
     const label = node.textContent.replace(/\s+/g, ' ').trim() || imageName || blockTitle(node) || kind
     out.push({ id: nodeBlockId(node), kind, type, label, pos })
@@ -341,6 +343,7 @@ function BlockTagCell({
   value: SchemaFieldValue
   onSave: (recordPath: string, next: SchemaFieldValue) => void
 }) {
+  const t = useT(EDITOR_I18N_NS)
   const recordPath = pageBlockTagPath(collection, pageId, blockId)
   const [open, setOpen] = useState(false)
 
@@ -374,8 +377,8 @@ function BlockTagCell({
           open={open}
           onOpenChange={setOpen}
           trigger={
-            <button type="button" className="page-blocks-table-tag-add" aria-label="添加标签">
-              添加标签
+            <button type="button" className="page-blocks-table-tag-add" aria-label={t('blocksTable.addTag')}>
+              {t('blocksTable.addTag')}
             </button>
           }
         >
@@ -392,7 +395,7 @@ function BlockTagCell({
                 </button>
               ))
             ) : (
-              <div className="page-blocks-table-tag-empty">没有标签</div>
+              <div className="page-blocks-table-tag-empty">{t('blocksTable.noTags')}</div>
             )}
           </div>
         </HeadlessPopover>
@@ -423,13 +426,14 @@ function KindCell({
   open: boolean
   onToggle: () => void
 }) {
+  const t = useT(EDITOR_I18N_NS)
   const Icon = kindIcon(type)
   return (
     <button
       type="button"
       className="page-blocks-table-kind"
       aria-expanded={open}
-      aria-label={open ? `收起${kind}` : `展开${kind}`}
+      aria-label={open ? t('blocksTable.collapseKind', { kind }) : t('blocksTable.expandKind', { kind })}
       onMouseDown={(event) => event.stopPropagation()}
       onClick={(event) => {
         event.stopPropagation()
@@ -456,6 +460,7 @@ export function PageBlocksTable({
   path?: string
   writable?: boolean
 }) {
+  const t = useT(EDITOR_I18N_NS)
   useBlockEditorVersion()
   useSlashCatalogVersion()
   const collection = collectionFromPath(path)
@@ -502,16 +507,16 @@ export function PageBlocksTable({
         <thead>
           <tr>
             <th>
-              <Th Icon={Bars3BottomLeftIcon}>类型</Th>
+              <Th Icon={Bars3BottomLeftIcon}>{t('blocksTable.colType')}</Th>
             </th>
             <th>
               <Th Icon={HashtagIcon}>ID</Th>
             </th>
             <th>
-              <Th Icon={DocumentTextIcon}>内容</Th>
+              <Th Icon={DocumentTextIcon}>{t('blocksTable.colContent')}</Th>
             </th>
             <th>
-              <Th Icon={TagIcon}>标签</Th>
+              <Th Icon={TagIcon}>{t('blocksTable.colTag')}</Th>
             </th>
           </tr>
         </thead>
@@ -542,7 +547,7 @@ export function PageBlocksTable({
           ) : (
             <tr>
               <td colSpan={4}>
-                <div className="fsdb-cell">没有块</div>
+                <div className="fsdb-cell">{t('blocksTable.empty')}</div>
               </td>
             </tr>
           )}

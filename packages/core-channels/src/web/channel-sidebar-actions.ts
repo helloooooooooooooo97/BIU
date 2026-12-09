@@ -12,6 +12,7 @@ import {
   updateChannelPreferences,
 } from './channel-store.ts'
 import { resolveCollectionViewIds, type SavedCollectionViewOption } from './channel-view-import.ts'
+import { tChannels } from './locales/index.ts'
 
 const EMPTY_SESSIONS: SessionListItem[] = []
 
@@ -116,14 +117,26 @@ export async function importCreateChannelViewAction(params: {
         params.onPickMembers(newlyPicked)
         const existingCount = matched.length - newlyPicked.length
         params.onNotice(
-          `已按成员视图「${view.name}」静态勾选 ${newlyPicked.length} 位成员${
-            existingCount > 0 ? `（${existingCount} 位已勾选）` : ''
-          }`,
+          existingCount > 0
+            ? tChannels('createDialog.importMembersPickedWithExisting', {
+                name: view.name,
+                count: newlyPicked.length,
+                existing: existingCount,
+              })
+            : tChannels('createDialog.importMembersPicked', {
+                name: view.name,
+                count: newlyPicked.length,
+              }),
         )
       } else if (matched.length > 0) {
-        params.onNotice(`成员视图「${view.name}」中的 ${matched.length} 位成员已全部勾选`)
+        params.onNotice(
+          tChannels('createDialog.importMembersAllPicked', {
+            name: view.name,
+            count: matched.length,
+          }),
+        )
       } else {
-        params.onNotice(`成员视图「${view.name}」当前暂无可勾选的其他空间成员`)
+        params.onNotice(tChannels('createDialog.importMembersNone', { name: view.name }))
       }
     } else {
       const ownAgentIds = new Set(params.myAgentIds)
@@ -134,23 +147,51 @@ export async function importCreateChannelViewAction(params: {
       if (newlyPicked.length > 0) {
         params.onPickAgents(newlyPicked)
         const notes: string[] = []
-        if (matched.length - newlyPicked.length > 0) notes.push(`${matched.length - newlyPicked.length} 个已勾选`)
-        if (foreignCount > 0) notes.push(`${foreignCount} 个他人归属已忽略`)
+        if (matched.length - newlyPicked.length > 0) {
+          notes.push(
+            tChannels('createDialog.importAgentsExistingNote', {
+              count: matched.length - newlyPicked.length,
+            }),
+          )
+        }
+        if (foreignCount > 0) {
+          notes.push(tChannels('createDialog.importAgentsForeignNote', { count: foreignCount }))
+        }
+        const note = notes.join(tChannels('common.clauseSep'))
         params.onNotice(
-          `已按 Agent 视图「${view.name}」静态勾选 ${newlyPicked.length} 个 Agent${
-            notes.length > 0 ? `（${notes.join('，')}）` : ''
-          }`,
+          note
+            ? tChannels('createDialog.importAgentsPickedWithNote', {
+                name: view.name,
+                count: newlyPicked.length,
+                note,
+              })
+            : tChannels('createDialog.importAgentsPicked', {
+                name: view.name,
+                count: newlyPicked.length,
+              }),
         )
       } else if (matched.length > 0) {
         params.onNotice(
-          `Agent 视图「${view.name}」中归属你的 ${matched.length} 个 Agent 已全部勾选${
-            foreignCount > 0 ? `（${foreignCount} 个他人归属已忽略）` : ''
-          }`,
+          foreignCount > 0
+            ? tChannels('createDialog.importAgentsAllPickedWithForeign', {
+                name: view.name,
+                count: matched.length,
+                foreign: foreignCount,
+              })
+            : tChannels('createDialog.importAgentsAllPicked', {
+                name: view.name,
+                count: matched.length,
+              }),
         )
       } else if (foreignCount > 0) {
-        params.onNotice(`Agent 视图「${view.name}」中命中的 ${foreignCount} 个 Agent 均非本人归属，无法拉入`)
+        params.onNotice(
+          tChannels('createDialog.importAgentsAllForeign', {
+            name: view.name,
+            count: foreignCount,
+          }),
+        )
       } else {
-        params.onNotice(`Agent 视图「${view.name}」当前暂无匹配的 Agent`)
+        params.onNotice(tChannels('createDialog.importAgentsNone', { name: view.name }))
       }
     }
   } catch (err) {

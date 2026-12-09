@@ -2,9 +2,11 @@ import { apiFetch } from '@biu/web-client/api-client'
 import { memo, useCallback, useEffect, useRef, type MouseEvent } from 'react'
 import type { NodeViewProps } from '@tiptap/react'
 import { NodeViewWrapper } from '@tiptap/react'
+import { useT } from '@biu/public-i18n/react'
 import { pageFileUrl, pageResourcePath } from './sandbox/page-file.ts'
 import { blockDataUnchanged } from './page-block-meta.ts'
 import { PagePluginSurface, pagePluginHostAttrs, useBindPagePlugin, usePagePluginResolve } from './page-plugin-host.tsx'
+import { EDITOR_I18N_NS } from './locales/index.ts'
 
 export { PageBlockMissing } from './page-plugin-host.tsx'
 
@@ -55,6 +57,7 @@ function samePageBlockProps(prev: NodeViewProps, next: NodeViewProps) {
 }
 
 export const PageBlockView = memo(function PageBlockView({ node, updateAttributes, editor, getPos, selected }: NodeViewProps) {
+  const t = useT(EDITOR_I18N_NS)
   const kind = String(node.attrs.kind ?? 'card')
   const plugin = String(node.attrs.plugin ?? '').trim()
   const data = (node.attrs.data && typeof node.attrs.data === 'object' ? node.attrs.data : {}) as Record<string, unknown>
@@ -124,7 +127,7 @@ export const PageBlockView = memo(function PageBlockView({ node, updateAttribute
         selected={selected}
         View={View}
         phase={phase}
-        pending={cloneFrom ? <div className="page-block-missing">正在复制附件…</div> : null}
+        pending={cloneFrom ? <div className="page-block-missing">{t('plugin.copyingAsset')}</div> : null}
       />
     </NodeViewWrapper>
   )

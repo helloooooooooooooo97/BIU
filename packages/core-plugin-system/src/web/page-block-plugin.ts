@@ -13,6 +13,7 @@ import {
   PAGE_BLOCK_PLUGIN_PHASE,
   pendingPageBlockEnableIds,
 } from '@biu/core-editor/page-block-meta'
+import { tPlugins } from './locales/index.ts'
 
 export { ENABLE_PAGE_BLOCK_PLUGIN, PAGE_BLOCK_PLUGIN_PHASE }
 
@@ -75,21 +76,21 @@ async function enableStorePlugin(id: string) {
     reportPhase(id, 'loading')
     clientLog('info', 'page-block', `${id} installed=${row.installed} running=${row.running} sandbox=${row.sandbox}`)
     if (row.running) {
-      clientLog('info', 'page-block', `${id} 已在运行，跳过 start。页面要等 web.js 登记块之后才离开源码`)
+      clientLog('info', 'page-block', tPlugins('log.alreadyRunning', { id }))
       return
     }
     if (!row.installed) {
       if (!row.sandbox) throw new Error(`plugin not installed: ${id}`)
-      clientLog('info', 'page-block', `${id} 还是沙箱，先 pack 再 start`)
+      clientLog('info', 'page-block', tPlugins('log.sandboxPackBeforeStart', { id }))
       await postPluginAction(id, 'pack')
     } else {
-      clientLog('info', 'page-block', `${id} 已安装但未运行，调用 start`)
+      clientLog('info', 'page-block', tPlugins('log.installedStarting', { id }))
     }
     await postPluginAction(id, 'start')
-    clientLog('info', 'page-block', `${id} start 已完成`)
+    clientLog('info', 'page-block', tPlugins('log.startDone', { id }))
   } catch (error) {
     if (!isMissingPlugin(error)) {
-      clientLog('error', 'page-block', `${id} 启用失败: ${clientLogErrorText(error)}`)
+      clientLog('error', 'page-block', tPlugins('log.enableFailed', { id, error: clientLogErrorText(error) }))
     }
     throw error
   }
@@ -152,7 +153,7 @@ export async function refreshInstalledPageBlocks() {
     }
     setInstalledPageBlocks(installedPageBlocksFromRows(rows))
   } catch (error) {
-    clientLog('error', 'page-block', `斜杠安装态刷新失败: ${clientLogErrorText(error)}`)
+    clientLog('error', 'page-block', tPlugins('log.refreshBlocksFailed', { error: clientLogErrorText(error) }))
   }
 }
 
@@ -246,7 +247,7 @@ export function watchRunningWindowPlugins() {
         if (!live.has(id)) requested.delete(id)
       }
     } catch (error) {
-      clientLog('error', 'page-block', `标签页插件加载态刷新失败: ${clientLogErrorText(error)}`)
+      clientLog('error', 'page-block', tPlugins('log.refreshTabPluginsFailed', { error: clientLogErrorText(error) }))
     }
   }
   void tick()

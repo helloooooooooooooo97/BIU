@@ -1,3 +1,5 @@
+import { fsSharedT } from './locales/index.ts'
+
 export type AuthzRole = 'owner' | 'manager' | 'editor' | 'commenter' | 'viewer'
 export type AuthzShareScope = 'personal' | 'workspace' | 'shared'
 export type AuthzScopeLabel = '私人' | '空间' | '共享'
@@ -53,11 +55,24 @@ export function accessLabel(role: unknown): AuthzAccessLabel {
   return '查看'
 }
 
-export function roleActionLabel(role: unknown): string {
-  if (role === 'owner') return '创建者'
+export function displayScopeLabel(scope: unknown): string {
+  const normalized = normalizeAuthzScope(scope) ?? 'personal'
+  return fsSharedT(`authz.scope.${normalized}`)
+}
+
+export function displayAccessLabel(role: unknown): string {
   const normalized = normalizeAuthzRole(role)
-  if (normalized === 'manager') return '可管理'
-  if (normalized === 'commenter') return '可评论'
-  if (normalized === 'viewer') return '可查看'
-  return '可编辑'
+  if (normalized === 'owner' || normalized === 'manager') return fsSharedT('authz.access.manager')
+  if (normalized === 'editor') return fsSharedT('authz.access.editor')
+  if (normalized === 'commenter') return fsSharedT('authz.access.commenter')
+  return fsSharedT('authz.access.viewer')
+}
+
+export function roleActionLabel(role: unknown): string {
+  if (role === 'owner') return fsSharedT('authz.roleAction.owner')
+  const normalized = normalizeAuthzRole(role)
+  if (normalized === 'manager') return fsSharedT('authz.roleAction.manager')
+  if (normalized === 'commenter') return fsSharedT('authz.roleAction.commenter')
+  if (normalized === 'viewer') return fsSharedT('authz.roleAction.viewer')
+  return fsSharedT('authz.roleAction.editor')
 }

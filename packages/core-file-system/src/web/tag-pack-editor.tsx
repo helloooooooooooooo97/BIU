@@ -15,8 +15,11 @@ import {
   XMarkIcon,
 } from '@heroicons/react/16/solid'
 import { HeadlessPopover, TagChips } from '@biu/biu-ui'
+import type { TranslateFn } from '@biu/public-i18n'
+import { useT } from '@biu/public-i18n/react'
 import { FieldGlyph } from './field-glyph.tsx'
 import { isLossyFieldTypeChange } from './fields.ts'
+import { FS_NAMESPACE, fsT } from './locales/index.ts'
 import { PropertyDescriptionPop } from './property-row.tsx'
 import { loadTags, persistTags, registerTagFieldKey, subscribeTags, tagFieldLabelOk } from './tag-catalog.ts'
 import { SchemaChip } from './tag-chip-helpers.tsx'
@@ -40,7 +43,12 @@ export const TYPE_LABEL: Partial<Record<FieldType, string>> = {
   'multi-ref': '多引用',
 }
 
+export function fieldTypeLabel(type: FieldType, t: TranslateFn = fsT): string {
+  return type in TYPE_LABEL ? t(`field.type.${type}`) : type
+}
+
 export function TypeMenu({ value, onChange }: { value: AtomicFieldType; onChange: (next: AtomicFieldType) => void }) {
+  const t = useT(FS_NAMESPACE)
   const [open, setOpen] = useState(false)
   return (
     <div className="fsdb-schema-type">
@@ -50,7 +58,7 @@ export function TypeMenu({ value, onChange }: { value: AtomicFieldType; onChange
         trigger={
           <button type="button" className="fsdb-schema-type-btn">
             <FieldGlyph kind={value} />
-            <span>{TYPE_LABEL[value]}</span>
+            <span>{fieldTypeLabel(value, t)}</span>
             <ChevronDownIcon aria-hidden className="size-3 fsdb-schema-type-caret" />
           </button>
         }
@@ -67,7 +75,7 @@ export function TypeMenu({ value, onChange }: { value: AtomicFieldType; onChange
               }}
             >
               <FieldGlyph kind={type} />
-              {TYPE_LABEL[type]}
+              {fieldTypeLabel(type, t)}
             </button>
           ))}
         </div>
@@ -89,6 +97,7 @@ export function SchemaPropName({
   onRename?: (next: string) => boolean | void
   onDescribe?: (next: string) => void
 }) {
+  const t = useT(FS_NAMESPACE)
   const desc = String(description ?? '').trim()
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(name)
@@ -126,7 +135,7 @@ export function SchemaPropName({
     let finalName = name
     if (next && next !== name) {
       if (onRename?.(next) === false) {
-        setError('不能与系统字段或已有属性重名')
+        setError(t('tag.schema.duplicateNameError'))
         return
       }
       finalName = next
@@ -153,7 +162,7 @@ export function SchemaPropName({
         <button
           type="button"
           className="fsdb-schema-prop-k is-rename"
-          title={`编辑 ${name}`}
+          title={t('tag.pack.editTitle', { name })}
           onClick={() => {
             setShowDesc(Boolean(desc))
             setEditing(true)
@@ -182,7 +191,7 @@ export function SchemaPropName({
           ref={inputRef}
           className="fsdb-schema-prop-rename"
           value={draft}
-          aria-label={`重命名 ${name}`}
+          aria-label={t('tag.pack.renameAria', { name })}
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => {
             if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
@@ -200,9 +209,9 @@ export function SchemaPropName({
           <button
             type="button"
             className={`fsdb-schema-prop-info-btn${showDesc ? ' is-on' : ''}`}
-            aria-label={showDesc ? '收起属性说明' : '编辑属性说明'}
+            aria-label={showDesc ? t('tag.pack.descCollapseAria') : t('tag.pack.descEditAria')}
             aria-pressed={showDesc}
-            data-dock-tip="属性说明"
+            data-dock-tip={t('column.header.descTip')}
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => {
               const nextOpen = !showDesc
@@ -219,8 +228,8 @@ export function SchemaPropName({
           ref={descInputRef}
           className="fsdb-schema-prop-desc"
           value={descDraft}
-          placeholder="添加属性说明..."
-          aria-label={`${name} 属性说明`}
+          placeholder={t('column.header.descPlaceholder')}
+          aria-label={t('field.description.ariaFor', { label: name })}
           onChange={(event) => setDescDraft(event.target.value)}
           onKeyDown={(event) => {
             if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
@@ -241,6 +250,7 @@ export function SchemaPropName({
 }
 
 export function AddProperty({ onAdd }: { onAdd: (label: string, type: AtomicFieldType) => boolean | void }) {
+  const t = useT(FS_NAMESPACE)
   const [open, setOpen] = useState(false)
   const [label, setLabel] = useState('')
   const [type, setType] = useState<AtomicFieldType>('string')
@@ -259,7 +269,7 @@ export function AddProperty({ onAdd }: { onAdd: (label: string, type: AtomicFiel
       return
     }
     if (onAdd(name, type) === false) {
-      setError('不能与系统字段或已有属性重名')
+      setError(t('tag.schema.duplicateNameError'))
       return
     }
     setLabel('')
@@ -272,7 +282,7 @@ export function AddProperty({ onAdd }: { onAdd: (label: string, type: AtomicFiel
     return (
       <button type="button" className="fsdb-schema-addprop" onClick={() => setOpen(true)}>
         <PlusIcon aria-hidden className="size-3.5" />
-        添加属性
+        {t('tag.pack.addProperty')}
       </button>
     )
   }
@@ -303,7 +313,7 @@ export function AddProperty({ onAdd }: { onAdd: (label: string, type: AtomicFiel
       />
       <TypeMenu value={type} onChange={setType} />
       <button type="button" className="fsdb-schema-addprop-ok" disabled={!label.trim()} onClick={commit}>
-        添加
+        {t('tag.pack.add')}
       </button>
       {error ? <span className="fsdb-schema-addprop-err">{error}</span> : null}
     </div>
@@ -343,13 +353,14 @@ export function restoreArchivedField(fields: SchemaPackField[], key: string): Sc
 }
 
 export function TagPackEditor({ tagId }: { tagId: string }) {
+  const t = useT(FS_NAMESPACE)
   const [catalog, setCatalog] = useState(() => loadTags())
   const [typeNotice, setTypeNotice] = useState('')
   const [archivedOpen, setArchivedOpen] = useState(false)
   useEffect(() => subscribeTags(undefined, () => setCatalog(loadTags())), [])
   const tag = catalog.find((item) => item.id === tagId)
 
-  if (!tag) return <p className="fsdb-muted">这条标签已不在目录里。</p>
+  if (!tag) return <p className="fsdb-muted">{t('tag.pack.notFound')}</p>
   const pack = tag
   const live = pack.fields.filter((field) => !field.deleted)
   const archived = pack.fields.filter((field) => field.deleted)
@@ -369,7 +380,7 @@ export function TagPackEditor({ tagId }: { tagId: string }) {
           return restored
         }),
       })
-      setTypeNotice(`已恢复同名归档字段「${clean}」，关联的历史数据将自动回显。`)
+      setTypeNotice(t('tag.pack.restoredSameName', { name: clean }))
       return true
     }
     const key = registerTagFieldKey(name, {
@@ -417,7 +428,11 @@ export function TagPackEditor({ tagId }: { tagId: string }) {
     const label = current.label ?? current.key
     if (isLossyFieldTypeChange(current.type, nextType)) {
       setTypeNotice(
-        `已将「${label}」切换为${TYPE_LABEL[nextType] ?? nextType}：历史旧值已原样保留，不兼容值会在对应记录标出，切回「${TYPE_LABEL[current.type] ?? current.type}」可无损还原。`,
+        t('tag.pack.lossyTypeChange', {
+          label,
+          nextType: fieldTypeLabel(nextType, t),
+          prevType: fieldTypeLabel(current.type, t),
+        }),
       )
     } else {
       setTypeNotice('')
@@ -428,7 +443,7 @@ export function TagPackEditor({ tagId }: { tagId: string }) {
     const target = pack.fields.find((row) => row.key === key)
     persistPack({ ...pack, fields: softDeleteField(pack.fields, key) })
     if (target) {
-      setTypeNotice(`已归档字段「${target.label ?? target.key}」：历史数据未删除，可在下方「已归档字段」或记录属性区随时恢复。`)
+      setTypeNotice(t('tag.pack.archivedNotice', { label: target.label ?? target.key }))
     }
   }
 
@@ -451,12 +466,12 @@ export function TagPackEditor({ tagId }: { tagId: string }) {
           ))}
         </TagChips>
       ) : (
-        <span className="fsdb-muted">添加属性</span>
+        <span className="fsdb-muted">{t('tag.pack.addProperty')}</span>
       )}
       {typeNotice ? (
         <div className="fsdb-schema-compat-notice" data-testid="fsdb-type-change-hint" role="status">
           <span>{typeNotice}</span>
-          <button type="button" className="fsdb-schema-compat-close" aria-label="关闭提示" onClick={() => setTypeNotice('')}>
+          <button type="button" className="fsdb-schema-compat-close" aria-label={t('tag.schema.closeNoticeAria')} onClick={() => setTypeNotice('')}>
             <XMarkIcon aria-hidden className="size-3" />
           </button>
         </div>
@@ -476,7 +491,12 @@ export function TagPackEditor({ tagId }: { tagId: string }) {
                 <span className="fsdb-schema-prop-type">
                   <TypeMenu value={field.type} onChange={(next) => changeFieldType(field.key, next)} />
                 </span>
-                <button type="button" className="fsdb-schema-prop-del" aria-label={`删除 ${field.label ?? field.key}`} onClick={() => removeField(field.key)}>
+                <button
+                  type="button"
+                  className="fsdb-schema-prop-del"
+                  aria-label={t('tag.schema.deletePropAria', { label: field.label ?? field.key })}
+                  onClick={() => removeField(field.key)}
+                >
                   <XMarkIcon aria-hidden className="size-3" />
                 </button>
               </div>
@@ -492,7 +512,7 @@ export function TagPackEditor({ tagId }: { tagId: string }) {
                 onClick={() => setArchivedOpen((open) => !open)}
               >
                 <ArchiveBoxIcon aria-hidden className="size-3.5" />
-                <span>已归档字段（{archived.length}）</span>
+                <span>{t('tag.pack.archivedFieldsCount', { count: archived.length })}</span>
                 <ChevronDownIcon aria-hidden className={`size-3 fsdb-schema-archived-caret${archivedOpen ? ' is-open' : ''}`} />
               </button>
               {archivedOpen
@@ -503,12 +523,12 @@ export function TagPackEditor({ tagId }: { tagId: string }) {
                         <span className="fsdb-schema-prop-name">{field.label ?? field.key}</span>
                       </span>
                       <div className="fsdb-schema-prop-v">
-                        <span className="fsdb-muted">{TYPE_LABEL[field.type] ?? field.type}</span>
+                        <span className="fsdb-muted">{fieldTypeLabel(field.type, t)}</span>
                         <button
                           type="button"
                           className="fsdb-schema-prop-restore"
-                          aria-label={`恢复 ${field.label ?? field.key}`}
-                          data-dock-tip="恢复"
+                          aria-label={t('tag.schema.restoreAria', { label: field.label ?? field.key })}
+                          data-dock-tip={t('tag.schema.restoreTip')}
                           onClick={() => restoreFieldByKey(field.key)}
                         >
                           <ArrowUturnLeftIcon aria-hidden className="size-3" />

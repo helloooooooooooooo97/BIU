@@ -1,3 +1,4 @@
+import { getLocale } from '@biu/public-i18n'
 import {
   DEFAULT_RECORD_LAYOUT_ID,
   parseRecordLayouts,
@@ -270,7 +271,7 @@ export function orderGroupBuckets<T extends { key: string; label: string }>(
       if (aEmpty !== bEmpty) return aEmpty ? 1 : -1
       const aVal = a.key || a.label
       const bVal = b.key || b.label
-      return aVal.localeCompare(bVal, 'zh-Hans-CN', { numeric: true }) * dir
+      return aVal.localeCompare(bVal, getLocale() === 'en-US' ? 'en-US' : 'zh-Hans-CN', { numeric: true }) * dir
     })
   }
   const order = config?.order

@@ -4,6 +4,7 @@ import {
   type AuthzRole,
   type AuthzShareScope,
 } from './shared/authz-labels.ts'
+import { fsSharedT } from './shared/locales/index.ts'
 
 export type DataScopeName = AuthzShareScope
 export type ViewGrantRole = AuthzRole
@@ -147,7 +148,7 @@ function titleOf(recordTitles: Record<string, string> | undefined, collection: s
 }
 
 export function buildAccessExplanation(input: BuildAccessExplanationInput): AccessExplanation {
-  const recordTitle = input.recordTitle?.trim() || '本条'
+  const recordTitle = input.recordTitle?.trim() || fsSharedT('accessExplain.thisItem')
 
   if (input.builtin) {
     return {
@@ -155,20 +156,20 @@ export function buildAccessExplanation(input: BuildAccessExplanationInput): Acce
       localOnly: input.localOnly,
       visibility: {
         scope: 'shared',
-        summary: '内置插件，所有成员可见',
+        summary: fsSharedT('accessExplain.builtinVisibility'),
       },
       inheritance: { mode: 'custom', ancestors: [] },
       audience: { inherited: [], direct: [], publicLinks: [] },
       myAccess: {
         effectiveRole: 'viewer',
-        primarySummary: '内置插件仅支持查看',
+        primarySummary: fsSharedT('accessExplain.builtinPrimary'),
         paths: [{
           id: 'builtin',
           kind: 'direct',
           isPrimary: true,
           role: 'viewer',
-          title: '内置插件',
-          reason: '随产品提供，所有成员可查看',
+          title: fsSharedT('accessExplain.builtinTitle'),
+          reason: fsSharedT('accessExplain.builtinReason'),
         }],
       },
     }
@@ -187,7 +188,7 @@ export function buildAccessExplanation(input: BuildAccessExplanationInput): Acce
         publicLinks.push({
           id: 'public:record',
           kind: 'record',
-          targetName: '本条',
+          targetName: fsSharedT('accessExplain.thisItem'),
           lanOnly: input.localOnly,
         })
       }
@@ -203,7 +204,7 @@ export function buildAccessExplanation(input: BuildAccessExplanationInput): Acce
       visibility: {
         scope: shared ? 'shared' : 'personal',
         hasExternal: shared,
-        summary: shared ? '已开启局域网分享' : '仅本机可见',
+        summary: shared ? fsSharedT('accessExplain.lanShared') : fsSharedT('accessExplain.localOnly'),
       },
       inheritance: { mode: 'custom', ancestors: [] },
       audience: {
@@ -213,14 +214,14 @@ export function buildAccessExplanation(input: BuildAccessExplanationInput): Acce
       },
       myAccess: {
         effectiveRole: role,
-        primarySummary: isViewer ? '通过局域网链接可查看' : '你是这条内容的创建者',
+        primarySummary: isViewer ? fsSharedT('accessExplain.lanViewerPrimary') : fsSharedT('accessExplain.ownerPrimary'),
         paths: [{
           id: isViewer ? 'local:lan' : 'local:owner',
           kind: isViewer ? 'public_link' : 'ownership',
           isPrimary: true,
           role,
-          title: isViewer ? '局域网链接' : recordTitle,
-          reason: isViewer ? '已开启局域网链接，同一局域网可查看' : '你是这条内容的创建者',
+          title: isViewer ? fsSharedT('accessExplain.lanLinkTitle') : recordTitle,
+          reason: isViewer ? fsSharedT('accessExplain.lanViewerReason') : fsSharedT('accessExplain.ownerPrimary'),
         }],
       },
     }
@@ -301,7 +302,7 @@ export function buildAccessExplanation(input: BuildAccessExplanationInput): Acce
           sourceRecordId: ancestor.recordId,
           sourceTitle,
           subjectType: 'workspace_members',
-          subjectName: '全部空间成员',
+          subjectName: fsSharedT('accessExplain.allWorkspaceMembers'),
           audienceKind: 'internal',
           role: ancestor.memberDefaultRole === 'viewer' ? 'viewer' : 'editor',
         })
@@ -347,7 +348,7 @@ export function buildAccessExplanation(input: BuildAccessExplanationInput): Acce
       id: 'direct:workspace_members',
       subjectType: 'workspace_members',
       subjectId: 'workspace_members',
-      subjectName: '全部空间成员',
+      subjectName: fsSharedT('accessExplain.allWorkspaceMembers'),
       audienceKind: 'internal',
       role: access?.memberDefaultRole === 'viewer' ? 'viewer' : 'editor',
     })
@@ -369,16 +370,16 @@ export function buildAccessExplanation(input: BuildAccessExplanationInput): Acce
       : 'personal'
 
   const baseSummary = visibilityScope === 'workspace'
-    ? '全部空间成员可见'
+    ? fsSharedT('accessExplain.visWorkspace')
     : visibilityScope === 'shared'
-      ? '已共享给指定协作者'
-      : '仅创建者自己可见'
+      ? fsSharedT('accessExplain.visShared')
+      : fsSharedT('accessExplain.visPersonal')
   const externalSuffix = hasPublicLink && hasExternalCollaborator
-    ? '（含公开链接与外部协作者）'
+    ? fsSharedT('accessExplain.extBoth')
     : hasPublicLink
-      ? '（已开启公开链接）'
+      ? fsSharedT('accessExplain.extPublicLink')
       : hasExternalCollaborator
-        ? '（含外部协作者）'
+        ? fsSharedT('accessExplain.extCollaborator')
         : ''
   const visibilitySummary = `${baseSummary}${externalSuffix}`
 
@@ -391,7 +392,7 @@ export function buildAccessExplanation(input: BuildAccessExplanationInput): Acce
       input.recordTitles,
       origin.collection ?? input.collection,
       origin.recordId ?? '',
-      origin.title === '上一级内容' ? '上级内容' : origin.title,
+      origin.title === '上一级内容' ? fsSharedT('accessExplain.parentContent') : origin.title,
     )
     myPaths.push({
       id: `inherited:${origin.id}`,
@@ -408,12 +409,12 @@ export function buildAccessExplanation(input: BuildAccessExplanationInput): Acce
               input.recordTitles,
               step.collection ?? input.collection,
               step.recordId ?? '',
-              step.title === '上一级内容' ? '上级内容' : step.title,
+              step.title === '上一级内容' ? fsSharedT('accessExplain.parentContent') : step.title,
             )
         return {
           recordId: step.recordId ?? step.id,
           title: stepTitle,
-          note: index === 0 ? step.detail : '继承上级权限',
+          note: index === 0 ? step.detail : fsSharedT('accessExplain.inheritParentPerm'),
         }
       }),
     })
@@ -426,7 +427,7 @@ export function buildAccessExplanation(input: BuildAccessExplanationInput): Acce
       isPrimary: false,
       role: normalizeRole(step.role),
       title: recordTitle,
-      reason: isOwner ? '你是这条内容的创建者' : step.detail,
+      reason: isOwner ? fsSharedT('accessExplain.ownerPrimary') : step.detail,
     })
   }
 
@@ -438,7 +439,7 @@ export function buildAccessExplanation(input: BuildAccessExplanationInput): Acce
       isPrimary: true,
       role: fallback,
       title: recordTitle,
-      reason: fallback === 'owner' ? '你是这条内容的创建者' : '已获得访问权限',
+      reason: fallback === 'owner' ? fsSharedT('accessExplain.ownerPrimary') : fsSharedT('accessExplain.accessGranted'),
     })
   } else {
     myPaths.sort((left, right) => {
@@ -451,9 +452,9 @@ export function buildAccessExplanation(input: BuildAccessExplanationInput): Acce
 
   const primary = myPaths[0]!
   const primarySummary = primary.kind === 'ownership'
-    ? '你是这条内容的创建者'
+    ? fsSharedT('accessExplain.ownerPrimary')
     : primary.kind === 'inherited'
-      ? `继承自上级「${primary.title}」`
+      ? fsSharedT('accessExplain.inheritedFrom', { title: primary.title })
       : primary.reason
 
   return {

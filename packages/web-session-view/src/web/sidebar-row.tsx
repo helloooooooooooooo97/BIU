@@ -2,6 +2,10 @@ import { useEffect, useRef, useState, type HTMLAttributes, type MouseEvent, type
 import { createPortal } from 'react-dom'
 import { useFloatingPosition } from '@biu/biu-ui/floating-position'
 import { overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
+import { useT } from '@biu/public-i18n/react'
+import { SESSION_VIEW_I18N_NS, ensureSessionViewLocales } from './locales/index.ts'
+
+ensureSessionViewLocales()
 
 export const SIDEBAR_ROW_MAIN_CLASS =
   'chat-session-row-main flex h-full min-w-0 flex-1 items-center gap-1.5 py-0 text-left text-[14px] leading-5'
@@ -70,6 +74,7 @@ export function SidebarRow({
   moreLabel?: string
   attrs?: Record<string, unknown>
 }) {
+  const t = useT(SESSION_VIEW_I18N_NS)
   const [menuOpen, setMenuOpen] = useState(false)
   const [btnEl, setBtnEl] = useState<HTMLButtonElement | null>(null)
   const menuRef = useRef<HTMLDivElement>(null)
@@ -86,7 +91,7 @@ export function SidebarRow({
       ? [
           {
             id: 'delete',
-            label: '删除',
+            label: t('sidebarRow.delete'),
             icon: deleteIcon,
             danger: true,
             onSelect: onDelete,
@@ -135,8 +140,8 @@ export function SidebarRow({
           type="button"
           className={`chat-session-row-star${starOn ? ' is-on' : ''}`}
           aria-pressed={Boolean(starOn)}
-          aria-label={starLabel ?? (starOn ? '取消收藏' : '收藏')}
-          title={starOn ? '取消收藏' : '收藏'}
+          aria-label={starLabel ?? (starOn ? t('sidebarRow.unstar') : t('sidebarRow.star'))}
+          title={starOn ? t('sidebarRow.unstar') : t('sidebarRow.star')}
           onClick={(event) => {
             event.preventDefault()
             event.stopPropagation()
@@ -151,8 +156,8 @@ export function SidebarRow({
           ref={setBtnEl}
           type="button"
           className={`chat-session-row-delete chat-session-row-more${menuOpen ? ' is-open' : ''}`}
-          title="更多操作"
-          aria-label={moreLabel ?? '更多操作'}
+          title={t('sidebarRow.moreActions')}
+          aria-label={moreLabel ?? t('sidebarRow.moreActions')}
           aria-haspopup="menu"
           aria-expanded={menuOpen}
           data-testid="sidebar-row-more"

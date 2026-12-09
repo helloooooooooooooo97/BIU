@@ -1,6 +1,10 @@
 import { useState } from 'react'
+import { useT } from '@biu/public-i18n/react'
 import { Button, Calendar, HeadlessPopover, Input } from './index.ts'
+import { BIU_UI_I18N_NS, ensureBiuUiLocales } from './locales/index.ts'
 import { ensureDbSearchStyle } from './search-menu.tsx'
+
+ensureBiuUiLocales()
 
 function asStamp(value: unknown) {
   const n = Number(value)
@@ -45,12 +49,13 @@ export function CellDateTime({
   writable?: boolean
 }) {
   ensureDbSearchStyle()
+  const t = useT(BIU_UI_I18N_NS)
   const stamp = asStamp(value)
   const invalid = !stamp && value != null && value !== '' && value !== 0 && value !== '0' && (typeof value !== 'string' || Boolean(value.trim()))
   const [open, setOpen] = useState(false)
   const [time, setTime] = useState(() => timeValue(stamp))
   const selected = stamp ? new Date(stamp) : null
-  const label = formatDateTimeLabel(stamp) || (invalid ? '⚠️ 无法解析' : empty)
+  const label = formatDateTimeLabel(stamp) || (invalid ? t('datetime.invalid') : empty)
 
   if (!writable) {
     return (
@@ -88,7 +93,7 @@ export function CellDateTime({
           />
           <div className="flex items-center gap-2">
             <Input
-              aria-label="时间"
+              aria-label={t('datetime.timeAria')}
               type="time"
               value={time}
               onChange={(event) => {
@@ -107,7 +112,7 @@ export function CellDateTime({
                   setOpen(false)
                 }}
               >
-                清除
+                {t('datetime.clear')}
               </Button>
             ) : null}
           </div>

@@ -1,4 +1,6 @@
 import { lazy, memo, Suspense, useEffect, useRef, useState, type ReactElement, type RefObject } from 'react'
+import { useT } from '@biu/public-i18n/react'
+import { FS_NAMESPACE } from './locales/index.ts'
 import {
   CheckCircleIcon,
   Cog6ToothIcon,
@@ -191,6 +193,7 @@ export type BrowserListChromeProps = {
 }
 
 export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserListChromeProps) {
+  const t = useT(FS_NAMESPACE)
   const {
     sheet,
     collectionPath,
@@ -452,8 +455,12 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
                   type="button"
                   className={`fsdb-detail-title-icon${isRecordImageIcon(effectiveViewEmoji) ? ' is-avatar' : ''}`}
                   data-testid="fsdb-view-title-icon"
-                  title={effectiveViewEmoji ? '更换视图图标' : '设置视图图标'}
-                  aria-label={effectiveViewEmoji ? `更换 ${activeView?.name ?? title} 的图标` : `设置 ${activeView?.name ?? title} 的图标`}
+                  title={effectiveViewEmoji ? t('toolbar.changeViewIcon') : t('toolbar.setViewIcon')}
+                  aria-label={
+                    effectiveViewEmoji
+                      ? t('browser.changeIconOf', { label: activeView?.name ?? title })
+                      : t('browser.setIconOf', { label: activeView?.name ?? title })
+                  }
                   onClick={(event) => {
                     const btn = event.currentTarget
                     setIconOpen((prev) => {
@@ -515,7 +522,7 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
                     className="fsdb-detail-title-input"
                     value={activeView.name}
                     autoSize
-                    aria-label="视图名称"
+                    aria-label={t('toolbar.viewName')}
                     onKeyDown={(event) => {
                       if (event.nativeEvent.isComposing) return
                       if (event.key !== 'Enter' || event.shiftKey) return
@@ -550,7 +557,7 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
             <div className="tasks-viewtabs">
               <span className="tasks-viewdd-btn tasks-viewtab is-active" style={{ cursor: 'default' }}>
                 <ViewModeGlyph mode={mode} />
-                <span className="tasks-viewdd-name">{title || '收集'}</span>
+                <span className="tasks-viewdd-name">{title || t('toolbar.collection')}</span>
               </span>
             </div>
           ) : (
@@ -571,7 +578,7 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
                   ) : (
                     <UiGlyph icon="squares" />
                   )}
-                  <span className="tasks-viewdd-name">{activeView?.name ?? '未保存'}</span>
+                  <span className="tasks-viewdd-name">{activeView?.name ?? t('toolbar.unsaved')}</span>
                   {activeView ? (
                     <ViewStatusBadge view={activeView} isCloud={isCloud} isMembersCollection={isMembersCollection} />
                   ) : null}
@@ -636,7 +643,7 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
             </Suspense>
           ) : null}
           {lockedKind ? (
-            <span className="fsdb-locked-filter" data-testid="fsdb-locked-kind" title="按组件类型筛选，不可更改">
+            <span className="fsdb-locked-filter" data-testid="fsdb-locked-kind" title={t('toolbar.lockedKindTip')}>
               {lockedKindLabel}
             </span>
           ) : null}
@@ -646,7 +653,7 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
             <div className="fsdb-views-error" role="alert" data-testid="fsdb-views-error">
               <span>{viewsSaveError}</span>
               <button type="button" onClick={() => setViewsSaveError('')}>
-                知道了
+                {t('browser.gotIt')}
               </button>
             </div>
           ) : null}
@@ -663,9 +670,9 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
               <button
                 type="button"
                 className={`tasks-sort-btn${searchExpanded ? ' is-active' : ''}`}
-                aria-label="搜索"
+                aria-label={t('browser.search')}
                 aria-expanded={searchExpanded}
-                title="搜索"
+                title={t('browser.search')}
                 onClick={() => {
                   if (query) {
                     searchInputRef.current?.focus({ preventScroll: true })
@@ -681,8 +688,8 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
                   ref={searchInputRef}
                   className="tasks-search"
                   value={query}
-                  placeholder="搜索"
-                  aria-label="搜索"
+                  placeholder={t('browser.search')}
+                  aria-label={t('browser.search')}
                   onChange={(e) => setQuery(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key !== 'Escape') return
@@ -700,14 +707,15 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
                   <button
                     type="button"
                     className={`tasks-sort-btn${configOpen && settingsTab === 'view' ? ' is-active' : ''}`}
-                    aria-label="查看模式"
-                    title={`模式：${
-                      VIEW_MODES.find((item) => item.id === mode)?.label ??
-                      sandboxViews.find((item) => item.id === mode)?.name ??
-                      extraRows.find((item) => item.id === mode)?.label ??
-                      extraViews.find((item) => item.id === mode)?.label ??
-                      mode
-                    }`}
+                    aria-label={t('toolbar.viewMode')}
+                    title={t('toolbar.viewModeTip', {
+                      label:
+                        VIEW_MODES.find((item) => item.id === mode)?.label ??
+                        sandboxViews.find((item) => item.id === mode)?.name ??
+                        extraRows.find((item) => item.id === mode)?.label ??
+                        extraViews.find((item) => item.id === mode)?.label ??
+                        mode,
+                    })}
                     onClick={() => openSettingsTab('view')}
                   >
                     {sandboxViews.some((item) => item.id === mode) ? (
@@ -723,8 +731,8 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
                   <button
                     type="button"
                     className={`tasks-sort-btn is-custom${configOpen && settingsTab === 'sort' ? ' is-active' : ''}`}
-                    aria-label="排序"
-                    title={`${sorts.length} 个排序`}
+                    aria-label={t('toolbar.sort')}
+                    title={t('toolbar.sortCount', { count: sorts.length })}
                     onClick={() => openSettingsTab('sort')}
                   >
                     <UiGlyph icon="sort" />
@@ -737,8 +745,8 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
                   <button
                     type="button"
                     className="tasks-refresh tasks-rbar-btn is-active"
-                    aria-label="筛选"
-                    title={`${countFilterRules(filterTree)} 条筛选`}
+                    aria-label={t('toolbar.filter')}
+                    title={t('toolbar.filterCount', { count: countFilterRules(filterTree) })}
                     onClick={() => openSettingsTab('filter')}
                   >
                     <UiGlyph icon="filter" />
@@ -751,8 +759,12 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
                   <button
                     type="button"
                     className={`tasks-sort-btn is-custom${configOpen && settingsTab === 'group' ? ' is-active' : ''}`}
-                    aria-label="分组"
-                    title={activeGroup ? `分组：${activeGroup.field.label ?? activeGroup.key}` : '分组'}
+                    aria-label={t('toolbar.group')}
+                    title={
+                      activeGroup
+                        ? t('toolbar.groupTip', { label: activeGroup.field.label ?? activeGroup.key })
+                        : t('toolbar.group')
+                    }
                     onClick={() => openSettingsTab('group')}
                   >
                     <UiGlyph icon="stack" />
@@ -773,9 +785,9 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
                 <button
                   type="button"
                   className={`tasks-refresh tasks-rbar-btn fsdb-star-btn${viewStarred ? ' is-starred' : ''}`}
-                  aria-label={viewStarred ? '取消收藏' : '收藏'}
+                  aria-label={viewStarred ? t('toolbar.unstar') : t('toolbar.star')}
                   aria-pressed={viewStarred}
-                  title={viewStarred ? '取消收藏' : '收藏'}
+                  title={viewStarred ? t('toolbar.unstar') : t('toolbar.star')}
                   data-testid="fsdb-view-star-btn"
                   onClick={() => {
                     persistStarredViews(
@@ -808,8 +820,8 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
                 <button
                   type="button"
                   className={`tasks-refresh tasks-rbar-btn${configOpen ? ' is-active' : ''}`}
-                  aria-label="视图设置"
-                  title="视图设置"
+                  aria-label={t('toolbar.viewSettings')}
+                  title={t('toolbar.viewSettings')}
                   data-testid="fsdb-view-settings-btn"
                   onClick={() => {
                     if (configOpen) {
@@ -901,8 +913,8 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
                 <button
                   type="button"
                   className={`tasks-refresh${refreshing ? ' is-spinning' : ''}`}
-                  aria-label="刷新"
-                  title="刷新"
+                  aria-label={t('toolbar.refresh')}
+                  title={t('toolbar.refresh')}
                   disabled={refreshing}
                   onClick={() => void refreshNow()}
                 >
@@ -920,15 +932,15 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
                   <button
                     type="button"
                     className="fsdb-create-btn"
-                    aria-label={canAskNewPlugin ? '新建插件' : '新建记录'}
-                    title="新建"
+                    aria-label={canAskNewPlugin ? t('toolbar.newPlugin') : t('browser.newRecord')}
+                    title={t('toolbar.new')}
                     data-testid={canAskNewPlugin ? 'fsdb-ask-new-plugin' : undefined}
                     onClick={() => {
                       if (canAskNewPlugin) askNewPlugin(createScope)
                       else void createRecord()
                     }}
                   >
-                    新建
+                    {t('toolbar.new')}
                   </button>
                   {isDataOverview ? (
                     <HeadlessDismiss enabled={createTypeOpen} onDismiss={() => setCreateTypeOpen(false)}>
@@ -936,13 +948,15 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
                         <button
                           type="button"
                           className="fsdb-create-scope"
-                          aria-label="新建类型"
+                          aria-label={t('toolbar.newType')}
                           aria-expanded={createTypeOpen}
-                          title={`新建${collectionNoun({
-                            path: createTypeTable?.path ?? PAGES_COLLECTION_PATH,
-                            label: createTypeTable?.label,
-                            view: createTypeTable?.view,
-                          })}`}
+                          title={t('toolbar.newTypeOf', {
+                            name: collectionNoun({
+                              path: createTypeTable?.path ?? PAGES_COLLECTION_PATH,
+                              label: createTypeTable?.label,
+                              view: createTypeTable?.view,
+                            }),
+                          })}
                           onClick={() => setCreateTypeOpen((open) => !open)}
                         >
                           <TableGlyph icon={createTypeTable?.view?.icon} />
@@ -974,18 +988,18 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
                         <button
                           type="button"
                           className="fsdb-create-scope"
-                          aria-label="新建归属"
+                          aria-label={t('toolbar.newScope')}
                           aria-expanded={createScopeOpen}
                           title={
                             createScope === 'workspace'
-                              ? '空间内容，全部成员可编辑'
+                              ? t('toolbar.scopeWorkspaceTip')
                               : createScope === 'shared'
                                 ? localData
-                                  ? '共享到局域网，数据仍留在本机'
-                                  : '公开链接，所有人可查看'
+                                  ? t('toolbar.scopeSharedLocalTip')
+                                  : t('toolbar.scopeSharedCloudTip')
                                 : localData
-                                  ? '私人内容，仅自己可处理，数据留在本机'
-                                  : '私人内容，仅自己可处理'
+                                  ? t('toolbar.scopePersonalLocalTip')
+                                  : t('toolbar.scopePersonalCloudTip')
                           }
                           onClick={() => setCreateScopeOpen((open) => !open)}
                         >
@@ -1003,7 +1017,7 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
                               }}
                             >
                               <UserIcon aria-hidden className="size-[14px]" />
-                              私人
+                              {t('toolbar.scopePersonal')}
                             </button>
                             {localData ? null : (
                               <button
@@ -1016,7 +1030,7 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
                                 }}
                               >
                                 <UserGroupIcon aria-hidden className="size-[14px]" />
-                                空间
+                                {t('toolbar.scopeWorkspace')}
                               </button>
                             )}
                           </div>

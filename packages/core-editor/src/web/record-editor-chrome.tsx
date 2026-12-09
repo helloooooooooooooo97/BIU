@@ -5,7 +5,9 @@ import { BubbleMenu } from '@tiptap/react/menus'
 import type { Editor } from '@tiptap/core'
 import { NodeSelection } from '@tiptap/pm/state'
 import type { FsContentProps } from '@biu/type-file-system/ui'
+import { useT } from '@biu/public-i18n/react'
 import { PageTableBar } from './editor-table-bar.tsx'
+import { EDITOR_I18N_NS } from './locales/index.ts'
 import {
   INK_TONES,
   WASH_TONES,
@@ -52,6 +54,7 @@ function ColorMenus({
   open: 'text' | 'mark' | null
   onOpen: (next: 'text' | 'mark' | null) => void
 }) {
+  const t = useT(EDITOR_I18N_NS)
   const color = String(editor.getAttributes('textStyle').color ?? '')
   const highlight = String(editor.getAttributes('highlight').color ?? '')
 
@@ -71,9 +74,9 @@ function ColorMenus({
   const lastSwatch = lastColorSwatch(last)
 
   const flyout = () => (
-    <div className="page-color-menu" role="menu" aria-label="颜色" onMouseDown={holdSelection}>
+    <div className="page-color-menu" role="menu" aria-label={t('color.menuLabel')} onMouseDown={holdSelection}>
       <div className="page-color-recent-h">
-        <span>上次使用颜色</span>
+        <span>{t('color.lastUsed')}</span>
         <span className="page-color-kbd">⌘+Shift+H</span>
       </div>
       <div className="page-color-recent">
@@ -81,7 +84,7 @@ function ColorMenus({
           <button
             type="button"
             role="menuitem"
-            aria-label="上次使用颜色"
+            aria-label={t('color.lastUsed')}
             data-testid="page-color-last"
             className={last.kind === 'mark' ? 'page-color-wash' : undefined}
             style={{ background: lastSwatch }}
@@ -90,14 +93,14 @@ function ColorMenus({
           />
         ) : null}
       </div>
-      <div className="page-color-menu-h">Text Colorful</div>
+      <div className="page-color-menu-h">{t('color.textHeading')}</div>
       <div className="page-color-grid">
         <button
           type="button"
           role="menuitemradio"
           className={!color ? 'page-color-none is-on' : 'page-color-none'}
           aria-checked={!color}
-          aria-label="默认文字色"
+          aria-label={t('color.defaultText')}
           data-testid="page-color-none"
           onMouseDown={holdSelection}
           onClick={() => {
@@ -125,14 +128,14 @@ function ColorMenus({
           )
         })}
       </div>
-      <div className="page-color-menu-h">Background Colorful</div>
+      <div className="page-color-menu-h">{t('color.bgHeading')}</div>
       <div className="page-color-grid">
         <button
           type="button"
           role="menuitemradio"
           className={!highlight ? 'page-color-none is-on' : 'page-color-none'}
           aria-checked={!highlight}
-          aria-label="无背景色"
+          aria-label={t('color.noBg')}
           data-testid="page-highlight-none"
           onMouseDown={holdSelection}
           onClick={() => {
@@ -172,8 +175,8 @@ function ColorMenus({
           <button
             type="button"
             className={color || open === 'text' ? 'is-on' : undefined}
-            title="文字颜色"
-            aria-label="文字颜色"
+            title={t('color.textColorBtn')}
+            aria-label={t('color.textColorBtn')}
             aria-haspopup="menu"
             aria-expanded={open === 'text'}
             onMouseDown={holdSelection}
@@ -213,6 +216,7 @@ export function Bubble({
   onInlineEdit?: () => void
   hidden?: boolean
 }) {
+  const t = useT(EDITOR_I18N_NS)
   const [colorOpen, setColorOpen] = useState<'text' | 'mark' | null>(null)
   const inTable = editor.isActive('table')
   const btn = (label: string, on: boolean, run: () => void) => (
@@ -232,7 +236,7 @@ export function Bubble({
     <BubbleMenu
       editor={editor}
       className={hidden ? 'page-bubble is-hidden' : 'page-bubble'}
-      aria-label="文字样式"
+      aria-label={t('bubble.textStyleAria')}
       shouldShow={({ editor: current, from, to }) => !hidden && pageTextBubbleOpen(current, from, to, Boolean(colorOpen))}
     >
       {btn('B', editor.isActive('bold'), () => editor.chain().focus().toggleBold().run())}
@@ -246,23 +250,23 @@ export function Bubble({
         <button
           type="button"
           className="page-bubble-chat"
-          title="添加批注 (⌘M)"
-          aria-label="添加批注"
+          title={t('bubble.addCommentTitle')}
+          aria-label={t('bubble.addCommentAria')}
           onMouseDown={(event: MouseEvent) => {
             event.preventDefault()
             onAddComment()
           }}
         >
           <ChatBubbleBottomCenterTextIcon className="page-bubble-chat-icon" aria-hidden />
-          批注
+          {t('bubble.comment')}
         </button>
       ) : null}
       {onInlineEdit ? (
         <button
           type="button"
           className="page-bubble-chat"
-          title="原地修改 (⌘K)"
-          aria-label="原地修改"
+          title={t('bubble.inlineEditTitle')}
+          aria-label={t('bubble.inlineEditAria')}
           onMouseDown={(event: MouseEvent) => {
             event.preventDefault()
             onInlineEdit()
@@ -275,8 +279,8 @@ export function Bubble({
       <button
         type="button"
         className="page-bubble-chat"
-        title="送到会话"
-        aria-label="送到会话"
+        title={t('bubble.sendToChat')}
+        aria-label={t('bubble.sendToChat')}
         onMouseDown={(event: MouseEvent) => {
           event.preventDefault()
           onSendChat()
@@ -294,21 +298,23 @@ export function TableBar({ editor }: { editor: Editor }) {
 }
 
 export function RecordEditorLoading() {
+  const t = useT(EDITOR_I18N_NS)
   return (
     <div className="page-editor page-editor-loading" data-testid="page-editor-loading" aria-busy="true" aria-live="polite">
       <ArrowPathIcon className="page-editor-loading-icon" width={22} height={22} aria-hidden />
-      <span className="sr-only">正在加载正文</span>
+      <span className="sr-only">{t('editor.loadingBody')}</span>
     </div>
   )
 }
 
 export function RecordEditorFailed({ onRetry }: { onRetry?: () => void }) {
+  const t = useT(EDITOR_I18N_NS)
   return (
     <div className="page-editor page-editor-failed" data-testid="page-editor-failed" role="alert">
-      <p>正文加载失败</p>
+      <p>{t('editor.loadFailed')}</p>
       {onRetry ? (
         <button type="button" className="page-editor-retry" onClick={onRetry}>
-          重试
+          {t('editor.retry')}
         </button>
       ) : null}
     </div>

@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
 import { ArrowPathIcon } from '@heroicons/react/16/solid'
 import { PickOption, PickPanel } from '@biu/biu-ui/db-search'
+import { useT } from '@biu/public-i18n/react'
 import type { DbRecord, FieldSpec } from '@biu/type-file-system'
 import { listCollection } from './db-client.ts'
 import { isSingleRefField, recordLinkIds } from './fields.ts'
+import { FS_NAMESPACE } from './locales/index.ts'
 import {
   PeerMark,
   asPeers,
@@ -52,6 +54,7 @@ export function RecordPickPanel({
   onPicked?: () => void
   onJump?: () => void
 }) {
+  const t = useT(FS_NAMESPACE)
   const multiple = !isSingleRefField(field, fieldKey)
   const peerPath = linkCollection(field, collectionPath)
   const selected = recordLinkIds(field, value, fieldKey)
@@ -106,7 +109,7 @@ export function RecordPickPanel({
   }
   const titleOf = (id: string) => {
     const peer = peerOf(id)
-    if (peer === null) return missingPeerLabel(fieldKey)
+    if (peer === null) return missingPeerLabel(fieldKey, t)
     const labeled = peer?.label
     return labeled && labeled.trim() ? labeled : ''
   }
@@ -143,7 +146,7 @@ export function RecordPickPanel({
       className="fsdb-ref-pick"
       query={query}
       onQuery={setQuery}
-      placeholder="搜索本表记录"
+      placeholder={t('record.pick.searchPlaceholder')}
       onEnter={() => {
         if (available[0]) pick(available[0].id)
       }}
@@ -157,12 +160,12 @@ export function RecordPickPanel({
                     <span
                       className="fsdb-ref-jump is-missing"
                       data-testid="fsdb-ref-missing"
-                      title={missingPeerTitle(fieldKey)}
+                      title={missingPeerTitle(fieldKey, t)}
                     >
-                      <span className="fsdb-ref-title">{missingPeerLabel(fieldKey)}</span>
+                      <span className="fsdb-ref-title">{missingPeerLabel(fieldKey, t)}</span>
                     </span>
                   ) : (
-                    <button type="button" className="fsdb-ref-jump" onClick={() => jump(id)} title={titleOf(id) || '在右侧打开'}>
+                    <button type="button" className="fsdb-ref-jump" onClick={() => jump(id)} title={titleOf(id) || t('record.link.openRight')}>
                       <PeerMark id={id} emoji={peer?.emoji} collectionPath={peerPath} />
                       <span className="fsdb-ref-title">{titleOf(id) || '…'}</span>
                     </button>
@@ -170,7 +173,7 @@ export function RecordPickPanel({
                   <button
                     type="button"
                     className="fsdb-ref-x"
-                    aria-label={`取消引用 ${titleOf(id) || '记录'}`}
+                    aria-label={t('record.pick.removeAria', { label: titleOf(id) || t('record.pick.recordFallback') })}
                     onClick={() => commit(selected.filter((item) => item !== id))}
                   >
                     ×
@@ -184,10 +187,10 @@ export function RecordPickPanel({
         loading ? (
           <div className="fsdb-person-loading">
             <ArrowPathIcon className="size-[14px] fsdb-spin" aria-hidden />
-            加载本表…
+            {t('record.pick.loading')}
           </div>
         ) : !available.length ? (
-          <div className="fsdb-person-loading">本表没有可选项</div>
+          <div className="fsdb-person-loading">{t('record.pick.empty')}</div>
         ) : null
       }
     >

@@ -7,6 +7,7 @@ import { pinActionColumn, type ViewMode } from './fields.ts'
 import { OPEN_SESSION_EVENT } from './fsdb-events.ts'
 import { normalizeGroupConfig, normalizePageSize, type GroupConfig } from './saved-view.ts'
 import type { UseBrowserViewActionsOptions } from './use-browser-view-actions.ts'
+import { fsT } from './locales/index.ts'
 
 export function createBrowserViewActionOps(opts: UseBrowserViewActionsOptions) {
   const {
@@ -172,8 +173,8 @@ export function createBrowserViewActionOps(opts: UseBrowserViewActionsOptions) {
         row,
         action: {
           ...action,
-          label: '再次安装',
-          confirm: '已经存在已安装的插件，要再安装一次吗？',
+          label: fsT('dialog.reinstallPlugin'),
+          confirm: fsT('dialog.reinstallPluginConfirm'),
         },
       })
       return

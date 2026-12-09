@@ -1,7 +1,9 @@
 import { memo, useRef, useState } from 'react'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { HeadlessPopover } from '@biu/biu-ui/headless-popover'
+import { useT } from '@biu/public-i18n/react'
 import type { ChannelKind, ChannelMemberView } from '../shared/channel-types.ts'
+import { CHANNELS_I18N_NS } from './locales/index.ts'
 
 export type MessageReadState = {
   readers: ChannelMemberView[]
@@ -142,6 +144,7 @@ export const MessageReadReceipt = memo(function MessageReadReceipt({
   members: ChannelMemberView[]
   resolveAvatar?: (accountId?: string, fallback?: string) => string | undefined
 }) {
+  const t = useT(CHANNELS_I18N_NS)
   const readState = computeMessageReadState(messageSeq, senderId, members)
   const [open, setOpen] = useState(false)
   const [tab, setTab] = useState<'read' | 'unread'>('read')
@@ -153,16 +156,16 @@ export const MessageReadReceipt = memo(function MessageReadReceipt({
   const isDm = channelKind === 'dm'
   const label = isDm
     ? allRead
-      ? '已读'
-      : '未读'
+      ? t('readReceipt.read')
+      : t('readReceipt.unread')
     : allRead
-      ? '全部已读'
+      ? t('readReceipt.allRead')
       : readCount === 0
-        ? '未读'
-        : `${readCount}/${total} 已读`
+        ? t('readReceipt.unread')
+        : t('readReceipt.partialRead', { read: readCount, total })
   const ariaLabel = isDm
-    ? `查看已读状态：${label}`
-    : `查看已读详情：${readCount}/${total} 位群成员已读`
+    ? t('readReceipt.dmAria', { label })
+    : t('readReceipt.groupAria', { read: readCount, total })
 
   const activeList = tab === 'read' ? readers : unreaders
 
@@ -205,7 +208,7 @@ export const MessageReadReceipt = memo(function MessageReadReceipt({
         >
           <div
             role="dialog"
-            aria-label="消息已读详情"
+            aria-label={t('readReceipt.dialogAria')}
             data-testid={`channel-msg-read-popover-${messageId}`}
             className="w-[248px] overflow-hidden border border-(--biu-color-border-popover) bg-(--biu-color-bg-popover) text-(--biu-color-text) shadow-(--biu-shadow-popover)"
             style={{ borderRadius: 'var(--biu-radius-popover)' }}
@@ -214,12 +217,12 @@ export const MessageReadReceipt = memo(function MessageReadReceipt({
             <div
               className="grid grid-cols-2 border-b border-(--biu-color-border) px-2 pt-1.5"
               role="tablist"
-              aria-label="已读与未读成员"
+              aria-label={t('readReceipt.tablistAria')}
             >
               {(
                 [
-                  { id: 'read', label: `已读 (${readers.length})` },
-                  { id: 'unread', label: `未读 (${unreaders.length})` },
+                  { id: 'read', label: t('readReceipt.readTab', { count: readers.length }) },
+                  { id: 'unread', label: t('readReceipt.unreadTab', { count: unreaders.length }) },
                 ] as const
               ).map((item) => (
                 <button
@@ -242,7 +245,7 @@ export const MessageReadReceipt = memo(function MessageReadReceipt({
             <div className="max-h-[220px] overflow-y-auto p-1.5">
               {activeList.length === 0 ? (
                 <div className="py-5 text-center text-[12px] text-(--biu-color-text-subtle)">
-                  {tab === 'read' ? '暂无人已读' : '全部成员均已阅读'}
+                  {tab === 'read' ? t('readReceipt.emptyRead') : t('readReceipt.emptyUnread')}
                 </div>
               ) : (
                 <ul className="m-0 list-none space-y-0.5 p-0">

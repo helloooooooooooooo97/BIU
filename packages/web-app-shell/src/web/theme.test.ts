@@ -1,13 +1,22 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
+import { ensureLocaleLoaded, setLocalePreference } from '@biu/public-i18n'
+import './locales/index.ts'
 import {
   ACCENT_STORAGE_KEY,
+  AMBIENT_TINTS,
   AMBIENT_TINT_STORAGE_KEY,
+  APPEARANCE_PRESETS,
   DENSITY_STORAGE_KEY,
   FONT_STORAGE_KEY,
   LAYOUT_STORAGE_KEY,
+  SHELL_LAYOUTS,
   SURFACE_STORAGE_KEY,
+  THEME_ACCENTS,
   THEME_STORAGE_KEY,
+  THEME_SURFACES,
+  UI_DENSITIES,
+  UI_FONTS,
   activeAppearancePresetId,
   applyAccent,
   applyAmbientTint,
@@ -123,4 +132,29 @@ test('surface, ambient tint, density, font, presets, and reset persist cleanly i
   assert.equal(document.documentElement.getAttribute('data-ambient-tint'), null)
   assert.equal(document.documentElement.getAttribute('data-font'), null)
   assert.equal(document.documentElement.getAttribute('data-density'), null)
+})
+
+test('theme option labels and preset taglines re-translate dynamically on locale switch', async () => {
+  try {
+    await setLocalePreference('zh-CN')
+    assert.equal(SHELL_LAYOUTS[0]?.label, '工作台居中（默认）')
+    assert.equal(THEME_ACCENTS[0]?.label, '海蓝')
+    assert.equal(THEME_SURFACES[0]?.label, '纯净')
+    assert.equal(AMBIENT_TINTS[0]?.label, '关闭')
+    assert.equal(UI_DENSITIES[0]?.label, '紧凑')
+    assert.equal(UI_FONTS[0]?.label, '无衬线')
+    assert.equal(APPEARANCE_PRESETS[0]?.label, '纯净工作室')
+
+    await setLocalePreference('en-US')
+    await ensureLocaleLoaded('en-US')
+    assert.equal(SHELL_LAYOUTS[0]?.label, 'Workbench Center (Default)')
+    assert.equal(THEME_ACCENTS[0]?.label, 'Ocean Blue')
+    assert.equal(THEME_SURFACES[0]?.label, 'Clean')
+    assert.equal(AMBIENT_TINTS[0]?.label, 'Off')
+    assert.equal(UI_DENSITIES[0]?.label, 'Compact')
+    assert.equal(UI_FONTS[0]?.label, 'Sans')
+    assert.equal(APPEARANCE_PRESETS[0]?.label, 'Clean Studio')
+  } finally {
+    await setLocalePreference('zh-CN')
+  }
 })

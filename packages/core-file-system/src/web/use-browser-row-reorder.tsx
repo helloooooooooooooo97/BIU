@@ -13,6 +13,7 @@ import { sortRecordsBy, type SortRule } from '../query-logic.ts'
 import { DATA_COLLECTION_PATH } from './database-path.ts'
 import { invalidateListReads, readJson } from './db-client.ts'
 import { DndGrip } from './dnd-grip.tsx'
+import { fsT } from './locales/index.ts'
 import type { GroupBucket, ViewMode } from './fields.ts'
 import { RowCheck } from './browser-row-controls.tsx'
 import type { StaticCollectionSource } from './static-collection.ts'
@@ -354,7 +355,7 @@ export function useBrowserRowReorder(opts: UseBrowserRowReorderOptions) {
         invalidateListReads()
         emitFsdbChange({ scope: 'records', path: dataPath })
       } catch (err) {
-        const msg = err instanceof Error ? err.message : '调整顺序失败'
+        const msg = err instanceof Error ? err.message : fsT('table.reorderFailed')
         setNotice(msg)
         void reload()
       }
@@ -433,8 +434,8 @@ export function useBrowserRowReorder(opts: UseBrowserRowReorderOptions) {
           <button
             type="button"
             className="fsdb-row-drag"
-            aria-label={canReparentRows ? '拖拽调整顺序或层级' : '拖拽调整顺序'}
-            title={canReparentRows ? '拖拽调整顺序或层级' : '拖拽调整顺序'}
+            aria-label={canReparentRows ? fsT('table.dragReorderOrHierarchy') : fsT('table.dragReorder')}
+            title={canReparentRows ? fsT('table.dragReorderOrHierarchy') : fsT('table.dragReorder')}
             onPointerEnter={() => {
               void loadRowReorder()
             }}

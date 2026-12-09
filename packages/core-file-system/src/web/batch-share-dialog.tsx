@@ -9,6 +9,7 @@ import {
   XMarkIcon,
 } from '@heroicons/react/16/solid'
 import { runWithFinally } from '@biu/web-client/async-utils'
+import { useT } from '@biu/public-i18n/react'
 import { HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'
 import { OVERLAY_Z, overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
 import { emitFsdbChange } from '@biu/type-file-system'
@@ -22,10 +23,11 @@ import {
 import { WORKSPACE_MEMBERS_COLLECTION_PATH } from './database-path.ts'
 import { listCollection } from './db-client.ts'
 import { FSDB_SHARES_CHANGE_EVENT, emitFsdbEvent } from './fsdb-events.ts'
+import { FS_NAMESPACE } from './locales/index.ts'
 import {
-  MEMBER_DEFAULT_ROLE_OPTIONS,
-  ROLE_OPTIONS,
   ShareSelect,
+  getMemberDefaultRoleOptions,
+  getRoleOptions,
   renderShareAvatar,
   type ShareRole,
 } from './share-controls.tsx'
@@ -93,6 +95,7 @@ export function BatchShareDialog({
   onClose: () => void
   onApplied?: (result: { updatedCount: number; skippedCount: number }) => void
 }) {
+  const t = useT(FS_NAMESPACE)
   const [mode, setMode] = useState<'grant' | 'revoke' | 'access_mode'>('grant')
   const [role, setRole] = useState<BatchShareRole>('viewer')
   const [accessMode, setAccessMode] = useState<'private' | 'members'>('members')
@@ -262,7 +265,7 @@ export function BatchShareDialog({
           .then((data) => {
             const resolved = Array.isArray(data.members) ? data.members : []
             if (!resolved.length) {
-              setError(`「${v.name}」当前没有匹配的成员`)
+              setError(t('share.batch.viewNoMatchingMembers', { name: v.name }))
               return
             }
             setSelected((prev) => {
@@ -312,8 +315,8 @@ export function BatchShareDialog({
             const skippedCount = Number(data.skippedCount ?? 0)
             setDoneNotice(
               skippedCount > 0
-                ? `已批量更新 ${updatedCount} 条记录，跳过 ${skippedCount} 条无管理权限记录`
-                : `已成功批量更新 ${updatedCount} 条记录`,
+                ? t('share.batch.doneWithSkipped', { updated: updatedCount, skipped: skippedCount })
+                : t('share.batch.done', { updated: updatedCount }),
             )
             emitFsdbEvent(FSDB_SHARES_CHANGE_EVENT)
             emitFsdbChange({ scope: 'records', path: target.collectionPath })
@@ -328,11 +331,14 @@ export function BatchShareDialog({
 
   if (!open) return null
 
+  const roleOptions = getRoleOptions(t)
+  const memberDefaultRoleOptions = getMemberDefaultRoleOptions(t)
+
   const scopeLabel = isSelectionMode
-    ? `已选中的 ${target.recordIds!.length} 条记录`
+    ? t('share.batch.scopeSelected', { count: target.recordIds!.length })
     : target.viewName
-      ? `视图「${target.viewName}」全部筛选命中记录`
-      : `${target.collectionLabel || target.collectionPath} 当前全部命中记录`
+      ? t('share.batch.scopeView', { viewName: target.viewName })
+      : t('share.batch.scopeCollection', { label: target.collectionLabel || target.collectionPath })
 
   const content = (
     <div
@@ -345,19 +351,19 @@ export function BatchShareDialog({
         className="fsdb-batch-dialog"
         role="dialog"
         aria-modal="true"
-        aria-label="批量权限设置"
+        aria-label={t('share.batch.title')}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="fsdb-batch-head">
           <div className="fsdb-batch-head-copy">
-            <h2 className="fsdb-batch-title">批量权限设置</h2>
+            <h2 className="fsdb-batch-title">{t('share.batch.title')}</h2>
             <div className="fsdb-batch-sub">{scopeLabel}</div>
           </div>
           <button
             type="button"
             className="biu-float-close"
             onClick={onClose}
-            aria-label="关闭"
+            aria-label={t('share.batch.close')}
           >
             <XMarkIcon className="size-4" />
           </button>
@@ -366,35 +372,31 @@ export function BatchShareDialog({
         <div className="fsdb-batch-body">
           <div className="fsdb-batch-preview" data-testid="fsdb-batch-share-preview">
             {loadingPreview ? (
-              <span>正在统计可操作记录数…</span>
+              <span>{t('share.batch.loadingPreview')}</span>
             ) : preview ? (
               <>
-                <span>
-                  命中 <strong>{preview.totalCount}</strong> 条
-                </span>
+                <span>{t('share.batch.previewMatched', { count: preview.totalCount })}</span>
                 <span>·</span>
-                <span>
-                  可操作 <strong>{preview.manageableCount}</strong> 条
-                </span>
+                <span>{t('share.batch.previewManageable', { count: preview.manageableCount })}</span>
                 {preview.skippedCount > 0 ? (
                   <>
                     <span>·</span>
                     <span className="fsdb-batch-preview-warn">
-                      自动跳过 {preview.skippedCount} 条无管理权限
+                      {t('share.batch.previewSkipped', { count: preview.skippedCount })}
                     </span>
                   </>
                 ) : null}
               </>
             ) : (
-              <span>暂无可统计记录</span>
+              <span>{t('share.batch.previewEmpty')}</span>
             )}
           </div>
 
           <div role="tablist" className="fsdb-batch-tabs">
             {([
-              { id: 'grant', label: '批量授权' },
-              { id: 'revoke', label: '批量回收' },
-              { id: 'access_mode', label: '通用访问' },
+              { id: 'grant', label: t('share.batch.tabGrant') },
+              { id: 'revoke', label: t('share.batch.tabRevoke') },
+              { id: 'access_mode', label: t('share.batch.tabAccessMode') },
             ] as const).map((tab) => {
               const active = mode === tab.id
               return (
@@ -418,9 +420,7 @@ export function BatchShareDialog({
 
           {mode === 'access_mode' ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <div className="fsdb-batch-access-note">
-                切换后仅修改通用访问档位，不会清空已添加的成员或外链授权。
-              </div>
+              <div className="fsdb-batch-access-note">{t('share.batch.accessNote')}</div>
               <div className="fsdb-batch-access-grid">
                 <button
                   type="button"
@@ -428,8 +428,8 @@ export function BatchShareDialog({
                   className={`fsdb-batch-access-card${accessMode === 'members' ? ' is-on' : ''}`}
                   onClick={() => setAccessMode('members')}
                 >
-                  <strong>空间全员可访问</strong>
-                  <span>空间内所有成员均可访问</span>
+                  <strong>{t('share.batch.accessMembersTitle')}</strong>
+                  <span>{t('share.batch.accessMembersDesc')}</span>
                 </button>
                 <button
                   type="button"
@@ -437,18 +437,18 @@ export function BatchShareDialog({
                   className={`fsdb-batch-access-card${accessMode === 'private' ? ' is-on' : ''}`}
                   onClick={() => setAccessMode('private')}
                 >
-                  <strong>仅受邀人员</strong>
-                  <span>仅所有者与显式授权成员可访问</span>
+                  <strong>{t('share.batch.accessPrivateTitle')}</strong>
+                  <span>{t('share.batch.accessPrivateDesc')}</span>
                 </button>
               </div>
               {accessMode === 'members' ? (
                 <div className="fsdb-batch-default-row">
-                  <span>空间成员默认权限</span>
+                  <span>{t('share.batch.defaultRoleLabel')}</span>
                   <ShareSelect
-                    ariaLabel="空间成员默认权限"
+                    ariaLabel={t('share.batch.defaultRoleLabel')}
                     className="fsdb-batch-role-select"
                     value={memberDefaultRole}
-                    options={MEMBER_DEFAULT_ROLE_OPTIONS}
+                    options={memberDefaultRoleOptions}
                     onChange={(next) => setMemberDefaultRole(next)}
                   />
                 </div>
@@ -462,14 +462,14 @@ export function BatchShareDialog({
                   className="fsdb-batch-search"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="搜索成员、成员视图或聊天组…"
+                  placeholder={t('share.batch.searchPlaceholder')}
                 />
                 {mode === 'grant' ? (
                   <ShareSelect
-                    ariaLabel="授予权限"
+                    ariaLabel={t('share.batch.grantRoleAria')}
                     className="fsdb-batch-role-select"
                     value={role}
-                    options={ROLE_OPTIONS}
+                    options={roleOptions}
                     onChange={(next) => setRole(next)}
                   />
                 ) : null}
@@ -487,7 +487,7 @@ export function BatchShareDialog({
                       <span>{s.label}</span>
                       <button
                         type="button"
-                        aria-label={`移除 ${s.label}`}
+                        aria-label={t('share.batch.removeSubjectAria', { label: s.label })}
                         onClick={() => setSelected((prev) => prev.filter((item) => !(item.type === s.type && item.id === s.id)))}
                       >
                         ×
@@ -500,7 +500,7 @@ export function BatchShareDialog({
               <div className="fsdb-batch-list">
                 {filteredChannels.length > 0 ? (
                   <div>
-                    <div className="fsdb-batch-section-title">聊天组（动态同步 · 退群自动失效）</div>
+                    <div className="fsdb-batch-section-title">{t('share.batch.channelsHeading')}</div>
                     <div className="fsdb-batch-rows">
                       {filteredChannels.map((c) => {
                         const picked = selectedKeySet.has(`channel:${c.id}`)
@@ -516,11 +516,11 @@ export function BatchShareDialog({
                               <ChatBubbleLeftRightIcon className="fsdb-batch-row-icon size-3.5" />
                               <span className="fsdb-batch-row-name">{c.name}</span>
                               <span className="fsdb-batch-row-meta">
-                                动态群 · {c.memberCount} 人
+                                {t('share.batch.dynamicChannelMeta', { count: c.memberCount })}
                               </span>
                             </span>
                             <span className="fsdb-batch-row-action">
-                              {picked ? <CheckIcon className="size-3.5" /> : '选择'}
+                              {picked ? <CheckIcon className="size-3.5" /> : t('share.batch.select')}
                             </span>
                           </button>
                         )
@@ -531,7 +531,7 @@ export function BatchShareDialog({
 
                 {filteredViews.length > 0 ? (
                   <div>
-                    <div className="fsdb-batch-section-title">成员视图</div>
+                    <div className="fsdb-batch-section-title">{t('share.batch.memberViewsHeading')}</div>
                     <div className="fsdb-batch-rows">
                       {filteredViews.map((v) => {
                         const picked = selectedKeySet.has(`member_view:${v.id}`)
@@ -551,16 +551,18 @@ export function BatchShareDialog({
                               )}
                               <span className="fsdb-batch-row-name">{v.name}</span>
                               <span className="fsdb-batch-row-meta">
-                                {v.isLocked ? `动态组 · ${v.memberCount} 人` : `名单 · ${v.memberCount} 人`}
+                                {v.isLocked
+                                  ? t('share.batch.dynamicViewMeta', { count: v.memberCount })
+                                  : t('share.batch.snapshotViewMeta', { count: v.memberCount })}
                               </span>
                             </span>
                             <span className="fsdb-batch-row-action">
                               {v.isLocked ? (
-                                picked ? <CheckIcon className="size-3.5" /> : '选择'
+                                picked ? <CheckIcon className="size-3.5" /> : t('share.batch.select')
                               ) : expandingViewId === v.id ? (
-                                '展开中…'
+                                t('share.batch.expanding')
                               ) : (
-                                '展开'
+                                t('share.batch.expand')
                               )}
                             </span>
                           </button>
@@ -571,7 +573,9 @@ export function BatchShareDialog({
                 ) : null}
 
                 <div>
-                  <div className="fsdb-batch-section-title">空间成员（{filteredMembers.length}）</div>
+                  <div className="fsdb-batch-section-title">
+                    {t('share.batch.workspaceMembersHeading', { count: filteredMembers.length })}
+                  </div>
                   <div className="fsdb-batch-rows">
                     {filteredMembers.map((m) => {
                       const picked = selectedKeySet.has(`account:${m.id}`)
@@ -586,17 +590,17 @@ export function BatchShareDialog({
                             {renderShareAvatar(m.id, m.avatar, { mini: true })}
                             <span className="fsdb-batch-row-name">{m.name}</span>
                             {m.memberKind === 'external' || m.memberKind === 'guest' ? (
-                              <span className="fsdb-batch-row-tag">外部</span>
+                              <span className="fsdb-batch-row-tag">{t('share.batch.externalTag')}</span>
                             ) : null}
                           </span>
                           <span className="fsdb-batch-row-action">
-                            {picked ? <CheckIcon className="size-3.5" /> : '选择'}
+                            {picked ? <CheckIcon className="size-3.5" /> : t('share.batch.select')}
                           </span>
                         </button>
                       )
                     })}
                     {filteredMembers.length === 0 ? (
-                      <div className="fsdb-batch-empty">无匹配成员</div>
+                      <div className="fsdb-batch-empty">{t('share.batch.noMatchingMembers')}</div>
                     ) : null}
                   </div>
                 </div>
@@ -618,7 +622,7 @@ export function BatchShareDialog({
 
         <div className="fsdb-batch-foot">
           <button type="button" className="fsdb-batch-cancel" onClick={onClose}>
-            关闭
+            {t('share.batch.close')}
           </button>
           <button
             type="button"
@@ -630,12 +634,12 @@ export function BatchShareDialog({
             <ShieldCheckIcon className="size-3.5" aria-hidden />
             <span>
               {submitting
-                ? '执行中…'
+                ? t('share.batch.submitting')
                 : mode === 'grant'
-                  ? '应用批量授权'
+                  ? t('share.batch.applyGrant')
                   : mode === 'revoke'
-                    ? '应用批量回收'
-                    : '应用通用访问'}
+                    ? t('share.batch.applyRevoke')
+                    : t('share.batch.applyAccessMode')}
             </span>
           </button>
         </div>

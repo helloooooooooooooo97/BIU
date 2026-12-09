@@ -1,6 +1,8 @@
 import { memo, type DragEvent } from 'react'
 import { Link } from 'react-router-dom'
+import { useI18n, useT } from '@biu/public-i18n/react'
 import { ChevronRightIcon, FolderMinusIcon, MapIcon, PlusIcon, StarIcon } from '@heroicons/react/16/solid'
+import './locales/index.ts'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { emitAppEvent } from '@biu/web-client/app-events'
@@ -87,8 +89,9 @@ export const SessionRow = memo(function SessionRow({
   onPin: (item: SessionListItem) => void
   onOpen?: (item: SessionListItem) => void
 }) {
+  const { t, locale } = useI18n('shell')
   const pinned = Boolean(item.pinned)
-  const timeLabel = showTime ? formatSessionTime(item.updatedAt) : ''
+  const timeLabel = showTime && locale ? formatSessionTime(item.updatedAt) : ''
   const label = (
     <span className="sidebar-label min-w-0 flex-1 truncate font-medium">{item.title}</span>
   )
@@ -112,8 +115,8 @@ export const SessionRow = memo(function SessionRow({
       <button
         type="button"
         className="group/fold relative grid size-6 shrink-0 cursor-pointer place-items-center border-0 bg-transparent p-0 text-inherit"
-        title={expanded ? `收起 ${item.title} 的轨迹` : `展开 ${item.title} 的轨迹`}
-        aria-label={expanded ? `收起 ${item.title} 的轨迹` : `展开 ${item.title} 的轨迹`}
+        title={expanded ? t('sidebar.collapseTrajectory', { title: item.title }) : t('sidebar.expandTrajectory', { title: item.title })}
+        aria-label={expanded ? t('sidebar.collapseTrajectory', { title: item.title }) : t('sidebar.expandTrajectory', { title: item.title })}
         aria-expanded={expanded}
         data-testid={`sidebar-session-fold-${item.id}`}
         onClick={(event) => {
@@ -178,8 +181,8 @@ export const SessionRow = memo(function SessionRow({
     <span
       className="sidebar-creator-avatar"
       data-testid="sidebar-session-creator-avatar"
-      title={`创建人：${creator.name}`}
-      aria-label={`创建人：${creator.name}`}
+      title={t('sidebar.creator', { name: creator.name })}
+      aria-label={t('sidebar.creator', { name: creator.name })}
     >
       {creator.avatar ? <img src={creator.avatar} alt="" /> : <AiAvatar seed={creator.id} size={16} />}
     </span>
@@ -193,11 +196,11 @@ export const SessionRow = memo(function SessionRow({
         main={main}
         trail={creatorTrail}
         onDelete={() => onDelete(item)}
-        deleteLabel={`Delete session ${item.title}`}
+        deleteLabel={t('sidebar.deleteSession', { title: item.title })}
         deleteIcon={<TrashGlyph {...chromeIcon} />}
         onStar={() => onPin(item)}
         starOn={pinned}
-        starLabel={pinned ? `取消收藏 ${item.title}` : `收藏 ${item.title}`}
+        starLabel={pinned ? t('sidebar.unstar', { title: item.title }) : t('sidebar.star', { title: item.title })}
         starIcon={<StarIcon {...chromeIcon} />}
         attrs={{
           'data-biu-kind': 'session',
@@ -215,21 +218,21 @@ export const SessionRow = memo(function SessionRow({
               attrs={{
                 'data-biu-kind': 'trajectory',
                 'data-biu-id': item.id,
-                'data-biu-label': `${item.title} · 轨迹`,
+                'data-biu-label': t('sidebar.trajectoryLabel', { title: item.title }),
               }}
               main={
                 <Link
                   to={`${sessionAppPath(item.id)}?view=trajectory`}
                   data-testid={`sidebar-session-trajectory-${item.id}`}
                   className={SIDEBAR_ROW_MAIN_CLASS}
-                  title={`查看 ${item.title} 的运行轨迹`}
+                  title={t('sidebar.viewTrajectory', { title: item.title })}
                 >
                   <span className="grid size-6 shrink-0 place-items-center" aria-hidden>
                     <span className="sidebar-rail-icon">
                       <MapIcon className="size-4 shrink-0" />
                     </span>
                   </span>
-                  <span className="sidebar-label min-w-0 flex-1 truncate font-medium">轨迹</span>
+                  <span className="sidebar-label min-w-0 flex-1 truncate font-medium">{t('shell.trajectory')}</span>
                 </Link>
               }
             />
@@ -278,38 +281,39 @@ export const AgentSectionActions = memo(function AgentSectionActions({
   onResetPrefs: () => void
   onCreateChat: () => void
 }) {
+  const t = useT('shell')
   return (
     <>
       <SidebarFilterMenu
         testId="sidebar-agents-filter"
-        title="代理分组、排序与筛选"
+        title={t('sidebar.filterTitle')}
         grouping={{
           id: 'groupBy',
-          label: '分组',
+          label: t('sidebar.groupBy'),
           value: agentPrefs.groupBy,
           defaultValue: 'none',
           options: [
-            { value: 'none', label: '不分组' },
-            { value: 'project', label: '项目' },
-            { value: 'updated', label: '更新时间' },
+            { value: 'none', label: t('sidebar.groupNone') },
+            { value: 'project', label: t('sidebar.groupProject') },
+            { value: 'updated', label: t('sidebar.groupUpdated') },
           ],
           onChange: (value) => onPatchPrefs({ groupBy: value }),
         }}
         ordering={{
           id: 'orderBy',
-          label: '排序',
+          label: t('sidebar.orderBy'),
           value: agentPrefs.orderBy,
           defaultValue: 'updated',
           options: [
-            { value: 'updated', label: '最近活跃' },
-            { value: 'name', label: '名称' },
+            { value: 'updated', label: t('sidebar.orderUpdated') },
+            { value: 'name', label: t('sidebar.orderName') },
           ],
           onChange: (value) => onPatchPrefs({ orderBy: value }),
         }}
         shows={[
           {
             id: 'showTime',
-            label: '显示时间',
+            label: t('sidebar.showTime'),
             checked: agentPrefs.showTime,
             onChange: (checked) => onPatchPrefs({ showTime: checked }),
           },
@@ -317,24 +321,24 @@ export const AgentSectionActions = memo(function AgentSectionActions({
         filters={[
           {
             id: 'status',
-            label: '状态',
+            label: t('sidebar.status'),
             value: agentPrefs.status,
             defaultValue: 'all',
             options: [
-              { value: 'all', label: '全部' },
-              { value: 'busy', label: '运行中' },
-              { value: 'idle', label: '空闲' },
+              { value: 'all', label: t('sidebar.statusAll') },
+              { value: 'busy', label: t('sidebar.statusBusy') },
+              { value: 'idle', label: t('sidebar.statusIdle') },
             ],
             onChange: (value) => onPatchPrefs({ status: value }),
           },
           {
             id: 'starred',
-            label: '收藏',
+            label: t('sidebar.starred'),
             value: agentPrefs.starred,
             defaultValue: 'all',
             options: [
-              { value: 'all', label: '全部' },
-              { value: 'starred', label: '仅收藏' },
+              { value: 'all', label: t('sidebar.starredAll') },
+              { value: 'starred', label: t('sidebar.starredOnly') },
             ],
             onChange: (value) => onPatchPrefs({ starred: value }),
           },
@@ -344,8 +348,8 @@ export const AgentSectionActions = memo(function AgentSectionActions({
       <button
         type="button"
         className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md border-0 bg-transparent p-0 text-(--biu-color-text-muted) hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text)"
-        title="添加 Agent"
-        aria-label="添加 Agent"
+        title={t('sidebar.addAgent')}
+        aria-label={t('sidebar.addAgent')}
         data-testid="sidebar-create-agent"
         onClick={(event) => {
           event.stopPropagation()

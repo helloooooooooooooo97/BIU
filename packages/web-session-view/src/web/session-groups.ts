@@ -1,4 +1,8 @@
+import { t } from '@biu/public-i18n'
+import { SESSION_VIEW_I18N_NS, ensureSessionViewLocales } from './locales/index.ts'
 import type { SessionListItem } from './index.ts'
+
+ensureSessionViewLocales()
 
 export const UNGROUPED_PROJECT_KEY = '__ungrouped__'
 
@@ -57,7 +61,9 @@ export function groupSessionsByProject(sessions: SessionListItem[]): SessionSide
     if (!group) {
       group = {
         key,
-        label: path ? item.project?.name?.trim() || folderNameFromPath(path) : '未分组',
+        label: path
+          ? item.project?.name?.trim() || folderNameFromPath(path)
+          : t('groups.ungrouped', undefined, { ns: SESSION_VIEW_I18N_NS }),
         ...(path ? { path } : {}),
         sessions: [],
         updatedAt: 0,
@@ -95,7 +101,13 @@ export interface SidebarSection {
  * 收藏的代理在各自组内置顶排序，不再重复拆出独立的「收藏」分区。
  */
 export function buildSidebarSections(sessions: SessionListItem[]): SidebarSection[] {
-  return [{ kind: 'project', label: '代理', groups: groupSessionsByProject(sessions) }]
+  return [
+    {
+      kind: 'project',
+      label: t('groups.agentsSection', undefined, { ns: SESSION_VIEW_I18N_NS }),
+      groups: groupSessionsByProject(sessions),
+    },
+  ]
 }
 
 export function folderNameFromPath(path: string) {

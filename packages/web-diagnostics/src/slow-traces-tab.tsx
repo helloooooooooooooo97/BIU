@@ -7,8 +7,12 @@ import {
   MagnifyingGlassIcon,
 } from '@heroicons/react/16/solid'
 import { copyTextToClipboard } from '@biu/biu-ui/clipboard'
+import { useT } from '@biu/public-i18n/react'
 import { fetchTraceById } from './api.ts'
+import { DIAGNOSTICS_I18N_NS, ensureDiagnosticsLocales } from './locales/index.ts'
 import { formatClock, formatMs, type DiagnosticsSnapshot, type DiagnosticsTraceItem } from './types.ts'
+
+ensureDiagnosticsLocales()
 
 function computeWaterfallSegments(trace: DiagnosticsTraceItem) {
   const total = Math.max(trace.totalMs, 0.001)
@@ -46,6 +50,7 @@ function TraceCard({
   onToggle: () => void
   testIdPrefix: string
 }) {
+  const t = useT(DIAGNOSTICS_I18N_NS)
   const [copiedSql, setCopiedSql] = useState('')
   const wf = computeWaterfallSegments(trace)
 
@@ -84,7 +89,7 @@ function TraceCard({
 
       {expanded ? (
         <div className="biu-diag-section" data-testid={`diag-trace-detail-${trace.traceId}`}>
-          <div className="biu-diag-waterfall" aria-label="请求耗时瀑布图">
+          <div className="biu-diag-waterfall" aria-label={t('slowTraces.waterfallAria')}>
             {wf.authPct > 0 ? <div className="biu-diag-wf-auth" style={{ width: `${wf.authPct}%` }} /> : null}
             {wf.sqlPct > 0 ? <div className="biu-diag-wf-sql" style={{ width: `${wf.sqlPct}%` }} /> : null}
             {wf.compressPct > 0 ? (
@@ -96,19 +101,19 @@ function TraceCard({
           <div className="biu-diag-wf-legend">
             <span className="biu-diag-chart-legend-item">
               <span className="biu-diag-swatch biu-diag-wf-auth" />
-              鉴权 {formatMs(wf.authMs)}
+              {t('slowTraces.wfAuth', { ms: formatMs(wf.authMs) })}
             </span>
             <span className="biu-diag-chart-legend-item">
               <span className="biu-diag-swatch biu-diag-wf-sql" />
-              SQL {formatMs(wf.sqlMs)} ({trace.sqlCount} 次)
+              {t('slowTraces.wfSql', { ms: formatMs(wf.sqlMs), count: trace.sqlCount })}
             </span>
             <span className="biu-diag-chart-legend-item">
               <span className="biu-diag-swatch biu-diag-wf-compress" />
-              压缩 {formatMs(wf.compressMs)}
+              {t('slowTraces.wfCompress', { ms: formatMs(wf.compressMs) })}
             </span>
             <span className="biu-diag-chart-legend-item">
               <span className="biu-diag-swatch biu-diag-wf-other" />
-              其它 {formatMs(wf.otherMs)}
+              {t('slowTraces.wfOther', { ms: formatMs(wf.otherMs) })}
             </span>
           </div>
 
@@ -132,7 +137,7 @@ function TraceCard({
                         ) : (
                           <ClipboardDocumentIcon width={11} height={11} aria-hidden />
                         )}
-                        {isCopied ? '已复制' : '复制'}
+                        {isCopied ? t('common.copied') : t('common.copy')}
                       </button>
                     </div>
                   </div>
@@ -140,7 +145,7 @@ function TraceCard({
               })}
             </div>
           ) : (
-            <div className="biu-diag-muted">此请求未记录慢 SQL 样本</div>
+            <div className="biu-diag-muted">{t('slowTraces.noSlowSqlSamples')}</div>
           )}
         </div>
       ) : null}
@@ -149,6 +154,7 @@ function TraceCard({
 }
 
 export function DiagnosticsSlowTracesTab({ snapshot }: { snapshot: DiagnosticsSnapshot }) {
+  const t = useT(DIAGNOSTICS_I18N_NS)
   const [searchInput, setSearchInput] = useState('')
   const [searching, setSearching] = useState(false)
   const [lookupError, setLookupError] = useState('')
@@ -182,7 +188,7 @@ export function DiagnosticsSlowTracesTab({ snapshot }: { snapshot: DiagnosticsSn
             className="biu-diag-input"
             style={{ flex: 1, minWidth: 200 }}
             data-testid="diag-trace-search-input"
-            placeholder="输入响应头 X-Trace-Id 精确检索慢请求详情…"
+            placeholder={t('slowTraces.searchPlaceholder')}
             value={searchInput}
             onChange={(event) => setSearchInput(event.target.value)}
           />
@@ -193,7 +199,7 @@ export function DiagnosticsSlowTracesTab({ snapshot }: { snapshot: DiagnosticsSn
             disabled={searching || !searchInput.trim()}
           >
             <MagnifyingGlassIcon aria-hidden />
-            {searching ? '检索中…' : '查询 Trace'}
+            {searching ? t('slowTraces.searching') : t('slowTraces.searchBtn')}
           </button>
           {lookupTrace || lookupError ? (
             <button
@@ -205,7 +211,7 @@ export function DiagnosticsSlowTracesTab({ snapshot }: { snapshot: DiagnosticsSn
                 setSearchInput('')
               }}
             >
-              清除
+              {t('common.clear')}
             </button>
           ) : null}
         </div>
@@ -219,7 +225,7 @@ export function DiagnosticsSlowTracesTab({ snapshot }: { snapshot: DiagnosticsSn
 
       {lookupTrace ? (
         <div className="biu-diag-section" data-testid="diag-trace-lookup-result">
-          <div className="biu-diag-card-label">Trace 检索结果</div>
+          <div className="biu-diag-card-label">{t('slowTraces.lookupResult')}</div>
           <TraceCard
             trace={lookupTrace}
             expanded={lookupExpanded}
@@ -231,12 +237,12 @@ export function DiagnosticsSlowTracesTab({ snapshot }: { snapshot: DiagnosticsSn
 
       <div className="biu-diag-section">
         <div className="biu-diag-section-head">
-          <h4 className="biu-diag-section-title">最近慢请求 &amp; N+1 告警 ({snapshot.slowTraces.length})</h4>
-          <span className="biu-diag-muted">点击条目展开阶段耗时瀑布与 Top SQL</span>
+          <h4 className="biu-diag-section-title">{t('slowTraces.recentTitle', { count: snapshot.slowTraces.length })}</h4>
+          <span className="biu-diag-muted">{t('slowTraces.recentHint')}</span>
         </div>
 
         {snapshot.slowTraces.length === 0 ? (
-          <div className="biu-diag-empty">当前窗口内暂无慢请求、N+1 或 5xx 追踪记录</div>
+          <div className="biu-diag-empty">{t('slowTraces.empty')}</div>
         ) : (
           <div className="biu-diag-trace-list">
             {snapshot.slowTraces.map((trace) => {

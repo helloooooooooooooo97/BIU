@@ -3,7 +3,9 @@ import type { Editor } from '@tiptap/core'
 import { BubbleMenu } from '@tiptap/react/menus'
 import { TrashIcon, SwatchIcon } from '@heroicons/react/16/solid'
 import { HeadlessPopover } from '@biu/biu-ui'
+import { useT } from '@biu/public-i18n/react'
 import { WASH_TONES } from './color-swatches.ts'
+import { EDITOR_I18N_NS } from './locales/index.ts'
 
 function isMultiCellSelection(editor: Editor) {
   const sel = editor.state.selection as unknown as { $anchorCell?: unknown; $headCell?: unknown }
@@ -127,6 +129,7 @@ function tableBtnClassName(opts: { on?: boolean; danger?: boolean; confirm?: boo
 }
 
 export function PageTableBar({ editor }: { editor: Editor }) {
+  const t = useT(EDITOR_I18N_NS)
   const [bgOpen, setBgOpen] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const bgTriggerRef = useRef<HTMLButtonElement | null>(null)
@@ -189,7 +192,7 @@ export function PageTableBar({ editor }: { editor: Editor }) {
       editor={editor}
       pluginKey="page-table-bar"
       className="page-bubble page-table-bar"
-      aria-label="表格工具栏"
+      aria-label={t('table.toolbarAria')}
       options={{ placement: 'top-start', offset: 6 }}
       getReferencedVirtualElement={() => {
         const rect = tableRectForEditor(editor)
@@ -199,32 +202,32 @@ export function PageTableBar({ editor }: { editor: Editor }) {
       shouldShow={({ editor: current, from, to }) => pageTableBarOpen(current, from, to, bgOpen)}
     >
       {/* 行操作 */}
-      {iconBtn({ label: '在上方插入行', icon: ICONS.rowAbove, testId: 'table-add-row-before', run: () => { setConfirmDelete(false); editor.chain().focus().addRowBefore().run() } })}
-      {iconBtn({ label: '在下方插入行', icon: ICONS.rowBelow, testId: 'table-add-row-after', run: () => { setConfirmDelete(false); editor.chain().focus().addRowAfter().run() } })}
-      {iconBtn({ label: '切换表头行', icon: ICONS.headerRow, testId: 'table-toggle-header-row', run: () => { setConfirmDelete(false); editor.chain().focus().toggleHeaderRow().run() } })}
+      {iconBtn({ label: t('table.addRowBefore'), icon: ICONS.rowAbove, testId: 'table-add-row-before', run: () => { setConfirmDelete(false); editor.chain().focus().addRowBefore().run() } })}
+      {iconBtn({ label: t('table.addRowAfter'), icon: ICONS.rowBelow, testId: 'table-add-row-after', run: () => { setConfirmDelete(false); editor.chain().focus().addRowAfter().run() } })}
+      {iconBtn({ label: t('table.toggleHeaderRow'), icon: ICONS.headerRow, testId: 'table-toggle-header-row', run: () => { setConfirmDelete(false); editor.chain().focus().toggleHeaderRow().run() } })}
 
       <span className="page-table-bar-sep" aria-hidden />
 
       {/* 列操作 */}
-      {iconBtn({ label: '在左侧插入列', icon: ICONS.colLeft, testId: 'table-add-col-before', run: () => { setConfirmDelete(false); editor.chain().focus().addColumnBefore().run() } })}
-      {iconBtn({ label: '在右侧插入列', icon: ICONS.colRight, testId: 'table-add-col-after', run: () => { setConfirmDelete(false); editor.chain().focus().addColumnAfter().run() } })}
-      {iconBtn({ label: '切换表头列', icon: ICONS.headerCol, testId: 'table-toggle-header-col', run: () => { setConfirmDelete(false); editor.chain().focus().toggleHeaderColumn().run() } })}
+      {iconBtn({ label: t('table.addColBefore'), icon: ICONS.colLeft, testId: 'table-add-col-before', run: () => { setConfirmDelete(false); editor.chain().focus().addColumnBefore().run() } })}
+      {iconBtn({ label: t('table.addColAfter'), icon: ICONS.colRight, testId: 'table-add-col-after', run: () => { setConfirmDelete(false); editor.chain().focus().addColumnAfter().run() } })}
+      {iconBtn({ label: t('table.toggleHeaderCol'), icon: ICONS.headerCol, testId: 'table-toggle-header-col', run: () => { setConfirmDelete(false); editor.chain().focus().toggleHeaderColumn().run() } })}
 
       <span className="page-table-bar-sep" aria-hidden />
 
       {/* 对齐 + 合并/拆分 + 单元格底色 */}
-      {iconBtn({ label: '左对齐', icon: ICONS.alignLeft, on: currentAlign === 'left', testId: 'table-align-left', run: () => editor.chain().focus().setCellAttribute('align', currentAlign === 'left' ? null : 'left').run() })}
-      {iconBtn({ label: '居中对齐', icon: ICONS.alignCenter, on: currentAlign === 'center', testId: 'table-align-center', run: () => editor.chain().focus().setCellAttribute('align', currentAlign === 'center' ? null : 'center').run() })}
-      {iconBtn({ label: '右对齐', icon: ICONS.alignRight, on: currentAlign === 'right', testId: 'table-align-right', run: () => editor.chain().focus().setCellAttribute('align', currentAlign === 'right' ? null : 'right').run() })}
-      {canMerge ? iconBtn({ label: '合并单元格', icon: ICONS.merge, testId: 'table-merge-cells', run: () => editor.chain().focus().mergeCells().run() }) : null}
-      {canSplit ? iconBtn({ label: '拆分单元格', icon: ICONS.split, testId: 'table-split-cell', run: () => editor.chain().focus().splitCell().run() }) : null}
+      {iconBtn({ label: t('table.alignLeft'), icon: ICONS.alignLeft, on: currentAlign === 'left', testId: 'table-align-left', run: () => editor.chain().focus().setCellAttribute('align', currentAlign === 'left' ? null : 'left').run() })}
+      {iconBtn({ label: t('table.alignCenter'), icon: ICONS.alignCenter, on: currentAlign === 'center', testId: 'table-align-center', run: () => editor.chain().focus().setCellAttribute('align', currentAlign === 'center' ? null : 'center').run() })}
+      {iconBtn({ label: t('table.alignRight'), icon: ICONS.alignRight, on: currentAlign === 'right', testId: 'table-align-right', run: () => editor.chain().focus().setCellAttribute('align', currentAlign === 'right' ? null : 'right').run() })}
+      {canMerge ? iconBtn({ label: t('table.mergeCells'), icon: ICONS.merge, testId: 'table-merge-cells', run: () => editor.chain().focus().mergeCells().run() }) : null}
+      {canSplit ? iconBtn({ label: t('table.splitCell'), icon: ICONS.split, testId: 'table-split-cell', run: () => editor.chain().focus().splitCell().run() }) : null}
 
       <button
         ref={bgTriggerRef}
         type="button"
         className={bgOpen || currentBg ? 'is-on' : undefined}
-        title="单元格背景色"
-        aria-label="单元格背景色"
+        title={t('table.cellBg')}
+        aria-label={t('table.cellBg')}
         data-testid="table-cell-bg"
         onMouseDown={(event: MouseEvent) => {
           event.preventDefault()
@@ -242,12 +245,12 @@ export function PageTableBar({ editor }: { editor: Editor }) {
         align="start"
       >
         <div className="page-color-pop page-table-cell-bg-pop">
-          <div className="page-color-grid" role="menu" aria-label="单元格背景色">
+          <div className="page-color-grid" role="menu" aria-label={t('table.cellBg')}>
             <button
               type="button"
               className={`page-color-swatch${!currentBg ? ' is-on' : ''}`}
-              title="无背景色"
-              aria-label="无背景色"
+              title={t('table.noBg')}
+              aria-label={t('table.noBg')}
               onMouseDown={(event) => {
                 event.preventDefault()
                 editor.chain().focus().setCellAttribute('background', null).run()
@@ -261,8 +264,8 @@ export function PageTableBar({ editor }: { editor: Editor }) {
                 key={tone.id}
                 type="button"
                 className={`page-color-swatch${currentBg === tone.value ? ' is-on' : ''}`}
-                title={`背景：${tone.label}`}
-                aria-label={`背景：${tone.label}`}
+                title={t('table.bgTone', { label: tone.label })}
+                aria-label={t('table.bgTone', { label: tone.label })}
                 style={{ background: tone.value }}
                 onMouseDown={(event) => {
                   event.preventDefault()
@@ -278,10 +281,10 @@ export function PageTableBar({ editor }: { editor: Editor }) {
       <span className="page-table-bar-sep" aria-hidden />
 
       {/* 破坏性操作：删行 / 删列 / 删表（二次确认） */}
-      {iconBtn({ label: '删除当前行', icon: ICONS.delRow, danger: true, testId: 'table-delete-row', run: () => { setConfirmDelete(false); editor.chain().focus().deleteRow().run() } })}
-      {iconBtn({ label: '删除当前列', icon: ICONS.delCol, danger: true, testId: 'table-delete-col', run: () => { setConfirmDelete(false); editor.chain().focus().deleteColumn().run() } })}
+      {iconBtn({ label: t('table.deleteRow'), icon: ICONS.delRow, danger: true, testId: 'table-delete-row', run: () => { setConfirmDelete(false); editor.chain().focus().deleteRow().run() } })}
+      {iconBtn({ label: t('table.deleteCol'), icon: ICONS.delCol, danger: true, testId: 'table-delete-col', run: () => { setConfirmDelete(false); editor.chain().focus().deleteColumn().run() } })}
       {iconBtn({
-        label: confirmDelete ? '再次点击确认删除表格' : '删除表格',
+        label: confirmDelete ? t('table.confirmDeleteTable') : t('table.deleteTable'),
         icon: <TrashIcon width={15} height={15} aria-hidden />,
         danger: true,
         confirm: confirmDelete,

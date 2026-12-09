@@ -67,6 +67,9 @@ import {
   ComposerSubmitButtons,
   ComposerToolChips,
 } from './composer-slash-menu.tsx'
+import { useLocale, useT } from '@biu/public-i18n/react'
+import { localizeModelLabel } from '../shared/model-catalog.ts'
+import { CHAT_I18N_NS, tChat } from './locales/index.ts'
 
 export { COMPOSER_PASTE_PICK_CHARS }
 export type { ChatComposerTarget }
@@ -122,6 +125,8 @@ const ChatComposerCore = memo(function ChatComposerCore({
   pick?: PickService
   sessionView?: SessionViewService
 }) {
+  const t = useT(CHAT_I18N_NS)
+  const locale = useLocale()
   const formRef = useRef<HTMLFormElement>(null)
   const pickKeysRef = useRef(new Set<string>())
   const pendingRef = useRef(false)
@@ -205,7 +210,7 @@ const ChatComposerCore = memo(function ChatComposerCore({
     immediatelyRender: false,
     extensions,
     editorProps: {
-      attributes: { class: 'composer-tiptap', role: 'textbox', 'aria-label': '会话输入' },
+      attributes: { class: 'composer-tiptap', role: 'textbox', 'aria-label': tChat('composer.inputAria') },
       handlePaste(_view, event) {
         const plainOnly = consumePlainPasteIntent()
         const images = collectClipboardImages(event.clipboardData)
@@ -487,31 +492,31 @@ const ChatComposerCore = memo(function ChatComposerCore({
         <div className={`composer-goal is-${goal.status}`} data-testid="composer-goal">
           <span
             className="composer-goal-mark"
-            title={goal.status === 'paused' ? 'Goal 已暂停' : 'Goal 推进中'}
-            aria-label={goal.status === 'paused' ? 'Goal 已暂停' : 'Goal 推进中'}
+            title={goal.status === 'paused' ? t('composer.goalPaused') : t('composer.goalPursuing')}
+            aria-label={goal.status === 'paused' ? t('composer.goalPaused') : t('composer.goalPursuing')}
           >
             <FlagIcon className="size-4" aria-hidden />
           </span>
           <div className="composer-goal-text" title={goal.objective}>{goal.objective}</div>
           <div className="composer-goal-actions">
             {goal.status === 'pursuing' ? (
-              <button type="button" className="composer-goal-btn" title="暂停" aria-label="暂停 Goal" onClick={() => void target.controlGoal('pause')} onMouseDown={(event) => event.preventDefault()}>
+              <button type="button" className="composer-goal-btn" title={t('composer.pause')} aria-label={t('composer.pauseGoal')} onClick={() => void target.controlGoal('pause')} onMouseDown={(event) => event.preventDefault()}>
                 <PauseIcon className="size-4" aria-hidden />
               </button>
             ) : (
-              <button type="button" className="composer-goal-btn" title="继续" aria-label="继续 Goal" onClick={() => void target.controlGoal('resume')} onMouseDown={(event) => event.preventDefault()}>
+              <button type="button" className="composer-goal-btn" title={t('composer.resume')} aria-label={t('composer.resumeGoal')} onClick={() => void target.controlGoal('resume')} onMouseDown={(event) => event.preventDefault()}>
                 <PlayIcon className="size-4" aria-hidden />
               </button>
             )}
-            <button type="button" className="composer-goal-btn" title="清除" aria-label="清除 Goal" onClick={() => void target.controlGoal('clear')} onMouseDown={(event) => event.preventDefault()}>
+            <button type="button" className="composer-goal-btn" title={t('composer.clear')} aria-label={t('composer.clearGoal')} onClick={() => void target.controlGoal('clear')} onMouseDown={(event) => event.preventDefault()}>
               <XMarkIcon className="size-4" aria-hidden />
             </button>
           </div>
         </div>
       ) : null}
       {inbox.length > 0 ? (
-        <div className="composer-inbox" aria-label="排队中">
-          <div className="composer-inbox-head">排队中 · {inbox.length}</div>
+        <div className="composer-inbox" aria-label={t('composer.queuedAria')}>
+          <div className="composer-inbox-head">{t('composer.queuedHeader', { count: inbox.length })}</div>
           <ul className="composer-inbox-list">
             {inbox.map((item) => {
               const kind = item.kind === 'wake' || item.kind === 'inject' ? item.kind : 'queued'
@@ -520,10 +525,10 @@ const ChatComposerCore = memo(function ChatComposerCore({
                   <span className={`composer-inbox-kind composer-inbox-kind-${kind}`}>{kind}</span>
                   <span className="composer-inbox-text" title={item.text}>{item.text}</span>
                   <div className="composer-inbox-actions">
-                    <button type="button" className="composer-inbox-btn" title="编辑" aria-label="编辑排队消息" onClick={() => handleEditInboxItem(item)}>
+                    <button type="button" className="composer-inbox-btn" title={t('composer.edit')} aria-label={t('composer.editQueued')} onClick={() => handleEditInboxItem(item)}>
                       <PencilSquareIcon className="size-4" aria-hidden />
                     </button>
-                    <button type="button" className="composer-inbox-btn" title="删除" aria-label="删除排队消息" onClick={() => void target.dropInboxItem(item.id)}>
+                    <button type="button" className="composer-inbox-btn" title={t('composer.delete')} aria-label={t('composer.deleteQueued')} onClick={() => void target.dropInboxItem(item.id)}>
                       <XMarkIcon className="size-4" aria-hidden />
                     </button>
                   </div>
@@ -582,11 +587,11 @@ const ChatComposerCore = memo(function ChatComposerCore({
                 aria-haspopup="listbox"
                 aria-expanded={modelOpen}
                 disabled={modelBusy}
-                title="选择模型"
+                title={t('composer.selectModel')}
                 onClick={() => setModelOpen((open) => !open)}
               >
                 <span className="composer-model-label">
-                  {modelOption.label}
+                  {localizeModelLabel(modelOption, locale)}
                   {modeSuffix ? ` · ${modeSuffix}` : ''}
                 </span>
                 <ChevronDownIcon className="size-3.5" />

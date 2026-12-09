@@ -5,11 +5,17 @@ import { overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
 import { ChevronRightIcon, MagnifyingGlassIcon } from '@heroicons/react/16/solid'
 import {
   inferModelCapabilities,
+  localizeEndpointLabel,
+  localizeKnobLabel,
+  localizeModelLabel,
+  localizeModelNote,
   type ModelCapabilities,
   type ModelKnob,
   type ModelModeValues,
 } from '../shared/model-catalog.ts'
+import { useLocale, useT } from '@biu/public-i18n/react'
 import { choiceKnob, knobValue, modelKnobs, modelModeSuffix, patchKnob } from './model-mode.tsx'
+import { CHAT_I18N_NS } from './locales/index.ts'
 
 export type ComposerModelOption = {
   id: string
@@ -28,10 +34,10 @@ const FLYOUT_PAD = 8
 const FLYOUT_Z = 260
 
 function groupTitle(key: string, labels: Record<string, string>) {
-  return (
+  const raw =
     labels[key] ||
     (key === 'deepseek' ? 'DeepSeek' : key === 'anthropic' ? 'Claude' : key === 'openai' ? 'GPT' : key)
-  )
+  return localizeEndpointLabel({ id: key, label: raw })
 }
 
 function tagFor(
@@ -61,6 +67,8 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
   onAddModels: () => void
 }) {
   const { models, current, endpointLabels, mode, capabilities, disabled, onSelect, onMode, onAddModels } = props
+  const t = useT(CHAT_I18N_NS)
+  const locale = useLocale()
   const [pane, setPane] = useState<Pane>('root')
   const [query, setQuery] = useState('')
   const [flyBox, setFlyBox] = useState({ left: 0, top: 0 })
@@ -74,7 +82,9 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
     const q = query.trim().toLowerCase()
     const visible = models.filter((m) => {
       if (!q) return true
-      return m.label.toLowerCase().includes(q) || m.model.toLowerCase().includes(q) || (m.note || '').toLowerCase().includes(q)
+      const label = localizeModelLabel(m, locale).toLowerCase()
+      const note = localizeModelNote(m.note, locale).toLowerCase()
+      return label.includes(q) || m.label.toLowerCase().includes(q) || m.model.toLowerCase().includes(q) || note.includes(q) || (m.note || '').toLowerCase().includes(q)
     })
     const order = ['deepseek', 'anthropic', 'openai']
     const map = new Map<string, T[]>()
@@ -85,7 +95,7 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
     }
     const keys = [...order.filter((k) => map.has(k)), ...[...map.keys()].filter((k) => !order.includes(k))]
     return keys.map((key) => ({ id: key, title: groupTitle(key, endpointLabels), items: map.get(key)! }))
-  }, [models, query, endpointLabels])
+  }, [models, query, endpointLabels, locale])
 
   useLayoutEffect(() => {
     if (!flyoutOpen || !panelEl || !flyoutEl) return
@@ -114,7 +124,7 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
         ref={setFlyoutEl}
         className="composer-model-flyout"
         role="listbox"
-        aria-label="选择模型"
+        aria-label={t('modelMenu.selectModel')}
         style={flyoutStyle}
       >
         <div className="composer-model-search">
@@ -122,16 +132,16 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
           <input
             type="search"
             value={query}
-            placeholder="搜索模型"
-            aria-label="搜索模型"
+            placeholder={t('modelMenu.searchPlaceholder')}
+            aria-label={t('modelMenu.searchPlaceholder')}
             onChange={(e) => setQuery(e.target.value)}
           />
         </div>
         <div className="composer-model-flyout-list">
           {models.length === 0 ? (
-            <div className="composer-model-empty">尚未配置可用模型。点「添加模型」添加官方 Key 或第三方。</div>
+            <div className="composer-model-empty">{t('modelMenu.noConfigured')}</div>
           ) : grouped.every((g) => !g.items.length) ? (
-            <div className="composer-model-empty">没有匹配的模型</div>
+            <div className="composer-model-empty">{t('modelMenu.noMatch')}</div>
           ) : (
             grouped.map((group) => (
               <div key={group.id} className="composer-model-group">
@@ -149,7 +159,7 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
                       onClick={() => onSelect(option)}
                     >
                       <span className="composer-model-item-main">
-                        <span className="composer-model-item-label">{option.label}</span>
+                        <span className="composer-model-item-label">{localizeModelLabel(option, locale)}</span>
                         {tag ? <span className="composer-model-item-tag">{tag}</span> : null}
                       </span>
                     </button>
@@ -160,7 +170,7 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
           )}
         </div>
         <button type="button" className="composer-model-add-models" data-testid="open-model-config" onClick={onAddModels}>
-          添加模型
+          {t('modelMenu.addModels')}
         </button>
       </div>
     ) : openChoice ? (
@@ -168,7 +178,7 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
         ref={setFlyoutEl}
         className="composer-model-flyout is-compact"
         role="listbox"
-        aria-label={openChoice.label}
+        aria-label={localizeKnobLabel(openChoice, locale)}
         style={flyoutStyle}
       >
         {openChoice.options.map((item) => {
@@ -236,8 +246,8 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
           className={`composer-model-row${pane === 'model' ? ' is-open' : ''}`}
           onClick={() => setPane((p) => (p === 'model' ? 'root' : 'model'))}
         >
-          <span className="composer-model-row-label">模型</span>
-          <span className="composer-model-row-val">{current.label}</span>
+          <span className="composer-model-row-label">{t('modelMenu.model')}</span>
+          <span className="composer-model-row-val">{localizeModelLabel(current, locale)}</span>
           <ChevronRightIcon className="size-3.5 opacity-50" aria-hidden />
         </button>
       </div>

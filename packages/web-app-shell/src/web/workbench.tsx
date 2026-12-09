@@ -12,7 +12,10 @@ import {
   type ReactNode,
 } from 'react'
 import { useStore } from 'zustand'
+import { t as globalT } from '@biu/public-i18n'
+import { useI18n } from '@biu/public-i18n/react'
 import { bindHotkeys } from '@biu/biu-ui/hotkeys'
+import './locales/index.ts'
 import './workbench.css'
 import {
   HomeIcon,
@@ -200,6 +203,7 @@ export const Workbench = memo(function Workbench({
   onNavigate,
   cornerDock,
 }: WorkbenchProps) {
+  const { t, locale } = useI18n('shell')
   const sessionId = useSessionViewState(sessionView, useSessionView, (state) => state.sessionId)
   const rawSessions = useSessionViewState(sessionView, useSessionView, (state) => state.sessions)
   const currentSession = useMemo(
@@ -237,13 +241,23 @@ export const Workbench = memo(function Workbench({
         const rank = priority * 2 + (isPlaceholder ? 0 : 1)
         const prev = byId.get(id)
         if (prev && prev.priority >= rank) continue
+        const fallbackLabel = String(extra.tabLabel ?? t('workbench.tabs.plugin'))
+        const resolvedLabel =
+          typeof extra.tabLabelKey === 'string' && extra.tabLabelKey
+            ? globalT(extra.tabLabelKey, undefined, { fallback: fallbackLabel })
+            : fallbackLabel
+        const fallbackDesc = typeof extra.tabDescription === 'string' ? extra.tabDescription : ''
+        const resolvedDesc =
+          typeof extra.tabDescriptionKey === 'string' && extra.tabDescriptionKey
+            ? globalT(extra.tabDescriptionKey, undefined, { fallback: fallbackDesc })
+            : fallbackDesc
         byId.set(id, {
           entry,
           id,
-          label: String(extra.tabLabel ?? '插件'),
+          label: resolvedLabel,
           Icon: extra.tabIcon as ComponentType<{ className?: string }> | undefined,
           iconName: typeof extra.tabIconName === 'string' ? extra.tabIconName : '',
-          description: typeof extra.tabDescription === 'string' ? extra.tabDescription : '',
+          description: resolvedDesc,
           Tab: extra.Tab as ComponentType<Record<string, unknown>> | undefined,
           ensureTrajectory: Boolean(extra.ensureTrajectory),
           focusOnCall: Boolean(extra.focusOnCall),
@@ -260,7 +274,7 @@ export const Workbench = memo(function Workbench({
     return [...byId.values()]
       .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id))
       .map(({ priority: _priority, order: _order, ...tabItem }) => tabItem)
-  }, [legacyExtras, workbenchEntries, sessionId])
+  }, [legacyExtras, workbenchEntries, sessionId, t, locale])
 
   const allowedTabs = useMemo(
     () => [...extraTabs.map((item) => item.id), WORKBENCH_CATALOG_TAB_ID, WORKBENCH_DIRECTORY_TAB_ID],
@@ -894,7 +908,7 @@ export const Workbench = memo(function Workbench({
             {
               entry: null,
               id: openedId,
-              label: '主页',
+              label: t('workbench.tabs.home'),
               Icon: HomeIcon as ComponentType<{ className?: string }> | undefined,
               iconName: '',
               description: '',
@@ -912,7 +926,7 @@ export const Workbench = memo(function Workbench({
             {
               entry: null,
               id: openedId,
-              label: '数据目录',
+              label: t('workbench.tabs.directory'),
               Icon: TableCellsIcon as ComponentType<{ className?: string }> | undefined,
               iconName: '',
               description: '',
@@ -929,7 +943,7 @@ export const Workbench = memo(function Workbench({
         if (!item) return []
         return [{ ...item, id: openedId }]
       }),
-    [displayTabs, opened],
+    [displayTabs, opened, t],
   )
   const headerTabById = useMemo(() => new Map(headerTabs.map((item) => [item.id, item])), [headerTabs])
 
@@ -977,18 +991,20 @@ export const Workbench = memo(function Workbench({
   )
   const homeCatalogItems = useMemo(
     () =>
-      homeOffers.map((item) => {
-        const meta = inspectorCollectionMeta(item.id, item.label, item.description)
-        return {
-          id: item.id,
-          label: item.label,
-          path: meta.path,
-          group: meta.group,
-          description: meta.description,
-          icon: item.iconName || undefined,
-        }
-      }),
-    [homeOffers],
+      locale
+        ? homeOffers.map((item) => {
+            const meta = inspectorCollectionMeta(item.id, item.label, item.description)
+            return {
+              id: item.id,
+              label: item.label,
+              path: meta.path,
+              group: meta.group,
+              description: meta.description,
+              icon: item.iconName || undefined,
+            }
+          })
+        : [],
+    [homeOffers, locale],
   )
 
   const tabActionsRef = useRef<{ setTab: (id: string) => void; close: (id: string) => void }>({
@@ -1346,8 +1362,8 @@ export const Workbench = memo(function Workbench({
         <button
           type="button"
           className="chat-view-header-expand shrink-0"
-          title="展开左侧边栏"
-          aria-label="展开左侧边栏"
+          title={t('shell.expandLeftSidebar')}
+          aria-label={t('shell.expandLeftSidebar')}
           data-testid="inspector-sidebar-expand"
           onClick={onExpandSidebar}
         >
@@ -1359,10 +1375,10 @@ export const Workbench = memo(function Workbench({
         className="chat-view-header-expand shrink-0"
         title={
           inspectorMode === 'follow'
-            ? `跟随模式（${sessionLabel || '当前代理'} 的工作台）· 切换主代理时同步切换 · 点击切为独立模式`
-            : `独立模式（${activeCustomWorkbench?.name || '主页'}）· 切换主代理时不切换，内容不关联主代理 · 点击切为跟随模式`
+            ? t('workbench.mode.followTitle', { session: sessionLabel || t('workbench.mode.currentAgent') })
+            : t('workbench.mode.independentTitle', { name: activeCustomWorkbench?.name || t('workbench.tabs.home') })
         }
-        aria-label={inspectorMode === 'follow' ? '跟随模式，点击切换为独立模式' : '独立模式，点击切换为跟随模式'}
+        aria-label={inspectorMode === 'follow' ? t('workbench.mode.followAria') : t('workbench.mode.independentAria')}
         aria-pressed={inspectorMode === 'independent'}
         data-testid="inspector-mode-toggle"
         data-mode={inspectorMode}
@@ -1406,7 +1422,7 @@ export const Workbench = memo(function Workbench({
         data-testid="session-inspector"
         data-workbench="1"
         data-split-count={leafCount}
-        aria-label="代理工作台"
+        aria-label={t('workbench.aria')}
         aria-hidden={!open}
         inert={!open || undefined}
       >
@@ -1415,7 +1431,7 @@ export const Workbench = memo(function Workbench({
             className="inspector-resize"
             data-biu-ignore
             data-testid="inspector-resize"
-            title="拖动调整宽度"
+            title={t('shell.resizeWidth')}
             onPointerDown={startResizeDrag}
           />
         )}
@@ -1483,8 +1499,8 @@ export const Workbench = memo(function Workbench({
                         <button
                           type="button"
                           className="chat-view-header-expand"
-                          title="关闭工作台"
-                          aria-label="关闭工作台"
+                          title={t('workbench.closeWorkbench')}
+                          aria-label={t('workbench.closeWorkbench')}
                           data-testid="workbench-close"
                           onClick={closeWorkbenchAction}
                         >
@@ -1516,8 +1532,8 @@ export const Workbench = memo(function Workbench({
                       <button
                         type="button"
                         className="chat-view-header-expand inspector-split-btn"
-                        title="关闭此分栏"
-                        aria-label="关闭此分栏"
+                        title={t('workbench.closeSplitPane')}
+                        aria-label={t('workbench.closeSplitPane')}
                         data-testid={`workbench-pane-close-${leaf.id}`}
                         onClick={(event) => {
                           event.stopPropagation()

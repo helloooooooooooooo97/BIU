@@ -29,7 +29,7 @@ test('uploadPageImage PUTs to hash storage and returns the asset href', async ()
     const href = await uploadPageImage(new File([new Uint8Array([0x89, 0x50])], 'shot.png', { type: 'image/png' }), '/pages/p1')
     assert.match(calls[0]?.url ?? '', /\/api\/db\/file\/hash\/.*[?&]path=%2Fpages%2Fp1/)
     assert.equal(calls[0]?.method, 'PUT')
-    assert.equal((calls[0]?.headers as Record<string, string>)['x-biu-resource-path'], '/pages/p1')
+    assert.equal(new Headers(calls[0]?.headers).get('x-biu-resource-path'), '/pages/p1')
     assert.match(href, /^\/api\/db\/file\/[a-f0-9]+\.png$/i)
   } finally {
     globalThis.fetch = prev

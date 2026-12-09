@@ -1,4 +1,8 @@
+import { t } from '@biu/public-i18n'
 import { mergeContentEditFiles } from '@biu/types/session'
+import { SESSION_VIEW_I18N_NS, ensureSessionViewLocales } from './locales/index.ts'
+
+ensureSessionViewLocales()
 
 /** 与 host SessionEvent 对齐的瘦客户端类型（只投影 UI 需要的字段）。 */
 export type SessionEvent = {
@@ -535,7 +539,11 @@ export function projectNodes(events: SessionEvent[]): ChatNode[] {
       currentStep = undefined
       const last = nodes.at(-1)
       if (event.reason && event.reason !== 'complete' && last?.kind !== 'reply') {
-        nodes.push({ id: `turn-${event.seq}`, kind: 'turn', text: `回合结束：${event.reason}` })
+        nodes.push({
+          id: `turn-${event.seq}`,
+          kind: 'turn',
+          text: t('turn.ended', { reason: event.reason }, { ns: SESSION_VIEW_I18N_NS }),
+        })
       }
     }
   }

@@ -1,10 +1,13 @@
 import { useEffect, useRef } from 'react'
 import { HeadlessDismiss } from '@biu/biu-ui'
 import { ChevronDownIcon, ChevronUpIcon, MagnifyingGlassIcon } from '@heroicons/react/16/solid'
+import { useT } from '@biu/public-i18n/react'
 import type { FsDetailSearchProps } from '@biu/type-file-system/ui'
 import { patchPageFind, usePageFind } from './editor-view-state.ts'
+import { EDITOR_I18N_NS } from './locales/index.ts'
 
 export function EditorDetailSearch({ record }: FsDetailSearchProps) {
+  const t = useT(EDITOR_I18N_NS)
   const find = usePageFind(record.id)
   const searchInput = useRef<HTMLInputElement>(null)
   useEffect(() => {
@@ -23,9 +26,9 @@ export function EditorDetailSearch({ record }: FsDetailSearchProps) {
         <button
           type="button"
           className={`tasks-sort-btn${find.open ? ' is-active' : ''}`}
-          aria-label="搜索"
+          aria-label={t('find.search')}
           aria-expanded={find.open}
-          title="搜索"
+          title={t('find.search')}
           onClick={() => patchPageFind(record.id, find.open ? { open: false, query: '', index: 0, total: 0 } : { open: true })}
         >
           <MagnifyingGlassIcon aria-hidden className="size-[14px]" />
@@ -36,8 +39,8 @@ export function EditorDetailSearch({ record }: FsDetailSearchProps) {
               ref={searchInput}
               className="tasks-search"
               value={find.query}
-              placeholder="搜索"
-              aria-label="正文搜索"
+              placeholder={t('find.search')}
+              aria-label={t('find.bodySearchAria')}
               data-testid="page-find"
               onChange={(event) => patchPageFind(record.id, { query: event.target.value, index: 0 })}
               onKeyDown={(event) => {
@@ -54,10 +57,10 @@ export function EditorDetailSearch({ record }: FsDetailSearchProps) {
             <span className="page-find-count" data-testid="page-find-count">
               {find.query.trim() ? `${find.total ? find.index + 1 : 0}/${find.total}` : ''}
             </span>
-            <button type="button" className="page-find-btn" title="上一个" aria-label="上一个" onClick={() => patchPageFind(record.id, { index: find.index - 1 })}>
+            <button type="button" className="page-find-btn" title={t('find.prev')} aria-label={t('find.prev')} onClick={() => patchPageFind(record.id, { index: find.index - 1 })}>
               <ChevronUpIcon aria-hidden className="size-3.5" />
             </button>
-            <button type="button" className="page-find-btn" title="下一个" aria-label="下一个" onClick={() => patchPageFind(record.id, { index: find.index + 1 })}>
+            <button type="button" className="page-find-btn" title={t('find.next')} aria-label={t('find.next')} onClick={() => patchPageFind(record.id, { index: find.index + 1 })}>
               <ChevronDownIcon aria-hidden className="size-3.5" />
             </button>
           </>

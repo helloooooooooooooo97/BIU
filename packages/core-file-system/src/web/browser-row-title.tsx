@@ -1,5 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { useT } from '@biu/public-i18n/react'
+import { FS_NAMESPACE, fsT } from './locales/index.ts'
 import {
   ArrowsPointingOutIcon,
   ChevronRightIcon,
@@ -150,6 +152,7 @@ export function TableRecordIcon({
   Icon?: CollectionChrome['Icon']
   onWriteEmoji: (next: string) => void
 }) {
+  const t = useT(FS_NAMESPACE)
   const emoji = recordPreviewEmoji(row)
   const [open, setOpen] = useState(false)
   const [anchor, setAnchor] = useState<HTMLElement | null>(null)
@@ -158,8 +161,8 @@ export function TableRecordIcon({
       <button
         type="button"
         className="fsdb-table-emoji-btn"
-        title={emoji ? '更换图标' : '设置图标'}
-        aria-label={emoji ? `更换 ${label} 的图标` : `设置 ${label} 的图标`}
+        title={emoji ? t('browser.changeIcon') : t('browser.setIcon')}
+        aria-label={emoji ? t('browser.changeIconOf', { label }) : t('browser.setIconOf', { label })}
         onClick={(event) => {
           event.stopPropagation()
           const btn = event.currentTarget
@@ -218,6 +221,7 @@ export function RecordOpenControls({
   onOpenSplit: () => void
   onOpenRow: () => void
 }) {
+  const t = useT(FS_NAMESPACE)
   return (
     <span className="tasks-title-aside">
       {toolsLive ? (
@@ -225,8 +229,8 @@ export function RecordOpenControls({
           type="button"
           className="tasks-icon-btn tasks-title-open"
           data-testid="record-title-split"
-          aria-label="在右侧分栏打开"
-          title="在右侧分栏打开"
+          aria-label={t('browser.openInRightSplit')}
+          title={t('browser.openInRightSplit')}
           onClick={(event) => {
             event.stopPropagation()
             onOpenSplit()
@@ -243,8 +247,8 @@ export function RecordOpenControls({
             data-testid="record-title-open"
             {...pick}
             data-biu-action="open"
-            aria-label="在新标签页打开"
-            title="在新标签页打开"
+            aria-label={t('browser.openInNewTab')}
+            title={t('browser.openInNewTab')}
             onClick={(event) => {
               event.stopPropagation()
               onOpenRow()
@@ -259,11 +263,12 @@ export function RecordOpenControls({
 }
 
 export function TitleScopeIcon({ scope, hasExternal = false }: { scope: unknown; hasExternal?: boolean }) {
+  const t = useT(FS_NAMESPACE)
   const raw = typeof scope === 'string' ? scope.trim() : ''
   if (!raw) return null
   const text = scopeText(raw)
   const tone = scopeTone(raw)
-  const tip = hasExternal ? `分享范围：${text}（已对外公开或邀请外部访客）` : `分享范围：${text}`
+  const tip = hasExternal ? t('browser.shareScopeExternalTip', { scope: text }) : t('browser.shareScopeTip', { scope: text })
   return (
     <span
       className={`fsdb-title-scope is-${tone}`}
@@ -278,17 +283,19 @@ export function TitleScopeIcon({ scope, hasExternal = false }: { scope: unknown;
 }
 
 export function TitleRoleIcon({ role }: { role: unknown }) {
+  const t = useT(FS_NAMESPACE)
   const raw = typeof role === 'string' ? role.trim() : ''
   if (!raw) return null
   const text = accessText(raw)
   const tone = accessTone(text)
+  const tip = t('browser.myAccessTip', { role: text })
   return (
     <span
       className={`fsdb-title-role is-${tone}`}
       data-testid="fsdb-title-role-icon"
       data-role={tone}
-      data-dock-tip={`我的权限：${text}`}
-      aria-label={`我的权限：${text}`}
+      data-dock-tip={tip}
+      aria-label={tip}
     >
       <AccessIcon role={text} />
     </span>
@@ -362,6 +369,7 @@ export function RecordTitle({
   onWriteEmoji: (next: string) => void
   toolsArmed?: boolean
 }) {
+  const t = useT(FS_NAMESPACE)
   const [toolsLive, setToolsLive] = useState(toolsArmed)
   const prefetchPath = prefetchPathForRow(row)
   const armTools = () => {
@@ -409,7 +417,7 @@ export function RecordTitle({
             <button
               type="button"
               className="tasks-tree-toggle"
-              aria-label={collapsed ? '展开子记录' : '收起子记录'}
+              aria-label={collapsed ? t('browser.expandChildren') : t('browser.collapseChildren')}
               aria-expanded={!collapsed}
               onPointerDown={(event) => event.stopPropagation()}
               onClick={(event) => {
@@ -484,7 +492,7 @@ export function askNewPresentation(opts: { path: string; title?: string }) {
               id: `view:${path}`,
               action: 'view',
               path,
-              label: '呈现方式',
+              label: fsT('browser.presentation'),
               title: name,
               route: typeof window === 'undefined' ? '' : window.location.pathname,
             },
@@ -506,8 +514,8 @@ export function askNewPlugin(scope: 'personal' | 'workspace' | 'shared' | 'local
           id: 'plugins',
           action: 'plugin',
           path: PLUGINS_COLLECTION_PATH,
-          label: '插件',
-          title: '插件',
+          label: fsT('browser.plugin'),
+          title: fsT('browser.plugin'),
           route: typeof window === 'undefined' ? '' : window.location.pathname,
         },
       ],

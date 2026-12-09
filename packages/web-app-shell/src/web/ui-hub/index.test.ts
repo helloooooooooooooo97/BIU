@@ -211,6 +211,7 @@ test('ui-hub exposes React globals eagerly, loads BiuUi/ReUI lazily for store pl
   const g = globalThis as Record<string, unknown>
   delete g.BiuUi
   delete g.ReUI
+  delete g.BiuI18n
 
   const ctx = new Context()
   await ctx.plugin(slots)
@@ -259,12 +260,22 @@ test('ui-hub exposes React globals eagerly, loads BiuUi/ReUI lazily for store pl
     assert.ok(g.ReactJSXRuntime, 'exposes ReactJSXRuntime global for store plugins')
     assert.equal(g.BiuUi, undefined, 'must NOT eagerly load BiuUi barrel during core boot')
     assert.equal(g.ReUI, undefined, 'must NOT eagerly load ReUI barrel during core boot')
+    assert.equal(g.BiuI18n, undefined, 'must NOT eagerly load BiuI18n global during core boot')
     assert.deepEqual(timeline, ['mount:a'])
 
-    // Lazy store plugin global hydration populates BiuUi & ReUI on demand
+    // Lazy store plugin global hydration populates BiuUi, ReUI & BiuI18n on demand
     await ensureStorePluginGlobals()
     assert.ok(g.BiuUi, 'lazily exposes BiuUi global before loading store plugins')
     assert.ok(g.ReUI, 'lazily exposes ReUI global before loading store plugins')
+    const biuI18n = g.BiuI18n as Record<string, unknown> | undefined
+    assert.ok(biuI18n, 'lazily exposes BiuI18n global before loading store plugins')
+    assert.equal(typeof biuI18n.t, 'function')
+    assert.equal(typeof biuI18n.useT, 'function')
+    assert.equal(typeof biuI18n.useI18n, 'function')
+    assert.equal(typeof biuI18n.getLocale, 'function')
+    assert.equal(typeof biuI18n.subscribeLocale, 'function')
+    assert.equal(typeof biuI18n.registerMessages, 'function')
+    assert.equal(typeof biuI18n.registerNamespace, 'function')
 
     // Disable test-a and enable test-b in one snapshot update
     currentPlugins = [plugin('test-a', false, keyA), plugin('test-b', true, keyB)]

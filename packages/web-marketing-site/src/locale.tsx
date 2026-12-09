@@ -1,4 +1,10 @@
 import { createContext, useContext } from 'react'
+import {
+  LOCALE_STORAGE_KEY,
+  setLocalePreference,
+  tryNormalizeLocale,
+  type Locale,
+} from '@biu/public-i18n'
 
 export type SiteLocale = 'en' | 'zh'
 
@@ -16,10 +22,25 @@ export const SiteLocaleContext = createContext<SiteLocaleValue>({
   toggleLocale: () => {},
 })
 
+export function toBiuLocale(locale: SiteLocale): Locale {
+  return locale === 'zh' ? 'zh-CN' : 'en-US'
+}
+
+export function fromBiuLocale(locale: Locale): SiteLocale {
+  return locale === 'zh-CN' ? 'zh' : 'en'
+}
+
 export function readSiteLocale(): SiteLocale {
   if (typeof window === 'undefined') return 'en'
   try {
-    return window.localStorage.getItem(SITE_LOCALE_KEY) === 'zh' ? 'zh' : 'en'
+    const siteRaw = window.localStorage.getItem(SITE_LOCALE_KEY)
+    if (siteRaw === 'zh' || siteRaw === 'en') return siteRaw
+    const appRaw = window.localStorage.getItem(LOCALE_STORAGE_KEY)
+    if (appRaw && appRaw !== 'system') {
+      const normalized = tryNormalizeLocale(appRaw)
+      if (normalized) return fromBiuLocale(normalized)
+    }
+    return 'en'
   } catch {
     return 'en'
   }
@@ -31,6 +52,11 @@ export function saveSiteLocale(locale: SiteLocale) {
     window.localStorage.setItem(SITE_LOCALE_KEY, locale)
   } catch {
     // Private browsing may make localStorage unavailable.
+  }
+  try {
+    setLocalePreference(toBiuLocale(locale))
+  } catch {
+    // Ignore storage sync errors in restricted environments.
   }
 }
 

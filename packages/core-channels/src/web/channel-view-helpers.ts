@@ -1,3 +1,4 @@
+import { formatDateTimeIntl, getLocale, type Locale } from '@biu/public-i18n'
 import type {
   ChannelAgentActivity,
   ChannelMemberView,
@@ -10,6 +11,7 @@ import {
   renameChannel,
   saveChannelContentAsPage,
 } from './channel-store.ts'
+import { tChannels } from './locales/index.ts'
 
 export const EMPTY_MESSAGES: ChannelMessageView[] = []
 export const EMPTY_MEMBERS: ChannelMemberView[] = []
@@ -27,6 +29,7 @@ export type ChannelSummaryState = {
   summary: string
   messageCount: number
   scopeLabel: string
+  unreadOnly?: boolean
   error: string
 }
 
@@ -34,7 +37,8 @@ export const INITIAL_SUMMARY_STATE: ChannelSummaryState = {
   loading: false,
   summary: '',
   messageCount: 0,
-  scopeLabel: '近期消息',
+  scopeLabel: '',
+  unreadOnly: false,
   error: '',
 }
 
@@ -44,16 +48,20 @@ export async function saveChannelMessageAsPageSafe(
   msg: ChannelMessageView,
 ): Promise<{ ok: true; created: Awaited<ReturnType<typeof saveChannelContentAsPage>> } | { ok: false; error: string }> {
   try {
-    const chTitle = channelName || '频道'
-    const title = `${chTitle} · ${msg.senderName} 的发言沉淀`
-    let md = `> 来源：频道「#${chTitle}」 · 发送人：${msg.senderName}\n\n${msg.text}\n`
+    const chTitle = channelName || tChannels('common.channel')
+    const title = tChannels('savePage.messageTitle', { channel: chTitle, sender: msg.senderName })
+    let md = tChannels('savePage.sourceHeader', {
+      channel: chTitle,
+      sender: msg.senderName,
+      text: msg.text,
+    })
     if (msg.threadSummary && msg.threadSummary.replyCount > 0) {
       const thread = await loadChannelThread(channelId, msg.id)
       if (thread?.replies.length) {
-        md += `\n## 讨论串回复（${thread.replies.length} 条）\n\n`
+        md += tChannels('savePage.threadSection', { count: thread.replies.length })
         for (const r of thread.replies) {
           if (r.deletedAt) continue
-          md += `- **${r.senderName}**：${r.text}\n`
+          md += tChannels('savePage.threadReplyLine', { sender: r.senderName, text: r.text })
         }
       }
     }
@@ -109,17 +117,19 @@ export function calendarDayKey(ts: number): string {
   return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`
 }
 
-export function formatDayDivider(ts: number): string {
+export function formatDayDivider(ts: number, locale: Locale = getLocale()): string {
   const d = new Date(ts)
   if (Number.isNaN(d.getTime())) return ''
   const now = new Date()
   const todayKey = calendarDayKey(now.getTime())
   const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1)
   const targetKey = calendarDayKey(ts)
-  if (targetKey === todayKey) return '今天'
-  if (targetKey === calendarDayKey(yesterday.getTime())) return '昨天'
-  if (d.getFullYear() === now.getFullYear()) return `${d.getMonth() + 1}月${d.getDate()}日`
-  return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`
+  if (targetKey === todayKey) return tChannels('time.today', undefined, { locale })
+  if (targetKey === calendarDayKey(yesterday.getTime())) return tChannels('time.yesterday', undefined, { locale })
+  if (d.getFullYear() === now.getFullYear()) {
+    return formatDateTimeIntl(d, { month: 'short', day: 'numeric' }, locale)
+  }
+  return formatDateTimeIntl(d, { year: 'numeric', month: 'short', day: 'numeric' }, locale)
 }
 
 export function formatFileSize(bytes: number): string {

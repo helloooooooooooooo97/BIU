@@ -1,7 +1,9 @@
-import { apiFetch } from '@biu/web-client/api-client'
+import { apiFetch, translateApiError } from '@biu/web-client/api-client'
 import { createExternalStore } from '@biu/web-client/external-store'
 import { getWorkspaceEndpoint } from '@biu/web-client/workspace-transport'
+import { t } from '@biu/public-i18n'
 import { Service, type Context } from 'cordis'
+import './locales/index.ts'
 
 export interface SessionProjectMeta {
   name: string
@@ -107,7 +109,12 @@ export class ProjectViewService extends Service {
         this.replace({ busy: false, error: undefined })
         return undefined
       }
-      if (!res.ok || !body.project) throw new Error(body.error || `打开文件夹失败：${res.status}`)
+      if (!res.ok || !body.project) {
+        const msg = body.code
+          ? translateApiError({ status: res.status, body })
+          : body.error || t('slots:projectView.openFolderFailed', { status: res.status })
+        throw new Error(msg)
+      }
       this.replace({
         sessionId,
         project: body.project,
@@ -133,10 +140,16 @@ export class ProjectViewService extends Service {
       })
       const body = (await res.json().catch(() => ({}))) as {
         ok?: boolean
+        code?: string
         project?: SessionProjectMeta
         error?: string
       }
-      if (!res.ok || !body.project) throw new Error(body.error || `绑定文件夹失败：${res.status}`)
+      if (!res.ok || !body.project) {
+        const msg = body.code
+          ? translateApiError({ status: res.status, body })
+          : body.error || t('slots:projectView.bindFolderFailed', { status: res.status })
+        throw new Error(msg)
+      }
       this.replace({
         sessionId,
         project: body.project,
@@ -162,8 +175,11 @@ export class ProjectViewService extends Service {
         body: JSON.stringify({ path: null }),
       })
       if (!res.ok) {
-        const body = (await res.json().catch(() => ({}))) as { error?: string }
-        throw new Error(body.error || `解绑文件夹失败：${res.status}`)
+        const body = (await res.json().catch(() => ({}))) as { error?: string; code?: string }
+        const msg = body.code
+          ? translateApiError({ status: res.status, body })
+          : body.error || t('slots:projectView.unbindFolderFailed', { status: res.status })
+        throw new Error(msg)
       }
       this.replace({ sessionId, project: undefined, busy: false, pickerOpen: false, error: undefined })
     } catch (error) {

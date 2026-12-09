@@ -5,6 +5,7 @@ import { ChevronDoubleLeftIcon, ChevronDoubleRightIcon, MegaphoneIcon } from '@h
 import { ChatStage as BiuChatStage } from '@biu/biu-ui/chat-pane'
 import { useWorkspaceProfile } from '@biu/biu-ui/use-workspace-profile'
 import type { PickService } from '@biu/core-pick/web'
+import { useLocale, useT } from '@biu/public-i18n/react'
 import { bindSessionView, type SessionViewService } from '@biu/web-session-view'
 import type { SlotsService } from '@biu/web-slots'
 import type { ChannelMemberView, ChannelMention, ChannelMessageView } from '../shared/channel-types.ts'
@@ -37,6 +38,7 @@ import { ChannelImageLightbox, ChannelLoadingSkeleton, ChannelMessageMenu } from
 import { useChannelViewScroll } from './use-channel-view-scroll.ts'
 import { useChannelViewSidebar } from './use-channel-view-sidebar.ts'
 import { useChannelViewActions } from './use-channel-view-actions.ts'
+import { CHANNELS_I18N_NS } from './locales/index.ts'
 
 export { formatChannelMessageMarkdown, MemberAvatar }
 
@@ -67,6 +69,8 @@ export const ChannelStage = memo(function ChannelStage({
   slots?: SlotsService
   pick?: PickService
 }) {
+  const t = useT(CHANNELS_I18N_NS)
+  const locale = useLocale()
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
   const [embedThreadRootId, setEmbedThreadRootId] = useState<string | null>(null)
@@ -116,9 +120,9 @@ export const ChannelStage = memo(function ChannelStage({
       .replace(/[#>*`[\]()]/g, ' ')
       .replace(/\s+/g, ' ')
       .trim()
-    if (!raw) return '讨论串'
+    if (!raw) return t('common.thread')
     return raw.length > 26 ? `${raw.slice(0, 26)}…` : raw
-  }, [threadRootMessage?.meta?.postTitle, threadRootMessage?.text])
+  }, [t, threadRootMessage?.meta?.postTitle, threadRootMessage?.text])
 
   const members = detail?.members ?? EMPTY_MEMBERS
   const activities = detail?.activities ?? EMPTY_ACTIVITIES
@@ -320,13 +324,16 @@ export const ChannelStage = memo(function ChannelStage({
     [],
   )
 
+  const formatDayDividerLocalized = useCallback((ts: number) => formatDayDivider(ts, locale), [locale])
+  const formatSentAtLocalized = useCallback((ts: number) => formatSentAt(ts, undefined, locale), [locale])
+
   const leftExpandControl =
     !embed && leftHidden ? (
       <button
         type="button"
         className="chat-view-header-expand"
-        title="展开左侧边栏"
-        aria-label="展开左侧边栏"
+        title={t('header.expandSidebar')}
+        aria-label={t('header.expandSidebar')}
         onClick={expandSidebar}
       >
         <ChevronDoubleRightIcon className="size-4" />
@@ -337,8 +344,8 @@ export const ChannelStage = memo(function ChannelStage({
     <button
       type="button"
       className={`chat-view-header-expand${inspectorOpen && !rightToggleTitle ? ' is-active' : ''}`}
-      title={rightToggleTitle ?? (inspectorOpen ? '收起工作台' : '打开工作台')}
-      aria-label={rightToggleTitle ?? (inspectorOpen ? '收起工作台' : '打开工作台')}
+      title={rightToggleTitle ?? (inspectorOpen ? t('header.collapseInspector') : t('header.openInspector'))}
+      aria-label={rightToggleTitle ?? (inspectorOpen ? t('header.collapseInspector') : t('header.openInspector'))}
       data-testid={rightToggleTitle ? 'chat-pane-collapse' : 'inspector-toggle'}
       onClick={toggleInspector}
     >
@@ -419,7 +426,7 @@ export const ChannelStage = memo(function ChannelStage({
       >
         {dragOver ? (
           <div className="pointer-events-none absolute inset-3 z-20 flex items-center justify-center rounded-xl border-2 border-dashed border-(--biu-color-border) bg-(--biu-color-bg)/85 text-[14px] font-medium text-(--biu-color-text)">
-            松开鼠标即可上传图片或文件到当前频道
+            {t('stage.dropFilesHint')}
           </div>
         ) : null}
         <div className={embed ? 'flex min-w-0 flex-1 flex-col' : 'absolute inset-0 z-1 flex min-h-0 overflow-hidden'}>
@@ -456,9 +463,7 @@ export const ChannelStage = memo(function ChannelStage({
                           data-testid="channel-announcement-banner"
                         >
                           <MegaphoneIcon className="size-4 shrink-0 text-(--biu-color-icon-active)" aria-hidden />
-                          <span>
-                            公告频道 · 仅群主或管理员可发布顶层公告，成员可在单条公告下添加表情回应或展开讨论串。
-                          </span>
+                          <span>{t('stage.announcementBanner')}</span>
                         </div>
                       ) : null}
 
@@ -471,7 +476,7 @@ export const ChannelStage = memo(function ChannelStage({
                             className="cursor-pointer rounded-full border-0 bg-(--biu-color-bg-subtle) px-3 py-1 text-[12px] text-(--biu-color-text-muted) hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text) disabled:opacity-50"
                             onClick={() => void scroll.handleLoadOlder()}
                           >
-                            {scroll.loadingOlder ? '加载更早消息中…' : '加载更早消息'}
+                            {scroll.loadingOlder ? t('stage.loadingOlder') : t('stage.loadOlder')}
                           </button>
                         </div>
                       ) : null}
@@ -505,8 +510,8 @@ export const ChannelStage = memo(function ChannelStage({
                         reactPickerMsgId={actions.reactPickerMsgId}
                         decidingApproval={actions.decidingApproval}
                         calendarDayKey={calendarDayKey}
-                        formatDayDivider={formatDayDivider}
-                        formatSentAt={formatSentAt}
+                        formatDayDivider={formatDayDividerLocalized}
+                        formatSentAt={formatSentAtLocalized}
                         resolveAvatar={resolveAvatar}
                         renderAvatar={renderMemberAvatar}
                         renderMessageBody={renderChannelMessageBody}

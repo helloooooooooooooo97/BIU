@@ -1,4 +1,7 @@
 import './shell-search.css'
+import { t as i18nT } from '@biu/public-i18n'
+import { useT } from '@biu/public-i18n/react'
+import './locales/index.ts'
 import { callApi, callApiResult } from '@biu/web-client/typed-api'
 import { CHANNEL_CONTRACTS, FSDB_CONTRACTS } from '@biu/types/api-contracts'
 import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
@@ -47,18 +50,32 @@ import { setChatOverlay, requestComposerFocus } from './chat-overlay.ts'
 
 export type SearchKind = 'view' | 'session' | 'member' | 'message' | 'page' | 'plugin' | 'tag'
 
-export const SEARCH_SCOPES: Array<{
+export type SearchScopeDef = {
   id: SearchKind
-  label: string
+  labelKey: string
+  readonly label: string
   path: string | null
-}> = [
-  { id: 'view', label: '视图', path: '/views' },
-  { id: 'session', label: '代理', path: null },
-  { id: 'member', label: '成员', path: '/workspace-members' },
-  { id: 'message', label: '聊天记录', path: null },
-  { id: 'page', label: '页面', path: '/pages' },
-  { id: 'plugin', label: '插件', path: '/plugins' },
-  { id: 'tag', label: '标签', path: '/tags' },
+}
+
+function makeSearchScope(id: SearchKind, labelKey: string, path: string | null): SearchScopeDef {
+  return {
+    id,
+    labelKey,
+    path,
+    get label() {
+      return i18nT(`shell:${labelKey}`)
+    },
+  }
+}
+
+export const SEARCH_SCOPES: SearchScopeDef[] = [
+  makeSearchScope('view', 'search.scope.view', '/views'),
+  makeSearchScope('session', 'search.scope.session', null),
+  makeSearchScope('member', 'search.scope.member', '/workspace-members'),
+  makeSearchScope('message', 'search.scope.message', null),
+  makeSearchScope('page', 'search.scope.page', '/pages'),
+  makeSearchScope('plugin', 'search.scope.plugin', '/plugins'),
+  makeSearchScope('tag', 'search.scope.tag', '/tags'),
 ]
 
 const PER_KIND = 8
@@ -671,6 +688,7 @@ export function useGlobalSearch({
   enabled?: boolean
   workspaceId?: string
 }) {
+  const t = useT('shell')
   const activeWorkspaceId = resolveSearchWorkspaceId(workspaceId)
   const [remoteState, setRemoteState] = useState<{
     needle: string
@@ -868,14 +886,15 @@ export function useGlobalSearch({
           seen.add(item.id)
           merged.push(item)
         }
+        const scopeDef = SEARCH_SCOPES.find((item) => item.id === kind)
         return {
           kind,
-          label: SEARCH_SCOPES.find((item) => item.id === kind)?.label ?? kind,
+          label: scopeDef ? t(scopeDef.labelKey) : kind,
           items: needle ? merged.slice(0, PER_KIND) : pickRecentHits(merged),
         }
       })
       .filter((group) => group.items.length)
-  }, [enabled, remoteState, needle, localSessions, localIndexHits, scope])
+  }, [enabled, remoteState, needle, localSessions, localIndexHits, scope, t])
 
   const flat = useMemo(() => grouped.flatMap((group) => group.items), [grouped])
 
@@ -943,6 +962,7 @@ export function ShellSearchPanel({
   focusSeq?: number
   workspaceId?: string
 }) {
+  const t = useT('shell')
   const navigate = useNavigate()
   const inputRef = useRef<HTMLInputElement>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
@@ -1001,15 +1021,15 @@ export function ShellSearchPanel({
         className="shell-search-dialog"
         role="dialog"
         aria-modal="true"
-        aria-label="搜索"
+        aria-label={t('search.dialogAria')}
         onClick={(event) => event.stopPropagation()}
       >
         <div className="shell-search-field">
           <button
             type="button"
             className="shell-search-go"
-            title="搜索"
-            aria-label="搜索"
+            title={t('search.search')}
+            aria-label={t('search.search')}
             aria-busy={busy}
             onClick={() => inputRef.current?.focus()}
           >
@@ -1021,8 +1041,13 @@ export function ShellSearchPanel({
             autoFocus
             placeholder={
               scope === 'all'
-                ? '搜索视图、代理、成员、页面、插件、标签'
-                : `搜索${SEARCH_SCOPES.find((item) => item.id === scope)?.label ?? ''}`
+                ? t('search.placeholderAll')
+                : t('search.placeholderScope', {
+                    label: (() => {
+                      const def = SEARCH_SCOPES.find((item) => item.id === scope)
+                      return def ? t(def.labelKey) : ''
+                    })(),
+                  })
             }
             value={query}
             data-testid="shell-search-input"
@@ -1053,11 +1078,11 @@ export function ShellSearchPanel({
             }}
           />
         </div>
-        <div className="shell-search-scopes" role="tablist" aria-label="搜索范围">
+        <div className="shell-search-scopes" role="tablist" aria-label={t('search.scopesAria')}>
           <TagChips>
             <TagChip
               id="all"
-              label="全部"
+              label={t('search.scope.all')}
               active={scope === 'all'}
               icon={<KindGlyph kind="all" compact />}
               onClick={() => setScope('all')}
@@ -1066,7 +1091,7 @@ export function ShellSearchPanel({
               <TagChip
                 key={item.id}
                 id={item.id}
-                label={item.label}
+                label={t(item.labelKey)}
                 active={scope === item.id}
                 icon={<KindGlyph kind={item.id} compact />}
                 onClick={() => setScope(item.id)}
@@ -1077,7 +1102,7 @@ export function ShellSearchPanel({
         <div ref={bodyRef} className="shell-search-body" aria-busy={busy}>
           {!needle && scope === 'all' && !flat.length && !busy ? (
             <p className="shell-search-hint">
-              空着时视图、代理、成员、页面、插件、标签各按更新时间列最近 {PER_KIND} 条。
+              {t('search.emptyHint', { count: PER_KIND })}
             </p>
           ) : null}
           {indexedGroups.map(({ group, entries }) => (
@@ -1096,15 +1121,15 @@ export function ShellSearchPanel({
             </section>
           ))}
           {!busy && needle && !flat.length ? (
-            <p className="shell-search-hint">没有匹配「{query.trim()}」的结果</p>
+            <p className="shell-search-hint">{t('search.noResults', { query: query.trim() })}</p>
           ) : null}
         </div>
         <div className="shell-search-foot">
-          <span>⌘F / ⌘⇧F 搜索</span>
-          <span>↑↓ 选择</span>
-          <span>↵ 右侧</span>
-          <span>⇧↵ 左侧</span>
-          <span>esc 关闭</span>
+          <span>{t('search.footSearch')}</span>
+          <span>{t('search.footSelect')}</span>
+          <span>{t('search.footRight')}</span>
+          <span>{t('search.footLeft')}</span>
+          <span>{t('search.footClose')}</span>
         </div>
       </div>
     </div>

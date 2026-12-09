@@ -1,7 +1,10 @@
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
+import { getLocale, type Locale } from '@biu/public-i18n'
+import { useT } from '@biu/public-i18n/react'
 import { readStorageString, writeStorageString } from '@biu/web-client/client-storage'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import type { ChannelMemberView } from '../shared/channel-types.ts'
+import { CHANNELS_I18N_NS } from './locales/index.ts'
 
 export const PIN_STORAGE_KEY = 'channel.floatingSidebar.pinned'
 export const HOVER_CLOSE_DELAY_MS = 160
@@ -22,14 +25,14 @@ export const ROW_AGENT_PX = 30
 
 export const PRIMARY_TABS: Array<{
   id: 'roster' | 'search' | 'pins' | 'saved' | 'summary'
-  label: string
+  labelKey: string
   testId: string
 }> = [
-  { id: 'roster', label: '成员', testId: 'channel-quick-roster' },
-  { id: 'search', label: '聊天', testId: 'channel-quick-search' },
-  { id: 'pins', label: '置顶', testId: 'channel-quick-pins' },
-  { id: 'saved', label: '收藏', testId: 'channel-quick-saved' },
-  { id: 'summary', label: '总结', testId: 'channel-quick-summarize' },
+  { id: 'roster', labelKey: 'floating.tabRoster', testId: 'channel-quick-roster' },
+  { id: 'search', labelKey: 'floating.tabSearch', testId: 'channel-quick-search' },
+  { id: 'pins', labelKey: 'floating.tabPins', testId: 'channel-quick-pins' },
+  { id: 'saved', labelKey: 'floating.tabSaved', testId: 'channel-quick-saved' },
+  { id: 'summary', labelKey: 'floating.tabSummary', testId: 'channel-quick-summarize' },
 ]
 
 export function readInitialPinned(): boolean {
@@ -48,7 +51,7 @@ export function writePinned(pinned: boolean) {
   }
 }
 
-export function formatCompactTime(ts: number): string {
+export function formatCompactTime(ts: number, locale: Locale = getLocale()): string {
   if (!ts) return ''
   const d = new Date(ts)
   if (Number.isNaN(d.getTime())) return ''
@@ -57,7 +60,7 @@ export function formatCompactTime(ts: number): string {
     d.getFullYear() === now.getFullYear() &&
     d.getMonth() === now.getMonth() &&
     d.getDate() === now.getDate()
-  const hhmm = d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+  const hhmm = d.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', hour12: false })
   if (sameDay) return hhmm
   return `${d.getMonth() + 1}/${d.getDate()} ${hhmm}`
 }
@@ -100,14 +103,15 @@ export function ChannelFloatingRail({
   isOnline: (accountId?: string) => boolean
   onExpand: () => void
 }) {
+  const t = useT(CHANNELS_I18N_NS)
   const isSingleRailItem = visible.length === 1 && overflow === 0
   return (
     <button
       type="button"
       data-testid="channel-floating-rail"
       data-single={isSingleRailItem ? 'true' : 'false'}
-      title="悬停或点击展开成员与快捷面板"
-      aria-label="展开成员与快捷面板"
+      title={t('floating.railTitle')}
+      aria-label={t('floating.railAria')}
       onClick={onExpand}
       className={
         isSingleRailItem
@@ -122,7 +126,7 @@ export function ChannelFloatingRail({
             data-testid={`channel-floating-rail-agent-${m.memberId}`}
             className="relative flex shrink-0 items-center justify-center overflow-visible"
             style={{ width: RAIL_SLOT_PX, height: RAIL_SLOT_PX }}
-            title={`${m.name}（Agent）`}
+            title={t('floating.railAgentTitle', { name: m.name })}
           >
             <SidebarMascot
               size={RAIL_AGENT_PX}

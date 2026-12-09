@@ -4,7 +4,9 @@ import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { createExternalStore } from '@biu/web-client/external-store'
 import { BrandMascot } from '@biu/public-mascot'
 import { HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'
+import { useT } from '@biu/public-i18n/react'
 import type { ShareSnapshot } from '../share-snapshot.ts'
+import { FS_NAMESPACE } from './locales/index.ts'
 
 const extras = new Map<string, () => ReactNode>()
 const shareOwnerExtrasStore = createExternalStore<Array<[string, () => ReactNode]>>([])
@@ -44,7 +46,8 @@ export function ShareOwnerCorner({
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
-  const name = owner?.name?.trim() || '分享者'
+  const t = useT(FS_NAMESPACE)
+  const name = owner?.name?.trim() || t('share.owner.fallbackName')
   const slogan = owner?.slogan?.trim()
   const avatarSeed = owner?.accountId?.trim() || owner?.name?.trim() || ''
   const extraItems = shareOwnerExtrasStore.useSnapshot()

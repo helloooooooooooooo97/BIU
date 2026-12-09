@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { Context } from 'cordis'
-import type { CatalogEntry } from '@biu/host-hub'
+import type { CatalogEntry, PluginContributes } from '@biu/host-hub'
 import type { getAccountService } from '@biu/host-account'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import type { PluginCreateInput, StoreManifestFields } from './plugin-create.ts'
@@ -138,6 +138,8 @@ export type MarketplacePluginItem = {
   id: string
   name: string
   blurb: string
+  description?: string
+  contributes?: PluginContributes
   version: string
   minAppVersion?: string
   author: string

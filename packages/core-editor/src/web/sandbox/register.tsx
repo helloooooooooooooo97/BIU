@@ -1,6 +1,7 @@
 import { lazy, Suspense } from 'react'
 import { createPageBlockId } from '../../page-block-fence.ts'
 import { BASIC_BLOCK_TYPE, type BlockEditorService, type PageBlockViewProps } from '../service.ts'
+import { tEditor } from '../locales/index.ts'
 import { markFreshSandboxAssets } from './page-file.ts'
 
 const SANDBOX_DEFAULT_HEIGHT = 280
@@ -33,13 +34,19 @@ export function registerSandboxBlockLazy(blockEditor: BlockEditorService) {
   return blockEditor.registerBlock({
     kind: 'sandbox',
     plugin: SANDBOX_PLUGIN_NAME,
-    label: '沙箱',
+    get label() {
+      return tEditor('sandbox.label')
+    },
     blockType: BASIC_BLOCK_TYPE,
-    blockTypeLabel: '基础模块',
-    hint: '沙箱跑 React。围栏只写 {"file":"assets/sandbox-….jsx","dataFile":"assets/sandbox-data-….json"}。源码用 db_file 写 .jsx；要记住的数据用 biu.write 写到 dataFile 的 .json，不要写进源码或围栏',
+    get blockTypeLabel() {
+      return tEditor('slash.basicGroup')
+    },
+    get hint() {
+      return tEditor('sandbox.hint')
+    },
     aliases: ['sandbox', '沙箱', 'Sandbox'],
     assets: ['file', 'dataFile'],
-    defaults: () => ({ ...newSandboxFiles(), title: '沙箱', height: SANDBOX_DEFAULT_HEIGHT }),
+    defaults: () => ({ ...newSandboxFiles(), title: tEditor('sandbox.label'), height: SANDBOX_DEFAULT_HEIGHT }),
     View: LazySandboxBlockView,
   })
 }

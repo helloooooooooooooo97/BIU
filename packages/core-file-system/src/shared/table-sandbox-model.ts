@@ -1,3 +1,5 @@
+import { fsSharedT } from './locales/index.ts'
+
 export type TableSandboxItem = {
   id: string
   name: string
@@ -281,7 +283,7 @@ export function normalizeTableSandboxViews(raw: unknown): TableSandboxItem[] | u
     const id = String(rec.id ?? '').trim()
     if (!id || !id.startsWith('sandbox-') || seen.has(id)) continue
     seen.add(id)
-    const name = String(rec.name ?? '').trim() || `沙箱视图 ${out.length + 1}`
+    const name = String(rec.name ?? '').trim() || `${fsSharedT('sandboxModel.columnView')} ${out.length + 1}`
     const code = typeof rec.code === 'string' ? rec.code : ''
     const data =
       rec.data && typeof rec.data === 'object' && !Array.isArray(rec.data)
@@ -295,10 +297,11 @@ export function normalizeTableSandboxViews(raw: unknown): TableSandboxItem[] | u
 export function createTableSandboxItem(existing: TableSandboxItem[], title = ''): TableSandboxItem {
   const taken = new Set(existing.map((item) => item.name))
   let n = existing.length + 1
-  let name = `沙箱视图 ${n}`
+  const baseName = fsSharedT('sandboxModel.columnView')
+  let name = `${baseName} ${n}`
   while (taken.has(name)) {
     n += 1
-    name = `沙箱视图 ${n}`
+    name = `${baseName} ${n}`
   }
   const id = `sandbox-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
   return {

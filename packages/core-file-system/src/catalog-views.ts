@@ -7,7 +7,8 @@ import {
   WORKSPACE_MEMBERS_COLLECTION_PATH,
   normalizeCollectionPath,
 } from './paths.ts'
-import { SHARE_SCOPE_LABEL, type AuthzShareScope } from './shared/authz-labels.ts'
+import { displayScopeLabel, type AuthzShareScope } from './shared/authz-labels.ts'
+import { fsSharedT, localizeSystemCollectionName } from './shared/locales/index.ts'
 import { normalizeSavedView, type SavedView } from './shared/saved-view.ts'
 
 export type DataScope = AuthzShareScope
@@ -30,7 +31,7 @@ export function viewDomainOf(
 }
 
 export function scopedCollectionName(table: TableRef, scope: DataScope) {
-  return `${SHARE_SCOPE_LABEL[scope]}${collectionNoun(table)}`
+  return `${displayScopeLabel(scope)}${collectionNoun(table)}`
 }
 
 export const DEFAULT_VIEW_SORT_FIELD = 'updatedAt'
@@ -45,14 +46,36 @@ export type TableRef = {
 export function collectionNoun(table: TableRef) {
   const path = normalizeCollectionPath(table.path)
   const named = String(table.view?.title ?? table.label ?? '').trim()
-  if (path === DATA_COLLECTION_PATH) return named && named !== 'data' ? named : '数据'
-  return named || path.replace(/^\//, '') || '记录'
+  if (path === DATA_COLLECTION_PATH) {
+    return named && named !== 'data' && named !== '数据' ? named : fsSharedT('collection.data')
+  }
+  return localizeSystemCollectionName(path, named)
+}
+
+const KNOWN_SEED_VIEW_NAME_KEYS: Record<string, string> = {
+  数据目录: 'collection.dataCatalog',
+  全部数据: 'collection.allData',
+  全部页面: 'collection.allPages',
+  空间成员: 'collection.memberSeed.member',
+  外部成员: 'collection.memberSeed.external',
+  临时访客: 'collection.memberSeed.guest',
 }
 
 export function displayNameForView(viewId: string, table: TableRef, storedName?: string) {
   const named = String(storedName ?? '').trim()
-  if (named) return named
-  if (String(viewId ?? '').trim() === 'all') return `全部${collectionNoun(table)}`
+  if (named) {
+    const knownKey = KNOWN_SEED_VIEW_NAME_KEYS[named]
+    if (knownKey) return fsSharedT(knownKey)
+    if (String(viewId ?? '').trim() === 'all' && named.startsWith('全部')) {
+      const rawSuffix = named.slice(2).trim()
+      const localized = collectionNoun(table)
+      if (!rawSuffix || rawSuffix === String(table.view?.title ?? table.label ?? '').trim()) {
+        return fsSharedT('collection.allPrefix', { name: localized })
+      }
+    }
+    return named
+  }
+  if (String(viewId ?? '').trim() === 'all') return fsSharedT('collection.allPrefix', { name: collectionNoun(table) })
   return collectionNoun(table)
 }
 
@@ -180,7 +203,7 @@ export function ephemeralFallbackView(table: TableRef): SavedView {
   const path = normalizeCollectionPath(table.path)
   return normalizeSavedView({
     id: EPHEMERAL_VIEW_ID,
-    name: `全部${collectionNoun({ ...table, path })}`,
+    name: fsSharedT('collection.allPrefix', { name: collectionNoun({ ...table, path }) }),
     mode: 'table',
     ephemeral: true,
     viewRole: 'viewer',

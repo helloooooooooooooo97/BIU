@@ -7,6 +7,8 @@ import type { SlotProps } from '@biu/web-slots'
 import { bindSessionView, useSessionViewValue, type SessionViewService } from '@biu/web-session-view'
 import { usePickState, type PickService } from '@biu/core-pick/web'
 import { isComposerFocusPending, requestComposerFocus } from '@biu/web-app-shell/chat-overlay'
+import { useT } from '@biu/public-i18n/react'
+import { CHAT_I18N_NS } from './locales/index.ts'
 
 const DRAFT_KEY = 'chat.draft'
 
@@ -32,6 +34,7 @@ function hasStoredDraft(sessionId: string | null): boolean {
  * 或触发 `biu:composer-focus` 事件时无缝水合完整的 Tiptap `ChatComposer`。
  */
 export const LazyChatComposerShell = memo(function LazyChatComposerShell(props: SlotProps) {
+  const t = useT(CHAT_I18N_NS)
   const useSessionView = props.useSessionView as ReturnType<typeof bindSessionView>
   const sessionView = props.sessionView as SessionViewService
   const pick = props.pick as PickService | undefined
@@ -95,8 +98,8 @@ export const LazyChatComposerShell = memo(function LazyChatComposerShell(props: 
           <button
             type="button"
             className="composer-plus"
-            title="添加工具 (/)"
-            aria-label="添加工具"
+            title={t('composer.addToolTitle')}
+            aria-label={t('composer.addToolAria')}
             onClick={() => activate(true)}
           >
             <PlusIcon className="size-4" aria-hidden />
@@ -106,8 +109,8 @@ export const LazyChatComposerShell = memo(function LazyChatComposerShell(props: 
               type="text"
               readOnly
               className="composer-tiptap composer-lazy-input"
-              placeholder="Add a follow up"
-              aria-label="输入消息"
+              placeholder={t('composer.placeholder')}
+              aria-label={t('composer.lazyInputAria')}
               onFocus={() => activate(true)}
             />
           </div>
@@ -116,8 +119,8 @@ export const LazyChatComposerShell = memo(function LazyChatComposerShell(props: 
               type="button"
               className="composer-send"
               disabled
-              aria-label="发送"
-              title="发送"
+              aria-label={t('composer.send')}
+              title={t('composer.send')}
             >
               <ArrowUpIcon className="size-3.5" aria-hidden />
             </button>

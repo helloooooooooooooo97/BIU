@@ -11,8 +11,10 @@ import {
 import React, { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { compileSandboxSource, looksLikeJsx, sandboxModuleFile } from '@biu/web-sandbox/compile'
+import { useT } from '@biu/public-i18n/react'
 import { createPageBlockId } from '../../page-block-fence.ts'
 import { BASIC_BLOCK_TYPE, type BlockEditorService } from '../service.ts'
+import { EDITOR_I18N_NS, tEditor } from '../locales/index.ts'
 import {
   assetEtag,
   assetName,
@@ -332,6 +334,7 @@ function NavTitle({
   readOnly?: boolean
   onCommit: (next: string) => void
 }) {
+  const t = useT(EDITOR_I18N_NS)
   const [draft, setDraft] = useState(value)
   useEffect(() => {
     setDraft(value)
@@ -351,8 +354,8 @@ function NavTitle({
       data-biu-ignore
       readOnly={readOnly}
       value={draft}
-      placeholder="标题"
-      aria-label="标题"
+      placeholder={t('common.title')}
+      aria-label={t('common.title')}
       onMouseDown={(event) => event.stopPropagation()}
       onChange={(event) => setDraft(event.target.value)}
       onBlur={commit}
@@ -394,6 +397,7 @@ function HeightGrip({
   boxRef: { current: HTMLElement | null }
   onHeight: (height: number) => void
 }) {
+  const t = useT(EDITOR_I18N_NS)
   const onHeightRef = useRef(onHeight)
   const cleanupRef = useRef<(() => void) | null>(null)
   useEffect(() => {
@@ -406,8 +410,8 @@ function HeightGrip({
       data-testid="sandbox-size-grip"
       data-biu-ignore
       tabIndex={-1}
-      title="拖动调整高度"
-      aria-label="拖动调整高度"
+      title={t('sandbox.dragHeight')}
+      aria-label={t('sandbox.dragHeight')}
       onPointerDown={(event) => {
         event.preventDefault()
         event.stopPropagation()
@@ -474,6 +478,7 @@ function SandboxTools({
   expanded: boolean
   onExpand: () => void
 }) {
+  const t = useT(EDITOR_I18N_NS)
   const coding = tab === 'code'
   return (
     <>
@@ -482,8 +487,8 @@ function SandboxTools({
           <button
             type="button"
             className={`page-slide-icon${coding ? ' is-on' : ''}`}
-            title={coding ? '预览' : '编辑'}
-            aria-label={coding ? '预览' : '编辑'}
+            title={coding ? t('sandbox.preview') : t('sandbox.edit')}
+            aria-label={coding ? t('sandbox.preview') : t('sandbox.edit')}
             aria-pressed={coding}
             data-testid="sandbox-edit"
             onMouseDown={hold}
@@ -495,8 +500,8 @@ function SandboxTools({
             type="button"
             className={`page-slide-icon${tab === 'split' ? ' is-on' : ''}`}
             data-testid="sandbox-split"
-            title={tab === 'split' ? '取消分栏' : '分栏：左预览，右代码'}
-            aria-label={tab === 'split' ? '取消分栏' : '分栏'}
+            title={tab === 'split' ? t('sandbox.exitSplit') : t('sandbox.splitTitle')}
+            aria-label={tab === 'split' ? t('sandbox.exitSplit') : t('sandbox.splitAria')}
             aria-pressed={tab === 'split'}
             onMouseDown={hold}
             onClick={() => onTab(tab === 'split' ? 'preview' : 'split')}
@@ -510,8 +515,8 @@ function SandboxTools({
         className="page-slide-icon"
         data-page-block-expand=""
         data-testid="sandbox-expand"
-        title={expanded ? '缩小' : '放大'}
-        aria-label={expanded ? '缩小' : '放大'}
+        title={expanded ? t('sandbox.collapse') : t('sandbox.expand')}
+        aria-label={expanded ? t('sandbox.collapse') : t('sandbox.expand')}
         onMouseDown={hold}
         onClick={onExpand}
       >
@@ -538,6 +543,7 @@ function SandboxBar({
   title: string
   onTitle: (next: string) => void
 }) {
+  const t = useT(EDITOR_I18N_NS)
   const tools = <SandboxTools tab={tab} onTab={onTab} ro={ro} expanded={expanded} onExpand={onExpand} />
   return (
     <div
@@ -545,7 +551,7 @@ function SandboxBar({
       data-testid={expanded ? 'sandbox-expand-nav' : 'sandbox-bar'}
       data-biu-ignore
     >
-      <div className="page-block-expand-nav-type" data-testid="sandbox-type-icon" title="沙箱" aria-label="沙箱">
+      <div className="page-block-expand-nav-type" data-testid="sandbox-type-icon" title={t('sandbox.label')} aria-label={t('sandbox.label')}>
         <SandboxKindIcon />
       </div>
       <NavTitle value={title} readOnly={ro} onCommit={onTitle} />
@@ -555,8 +561,9 @@ function SandboxBar({
 }
 
 export function SandboxCard({ data, update, writable, selected: nodeSelected }: BlockProps) {
+  const t = useT(EDITOR_I18N_NS)
   const ro = !writable
-  const title = String(data.title ?? '').trim() || '沙箱'
+  const title = String(data.title ?? '').trim() || t('sandbox.label')
   const live = useSandboxSource(data, update, SANDBOX_SAMPLE)
   const source = live.source
   const ioRef = useRef({
@@ -742,13 +749,19 @@ export function registerSandboxBlock(blockEditor: BlockEditorService) {
   return blockEditor.registerBlock({
     kind: 'sandbox',
     plugin: name,
-    label: '沙箱',
+    get label() {
+      return tEditor('sandbox.label')
+    },
     blockType: BASIC_BLOCK_TYPE,
-    blockTypeLabel: '基础模块',
-    hint: '沙箱跑 React。围栏只写 {"file":"assets/sandbox-….jsx","dataFile":"assets/sandbox-data-….json"}。源码用 db_file 写 .jsx；要记住的数据用 biu.write 写到 dataFile 的 .json，不要写进源码或围栏',
+    get blockTypeLabel() {
+      return tEditor('slash.basicGroup')
+    },
+    get hint() {
+      return tEditor('sandbox.hint')
+    },
     aliases: ['sandbox', '沙箱', 'Sandbox'],
     assets: ['file', 'dataFile'],
-    defaults: () => ({ ...newSandboxFiles(), title: '沙箱', height: SANDBOX_DEFAULT_HEIGHT }),
+    defaults: () => ({ ...newSandboxFiles(), title: tEditor('sandbox.label'), height: SANDBOX_DEFAULT_HEIGHT }),
     View: SandboxCard,
   })
 }

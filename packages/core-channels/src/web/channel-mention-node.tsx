@@ -1,7 +1,9 @@
 import type { CSSProperties } from 'react'
 import { Node, mergeAttributes } from '@tiptap/core'
 import { createRoot, type Root } from 'react-dom/client'
+import { useT } from '@biu/public-i18n/react'
 import type { ChannelMention } from '../shared/channel-types.ts'
+import { CHANNELS_I18N_NS } from './locales/index.ts'
 
 export type ChannelMentionAttrs = {
   kind: ChannelMention['kind']
@@ -27,6 +29,7 @@ function ChannelMentionView({
   attrs: Record<string, unknown>
   onRemove?: () => void
 }) {
+  const t = useT(CHANNELS_I18N_NS)
   const kind = normalizeKind(attrs.kind)
   const id = String(attrs.id ?? '')
   const label = String(attrs.label ?? id)
@@ -43,8 +46,8 @@ function ChannelMentionView({
         <button
           type="button"
           className="biu-tag-x"
-          title={`移除 @${label}`}
-          aria-label={`移除 @${label}`}
+          title={t('mention.removeChip', { label })}
+          aria-label={t('mention.removeChip', { label })}
           onMouseDown={(e) => e.preventDefault()}
           onClick={(e) => {
             e.preventDefault()

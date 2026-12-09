@@ -1,8 +1,10 @@
 import { useState } from 'react'
+import { useT } from '@biu/public-i18n/react'
 import { apiFetch } from '@biu/web-client/api-client'
 import { emitAppEvent } from '@biu/web-client/app-events'
 import type { FsContentProps } from '@biu/type-file-system/ui'
 import type { CollectionChrome } from '@biu/type-file-system/ui'
+import { NOTICES_I18N_NS, tNotices } from './locales/index.ts'
 
 export type NoticeFileCard = {
   name: string
@@ -28,11 +30,11 @@ export type AccessRequestNoticePayload = {
   decisionNote?: string
 }
 
-const ROLE_LABELS: Record<string, string> = {
-  viewer: '可查看',
-  commenter: '可评论',
-  editor: '可编辑',
-  manager: '可管理',
+const ROLE_LABEL_KEYS: Record<string, string> = {
+  viewer: 'role.viewer',
+  commenter: 'role.commenter',
+  editor: 'role.editor',
+  manager: 'role.manager',
 }
 
 export function noticeFiles(value: unknown): NoticeFileCard[] {
@@ -77,7 +79,7 @@ export function parseAccessRequestNotice(value: unknown): AccessRequestNoticePay
     recordId,
     recordTitle: String(row.recordTitle ?? '').trim() || `${collection}/${recordId}`,
     requesterId: String(row.requesterId ?? '').trim(),
-    requesterName: String(row.requesterName ?? '').trim() || '成员',
+    requesterName: String(row.requesterName ?? '').trim() || tNotices('fallback.member'),
     requesterEmail: String(row.requesterEmail ?? '').trim(),
     requesterMemberKind:
       row.requesterMemberKind === 'external' || row.requesterMemberKind === 'guest'
@@ -124,14 +126,15 @@ async function postNoticeAccessDecision(
         handledByName?: string
       }
     }
-    if (!res.ok) return { ok: false, error: data.error || '审批失败' }
+    if (!res.ok) return { ok: false, error: data.error || tNotices('error.decideFailed') }
     return { ok: true, request: data.request }
   } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : '审批失败' }
+    return { ok: false, error: err instanceof Error ? err.message : tNotices('error.decideFailed') }
   }
 }
 
 function AccessRequestNoticeCard({ payload }: { payload: AccessRequestNoticePayload }) {
+  const t = useT(NOTICES_I18N_NS)
   const [role, setRole] = useState<'viewer' | 'commenter' | 'editor' | 'manager'>(payload.requestedRole)
   const [status, setStatus] = useState(payload.status)
   const [grantedRole, setGrantedRole] = useState(payload.grantedRole)
@@ -140,6 +143,7 @@ function AccessRequestNoticeCard({ payload }: { payload: AccessRequestNoticePayl
   const [error, setError] = useState('')
   const roleChoices: Array<'viewer' | 'commenter' | 'editor' | 'manager'> =
     payload.collection === '/agents' ? ['viewer', 'editor', 'manager'] : ['viewer', 'commenter', 'editor', 'manager']
+  const roleLabel = (key: string) => (ROLE_LABEL_KEYS[key] ? t(ROLE_LABEL_KEYS[key]) : key)
 
   async function decide(decision: 'approve' | 'reject') {
     if (busy) return
@@ -177,22 +181,22 @@ function AccessRequestNoticeCard({ payload }: { payload: AccessRequestNoticePayl
         ) : null}
         {payload.requesterMemberKind && payload.requesterMemberKind !== 'member' ? (
           <span style={{ fontSize: 11, padding: '1px 6px', borderRadius: 999, border: 'var(--biu-stroke-width) solid var(--biu-color-border)' }}>
-            {payload.requesterMemberKind === 'guest' ? '访客' : '外部协作者'}
+            {payload.requesterMemberKind === 'guest' ? t('memberKind.guest') : t('memberKind.external')}
           </span>
         ) : null}
-        <span>申请</span>
-        <strong>「{payload.recordTitle}」</strong>
-        <span>的 {ROLE_LABELS[payload.requestedRole] ?? payload.requestedRole} 权限</span>
+        <span>{t('accessRequest.requesting')}</span>
+        <strong>{t('accessRequest.titleQuote', { title: payload.recordTitle })}</strong>
+        <span>{t('accessRequest.permissionSuffix', { role: roleLabel(payload.requestedRole) })}</span>
       </div>
       {payload.note ? (
         <div style={{ fontSize: 12, color: 'var(--biu-color-text-muted)', lineHeight: 1.5 }}>
-          申请留言：{payload.note}
+          {t('accessRequest.note', { note: payload.note })}
         </div>
       ) : null}
       {status === 'pending' ? (
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
           <select
-            aria-label="授予权限角色"
+            aria-label={t('accessRequest.grantRoleAria')}
             value={role}
             disabled={busy}
             onChange={(e) => setRole(e.target.value as 'viewer' | 'commenter' | 'editor' | 'manager')}
@@ -208,7 +212,7 @@ function AccessRequestNoticeCard({ payload }: { payload: AccessRequestNoticePayl
           >
             {roleChoices.map((opt) => (
               <option key={opt} value={opt}>
-                {ROLE_LABELS[opt]}
+                {roleLabel(opt)}
               </option>
             ))}
           </select>
@@ -228,7 +232,7 @@ function AccessRequestNoticeCard({ payload }: { payload: AccessRequestNoticePayl
               cursor: busy ? 'wait' : 'pointer',
             }}
           >
-            同意
+            {t('accessRequest.approve')}
           </button>
           <button
             type="button"
@@ -246,17 +250,17 @@ function AccessRequestNoticeCard({ payload }: { payload: AccessRequestNoticePayl
               cursor: busy ? 'wait' : 'pointer',
             }}
           >
-            拒绝
+            {t('accessRequest.reject')}
           </button>
         </div>
       ) : (
         <div data-testid="notice-access-request-status" style={{ fontSize: 12, color: 'var(--biu-color-text-muted)' }}>
           {status === 'approved'
-            ? `已同意（授予${ROLE_LABELS[grantedRole ?? payload.requestedRole] ?? grantedRole ?? payload.requestedRole}）`
+            ? t('accessRequest.statusApproved', { role: roleLabel(grantedRole ?? payload.requestedRole) })
             : status === 'rejected'
-              ? '已拒绝'
-              : '申请人已撤回'}
-          {handledByName ? ` · 处理人：${handledByName}` : ''}
+              ? t('accessRequest.statusRejected')
+              : t('accessRequest.statusCancelled')}
+          {handledByName ? t('accessRequest.handledBy', { name: handledByName }) : ''}
         </div>
       )}
       {error ? <div style={{ fontSize: 12, color: 'var(--biu-color-danger)' }}>{error}</div> : null}

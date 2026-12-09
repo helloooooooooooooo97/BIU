@@ -1,4 +1,5 @@
 import { editorHostFromNode } from './editor-host.ts'
+import { tPick } from './locales/index.ts'
 
 export type PickRangeCell = {
   /** 记录路径，如 /pages/p002。 */
@@ -269,19 +270,19 @@ export function pathLeaf(path: string) {
 
 function pickChipName(ref: PickRef) {
   if ((ref.kind === 'html' || ref.kind === 'sandbox') && ref.label?.trim()) return ref.label.trim()
-  if (ref.kind === 'file') return pathLeaf(ref.path || '') || ref.label || '文件'
+  if (ref.kind === 'file') return pathLeaf(ref.path || '') || ref.label || tPick('fallback.file')
   if (ref.title?.trim()) return ref.title.trim()
   const file = pathLeaf(ref.path || '')
   if (file.includes('.')) return file
   if (ref.kind === 'text') {
-    return pickPreview(ref.selection || ref.text || ref.label, 24) || file || '选区'
+    return pickPreview(ref.selection || ref.text || ref.label, 24) || file || tPick('fallback.selection')
   }
   return ref.label || file || ref.id
 }
 
 export function chipCaption(ref: PickRef) {
-  if (ref.action === 'banner') return { name: ref.label || '背景', span: '' }
-  if (ref.action === 'view') return { name: ref.label || '呈现方式', span: '' }
+  if (ref.action === 'banner') return { name: ref.label || tPick('fallback.banner'), span: '' }
+  if (ref.action === 'view') return { name: ref.label || tPick('fallback.view'), span: '' }
   if (ref.kind === 'file') return { name: pickChipName(ref), span: '' }
   if (ref.field) {
     const field = ref.label?.trim() || ref.field

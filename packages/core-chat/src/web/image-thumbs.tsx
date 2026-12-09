@@ -1,5 +1,7 @@
 import { useState } from 'react'
 import { ImageLightbox as SharedImageLightbox } from '@biu/biu-ui'
+import { useT } from '@biu/public-i18n/react'
+import { CHAT_I18N_NS } from './locales/index.ts'
 
 export type ChatImage = {
   name: string
@@ -41,6 +43,7 @@ export function ImageThumbs({
   images: ChatImage[]
   onRemove?: (index: number) => void
 }) {
+  const t = useT(CHAT_I18N_NS)
   const [preview, setPreview] = useState<number | null>(null)
   if (!images.length) return null
   return (
@@ -60,8 +63,8 @@ export function ImageThumbs({
               <button
                 type="button"
                 className="composer-image-remove"
-                title="移除图片"
-                aria-label={`移除 ${image.name}`}
+                title={t('composer.removeImage')}
+                aria-label={t('composer.removeNamedImage', { name: image.name })}
                 onClick={() => onRemove(index)}
               >
                 ×

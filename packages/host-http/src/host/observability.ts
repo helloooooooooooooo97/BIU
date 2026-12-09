@@ -4,6 +4,8 @@ import pino, { type Logger as PinoLogger } from 'pino'
 import { Counter, Gauge, Histogram, Registry, collectDefaultMetrics } from 'prom-client'
 import type { ObservabilityPort } from '@biu/host-runtime/ports'
 
+import { DEFAULT_LOCALE, type SupportedLocale } from './locale.ts'
+
 export const REQUEST_ID_HEADER = 'x-request-id'
 export const MAX_REQUEST_ID_LENGTH = 64
 export const DEFAULT_MAX_METRIC_ROUTES = 256
@@ -16,6 +18,7 @@ export interface RequestContext {
   readonly method: string
   readonly path: string
   readonly startedAt: number
+  readonly locale?: SupportedLocale
 }
 
 const requestContextStorage = new AsyncLocalStorage<RequestContext>()
@@ -45,6 +48,10 @@ export function getRequestContext(): RequestContext | undefined {
 
 export function getCurrentRequestId(): string | undefined {
   return requestContextStorage.getStore()?.requestId
+}
+
+export function getCurrentRequestLocale(fallback: SupportedLocale = DEFAULT_LOCALE): SupportedLocale {
+  return requestContextStorage.getStore()?.locale ?? fallback
 }
 
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error'

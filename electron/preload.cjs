@@ -43,3 +43,9 @@ contextBridge.exposeInMainWorld('biuBrowser', {
     return () => ipcRenderer.removeListener('biu:browser:inspected', h)
   },
 })
+
+contextBridge.exposeInMainWorld('biuLocale', {
+  available: true,
+  getSystemLocale: () => ipcRenderer.invoke('biu:get-system-locale'),
+  setLocale: (locale) => ipcRenderer.invoke('biu:set-locale', locale),
+})

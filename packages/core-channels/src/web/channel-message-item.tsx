@@ -16,6 +16,7 @@ import {
 import { Button } from '@biu/biu-ui'
 import { resolveAssetUrl } from '@biu/web-client/workspace-transport'
 import { pickPreview } from '@biu/core-pick/web'
+import { useT } from '@biu/public-i18n/react'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import type { SlotsService } from '@biu/web-slots'
 import { ChannelMessageEmbeds } from './channel-message-embeds.tsx'
@@ -23,6 +24,7 @@ import { ForumStatusBadge, getForumPostStatus, getForumPostTitle } from './chann
 import { MarkdownBody } from '@biu/core-chat/markdown'
 import { MessageReadReceipt } from './message-read-receipt.tsx'
 import { toggleChannelReaction } from './channel-store.ts'
+import { CHANNELS_I18N_NS } from './locales/index.ts'
 import type { ChannelKind, ChannelMemberView, ChannelMessageView } from '../shared/channel-types.ts'
 
 const QUICK_REACTION_EMOJIS = ['👍', '👀', '✅', '🎉', '❤️', '😂', '🔥', '🤔'] as const
@@ -125,6 +127,7 @@ export const ChannelMessageItem = memo(function ChannelMessageItem({
   onReeditRecalled,
   onOpenLightbox,
 }: ChannelMessageItemProps) {
+  const t = useT(CHANNELS_I18N_NS)
   const isEphemeral = Boolean(msg.ephemeralTo)
   const isRecalled = Boolean(msg.deletedAt && msg.deletedAt > 0)
   const isAgent = msg.senderType === 'agent'
@@ -141,12 +144,16 @@ export const ChannelMessageItem = memo(function ChannelMessageItem({
     msg.senderType === 'account' ? resolveAvatar(msg.senderId, msg.senderAvatar) : undefined
   const msgAttachments = msg.attachments ?? []
   const reactions = msg.reactions ?? []
+  const listSep = t('common.listSep')
   const msgPickBody = isRecalled
-    ? '此消息已撤回'
+    ? t('common.recalledMessage')
     : msg.text?.trim() ||
-      (msgAttachments.length ? msgAttachments.map((att) => att.name).join('、') : '[附件消息]')
+      (msgAttachments.length ? msgAttachments.map((att) => att.name).join(listSep) : t('common.attachmentMessage'))
   const msgPickLabel =
-    pickPreview(msg.senderName ? `${msg.senderName}：${msgPickBody}` : msgPickBody, 60) || msg.id
+    pickPreview(
+      msg.senderName ? t('message.pickLabel', { sender: msg.senderName, text: msgPickBody }) : msgPickBody,
+      60,
+    ) || msg.id
   const msgPickText = pickPreview(msgPickBody, 200)
   const isThreadRootCard = Boolean(activeThreadRootId) && msg.id === activeThreadRootId
 
@@ -167,7 +174,7 @@ export const ChannelMessageItem = memo(function ChannelMessageItem({
             data-testid={`channel-announcement-badge-${msg.id}`}
           >
             <MegaphoneIcon className="size-3" />
-            <span>公告</span>
+            <span>{t('kind.announcement')}</span>
           </div>
         ) : null}
         {isForum && isThreadRootCard && !isRecalled ? (
@@ -198,13 +205,19 @@ export const ChannelMessageItem = memo(function ChannelMessageItem({
             data-testid={`channel-msg-pinned-badge-${msg.id}`}
           >
             <BookmarkIcon className="size-3" />
-            <span>已置顶{msg.pinnedByName ? ` · ${msg.pinnedByName}` : ''}</span>
+            <span>
+              {msg.pinnedByName
+                ? t('message.pinnedBadgeBy', { name: msg.pinnedByName })
+                : t('message.pinnedBadge')}
+            </span>
           </div>
         ) : null}
         {msg.replyPreview && !isRecalled ? (
           <div className="mb-1.5 flex items-center gap-1.5 border-l-2 border-(--biu-color-border) pl-2 text-(length:--biu-chat-ui-font-size) text-(--biu-color-text-subtle)">
             <ArrowUturnLeftIcon className="size-3 shrink-0" />
-            <span className="shrink-0 font-medium">{msg.replyPreview.senderName}：</span>
+            <span className="shrink-0 font-medium">
+              {t('message.replySenderPrefix', { name: msg.replyPreview.senderName })}
+            </span>
             <span className="truncate">{msg.replyPreview.text}</span>
           </div>
         ) : null}
@@ -216,10 +229,10 @@ export const ChannelMessageItem = memo(function ChannelMessageItem({
           >
             <span>
               {isSelf
-                ? '你撤回了一条消息'
+                ? t('message.recalledSelf')
                 : msg.senderName
-                  ? `${msg.senderName} 撤回了一条消息`
-                  : '此消息已撤回'}
+                  ? t('message.recalledOther', { name: msg.senderName })
+                  : t('common.recalledMessage')}
             </span>
             {isSelf && recalledDraft ? (
               <button
@@ -228,7 +241,7 @@ export const ChannelMessageItem = memo(function ChannelMessageItem({
                 className="cursor-pointer border-0 bg-transparent p-0 text-[12px] not-italic font-medium text-(--biu-color-emphasis) hover:underline"
                 onClick={() => onReeditRecalled(recalledDraft)}
               >
-                重新编辑
+                {t('message.reedit')}
               </button>
             ) : null}
           </div>
@@ -254,7 +267,7 @@ export const ChannelMessageItem = memo(function ChannelMessageItem({
             />
             <div className="flex items-center justify-end gap-1.5">
               <Button variant="ghost" className="h-7 px-2.5 text-[12px]" onClick={onCancelEdit}>
-                取消
+                {t('common.cancel')}
               </Button>
               <Button
                 className="h-7 px-2.5 text-[12px]"
@@ -262,7 +275,7 @@ export const ChannelMessageItem = memo(function ChannelMessageItem({
                 data-testid={`channel-msg-edit-save-${msg.id}`}
                 onClick={() => onCommitEdit(msg.id)}
               >
-                {savingEdit ? '保存中…' : '保存'}
+                {savingEdit ? t('common.saving') : t('common.save')}
               </Button>
             </div>
           </div>
@@ -303,7 +316,7 @@ export const ChannelMessageItem = memo(function ChannelMessageItem({
                       key={att.id}
                       type="button"
                       className="group/img relative cursor-zoom-in overflow-hidden rounded-lg border-0 bg-(--biu-color-bg-muted)/60 p-0"
-                      title={`点击查看大图：${att.name}`}
+                      title={t('message.zoomImageTitle', { name: att.name })}
                       onClick={() => onOpenLightbox({ url: resolveAssetUrl(att.url), name: att.name })}
                     >
                       <img
@@ -341,7 +354,7 @@ export const ChannelMessageItem = memo(function ChannelMessageItem({
                   <button
                     key={r.emoji}
                     type="button"
-                    title={r.accountNames.join('、')}
+                    title={r.accountNames.join(listSep)}
                     data-testid={`channel-msg-reaction-${msg.id}-${r.emoji}`}
                     className={`inline-flex cursor-pointer items-center gap-1 rounded-full border-0 px-2 py-0.5 text-[12px] leading-none transition-colors ${
                       r.reactedByMe
@@ -387,11 +400,11 @@ export const ChannelMessageItem = memo(function ChannelMessageItem({
               >
                 <ChatBubbleLeftRightIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" />
                 <span className="shrink-0 whitespace-nowrap font-medium text-(--biu-color-text)">
-                  {msg.threadSummary.replyCount} 条回复
+                  {t('message.replyCount', { count: msg.threadSummary.replyCount })}
                 </span>
                 {msg.threadSummary.participantNames.length > 0 ? (
                   <span className="min-w-0 truncate text-[11.5px] text-(--biu-color-text-subtle)">
-                    {msg.threadSummary.participantNames.join('、')}
+                    {msg.threadSummary.participantNames.join(listSep)}
                   </span>
                 ) : null}
                 <span className="shrink-0 whitespace-nowrap text-[11px] text-(--biu-color-text-subtle) tabular-nums">
@@ -416,7 +429,7 @@ export const ChannelMessageItem = memo(function ChannelMessageItem({
                   disabled={decidingApproval}
                   onClick={() => onApproval(approvalMeta.approvalId!, true)}
                 >
-                  批准一次
+                  {t('message.approveOnce')}
                 </Button>
                 <Button
                   variant="secondary"
@@ -424,12 +437,12 @@ export const ChannelMessageItem = memo(function ChannelMessageItem({
                   disabled={decidingApproval}
                   onClick={() => onApproval(approvalMeta.approvalId!, false)}
                 >
-                  拒绝
+                  {t('message.deny')}
                 </Button>
               </div>
             ) : (
               <span className="ml-auto text-(--biu-color-text-subtle)">
-                {approvalMeta.status === 'allowed' ? '已批准' : '已拒绝'}
+                {approvalMeta.status === 'allowed' ? t('message.approved') : t('message.denied')}
               </span>
             )}
           </div>
@@ -438,14 +451,14 @@ export const ChannelMessageItem = memo(function ChannelMessageItem({
 
       <div
         className={`user-turn-bar box-border flex min-h-[30px] w-full items-center justify-between gap-3 overflow-hidden border-0 border-t border-(--biu-color-bg-muted) bg-(--biu-color-bg-subtle) px-(--biu-chat-pad-x) text-(length:--biu-chat-ui-font-size) leading-none text-(--biu-color-text-muted)${isSelf ? ' flex-row-reverse' : ''}`}
-        aria-label="消息摘要"
+        aria-label={t('message.summaryBarAria')}
       >
         <div className={`flex min-h-full min-w-0 flex-1 items-center gap-2${isSelf ? ' flex-row-reverse' : ''}`}>
           {isAgent || isSystemAgent ? (
             <button
               type="button"
               className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-(--biu-color-text-muted) hover:text-(--biu-color-text)"
-              title={`查看 ${msg.senderName}`}
+              title={t('message.viewAgentTitle', { name: msg.senderName })}
               data-testid="channel-msg-avatar"
               onClick={() => onAgentClick(msg.senderId)}
             >
@@ -461,7 +474,7 @@ export const ChannelMessageItem = memo(function ChannelMessageItem({
           ) : isWebhook ? (
             <span
               className="inline-flex min-w-0 items-center gap-1.5"
-              title={`外部 Webhook 推送：${msg.senderName}`}
+              title={t('message.webhookPushTitle', { name: msg.senderName })}
               data-testid="channel-msg-avatar"
             >
               <span className="inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-amber-500/18 text-amber-400">
@@ -478,7 +491,11 @@ export const ChannelMessageItem = memo(function ChannelMessageItem({
           ) : (
             <span
               className={`inline-flex min-w-0 items-center gap-1.5${isSelf ? ' flex-row-reverse' : ''}`}
-              title={msg.viaAgentName ? `${msg.senderName}（由 ${msg.viaAgentName} 代发）` : msg.senderName}
+              title={
+                msg.viaAgentName
+                  ? t('message.viaAgentTitle', { sender: msg.senderName, agent: msg.viaAgentName })
+                  : msg.senderName
+              }
               data-testid="channel-msg-avatar"
             >
               {renderAvatar(accountAvatar, msg.senderId, 16)}
@@ -486,7 +503,7 @@ export const ChannelMessageItem = memo(function ChannelMessageItem({
               {msg.viaAgentId ? (
                 <span
                   className="inline-flex shrink-0 items-center gap-1 rounded-full bg-(--biu-color-bg-muted) px-1.5 py-0.5 text-[11px] font-normal text-(--biu-color-text-muted)"
-                  title={`由 Agent「${msg.viaAgentName || msg.viaAgentId}」代发`}
+                  title={t('message.viaAgentBadgeTitle', { agent: msg.viaAgentName || msg.viaAgentId })}
                   data-testid="channel-msg-via-agent"
                 >
                   <SidebarMascot
@@ -510,22 +527,22 @@ export const ChannelMessageItem = memo(function ChannelMessageItem({
               onClick={() => onOpenTrace(msg.traceId!)}
             >
               <ChevronRightIcon className="size-3.5" />
-              <span>Details</span>
+              <span>{t('message.details')}</span>
             </button>
           ) : null}
 
           {isEphemeral ? (
             <span className="inline-flex shrink-0 items-center gap-1 rounded bg-(--biu-color-bg-muted) px-1.5 py-0.5 text-[11px] text-(--biu-color-text-subtle)">
               <EyeIcon className="size-3" />
-              仅你可见
+              {t('message.ephemeralBadge')}
             </span>
           ) : !isRecalled ? (
             <div className="inline-flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
               <button
                 type="button"
                 className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-(--biu-color-text-subtle) hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text)"
-                title="添加表情回应"
-                aria-label="添加表情回应"
+                title={t('message.addReaction')}
+                aria-label={t('message.addReaction')}
                 data-testid={`channel-msg-react-${msg.id}`}
                 onClick={() => onToggleReactPicker(msg.id)}
               >
@@ -535,8 +552,8 @@ export const ChannelMessageItem = memo(function ChannelMessageItem({
                 <button
                   type="button"
                   className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-(--biu-color-text-subtle) hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text)"
-                  title="在讨论串中展开回复"
-                  aria-label="在讨论串中展开回复"
+                  title={t('message.openThread')}
+                  aria-label={t('message.openThread')}
                   data-testid={`channel-msg-thread-${msg.id}`}
                   onClick={() => onOpenThread(msg.id)}
                 >
@@ -547,8 +564,8 @@ export const ChannelMessageItem = memo(function ChannelMessageItem({
                 <button
                   type="button"
                   className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-(--biu-color-text-subtle) hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-danger)"
-                  title="撤回消息"
-                  aria-label="撤回消息"
+                  title={t('message.recall')}
+                  aria-label={t('message.recall')}
                   data-testid={`channel-msg-quick-recall-${msg.id}`}
                   onClick={() => onRecallMessage(msg)}
                 >
@@ -558,8 +575,8 @@ export const ChannelMessageItem = memo(function ChannelMessageItem({
               <button
                 type="button"
                 className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-(--biu-color-text-subtle) hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text)"
-                title="更多操作"
-                aria-label="更多操作"
+                title={t('message.moreActions')}
+                aria-label={t('message.moreActions')}
                 data-testid={`channel-msg-more-${msg.id}`}
                 onClick={(e) => {
                   onOpenMsgMenu(msg, e.currentTarget)
@@ -587,13 +604,13 @@ export const ChannelMessageItem = memo(function ChannelMessageItem({
               className="text-[11px] text-(--biu-color-text-subtle)"
               data-testid={`channel-msg-edited-${msg.id}`}
             >
-              已编辑
+              {t('message.edited')}
             </span>
           ) : null}
           {sentLabel ? (
             <span
               className="inline-flex shrink-0 items-center gap-1 text-(length:--biu-chat-ui-font-size) leading-none text-(--biu-color-text-muted) tabular-nums"
-              title="发送时间"
+              title={t('message.sentAtTitle')}
             >
               <ClockIcon className="size-3" aria-hidden />
               <span>{sentLabel}</span>
@@ -618,7 +635,7 @@ export const ChannelMessageItem = memo(function ChannelMessageItem({
       {!activeThreadRootId && showUnreadDivider ? (
         <div className="my-2 flex items-center gap-3" data-testid="channel-unread-divider">
           <span className="h-px flex-1 bg-(--biu-color-emphasis-border)" />
-          <span className="text-[11px] font-medium text-(--biu-color-emphasis)">以下是新消息</span>
+          <span className="text-[11px] font-medium text-(--biu-color-emphasis)">{t('message.unreadDivider')}</span>
           <span className="h-px flex-1 bg-(--biu-color-emphasis-border)" />
         </div>
       ) : null}
@@ -641,8 +658,8 @@ export const ChannelMessageItem = memo(function ChannelMessageItem({
           <span className="h-px flex-1 bg-(--biu-color-bg-muted)" />
           <span className="text-[11.5px] font-medium text-(--biu-color-text-subtle)">
             {threadRepliesCount > 0
-              ? `${threadRepliesCount} 条讨论串回复`
-              : '暂无回复 · 在下方输入即可开启讨论串'}
+              ? t('message.threadRepliesCount', { count: threadRepliesCount })
+              : t('message.threadEmptyHint')}
           </span>
           <span className="h-px flex-1 bg-(--biu-color-bg-muted)" />
         </div>

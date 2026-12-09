@@ -3,8 +3,10 @@ import { emitAppEvent } from '@biu/web-client/app-events'
 import { ActivationScopeCell } from '@biu/biu-ui/activation-scope-cell'
 import { actionTone } from '@biu/biu-ui/tag-chip'
 import { CellMulti } from '@biu/biu-ui/db-ui'
+import { useT } from '@biu/public-i18n/react'
 import type { DbRecord } from '@biu/type-file-system'
 import type { CollectionChrome, FsActionProps, FsCellProps, FsDetailPaneProps } from '@biu/type-file-system/ui'
+import { MCP_I18N_NS, tMcp } from './locales/index.ts'
 
 export type McpCatalogItem = {
   name: string
@@ -50,14 +52,15 @@ async function patchMcp(id: string, content: Record<string, unknown>) {
 }
 
 function FilterCell({ field, value, record }: FsCellProps) {
+  const t = useT(MCP_I18N_NS)
   const names = namesOf(record)
   const selected = asNameList(value)
   const locked = record.builtin === true || record.builtin === 'true'
   if (!names.length && !selected.length) {
-    return <span className="fsdb-muted">{locked ? '—' : '连接后从下方清单勾选'}</span>
+    return <span className="fsdb-muted">{locked ? '—' : t('filter.connectHint')}</span>
   }
   if (locked) {
-    return <span>{selected.length ? selected.join(', ') : '不限制'}</span>
+    return <span>{selected.length ? selected.join(', ') : t('filter.unlimited')}</span>
   }
   return (
     <CellMulti
@@ -73,12 +76,13 @@ function FilterCell({ field, value, record }: FsCellProps) {
 }
 
 function ToolsPane({ record }: FsDetailPaneProps) {
+  const t = useT(MCP_I18N_NS)
   const tools = catalogOf(record)
   const allow = asNameList(record.allow)
   const deny = asNameList(record.deny)
   const locked = record.builtin === true || record.builtin === 'true'
   if (!tools.length) {
-    return <p className="mcp-tools-empty">还没拉到工具。连上服务器或点「刷新工具」后再看清单。</p>
+    return <p className="mcp-tools-empty">{t('tools.empty')}</p>
   }
 
   function toggle(list: string[], name: string, on: boolean) {
@@ -98,7 +102,7 @@ function ToolsPane({ record }: FsDetailPaneProps) {
               {tool.description ? <span className="mcp-tool-desc">{tool.description}</span> : null}
             </div>
             {tool.allowed ? (
-              <span className="mcp-tool-dot" title="可用" aria-label="可用" />
+              <span className="mcp-tool-dot" title={t('tools.available')} aria-label={t('tools.available')} />
             ) : null}
             {locked ? null : (
               <div className="mcp-tool-actions">
@@ -108,7 +112,7 @@ function ToolsPane({ record }: FsDetailPaneProps) {
                   aria-pressed={allowOn}
                   onClick={() => void patchMcp(String(record.id), { allow: toggle(allow, tool.name, !allowOn) })}
                 >
-                  仅允许
+                  {t('tools.allowOnly')}
                 </button>
                 <button
                   type="button"
@@ -116,7 +120,7 @@ function ToolsPane({ record }: FsDetailPaneProps) {
                   aria-pressed={excluded}
                   onClick={() => void patchMcp(String(record.id), { deny: toggle(deny, tool.name, !excluded) })}
                 >
-                  禁用
+                  {t('tools.deny')}
                 </button>
               </div>
             )}
@@ -170,7 +174,9 @@ export const mcpChrome: CollectionChrome = {
   panes: [
     {
       id: 'tools',
-      label: '工具',
+      get label() {
+        return tMcp('panes.tools')
+      },
       place: 'properties',
       badge: (record) => catalogOf(record).length || undefined,
       Pane: ToolsPane,

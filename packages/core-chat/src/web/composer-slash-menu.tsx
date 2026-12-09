@@ -3,6 +3,8 @@ import { ArrowUpIcon, PlusIcon } from '@heroicons/react/16/solid'
 import type { InboxQueueItem } from '@biu/web-session-view'
 import { ImageThumbs } from './image-thumbs.tsx'
 import type { PendingImage, SlashState, ToolCatalogItem } from './composer-helpers.ts'
+import { useT } from '@biu/public-i18n/react'
+import { CHAT_I18N_NS } from './locales/index.ts'
 
 export const ComposerSlashMenu = memo(function ComposerSlashMenu({
   slash,
@@ -19,6 +21,7 @@ export const ComposerSlashMenu = memo(function ComposerSlashMenu({
   onHoverIndex: (index: number) => void
   onPickTool: (name: string) => void
 }) {
+  const t = useT(CHAT_I18N_NS)
   const menuRef = useRef<HTMLDivElement>(null)
   const lastNavSeqRef = useRef(0)
 
@@ -40,10 +43,10 @@ export const ComposerSlashMenu = memo(function ComposerSlashMenu({
   if (!slash?.open) return null
 
   return (
-    <div ref={menuRef} className="composer-slash" role="listbox" aria-label="工具列表">
-      <div className="composer-slash-head">命令与工具 · 输入过滤 · Enter 选用</div>
+    <div ref={menuRef} className="composer-slash" role="listbox" aria-label={t('composer.toolsListAria')}>
+      <div className="composer-slash-head">{t('composer.slashHeader')}</div>
       {filtered.length === 0 ? (
-        <div className="composer-slash-empty">没有匹配的工具</div>
+        <div className="composer-slash-empty">{t('composer.slashEmpty')}</div>
       ) : (
         filtered.map((item, index) => (
           <button
@@ -72,15 +75,16 @@ export const ComposerToolChips = memo(function ComposerToolChips({
   picked: string[]
   onRemove: (name: string) => void
 }) {
+  const t = useT(CHAT_I18N_NS)
   if (!picked.length) return null
   return (
-    <div className="composer-tool-chips" aria-label="本回合额外工具">
+    <div className="composer-tool-chips" aria-label={t('composer.extraToolsAria')}>
       {picked.map((name) => (
         <button
           key={name}
           type="button"
           className="composer-tool-chip"
-          title={`移除 ${name}`}
+          title={t('composer.removeTool', { name })}
           onClick={() => onRemove(name)}
         >
           <span>/{name}</span>
@@ -112,12 +116,13 @@ export const ComposerPendingImages = memo(function ComposerPendingImages({
 })
 
 export const ComposerPlusButton = memo(function ComposerPlusButton({ onClick }: { onClick: () => void }) {
+  const t = useT(CHAT_I18N_NS)
   return (
     <button
       type="button"
       className="composer-plus"
-      title="添加工具 (/)"
-      aria-label="添加工具"
+      title={t('composer.addToolTitle')}
+      aria-label={t('composer.addToolAria')}
       onClick={onClick}
     >
       <PlusIcon className="size-4" />
@@ -136,14 +141,15 @@ export const ComposerSubmitButtons = memo(function ComposerSubmitButtons({
   inbox: InboxQueueItem[]
   onCancel: () => void
 }) {
+  const t = useT(CHAT_I18N_NS)
   return (
     <>
       {pending ? (
         <button
           type="button"
           className="composer-stop"
-          title="停止"
-          aria-label="停止生成"
+          title={t('composer.stop')}
+          aria-label={t('composer.stopGeneration')}
           onClick={onCancel}
           onMouseDown={(event) => event.preventDefault()}
         >
@@ -154,8 +160,8 @@ export const ComposerSubmitButtons = memo(function ComposerSubmitButtons({
         type="submit"
         className="composer-send"
         disabled={!canSubmit}
-        aria-label={pending ? 'Queue' : 'Send'}
-        title={pending ? (inbox.some((item) => item.kind === 'wake') ? '注入排队' : '加入排队') : '发送'}
+        aria-label={pending ? t('composer.queue') : t('composer.send')}
+        title={pending ? (inbox.some((item) => item.kind === 'wake') ? t('composer.queueInject') : t('composer.queue')) : t('composer.send')}
       >
         <ArrowUpIcon className="size-3.5" aria-hidden />
       </button>

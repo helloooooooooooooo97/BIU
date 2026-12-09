@@ -19,6 +19,7 @@ import type {
   ForumPostStatus,
   GroupChannelKind,
 } from '../shared/channel-types.ts'
+import { tChannels } from './locales/index.ts'
 
 export type BatchAddChannelMembersResult = {
   members: ChannelMemberView[]
@@ -46,7 +47,7 @@ export async function fetchChannelDetailApi(channelId: string): Promise<ChannelD
 export async function loadChannelWebhooks(channelId: string): Promise<ChannelWebhookView[]> {
   if (!channelId) return []
   const res = await callApiResult(CHANNEL_CONTRACTS.listWebhooks, { params: { id: channelId } })
-  if (!res.ok) throw new Error(channelErrorMessage(res.body, '加载 Webhook 失败'))
+  if (!res.ok) throw new Error(channelErrorMessage(res.body, tChannels('error.loadWebhooks')))
   return Array.isArray(res.data.webhooks) ? (res.data.webhooks as unknown as ChannelWebhookView[]) : []
 }
 
@@ -59,7 +60,7 @@ export async function createChannelWebhook(
     body: input,
   })
   if (!res.ok || !res.data.webhook) {
-    throw new Error(channelErrorMessage(res.ok ? res.data : res.body, '创建 Webhook 失败'))
+    throw new Error(channelErrorMessage(res.ok ? res.data : res.body, tChannels('error.createWebhook')))
   }
   return res.data.webhook as unknown as ChannelWebhookView
 }
@@ -74,7 +75,7 @@ export async function updateChannelWebhook(
     body: patch,
   })
   if (!res.ok || !res.data.webhook) {
-    throw new Error(channelErrorMessage(res.ok ? res.data : res.body, '更新 Webhook 失败'))
+    throw new Error(channelErrorMessage(res.ok ? res.data : res.body, tChannels('error.updateWebhook')))
   }
   return res.data.webhook as unknown as ChannelWebhookView
 }
@@ -87,7 +88,7 @@ export async function rotateChannelWebhook(
     params: { id: channelId, webhookId },
   })
   if (!res.ok || !res.data.webhook) {
-    throw new Error(channelErrorMessage(res.ok ? res.data : res.body, '重置密钥失败'))
+    throw new Error(channelErrorMessage(res.ok ? res.data : res.body, tChannels('error.rotateWebhook')))
   }
   return res.data.webhook as unknown as ChannelWebhookView
 }
@@ -100,7 +101,7 @@ export async function testChannelWebhook(
     params: { id: channelId, webhookId },
   })
   if (!res.ok || !res.data.message) {
-    throw new Error(channelErrorMessage(res.ok ? res.data : res.body, '发送测试消息失败'))
+    throw new Error(channelErrorMessage(res.ok ? res.data : res.body, tChannels('error.testWebhook')))
   }
   return {
     message: res.data.message as unknown as ChannelMessageView,
@@ -113,7 +114,7 @@ export async function deleteChannelWebhook(channelId: string, webhookId: string)
     params: { id: channelId, webhookId },
     allowEmptyResponse: true,
   })
-  if (!res.ok) throw new Error(channelErrorMessage(res.body, '删除 Webhook 失败'))
+  if (!res.ok) throw new Error(channelErrorMessage(res.body, tChannels('error.deleteWebhook')))
 }
 
 export async function postCreateChannelApi(input: {
@@ -127,7 +128,7 @@ export async function postCreateChannelApi(input: {
   agentContextMode?: ChannelAgentContextMode
 }): Promise<ChannelDetailPayload> {
   const res = await callApiResult(CHANNEL_CONTRACTS.create, { body: input })
-  if (!res.ok) throw new Error(channelErrorMessage(res.body, '创建频道失败'))
+  if (!res.ok) throw new Error(channelErrorMessage(res.body, tChannels('error.createChannel')))
   return res.data as unknown as ChannelDetailPayload
 }
 
@@ -146,7 +147,7 @@ export async function patchChannelApi(
     body: patch,
   })
   if (!res.ok || !res.data.channel) {
-    throw new Error(channelErrorMessage(res.ok ? res.data : res.body, '更新频道设置失败'))
+    throw new Error(channelErrorMessage(res.ok ? res.data : res.body, tChannels('error.updateChannel')))
   }
   return res.data.channel as unknown as ChannelSummary
 }
@@ -156,7 +157,7 @@ export async function postAutoNameChannelApi(channelId: string): Promise<Channel
     params: { id: channelId },
   })
   if (!res.ok || !res.data.channel) {
-    throw new Error(channelErrorMessage(res.ok ? res.data : res.body, '自动命名失败'))
+    throw new Error(channelErrorMessage(res.ok ? res.data : res.body, tChannels('error.autoName')))
   }
   return res.data.channel as unknown as ChannelSummary
 }
@@ -165,7 +166,7 @@ export async function postOpenOrCreateDmApi(targetAccountId: string): Promise<Ch
   const res = await callApiResult(CHANNEL_CONTRACTS.openOrCreateDm, {
     body: { targetAccountId },
   })
-  if (!res.ok) throw new Error(channelErrorMessage(res.body, '发起私聊失败'))
+  if (!res.ok) throw new Error(channelErrorMessage(res.body, tChannels('error.openDm')))
   return res.data as unknown as ChannelDetailPayload
 }
 
@@ -174,7 +175,7 @@ export async function deleteChannelApi(channelId: string): Promise<void> {
     params: { id: channelId },
     allowEmptyResponse: true,
   })
-  if (!res.ok) throw new Error(channelErrorMessage(res.body, '解散群聊失败'))
+  if (!res.ok) throw new Error(channelErrorMessage(res.body, tChannels('error.deleteChannel')))
 }
 
 export async function postAddChannelMemberApi(
@@ -187,7 +188,7 @@ export async function postAddChannelMemberApi(
     params: { id: channelId },
     body: { memberType, memberId, ...(contextMode ? { contextMode } : {}) },
   })
-  if (!res.ok) throw new Error(channelErrorMessage(res.body, '添加失败'))
+  if (!res.ok) throw new Error(channelErrorMessage(res.body, tChannels('error.addMember')))
   return (res.data.members ?? []) as unknown as ChannelMemberView[]
 }
 
@@ -201,7 +202,7 @@ export async function postAddChannelMembersApi(
     params: { id: channelId },
     body: { memberType, memberIds, ...(contextMode ? { contextMode } : {}) },
   })
-  if (!res.ok) throw new Error(channelErrorMessage(res.body, '批量导入失败'))
+  if (!res.ok) throw new Error(channelErrorMessage(res.body, tChannels('error.batchImport')))
   return {
     members: (res.data.members ?? []) as unknown as ChannelMemberView[],
     addedIds: res.data.addedIds ?? [],
@@ -219,7 +220,7 @@ export async function patchChannelAgentContextModeApi(
     params: { id: channelId, agentId },
     body: { contextMode },
   })
-  if (!res.ok) throw new Error(channelErrorMessage(res.body, '更新上下文模式失败'))
+  if (!res.ok) throw new Error(channelErrorMessage(res.body, tChannels('error.updateContextMode')))
   return (res.data.members ?? []) as unknown as ChannelMemberView[]
 }
 
@@ -233,7 +234,7 @@ export async function syncChannelToAgent(
     body: { agentId, ...(messageId ? { messageId } : {}) },
   })
   if (!res.ok || !res.data.ok) {
-    throw new Error(channelErrorMessage(res.ok ? res.data : res.body, '同步到代理失败'))
+    throw new Error(channelErrorMessage(res.ok ? res.data : res.body, tChannels('error.syncToAgent')))
   }
   return { ok: true, agentId: res.data.agentId ?? agentId, syncedText: res.data.syncedText ?? '' }
 }
@@ -246,7 +247,7 @@ export async function deleteChannelMemberApi(
   const res = await callApiResult(CHANNEL_CONTRACTS.removeMember, {
     params: { id: channelId, type: memberType, memberId },
   })
-  if (!res.ok) throw new Error(channelErrorMessage(res.body, '移除失败'))
+  if (!res.ok) throw new Error(channelErrorMessage(res.body, tChannels('error.removeMember')))
   return (res.data.members ?? []) as unknown as ChannelMemberView[]
 }
 
@@ -268,7 +269,7 @@ export async function postChannelMessageApi(
     body: input,
   })
   if (!res.ok || !res.data.message) {
-    throw new Error(channelErrorMessage(res.ok ? res.data : res.body, '发送失败'))
+    throw new Error(channelErrorMessage(res.ok ? res.data : res.body, tChannels('error.sendMessage')))
   }
   return {
     message: res.data.message as unknown as ChannelMessageView,
@@ -298,7 +299,9 @@ export async function postChannelThreadFollowApi(
     body: { follow },
     allowEmptyResponse: true,
   })
-  if (!res.ok) throw new Error(channelErrorMessage(res.body, follow ? '关注讨论串失败' : '取消关注失败'))
+  if (!res.ok) {
+    throw new Error(channelErrorMessage(res.body, tChannels(follow ? 'error.followThread' : 'error.unfollowThread')))
+  }
   return {
     rootId: res.data.rootId || rootMsgId,
     following: typeof res.data.following === 'boolean' ? res.data.following : follow,
@@ -314,11 +317,11 @@ export async function summarizeChannel(
     params: { id: channelId },
     body: { unreadOnly },
   })
-  if (!res.ok) throw new Error(channelErrorMessage(res.body, '总结频道失败'))
+  if (!res.ok) throw new Error(channelErrorMessage(res.body, tChannels('error.summarize')))
   return {
     summary: res.data.summary ?? '',
     messageCount: Number(res.data.messageCount ?? 0),
-    scopeLabel: res.data.scopeLabel ?? '近期消息',
+    scopeLabel: res.data.scopeLabel ?? tChannels('summary.scopeRecent'),
   }
 }
 
@@ -326,7 +329,7 @@ export async function saveChannelContentAsPage(
   title: string,
   content: string,
 ): Promise<{ id: string; title: string }> {
-  const cleanTitle = title.trim().slice(0, 80) || '聊天记录沉淀'
+  const cleanTitle = title.trim().slice(0, 80) || tChannels('savePage.defaultTitle')
   const res = await callApiResult(FSDB_CONTRACTS.create, {
     body: {
       path: '/pages',
@@ -334,13 +337,13 @@ export async function saveChannelContentAsPage(
       scope: 'workspace',
     },
   })
-  if (!res.ok) throw new Error(channelErrorMessage(res.body, '保存为页面失败'))
+  if (!res.ok) throw new Error(channelErrorMessage(res.body, tChannels('error.savePage')))
   const data = res.data as {
     ids?: string[]
     items?: Array<{ id?: string; value?: { id?: string } }>
   }
   const id = String(data.ids?.[0] ?? data.items?.[0]?.id ?? data.items?.[0]?.value?.id ?? '').trim()
-  if (!id) throw new Error('保存为页面失败：未返回页面 ID')
+  if (!id) throw new Error(tChannels('error.savePageNoId'))
   return { id, title: cleanTitle }
 }
 
@@ -364,7 +367,7 @@ export async function uploadChannelAttachment(channelId: string, file: File): Pr
     body: file,
   })
   if (!res.ok || !res.data.attachment) {
-    throw new Error(channelErrorMessage(res.ok ? res.data : res.body, '上传附件失败'))
+    throw new Error(channelErrorMessage(res.ok ? res.data : res.body, tChannels('error.uploadAttachment')))
   }
   return res.data.attachment as unknown as ChannelAttachment
 }
@@ -390,7 +393,7 @@ export async function deleteChannelMessageApi(channelId: string, messageId: stri
     params: { id: channelId, msgId: messageId },
   })
   if (!res.ok || !res.data.message) {
-    throw new Error(channelErrorMessage(res.ok ? res.data : res.body, '撤回消息失败'))
+    throw new Error(channelErrorMessage(res.ok ? res.data : res.body, tChannels('error.recallMessage')))
   }
   return res.data.message as unknown as ChannelMessageView
 }
@@ -435,7 +438,7 @@ export async function postChannelReactionApi(
     params: { id: channelId, msgId: messageId },
     body: { emoji },
   })
-  if (!res.ok) throw new Error(channelErrorMessage(res.body, '操作表情失败'))
+  if (!res.ok) throw new Error(channelErrorMessage(res.body, tChannels('error.toggleReaction')))
   return Array.isArray(res.data.reactions) ? (res.data.reactions as unknown as ChannelReactionSummary[]) : []
 }
 
@@ -444,7 +447,7 @@ export async function postChannelPinMessageApi(channelId: string, messageId: str
     params: { id: channelId, msgId: messageId },
   })
   if (!res.ok || !res.data.message) {
-    throw new Error(channelErrorMessage(res.ok ? res.data : res.body, '置顶操作失败'))
+    throw new Error(channelErrorMessage(res.ok ? res.data : res.body, tChannels('error.togglePin')))
   }
   return res.data.message as unknown as ChannelMessageView
 }
@@ -461,7 +464,7 @@ export async function postChannelSaveMessageApi(channelId: string, messageId: st
   const res = await callApiResult(CHANNEL_CONTRACTS.toggleSave, {
     params: { id: channelId, msgId: messageId },
   })
-  if (!res.ok) throw new Error(channelErrorMessage(res.body, '收藏操作失败'))
+  if (!res.ok) throw new Error(channelErrorMessage(res.body, tChannels('error.toggleSave')))
   return Boolean(res.data.saved)
 }
 
@@ -500,7 +503,7 @@ export async function patchChannelPreferencesApi(
     body: patch,
   })
   if (!res.ok || !res.data.channel) {
-    throw new Error(channelErrorMessage(res.ok ? res.data : res.body, '更新偏好失败'))
+    throw new Error(channelErrorMessage(res.ok ? res.data : res.body, tChannels('error.updatePreferences')))
   }
   return res.data.channel as unknown as ChannelSummary
 }
@@ -510,7 +513,7 @@ export async function postLeaveChannelApi(channelId: string): Promise<void> {
     params: { id: channelId },
     allowEmptyResponse: true,
   })
-  if (!res.ok) throw new Error(channelErrorMessage(res.body, '退出频道失败'))
+  if (!res.ok) throw new Error(channelErrorMessage(res.body, tChannels('error.leaveChannel')))
 }
 
 export async function notifyChannelTyping(channelId: string): Promise<void> {
@@ -538,7 +541,7 @@ export async function cancelChannelRun(channelId: string, runId: string): Promis
     params: { id: channelId, runId },
     allowEmptyResponse: true,
   })
-  if (!res.ok) throw new Error(channelErrorMessage(res.body, '取消失败'))
+  if (!res.ok) throw new Error(channelErrorMessage(res.body, tChannels('error.cancelRun')))
 }
 
 export async function decideChannelApproval(approvalId: string, allow: boolean): Promise<void> {
@@ -547,5 +550,5 @@ export async function decideChannelApproval(approvalId: string, allow: boolean):
     body: { allow },
     allowEmptyResponse: true,
   })
-  if (!res.ok) throw new Error(channelErrorMessage(res.body, '审批操作失败'))
+  if (!res.ok) throw new Error(channelErrorMessage(res.body, tChannels('error.decideApproval')))
 }

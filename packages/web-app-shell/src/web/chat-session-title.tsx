@@ -1,7 +1,9 @@
 import { apiFetch } from '@biu/web-client/api-client'
 import { memo, useEffect, useRef, useState } from 'react'
 import { SparklesIcon } from '@heroicons/react/16/solid'
+import { useT } from '@biu/public-i18n/react'
 import { bindSessionView, useSessionViewValue, type SessionViewService } from '@biu/web-session-view'
+import './locales/index.ts'
 import { ShareButton } from './data-bridge.ts'
 
 async function requestModelSessionRename(
@@ -39,6 +41,7 @@ export const ChatSessionTitle = memo(function ChatSessionTitle({
   useSessionView: ReturnType<typeof bindSessionView>
   sessionView: SessionViewService
 }) {
+  const t = useT('shell')
   const sessionSource = sessionView ?? useSessionView
   const sessionId = useSessionViewValue(sessionSource, (state) => state.sessionId)
   const title = useSessionViewValue(sessionSource, (state) => {
@@ -84,13 +87,14 @@ export const ChatSessionTitle = memo(function ChatSessionTitle({
 
   if (!sessionId) return null
 
+  const unnamed = t('sessionTitle.unnamed')
   return (
     <div className="chat-view-session-title-wrap">
       <button
         type="button"
         className="chat-view-session-title-magic"
-        aria-label="命名"
-        title="根据会话给这个代理命名"
+        aria-label={t('sessionTitle.nameAria')}
+        title={t('sessionTitle.nameTitle')}
         disabled={naming}
         onMouseDown={(event) => event.preventDefault()}
         onClick={() => void nameWithModel()}
@@ -101,12 +105,12 @@ export const ChatSessionTitle = memo(function ChatSessionTitle({
         ref={inputRef}
         className={`chat-view-session-title${editing ? ' is-editing' : ''}`}
         value={draft}
-        placeholder="未命名代理"
-        aria-label="代理名称"
+        placeholder={unnamed}
+        aria-label={t('sessionTitle.label')}
         data-testid="chat-session-title"
-        title={title || '代理名称'}
+        title={title || t('sessionTitle.label')}
         disabled={naming}
-        size={Math.max(4, (editing ? draft : title || '未命名代理').length)}
+        size={Math.max(4, (editing ? draft : title || unnamed).length)}
         onFocus={() => {
           setEditing(true)
           requestAnimationFrame(() => inputRef.current?.select())
@@ -136,6 +140,7 @@ export const ChatSessionShare = memo(function ChatSessionShare({
   useSessionView: ReturnType<typeof bindSessionView>
   localOnly: boolean
 }) {
+  const t = useT('shell')
   const sessionId = useSessionViewValue(useSessionView, (state) => state.sessionId)
   const title = useSessionViewValue(useSessionView, (state) => {
     const id = state.sessionId
@@ -150,7 +155,7 @@ export const ChatSessionShare = memo(function ChatSessionShare({
         kind: 'record',
         collection: '/agents',
         recordId: sessionId,
-        title: title.trim() || '未命名代理',
+        title: title.trim() || t('sessionTitle.unnamed'),
       }}
     />
   )

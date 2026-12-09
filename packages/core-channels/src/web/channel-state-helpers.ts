@@ -10,6 +10,7 @@ import type {
   ChannelSummary,
   ChannelThreadPayload,
 } from '../shared/channel-types.ts'
+import { tChannels } from './locales/index.ts'
 
 export type ChannelTypingUser = {
   accountId: string
@@ -79,8 +80,8 @@ export function formatSidebarThreadTitle(msg: Pick<ChannelMessageView, 'text' | 
     return cleanLine.length > 28 ? `${cleanLine.slice(0, 28)}…` : cleanLine
   }
   const firstAtt = msg.attachments?.[0]
-  if (firstAtt?.name) return `[附件] ${firstAtt.name.slice(0, 20)}`
-  return '讨论串'
+  if (firstAtt?.name) return tChannels('common.attachmentPrefix', { name: firstAtt.name.slice(0, 20) })
+  return tChannels('common.thread')
 }
 
 export function deriveSidebarThreadsFromMessages(messages: ChannelMessageView[]): ChannelSidebarThreadItem[] {
@@ -99,11 +100,13 @@ export function deriveSidebarThreadsFromMessages(messages: ChannelMessageView[])
 }
 
 export function messagePreviewText(message: ChannelMessageView): string {
-  if (message.deletedAt) return '此消息已撤回'
+  if (message.deletedAt) return tChannels('common.recalledMessage')
   if (message.text.trim()) return message.text.slice(0, 120)
   if (message.attachments?.length) {
     const first = message.attachments[0]!
-    return first.kind === 'image' ? `[图片] ${first.name}` : `[文件] ${first.name}`
+    return first.kind === 'image'
+      ? tChannels('common.imagePrefix', { name: first.name })
+      : tChannels('common.filePrefix', { name: first.name })
   }
   return ''
 }
@@ -325,7 +328,7 @@ export function reduceThreadFollow(
         if (replyCount <= 0) return c
         const item: ChannelSidebarThreadItem = {
           rootId: effectiveRootId,
-          title: rootMsg ? formatSidebarThreadTitle(rootMsg) : '讨论串',
+          title: rootMsg ? formatSidebarThreadTitle(rootMsg) : tChannels('common.thread'),
           replyCount,
           lastReplyAt: rootMsg?.threadSummary?.lastReplyAt ?? Date.now(),
         }
@@ -397,7 +400,7 @@ export function reduceChannelMessageUpsert(
         ? rootPreview.length > 28
           ? `${rootPreview.slice(0, 28)}…`
           : rootPreview
-        : '讨论串'
+        : tChannels('common.thread')
       nextChannels = prev.channels.map((c) => {
         if (c.id !== message.channelId) return c
         const prevThreads = c.threads ?? []

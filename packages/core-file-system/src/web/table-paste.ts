@@ -13,6 +13,7 @@ import {
 } from '@biu/type-file-system'
 import { asStringList, enumDisplayLabel, resolveFieldType } from './fields.ts'
 import { tableClearedValue, type TableCellCursor } from './table-keys.ts'
+import { fsT } from './locales/index.ts'
 import { isViewCatalogField } from './view-catalog.ts'
 
 export type TableClipboardCell = {
@@ -694,28 +695,31 @@ export function buildTablePastePlan(opts: {
 }
 
 export function formatTablePasteNotice(stats: TablePasteStats, verb: '粘贴' | '填充' | '清空' = '粘贴'): string {
+  const localizedVerb =
+    verb === '填充' ? fsT('table.verb.fill') : verb === '清空' ? fsT('table.verb.clear') : fsT('table.verb.paste')
   const skippedParts: string[] = []
-  if (stats.skippedReadonly > 0) skippedParts.push(`跳过 ${stats.skippedReadonly} 个不可编辑格`)
-  if (stats.skippedInvalid > 0) skippedParts.push(`跳过 ${stats.skippedInvalid} 个类型不匹配格`)
+  if (stats.skippedReadonly > 0) skippedParts.push(fsT('table.paste.skippedReadonly', { count: stats.skippedReadonly }))
+  if (stats.skippedInvalid > 0) skippedParts.push(fsT('table.paste.skippedInvalid', { count: stats.skippedInvalid }))
+  const skipped = skippedParts.join(fsT('table.paste.comma'))
 
   if (stats.updated > 0) {
     return skippedParts.length
-      ? `已${verb} ${stats.updated} 个单元格（${skippedParts.join('，')}）`
-      : `已${verb} ${stats.updated} 个单元格`
+      ? fsT('table.paste.updatedWithSkipped', { verb: localizedVerb, count: stats.updated, skipped })
+      : fsT('table.paste.updated', { verb: localizedVerb, count: stats.updated })
   }
 
   if (stats.unchanged > 0) {
-    return skippedParts.length ? `内容无变化（${skippedParts.join('，')}）` : ''
+    return skippedParts.length ? fsT('table.paste.unchangedWithSkipped', { skipped }) : ''
   }
 
   if (stats.skippedReadonly > 0 && stats.skippedInvalid === 0) {
-    return `未${verb}：目标列不可编辑`
+    return fsT('table.paste.noneReadonly', { verb: localizedVerb })
   }
   if (stats.skippedInvalid > 0 && stats.skippedReadonly === 0) {
-    return `未${verb}：内容与目标列类型不匹配`
+    return fsT('table.paste.noneInvalid', { verb: localizedVerb })
   }
   if (skippedParts.length) {
-    return `未${verb}（${skippedParts.join('，')}）`
+    return fsT('table.paste.noneWithSkipped', { verb: localizedVerb, skipped })
   }
   return ''
 }

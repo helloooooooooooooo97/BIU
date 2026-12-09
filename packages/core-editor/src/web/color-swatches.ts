@@ -1,4 +1,5 @@
 import { readStorageString, removeStorageKey, writeStorageString } from '@biu/web-client/client-storage'
+import { tEditor } from './locales/index.ts'
 
 /** 与标签相同的色相；文字/涂亮直接用饱和色，不叠黑白墨。 */
 
@@ -12,18 +13,34 @@ export type LastEditorColor = {
 const LAST_COLOR_KEY = 'biu-last-editor-color'
 let lastColorMemory: LastEditorColor | null = null
 
-export const INK_TONES = [
-  { id: 'default', label: '默认', value: 'var(--biu-color-text)' },
-  { id: 'gray', label: '灰', value: 'var(--biu-color-ink-gray)' },
-  { id: 'brown', label: '棕', value: 'var(--biu-color-ink-brown)' },
-  { id: 'orange', label: '橙', value: 'var(--biu-color-ink-orange)' },
-  { id: 'pink', label: '粉', value: 'var(--biu-color-ink-pink)' },
-  { id: 'gold', label: '金', value: 'var(--biu-color-ink-gold)' },
-  { id: 'green', label: '绿', value: 'var(--biu-color-ink-green)' },
-  { id: 'blue', label: '蓝', value: 'var(--biu-color-ink-blue)' },
-  { id: 'purple', label: '紫', value: 'var(--biu-color-ink-purple)' },
-  { id: 'red', label: '红', value: 'var(--biu-color-ink-red)' },
-] as const
+export type InkTone = {
+  readonly id: string
+  readonly label: string
+  readonly value: string
+}
+
+function inkTone(id: string, key: string, value: string): InkTone {
+  return {
+    id,
+    get label() {
+      return tEditor(key)
+    },
+    value,
+  }
+}
+
+export const INK_TONES: readonly InkTone[] = [
+  inkTone('default', 'color.ink.default', 'var(--biu-color-text)'),
+  inkTone('gray', 'color.ink.gray', 'var(--biu-color-ink-gray)'),
+  inkTone('brown', 'color.ink.brown', 'var(--biu-color-ink-brown)'),
+  inkTone('orange', 'color.ink.orange', 'var(--biu-color-ink-orange)'),
+  inkTone('pink', 'color.ink.pink', 'var(--biu-color-ink-pink)'),
+  inkTone('gold', 'color.ink.gold', 'var(--biu-color-ink-gold)'),
+  inkTone('green', 'color.ink.green', 'var(--biu-color-ink-green)'),
+  inkTone('blue', 'color.ink.blue', 'var(--biu-color-ink-blue)'),
+  inkTone('purple', 'color.ink.purple', 'var(--biu-color-ink-purple)'),
+  inkTone('red', 'color.ink.red', 'var(--biu-color-ink-red)'),
+]
 
 export type WashTone = {
   readonly id: string
@@ -32,37 +49,68 @@ export type WashTone = {
   readonly swatch?: string
 }
 
+function washTone(id: string, key: string, value: string, swatch?: string): WashTone {
+  return {
+    id,
+    get label() {
+      return tEditor(key)
+    },
+    value,
+    ...(swatch ? { swatch } : {}),
+  }
+}
+
 export const WASH_TONES: readonly WashTone[] = [
-  { id: 'gray', label: '灰', value: 'var(--biu-color-wash-gray)' },
-  { id: 'cream', label: '米', value: 'var(--biu-color-wash-cream)' },
-  { id: 'peach', label: '桃', value: 'var(--biu-color-wash-peach)' },
-  { id: 'pink', label: '粉', value: 'var(--biu-color-wash-pink)' },
-  { id: 'yellow', label: '黄', value: 'var(--biu-color-wash-yellow)' },
-  { id: 'mint', label: '薄荷', value: 'var(--biu-color-wash-mint)' },
-  { id: 'sky', label: '天空', value: 'var(--biu-color-wash-sky)' },
-  { id: 'lavender', label: '薰衣草', value: 'var(--biu-color-wash-lavender)' },
-  { id: 'rose', label: '玫瑰', value: 'var(--biu-color-wash-rose)' },
-  { id: 'yellow-2', label: '亮黄', value: 'var(--biu-color-wash-yellow-2)' },
-  { id: 'aqua', label: '水', value: 'var(--biu-color-wash-aqua)' },
-  { id: 'cyan', label: '青', value: 'var(--biu-color-wash-cyan)' },
-  { id: 'violet', label: '紫', value: 'var(--biu-color-wash-violet)' },
-  { id: 'coral', label: '珊瑚', value: 'var(--biu-color-wash-coral)' },
-  { id: 'lime', label: '柠', value: 'var(--biu-color-wash-lime)', swatch: 'var(--biu-color-wash-lime-grad)' },
-  { id: 'teal', label: '蓝绿', value: 'var(--biu-color-wash-teal)', swatch: 'var(--biu-color-wash-teal-grad)' },
-  { id: 'azure', label: '雾蓝', value: 'var(--biu-color-wash-azure)', swatch: 'var(--biu-color-wash-azure-grad)' },
-  { id: 'magenta', label: '洋红', value: 'var(--biu-color-wash-magenta)', swatch: 'var(--biu-color-wash-magenta-grad)' },
-  { id: 'salmon', label: '鲑', value: 'var(--biu-color-wash-salmon)', swatch: 'var(--biu-color-wash-salmon-grad)' },
+  washTone('gray', 'color.wash.gray', 'var(--biu-color-wash-gray)'),
+  washTone('cream', 'color.wash.cream', 'var(--biu-color-wash-cream)'),
+  washTone('peach', 'color.wash.peach', 'var(--biu-color-wash-peach)'),
+  washTone('pink', 'color.wash.pink', 'var(--biu-color-wash-pink)'),
+  washTone('yellow', 'color.wash.yellow', 'var(--biu-color-wash-yellow)'),
+  washTone('mint', 'color.wash.mint', 'var(--biu-color-wash-mint)'),
+  washTone('sky', 'color.wash.sky', 'var(--biu-color-wash-sky)'),
+  washTone('lavender', 'color.wash.lavender', 'var(--biu-color-wash-lavender)'),
+  washTone('rose', 'color.wash.rose', 'var(--biu-color-wash-rose)'),
+  washTone('yellow-2', 'color.wash.yellow2', 'var(--biu-color-wash-yellow-2)'),
+  washTone('aqua', 'color.wash.aqua', 'var(--biu-color-wash-aqua)'),
+  washTone('cyan', 'color.wash.cyan', 'var(--biu-color-wash-cyan)'),
+  washTone('violet', 'color.wash.violet', 'var(--biu-color-wash-violet)'),
+  washTone('coral', 'color.wash.coral', 'var(--biu-color-wash-coral)'),
+  washTone('lime', 'color.wash.lime', 'var(--biu-color-wash-lime)', 'var(--biu-color-wash-lime-grad)'),
+  washTone('teal', 'color.wash.teal', 'var(--biu-color-wash-teal)', 'var(--biu-color-wash-teal-grad)'),
+  washTone('azure', 'color.wash.azure', 'var(--biu-color-wash-azure)', 'var(--biu-color-wash-azure-grad)'),
+  washTone('magenta', 'color.wash.magenta', 'var(--biu-color-wash-magenta)', 'var(--biu-color-wash-magenta-grad)'),
+  washTone('salmon', 'color.wash.salmon', 'var(--biu-color-wash-salmon)', 'var(--biu-color-wash-salmon-grad)'),
 ]
 
-export const TEXT_COLORS = [
-  { label: '默认', value: '' },
-  ...INK_TONES.map((item) => ({ label: item.label, value: item.value })),
-] as const
+export const TEXT_COLORS: ReadonlyArray<{ readonly label: string; readonly value: string }> = [
+  {
+    get label() {
+      return tEditor('color.ink.default')
+    },
+    value: '',
+  },
+  ...INK_TONES.map((item) => ({
+    get label() {
+      return item.label
+    },
+    value: item.value,
+  })),
+]
 
-export const HIGHLIGHT_COLORS = [
-  { label: '无', value: '' },
-  ...WASH_TONES.map((item) => ({ label: item.label, value: item.value })),
-] as const
+export const HIGHLIGHT_COLORS: ReadonlyArray<{ readonly label: string; readonly value: string }> = [
+  {
+    get label() {
+      return tEditor('color.wash.none')
+    },
+    value: '',
+  },
+  ...WASH_TONES.map((item) => ({
+    get label() {
+      return item.label
+    },
+    value: item.value,
+  })),
+]
 
 export function readLastEditorColor(): LastEditorColor | null {
   if (typeof localStorage === 'undefined') return lastColorMemory

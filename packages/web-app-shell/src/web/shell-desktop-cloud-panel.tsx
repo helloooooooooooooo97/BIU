@@ -1,6 +1,9 @@
 import './shell-workspace-create.css'
+import './locales/index.ts'
 import { useState } from 'react'
+import { translateApiError } from '@biu/web-client/api-client'
 import { emitAppEvent } from '@biu/web-client/app-events'
+import { useT } from '@biu/public-i18n/react'
 import { HeadlessDialog } from '@biu/biu-ui/headless-dialog'
 import { CloudIcon, ComputerDesktopIcon, XMarkIcon } from '@heroicons/react/16/solid'
 import { accountFetch } from './shell-account-api.ts'
@@ -35,6 +38,7 @@ export function ShellDesktopCloudPanel({
   cloud,
   onReloadCloud,
 }: ShellDesktopCloudPanelProps) {
+  const t = useT('shell')
   const [addingConnection, setAddingConnection] = useState(false)
   const [remoteOrigin, setRemoteOrigin] = useState(() => cloud.configuredOrigin || '')
   const [originMessage, setOriginMessage] = useState('')
@@ -51,9 +55,9 @@ export function ShellDesktopCloudPanel({
       <header className="settings-account-head">
         <div className="settings-cloud-card-head">
           <div>
-            <h3 className="settings-account-title">连接</h3>
+            <h3 className="settings-account-title">{t('account.connections.title')}</h3>
             <p className="settings-muted settings-account-lead">
-              本地账号与云端账号相互独立；可添加多个远程连接，每个远程服务器地址仅绑定一个云端账号，同一时间连接其中一个。
+              {t('account.connections.lead')}
             </p>
           </div>
           {hasConnections && !addingConnection ? (
@@ -71,7 +75,7 @@ export function ShellDesktopCloudPanel({
                 setAddingConnection(true)
               }}
             >
-              添加远程连接
+              {t('cloud.addConnection')}
             </button>
           ) : null}
         </div>
@@ -80,9 +84,9 @@ export function ShellDesktopCloudPanel({
       {!hasConnections && !addingConnection ? (
         <div className="settings-cloud-empty" data-testid="settings-cloud-empty">
           <div className="settings-account-copy">
-            <p className="settings-account-label">暂无远程连接</p>
+            <p className="settings-account-label">{t('cloud.emptyTitle')}</p>
             <p className="settings-muted settings-account-hint">
-              当前未连接远程主机。添加远程连接后，可在连接内配置远程服务器地址并绑定一个云端账号。
+              {t('cloud.emptyHint')}
             </p>
           </div>
           <button
@@ -96,7 +100,7 @@ export function ShellDesktopCloudPanel({
               setAddingConnection(true)
             }}
           >
-            添加远程连接
+            {t('cloud.addConnection')}
           </button>
         </div>
       ) : null}
@@ -107,9 +111,9 @@ export function ShellDesktopCloudPanel({
             <div className="settings-cloud-card" key={`${item.origin ?? ''} ${item.id}`} data-testid="settings-cloud-card">
               <div className="settings-cloud-card-head">
                 <div className="settings-cloud-card-title-row">
-                  <p className="settings-account-label">{item.origin || '远程连接'}</p>
+                  <p className="settings-account-label">{item.origin || t('cloud.remoteConnection')}</p>
                   <span className={`settings-cloud-badge${item.active ? ' is-connected' : ''}`}>
-                    {item.active ? '已连接' : '未连接'}
+                    {item.active ? t('cloud.connected') : t('cloud.disconnected')}
                   </span>
                 </div>
                 <span className="settings-member-controls">
@@ -122,14 +126,14 @@ export function ShellDesktopCloudPanel({
                         setCloudMessage('')
                         void accountFetch(token, '/api/account/cloud', { method: 'DELETE' })
                           .then(() => {
-                            setCloudMessage('已断开当前远程连接。')
+                            setCloudMessage(t('cloud.disconnectedMsg'))
                             void onReloadCloud()
                             emitAppEvent('biu:account-token', undefined)
                           })
-                          .catch((error) => setCloudMessage(error instanceof Error ? error.message : '断开失败'))
+                          .catch((error) => setCloudMessage(translateApiError(error, t('cloud.disconnectFailed'))))
                       }}
                     >
-                      断开
+                      {t('cloud.disconnect')}
                     </button>
                   ) : (
                     <button
@@ -142,14 +146,14 @@ export function ShellDesktopCloudPanel({
                           body: JSON.stringify({ remoteAccountId: item.id, origin: item.origin }),
                         })
                           .then(() => {
-                            setCloudMessage('已切换远程连接。')
+                            setCloudMessage(t('cloud.switchedMsg'))
                             void onReloadCloud()
                             emitAppEvent('biu:account-token', undefined)
                           })
-                          .catch((error) => setCloudMessage(error instanceof Error ? error.message : '连接失败'))
+                          .catch((error) => setCloudMessage(translateApiError(error, t('cloud.connectFailed'))))
                       }}
                     >
-                      连接
+                      {t('cloud.connect')}
                     </button>
                   )}
                   <button
@@ -161,22 +165,22 @@ export function ShellDesktopCloudPanel({
                       const q = item.origin ? `?origin=${encodeURIComponent(item.origin)}` : ''
                       void accountFetch(token, `/api/account/cloud${q}`, { method: 'DELETE' })
                         .then(() => {
-                          setCloudMessage('已移除远程连接。')
+                          setCloudMessage(t('cloud.removedMsg'))
                           void onReloadCloud()
                           emitAppEvent('biu:account-token', undefined)
                         })
-                        .catch((error) => setCloudMessage(error instanceof Error ? error.message : '移除失败'))
+                        .catch((error) => setCloudMessage(translateApiError(error, t('cloud.removeFailed'))))
                     }}
                   >
-                    移除
+                    {t('cloud.remove')}
                   </button>
                 </span>
               </div>
               <div className="settings-member-row">
                 <span className="settings-member-identity">
-                  <strong>{item.name || item.email || '云端账号'}</strong>
+                  <strong>{item.name || item.email || t('cloud.cloudAccount')}</strong>
                   <small>
-                    {item.name && item.email && item.name !== item.email ? item.email : '已绑定云端账号'}
+                    {item.name && item.email && item.name !== item.email ? item.email : t('cloud.boundCloudAccount')}
                   </small>
                 </span>
               </div>
@@ -189,8 +193,8 @@ export function ShellDesktopCloudPanel({
         <div className="settings-cloud-card" data-testid="settings-cloud-add-card">
           <div className="settings-cloud-card-head">
             <div className="settings-cloud-card-title-row">
-              <p className="settings-account-label">新建远程连接</p>
-              <span className="settings-cloud-badge">未绑定账号</span>
+              <p className="settings-account-label">{t('cloud.newConnection')}</p>
+              <span className="settings-cloud-badge">{t('cloud.unboundAccount')}</span>
             </div>
             <button
               type="button"
@@ -203,14 +207,14 @@ export function ShellDesktopCloudPanel({
                 setAddingConnection(false)
               }}
             >
-              取消
+              {t('cloud.cancel')}
             </button>
           </div>
 
           <div className="settings-cloud-section">
             <div className="settings-account-copy">
-              <p className="settings-account-label">远程服务器地址</p>
-              <p className="settings-muted settings-account-hint">填写远端 BIU 服务地址，每个地址仅绑定一个云端账号。</p>
+              <p className="settings-account-label">{t('cloud.remoteOrigin')}</p>
+              <p className="settings-muted settings-account-hint">{t('cloud.remoteOriginHint')}</p>
             </div>
             <form
               className="settings-cloud-origin"
@@ -224,9 +228,9 @@ export function ShellDesktopCloudPanel({
                   .then((body) => {
                     const saved = typeof body.origin === 'string' ? body.origin : ''
                     setRemoteOrigin(saved)
-                    setOriginMessage(saved ? `远程服务地址已保存：${saved}` : '已清除自定义远程服务地址。')
+                    setOriginMessage(saved ? t('cloud.originSaved', { origin: saved }) : t('cloud.originCleared'))
                   })
-                  .catch((error) => setOriginMessage(error instanceof Error ? error.message : '保存远程服务地址失败'))
+                  .catch((error) => setOriginMessage(translateApiError(error, t('cloud.originSaveFailed'))))
               }}
             >
               <input
@@ -242,7 +246,7 @@ export function ShellDesktopCloudPanel({
                 type="submit"
                 data-testid="settings-cloud-save-origin"
               >
-                保存地址
+                {t('cloud.saveOrigin')}
               </button>
             </form>
             {originMessage ? <p className="settings-muted settings-account-hint">{originMessage}</p> : null}
@@ -250,13 +254,13 @@ export function ShellDesktopCloudPanel({
 
           <div className="settings-cloud-section is-divided">
             <div className="settings-account-copy">
-              <p className="settings-account-label">云端账号</p>
+              <p className="settings-account-label">{t('cloud.cloudAccount')}</p>
               <p className="settings-muted settings-account-hint">
-                登录或创建一个云端账号绑定到此远程连接；若该地址已有绑定账号，新绑定会替换原账号。
+                {t('cloud.cloudAccountHint')}
               </p>
             </div>
             <div className="settings-cloud-connect">
-              <div className="settings-cloud-tabs" role="tablist" aria-label="云端账号操作方式">
+              <div className="settings-cloud-tabs" role="tablist" aria-label={t('cloud.tabsAriaLabel')}>
                 <button
                   type="button"
                   role="tab"
@@ -268,7 +272,7 @@ export function ShellDesktopCloudPanel({
                     setCloudMessage('')
                   }}
                 >
-                  登录已有云端账号
+                  {t('cloud.modeLogin')}
                 </button>
                 <button
                   type="button"
@@ -281,7 +285,7 @@ export function ShellDesktopCloudPanel({
                     setCloudMessage('')
                   }}
                 >
-                  单独创建云端账号
+                  {t('cloud.modeRegister')}
                 </button>
               </div>
               <form
@@ -303,13 +307,13 @@ export function ShellDesktopCloudPanel({
                     .then(() => {
                       setCloudPassword('')
                       if (cloudMode === 'register') setCloudName('')
-                      setCloudMessage(cloudMode === 'register' ? '独立云端账号已创建并绑定。' : '云端账号已登录并绑定。')
+                      setCloudMessage(cloudMode === 'register' ? t('cloud.registeredAndBound') : t('cloud.loggedInAndBound'))
                       setAddingConnection(false)
                       void onReloadCloud()
                       emitAppEvent('biu:account-token', undefined)
                     })
                     .catch((error) =>
-                      setCloudMessage(error instanceof Error ? error.message : (cloudMode === 'register' ? '云端注册失败' : '云端登录失败')),
+                      setCloudMessage(translateApiError(error, cloudMode === 'register' ? t('cloud.registerFailed') : t('cloud.loginFailed'))),
                     )
                 }}
               >
@@ -318,7 +322,7 @@ export function ShellDesktopCloudPanel({
                     className="settings-account-input"
                     type="text"
                     maxLength={40}
-                    placeholder="云端账号名（可选）"
+                    placeholder={t('cloud.namePlaceholder')}
                     value={cloudName}
                     data-testid="settings-cloud-name"
                     onChange={(event) => setCloudName(event.target.value)}
@@ -327,7 +331,7 @@ export function ShellDesktopCloudPanel({
                 <input
                   className="settings-account-input"
                   type="email"
-                  placeholder="云端邮箱"
+                  placeholder={t('cloud.emailPlaceholder')}
                   value={cloudEmail}
                   data-testid="settings-cloud-email"
                   onChange={(event) => setCloudEmail(event.target.value)}
@@ -335,7 +339,7 @@ export function ShellDesktopCloudPanel({
                 <input
                   className="settings-account-input"
                   type="password"
-                  placeholder={cloudMode === 'register' ? '云端密码（至少 6 位）' : '云端密码'}
+                  placeholder={cloudMode === 'register' ? t('cloud.passwordPlaceholderRegister') : t('cloud.passwordPlaceholderLogin')}
                   value={cloudPassword}
                   data-testid="settings-cloud-password"
                   onChange={(event) => setCloudPassword(event.target.value)}
@@ -346,12 +350,12 @@ export function ShellDesktopCloudPanel({
                   data-testid="settings-cloud-submit"
                   disabled={!cloudEmail.trim() || !cloudPassword}
                 >
-                  {cloudMode === 'register' ? '注册并绑定' : '登录并绑定'}
+                  {cloudMode === 'register' ? t('cloud.registerAndBind') : t('cloud.loginAndBind')}
                 </button>
               </form>
               <div className="settings-cloud-sync">
                 <p className="settings-muted settings-account-hint">
-                  或使用本地邮箱 {accountEmail || '（未设置）'} 和当前登录密码创建并绑定云端账号。创建后两边的密码分别修改。
+                  {t('cloud.syncCreateHint', { email: accountEmail || t('cloud.notSetParen') })}
                 </p>
                 <form
                   className="settings-cloud-login"
@@ -364,12 +368,12 @@ export function ShellDesktopCloudPanel({
                       body: JSON.stringify(body),
                     })
                       .then(() => {
-                        setCloudMessage('云端账号已创建并绑定。')
+                        setCloudMessage(t('cloud.createdAndBound'))
                         setAddingConnection(false)
                         void onReloadCloud()
                         emitAppEvent('biu:account-token', undefined)
                       })
-                      .catch((error) => setCloudMessage(error instanceof Error ? error.message : '创建并绑定失败'))
+                      .catch((error) => setCloudMessage(translateApiError(error, t('cloud.createAndBindFailed'))))
                   }}
                 >
                   <button
@@ -378,7 +382,7 @@ export function ShellDesktopCloudPanel({
                     data-testid="settings-cloud-sync-create"
                     disabled={!accountEmail}
                   >
-                    创建并绑定
+                    {t('cloud.createAndBind')}
                   </button>
                 </form>
               </div>
@@ -407,6 +411,7 @@ export function ShellDesktopCreateWorkspaceDialog({
   onClose,
   onCreate,
 }: ShellDesktopCreateWorkspaceDialogProps) {
+  const t = useT('shell')
   return (
     <HeadlessDialog
       open
@@ -418,16 +423,16 @@ export function ShellDesktopCreateWorkspaceDialog({
       overlayClassName="shell-workspace-create-overlay"
       contentClassName="shell-workspace-create-dialog"
       zIndex={1000}
-      aria-label="创建新空间"
+      aria-label={t('cloud.createWorkspace.title')}
     >
       <header>
         <div>
-          <h2>创建新空间</h2>
-          <p>选择数据保存的位置，创建后也可以继续添加其他空间。</p>
+          <h2>{t('cloud.createWorkspace.title')}</h2>
+          <p>{t('cloud.createWorkspace.lead')}</p>
         </div>
         <button
           type="button"
-          aria-label="关闭"
+          aria-label={t('cloud.createWorkspace.close')}
           disabled={Boolean(creatingLocation)}
           onClick={onClose}
         >
@@ -442,9 +447,9 @@ export function ShellDesktopCreateWorkspaceDialog({
           onClick={() => onCreate('device')}
         >
           <span className="shell-workspace-create-card-icon"><ComputerDesktopIcon aria-hidden /></span>
-          <strong>本机空间</strong>
-          <small>数据只保存在当前设备，不上传云端。可通过局域网链接临时分享。</small>
-          <em>{creatingLocation === 'device' ? '正在创建…' : '创建本机空间'}</em>
+          <strong>{t('cloud.createWorkspace.deviceTitle')}</strong>
+          <small>{t('cloud.createWorkspace.deviceDesc')}</small>
+          <em>{creatingLocation === 'device' ? t('cloud.createWorkspace.creating') : t('cloud.createWorkspace.createDevice')}</em>
         </button>
         <button
           type="button"
@@ -453,9 +458,9 @@ export function ShellDesktopCreateWorkspaceDialog({
           onClick={() => onCreate('cloud')}
         >
           <span className="shell-workspace-create-card-icon"><CloudIcon aria-hidden /></span>
-          <strong>云端空间</strong>
-          <small>数据保存在云端，可使用成员、权限和在线协作功能。</small>
-          <em>{creatingLocation === 'cloud' ? '正在创建…' : '创建云端空间'}</em>
+          <strong>{t('cloud.createWorkspace.cloudTitle')}</strong>
+          <small>{t('cloud.createWorkspace.cloudDesc')}</small>
+          <em>{creatingLocation === 'cloud' ? t('cloud.createWorkspace.creating') : t('cloud.createWorkspace.createCloud')}</em>
         </button>
       </div>
       {createError ? <p className="shell-workspace-create-error" role="alert">{createError}</p> : null}

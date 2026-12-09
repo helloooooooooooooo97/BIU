@@ -1,18 +1,21 @@
 import { useState } from 'react'
 import { CheckIcon, Square2StackIcon } from '@heroicons/react/16/solid'
+import { useT } from '@biu/public-i18n/react'
 import { copyText } from './copy-text.ts'
+import { CHAT_I18N_NS } from './locales/index.ts'
 
 export function CopyIconButton({
   text,
   className,
-  label = '复制',
+  label,
 }: {
   text: string
   className?: string
   label?: string
 }) {
+  const t = useT(CHAT_I18N_NS)
   const [copied, setCopied] = useState(false)
-  const title = copied ? '已复制' : label
+  const title = copied ? t('copy.copied') : (label ?? t('copy.copy'))
   return (
     <button
       type="button"

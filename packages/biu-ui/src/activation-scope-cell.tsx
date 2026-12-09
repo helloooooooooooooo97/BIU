@@ -10,8 +10,12 @@ import {
   UsersIcon,
 } from '@heroicons/react/16/solid'
 import { apiFetch } from '@biu/web-client/api-client'
+import { useT } from '@biu/public-i18n/react'
 import { HeadlessPopover } from './headless-popover.tsx'
+import { BIU_UI_I18N_NS, ensureBiuUiLocales } from './locales/index.ts'
 import { ensureStyleTag } from './style-tag.ts'
+
+ensureBiuUiLocales()
 
 export type ActivationResourceKind = 'plugin' | 'mcp' | 'skill'
 type ActivationTargetMode = 'all' | 'selected' | 'manual'
@@ -315,6 +319,7 @@ function BatchGrantPopover({
   tone?: string
   align: 'start' | 'center' | 'end'
 }) {
+  const t = useT(BIU_UI_I18N_NS)
   const [open, setOpen] = useState(false)
   const [loading, setLoading] = useState(false)
   const [runningMode, setRunningMode] = useState<'on' | 'off' | null>(null)
@@ -412,10 +417,16 @@ function BatchGrantPopover({
     })
     if (result.ok) {
       const parts: string[] = []
-      if (result.updatedAccounts) parts.push(`${result.updatedAccounts} 位成员`)
-      if (result.updatedAgents) parts.push(`${result.updatedAgents} 个代理`)
-      const verb = enabled ? '开启' : '关闭'
-      setFeedback(parts.length ? `已为 ${parts.join('、')}${verb}` : `已批量${verb}`)
+      if (result.updatedAccounts) parts.push(t('activation.membersCount', { count: result.updatedAccounts }))
+      if (result.updatedAgents) parts.push(t('activation.agentsCount', { count: result.updatedAgents }))
+      const verb = enabled ? t('activation.verbOn') : t('activation.verbOff')
+      setFeedback(
+        parts.length
+          ? t('activation.batchFeedbackTargets', { targets: parts.join(t('activation.listSeparator')), verb })
+          : enabled
+            ? t('activation.batchFeedbackOn')
+            : t('activation.batchFeedbackOff'),
+      )
 
       if (kind === 'plugin' && enabled) {
         emitAppEvent('biu:enable-page-block-plugin', { plugin: resourceId })
@@ -451,10 +462,10 @@ function BatchGrantPopover({
           type="button"
           className="fsdb-action-btn fsdb-action-split-shield"
           style={tone ? ({ '--biu-tag': tone } as CSSProperties) : undefined}
-          aria-label="批量授权"
+          aria-label={t('activation.batchGrant')}
           aria-haspopup="dialog"
           aria-expanded={open}
-          title={kind === 'plugin' ? '批量授权：按群聊或成员视图一次性开启/关闭' : '批量授权：按群聊、代理视图或成员视图一次性开启/关闭'}
+          title={kind === 'plugin' ? t('activation.batchGrantTitlePlugin') : t('activation.batchGrantTitleDefault')}
           data-testid={`activation-batch-shield-${kind}-${resourceId}`}
           disabled={disabled}
           onClick={(e) => e.stopPropagation()}
@@ -471,39 +482,39 @@ function BatchGrantPopover({
         <div className="biu-act-label">
           <span className="biu-act-title">
             <ShieldIcon />
-            <span>批量授权</span>
+            <span>{t('activation.batchGrant')}</span>
           </span>
           {runningMode ? (
             <span className="biu-act-status is-saving" role="status">
-              执行中…
+              {t('activation.running')}
             </span>
           ) : feedback ? (
             <span className="biu-act-status" role="status" data-testid="activation-batch-feedback">
               ✓ {feedback}
             </span>
           ) : (
-            <span className="biu-act-hint">一次性批量启停</span>
+            <span className="biu-act-hint">{t('activation.batchHint')}</span>
           )}
         </div>
 
         <input
           type="text"
           className="biu-act-search"
-          placeholder={kind === 'plugin' ? '搜索群聊或成员视图…' : '搜索群聊、代理视图或成员视图…'}
+          placeholder={kind === 'plugin' ? t('activation.batchSearchPlugin') : t('activation.batchSearchDefault')}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
 
         <div className="biu-act-batch-list">
           {loading && !hasAnyOptions ? (
-            <p className="biu-act-hint">加载可选目标中…</p>
+            <p className="biu-act-hint">{t('activation.loadingTargets')}</p>
           ) : !hasAnyOptions ? (
-            <p className="biu-act-hint">暂无可选的群聊或视图</p>
+            <p className="biu-act-hint">{t('activation.emptyTargets')}</p>
           ) : (
             <>
               {filteredChannels.length > 0 ? (
                 <>
-                  <div className="biu-act-group-title">群聊</div>
+                  <div className="biu-act-group-title">{t('activation.groupChannels')}</div>
                   {filteredChannels.map((ch) => {
                     const checked = pickedChannels.includes(ch.id)
                     return (
@@ -516,7 +527,9 @@ function BatchGrantPopover({
                         />
                         <ChannelGlyph />
                         <span className="biu-act-batch-name">{ch.name}</span>
-                        {ch.memberCount > 0 ? <span className="biu-act-batch-meta">{ch.memberCount} 人</span> : null}
+                        {ch.memberCount > 0 ? (
+                          <span className="biu-act-batch-meta">{t('activation.memberCountShort', { count: ch.memberCount })}</span>
+                        ) : null}
                       </label>
                     )
                   })}
@@ -525,7 +538,7 @@ function BatchGrantPopover({
 
               {filteredAgentViews.length > 0 ? (
                 <>
-                  <div className="biu-act-group-title">Agent 视图</div>
+                  <div className="biu-act-group-title">{t('activation.groupAgentViews')}</div>
                   {filteredAgentViews.map((v) => {
                     const checked = pickedAgentViews.includes(v.id)
                     return (
@@ -546,7 +559,7 @@ function BatchGrantPopover({
 
               {filteredMemberViews.length > 0 ? (
                 <>
-                  <div className="biu-act-group-title">成员视图</div>
+                  <div className="biu-act-group-title">{t('activation.groupMemberViews')}</div>
                   {filteredMemberViews.map((v) => {
                     const checked = pickedMemberViews.includes(v.id)
                     return (
@@ -559,7 +572,7 @@ function BatchGrantPopover({
                         />
                         <UsersGlyph />
                         <span className="biu-act-batch-name">{v.name}</span>
-                        <span className="biu-act-batch-meta">{v.memberCount} 人</span>
+                        <span className="biu-act-batch-meta">{t('activation.memberCountShort', { count: v.memberCount })}</span>
                       </label>
                     )
                   })}
@@ -568,7 +581,7 @@ function BatchGrantPopover({
 
               {filteredAgents.length > 0 ? (
                 <>
-                  <div className="biu-act-group-title">单个代理</div>
+                  <div className="biu-act-group-title">{t('activation.groupSingleAgents')}</div>
                   {filteredAgents.map((agent) => {
                     const checked = pickedAgents.includes(agent.id)
                     return (
@@ -600,7 +613,13 @@ function BatchGrantPopover({
             onClick={() => void applyBatch(true)}
           >
             {runningMode === 'on' ? <ActionSpinner /> : null}
-            <span>{runningMode === 'on' ? '开启中…' : selectedCount ? `批量开启 (${selectedCount})` : '批量开启'}</span>
+            <span>
+              {runningMode === 'on'
+                ? t('activation.enabling')
+                : selectedCount
+                  ? t('activation.batchEnableCount', { count: selectedCount })
+                  : t('activation.batchEnable')}
+            </span>
           </button>
           <button
             type="button"
@@ -610,7 +629,13 @@ function BatchGrantPopover({
             onClick={() => void applyBatch(false)}
           >
             {runningMode === 'off' ? <ActionSpinner /> : null}
-            <span>{runningMode === 'off' ? '关闭中…' : selectedCount ? `批量关闭 (${selectedCount})` : '批量关闭'}</span>
+            <span>
+              {runningMode === 'off'
+                ? t('activation.disabling')
+                : selectedCount
+                  ? t('activation.batchDisableCount', { count: selectedCount })
+                  : t('activation.batchDisable')}
+            </span>
           </button>
         </div>
       </div>
@@ -670,6 +695,7 @@ function ActivationScopeCellInner({
   tone?: string
   align?: 'start' | 'center' | 'end'
 }) {
+  const t = useT(BIU_UI_I18N_NS)
   const [open, setOpen] = useState(false)
   const [loading, setLoading] = useState(false)
   const [savingKey, setSavingKey] = useState<string | null>(null)
@@ -742,7 +768,7 @@ function ActivationScopeCellInner({
         setDisplaySummary(eff.summary)
         setDetail((prev) => (prev ? { ...prev, effective: eff } : prev))
       }
-      const nextFeedback = opts?.feedbackLabel || '已更新'
+      const nextFeedback = opts?.feedbackLabel || t('activation.updated')
       setFeedback(nextFeedback)
       if (kind === 'plugin' && result.effective?.enabled) {
         emitAppEvent('biu:enable-page-block-plugin', { plugin: resourceId })
@@ -773,24 +799,26 @@ function ActivationScopeCellInner({
     return list.filter((a) => a.title.toLowerCase().includes(q) || a.id.toLowerCase().includes(q))
   }, [detail?.agents, query])
 
+  const isOffSummary = (s: string) => !s || s === '停用' || s === 'Off' || s === 'Disabled' || s === t('activation.disabled')
+
   if (kind === 'mcp' && builtin) {
     if (trigger) return trigger
     if (variant === 'caret') return null
     return (
-      <span className={`biu-act-pill is-readonly${displaySummary !== '停用' ? ' is-on' : ''}`}>
-        {displaySummary || '内置'}
+      <span className={`biu-act-pill is-readonly${!isOffSummary(displaySummary) ? ' is-on' : ''}`}>
+        {displaySummary || t('activation.builtin')}
       </span>
     )
   }
 
   const eff = detail?.effective
-  const summaryIsOff = !displaySummary || displaySummary === '停用'
+  const summaryIsOff = isOffSummary(displaySummary)
   const isPersonalActive = eff ? eff.enabled : !summaryIsOff
   const isOff = !isPersonalActive
   const currentTargetMode: ActivationTargetMode = eff?.targetMode ?? 'all'
   const selectedIds = eff?.agentIds ?? []
 
-  const isOnVisual = displaySummary !== '停用'
+  const isOnVisual = !summaryIsOff
 
   const triggerEl =
     trigger ??
@@ -799,10 +827,10 @@ function ActivationScopeCellInner({
         type="button"
         className="fsdb-action-btn fsdb-action-split-caret"
         style={tone ? ({ '--biu-tag': tone } as CSSProperties) : undefined}
-        aria-label="配置启用范围"
+        aria-label={t('activation.configureScopeAria')}
         aria-haspopup="dialog"
         aria-expanded={open}
-        title={displaySummary ? `启用范围：${displaySummary}` : '配置启用范围'}
+        title={displaySummary ? t('activation.scopeTitle', { summary: displaySummary }) : t('activation.configureScopeAria')}
         data-testid={`activation-scope-caret-${kind}-${resourceId}`}
         disabled={disabled}
         onClick={(e) => e.stopPropagation()}
@@ -817,7 +845,7 @@ function ActivationScopeCellInner({
         disabled={disabled}
         onClick={(e) => e.stopPropagation()}
       >
-        {displaySummary || '停用'}
+        {displaySummary || t('activation.disabled')}
       </button>
     ))
 
@@ -839,10 +867,10 @@ function ActivationScopeCellInner({
       >
         <div className="biu-act-section">
           <div className="biu-act-label">
-            <span>个人状态</span>
+            <span>{t('activation.personalStatus')}</span>
             {saving ? (
               <span className="biu-act-status is-saving" role="status">
-                保存中…
+                {t('activation.saving')}
               </span>
             ) : feedback ? (
               <span className="biu-act-status" role="status" data-testid="activation-scope-feedback">
@@ -865,12 +893,12 @@ function ActivationScopeCellInner({
                     targetMode: currentTargetMode,
                     agentIds: selectedIds,
                   },
-                  { feedbackLabel: '已停用', autoClose: true },
+                  { feedbackLabel: t('activation.feedbackDisabled'), autoClose: true },
                 )
               }
             >
               {savingKey === 'off' ? <ActionSpinner /> : null}
-              <span>停用</span>
+              <span>{t('activation.disabled')}</span>
             </button>
             <button
               type="button"
@@ -886,23 +914,23 @@ function ActivationScopeCellInner({
                     targetMode: currentTargetMode,
                     agentIds: selectedIds,
                   },
-                  { feedbackLabel: '已启用', autoClose: kind === 'plugin' },
+                  { feedbackLabel: t('activation.feedbackEnabled'), autoClose: kind === 'plugin' },
                 )
               }
             >
               {savingKey === 'personal' ? <ActionSpinner /> : null}
-              <span>已启用</span>
+              <span>{t('activation.enabled')}</span>
             </button>
           </div>
           {kind !== 'plugin' && isOff ? (
-            <p className="biu-act-hint">启用后可指定自动生效的代理范围。</p>
+            <p className="biu-act-hint">{t('activation.enableHint')}</p>
           ) : null}
         </div>
 
         {kind !== 'plugin' && eff?.enabled ? (
           <div className="biu-act-section">
             <div className="biu-act-label">
-              <span>生效代理范围</span>
+              <span>{t('activation.targetScopeLabel')}</span>
             </div>
             <div className="biu-act-seg">
               <button
@@ -918,12 +946,12 @@ function ActivationScopeCellInner({
                       enabled: true,
                       targetMode: 'all',
                     },
-                    { feedbackLabel: '已设为全部代理' },
+                    { feedbackLabel: t('activation.feedbackAllAgents') },
                   )
                 }
               >
                 {savingKey === 'mode:all' ? <ActionSpinner /> : null}
-                <span>全部代理</span>
+                <span>{t('activation.allAgents')}</span>
               </button>
               <button
                 type="button"
@@ -939,12 +967,12 @@ function ActivationScopeCellInner({
                       targetMode: 'selected',
                       agentIds: selectedIds,
                     },
-                    { feedbackLabel: '已设为指定代理' },
+                    { feedbackLabel: t('activation.feedbackSelectedAgents') },
                   )
                 }
               >
                 {savingKey === 'mode:selected' ? <ActionSpinner /> : null}
-                <span>指定代理</span>
+                <span>{t('activation.selectedAgents')}</span>
               </button>
               <button
                 type="button"
@@ -959,29 +987,29 @@ function ActivationScopeCellInner({
                       enabled: true,
                       targetMode: 'manual',
                     },
-                    { feedbackLabel: '已设为仅手动' },
+                    { feedbackLabel: t('activation.feedbackManualOnly') },
                   )
                 }
               >
                 {savingKey === 'mode:manual' ? <ActionSpinner /> : null}
-                <span>仅手动</span>
+                <span>{t('activation.manualOnly')}</span>
               </button>
             </div>
             {currentTargetMode === 'manual' ? (
-              <p className="biu-act-hint">不自动注入代理上下文，仅在对话中点名或在代理能力面板单独开启时生效。</p>
+              <p className="biu-act-hint">{t('activation.manualHint')}</p>
             ) : null}
             {currentTargetMode === 'selected' ? (
               <>
                 <input
                   type="text"
                   className="biu-act-search"
-                  placeholder="搜索代理…"
+                  placeholder={t('activation.searchAgents')}
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                 />
                 <div className="biu-act-agents">
                   {filteredAgents.length === 0 ? (
-                    <p className="biu-act-hint">暂无可选代理</p>
+                    <p className="biu-act-hint">{t('activation.emptyAgents')}</p>
                   ) : (
                     filteredAgents.map((agent) => {
                       const checked = selectedIds.includes(agent.id)
@@ -1003,7 +1031,7 @@ function ActivationScopeCellInner({
                                   targetMode: 'selected',
                                   agentIds: next,
                                 },
-                                { feedbackLabel: '已更新代理范围' },
+                                { feedbackLabel: t('activation.feedbackUpdatedAgents') },
                               )
                             }}
                           />
@@ -1020,7 +1048,7 @@ function ActivationScopeCellInner({
           </div>
         ) : null}
 
-        {loading && !detail ? <p className="biu-act-hint">读取配置中…</p> : null}
+        {loading && !detail ? <p className="biu-act-hint">{t('activation.loadingConfig')}</p> : null}
         {error ? <p className="biu-act-error">{error}</p> : null}
       </div>
     </HeadlessPopover>

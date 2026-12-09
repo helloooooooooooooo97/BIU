@@ -1,7 +1,11 @@
+import { t } from '@biu/public-i18n'
 import { callApiResult } from '@biu/web-client/typed-api'
 import { SESSION_CONTRACTS } from '@biu/types/api-contracts'
 import type { SessionGoal, SessionInspectorBind } from '@biu/types/session'
+import { SESSION_VIEW_I18N_NS, ensureSessionViewLocales } from './locales/index.ts'
 import type { DerivedMessage, SessionEvent } from './session-project.ts'
+
+ensureSessionViewLocales()
 import type {
   ApprovalItem,
   ApprovalMode,
@@ -55,7 +59,9 @@ export async function postCreateSessionApi(opts: {
     body: projectPath ? { projectPath, createProject } : {},
   })
   if (!res.ok || !res.data.id) {
-    throw new Error(sessionErrorMessage(res.ok ? res.data : res.body, '无法创建 session'))
+    throw new Error(
+      sessionErrorMessage(res.ok ? res.data : res.body, t('error.createSession', undefined, { ns: SESSION_VIEW_I18N_NS })),
+    )
   }
   let boundProject = res.data.project
   if (projectPath && !boundProject?.path) {
@@ -69,7 +75,9 @@ export async function postCreateSessionApi(opts: {
         params: { id: res.data.id },
         allowEmptyResponse: true,
       }).catch(() => undefined)
-      throw new Error(sessionErrorMessage(bind.body, `绑定项目失败：${bind.status}`))
+      throw new Error(
+        sessionErrorMessage(bind.body, t('error.bindProject', { status: bind.status }, { ns: SESSION_VIEW_I18N_NS })),
+      )
     }
     boundProject = bind.data.project
   }
@@ -85,7 +93,7 @@ export async function fetchOlderSessionEventsApi(
     params: { id: sessionId },
     query: { beforeSeq, turns },
   })
-  if (!res.ok) throw new Error(`加载更早事件失败：${res.status}`)
+  if (!res.ok) throw new Error(t('error.loadOlderEvents', { status: res.status }, { ns: SESSION_VIEW_I18N_NS }))
   return res.data as unknown as SessionPayload
 }
 
@@ -111,7 +119,7 @@ export async function fetchSessionEventDetailApi(
   const res = await callApiResult(SESSION_CONTRACTS.eventDetail, {
     params: { id: sessionId, seq: String(seq) },
   })
-  if (!res.ok) throw new Error(`加载事件失败：${res.status}`)
+  if (!res.ok) throw new Error(t('error.loadEvent', { status: res.status }, { ns: SESSION_VIEW_I18N_NS }))
   return (res.data.event as unknown as SessionEvent | undefined) ?? null
 }
 
@@ -119,7 +127,7 @@ export async function fetchSessionUsageTrendApi(sessionId: string): Promise<Usag
   const res = await callApiResult(SESSION_CONTRACTS.usageTrend, {
     params: { id: sessionId },
   })
-  if (!res.ok) throw new Error(`加载 usage 趋势失败：${res.status}`)
+  if (!res.ok) throw new Error(t('error.loadUsageTrend', { status: res.status }, { ns: SESSION_VIEW_I18N_NS }))
   return {
     points: Array.isArray(res.data.points) ? (res.data.points as UsageTrendPoint[]) : [],
     compactions: Array.isArray(res.data.compactions) ? res.data.compactions : [],
@@ -133,7 +141,7 @@ export async function fetchSessionEventRequestApi(
   const res = await callApiResult(SESSION_CONTRACTS.eventRequest, {
     params: { id: sessionId, seq: String(seq) },
   })
-  if (!res.ok) throw new Error(`加载 request 失败：${res.status}`)
+  if (!res.ok) throw new Error(t('error.loadRequest', { status: res.status }, { ns: SESSION_VIEW_I18N_NS }))
   return {
     messages: Array.isArray(res.data.messages) ? (res.data.messages as DerivedMessage[]) : [],
     toolsTokens: typeof res.data.toolsTokens === 'number' ? res.data.toolsTokens : 0,
@@ -187,7 +195,11 @@ export async function deleteSessionApi(id: string): Promise<void> {
     params: { id },
     allowEmptyResponse: true,
   })
-  if (!res.ok) throw new Error(sessionErrorMessage(res.body, `删除失败：${res.status}`))
+  if (!res.ok) {
+    throw new Error(
+      sessionErrorMessage(res.body, t('error.deleteSession', { status: res.status }, { ns: SESSION_VIEW_I18N_NS })),
+    )
+  }
 }
 
 export async function postSessionMessageApi(

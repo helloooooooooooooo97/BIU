@@ -1,4 +1,8 @@
 import { useId } from 'react'
+import { t as translate } from '@biu/public-i18n'
+import { BIU_UI_I18N_NS, ensureBiuUiLocales } from './locales/index.ts'
+
+ensureBiuUiLocales()
 
 type AiPalette = readonly [baseA: string, baseB: string, blob1: string, blob2: string, blob3: string, blob4: string]
 
@@ -9,259 +13,60 @@ export type AiAvatarTheme = {
   palette: AiPalette
 }
 
+function makeAiTheme(id: string, swatch: string, palette: AiPalette): AiAvatarTheme {
+  return {
+    id,
+    get label() {
+      return translate(`aiAvatar.${id}`, undefined, { ns: BIU_UI_I18N_NS })
+    },
+    swatch,
+    palette,
+  }
+}
+
 export const AI_AVATAR_THEMES: readonly AiAvatarTheme[] = [
-  {
-    id: 'ocean',
-    label: '星云蓝',
-    swatch: '#38bdf8',
-    palette: ['#0f172a', '#1e3a8a', '#38bdf8', '#60a5fa', '#818cf8', '#22d3ee'],
-  },
-  {
-    id: 'cobalt',
-    label: '钴蓝',
-    swatch: '#2563eb',
-    palette: ['#0b1536', '#1d4ed8', '#3b82f6', '#60a5fa', '#2563eb', '#93c5fd'],
-  },
-  {
-    id: 'sapphire',
-    label: '深海蓝',
-    swatch: '#1e40af',
-    palette: ['#050b24', '#172554', '#1d4ed8', '#38bdf8', '#4f46e5', '#67e8f9'],
-  },
-  {
-    id: 'glacier',
-    label: '冰川蓝',
-    swatch: '#7dd3fc',
-    palette: ['#0c4a6e', '#0369a1', '#7dd3fc', '#bae6fd', '#38bdf8', '#e0f2fe'],
-  },
-  {
-    id: 'sky',
-    label: '晴空蓝',
-    swatch: '#60a5fa',
-    palette: ['#1e3a8a', '#0284c7', '#93c5fd', '#38bdf8', '#a5f3fc', '#c4b5fd'],
-  },
-  {
-    id: 'indigo',
-    label: '靛青',
-    swatch: '#6366f1',
-    palette: ['#1e1b4b', '#312e81', '#6366f1', '#818cf8', '#38bdf8', '#a5b4fc'],
-  },
-  {
-    id: 'cyan',
-    label: '霓虹青',
-    swatch: '#22d3ee',
-    palette: ['#083344', '#164e63', '#22d3ee', '#2dd4bf', '#38bdf8', '#a78bfa'],
-  },
-  {
-    id: 'aqua',
-    label: '碧水青',
-    swatch: '#06b6d4',
-    palette: ['#042f2e', '#155e75', '#06b6d4', '#67e8f9', '#34d399', '#a5f3fc'],
-  },
-  {
-    id: 'teal',
-    label: '松石绿',
-    swatch: '#14b8a6',
-    palette: ['#042f2e', '#115e59', '#14b8a6', '#2dd4bf', '#5eead4', '#38bdf8'],
-  },
-  {
-    id: 'mint',
-    label: '薄荷绿',
-    swatch: '#6ee7b7',
-    palette: ['#064e3b', '#0f766e', '#6ee7b7', '#a7f3d0', '#2dd4bf', '#99f6e4'],
-  },
-  {
-    id: 'emerald',
-    label: '翡翠绿',
-    swatch: '#34d399',
-    palette: ['#052e16', '#064e3b', '#34d399', '#2dd4bf', '#6ee7b7', '#38bdf8'],
-  },
-  {
-    id: 'forest',
-    label: '森屿绿',
-    swatch: '#22c55e',
-    palette: ['#052e16', '#14532d', '#22c55e', '#4ade80', '#10b981', '#86efac'],
-  },
-  {
-    id: 'sage',
-    label: '鼠尾草',
-    swatch: '#84cc16',
-    palette: ['#1a2e05', '#365314', '#84cc16', '#a3e635', '#4ade80', '#bef264'],
-  },
-  {
-    id: 'lime',
-    label: '青柠绿',
-    swatch: '#a3e635',
-    palette: ['#1a2e05', '#3f6212', '#a3e635', '#d9f99d', '#4ade80', '#fde047'],
-  },
-  {
-    id: 'chartreuse',
-    label: '嫩芽黄',
-    swatch: '#eab308',
-    palette: ['#422006', '#713f12', '#eab308', '#fde047', '#a3e635', '#fef08a'],
-  },
-  {
-    id: 'sunbeam',
-    label: '晨光黄',
-    swatch: '#fde047',
-    palette: ['#713f12', '#a16207', '#fde047', '#fef08a', '#fbbf24', '#fed7aa'],
-  },
-  {
-    id: 'amber',
-    label: '琥珀金',
-    swatch: '#fbbf24',
-    palette: ['#422006', '#78350f', '#fbbf24', '#f59e0b', '#fde047', '#fb923c'],
-  },
-  {
-    id: 'honey',
-    label: '蜂蜜橙',
-    swatch: '#f59e0b',
-    palette: ['#451a03', '#92400e', '#f59e0b', '#fbbf24', '#fb923c', '#fde68a'],
-  },
-  {
-    id: 'sunset',
-    label: '赤霞橙',
-    swatch: '#fb923c',
-    palette: ['#431407', '#7c2d12', '#fb923c', '#f97316', '#fb7185', '#fde047'],
-  },
-  {
-    id: 'tangerine',
-    label: '橘子汽水',
-    swatch: '#f97316',
-    palette: ['#431407', '#9a3412', '#f97316', '#fb923c', '#fdba74', '#facc15'],
-  },
-  {
-    id: 'terracotta',
-    label: '陶土棕',
-    swatch: '#ea580c',
-    palette: ['#291007', '#7c2d12', '#ea580c', '#f59e0b', '#d97706', '#fed7aa'],
-  },
-  {
-    id: 'coral',
-    label: '珊瑚红',
-    swatch: '#f87171',
-    palette: ['#450a0a', '#991b1b', '#f87171', '#fb7185', '#fb923c', '#fca5a5'],
-  },
-  {
-    id: 'crimson',
-    label: '绯红',
-    swatch: '#ef4444',
-    palette: ['#3b0712', '#881337', '#ef4444', '#f43f5e', '#fb7185', '#fda4af'],
-  },
-  {
-    id: 'rose',
-    label: '玫瑰粉',
-    swatch: '#fb7185',
-    palette: ['#3b0a2a', '#6b123e', '#fb7185', '#f472b6', '#fda4af', '#fb923c'],
-  },
-  {
-    id: 'blush',
-    label: '樱花粉',
-    swatch: '#f472b6',
-    palette: ['#500724', '#831843', '#f472b6', '#f9a8d4', '#fbcfe8', '#fda4af'],
-  },
-  {
-    id: 'peach',
-    label: '蜜桃粉',
-    swatch: '#fda4af',
-    palette: ['#7c2d12', '#9d174d', '#fda4af', '#fdba74', '#f9a8d4', '#fef08a'],
-  },
-  {
-    id: 'magenta',
-    label: '洋红',
-    swatch: '#e879f9',
-    palette: ['#4a044e', '#701a75', '#e879f9', '#f472b6', '#c084fc', '#f0abfc'],
-  },
-  {
-    id: 'orchid',
-    label: '兰花紫',
-    swatch: '#c084fc',
-    palette: ['#2e1065', '#581c87', '#c084fc', '#e879f9', '#818cf8', '#f5d0fe'],
-  },
-  {
-    id: 'violet',
-    label: '极光紫',
-    swatch: '#a855f7',
-    palette: ['#1e1b4b', '#3b0764', '#a855f7', '#c084fc', '#f472b6', '#818cf8'],
-  },
-  {
-    id: 'lavender',
-    label: '薰衣草',
-    swatch: '#a78bfa',
-    palette: ['#1e1b4b', '#4c1d95', '#a78bfa', '#c4b5fd', '#93c5fd', '#ddd6fe'],
-  },
-  {
-    id: 'plum',
-    label: '梅子紫',
-    swatch: '#9333ea',
-    palette: ['#1a062b', '#4a044e', '#9333ea', '#db2777', '#a855f7', '#f472b6'],
-  },
-  {
-    id: 'obsidian',
-    label: '曜石银',
-    swatch: '#94a3b8',
-    palette: ['#0f172a', '#1e293b', '#94a3b8', '#cbd5e1', '#64748b', '#e2e8f0'],
-  },
-  {
-    id: 'onyx',
-    label: '黑玛瑙',
-    swatch: '#18181b',
-    palette: ['#050507', '#111116', '#27272a', '#52525b', '#18181b', '#71717a'],
-  },
-  {
-    id: 'carbon',
-    label: '碳纤维',
-    swatch: '#27272a',
-    palette: ['#09090b', '#18181b', '#3f3f46', '#71717a', '#27272a', '#a1a1aa'],
-  },
-  {
-    id: 'noir',
-    label: '暗夜黑',
-    swatch: '#0f172a',
-    palette: ['#020408', '#0a0f18', '#1e293b', '#334155', '#0f172a', '#475569'],
-  },
-  {
-    id: 'midnight-ink',
-    label: '墨蓝黑',
-    swatch: '#172554',
-    palette: ['#020617', '#0a1026', '#1e3a8a', '#3b82f6', '#0f172a', '#1d4ed8'],
-  },
-  {
-    id: 'eclipse',
-    label: '日蚀紫黑',
-    swatch: '#2e1065',
-    palette: ['#05020d', '#140826', '#4c1d95', '#7c3aed', '#1e1b4b', '#6d28d9'],
-  },
-  {
-    id: 'obsidian-gold',
-    label: '黑曜金',
-    swatch: '#422006',
-    palette: ['#090806', '#1c1810', '#854d0e', '#ca8a04', '#292524', '#eab308'],
-  },
-  {
-    id: 'volcanic',
-    label: '熔岩黑',
-    swatch: '#450a0a',
-    palette: ['#0a0506', '#1f0b0e', '#7f1d1d', '#dc2626', '#271216', '#991b1b'],
-  },
-  {
-    id: 'pine-noir',
-    label: '幽林黑',
-    swatch: '#042f2e',
-    palette: ['#030a07', '#081c15', '#115e59', '#0f766e', '#062c22', '#14b8a6'],
-  },
-  {
-    id: 'bronze-noir',
-    label: '古铜黑',
-    swatch: '#451a03',
-    palette: ['#0c0907', '#1f1712', '#78350f', '#b45309', '#292018', '#d97706'],
-  },
-  {
-    id: 'graphite-rose',
-    label: '烟熏玫瑰黑',
-    swatch: '#4c0519',
-    palette: ['#0c0609', '#1f0f17', '#831843', '#be185d', '#2b1320', '#9d174d'],
-  },
+  makeAiTheme('ocean', '#38bdf8', ['#0f172a', '#1e3a8a', '#38bdf8', '#60a5fa', '#818cf8', '#22d3ee']),
+  makeAiTheme('cobalt', '#2563eb', ['#0b1536', '#1d4ed8', '#3b82f6', '#60a5fa', '#2563eb', '#93c5fd']),
+  makeAiTheme('sapphire', '#1e40af', ['#050b24', '#172554', '#1d4ed8', '#38bdf8', '#4f46e5', '#67e8f9']),
+  makeAiTheme('glacier', '#7dd3fc', ['#0c4a6e', '#0369a1', '#7dd3fc', '#bae6fd', '#38bdf8', '#e0f2fe']),
+  makeAiTheme('sky', '#60a5fa', ['#1e3a8a', '#0284c7', '#93c5fd', '#38bdf8', '#a5f3fc', '#c4b5fd']),
+  makeAiTheme('indigo', '#6366f1', ['#1e1b4b', '#312e81', '#6366f1', '#818cf8', '#38bdf8', '#a5b4fc']),
+  makeAiTheme('cyan', '#22d3ee', ['#083344', '#164e63', '#22d3ee', '#2dd4bf', '#38bdf8', '#a78bfa']),
+  makeAiTheme('aqua', '#06b6d4', ['#042f2e', '#155e75', '#06b6d4', '#67e8f9', '#34d399', '#a5f3fc']),
+  makeAiTheme('teal', '#14b8a6', ['#042f2e', '#115e59', '#14b8a6', '#2dd4bf', '#5eead4', '#38bdf8']),
+  makeAiTheme('mint', '#6ee7b7', ['#064e3b', '#0f766e', '#6ee7b7', '#a7f3d0', '#2dd4bf', '#99f6e4']),
+  makeAiTheme('emerald', '#34d399', ['#052e16', '#064e3b', '#34d399', '#2dd4bf', '#6ee7b7', '#38bdf8']),
+  makeAiTheme('forest', '#22c55e', ['#052e16', '#14532d', '#22c55e', '#4ade80', '#10b981', '#86efac']),
+  makeAiTheme('sage', '#84cc16', ['#1a2e05', '#365314', '#84cc16', '#a3e635', '#4ade80', '#bef264']),
+  makeAiTheme('lime', '#a3e635', ['#1a2e05', '#3f6212', '#a3e635', '#d9f99d', '#4ade80', '#fde047']),
+  makeAiTheme('chartreuse', '#eab308', ['#422006', '#713f12', '#eab308', '#fde047', '#a3e635', '#fef08a']),
+  makeAiTheme('sunbeam', '#fde047', ['#713f12', '#a16207', '#fde047', '#fef08a', '#fbbf24', '#fed7aa']),
+  makeAiTheme('amber', '#fbbf24', ['#422006', '#78350f', '#fbbf24', '#f59e0b', '#fde047', '#fb923c']),
+  makeAiTheme('honey', '#f59e0b', ['#451a03', '#92400e', '#f59e0b', '#fbbf24', '#fb923c', '#fde68a']),
+  makeAiTheme('sunset', '#fb923c', ['#431407', '#7c2d12', '#fb923c', '#f97316', '#fb7185', '#fde047']),
+  makeAiTheme('tangerine', '#f97316', ['#431407', '#9a3412', '#f97316', '#fb923c', '#fdba74', '#facc15']),
+  makeAiTheme('terracotta', '#ea580c', ['#291007', '#7c2d12', '#ea580c', '#f59e0b', '#d97706', '#fed7aa']),
+  makeAiTheme('coral', '#f87171', ['#450a0a', '#991b1b', '#f87171', '#fb7185', '#fb923c', '#fca5a5']),
+  makeAiTheme('crimson', '#ef4444', ['#3b0712', '#881337', '#ef4444', '#f43f5e', '#fb7185', '#fda4af']),
+  makeAiTheme('rose', '#fb7185', ['#3b0a2a', '#6b123e', '#fb7185', '#f472b6', '#fda4af', '#fb923c']),
+  makeAiTheme('blush', '#f472b6', ['#500724', '#831843', '#f472b6', '#f9a8d4', '#fbcfe8', '#fda4af']),
+  makeAiTheme('peach', '#fda4af', ['#7c2d12', '#9d174d', '#fda4af', '#fdba74', '#f9a8d4', '#fef08a']),
+  makeAiTheme('magenta', '#e879f9', ['#4a044e', '#701a75', '#e879f9', '#f472b6', '#c084fc', '#f0abfc']),
+  makeAiTheme('orchid', '#c084fc', ['#2e1065', '#581c87', '#c084fc', '#e879f9', '#818cf8', '#f5d0fe']),
+  makeAiTheme('violet', '#a855f7', ['#1e1b4b', '#3b0764', '#a855f7', '#c084fc', '#f472b6', '#818cf8']),
+  makeAiTheme('lavender', '#a78bfa', ['#1e1b4b', '#4c1d95', '#a78bfa', '#c4b5fd', '#93c5fd', '#ddd6fe']),
+  makeAiTheme('plum', '#9333ea', ['#1a062b', '#4a044e', '#9333ea', '#db2777', '#a855f7', '#f472b6']),
+  makeAiTheme('obsidian', '#94a3b8', ['#0f172a', '#1e293b', '#94a3b8', '#cbd5e1', '#64748b', '#e2e8f0']),
+  makeAiTheme('onyx', '#18181b', ['#050507', '#111116', '#27272a', '#52525b', '#18181b', '#71717a']),
+  makeAiTheme('carbon', '#27272a', ['#09090b', '#18181b', '#3f3f46', '#71717a', '#27272a', '#a1a1aa']),
+  makeAiTheme('noir', '#0f172a', ['#020408', '#0a0f18', '#1e293b', '#334155', '#0f172a', '#475569']),
+  makeAiTheme('midnight-ink', '#172554', ['#020617', '#0a1026', '#1e3a8a', '#3b82f6', '#0f172a', '#1d4ed8']),
+  makeAiTheme('eclipse', '#2e1065', ['#05020d', '#140826', '#4c1d95', '#7c3aed', '#1e1b4b', '#6d28d9']),
+  makeAiTheme('obsidian-gold', '#422006', ['#090806', '#1c1810', '#854d0e', '#ca8a04', '#292524', '#eab308']),
+  makeAiTheme('volcanic', '#450a0a', ['#0a0506', '#1f0b0e', '#7f1d1d', '#dc2626', '#271216', '#991b1b']),
+  makeAiTheme('pine-noir', '#042f2e', ['#030a07', '#081c15', '#115e59', '#0f766e', '#062c22', '#14b8a6']),
+  makeAiTheme('bronze-noir', '#451a03', ['#0c0907', '#1f1712', '#78350f', '#b45309', '#292018', '#d97706']),
+  makeAiTheme('graphite-rose', '#4c0519', ['#0c0609', '#1f0f17', '#831843', '#be185d', '#2b1320', '#9d174d']),
 ]
 
 const AI_PALETTES: readonly AiPalette[] = [

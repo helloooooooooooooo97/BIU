@@ -1,0 +1,28 @@
+export const enUS = {
+  'toggle.label': 'Pick',
+  'fallback.file': 'File',
+  'fallback.selection': 'Selection',
+  'fallback.banner': 'Banner',
+  'fallback.view': 'View',
+  'inspect.field.kind': 'Type',
+  'inspect.field.id': 'ID',
+  'inspect.field.label': 'Name',
+  'inspect.field.title': 'Page',
+  'inspect.field.path': 'Path',
+  'inspect.field.plugin': 'Plugin',
+  'inspect.field.field': 'Field',
+  'inspect.field.action': 'Action',
+  'inspect.field.route': 'Route',
+  'inspect.field.selection': 'Selection',
+  'inspect.field.element': 'Element',
+  'inspect.field.text': 'Source',
+  'inspect.field.start_line': 'Start line',
+  'inspect.field.end_line': 'End line',
+  'inspect.field.insert': 'Insert point',
+  'inspect.field.cells': 'Cells',
+  'inspect.cellsCount': '{count} cells',
+  'inspect.openInInspector': 'Open {value} in inspector',
+  'chip.remove': 'Remove {label}',
+} as const
+
+export default enUS

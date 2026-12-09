@@ -1,5 +1,7 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
+import { useT } from '@biu/public-i18n/react'
 import { deepEqual } from 'fast-equals'
+import { FS_NAMESPACE } from './locales/index.ts'
 import {
   normalizeSchemaValue,
   retagSchemaValue,
@@ -47,6 +49,7 @@ export function TagPickPanel({
   onChipClick?: (value: string) => void
   onJump?: () => void
 }) {
+  const t = useT(FS_NAMESPACE)
   const [query, setQuery] = useState('')
   const q = query.trim().toLowerCase()
   const byValue = new Map(options.map((item) => [item.value, item]))
@@ -107,7 +110,7 @@ export function TagPickPanel({
           </TagChips>
         ) : null
       }
-      empty={!available.length && !canCreate ? <div className="db-search-empty">没有匹配项</div> : null}
+      empty={!available.length && !canCreate ? <div className="db-search-empty">{t('browser.noMatches')}</div> : null}
     >
       {available.map((item) => (
         <PickOption key={item.value} selected={values.includes(item.value)} onClick={() => add(item.value)}>
@@ -116,7 +119,7 @@ export function TagPickPanel({
       ))}
       {canCreate ? (
         <PickOption onClick={() => add(draft)}>
-          添加 <TagChip id={draft} label={draft} />
+          {t('browser.add')} <TagChip id={draft} label={draft} />
         </PickOption>
       ) : null}
     </PickPanel>

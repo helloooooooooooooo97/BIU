@@ -41,6 +41,7 @@
     "react": "^19.1.1"
   },
   "dependencies": {
+    "@biu/public-i18n": "0.1.0",
     "@biu/web-client": "0.1.0",
     "@floating-ui/dom": "^1.8.0",
     "@floating-ui/react-dom": "^2.1.9",

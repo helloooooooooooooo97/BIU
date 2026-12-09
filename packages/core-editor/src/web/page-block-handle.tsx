@@ -11,7 +11,9 @@ import {
 import { HeadlessDismiss } from '@biu/biu-ui'
 import { copyTextToClipboard } from '@biu/biu-ui/clipboard'
 import { getPick, rememberPickClipboard, type PickRef } from '@biu/core-pick/web'
+import { useT } from '@biu/public-i18n/react'
 import { pageBlockRecordId } from '../page-block-fence.ts'
+import { EDITOR_I18N_NS } from './locales/index.ts'
 import { pageResourcePath } from './editor-image.ts'
 import { getBlockEditor } from './service.ts'
 import {
@@ -111,6 +113,7 @@ function clearEditorDragging(editor: Editor) {
 }
 
 export function PageBlockHandle({ editor }: { editor: Editor }) {
+  const t = useT(EDITOR_I18N_NS)
   const [target, setTarget] = useState<HandleTarget | null>(null)
   const [menuOpen, setMenuOpen] = useState(false)
   const dragged = useRef(false)
@@ -253,7 +256,7 @@ export function PageBlockHandle({ editor }: { editor: Editor }) {
         type="button"
         className="page-block-handle-grip"
         draggable
-        aria-label="拖拽或打开块菜单"
+        aria-label={t('handle.gripAria')}
         data-testid="page-block-handle-grip"
         onClick={onGripClick}
         onDragStart={onDragStart}
@@ -278,7 +281,7 @@ export function PageBlockHandle({ editor }: { editor: Editor }) {
                   onMouseDown={run(quoteBlockToChat)}
                 >
                   <ChatBubbleLeftEllipsisIcon aria-hidden className="size-[14px]" />
-                  引用到对话
+                  {t('handle.quoteToChat')}
                 </button>
                 <button
                   type="button"
@@ -287,25 +290,25 @@ export function PageBlockHandle({ editor }: { editor: Editor }) {
                   onMouseDown={run(copyBlockRef)}
                 >
                   <LinkIcon aria-hidden className="size-[14px]" />
-                  复制引用
+                  {t('handle.copyRef')}
                 </button>
               </>
             ) : null}
             <button type="button" role="menuitem" onMouseDown={run(() => insertParagraphBefore(editor, target.pos))}>
               <ArrowUpIcon aria-hidden className="size-[14px]" />
-              向上插入
+              {t('handle.insertAbove')}
             </button>
             <button type="button" role="menuitem" onMouseDown={run(() => insertParagraphAfter(editor, target.pos, target.node))}>
               <ArrowDownIcon aria-hidden className="size-[14px]" />
-              向下插入
+              {t('handle.insertBelow')}
             </button>
             <button type="button" role="menuitem" onMouseDown={run(() => duplicateHandleBlock(editor, target.pos, target.node))}>
               <Square2StackIcon aria-hidden className="size-[14px]" />
-              复制
+              {t('handle.duplicate')}
             </button>
             <button type="button" role="menuitem" onMouseDown={run(() => deleteHandleBlock(editor, target.pos, target.node))}>
               <TrashIcon aria-hidden className="size-[14px]" />
-              删除
+              {t('handle.delete')}
             </button>
           </div>
         </HeadlessDismiss>

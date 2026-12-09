@@ -2,6 +2,7 @@
  * 模型入口目录：官方 API + 常见中转站 / 聚合网关 + 本地运行时。
  * 同一入口（endpoint）共用一把 Key、一个 baseUrl，下面可挂多个模型名（统一入口多模型）。
  */
+import { t, type Locale } from '@biu/public-i18n'
 
 export type ChatProvider = 'deepseek' | 'openai' | 'anthropic'
 
@@ -825,4 +826,151 @@ export function applyModeToLlm(caps: ModelCapabilities, mode: ModelModeValues): 
 /** 规范化用户输入的 baseUrl（去尾斜杠）。 */
 export function normalizeBaseUrl(url: string): string {
   return url.trim().replace(/\/+$/, '')
+}
+
+const ENDPOINT_LABEL_KEY: Record<string, string> = {
+  moonshot: 'chat:catalog.ep.moonshot',
+  zhipu: 'chat:catalog.ep.zhipu',
+  dashscope: 'chat:catalog.ep.dashscope',
+  qianfan: 'chat:catalog.ep.qianfan',
+  volcengine: 'chat:catalog.ep.volcengine',
+  yi: 'chat:catalog.ep.yi',
+  stepfun: 'chat:catalog.ep.stepfun',
+  baichuan: 'chat:catalog.ep.baichuan',
+  siliconflow: 'chat:catalog.ep.siliconflow',
+  'gemini-openai': 'chat:catalog.ep.gemini-openai',
+  yunwu: 'chat:catalog.ep.yunwu',
+  apiyi: 'chat:catalog.ep.apiyi',
+  opencs: 'chat:catalog.ep.opencs',
+  'relay-claude-compat': 'chat:catalog.ep.relay-claude-compat',
+}
+
+const ENDPOINT_NOTE_KEY: Record<string, string> = {
+  deepseek: 'chat:catalog.epNote.deepseek',
+  openai: 'chat:catalog.epNote.openai',
+  anthropic: 'chat:catalog.epNote.anthropic',
+  moonshot: 'chat:catalog.epNote.moonshot',
+  zhipu: 'chat:catalog.epNote.zhipu',
+  dashscope: 'chat:catalog.epNote.dashscope',
+  qianfan: 'chat:catalog.epNote.qianfan',
+  volcengine: 'chat:catalog.epNote.volcengine',
+  minimax: 'chat:catalog.epNote.minimax',
+  yi: 'chat:catalog.epNote.yi',
+  stepfun: 'chat:catalog.epNote.stepfun',
+  baichuan: 'chat:catalog.epNote.baichuan',
+  siliconflow: 'chat:catalog.epNote.siliconflow',
+  openrouter: 'chat:catalog.epNote.openrouter',
+  groq: 'chat:catalog.epNote.groq',
+  together: 'chat:catalog.epNote.together',
+  fireworks: 'chat:catalog.epNote.fireworks',
+  deepinfra: 'chat:catalog.epNote.deepinfra',
+  mistral: 'chat:catalog.epNote.mistral',
+  xai: 'chat:catalog.epNote.xai',
+  'gemini-openai': 'chat:catalog.epNote.gemini-openai',
+  nvidia: 'chat:catalog.epNote.nvidia',
+  closeai: 'chat:catalog.epNote.closeai',
+  api2d: 'chat:catalog.epNote.relay',
+  ohmygpt: 'chat:catalog.epNote.relay',
+  chatanywhere: 'chat:catalog.epNote.chatanywhere',
+  'openai-sb': 'chat:catalog.epNote.relay',
+  aiproxy: 'chat:catalog.epNote.relay',
+  poloapi: 'chat:catalog.epNote.relay',
+  yunwu: 'chat:catalog.epNote.yunwu',
+  apiyi: 'chat:catalog.epNote.relay',
+  gptgod: 'chat:catalog.epNote.relay',
+  aihubmix: 'chat:catalog.epNote.aihubmix',
+  opencs: 'chat:catalog.epNote.opencs',
+  'relay-claude-compat': 'chat:catalog.epNote.relay-claude-compat',
+  ollama: 'chat:catalog.epNote.ollama',
+  lmstudio: 'chat:catalog.epNote.lmstudio',
+  vllm: 'chat:catalog.epNote.vllm',
+}
+
+const ENDPOINT_PLACEHOLDER_KEY: Record<string, string> = {
+  ollama: 'chat:catalog.epPlaceholder.ollama',
+  lmstudio: 'chat:catalog.epPlaceholder.lmstudio',
+  vllm: 'chat:catalog.epPlaceholder.vllm',
+}
+
+const MODEL_LABEL_KEY: Record<string, string> = {
+  'lmstudio-local': 'chat:catalog.model.lmstudio-local',
+  'vllm-local': 'chat:catalog.model.vllm-local',
+}
+
+const MODEL_NOTE_KEY: Record<string, string> = {
+  推理: 'chat:catalog.note.reasoning',
+  '通用 / 快速': 'chat:catalog.note.generalFast',
+  深度推理: 'chat:catalog.note.deepReasoning',
+  视觉: 'chat:catalog.note.vision',
+  通用旗舰: 'chat:catalog.note.generalFlagship',
+  轻量: 'chat:catalog.note.lightweight',
+  编码增强: 'chat:catalog.note.codingEnhanced',
+  极速: 'chat:catalog.note.ultraFast',
+  经典: 'chat:catalog.note.classic',
+  推理轻量: 'chat:catalog.note.lightweightReasoning',
+  推理旗舰: 'chat:catalog.note.flagshipReasoning',
+  旗舰: 'chat:catalog.note.flagship',
+  均衡: 'chat:catalog.note.balanced',
+  快速: 'chat:catalog.note.fast',
+  扩展思考: 'chat:catalog.note.extendedThinking',
+  自动路由: 'chat:catalog.note.autoRouting',
+  高速: 'chat:catalog.note.highSpeed',
+  '按方舟接入点 ID 改': 'chat:catalog.note.arkEndpointId',
+  'Claude 兼容中转': 'chat:catalog.note.claudeRelay',
+  API易: 'chat:catalog.note.apiyi',
+  '按 LM Studio 实际名改': 'chat:catalog.note.lmstudioModelName',
+  '按 served-model-name 改': 'chat:catalog.note.vllmModelName',
+}
+
+const KNOB_LABEL_KEY: Record<ModelKnobId, string> = {
+  thinking: 'chat:knob.thinking',
+  speed: 'chat:knob.speed',
+  effort: 'chat:knob.effort',
+  context: 'chat:knob.context',
+}
+
+export function localizeEndpointLabel(endpoint: { id: string; label: string }, locale?: Locale): string {
+  const key = ENDPOINT_LABEL_KEY[endpoint.id]
+  if (!key) return endpoint.label
+  const preset = findEndpointPreset(endpoint.id)
+  if (preset && endpoint.label !== preset.label) return endpoint.label
+  return t(key, undefined, { fallback: endpoint.label, locale })
+}
+
+export function localizeEndpointNote(endpoint: { id: string; note?: string }, locale?: Locale): string {
+  if (!endpoint.note) return ''
+  const key = ENDPOINT_NOTE_KEY[endpoint.id]
+  if (!key) return endpoint.note
+  const preset = findEndpointPreset(endpoint.id)
+  if (preset && endpoint.note !== preset.note) return endpoint.note
+  return t(key, undefined, { fallback: endpoint.note, locale })
+}
+
+export function localizeEndpointPlaceholder(endpoint: { id: string; placeholder?: string }, locale?: Locale): string {
+  if (!endpoint.placeholder) return ''
+  const key = ENDPOINT_PLACEHOLDER_KEY[endpoint.id]
+  if (!key) return endpoint.placeholder
+  const preset = findEndpointPreset(endpoint.id)
+  if (preset && endpoint.placeholder !== preset.placeholder) return endpoint.placeholder
+  return t(key, undefined, { fallback: endpoint.placeholder, locale })
+}
+
+export function localizeModelLabel(model: { id: string; label: string }, locale?: Locale): string {
+  const key = MODEL_LABEL_KEY[model.id]
+  if (!key) return model.label
+  const preset = LLM_MODEL_CATALOG.find((m) => m.id === model.id)
+  if (preset && model.label !== preset.label) return model.label
+  return t(key, undefined, { fallback: model.label, locale })
+}
+
+export function localizeModelNote(note?: string, locale?: Locale): string {
+  if (!note) return ''
+  const key = MODEL_NOTE_KEY[note]
+  if (!key) return note
+  return t(key, undefined, { fallback: note, locale })
+}
+
+export function localizeKnobLabel(knob: { id: ModelKnobId; label: string }, locale?: Locale): string {
+  const key = KNOB_LABEL_KEY[knob.id]
+  return key ? t(key, undefined, { fallback: knob.label, locale }) : knob.label
 }

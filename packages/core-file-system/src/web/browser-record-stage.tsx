@@ -1,5 +1,7 @@
 import { lazy, memo, Suspense, type Dispatch, type ReactNode, type RefObject, type SetStateAction } from 'react'
+import { useT } from '@biu/public-i18n/react'
 import { HashtagIcon } from '@heroicons/react/16/solid'
+import { FS_NAMESPACE } from './locales/index.ts'
 import type { CollectionInfo, CollectionSchema, DbRecord, FieldSpec } from '@biu/type-file-system'
 import type { EditorContentConflictState, EditorDoc } from '@biu/type-file-system/editor-doc'
 import type { CollectionChrome, CollectionRowViewType, CollectionViewType } from '@biu/type-file-system/ui'
@@ -115,6 +117,7 @@ export type BrowserRecordStageProps = {
 }
 
 export const BrowserRecordStage = memo(function BrowserRecordStage(props: BrowserRecordStageProps) {
+  const t = useT(FS_NAMESPACE)
   const {
     detailId,
     detailAccessDenied = false,
@@ -300,7 +303,7 @@ export const BrowserRecordStage = memo(function BrowserRecordStage(props: Browse
           </div>
           {grouping || total <= pageSize ? null : (
             <div className="fsdb-pager" data-biu-ignore>
-              <span className="fsdb-pager-meta" title={`共 ${total} 条`}>
+              <span className="fsdb-pager-meta" title={t('browser.totalItems', { count: total })}>
                 <HashtagIcon aria-hidden className="size-[14px]" />
                 <span>{total}</span>
               </span>
@@ -308,7 +311,7 @@ export const BrowserRecordStage = memo(function BrowserRecordStage(props: Browse
                 <button
                   type="button"
                   className="tasks-icon-btn"
-                  aria-label="上一页"
+                  aria-label={t('browser.prevPage')}
                   disabled={page <= 0}
                   onClick={() => setPage((prev) => Math.max(0, prev - 1))}
                 >
@@ -317,7 +320,7 @@ export const BrowserRecordStage = memo(function BrowserRecordStage(props: Browse
                 <button
                   type="button"
                   className="tasks-icon-btn"
-                  aria-label="下一页"
+                  aria-label={t('browser.nextPage')}
                   disabled={total <= 0 || (page + 1) * pageSize >= total}
                   onClick={() => setPage((prev) => prev + 1)}
                 >

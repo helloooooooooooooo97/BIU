@@ -1,5 +1,6 @@
 import ReconnectingWebSocket from 'partysocket/ws'
 import { openDB, type IDBPDatabase } from 'idb'
+import { subscribeLocale } from '@biu/public-i18n'
 import { BoundedMap, registerWorkspaceCache } from '@biu/web-client/cache'
 import { isStorageAvailable, readAccountToken, readActiveWorkspaceId } from '@biu/web-client/storage'
 import { apiFetch } from '@biu/web-client/api-client'
@@ -249,6 +250,11 @@ export class SnapshotService extends Service {
       this.connect()
     })
     this.ctx.effect(() => unsubEndpoint)
+    const unsubLocale = subscribeLocale(() => {
+      if (!this.booted || this.disposed || this.authStopped) return
+      void this.pull()
+    })
+    this.ctx.effect(() => unsubLocale)
     // 官网未登录时拉快照会 401。等账号 token 出现再连。
     if (typeof window === 'undefined' || hasAccountToken() || isLandingPreview()) {
       this.start()

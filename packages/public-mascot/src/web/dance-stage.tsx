@@ -1,10 +1,14 @@
 import { memo, useEffect, useState } from 'react'
 import './mascot-dance.css'
+import { useT } from '@biu/public-i18n/react'
 import type { SessionListItem } from '@biu/web-session-view'
+import { MASCOT_I18N_NS, ensureMascotLocales } from './locales/index.ts'
 import type { MascotDanceShape } from './mascot-dance.ts'
 import type { SessionMascotIdentity } from './grok-bot-types.ts'
 import { resolveSessionMascot } from './session-mascot.ts'
 import { SidebarMascot } from './sidebar-mascot.tsx'
+
+ensureMascotLocales()
 
 export const DANCER_POP_DURATION_MS = 520
 
@@ -231,6 +235,7 @@ export const DanceStage = memo(function DanceStage({
   size?: number
   shape?: MascotDanceShape
 }) {
+  const t = useT(MASCOT_I18N_NS)
   const [viewportWidth, setViewportWidth] = useState<number | undefined>(() =>
     typeof window !== 'undefined' ? window.innerWidth : undefined,
   )
@@ -283,7 +288,7 @@ export const DanceStage = memo(function DanceStage({
               identity={d.identity}
               dancing
               animate={false}
-              title={shape === 'biu' ? 'biu 🎉' : '跳舞中 🎉'}
+              title={shape === 'biu' ? 'biu 🎉' : t('danceStage.dancing')}
             />
           </span>
         )

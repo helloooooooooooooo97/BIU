@@ -1,5 +1,7 @@
 import { readdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { localizePluginMetadata, readPluginLocales, type PluginLocaleBundles } from '@biu/host-hub'
+import { DEFAULT_LOCALE, normalizeLocaleTag } from '@biu/host-http'
 import { emptyActivationBundle, resolveViewerActivation } from '@biu/host-storage/activation'
 import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import { findEntryAsync, HOST_ENTRIES, listingCreatedAt, WEB_ENTRIES } from './plugin-create.ts'
@@ -612,6 +614,23 @@ export async function listVersionsOp(store: PluginStoreInternals, id: string): P
   }
 }
 
+function mergeLocaleBundles(
+  primary?: PluginLocaleBundles,
+  fallback?: PluginLocaleBundles,
+): PluginLocaleBundles | undefined {
+  if (!primary && !fallback) return undefined
+  if (!fallback) return primary
+  if (!primary) return fallback
+  const merged: PluginLocaleBundles = {}
+  for (const [k, v] of Object.entries(fallback)) {
+    merged[k] = { ...v }
+  }
+  for (const [k, v] of Object.entries(primary)) {
+    merged[k] = { ...(merged[k] ?? {}), ...v }
+  }
+  return merged
+}
+
 /**
  * 汇总公共插件商店目录：
  * 1) 本 BIU 实例已审核通过的全站公共插件；
@@ -623,10 +642,13 @@ export async function listPublicMarketplaceOp(
     refresh?: boolean
     registryUrl?: string
     fetcher?: FetchLike
+    locale?: string
   },
 ): Promise<MarketplaceListResult> {
   const hostVersion = readHostAppVersion()
   const allowHost = hostPluginCodeAllowed()
+  const locale = normalizeLocaleTag(opts?.locale) ?? DEFAULT_LOCALE
+  const isEnglish = locale === 'en-US'
   const localRows = await store.list()
   const localById = new Map(localRows.map((row) => [row.id, row]))
   const account = store.accountStore()
@@ -639,20 +661,36 @@ export async function listPublicMarketplaceOp(
     const resolved = store.versionStore.resolveRelease(rel.pluginId, rel.versionHash)
     if (!resolved) continue
     const manifest = resolved.entry.manifest
+    const locales = await readPluginLocales(resolved.dir)
+    const localized = localizePluginMetadata(
+      {
+        name: manifest.name || rel.pluginId,
+        blurb: manifest.blurb || '',
+        contributes: manifest.contributes,
+        locales,
+      },
+      locale,
+    )
     const local = localById.get(rel.pluginId)
     const isBuiltin = Boolean(local?.builtin || store.isBuiltin(rel.pluginId))
     const versionOk = isAppVersionCompatible(hostVersion, manifest.minAppVersion)
     const hostOk = !resolved.entry.hasHost || allowHost || isBuiltin
     const compatible = versionOk && hostOk
     const incompatibleReason = !hostOk
-      ? '仅支持桌面端（包含服务端 host.js）'
+      ? isEnglish
+        ? 'Desktop only (includes server host.js)'
+        : '仅支持桌面端（包含服务端 host.js）'
       : !versionOk
-        ? `需要 BIU >= ${manifest.minAppVersion}（当前 ${hostVersion}）`
+        ? isEnglish
+          ? `Requires BIU >= ${manifest.minAppVersion} (current ${hostVersion})`
+          : `需要 BIU >= ${manifest.minAppVersion}（当前 ${hostVersion}）`
         : undefined
     byId.set(rel.pluginId, {
       id: rel.pluginId,
-      name: manifest.name || rel.pluginId,
-      blurb: manifest.blurb || '',
+      name: localized.name,
+      blurb: localized.blurb,
+      ...(localized.description ? { description: localized.description } : {}),
+      ...(localized.contributes ? { contributes: localized.contributes } : {}),
       version: manifest.version || resolved.entry.label,
       ...(manifest.minAppVersion ? { minAppVersion: manifest.minAppVersion } : {}),
       author: manifest.author || rel.authorName || '',
@@ -694,14 +732,32 @@ export async function listPublicMarketplaceOp(
       const hostOk = !entry.hasHost || allowHost || isBuiltin
       const compatible = versionOk && hostOk
       const incompatibleReason = !hostOk
-        ? '仅支持桌面端（包含服务端 host.js）'
+        ? isEnglish
+          ? 'Desktop only (includes server host.js)'
+          : '仅支持桌面端（包含服务端 host.js）'
         : !versionOk
-          ? `需要 BIU >= ${entry.minAppVersion}（当前 ${hostVersion}）`
+          ? isEnglish
+            ? `Requires BIU >= ${entry.minAppVersion} (current ${hostVersion})`
+            : `需要 BIU >= ${entry.minAppVersion}（当前 ${hostVersion}）`
           : undefined
+      const localDir = local ? await store.findPluginDir(entry.id) : null
+      const diskLocales = localDir ? await readPluginLocales(localDir) : await readPluginLocales(store.sandboxPath(entry.id))
+      const mergedLocales = mergeLocaleBundles(entry.locales, diskLocales)
+      const localized = localizePluginMetadata(
+        {
+          name: entry.name,
+          blurb: entry.blurb,
+          contributes: entry.contributes,
+          locales: mergedLocales,
+        },
+        locale,
+      )
       byId.set(entry.id, {
         id: entry.id,
-        name: entry.name,
-        blurb: entry.blurb,
+        name: localized.name,
+        blurb: localized.blurb,
+        ...(localized.description ? { description: localized.description } : {}),
+        ...(localized.contributes ? { contributes: localized.contributes } : {}),
         version: entry.version,
         ...(entry.minAppVersion ? { minAppVersion: entry.minAppVersion } : {}),
         author: entry.author,
@@ -733,7 +789,7 @@ export async function listPublicMarketplaceOp(
     ...(registryError ? { registryError } : {}),
     hostVersion,
     allowHostPluginCode: allowHost,
-    items: [...byId.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN')),
+    items: [...byId.values()].sort((a, b) => a.name.localeCompare(b.name, locale)),
   }
 }
 

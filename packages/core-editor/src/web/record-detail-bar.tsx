@@ -34,7 +34,9 @@ import {
   SOURCE_RECORD_PROP_VIEW_ID,
 } from '@biu/type-file-system/record-views'
 import { recordContentFallback, useDatabaseUi } from '@biu/core-file-system/database-ui'
+import { useT } from '@biu/public-i18n/react'
 import { EDITOR_CONTENT_VIEWS, EDITOR_DETAIL_TOOLS } from './editor-content-views.ts'
+import { EDITOR_I18N_NS, tEditor } from './locales/index.ts'
 import {
   copyRecordLayout,
   loadRecordLayouts,
@@ -64,7 +66,13 @@ function StarOutlineIcon({ className }: { className?: string }) {
   )
 }
 
-const HIDDEN_MODE = { id: HIDDEN_CONTENT_VIEW_ID, label: '隐藏', Icon: EyeSlashIcon }
+const HIDDEN_MODE = {
+  id: HIDDEN_CONTENT_VIEW_ID,
+  get label() {
+    return tEditor('view.hidden')
+  },
+  Icon: EyeSlashIcon,
+}
 
 function propPresentIcon(propViewId: string) {
   if (propViewId === HIDDEN_CONTENT_VIEW_ID) return EyeSlashIcon
@@ -142,6 +150,7 @@ export function RecordDetailBar({
   share,
   shareLabel,
 }: FsDetailBarProps) {
+  const t = useT(EDITOR_I18N_NS)
   const find = usePageFind(record.id)
   const commentsUi = useEditorCommentsUi(record.id)
   const path = String(collectionPath ?? '').trim()
@@ -255,25 +264,28 @@ export function RecordDetailBar({
     if (!externalView?.canEdit || syncingToView) return
     setSyncingToView(true)
     setSyncMessage('')
-    try {
-      const result = await syncRecordLayoutToExternalView({
-        collectionPath: path,
-        record,
-        externalView,
-        layout: targetLayout,
-        propViewId: targetPropId,
-        contentViewId: targetContentId,
-        recordPropViews: catalog.propViews,
-        recordContentViews: catalog.views,
-        fallbackContent: fallback,
-      })
-      setSyncMessage(`已同步「${result.layoutName}」到「${externalView.viewName}」`)
-    } catch (error) {
-      console.warn('[record-detail-bar] sync layout to external view failed', error)
-      setSyncMessage('同步失败，请稍后重试')
-    } finally {
-      setSyncingToView(false)
-    }
+    await runSettled(
+      async () => {
+        try {
+          const result = await syncRecordLayoutToExternalView({
+            collectionPath: path,
+            record,
+            externalView,
+            layout: targetLayout,
+            propViewId: targetPropId,
+            contentViewId: targetContentId,
+            recordPropViews: catalog.propViews,
+            recordContentViews: catalog.views,
+            fallbackContent: fallback,
+          })
+          setSyncMessage(t('detailBar.syncSuccess', { layout: result.layoutName, view: externalView.viewName }))
+        } catch (error) {
+          console.warn('[record-detail-bar] sync layout to external view failed', error)
+          setSyncMessage(t('detailBar.syncFailed'))
+        }
+      },
+      () => setSyncingToView(false),
+    )
   }
 
   async function patchLayout(patch: { contentViewId?: string; sort?: typeof activeLayout.sort; filterKinds?: string[] }) {
@@ -322,20 +334,20 @@ export function RecordDetailBar({
   const activeContentLabel =
     builtinModes.find((item) => item.id === contentId)?.label ??
     listedContentViews.find((item) => item.id === contentId)?.name ??
-    '文档'
+    t('view.doc')
   const activePropLabel =
     propViewId === DEFAULT_RECORD_PROP_VIEW_ID
-      ? '表格'
+      ? t('view.table')
       : propViewId === SOURCE_RECORD_PROP_VIEW_ID
-        ? '源码'
+        ? t('view.source')
         : propViewId === HIDDEN_CONTENT_VIEW_ID
-          ? '隐藏'
-          : (listedPropViews.find((item) => item.id === propViewId)?.name ?? '表格')
+          ? t('view.hidden')
+          : (listedPropViews.find((item) => item.id === propViewId)?.name ?? t('view.table'))
   const settingsTabs: Array<{ id: DetailSettingsTab; label: string; dot?: boolean }> = [
-    { id: 'view', label: '视图', dot: propCustom || contentCustom },
-    { id: 'columns', label: '属性' },
-    ...(detailTools.filters?.length ? [{ id: 'filter' as const, label: '筛选', dot: filterOn }] : []),
-    ...(detailTools.sorts?.length ? [{ id: 'sort' as const, label: '排序', dot: sortOn }] : []),
+    { id: 'view', label: t('detailBar.tabView'), dot: propCustom || contentCustom },
+    { id: 'columns', label: t('detailBar.tabColumns') },
+    ...(detailTools.filters?.length ? [{ id: 'filter' as const, label: t('detailBar.tabFilter'), dot: filterOn }] : []),
+    ...(detailTools.sorts?.length ? [{ id: 'sort' as const, label: t('detailBar.tabSort'), dot: sortOn }] : []),
   ]
 
   const refreshNow = async () => {
@@ -389,10 +401,10 @@ export function RecordDetailBar({
                       borderBottom: '1px solid var(--biu-color-border, rgba(255,255,255,0.08))',
                       marginBottom: 4,
                     }}
-                    title={`继承「${externalView.viewName}」的详情页配置`}
+                    title={t('detailBar.inheritExternalTitle', { view: externalView.viewName })}
                   >
                     <span className="fsdb-group-panel-label" style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-                      <span>继承外部视图</span>
+                      <span>{t('detailBar.inheritExternal')}</span>
                       <span style={{ fontSize: 11, color: 'var(--text-muted, #9aa0a6)', fontWeight: 400 }}>
                         {externalView.viewName}
                       </span>
@@ -401,7 +413,7 @@ export function RecordDetailBar({
                       type="button"
                       role="switch"
                       aria-checked={inheritExternalView}
-                      aria-label="继承外部视图"
+                      aria-label={t('detailBar.inheritExternal')}
                       data-testid="page-layout-inherit-toggle"
                       className={`fsdb-group-switch${inheritExternalView ? ' is-on' : ''}`}
                       onClick={() => {
@@ -423,7 +435,7 @@ export function RecordDetailBar({
                           <Squares2X2Icon aria-hidden className="tasks-viewdd-item-ico" />
                           <input
                             className="tasks-viewdd-item-name"
-                            aria-label={`视图名称 ${item.name}`}
+                            aria-label={t('detailBar.viewNameAria', { name: item.name })}
                             value={renameDraft}
                             autoFocus
                             onChange={(event) => setRenameDraft(event.target.value)}
@@ -462,7 +474,7 @@ export function RecordDetailBar({
                           {isViewTemplate && externalView ? (
                             <span
                               data-testid={`page-layout-view-badge-${item.id}`}
-                              title={`来自外部视图「${externalView.viewName}」`}
+                              title={t('detailBar.fromExternalTitle', { view: externalView.viewName })}
                               style={{
                                 fontSize: 10,
                                 padding: '0 5px',
@@ -476,7 +488,7 @@ export function RecordDetailBar({
                                 whiteSpace: 'nowrap',
                               }}
                             >
-                              来自 {externalView.viewName}
+                              {t('detailBar.fromExternalBadge', { view: externalView.viewName })}
                             </span>
                           ) : null}
                         </button>
@@ -486,8 +498,8 @@ export function RecordDetailBar({
                           <button
                             type="button"
                             className="tasks-viewdd-act"
-                            title={`同步到视图「${externalView.viewName}」`}
-                            aria-label={`同步 ${item.name} 到外部视图`}
+                            title={t('detailBar.syncToViewTitle', { view: externalView.viewName })}
+                            aria-label={t('detailBar.syncLayoutAria', { name: item.name })}
                             data-testid={`page-layout-sync-${item.id}`}
                             disabled={syncingToView}
                             onMouseDown={(event) => event.preventDefault()}
@@ -503,7 +515,7 @@ export function RecordDetailBar({
                         <button
                           type="button"
                           className="tasks-viewdd-act"
-                          title="拷贝视图"
+                          title={t('detailBar.copyView')}
                           onMouseDown={(event) => event.preventDefault()}
                           onClick={(event) => {
                             event.preventDefault()
@@ -521,8 +533,8 @@ export function RecordDetailBar({
                           <button
                             type="button"
                             className="tasks-viewdd-act"
-                            title="重命名"
-                            aria-label={`重命名 ${item.name}`}
+                            title={t('detailBar.rename')}
+                            aria-label={t('detailBar.renameTargetAria', { name: item.name })}
                             onMouseDown={(event) => event.preventDefault()}
                             onClick={(event) => {
                               event.preventDefault()
@@ -538,8 +550,8 @@ export function RecordDetailBar({
                           <button
                             type="button"
                             className="tasks-viewdd-act is-danger"
-                            title="删除"
-                            aria-label={`删除 ${item.name}`}
+                            title={t('handle.delete')}
+                            aria-label={t('detailBar.deleteTargetAria', { name: item.name })}
                             data-testid={`page-layout-delete-${item.id}`}
                             onMouseDown={(event) => event.preventDefault()}
                             onClick={(event) => {
@@ -582,7 +594,7 @@ export function RecordDetailBar({
                       }}
                     >
                       <ArrowUpOnSquareIcon aria-hidden className="size-[14px]" />
-                      {syncingToView ? '正在同步…' : `同步到视图「${externalView.viewName}」`}
+                      {syncingToView ? t('detailBar.syncing') : t('detailBar.syncToViewTitle', { view: externalView.viewName })}
                     </button>
                   ) : null}
                   <button
@@ -612,7 +624,7 @@ export function RecordDetailBar({
                     }}
                   >
                     <PlusIcon aria-hidden className="size-[14px]" />
-                    {creatingLayout ? '正在创建…' : '添加视图'}
+                    {creatingLayout ? t('detailBar.creating') : t('detailBar.addView')}
                   </button>
                 </div>
               </div>
@@ -629,8 +641,8 @@ export function RecordDetailBar({
             <button
               type="button"
               className={`tasks-sort-btn is-active${open === 'settings' && settingsTab === 'view' ? ' is-custom' : ''}`}
-              aria-label="属性展示"
-              title="属性展示"
+              aria-label={t('detailBar.propDisplay')}
+              title={t('detailBar.propDisplay')}
               data-testid="page-prop-view"
               onClick={() => openSettingsTab('view')}
             >
@@ -643,8 +655,8 @@ export function RecordDetailBar({
             <button
               type="button"
               className={`tasks-sort-btn is-active${open === 'settings' && settingsTab === 'view' ? ' is-custom' : ''}`}
-              aria-label="查看模式"
-              title="呈现方式"
+              aria-label={t('detailBar.viewMode')}
+              title={t('detailBar.presentation')}
               onClick={() => openSettingsTab('view')}
             >
               <CurrentIcon aria-hidden className="size-[14px]" />
@@ -656,8 +668,8 @@ export function RecordDetailBar({
             <button
               type="button"
               className="tasks-sort-btn is-active is-custom"
-              aria-label="排序"
-              title="排序"
+              aria-label={t('detailBar.tabSort')}
+              title={t('detailBar.tabSort')}
               onClick={() => openSettingsTab('sort')}
             >
               <span aria-hidden className="fsdb-ui-glyph" data-icon="sort" />
@@ -670,8 +682,8 @@ export function RecordDetailBar({
             <button
               type="button"
               className="tasks-refresh tasks-rbar-btn is-active"
-              aria-label="筛选"
-              title="筛选"
+              aria-label={t('detailBar.tabFilter')}
+              title={t('detailBar.tabFilter')}
               onClick={() => openSettingsTab('filter')}
             >
               <FunnelIcon aria-hidden className="size-[14px]" />
@@ -683,8 +695,8 @@ export function RecordDetailBar({
           <button
             type="button"
             className={`tasks-refresh tasks-rbar-btn${open === 'settings' ? ' is-active' : ''}`}
-            aria-label="视图设置"
-            title="视图设置"
+            aria-label={t('detailBar.viewSettings')}
+            title={t('detailBar.viewSettings')}
             data-testid="fsdb-detail-view-settings-btn"
             onClick={() => {
               if (open === 'settings') {
@@ -724,7 +736,7 @@ export function RecordDetailBar({
               }
             >
               <div className="fsdb-page fsdb-query-flyout">
-                <div className="fsdb-vset" role="dialog" aria-label="视图设置" data-testid="fsdb-detail-view-settings">
+                <div className="fsdb-vset" role="dialog" aria-label={t('detailBar.viewSettings')} data-testid="fsdb-detail-view-settings">
                   <div className="fsdb-vset-tabs" role="tablist">
                     {settingsTabs.map((item) => {
                       const active = settingsTab === item.id
@@ -756,7 +768,7 @@ export function RecordDetailBar({
                             aria-expanded={openAcc === 'prop'}
                             onClick={() => setOpenAcc((prev) => (prev === 'prop' ? null : 'prop'))}
                           >
-                            <span className="fsdb-group-panel-label">属性视图</span>
+                            <span className="fsdb-group-panel-label">{t('detailBar.propView')}</span>
                             <span className="fsdb-group-acc-val">
                               <span className="fsdb-group-acc-val-text">{activePropLabel}</span>
                               <ChevronRightIcon
@@ -781,7 +793,7 @@ export function RecordDetailBar({
                                     }}
                                   >
                                     <TableCellsIcon aria-hidden className="tasks-viewdd-item-ico" />
-                                    <span className="tasks-viewdd-item-name">表格</span>
+                                    <span className="tasks-viewdd-item-name">{t('view.table')}</span>
                                     {propViewId === DEFAULT_RECORD_PROP_VIEW_ID ? (
                                       <CheckIcon aria-hidden className="size-3.5 fsdb-col-menu-check ml-auto" />
                                     ) : null}
@@ -800,7 +812,7 @@ export function RecordDetailBar({
                                     }}
                                   >
                                     <CodeBracketIcon aria-hidden className="tasks-viewdd-item-ico" />
-                                    <span className="tasks-viewdd-item-name">源码</span>
+                                    <span className="tasks-viewdd-item-name">{t('view.source')}</span>
                                     {propViewId === SOURCE_RECORD_PROP_VIEW_ID ? (
                                       <CheckIcon aria-hidden className="size-3.5 fsdb-col-menu-check ml-auto" />
                                     ) : null}
@@ -819,7 +831,7 @@ export function RecordDetailBar({
                                     }}
                                   >
                                     <EyeSlashIcon aria-hidden className="tasks-viewdd-item-ico" />
-                                    <span className="tasks-viewdd-item-name">隐藏</span>
+                                    <span className="tasks-viewdd-item-name">{t('view.hidden')}</span>
                                     {propViewId === HIDDEN_CONTENT_VIEW_ID ? (
                                       <CheckIcon aria-hidden className="size-3.5 fsdb-col-menu-check ml-auto" />
                                     ) : null}
@@ -835,7 +847,7 @@ export function RecordDetailBar({
                                           <SandboxKindIcon className="tasks-viewdd-item-ico" />
                                           <input
                                             className="tasks-viewdd-item-name"
-                                            aria-label={`属性视图名称 ${item.name}`}
+                                            aria-label={t('detailBar.propViewNameAria', { name: item.name })}
                                             value={renamePropDraft}
                                             autoFocus
                                             onChange={(event) => setRenamePropDraft(event.target.value)}
@@ -873,7 +885,7 @@ export function RecordDetailBar({
                                           <span className="tasks-viewdd-item-name">{item.name}</span>
                                           {isViewTemplate && externalView ? (
                                             <span
-                                              title={`来自外部视图「${externalView.viewName}」`}
+                                              title={t('detailBar.fromExternalTitle', { view: externalView.viewName })}
                                               style={{
                                                 fontSize: 10,
                                                 padding: '0 5px',
@@ -887,7 +899,7 @@ export function RecordDetailBar({
                                                 whiteSpace: 'nowrap',
                                               }}
                                             >
-                                              来自 {externalView.viewName}
+                                              {t('detailBar.fromExternalBadge', { view: externalView.viewName })}
                                             </span>
                                           ) : null}
                                           {active ? <CheckIcon aria-hidden className="size-3.5 fsdb-col-menu-check ml-auto" /> : null}
@@ -898,7 +910,7 @@ export function RecordDetailBar({
                                           <button
                                             type="button"
                                             className="tasks-viewdd-act"
-                                            title="拷贝视图"
+                                            title={t('detailBar.copyView')}
                                             onMouseDown={(event) => event.preventDefault()}
                                             onClick={(event) => {
                                               event.preventDefault()
@@ -911,8 +923,8 @@ export function RecordDetailBar({
                                           <button
                                             type="button"
                                             className="tasks-viewdd-act"
-                                            title="重命名"
-                                            aria-label={`重命名 ${item.name}`}
+                                            title={t('detailBar.rename')}
+                                            aria-label={t('detailBar.renameTargetAria', { name: item.name })}
                                             onMouseDown={(event) => event.preventDefault()}
                                             onClick={(event) => {
                                               event.preventDefault()
@@ -926,8 +938,8 @@ export function RecordDetailBar({
                                           <button
                                             type="button"
                                             className="tasks-viewdd-act is-danger"
-                                            title="删除"
-                                            aria-label={`删除 ${item.name}`}
+                                            title={t('handle.delete')}
+                                            aria-label={t('detailBar.deleteTargetAria', { name: item.name })}
                                             data-testid={`page-prop-view-delete-${item.id}`}
                                             onMouseDown={(event) => event.preventDefault()}
                                             onClick={(event) => {
@@ -963,7 +975,7 @@ export function RecordDetailBar({
                                   }}
                                 >
                                   <PlusIcon aria-hidden className="size-[14px]" />
-                                  {creatingPropView ? '正在创建…' : '新建属性视图'}
+                                  {creatingPropView ? t('detailBar.creating') : t('detailBar.createPropView')}
                                 </button>
                               </div>
                             </div>
@@ -977,7 +989,7 @@ export function RecordDetailBar({
                             aria-expanded={openAcc === 'content'}
                             onClick={() => setOpenAcc((prev) => (prev === 'content' ? null : 'content'))}
                           >
-                            <span className="fsdb-group-panel-label">内容视图</span>
+                            <span className="fsdb-group-panel-label">{t('detailBar.contentView')}</span>
                             <span className="fsdb-group-acc-val">
                               <span className="fsdb-group-acc-val-text">{activeContentLabel}</span>
                               <ChevronRightIcon
@@ -1032,7 +1044,7 @@ export function RecordDetailBar({
                                         <span className="tasks-viewdd-item-name">{item.name}</span>
                                         {isViewTemplate && externalView ? (
                                           <span
-                                            title={`来自外部视图「${externalView.viewName}」`}
+                                            title={t('detailBar.fromExternalTitle', { view: externalView.viewName })}
                                             style={{
                                               fontSize: 10,
                                               padding: '0 5px',
@@ -1046,7 +1058,7 @@ export function RecordDetailBar({
                                               whiteSpace: 'nowrap',
                                             }}
                                           >
-                                            来自 {externalView.viewName}
+                                            {t('detailBar.fromExternalBadge', { view: externalView.viewName })}
                                           </span>
                                         ) : null}
                                         {active ? <CheckIcon aria-hidden className="size-3.5 fsdb-col-menu-check ml-auto" /> : null}
@@ -1056,7 +1068,7 @@ export function RecordDetailBar({
                                           <button
                                             type="button"
                                             className="tasks-viewdd-act"
-                                            title="拷贝视图"
+                                            title={t('detailBar.copyView')}
                                             onMouseDown={(event) => event.preventDefault()}
                                             onClick={(event) => {
                                               event.preventDefault()
@@ -1069,8 +1081,8 @@ export function RecordDetailBar({
                                           <button
                                             type="button"
                                             className="tasks-viewdd-act is-danger"
-                                            title="删除"
-                                            aria-label={`删除 ${item.name}`}
+                                            title={t('handle.delete')}
+                                            aria-label={t('detailBar.deleteTargetAria', { name: item.name })}
                                             data-testid={`page-view-delete-${item.id}`}
                                             onMouseDown={(event) => event.preventDefault()}
                                             onClick={(event) => {
@@ -1106,7 +1118,7 @@ export function RecordDetailBar({
                                   }}
                                 >
                                   <PlusIcon aria-hidden className="size-[14px]" />
-                                  {creatingView ? '正在创建…' : '新建内容视图'}
+                                  {creatingView ? t('detailBar.creating') : t('detailBar.createContentView')}
                                 </button>
                               </div>
                             </div>
@@ -1141,26 +1153,26 @@ export function RecordDetailBar({
                                 />
                               ))
                             ) : (
-                              <div className="tasks-viewdd-empty">没有可隐藏的属性</div>
+                              <div className="tasks-viewdd-empty">{t('detailBar.noHideableProps')}</div>
                             )}
                           </div>
                         )
                       ) : (
-                        <div className="tasks-viewdd-empty">仅表格属性视图支持调整可见属性</div>
+                        <div className="tasks-viewdd-empty">{t('detailBar.onlyTableProps')}</div>
                       )
                     ) : null}
 
                     {settingsTab === 'filter' && detailTools.filters?.length ? (
                       <>
                         <div className="fsdb-query-head">
-                          <span className="fsdb-query-head-title">筛选设置</span>
+                          <span className="fsdb-query-head-title">{t('detailBar.filterSettings')}</span>
                           <span className="fsdb-query-head-toggle">
-                            <span className="fsdb-query-toggle-label">{filterOn ? '已生效' : '未生效'}</span>
+                            <span className="fsdb-query-toggle-label">{filterOn ? t('detailBar.filterActive') : t('detailBar.filterInactive')}</span>
                             <button
                               type="button"
                               role="switch"
                               aria-checked={filterOn}
-                              aria-label="启用筛选"
+                              aria-label={t('detailBar.enableFilterAria')}
                               className={`fsdb-group-switch${filterOn ? ' is-on' : ''}`}
                               onClick={() => {
                                 if (filterOn) {
@@ -1175,7 +1187,11 @@ export function RecordDetailBar({
                           </span>
                         </div>
                         <Row
-                          label={detailTools.filterAllLabel || '全部'}
+                          label={
+                            detailTools.filters === EDITOR_DETAIL_TOOLS.filters
+                              ? t('detailTools.filterAll')
+                              : detailTools.filterAllLabel || t('detailBar.all')
+                          }
                           on={!filterOn}
                           onToggle={() => void patchLayout({ filterKinds: [] })}
                         />
@@ -1201,7 +1217,7 @@ export function RecordDetailBar({
                     {settingsTab === 'sort' && detailTools.sorts?.length ? (
                       <>
                         <div className="fsdb-query-head">
-                          <span className="fsdb-query-head-title">排序设置</span>
+                          <span className="fsdb-query-head-title">{t('detailBar.sortSettings')}</span>
                         </div>
                         {detailTools.sorts.map((item) => (
                           <Row
@@ -1223,9 +1239,9 @@ export function RecordDetailBar({
           <button
             type="button"
             className={`tasks-refresh tasks-rbar-btn fsdb-star-btn${recordStarred ? ' is-starred' : ''}`}
-            aria-label={recordStarred ? '取消收藏' : '收藏'}
+            aria-label={recordStarred ? t('detailBar.unstar') : t('detailBar.star')}
             aria-pressed={recordStarred}
-            title={recordStarred ? '取消收藏' : '收藏'}
+            title={recordStarred ? t('detailBar.unstar') : t('detailBar.star')}
             data-testid="fsdb-record-star-btn"
             onClick={() => {
               persistStarredRecords(
@@ -1248,10 +1264,10 @@ export function RecordDetailBar({
             <button
               type="button"
               className={`tasks-refresh tasks-rbar-btn${open === 'share' ? ' is-active' : ''}`}
-              aria-label={shareLabel || '分享'}
+              aria-label={shareLabel || t('detailBar.share')}
               aria-haspopup="dialog"
               aria-expanded={open === 'share'}
-              title={shareLabel || '分享'}
+              title={shareLabel || t('detailBar.share')}
               data-testid="fsdb-detail-share"
               onClick={() => toggle('share')}
             >
@@ -1282,10 +1298,10 @@ export function RecordDetailBar({
           <button
             type="button"
             className={`tasks-refresh tasks-rbar-btn editor-comment-trigger${open === 'comments' || commentsUi.open ? ' is-active' : ''}`}
-            aria-label="批注"
+            aria-label={t('detailBar.comments')}
             aria-haspopup="menu"
             aria-expanded={open === 'comments'}
-            title={commentsUi.openCount ? `批注 (${commentsUi.openCount})` : '批注'}
+            title={commentsUi.openCount ? t('detailBar.commentsWithCount', { count: commentsUi.openCount }) : t('detailBar.comments')}
             onClick={() => toggle('comments')}
           >
             <ChatBubbleBottomCenterTextIcon aria-hidden className="size-[14px]" />
@@ -1299,7 +1315,7 @@ export function RecordDetailBar({
             <HeadlessDismiss onDismiss={() => setOpen(null)} insideRef={commentRef}>
               <div className="tasks-filter-menu fsdb-tool-flyout" role="menu" data-testid="editor-comment-menu">
                 <Row
-                  label={commentsUi.openCount ? `未解决 (${commentsUi.openCount})` : '未解决'}
+                  label={commentsUi.openCount ? t('detailBar.commentsOpenCount', { count: commentsUi.openCount }) : t('detailBar.commentsOpen')}
                   on={commentsUi.open && commentsUi.filter === 'open'}
                   onToggle={() => {
                     patchEditorCommentsUi(record.id, { open: true, filter: 'open' })
@@ -1307,7 +1323,7 @@ export function RecordDetailBar({
                   }}
                 />
                 <Row
-                  label={commentsUi.resolvedCount ? `已解决 (${commentsUi.resolvedCount})` : '已解决'}
+                  label={commentsUi.resolvedCount ? t('detailBar.commentsResolvedCount', { count: commentsUi.resolvedCount }) : t('detailBar.commentsResolved')}
                   on={commentsUi.open && commentsUi.filter === 'resolved'}
                   onToggle={() => {
                     patchEditorCommentsUi(record.id, { open: true, filter: 'resolved' })
@@ -1317,8 +1333,8 @@ export function RecordDetailBar({
                 <Row
                   label={
                     commentsUi.openCount + commentsUi.resolvedCount > 0
-                      ? `全部 (${commentsUi.openCount + commentsUi.resolvedCount})`
-                      : '全部'
+                      ? t('detailBar.commentsAllCount', { count: commentsUi.openCount + commentsUi.resolvedCount })
+                      : t('detailBar.all')
                   }
                   on={commentsUi.open && commentsUi.filter === 'all'}
                   onToggle={() => {
@@ -1327,7 +1343,7 @@ export function RecordDetailBar({
                   }}
                 />
                 <Row
-                  label="隐藏批注"
+                  label={t('detailBar.hideComments')}
                   on={!commentsUi.open}
                   onToggle={() => {
                     patchEditorCommentsUi(record.id, { open: false, draftAnchor: null })
@@ -1342,8 +1358,8 @@ export function RecordDetailBar({
           <button
             type="button"
             className="tasks-refresh tasks-rbar-btn"
-            aria-label="历史记录"
-            title="历史记录"
+            aria-label={t('detailBar.history')}
+            title={t('detailBar.history')}
             data-testid="page-history-toggle"
             onClick={onHistory}
           >
@@ -1353,8 +1369,8 @@ export function RecordDetailBar({
         <button
           type="button"
           className={`tasks-refresh${refreshing ? ' is-spinning' : ''}`}
-          aria-label="刷新"
-          title="刷新"
+          aria-label={t('detailBar.refresh')}
+          title={t('detailBar.refresh')}
           disabled={refreshing}
           onClick={() => void refreshNow()}
         >
@@ -1364,21 +1380,21 @@ export function RecordDetailBar({
             <button
               type="button"
               className="fsdb-create-btn"
-              aria-label="新建"
-              title="新建"
+              aria-label={t('detailBar.new')}
+              title={t('detailBar.new')}
               disabled={creatingAny}
               onClick={() => void createChosen(createKind)}
             >
-              {creatingAny ? '正在创建…' : '新建'}
+              {creatingAny ? t('detailBar.creating') : t('detailBar.new')}
             </button>
             <HeadlessDismiss enabled={createOpen} onDismiss={() => setCreateOpen(false)}>
               <div className="fsdb-create-scope-wrap">
                 <button
                   type="button"
                   className="fsdb-create-scope"
-                  aria-label="新建类型"
+                  aria-label={t('detailBar.newTypeAria')}
                   aria-expanded={createOpen}
-                  title="新建视图类型"
+                  title={t('detailBar.newViewTypeTitle')}
                   onClick={() => setCreateOpen((open) => !open)}
                 >
                   <ChevronDownIcon aria-hidden className="size-[14px]" />
@@ -1387,11 +1403,11 @@ export function RecordDetailBar({
                   <div className="fsdb-create-scope-menu" role="menu">
                     <button type="button" role="menuitem" className={createKind === 'prop' ? 'is-on' : ''} onClick={() => void createChosen('prop')}>
                       <SandboxKindIcon className="size-[14px]" />
-                      属性视图
+                      {t('detailBar.propView')}
                     </button>
                     <button type="button" role="menuitem" className={createKind === 'content' ? 'is-on' : ''} onClick={() => void createChosen('content')}>
                       <SandboxKindIcon className="size-[14px]" />
-                      内容视图
+                      {t('detailBar.contentView')}
                     </button>
                   </div>
                 ) : null}

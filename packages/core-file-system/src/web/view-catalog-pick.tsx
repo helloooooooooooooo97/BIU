@@ -1,7 +1,9 @@
 import { useState, useSyncExternalStore } from 'react'
 import { Square2StackIcon } from '@heroicons/react/16/solid'
+import { useT } from '@biu/public-i18n/react'
 import type { DbRecord } from '@biu/type-file-system'
 import { TrashGlyph } from '@biu/web-session-view/trash-glyph'
+import { FS_NAMESPACE } from './locales/index.ts'
 import {
   canCopyViewCatalogItem,
   copyViewCatalog,
@@ -32,6 +34,7 @@ export function ViewCatalogPickPanel({
   collectionPath: string
   onPicked?: () => void
 }) {
+  const t = useT(FS_NAMESPACE)
   const catalogKey = useSyncExternalStore(
     (fn) => subscribeViewCatalog(collectionPath, fn),
     () =>
@@ -50,7 +53,7 @@ export function ViewCatalogPickPanel({
   return (
     <DbCommand
       className="fsdb-viewcat-pick"
-      label="搜索视图"
+      label={t('view.catalog.searchLabel')}
       defaultValue={selected || undefined}
       onKeyDown={(event) => {
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Enter') {
@@ -62,15 +65,15 @@ export function ViewCatalogPickPanel({
         <DbCommandInput
           value={query}
           autoFocus
-          placeholder="搜索视图"
-          aria-label="搜索视图"
+          placeholder={t('view.catalog.searchLabel')}
+          aria-label={t('view.catalog.searchLabel')}
           onValueChange={setQuery}
         />
       </label>
-      <DbCommandList className="fsdb-viewcat-pick-list" label="视图列表">
+      <DbCommandList className="fsdb-viewcat-pick-list" label={t('view.catalog.listLabel')}>
         {!available.length ? (
           <DbCommandEmpty>
-            <div className="db-search-empty">没有匹配项</div>
+            <div className="db-search-empty">{t('flyout.empty')}</div>
           </DbCommandEmpty>
         ) : null}
         {available.map((item) => {
@@ -116,7 +119,7 @@ export function ViewCatalogPickPanel({
                     <button
                       type="button"
                       className="tasks-viewdd-act"
-                      title="拷贝视图"
+                      title={t('view.catalog.copyTitle')}
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={(event) => {
                         event.preventDefault()
@@ -131,8 +134,8 @@ export function ViewCatalogPickPanel({
                     <button
                       type="button"
                       className="tasks-viewdd-act is-danger"
-                      title="删除"
-                      aria-label={`删除 ${item.name}`}
+                      title={t('view.catalog.deleteTitle')}
+                      aria-label={t('view.catalog.deleteAria', { name: item.name })}
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={(event) => {
                         event.preventDefault()

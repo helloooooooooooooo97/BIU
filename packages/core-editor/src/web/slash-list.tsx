@@ -17,6 +17,8 @@ import type { SlashItem } from './slash-catalog.ts'
 import { filterSlashItems, slashGroups } from './slash-catalog.ts'
 import { useBlockEditorVersion } from './service.ts'
 import { openAppPath, useSlashCatalogVersion } from './slash-memory.ts'
+import { useT } from '@biu/public-i18n/react'
+import { EDITOR_I18N_NS } from './locales/index.ts'
 
 function iconPath(d: string) {
   return (
@@ -106,17 +108,22 @@ export const SlashList = forwardRef(function SlashList(
   },
   ref,
 ) {
+  const t = useT(EDITOR_I18N_NS)
   const catalogVersion = useSlashCatalogVersion()
   const editorVersion = useBlockEditorVersion()
   const resolved = useMemo(() => {
+    void t
     if (typeof query === 'string') return filterSlashItems(query)
     return items ?? []
-  }, [query, items, catalogVersion, editorVersion])
+  }, [query, items, catalogVersion, editorVersion, t])
   const [active, setActive] = useState(0)
   const activeRef = useRef(0)
   const listRef = useRef<HTMLDivElement>(null)
   const keyNav = useRef(false)
-  const groups = useMemo(() => slashGroups(resolved), [resolved])
+  const groups = useMemo(() => {
+    void t
+    return slashGroups(resolved)
+  }, [resolved, t])
   const flat = useMemo(() => groups.flatMap((group) => group.items.map((item) => ({ group: group.id, item }))), [groups])
   useEffect(() => {
     activeRef.current = active
@@ -157,7 +164,7 @@ export const SlashList = forwardRef(function SlashList(
   }))
 
   return (
-    <div className="page-slash" id="slash-command" role="listbox" aria-label="插入模块" data-testid="page-slash">
+    <div className="page-slash" id="slash-command" role="listbox" aria-label={t('slash.listAria')} data-testid="page-slash">
       <div ref={listRef} className="page-slash-list" onWheel={(event) => event.stopPropagation()}>
         {resolved.length ? (
           groups.map((group) => (
@@ -181,8 +188,8 @@ export const SlashList = forwardRef(function SlashList(
                   >
                     <span className="page-slash-icon">{slashIcon(item.id)}</span>
                     <span className="page-slash-label">{item.label}</span>
-                    {item.status === 'loading' ? <span className="page-slash-status">启动中</span> : null}
-                    {item.status === 'failed' ? <span className="page-slash-status">启动失败</span> : null}
+                    {item.status === 'loading' ? <span className="page-slash-status">{t('slash.startingShort')}</span> : null}
+                    {item.status === 'failed' ? <span className="page-slash-status">{t('slash.startFailed')}</span> : null}
                     {item.status === 'failed' && item.pluginHref ? (
                       <span
                         role="link"
@@ -194,7 +201,7 @@ export const SlashList = forwardRef(function SlashList(
                           openAppPath(item.pluginHref!)
                         }}
                       >
-                        去插件页看日志
+                        {t('slash.viewPluginLogs')}
                       </span>
                     ) : null}
                     {!item.status && slashKeys(item.id) ? <span className="page-slash-keys">{slashKeys(item.id)}</span> : null}
@@ -204,11 +211,11 @@ export const SlashList = forwardRef(function SlashList(
             </div>
           ))
         ) : (
-          <div className="page-slash-empty">没有匹配的模块</div>
+          <div className="page-slash-empty">{t('slash.empty')}</div>
         )}
       </div>
       <div className="page-slash-foot">
-        <span>关闭菜单</span>
+        <span>{t('menu.close')}</span>
         <span className="page-slash-keys">esc</span>
       </div>
     </div>

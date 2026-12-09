@@ -1,6 +1,8 @@
 import { memo, useSyncExternalStore, type MouseEvent, type RefObject } from 'react'
 import { useStore } from 'zustand'
+import { useT } from '@biu/public-i18n/react'
 import { HomeIcon, PlusIcon, Squares2X2Icon, XMarkIcon } from '@heroicons/react/16/solid'
+import './locales/index.ts'
 import { RecordIconView } from '@biu/biu-ui/record-icon'
 import { chromeIcon } from './chrome-icon.ts'
 import { getInspectorCaption, getInspectorCaptionVersion, subscribeInspectorCaptions } from './inspector-captions.ts'
@@ -65,6 +67,7 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
   onCloseTab,
   onAddCatalogTab,
 }: WorkbenchTabBarProps) {
+  const t = useT('shell')
   const draggingTabId = useStore(layoutStore, (s) => s.draggingTabId)
   const dropIndicator = useStore(layoutStore, (s) =>
     s.dropIndicator?.leafId === leaf.id ? s.dropIndicator : null,
@@ -112,7 +115,7 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
       className={`inspector-tabs${workbenchSwitchTick > 0 ? ' is-workbench-switching' : ''}`}
       ref={attachRef ? tabsRef : undefined}
       role="tablist"
-      aria-label="工作台分区"
+      aria-label={t('workbench.tabs.aria')}
       onDragOver={(event) => {
         if (!layoutStore.getState().draggingTabId) return
         event.preventDefault()
@@ -129,7 +132,7 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
       {leafTabs.length === 0
         ? (() => {
             const catalogCaption = captionRev >= 0 ? getInspectorCaption(WORKBENCH_CATALOG_TAB_ID) : undefined
-            const catalogLabel = catalogCaption?.label || '主页'
+            const catalogLabel = catalogCaption?.label || t('workbench.tabs.home')
             const isCatalogPinned = pinnedSet.has(WORKBENCH_CATALOG_TAB_ID)
             return (
               <div
@@ -218,8 +221,8 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
                 <button
                   type="button"
                   className="inspector-crumb-close"
-                  title="关闭"
-                  aria-label="关闭此栏"
+                  title={t('workbench.tabs.close')}
+                  aria-label={t('workbench.tabs.closePane')}
                   data-testid={`inspector-tab-close-${item.id}`}
                   onClick={(event) => {
                     event.preventDefault()
@@ -293,8 +296,8 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
       <button
         type="button"
         className="chat-view-header-expand inspector-tab-add shrink-0"
-        title="新建标签页"
-        aria-label="新建标签页"
+        title={t('workbench.tabs.newTab')}
+        aria-label={t('workbench.tabs.newTab')}
         data-testid={attachRef ? 'inspector-add' : `inspector-pane-add-${leaf.id}`}
         onClick={() => onAddCatalogTab(leaf.id)}
       >

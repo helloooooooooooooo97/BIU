@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { useT } from '@biu/public-i18n/react'
 import { runWithFinally } from '@biu/web-client/async-utils'
 import { copyTextToClipboard } from '@biu/biu-ui/clipboard'
 import { ChatBubbleLeftRightIcon, LinkIcon, LockClosedIcon, UserGroupIcon, XMarkIcon } from '@heroicons/react/16/solid'
@@ -20,12 +21,13 @@ import {
 import { WORKSPACE_MEMBERS_COLLECTION_PATH } from './database-path.ts'
 import { listCollection } from './db-client.ts'
 import { FSDB_SHARES_CHANGE_EVENT, emitFsdbEvent } from './fsdb-events.ts'
-import { roleActionLabel as roleLabel } from '../shared/authz-labels.ts'
+import { FS_NAMESPACE } from './locales/index.ts'
 import {
-  MEMBER_DEFAULT_ROLE_OPTIONS,
-  ROLE_OPTIONS,
   ShareSelect,
   ShareToggle,
+  getMemberDefaultRoleOptions,
+  getRoleOptions,
+  localizedRoleActionLabel,
   notifyViewShareChanged,
   renderShareAvatar,
   type ShareRole,
@@ -79,6 +81,7 @@ export function WorkspaceAccess({
   collection: string
   recordId: string
 }) {
+  const t = useT(FS_NAMESPACE)
   const [email, setEmail] = useState('')
   const [scope, setScope] = useState<'personal' | 'workspace' | 'shared'>('personal')
   const [hasExternalCollaborator, setHasExternalCollaborator] = useState(false)
@@ -125,28 +128,28 @@ export function WorkspaceAccess({
     allowAgentEditShare: true,
   })
   const agentRoleOptions: ReadonlyArray<{ value: ShareRole; label: string; hint: string }> = [
-    { value: 'viewer', label: '可查看', hint: '查看聊天记录，可 Fork 为自己的代理' },
+    { value: 'viewer', label: t('share.role.viewer'), hint: t('share.access.agentViewerHint') },
     ...(policy.allowAgentEditShare
-      ? [{ value: 'editor' as ShareRole, label: '可编辑', hint: '可重命名与调整配置，但不能直接对话' }]
+      ? [{ value: 'editor' as ShareRole, label: t('share.role.editor'), hint: t('share.access.agentEditorHint') }]
       : []),
   ]
   const pluginRoleOptions: ReadonlyArray<{ value: ShareRole; label: string; hint: string }> = [
-    { value: 'viewer', label: '可查看', hint: '查看介绍并独立运行或停止（不影响他人）' },
-    { value: 'commenter', label: '可评论', hint: '查看、批注并独立运行或停止' },
-    { value: 'editor', label: '可编辑', hint: '修改介绍、源码并重新安装（影响所有使用者）' },
-    { value: 'manager', label: '可管理', hint: '分享、权限管理与卸载删除（停止全员运行）' },
+    { value: 'viewer', label: t('share.role.viewer'), hint: t('share.access.pluginViewerHint') },
+    { value: 'commenter', label: t('share.role.commenter'), hint: t('share.access.pluginCommenterHint') },
+    { value: 'editor', label: t('share.role.editor'), hint: t('share.access.pluginEditorHint') },
+    { value: 'manager', label: t('share.role.manager'), hint: t('share.access.pluginManagerHint') },
   ]
   const mcpRoleOptions: ReadonlyArray<{ value: ShareRole; label: string; hint: string }> = [
-    { value: 'viewer', label: '可查看', hint: '查看并独立启用或停用（不影响他人）' },
-    { value: 'commenter', label: '可评论', hint: '查看、批注并独立启用或停用' },
-    { value: 'editor', label: '可编辑', hint: '修改连接配置与工具过滤（影响所有使用者）' },
-    { value: 'manager', label: '可管理', hint: '分享、权限管理与删除（断开全员连接）' },
+    { value: 'viewer', label: t('share.role.viewer'), hint: t('share.access.mcpViewerHint') },
+    { value: 'commenter', label: t('share.role.commenter'), hint: t('share.access.mcpCommenterHint') },
+    { value: 'editor', label: t('share.role.editor'), hint: t('share.access.mcpEditorHint') },
+    { value: 'manager', label: t('share.role.manager'), hint: t('share.access.mcpManagerHint') },
   ]
   const skillRoleOptions: ReadonlyArray<{ value: ShareRole; label: string; hint: string }> = [
-    { value: 'viewer', label: '可查看', hint: '查看并独立启用或停用（不影响他人）' },
-    { value: 'commenter', label: '可评论', hint: '查看、批注并独立启用或停用' },
-    { value: 'editor', label: '可编辑', hint: '修改正文、说明与附件（影响所有使用者）' },
-    { value: 'manager', label: '可管理', hint: '分享、权限管理与删除（影响所有使用者）' },
+    { value: 'viewer', label: t('share.role.viewer'), hint: t('share.access.skillViewerHint') },
+    { value: 'commenter', label: t('share.role.commenter'), hint: t('share.access.skillCommenterHint') },
+    { value: 'editor', label: t('share.role.editor'), hint: t('share.access.skillEditorHint') },
+    { value: 'manager', label: t('share.role.manager'), hint: t('share.access.skillManagerHint') },
   ]
   const effectiveRoleOptions = isAgentCollection
     ? agentRoleOptions
@@ -156,31 +159,31 @@ export function WorkspaceAccess({
         ? mcpRoleOptions
         : isSkillCollection
           ? skillRoleOptions
-          : ROLE_OPTIONS
+          : getRoleOptions(t)
   const effectiveExternalRoleOptions = effectiveRoleOptions
   const effectiveMemberDefaultRoleOptions = isAgentCollection
     ? [
-        { value: 'viewer' as const, label: '可查看', hint: '查看聊天记录，可 Fork 为自己的代理' },
+        { value: 'viewer' as const, label: t('share.role.viewer'), hint: t('share.access.agentViewerHint') },
         ...(policy.allowAgentEditShare
-          ? [{ value: 'editor' as const, label: '可编辑', hint: '可重命名与调整配置，但不能直接对话' }]
+          ? [{ value: 'editor' as const, label: t('share.role.editor'), hint: t('share.access.agentEditorHint') }]
           : []),
       ]
     : isPluginCollection
       ? [
-          { value: 'viewer' as const, label: '可查看', hint: '空间成员默认可查看，并独立运行/停止（不影响他人）' },
-          { value: 'editor' as const, label: '可编辑', hint: '空间成员默认可编辑介绍、源码并重装（影响所有使用者）' },
+          { value: 'viewer' as const, label: t('share.role.viewer'), hint: t('share.access.pluginDefaultViewerHint') },
+          { value: 'editor' as const, label: t('share.role.editor'), hint: t('share.access.pluginDefaultEditorHint') },
         ]
       : isMcpCollection
         ? [
-            { value: 'viewer' as const, label: '可查看', hint: '空间成员默认可查看，并独立启用/停用（不影响他人）' },
-            { value: 'editor' as const, label: '可编辑', hint: '空间成员默认可编辑连接配置与工具过滤（影响所有使用者）' },
+            { value: 'viewer' as const, label: t('share.role.viewer'), hint: t('share.access.mcpDefaultViewerHint') },
+            { value: 'editor' as const, label: t('share.role.editor'), hint: t('share.access.mcpDefaultEditorHint') },
           ]
         : isSkillCollection
           ? [
-              { value: 'viewer' as const, label: '可查看', hint: '空间成员默认可查看，并独立启用/停用（不影响他人）' },
-              { value: 'editor' as const, label: '可编辑', hint: '空间成员默认可编辑正文与附件（影响所有使用者）' },
+              { value: 'viewer' as const, label: t('share.role.viewer'), hint: t('share.access.skillDefaultViewerHint') },
+              { value: 'editor' as const, label: t('share.role.editor'), hint: t('share.access.skillDefaultEditorHint') },
             ]
-          : MEMBER_DEFAULT_ROLE_OPTIONS
+          : getMemberDefaultRoleOptions(t)
   const [role, setRole] = useState<ShareRole>(isAgentCollection ? 'viewer' : 'editor')
   const [externalRole, setExternalRole] = useState<ShareRole>(isAgentCollection ? 'viewer' : 'editor')
   const [guestUrl, setGuestUrl] = useState('')
@@ -332,7 +335,7 @@ export function WorkspaceAccess({
         notifyViewShareChanged(collection, recordId)
         return load()
       })
-      .catch((err) => setError(err instanceof Error ? err.message : '无法授权'))
+      .catch((err) => setError(err instanceof Error ? err.message : t('share.access.grantFailed')))
   }
 
   async function grantUnlockedMemberViewSnapshot(viewId: string, viewName: string) {
@@ -344,7 +347,7 @@ export function WorkspaceAccess({
           (m) => m.id && m.id !== ownerId && m.id !== currentAccountId,
         )
         if (!matched.length) {
-          setError(`「${viewName}」当前没有可添加的其他成员`)
+          setError(t('share.access.viewNoOtherMembers', { name: viewName }))
           return
         }
         await applyBatchPermissions({
@@ -357,13 +360,13 @@ export function WorkspaceAccess({
         setMemberQuery('')
         setSelectedTarget(null)
         setMemberPickerOpen(false)
-        setStatusNotice(`已按「${viewName}」一次性展开添加 ${matched.length} 位成员`)
+        setStatusNotice(t('share.access.viewExpandedNotice', { name: viewName, count: matched.length }))
         emitFsdbEvent(FSDB_SHARES_CHANGE_EVENT)
         notifyViewShareChanged(collection, recordId)
         await load()
       })
       .catch((err) => {
-        setError(err instanceof Error ? err.message : '无法展开添加成员')
+        setError(err instanceof Error ? err.message : t('share.access.expandFailed'))
       })
   }
 
@@ -382,7 +385,7 @@ export function WorkspaceAccess({
         await load()
       })
       .catch((err) => {
-        setError(err instanceof Error ? err.message : '无法移除协作者')
+        setError(err instanceof Error ? err.message : t('share.access.revokeFailed'))
       })
   }
 
@@ -402,14 +405,14 @@ export function WorkspaceAccess({
         })
           .then(async () => {
             if (wasInheriting) {
-              setStatusNotice('已切换为独立通用访问，已自动关闭「继承上级权限」')
+              setStatusNotice(t('share.access.generalAccessSwitchedNotice'))
             }
             emitFsdbEvent(FSDB_SHARES_CHANGE_EVENT)
             notifyViewShareChanged(collection, recordId)
             await load()
           })
           .catch((err) => {
-            setError(err instanceof Error ? err.message : '无法更新通用访问设置')
+            setError(err instanceof Error ? err.message : t('share.access.generalAccessFailed'))
           }),
       () => setInheritanceBusy(false),
     )
@@ -432,7 +435,7 @@ export function WorkspaceAccess({
             await load()
           })
           .catch((err) => {
-            setError(err instanceof Error ? err.message : '无法切换继承模式')
+            setError(err instanceof Error ? err.message : t('share.popover.toggleInheritFailed'))
           }),
       () => setInheritanceBusy(false),
     )
@@ -457,7 +460,7 @@ export function WorkspaceAccess({
         emitFsdbEvent(FSDB_SHARES_CHANGE_EVENT)
       })
       .catch((err) => {
-        setError(err instanceof Error ? err.message : '无法生成临时访客链接')
+        setError(err instanceof Error ? err.message : t('share.access.guestLinkFailed'))
       })
   }
 
@@ -470,11 +473,11 @@ export function WorkspaceAccess({
   const normalizedMemberQuery = memberQuery.trim().toLowerCase()
   const matchingChannels = availableChannels
     .filter((row) => !grantedChannelIds.has(row.id))
-    .filter((row) => !normalizedMemberQuery || `${row.name} 聊天组 群聊 动态组`.toLowerCase().includes(normalizedMemberQuery))
+    .filter((row) => !normalizedMemberQuery || `${row.name} 聊天组 群聊 动态组 chat group channel dynamic`.toLowerCase().includes(normalizedMemberQuery))
     .slice(0, 6)
   const matchingMemberViews = availableMemberViews
     .filter((row) => !(row.isLocked && grantedViewIds.has(row.id)))
-    .filter((row) => !normalizedMemberQuery || `${row.name} 成员视图 动态组 快捷名单`.toLowerCase().includes(normalizedMemberQuery))
+    .filter((row) => !normalizedMemberQuery || `${row.name} 成员视图 动态组 快捷名单 member view dynamic group list`.toLowerCase().includes(normalizedMemberQuery))
     .slice(0, 6)
   const matchingMembers = workspaceMembers
     .filter((row) => row.id !== ownerId && !grantedAccountIds.has(row.id))
@@ -485,7 +488,7 @@ export function WorkspaceAccess({
     <ShareSelect
       value={role}
       options={effectiveRoleOptions}
-      ariaLabel="权限"
+      ariaLabel={t('share.access.roleAria')}
       placement="bottom-end"
       minMenuWidth={208}
       onChange={(next) => setRole(next)}
@@ -496,7 +499,7 @@ export function WorkspaceAccess({
     <ShareSelect
       value={externalRole}
       options={effectiveExternalRoleOptions}
-      ariaLabel="外部协作者权限"
+      ariaLabel={t('share.access.externalRoleAria')}
       placement="bottom-end"
       minMenuWidth={208}
       onChange={(next) => setExternalRole(next)}
@@ -529,13 +532,13 @@ export function WorkspaceAccess({
       }
     }
     for (const anc of inheritance.ancestors) {
-      const sourceTitle = anc.title?.trim() || '上级内容'
+      const sourceTitle = anc.title?.trim() || t('share.access.parentFallback')
       if (anc.scope === 'workspace') {
         upsert({
           key: 'workspace_members',
           kind: 'workspace_members',
           id: 'workspace_members',
-          name: '全部空间成员',
+          name: t('share.access.allWorkspaceMembers'),
           role: anc.memberDefaultRole === 'editor' ? 'editor' : 'viewer',
           sourceTitle,
         })
@@ -580,7 +583,7 @@ export function WorkspaceAccess({
   return (
     <div className="fsdb-share-link-section" data-testid="fsdb-share-members">
       <div className="fsdb-share-collab-summary">
-        <span>可见范围</span>
+        <span>{t('share.access.visibilityScope')}</span>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <strong className={`fsdb-share-scope is-${shownScope}`} data-testid="fsdb-share-scope"><ScopeMark scope={shownScope} /></strong>
           {hasExternalCollaborator ? (
@@ -594,7 +597,7 @@ export function WorkspaceAccess({
                 color: 'var(--biu-color-text-muted)',
               }}
             >
-              含外部协作者
+              {t('share.access.hasExternalPill')}
             </span>
           ) : null}
         </div>
@@ -604,7 +607,11 @@ export function WorkspaceAccess({
           style={{ fontSize: 12, color: 'var(--biu-color-text-muted)', marginTop: 4, lineHeight: 1.5 }}
           data-testid="fsdb-share-agent-roles-hint"
         >
-          代理权限：<strong>可查看</strong>可查看记录并 Fork 为自己的代理；<strong>可编辑</strong>可改名与调整配置，仅创建者本人可直接对话与操作。
+          {t('share.access.agentRolesLead')}
+          <strong>{t('share.role.viewer')}</strong>
+          {t('share.access.agentRolesViewer')}
+          <strong>{t('share.role.editor')}</strong>
+          {t('share.access.agentRolesEditor')}
         </div>
       ) : null}
       {isPluginCollection ? (
@@ -612,7 +619,13 @@ export function WorkspaceAccess({
           style={{ fontSize: 12, color: 'var(--biu-color-text-muted)', marginTop: 4, lineHeight: 1.5 }}
           data-testid="fsdb-share-plugin-roles-hint"
         >
-          插件权限：<strong>可查看</strong>可在自己账号下独立运行或停止（不影响他人）；<strong>可编辑</strong>可修改介绍、源码并重新安装（重装会影响所有运行中的成员）；<strong>可管理</strong>可卸载或删除插件（会停止所有成员的运行）。
+          {t('share.access.pluginRolesLead')}
+          <strong>{t('share.role.viewer')}</strong>
+          {t('share.access.pluginRolesViewer')}
+          <strong>{t('share.role.editor')}</strong>
+          {t('share.access.pluginRolesEditor')}
+          <strong>{t('share.role.manager')}</strong>
+          {t('share.access.pluginRolesManager')}
         </div>
       ) : null}
       {isMcpCollection ? (
@@ -620,7 +633,13 @@ export function WorkspaceAccess({
           style={{ fontSize: 12, color: 'var(--biu-color-text-muted)', marginTop: 4, lineHeight: 1.5 }}
           data-testid="fsdb-share-mcp-roles-hint"
         >
-          MCP 权限：<strong>可查看</strong>可在自己账号下独立启用或停用（不影响他人）；<strong>可编辑</strong>可修改连接配置与工具过滤（会影响所有使用者）；<strong>可管理</strong>可删除该服务器（会断开所有人的连接）。
+          {t('share.access.mcpRolesLead')}
+          <strong>{t('share.role.viewer')}</strong>
+          {t('share.access.mcpRolesViewer')}
+          <strong>{t('share.role.editor')}</strong>
+          {t('share.access.mcpRolesEditor')}
+          <strong>{t('share.role.manager')}</strong>
+          {t('share.access.mcpRolesManager')}
         </div>
       ) : null}
       {isSkillCollection ? (
@@ -628,7 +647,13 @@ export function WorkspaceAccess({
           style={{ fontSize: 12, color: 'var(--biu-color-text-muted)', marginTop: 4, lineHeight: 1.5 }}
           data-testid="fsdb-share-skill-roles-hint"
         >
-          技能权限：<strong>可查看</strong>可在自己账号下独立启用或停用（不影响他人）；<strong>可编辑</strong>可修改技能正文与附件（会影响所有使用者）；<strong>可管理</strong>可删除该技能（影响所有使用者）。
+          {t('share.access.skillRolesLead')}
+          <strong>{t('share.role.viewer')}</strong>
+          {t('share.access.skillRolesViewer')}
+          <strong>{t('share.role.editor')}</strong>
+          {t('share.access.skillRolesEditor')}
+          <strong>{t('share.role.manager')}</strong>
+          {t('share.access.skillRolesManager')}
         </div>
       ) : null}
       {statusNotice ? (
@@ -649,7 +674,9 @@ export function WorkspaceAccess({
             background: 'var(--biu-color-surface)',
           }}
         >
-          <div style={{ fontSize: 12, fontWeight: 600 }}>待审批申请（{pendingRequests.length}）</div>
+          <div style={{ fontSize: 12, fontWeight: 600 }}>
+            {t('share.access.pendingRequestsTitle', { count: pendingRequests.length })}
+          </div>
           {pendingRequests.map((req) => {
             const chosenRole = requestRoles[req.id] ?? req.requestedRole
             const busy = requestBusyId === req.id
@@ -667,7 +694,8 @@ export function WorkspaceAccess({
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
                     {renderShareAvatar(req.requesterId || req.requesterName, req.requesterAvatar, { extraClass: 'is-sm', size: 22 })}
                     <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      <strong>{req.requesterName}</strong> 申请{roleLabel(req.requestedRole)}
+                      <strong>{req.requesterName}</strong>
+                      {t('share.access.requestedRoleSuffix', { role: localizedRoleActionLabel(req.requestedRole, t) })}
                     </span>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
@@ -675,7 +703,7 @@ export function WorkspaceAccess({
                       inline
                       value={chosenRole}
                       options={roleOpts}
-                      ariaLabel={`调整 ${req.requesterName} 的授予角色`}
+                      ariaLabel={t('share.access.adjustRequestRoleAria', { name: req.requesterName })}
                       placement="bottom-end"
                       minMenuWidth={170}
                       onChange={(next) => {
@@ -696,11 +724,11 @@ export function WorkspaceAccess({
                             try {
                               await decideAccessRequest(req.id, { decision: 'approve', grantedRole: chosenRole })
                               setPendingRequests((prev) => prev.filter((item) => item.id !== req.id))
-                              setStatusNotice(`已同意 ${req.requesterName} 的权限申请`)
+                              setStatusNotice(t('share.access.approveNotice', { name: req.requesterName }))
                               emitFsdbEvent(FSDB_SHARES_CHANGE_EVENT)
                               await load()
                             } catch (err) {
-                              setError(err instanceof Error ? err.message : '审批失败')
+                              setError(err instanceof Error ? err.message : t('share.access.decisionFailed'))
                             }
                           },
                           () => setRequestBusyId(''),
@@ -717,7 +745,7 @@ export function WorkspaceAccess({
                         cursor: busy ? 'wait' : 'pointer',
                       }}
                     >
-                      同意
+                      {t('share.access.approve')}
                     </button>
                     <button
                       type="button"
@@ -731,9 +759,9 @@ export function WorkspaceAccess({
                             try {
                               await decideAccessRequest(req.id, { decision: 'reject' })
                               setPendingRequests((prev) => prev.filter((item) => item.id !== req.id))
-                              setStatusNotice(`已拒绝 ${req.requesterName} 的权限申请`)
+                              setStatusNotice(t('share.access.rejectNotice', { name: req.requesterName }))
                             } catch (err) {
-                              setError(err instanceof Error ? err.message : '审批失败')
+                              setError(err instanceof Error ? err.message : t('share.access.decisionFailed'))
                             }
                           },
                           () => setRequestBusyId(''),
@@ -750,12 +778,14 @@ export function WorkspaceAccess({
                         cursor: busy ? 'wait' : 'pointer',
                       }}
                     >
-                      拒绝
+                      {t('share.access.reject')}
                     </button>
                   </div>
                 </div>
                 {req.note ? (
-                  <div style={{ color: 'var(--biu-color-text-muted)', paddingLeft: 28 }}>留言：{req.note}</div>
+                  <div style={{ color: 'var(--biu-color-text-muted)', paddingLeft: 28 }}>
+                    {t('share.access.requestNote', { note: req.note })}
+                  </div>
                 ) : null}
               </div>
             )
@@ -765,18 +795,30 @@ export function WorkspaceAccess({
       {canManage ? (
         <div className="fsdb-share-inherit-row" data-testid="fsdb-share-general-access">
           <span>
-            <strong>通用访问</strong>
-            <em>{isMembersOpen ? '空间内所有成员均可访问（不影响下方个人/外链授权）' : '仅所有者与下方受邀人员可访问'}</em>
+            <strong>{t('share.access.generalAccessTitle')}</strong>
+            <em>
+              {isMembersOpen
+                ? t('share.access.generalAccessMembersDesc')
+                : t('share.access.generalAccessPrivateDesc')}
+            </em>
           </span>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <ShareSelect
               inline
               value={isMembersOpen ? 'members' : 'private'}
               options={[
-                { value: 'private', label: '仅受邀人员', hint: '仅所有者与受邀成员可访问' },
-                { value: 'members', label: '空间全员', hint: '空间内所有成员均可访问' },
+                {
+                  value: 'private',
+                  label: t('share.access.generalAccessPrivateLabel'),
+                  hint: t('share.access.generalAccessPrivateHint'),
+                },
+                {
+                  value: 'members',
+                  label: t('share.access.generalAccessMembersLabel'),
+                  hint: t('share.access.generalAccessMembersHint'),
+                },
               ]}
-              ariaLabel="通用访问范围"
+              ariaLabel={t('share.access.generalAccessScopeAria')}
               placement="bottom-end"
               minMenuWidth={180}
               onChange={(next) => {
@@ -790,7 +832,7 @@ export function WorkspaceAccess({
                 inline
                 value={isAgentCollection && !policy.allowAgentEditShare ? 'viewer' : memberDefaultRole}
                 options={effectiveMemberDefaultRoleOptions}
-                ariaLabel="空间全员默认权限"
+                ariaLabel={t('share.access.generalAccessDefaultRoleAria')}
                 placement="bottom-end"
                 minMenuWidth={190}
                 onChange={(next) => {
@@ -806,17 +848,19 @@ export function WorkspaceAccess({
       {inheritance.hasParent ? (
         <div className="fsdb-share-inherit-row" data-testid="fsdb-share-inherit">
           <span>
-            <strong>继承上级权限</strong>
+            <strong>{t('share.popover.inheritTitle')}</strong>
             <em>
               {inheritance.mode === 'inherit'
-                ? `自动沿用${inheritance.parentTitle ? `「${inheritance.parentTitle}」` : '上级内容'}的通用访问、协作者与公开分享（本条可额外叠加）`
-                : '已断开继承，按本条独立设置生效'}
+                ? inheritance.parentTitle
+                  ? t('share.access.inheritActiveWithParent', { parent: inheritance.parentTitle })
+                  : t('share.access.inheritActiveFallback')
+                : t('share.access.inheritBroken')}
             </em>
           </span>
           <ShareToggle
             on={inheritance.mode === 'inherit'}
             disabled={inheritanceBusy}
-            label="继承上级权限"
+            label={t('share.popover.inheritTitle')}
             testId="fsdb-share-inherit-toggle"
             onChange={(on) => void toggleInheritance(on)}
           />
@@ -826,7 +870,7 @@ export function WorkspaceAccess({
       {inheritedEntries.length > 0 ? (
         <section className="fsdb-share-collab-section is-inherited" data-testid="fsdb-share-inherited">
           <div className="fsdb-share-section-head">
-            <h3>继承自上级</h3>
+            <h3>{t('share.access.inheritedSectionTitle')}</h3>
             <span className="fsdb-share-section-count">{inheritedEntries.length}</span>
           </div>
           <ul className="fsdb-share-collaborators">
@@ -847,15 +891,17 @@ export function WorkspaceAccess({
                   <strong>{row.name}</strong>
                   <em>
                     {row.kind === 'workspace_members'
-                      ? `空间全员 · 来自「${row.sourceTitle}」`
+                      ? t('share.access.inheritedWorkspaceSource', { source: row.sourceTitle })
                       : row.kind === 'member_view'
-                        ? `锁定成员视图 · 来自「${row.sourceTitle}」`
+                        ? t('share.access.inheritedViewSource', { source: row.sourceTitle })
                         : row.kind === 'channel'
-                          ? `聊天组 · 来自「${row.sourceTitle}」`
-                          : `${row.memberKind === 'member' ? '空间成员' : '外部协作者'} · 来自「${row.sourceTitle}」`}
+                          ? t('share.access.inheritedChannelSource', { source: row.sourceTitle })
+                          : row.memberKind === 'member'
+                            ? t('share.access.inheritedMemberSource', { source: row.sourceTitle })
+                            : t('share.access.inheritedExternalSource', { source: row.sourceTitle })}
                   </em>
                 </span>
-                <span className="fsdb-share-collaborator-role">{roleLabel(row.role)}</span>
+                <span className="fsdb-share-collaborator-role">{localizedRoleActionLabel(row.role, t)}</span>
               </li>
             ))}
           </ul>
@@ -864,7 +910,7 @@ export function WorkspaceAccess({
 
       <section className="fsdb-share-collab-section">
         <div className="fsdb-share-section-head">
-          <h3>内部协作者</h3>
+          <h3>{t('share.access.internalSectionTitle')}</h3>
           {internalCount > 0 ? <span className="fsdb-share-section-count">{internalCount}</span> : null}
         </div>
         <ul className="fsdb-share-collaborators">
@@ -881,7 +927,7 @@ export function WorkspaceAccess({
                     inline
                     value={row.role as ShareRole}
                     options={effectiveRoleOptions}
-                    ariaLabel={`调整 ${row.name} 的权限`}
+                    ariaLabel={t('share.access.adjustRoleAria', { name: row.name })}
                     placement="bottom-end"
                     minMenuWidth={208}
                     onChange={(next) => {
@@ -891,14 +937,14 @@ export function WorkspaceAccess({
                     }}
                   />
                 ) : (
-                  <span className="fsdb-share-collaborator-role">{roleLabel(row.role)}</span>
+                  <span className="fsdb-share-collaborator-role">{localizedRoleActionLabel(row.role, t)}</span>
                 )}
                 {canRevoke ? (
                   <button
                     type="button"
                     className="fsdb-share-remove"
-                    title="移除协作者"
-                    aria-label={`移除 ${row.name}`}
+                    title={t('share.access.removeCollaboratorTitle')}
+                    aria-label={t('share.access.removeSubjectAria', { name: row.name })}
                     onClick={() => void revoke('account', row.id)}
                   >
                     <XMarkIcon aria-hidden className="size-3.5" />
@@ -913,13 +959,13 @@ export function WorkspaceAccess({
             return (
               <li key={`member_view:${row.id}`}>
                 <span className="fsdb-share-avatar is-view" aria-hidden><LockClosedIcon className="size-3.5" /></span>
-                <span className="fsdb-share-collaborator-copy"><strong>{row.name}</strong><em>锁定成员视图 · 动态同步</em></span>
+                <span className="fsdb-share-collaborator-copy"><strong>{row.name}</strong><em>{t('share.access.lockedViewMeta')}</em></span>
                 {canEdit ? (
                   <ShareSelect
                     inline
                     value={(row.role || 'editor') as ShareRole}
                     options={effectiveRoleOptions}
-                    ariaLabel={`调整 ${row.name} 的权限`}
+                    ariaLabel={t('share.access.adjustRoleAria', { name: row.name })}
                     placement="bottom-end"
                     minMenuWidth={208}
                     onChange={(next) => {
@@ -929,10 +975,16 @@ export function WorkspaceAccess({
                     }}
                   />
                 ) : (
-                  <span className="fsdb-share-collaborator-role">{roleLabel(row.role)}</span>
+                  <span className="fsdb-share-collaborator-role">{localizedRoleActionLabel(row.role, t)}</span>
                 )}
                 {canRevoke ? (
-                  <button type="button" className="fsdb-share-remove" title="移除成员视图授权" aria-label={`移除 ${row.name}`} onClick={() => void revoke('member_view', row.id)}>
+                  <button
+                    type="button"
+                    className="fsdb-share-remove"
+                    title={t('share.access.removeViewTitle')}
+                    aria-label={t('share.access.removeSubjectAria', { name: row.name })}
+                    onClick={() => void revoke('member_view', row.id)}
+                  >
                     <XMarkIcon aria-hidden className="size-3.5" />
                   </button>
                 ) : null}
@@ -947,14 +999,14 @@ export function WorkspaceAccess({
                 <span className="fsdb-share-avatar is-view" aria-hidden><ChatBubbleLeftRightIcon className="size-3.5" /></span>
                 <span className="fsdb-share-collaborator-copy">
                   <strong>{row.name}</strong>
-                  <em>聊天组 · 动态同步（退群自动失效）</em>
+                  <em>{t('share.access.channelMeta')}</em>
                 </span>
                 {canEdit ? (
                   <ShareSelect
                     inline
                     value={(row.role || 'editor') as ShareRole}
                     options={effectiveRoleOptions}
-                    ariaLabel={`调整 ${row.name} 的权限`}
+                    ariaLabel={t('share.access.adjustRoleAria', { name: row.name })}
                     placement="bottom-end"
                     minMenuWidth={208}
                     onChange={(next) => {
@@ -964,17 +1016,23 @@ export function WorkspaceAccess({
                     }}
                   />
                 ) : (
-                  <span className="fsdb-share-collaborator-role">{roleLabel(row.role)}</span>
+                  <span className="fsdb-share-collaborator-role">{localizedRoleActionLabel(row.role, t)}</span>
                 )}
                 {canRevoke ? (
-                  <button type="button" className="fsdb-share-remove" title="移除聊天组授权" aria-label={`移除 ${row.name}`} onClick={() => void revoke('channel', row.id)}>
+                  <button
+                    type="button"
+                    className="fsdb-share-remove"
+                    title={t('share.access.removeChannelTitle')}
+                    aria-label={t('share.access.removeSubjectAria', { name: row.name })}
+                    onClick={() => void revoke('channel', row.id)}
+                  >
                     <XMarkIcon aria-hidden className="size-3.5" />
                   </button>
                 ) : null}
               </li>
             )
           })}
-          {!internalCount ? <li className="is-empty">尚未添加内部协作者</li> : null}
+          {!internalCount ? <li className="is-empty">{t('share.access.internalEmpty')}</li> : null}
         </ul>
         {canManage ? (
           <div className="fsdb-share-invite-row">
@@ -983,12 +1041,12 @@ export function WorkspaceAccess({
                 className="fsdb-share-link-field"
                 type="search"
                 role="combobox"
-                aria-label="搜索空间成员、成员视图或聊天组"
+                aria-label={t('share.access.searchPlaceholder')}
                 aria-expanded={memberPickerOpen}
                 aria-controls="fsdb-share-member-options"
                 autoComplete="off"
                 value={memberQuery}
-                placeholder="搜索空间成员、成员视图或聊天组"
+                placeholder={t('share.access.searchPlaceholder')}
                 data-testid="fsdb-share-member-search"
                 onFocus={() => setMemberPickerOpen(true)}
                 onBlur={() => window.setTimeout(() => setMemberPickerOpen(false), 120)}
@@ -1019,7 +1077,7 @@ export function WorkspaceAccess({
                       </span>
                       <span className="fsdb-share-member-option-copy">
                         <strong>{row.name}</strong>
-                        <em>{`聊天组 · ${row.memberCount} 人 · 动态同步（退群自动失效）`}</em>
+                        <em>{t('share.access.channelOptionMeta', { count: row.memberCount })}</em>
                       </span>
                     </button>
                   ))}
@@ -1042,7 +1100,11 @@ export function WorkspaceAccess({
                       </span>
                       <span className="fsdb-share-member-option-copy">
                         <strong>{row.name}</strong>
-                        <em>{row.isLocked ? `动态组 · ${row.memberCount} 人 · 自动同步` : `快捷名单 · 按当前 ${row.memberCount} 人展开`}</em>
+                        <em>
+                          {row.isLocked
+                            ? t('share.access.lockedViewOptionMeta', { count: row.memberCount })
+                            : t('share.access.unlockedViewOptionMeta', { count: row.memberCount })}
+                        </em>
                       </span>
                     </button>
                   ))}
@@ -1066,7 +1128,9 @@ export function WorkspaceAccess({
                       </span>
                     </button>
                   ))}
-                  {!matchingChannels.length && !matchingMemberViews.length && !matchingMembers.length ? <p>没有可添加的成员、成员视图或聊天组</p> : null}
+                  {!matchingChannels.length && !matchingMemberViews.length && !matchingMembers.length ? (
+                    <p>{t('share.access.noSearchMatches')}</p>
+                  ) : null}
                 </div>
               ) : null}
             </div>
@@ -1081,14 +1145,14 @@ export function WorkspaceAccess({
               } else {
                 void grant({ email: selectedTarget.email }, 'internal')
               }
-            }}>添加</button>
+            }}>{t('share.access.add')}</button>
           </div>
         ) : null}
       </section>
 
       <section className="fsdb-share-collab-section is-external">
         <div className="fsdb-share-section-head">
-          <h3>外部协作者</h3>
+          <h3>{t('share.access.externalSectionTitle')}</h3>
           {externalCount > 0 ? <span className="fsdb-share-section-count">{externalCount}</span> : null}
         </div>
         <ul className="fsdb-share-collaborators">
@@ -1104,7 +1168,7 @@ export function WorkspaceAccess({
                     inline
                     value={row.role as ShareRole}
                     options={effectiveExternalRoleOptions}
-                    ariaLabel={`调整 ${row.name} 的权限`}
+                    ariaLabel={t('share.access.adjustRoleAria', { name: row.name })}
                     placement="bottom-end"
                     minMenuWidth={208}
                     onChange={(next) => {
@@ -1112,14 +1176,14 @@ export function WorkspaceAccess({
                     }}
                   />
                 ) : (
-                  <span className="fsdb-share-collaborator-role">{roleLabel(row.role)}</span>
+                  <span className="fsdb-share-collaborator-role">{localizedRoleActionLabel(row.role, t)}</span>
                 )}
                 {canRevoke ? (
                   <button
                     type="button"
                     className="fsdb-share-remove"
-                    title="移除协作者"
-                    aria-label={`移除 ${row.name}`}
+                    title={t('share.access.removeCollaboratorTitle')}
+                    aria-label={t('share.access.removeSubjectAria', { name: row.name })}
                     onClick={() => void revoke('account', row.id)}
                   >
                     <XMarkIcon aria-hidden className="size-3.5" />
@@ -1128,7 +1192,7 @@ export function WorkspaceAccess({
               </li>
             )
           })}
-          {!externalCount ? <li className="is-empty">尚未添加外部协作者</li> : null}
+          {!externalCount ? <li className="is-empty">{t('share.access.externalEmpty')}</li> : null}
         </ul>
         {canManage ? (
           policy.allowExternalShare ? (
@@ -1138,7 +1202,7 @@ export function WorkspaceAccess({
                   className="fsdb-share-link-field"
                   type="email"
                   value={email}
-                  placeholder="输入外部账号邮箱"
+                  placeholder={t('share.access.externalEmailPlaceholder')}
                   data-testid="fsdb-share-member-email"
                   onChange={(event) => setEmail(event.target.value)}
                 />
@@ -1149,20 +1213,29 @@ export function WorkspaceAccess({
                   disabled={!email.trim()}
                   onClick={() => void grant({ email: email.trim() }, 'external', externalRole)}
                 >
-                  添加
+                  {t('share.access.add')}
                 </button>
               </div>
               <div className="fsdb-share-guest-row" data-testid="fsdb-share-guest">
                 <span className="fsdb-share-guest-info">
                   <span className="fsdb-share-guest-icon" aria-hidden><LinkIcon className="size-3.5" /></span>
-                  <span><strong>临时访客</strong><em>{guestUrl ? '链接有效期 24 小时' : '无需注册，仅可访问此内容'}</em></span>
+                  <span>
+                    <strong>{t('share.access.guestTitle')}</strong>
+                    <em>{guestUrl ? t('share.access.guestExpires') : t('share.access.guestDesc')}</em>
+                  </span>
                 </span>
-                <button type="button" onClick={() => void createGuestLink()}>{guestCopied ? '已复制' : guestUrl ? '重新生成' : '生成链接'}</button>
+                <button type="button" onClick={() => void createGuestLink()}>
+                  {guestCopied
+                    ? t('share.popover.copied')
+                    : guestUrl
+                      ? t('share.access.guestRegenerate')
+                      : t('share.access.guestGenerate')}
+                </button>
               </div>
             </>
           ) : (
             <p className="fsdb-share-copy-note" data-testid="fsdb-share-external-disabled">
-              当前空间已在「设置 → 工作区 → 权限」中关闭该数据类型的外部分享。
+              {t('share.access.externalDisabled')}
             </p>
           )
         ) : null}

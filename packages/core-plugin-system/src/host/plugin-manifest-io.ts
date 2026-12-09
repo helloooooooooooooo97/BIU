@@ -1,4 +1,5 @@
 import { hostPluginDevDir, hostPluginDir, hostPluginVersionsDir } from '@biu/host-runtime/env'
+import { normalizePluginLocaleFileKey, type PluginContributes } from '@biu/host-hub'
 import { existsSync, readFileSync, type Dirent } from 'node:fs'
 import { access, cp, lstat, mkdir, readdir, readFile, readlink, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
@@ -14,11 +15,7 @@ import {
   type StoreState,
 } from './plugin-store-types.ts'
 
-export type StoreManifestContributes = {
-  blocks?: string[]
-  views?: string[]
-  tab?: boolean
-}
+export type StoreManifestContributes = PluginContributes
 
 export type PluginCreateInput = {
   id: string
@@ -70,7 +67,7 @@ export function parseTags(value: unknown): string[] {
   return [...new Set(list.map((item) => String(item).trim()).filter(Boolean))]
 }
 
-function parseContributes(raw: unknown): StoreManifestContributes | undefined {
+export function parseContributes(raw: unknown): StoreManifestContributes | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
   const rec = raw as Record<string, unknown>
   const blocks = Array.isArray(rec.blocks) ? [...new Set(rec.blocks.map((x) => String(x ?? '').trim()).filter(Boolean))] : undefined
@@ -81,11 +78,24 @@ function parseContributes(raw: unknown): StoreManifestContributes | undefined {
       : typeof rec.window === 'boolean'
         ? rec.window
         : undefined
-  if (!blocks?.length && !views?.length && tab === undefined) return undefined
+  const tabTitle = typeof rec.tabTitle === 'string' && rec.tabTitle.trim() ? rec.tabTitle.trim() : undefined
+  let titles: Record<string, string> | undefined
+  if (rec.titles && typeof rec.titles === 'object' && !Array.isArray(rec.titles)) {
+    const out: Record<string, string> = {}
+    for (const [k, v] of Object.entries(rec.titles as Record<string, unknown>)) {
+      const ck = k.trim()
+      const cv = typeof v === 'string' ? v.trim() : ''
+      if (ck && cv) out[ck] = cv
+    }
+    if (Object.keys(out).length > 0) titles = out
+  }
+  if (!blocks?.length && !views?.length && tab === undefined && !tabTitle && !titles) return undefined
   return {
     ...(blocks?.length ? { blocks } : {}),
     ...(views?.length ? { views } : {}),
     ...(tab !== undefined ? { tab } : {}),
+    ...(tabTitle ? { tabTitle } : {}),
+    ...(titles ? { titles } : {}),
   }
 }
 
@@ -132,7 +142,12 @@ export function parseStoreManifest(raw: unknown): StoreManifestFields {
     {
       id,
       name,
-      blurb: data.blurb != null ? String(data.blurb) : undefined,
+      blurb:
+        data.blurb != null
+          ? String(data.blurb)
+          : data.description != null
+            ? String(data.description)
+            : undefined,
       version: data.version != null ? String(data.version) : undefined,
       minAppVersion:
         data.minAppVersion != null
@@ -280,7 +295,8 @@ export function validateJsonIfNeeded(
   manifestGuard?: { pluginId: string; allowBuiltinMutation: boolean },
 ) {
   const lower = rel.toLowerCase()
-  if (lower !== 'manifest.json' && lower !== 'package.json') return
+  const isLocaleJson = lower.startsWith('locales/') && lower.endsWith('.json')
+  if (lower !== 'manifest.json' && lower !== 'package.json' && !isLocaleJson) return
   let parsed: unknown
   try {
     parsed = JSON.parse(content)
@@ -302,6 +318,46 @@ export function validateJsonIfNeeded(
     if (obj.builtin === true && !manifestGuard.allowBuiltinMutation) {
       throw new Error('只有超级管理员可以更改内置插件')
     }
+  }
+}
+
+export async function copyPluginLocales(sandbox: string, dest: string) {
+  const fromDir = join(sandbox, 'locales')
+  if (!(await pathExists(fromDir))) return
+  let names: string[]
+  try {
+    names = await readdir(fromDir)
+  } catch (error) {
+    if (isNotFound(error)) return
+    throw error
+  }
+  const destDir = join(dest, 'locales')
+  let created = false
+  for (const name of names.sort()) {
+    const localeKey = normalizePluginLocaleFileKey(name)
+    if (!localeKey) continue
+    const from = join(fromDir, name)
+    let st
+    try {
+      st = await stat(from)
+    } catch (error) {
+      if (isNotFound(error)) continue
+      throw error
+    }
+    if (!st.isFile()) continue
+    const raw = await readFile(from, 'utf8')
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      continue
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue
+    if (!created) {
+      await mkdir(destDir, { recursive: true })
+      created = true
+    }
+    await writeFile(join(destDir, `${localeKey}.json`), raw, 'utf8')
   }
 }
 
@@ -385,6 +441,18 @@ export async function hashInstalledPluginCode(dir: string): Promise<string | und
       throw error
     }
     hash.update(`${asset.rel}\0`)
+    hash.update(buf)
+  }
+  const localeFiles = await collectAssetFilesForHash(join(dir, 'locales'), 'locales')
+  for (const localeFile of localeFiles) {
+    let buf: Buffer
+    try {
+      buf = await readFile(localeFile.full)
+    } catch (error) {
+      if (isNotFound(error)) continue
+      throw error
+    }
+    hash.update(`${localeFile.rel}\0`)
     hash.update(buf)
   }
   return hash.digest('hex').slice(0, 12)

@@ -27,6 +27,8 @@ import {
 } from '@heroicons/react/16/solid'
 import { useState, type ComponentType, type CSSProperties } from 'react'
 import { ensureTagChipStyle, HeadlessPopover, TagChipCloseMark, overlayZ, tagTone } from '@biu/biu-ui'
+import { useT } from '@biu/public-i18n/react'
+import { PICK_I18N_NS, tPick } from './locales/index.ts'
 import type { PickRef } from './types.ts'
 import { chipCaption, chipLabel } from './types.ts'
 
@@ -182,6 +184,7 @@ export function PickKindGlyph({ kind, hint, type }: { kind: string; hint?: strin
 }
 
 export function PickChipLabel({ pick }: { pick: PickRef }) {
+  useT(PICK_I18N_NS)
   const { name, span } = chipCaption(pick)
   const field = pick.field ? pick.label?.trim() || pick.field : ''
   const host = pick.field ? pick.title?.trim() ?? '' : ''
@@ -205,21 +208,21 @@ export function PickChipLabel({ pick }: { pick: PickRef }) {
 }
 
 const INSPECT_FIELDS = [
-  ['kind', '类型', 'tag'],
-  ['id', 'ID', 'id'],
-  ['label', '名称', 'text'],
-  ['title', '页面', 'page'],
-  ['path', '路径', 'file'],
-  ['plugin', '插件', 'plugin'],
-  ['field', '字段', 'tag'],
-  ['action', '动作', 'action'],
-  ['route', '路由', 'file'],
-  ['selection', '选区', 'text'],
-  ['element', '节点', 'text'],
-  ['text', '源码', 'text'],
-  ['start_line', '起行', 'id'],
-  ['end_line', '止行', 'id'],
-  ['insert', '插入点', 'id'],
+  ['kind', 'inspect.field.kind', 'tag'],
+  ['id', 'inspect.field.id', 'id'],
+  ['label', 'inspect.field.label', 'text'],
+  ['title', 'inspect.field.title', 'page'],
+  ['path', 'inspect.field.path', 'file'],
+  ['plugin', 'inspect.field.plugin', 'plugin'],
+  ['field', 'inspect.field.field', 'tag'],
+  ['action', 'inspect.field.action', 'action'],
+  ['route', 'inspect.field.route', 'file'],
+  ['selection', 'inspect.field.selection', 'text'],
+  ['element', 'inspect.field.element', 'text'],
+  ['text', 'inspect.field.text', 'text'],
+  ['start_line', 'inspect.field.start_line', 'id'],
+  ['end_line', 'inspect.field.end_line', 'id'],
+  ['insert', 'inspect.field.insert', 'id'],
 ] as const
 
 const INSPECT_STYLE_ID = 'biu-pick-chip-data'
@@ -283,13 +286,13 @@ export function pickInspectCard(ref: PickRef) {
     stack: boolean
     jump: boolean
   }[] = []
-  for (const [key, label, glyph] of INSPECT_FIELDS) {
+  for (const [key, labelKey, glyph] of INSPECT_FIELDS) {
     const raw = ref[key]
     if (raw == null || raw === '') continue
     const value = String(raw)
     fields.push({
       key,
-      label,
+      label: tPick(labelKey),
       value,
       glyph,
       stack: value.includes('\n'),
@@ -299,8 +302,8 @@ export function pickInspectCard(ref: PickRef) {
   if (ref.cells?.length) {
     fields.push({
       key: 'cells',
-      label: '单元格',
-      value: `${ref.cells.length} 格`,
+      label: tPick('inspect.field.cells'),
+      value: tPick('inspect.cellsCount', { count: ref.cells.length }),
       glyph: 'tag',
       stack: false,
       jump: false,
@@ -327,6 +330,7 @@ function ensurePickInspectStyle() {
 }
 
 function PickChipData({ pick }: { pick: PickRef }) {
+  const t = useT(PICK_I18N_NS)
   ensurePickInspectStyle()
   const card = pickInspectCard(pick)
   return (
@@ -358,7 +362,7 @@ function PickChipData({ pick }: { pick: PickRef }) {
                   type="button"
                   className="pick-chip-data-jump"
                   data-testid="pick-chip-path-jump"
-                  aria-label={`在检查器打开 ${item.value}`}
+                  aria-label={t('inspect.openInInspector', { value: item.value })}
                   onPointerDown={(event) => {
                     event.preventDefault()
                     event.stopPropagation()
@@ -385,6 +389,7 @@ export function PickChip({
   onRemove?: () => void
   inspect?: boolean
 }) {
+  const t = useT(PICK_I18N_NS)
   ensureTagChipStyle()
   const [open, setOpen] = useState(false)
   const label = chipLabel(pick)
@@ -413,7 +418,7 @@ export function PickChip({
           role="button"
           tabIndex={-1}
           className="biu-tag-x"
-          aria-label={`移除 ${label}`}
+          aria-label={t('chip.remove', { label })}
           contentEditable={false}
           onMouseDown={(event) => event.preventDefault()}
           onClick={(event) => {

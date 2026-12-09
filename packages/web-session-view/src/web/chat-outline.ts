@@ -1,7 +1,11 @@
+import { t } from '@biu/public-i18n'
 import { emitAppEvent } from '@biu/web-client/app-events'
 import { readStorageString, writeStorageString } from '@biu/web-client/client-storage'
 import { createExternalStore } from '@biu/web-client/external-store'
+import { SESSION_VIEW_I18N_NS, ensureSessionViewLocales } from './locales/index.ts'
 import type { ChatNode } from './session-project.ts'
+
+ensureSessionViewLocales()
 
 export type ChatOutlineFilter = 'user' | 'all'
 
@@ -61,7 +65,7 @@ export function setChatOutlineFilter(filter: ChatOutlineFilter) {
 
 export function outlinePreview(text: string, max = 48): string {
   const one = text.replace(/\s+/g, ' ').trim()
-  if (!one) return '空消息'
+  if (!one) return t('outline.emptyMessage', undefined, { ns: SESSION_VIEW_I18N_NS })
   return one.length > max ? `${one.slice(0, max)}…` : one
 }
 

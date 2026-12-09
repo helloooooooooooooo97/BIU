@@ -10,6 +10,9 @@ import {
   type KeyboardEvent,
   type MouseEvent,
 } from 'react'
+import { t as i18nT } from '@biu/public-i18n'
+import { useI18n } from '@biu/public-i18n/react'
+import './locales/index.ts'
 import {
   BellIcon,
   ClockIcon,
@@ -165,14 +168,14 @@ type UnifiedSearchEntry =
   | { kind: 'catalog'; offer: EnrichedOffer }
   | { kind: 'hit'; hit: SearchHit }
 
-function greetingForHour(hour: number) {
-  if (hour >= 5 && hour < 11) return '早上好'
-  if (hour >= 11 && hour < 14) return '中午好'
-  if (hour >= 14 && hour < 18) return '下午好'
-  return '晚上好'
+function greetingKeyForHour(hour: number) {
+  if (hour >= 5 && hour < 11) return 'workbench.home.greeting.morning'
+  if (hour >= 11 && hour < 14) return 'workbench.home.greeting.noon'
+  if (hour >= 14 && hour < 18) return 'workbench.home.greeting.afternoon'
+  return 'workbench.home.greeting.evening'
 }
 
-function rowTitle(row: Record<string, unknown>, fallback = '未命名') {
+function rowTitle(row: Record<string, unknown>, fallback = i18nT('shell:workbench.home.unnamed')) {
   const raw = String(row.title ?? row.name ?? row.label ?? '').trim()
   return raw || fallback
 }
@@ -288,7 +291,7 @@ function parsePageRow(row: Record<string, unknown>): RecentPageRow | null {
   const banner = parseRecentBanner(row.banner) ?? undefined
   return {
     id,
-    title: rowTitle(row, '未命名页面'),
+    title: rowTitle(row, i18nT('shell:workbench.home.unnamedPage')),
     emoji: normalizeRecordIconValue(row.emoji) || undefined,
     ...(banner ? { banner } : {}),
     updatedAt: recordUpdatedAt(row),
@@ -304,7 +307,7 @@ function parseViewRow(row: Record<string, unknown>): RecentViewRow | null {
   const banner = parseRecentBanner(row.banner) ?? undefined
   return {
     id,
-    title: rowTitle(row, '未命名视图'),
+    title: rowTitle(row, i18nT('shell:workbench.home.unnamedView')),
     tablePath,
     viewId,
     ...(banner ? { banner } : {}),
@@ -319,7 +322,7 @@ function parseNoticeRow(row: Record<string, unknown>): RecentNoticeRow | null {
   const read = row.read === true || row.read === 'true'
   return {
     id,
-    title: rowTitle(row, String(row.body ?? '新通知').slice(0, 60)),
+    title: rowTitle(row, String(row.body ?? i18nT('shell:workbench.home.newNotice')).slice(0, 60)),
     read,
     href: typeof row.href === 'string' ? row.href.trim() : undefined,
     updatedAt: recordUpdatedAt(row),
@@ -386,18 +389,21 @@ export const WorkbenchDirectoryView = memo(function WorkbenchDirectoryView({
     leafId: string,
   ) => void
 }) {
+  const { t, locale } = useI18n('shell')
   const enrichedOffers = useMemo<EnrichedOffer[]>(
     () =>
-      homeOffers.map((item) => {
-        const meta = inspectorCollectionMeta(item.id, item.label, item.description)
-        return {
-          item,
-          path: meta.path,
-          group: meta.group,
-          description: meta.description,
-        }
-      }),
-    [homeOffers],
+      locale
+        ? homeOffers.map((item) => {
+            const meta = inspectorCollectionMeta(item.id, item.label, item.description)
+            return {
+              item,
+              path: meta.path,
+              group: meta.group,
+              description: meta.description,
+            }
+          })
+        : [],
+    [homeOffers, locale],
   )
 
   return (
@@ -410,12 +416,12 @@ export const WorkbenchDirectoryView = memo(function WorkbenchDirectoryView({
         }}
         fallback={
           <div className="inspector-empty-table-wrap">
-            <table className="inspector-empty-table" aria-label="数据目录">
+            <table className="inspector-empty-table" aria-label={t('workbench.tabs.directory')}>
               <thead>
                 <tr>
-                  <th scope="col">数据项</th>
-                  <th scope="col">分类</th>
-                  <th scope="col">作用与说明</th>
+                  <th scope="col">{t('workbench.home.tableCol.item')}</th>
+                  <th scope="col">{t('workbench.home.tableCol.group')}</th>
+                  <th scope="col">{t('workbench.home.tableCol.desc')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -608,7 +614,7 @@ async function fetchStarredRecordMeta(
 }
 
 async function createHomePageRequest(title?: string): Promise<{ ok: boolean; createdId: string | null }> {
-  const cleanTitle = (title ?? '').trim() || '未命名页面'
+  const cleanTitle = (title ?? '').trim() || i18nT('shell:workbench.home.unnamedPage')
   const res = await callApiResult(FSDB_CONTRACTS.create, {
     body: { path: '/pages', records: [{ title: cleanTitle }] },
   })
@@ -625,6 +631,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
   onOpenDirectory,
   hideNavRail = false,
 }: WorkbenchHomeProps) {
+  const { t, locale } = useI18n('shell')
   const workspaceProfile = useWorkspaceProfile()
   const isFullWidth = useSyncExternalStore(
     subscribePageWidth,
@@ -727,16 +734,18 @@ export const WorkbenchHome = memo(function WorkbenchHome({
 
   const enrichedOffers = useMemo<EnrichedOffer[]>(
     () =>
-      homeOffers.map((item) => {
-        const meta = inspectorCollectionMeta(item.id, item.label, item.description)
-        return {
-          item,
-          path: meta.path,
-          group: meta.group,
-          description: meta.description,
-        }
-      }),
-    [homeOffers],
+      locale
+        ? homeOffers.map((item) => {
+            const meta = inspectorCollectionMeta(item.id, item.label, item.description)
+            return {
+              item,
+              path: meta.path,
+              group: meta.group,
+              description: meta.description,
+            }
+          })
+        : [],
+    [homeOffers, locale],
   )
 
   const collectionLabelByPath = useMemo(() => {
@@ -782,14 +791,14 @@ export const WorkbenchHome = memo(function WorkbenchHome({
         title,
         ...(emoji ? { emoji } : {}),
         ...(banner ? { banner } : {}),
-        collectionLabel: collectionLabelByPath.get(item.path) || item.path.replace(/^\/+/, '') || '记录',
+        collectionLabel: collectionLabelByPath.get(item.path) || item.path.replace(/^\/+/, '') || t('workbench.home.recordFallback'),
       })
     }
 
     for (const item of starredViews) {
       if (item.path === '/_inspector-catalog' || item.viewId === COLLECTION_STAR_VIEW_ID) continue
       const viewHit = viewByKey.get(`${item.path}::${item.viewId}`)
-      const colLabel = collectionLabelByPath.get(item.path) || item.path.replace(/^\/+/, '') || '视图'
+      const colLabel = collectionLabelByPath.get(item.path) || item.path.replace(/^\/+/, '') || t('workbench.home.viewFallback')
       cards.push({
         key: `fav-view:${item.path}:${item.viewId}`,
         kind: 'view',
@@ -815,7 +824,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
     }
 
     return cards
-  }, [agentBanners, collectionLabelByPath, pinnedAgents, recentPages, recentViews, sessions, starredMeta, starredRecords, starredViews])
+  }, [agentBanners, collectionLabelByPath, pinnedAgents, recentPages, recentViews, sessions, starredMeta, starredRecords, starredViews, t])
 
   const handleOpenFavoriteCard = useCallback(
     (card: FavoriteCard) => {
@@ -1108,7 +1117,10 @@ export const WorkbenchHome = memo(function WorkbenchHome({
   }
 
   const greetingName = (workspaceProfile.name || workspaceProfile.fallbackName || '').trim()
-  const greetingText = `${greetingForHour(new Date().getHours())}${greetingName ? `，${greetingName}` : ''}`
+  const greetingBase = t(greetingKeyForHour(new Date().getHours()))
+  const greetingText = greetingName
+    ? t('workbench.home.greetingWithName', { greeting: greetingBase, name: greetingName })
+    : greetingBase
   const unreadNoticeCount = recentNotices.filter((item) => !item.read).length
   const effectiveRightTab =
     rightCardTab === 'notices' && !recentNotices.length && recentViews.length ? 'views' : rightCardTab
@@ -1133,7 +1145,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
         <button
           type="button"
           className="workbench-home-search-icon"
-          aria-label="全局搜索"
+          aria-label={t('workbench.home.globalSearch')}
           aria-busy={busy}
           onClick={() => {
             setResultsDismissed(false)
@@ -1147,8 +1159,8 @@ export const WorkbenchHome = memo(function WorkbenchHome({
           type="text"
           className="workbench-home-search-input"
           value={query}
-          placeholder="搜索页面、视图、代理、标签、插件或数据目录…"
-          aria-label="全局搜索"
+          placeholder={t('workbench.home.searchPlaceholder')}
+          aria-label={t('workbench.home.globalSearch')}
           data-testid="workbench-home-search-input"
           onFocus={() => setResultsDismissed(false)}
           onChange={(event) => {
@@ -1165,15 +1177,15 @@ export const WorkbenchHome = memo(function WorkbenchHome({
         />
         {busy ? (
           <span className="workbench-home-search-status" aria-live="polite">
-            搜索中…
+            {t('workbench.home.searching')}
           </span>
         ) : null}
         {trimmedQuery || scope !== 'all' ? (
           <button
             type="button"
             className="workbench-home-search-clear"
-            title="清空搜索 (Esc)"
-            aria-label="清空搜索"
+            title={t('workbench.home.clearSearchTitle')}
+            aria-label={t('workbench.home.clearSearchAria')}
             data-testid="workbench-home-search-clear"
             onClick={() => {
               clearSearch()
@@ -1187,8 +1199,8 @@ export const WorkbenchHome = memo(function WorkbenchHome({
             type="button"
             className="workbench-home-new-btn"
             disabled={creatingPage}
-            aria-label="新建页面"
-            title="新建页面"
+            aria-label={t('workbench.home.newPage')}
+            title={t('workbench.home.newPage')}
             data-testid="workbench-home-new-page"
             onClick={() => void handleCreatePage()}
           >
@@ -1201,11 +1213,11 @@ export const WorkbenchHome = memo(function WorkbenchHome({
         <section
           ref={resultsRef}
           className="workbench-home-results"
-          aria-label="全局搜索结果"
+          aria-label={t('workbench.home.resultsAria')}
           aria-busy={busy}
           data-testid="workbench-home-results"
         >
-          <div className="workbench-home-scope-bar" role="tablist" aria-label="搜索范围">
+          <div className="workbench-home-scope-bar" role="tablist" aria-label={t('search.scopesAria')}>
             <button
               type="button"
               role="tab"
@@ -1216,7 +1228,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
                 setActiveIndex(0)
               }}
             >
-              全部
+              {t('search.scope.all')}
             </button>
             {SEARCH_SCOPES.map((item) => (
               <button
@@ -1230,7 +1242,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
                   setActiveIndex(0)
                 }}
               >
-                {item.label}
+                {t(item.labelKey)}
               </button>
             ))}
           </div>
@@ -1238,7 +1250,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
           <div className="workbench-home-results-body">
             {matchingCatalogOffers.length ? (
               <section className="shell-search-group">
-                <h3 className="shell-search-group-title">快捷入口</h3>
+                <h3 className="shell-search-group-title">{t('workbench.home.quickShortcuts')}</h3>
                 {matchingCatalogOffers.map((offer, idx) => {
                   const isActive = idx === clampedActive
                   const Icon = offer.item.Icon ?? Squares2X2Icon
@@ -1288,7 +1300,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
             {!busy && !unifiedEntries.length ? (
               <div className="workbench-home-empty">
                 <p className="workbench-home-empty-text">
-                  {trimmedQuery ? `没有匹配「${trimmedQuery}」的内容` : '输入关键词即可跨全库检索'}
+                  {trimmedQuery ? t('workbench.home.noMatch', { query: trimmedQuery }) : t('workbench.home.emptySearchHint')}
                 </p>
               </div>
             ) : null}
@@ -1302,16 +1314,16 @@ export const WorkbenchHome = memo(function WorkbenchHome({
                 onClick={() => void handleCreatePage(trimmedQuery)}
               >
                 <PlusIcon className="size-4 shrink-0" />
-                <span>新建页面「{trimmedQuery}」</span>
+                <span>{t('workbench.home.createPageWithTitle', { title: trimmedQuery })}</span>
               </button>
             ) : null}
           </div>
 
           <div className="workbench-home-results-foot">
-            <span>↑↓ 选择</span>
-            <span>↵ 打开</span>
-            <span>⇧↵ 左侧打开</span>
-            <span>Esc 清空</span>
+            <span>{t('workbench.home.footSelect')}</span>
+            <span>{t('workbench.home.footOpen')}</span>
+            <span>{t('workbench.home.footOpenLeft')}</span>
+            <span>{t('workbench.home.footClear')}</span>
           </div>
         </section>
       ) : null}
@@ -1350,19 +1362,24 @@ export const WorkbenchHome = memo(function WorkbenchHome({
                 {/* 2. Recently Visited — Notion Home Signature Horizontal Mini Cards */}
                 <section
                   className="workbench-home-section"
-                  aria-label="最近访问"
+                  aria-label={t('workbench.home.recentlyVisited')}
                   data-testid="workbench-home-recent"
                 >
                   <div className="workbench-home-section-head">
                     <span className="workbench-home-section-label">
                       <ClockIcon className="size-3.5 shrink-0" />
-                      <span>最近访问</span>
+                      <span>{t('workbench.home.recentlyVisited')}</span>
                     </span>
                   </div>
                   <div className="workbench-home-recent-rail">
                     {recentVisited.map((card) => {
-                      const kindLabel = card.kind === 'page' ? '页面' : card.kind === 'view' ? '视图' : '代理'
-                      const timeText = card.updatedAt ? formatRelativeTime(card.updatedAt) : ''
+                      const kindLabel =
+                        card.kind === 'page'
+                          ? t('search.scope.page')
+                          : card.kind === 'view'
+                            ? t('search.scope.view')
+                            : t('search.scope.session')
+                      const timeText = card.updatedAt && locale ? formatRelativeTime(card.updatedAt) : ''
                       return (
                         <button
                           key={card.key}
@@ -1407,7 +1424,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
                       onClick={() => void handleCreatePage()}
                     >
                       <PlusIcon className="size-5 shrink-0" />
-                      <span>新建页面</span>
+                      <span>{t('workbench.home.newPage')}</span>
                     </button>
                   </div>
                 </section>
@@ -1415,13 +1432,13 @@ export const WorkbenchHome = memo(function WorkbenchHome({
                 {/* 2.5. My Favorites — Account & Workspace Bound Starred Records / Views / Agents */}
                 <section
                   className="workbench-home-section"
-                  aria-label="我的收藏"
+                  aria-label={t('workbench.home.myFavorites')}
                   data-testid="workbench-home-favorites"
                 >
                   <div className="workbench-home-section-head">
                     <span className="workbench-home-section-label">
                       <StarIcon className="size-3.5 shrink-0 workbench-home-fav-head-star" />
-                      <span>我的收藏</span>
+                      <span>{t('workbench.home.myFavorites')}</span>
                       {favoriteCards.length ? (
                         <span className="workbench-home-section-count">{favoriteCards.length}</span>
                       ) : null}
@@ -1441,9 +1458,9 @@ export const WorkbenchHome = memo(function WorkbenchHome({
                             ? card.collectionLabel
                             : card.kind === 'view'
                               ? card.viewId === COLLECTION_STAR_VIEW_ID
-                                ? '目录'
-                                : `${card.collectionLabel} · 视图`
-                              : '代理'
+                                ? t('workbench.home.directory')
+                                : t('workbench.navRail.subView', { collection: card.collectionLabel })
+                              : t('search.scope.session')
                         return (
                           <div
                             key={card.key}
@@ -1469,8 +1486,8 @@ export const WorkbenchHome = memo(function WorkbenchHome({
                             <button
                               type="button"
                               className="workbench-home-fav-unstar"
-                              title="取消收藏"
-                              aria-label={`取消收藏 ${card.title}`}
+                              title={t('workbench.home.unstar')}
+                              aria-label={t('workbench.home.unstarItem', { title: card.title })}
                               onClick={(event) => {
                                 event.stopPropagation()
                                 handleUnstarFavoriteCard(card)
@@ -1507,27 +1524,27 @@ export const WorkbenchHome = memo(function WorkbenchHome({
                     </div>
                   ) : (
                     <div className="workbench-home-fav-empty" data-testid="workbench-home-favorites-empty">
-                      <span>点击页面或视图操作栏的星标，即可收藏到这里</span>
+                      <span>{t('workbench.home.favoritesEmpty')}</span>
                     </div>
                   )}
                 </section>
 
                 {/* 3. Compact Shortcuts — Clean 2-Row Data Directory Launcher */}
-                <section className="workbench-home-section" aria-label="快捷入口">
+                <section className="workbench-home-section" aria-label={t('workbench.home.quickShortcuts')}>
                   <div className="workbench-home-section-head">
                     <span className="workbench-home-section-label">
                       <Squares2X2Icon className="size-3.5 shrink-0" />
-                      <span>快捷入口</span>
+                      <span>{t('workbench.home.quickShortcuts')}</span>
                     </span>
                     <button
                       type="button"
                       className="workbench-home-subtle-btn"
-                      title="打开完整数据目录表格"
+                      title={t('workbench.home.tableDirectoryTitle')}
                       data-testid="workbench-home-view-table"
                       onClick={(event) => handleSelectSection('catalog', event)}
                     >
                       <TableCellsIcon className="size-3.5 shrink-0" />
-                      <span>表格目录</span>
+                      <span>{t('workbench.home.tableDirectory')}</span>
                     </button>
                   </div>
                   <div className="workbench-home-shortcuts" data-testid="workbench-home-grid">
@@ -1565,12 +1582,12 @@ export const WorkbenchHome = memo(function WorkbenchHome({
                 </section>
 
                 {/* 4. Notion Home Bottom 2-Column Live Workspace Panels */}
-                <section className="workbench-home-widgets" aria-label="工作台动态">
+                <section className="workbench-home-widgets" aria-label={t('workbench.home.activityAria')}>
                   <div className="workbench-home-widget" data-testid="workbench-home-pages-widget">
                     <div className="workbench-home-widget-head">
                       <span className="workbench-home-section-label">
                         <DocumentTextIcon className="size-3.5 shrink-0" />
-                        <span>最近页面</span>
+                        <span>{t('workbench.home.recentPages')}</span>
                       </span>
                       <div className="workbench-home-widget-actions">
                         <button
@@ -1580,14 +1597,14 @@ export const WorkbenchHome = memo(function WorkbenchHome({
                           onClick={() => void handleCreatePage()}
                         >
                           <PlusIcon className="size-3.5 shrink-0" />
-                          <span>新建</span>
+                          <span>{t('workbench.home.new')}</span>
                         </button>
                         <button
                           type="button"
                           className="workbench-home-subtle-btn"
                           onClick={() => openCollectionByPath('/pages')}
                         >
-                          全部
+                          {t('workbench.home.all')}
                         </button>
                       </div>
                     </div>
@@ -1614,7 +1631,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
                               )}
                             </span>
                             <span className="workbench-home-widget-row-title">{page.title}</span>
-                            {page.updatedAt ? (
+                            {page.updatedAt && locale ? (
                               <span className="workbench-home-widget-row-time">
                                 {formatRelativeTime(page.updatedAt)}
                               </span>
@@ -1623,14 +1640,14 @@ export const WorkbenchHome = memo(function WorkbenchHome({
                         ))
                       ) : (
                         <div className="workbench-home-widget-empty">
-                          <span>还没有最近编辑的页面</span>
+                          <span>{t('workbench.home.noRecentPages')}</span>
                           <button
                             type="button"
                             className="workbench-home-subtle-btn"
                             disabled={creatingPage}
                             onClick={() => void handleCreatePage()}
                           >
-                            新建第一篇页面
+                            {t('workbench.home.createFirstPage')}
                           </button>
                         </div>
                       )}
@@ -1639,7 +1656,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
 
                   <div className="workbench-home-widget" data-testid="workbench-home-activity-widget">
                     <div className="workbench-home-widget-head">
-                      <div className="workbench-home-widget-tabs" role="tablist" aria-label="动态切换">
+                      <div className="workbench-home-widget-tabs" role="tablist" aria-label={t('workbench.home.activityTabsAria')}>
                         <button
                           type="button"
                           role="tab"
@@ -1648,11 +1665,11 @@ export const WorkbenchHome = memo(function WorkbenchHome({
                           onClick={() => setRightCardTab('notices')}
                         >
                           <BellIcon className="size-3.5 shrink-0" />
-                          <span>通知</span>
+                          <span>{t('workbench.home.notices')}</span>
                           {unreadNoticeCount > 0 ? (
                             <span
                               className="workbench-home-unread-dot"
-                              aria-label={`${unreadNoticeCount} 条未读`}
+                              aria-label={t('workbench.home.unreadCount', { count: unreadNoticeCount })}
                             >
                               {unreadNoticeCount}
                             </span>
@@ -1666,7 +1683,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
                           onClick={() => setRightCardTab('views')}
                         >
                           <TableCellsIcon className="size-3.5 shrink-0" />
-                          <span>视图</span>
+                          <span>{t('workbench.home.views')}</span>
                         </button>
                       </div>
                       <button
@@ -1674,7 +1691,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
                         className="workbench-home-subtle-btn"
                         onClick={() => openCollectionByPath(effectiveRightTab === 'notices' ? '/notices' : '/views')}
                       >
-                        全部
+                        {t('workbench.home.all')}
                       </button>
                     </div>
                     <div className="workbench-home-widget-list">
@@ -1692,7 +1709,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
                                 aria-hidden
                               />
                               <span className="workbench-home-widget-row-title">{notice.title}</span>
-                              {notice.updatedAt ? (
+                              {notice.updatedAt && locale ? (
                                 <span className="workbench-home-widget-row-time">
                                   {formatRelativeTime(notice.updatedAt)}
                                 </span>
@@ -1701,7 +1718,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
                           ))
                         ) : (
                           <div className="workbench-home-widget-empty">
-                            <span>暂无新通知</span>
+                            <span>{t('workbench.home.noNotices')}</span>
                           </div>
                         )
                       ) : recentViews.length ? (
@@ -1722,7 +1739,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
                               <TableCellsIcon className="size-4 shrink-0" />
                             </span>
                             <span className="workbench-home-widget-row-title">{view.title}</span>
-                            {view.updatedAt ? (
+                            {view.updatedAt && locale ? (
                               <span className="workbench-home-widget-row-time">
                                 {formatRelativeTime(view.updatedAt)}
                               </span>
@@ -1731,7 +1748,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
                         ))
                       ) : (
                         <div className="workbench-home-widget-empty">
-                          <span>还没有保存的视图</span>
+                          <span>{t('workbench.home.noViews')}</span>
                         </div>
                       )}
                     </div>

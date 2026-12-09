@@ -18,6 +18,8 @@ import {
   XMarkIcon,
 } from '@heroicons/react/16/solid'
 import { TagChips } from '@biu/biu-ui'
+import { useT } from '@biu/public-i18n/react'
+import { FS_NAMESPACE } from './locales/index.ts'
 import {
   SchemaChip,
   SchemaChips,
@@ -44,12 +46,13 @@ import {
   TYPE_LABEL,
   TagPackEditor,
   TypeMenu,
+  fieldTypeLabel,
   persistPack,
   restoreArchivedField,
   softDeleteField,
   updateFieldType,
 } from './tag-pack-editor.tsx'
-export { AddProperty, TYPE_LABEL, TagPackEditor, TypeMenu }
+export { AddProperty, TYPE_LABEL, TagPackEditor, TypeMenu, fieldTypeLabel }
 import {
   adaptTagFieldValue,
   formatRawValuePreview,
@@ -94,6 +97,7 @@ function parseFallbackTagFields(value: unknown): Array<{ key: string; type: Fiel
 }
 
 export function TagFieldsSummary({ tagId, fallbackValue }: { tagId: string; fallbackValue?: unknown }) {
+  const t = useT(FS_NAMESPACE)
   const [catalog, setCatalog] = useState(() => loadTags())
   useEffect(() => subscribeTags(undefined, () => setCatalog(loadTags())), [])
   const tag = catalog.find((item) => item.id === tagId)
@@ -115,7 +119,7 @@ export function TagFieldsSummary({ tagId, fallbackValue }: { tagId: string; fall
         data-testid="fsdb-tag-fields-summary"
         onClick={() => jumpToFields()}
       >
-        暂无属性
+        {t('tag.schema.emptyProps')}
       </button>
     )
   }
@@ -153,6 +157,7 @@ export function SchemaFieldEditor({
   /** Table cells: chips only — pack fields flatten as their own columns. */
   compact?: boolean
 }) {
+  const t = useT(FS_NAMESPACE)
   const parsed = normalizeSchemaValue(value)
   const liveRef = useRef(parsed)
   useLayoutEffect(() => {
@@ -315,7 +320,11 @@ export function SchemaFieldEditor({
     const label = current.label ?? current.key
     if (isLossyFieldTypeChange(current.type, nextType)) {
       setTypeNotice(
-        `已将「${label}」切换为${TYPE_LABEL[nextType] ?? nextType}：旧值已原样保留，切回「${TYPE_LABEL[current.type] ?? current.type}」可无损恢复。`,
+        t('tag.schema.lossyTypeChange', {
+          label,
+          nextType: fieldTypeLabel(nextType, t),
+          prevType: fieldTypeLabel(current.type, t),
+        }),
       )
     } else {
       setTypeNotice('')
@@ -365,7 +374,7 @@ export function SchemaFieldEditor({
       {typeNotice && !compact ? (
         <div className="fsdb-schema-compat-notice" data-testid="fsdb-type-change-hint" role="status">
           <span>{typeNotice}</span>
-          <button type="button" className="fsdb-schema-compat-close" aria-label="关闭提示" onClick={() => setTypeNotice('')}>
+          <button type="button" className="fsdb-schema-compat-close" aria-label={t('tag.schema.closeNoticeAria')} onClick={() => setTypeNotice('')}>
             <XMarkIcon aria-hidden className="size-3" />
           </button>
         </div>
@@ -416,8 +425,8 @@ export function SchemaFieldEditor({
                         <button
                           type="button"
                           className="fsdb-schema-prop-restore"
-                          aria-label={`复制 ${field.label ?? field.key} 原值`}
-                          data-dock-tip="复制原值"
+                          aria-label={t('tag.schema.copyRawAria', { label: field.label ?? field.key })}
+                          data-dock-tip={t('tag.schema.copyRawTip')}
                           onClick={() => copyValueToClipboard(rawVal)}
                         >
                           <ClipboardDocumentIcon aria-hidden className="size-3" />
@@ -425,8 +434,8 @@ export function SchemaFieldEditor({
                         <button
                           type="button"
                           className="fsdb-schema-prop-restore"
-                          aria-label={`清空 ${field.label ?? field.key} 不兼容值`}
-                          data-dock-tip="清空"
+                          aria-label={t('tag.schema.clearIncompatibleAria', { label: field.label ?? field.key })}
+                          data-dock-tip={t('tag.schema.clearTip')}
                           onClick={() => {
                             const bagNext = { ...(parsed.values[tag.id] ?? {}) }
                             bagNext[field.key] = ''
@@ -443,7 +452,7 @@ export function SchemaFieldEditor({
                     <button
                       type="button"
                       className="fsdb-schema-prop-del"
-                      aria-label={`删除 ${field.label ?? field.key}`}
+                      aria-label={t('tag.schema.deletePropAria', { label: field.label ?? field.key })}
                       onClick={() => removeField(tag, field.key)}
                     >
                       <XMarkIcon aria-hidden className="size-3" />
@@ -456,7 +465,7 @@ export function SchemaFieldEditor({
               <div className="fsdb-schema-archived" data-testid={`fsdb-pack-orphans-${tag.id}`}>
                 <div className="fsdb-schema-archived-label">
                   <ArchiveBoxIcon aria-hidden className="size-3" />
-                  <span>已归档属性（{orphans.length}）</span>
+                  <span>{t('tag.schema.archivedPropsCount', { count: orphans.length })}</span>
                 </div>
                 {orphans.map((orphan) => (
                   <div key={`orphan:${orphan.key}`} className="fsdb-schema-prop is-orphan">
@@ -469,8 +478,8 @@ export function SchemaFieldEditor({
                       <button
                         type="button"
                         className="fsdb-schema-prop-restore"
-                        aria-label={`复制 ${orphan.label}`}
-                        data-dock-tip="复制值"
+                        aria-label={t('tag.schema.copyValueAria', { label: orphan.label })}
+                        data-dock-tip={t('tag.schema.copyValueTip')}
                         onClick={() => copyValueToClipboard(orphan.value)}
                       >
                         <ClipboardDocumentIcon aria-hidden className="size-3" />
@@ -478,8 +487,8 @@ export function SchemaFieldEditor({
                       <button
                         type="button"
                         className="fsdb-schema-prop-restore"
-                        aria-label={`恢复 ${orphan.label}`}
-                        data-dock-tip="恢复"
+                        aria-label={t('tag.schema.restoreAria', { label: orphan.label })}
+                        data-dock-tip={t('tag.schema.restoreTip')}
                         onClick={() => restoreField(tag, orphan.key, orphan.value)}
                       >
                         <ArrowUturnLeftIcon aria-hidden className="size-3" />
@@ -487,8 +496,8 @@ export function SchemaFieldEditor({
                       <button
                         type="button"
                         className="fsdb-schema-prop-restore"
-                        aria-label={`清理 ${orphan.label}`}
-                        data-dock-tip="清理"
+                        aria-label={t('tag.schema.cleanAria', { label: orphan.label })}
+                        data-dock-tip={t('tag.schema.cleanTip')}
                         onClick={() => dismissOrphan(tag.id, orphan.key)}
                       >
                         <TrashIcon aria-hidden className="size-3" />
@@ -513,13 +522,16 @@ export function SchemaFieldEditor({
               onClick={() => setCollectorOpen((open) => !open)}
             >
               <ArchiveBoxIcon aria-hidden className="size-3.5" />
-              <span>未归属属性（{detachedOrphans.length}）</span>
+              <span>{t('tag.schema.detachedPropsCount', { count: detachedOrphans.length })}</span>
               <ChevronDownIcon aria-hidden className={`size-3 fsdb-schema-archived-caret${collectorOpen ? ' is-open' : ''}`} />
             </button>
             {collectorOpen
               ? detachedOrphans.map((orphan) => (
                   <div key={`detached:${orphan.tagId}:${orphan.key}`} className="fsdb-schema-prop is-orphan">
-                    <span className="fsdb-schema-prop-k" title={`原属 ${orphan.tagLabel} · ${orphan.label}`}>
+                    <span
+                      className="fsdb-schema-prop-k"
+                      title={t('tag.schema.detachedOrigin', { tagLabel: orphan.tagLabel, label: orphan.label })}
+                    >
                       <FieldGlyph kind={orphan.type} />
                       <span className="fsdb-schema-prop-name">{orphan.label}</span>
                     </span>
@@ -528,8 +540,8 @@ export function SchemaFieldEditor({
                       <button
                         type="button"
                         className="fsdb-schema-prop-restore"
-                        aria-label={`复制 ${orphan.label}`}
-                        data-dock-tip="复制值"
+                        aria-label={t('tag.schema.copyValueAria', { label: orphan.label })}
+                        data-dock-tip={t('tag.schema.copyValueTip')}
                         onClick={() => copyValueToClipboard(orphan.value)}
                       >
                         <ClipboardDocumentIcon aria-hidden className="size-3" />
@@ -537,8 +549,8 @@ export function SchemaFieldEditor({
                       <button
                         type="button"
                         className="fsdb-schema-prop-restore"
-                        aria-label={`清理 ${orphan.label}`}
-                        data-dock-tip="清理"
+                        aria-label={t('tag.schema.cleanAria', { label: orphan.label })}
+                        data-dock-tip={t('tag.schema.cleanTip')}
                         onClick={() => dismissOrphan(orphan.tagId, orphan.key)}
                       >
                         <TrashIcon aria-hidden className="size-3" />

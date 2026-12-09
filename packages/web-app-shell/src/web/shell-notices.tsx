@@ -1,7 +1,9 @@
 import './shell-notices.css'
+import './locales/index.ts'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type Ref } from 'react'
 import { createPortal } from 'react-dom'
 import { useLocation, useNavigate } from 'react-router-dom'
+import { useT } from '@biu/public-i18n/react'
 import { emitAppEvent, onAppEvent, onAppEvents } from '@biu/web-client/app-events'
 import { apiFetch } from '@biu/web-client/api-client'
 import { callApi, callApiResult } from '@biu/web-client/typed-api'
@@ -104,13 +106,14 @@ function noticeIsForActiveRoute(row: NoticeRow, pathname: string) {
 }
 
 function NoticeBody({ body }: { body: string }) {
+  const t = useT('shell')
   const lines = body.split('\n').map((line) => line.trim()).filter(Boolean)
   return (
     <span className="shell-notify-body">
       {lines.map((line, index) => {
         const image = line.match(/^!\[([^\]]*)\]\(([^)\s]+)\)$/)
         if (image) {
-          return <img key={index} className="shell-notify-asset" src={image[2]} alt={image[1] || '附件'} />
+          return <img key={index} className="shell-notify-asset" src={image[2]} alt={image[1] || t('notices.attachment')} />
         }
         const link = line.match(/^\[([^\]]+)\]\(([^)\s]+)\)$/)
         if (link) {
@@ -126,12 +129,12 @@ function NoticeBody({ body }: { body: string }) {
   )
 }
 
-function noticeKindLabel(kind?: string) {
-  if (kind === 'channel') return '频道'
-  if (kind === 'system') return '系统'
-  if (kind === 'approval') return '审批'
-  if (kind === 'task') return '任务'
-  if (kind === 'session') return '代理'
+function noticeKindLabel(kind: string | undefined, t: (key: string) => string) {
+  if (kind === 'channel') return t('notices.kind.channel')
+  if (kind === 'system') return t('notices.kind.system')
+  if (kind === 'approval') return t('notices.kind.approval')
+  if (kind === 'task') return t('notices.kind.task')
+  if (kind === 'session') return t('notices.kind.session')
   return ''
 }
 
@@ -142,6 +145,7 @@ function NoticeBell({
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
+  const t = useT('shell')
   const navigate = useNavigate()
   const location = useLocation()
   const [rows, setRows] = useState<NoticeRow[]>([])
@@ -248,7 +252,7 @@ function NoticeBell({
   return (
     <div className="shell-side-pop-wrap">
       <SideAction
-        title="通知"
+        title={t('notices.title')}
         active={open}
         testId="chrome-notify"
         icon={<BellIcon {...chromeIcon} />}
@@ -270,20 +274,20 @@ function NoticeBell({
           zIndex={80}
           className="shell-side-pop shell-notify-pop"
           role="dialog"
-          aria-label="通知"
+          aria-label={t('notices.title')}
           data-sidebar-flyout-keep=""
           data-testid="chrome-notify-pop"
         >
           <div className="shell-notify-head">
-            <span className="shell-notify-head-title">通知</span>
+            <span className="shell-notify-head-title">{t('notices.title')}</span>
             <div className="shell-notify-head-actions">
               {inbox.length ? (
                 <button
                   type="button"
                   className="shell-notify-clear"
                   data-testid="chrome-notify-clear"
-                  title="全部标为已读"
-                  aria-label="全部标为已读"
+                  title={t('notices.markAllRead')}
+                  aria-label={t('notices.markAllRead')}
                   onClick={() => markAllRead()}
                 >
                   <CheckIcon className="size-3.5" aria-hidden />
@@ -298,14 +302,14 @@ function NoticeBell({
                   emitAppEvent('biu:inspector-reveal', { collection: '/notices', unique: true })
                 }}
               >
-                查看全部
+                {t('notices.viewAll')}
               </button>
             </div>
           </div>
           {inbox.length ? (
             <ul className="shell-notify-list">
               {inbox.map((row) => {
-                const kind = noticeKindLabel(row.kind)
+                const kind = noticeKindLabel(row.kind, t)
                 const time = formatNoticeTime(row.updatedAt || row.createdAt)
                 return (
                   <li key={row.id}>
@@ -321,7 +325,7 @@ function NoticeBell({
                           {time ? <span className="shell-notify-time">{time}</span> : null}
                         </span>
                       ) : null}
-                      <span className="shell-notify-title">{row.title || '通知'}</span>
+                      <span className="shell-notify-title">{row.title || t('notices.title')}</span>
                       {row.body ? <NoticeBody body={row.body} /> : null}
                     </button>
                   </li>
@@ -329,7 +333,7 @@ function NoticeBell({
               })}
             </ul>
           ) : (
-            <p className="shell-chrome-pop-empty">暂无通知</p>
+            <p className="shell-chrome-pop-empty">{t('notices.empty')}</p>
           )}
         </AnchorMenu>
       ) : null}
@@ -365,14 +369,15 @@ export function ShellSidePlaces({
   inspectorOpen?: boolean
   onExplore?: () => void
 }) {
+  const t = useT('shell')
   const [notifyOpen, setNotifyOpen] = useState(false)
   const workbenchState = useWorkbenchState()
   const exploreActive = inspectorOpen && workbenchState.mode === 'independent'
 
   return (
-    <div className="app-side-actions shell-side-places" role="navigation" aria-label="面板" data-testid="shell-side-places">
+    <div className="app-side-actions shell-side-places" role="navigation" aria-label={t('notices.sideNavAria')} data-testid="shell-side-places">
       <SideAction
-        title="搜索"
+        title={t('notices.search')}
         active={searchOpen}
         testId="chrome-search"
         icon={<MagnifyingGlassIcon {...chromeIcon} />}
@@ -386,7 +391,7 @@ export function ShellSidePlaces({
         onOpenChange={setNotifyOpen}
       />
       <SideAction
-        title="主页"
+        title={t('notices.home')}
         active={exploreActive}
         testId="chrome-explore"
         icon={<HomeIcon {...chromeIcon} />}
@@ -397,7 +402,7 @@ export function ShellSidePlaces({
         }}
       />
       <SideAction
-        title="设置"
+        title={t('notices.settings')}
         testId="chrome-settings"
         icon={<Cog6ToothIcon {...chromeIcon} />}
         onClick={onSettings}
@@ -413,6 +418,7 @@ export function ShellSidebarAccount({
   narrow?: boolean
   onOpenAccount?: () => void
 }) {
+  const t = useT('shell')
   const workspaceProfile = useWorkspaceProfile()
   const [account, setAccount] = useState<{ id: string; name: string; email: string; avatar: string } | null>(null)
 
@@ -451,7 +457,7 @@ export function ShellSidebarAccount({
   }, [])
 
   if (!account) return null
-  const displayName = workspaceProfile.name || workspaceProfile.fallbackName || account.name || account.email || '账户'
+  const displayName = workspaceProfile.name || workspaceProfile.fallbackName || account.name || account.email || t('notices.accountFallback')
   const displayAvatar = workspaceProfile.hydrated ? workspaceProfile.avatar : (workspaceProfile.avatar || account.avatar)
   const displayEmail = workspaceProfile.email || account.email
   const displaySeed = workspaceProfile.accountId || account.id || displayName || 'biu-ai'
@@ -465,7 +471,7 @@ export function ShellSidebarAccount({
         data-testid="shell-sidebar-account"
         data-dock-tip={narrow ? displayName : undefined}
         title={narrow ? undefined : (showEmail ? `${displayName} (${displayEmail})` : displayName)}
-        aria-label={`个人账户：${displayName}`}
+        aria-label={t('notices.personalAccountAria', { name: displayName })}
         onClick={onOpenAccount}
       >
         <span className="shell-sidebar-account-avatar" aria-hidden>

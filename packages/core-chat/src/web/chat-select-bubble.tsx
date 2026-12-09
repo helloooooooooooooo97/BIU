@@ -6,6 +6,8 @@ import { ChatBubbleLeftRightIcon } from '@heroicons/react/16/solid'
 import { bindHotkeys } from '@biu/biu-ui/hotkeys'
 import { OVERLAY_Z, overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
 import { getPick, textPickFromPlain } from '@biu/core-pick/web'
+import { useT } from '@biu/public-i18n/react'
+import { CHAT_I18N_NS } from './locales/index.ts'
 
 function chatTextRange(): Range | null {
   if (typeof document === 'undefined') return null
@@ -30,6 +32,7 @@ function sendChatSelection() {
 }
 
 export function ChatSelectBubble() {
+  const t = useT(CHAT_I18N_NS)
   const [selectionRange, setSelectionRange] = useState<Range | null>(null)
   const [box, setBox] = useState<{ top: number; left: number } | null>(null)
   const [bubbleEl, setBubbleEl] = useState<HTMLButtonElement | null>(null)
@@ -107,8 +110,8 @@ export function ChatSelectBubble() {
       ref={setBubbleEl}
       type="button"
       className="chat-select-bubble"
-      title="加入会话"
-      aria-label="加入会话"
+      title={t('selectBubble.addToSession')}
+      aria-label={t('selectBubble.addToSession')}
       data-testid="chat-select-bubble"
       style={{ top: box.top, left: box.left, transform: 'none', zIndex: overlayZ(OVERLAY_Z.menu) }}
       onMouseDown={(event) => event.preventDefault()}

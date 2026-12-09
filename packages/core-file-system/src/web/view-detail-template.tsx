@@ -20,6 +20,7 @@ import { VIEWS_COLLECTION_PATH, normalizeCollectionPath } from '../paths.ts'
 import { encodeListFilter, matchListFilterRecord, resolveViewFilterTree } from '../query-logic.ts'
 import { canEditSavedView, type SavedView } from '../shared/saved-view.ts'
 import { BoundedMap } from './bounded-map.ts'
+import { fsT } from './locales/index.ts'
 import { putRecordViewFile, readRecordViewFile } from './record-sandboxes.ts'
 import { setRecordInheritExternalView, useActiveRecordLayout, useRecordLayouts } from './record-layouts.ts'
 import { hasRecordViewCatalog, useRecordViewCatalog } from './record-view-catalog.ts'
@@ -339,7 +340,7 @@ export function createViewDetailLayout(opts: {
 }): RecordLayoutView {
   const existingLayouts = opts.activeView.detailLayouts ?? []
   const id = createRecordViewId()
-  const baseName = opts.name?.trim() || '详情模板'
+  const baseName = opts.name?.trim() || fsT('view.detailTemplate.defaultLayoutName')
   const name = uniqueViewName(baseName, existingLayouts.map((item) => item.name))
   const fallbackContent = opts.fallbackContent ?? 'doc'
   const layout: RecordLayoutView = {
@@ -395,7 +396,9 @@ export async function createViewDetailSlotSandbox(opts: {
   const existingViews = opts.activeView.detailViews ?? []
   const id = createRecordViewId()
   const list = opts.kind === 'prop' ? existingPropViews : existingViews
-  const baseName = opts.name?.trim() || (opts.kind === 'prop' ? '自定义属性' : '自定义内容')
+  const baseName =
+    opts.name?.trim() ||
+    (opts.kind === 'prop' ? fsT('view.detailTemplate.customProp') : fsT('view.detailTemplate.customContent'))
   const name = uniqueViewName(baseName, list.map((item) => item.name))
   const file = opts.kind === 'prop' ? `view-prop-${id}.jsx` : `view-content-${id}.jsx`
   const source =
@@ -470,7 +473,11 @@ export async function createViewDetailSandboxTemplate(opts: {
   const existingPropViews = opts.activeView.detailPropViews ?? []
   const existingViews = opts.activeView.detailViews ?? []
   const id = createRecordViewId()
-  const baseName = opts.name?.trim() || (opts.kind === 'prop' ? '自定义属性模板' : '自定义内容模板')
+  const baseName =
+    opts.name?.trim() ||
+    (opts.kind === 'prop'
+      ? fsT('view.detailTemplate.customPropTemplate')
+      : fsT('view.detailTemplate.customContentTemplate'))
   const name = uniqueViewName(baseName, existingLayouts.map((item) => item.name))
   const file = opts.kind === 'prop' ? `view-prop-${id}.jsx` : `view-content-${id}.jsx`
   const source =
@@ -581,7 +588,7 @@ export async function syncRecordLayoutToExternalView(opts: {
     fallbackContent = 'doc',
   } = opts
   if (!externalView.canEdit || !externalView.patchView) {
-    throw new Error('没有修改外部视图的权限')
+    throw new Error(fsT('view.detailTemplate.noEditPermission'))
   }
 
   const recordId = String(record.id ?? '').trim()
@@ -602,7 +609,7 @@ export async function syncRecordLayoutToExternalView(opts: {
     externalView.patchView({ defaultDetailLayoutId: undefined })
     await setRecordInheritExternalView(collectionPath, recordId, true)
     clearDetailSessionOverride(externalView.viewId, collectionPath, recordId)
-    return { layoutId: DEFAULT_RECORD_LAYOUT_ID, layoutName: '默认视图' }
+    return { layoutId: DEFAULT_RECORD_LAYOUT_ID, layoutName: fsT('view.defaultName') }
   }
 
   let nextPropViews = [...existingPropViews]
@@ -694,7 +701,7 @@ export async function syncRecordLayoutToExternalView(opts: {
       : createRecordViewId()
   const suggestedName = !isBuiltinSource
     ? layout.name
-    : syncedPropName || syncedContentName || `${externalView.viewName}详情`
+    : syncedPropName || syncedContentName || fsT('view.detailTemplate.viewDetailName', { name: externalView.viewName })
   const targetLayoutName = existingTarget
     ? layout.name || existingTarget.name
     : uniqueViewName(suggestedName, existingLayouts.map((item) => item.name))

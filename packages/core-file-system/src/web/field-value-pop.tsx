@@ -1,10 +1,12 @@
 import { useState } from 'react'
+import { useT } from '@biu/public-i18n/react'
 import type { DbRecord, FieldSpec } from '@biu/type-file-system'
 import { CellDateTime } from '@biu/biu-ui/db-ui'
 import { CellPop, cellUsesPop } from './cell-pop.tsx'
 import { CellPopDraft } from './cell-pop-draft.tsx'
 import { ActionCell, BoolCell, DefaultCell } from './fsdb-cells.tsx'
 import { adaptTagFieldValue, fieldHasValue, isRecordLinkField, resolveFieldType } from './fields.ts'
+import { FS_NAMESPACE } from './locales/index.ts'
 import { isViewCatalogField } from './view-catalog.ts'
 
 const POP_HOST_IGNORE = '.fsdb-ref-chip, .biu-tag-wrap, .fsdb-boolbtn, .fsdb-thumb-btn, .fsdb-thumb, .biu-image, .fsdb-file-tools, .fsdb-action-btn, .db-datetime, .biu-calendar'
@@ -32,6 +34,7 @@ export function FieldValuePop({
   labelField?: string
   onSubmit: (raw: unknown) => void
 }) {
+  const t = useT(FS_NAMESPACE)
   const [hostEl, setHostEl] = useState<HTMLSpanElement | null>(null)
   const [open, setOpen] = useState(false)
   const draftOptions = open ? (options.length ? options : getOptions?.() ?? []) : options
@@ -61,7 +64,7 @@ export function FieldValuePop({
           {field.writable ? (
             <CellDateTime
               value={null}
-              empty="重设"
+              empty={t('field.reset')}
               writable
               onChange={(next) => {
                 if (field.writable) onSubmit(next)
@@ -74,7 +77,7 @@ export function FieldValuePop({
     return (
       <CellDateTime
         value={adapted.value}
-        empty="空"
+        empty={t('field.empty')}
         writable={Boolean(field.writable)}
         onChange={(next) => {
           if (field.writable) onSubmit(next)
@@ -95,7 +98,7 @@ export function FieldValuePop({
       onChange={field.writable && (kind === 'attachment' || kind === 'document') ? onSubmit : undefined}
     />
   ) : (
-    <span className="fsdb-pop-empty">空</span>
+    <span className="fsdb-pop-empty">{t('field.empty')}</span>
   )
   if (!cellUsesPop(kind, field.writable)) return display
   return (

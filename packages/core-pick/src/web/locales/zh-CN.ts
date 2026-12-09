@@ -1,0 +1,28 @@
+export const zhCN = {
+  'toggle.label': '选取',
+  'fallback.file': '文件',
+  'fallback.selection': '选区',
+  'fallback.banner': '背景',
+  'fallback.view': '呈现方式',
+  'inspect.field.kind': '类型',
+  'inspect.field.id': 'ID',
+  'inspect.field.label': '名称',
+  'inspect.field.title': '页面',
+  'inspect.field.path': '路径',
+  'inspect.field.plugin': '插件',
+  'inspect.field.field': '字段',
+  'inspect.field.action': '动作',
+  'inspect.field.route': '路由',
+  'inspect.field.selection': '选区',
+  'inspect.field.element': '节点',
+  'inspect.field.text': '源码',
+  'inspect.field.start_line': '起行',
+  'inspect.field.end_line': '止行',
+  'inspect.field.insert': '插入点',
+  'inspect.field.cells': '单元格',
+  'inspect.cellsCount': '{count} 格',
+  'inspect.openInInspector': '在检查器打开 {value}',
+  'chip.remove': '移除 {label}',
+} as const
+
+export default zhCN

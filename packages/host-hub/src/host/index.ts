@@ -4,9 +4,21 @@ import { statSync } from 'node:fs'
 import { join } from 'node:path'
 import { Service, type Context, type Fiber, type Plugin } from 'cordis'
 import { findRepoRoot, readCordisConfig } from '@biu/host-plugin-loader'
-import { matchesIfNoneMatch, sendNotModified } from '@biu/host-http'
+import { matchesIfNoneMatch, parseRequestLocale, sendNotModified } from '@biu/host-http'
 import type { CatalogEntry } from './catalog.ts'
 import { kernelCatalogRows } from './kernel-rows.ts'
+import {
+  flattenLocaleObject,
+  localizePluginMetadata,
+  normalizePluginLocaleFileKey,
+  parsePluginLocalesRecord,
+  readPluginLocales,
+  type LocalizablePluginMetadata,
+  type LocalizedPluginMetadata,
+  type PluginContributes,
+  type PluginLocaleBundles,
+  type PluginLocaleMessages,
+} from './plugin-i18n.ts'
 import { resolveCatalog } from './resolve-catalog.ts'
 import { HUB_CHANGE } from '@biu/types/http'
 import { runWithToolOrigin } from '@biu/host-tools'
@@ -184,22 +196,36 @@ export class HubService extends Service {
     return rows
   }
 
-  snapshot() {
+  snapshot(locale?: string) {
     const plugins = [
       ...this.kernelRows(),
-      ...[...this.forks.values()].map(({ entry, fiber, failed, error }) => ({
-        id: entry.id,
-        name: entry.name,
-        layer: entry.layer,
-        blurb: entry.blurb,
-        inject: entry.inject ?? [],
-        togglable: entry.togglable,
-        enabled: Boolean(fiber && fiber.uid !== null && !failed),
-        state: failed ? 'failed' : fiber ? STATE[fiber.state] ?? String(fiber.state) : 'off',
-        ...(error ? { error } : {}),
-        ...(entry.web ? { web: entry.web } : {}),
-        ...(entry.packageName ? { packageName: entry.packageName } : {}),
-      })),
+      ...[...this.forks.values()].map(({ entry, fiber, failed, error }) => {
+        const localized = localizePluginMetadata(
+          {
+            name: entry.name,
+            blurb: entry.blurb,
+            description: entry.description,
+            contributes: entry.contributes,
+            locales: entry.locales,
+          },
+          locale,
+        )
+        return {
+          id: entry.id,
+          name: localized.name,
+          layer: entry.layer,
+          blurb: localized.blurb,
+          ...(localized.description ? { description: localized.description } : {}),
+          ...(localized.contributes ? { contributes: localized.contributes } : {}),
+          inject: entry.inject ?? [],
+          togglable: entry.togglable,
+          enabled: Boolean(fiber && fiber.uid !== null && !failed),
+          state: failed ? 'failed' : fiber ? STATE[fiber.state] ?? String(fiber.state) : 'off',
+          ...(error ? { error } : {}),
+          ...(entry.web ? { web: entry.web } : {}),
+          ...(entry.packageName ? { packageName: entry.packageName } : {}),
+        }
+      }),
     ]
     return {
       seq: ++this.seq,
@@ -279,9 +305,10 @@ export class HubService extends Service {
     workspaceId: string,
     cols: Array<{ id: string; path: string; label?: string }>,
     access: { allowed: Set<string>; pinned: Map<string, string> },
+    locale?: string,
   ): string {
     const hash = createHash('sha1')
-    hash.update(`gen:${this.stateGen}\0acct:${accountId}\0ws:${workspaceId}\0`)
+    hash.update(`gen:${this.stateGen}\0acct:${accountId}\0ws:${workspaceId}\0loc:${locale ?? ''}\0`)
     for (const col of cols) {
       hash.update(`c:${col.id}:${col.path}:${col.label ?? ''}\0`)
     }
@@ -300,12 +327,15 @@ export class HubService extends Service {
     workspaceId: string,
     collections: ReturnType<typeof listSnapshotCollections>,
     access: { allowed: Set<string>; pinned: Map<string, string> },
+    locale?: string,
   ) {
     const plugins: Array<{
       id: string
       name: string
       layer: string
       blurb: string
+      description?: string
+      contributes?: PluginContributes
       inject: string[]
       togglable: boolean
       enabled: boolean
@@ -326,11 +356,23 @@ export class HubService extends Service {
         const separator = baseWeb.includes('?') ? '&' : '?'
         web = `${baseWeb}${separator}workspaceId=${encodeURIComponent(workspaceId)}`
       }
+      const localized = localizePluginMetadata(
+        {
+          name: entry.name,
+          blurb: entry.blurb,
+          description: entry.description,
+          contributes: entry.contributes,
+          locales: entry.locales,
+        },
+        locale,
+      )
       plugins.push({
         id: entry.id,
-        name: entry.name,
+        name: localized.name,
         layer: entry.layer,
-        blurb: entry.blurb,
+        blurb: localized.blurb,
+        ...(localized.description ? { description: localized.description } : {}),
+        ...(localized.contributes ? { contributes: localized.contributes } : {}),
         inject: entry.inject ?? [],
         togglable: entry.togglable,
         enabled: Boolean(fiber && fiber.uid !== null && !failed),
@@ -348,26 +390,26 @@ export class HubService extends Service {
   }
 
   /** 单次查询构造 ETag 与延迟快照生成器，避免 GET /api/snapshot 在 ETag 与正文阶段重复查库。 */
-  prepareSnapshot(accountId: string, workspaceId: string) {
+  prepareSnapshot(accountId: string, workspaceId: string, locale?: string) {
     const collections = listSnapshotCollections(this.ctx)
     const access = this.resolveStorePluginAccess(accountId, workspaceId)
-    const etag = this.computeSnapshotEtag(accountId, workspaceId, collections, access)
+    const etag = this.computeSnapshotEtag(accountId, workspaceId, collections, access, locale)
     return {
       etag,
-      buildSnapshot: () => this.buildSnapshotFor(workspaceId, collections, access),
+      buildSnapshot: () => this.buildSnapshotFor(workspaceId, collections, access, locale),
     }
   }
 
-  snapshotEtag(accountId: string, workspaceId: string): string {
+  snapshotEtag(accountId: string, workspaceId: string, locale?: string): string {
     const collections = listSnapshotCollections(this.ctx)
     const access = this.resolveStorePluginAccess(accountId, workspaceId)
-    return this.computeSnapshotEtag(accountId, workspaceId, collections, access)
+    return this.computeSnapshotEtag(accountId, workspaceId, collections, access, locale)
   }
 
-  snapshotFor(accountId: string, workspaceId: string) {
+  snapshotFor(accountId: string, workspaceId: string, locale?: string) {
     const collections = listSnapshotCollections(this.ctx)
     const access = this.resolveStorePluginAccess(accountId, workspaceId)
-    return this.buildSnapshotFor(workspaceId, collections, access)
+    return this.buildSnapshotFor(workspaceId, collections, access, locale)
   }
 
   private withPluginLock<T>(id: string, fn: () => Promise<T>): Promise<T> {
@@ -509,6 +551,18 @@ function isStorePackage(packageName?: string) {
 }
 
 export type { CatalogEntry } from './catalog.ts'
+export {
+  flattenLocaleObject,
+  localizePluginMetadata,
+  normalizePluginLocaleFileKey,
+  parsePluginLocalesRecord,
+  readPluginLocales,
+  type LocalizablePluginMetadata,
+  type LocalizedPluginMetadata,
+  type PluginContributes,
+  type PluginLocaleBundles,
+  type PluginLocaleMessages,
+}
 
 export const name = 'hub'
 export const inject = [] as const
@@ -518,8 +572,9 @@ export function registerSnapshotRoute(ctx: Context, hubInstance?: HubService) {
   ctx.http.route('GET', '/api/snapshot', (route) => {
     const accountId = currentAccountId()
     const workspaceId = currentRequestWorkspaceId()
-    const { etag, buildSnapshot } = hub.prepareSnapshot(accountId, workspaceId)
-    const vary = 'Authorization, Cookie, X-Biu-Workspace-Id'
+    const locale = parseRequestLocale(route.req)
+    const { etag, buildSnapshot } = hub.prepareSnapshot(accountId, workspaceId, locale)
+    const vary = 'Authorization, Cookie, X-Biu-Workspace-Id, Accept-Language, X-Biu-Locale'
     route.res.setHeader('cache-control', 'private, no-cache')
     route.res.setHeader('etag', etag)
     route.res.setHeader('vary', vary)

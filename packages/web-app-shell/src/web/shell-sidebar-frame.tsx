@@ -1,6 +1,8 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react'
 import * as Tooltip from '@radix-ui/react-tooltip'
+import { useT } from '@biu/public-i18n/react'
 import { TOOLTIP_OVERLAY_Z, overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
+import './locales/index.ts'
 import { ChevronDoubleLeftIcon, ChevronDoubleRightIcon, CloudIcon, ComputerDesktopIcon } from '@heroicons/react/16/solid'
 import { chromeIcon } from './chrome-icon.ts'
 import { useActiveWorkspaceLocation } from './shell-auth-gate.tsx'
@@ -49,6 +51,7 @@ export const ShellSidebarFrame = memo(function ShellSidebarFrame({
   inspectorOpen = true,
   children,
 }: ShellSidebarFrameProps) {
+  const t = useT('shell')
   const effectiveNarrow = narrow && !drawerOpen
   const effectiveVisible = visible || drawerOpen
   const dragRef = useRef<{ startX: number; startWidth: number; last: number } | null>(null)
@@ -214,7 +217,7 @@ export const ShellSidebarFrame = memo(function ShellSidebarFrame({
           className="sidebar-resize"
           data-biu-ignore
           data-testid="sidebar-resize"
-          title="拖动调整宽度"
+          title={t('shell.resizeWidth')}
           onPointerDown={startResizeDrag}
         />
       ) : null}
@@ -229,8 +232,8 @@ export const ShellSidebarFrame = memo(function ShellSidebarFrame({
             <button
               type="button"
               className="chat-view-header-expand"
-              title="展开左侧边栏"
-              aria-label="展开左侧边栏"
+              title={t('shell.expandLeftSidebar')}
+              aria-label={t('shell.expandLeftSidebar')}
               data-testid="sidebar-expand"
               onClick={onExpand}
             >
@@ -240,8 +243,8 @@ export const ShellSidebarFrame = memo(function ShellSidebarFrame({
             <button
               type="button"
               className="chat-view-header-expand"
-              title="收起左侧边栏"
-              aria-label="收起左侧边栏"
+              title={t('shell.collapseLeftSidebar')}
+              aria-label={t('shell.collapseLeftSidebar')}
               data-testid="sidebar-collapse"
               onClick={drawerOpen ? (onDrawerClose ?? onCollapse) : onCollapse}
             >
@@ -361,13 +364,14 @@ function RailHoverTip({ hostRef }: { hostRef: RefObject<HTMLDivElement | null> }
 }
 
 function ShellRailHead({ onExpand }: { onExpand?: () => void }) {
+  const t = useT('shell')
   const workspaceLocation = useActiveWorkspaceLocation()
   return (
     <div className="shell-rail-head" data-biu-ignore>
       <button
         type="button"
         className="shell-rail-expand"
-        aria-label="展开左侧边栏"
+        aria-label={t('shell.expandLeftSidebar')}
         data-testid="sidebar-expand"
         onClick={onExpand}
       >

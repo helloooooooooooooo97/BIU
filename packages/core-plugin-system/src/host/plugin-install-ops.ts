@@ -20,6 +20,7 @@ import type { ReleaseSnapshotEntry } from './version-store.ts'
 import type { WebContractReport } from './web-verify.ts'
 import {
   copyPackedMedia,
+  copyPluginLocales,
   hashInstalledPluginCode,
   isPathInside,
   linkActiveReleaseAsync,
@@ -216,6 +217,7 @@ export async function packLockedOp(
       blob,
     })
     await copyPackedMedia(sandbox, staging)
+    await copyPluginLocales(sandbox, staging)
   } catch (error) {
     await rm(staging, { recursive: true, force: true })
     throw error

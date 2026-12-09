@@ -1,11 +1,13 @@
 import { createHash } from 'node:crypto'
 import type { Context } from 'cordis'
 import { getAccountService } from '@biu/host-account'
+import { localizePluginMetadata, readPluginLocales } from '@biu/host-hub'
 import {
   buildCorsHeaders,
   encodeHttpPayloadAsync,
   matchesIfNoneMatch,
   mergeVaryHeader,
+  parseRequestLocale,
   sendNotModified,
 } from '@biu/host-http'
 import { currentAccountId, currentRequestWorkspaceId, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
@@ -186,7 +188,9 @@ export function registerPluginStoreRoutes(ctx: Context, store: PluginStoreServic
   ctx.http.route('GET', '/api/plugin-store/marketplace', async (route) => {
     try {
       const refresh = route.query.get('refresh') === '1' || route.query.get('refresh') === 'true'
-      route.send(200, await store.listPublicMarketplace({ refresh }))
+      const locale = parseRequestLocale(route.req)
+      route.res.setHeader('vary', mergeVaryHeader(route.res.getHeader('vary'), 'Accept-Language, X-Biu-Locale'))
+      route.send(200, await store.listPublicMarketplace({ refresh, locale }))
     } catch (error) {
       route.send(400, { error: error instanceof Error ? error.message : String(error) })
     }
@@ -296,26 +300,35 @@ export function registerPluginStoreRoutes(ctx: Context, store: PluginStoreServic
   ctx.http.route('GET', '/api/plugins/catalog', async (route) => {
     const accountId = currentAccountId()
     const workspaceId = currentRequestWorkspaceId()
+    const locale = parseRequestLocale(route.req)
+    route.res.setHeader('vary', mergeVaryHeader(route.res.getHeader('vary'), 'Accept-Language, X-Biu-Locale'))
     const account = getAccountService(ctx)?.store
     const canManagePackages =
       !rbacEnforced() || Boolean(accountId && workspaceId && account?.isMember?.(accountId, workspaceId))
-    const plugins = (await store.list())
-      .filter((item) => !item.builtin && !store.isBuiltin(item.id))
-      .map((item) => ({
-        id: item.id,
-        name: item.name,
-        blurb: item.blurb,
-        version: item.codeVersion ?? '',
-        versionLabel: item.versionLabel ?? '',
-        latestVersion: item.latestVersion ?? item.codeVersion ?? '',
-        latestVersionLabel: item.latestVersionLabel ?? item.versionLabel ?? '',
-        detached: Boolean(item.detached),
-        hasWeb: item.hasWeb,
-        hasHost: item.hasHost,
-        available: item.enabled,
-        assigned: Boolean(account?.canAccessPlugin?.(accountId, workspaceId, item.id)),
-        ...(canManagePackages ? { running: item.running, bytes: item.bytes, updatedAt: item.updatedAt } : {}),
-      }))
+    const visible = (await store.list()).filter((item) => !item.builtin && !store.isBuiltin(item.id))
+    const plugins = await Promise.all(
+      visible.map(async (item) => {
+        const locales =
+          (await readPluginLocales(store.pluginPath(item.id))) ??
+          (await readPluginLocales(store.sandboxPath(item.id)))
+        const localized = localizePluginMetadata({ name: item.name, blurb: item.blurb, locales }, locale)
+        return {
+          id: item.id,
+          name: localized.name,
+          blurb: localized.blurb,
+          version: item.codeVersion ?? '',
+          versionLabel: item.versionLabel ?? '',
+          latestVersion: item.latestVersion ?? item.codeVersion ?? '',
+          latestVersionLabel: item.latestVersionLabel ?? item.versionLabel ?? '',
+          detached: Boolean(item.detached),
+          hasWeb: item.hasWeb,
+          hasHost: item.hasHost,
+          available: item.enabled,
+          assigned: Boolean(account?.canAccessPlugin?.(accountId, workspaceId, item.id)),
+          ...(canManagePackages ? { running: item.running, bytes: item.bytes, updatedAt: item.updatedAt } : {}),
+        }
+      }),
+    )
     route.send(200, { plugins, canManagePackages })
   })
 }

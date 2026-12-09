@@ -22,10 +22,12 @@ import {
 } from '@heroicons/react/16/solid'
 import { DbCommandItem } from '@biu/biu-ui/db-search'
 import { OVERLAY_Z, overlayZ } from '@biu/biu-ui/overlay-portal'
+import { useT } from '@biu/public-i18n/react'
 import { TrashGlyph } from '@biu/web-session-view/trash-glyph'
 import { moveList } from '../query-logic.ts'
 import { DndGrip } from './dnd-grip.tsx'
 import { FlyoutEmpty, SearchableFlyout, flyoutQueryMatch } from './flyout-search.tsx'
+import { FS_NAMESPACE } from './locales/index.ts'
 import { ViewModeGlyph } from './nav-glyphs.tsx'
 import { RecordIconView } from '@biu/biu-ui/record-icon'
 import {
@@ -69,15 +71,16 @@ function ViewRowShell({
   className?: string
   style?: CSSProperties
 }) {
-  const { scope, ScopeIcon, scopeLabel, title: scopeTitle } = viewScopeMeta(view, { isMembersCollection })
+  const t = useT(FS_NAMESPACE)
+  const { scope, ScopeIcon, scopeLabel, title: scopeTitle } = viewScopeMeta(view, { isMembersCollection, t })
   const canLock = Boolean(!view.ephemeral && onToggleLock && canManageSavedView(view))
   const lockTitle = view.locked
     ? isMembersCollection
-      ? '已锁定 · 动态成员组（点击解锁）'
-      : '已锁定配置（点击解锁）'
+      ? t('view.order.lockedMembersTitle')
+      : t('view.order.lockedTitle')
     : isMembersCollection
-      ? '锁定为管理员动态成员组'
-      : '锁定视图配置（防误改）'
+      ? t('view.order.lockMembersTitle')
+      : t('view.order.lockTitle')
 
   return (
     <div ref={rowRef} style={style}>
@@ -110,7 +113,7 @@ function ViewRowShell({
               data-testid={`view-lock-btn-${view.id}`}
               data-locked={view.locked ? '1' : '0'}
               title={lockTitle}
-              aria-label={view.locked ? '解锁视图' : '锁定视图'}
+              aria-label={view.locked ? t('view.order.unlockAria') : t('view.order.lockAria')}
               disabled={!canLock}
               style={{
                 color: view.locked ? 'var(--biu-color-emphasis)' : undefined,
@@ -130,7 +133,7 @@ function ViewRowShell({
               className="tasks-viewdd-act"
               data-testid={`view-scope-btn-${view.id}`}
               data-scope={scope}
-              title={onOpenShare ? `${scopeTitle}（点击管理分享）` : scopeTitle}
+              title={onOpenShare ? t('view.order.scopeManageTitle', { scopeTitle }) : scopeTitle}
               aria-label={scopeLabel}
               style={{ cursor: onOpenShare ? 'pointer' : 'default' }}
               onClick={(event) => {
@@ -141,11 +144,11 @@ function ViewRowShell({
               <ScopeIcon aria-hidden className="size-[14px]" />
             </button>
           ) : null}
-          <button type="button" className="tasks-viewdd-act" title="拷贝视图" onClick={() => onCopy(view)}>
+          <button type="button" className="tasks-viewdd-act" title={t('view.catalog.copyTitle')} onClick={() => onCopy(view)}>
             <Square2StackIcon aria-hidden className="size-[14px]" />
           </button>
           {canRemove && !view.ephemeral ? (
-            <button type="button" className="tasks-viewdd-act is-danger" title="删除" onClick={() => onDelete(view)}>
+            <button type="button" className="tasks-viewdd-act is-danger" title={t('view.catalog.deleteTitle')} onClick={() => onDelete(view)}>
               <TrashGlyph aria-hidden className="size-[14px]" />
             </button>
           ) : null}
@@ -178,6 +181,7 @@ function SortableViewRow({
   onOpenShare?: (view: SavedView) => void
   canRemove: boolean
 }) {
+  const t = useT(FS_NAMESPACE)
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: view.id })
   return (
     <ViewRowShell
@@ -195,7 +199,7 @@ function SortableViewRow({
       className={isDragging ? 'is-drag' : undefined}
       style={{ transform: DndCSS.Transform.toString(transform), transition }}
       grip={
-        <button type="button" className="fsdb-query-grip" aria-label="拖动调整视图顺序" {...attributes} {...listeners}>
+        <button type="button" className="fsdb-query-grip" aria-label={t('view.order.dragAria')} {...attributes} {...listeners}>
           <DndGrip />
         </button>
       }
@@ -228,6 +232,7 @@ export function ViewOrderMenu({
   onReorder: (ids: string[]) => void
   onAdd: () => void
 }) {
+  const t = useT(FS_NAMESPACE)
   const [activeId, setActiveId] = useState<string | null>(null)
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }))
   const ids = views.map((view) => view.id)
@@ -242,7 +247,7 @@ export function ViewOrderMenu({
           onClick={(event) => event.stopPropagation()}
         >
           <PlusIcon aria-hidden className="size-[14px]" />
-          添加视图
+          {t('view.order.addView')}
         </button>
       </DbCommandItem>
     </div>
@@ -256,7 +261,7 @@ export function ViewOrderMenu({
         if (!views.length) {
           return (
             <>
-              <div className="tasks-viewdd-empty">还没有已保存的视图</div>
+              <div className="tasks-viewdd-empty">{t('view.order.empty')}</div>
               {foot}
             </>
           )

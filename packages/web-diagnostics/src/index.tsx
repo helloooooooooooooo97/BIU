@@ -5,6 +5,7 @@ import {
   CpuChipIcon,
   ExclamationTriangleIcon,
 } from '@heroicons/react/16/solid'
+import { useT } from '@biu/public-i18n/react'
 import { readStorageString, writeStorageString } from '@biu/web-client/client-storage'
 import {
   captureCpuProfile,
@@ -13,6 +14,7 @@ import {
   resetDiagnosticsMetrics,
 } from './api.ts'
 import { DiagnosticsCachesHeapTab } from './caches-heap-tab.tsx'
+import { DIAGNOSTICS_I18N_NS, ensureDiagnosticsLocales } from './locales/index.ts'
 import { DiagnosticsOverviewTab } from './overview-tab.tsx'
 import { DiagnosticsSlowSqlTab } from './slow-sql-tab.tsx'
 import { DiagnosticsSlowTracesTab } from './slow-traces-tab.tsx'
@@ -21,22 +23,20 @@ import { ensureDiagnosticsStyle } from './styles.ts'
 import {
   formatClock,
   formatUptime,
-  HEALTH_LABELS,
+  HEALTH_TONES,
   type DiagnosticsRefreshInterval,
   type DiagnosticsSnapshot,
   type DiagnosticsTab,
   type DiagnosticsWindow,
 } from './types.ts'
 
+ensureDiagnosticsLocales()
+
 const STORAGE_WINDOW_KEY = 'biu.diagnostics.window'
 const STORAGE_REFRESH_KEY = 'biu.diagnostics.refreshMs'
 
 const WINDOW_OPTIONS: DiagnosticsWindow[] = ['5m', '15m', '60m']
-const REFRESH_OPTIONS: Array<{ value: DiagnosticsRefreshInterval; label: string }> = [
-  { value: 0, label: '关闭' },
-  { value: 2000, label: '2s' },
-  { value: 5000, label: '5s' },
-]
+const REFRESH_VALUES: DiagnosticsRefreshInterval[] = [0, 2000, 5000]
 
 function readInitialWindow(): DiagnosticsWindow {
   const saved = readStorageString(STORAGE_WINDOW_KEY)
@@ -53,6 +53,7 @@ function readInitialRefresh(): DiagnosticsRefreshInterval {
 }
 
 export function ShellSettingsDiagnostics() {
+  const t = useT(DIAGNOSTICS_I18N_NS)
   const [windowSize, setWindowSize] = useState<DiagnosticsWindow>(readInitialWindow)
   const [refreshMs, setRefreshMs] = useState<DiagnosticsRefreshInterval>(readInitialRefresh)
   const [activeTab, setActiveTab] = useState<DiagnosticsTab>('overview')
@@ -125,7 +126,7 @@ export function ShellSettingsDiagnostics() {
     setNotice('')
     const res = await exportDiagnosticsBundle()
     if (res.ok) {
-      setNotice(`已导出脱敏诊断包：${res.data.filename}`)
+      setNotice(t('notice.exported', { filename: res.data.filename }))
     } else {
       setError(res.error)
       if (res.forbidden) setForbidden(true)
@@ -139,7 +140,7 @@ export function ShellSettingsDiagnostics() {
     setNotice('')
     const res = await captureCpuProfile(10)
     if (res.ok) {
-      setNotice(`已完成 10s CPU Profile 采样并下载：${res.data.filename}`)
+      setNotice(t('notice.cpuProfiled', { filename: res.data.filename }))
       setRefreshTick((n) => n + 1)
     } else {
       setError(res.error)
@@ -154,7 +155,7 @@ export function ShellSettingsDiagnostics() {
     setNotice('')
     const res = await resetDiagnosticsMetrics()
     if (res.ok) {
-      setNotice('已重置统计计数与慢查询榜单')
+      setNotice(t('notice.reset'))
       setRefreshTick((n) => n + 1)
     } else {
       setError(res.error)
@@ -163,14 +164,19 @@ export function ShellSettingsDiagnostics() {
     setBusyAction('')
   }
 
-  const healthInfo = snapshot ? HEALTH_LABELS[snapshot.health] : null
+  const healthTone = snapshot ? HEALTH_TONES[snapshot.health] : null
+  const healthLabel = snapshot ? t(`health.${snapshot.health}`) : ''
   const isProfiling = busyAction === 'cpu' || Boolean(snapshot?.profiler.cpuProfiling)
+  const refreshOptions: Array<{ value: DiagnosticsRefreshInterval; label: string }> = REFRESH_VALUES.map((value) => ({
+    value,
+    label: value === 0 ? t('refresh.off') : `${value / 1000}s`,
+  }))
   const tabs: Array<{ key: DiagnosticsTab; label: string; count?: number }> = [
-    { key: 'overview', label: '总览' },
-    { key: 'slow-sql', label: '慢 SQL', count: snapshot?.sqlite.topSlowSql.length },
-    { key: 'slow-traces', label: '慢请求 & N+1', count: snapshot?.slowTraces.length },
-    { key: 'stalls-tenants', label: '卡顿 & 租户', count: snapshot?.stallSnapshots.length },
-    { key: 'caches-heap', label: '缓存 & 堆空间', count: snapshot?.caches.length },
+    { key: 'overview', label: t('tab.overview') },
+    { key: 'slow-sql', label: t('tab.slowSql'), count: snapshot?.sqlite.topSlowSql.length },
+    { key: 'slow-traces', label: t('tab.slowTraces'), count: snapshot?.slowTraces.length },
+    { key: 'stalls-tenants', label: t('tab.stallsTenants'), count: snapshot?.stallSnapshots.length },
+    { key: 'caches-heap', label: t('tab.cachesHeap'), count: snapshot?.caches.length },
   ]
 
   return (
@@ -179,25 +185,25 @@ export function ShellSettingsDiagnostics() {
         <div className="biu-diag-head-top">
           <div>
             <div className="biu-diag-title-row">
-              <h3 className="settings-account-title">系统诊断</h3>
-              {healthInfo ? (
+              <h3 className="settings-account-title">{t('header.title')}</h3>
+              {healthTone ? (
                 <span
-                  className={`biu-diag-health is-${healthInfo.tone}`}
+                  className={`biu-diag-health is-${healthTone}`}
                   data-testid="diag-health-badge"
                   data-health={snapshot?.health}
                 >
                   <span className="biu-diag-health-dot" aria-hidden />
-                  {healthInfo.label}
+                  {healthLabel}
                 </span>
               ) : null}
               {snapshot ? (
                 <span className="biu-diag-muted" data-testid="diag-updated-at">
-                  更新于 {formatClock(snapshot.ts)}
+                  {t('header.updatedAt', { time: formatClock(snapshot.ts) })}
                 </span>
               ) : null}
             </div>
             <p className="settings-account-lead">
-              实时观测主机 Event Loop、SQLite 锁与慢查询、慢请求瀑布、租户热点及 V8 堆内存。
+              {t('header.lead')}
             </p>
           </div>
 
@@ -210,7 +216,7 @@ export function ShellSettingsDiagnostics() {
               onClick={() => void handleExport()}
             >
               <ArrowDownTrayIcon aria-hidden />
-              {busyAction === 'export' ? '导出中…' : '导出诊断包'}
+              {busyAction === 'export' ? t('action.exporting') : t('action.export')}
             </button>
             <button
               type="button"
@@ -220,7 +226,7 @@ export function ShellSettingsDiagnostics() {
               onClick={() => void handleCaptureCpu()}
             >
               <CpuChipIcon aria-hidden />
-              {isProfiling ? '采样中 (10s)…' : '抓取 10s CPU Profile'}
+              {isProfiling ? t('action.profiling') : t('action.captureCpu')}
             </button>
             <button
               type="button"
@@ -229,7 +235,7 @@ export function ShellSettingsDiagnostics() {
               disabled={Boolean(busyAction) || forbidden}
               onClick={() => void handleReset()}
             >
-              {busyAction === 'reset' ? '重置中…' : '重置统计'}
+              {busyAction === 'reset' ? t('action.resetting') : t('action.reset')}
             </button>
           </div>
         </div>
@@ -261,8 +267,8 @@ export function ShellSettingsDiagnostics() {
 
         <div className="biu-diag-toolbar">
           <div className="biu-diag-controls">
-            <span className="biu-diag-select-label">时间窗口</span>
-            <div className="biu-diag-seg" role="group" aria-label="时间窗口">
+            <span className="biu-diag-select-label">{t('toolbar.window')}</span>
+            <div className="biu-diag-seg" role="group" aria-label={t('toolbar.window')}>
               {WINDOW_OPTIONS.map((win) => (
                 <button
                   key={win}
@@ -276,9 +282,9 @@ export function ShellSettingsDiagnostics() {
               ))}
             </div>
 
-            <span className="biu-diag-select-label">自动刷新</span>
-            <div className="biu-diag-seg" role="group" aria-label="自动刷新间隔">
-              {REFRESH_OPTIONS.map((opt) => (
+            <span className="biu-diag-select-label">{t('toolbar.autoRefresh')}</span>
+            <div className="biu-diag-seg" role="group" aria-label={t('toolbar.autoRefreshAria')}>
+              {refreshOptions.map((opt) => (
                 <button
                   key={opt.value}
                   type="button"
@@ -300,7 +306,7 @@ export function ShellSettingsDiagnostics() {
             onClick={handleManualRefresh}
           >
             <ArrowPathIcon className={refreshing ? 'biu-diag-spin' : undefined} aria-hidden />
-            刷新
+            {t('action.refresh')}
           </button>
         </div>
       </div>
@@ -312,7 +318,7 @@ export function ShellSettingsDiagnostics() {
         >
           <div className="biu-diag-banner-title">
             <ExclamationTriangleIcon width={14} height={14} aria-hidden />
-            <span>检测到 {snapshot.healthReasons.length} 项性能异常信号</span>
+            <span>{t('banner.healthReasons', { count: snapshot.healthReasons.length })}</span>
           </div>
           <ul className="biu-diag-banner-list">
             {snapshot.healthReasons.map((reason, idx) => (
@@ -324,8 +330,8 @@ export function ShellSettingsDiagnostics() {
 
       {forbidden ? (
         <div className="biu-diag-banner is-danger" data-testid="diag-forbidden-banner">
-          <div className="biu-diag-banner-title">无权访问系统诊断（403）</div>
-          <div>{error || '仅平台超级管理员可查看实时性能诊断数据。'}</div>
+          <div className="biu-diag-banner-title">{t('banner.forbiddenTitle')}</div>
+          <div>{error || t('banner.forbiddenFallback')}</div>
         </div>
       ) : error ? (
         <div className="biu-diag-banner is-danger" data-testid="diag-error-banner">
@@ -341,13 +347,13 @@ export function ShellSettingsDiagnostics() {
 
       {loading && !snapshot ? (
         <div className="biu-diag-empty" data-testid="diag-loading">
-          正在采集系统实时诊断指标…
+          {t('loading')}
         </div>
       ) : null}
 
       {snapshot ? (
         <>
-          <div className="biu-diag-tabs" role="tablist" aria-label="系统诊断视图">
+          <div className="biu-diag-tabs" role="tablist" aria-label={t('tabsAria')}>
             {tabs.map((tab) => (
               <button
                 key={tab.key}

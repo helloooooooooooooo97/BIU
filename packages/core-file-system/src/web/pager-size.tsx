@@ -1,7 +1,9 @@
 import { useState } from 'react'
+import { useT } from '@biu/public-i18n/react'
 import { Bars3BottomLeftIcon } from '@heroicons/react/16/solid'
 import { HeadlessPopover } from '@biu/biu-ui/headless-popover'
 import { normalizePageSize, PAGE_SIZES } from './saved-view.ts'
+import { FS_NAMESPACE } from './locales/index.ts'
 
 /** 每页条数菜单自己管开合，避免点开时把整张表跟着 setState。 */
 export function PagerSizeControl({
@@ -11,6 +13,7 @@ export function PagerSizeControl({
   pageSize: number
   onChange: (size: number) => void
 }) {
+  const t = useT(FS_NAMESPACE)
   const [open, setOpen] = useState(false)
 
   return (
@@ -24,10 +27,10 @@ export function PagerSizeControl({
           <button
             type="button"
             className={`tasks-icon-btn fsdb-pager-size-btn${open ? ' is-active' : ''}`}
-            aria-label={`每页 ${pageSize} 条`}
+            aria-label={t('browser.perPage', { count: pageSize })}
             aria-haspopup="menu"
             aria-expanded={open}
-            title={`每页 ${pageSize} 条`}
+            title={t('browser.perPage', { count: pageSize })}
           >
             <Bars3BottomLeftIcon aria-hidden className="size-[14px]" />
             <span>{pageSize}</span>

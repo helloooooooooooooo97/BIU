@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type Ref, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
+import { useT } from '@biu/public-i18n/react'
+import { FS_NAMESPACE } from './locales/index.ts'
 import { MagnifyingGlassIcon, PlusIcon } from '@heroicons/react/16/solid'
 import { HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'
 import { overlayPortalRoot } from '@biu/biu-ui/overlay-portal'
@@ -45,6 +47,7 @@ function CrumbMenu({
   canCreateRecord?: boolean
   trailRef: RefObject<HTMLElement | null>
 }) {
+  const t = useT(FS_NAMESPACE)
   const [query, setQuery] = useState('')
   const [remote, setRemote] = useState<CrumbChoice[] | null>(null)
   const [loading, setLoading] = useState(crumb.kind === 'record' || crumb.kind === 'view')
@@ -127,8 +130,8 @@ function CrumbMenu({
         <MagnifyingGlassIcon aria-hidden className="size-[14px]" />
         <input
           value={query}
-          placeholder="搜索"
-          aria-label="搜索"
+          placeholder={t('browser.search')}
+          aria-label={t('browser.search')}
           onChange={(event) => setQuery(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === 'Escape') {
@@ -144,8 +147,8 @@ function CrumbMenu({
         />
       </label>
       <div className="fsdb-crumb-menu-list">
-        {loading && shown.length === 0 ? <div className="fsdb-crumb-empty">加载中…</div> : null}
-        {!loading && shown.length === 0 ? <div className="fsdb-crumb-empty">没有匹配项</div> : null}
+        {loading && shown.length === 0 ? <div className="fsdb-crumb-empty">{t('browser.loading')}</div> : null}
+        {!loading && shown.length === 0 ? <div className="fsdb-crumb-empty">{t('browser.noMatches')}</div> : null}
         {shown.map((choice) => {
           const viewId = crumbs.find((item) => item.kind === 'view')?.id
           const active =
@@ -198,7 +201,7 @@ function CrumbMenu({
             }}
           >
             <PlusIcon aria-hidden className="size-[14px]" />
-            {createKind === 'record' ? '新建记录' : '添加视图'}
+            {createKind === 'record' ? t('browser.newRecord') : t('browser.addView')}
           </button>
         </div>
       ) : null}
@@ -242,6 +245,7 @@ export function CrumbTrail({
   /** 宽度不够时只显示最后一级，避免顶栏挤成一排省略号 */
   collapseToLeaf?: boolean
 }) {
+  const t = useT(FS_NAMESPACE)
   const trailRef = useRef<HTMLElement | null>(null)
   const [openId, setOpenId] = useState<string | null>(null)
   const [parentsOpen, setParentsOpen] = useState(false)
@@ -314,7 +318,7 @@ export function CrumbTrail({
   return (
     <nav
       className={`${className ?? 'fsdb-crumbs'}${leafOnly ? ' is-leaf-only' : ''}${parentsExpanded ? ' is-parents-open' : ''}`}
-      aria-label={label ?? '位置'}
+      aria-label={label ?? t('browser.location')}
       ref={(node) => {
         trailRef.current = node
         assignNavRef(navRef, node)
@@ -353,7 +357,7 @@ export function CrumbTrail({
               <button
                 type="button"
                 className={`fsdb-crumb-btn${open || (rootLocked && parentsExpanded) ? ' is-open' : ''}`}
-                aria-label={rootLocked ? (hasMiddleParents ? '展开父级' : crumb.label) : crumb.label}
+                aria-label={rootLocked ? (hasMiddleParents ? t('browser.expandParent') : crumb.label) : crumb.label}
                 aria-haspopup={canPick ? 'menu' : undefined}
                 aria-expanded={rootLocked ? (allowMenu && hasMiddleParents ? parentsExpanded : undefined) : canPick ? open : undefined}
                 onClick={(event: MouseEvent<HTMLButtonElement>) => {

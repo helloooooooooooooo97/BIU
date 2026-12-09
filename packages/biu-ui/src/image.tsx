@@ -15,7 +15,11 @@ import {
 import { Button } from './button.tsx'
 import { cn } from './cn.ts'
 import { HeadlessDialog } from './headless-dialog.tsx'
+import { useT } from '@biu/public-i18n/react'
+import { BIU_UI_I18N_NS, ensureBiuUiLocales } from './locales/index.ts'
 import { getWorkspaceEndpoint, resolveAssetUrl, subscribeWorkspaceEndpoint } from '@biu/web-client/workspace-transport'
+
+ensureBiuUiLocales()
 
 const useIsomorphicLayoutEffect = typeof document !== 'undefined' ? useLayoutEffect : useEffect
 
@@ -98,8 +102,10 @@ export function ImageLightbox({
   onNext,
   zIndex = 280,
   testId,
-  'aria-label': ariaLabel = '图片预览',
+  'aria-label': ariaLabel,
 }: ImageLightboxProps) {
+  const t = useT(BIU_UI_I18N_NS)
+  const resolvedAriaLabel = ariaLabel ?? t('image.previewAria')
   const [internalZoomed, setInternalZoomed] = useState(false)
   const isZoomed = zoomed ?? internalZoomed
   const toggleZoom = useCallback(() => {
@@ -153,7 +159,7 @@ export function ImageLightbox({
         if (!next) onClose()
       }}
       role="dialog"
-      aria-label={ariaLabel}
+      aria-label={resolvedAriaLabel}
       data-testid={testId}
       zIndex={zIndex}
       overlayClassName="biu-image-preview fixed inset-0 flex items-center justify-center bg-biu-overlay"
@@ -163,7 +169,7 @@ export function ImageLightbox({
         <Button
           variant="secondary"
           className="fixed left-3 top-1/2 -translate-y-1/2"
-          aria-label="上一张"
+          aria-label={t('image.prevAria')}
           onClick={goPrev}
         >
           ‹
@@ -187,7 +193,7 @@ export function ImageLightbox({
         <Button
           variant="secondary"
           className="fixed right-3 top-1/2 -translate-y-1/2"
-          aria-label="下一张"
+          aria-label={t('image.nextAria')}
           onClick={goNext}
         >
           ›
@@ -213,6 +219,7 @@ function ImageRoot({
   preview?: boolean | { mask?: boolean }
   fallback?: ReactNode
 }) {
+  const t = useT(BIU_UI_I18N_NS)
   const group = useContext(PreviewGroupContext)
   const workspaceEndpoint = useSyncExternalStore(subscribeWorkspaceEndpoint, getWorkspaceEndpoint, getWorkspaceEndpoint)
   const resolvedSrc = src && workspaceEndpoint ? resolveAssetUrl(src) : src
@@ -259,7 +266,7 @@ function ImageRoot({
       ) : null}
       {status === 'error' ? (
         <span className="biu-image-fallback flex h-full w-full items-center justify-center text-[length:var(--biu-font-size-1)] text-biu-text-subtle">
-          {fallback ?? '无法加载'}
+          {fallback ?? t('image.loadError')}
         </span>
       ) : null}
       {resolvedSrc ? (

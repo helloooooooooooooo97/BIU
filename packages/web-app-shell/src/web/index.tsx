@@ -1,5 +1,7 @@
 import { onAppEvent } from '@biu/web-client/app-events'
 import { HeadlessDialog } from '@biu/biu-ui/headless-dialog'
+import { useT } from '@biu/public-i18n/react'
+import './locales/index.ts'
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
@@ -177,6 +179,7 @@ const AgentMainPanels = memo(function AgentMainPanels({
 })
 
 function Shell(props: SlotProps) {
+  const t = useT('shell')
   const useSnapshot = props.useSnapshot as ReturnType<typeof bindSnapshot>
   const useSessionView = props.useSessionView as ReturnType<typeof bindSessionView>
   const useAppModules = props.useAppModules as ReturnType<typeof bindAppModules>
@@ -387,8 +390,8 @@ function Shell(props: SlotProps) {
           <button
             type="button"
             className="chat-view-header-expand"
-            title="展开左侧边栏"
-            aria-label="展开左侧边栏"
+            title={t('shell.expandLeftSidebar')}
+            aria-label={t('shell.expandLeftSidebar')}
             data-testid="header-sidebar-expand"
             onClick={expandSidebar}
           >
@@ -398,14 +401,14 @@ function Shell(props: SlotProps) {
         {activeAgentView !== 'chat' ? (
           <nav
             className="flex min-w-0 items-center gap-1"
-            aria-label="代理视图面包屑"
+            aria-label={t('shell.breadcrumbAria')}
             data-testid="agent-view-breadcrumb"
           >
             <button
               type="button"
               data-testid="agent-breadcrumb-parent"
               className="inline-flex h-7 max-w-[220px] shrink-0 cursor-pointer items-center gap-1.5 rounded-md border-0 bg-transparent px-1.5 text-[13.5px] font-medium text-(--biu-color-text-muted) transition-colors hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text)"
-              title={`返回 ${currentAgentTitle}`}
+              title={t('shell.backTo', { title: currentAgentTitle })}
               onClick={closeAgentSubView}
             >
               {currentAgentSession ? (
@@ -427,7 +430,7 @@ function Shell(props: SlotProps) {
               data-testid="agent-view-crumb"
             >
               <MapIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" aria-hidden />
-              <span className="truncate">轨迹</span>
+              <span className="truncate">{t('shell.trajectory')}</span>
             </span>
           </nav>
         ) : project ? (
@@ -447,8 +450,8 @@ function Shell(props: SlotProps) {
         <button
           type="button"
           className="chat-view-header-expand"
-          title="配置"
-          aria-label="配置"
+          title={t('shell.config')}
+          aria-label={t('shell.config')}
           data-testid="header-config-toggle"
           onClick={() => setConfigOpen(true)}
         >
@@ -458,8 +461,8 @@ function Shell(props: SlotProps) {
           <button
             type="button"
             className="chat-view-header-expand"
-            title="收起聊天"
-            aria-label="收起聊天"
+            title={t('shell.collapseChat')}
+            aria-label={t('shell.collapseChat')}
             data-testid="chat-pane-collapse"
             onClick={() => applyChatCollapsed(true)}
           >
@@ -469,8 +472,8 @@ function Shell(props: SlotProps) {
           <button
             type="button"
             className={`chat-view-header-expand${inspectorOpen ? ' is-active' : ''}`}
-            title={inspectorOpen ? '收起工作台' : '打开工作台'}
-            aria-label={inspectorOpen ? '收起工作台' : '打开工作台'}
+            title={inspectorOpen ? t('shell.collapseWorkbench') : t('shell.openWorkbench')}
+            aria-label={inspectorOpen ? t('shell.collapseWorkbench') : t('shell.openWorkbench')}
             aria-pressed={inspectorOpen}
             data-testid="inspector-toggle"
             onClick={toggleInspector}
@@ -502,8 +505,8 @@ function Shell(props: SlotProps) {
           <button
             type="button"
             className="chat-view-header-expand"
-            title="收起会话"
-            aria-label="收起会话"
+            title={t('shell.shrinkSession')}
+            aria-label={t('shell.shrinkSession')}
             data-testid="chat-overlay-shrink"
             onPointerDown={(event) => {
               event.preventDefault()
@@ -516,8 +519,8 @@ function Shell(props: SlotProps) {
           <button
             type="button"
             className="chat-view-header-expand"
-            title="在主栏打开"
-            aria-label="在主栏打开"
+            title={t('shell.openInMain')}
+            aria-label={t('shell.openInMain')}
             data-testid="chat-overlay-expand"
             onPointerDown={(event) => {
               event.preventDefault()
@@ -531,8 +534,8 @@ function Shell(props: SlotProps) {
           <button
             type="button"
             className="chat-view-header-expand"
-            title="关闭会话"
-            aria-label="关闭会话"
+            title={t('shell.closeSession')}
+            aria-label={t('shell.closeSession')}
             data-testid="chat-overlay-close"
             onPointerDown={(event) => {
               event.preventDefault()
@@ -545,7 +548,7 @@ function Shell(props: SlotProps) {
         </div>
       </header>
     ),
-    [agentHref, navigate, project, sessionView, useSessionView],
+    [agentHref, navigate, project, sessionView, t, useSessionView],
   )
 
   const sidebarIconRail = sidebarNarrow && !leftDrawerOpen
@@ -692,7 +695,7 @@ function Shell(props: SlotProps) {
         onOpenChange={setSettingsOpen}
         overlayClassName="biu-float-overlay"
         contentClassName="biu-float settings-float"
-        aria-label="设置"
+        aria-label={t('settings.dialogLabel')}
         data-testid="settings-dialog"
         zIndex={240}
       >
@@ -701,14 +704,17 @@ function Shell(props: SlotProps) {
           onSelectTab={setSettingsTab}
           workspaceLocation={workspaceLocation}
           isSuperAdmin={isSuperAdmin}
-          extraLabels={{ mcp: { key: 'mcp', label: 'MCP' }, shortcuts: { key: 'shortcuts', label: '快捷键' } }}
+          extraLabels={{
+            mcp: { key: 'mcp', label: t('settings.nav.item.mcp') },
+            shortcuts: { key: 'shortcuts', label: t('settings.nav.item.shortcuts') },
+          }}
         />
         <div className="settings-body">
           <button
             type="button"
             className="biu-float-close settings-body-close"
-            title="关闭"
-            aria-label="关闭"
+            title={t('settings.close')}
+            aria-label={t('settings.close')}
             onClick={() => setSettingsOpen(false)}
           >
             <XMarkIcon {...chromeIcon} />

@@ -1,8 +1,10 @@
+import { getLocale } from '@biu/public-i18n'
 import type { AtomicFieldType, CollectionSchema, CollectionSchemaPack, DbRecord, FieldSpec, SchemaFieldValue } from '@biu/type-file-system'
 import { asAttachment, asAttachmentList, asHttpHref, asImageSrc, asImageSrcList, asPerson, asPersonList, BUILTIN_FIELD_KEYS, isRefFieldType, isReservedSchemaFieldKey, isSchemaFieldKey, normalizeSchemaValue, personKey } from '@biu/type-file-system'
 import { parseRecordLayouts, parseRecordSandboxes } from '@biu/type-file-system/record-views'
 import { TAG_FLAT_PREFIX, parseTagFlatColumnKey, readTagFieldValue } from '../query-logic.ts'
 import { asStringList, enumDisplayLabel, resolveFieldType } from './field-primitives.ts'
+import { fsSharedT, localizeBuiltinFieldLabel } from './locales/index.ts'
 import {
   cellGroupValue,
   GROUP_STRATEGIES,
@@ -45,8 +47,8 @@ export function filterFieldValueOptions(
   const kind = resolveFieldType(field)
   if (kind === 'boolean') {
     return [
-      { value: 'true', label: '是' },
-      { value: 'false', label: '否' },
+      { value: 'true', label: fsSharedT('common.yes') },
+      { value: 'false', label: fsSharedT('common.no') },
     ]
   }
   if (kind === 'tag') {
@@ -323,6 +325,7 @@ export function tagColumnTitle(col: {
     const prefix = `${packLabel}·`
     return fieldLabel.startsWith(prefix) ? fieldLabel : `${prefix}${fieldLabel}`
   }
+  if (!parsed) return localizeBuiltinFieldLabel(col.key, fieldLabel)
   if (fieldLabel) return fieldLabel
   return String(col.key).trim() || col.key
 }
@@ -343,6 +346,7 @@ export function tagColumnHeadLabel(col: {
       if (stripped) return stripped
     }
   }
+  if (!parsed) return localizeBuiltinFieldLabel(col.key, rawFieldLabel)
   if (rawFieldLabel) return rawFieldLabel
   return String(col.key).trim() || col.key
 }
@@ -355,7 +359,7 @@ export function tagColumnTagTip(col: {
   const parsed = parseTagFlatColumnKey(col.key)
   if (!parsed) return ''
   const packLabel = String(col.packLabel ?? '').trim()
-  return packLabel ? `标签：${packLabel}` : ''
+  return packLabel ? fsSharedT('common.tagPrefix', { label: packLabel }) : ''
 }
 
 export function columnHeadTip(col: {
@@ -450,10 +454,11 @@ export function asTime(value: unknown): number {
 }
 
 export function formatViewCatalog(value: unknown): string {
+  const sep = fsSharedT('common.listSeparator')
   const sandboxes = parseRecordSandboxes(value)
-  if (sandboxes.length) return sandboxes.map((item) => item.name).filter(Boolean).join('、')
+  if (sandboxes.length) return sandboxes.map((item) => item.name).filter(Boolean).join(sep)
   const layouts = parseRecordLayouts(value)
-  if (layouts.length) return layouts.map((item) => item.name).filter(Boolean).join('、')
+  if (layouts.length) return layouts.map((item) => item.name).filter(Boolean).join(sep)
   return ''
 }
 
@@ -470,7 +475,7 @@ export function formatField(field: FieldSpec | undefined, value: unknown): strin
     const pad = (part: number) => String(part).padStart(2, '0')
     return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
   }
-  if (kind === 'boolean') return value === true || value === 'true' ? '是' : '否'
+  if (kind === 'boolean') return value === true || value === 'true' ? fsSharedT('common.yes') : fsSharedT('common.no')
   if (kind === 'number') {
     const n = Number(value)
     if (!Number.isFinite(n) || n === 0) return ''
@@ -503,7 +508,7 @@ export function formatField(field: FieldSpec | undefined, value: unknown): strin
     return tags.length ? tags.map((tag) => enumDisplayLabel(field, tag)).join(', ') : ''
   }
   if (kind === 'select') return enumDisplayLabel(field, value)
-  if (kind === 'action') return field.label || '动作'
+  if (kind === 'action') return field.label || fsSharedT('builtinField.actions')
   if (kind === 'tag') {
     const parsed = normalizeSchemaValue(value)
     return parsed.tags.length ? parsed.tags.join(', ') : ''
@@ -602,7 +607,7 @@ export function uniqueValues(rows: DbRecord[], key: string, field: FieldSpec): s
       set.add(String(raw))
     }
   }
-  return [...set].sort((a, b) => a.localeCompare(b, 'zh'))
+  return [...set].sort((a, b) => a.localeCompare(b, getLocale() === 'en-US' ? 'en' : 'zh'))
 }
 
 export function groupableFields(schema: CollectionSchema | undefined, packs: CollectionSchemaPack[] = []) {
@@ -704,7 +709,7 @@ export function groupListKeys(
   const strategy = ctx ? strategyForField(ctx.field) : null
   if (!ctx || !strategy) return []
   const listed = strategy.keys(ctx)
-  if (!strategy.skipEmpty?.(ctx)) listed.push({ key: '', label: strategy.emptyLabel ?? '未填' })
+  if (!strategy.skipEmpty?.(ctx)) listed.push({ key: '', label: strategy.emptyLabel ?? fsSharedT('common.empty') })
   if (!listed.length) return []
   return listed
 }
@@ -769,7 +774,7 @@ export function groupRecords(
   const extra = group ? uniqueValues(rows, group.key, group.field) : []
   const ctx = groupContext(schema, preferred, extra, packs, recordGroupLabels(rows))
   const strategy = ctx ? strategyForField(ctx.field) : null
-  if (!ctx || !strategy) return [{ key: '', label: '全部', rows }]
+  if (!ctx || !strategy) return [{ key: '', label: fsSharedT('common.all'), rows }]
   const labels = new Map(strategy.keys(ctx).map((item) => [item.key, item.label]))
   const buckets = new Map<string, DbRecord[]>()
   const unset: DbRecord[] = []
@@ -788,7 +793,7 @@ export function groupRecords(
     label: labels.get(key) ?? strategy.label?.(key, ctx) ?? key,
     rows: grouped,
   }))
-  if (unset.length) listed.push({ key: '', label: strategy.emptyLabel ?? '未填', rows: unset })
+  if (unset.length) listed.push({ key: '', label: strategy.emptyLabel ?? fsSharedT('common.empty'), rows: unset })
   return listed
 }
 

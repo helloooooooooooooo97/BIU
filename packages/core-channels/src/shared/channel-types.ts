@@ -1,3 +1,4 @@
+import { t } from '@biu/public-i18n'
 import type { SessionMascot } from '@biu/types/session'
 
 export type ChannelKind = 'channel' | 'dm' | 'announcement' | 'forum'
@@ -38,13 +39,13 @@ export function normalizeForumTags(raw?: unknown, maxCount = 5): string[] {
 export function channelKindLabel(kind?: ChannelKind): string {
   switch (kind) {
     case 'dm':
-      return '私聊'
+      return t('channels:kind.dm', undefined, { fallback: '私聊' })
     case 'announcement':
-      return '公告'
+      return t('channels:kind.announcement', undefined, { fallback: '公告' })
     case 'forum':
-      return '论坛'
+      return t('channels:kind.forum', undefined, { fallback: '论坛' })
     default:
-      return '群聊'
+      return t('channels:kind.channel', undefined, { fallback: '群聊' })
   }
 }
 
@@ -66,9 +67,13 @@ export function buildDefaultChannelName(
     return out
   }
   const ordered = [...dedupe(humanNames), ...dedupe(agentNames)]
-  if (ordered.length === 0) return '新频道'
-  const head = ordered.slice(0, maxNames).join('、')
-  const suffix = ordered.length > maxNames ? ` 等${ordered.length}位` : ''
+  if (ordered.length === 0) return t('channels:defaultName.empty', undefined, { fallback: '新频道' })
+  const sep = t('channels:defaultName.sep', undefined, { fallback: '、' })
+  const head = ordered.slice(0, maxNames).join(sep)
+  const suffix =
+    ordered.length > maxNames
+      ? t('channels:defaultName.more', { count: ordered.length }, { fallback: ` 等${ordered.length}位` })
+      : ''
   const joined = `${head}${suffix}`
   return joined.length > 48 ? `${joined.slice(0, 47)}…` : joined
 }
@@ -90,11 +95,11 @@ export function computeChannelShareScope(
 export function channelShareScopeLabel(scope?: ChannelShareScope): string {
   switch (scope) {
     case 'workspace':
-      return '空间'
+      return t('channels:shareScope.workspace', undefined, { fallback: '空间' })
     case 'shared':
-      return '共享'
+      return t('channels:shareScope.shared', undefined, { fallback: '共享' })
     default:
-      return '私人'
+      return t('channels:shareScope.personal', undefined, { fallback: '私人' })
   }
 }
 export type ChannelMemberRole = 'owner' | 'admin' | 'member'

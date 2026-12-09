@@ -17,25 +17,32 @@ import { uiPackageLoaders } from 'virtual:cordis-ui-loaders'
 let storeGlobalsPromise: Promise<void> | null = null
 
 /**
- * Dynamically load and expose `globalThis.BiuUi` and `globalThis.ReUI` on-demand right before
- * executing a third-party store plugin, keeping the entire `@biu/biu-ui` & `@biu/reui` barrels
- * out of the eager boot chunk.
+ * Dynamically load and expose `globalThis.BiuUi`, `globalThis.ReUI`, and `globalThis.BiuI18n`
+ * on-demand right before executing a third-party store plugin, keeping the entire `@biu/biu-ui`
+ * & `@biu/reui` barrels out of the eager boot chunk.
  */
 export async function ensureStorePluginGlobals(): Promise<void> {
   if (typeof globalThis === 'undefined') return
   const g = globalThis as typeof globalThis & {
     BiuUi?: unknown
     ReUI?: unknown
+    BiuI18n?: unknown
   }
-  if (g.BiuUi && g.ReUI) return
+  if (g.BiuUi && g.ReUI && g.BiuI18n) return
   if (!storeGlobalsPromise) {
     storeGlobalsPromise = Promise.all([
       g.BiuUi ? Promise.resolve(g.BiuUi) : import('@biu/biu-ui'),
       g.ReUI ? Promise.resolve(g.ReUI) : import('@biu/reui'),
+      g.BiuI18n
+        ? Promise.resolve(g.BiuI18n)
+        : Promise.all([import('@biu/public-i18n'), import('@biu/public-i18n/react')]).then(
+            ([core, reactHooks]) => ({ ...core, ...reactHooks }),
+          ),
     ])
-      .then(([biuUi, reUi]) => {
+      .then(([biuUi, reUi, biuI18n]) => {
         g.BiuUi = biuUi
         g.ReUI = reUi
+        g.BiuI18n = biuI18n
       })
       .finally(() => {
         storeGlobalsPromise = null

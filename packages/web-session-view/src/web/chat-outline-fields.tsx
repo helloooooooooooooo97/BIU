@@ -1,20 +1,25 @@
 import { memo, useSyncExternalStore } from 'react'
+import { useT } from '@biu/public-i18n/react'
 import {
   getChatOutlineFilter,
   setChatOutlineFilter,
   subscribeChatOutline,
   type ChatOutlineFilter,
 } from './chat-outline.ts'
+import { SESSION_VIEW_I18N_NS, ensureSessionViewLocales } from './locales/index.ts'
+
+ensureSessionViewLocales()
 
 export const ChatOutlineFilterFields = memo(function ChatOutlineFilterFields() {
+  const t = useT(SESSION_VIEW_I18N_NS)
   const filter = useSyncExternalStore(subscribeChatOutline, getChatOutlineFilter, (): ChatOutlineFilter => 'user')
   return (
     <div className="scfg-row" data-testid="chat-outline-filter">
       <div className="scfg-row-copy">
-        <span className="scfg-label">消息大纲</span>
-        <span className="scfg-hint">控制右侧大纲显示的对话范围</span>
+        <span className="scfg-label">{t('outline.label')}</span>
+        <span className="scfg-hint">{t('outline.hint')}</span>
       </div>
-      <div className="settings-cloud-tabs" role="radiogroup" aria-label="消息大纲">
+      <div className="settings-cloud-tabs" role="radiogroup" aria-label={t('outline.label')}>
         <button
           type="button"
           role="radio"
@@ -22,7 +27,7 @@ export const ChatOutlineFilterFields = memo(function ChatOutlineFilterFields() {
           className={`settings-cloud-tab${filter === 'user' ? ' is-active' : ''}`}
           onClick={() => setChatOutlineFilter('user')}
         >
-          仅我发出的
+          {t('outline.filterUser')}
         </button>
         <button
           type="button"
@@ -31,7 +36,7 @@ export const ChatOutlineFilterFields = memo(function ChatOutlineFilterFields() {
           className={`settings-cloud-tab${filter === 'all' ? ' is-active' : ''}`}
           onClick={() => setChatOutlineFilter('all')}
         >
-          全部消息
+          {t('outline.filterAll')}
         </button>
       </div>
     </div>

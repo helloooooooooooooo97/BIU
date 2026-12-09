@@ -6,6 +6,8 @@ import {
   type TrajectoryUsage,
 } from '@biu/web-session-view'
 import { getChatConfig } from './chat-config.ts'
+import { useT } from '@biu/public-i18n/react'
+import { CHAT_I18N_NS } from './locales/index.ts'
 const CACHE_TRACK = 'var(--biu-color-usage-cache)'
 const HIST_TRACK = 'var(--biu-color-usage-hist)'
 const CTX_TRACK = 'var(--biu-color-usage-ctx)'
@@ -97,6 +99,7 @@ export function UsageInline({
   /** 历史 turn 输入占比（0~1）；缺省取 usage.histPct，显式传入则覆盖。 */
   histPct?: number
 }) {
+  const t = useT(CHAT_I18N_NS)
   const contextLimit = useContextLimit()
   if (!usage) return <span className="traj-usage-empty">{empty}</span>
   const pct = cacheHitPct(usage)
@@ -119,13 +122,13 @@ export function UsageInline({
         <span className="traj-usage-in">{formatTokens(usage.inputTokens)}</span>
       </span>
       <span
-        title={`本次上下文 ${ctxPct}%（${formatTokens(ctxTokens)} / ${formatTokens(contextLimit)}）`}
-        aria-label={`本次上下文 ${ctxPct}%`}
+        title={t('usage.contextTitle', { pct: ctxPct, used: formatTokens(ctxTokens), limit: formatTokens(contextLimit) })}
+        aria-label={t('usage.contextAria', { pct: ctxPct })}
       >
         <UsageRing className="is-ctx" fill={ctxPct} track={CTX_TRACK} />
       </span>
       {hist != null ? (
-        <span title={`历史占比 ${hist}%`} aria-label={`历史占比 ${hist}%`}>
+        <span title={t('usage.historyPct', { pct: hist })} aria-label={t('usage.historyPct', { pct: hist })}>
           <UsageRing className="is-hist" fill={hist} track={HIST_TRACK} />
         </span>
       ) : null}

@@ -14,6 +14,8 @@
     "packages/biu-ui/src",
     "packages/reui/src",
     "packages/public-*/src/web",
+    "packages/public-*/src/*.ts",
+    "packages/public-*/src/locales",
     "packages/core-*/src/web",
     "packages/core-*/src/shared",
     "packages/core-*/src/*.ts",

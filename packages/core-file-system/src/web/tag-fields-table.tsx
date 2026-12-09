@@ -23,6 +23,8 @@ import {
 import { TagChip, TagChips } from '@biu/biu-ui'
 import { HeadlessPopover } from '@biu/biu-ui/headless-popover'
 import { OVERLAY_Z } from '@biu/biu-ui/overlay-portal'
+import type { TranslateFn } from '@biu/public-i18n'
+import { useT } from '@biu/public-i18n/react'
 import { CollectionBrowser } from './browser.tsx'
 import { defaultColumnSandboxCode } from './column-sandbox-model.ts'
 import { TAGS_COLLECTION_PATH } from './database-path.ts'
@@ -33,8 +35,9 @@ import {
   tagFlatColumnKey,
 } from './fields.ts'
 import { FieldGlyph } from './fsdb-cells.tsx'
+import { FS_NAMESPACE, fsT } from './locales/index.ts'
 import type { SavedView } from './saved-view.ts'
-import { TYPE_LABEL } from './schema-field.tsx'
+import { fieldTypeLabel } from './schema-field.tsx'
 import type { StaticCollectionSource } from './static-collection.ts'
 import {
   loadTags,
@@ -51,68 +54,73 @@ const HostSourceEditor = lazy(() =>
   import('./host-source-editor.tsx').then((m) => ({ default: m.HostSourceEditor })),
 )
 
-const TYPE_ENUM_LABELS: Record<string, string> = Object.fromEntries(
-  TAG_PROPERTY_TYPES.map((type) => [type, TYPE_LABEL[type] ?? type]),
-)
-
-const TAG_FIELDS_SCHEMA: CollectionSchema = {
-  labelField: 'title',
-  columns: ['title', 'actions', 'type', 'summary', 'enum', 'views', 'key'],
-  records: {
-    create: true,
-    update: true,
-    delete: true,
-    share: false,
-    batchPermissions: false,
-  },
-  actions: [
-    {
-      id: 'archive',
-      label: '归档',
-      for: 'user',
-      placement: ['row'],
-      tone: 'danger',
-      when: { status: '启用' },
+function buildTagFieldsSchema(t: TranslateFn): CollectionSchema {
+  const typeEnumLabels: Record<string, string> = Object.fromEntries(
+    TAG_PROPERTY_TYPES.map((type) => [type, fieldTypeLabel(type, t)]),
+  )
+  return {
+    labelField: 'title',
+    columns: ['title', 'actions', 'type', 'summary', 'enum', 'views', 'key'],
+    records: {
+      create: true,
+      update: true,
+      delete: true,
+      share: false,
+      batchPermissions: false,
     },
-    {
-      id: 'restore',
-      label: '恢复',
-      for: 'user',
-      placement: ['row'],
-      when: { status: '已归档' },
+    actions: [
+      {
+        id: 'archive',
+        label: t('tag.fields.action.archive'),
+        for: 'user',
+        placement: ['row'],
+        tone: 'danger',
+        when: { status: '启用' },
+      },
+      {
+        id: 'restore',
+        label: t('tag.fields.action.restore'),
+        for: 'user',
+        placement: ['row'],
+        when: { status: '已归档' },
+      },
+    ],
+    fields: {
+      ...REQUIRED_RECORD_FIELDS,
+      title: { type: 'string', label: t('tag.fields.col.title'), writable: true, sortable: true },
+      type: {
+        type: 'select',
+        label: t('tag.fields.col.type'),
+        writable: true,
+        sortable: true,
+        enum: [...TAG_PROPERTY_TYPES],
+        enumLabels: typeEnumLabels,
+      },
+      summary: { type: 'string', label: t('tag.fields.col.summary'), writable: true },
+      enum: { type: 'multi-select', label: t('tag.fields.col.enum'), writable: true },
+      views: { type: 'string', label: t('tag.fields.col.views'), writable: false },
+      key: { type: 'string', label: t('tag.fields.col.key'), writable: false },
+      status: {
+        type: 'select',
+        label: t('tag.fields.col.status'),
+        writable: false,
+        enum: ['启用', '已归档'],
+        enumLabels: {
+          启用: t('tag.fields.status.active'),
+          已归档: t('tag.fields.status.archived'),
+        },
+        sortable: true,
+      },
+      sortOrder: { type: 'number', label: t('tag.fields.col.sortOrder'), writable: true, sortable: true },
     },
-  ],
-  fields: {
-    ...REQUIRED_RECORD_FIELDS,
-    title: { type: 'string', label: '字段', writable: true, sortable: true },
-    type: {
-      type: 'select',
-      label: '类型',
-      writable: true,
-      sortable: true,
-      enum: [...TAG_PROPERTY_TYPES],
-      enumLabels: TYPE_ENUM_LABELS,
-    },
-    summary: { type: 'string', label: '描述', writable: true },
-    enum: { type: 'multi-select', label: '选项', writable: true },
-    views: { type: 'string', label: '视图', writable: false },
-    key: { type: 'string', label: 'Key', writable: false },
-    status: {
-      type: 'select',
-      label: '状态',
-      writable: false,
-      enum: ['启用', '已归档'],
-      sortable: true,
-    },
-    sortOrder: { type: 'number', label: '顺序', writable: true, sortable: true },
-  },
+  }
 }
 
-function buildDefaultTagFieldViews(title: string): SavedView[] {
+function buildDefaultTagFieldViews(title: string, t: TranslateFn = fsT): SavedView[] {
   return [
     {
       id: 'live',
-      name: title || '属性',
+      name: title || t('tag.fields.view.liveFallback'),
       mode: 'table',
       sortField: 'sortOrder',
       sortDir: 'asc',
@@ -123,7 +131,7 @@ function buildDefaultTagFieldViews(title: string): SavedView[] {
     },
     {
       id: 'archived',
-      name: '已归档',
+      name: t('tag.fields.view.archived'),
       mode: 'table',
       sortField: 'sortOrder',
       sortDir: 'asc',
@@ -134,7 +142,7 @@ function buildDefaultTagFieldViews(title: string): SavedView[] {
     },
     {
       id: 'all',
-      name: '全部',
+      name: t('tag.fields.view.all'),
       mode: 'table',
       sortField: 'sortOrder',
       sortDir: 'asc',
@@ -162,14 +170,15 @@ function fieldToRecord(field: SchemaPackField, index: number): DbRecord {
   }
 }
 
-function nextDefaultFieldName(liveFields: SchemaPackField[]): string {
+function nextDefaultFieldName(liveFields: SchemaPackField[], t: TranslateFn = fsT): string {
   const used = liveFields.map((item) => item.label ?? item.key)
-  if (tagFieldLabelOk('新属性', used)) return '新属性'
+  const baseName = t('tag.fields.newDefaultName')
+  if (tagFieldLabelOk(baseName, used)) return baseName
   for (let i = 2; i <= 999; i += 1) {
-    const candidate = `新属性 ${i}`
+    const candidate = t('tag.fields.newDefaultNameIndexed', { index: i })
     if (tagFieldLabelOk(candidate, used)) return candidate
   }
-  return `新属性 ${Date.now()}`
+  return t('tag.fields.newDefaultNameIndexed', { index: Date.now() })
 }
 
 function updateFieldType(fields: SchemaPackField[], key: string, nextType: AtomicFieldType): SchemaPackField[] {
@@ -202,6 +211,7 @@ function reorderPackFieldsBySortOrder(
 }
 
 function KeyCopyCell({ fieldKey }: { fieldKey: string }) {
+  const t = useT(FS_NAMESPACE)
   const [copied, setCopied] = useState(false)
 
   function copy() {
@@ -224,8 +234,8 @@ function KeyCopyCell({ fieldKey }: { fieldKey: string }) {
       <button
         type="button"
         className="fsdb-tag-ft-icon-btn"
-        aria-label={`复制键 ${fieldKey}`}
-        data-dock-tip={copied ? '已复制' : '复制 Key'}
+        aria-label={t('tag.fields.copyKeyAria', { key: fieldKey })}
+        data-dock-tip={copied ? t('tag.fields.copiedTip') : t('tag.fields.copyKeyTip')}
         onClick={copy}
       >
         {copied ? (
@@ -257,6 +267,7 @@ function FieldViewEditorPopover({
   onDeleteView: () => void
   onClose: () => void
 }) {
+  const t = useT(FS_NAMESPACE)
   const [nameDraft, setNameDraft] = useState(view.name)
   const [codeDraft, setCodeDraft] = useState(view.code)
   const [compileCheck, setCompileCheck] = useState<{ ok: boolean; error?: string } | null>(null)
@@ -308,7 +319,7 @@ function FieldViewEditorPopover({
       <div
         className="fsdb-tag-ft-editor-pop"
         role="dialog"
-        aria-label={`${fieldLabel} 沙箱视图编辑器`}
+        aria-label={t('tag.fields.viewEditorAria', { label: fieldLabel })}
         data-testid={`fsdb-tag-field-view-editor-${field.key}`}
         onClick={(event) => event.stopPropagation()}
         onKeyDown={(event) => event.stopPropagation()}
@@ -316,12 +327,12 @@ function FieldViewEditorPopover({
         <div className="fsdb-tag-ft-editor-head">
           <span className="fsdb-tag-ft-editor-badge">
             <CodeBracketIcon aria-hidden className="size-3.5" />
-            {fieldLabel} · 沙箱视图
+            {t('tag.fields.viewEditorBadge', { label: fieldLabel })}
           </span>
           <input
             className="fsdb-tag-ft-editor-name"
             value={nameDraft}
-            aria-label="视图名称"
+            aria-label={t('tag.fields.viewNameAria')}
             onChange={(event) => setNameDraft(event.target.value)}
             onBlur={commitName}
             onKeyDown={(event) => {
@@ -343,8 +354,8 @@ function FieldViewEditorPopover({
             <button
               type="button"
               className="fsdb-tag-ft-icon-btn"
-              aria-label={`让 Agent 修改 ${view.name}`}
-              data-dock-tip="让 Agent 修改"
+              aria-label={t('column.header.askAgentAria', { name: view.name })}
+              data-dock-tip={t('column.header.askAgentTip')}
               onClick={() => {
                 void loadColumnSandboxView().then((mod) => {
                   mod.askAgentEditColumnSandbox({
@@ -366,8 +377,8 @@ function FieldViewEditorPopover({
             <button
               type="button"
               className="fsdb-tag-ft-icon-btn is-danger"
-              aria-label={`删除视图 ${view.name}`}
-              data-dock-tip="删除视图"
+              aria-label={t('tag.fields.deleteViewAria', { name: view.name })}
+              data-dock-tip={t('tag.fields.deleteViewTip')}
               onClick={onDeleteView}
             >
               <TrashIcon aria-hidden className="size-3.5" />
@@ -375,8 +386,8 @@ function FieldViewEditorPopover({
             <button
               type="button"
               className="fsdb-tag-ft-icon-btn"
-              aria-label="收起视图代码编辑器"
-              data-dock-tip="关闭"
+              aria-label={t('tag.fields.closeEditorAria')}
+              data-dock-tip={t('tag.fields.closeTip')}
               onClick={onClose}
             >
               <XMarkIcon aria-hidden className="size-3.5" />
@@ -384,7 +395,7 @@ function FieldViewEditorPopover({
           </div>
         </div>
         <div className="fsdb-col-view-cm">
-          <Suspense fallback={<div className="fsdb-col-view-loading">加载编辑器…</div>}>
+          <Suspense fallback={<div className="fsdb-col-view-loading">{t('column.header.loadingEditor')}</div>}>
             <HostSourceEditor
               key={`${field.key}:${view.id}`}
               value={codeDraft}
@@ -400,13 +411,13 @@ function FieldViewEditorPopover({
         </div>
         <div className="fsdb-col-view-status">
           {compileCheck?.ok ? (
-            <span className="fsdb-col-view-ok">编译正常 · 已实时保存</span>
+            <span className="fsdb-col-view-ok">{t('tag.fields.compileSaved')}</span>
           ) : compileCheck ? (
             <span className="fsdb-col-view-fail" title={compileCheck.error}>
-              {compileCheck.error || '编译失败'}
+              {compileCheck.error || t('column.header.compileFailed')}
             </span>
           ) : (
-            <span className="fsdb-col-view-ok">校验中…</span>
+            <span className="fsdb-col-view-ok">{t('tag.fields.validating')}</span>
           )}
         </div>
       </div>
@@ -425,6 +436,7 @@ export function TagFieldsTable({
   focusFieldKey?: string | null
   focusSeq?: number
 }) {
+  const t = useT(FS_NAMESPACE)
   const [catalog, setCatalog] = useState(() => loadTags())
   const [typeNotice, setTypeNotice] = useState('')
   const [editingView, setEditingView] = useState<{
@@ -433,7 +445,7 @@ export function TagFieldsTable({
     anchorEl: HTMLElement | null
   } | null>(null)
   const [viewState, setViewState] = useState<{ views: SavedView[]; activeViewId: string }>(() => ({
-    views: buildDefaultTagFieldViews(tagTitle || '属性'),
+    views: buildDefaultTagFieldViews(tagTitle || t('tag.fields.view.liveFallback'), t),
     activeViewId: 'live',
   }))
   const panelRef = useRef<HTMLDivElement>(null)
@@ -452,10 +464,10 @@ export function TagFieldsTable({
     setEditingView(null)
     setTypeNotice('')
     setViewState({
-      views: buildDefaultTagFieldViews(tagTitle || '属性'),
+      views: buildDefaultTagFieldViews(tagTitle || t('tag.fields.view.liveFallback'), t),
       activeViewId: 'live',
     })
-  }, [tagId, tagTitle])
+  }, [t, tagId, tagTitle])
 
   useEffect(() => {
     if (!focusFieldKey) return
@@ -501,7 +513,7 @@ export function TagFieldsTable({
     (field: SchemaPackField, anchorEl: HTMLElement | null) => {
       const existing = field.views ?? []
       const id = `sv-${Date.now().toString(36)}`
-      const name = `沙箱视图 ${existing.length + 1}`
+      const name = t('sandbox.column.defaultName', { index: existing.length + 1 })
       const code = defaultColumnSandboxCode({
         key: tagFlatColumnKey(tagId, field.key),
         label: field.label ?? field.key,
@@ -511,21 +523,23 @@ export function TagFieldsTable({
       void updateFieldViews(field.key, [...existing, created])
       setEditingView({ fieldKey: field.key, viewId: id, anchorEl })
     },
-    [tagId, updateFieldViews],
+    [t, tagId, updateFieldViews],
   )
+
+  const tagFieldsSchema = useMemo(() => buildTagFieldsSchema(t), [t])
 
   const staticSource = useMemo<StaticCollectionSource>(() => {
     const fields = tag?.fields ?? []
     return {
-      stat: { schema: TAG_FIELDS_SCHEMA },
+      stat: { schema: tagFieldsSchema },
       items: fields.map((field, index) => fieldToRecord(field, index)),
       mutations: {
         create: async (seedFields) => {
           const current = loadTags().find((item) => item.id === tagId)
-          if (!current) throw new Error('这条标签已不在目录里')
+          if (!current) throw new Error(t('tag.pack.notFoundError'))
           const live = current.fields.filter((item) => !item.deleted)
           const rawTitle = String(seedFields.title ?? '').trim()
-          const name = rawTitle || nextDefaultFieldName(live)
+          const name = rawTitle || nextDefaultFieldName(live, t)
           const rawType = String(seedFields.type ?? '').trim() as AtomicFieldType
           const type: AtomicFieldType = (TAG_PROPERTY_TYPES as readonly string[]).includes(rawType)
             ? rawType
@@ -544,7 +558,7 @@ export function TagFieldsTable({
               return restored
             })
             await persistTags([{ ...current, fields: nextFields }])
-            setTypeNotice(`已恢复同名归档字段「${name}」，关联的历史数据将自动回显。`)
+            setTypeNotice(t('tag.pack.restoredSameName', { name }))
             const idx = nextFields.findIndex((item) => item.key === deletedMatch.key)
             return fieldToRecord(nextFields[idx]!, idx)
           }
@@ -553,7 +567,7 @@ export function TagFieldsTable({
             keys: current.fields.map((item) => item.key),
             labels: live.map((item) => item.label ?? item.key),
           })
-          if (!key) throw new Error('不能与系统字段或已有属性重名')
+          if (!key) throw new Error(t('tag.schema.duplicateNameError'))
           const created: SchemaPackField = {
             key,
             type,
@@ -568,10 +582,10 @@ export function TagFieldsTable({
 
         update: async (row, patch) => {
           const current = loadTags().find((item) => item.id === tagId)
-          if (!current) throw new Error('这条标签已不在目录里')
+          if (!current) throw new Error(t('tag.pack.notFoundError'))
           const key = String(row.id)
           const target = current.fields.find((item) => item.key === key)
-          if (!target) throw new Error(`未找到属性：${key}`)
+          if (!target) throw new Error(t('tag.fields.notFoundField', { key }))
 
           let nextFields = current.fields
 
@@ -579,7 +593,7 @@ export function TagFieldsTable({
             const nextName = String(patch.title ?? '').trim()
             const others = nextFields.filter((item) => !item.deleted && item.key !== key)
             if (!tagFieldLabelOk(nextName, others.map((item) => item.label ?? item.key))) {
-              throw new Error('不能与系统字段或已有属性重名')
+              throw new Error(t('tag.schema.duplicateNameError'))
             }
             nextFields = nextFields.map((item) => (item.key === key ? { ...item, label: nextName } : item))
           }
@@ -587,14 +601,18 @@ export function TagFieldsTable({
           if (patch.type !== undefined) {
             const nextType = String(patch.type ?? '').trim() as AtomicFieldType
             if (!(TAG_PROPERTY_TYPES as readonly string[]).includes(nextType)) {
-              throw new Error(`不支持的属性类型：${nextType}`)
+              throw new Error(t('tag.fields.unsupportedType', { type: nextType }))
             }
             if (nextType !== target.type) {
               nextFields = updateFieldType(nextFields, key, nextType)
               const label = target.label ?? target.key
               if (isLossyFieldTypeChange(target.type, nextType)) {
                 setTypeNotice(
-                  `已将「${label}」切换为${TYPE_LABEL[nextType] ?? nextType}：历史旧值已原样保留，不兼容值会在对应记录标出，切回「${TYPE_LABEL[target.type] ?? target.type}」可无损还原。`,
+                  t('tag.pack.lossyTypeChange', {
+                    label,
+                    nextType: fieldTypeLabel(nextType, t),
+                    prevType: fieldTypeLabel(target.type, t),
+                  }),
                 )
               } else {
                 setTypeNotice('')
@@ -662,10 +680,10 @@ export function TagFieldsTable({
           await persistTags([{ ...current, fields: nextFields }])
           if (targets.length === 1) {
             setTypeNotice(
-              `已归档字段「${targets[0]!.label ?? targets[0]!.key}」：历史数据未删除，可切到「已归档」视图随时恢复。`,
+              t('tag.fields.archivedSingleNotice', { label: targets[0]!.label ?? targets[0]!.key }),
             )
           } else if (targets.length > 1) {
-            setTypeNotice(`已归档 ${targets.length} 个字段：历史数据未删除，可切到「已归档」视图随时恢复。`)
+            setTypeNotice(t('tag.fields.archivedMultiNotice', { count: targets.length }))
           }
           return [...dropSet]
         },
@@ -683,7 +701,7 @@ export function TagFieldsTable({
               item.key === key ? { ...item, deleted: true } : item,
             )
             await persistTags([{ ...current, fields: nextFields }])
-            const msg = `已归档字段「${label}」：历史数据未删除，可切到「已归档」视图随时恢复。`
+            const msg = t('tag.fields.archivedSingleNotice', { label })
             setTypeNotice(msg)
             return { notice: msg }
           }
@@ -696,12 +714,12 @@ export function TagFieldsTable({
             })
             await persistTags([{ ...current, fields: nextFields }])
             setTypeNotice('')
-            return { notice: `已恢复字段「${label}」` }
+            return { notice: t('tag.fields.restoredNotice', { label }) }
           }
         },
       },
     }
-  }, [editingView, tag, tagId])
+  }, [editingView, t, tag, tagFieldsSchema, tagId])
 
   const fieldByKey = useMemo(
     () => new Map((tag?.fields ?? []).map((field) => [field.key, field])),
@@ -729,7 +747,7 @@ export function TagFieldsTable({
           }
           const options = field?.enum ?? asStringList(record.enum)
           if (!options.length) {
-            return <span className="fsdb-tag-ft-empty">添加选项…</span>
+            return <span className="fsdb-tag-ft-empty">{t('tag.fields.addOptionPlaceholder')}</span>
           }
           return (
             <TagChips>
@@ -763,7 +781,7 @@ export function TagFieldsTable({
                     type="button"
                     className={`fsdb-tag-ft-view-pill${active ? ' is-on' : ''}`}
                     aria-expanded={active}
-                    title={`编辑视图「${view.name}」代码`}
+                    title={t('tag.fields.editViewTitle', { name: view.name })}
                     onClick={(event) => {
                       const anchor = event.currentTarget
                       setEditingView((prev) =>
@@ -781,14 +799,14 @@ export function TagFieldsTable({
               <button
                 type="button"
                 className="fsdb-tag-ft-mini-add"
-                aria-label={`为 ${label} 添加视图`}
+                aria-label={t('tag.fields.addViewAria', { label })}
                 onClick={(event) => {
                   const anchor = event.currentTarget.closest<HTMLElement>('.fsdb-tag-ft-views') ?? event.currentTarget
                   addFieldView(field, anchor)
                 }}
               >
                 <PlusIcon aria-hidden className="size-3" />
-                视图
+                {t('tag.fields.addViewShort')}
               </button>
             </div>
           )
@@ -796,7 +814,7 @@ export function TagFieldsTable({
         key: ({ record }) => <KeyCopyCell fieldKey={String(record.key ?? record.id)} />,
       },
     }),
-    [addFieldView, editingView, fieldByKey],
+    [addFieldView, editingView, fieldByKey, t],
   )
 
   const externalViews = useMemo(
@@ -844,7 +862,7 @@ export function TagFieldsTable({
             <button
               type="button"
               className="fsdb-schema-compat-close"
-              aria-label="关闭提示"
+              aria-label={t('tag.schema.closeNoticeAria')}
               onClick={() => setTypeNotice('')}
             >
               <XMarkIcon aria-hidden className="size-3" />
@@ -857,7 +875,7 @@ export function TagFieldsTable({
         embed
         sheet
         collectionPath={`${TAGS_COLLECTION_PATH}/${tagId}/fields`}
-        title={tagTitle || tag?.label || '属性'}
+        title={tagTitle || tag?.label || t('tag.fields.view.liveFallback')}
         blurb=""
         chrome={chrome}
         staticSource={staticSource}

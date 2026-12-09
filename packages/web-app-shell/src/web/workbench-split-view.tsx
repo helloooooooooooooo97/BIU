@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
+import { useT } from '@biu/public-i18n/react'
 import { overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
+import './locales/index.ts'
 import { getPagePrefs, LayoutPrefsMenu } from './data-bridge.ts'
 import {
   ArrowsPointingInIcon,
@@ -51,6 +53,7 @@ export function WorkbenchPaneMoreMenu({
   onCloseLeaf?: () => void
   onCollapseAll?: () => void
 }) {
+  const t = useT('shell')
   const [open, setOpen] = useState(false)
   const pointerToggleRef = useRef(false)
 
@@ -73,8 +76,8 @@ export function WorkbenchPaneMoreMenu({
           <button
             type="button"
             className={`chat-view-header-expand inspector-split-btn${open ? ' is-active' : ''}`}
-            title="更多操作"
-            aria-label="更多操作"
+            title={t('workbench.paneMenu.more')}
+            aria-label={t('workbench.paneMenu.more')}
             data-testid={isSplit ? `inspector-pane-more-${leafId}` : 'inspector-pane-more'}
             onPointerDown={(event) => {
               event.stopPropagation()
@@ -99,7 +102,7 @@ export function WorkbenchPaneMoreMenu({
             align="end"
             sideOffset={6}
             collisionPadding={8}
-            aria-label="分栏与更多操作"
+            aria-label={t('workbench.paneMenu.aria')}
             className="inspector-tab-context-menu inspector-pane-more-menu"
             data-testid={isSplit ? `inspector-pane-more-menu-${leafId}` : 'inspector-pane-more-menu'}
             style={{ zIndex: overlayZ(340) }}
@@ -114,7 +117,7 @@ export function WorkbenchPaneMoreMenu({
                   onSelect={() => onExpandChat()}
                 >
                   <ChatBubbleLeftRightIcon aria-hidden className="size-3.5" />
-                  <span>打开会话区</span>
+                  <span>{t('workbench.paneMenu.openChat')}</span>
                 </DropdownMenu.Item>
                 <DropdownMenu.Separator className="inspector-tab-context-sep" />
               </>
@@ -125,7 +128,7 @@ export function WorkbenchPaneMoreMenu({
               onSelect={() => onSplitRight()}
             >
               <SplitRightIcon className="size-3.5" />
-              <span>{isSplit ? '向右拆分此分栏' : '向右拆分'}</span>
+              <span>{isSplit ? t('workbench.paneMenu.splitThisRight') : t('workbench.tabMenu.splitRight')}</span>
               <kbd className="inspector-tab-context-kbd">⌘\</kbd>
             </DropdownMenu.Item>
             <DropdownMenu.Item
@@ -134,7 +137,7 @@ export function WorkbenchPaneMoreMenu({
               onSelect={() => onSplitDown()}
             >
               <SplitDownIcon className="size-3.5" />
-              <span>{isSplit ? '向下拆分此分栏' : '向下拆分'}</span>
+              <span>{isSplit ? t('workbench.paneMenu.splitThisDown') : t('workbench.tabMenu.splitDown')}</span>
               <kbd className="inspector-tab-context-kbd">⌘⇧\</kbd>
             </DropdownMenu.Item>
             {isSplit && (onCloseLeaf || onCollapseAll) ? (
@@ -147,7 +150,7 @@ export function WorkbenchPaneMoreMenu({
                     onSelect={() => onCloseLeaf()}
                   >
                     <XMarkIcon className="size-3.5" />
-                    <span>关闭此分栏</span>
+                    <span>{t('workbench.tabMenu.closePane')}</span>
                   </DropdownMenu.Item>
                 ) : null}
                 {onCollapseAll ? (
@@ -157,7 +160,7 @@ export function WorkbenchPaneMoreMenu({
                     onSelect={() => onCollapseAll()}
                   >
                     <MergePanesIcon className="size-3.5" />
-                    <span>合并为单栏</span>
+                    <span>{t('workbench.tabMenu.collapseAll')}</span>
                   </DropdownMenu.Item>
                 ) : null}
               </>
@@ -173,15 +176,16 @@ export function WorkbenchPaneMoreMenu({
   )
 }
 
-const DROP_ZONE_LABEL: Record<PaneDropZone, string> = {
-  left: '向左拆分',
-  right: '向右拆分',
-  top: '向上拆分',
-  bottom: '向下拆分',
-  center: '移入此分栏',
+const DROP_ZONE_LABEL_KEY: Record<PaneDropZone, string> = {
+  left: 'workbench.drop.left',
+  right: 'workbench.drop.right',
+  top: 'workbench.drop.top',
+  bottom: 'workbench.drop.bottom',
+  center: 'workbench.drop.center',
 }
 
 export function WorkbenchDropOverlay({ zone }: { zone: PaneDropZone | null }) {
+  const t = useT('shell')
   if (!zone) return null
   return (
     <div
@@ -189,7 +193,7 @@ export function WorkbenchDropOverlay({ zone }: { zone: PaneDropZone | null }) {
       data-testid={`inspector-split-drop-${zone}`}
       aria-hidden
     >
-      <span className="inspector-split-drop-pill">{DROP_ZONE_LABEL[zone]}</span>
+      <span className="inspector-split-drop-pill">{t(DROP_ZONE_LABEL_KEY[zone])}</span>
     </div>
   )
 }
@@ -245,6 +249,7 @@ export function WorkbenchTabContextMenu({
   onCloseLeaf: (leafId: string) => void
   onCollapseAll: () => void
 }) {
+  const t = useT('shell')
   useEffect(() => {
     if (!menu || typeof window === 'undefined') return
     const onWindowKeyDown = (event: KeyboardEvent) => {
@@ -285,7 +290,7 @@ export function WorkbenchTabContextMenu({
           align="start"
           side="bottom"
           collisionPadding={8}
-          aria-label="标签页操作"
+          aria-label={t('workbench.tabMenu.aria')}
           className="inspector-tab-context-menu"
           data-testid="inspector-tab-context-menu"
           style={{ zIndex: overlayZ(340) }}
@@ -301,7 +306,7 @@ export function WorkbenchTabContextMenu({
             }}
           >
             {menu.isPinned ? <UnpinTabIcon className="size-3.5" /> : <PinTabIcon className="size-3.5" />}
-            <span>{menu.isPinned ? '取消固定标签页' : '固定标签页'}</span>
+            <span>{menu.isPinned ? t('workbench.tabMenu.unpin') : t('workbench.tabMenu.pin')}</span>
           </DropdownMenu.Item>
           {menu.canDuplicate ? (
             <DropdownMenu.Item
@@ -313,7 +318,7 @@ export function WorkbenchTabContextMenu({
               }}
             >
               <DuplicateTabIcon className="size-3.5" />
-              <span>复制标签页</span>
+              <span>{t('workbench.tabMenu.duplicate')}</span>
             </DropdownMenu.Item>
           ) : null}
           <DropdownMenu.Separator className="inspector-tab-context-sep" />
@@ -326,7 +331,7 @@ export function WorkbenchTabContextMenu({
             }}
           >
             <SplitRightIcon className="size-3.5" />
-            <span>向右拆分（复制对照）</span>
+            <span>{t('workbench.tabMenu.splitRightCopy')}</span>
           </DropdownMenu.Item>
           <DropdownMenu.Item
             className="inspector-tab-context-item"
@@ -337,7 +342,7 @@ export function WorkbenchTabContextMenu({
             }}
           >
             <SplitDownIcon className="size-3.5" />
-            <span>向下拆分（复制对照）</span>
+            <span>{t('workbench.tabMenu.splitDownCopy')}</span>
           </DropdownMenu.Item>
           {menu.canMoveSplit ? (
             <>
@@ -351,7 +356,7 @@ export function WorkbenchTabContextMenu({
                 }}
               >
                 <SplitRightIcon className="size-3.5" />
-                <span>向右移动分栏</span>
+                <span>{t('workbench.tabMenu.moveRight')}</span>
               </DropdownMenu.Item>
               <DropdownMenu.Item
                 className="inspector-tab-context-item"
@@ -362,7 +367,7 @@ export function WorkbenchTabContextMenu({
                 }}
               >
                 <SplitDownIcon className="size-3.5" />
-                <span>向下移动分栏</span>
+                <span>{t('workbench.tabMenu.moveDown')}</span>
               </DropdownMenu.Item>
             </>
           ) : null}
@@ -379,7 +384,7 @@ export function WorkbenchTabContextMenu({
               }}
             >
               <XMarkIcon className="size-3.5" />
-              <span>关闭标签页</span>
+              <span>{t('workbench.tabMenu.closeTab')}</span>
             </DropdownMenu.Item>
           ) : null}
           {menu.canCloseOthers ? (
@@ -391,7 +396,7 @@ export function WorkbenchTabContextMenu({
                 onClose()
               }}
             >
-              <span>关闭其他标签页</span>
+              <span>{t('workbench.tabMenu.closeOthers')}</span>
             </DropdownMenu.Item>
           ) : null}
           {menu.canCloseRight ? (
@@ -403,7 +408,7 @@ export function WorkbenchTabContextMenu({
                 onClose()
               }}
             >
-              <span>关闭右侧标签页</span>
+              <span>{t('workbench.tabMenu.closeRight')}</span>
             </DropdownMenu.Item>
           ) : null}
           {menu.isSplit ? (
@@ -417,7 +422,7 @@ export function WorkbenchTabContextMenu({
                 }}
               >
                 <XMarkIcon className="size-3.5" />
-                <span>关闭此分栏</span>
+                <span>{t('workbench.tabMenu.closePane')}</span>
               </DropdownMenu.Item>
               <DropdownMenu.Item
                 className="inspector-tab-context-item"
@@ -428,7 +433,7 @@ export function WorkbenchTabContextMenu({
                 }}
               >
                 <MergePanesIcon className="size-3.5" />
-                <span>合并为单栏</span>
+                <span>{t('workbench.tabMenu.collapseAll')}</span>
               </DropdownMenu.Item>
             </>
           ) : null}
@@ -453,6 +458,7 @@ export function WorkbenchSplitDividers({
   onResizeStart?: () => void
   onResizeEnd?: (branchId?: string, ratio?: number) => void
 }) {
+  const t = useT('shell')
   const startResize = (divider: SplitDividerLayout) => (event: React.PointerEvent<HTMLDivElement>) => {
     event.preventDefault()
     event.stopPropagation()
@@ -532,8 +538,8 @@ export function WorkbenchSplitDividers({
             key={divider.branchId}
             role="separator"
             aria-orientation={isRow ? 'vertical' : 'horizontal'}
-            aria-label={isRow ? '拖动调整左右分栏宽度' : '拖动调整上下分栏高度'}
-            title="拖动调整比例 · 双击均分 50/50"
+            aria-label={isRow ? t('workbench.sash.resizeHorizontal') : t('workbench.sash.resizeVertical')}
+            title={t('workbench.sash.title')}
             className={`inspector-split-sash is-flat is-${divider.direction}`}
             style={style}
             data-testid={`inspector-split-branch-${divider.direction}`}

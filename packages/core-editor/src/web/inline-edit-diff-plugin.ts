@@ -5,6 +5,7 @@ import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import { lineDiff, textDiff } from '@biu/types/text-diff'
 import { encodeBlankParagraphsForParse } from './block-id.ts'
 import { stripMarkdownLine } from './content-jump.ts'
+import { tEditor } from './locales/index.ts'
 
 export type InlineEditDiffPreview = {
   from: number
@@ -133,7 +134,7 @@ function createInlineAddWidget(text: string, streaming: boolean, renderMarkdown 
       if (renderMarkdown) appendInlineMarkdownDom(span, text)
       else span.textContent = text
     } else if (streaming) {
-      span.textContent = '生成中…'
+      span.textContent = tEditor('inlineEdit.generating')
     }
     if (streaming && text) {
       const caret = document.createElement('span')
@@ -179,7 +180,7 @@ function createBlockAddWidget(lines: readonly string[], streaming: boolean, inli
         appendInlineMarkdownDom(lineEl, rawLine)
       } else if (streaming && rendered.length === 1) {
         lineEl.classList.add('is-placeholder')
-        lineEl.textContent = '生成中…'
+        lineEl.textContent = tEditor('inlineEdit.generating')
       } else {
         continue
       }
@@ -195,7 +196,7 @@ function createBlockAddWidget(lines: readonly string[], streaming: boolean, inli
     if (!wrap.childNodes.length && streaming) {
       const lineEl = document.createElement(inlineContainer ? 'span' : 'div')
       lineEl.className = 'editor-inline-diff-block-line is-placeholder'
-      lineEl.textContent = '生成中…'
+      lineEl.textContent = tEditor('inlineEdit.generating')
       wrap.appendChild(lineEl)
     }
     return wrap

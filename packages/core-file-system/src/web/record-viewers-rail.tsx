@@ -6,9 +6,11 @@ import { apiFetch } from '@biu/web-client/api-client'
 import { onAppEvents } from '@biu/web-client/app-events'
 import { registerWorkspaceCache } from '@biu/web-client/cache'
 import { readStorageString } from '@biu/web-client/client-storage'
+import { useT } from '@biu/public-i18n/react'
 import { useWorkspaceProfile } from '@biu/biu-ui/use-workspace-profile'
 import { getWorkspaceEndpoint, resolveAssetUrl } from '@biu/web-client/workspace-transport'
 import { normalizeCollectionPath } from '../paths.ts'
+import { FS_NAMESPACE } from './locales/index.ts'
 
 export type RecordViewer = {
   accountId: string
@@ -143,7 +145,7 @@ async function fetchPresenceViewers(
     seen.add(id)
     matched.push({
       accountId: id,
-      name: String(row.name ?? '').trim() || '成员',
+      name: String(row.name ?? '').trim(),
       avatar: typeof row.avatar === 'string' ? row.avatar.trim() : '',
       collection: rowCol,
       recordId: String(row.recordId ?? ''),
@@ -167,6 +169,7 @@ export const RecordViewersRail = memo(function RecordViewersRail({
   /** true 表示集合/视图页挂载：若嵌套在记录详情内部（如页内嵌表）则自动让位给外层详情页。 */
   viewMode?: boolean
 }) {
+  const t = useT(FS_NAMESPACE)
   const normalizedCollection = collectionPath ? normalizeCollectionPath(collectionPath) : ''
   const profile = useWorkspaceProfile()
   const mark = useRef<HTMLSpanElement>(null)
@@ -330,20 +333,24 @@ export const RecordViewersRail = memo(function RecordViewersRail({
     [],
   )
 
+  const fallbackMemberName = t('viewers.fallbackMember')
   const resolvedViewers = useMemo(() => {
     const myId = profile.accountId?.trim() || ''
     return viewers
       .map((v) => {
         const isSelf = Boolean(myId && v.accountId === myId)
         const liveAvatar = isSelf && profile.hydrated ? profile.avatar?.trim() || '' : v.avatar || ''
-        const liveName = isSelf && profile.hydrated && profile.name?.trim() ? profile.name.trim() : v.name
+        const liveName =
+          isSelf && profile.hydrated && profile.name?.trim()
+            ? profile.name.trim()
+            : v.name || fallbackMemberName
         return { ...v, name: liveName, avatar: liveAvatar, isSelf }
       })
       .sort((a, b) => {
         if (a.isSelf !== b.isSelf) return a.isSelf ? -1 : 1
         return b.seenAt - a.seenAt
       })
-  }, [profile.accountId, profile.avatar, profile.hydrated, profile.name, viewers])
+  }, [fallbackMemberName, profile.accountId, profile.avatar, profile.hydrated, profile.name, viewers])
 
   if (localOnly !== false || !normalizedCollection || !recordId || suppressed) return null
 
@@ -376,9 +383,9 @@ export const RecordViewersRail = memo(function RecordViewersRail({
       <div className="fsdb-viewers-panel-head">
         <span className="fsdb-viewers-panel-title">
           <EyeIcon className="fsdb-viewers-panel-ico" aria-hidden />
-          <span>正在观看</span>
+          <span>{t('viewers.watching')}</span>
         </span>
-        <span className="fsdb-viewers-panel-count">{resolvedViewers.length} 人</span>
+        <span className="fsdb-viewers-panel-count">{t('viewers.count', { count: resolvedViewers.length })}</span>
       </div>
       <div className="fsdb-viewers-panel-list">
         {resolvedViewers.map((viewer) => (
@@ -392,19 +399,20 @@ export const RecordViewersRail = memo(function RecordViewersRail({
               <span className="fsdb-viewers-dot" />
             </span>
             <span className="fsdb-viewers-panel-name">{viewer.name}</span>
-            {viewer.isSelf ? <span className="fsdb-viewers-self-badge">你</span> : null}
+            {viewer.isSelf ? <span className="fsdb-viewers-self-badge">{t('viewers.selfBadge')}</span> : null}
           </div>
         ))}
       </div>
     </div>
   )
 
+  const capsuleLabel = t('viewers.capsuleLabel', { count: resolvedViewers.length })
   const capsuleNode = (
     <button
       type="button"
       data-testid="record-viewers-capsule"
-      title={`正在观看（${resolvedViewers.length} 人）`}
-      aria-label={`正在观看（${resolvedViewers.length} 人）`}
+      title={capsuleLabel}
+      aria-label={capsuleLabel}
       onClick={() => setOpen((prev) => (inHeader ? !prev : true))}
       className={`fsdb-viewers-capsule${inHeader ? ' is-header-stack' : resolvedViewers.length === 1 ? ' is-single' : ''}`}
     >
@@ -414,7 +422,7 @@ export const RecordViewersRail = memo(function RecordViewersRail({
           data-testid={`record-viewer-avatar-${viewer.accountId}`}
           className="fsdb-viewers-avatar-slot"
           style={{ width: avatarSlotPx, height: avatarSlotPx }}
-          title={`${viewer.name} 正在观看`}
+          title={t('viewers.memberWatching', { name: viewer.name })}
         >
           <ViewerAvatar avatar={viewer.avatar} seed={viewer.accountId} size={avatarSizePx} />
           <span className="fsdb-viewers-dot" />
@@ -431,7 +439,7 @@ export const RecordViewersRail = memo(function RecordViewersRail({
         data-testid="record-viewers-rail"
         data-open={open ? 'true' : 'false'}
         data-placement={inHeader ? 'header' : 'rail'}
-        aria-label="正在观看的成员"
+        aria-label={t('viewers.railAria')}
         data-biu-ignore
         onMouseEnter={handleMouseEnter}
         onMouseLeave={handleMouseLeave}

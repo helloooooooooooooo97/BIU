@@ -1,7 +1,9 @@
 import { apiFetch } from '@biu/web-client/api-client'
 import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
+import { useT } from '@biu/public-i18n/react'
 import { HeadlessPopover } from '@biu/biu-ui/headless-popover'
 import { ensureStyleTag } from '@biu/biu-ui/style-tag'
+import './locales/index.ts'
 import {
   AcademicCapIcon,
   ArrowTopRightOnSquareIcon,
@@ -139,6 +141,7 @@ export function AgentCapabilitiesPanel({
   onNavigateAway?: () => void
 }) {
   ensureStyle()
+  const t = useT('shell')
   const [tab, setTab] = useState<'mcp' | 'skill'>('mcp')
   const [loading, setLoading] = useState(false)
   const [busyKey, setBusyKey] = useState('')
@@ -200,7 +203,7 @@ export function AgentCapabilitiesPanel({
       data-testid={variant === 'popover' ? 'agent-capabilities-popover' : 'agent-capabilities-section'}
     >
       <div className="agent-cap-top">
-        <div className="agent-cap-tabs" role="tablist" aria-label="代理能力分类">
+        <div className="agent-cap-tabs" role="tablist" aria-label={t('agentCap.tabsAria')}>
           <button
             type="button"
             role="tab"
@@ -226,7 +229,7 @@ export function AgentCapabilitiesPanel({
             onClick={() => setTab('skill')}
           >
             <AcademicCapIcon aria-hidden />
-            <span>技能</span>
+            <span>{t('agentCap.skills')}</span>
             {data ? (
               <span className="agent-cap-count">
                 {activeSkillCount}/{totalSkillCount}
@@ -237,23 +240,23 @@ export function AgentCapabilitiesPanel({
         <button
           type="button"
           className="agent-cap-jump"
-          title={tab === 'mcp' ? '前往管理 MCP' : '前往管理技能'}
+          title={tab === 'mcp' ? t('agentCap.manageMcp') : t('agentCap.manageSkills')}
           onClick={() => {
             onNavigateAway?.()
             emitAppEvent('biu:inspector-reveal', { collection: tab === 'mcp' ? '/mcp' : '/skills', unique: true })
           }}
         >
-          <span>管理</span>
+          <span>{t('agentCap.manage')}</span>
           <ArrowTopRightOnSquareIcon aria-hidden />
         </button>
       </div>
 
-      {loading && !data ? <p className="agent-cap-empty">加载中…</p> : null}
+      {loading && !data ? <p className="agent-cap-empty">{t('agentCap.loading')}</p> : null}
       {error ? <p className="agent-cap-error">{error}</p> : null}
 
       {data && tab === 'mcp' ? (
         data.mcps.length === 0 ? (
-          <p className="agent-cap-empty">暂无可见 MCP 服务器</p>
+          <p className="agent-cap-empty">{t('agentCap.emptyMcp')}</p>
         ) : (
           <div className="agent-cap-list">
             {data.mcps.map((item) => {
@@ -271,7 +274,7 @@ export function AgentCapabilitiesPanel({
                         className={`agent-cap-ico${item.status === 'ready' ? ' is-ready' : item.status === 'error' ? ' is-error' : ''}`}
                       />
                       <span className="agent-cap-name">{item.name}</span>
-                      <span className="agent-cap-meta">{item.toolCount} 工具</span>
+                      <span className="agent-cap-meta">{t('agentCap.toolsCount', { count: item.toolCount })}</span>
                     </div>
                     {item.error ? (
                       <span className="agent-cap-sub is-error" title={item.error}>
@@ -280,17 +283,17 @@ export function AgentCapabilitiesPanel({
                     ) : null}
                   </div>
                   {item.builtin ? (
-                    <span className="agent-cap-builtin">内置</span>
+                    <span className="agent-cap-builtin">{t('agentCap.builtin')}</span>
                   ) : (
                     <button
                       type="button"
                       role="switch"
                       aria-checked={item.active}
-                      aria-label={`${item.name} 开关`}
+                      aria-label={t('agentCap.toggleAria', { name: item.name })}
                       className={`agent-cap-switch${item.active ? ' is-on' : ''}`}
                       disabled={!data.canEdit || busy}
                       data-testid={`agent-cap-mcp-toggle-${item.id}`}
-                      title={item.active ? '为当前代理关闭' : '为当前代理开启'}
+                      title={item.active ? t('agentCap.disableForAgent') : t('agentCap.enableForAgent')}
                       onClick={() => void toggleCapability('mcp', item.id, !item.active)}
                     />
                   )}
@@ -303,7 +306,7 @@ export function AgentCapabilitiesPanel({
 
       {data && tab === 'skill' ? (
         data.skills.length === 0 ? (
-          <p className="agent-cap-empty">暂无可见技能</p>
+          <p className="agent-cap-empty">{t('agentCap.emptySkills')}</p>
         ) : (
           <div className="agent-cap-list">
             {data.skills.map((item) => {
@@ -329,11 +332,11 @@ export function AgentCapabilitiesPanel({
                     type="button"
                     role="switch"
                     aria-checked={item.active}
-                    aria-label={`${item.name} 开关`}
+                    aria-label={t('agentCap.toggleAria', { name: item.name })}
                     className={`agent-cap-switch${item.active ? ' is-on' : ''}`}
                     disabled={!data.canEdit || busy}
                     data-testid={`agent-cap-skill-toggle-${item.id}`}
-                    title={item.active ? '为当前代理关闭' : '为当前代理开启'}
+                    title={item.active ? t('agentCap.disableForAgent') : t('agentCap.enableForAgent')}
                     onClick={() => void toggleCapability('skill', item.id, !item.active)}
                   />
                 </div>
@@ -352,6 +355,7 @@ export function AgentCapabilitiesPopover({
   useSessionView: <S>(sel: (state: { sessionId: string | null }) => S) => S
 }) {
   ensureStyle()
+  const t = useT('shell')
   const sessionId = useSessionViewValue(useSessionView as BoundSessionViewHook, (state) => state.sessionId)
   const [open, setOpen] = useState(false)
 
@@ -368,8 +372,8 @@ export function AgentCapabilitiesPopover({
         <button
           type="button"
           className={`chat-view-header-expand${open ? ' is-active' : ''}`}
-          title="代理能力（MCP / 技能）"
-          aria-label="代理能力"
+          title={t('agentCap.buttonTitle')}
+          aria-label={t('agentCap.buttonAria')}
           aria-expanded={open}
           data-testid="agent-capabilities-toggle"
         >

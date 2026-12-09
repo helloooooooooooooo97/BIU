@@ -21,6 +21,7 @@ import { tagChipIcon, tagChipLabel } from './tag-chip-helpers.tsx'
 import { ShareRoleLabel, ShareScopeLabel } from './share-scope-label.tsx'
 import { SourceTableCell } from './source-table-cell.tsx'
 import { loadTags } from './tag-catalog.ts'
+import { fsT } from './locales/index.ts'
 
 const LazyCellPop = lazy(() => import('./cell-pop.tsx').then((m) => ({ default: m.CellPop })))
 const SchemaFieldEditor = lazy(() => import('./schema-field.tsx').then((m) => ({ default: m.SchemaFieldEditor })))
@@ -119,8 +120,8 @@ export function renderBrowserCell(
         {hasExternal ? (
           <span
             data-testid="fsdb-share-external-badge"
-            title="已对外公开或邀请外部访客"
-            aria-label="已对外公开或邀请外部访客"
+            title={fsT('browser.shareExternalBadge')}
+            aria-label={fsT('browser.shareExternalBadge')}
             style={{
               display: 'inline-flex',
               alignItems: 'center',

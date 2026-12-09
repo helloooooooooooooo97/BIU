@@ -1,5 +1,7 @@
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type Ref } from 'react'
 import { createPortal } from 'react-dom'
+import { useT } from '@biu/public-i18n/react'
+import { FS_NAMESPACE } from './locales/index.ts'
 import { DbCommandItem, useInsideDbCommand } from '@biu/biu-ui/db-search'
 import { overlayPortalRoot } from '@biu/biu-ui/overlay-portal'
 import { isElementInResizingSplit, subscribeSplitResizeEnd } from './inspector-pane-cost.ts'
@@ -21,6 +23,7 @@ export function CheckRow({
   count?: number
   switchControl?: boolean
 }) {
+  const t = useT(FS_NAMESPACE)
   const insideCommand = useInsideDbCommand()
   const button = (
     <button
@@ -29,7 +32,7 @@ export function CheckRow({
       role="menuitemcheckbox"
       aria-checked={on}
       disabled={locked}
-      title={locked ? '始终显示' : undefined}
+      title={locked ? t('browser.alwaysShown') : undefined}
       onClick={insideCommand ? (event) => event.stopPropagation() : onToggle}
     >
       <span className="fsdb-checkrow-label">
@@ -85,6 +88,7 @@ export function AppDialog({
   error?: string
   onClearError?: () => void
 }) {
+  const t = useT(FS_NAMESPACE)
   const inputRef = useRef<HTMLInputElement>(null)
   const named = Boolean(input)
 
@@ -152,7 +156,7 @@ export function AppDialog({
         <div className="fsdb-dlg-actions">
           {hideCancel ? null : (
             <button type="button" className="fsdb-dlg-cancel" onClick={onCancel}>
-              取消
+              {t('browser.cancel')}
             </button>
           )}
           <button type="button" className={`fsdb-dlg-ok${danger ? ' is-danger' : ''}`} disabled={disabled} onClick={submit}>

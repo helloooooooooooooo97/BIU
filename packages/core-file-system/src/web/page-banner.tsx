@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowsUpDownIcon, PhotoIcon, SparklesIcon, Square2StackIcon, XMarkIcon } from '@heroicons/react/16/solid'
+import { useT } from '@biu/public-i18n/react'
 import { apiFetch } from '@biu/web-client/api-client'
 import { HeadlessPopover } from '@biu/biu-ui/headless-popover'
 import {
@@ -22,6 +23,7 @@ import {
   type PageBannerKind,
 } from '../page-banner.ts'
 import { readJson } from './db-client.ts'
+import { FS_NAMESPACE, fsT } from './locales/index.ts'
 
 async function runBannerWithFinally(task: () => Promise<void>, onFinally: () => void) {
   try {
@@ -43,7 +45,18 @@ type StockSearchItem = {
   source?: 'unsplash' | 'wikimedia' | 'openverse' | 'curated'
 }
 
-const STOCK_QUICK_TAGS = ['精选', '极简', '雪山', '建筑', '海洋', '森林', '星空', '日落', '抽象', '城市'] as const
+const STOCK_QUICK_TAG_IDS = [
+  'featured',
+  'minimal',
+  'mountain',
+  'architecture',
+  'ocean',
+  'forest',
+  'stars',
+  'sunset',
+  'abstract',
+  'city',
+] as const
 const MAX_BANNER_UPLOAD_BYTES = 12 * 1024 * 1024
 
 function askNewBanner(opts: {
@@ -52,12 +65,21 @@ function askNewBanner(opts: {
   kind: 'html' | 'htmlframe'
   style?: BannerStyleId
 }) {
-  const styleName = opts.style ? BANNER_STYLE_LABEL[opts.style] : ''
-  const kindName = opts.kind === 'htmlframe' ? '动态' : '静态'
+  const styleName = opts.style ? fsT(`banner.style.${opts.style}`) : ''
+  const kindName = opts.kind === 'htmlframe' ? fsT('banner.kind.dynamic') : fsT('banner.kind.static')
+  const scriptSuffix = opts.kind === 'htmlframe' ? fsT('banner.ai.scriptSuffix') : ''
   const path = opts.path?.trim()
+  const bannerSpec = `banner:{kind:"${opts.kind}",html}`
   const draft = path
-    ? `请为「${opts.title || path}」创建一个新的${styleName}${kindName}顶部背景。用 db_update path=${path}，content 只含 banner:{kind:"${opts.kind}",html}。html 用纯 CSS${opts.kind === 'htmlframe' ? '和脚本' : ''}，画面克制高级、不要大字标语，不要改 content 正文。`
-    : `请创建一个新的${styleName}${kindName}顶部 HTML 背景，画面克制高级、不要大字标语。`
+    ? fsT('banner.ai.newWithPath', {
+        target: opts.title || path,
+        style: styleName,
+        kind: kindName,
+        path,
+        bannerSpec,
+        scriptSuffix,
+      })
+    : fsT('banner.ai.newGeneric', { style: styleName, kind: kindName })
   void import('@biu/core-pick/web').then((mod) => {
     mod.getPick()?.attach(
       path
@@ -67,7 +89,9 @@ function askNewBanner(opts: {
               id: `banner:${path}`,
               action: 'banner',
               path,
-              label: `${styleName}${kindName}背景`.trim() || '背景',
+              label:
+                fsT('banner.ai.attachLabel', { style: styleName, kind: kindName }).trim() ||
+                fsT('banner.ai.attachFallback'),
               title: opts.title,
               route: typeof window === 'undefined' ? '' : window.location.pathname,
             },
@@ -86,12 +110,22 @@ function askRemixBanner(opts: {
   name: string
   html: string
 }) {
-  const styleName = opts.style && opts.style in BANNER_STYLE_LABEL ? BANNER_STYLE_LABEL[opts.style as BannerStyleId] : ''
-  const kindName = opts.kind === 'htmlframe' ? '动态' : '静态'
+  const styleName = opts.style && opts.style in BANNER_STYLE_LABEL ? fsT(`banner.style.${opts.style}`) : ''
+  const kindName = opts.kind === 'htmlframe' ? fsT('banner.kind.dynamic') : fsT('banner.kind.static')
+  const scriptSuffix = opts.kind === 'htmlframe' ? fsT('banner.ai.scriptSuffix') : ''
   const path = opts.path?.trim()
+  const bannerSpec = `banner:{kind:"${opts.kind}",html}`
   const draft = path
-    ? `请以「${opts.name}」这个${styleName}${kindName}背景做二创，给「${opts.title || path}」设计专属视觉。保留构图与克制层次，用 db_update path=${path}，content 只含 banner:{kind:"${opts.kind}",html}。html 用纯 CSS${opts.kind === 'htmlframe' ? '和脚本' : ''}，不要改 content 正文。参考版式已附在选取里。`
-    : `请以「${opts.name}」这个${styleName}${kindName}背景做二创：保留构图与层次，设计新的配色与氛围。参考版式已附在选取里。`
+    ? fsT('banner.ai.remixWithPath', {
+        name: opts.name,
+        target: opts.title || path,
+        style: styleName,
+        kind: kindName,
+        path,
+        bannerSpec,
+        scriptSuffix,
+      })
+    : fsT('banner.ai.remixGeneric', { name: opts.name, style: styleName, kind: kindName })
   void import('@biu/core-pick/web').then((mod) => {
     mod.getPick()?.attach(
       [
@@ -100,7 +134,7 @@ function askRemixBanner(opts: {
           id: `banner-remix:${opts.name}`,
           action: 'banner',
           ...(path ? { path } : {}),
-          label: `${opts.name} · 二创`,
+          label: fsT('banner.ai.remixAttachLabel', { name: opts.name }),
           title: opts.title || opts.name,
           text: opts.html,
           route: typeof window === 'undefined' ? '' : window.location.pathname,
@@ -134,7 +168,7 @@ async function fileToBannerDataUrl(file: File, maxWidth = 1600): Promise<string>
     return await new Promise<string>((resolve, reject) => {
       const reader = new FileReader()
       reader.onload = () => resolve(String(reader.result ?? ''))
-      reader.onerror = () => reject(new Error('读取图片失败'))
+      reader.onerror = () => reject(new Error(fsT('banner.upload.readFailed')))
       reader.readAsDataURL(file)
     })
   }
@@ -156,7 +190,7 @@ async function fileToBannerDataUrl(file: File, maxWidth = 1600): Promise<string>
     return await new Promise<string>((resolve, reject) => {
       const reader = new FileReader()
       reader.onload = () => resolve(String(reader.result ?? ''))
-      reader.onerror = () => reject(new Error('读取图片失败'))
+      reader.onerror = () => reject(new Error(fsT('banner.upload.readFailed')))
       reader.readAsDataURL(file)
     })
   }
@@ -228,13 +262,14 @@ function BannerRemixBtn({
   path?: string
   title?: string
 }) {
+  const t = useT(FS_NAMESPACE)
   return (
     <button
       type="button"
       className="fsdb-banner-remix"
       data-testid="fsdb-banner-remix"
-      aria-label="二创"
-      title="AI 二创：用这个版式生成新风格"
+      aria-label={t('banner.remix.label')}
+      title={t('banner.remix.title')}
       onClick={(event) => {
         event.preventDefault()
         event.stopPropagation()
@@ -242,7 +277,7 @@ function BannerRemixBtn({
       }}
     >
       <Square2StackIcon aria-hidden className="size-[12px]" />
-      二创
+      {t('banner.remix.label')}
     </button>
   )
 }
@@ -260,6 +295,7 @@ export function PageBanner({
   title?: string
   onChange?: (next: BannerValue | null) => void
 }) {
+  const t = useT(FS_NAMESPACE)
   const banner = parsePageBanner(value)
   const story = banner ? findBannerPreset(banner) : null
   const [imgBroken, setImgBroken] = useState(false)
@@ -334,7 +370,7 @@ export function PageBanner({
               <img
                 className="fsdb-banner-img"
                 src={banner.url}
-                alt={title ? `${title} 封面` : '页面封面'}
+                alt={title ? t('banner.altWithTitle', { title }) : t('banner.altDefault')}
                 draggable={false}
                 referrerPolicy="no-referrer"
                 style={{ objectPosition: `50% ${activePosY}%` }}
@@ -344,13 +380,13 @@ export function PageBanner({
             <div className="fsdb-banner-scrim" aria-hidden="true" />
             {repositioning && (
               <div className="fsdb-banner-reposition-hint" data-testid="fsdb-banner-reposition-hint">
-                上下拖动以调整封面位置
+                {t('banner.reposition.hint')}
               </div>
             )}
           </div>
         ) : (
           <iframe
-            title="页面背景"
+            title={t('banner.iframeTitle')}
             srcDoc={bannerSrcDoc(banner.html)}
             sandbox={banner.kind === 'htmlframe' ? 'allow-scripts' : ''}
             tabIndex={-1}
@@ -362,10 +398,10 @@ export function PageBanner({
         <div className="fsdb-banner-right is-visible">
           <div className="fsdb-banner-reposition-bar">
             <button type="button" className="fsdb-banner-ico is-primary" onClick={saveReposition}>
-              保存位置
+              {t('banner.reposition.save')}
             </button>
             <button type="button" className="fsdb-banner-ico" onClick={cancelReposition}>
-              取消
+              {t('banner.reposition.cancel')}
             </button>
           </div>
         </div>
@@ -427,6 +463,7 @@ export function BannerTitleActions({
   onChange: (next: BannerValue | null) => void
   onStartReposition?: () => void
 }) {
+  const t = useT(FS_NAMESPACE)
   const banner = parsePageBanner(value)
   const [open, setOpen] = useState(false)
   const [tab, setTab] = useState<GalleryTab>('gallery')
@@ -444,15 +481,15 @@ export function BannerTitleActions({
             type="button"
             className="fsdb-banner-ico"
             data-testid="fsdb-banner-open"
-            aria-label={banner ? '更换封面' : '添加背景'}
-            title={banner ? '更换封面' : '添加封面背景'}
+            aria-label={banner ? t('banner.action.change') : t('banner.action.add')}
+            title={banner ? t('banner.action.change') : t('banner.action.addTitle')}
           >
             <PhotoIcon aria-hidden className="size-[14px]" />
-            {banner ? '更换封面' : '添加背景'}
+            {banner ? t('banner.action.change') : t('banner.action.add')}
           </button>
         }
       >
-        <div className="fsdb-banner-pop" role="dialog" aria-label="选择封面背景" data-testid="fsdb-banner-gallery">
+        <div className="fsdb-banner-pop" role="dialog" aria-label={t('banner.gallery.dialogAria')} data-testid="fsdb-banner-gallery">
           <BannerGallery
             tab={tab}
             onTab={setTab}
@@ -475,12 +512,12 @@ export function BannerTitleActions({
           type="button"
           className="fsdb-banner-ico"
           data-testid="fsdb-banner-reposition"
-          aria-label="调整封面位置"
-          title="上下拖动调整封面位置"
+          aria-label={t('banner.reposition.aria')}
+          title={t('banner.reposition.title')}
           onClick={onStartReposition}
         >
           <ArrowsUpDownIcon aria-hidden className="size-[13px]" />
-          调整位置
+          {t('banner.reposition.button')}
         </button>
       ) : null}
     </div>
@@ -504,6 +541,7 @@ function BannerGallery({
   onPick: (next: BannerValue) => void
   onRemove: () => void
 }) {
+  const t = useT(FS_NAMESPACE)
   const [mine, setMine] = useState<BannerGalleryItem[]>([])
   const [mineTick, setMineTick] = useState(0)
   const [stockQuery, setStockQuery] = useState('')
@@ -606,11 +644,11 @@ function BannerGallery({
   const handleUploadFile = async (file: File | null | undefined) => {
     if (!file) return
     if (!file.type.startsWith('image/')) {
-      setUploadError('请选择 PNG、JPG、WebP、GIF 或 SVG 图片')
+      setUploadError(t('banner.upload.invalidType'))
       return
     }
     if (file.size > MAX_BANNER_UPLOAD_BYTES) {
-      setUploadError('封面图片不能超过 12 MB')
+      setUploadError(t('banner.upload.tooLarge'))
       return
     }
     setUploadError('')
@@ -623,11 +661,11 @@ function BannerGallery({
             kind: 'image',
             url,
             positionY: 50,
-            credit: '本地上传',
+            credit: t('banner.upload.localCredit'),
             fallbackBg: 'linear-gradient(135deg, #cbd5e1 0%, #94a3b8 100%)',
           })
         } catch (err) {
-          setUploadError(err instanceof Error ? err.message : '上传封面失败')
+          setUploadError(err instanceof Error ? err.message : t('banner.upload.failed'))
         }
       },
       () => setUploading(false),
@@ -650,7 +688,7 @@ function BannerGallery({
   const applyLink = () => {
     const clean = linkUrl.trim()
     if (!isSafeBannerImageUrl(clean)) {
-      setLinkError('请输入有效的 http(s):// 或站点图片链接')
+      setLinkError(t('banner.link.invalidUrl'))
       return
     }
     setLinkError('')
@@ -674,23 +712,23 @@ function BannerGallery({
   return (
     <>
       <div className="fsdb-banner-pop-bar">
-        <div className="fsdb-banner-pop-tabs" role="tablist" aria-label="封面来源">
+        <div className="fsdb-banner-pop-tabs" role="tablist" aria-label={t('banner.gallery.tabsAria')}>
           <button type="button" role="tab" aria-pressed={tab === 'gallery'} aria-selected={tab === 'gallery'} onClick={() => onTab('gallery')}>
-            画廊
+            {t('banner.gallery.tabGallery')}
           </button>
           <button type="button" role="tab" aria-pressed={tab === 'stock'} aria-selected={tab === 'stock'} onClick={() => onTab('stock')}>
-            公开图库
+            {t('banner.gallery.tabStock')}
           </button>
           <button type="button" role="tab" aria-pressed={tab === 'upload'} aria-selected={tab === 'upload'} onClick={() => onTab('upload')}>
-            上传
+            {t('banner.gallery.tabUpload')}
           </button>
           <button type="button" role="tab" aria-pressed={tab === 'link'} aria-selected={tab === 'link'} onClick={() => onTab('link')}>
-            链接
+            {t('banner.gallery.tabLink')}
           </button>
         </div>
         {current ? (
           <button type="button" className="fsdb-banner-pop-remove" onClick={onRemove}>
-            移除
+            {t('banner.gallery.remove')}
           </button>
         ) : null}
       </div>
@@ -702,7 +740,7 @@ function BannerGallery({
             if (items.length === 0) return null
             return (
               <section key={style} className="fsdb-banner-pop-sec">
-                <h3>{BANNER_STYLE_LABEL[style]}</h3>
+                <h3>{t(`banner.style.${style}`)}</h3>
                 <div className={`fsdb-banner-pop-grid${style === 'solid' ? ' is-compact' : ''}`}>
                   {items.map((item) => (
                     <BannerThumb
@@ -728,7 +766,7 @@ function BannerGallery({
 
           <section className="fsdb-banner-pop-sec">
             <div className="fsdb-banner-sec-head">
-              <h3>我的与 AI 创作</h3>
+              <h3>{t('banner.gallery.mineTitle')}</h3>
               <div className="fsdb-banner-ai-btns">
                 <button
                   type="button"
@@ -736,7 +774,7 @@ function BannerGallery({
                   onClick={() => askNewBanner({ path, title, kind: 'html', style: 'minimal' })}
                 >
                   <SparklesIcon aria-hidden className="size-[12px]" />
-                  AI 静态封面
+                  {t('banner.gallery.aiStatic')}
                 </button>
                 <button
                   type="button"
@@ -744,7 +782,7 @@ function BannerGallery({
                   onClick={() => askNewBanner({ path, title, kind: 'htmlframe', style: 'ambient' })}
                 >
                   <SparklesIcon aria-hidden className="size-[12px]" />
-                  AI 动态封面
+                  {t('banner.gallery.aiDynamic')}
                 </button>
               </div>
             </div>
@@ -771,8 +809,8 @@ function BannerGallery({
                         type="button"
                         className="fsdb-banner-mine-del"
                         data-testid="fsdb-banner-mine-del"
-                        aria-label="删除背景"
-                        title="删除"
+                        aria-label={t('banner.gallery.deleteAria')}
+                        title={t('banner.gallery.deleteTitle')}
                         onClick={(event) => {
                           event.preventDefault()
                           event.stopPropagation()
@@ -793,7 +831,7 @@ function BannerGallery({
                 })}
               </div>
             ) : (
-              <div className="fsdb-banner-mine-empty">上传、粘贴链接或通过 AI 创建的封面会自动收藏在这里。</div>
+              <div className="fsdb-banner-mine-empty">{t('banner.gallery.mineEmpty')}</div>
             )}
           </section>
         </div>
@@ -805,22 +843,23 @@ function BannerGallery({
             <input
               type="search"
               className="fsdb-banner-input"
-              placeholder="搜索公开摄影图库（如 雪山 / 建筑 / 极简 / ocean）…"
+              placeholder={t('banner.stock.searchPlaceholder')}
               value={stockQuery}
               onChange={(event) => setStockQuery(event.target.value)}
             />
             <div className="fsdb-banner-chips">
-              {STOCK_QUICK_TAGS.map((tag) => {
-                const value = tag === '精选' ? '' : tag
+              {STOCK_QUICK_TAG_IDS.map((tagId) => {
+                const label = t(`banner.stockTag.${tagId}`)
+                const value = tagId === 'featured' ? '' : label
                 const on = stockQuery.trim() === value
                 return (
                   <button
-                    key={tag}
+                    key={tagId}
                     type="button"
                     className={`fsdb-banner-chip${on ? ' is-on' : ''}`}
                     onClick={() => setStockQuery(value)}
                   >
-                    {tag}
+                    {label}
                   </button>
                 )
               })}
@@ -828,9 +867,9 @@ function BannerGallery({
           </div>
 
           {stockLoading ? (
-            <div className="fsdb-banner-stock-status">正在搜索公开高清摄影…</div>
+            <div className="fsdb-banner-stock-status">{t('banner.stock.loading')}</div>
           ) : stockItems.length === 0 ? (
-            <div className="fsdb-banner-stock-status">没有找到匹配图片，换个关键词试试。</div>
+            <div className="fsdb-banner-stock-status">{t('banner.stock.empty')}</div>
           ) : (
             <>
               <div className="fsdb-banner-pop-grid is-stock">
@@ -861,14 +900,14 @@ function BannerGallery({
                 ))}
               </div>
               <div className="fsdb-banner-stock-foot">
-                图源：
+                {t('banner.stock.sourcePrefix')}
                 {stockSource === 'unsplash'
-                  ? 'Unsplash 公开图库'
+                  ? t('banner.stock.sourceUnsplash')
                   : stockSource === 'wikimedia'
-                    ? 'Wikimedia Commons & 精选 Unsplash'
+                    ? t('banner.stock.sourceWikimedia')
                     : stockSource === 'openverse'
-                      ? 'Openverse & 精选 Unsplash'
-                      : '精选 Unsplash 公开摄影'}
+                      ? t('banner.stock.sourceOpenverse')
+                      : t('banner.stock.sourceCurated')}
               </div>
             </>
           )}
@@ -896,8 +935,10 @@ function BannerGallery({
             onDrop={onUploadDrop}
           >
             <PhotoIcon aria-hidden className="size-[26px]" />
-            <div className="fsdb-banner-drop-title">{uploading ? '正在上传封面…' : '选择本地图片或拖拽到此处'}</div>
-            <div className="fsdb-banner-drop-hint">推荐宽幅 1500 × 600 px 以上，支持 PNG / JPG / WebP / GIF</div>
+            <div className="fsdb-banner-drop-title">
+              {uploading ? t('banner.upload.uploading') : t('banner.upload.dropPrompt')}
+            </div>
+            <div className="fsdb-banner-drop-hint">{t('banner.upload.hint')}</div>
             <input
               ref={fileInputRef}
               type="file"
@@ -916,7 +957,7 @@ function BannerGallery({
             <input
               type="url"
               className="fsdb-banner-input"
-              placeholder="粘贴公开图片 URL（如 https://images.unsplash.com/…）"
+              placeholder={t('banner.link.placeholder')}
               value={linkUrl}
               onChange={(event) => {
                 setLinkUrl(event.target.value)
@@ -930,16 +971,16 @@ function BannerGallery({
               }}
             />
             <button type="button" className="fsdb-banner-apply" disabled={!linkUrl.trim()} onClick={applyLink}>
-              应用
+              {t('banner.link.apply')}
             </button>
           </div>
           {linkPreviewValid && (
             <div className="fsdb-banner-link-preview">
-              <img src={linkUrl.trim()} alt="封面预览" referrerPolicy="no-referrer" />
+              <img src={linkUrl.trim()} alt={t('banner.link.previewAlt')} referrerPolicy="no-referrer" />
             </div>
           )}
           {linkError ? <div className="fsdb-banner-err">{linkError}</div> : null}
-          <div className="fsdb-banner-drop-hint">支持任意公开 HTTPS 图片链接（Unsplash、Pexels、Wikimedia 等）或站内附件地址。</div>
+          <div className="fsdb-banner-drop-hint">{t('banner.link.hint')}</div>
         </div>
       )}
 

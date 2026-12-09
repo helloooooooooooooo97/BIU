@@ -14,6 +14,7 @@ import { getDatabasePort, getHttpPort, getMcpPort, getPluginStorePort, getSkills
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import type { RouteContext } from '@biu/types/http'
 import type { AccountService } from './index.ts'
+import { ACCOUNT_ERROR_CODES } from './error-codes.ts'
 import { CollabError } from './store.ts'
 import { bearer, fail } from './route-helpers.ts'
 
@@ -110,11 +111,11 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
       const kind = parseKind(route.query.get('kind'))
       const id = String(route.query.get('id') ?? '').trim()
       if (!kind || !id) {
-        route.send(400, { error: '缺少 kind 或 id' })
+        route.send(400, { error: '缺少 kind 或 id', code: ACCOUNT_ERROR_CODES.BAD_REQUEST })
         return
       }
       if (!canRead(actor.accountId, actor.workspaceId, actor.rbac, kind, id)) {
-        route.send(404, { error: 'not found' })
+        route.send(404, { error: 'not found', code: ACCOUNT_ERROR_CODES.NOT_FOUND })
         return
       }
       const bundle = account.store.activations.bundleFor({
@@ -155,7 +156,7 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
       const actor = resolveActor(route)
       const agentId = String(route.params.agentId ?? '').trim()
       if (!agentId) {
-        route.send(400, { error: '缺少 agentId' })
+        route.send(400, { error: '缺少 agentId', code: ACCOUNT_ERROR_CODES.BAD_REQUEST })
         return
       }
       if (actor.rbac) {
@@ -165,7 +166,7 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
           { type: 'record', workspaceId: actor.workspaceId, collection: '/agents', recordId: agentId },
         ).allowed
         if (!readable) {
-          route.send(404, { error: 'not found' })
+          route.send(404, { error: 'not found', code: ACCOUNT_ERROR_CODES.NOT_FOUND })
           return
         }
       }
@@ -287,11 +288,14 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
       const resourceId = String(body.resourceId ?? '').trim()
       const scopeKind = String(body.scopeKind ?? '').trim() as ActivationScopeKind
       if (!kind || !resourceId || (scopeKind !== 'account' && scopeKind !== 'agent')) {
-        route.send(400, { error: '参数无效：需要 resourceKind、resourceId 与 scopeKind (account | agent)' })
+        route.send(400, {
+          error: '参数无效：需要 resourceKind、resourceId 与 scopeKind (account | agent)',
+          code: ACCOUNT_ERROR_CODES.BAD_REQUEST,
+        })
         return
       }
       if (!canRead(actor.accountId, actor.workspaceId, actor.rbac, kind, resourceId)) {
-        route.send(404, { error: 'not found' })
+        route.send(404, { error: 'not found', code: ACCOUNT_ERROR_CODES.NOT_FOUND })
         return
       }
 
@@ -315,12 +319,15 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
       } else {
         // scopeKind === 'agent'
         if (kind === 'plugin') {
-          route.send(400, { error: '纯界面插件不支持按单个代理开关' })
+          route.send(400, {
+            error: '纯界面插件不支持按单个代理开关',
+            code: ACCOUNT_ERROR_CODES.ACTIVATION_UNSUPPORTED_FOR_PLUGIN,
+          })
           return
         }
         const agentId = String(body.agentId ?? '').trim()
         if (!agentId) {
-          route.send(400, { error: '缺少 agentId' })
+          route.send(400, { error: '缺少 agentId', code: ACCOUNT_ERROR_CODES.BAD_REQUEST })
           return
         }
         const agentOwner =
@@ -334,7 +341,7 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
               { type: 'record', workspaceId: actor.workspaceId, collection: '/agents', recordId: agentId },
             ).allowed
           if (!editable) {
-            route.send(403, { error: '无权修改该代理的能力配置' })
+            route.send(403, { error: '无权修改该代理的能力配置', code: ACCOUNT_ERROR_CODES.PERMISSION_DENIED })
             return
           }
         }
@@ -400,11 +407,11 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
       const kind = parseKind(body.resourceKind)
       const resourceId = String(body.resourceId ?? '').trim()
       if (!kind || !resourceId) {
-        route.send(400, { error: '参数无效：需要 resourceKind 与 resourceId' })
+        route.send(400, { error: '参数无效：需要 resourceKind 与 resourceId', code: ACCOUNT_ERROR_CODES.BAD_REQUEST })
         return
       }
       if (!canRead(actor.accountId, actor.workspaceId, actor.rbac, kind, resourceId)) {
-        route.send(404, { error: 'not found' })
+        route.send(404, { error: 'not found', code: ACCOUNT_ERROR_CODES.NOT_FOUND })
         return
       }
       const enabled = body.enabled !== false
@@ -431,7 +438,7 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
       }
 
       if (targetAccounts.size === 0 && targetAgents.size === 0) {
-        route.send(400, { error: '请至少选择一个群聊、成员视图或代理视图' })
+        route.send(400, { error: '请至少选择一个群聊、成员视图或代理视图', code: ACCOUNT_ERROR_CODES.BAD_REQUEST })
         return
       }
 
@@ -506,7 +513,10 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
       }
 
       if (updatedAccounts === 0 && updatedAgents === 0) {
-        route.send(403, { error: '没有可批量修改的成员或代理（请确认权限及记录可见范围）' })
+        route.send(403, {
+          error: '没有可批量修改的成员或代理（请确认权限及记录可见范围）',
+          code: ACCOUNT_ERROR_CODES.PERMISSION_DENIED,
+        })
         return
       }
 
