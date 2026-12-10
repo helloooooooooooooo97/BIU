@@ -887,10 +887,13 @@ function buildPagesWherePlan(
           const want = typeof rawVal === 'boolean' ? (rawVal ? 'true' : 'false') : String(rawVal)
           if (!hasGroupIndexField(db, key)) return null
           if (fieldType === 'person' && !isCanonicalPersonKeyForField(db, key, want)) return null
-          where.push(
-            `EXISTS (SELECT 1 FROM tag_group_values tgv WHERE tgv.collection = '/pages' AND tgv.field = ? AND tgv.value = ? AND tgv.record_id = p.id)`,
+          // PRIMARY KEY (collection, field, record_id, value) 保证单值 JOIN 严格 1:1 不重行，
+          // 用 INNER JOIN 让 SQLite 直接从覆盖索引 tag_group_lookup(collection, field, value, record_id) 驱动。
+          const alias = `tgv_${attrJoinIdx++}`
+          joins.push(
+            `INNER JOIN tag_group_values ${alias} ON ${alias}.collection = '/pages' AND ${alias}.field = ? AND ${alias}.value = ? AND ${alias}.record_id = p.id`,
           )
-          whereParams.push(key, want)
+          joinParams.push(key, want)
           continue
         }
         if (!hasTable(db, 'tag_attr_index')) return null
@@ -1294,7 +1297,7 @@ export function queryPagesGroupPage(
     ]
     const rows = db
       .prepare(
-        `SELECT COALESCE(tgv.value, '') AS bucket_key, COUNT(DISTINCT p.id) AS cnt
+        `SELECT COALESCE(tgv.value, '') AS bucket_key, COUNT(*) AS cnt
          FROM pages p
          ${joins}
          ${whereSql}
