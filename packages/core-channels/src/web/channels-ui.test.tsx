@@ -549,6 +549,12 @@ test('CreateChannelDialog replaces name/topic fields with search box and builds 
   fireEvent.click(view.getByTestId('sidebar-create-channel'))
   const dialog = await waitFor(() => view.getByTestId('create-channel-dialog'))
 
+  // 弹窗外层必须使用纵向 biu-float，不能复用横向分栏的 scfg-float（否则标题栏会被挤到左侧居中）
+  const panel = dialog.querySelector('.biu-float') as HTMLElement | null
+  assert.ok(panel, 'create channel dialog renders .biu-float panel')
+  assert.equal(panel?.classList.contains('scfg-float'), false, 'must not inherit horizontal split .scfg-float layout')
+  assert.equal(panel?.firstElementChild?.classList.contains('biu-float-head'), true, 'header stays pinned at top')
+
   // 不再渲染「聊天名称」和「主题（可选）」输入框，改为搜索框
   assert.equal(dialog.textContent?.includes('聊天名称'), false)
   assert.equal(dialog.textContent?.includes('主题（可选）'), false)
