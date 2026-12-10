@@ -34,7 +34,7 @@ const TERRAIN_WORLD_HALF = TERRAIN_INNER_SPAN + TERRAIN_OUTER_BOOST
 const OCEAN_RADIUS = 230
 const OCEAN_RADIAL_RINGS = 56
 const OCEAN_ANGULAR_SEGMENTS = 84
-const HEIGHT_TEX_SIZE = 384
+const HEIGHT_TEX_SIZE = 256
 const WATER_NOISE_SIZE = 256
 
 export interface BoatWakeSample {
@@ -229,6 +229,17 @@ export function createSandRipplesNormalTexture(size = 128): THREE.DataTexture {
   tex.minFilter = THREE.LinearFilter
   tex.generateMipmaps = false
   tex.needsUpdate = true
+  return tex
+}
+
+let cachedSandRipplesTex: THREE.DataTexture | null = null
+
+function getSharedSandRipplesNormalTexture(): THREE.DataTexture {
+  if (cachedSandRipplesTex) return cachedSandRipplesTex
+  const tex = createSandRipplesNormalTexture(128)
+  tex.repeat.set(46, 46)
+  tex.needsUpdate = true
+  cachedSandRipplesTex = tex
   return tex
 }
 
@@ -432,10 +443,8 @@ export function buildAtollTerrain(
     geometry.computeBoundingSphere()
   }
 
-  // 优先使用零 DOM 依赖的程序化高频海床波纹沙法线贴图（兼顾深潜海床波浪沙脊与水面之上细腻沙滩质感）
-  const sandRipplesNormal = createSandRipplesNormalTexture(128)
-  sandRipplesNormal.repeat.set(46, 46)
-  sandRipplesNormal.needsUpdate = true
+  // 优先复用模块级缓存的高频海床波纹沙法线贴图（避免重复 CPU 烘焙，兼顾深潜与水面质感）
+  const sandRipplesNormal = getSharedSandRipplesNormalTexture()
   void sandDetailNormal
 
   const material = new THREE.MeshStandardMaterial({
@@ -470,7 +479,6 @@ export function buildAtollTerrain(
     dispose: () => {
       geometry.dispose()
       material.dispose()
-      sandRipplesNormal.dispose()
     },
   }
 }

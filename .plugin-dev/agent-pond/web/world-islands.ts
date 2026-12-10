@@ -393,12 +393,11 @@ function buildPalmTree(
   crown.rotation.set(dz * 0.18, seed * TAU, -dx * 0.18)
   group.add(crown)
 
-  // 树冠下方 3 颗圆润椰果
+  // 树冠下方 3 颗圆润椰果（微小装饰关闭阴影投射以削减阴影 Pass DrawCall）
   for (let i = 0; i < 3; i += 1) {
     const a = (i / 3) * TAU + seed * 3
     const coco = new THREE.Mesh(prims.coconut, mats.darkWood)
     coco.position.set(Math.cos(a) * 0.14, -0.14, Math.sin(a) * 0.14)
-    coco.castShadow = true
     crown.add(coco)
   }
 
@@ -498,7 +497,6 @@ function buildCoastalPier(
     const beam = new THREE.Mesh(beamGeo, mats.darkWood)
     beam.position.set(lx, deckY - 0.05, lz)
     beam.rotation.y = facingAngle
-    beam.castShadow = true
     group.add(beam)
   }
 
@@ -1155,7 +1153,6 @@ function buildIslandGardens(
     const rock = new THREE.Mesh(createOrganicBlobGeometry(0.28 + (i % 2) * 0.1, i * 1.7 + placement.seed, 0.56, 0.2), mats.coralRock)
     rock.position.set(lx, gy - 0.04, lz)
     rock.rotation.y = ang
-    rock.castShadow = true
     rock.receiveShadow = true
     rocksGroup.add(rock)
   }
@@ -1196,7 +1193,6 @@ function buildEmptySlotCay(
       blade.position.set(lx, gy - 0.03, lz)
       blade.rotation.set(0.28 + b * 0.08, (b / 4) * TAU + ang, 0.14)
       blade.scale.setScalar(0.75 + hashUnit(`${placement.id}:dg:${i}:${b}`) * 0.45)
-      blade.castShadow = true
       group.add(blade)
     }
   }
@@ -1223,7 +1219,6 @@ function buildEmptySlotCay(
     const gy = sampleTerrainHeight(placement.x + lx, placement.z + lz, islands)
     const rock = new THREE.Mesh(createOrganicBlobGeometry(0.26 + i * 0.06, a, 0.56, 0.2), mats.coralRock)
     rock.position.set(lx, Math.max(0.02, gy - 0.03), lz)
-    rock.castShadow = true
     group.add(rock)
   }
 
@@ -2023,7 +2018,6 @@ function buildRegionalEmptySlotCay(
     rock.position.set(lx, Math.max(0.02, gy - 0.03), lz)
     rock.rotation.y = a
     rock.scale.set(sc, sc * 0.62, sc * 0.9)
-    rock.castShadow = true
     group.add(rock)
 
     if (fisheryKey === 'sailimu' || fisheryKey === 'duanqiao') {
@@ -2049,7 +2043,6 @@ function buildRegionalEmptySlotCay(
     const sc = fisheryKey === 'sailimu' ? 1.55 : 0.34 + (i % 2) * 0.12
     tuft.position.set(lx, gy + 0.08, lz)
     tuft.scale.setScalar(sc)
-    tuft.castShadow = true
     group.add(tuft)
   }
 
