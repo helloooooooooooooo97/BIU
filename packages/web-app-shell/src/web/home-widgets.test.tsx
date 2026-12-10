@@ -209,7 +209,8 @@ test('renders built-in Clock and Activity Heatmap by default and toggles Focus T
   const persisted = Object.keys(window.localStorage).find((k) => k.includes(HOME_WIDGET_LAYOUT_STORAGE_KEY))
   expect(persisted).toBeTruthy()
 
-  // CSS guards: drop-active avoids layout jitter and edit selection frame uses sharp corners
+  // CSS guards: drop-active avoids layout jitter, edit selection frame uses sharp corners,
+  // and Home content cards & widget surfaces stay consistently borderless
   const css = readFileSync(
     resolve(process.cwd(), 'packages/web-app-shell/src/web/workbench-home.css'),
     'utf8',
@@ -218,6 +219,15 @@ test('renders built-in Clock and Activity Heatmap by default and toggles Focus T
   expect(css).toMatch(/\.workbench-home-widget-slot\s*\{[^}]*border-radius:\s*0;/s)
   expect(css).toMatch(/\.workbench-home-shortcut-groups\s*\{[^}]*border:\s*0;/s)
   expect(css).toMatch(/\.workbench-home-shortcut\s*\{[^}]*border:\s*0;/s)
+  expect(css).toMatch(/\.workbench-home-recent-card\s*\{[^}]*border:\s*0;/s)
+  expect(css).not.toMatch(/\.workbench-home-recent-card:hover\s*\{[^}]*border-color:/s)
+  expect(css).not.toMatch(/\.workbench-home-recent-card\.is-new\s*\{[^}]*border-style:/s)
+  expect(css).toMatch(/\.workbench-home-recent-icon\s*\{[^}]*border:\s*0;/s)
+  expect(css).toMatch(/\.workbench-home-fav-empty\s*\{[^}]*border:\s*0;/s)
+  expect(css).toMatch(/\.workbench-home-widget\s*\{[^}]*border:\s*0;/s)
+  expect(css).toMatch(/\.workbench-home-widget-head\s*\{[^}]*border-bottom:\s*0;/s)
+  expect(css).toMatch(/\.workbench-home-heatmap-cell\s*\{[^}]*border:\s*0;/s)
+  expect(css).toMatch(/\.workbench-home-canvas-empty\s*\{[^}]*border:\s*0;/s)
   expect(css).toMatch(/\.workbench-home-recent-rail\s*\{[^}]*scrollbar-width:\s*none;/s)
 
   // Reset restores default order and visibility
