@@ -31,6 +31,8 @@ export const PickChipNode = Node.create({
       plugin: { default: null },
       start_line: { default: null },
       end_line: { default: null },
+      block_id: { default: null },
+      parent_block_id: { default: null },
       text: { default: null },
       selection: { default: null },
       insert: { default: null },
