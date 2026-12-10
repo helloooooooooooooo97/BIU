@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>BIU 1.0 · ALL IN ONE</title>
+<style>
+  :root{
+    --canvas:#f2f3f6;--card:#fff;--line:rgba(15,23,42,.07);--line-h:rgba(15,23,42,.18);
+    --t1:#0f172a;--t2:#475569;--t3:#64748b;--chip:#f1f5f9;--chip-t:#334155;--dg:#f8fafc;
+    --store:#2563eb;--build:#0284c7;--agent:#7c3aed;--dist:#059669;
+    --shadow:0 1px 2px rgba(15,23,42,.04),0 8px 24px rgba(15,23,42,.04);
+  }
+  body.dark{
+    --canvas:#07090f;--card:#121726;--line:rgba(148,163,184,.12);--line-h:rgba(148,163,184,.32);
+    --t1:#f8fafc;--t2:#cbd5e1;--t3:#94a3b8;--chip:rgba(148,163,184,.12);--chip-t:#e2e8f0;--dg:#0e1320;
+    --store:#60a5fa;--build:#38bdf8;--agent:#a78bfa;--dist:#34d399;
+    --shadow:0 2px 6px rgba(0,0,0,.35),0 10px 28px rgba(0,0,0,.25);
+  }
+  *{box-sizing:border-box;-webkit-font-smoothing:antialiased}
+  html,body{margin:0;padding:0;background:var(--canvas);color:var(--t1);
+    font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    transition:background .25s}
+  body.standalone{overflow:hidden}
+  #scaler{position:relative;overflow:hidden;margin:0 auto}
+  #board{position:absolute;left:0;top:0;width:1920px;height:1080px;padding:22px 22px 14px;
+    transform-origin:top left;display:flex;flex-direction:column;gap:10px;background:var(--canvas)}
+  .wash{position:absolute;inset:0;pointer-events:none;
+    background:radial-gradient(700px 460px at 14% 18%,rgba(37,99,235,.07),transparent 70%),
+      radial-gradient(700px 460px at 86% 18%,rgba(14,165,233,.08),transparent 70%),
+      radial-gradient(700px 460px at 14% 84%,rgba(124,58,237,.07),transparent 70%),
+      radial-gradient(700px 460px at 86% 84%,rgba(16,185,129,.07),transparent 70%)}
+  body.dark .wash{opacity:2}
+  .grid{position:relative;flex:1;min-height:0;display:grid;gap:12px;
+    grid-template-columns:repeat(12,minmax(0,1fr));grid-template-rows:repeat(7,minmax(0,1fr))}
+  .card{position:relative;overflow:hidden;min-height:0;background:var(--card);border:1px solid var(--line);
+    border-radius:20px;box-shadow:var(--shadow);padding:14px 16px;display:flex;flex-direction:column;
+    justify-content:space-between;transition:transform .2s cubic-bezier(.22,1,.36,1),border-color .2s,box-shadow .2s}
+  .card:hover{transform:translateY(-2px);border-color:var(--line-h);box-shadow:0 14px 34px rgba(15,23,42,.12);z-index:5}
+  .tag{font-size:10.5px;font-weight:700;letter-spacing:.07em;text-transform:uppercase}
+  .title{font-size:16px;font-weight:700;letter-spacing:-.015em;line-height:1.25;margin-top:3px}
+  .title-lg{font-size:20px;font-weight:750;letter-spacing:-.02em;line-height:1.2;margin-top:4px}
+  .desc{font-size:12px;line-height:1.45;color:var(--t2);margin-top:4px}
+  .chips{display:flex;gap:6px;flex-wrap:nowrap;overflow:hidden;margin-top:6px}
+  .chip{padding:2px 8px;border-radius:6px;background:var(--chip);color:var(--chip-t);font-size:11px;font-weight:600;
+    font-family:"SF Mono",ui-monospace,Menlo,monospace;white-space:nowrap}
+  .ico{width:32px;height:32px;border-radius:10px;display:flex;align-items:center;justify-content:center;flex-shrink:0}
+  .ico svg{width:17px;height:17px}
+  .row{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
+  .tile{align-items:center;justify-content:center;text-align:center;gap:6px}
+  .tile .ico{width:40px;height:40px;border-radius:12px}.tile .ico svg{width:20px;height:20px}
+  .metric{font-size:34px;font-weight:800;letter-spacing:-.04em;line-height:1}
+  .tt{font-size:13.5px;font-weight:700}.ts{font-size:11px;color:var(--t3)}
+  .dg{flex:1;min-height:0;margin-top:10px;background:var(--dg);border:1px solid var(--line);border-radius:14px;
+    padding:10px;display:flex;align-items:center;justify-content:center}
+  .dg svg{width:100%;height:100%}
+  .ink{background:linear-gradient(145deg,#0f172a,#1e293b);border-color:rgba(148,163,184,.2);color:#f8fafc}
+  .ink .desc{color:#94a3b8}.ink .chip{background:rgba(255,255,255,.1);color:#e2e8f0}
+  /* Wide horizontal center hero */
+  .hero{grid-column:4/10;grid-row:3/6;position:relative;overflow:hidden;border-radius:30px;color:#fff;
+    border:1px solid rgba(148,163,184,.22);
+    background:radial-gradient(520px 300px at 22% 30%,rgba(14,165,233,.26),transparent 70%),
+      radial-gradient(520px 320px at 85% 85%,rgba(16,185,129,.16),transparent 70%),
+      radial-gradient(420px 260px at 60% 0%,rgba(99,102,241,.2),transparent 70%),
+      linear-gradient(155deg,#0a0d16,#111727 55%,#080a11);
+    box-shadow:0 30px 70px rgba(2,6,23,.4),inset 0 0 0 1px rgba(255,255,255,.05);
+    display:grid;grid-template-columns:1.15fr 1fr;align-items:center;padding:34px 44px;gap:36px}
+  .hero::after{content:"";position:absolute;inset:0;pointer-events:none;opacity:.3;
+    background-image:radial-gradient(rgba(255,255,255,.09) 1px,transparent 1px);background-size:22px 22px}
+  .hero>*{position:relative;z-index:1}
+  .badge{display:inline-flex;align-items:center;gap:8px;padding:5px 13px;border-radius:999px;
+    background:rgba(14,165,233,.14);border:1px solid rgba(56,189,248,.35);color:#7dd3fc;
+    font-size:11.5px;font-weight:700;letter-spacing:.14em}
+  .h1{font-size:104px;font-weight:800;letter-spacing:-.05em;line-height:.95;margin:18px 0 14px;
+    background:linear-gradient(180deg,#fff 20%,#a5b4c8);-webkit-background-clip:text;-webkit-text-fill-color:transparent}
+  .thesis{font-size:26px;font-weight:650;letter-spacing:.02em;margin:0}
+  .sub{font-size:14px;line-height:1.6;color:#94a3b8;margin:12px 0 0;max-width:470px}
+  .verbs{display:flex;flex-direction:column;gap:9px}
+  .verb{display:flex;align-items:center;gap:14px;padding:11px 16px;border-radius:14px;
+    background:rgba(255,255,255,.055);border:1px solid rgba(255,255,255,.09)}
+  .verb b{font-size:16px;font-weight:700;min-width:44px}
+  .verb i{font-style:normal;font-size:11px;font-weight:700;letter-spacing:.08em;color:#7dd3fc;min-width:84px;text-transform:uppercase}
+  .verb span{font-size:12.5px;color:#94a3b8}
+  .verb .n{width:22px;height:22px;border-radius:999px;display:flex;align-items:center;justify-content:center;
+    font-size:11px;font-weight:700;background:rgba(56,189,248,.16);color:#7dd3fc}
+  .foot{position:relative;display:flex;justify-content:space-between;align-items:center;height:18px;
+    font-size:11.5px;font-weight:600;letter-spacing:.04em;color:var(--t3)}
+  .foot .lg{display:flex;gap:22px}.dot{display:inline-block;width:7px;height:7px;border-radius:9px;margin-right:6px}
+</style>
+</head>
+<body>
+<div id="scaler"><div id="board">
+  <div class="wash"></div>
+  <div class="grid" id="grid">
+    <section class="hero">
+      <div>
+        <div style="display:flex;align-items:center;gap:14px">
+          <svg width="44" height="44" viewBox="258 423 384 384" style="filter:drop-shadow(0 6px 18px rgba(14,165,233,.45))">
+            <defs><clipPath id="hc"><circle cx="450" cy="615" r="191.8"/></clipPath></defs>
+            <g clip-path="url(#hc)"><g transform="rotate(45 450 615)">
+              <path d="M160 325H740V905H160Z" fill="#1e3a8a"/><path d="M450 325H740V905L450 615Z" fill="#0ea5e9"/>
+              <path d="M160 615H740V905H160Z" fill="#0f172a"/></g></g>
+            <circle cx="450" cy="615" r="189" fill="none" stroke="rgba(255,255,255,.35)" stroke-width="5"/>
+          </svg>
+          <span class="badge"><span style="width:6px;height:6px;border-radius:9px;background:#38bdf8"></span>ALL IN ONE · PAGE AS A SERVICE</span>
+        </div>
+        <div class="h1">BIU 1.0</div>
+        <p class="thesis">页面是容器，插件是软件</p>
+        <p class="sub">不是把十个工具堆进侧边栏，而是以“页”为软件交付单位，让文档、数据、交互界面与多智能体共享同一地址空间。</p>
+      </div>
+      <div class="verbs">
+        <div class="verb"><span class="n">1</span><i>Build</i><b>创造</b><span>沙箱现写插件 · 应用切片</span></div>
+        <div class="verb"><span class="n">2</span><i>Store</i><b>存储</b><span>6 原子 FSDB · 透明落盘</span></div>
+        <div class="verb"><span class="n">3</span><i>Compose</i><b>组合</b><span>块即软件 · 跨页聚合</span></div>
+        <div class="verb"><span class="n">4</span><i>Distribute</i><b>分发</b><span>一页即一次发布</span></div>
+        <div class="verb"><span class="n">5</span><i>Derive</i><b>繁衍</b><span>在既有能力上增量衍生</span></div>
+      </div>
+    </section>
+  </div>
+  <div class="foot">
+    <div class="lg">
+      <span><i class="dot" style="background:var(--store)"></i>STORE · 统一内核与数据底座</span>
+      <span><i class="dot" style="background:var(--build)"></i>BUILD &amp; COMPOSE · 应用切片与声明式软件</span>
+      <span><i class="dot" style="background:var(--agent)"></i>CONTEXT &amp; AGENTS · 上下文工程与原生智能体</span>
+      <span><i class="dot" style="background:var(--dist)"></i>DISTRIBUTE &amp; DERIVE · 单链发布、治理与开放生态</span>
+    </div>
+    <div>OPEN SOURCE · APACHE 2.0</div>
+  </div>
+</div></div>
+
+<script>
+const I = {
+  doc:'<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/>',
+  link:'<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+  tag:'<path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/>',
+  db:'<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>',
+  table:'<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 10h18"/><path d="M10 10v11"/>',
+  board:'<rect x="3" y="3" width="7" height="18" rx="1.5"/><rect x="14" y="3" width="7" height="10" rx="1.5"/><rect x="14" y="17" width="7" height="4" rx="1"/>',
+  folder:'<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>',
+  pulse:'<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>',
+  code:'<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>',
+  layers:'<path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/>',
+  shield:'<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
+  camera:'<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>',
+  box:'<path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/>',
+  cols:'<rect x="3" y="3" width="8" height="18" rx="1.5"/><rect x="13" y="3" width="8" height="18" rx="1.5"/>',
+  diff:'<path d="M12 3v18"/><path d="M5 9h4"/><path d="M15 9h4"/><path d="M17 7v4"/><path d="M5 15h4"/>',
+  eye:'<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>',
+  at:'<circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-3.92 7.94"/>',
+  fork:'<circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="12" cy="18" r="3"/><path d="M6 9v2a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3V9"/>',
+  bolt:'<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
+  chat:'<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+  monitor:'<rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>',
+  lock:'<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+  grid4:'<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/>',
+  branch:'<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" y1="9" x2="6" y2="21"/>',
+  cloud:'<path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/>',
+  sprout:'<path d="M12 22V12"/><path d="M12 12C12 7 7 4 3 4c0 5 3 8 9 8z"/><path d="M12 12c0-5 5-8 9-8 0 5-3 8-9 8z"/>',
+  key:'<circle cx="7.5" cy="15.5" r="5.5"/><path d="M11.5 11.5 21 2"/><path d="M17 6l3 3"/>'
+};
+const C = {store:'var(--store)',build:'var(--build)',agent:'var(--agent)',dist:'var(--dist)'};
+const BG = {store:'rgba(37,99,235,.1)',build:'rgba(2,132,199,.1)',agent:'rgba(124,58,237,.1)',dist:'rgba(5,150,105,.1)'};
+
+const D = {
+fsdb:`<svg viewBox="0 0 245 124" fill="none">
+ ${[['路径 Path',4,6],['表 Table',86,6],['记录 Row',168,6],['Schema',4,38],['操作 Action',86,38],['Blurb',168,38]].map(([t,x,y],i)=>`<rect x="${x}" y="${y}" width="72" height="24" rx="7" fill="${i<3?'rgba(37,99,235,.12)':i<5?'rgba(14,165,233,.12)':'rgba(124,58,237,.14)'}" stroke="${i<3?'#3b82f6':i<5?'#0ea5e9':'#8b5cf6'}"/><text x="${x+36}" y="${y+16}" text-anchor="middle" font-size="11" font-weight="700" fill="currentColor">${t}</text>`).join('')}
+ <path d="M40 64L122 80M122 64V80M204 64L122 80" stroke="#64748b" stroke-width="1.2" stroke-dasharray="3 2"/>
+ <rect x="10" y="82" width="225" height="36" rx="9" fill="#0f172a"/>
+ <text x="122" y="97" text-anchor="middle" font-size="9.5" font-weight="700" fill="#38bdf8" font-family="SF Mono,monospace">db_list · db_stat · db_read · db_content</text>
+ <text x="122" y="111" text-anchor="middle" font-size="9.5" font-weight="700" fill="#94a3b8" font-family="SF Mono,monospace">db_create · db_update · db_delete · db_action</text></svg>`,
+slice:`<svg viewBox="0 0 245 124" fill="none">
+ <rect x="6" y="16" width="62" height="92" rx="10" fill="rgba(148,163,184,.14)" stroke="#94a3b8" stroke-dasharray="3 3"/>
+ <rect x="14" y="26" width="46" height="8" rx="3" fill="#94a3b8" opacity=".45"/><rect x="14" y="40" width="46" height="8" rx="3" fill="#94a3b8" opacity=".45"/>
+ <rect x="14" y="54" width="46" height="18" rx="4" fill="#0ea5e9"/><text x="37" y="66" text-anchor="middle" font-size="9" font-weight="700" fill="#fff">5% 核心</text>
+ <rect x="14" y="78" width="46" height="8" rx="3" fill="#94a3b8" opacity=".45"/><text x="37" y="101" text-anchor="middle" font-size="8.5" font-weight="600" fill="#64748b">外部重 SaaS</text>
+ <path d="M72 63H102M97 58L103 63L97 68" stroke="#0ea5e9" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><text x="87" y="52" text-anchor="middle" font-size="8.5" font-weight="700" fill="#0284c7">Slice</text>
+ <rect x="108" y="10" width="131" height="104" rx="11" fill="#0f172a"/><text x="120" y="26" font-size="9" font-weight="700" fill="#94a3b8">BIU PAGE</text>
+ <rect x="118" y="34" width="111" height="32" rx="6" fill="rgba(14,165,233,.22)" stroke="#38bdf8"/><text x="173" y="48" text-anchor="middle" font-size="9.5" font-weight="700" fill="#fff">实时切片交互块</text><text x="173" y="60" text-anchor="middle" font-size="8" fill="#7dd3fc">直连外部 API / 数据源</text>
+ <rect x="118" y="74" width="111" height="30" rx="6" fill="rgba(16,185,129,.16)" stroke="#10b981"/><text x="173" y="88" text-anchor="middle" font-size="9" font-weight="700" fill="#34d399">结构化运行快照</text><text x="173" y="99" text-anchor="middle" font-size="8" fill="#cbd5e1">持久化入库 · 可复盘查询</text></svg>`,
+task:`<svg viewBox="0 0 245 124" fill="none">
+ <rect x="4" y="14" width="46" height="24" rx="7" fill="rgba(148,163,184,.16)" stroke="#94a3b8"/><text x="27" y="29" text-anchor="middle" font-size="9.5" font-weight="700" fill="currentColor">idle</text>
+ <path d="M51 26H63" stroke="#8b5cf6" stroke-width="1.6"/><rect x="64" y="14" width="52" height="24" rx="7" fill="rgba(124,58,237,.15)" stroke="#8b5cf6"/><text x="90" y="29" text-anchor="middle" font-size="9.5" font-weight="700" fill="currentColor">pending</text>
+ <path d="M117 26H129" stroke="#8b5cf6" stroke-width="1.6"/><rect x="130" y="14" width="56" height="24" rx="7" fill="rgba(14,165,233,.15)" stroke="#0ea5e9"/><text x="158" y="29" text-anchor="middle" font-size="9.5" font-weight="700" fill="currentColor">delivered</text>
+ <path d="M187 26H199" stroke="#10b981" stroke-width="1.6"/><rect x="200" y="14" width="40" height="24" rx="7" fill="rgba(16,185,129,.18)" stroke="#10b981"/><text x="220" y="29" text-anchor="middle" font-size="9.5" font-weight="700" fill="#059669">done</text>
+ <rect x="6" y="54" width="233" height="60" rx="10" fill="#0f172a"/><circle cx="24" cy="74" r="7" fill="rgba(245,158,11,.22)" stroke="#f59e0b" stroke-width="1.4"/><path d="M24 70.5V74.5M24 77.2V77.8" stroke="#f59e0b" stroke-width="1.6" stroke-linecap="round"/>
+ <text x="38" y="77" font-size="10" font-weight="700" fill="#f8fafc">Human Approval Gate · 风险写操作拦截</text>
+ <rect x="38" y="87" width="60" height="19" rx="5" fill="rgba(16,185,129,.22)" stroke="#10b981"/><text x="68" y="100" text-anchor="middle" font-size="9" font-weight="700" fill="#34d399">Auto 自动</text>
+ <rect x="106" y="87" width="64" height="19" rx="5" fill="rgba(245,158,11,.22)" stroke="#f59e0b"/><text x="138" y="100" text-anchor="middle" font-size="9" font-weight="700" fill="#fbbf24">Hold 待审批</text>
+ <text x="228" y="100" text-anchor="end" font-size="8.5" fill="#94a3b8" font-family="SF Mono,monospace">Trace 留痕</text></svg>`,
+release:`<svg viewBox="0 0 245 124" fill="none">
+ <rect x="4" y="10" width="84" height="26" rx="7" fill="rgba(5,150,105,.12)" stroke="#10b981"/><text x="46" y="26" text-anchor="middle" font-size="9.5" font-weight="700" fill="currentColor">Markdown 正文</text>
+ <rect x="4" y="48" width="84" height="26" rx="7" fill="rgba(14,165,233,.12)" stroke="#0ea5e9"/><text x="46" y="64" text-anchor="middle" font-size="9.5" font-weight="700" fill="currentColor">数据与附件</text>
+ <rect x="4" y="86" width="84" height="26" rx="7" fill="rgba(124,58,237,.12)" stroke="#8b5cf6"/><text x="46" y="102" text-anchor="middle" font-size="9.5" font-weight="700" fill="currentColor">引用插件源码</text>
+ <path d="M90 23L116 61M90 61H116M90 99L116 61" stroke="#10b981" stroke-width="1.5"/>
+ <rect x="118" y="20" width="122" height="84" rx="12" fill="#0f172a"/><rect x="128" y="32" width="102" height="22" rx="11" fill="rgba(16,185,129,.22)" stroke="#34d399"/>
+ <text x="179" y="46" text-anchor="middle" font-size="9" font-weight="700" fill="#34d399" font-family="SF Mono,monospace">biu.app/p/release</text>
+ <text x="179" y="72" text-anchor="middle" font-size="10.5" font-weight="700" fill="#fff">单链直跑活软件</text><text x="179" y="88" text-anchor="middle" font-size="8.5" fill="#94a3b8">零部署 · 零安装 · 不可变哈希</text></svg>`
+};
+
+// [quadrant, col, row, w, h, kind, tag, title, desc, chips|metric|icon, extra]
+const cards = [
+ // STORE (TL)
+ ['store',1,1,2,2,'hero','STORE CORE · FSDB','6 原子统一文件系统','全空间浓缩为 6 个原语，AI 与人类共用 O(1) 组系统调用，终结工具爆炸。','fsdb'],
+ ['store',3,1,2,1,'std','SELF-DESCRIBING','blurb 表级自述语义','每张表自带面向 Agent 的自然语言契约：是什么、怎么调、禁止什么。',['What it is','How to call','DO NOT'],'doc'],
+ ['store',3,2,1,1,'metric','','恒定原语集','告别 O(N) 工具膨胀','O(1)'],
+ ['store',4,2,1,1,'icon','','双向反链','引用关系自动索引','link'],
+ ['store',5,1,2,1,'std','DIMENSIONS AS DATA','动态标签 Schema','表结构静态定型，运行时维度由 /tags 动态赋予，跨表零迁移。',['tag_stamps','零 DDL 变更'],'tag'],
+ ['store',5,2,2,1,'std','TRANSPARENT STORAGE','透明双库 + 明文落盘','状态与只增事件分库落盘，附件与技能以纯文件直存磁盘，随时可审计。',['biu.sqlite','events.sqlite','SKILL.md'],'db'],
+ ['store',1,3,2,1,'std','UNIFIED MODEL','非结构化 + 结构化合一','自然语言正文与强类型记录共存同一页，不再割裂文档与数据库。',['Prose + Records','单一事实源'],'table'],
+ ['store',3,3,1,1,'icon','','统一路径寻址','/pages · /agents 同址','folder'],
+ ['store',1,4,2,1,'std','MULTI-VIEW','多视图实时投影','同一份数据随时切换表格、可折叠看板、画廊与定制查询视图。',['Table','Board','Gallery','/views'],'board'],
+ ['store',3,4,1,1,'icon','','只增事件流','全量变更可回溯','pulse'],
+ // BUILD (TR)
+ ['build',7,1,2,1,'ink','DECLARATIVE UI','写 3 个字段 = 造活界面','AI 不再每轮吐千行易碎 HTML，只输出块声明即收敛为实时软件。',['kind','plugin','data','Token 骤降'],'code'],
+ ['build',9,1,2,1,'std','AUTO-AGGREGATION','跨页块自动聚合','散落数十个页面的同类软件块自动汇聚成 /editor-blocks 可查询总表。',['N 页实例','→ 1 张可筛总表'],'layers'],
+ ['build',11,1,2,2,'hero','BUILD PARADIGM','应用切片 · Application Slicing','不重造臃肿 SaaS，只切下任务所需的 5% 界面放进页面，每次运行存为快照。','slice'],
+ ['build',7,2,2,1,'std','MULTI-TENANT PAGE','页面属性 = 多租户环境','同一插件放进不同客户页，自动隔离状态并读取该页币种、SLA 与规则。',['pageId::blockId','页级上下文'],'shield'],
+ ['build',9,2,1,1,'metric','','零 iframe 割裂','块间实时共享状态','0'],
+ ['build',10,2,1,1,'icon','','运行快照','执行结果即资产','camera'],
+ ['build',10,3,1,1,'metric','','一次构建 N 页用','复用而非重写','1→N'],
+ ['build',11,3,2,1,'std','LIVE SANDBOX','Web Sandbox 实时沙箱','在空间内直接编写、打包并热挂载 React 插件块，写完即服务业务页。',['sandbox → pack','秒级热挂载'],'box'],
+ ['build',10,4,1,1,'icon','','自由分栏块画布','文档与软件混排','cols'],
+ ['build',11,4,2,1,'std','INLINE AI','行内流式 AI Diff','光标处唤起 AI 续写或改写，红绿 Diff 逐段审查，一键采纳或回退。',['+ Accept','- Reject','零弹窗打断'],'diff'],
+ // AGENTS (BL)
+ ['agent',1,5,2,1,'ink','PERCEIVE = OPERATE','感知面 = 操作面','Agent 直接读写页面底层结构化实体，告别截屏猜坐标与盲目 RAG。',['Zero Screenshot','精准寻址'],'eye'],
+ ['agent',3,5,1,1,'icon','','实时执行 HUD','每步工具调用可见','monitor'],
+ ['agent',1,6,2,2,'hero','ORCHESTRATION & GOVERNANCE','Task 图谱总线 & 审批门禁','任务依赖状态机串联多 Agent 接力，高风险写入自动暂停等待人类拍板。','task'],
+ ['agent',3,6,2,1,'std','CONTEXT ENGINEERING','Context Pick & @ 真实句柄','点选任意块、记录或视图，把实时对象句柄交给 Agent，而非复制死文本。',['kind + id + locus','所指即所得'],'at'],
+ ['agent',5,6,2,1,'std','AGENTS AS DATA','Agent 即数据 /agents','每个 Agent 都是标准记录，可筛选、分享，并一键 Fork 给团队复用。',['Query','Share','Fork'],'fork'],
+ ['agent',3,7,2,1,'std','COLLABORATION','Channels 人机混编协作','群聊、论坛话题与外部 Webhook 统一接轨，成员与多 Agent 同频道接力。',['Group Chat','Forum','Webhook'],'chat'],
+ ['agent',5,7,2,1,'std','SELF-EXTENDING','Agent 扩展 Agent','缺少能力时，Agent 在沙箱现写并打包新插件，经验回写 Skill 反哺空间。',['缺工具 → 现写插件','闭环进化'],'bolt'],
+ // DISTRIBUTE (BR)
+ ['dist',10,5,1,1,'icon','','MCP 白名单外曝','90d 令牌精细授权','key'],
+ ['dist',11,5,2,1,'std','UNIFIED GOVERNANCE','条件权限 · Data × Member','动态条件视图同时约束人类成员与 Agent 的可见范围与写权限。',['Data View × Member View','人机同治'],'lock'],
+ ['dist',7,6,2,1,'std','EXTENSIBILITY','三层开放扩展体系','软件块用 Plugins、方法论用 Skills、外部系统经双向 MCP 打通。',['Plugins','Skills','双向 MCP'],'grid4'],
+ ['dist',9,6,2,1,'std','DERIVE COMPOUNDING','增量衍生 · Derive','在既有插件与开源能力上叠加新界面与流程，打破 O(N²) 孤岛。',['软件可叠加','生态复利'],'branch'],
+ ['dist',11,6,2,2,'hero','DISTRIBUTE PARADIGM','一页即一次发布','内容自带软件依赖。分享一条链接，对方打开浏览器零安装直接运行。','release'],
+ ['dist',7,7,2,1,'ink','LOCAL-FIRST + CLOUD','本地优先 · 零锁定','单机直连模型完全自主，协作时平滑衔接云端同步，核心 Apache 2.0 开源。',['Local LLM','Cloud Sync','Apache 2.0'],'cloud'],
+ ['dist',9,7,1,1,'icon','','边服务边生长','交付即演进起点','sprout'],
+ ['dist',10,7,1,1,'metric','','全栈双语','React 19 零退化','中/EN'],
+];
+
+const svg = (k,c)=>`<svg viewBox="0 0 24 24" fill="none" stroke="${c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${I[k]}</svg>`;
+const grid = document.getElementById('grid');
+const ink = {store:'#60a5fa',build:'#38bdf8',agent:'#a78bfa',dist:'#34d399'};
+cards.forEach(([q,c,r,w,h,kind,tag,title,desc,x,icon])=>{
+  const el = document.createElement('article');
+  el.className = 'card'+(kind==='ink'?' ink':'')+(kind==='metric'||kind==='icon'?' tile':'');
+  el.style.gridColumn = `${c}/span ${w}`; el.style.gridRow = `${r}/span ${h}`;
+  const col = kind==='ink'?ink[q]:C[q];
+  if(kind==='hero'){
+    el.innerHTML = `<div><div class="tag" style="color:${col}">${tag}</div><div class="title-lg">${title}</div><div class="desc">${desc}</div></div><div class="dg">${D[x]}</div>`;
+  }else if(kind==='metric'){
+    el.innerHTML = `<div class="metric" style="color:${col};${x.length>3?'font-size:28px':''}">${x}</div><div class="tt">${title}</div><div class="ts">${desc}</div>`;
+  }else if(kind==='icon'){
+    el.innerHTML = `<div class="ico" style="background:${BG[q]}">${svg(x,col)}</div><div class="tt">${title}</div><div class="ts">${desc}</div>`;
+  }else{
+    el.innerHTML = `<div class="row"><div><div class="tag" style="color:${col}">${tag}</div><div class="title">${title}</div><div class="desc">${desc}</div></div><div class="ico" style="background:${kind==='ink'?'rgba(255,255,255,.08)':BG[q]}">${svg(icon,col)}</div></div><div class="chips">${x.map(t=>`<span class="chip">${t}</span>`).join('')}</div>`;
+  }
+  grid.appendChild(el);
+});
+
+// Full-screen fit (standalone) / width-fit (embedded)
+const W=1920,H=1080, scaler=document.getElementById('scaler'), board=document.getElementById('board');
+const embedded = window.self!==window.top;
+if(!embedded) document.body.classList.add('standalone');
+function fit(){
+  const vw=document.documentElement.clientWidth, vh=window.innerHeight;
+  const s = embedded ? vw/W : Math.min(vw/W, vh/H);
+  scaler.style.width=Math.floor(W*s)+'px'; scaler.style.height=Math.floor(H*s)+'px';
+  scaler.style.marginTop = embedded?'0':Math.max(0,(vh-H*s)/2)+'px';
+  board.style.transform=`scale(${s})`;
+}
+addEventListener('resize',fit); fit();
+addEventListener('keydown',e=>{ if(e.key==='d'||e.key==='D') document.body.classList.toggle('dark'); });
+</script>
+</body>
+</html>
