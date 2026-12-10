@@ -1,7 +1,8 @@
 /** @vitest-environment jsdom */
 import assert from 'node:assert/strict'
-import { afterEach, test } from 'vitest'
+import { afterEach, test, vi } from 'vitest'
 import {
+  AUTO_FLUSH_DELAY_MS,
   flushPerfRum,
   getPerfSnapshot,
   markPerfEnd,
@@ -20,6 +21,7 @@ import {
 afterEach(() => {
   stopPerfRum()
   resetPerfRum()
+  vi.useRealTimers()
 })
 
 test('percentile computes p50 and p95 accurately and handles empty arrays', () => {
@@ -440,6 +442,136 @@ test('flushes only delta mark samples with raw samples while keeping full sessio
     assert.equal(snap.marks['record-switch']?.count, 3)
     assert.equal(snap.marks['record-switch']?.lastMs, 50)
     assert.equal(snap.marks['record-switch']?.maxMs, 50)
+  } finally {
+    Object.defineProperty(navigator, 'sendBeacon', {
+      configurable: true,
+      value: prevSendBeacon,
+    })
+  }
+})
+
+test('automatically debounces and flushes cold-boot + Web Vitals after ~3s without pagehide and avoids duplicate sends on later pagehide', async () => {
+  vi.useFakeTimers()
+  const beacons: Array<{ url: string; body: BodyInit | null | undefined }> = []
+  const prevSendBeacon = navigator.sendBeacon
+  window.history.replaceState({}, '', '/workspace/demo')
+  Object.defineProperty(navigator, 'sendBeacon', {
+    configurable: true,
+    value: (url: string, data?: BodyInit | null) => {
+      beacons.push({ url, body: data })
+      return true
+    },
+  })
+
+  try {
+    startPerfRum()
+
+    // Initial cold-boot + Web Vitals arrive staggered; debounced timer coalesces them into one beacon
+    recordPerfSample('cold-boot-shell', 140.2)
+    recordWebVital('TTFB', 24.5)
+    vi.advanceTimersByTime(AUTO_FLUSH_DELAY_MS - 500)
+    assert.equal(beacons.length, 0)
+
+    recordPerfSample('cold-boot', 480.6)
+    recordWebVital('FCP', 210.4)
+    recordWebVital('LCP', 590.8)
+    recordLongTaskSample({ durationMs: 92, script: '/assets/boot.js' })
+    recordSlowFetch({ url: '/api/account/workspaces', durationMs: 410, status: 200 })
+
+    // Still debounced for another AUTO_FLUSH_DELAY_MS after the latest sample
+    vi.advanceTimersByTime(AUTO_FLUSH_DELAY_MS - 1)
+    assert.equal(beacons.length, 0)
+
+    vi.advanceTimersByTime(1)
+    assert.equal(beacons.length, 1)
+    assert.equal(beacons[0]?.url, '/api/ops/rum')
+
+    const firstBody = beacons[0]?.body
+    const first = JSON.parse(
+      firstBody instanceof Blob ? await firstBody.text() : String(firstBody ?? '{}'),
+    ) as {
+      metrics: Array<{ name: string; value: number; route: string }>
+      marks: Record<string, { count: number; lastMs: number; samples: number[] }>
+      longTasks: { count: number; maxMs: number }
+      slowFetches?: Array<{ path: string; durationMs: number }>
+    }
+    assert.deepEqual(
+      first.metrics.map(({ name, value, route }) => ({ name, value, route })),
+      [
+        { name: 'LCP', value: 590.8, route: '/workspace/demo' },
+        { name: 'TTFB', value: 24.5, route: '/workspace/demo' },
+        { name: 'FCP', value: 210.4, route: '/workspace/demo' },
+      ],
+    )
+    assert.deepEqual(first.marks['cold-boot-shell']?.samples, [140.2])
+    assert.deepEqual(first.marks['cold-boot']?.samples, [480.6])
+    assert.equal(first.longTasks.count, 1)
+    assert.equal(first.slowFetches?.length, 1)
+
+    // Subsequent pagehide with no new telemetry must NOT re-send already-flushed vitals or marks
+    window.dispatchEvent(new Event('pagehide'))
+    assert.equal(beacons.length, 1)
+
+    // Recording a new mark later and firing pagehide sends ONLY the new delta and clears the pending timer
+    recordPerfSample('view-switch', 18.5)
+    window.dispatchEvent(new Event('pagehide'))
+    assert.equal(beacons.length, 2)
+
+    const secondBody = beacons[1]?.body
+    const second = JSON.parse(
+      secondBody instanceof Blob ? await secondBody.text() : String(secondBody ?? '{}'),
+    ) as {
+      metrics: Array<{ name: string; value: number }>
+      marks: Record<string, { count: number; samples: number[] }>
+      longTasks: { count: number }
+    }
+    assert.deepEqual(second.metrics, [])
+    assert.deepEqual(Object.keys(second.marks), ['view-switch'])
+    assert.deepEqual(second.marks['view-switch']?.samples, [18.5])
+    assert.equal(second.longTasks.count, 0)
+
+    // Advancing timers after pagehide must not trigger another flush
+    vi.advanceTimersByTime(AUTO_FLUSH_DELAY_MS * 2)
+    assert.equal(beacons.length, 2)
+  } finally {
+    window.history.replaceState({}, '', '/')
+    Object.defineProperty(navigator, 'sendBeacon', {
+      configurable: true,
+      value: prevSendBeacon,
+    })
+  }
+})
+
+test('stopPerfRum and resetPerfRum cancel pending auto-flush timers and pre-start samples do not auto-flush until started', () => {
+  vi.useFakeTimers()
+  const beacons: Array<{ url: string; body: BodyInit | null | undefined }> = []
+  const prevSendBeacon = navigator.sendBeacon
+  Object.defineProperty(navigator, 'sendBeacon', {
+    configurable: true,
+    value: (url: string, data?: BodyInit | null) => {
+      beacons.push({ url, body: data })
+      return true
+    },
+  })
+
+  try {
+    // Recording before startPerfRum() does not schedule auto-flush
+    recordPerfSample('cold-boot-shell', 85)
+    vi.advanceTimersByTime(AUTO_FLUSH_DELAY_MS * 2)
+    assert.equal(beacons.length, 0)
+
+    // Starting RUM schedules auto-flush for already-buffered samples; stopPerfRum() cancels it
+    startPerfRum()
+    stopPerfRum()
+    vi.advanceTimersByTime(AUTO_FLUSH_DELAY_MS * 2)
+    assert.equal(beacons.length, 0)
+
+    // Starting again and calling resetPerfRum() cancels the pending timer cleanly
+    startPerfRum()
+    recordWebVital('FCP', 150)
+    resetPerfRum()
+    vi.advanceTimersByTime(AUTO_FLUSH_DELAY_MS * 2)
+    assert.equal(beacons.length, 0)
   } finally {
     Object.defineProperty(navigator, 'sendBeacon', {
       configurable: true,

@@ -3,7 +3,7 @@
  * - 集成 `web-vitals`（LCP / INP / CLS / TTFB / FCP）与 LoAF / Long Tasks (>50ms) / 交互延迟 / 慢 API 请求采集
  * - 提供自定义关键路径打点（如 cold-boot / record-switch / view-switch），保留滚动环形窗口计算 p50 / p95 / max
  * - 挂载 `window.__BIU_PERF__` 供开发/诊断面板实时读取
- * - 在 pagehide / visibilitychange(hidden) 时通过 `navigator.sendBeacon('/api/ops/rum', ...)` 轻量批量上报（端点不可用时静默忽略）
+ * - 采集到新指标后自动防抖（默认 3s）并在 pagehide / visibilitychange(hidden) 时通过 `navigator.sendBeacon('/api/ops/rum', ...)` 轻量批量上报（端点不可用时静默忽略）
  */
 
 export type WebVitalName = 'LCP' | 'INP' | 'CLS' | 'TTFB' | 'FCP'
@@ -81,6 +81,7 @@ const MAX_SLOW_FETCH_SAMPLES = 20
 const MAX_SLOW_FETCH_PER_FLUSH = 10
 const MAX_SCRIPT_LEN = 120
 const RUM_BEACON_ENDPOINT = '/api/ops/rum'
+export const AUTO_FLUSH_DELAY_MS = 3000
 
 const UUID_SEG_RE = /^[0-9a-f]{8}-[0-9a-f-]{27,}$/i
 const NUMERIC_SEG_RE = /^\d+$/
@@ -118,6 +119,23 @@ const markSamples = new Map<string, number[]>()
 const pendingMarkSamples = new Map<string, number[]>()
 const observers: PerformanceObserver[] = []
 let beaconCleanup: (() => void) | null = null
+let autoFlushTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearAutoFlushTimer(): void {
+  if (autoFlushTimer !== null) {
+    clearTimeout(autoFlushTimer)
+    autoFlushTimer = null
+  }
+}
+
+function scheduleAutoFlush(): void {
+  if (!started || typeof setTimeout !== 'function') return
+  clearAutoFlushTimer()
+  autoFlushTimer = setTimeout(() => {
+    autoFlushTimer = null
+    flushPerfRum()
+  }, AUTO_FLUSH_DELAY_MS)
+}
 
 function currentRoute(): string {
   if (typeof window !== 'undefined' && window.location && typeof window.location.pathname === 'string') {
@@ -255,6 +273,7 @@ export function recordWebVital(name: WebVitalName, value: number, route?: string
   vitalRoutes[name] = route ?? currentRoute()
   vitalTs[name] = Date.now()
   dirtyForBeacon = true
+  scheduleAutoFlush()
 }
 
 export function recordLongTaskSample(input: {
@@ -291,6 +310,7 @@ export function recordLongTaskSample(input: {
   pushTopLongTask(longTaskSamples, sample, MAX_LONG_TASK_SAMPLES)
   pushTopLongTask(pendingLongTaskSamples, sample, MAX_LONG_TASK_SAMPLES_PER_FLUSH)
   dirtyForBeacon = true
+  scheduleAutoFlush()
 }
 
 export function recordSlowFetch(input: {
@@ -318,6 +338,7 @@ export function recordSlowFetch(input: {
   pushSlowFetch(slowFetches, sample, MAX_SLOW_FETCH_SAMPLES)
   pushSlowFetch(pendingSlowFetches, sample, MAX_SLOW_FETCH_PER_FLUSH)
   dirtyForBeacon = true
+  scheduleAutoFlush()
   return true
 }
 
@@ -336,6 +357,7 @@ export function recordPerfSample(name: string, durationMs: number): number {
   }
   pushSample(pendingBucket, safe, MAX_PENDING_MARK_SAMPLES)
   dirtyForBeacon = true
+  scheduleAutoFlush()
   return safe
 }
 
@@ -391,6 +413,7 @@ export function getPerfSnapshot(): PerfSnapshot {
 }
 
 export function flushPerfRum(force = false): boolean {
+  clearAutoFlushTimer()
   if (!force && !dirtyForBeacon) return false
   if (typeof navigator === 'undefined' || typeof navigator.sendBeacon !== 'function') return false
   const now = Date.now()
@@ -478,6 +501,7 @@ export function flushPerfRum(force = false): boolean {
 }
 
 export function resetPerfRum(): void {
+  clearAutoFlushTimer()
   fcpMs = null
   vitals = {
     lcpMs: null,
@@ -509,6 +533,7 @@ export function resetPerfRum(): void {
 }
 
 export function stopPerfRum(): void {
+  clearAutoFlushTimer()
   for (const obs of observers) {
     try {
       obs.disconnect()
@@ -621,6 +646,9 @@ export function startPerfRum(): () => void {
   }
 
   attachWebVitals()
+  if (dirtyForBeacon) {
+    scheduleAutoFlush()
+  }
 
   if (typeof PerformanceObserver !== 'function') return stopPerfRum
   const supported = Array.isArray(PerformanceObserver.supportedEntryTypes)

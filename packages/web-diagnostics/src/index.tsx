@@ -7,6 +7,7 @@ import {
 } from '@heroicons/react/16/solid'
 import { useT } from '@biu/public-i18n/react'
 import { readStorageString, writeStorageString } from '@biu/web-client/client-storage'
+import { flushPerfRum } from '@biu/web-client/perf-rum'
 import {
   captureCpuProfile,
   exportDiagnosticsBundle,
@@ -53,6 +54,14 @@ function readInitialRefresh(): DiagnosticsRefreshInterval {
   return 5000
 }
 
+function flushRumSafely(): void {
+  try {
+    flushPerfRum()
+  } catch {
+    // ignore non-critical RUM flush errors
+  }
+}
+
 export function ShellSettingsDiagnostics() {
   const t = useT(DIAGNOSTICS_I18N_NS)
   const [windowSize, setWindowSize] = useState<DiagnosticsWindow>(readInitialWindow)
@@ -71,6 +80,7 @@ export function ShellSettingsDiagnostics() {
 
   useEffect(() => {
     ensureDiagnosticsStyle()
+    flushRumSafely()
   }, [])
 
   useEffect(() => {
@@ -117,6 +127,7 @@ export function ShellSettingsDiagnostics() {
   }
 
   const handleManualRefresh = () => {
+    flushRumSafely()
     setError('')
     setNotice('')
     setRefreshTick((n) => n + 1)
