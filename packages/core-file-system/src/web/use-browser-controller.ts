@@ -188,12 +188,12 @@ export function useBrowserController(props: CollectionBrowserProps, dom: Browser
   } = dom
 
   const nested = embed || sheet
-  const routeScope: DataScope | null = (() => {
+  const routeScope = useMemo<DataScope | null>(() => {
     const stored = routeViewId ? loadViews(collectionPath).find((view) => view.id === routeViewId) : null
     if (!stored) return null
     const domain = viewDomainOf(stored)
     return domain === 'all' ? null : domain
-  })()
+  }, [collectionPath, routeViewId])
   const listedViews = (path: string, user: SavedView[]) => {
     if (resolveViews) return resolveViews(path, user)
     return user.map((view) => normalizeSavedView(view))
@@ -242,11 +242,13 @@ export function useBrowserController(props: CollectionBrowserProps, dom: Browser
   const actingRef = useRef(false)
   const [actingKey, setActingKey] = useState<{ rowId: string; actionId: string } | null>(null)
 
-  const initialView = (() => {
+  const [initialViewSeed] = useState<{ view: SavedView | null; listed: SavedView[] }>(() => {
     const stored = viewForPath(collectionPath, routeViewId)
     const listed = paintListedViews(collectionPath)
-    return pickViewForRoute(listed, collectionPath, routeViewId) || stored || listed[0] || null
-  })()
+    const view = pickViewForRoute(listed, collectionPath, routeViewId) || stored || listed[0] || null
+    return { view, listed }
+  })
+  const initialView = initialViewSeed.view
   const dbUi = useDatabaseUi()
   const extraViews = useSyncExternalStore(
     (fn) => (dbUi ? dbUi.subscribe(fn) : () => undefined),
@@ -272,19 +274,22 @@ export function useBrowserController(props: CollectionBrowserProps, dom: Browser
   const creatingGroupsRef = useRef(new Set<string>())
   const [creatingGroup, setCreatingGroup] = useState<string | null>(null)
 
-  const viewConfig = useBrowserViewConfig(
-    initialSheetView ??
+  const [initialViewConfigArgs] = useState(() => ({
+    view:
+      initialSheetView ??
       (sheet && dataPath === DATA_COLLECTION_PATH
         ? initialView
           ? { ...initialView, groupBy: 'table' }
           : ({ groupBy: 'table' } as SavedView)
-        : initialView),
-    initialSheetView
+        : initialView ?? undefined),
+    columns: initialSheetView
       ? initialSheetView.columns ?? []
       : sheet
         ? collectSheetColumns(loadTags().find((pack) => pack.id === String(lockedFilters.tag ?? lockedFilters.tagId ?? '').trim()))
         : initialView?.columns ?? [],
-  )
+  }))
+
+  const viewConfig = useBrowserViewConfig(initialViewConfigArgs.view, initialViewConfigArgs.columns)
 
   const customView = extraViews.find((view) => view.id === viewConfig.mode)
   const rowView = customView ? undefined : extraRows.find((view) => view.id === viewConfig.mode)
@@ -306,12 +311,16 @@ export function useBrowserController(props: CollectionBrowserProps, dom: Browser
   const noopAutoLandRef = useRef<() => void>(() => {})
   const tableAutoLandedRef = useRef('')
 
-  const tablePathsKey = tables
-    .map((table) => table.path)
-    .slice()
-    .sort()
-    .join('\n')
-  const [views, setViews] = useState<SavedView[]>(() => initialExternalViews ?? paintListedViews(collectionPath))
+  const tablePathsKey = useMemo(
+    () =>
+      tables
+        .map((table) => table.path)
+        .slice()
+        .sort()
+        .join('\n'),
+    [tables],
+  )
+  const [views, setViews] = useState<SavedView[]>(() => initialExternalViews ?? initialViewSeed.listed)
   const [viewsSaveError, setViewsSaveError] = useState('')
   const [activeViewId, setActiveViewId] = useState<string | null>(initialSheetView?.id ?? initialView?.id ?? null)
   const activeView = views.find((view) => view.id === activeViewId)
@@ -348,7 +357,7 @@ export function useBrowserController(props: CollectionBrowserProps, dom: Browser
     onViewCaptionChange,
   })
 
-  const viewerIdentity = useViewerIdentity(!sheet && !shellChrome.localData)
+  const viewerIdentity = useViewerIdentity(!sheet && !staticSource && !shellChrome.localData)
   const viewerAccountId = viewerIdentity.accountId
   const locksMeta = useMemo(
     () =>
@@ -366,7 +375,7 @@ export function useBrowserController(props: CollectionBrowserProps, dom: Browser
     () => encodeListFilter(locksMeta.catalogLocks, viewConfig.filterTree),
     [locksMeta.catalogLocks, viewConfig.filterTree],
   )
-  const queryFiltersKey = JSON.stringify(queryFilters)
+  const queryFiltersKey = useMemo(() => JSON.stringify(queryFilters), [queryFilters])
   const queryFiltersRef = useRef(queryFilters)
   useEffect(() => {
     if (locksMeta.catalogLocks.$scope === 'workspace') shellChrome.setCreateScope('workspace')

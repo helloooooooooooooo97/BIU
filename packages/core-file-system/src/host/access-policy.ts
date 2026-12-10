@@ -230,6 +230,16 @@ type PushdownAuthzSnapshot = {
   filteredCache: Map<string, { deletedRev: number; ids: string[] }>
 }
 
+type AccessReadScopeFrame = {
+  workspaceId?: string
+  hasWorkspaceId: boolean
+  deviceWorkspace?: boolean
+  hasDeviceWorkspace: boolean
+  ownershipMaps: Map<string, Map<string, 'personal' | 'workspace' | 'shared'> | null>
+  externalSets: Map<string, Set<string> | null>
+  shareSets: Map<string, Set<string>>
+}
+
 /**
  * 封装单逻辑表工作区数据归属（Notion 三态：私人 / 共享 / 空间 + 正交外部标记）、
  * 静态权限判定与 100% SQL 下推 ID 预计算。
@@ -241,8 +251,42 @@ export class DatabaseAccessPolicy {
   private readonly recordShareCache = new BoundedMap<string, Set<string>>(DEFAULT_CACHE_CAPACITY)
   private readonly pushdownAuthzCache = new BoundedMap<string, PushdownAuthzSnapshot>(DEFAULT_CACHE_CAPACITY)
   private lastSharesVersion = -1
+  private readScope: AccessReadScopeFrame | null = null
 
   constructor(private readonly host: AccessPolicyHost) {}
+
+  /**
+   * 单次同步列表装饰 / 域切分作用域：
+   * 将每行重复调用的 `activeWorkspaceId()`、`workspaceLocation()`、`shares.mutationVersion()` 与集合归属查找
+   * 收敛为整个切片 1 次，彻底消除装饰阶段对 `accounts` / `collab_state` / `workspace_place` 的 N+1 查询。
+   */
+  withReadScope<T>(fn: () => T): T {
+    if (this.readScope) return fn()
+    this.readScope = {
+      hasWorkspaceId: false,
+      hasDeviceWorkspace: false,
+      ownershipMaps: new Map(),
+      externalSets: new Map(),
+      shareSets: new Map(),
+    }
+    try {
+      return fn()
+    } finally {
+      this.readScope = null
+    }
+  }
+
+  private isDeviceWorkspace(): boolean {
+    const scope = this.readScope
+    if (scope) {
+      if (!scope.hasDeviceWorkspace) {
+        scope.deviceWorkspace = this.host.deviceWorkspace()
+        scope.hasDeviceWorkspace = true
+      }
+      return scope.deviceWorkspace!
+    }
+    return this.host.deviceWorkspace()
+  }
 
   clearCaches(workspaceId?: string, collection?: string) {
     const ws = String(workspaceId ?? '').trim()
@@ -289,12 +333,22 @@ export class DatabaseAccessPolicy {
   }
 
   private resolveWorkspaceId(): string {
+    const scope = this.readScope
+    if (scope?.hasWorkspaceId) return scope.workspaceId!
     const fromRequest = currentRequestWorkspaceId().trim()
-    if (fromRequest) return fromRequest
-    const fromActor = this.host.authorization()?.currentActor()?.workspaceId?.trim()
-    if (fromActor) return fromActor
-    if (!getRuntimePolicy().allowImplicitActiveWorkspace) return ''
-    return String(this.host.collabStore()?.activeWorkspaceId?.() ?? '').trim()
+    let resolved = fromRequest
+    if (!resolved) {
+      const fromActor = this.host.authorization()?.currentActor()?.workspaceId?.trim()
+      if (fromActor) resolved = fromActor
+      else if (getRuntimePolicy().allowImplicitActiveWorkspace) {
+        resolved = String(this.host.collabStore()?.activeWorkspaceId?.() ?? '').trim()
+      }
+    }
+    if (scope) {
+      scope.workspaceId = resolved
+      scope.hasWorkspaceId = true
+    }
+    return resolved
   }
 
   workspaceMembership(): WorkspaceMembership | null {
@@ -328,6 +382,15 @@ export class DatabaseAccessPolicy {
   }
 
   ownershipOf(collection: string, id: string): 'personal' | 'workspace' | 'shared' {
+    const scope = this.readScope
+    if (scope) {
+      let map = scope.ownershipMaps.get(collection)
+      if (map === undefined) {
+        map = this.getOwnershipMap(this.resolveWorkspaceId(), collection)
+        scope.ownershipMaps.set(collection, map)
+      }
+      return map ? (map.get(id) ?? 'personal') : 'personal'
+    }
     const workspaceId = this.resolveWorkspaceId()
     const map = this.getOwnershipMap(workspaceId, collection)
     if (!map) return 'personal'
@@ -335,6 +398,26 @@ export class DatabaseAccessPolicy {
   }
 
   hasExternalCollaborator(collection: string, id: string): boolean {
+    const scope = this.readScope
+    if (scope) {
+      let set = scope.externalSets.get(collection)
+      if (set === undefined) {
+        const store = this.host.collabStore()
+        const workspaceId = this.resolveWorkspaceId()
+        if (!store?.collectionExternalCollaborators || !workspaceId) {
+          set = null
+        } else {
+          const key = `${workspaceId}\t${collection}`
+          set = this.externalCollaboratorCache.get(key) ?? null
+          if (!set) {
+            set = store.collectionExternalCollaborators(workspaceId, collection)
+            this.externalCollaboratorCache.set(key, set)
+          }
+        }
+        scope.externalSets.set(collection, set)
+      }
+      return set ? set.has(id) : false
+    }
     const store = this.host.collabStore()
     const workspaceId = this.resolveWorkspaceId()
     if (!store?.collectionExternalCollaborators || !workspaceId) return false
@@ -632,7 +715,7 @@ export class DatabaseAccessPolicy {
   }
 
   isCurrentActorExternal(): boolean {
-    if (this.host.deviceWorkspace()) return false
+    if (this.isDeviceWorkspace()) return false
     const authorization = this.host.authorization()
     const actor = authorization?.currentActor()
     if (!authorization || !actor?.workspaceId || !actor.accountId) return false
@@ -660,7 +743,7 @@ export class DatabaseAccessPolicy {
       return { personal: true, workspace: true, shared: true }
     }
     const id = String(row.id ?? '')
-    if (this.host.deviceWorkspace()) {
+    if (this.isDeviceWorkspace()) {
       // 本机空间没有云端多成员「空间/私人」边界，所有记录都归属当前本机空间；
       // 保留 personal / shared 区分，同时让历史或跨端带来的 $scope: 'workspace' 视图正常命中本机全部数据。
       return this.hasPublicShare(collection, id)
@@ -692,8 +775,10 @@ export class DatabaseAccessPolicy {
     const authorization = this.host.authorization()
     const actor = authorization?.currentActor()
     if (!authorization || !actor) return rows
-    const isExternal = this.isCurrentActorExternal()
-    return rows.filter((row) => this.scopeBucketFor(collection, row, isExternal)[scope])
+    return this.withReadScope(() => {
+      const isExternal = this.isCurrentActorExternal()
+      return rows.filter((row) => this.scopeBucketFor(collection, row, isExternal)[scope])
+    })
   }
 
   attachWorkspaceRecord(
@@ -828,6 +913,11 @@ export class DatabaseAccessPolicy {
   }
 
   recordShareIds(collection: string) {
+    const scope = this.readScope
+    if (scope) {
+      const hit = scope.shareSets.get(collection)
+      if (hit) return hit
+    }
     const sharesVer = typeof this.host.shares?.mutationVersion === 'function' ? this.host.shares.mutationVersion() : -1
     if (sharesVer !== this.lastSharesVersion) {
       this.recordShareCache.clear()
@@ -836,7 +926,10 @@ export class DatabaseAccessPolicy {
     const workspaceId = this.resolveWorkspaceId()
     const key = `${workspaceId || this.cacheWorkspaceId()}\t${collection}`
     const cached = this.recordShareCache.get(key)
-    if (cached) return cached
+    if (cached) {
+      if (scope) scope.shareSets.set(collection, cached)
+      return cached
+    }
     let ids = new Set<string>()
     try {
       ids = collectEffectivePublicRecordIds(
@@ -849,6 +942,7 @@ export class DatabaseAccessPolicy {
       /* 分享库还没打开时按无分享处理 */
     }
     this.recordShareCache.set(key, ids)
+    if (scope) scope.shareSets.set(collection, ids)
     return ids
   }
 
@@ -858,7 +952,7 @@ export class DatabaseAccessPolicy {
 
   /** Notion 对齐三态内部展示文案：私人 / 共享 / 空间（公开外链与外部协作者由 hasExternalAccess 正交呈现）。 */
   shareScopeLabel(collection: string, id: string, _record: DbRecord, stored: 'personal' | 'workspace' | 'shared') {
-    if (this.host.deviceWorkspace()) {
+    if (this.isDeviceWorkspace()) {
       return this.hasPublicShare(collection, id) ? '共享' : '私人'
     }
     return SHARE_SCOPE_LABEL[stored]

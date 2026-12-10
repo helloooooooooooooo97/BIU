@@ -162,6 +162,7 @@ export class TagStore {
   private prefetchStack: OverlayPrefetchFrame[] = []
   private filledCountsCache = new BoundedMap<string, { version: number; data: Record<string, Record<string, number>> }>(64)
   private observedOptionsCache = new BoundedMap<string, { version: number; data: Record<string, string[]> }>(256)
+  private listCache = new WeakMap<DatabaseSync, { version: number; packs: CollectionSchemaPack[] }>()
 
   deletedRevision(): number {
     return this.deletedRev
@@ -641,16 +642,26 @@ export class TagStore {
   }
 
   list(query = ''): CollectionSchemaPack[] {
+    const db = this.ensure()
     const q = query.trim().toLowerCase()
-    const rows = this.ensure().prepare(`
-      SELECT t.id, t.label, t.fields_json FROM tags t
-      WHERE NOT EXISTS (
-        SELECT 1 FROM record_meta m
-        WHERE m.collection = '/tags' AND m.record_id = t.id AND m.deleted_at > 0
-      ) AND (? = '' OR instr(lower(t.id), ?) > 0 OR instr(lower(t.label), ?) > 0)
-      ORDER BY t.label
-    `).all(q, q, q) as TagRow[]
-    return rows.map(packFromRow).filter((pack): pack is CollectionSchemaPack => Boolean(pack))
+    let cached = this.listCache.get(db)
+    if (!cached || cached.version !== this.statsVersion) {
+      const rows = db.prepare(`
+        SELECT t.id, t.label, t.fields_json FROM tags t
+        WHERE NOT EXISTS (
+          SELECT 1 FROM record_meta m
+          WHERE m.collection = '/tags' AND m.record_id = t.id AND m.deleted_at > 0
+        )
+        ORDER BY t.label
+      `).all() as TagRow[]
+      const packs = rows.map(packFromRow).filter((pack): pack is CollectionSchemaPack => Boolean(pack))
+      cached = { version: this.statsVersion, packs }
+      this.listCache.set(db, cached)
+    }
+    if (!q) return cached.packs.slice()
+    return cached.packs.filter(
+      (pack) => pack.id.toLowerCase().includes(q) || pack.label.toLowerCase().includes(q),
+    )
   }
 
   entries(query = ''): TagEntry[] {

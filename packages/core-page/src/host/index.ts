@@ -7,11 +7,16 @@ import type { Context } from 'cordis'
 import type { CollectionSpec } from '@biu/type-file-system'
 import { PagesStore, type WorkspaceFs } from './store.ts'
 import { pageBlocksCollection } from './page-blocks-collection.ts'
-import { PAGE_BLOCK_TICK_MS, PageBlocksIndex } from './page-blocks-index.ts'
+import {
+  EDITOR_BLOCK_COLLECTIONS,
+  PAGE_BLOCK_MAX_IDLE_TICK_MS,
+  PAGE_BLOCK_TICK_MS,
+  PageBlocksIndex,
+} from './page-blocks-index.ts'
 
 export { PAGE_ROOT, PAGE_ASSETS, ASSET_GC_GRACE_MS, PagesStore } from './store.ts'
 export { pageBlocksCollection } from './page-blocks-collection.ts'
-export { PageBlocksIndex, PAGE_BLOCK_TICK_MS } from './page-blocks-index.ts'
+export { PageBlocksIndex, PAGE_BLOCK_TICK_MS, PAGE_BLOCK_MAX_IDLE_TICK_MS } from './page-blocks-index.ts'
 
 export function pagesCollection(store: PagesStore, index: PageBlocksIndex): CollectionSpec {
   return {
@@ -159,10 +164,49 @@ export function apply(ctx: Context) {
   const index = new PageBlocksIndex(store)
   ctx.database.register(pagesCollection(store, index))
   ctx.database.register(pageBlocksCollection(store, index))
-  const tick = setInterval(() => {
-    void index.sync()
-  }, PAGE_BLOCK_TICK_MS)
-  tick.unref()
-  ctx.effect(() => () => clearInterval(tick))
+  let disposed = false
+  let idleDelayMs = PAGE_BLOCK_TICK_MS
+  let tickTimer: ReturnType<typeof setTimeout> | null = null
+  const scheduleNextTick = (delayMs: number) => {
+    if (disposed) return
+    if (tickTimer) clearTimeout(tickTimer)
+    tickTimer = setTimeout(() => {
+      tickTimer = null
+      if (disposed) return
+      void index
+        .sync()
+        .then((res) => {
+          idleDelayMs =
+            res.scanned > 0 || res.dirty > 0
+              ? PAGE_BLOCK_TICK_MS
+              : Math.min(idleDelayMs * 2, PAGE_BLOCK_MAX_IDLE_TICK_MS)
+        })
+        .catch(() => {
+          idleDelayMs = Math.min(idleDelayMs * 2, PAGE_BLOCK_MAX_IDLE_TICK_MS)
+        })
+        .finally(() => {
+          scheduleNextTick(idleDelayMs)
+        })
+    }, delayMs)
+    tickTimer.unref()
+  }
+  const offDbChange = ctx.on?.('database/change', (changedPath: unknown) => {
+    const raw = typeof changedPath === 'string' ? changedPath.trim() : ''
+    if (!raw || EDITOR_BLOCK_COLLECTIONS.some((col) => raw === col || raw.startsWith(`${col}/`))) {
+      if (idleDelayMs > PAGE_BLOCK_TICK_MS) {
+        idleDelayMs = PAGE_BLOCK_TICK_MS
+        scheduleNextTick(PAGE_BLOCK_TICK_MS)
+      }
+    }
+  })
+  scheduleNextTick(PAGE_BLOCK_TICK_MS)
+  ctx.effect(() => () => {
+    disposed = true
+    if (tickTimer) {
+      clearTimeout(tickTimer)
+      tickTimer = null
+    }
+    offDbChange?.()
+  })
 }
 

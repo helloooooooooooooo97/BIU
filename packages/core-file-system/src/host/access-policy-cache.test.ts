@@ -564,4 +564,117 @@ describe('ACL cache-key collision isolation (RoomFloor & ActorScope)', () => {
       sqlite.close()
     }
   })
+
+  it('createCachedActorHost, DatabaseAccessPolicy.withReadScope, and TagStore.list eliminate N+1 decoration lookups', async () => {
+    const { createCachedActorHost, applyRecordPersonOverlay } = await import('./actor-overlay.ts')
+    const { DatabaseAccessPolicy } = await import('./access-policy.ts')
+    const { TagStore } = await import('./tags-store.ts')
+    const { SharesStore } = await import('./shares-store.ts')
+
+    const tags = new TagStore().open(':memory:')
+    tags.upsert({ id: 't1', label: 'Alpha', fields: [] })
+    tags.upsert({ id: 't2', label: 'Beta', fields: [] })
+
+    // 1. TagStore.list() caches reads until a mutation invalidates statsVersion
+    const { setSqliteObserver } = await import('@biu/host-storage/sqlite')
+    let tagSqlCalls = 0
+    setSqliteObserver((ev) => {
+      if (ev.sql.includes('FROM tags t')) tagSqlCalls += 1
+    })
+    try {
+      assert.equal(tags.list().length, 2)
+      assert.equal(tags.list().length, 2)
+      assert.equal(tags.list('beta').length, 1)
+      assert.equal(tagSqlCalls, 1, 'repeated TagStore.list() calls should hit in-memory cache')
+
+      tags.upsert({ id: 't3', label: 'Gamma', fields: [] })
+      assert.equal(tags.list().length, 3)
+      assert.equal(tagSqlCalls, 2, 'TagStore.list() cache must invalidate after upsert')
+
+      tags.markDeleted('/tags', 't2')
+      assert.equal(tags.list().length, 2)
+      assert.equal(tagSqlCalls, 3, 'TagStore.list() cache must invalidate after soft-delete')
+    } finally {
+      setSqliteObserver(null)
+    }
+
+    // 2. createCachedActorHost collapses repeated workspacePerson and sessions.peek lookups
+    let personLookups = 0
+    let sessionPeekLookups = 0
+    for (let i = 0; i < 10; i += 1) {
+      tags.writeRecordMeta('/pages', `p${i}`, {
+        createdBy: { kind: 'user', accountId: 'acc_1', name: 'Old' },
+        updatedBy: [
+          { kind: 'user', accountId: 'acc_1', name: 'Old' },
+          { kind: 'agent', sessionId: 'sess_1', name: 'OldAgent' },
+        ],
+      })
+    }
+    const baseActorHost = {
+      tags,
+      collection: (path: string) =>
+        path === '/agents'
+          ? ({
+              id: 'agents',
+              path: '/agents',
+              peek: (id: string) => {
+                sessionPeekLookups += 1
+                return { id, title: 'Live Agent' }
+              },
+            } as never)
+          : undefined,
+      workspacePerson: (accountId: string) => {
+        personLookups += 1
+        return { accountId, workspaceId: 'ws_1', name: 'Resolved User' }
+      },
+      sessionsService: () => undefined,
+      accountService: () => undefined,
+    }
+    const cachedHost = createCachedActorHost(baseActorHost)
+    const pageSpec = {
+      id: 'pages',
+      path: '/pages',
+      schema: { builtins: ['createdBy', 'updatedBy'], fields: {} },
+    } as never
+    for (let i = 0; i < 10; i += 1) {
+      const decorated = applyRecordPersonOverlay(cachedHost, pageSpec, { id: `p${i}` })
+      assert.equal((decorated.createdBy as { name?: string })?.name, 'Resolved User')
+      assert.equal(((decorated.updatedBy as Array<{ name?: string }>)[1])?.name, 'Live Agent')
+    }
+    assert.equal(personLookups, 1, 'expected 1 workspacePerson lookup across 10 rows x 2 fields')
+    assert.equal(sessionPeekLookups, 1, 'expected 1 session peek lookup across 10 rows')
+
+    // 3. DatabaseAccessPolicy.withReadScope collapses repeated activeWorkspaceId / deviceWorkspace calls
+    let activeWsCalls = 0
+    let deviceWsCalls = 0
+    const shares = new SharesStore().open(':memory:')
+    const policy = new DatabaseAccessPolicy({
+      tags,
+      shares,
+      collabStore: () => ({
+        activeWorkspaceId: () => {
+          activeWsCalls += 1
+          return 'ws_1'
+        },
+        membership: () => ({ active: 'ws_1', home: 'ws_1', mine: new Set(), any: new Set() }),
+        attach: () => {},
+        collectionOwnership: () => new Map([['p0', 'personal']]),
+        collectionExternalCollaborators: () => new Set<string>(),
+      }),
+      authorization: () => undefined,
+      deviceWorkspace: () => {
+        deviceWsCalls += 1
+        return true
+      },
+    })
+    policy.withReadScope(() => {
+      for (let i = 0; i < 20; i += 1) {
+        const stored = policy.ownershipOf('/pages', `p${i}`)
+        policy.hasExternalAccess('/pages', `p${i}`)
+        policy.shareScopeLabel('/pages', `p${i}`, { id: `p${i}` }, stored)
+      }
+    })
+    assert.equal(activeWsCalls, 1, 'expected 1 activeWorkspaceId call across 20 decorated rows')
+    assert.equal(deviceWsCalls, 1, 'expected 1 deviceWorkspace call across 20 decorated rows')
+  })
 })

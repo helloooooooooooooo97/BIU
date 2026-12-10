@@ -2,7 +2,7 @@ import { unwrapSqliteHandle } from './sqlite-pool.ts'
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
 
-export const LATEST_BIU_SCHEMA = 75
+export const LATEST_BIU_SCHEMA = 76
 
 export const CREATE_CORE_SQL = `
 CREATE TABLE IF NOT EXISTS pages (
@@ -99,6 +99,7 @@ CREATE TABLE IF NOT EXISTS record_meta (
 );
 CREATE INDEX IF NOT EXISTS record_meta_deleted ON record_meta(collection, deleted_at);
 CREATE INDEX IF NOT EXISTS record_meta_deleted_cover ON record_meta(collection, deleted_at, record_id);
+CREATE INDEX IF NOT EXISTS record_meta_deleted_lookup ON record_meta(collection, record_id) WHERE deleted_at IS NOT NULL;
 CREATE TABLE IF NOT EXISTS attachments (
   name TEXT PRIMARY KEY,
   etag TEXT NOT NULL,
@@ -983,6 +984,7 @@ export function ensurePagesPerfIndexes(db: DatabaseSync) {
     db.exec(`
       CREATE INDEX IF NOT EXISTS record_meta_deleted ON record_meta(collection, deleted_at);
       CREATE INDEX IF NOT EXISTS record_meta_deleted_cover ON record_meta(collection, deleted_at, record_id);
+      CREATE INDEX IF NOT EXISTS record_meta_deleted_lookup ON record_meta(collection, record_id) WHERE deleted_at IS NOT NULL;
     `)
   }
   if (hasTable(db, 'agents')) {
@@ -1066,7 +1068,17 @@ export function ensureConcurrencyPerfIndexes(db: DatabaseSync) {
     db.exec(`CREATE INDEX IF NOT EXISTS tag_attr_index_record ON tag_attr_index(collection, record_id);`)
   }
   if (hasTable(db, 'record_meta')) {
-    db.exec(`CREATE INDEX IF NOT EXISTS record_meta_deleted_at ON record_meta(deleted_at DESC) WHERE deleted_at > 0;`)
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS record_meta_deleted_at ON record_meta(deleted_at DESC) WHERE deleted_at > 0;
+      CREATE INDEX IF NOT EXISTS record_meta_deleted_cover ON record_meta(collection, deleted_at, record_id);
+      CREATE INDEX IF NOT EXISTS record_meta_deleted_lookup ON record_meta(collection, record_id) WHERE deleted_at IS NOT NULL;
+    `)
+  }
+  if (hasTable(db, 'editor_content')) {
+    db.exec(`CREATE INDEX IF NOT EXISTS editor_content_col_updated ON editor_content(collection, updated_at);`)
+  }
+  if (hasTable(db, 'page_block_cover')) {
+    db.exec(`CREATE INDEX IF NOT EXISTS page_block_cover_updated ON page_block_cover(page_updated_at);`)
   }
   if (hasTable(db, 'shares')) {
     db.exec(`

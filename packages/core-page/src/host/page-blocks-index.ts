@@ -20,9 +20,44 @@ export const PAGE_BLOCK_HOT_WINDOW_MS = 5 * 60 * 1000
 export const PAGE_BLOCK_HOT_LIMIT = 24
 export const PAGE_BLOCK_WARM_LIMIT = 8
 export const PAGE_BLOCK_TICK_MS = 15_000
+export const PAGE_BLOCK_MAX_IDLE_TICK_MS = 120_000
 export const PAGE_BLOCK_SYNC_FRESH_MS = 3_000
+export const PAGE_BLOCK_YIELD_BUDGET_MS = 8
 export const EDITOR_BLOCK_COLLECTIONS = ['/pages', '/tags', '/skills', '/plugins'] as const
 const EDITOR_BLOCK_COLLECTION_PLACEHOLDERS = EDITOR_BLOCK_COLLECTIONS.map(() => '?').join(',')
+
+const snapshotIndexesEnsured = new WeakSet<import('node:sqlite').DatabaseSync>()
+const recordMetaTableCache = new WeakMap<import('node:sqlite').DatabaseSync, boolean>()
+
+function ensureSnapshotIndexesOnce(db: import('node:sqlite').DatabaseSync): void {
+  if (snapshotIndexesEnsured.has(db)) return
+  snapshotIndexesEnsured.add(db)
+  try {
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS editor_content_col_updated ON editor_content(collection, updated_at);
+      CREATE INDEX IF NOT EXISTS page_block_cover_updated ON page_block_cover(page_updated_at);
+    `)
+  } catch {
+    /* read-only or test mock db */
+  }
+}
+
+function hasRecordMetaTable(db: import('node:sqlite').DatabaseSync): boolean {
+  const cached = recordMetaTableCache.get(db)
+  if (cached !== undefined) return cached
+  const exists = Boolean(
+    db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'record_meta' LIMIT 1`).get(),
+  )
+  recordMetaTableCache.set(db, exists)
+  return exists
+}
+
+function yieldToEventLoop(): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof setImmediate === 'function') setImmediate(resolve)
+    else setTimeout(resolve, 0)
+  })
+}
 
 type Cover = { collection: string; page_id: string; page_updated_at: number }
 type SyncSnapshot = {
@@ -208,6 +243,7 @@ export type PageBlocksIndexOptions = {
   hotLimit?: number
   warmLimit?: number
   syncFreshMs?: number
+  yieldBudgetMs?: number
 }
 
 export type PageBlockSyncResult = { scanned: number; dirty: number; lastRunAt: number }
@@ -239,6 +275,10 @@ export class PageBlocksIndex {
 
   private warmLimit() {
     return this.opts.warmLimit ?? PAGE_BLOCK_WARM_LIMIT
+  }
+
+  private yieldBudgetMs() {
+    return this.opts.yieldBudgetMs ?? PAGE_BLOCK_YIELD_BUDGET_MS
   }
 
   private async db() {
@@ -403,12 +443,27 @@ export class PageBlocksIndex {
 
   private async syncNow(now: number): Promise<PageBlockSyncResult> {
     const db = await this.db()
+    ensureSnapshotIndexesOnce(db)
     const cachedClean = this.cleanSnapshots.get(db)
     const canFastPath = this.lastSyncedAt > 0 && this.lastRemainingDirty === 0 && cachedClean !== undefined
     const beforeSnap = canFastPath ? readSyncSnapshot(db) : null
     if (canFastPath && beforeSnap && sameSyncSnapshot(cachedClean, beforeSnap)) {
       this.lastCheckedAt = now
       return { scanned: 0, dirty: 0, lastRunAt: this.lastSyncedAt }
+    }
+
+    const yieldBudget = this.yieldBudgetMs()
+    let sliceStart = performance.now()
+    const maybeYield = async () => {
+      if (yieldBudget <= 0) {
+        await yieldToEventLoop()
+        sliceStart = performance.now()
+        return
+      }
+      if (performance.now() - sliceStart >= yieldBudget) {
+        await yieldToEventLoop()
+        sliceStart = performance.now()
+      }
     }
 
     const liveRows = db
@@ -425,6 +480,7 @@ export class PageBlocksIndex {
       if (!live.has(coverKey(item.collection, item.page_id))) {
         await this.dropRecord(item.collection, item.page_id)
         droppedCount += 1
+        await maybeYield()
       }
     }
     const dirty = liveRows.filter((row) => (coverAt.get(coverKey(row.collection, row.page_id)) ?? -1) < row.page_updated_at)
@@ -440,12 +496,16 @@ export class PageBlocksIndex {
       .slice(0, this.warmLimit())
     const batch = [...takeHot, ...warm]
     let failedCount = 0
-    for (const slim of batch) {
+    for (let i = 0; i < batch.length; i += 1) {
+      const slim = batch[i]!
       try {
         await this.reindexRecord(slim.collection, slim.page_id, { updatedAt: slim.page_updated_at })
       } catch {
         failedCount += 1
         /* 单条索引失败不拖垮 host */
+      }
+      if (i + 1 < batch.length) {
+        await maybeYield()
       }
     }
     const shouldWriteMeta = batch.length > 0 || droppedCount > 0 || this.lastSyncedAt === 0
@@ -477,14 +537,12 @@ export class PageBlocksIndex {
     const where: string[] = []
     const params: import('node:sqlite').SQLInputValue[] = []
 
-    const hasMeta = Boolean(
-      db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'record_meta' LIMIT 1`).get(),
-    )
+    const hasMeta = hasRecordMetaTable(db)
     const idExpr = `((CASE WHEN substr(b.collection, 1, 1) = '/' THEN substr(b.collection, 2) ELSE b.collection END) || '::' || b.page_id || '::' || b.block_id)`
     if (query.trash) {
       if (!hasMeta) return { rows: [], total: 0 }
       where.push(
-        `EXISTS (SELECT 1 FROM record_meta rm WHERE rm.collection = '/editor-blocks' AND rm.record_id = ${idExpr} AND rm.deleted_at IS NOT NULL)`,
+        `${idExpr} IN (SELECT rm.record_id FROM record_meta rm WHERE rm.collection = '/editor-blocks' AND rm.deleted_at IS NOT NULL)`,
       )
     } else if (hasMeta) {
       const anyDeleted = db
@@ -492,7 +550,7 @@ export class PageBlocksIndex {
         .get()
       if (anyDeleted) {
         where.push(
-          `NOT EXISTS (SELECT 1 FROM record_meta rm WHERE rm.collection = '/editor-blocks' AND rm.record_id = ${idExpr} AND rm.deleted_at IS NOT NULL)`,
+          `${idExpr} NOT IN (SELECT rm.record_id FROM record_meta rm WHERE rm.collection = '/editor-blocks' AND rm.deleted_at IS NOT NULL)`,
         )
       }
     }

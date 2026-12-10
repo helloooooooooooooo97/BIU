@@ -159,9 +159,67 @@ export function InspectorFileCatalog({ items, onPick }: ShellInspectorCatalogPro
     [locale, t],
   )
 
+  const handleOpenTable = useCallback(
+    (path: string, _viewId?: string, opts?: { newTab?: boolean; split?: 'right' }) => {
+      const hit = items.find((item) => item.path === path)
+      onPick(hit?.id ?? `database:${path}`, opts)
+    },
+    [items, onPick],
+  )
+
+  const handleOpenRow = useCallback(
+    (row: DbRecord) => {
+      const id = String(row.id ?? '').trim()
+      if (!id) return false
+      onPick(id)
+      return true
+    },
+    [onPick],
+  )
+
+  const suspenseFallback = useMemo(
+    () => (
+      <div className="inspector-empty-table-wrap" data-testid="inspector-file-catalog-fallback">
+        <table className="inspector-empty-table" aria-label={t('inspector.catalog.title')}>
+          <thead>
+            <tr>
+              <th scope="col">{t('inspector.catalog.field.title')}</th>
+              <th scope="col">{t('inspector.catalog.field.group')}</th>
+              <th scope="col">{t('inspector.catalog.field.summary')}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {staticSource.items.map((row) => (
+              <tr
+                key={String(row.id)}
+                className="inspector-empty-row"
+                onClick={(event) => {
+                  const newTab = event.metaKey || event.ctrlKey
+                  onPick(String(row.id), newTab ? { newTab: true } : undefined)
+                }}
+              >
+                <td className="inspector-empty-name">
+                  <span className="inspector-empty-name-in">
+                    <TableGlyph icon={String(row.tableIcon ?? '')} className="size-4 shrink-0" />
+                    <span>{String(row.title ?? '')}</span>
+                  </span>
+                </td>
+                <td className="inspector-empty-group">
+                  {catalogSchema.fields.group?.enumLabels?.[String(row.group ?? '')] ?? String(row.group ?? '')}
+                </td>
+                <td className="inspector-empty-desc">{String(row.summary ?? '')}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    ),
+    [catalogSchema, onPick, staticSource.items, t],
+  )
+
   return (
     <div className="fsdb-inspector-file-catalog" data-testid="inspector-file-catalog">
-      <Suspense fallback={null}>
+      <Suspense fallback={suspenseFallback}>
         <CollectionBrowser
           embed
           collectionPath={INSPECTOR_CATALOG_COLLECTION_PATH}
@@ -170,16 +228,8 @@ export function InspectorFileCatalog({ items, onPick }: ShellInspectorCatalogPro
           chrome={chrome}
           staticSource={staticSource}
           onViewCaptionChange={handleViewCaptionChange}
-          onOpenTable={(path, _viewId, opts) => {
-            const hit = items.find((item) => item.path === path)
-            onPick(hit?.id ?? `database:${path}`, opts)
-          }}
-          onOpenRow={(row) => {
-            const id = String(row.id ?? '').trim()
-            if (!id) return false
-            onPick(id)
-            return true
-          }}
+          onOpenTable={handleOpenTable}
+          onOpenRow={handleOpenRow}
         />
       </Suspense>
     </div>

@@ -41,7 +41,7 @@ import {
   resolveScopeTarget,
   shouldBypassActorReadCache,
 } from './access-policy.ts'
-import { applyRecordPersonOverlay, type ActorOverlayHost } from './actor-overlay.ts'
+import { applyRecordPersonOverlay, createCachedActorHost, type ActorOverlayHost } from './actor-overlay.ts'
 import { queryRecordBacklinks, type RecordBacklinksResult } from './backlinks.ts'
 import { isDataOverviewSource, overviewRecord } from './data-collection.ts'
 import type { SavedViewsStore } from './saved-views.ts'
@@ -92,7 +92,13 @@ export type DatabaseQueryHost = {
     action?: PermissionAction,
   ) => T[]
   assertLiveRecord: (spec: CollectionSpec, id: string, action?: PermissionAction, record?: { id?: unknown }) => void
-  decorateRecord: (spec: CollectionSpec, row: DbRecord, need?: ListDecorateNeed | null, packs?: ReturnType<TagStore['list']>) => DbRecord
+  decorateRecord: (
+    spec: CollectionSpec,
+    row: DbRecord,
+    need?: ListDecorateNeed | null,
+    packs?: ReturnType<TagStore['list']>,
+    actorHost?: ActorOverlayHost,
+  ) => DbRecord
   withBanner: (spec: CollectionSpec, row: DbRecord) => DbRecord
   applyTagOverlay: (spec: CollectionSpec, row: DbRecord, packs?: ReturnType<TagStore['list']>) => DbRecord
   applyMetaOverlay: (spec: CollectionSpec, row: DbRecord) => DbRecord
@@ -311,14 +317,19 @@ export class DatabaseQueryEngine {
     const wantTag = Boolean(schema.fields.tag) && (!need || need.tag || need.shareScope)
     const wantMeta = !need || need.meta || need.people
     const packs = !need || need.tag || need.shareScope ? this.host.tags.list() : undefined
+    const cachedActorHost = !need || need.people ? createCachedActorHost(this.host.actorHost()) : undefined
+    const runMap = () =>
+      this.host.access.withReadScope(() =>
+        rows.map((row) => this.host.decorateRecord(spec, row, need, packs, cachedActorHost)),
+      )
     if (typeof this.host.tags.withPrefetchedOverlays === 'function' && (wantTag || wantMeta)) {
       return this.host.tags.withPrefetchedOverlays(
         this.overlayPairsFor(spec, rows),
         { tags: wantTag, meta: wantMeta },
-        () => rows.map((row) => this.host.decorateRecord(spec, row, need, packs)),
+        runMap,
       )
     }
-    return rows.map((row) => this.host.decorateRecord(spec, row, need, packs))
+    return runMap()
   }
 
   async matchCollectionRows(
@@ -461,17 +472,19 @@ export class DatabaseQueryEngine {
     if (!authorization || !actor) {
       return { rows, personal: rows, workspace: rows, shared: rows }
     }
-    const personal: DbRecord[] = []
-    const workspace: DbRecord[] = []
-    const shared: DbRecord[] = []
-    const isExternal = this.host.access.isCurrentActorExternal()
-    for (const row of rows) {
-      const bucket = this.host.access.scopeBucketFor(collection, row, isExternal)
-      if (bucket.workspace) workspace.push(row)
-      if (bucket.personal) personal.push(row)
-      if (bucket.shared) shared.push(row)
-    }
-    return { rows, personal, workspace, shared }
+    return this.host.access.withReadScope(() => {
+      const personal: DbRecord[] = []
+      const workspace: DbRecord[] = []
+      const shared: DbRecord[] = []
+      const isExternal = this.host.access.isCurrentActorExternal()
+      for (const row of rows) {
+        const bucket = this.host.access.scopeBucketFor(collection, row, isExternal)
+        if (bucket.workspace) workspace.push(row)
+        if (bucket.personal) personal.push(row)
+        if (bucket.shared) shared.push(row)
+      }
+      return { rows, personal, workspace, shared }
+    })
   }
 
   private async scanCollectionRowsNow(spec: CollectionSpec, query: CollectionListQuery, overlay: boolean) {
@@ -480,17 +493,7 @@ export class DatabaseQueryEngine {
     const schema = schemaFor(spec)
     const wantTag = Boolean(schema.fields.tag)
     const packs = wantTag ? this.host.tags.list() : undefined
-    const baseHost = this.host.actorHost()
-    const personCache = new Map<string, ReturnType<ActorOverlayHost['workspacePerson']>>()
-    const cachedActorHost: ActorOverlayHost = {
-      ...baseHost,
-      workspacePerson: (accountId) => {
-        if (personCache.has(accountId)) return personCache.get(accountId)
-        const resolved = baseHost.workspacePerson(accountId)
-        personCache.set(accountId, resolved)
-        return resolved
-      },
-    }
+    const cachedActorHost = createCachedActorHost(this.host.actorHost())
     const runMap = () =>
       rows.map((row) =>
         this.host.applyMetaOverlay(

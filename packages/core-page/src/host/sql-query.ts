@@ -70,6 +70,12 @@ function ensureIndexesOnce(db: DatabaseSync): void {
     )
     if (!hasPages) return
     db.exec(`CREATE INDEX IF NOT EXISTS pages_parent_updated ON pages(parent_id, updated_at DESC, id DESC)`)
+    if (hasTable(db, 'record_meta')) {
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS record_meta_deleted_cover ON record_meta(collection, deleted_at, record_id);
+        CREATE INDEX IF NOT EXISTS record_meta_deleted_lookup ON record_meta(collection, record_id) WHERE deleted_at IS NOT NULL;
+      `)
+    }
     const ftsRow = db
       .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'pages_fts' LIMIT 1`)
       .get() as { sql?: string } | undefined
@@ -616,7 +622,7 @@ function buildPagesWherePlan(
   let treeRoot = false
   let cursor: KeysetCursor | null = null
 
-  // 1. 软删除过滤：仅当 record_meta 表存在时启用；回收站模式 INNER JOIN，常规模式用 NOT EXISTS 走主键/覆盖索引
+  // 1. 软删除过滤：仅当 record_meta 表存在时启用；回收站模式 INNER JOIN，常规模式用 NOT IN 走 record_meta_deleted_cover 覆盖索引 + Bloom 过滤
   const hasMeta = hasTable(db, 'record_meta')
   if (opts.trash) {
     if (!hasMeta) {
@@ -643,7 +649,7 @@ function buildPagesWherePlan(
     if (anyDeleted) {
       hasDeletedFilter = true
       where.push(
-        `NOT EXISTS (SELECT 1 FROM record_meta rm WHERE rm.collection = '/pages' AND rm.record_id = p.id AND rm.deleted_at IS NOT NULL)`,
+        `p.id NOT IN (SELECT rm.record_id FROM record_meta rm WHERE rm.collection = '/pages' AND rm.deleted_at IS NOT NULL)`,
       )
     }
   }
@@ -979,11 +985,11 @@ function buildSimpleTreeRootPredicate(plan: WherePlan): { sql: string; params: S
 
   if (plan.trash) {
     parentConds.push(
-      `EXISTS (SELECT 1 FROM record_meta rm_p WHERE rm_p.collection = '/pages' AND rm_p.record_id = p_par.id AND rm_p.deleted_at IS NOT NULL)`,
+      `p_par.id IN (SELECT rm_p.record_id FROM record_meta rm_p WHERE rm_p.collection = '/pages' AND rm_p.deleted_at IS NOT NULL)`,
     )
   } else if (plan.hasDeletedFilter) {
     parentConds.push(
-      `NOT EXISTS (SELECT 1 FROM record_meta rm_p WHERE rm_p.collection = '/pages' AND rm_p.record_id = p_par.id AND rm_p.deleted_at IS NOT NULL)`,
+      `p_par.id NOT IN (SELECT rm_p.record_id FROM record_meta rm_p WHERE rm_p.collection = '/pages' AND rm_p.deleted_at IS NOT NULL)`,
     )
   }
 
@@ -1082,20 +1088,45 @@ export function queryPagesListPage(
   const whereJoinSql = wherePlan.joins.join('\n')
   const whereSql = effectiveWhere.length ? `WHERE ${effectiveWhere.join(' AND ')}` : ''
 
-  // COUNT(*) 不需要排序 JOIN；当使用 temp._biu_pushdown_ids 时用 INNER JOIN 驱动计数避免扫全表
-  const tempExistsClause = `EXISTS (SELECT 1 FROM temp._biu_pushdown_ids _pids WHERE _pids.id = p.id)`
-  const useTempJoinForCount = wherePlan.idsMode === 'temp' && effectiveWhere.includes(tempExistsClause)
-  const countWhere = useTempJoinForCount
-    ? effectiveWhere.filter((w) => w !== tempExistsClause)
-    : effectiveWhere
-  const countJoinSql = useTempJoinForCount
-    ? [`INNER JOIN temp._biu_pushdown_ids _pids ON _pids.id = p.id`, ...wherePlan.joins].join('\n')
-    : whereJoinSql
-  const countWhereSql = countWhere.length ? `WHERE ${countWhere.join(' AND ')}` : ''
-  const countRow = db
-    .prepare(`SELECT COUNT(*) AS total FROM pages p ${countJoinSql} ${countWhereSql}`)
-    .get(...wherePlan.joinParams, ...effectiveWhereParams) as { total?: number } | undefined
-  const total = Number(countRow?.total ?? 0)
+  // COUNT(*) 不需要排序 JOIN；
+  // 1) 无筛选常规分页：直接用 O(deleted) 差值计数（总页数 - 已删页数），走 record_meta_deleted_cover 覆盖索引，零表回查
+  // 2) 当使用 temp._biu_pushdown_ids 时用 INNER JOIN 驱动计数避免扫全表
+  const isSimpleDeletedOnlyCount =
+    wherePlan.hasDeletedFilter &&
+    !wherePlan.trash &&
+    !wherePlan.treeRoot &&
+    !wherePlan.hasSimpleTreeRootOnly &&
+    wherePlan.idsMode === 'none' &&
+    wherePlan.joins.length === 0 &&
+    effectiveWhere.length === 1 &&
+    effectiveWhereParams.length === 0
+  let total: number
+  if (isSimpleDeletedOnlyCount) {
+    const countRow = db
+      .prepare(
+        `SELECT (SELECT COUNT(*) FROM pages) - (
+           SELECT COUNT(*) FROM record_meta rm
+           INNER JOIN pages p ON p.id = rm.record_id
+           WHERE rm.collection = '/pages' AND rm.deleted_at IS NOT NULL
+         ) AS total`,
+      )
+      .get() as { total?: number } | undefined
+    total = Math.max(0, Number(countRow?.total ?? 0))
+  } else {
+    const tempExistsClause = `EXISTS (SELECT 1 FROM temp._biu_pushdown_ids _pids WHERE _pids.id = p.id)`
+    const useTempJoinForCount = wherePlan.idsMode === 'temp' && effectiveWhere.includes(tempExistsClause)
+    const countWhere = useTempJoinForCount
+      ? effectiveWhere.filter((w) => w !== tempExistsClause)
+      : effectiveWhere
+    const countJoinSql = useTempJoinForCount
+      ? [`INNER JOIN temp._biu_pushdown_ids _pids ON _pids.id = p.id`, ...wherePlan.joins].join('\n')
+      : whereJoinSql
+    const countWhereSql = countWhere.length ? `WHERE ${countWhere.join(' AND ')}` : ''
+    const countRow = db
+      .prepare(`SELECT COUNT(*) AS total FROM pages p ${countJoinSql} ${countWhereSql}`)
+      .get(...wherePlan.joinParams, ...effectiveWhereParams) as { total?: number } | undefined
+    total = Number(countRow?.total ?? 0)
+  }
   if (total === 0 || (!keysetPred && query.offset >= total)) {
     return { rows: [], total }
   }
