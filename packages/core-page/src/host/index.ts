@@ -2,7 +2,7 @@ import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, resolve as pathResolve, sep } from 'node:path'
 import { assetsRootPath, migrateLegacyPageDir } from '@biu/host-storage/data-dir'
 import { dataHome } from '@biu/host-runtime/data-paths'
-import { getBlobPort, getFsPort, type FsPort } from '@biu/host-runtime/ports'
+import { getBlobPort, getFsPort, getObservabilityPort, type FsPort } from '@biu/host-runtime/ports'
 import type { Context } from 'cordis'
 import type { CollectionSpec } from '@biu/type-file-system'
 import { PagesStore, type WorkspaceFs } from './store.ts'
@@ -161,20 +161,27 @@ export function apply(ctx: Context) {
       if (store.blobStore() === next) store.setBlobStore(undefined)
     }
   })
-  const index = new PageBlocksIndex(store)
+  const index = new PageBlocksIndex(store, {
+    getObservability: () => getObservabilityPort(ctx),
+  })
   ctx.database.register(pagesCollection(store, index))
   ctx.database.register(pageBlocksCollection(store, index))
   let disposed = false
   let idleDelayMs = PAGE_BLOCK_TICK_MS
   let tickTimer: ReturnType<typeof setTimeout> | null = null
+  const runSyncTick = () => {
+    const obs = getObservabilityPort(ctx)
+    return obs?.runWithObsContext
+      ? obs.runWithObsContext('page-blocks-index.sync', () => index.sync())
+      : index.sync()
+  }
   const scheduleNextTick = (delayMs: number) => {
     if (disposed) return
     if (tickTimer) clearTimeout(tickTimer)
     tickTimer = setTimeout(() => {
       tickTimer = null
       if (disposed) return
-      void index
-        .sync()
+      void runSyncTick()
         .then((res) => {
           idleDelayMs =
             res.scanned > 0 || res.dirty > 0

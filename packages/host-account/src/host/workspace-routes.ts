@@ -1,5 +1,5 @@
 import type { Context } from 'cordis'
-import { getCloudBridgePort } from '@biu/host-runtime/ports'
+import { getCloudBridgePort, getObservabilityPort } from '@biu/host-runtime/ports'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { emitWorkspaceDeleted } from '@biu/host-runtime/tenant-state'
 import type { RouteContext } from '@biu/types/http'
@@ -75,7 +75,7 @@ export function registerWorkspaceRoutes(ctx: Context, account: AccountService, k
         ) => {
           const startGen = account.getCloudWorkspacesGen(me.id)
           const flightKey = `${me.id}\0${origin}\0${remoteAccountId}`
-          return account.runCloudWorkspacesSingleflight(flightKey, async () => {
+          const runRefresh = async () => {
             try {
               const bgRoute = { req: { method: 'GET' } } as RouteContext
               const relayed = await relayAccount(ctx, bgRoute, me.id, '/api/account/workspaces')
@@ -131,6 +131,10 @@ export function registerWorkspaceRoutes(ctx: Context, account: AccountService, k
               }
               return { workspaces: previousCloud, fetchedAt: 0, unavailable: true }
             }
+          }
+          return account.runCloudWorkspacesSingleflight(flightKey, () => {
+            const obs = getObservabilityPort(ctx)
+            return obs?.runWithObsContext ? obs.runWithObsContext('account.workspaces-swr', runRefresh) : runRefresh()
           })
         }
 

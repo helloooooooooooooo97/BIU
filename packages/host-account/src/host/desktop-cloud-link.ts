@@ -1,4 +1,5 @@
 import type { Context } from 'cordis'
+import { getObservabilityPort } from '@biu/host-runtime/ports'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import type { RouteContext } from '@biu/types/http'
 import { DesktopCloudBridgeService, type CloudConnection } from './cloud-bridge-service.ts'
@@ -55,7 +56,7 @@ export function apply(ctx: Context) {
         return null
       }
     }
-    const task = (async () => {
+    const runRefresh = async () => {
       try {
         const res = await fetch(`${conn.origin}/api/account/me`, {
           headers: { authorization: `Bearer ${conn.token}` },
@@ -81,7 +82,11 @@ export function apply(ctx: Context) {
         /* 远端不可达时沿用本地缓存的名称与默认头像，并进入冷却避免高频重试 */
         setBounded(identityRefreshAt, key, Date.now(), CLOUD_IDENTITY_REFRESH_CACHE_MAX_ENTRIES)
       }
-    })().finally(() => {
+    }
+    const obs = getObservabilityPort(ctx)
+    const task = (
+      obs?.runWithObsContext ? obs.runWithObsContext('account.cloud-swr', runRefresh) : runRefresh()
+    ).finally(() => {
       if (identityRefreshInFlight.get(key) === task) {
         identityRefreshInFlight.delete(key)
       }

@@ -5,12 +5,14 @@ import {
   ObservabilityService,
   OutboundTracker,
   SqlProfiler,
+  apply as applyObservability,
   computeDiagnosticsInsights,
   currentObsContext,
   getActiveObsContexts,
   installFetchInstrumentation,
   runWithObsContext,
   sanitizeOutboundTarget,
+  shouldAutoInstallFetchInstrumentation,
   traceOutboundFetch,
 } from './index.ts'
 import { clearFingerprintCache, getFingerprintCacheStats, normalizeSqlFingerprint } from './sql-profiler.ts'
@@ -234,6 +236,160 @@ describe('Outbound HTTP profiling & fetch instrumentation', () => {
     )
     assert.equal(directRes.status, 201)
     assert.equal(tracker.getSnapshot().totalRequests, 3)
+  })
+
+  test('shouldAutoInstallFetchInstrumentation defaults off under test env, on in production, and honors BIU_OBS_FETCH & explicit override', () => {
+    assert.equal(shouldAutoInstallFetchInstrumentation({}), true)
+    assert.equal(shouldAutoInstallFetchInstrumentation({ NODE_ENV: 'production' }), true)
+    assert.equal(shouldAutoInstallFetchInstrumentation({ VITEST: 'true' }), false)
+    assert.equal(shouldAutoInstallFetchInstrumentation({ NODE_ENV: 'test' }), false)
+    assert.equal(shouldAutoInstallFetchInstrumentation({ NODE_ENV: 'production', BIU_OBS_FETCH: '0' }), false)
+    assert.equal(shouldAutoInstallFetchInstrumentation({ NODE_ENV: 'production', BIU_OBS_FETCH: 'false' }), false)
+    assert.equal(shouldAutoInstallFetchInstrumentation({ NODE_ENV: 'production', BIU_OBS_FETCH: 'off' }), false)
+    assert.equal(shouldAutoInstallFetchInstrumentation({ VITEST: 'true', BIU_OBS_FETCH: '1' }), true)
+    assert.equal(shouldAutoInstallFetchInstrumentation({ NODE_ENV: 'test', BIU_OBS_FETCH: 'true' }), true)
+    assert.equal(shouldAutoInstallFetchInstrumentation({ VITEST: 'true' }, true), true)
+    assert.equal(shouldAutoInstallFetchInstrumentation({ NODE_ENV: 'production' }, false), false)
+  })
+
+  test('ObservabilityService auto-installs fetch instrumentation when explicitly enabled, records slowTraces + snapshot.outbound + aborted/timeout calls, and restores on dispose', async () => {
+    const prevEnv = process.env.BIU_OBS_FETCH
+    const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.includes('/slow-abort')) {
+        return await new Promise<Response>((_resolve, reject) => {
+          const onAbort = () => {
+            reject(init?.signal?.reason ?? new DOMException('The operation was aborted due to timeout', 'TimeoutError'))
+          }
+          if (init?.signal?.aborted) {
+            onAbort()
+            return
+          }
+          init?.signal?.addEventListener('abort', onAbort, { once: true })
+        })
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 })
+    }) as typeof fetch
+    globalThis.fetch = mockFetch
+
+    // 1. Default under Vitest does NOT auto-wrap globalThis.fetch
+    const defaultCtx = new Context()
+    new ObservabilityService(defaultCtx)
+    try {
+      assert.equal(globalThis.fetch, mockFetch)
+    } finally {
+      await defaultCtx.fiber.dispose()
+    }
+
+    // 2. Explicit autoInstallFetch: true attaches wrapper, records into slowTraces & snapshot.outbound, and cleans up on dispose
+    const optCtx = new Context()
+    const obs = new ObservabilityService(optCtx, { autoInstallFetch: true })
+    try {
+      assert.notEqual(globalThis.fetch, mockFetch)
+
+      await obs.runWithTrace(
+        { method: 'GET', pattern: '/api/account/workspaces', workspaceId: 'ws-1', traceId: 'tr-auto-fetch' },
+        async () => {
+          const okRes = await fetch('https://cloud.biu.example/api/account/workspaces?token=secret123')
+          assert.equal(okRes.status, 200)
+
+          await assert.rejects(() =>
+            fetch('https://cloud.biu.example/api/slow-abort?sig=abc', {
+              method: 'POST',
+              signal: AbortSignal.timeout(15),
+            }),
+          )
+
+          obs.recordHttpFinish({
+            method: 'GET',
+            pattern: '/api/account/workspaces',
+            status: 200,
+            totalMs: 420,
+            workspaceId: 'ws-1',
+          })
+        },
+      )
+
+      const snap = obs.getDiagnostics('15m')
+      assert.ok(snap.outbound)
+      assert.equal(snap.outbound.totalRequests, 2)
+      assert.equal(snap.outbound.errors, 1)
+      assert.equal(snap.outbound.timeouts, 1)
+      assert.ok(
+        snap.outbound.topTargets.some(
+          (t) => t.method === 'GET' && t.target === 'https://cloud.biu.example/api/account/workspaces' && t.errors === 0,
+        ),
+      )
+      const abortedTarget = snap.outbound.topTargets.find(
+        (t) => t.method === 'POST' && t.target === 'https://cloud.biu.example/api/slow-abort',
+      )
+      assert.ok(abortedTarget)
+      assert.equal(abortedTarget.errors, 1)
+      assert.ok(abortedTarget.maxMs >= 0)
+
+      const slowTrace = snap.slowTraces.find((t) => t.traceId === 'tr-auto-fetch')
+      assert.ok(slowTrace)
+      assert.equal(slowTrace.outboundCount, 2)
+      assert.ok((slowTrace.outboundMs ?? 0) >= 0)
+      assert.equal(slowTrace.topOutbound?.length, 2)
+      const abortedCall = slowTrace.topOutbound?.find((c) => c.target === 'https://cloud.biu.example/api/slow-abort')
+      assert.ok(abortedCall)
+      assert.equal(abortedCall.status, 0)
+      assert.ok(abortedCall.durationMs >= 0)
+      assert.match(abortedCall.error ?? '', /timeout|abort/i)
+    } finally {
+      await optCtx.fiber.dispose()
+    }
+    assert.equal(globalThis.fetch, mockFetch, 'dispose must restore original globalThis.fetch')
+
+    // 3. BIU_OBS_FETCH=1 env var enables auto-install via plugin apply() and restores on dispose
+    process.env.BIU_OBS_FETCH = '1'
+    const envCtx = new Context()
+    try {
+      await envCtx.plugin({ name: 'observability', apply: applyObservability })
+      assert.notEqual(globalThis.fetch, mockFetch)
+      const res = await fetch('https://cloud.biu.example/api/account/me')
+      assert.equal(res.status, 200)
+      const envObs = envCtx.get('observability' as never) as unknown as ObservabilityService
+      assert.equal(envObs.getDiagnostics('15m').outbound?.totalRequests, 1)
+    } finally {
+      await envCtx.fiber.dispose()
+      if (prevEnv === undefined) delete process.env.BIU_OBS_FETCH
+      else process.env.BIU_OBS_FETCH = prevEnv
+    }
+    assert.equal(globalThis.fetch, mockFetch, 'plugin dispose must restore original globalThis.fetch')
+  })
+
+  test('detached background task launched inside an HTTP trace attributes post-response SQL to task:<label> instead of the finished HTTP route', async () => {
+    const ctx = new Context()
+    const obs = new ObservabilityService(ctx)
+    const { getSqliteObserver } = await import('@biu/host-storage/sqlite')
+    try {
+      let releaseBg!: () => void
+      let bgTask!: Promise<void>
+
+      await obs.runWithTrace({ method: 'GET', pattern: '/api/account/cloud', traceId: 'tr-swr-parent' }, async () => {
+        getSqliteObserver()?.({ sql: 'SELECT id FROM accounts WHERE id = 1', op: 'get', durationMs: 1 })
+        bgTask = obs.runWithObsContext('account.cloud-swr', async () => {
+          await new Promise<void>((resolve) => {
+            releaseBg = resolve
+          })
+          getSqliteObserver()?.({ sql: 'UPDATE cloud_connections SET remote_name = ? WHERE id = 1', op: 'run', durationMs: 2 })
+        })
+      })
+
+      // Parent HTTP trace has finished; background SWR now completes its SQL write
+      releaseBg()
+      await bgTask
+
+      const snap = obs.getDiagnostics('15m')
+      const reqSql = snap.sqlite.topHotSql?.find((q) => q.fingerprint.includes('FROM accounts'))
+      const bgSql = snap.sqlite.topHotSql?.find((q) => q.fingerprint.includes('UPDATE cloud_connections'))
+      assert.equal(reqSql?.lastRoute, 'GET /api/account/cloud')
+      assert.equal(bgSql?.lastRoute, 'task:account.cloud-swr')
+    } finally {
+      await ctx.fiber.dispose()
+    }
   })
 })
 
