@@ -9,6 +9,11 @@
 .page-editor-retry{margin:0;border:var(--biu-stroke-width) solid var(--biu-color-border);border-radius:8px;padding:6px 10px;background:transparent;color:var(--biu-color-text);font:inherit;font-size:var(--biu-font-size-3);font-weight:var(--biu-font-weight-semibold);cursor:pointer}
 .page-editor-retry:hover{background:var(--biu-color-bg-hover)}
 .page-editor.is-source{font-family:var(--font-mono);font-size:var(--biu-font-size-4);letter-spacing:0}
+.page-source-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 12px;padding:6px 10px;border:var(--biu-stroke-width) solid var(--biu-color-border);border-radius:8px;background:var(--biu-color-bg-subtle);font-family:var(--font-sans);font-size:var(--biu-font-size-2);line-height:1.4}
+.page-source-bar-label{color:var(--biu-color-text-muted);font-weight:var(--biu-font-weight-medium);user-select:none}
+.page-source-copy{flex:none;margin:0;border:var(--biu-stroke-width) solid var(--biu-color-border);border-radius:6px;padding:3px 9px;background:var(--biu-color-bg);color:var(--biu-color-text);font:inherit;font-weight:var(--biu-font-weight-medium);cursor:pointer;transition:background-color .12s ease,color .12s ease,border-color .12s ease}
+.page-source-copy:hover{background:var(--biu-color-bg-hover)}
+.page-source-copy.is-copied{color:var(--biu-color-ok);border-color:color-mix(in srgb,var(--biu-color-ok) 45%,var(--biu-color-border))}
 .page-source{min-width:0;width:100%}
 .page-source .cm-editor{background:transparent}
 .page-source .cm-focused{outline:none}

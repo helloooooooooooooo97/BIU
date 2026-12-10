@@ -2,7 +2,7 @@ import type { Node as PmNode } from '@tiptap/pm/model'
 import type { Editor, JSONContent } from '@tiptap/core'
 import { CONTENT_JUMP_EVENT, parseContentJump, type ContentJump, type ContentJumpHunk } from '@biu/type-file-system'
 import { applyAgentEditMark, type AgentEditRange } from './agent-edit-plugin.ts'
-import { encodeBlankParagraphsForParse, stripBlockIdStamps } from './block-id.ts'
+import { encodeBlankParagraphsForParse, nodeBlockId, stripBlockIdStamps } from './block-id.ts'
 import {
   allOccurrences,
   charRangeToDocRange,
@@ -568,6 +568,48 @@ function resolveHunkRange(
 }
 
 /**
+ * 按 blockId 递归查找任意深度（含分栏、表格、幻灯片、引用、列表内嵌套块）对应的 ProseMirror 区间。
+ */
+export function findBlockRangeById(doc: PmNode, blockId: string): AgentEditRange | null {
+  const target = String(blockId ?? '').trim()
+  if (!target) return null
+  let found: { node: PmNode; pos: number } | null = null
+  doc.descendants((node, pos) => {
+    if (found) return false
+    if (nodeBlockId(node) === target) {
+      found = { node, pos }
+      return false
+    }
+    if (node.isTextblock || node.isLeaf) return false
+    return true
+  })
+  if (!found) return null
+  const { node, pos } = found as { node: PmNode; pos: number }
+  if (node.isTextblock) {
+    const from = pos + 1
+    const to = pos + node.nodeSize - 1
+    return to > from ? { from, to } : { from: pos, to: pos + node.nodeSize }
+  }
+  let firstTextFrom = -1
+  let lastTextTo = -1
+  node.descendants((desc, relPos) => {
+    if (desc.isTextblock && desc.content.size > 0) {
+      const from = pos + 1 + relPos + 1
+      const to = pos + 1 + relPos + desc.nodeSize - 1
+      if (firstTextFrom < 0) firstTextFrom = from
+      lastTextTo = to
+      return false
+    }
+    if (desc.isLeaf) return false
+    return true
+  })
+  if (firstTextFrom >= 0 && lastTextTo > firstTextFrom) {
+    return { from: firstTextFrom, to: lastTextTo }
+  }
+  return { from: pos, to: pos + node.nodeSize }
+}
+
+/**
  * 将单处或多处（multi-hunk）数据改动精准解析为编辑器内的 ProseMirror 区间列表。
  */
 export function posRangesForJump(
@@ -577,8 +619,16 @@ export function posRangesForJump(
   editor?: Editor | null,
   opts?: { allowFallback?: boolean },
 ): AgentEditRange[] {
+  const jumpRec = jump as ContentJump & { blockId?: string; block_id?: string }
+  const jumpBlockId = String(jumpRec.blockId ?? jumpRec.block_id ?? '').trim()
   const indexed = indexDoc(doc)
-  if (!indexed.text) return []
+  if (!indexed.text) {
+    if (jumpBlockId) {
+      const hit = findBlockRangeById(doc, jumpBlockId)
+      return hit ? [hit] : []
+    }
+    return []
+  }
   const compactRef: { value: CompactTextIndex | null } = { value: null }
   const mdLines = markdown ? markdown.split('\n') : []
   const hunks: ContentJumpHunk[] = jump.hunks?.length
@@ -601,6 +651,11 @@ export function posRangesForJump(
     if (hit) ranges.push(hit)
   }
   if (ranges.length) return normalizeRanges(ranges)
+
+  if (jumpBlockId) {
+    const blockHit = findBlockRangeById(doc, jumpBlockId)
+    if (blockHit) return [blockHit]
+  }
 
   if (!allowFallback) return []
   const startSnippet = snippetAtLine(markdown, jump.start_line)

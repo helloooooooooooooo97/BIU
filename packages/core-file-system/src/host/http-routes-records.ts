@@ -1,4 +1,5 @@
 import { EditorContentConflictError } from '@biu/host-storage/editor-content'
+import { blockRowsToDoc, formatBlockTreeOutline } from '@biu/type-file-system/editor-doc'
 import { currentAccountId, currentPromptLocale, currentRequestWorkspaceId, runWithPromptLocale } from '@biu/host-runtime/data-paths'
 import { getAccountService } from '@biu/host-account'
 import { parseContractBody, sendValidationError } from '@biu/host-http/contract-route'
@@ -479,7 +480,8 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
     await sendDatabaseRoute(route, async () => {
       const path = route.query.get('path') || '/'
       const blocks = await db.listContentBlocks(path)
-      return { kind: 'blocks' as const, path, blocks }
+      const tree = formatBlockTreeOutline(blockRowsToDoc(blocks))
+      return { kind: 'blocks' as const, path, tree, blocks }
     })
   })
 
@@ -488,10 +490,20 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
       try {
         const body = (await route.json()) as {
           path?: string
-          op?: 'replace_block' | 'insert_block' | 'delete_block' | 'patch_block'
+          op?: 'replace_block' | 'insert_block' | 'delete_block' | 'move_block' | 'patch_block'
           blockId?: string
+          block_id?: string
+          parentId?: string
+          parent_id?: string
+          targetParentId?: string
+          target_parent_id?: string
           afterBlockId?: string
+          after_block_id?: string
           markdown?: string
+          node?: Record<string, unknown>
+          columns?: { ratios?: number[]; columns: Array<string | Record<string, unknown>[]> }
+          table?: { rows: Array<Array<unknown>> }
+          attrs?: Record<string, unknown>
           plugin?: string
           data?: Record<string, unknown>
           replace?: boolean
@@ -503,15 +515,23 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
           route.send(400, { error: 'op is required' })
           return
         }
+        const hasAfter = body.afterBlockId !== undefined || body.after_block_id !== undefined
+        const afterBlockId = hasAfter ? String(body.afterBlockId ?? body.after_block_id ?? '').trim() : undefined
         route.send(
           200,
           await db.mutateContentBlock(
             path,
             {
               op: body.op,
-              blockId: body.blockId,
-              afterBlockId: body.afterBlockId,
+              blockId: body.blockId ?? body.block_id,
+              parentId: body.parentId ?? body.parent_id,
+              targetParentId: body.targetParentId ?? body.target_parent_id,
+              afterBlockId,
               markdown: body.markdown,
+              node: body.node as never,
+              columns: body.columns as never,
+              table: body.table as never,
+              attrs: body.attrs,
               plugin: body.plugin,
               data: body.data,
               replace: body.replace,

@@ -194,3 +194,79 @@ test('E2: Tier 0 exact round-trip does not drift to wrong duplicate occurrence i
     editor.destroy()
   }
 })
+
+test('comment anchor captures and resolves nested blockIds inside columns, tables, slides, and blockquotes', () => {
+  const editor = new Editor({
+    extensions: recordEditorExtensions(),
+    content: {
+      type: 'doc',
+      content: [
+        {
+          type: 'columns',
+          attrs: { blockId: 'cols1111', ratios: [1, 1] },
+          content: [
+            {
+              type: 'column',
+              attrs: { blockId: 'col11111' },
+              content: [{ type: 'paragraph', attrs: { blockId: 'colp1111' }, content: [{ type: 'text', text: '左栏核心结论' }] }],
+            },
+            {
+              type: 'column',
+              attrs: { blockId: 'col22222' },
+              content: [{ type: 'paragraph', attrs: { blockId: 'colp2222' }, content: [{ type: 'text', text: '右栏对照数据' }] }],
+            },
+          ],
+        },
+        {
+          type: 'table',
+          attrs: { blockId: 'tbl11111' },
+          content: [
+            {
+              type: 'tableRow',
+              attrs: { blockId: 'row11111' },
+              content: [
+                {
+                  type: 'tableCell',
+                  attrs: { blockId: 'cell1111' },
+                  content: [{ type: 'paragraph', attrs: { blockId: 'tblp1111' }, content: [{ type: 'text', text: '表格单元格锚点' }] }],
+                },
+              ],
+            },
+          ],
+        },
+        {
+          type: 'blockquote',
+          attrs: { blockId: 'bq111111' },
+          content: [{ type: 'paragraph', attrs: { blockId: 'bqp11111' }, content: [{ type: 'text', text: '引用内嵌文字' }] }],
+        },
+      ],
+    },
+  })
+  try {
+    const cases = [
+      { needle: '核心结论', expectedBlockId: 'colp1111' },
+      { needle: '对照数据', expectedBlockId: 'colp2222' },
+      { needle: '单元格锚点', expectedBlockId: 'tblp1111' },
+      { needle: '内嵌文字', expectedBlockId: 'bqp11111' },
+    ]
+    for (const item of cases) {
+      let from = -1
+      editor.state.doc.descendants((node, pos) => {
+        if (from < 0 && node.isText && node.text?.includes(item.needle)) {
+          from = pos + node.text.indexOf(item.needle)
+        }
+      })
+      assert.ok(from > 0)
+      const anchor = captureCommentAnchor(editor.state.doc, from, from + item.needle.length)
+      assert.ok(anchor)
+      assert.equal(anchor.blockId, item.expectedBlockId)
+      const resolved = resolveCommentAnchor(editor.state.doc, anchor)
+      assert.ok(resolved)
+      assert.equal(resolved.confidence, 'exact-offset')
+      assert.equal(resolved.blockId, item.expectedBlockId)
+      assert.equal(editor.state.doc.textBetween(resolved.from, resolved.to), item.needle)
+    }
+  } finally {
+    editor.destroy()
+  }
+})

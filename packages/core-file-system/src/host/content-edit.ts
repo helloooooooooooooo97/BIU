@@ -15,6 +15,7 @@ export type ContentCommand =
   | 'replace_block'
   | 'insert_block'
   | 'delete_block'
+  | 'move_block'
   | 'patch_block'
 
 export function asContentText(value: unknown) {
@@ -38,6 +39,7 @@ export function resolveContentCommand(args: Record<string, unknown>): ContentCom
       raw === 'replace_block' ||
       raw === 'insert_block' ||
       raw === 'delete_block' ||
+      raw === 'move_block' ||
       raw === 'patch_block'
     ) {
       return raw

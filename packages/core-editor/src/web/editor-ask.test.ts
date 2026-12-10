@@ -2,7 +2,8 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { matchesHotkey } from '@biu/biu-ui/hotkeys'
-import { Editor } from '@tiptap/core'
+import { Editor, Extension } from '@tiptap/core'
+import { formatPicks, parsePicks } from '@biu/core-pick/web'
 import { recordEditorExtensions } from './kit.ts'
 import { pickFromEditor, pickFromLocus } from './editor-ask.ts'
 
@@ -62,5 +63,81 @@ test('pickFromEditor on block math uses the latex markdown', () => {
   const ref = pickFromEditor(editor, '/pages/math')
   assert.ok(ref)
   assert.match(ref?.text ?? '', /E = mc\^2/)
+  editor.destroy()
+})
+
+test('pickFromLocus and pickFromEditor thread block_id and parent_block_id into <pick> JSON', () => {
+  const fromLocus = pickFromLocus(
+    '/pages/p9',
+    {
+      start_line: 4,
+      end_line: 4,
+      text: 'Nested cell text',
+      selection: 'cell',
+      block_id: 'para9999',
+      parent_block_id: 'cell9999',
+    },
+    '/pages/p9',
+    '表格页',
+  )
+  assert.ok(fromLocus)
+  assert.equal(fromLocus.block_id, 'para9999')
+  assert.equal(fromLocus.parent_block_id, 'cell9999')
+  const json = formatPicks([fromLocus])
+  assert.match(json, /"block_id":"para9999"/)
+  assert.match(json, /"parent_block_id":"cell9999"/)
+  const parsed = parsePicks(json)
+  assert.equal(parsed.refs[0]?.block_id, 'para9999')
+  assert.equal(parsed.refs[0]?.parent_block_id, 'cell9999')
+
+  const nestedAttr = Extension.create({
+    name: 'testAskNestedBlockIds',
+    addGlobalAttributes() {
+      return [{ types: ['column', 'tableRow', 'tableCell', 'tableHeader'], attributes: { blockId: { default: '' } } }]
+    },
+  })
+  const editor = new Editor({
+    extensions: [...recordEditorExtensions(), nestedAttr],
+    content: {
+      type: 'doc',
+      content: [
+        {
+          type: 'columns',
+          attrs: { blockId: 'cols8888' },
+          content: [
+            {
+              type: 'column',
+              attrs: { blockId: 'col88888', width: 100 },
+              content: [
+                {
+                  type: 'paragraph',
+                  attrs: { blockId: 'para8888' },
+                  content: [{ type: 'text', text: 'Inside column ask' }],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  })
+  let from = -1
+  editor.state.doc.descendants((node, p) => {
+    if (from < 0 && node.isText && node.text?.includes('column')) {
+      from = p + node.text.indexOf('column')
+    }
+  })
+  assert.ok(from >= 0)
+  editor.commands.setTextSelection({ from, to: from + 'column'.length })
+  const ref = pickFromEditor(editor, '/pages/cols', '分栏页')
+  assert.ok(ref)
+  assert.equal(ref.block_id, 'para8888')
+  assert.equal(ref.parent_block_id, 'col88888')
+  assert.equal(ref.selection, 'column')
+  assert.equal(ref.path, '/pages/cols')
+  assert.equal(ref.title, '分栏页')
+  const serialized = formatPicks([ref])
+  assert.match(serialized, /"block_id":"para8888"/)
+  assert.match(serialized, /"parent_block_id":"col88888"/)
   editor.destroy()
 })

@@ -19,6 +19,8 @@ export const zhCN = {
   'inspect.field.start_line': '起行',
   'inspect.field.end_line': '止行',
   'inspect.field.insert': '插入点',
+  'inspect.field.block_id': '块 ID',
+  'inspect.field.parent_block_id': '父块 ID',
   'inspect.field.cells': '单元格',
   'inspect.cellsCount': '{count} 格',
   'inspect.openInInspector': '在检查器打开 {value}',

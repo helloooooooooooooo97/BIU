@@ -102,7 +102,7 @@ import {
   type ListDecorateNeed,
 } from './db-query-helpers.ts'
 import { DatabaseQueryEngine, computePreviewStatus, type PreviewStatusHost } from './db-query-engine.ts'
-import { DatabaseContentRevisions } from './db-content-revisions.ts'
+import { DatabaseContentRevisions, type MutateContentBlockInput } from './db-content-revisions.ts'
 import { DatabaseMutationEngine, isSqliteTxActive } from './db-mutation-engine.ts'
 
 export {
@@ -1315,15 +1315,7 @@ export class DatabaseService extends Service implements Database {
 
   mutateContentBlock(
     path: string,
-    input: {
-      op: 'replace_block' | 'insert_block' | 'delete_block' | 'patch_block'
-      blockId?: string
-      afterBlockId?: string
-      markdown?: string
-      plugin?: string
-      data?: Record<string, unknown>
-      replace?: boolean
-    },
+    input: MutateContentBlockInput,
     expectedVersion?: number,
   ) {
     return this.contentService.mutateContentBlock(path, input, expectedVersion)

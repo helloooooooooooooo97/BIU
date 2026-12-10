@@ -1,8 +1,9 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { Editor } from '@tiptap/core'
+import { ADDRESSABLE_BLOCK_TYPES } from '@biu/type-file-system/editor-doc'
 import { recordEditorExtensions } from './kit.ts'
-import { applyStoredBlockIds, assignTopLevelBlockIds, encodeBlankParagraphsForParse, getBlockIdCounts, listDocBlocks, markdownWithBlockIds, nodeBlockId, restoreBlankParagraphs, stripBlockIdStamps } from './block-id.ts'
+import { applyStoredBlockIds, assignTopLevelBlockIds, encodeBlankParagraphsForParse, getBlockIdCounts, listDocBlocks, markdownWithBlockIds, nodeBlockId, restoreBlankParagraphs, serializePmDocIncremental, stripBlockIdStamps } from './block-id.ts'
 import { comparePageBlocks } from './filter-plugin.ts'
 
 function editorOf(markdown: string) {
@@ -182,17 +183,21 @@ function assertBlockIdCoherence(editor: Editor) {
   assert.ok(counts, 'blockId plugin state must exist')
   const actual = new Map<string, number>()
   const ids: string[] = []
-  editor.state.doc.forEach((child) => {
-    const id = nodeBlockId(child)
-    assert.ok(id.length > 0, `top-level ${child.type.name} must have a non-empty blockId`)
-    ids.push(id)
-    actual.set(id, (actual.get(id) ?? 0) + 1)
+  editor.state.doc.descendants((node) => {
+    if (ADDRESSABLE_BLOCK_TYPES.has(node.type.name)) {
+      const id = nodeBlockId(node)
+      assert.ok(id.length > 0, `addressable ${node.type.name} must have a non-empty blockId`)
+      ids.push(id)
+      actual.set(id, (actual.get(id) ?? 0) + 1)
+    }
+    if (node.isTextblock || node.isLeaf) return false
+    return true
   })
-  assert.equal(new Set(ids).size, ids.length, `top-level blockIds must be unique: ${ids.join(', ')}`)
+  assert.equal(new Set(ids).size, ids.length, `all blockIds must be unique: ${ids.join(', ')}`)
   assert.deepEqual([...counts.entries()].sort(), [...actual.entries()].sort())
 }
 
-test('E1: ReplaceAroundStep (lift/wrap) and AttrStep keep idCounts exact and all top-level blockIds unique & non-empty', () => {
+test('E1: ReplaceAroundStep (lift/wrap) and AttrStep keep idCounts exact and all blockIds unique & non-empty', () => {
   // 1. tr.lift: unwrap blockquote([p(""), p("")]) to top-level
   const liftEditor = editorOf('> first line\n>\n> second line')
   try {
@@ -202,6 +207,8 @@ test('E1: ReplaceAroundStep (lift/wrap) and AttrStep keep idCounts exact and all
     assert.equal(bqNode.type.name, 'blockquote')
     assert.equal(bqNode.childCount, 2)
     assertBlockIdCoherence(liftEditor)
+    const innerId0 = nodeBlockId(bqNode.child(0))
+    const innerId1 = nodeBlockId(bqNode.child(1))
 
     const beforeChildCount = liftEditor.state.doc.childCount
     const bqRange = liftEditor.state.doc.resolve(2).blockRange(liftEditor.state.doc.resolve(bqNode.nodeSize - 2))
@@ -212,14 +219,16 @@ test('E1: ReplaceAroundStep (lift/wrap) and AttrStep keep idCounts exact and all
     assert.equal(liftEditor.state.doc.childCount, beforeChildCount + 1)
     assert.equal(liftEditor.state.doc.child(0).type.name, 'paragraph')
     assert.equal(liftEditor.state.doc.child(0).textContent, 'first line')
+    assert.equal(nodeBlockId(liftEditor.state.doc.child(0)), innerId0)
     assert.equal(liftEditor.state.doc.child(1).type.name, 'paragraph')
     assert.equal(liftEditor.state.doc.child(1).textContent, 'second line')
+    assert.equal(nodeBlockId(liftEditor.state.doc.child(1)), innerId1)
     assertBlockIdCoherence(liftEditor)
   } finally {
     liftEditor.destroy()
   }
 
-  // 2. tr.wrap: wrap top-level paragraph into blockquote without leaving ghost idCounts
+  // 2. tr.wrap: wrap top-level paragraph into blockquote preserves inner paragraph blockId and assigns wrapper blockId
   const wrapEditor = editorOf('hello world')
   try {
     applyStoredBlockIds(wrapEditor, ['aaa11111'])
@@ -231,14 +240,18 @@ test('E1: ReplaceAroundStep (lift/wrap) and AttrStep keep idCounts exact and all
     const bqType = wrapEditor.state.schema.nodes.blockquote!
     wrapEditor.view.dispatch(wrapEditor.state.tr.wrap(pRange, [{ type: bqType }]))
 
-    assert.equal(wrapEditor.state.doc.child(0).type.name, 'blockquote')
-    assert.equal(getBlockIdCounts(wrapEditor.state)?.has('aaa11111'), false)
+    const bq = wrapEditor.state.doc.child(0)
+    assert.equal(bq.type.name, 'blockquote')
+    assert.ok(nodeBlockId(bq).length > 0)
+    assert.notEqual(nodeBlockId(bq), 'aaa11111')
+    assert.equal(nodeBlockId(bq.child(0)), 'aaa11111')
+    assert.equal(getBlockIdCounts(wrapEditor.state)?.get('aaa11111'), 1)
     assertBlockIdCoherence(wrapEditor)
   } finally {
     wrapEditor.destroy()
   }
 
-  // 3. AttrStep: clearing or duplicating a top-level blockId is immediately repaired
+  // 3. AttrStep: clearing or duplicating a top-level or nested blockId is immediately repaired
   const attrEditor = editorOf('first block\n\nsecond block')
   try {
     applyStoredBlockIds(attrEditor, ['blk11111', 'blk22222'])
@@ -256,5 +269,173 @@ test('E1: ReplaceAroundStep (lift/wrap) and AttrStep keep idCounts exact and all
     assert.notEqual(nodeBlockId(attrEditor.state.doc.child(0)), secondId)
   } finally {
     attrEditor.destroy()
+  }
+})
+
+test('recursive blockId covers columns, tables, slides, lists, and blockquotes with parentId in listDocBlocks', () => {
+  const editor = new Editor({
+    extensions: recordEditorExtensions(),
+    content: '',
+  })
+  try {
+    editor.commands.setContent({
+      type: 'doc',
+      content: [
+        {
+          type: 'columns',
+          attrs: { ratios: [1, 1] },
+          content: [
+            { type: 'column', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Col A' }] }] },
+            { type: 'column', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Col B' }] }] },
+          ],
+        },
+        {
+          type: 'table',
+          content: [
+            {
+              type: 'tableRow',
+              content: [
+                { type: 'tableHeader', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'H1' }] }] },
+              ],
+            },
+            {
+              type: 'tableRow',
+              content: [
+                { type: 'tableCell', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'C1' }] }] },
+              ],
+            },
+          ],
+        },
+        {
+          type: 'slide',
+          attrs: { layout: 'split', title: 'S1' },
+          content: [
+            { type: 'slideCell', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Slide P1' }] }] },
+          ],
+        },
+        {
+          type: 'bulletList',
+          content: [
+            { type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Item 1' }] }] },
+          ],
+        },
+      ],
+    })
+    assertBlockIdCoherence(editor)
+
+    const blocks = listDocBlocks(editor.state.doc)
+    const byKind = (kind: string) => blocks.filter((b) => b.kind === kind)
+    assert.equal(byKind('columns').length, 1)
+    assert.equal(byKind('column').length, 2)
+    assert.equal(byKind('table').length, 1)
+    assert.equal(byKind('tableRow').length, 2)
+    assert.equal(byKind('tableHeader').length, 1)
+    assert.equal(byKind('tableCell').length, 1)
+    assert.equal(byKind('slide').length, 1)
+    assert.equal(byKind('bulletList').length, 1)
+    assert.equal(byKind('listItem').length, 1)
+
+    const colsId = byKind('columns')[0]!.id
+    const col0 = byKind('column')[0]!
+    assert.equal(col0.parentId, colsId)
+    const colAPara = blocks.find((b) => b.kind === 'paragraph' && b.label === 'Col A')
+    assert.equal(colAPara?.parentId, col0.id)
+
+    const cell = byKind('tableCell')[0]!
+    const cellPara = blocks.find((b) => b.kind === 'paragraph' && b.label === 'C1')
+    assert.equal(cellPara?.parentId, cell.id)
+
+    const slide = byKind('slide')[0]!
+    const slidePara = blocks.find((b) => b.kind === 'paragraph' && b.label === 'Slide P1')
+    assert.equal(slidePara?.parentId, slide.id)
+
+    const listItem = byKind('listItem')[0]!
+    const listPara = blocks.find((b) => b.kind === 'paragraph' && b.label === 'Item 1')
+    assert.equal(listPara?.parentId, listItem.id)
+  } finally {
+    editor.destroy()
+  }
+})
+
+test('O(1) single-step fast path preserves idCounts reference on nested typing/formatting and assigns fresh id on nested split', () => {
+  const editor = new Editor({
+    extensions: recordEditorExtensions(),
+    content: '',
+  })
+  try {
+    editor.commands.setContent({
+      type: 'doc',
+      content: [
+        {
+          type: 'columns',
+          attrs: { ratios: [1, 1] },
+          content: [
+            { type: 'column', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Hello world' }] }] },
+            { type: 'column', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Right' }] }] },
+          ],
+        },
+      ],
+    })
+    assertBlockIdCoherence(editor)
+
+    const col0ParaPos = 2 // columns(0) -> column(1) -> paragraph(2)
+    const origParaId = nodeBlockId(editor.state.doc.nodeAt(col0ParaPos)!)
+    const countsBefore = getBlockIdCounts(editor.state)
+
+    // Single-step typing inside nested paragraph hits O(1) fast path (reuses exact idCounts Map reference)
+    editor.view.dispatch(editor.state.tr.insertText('!', col0ParaPos + 6))
+    assert.equal(getBlockIdCounts(editor.state), countsBefore, 'typing inside nested textblock must hit O(1) fast path')
+    assert.equal(nodeBlockId(editor.state.doc.nodeAt(col0ParaPos)!), origParaId)
+
+    // Single-step inline deletion hits O(1) fast path
+    editor.view.dispatch(editor.state.tr.delete(col0ParaPos + 6, col0ParaPos + 7))
+    assert.equal(getBlockIdCounts(editor.state), countsBefore, 'deleting inside nested textblock must hit O(1) fast path')
+
+    // Single-step mark toggle hits O(1) fast path
+    const boldMark = editor.state.schema.marks.bold!.create()
+    editor.view.dispatch(editor.state.tr.addMark(col0ParaPos + 1, col0ParaPos + 6, boldMark))
+    assert.equal(getBlockIdCounts(editor.state), countsBefore, 'adding mark inside nested textblock must hit O(1) fast path')
+
+    // Splitting nested paragraph breaks fast path and assigns a brand-new unique blockId to the second paragraph
+    editor.view.dispatch(editor.state.tr.split(col0ParaPos + 6))
+    assertBlockIdCoherence(editor)
+    const col0 = editor.state.doc.child(0).child(0)
+    assert.equal(col0.childCount, 2)
+    assert.equal(nodeBlockId(col0.child(0)), origParaId)
+    assert.notEqual(nodeBlockId(col0.child(1)), origParaId)
+  } finally {
+    editor.destroy()
+  }
+})
+
+test('serializePmDocIncremental guarantees nested blockIds when a container subtree has missing nested ids', () => {
+  const editor = new Editor({
+    extensions: recordEditorExtensions(),
+    content: {
+      type: 'doc',
+      content: [
+        {
+          type: 'columns',
+          attrs: { blockId: 'cols1111', ratios: [1, 1] },
+          content: [
+            { type: 'column', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'A' }] }] },
+            { type: 'column', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'B' }] }] },
+          ],
+        },
+      ],
+    },
+  })
+  try {
+    const serialized = serializePmDocIncremental(editor.state.doc)
+    const cols = serialized.content[0]!
+    assert.equal(cols.attrs?.blockId, 'cols1111')
+    const col0 = cols.content?.[0]!
+    const col1 = cols.content?.[1]!
+    assert.ok(typeof col0.attrs?.blockId === 'string' && col0.attrs.blockId.length >= 6)
+    assert.ok(typeof col1.attrs?.blockId === 'string' && col1.attrs.blockId.length >= 6)
+    assert.ok(typeof col0.content?.[0]?.attrs?.blockId === 'string' && col0.content[0].attrs.blockId.length >= 6)
+    assert.ok(typeof col1.content?.[0]?.attrs?.blockId === 'string' && col1.content[0].attrs.blockId.length >= 6)
+  } finally {
+    editor.destroy()
   }
 })

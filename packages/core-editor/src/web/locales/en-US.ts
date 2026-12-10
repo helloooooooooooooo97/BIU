@@ -290,6 +290,9 @@ export const enUS = {
   'editor.conflictApplyMerged': 'Apply merged',
   'editor.conflictKeepLocal': 'Keep local',
   'editor.conflictTakeRemote': 'Use remote',
+  'source.readOnlyPreview': 'Read-only Markdown preview',
+  'source.copyMarkdown': 'Copy Markdown',
+  'source.copied': 'Copied',
 
   // Sandbox
   'sandbox.dragHeight': 'Drag to resize height',

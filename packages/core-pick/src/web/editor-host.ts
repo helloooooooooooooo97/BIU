@@ -1,4 +1,12 @@
-export type EditorTextLocus = { start_line: number; end_line: number; text: string; selection?: string; insert?: number }
+export type EditorTextLocus = {
+  start_line: number
+  end_line: number
+  text: string
+  selection?: string
+  insert?: number
+  block_id?: string
+  parent_block_id?: string
+}
 
 export type EditorTextHost = {
   /** db_content / db_doc 记录路径，如 /pages/p002 */

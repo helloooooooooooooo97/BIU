@@ -561,13 +561,21 @@ export function registerDatabaseTools(ctx: Context, db: DatabaseToolsTarget) {
     name: 'db_content',
     description: [
       '读写一条记录的正文（一篇，只要 path）。list/read 不含正文。path 为 /<表>/<id>。',
+      '【文本/Markdown 命令】',
       'command=view：带行号读一段正文，默认前 80 行，可用 view_range=[start,end]（1-based，end=-1 到末尾）或 grep 关键字过滤定位行号；truncated 表示还有未读行。引用形如 [@ id="page/<id>"]，view 会补当前 label；落盘只留 id，写回时不要依赖 label。',
       'command=outline：只返回 Markdown 标题目录与行号，长文档快速定位章节，省去翻页。',
       'command=str_replace：old_str 必须在正文里唯一，替换为 new_str（短文本）或 from 文件内容（长文本）。',
       'command=replace_lines：按 1-based 闭区间 start_line..end_line 换成 new_str（短）或 from 文件内容（长）。',
       'command=insert：在 insert_line 之后插入。短文本用 new_str；长文本用 from=<本地文件>。',
       'command=find_replace：批量替换。默认等价 str_replace（old_str 必须唯一）；all=true 替换所有匹配（可用 count 限制次数），regex=true 时 old_str 按正则解释。返回 replaced 为实际替换次数。新文本同样：短用 new_str，长用 from。',
-      'command=write：整篇覆盖。短全文用 value 内联，长全文用 from=<本地文件路径>（工作区或 /tmp）。new_str / value 与 from 都保留；同时给时以 from 为准。写成功只返回 {ok, path}，不含全文。str_replace / find_replace / replace_lines / insert 成功额外返回 start_line、end_line（改后正文的 1-based 行）。编辑器会标出该段改动，不抢输入焦点、不自动跳转；跳转只在用户主动点目录或查找时发生。',
+      'command=write：整篇覆盖。短全文用 value 内联，长全文用 from=<本地文件路径>（工作区或 /tmp）。new_str / value 与 from 都保留；同时给时以 from 为准。写成功只返回 {ok, path}，不含全文。str_replace / find_replace / replace_lines / insert 成功额外返回 start_line、end_line（改后正文的 1-based 行）。',
+      '【递归块树命令（适合分栏/表格/幻灯片/插件块精准编辑）】',
+      'command=blocks：返回紧凑缩进块树大纲 tree 及扁平 blocks 数组（含 blockId、parentId、rank、type、attrs、summary），支持任意嵌套层级（column、tableCell、tableHeader、slide、blockquote、listItem）。',
+      'command=insert_block：在文档顶层或任意容器块（parent_id，如某列 column 或单元格 tableCell 的 blockId）中插入新块；after_block_id 指定插在哪个兄弟块后（"" 插到开头，"$end" 或省略追加到末尾）。内容支持 new_str/markdown/from，也支持结构化 columns={ratios?, columns:[...]} 或 table={rows:[[...]]} 直接创建分栏/表格。',
+      'command=replace_block：按 block_id 替换任意层级的块（支持 new_str/markdown/from/columns/table）。',
+      'command=move_block：将 block_id 移动到 target_parent_id（或 parent_id，省略则按 after_block_id 所在容器或文档根）下、after_block_id 之后，完整保留原 blockId 及所有子树 ID。',
+      'command=patch_block：按 block_id 原地修补属性，支持 attrs（如 columns 的 {ratios:[1,2]}、tableCell 的 {background,align,colspan,rowspan}、codeBlock 的 {language}、heading 的 {level}）以及 editorBlock 的 data/plugin/replace。',
+      'command=delete_block：按 block_id 删除任意层级的块（容器删空时自动保留有效空段落）。',
       '页面插图：不要把 data URL / base64 写进正文。先把图片文件落到工作区（下载或生成），再用 db_media command=write name=<逻辑名.ext> from=<本地路径> 入库（内容寻址，返回 name=<哈希.ext>），然后 insert/str_replace 写入一行 Markdown：![说明](/api/db/file/<哈希.ext>)。也可以先写这一行再 write 附件。',
       '写 :::editorBlock 前先 db_content /plugins/<plugin> 读介绍里的「示例写法」，不要猜围栏，也不要把块源码写进围栏体。',
     ].join(' '),
@@ -589,21 +597,26 @@ export function registerDatabaseTools(ctx: Context, db: DatabaseToolsTarget) {
             'replace_block',
             'insert_block',
             'delete_block',
+            'move_block',
             'patch_block',
           ],
           description:
-            'view | outline | blocks | str_replace | find_replace | replace_lines | insert | write | replace_block | insert_block | delete_block | patch_block。省略时：有 value 或 from 则 write，否则 view。',
+            'view | outline | blocks | str_replace | find_replace | replace_lines | insert | write | replace_block | insert_block | delete_block | move_block | patch_block。省略时：有 value 或 from 则 write，否则 view。',
         },
         value: { type: 'string', description: 'command=write 的全文内容（必填 value 或 from，示例：{"path":"/pages/<id>","command":"write","value":"# 标题\\n正文"}）。' },
         from: {
           type: 'string',
           description:
-            '长文本：从该本地文件路径（工作区或 /tmp）读入。write 对应 value；insert / str_replace / find_replace / replace_lines 对应 new_str。与短文本字段可同时出现，有 from 时用文件。',
+            '长文本：从该本地文件路径（工作区或 /tmp）读入。write 对应 value；insert / str_replace / find_replace / replace_lines / insert_block / replace_block 对应 new_str。与短文本字段可同时出现，有 from 时用文件。',
         },
         old_str: { type: 'string', description: 'str_replace / find_replace 要替换的原文；find_replace 且 regex=true 时按正则解释' },
         new_str: {
           type: 'string',
-          description: 'str_replace / find_replace / insert / replace_lines 的短新文本。长文本用 from。',
+          description: 'str_replace / find_replace / insert / replace_lines / insert_block / replace_block 的短新文本。长文本用 from。',
+        },
+        markdown: {
+          type: 'string',
+          description: 'insert_block / replace_block 的 Markdown 内容（与 new_str 等价）',
         },
         regex: { type: 'boolean', description: 'find_replace：old_str 是否按正则解释（默认 false）' },
         all: { type: 'boolean', description: 'find_replace：是否替换所有匹配（默认 false，等价 str_replace 的唯一性要求）' },
@@ -622,15 +635,35 @@ export function registerDatabaseTools(ctx: Context, db: DatabaseToolsTarget) {
         },
         block_id: {
           type: 'string',
-          description: 'replace_block / delete_block / patch_block 目标块 id（先用 command=blocks 获取）',
+          description: 'replace_block / delete_block / move_block / patch_block 目标块 id（先用 command=blocks 获取，支持任意嵌套层级）',
+        },
+        parent_id: {
+          type: 'string',
+          description: 'insert_block（或 move_block）目标容器块 id（如 column / tableCell / tableHeader / slide / blockquote），省略表示文档根或跟随 after_block_id 所在容器',
+        },
+        target_parent_id: {
+          type: 'string',
+          description: 'move_block 目标容器块 id（等价于 parent_id；省略则移到 after_block_id 所在容器或文档根）',
         },
         after_block_id: {
           type: 'string',
-          description: 'insert_block 插入在该块之后（空字符串表示插到文档开头，$end 表示追加到末尾）',
+          description: 'insert_block / move_block 插入在该兄弟块之后（"" 插到容器/文档开头，"$end" 或省略追加到末尾）',
+        },
+        columns: {
+          type: 'object',
+          description: 'insert_block / replace_block 结构化创建分栏：{ ratios?: number[], columns: string[] }（每列为 Markdown 字符串，2~5 列）',
+        },
+        table: {
+          type: 'object',
+          description: 'insert_block / replace_block 结构化创建表格：{ rows: Array<Array<string | { text?: string, markdown?: string, header?: boolean, background?: string, align?: "left"|"center"|"right", colspan?: number, rowspan?: number }>> }',
+        },
+        attrs: {
+          type: 'object',
+          description: 'patch_block 修补任意块属性（如 columns 的 { ratios: [1, 2] }、tableCell 的 { background: "#fef3c7", align: "center", colspan: 2 }、codeBlock 的 { language: "ts" }、heading 的 { level: 2 }）',
         },
         data: {
           type: 'object',
-          description: 'patch_block 修改 editorBlock 的属性对象（默认合并，replace=true 时整份替换）',
+          description: 'patch_block 修改 editorBlock 的 data 对象（默认合并，replace=true 时整份替换）',
         },
         plugin: {
           type: 'string',
@@ -654,7 +687,38 @@ export function registerDatabaseTools(ctx: Context, db: DatabaseToolsTarget) {
     },
     execute: (args) =>
       withInspectorReveal(ctx, String(args.path), () =>
-        db.editContent(String(args.path), args).then((body) => agentDbCompact.query(body)),
+        db.editContent(String(args.path), args).then((body) => {
+          const rec = body && typeof body === 'object' ? (body as Record<string, unknown>) : null
+          if (rec) {
+            const cmd = rec.command
+            if (cmd === 'blocks') {
+              return {
+                path: rec.path,
+                ...(typeof rec.version === 'number' ? { version: rec.version } : {}),
+                ...(typeof rec.tree === 'string' ? { tree: rec.tree } : {}),
+                blocks: rec.blocks,
+              }
+            }
+            if (
+              cmd === 'replace_block' ||
+              cmd === 'insert_block' ||
+              cmd === 'delete_block' ||
+              cmd === 'move_block' ||
+              cmd === 'patch_block'
+            ) {
+              return {
+                ok: true,
+                path: rec.path,
+                command: cmd,
+                ...(typeof rec.block_id === 'string' && rec.block_id ? { block_id: rec.block_id } : {}),
+                ...(typeof rec.parent_id === 'string' && rec.parent_id ? { parent_id: rec.parent_id } : {}),
+                ...(typeof rec.rank === 'number' ? { rank: rec.rank } : {}),
+                ...(typeof rec.version === 'number' ? { version: rec.version } : {}),
+              }
+            }
+          }
+          return agentDbCompact.query(body)
+        }),
       ),
   })
   registerDbTool({

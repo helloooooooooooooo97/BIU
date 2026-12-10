@@ -11,8 +11,9 @@ import {
   readEditorDocRecord,
   writeEditorContent,
 } from '@biu/host-storage/editor-content'
-import { makeEditorContentPayload, type EditorDoc } from '@biu/type-file-system/editor-doc'
+import { makeEditorContentPayload, findBlockLocation, type EditorDoc } from '@biu/type-file-system/editor-doc'
 import type { CollectionSpec, DbRecord } from '@biu/type-file-system'
+import { registerDatabaseTools } from './agent-tools.ts'
 
 function setupDb() {
   const dir = mkdtempSync(join(tmpdir(), 'biu-route-a-'))
@@ -187,6 +188,248 @@ test('Route A end-to-end: AST persistence, 3-way merge, block commands, lossless
     await db.remove('/pages', { ids: ['p1'], purge: true })
     assert.equal(readEditorDocRecord(db.tags.ensure(), '/pages', 'p1').version, 0)
     assert.equal(listEditorBlocks(db.tags.ensure(), '/pages', 'p1').length, 0)
+  } finally {
+    cleanup()
+  }
+})
+
+test('Hot-path empty-body doc_json save works seamlessly with ALL Agent db_content Markdown commands & revisions', async () => {
+  const { db, cleanup } = setupDb()
+  try {
+    await db.create('/pages', { id: 'p-agent-md', title: 'Agent Markdown Compat' })
+    const hotDoc: EditorDoc = {
+      type: 'doc',
+      content: [
+        { type: 'heading', attrs: { level: 1, blockId: 'hd111111' }, content: [{ type: 'text', text: 'Overview' }] },
+        { type: 'paragraph', attrs: { blockId: 'pr222222' }, content: [{ type: 'text', text: 'Alpha beta gamma' }] },
+        { type: 'heading', attrs: { level: 2, blockId: 'hd333333' }, content: [{ type: 'text', text: 'Details' }] },
+        { type: 'paragraph', attrs: { blockId: 'pr444444' }, content: [{ type: 'text', text: 'Target item one' }] },
+      ],
+    }
+
+    // Frontend hot save with empty body string
+    const saved = await db.writeContent('/pages/p-agent-md', makeEditorContentPayload('', hotDoc))
+    assert.equal(saved.version, 1)
+    assert.equal(saved.format, 'doc-v1')
+
+    // Page revision still captures BOTH docJson AND readable body!
+    const revs = await db.listPageRevisions('p-agent-md')
+    assert.ok(revs.items.length >= 1)
+    const revDetail = await db.getPageRevision('p-agent-md', revs.items[0]!.id)
+    assert.ok(revDetail.docJson && revDetail.docJson.includes('hd111111'))
+    assert.ok(revDetail.body.includes('# Overview'))
+
+    // Agent view sees full lazily-projected Markdown
+    const viewed = (await db.editContent('/pages/p-agent-md', { command: 'view' })) as { text: string; total: number }
+    assert.ok(viewed.text.includes('# Overview'))
+    assert.ok(viewed.text.includes('Alpha beta gamma'))
+
+    // Agent outline sees headings
+    const outline = (await db.editContent('/pages/p-agent-md', { command: 'outline' })) as {
+      headings: Array<{ level: number; title: string }>
+    }
+    assert.equal(outline.headings.length, 2)
+    assert.equal(outline.headings[0]?.title.startsWith('Overview'), true)
+
+    // Agent str_replace writes inline marks cleanly as format: 'markdown'
+    await db.editContent('/pages/p-agent-md', {
+      command: 'str_replace',
+      old_str: 'Alpha beta gamma',
+      new_str: '**Bold Alpha** and [Biu](https://example.com)',
+    })
+    const afterStr = readEditorDocRecord(db.tags.ensure(), '/pages', 'p-agent-md')
+    assert.equal(afterStr.format, 'markdown')
+    assert.ok(afterStr.body.includes('**Bold Alpha** and [Biu](https://example.com)'))
+
+    // Agent find_replace
+    await db.editContent('/pages/p-agent-md', {
+      command: 'find_replace',
+      old_str: 'Target item one',
+      new_str: 'Updated item one',
+    })
+    assert.ok((await db.content('/pages/p-agent-md')).value?.toString().includes('Updated item one'))
+
+    // Agent insert & replace_lines
+    await db.editContent('/pages/p-agent-md', {
+      command: 'insert',
+      insert_line: 1,
+      new_str: 'Inserted summary line',
+    })
+    assert.ok((await db.content('/pages/p-agent-md')).value?.toString().includes('Inserted summary line'))
+
+    await db.editContent('/pages/p-agent-md', {
+      command: 'replace_lines',
+      start_line: 2,
+      end_line: 2,
+      new_str: 'Replaced summary line',
+    })
+    assert.ok((await db.content('/pages/p-agent-md')).value?.toString().includes('Replaced summary line'))
+
+    // Agent write preserves exact inline Markdown
+    await db.editContent('/pages/p-agent-md', {
+      command: 'write',
+      value: '# Final\n\n*Italic* and `code` and [Link](https://biu.dev)',
+    })
+    const finalRec = readEditorDocRecord(db.tags.ensure(), '/pages', 'p-agent-md')
+    assert.equal(finalRec.format, 'markdown')
+    assert.equal(finalRec.body, '# Final\n\n*Italic* and `code` and [Link](https://biu.dev)')
+  } finally {
+    cleanup()
+  }
+})
+
+test('Agent db_content recursive block-tree API & tool output: blocks tree, columns/table, nested insert/replace/move/patch/delete', async () => {
+  const { db, cleanup } = setupDb()
+  try {
+    // Wire up registered tools to also verify agent-tools.ts returns tree/blocks & block mutation fields intact
+    const registered = new Map<string, (args: Record<string, unknown>) => Promise<unknown>>()
+    const fakeCtx = {
+      tools: {
+        register(def: { name: string; execute: (args: Record<string, unknown>) => Promise<unknown> }) {
+          registered.set(def.name, def.execute)
+        },
+      },
+      get() {
+        return undefined
+      },
+    }
+    registerDatabaseTools(fakeCtx as never, db as never)
+    const runTool = async (args: Record<string, unknown>) => {
+      const fn = registered.get('db_content')
+      assert.ok(fn, 'db_content tool registered')
+      return fn!(args)
+    }
+
+    await db.create('/pages', { id: 'p-tree', title: 'Tree Doc' })
+    await db.editContent('/pages/p-tree', { command: 'write', value: '# Main Heading\n\nOpening note' })
+
+    // 1. Insert structured columns via db_content tool
+    const colsCreated = (await runTool({
+      path: '/pages/p-tree',
+      command: 'insert_block',
+      after_block_id: '$end',
+      columns: { ratios: [1, 2], columns: ['Left column text', 'Right column text'] },
+    })) as { ok: boolean; block_id: string; version: number }
+    assert.equal(colsCreated.ok, true)
+    assert.ok(colsCreated.block_id)
+
+    // 2. command=blocks via db_content tool returns BOTH indented tree AND blocks with parentId & compact attrs
+    const treeRes = (await runTool({
+      path: '/pages/p-tree',
+      command: 'blocks',
+    })) as {
+      tree: string
+      version: number
+      blocks: Array<{ blockId: string; parentId: string; rank: number; type: string; attrs?: Record<string, unknown>; summary: string }>
+    }
+    assert.ok(treeRes.tree.includes('columns (ratios=0.67,1.33)'))
+    assert.ok(treeRes.tree.includes('Left column text'))
+    assert.ok(treeRes.tree.includes('Right column text'))
+
+    const colBlocks = treeRes.blocks.filter((b) => b.type === 'column' && b.parentId === colsCreated.block_id)
+    assert.equal(colBlocks.length, 2)
+    const [col1, col2] = colBlocks
+    const colsBlock = treeRes.blocks.find((b) => b.blockId === colsCreated.block_id)
+    assert.deepEqual(colsBlock?.attrs?.ratios, [0.67, 1.33])
+
+    // 3. Insert a new paragraph inside col1 using parent_id
+    const nestedInsert = (await runTool({
+      path: '/pages/p-tree',
+      command: 'insert_block',
+      parent_id: col1!.blockId,
+      markdown: 'Second paragraph in col1',
+    })) as { ok: boolean; block_id: string; parent_id: string }
+    assert.equal(nestedInsert.ok, true)
+    assert.equal(nestedInsert.parent_id, col1!.blockId)
+
+    // 4. Replace that nested paragraph in-place
+    const replaced = (await runTool({
+      path: '/pages/p-tree',
+      command: 'replace_block',
+      block_id: nestedInsert.block_id,
+      new_str: 'Edited paragraph ready to move',
+    })) as { ok: boolean; block_id: string; parent_id: string }
+    assert.equal(replaced.block_id, nestedInsert.block_id)
+    assert.equal(replaced.parent_id, col1!.blockId)
+
+    // 5. Move that paragraph from col1 to col2 preserving exact blockId
+    const moved = (await runTool({
+      path: '/pages/p-tree',
+      command: 'move_block',
+      block_id: nestedInsert.block_id,
+      target_parent_id: col2!.blockId,
+      after_block_id: '$end',
+    })) as { ok: boolean; block_id: string; parent_id: string }
+    assert.equal(moved.block_id, nestedInsert.block_id)
+    assert.equal(moved.parent_id, col2!.blockId)
+
+    // 6. Patch columns ratios (also verify JSON string attrs works!)
+    await runTool({
+      path: '/pages/p-tree',
+      command: 'patch_block',
+      block_id: colsCreated.block_id,
+      attrs: JSON.stringify({ ratios: [3, 1] }),
+    })
+    const docAfterRatio = (await db.content('/pages/p-tree')).doc!
+    assert.deepEqual(findBlockLocation(docAfterRatio, colsCreated.block_id)?.node.attrs?.ratios, [1.5, 0.5])
+
+    // 7. Insert structured table, insert inside a tableCell, and patch tableCell background
+    const tblCreated = (await runTool({
+      path: '/pages/p-tree',
+      command: 'insert_block',
+      after_block_id: '$end',
+      table: {
+        rows: [
+          ['Key', 'Status'],
+          ['Sync', { text: 'OK', align: 'center' }],
+        ],
+      },
+    })) as { ok: boolean; block_id: string }
+    assert.ok(tblCreated.block_id)
+
+    const blocksWithTbl = (await runTool({ path: '/pages/p-tree', command: 'blocks' })) as {
+      tree: string
+      blocks: Array<{ blockId: string; parentId: string; type: string; attrs?: Record<string, unknown>; summary: string }>
+    }
+    const statusCell = blocksWithTbl.blocks.find((b) => b.type === 'tableCell' && b.summary.includes('OK'))
+    assert.ok(statusCell)
+    assert.equal(statusCell!.attrs?.align, 'center')
+
+    const cellInsert = (await runTool({
+      path: '/pages/p-tree',
+      command: 'insert_block',
+      parent_id: statusCell!.blockId,
+      new_str: 'Extra line in cell',
+    })) as { ok: boolean; block_id: string; parent_id: string }
+    assert.equal(cellInsert.parent_id, statusCell!.blockId)
+
+    await runTool({
+      path: '/pages/p-tree',
+      command: 'patch_block',
+      block_id: statusCell!.blockId,
+      attrs: { background: '#dcfce7' },
+    })
+    const patchedCellNode = findBlockLocation((await db.content('/pages/p-tree')).doc!, statusCell!.blockId)?.node
+    assert.equal(patchedCellNode?.attrs?.background, '#dcfce7')
+
+    // 8. Delete the only remaining paragraph in col1 -> column retains a valid empty paragraph
+    const blocksBeforeColDel = (await runTool({ path: '/pages/p-tree', command: 'blocks' })) as {
+      blocks: Array<{ blockId: string; parentId: string; type: string; summary: string }>
+    }
+    const col1Kids = blocksBeforeColDel.blocks.filter((b) => b.parentId === col1!.blockId)
+    assert.equal(col1Kids.length, 1)
+    await runTool({
+      path: '/pages/p-tree',
+      command: 'delete_block',
+      block_id: col1Kids[0]!.blockId,
+    })
+    const blocksAfterColDel = (await runTool({ path: '/pages/p-tree', command: 'blocks' })) as {
+      blocks: Array<{ blockId: string; parentId: string; type: string; summary: string }>
+    }
+    const col1KidsAfter = blocksAfterColDel.blocks.filter((b) => b.parentId === col1!.blockId)
+    assert.equal(col1KidsAfter.length, 1)
+    assert.equal(col1KidsAfter[0]?.type, 'paragraph')
+    assert.equal(col1KidsAfter[0]?.summary, '')
   } finally {
     cleanup()
   }
