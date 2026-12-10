@@ -289,4 +289,60 @@ describe('host-http security & edge hardening', () => {
     assert.deepEqual(await res.json(), { finished: true })
     await disposing
   })
+
+  test('SSE routes using route.res.writeHead inherit CORS headers automatically on cross-origin requests', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'biu-http-sse-cors-'))
+    dirs.push(dir)
+    mkdirSync(join(dir, 'public'))
+    writeFileSync(join(dir, 'public', 'index.html'), '<html></html>')
+
+    const prevCors = process.env.BIU_CORS_ORIGINS
+    const ctx = new Context()
+    try {
+      process.env.BIU_CORS_ORIGINS = 'https://app.example.com'
+      const ready = new Promise<number>((resolve) => ctx.on('http/ready', ({ port }) => resolve(port)))
+      await ctx.plugin(http, { port: 0, host: '127.0.0.1', publicDir: join(dir, 'public'), sharePort: 0 })
+      const port = await ready
+
+      ctx.http.route(
+        'POST',
+        '/api/editor/inline-edit-sse-test',
+        (route) => {
+          route.res.writeHead(200, {
+            'content-type': 'text/event-stream; charset=utf-8',
+            'cache-control': 'no-cache, no-transform',
+            'x-accel-buffering': 'no',
+          })
+          route.res.flushHeaders?.()
+          route.res.write(': ok\n\n')
+          route.res.write(`data: ${JSON.stringify({ type: 'done', text: 'hello' })}\n\n`)
+          route.res.end()
+        },
+        { scope: 'public' },
+      )
+
+      const res = await fetch(`http://127.0.0.1:${port}/api/editor/inline-edit-sse-test`, {
+        method: 'POST',
+        headers: {
+          origin: 'https://app.example.com',
+          'content-type': 'application/json',
+          accept: 'text/event-stream, application/json',
+        },
+        body: JSON.stringify({ instruction: 'test', stream: true }),
+      })
+
+      assert.equal(res.status, 200)
+      assert.equal(res.headers.get('access-control-allow-origin'), 'https://app.example.com')
+      assert.match(res.headers.get('vary') ?? '', /Origin/i)
+      assert.match(res.headers.get('content-type') ?? '', /text\/event-stream/i)
+      assert.equal(res.headers.get('x-accel-buffering'), 'no')
+      const body = await res.text()
+      assert.match(body, /^: ok\n\n/)
+      assert.match(body, /"type":"done"/)
+    } finally {
+      if (prevCors === undefined) delete process.env.BIU_CORS_ORIGINS
+      else process.env.BIU_CORS_ORIGINS = prevCors
+      await ctx.fiber.dispose()
+    }
+  })
 })

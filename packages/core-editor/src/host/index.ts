@@ -208,8 +208,12 @@ export function apply(ctx: Context) {
         route.res.writeHead(200, {
           'content-type': 'text/event-stream; charset=utf-8',
           'cache-control': 'no-cache, no-transform',
-          connection: 'keep-alive',
+          'x-accel-buffering': 'no',
         })
+        route.res.flushHeaders?.()
+        if (!route.res.writableEnded && !route.res.destroyed) {
+          route.res.write(': ok\n\n')
+        }
         try {
           const text = await runInlineEdit(httpCtx, input, {
             signal: ac.signal,

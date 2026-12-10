@@ -524,6 +524,9 @@ export class HttpRouter {
     const startedPerf = performance.now()
     if (!res.headersSent) {
       res.setHeader?.(REQUEST_ID_HEADER, requestId)
+      for (const [headerName, headerValue] of Object.entries(corsHeaders)) {
+        res.setHeader?.(headerName, headerValue)
+      }
       for (const [headerName, headerValue] of Object.entries(buildSecurityHeaders(url.pathname))) {
         res.setHeader?.(headerName, headerValue)
       }
