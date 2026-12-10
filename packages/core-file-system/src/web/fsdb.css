@@ -1682,7 +1682,7 @@ html.share .fsdb-crumb-menu.is-fixed,html.share .fsdb-cellselect-menu,html.share
 .fsdb-page .tasks-toolbar-right .tasks-refresh.is-active{color:var(--biu-color-icon-active)}
 .fsdb-page .tasks-toolbar-right .tasks-sort-btn svg,
 .fsdb-page .tasks-toolbar-right .tasks-refresh svg{color:inherit;fill:currentColor;background:transparent;opacity:1}
-.fsdb-page .tasks-toolbar-right .tasks-refresh.fsdb-star-btn:not(.is-starred) svg{fill:none}
+.fsdb-page .tasks-toolbar-right .tasks-refresh.fsdb-star-btn:not(.is-starred) svg{fill:currentColor}
 .fsdb-page .tasks-toolbar-right .tasks-refresh.fsdb-star-btn.is-starred,
 .fsdb-page .tasks-toolbar-right .tasks-refresh.fsdb-star-btn.is-starred:hover{color:var(--biu-color-warning-on-surface)}
 .fsdb-page .tasks-toolbar-right .tasks-refresh.fsdb-star-btn.is-starred svg{color:var(--biu-color-warning-on-surface);fill:currentColor}

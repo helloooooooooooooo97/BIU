@@ -58,14 +58,6 @@ import {
   useStarredRecords,
 } from '@biu/core-file-system/starred-storage'
 
-function StarOutlineIcon({ className }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={className}>
-      <path d="M8 2.25 9.75 5.8l3.92.57-2.83 2.76.67 3.9L8 11.18l-3.51 1.85.67-3.9L2.33 6.37l3.92-.57L8 2.25Z" />
-    </svg>
-  )
-}
-
 const HIDDEN_MODE = {
   id: HIDDEN_CONTENT_VIEW_ID,
   get label() {
@@ -1252,11 +1244,7 @@ export function RecordDetailBar({
               )
             }}
           >
-            {recordStarred ? (
-              <StarIcon aria-hidden className="size-[14px]" />
-            ) : (
-              <StarOutlineIcon className="size-[14px]" />
-            )}
+            <StarIcon aria-hidden className="size-[14px]" />
           </button>
         ) : null}
         {share ? (
