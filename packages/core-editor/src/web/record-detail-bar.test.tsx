@@ -416,6 +416,7 @@ test('detail bar star button toggles record favorite and posts to /api/account/s
     const view = render(<RecordDetailBar record={{ id: 'p-star-1', title: '收藏测试页', emoji: '⭐' }} collectionPath="/pages" />)
     const starBtn = view.getByTestId('fsdb-record-star-btn')
     assert.equal(starBtn.getAttribute('aria-pressed'), 'false')
+    assert.equal(starBtn.querySelector('svg')?.getAttribute('fill'), 'currentColor', 'unstarred detail bar star uses solid StarIcon matching Home')
     fireEvent.click(starBtn)
     await waitFor(() => {
       assert.equal(starBtn.getAttribute('aria-pressed'), 'true')

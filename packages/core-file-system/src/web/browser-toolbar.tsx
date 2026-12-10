@@ -45,14 +45,6 @@ import { normalizeRecordEmoji } from './sidebar-preview.ts'
 import { rememberViewEmoji } from './view-storage.ts'
 import { isViewStarred, persistStarredViews, toggleStarredView, useStarredViews } from './starred-storage.ts'
 
-function StarOutlineIcon({ className }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={className}>
-      <path d="M8 2.25 9.75 5.8l3.92.57-2.83 2.76.67 3.9L8 11.18l-3.51 1.85.67-3.9L2.33 6.37l3.92-.57L8 2.25Z" />
-    </svg>
-  )
-}
-
 const RecordEmojiBoard = lazy(() => import('@biu/biu-ui/emoji-board').then((m) => ({ default: m.RecordEmojiBoard })))
 
 const LazyPageBanner = lazy(() => import('./page-banner.tsx').then((m) => ({ default: m.PageBanner })))
@@ -813,11 +805,7 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
                     )
                   }}
                 >
-                  {viewStarred ? (
-                    <StarIcon aria-hidden className="size-[15px]" />
-                  ) : (
-                    <StarOutlineIcon className="size-[15px]" />
-                  )}
+                  <StarIcon aria-hidden className="size-[15px]" />
                 </button>
               ) : null}
               {!sheet && !hasExternalViews && activeView && !activeView.ephemeral ? (

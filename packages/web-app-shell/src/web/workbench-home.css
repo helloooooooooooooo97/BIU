@@ -453,7 +453,7 @@
 }
 
 .workbench-home.has-backdrop-image .workbench-home-recent-card,
-.workbench-home.has-backdrop-image .workbench-home-shortcut-groups,
+.workbench-home.has-backdrop-image .workbench-home-shortcut,
 .workbench-home.has-backdrop-image .workbench-home-widget,
 .workbench-home.has-backdrop-image .workbench-home-fav-empty,
 .workbench-home.has-backdrop-image .workbench-home-canvas-empty {
@@ -464,10 +464,6 @@
 
 .workbench-home.has-backdrop-image .workbench-home-recent-card:hover {
   background: color-mix(in srgb, var(--biu-color-bg-elevated) 88%, transparent);
-}
-
-.workbench-home.has-backdrop-image .workbench-home-shortcut {
-  background: color-mix(in srgb, var(--biu-color-bg-elevated) 76%, transparent);
 }
 
 .workbench-home.has-backdrop-image .workbench-home-shortcut:hover,
@@ -984,15 +980,15 @@
   text-overflow: ellipsis;
 }
 
-/* 3. Grouped Quick Access Shortcuts with Clear Tonal Hierarchy (borderless small tiles) */
+/* 3. Grouped Quick Access Shortcuts directly on page canvas (2-layer flat hierarchy, no white-grey-white nesting) */
 .workbench-home-shortcut-groups {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  padding: 14px;
+  padding: 0;
   border: 0;
-  border-radius: 14px;
-  background: var(--biu-color-bg-subtle);
+  border-radius: 0;
+  background: transparent;
 }
 
 .workbench-home-shortcut-group {
@@ -1045,7 +1041,7 @@
   gap: 9px;
   border: 0;
   border-radius: 10px;
-  background: var(--biu-color-bg-elevated);
+  background: var(--biu-color-bg-subtle);
   color: var(--biu-color-text);
   cursor: pointer;
   outline: none;
