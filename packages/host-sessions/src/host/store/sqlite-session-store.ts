@@ -477,6 +477,96 @@ class SqliteSessionStore implements SessionStore {
     }
   }
 
+  /**
+   * 批量读取多条会话记录（1 次 agents + 1 次 events 批量查询），消除 N+1 单条查询。
+   */
+  async loadMany(ids: string[]): Promise<Map<string, SessionRecord>> {
+    const out = new Map<string, SessionRecord>()
+    const uniqueIds = [...new Set(ids.filter(Boolean))]
+    if (uniqueIds.length === 0) return out
+    const c = this.conn()
+    const CHUNK_SIZE = 200
+    const selectAgents = c.prepareCached(
+      'SELECT id, version, project_json, mascot_json, config_json FROM agents WHERE id IN (SELECT value FROM json_each(?))',
+    )
+    const selectEvents = c.prepareCached(
+      `SELECT session_id, event_json FROM ${c.eventsTable()} WHERE session_id IN (SELECT value FROM json_each(?)) ORDER BY session_id ASC, seq ASC`,
+    )
+    for (let offset = 0; offset < uniqueIds.length; offset += CHUNK_SIZE) {
+      const chunk = uniqueIds.slice(offset, offset + CHUNK_SIZE)
+      const agentRows = selectAgents.all(JSON.stringify(chunk)) as Array<
+        Pick<SessionRow, 'id' | 'version' | 'project_json' | 'mascot_json' | 'config_json'>
+      >
+      if (agentRows.length === 0) continue
+      for (const row of agentRows) {
+        if (row.version !== SESSION_FORMAT_VERSION) {
+          throw new Error(`unsupported session version ${row.version}`)
+        }
+      }
+      const foundIds = agentRows.map((row) => row.id)
+      const eventRows = selectEvents.all(JSON.stringify(foundIds)) as Array<{
+        session_id: string
+        event_json: string
+      }>
+      const eventsBySession = new Map<string, SessionEvent[]>()
+      for (const item of eventRows) {
+        let list = eventsBySession.get(item.session_id)
+        if (!list) {
+          list = []
+          eventsBySession.set(item.session_id, list)
+        }
+        list.push(JSON.parse(item.event_json) as SessionEvent)
+      }
+      for (const row of agentRows) {
+        const project = parseProject(row.project_json)
+        const mascot = parseMascot(row.mascot_json)
+        const config = parseConfig(row.config_json)
+        out.set(row.id, {
+          id: row.id,
+          version: row.version,
+          events: eventsBySession.get(row.id) ?? [],
+          ...(project ? { project } : {}),
+          ...(mascot ? { mascot } : {}),
+          ...(config ? { config } : {}),
+        })
+      }
+    }
+    return out
+  }
+
+  /**
+   * 启动修复候选集单次轻量扫描：只命中存在未闭合 turn/step 或末尾残留 partial/tool_calls 的会话 id，
+   * 避免启动时把全部空闲历史会话的 agents 行与全量 events 流逐条拉进内存重放。
+   */
+  async findHealCandidateIds(): Promise<string[]> {
+    const c = this.conn()
+    const eventsTable = c.eventsTable()
+    const rows = c
+      .prepareCached(
+        `SELECT session_id
+         FROM ${eventsTable}
+         WHERE type IN ('turn/start', 'turn/end', 'step/start', 'step/end')
+         GROUP BY session_id
+         HAVING
+           COALESCE(MAX(CASE WHEN type = 'turn/start' THEN seq END), -1) > COALESCE(MAX(CASE WHEN type = 'turn/end' THEN seq END), -1)
+           OR (
+             COALESCE(MAX(CASE WHEN type = 'step/start' THEN seq END), -1) > COALESCE(MAX(CASE WHEN type = 'step/end' THEN seq END), -1)
+             AND COALESCE(MAX(CASE WHEN type = 'step/start' THEN seq END), -1) > COALESCE(MAX(CASE WHEN type = 'turn/end' THEN seq END), -1)
+           )
+         UNION
+         SELECT a.id AS session_id
+         FROM agents a
+         CROSS JOIN ${eventsTable} e
+           ON e.session_id = a.id
+           AND e.seq = (SELECT MAX(e2.seq) FROM ${eventsTable} e2 WHERE e2.session_id = a.id)
+         WHERE (e.type = 'tool/result' AND instr(e.event_json, '"partial":true') > 0)
+            OR (e.type = 'assistant/message' AND instr(e.event_json, '"tool_calls"') > 0)
+            OR e.type IN ('turn/start', 'step/start', 'tool/call')`,
+      )
+      .all() as Array<{ session_id: string }>
+    return rows.map((row) => row.session_id)
+  }
+
   async save(record: SessionRecord): Promise<void> {
     if (record.version !== SESSION_FORMAT_VERSION) {
       throw new Error(`unsupported session version ${record.version}`)

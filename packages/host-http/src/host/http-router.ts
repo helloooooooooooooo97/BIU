@@ -337,6 +337,8 @@ export class HttpRouter {
   private pluginAccessCache = new LRUCache<string, { allowed: boolean; expiresAt: number }>({
     max: PLUGIN_ACCESS_CACHE_MAX_ENTRIES,
   })
+  private pluginAccessCacheHits = 0
+  private pluginAccessCacheMisses = 0
   private lastPluginAccessStore: object | null = null
 
   constructor(private metrics?: HostMetricsRegistry) {}
@@ -378,8 +380,13 @@ export class HttpRouter {
     return router
   }
 
-  getPluginAccessCacheStats(): { size: number; maxSize: number } {
-    return { size: this.pluginAccessCache.size, maxSize: PLUGIN_ACCESS_CACHE_MAX_ENTRIES }
+  getPluginAccessCacheStats(): { size: number; maxSize: number; hits: number; misses: number } {
+    return {
+      size: this.pluginAccessCache.size,
+      maxSize: PLUGIN_ACCESS_CACHE_MAX_ENTRIES,
+      hits: this.pluginAccessCacheHits,
+      misses: this.pluginAccessCacheMisses,
+    }
   }
 
   invalidatePluginAccessCache(predicate?: (meta: { accountId?: string; workspaceId?: string }) => boolean) {
@@ -417,8 +424,10 @@ export class HttpRouter {
     const now = Date.now()
     const cached = this.pluginAccessCache.get(key)
     if (cached && cached.expiresAt > now) {
+      this.pluginAccessCacheHits += 1
       return cached.allowed
     }
+    this.pluginAccessCacheMisses += 1
     const allowed = Boolean(accountStore.canAccessPlugin(accountId, workspaceId, pluginId))
     this.pluginAccessCache.set(key, { allowed, expiresAt: now + PLUGIN_ACCESS_CACHE_TTL_MS })
     return allowed

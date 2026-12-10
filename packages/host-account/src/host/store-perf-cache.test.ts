@@ -421,3 +421,233 @@ test('upsertPulledWorkspace skips no-op writes when workspace and role are uncha
   )
   assert.equal(getSqlWrites(), 1)
 })
+
+test('plugin_takedowns cache collapses 52 boot queries to 1 lazy load and updates/invalidates cleanly', () => {
+  const { collab, rawDb, resetSqlCount, getSqlCount } = setup()
+  collab.setPluginTakedown('bad-plugin', true, {
+    reason: 'policy violation',
+    byAccountId: 'acc_super',
+    now: 1_000,
+  })
+
+  // Simulate cold boot: clear in-memory cache so the first lookup lazy-loads all rows once
+  collab.clearCaches()
+  resetSqlCount()
+
+  // 40 isPluginTakenDown + 12 getPluginTakedown calls (matching desktop boot profile)
+  for (let i = 0; i < 40; i += 1) {
+    assert.equal(collab.isPluginTakenDown(i % 5 === 0 ? 'bad-plugin' : `plugin-${i}`), i % 5 === 0)
+  }
+  for (let i = 0; i < 12; i += 1) {
+    const info = collab.getPluginTakedown(i === 0 ? 'bad-plugin' : `plugin-${i}`)
+    if (i === 0) {
+      assert.deepEqual(info, {
+        pluginId: 'bad-plugin',
+        reason: 'policy violation',
+        byAccountId: 'acc_super',
+        createdAt: 1_000,
+      })
+      // Returned object must be a defensive copy so mutating it cannot corrupt cache
+      info.reason = 'mutated'
+    } else {
+      assert.equal(info, null)
+    }
+  }
+
+  assert.equal(getSqlCount(), 1, '52 takedown lookups must execute only 1 lazy load SQL query')
+  assert.equal(collab.getPluginTakedown('bad-plugin')?.reason, 'policy violation')
+  const stats = collab.getPluginTakedownCacheStats()
+  assert.equal(stats.size, 1)
+  assert.equal(stats.misses, 1)
+  assert.equal(stats.hits, 52)
+
+  // Write-through takedown & restore reflect immediately with zero read queries
+  collab.setPluginTakedown('second-bad', true, {
+    reason: 'security',
+    byAccountId: 'acc_super',
+    now: 2_000,
+  })
+  resetSqlCount()
+  assert.equal(collab.isPluginTakenDown('second-bad'), true)
+  assert.equal(collab.getPluginTakedown('second-bad')?.reason, 'security')
+  assert.equal(getSqlCount(), 0)
+  assert.equal(collab.getPluginTakedownCacheStats().size, 2)
+
+  collab.setPluginTakedown('bad-plugin', false)
+  resetSqlCount()
+  assert.equal(collab.isPluginTakenDown('bad-plugin'), false)
+  assert.equal(collab.getPluginTakedown('bad-plugin'), null)
+  assert.equal(getSqlCount(), 0)
+  assert.equal(collab.getPluginTakedownCacheStats().size, 1)
+
+  // External DB mutation becomes visible after clearCaches()
+  rawDb
+    .prepare(
+      `INSERT INTO plugin_takedowns (plugin_id, reason, by_account_id, created_at)
+       VALUES ('ext-plugin', 'external', 'acc_ext', 3000)`,
+    )
+    .run()
+  collab.clearCaches()
+  assert.equal(collab.isPluginTakenDown('ext-plugin'), true)
+  assert.equal(collab.getPluginTakedown('ext-plugin')?.reason, 'external')
+})
+
+test('workspaceOwnerCache collapses repeated owner_id queries and invalidates on transfer/delete', () => {
+  const { collab, resetSqlCount, getSqlCount, getPreparedSqls } = setup()
+  const ada = collab.register('Ada', 1_000, 'secret123', 'ada-owner@example.com')
+  const bob = collab.register('Bob', 1_000, 'secret123', 'bob-owner@example.com')
+  const ws = collab.createWorkspace(ada.id, 'Owner Space')
+  collab.addMember(ada.id, ws.id, bob.id)
+
+  // Simulate cold boot
+  collab.clearCaches()
+  resetSqlCount()
+
+  for (let i = 0; i < 76; i += 1) {
+    assert.equal(collab.workspaceOwnerId(ws.id), ada.id)
+  }
+  assert.equal(getSqlCount(), 1, '76 workspaceOwnerId calls must execute only 1 SQL query')
+  assert.equal(
+    getPreparedSqls().filter((s) => s.includes('SELECT owner_id FROM workspaces WHERE id = ?')).length,
+    1,
+  )
+  const stats = collab.getWorkspaceOwnerCacheStats()
+  assert.equal(stats.size, 1)
+  assert.equal(stats.misses, 1)
+  assert.equal(stats.hits, 75)
+
+  // Ownership transfer updates cache immediately
+  collab.updateMemberRole(ada.id, ws.id, bob.id, 'owner')
+  resetSqlCount()
+  assert.equal(collab.workspaceOwnerId(ws.id), bob.id)
+  assert.equal(getSqlCount(), 0)
+
+  // Deleting workspace invalidates owner cache cleanly
+  collab.deleteWorkspace(bob.id, ws.id, 'Owner Space')
+  assert.equal(collab.workspaceOwnerId(ws.id), null)
+  assert.throws(() => collab.attach(ws.id, '/pages', 'after-delete'), /工作区不存在/)
+})
+
+test('recordPolicyCache eliminates boot-time 76x owner_id + resource_policies N+1 while preserving strict tenant isolation', () => {
+  const { collab, rawDb, resetSqlCount, getSqlCount, getSqlWrites, getPreparedSqls } = setup()
+  const ada = collab.register('Ada', 1_000, 'secret123', 'ada-policy@example.com')
+  const bob = collab.register('Bob', 1_000, 'secret123', 'bob-policy@example.com')
+  const wsA = collab.createWorkspace(ada.id, 'Space A')
+
+  // Simulate cold boot with 76 distinct record attaches in wsA
+  collab.clearCaches()
+  resetSqlCount()
+  for (let i = 0; i < 76; i += 1) {
+    collab.attach(wsA.id, '/skills', `skill_${i}`, 2_000)
+  }
+  const ownerQueries = getPreparedSqls().filter((s) => s.includes('SELECT owner_id FROM workspaces WHERE id = ?')).length
+  const crossWsQueries = getPreparedSqls().filter((s) => s.includes('workspace_id != ?')).length
+  assert.equal(ownerQueries, 1, '76 attaches must query workspace owner_id only once')
+  assert.equal(crossWsQueries, 0, 'single-workspace boot must not run 76 cross-workspace resource_policies scans')
+
+  // Re-attaching the same 76 records hits knownRecordPolicyCache with ZERO SQL reads or writes
+  resetSqlCount()
+  for (let i = 0; i < 76; i += 1) {
+    collab.attach(wsA.id, '/skills', `skill_${i}`, 3_000)
+  }
+  assert.equal(getSqlCount(), 0, 're-attaching already-known records must execute 0 SQL queries')
+  assert.equal(getSqlWrites(), 0)
+  const policyStats = collab.getRecordPolicyCacheStats()
+  assert.ok(policyStats.size > 0 && policyStats.size <= policyStats.maxSize)
+  assert.ok(policyStats.hits >= 150)
+  assert.ok(policyStats.misses >= 1)
+
+  // Strict multi-workspace tenant isolation
+  const wsB = collab.createWorkspace(bob.id, 'Space B')
+  assert.equal(collab.isRecordTakenByOtherWorkspace(wsB.id, '/skills', 'skill_0'), true)
+  assert.throws(() => collab.attach(wsB.id, '/skills', 'skill_0', 4_000), /这条记录已经属于另一个空间/)
+
+  // Attaching a new record in wsB immediately invalidates wsA's view of that record
+  assert.equal(collab.isRecordTakenByOtherWorkspace(wsA.id, '/skills', 'skill_b_only'), false)
+  collab.attach(wsB.id, '/skills', 'skill_b_only', 4_100)
+  assert.equal(collab.isRecordTakenByOtherWorkspace(wsA.id, '/skills', 'skill_b_only'), true)
+  assert.throws(() => collab.attach(wsA.id, '/skills', 'skill_b_only', 4_200), /这条记录已经属于另一个空间/)
+
+  // Detaching from wsB immediately frees the record for wsA
+  collab.detachRecord(wsB.id, '/skills', 'skill_b_only')
+  assert.equal(collab.isRecordTakenByOtherWorkspace(wsA.id, '/skills', 'skill_b_only'), false)
+  collab.attach(wsA.id, '/skills', 'skill_b_only', 4_300)
+
+  // Collection-level fast path in multi-workspace mode: wsB has no /pages yet
+  for (let i = 0; i < 20; i += 1) {
+    collab.attach(wsA.id, '/pages', `page_${i}`, 4_400)
+  }
+  resetSqlCount()
+  for (let i = 0; i < 20; i += 1) {
+    assert.equal(collab.isRecordTakenByOtherWorkspace(wsA.id, '/pages', `page_check_${i}`), false)
+  }
+  assert.equal(getSqlCount(), 0, 'collection with no other-workspace policies must stay 0 SQL on repeat checks')
+  // Once wsB attaches a /pages record, wsA immediately sees it
+  collab.attach(wsB.id, '/pages', 'page_from_b', 4_500)
+  assert.equal(collab.isRecordTakenByOtherWorkspace(wsA.id, '/pages', 'page_from_b'), true)
+
+  // Rollback inside authorization.runBatch clears optimistic policy cache so retry inserts into DB
+  assert.throws(() => {
+    collab.authorization.runBatch(() => {
+      collab.attach(wsA.id, '/pages', 'rolled_back_page', 4_600)
+      throw new Error('boom')
+    })
+  }, /boom/)
+  const afterRollback = rawDb
+    .prepare(`SELECT 1 FROM resource_policies WHERE workspace_id = ? AND collection = '/pages' AND record_id = 'rolled_back_page'`)
+    .get(wsA.id)
+  assert.equal(afterRollback, undefined)
+  collab.attach(wsA.id, '/pages', 'rolled_back_page', 4_700)
+  const afterRetry = rawDb
+    .prepare(`SELECT 1 FROM resource_policies WHERE workspace_id = ? AND collection = '/pages' AND record_id = 'rolled_back_page'`)
+    .get(wsA.id)
+  assert.ok(afterRetry, 'retry after batch rollback must persist resource_policies row')
+})
+
+test('all CollabStore caches track hits and misses accurately in get*CacheStats()', () => {
+  const { collab } = setup()
+  const ada = collab.register('Ada', 1_000, 'secret123', 'ada-stats@example.com')
+  const ws = collab.createWorkspace(ada.id, 'Stats Space')
+  const ses = collab.openSession(ada.id, 'desktop', null, 1_000)
+  collab.setActive(ada.id, ws.id)
+  collab.clearCaches()
+
+  // Warm + hit each cache once
+  assert.equal(collab.accountByToken(ses.token, 1_100)?.id, ada.id)
+  assert.equal(collab.accountByToken(ses.token, 1_200)?.id, ada.id)
+  assert.equal(collab.memberRole(ada.id, ws.id), 'owner')
+  assert.equal(collab.memberRole(ada.id, ws.id), 'owner')
+  assert.equal(collab.publicMemberProfile(ws.id, ada.id)?.name, 'Ada')
+  assert.equal(collab.publicMemberProfile(ws.id, ada.id)?.name, 'Ada')
+  assert.equal(collab.isSuperAdmin(ada.id), false)
+  assert.equal(collab.isSuperAdmin(ada.id), false)
+  assert.equal(collab.homeWorkspaceId(), null)
+  assert.equal(collab.homeWorkspaceId(), null)
+  assert.equal(collab.accountActiveWorkspace(ada.id), ws.id)
+  assert.equal(collab.accountActiveWorkspace(ada.id), ws.id)
+  assert.equal(collab.isPluginTakenDown('demo-plugin'), false)
+  assert.equal(collab.isPluginTakenDown('demo-plugin'), false)
+  assert.equal(collab.workspaceOwnerId(ws.id), ada.id)
+  assert.equal(collab.workspaceOwnerId(ws.id), ada.id)
+  assert.equal(collab.isRecordTakenByOtherWorkspace(ws.id, '/pages', 'p1'), false)
+  assert.equal(collab.isRecordTakenByOtherWorkspace(ws.id, '/pages', 'p1'), false)
+
+  const allStats = [
+    ['tokenAuthCache', collab.getTokenAuthCacheStats()],
+    ['memberRoleCache', collab.getMemberRoleCacheStats()],
+    ['memberDisplayCache', collab.getMemberDisplayCacheStats()],
+    ['accountBasicCache', collab.getAccountBasicCacheStats()],
+    ['stateValueCache', collab.getStateValueCacheStats()],
+    ['activeWorkspaceCache', collab.getActiveWorkspaceCacheStats()],
+    ['pluginTakedownCache', collab.getPluginTakedownCacheStats()],
+    ['workspaceOwnerCache', collab.getWorkspaceOwnerCacheStats()],
+    ['recordPolicyCache', collab.getRecordPolicyCacheStats()],
+  ] as const
+
+  for (const [name, stat] of allStats) {
+    assert.ok(stat.maxSize > 0, `${name}.maxSize must be positive`)
+    assert.ok(stat.hits >= 1, `${name}.hits expected >= 1, got ${stat.hits}`)
+    assert.ok(stat.misses >= 1, `${name}.misses expected >= 1, got ${stat.misses}`)
+    assert.ok(stat.size <= stat.maxSize, `${name}.size must not exceed maxSize`)
+  }
+})

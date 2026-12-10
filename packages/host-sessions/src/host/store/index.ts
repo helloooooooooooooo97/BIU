@@ -1,12 +1,15 @@
 import { biuSqlitePath, eventsSqlitePath } from '@biu/host-storage/data-dir'
+import { getObservabilityPort } from '@biu/host-runtime/ports'
 import { Service, type Context } from 'cordis'
 import {
+  type SessionEvent,
   type SessionRecord,
   type SessionStore,
   type SessionSummary,
   lastSpokenAt,
   sessionDisplayTitle,
 } from '@biu/types/session'
+import { findOpenTurnStep, findOrphanToolCalls } from '../session-heal.ts'
 import {
   SESSION_DIRTY_SEQS,
   SESSION_FORCE_REPLACE,
@@ -14,6 +17,23 @@ import {
 } from './sqlite-session-store.ts'
 
 export { SESSION_DIRTY_SEQS, SESSION_FORCE_REPLACE, type SessionSummaryFilter }
+
+type ExtendedSessionStore = SessionStore & {
+  loadMany?(ids: string[]): Promise<Map<string, SessionRecord>>
+  findHealCandidateIds?(): Promise<string[]>
+  loadEventsAfter?(
+    sessionId: string,
+    sinceSeq: number,
+  ): Promise<
+    | {
+        meta: Omit<SessionRecord, 'events'>
+        events: SessionEvent[]
+        totalEvents: number
+        latestSeq: number
+      }
+    | undefined
+  >
+}
 
 function toSummary(record: SessionRecord, updatedAt?: number): SessionSummary {
   const touched = updatedAt ?? record.events.at(-1)?.ts ?? 0
@@ -41,6 +61,31 @@ export class MemorySessionStore implements SessionStore {
 
   async load(id: string) {
     return this.records.get(id)
+  }
+
+  async loadMany(ids: string[]): Promise<Map<string, SessionRecord>> {
+    const out = new Map<string, SessionRecord>()
+    for (const id of ids) {
+      const record = this.records.get(id)
+      if (record) out.set(id, record)
+    }
+    return out
+  }
+
+  async findHealCandidateIds(): Promise<string[]> {
+    const out: string[] = []
+    for (const [id, record] of this.records) {
+      const { openTurn, openStep } = findOpenTurnStep(record.events)
+      if (
+        openTurn !== null ||
+        openStep !== null ||
+        record.events.some((event) => event.type === 'tool/result' && event.partial) ||
+        findOrphanToolCalls(record.events).length > 0
+      ) {
+        out.push(id)
+      }
+    }
+    return out
   }
 
   async loadEvent(id: string, seq: number) {
@@ -74,15 +119,42 @@ export class MemorySessionStore implements SessionStore {
 }
 
 export class SessionStoreService extends Service implements SessionStore {
+  loadEventsAfter?: ExtendedSessionStore['loadEventsAfter']
+
   constructor(
     ctx: Context,
     private inner: SessionStore,
   ) {
     super(ctx, 'sessionStore')
+    const ext = inner as ExtendedSessionStore
+    if (typeof ext.loadEventsAfter === 'function') {
+      this.loadEventsAfter = (sessionId, sinceSeq) => ext.loadEventsAfter!(sessionId, sinceSeq)
+    }
   }
 
   load(id: string) {
     return this.inner.load(id)
+  }
+
+  async loadMany(ids: string[]): Promise<Map<string, SessionRecord>> {
+    const ext = this.inner as ExtendedSessionStore
+    if (typeof ext.loadMany === 'function') {
+      return ext.loadMany(ids)
+    }
+    const out = new Map<string, SessionRecord>()
+    for (const id of ids) {
+      const record = await this.inner.load(id)
+      if (record) out.set(id, record)
+    }
+    return out
+  }
+
+  async findHealCandidateIds(): Promise<string[] | undefined> {
+    const ext = this.inner as ExtendedSessionStore
+    if (typeof ext.findHealCandidateIds === 'function') {
+      return ext.findHealCandidateIds()
+    }
+    return undefined
   }
 
   save(record: SessionRecord) {
@@ -123,17 +195,25 @@ export async function apply(
   ctx: Context,
   config: { driver?: SessionStoreDriver; path?: string; eventsPath?: string } = {},
 ) {
-  const envDriver = process.env.CORDIS_SESSION_STORE as SessionStoreDriver | undefined
-  const driver = config.driver ?? (envDriver === 'memory' || envDriver === 'sqlite' ? envDriver : 'sqlite')
-  const sqlitePath = config.path ?? biuSqlitePath()
-  const eventsPath = config.eventsPath ?? (config.path ? undefined : eventsSqlitePath())
+  const run = async () => {
+    const envDriver = process.env.CORDIS_SESSION_STORE as SessionStoreDriver | undefined
+    const driver = config.driver ?? (envDriver === 'memory' || envDriver === 'sqlite' ? envDriver : 'sqlite')
+    const sqlitePath = config.path ?? biuSqlitePath()
+    const eventsPath = config.eventsPath ?? (config.path ? undefined : eventsSqlitePath())
 
-  let inner: SessionStore
-  if (driver === 'memory') {
-    inner = new MemorySessionStore()
-  } else {
-    const { ensureSqliteSessionStore } = await import('./sqlite-session-store.ts')
-    inner = await ensureSqliteSessionStore(sqlitePath, eventsPath)
+    let inner: SessionStore
+    if (driver === 'memory') {
+      inner = new MemorySessionStore()
+    } else {
+      const { ensureSqliteSessionStore } = await import('./sqlite-session-store.ts')
+      inner = await ensureSqliteSessionStore(sqlitePath, eventsPath)
+    }
+    new SessionStoreService(ctx, inner)
   }
-  new SessionStoreService(ctx, inner)
+  const obs = getObservabilityPort(ctx)
+  if (obs?.runWithObsContext) {
+    await obs.runWithObsContext('boot:sessions', run)
+  } else {
+    await run()
+  }
 }

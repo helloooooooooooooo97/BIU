@@ -132,6 +132,31 @@ test('B4: concurrent list/scan/match queries across different workspaces never c
         { id: 'p1', title: 'Bob Page in Workspace B' },
       ],
     )
+
+    // Verify visibleCache hit/miss tracking: 2 cold misses (wsA + wsB) + 1 warm hit (wsB)
+    const queryEngine = (db as unknown as {
+      queryEngine: {
+        getVisibleCacheStats: () => { size: number; maxSize: number; hits: number; misses: number }
+        clearVisibleCaches: (targetPath?: string, workspaceId?: string) => void
+      }
+    }).queryEngine
+    const statsBeforeInvalidate = queryEngine.getVisibleCacheStats()
+    assert.equal(statsBeforeInvalidate.size, 2)
+    assert.equal(statsBeforeInvalidate.misses, 2)
+    assert.equal(statsBeforeInvalidate.hits, 1)
+
+    // Another warm read in wsA increments hits to 2
+    await runWithAccount(alice.id, () => runWithRequestWorkspace(wsA.id, () => db.list('/pages')))
+    assert.equal(queryEngine.getVisibleCacheStats().hits, 2)
+    assert.equal(queryEngine.getVisibleCacheStats().misses, 2)
+
+    // Invalidating wsA causes next wsA read to miss while wsB remains cached
+    queryEngine.clearVisibleCaches('/pages', wsA.id)
+    await runWithAccount(alice.id, () => runWithRequestWorkspace(wsA.id, () => db.list('/pages')))
+    await runWithAccount(bob.id, () => runWithRequestWorkspace(wsB.id, () => db.list('/pages')))
+    const statsAfter = queryEngine.getVisibleCacheStats()
+    assert.equal(statsAfter.misses, 3)
+    assert.equal(statsAfter.hits, 3)
   } finally {
     await ctx.fiber.dispose()
   }

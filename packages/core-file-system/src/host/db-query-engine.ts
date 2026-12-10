@@ -201,6 +201,8 @@ export class DatabaseQueryEngine {
   private inflightScans = new Map<string, Promise<DbRecord[]>>()
   private inflightVisible = new Map<string, Promise<VisibleSortedPack>>()
   private visibleCache = new BoundedMap<string, VisibleSortedPack>(VISIBLE_CACHE_CAPACITY)
+  private visibleCacheHits = 0
+  private visibleCacheMisses = 0
   private visibleGen = 0
   private visibleGlobalGen = 0
   private visibleGenByWorkspace = new BoundedMap<string, number>(4096)
@@ -211,8 +213,13 @@ export class DatabaseQueryEngine {
     return this.visibleGen
   }
 
-  getVisibleCacheStats(): { size: number; maxSize: number } {
-    return { size: this.visibleCache.size, maxSize: this.visibleCache.maxSize }
+  getVisibleCacheStats(): { size: number; maxSize: number; hits: number; misses: number } {
+    return {
+      size: this.visibleCache.size,
+      maxSize: this.visibleCache.maxSize,
+      hits: this.visibleCacheHits,
+      misses: this.visibleCacheMisses,
+    }
   }
 
   private workspaceGen(workspaceId: string) {
@@ -427,7 +434,11 @@ export class DatabaseQueryEngine {
     const key = `${spec.path}\t${actorWorkspaceId}\t${actorKey}\t${load.trash ? 1 : 0}\t${load.q ?? ''}\t${overlay ? 1 : 0}\t${JSON.stringify(load.filter ?? {})}\t${(load.ids ?? []).join(',')}\t${JSON.stringify(rules)}`
     if (!bypassCache) {
       const cached = this.visibleCache.get(key)
-      if (cached) return cached
+      if (cached) {
+        this.visibleCacheHits += 1
+        return cached
+      }
+      this.visibleCacheMisses += 1
     }
     return shareInflight(this.inflightVisible, key, async () => {
       const globalGen = this.visibleGlobalGen

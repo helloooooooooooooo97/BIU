@@ -141,6 +141,9 @@ export class AuthorizationService {
         } catch {
           /* ignore */
         }
+        this.pendingBatchInvalidations.clear()
+        this.scans.clear()
+        this.notifyInvalidators()
       }
       throw error
     } finally {

@@ -446,6 +446,10 @@ export class SessionsService extends Service {
   >()
   private cacheBytes = new Map<string, number>()
   private totalCacheBytes = 0
+  private cacheHits = 0
+  private cacheMisses = 0
+  private disposed = false
+  private healInFlight: Promise<void> | null = null
   private transientSeq = -1_000_000
   private defaultSessionPromise: Promise<string> | null = null
   private autoRenaming = new Set<string>()
@@ -537,11 +541,14 @@ export class SessionsService extends Service {
         }
       })
       return () => {
+        this.disposed = true
         offStatus()
         for (const [id, timer] of this.persistTimers) {
           clearTimeout(timer)
           const record = this.cache.get(id)
-          if (record) void this.saveRecord(record).catch(() => undefined)
+          if (record) {
+            void this.runWithObs('sessions:persist', () => this.saveRecord(record)).catch(() => undefined)
+          }
         }
         this.persistTimers.clear()
       }
@@ -582,10 +589,7 @@ export class SessionsService extends Service {
           cacheEntries: this.cache.size,
           cacheBytes: this.totalCacheBytes,
         })),
-        obs.registerCacheStat('sessions.cache', () => ({
-          size: this.cache.size,
-          maxSize: sessionCacheMaxEntries(),
-        })),
+        obs.registerCacheStat('sessions.cache', () => this.getCacheStats()),
       ]
       detachObs = () => {
         for (const dispose of disposers) dispose()
@@ -660,6 +664,23 @@ export class SessionsService extends Service {
     }
   }
 
+  private runWithObs<T>(label: string, fn: () => T): T {
+    const obs = getObservabilityPort(this.ctx)
+    if (obs?.runWithObsContext) {
+      return obs.runWithObsContext(label, fn)
+    }
+    return fn()
+  }
+
+  getCacheStats(): { size: number; maxSize: number; hits: number; misses: number } {
+    return {
+      size: this.cache.size,
+      maxSize: sessionCacheMaxEntries(),
+      hits: this.cacheHits,
+      misses: this.cacheMisses,
+    }
+  }
+
   /** 同步读缓存（Agent 工具解析会话项目根时用）。 */
   peek(id: string) {
     return this.cache.get(id)
@@ -668,9 +689,11 @@ export class SessionsService extends Service {
   async get(id: string) {
     const hit = this.cache.get(id)
     if (hit) {
+      this.cacheHits += 1
       this.setCache(id, hit)
       return hit
     }
+    this.cacheMisses += 1
     const loaded = await this.ctx.sessionStore.load(id)
     if (!loaded) return loaded
     const healed = await this.healOpenTurnsOnLoad(loaded)
@@ -683,9 +706,11 @@ export class SessionsService extends Service {
   async getEvent(id: string, seq: number): Promise<SessionEvent | undefined> {
     const hit = this.cache.get(id)
     if (hit) {
+      this.cacheHits += 1
       return hit.events.find((event) => event.seq === seq)
     }
     if (typeof this.ctx.sessionStore.loadEvent === 'function') {
+      this.cacheMisses += 1
       return this.ctx.sessionStore.loadEvent(id, seq)
     }
     const loaded = await this.get(id)
@@ -710,6 +735,7 @@ export class SessionsService extends Service {
   > {
     const hit = this.cache.get(id)
     if (hit) {
+      this.cacheHits += 1
       const { events, ...meta } = hit
       const filtered: SessionEvent[] = []
       let latestSeq = -1
@@ -742,9 +768,11 @@ export class SessionsService extends Service {
     }
     const storeLike = this.ctx.sessionStore as unknown as IncrementalStore
     if (typeof storeLike.loadEventsAfter === 'function') {
+      this.cacheMisses += 1
       return storeLike.loadEventsAfter(id, afterSeq)
     }
     if (typeof storeLike.inner?.loadEventsAfter === 'function') {
+      this.cacheMisses += 1
       return storeLike.inner.loadEventsAfter(id, afterSeq)
     }
     const loaded = await this.get(id)
@@ -766,30 +794,107 @@ export class SessionsService extends Service {
     return record
   }
 
-  /** 启动时把磁盘上崩溃残留的 partial / 未闭合 turn 一次修完并写回。 */
+  /**
+   * 启动时把磁盘上崩溃残留的 partial / 未闭合 turn 修完并写回。
+   * 优先通过单次轻量索引扫描只捞取需要修复的候选会话，并以批量查询加载，
+   * 避免启动时把全库空闲历史会话逐条加载并重放事件流。
+   */
   async healPersistedLogs() {
-    let ids: string[] = []
-    try {
-      ids = await this.list()
-    } catch {
-      return
-    }
-    for (const id of ids) {
-      // 让出事件循环，登录和第一次打开会话不用等全部日志修完。
+    if (this.healInFlight) return this.healInFlight
+    const task = this.runWithObs('boot:sessions', async () => {
+      if (this.disposed) return
+      // 让出事件循环，登录和第一次打开会话不用等启动扫描完成。
       await new Promise((resolve) => setImmediate(resolve))
-      const wasCached = this.cache.has(id)
-      try {
-        await this.get(id)
-      } catch {
-        /* 单条坏日志不挡启动 */
-      } finally {
-        // 启动修复不应把全库历史会话常驻堆内存，未处于活跃态的会话立即释放
-        if (!wasCached && !this.persistTimers.has(id)) {
-          const busy = Boolean(this.agents?.isBusy?.(id))
-          if (!busy) this.deleteCache(id)
+      if (this.disposed) return
+
+      type BatchHealStore = {
+        findHealCandidateIds?: () => Promise<string[] | undefined>
+        loadMany?: (ids: string[]) => Promise<Map<string, SessionRecord>>
+      }
+      const storeLike = this.ctx.sessionStore as unknown as BatchHealStore
+
+      let candidateIds: string[] | undefined
+      if (typeof storeLike.findHealCandidateIds === 'function') {
+        try {
+          candidateIds = await storeLike.findHealCandidateIds()
+        } catch {
+          return
         }
       }
-    }
+
+      if (candidateIds === undefined) {
+        try {
+          candidateIds = await this.list()
+        } catch {
+          return
+        }
+      }
+
+      if (this.disposed || candidateIds.length === 0) return
+
+      const healColdRecord = async (record: SessionRecord) => {
+        if (this.disposed) return
+        if (this.cache.has(record.id) || this.persistTimers.has(record.id) || this.agents?.isBusy?.(record.id)) {
+          return
+        }
+        const rebuilt = rebuildHealedEvents(record.events)
+        if (!rebuilt) return
+        if (this.disposed || this.cache.has(record.id) || this.persistTimers.has(record.id) || this.agents?.isBusy?.(record.id)) {
+          return
+        }
+        record.events = rebuilt
+        markForceReplace(record)
+        this.evictDerivedCaches(record.id)
+        await this.saveRecord(record)
+        this.ctx.logger('sessions').info(
+          `healed interrupted session log session=${record.id} events=${rebuilt.length}`,
+        )
+      }
+
+      const HEAL_BATCH_SIZE = 16
+      for (let offset = 0; offset < candidateIds.length; offset += HEAL_BATCH_SIZE) {
+        if (this.disposed) return
+        if (offset > 0) {
+          await new Promise((resolve) => setImmediate(resolve))
+          if (this.disposed) return
+        }
+        const batchIds = candidateIds
+          .slice(offset, offset + HEAL_BATCH_SIZE)
+          .filter((id) => !this.cache.has(id) && !this.persistTimers.has(id) && !this.agents?.isBusy?.(id))
+        if (batchIds.length === 0) continue
+
+        if (typeof storeLike.loadMany === 'function') {
+          try {
+            const loaded = await storeLike.loadMany(batchIds)
+            for (const record of loaded.values()) {
+              try {
+                await healColdRecord(record)
+              } catch {
+                /* 单条坏日志不挡启动 */
+              }
+            }
+            continue
+          } catch {
+            /* 批量读取中存在单条坏记录时退回逐条容错加载 */
+          }
+        }
+
+        for (const id of batchIds) {
+          if (this.disposed) return
+          if (this.cache.has(id) || this.persistTimers.has(id) || this.agents?.isBusy?.(id)) continue
+          try {
+            const record = await this.ctx.sessionStore.load(id)
+            if (record) await healColdRecord(record)
+          } catch {
+            /* 单条坏日志不挡启动 */
+          }
+        }
+      }
+    }).finally(() => {
+      if (this.healInFlight === task) this.healInFlight = null
+    })
+    this.healInFlight = task
+    return task
   }
 
   /**
@@ -1393,6 +1498,7 @@ export class SessionsService extends Service {
   peekSummary(id: string): SessionSummary | null {
     const cached = this.cache.get(id)
     if (cached) {
+      this.cacheHits += 1
       return {
         id: cached.id,
         version: cached.version,
@@ -1404,6 +1510,7 @@ export class SessionsService extends Service {
         ...(cached.config ? { config: cached.config } : {}),
       }
     }
+    this.cacheMisses += 1
     return this.ctx.sessionStore.peekSummary?.(id) ?? null
   }
 
@@ -1497,7 +1604,7 @@ export class SessionsService extends Service {
       setTimeout(() => {
         this.persistTimers.delete(id)
         const record = this.cache.get(id)
-        if (record) void this.persist(record)
+        if (record) void this.runWithObs('sessions:persist', () => this.persist(record))
       }, STREAM_PERSIST_MS),
     )
   }
@@ -1575,6 +1682,14 @@ export const name = 'sessions'
 export const inject = ['sessionStore']
 
 export function apply(ctx: Context) {
-  const sessions = new SessionsService(ctx)
-  void sessions.healPersistedLogs()
+  const run = () => {
+    const sessions = new SessionsService(ctx)
+    void sessions.healPersistedLogs()
+  }
+  const obs = getObservabilityPort(ctx)
+  if (obs?.runWithObsContext) {
+    obs.runWithObsContext('boot:sessions', run)
+  } else {
+    run()
+  }
 }

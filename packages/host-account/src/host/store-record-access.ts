@@ -34,14 +34,7 @@ export class RecordAccessStore {
   }
 
   isRecordTakenByOtherWorkspace(workspaceId: string, collection: string, recordId: string): boolean {
-    if (!workspaceId || !collection || !recordId) return false
-    const elsewhere = this.db
-      .prepare(
-        `SELECT 1 FROM resource_policies
-         WHERE collection = ? AND record_id = ? AND workspace_id != ? LIMIT 1`,
-      )
-      .get(collection, recordId, workspaceId)
-    return Boolean(elsewhere)
+    return this.core.isRecordTakenByOtherWorkspace(workspaceId, collection, recordId)
   }
 
   attach(
@@ -51,15 +44,16 @@ export class RecordAccessStore {
     now = Date.now(),
     policy: ResourcePolicyInput = {},
   ) {
-    const owner = this.db.prepare('SELECT owner_id FROM workspaces WHERE id = ?').get(workspaceId) as
-      | { owner_id: string }
-      | undefined
-    if (!owner) throw new CollabError('工作区不存在', 404)
+    const ownerId = this.core.getWorkspaceOwnerId(workspaceId)
+    if (ownerId === null) throw new CollabError('工作区不存在', 404)
     if (collection === '/plugins' && isRegisteredBuiltinPlugin(recordId)) return
     const caller = currentAccountId()
-    const recordOwner = caller || owner.owner_id
+    const recordOwner = caller || ownerId
     if (this.isRecordTakenByOtherWorkspace(workspaceId, collection, recordId)) {
       throw new CollabError('这条记录已经属于另一个空间', 409)
+    }
+    if (this.core.hasKnownRecordPolicy(workspaceId, collection, recordId)) {
+      return
     }
     this.core.authorization.attach(
       { type: 'account', accountId: recordOwner, workspaceId },
@@ -67,6 +61,7 @@ export class RecordAccessStore {
       policy,
       now,
     )
+    this.core.noteRecordPolicyAttached(workspaceId, collection, recordId)
   }
 
   /** 以显式 owner 挂载记录归属与策略（用于 /views 视图创建与默认种子视图懒初始化）。 */
@@ -79,18 +74,20 @@ export class RecordAccessStore {
     now = Date.now(),
   ) {
     if (!workspaceId || !collection || !recordId) return
-    const ownerRow = this.db.prepare('SELECT owner_id FROM workspaces WHERE id = ?').get(workspaceId) as
-      | { owner_id: string }
-      | undefined
-    if (!ownerRow) return
-    const recordOwner = ownerAccountId.trim() || ownerRow.owner_id
+    const ownerId = this.core.getWorkspaceOwnerId(workspaceId)
+    if (ownerId === null) return
+    const recordOwner = ownerAccountId.trim() || ownerId
     if (!recordOwner) return
+    if (this.core.hasKnownRecordPolicy(workspaceId, collection, recordId)) {
+      return
+    }
     this.core.authorization.attach(
       { type: 'account', accountId: recordOwner, workspaceId },
       { type: 'record', workspaceId, collection, recordId },
       policy,
       now,
     )
+    this.core.noteRecordPolicyAttached(workspaceId, collection, recordId)
   }
 
   /** 移除记录在工作区内的归属、策略与定向授权（用于删除视图等硬删场景）。 */
@@ -105,6 +102,7 @@ export class RecordAccessStore {
     this.db
       .prepare('DELETE FROM resource_policies WHERE workspace_id = ? AND collection = ? AND record_id = ?')
       .run(workspaceId, collection, recordId)
+    this.core.noteRecordPolicyDetached(workspaceId, collection, recordId)
     this.core.authorization.invalidate(workspaceId, collection, recordId)
   }
 

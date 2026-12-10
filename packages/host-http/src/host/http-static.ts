@@ -333,6 +333,7 @@ export async function serveStatic(
               return await encodeHttpPayloadAsync(data, type, acceptEncoding, {
                 cacheKey,
                 staticQuality: 6,
+                skipMissCount: Boolean(preferred),
               })
             } finally {
               if (inFlightHashedAssets.get(flightKey) === job) {

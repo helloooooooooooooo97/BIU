@@ -521,3 +521,101 @@ test('SqliteSessionStore open and reopen produce zero SQLite exec errors', async
     setSqliteObserver(null)
   }
 })
+
+test('SqliteSessionStore.findHealCandidateIds and loadMany avoid N+1 queries across many sessions', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'biu-session-batch-heal-'))
+  dirs.push(dir)
+  const biuPath = join(dir, 'biu.sqlite')
+  const eventsPath = join(dir, 'events.sqlite')
+  const store = await ensureSqliteSessionStore(biuPath, eventsPath)
+  try {
+    for (let i = 0; i < 37; i += 1) {
+      await store.save({
+        id: `healthy-${i}`,
+        version: SESSION_FORMAT_VERSION,
+        events: [
+          { seq: 0, ts: 1000 + i, type: 'session/open', version: SESSION_FORMAT_VERSION },
+          { seq: 1, ts: 1001 + i, type: 'turn/start', turn: 1 },
+          { seq: 2, ts: 1002 + i, type: 'step/start', turn: 1, step: 0 },
+          {
+            seq: 3,
+            ts: 1003 + i,
+            type: 'assistant/message',
+            text: '',
+            tool_calls: [{ id: `c-${i}`, name: 'bash', arguments: '{}' }],
+          },
+          { seq: 4, ts: 1004 + i, type: 'tool/result', id: `c-${i}`, name: 'bash', ok: true, detail: 'ok' },
+          { seq: 5, ts: 1005 + i, type: 'step/end', turn: 1, step: 0 },
+          { seq: 6, ts: 1006 + i, type: 'turn/end', turn: 1, reason: 'complete' },
+        ],
+      })
+    }
+
+    await store.save({
+      id: 'crashed-open-turn',
+      version: SESSION_FORMAT_VERSION,
+      events: [
+        { seq: 0, ts: 2000, type: 'session/open', version: SESSION_FORMAT_VERSION },
+        { seq: 1, ts: 2001, type: 'turn/start', turn: 1 },
+        { seq: 2, ts: 2002, type: 'step/start', turn: 1, step: 0 },
+        { seq: 3, ts: 2003, type: 'user/message', text: 'still running', kind: 'wake' },
+      ],
+    })
+    await store.save({
+      id: 'crashed-partial-tool',
+      version: SESSION_FORMAT_VERSION,
+      events: [
+        { seq: 0, ts: 2100, type: 'session/open', version: SESSION_FORMAT_VERSION },
+        {
+          seq: 1,
+          ts: 2101,
+          type: 'assistant/message',
+          text: '',
+          tool_calls: [{ id: 'p1', name: 'bash', arguments: '{}' }],
+        },
+        { seq: 2, ts: 2102, type: 'tool/result', id: 'p1', name: 'bash', ok: true, detail: 'streaming', partial: true },
+      ],
+    })
+    await store.save({
+      id: 'crashed-orphan-call',
+      version: SESSION_FORMAT_VERSION,
+      events: [
+        { seq: 0, ts: 2200, type: 'session/open', version: SESSION_FORMAT_VERSION },
+        {
+          seq: 1,
+          ts: 2201,
+          type: 'assistant/message',
+          text: '',
+          tool_calls: [{ id: 'o1', name: 'read', arguments: '{}' }],
+        },
+      ],
+    })
+
+    const sqlLog: SqlMetricEvent[] = []
+    setSqliteObserver((ev) => sqlLog.push(ev))
+    try {
+      const candidates = await store.findHealCandidateIds()
+      assert.equal(sqlLog.length, 1, `findHealCandidateIds must run in 1 SQL query, got ${sqlLog.length}`)
+      assert.deepEqual(
+        new Set(candidates),
+        new Set(['crashed-open-turn', 'crashed-partial-tool', 'crashed-orphan-call']),
+      )
+
+      sqlLog.length = 0
+      const batch = await store.loadMany(candidates)
+      assert.equal(sqlLog.length, 2, `loadMany must run 1 agents + 1 events batch query, got ${sqlLog.length}`)
+      assert.equal(batch.size, 3)
+      assert.equal(batch.get('crashed-open-turn')?.events.length, 4)
+      assert.equal(batch.get('crashed-partial-tool')?.events.length, 3)
+      assert.equal(batch.get('crashed-orphan-call')?.events.length, 2)
+      assert.deepEqual(
+        batch.get('crashed-open-turn')?.events.map((e) => e.seq),
+        [0, 1, 2, 3],
+      )
+    } finally {
+      setSqliteObserver(null)
+    }
+  } finally {
+    store.close()
+  }
+})

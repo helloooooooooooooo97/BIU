@@ -11,7 +11,7 @@ import {
 } from '@biu/host-runtime/ports'
 import { emitTenantRevoked } from '@biu/host-runtime/tenant-state'
 import { CollabError, CollabStore } from './store.ts'
-import { setBounded } from './store-core.ts'
+import { setBounded, type CacheStatsSnapshot } from './store-core.ts'
 import type { AuthorizationService } from './authorization.ts'
 import { workspaceMembersCollection } from './workspace-members-collection.ts'
 
@@ -42,6 +42,8 @@ export class AccountService extends Service implements AccountServicePort {
   authorization: AuthorizationService
   private db: AccountSqliteDb
   private readonly cloudWorkspacesCache = new Map<string, CloudWorkspacesCacheEntry>()
+  private cloudWorkspacesCacheHits = 0
+  private cloudWorkspacesCacheMisses = 0
   private readonly cloudWorkspacesGen = new Map<string, number>()
   private readonly cloudWorkspacesInFlight = new Map<string, Promise<CloudWorkspacesCacheEntry | null>>()
   private globalCloudWorkspacesGen = 0
@@ -108,6 +110,9 @@ export class AccountService extends Service implements AccountServicePort {
         obs.registerCacheStat('account.stateValueCache', () => this.store.getStateValueCacheStats()),
         obs.registerCacheStat('account.activeWorkspaceCache', () => this.store.getActiveWorkspaceCacheStats()),
         obs.registerCacheStat('account.cloudWorkspacesCache', () => this.getCloudWorkspacesCacheStats()),
+        obs.registerCacheStat('account.pluginTakedownCache', () => this.store.getPluginTakedownCacheStats()),
+        obs.registerCacheStat('account.workspaceOwnerCache', () => this.store.getWorkspaceOwnerCacheStats()),
+        obs.registerCacheStat('account.recordPolicyCache', () => this.store.getRecordPolicyCacheStats()),
       ]
       detachObs = () => {
         for (const dispose of disposers) dispose()
@@ -139,8 +144,13 @@ export class AccountService extends Service implements AccountServicePort {
     return this.db
   }
 
-  getCloudWorkspacesCacheStats(): { size: number; maxSize: number } {
-    return { size: this.cloudWorkspacesCache.size, maxSize: CLOUD_WORKSPACES_CACHE_MAX_ENTRIES }
+  getCloudWorkspacesCacheStats(): CacheStatsSnapshot {
+    return {
+      size: this.cloudWorkspacesCache.size,
+      maxSize: CLOUD_WORKSPACES_CACHE_MAX_ENTRIES,
+      hits: this.cloudWorkspacesCacheHits,
+      misses: this.cloudWorkspacesCacheMisses,
+    }
   }
 
   private cloudWorkspacesKey(accountId: string, origin: string, remoteAccountId: string): string {
@@ -156,7 +166,10 @@ export class AccountService extends Service implements AccountServicePort {
     origin: string,
     remoteAccountId: string,
   ): CloudWorkspacesCacheEntry | undefined {
-    return this.cloudWorkspacesCache.get(this.cloudWorkspacesKey(accountId, origin, remoteAccountId))
+    const entry = this.cloudWorkspacesCache.get(this.cloudWorkspacesKey(accountId, origin, remoteAccountId))
+    if (entry !== undefined) this.cloudWorkspacesCacheHits += 1
+    else this.cloudWorkspacesCacheMisses += 1
+    return entry
   }
 
   setCloudWorkspacesCache(

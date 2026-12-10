@@ -29,7 +29,13 @@ import {
   type SyncOp,
   type Workspace,
 } from './store-types.ts'
-import { HOT_CACHE_MAX_ENTRIES, StoreCore, TOKEN_AUTH_CACHE_MAX_ENTRIES } from './store-core.ts'
+import {
+  HOT_CACHE_MAX_ENTRIES,
+  RECORD_POLICY_CACHE_MAX_ENTRIES,
+  StoreCore,
+  TOKEN_AUTH_CACHE_MAX_ENTRIES,
+  type CacheStatsSnapshot,
+} from './store-core.ts'
 import { AuthSessionStore } from './store-auth-sessions.ts'
 import { WorkspaceMemberStore } from './store-workspaces-members.ts'
 import { PluginStore } from './store-plugins.ts'
@@ -101,28 +107,83 @@ export class CollabStore {
     this.accessRequests = new AccessRequestStore(this.core)
   }
 
-  getTokenAuthCacheStats(): { size: number; maxSize: number } {
-    return { size: this.core.tokenAuthCache.size, maxSize: TOKEN_AUTH_CACHE_MAX_ENTRIES }
+  getTokenAuthCacheStats(): CacheStatsSnapshot {
+    return {
+      size: this.core.tokenAuthCache.size,
+      maxSize: TOKEN_AUTH_CACHE_MAX_ENTRIES,
+      hits: this.core.tokenAuthCacheHits,
+      misses: this.core.tokenAuthCacheMisses,
+    }
   }
 
-  getMemberRoleCacheStats(): { size: number; maxSize: number } {
-    return { size: this.core.memberRoleCache.size, maxSize: HOT_CACHE_MAX_ENTRIES }
+  getMemberRoleCacheStats(): CacheStatsSnapshot {
+    return {
+      size: this.core.memberRoleCache.size,
+      maxSize: HOT_CACHE_MAX_ENTRIES,
+      hits: this.core.memberRoleCacheHits,
+      misses: this.core.memberRoleCacheMisses,
+    }
   }
 
-  getMemberDisplayCacheStats(): { size: number; maxSize: number } {
-    return { size: this.core.memberDisplayCache.size, maxSize: HOT_CACHE_MAX_ENTRIES }
+  getMemberDisplayCacheStats(): CacheStatsSnapshot {
+    return {
+      size: this.core.memberDisplayCache.size,
+      maxSize: HOT_CACHE_MAX_ENTRIES,
+      hits: this.core.memberDisplayCacheHits,
+      misses: this.core.memberDisplayCacheMisses,
+    }
   }
 
-  getAccountBasicCacheStats(): { size: number; maxSize: number } {
-    return { size: this.core.accountBasicCache.size, maxSize: HOT_CACHE_MAX_ENTRIES }
+  getAccountBasicCacheStats(): CacheStatsSnapshot {
+    return {
+      size: this.core.accountBasicCache.size,
+      maxSize: HOT_CACHE_MAX_ENTRIES,
+      hits: this.core.accountBasicCacheHits,
+      misses: this.core.accountBasicCacheMisses,
+    }
   }
 
-  getStateValueCacheStats(): { size: number; maxSize: number } {
-    return { size: this.core.stateValueCache.size, maxSize: HOT_CACHE_MAX_ENTRIES }
+  getStateValueCacheStats(): CacheStatsSnapshot {
+    return {
+      size: this.core.stateValueCache.size,
+      maxSize: HOT_CACHE_MAX_ENTRIES,
+      hits: this.core.stateValueCacheHits,
+      misses: this.core.stateValueCacheMisses,
+    }
   }
 
-  getActiveWorkspaceCacheStats(): { size: number; maxSize: number } {
-    return { size: this.core.accountActiveWorkspaceCache.size, maxSize: HOT_CACHE_MAX_ENTRIES }
+  getActiveWorkspaceCacheStats(): CacheStatsSnapshot {
+    return {
+      size: this.core.accountActiveWorkspaceCache.size,
+      maxSize: HOT_CACHE_MAX_ENTRIES,
+      hits: this.core.accountActiveWorkspaceCacheHits,
+      misses: this.core.accountActiveWorkspaceCacheMisses,
+    }
+  }
+
+  getPluginTakedownCacheStats(): CacheStatsSnapshot {
+    return this.plugins.getPluginTakedownCacheStats()
+  }
+
+  getWorkspaceOwnerCacheStats(): CacheStatsSnapshot {
+    return {
+      size: this.core.workspaceOwnerCache.size,
+      maxSize: HOT_CACHE_MAX_ENTRIES,
+      hits: this.core.workspaceOwnerCacheHits,
+      misses: this.core.workspaceOwnerCacheMisses,
+    }
+  }
+
+  getRecordPolicyCacheStats(): CacheStatsSnapshot {
+    return {
+      size:
+        this.core.recordTakenCache.size +
+        this.core.collectionHasOtherPolicyCache.size +
+        this.core.knownRecordPolicyCache.size,
+      maxSize: RECORD_POLICY_CACHE_MAX_ENTRIES,
+      hits: this.core.recordPolicyCacheHits,
+      misses: this.core.recordPolicyCacheMisses,
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -196,6 +257,15 @@ export class CollabStore {
 
   clearCaches() {
     this.core.clearAllCaches()
+    this.plugins.invalidateTakedownCache()
+  }
+
+  invalidateWorkspaceCaches(workspaceId: string) {
+    this.core.invalidateWorkspaceCaches(workspaceId)
+  }
+
+  invalidateRemoteRecordPolicyCaches(workspaceId: string, collection: string, recordId?: string) {
+    this.core.invalidateRemoteRecordPolicyCaches(workspaceId, collection, recordId)
   }
 
   flushLastSeenUpdates() {

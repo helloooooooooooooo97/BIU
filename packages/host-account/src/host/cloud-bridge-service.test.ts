@@ -288,11 +288,17 @@ test('DesktopCloudBridgeService caches workspace_place, configuredCloudOrigin, a
   const dir = mkdtempSync(join(tmpdir(), 'biu-cloud-bridge-cache-'))
   dirs.push(dir)
 
-  const registeredCaches = new Map<string, () => { size: number; maxSize: number }>()
+  const registeredCaches = new Map<
+    string,
+    () => { size: number; maxSize: number; hits?: number; misses?: number }
+  >()
   const ctx = new Context()
   ctx.provide('observability')
   ctx.set('observability', {
-    registerCacheStat(name: string, fn: () => { size: number; maxSize: number }) {
+    registerCacheStat(
+      name: string,
+      fn: () => { size: number; maxSize: number; hits?: number; misses?: number },
+    ) {
       registeredCaches.set(name, fn)
       return () => registeredCaches.delete(name)
     },
@@ -303,7 +309,7 @@ test('DesktopCloudBridgeService caches workspace_place, configuredCloudOrigin, a
     await ctx.plugin(account, { sqlitePath: join(dir, 'cache.sqlite') })
     await ctx.plugin(desktopCloudLink)
 
-    // All new caches are registered with observability
+    // All account & cloudBridge caches are registered with observability and expose hits/misses
     for (const cacheName of [
       'account.tokenAuthCache',
       'account.memberRoleCache',
@@ -312,11 +318,34 @@ test('DesktopCloudBridgeService caches workspace_place, configuredCloudOrigin, a
       'account.stateValueCache',
       'account.activeWorkspaceCache',
       'account.cloudWorkspacesCache',
+      'account.pluginTakedownCache',
+      'account.workspaceOwnerCache',
+      'account.recordPolicyCache',
       'cloudBridge.workspacePlaceCache',
       'cloudBridge.cloudConnectionCache',
     ]) {
-      assert.ok(registeredCaches.has(cacheName), `expected cache stat ${cacheName} to be registered`)
+      const getter = registeredCaches.get(cacheName)
+      assert.ok(getter, `expected cache stat ${cacheName} to be registered`)
+      const snap = getter()
+      assert.equal(typeof snap.size, 'number', `${cacheName}.size must be a number`)
+      assert.equal(typeof snap.maxSize, 'number', `${cacheName}.maxSize must be a number`)
+      assert.equal(typeof snap.hits, 'number', `${cacheName}.hits must be a number`)
+      assert.equal(typeof snap.misses, 'number', `${cacheName}.misses must be a number`)
     }
+
+    // Verify account.cloudWorkspacesCache tracks hits & misses
+    const accountSvc = ctx.get('account') as account.AccountService
+    assert.equal(accountSvc.getCloudWorkspacesCache('acc_1', 'https://cloud.biu.example', 'rem_1'), undefined)
+    accountSvc.setCloudWorkspacesCache('acc_1', 'https://cloud.biu.example', 'rem_1', {
+      workspaces: [],
+      fetchedAt: Date.now(),
+      unavailable: false,
+    })
+    assert.ok(accountSvc.getCloudWorkspacesCache('acc_1', 'https://cloud.biu.example', 'rem_1'))
+    const cwStats = accountSvc.getCloudWorkspacesCacheStats()
+    assert.equal(cwStats.size, 1)
+    assert.equal(cwStats.misses, 1)
+    assert.equal(cwStats.hits, 1)
 
     // Use a counted SQLite handle to verify zero-SQL cache hits on DesktopCloudBridgeService
     const countedStore = new CollabStore(counted.db)
@@ -356,6 +385,15 @@ test('DesktopCloudBridgeService caches workspace_place, configuredCloudOrigin, a
       })
       assert.equal(counted.getCalls(), 0)
       assert.equal(counted.getWrites(), 0)
+
+      // Verify cloudBridge cache hits/misses counters incremented accurately
+      const placeStats = bridge.getWorkspacePlaceCacheStats()
+      assert.ok(placeStats.hits >= 20, `expected workspacePlaceCache hits >= 20, got ${placeStats.hits}`)
+      assert.ok(placeStats.misses >= 1, `expected workspacePlaceCache misses >= 1, got ${placeStats.misses}`)
+      const connStats = bridge.getCloudConnectionCacheStats()
+      assert.ok(connStats.hits >= 10, `expected cloudConnectionCache hits >= 10, got ${connStats.hits}`)
+      assert.equal(bridge.cloudConnection('acc_unlinked'), null)
+      assert.ok(bridge.getCloudConnectionCacheStats().misses >= 1)
 
       // Mutations invalidate/update cache immediately
       bridge.clearWorkspacePlace('ws_cloud_cached')

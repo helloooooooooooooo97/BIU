@@ -1,5 +1,12 @@
-import type { StoreCore } from './store-core.ts'
+import { HOT_CACHE_MAX_ENTRIES, type CacheStatsSnapshot, type StoreCore } from './store-core.ts'
 import { CollabError, id } from './store-types.ts'
+
+export type PluginTakedownInfo = {
+  pluginId: string
+  reason: string
+  byAccountId: string
+  createdAt: number
+}
 
 type PublicSubmissionRow = {
   id: string
@@ -20,42 +27,68 @@ type PublicSubmissionRow = {
 }
 
 export class PluginStore {
+  private takedownCache: Map<string, PluginTakedownInfo> | null = null
+  private takedownCacheHits = 0
+  private takedownCacheMisses = 0
+
   constructor(private readonly core: StoreCore) {}
 
   private get db() {
     return this.core.db
   }
 
-  isPluginTakenDown(pluginId: string): boolean {
-    const cleanId = pluginId.trim()
-    if (!cleanId) return false
-    try {
-      const row = this.db
-        .prepare('SELECT 1 AS ok FROM plugin_takedowns WHERE plugin_id = ?')
-        .get(cleanId) as { ok?: number } | undefined
-      return Boolean(row)
-    } catch {
-      return false
+  getPluginTakedownCacheStats(): CacheStatsSnapshot {
+    return {
+      size: this.takedownCache?.size ?? 0,
+      maxSize: HOT_CACHE_MAX_ENTRIES,
+      hits: this.takedownCacheHits,
+      misses: this.takedownCacheMisses,
     }
   }
 
-  getPluginTakedown(pluginId: string): { pluginId: string; reason: string; byAccountId: string; createdAt: number } | null {
-    const cleanId = pluginId.trim()
-    if (!cleanId) return null
+  invalidateTakedownCache(): void {
+    this.takedownCache = null
+  }
+
+  private ensureTakedownCache(): Map<string, PluginTakedownInfo> | null {
+    if (this.takedownCache !== null) {
+      this.takedownCacheHits += 1
+      return this.takedownCache
+    }
+    this.takedownCacheMisses += 1
     try {
-      const row = this.db
-        .prepare('SELECT plugin_id, reason, by_account_id, created_at FROM plugin_takedowns WHERE plugin_id = ?')
-        .get(cleanId) as { plugin_id: string; reason: string; by_account_id: string; created_at: number } | undefined
-      if (!row) return null
-      return {
-        pluginId: row.plugin_id,
-        reason: row.reason,
-        byAccountId: row.by_account_id,
-        createdAt: Number(row.created_at) || 0,
+      const rows = this.db
+        .prepare('SELECT plugin_id, reason, by_account_id, created_at FROM plugin_takedowns')
+        .all() as Array<{ plugin_id: string; reason: string; by_account_id: string; created_at: number }>
+      const map = new Map<string, PluginTakedownInfo>()
+      for (const row of rows) {
+        map.set(row.plugin_id, {
+          pluginId: row.plugin_id,
+          reason: row.reason,
+          byAccountId: row.by_account_id,
+          createdAt: Number(row.created_at) || 0,
+        })
       }
+      this.takedownCache = map
+      return map
     } catch {
       return null
     }
+  }
+
+  isPluginTakenDown(pluginId: string): boolean {
+    const cleanId = pluginId.trim()
+    if (!cleanId) return false
+    const map = this.ensureTakedownCache()
+    return map ? map.has(cleanId) : false
+  }
+
+  getPluginTakedown(pluginId: string): PluginTakedownInfo | null {
+    const cleanId = pluginId.trim()
+    if (!cleanId) return null
+    const map = this.ensureTakedownCache()
+    const entry = map?.get(cleanId)
+    return entry ? { ...entry } : null
   }
 
   setPluginTakedown(
@@ -94,6 +127,18 @@ export class PluginStore {
     } catch (error) {
       this.db.exec('ROLLBACK')
       throw error
+    }
+    if (this.takedownCache !== null) {
+      if (active) {
+        this.takedownCache.set(cleanId, {
+          pluginId: cleanId,
+          reason,
+          byAccountId: by,
+          createdAt: now,
+        })
+      } else {
+        this.takedownCache.delete(cleanId)
+      }
     }
   }
 

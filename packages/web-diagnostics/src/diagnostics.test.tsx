@@ -3,6 +3,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { removeStorageKey } from '@biu/web-client/client-storage'
 import { clientLog, resetClientLogs } from '@biu/web-client/event-log'
+import {
+  recordPerfSample,
+  recordWebVital,
+  resetPerfRum,
+  startPerfRum,
+  stopPerfRum,
+} from '@biu/web-client/perf-rum'
 import { ShellSettingsDiagnostics } from './index.tsx'
 import { formatBytes, formatCls, formatMs, formatUptime, type DiagnosticsSnapshot } from './types.ts'
 
@@ -249,6 +256,8 @@ afterEach(() => {
   removeStorageKey('biu.diagnostics.window')
   removeStorageKey('biu.diagnostics.refreshMs')
   resetClientLogs()
+  stopPerfRum()
+  resetPerfRum()
   vi.restoreAllMocks()
 })
 
@@ -1103,6 +1112,83 @@ describe('ShellSettingsDiagnostics', () => {
       assert.match(view.getByTestId('diag-client-errors-empty').textContent ?? '', /暂无客户端上报错误/)
     } finally {
       globalThis.fetch = origFetch
+    }
+  })
+
+  it('proactively flushes pending browser RUM samples on mount and manual refresh before/alongside fetching diagnostics', async () => {
+    const origFetch = globalThis.fetch
+    const prevSendBeacon = navigator.sendBeacon
+    const events: string[] = []
+    const beacons: Array<{ url: string; body: BodyInit | null | undefined }> = []
+
+    Object.defineProperty(navigator, 'sendBeacon', {
+      configurable: true,
+      value: (url: string, data?: BodyInit | null) => {
+        events.push(`beacon:${url}`)
+        beacons.push({ url, body: data })
+        return true
+      },
+    })
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      events.push(`fetch:${url}`)
+      return new Response(JSON.stringify(makeSnapshot()), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }) as unknown as typeof fetch
+
+    try {
+      startPerfRum()
+      recordPerfSample('cold-boot', 360.5)
+      recordWebVital('FCP', 195.2)
+
+      const view = render(<ShellSettingsDiagnostics />)
+      await waitFor(() => assert.ok(view.queryByTestId('diag-health-badge')))
+
+      // Initial mount flushed pending RUM samples before fetching /api/ops/diagnostics
+      assert.equal(beacons.length, 1)
+      assert.equal(beacons[0]?.url, '/api/ops/rum')
+      assert.equal(events[0], 'beacon:/api/ops/rum')
+      assert.ok(events[1]?.startsWith('fetch:/api/ops/diagnostics'))
+
+      const firstRaw = beacons[0]?.body
+      const firstPayload = JSON.parse(
+        firstRaw instanceof Blob ? await firstRaw.text() : String(firstRaw ?? '{}'),
+      ) as {
+        metrics: Array<{ name: string; value: number }>
+        marks: Record<string, { samples: number[] }>
+      }
+      assert.deepEqual(
+        firstPayload.metrics.map(({ name, value }) => ({ name, value })),
+        [{ name: 'FCP', value: 195.2 }],
+      )
+      assert.deepEqual(firstPayload.marks['cold-boot']?.samples, [360.5])
+
+      // Record a new RUM sample and trigger manual refresh -> flushes delta before re-fetching
+      recordPerfSample('view-switch', 22.4)
+      fireEvent.click(view.getByTestId('diag-manual-refresh-btn'))
+      await waitFor(() => {
+        assert.equal(events.filter((e) => e.startsWith('fetch:/api/ops/diagnostics')).length, 2)
+      })
+
+      assert.equal(beacons.length, 2)
+      const secondRaw = beacons[1]?.body
+      const secondPayload = JSON.parse(
+        secondRaw instanceof Blob ? await secondRaw.text() : String(secondRaw ?? '{}'),
+      ) as {
+        metrics: Array<{ name: string; value: number }>
+        marks: Record<string, { samples: number[] }>
+      }
+      assert.deepEqual(secondPayload.metrics, [])
+      assert.deepEqual(secondPayload.marks['view-switch']?.samples, [22.4])
+    } finally {
+      globalThis.fetch = origFetch
+      Object.defineProperty(navigator, 'sendBeacon', {
+        configurable: true,
+        value: prevSendBeacon,
+      })
     }
   })
 })

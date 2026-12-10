@@ -1,5 +1,6 @@
 import type { Context } from 'cordis'
 import { importConfiguredPackage, type CordisPluginEntry } from '@biu/host-plugin-loader'
+import { getObservabilityPort } from '@biu/host-runtime/ports'
 
 export type PackageImporter = (rootDir: string, packageName: string) => Promise<unknown>
 
@@ -65,7 +66,11 @@ export async function loadAndRegisterHostPlugins(
     }),
   )
   for (const { item, mod } of loaded) {
-    await ctx.plugin(mod as Parameters<Context['plugin']>[0], item.config)
+    const obs = getObservabilityPort(ctx)
+    const register = async () => {
+      await ctx.plugin(mod as Parameters<Context['plugin']>[0], item.config)
+    }
+    await (obs?.runWithObsContext ? obs.runWithObsContext(`boot:${item.id}`, register) : register())
   }
   return loaded.map(({ item }) => item.id)
 }

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, test } from 'vitest'
@@ -17,6 +17,7 @@ import * as jobsPlugin from '@biu/host-exec/jobs'
 import * as webPlugin from '@biu/host-web'
 import { AccountService } from '@biu/host-account'
 import { DatabaseService } from '@biu/core-file-system/host'
+import { clearStaticCompressCacheForTest, compressPayload, getStaticCompressCacheStats } from './compress.ts'
 import { HttpService, apply as applyHttp } from './index.ts'
 
 const cleanupFns: Array<() => Promise<void> | void> = []
@@ -442,4 +443,131 @@ test('E2E: LLM, Subprocess, Jobs, Web, MCP hooks + late attach and dispose clean
   const afterNames = new Set(afterDispose.caches.map((c) => c.name))
   assert.equal(afterNames.has('account.tokenAuthCache'), false, 'account.tokenAuthCache must unregister on dispose')
   assert.equal(afterNames.has('fsdb.visibleCache'), false, 'fsdb.visibleCache must unregister on dispose')
+})
+
+test('E2E: HTTP & WS caches accurately track hits, misses, and hitRate in diagnostics', async () => {
+  clearStaticCompressCacheForTest()
+  const publicDir = mkdtempSync(join(tmpdir(), 'biu-http-cache-stats-'))
+  mkdirSync(join(publicDir, 'assets'), { recursive: true })
+  writeFileSync(
+    join(publicDir, 'assets', 'app-a1b2c3d4.js'),
+    `export const payload = ${JSON.stringify('cache-hit-rate-test-'.repeat(200))};\n`,
+  )
+  const ctx = new Context()
+  cleanupFns.push(async () => {
+    clearStaticCompressCacheForTest()
+    await ctx.fiber.dispose()
+    rmSync(publicDir, { recursive: true, force: true })
+  })
+
+  let canAccessCalls = 0
+  let canReadRecordCalls = 0
+  class FakeAccountService extends Service {
+    store = {
+      canAccessPlugin: (_acc: string, _ws: string, pluginId: string) => {
+        canAccessCalls += 1
+        return pluginId === 'allowed-plugin'
+      },
+      canReadRecord: (_col: string, sessionId: string) => {
+        canReadRecordCalls += 1
+        return sessionId === 'sess-1'
+      },
+    }
+    constructor(c: Context) {
+      super(c, 'account')
+    }
+  }
+  new FakeAccountService(ctx)
+
+  const ready = new Promise<number>((resolve) => {
+    ctx.on('http/ready', ({ port }) => resolve(port))
+  })
+  await ctx.plugin(observabilityPlugin)
+  await ctx.plugin({ name: 'http', apply: applyHttp }, { port: 0, host: '127.0.0.1', publicDir, sharePort: 0 })
+  const port = await ready
+  await new Promise((r) => setTimeout(r, 20))
+
+  const http = ctx.get('http' as never) as unknown as {
+    router: {
+      checkPluginAccess: (store: FakeAccountService['store'], acc: string, ws: string, pluginId: string) => boolean
+      getPluginAccessCacheStats: () => { size: number; maxSize: number; hits: number; misses: number }
+      invalidatePluginAccessCache: () => void
+    }
+    wsHub: {
+      canAccountReadSession: (ws: string, sessionId: string, acc: string) => boolean
+      getSessionReadCacheStats: () => { size: number; maxSize: number; hits: number; misses: number }
+    }
+  }
+  const obs = getObservabilityPort(ctx)!
+  const accountStore = (ctx.get('account' as never) as unknown as FakeAccountService).store
+
+  // 1. http.canAccessPluginCache: 1 miss + 2 hits, then invalidate -> 1 more miss
+  assert.equal(http.router.checkPluginAccess(accountStore, 'u1', 'ws1', 'allowed-plugin'), true)
+  assert.equal(http.router.checkPluginAccess(accountStore, 'u1', 'ws1', 'allowed-plugin'), true)
+  assert.equal(http.router.checkPluginAccess(accountStore, 'u1', 'ws1', 'allowed-plugin'), true)
+  assert.equal(canAccessCalls, 1)
+  assert.deepEqual(http.router.getPluginAccessCacheStats(), {
+    size: 1,
+    maxSize: 8192,
+    hits: 2,
+    misses: 1,
+  })
+  http.router.invalidatePluginAccessCache()
+  assert.equal(http.router.checkPluginAccess(accountStore, 'u1', 'ws1', 'allowed-plugin'), true)
+  assert.equal(canAccessCalls, 2)
+  assert.equal(http.router.getPluginAccessCacheStats().misses, 2)
+  assert.equal(http.router.getPluginAccessCacheStats().hits, 2)
+
+  // 2. http.staticCompressCache: cold hashed asset = 1 miss (not double-counted), warm fetches = 2 hits
+  const r1 = await fetch(`http://127.0.0.1:${port}/assets/app-a1b2c3d4.js`, { headers: { 'accept-encoding': 'br' } })
+  assert.equal(r1.status, 200)
+  const r2 = await fetch(`http://127.0.0.1:${port}/assets/app-a1b2c3d4.js`, { headers: { 'accept-encoding': 'br' } })
+  assert.equal(r2.status, 200)
+  const r3 = await fetch(`http://127.0.0.1:${port}/assets/app-a1b2c3d4.js`, { headers: { 'accept-encoding': 'br' } })
+  assert.equal(r3.status, 200)
+  const afterHttpStatic = getStaticCompressCacheStats()
+  assert.equal(afterHttpStatic.misses, 1)
+  assert.equal(afterHttpStatic.hits, 2)
+  assert.equal(afterHttpStatic.size, 1)
+
+  // Direct compressPayload with cacheKey also increments misses then hits
+  const raw = Buffer.from('direct-compress-cache-'.repeat(120))
+  compressPayload(raw, 'gzip', { cacheKey: 'direct-test-key\0gzip' })
+  compressPayload(raw, 'gzip', { cacheKey: 'direct-test-key\0gzip' })
+  assert.equal(getStaticCompressCacheStats().misses, 2)
+  assert.equal(getStaticCompressCacheStats().hits, 3)
+
+  // 3. ws.sessionReadCache: 1 miss + 2 hits for sess-1, 1 miss for sess-2
+  assert.equal(http.wsHub.canAccountReadSession('ws1', 'sess-1', 'u1'), true)
+  assert.equal(http.wsHub.canAccountReadSession('ws1', 'sess-1', 'u1'), true)
+  assert.equal(http.wsHub.canAccountReadSession('ws1', 'sess-1', 'u1'), true)
+  assert.equal(http.wsHub.canAccountReadSession('ws1', 'sess-2', 'u1'), false)
+  assert.equal(canReadRecordCalls, 2)
+  assert.deepEqual(http.wsHub.getSessionReadCacheStats(), {
+    size: 2,
+    maxSize: 65536,
+    hits: 2,
+    misses: 2,
+  })
+
+  // Verify DiagnosticsSnapshot surfaces hits, misses, and hitRate for all three caches
+  const diag = obs.getDiagnostics('15m')
+  const byName = new Map(diag.caches.map((c) => [c.name, c]))
+  const pluginCache = byName.get('http.canAccessPluginCache')
+  assert.ok(pluginCache)
+  assert.equal(pluginCache.hits, 2)
+  assert.equal(pluginCache.misses, 2)
+  assert.equal(pluginCache.hitRate, 0.5)
+
+  const compressCache = byName.get('http.staticCompressCache')
+  assert.ok(compressCache)
+  assert.equal(compressCache.hits, 3)
+  assert.equal(compressCache.misses, 2)
+  assert.equal(compressCache.hitRate, 0.6)
+
+  const wsCache = byName.get('ws.sessionReadCache')
+  assert.ok(wsCache)
+  assert.equal(wsCache.hits, 2)
+  assert.equal(wsCache.misses, 2)
+  assert.equal(wsCache.hitRate, 0.5)
 })
