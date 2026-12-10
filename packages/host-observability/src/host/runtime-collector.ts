@@ -53,6 +53,11 @@ export interface RuntimeCollectorHooks {
   getWsConnections: () => number
   getActiveAgents: () => number
   getSubprocessActive: () => number
+  getActiveTasks?: () => string[]
+  getRecentSqlSummary?: (windowMs?: number) => {
+    count: number
+    topSql: Array<{ fingerprint: string; count: number; totalMs: number }>
+  }
 }
 
 async function safeFileSize(filePath: string): Promise<number> {
@@ -237,6 +242,9 @@ export class RuntimeCollector {
   recordStallIfNeeded(lagMs: number): StallSnapshot | null {
     if (!Number.isFinite(lagMs) || lagMs <= this.stallThresholdMs()) return null
     const inFlight = this.hooks.getInFlight()
+    const activeTasks = this.hooks.getActiveTasks?.() ?? []
+    const recentSqlWindowMs = Math.max(5000, Math.ceil(lagMs) + 1500)
+    const recentSql = this.hooks.getRecentSqlSummary?.(recentSqlWindowMs)
     const snap: StallSnapshot = {
       ts: Date.now(),
       lagMs: round2(lagMs),
@@ -246,6 +254,13 @@ export class RuntimeCollector {
       heapUsedMb: round2(process.memoryUsage().heapUsed / (1024 * 1024)),
       activeAgents: this.hooks.getActiveAgents(),
       subprocessActive: this.hooks.getSubprocessActive(),
+      ...(activeTasks.length > 0 ? { activeTasks } : {}),
+      ...(recentSql && recentSql.count > 0
+        ? {
+            recentSqlCount: recentSql.count,
+            recentTopSql: recentSql.topSql,
+          }
+        : {}),
     }
     this.stalls.push(snap)
     return snap

@@ -121,7 +121,14 @@ test('InspectorFileCatalog persists views via /api/db/saved-views without list/s
         headers: { 'content-type': 'application/json' },
       })
     }
-    if (url.includes('/api/db/list') || url.includes('/api/db/stat')) dataFetches.push(url)
+    if (
+      url.includes('/api/db/list') ||
+      url.includes('/api/db/stat') ||
+      url.includes('/api/account/presence') ||
+      url.includes('/api/account/me')
+    ) {
+      dataFetches.push(url)
+    }
     return new Response(JSON.stringify({}), { status: 200, headers: { 'content-type': 'application/json' } })
   })
   const picked: string[] = []
@@ -165,6 +172,7 @@ test('InspectorFileCatalog persists views via /api/db/saved-views without list/s
   fireEvent.click(openBtn)
   expect(picked).toEqual(['database:/mcp'])
   expect(dataFetches).toEqual([])
+  expect(view.container.querySelector('[data-testid="record-viewers-rail"]')).toBeNull()
 
   // Create a new view -> persists via POST /api/db/saved-views with path '/_inspector-catalog'
   const viewTrigger = view.container.querySelector<HTMLButtonElement>('.tasks-viewdd-btn')

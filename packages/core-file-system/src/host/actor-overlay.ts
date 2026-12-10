@@ -59,6 +59,73 @@ export type ActorOverlayHost = {
 }
 
 /**
+ * 为单次列表/分页切片装饰创建临时内存缓存的 ActorOverlayHost：
+ * - 将 N×2 次 `workspacePerson(accountId)` 点查收敛为每个唯一账号 1 次；
+ * - 将 N 次 `sessions.peek(sessionId)` 点查收敛为每个唯一代理 1 次。
+ */
+export function createCachedActorHost(base: ActorOverlayHost): ActorOverlayHost {
+  const personCache = new Map<string, ReturnType<ActorOverlayHost['workspacePerson']>>()
+  const sessionPeekCache = new Map<string, unknown>()
+  let agentsColLoaded = false
+  let agentsColCached: CollectionSpec | undefined
+  let sessionsSvcLoaded = false
+  let sessionsSvcCached: ReturnType<ActorOverlayHost['sessionsService']>
+  const peekSessionCached = (sessionId: string): unknown => {
+    if (sessionPeekCache.has(sessionId)) return sessionPeekCache.get(sessionId)
+    if (!agentsColLoaded) {
+      agentsColLoaded = true
+      agentsColCached = base.collection(AGENTS_COLLECTION_PATH)
+    }
+    const colPeek = (agentsColCached as { peek?: (id: string) => unknown } | undefined)?.peek
+    let value = colPeek ? colPeek(sessionId) : undefined
+    if (!value) {
+      if (!sessionsSvcLoaded) {
+        sessionsSvcLoaded = true
+        sessionsSvcCached = base.sessionsService()
+      }
+      value = sessionsSvcCached?.peek?.(sessionId)
+    }
+    sessionPeekCache.set(sessionId, value)
+    return value
+  }
+  const wrappedAgentsCol = (): CollectionSpec | undefined => {
+    if (!agentsColLoaded) {
+      agentsColLoaded = true
+      agentsColCached = base.collection(AGENTS_COLLECTION_PATH)
+    }
+    if (!agentsColCached) return undefined
+    const cached = agentsColCached as CollectionSpec & { peek?: (id: string) => unknown }
+    return {
+      ...cached,
+      peek: peekSessionCached,
+    } as CollectionSpec
+  }
+  const wrappedSessionsSvc = () => {
+    if (!sessionsSvcLoaded) {
+      sessionsSvcLoaded = true
+      sessionsSvcCached = base.sessionsService()
+    }
+    if (!sessionsSvcCached) return undefined
+    return {
+      ...sessionsSvcCached,
+      peek: peekSessionCached,
+    }
+  }
+  return {
+    tags: base.tags,
+    collection: (pathOrId) => (pathOrId === AGENTS_COLLECTION_PATH ? wrappedAgentsCol() : base.collection(pathOrId)),
+    workspacePerson: (accountId) => {
+      if (personCache.has(accountId)) return personCache.get(accountId)
+      const resolved = base.workspacePerson(accountId)
+      personCache.set(accountId, resolved)
+      return resolved
+    },
+    sessionsService: wrappedSessionsSvc,
+    accountService: () => base.accountService(),
+  }
+}
+
+/**
  * 同步读会话行，给创建人/编辑人列用。
  * 只走内存缓存，绝不调用集合 get()：那是 async，会 await list() 全表重列，
  * 再 require() 把整条 events 读出来，表格每渲染一格就被卡一次。

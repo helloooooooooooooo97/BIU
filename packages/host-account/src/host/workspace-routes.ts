@@ -2,8 +2,13 @@ import type { Context } from 'cordis'
 import { getCloudBridgePort } from '@biu/host-runtime/ports'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { emitWorkspaceDeleted } from '@biu/host-runtime/tenant-state'
+import type { RouteContext } from '@biu/types/http'
 import { CollabError } from './store.ts'
-import type { AccountService } from './account-service.ts'
+import {
+  CLOUD_WORKSPACES_SWR_TTL_MS,
+  CLOUD_WORKSPACES_UNAVAILABLE_RETRY_MS,
+  type AccountService,
+} from './account-service.ts'
 import { cacheWorkspaceList } from './route-helpers.ts'
 import {
   proxyCloudWorkspaceJson,
@@ -14,6 +19,26 @@ import {
   type AccountRouteKit,
 } from './route-kit.ts'
 
+function workspaceListsDiffer(
+  a: Array<Record<string, unknown>>,
+  b: Array<Record<string, unknown>>,
+): boolean {
+  if (a.length !== b.length) return true
+  for (let i = 0; i < a.length; i += 1) {
+    const left = a[i]
+    const right = b[i]
+    if (
+      left?.id !== right?.id ||
+      left?.name !== right?.name ||
+      (left?.avatar ?? '') !== (right?.avatar ?? '') ||
+      left?.role !== right?.role
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
 export function registerWorkspaceRoutes(ctx: Context, account: AccountService, kit: AccountRouteKit) {
   const { handledRoute, authedRoute, requireCollaborativeWorkspace, broadcastAccessChange } = kit
 
@@ -22,34 +47,107 @@ export function registerWorkspaceRoutes(ctx: Context, account: AccountService, k
     '/api/account/workspaces',
     async (route, me) => {
       const bridge = getCloudBridgePort(ctx)
-      const local = account.store
-        .listWorkspaces(me.id)
-        .filter((workspace) => account.workspaceLocation(workspace.id) === 'device')
-        .map((workspace) => ({ ...workspace, location: 'device' as const }))
-      const cachedCloud = () =>
-        account.store
-          .listWorkspaces(me.id)
-          .filter((workspace) => account.workspaceLocation(workspace.id) === 'cloud')
-          .map((workspace) => ({ ...workspace, location: 'cloud' as const }))
+      const allWorkspaces = account.store.listWorkspaces(me.id)
+      const local: Array<(typeof allWorkspaces)[number] & { location: 'device' }> = []
+      const localCachedCloud: Array<Record<string, unknown>> = []
+      for (const workspace of allWorkspaces) {
+        if (account.workspaceLocation(workspace.id) === 'cloud') {
+          localCachedCloud.push({ ...workspace, location: 'cloud' as const })
+        } else {
+          local.push({ ...workspace, location: 'device' as const })
+        }
+      }
       const allowCloudLinking = getRuntimePolicy().allowCloudLinking
       const activeCloudConn = bridge?.cloudConnection(me.id) ?? null
-      let cloud: Array<Record<string, unknown>> = !allowCloudLinking ? cachedCloud() : []
+      const forceRefresh = route.query.get('refresh') === '1' || route.query.get('refresh') === 'true'
+      let cloud: Array<Record<string, unknown>> = !allowCloudLinking ? localCachedCloud : []
       let cloudUnavailable = false
       if (allowCloudLinking && activeCloudConn) {
-        cloud = cachedCloud()
-        try {
-          const relayed = await relayAccount(ctx, route, me.id, '/api/account/workspaces')
-          if (relayed?.status && relayed.status < 300) {
-            cacheWorkspaceList(account, me.id, relayed.payload, bridge)
-            cloud = (Array.isArray(relayed.payload.workspaces) ? relayed.payload.workspaces : []).map((workspace) => ({
-              ...(workspace as Record<string, unknown>),
-              location: 'cloud',
-            }))
-          } else if (relayed) {
-            cloudUnavailable = true
+        const origin = activeCloudConn.origin
+        const remoteAccountId = activeCloudConn.remoteAccountId
+        const memCached = account.getCloudWorkspacesCache(me.id, origin, remoteAccountId)
+        const ttl = memCached?.unavailable ? CLOUD_WORKSPACES_UNAVAILABLE_RETRY_MS : CLOUD_WORKSPACES_SWR_TTL_MS
+        const isFresh = Boolean(memCached && Date.now() - memCached.fetchedAt < ttl)
+
+        const fetchCloudWorkspaces = (
+          previousCloud: Array<Record<string, unknown>>,
+          notifyOnChange: boolean,
+        ) => {
+          const startGen = account.getCloudWorkspacesGen(me.id)
+          const flightKey = `${me.id}\0${origin}\0${remoteAccountId}`
+          return account.runCloudWorkspacesSingleflight(flightKey, async () => {
+            try {
+              const bgRoute = { req: { method: 'GET' } } as RouteContext
+              const relayed = await relayAccount(ctx, bgRoute, me.id, '/api/account/workspaces')
+              const currentConn = bridge?.cloudConnection(me.id) ?? null
+              const stillSameConn = Boolean(
+                currentConn &&
+                  currentConn.origin === origin &&
+                  currentConn.remoteAccountId === remoteAccountId,
+              )
+              if (!stillSameConn || account.getCloudWorkspacesGen(me.id) !== startGen) {
+                return null
+              }
+              if (relayed?.status && relayed.status < 300) {
+                cacheWorkspaceList(account, me.id, relayed.payload, bridge)
+                const freshCloud = (
+                  Array.isArray(relayed.payload.workspaces) ? relayed.payload.workspaces : []
+                ).map((workspace) => ({
+                  ...(workspace as Record<string, unknown>),
+                  location: 'cloud',
+                }))
+                const entry = { workspaces: freshCloud, fetchedAt: Date.now(), unavailable: false }
+                account.setCloudWorkspacesCache(me.id, origin, remoteAccountId, entry, startGen)
+                if (notifyOnChange && workspaceListsDiffer(previousCloud, freshCloud)) {
+                  ctx.http.broadcast('database', { ts: Date.now(), scope: 'workspaces' }, undefined, me.id)
+                }
+                return entry
+              }
+              if (relayed) {
+                const entry = {
+                  workspaces: previousCloud,
+                  fetchedAt: Date.now(),
+                  unavailable: true,
+                }
+                account.setCloudWorkspacesCache(me.id, origin, remoteAccountId, entry, startGen)
+                return entry
+              }
+              return { workspaces: previousCloud, fetchedAt: 0, unavailable: false }
+            } catch {
+              const currentConn = bridge?.cloudConnection(me.id) ?? null
+              if (
+                currentConn &&
+                currentConn.origin === origin &&
+                currentConn.remoteAccountId === remoteAccountId &&
+                account.getCloudWorkspacesGen(me.id) === startGen
+              ) {
+                const entry = {
+                  workspaces: previousCloud,
+                  fetchedAt: Date.now(),
+                  unavailable: true,
+                }
+                account.setCloudWorkspacesCache(me.id, origin, remoteAccountId, entry, startGen)
+                return entry
+              }
+              return { workspaces: previousCloud, fetchedAt: 0, unavailable: true }
+            }
+          })
+        }
+
+        if (!forceRefresh && isFresh && memCached) {
+          cloud = memCached.workspaces
+          cloudUnavailable = memCached.unavailable
+        } else if (!forceRefresh && (localCachedCloud.length > 0 || (memCached && memCached.workspaces.length > 0))) {
+          cloud = memCached && memCached.workspaces.length > 0 ? memCached.workspaces : localCachedCloud
+          cloudUnavailable = memCached?.unavailable ?? false
+          void fetchCloudWorkspaces(cloud, true)
+        } else {
+          cloud = localCachedCloud
+          const fresh = await fetchCloudWorkspaces(localCachedCloud, false)
+          if (fresh) {
+            cloud = fresh.workspaces
+            cloudUnavailable = fresh.unavailable
           }
-        } catch {
-          cloudUnavailable = true
         }
       }
       if (allowCloudLinking && !activeCloudConn) {
@@ -102,6 +200,7 @@ export function registerWorkspaceRoutes(ctx: Context, account: AccountService, k
         })
         bridge?.markCloudWorkspace(payload.id)
         account.store.setActive(me.id, payload.id)
+        account.invalidateCloudWorkspacesCache(me.id)
         route.send(201, { ...payload, location: 'cloud' })
         return
       }
@@ -139,6 +238,7 @@ export function registerWorkspaceRoutes(ctx: Context, account: AccountService, k
         role: payload.role,
         createdAt: payload.createdAt,
       })
+      account.invalidateCloudWorkspacesCache(me.id)
       route.send(200, { ...payload, location: 'cloud' })
       return
     }
@@ -200,6 +300,7 @@ export function registerWorkspaceRoutes(ctx: Context, account: AccountService, k
       )
       const payload = proxied.payload as { error?: string; activeWorkspaceId?: string }
       if (!proxied.ok) throw new CollabError(payload.error || '删除云端空间失败', proxied.status)
+      account.invalidateCloudWorkspacesCache(me.id)
       try {
         const deleted = account.store.deleteWorkspace(me.id, workspaceId, confirmName)
         emitWorkspaceDeleted(ctx, workspaceId)
@@ -254,9 +355,20 @@ export function registerWorkspaceRoutes(ctx: Context, account: AccountService, k
         )
         if (!relayed) throw new CollabError('请先登录云端账号', 401)
         if (relayed.status < 300) {
+          account.invalidateCloudWorkspacesCache(me.id)
           try {
             const listed = await proxyCloudWorkspaceJson(ctx, me.id, '/api/account/workspaces')
-            if (listed.ok) cacheWorkspaceList(account, me.id, listed.payload, bridge)
+            if (listed.ok) {
+              cacheWorkspaceList(account, me.id, listed.payload, bridge)
+              account.setCloudWorkspacesCache(me.id, connection.origin, connection.remoteAccountId, {
+                workspaces: (Array.isArray(listed.payload.workspaces) ? listed.payload.workspaces : []).map((ws) => ({
+                  ...(ws as Record<string, unknown>),
+                  location: 'cloud',
+                })),
+                fetchedAt: Date.now(),
+                unavailable: false,
+              })
+            }
           } catch {
             /* 接受已经成功，空间列表稍后刷新 */
           }

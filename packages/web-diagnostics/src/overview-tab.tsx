@@ -3,12 +3,14 @@ import { TimeseriesChart } from './charts.tsx'
 import { DIAGNOSTICS_I18N_NS, ensureDiagnosticsLocales } from './locales/index.ts'
 import {
   formatBytes,
+  formatClock,
   formatCls,
   formatCount,
   formatMs,
   formatPercent,
   formatRate,
   type DiagnosticsHttpRoute,
+  type DiagnosticsInsight,
   type DiagnosticsSnapshot,
   type RumMetricName,
 } from './types.ts'
@@ -53,9 +55,15 @@ function lagTone(ms: number): 'ok' | 'warn' | 'danger' {
   return 'ok'
 }
 
+function insightTone(severity: DiagnosticsInsight['severity']): 'danger' | 'warn' | 'accent' {
+  if (severity === 'critical') return 'danger'
+  if (severity === 'warn') return 'warn'
+  return 'accent'
+}
+
 export function DiagnosticsOverviewTab({ snapshot }: { snapshot: DiagnosticsSnapshot }) {
   const t = useT(DIAGNOSTICS_I18N_NS)
-  const { runtime, timeseries, http, ws, sqlite, agentAndRuntime, rum } = snapshot
+  const { runtime, timeseries, http, ws, sqlite, agentAndRuntime, rum, outbound, diagnosticsInsights } = snapshot
   const latestPoint = timeseries.length > 0 ? timeseries[timeseries.length - 1] : null
   const timestamps = timeseries.map((pt) => pt.ts)
   const totalWalBytes = runtime.dbFiles.biuWalBytes + runtime.dbFiles.eventsWalBytes
@@ -64,14 +72,56 @@ export function DiagnosticsOverviewTab({ snapshot }: { snapshot: DiagnosticsSnap
   const gcKinds = Object.entries(runtime.gc.byKind)
   const rumTotalSamples = rum?.totalSamples ?? 0
   const rumLongTasks = rum?.longTasks
+  const rumTopLongTasks = rum?.topLongTasks ?? []
+  const rumSlowFetches = rum?.slowFetches ?? []
   const hasLongTasks = Boolean(rumLongTasks && rumLongTasks.count > 0)
   const rumMarkEntries = rum?.marks
     ? Object.entries(rum.marks).sort((a, b) => b[1].p95Ms - a[1].p95Ms || b[1].count - a[1].count)
     : []
-  const hasRumData = rumTotalSamples > 0 || hasLongTasks || rumMarkEntries.length > 0
+  const hasRumData =
+    rumTotalSamples > 0 ||
+    hasLongTasks ||
+    rumMarkEntries.length > 0 ||
+    rumTopLongTasks.length > 0 ||
+    rumSlowFetches.length > 0
+  const insights = diagnosticsInsights ?? []
+  const hasOutbound = Boolean(outbound && outbound.totalRequests > 0)
 
   return (
     <div className="biu-diag-section" data-testid="diag-tab-overview">
+      {insights.length > 0 ? (
+        <div className="biu-diag-section" data-testid="diag-insights-section">
+          <div className="biu-diag-section-head">
+            <h4 className="biu-diag-section-title">
+              {t('overview.insightsTitle', { count: formatCount(insights.length) })}
+            </h4>
+            <span className="biu-diag-muted">{t('overview.insightsSubtitle')}</span>
+          </div>
+          <div className="biu-diag-insights-list">
+            {insights.map((item) => {
+              const severityLabel =
+                item.severity === 'critical'
+                  ? t('overview.insightSeverityCritical')
+                  : item.severity === 'warn'
+                    ? t('overview.insightSeverityWarn')
+                    : t('overview.insightSeverityInfo')
+              return (
+                <div
+                  key={item.id}
+                  className={`biu-diag-insight-item is-${item.severity}`}
+                  data-testid={`diag-insight-${item.id}`}
+                >
+                  <div className="biu-diag-insight-head">
+                    <span className={`biu-diag-tag is-${insightTone(item.severity)}`}>{severityLabel}</span>
+                    <span>{item.title}</span>
+                  </div>
+                  <div className="biu-diag-insight-detail">{item.detail}</div>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      ) : null}
       <div className="biu-diag-grid-2">
         <div className="biu-diag-card">
           <div className="biu-diag-card-head">
@@ -443,6 +493,102 @@ export function DiagnosticsOverviewTab({ snapshot }: { snapshot: DiagnosticsSnap
               </div>
             ) : null}
 
+            {rumTopLongTasks.length > 0 ? (
+              <div className="biu-diag-section" data-testid="diag-rum-top-long-tasks">
+                <div className="biu-diag-section-head">
+                  <span className="biu-diag-card-label">
+                    {t('overview.rumTopLongTasksTitle', { count: formatCount(rumTopLongTasks.length) })}
+                  </span>
+                </div>
+                <div className="biu-diag-table-wrap">
+                  <table className="biu-diag-table">
+                    <thead>
+                      <tr>
+                        <th>{t('overview.rumColRoute')}</th>
+                        <th className="is-num">{t('overview.rumColDuration')}</th>
+                        <th className="is-num">{t('overview.rumColBlocking')}</th>
+                        <th>{t('overview.rumColAttribution')}</th>
+                        <th className="is-num">{t('overview.rumColTime')}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {rumTopLongTasks.map((sample, idx) => (
+                        <tr key={`${sample.route}-${sample.ts}-${idx}`}>
+                          <td>
+                            <span className="biu-diag-code">{sample.route}</span>
+                          </td>
+                          <td className="is-num">
+                            <strong>{formatMs(sample.durationMs)}</strong>
+                          </td>
+                          <td className="is-num">
+                            <span
+                              className={`biu-diag-tag is-${sample.blockingMs > 200 ? 'danger' : sample.blockingMs > 80 ? 'warn' : 'ok'}`}
+                            >
+                              {formatMs(sample.blockingMs)}
+                            </span>
+                          </td>
+                          <td>
+                            <span className="biu-diag-code">{sample.script || sample.name || '—'}</span>
+                          </td>
+                          <td className="is-num">{formatClock(sample.ts)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ) : null}
+
+            {rumSlowFetches.length > 0 ? (
+              <div className="biu-diag-section" data-testid="diag-rum-slow-fetches">
+                <div className="biu-diag-section-head">
+                  <span className="biu-diag-card-label">
+                    {t('overview.rumSlowFetchesTitle', { count: formatCount(rumSlowFetches.length) })}
+                  </span>
+                </div>
+                <div className="biu-diag-table-wrap">
+                  <table className="biu-diag-table">
+                    <thead>
+                      <tr>
+                        <th>{t('overview.rumColApiPath')}</th>
+                        <th>{t('overview.rumColRoute')}</th>
+                        <th className="is-num">{t('overview.rumColStatus')}</th>
+                        <th className="is-num">{t('overview.rumColDuration')}</th>
+                        <th className="is-num">{t('overview.rumColTime')}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {rumSlowFetches.map((sample, idx) => (
+                        <tr key={`${sample.path}-${sample.ts}-${idx}`}>
+                          <td>
+                            <span className="biu-diag-code">{sample.path}</span>
+                          </td>
+                          <td>
+                            <span className="biu-diag-code">{sample.route}</span>
+                          </td>
+                          <td className="is-num">
+                            {sample.status !== undefined ? (
+                              <span
+                                className={`biu-diag-tag is-${sample.status >= 500 ? 'danger' : sample.status >= 400 ? 'warn' : 'ok'}`}
+                              >
+                                {sample.status}
+                              </span>
+                            ) : (
+                              '—'
+                            )}
+                          </td>
+                          <td className="is-num">
+                            <strong>{formatMs(sample.durationMs)}</strong>
+                          </td>
+                          <td className="is-num">{formatClock(sample.ts)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ) : null}
+
             {rumMarkEntries.length > 0 ? (
               <div className="biu-diag-section" data-testid="diag-rum-marks">
                 <div className="biu-diag-section-head">
@@ -545,6 +691,60 @@ export function DiagnosticsOverviewTab({ snapshot }: { snapshot: DiagnosticsSnap
           </>
         )}
       </div>
+
+      {hasOutbound && outbound ? (
+        <div className="biu-diag-section" data-testid="diag-outbound-section">
+          <div className="biu-diag-section-head">
+            <h4 className="biu-diag-section-title">{t('overview.outboundTitle')}</h4>
+            <span className="biu-diag-muted">
+              {t('overview.outboundMeta', {
+                count: formatCount(outbound.totalRequests),
+                errors: formatCount(outbound.errors),
+                timeouts: formatCount(outbound.timeouts),
+                p50: formatMs(outbound.p50Ms),
+                p95: formatMs(outbound.p95Ms),
+              })}
+            </span>
+          </div>
+          {outbound.topTargets.length > 0 ? (
+            <div className="biu-diag-table-wrap">
+              <table className="biu-diag-table" data-testid="diag-outbound-targets-table">
+                <thead>
+                  <tr>
+                    <th>{t('overview.outboundColTarget')}</th>
+                    <th className="is-num">{t('overview.colRequests')}</th>
+                    <th className="is-num">{t('overview.colErrors')}</th>
+                    <th className="is-num">P95</th>
+                    <th className="is-num">Max</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {outbound.topTargets.map((item) => (
+                    <tr key={`${item.method}:${item.target}`}>
+                      <td>
+                        <span className="biu-diag-tag">{item.method}</span>{' '}
+                        <span className="biu-diag-code">{item.target}</span>
+                      </td>
+                      <td className="is-num">{formatCount(item.count)}</td>
+                      <td className="is-num">
+                        {item.errors > 0 ? (
+                          <span className="biu-diag-tag is-danger">{formatCount(item.errors)}</span>
+                        ) : (
+                          '0'
+                        )}
+                      </td>
+                      <td className="is-num">
+                        <strong>{formatMs(item.p95Ms)}</strong>
+                      </td>
+                      <td className="is-num">{formatMs(item.maxMs)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       <div className="biu-diag-section">
         <div className="biu-diag-section-head">

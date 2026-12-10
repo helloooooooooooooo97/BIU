@@ -148,6 +148,7 @@ export class AuthSessionStore {
     this.db
       .prepare('INSERT INTO accounts (id, name, token, password_hash, created_at, email, password_recall, avatar) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
       .run(account.id, account.name, account.token, passwordHash, account.createdAt, normalized || null, '', '')
+    this.core.invalidateAccountCaches(account.id)
     return account
   }
 
@@ -225,6 +226,7 @@ export class AuthSessionStore {
     this.db
       .prepare('INSERT INTO accounts (id, name, token, password_hash, created_at, email, password_recall, avatar) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
       .run(account.id, account.name, account.token, secret ? hashPassword(secret) : '', account.createdAt, normalized || null, '', '')
+    this.core.invalidateAccountCaches(account.id)
     return account
   }
 

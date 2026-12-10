@@ -33,9 +33,13 @@ import {
   type StatResult,
   type TableHoldSnap,
 } from './browser-list-cache.ts'
-import type { StaticCollectionSource } from './static-collection.ts'
+import {
+  listStaticAttributeGroups,
+  queryStaticCollection,
+  type StaticCollectionSource,
+} from './static-collection.ts'
 
-const loadStaticCollection = () => import('./static-collection.ts')
+const STATIC_WORKER_ROW_THRESHOLD = 150
 const loadTableComputeWorker = () => import('./table-compute-worker-client.ts')
 import { hasRowActionColumn } from './fsdb-cells.tsx'
 import { DATA_COLLECTION_PATH } from './database-path.ts'
@@ -434,6 +438,21 @@ export function useBrowserListLoader(opts: UseBrowserListLoaderOptions) {
           if (reqTree && !reqParentKey) {
             reqParentKey = parentFieldKey((await (nextStatPromise ?? fetchStat())).schema)
           }
+          const runStaticQuery = (
+            source: StaticCollectionSource,
+            input: {
+              limit?: number
+              offset?: number
+              query?: string
+              sortField?: string
+              sortDir?: string
+              sorts?: typeof reqSorts
+              filters?: Record<string, unknown>
+            },
+          ) =>
+            source.items.length < STATIC_WORKER_ROW_THRESHOLD
+              ? Promise.resolve(queryStaticCollection(source, input))
+              : loadTableComputeWorker().then((m) => m.queryStaticCollectionAsync(source, input))
           const listPage = (input: {
             path: string
             limit: number
@@ -446,7 +465,7 @@ export function useBrowserListLoader(opts: UseBrowserListLoaderOptions) {
             columns?: string[]
           }) =>
             localStatic
-              ? loadTableComputeWorker().then((m) => m.queryStaticCollectionAsync(localStatic, input))
+              ? runStaticQuery(localStatic, input)
               : listTreeCollection({
                   ...input,
                   tree: reqTree && Boolean(reqParentKey),
@@ -483,8 +502,8 @@ export function useBrowserListLoader(opts: UseBrowserListLoaderOptions) {
               groupBy: reqGroupBy,
               groupValues: () =>
                 localStatic
-                  ? loadStaticCollection().then((m) =>
-                      m.listStaticAttributeGroups(localStatic, {
+                  ? Promise.resolve(
+                      listStaticAttributeGroups(localStatic, {
                         groupBy: reqGroupBy,
                         query: reqQuery,
                         filters: reqFilters,
@@ -532,7 +551,7 @@ export function useBrowserListLoader(opts: UseBrowserListLoaderOptions) {
                   : undefined,
               list: (input) =>
                 localStatic
-                  ? loadTableComputeWorker().then((m) => m.queryStaticCollectionAsync(localStatic, input))
+                  ? runStaticQuery(localStatic, input)
                   : listTreeCollection({
                       ...input,
                       tree: reqTree && Boolean(reqParentKey),

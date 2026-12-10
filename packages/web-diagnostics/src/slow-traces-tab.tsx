@@ -18,16 +18,19 @@ function computeWaterfallSegments(trace: DiagnosticsTraceItem) {
   const total = Math.max(trace.totalMs, 0.001)
   const authMs = Math.max(0, trace.authMs)
   const sqlMs = Math.max(0, trace.sqlMs)
+  const outboundMs = Math.max(0, trace.outboundMs ?? 0)
   const compressMs = Math.max(0, trace.compressMs)
-  const otherMs = Math.max(0, trace.totalMs - authMs - sqlMs - compressMs)
-  const sum = Math.max(total, authMs + sqlMs + compressMs + otherMs, 0.001)
+  const otherMs = Math.max(0, trace.totalMs - authMs - sqlMs - outboundMs - compressMs)
+  const sum = Math.max(total, authMs + sqlMs + outboundMs + compressMs + otherMs, 0.001)
   return {
     authMs,
     sqlMs,
+    outboundMs,
     compressMs,
     otherMs,
     authPct: (authMs / sum) * 100,
     sqlPct: (sqlMs / sum) * 100,
+    outboundPct: (outboundMs / sum) * 100,
     compressPct: (compressMs / sum) * 100,
     otherPct: (otherMs / sum) * 100,
   }
@@ -78,6 +81,14 @@ function TraceCard({
           ) : (
             <span className="biu-diag-tag">{trace.sqlCount} SQL</span>
           )}
+          {(trace.outboundCount ?? 0) > 0 ? (
+            <span className="biu-diag-tag is-accent" data-testid="diag-outbound-badge">
+              {t('slowTraces.outboundBadge', {
+                count: trace.outboundCount ?? 0,
+                ms: formatMs(trace.outboundMs ?? 0),
+              })}
+            </span>
+          ) : null}
         </div>
         <div className="biu-diag-trace-meta">
           <span className="biu-diag-muted">{trace.workspaceId || 'host'}</span>
@@ -92,6 +103,9 @@ function TraceCard({
           <div className="biu-diag-waterfall" aria-label={t('slowTraces.waterfallAria')}>
             {wf.authPct > 0 ? <div className="biu-diag-wf-auth" style={{ width: `${wf.authPct}%` }} /> : null}
             {wf.sqlPct > 0 ? <div className="biu-diag-wf-sql" style={{ width: `${wf.sqlPct}%` }} /> : null}
+            {wf.outboundPct > 0 ? (
+              <div className="biu-diag-wf-outbound" style={{ width: `${wf.outboundPct}%` }} />
+            ) : null}
             {wf.compressPct > 0 ? (
               <div className="biu-diag-wf-compress" style={{ width: `${wf.compressPct}%` }} />
             ) : null}
@@ -107,6 +121,12 @@ function TraceCard({
               <span className="biu-diag-swatch biu-diag-wf-sql" />
               {t('slowTraces.wfSql', { ms: formatMs(wf.sqlMs), count: trace.sqlCount })}
             </span>
+            {(trace.outboundCount ?? 0) > 0 ? (
+              <span className="biu-diag-chart-legend-item">
+                <span className="biu-diag-swatch biu-diag-wf-outbound" />
+                {t('slowTraces.wfOutbound', { ms: formatMs(wf.outboundMs), count: trace.outboundCount ?? 0 })}
+              </span>
+            ) : null}
             <span className="biu-diag-chart-legend-item">
               <span className="biu-diag-swatch biu-diag-wf-compress" />
               {t('slowTraces.wfCompress', { ms: formatMs(wf.compressMs) })}
@@ -116,6 +136,28 @@ function TraceCard({
               {t('slowTraces.wfOther', { ms: formatMs(wf.otherMs) })}
             </span>
           </div>
+
+          {trace.topOutbound && trace.topOutbound.length > 0 ? (
+            <div className="biu-diag-topsql-list" data-testid="diag-trace-top-outbound">
+              <div className="biu-diag-card-label">
+                {t('slowTraces.topOutboundTitle', { count: trace.topOutbound.length })}
+              </div>
+              {trace.topOutbound.map((call, idx) => (
+                <div key={`${trace.traceId}-ob-${idx}`} className="biu-diag-topsql-row">
+                  <div className="biu-diag-trace-meta">
+                    <span className="biu-diag-tag">{call.method}</span>
+                    <span
+                      className={`biu-diag-tag is-${call.error || call.status >= 500 || call.status === 0 ? 'danger' : call.status >= 400 ? 'warn' : 'ok'}`}
+                    >
+                      {call.error ? call.error : call.status}
+                    </span>
+                    <span className="biu-diag-code">{call.target}</span>
+                  </div>
+                  <strong>{formatMs(call.durationMs)}</strong>
+                </div>
+              ))}
+            </div>
+          ) : null}
 
           {trace.topSql.length > 0 ? (
             <div className="biu-diag-topsql-list">

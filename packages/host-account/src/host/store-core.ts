@@ -46,6 +46,23 @@ export type CachedTokenAuth = {
   authzMode: string
 }
 
+export type CachedAccountBasic = {
+  id: string
+  name: string
+  email: string
+  avatar: string
+  createdAt: number
+}
+
+export type CachedMemberDisplay = {
+  isMember: boolean
+  displayName: string
+  memberAvatar: string
+  accountName: string
+  accountEmail: string
+  accountAvatar: string
+}
+
 export const HOT_CACHE_MAX_ENTRIES = 4096
 export const TOKEN_AUTH_CACHE_MAX_ENTRIES = 2048
 export const TOKEN_AUTH_CACHE_TTL_MS = 5_000
@@ -93,8 +110,10 @@ export class StoreCore {
   readonly permissionPolicyCache = new Map<string, WorkspacePermissionPolicy>()
   readonly presenceByWorkspace = new Map<string, Map<string, PresenceEntry>>()
   readonly memberRoleCache = new Map<string, WorkspaceRole | null>()
-  readonly memberDisplayCache = new Map<string, { name: string; avatar: string }>()
-  readonly accountBasicCache = new Map<string, { id: string; name: string; createdAt: number }>()
+  readonly memberDisplayCache = new Map<string, CachedMemberDisplay | null>()
+  readonly accountBasicCache = new Map<string, CachedAccountBasic | null>()
+  readonly stateValueCache = new Map<string, string | null>()
+  readonly accountActiveWorkspaceCache = new Map<string, string | null>()
   readonly tokenAuthCache = new Map<string, CachedTokenAuth>()
   readonly membershipMineCache = new Map<string, Set<string>>()
   membershipAnyCache: Set<string> | null = null
@@ -342,8 +361,8 @@ export class StoreCore {
   isSuperAdmin(accountId?: string | null) {
     const accId = accountId || currentAccountId()
     if (!accId) return false
-    const row = this.db.prepare('SELECT email FROM accounts WHERE id = ?').get(accId) as { email?: string } | undefined
-    return String(row?.email ?? '').trim().toLowerCase() === superAdminEmail()
+    const basic = this.getAccountBasic(accId)
+    return String(basic?.email ?? '').trim().toLowerCase() === superAdminEmail()
   }
 
   noteActiveAccount(accountId: string, now = Date.now()) {
@@ -357,14 +376,25 @@ export class StoreCore {
   }
 
   stateValue(key: string) {
+    if (this.stateValueCache.has(key)) {
+      return this.stateValueCache.get(key) ?? null
+    }
     const row = this.db.prepare('SELECT value FROM collab_state WHERE key = ?').get(key) as { value?: string } | undefined
-    return row?.value || null
+    const value = row?.value || null
+    setBounded(this.stateValueCache, key, value, HOT_CACHE_MAX_ENTRIES)
+    return value
   }
 
   writeState(key: string, value: string) {
     this.db
       .prepare(`INSERT INTO collab_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`)
       .run(key, value)
+    setBounded(this.stateValueCache, key, value || null, HOT_CACHE_MAX_ENTRIES)
+  }
+
+  deleteState(key: string) {
+    this.db.prepare('DELETE FROM collab_state WHERE key = ?').run(key)
+    this.stateValueCache.delete(key)
   }
 
   homeWorkspaceId() {
@@ -390,14 +420,22 @@ export class StoreCore {
   }
 
   accountActiveWorkspace(accountId: string) {
-    const row = this.db.prepare('SELECT active_workspace_id FROM accounts WHERE id = ?').get(accountId) as
+    const cleanId = String(accountId ?? '').trim()
+    if (!cleanId) return null
+    if (this.accountActiveWorkspaceCache.has(cleanId)) {
+      return this.accountActiveWorkspaceCache.get(cleanId) ?? null
+    }
+    const row = this.db.prepare('SELECT active_workspace_id FROM accounts WHERE id = ?').get(cleanId) as
       | { active_workspace_id?: string }
       | undefined
-    return row?.active_workspace_id || null
+    const value = row?.active_workspace_id || null
+    setBounded(this.accountActiveWorkspaceCache, cleanId, value, HOT_CACHE_MAX_ENTRIES)
+    return value
   }
 
   rememberActive(accountId: string, workspaceId: string) {
     this.db.prepare('UPDATE accounts SET active_workspace_id = ? WHERE id = ?').run(workspaceId, accountId)
+    setBounded(this.accountActiveWorkspaceCache, accountId, workspaceId || null, HOT_CACHE_MAX_ENTRIES)
     const caller = currentAccountId()
     if (!caller || caller === accountId) this.writeState('active', workspaceId)
   }
@@ -416,6 +454,8 @@ export class StoreCore {
     this.memberRoleCache.clear()
     this.memberDisplayCache.clear()
     this.accountBasicCache.clear()
+    this.stateValueCache.clear()
+    this.accountActiveWorkspaceCache.clear()
     this.tokenAuthCache.clear()
     this.invalidateMembershipCache()
   }
@@ -488,11 +528,15 @@ export class StoreCore {
 
   invalidateWorkspaceCaches(workspaceId: string) {
     this.presenceByWorkspace.delete(workspaceId)
+    for (const [accId, activeWs] of this.accountActiveWorkspaceCache) {
+      if (activeWs === workspaceId) this.accountActiveWorkspaceCache.delete(accId)
+    }
     this.invalidateWorkspaceAuthCaches(workspaceId)
   }
 
   invalidateAccountCaches(accountId: string) {
     this.accountBasicCache.delete(accountId)
+    this.accountActiveWorkspaceCache.delete(accountId)
     const suffix = `\0${accountId}`
     for (const key of this.memberDisplayCache.keys()) {
       if (key.endsWith(suffix)) this.memberDisplayCache.delete(key)
@@ -518,25 +562,116 @@ export class StoreCore {
     this.presenceByWorkspace.get(workspaceId)?.delete(accountId)
   }
 
-  resolveMemberDisplay(workspaceId: string, accountId: string): { name: string; avatar: string } {
-    const key = `${workspaceId}\0${accountId}`
-    const cached = this.memberDisplayCache.get(key)
-    if (cached) return cached
+  getAccountBasic(accountId: string): CachedAccountBasic | null {
+    const cleanId = String(accountId ?? '').trim()
+    if (!cleanId) return null
+    if (this.accountBasicCache.has(cleanId)) {
+      return this.accountBasicCache.get(cleanId) ?? null
+    }
     const row = this.db
       .prepare(
-        `SELECT COALESCE(NULLIF(m.display_name, ''), NULLIF(a.name, ''), NULLIF(a.email, ''), '未设置') AS name,
-                COALESCE(NULLIF(m.avatar, ''), NULLIF(a.avatar, ''), '') AS avatar
+        `SELECT id, name, COALESCE(email, '') AS email, COALESCE(avatar, '') AS avatar, created_at
+         FROM accounts WHERE id = ?`,
+      )
+      .get(cleanId) as
+      | { id: string; name: string; email: string; avatar: string; created_at: number }
+      | undefined
+    const entry: CachedAccountBasic | null = row
+      ? {
+          id: row.id,
+          name: row.name ?? '',
+          email: row.email ?? '',
+          avatar: row.avatar ?? '',
+          createdAt: row.created_at,
+        }
+      : null
+    setBounded(this.accountBasicCache, cleanId, entry, HOT_CACHE_MAX_ENTRIES)
+    return entry
+  }
+
+  getMemberDisplay(workspaceId: string, accountId: string): CachedMemberDisplay | null {
+    const wsId = String(workspaceId ?? '').trim()
+    const cleanId = String(accountId ?? '').trim()
+    if (!cleanId) return null
+    if (!wsId) {
+      const basic = this.getAccountBasic(cleanId)
+      if (!basic) return null
+      return {
+        isMember: false,
+        displayName: '',
+        memberAvatar: '',
+        accountName: basic.name,
+        accountEmail: basic.email,
+        accountAvatar: basic.avatar,
+      }
+    }
+    const key = `${wsId}\0${cleanId}`
+    if (this.memberDisplayCache.has(key)) {
+      return this.memberDisplayCache.get(key) ?? null
+    }
+    // Fast negative path: if accountBasicCache already proved this account does not exist, avoid SQL entirely.
+    if (this.accountBasicCache.has(cleanId) && this.accountBasicCache.get(cleanId) === null) {
+      setBounded(this.memberDisplayCache, key, null, HOT_CACHE_MAX_ENTRIES)
+      return null
+    }
+    const row = this.db
+      .prepare(
+        `SELECT a.id AS account_id,
+                a.name AS account_name,
+                COALESCE(a.email, '') AS account_email,
+                COALESCE(a.avatar, '') AS account_avatar,
+                a.created_at AS created_at,
+                m.account_id AS member_account_id,
+                COALESCE(m.display_name, '') AS display_name,
+                COALESCE(m.avatar, '') AS member_avatar
          FROM accounts a
          LEFT JOIN workspace_members m ON m.workspace_id = ? AND m.account_id = a.id
          WHERE a.id = ?`,
       )
-      .get(workspaceId, accountId) as { name?: string; avatar?: string } | undefined
-    const resolved = {
-      name: row?.name || '未设置',
-      avatar: row?.avatar || '',
+      .get(wsId, cleanId) as
+      | {
+          account_id: string
+          account_name: string | null
+          account_email: string | null
+          account_avatar: string | null
+          created_at: number
+          member_account_id: string | null
+          display_name: string | null
+          member_avatar: string | null
+        }
+      | undefined
+    if (!row) {
+      setBounded(this.accountBasicCache, cleanId, null, HOT_CACHE_MAX_ENTRIES)
+      setBounded(this.memberDisplayCache, key, null, HOT_CACHE_MAX_ENTRIES)
+      return null
     }
-    setBounded(this.memberDisplayCache, key, resolved, HOT_CACHE_MAX_ENTRIES)
-    return resolved
+    const basic: CachedAccountBasic = {
+      id: row.account_id,
+      name: row.account_name ?? '',
+      email: row.account_email ?? '',
+      avatar: row.account_avatar ?? '',
+      createdAt: row.created_at,
+    }
+    setBounded(this.accountBasicCache, cleanId, basic, HOT_CACHE_MAX_ENTRIES)
+    const entry: CachedMemberDisplay = {
+      isMember: Boolean(row.member_account_id),
+      displayName: row.display_name ?? '',
+      memberAvatar: row.member_avatar ?? '',
+      accountName: basic.name,
+      accountEmail: basic.email,
+      accountAvatar: basic.avatar,
+    }
+    setBounded(this.memberDisplayCache, key, entry, HOT_CACHE_MAX_ENTRIES)
+    return entry
+  }
+
+  resolveMemberDisplay(workspaceId: string, accountId: string): { name: string; avatar: string } {
+    const entry = this.getMemberDisplay(workspaceId, accountId)
+    if (!entry) return { name: '未设置', avatar: '' }
+    return {
+      name: entry.displayName || entry.accountName || entry.accountEmail || '未设置',
+      avatar: entry.memberAvatar || entry.accountAvatar || '',
+    }
   }
 
   isMember(accountId: string, workspaceId: string) {
@@ -588,15 +723,9 @@ export class StoreCore {
   }
 
   requireAccount(accountId: string) {
-    const cached = this.accountBasicCache.get(accountId)
-    if (cached) return cached
-    const row = this.db.prepare('SELECT id, name, created_at FROM accounts WHERE id = ?').get(accountId) as
-      | { id: string; name: string; created_at: number }
-      | undefined
-    if (!row) throw new CollabError('账号不存在', 404)
-    const entry = { id: row.id, name: row.name, createdAt: row.created_at }
-    setBounded(this.accountBasicCache, accountId, entry, HOT_CACHE_MAX_ENTRIES)
-    return entry
+    const entry = this.getAccountBasic(accountId)
+    if (!entry) throw new CollabError('账号不存在', 404)
+    return { id: entry.id, name: entry.name, createdAt: entry.createdAt }
   }
 
   requireMember(accountId: string, workspaceId: string) {

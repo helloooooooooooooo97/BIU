@@ -6,17 +6,24 @@ import { currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import { getSqliteObserver, setSqliteObserver } from '@biu/host-storage/sqlite'
 import type {
   CacheStatSnapshot,
+  DiagnosticsInsight,
   DiagnosticsSnapshot,
   HotSqlEntry,
   ObservabilityPort,
+  OutboundDiagnosticsSnapshot,
+  OutboundFetchInput,
+  OutboundTargetSummary,
+  OutboundTraceCall,
   RequestTraceContext,
   RumDiagnosticsSnapshot,
+  RumLongTaskSample,
   RumLongTasksSummary,
   RumMarkSummary,
   RumMetricName,
   RumMetricSummary,
   RumRating,
   RumRouteSummary,
+  RumSlowFetchSample,
   SqlMetricEvent,
 } from '@biu/host-runtime/ports'
 import {
@@ -31,12 +38,21 @@ import {
   SqlProfiler,
   getFingerprintCacheStats,
   normalizeSqlFingerprint,
+  type RecentSqlSummary,
 } from './sql-profiler.ts'
 import { TraceStore, type SlowTraceRecord } from './trace-store.ts'
 import { RuntimeCollector } from './runtime-collector.ts'
 import { TenantHotspotTracker } from './tenant-hotspot.ts'
 import { ProfilerBusyError, RuntimeProfiler, clampProfileDurationSec } from './profiler.ts'
 import { registerObservabilityRoutes, type HttpRouteRegistrar } from './http-routes.ts'
+import { currentObsContext, getActiveObsContexts, runWithObsContext } from './obs-context.ts'
+import {
+  OutboundTracker,
+  installFetchInstrumentation,
+  sanitizeOutboundTarget,
+  traceOutboundFetch,
+} from './outbound-tracker.ts'
+import { computeDiagnosticsInsights } from './insights.ts'
 
 export {
   MetricsRegistry,
@@ -50,9 +66,18 @@ export {
   clampProfileDurationSec,
   normalizeSqlFingerprint,
   registerObservabilityRoutes,
+  runWithObsContext,
+  currentObsContext,
+  getActiveObsContexts,
+  OutboundTracker,
+  sanitizeOutboundTarget,
+  installFetchInstrumentation,
+  traceOutboundFetch,
+  computeDiagnosticsInsights,
 }
 
 const HTTP_BUCKETS_MS = [5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000]
+const OUTBOUND_BUCKETS_MS = [10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 15000]
 const SQL_BUCKETS_MS = [1, 2, 5, 10, 15, 25, 50, 100, 250, 500, 1000]
 const LLM_TTFT_BUCKETS_MS = [100, 250, 500, 1000, 2000, 5000, 10000, 30000]
 const SUBPROCESS_WAIT_BUCKETS_MS = [5, 15, 50, 100, 250, 500, 1000, 5000]
@@ -60,16 +85,26 @@ const RUM_LATENCY_BUCKETS_MS = [50, 100, 200, 500, 800, 1800, 2500, 4000, 8000]
 const MAX_TRACKED_ROUTES = 500
 const MAX_RUM_ROUTES = 128
 const MAX_RUM_MARKS = 64
+const MAX_RUM_TOP_LONG_TASKS = 20
+const MAX_RUM_SLOW_FETCHES = 30
 
 export type {
+  DiagnosticsInsight,
   HotSqlEntry,
+  OutboundDiagnosticsSnapshot,
+  OutboundFetchInput,
+  OutboundTargetSummary,
+  OutboundTraceCall,
+  RecentSqlSummary,
   RumDiagnosticsSnapshot,
+  RumLongTaskSample,
   RumLongTasksSummary,
   RumMarkSummary,
   RumMetricName,
   RumMetricSummary,
   RumRating,
   RumRouteSummary,
+  RumSlowFetchSample,
 }
 
 export interface RumSampleInput {
@@ -96,12 +131,13 @@ const RUM_GOOD_THRESHOLD: Record<RumMetricName, number> = {
   FCP: 1800,
 }
 
-function normalizeRumRoute(raw: string | undefined): string {
+function normalizeRumRoute(raw: string | undefined, maxSegments = 4): string {
   const clean = String(raw ?? '/')
     .split('?')[0]
+    ?.split('#')[0]
     ?.trim()
   if (!clean || clean === '/') return '/'
-  const parts = clean.split('/').filter(Boolean).slice(0, 4)
+  const parts = clean.split('/').filter(Boolean).slice(0, maxSegments)
   return (
     '/' +
     parts
@@ -141,12 +177,15 @@ export class ObservabilityService extends Service implements ObservabilityPort {
   readonly registry = new MetricsRegistry()
   readonly sqlProfiler = new SqlProfiler()
   readonly traceStore = new TraceStore()
+  readonly outboundTracker = new OutboundTracker()
   readonly tenantHotspots = new TenantHotspotTracker()
   readonly profiler = new RuntimeProfiler()
   readonly runtimeCollector: RuntimeCollector
 
   private readonly httpRequestsCounter: Counter<string>
   private readonly httpDurationHistogram: Histogram<string>
+  private readonly outboundRequestsCounter: Counter<string>
+  private readonly outboundDurationHistogram: Histogram<string>
   private readonly sqlQueriesCounter: Counter<string>
   private readonly sqlDurationHistogram: Histogram<string>
   private readonly sqlBusyCounter: Counter<string>
@@ -163,6 +202,8 @@ export class ObservabilityService extends Service implements ObservabilityPort {
   private readonly rumMetrics = new Map<RumMetricName, RumBucket>()
   private readonly rumRoutes = new BoundedMap<string, RumRouteBucket>(MAX_RUM_ROUTES)
   private readonly rumMarks = new BoundedMap<string, RumMarkBucket>(MAX_RUM_MARKS)
+  private rumTopLongTasks: RumLongTaskSample[] = []
+  private rumSlowFetches: RumSlowFetchSample[] = []
   private rumLongTaskCount = 0
   private rumLongTaskMaxMs = 0
   private rumLongTaskBlockingMs = 0
@@ -187,7 +228,11 @@ export class ObservabilityService extends Service implements ObservabilityPort {
   private mcpErrors = 0
 
   private readonly gauges = new Map<string, () => Record<string, number>>()
-  private readonly cacheStats = new Map<string, () => { size: number; maxSize: number }>()
+  private readonly cacheStats = new Map<
+    string,
+    () => { size: number; maxSize: number; hits?: number; misses?: number }
+  >()
+  private fetchInstrumentationCleanup: (() => void) | null = null
 
   constructor(ctx: Context) {
     super(ctx, 'observability')
@@ -202,6 +247,17 @@ export class ObservabilityService extends Service implements ObservabilityPort {
       'HTTP request duration in milliseconds',
       HTTP_BUCKETS_MS,
       ['method', 'route'],
+    )
+    this.outboundRequestsCounter = this.registry.counter(
+      'biu_outbound_requests_total',
+      'Total outbound HTTP requests',
+      ['method', 'status'],
+    )
+    this.outboundDurationHistogram = this.registry.histogram(
+      'biu_outbound_request_duration_ms',
+      'Outbound HTTP request duration in milliseconds',
+      OUTBOUND_BUCKETS_MS,
+      ['method'],
     )
     this.sqlQueriesCounter = this.registry.counter('biu_sqlite_queries_total', 'Total SQLite queries executed', [
       'op',
@@ -251,6 +307,8 @@ export class ObservabilityService extends Service implements ObservabilityPort {
         getActiveAgents: () =>
           this.readGaugeValue(['agents.activeAgents', 'agents.active', 'agent.activeAgents', 'activeAgents'], 0),
         getSubprocessActive: () => this.readGaugeValue(['subprocess.active', 'subprocessActive'], 0),
+        getActiveTasks: () => getActiveObsContexts(10),
+        getRecentSqlSummary: (windowMs) => this.sqlProfiler.getRecentSqlSummary(windowMs),
       },
       { promRegistry: this.registry.promRegistry },
     )
@@ -261,6 +319,7 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     this.registerCacheStat('obs:slow-sql', () => this.sqlProfiler.getSlowSqlMapStats())
     this.registerCacheStat('obs:hot-sql', () => this.sqlProfiler.getHotSqlMapStats())
     this.registerCacheStat('obs:traces', () => this.traceStore.getCacheStats())
+    this.registerCacheStat('obs:outbound-targets', () => this.outboundTracker.getCacheStats())
     this.registerCacheStat('obs:hot-workspaces', () => this.tenantHotspots.getCacheStats())
 
     // Register dynamic Prometheus scrape collectors for runtime + registered gauges + caches
@@ -274,6 +333,10 @@ export class ObservabilityService extends Service implements ObservabilityPort {
       return () => {
         if (getSqliteObserver() === observer) {
           setSqliteObserver(null)
+        }
+        if (this.fetchInstrumentationCleanup) {
+          this.fetchInstrumentationCleanup()
+          this.fetchInstrumentationCleanup = null
         }
         this.runtimeCollector.stop()
         this.profiler.dispose()
@@ -311,12 +374,47 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     return this.traceStore.currentTrace()
   }
 
+  runWithObsContext<T>(label: string, fn: () => T): T {
+    return runWithObsContext(label, fn)
+  }
+
+  currentObsContext(): string | null {
+    return currentObsContext()
+  }
+
   recordAuthMs(ms: number): void {
     this.traceStore.recordAuthMs(ms)
   }
 
   recordCompressMs(ms: number): void {
     this.traceStore.recordCompressMs(ms)
+  }
+
+  recordOutboundFetch(entry: OutboundFetchInput): void {
+    const call = this.outboundTracker.record(entry)
+    const statusClass = call.error
+      ? 'error'
+      : call.status > 0
+        ? `${Math.floor(call.status / 100)}xx`
+        : 'error'
+    this.outboundRequestsCounter.inc({ method: call.method, status: statusClass })
+    this.outboundDurationHistogram.observe({ method: call.method }, call.durationMs)
+    this.traceStore.recordOutbound(call)
+  }
+
+  installFetchInstrumentation(): () => void {
+    if (this.fetchInstrumentationCleanup) {
+      return this.fetchInstrumentationCleanup
+    }
+    const dispose = installFetchInstrumentation(this)
+    const cleanup = () => {
+      dispose()
+      if (this.fetchInstrumentationCleanup === cleanup) {
+        this.fetchInstrumentationCleanup = null
+      }
+    }
+    this.fetchInstrumentationCleanup = cleanup
+    return cleanup
   }
 
   setTraceWorkspace(workspaceId: string): void {
@@ -472,15 +570,26 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     return accepted
   }
 
-  recordRumTelemetry(telemetry: { longTasks?: unknown; marks?: unknown }): number {
+  recordRumTelemetry(telemetry: {
+    longTasks?: unknown
+    marks?: unknown
+    slowFetches?: unknown
+    route?: string
+  }): number {
     let accepted = 0
     const toValidMs = (raw: unknown): number | undefined => {
       const n = Number(raw)
       return Number.isFinite(n) && n >= 0 && n <= 3_600_000 ? n : undefined
     }
+    const fallbackRoute = normalizeRumRoute(telemetry.route)
 
     if (telemetry.longTasks && typeof telemetry.longTasks === 'object' && !Array.isArray(telemetry.longTasks)) {
-      const lt = telemetry.longTasks as { count?: unknown; maxMs?: unknown; totalBlockingMs?: unknown }
+      const lt = telemetry.longTasks as {
+        count?: unknown
+        maxMs?: unknown
+        totalBlockingMs?: unknown
+        samples?: unknown
+      }
       const rawCount = Number(lt.count)
       if (Number.isFinite(rawCount) && rawCount > 0 && rawCount <= 100_000) {
         const count = Math.floor(rawCount)
@@ -491,6 +600,87 @@ export class ObservabilityService extends Service implements ObservabilityPort {
         this.rumLongTaskBlockingMs += tbt
         this.rumTotalSamples += 1
         accepted += 1
+      }
+      if (Array.isArray(lt.samples)) {
+        const limit = Math.min(lt.samples.length, 10)
+        for (let i = 0; i < limit; i += 1) {
+          const item = lt.samples[i]
+          if (!item || typeof item !== 'object') continue
+          const s = item as {
+            route?: unknown
+            durationMs?: unknown
+            blockingMs?: unknown
+            script?: unknown
+            name?: unknown
+            ts?: unknown
+          }
+          const durationMs = toValidMs(s.durationMs)
+          if (durationMs === undefined || durationMs <= 0) continue
+          const blockingMs = toValidMs(s.blockingMs) ?? Math.max(0, durationMs - 50)
+          const route = typeof s.route === 'string' ? normalizeRumRoute(s.route) : fallbackRoute
+          const script = (() => {
+            if (typeof s.script !== 'string' || !s.script.trim()) return undefined
+            const trimmed = s.script.trim()
+            const hashIdx = trimmed.indexOf('#')
+            const urlPart = (hashIdx >= 0 ? trimmed.slice(0, hashIdx) : trimmed).split('?')[0]!.trim()
+            const fnPart = hashIdx >= 0 ? trimmed.slice(hashIdx + 1).trim().slice(0, 48) : ''
+            if (!urlPart) return undefined
+            const combined = fnPart && /^[A-Za-z0-9_$.<>():-]+$/.test(fnPart) ? `${urlPart}#${fnPart}` : urlPart
+            return combined.slice(0, 120)
+          })()
+          const name =
+            typeof s.name === 'string' && s.name.trim() ? s.name.trim().slice(0, 64) : undefined
+          const ts = typeof s.ts === 'number' && Number.isFinite(s.ts) ? s.ts : Date.now()
+          this.rumTopLongTasks.push({
+            route,
+            durationMs: round2(durationMs),
+            blockingMs: round2(blockingMs),
+            ...(script ? { script } : {}),
+            ...(name ? { name } : {}),
+            ts,
+          })
+        }
+        if (this.rumTopLongTasks.length > MAX_RUM_TOP_LONG_TASKS) {
+          this.rumTopLongTasks.sort((a, b) => b.durationMs - a.durationMs || b.blockingMs - a.blockingMs || b.ts - a.ts)
+          this.rumTopLongTasks.length = MAX_RUM_TOP_LONG_TASKS
+        } else if (this.rumTopLongTasks.length > 1) {
+          this.rumTopLongTasks.sort((a, b) => b.durationMs - a.durationMs || b.blockingMs - a.blockingMs || b.ts - a.ts)
+        }
+      }
+    }
+
+    if (Array.isArray(telemetry.slowFetches)) {
+      const limit = Math.min(telemetry.slowFetches.length, 20)
+      for (let i = 0; i < limit; i += 1) {
+        const item = telemetry.slowFetches[i]
+        if (!item || typeof item !== 'object') continue
+        const f = item as { path?: unknown; durationMs?: unknown; status?: unknown; route?: unknown; ts?: unknown }
+        const rawPath = typeof f.path === 'string' ? f.path.split('?')[0]?.trim() ?? '' : ''
+        if (!rawPath.startsWith('/api/') || rawPath === '/api/ops/rum' || rawPath.startsWith('/api/ops/rum/')) {
+          continue
+        }
+        const durationMs = toValidMs(f.durationMs)
+        if (durationMs === undefined || durationMs <= 0) continue
+        const statusNum = Number(f.status)
+        const status =
+          Number.isFinite(statusNum) && statusNum >= 100 && statusNum <= 599 ? Math.floor(statusNum) : undefined
+        const route = typeof f.route === 'string' ? normalizeRumRoute(f.route) : fallbackRoute
+        const ts = typeof f.ts === 'number' && Number.isFinite(f.ts) ? f.ts : Date.now()
+        this.rumSlowFetches.push({
+          path: normalizeRumRoute(rawPath, 6),
+          durationMs: round2(durationMs),
+          ...(status !== undefined ? { status } : {}),
+          route,
+          ts,
+        })
+        this.rumTotalSamples += 1
+        accepted += 1
+      }
+      if (this.rumSlowFetches.length > MAX_RUM_SLOW_FETCHES) {
+        this.rumSlowFetches.sort((a, b) => b.durationMs - a.durationMs || b.ts - a.ts)
+        this.rumSlowFetches.length = MAX_RUM_SLOW_FETCHES
+      } else if (this.rumSlowFetches.length > 1) {
+        this.rumSlowFetches.sort((a, b) => b.durationMs - a.durationMs || b.ts - a.ts)
       }
     }
 
@@ -594,6 +784,8 @@ export class ObservabilityService extends Service implements ObservabilityPort {
           }
         : {}),
       ...(marksOut ? { marks: marksOut } : {}),
+      ...(this.rumTopLongTasks.length > 0 ? { topLongTasks: this.rumTopLongTasks.slice(0, 20) } : {}),
+      ...(this.rumSlowFetches.length > 0 ? { slowFetches: this.rumSlowFetches.slice(0, 20) } : {}),
     }
   }
 
@@ -606,7 +798,10 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     }
   }
 
-  registerCacheStat(name: string, fn: () => { size: number; maxSize: number }): () => void {
+  registerCacheStat(
+    name: string,
+    fn: () => { size: number; maxSize: number; hits?: number; misses?: number },
+  ): () => void {
     const clean = String(name ?? '').trim()
     if (!clean) return () => {}
     this.cacheStats.set(clean, fn)
@@ -683,7 +878,17 @@ export class ObservabilityService extends Service implements ObservabilityPort {
         const size = Math.max(0, Number(res?.size) || 0)
         const maxSize = Math.max(0, Number(res?.maxSize) || 0)
         const utilization = maxSize > 0 ? round2(size / maxSize) : 0
-        out.push({ name, size, maxSize, utilization })
+        const hasHits = typeof res?.hits === 'number' && Number.isFinite(res.hits)
+        const hasMisses = typeof res?.misses === 'number' && Number.isFinite(res.misses)
+        if (hasHits || hasMisses) {
+          const hits = Math.max(0, Math.floor(hasHits ? res.hits! : 0))
+          const misses = Math.max(0, Math.floor(hasMisses ? res.misses! : 0))
+          const total = hits + misses
+          const hitRate = total > 0 ? round2(hits / total) : 0
+          out.push({ name, size, maxSize, utilization, hits, misses, hitRate })
+        } else {
+          out.push({ name, size, maxSize, utilization })
+        }
       } catch {
         /* ignore faulty cache stat provider */
       }
@@ -737,6 +942,19 @@ export class ObservabilityService extends Service implements ObservabilityPort {
           value: utilization,
           labels: { cache: name },
         })
+        const hasHits = typeof res?.hits === 'number' && Number.isFinite(res.hits)
+        const hasMisses = typeof res?.misses === 'number' && Number.isFinite(res.misses)
+        if (hasHits || hasMisses) {
+          const hits = Math.max(0, Math.floor(hasHits ? res.hits! : 0))
+          const misses = Math.max(0, Math.floor(hasMisses ? res.misses! : 0))
+          const total = hits + misses
+          samples.push({
+            name: 'biu_cache_hit_ratio',
+            help: 'Bounded cache hit ratio (hits / (hits + misses))',
+            value: total > 0 ? round2(hits / total) : 0,
+            labels: { cache: name },
+          })
+        }
       } catch {
         /* ignore faulty cache stat provider */
       }
@@ -907,7 +1125,22 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     }
 
     const rum = this.getRumSnapshot()
+    const outbound = this.outboundTracker.getSnapshot()
+    const timeseries = this.runtimeCollector.getTimeseries(window, now)
+    const slowTraces = this.traceStore.getSlowTraces()
+    const stallSnapshots = this.runtimeCollector.getStallSnapshots()
     const { health, healthReasons } = this.evaluateHealth(runtime, http, ws, sqlite, caches, rum)
+    const diagnosticsInsights = computeDiagnosticsInsights({
+      runtime,
+      timeseries,
+      http,
+      sqlite,
+      slowTraces,
+      stallSnapshots,
+      caches,
+      outbound,
+      rum,
+    })
     const windowMinutes = window === '5m' ? 5 : window === '15m' ? 15 : 60
 
     return {
@@ -916,20 +1149,22 @@ export class ObservabilityService extends Service implements ObservabilityPort {
       health,
       healthReasons,
       runtime,
-      timeseries: this.runtimeCollector.getTimeseries(window, now),
+      timeseries,
       http,
       ws,
       sqlite,
       agentAndRuntime,
-      slowTraces: this.traceStore.getSlowTraces(),
-      stallSnapshots: this.runtimeCollector.getStallSnapshots(),
+      slowTraces,
+      stallSnapshots,
       hotWorkspaces: this.tenantHotspots.getTopWorkspaces(20, windowMinutes, now),
       caches,
       profiler: {
         cpuProfiling: this.profiler.isCpuProfiling(),
         heapSpaces: this.profiler.getHeapSpaces(),
       },
+      outbound,
       rum,
+      ...(diagnosticsInsights.length > 0 ? { diagnosticsInsights } : {}),
     }
   }
 
@@ -953,6 +1188,7 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     this.registry.reset()
     this.sqlProfiler.reset()
     this.traceStore.reset()
+    this.outboundTracker.reset()
     this.runtimeCollector.reset()
     this.tenantHotspots.reset()
     this.httpRoutes.clear()
@@ -975,6 +1211,8 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     this.rumMetrics.clear()
     this.rumRoutes.clear()
     this.rumMarks.clear()
+    this.rumTopLongTasks = []
+    this.rumSlowFetches = []
     this.rumLongTaskCount = 0
     this.rumLongTaskMaxMs = 0
     this.rumLongTaskBlockingMs = 0

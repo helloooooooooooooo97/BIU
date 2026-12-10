@@ -77,6 +77,23 @@ export interface RumLongTasksSummary {
   totalBlockingMs: number
 }
 
+export interface RumLongTaskSample {
+  route: string
+  durationMs: number
+  blockingMs: number
+  script?: string
+  name?: string
+  ts: number
+}
+
+export interface RumSlowFetchSample {
+  path: string
+  durationMs: number
+  status?: number
+  route: string
+  ts: number
+}
+
 export interface RumMarkSummary {
   count: number
   p50Ms: number
@@ -90,6 +107,41 @@ export interface RumDiagnosticsSnapshot {
   byRoute: RumRouteSummary[]
   longTasks?: RumLongTasksSummary
   marks?: Record<string, RumMarkSummary>
+  topLongTasks?: RumLongTaskSample[]
+  slowFetches?: RumSlowFetchSample[]
+}
+
+export interface DiagnosticsOutboundCall {
+  method: string
+  target: string
+  status: number
+  durationMs: number
+  error?: string
+}
+
+export interface DiagnosticsOutboundTarget {
+  method: string
+  target: string
+  count: number
+  errors: number
+  p95Ms: number
+  maxMs: number
+}
+
+export interface DiagnosticsOutboundSnapshot {
+  totalRequests: number
+  errors: number
+  timeouts: number
+  p50Ms: number
+  p95Ms: number
+  topTargets: DiagnosticsOutboundTarget[]
+}
+
+export interface DiagnosticsInsight {
+  id: string
+  severity: 'warn' | 'critical' | 'info'
+  title: string
+  detail: string
 }
 
 export interface DiagnosticsTraceItem {
@@ -106,6 +158,9 @@ export interface DiagnosticsTraceItem {
   compressMs: number
   nPlusOne: boolean
   topSql: Array<{ fingerprint: string; durationMs: number }>
+  outboundMs?: number
+  outboundCount?: number
+  topOutbound?: DiagnosticsOutboundCall[]
 }
 
 export interface DiagnosticsStallSnapshot {
@@ -117,6 +172,9 @@ export interface DiagnosticsStallSnapshot {
   heapUsedMb: number
   activeAgents: number
   subprocessActive: number
+  activeTasks?: string[]
+  recentSqlCount?: number
+  recentTopSql?: Array<{ fingerprint: string; count: number; totalMs: number }>
 }
 
 export interface DiagnosticsHotWorkspace {
@@ -133,6 +191,9 @@ export interface DiagnosticsCacheEntry {
   size: number
   maxSize: number
   utilization: number
+  hits?: number
+  misses?: number
+  hitRate?: number
 }
 
 export interface DiagnosticsHeapSpace {
@@ -228,7 +289,9 @@ export interface DiagnosticsSnapshot {
     cpuProfiling: boolean
     heapSpaces: DiagnosticsHeapSpace[]
   }
+  outbound?: DiagnosticsOutboundSnapshot
   rum?: RumDiagnosticsSnapshot
+  diagnosticsInsights?: DiagnosticsInsight[]
 }
 
 export const HEALTH_TONES: Record<DiagnosticsHealth, 'ok' | 'warn' | 'danger'> = {

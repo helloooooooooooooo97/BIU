@@ -56,7 +56,7 @@ test('empty database fast path matches upgraded v1 fixture', () => {
 test('BIU_MIGRATIONS versions are unique and increasing', () => {
   assertBiuMigrationLog()
   assert.equal(BIU_MIGRATIONS.at(-1)?.version, LATEST_BIU_SCHEMA)
-  assert.equal(BIU_MIGRATIONS.at(-1)?.name, 'content_mentions_index')
+  assert.equal(BIU_MIGRATIONS.at(-1)?.name, 'concurrency_perf_indexes_v3')
   assert.throws(() => assertBiuMigrationLog([{ version: 2 }, { version: 2 }]), /重复/)
   assert.throws(() => assertBiuMigrationLog([{ version: 3 }, { version: 1 }]), /单调递增/)
 })
@@ -669,5 +669,42 @@ test('reopening an already-migrated biu.sqlite and re-running idempotent schema 
     assert.deepEqual(execErrors, [], `expected 0 exec errors on reopen, got: ${JSON.stringify(execErrors)}`)
   } finally {
     setSqliteObserver(null)
+  }
+})
+
+test('v76 concurrency_perf_indexes_v3 creates covering indexes for record_meta, editor_content, and page_block_cover', () => {
+  const fresh = openSqlite(':memory:')
+  migrateBiu(fresh)
+  const staged = openSqlite(':memory:')
+  migrateBiu(staged, {}, 75)
+  migrateBiu(staged)
+
+  const expected = [
+    'record_meta_deleted_cover',
+    'record_meta_deleted_lookup',
+    'editor_content_col_updated',
+    'page_block_cover_updated',
+  ]
+  for (const db of [fresh, staged]) {
+    const indexes = new Set(
+      (db.prepare(`SELECT name FROM sqlite_master WHERE type = 'index'`).all() as Array<{ name: string }>).map(
+        (row) => row.name,
+      ),
+    )
+    for (const idx of expected) {
+      assert.equal(indexes.has(idx), true, `missing v76 covering index: ${idx}`)
+    }
+    const plan = db
+      .prepare(
+        `EXPLAIN QUERY PLAN
+         SELECT COUNT(*) AS cnt, COALESCE(MAX(updated_at), 0) AS max_at, COALESCE(SUM(rowid % 1000000000), 0) AS sum_rowid_mod
+         FROM editor_content WHERE collection IN ('/pages', '/tags', '/skills', '/plugins')`,
+      )
+      .all() as Array<{ detail: string }>
+    assert.ok(
+      plan.some((step) => step.detail.includes('COVERING INDEX editor_content_col_updated')),
+      `expected covering index scan on editor_content, got: ${JSON.stringify(plan)}`,
+    )
+    db.close()
   }
 })

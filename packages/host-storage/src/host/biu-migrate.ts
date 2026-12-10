@@ -2162,6 +2162,9 @@ export const BIU_MIGRATIONS: Migration[] = [
     db.exec(CREATE_CONTENT_MENTIONS_SQL)
     backfillContentMentions(db)
   } },
+  { version: 76, module: 'core', name: 'concurrency_perf_indexes_v3', up: (db) => {
+    ensureConcurrencyPerfIndexes(db)
+  } },
 ]
 
 export function assertBiuMigrationLog(rows: Array<{ version: number }> = BIU_MIGRATIONS) {

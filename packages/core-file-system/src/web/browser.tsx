@@ -290,7 +290,7 @@ export function CollectionBrowser(props: CollectionBrowserProps) {
       data-testid={embed ? 'inspector-database' : sheet ? 'fsdb-collect-sheet' : undefined}
     >
       {!s.nested ? <DataSidebarPublisher {...buildDataSidebarPublisherProps(props, s)} /> : null}
-      {!sheet && !s.detailCtrl.detailId ? (
+      {!sheet && !props.staticSource && !s.detailCtrl.detailId ? (
         <RecordViewersRail
           collectionPath={collectionPath}
           recordId={s.activeViewId ? `view:${s.activeViewId}` : '__collection__'}

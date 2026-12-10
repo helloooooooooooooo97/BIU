@@ -109,8 +109,20 @@ export class CollabStore {
     return { size: this.core.memberRoleCache.size, maxSize: HOT_CACHE_MAX_ENTRIES }
   }
 
+  getMemberDisplayCacheStats(): { size: number; maxSize: number } {
+    return { size: this.core.memberDisplayCache.size, maxSize: HOT_CACHE_MAX_ENTRIES }
+  }
+
   getAccountBasicCacheStats(): { size: number; maxSize: number } {
     return { size: this.core.accountBasicCache.size, maxSize: HOT_CACHE_MAX_ENTRIES }
+  }
+
+  getStateValueCacheStats(): { size: number; maxSize: number } {
+    return { size: this.core.stateValueCache.size, maxSize: HOT_CACHE_MAX_ENTRIES }
+  }
+
+  getActiveWorkspaceCacheStats(): { size: number; maxSize: number } {
+    return { size: this.core.accountActiveWorkspaceCache.size, maxSize: HOT_CACHE_MAX_ENTRIES }
   }
 
   // ---------------------------------------------------------------------------

@@ -240,7 +240,7 @@ export class DatabaseService extends Service implements Database {
       schemaForCurrent: (spec, schema) => this.schemaForCurrent(spec, schema),
       visibleRecords: (collection, rows, action) => this.visibleRecords(collection, rows, action),
       assertLiveRecord: (spec, id, action, record) => this.assertLiveRecord(spec, id, action, record),
-      decorateRecord: (spec, row, need, packs) => this.decorateRecord(spec, row, need, packs),
+      decorateRecord: (spec, row, need, packs, actorHost) => this.decorateRecord(spec, row, need, packs, actorHost),
       withBanner: (spec, row) => this.withBanner(spec, row),
       applyTagOverlay: (spec, row, packs) => this.applyTagOverlay(spec, row, packs),
       applyMetaOverlay: (spec, row) => this.applyMetaOverlay(spec, row),
@@ -1013,9 +1013,10 @@ export class DatabaseService extends Service implements Database {
     row: DbRecord,
     need: ListDecorateNeed | null = null,
     packs?: ReturnType<TagStore['list']>,
+    actorHost?: ActorOverlayHost,
   ): DbRecord {
     const withTag = !need || need.tag || need.shareScope ? this.applyTagOverlay(spec, row, packs) : row
-    const withPeople = !need || need.people ? this.applyPersonOverlay(spec, withTag) : withTag
+    const withPeople = !need || need.people ? this.applyPersonOverlay(spec, withTag, actorHost) : withTag
     const withMeta = !need || need.meta ? this.applyMetaOverlay(spec, withPeople) : withPeople
     const maybeBanner = (target: DbRecord) => (need?.banner ? this.withBanner(spec, target) : target)
     if (isSystemCollection(spec.path) || isIndexCollection(spec.path) || isPersonalOnlyCollection(spec.path)) {
@@ -1105,8 +1106,8 @@ export class DatabaseService extends Service implements Database {
     }
   }
 
-  private applyPersonOverlay(spec: CollectionSpec, row: DbRecord): DbRecord {
-    return applyRecordPersonOverlay(this.actorHost(), spec, row)
+  private applyPersonOverlay(spec: CollectionSpec, row: DbRecord, actorHost?: ActorOverlayHost): DbRecord {
+    return applyRecordPersonOverlay(actorHost ?? this.actorHost(), spec, row)
   }
 
   /** 本机空间：私人与共享都留在这台设备。 */

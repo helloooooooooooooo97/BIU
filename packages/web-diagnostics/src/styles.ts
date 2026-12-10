@@ -115,6 +115,7 @@ const STYLE_CSS = `
 .biu-diag-waterfall{display:flex;width:100%;height:10px;border-radius:999px;overflow:hidden;background:var(--biu-color-bg-muted)}
 .biu-diag-wf-auth{background:var(--biu-color-ink-purple)}
 .biu-diag-wf-sql{background:var(--biu-color-warning)}
+.biu-diag-wf-outbound{background:var(--biu-color-emphasis)}
 .biu-diag-wf-compress{background:var(--biu-color-ink-blue)}
 .biu-diag-wf-other{background:var(--biu-color-ink-gray)}
 .biu-diag-wf-legend{display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:11px;color:var(--biu-color-text-muted);font-variant-numeric:tabular-nums}
@@ -137,6 +138,12 @@ const STYLE_CSS = `
 .biu-diag-kv{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;font-variant-numeric:tabular-nums}
 .biu-diag-kv-key{color:var(--biu-color-text-muted)}
 .biu-diag-kv-val{font-family:var(--font-mono,ui-monospace,SFMono-Regular,monospace);color:var(--biu-color-text);font-weight:500}
+.biu-diag-insights-list{display:flex;flex-direction:column;gap:7px}
+.biu-diag-insight-item{display:flex;flex-direction:column;gap:4px;padding:9px 11px;border-radius:9px;border:var(--biu-stroke-width) solid var(--biu-color-border);border-left:3px solid var(--biu-color-emphasis);background:var(--biu-color-bg-subtle)}
+.biu-diag-insight-item.is-warn{border-left-color:var(--biu-color-warning)}
+.biu-diag-insight-item.is-critical{border-left-color:var(--biu-color-danger)}
+.biu-diag-insight-head{display:flex;align-items:center;gap:7px;flex-wrap:wrap;font-weight:600;font-size:12px}
+.biu-diag-insight-detail{font-size:11.5px;color:var(--biu-color-text-muted);word-break:break-word}
 `
 
 export function ensureDiagnosticsStyle(): void {

@@ -415,20 +415,61 @@ export async function refreshShellAccountStore(opts?: {
       async () => {
         useShellAccountStore.setState((prev) => (prev.loading ? prev : { ...prev, loading: true }))
         try {
-          const [listed, current, me] = await Promise.all([
-            accountFetch(token, '/api/account/workspaces') as Promise<{ workspaces?: CollabWorkspace[] }>,
+          const workspacesPromise = accountFetch(token, '/api/account/workspaces') as Promise<{
+            workspaces?: CollabWorkspace[]
+          }>
+          const activePromise = (
             accountFetch(token, '/api/account/active') as Promise<{
               workspaceId?: string
               location?: 'device' | 'cloud'
-            }>,
+            }>
+          ).then((current) => {
+            if (shellAccountStoreGen === startGen) {
+              const activeWorkspaceId = String(current.workspaceId ?? '').trim()
+              if (activeWorkspaceId) writeSessionWorkspaceId(activeWorkspaceId)
+              useShellAccountStore.setState((prev) => {
+                const activeLocation =
+                  resolveLocationFromState(prev.workspaces, activeWorkspaceId, current.location ?? null) ??
+                  prev.activeLocation
+                if (prev.activeWorkspaceId === activeWorkspaceId && prev.activeLocation === activeLocation) {
+                  return prev
+                }
+                return {
+                  ...prev,
+                  token,
+                  activeWorkspaceId,
+                  activeLocation,
+                }
+              })
+            }
+            return current
+          })
+          const mePromise = (
             getAccountMe(token) as Promise<{
               id?: string
               email?: string
               name?: string
               avatar?: string
               online?: boolean
-            }>,
-          ])
+            }>
+          ).then((me) => {
+            if (shellAccountStoreGen === startGen) {
+              const parsedMe: ShellAccountMe = {
+                id: String(me.id ?? ''),
+                email: String(me.email ?? ''),
+                name: String(me.name ?? ''),
+                avatar: String(me.avatar ?? ''),
+                online: me.online === true,
+              }
+              useShellAccountStore.setState((prev) => ({
+                ...prev,
+                token,
+                me: parsedMe,
+              }))
+            }
+            return me
+          })
+          const [listed, current, me] = await Promise.all([workspacesPromise, activePromise, mePromise])
           if (shellAccountStoreGen !== startGen) return useShellAccountStore.getState()
           const workspaces = Array.isArray(listed.workspaces) ? listed.workspaces : []
           const activeWorkspaceId = String(current.workspaceId ?? '').trim()

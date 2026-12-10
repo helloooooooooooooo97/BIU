@@ -84,6 +84,36 @@ export function DiagnosticsStallsTenantsTab({ snapshot }: { snapshot: Diagnostic
                       ))}
                     </div>
                   ) : null}
+
+                  {stall.activeTasks && stall.activeTasks.length > 0 ? (
+                    <div className="biu-diag-chips" data-testid="diag-stall-active-tasks">
+                      <span className="biu-diag-muted">{t('stalls.activeTasks')}</span>
+                      {stall.activeTasks.map((task, tIdx) => (
+                        <span key={`${task}-${tIdx}`} className="biu-diag-tag is-accent">
+                          {task}
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
+
+                  {stall.recentTopSql && stall.recentTopSql.length > 0 ? (
+                    <div className="biu-diag-topsql-list" data-testid="diag-stall-recent-sql">
+                      <div className="biu-diag-card-label">
+                        {t('stalls.recentSqlTitle', {
+                          count: formatCount(stall.recentSqlCount ?? stall.recentTopSql.length),
+                        })}
+                      </div>
+                      {stall.recentTopSql.map((sql, sIdx) => (
+                        <div key={`${stall.ts}-rsql-${sIdx}`} className="biu-diag-topsql-row">
+                          <span className="biu-diag-sql-text">{sql.fingerprint}</span>
+                          <div className="biu-diag-controls">
+                            <span className="biu-diag-tag">x{formatCount(sql.count)}</span>
+                            <strong>{formatMs(sql.totalMs)}</strong>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
                 </div>
               )
             })}

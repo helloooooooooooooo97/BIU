@@ -20,7 +20,7 @@ export interface ObservabilityRouteTarget {
   captureCpuProfile(durationSec?: number): Promise<Record<string, unknown>>
   isCpuProfiling(): boolean
   recordRumSamples?(samples: ReadonlyArray<{ name: string; value: number; route?: string; rating?: 'good' | 'needs-improvement' | 'poor'; ts?: number }>): number
-  recordRumTelemetry?(telemetry: { longTasks?: unknown; marks?: unknown }): number
+  recordRumTelemetry?(telemetry: { longTasks?: unknown; marks?: unknown; slowFetches?: unknown; route?: string }): number
   reset(): void
 }
 
@@ -280,6 +280,7 @@ export function registerObservabilityRoutes(
         vitals?: unknown
         longTasks?: unknown
         marks?: unknown
+        slowFetches?: unknown
         path?: unknown
         name?: unknown
         value?: unknown
@@ -319,8 +320,14 @@ export function registerObservabilityRoutes(
 
       const acceptedVitals = obs.recordRumSamples ? obs.recordRumSamples(list as never) : 0
       const acceptedTelemetry =
-        obs.recordRumTelemetry && (raw.longTasks !== undefined || raw.marks !== undefined)
-          ? obs.recordRumTelemetry({ longTasks: raw.longTasks, marks: raw.marks })
+        obs.recordRumTelemetry &&
+        (raw.longTasks !== undefined || raw.marks !== undefined || raw.slowFetches !== undefined)
+          ? obs.recordRumTelemetry({
+              longTasks: raw.longTasks,
+              marks: raw.marks,
+              slowFetches: raw.slowFetches,
+              route: routePath,
+            })
           : 0
       route.send(200, { ok: true, accepted: acceptedVitals + acceptedTelemetry })
     },

@@ -336,4 +336,65 @@ describe('core-page concurrency and caching fixes', () => {
       db.close()
     }
   })
+
+  it('queryPagesListPage uses O(deleted) covering count fast-path and handles orphan deleted record_meta rows accurately', () => {
+    const dir = makeTempDir('biu-sql-deleted-count-')
+    const db = openAndMigrateBiu(join(dir, 'biu.sqlite'), { foreignKeys: false })
+    try {
+      const ins = db.prepare(
+        `INSERT INTO pages (id, title, parent_id, depends_on_json, emoji, created_at, updated_at)
+         VALUES (?, ?, NULL, '[]', '', ?, ?)`,
+      )
+      for (let i = 1; i <= 5; i += 1) ins.run(`p${i}`, `Page ${i}`, 1000 + i, 2000 + i)
+      // Soft-delete p2 and add an orphan deleted row for a non-existent page
+      db.prepare(`INSERT INTO record_meta (collection, record_id, deleted_at) VALUES ('/pages', 'p2', 9999)`).run()
+      db.prepare(`INSERT INTO record_meta (collection, record_id, deleted_at) VALUES ('/pages', 'ghost-page', 9999)`).run()
+
+      const res = queryPagesListPage(db, {
+        sortField: 'updatedAt',
+        sortDir: 'desc',
+        limit: 10,
+        offset: 0,
+      })
+      assert.ok(res)
+      assert.equal(res.total, 4)
+      assert.deepEqual(
+        res.rows.map((r) => r.id),
+        ['p5', 'p4', 'p3', 'p1'],
+      )
+    } finally {
+      db.close()
+    }
+  })
+
+  it('PageBlocksIndex.sync yields to the event loop while reindexing multiple dirty pages', async () => {
+    const dir = makeTempDir('biu-page-blocks-yield-')
+    const fs: WorkspaceFs = {
+      resolve: (rel) => join(dir, rel),
+      read: async () => '',
+      write: async () => undefined,
+      list: async () => [],
+    }
+    const store = new PagesStore(fs, join(dir, 'assets'))
+    for (let i = 0; i < 4; i += 1) {
+      await store.create({
+        title: `Dirty ${i}`,
+        notes: `:::editorBlock {kind=sandbox plugin=page-sandbox id=yld${i}0001}\n<div>${i}</div>\n:::\n`,
+      })
+    }
+    const index = new PageBlocksIndex(store, { yieldBudgetMs: 0 })
+    const db = await store.sqlite()
+    try {
+      let interleavedRan = false
+      const syncPromise = index.sync(50_000)
+      setImmediate(() => {
+        interleavedRan = true
+      })
+      const result = await syncPromise
+      assert.equal(result.scanned, 4)
+      assert.equal(interleavedRan, true, 'expected macrotask to run during multi-page reindex')
+    } finally {
+      db.close()
+    }
+  })
 })

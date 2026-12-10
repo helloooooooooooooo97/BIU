@@ -759,4 +759,168 @@ describe('ShellSettingsDiagnostics', () => {
       globalThis.fetch = origFetch
     }
   })
+
+  it('renders automated diagnostics insights, outbound HTTP summary & trace waterfall, stall tasks/recent SQL, cache hit rates, and RUM attribution', async () => {
+    const origFetch = globalThis.fetch
+    const now = 1_760_000_000_000
+    const base = makeSnapshot()
+    const richSnapshot = makeSnapshot({
+      diagnosticsInsights: [
+        {
+          id: 'upstream-fetch-dominates-http',
+          severity: 'critical',
+          title: 'Upstream HTTP dominates GET /api/account/cloud',
+          detail: '1853.79ms total with 1820ms (98%) spent across 1 outbound call(s).',
+        },
+      ],
+      outbound: {
+        totalRequests: 12,
+        errors: 1,
+        timeouts: 1,
+        p50Ms: 320,
+        p95Ms: 1820,
+        topTargets: [
+          {
+            method: 'GET',
+            target: 'https://cloud.biu.app/api/account/cloud',
+            count: 5,
+            errors: 1,
+            p95Ms: 1820,
+            maxMs: 1850,
+          },
+        ],
+      },
+      slowTraces: [
+        {
+          traceId: 'tr_upstream_01',
+          ts: now - 3000,
+          method: 'GET',
+          pattern: '/api/account/cloud',
+          status: 200,
+          workspaceId: 'ws_alpha',
+          totalMs: 1853.79,
+          authMs: 2.1,
+          sqlMs: 0.55,
+          sqlCount: 5,
+          compressMs: 18.36,
+          nPlusOne: false,
+          topSql: [],
+          outboundMs: 1820,
+          outboundCount: 2,
+          topOutbound: [
+            {
+              method: 'GET',
+              target: 'https://cloud.biu.app/api/account/cloud',
+              status: 200,
+              durationMs: 1620,
+            },
+          ],
+        },
+      ],
+      stallSnapshots: [
+        {
+          ts: now - 10_000,
+          lagMs: 1129.8,
+          activeSql: null,
+          inFlightCount: 0,
+          inFlightRoutes: [],
+          heapUsedMb: 71.6,
+          activeAgents: 0,
+          subprocessActive: 0,
+          activeTasks: ['collab-sync'],
+          recentSqlCount: 64,
+          recentTopSql: [
+            { fingerprint: 'SELECT value FROM collab_state WHERE key = ?', count: 40, totalMs: 120.5 },
+          ],
+        },
+      ],
+      caches: [
+        { name: 'auth.tokenCache', size: 320, maxSize: 1024, utilization: 0.3125, hits: 900, misses: 100, hitRate: 0.9 },
+      ],
+      sqlite: {
+        ...base.sqlite,
+        topSlowSql: [
+          {
+            fingerprint: 'SELECT value FROM collab_state WHERE key = ?',
+            count: 5,
+            totalMs: 179.25,
+            avgMs: 35.85,
+            p95Ms: 71.86,
+            maxMs: 71.86,
+            busyCount: 0,
+            lastRoute: 'task:collab-sync',
+            lastSeenAt: now - 1000,
+          },
+        ],
+      },
+      rum: {
+        totalSamples: 10,
+        metrics: {
+          LCP: { count: 2, p50: 4500, p75: 4656, p95: 4700, max: 4700, goodRate: 0 },
+        },
+        byRoute: [{ route: '/w/default/directory', count: 5, lcpP75Ms: 4656 }],
+        longTasks: { count: 14, maxMs: 703, totalBlockingMs: 1111 },
+        topLongTasks: [
+          {
+            route: '/w/default/directory',
+            durationMs: 703,
+            blockingMs: 653,
+            script: '/assets/app.js#renderTree',
+            ts: now - 2000,
+          },
+        ],
+        slowFetches: [
+          {
+            path: '/api/account/workspaces',
+            durationMs: 2069.2,
+            status: 200,
+            route: '/w/default/directory',
+            ts: now - 2500,
+          },
+        ],
+      },
+    })
+
+    globalThis.fetch = vi.fn(async () => {
+      return new Response(JSON.stringify(richSnapshot), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }) as unknown as typeof fetch
+
+    try {
+      const view = render(<ShellSettingsDiagnostics />)
+      await waitFor(() => assert.ok(view.queryByTestId('diag-insights-section')))
+
+      // Overview: insights, outbound targets, RUM top long tasks & slow fetches
+      assert.match(view.getByTestId('diag-insight-upstream-fetch-dominates-http').textContent ?? '', /Upstream HTTP dominates/)
+      assert.match(view.getByTestId('diag-outbound-targets-table').textContent ?? '', /https:\/\/cloud\.biu\.app\/api\/account\/cloud/)
+      assert.match(view.getByTestId('diag-rum-top-long-tasks').textContent ?? '', /\/assets\/app\.js#renderTree/)
+      assert.match(view.getByTestId('diag-rum-slow-fetches').textContent ?? '', /\/api\/account\/workspaces/)
+
+      // Slow SQL: task: label shown
+      fireEvent.click(view.getByTestId('diag-tab-btn-slow-sql'))
+      assert.match(view.getByTestId('diag-slow-sql-table').textContent ?? '', /task:collab-sync/)
+
+      // Slow Traces: outbound badge + expanded topOutbound
+      fireEvent.click(view.getByTestId('diag-tab-btn-slow-traces'))
+      assert.ok(view.getByTestId('diag-outbound-badge'))
+      const traceHead = view.getByTestId('diag-trace-tr_upstream_01').querySelector('button')
+      assert.ok(traceHead)
+      fireEvent.click(traceHead)
+      assert.match(view.getByTestId('diag-trace-top-outbound').textContent ?? '', /https:\/\/cloud\.biu\.app\/api\/account\/cloud/)
+
+      // Stalls: activeTasks + recentTopSql
+      fireEvent.click(view.getByTestId('diag-tab-btn-stalls-tenants'))
+      assert.match(view.getByTestId('diag-stall-active-tasks').textContent ?? '', /collab-sync/)
+      assert.match(view.getByTestId('diag-stall-recent-sql').textContent ?? '', /SELECT value FROM collab_state/)
+
+      // Caches: hit rate + hits/misses
+      fireEvent.click(view.getByTestId('diag-tab-btn-caches-heap'))
+      assert.match(view.getByTestId('diag-cache-hitrate-auth.tokenCache').textContent ?? '', /90%/)
+      assert.match(view.getByTestId('diag-caches-grid').textContent ?? '', /900/)
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
 })
