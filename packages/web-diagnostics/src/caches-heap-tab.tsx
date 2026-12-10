@@ -16,6 +16,12 @@ function utilizationTone(ratio: number): '' | 'is-warn' | 'is-danger' {
   return ''
 }
 
+function hitRateTone(hitRate: number): 'ok' | 'warn' | 'danger' {
+  if (hitRate >= 0.7) return 'ok'
+  if (hitRate >= 0.3) return 'warn'
+  return 'danger'
+}
+
 function sortCaches(caches: DiagnosticsCacheEntry[]): DiagnosticsCacheEntry[] {
   return caches.slice().sort((a, b) => b.utilization - a.utilization || b.size - a.size)
 }
@@ -46,13 +52,35 @@ export function DiagnosticsCachesHeapTab({ snapshot }: { snapshot: DiagnosticsSn
                   ? Math.min(1, cache.size / cache.maxSize)
                   : 0
               const tone = utilizationTone(ratio)
+              const hasHitStats =
+                typeof cache.hitRate === 'number' ||
+                typeof cache.hits === 'number' ||
+                typeof cache.misses === 'number'
+              const hits = cache.hits ?? 0
+              const misses = cache.misses ?? 0
+              const computedHitRate =
+                typeof cache.hitRate === 'number' && Number.isFinite(cache.hitRate)
+                  ? cache.hitRate
+                  : hits + misses > 0
+                    ? hits / (hits + misses)
+                    : 0
               return (
                 <div key={cache.name} className="biu-diag-card is-flat">
                   <div className="biu-diag-card-head">
                     <span className="biu-diag-code">{cache.name}</span>
-                    <span className={`biu-diag-tag ${tone}`}>
-                      {formatCount(cache.size)} / {formatCount(cache.maxSize)} ({formatPercent(ratio)})
-                    </span>
+                    <div className="biu-diag-controls">
+                      {hasHitStats ? (
+                        <span
+                          className={`biu-diag-tag is-${hitRateTone(computedHitRate)}`}
+                          data-testid={`diag-cache-hitrate-${cache.name}`}
+                        >
+                          {t('caches.hitRateTag', { pct: formatPercent(computedHitRate) })}
+                        </span>
+                      ) : null}
+                      <span className={`biu-diag-tag ${tone}`}>
+                        {formatCount(cache.size)} / {formatCount(cache.maxSize)} ({formatPercent(ratio)})
+                      </span>
+                    </div>
                   </div>
                   <div className="biu-diag-progress">
                     <div
@@ -60,6 +88,14 @@ export function DiagnosticsCachesHeapTab({ snapshot }: { snapshot: DiagnosticsSn
                       style={{ width: `${Math.round(ratio * 100)}%` }}
                     />
                   </div>
+                  {hasHitStats ? (
+                    <div className="biu-diag-muted">
+                      {t('caches.hitsMissesMeta', {
+                        hits: formatCount(hits),
+                        misses: formatCount(misses),
+                      })}
+                    </div>
+                  ) : null}
                 </div>
               )
             })}

@@ -2,12 +2,14 @@ import { performance } from 'node:perf_hooks'
 import { BoundedMap } from '@biu/web-client/cache'
 import type { DiagnosticsSnapshot, SqlMetricEvent } from '@biu/host-runtime/ports'
 import { RingBuffer, computePercentile, round2 } from './metrics-registry.ts'
+import { currentObsContext } from './obs-context.ts'
 
 const FINGERPRINT_CACHE_MAX = 2048
 const MAX_CACHEABLE_SQL_LEN = 4096
 const MAX_FINGERPRINT_LEN = 240
 const SLOW_SQL_MAP_MAX = 500
 const HOT_SQL_MAP_MAX = 500
+const RECENT_SQL_RING_CAPACITY = 512
 const TOP_SLOW_SQL_LIMIT = 50
 const TOP_HOT_SQL_LIMIT = 30
 const DEFAULT_SLOW_SQL_MS = 15
@@ -22,6 +24,8 @@ const IN_LIST_RE = /\bIN\s*\(\s*\?(?:\s*,\s*\?)+\s*\)/gi
 const MULTI_VALUES_RE = /\bVALUES\s*\([^)]+\)(?:\s*,\s*\([^)]+\))+/gi
 
 const fingerprintCache = new BoundedMap<string, string>(FINGERPRINT_CACHE_MAX)
+let fingerprintCacheHits = 0
+let fingerprintCacheMisses = 0
 
 export function normalizeSqlFingerprint(sql: string): string {
   const raw = String(sql ?? '')
@@ -29,7 +33,11 @@ export function normalizeSqlFingerprint(sql: string): string {
   const cacheable = raw.length <= MAX_CACHEABLE_SQL_LEN
   if (cacheable) {
     const cached = fingerprintCache.get(raw)
-    if (cached !== undefined) return cached
+    if (cached !== undefined) {
+      fingerprintCacheHits += 1
+      return cached
+    }
+    fingerprintCacheMisses += 1
   }
   let normalized = raw
     .replace(BLOCK_COMMENT_RE, ' ')
@@ -51,12 +59,19 @@ export function normalizeSqlFingerprint(sql: string): string {
   return normalized
 }
 
-export function getFingerprintCacheStats(): { size: number; maxSize: number } {
-  return { size: fingerprintCache.size, maxSize: fingerprintCache.maxSize }
+export function getFingerprintCacheStats(): { size: number; maxSize: number; hits: number; misses: number } {
+  return {
+    size: fingerprintCache.size,
+    maxSize: fingerprintCache.maxSize,
+    hits: fingerprintCacheHits,
+    misses: fingerprintCacheMisses,
+  }
 }
 
 export function clearFingerprintCache(): void {
   fingerprintCache.clear()
+  fingerprintCacheHits = 0
+  fingerprintCacheMisses = 0
 }
 
 export function resolveSlowSqlThresholdMs(): number {
@@ -84,6 +99,17 @@ interface HotSqlRecord {
   lastSeenAt: number
 }
 
+interface RecentSqlSample {
+  ts: number
+  fingerprint: string
+  durationMs: number
+}
+
+export interface RecentSqlSummary {
+  count: number
+  topSql: Array<{ fingerprint: string; count: number; totalMs: number }>
+}
+
 export interface RecordedSqlOutcome {
   fingerprint: string
   durationMs: number
@@ -101,6 +127,7 @@ export class SqlProfiler {
   private readonly txStartStack: number[] = []
   private readonly slowSql = new BoundedMap<string, SlowSqlRecord>(SLOW_SQL_MAP_MAX)
   private readonly hotSql = new BoundedMap<string, HotSqlRecord>(HOT_SQL_MAP_MAX)
+  private readonly recentSql = new RingBuffer<RecentSqlSample>(RECENT_SQL_RING_CAPACITY)
   private activeSqlValue: string | null = null
   private lastBlockingSql: { fingerprint: string; ts: number; durationMs: number } | null = null
   private readonly slowThresholdOverride?: number
@@ -145,10 +172,42 @@ export class SqlProfiler {
     return { size: this.hotSql.size, maxSize: this.hotSql.maxSize }
   }
 
+  getRecentSqlSummary(windowMs = 5000, now = Date.now(), limit = 5): RecentSqlSummary {
+    const cleanWindow = Number.isFinite(windowMs) && windowMs > 0 ? windowMs : 5000
+    const cutoff = now - cleanWindow
+    const samples = this.recentSql.toArray()
+    let count = 0
+    const agg = new Map<string, { count: number; totalMs: number }>()
+    for (let i = samples.length - 1; i >= 0; i -= 1) {
+      const sample = samples[i]!
+      if (sample.ts < cutoff) break
+      count += 1
+      let bucket = agg.get(sample.fingerprint)
+      if (!bucket) {
+        bucket = { count: 0, totalMs: 0 }
+        agg.set(sample.fingerprint, bucket)
+      }
+      bucket.count += 1
+      bucket.totalMs += sample.durationMs
+    }
+    if (count === 0) return { count: 0, topSql: [] }
+    const topSql = [...agg.entries()]
+      .sort((a, b) => b[1].totalMs - a[1].totalMs || b[1].count - a[1].count)
+      .slice(0, Math.max(1, limit))
+      .map(([fingerprint, stat]) => ({
+        fingerprint,
+        count: stat.count,
+        totalMs: round2(stat.totalMs),
+      }))
+    return { count, topSql }
+  }
+
   record(ev: SqlMetricEvent, route = ''): RecordedSqlOutcome {
     const fingerprint = normalizeSqlFingerprint(ev.sql)
     const durationMs = Number.isFinite(ev.durationMs) && ev.durationMs >= 0 ? ev.durationMs : 0
     const now = Date.now()
+    const obsCtx = route ? null : currentObsContext()
+    const effectiveRoute = route || (obsCtx ? (obsCtx.startsWith('task:') ? obsCtx : `task:${obsCtx}`) : '')
     const isBusy =
       ev.errorCode === 'SQLITE_BUSY' ||
       ev.errorCode === 5 ||
@@ -177,6 +236,7 @@ export class SqlProfiler {
     }
 
     if (fingerprint) {
+      this.recentSql.push({ ts: now, fingerprint, durationMs })
       let hotRec = this.hotSql.get(fingerprint)
       if (!hotRec) {
         hotRec = {
@@ -184,7 +244,7 @@ export class SqlProfiler {
           count: 0,
           totalMs: 0,
           maxMs: 0,
-          lastRoute: route,
+          lastRoute: effectiveRoute,
           lastSeenAt: now,
         }
         this.hotSql.set(fingerprint, hotRec)
@@ -192,7 +252,7 @@ export class SqlProfiler {
       hotRec.count += 1
       hotRec.totalMs += durationMs
       if (durationMs > hotRec.maxMs) hotRec.maxMs = durationMs
-      if (route) hotRec.lastRoute = route
+      if (effectiveRoute) hotRec.lastRoute = effectiveRoute
       hotRec.lastSeenAt = now
     }
 
@@ -205,7 +265,7 @@ export class SqlProfiler {
           totalMs: 0,
           maxMs: 0,
           busyCount: 0,
-          lastRoute: route,
+          lastRoute: effectiveRoute,
           lastSeenAt: now,
           durations: new RingBuffer<number>(64),
         }
@@ -215,7 +275,7 @@ export class SqlProfiler {
       rec.totalMs += durationMs
       if (durationMs > rec.maxMs) rec.maxMs = durationMs
       if (isBusy) rec.busyCount += 1
-      if (route) rec.lastRoute = route
+      if (effectiveRoute) rec.lastRoute = effectiveRoute
       rec.lastSeenAt = now
       rec.durations.push(durationMs)
     }
@@ -280,6 +340,7 @@ export class SqlProfiler {
     this.txStartStack.length = 0
     this.slowSql.clear()
     this.hotSql.clear()
+    this.recentSql.clear()
     this.lastBlockingSql = null
   }
 }

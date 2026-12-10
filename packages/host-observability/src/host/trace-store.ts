@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomBytes } from 'node:crypto'
 import { BoundedMap } from '@biu/web-client/cache'
-import type { DiagnosticsSnapshot, RequestTraceContext } from '@biu/host-runtime/ports'
+import type { DiagnosticsSnapshot, OutboundTraceCall, RequestTraceContext } from '@biu/host-runtime/ports'
 import { RingBuffer, round2 } from './metrics-registry.ts'
 
 const MAX_SLOW_TRACES = 200
@@ -64,6 +64,9 @@ export class TraceStore {
       sqlCount: 0,
       compressMs: 0,
       topSql: [],
+      outboundMs: 0,
+      outboundCount: 0,
+      topOutbound: [],
     }
     this.inFlight.set(traceId, {
       traceId,
@@ -129,6 +132,27 @@ export class TraceStore {
     }
   }
 
+  recordOutbound(call: OutboundTraceCall): void {
+    const trace = this.als.getStore()
+    if (!trace) return
+    const durationMs = Number.isFinite(call.durationMs) && call.durationMs >= 0 ? call.durationMs : 0
+    trace.outboundCount = (trace.outboundCount ?? 0) + 1
+    trace.outboundMs = (trace.outboundMs ?? 0) + durationMs
+    if (!trace.topOutbound) trace.topOutbound = []
+    const top = trace.topOutbound
+    if (top.length < 3 || durationMs > top[top.length - 1]!.durationMs) {
+      top.push({
+        method: call.method,
+        target: call.target,
+        status: call.status,
+        durationMs: round2(durationMs),
+        ...(call.error ? { error: call.error } : {}),
+      })
+      top.sort((a, b) => b.durationMs - a.durationMs)
+      if (top.length > 3) top.length = 3
+    }
+  }
+
   recordHttpFinish(info: {
     method: string
     pattern: string
@@ -143,6 +167,7 @@ export class TraceStore {
     if (!shouldCapture) return null
 
     const traceId = trace?.traceId || randomBytes(8).toString('hex')
+    const outboundCount = trace?.outboundCount ?? 0
     const record: SlowTraceRecord = {
       traceId,
       ts: Date.now(),
@@ -160,6 +185,19 @@ export class TraceStore {
         fingerprint: item.fingerprint,
         durationMs: round2(item.durationMs),
       })),
+      ...(outboundCount > 0
+        ? {
+            outboundMs: round2(trace?.outboundMs ?? 0),
+            outboundCount,
+            topOutbound: (trace?.topOutbound ?? []).map((item) => ({
+              method: item.method,
+              target: item.target,
+              status: item.status,
+              durationMs: round2(item.durationMs),
+              ...(item.error ? { error: item.error } : {}),
+            })),
+          }
+        : {}),
     }
 
     this.slowTraces.push(record)

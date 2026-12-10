@@ -524,6 +524,40 @@ export interface SqlMetricEvent {
   isEndTx?: boolean
 }
 
+export interface OutboundFetchInput {
+  method: string
+  url: string
+  status: number
+  durationMs: number
+  error?: string
+}
+
+export interface OutboundTraceCall {
+  method: string
+  target: string
+  status: number
+  durationMs: number
+  error?: string
+}
+
+export interface OutboundTargetSummary {
+  method: string
+  target: string
+  count: number
+  errors: number
+  p95Ms: number
+  maxMs: number
+}
+
+export interface OutboundDiagnosticsSnapshot {
+  totalRequests: number
+  errors: number
+  timeouts: number
+  p50Ms: number
+  p95Ms: number
+  topTargets: OutboundTargetSummary[]
+}
+
 export interface RequestTraceContext {
   traceId: string
   startedAt: number
@@ -535,6 +569,9 @@ export interface RequestTraceContext {
   sqlCount: number
   compressMs: number
   topSql: Array<{ fingerprint: string; durationMs: number }>
+  outboundMs?: number
+  outboundCount?: number
+  topOutbound?: OutboundTraceCall[]
 }
 
 export interface CacheStatSnapshot {
@@ -542,6 +579,9 @@ export interface CacheStatSnapshot {
   size: number
   maxSize: number
   utilization: number
+  hits?: number
+  misses?: number
+  hitRate?: number
 }
 
 export type RumMetricName = 'LCP' | 'INP' | 'CLS' | 'TTFB' | 'FCP'
@@ -571,6 +611,23 @@ export interface RumLongTasksSummary {
   totalBlockingMs: number
 }
 
+export interface RumLongTaskSample {
+  route: string
+  durationMs: number
+  blockingMs: number
+  script?: string
+  name?: string
+  ts: number
+}
+
+export interface RumSlowFetchSample {
+  path: string
+  durationMs: number
+  status?: number
+  route: string
+  ts: number
+}
+
 export interface RumMarkSummary {
   count: number
   p50Ms: number
@@ -584,6 +641,15 @@ export interface RumDiagnosticsSnapshot {
   byRoute: RumRouteSummary[]
   longTasks?: RumLongTasksSummary
   marks?: Record<string, RumMarkSummary>
+  topLongTasks?: RumLongTaskSample[]
+  slowFetches?: RumSlowFetchSample[]
+}
+
+export interface DiagnosticsInsight {
+  id: string
+  severity: 'warn' | 'critical' | 'info'
+  title: string
+  detail: string
 }
 
 export interface HotSqlEntry {
@@ -682,6 +748,9 @@ export interface DiagnosticsSnapshot {
     compressMs: number
     nPlusOne: boolean
     topSql: Array<{ fingerprint: string; durationMs: number }>
+    outboundMs?: number
+    outboundCount?: number
+    topOutbound?: OutboundTraceCall[]
   }>
   stallSnapshots: Array<{
     ts: number
@@ -692,6 +761,9 @@ export interface DiagnosticsSnapshot {
     heapUsedMb: number
     activeAgents: number
     subprocessActive: number
+    activeTasks?: string[]
+    recentSqlCount?: number
+    recentTopSql?: Array<{ fingerprint: string; count: number; totalMs: number }>
   }>
   hotWorkspaces: Array<{
     workspaceId: string
@@ -706,7 +778,9 @@ export interface DiagnosticsSnapshot {
     cpuProfiling: boolean
     heapSpaces: Array<{ name: string; usedBytes: number; sizeBytes: number; availableBytes: number }>
   }
+  outbound?: OutboundDiagnosticsSnapshot
   rum?: RumDiagnosticsSnapshot
+  diagnosticsInsights?: DiagnosticsInsight[]
 }
 
 export interface ObservabilityPort {
@@ -715,8 +789,11 @@ export interface ObservabilityPort {
     fn: () => Promise<T> | T,
   ): Promise<T> | T
   currentTrace(): RequestTraceContext | undefined
+  runWithObsContext?<T>(label: string, fn: () => T): T
+  currentObsContext?(): string | null
   recordAuthMs(ms: number): void
   recordCompressMs(ms: number): void
+  recordOutboundFetch?(entry: OutboundFetchInput): void
   setTraceWorkspace(workspaceId: string): void
   recordHttpFinish(info: {
     method: string
@@ -732,7 +809,10 @@ export interface ObservabilityPort {
   recordWebEvent(event: 'timeout'): void
   recordMcpCall(info: { error?: boolean }): void
   registerGauge(name: string, fn: () => Record<string, number>): () => void
-  registerCacheStat(name: string, fn: () => { size: number; maxSize: number }): () => void
+  registerCacheStat(
+    name: string,
+    fn: () => { size: number; maxSize: number; hits?: number; misses?: number },
+  ): () => void
   getDiagnostics(window?: '5m' | '15m' | '60m'): DiagnosticsSnapshot
   renderPrometheusMetrics(): Promise<string>
 }

@@ -1,6 +1,6 @@
 /**
  * 轻量零侵入前端性能 RUM 探针：
- * - 集成 `web-vitals`（LCP / INP / CLS / TTFB / FCP）与 Long Tasks (>50ms) / 交互延迟采集
+ * - 集成 `web-vitals`（LCP / INP / CLS / TTFB / FCP）与 LoAF / Long Tasks (>50ms) / 交互延迟 / 慢 API 请求采集
  * - 提供自定义关键路径打点（如 cold-boot / record-switch / view-switch），保留滚动环形窗口计算 p50 / p95 / max
  * - 挂载 `window.__BIU_PERF__` 供开发/诊断面板实时读取
  * - 在 pagehide / visibilitychange(hidden) 时通过 `navigator.sendBeacon('/api/ops/rum', ...)` 轻量批量上报（端点不可用时静默忽略）
@@ -22,6 +22,23 @@ export interface WebVitalsSnapshot {
   fcpMs: number | null
 }
 
+export interface PerfLongTaskSample {
+  route: string
+  durationMs: number
+  blockingMs: number
+  script?: string
+  name?: string
+  ts: number
+}
+
+export interface PerfSlowFetchSample {
+  path: string
+  durationMs: number
+  status?: number
+  route: string
+  ts: number
+}
+
 export interface PerfSnapshot {
   startedAt: number
   fcpMs: number | null
@@ -30,6 +47,7 @@ export interface PerfSnapshot {
     count: number
     maxMs: number
     totalBlockingMs: number
+    samples?: PerfLongTaskSample[]
   }
   interactions: {
     count: number
@@ -37,11 +55,21 @@ export interface PerfSnapshot {
     p95Ms: number
   }
   marks: Record<string, PerfMetricSummary>
+  slowFetches?: PerfSlowFetchSample[]
 }
 
 const MAX_SAMPLES = 50
 const LONG_TASK_LIMIT_MS = 50
+const SLOW_FETCH_THRESHOLD_MS = 300
+const MAX_LONG_TASK_SAMPLES = 10
+const MAX_LONG_TASK_SAMPLES_PER_FLUSH = 5
+const MAX_SLOW_FETCH_SAMPLES = 20
+const MAX_SLOW_FETCH_PER_FLUSH = 10
+const MAX_SCRIPT_LEN = 120
 const RUM_BEACON_ENDPOINT = '/api/ops/rum'
+
+const UUID_SEG_RE = /^[0-9a-f]{8}-[0-9a-f-]{27,}$/i
+const NUMERIC_SEG_RE = /^\d+$/
 
 let started = false
 let startedAt = 0
@@ -61,6 +89,10 @@ let longTaskBlockingMs = 0
 let flushedLongTaskCount = 0
 let flushedLongTaskBlockingMs = 0
 let pendingLongTaskMaxMs = 0
+let longTaskSamples: PerfLongTaskSample[] = []
+let pendingLongTaskSamples: PerfLongTaskSample[] = []
+let slowFetches: PerfSlowFetchSample[] = []
+let pendingSlowFetches: PerfSlowFetchSample[] = []
 let interactionSamples: number[] = []
 let interactionCount = 0
 let interactionWorstMs = 0
@@ -80,9 +112,89 @@ function round1(value: number): number {
   return Math.round(value * 10) / 10
 }
 
+function round4(value: number): number {
+  return Math.round(value * 10000) / 10000
+}
+
+function currentPathname(): string {
+  return typeof window !== 'undefined' && window.location ? window.location.pathname || '/' : '/'
+}
+
+function normalizePath(raw: string | undefined): string {
+  const clean = String(raw ?? '/')
+    .split('?')[0]
+    ?.split('#')[0]
+    ?.trim()
+  if (!clean || clean === '/') return '/'
+  const parts = clean.split('/').filter(Boolean).slice(0, 6)
+  return (
+    '/' +
+    parts
+      .map((seg) => (UUID_SEG_RE.test(seg) || NUMERIC_SEG_RE.test(seg) || seg.length > 24 ? ':id' : seg))
+      .join('/')
+  )
+}
+
+function sanitizeScriptLabel(raw: string | undefined): string | undefined {
+  const input = String(raw ?? '').trim()
+  if (!input) return undefined
+  const hashIdx = input.indexOf('#')
+  const urlPart = hashIdx >= 0 ? input.slice(0, hashIdx) : input
+  const fnPart = hashIdx >= 0 ? input.slice(hashIdx + 1).trim().slice(0, 48) : ''
+  let cleaned = urlPart
+  try {
+    const parsed = new URL(
+      urlPart,
+      typeof window !== 'undefined' && window.location ? window.location.origin : 'http://localhost',
+    )
+    cleaned = parsed.pathname || urlPart
+  } catch {
+    cleaned = urlPart.split('?')[0] ?? urlPart
+  }
+  cleaned = cleaned.trim()
+  if (!cleaned) return undefined
+  const combined = fnPart && /^[A-Za-z0-9_$.<>():-]+$/.test(fnPart) ? `${cleaned}#${fnPart}` : cleaned
+  return combined.length > MAX_SCRIPT_LEN ? combined.slice(0, MAX_SCRIPT_LEN - 3) + '...' : combined
+}
+
+export function normalizeSlowFetchPath(rawUrl: string): string | null {
+  const input = String(rawUrl ?? '').trim()
+  if (!input) return null
+  let pathname = ''
+  try {
+    const rawOrigin = typeof window !== 'undefined' ? window.location?.origin : ''
+    const winOrigin = rawOrigin && rawOrigin !== 'null' ? rawOrigin : ''
+    const base = winOrigin || 'http://localhost'
+    const parsed = new URL(input, base)
+    if (winOrigin && parsed.origin !== winOrigin) {
+      return null
+    }
+    pathname = parsed.pathname
+  } catch {
+    pathname = input.split('?')[0]?.split('#')[0] ?? ''
+  }
+  if (!pathname.startsWith('/api/')) return null
+  if (pathname === RUM_BEACON_ENDPOINT || pathname.startsWith(`${RUM_BEACON_ENDPOINT}/`)) return null
+  return normalizePath(pathname)
+}
+
 function pushSample(bucket: number[], value: number) {
   bucket.push(value)
   if (bucket.length > MAX_SAMPLES) bucket.shift()
+}
+
+function pushTopLongTask(list: PerfLongTaskSample[], sample: PerfLongTaskSample, maxCount: number): void {
+  list.push(sample)
+  list.sort((a, b) => b.durationMs - a.durationMs || b.blockingMs - a.blockingMs || b.ts - a.ts)
+  if (list.length > maxCount) list.length = maxCount
+}
+
+function pushSlowFetch(list: PerfSlowFetchSample[], sample: PerfSlowFetchSample, maxCount: number): void {
+  list.push(sample)
+  if (list.length > maxCount) {
+    list.sort((a, b) => b.durationMs - a.durationMs || b.ts - a.ts)
+    list.length = maxCount
+  }
 }
 
 export function percentile(samples: readonly number[], p: number): number {
@@ -90,10 +202,6 @@ export function percentile(samples: readonly number[], p: number): number {
   const sorted = [...samples].sort((a, b) => a - b)
   const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1))
   return round1(sorted[idx] ?? 0)
-}
-
-function round4(value: number): number {
-  return Math.round(value * 10000) / 10000
 }
 
 export function recordWebVital(name: 'LCP' | 'INP' | 'CLS' | 'TTFB' | 'FCP', value: number): void {
@@ -108,6 +216,70 @@ export function recordWebVital(name: 'LCP' | 'INP' | 'CLS' | 'TTFB' | 'FCP', val
     fcpMs = rounded
   }
   dirtyForBeacon = true
+}
+
+export function recordLongTaskSample(input: {
+  durationMs: number
+  blockingMs?: number
+  script?: string
+  name?: string
+  route?: string
+  ts?: number
+}): void {
+  const duration = Number(input.durationMs)
+  if (!Number.isFinite(duration) || duration <= 0) return
+  const blocking =
+    input.blockingMs !== undefined && Number.isFinite(input.blockingMs) && input.blockingMs >= 0
+      ? input.blockingMs
+      : Math.max(0, duration - LONG_TASK_LIMIT_MS)
+
+  longTaskCount += 1
+  if (duration > longTaskMaxMs) longTaskMaxMs = duration
+  if (duration > pendingLongTaskMaxMs) pendingLongTaskMaxMs = duration
+  longTaskBlockingMs += blocking
+
+  const sample: PerfLongTaskSample = {
+    route: normalizePath(input.route ?? currentPathname()),
+    durationMs: round1(duration),
+    blockingMs: round1(blocking),
+    ...(input.script ? { script: sanitizeScriptLabel(input.script) } : {}),
+    ...(input.name ? { name: String(input.name).trim().slice(0, 64) } : {}),
+    ts: typeof input.ts === 'number' && Number.isFinite(input.ts) ? input.ts : Date.now(),
+  }
+  if (!sample.script) delete sample.script
+  if (!sample.name) delete sample.name
+
+  pushTopLongTask(longTaskSamples, sample, MAX_LONG_TASK_SAMPLES)
+  pushTopLongTask(pendingLongTaskSamples, sample, MAX_LONG_TASK_SAMPLES_PER_FLUSH)
+  dirtyForBeacon = true
+}
+
+export function recordSlowFetch(input: {
+  url: string
+  durationMs: number
+  status?: number
+  route?: string
+  ts?: number
+}): boolean {
+  const duration = Number(input.durationMs)
+  if (!Number.isFinite(duration) || duration < SLOW_FETCH_THRESHOLD_MS) return false
+  const path = normalizeSlowFetchPath(input.url)
+  if (!path) return false
+  const status =
+    typeof input.status === 'number' && Number.isFinite(input.status) && input.status > 0
+      ? Math.floor(input.status)
+      : undefined
+  const sample: PerfSlowFetchSample = {
+    path,
+    durationMs: round1(duration),
+    ...(status !== undefined ? { status } : {}),
+    route: normalizePath(input.route ?? currentPathname()),
+    ts: typeof input.ts === 'number' && Number.isFinite(input.ts) ? input.ts : Date.now(),
+  }
+  pushSlowFetch(slowFetches, sample, MAX_SLOW_FETCH_SAMPLES)
+  pushSlowFetch(pendingSlowFetches, sample, MAX_SLOW_FETCH_PER_FLUSH)
+  dirtyForBeacon = true
+  return true
 }
 
 export function recordPerfSample(name: string, durationMs: number): number {
@@ -157,6 +329,7 @@ export function getPerfSnapshot(): PerfSnapshot {
       count: longTaskCount,
       maxMs: round1(longTaskMaxMs),
       totalBlockingMs: round1(longTaskBlockingMs),
+      ...(longTaskSamples.length > 0 ? { samples: longTaskSamples.slice() } : {}),
     },
     interactions: {
       count: interactionCount,
@@ -164,6 +337,7 @@ export function getPerfSnapshot(): PerfSnapshot {
       p95Ms: percentile(interactionSamples, 95),
     },
     marks,
+    ...(slowFetches.length > 0 ? { slowFetches: slowFetches.slice() } : {}),
   }
 }
 
@@ -178,21 +352,24 @@ export function flushPerfRum(force = false): boolean {
     snap.vitals.ttfbMs !== null ||
     snap.vitals.fcpMs !== null
   const hasMarks = Object.keys(snap.marks).length > 0
-  if (!force && !hasVitals && !hasMarks && snap.longTasks.count === 0) return false
+  const hasSlowFetches = pendingSlowFetches.length > 0
+  if (!force && !hasVitals && !hasMarks && snap.longTasks.count === 0 && !hasSlowFetches) return false
   const deltaLongTaskCount = Math.max(0, longTaskCount - flushedLongTaskCount)
   const deltaLongTaskBlockingMs = Math.max(0, round1(longTaskBlockingMs - flushedLongTaskBlockingMs))
   const deltaLongTaskMaxMs = deltaLongTaskCount > 0 ? round1(pendingLongTaskMaxMs) : 0
   const payload = {
     ts: Date.now(),
-    path: typeof window !== 'undefined' && window.location ? window.location.pathname : '/',
+    path: currentPathname(),
     vitals: snap.vitals,
     longTasks: {
       count: deltaLongTaskCount,
       maxMs: deltaLongTaskMaxMs,
       totalBlockingMs: deltaLongTaskBlockingMs,
+      ...(pendingLongTaskSamples.length > 0 ? { samples: pendingLongTaskSamples.slice() } : {}),
     },
     interactions: snap.interactions,
     marks: snap.marks,
+    ...(pendingSlowFetches.length > 0 ? { slowFetches: pendingSlowFetches.slice() } : {}),
   }
   try {
     const serialized = JSON.stringify(payload)
@@ -206,6 +383,8 @@ export function flushPerfRum(force = false): boolean {
       flushedLongTaskCount = longTaskCount
       flushedLongTaskBlockingMs = longTaskBlockingMs
       pendingLongTaskMaxMs = 0
+      pendingLongTaskSamples = []
+      pendingSlowFetches = []
     }
     return ok
   } catch {
@@ -229,6 +408,10 @@ export function resetPerfRum(): void {
   flushedLongTaskCount = 0
   flushedLongTaskBlockingMs = 0
   pendingLongTaskMaxMs = 0
+  longTaskSamples = []
+  pendingLongTaskSamples = []
+  slowFetches = []
+  pendingSlowFetches = []
   interactionSamples = []
   interactionCount = 0
   interactionWorstMs = 0
@@ -268,6 +451,51 @@ function attachWebVitals(): void {
     .catch(() => {
       vitalsRegistered = false
     })
+}
+
+interface LoafScriptEntry {
+  duration?: number
+  sourceURL?: string
+  sourceFunctionName?: string
+  invoker?: string
+}
+
+interface LoafEntry extends PerformanceEntry {
+  blockingDuration?: number
+  scripts?: LoafScriptEntry[]
+}
+
+interface LongTaskAttribution {
+  containerSrc?: string
+  containerName?: string
+  name?: string
+}
+
+interface LongTaskEntry extends PerformanceEntry {
+  attribution?: LongTaskAttribution[]
+}
+
+interface ResourceTimingEntry extends PerformanceEntry {
+  initiatorType?: string
+  responseStatus?: number
+}
+
+function pickLoafScript(entry: LoafEntry): string | undefined {
+  const scripts = Array.isArray(entry.scripts) ? entry.scripts : []
+  let best: LoafScriptEntry | undefined
+  for (const sc of scripts) {
+    if (!best || (sc.duration ?? 0) > (best.duration ?? 0)) {
+      best = sc
+    }
+  }
+  if (!best) return undefined
+  const src = sanitizeScriptLabel(best.sourceURL)
+  const fn = best.sourceFunctionName ? best.sourceFunctionName.trim().slice(0, 40) : ''
+  const invoker = best.invoker ? best.invoker.trim().slice(0, 48) : ''
+  if (src && fn) return `${src}#${fn}`
+  if (src) return src
+  if (invoker) return invoker
+  return undefined
 }
 
 export function startPerfRum(): () => void {
@@ -328,23 +556,74 @@ export function startPerfRum(): () => void {
     }
   }
 
-  if (supported.includes('longtask')) {
+  let loafObserved = false
+  if (supported.includes('long-animation-frame')) {
     try {
-      const longTaskObs = new PerformanceObserver((list) => {
-        for (const entry of list.getEntries()) {
+      const loafObs = new PerformanceObserver((list) => {
+        for (const raw of list.getEntries()) {
+          const entry = raw as LoafEntry
           const duration = entry.duration
           if (!Number.isFinite(duration) || duration <= 0) continue
-          longTaskCount += 1
-          if (duration > longTaskMaxMs) longTaskMaxMs = duration
-          if (duration > pendingLongTaskMaxMs) pendingLongTaskMaxMs = duration
-          if (duration > LONG_TASK_LIMIT_MS) {
-            longTaskBlockingMs += duration - LONG_TASK_LIMIT_MS
-          }
-          dirtyForBeacon = true
+          const blocking =
+            typeof entry.blockingDuration === 'number' && Number.isFinite(entry.blockingDuration)
+              ? entry.blockingDuration
+              : Math.max(0, duration - LONG_TASK_LIMIT_MS)
+          recordLongTaskSample({
+            durationMs: duration,
+            blockingMs: blocking,
+            script: pickLoafScript(entry),
+            name: entry.name || 'long-animation-frame',
+          })
+        }
+      })
+      loafObs.observe({ type: 'long-animation-frame', buffered: true })
+      observers.push(loafObs)
+      loafObserved = true
+    } catch {
+      loafObserved = false
+    }
+  }
+
+  if (!loafObserved && supported.includes('longtask')) {
+    try {
+      const longTaskObs = new PerformanceObserver((list) => {
+        for (const raw of list.getEntries()) {
+          const entry = raw as LongTaskEntry
+          const duration = entry.duration
+          if (!Number.isFinite(duration) || duration <= 0) continue
+          const attr = Array.isArray(entry.attribution) ? entry.attribution[0] : undefined
+          const script = attr?.containerSrc || attr?.containerName || undefined
+          recordLongTaskSample({
+            durationMs: duration,
+            blockingMs: Math.max(0, duration - LONG_TASK_LIMIT_MS),
+            script,
+            name: entry.name || 'longtask',
+          })
         }
       })
       longTaskObs.observe({ type: 'longtask', buffered: true })
       observers.push(longTaskObs)
+    } catch {
+      // ignore
+    }
+  }
+
+  if (supported.includes('resource')) {
+    try {
+      const resObs = new PerformanceObserver((list) => {
+        for (const raw of list.getEntries()) {
+          const entry = raw as ResourceTimingEntry
+          if (entry.initiatorType !== 'fetch' && entry.initiatorType !== 'xmlhttprequest') continue
+          if (!Number.isFinite(entry.duration) || entry.duration < SLOW_FETCH_THRESHOLD_MS) continue
+          recordSlowFetch({
+            url: entry.name,
+            durationMs: entry.duration,
+            status: entry.responseStatus,
+          })
+        }
+      })
+      resObs.observe({ type: 'resource', buffered: true })
+      observers.push(resObs)
     } catch {
       // ignore
     }

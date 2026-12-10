@@ -213,7 +213,15 @@ export function DiagnosticsSlowSqlTab({ snapshot }: { snapshot: DiagnosticsSnaps
                       <td className="is-num">{formatMs(item.avgMs)}</td>
                       <td className="is-num">{formatMs(item.maxMs)}</td>
                       <td>
-                        <span className="biu-diag-code">{item.lastRoute || '—'}</span>
+                        {item.lastRoute ? (
+                          item.lastRoute.startsWith('task:') ? (
+                            <span className="biu-diag-tag is-accent">{item.lastRoute}</span>
+                          ) : (
+                            <span className="biu-diag-code">{item.lastRoute}</span>
+                          )
+                        ) : (
+                          <span className="biu-diag-code">—</span>
+                        )}
                       </td>
                       <td className="is-num">{formatClock(item.lastSeenAt)}</td>
                     </tr>
@@ -315,7 +323,15 @@ export function DiagnosticsSlowSqlTab({ snapshot }: { snapshot: DiagnosticsSnaps
                       )}
                     </td>
                     <td>
-                      <span className="biu-diag-code">{item.lastRoute || '—'}</span>
+                      {item.lastRoute ? (
+                        item.lastRoute.startsWith('task:') ? (
+                          <span className="biu-diag-tag is-accent">{item.lastRoute}</span>
+                        ) : (
+                          <span className="biu-diag-code">{item.lastRoute}</span>
+                        )
+                      ) : (
+                        <span className="biu-diag-code">—</span>
+                      )}
                     </td>
                     <td className="is-num">{formatClock(item.lastSeenAt)}</td>
                   </tr>

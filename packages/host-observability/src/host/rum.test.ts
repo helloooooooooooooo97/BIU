@@ -196,4 +196,113 @@ describe('POST /api/ops/rum Web Vitals ingestion', () => {
       await ctx.fiber.dispose()
     }
   })
+
+  test('ingests longTasks.samples (topLongTasks) and slowFetches while excluding /api/ops/rum and bounding buffers', async () => {
+    const ctx = new Context()
+    const obs = new ObservabilityService(ctx)
+    const routes: Array<{ method: Method; pattern: string; handler: RouteHandler; options?: RouteOptions }> = []
+    registerObservabilityRoutes(
+      ctx,
+      {
+        route(method, pattern, handler, options) {
+          routes.push({ method, pattern, handler, options })
+        },
+      },
+      obs,
+    )
+
+    const invoke = async (body: unknown) => {
+      const matched = routes.find((r) => r.method === 'POST' && r.pattern === '/api/ops/rum')
+      assert.ok(matched)
+      let status = 200
+      let json: unknown
+      const routeCtx: RouteContext = {
+        req: { headers: {} } as unknown as IncomingMessage,
+        res: { setHeader() {} } as unknown as ServerResponse,
+        params: {},
+        query: new URLSearchParams(),
+        json: async <T = unknown>() => body as T,
+        bytes: async () => Buffer.alloc(0),
+        send(s, payload) {
+          status = s
+          json = payload
+        },
+      }
+      await matched.handler(routeCtx)
+      return { status, json }
+    }
+
+    try {
+      process.env.BIU_PROFILE = 'desktop'
+      const res = await invoke({
+        ts: Date.now(),
+        path: '/w/default/directory',
+        longTasks: {
+          count: 2,
+          maxMs: 412.5,
+          totalBlockingMs: 362.5,
+          samples: [
+            {
+              route: '/w/default/directory?tab=1',
+              durationMs: 412.5,
+              blockingMs: 362.5,
+              script: '/assets/index.js?v=123#renderList',
+              name: 'long-animation-frame',
+              ts: 1_760_000_001_000,
+            },
+            {
+              route: '/pages/999888',
+              durationMs: 145.0,
+              blockingMs: 95.0,
+              name: 'longtask',
+              ts: 1_760_000_002_000,
+            },
+          ],
+        },
+        slowFetches: [
+          {
+            path: '/api/account/workspaces?token=secret',
+            durationMs: 2069.2,
+            status: 200,
+            route: '/w/default/directory',
+            ts: 1_760_000_001_500,
+          },
+          {
+            path: '/api/ops/rum',
+            durationMs: 900,
+            status: 200,
+            route: '/w/default/directory',
+            ts: 1_760_000_001_600,
+          },
+          {
+            path: '/static/app.js',
+            durationMs: 800,
+            status: 200,
+            route: '/w/default/directory',
+            ts: 1_760_000_001_700,
+          },
+        ],
+      })
+      assert.equal(res.status, 200)
+      assert.deepEqual(res.json, { ok: true, accepted: 2 })
+
+      const diag = obs.getDiagnostics('15m')
+      assert.equal(diag.rum.topLongTasks?.length, 2)
+      assert.equal(diag.rum.topLongTasks?.[0]?.durationMs, 412.5)
+      assert.equal(diag.rum.topLongTasks?.[0]?.script, '/assets/index.js#renderList')
+      assert.equal(diag.rum.topLongTasks?.[1]?.route, '/pages/:id')
+
+      assert.equal(diag.rum.slowFetches?.length, 1)
+      assert.equal(diag.rum.slowFetches?.[0]?.path, '/api/account/workspaces')
+      assert.equal(diag.rum.slowFetches?.[0]?.durationMs, 2069.2)
+      assert.equal(diag.rum.slowFetches?.[0]?.status, 200)
+
+      obs.reset()
+      const afterReset = obs.getDiagnostics('15m')
+      assert.equal(afterReset.rum.topLongTasks, undefined)
+      assert.equal(afterReset.rum.slowFetches, undefined)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
 })
