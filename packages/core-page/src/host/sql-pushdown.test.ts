@@ -152,7 +152,144 @@ describe('Phase 1 SQL pushdown correctness', () => {
       assert.ok(queryPagesGroupPage(db, { field: 'tag::tag-10::项目', tagId: 'tag-10' }))
       assert.equal(queryPagesGroupPage(db, { field: 'tag::tag-10::提交时间', tagId: 'tag-10' }), null)
       assert.equal(queryPagesGroupPage(db, { field: 'tag::tag-10::+', tagId: 'tag-10' }), null)
+      // Unindexed multi-select returns null safely until tag_group_fields/tag_group_values is populated
       assert.equal(queryPagesGroupPage(db, { field: 'tag::tag-10::标签', tagId: 'tag-10' }), null)
+
+      // 5c. SQL GROUP BY & WHERE pushdown for multi-select & person via tag_group_values
+      db.prepare(
+        `INSERT OR REPLACE INTO tags (id, label, fields_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
+      ).run(
+        'tag-10',
+        '代码提交',
+        JSON.stringify([
+          { key: '项目', type: 'select' },
+          { key: '提交时间', type: 'datetime' },
+          { key: '+', type: 'number' },
+          { key: '标签', type: 'multi-select' },
+          { key: '负责人', type: 'person' },
+        ]),
+        1000,
+        1000,
+      )
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS tag_group_fields (
+          collection TEXT NOT NULL, field TEXT NOT NULL, signature TEXT NOT NULL,
+          PRIMARY KEY (collection, field)
+        );
+        CREATE TABLE IF NOT EXISTS tag_group_values (
+          collection TEXT NOT NULL, field TEXT NOT NULL, record_id TEXT NOT NULL, value TEXT NOT NULL,
+          PRIMARY KEY (collection, field, record_id, value)
+        );
+        CREATE INDEX IF NOT EXISTS tag_group_lookup ON tag_group_values(collection, field, value, record_id);
+      `)
+      const multiField = 'tag::tag-10::标签'
+      const personField = 'tag::tag-10::负责人'
+      db.prepare(`INSERT OR REPLACE INTO tag_group_fields VALUES ('/pages', ?, 'sig-multi')`).run(multiField)
+      db.prepare(`INSERT OR REPLACE INTO tag_group_fields VALUES ('/pages', ?, 'sig-person')`).run(personField)
+      const insGroupVal = db.prepare(`INSERT OR IGNORE INTO tag_group_values VALUES ('/pages', ?, ?, ?)`)
+      // p1: ['web', 'host'], p2: ['host'], p3: unset
+      insGroupVal.run(multiField, 'p1', 'web')
+      insGroupVal.run(multiField, 'p1', 'host')
+      insGroupVal.run(multiField, 'p2', 'host')
+      // p1: [user:acc_1, s1 (agent sessionId)], p2: [user:acc_1], p3: unset
+      insGroupVal.run(personField, 'p1', 'user:acc_1')
+      insGroupVal.run(personField, 'p1', 's1')
+      insGroupVal.run(personField, 'p2', 'user:acc_1')
+
+      const multiGroups = queryPagesGroupPage(db, { field: multiField, tagId: 'tag-10' })
+      assert.deepEqual(multiGroups, [
+        { key: 'host', count: 2 },
+        { key: '', count: 1 },
+        { key: 'web', count: 1 },
+      ])
+      const personGroups = queryPagesGroupPage(db, { field: personField, tagId: 'tag-10' })
+      assert.deepEqual(personGroups, [
+        { key: 'user:acc_1', count: 2 },
+        { key: '', count: 1 },
+        { key: 's1', count: 1 },
+      ])
+
+      // Flat equality filter on multi-select & person (both user:id and agent sessionId) pushes down via tag_group_values
+      const multiWebRows = queryPagesListPage(db, {
+        tagId: 'tag-10',
+        filter: { [multiField]: 'web' },
+        sortField: 'updatedAt',
+        sortDir: 'desc',
+        limit: 10,
+        offset: 0,
+      })
+      assert.ok(multiWebRows)
+      assert.deepEqual(multiWebRows.rows.map((r) => r.id), ['p1'])
+
+      const personAccRows = queryPagesListPage(db, {
+        tagId: 'tag-10',
+        filter: { [personField]: 'user:acc_1' },
+        sortField: 'updatedAt',
+        sortDir: 'desc',
+        limit: 10,
+        offset: 0,
+      })
+      assert.ok(personAccRows)
+      assert.deepEqual(personAccRows.rows.map((r) => r.id), ['p2', 'p1'])
+
+      const personAgentRows = queryPagesListPage(db, {
+        tagId: 'tag-10',
+        filter: { [personField]: 's1' },
+        sortField: 'updatedAt',
+        sortDir: 'desc',
+        limit: 10,
+        offset: 0,
+      })
+      assert.ok(personAgentRows)
+      assert.deepEqual(personAgentRows.rows.map((r) => r.id), ['p1'])
+
+      // $tree is_empty / eq / neq on person pushes down via tag_group_values; raw name filter safely falls back to null
+      const personEmptyRows = queryPagesListPage(db, {
+        tagId: 'tag-10',
+        filter: {
+          $tree: {
+            kind: 'group',
+            combinator: 'and',
+            children: [{ kind: 'rule', field: personField, op: 'is_empty', value: '' }],
+          },
+        },
+        sortField: 'updatedAt',
+        sortDir: 'desc',
+        limit: 10,
+        offset: 0,
+      })
+      assert.ok(personEmptyRows)
+      assert.deepEqual(personEmptyRows.rows.map((r) => r.id), ['p3'])
+
+      const personNeqRows = queryPagesListPage(db, {
+        tagId: 'tag-10',
+        filter: {
+          $tree: {
+            kind: 'group',
+            combinator: 'and',
+            children: [{ kind: 'rule', field: personField, op: 'neq', value: 'user:acc_1' }],
+          },
+        },
+        sortField: 'updatedAt',
+        sortDir: 'desc',
+        limit: 10,
+        offset: 0,
+      })
+      assert.ok(personNeqRows)
+      assert.deepEqual(personNeqRows.rows.map((r) => r.id), ['p3'])
+
+      // Raw display name filter (without ':' canonical prefix) returns null for JS name-match fallback
+      assert.equal(
+        queryPagesListPage(db, {
+          tagId: 'tag-10',
+          filter: { [personField]: '97' },
+          sortField: 'updatedAt',
+          sortDir: 'desc',
+          limit: 10,
+          offset: 0,
+        }),
+        null,
+      )
 
       // 6. Graceful fallback (returns null) for unsupported $tree or unknown columns
       assert.equal(

@@ -299,12 +299,12 @@ export class TagStore {
     for (const value of values) if (value !== '') insert.run(collection, field, recordId, value)
   }
 
-  /** On-demand, persistent attribute index. Only indexed fields incur write work. */
-  attributeGroups(collection: string, field: string, visibleIds: string[]) {
+  /** Ensure the persistent per-value inverted index `tag_group_values` is built & up to date for (collection, field). */
+  ensureGroupIndex(collection: string, field: string): boolean {
     const parsed = parseTagFlatColumnKey(field)
     const spec = parsed && this.get(parsed.packId)?.fields.find(item => item.key === parsed.fieldKey && !item.deleted)
     const strategy = spec && strategyForField(spec)
-    if (!spec || !strategy || !['select', 'multi-select', 'tag', 'person', 'ref', 'multi-ref'].includes(strategy.kind)) return null
+    if (!spec || !strategy || !['select', 'multi-select', 'tag', 'person', 'ref', 'multi-ref'].includes(strategy.kind)) return false
     const db = this.ensure()
     const signature = JSON.stringify(spec)
     const indexed = db.prepare('SELECT signature FROM tag_group_fields WHERE collection = ? AND field = ?').get(collection, field) as { signature: string } | undefined
@@ -326,6 +326,13 @@ export class TagStore {
         throw error
       }
     }
+    return true
+  }
+
+  /** On-demand, persistent attribute index. Only indexed fields incur write work. */
+  attributeGroups(collection: string, field: string, visibleIds: string[]) {
+    if (!this.ensureGroupIndex(collection, field)) return null
+    const db = this.ensure()
     const ids = JSON.stringify([...new Set(visibleIds)])
     const groups = db.prepare(`SELECT v.value AS key, COUNT(*) AS total FROM json_each(?) a
       CROSS JOIN tag_group_values v ON a.value = v.record_id

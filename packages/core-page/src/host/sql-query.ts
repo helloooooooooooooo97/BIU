@@ -180,7 +180,10 @@ function hasTable(db: DatabaseSync, name: string): boolean {
     .prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1`)
     .get(name)
   const exists = Boolean(row)
-  cache.set(name, exists)
+  // tag_group_fields / tag_group_values 由 TagStore 按需懒建表，仅缓存 true 避免永久误判缺失
+  if (exists || (name !== 'tag_group_fields' && name !== 'tag_group_values')) {
+    cache.set(name, exists)
+  }
   return exists
 }
 
@@ -301,6 +304,34 @@ function buildLegacyUnicode61MatchQuery(raw: string): string | null {
   const tokens = tokenizeSearchQuery(raw)
   if (!tokens.length) return null
   return tokens.map((t) => `"${t}"*`).join(' ')
+}
+
+const GROUP_GRAIN_SUFFIX_RE = /::(?:day|week|month|quarter|year|relative)$/
+const SQL_SINGLE_GROUPABLE_TAG_TYPES = new Set(['select', 'ref'])
+const SQL_MULTI_GROUPABLE_TAG_TYPES = new Set(['multi-select', 'multi-ref', 'person', 'tag'])
+
+function hasGroupIndexField(db: DatabaseSync, field: string): boolean {
+  if (!hasTable(db, 'tag_group_fields') || !hasTable(db, 'tag_group_values')) return false
+  try {
+    const row = db
+      .prepare(`SELECT 1 FROM tag_group_fields WHERE collection = '/pages' AND field = ? LIMIT 1`)
+      .get(field)
+    return Boolean(row)
+  } catch {
+    return false
+  }
+}
+
+function isCanonicalPersonKeyForField(db: DatabaseSync, field: string, want: string): boolean {
+  if (want === 'user' || want === 'system' || want.startsWith('user:')) return true
+  try {
+    const hit = db
+      .prepare(`SELECT 1 FROM tag_group_values WHERE collection = '/pages' AND field = ? AND value = ? LIMIT 1`)
+      .get(field, want)
+    return Boolean(hit)
+  } catch {
+    return false
+  }
 }
 
 function lookupTagFieldType(db: DatabaseSync, packId: string, fieldKey: string): string | null {
@@ -453,6 +484,24 @@ function compileTreeRule(
     const base = `SELECT 1 FROM tag_attr_index ai WHERE ai.collection = '/pages' AND ai.pack_id = ? AND ai.field_key = ? AND ai.record_id = p.id`
     const baseParams: SQLInputValue[] = [flat.packId, flat.fieldKey]
 
+    const isGroupIndexedMulti = fieldType !== null && SQL_MULTI_GROUPABLE_TAG_TYPES.has(fieldType)
+    if (isGroupIndexedMulti && hasGroupIndexField(db, field)) {
+      const tgvAny = `SELECT 1 FROM tag_group_values tgv WHERE tgv.collection = '/pages' AND tgv.field = ? AND tgv.record_id = p.id`
+      if (op === 'is_empty') {
+        return { sql: `NOT EXISTS (${tgvAny})`, params: [field] }
+      }
+      if (op === 'not_empty') {
+        return { sql: `EXISTS (${tgvAny})`, params: [field] }
+      }
+      if (op === 'eq' || op === 'neq') {
+        // person 规范键为 user:<id> / user / system 或已索引的 agent sessionId；
+        // 若传入未索引的纯显示名（如 '97'），回退到内存名称匹配以保持 item.name === want 语义一致。
+        if (fieldType === 'person' && !isCanonicalPersonKeyForField(db, field, want)) return null
+        const matchSql = `EXISTS (SELECT 1 FROM tag_group_values tgv WHERE tgv.collection = '/pages' AND tgv.field = ? AND tgv.value = ? AND tgv.record_id = p.id)`
+        return { sql: op === 'eq' ? matchSql : `NOT ${matchSql}`, params: [field, want] }
+      }
+      if (fieldType === 'person') return null
+    }
     if (op === 'is_empty') {
       return { sql: `NOT EXISTS (${base} AND trim(ai.val_text) != '')`, params: baseParams }
     }
@@ -830,10 +879,21 @@ function buildPagesWherePlan(
 
       const flat = parseTagFlatKey(key)
       if (flat) {
-        if (!hasTable(db, 'tag_attr_index')) return null
         if (typeof rawVal !== 'string' && typeof rawVal !== 'number' && typeof rawVal !== 'boolean') {
           return null
         }
+        const fieldType = lookupTagFieldType(db, flat.packId, flat.fieldKey)
+        if (fieldType !== null && SQL_MULTI_GROUPABLE_TAG_TYPES.has(fieldType)) {
+          const want = typeof rawVal === 'boolean' ? (rawVal ? 'true' : 'false') : String(rawVal)
+          if (!hasGroupIndexField(db, key)) return null
+          if (fieldType === 'person' && !isCanonicalPersonKeyForField(db, key, want)) return null
+          where.push(
+            `EXISTS (SELECT 1 FROM tag_group_values tgv WHERE tgv.collection = '/pages' AND tgv.field = ? AND tgv.value = ? AND tgv.record_id = p.id)`,
+          )
+          whereParams.push(key, want)
+          continue
+        }
+        if (!hasTable(db, 'tag_attr_index')) return null
         const alias = `ai_${attrJoinIdx++}`
         joins.push(
           `INNER JOIN tag_attr_index ${alias} ON ${alias}.collection = '/pages' AND ${alias}.pack_id = ? AND ${alias}.field_key = ? AND ${alias}.record_id = p.id`,
@@ -1186,14 +1246,12 @@ export function queryPagesListPage(
   }
 }
 
-const GROUP_GRAIN_SUFFIX_RE = /::(?:day|week|month|quarter|year|relative)$/
-const SQL_GROUPABLE_TAG_TYPES = new Set(['select', 'ref'])
-
 /**
  * `/pages` 集合的 SQL 下推分组聚合查询：
- * 直接在 SQLite 通过 `tag_attr_index` 做 `GROUP BY`，无需将百万级 ID 拉回 Node.js。
- * 仅对单值离散字段（select / ref，或无元数据的测试表）下推；含时间粒度后缀（::day 等）
- * 或 datetime / number / boolean / multi-select / person 等字段返回 null 交由策略分桶。
+ * - 单值离散字段（`select` / `ref`，或无元数据的测试表）：直接通过 `tag_attr_index` 做 SQL `GROUP BY`；
+ * - 多值 / 人员字段（`multi-select` / `multi-ref` / `person` / `tag`）：直接通过持久化倒排表 `tag_group_values`
+ *   做 SQL `GROUP BY`（多值精确拆分 + 零百万级 ID 拉回 Node.js）；
+ * - 含时间粒度后缀（`::day` 等）或 `datetime` / `number` / `boolean` 等非离散字段返回 `null` 交由策略分桶。
  */
 export function queryPagesGroupPage(
   db: DatabaseSync,
@@ -1203,9 +1261,16 @@ export function queryPagesGroupPage(
   if (GROUP_GRAIN_SUFFIX_RE.test(query.field)) return null
   const flat = parseTagFlatKey(query.field)
   if (!flat) return null
-  if (!hasTable(db, 'tag_attr_index')) return null
   const fieldType = lookupTagFieldType(db, flat.packId, flat.fieldKey)
-  if (fieldType !== null && !SQL_GROUPABLE_TAG_TYPES.has(fieldType)) return null
+  const isMultiGroup = fieldType !== null && SQL_MULTI_GROUPABLE_TAG_TYPES.has(fieldType)
+  if (fieldType !== null && !SQL_SINGLE_GROUPABLE_TAG_TYPES.has(fieldType) && !isMultiGroup) {
+    return null
+  }
+  if (isMultiGroup) {
+    if (!hasGroupIndexField(db, query.field)) return null
+  } else if (!hasTable(db, 'tag_attr_index')) {
+    return null
+  }
 
   const wherePlan = buildPagesWherePlan(db, {
     ids: query.ids,
@@ -1216,11 +1281,34 @@ export function queryPagesGroupPage(
   })
   if (!wherePlan) return null
 
+  const whereSql = wherePlan.where.length ? `WHERE ${wherePlan.where.join(' AND ')}` : ''
+  if (isMultiGroup) {
+    const joins = [
+      ...wherePlan.joins,
+      `LEFT JOIN tag_group_values tgv ON tgv.collection = '/pages' AND tgv.field = ? AND tgv.record_id = p.id`,
+    ].join('\n')
+    const params: SQLInputValue[] = [
+      ...wherePlan.joinParams,
+      query.field,
+      ...wherePlan.whereParams,
+    ]
+    const rows = db
+      .prepare(
+        `SELECT COALESCE(tgv.value, '') AS bucket_key, COUNT(DISTINCT p.id) AS cnt
+         FROM pages p
+         ${joins}
+         ${whereSql}
+         GROUP BY bucket_key
+         ORDER BY cnt DESC, bucket_key ASC`,
+      )
+      .all(...params) as Array<{ bucket_key: string; cnt: number }>
+    return rows.map((row) => ({ key: String(row.bucket_key ?? ''), count: Number(row.cnt ?? 0) }))
+  }
+
   const joins = [
     ...wherePlan.joins,
     `LEFT JOIN tag_attr_index aig ON aig.collection = '/pages' AND aig.pack_id = ? AND aig.field_key = ? AND aig.record_id = p.id`,
   ].join('\n')
-  const whereSql = wherePlan.where.length ? `WHERE ${wherePlan.where.join(' AND ')}` : ''
   const params: SQLInputValue[] = [
     ...wherePlan.joinParams,
     flat.packId,
