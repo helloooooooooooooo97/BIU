@@ -19,7 +19,16 @@ import {
   writeEditorContent,
 } from './editor-content.ts'
 import { liveAssetNames } from './gc-assets.ts'
-import { computeEditorDocPatch, findBlockLocation, type EditorDoc } from '@biu/type-file-system/editor-doc'
+import {
+  buildStructuredColumnsNode,
+  computeEditorDocPatch,
+  editorNodeBlockId,
+  findBlockLocation,
+  moveBlockInDoc,
+  normalizeEditorDoc,
+  replaceBlockInDoc,
+  type EditorDoc,
+} from '@biu/type-file-system/editor-doc'
 import { assetNamesFromHtml, assetNamesFromMarkdown } from '../../../type-file-system/src/asset-ref.ts'
 
 test('writeEditorContent rewrites content refs without dropping banner refs', () => {
@@ -546,5 +555,144 @@ test('Recursive mutateEditorBlock: structured columns/table, nested insert/repla
   assert.equal(col1ChildrenAfter.length, 1)
   assert.equal(col1ChildrenAfter[0]?.type, 'paragraph')
   assert.equal(col1ChildrenAfter[0]?.textPlain, '')
+  db.close()
+})
+
+test('writeEditorContent: Bug 1 duplicate-ID patch.insert & Bug 3 recursive container EditorDocPatch 3-way merge', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'editor-patch-recursive-'))
+  const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
+
+  // Bug 3: User edits left column via EditorDocPatch while Agent concurrently edits right column -> zero 409!
+  const baseDoc = normalizeEditorDoc({
+    type: 'doc',
+    content: [buildStructuredColumnsNode({ columns: ['左列初稿', '右列初稿'] })],
+  }).doc
+  const leftParaId = editorNodeBlockId(baseDoc.content[0]!.content![0]!.content![0]!)
+  const rightParaId = editorNodeBlockId(baseDoc.content[0]!.content![1]!.content![0]!)
+
+  const v1 = writeEditorContent(db, '/pages', 'p1', '', { doc: baseDoc })
+  assert.equal(v1.version, 1)
+
+  // Agent edits right column -> v2
+  const agentDoc = replaceBlockInDoc(baseDoc, rightParaId, [
+    { type: 'paragraph', content: [{ type: 'text', text: 'Agent 改右列' }] },
+  ]).doc
+  const v2 = writeEditorContent(db, '/pages', 'p1', '', { doc: agentDoc, expectedVersion: 1 })
+  assert.equal(v2.version, 2)
+
+  // User edits left column based on v1 and submits lightweight EditorDocPatch with expectedVersion: 1
+  const userDoc = replaceBlockInDoc(baseDoc, leftParaId, [
+    { type: 'paragraph', content: [{ type: 'text', text: '用户改左列' }] },
+  ]).doc
+  const patch = computeEditorDocPatch(baseDoc, userDoc)
+  const v3 = writeEditorContent(db, '/pages', 'p1', '', { patch, expectedVersion: 1 })
+  assert.equal(v3.version, 3)
+  assert.equal(v3.merged, true)
+  assert.equal(findBlockLocation(v3.doc!, leftParaId)?.node.content?.[0]?.text, '用户改左列')
+  assert.equal(findBlockLocation(v3.doc!, rightParaId)?.node.content?.[0]?.text, 'Agent 改右列')
+
+  const blocks = listEditorBlocks(db, '/pages', 'p1')
+  assert.equal(blocks.find((b) => b.blockId === leftParaId)?.textPlain, '用户改左列')
+  assert.equal(blocks.find((b) => b.blockId === rightParaId)?.textPlain, 'Agent 改右列')
+
+  // Bug 1: stale-base insert colliding with an existing blockId
+  const p2Doc: EditorDoc = {
+    type: 'doc',
+    content: [{ type: 'paragraph', attrs: { blockId: 'ins11111' }, content: [{ type: 'text', text: 'Initial' }] }],
+  }
+  const p2v1 = writeEditorContent(db, '/pages', 'p2', '', { doc: p2Doc })
+  const staleInsertPatch = {
+    kind: 'editor-doc-patch-v1' as const,
+    insert: [
+      {
+        after: '',
+        node: { type: 'paragraph', attrs: { blockId: 'ins11111' }, content: [{ type: 'text', text: 'Retried Edit' }] },
+      },
+    ],
+  }
+  // Version matches (!strict) -> replaces in place, never drops edits
+  const p2v2 = writeEditorContent(db, '/pages', 'p2', '', { patch: staleInsertPatch, expectedVersion: p2v1.version })
+  assert.equal(p2v2.version, 2)
+  assert.equal(p2v2.doc?.content[0]?.content?.[0]?.text, 'Retried Edit')
+  assert.equal(listEditorBlocks(db, '/pages', 'p2')[0]?.textPlain, 'Retried Edit')
+
+  // Version mismatch (strict) with different content on same insert ID -> throws 409 conflict
+  const conflictingInsert = {
+    kind: 'editor-doc-patch-v1' as const,
+    insert: [
+      {
+        after: '',
+        node: { type: 'paragraph', attrs: { blockId: 'ins11111' }, content: [{ type: 'text', text: 'Conflicting Edit' }] },
+      },
+    ],
+  }
+  let caught: EditorContentConflictError | null = null
+  try {
+    writeEditorContent(db, '/pages', 'p2', '', { patch: conflictingInsert, expectedVersion: p2v1.version })
+  } catch (err) {
+    caught = err as EditorContentConflictError
+  }
+  assert.ok(caught instanceof EditorContentConflictError)
+  assert.equal(caught?.detail?.conflicts?.[0]?.blockId, 'ins11111')
+  assert.equal(caught?.detail?.conflicts?.[0]?.reason, 'both-modified')
+  db.close()
+})
+
+test('writeEditorContent: Bug 4 cross-container move merge + Bug 5A/6 inline & container code fence Markdown', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'editor-move-md-'))
+  const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
+
+  const baseDoc = normalizeEditorDoc({
+    type: 'doc',
+    content: [buildStructuredColumnsNode({ columns: ['移动块\n\n保留块', '目标列'] })],
+  }).doc
+  const colBId = editorNodeBlockId(baseDoc.content[0]!.content![1]!)
+  const movableId = editorNodeBlockId(baseDoc.content[0]!.content![0]!.content![0]!)
+
+  writeEditorContent(db, '/pages', 'p-move', '', { doc: baseDoc })
+  // Remote edits movableId in colA -> v2
+  const remoteDoc = replaceBlockInDoc(baseDoc, movableId, [
+    { type: 'paragraph', content: [{ type: 'text', text: '移动块(已编辑)' }] },
+  ]).doc
+  writeEditorContent(db, '/pages', 'p-move', '', { doc: remoteDoc, expectedVersion: 1 })
+
+  // Local moves movableId from colA -> colB based on v1 -> auto-merges cleanly to v3 with single block row!
+  const localDoc = moveBlockInDoc(baseDoc, movableId, { targetParentId: colBId, afterBlockId: '$end' }).doc
+  const merged = writeEditorContent(db, '/pages', 'p-move', '', { doc: localDoc, baseDoc, expectedVersion: 1 })
+  assert.equal(merged.version, 3)
+  assert.equal(merged.merged, true)
+  const moveRows = listEditorBlocks(db, '/pages', 'p-move').filter((b) => b.blockId === movableId)
+  assert.equal(moveRows.length, 1)
+  assert.equal(moveRows[0]?.parentId, colBId)
+  assert.equal(moveRows[0]?.textPlain, '移动块(已编辑)')
+
+  // Bug 5A & 6: mutateEditorBlock with inline Markdown + columns containing code fence with :::
+  writeEditorContent(db, '/pages', 'p-md', 'Intro')
+  const md = [
+    '::::columns {ratios=1,1}',
+    ':::column',
+    'Hello **bold** `$x$` $x^2$ [BIU](https://biu.dev)',
+    '',
+    '```markdown',
+    ':::',
+    '```',
+    ':::',
+    '',
+    ':::column',
+    'Right col',
+    ':::',
+    '::::',
+  ].join('\n')
+  mutateEditorBlock(db, '/pages', 'p-md', { op: 'insert_block', afterBlockId: '$end', markdown: md })
+  const rec = readEditorDocRecord(db, '/pages', 'p-md')
+  const colsNode = rec.doc?.content[1]
+  assert.equal(colsNode?.type, 'columns')
+  assert.equal(colsNode?.content?.length, 2)
+  const leftKids = colsNode?.content?.[0]?.content ?? []
+  assert.deepEqual(leftKids.map((n) => n.type), ['paragraph', 'codeBlock'])
+  assert.equal(leftKids[1]?.content?.[0]?.text, ':::')
+  assert.ok(leftKids[0]?.content?.some((n) => n.type === 'text' && n.text === 'bold' && n.marks?.[0]?.type === 'bold'))
+  assert.ok(leftKids[0]?.content?.some((n) => n.type === 'inlineMath' && n.attrs?.latex === 'x^2'))
+  assert.ok(leftKids[0]?.content?.some((n) => n.type === 'text' && n.text === 'BIU' && n.marks?.[0]?.type === 'link'))
   db.close()
 })

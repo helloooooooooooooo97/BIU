@@ -626,7 +626,7 @@ export function writeEditorContent(
         }
       }
       // Keep body = '' on empty-body doc-v1 patch saves; readers lazily project Markdown from doc_json.
-      finalText = initialText
+      finalText = merged && initialText ? serializeDocFallbackMarkdown(finalDoc) : initialText
     } else if (opts?.expectedVersion != null && current.version !== opts.expectedVersion) {
       const base = opts.baseDoc && isEditorDoc(opts.baseDoc) ? normalizeEditorDoc(opts.baseDoc).doc : null
       const remoteDoc = current.doc ?? (current.body ? parseMarkdownBlocks(current.body).doc : null)
