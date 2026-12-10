@@ -2,10 +2,21 @@ import { Service, type Context } from 'cordis'
 import { hostRemoteOrigin } from '@biu/host-runtime/env'
 import { currentAccountId } from '@biu/host-runtime/data-paths'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
-import type { CloudBridgePort, CloudConnectionPort, RemoteCloudTargetPort } from '@biu/host-runtime/ports'
+import {
+  getObservabilityPort,
+  type CloudBridgePort,
+  type CloudConnectionPort,
+  type ObservabilityPort,
+  type RemoteCloudTargetPort,
+} from '@biu/host-runtime/ports'
+import '@biu/host-runtime/tenant-state'
 import type { RouteContext } from '@biu/types/http'
 import { CollabError, type CollabStore } from './store.ts'
+import { setBounded } from './store-core.ts'
 import type { AccountService, AccountSqliteDb } from './index.ts'
+
+export const WORKSPACE_PLACE_CACHE_MAX_ENTRIES = 4096
+export const CLOUD_CONNECTION_CACHE_MAX_ENTRIES = 512
 
 declare module 'cordis' {
   interface Context {
@@ -37,6 +48,9 @@ export function normalizeCloudOrigin(raw: string): string {
  */
 export class DesktopCloudBridgeService extends Service implements CloudBridgePort {
   private cloudAvatars = new Map<string, string>()
+  private readonly workspacePlaceCache = new Map<string, 'device' | 'cloud'>()
+  private readonly cloudConnectionCache = new Map<string, CloudConnection | null>()
+  private configuredOriginDbValue: string | undefined = undefined
   private readonly db: AccountSqliteDb
   private readonly store: CollabStore
 
@@ -44,15 +58,70 @@ export class DesktopCloudBridgeService extends Service implements CloudBridgePor
     super(ctx, 'cloudBridge')
     this.db = account.database
     this.store = account.store
+
+    ctx.effect(() => {
+      return ctx.on('workspace/deleted', ({ workspaceId }) => {
+        if (workspaceId) this.workspacePlaceCache.delete(workspaceId)
+      })
+    }, 'cloud-bridge.workspace-place-cache')
+
+    let attachedObs: ObservabilityPort | undefined
+    let detachObs: (() => void) | undefined
+    const bindObs = (obs: ObservabilityPort | undefined) => {
+      if (!obs || obs === attachedObs) return
+      detachObs?.()
+      attachedObs = obs
+      const disposers = [
+        obs.registerCacheStat('cloudBridge.workspacePlaceCache', () => this.getWorkspacePlaceCacheStats()),
+        obs.registerCacheStat('cloudBridge.cloudConnectionCache', () => this.getCloudConnectionCacheStats()),
+      ]
+      detachObs = () => {
+        for (const dispose of disposers) dispose()
+      }
+    }
+    ctx.effect(() => {
+      bindObs(getObservabilityPort(ctx))
+      return () => {
+        detachObs?.()
+        detachObs = undefined
+        attachedObs = undefined
+      }
+    }, 'cloud-bridge.observability')
+    ctx.inject(['observability'], (obsCtx) => {
+      const obs = getObservabilityPort(obsCtx)
+      bindObs(obs)
+      return () => {
+        if (attachedObs === obs) {
+          detachObs?.()
+          detachObs = undefined
+          attachedObs = undefined
+        }
+      }
+    })
+  }
+
+  getWorkspacePlaceCacheStats(): { size: number; maxSize: number } {
+    return { size: this.workspacePlaceCache.size, maxSize: WORKSPACE_PLACE_CACHE_MAX_ENTRIES }
+  }
+
+  getCloudConnectionCacheStats(): { size: number; maxSize: number } {
+    return { size: this.cloudConnectionCache.size, maxSize: CLOUD_CONNECTION_CACHE_MAX_ENTRIES }
+  }
+
+  invalidateWorkspacePlaceCache(workspaceId?: string): void {
+    if (workspaceId) this.workspacePlaceCache.delete(workspaceId)
+    else this.workspacePlaceCache.clear()
   }
 
   configuredCloudOrigin(): string {
     if (!getRuntimePolicy().allowCloudLinking) return ''
-    const row = this.db
-      .prepare(`SELECT value FROM collab_state WHERE key = 'cloud_remote_origin'`)
-      .get() as { value?: string } | undefined
-    const saved = String(row?.value ?? '').trim().replace(/\/+$/, '')
-    return saved || hostRemoteOrigin()
+    if (this.configuredOriginDbValue === undefined) {
+      const row = this.db
+        .prepare(`SELECT value FROM collab_state WHERE key = 'cloud_remote_origin'`)
+        .get() as { value?: string } | undefined
+      this.configuredOriginDbValue = String(row?.value ?? '').trim().replace(/\/+$/, '')
+    }
+    return this.configuredOriginDbValue || hostRemoteOrigin()
   }
 
   setConfiguredCloudOrigin(raw: string): string {
@@ -68,17 +137,23 @@ export class DesktopCloudBridgeService extends Service implements CloudBridgePor
     } else {
       this.db.prepare(`DELETE FROM collab_state WHERE key = 'cloud_remote_origin'`).run()
     }
+    this.configuredOriginDbValue = normalized
     return this.configuredCloudOrigin()
   }
 
   cloudConnection(localAccountId: string): CloudConnection | null {
+    const cleanId = String(localAccountId ?? '').trim()
+    if (!cleanId) return null
+    if (this.cloudConnectionCache.has(cleanId)) {
+      return this.cloudConnectionCache.get(cleanId) ?? null
+    }
     const row = this.db
       .prepare(
         `SELECT local_account_id, origin, remote_account_id, remote_name, remote_email, token, connected_at
          FROM cloud_connections WHERE local_account_id = ? AND active = 1
          ORDER BY connected_at DESC LIMIT 1`,
       )
-      .get(localAccountId) as
+      .get(cleanId) as
       | {
           local_account_id: string
           origin: string
@@ -89,7 +164,9 @@ export class DesktopCloudBridgeService extends Service implements CloudBridgePor
           connected_at: number
         }
       | undefined
-    return row ? this.cloudRow(row) : null
+    const conn = row ? this.cloudRow(row) : null
+    setBounded(this.cloudConnectionCache, cleanId, conn, CLOUD_CONNECTION_CACHE_MAX_ENTRIES)
+    return conn
   }
 
   listCloudConnections(localAccountId: string): Array<CloudConnection & { active: boolean }> {
@@ -171,20 +248,45 @@ export class DesktopCloudBridgeService extends Service implements CloudBridgePor
     }
     const nextName = typeof patch.name === 'string' ? patch.name.trim() : ''
     const nextEmail = typeof patch.email === 'string' ? patch.email.trim().toLowerCase() : ''
+    const cached = this.cloudConnectionCache.get(localAccountId)
+    const matchesCached =
+      cached && cached.origin === origin && cached.remoteAccountId === remoteAccountId
     if (nextName && nextEmail) {
+      if (matchesCached && cached.remoteName === nextName && cached.remoteEmail === nextEmail) return
       this.db
         .prepare(
           `UPDATE cloud_connections SET remote_name = ?, remote_email = ?
            WHERE local_account_id = ? AND origin = ? AND remote_account_id = ?`,
         )
         .run(nextName, nextEmail, localAccountId, origin, remoteAccountId)
+      if (matchesCached) {
+        setBounded(
+          this.cloudConnectionCache,
+          localAccountId,
+          { ...cached, remoteName: nextName, remoteEmail: nextEmail },
+          CLOUD_CONNECTION_CACHE_MAX_ENTRIES,
+        )
+      } else {
+        this.cloudConnectionCache.delete(localAccountId)
+      }
     } else if (nextName) {
+      if (matchesCached && cached.remoteName === nextName) return
       this.db
         .prepare(
           `UPDATE cloud_connections SET remote_name = ?
            WHERE local_account_id = ? AND origin = ? AND remote_account_id = ?`,
         )
         .run(nextName, localAccountId, origin, remoteAccountId)
+      if (matchesCached) {
+        setBounded(
+          this.cloudConnectionCache,
+          localAccountId,
+          { ...cached, remoteName: nextName },
+          CLOUD_CONNECTION_CACHE_MAX_ENTRIES,
+        )
+      } else {
+        this.cloudConnectionCache.delete(localAccountId)
+      }
     }
   }
 
@@ -210,7 +312,17 @@ export class DesktopCloudBridgeService extends Service implements CloudBridgePor
         input.token,
         connectedAt,
       )
-    return this.cloudConnection(input.localAccountId)!
+    const conn: CloudConnection = {
+      localAccountId: input.localAccountId,
+      origin: input.origin,
+      remoteAccountId: input.remoteAccountId,
+      remoteName: input.remoteName,
+      remoteEmail: input.remoteEmail,
+      token: input.token,
+      connectedAt,
+    }
+    setBounded(this.cloudConnectionCache, input.localAccountId, conn, CLOUD_CONNECTION_CACHE_MAX_ENTRIES)
+    return conn
   }
 
   /** 已关联的云端身份。当前请求没有账号时，一台设备只有一条关联也可以取到。 */
@@ -248,7 +360,7 @@ export class DesktopCloudBridgeService extends Service implements CloudBridgePor
 
   /** 远端已删除空间但本地名称不匹配时，兜底清理本地缓存记录与 workspace_place，避免留下僵尸空间。 */
   purgeWorkspaceCache(workspaceId: string): void {
-    this.db.prepare('DELETE FROM workspace_place WHERE workspace_id = ?').run(workspaceId)
+    this.clearWorkspacePlace(workspaceId)
     this.db.prepare('DELETE FROM memberships WHERE workspace_id = ?').run(workspaceId)
     this.db.prepare('DELETE FROM workspaces WHERE id = ?').run(workspaceId)
   }
@@ -256,6 +368,7 @@ export class DesktopCloudBridgeService extends Service implements CloudBridgePor
   /** 断开当前连接，保留已配置的远程连接记录。 */
   disconnectCloud(localAccountId: string): void {
     this.db.prepare('UPDATE cloud_connections SET active = 0 WHERE local_account_id = ?').run(localAccountId)
+    setBounded(this.cloudConnectionCache, localAccountId, null, CLOUD_CONNECTION_CACHE_MAX_ENTRIES)
     this.fallbackToDeviceWorkspace(localAccountId)
   }
 
@@ -275,6 +388,7 @@ export class DesktopCloudBridgeService extends Service implements CloudBridgePor
          WHERE local_account_id = ? AND origin = ? AND remote_account_id = ?`,
       )
       .run(Date.now(), localAccountId, origin, remoteAccountId)
+    this.cloudConnectionCache.delete(localAccountId)
     if (previous && (previous.origin !== origin || previous.remoteAccountId !== remoteAccountId)) {
       this.fallbackToDeviceWorkspace(localAccountId)
     }
@@ -291,6 +405,7 @@ export class DesktopCloudBridgeService extends Service implements CloudBridgePor
     this.db
       .prepare('DELETE FROM cloud_connections WHERE local_account_id = ? AND origin = ?')
       .run(localAccountId, normalized)
+    this.cloudConnectionCache.delete(localAccountId)
     if (active && active.origin === normalized) {
       this.fallbackToDeviceWorkspace(localAccountId)
     }
@@ -298,19 +413,43 @@ export class DesktopCloudBridgeService extends Service implements CloudBridgePor
 
   workspaceLocation(workspaceId: string): 'device' | 'cloud' {
     if (getRuntimePolicy().hostMode === 'cloud') return 'cloud'
-    const row = this.db.prepare('SELECT place FROM workspace_place WHERE workspace_id = ?').get(workspaceId) as
+    const wsId = String(workspaceId ?? '').trim()
+    if (!wsId) return 'device'
+    const cached = this.workspacePlaceCache.get(wsId)
+    if (cached !== undefined) return cached
+    const row = this.db.prepare('SELECT place FROM workspace_place WHERE workspace_id = ?').get(wsId) as
       | { place?: string }
       | undefined
-    return row?.place === 'cloud' ? 'cloud' : 'device'
+    const place: 'device' | 'cloud' = row?.place === 'cloud' ? 'cloud' : 'device'
+    setBounded(this.workspacePlaceCache, wsId, place, WORKSPACE_PLACE_CACHE_MAX_ENTRIES)
+    return place
   }
 
   markCloudWorkspace(workspaceId: string): void {
+    const wsId = String(workspaceId ?? '').trim()
+    if (!wsId) return
+    if (this.workspacePlaceCache.get(wsId) === 'cloud') return
+    const existing = this.db.prepare('SELECT place FROM workspace_place WHERE workspace_id = ?').get(wsId) as
+      | { place?: string }
+      | undefined
+    if (existing?.place === 'cloud') {
+      setBounded(this.workspacePlaceCache, wsId, 'cloud', WORKSPACE_PLACE_CACHE_MAX_ENTRIES)
+      return
+    }
     this.db
       .prepare(
         `INSERT INTO workspace_place (workspace_id, place) VALUES (?, 'cloud')
          ON CONFLICT(workspace_id) DO UPDATE SET place = 'cloud'`,
       )
-      .run(workspaceId)
+      .run(wsId)
+    setBounded(this.workspacePlaceCache, wsId, 'cloud', WORKSPACE_PLACE_CACHE_MAX_ENTRIES)
+  }
+
+  clearWorkspacePlace(workspaceId: string): void {
+    const wsId = String(workspaceId ?? '').trim()
+    if (!wsId) return
+    this.db.prepare('DELETE FROM workspace_place WHERE workspace_id = ?').run(wsId)
+    this.workspacePlaceCache.delete(wsId)
   }
 
   async proxyWorkspaceJson(

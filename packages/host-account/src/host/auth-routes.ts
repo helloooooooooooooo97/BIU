@@ -172,6 +172,7 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
       const found = token ? account.store.accountByToken(token) : null
       account.store.revokeSession(token)
       if (found) {
+        account.invalidateCloudWorkspacesCache(found.id)
         ctx.http.disconnectRevokedSessions(found.id)
         emitTenantRevoked(ctx, { accountId: found.id })
       }

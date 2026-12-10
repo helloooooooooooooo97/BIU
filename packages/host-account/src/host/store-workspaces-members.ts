@@ -159,6 +159,8 @@ export class WorkspaceMemberStore {
       this.db.exec('COMMIT')
     } catch (error) {
       this.db.exec('ROLLBACK')
+      this.core.stateValueCache.clear()
+      this.core.accountActiveWorkspaceCache.clear()
       throw error
     }
     this.core.invalidateWorkspaceCaches(workspaceId)
@@ -244,6 +246,8 @@ export class WorkspaceMemberStore {
       this.db.exec('COMMIT')
     } catch (error) {
       this.db.exec('ROLLBACK')
+      this.core.accountActiveWorkspaceCache.delete(actorId)
+      this.core.stateValueCache.delete('active')
       throw error
     }
     this.core.invalidateMemberCache(invite.workspace_id, actorId)
@@ -366,6 +370,7 @@ export class WorkspaceMemberStore {
       this.db.exec('ROLLBACK')
       throw error
     }
+    this.core.invalidateAccountCaches(accountId)
     this.core.invalidateMemberCache(invite.workspace_id, accountId)
     return {
       id: accountId,
@@ -644,26 +649,17 @@ export class WorkspaceMemberStore {
     const workspaceId = this.core.activeWorkspaceId()
     if (!workspaceId) throw new CollabError('没有工作区', 400)
     this.core.requireMember(actorId, workspaceId)
-    const row = this.db
-      .prepare(
-        `SELECT a.name AS account_name, a.email AS login_email, m.display_name, m.avatar
-         FROM workspace_members m
-         JOIN accounts a ON a.id = m.account_id
-         WHERE m.workspace_id = ? AND m.account_id = ?`,
-      )
-      .get(workspaceId, actorId) as
-      | { account_name: string | null; login_email: string | null; display_name: string; avatar: string }
-      | undefined
-    if (!row) throw new CollabError('不在这个工作区', 403)
-    const email = row.login_email ?? ''
-    const fallbackName = String(row.account_name ?? '').trim() || email
+    const entry = this.core.getMemberDisplay(workspaceId, actorId)
+    if (!entry || !entry.isMember) throw new CollabError('不在这个工作区', 403)
+    const email = entry.accountEmail
+    const fallbackName = entry.accountName.trim() || email
     return {
       workspaceId,
       accountId: actorId,
       email,
-      name: row.display_name.trim(),
+      name: entry.displayName.trim(),
       fallbackName,
-      avatar: row.avatar ?? '',
+      avatar: entry.memberAvatar,
     }
   }
 
@@ -674,30 +670,22 @@ export class WorkspaceMemberStore {
         ? requested
         : this.core.accountActiveWorkspace(actorId)
     if (workspaceId) {
-      const row = this.db
-        .prepare(
-          `SELECT COALESCE(NULLIF(m.display_name, ''), NULLIF(a.name, ''), NULLIF(a.email, ''), '用户') AS name,
-                  COALESCE(NULLIF(m.avatar, ''), '') AS avatar
-           FROM workspace_members m
-           JOIN accounts a ON a.id = m.account_id
-           WHERE m.workspace_id = ? AND m.account_id = ?`,
-        )
-        .get(workspaceId, actorId) as { name: string; avatar: string } | undefined
-      if (row) {
-        const avatar = row.avatar.trim()
-        return { accountId: actorId, workspaceId, name: row.name, ...(avatar ? { avatar } : {}) }
+      const entry = this.core.getMemberDisplay(workspaceId, actorId)
+      if (!entry) return null
+      if (entry.isMember) {
+        const name = entry.displayName || entry.accountName || entry.accountEmail || '用户'
+        const avatar = entry.memberAvatar.trim()
+        return { accountId: actorId, workspaceId, name, ...(avatar ? { avatar } : {}) }
       }
+      const name = entry.accountName || entry.accountEmail || '用户'
+      const avatar = entry.accountAvatar.trim()
+      return { accountId: actorId, workspaceId, name, ...(avatar ? { avatar } : {}) }
     }
-    const account = this.db
-      .prepare(
-        `SELECT COALESCE(NULLIF(name, ''), NULLIF(email, ''), '用户') AS name,
-                COALESCE(NULLIF(avatar, ''), '') AS avatar
-         FROM accounts WHERE id = ?`,
-      )
-      .get(actorId) as { name: string; avatar: string } | undefined
+    const account = this.core.getAccountBasic(actorId)
     if (!account) return null
+    const name = account.name || account.email || '用户'
     const avatar = account.avatar.trim()
-    return { accountId: actorId, workspaceId: workspaceId ?? '', name: account.name, ...(avatar ? { avatar } : {}) }
+    return { accountId: actorId, workspaceId: workspaceId ?? '', name, ...(avatar ? { avatar } : {}) }
   }
 
   /** 读取指定工作区成员用于公开分享页展示的昵称与头像（不暴露邮箱等私密信息）。 */
@@ -706,25 +694,19 @@ export class WorkspaceMemberStore {
     if (!cleanId) return null
     const ws = String(workspaceId ?? '').trim()
     if (ws) {
-      const row = this.db
-        .prepare(
-          `SELECT COALESCE(NULLIF(m.display_name, ''), NULLIF(a.name, ''), NULLIF(a.email, ''), '') AS name,
-                  COALESCE(NULLIF(m.avatar, ''), '') AS avatar
-           FROM workspace_members m
-           JOIN accounts a ON a.id = m.account_id
-           WHERE m.workspace_id = ? AND m.account_id = ?`,
-        )
-        .get(ws, cleanId) as { name: string; avatar: string } | undefined
-      if (row) return { accountId: cleanId, name: row.name.trim(), avatar: row.avatar.trim() }
+      const entry = this.core.getMemberDisplay(ws, cleanId)
+      if (!entry) return null
+      if (entry.isMember) {
+        const name = (entry.displayName || entry.accountName || entry.accountEmail || '').trim()
+        return { accountId: cleanId, name, avatar: entry.memberAvatar.trim() }
+      }
+      const name = (entry.accountName || entry.accountEmail || '').trim()
+      return { accountId: cleanId, name, avatar: entry.accountAvatar.trim() }
     }
-    const account = this.db
-      .prepare(
-        `SELECT COALESCE(NULLIF(name, ''), NULLIF(email, ''), '') AS name,
-                COALESCE(NULLIF(avatar, ''), '') AS avatar
-         FROM accounts WHERE id = ?`,
-      )
-      .get(cleanId) as { name: string; avatar: string } | undefined
-    return account ? { accountId: cleanId, name: account.name.trim(), avatar: account.avatar.trim() } : null
+    const account = this.core.getAccountBasic(cleanId)
+    if (!account) return null
+    const name = (account.name || account.email || '').trim()
+    return { accountId: cleanId, name, avatar: account.avatar.trim() }
   }
 
   saveWorkspaceProfile(actorId: string, patch: { name?: string; avatar?: string }) {
@@ -828,9 +810,7 @@ export class WorkspaceMemberStore {
     const workspaceId = requestedWorkspaceId.trim() || currentRequestWorkspaceId() || this.core.activeWorkspaceId()
     if (!workspaceId) throw new CollabError('没有工作区', 400)
     this.core.requireMember(actorId, workspaceId)
-    const row = this.db
-      .prepare('SELECT value FROM collab_state WHERE key = ?')
-      .get(this.prefsKey(workspaceId, actorId)) as { value?: string } | undefined
+    const rawValue = this.core.stateValue(this.prefsKey(workspaceId, actorId))
     const empty = {
       workspaceId,
       starredViews: [] as Array<{ path: string; viewId: string; name?: string }>,
@@ -841,9 +821,9 @@ export class WorkspaceMemberStore {
       accent: undefined as 'blue' | 'purple' | 'green' | 'orange' | 'pink' | 'red' | undefined,
       pagePrefs: undefined as Record<string, unknown> | undefined,
     }
-    if (!row?.value) return empty
+    if (!rawValue) return empty
     try {
-      const parsed = JSON.parse(row.value) as Record<string, unknown>
+      const parsed = JSON.parse(rawValue) as Record<string, unknown>
       const theme = parsed.theme === 'dark' || parsed.theme === 'light' ? parsed.theme : undefined
       const accent =
         parsed.accent === 'blue' ||
@@ -915,12 +895,7 @@ export class WorkspaceMemberStore {
       ...(accent ? { accent } : {}),
       ...(pagePrefs ? { pagePrefs } : {}),
     }
-    this.db
-      .prepare(
-        `INSERT INTO collab_state (key, value) VALUES (?, ?)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
-      )
-      .run(this.prefsKey(current.workspaceId, actorId), JSON.stringify(next))
+    this.core.writeState(this.prefsKey(current.workspaceId, actorId), JSON.stringify(next))
     return { workspaceId: current.workspaceId, ...next }
   }
 
@@ -943,12 +918,22 @@ export class WorkspaceMemberStore {
     ownerId?: string
     role?: string
     createdAt?: number
-  }) {
+  }): boolean {
     const cleanId = input.id.trim()
-    if (!cleanId || cleanId === this.core.homeWorkspaceId()) return
+    if (!cleanId || cleanId === this.core.homeWorkspaceId()) return false
     const name = input.name.trim() || '在线'
     const now = input.createdAt || Date.now()
-    const existing = this.db.prepare('SELECT id FROM workspaces WHERE id = ?').get(cleanId) as { id: string } | undefined
+    let wrote = false
+    let existing: { id: string; name?: string; avatar?: string } | undefined
+    try {
+      existing = this.db
+        .prepare(`SELECT id, name, COALESCE(avatar, '') AS avatar FROM workspaces WHERE id = ?`)
+        .get(cleanId) as { id: string; name?: string; avatar?: string } | undefined
+    } catch {
+      existing = this.db.prepare('SELECT id, name FROM workspaces WHERE id = ?').get(cleanId) as
+        | { id: string; name?: string }
+        | undefined
+    }
     if (!existing) {
       try {
         this.db
@@ -959,26 +944,33 @@ export class WorkspaceMemberStore {
           .prepare('INSERT INTO workspaces (id, name, owner_id, created_at) VALUES (?, ?, ?, ?)')
           .run(cleanId, name, input.ownerId || input.accountId, now)
       }
-    } else {
-      if (input.avatar !== undefined) {
+      wrote = true
+    } else if (input.avatar !== undefined) {
+      if (existing.name !== name || (existing.avatar ?? '') !== input.avatar) {
         try {
           this.db.prepare('UPDATE workspaces SET name = ?, avatar = ? WHERE id = ?').run(name, input.avatar, cleanId)
         } catch {
           this.db.prepare('UPDATE workspaces SET name = ? WHERE id = ?').run(name, cleanId)
         }
-      } else {
-        this.db.prepare('UPDATE workspaces SET name = ? WHERE id = ?').run(name, cleanId)
+        wrote = true
       }
+    } else if (existing.name !== name) {
+      this.db.prepare('UPDATE workspaces SET name = ? WHERE id = ?').run(name, cleanId)
+      wrote = true
     }
     const role = input.role === 'owner' || input.role === 'admin' || input.role === 'viewer' ? input.role : 'member'
-    this.db
-      .prepare(
-        `INSERT INTO workspace_members (workspace_id, account_id, role, created_at)
-         VALUES (?, ?, ?, ?)
-         ON CONFLICT(workspace_id, account_id) DO UPDATE SET role = excluded.role`,
-      )
-      .run(cleanId, input.accountId, role, now)
-    this.core.invalidateMemberCache(cleanId, input.accountId)
+    if (this.core.memberRole(input.accountId, cleanId) !== role) {
+      this.db
+        .prepare(
+          `INSERT INTO workspace_members (workspace_id, account_id, role, created_at)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(workspace_id, account_id) DO UPDATE SET role = excluded.role`,
+        )
+        .run(cleanId, input.accountId, role, now)
+      this.core.invalidateMemberCache(cleanId, input.accountId)
+      wrote = true
+    }
+    return wrote
   }
 
   listWorkspaces(accountId: string): Workspace[] {

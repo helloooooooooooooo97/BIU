@@ -291,3 +291,133 @@ test('loginAsync combines writes in a single transaction without writing plainte
   // password_recall stays empty -> only 1 write (INSERT auth_sessions)
   assert.equal(getSqlWrites(), 1)
 })
+
+test('stateValue, workspacePrefs, and accountActiveWorkspace caches eliminate repeat SQL and invalidate on mutations', () => {
+  const { collab, resetSqlCount, getSqlCount } = setup()
+  const ada = collab.register('Ada', 1_000, 'secret123', 'ada-state@example.com')
+  const ws1 = collab.createWorkspace(ada.id, 'Space 1')
+  const ws2 = collab.createWorkspace(ada.id, 'Space 2')
+  collab.setActive(ada.id, ws1.id)
+
+  // Warm stateValue ('home', prefs) and accountActiveWorkspace caches
+  assert.equal(collab.accountActiveWorkspace(ada.id), ws1.id)
+  assert.equal(collab.homeWorkspaceId(), null)
+  const prefs0 = collab.workspacePrefs(ada.id, ws1.id)
+  assert.deepEqual(prefs0.pinnedAgents, [])
+
+  // Repeat reads execute ZERO SQL queries
+  resetSqlCount()
+  assert.equal(collab.accountActiveWorkspace(ada.id), ws1.id)
+  assert.equal(collab.homeWorkspaceId(), null)
+  assert.deepEqual(collab.workspacePrefs(ada.id, ws1.id).pinnedAgents, [])
+  assert.equal(getSqlCount(), 0)
+  assert.ok(collab.getStateValueCacheStats().size >= 2)
+  assert.ok(collab.getActiveWorkspaceCacheStats().size >= 1)
+
+  // Write-through updates reflect immediately with zero SQL on next read
+  collab.setActive(ada.id, ws2.id)
+  collab.saveWorkspacePrefs(ada.id, { pinnedAgents: ['ag_1'] }, ws1.id)
+  resetSqlCount()
+  assert.equal(collab.accountActiveWorkspace(ada.id), ws2.id)
+  assert.deepEqual(collab.workspacePrefs(ada.id, ws1.id).pinnedAgents, ['ag_1'])
+  assert.equal(getSqlCount(), 0)
+
+  // Deleting active workspace invalidates accountActiveWorkspaceCache cleanly
+  collab.deleteWorkspace(ada.id, ws2.id, 'Space 2')
+  assert.equal(collab.accountActiveWorkspace(ada.id), ws1.id)
+
+  // clearCaches empties all caches
+  collab.clearCaches()
+  assert.equal(collab.getStateValueCacheStats().size, 0)
+  assert.equal(collab.getActiveWorkspaceCacheStats().size, 0)
+})
+
+test('workspacePerson, publicMemberProfile, workspaceProfile, and isSuperAdmin use memberDisplayCache & accountBasicCache including negative caching', () => {
+  const { collab, resetSqlCount, getSqlCount } = setup()
+  const ada = collab.register('Ada', 1_000, 'secret123', 'ada-display@example.com')
+  const outsider = collab.register('Outsider', 1_000, 'secret123', 'outsider@example.com')
+  const ws = collab.createWorkspace(ada.id, 'Display Space')
+  collab.setActive(ada.id, ws.id)
+
+  // Warm positive member, non-member fallback, and nonexistent account (negative cache)
+  const pMember = runWithRequestWorkspace(ws.id, () => collab.workspacePerson(ada.id))
+  assert.equal(pMember?.name, 'Ada')
+  const pOutsider = runWithRequestWorkspace(ws.id, () => collab.workspacePerson(outsider.id))
+  assert.equal(pOutsider?.name, 'Outsider')
+  const pMissing = runWithRequestWorkspace(ws.id, () => collab.workspacePerson('acc_does_not_exist'))
+  assert.equal(pMissing, null)
+  assert.equal(collab.publicMemberProfile(ws.id, ada.id)?.name, 'Ada')
+  assert.equal(collab.publicMemberProfile(ws.id, outsider.id)?.name, 'Outsider')
+  assert.equal(collab.publicMemberProfile(ws.id, 'acc_does_not_exist'), null)
+  assert.equal(runWithRequestWorkspace(ws.id, () => collab.workspaceProfile(ada.id)).fallbackName, 'Ada')
+  assert.equal(collab.isSuperAdmin(ada.id), false)
+
+  // Both accountBasicCache and memberDisplayCache are populated (not size 0!)
+  assert.ok(collab.getAccountBasicCacheStats().size >= 3)
+  assert.ok(collab.getMemberDisplayCacheStats().size >= 2)
+
+  // Steady-state repeated lookups execute ZERO SQL queries (including negative & fallback lookups)
+  resetSqlCount()
+  for (let i = 0; i < 20; i += 1) {
+    assert.equal(runWithRequestWorkspace(ws.id, () => collab.workspacePerson(ada.id))?.name, 'Ada')
+    assert.equal(runWithRequestWorkspace(ws.id, () => collab.workspacePerson(outsider.id))?.name, 'Outsider')
+    assert.equal(runWithRequestWorkspace(ws.id, () => collab.workspacePerson('acc_does_not_exist')), null)
+    assert.equal(collab.publicMemberProfile(ws.id, ada.id)?.name, 'Ada')
+    assert.equal(collab.publicMemberProfile(ws.id, 'acc_does_not_exist'), null)
+    assert.equal(runWithRequestWorkspace(ws.id, () => collab.workspaceProfile(ada.id)).fallbackName, 'Ada')
+    assert.equal(collab.isSuperAdmin(ada.id), false)
+  }
+  assert.equal(getSqlCount(), 0)
+
+  // Profile mutations invalidate memberDisplayCache & accountBasicCache immediately
+  runWithRequestWorkspace(ws.id, () => collab.saveWorkspaceProfile(ada.id, { name: 'Ada WS' }))
+  assert.equal(runWithRequestWorkspace(ws.id, () => collab.workspacePerson(ada.id))?.name, 'Ada WS')
+  assert.equal(collab.publicMemberProfile(ws.id, ada.id)?.name, 'Ada WS')
+
+  collab.saveAccountProfile(outsider.id, { name: 'Outsider Renamed' })
+  assert.equal(collab.publicMemberProfile(ws.id, outsider.id)?.name, 'Outsider Renamed')
+})
+
+test('upsertPulledWorkspace skips no-op writes when workspace and role are unchanged', () => {
+  const { collab, resetSqlCount, getSqlWrites } = setup()
+  const ada = collab.register('Ada', 1_000, 'secret123', 'ada-pull@example.com')
+
+  assert.equal(
+    collab.upsertPulledWorkspace({
+      accountId: ada.id,
+      id: 'ws_remote_1',
+      name: 'Cloud One',
+      role: 'owner',
+      createdAt: 1000,
+    }),
+    true,
+  )
+
+  // Identical sync performs ZERO writes
+  resetSqlCount()
+  assert.equal(
+    collab.upsertPulledWorkspace({
+      accountId: ada.id,
+      id: 'ws_remote_1',
+      name: 'Cloud One',
+      role: 'owner',
+      createdAt: 1000,
+    }),
+    false,
+  )
+  assert.equal(getSqlWrites(), 0)
+
+  // Renaming executes 1 write (only workspaces UPDATE, skips workspace_members since role unchanged)
+  resetSqlCount()
+  assert.equal(
+    collab.upsertPulledWorkspace({
+      accountId: ada.id,
+      id: 'ws_remote_1',
+      name: 'Cloud One Renamed',
+      role: 'owner',
+      createdAt: 1000,
+    }),
+    true,
+  )
+  assert.equal(getSqlWrites(), 1)
+})

@@ -11,8 +11,19 @@ import {
 } from '@biu/host-runtime/ports'
 import { emitTenantRevoked } from '@biu/host-runtime/tenant-state'
 import { CollabError, CollabStore } from './store.ts'
+import { setBounded } from './store-core.ts'
 import type { AuthorizationService } from './authorization.ts'
 import { workspaceMembersCollection } from './workspace-members-collection.ts'
+
+export const CLOUD_WORKSPACES_SWR_TTL_MS = 30_000
+export const CLOUD_WORKSPACES_UNAVAILABLE_RETRY_MS = 5_000
+export const CLOUD_WORKSPACES_CACHE_MAX_ENTRIES = 512
+
+export type CloudWorkspacesCacheEntry = {
+  workspaces: Array<Record<string, unknown>>
+  fetchedAt: number
+  unavailable: boolean
+}
 
 export type AccountConfig = { sqlitePath?: string }
 
@@ -30,6 +41,10 @@ export class AccountService extends Service implements AccountServicePort {
   store: CollabStore
   authorization: AuthorizationService
   private db: AccountSqliteDb
+  private readonly cloudWorkspacesCache = new Map<string, CloudWorkspacesCacheEntry>()
+  private readonly cloudWorkspacesGen = new Map<string, number>()
+  private readonly cloudWorkspacesInFlight = new Map<string, Promise<CloudWorkspacesCacheEntry | null>>()
+  private globalCloudWorkspacesGen = 0
 
   constructor(ctx: Context, config: AccountConfig = {}) {
     super(ctx, 'account')
@@ -88,7 +103,11 @@ export class AccountService extends Service implements AccountServicePort {
       const disposers = [
         obs.registerCacheStat('account.tokenAuthCache', () => this.store.getTokenAuthCacheStats()),
         obs.registerCacheStat('account.memberRoleCache', () => this.store.getMemberRoleCacheStats()),
+        obs.registerCacheStat('account.memberDisplayCache', () => this.store.getMemberDisplayCacheStats()),
         obs.registerCacheStat('account.accountBasicCache', () => this.store.getAccountBasicCacheStats()),
+        obs.registerCacheStat('account.stateValueCache', () => this.store.getStateValueCacheStats()),
+        obs.registerCacheStat('account.activeWorkspaceCache', () => this.store.getActiveWorkspaceCacheStats()),
+        obs.registerCacheStat('account.cloudWorkspacesCache', () => this.getCloudWorkspacesCacheStats()),
       ]
       detachObs = () => {
         for (const dispose of disposers) dispose()
@@ -118,6 +137,77 @@ export class AccountService extends Service implements AccountServicePort {
   /** Exposed for desktop-only plugins (e.g. DesktopCloudBridgeService) sharing the same SQLite handle. */
   get database(): AccountSqliteDb {
     return this.db
+  }
+
+  getCloudWorkspacesCacheStats(): { size: number; maxSize: number } {
+    return { size: this.cloudWorkspacesCache.size, maxSize: CLOUD_WORKSPACES_CACHE_MAX_ENTRIES }
+  }
+
+  private cloudWorkspacesKey(accountId: string, origin: string, remoteAccountId: string): string {
+    return `${accountId}\0${origin}\0${remoteAccountId}`
+  }
+
+  getCloudWorkspacesGen(accountId: string): number {
+    return this.globalCloudWorkspacesGen + (this.cloudWorkspacesGen.get(accountId) ?? 0)
+  }
+
+  getCloudWorkspacesCache(
+    accountId: string,
+    origin: string,
+    remoteAccountId: string,
+  ): CloudWorkspacesCacheEntry | undefined {
+    return this.cloudWorkspacesCache.get(this.cloudWorkspacesKey(accountId, origin, remoteAccountId))
+  }
+
+  setCloudWorkspacesCache(
+    accountId: string,
+    origin: string,
+    remoteAccountId: string,
+    entry: CloudWorkspacesCacheEntry,
+    expectedGen?: number,
+  ): boolean {
+    if (expectedGen !== undefined && this.getCloudWorkspacesGen(accountId) !== expectedGen) {
+      return false
+    }
+    setBounded(
+      this.cloudWorkspacesCache,
+      this.cloudWorkspacesKey(accountId, origin, remoteAccountId),
+      entry,
+      CLOUD_WORKSPACES_CACHE_MAX_ENTRIES,
+    )
+    return true
+  }
+
+  runCloudWorkspacesSingleflight(
+    key: string,
+    fn: () => Promise<CloudWorkspacesCacheEntry | null>,
+  ): Promise<CloudWorkspacesCacheEntry | null> {
+    const existing = this.cloudWorkspacesInFlight.get(key)
+    if (existing) return existing
+    const task = fn().finally(() => {
+      if (this.cloudWorkspacesInFlight.get(key) === task) {
+        this.cloudWorkspacesInFlight.delete(key)
+      }
+    })
+    this.cloudWorkspacesInFlight.set(key, task)
+    return task
+  }
+
+  invalidateCloudWorkspacesCache(accountId?: string): void {
+    if (accountId) {
+      this.cloudWorkspacesGen.set(accountId, (this.cloudWorkspacesGen.get(accountId) ?? 0) + 1)
+      const prefix = `${accountId}\0`
+      for (const key of this.cloudWorkspacesCache.keys()) {
+        if (key.startsWith(prefix)) this.cloudWorkspacesCache.delete(key)
+      }
+      for (const key of this.cloudWorkspacesInFlight.keys()) {
+        if (key.startsWith(prefix)) this.cloudWorkspacesInFlight.delete(key)
+      }
+      return
+    }
+    this.globalCloudWorkspacesGen += 1
+    this.cloudWorkspacesCache.clear()
+    this.cloudWorkspacesInFlight.clear()
   }
 
   isLocal(collection: string, id: string) {

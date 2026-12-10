@@ -1,12 +1,16 @@
 import type { Context } from 'cordis'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import type { RouteContext } from '@biu/types/http'
-import { DesktopCloudBridgeService } from './cloud-bridge-service.ts'
+import { DesktopCloudBridgeService, type CloudConnection } from './cloud-bridge-service.ts'
 import { ACCOUNT_ERROR_CODES } from './error-codes.ts'
 import { CollabError } from './store.ts'
+import { setBounded } from './store-core.ts'
 import { bearer, cacheWorkspaceList, fail } from './route-helpers.ts'
 
 export { DesktopCloudBridgeService, normalizeCloudOrigin, type CloudConnection } from './cloud-bridge-service.ts'
+
+export const CLOUD_IDENTITY_REFRESH_COOLDOWN_MS = 60_000
+const CLOUD_IDENTITY_REFRESH_CACHE_MAX_ENTRIES = 512
 
 export const name = 'desktop-cloud-link'
 export const inject = ['account'] as const
@@ -22,6 +26,74 @@ export function apply(ctx: Context) {
   if (!account) return
 
   const cloudBridge = new DesktopCloudBridgeService(ctx, account)
+  const identityRefreshAt = new Map<string, number>()
+  const identityRefreshInFlight = new Map<string, Promise<void>>()
+
+  const identityRefreshKey = (localAccountId: string, origin: string) => `${localAccountId}\0${origin}`
+
+  const clearIdentityRefreshState = (localAccountId: string, origin?: string) => {
+    const prefix = origin ? `${localAccountId}\0${origin}` : `${localAccountId}\0`
+    for (const key of identityRefreshAt.keys()) {
+      if (origin ? key === prefix : key.startsWith(prefix)) identityRefreshAt.delete(key)
+    }
+    for (const key of identityRefreshInFlight.keys()) {
+      if (origin ? key === prefix : key.startsWith(prefix)) identityRefreshInFlight.delete(key)
+    }
+  }
+
+  const refreshCloudIdentity = (
+    localAccountId: string,
+    conn: CloudConnection,
+    opts?: { force?: boolean },
+  ): Promise<void> | null => {
+    const key = identityRefreshKey(localAccountId, conn.origin)
+    const inFlight = identityRefreshInFlight.get(key)
+    if (inFlight) return inFlight
+    if (!opts?.force) {
+      const lastAt = identityRefreshAt.get(key) ?? 0
+      if (lastAt > 0 && Date.now() - lastAt < CLOUD_IDENTITY_REFRESH_COOLDOWN_MS) {
+        return null
+      }
+    }
+    const task = (async () => {
+      try {
+        const res = await fetch(`${conn.origin}/api/account/me`, {
+          headers: { authorization: `Bearer ${conn.token}` },
+          signal: AbortSignal.timeout(2000),
+        })
+        setBounded(identityRefreshAt, key, Date.now(), CLOUD_IDENTITY_REFRESH_CACHE_MAX_ENTRIES)
+        if (res.ok) {
+          const latest = cloudBridge.cloudConnection(localAccountId)
+          if (latest && latest.origin === conn.origin && latest.remoteAccountId === conn.remoteAccountId) {
+            const remoteMe = (await res.json().catch(() => ({}))) as {
+              name?: unknown
+              email?: unknown
+              avatar?: unknown
+            }
+            cloudBridge.updateCloudIdentity(localAccountId, conn.origin, conn.remoteAccountId, {
+              ...(typeof remoteMe.name === 'string' && remoteMe.name.trim() ? { name: remoteMe.name } : {}),
+              ...(typeof remoteMe.email === 'string' && remoteMe.email.trim() ? { email: remoteMe.email } : {}),
+              ...(typeof remoteMe.avatar === 'string' ? { avatar: remoteMe.avatar } : {}),
+            })
+          }
+        }
+      } catch {
+        /* 远端不可达时沿用本地缓存的名称与默认头像，并进入冷却避免高频重试 */
+        setBounded(identityRefreshAt, key, Date.now(), CLOUD_IDENTITY_REFRESH_CACHE_MAX_ENTRIES)
+      }
+    })().finally(() => {
+      if (identityRefreshInFlight.get(key) === task) {
+        identityRefreshInFlight.delete(key)
+      }
+    })
+    identityRefreshInFlight.set(key, task)
+    return task
+  }
+
+  ctx.effect(() => () => {
+    identityRefreshAt.clear()
+    identityRefreshInFlight.clear()
+  }, 'desktop-cloud-link.refresh-state')
 
   function actor(route: RouteContext) {
     const token = bearer(route)
@@ -78,6 +150,9 @@ export function apply(ctx: Context) {
       remoteEmail: email.trim().toLowerCase(),
       token: payload.token,
     })
+    account.invalidateCloudWorkspacesCache(local.id)
+    clearIdentityRefreshState(local.id)
+    setBounded(identityRefreshAt, identityRefreshKey(local.id, connection.origin), Date.now(), CLOUD_IDENTITY_REFRESH_CACHE_MAX_ENTRIES)
     let workspaces: unknown[] = []
     try {
       const listed = await fetch(`${origin}/api/account/workspaces`, {
@@ -87,6 +162,11 @@ export function apply(ctx: Context) {
       if (listed.ok) {
         cacheWorkspaceList(account, local.id, listedBody, cloudBridge)
         workspaces = Array.isArray(listedBody.workspaces) ? listedBody.workspaces : []
+        account.setCloudWorkspacesCache(local.id, connection.origin, connection.remoteAccountId, {
+          workspaces: workspaces.map((ws) => ({ ...(ws as Record<string, unknown>), location: 'cloud' })),
+          fetchedAt: Date.now(),
+          unavailable: false,
+        })
       }
     } catch {
       /* 登录已经成功，空间稍后重试加载 */
@@ -178,30 +258,18 @@ export function apply(ctx: Context) {
 
     handledRoute('GET', '/api/account/cloud', async (route) => {
       const me = actor(route)
-      const initial = cloudBridge.cloudConnection(me.id)
-      if (initial?.origin && initial.token) {
-        try {
-          const res = await fetch(`${initial.origin}/api/account/me`, {
-            headers: { authorization: `Bearer ${initial.token}` },
-            signal: AbortSignal.timeout(2000),
-          })
-          if (res.ok) {
-            const remoteMe = (await res.json().catch(() => ({}))) as {
-              name?: unknown
-              email?: unknown
-              avatar?: unknown
-            }
-            cloudBridge.updateCloudIdentity(me.id, initial.origin, initial.remoteAccountId, {
-              ...(typeof remoteMe.name === 'string' && remoteMe.name.trim() ? { name: remoteMe.name } : {}),
-              ...(typeof remoteMe.email === 'string' && remoteMe.email.trim() ? { email: remoteMe.email } : {}),
-              ...(typeof remoteMe.avatar === 'string' ? { avatar: remoteMe.avatar } : {}),
-            })
-          }
-        } catch {
-          /* 远端不可达时沿用本地缓存的名称与默认头像 */
+      const forceRefresh = route.query.get('refresh') === '1' || route.query.get('refresh') === 'true'
+      let connection = cloudBridge.cloudConnection(me.id)
+      if (connection?.origin && connection.token) {
+        if (forceRefresh) {
+          const pending = refreshCloudIdentity(me.id, connection, { force: true })
+          if (pending) await pending
+          connection = cloudBridge.cloudConnection(me.id)
+        } else {
+          // Stale-While-Revalidate: immediately serve local cached cloud_connections and refresh in background.
+          void refreshCloudIdentity(me.id, connection)
         }
       }
-      const connection = cloudBridge.cloudConnection(me.id)
       const configuredOrigin = cloudBridge.configuredCloudOrigin()
       const accounts = cloudBridge.listCloudConnections(me.id).map((item) => ({
         id: item.remoteAccountId,
@@ -234,6 +302,8 @@ export function apply(ctx: Context) {
       actor(route)
       const body = (await route.json()) as { origin?: string }
       const origin = cloudBridge.setConfiguredCloudOrigin(String(body.origin ?? ''))
+      account.invalidateCloudWorkspacesCache()
+      identityRefreshAt.clear()
       route.send(200, { origin, available: true })
     })
 
@@ -269,6 +339,8 @@ export function apply(ctx: Context) {
     authedRoute('POST', '/api/account/cloud/active', async (route, me) => {
       const body = (await route.json()) as { remoteAccountId?: string; origin?: string }
       const connection = cloudBridge.activateCloud(me.id, String(body.origin ?? ''), String(body.remoteAccountId ?? ''))
+      account.invalidateCloudWorkspacesCache(me.id)
+      clearIdentityRefreshState(me.id)
       httpCtx.http.broadcast('database', { ts: Date.now() })
       route.send(200, {
         account: {
@@ -288,7 +360,10 @@ export function apply(ctx: Context) {
         const body = (await route.json().catch(() => ({}))) as { origin?: string }
         bodyOrigin = String(body?.origin ?? '').trim()
       }
-      cloudBridge.removeCloudConnection(me.id, queryOrigin || bodyOrigin || undefined)
+      const targetOrigin = queryOrigin || bodyOrigin || undefined
+      cloudBridge.removeCloudConnection(me.id, targetOrigin)
+      account.invalidateCloudWorkspacesCache(me.id)
+      clearIdentityRefreshState(me.id, targetOrigin)
       httpCtx.http.broadcast('database', { ts: Date.now() })
       route.send(200, { ok: true, workspaceId: account.store.activeWorkspaceId() })
     })
