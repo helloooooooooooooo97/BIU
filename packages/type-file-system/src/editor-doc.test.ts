@@ -1,12 +1,15 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import {
+  applyEditorDocPatch,
   blockRowsToDoc,
   buildStructuredColumnsNode,
   buildStructuredTableNode,
   collectBlockDataAssetNames,
+  computeEditorDocPatch,
   deleteBlockInDoc,
   docToBlockRows,
+  editorNodeBlockId,
   extractDocAssets,
   extractDocEditorBlocks,
   fenceMarkerForBody,
@@ -21,6 +24,7 @@ import {
   parseEditorBlockMeta,
   parseFenceAttrs,
   parseFenceOpenLine,
+  parseInlineMarkdownToNodes,
   parseMarkdownBlocks,
   patchBlockInDoc,
   patchEditorBlockInDoc,
@@ -30,6 +34,7 @@ import {
   serializeDocCleanMarkdown,
   takeEditorBlockFence,
   type EditorDoc,
+  type EditorNode,
 } from './editor-doc.ts'
 
 test('parseFenceAttrs and parseFenceOpenLine handle escaped quotes and braces inside title', () => {
@@ -477,4 +482,407 @@ test('parseMarkdownBlocks parses columns and GFM tables into real nested AST wit
   assert.equal(doc.content[1]?.content?.length, 2)
   assert.equal(doc.content[1]?.content?.[0]?.content?.[0]?.type, 'tableHeader')
   assert.equal(doc.content[1]?.content?.[1]?.content?.[1]?.attrs?.align, 'right')
+})
+
+function collectAllBlockIds(nodes: readonly EditorNode[]): string[] {
+  const ids: string[] = []
+  const walk = (list: readonly EditorNode[]) => {
+    for (const n of list) {
+      const id = editorNodeBlockId(n)
+      if (id) ids.push(id)
+      if (Array.isArray(n.content)) walk(n.content)
+    }
+  }
+  walk(nodes)
+  return ids
+}
+
+test('Bug 1: applyEditorDocPatch handles duplicate insert IDs safely in both non-strict and strict modes', () => {
+  const remote: EditorDoc = {
+    type: 'doc',
+    content: [
+      { type: 'paragraph', attrs: { blockId: 'blk11111' }, content: [{ type: 'text', text: 'First' }] },
+      { type: 'paragraph', attrs: { blockId: 'blk22222' }, content: [{ type: 'text', text: 'Old Draft' }] },
+      { type: 'paragraph', attrs: { blockId: 'blk33333' }, content: [{ type: 'text', text: 'Third' }] },
+    ],
+  }
+  const staleInsertPatch = {
+    kind: 'editor-doc-patch-v1' as const,
+    insert: [
+      {
+        after: 'blk11111',
+        node: { type: 'paragraph', attrs: { blockId: 'blk22222' }, content: [{ type: 'text', text: 'Updated Draft' }] },
+      },
+    ],
+  }
+
+  // !strict (version matched / stale-base retry): replaces existing node in place instead of silently dropping edits
+  const nonStrictRes = applyEditorDocPatch(remote, staleInsertPatch, { strictMerge: false })
+  assert.equal(nonStrictRes.ok, true)
+  if (nonStrictRes.ok) {
+    assert.equal(nonStrictRes.doc.content.length, 3)
+    assert.deepEqual(
+      nonStrictRes.doc.content.map((n) => editorNodeBlockId(n)),
+      ['blk11111', 'blk22222', 'blk33333'],
+    )
+    assert.equal(nonStrictRes.doc.content[1]?.content?.[0]?.text, 'Updated Draft')
+    assert.ok(nonStrictRes.changedBlockIds.includes('blk22222'))
+  }
+
+  // strict: different content on same insert ID -> records both-modified conflict instead of silently dropping
+  const strictConflict = applyEditorDocPatch(remote, staleInsertPatch, { strictMerge: true })
+  assert.equal(strictConflict.ok, false)
+  if (!strictConflict.ok) {
+    assert.equal(strictConflict.conflicts.length, 1)
+    assert.equal(strictConflict.conflicts[0]?.blockId, 'blk22222')
+    assert.equal(strictConflict.conflicts[0]?.reason, 'both-modified')
+    assert.equal(strictConflict.mergedPreview.content.length, 3)
+    assert.equal(strictConflict.mergedPreview.content[1]?.content?.[0]?.text, 'Updated Draft')
+  }
+
+  // strict: identical content on same insert ID -> idempotent, zero conflict
+  const sameInsertPatch = {
+    kind: 'editor-doc-patch-v1' as const,
+    insert: [{ after: 'blk11111', node: remote.content[1]! }],
+  }
+  const strictSame = applyEditorDocPatch(remote, sameInsertPatch, { strictMerge: true })
+  assert.equal(strictSame.ok, true)
+  if (strictSame.ok) {
+    assert.equal(strictSame.doc.content.length, 3)
+  }
+})
+
+test('Bug 3: EditorDocPatch attaches baseNodes ONLY for recursive containers and 3-way merges columns/tables without 409', () => {
+  // Plain paragraph edit -> zero baseNodes overhead
+  const plainBase: EditorDoc = {
+    type: 'doc',
+    content: [{ type: 'paragraph', attrs: { blockId: 'p1111111' }, content: [{ type: 'text', text: 'A' }] }],
+  }
+  const plainNext: EditorDoc = {
+    type: 'doc',
+    content: [{ type: 'paragraph', attrs: { blockId: 'p1111111' }, content: [{ type: 'text', text: 'B' }] }],
+  }
+  const plainPatch = computeEditorDocPatch(plainBase, plainNext)
+  assert.equal(plainPatch.baseNodes, undefined)
+
+  // Columns: user edits left column, agent edits right column -> strictMerge patch merges with ZERO conflict
+  const base = normalizeEditorDoc({
+    type: 'doc',
+    content: [
+      buildStructuredColumnsNode({ columns: ['左列原文', '右列原文'] }),
+      buildStructuredTableNode({
+        rows: [
+          ['指标', '数值'],
+          ['延迟', '20ms'],
+        ],
+      }),
+    ],
+  }).doc
+
+  const colsId = editorNodeBlockId(base.content[0]!)
+  const tblId = editorNodeBlockId(base.content[1]!)
+  const leftParaId = editorNodeBlockId(base.content[0]!.content![0]!.content![0]!)
+  const rightParaId = editorNodeBlockId(base.content[0]!.content![1]!.content![0]!)
+  const cell00ParaId = editorNodeBlockId(base.content[1]!.content![0]!.content![0]!.content![0]!)
+  const cell11ParaId = editorNodeBlockId(base.content[1]!.content![1]!.content![1]!.content![0]!)
+
+  const userLocal1 = replaceBlockInDoc(base, leftParaId, [{ type: 'paragraph', content: [{ type: 'text', text: '用户改左列' }] }]).doc
+  const userLocal = replaceBlockInDoc(userLocal1, cell00ParaId, [{ type: 'paragraph', content: [{ type: 'text', text: '核心指标' }] }]).doc
+  const agentRemote1 = replaceBlockInDoc(base, rightParaId, [{ type: 'paragraph', content: [{ type: 'text', text: 'Agent改右列' }] }]).doc
+  const agentRemote = replaceBlockInDoc(agentRemote1, cell11ParaId, [{ type: 'paragraph', content: [{ type: 'text', text: '12ms' }] }]).doc
+
+  const patch = computeEditorDocPatch(base, userLocal)
+  assert.ok(patch.baseNodes?.[colsId])
+  assert.ok(patch.baseNodes?.[tblId])
+
+  const merged = applyEditorDocPatch(agentRemote, patch, { strictMerge: true })
+  assert.equal(merged.ok, true)
+  if (merged.ok) {
+    assert.equal(findBlockLocation(merged.doc, leftParaId)?.node.content?.[0]?.text, '用户改左列')
+    assert.equal(findBlockLocation(merged.doc, rightParaId)?.node.content?.[0]?.text, 'Agent改右列')
+    assert.equal(findBlockLocation(merged.doc, cell00ParaId)?.node.content?.[0]?.text, '核心指标')
+    assert.equal(findBlockLocation(merged.doc, cell11ParaId)?.node.content?.[0]?.text, '12ms')
+  }
+
+  // Same inner paragraph conflict inside columns -> reports conflict on inner blockId, keeps non-conflicting sibling edit
+  const conflictRemote = replaceBlockInDoc(agentRemote, leftParaId, [{ type: 'paragraph', content: [{ type: 'text', text: 'Agent也改左列' }] }]).doc
+  const conflicted = applyEditorDocPatch(conflictRemote, patch, { strictMerge: true })
+  assert.equal(conflicted.ok, false)
+  if (!conflicted.ok) {
+    assert.equal(conflicted.conflicts.length, 1)
+    assert.equal(conflicted.conflicts[0]?.blockId, leftParaId)
+    assert.equal(conflicted.conflicts[0]?.reason, 'both-modified')
+    assert.equal(findBlockLocation(conflicted.mergedPreview, leftParaId)?.node.content?.[0]?.text, '用户改左列')
+    assert.equal(findBlockLocation(conflicted.mergedPreview, rightParaId)?.node.content?.[0]?.text, 'Agent改右列')
+  }
+})
+
+test('Bug 4: mergeEditorDocs deduplicates cross-container moves cleanly (move+edit and conflicting moves)', () => {
+  const base = normalizeEditorDoc({
+    type: 'doc',
+    content: [
+      buildStructuredColumnsNode({
+        ratios: [1, 1, 1],
+        columns: ['块A1\n\n块A2', '块B1', '块C1'],
+      }),
+    ],
+  }).doc
+
+  const cols = base.content[0]!
+  const colAId = editorNodeBlockId(cols.content![0]!)
+  const colBId = editorNodeBlockId(cols.content![1]!)
+  const colCId = editorNodeBlockId(cols.content![2]!)
+  const pA1Id = editorNodeBlockId(cols.content![0]!.content![0]!)
+
+  // 1. Local moves pA1 from colA -> colB; Remote edits pA1 in colA -> merges cleanly, pA1 ONLY in colB with Remote's edit
+  const localMovedB = moveBlockInDoc(base, pA1Id, { targetParentId: colBId, afterBlockId: '$end' }).doc
+  const remoteEditedA1 = replaceBlockInDoc(base, pA1Id, [{ type: 'paragraph', content: [{ type: 'text', text: '块A1(远端更新)' }] }]).doc
+  const res1 = mergeEditorDocs(base, localMovedB, remoteEditedA1)
+  assert.equal(res1.ok, true)
+  if (res1.ok) {
+    const allIds = collectAllBlockIds(res1.doc.content)
+    assert.equal(new Set(allIds).size, allIds.length)
+    assert.equal(allIds.filter((id) => id === pA1Id).length, 1)
+    const loc = findBlockLocation(res1.doc, pA1Id)
+    assert.equal(loc?.parentId, colBId)
+    assert.equal(loc?.node.content?.[0]?.text, '块A1(远端更新)')
+    const colANode = findBlockLocation(res1.doc, colAId)!.node
+    assert.equal(colANode.content?.some((n) => editorNodeBlockId(n) === pA1Id), false)
+  }
+
+  // 2. Symmetric: Remote moves pA1 from colA -> colC; Local edits pA1 in colA -> merges cleanly, pA1 ONLY in colC with Local's edit
+  const remoteMovedC = moveBlockInDoc(base, pA1Id, { targetParentId: colCId, afterBlockId: '$end' }).doc
+  const localEditedA1 = replaceBlockInDoc(base, pA1Id, [{ type: 'paragraph', content: [{ type: 'text', text: '块A1(本地更新)' }] }]).doc
+  const res2 = mergeEditorDocs(base, localEditedA1, remoteMovedC)
+  assert.equal(res2.ok, true)
+  if (res2.ok) {
+    const allIds = collectAllBlockIds(res2.doc.content)
+    assert.equal(new Set(allIds).size, allIds.length)
+    const loc = findBlockLocation(res2.doc, pA1Id)
+    assert.equal(loc?.parentId, colCId)
+    assert.equal(loc?.node.content?.[0]?.text, '块A1(本地更新)')
+  }
+
+  // 3. Local moves pA1 -> colB AND edits it; Remote edits pA1 in colA -> both-modified conflict, zero duplicate in mergedPreview
+  const localMovedAndEdited = replaceBlockInDoc(localMovedB, pA1Id, [{ type: 'paragraph', content: [{ type: 'text', text: '块A1(本地改)' }] }]).doc
+  const res3 = mergeEditorDocs(base, localMovedAndEdited, remoteEditedA1)
+  assert.equal(res3.ok, false)
+  if (!res3.ok) {
+    assert.equal(res3.conflicts.length, 1)
+    assert.equal(res3.conflicts[0]?.blockId, pA1Id)
+    assert.equal(res3.conflicts[0]?.reason, 'both-modified')
+    const allIds = collectAllBlockIds(res3.mergedPreview.content)
+    assert.equal(new Set(allIds).size, allIds.length)
+    const loc = findBlockLocation(res3.mergedPreview, pA1Id)
+    assert.equal(loc?.parentId, colBId)
+    assert.equal(loc?.node.content?.[0]?.text, '块A1(本地改)')
+  }
+
+  // 4. Both sides move pA1 to TWO DIFFERENT containers (colB vs colC) -> both-modified conflict, deduplicated preferring local (colB)
+  const res4 = mergeEditorDocs(base, localMovedB, remoteMovedC)
+  assert.equal(res4.ok, false)
+  if (!res4.ok) {
+    assert.equal(res4.conflicts.length, 1)
+    assert.equal(res4.conflicts[0]?.blockId, pA1Id)
+    assert.equal(res4.conflicts[0]?.reason, 'both-modified')
+    const allIds = collectAllBlockIds(res4.mergedPreview.content)
+    assert.equal(new Set(allIds).size, allIds.length)
+    assert.equal(allIds.filter((id) => id === pA1Id).length, 1)
+    assert.equal(findBlockLocation(res4.mergedPreview, pA1Id)?.parentId, colBId)
+    const colCNode = findBlockLocation(res4.mergedPreview, colCId)!.node
+    assert.equal(colCNode.content?.some((n) => editorNodeBlockId(n) === pA1Id), false)
+  }
+
+  // 5. Both sides move pA1 to the SAME container colB while Remote edited pA1 -> merges cleanly with single copy + Remote's edit
+  const remoteMovedBAndEdited = replaceBlockInDoc(
+    moveBlockInDoc(base, pA1Id, { targetParentId: colBId, afterBlockId: '$end' }).doc,
+    pA1Id,
+    [{ type: 'paragraph', content: [{ type: 'text', text: '同目标更新' }] }],
+  ).doc
+  const res5 = mergeEditorDocs(base, localMovedB, remoteMovedBAndEdited)
+  assert.equal(res5.ok, true)
+  if (res5.ok) {
+    const allIds = collectAllBlockIds(res5.doc.content)
+    assert.equal(new Set(allIds).size, allIds.length)
+    const loc = findBlockLocation(res5.doc, pA1Id)
+    assert.equal(loc?.parentId, colBId)
+    assert.equal(loc?.node.content?.[0]?.text, '同目标更新')
+  }
+})
+
+test('Bug 5A: parseInlineMarkdownToNodes parses marks, code, math, images, links, mentions, escapes, and hardBreaks', () => {
+  // Bold, italic, strike, nested marks, inline code
+  assert.deepEqual(parseInlineMarkdownToNodes('Hello **bold**, *italic*, ~~strike~~, and `**raw**`!'), [
+    { type: 'text', text: 'Hello ' },
+    { type: 'text', text: 'bold', marks: [{ type: 'bold' }] },
+    { type: 'text', text: ', ' },
+    { type: 'text', text: 'italic', marks: [{ type: 'italic' }] },
+    { type: 'text', text: ', ' },
+    { type: 'text', text: 'strike', marks: [{ type: 'strike' }] },
+    { type: 'text', text: ', and ' },
+    { type: 'text', text: '**raw**', marks: [{ type: 'code' }] },
+    { type: 'text', text: '!' },
+  ])
+
+  // Double backticks & nested marks (***...*** and **bold `code`**)
+  assert.deepEqual(parseInlineMarkdownToNodes('`` `tick` `` ***both*** **bold `code`**'), [
+    { type: 'text', text: '`tick`', marks: [{ type: 'code' }] },
+    { type: 'text', text: ' ' },
+    { type: 'text', text: 'both', marks: [{ type: 'italic' }, { type: 'bold' }] },
+    { type: 'text', text: ' ' },
+    { type: 'text', text: 'bold ', marks: [{ type: 'bold' }] },
+    { type: 'text', text: 'code', marks: [{ type: 'code' }, { type: 'bold' }] },
+  ])
+
+  // Underscore intraword protection vs valid emphasis
+  assert.deepEqual(parseInlineMarkdownToNodes('foo_bar_baz and __strong__ and _em_'), [
+    { type: 'text', text: 'foo_bar_baz and ' },
+    { type: 'text', text: 'strong', marks: [{ type: 'bold' }] },
+    { type: 'text', text: ' and ' },
+    { type: 'text', text: 'em', marks: [{ type: 'italic' }] },
+  ])
+
+  // Inline math vs currency ($100)
+  assert.deepEqual(parseInlineMarkdownToNodes('Formula $E = mc^2$ costs $100 to $200 or $ 50 $.'), [
+    { type: 'text', text: 'Formula ' },
+    { type: 'inlineMath', attrs: { latex: 'E = mc^2' } },
+    { type: 'text', text: ' costs $100 to $200 or $ 50 $.' },
+  ])
+
+  // Inline image, link with recursive marks, and mention round-trip
+  assert.deepEqual(
+    parseInlineMarkdownToNodes('![pic](/api/db/file/a.png) [**docs** `v2`](https://biu.dev) [Plan](page/p1)'),
+    [
+      { type: 'image', attrs: { src: '/api/db/file/a.png', alt: 'pic' } },
+      { type: 'text', text: ' ' },
+      { type: 'text', text: 'docs', marks: [{ type: 'bold' }, { type: 'link', attrs: { href: 'https://biu.dev' } }] },
+      { type: 'text', text: ' ', marks: [{ type: 'link', attrs: { href: 'https://biu.dev' } }] },
+      { type: 'text', text: 'v2', marks: [{ type: 'code' }, { type: 'link', attrs: { href: 'https://biu.dev' } }] },
+      { type: 'text', text: ' ' },
+      { type: 'mention', attrs: { id: 'page/p1', label: 'Plan' } },
+    ],
+  )
+
+  // Backslash escapes and hard breaks
+  assert.deepEqual(parseInlineMarkdownToNodes('a \\*b\\* \\`c\\` \\[d\\]\nnext  \nend'), [
+    { type: 'text', text: 'a *b* `c` [d]' },
+    { type: 'hardBreak' },
+    { type: 'text', text: 'next' },
+    { type: 'hardBreak' },
+    { type: 'text', text: 'end' },
+  ])
+
+  // Round-trip through serializeDocCleanMarkdown -> parseMarkdownBlocks
+  const origDoc: EditorDoc = {
+    type: 'doc',
+    content: [
+      {
+        type: 'paragraph',
+        attrs: { blockId: 'rt111111' },
+        content: [
+          { type: 'text', text: 'See ' },
+          { type: 'text', text: 'bold', marks: [{ type: 'bold' }] },
+          { type: 'text', text: ' ' },
+          { type: 'inlineMath', attrs: { latex: 'x^2' } },
+          { type: 'text', text: ' ' },
+          { type: 'mention', attrs: { id: 'page/p42', label: 'Spec' } },
+          { type: 'hardBreak' },
+          { type: 'text', text: 'link', marks: [{ type: 'link', attrs: { href: 'https://example.com' } }] },
+        ],
+      },
+    ],
+  }
+  const md = serializeDocCleanMarkdown(origDoc)
+  const reparsed = parseMarkdownBlocks(md).doc
+  assert.deepEqual(reparsed.content[0]?.content, origDoc.content[0]?.content)
+})
+
+test('Bug 6: code fences containing ::: inside columns, table cells, and slides never close containers prematurely', () => {
+  const md = [
+    '::::columns {ratios=1,1} <!-- biu:cols6666 -->',
+    ':::column',
+    '左栏说明',
+    '',
+    '```markdown',
+    ':::editorBlock {kind=sandbox}',
+    '<div>demo</div>',
+    ':::',
+    '```',
+    '',
+    '左栏尾部',
+    ':::',
+    '',
+    ':::column',
+    '~~~md',
+    ':::column',
+    ':::',
+    '~~~',
+    '',
+    '右栏尾部',
+    ':::',
+    '::::',
+    '',
+    ':::::table <!-- biu:tabl6666 -->',
+    '::::row',
+    ':::td',
+    '```md',
+    ':::',
+    '```',
+    '',
+    '单元格尾部',
+    ':::',
+    ':::td',
+    '::::code {lang=md}',
+    ':::',
+    '::::',
+    ':::',
+    '::::',
+    ':::::',
+    '',
+    '::::slide {layout=default} <!-- biu:slid6666 -->',
+    '```markdown',
+    ':::',
+    '::::',
+    '```',
+    '',
+    '幻灯片尾部',
+    '::::',
+  ].join('\n')
+
+  const { doc } = parseMarkdownBlocks(md)
+  assert.equal(doc.content.length, 3)
+
+  // Columns
+  const cols = doc.content[0]!
+  assert.equal(cols.type, 'columns')
+  assert.equal(cols.attrs?.blockId, 'cols6666')
+  assert.equal(cols.content?.length, 2)
+  const leftKids = cols.content![0]!.content!
+  assert.deepEqual(leftKids.map((n) => n.type), ['paragraph', 'codeBlock', 'paragraph'])
+  assert.ok(leftKids[1]!.content?.[0]?.text?.includes(':::'))
+  assert.equal(leftKids[2]!.content?.[0]?.text, '左栏尾部')
+  const rightKids = cols.content![1]!.content!
+  assert.deepEqual(rightKids.map((n) => n.type), ['codeBlock', 'paragraph'])
+  assert.ok(rightKids[0]!.content?.[0]?.text?.includes(':::column'))
+  assert.equal(rightKids[1]!.content?.[0]?.text, '右栏尾部')
+
+  // Table
+  const tbl = doc.content[1]!
+  assert.equal(tbl.type, 'table')
+  assert.equal(tbl.attrs?.blockId, 'tabl6666')
+  const rowCells = tbl.content![0]!.content!
+  assert.equal(rowCells.length, 2)
+  assert.deepEqual(rowCells[0]!.content!.map((n) => n.type), ['codeBlock', 'paragraph'])
+  assert.equal(rowCells[0]!.content![0]!.content?.[0]?.text, ':::')
+  assert.equal(rowCells[0]!.content![1]!.content?.[0]?.text, '单元格尾部')
+  assert.deepEqual(rowCells[1]!.content!.map((n) => n.type), ['codeBlock'])
+  assert.equal(rowCells[1]!.content![0]!.content?.[0]?.text, ':::')
+
+  // Slide
+  const slide = doc.content[2]!
+  assert.equal(slide.type, 'slide')
+  assert.equal(slide.attrs?.blockId, 'slid6666')
+  assert.deepEqual(slide.content!.map((n) => n.type), ['codeBlock', 'paragraph'])
+  assert.equal(slide.content![0]!.content?.[0]?.text, ':::\n::::')
+  assert.equal(slide.content![1]!.content?.[0]?.text, '幻灯片尾部')
 })

@@ -96,6 +96,7 @@ export interface UseBrowserDetailControllerOptions {
   hydratedDetail: RefObject<string>
   contentGen: RefObject<number>
   contentVersions: RefObject<Map<string, number>>
+  contentBaseDocs?: RefObject<Map<string, EditorDoc>>
   contentWriteQueueRef: RefObject<KeyedSerialQueue | null>
   bumpContentGen: () => number
   sourceRecordPath: (row: DbRecord | null, id: string) => string
@@ -167,6 +168,7 @@ export function useBrowserDetailController(opts: UseBrowserDetailControllerOptio
     hydratedDetail,
     contentGen,
     contentVersions,
+    contentBaseDocs,
     contentWriteQueueRef,
     bumpContentGen,
     sourceRecordPath,
@@ -652,7 +654,13 @@ export function useBrowserDetailController(opts: UseBrowserDetailControllerOptio
     const warm = peekPrefetchedContent(path)
     if (warm) {
       bumpContentGen()
-      if (Number.isInteger(warm.version)) contentVersions.current.set(path, warm.version!)
+      if (Number.isInteger(warm.version)) {
+        contentVersions.current.set(path, warm.version!)
+        if (warm.doc) contentBaseDocs?.current.set(path, warm.doc)
+        else contentBaseDocs?.current.delete(path)
+      } else {
+        contentBaseDocs?.current.delete(path)
+      }
       setDetailBody(warm.value)
       setDetailDoc(warm.doc)
       setDetailConflict(null)
@@ -670,7 +678,11 @@ export function useBrowserDetailController(opts: UseBrowserDetailControllerOptio
     void hydrateContentFromIdb(path).then((idbContent) => {
       if (cancelled || !idbContent || contentGen.current !== startContentGen) return
       if (contentWriteQueueRef.current!.hasPending(path)) return
-      if (Number.isInteger(idbContent.version)) contentVersions.current.set(path, idbContent.version!)
+      if (Number.isInteger(idbContent.version)) {
+        contentVersions.current.set(path, idbContent.version!)
+        if (idbContent.doc) contentBaseDocs?.current.set(path, idbContent.doc)
+        else contentBaseDocs?.current.delete(path)
+      }
       setDetailBody((prev: unknown) => (prev !== null ? prev : idbContent.value))
       setDetailDoc((prev) => (prev !== null ? prev : idbContent.doc))
       setDetailBodyStatus((prev) => (prev === 'loading' ? 'ready' : prev))
@@ -682,6 +694,7 @@ export function useBrowserDetailController(opts: UseBrowserDetailControllerOptio
   }, [
     bumpContentGen,
     collectionPath,
+    contentBaseDocs,
     contentGen,
     contentVersions,
     contentWriteQueueRef,

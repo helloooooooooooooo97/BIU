@@ -10,6 +10,7 @@ const SourceEditor = lazy(() => import('./source-editor.tsx').then((m) => ({ def
 import { restorePageScroll } from './editor-scroll-pin.ts'
 import { EditorContent, useEditor } from '@tiptap/react'
 import type { Editor } from '@tiptap/core'
+import { isHistoryTransaction, redoDepth, undoDepth } from '@tiptap/pm/history'
 import { EditorState, Selection } from '@tiptap/pm/state'
 import type { FsContentProps } from '@biu/type-file-system/ui'
 import {
@@ -52,15 +53,23 @@ import { readLastEditorColor } from './color-swatches.ts'
 import { pickFromEditor, pickFromLocus } from './editor-ask.ts'
 import {
   INACTIVE_WINDOW_METRICS,
+  areEditorDocsEqual,
+  clearLargeDocRedo,
+  createLargeDocHistory,
   createLargeDocWindow,
   estimateBlockIndexAtOffset,
   findBlocksMatchingQuery,
+  findFirstChangedBlockIndex,
   isLargeDoc,
   mergeWindowSliceIntoFullDoc,
   needsWindowSlide,
+  popLargeDocRedo,
+  popLargeDocUndo,
+  pushLargeDocHistory,
   sliceWindowDoc,
   slideLargeDocWindow,
   windowMetricsOf,
+  type LargeDocHistoryState,
   type LargeDocWindowMetrics,
   type LargeDocWindowState,
 } from './large-doc-window.ts'
@@ -265,6 +274,54 @@ function runWithSlideGuard(ref: { current: boolean }, fn: () => void) {
   }
 }
 
+/**
+ * 窗口换页/重水合时用全新 ProseMirror EditorState 替换挂载切片，
+ * 彻底隔离旧窗口的 history 步进（避免旧窗口 ReplaceStep / 过期选区位置污染新窗口）。
+ */
+function replaceEditorWindowDoc(
+  editor: Editor,
+  sliceDoc: EditorDoc,
+  opts?: { focusEdge?: 'start' | 'end'; focusLocalBlockIndex?: number },
+) {
+  if (editor.isDestroyed) return
+  try {
+    const nextPmDoc = editor.schema.nodeFromJSON(sliceDoc)
+    let selection: Selection | undefined
+    if (
+      typeof opts?.focusLocalBlockIndex === 'number' &&
+      opts.focusLocalBlockIndex >= 0 &&
+      opts.focusLocalBlockIndex < nextPmDoc.childCount
+    ) {
+      let pos = 0
+      for (let i = 0; i < opts.focusLocalBlockIndex; i += 1) {
+        pos += nextPmDoc.child(i).nodeSize
+      }
+      selection = Selection.near(nextPmDoc.resolve(Math.min(pos + 1, nextPmDoc.content.size)))
+    }
+    const nextState = EditorState.create({
+      doc: nextPmDoc,
+      selection,
+      plugins: editor.state.plugins,
+    })
+    editor.view.updateState(nextState)
+  } catch {
+    hydrateEditorContent(editor, '', sliceDoc)
+    if (!editor.isDestroyed) {
+      editor.view.updateState(
+        EditorState.create({
+          doc: editor.state.doc,
+          plugins: editor.state.plugins,
+        }),
+      )
+    }
+  }
+  if (opts?.focusEdge === 'start') {
+    editor.commands.focus('start')
+  } else if (opts?.focusEdge === 'end') {
+    editor.commands.focus('end')
+  }
+}
+
 function PageDocEditor({
   record,
   value,
@@ -297,6 +354,8 @@ function PageDocEditor({
     }
   })
   const docWindowRef = useRef<LargeDocWindowState | null>(initialDocState.window)
+  const windowEntryDocRef = useRef<EditorDoc | null>(initialDocState.window?.fullDoc ?? null)
+  const largeDocHistoryRef = useRef<LargeDocHistoryState>(createLargeDocHistory())
   const [windowMetrics, setWindowMetrics] = useState<LargeDocWindowMetrics>(() =>
     windowMetricsOf(initialDocState.window),
   )
@@ -389,20 +448,32 @@ function PageDocEditor({
     if (!win?.active || current.isDestroyed) return false
     const editedSlice = serializeEditorDoc(current)
     const { next, changed } = slideLargeDocWindow(win, editedSlice, targetIndex, { force: opts?.force })
-    docWindowRef.current = next
     if (!changed) {
+      docWindowRef.current = next
       if (next.totalBlocks !== win.totalBlocks) {
         setWindowMetrics(windowMetricsOf(next))
       }
       return false
     }
+    const baselineDoc = windowEntryDocRef.current ?? win.fullDoc
+    if (!areEditorDocsEqual(baselineDoc, next.fullDoc)) {
+      const focusBlockIndex = findFirstChangedBlockIndex(
+        baselineDoc,
+        next.fullDoc,
+        win.start,
+        Math.max(win.end, win.start + editedSlice.content.length),
+      )
+      largeDocHistoryRef.current = pushLargeDocHistory(
+        largeDocHistoryRef.current,
+        baselineDoc,
+        next.fullDoc,
+        focusBlockIndex,
+      )
+    }
+    docWindowRef.current = next
+    windowEntryDocRef.current = next.fullDoc
     runWithSlideGuard(slidingWindowRef, () => {
-      current.commands.setContent(sliceWindowDoc(next), { emitUpdate: false })
-      if (opts?.focusEdge === 'start') {
-        current.commands.focus('start')
-      } else if (opts?.focusEdge === 'end') {
-        current.commands.focus('end')
-      }
+      replaceEditorWindowDoc(current, sliceWindowDoc(next), { focusEdge: opts?.focusEdge })
     })
     setWindowMetrics(windowMetricsOf(next))
     return true
@@ -441,6 +512,58 @@ function PageDocEditor({
     }
   }
 
+  const scheduleEditorCommit = (current: Editor) => {
+    typedAt.current = Date.now()
+    cancelScheduledCommit()
+    timer.current = setTimeout(() => {
+      timer.current = null
+      const runCommit = () => {
+        idleCommitRef.current = null
+        if (current.isDestroyed || writableRef.current === false) return
+        commitEditorChange(current, true)
+      }
+      if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+        idleCommitRef.current = window.requestIdleCallback(runCommit, { timeout: 250 })
+      } else {
+        const seq = ++pendingMicrotaskSeqRef.current
+        pendingMicrotaskActiveRef.current = true
+        queueMicrotask(() => {
+          if (pendingMicrotaskSeqRef.current !== seq) return
+          pendingMicrotaskActiveRef.current = false
+          runCommit()
+        })
+      }
+    }, 400)
+  }
+
+  const applyCrossWindowHistoryStep = (current: Editor, direction: 'undo' | 'redo') => {
+    const activeWin = docWindowRef.current
+    if (!activeWin?.active || current.isDestroyed || writableRef.current === false) return false
+    const syncedWin = mergeWindowSliceIntoFullDoc(activeWin, serializeEditorDoc(current))
+    const stepped =
+      direction === 'undo'
+        ? popLargeDocUndo(largeDocHistoryRef.current, syncedWin.fullDoc)
+        : popLargeDocRedo(largeDocHistoryRef.current, syncedWin.fullDoc)
+    if (!stepped) return false
+    largeDocHistoryRef.current = stepped.history
+    const restoredWin = createLargeDocWindow(stepped.entry.fullDoc, stepped.entry.focusBlockIndex, {
+      threshold: 0,
+    })
+    docWindowRef.current = restoredWin
+    windowEntryDocRef.current = restoredWin.fullDoc
+    const focusLocalBlockIndex = Math.max(
+      0,
+      Math.min(restoredWin.end - restoredWin.start - 1, stepped.entry.focusBlockIndex - restoredWin.start),
+    )
+    runWithSlideGuard(slidingWindowRef, () => {
+      replaceEditorWindowDoc(current, sliceWindowDoc(restoredWin), { focusLocalBlockIndex })
+    })
+    setWindowMetrics(windowMetricsOf(restoredWin))
+    setDocEmpty(isEditorDocEmpty(current))
+    scheduleEditorCommit(current)
+    return true
+  }
+
   const extensions = useMemo(() => recordEditorExtensions(), [])
 
   const editor = useEditor(
@@ -467,6 +590,21 @@ function PageDocEditor({
               query: from !== to ? view.state.doc.textBetween(from, to) : getPageFind(activeRecordId).query,
             })
             return true
+          }
+          if (docWindowRef.current?.active && view.editable && writableRef.current !== false) {
+            const isRedo =
+              matchesHotkey(event, 'Mod+Shift+z', { ignoreRepeat: false }) ||
+              matchesHotkey(event, 'Mod+y', { ignoreRepeat: false })
+            const isUndo = !isRedo && matchesHotkey(event, 'Mod+z', { ignoreRepeat: false })
+            if (isUndo || isRedo) {
+              const localDepth = isUndo ? undoDepth(view.state) : redoDepth(view.state)
+              if (localDepth > 0) return false
+              const current = editorRef.current
+              if (current && !current.isDestroyed && applyCrossWindowHistoryStep(current, isUndo ? 'undo' : 'redo')) {
+                event.preventDefault()
+                return true
+              }
+            }
           }
           return handleContentTitleNav(view, event)
         },
@@ -524,32 +662,20 @@ function PageDocEditor({
       onTransaction: ({ editor: current, transaction }) => {
         if (!transaction.docChanged) return
         setDocEmpty(isEditorDocEmpty(current))
+        if (
+          !slidingWindowRef.current &&
+          docWindowRef.current?.active &&
+          !isHistoryTransaction(transaction) &&
+          largeDocHistoryRef.current.redoStack.length > 0
+        ) {
+          largeDocHistoryRef.current = clearLargeDocRedo(largeDocHistoryRef.current)
+        }
       },
       onUpdate: ({ editor: current }) => {
         if (slidingWindowRef.current) return
         if (hydratedId.current !== recordIdRef.current) return
         if (writableRef.current === false) return
-        typedAt.current = Date.now()
-        cancelScheduledCommit()
-        timer.current = setTimeout(() => {
-          timer.current = null
-          const runCommit = () => {
-            idleCommitRef.current = null
-            if (current.isDestroyed || writableRef.current === false) return
-            commitEditorChange(current, true)
-          }
-          if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
-            idleCommitRef.current = window.requestIdleCallback(runCommit, { timeout: 250 })
-          } else {
-            const seq = ++pendingMicrotaskSeqRef.current
-            pendingMicrotaskActiveRef.current = true
-            queueMicrotask(() => {
-              if (pendingMicrotaskSeqRef.current !== seq) return
-              pendingMicrotaskActiveRef.current = false
-              runCommit()
-            })
-          }
-        }, 400)
+        scheduleEditorCommit(current)
       },
       onBlur: ({ editor: current }) => {
         setEditorFocused(false)
@@ -609,23 +735,25 @@ function PageDocEditor({
       }
       return
     }
-    const hydrateWithWindow = (nextMd: string, nextDoc?: EditorDoc | null) => {
+    const hydrateWithWindow = (nextMd: string, nextDoc?: EditorDoc | null, resetCenter = false) => {
       if (nextDoc && isLargeDoc(nextDoc)) {
         const prevWin = docWindowRef.current
         const center =
-          prevWin?.active && hydratedId.current === record.id
+          !resetCenter && prevWin?.active && hydratedId.current === record.id
             ? Math.min(nextDoc.content.length - 1, Math.floor((prevWin.start + prevWin.end) / 2))
             : 0
         const nextWin = createLargeDocWindow(nextDoc, center)
         docWindowRef.current = nextWin
+        windowEntryDocRef.current = nextWin.fullDoc
         setWindowMetrics(windowMetricsOf(nextWin))
         runWithSlideGuard(slidingWindowRef, () => {
-          hydrateEditorContent(editor, '', sliceWindowDoc(nextWin))
+          replaceEditorWindowDoc(editor, sliceWindowDoc(nextWin))
         })
         return
       }
       if (docWindowRef.current?.active) {
         docWindowRef.current = null
+        windowEntryDocRef.current = null
         setWindowMetrics(INACTIVE_WINDOW_METRICS)
       }
       hydrateEditorContent(editor, nextMd, nextDoc)
@@ -637,7 +765,10 @@ function PageDocEditor({
       hydratedId.current = record.id
       lastHydratedRecordId.current = record.id
       hydratedDocRef.current = doc ?? null
-      hydrateWithWindow(md, incomingDoc)
+      if (switchingRecord) {
+        largeDocHistoryRef.current = createLargeDocHistory()
+      }
+      hydrateWithWindow(md, incomingDoc, switchingRecord)
       if (switchingRecord && !editor.isDestroyed) {
         // 复用 TipTap 实例切换文档时重置 ProseMirror State，确保撤销栈（Cmd+Z）按文档严格隔离，耗时 <1ms
         editor.view.updateState(

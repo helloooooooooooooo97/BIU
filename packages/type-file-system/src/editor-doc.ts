@@ -1107,9 +1107,547 @@ function stripTrailingStamp(line: string): { line: string; id: string } {
   return { line: line.slice(0, m.index), id: m[1]! }
 }
 
-function parseInlineMarkdownToNodes(raw: string): EditorNode[] {
+const INLINE_ESCAPE_RE = /^[\\`*_{}[\]()#+\-.!~$|<>]/
+const MENTION_TOKEN_AT_RE = /^\[@((?:\s+\w+=(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'))*)\s*\]/
+const MENTION_ATTR_RE = /(\w+)=(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)')/g
+const VALID_MENTION_ID_RE = /^(page|block|tag|session)\/\S+$/
+
+function sameEditorMarks(a: readonly EditorMark[] | undefined, b: readonly EditorMark[] | undefined): boolean {
+  const al = a?.length ?? 0
+  const bl = b?.length ?? 0
+  if (al !== bl) return false
+  for (let i = 0; i < al; i += 1) {
+    if (a![i]!.type !== b![i]!.type) return false
+    if (stableNodeJson(a![i]!.attrs ?? null) !== stableNodeJson(b![i]!.attrs ?? null)) return false
+  }
+  return true
+}
+
+function appendInlineText(out: EditorNode[], text: string, marks?: EditorMark[]) {
+  if (!text) return
+  const cleanMarks = marks && marks.length > 0 ? marks : undefined
+  const prev = out[out.length - 1]
+  if (prev && prev.type === 'text' && sameEditorMarks(prev.marks, cleanMarks)) {
+    prev.text = `${prev.text ?? ''}${text}`
+    return
+  }
+  out.push(cleanMarks ? { type: 'text', text, marks: cleanMarks } : { type: 'text', text })
+}
+
+function applyMarkToInlineNodes(nodes: EditorNode[], mark: EditorMark): EditorNode[] {
+  return nodes.map((node) => {
+    if (node.type !== 'text') return node
+    const existing = Array.isArray(node.marks) ? node.marks : []
+    if (existing.some((m) => m.type === mark.type)) return node
+    return { ...node, marks: [...existing, mark] }
+  })
+}
+
+function findClosingBackticks(src: string, from: number, tickLen: number): number {
+  const len = src.length
+  let j = from
+  while (j < len) {
+    if (src[j] === '`') {
+      const start = j
+      while (j < len && src[j] === '`') j += 1
+      if (j - start === tickLen) return start
+    } else {
+      j += 1
+    }
+  }
+  return -1
+}
+
+function findClosingMathDollar(src: string, openIdx: number): number {
+  const len = src.length
+  if (openIdx + 1 >= len) return -1
+  const first = src[openIdx + 1]!
+  if (first === '$' || /\s/.test(first)) return -1
+  let j = openIdx + 1
+  while (j < len) {
+    const ch = src[j]!
+    if (ch === '\n') return -1
+    if (ch === '\\') {
+      j += 2
+      continue
+    }
+    if (ch === '$') {
+      if (j > openIdx + 1 && !/\s/.test(src[j - 1]!) && src[j + 1] !== '$' && !/[0-9]/.test(src[j + 1] ?? '')) {
+        return j
+      }
+      return -1
+    }
+    j += 1
+  }
+  return -1
+}
+
+function findClosingBracket(src: string, openIdx: number): number {
+  const len = src.length
+  let depth = 1
+  let j = openIdx + 1
+  while (j < len) {
+    const ch = src[j]!
+    if (ch === '\\') {
+      j += 2
+      continue
+    }
+    if (ch === '`') {
+      let end = j
+      while (end < len && src[end] === '`') end += 1
+      const tickLen = end - j
+      const close = findClosingBackticks(src, end, tickLen)
+      if (close >= 0) {
+        j = close + tickLen
+        continue
+      }
+      j = end
+      continue
+    }
+    if (ch === '[') depth += 1
+    else if (ch === ']') {
+      depth -= 1
+      if (depth === 0) return j
+    }
+    j += 1
+  }
+  return -1
+}
+
+function parseParenTarget(src: string, openParenIdx: number): { href: string; title?: string; endIdx: number } | null {
+  const len = src.length
+  if (src[openParenIdx] !== '(') return null
+  let j = openParenIdx + 1
+  while (j < len && (src[j] === ' ' || src[j] === '\t')) j += 1
+  if (j >= len) return null
+
+  let href = ''
+  if (src[j] === '<') {
+    j += 1
+    const start = j
+    while (j < len && src[j] !== '>' && src[j] !== '\n') {
+      if (src[j] === '\\' && j + 1 < len) {
+        j += 2
+        continue
+      }
+      j += 1
+    }
+    if (j >= len || src[j] !== '>') return null
+    href = src.slice(start, j).trim()
+    j += 1
+  } else {
+    const start = j
+    let parenDepth = 0
+    while (j < len) {
+      const ch = src[j]!
+      if (ch === '\\' && j + 1 < len) {
+        j += 2
+        continue
+      }
+      if (ch === '(') {
+        parenDepth += 1
+        j += 1
+        continue
+      }
+      if (ch === ')') {
+        if (parenDepth === 0) break
+        parenDepth -= 1
+        j += 1
+        continue
+      }
+      if (/\s/.test(ch)) break
+      j += 1
+    }
+    href = src.slice(start, j).trim()
+  }
+
+  while (j < len && (src[j] === ' ' || src[j] === '\t')) j += 1
+  let title: string | undefined
+  if (j < len && (src[j] === '"' || src[j] === "'")) {
+    const quote = src[j]!
+    j += 1
+    let buf = ''
+    while (j < len && src[j] !== quote && src[j] !== '\n') {
+      if (src[j] === '\\' && j + 1 < len) {
+        buf += src[j + 1]!
+        j += 2
+        continue
+      }
+      buf += src[j]!
+      j += 1
+    }
+    if (j >= len || src[j] !== quote) return null
+    j += 1
+    title = buf
+    while (j < len && (src[j] === ' ' || src[j] === '\t')) j += 1
+  }
+
+  if (j >= len || src[j] !== ')') return null
+  if (!href) return null
+  return title !== undefined ? { href, title, endIdx: j + 1 } : { href, endIdx: j + 1 }
+}
+
+function findClosingInlineDelim(src: string, from: number, ch: '*' | '_' | '~', count: number): number {
+  const len = src.length
+  let j = from
+  let innerSingleOpen = false
+  let innerDoubleOpen = false
+
+  while (j < len) {
+    const c = src[j]!
+    if (c === '\\') {
+      j += 2
+      continue
+    }
+    if (c === '`') {
+      let end = j
+      while (end < len && src[end] === '`') end += 1
+      const tickLen = end - j
+      const close = findClosingBackticks(src, end, tickLen)
+      j = close >= 0 ? close + tickLen : end
+      continue
+    }
+    if (c === '$' && src[j + 1] !== '$') {
+      const close = findClosingMathDollar(src, j)
+      if (close >= 0) {
+        j = close + 1
+        continue
+      }
+    }
+    if (c === ch) {
+      const runStart = j
+      while (j < len && src[j] === ch) j += 1
+      const runLen = j - runStart
+      const prevChar = src[runStart - 1]
+      const nextChar = src[j]
+      const canCloseHere =
+        runStart > from &&
+        Boolean(prevChar) &&
+        !/\s/.test(prevChar!) &&
+        (ch !== '_' || !/[A-Za-z0-9]/.test(nextChar ?? ''))
+
+      if (ch === '~') {
+        if (runLen >= count && canCloseHere) return runStart
+        continue
+      }
+
+      if (count === 3) {
+        if (runLen >= 3 && canCloseHere) return runStart + (runLen - 3)
+        continue
+      }
+
+      if (count === 2) {
+        if (runLen === 1) {
+          if (!innerSingleOpen) {
+            if (
+              Boolean(nextChar) &&
+              !/\s/.test(nextChar!) &&
+              (ch !== '_' || !/[A-Za-z0-9]/.test(prevChar ?? ''))
+            ) {
+              innerSingleOpen = true
+            }
+          } else if (canCloseHere) {
+            innerSingleOpen = false
+          }
+          continue
+        }
+        if (runLen === 2) {
+          if (canCloseHere && !innerSingleOpen) return runStart
+          continue
+        }
+        if (runLen >= 3 && canCloseHere) {
+          return innerSingleOpen ? runStart + (runLen - 2) : runStart
+        }
+        continue
+      }
+
+      // count === 1
+      if (runLen === 2) {
+        if (!innerDoubleOpen) {
+          if (
+            Boolean(nextChar) &&
+            !/\s/.test(nextChar!) &&
+            (ch !== '_' || !/[A-Za-z0-9]/.test(prevChar ?? ''))
+          ) {
+            innerDoubleOpen = true
+          }
+        } else if (canCloseHere) {
+          innerDoubleOpen = false
+        }
+        continue
+      }
+      if (runLen === 1) {
+        if (canCloseHere && !innerDoubleOpen) return runStart
+        continue
+      }
+      if (runLen >= 3 && canCloseHere) {
+        return innerDoubleOpen ? runStart + (runLen - 1) : runStart
+      }
+      continue
+    }
+    j += 1
+  }
+  return -1
+}
+
+export function parseInlineMarkdownToNodes(raw: string): EditorNode[] {
   if (!raw) return []
-  return [{ type: 'text', text: raw }]
+  const src = String(raw)
+  const len = src.length
+  const out: EditorNode[] = []
+  let i = 0
+
+  while (i < len) {
+    const ch = src[i]!
+
+    // 1. Backslash escape or trailing backslash hard break
+    if (ch === '\\' && i + 1 < len) {
+      const next = src[i + 1]!
+      if (next === '\n') {
+        out.push({ type: 'hardBreak' })
+        i += 2
+        continue
+      }
+      if (INLINE_ESCAPE_RE.test(next)) {
+        appendInlineText(out, next)
+        i += 2
+        continue
+      }
+    }
+
+    // 2. Hard break (\n inside inline text)
+    if (ch === '\n') {
+      const prev = out[out.length - 1]
+      if (prev && prev.type === 'text' && (!prev.marks || prev.marks.length === 0) && typeof prev.text === 'string') {
+        if (/ {2,}$/.test(prev.text)) {
+          prev.text = prev.text.replace(/ {2,}$/, '')
+          if (!prev.text) out.pop()
+        }
+      }
+      out.push({ type: 'hardBreak' })
+      i += 1
+      continue
+    }
+
+    // 3. Inline code (`...`, ``...``, etc.) — no inner formatting parsed
+    if (ch === '`') {
+      let end = i
+      while (end < len && src[end] === '`') end += 1
+      const tickLen = end - i
+      const close = findClosingBackticks(src, end, tickLen)
+      if (close >= 0) {
+        let code = src.slice(end, close)
+        if (code.length >= 2 && code.startsWith(' ') && code.endsWith(' ') && code.trim().length > 0) {
+          code = code.slice(1, -1)
+        }
+        if (code.length > 0) {
+          appendInlineText(out, code, [{ type: 'code' }])
+        } else {
+          appendInlineText(out, src.slice(i, close + tickLen))
+        }
+        i = close + tickLen
+        continue
+      }
+      appendInlineText(out, src.slice(i, end))
+      i = end
+      continue
+    }
+
+    // 4. Inline math ($latex$) — skips $$ and currency like $100
+    if (ch === '$' && src[i + 1] !== '$') {
+      const close = findClosingMathDollar(src, i)
+      if (close >= 0) {
+        const latex = src.slice(i + 1, close)
+        out.push({ type: 'inlineMath', attrs: { latex } })
+        i = close + 1
+        continue
+      }
+    }
+
+    // 5. BIU mention token [@ id="page/..." label="..."]
+    if (ch === '[' && src[i + 1] === '@') {
+      const m = MENTION_TOKEN_AT_RE.exec(src.slice(i))
+      if (m) {
+        const attrs: Record<string, string> = {}
+        MENTION_ATTR_RE.lastIndex = 0
+        let am: RegExpExecArray | null
+        while ((am = MENTION_ATTR_RE.exec(m[1] ?? ''))) {
+          attrs[am[1]!] = (am[2] ?? am[3] ?? '').replace(/\\(["'\\])/g, '$1')
+        }
+        const mentionId = (attrs.id ?? '').trim()
+        if (VALID_MENTION_ID_RE.test(mentionId)) {
+          const label = (attrs.label ?? '').trim()
+          out.push({
+            type: 'mention',
+            attrs: label ? { id: mentionId, label } : { id: mentionId },
+          })
+          i += m[0].length
+          continue
+        }
+      }
+    }
+
+    // 6. Inline image ![alt](src)
+    if (ch === '!' && src[i + 1] === '[') {
+      const closeBracket = findClosingBracket(src, i + 1)
+      if (closeBracket >= 0 && src[closeBracket + 1] === '(') {
+        const target = parseParenTarget(src, closeBracket + 1)
+        if (target) {
+          const alt = src.slice(i + 2, closeBracket)
+          out.push({
+            type: 'image',
+            attrs: target.title !== undefined
+              ? { src: target.href, alt, title: target.title }
+              : { src: target.href, alt },
+          })
+          i = target.endIdx
+          continue
+        }
+      }
+    }
+
+    // 7. Inline link [text](href) (or serialized BIU mention [label](page|block|tag|session/...))
+    if (ch === '[') {
+      const closeBracket = findClosingBracket(src, i)
+      if (closeBracket >= 0 && src[closeBracket + 1] === '(') {
+        const target = parseParenTarget(src, closeBracket + 1)
+        if (target) {
+          const linkText = src.slice(i + 1, closeBracket)
+          if (VALID_MENTION_ID_RE.test(target.href)) {
+            out.push({
+              type: 'mention',
+              attrs: linkText ? { id: target.href, label: linkText } : { id: target.href },
+            })
+            i = target.endIdx
+            continue
+          }
+          const inner = parseInlineMarkdownToNodes(linkText)
+          const linkMark: EditorMark = { type: 'link', attrs: { href: target.href } }
+          for (const node of applyMarkToInlineNodes(inner, linkMark)) {
+            if (node.type === 'text') appendInlineText(out, node.text ?? '', node.marks)
+            else out.push(node)
+          }
+          i = target.endIdx
+          continue
+        }
+      }
+    }
+
+    // 8. Strikethrough ~~...~~
+    if (ch === '~' && src[i + 1] === '~' && src[i + 2] !== '~' && src[i + 2] !== undefined && !/\s/.test(src[i + 2]!)) {
+      const close = findClosingInlineDelim(src, i + 2, '~', 2)
+      if (close >= 0) {
+        const inner = parseInlineMarkdownToNodes(src.slice(i + 2, close))
+        for (const node of applyMarkToInlineNodes(inner, { type: 'strike' })) {
+          if (node.type === 'text') appendInlineText(out, node.text ?? '', node.marks)
+          else out.push(node)
+        }
+        i = close + 2
+        continue
+      }
+    }
+
+    // 9. Emphasis & Strong (* / ** / *** and _ / __ / ___)
+    if (ch === '*' || ch === '_') {
+      let runEnd = i
+      while (runEnd < len && src[runEnd] === ch) runEnd += 1
+      const runLen = runEnd - i
+      const prevChar = src[i - 1]
+      const nextChar = src[runEnd]
+      const canOpen =
+        runLen <= 3 &&
+        Boolean(nextChar) &&
+        !/\s/.test(nextChar!) &&
+        (ch !== '_' || !/[A-Za-z0-9]/.test(prevChar ?? ''))
+
+      if (canOpen) {
+        if (runLen === 3) {
+          const close3 = findClosingInlineDelim(src, i + 3, ch, 3)
+          if (close3 >= 0) {
+            const inner = parseInlineMarkdownToNodes(src.slice(i + 3, close3))
+            const marked = applyMarkToInlineNodes(applyMarkToInlineNodes(inner, { type: 'italic' }), { type: 'bold' })
+            for (const node of marked) {
+              if (node.type === 'text') appendInlineText(out, node.text ?? '', node.marks)
+              else out.push(node)
+            }
+            i = close3 + 3
+            continue
+          }
+          // Try outer ** (e.g. ***italic* bold**), then outer * (e.g. ***bold** italic*)
+          const close2 = findClosingInlineDelim(src, i + 2, ch, 2)
+          if (close2 >= 0) {
+            const inner = parseInlineMarkdownToNodes(src.slice(i + 2, close2))
+            for (const node of applyMarkToInlineNodes(inner, { type: 'bold' })) {
+              if (node.type === 'text') appendInlineText(out, node.text ?? '', node.marks)
+              else out.push(node)
+            }
+            i = close2 + 2
+            continue
+          }
+          const close1 = findClosingInlineDelim(src, i + 1, ch, 1)
+          if (close1 >= 0) {
+            const inner = parseInlineMarkdownToNodes(src.slice(i + 1, close1))
+            for (const node of applyMarkToInlineNodes(inner, { type: 'italic' })) {
+              if (node.type === 'text') appendInlineText(out, node.text ?? '', node.marks)
+              else out.push(node)
+            }
+            i = close1 + 1
+            continue
+          }
+        } else if (runLen === 2) {
+          const close2 = findClosingInlineDelim(src, i + 2, ch, 2)
+          if (close2 >= 0) {
+            const inner = parseInlineMarkdownToNodes(src.slice(i + 2, close2))
+            for (const node of applyMarkToInlineNodes(inner, { type: 'bold' })) {
+              if (node.type === 'text') appendInlineText(out, node.text ?? '', node.marks)
+              else out.push(node)
+            }
+            i = close2 + 2
+            continue
+          }
+        } else if (runLen === 1) {
+          const close1 = findClosingInlineDelim(src, i + 1, ch, 1)
+          if (close1 >= 0) {
+            const inner = parseInlineMarkdownToNodes(src.slice(i + 1, close1))
+            for (const node of applyMarkToInlineNodes(inner, { type: 'italic' })) {
+              if (node.type === 'text') appendInlineText(out, node.text ?? '', node.marks)
+              else out.push(node)
+            }
+            i = close1 + 1
+            continue
+          }
+        }
+      }
+
+      appendInlineText(out, src.slice(i, runEnd))
+      i = runEnd
+      continue
+    }
+
+    // 10. Plain text run up to next special inline character
+    const textStart = i
+    i += 1
+    while (i < len) {
+      const next = src[i]!
+      if (
+        next === '\\' ||
+        next === '\n' ||
+        next === '`' ||
+        next === '$' ||
+        next === '!' ||
+        next === '[' ||
+        next === '~' ||
+        next === '*' ||
+        next === '_'
+      ) {
+        break
+      }
+      i += 1
+    }
+    appendInlineText(out, src.slice(textStart, i))
+  }
+
+  return out
 }
 
 function normalizeColumnRatiosInternal(raw: unknown, count?: number): number[] {
@@ -1198,6 +1736,57 @@ function parseCellFenceAttrsHost(raw?: string): Record<string, unknown> {
   return out
 }
 
+type ActiveCodeFence = {
+  char: '`' | '~' | ':'
+  len: number
+}
+
+function stepCodeFenceState(
+  lines: readonly string[],
+  idx: number,
+  active: ActiveCodeFence | null,
+): { next: ActiveCodeFence | null; consumed: boolean } {
+  const line = lines[idx]!
+  const trimmed = line.trimStart()
+
+  if (active) {
+    if (active.char === ':') {
+      const closeColons = matchFenceCloseLine(line, active.len)
+      if (closeColons > 0) {
+        const afterLine = lines[idx + 1]
+        const boundary =
+          active.len >= 4 ||
+          afterLine === undefined ||
+          !afterLine.trim() ||
+          IMMEDIATE_OUTER_RE.test(afterLine)
+        if (boundary) return { next: null, consumed: true }
+      }
+      return { next: active, consumed: true }
+    }
+    const closeRe = active.char === '`' ? /^(`{3,})\s*$/ : /^(~{3,})\s*$/
+    const cm = closeRe.exec(trimmed)
+    if (cm && cm[1]!.length >= active.len) {
+      return { next: null, consumed: true }
+    }
+    return { next: active, consumed: true }
+  }
+
+  const tickOpen = /^(`{3,}|~{3,})(.*)$/.exec(trimmed)
+  if (tickOpen) {
+    const ch = tickOpen[1]![0] as '`' | '~'
+    if (ch !== '`' || !(tickOpen[2] ?? '').includes('`')) {
+      return { next: { char: ch, len: tickOpen[1]!.length }, consumed: true }
+    }
+  }
+
+  const colonOpen = parseFenceOpenLine(line)
+  if (colonOpen && colonOpen.name === 'code') {
+    return { next: { char: ':', len: colonOpen.colons }, consumed: true }
+  }
+
+  return { next: null, consumed: false }
+}
+
 function parseContainerFenceToNode(
   rootName: 'columns' | 'table' | 'slide',
   header: string,
@@ -1221,19 +1810,31 @@ function parseContainerFenceToNode(
   if (rootName === 'columns') {
     const cols: string[] = []
     let curCol: string[] | null = null
+    let curColColons = 3
     let subDepth = 0
+    let activeCodeFence: ActiveCodeFence | null = null
     for (let i = 0; i < innerLines.length; i += 1) {
       const line = innerLines[i]!
+      if (curCol) {
+        const fenceStep = stepCodeFenceState(innerLines, i, activeCodeFence)
+        if (fenceStep.consumed) {
+          activeCodeFence = fenceStep.next
+          curCol.push(line)
+          continue
+        }
+      }
       const glued = /^(:{6,})(column\b[^\n]*)$/.exec(line)
       if (glued && subDepth === 0) {
         if (curCol) cols.push(curCol.join('\n').replace(/^\n+|\n+$/g, ''))
         curCol = []
+        curColColons = 3
         continue
       }
       const open = parseFenceOpenLine(line)
       if (open) {
         if (!curCol && open.name === 'column' && subDepth === 0) {
           curCol = []
+          curColColons = open.colons
           continue
         }
         if (curCol && (open.name === 'editorBlock' || open.name === 'pageBlock')) {
@@ -1248,7 +1849,7 @@ function parseContainerFenceToNode(
         curCol?.push(line)
         continue
       }
-      if (matchFenceCloseLine(line, 3) > 0) {
+      if (matchFenceCloseLine(line, subDepth === 0 ? curColColons : 3) > 0) {
         if (subDepth > 0) {
           subDepth -= 1
           curCol?.push(line)
@@ -1257,6 +1858,7 @@ function parseContainerFenceToNode(
         if (curCol) {
           cols.push(curCol.join('\n').replace(/^\n+|\n+$/g, ''))
           curCol = null
+          curColColons = 3
         }
         continue
       }
@@ -1276,7 +1878,10 @@ function parseContainerFenceToNode(
   const rows: Array<Array<{ kind: 'th' | 'td'; attrs: Record<string, unknown>; lines: string[] }>> = []
   let curRow: Array<{ kind: 'th' | 'td'; attrs: Record<string, unknown>; lines: string[] }> | null = null
   let curCell: { kind: 'th' | 'td'; attrs: Record<string, unknown>; lines: string[] } | null = null
+  let curRowColons = 3
+  let curCellColons = 3
   let subDepth = 0
+  let activeCodeFence: ActiveCodeFence | null = null
 
   const ensureRow = () => {
     if (!curRow) {
@@ -1287,11 +1892,21 @@ function parseContainerFenceToNode(
 
   for (let i = 0; i < innerLines.length; i += 1) {
     const line = innerLines[i]!
+    if (curCell) {
+      const fenceStep = stepCodeFenceState(innerLines, i, activeCodeFence)
+      if (fenceStep.consumed) {
+        activeCodeFence = fenceStep.next
+        curCell.lines.push(line)
+        continue
+      }
+    }
     const open = parseFenceOpenLine(line)
     if (open) {
       if (subDepth === 0 && open.name === 'row') {
         curCell = null
         curRow = []
+        curRowColons = open.colons
+        curCellColons = 3
         rows.push(curRow)
         continue
       }
@@ -1302,6 +1917,7 @@ function parseContainerFenceToNode(
           attrs: parseCellFenceAttrsHost(open.header),
           lines: [],
         }
+        curCellColons = open.colons
         curRow!.push(curCell)
         continue
       }
@@ -1317,7 +1933,8 @@ function parseContainerFenceToNode(
       curCell?.lines.push(line)
       continue
     }
-    if (matchFenceCloseLine(line, 3) > 0) {
+    const minCloseColons = subDepth > 0 ? 3 : curCell ? curCellColons : curRow ? curRowColons : 3
+    if (matchFenceCloseLine(line, minCloseColons) > 0) {
       if (subDepth > 0) {
         subDepth -= 1
         curCell?.lines.push(line)
@@ -1325,8 +1942,10 @@ function parseContainerFenceToNode(
       }
       if (curCell) {
         curCell = null
+        curCellColons = 3
       } else if (curRow) {
         curRow = null
+        curRowColons = 3
       }
       continue
     }
@@ -1458,7 +2077,13 @@ export function parseMarkdownBlocks(rawMarkdown: string): { doc: EditorDoc; rawB
         const rootName = fenceOpen.name
         let depth = 1
         let end = -1
+        let activeCodeFence: ActiveCodeFence | null = null
         for (let j = i + 1; j < lines.length; j += 1) {
+          const fenceStep = stepCodeFenceState(lines, j, activeCodeFence)
+          if (fenceStep.consumed) {
+            activeCodeFence = fenceStep.next
+            continue
+          }
           const cur = lines[j]!
           const subOpen = parseFenceOpenLine(cur)
           if (subOpen) {
@@ -1472,7 +2097,7 @@ export function parseMarkdownBlocks(rawMarkdown: string): { doc: EditorDoc; rawB
             depth += 1
             continue
           }
-          if (matchFenceCloseLine(cur, 3) > 0) {
+          if (matchFenceCloseLine(cur, depth === 1 ? fenceOpen.colons : 3) > 0) {
             depth -= 1
             if (depth <= 0) {
               end = j
@@ -2272,12 +2897,456 @@ export function stableNodeJson(node: unknown): string {
   return `{${entries.join(',')}}`
 }
 
+type GlobalBlockEntry = {
+  parentId: string
+  node: EditorNode
+  hash: string
+}
+
+type MovePlanKind =
+  | 'single-moved'
+  | 'same-dest-moved'
+  | 'both-moved-conflict'
+  | 'moved-deleted-local'
+  | 'moved-deleted-remote'
+  | 'duplicate-insert-conflict'
+
+type CrossContainerMovePlan = {
+  blockId: string
+  kind: MovePlanKind
+  winnerParentId: string
+  winnerSide: 'local' | 'remote' | 'both'
+  base: EditorNode | null
+  local: EditorNode | null
+  remote: EditorNode | null
+  baseHash: string
+  localHash: string
+  remoteHash: string
+}
+
+type MergeMoveContext = {
+  baseGlobal: Map<string, GlobalBlockEntry>
+  localGlobal: Map<string, GlobalBlockEntry>
+  remoteGlobal: Map<string, GlobalBlockEntry>
+  movePlans: Map<string, CrossContainerMovePlan>
+  forceRecurseContainerIds: Set<string>
+  emittedGlobalIds: Set<string>
+  reportedConflictIds: Set<string>
+}
+
+function indexGlobalBlocks(
+  nodes: readonly EditorNode[],
+  rootParentId = '',
+): { entries: Map<string, GlobalBlockEntry>; ancestors: Map<string, string[]> } {
+  const entries = new Map<string, GlobalBlockEntry>()
+  const ancestors = new Map<string, string[]>()
+
+  const walk = (list: readonly EditorNode[], parentId: string, path: string[]) => {
+    for (const node of list) {
+      const id = editorNodeBlockId(node)
+      if (id && !entries.has(id)) {
+        entries.set(id, { parentId, node, hash: stableNodeJson(node) })
+        ancestors.set(id, path)
+      }
+      if (Array.isArray(node.content) && node.content.length > 0) {
+        const nextParent = id || parentId
+        const nextPath = id ? [...path, id] : path
+        walk(node.content, nextParent, nextPath)
+      }
+    }
+  }
+
+  walk(nodes, rootParentId, rootParentId ? [rootParentId] : [])
+  return { entries, ancestors }
+}
+
+function buildMergeMoveContext(
+  baseNodes: readonly EditorNode[],
+  localNodes: readonly EditorNode[],
+  remoteNodes: readonly EditorNode[],
+  rootParentId = '',
+): MergeMoveContext {
+  const bIdx = indexGlobalBlocks(baseNodes, rootParentId)
+  const lIdx = indexGlobalBlocks(localNodes, rootParentId)
+  const rIdx = indexGlobalBlocks(remoteNodes, rootParentId)
+  const movePlans = new Map<string, CrossContainerMovePlan>()
+  const forceRecurseContainerIds = new Set<string>()
+
+  const markAncestors = (ancMap: Map<string, string[]>, id: string, parentId: string) => {
+    if (parentId) forceRecurseContainerIds.add(parentId)
+    const anc = ancMap.get(id)
+    if (anc) {
+      for (const a of anc) {
+        if (a) forceRecurseContainerIds.add(a)
+      }
+    }
+  }
+
+  const allIds = new Set<string>([...bIdx.entries.keys(), ...lIdx.entries.keys(), ...rIdx.entries.keys()])
+  for (const id of allIds) {
+    const b = bIdx.entries.get(id)
+    const l = lIdx.entries.get(id)
+    const r = rIdx.entries.get(id)
+
+    if (b && l && r) {
+      const localMoved = l.parentId !== b.parentId
+      const remoteMoved = r.parentId !== b.parentId
+      if (!localMoved && !remoteMoved) continue
+
+      if (localMoved && !remoteMoved) {
+        movePlans.set(id, {
+          blockId: id,
+          kind: 'single-moved',
+          winnerParentId: l.parentId,
+          winnerSide: 'local',
+          base: b.node,
+          local: l.node,
+          remote: r.node,
+          baseHash: b.hash,
+          localHash: l.hash,
+          remoteHash: r.hash,
+        })
+      } else if (!localMoved && remoteMoved) {
+        movePlans.set(id, {
+          blockId: id,
+          kind: 'single-moved',
+          winnerParentId: r.parentId,
+          winnerSide: 'remote',
+          base: b.node,
+          local: l.node,
+          remote: r.node,
+          baseHash: b.hash,
+          localHash: l.hash,
+          remoteHash: r.hash,
+        })
+      } else if (l.parentId === r.parentId) {
+        movePlans.set(id, {
+          blockId: id,
+          kind: 'same-dest-moved',
+          winnerParentId: l.parentId,
+          winnerSide: 'both',
+          base: b.node,
+          local: l.node,
+          remote: r.node,
+          baseHash: b.hash,
+          localHash: l.hash,
+          remoteHash: r.hash,
+        })
+      } else {
+        movePlans.set(id, {
+          blockId: id,
+          kind: 'both-moved-conflict',
+          winnerParentId: l.parentId,
+          winnerSide: 'local',
+          base: b.node,
+          local: l.node,
+          remote: r.node,
+          baseHash: b.hash,
+          localHash: l.hash,
+          remoteHash: r.hash,
+        })
+      }
+      markAncestors(bIdx.ancestors, id, b.parentId)
+      markAncestors(lIdx.ancestors, id, l.parentId)
+      markAncestors(rIdx.ancestors, id, r.parentId)
+    } else if (b && l && !r && l.parentId !== b.parentId) {
+      movePlans.set(id, {
+        blockId: id,
+        kind: 'moved-deleted-local',
+        winnerParentId: l.parentId,
+        winnerSide: 'local',
+        base: b.node,
+        local: l.node,
+        remote: null,
+        baseHash: b.hash,
+        localHash: l.hash,
+        remoteHash: '',
+      })
+      markAncestors(bIdx.ancestors, id, b.parentId)
+      markAncestors(lIdx.ancestors, id, l.parentId)
+    } else if (b && !l && r && r.parentId !== b.parentId) {
+      movePlans.set(id, {
+        blockId: id,
+        kind: 'moved-deleted-remote',
+        winnerParentId: r.parentId,
+        winnerSide: 'remote',
+        base: b.node,
+        local: null,
+        remote: r.node,
+        baseHash: b.hash,
+        localHash: '',
+        remoteHash: r.hash,
+      })
+      markAncestors(bIdx.ancestors, id, b.parentId)
+      markAncestors(rIdx.ancestors, id, r.parentId)
+    } else if (!b && l && r && l.parentId !== r.parentId) {
+      movePlans.set(id, {
+        blockId: id,
+        kind: 'duplicate-insert-conflict',
+        winnerParentId: l.parentId,
+        winnerSide: 'local',
+        base: null,
+        local: l.node,
+        remote: r.node,
+        baseHash: '',
+        localHash: l.hash,
+        remoteHash: r.hash,
+      })
+      markAncestors(lIdx.ancestors, id, l.parentId)
+      markAncestors(rIdx.ancestors, id, r.parentId)
+    }
+  }
+
+  return {
+    baseGlobal: bIdx.entries,
+    localGlobal: lIdx.entries,
+    remoteGlobal: rIdx.entries,
+    movePlans,
+    forceRecurseContainerIds,
+    emittedGlobalIds: new Set<string>(),
+    reportedConflictIds: new Set<string>(),
+  }
+}
+
+function rewriteInsertedSubtree(
+  node: EditorNode,
+  side: 'local' | 'remote',
+  conflicts: EditorDocConflict[],
+  changedBlockIds: string[],
+  moveCtx: MergeMoveContext,
+): EditorNode | null {
+  if (moveCtx.movePlans.size === 0) return cloneEditorNode(node)
+  const clone = cloneEditorNode(node)
+  if (!Array.isArray(clone.content) || clone.content.length === 0) return clone
+
+  const parentId = editorNodeBlockId(clone)
+  const nextKids: EditorNode[] = []
+  let changed = false
+  for (const child of clone.content) {
+    const childId = editorNodeBlockId(child)
+    if (childId) {
+      const plan = moveCtx.movePlans.get(childId)
+      if (plan) {
+        changed = true
+        if (
+          plan.winnerParentId !== parentId ||
+          (plan.winnerSide !== 'both' && plan.winnerSide !== side) ||
+          moveCtx.emittedGlobalIds.has(childId)
+        ) {
+          continue
+        }
+        moveCtx.emittedGlobalIds.add(childId)
+        nextKids.push(resolveMovedPlanNode(plan, conflicts, changedBlockIds, moveCtx))
+        changedBlockIds.push(childId)
+        continue
+      }
+      if (moveCtx.emittedGlobalIds.has(childId)) {
+        changed = true
+        continue
+      }
+      moveCtx.emittedGlobalIds.add(childId)
+    }
+    const rewrittenChild = rewriteInsertedSubtree(child, side, conflicts, changedBlockIds, moveCtx)
+    if (rewrittenChild) {
+      if (rewrittenChild !== child) changed = true
+      nextKids.push(rewrittenChild)
+    } else {
+      changed = true
+    }
+  }
+
+  if (!changed) return clone
+  return { ...clone, content: ensureNonEmptyContainer(clone, nextKids) }
+}
+
+function resolveMovedPlanNode(
+  plan: CrossContainerMovePlan,
+  conflicts: EditorDocConflict[],
+  changedBlockIds: string[],
+  moveCtx: MergeMoveContext,
+): EditorNode {
+  if (plan.kind === 'both-moved-conflict') {
+    if (!moveCtx.reportedConflictIds.has(plan.blockId)) {
+      conflicts.push({
+        blockId: plan.blockId,
+        reason: 'both-modified',
+        base: plan.base,
+        local: plan.local,
+        remote: plan.remote,
+      })
+      moveCtx.reportedConflictIds.add(plan.blockId)
+    }
+    return rewriteInsertedSubtree(plan.local!, 'local', conflicts, changedBlockIds, moveCtx) ?? cloneEditorNode(plan.local!)
+  }
+  if (plan.kind === 'moved-deleted-local') {
+    if (!moveCtx.reportedConflictIds.has(plan.blockId)) {
+      conflicts.push({
+        blockId: plan.blockId,
+        reason: 'modified-deleted',
+        base: plan.base,
+        local: plan.local,
+        remote: null,
+      })
+      moveCtx.reportedConflictIds.add(plan.blockId)
+    }
+    return rewriteInsertedSubtree(plan.local!, 'local', conflicts, changedBlockIds, moveCtx) ?? cloneEditorNode(plan.local!)
+  }
+  if (plan.kind === 'moved-deleted-remote') {
+    if (!moveCtx.reportedConflictIds.has(plan.blockId)) {
+      conflicts.push({
+        blockId: plan.blockId,
+        reason: 'modified-deleted',
+        base: plan.base,
+        local: null,
+        remote: plan.remote,
+      })
+      moveCtx.reportedConflictIds.add(plan.blockId)
+    }
+    return rewriteInsertedSubtree(plan.remote!, 'remote', conflicts, changedBlockIds, moveCtx) ?? cloneEditorNode(plan.remote!)
+  }
+  if (plan.kind === 'duplicate-insert-conflict') {
+    if (!moveCtx.reportedConflictIds.has(plan.blockId)) {
+      conflicts.push({
+        blockId: plan.blockId,
+        reason: 'both-modified',
+        base: null,
+        local: plan.local,
+        remote: plan.remote,
+      })
+      moveCtx.reportedConflictIds.add(plan.blockId)
+    }
+    return rewriteInsertedSubtree(plan.local!, 'local', conflicts, changedBlockIds, moveCtx) ?? cloneEditorNode(plan.local!)
+  }
+
+  return mergeThreeWayNode(
+    plan.blockId,
+    plan.base!,
+    plan.local!,
+    plan.remote!,
+    plan.baseHash,
+    plan.localHash,
+    plan.remoteHash,
+    conflicts,
+    changedBlockIds,
+    moveCtx,
+  )
+}
+
+function mergeThreeWayNode(
+  id: string,
+  baseNode: EditorNode,
+  localNode: EditorNode,
+  remoteNode: EditorNode,
+  bHash: string,
+  lHash: string,
+  rHash: string,
+  conflicts: EditorDocConflict[],
+  changedBlockIds: string[],
+  moveCtx: MergeMoveContext,
+): EditorNode {
+  const canRecurse =
+    RECURSIVE_MERGE_CONTAINERS.has(baseNode.type) &&
+    localNode.type === baseNode.type &&
+    remoteNode.type === baseNode.type &&
+    Array.isArray(baseNode.content) &&
+    Array.isArray(localNode.content) &&
+    Array.isArray(remoteNode.content)
+
+  const mustRecurse = canRecurse && moveCtx.forceRecurseContainerIds.has(id)
+
+  if (!mustRecurse) {
+    if (lHash === rHash) {
+      return cloneEditorNode(localNode)
+    }
+    if (lHash === bHash) {
+      changedBlockIds.push(id)
+      return cloneEditorNode(remoteNode)
+    }
+    if (rHash === bHash) {
+      changedBlockIds.push(id)
+      return cloneEditorNode(localNode)
+    }
+  }
+
+  if (canRecurse) {
+    const bAttrSig = stableNodeJson(baseNode.attrs ?? {})
+    const lAttrSig = stableNodeJson(localNode.attrs ?? {})
+    const rAttrSig = stableNodeJson(remoteNode.attrs ?? {})
+    const attrsConflict = lAttrSig !== rAttrSig && lAttrSig !== bAttrSig && rAttrSig !== bAttrSig
+    const mergedAttrs =
+      lAttrSig === bAttrSig
+        ? cloneEditorNode(remoteNode.attrs ?? {})
+        : cloneEditorNode(localNode.attrs ?? {})
+    const mergedKids = ensureNonEmptyContainer(
+      baseNode,
+      mergeNodeListsRecursive(
+        baseNode.content!,
+        localNode.content!,
+        remoteNode.content!,
+        conflicts,
+        changedBlockIds,
+        moveCtx,
+        id,
+      ),
+    )
+    if (attrsConflict) {
+      conflicts.push({ blockId: id, reason: 'both-modified', base: baseNode, local: localNode, remote: remoteNode })
+      moveCtx.reportedConflictIds.add(id)
+    }
+    return { ...cloneEditorNode(baseNode), attrs: mergedAttrs, content: mergedKids }
+  }
+
+  conflicts.push({ blockId: id, reason: 'both-modified', base: baseNode, local: localNode, remote: remoteNode })
+  moveCtx.reportedConflictIds.add(id)
+  return cloneEditorNode(localNode)
+}
+
+function deduplicateMergedTree(
+  nodes: EditorNode[],
+  conflicts: EditorDocConflict[],
+  moveCtx: MergeMoveContext,
+): EditorNode[] {
+  const seen = new Set<string>()
+  const walk = (list: EditorNode[], parentNode?: EditorNode): EditorNode[] => {
+    const out: EditorNode[] = []
+    for (const node of list) {
+      const id = editorNodeBlockId(node)
+      if (id) {
+        if (seen.has(id)) {
+          if (!moveCtx.reportedConflictIds.has(id)) {
+            conflicts.push({
+              blockId: id,
+              reason: 'both-modified',
+              base: moveCtx.baseGlobal.get(id)?.node ?? null,
+              local: moveCtx.localGlobal.get(id)?.node ?? null,
+              remote: moveCtx.remoteGlobal.get(id)?.node ?? null,
+            })
+            moveCtx.reportedConflictIds.add(id)
+          }
+          continue
+        }
+        seen.add(id)
+      }
+      if (Array.isArray(node.content)) {
+        const nextKids = walk(node.content, node)
+        out.push({ ...node, content: nextKids })
+      } else {
+        out.push(node)
+      }
+    }
+    return parentNode ? ensureNonEmptyContainer(parentNode, out) : out
+  }
+  return walk(nodes)
+}
+
 function mergeNodeListsRecursive(
   baseList: readonly EditorNode[],
   localList: readonly EditorNode[],
   remoteList: readonly EditorNode[],
   conflicts: EditorDocConflict[],
   changedBlockIds: string[],
+  moveCtx: MergeMoveContext,
+  curParentId = '',
 ): EditorNode[] {
   const mapById = (nodes: readonly EditorNode[]) => {
     const map = new Map<string, { node: EditorNode; index: number; hash: string }>()
@@ -2313,23 +3382,54 @@ function mergeNodeListsRecursive(
   const mergedContent: EditorNode[] = []
   const emittedIds = new Set<string>()
 
+  const emitInsertedNode = (node: EditorNode, side: 'local' | 'remote') => {
+    const id = editorNodeBlockId(node)
+    if (id && (emittedIds.has(id) || moveCtx.emittedGlobalIds.has(id))) return
+
+    const plan = id ? moveCtx.movePlans.get(id) : undefined
+    if (plan) {
+      if (plan.winnerParentId !== curParentId) return
+      if (plan.winnerSide !== 'both' && plan.winnerSide !== side) return
+      const resolved = resolveMovedPlanNode(plan, conflicts, changedBlockIds, moveCtx)
+      emittedIds.add(id)
+      moveCtx.emittedGlobalIds.add(id)
+      mergedContent.push(resolved)
+      changedBlockIds.push(id)
+      return
+    }
+
+    if (id && !moveCtx.baseGlobal.has(id) && moveCtx.localGlobal.has(id) && moveCtx.remoteGlobal.has(id)) {
+      const lEntry = moveCtx.localGlobal.get(id)!
+      const rEntry = moveCtx.remoteGlobal.get(id)!
+      if (lEntry.hash !== rEntry.hash) {
+        if (!moveCtx.reportedConflictIds.has(id)) {
+          conflicts.push({ blockId: id, reason: 'both-modified', base: null, local: lEntry.node, remote: rEntry.node })
+          moveCtx.reportedConflictIds.add(id)
+        }
+        emittedIds.add(id)
+        moveCtx.emittedGlobalIds.add(id)
+        const kept = rewriteInsertedSubtree(lEntry.node, 'local', conflicts, changedBlockIds, moveCtx)
+        if (kept) mergedContent.push(kept)
+        changedBlockIds.push(id)
+        return
+      }
+    }
+
+    const rewritten = rewriteInsertedSubtree(node, side, conflicts, changedBlockIds, moveCtx)
+    if (!rewritten) return
+    if (id) {
+      emittedIds.add(id)
+      moveCtx.emittedGlobalIds.add(id)
+      changedBlockIds.push(id)
+    }
+    mergedContent.push(rewritten)
+  }
+
   const emitBucket = (anchor: string) => {
     const rList = remoteIns.get(anchor) ?? []
     const lList = localIns.get(anchor) ?? []
-    for (const node of rList) {
-      const id = editorNodeBlockId(node)
-      if (emittedIds.has(id)) continue
-      emittedIds.add(id)
-      mergedContent.push(cloneEditorNode(node))
-      changedBlockIds.push(id)
-    }
-    for (const node of lList) {
-      const id = editorNodeBlockId(node)
-      if (emittedIds.has(id)) continue
-      emittedIds.add(id)
-      mergedContent.push(cloneEditorNode(node))
-      changedBlockIds.push(id)
-    }
+    for (const node of rList) emitInsertedNode(node, 'remote')
+    for (const node of lList) emitInsertedNode(node, 'local')
   }
 
   emitBucket('')
@@ -2341,68 +3441,54 @@ function mergeNodeListsRecursive(
     const r = remoteMap.get(id)
 
     if (l && r) {
-      if (l.hash === r.hash) {
-        mergedContent.push(cloneEditorNode(l.node))
-        emittedIds.add(id)
-      } else if (l.hash === bHash) {
-        mergedContent.push(cloneEditorNode(r.node))
-        emittedIds.add(id)
+      const mergedNode = mergeThreeWayNode(
+        id,
+        baseNode,
+        l.node,
+        r.node,
+        bHash,
+        l.hash,
+        r.hash,
+        conflicts,
+        changedBlockIds,
+        moveCtx,
+      )
+      mergedContent.push(mergedNode)
+      emittedIds.add(id)
+      if (id) moveCtx.emittedGlobalIds.add(id)
+    } else if (!l && !r) {
+      // Both deleted or moved out -> drop from this parent
+    } else if (!l && r) {
+      const movePlan = moveCtx.movePlans.get(id)
+      if (movePlan && movePlan.winnerParentId !== curParentId) {
         changedBlockIds.push(id)
       } else if (r.hash === bHash) {
-        mergedContent.push(cloneEditorNode(l.node))
-        emittedIds.add(id)
-        changedBlockIds.push(id)
-      } else if (
-        RECURSIVE_MERGE_CONTAINERS.has(baseNode.type) &&
-        l.node.type === baseNode.type &&
-        r.node.type === baseNode.type &&
-        Array.isArray(baseNode.content) &&
-        Array.isArray(l.node.content) &&
-        Array.isArray(r.node.content)
-      ) {
-        // Recursive 3-way merge for container blocks (columns / column / table / tableCell / slide / blockquote / list)
-        const bAttrSig = stableNodeJson(baseNode.attrs ?? {})
-        const lAttrSig = stableNodeJson(l.node.attrs ?? {})
-        const rAttrSig = stableNodeJson(r.node.attrs ?? {})
-        const attrsConflict = lAttrSig !== rAttrSig && lAttrSig !== bAttrSig && rAttrSig !== bAttrSig
-        const mergedAttrs =
-          lAttrSig === bAttrSig
-            ? cloneEditorNode(r.node.attrs ?? {})
-            : cloneEditorNode(l.node.attrs ?? {})
-        const mergedKids = mergeNodeListsRecursive(
-          baseNode.content,
-          l.node.content,
-          r.node.content,
-          conflicts,
-          changedBlockIds,
-        )
-        if (attrsConflict) {
-          conflicts.push({ blockId: id, reason: 'both-modified', base: baseNode, local: l.node, remote: r.node })
-        }
-        mergedContent.push({ ...cloneEditorNode(baseNode), attrs: mergedAttrs, content: mergedKids })
-        emittedIds.add(id)
-      } else {
-        conflicts.push({ blockId: id, reason: 'both-modified', base: baseNode, local: l.node, remote: r.node })
-        mergedContent.push(cloneEditorNode(l.node))
-        emittedIds.add(id)
-      }
-    } else if (!l && !r) {
-      // Both deleted -> drop
-    } else if (!l && r) {
-      if (r.hash === bHash) {
         changedBlockIds.push(id)
       } else {
         conflicts.push({ blockId: id, reason: 'modified-deleted', base: baseNode, local: null, remote: r.node })
-        mergedContent.push(cloneEditorNode(r.node))
-        emittedIds.add(id)
+        moveCtx.reportedConflictIds.add(id)
+        const kept = rewriteInsertedSubtree(r.node, 'remote', conflicts, changedBlockIds, moveCtx)
+        if (kept) {
+          mergedContent.push(kept)
+          emittedIds.add(id)
+          if (id) moveCtx.emittedGlobalIds.add(id)
+        }
       }
     } else if (l && !r) {
-      if (l.hash === bHash) {
+      const movePlan = moveCtx.movePlans.get(id)
+      if (movePlan && movePlan.winnerParentId !== curParentId) {
+        changedBlockIds.push(id)
+      } else if (l.hash === bHash) {
         changedBlockIds.push(id)
       } else {
         conflicts.push({ blockId: id, reason: 'modified-deleted', base: baseNode, local: l.node, remote: null })
-        mergedContent.push(cloneEditorNode(l.node))
-        emittedIds.add(id)
+        moveCtx.reportedConflictIds.add(id)
+        const kept = rewriteInsertedSubtree(l.node, 'local', conflicts, changedBlockIds, moveCtx)
+        if (kept) {
+          mergedContent.push(kept)
+          emittedIds.add(id)
+          if (id) moveCtx.emittedGlobalIds.add(id)
+        }
       }
     }
 
@@ -2417,6 +3503,9 @@ function mergeNodeListsRecursive(
  *
  * - Non-overlapping block edits (including concurrent edits inside different columns or table cells!)
  *   merge automatically with ZERO data loss and ZERO false conflicts.
+ * - Cross-container block moves are tracked globally so moving a block while the other side edits it
+ *   keeps the moved location with the content edit (zero duplication!), and conflicting cross-container
+ *   moves emit a `both-modified` conflict with a deduplicated `mergedPreview`.
  * - Independent insertions at different positions are both preserved.
  * - Independent deletions are honored unless the other side modified the deleted block.
  * - True same-block concurrent edits return structured `conflicts` + a non-destructive
@@ -2430,7 +3519,17 @@ export function mergeEditorDocs(baseRaw: EditorDoc, localRaw: EditorDoc, remoteR
 
   const conflicts: EditorDocConflict[] = []
   const changedBlockIds: string[] = []
-  const mergedContent = mergeNodeListsRecursive(base.content, local.content, remote.content, conflicts, changedBlockIds)
+  const moveCtx = buildMergeMoveContext(base.content, local.content, remote.content, '')
+  const rawMergedContent = mergeNodeListsRecursive(
+    base.content,
+    local.content,
+    remote.content,
+    conflicts,
+    changedBlockIds,
+    moveCtx,
+    '',
+  )
+  const mergedContent = deduplicateMergedTree(rawMergedContent, conflicts, moveCtx)
 
   const mergedDoc: EditorDoc = { type: 'doc', content: mergedContent }
   if (conflicts.length > 0) {
@@ -2471,6 +3570,8 @@ export type EditorDocPatch = {
   order?: string[]
   /** Base content hashes for updated/removed blocks so server can 3-way merge without receiving baseDoc */
   baseHashes?: Record<string, string>
+  /** Base container snapshots ONLY for updated recursive container blocks so server can 3-way merge nested children */
+  baseNodes?: Record<string, EditorNode>
 }
 
 export function isEditorDocPatch(value: unknown): value is EditorDocPatch {
@@ -2504,6 +3605,7 @@ export function computeEditorDocPatch(baseRaw: EditorDoc, nextRaw: EditorDoc): E
   const update: Record<string, EditorNode> = {}
   const insert: Array<{ after: string; node: EditorNode }> = []
   const baseHashes: Record<string, string> = {}
+  const baseNodes: Record<string, EditorNode> = {}
 
   let prevId = ''
   for (const node of next.content) {
@@ -2520,6 +3622,9 @@ export function computeEditorDocPatch(baseRaw: EditorDoc, nextRaw: EditorDoc): E
       if (nextHash !== prevHash) {
         update[id] = cloneEditorNode(node)
         baseHashes[id] = prevHash
+        if (RECURSIVE_MERGE_CONTAINERS.has(prev.node.type) && node.type === prev.node.type) {
+          baseNodes[id] = cloneEditorNode(prev.node)
+        }
       }
     }
     prevId = id
@@ -2546,6 +3651,7 @@ export function computeEditorDocPatch(baseRaw: EditorDoc, nextRaw: EditorDoc): E
   if (remove.length > 0) patch.remove = remove
   if (reordered) patch.order = nextOrder
   if (Object.keys(baseHashes).length > 0) patch.baseHashes = baseHashes
+  if (Object.keys(baseNodes).length > 0) patch.baseNodes = baseNodes
   return patch
 }
 
@@ -2553,7 +3659,8 @@ export function computeEditorDocPatch(baseRaw: EditorDoc, nextRaw: EditorDoc): E
  * Apply an `EditorDocPatch` onto `remoteRaw`.
  * - When `strictMerge` is `false` (version matches), applies deterministically in O(blocks).
  * - When `strictMerge` is `true` (concurrent edit bumped version), performs block-level 3-way merge
- *   using `patch.baseHashes` without needing the client to upload `baseDoc`.
+ *   using `patch.baseHashes` (and recursive container 3-way merge using `patch.baseNodes` when present)
+ *   without needing the client to upload `baseDoc`.
  */
 export function applyEditorDocPatch(
   remoteRaw: EditorDoc,
@@ -2566,6 +3673,7 @@ export function applyEditorDocPatch(
   const removeSet = new Set(patch.remove ?? [])
   const inserts = patch.insert ?? []
   const baseHashes = patch.baseHashes ?? {}
+  const baseNodes = patch.baseNodes ?? {}
 
   const conflicts: EditorDocConflict[] = []
   const changedBlockIds: string[] = []
@@ -2599,8 +3707,38 @@ export function applyEditorDocPatch(
           nextNodes.push(localNode)
           if (localHash !== remoteHash) changedBlockIds.push(id)
         } else {
-          conflicts.push({ blockId: id, reason: 'both-modified', base: null, local: localNode, remote: remoteNode })
-          nextNodes.push(localNode)
+          const baseNode = baseNodes[id]
+          if (
+            baseNode &&
+            RECURSIVE_MERGE_CONTAINERS.has(remoteNode.type) &&
+            baseNode.type === remoteNode.type &&
+            localNode.type === remoteNode.type &&
+            Array.isArray(baseNode.content) &&
+            Array.isArray(localNode.content) &&
+            Array.isArray(remoteNode.content)
+          ) {
+            const moveCtx = buildMergeMoveContext([baseNode], [localNode], [remoteNode], '')
+            const mergedNode = mergeThreeWayNode(
+              id,
+              baseNode,
+              localNode,
+              remoteNode,
+              stableNodeJson(baseNode),
+              stableNodeJson(localNode),
+              stableNodeJson(remoteNode),
+              conflicts,
+              changedBlockIds,
+              moveCtx,
+            )
+            const deduped = deduplicateMergedTree([mergedNode], conflicts, moveCtx)[0] ?? mergedNode
+            nextNodes.push(deduped)
+            if (blockContentHash(deduped) !== remoteHash && !changedBlockIds.includes(id)) {
+              changedBlockIds.push(id)
+            }
+          } else {
+            conflicts.push({ blockId: id, reason: 'both-modified', base: baseNode ?? null, local: localNode, remote: remoteNode })
+            nextNodes.push(localNode)
+          }
         }
       }
       continue
@@ -2613,7 +3751,7 @@ export function applyEditorDocPatch(
   for (const [id, localNode] of Object.entries(updateMap)) {
     if (handledUpdates.has(id)) continue
     if (strict) {
-      conflicts.push({ blockId: id, reason: 'modified-deleted', base: null, local: localNode, remote: null })
+      conflicts.push({ blockId: id, reason: 'modified-deleted', base: baseNodes[id] ?? null, local: localNode, remote: null })
     }
     nextNodes.push(localNode)
     changedBlockIds.push(id)
@@ -2625,7 +3763,22 @@ export function applyEditorDocPatch(
     for (const item of inserts) {
       const node = item.node
       const id = editorNodeBlockId(node)
-      if (id && existingIds.has(id)) continue
+      if (id && existingIds.has(id)) {
+        const existingIdx = nextNodes.findIndex((candidate) => editorNodeBlockId(candidate) === id)
+        if (existingIdx >= 0) {
+          const existing = nextNodes[existingIdx]!
+          const existingHash = blockContentHash(existing)
+          const incomingHash = blockContentHash(node)
+          if (!strict) {
+            nextNodes[existingIdx] = node
+            if (existingHash !== incomingHash) changedBlockIds.push(id)
+          } else if (existingHash !== incomingHash) {
+            conflicts.push({ blockId: id, reason: 'both-modified', base: null, local: node, remote: existing })
+            nextNodes[existingIdx] = node
+          }
+        }
+        continue
+      }
       if (id) {
         existingIds.add(id)
         changedBlockIds.push(id)
