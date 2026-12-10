@@ -160,9 +160,13 @@ export class McpService extends Service {
   private tenantServers: TenantStateMap<Map<string, ServerState>>
   private allBuckets = new Set<Map<string, ServerState>>()
   private workspaceConfigs = new BoundedMap<string, Map<string, McpServerConfig>>(MAX_WORKSPACE_CONFIGS_CACHE)
+  private workspaceConfigsHits = 0
+  private workspaceConfigsMisses = 0
   private workspaceRevisions = new Map<string, number>()
   private bucketRevisions = new WeakMap<Map<string, ServerState>, number>()
   private userEnabledCache = new BoundedMap<string, Map<string, boolean>>(MAX_USER_ENABLED_CACHE)
+  private userEnabledCacheHits = 0
+  private userEnabledCacheMisses = 0
   private configPath: string
 
   constructor(ctx: Context) {
@@ -224,10 +228,14 @@ export class McpService extends Service {
         obs.registerCacheStat('mcp.workspaceConfigs', () => ({
           size: this.workspaceConfigs.size,
           maxSize: this.workspaceConfigs.maxSize,
+          hits: this.workspaceConfigsHits,
+          misses: this.workspaceConfigsMisses,
         })),
         obs.registerCacheStat('mcp.userEnabledCache', () => ({
           size: this.userEnabledCache.size,
           maxSize: this.userEnabledCache.maxSize,
+          hits: this.userEnabledCacheHits,
+          misses: this.userEnabledCacheMisses,
         })),
       ]
       detachObs = () => {
@@ -292,7 +300,11 @@ export class McpService extends Service {
   private loadUserEnabledMap(wsId: string, accountId: string): Map<string, boolean> {
     const key = `${wsId}\0${accountId}`
     const hit = this.userEnabledCache.get(key)
-    if (hit) return hit
+    if (hit) {
+      this.userEnabledCacheHits += 1
+      return hit
+    }
+    this.userEnabledCacheMisses += 1
     const map = new Map<string, boolean>()
     const filePath = this.userEnabledFilePath(wsId, accountId)
     try {
@@ -412,7 +424,11 @@ export class McpService extends Service {
 
   private sharedConfigsFor(wsId: string): Map<string, McpServerConfig> {
     let map = this.workspaceConfigs.get(wsId)
-    if (map) return map
+    if (map) {
+      this.workspaceConfigsHits += 1
+      return map
+    }
+    this.workspaceConfigsMisses += 1
     map = new Map<string, McpServerConfig>()
     for (const config of readMcpConfig(this.currentConfigPath(wsId))) {
       if (config.id === 'echo') continue

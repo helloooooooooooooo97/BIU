@@ -202,3 +202,88 @@ test('MCP blank drafts across workspaces allocate globally unique ids without 40
     [idB],
   )
 })
+
+test('MCP reports hits and misses for workspaceConfigs and userEnabledCache via observability', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'biu-mcp-cache-stats-'))
+  tempDirs.push(dir)
+  process.env.BIU_ONLINE = '1'
+  process.env.BIU_HOME = dir
+  process.env.BIU_DATA_DIR = dir
+
+  const ctx = new Context()
+  const cacheProviders = new Map<string, () => { size: number; maxSize: number; hits?: number; misses?: number }>()
+  class FakeObservabilityService extends Service {
+    constructor(inner: Context) {
+      super(inner, 'observability')
+    }
+    registerGauge() {
+      return () => {}
+    }
+    registerCacheStat(
+      name: string,
+      fn: () => { size: number; maxSize: number; hits?: number; misses?: number },
+    ) {
+      cacheProviders.set(name, fn)
+      return () => {
+        cacheProviders.delete(name)
+      }
+    }
+  }
+  await ctx.plugin(FakeObservabilityService)
+
+  const db = new DatabaseService(ctx)
+  const collab = new CollabStore(openAndMigrateBiu(join(dir, 'biu.sqlite')))
+  class AccountBridge extends Service {
+    store = collab
+    authorization = collab.authorization
+    workspaceLocation = () => 'cloud' as const
+    constructor(inner: Context) {
+      super(inner, 'account')
+    }
+  }
+  await ctx.plugin(AccountBridge)
+
+  const mcp = new McpService(ctx)
+  db.register(mcpCollection(mcp))
+
+  const ada = collab.register('', Date.now(), 'secret1', 'mcp-cache-ada@example.com')
+  const workspace = collab.createWorkspace(ada.id, 'MCP Cache WS')
+  collab.setActive(ada.id, workspace.id)
+
+  const asAda = <T>(fn: () => T) =>
+    runWithRequestWorkspace(workspace.id, () => runWithAccount(ada.id, fn))
+
+  try {
+    const wsProvider = cacheProviders.get('mcp.workspaceConfigs')
+    const userProvider = cacheProviders.get('mcp.userEnabledCache')
+    assert.ok(wsProvider, 'mcp.workspaceConfigs stat provider should be registered')
+    assert.ok(userProvider, 'mcp.userEnabledCache stat provider should be registered')
+
+    assert.deepEqual(wsProvider(), { size: 0, maxSize: 256, hits: 0, misses: 0 })
+    assert.deepEqual(userProvider(), { size: 0, maxSize: 512, hits: 0, misses: 0 })
+
+    // Create a server -> cold miss on workspaceConfigs, followed by subsequent hits
+    await asAda(() =>
+      db.create('/mcp', [
+        { title: 'cache-srv', transport: 'http', url: 'https://cache.example.com/mcp', enabled: false },
+      ]),
+    )
+    const afterCreateWs = wsProvider()
+    assert.equal(afterCreateWs.size, 1)
+    assert.equal(afterCreateWs.misses, 1)
+    assert.ok((afterCreateWs.hits ?? 0) >= 1, `expected >= 1 workspaceConfigs hit, got ${afterCreateWs.hits}`)
+
+    // Trigger repeated reads of userEnabledCache via listServers()
+    const beforeUser = userProvider()
+    const hitsBefore = beforeUser.hits ?? 0
+    const missesBefore = beforeUser.misses ?? 0
+    asAda(() => mcp.listServers())
+    asAda(() => mcp.listServers())
+    const afterUser = userProvider()
+    assert.equal(afterUser.size, 1)
+    assert.equal(afterUser.misses, missesBefore === 0 ? 1 : missesBefore)
+    assert.ok((afterUser.hits ?? 0) > hitsBefore, `expected userEnabledCache hits to grow from ${hitsBefore}, got ${afterUser.hits}`)
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})

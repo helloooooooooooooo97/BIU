@@ -27,6 +27,8 @@ const staticCompressCache = new LRUCache<string, Buffer>({
   sizeCalculation: (buf) => Math.max(1, buf.byteLength),
 })
 const inFlightCompress = new Map<string, Promise<Buffer>>()
+let staticCompressHits = 0
+let staticCompressMisses = 0
 
 /** 解析 Accept-Encoding，优先 br，其次 gzip；显式 q=0 的编码跳过。 */
 export function negotiateEncoding(header: string | string[] | undefined): HttpEncoding | null {
@@ -96,20 +98,37 @@ export function mergeVaryHeader(
 
 export function getCachedCompressedPayload(cacheKey: string, encoding: HttpEncoding): Buffer | undefined {
   const fullKey = `${cacheKey}\0${encoding}`
-  return staticCompressCache.get(fullKey)
+  const cached = staticCompressCache.get(fullKey)
+  if (cached) {
+    staticCompressHits += 1
+    return cached
+  }
+  staticCompressMisses += 1
+  return undefined
 }
 
 export function clearStaticCompressCacheForTest() {
   staticCompressCache.clear()
   inFlightCompress.clear()
+  staticCompressHits = 0
+  staticCompressMisses = 0
 }
 
-export function getStaticCompressCacheStats(): { size: number; maxSize: number; bytes: number; maxBytes: number } {
+export function getStaticCompressCacheStats(): {
+  size: number
+  maxSize: number
+  bytes: number
+  maxBytes: number
+  hits: number
+  misses: number
+} {
   return {
     size: staticCompressCache.size,
     maxSize: MAX_STATIC_COMPRESS_CACHE,
     bytes: staticCompressCache.calculatedSize,
     maxBytes: MAX_STATIC_COMPRESS_BYTES,
+    hits: staticCompressHits,
+    misses: staticCompressMisses,
   }
 }
 
@@ -120,7 +139,11 @@ export function compressPayload(
 ): Buffer {
   if (opts.cacheKey) {
     const cached = staticCompressCache.get(opts.cacheKey)
-    if (cached) return cached
+    if (cached) {
+      staticCompressHits += 1
+      return cached
+    }
+    staticCompressMisses += 1
   }
   const compressed =
     encoding === 'br'
@@ -167,12 +190,18 @@ export function encodeHttpPayload(
 export async function compressPayloadAsync(
   data: Buffer,
   encoding: HttpEncoding,
-  opts: { cacheKey?: string; quality?: number } = {},
+  opts: { cacheKey?: string; quality?: number; skipMissCount?: boolean } = {},
 ): Promise<Buffer> {
   const cacheKey = opts.cacheKey
   if (cacheKey) {
     const cached = staticCompressCache.get(cacheKey)
-    if (cached) return cached
+    if (cached) {
+      staticCompressHits += 1
+      return cached
+    }
+    if (!opts.skipMissCount) {
+      staticCompressMisses += 1
+    }
     const existing = inFlightCompress.get(cacheKey)
     if (existing) return existing
   }
@@ -210,7 +239,7 @@ export async function encodeHttpPayloadAsync(
   data: Buffer,
   contentType: string,
   acceptEncoding: string | string[] | undefined,
-  opts: { cacheKey?: string; staticQuality?: number } = {},
+  opts: { cacheKey?: string; staticQuality?: number; skipMissCount?: boolean } = {},
 ): Promise<{ body: Buffer; encoding: HttpEncoding | null }> {
   if (data.length < COMPRESS_MIN_BYTES || !isCompressibleContentType(contentType)) {
     return { body: data, encoding: null }
@@ -220,6 +249,7 @@ export async function encodeHttpPayloadAsync(
   const compressed = await compressPayloadAsync(data, encoding, {
     cacheKey: opts.cacheKey ? `${opts.cacheKey}\0${encoding}` : undefined,
     quality: opts.staticQuality ?? 3,
+    skipMissCount: opts.skipMissCount,
   })
   if (compressed.length >= data.length) {
     return { body: data, encoding: null }

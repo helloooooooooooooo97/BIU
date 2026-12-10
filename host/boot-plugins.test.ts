@@ -2,7 +2,10 @@ import assert from 'node:assert/strict'
 import { resolve } from 'node:path'
 import { test } from 'vitest'
 import { Context } from 'cordis'
+import * as observabilityPlugin from '@biu/host-observability'
 import { resolveWorkspacePackageSpecifier, type CordisPluginEntry } from '@biu/host-plugin-loader'
+import { getObservabilityPort } from '@biu/host-runtime/ports'
+import { getSqliteObserver } from '@biu/host-storage/sqlite'
 import { loadAndRegisterHostPlugins, resolveConfiguredHostEntries } from './boot-plugins.ts'
 
 const REPO_ROOT = resolve(import.meta.dirname, '..')
@@ -113,4 +116,81 @@ test('workspace package resolver resolves all @biu/host-drivers-cloud entrypoint
   assert.ok(resolveWorkspacePackageSpecifier(REPO_ROOT, '@biu/host-drivers-cloud/s3')?.endsWith('/packages/host-drivers-cloud/src/host/s3-blob.ts'))
   assert.ok(resolveWorkspacePackageSpecifier(REPO_ROOT, '@biu/host-drivers-cloud/redis')?.endsWith('/packages/host-drivers-cloud/src/host/redis-realtime.ts'))
   assert.ok(resolveWorkspacePackageSpecifier(REPO_ROOT, '@biu/host-drivers-cloud/agent-dispatch')?.endsWith('/packages/host-drivers-cloud/src/host/redis-agent-dispatch.ts'))
+})
+
+test('loadAndRegisterHostPlugins wraps plugins registered after observability with boot:<id> obs context', async () => {
+  const ctx = new Context()
+  const invokedLabels: string[] = []
+  const observedInApply: Array<{ id: string; activeLabel: string | null }> = []
+
+  const entries: readonly CordisPluginEntry[] = [
+    { id: 'driver-sql', package: '@test/driver-sql', togglable: false, enabled: true },
+    { id: 'observability', package: '@test/observability', togglable: false, enabled: true },
+    { id: 'http', package: '@test/http', togglable: false, enabled: true },
+    { id: 'account', package: '@test/account', togglable: false, enabled: true },
+    { id: 'hub', package: '@test/hub', togglable: false, enabled: true },
+  ]
+
+  ctx.inject(['observability'], (obsCtx) => {
+    const obs = getObservabilityPort(obsCtx)!
+    const origRun = obs.runWithObsContext!.bind(obs)
+    obs.runWithObsContext = <T>(label: string, fn: () => T): T => {
+      invokedLabels.push(label)
+      return origRun(label, fn)
+    }
+  })
+
+  try {
+    const ids = await loadAndRegisterHostPlugins(ctx, REPO_ROOT, entries, async (_root, pkg) => {
+      if (pkg === '@test/observability') {
+        return {
+          name: 'observability',
+          apply(inner: Context) {
+            observabilityPlugin.apply(inner)
+            observedInApply.push({
+              id: 'observability',
+              activeLabel: getObservabilityPort(inner)?.currentObsContext?.() ?? null,
+            })
+          },
+        }
+      }
+      const id = pkg.replace('@test/', '')
+      return {
+        name: id,
+        apply(inner: Context) {
+          const obs = getObservabilityPort(inner)
+          observedInApply.push({
+            id,
+            activeLabel: obs?.currentObsContext?.() ?? null,
+          })
+          if (id === 'account') {
+            assert.ok(
+              observabilityPlugin.getActiveObsContexts().includes('boot:account'),
+              'boot:account must be visible in activeTasks while plugin registers',
+            )
+            getSqliteObserver()?.({ sql: 'SELECT id FROM accounts WHERE id = 1', op: 'get', durationMs: 2 })
+          }
+        },
+      }
+    })
+
+    assert.deepEqual(ids, ['driver-sql', 'observability', 'http', 'account', 'hub'])
+    assert.deepEqual(invokedLabels, ['boot:http', 'boot:account', 'boot:hub'])
+    assert.deepEqual(observedInApply, [
+      { id: 'driver-sql', activeLabel: null },
+      { id: 'observability', activeLabel: null },
+      { id: 'http', activeLabel: 'boot:http' },
+      { id: 'account', activeLabel: 'boot:account' },
+      { id: 'hub', activeLabel: 'boot:hub' },
+    ])
+
+    const obs = getObservabilityPort(ctx)!
+    assert.equal(obs.currentObsContext?.(), null)
+    const diag = obs.getDiagnostics('15m')
+    const bootSql = diag.sqlite.topHotSql?.find((q) => q.fingerprint.includes('accounts'))
+    assert.ok(bootSql, 'expected boot SQL query to be recorded')
+    assert.equal(bootSql.lastRoute, 'task:boot:account')
+  } finally {
+    await ctx.fiber.dispose()
+  }
 })

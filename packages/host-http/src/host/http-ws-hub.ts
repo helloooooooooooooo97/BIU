@@ -158,6 +158,8 @@ export class HttpWsHub {
   private socketMeta = new WeakMap<WebSocket, SocketMeta>()
   private socketAlive = new WeakMap<WebSocket, boolean>()
   private sessionReadCache = new Map<string, { allowed: boolean; expiresAt: number }>()
+  private sessionReadCacheHits = 0
+  private sessionReadCacheMisses = 0
   private sessionVisibilityCache = new Map<string, SessionVisibility>()
   private sessionTenantCache = new Map<string, { workspaceId: string; accountId: string; expiresAt: number }>()
   private recentlyValidatedTokens = new Map<string, { accountId: string; verifiedAt: number }>()
@@ -294,8 +296,13 @@ export class HttpWsHub {
     }
   }
 
-  getSessionReadCacheStats(): { size: number; maxSize: number } {
-    return { size: this.sessionReadCache.size, maxSize: SESSION_CACHE_MAX_ENTRIES }
+  getSessionReadCacheStats(): { size: number; maxSize: number; hits: number; misses: number } {
+    return {
+      size: this.sessionReadCache.size,
+      maxSize: SESSION_CACHE_MAX_ENTRIES,
+      hits: this.sessionReadCacheHits,
+      misses: this.sessionReadCacheMisses,
+    }
   }
 
   private dispatchBroadcast(type: string, payload: unknown, workspaceId?: string, accountId?: string) {
@@ -1016,7 +1023,11 @@ export class HttpWsHub {
     const key = `${workspaceId}\0${sessionId}\0${targetAccountId}`
     const now = Date.now()
     const cached = this.sessionReadCache.get(key)
-    if (cached && cached.expiresAt > now) return cached.allowed
+    if (cached && cached.expiresAt > now) {
+      this.sessionReadCacheHits += 1
+      return cached.allowed
+    }
+    this.sessionReadCacheMisses += 1
     let allowed = false
     try {
       allowed = runWithAccount(targetAccountId, () =>
