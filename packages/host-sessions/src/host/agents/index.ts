@@ -90,7 +90,12 @@ export class AgentsService extends Service {
     super(ctx, 'agents')
     ctx.effect(() => {
       const timer = setInterval(() => {
-        this.evictIdle()
+        const obs = getObservabilityPort(ctx)
+        if (obs?.runWithObsContext) {
+          obs.runWithObsContext('agents:idle-sweep', () => this.evictIdle())
+        } else {
+          this.evictIdle()
+        }
       }, AGENT_SWEEP_INTERVAL_MS)
       timer.unref()
       const offRevoked = ctx.on('tenant/revoked', (payload) => {
@@ -639,11 +644,19 @@ export const name = 'agents'
 export const inject = ['agentLoop', 'sessions', 'tools']
 
 export function apply(ctx: Context) {
-  const agents = new AgentsService(ctx)
-  // 无循环依赖地把"按 session 取 AgentHandle"的能力装进 SessionsService：
-  // agents 依赖 sessions（单向）；反向派工能力通过 sessions.installAgentFactory 回调注入。
-  ctx.sessions.installAgentFactory((id) => agents.create(id))
-  registerGoalTools(ctx)
+  const run = () => {
+    const agents = new AgentsService(ctx)
+    // 无循环依赖地把"按 session 取 AgentHandle"的能力装进 SessionsService：
+    // agents 依赖 sessions（单向）；反向派工能力通过 sessions.installAgentFactory 回调注入。
+    ctx.sessions.installAgentFactory((id) => agents.create(id))
+    registerGoalTools(ctx)
+  }
+  const obs = getObservabilityPort(ctx)
+  if (obs?.runWithObsContext) {
+    obs.runWithObsContext('boot:agents', run)
+  } else {
+    run()
+  }
 }
 
 function registerGoalTools(ctx: Context) {
