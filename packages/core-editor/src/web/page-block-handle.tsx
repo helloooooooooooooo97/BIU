@@ -8,7 +8,7 @@ import {
   Square2StackIcon,
   TrashIcon,
 } from '@heroicons/react/16/solid'
-import { HeadlessDismiss } from '@biu/biu-ui'
+import { HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'
 import { copyTextToClipboard } from '@biu/biu-ui/clipboard'
 import { getPick, rememberPickClipboard, type PickRef } from '@biu/core-pick/web'
 import { useT } from '@biu/public-i18n/react'

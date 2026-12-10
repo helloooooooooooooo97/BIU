@@ -13,7 +13,7 @@ import { EditorDetailSearch } from './editor-detail-search.tsx'
 import { EDITOR_DETAIL_TOOLS } from './editor-content-views.ts'
 import { patchPageFind } from './editor-view-state.ts'
 import { PAGE_EDITOR_STYLE } from './style.ts'
-import { TAG_TONE_ROSE } from '@biu/biu-ui'
+import { TAG_TONE_ROSE } from '@biu/biu-ui/tag-chip'
 
 afterEach(() => {
   cleanup()

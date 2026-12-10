@@ -11,7 +11,7 @@ import {
 } from '@biu/type-file-system'
 import { defaultContentSandboxSource } from '@biu/type-file-system/record-views'
 import type { RecordSandboxView } from '@biu/type-file-system/record-views'
-import { RenderBoundary } from '@biu/biu-ui'
+import { RenderBoundary } from '@biu/biu-ui/render-boundary'
 import { useT } from '@biu/public-i18n/react'
 import { EDITOR_I18N_NS, tEditor } from './locales/index.ts'
 const HostSourceEditor = lazy(() =>

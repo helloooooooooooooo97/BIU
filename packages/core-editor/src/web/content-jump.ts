@@ -13,7 +13,7 @@ import {
   type IndexedDoc,
 } from './comment-anchor.ts'
 import { editorHostIsLive } from './editor-live.ts'
-import { scrollOutlineTarget } from '@biu/biu-ui'
+import { scrollOutlineTarget } from './scroll-outline.ts'
 
 let pending: ContentJump | null = null
 let consumeTimer = 0

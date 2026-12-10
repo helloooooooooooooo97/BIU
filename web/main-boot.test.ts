@@ -78,6 +78,7 @@ describe('Two-tier boot partitioning & route-aware promotion', () => {
     const loaders = makeLoaders(FULL_PLUGIN_IDS)
     assert.deepEqual(routePromotedPluginIds('/pages').sort(), ['core-file-system', 'core-page'])
     assert.deepEqual(routePromotedPluginIds('/pages/doc-42?view=doc').sort(), ['core-file-system', 'core-page'])
+    assert.deepEqual(routePromotedPluginIds('/w/default/pages/record').sort(), ['core-file-system', 'core-page'])
 
     const { critical, deferred } = partitionBootLoaders(loaders, '/pages/doc-42')
     const critIds = critical.map((x) => x.id)
@@ -286,6 +287,85 @@ describe('Two-tier execution & frame-yield scheduling', () => {
       if (desc) Object.defineProperty(document, 'visibilityState', desc)
       else delete (document as unknown as Record<string, unknown>).visibilityState
     }
+  })
+
+  test('yieldToMain uses scheduler.yield() when available and waits for post-paint macrotask after rAF', async () => {
+    const order: string[] = []
+    const origScheduler = (globalThis as { scheduler?: unknown }).scheduler
+    const origRaf = globalThis.requestAnimationFrame
+    let schedCalls = 0
+    ;(globalThis as { scheduler?: unknown }).scheduler = {
+      yield: () => {
+        schedCalls += 1
+        order.push(`scheduler.yield:${schedCalls}`)
+        return Promise.resolve()
+      },
+    }
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      order.push('raf')
+      queueMicrotask(() => cb(16))
+      return 1
+    }) as typeof requestAnimationFrame
+    try {
+      await yieldToMain({ preferAnimationFrame: false })
+      assert.deepEqual(order, ['scheduler.yield:1'])
+
+      order.length = 0
+      await yieldToMain({ preferAnimationFrame: true })
+      assert.deepEqual(order, ['raf', 'scheduler.yield:2'])
+    } finally {
+      if (origScheduler === undefined) delete (globalThis as { scheduler?: unknown }).scheduler
+      else (globalThis as { scheduler?: unknown }).scheduler = origScheduler
+      globalThis.requestAnimationFrame = origRaf
+    }
+  })
+
+  test('runTwoTierBoot cooperatively time-slices Tier 0 when registration exceeds 16ms budget', async () => {
+    const events: string[] = []
+    const el = document.createElement('div')
+    let fakeClock = 0
+    const loaders = makeLoaders(['slots', 'app-modules', 'shell', 'ui-hub'])
+    const ctx = {
+      plugin: async (mod: unknown) => {
+        const pluginName = (mod as { name: string }).name
+        // Simulate a heavy synchronous plugin (>16ms) during Tier 0 registration
+        if (pluginName === 'slots') fakeClock += 22
+        else fakeClock += 4
+        events.push(`register:${pluginName}`)
+      },
+    }
+
+    await runTwoTierBoot({
+      ctx: ctx as unknown as Parameters<typeof runTwoTierBoot>[0]['ctx'],
+      el,
+      loaders,
+      pathname: '/',
+      now: () => fakeClock,
+      criticalSliceBudgetMs: 16,
+      yieldSlice: async () => {
+        events.push('tier0-slice-yield')
+      },
+      yieldFrame: async () => {
+        events.push('tier1-frame-yield')
+      },
+      onShellReady: () => {
+        events.push('shell-ready')
+      },
+      onBootComplete: () => {
+        events.push('boot-complete')
+      },
+    })
+
+    assert.deepEqual(events, [
+      'register:slots',
+      'tier0-slice-yield',
+      'register:app-modules',
+      'register:shell',
+      'shell-ready',
+      'tier1-frame-yield',
+      'register:ui-hub',
+      'boot-complete',
+    ])
   })
 
   test('registerProductionServiceWorker skips dev/test and registers /sw.js on load+idle in prod', () => {

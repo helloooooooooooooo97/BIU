@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from 're
 import type { Editor } from '@tiptap/core'
 import { BubbleMenu } from '@tiptap/react/menus'
 import { TrashIcon, SwatchIcon } from '@heroicons/react/16/solid'
-import { HeadlessPopover } from '@biu/biu-ui'
+import { HeadlessPopover } from '@biu/biu-ui/headless-popover'
 import { useT } from '@biu/public-i18n/react'
 import { WASH_TONES } from './color-swatches.ts'
 import { EDITOR_I18N_NS } from './locales/index.ts'

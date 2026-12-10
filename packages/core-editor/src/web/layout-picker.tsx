@@ -1,5 +1,5 @@
 import { useState, type MouseEvent, type ReactNode } from 'react'
-import { HeadlessPopover } from '@biu/biu-ui'
+import { HeadlessPopover } from '@biu/biu-ui/headless-popover'
 import { useT } from '@biu/public-i18n/react'
 import { EDITOR_I18N_NS } from './locales/index.ts'
 
