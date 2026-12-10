@@ -803,6 +803,7 @@ export class AuthSessionStore {
       const fresh = now >= cached.cachedAt && now - cached.cachedAt < TOKEN_AUTH_CACHE_TTL_MS
       const unexpired = !cached.expiresAt || cached.expiresAt > now
       if (fresh && unexpired && cached.authzMode === authzMode) {
+        this.core.tokenAuthCacheHits += 1
         if (cached.sessionId && (!cached.lastSeenAt || now - cached.lastSeenAt >= LAST_SEEN_TOUCH_MS)) {
           this.queueLastSeenTouch(cached.kind, cached.sessionId, now)
           cached.lastSeenAt = now
@@ -811,6 +812,7 @@ export class AuthSessionStore {
       }
       this.core.tokenAuthCache.delete(token)
     }
+    this.core.tokenAuthCacheMisses += 1
     const session = this.db
       .prepare(
         `SELECT a.id, a.name, a.email, a.avatar, a.created_at, a.must_change_password,
@@ -1009,16 +1011,10 @@ export class AuthSessionStore {
     if (!accountId && sessionRow?.account_id) accountId = sessionRow.account_id
     if (!accountId) {
       const preferredWs = this.core.activeWorkspaceId() || this.core.homeWorkspaceId()
-      const ownerRow = (
-        preferredWs
-          ? this.db
-              .prepare('SELECT owner_id FROM workspaces WHERE id = ? LIMIT 1')
-              .get(preferredWs)
-          : undefined
-      ) as { owner_id?: string } | undefined
+      const preferredOwnerId = preferredWs ? this.core.getWorkspaceOwnerId(preferredWs)?.trim() || '' : ''
       const fallbackRow = (
-        ownerRow?.owner_id
-          ? ownerRow
+        preferredOwnerId
+          ? { owner_id: preferredOwnerId }
           : this.db.prepare('SELECT owner_id FROM workspaces ORDER BY created_at LIMIT 1').get()
       ) as { owner_id?: string } | undefined
       accountId = String(fallbackRow?.owner_id ?? '').trim()

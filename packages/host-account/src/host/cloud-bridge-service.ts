@@ -12,7 +12,7 @@ import {
 import '@biu/host-runtime/tenant-state'
 import type { RouteContext } from '@biu/types/http'
 import { CollabError, type CollabStore } from './store.ts'
-import { setBounded } from './store-core.ts'
+import { setBounded, type CacheStatsSnapshot } from './store-core.ts'
 import type { AccountService, AccountSqliteDb } from './index.ts'
 
 export const WORKSPACE_PLACE_CACHE_MAX_ENTRIES = 4096
@@ -49,7 +49,11 @@ export function normalizeCloudOrigin(raw: string): string {
 export class DesktopCloudBridgeService extends Service implements CloudBridgePort {
   private cloudAvatars = new Map<string, string>()
   private readonly workspacePlaceCache = new Map<string, 'device' | 'cloud'>()
+  private workspacePlaceCacheHits = 0
+  private workspacePlaceCacheMisses = 0
   private readonly cloudConnectionCache = new Map<string, CloudConnection | null>()
+  private cloudConnectionCacheHits = 0
+  private cloudConnectionCacheMisses = 0
   private configuredOriginDbValue: string | undefined = undefined
   private readonly db: AccountSqliteDb
   private readonly store: CollabStore
@@ -100,12 +104,22 @@ export class DesktopCloudBridgeService extends Service implements CloudBridgePor
     })
   }
 
-  getWorkspacePlaceCacheStats(): { size: number; maxSize: number } {
-    return { size: this.workspacePlaceCache.size, maxSize: WORKSPACE_PLACE_CACHE_MAX_ENTRIES }
+  getWorkspacePlaceCacheStats(): CacheStatsSnapshot {
+    return {
+      size: this.workspacePlaceCache.size,
+      maxSize: WORKSPACE_PLACE_CACHE_MAX_ENTRIES,
+      hits: this.workspacePlaceCacheHits,
+      misses: this.workspacePlaceCacheMisses,
+    }
   }
 
-  getCloudConnectionCacheStats(): { size: number; maxSize: number } {
-    return { size: this.cloudConnectionCache.size, maxSize: CLOUD_CONNECTION_CACHE_MAX_ENTRIES }
+  getCloudConnectionCacheStats(): CacheStatsSnapshot {
+    return {
+      size: this.cloudConnectionCache.size,
+      maxSize: CLOUD_CONNECTION_CACHE_MAX_ENTRIES,
+      hits: this.cloudConnectionCacheHits,
+      misses: this.cloudConnectionCacheMisses,
+    }
   }
 
   invalidateWorkspacePlaceCache(workspaceId?: string): void {
@@ -145,8 +159,10 @@ export class DesktopCloudBridgeService extends Service implements CloudBridgePor
     const cleanId = String(localAccountId ?? '').trim()
     if (!cleanId) return null
     if (this.cloudConnectionCache.has(cleanId)) {
+      this.cloudConnectionCacheHits += 1
       return this.cloudConnectionCache.get(cleanId) ?? null
     }
+    this.cloudConnectionCacheMisses += 1
     const row = this.db
       .prepare(
         `SELECT local_account_id, origin, remote_account_id, remote_name, remote_email, token, connected_at
@@ -363,6 +379,7 @@ export class DesktopCloudBridgeService extends Service implements CloudBridgePor
     this.clearWorkspacePlace(workspaceId)
     this.db.prepare('DELETE FROM memberships WHERE workspace_id = ?').run(workspaceId)
     this.db.prepare('DELETE FROM workspaces WHERE id = ?').run(workspaceId)
+    this.store.invalidateWorkspaceCaches?.(workspaceId)
   }
 
   /** 断开当前连接，保留已配置的远程连接记录。 */
@@ -416,7 +433,11 @@ export class DesktopCloudBridgeService extends Service implements CloudBridgePor
     const wsId = String(workspaceId ?? '').trim()
     if (!wsId) return 'device'
     const cached = this.workspacePlaceCache.get(wsId)
-    if (cached !== undefined) return cached
+    if (cached !== undefined) {
+      this.workspacePlaceCacheHits += 1
+      return cached
+    }
+    this.workspacePlaceCacheMisses += 1
     const row = this.db.prepare('SELECT place FROM workspace_place WHERE workspace_id = ?').get(wsId) as
       | { place?: string }
       | undefined

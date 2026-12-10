@@ -37,6 +37,7 @@ export class WorkspaceMemberStore {
     }
     if (!ownTransaction) {
       write()
+      this.core.setWorkspaceOwnerCache(workspace.id, ownerId)
       return { ...workspace, role: 'owner' }
     }
     this.db.exec('BEGIN IMMEDIATE')
@@ -47,6 +48,7 @@ export class WorkspaceMemberStore {
       this.db.exec('ROLLBACK')
       throw error
     }
+    this.core.setWorkspaceOwnerCache(workspace.id, ownerId)
     return { ...workspace, role: 'owner' }
   }
 
@@ -511,12 +513,10 @@ export class WorkspaceMemberStore {
     if (actorRole === 'admin' && target.role === 'admin') throw new CollabError('管理员不能移除其他管理员', 403)
 
     // 确定离职资产归属接收人：显式指定（须为本空间有效成员）或默认转交给空间所有者，杜绝孤儿私密数据
-    const wsOwner = this.db.prepare('SELECT owner_id FROM workspaces WHERE id = ?').get(workspaceId) as
-      | { owner_id?: string }
-      | undefined
-    let transferTo = options.transferToAccountId?.trim() || wsOwner?.owner_id || actorId
+    const wsOwnerId = this.core.getWorkspaceOwnerId(workspaceId)?.trim() || ''
+    let transferTo = options.transferToAccountId?.trim() || wsOwnerId || actorId
     if (transferTo === accountId || !this.core.isMember(transferTo, workspaceId)) {
-      transferTo = wsOwner?.owner_id && wsOwner.owner_id !== accountId ? wsOwner.owner_id : actorId
+      transferTo = wsOwnerId && wsOwnerId !== accountId ? wsOwnerId : actorId
     }
 
     const ownedPolicies = this.db
@@ -627,6 +627,7 @@ export class WorkspaceMemberStore {
       this.core.invalidateMemberCache(workspaceId, actorId)
       this.core.invalidateMemberCache(workspaceId, accountId)
       this.core.authorization.invalidateWorkspace(workspaceId)
+      this.core.setWorkspaceOwnerCache(workspaceId, accountId)
       return this.members(accountId, workspaceId).find((row) => row.id === accountId)!
     }
     this.db
@@ -638,11 +639,8 @@ export class WorkspaceMemberStore {
   }
 
   workspaceOwnerId(workspaceId: string): string | null {
-    if (!workspaceId) return null
-    const row = this.db.prepare('SELECT owner_id FROM workspaces WHERE id = ?').get(workspaceId) as
-      | { owner_id?: string }
-      | undefined
-    return row?.owner_id?.trim() || null
+    const ownerId = this.core.getWorkspaceOwnerId(workspaceId)
+    return ownerId?.trim() || null
   }
 
   workspaceProfile(actorId: string) {
@@ -935,15 +933,17 @@ export class WorkspaceMemberStore {
         | undefined
     }
     if (!existing) {
+      const ownerId = input.ownerId || input.accountId
       try {
         this.db
           .prepare('INSERT INTO workspaces (id, name, owner_id, created_at, avatar) VALUES (?, ?, ?, ?, ?)')
-          .run(cleanId, name, input.ownerId || input.accountId, now, input.avatar ?? '')
+          .run(cleanId, name, ownerId, now, input.avatar ?? '')
       } catch {
         this.db
           .prepare('INSERT INTO workspaces (id, name, owner_id, created_at) VALUES (?, ?, ?, ?)')
-          .run(cleanId, name, input.ownerId || input.accountId, now)
+          .run(cleanId, name, ownerId, now)
       }
+      this.core.setWorkspaceOwnerCache(cleanId, ownerId)
       wrote = true
     } else if (input.avatar !== undefined) {
       if (existing.name !== name || (existing.avatar ?? '') !== input.avatar) {

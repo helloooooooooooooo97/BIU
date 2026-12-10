@@ -63,7 +63,22 @@ export type CachedMemberDisplay = {
   accountAvatar: string
 }
 
+export type CacheStatsSnapshot = {
+  size: number
+  maxSize: number
+  hits: number
+  misses: number
+}
+
+type PolicyWorkspacesState =
+  | null
+  | { kind: 'empty' }
+  | { kind: 'single'; workspaceId: string }
+  | { kind: 'multi' }
+
 export const HOT_CACHE_MAX_ENTRIES = 4096
+export const COLLECTION_POLICY_CACHE_MAX_ENTRIES = 512
+export const RECORD_POLICY_CACHE_MAX_ENTRIES = HOT_CACHE_MAX_ENTRIES * 2 + COLLECTION_POLICY_CACHE_MAX_ENTRIES
 export const TOKEN_AUTH_CACHE_MAX_ENTRIES = 2048
 export const TOKEN_AUTH_CACHE_TTL_MS = 5_000
 const ACTIVITY_FLUSH_MS = 50
@@ -115,6 +130,27 @@ export class StoreCore {
   readonly stateValueCache = new Map<string, string | null>()
   readonly accountActiveWorkspaceCache = new Map<string, string | null>()
   readonly tokenAuthCache = new Map<string, CachedTokenAuth>()
+  readonly workspaceOwnerCache = new Map<string, string | null>()
+  readonly recordTakenCache = new Map<string, boolean>()
+  readonly collectionHasOtherPolicyCache = new Map<string, boolean>()
+  readonly knownRecordPolicyCache = new Map<string, true>()
+  private policyWorkspacesState: PolicyWorkspacesState = null
+  memberRoleCacheHits = 0
+  memberRoleCacheMisses = 0
+  memberDisplayCacheHits = 0
+  memberDisplayCacheMisses = 0
+  accountBasicCacheHits = 0
+  accountBasicCacheMisses = 0
+  stateValueCacheHits = 0
+  stateValueCacheMisses = 0
+  accountActiveWorkspaceCacheHits = 0
+  accountActiveWorkspaceCacheMisses = 0
+  tokenAuthCacheHits = 0
+  tokenAuthCacheMisses = 0
+  workspaceOwnerCacheHits = 0
+  workspaceOwnerCacheMisses = 0
+  recordPolicyCacheHits = 0
+  recordPolicyCacheMisses = 0
   readonly membershipMineCache = new Map<string, Set<string>>()
   membershipAnyCache: Set<string> | null = null
   private pendingActivityLog: PendingActivityItem[] = []
@@ -142,6 +178,8 @@ export class StoreCore {
     this.authorization.onInvalidate((scope) => {
       if (!scope?.workspaceId) {
         this.permissionPolicyCache.clear()
+        this.workspaceOwnerCache.clear()
+        this.invalidateRecordPolicyCaches()
         this.invalidateMembershipCache()
       } else if (!scope.collection) {
         this.invalidateWorkspaceAuthCaches(scope.workspaceId)
@@ -149,6 +187,7 @@ export class StoreCore {
         if (scope.collection === '/agents' || scope.collection === '/workspace-permissions') {
           this.permissionPolicyCache.delete(scope.workspaceId)
         }
+        this.invalidateRecordPolicyCachesForCollection(scope.workspaceId, scope.collection, scope.recordId)
         this.invalidateMembershipCache(scope.workspaceId)
       }
     })
@@ -377,8 +416,10 @@ export class StoreCore {
 
   stateValue(key: string) {
     if (this.stateValueCache.has(key)) {
+      this.stateValueCacheHits += 1
       return this.stateValueCache.get(key) ?? null
     }
+    this.stateValueCacheMisses += 1
     const row = this.db.prepare('SELECT value FROM collab_state WHERE key = ?').get(key) as { value?: string } | undefined
     const value = row?.value || null
     setBounded(this.stateValueCache, key, value, HOT_CACHE_MAX_ENTRIES)
@@ -423,14 +464,197 @@ export class StoreCore {
     const cleanId = String(accountId ?? '').trim()
     if (!cleanId) return null
     if (this.accountActiveWorkspaceCache.has(cleanId)) {
+      this.accountActiveWorkspaceCacheHits += 1
       return this.accountActiveWorkspaceCache.get(cleanId) ?? null
     }
+    this.accountActiveWorkspaceCacheMisses += 1
     const row = this.db.prepare('SELECT active_workspace_id FROM accounts WHERE id = ?').get(cleanId) as
       | { active_workspace_id?: string }
       | undefined
     const value = row?.active_workspace_id || null
     setBounded(this.accountActiveWorkspaceCache, cleanId, value, HOT_CACHE_MAX_ENTRIES)
     return value
+  }
+
+  getWorkspaceOwnerId(workspaceId: string): string | null {
+    const wsId = String(workspaceId ?? '').trim()
+    if (!wsId) return null
+    if (this.workspaceOwnerCache.has(wsId)) {
+      this.workspaceOwnerCacheHits += 1
+      return this.workspaceOwnerCache.get(wsId) ?? null
+    }
+    this.workspaceOwnerCacheMisses += 1
+    const row = this.db.prepare('SELECT owner_id FROM workspaces WHERE id = ?').get(wsId) as
+      | { owner_id?: string | null }
+      | undefined
+    const ownerId = row ? String(row.owner_id ?? '') : null
+    setBounded(this.workspaceOwnerCache, wsId, ownerId, HOT_CACHE_MAX_ENTRIES)
+    return ownerId
+  }
+
+  setWorkspaceOwnerCache(workspaceId: string, ownerId: string) {
+    const wsId = String(workspaceId ?? '').trim()
+    if (!wsId) return
+    setBounded(this.workspaceOwnerCache, wsId, String(ownerId ?? ''), HOT_CACHE_MAX_ENTRIES)
+  }
+
+  invalidateWorkspaceOwnerCache(workspaceId?: string) {
+    if (workspaceId) {
+      this.workspaceOwnerCache.delete(workspaceId)
+    } else {
+      this.workspaceOwnerCache.clear()
+    }
+  }
+
+  hasKnownRecordPolicy(workspaceId: string, collection: string, recordId: string): boolean {
+    if (!workspaceId || !collection || !recordId) return false
+    const key = `${workspaceId}\0${collection}\0${recordId}`
+    if (this.knownRecordPolicyCache.has(key)) {
+      this.recordPolicyCacheHits += 1
+      return true
+    }
+    const mine = this.membershipMineCache.get(workspaceId)
+    if (mine?.has(`${collection}\t${recordId}`)) {
+      setBounded(this.knownRecordPolicyCache, key, true, HOT_CACHE_MAX_ENTRIES)
+      this.recordPolicyCacheHits += 1
+      return true
+    }
+    return false
+  }
+
+  isRecordTakenByOtherWorkspace(workspaceId: string, collection: string, recordId: string): boolean {
+    if (!workspaceId || !collection || !recordId) return false
+    let loadedWorkspacesState = false
+    if (this.policyWorkspacesState === null) {
+      loadedWorkspacesState = true
+      const rows = this.db
+        .prepare('SELECT DISTINCT workspace_id FROM resource_policies LIMIT 2')
+        .all() as Array<{ workspace_id: string }>
+      if (rows.length === 0) {
+        this.policyWorkspacesState = { kind: 'empty' }
+      } else if (rows.length === 1) {
+        this.policyWorkspacesState = { kind: 'single', workspaceId: rows[0]!.workspace_id }
+      } else {
+        this.policyWorkspacesState = { kind: 'multi' }
+      }
+    }
+    if (
+      this.policyWorkspacesState.kind === 'empty' ||
+      (this.policyWorkspacesState.kind === 'single' && this.policyWorkspacesState.workspaceId === workspaceId)
+    ) {
+      if (loadedWorkspacesState) this.recordPolicyCacheMisses += 1
+      else this.recordPolicyCacheHits += 1
+      return false
+    }
+
+    const colKey = `${workspaceId}\0${collection}`
+    const colHasOther = this.collectionHasOtherPolicyCache.get(colKey)
+    if (colHasOther === false) {
+      this.recordPolicyCacheHits += 1
+      return false
+    }
+
+    const recKey = `${workspaceId}\0${collection}\0${recordId}`
+    if (this.recordTakenCache.has(recKey)) {
+      this.recordPolicyCacheHits += 1
+      return this.recordTakenCache.get(recKey)!
+    }
+
+    this.recordPolicyCacheMisses += 1
+    if (colHasOther === undefined) {
+      const otherInCol = this.db
+        .prepare('SELECT 1 FROM resource_policies WHERE collection = ? AND workspace_id != ? LIMIT 1')
+        .get(collection, workspaceId)
+      if (!otherInCol) {
+        setBounded(this.collectionHasOtherPolicyCache, colKey, false, COLLECTION_POLICY_CACHE_MAX_ENTRIES)
+        return false
+      }
+      setBounded(this.collectionHasOtherPolicyCache, colKey, true, COLLECTION_POLICY_CACHE_MAX_ENTRIES)
+    }
+
+    const elsewhere = this.db
+      .prepare(
+        `SELECT 1 FROM resource_policies
+         WHERE collection = ? AND record_id = ? AND workspace_id != ? LIMIT 1`,
+      )
+      .get(collection, recordId, workspaceId)
+    const taken = Boolean(elsewhere)
+    setBounded(this.recordTakenCache, recKey, taken, HOT_CACHE_MAX_ENTRIES)
+    return taken
+  }
+
+  noteRecordPolicyAttached(workspaceId: string, collection: string, recordId: string) {
+    if (!workspaceId || !collection || !recordId) return
+    setBounded(this.knownRecordPolicyCache, `${workspaceId}\0${collection}\0${recordId}`, true, HOT_CACHE_MAX_ENTRIES)
+    this.invalidateRecordPolicyCachesForCollection(workspaceId, collection, recordId)
+  }
+
+  noteRecordPolicyDetached(workspaceId: string, collection: string, recordId: string) {
+    if (!workspaceId || !collection || !recordId) return
+    this.knownRecordPolicyCache.delete(`${workspaceId}\0${collection}\0${recordId}`)
+    this.policyWorkspacesState = null
+    this.dropOtherWorkspacePolicyCaches(workspaceId, collection, recordId)
+  }
+
+  invalidateRecordPolicyCaches() {
+    this.policyWorkspacesState = null
+    this.collectionHasOtherPolicyCache.clear()
+    this.recordTakenCache.clear()
+    this.knownRecordPolicyCache.clear()
+  }
+
+  invalidateRecordPolicyCachesForCollection(workspaceId: string, collection: string, recordId?: string) {
+    if (this.policyWorkspacesState !== null) {
+      if (this.policyWorkspacesState.kind === 'empty') {
+        this.policyWorkspacesState = { kind: 'single', workspaceId }
+      } else if (this.policyWorkspacesState.kind === 'single' && this.policyWorkspacesState.workspaceId !== workspaceId) {
+        this.policyWorkspacesState = { kind: 'multi' }
+      }
+    }
+    this.dropOtherWorkspacePolicyCaches(workspaceId, collection, recordId)
+  }
+
+  invalidateRemoteRecordPolicyCaches(workspaceId: string, collection: string, recordId?: string) {
+    this.policyWorkspacesState = null
+    this.dropOtherWorkspacePolicyCaches(workspaceId, collection, recordId)
+    if (recordId) {
+      this.knownRecordPolicyCache.delete(`${workspaceId}\0${collection}\0${recordId}`)
+      this.recordTakenCache.delete(`${workspaceId}\0${collection}\0${recordId}`)
+    } else {
+      const wsColPrefix = `${workspaceId}\0${collection}\0`
+      for (const key of this.knownRecordPolicyCache.keys()) {
+        if (key.startsWith(wsColPrefix)) this.knownRecordPolicyCache.delete(key)
+      }
+      for (const key of this.recordTakenCache.keys()) {
+        if (key.startsWith(wsColPrefix)) this.recordTakenCache.delete(key)
+      }
+    }
+    this.collectionHasOtherPolicyCache.delete(`${workspaceId}\0${collection}`)
+  }
+
+  private dropOtherWorkspacePolicyCaches(workspaceId: string, collection: string, recordId?: string) {
+    const wsPrefix = `${workspaceId}\0`
+    const colSuffix = `\0${collection}`
+    for (const key of this.collectionHasOtherPolicyCache.keys()) {
+      if (!key.startsWith(wsPrefix) && key.endsWith(colSuffix)) {
+        this.collectionHasOtherPolicyCache.delete(key)
+      }
+    }
+    if (recordId) {
+      const recSuffix = `\0${collection}\0${recordId}`
+      for (const key of this.recordTakenCache.keys()) {
+        if (!key.startsWith(wsPrefix) && key.endsWith(recSuffix)) {
+          this.recordTakenCache.delete(key)
+        }
+      }
+    } else {
+      const colInfix = `\0${collection}\0`
+      for (const key of this.recordTakenCache.keys()) {
+        if (!key.startsWith(wsPrefix) && key.includes(colInfix)) {
+          this.recordTakenCache.delete(key)
+        }
+      }
+    }
   }
 
   rememberActive(accountId: string, workspaceId: string) {
@@ -457,6 +681,8 @@ export class StoreCore {
     this.stateValueCache.clear()
     this.accountActiveWorkspaceCache.clear()
     this.tokenAuthCache.clear()
+    this.workspaceOwnerCache.clear()
+    this.invalidateRecordPolicyCaches()
     this.invalidateMembershipCache()
   }
 
@@ -513,8 +739,15 @@ export class StoreCore {
 
   invalidateWorkspaceAuthCaches(workspaceId: string) {
     this.permissionPolicyCache.delete(workspaceId)
+    this.workspaceOwnerCache.delete(workspaceId)
+    this.policyWorkspacesState = null
+    this.collectionHasOtherPolicyCache.clear()
+    this.recordTakenCache.clear()
     this.invalidateMembershipCache(workspaceId)
     const prefix = `${workspaceId}\0`
+    for (const key of this.knownRecordPolicyCache.keys()) {
+      if (key.startsWith(prefix)) this.knownRecordPolicyCache.delete(key)
+    }
     for (const key of this.memberRoleCache.keys()) {
       if (key.startsWith(prefix)) this.memberRoleCache.delete(key)
     }
@@ -566,8 +799,10 @@ export class StoreCore {
     const cleanId = String(accountId ?? '').trim()
     if (!cleanId) return null
     if (this.accountBasicCache.has(cleanId)) {
+      this.accountBasicCacheHits += 1
       return this.accountBasicCache.get(cleanId) ?? null
     }
+    this.accountBasicCacheMisses += 1
     const row = this.db
       .prepare(
         `SELECT id, name, COALESCE(email, '') AS email, COALESCE(avatar, '') AS avatar, created_at
@@ -607,10 +842,13 @@ export class StoreCore {
     }
     const key = `${wsId}\0${cleanId}`
     if (this.memberDisplayCache.has(key)) {
+      this.memberDisplayCacheHits += 1
       return this.memberDisplayCache.get(key) ?? null
     }
+    this.memberDisplayCacheMisses += 1
     // Fast negative path: if accountBasicCache already proved this account does not exist, avoid SQL entirely.
     if (this.accountBasicCache.has(cleanId) && this.accountBasicCache.get(cleanId) === null) {
+      this.accountBasicCacheHits += 1
       setBounded(this.memberDisplayCache, key, null, HOT_CACHE_MAX_ENTRIES)
       return null
     }
@@ -681,8 +919,10 @@ export class StoreCore {
   memberRole(accountId: string, workspaceId: string): WorkspaceRole | null {
     const key = `${workspaceId}\0${accountId}`
     if (this.memberRoleCache.has(key)) {
+      this.memberRoleCacheHits += 1
       return this.memberRoleCache.get(key) ?? null
     }
+    this.memberRoleCacheMisses += 1
     const row = this.db
       .prepare('SELECT role FROM workspace_members WHERE workspace_id = ? AND account_id = ?')
       .get(workspaceId, accountId) as { role?: string } | undefined

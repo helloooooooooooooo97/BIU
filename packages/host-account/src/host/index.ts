@@ -83,6 +83,7 @@ export function apply(ctx: Context, config: AccountConfig = {}) {
       try {
         if (workspaceId && collection) {
           // 集合/记录级变更：仅失效对应工作区+集合，绝不清空 tokenAuthCache / accountBasicCache 或其他租户缓存
+          account.store.invalidateRemoteRecordPolicyCaches(workspaceId, collection, recordId || undefined)
           account.store.authorization.invalidate(workspaceId, collection, recordId || undefined)
           if (permissionPolicy && collection !== '/agents' && collection !== '/workspace-permissions') {
             account.store.authorization.invalidate(workspaceId, '/workspace-permissions')
