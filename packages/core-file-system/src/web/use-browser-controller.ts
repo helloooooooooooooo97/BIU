@@ -916,6 +916,7 @@ export function useBrowserController(props: CollectionBrowserProps, dom: Browser
     hydratedDetail,
     contentGen: detailLoader.contentGen,
     contentVersions: detailLoader.contentVersions,
+    contentBaseDocs: detailLoader.contentBaseDocs,
     contentWriteQueueRef: detailLoader.contentWriteQueueRef,
     selectViewRef,
   })
@@ -1014,6 +1015,7 @@ export function useBrowserController(props: CollectionBrowserProps, dom: Browser
     quietUntil,
     contentGen: detailLoader.contentGen,
     contentVersions: detailLoader.contentVersions,
+    contentBaseDocs: detailLoader.contentBaseDocs,
     contentWriteQueueRef: detailLoader.contentWriteQueueRef,
     fieldWriteQueueRef: detailLoader.fieldWriteQueueRef,
     pendingFieldTrackerRef: detailLoader.pendingFieldTrackerRef,

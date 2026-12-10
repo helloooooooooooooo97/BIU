@@ -62,6 +62,17 @@ const LARGE_DOC_CHUNK_THRESHOLD = 160
 const DOC_PATCH_CHUNK_SIZE = 80
 const DOC_PATCH_SLICE_BUDGET_MS = 6
 
+const pendingMergedEchoByStore = new WeakMap<Map<string, EditorDoc>, Set<string>>()
+
+function pendingMergedEchoSet(store: Map<string, EditorDoc>): Set<string> {
+  let set = pendingMergedEchoByStore.get(store)
+  if (!set) {
+    set = new Set<string>()
+    pendingMergedEchoByStore.set(store, set)
+  }
+  return set
+}
+
 function yieldToMainThread(): Promise<void> {
   const sched = (globalThis as { scheduler?: { yield?: () => Promise<void> } }).scheduler
   if (sched && typeof sched.yield === 'function') {
@@ -211,6 +222,7 @@ export type BrowserMutationsOptions = {
   quietUntil: MutableRefObject<number>
   contentGen: MutableRefObject<number>
   contentVersions: MutableRefObject<Map<string, number>>
+  contentBaseDocs?: MutableRefObject<Map<string, EditorDoc>>
   contentWriteQueueRef: MutableRefObject<KeyedSerialQueue | null>
   fieldWriteQueueRef: MutableRefObject<KeyedSerialQueue | null>
   pendingFieldTrackerRef: MutableRefObject<PendingFieldPatchTracker | null>
@@ -289,6 +301,7 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
     quietUntil,
     contentGen,
     contentVersions,
+    contentBaseDocs,
     contentWriteQueueRef,
     fieldWriteQueueRef,
     pendingFieldTrackerRef,
@@ -307,6 +320,9 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
     onCloseRecord,
     staticSourceRef,
   } = opts
+
+  const fallbackBaseDocs = new Map<string, EditorDoc>()
+  const baseDocsStore = () => contentBaseDocs?.current ?? fallbackBaseDocs
 
   async function executeAction(row: DbRecord, action: CollectionActionInfo) {
     if (actingRef.current) return
@@ -377,12 +393,19 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
         contentGen.current += 1
         const queue = contentWriteQueueRef.current!
         await queue.enqueue(path, async (gen) => {
+          const baseDocs = baseDocsStore()
+          const mergedEchoPaths = pendingMergedEchoSet(baseDocs)
           try {
             const currentVersion = force ? undefined : contentVersions.current.get(path)
+            // Read the latest committed server doc INSIDE the serial queue (parallel to `currentVersion`)
+            // so a save queued while an earlier save was in flight diffs against the newly committed doc
+            // instead of the stale `payload.baseDoc` captured in closure before enqueueing.
+            const effectiveBaseDoc = force ? null : (baseDocs.get(path) ?? baseDoc)
             const deltaPatch =
-              !force && doc && baseDoc && typeof currentVersion === 'number' && currentVersion > 0
-                ? await computeEditorDocPatchChunked(baseDoc, doc)
+              !force && doc && effectiveBaseDoc && typeof currentVersion === 'number' && currentVersion > 0
+                ? await computeEditorDocPatchChunked(effectiveBaseDoc, doc)
                 : null
+            const compact = !mergedEchoPaths.has(path)
             const data = await readJson<{
               value?: unknown
               doc?: unknown
@@ -398,29 +421,41 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
                       path,
                       patch: deltaPatch,
                       version: currentVersion,
-                      compact: true,
+                      compact,
                     }
                   : {
                       path,
                       value,
                       ...(doc ? { doc } : {}),
-                      ...(baseDoc && !force ? { baseDoc } : {}),
+                      ...(effectiveBaseDoc && !force ? { baseDoc: effectiveBaseDoc } : {}),
                       ...(force ? { force: true } : {}),
                       version: currentVersion,
-                      compact: true,
+                      compact,
                     },
               ),
             })
             if (Number.isInteger(data.version)) contentVersions.current.set(path, data.version!)
             const nextValue = data.value ?? value
             const nextDoc = isEditorDoc(data.doc) ? data.doc : doc
+            const isLatestInQueue = queue.isLatest(path, gen)
+            if (data.merged && !isLatestInQueue && doc) {
+              // Another local save is already queued behind this auto-merged write; keep its base at the
+              // local doc we just committed so the queued delta does not accidentally delete remote blocks,
+              // and request a full doc echo on the follow-up save so the editor hydrates the merged result.
+              baseDocs.set(path, doc)
+              mergedEchoPaths.add(path)
+            } else {
+              if (nextDoc) baseDocs.set(path, nextDoc)
+              else baseDocs.delete(path)
+              mergedEchoPaths.delete(path)
+            }
             rememberPrefetchedContent(path, {
               value: nextValue,
               doc: nextDoc,
               version: data.version ?? contentVersions.current.get(path),
             })
             setDetailConflict?.(null)
-            if (detailIdRef.current === row.id && queue.isLatest(path, gen)) {
+            if (detailIdRef.current === row.id && isLatestInQueue) {
               setDetailBody(nextValue)
               if (setDetailDoc) {
                 setDetailDoc(nextDoc)
@@ -464,6 +499,9 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
               remoteDoc = isEditorDoc(latest.doc) ? latest.doc : null
             }
             contentVersions.current.set(path, actualVersion)
+            if (remoteDoc) baseDocs.set(path, remoteDoc)
+            else baseDocs.delete(path)
+            mergedEchoPaths.delete(path)
             const localBody = typeof value === 'string' ? value : String(value ?? '')
             // Never silently overwrite user's unsaved local edits on 409! Surface non-destructive conflict state.
             if (setDetailConflict && detailIdRef.current === row.id) {
@@ -1146,6 +1184,10 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
     }
     if (strategy === 'take-remote') {
       contentVersions.current.set(active.path, active.actualVersion)
+      const baseDocs = baseDocsStore()
+      if (active.remoteDoc) baseDocs.set(active.path, active.remoteDoc)
+      else baseDocs.delete(active.path)
+      pendingMergedEchoSet(baseDocs).delete(active.path)
       setDetailConflict?.(null)
       setDetailBody(active.remoteBody)
       setDetailDoc?.(active.remoteDoc)
