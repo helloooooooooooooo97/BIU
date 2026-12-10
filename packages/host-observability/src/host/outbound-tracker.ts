@@ -12,6 +12,8 @@ const TOP_OUTBOUND_TARGETS_LIMIT = 30
 const OUTBOUND_DURATION_CAPACITY = 512
 const TARGET_DURATION_CAPACITY = 128
 const MAX_TARGET_LEN = 180
+const MAX_RAW_URL_LEN = 2048
+const MAX_PATH_SEGMENTS = 12
 const MAX_ERROR_LEN = 120
 
 const TIMEOUT_ERROR_RE = /timeout|timed\s*out|abort|ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|UND_ERR_HEADERS_TIMEOUT/i
@@ -22,12 +24,10 @@ function normalizePathSegments(pathname: string): string {
   if (!pathname || pathname === '/') return '/'
   const parts = pathname.split('/').filter(Boolean)
   if (parts.length === 0) return '/'
-  return (
-    '/' +
-    parts
-      .map((seg) => (UUID_SEG_RE.test(seg) || NUMERIC_SEG_RE.test(seg) || seg.length > 32 ? ':id' : seg))
-      .join('/')
-  )
+  const bounded = parts.length > MAX_PATH_SEGMENTS ? parts.slice(0, MAX_PATH_SEGMENTS) : parts
+  const mapped = bounded.map((seg) => (UUID_SEG_RE.test(seg) || NUMERIC_SEG_RE.test(seg) || seg.length > 32 ? ':id' : seg))
+  if (parts.length > MAX_PATH_SEGMENTS) mapped.push('*')
+  return '/' + mapped.join('/')
 }
 
 /**
@@ -35,7 +35,8 @@ function normalizePathSegments(pathname: string): string {
  * fragments, and high-cardinality ID/token segments) to avoid secret leakage and label blowup.
  */
 export function sanitizeOutboundTarget(rawUrl: string): string {
-  const input = String(rawUrl ?? '').trim()
+  const str = String(rawUrl ?? '')
+  const input = (str.length > MAX_RAW_URL_LEN ? str.slice(0, MAX_RAW_URL_LEN) : str).trim()
   if (!input) return 'unknown'
   try {
     const parsed = new URL(input)

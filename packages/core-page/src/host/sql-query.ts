@@ -1,4 +1,5 @@
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
+import { unwrapSqliteHandle } from '@biu/host-storage/sqlite'
 import type {
   CollectionGroupBucket,
   CollectionGroupQuery,
@@ -62,13 +63,14 @@ const ftsModeCache = new WeakMap<DatabaseSync, 'trigram' | 'unicode61' | 'none'>
 const perfIndexesEnsured = new WeakSet<DatabaseSync>()
 
 function ensureIndexesOnce(db: DatabaseSync): void {
-  if (perfIndexesEnsured.has(db)) return
-  perfIndexesEnsured.add(db)
+  const raw = unwrapSqliteHandle(db)
+  if (perfIndexesEnsured.has(raw)) return
   try {
     const hasPages = Boolean(
       db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pages' LIMIT 1`).get(),
     )
     if (!hasPages) return
+    perfIndexesEnsured.add(raw)
     db.exec(`CREATE INDEX IF NOT EXISTS pages_parent_updated ON pages(parent_id, updated_at DESC, id DESC)`)
     if (hasTable(db, 'record_meta')) {
       db.exec(`
@@ -160,8 +162,8 @@ function ensureIndexesOnce(db: DatabaseSync): void {
           INSERT INTO pages_fts(id, title, body) SELECT id, title, '' FROM pages;
         `)
       }
-      tableExistsCache.delete(db)
-      ftsModeCache.delete(db)
+      tableExistsCache.delete(raw)
+      ftsModeCache.delete(raw)
     }
   } catch {
     /* read-only or minimal mock db */
@@ -169,10 +171,11 @@ function ensureIndexesOnce(db: DatabaseSync): void {
 }
 
 function hasTable(db: DatabaseSync, name: string): boolean {
-  let cache = tableExistsCache.get(db)
+  const raw = unwrapSqliteHandle(db)
+  let cache = tableExistsCache.get(raw)
   if (!cache) {
     cache = new Map<string, boolean>()
-    tableExistsCache.set(db, cache)
+    tableExistsCache.set(raw, cache)
   }
   const cached = cache.get(name)
   if (cached !== undefined) return cached
@@ -188,7 +191,8 @@ function hasTable(db: DatabaseSync, name: string): boolean {
 }
 
 function getPagesFtsMode(db: DatabaseSync): 'trigram' | 'unicode61' | 'none' {
-  const cached = ftsModeCache.get(db)
+  const raw = unwrapSqliteHandle(db)
+  const cached = ftsModeCache.get(raw)
   if (cached !== undefined) return cached
   const row = db
     .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'pages_fts' LIMIT 1`)
@@ -197,7 +201,7 @@ function getPagesFtsMode(db: DatabaseSync): 'trigram' | 'unicode61' | 'none' {
   if (row?.sql) {
     mode = /\btrigram\b/i.test(row.sql) ? 'trigram' : 'unicode61'
   }
-  ftsModeCache.set(db, mode)
+  ftsModeCache.set(raw, mode)
   return mode
 }
 
@@ -209,6 +213,7 @@ type TempIdCacheEntry = {
   ref: readonly string[]
   len: number
   first: string | undefined
+  mid: string | undefined
   last: string | undefined
   validCount: number
 }
@@ -217,12 +222,16 @@ const tempIdCache = new WeakMap<DatabaseSync, TempIdCacheEntry>()
 const tempTableReady = new WeakSet<DatabaseSync>()
 
 function ensureTempPushdownIds(db: DatabaseSync, ids: readonly string[]): number {
-  const cached = tempIdCache.get(db)
+  // Key by underlying raw connection (not wrapper proxy) because temp._biu_pushdown_ids lives on the raw connection.
+  const raw = unwrapSqliteHandle(db)
+  const mid = ids[ids.length >> 1]
+  const cached = tempIdCache.get(raw)
   if (
     cached &&
     cached.ref === ids &&
     cached.len === ids.length &&
     cached.first === ids[0] &&
+    cached.mid === mid &&
     cached.last === ids[ids.length - 1]
   ) {
     return cached.validCount
@@ -234,9 +243,9 @@ function ensureTempPushdownIds(db: DatabaseSync, ids: readonly string[]): number
     if (ID_RE.test(id)) valid.push(id)
   }
 
-  if (!tempTableReady.has(db)) {
+  if (!tempTableReady.has(raw)) {
     db.exec('CREATE TEMP TABLE IF NOT EXISTS _biu_pushdown_ids (id TEXT PRIMARY KEY) WITHOUT ROWID')
-    tempTableReady.add(db)
+    tempTableReady.add(raw)
   }
 
   db.exec('SAVEPOINT _biu_pids_fill')
@@ -268,10 +277,11 @@ function ensureTempPushdownIds(db: DatabaseSync, ids: readonly string[]): number
     throw err
   }
 
-  tempIdCache.set(db, {
+  tempIdCache.set(raw, {
     ref: ids,
     len: ids.length,
     first: ids[0],
+    mid,
     last: ids[ids.length - 1],
     validCount: valid.length,
   })
@@ -1042,7 +1052,68 @@ function buildKeysetPredicate(
   }
 }
 
-function buildSimpleTreeRootPredicate(plan: WherePlan): { sql: string; params: SQLInputValue[] } {
+const cycleRootCache = new WeakMap<DatabaseSync, { fp: string; roots: string[] }>()
+
+function dbCycleFingerprint(db: DatabaseSync): string {
+  try {
+    const row = db
+      .prepare('SELECT (SELECT data_version FROM pragma_data_version) AS dv, total_changes() AS tc')
+      .get() as { dv?: number; tc?: number } | undefined
+    return `${Number(row?.dv ?? 0)}:${Number(row?.tc ?? 0)}`
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * Finds deterministic cycle-representative IDs for any cyclic `parent_id` chains in `pages`
+ * (cached per DB mutation fingerprint so acyclic DBs incur 0 extra SQL on subsequent reads).
+ */
+function findCyclicParentRootIds(db: DatabaseSync): string[] {
+  const raw = unwrapSqliteHandle(db)
+  const fp = dbCycleFingerprint(db)
+  const cached = fp ? cycleRootCache.get(raw) : undefined
+  if (cached && cached.fp === fp) return cached.roots
+
+  const rows = db
+    .prepare(`SELECT id, parent_id FROM pages WHERE parent_id IS NOT NULL AND parent_id != '' AND parent_id != id`)
+    .all() as Array<{ id: string; parent_id: string }>
+  const roots: string[] = []
+  if (rows.length >= 2) {
+    const parentOf = new Map<string, string>()
+    for (const r of rows) parentOf.set(r.id, r.parent_id)
+    // 0 = unvisited, 1 = on current path, 2 = resolved
+    const state = new Map<string, number>()
+    for (const r of rows) {
+      if (state.get(r.id) === 2) continue
+      const trail: string[] = []
+      let cur: string | undefined = r.id
+      while (cur && !state.has(cur)) {
+        state.set(cur, 1)
+        trail.push(cur)
+        const next = parentOf.get(cur)
+        cur = next && parentOf.has(next) ? next : undefined
+      }
+      if (cur && state.get(cur) === 1) {
+        const cycleSlice = trail.slice(trail.indexOf(cur))
+        let rep = cycleSlice[0]!
+        for (let i = 1; i < cycleSlice.length; i += 1) {
+          if (cycleSlice[i]! < rep) rep = cycleSlice[i]!
+        }
+        roots.push(rep)
+      }
+      for (const visited of trail) state.set(visited, 2)
+    }
+    roots.sort()
+  }
+  if (fp) cycleRootCache.set(raw, { fp, roots })
+  return roots
+}
+
+function buildSimpleTreeRootPredicate(
+  db: DatabaseSync,
+  plan: WherePlan,
+): { sql: string; params: SQLInputValue[] } {
   const parentConds: string[] = ['p_par.id = p.parent_id']
   const params: SQLInputValue[] = []
 
@@ -1063,8 +1134,20 @@ function buildSimpleTreeRootPredicate(plan: WherePlan): { sql: string; params: S
     params.push(...plan.inlineIds)
   }
 
+  const cycleRoots = findCyclicParentRootIds(db)
+  let cycleClause = ''
+  if (cycleRoots.length > 0) {
+    if (cycleRoots.length <= INLINE_SQL_IN_IDS) {
+      cycleClause = ` OR p.id IN (${cycleRoots.map(() => '?').join(', ')})`
+      params.push(...cycleRoots)
+    } else {
+      cycleClause = ` OR p.id IN (SELECT value FROM json_each(?))`
+      params.push(JSON.stringify(cycleRoots))
+    }
+  }
+
   return {
-    sql: `(p.parent_id IS NULL OR p.parent_id = '' OR p.parent_id = p.id OR NOT EXISTS (SELECT 1 FROM pages p_par WHERE ${parentConds.join(' AND ')}))`,
+    sql: `(p.parent_id IS NULL OR p.parent_id = '' OR p.parent_id = p.id OR NOT EXISTS (SELECT 1 FROM pages p_par WHERE ${parentConds.join(' AND ')})${cycleClause})`,
     params,
   }
 }
@@ -1106,10 +1189,22 @@ export function queryPagesListPage(
         SELECT p.id, p.parent_id FROM pages p ${whereJoinSql} ${whereSql}
       )
     `
-    const rootFilter = `(_m.parent_id IS NULL OR _m.parent_id = '' OR _m.parent_id = _m.id OR NOT EXISTS (SELECT 1 FROM _matched _mp WHERE _mp.id = _m.parent_id))`
+    const cycleRoots = findCyclicParentRootIds(db)
+    const cycleParams: SQLInputValue[] = []
+    let cycleClause = ''
+    if (cycleRoots.length > 0) {
+      if (cycleRoots.length <= INLINE_SQL_IN_IDS) {
+        cycleClause = ` OR _m.id IN (${cycleRoots.map(() => '?').join(', ')})`
+        cycleParams.push(...cycleRoots)
+      } else {
+        cycleClause = ` OR _m.id IN (SELECT value FROM json_each(?))`
+        cycleParams.push(JSON.stringify(cycleRoots))
+      }
+    }
+    const rootFilter = `(_m.parent_id IS NULL OR _m.parent_id = '' OR _m.parent_id = _m.id OR NOT EXISTS (SELECT 1 FROM _matched _mp WHERE _mp.id = _m.parent_id)${cycleClause})`
     const countRow = db
       .prepare(`${cteSql} SELECT COUNT(*) AS total FROM _matched _m WHERE ${rootFilter}`)
-      .get(...wherePlan.joinParams, ...wherePlan.whereParams) as { total?: number } | undefined
+      .get(...wherePlan.joinParams, ...wherePlan.whereParams, ...cycleParams) as { total?: number } | undefined
     const total = Number(countRow?.total ?? 0)
     if (total === 0 || (!keysetPred && query.offset >= total)) {
       return { rows: [], total }
@@ -1120,6 +1215,7 @@ export function queryPagesListPage(
       ...wherePlan.joinParams,
       ...wherePlan.whereParams,
       ...orderPlan.joinParams,
+      ...cycleParams,
       ...(keysetPred ? keysetPred.params : []),
       query.limit,
       keysetPred ? 0 : query.offset,
@@ -1143,7 +1239,7 @@ export function queryPagesListPage(
   const effectiveWhere = [...wherePlan.where]
   const effectiveWhereParams = [...wherePlan.whereParams]
   if (wherePlan.hasSimpleTreeRootOnly) {
-    const rootPred = buildSimpleTreeRootPredicate(wherePlan)
+    const rootPred = buildSimpleTreeRootPredicate(db, wherePlan)
     effectiveWhere.push(rootPred.sql)
     effectiveWhereParams.push(...rootPred.params)
   }

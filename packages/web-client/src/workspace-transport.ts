@@ -189,6 +189,10 @@ export function setWorkspaceEndpoint(next: WorkspaceEndpoint): void {
   const changed = scopeChanged || normalized.token !== activeEndpoint.token
   activeEndpoint = normalized
   if (scopeChanged) {
+    if (ticketRefreshTimer) {
+      clearInterval(ticketRefreshTimer)
+      ticketRefreshTimer = null
+    }
     resetWorkspaceClientCaches()
   } else if (changed) {
     triggerAbortApiScope('workspace-endpoint-changed')
@@ -382,7 +386,12 @@ export function resolveAssetUrl(rawUrl: string): string {
   if (!isSignedAssetPath(rawUrl)) return rawUrl
   const ep = activeEndpoint
   if (ep.mode !== 'cloud' || !ep.origin) return rawUrl
-  const url = new URL(rawUrl, ep.origin)
+  let url: URL
+  try {
+    url = new URL(rawUrl, ep.origin)
+  } catch {
+    return rawUrl
+  }
   if (isAvatarAssetPath(rawUrl)) {
     return url.toString()
   }
@@ -518,6 +527,7 @@ export function rewriteElementAssetUrls(root: { querySelectorAll?: (selector: st
     }
   }
   if ('tagName' in root && typeof root.tagName === 'string') {
+    if (isEditorManagedElement(root as Element)) return
     apply(root as Element)
   }
   if (typeof root.querySelectorAll === 'function') {
@@ -887,4 +897,5 @@ registerWorkspaceTransportHooks({
   isHostControlPath,
   getPendingWorkspaceEndpointSync,
   resolveApiRequest,
+  getActiveWorkspaceOrigin: () => (activeEndpoint.mode === 'cloud' ? activeEndpoint.origin : ''),
 })

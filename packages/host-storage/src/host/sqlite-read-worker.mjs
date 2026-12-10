@@ -1,42 +1,74 @@
+import { statSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 
 const MAX_WORKER_HANDLES = 32
 const MAX_STMT_CACHE_PER_DB = 128
 
-/** @type {Map<string, { db: DatabaseSync, stmts: Map<string, import('node:sqlite').StatementSync> }>} */
+/** @type {Map<string, { db: DatabaseSync, inode: number, stmts: Map<string, import('node:sqlite').StatementSync> }>} */
 const handles = new Map()
 
+function readInode(dbPath) {
+  try {
+    return statSync(dbPath).ino
+  } catch {
+    return 0
+  }
+}
+
+function closeEntry(entry) {
+  entry?.stmts?.clear()
+  try {
+    entry?.db.close()
+  } catch {
+    /* ignore */
+  }
+}
+
 function getHandle(dbPath) {
+  const currentIno = readInode(dbPath)
   let entry = handles.get(dbPath)
   if (entry) {
+    if (currentIno !== 0 && entry.inode === currentIno) {
+      handles.delete(dbPath)
+      handles.set(dbPath, entry)
+      return entry
+    }
     handles.delete(dbPath)
-    handles.set(dbPath, entry)
-    return entry
+    closeEntry(entry)
   }
   const db = new DatabaseSync(dbPath, { readOnly: true })
-  db.exec('PRAGMA query_only = ON')
-  db.exec('PRAGMA busy_timeout = 5000')
-  db.exec('PRAGMA temp_store = MEMORY')
+  try {
+    db.exec('PRAGMA query_only = ON')
+    db.exec('PRAGMA busy_timeout = 5000')
+    db.exec('PRAGMA temp_store = MEMORY')
+  } catch (err) {
+    try {
+      db.close()
+    } catch {
+      /* ignore */
+    }
+    throw err
+  }
   if (handles.size >= MAX_WORKER_HANDLES) {
     const oldestKey = handles.keys().next().value
     if (oldestKey !== undefined) {
       const oldest = handles.get(oldestKey)
       handles.delete(oldestKey)
-      try {
-        oldest?.db.close()
-      } catch {
-        /* ignore */
-      }
+      closeEntry(oldest)
     }
   }
-  entry = { db, stmts: new Map() }
+  entry = { db, inode: readInode(dbPath) || currentIno, stmts: new Map() }
   handles.set(dbPath, entry)
   return entry
 }
 
 function getStmt(entry, sql) {
   let stmt = entry.stmts.get(sql)
-  if (stmt) return stmt
+  if (stmt) {
+    entry.stmts.delete(sql)
+    entry.stmts.set(sql, stmt)
+    return stmt
+  }
   stmt = entry.db.prepare(sql)
   if (entry.stmts.size >= MAX_STMT_CACHE_PER_DB) {
     const oldestSql = entry.stmts.keys().next().value

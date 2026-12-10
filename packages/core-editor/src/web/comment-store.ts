@@ -1,7 +1,7 @@
 import { ApiHttpError } from '@biu/web-client/api-client'
 import { callApi, callApiResult } from '@biu/web-client/typed-api'
 import { FSDB_CONTRACTS } from '@biu/types/api-contracts'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { asPerson, emitFsdbChange, FSDB_CHANGE_EVENT, type DbRecord, type PersonValue } from '@biu/type-file-system'
 import type { CommentAnchor } from './comment-anchor.ts'
 import { tEditor } from './locales/index.ts'
@@ -220,28 +220,61 @@ async function apiDeleteComment(id: string): Promise<boolean> {
 export function useRecordComments(targetPath: string) {
   const [items, setItems] = useState<CommentItem[]>([])
   const [loaded, setLoaded] = useState(false)
+  const activeAbortRef = useRef<AbortController | null>(null)
+  const mountedRef = useRef(true)
+  const targetPathRef = useRef(targetPath)
+  targetPathRef.current = targetPath
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      activeAbortRef.current?.abort()
+      activeAbortRef.current = null
+    }
+  }, [])
 
   const reload = useCallback(async (signal?: AbortSignal, opts?: { fresh?: boolean }) => {
-    if (!targetPath) {
-      setItems([])
-      setLoaded(true)
+    const requestedPath = targetPath
+    if (!requestedPath) {
+      if (mountedRef.current && targetPathRef.current === requestedPath) {
+        setItems([])
+        setLoaded(true)
+      }
       return
     }
+    let ownController: AbortController | null = null
+    let effectiveSignal = signal
+    if (!effectiveSignal) {
+      activeAbortRef.current?.abort()
+      ownController = new AbortController()
+      activeAbortRef.current = ownController
+      effectiveSignal = ownController.signal
+    }
     try {
-      const next = await fetchComments(targetPath, signal, opts)
-      if (signal?.aborted) return
+      const next = await fetchComments(requestedPath, effectiveSignal, opts)
+      if (effectiveSignal.aborted || !mountedRef.current || targetPathRef.current !== requestedPath) return
       setItems(next)
       setLoaded(true)
     } catch {
-      if (signal?.aborted) return
+      if (effectiveSignal.aborted || !mountedRef.current || targetPathRef.current !== requestedPath) return
       setLoaded(true)
+    } finally {
+      if (ownController && activeAbortRef.current === ownController) {
+        activeAbortRef.current = null
+      }
     }
   }, [targetPath])
 
   useEffect(() => {
+    activeAbortRef.current?.abort()
     const controller = new AbortController()
+    activeAbortRef.current = controller
     void reload(controller.signal)
-    return () => controller.abort()
+    return () => {
+      controller.abort()
+      if (activeAbortRef.current === controller) activeAbortRef.current = null
+    }
   }, [reload])
 
   useEffect(() => {

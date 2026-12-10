@@ -9,7 +9,7 @@ import { applyContextBudget } from '../index.ts'
 import { liftToolImages } from '../tool-images.ts'
 import { currentPromptLocale, normalizePromptLocale } from '../agents/system-prompt.ts'
 import { contextWindowTokens, mechanicalCompactText, shouldAutoCompact } from './auto-compact.ts'
-import { runWithToolPolicy, runWithToolProgress, type AgentToolMode } from '@biu/host-tools'
+import { runWithToolPolicy, runWithToolProgress, stringifyBounded, type AgentToolMode } from '@biu/host-tools'
 
 /** 工具结果写入事件日志( tool/result )时统一上限字符数；超长裁剪，避免上下文被单次工具输出撑爆。 */
 export const MAX_TOOL_RESULT_CHARS = 16_000
@@ -383,6 +383,7 @@ export class AgentLoop implements AgentRunner {
         toolPreviewTimer = null
         flushToolPreviews()
       }, 64)
+      toolPreviewTimer.unref?.()
     }
 
     const flushChunks = () => {
@@ -394,18 +395,24 @@ export class AgentLoop implements AgentRunner {
       const text = chunkBuf
       const channel = chunkChannel
       chunkBuf = ''
-      chunkFlush = chunkFlush.then(async () => {
-        await session.append(this.sessionId, {
-          type: 'assistant/chunk',
-          text,
-          ...(channel === 'reasoning' ? { channel: 'reasoning' as const } : {}),
+      chunkFlush = chunkFlush
+        .then(async () => {
+          if (this.signal.aborted) return
+          await session.append(this.sessionId, {
+            type: 'assistant/chunk',
+            text,
+            ...(channel === 'reasoning' ? { channel: 'reasoning' as const } : {}),
+          })
         })
-      })
+        .catch(() => {
+          // Swallow transient append failures (e.g. session deleted/disposed mid-stream)
+          // so background chunk flushes never trigger unhandled rejections or poison chunkFlush.
+        })
       return chunkFlush
     }
 
     const queueChunk = (text: string, channel: 'text' | 'reasoning' = 'text') => {
-      if (!text) return
+      if (!text || this.signal.aborted) return
       if (chunkBuf && chunkChannel !== channel) void flushChunks()
       chunkChannel = channel
       chunkBuf += text
@@ -414,6 +421,7 @@ export class AgentLoop implements AgentRunner {
         chunkTimer = null
         void flushChunks()
       }, 48)
+      chunkTimer.unref?.()
     }
 
     const maxSteps = resolveMaxSteps(this.options.maxSteps)
@@ -523,7 +531,7 @@ export class AgentLoop implements AgentRunner {
           ])
           this.ctx.emit('session/finished', { sessionId: this.sessionId, text: final })
           this.ctx.emit('agent/status', { sessionId: this.sessionId, status: 'idle', step })
-          void session.autoRenameOnFirstReply?.(this.sessionId, promptLocale)
+          void Promise.resolve(session.autoRenameOnFirstReply?.(this.sessionId, promptLocale)).catch(() => undefined)
           return { text: final, steps }
         }
 
@@ -539,11 +547,13 @@ export class AgentLoop implements AgentRunner {
         const prepared = reply.toolCalls.map((call) => {
           let args: Record<string, unknown> = {}
           try {
-            args = JSON.parse(call.arguments || '{}') as Record<string, unknown>
+            const parsed = JSON.parse(call.arguments || '{}') as unknown
+            args = parsed as Record<string, unknown>
           } catch {
             args = {}
           }
-          return { call, args, mode: this.ctx.tools.executionMode(call.name, args) }
+          const modeArgs = args && typeof args === 'object' && !Array.isArray(args) ? args : {}
+          return { call, args, mode: this.ctx.tools.executionMode(call.name, modeArgs) }
         })
 
         // 先把整批调用在单次批写里落盘并推给前端，这样并行工具会同时显示为“运行中”。
@@ -598,7 +608,7 @@ export class AgentLoop implements AgentRunner {
                     ok: true,
                     detail: truncateToolResult(partial),
                     partial: true,
-                  })
+                  }).catch(() => undefined)
                 }, () => {
                   const accountId = currentAccountId()
                   const outerActor = currentActorContext()
@@ -794,11 +804,7 @@ function isCancelError(error: unknown) {
 
 function stringify(value: unknown) {
   if (typeof value === 'string') return value
-  try {
-    return JSON.stringify(value)
-  } catch {
-    return String(value)
-  }
+  return stringifyBounded(value, MAX_TOOL_RESULT_CHARS)
 }
 
 /**

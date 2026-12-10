@@ -366,10 +366,18 @@ export class SubprocessService extends Service {
       }
 
       this.activeStops.add(stop)
-      const timer = wrapped.timeoutMs ? setTimeout(stop, wrapped.timeoutMs) : undefined
+      const safeTimeoutMs =
+        typeof wrapped.timeoutMs === 'number' && Number.isFinite(wrapped.timeoutMs) && wrapped.timeoutMs > 0
+          ? Math.min(Math.floor(wrapped.timeoutMs), 2_147_483_647)
+          : 0
+      const timer = safeTimeoutMs > 0 ? setTimeout(stop, safeTimeoutMs) : undefined
+      timer?.unref?.()
       const onAbort = () => stop()
       if (signal?.aborted) stop()
       else signal?.addEventListener('abort', onAbort)
+      child.stdin?.on('error', () => {
+        // Ignore EPIPE / broken pipe when child exits before consuming stdin.
+      })
       if (wrapped.stdin) child.stdin?.end(wrapped.stdin)
       else child.stdin?.end()
       child.on('error', (error) => {

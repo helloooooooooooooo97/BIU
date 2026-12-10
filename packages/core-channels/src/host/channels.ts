@@ -5,7 +5,7 @@ import type { CollectionSpec } from '@biu/type-file-system'
 import { allocateRecordId } from '@biu/type-file-system'
 import type { LlmConfig } from '@biu/host-llm'
 import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
-import { getNoticesPort } from '@biu/host-runtime/ports'
+import { getNoticesPort, getObservabilityPort, type ObservabilityPort } from '@biu/host-runtime/ports'
 import type { TenantRevokedEvent } from '@biu/host-runtime/tenant-state'
 import {
   buildDefaultChannelName,
@@ -149,6 +149,63 @@ export class ChannelService {
     this.runner.wireApprovals()
     this.wireDatabaseChanges()
     this.wireTenantRevoked()
+    this.wireObservability()
+  }
+
+  private wireObservability() {
+    let attachedObs: ObservabilityPort | undefined
+    let detachObs: (() => void) | undefined
+    const bindObs = (obs: ObservabilityPort | undefined) => {
+      if (!obs || obs === attachedObs) return
+      detachObs?.()
+      attachedObs = obs
+      const disposers = [
+        obs.registerGauge('channels', () => {
+          const q = this.runner.getQueueStats()
+          return {
+            activeRuns: q.activeRuns,
+            queuedRuns: q.queuedRuns,
+            runLookupSize: q.runLookupSize,
+            pendingMemberReadTimers: this.pendingMemberReads.size,
+          }
+        }),
+        obs.registerCacheStat('channels.typingByActor', () => ({
+          size: this.typingLastSentByActor.size,
+          maxSize: MAX_TYPING_TRACKED_KEYS,
+        })),
+        obs.registerCacheStat('channels.typingByChannel', () => ({
+          size: this.typingWindowByChannel.size,
+          maxSize: MAX_TYPING_TRACKED_CHANNELS,
+        })),
+        obs.registerCacheStat('channels.autoNamedAttempted', () => ({
+          size: this.autoNamedAttempted.size,
+          maxSize: MAX_AUTO_NAMED_ATTEMPTED,
+        })),
+        obs.registerCacheStat('channels.memUploads', () => this.attachments.getMemUploadCacheStats()),
+      ]
+      detachObs = () => {
+        for (const dispose of disposers) dispose()
+      }
+    }
+    bindObs(getObservabilityPort(this.ctx))
+    this.disposeCallbacks.push(() => {
+      detachObs?.()
+      detachObs = undefined
+      attachedObs = undefined
+    })
+    if (typeof this.ctx.inject === 'function') {
+      this.ctx.inject(['observability'], (obsCtx) => {
+        const obs = getObservabilityPort(obsCtx)
+        bindObs(obs)
+        return () => {
+          if (attachedObs === obs) {
+            detachObs?.()
+            detachObs = undefined
+            attachedObs = undefined
+          }
+        }
+      })
+    }
   }
 
   dispose() {
@@ -167,6 +224,7 @@ export class ChannelService {
     this.typingLastSentByActor.clear()
     this.typingWindowByChannel.clear()
     this.autoNamedAttempted.clear()
+    this.attachments.clearMemoryUploads()
     this.runner.dispose()
     this.dbHandle.dispose()
   }
@@ -456,14 +514,19 @@ export class ChannelService {
     if (rows.length === 0) return []
 
     const channelIds = rows.map((r) => r.id)
-    const placeholders = channelIds.map(() => '?').join(', ')
-    const allMembers = db
-      .prepare(
-        `SELECT * FROM channel_members
-         WHERE channel_id IN (${placeholders})
-         ORDER BY added_at ASC, rowid ASC`,
-      )
-      .all(...channelIds) as MemberRow[]
+    const allMembers: MemberRow[] = []
+    for (let i = 0; i < channelIds.length; i += 400) {
+      const chunk = channelIds.slice(i, i + 400)
+      const placeholders = chunk.map(() => '?').join(', ')
+      const chunkRows = db
+        .prepare(
+          `SELECT * FROM channel_members
+           WHERE channel_id IN (${placeholders})
+           ORDER BY added_at ASC, rowid ASC`,
+        )
+        .all(...chunk) as MemberRow[]
+      for (const m of chunkRows) allMembers.push(m)
+    }
     const membersByChannel = new Map<string, MemberRow[]>()
     const memberChannelSet = new Set<string>()
     const hiddenChannelSet = new Set<string>()
@@ -511,7 +574,12 @@ export class ChannelService {
     let batch = this.pendingMemberReads.get(channelId)
     if (!batch) {
       const timer = setTimeout(() => {
-        this.flushLargeChannelMemberReads(channelId)
+        const obs = getObservabilityPort(this.ctx)
+        if (obs?.runWithObsContext) {
+          obs.runWithObsContext('channels:member-read-flush', () => this.flushLargeChannelMemberReads(channelId))
+        } else {
+          this.flushLargeChannelMemberReads(channelId)
+        }
       }, LARGE_CHANNEL_READ_COALESCE_MS)
       timer.unref?.()
       batch = { workspaceId, timer, updates: new Map() }

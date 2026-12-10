@@ -23,7 +23,7 @@ import { resolveCatalog } from './resolve-catalog.ts'
 import { HUB_CHANGE } from '@biu/types/http'
 import { runWithToolOrigin } from '@biu/host-tools'
 import { currentAccountId, currentRequestWorkspaceId, runWithPlugin } from '@biu/host-runtime/data-paths'
-import { getAccountPort, getHttpPort, getRealtimePort } from '@biu/host-runtime/ports'
+import { getAccountPort, getHttpPort, getObservabilityPort, getRealtimePort, type ObservabilityPort } from '@biu/host-runtime/ports'
 import { wrapStorePlugin } from './store-context.ts'
 
 export { HUB_CHANGE }
@@ -47,6 +47,21 @@ export {
 
 const STATE = ['pending', 'loading', 'active', 'failed', 'disposed', 'unloading']
 
+function publishRealtimeSafe(ctx: Context, payload: Record<string, unknown>) {
+  const rt = getRealtimePort(ctx)
+  if (!rt?.publish) return
+  try {
+    const pending = rt.publish('biu:ws:broadcast', payload)
+    if (pending && typeof (pending as Promise<void>).catch === 'function') {
+      ;(pending as Promise<void>).catch((err) => {
+        ctx.logger?.('hub')?.warn(`realtime publish failed: ${String(err)}`)
+      })
+    }
+  } catch (err) {
+    ctx.logger?.('hub')?.warn(`realtime publish failed: ${String(err)}`)
+  }
+}
+
 function broadcastPluginsChanged(ctx: Context) {
   const payload = { ts: Date.now() }
   const http = getHttpPort(ctx)
@@ -54,7 +69,7 @@ function broadcastPluginsChanged(ctx: Context) {
     http.broadcast('plugins/changed', payload)
     return
   }
-  void getRealtimePort(ctx)?.publish?.('biu:ws:broadcast', {
+  publishRealtimeSafe(ctx, {
     type: 'plugins/changed',
     payload,
   })
@@ -121,14 +136,13 @@ export class HubService extends Service {
                 broadcastAccount?: (accountId: string, type: string, payload: unknown) => void
               }
             | undefined
-          const rt = getRealtimePort(ctx)
           for (const ws of workspaces) {
             if (typeof httpSvc?.broadcastWorkspace === 'function') {
               httpSvc.broadcastWorkspace(ws, 'plugins/changed', { ts })
             } else if (typeof httpSvc?.broadcast === 'function') {
               httpSvc.broadcast('plugins/changed', { ts, workspaceId: ws }, ws, '')
             } else {
-              void rt?.publish?.('biu:ws:broadcast', {
+              publishRealtimeSafe(ctx, {
                 type: 'plugins/changed',
                 payload: { ts, workspaceId: ws },
                 workspaceId: ws,
@@ -141,7 +155,7 @@ export class HubService extends Service {
             } else if (typeof httpSvc?.broadcast === 'function') {
               httpSvc.broadcast('plugins/changed', { ts, accountId: acct }, undefined, acct)
             } else {
-              void rt?.publish?.('biu:ws:broadcast', {
+              publishRealtimeSafe(ctx, {
                 type: 'plugins/changed',
                 payload: { ts, accountId: acct },
                 accountId: acct,
@@ -163,6 +177,52 @@ export class HubService extends Service {
     for (const entry of catalog) {
       this.forks.set(entry.id, { entry })
     }
+    this.wireObservability(ctx)
+  }
+
+  getHubGaugeStats(): { plugins: number; activePlugins: number; failedPlugins: number; activeOpLocks: number } {
+    let activePlugins = 0
+    let failedPlugins = 0
+    for (const rec of this.forks.values()) {
+      if (rec.failed) failedPlugins += 1
+      else if (rec.fiber && rec.fiber.uid !== null) activePlugins += 1
+    }
+    return {
+      plugins: this.forks.size,
+      activePlugins,
+      failedPlugins,
+      activeOpLocks: this.opLocks.size,
+    }
+  }
+
+  wireObservability(ctx: Context) {
+    let attachedObs: ObservabilityPort | undefined
+    let detachObs: (() => void) | undefined
+    const bindObs = (obs: ObservabilityPort | undefined) => {
+      if (!obs || obs === attachedObs) return
+      detachObs?.()
+      attachedObs = obs
+      detachObs = obs.registerGauge('hub', () => this.getHubGaugeStats())
+    }
+    ctx.effect(() => {
+      bindObs(getObservabilityPort(ctx))
+      return () => {
+        detachObs?.()
+        detachObs = undefined
+        attachedObs = undefined
+      }
+    }, 'hub.observability')
+    ctx.inject(['observability'], (obsCtx) => {
+      const obs = getObservabilityPort(obsCtx)
+      bindObs(obs)
+      return () => {
+        if (attachedObs === obs) {
+          detachObs?.()
+          detachObs = undefined
+          attachedObs = undefined
+        }
+      }
+    })
   }
 
   /** 等内核插件 ACTIVE 后再对外提供 snapshot，避免前端拿到 enabled:false 而不挂 chat-ui。 */

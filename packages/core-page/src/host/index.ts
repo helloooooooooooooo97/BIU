@@ -214,6 +214,7 @@ export function apply(ctx: Context) {
       tickTimer = null
     }
     offDbChange?.()
+    store.dispose()
   })
 }
 

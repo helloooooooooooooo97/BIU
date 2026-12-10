@@ -23,6 +23,7 @@ export function clampProfileDurationSec(raw?: number): number {
 
 export class RuntimeProfiler {
   private profiling = false
+  private disposed = false
   private pendingTimer: ReturnType<typeof setTimeout> | null = null
   private abortWait: (() => void) | null = null
 
@@ -51,6 +52,7 @@ export class RuntimeProfiler {
         ? opts.durationMsOverride
         : clampProfileDurationSec(durationSec) * 1000
 
+    this.disposed = false
     this.profiling = true
     const session = new Session()
     try {
@@ -58,19 +60,21 @@ export class RuntimeProfiler {
       await session.post('Profiler.enable')
       await session.post('Profiler.start')
 
-      await new Promise<void>((resolve) => {
-        const done = () => {
-          this.pendingTimer = null
-          this.abortWait = null
-          resolve()
-        }
-        this.abortWait = () => {
-          if (this.pendingTimer) clearTimeout(this.pendingTimer)
-          done()
-        }
-        this.pendingTimer = setTimeout(done, durationMs)
-        this.pendingTimer.unref?.()
-      })
+      if (!this.disposed) {
+        await new Promise<void>((resolve) => {
+          const done = () => {
+            this.pendingTimer = null
+            this.abortWait = null
+            resolve()
+          }
+          this.abortWait = () => {
+            if (this.pendingTimer) clearTimeout(this.pendingTimer)
+            done()
+          }
+          this.pendingTimer = setTimeout(done, durationMs)
+          this.pendingTimer.unref?.()
+        })
+      }
 
       const result = (await session.post('Profiler.stop')) as unknown as { profile?: Record<string, unknown> }
       try {
@@ -95,6 +99,7 @@ export class RuntimeProfiler {
   }
 
   dispose(): void {
+    this.disposed = true
     this.abortWait?.()
   }
 }

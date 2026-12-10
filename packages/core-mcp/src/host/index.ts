@@ -114,6 +114,7 @@ type ServerState = {
   connectedAt: number
   lastUsedAt: number
   inFlightCalls: number
+  connectEpoch: number
   idleDisconnected?: boolean
   builtin: boolean
 }
@@ -128,6 +129,7 @@ function echoState(): ServerState {
     connectedAt: now,
     lastUsedAt: now,
     inFlightCalls: 0,
+    connectEpoch: 0,
     builtin: true,
   }
 }
@@ -141,6 +143,7 @@ function createIdleServerState(config: McpServerConfig): ServerState {
     connectedAt: 0,
     lastUsedAt: 0,
     inFlightCalls: 0,
+    connectEpoch: 0,
     builtin: false,
   }
 }
@@ -168,6 +171,7 @@ export class McpService extends Service {
   private userEnabledCacheHits = 0
   private userEnabledCacheMisses = 0
   private configPath: string
+  private disposed = false
 
   constructor(ctx: Context) {
     super(ctx, 'mcp')
@@ -201,7 +205,10 @@ export class McpService extends Service {
         }
       })
       const idleTimer = setInterval(() => {
-        void this.pruneIdleConnections()
+        const obs = getObservabilityPort(ctx)
+        const run = () => void this.pruneIdleConnections().catch(() => undefined)
+        if (obs?.runWithObsContext) obs.runWithObsContext('mcp:idle-prune', run)
+        else run()
       }, mcpIdleSweepMs())
       idleTimer.unref?.()
       return () => {
@@ -224,6 +231,8 @@ export class McpService extends Service {
       const disposers = [
         obs.registerGauge('mcp', () => ({
           connections: this.countActiveConnections(this.allBuckets),
+          inFlightConnects: this.inFlightConnects.size,
+          inFlightCalls: this.countInFlightCalls(this.allBuckets),
         })),
         obs.registerCacheStat('mcp.workspaceConfigs', () => ({
           size: this.workspaceConfigs.size,
@@ -552,6 +561,16 @@ export class McpService extends Service {
     writeMcpConfig(servers, this.currentConfigPath())
   }
 
+  private countInFlightCalls(buckets: Iterable<Map<string, ServerState>>): number {
+    let total = 0
+    for (const bucket of buckets) {
+      for (const state of bucket.values()) {
+        total += state.inFlightCalls
+      }
+    }
+    return total
+  }
+
   private countActiveConnections(buckets: Iterable<Map<string, ServerState>>, exclude?: ServerState): number {
     let count = 0
     for (const bucket of buckets) {
@@ -660,14 +679,22 @@ export class McpService extends Service {
       this.changed()
       throw new Error(`mcp server not configured yet: ${id} — ${missing}`)
     }
+    if (this.disposed) throw new Error('mcp service disposed')
     if (state.connection) await this.disconnect(id)
     await this.enforceConnectionLimits(bucket, state)
+    const epoch = ++state.connectEpoch
     state.status = 'connecting'
     state.error = ''
     state.idleDisconnected = false
     this.changed()
+    let openedConnection: McpConnection | undefined
     try {
       const connection = await McpConnection.open(state.config)
+      openedConnection = connection
+      if (this.disposed || bucket.get(id) !== state || state.connectEpoch !== epoch) {
+        await connection.close()
+        throw new Error('mcp connect cancelled')
+      }
       connection.onClosed((reason) => {
         // server 连上之后自己退出：留下痕迹，等下次显式 connect 再拉起。
         if (state.connection !== connection) return
@@ -679,7 +706,13 @@ export class McpService extends Service {
         this.changed()
       })
       state.connection = connection
-      state.tools = await connection.listTools()
+      const tools = await connection.listTools()
+      if (this.disposed || bucket.get(id) !== state || state.connectEpoch !== epoch || state.connection !== connection) {
+        await connection.close()
+        if (state.connection === connection) state.connection = undefined
+        throw new Error('mcp connect cancelled')
+      }
+      state.tools = tools
       state.status = 'ready'
       const now = Date.now()
       state.connectedAt = now
@@ -687,12 +720,20 @@ export class McpService extends Service {
       state.idleDisconnected = false
       state.error = ''
     } catch (error) {
-      state.status = 'error'
-      state.error = String(error instanceof Error ? error.message : error)
-      state.tools = []
-      state.connection = undefined
-      state.idleDisconnected = false
-      this.changed()
+      if (openedConnection) {
+        await openedConnection.close().catch(() => undefined)
+      }
+      if (state.connection === openedConnection) {
+        state.connection = undefined
+      }
+      if (bucket.get(id) === state && state.connectEpoch === epoch) {
+        state.status = 'error'
+        state.error = String(error instanceof Error ? error.message : error)
+        state.tools = []
+        state.connection = undefined
+        state.idleDisconnected = false
+        this.changed()
+      }
       throw error
     }
     this.changed()
@@ -702,12 +743,14 @@ export class McpService extends Service {
   async disconnect(id: string) {
     const state = this.require(id)
     if (state.builtin) throw new Error('cannot disconnect built-in echo server')
-    await state.connection?.close()
+    state.connectEpoch += 1
+    const conn = state.connection
     state.connection = undefined
     state.tools = []
     state.status = 'idle'
     state.connectedAt = 0
     state.idleDisconnected = false
+    await conn?.close()
     this.changed()
     return this.row(state)
   }
@@ -941,7 +984,10 @@ export class McpService extends Service {
   async remove(id: string) {
     const state = this.require(id)
     if (state.builtin) throw new Error('cannot remove built-in echo server')
-    await state.connection?.close()
+    state.connectEpoch += 1
+    const conn = state.connection
+    state.connection = undefined
+    await conn?.close()
     if (this.isTenantIsolated()) {
       const wsId = this.currentWorkspaceSegment()
       if (!wsId) throw new Error('workspace scope is required in cloud runtime')
@@ -1165,7 +1211,18 @@ export class McpService extends Service {
   }
 
   private async closeAll() {
-    for (const state of this.defaultServers.values()) await state.connection?.close()
+    this.disposed = true
+    const toClose: McpConnection[] = []
+    for (const bucket of [...this.allBuckets]) {
+      for (const state of bucket.values()) {
+        state.connectEpoch += 1
+        if (state.connection) {
+          toClose.push(state.connection)
+          state.connection = undefined
+        }
+      }
+    }
+    await Promise.all(toClose.map((conn) => conn.close().catch(() => undefined)))
     this.defaultServers.clear()
     this.tenantServers.clear()
     this.allBuckets.clear()

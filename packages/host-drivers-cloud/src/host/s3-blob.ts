@@ -294,11 +294,41 @@ export class S3BlobDriver extends Service implements BlobStorePort {
   async get(key: string, opts?: { rootDir?: string }): Promise<Buffer | null> {
     const fk = this.fullKey(normalizeBlobKey(key), opts?.rootDir)
     this.getsCount += 1
-    const res = await this.exec('GET', fk, (o) => this.s3.send(new GetObjectCommand({ Bucket: this.cfg.bucket, Key: fk }), o), true)
-    if (!res) return null
-    if (!res.Body) return Buffer.alloc(0)
-    const bytes = await res.Body.transformToByteArray()
-    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    return this.exec(
+      'GET',
+      fk,
+      async (o) => {
+        const res = await this.s3.send(new GetObjectCommand({ Bucket: this.cfg.bucket, Key: fk }), o)
+        if (!res.Body) return Buffer.alloc(0)
+        const signal = o.abortSignal
+        if (signal.aborted) {
+          throw signal.reason ?? new Error('S3 GET aborted by timeout')
+        }
+        const bytes = await new Promise<Uint8Array>((resolve, reject) => {
+          const onAbort = () => {
+            try {
+              ;(res.Body as unknown as { destroy?: () => void })?.destroy?.()
+            } catch {
+              /* ignore */
+            }
+            reject(signal.reason ?? new Error(`S3 GET ${fk} body read timed out after ${this.cfg.requestTimeoutMs}ms`))
+          }
+          signal.addEventListener('abort', onAbort, { once: true })
+          res.Body!.transformToByteArray().then(
+            (data) => {
+              signal.removeEventListener('abort', onAbort)
+              resolve(data)
+            },
+            (err) => {
+              signal.removeEventListener('abort', onAbort)
+              reject(err)
+            },
+          )
+        })
+        return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+      },
+      true,
+    )
   }
 
   async head(key: string, opts?: { rootDir?: string }): Promise<BlobObjectMeta | null> {

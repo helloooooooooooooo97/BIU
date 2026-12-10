@@ -114,34 +114,72 @@ const editorContentReady = new WeakSet<DatabaseSync>()
 const editorDocColsReady = new WeakSet<DatabaseSync>()
 const editorBlocksReady = new WeakSet<DatabaseSync>()
 const recordBannersReady = new WeakSet<DatabaseSync>()
+const contentRefsReady = new WeakSet<DatabaseSync>()
+const blockRefsReady = new WeakSet<DatabaseSync>()
+const legacyColumnCache = new WeakMap<DatabaseSync, Map<string, boolean>>()
+
+function hasLegacyColumn(db: DatabaseSync, table: string, column: string): boolean {
+  const raw = unwrapSqliteHandle(db)
+  let map = legacyColumnCache.get(raw)
+  const key = `${table}.${column}`
+  const cached = map?.get(key)
+  if (cached !== undefined) return cached
+  const has = tableNames(db).includes(table) && tableColumnNames(db, table).includes(column)
+  if (!map) {
+    map = new Map()
+    legacyColumnCache.set(raw, map)
+  }
+  map.set(key, has)
+  return has
+}
 
 export function hasEditorContent(db: DatabaseSync) {
-  if (editorContentReady.has(db)) return true
+  const raw = unwrapSqliteHandle(db)
+  if (editorContentReady.has(raw)) return true
   if (!tableNames(db).includes('editor_content')) return false
-  editorContentReady.add(db)
+  editorContentReady.add(raw)
   return true
 }
 
 function hasEditorDocColumns(db: DatabaseSync) {
-  if (editorDocColsReady.has(db)) return true
+  const raw = unwrapSqliteHandle(db)
+  if (editorDocColsReady.has(raw)) return true
   if (!hasEditorContent(db)) return false
   const cols = tableColumnNames(db, 'editor_content')
   if (!cols.includes('doc_json') || !cols.includes('format')) return false
-  editorDocColsReady.add(db)
+  editorDocColsReady.add(raw)
   return true
 }
 
 export function hasEditorBlocksTable(db: DatabaseSync) {
-  if (editorBlocksReady.has(db)) return true
+  const raw = unwrapSqliteHandle(db)
+  if (editorBlocksReady.has(raw)) return true
   if (!tableNames(db).includes('editor_blocks')) return false
-  editorBlocksReady.add(db)
+  editorBlocksReady.add(raw)
   return true
 }
 
 function hasRecordBanners(db: DatabaseSync) {
-  if (recordBannersReady.has(db)) return true
+  const raw = unwrapSqliteHandle(db)
+  if (recordBannersReady.has(raw)) return true
   if (!tableNames(db).includes('record_banners')) return false
-  recordBannersReady.add(db)
+  recordBannersReady.add(raw)
+  return true
+}
+
+function hasContentRefsTable(db: DatabaseSync) {
+  const raw = unwrapSqliteHandle(db)
+  if (contentRefsReady.has(raw)) return true
+  if (!tableNames(db).includes('content_refs')) return false
+  contentRefsReady.add(raw)
+  return true
+}
+
+function hasBlockRefsTable(db: DatabaseSync) {
+  const raw = unwrapSqliteHandle(db)
+  if (blockRefsReady.has(raw)) return true
+  if (!tableNames(db).includes('block_refs')) return false
+  blockRefsReady.add(raw)
   return true
 }
 
@@ -323,10 +361,7 @@ function readStoredEditorDocRecord(
     }
   }
   const legacy = LEGACY_BODY[collection]
-  if (!legacy || !tableNames(db).includes(legacy.table)) {
-    return { body: '', doc: null, format: 'markdown', version: 0 }
-  }
-  if (!tableColumnNames(db, legacy.table).includes(legacy.column)) {
+  if (!legacy || !hasLegacyColumn(db, legacy.table, legacy.column)) {
     return { body: '', doc: null, format: 'markdown', version: 0 }
   }
   const row = db
@@ -382,7 +417,7 @@ export function replaceContentRefs(
   content: Iterable<string>,
   banner: Iterable<string> = [],
 ) {
-  if (!tableNames(db).includes('content_refs')) return
+  if (!hasContentRefsTable(db)) return
   db.prepare('DELETE FROM content_refs WHERE collection = ? AND record_id = ? AND source = ?').run(
     collection,
     recordId,
@@ -733,7 +768,7 @@ export function writeEditorContent(
       allContentAssets,
       collectAssetNames(bannerHtml(db, collection, recordId)),
     )
-    if (tableNames(db).includes('block_refs')) {
+    if (hasBlockRefsTable(db)) {
       replacePageBlockRefs(db, collection, recordId, blockAssets)
     }
     replaceContentMentions(db, collection, recordId, extractContentMentions(finalText, blocksDoc), now)

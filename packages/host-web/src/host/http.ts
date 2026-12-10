@@ -503,6 +503,14 @@ export type LoadRawOptions = {
   spawnFn?: RunCurlOptions['spawnFn']
 }
 
+function resolveRedirectTarget(location: string, currentUrl: string): string {
+  try {
+    return new URL(location, currentUrl).href
+  } catch {
+    throw new WebError('WEB_INVALID_URL', `invalid redirect location: ${location}`)
+  }
+}
+
 export async function fetchPinnedOnce(
   rawUrl: string,
   target: ResolvedTarget,
@@ -513,6 +521,17 @@ export async function fetchPinnedOnce(
   const reqFn = isHttps ? httpsRequest : httpRequest
   const lookup = createPinnedLookup(target)
   return new Promise((resolve, reject) => {
+    let settled = false
+    const settleResolve = (val: { status: number; location: string | null; type: string; bytes: Buffer }) => {
+      if (settled) return
+      settled = true
+      resolve(val)
+    }
+    const settleReject = (err: Error) => {
+      if (settled) return
+      settled = true
+      reject(err)
+    }
     const req = reqFn(
       parsed,
       {
@@ -530,34 +549,58 @@ export async function fetchPinnedOnce(
         const type = Array.isArray(typeHeader) ? (typeHeader[0] ?? '') : (typeHeader ?? '')
         if (REDIRECT_STATUSES.has(status) && location) {
           res.resume()
-          resolve({ status, location, type, bytes: Buffer.alloc(0) })
+          settleResolve({ status, location, type, bytes: Buffer.alloc(0) })
           return
         }
         const declared = Number(res.headers['content-length'])
         if (Number.isFinite(declared) && declared > opts.maxBytes) {
           res.destroy()
-          reject(new WebError('WEB_PROVIDER_ERROR', `response too large: ${declared} bytes (max ${opts.maxBytes})`))
+          settleReject(new WebError('WEB_PROVIDER_ERROR', `response too large: ${declared} bytes (max ${opts.maxBytes})`))
           return
         }
         const chunks: Buffer[] = []
         let total = 0
-        res.on('data', (chunk) => {
+        let ended = false
+        const onData = (chunk: Buffer | string) => {
+          if (settled) return
           const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
           total += buf.byteLength
           if (total > opts.maxBytes) {
+            chunks.length = 0
+            res.off('data', onData)
             res.destroy()
-            reject(new WebError('WEB_PROVIDER_ERROR', `response too large: exceeded ${opts.maxBytes} bytes`))
+            settleReject(new WebError('WEB_PROVIDER_ERROR', `response too large: exceeded ${opts.maxBytes} bytes`))
             return
           }
           chunks.push(buf)
+        }
+        const onEnd = () => {
+          ended = true
+          const out = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, total)
+          chunks.length = 0
+          settleResolve({ status, location, type, bytes: out })
+        }
+        const onAborted = () => {
+          chunks.length = 0
+          settleReject(new WebError('WEB_PROVIDER_ERROR', 'upstream response aborted prematurely'))
+        }
+        const onClose = () => {
+          if (!ended && !settled) {
+            chunks.length = 0
+            settleReject(new WebError('WEB_PROVIDER_ERROR', 'upstream connection closed prematurely'))
+          }
+        }
+        res.on('data', onData)
+        res.on('end', onEnd)
+        res.on('aborted', onAborted)
+        res.on('close', onClose)
+        res.on('error', (err) => {
+          chunks.length = 0
+          settleReject(err)
         })
-        res.on('end', () => {
-          resolve({ status, location, type, bytes: Buffer.concat(chunks, total) })
-        })
-        res.on('error', reject)
       },
     )
-    req.on('error', reject)
+    req.on('error', settleReject)
     req.end()
   })
 }
@@ -581,7 +624,7 @@ async function fetchRaw(url: string, init: LoadRawOptions = {}) {
             if (hop >= MAX_REDIRECTS) {
               throw new WebError('WEB_PROVIDER_ERROR', `too many redirects (max ${MAX_REDIRECTS})`)
             }
-            const nextUrl = new URL(res.location, currentUrl).href
+            const nextUrl = resolveRedirectTarget(res.location, currentUrl)
             const nextTarget = await init.validateUrl(nextUrl)
             currentUrl = nextUrl
             currentTarget = nextTarget ?? undefined
@@ -610,7 +653,7 @@ async function fetchRaw(url: string, init: LoadRawOptions = {}) {
           if (hop >= MAX_REDIRECTS) {
             throw new WebError('WEB_PROVIDER_ERROR', `too many redirects (max ${MAX_REDIRECTS})`)
           }
-          const nextUrl = new URL(location, currentUrl).href
+          const nextUrl = resolveRedirectTarget(location, currentUrl)
           const nextTarget = await init.validateUrl(nextUrl)
           currentUrl = nextUrl
           currentTarget = nextTarget ?? undefined
@@ -750,7 +793,7 @@ export async function loadRaw(url: string, init: LoadRawOptions = {}): Promise<L
           if (hop >= MAX_REDIRECTS) {
             throw new WebError('WEB_PROVIDER_ERROR', `too many redirects (max ${MAX_REDIRECTS})`)
           }
-          const nextUrl = new URL(redirectUrl, currentUrl).href
+          const nextUrl = resolveRedirectTarget(redirectUrl, currentUrl)
           const nextTarget = await init.validateUrl(nextUrl)
           currentUrl = nextUrl
           currentTarget = nextTarget ?? undefined

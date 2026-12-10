@@ -1,7 +1,7 @@
 import { readFileSync, statSync, watch, type FSWatcher } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { extname, join } from 'node:path'
+import { extname, join, resolve, sep } from 'node:path'
 import { LRUCache } from 'lru-cache'
 import { hostShareProxyUi } from '@biu/host-runtime/env'
 import { profilePath } from '@biu/host-storage/data-dir'
@@ -36,8 +36,10 @@ interface CachedIndexHtml {
 }
 
 const INDEX_STAT_REVALIDATE_MS = 1_000
+const INDEX_HTML_CACHE_MAX_ENTRIES = 16
+const PROXY_SHARE_UI_TIMEOUT_MS = 10_000
 const indexHtmlCache = new LRUCache<string, CachedIndexHtml>({
-  max: 16,
+  max: INDEX_HTML_CACHE_MAX_ENTRIES,
   dispose: (entry) => {
     try {
       entry.watcher?.close()
@@ -48,6 +50,17 @@ const indexHtmlCache = new LRUCache<string, CachedIndexHtml>({
   },
 })
 const inFlightIndexHtml = new Map<string, Promise<CachedIndexHtml>>()
+
+export function getIndexHtmlCacheStats(): { size: number; maxSize: number } {
+  return {
+    size: indexHtmlCache.size,
+    maxSize: INDEX_HTML_CACHE_MAX_ENTRIES,
+  }
+}
+
+function canWriteResponse(res: ServerResponse): boolean {
+  return !res.headersSent && !res.writableEnded && !res.destroyed
+}
 
 export function clearIndexHtmlCacheForTest() {
   indexHtmlCache.clear()
@@ -156,6 +169,7 @@ async function serveCachedIndexHtml(
     entry.variants.set(theme, variant)
   }
   if (matchesIfNoneMatch(req.headers['if-none-match'], variant.etag)) {
+    if (!canWriteResponse(res)) return
     res.writeHead(304, {
       etag: variant.etag,
       'cache-control': 'no-cache',
@@ -198,6 +212,7 @@ async function serveCachedIndexHtml(
   if (encoding) {
     headers['content-encoding'] = encoding
   }
+  if (!canWriteResponse(res)) return
   res.writeHead(200, headers)
   res.end(outBuf)
 }
@@ -266,7 +281,9 @@ export async function proxyShareUi(pathname: string, res: ServerResponse) {
   const base = hostShareProxyUi()
   if (!base) return false
   try {
-    const upstream = await fetch(`${base}${pathname}`)
+    const upstream = await fetch(`${base}${pathname}`, {
+      signal: AbortSignal.timeout(PROXY_SHARE_UI_TIMEOUT_MS),
+    })
     const type = upstream.headers.get('content-type') ?? MIME[extname(pathname)] ?? 'application/octet-stream'
     if (isHashedAssetPath(pathname) && (upstream.status === 404 || type.includes('text/html'))) return false
     let buf = Buffer.from(await upstream.arrayBuffer())
@@ -276,6 +293,7 @@ export async function proxyShareUi(pathname: string, res: ServerResponse) {
         .replace(/<script\b[^>]*\bsrc=["']\/@vite\/client["'][^>]*><\/script>\s*/gi, '')
       buf = asHtml(Buffer.from(html))
     }
+    if (!canWriteResponse(res)) return true
     res.writeHead(upstream.status, {
       'content-type': type,
       ...(type.includes('text/html') ? { 'cache-control': 'no-store' } : {}),
@@ -294,19 +312,28 @@ export async function serveStatic(
   res: ServerResponse,
   shareOnly = false,
 ) {
-  const relative = (pathname === '/' ? '/index.html' : pathname).replace(/\.\./g, '')
+  if (pathname.includes('\0')) {
+    if (canWriteResponse(res)) res.writeHead(400).end('bad request')
+    return
+  }
+  const relative = (pathname === '/' ? '/index.html' : pathname).replace(/\\/g, '/').replace(/\.\./g, '')
   const acceptEncoding = req.headers['accept-encoding']
   if (relative === '/index.html') {
     try {
       await serveCachedIndexHtml(publicDir, req, res)
       return
     } catch {
-      res.writeHead(404).end('not found')
+      if (canWriteResponse(res)) res.writeHead(404).end('not found')
       return
     }
   }
   try {
-    const fullPath = join(publicDir, relative)
+    const resolvedRoot = resolve(publicDir)
+    const fullPath = resolve(resolvedRoot, '.' + (relative.startsWith('/') ? relative : '/' + relative))
+    if (fullPath !== resolvedRoot && !fullPath.startsWith(resolvedRoot + sep)) {
+      if (canWriteResponse(res)) res.writeHead(403).end('forbidden')
+      return
+    }
     const type = MIME[extname(relative)] ?? 'application/octet-stream'
     const isHtml = type.includes('text/html')
     const hashed = !isHtml && isHashedAssetPath(pathname)
@@ -370,23 +397,26 @@ export async function serveStatic(
       headers['content-encoding'] = encoding
       headers.vary = 'Accept-Encoding'
     }
+    if (!canWriteResponse(res)) return
     res.writeHead(200, headers)
     res.end(outBuf)
   } catch {
     if (isHashedAssetPath(pathname)) {
-      res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' })
-      res.end('not found')
+      if (canWriteResponse(res)) {
+        res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' })
+        res.end('not found')
+      }
       return
     }
     if (shareOnly && !pathname.startsWith('/share')) {
-      res.writeHead(404).end('not found')
+      if (canWriteResponse(res)) res.writeHead(404).end('not found')
       return
     }
     // SPA fallback：前端 History 路由（/login、/register、/agents/:id… 或 /share/:token）回落到内存缓存的 index.html
     try {
       await serveCachedIndexHtml(publicDir, req, res)
     } catch {
-      res.writeHead(404).end('not found')
+      if (canWriteResponse(res)) res.writeHead(404).end('not found')
     }
   }
 }

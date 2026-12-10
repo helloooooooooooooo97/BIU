@@ -92,12 +92,62 @@ function wrapObservedStatement(stmt: StatementSync, sql: string): StatementSync 
   const wrappedGet = wrapOp('get')
   const wrappedAll = wrapOp('all')
   const wrappedRun = wrapOp('run')
+  const wrappedIterate = (...args: unknown[]) => {
+    const obs = sqliteObserver
+    const orig = (stmt as unknown as { iterate: (...a: unknown[]) => IterableIterator<unknown> }).iterate
+    if (!obs) return orig.apply(stmt, args)
+    const start = performance.now()
+    let inner: IterableIterator<unknown>
+    try {
+      inner = orig.apply(stmt, args)
+    } catch (err) {
+      const durationMs = performance.now() - start
+      try {
+        obs({ sql, op: 'all', durationMs, errorCode: extractSqliteErrorCode(err), isBeginTx, isEndTx })
+      } catch {
+        /* observer failure must never mask SQLite errors */
+      }
+      throw err
+    }
+    let recorded = false
+    const finish = (err?: unknown) => {
+      if (recorded) return
+      recorded = true
+      const durationMs = performance.now() - start
+      try {
+        obs({
+          sql,
+          op: 'all',
+          durationMs,
+          ...(err !== undefined ? { errorCode: extractSqliteErrorCode(err) } : {}),
+          isBeginTx,
+          isEndTx,
+        })
+      } catch {
+        /* observer failure must never affect query results */
+      }
+    }
+    return (function* () {
+      try {
+        for (const item of inner) {
+          yield item
+        }
+        finish()
+      } catch (err) {
+        finish(err)
+        throw err
+      } finally {
+        finish()
+      }
+    })()
+  }
 
   const proxy = new Proxy(stmt, {
     get(target, prop, receiver) {
       if (prop === 'get') return wrappedGet
       if (prop === 'all') return wrappedAll
       if (prop === 'run') return wrappedRun
+      if (prop === 'iterate') return wrappedIterate
       const value = Reflect.get(target, prop, target)
       return typeof value === 'function' ? value.bind(target) : value
     },
@@ -225,11 +275,25 @@ export function wrapPreparedStmtCache(raw: DatabaseSync, maxStmts = MAX_SHARED_S
 
 function wrapSharedHandle(entry: SharedPoolEntry): DatabaseSync {
   let closed = false
-  const prepare = createStmtPreparer(entry.raw, entry.stmtCache, MAX_SHARED_STMTS)
-  const exec = createObservedExec(entry.raw)
+  const assertOpen = () => {
+    if (closed) {
+      throw new Error(`database is not open: ${entry.resolvedPath}`)
+    }
+  }
+  const rawPrepare = createStmtPreparer(entry.raw, entry.stmtCache, MAX_SHARED_STMTS)
+  const rawExec = createObservedExec(entry.raw)
+  const prepare = (sql: string) => {
+    assertOpen()
+    return rawPrepare(sql)
+  }
+  const exec = (sql: string) => {
+    assertOpen()
+    return rawExec(sql)
+  }
   return new Proxy(entry.raw, {
     get(target, prop, receiver) {
       if (prop === SQLITE_RAW_TARGET) return target
+      if (prop === 'isOpen') return !closed && Boolean((target as unknown as { isOpen?: boolean }).isOpen)
       if (prop === 'prepare') return prepare
       if (prop === 'exec') return exec
       if (prop === 'close') {
@@ -251,7 +315,13 @@ function wrapSharedHandle(entry: SharedPoolEntry): DatabaseSync {
         }
       }
       const value = Reflect.get(target, prop, target)
-      return typeof value === 'function' ? value.bind(target) : value
+      if (typeof value === 'function') {
+        return (...args: unknown[]) => {
+          assertOpen()
+          return value.apply(target, args)
+        }
+      }
+      return value
     },
   })
 }
@@ -262,6 +332,14 @@ export function sharedSqlitePoolStats() {
     totalRefs += entry.refCount
   }
   return { connections: sharedPool.size, totalRefs }
+}
+
+export function sharedSqliteStmtCacheStats() {
+  let totalStmts = 0
+  for (const entry of sharedPool.values()) {
+    totalStmts += entry.stmtCache.size
+  }
+  return { size: totalStmts, maxSize: sharedPool.size * MAX_SHARED_STMTS }
 }
 
 /** Counts pooled SQLite connections currently open under `.../workspaces/...` shards. */
@@ -314,7 +392,16 @@ export function openPooledSqlite(
 ): DatabaseSync {
   if (!path || path === ':memory:') {
     const db = openSqlite(path, { ...opts, checkpointOnOpen: opts?.checkpointOnOpen === true })
-    migrate(db)
+    try {
+      migrate(db)
+    } catch (error) {
+      try {
+        db.close()
+      } catch {
+        /* ignore */
+      }
+      throw error
+    }
     return wrapPreparedStmtCache(db, MAX_SHARED_STMTS)
   }
 
@@ -347,7 +434,16 @@ export function openPooledSqlite(
     checkpointOnOpen: !alreadyMigrated && opts?.checkpointOnOpen === true,
   })
   if (!alreadyMigrated) {
-    migrate(raw)
+    try {
+      migrate(raw)
+    } catch (error) {
+      try {
+        raw.close()
+      } catch {
+        /* ignore */
+      }
+      throw error
+    }
   }
   const finalIno = fileInode(resolvedPath)
   if (finalIno !== 0) migratedInodes.set(resolvedPath, finalIno)

@@ -580,30 +580,14 @@ function HeightGrip({
   boxRef: { current: HTMLElement | null }
   onHeight: (height: number) => void
 }) {
-  const drag = useRef<{ y: number; h: number } | null>(null)
   const onHeightRef = useRef(onHeight)
+  const cleanupRef = useRef<(() => void) | null>(null)
 
   useEffect(() => {
     onHeightRef.current = onHeight
   }, [onHeight])
 
-  useEffect(() => {
-    const move = (event: PointerEvent) => {
-      const start = drag.current
-      if (!start) return
-      event.preventDefault()
-      onHeightRef.current(Math.max(160, Math.round(start.h + event.clientY - start.y)))
-    }
-    const up = () => {
-      drag.current = null
-    }
-    window.addEventListener('pointermove', move)
-    window.addEventListener('pointerup', up)
-    return () => {
-      window.removeEventListener('pointermove', move)
-      window.removeEventListener('pointerup', up)
-    }
-  }, [])
+  useEffect(() => () => cleanupRef.current?.(), [])
 
   return (
     <button
@@ -618,7 +602,22 @@ function HeightGrip({
         event.stopPropagation()
         const box = boxRef.current
         if (!box) return
-        drag.current = { y: event.clientY, h: box.offsetHeight }
+        cleanupRef.current?.()
+        const start = { y: event.clientY, h: box.offsetHeight }
+        const move = (moveEvent: PointerEvent) => {
+          moveEvent.preventDefault()
+          onHeightRef.current(Math.max(160, Math.round(start.h + moveEvent.clientY - start.y)))
+        }
+        const up = () => {
+          window.removeEventListener('pointermove', move)
+          window.removeEventListener('pointerup', up)
+          window.removeEventListener('pointercancel', up)
+          cleanupRef.current = null
+        }
+        window.addEventListener('pointermove', move)
+        window.addEventListener('pointerup', up)
+        window.addEventListener('pointercancel', up)
+        cleanupRef.current = up
       }}
       style={{
         appearance: 'none',

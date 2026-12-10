@@ -1196,20 +1196,25 @@ export class DatabaseMutationEngine {
       const actorAccountId = actor?.accountId || currentAccountId()
       const actorWorkspaceId =
         actor?.workspaceId || currentRequestWorkspaceId() || String(collab?.activeWorkspaceId?.() ?? '').trim()
-      for (const id of normalIds) {
-        this.host.tags.markDeleted(spec.path, id, at)
-        this.host.shares.revokeRecord(spec.path, id)
-        // 移入回收站时移除删除者本人的插件锁定安装记录，避免被 keepUserInstalledPlugin 立即复活；
-        // 其他成员已锁定的独立版本不受影响。
-        if (
-          spec.path === PLUGINS_COLLECTION_PATH &&
-          actorAccountId &&
-          actorWorkspaceId &&
-          collab?.isMember?.(actorAccountId, actorWorkspaceId) &&
-          collab?.hasUserPluginInstall?.(actorAccountId, actorWorkspaceId, id)
-        ) {
-          collab.removeUserPluginInstall?.(actorAccountId, actorWorkspaceId, id)
-        }
+      if (normalIds.length > 0) {
+        const tagsDb = this.host.tags.ensure()
+        await runInSqliteTx(tagsDb, () => {
+          for (const id of normalIds) {
+            this.host.tags.markDeleted(spec.path, id, at)
+            this.host.shares.revokeRecord(spec.path, id)
+            // 移入回收站时移除删除者本人的插件锁定安装记录，避免被 keepUserInstalledPlugin 立即复活；
+            // 其他成员已锁定的独立版本不受影响。
+            if (
+              spec.path === PLUGINS_COLLECTION_PATH &&
+              actorAccountId &&
+              actorWorkspaceId &&
+              collab?.isMember?.(actorAccountId, actorWorkspaceId) &&
+              collab?.hasUserPluginInstall?.(actorAccountId, actorWorkspaceId, id)
+            ) {
+              collab.removeUserPluginInstall?.(actorAccountId, actorWorkspaceId, id)
+            }
+          }
+        })
       }
       if (ids.length >= 1 && ids.length <= 4 && !detachedRows.length) {
         const rev = Date.now()
@@ -1290,17 +1295,20 @@ export class DatabaseMutationEngine {
         }
       }
     }
-    for (const id of ids) {
-      this.host.tags.removeRecord(spec.path, id)
-      this.host.shares.revokeRecord(spec.path, id)
-      if (spec.path === PAGES_COLLECTION_PATH) {
-        try {
-          this.host.revisions.deleteForRecord(this.host.tags.ensure(), id)
-        } catch {
-          /* ignore */
+    const tagsDb = this.host.tags.ensure()
+    await runInSqliteTx(tagsDb, () => {
+      for (const id of ids) {
+        this.host.tags.removeRecord(spec.path, id)
+        this.host.shares.revokeRecord(spec.path, id)
+        if (spec.path === PAGES_COLLECTION_PATH) {
+          try {
+            this.host.revisions.deleteForRecord(tagsDb, id)
+          } catch {
+            /* ignore */
+          }
         }
       }
-    }
+    })
     if (ids.length >= 1 && ids.length <= 4 && !parentKey && spec.path !== VIEWS_COLLECTION_PATH) {
       const rev = Date.now()
       for (const row of matched) {
@@ -1352,7 +1360,15 @@ export class DatabaseMutationEngine {
         const allowedIds = new Set(
           this.host.visibleRecords(spec.path, trashPool, 'resource:restore').map((row) => String(row.id)),
         )
-        const deletedAtOf = (id: string) => this.host.tags.recordMeta(spec.path, id)?.deletedAt ?? null
+        const metaBatch =
+          typeof this.host.tags.recordMetasBatch === 'function'
+            ? this.host.tags.recordMetasBatch(
+                spec.path,
+                [...direct.map((row) => String(row.id)), ...trashPool.map((row) => String(row.id))],
+              )
+            : null
+        const deletedAtOf = (id: string) =>
+          metaBatch ? (metaBatch.get(id)?.deletedAt ?? null) : (this.host.tags.recordMeta(spec.path, id)?.deletedAt ?? null)
         const batchDeletedAt = new Map<string, number>()
         for (const row of direct) {
           const at = deletedAtOf(String(row.id))
@@ -1376,52 +1392,113 @@ export class DatabaseMutationEngine {
       }
     }
     const ids = [...new Set(matched.map((row) => row.id))]
-    for (const id of ids) this.host.tags.restoreDeleted(spec.path, id)
+    if (ids.length > 0) {
+      await runInSqliteTx(this.host.tags.ensure(), () => {
+        for (const id of ids) this.host.tags.restoreDeleted(spec.path, id)
+      })
+    }
     this.host.bump(spec.path)
     return { kind: 'restored' as const, path: spec.path, ids }
   }
 
   async listTrash() {
-    const items = []
-    for (const row of this.host.tags.listDeleted()) {
-      const spec = this.host.collection(row.collection)
-      if (!spec) continue
-      const record = await spec.get(row.record_id)
-      if (!record) continue
-      if (isBuiltinPluginRow(row.collection, record as { builtin?: unknown })) continue
-      const authorization = this.host.authorization()
-      const actor = authorization?.currentActor()
-      if (authorization && actor) {
-        const pluginTrash =
-          row.collection === PLUGINS_COLLECTION_PATH &&
-          Boolean(this.host.collabStore()?.isMember?.(actor.accountId, actor.workspaceId))
-        if (
-          !pluginTrash &&
-          !authorization.authorize(actor, 'resource:read', {
-            type: 'record',
-            workspaceId: actor.workspaceId,
-            collection: row.collection,
-            recordId: row.record_id,
-          }).allowed
-        ) {
+    const deletedRows = this.host.tags.listDeleted()
+    if (!deletedRows.length) return { kind: 'trash' as const, items: [] }
+
+    // Batch-load records per collection (using shallow list for /pages so we never hydrate full editor_content bodies)
+    const idsByCol = new Map<string, string[]>()
+    for (const row of deletedRows) {
+      let list = idsByCol.get(row.collection)
+      if (!list) {
+        list = []
+        idsByCol.set(row.collection, list)
+      }
+      list.push(row.record_id)
+    }
+
+    const authorization = this.host.authorization()
+    const actor = authorization?.currentActor()
+    const membership = !authorization || !actor ? this.host.access.workspaceMembership() : null
+    const recordMapByCol = new Map<string, Map<string, DbRecord>>()
+    const preloadedCols: string[] = []
+
+    try {
+      for (const [col, ids] of idsByCol) {
+        const spec = this.host.collection(col)
+        if (!spec) continue
+        if (authorization && actor) {
+          authorization.preloadCollection(actor.workspaceId, col, actor.accountId)
+          preloadedCols.push(col)
+        }
+        const fetched = await this.fetchRowsByIds(spec, ids)
+        const byId = new Map<string, DbRecord>()
+        for (const rec of fetched) byId.set(String(rec.id), rec)
+        recordMapByCol.set(col, byId)
+      }
+
+      const candidates: Array<{
+        row: { collection: string; record_id: string; deleted_at: number }
+        spec: CollectionSpec
+        record: DbRecord
+      }> = []
+
+      for (const row of deletedRows) {
+        const spec = this.host.collection(row.collection)
+        if (!spec) continue
+        const record = recordMapByCol.get(row.collection)?.get(row.record_id)
+        if (!record) continue
+        if (isBuiltinPluginRow(row.collection, record as { builtin?: unknown })) continue
+        if (authorization && actor) {
+          const pluginTrash =
+            row.collection === PLUGINS_COLLECTION_PATH &&
+            Boolean(this.host.collabStore()?.isMember?.(actor.accountId, actor.workspaceId))
+          if (
+            !pluginTrash &&
+            !authorization.authorize(actor, 'resource:read', {
+              type: 'record',
+              workspaceId: actor.workspaceId,
+              collection: row.collection,
+              recordId: row.record_id,
+            }).allowed
+          ) {
+            continue
+          }
+        } else if (membership && !isRecordInWorkspace(membership, row.collection, row.record_id)) {
           continue
         }
-      } else {
-        const membership = this.host.access.workspaceMembership()
-        if (membership && !isRecordInWorkspace(membership, row.collection, row.record_id)) continue
+        candidates.push({ row, spec, record })
       }
-      const decorated = this.host.decorateRecord(spec, record)
-      const title = String(decorated.title ?? decorated.name ?? record.id).trim() || record.id
-      items.push({
-        id: record.id,
-        path: `${spec.path}/${record.id}`,
-        collection: spec.path,
-        collectionLabel: spec.label ?? spec.id,
-        title,
-        deletedAt: row.deleted_at,
-      })
+
+      const buildItems = () =>
+        candidates.map(({ row, spec, record }) => {
+          const decorated = this.host.decorateRecord(spec, record)
+          const title = String(decorated.title ?? decorated.name ?? record.id).trim() || record.id
+          return {
+            id: record.id,
+            path: `${spec.path}/${record.id}`,
+            collection: spec.path,
+            collectionLabel: spec.label ?? spec.id,
+            title,
+            deletedAt: row.deleted_at,
+          }
+        })
+
+      const items =
+        typeof this.host.tags.withPrefetchedOverlays === 'function' && candidates.length > 0
+          ? this.host.tags.withPrefetchedOverlays(
+              candidates.map(({ row }) => ({ collection: row.collection, recordId: row.record_id })),
+              { tags: true, meta: true },
+              buildItems,
+            )
+          : buildItems()
+      return { kind: 'trash' as const, items }
+    } finally {
+      if (authorization && actor) {
+        for (const col of preloadedCols) {
+          authorization.releaseCollection(actor.workspaceId, col, actor.accountId)
+        }
+      }
     }
-    return { kind: 'trash' as const, items }
   }
 
   async action(

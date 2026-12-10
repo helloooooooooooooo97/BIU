@@ -4,7 +4,9 @@ import { hydrateRecordViewCatalog } from '@biu/core-file-system/record-view-cata
 import { useEffectiveRecordDetailViews } from '@biu/core-file-system/view-detail-template'
 import { recordContentFallback } from '@biu/core-file-system/database-ui'
 import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
+import { recordPerfSample } from '@biu/web-client/perf-rum'
 import { matchesHotkey } from '@biu/biu-ui/hotkeys'
+import { RenderBoundary } from '@biu/biu-ui/render-boundary'
 import type { SourceEditorHandle } from './source-editor.tsx'
 const SourceEditor = lazy(() => import('./source-editor.tsx').then((m) => ({ default: m.SourceEditor })))
 import { restorePageScroll } from './editor-scroll-pin.ts'
@@ -381,16 +383,25 @@ function PageDocEditor({
   const baseDocRef = useRef<EditorDoc | null>(initialDocState.doc)
   const hydratedDocRef = useRef<unknown>(initialDocState.hydratedAtMount ? initialDocState.rawDoc : null)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const maxCommitTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const idleCommitRef = useRef<number | null>(null)
   const pendingMicrotaskSeqRef = useRef(0)
   const pendingMicrotaskActiveRef = useRef(false)
   const hasPendingLocalCommit = () =>
-    timer.current !== null || idleCommitRef.current !== null || pendingMicrotaskActiveRef.current
+    timer.current !== null ||
+    maxCommitTimer.current !== null ||
+    idleCommitRef.current !== null ||
+    pendingMicrotaskActiveRef.current
   const cancelScheduledCommit = () => {
     let hadPending = false
     if (timer.current) {
       clearTimeout(timer.current)
       timer.current = null
+      hadPending = true
+    }
+    if (maxCommitTimer.current) {
+      clearTimeout(maxCommitTimer.current)
+      maxCommitTimer.current = null
       hadPending = true
     }
     if (idleCommitRef.current != null) {
@@ -482,6 +493,7 @@ function PageDocEditor({
   const commitEditorChange = (current: Editor, syncCommentAnchors = false, changeCb?: typeof onChangeRef.current) => {
     const resolvedChangeCb = changeCb === undefined ? onChangeRef.current : changeCb
     if (current.isDestroyed || writableRef.current === false) return
+    const commitStart = typeof performance !== 'undefined' ? performance.now() : Date.now()
     const activeWin = docWindowRef.current
     let nextDoc: EditorDoc
     if (activeWin?.active) {
@@ -501,6 +513,10 @@ function PageDocEditor({
     if (nextSig === savedDocSig.current) return
     savedDocSig.current = nextSig
     resolvedChangeCb?.(makeEditorContentPayload('', nextDoc, { baseDoc: baseDocRef.current }))
+    const elapsed = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - commitStart
+    if (elapsed >= 50) {
+      recordPerfSample('editor.save', elapsed)
+    }
     if (syncCommentAnchors) {
       const drifted = collectDriftedCommentAnchors(
         current,
@@ -512,11 +528,34 @@ function PageDocEditor({
     }
   }
 
+  const EDITOR_COMMIT_DEBOUNCE_MS = 400
+  const EDITOR_COMMIT_MAX_WAIT_MS = 2_000
+
   const scheduleEditorCommit = (current: Editor) => {
     typedAt.current = Date.now()
-    cancelScheduledCommit()
-    timer.current = setTimeout(() => {
+    if (timer.current) {
+      clearTimeout(timer.current)
       timer.current = null
+    }
+    if (idleCommitRef.current != null) {
+      if (typeof window !== 'undefined' && typeof window.cancelIdleCallback === 'function') {
+        window.cancelIdleCallback(idleCommitRef.current)
+      }
+      idleCommitRef.current = null
+    }
+    if (pendingMicrotaskActiveRef.current) {
+      pendingMicrotaskSeqRef.current += 1
+      pendingMicrotaskActiveRef.current = false
+    }
+    const flushNow = () => {
+      if (timer.current) {
+        clearTimeout(timer.current)
+        timer.current = null
+      }
+      if (maxCommitTimer.current) {
+        clearTimeout(maxCommitTimer.current)
+        maxCommitTimer.current = null
+      }
       const runCommit = () => {
         idleCommitRef.current = null
         if (current.isDestroyed || writableRef.current === false) return
@@ -533,7 +572,12 @@ function PageDocEditor({
           runCommit()
         })
       }
-    }, 400)
+    }
+    timer.current = setTimeout(flushNow, EDITOR_COMMIT_DEBOUNCE_MS)
+    // Guarantee bounded commit latency even under sustained continuous typing (prevents save starvation)
+    if (maxCommitTimer.current === null) {
+      maxCommitTimer.current = setTimeout(flushNow, EDITOR_COMMIT_MAX_WAIT_MS)
+    }
   }
 
   const applyCrossWindowHistoryStep = (current: Editor, direction: 'undo' | 'redo') => {
@@ -1439,21 +1483,25 @@ function PageDocEditor({
                   {sourceCopied ? t('source.copied') : t('source.copyMarkdown')}
                 </button>
               </div>
-              <Suspense fallback={null}>
-                <SourceEditor
-                  ref={sourceFind}
-                  value={sourceMarkdown}
-                  writable={false}
-                />
-              </Suspense>
+              <RenderBoundary label="editor/source">
+                <Suspense fallback={null}>
+                  <SourceEditor
+                    ref={sourceFind}
+                    value={sourceMarkdown}
+                    writable={false}
+                  />
+                </Suspense>
+              </RenderBoundary>
             </>
           ) : null}
         </div>
         <div hidden={source}>
           {present === 'table' ? (
-            <Suspense fallback={null}>
-              <PageBlocksTable editor={editor} recordId={record.id} path={path} writable={writable !== false && status === 'ready'} />
-            </Suspense>
+            <RenderBoundary label="editor/blocks-table">
+              <Suspense fallback={null}>
+                <PageBlocksTable editor={editor} recordId={record.id} path={path} writable={writable !== false && status === 'ready'} />
+              </Suspense>
+            </RenderBoundary>
           ) : null}
           <div
             ref={docContainerRef}
@@ -1472,7 +1520,9 @@ function PageDocEditor({
                 aria-hidden
               />
             ) : null}
-            <EditorContent editor={editor} />
+            <RenderBoundary label="editor/content">
+              <EditorContent editor={editor} />
+            </RenderBoundary>
             {showEmptyImportBar ? (
               <Suspense fallback={null}>
                 <EmptyPageImportBar editor={editor} resourcePath={path || undefined} onAskAi={startInlineEditFromSelection} />
@@ -1535,56 +1585,60 @@ function PageDocEditor({
             </Suspense>
           ) : null}
           {inlineEditTarget && present !== 'table' && writable !== false ? (
-            <Suspense fallback={null}>
-              <InlineEditPopover
-                target={inlineEditTarget}
-                title={recordTitle(record)}
-                anchorRef={hostRef}
-                onPreviewChange={handleInlineEditPreviewChange}
-                onApply={applyInlineEdit}
-                onClose={() => {
-                  setInlineEditDiffActive(false)
-                  setInlineEditTarget(null)
-                  if (editor && !editor.isDestroyed) {
-                    setInlineEditDiffPreview(editor, null)
-                    editor.commands.focus()
-                  }
-                }}
-              />
-            </Suspense>
+            <RenderBoundary label="editor/inline-edit">
+              <Suspense fallback={null}>
+                <InlineEditPopover
+                  target={inlineEditTarget}
+                  title={recordTitle(record)}
+                  anchorRef={hostRef}
+                  onPreviewChange={handleInlineEditPreviewChange}
+                  onApply={applyInlineEdit}
+                  onClose={() => {
+                    setInlineEditDiffActive(false)
+                    setInlineEditTarget(null)
+                    if (editor && !editor.isDestroyed) {
+                      setInlineEditDiffPreview(editor, null)
+                      editor.commands.focus()
+                    }
+                  }}
+                />
+              </Suspense>
+            </RenderBoundary>
           ) : null}
           {present !== 'table' && writable !== false ? <TableBar editor={editor} /> : null}
         </div>
       </div>
       {commentsOpen ? (
-        <Suspense fallback={null}>
-          <CommentPanel
-            threads={orderedCommentThreads}
-            filter={commentsUi.filter}
-            activeId={commentsUi.activeId}
-            detachedIds={detachedCommentIds}
-            anchorTops={commentAnchorTops}
-            draftAnchor={commentsUi.draftAnchor}
-            draftTop={draftCommentTop}
-            onCancelDraft={() => patchEditorCommentsUi(record.id, { draftAnchor: null })}
-            onCreateThread={async (body, anchor) => {
-              const created = await comments.createThread(body, anchor)
-              if (created) patchEditorCommentsUi(record.id, { activeId: created.id })
-            }}
-            onReplyThread={async (threadId, body) => {
-              await comments.replyThread(threadId, body)
-            }}
-            onSetStatus={async (threadId, nextStatus) => {
-              await comments.setThreadStatus(threadId, nextStatus)
-            }}
-            onDelete={async (id) => {
-              await comments.deleteComment(id)
-              if (commentsUi.activeId === id) patchEditorCommentsUi(record.id, { activeId: '' })
-            }}
-            onSelectThread={selectCommentThread}
-            onAskAi={askAiForComment}
-          />
-        </Suspense>
+        <RenderBoundary label="editor/comments">
+          <Suspense fallback={null}>
+            <CommentPanel
+              threads={orderedCommentThreads}
+              filter={commentsUi.filter}
+              activeId={commentsUi.activeId}
+              detachedIds={detachedCommentIds}
+              anchorTops={commentAnchorTops}
+              draftAnchor={commentsUi.draftAnchor}
+              draftTop={draftCommentTop}
+              onCancelDraft={() => patchEditorCommentsUi(record.id, { draftAnchor: null })}
+              onCreateThread={async (body, anchor) => {
+                const created = await comments.createThread(body, anchor)
+                if (created) patchEditorCommentsUi(record.id, { activeId: created.id })
+              }}
+              onReplyThread={async (threadId, body) => {
+                await comments.replyThread(threadId, body)
+              }}
+              onSetStatus={async (threadId, nextStatus) => {
+                await comments.setThreadStatus(threadId, nextStatus)
+              }}
+              onDelete={async (id) => {
+                await comments.deleteComment(id)
+                if (commentsUi.activeId === id) patchEditorCommentsUi(record.id, { activeId: '' })
+              }}
+              onSelectThread={selectCommentThread}
+              onAskAi={askAiForComment}
+            />
+          </Suspense>
+        </RenderBoundary>
       ) : null}
     </div>
   )

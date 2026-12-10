@@ -65,10 +65,12 @@ export class SessionRealtimeController {
   private sessionsRefreshForce = false
   private recordDetailTimer: ReturnType<typeof setTimeout> | null = null
   private busyReconcileTimer: ReturnType<typeof setTimeout> | null = null
+  private disposed = false
 
   constructor(private readonly host: SessionRealtimeHost) {}
 
   dispose() {
+    this.disposed = true
     if (this.sessionsRefreshTimer != null) clearTimeout(this.sessionsRefreshTimer)
     if (this.recordDetailTimer != null) clearTimeout(this.recordDetailTimer)
     if (this.busyReconcileTimer != null) clearTimeout(this.busyReconcileTimer)
@@ -195,6 +197,7 @@ export class SessionRealtimeController {
   }
 
   ingest(sessionId: string, rawEvent: SessionEvent) {
+    if (this.disposed || !rawEvent || typeof rawEvent !== 'object') return
     if (rawEvent.type === 'turn/end' || rawEvent.type === 'turn/start') {
       this.applyTurnBusy(sessionId, rawEvent.type)
     }
@@ -254,7 +257,7 @@ export class SessionRealtimeController {
         currentSessionId = sessionId
       }
       if (raw.type === 'assistant/chunk') {
-        let mergedText = raw.text
+        let mergedText = typeof raw.text === 'string' ? raw.text : ''
         let lastTs = raw.ts
         const isReasoning = raw.channel === 'reasoning'
         while (i + 1 < batch.length) {
@@ -264,7 +267,7 @@ export class SessionRealtimeController {
             next.event.type === 'assistant/chunk' &&
             (next.event.channel === 'reasoning') === isReasoning
           ) {
-            mergedText += next.event.text
+            mergedText += typeof next.event.text === 'string' ? next.event.text : ''
             lastTs = next.event.ts
             i += 1
           } else {
@@ -284,7 +287,37 @@ export class SessionRealtimeController {
             : this.host.buildNodes(events)
         dirty = true
       } else if (raw.type === 'tool/call' && raw.partial) {
-        const hydrated = hydrateSessionDeltaEvent(events, raw) as Extract<SessionEvent, { type: 'tool/call' }>
+        // Coalesce consecutive partial tool/call deltas for the same call id in this frame (O(B) instead of O(B*N))
+        let mergedDelta: string | null = typeof raw.argumentsDelta === 'string' ? raw.argumentsDelta : null
+        let mergedArgs = typeof raw.arguments === 'string' ? raw.arguments : ''
+        let lastName = raw.name
+        let lastTs = raw.ts
+        while (i + 1 < batch.length) {
+          const next = batch[i + 1]!
+          if (
+            next.sessionId !== sessionId ||
+            next.event.type !== 'tool/call' ||
+            !next.event.partial ||
+            next.event.id !== raw.id
+          ) {
+            break
+          }
+          if (typeof next.event.argumentsDelta === 'string') {
+            if (mergedDelta !== null) mergedDelta += next.event.argumentsDelta
+            else mergedArgs += next.event.argumentsDelta
+          } else if (typeof next.event.arguments === 'string') {
+            mergedDelta = null
+            mergedArgs = next.event.arguments
+          }
+          if (next.event.name) lastName = next.event.name
+          lastTs = next.event.ts
+          i += 1
+        }
+        const coalescedRaw: Extract<SessionEvent, { type: 'tool/call' }> =
+          mergedDelta !== null
+            ? { ...raw, name: lastName, arguments: mergedArgs, argumentsDelta: mergedDelta, ts: lastTs }
+            : { ...raw, name: lastName, arguments: mergedArgs, argumentsDelta: undefined, ts: lastTs }
+        const hydrated = hydrateSessionDeltaEvent(events, coalescedRaw) as Extract<SessionEvent, { type: 'tool/call' }>
         events = upsertEvent(events, hydrated)
         nodes = patchStreamingToolCall(nodes, hydrated) ?? this.host.buildNodes(events)
         dirty = true
@@ -303,13 +336,14 @@ export class SessionRealtimeController {
   }
 
   private scheduleChunkNotify() {
-    if (this.chunkRaf != null) return
+    if (this.disposed || this.chunkRaf != null) return
     const schedule =
       typeof requestAnimationFrame === 'function'
         ? requestAnimationFrame
         : (cb: FrameRequestCallback) => setTimeout(() => cb(Date.now()), 0) as unknown as number
     this.chunkRaf = schedule(() => {
       this.chunkRaf = null
+      if (this.disposed) return
       if (this.flushPendingStreamEvents()) {
         this.host.notifyListeners()
       }

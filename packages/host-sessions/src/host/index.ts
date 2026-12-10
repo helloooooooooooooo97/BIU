@@ -692,6 +692,8 @@ export class SessionsService extends Service {
           cacheEntries: this.cache.size,
           cacheBytes: this.totalCacheBytes,
           summaryCacheEntries: this.summaryCache.size,
+          persistTimers: this.persistTimers.size,
+          derivedCacheSize: this.derivedCache.size,
         })),
         obs.registerCacheStat('sessions.cache', () => this.getCacheStats()),
         obs.registerCacheStat('sessions.summaryCache', () => this.getSummaryCacheStats()),
@@ -1098,47 +1100,54 @@ export class SessionsService extends Service {
    * - 失败静默忽略，绝不阻断或污染主对话。
    */
   async autoRenameOnFirstReply(id: string, locale?: string | null): Promise<string | null> {
-    if (this.autoRenaming.has(id)) return null
-    const record = await this.get(id)
-    if (!record) return null
-    const completedTurns = record.events.filter(
-      (event) => event.type === 'turn/end' && event.reason === 'complete',
-    ).length
-    if (completedTurns !== 1) return null
-    if (!hasDefaultSessionTitle(record)) return null
-    const userMessages = lastUserMessages(record.events)
-    if (!userMessages.length) return null
-
-    const resolvedLocale =
-      normalizePromptLocale(locale) ??
-      currentPromptLocale() ??
-      normalizePromptLocale(record.config?.locale)
-
-    this.autoRenaming.add(id)
-    try {
-      const database = getDatabasePort(this.ctx)
-      if (database?.action) {
-        const res = await database.action(`/agents/${id}`, 'rename', {
-          onlyIfUnchanged: true,
-          ...(resolvedLocale ? { locale: resolvedLocale } : {}),
-        })
-        const title = String(res?.result?.title ?? '').trim()
-        return res?.result?.skipped ? null : (title || null)
+    if (this.autoRenaming.has(id) || this.disposed) return null
+    return this.runWithObs('sessions:auto-rename', async () => {
+      let record: SessionRecord | undefined
+      try {
+        record = await this.get(id)
+      } catch {
+        return null
       }
-      const initialTitle = record.config?.title?.trim() ?? ''
-      const title = sanitizeGeneratedTitle(
-        await this.suggestTitleFromUserMessages(id, userMessages, resolvedLocale),
-      )
-      if (!title) return null
-      const latest = await this.get(id)
-      if (!latest || (latest.config?.title?.trim() ?? '') !== initialTitle) return null
-      await this.rename(id, title)
-      return title
-    } catch {
-      return null
-    } finally {
-      this.autoRenaming.delete(id)
-    }
+      if (!record) return null
+      const completedTurns = record.events.filter(
+        (event) => event.type === 'turn/end' && event.reason === 'complete',
+      ).length
+      if (completedTurns !== 1) return null
+      if (!hasDefaultSessionTitle(record)) return null
+      const userMessages = lastUserMessages(record.events)
+      if (!userMessages.length) return null
+
+      const resolvedLocale =
+        normalizePromptLocale(locale) ??
+        currentPromptLocale() ??
+        normalizePromptLocale(record.config?.locale)
+
+      this.autoRenaming.add(id)
+      try {
+        const database = getDatabasePort(this.ctx)
+        if (database?.action) {
+          const res = await database.action(`/agents/${id}`, 'rename', {
+            onlyIfUnchanged: true,
+            ...(resolvedLocale ? { locale: resolvedLocale } : {}),
+          })
+          const title = String(res?.result?.title ?? '').trim()
+          return res?.result?.skipped ? null : (title || null)
+        }
+        const initialTitle = record.config?.title?.trim() ?? ''
+        const title = sanitizeGeneratedTitle(
+          await this.suggestTitleFromUserMessages(id, userMessages, resolvedLocale),
+        )
+        if (!title) return null
+        const latest = await this.get(id)
+        if (!latest || (latest.config?.title?.trim() ?? '') !== initialTitle) return null
+        await this.rename(id, title)
+        return title
+      } catch {
+        return null
+      } finally {
+        this.autoRenaming.delete(id)
+      }
+    })
   }
 
   async suggestTitleFromUserMessages(
@@ -1774,15 +1783,17 @@ export class SessionsService extends Service {
   private persistTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
   private schedulePersist(id: string) {
-    if (this.persistTimers.has(id)) return
-    this.persistTimers.set(
-      id,
-      setTimeout(() => {
-        this.persistTimers.delete(id)
-        const record = this.cache.get(id)
-        if (record) void this.runWithObs('sessions:persist', () => this.persist(record))
-      }, STREAM_PERSIST_MS),
-    )
+    if (this.persistTimers.has(id) || this.disposed) return
+    const timer = setTimeout(() => {
+      this.persistTimers.delete(id)
+      if (this.disposed) return
+      const record = this.cache.get(id)
+      if (record) {
+        void this.runWithObs('sessions:persist', () => this.persist(record)).catch(() => undefined)
+      }
+    }, STREAM_PERSIST_MS)
+    timer.unref?.()
+    this.persistTimers.set(id, timer)
   }
 
   private clearPersistTimer(id: string) {

@@ -16,6 +16,7 @@ export {
   unwrapSqliteHandle,
   openPooledSqlite,
   sharedSqlitePoolStats,
+  sharedSqliteStmtCacheStats,
   closeSharedSqliteConnectionsByPrefix,
   sharedWorkspaceShardCount,
   closeAllSharedSqliteConnections,

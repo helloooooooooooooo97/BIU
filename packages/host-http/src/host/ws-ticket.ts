@@ -14,13 +14,26 @@ export type WsTicketEntry = {
 const pendingTickets = new Map<string, WsTicketEntry>()
 
 function pruneExpired(now: number) {
+  // Amortized O(1) head pruning (insertion order is monotonic for default TTLs).
+  let scanned = 0
   for (const [key, entry] of pendingTickets) {
-    if (entry.exp <= now) pendingTickets.delete(key)
+    if (entry.exp <= now) {
+      pendingTickets.delete(key)
+    } else if (pendingTickets.size < MAX_PENDING_WS_TICKETS && ++scanned >= 8) {
+      break
+    }
   }
   while (pendingTickets.size >= MAX_PENDING_WS_TICKETS) {
     const oldest = pendingTickets.keys().next().value
     if (oldest === undefined) break
     pendingTickets.delete(oldest)
+  }
+}
+
+export function getWsTicketCacheStats(): { size: number; maxSize: number } {
+  return {
+    size: pendingTickets.size,
+    maxSize: MAX_PENDING_WS_TICKETS,
   }
 }
 

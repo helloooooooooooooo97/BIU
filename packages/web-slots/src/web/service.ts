@@ -107,7 +107,15 @@ export class SlotsService extends Service {
     set.add(fn)
     byEvent.set(event, set)
     this.listeners.set(name, byEvent)
-    return () => set.delete(fn)
+    return () => {
+      set.delete(fn)
+      if (set.size === 0 && byEvent.get(event) === set) {
+        byEvent.delete(event)
+      }
+      if (byEvent.size === 0 && this.listeners.get(name) === byEvent) {
+        this.listeners.delete(name)
+      }
+    }
   }
 
   getVersion(name: string) {
@@ -133,6 +141,14 @@ export class SlotsService extends Service {
       this.snapshots.delete(name)
       this.versions.set(name, (this.versions.get(name) ?? 0) + 1)
     }
-    for (const fn of this.listeners.get(name)?.get(event) ?? []) fn()
+    const set = this.listeners.get(name)?.get(event)
+    if (!set || set.size === 0) return
+    for (const fn of [...set]) {
+      try {
+        fn()
+      } catch {
+        /* isolate subscriber errors */
+      }
+    }
   }
 }

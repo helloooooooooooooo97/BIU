@@ -98,6 +98,17 @@ function pickParticipantPreviews(
   })
 }
 
+const SQLITE_IN_CHUNK_SIZE = 400
+
+function chunkArray<T>(items: readonly T[], size = SQLITE_IN_CHUNK_SIZE): T[][] {
+  if (items.length <= size) return [items as T[]]
+  const out: T[][] = []
+  for (let i = 0; i < items.length; i += size) {
+    out.push(items.slice(i, i + size))
+  }
+  return out
+}
+
 /** Read-model summary builders, thread follow state, and per-viewer summary broadcasting. */
 export class ChannelSummariesRepo {
   constructor(
@@ -116,7 +127,7 @@ export class ChannelSummariesRepo {
     const channelIds = rows.map((r) => r.id)
     const placeholders = channelIds.map(() => '?').join(', ')
 
-    // 1. 批量拉取所有频道成员
+    // 1. 批量拉取所有频道成员（分片避免超 SQLite 999 参数上限）
     const membersByChannel = new Map<string, MemberRow[]>()
     const missingMemberChIds: string[] = []
     for (const id of channelIds) {
@@ -125,21 +136,23 @@ export class ChannelSummariesRepo {
       else missingMemberChIds.push(id)
     }
     if (missingMemberChIds.length > 0) {
-      const mPlaceholders = missingMemberChIds.map(() => '?').join(', ')
-      const allMembers = db
-        .prepare(
-          `SELECT * FROM channel_members
-           WHERE channel_id IN (${mPlaceholders})
-           ORDER BY added_at ASC, rowid ASC`,
-        )
-        .all(...missingMemberChIds) as MemberRow[]
-      for (const m of allMembers) {
-        let list = membersByChannel.get(m.channel_id)
-        if (!list) {
-          list = []
-          membersByChannel.set(m.channel_id, list)
+      for (const idChunk of chunkArray(missingMemberChIds)) {
+        const mPlaceholders = idChunk.map(() => '?').join(', ')
+        const allMembers = db
+          .prepare(
+            `SELECT * FROM channel_members
+             WHERE channel_id IN (${mPlaceholders})
+             ORDER BY added_at ASC, rowid ASC`,
+          )
+          .all(...idChunk) as MemberRow[]
+        for (const m of allMembers) {
+          let list = membersByChannel.get(m.channel_id)
+          if (!list) {
+            list = []
+            membersByChannel.set(m.channel_id, list)
+          }
+          list.push(m)
         }
-        list.push(m)
       }
     }
 
@@ -148,81 +161,52 @@ export class ChannelSummariesRepo {
       string,
       { text?: string; attachments_json?: string; meta_json?: string; deleted_at?: number; created_at?: number }
     >()
-    const lastRows = db
-      .prepare(
-        `SELECT m.channel_id, m.text, m.attachments_json, m.meta_json, m.deleted_at, m.created_at
-         FROM channels c
-         JOIN channel_messages m
-           ON m.channel_id = c.id
-          AND m.seq = (
-            SELECT lm.seq
-            FROM channel_messages lm
-            WHERE lm.channel_id = c.id AND lm.thread_root_id = '' AND lm.ephemeral_to = ''
-            ORDER BY lm.seq DESC
-            LIMIT 1
-          )
-         WHERE c.id IN (${placeholders})`,
-      )
-      .all(...channelIds) as Array<{
-      channel_id: string
-      text?: string
-      attachments_json?: string
-      meta_json?: string
-      deleted_at?: number
-      created_at?: number
-    }>
-    for (const lr of lastRows) lastByChannel.set(lr.channel_id, lr)
+    for (const idChunk of chunkArray(channelIds)) {
+      const cPh = idChunk.map(() => '?').join(', ')
+      const lastRows = db
+        .prepare(
+          `SELECT m.channel_id, m.text, m.attachments_json, m.meta_json, m.deleted_at, m.created_at
+           FROM channels c
+           JOIN channel_messages m
+             ON m.channel_id = c.id
+            AND m.seq = (
+              SELECT lm.seq
+              FROM channel_messages lm
+              WHERE lm.channel_id = c.id AND lm.thread_root_id = '' AND lm.ephemeral_to = ''
+              ORDER BY lm.seq DESC
+              LIMIT 1
+            )
+           WHERE c.id IN (${cPh})`,
+        )
+        .all(...idChunk) as Array<{
+        channel_id: string
+        text?: string
+        attachments_json?: string
+        meta_json?: string
+        deleted_at?: number
+        created_at?: number
+      }>
+      for (const lr of lastRows) lastByChannel.set(lr.channel_id, lr)
+    }
 
     // 3. 批量聚合各频道未读数与可能包含 @提及 的候选消息数
     const unreadByChannel = new Map<string, number>()
     const mentionCandidateChannelIds: string[] = []
-    const cursorValuesSql = rows.map(() => '(?, ?)').join(', ')
-    const cursorParams: Array<string | number> = []
-    for (const row of rows) {
-      const memRows = membersByChannel.get(row.id) ?? []
-      const vm = memRows.find((m) => m.member_type === 'account' && m.member_id === viewerAccountId)
-      cursorParams.push(row.id, Number(vm?.last_read_seq ?? 0))
-    }
-    const unreadAggRows = db
-      .prepare(
-        `WITH cursors(channel_id, last_read_seq) AS (VALUES ${cursorValuesSql})
-         SELECT
-           c.channel_id,
-           COUNT(*) AS unread_cnt,
-           SUM(CASE WHEN m.mentions_json != '' AND m.mentions_json != '[]' THEN 1 ELSE 0 END) AS mention_cnt
-         FROM cursors c
-         JOIN channel_messages m
-           ON m.channel_id = c.channel_id
-          AND m.thread_root_id = ''
-          AND m.seq > c.last_read_seq
-         WHERE m.ephemeral_to = '' AND m.deleted_at = 0
-           AND NOT (m.sender_type = 'account' AND m.sender_id = ?)
-         GROUP BY c.channel_id`,
-      )
-      .all(...cursorParams, viewerAccountId) as Array<{
-      channel_id: string
-      unread_cnt: number
-      mention_cnt: number
-    }>
-    for (const ur of unreadAggRows) {
-      const cnt = Number(ur.unread_cnt ?? 0)
-      if (cnt > 0) unreadByChannel.set(ur.channel_id, cnt)
-      if (Number(ur.mention_cnt ?? 0) > 0) mentionCandidateChannelIds.push(ur.channel_id)
-    }
-
-    const mentionCountByChannel = new Map<string, number>()
-    if (mentionCandidateChannelIds.length > 0) {
-      const mcValuesSql = mentionCandidateChannelIds.map(() => '(?, ?)').join(', ')
-      const mcParams: Array<string | number> = []
-      for (const cid of mentionCandidateChannelIds) {
-        const memRows = membersByChannel.get(cid) ?? []
+    for (const rowChunk of chunkArray(rows)) {
+      const cursorValuesSql = rowChunk.map(() => '(?, ?)').join(', ')
+      const cursorParams: Array<string | number> = []
+      for (const row of rowChunk) {
+        const memRows = membersByChannel.get(row.id) ?? []
         const vm = memRows.find((m) => m.member_type === 'account' && m.member_id === viewerAccountId)
-        mcParams.push(cid, Number(vm?.last_read_seq ?? 0))
+        cursorParams.push(row.id, Number(vm?.last_read_seq ?? 0))
       }
-      const mentionRows = db
+      const unreadAggRows = db
         .prepare(
-          `WITH cursors(channel_id, last_read_seq) AS (VALUES ${mcValuesSql})
-           SELECT c.channel_id, m.mentions_json
+          `WITH cursors(channel_id, last_read_seq) AS (VALUES ${cursorValuesSql})
+           SELECT
+             c.channel_id,
+             COUNT(*) AS unread_cnt,
+             SUM(CASE WHEN m.mentions_json != '' AND m.mentions_json != '[]' THEN 1 ELSE 0 END) AS mention_cnt
            FROM cursors c
            JOIN channel_messages m
              ON m.channel_id = c.channel_id
@@ -230,72 +214,111 @@ export class ChannelSummariesRepo {
             AND m.seq > c.last_read_seq
            WHERE m.ephemeral_to = '' AND m.deleted_at = 0
              AND NOT (m.sender_type = 'account' AND m.sender_id = ?)
-             AND m.mentions_json != '' AND m.mentions_json != '[]'`,
+           GROUP BY c.channel_id`,
         )
-        .all(...mcParams, viewerAccountId) as Array<{
+        .all(...cursorParams, viewerAccountId) as Array<{
         channel_id: string
-        mentions_json?: string
+        unread_cnt: number
+        mention_cnt: number
       }>
-      for (const mr of mentionRows) {
-        const ms = safeJsonParse<ChannelMention[]>(mr.mentions_json, [])
-        if (ms.some((m) => m.kind === 'everyone' || (m.kind === 'account' && m.id === viewerAccountId))) {
-          mentionCountByChannel.set(mr.channel_id, (mentionCountByChannel.get(mr.channel_id) ?? 0) + 1)
+      for (const ur of unreadAggRows) {
+        const cnt = Number(ur.unread_cnt ?? 0)
+        if (cnt > 0) unreadByChannel.set(ur.channel_id, cnt)
+        if (Number(ur.mention_cnt ?? 0) > 0) mentionCandidateChannelIds.push(ur.channel_id)
+      }
+    }
+
+    const mentionCountByChannel = new Map<string, number>()
+    if (mentionCandidateChannelIds.length > 0) {
+      for (const cidChunk of chunkArray(mentionCandidateChannelIds)) {
+        const mcValuesSql = cidChunk.map(() => '(?, ?)').join(', ')
+        const mcParams: Array<string | number> = []
+        for (const cid of cidChunk) {
+          const memRows = membersByChannel.get(cid) ?? []
+          const vm = memRows.find((m) => m.member_type === 'account' && m.member_id === viewerAccountId)
+          mcParams.push(cid, Number(vm?.last_read_seq ?? 0))
+        }
+        const mentionRows = db
+          .prepare(
+            `WITH cursors(channel_id, last_read_seq) AS (VALUES ${mcValuesSql})
+             SELECT c.channel_id, m.mentions_json
+             FROM cursors c
+             JOIN channel_messages m
+               ON m.channel_id = c.channel_id
+              AND m.thread_root_id = ''
+              AND m.seq > c.last_read_seq
+             WHERE m.ephemeral_to = '' AND m.deleted_at = 0
+               AND NOT (m.sender_type = 'account' AND m.sender_id = ?)
+               AND m.mentions_json != '' AND m.mentions_json != '[]'`,
+          )
+          .all(...mcParams, viewerAccountId) as Array<{
+          channel_id: string
+          mentions_json?: string
+        }>
+        for (const mr of mentionRows) {
+          const ms = safeJsonParse<ChannelMention[]>(mr.mentions_json, [])
+          if (ms.some((m) => m.kind === 'everyone' || (m.kind === 'account' && m.id === viewerAccountId))) {
+            mentionCountByChannel.set(mr.channel_id, (mentionCountByChannel.get(mr.channel_id) ?? 0) + 1)
+          }
         }
       }
     }
 
     // 4. 批量拉取侧栏关注的讨论串
     const threadsByChannel = new Map<string, ChannelSidebarThreadItem[]>()
-    const threadRows = db
-      .prepare(
-        `SELECT
-           r.channel_id AS channel_id,
-           r.thread_root_id AS root_id,
-           COUNT(*) AS reply_count,
-           MAX(r.created_at) AS last_reply_at,
-           root.text AS root_text,
-           root.attachments_json AS root_attachments,
-           root.meta_json AS root_meta
-         FROM channel_messages r
-         JOIN channel_messages root ON root.id = r.thread_root_id
-         LEFT JOIN channel_thread_follows f
-           ON f.root_message_id = r.thread_root_id AND f.account_id = ?
-         WHERE r.channel_id IN (${placeholders})
-           AND r.thread_root_id > ''
-           AND r.ephemeral_to = ''
-           AND r.deleted_at = 0
-         GROUP BY r.channel_id, r.thread_root_id
-         HAVING f.state = 'follow'
-            OR (
-              f.state IS NULL AND (
-                (root.sender_type = 'account' AND root.sender_id = ?)
-                OR MAX(CASE WHEN r.sender_type = 'account' AND r.sender_id = ? THEN 1 ELSE 0 END) = 1
+    for (const idChunk of chunkArray(channelIds)) {
+      const cPh = idChunk.map(() => '?').join(', ')
+      const threadRows = db
+        .prepare(
+          `SELECT
+             r.channel_id AS channel_id,
+             r.thread_root_id AS root_id,
+             COUNT(*) AS reply_count,
+             MAX(r.created_at) AS last_reply_at,
+             root.text AS root_text,
+             root.attachments_json AS root_attachments,
+             root.meta_json AS root_meta
+           FROM channel_messages r
+           JOIN channel_messages root ON root.id = r.thread_root_id
+           LEFT JOIN channel_thread_follows f
+             ON f.root_message_id = r.thread_root_id AND f.account_id = ?
+           WHERE r.channel_id IN (${cPh})
+             AND r.thread_root_id > ''
+             AND r.ephemeral_to = ''
+             AND r.deleted_at = 0
+           GROUP BY r.channel_id, r.thread_root_id
+           HAVING f.state = 'follow'
+              OR (
+                f.state IS NULL AND (
+                  (root.sender_type = 'account' AND root.sender_id = ?)
+                  OR MAX(CASE WHEN r.sender_type = 'account' AND r.sender_id = ? THEN 1 ELSE 0 END) = 1
+                )
               )
-            )
-         ORDER BY last_reply_at DESC`,
-      )
-      .all(viewerAccountId, ...channelIds, viewerAccountId, viewerAccountId) as Array<{
-      channel_id: string
-      root_id: string
-      reply_count: number
-      last_reply_at: number
-      root_text?: string
-      root_attachments?: string
-      root_meta?: string
-    }>
-    for (const r of threadRows) {
-      let list = threadsByChannel.get(r.channel_id)
-      if (!list) {
-        list = []
-        threadsByChannel.set(r.channel_id, list)
+           ORDER BY last_reply_at DESC`,
+        )
+        .all(viewerAccountId, ...idChunk, viewerAccountId, viewerAccountId) as Array<{
+        channel_id: string
+        root_id: string
+        reply_count: number
+        last_reply_at: number
+        root_text?: string
+        root_attachments?: string
+        root_meta?: string
+      }>
+      for (const r of threadRows) {
+        let list = threadsByChannel.get(r.channel_id)
+        if (!list) {
+          list = []
+          threadsByChannel.set(r.channel_id, list)
+        }
+        if (list.length >= 12) continue
+        list.push({
+          rootId: r.root_id,
+          title: formatSidebarThreadTitle(r.root_meta, r.root_text, r.root_attachments),
+          replyCount: Number(r.reply_count ?? 0),
+          lastReplyAt: Number(r.last_reply_at ?? 0),
+        })
       }
-      if (list.length >= 12) continue
-      list.push({
-        rootId: r.root_id,
-        title: formatSidebarThreadTitle(r.root_meta, r.root_text, r.root_attachments),
-        replyCount: Number(r.reply_count ?? 0),
-        lastReplyAt: Number(r.last_reply_at ?? 0),
-      })
     }
 
     // 5. 批量内缓存成员昵称/头像、Agent 元数据与空间权限判断
@@ -554,37 +577,39 @@ export class ChannelSummariesRepo {
     const mentionViewers: string[] = []
     const cursorByViewer = new Map<string, number>()
     let minCursor = Number.POSITIVE_INFINITY
-    const cursorValuesSql = viewerAccountIds.map(() => '(?, ?)').join(', ')
-    const cursorParams: Array<string | number> = []
-    for (const accId of viewerAccountIds) {
-      const seq = Number(memberByAccount.get(accId)?.last_read_seq ?? 0)
-      cursorByViewer.set(accId, seq)
-      cursorParams.push(accId, seq)
-    }
-    const unreadAggRows = db
-      .prepare(
-        `WITH cursors(account_id, last_read_seq) AS (VALUES ${cursorValuesSql})
-         SELECT
-           c.account_id,
-           COUNT(*) AS unread_cnt,
-           SUM(CASE WHEN m.mentions_json != '' AND m.mentions_json != '[]' THEN 1 ELSE 0 END) AS mention_cnt
-         FROM cursors c
-         JOIN channel_messages m
-           ON m.channel_id = ?
-          AND m.thread_root_id = ''
-          AND m.seq > c.last_read_seq
-         WHERE m.ephemeral_to = '' AND m.deleted_at = 0
-           AND NOT (m.sender_type = 'account' AND m.sender_id = c.account_id)
-         GROUP BY c.account_id`,
-      )
-      .all(...cursorParams, ch.id) as Array<{ account_id: string; unread_cnt: number; mention_cnt: number }>
-    for (const ur of unreadAggRows) {
-      const cnt = Number(ur.unread_cnt ?? 0)
-      if (cnt > 0) unreadByViewer.set(ur.account_id, cnt)
-      if (Number(ur.mention_cnt ?? 0) > 0) {
-        mentionViewers.push(ur.account_id)
-        const c = cursorByViewer.get(ur.account_id) ?? 0
-        if (c < minCursor) minCursor = c
+    for (const viewerChunk of chunkArray(viewerAccountIds)) {
+      const cursorValuesSql = viewerChunk.map(() => '(?, ?)').join(', ')
+      const cursorParams: Array<string | number> = []
+      for (const accId of viewerChunk) {
+        const seq = Number(memberByAccount.get(accId)?.last_read_seq ?? 0)
+        cursorByViewer.set(accId, seq)
+        cursorParams.push(accId, seq)
+      }
+      const unreadAggRows = db
+        .prepare(
+          `WITH cursors(account_id, last_read_seq) AS (VALUES ${cursorValuesSql})
+           SELECT
+             c.account_id,
+             COUNT(*) AS unread_cnt,
+             SUM(CASE WHEN m.mentions_json != '' AND m.mentions_json != '[]' THEN 1 ELSE 0 END) AS mention_cnt
+           FROM cursors c
+           JOIN channel_messages m
+             ON m.channel_id = ?
+            AND m.thread_root_id = ''
+            AND m.seq > c.last_read_seq
+           WHERE m.ephemeral_to = '' AND m.deleted_at = 0
+             AND NOT (m.sender_type = 'account' AND m.sender_id = c.account_id)
+           GROUP BY c.account_id`,
+        )
+        .all(...cursorParams, ch.id) as Array<{ account_id: string; unread_cnt: number; mention_cnt: number }>
+      for (const ur of unreadAggRows) {
+        const cnt = Number(ur.unread_cnt ?? 0)
+        if (cnt > 0) unreadByViewer.set(ur.account_id, cnt)
+        if (Number(ur.mention_cnt ?? 0) > 0) {
+          mentionViewers.push(ur.account_id)
+          const c = cursorByViewer.get(ur.account_id) ?? 0
+          if (c < minCursor) minCursor = c
+        }
       }
     }
 
@@ -674,31 +699,33 @@ export class ChannelSummariesRepo {
       } as ChannelSidebarThreadItem,
     }))
     if (parsedThreads.length > 0) {
-      const vPlaceholders = viewerAccountIds.map(() => '?').join(', ')
-      const followRows = db
-        .prepare(
-          `SELECT root_message_id, account_id, state
-           FROM channel_thread_follows
-           WHERE channel_id = ? AND account_id IN (${vPlaceholders})`,
-        )
-        .all(ch.id, ...viewerAccountIds) as Array<{ root_message_id: string; account_id: string; state: string }>
-      for (const fr of followRows) {
-        followStateByKey.set(`${fr.root_message_id}\0${fr.account_id}`, fr.state)
-      }
-      const replyRows = db
-        .prepare(
-          `SELECT DISTINCT thread_root_id, sender_id
-           FROM channel_messages
-           WHERE channel_id = ?
-             AND thread_root_id > ''
-             AND ephemeral_to = ''
-             AND deleted_at = 0
-             AND sender_type = 'account'
-             AND sender_id IN (${vPlaceholders})`,
-        )
-        .all(ch.id, ...viewerAccountIds) as Array<{ thread_root_id: string; sender_id: string }>
-      for (const rr of replyRows) {
-        repliedByKey.add(`${rr.thread_root_id}\0${rr.sender_id}`)
+      for (const viewerChunk of chunkArray(viewerAccountIds)) {
+        const vPlaceholders = viewerChunk.map(() => '?').join(', ')
+        const followRows = db
+          .prepare(
+            `SELECT root_message_id, account_id, state
+             FROM channel_thread_follows
+             WHERE channel_id = ? AND account_id IN (${vPlaceholders})`,
+          )
+          .all(ch.id, ...viewerChunk) as Array<{ root_message_id: string; account_id: string; state: string }>
+        for (const fr of followRows) {
+          followStateByKey.set(`${fr.root_message_id}\0${fr.account_id}`, fr.state)
+        }
+        const replyRows = db
+          .prepare(
+            `SELECT DISTINCT thread_root_id, sender_id
+             FROM channel_messages
+             WHERE channel_id = ?
+               AND thread_root_id > ''
+               AND ephemeral_to = ''
+               AND deleted_at = 0
+               AND sender_type = 'account'
+               AND sender_id IN (${vPlaceholders})`,
+          )
+          .all(ch.id, ...viewerChunk) as Array<{ thread_root_id: string; sender_id: string }>
+        for (const rr of replyRows) {
+          repliedByKey.add(`${rr.thread_root_id}\0${rr.sender_id}`)
+        }
       }
     }
 
@@ -727,8 +754,8 @@ export class ChannelSummariesRepo {
     const shareScope = computeChannelShareScope(accessMode, humanCount, kind)
     const isWorkspaceDefault = isWorkspaceDefaultRow(ch)
     const dmHumans = kind === 'dm' ? memRows.filter((m) => m.member_type === 'account').map((m) => m.member_id) : []
-    const nonDmHumanRows = kind !== 'dm' ? memRows.filter((r) => r.member_type === 'account') : []
-    const nonDmAgentRows = kind !== 'dm' ? memRows.filter((r) => r.member_type === 'agent') : []
+    const topNonDmHumanRows = kind !== 'dm' ? memRows.filter((r) => r.member_type === 'account').slice(0, 4) : []
+    const topNonDmAgentRows = kind !== 'dm' ? memRows.filter((r) => r.member_type === 'agent').slice(0, 3) : []
 
     for (const viewerAccountId of viewerAccountIds) {
       const viewerMember = memberByAccount.get(viewerAccountId)
@@ -752,9 +779,9 @@ export class ChannelSummariesRepo {
       const participants =
         kind !== 'dm' && memRows.length > 0
           ? pickParticipantPreviews(
-              nonDmHumanRows.filter((r) => r.member_id !== viewerAccountId),
+              topNonDmHumanRows.filter((r) => r.member_id !== viewerAccountId),
               viewerMember ? [viewerMember] : [],
-              nonDmAgentRows,
+              topNonDmAgentRows,
               getAgent,
               getLabel,
               getAvatar,

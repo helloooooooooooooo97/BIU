@@ -201,6 +201,7 @@ async function setupRoutesHarness() {
   return {
     ctx,
     blob,
+    routes,
     invoke,
     sentMessages,
     cancelledSessions,
@@ -646,5 +647,61 @@ test('POST /api/agents/:id/messages forwards X-Biu-Locale / Accept-Language to l
     assert.match(sysPromptEvent.text, /Reply language preference: .*English \(en-US\)/)
     assert.match(sysPromptEvent.text, /Current UI/)
     assert.doesNotMatch(sysPromptEvent.text, /[\u4e00-\u9fff]/)
+  }
+})
+
+test('GET /api/agents/:id/inbox does not allocate LiveAgent and malformed JSON bodies return 400', async () => {
+  const harness = await setupRoutesHarness()
+  const session = await harness.ctx.sessions.create('inbox-read-only')
+
+  const inboxRes = await harness.invoke('GET', '/api/agents/:id/inbox', { params: { id: session.id } })
+  assert.equal(inboxRes.status, 200)
+  assert.equal(harness.getLocalAgentCreateCount(), 0)
+
+  for (const key of ['POST /api/chat/config', 'PUT /api/agents/:id/project', 'POST /api/agents/:id/messages']) {
+    const handler = harness.routes.get(key)!
+    let status = 0
+    await handler({
+      params: { id: session.id },
+      query: new URLSearchParams(),
+      req: { headers: {} },
+      res: {
+        headersSent: false,
+        statusCode: 0,
+        headers: {},
+        body: null,
+        writeHead() {},
+        end() {},
+      },
+      json: async () => {
+        throw new SyntaxError('Unexpected token')
+      },
+      bytes: async () => Buffer.alloc(0),
+      send: (s: number) => {
+        status = s
+      },
+    })
+    assert.equal(status, 400, `${key} should return 400 on malformed JSON`)
+
+    let nullStatus = 0
+    await handler({
+      params: { id: session.id },
+      query: new URLSearchParams(),
+      req: { headers: {} },
+      res: {
+        headersSent: false,
+        statusCode: 0,
+        headers: {},
+        body: null,
+        writeHead() {},
+        end() {},
+      },
+      json: async () => null,
+      bytes: async () => Buffer.alloc(0),
+      send: (s: number) => {
+        nullStatus = s
+      },
+    })
+    assert.equal(nullStatus, 400, `${key} should return 400 on null JSON body`)
   }
 })

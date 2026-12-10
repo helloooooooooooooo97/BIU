@@ -316,6 +316,10 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
       const settle = (fn: () => void) => {
         if (settled) return
         settled = true
+        if (timer) {
+          clearTimeout(timer)
+          timer = null
+        }
         this.pendingDispatches.delete(jobId)
         fn()
       }
@@ -338,6 +342,8 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
       }, this.dispatchTimeoutMs)
       timer.unref?.()
     })
+    // Prevent UnhandledPromiseRejection if disposeDriver() or timeout rejects resultPromise while subscribe/lpush is still awaited.
+    resultPromise.catch(() => undefined)
 
     try {
       await this.sub.subscribe(replyCh)

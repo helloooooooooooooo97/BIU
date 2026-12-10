@@ -83,7 +83,7 @@ export function sendValidationError(
     res.send(400, payload)
     return
   }
-  if (res.writableEnded || res.destroyed) return
+  if (('headersSent' in res && (res as { headersSent?: boolean }).headersSent) || res.writableEnded || res.destroyed) return
   const buf = Buffer.from(JSON.stringify(payload), 'utf8')
   res.writeHead(400, {
     'content-type': 'application/json; charset=utf-8',

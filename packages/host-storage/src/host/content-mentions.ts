@@ -1,4 +1,5 @@
 import { editorNodeBlockId, type EditorDoc, type EditorNode } from '@biu/type-file-system/editor-doc'
+import { unwrapSqliteHandle } from './sqlite-pool.ts'
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
 
@@ -80,19 +81,20 @@ function cleanLinePrefix(text: string): string {
  * Trim a normalized line around the mention span [matchStart, matchEnd) without
  * slicing inside any `[@ id="..."]` token.
  */
-function buildSnippetWindow(line: string, matchStart: number, matchEnd: number): string {
+function buildSnippetWindow(
+  line: string,
+  matchStart: number,
+  matchEnd: number,
+  tokenSpans: ReadonlyArray<{ start: number; end: number }>,
+): string {
   if (line.length <= SNIPPET_RADIUS * 2 + 24) return line
   let start = Math.max(0, matchStart - SNIPPET_RADIUS)
   let end = Math.min(line.length, matchEnd + SNIPPET_RADIUS)
 
-  // Avoid cutting inside any mention token
-  TOKEN_RE.lastIndex = 0
-  let m: RegExpExecArray | null
-  while ((m = TOKEN_RE.exec(line))) {
-    const s = m.index
-    const e = s + m[0].length
-    if (start > s && start < e) start = s
-    if (end > s && end < e) end = e
+  // Avoid cutting inside any mention token without mutating shared global regex state
+  for (const span of tokenSpans) {
+    if (start > span.start && start < span.end) start = span.start
+    if (end > span.start && end < span.end) end = span.end
   }
 
   let out = line.slice(start, end).trim()
@@ -110,11 +112,17 @@ function collectMentionsFromLines(
   for (const entry of entries) {
     const normalized = cleanLinePrefix(normalizeCanonicalMentions(entry.text))
     if (!normalized) continue
+    // Single pass to collect all mention token spans so snippet windowing never re-scans or resets TOKEN_RE.lastIndex
+    const spans: Array<{ start: number; end: number; inner: string }> = []
     TOKEN_RE.lastIndex = 0
     let match: RegExpExecArray | null
-    const seenInLine = new Set<string>()
     while ((match = TOKEN_RE.exec(normalized))) {
-      const attrs = parseMentionAttrs(match[1] ?? '')
+      spans.push({ start: match.index, end: match.index + match[0].length, inner: match[1] ?? '' })
+    }
+    if (!spans.length) continue
+    const seenInLine = new Set<string>()
+    for (const span of spans) {
+      const attrs = parseMentionAttrs(span.inner)
       const parsed = parseMentionId(attrs.id ?? '')
       if (!parsed) continue
       const targetKey = `${parsed.kind}/${parsed.recordId}`
@@ -128,7 +136,7 @@ function collectMentionsFromLines(
         targetId: parsed.recordId,
         occurrence: prev,
         blockId: entry.blockId,
-        snippet: buildSnippetWindow(normalized, match.index, match.index + match[0].length),
+        snippet: buildSnippetWindow(normalized, span.start, span.end, spans),
       })
     }
   }
@@ -215,11 +223,17 @@ export function extractContentMentions(
   return collectMentionsFromLines(extractLinesFromMarkdown(markdown))
 }
 
+const contentMentionsReady = new WeakSet<DatabaseSync>()
+
 function hasContentMentionsTable(db: DatabaseSync): boolean {
+  const raw = unwrapSqliteHandle(db)
+  if (contentMentionsReady.has(raw)) return true
   try {
-    return Boolean(
+    const exists = Boolean(
       db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'content_mentions'`).get(),
     )
+    if (exists) contentMentionsReady.add(raw)
+    return exists
   } catch {
     return false
   }
@@ -290,23 +304,35 @@ export function backfillContentMentions(db: DatabaseSync) {
     doc_json: string
     updated_at: number
   }>
-  for (const row of rows) {
-    const body = String(row.body ?? '')
-    const docJson = String(row.doc_json ?? '')
-    if (!body.includes('[@') && !docJson.includes('"mention"')) continue
-    let doc: EditorDoc | null = null
-    if (docJson) {
-      try {
-        const parsed = JSON.parse(docJson) as EditorDoc
-        if (parsed && parsed.type === 'doc' && Array.isArray(parsed.content)) doc = parsed
-      } catch {
-        doc = null
+  db.exec('SAVEPOINT biu_backfill_mentions')
+  try {
+    for (const row of rows) {
+      const body = String(row.body ?? '')
+      const docJson = String(row.doc_json ?? '')
+      if (!body.includes('[@') && !docJson.includes('"mention"')) continue
+      let doc: EditorDoc | null = null
+      if (docJson) {
+        try {
+          const parsed = JSON.parse(docJson) as EditorDoc
+          if (parsed && parsed.type === 'doc' && Array.isArray(parsed.content)) doc = parsed
+        } catch {
+          doc = null
+        }
+      }
+      const mentions = extractContentMentions(body, doc)
+      if (mentions.length > 0) {
+        replaceContentMentions(db, row.collection, row.record_id, mentions, Number(row.updated_at) || Date.now())
       }
     }
-    const mentions = extractContentMentions(body, doc)
-    if (mentions.length > 0) {
-      replaceContentMentions(db, row.collection, row.record_id, mentions, Number(row.updated_at) || Date.now())
+    db.exec('RELEASE SAVEPOINT biu_backfill_mentions')
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK TO SAVEPOINT biu_backfill_mentions')
+      db.exec('RELEASE SAVEPOINT biu_backfill_mentions')
+    } catch {
+      /* ignore */
     }
+    throw err
   }
 }
 

@@ -1,7 +1,7 @@
 import { Service, type Context } from 'cordis'
 import type { ToolRequest } from '../index.ts'
 import { currentActorContext, currentTenantScope } from '@biu/host-runtime/data-paths'
-import { getNoticesPort } from '@biu/host-runtime/ports'
+import { getNoticesPort, getObservabilityPort, type ObservabilityPort } from '@biu/host-runtime/ports'
 import { TenantStateMap } from '@biu/host-runtime/tenant-state'
 
 const DEFAULT_HOLD_TIMEOUT_MS = 60_000
@@ -75,6 +75,34 @@ export class ApprovalsService extends Service {
         rejectMatching(() => true)
       }
     }, 'approvals.tenant-lifecycle')
+
+    let attachedObs: ObservabilityPort | undefined
+    let detachObs: (() => void) | undefined
+    const bindObs = (obs: ObservabilityPort | undefined) => {
+      if (!obs || obs === attachedObs) return
+      detachObs?.()
+      attachedObs = obs
+      detachObs = obs.registerGauge('approvals', () => ({ pending: this.pending.size }))
+    }
+    ctx.effect(() => {
+      bindObs(getObservabilityPort(ctx))
+      return () => {
+        detachObs?.()
+        detachObs = undefined
+        attachedObs = undefined
+      }
+    }, 'approvals.observability')
+    ctx.inject(['observability'], (obsCtx) => {
+      const obs = getObservabilityPort(obsCtx)
+      bindObs(obs)
+      return () => {
+        if (attachedObs === obs) {
+          detachObs?.()
+          detachObs = undefined
+          attachedObs = undefined
+        }
+      }
+    })
     ctx.tools.guard(async (req, signal) => {
       if (signal?.aborted) throw new Error('cancelled')
       const actor = currentActorContext()
@@ -123,6 +151,7 @@ export class ApprovalsService extends Service {
         timer = setTimeout(() => {
           finishResolve(false)
         }, this.holdTimeoutMs)
+        timer.unref?.()
         signal?.addEventListener('abort', onAbort, { once: true })
         this.pending.set(id, {
           req,
@@ -243,12 +272,34 @@ export function apply(ctx: Context) {
       route.send(200, { mode: approvals.mode, pending: approvals.list() })
     })
     inner.http.route('POST', '/api/approvals/mode', async (route) => {
-      const payload = (await route.json()) as { mode?: 'auto' | 'hold' }
+      let raw: unknown
+      try {
+        raw = await route.json()
+      } catch {
+        route.send(400, { error: 'invalid JSON body' })
+        return
+      }
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        route.send(400, { error: 'expected JSON object' })
+        return
+      }
+      const payload = raw as { mode?: 'auto' | 'hold' }
       if (payload.mode === 'auto' || payload.mode === 'hold') approvals.mode = payload.mode
       route.send(200, { mode: approvals.mode })
     })
     inner.http.route('POST', '/api/approvals/:id', async (route) => {
-      const payload = (await route.json()) as { allow?: boolean }
+      let raw: unknown
+      try {
+        raw = await route.json()
+      } catch {
+        route.send(400, { error: 'invalid JSON body' })
+        return
+      }
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        route.send(400, { error: 'expected JSON object' })
+        return
+      }
+      const payload = raw as { allow?: boolean }
       try {
         route.send(200, approvals.decide(route.params.id, Boolean(payload.allow)))
       } catch (error) {

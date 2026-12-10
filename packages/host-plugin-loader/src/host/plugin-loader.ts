@@ -118,19 +118,49 @@ export function allConfiguredEntries(root: string): CordisPluginEntry[] {
   return [...(config.host ?? []), ...(config.web ?? []), ...(config.plugins ?? [])]
 }
 
-export function findWorkspacePackageDir(root: string, packageName: string): string | null {
-  const { name } = splitPackageRef(packageName)
+const WORKSPACE_PKG_DIR_CACHE_MAX = 32
+const workspacePkgDirCache = new Map<string, { mtimeMs: number; dirs: Map<string, string> }>()
+
+function loadWorkspacePkgDirMap(root: string): Map<string, string> | null {
   const base = join(root, 'packages')
-  if (!existsSync(base)) return null
+  let mtimeMs: number
+  try {
+    mtimeMs = statSync(base).mtimeMs
+  } catch {
+    workspacePkgDirCache.delete(root)
+    return null
+  }
+  const cached = workspacePkgDirCache.get(root)
+  if (cached && cached.mtimeMs === mtimeMs) return cached.dirs
+  const dirs = new Map<string, string>()
   for (const dir of readdirSync(base)) {
     const pkgFile = join(base, dir, 'package.json')
     if (!existsSync(pkgFile)) continue
     try {
       const pkg = JSON.parse(readFileSync(pkgFile, 'utf8')) as { name?: string }
-      if (pkg.name === name) return join(base, dir)
+      if (pkg.name) dirs.set(pkg.name, join(base, dir))
     } catch {
-      /* skip */
+      /* skip corrupt package.json */
     }
+  }
+  if (workspacePkgDirCache.size >= WORKSPACE_PKG_DIR_CACHE_MAX) {
+    const oldest = workspacePkgDirCache.keys().next().value
+    if (oldest !== undefined) workspacePkgDirCache.delete(oldest)
+  }
+  workspacePkgDirCache.set(root, { mtimeMs, dirs })
+  return dirs
+}
+
+export function findWorkspacePackageDir(root: string, packageName: string): string | null {
+  const { name } = splitPackageRef(packageName)
+  const dirs = loadWorkspacePkgDirMap(root)
+  if (!dirs) return null
+  const hit = dirs.get(name)
+  if (hit && existsSync(join(hit, 'package.json'))) return hit
+  if (hit) {
+    // Package directory was deleted without bumping parent mtime on some FS — invalidate once and re-scan.
+    workspacePkgDirCache.delete(root)
+    return loadWorkspacePkgDirMap(root)?.get(name) ?? null
   }
   return null
 }

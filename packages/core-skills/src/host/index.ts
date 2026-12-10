@@ -19,7 +19,7 @@ import {
   currentSessionId,
   normalizePromptLocale,
 } from '@biu/host-runtime/data-paths'
-import { getAccountPort } from '@biu/host-runtime/ports'
+import { getAccountPort, getObservabilityPort, type ObservabilityPort } from '@biu/host-runtime/ports'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { skillsCollection } from './collection.ts'
 import {
@@ -112,6 +112,46 @@ export class SkillsService extends Service {
     })
     ctx.inject(['database'], (inner) => {
       inner.database.register(skillsCollection(this))
+    })
+
+    let attachedObs: ObservabilityPort | undefined
+    let detachObs: (() => void) | undefined
+    const bindObs = (obs: ObservabilityPort | undefined) => {
+      if (!obs || obs === attachedObs) return
+      detachObs?.()
+      attachedObs = obs
+      const disposers = [
+        obs.registerCacheStat('skills.workspaceStores', () => ({
+          size: this.workspaceStores.size,
+          maxSize: MAX_WORKSPACE_STORES_CACHE,
+        })),
+        obs.registerCacheStat('skills.userEnabledCache', () => ({
+          size: this.userEnabledCache.size,
+          maxSize: MAX_USER_ENABLED_CACHE,
+        })),
+      ]
+      detachObs = () => {
+        for (const d of disposers) d()
+      }
+    }
+    ctx.effect(() => {
+      bindObs(getObservabilityPort(ctx))
+      return () => {
+        detachObs?.()
+        detachObs = undefined
+        attachedObs = undefined
+      }
+    }, 'skills.observability')
+    ctx.inject(['observability'], (obsCtx) => {
+      const obs = getObservabilityPort(obsCtx)
+      bindObs(obs)
+      return () => {
+        if (attachedObs === obs) {
+          detachObs?.()
+          detachObs = undefined
+          attachedObs = undefined
+        }
+      }
     })
   }
 
@@ -797,16 +837,21 @@ export function apply(ctx: Context) {
   })
 
   const migrationTimer = setTimeout(() => {
-    void skills
-      .migrateLegacyDirectories()
-      .then((migrated) => {
-        if (migrated) ctx.logger('skills').info(`migrated ${migrated} legacy skill directories`)
-        if (getRuntimePolicy().authzMode !== 'rbac') return skills.listAsync().then(() => undefined)
-      })
-      .catch((error) => {
-        ctx.logger('skills').error(error)
-      })
+    const runBoot = () =>
+      void skills
+        .migrateLegacyDirectories()
+        .then((migrated) => {
+          if (migrated) ctx.logger('skills').info(`migrated ${migrated} legacy skill directories`)
+          if (getRuntimePolicy().authzMode !== 'rbac') return skills.listAsync().then(() => undefined)
+        })
+        .catch((error) => {
+          ctx.logger('skills').error(error)
+        })
+    const obs = getObservabilityPort(ctx)
+    if (obs?.runWithObsContext) obs.runWithObsContext('boot:skills', runBoot)
+    else runBoot()
   }, 0)
+  migrationTimer.unref?.()
   ctx.effect(() => () => clearTimeout(migrationTimer))
 }
 

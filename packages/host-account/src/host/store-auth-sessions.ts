@@ -70,7 +70,9 @@ export class AuthSessionStore {
     if (!this.lastSeenFlushTimer) {
       this.lastSeenFlushTimer = setTimeout(() => {
         this.lastSeenFlushTimer = null
-        this.flushLastSeenUpdates()
+        this.core.runInBackgroundContext('account:last-seen-flush', () => {
+          this.flushLastSeenUpdates()
+        })
       }, LAST_SEEN_FLUSH_MS)
       this.lastSeenFlushTimer.unref?.()
     }

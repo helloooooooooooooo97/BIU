@@ -5,6 +5,8 @@ import { BoundedMap, registerWorkspaceCache } from '@biu/web-client/cache'
 import { isStorageAvailable, readAccountToken, readActiveWorkspaceId } from '@biu/web-client/storage'
 import { apiFetch } from '@biu/web-client/api-client'
 import { onAppEvent } from '@biu/web-client/app-events'
+import { reportClientError } from '@biu/web-client/event-log'
+import { recordPerfSample } from '@biu/web-client/perf-rum'
 import { getWorkspaceEndpoint, resolveWorkspaceWsUrl, subscribeWorkspaceEndpoint } from '@biu/web-client/workspace-transport'
 import { useSyncExternalStore } from 'react'
 import { Service, type Context } from 'cordis'
@@ -193,6 +195,10 @@ export class SnapshotService extends Service {
   private activeWsScopeKey = ''
   private activeWsRequestedAfterSeq: number | undefined = undefined
   private pluginsPullTimer: ReturnType<typeof setTimeout> | null = null
+  private idbWriteTimer: ReturnType<typeof setTimeout> | null = null
+  private pendingIdbWrite: { scopeKey: string; snapshot: Snapshot } | null = null
+  private lastDisconnectAt = 0
+  private recentReconnects: number[] = []
   private inflightPull: Promise<boolean> | null = null
   private disposed = false
 
@@ -209,6 +215,11 @@ export class SnapshotService extends Service {
         clearTimeout(this.pluginsPullTimer)
         this.pluginsPullTimer = null
       }
+      if (this.idbWriteTimer !== null) {
+        clearTimeout(this.idbWriteTimer)
+        this.idbWriteTimer = null
+      }
+      this.pendingIdbWrite = null
       const prev = this.socket
       this.socket = null
       try {
@@ -234,6 +245,13 @@ export class SnapshotService extends Service {
         clearTimeout(this.pluginsPullTimer)
         this.pluginsPullTimer = null
       }
+      if (this.idbWriteTimer !== null) {
+        clearTimeout(this.idbWriteTimer)
+        this.idbWriteTimer = null
+      }
+      this.pendingIdbWrite = null
+      this.lastDisconnectAt = 0
+      this.recentReconnects = []
       // Keep the current snapshot mounted until cached IDB or live network data arrives to prevent UI flash.
       if (!this.booted) return
       this.authStopped = false
@@ -294,7 +312,51 @@ export class SnapshotService extends Service {
     }
     set.add(handler)
     return () => {
-      set?.delete(handler)
+      set.delete(handler)
+      if (set.size === 0 && this.messageHandlers.get(type) === set) {
+        this.messageHandlers.delete(type)
+      }
+    }
+  }
+
+  private notifyListeners() {
+    for (const fn of [...this.listeners]) {
+      try {
+        fn()
+      } catch {
+        /* isolate subscriber errors */
+      }
+    }
+  }
+
+  private scheduleCachedSnapshotWrite(scopeKey: string, snapshot: Snapshot) {
+    if (typeof indexedDB === 'undefined' || !scopeKey) return
+    if (!Array.isArray(snapshot.plugins) || snapshot.plugins.length === 0) return
+    this.pendingIdbWrite = { scopeKey, snapshot }
+    if (this.idbWriteTimer !== null) return
+    this.idbWriteTimer = setTimeout(() => {
+      this.idbWriteTimer = null
+      const item = this.pendingIdbWrite
+      this.pendingIdbWrite = null
+      if (!item || this.disposed) return
+      writeCachedSnapshot(item.scopeKey, item.snapshot)
+    }, 250)
+  }
+
+  private recordReconnectTelemetry(reason: 'reconnect' | 'sync-reset') {
+    const now = Date.now()
+    const elapsed = this.lastDisconnectAt > 0 ? Math.max(0, now - this.lastDisconnectAt) : 0
+    this.lastDisconnectAt = 0
+    recordPerfSample('ws.reconnect', elapsed)
+    const cutoff = now - 60_000
+    this.recentReconnects = this.recentReconnects.filter((ts) => ts > cutoff)
+    this.recentReconnects.push(now)
+    if (this.recentReconnects.length >= 3) {
+      reportClientError({
+        level: 'warn',
+        source: 'ws-reconnect',
+        message: `WebSocket ${reason} storm (${this.recentReconnects.length} reconnects in 60s)`,
+      })
     }
   }
 
@@ -341,10 +403,11 @@ export class SnapshotService extends Service {
     if (!cached || this.disposed || gen !== this.endpointGen || this.liveSnapshotGen === gen) return
     this.value = cached
     this.acceptAnySeq = true
-    for (const fn of this.listeners) fn()
+    this.notifyListeners()
   }
 
   private replace(next: Partial<Snapshot>, opts?: { fromLive?: boolean; gen?: number }) {
+    if (!next || typeof next !== 'object' || Array.isArray(next)) return
     if (
       !this.acceptAnySeq &&
       typeof next.seq === 'number' &&
@@ -353,20 +416,30 @@ export class SnapshotService extends Service {
     ) {
       return
     }
+    const nextPlugins = Array.isArray(next.plugins)
+      ? next.plugins
+      : Array.isArray(this.value.plugins)
+        ? this.value.plugins
+        : empty.plugins
     const nextCollections = Array.isArray(next.collections)
       ? next.collections
       : Array.isArray(this.value.collections)
         ? this.value.collections
         : empty.collections
-    this.value = { ...this.value, ...next, collections: nextCollections }
+    this.value = {
+      ...this.value,
+      ...next,
+      plugins: nextPlugins,
+      collections: nextCollections,
+    }
     if (opts?.fromLive !== false) {
       this.acceptAnySeq = false
       this.liveSnapshotGen = opts?.gen ?? this.endpointGen
       if (!isLandingPreview()) {
-        writeCachedSnapshot(this.currentScopeKey(), this.value)
+        this.scheduleCachedSnapshotWrite(this.currentScopeKey(), this.value)
       }
     }
-    for (const fn of this.listeners) fn()
+    this.notifyListeners()
   }
 
   private schedulePluginsPull() {
@@ -509,19 +582,41 @@ export class SnapshotService extends Service {
         const view = this.ctx.get('sessionView') as { onSocketReconnect?: () => void } | undefined
         view?.onSocketReconnect?.()
         if (!isInitialOpen) {
+          this.recordReconnectTelemetry('reconnect')
           this.emitReconnectEvent('reconnect', this.activeWsRequestedAfterSeq)
         }
       }
       ws.onmessage = (message) => {
         if (this.socket !== ws || this.disposed) return
         const scopeKey = this.activeWsScopeKey || this.currentScopeKey()
-        const parsed = JSON.parse(String(message.data)) as { type: string; payload?: unknown; seq?: number }
+        let parsedRaw: unknown
+        try {
+          parsedRaw = JSON.parse(String(message.data))
+        } catch (err) {
+          reportClientError({
+            level: 'warn',
+            source: 'ws-parse',
+            message: `Invalid WebSocket JSON frame: ${err instanceof Error ? err.message : String(err)}`,
+          })
+          return
+        }
+        if (!parsedRaw || typeof parsedRaw !== 'object' || Array.isArray(parsedRaw)) {
+          reportClientError({
+            level: 'warn',
+            source: 'ws-parse',
+            message: 'WebSocket frame payload must be a JSON object',
+          })
+          return
+        }
+        const parsed = parsedRaw as { type?: unknown; payload?: unknown; seq?: unknown }
+        if (typeof parsed.type !== 'string' || !parsed.type) return
         if (typeof parsed.seq === 'number') {
           this.recordWsSeq(scopeKey, parsed.seq)
         }
         if (parsed.type === 'sync/reset') {
           this.lastWsSeqByEndpoint.delete(scopeKey)
           this.acceptAnySeq = true
+          this.recordReconnectTelemetry('sync-reset')
           void this.pull()
           const view = this.ctx.get('sessionView') as { onSocketReconnect?: () => void } | undefined
           view?.onSocketReconnect?.()
@@ -529,12 +624,21 @@ export class SnapshotService extends Service {
           this.dispatch(parsed.type, parsed.payload)
           return
         }
-        if (parsed.type === 'snapshot') this.replace(parsed.payload as Snapshot, { fromLive: true })
+        if (parsed.type === 'snapshot') {
+          if (parsed.payload && typeof parsed.payload === 'object' && !Array.isArray(parsed.payload)) {
+            this.replace(parsed.payload as Partial<Snapshot>, { fromLive: true })
+          }
+        }
         if (parsed.type === 'plugins/changed') this.schedulePluginsPull()
         if (parsed.type === 'mascot') {
-          const payload = parsed.payload as
-            | { action?: string; durationMs?: number; shape?: import('@biu/public-mascot').MascotDanceShape }
-            | undefined
+          const payload =
+            parsed.payload && typeof parsed.payload === 'object'
+              ? (parsed.payload as {
+                  action?: string
+                  durationMs?: number
+                  shape?: import('@biu/public-mascot').MascotDanceShape
+                })
+              : undefined
           if (payload?.action === 'dance') {
             void import('@biu/public-mascot')
               .then((mod) => {
@@ -544,52 +648,87 @@ export class SnapshotService extends Service {
           }
         }
         if (parsed.type === 'session') {
-          const detail = parsed.payload as { sessionId?: string; event?: SessionEventLike }
-          if (detail.sessionId && detail.event && typeof detail.event.seq === 'number') {
+          const detail =
+            parsed.payload && typeof parsed.payload === 'object'
+              ? (parsed.payload as { sessionId?: unknown; event?: SessionEventLike })
+              : null
+          if (
+            detail &&
+            typeof detail.sessionId === 'string' &&
+            detail.sessionId &&
+            detail.event &&
+            typeof detail.event === 'object' &&
+            typeof detail.event.seq === 'number'
+          ) {
             const view = this.ctx.get('sessionView') as
               | { ingest: (sessionId: string, event: SessionEventLike) => void }
               | undefined
-            view?.ingest(detail.sessionId, detail.event)
+            try {
+              view?.ingest(detail.sessionId, detail.event)
+            } catch {
+              /* isolate session ingest errors */
+            }
           }
         }
         if (parsed.type === 'approval') {
-          const item = parsed.payload as { id: string; name: string; args: Record<string, unknown> }
-          const view = this.ctx.get('sessionView') as
-            | { upsertApproval: (item: { id: string; name: string; args: Record<string, unknown> }) => void }
-            | undefined
-          view?.upsertApproval(item)
+          const item =
+            parsed.payload && typeof parsed.payload === 'object'
+              ? (parsed.payload as { id?: unknown; name?: unknown; args?: unknown })
+              : null
+          if (item && typeof item.id === 'string' && typeof item.name === 'string') {
+            const view = this.ctx.get('sessionView') as
+              | { upsertApproval: (item: { id: string; name: string; args: Record<string, unknown> }) => void }
+              | undefined
+            const args =
+              item.args && typeof item.args === 'object' && !Array.isArray(item.args)
+                ? (item.args as Record<string, unknown>)
+                : {}
+            view?.upsertApproval({ id: item.id, name: item.name, args })
+          }
         }
         if (parsed.type === 'agent') {
-          const status = parsed.payload as {
-            sessionId?: string
-            status: 'idle' | 'running'
-            step?: number
+          const status =
+            parsed.payload && typeof parsed.payload === 'object'
+              ? (parsed.payload as {
+                  sessionId?: unknown
+                  status?: unknown
+                  step?: unknown
+                })
+              : null
+          if (status && (status.status === 'idle' || status.status === 'running')) {
+            const view = this.ctx.get('sessionView') as
+              | {
+                  setAgentStatus: (
+                    status: 'idle' | 'running',
+                    step?: number,
+                    sessionId?: string,
+                  ) => void
+                }
+              | undefined
+            view?.setAgentStatus(
+              status.status,
+              typeof status.step === 'number' ? status.step : undefined,
+              typeof status.sessionId === 'string' ? status.sessionId : undefined,
+            )
           }
-          const view = this.ctx.get('sessionView') as
-            | {
-                setAgentStatus: (
-                  status: 'idle' | 'running',
-                  step?: number,
-                  sessionId?: string,
-                ) => void
-              }
-            | undefined
-          view?.setAgentStatus(status.status, status.step, status.sessionId)
         }
         if (parsed.type === 'inbox') {
-          const detail = parsed.payload as {
-            sessionId?: string
-            inbox?: Array<{ id: string; kind: 'wake' | 'inject'; text: string }>
-          }
-          const view = this.ctx.get('sessionView') as
-            | {
-                setInbox: (
-                  inbox: Array<{ id: string; kind: 'wake' | 'inject'; text: string }>,
-                  sessionId?: string,
-                ) => void
-              }
-            | undefined
-          if (detail.sessionId && Array.isArray(detail.inbox)) {
+          const detail =
+            parsed.payload && typeof parsed.payload === 'object'
+              ? (parsed.payload as {
+                  sessionId?: unknown
+                  inbox?: Array<{ id: string; kind: 'wake' | 'inject'; text: string }>
+                })
+              : null
+          if (detail && typeof detail.sessionId === 'string' && detail.sessionId && Array.isArray(detail.inbox)) {
+            const view = this.ctx.get('sessionView') as
+              | {
+                  setInbox: (
+                    inbox: Array<{ id: string; kind: 'wake' | 'inject'; text: string }>,
+                    sessionId?: string,
+                  ) => void
+                }
+              | undefined
             view?.setInbox(detail.inbox, detail.sessionId)
           }
         }
@@ -606,7 +745,9 @@ export class SnapshotService extends Service {
           } catch {
             /* ignore */
           }
+          return
         }
+        this.lastDisconnectAt = Date.now()
       }
     } catch {
       /* jsdom 无 WebSocket 实现时跳过 */

@@ -316,18 +316,38 @@ export class DatabaseService extends Service implements Database {
     })
 
     let attachedObs: ObservabilityPort | undefined
-    let detachObs: (() => void) | undefined
+    let detachObsList: Array<() => void> = []
+    const detachAllObs = () => {
+      for (const fn of detachObsList) {
+        try {
+          fn()
+        } catch {
+          /* ignore */
+        }
+      }
+      detachObsList = []
+    }
     const bindObs = (obs: ObservabilityPort | undefined) => {
       if (!obs || obs === attachedObs) return
-      detachObs?.()
+      detachAllObs()
       attachedObs = obs
-      detachObs = obs.registerCacheStat('fsdb.visibleCache', () => this.queryEngine.getVisibleCacheStats())
+      detachObsList = [
+        obs.registerCacheStat('fsdb.visibleCache', () => this.queryEngine.getVisibleCacheStats()),
+        obs.registerCacheStat('fsdb.accessOwnership', () => this.access.getCacheStats().ownership),
+        obs.registerCacheStat('fsdb.accessPushdownAuthz', () => this.access.getCacheStats().pushdownAuthz),
+        obs.registerCacheStat('fsdb.tagFilledCounts', () => this.tags.getCacheStats().filledCounts),
+        obs.registerCacheStat('fsdb.tagObservedOptions', () => this.tags.getCacheStats().observedOptions),
+        obs.registerCacheStat('fsdb.sharesPassword', () => this.shares.getCacheStats()),
+        obs.registerCacheStat('fsdb.savedViews', () => {
+          const s = this.savedViews?.getCacheStats()
+          return { size: s?.size ?? 0, maxSize: s?.maxSize ?? 0 }
+        }),
+      ]
     }
     ctx.effect(() => {
       bindObs(getObservabilityPort(ctx))
       return () => {
-        detachObs?.()
-        detachObs = undefined
+        detachAllObs()
         attachedObs = undefined
       }
     }, 'fsdb.observability')
@@ -336,8 +356,7 @@ export class DatabaseService extends Service implements Database {
       bindObs(obs)
       return () => {
         if (attachedObs === obs) {
-          detachObs?.()
-          detachObs = undefined
+          detachAllObs()
           attachedObs = undefined
         }
       }
@@ -1525,7 +1544,10 @@ export function apply(ctx: Context) {
     blob: getBlobPort(ctx) ?? db.assets.blobStore(),
   })
   const runAssetGcSafely = () => {
-    void runWorkspaceAssetGc(gcHooks()).catch((err) => {
+    const obs = getObservabilityPort(ctx)
+    const run = () => runWorkspaceAssetGc(gcHooks())
+    const promise = obs?.runWithObsContext ? obs.runWithObsContext('asset-gc', run) : run()
+    void promise.catch((err) => {
       ctx.logger?.('database')?.warn(`asset gc failed: ${String(err)}`)
     })
   }

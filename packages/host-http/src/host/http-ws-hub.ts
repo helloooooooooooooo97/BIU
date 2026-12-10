@@ -36,8 +36,17 @@ export const SWEEP_REAUTH_INTERVAL_MS = 90_000
 export const SWEEP_MAX_REAUTH_PER_TICK = 32
 const RECENT_AUTH_CACHE_MAX_ENTRIES = 8_192
 export const WS_SEQ_RING_CAPACITY = 2_048
+export const WS_SEQ_RING_MAX_BYTES = 8 * 1024 * 1024
 const WS_SEQ_MAX_WORKSPACES = 512
 const GLOBAL_RING_KEY = '__global__'
+
+function safeWsStringify(value: unknown): string | null {
+  try {
+    return JSON.stringify(value) ?? 'null'
+  } catch {
+    return null
+  }
+}
 
 interface WsRingFrame {
   seq: number
@@ -50,6 +59,7 @@ interface WsRingFrame {
   accountScopedDb: boolean
   isGlobal: boolean
   serialized: string | null
+  approxBytes: number
 }
 
 class WorkspaceSeqRing {
@@ -57,22 +67,55 @@ class WorkspaceSeqRing {
   private readonly buffer: Array<WsRingFrame | undefined>
   private head = 0
   private count = 0
+  private totalBytes = 0
 
-  constructor(private readonly capacity: number = WS_SEQ_RING_CAPACITY) {
+  constructor(
+    private readonly capacity: number = WS_SEQ_RING_CAPACITY,
+    private readonly maxBytes: number = WS_SEQ_RING_MAX_BYTES,
+  ) {
     this.buffer = new Array(Math.max(1, capacity))
   }
 
-  push(frame: Omit<WsRingFrame, 'seq'>): WsRingFrame {
+  private evictOldest(): void {
+    if (this.count <= 0) return
+    const evicted = this.buffer[this.head]
+    if (evicted) {
+      this.totalBytes = Math.max(0, this.totalBytes - evicted.approxBytes)
+    }
+    this.buffer[this.head] = undefined
+    this.head = (this.head + 1) % this.capacity
+    this.count -= 1
+  }
+
+  push(frame: Omit<WsRingFrame, 'seq' | 'approxBytes'>): WsRingFrame {
     const seq = ++this.seq
-    const full: WsRingFrame = { ...frame, seq }
-    if (this.count < this.capacity) {
-      this.buffer[(this.head + this.count) % this.capacity] = full
-      this.count += 1
-    } else {
-      this.buffer[this.head] = full
-      this.head = (this.head + 1) % this.capacity
+    const approxBytes = frame.serialized ? frame.serialized.length * 2 : 256
+    const full: WsRingFrame = { ...frame, seq, approxBytes }
+    if (this.count >= this.capacity) {
+      this.evictOldest()
+    }
+    this.buffer[(this.head + this.count) % this.capacity] = full
+    this.count += 1
+    this.totalBytes += approxBytes
+    while (this.count > 1 && this.totalBytes > this.maxBytes) {
+      this.evictOldest()
     }
     return full
+  }
+
+  noteSerialized(frame: WsRingFrame, serialized: string): void {
+    const nextBytes = Math.max(256, serialized.length * 2)
+    const delta = nextBytes - frame.approxBytes
+    frame.serialized = serialized
+    // Free raw payload object graph once JSON string is materialized (replay filter only reads scalar metadata).
+    frame.payload = undefined
+    frame.approxBytes = nextBytes
+    if (delta !== 0) {
+      this.totalBytes = Math.max(0, this.totalBytes + delta)
+      while (this.count > 1 && this.totalBytes > this.maxBytes) {
+        this.evictOldest()
+      }
+    }
   }
 
   get oldestSeq(): number {
@@ -82,6 +125,10 @@ class WorkspaceSeqRing {
 
   get size(): number {
     return this.count
+  }
+
+  get bytes(): number {
+    return this.totalBytes
   }
 
   collectAfter(afterSeq: number): { reset: false; frames: WsRingFrame[] } | { reset: true; reason: 'server-restarted' | 'seq-evicted' } {
@@ -270,17 +317,31 @@ export class HttpWsHub {
     for (const frame of collected.frames) {
       if (socket.readyState !== socket.OPEN) break
       if (!this.canSocketReceiveFrame(meta, frame)) continue
-      frame.serialized ??= JSON.stringify({
-        type: frame.type,
-        payload: frame.payload,
-        ts: frame.ts,
-        seq: frame.seq,
-      })
-      safeSocketSend(socket, frame.serialized, false)
+      if (frame.serialized === null) {
+        const text = safeWsStringify({
+          type: frame.type,
+          payload: frame.payload,
+          ts: frame.ts,
+          seq: frame.seq,
+        })
+        if (!text) continue
+        ring.noteSerialized(frame, text)
+      }
+      const outcome = safeSocketSend(socket, frame.serialized!, false)
+      if (outcome === 'kicked') {
+        this.unregisterSocket(socket)
+        break
+      }
     }
   }
 
-  getWsGaugeStats(): { connections: number; maxBufferedBytes: number } {
+  getWsGaugeStats(): {
+    connections: number
+    maxBufferedBytes: number
+    customConnections: number
+    pendingChunkBuffers: number
+    seqRingFrames: number
+  } {
     let maxBufferedBytes = 0
     for (const socket of this.sockets) {
       const b = socket.bufferedAmount || 0
@@ -290,9 +351,46 @@ export class HttpWsHub {
       const b = socket.bufferedAmount || 0
       if (b > maxBufferedBytes) maxBufferedBytes = b
     }
+    let seqRingFrames = 0
+    for (const ring of this.seqRings.values()) {
+      seqRingFrames += ring.size
+    }
     return {
       connections: this.sockets.size + this.customSockets.size,
       maxBufferedBytes,
+      customConnections: this.customSockets.size,
+      pendingChunkBuffers: this.sessionChunkBuffers.size,
+      seqRingFrames,
+    }
+  }
+
+  getSeqRingsCacheStats(): { size: number; maxSize: number; bytes: number } {
+    let bytes = 0
+    for (const ring of this.seqRings.values()) {
+      bytes += ring.bytes
+    }
+    return {
+      size: this.seqRings.size,
+      maxSize: WS_SEQ_MAX_WORKSPACES,
+      bytes,
+    }
+  }
+
+  getSessionVisibilityCacheStats(): { size: number; maxSize: number } {
+    return { size: this.sessionVisibilityCache.size, maxSize: SESSION_VISIBILITY_CACHE_MAX_ENTRIES }
+  }
+
+  getSessionTenantCacheStats(): { size: number; maxSize: number } {
+    return { size: this.sessionTenantCache.size, maxSize: SESSION_CACHE_MAX_ENTRIES }
+  }
+
+  getRecentAuthCacheStats(): {
+    tokens: { size: number; maxSize: number }
+    members: { size: number; maxSize: number }
+  } {
+    return {
+      tokens: { size: this.recentlyValidatedTokens.size, maxSize: RECENT_AUTH_CACHE_MAX_ENTRIES },
+      members: { size: this.recentlyValidatedMembers.size, maxSize: RECENT_AUTH_CACHE_MAX_ENTRIES },
     }
   }
 
@@ -357,45 +455,55 @@ export class HttpWsHub {
       }
     })
     hub.on('connection', async (socket, request: IncomingMessage) => {
-      socket.on('error', (error) => {
-        this.ctx.logger('http').warn(`ws client error (/ws): ${String(error)}`)
+      try {
+        socket.on('error', (error) => {
+          this.ctx.logger('http').warn(`ws client error (/ws): ${String(error)}`)
+          this.unregisterSocket(socket)
+          try {
+            socket.terminate()
+          } catch {
+            /* ignore */
+          }
+        })
+        socket.on('pong', () => {
+          this.socketAlive.set(socket, true)
+        })
+        socket.on('close', () => {
+          this.unregisterSocket(socket)
+        })
+        let auth
+        try {
+          auth = await authenticateSocket(this.ctx, request)
+        } catch (err) {
+          this.ctx.logger?.('http')?.warn(`ws auth error (/ws): ${String(err)}`)
+          if (socket.readyState === socket.OPEN) {
+            socket.close(4401, 'tenant')
+          }
+          return
+        }
+        if (socket.readyState !== socket.OPEN) return
+        if (auth.error) {
+          socket.close(auth.error, auth.error === 4403 ? 'workspace' : 'tenant')
+          return
+        }
+        this.registerSocket(socket, auth)
+        const headSeq = this.getWorkspaceSeq(auth.workspaceId)
+        safeSocketSend(
+          socket,
+          JSON.stringify({ type: 'hello', payload: { ok: true, workspaceId: auth.workspaceId, seq: headSeq } }),
+        )
+        const afterSeq = parseAfterSeqParam(request.url)
+        if (afterSeq !== null) {
+          this.replayMissedFrames(socket, auth, afterSeq)
+        }
+      } catch (err) {
+        this.ctx.logger?.('http')?.warn(`ws connection setup failed (/ws): ${String(err)}`)
         this.unregisterSocket(socket)
         try {
           socket.terminate()
         } catch {
           /* ignore */
         }
-      })
-      socket.on('pong', () => {
-        this.socketAlive.set(socket, true)
-      })
-      socket.on('close', () => {
-        this.unregisterSocket(socket)
-      })
-      let auth
-      try {
-        auth = await authenticateSocket(this.ctx, request)
-      } catch (err) {
-        this.ctx.logger?.('http')?.warn(`ws auth error (/ws): ${String(err)}`)
-        if (socket.readyState === socket.OPEN) {
-          socket.close(4401, 'tenant')
-        }
-        return
-      }
-      if (socket.readyState !== socket.OPEN) return
-      if (auth.error) {
-        socket.close(auth.error, auth.error === 4403 ? 'workspace' : 'tenant')
-        return
-      }
-      this.registerSocket(socket, auth)
-      const headSeq = this.getWorkspaceSeq(auth.workspaceId)
-      safeSocketSend(
-        socket,
-        JSON.stringify({ type: 'hello', payload: { ok: true, workspaceId: auth.workspaceId, seq: headSeq } }),
-      )
-      const afterSeq = parseAfterSeqParam(request.url)
-      if (afterSeq !== null) {
-        this.replayMissedFrames(socket, auth, afterSeq)
       }
     })
     const heartbeatTimer = setInterval(() => {
@@ -475,45 +583,57 @@ export class HttpWsHub {
         this.ctx.logger('http').warn(`ws server error (${path}): ${String(error)}`)
       })
       wss.on('connection', async (socket, request) => {
-        socket.on('error', (error) => {
-          this.ctx.logger('http').warn(`ws client error (${path}): ${String(error)}`)
+        try {
+          socket.on('error', (error) => {
+            this.ctx.logger('http').warn(`ws client error (${path}): ${String(error)}`)
+            this.unregisterCustomSocket(socket)
+            try {
+              socket.terminate()
+            } catch {
+              /* ignore */
+            }
+          })
+          socket.on('pong', () => {
+            this.socketAlive.set(socket, true)
+          })
+          socket.on('close', () => {
+            this.unregisterCustomSocket(socket)
+          })
+          let auth
+          try {
+            auth = await authenticateSocket(this.ctx, request)
+          } catch (err) {
+            this.ctx.logger?.('http')?.warn(`ws auth error (${path}): ${String(err)}`)
+            if (socket.readyState === socket.OPEN) {
+              socket.close(4401, 'tenant')
+            }
+            return
+          }
+          if (socket.readyState !== socket.OPEN) return
+          if (getRuntimePolicy().authzMode === 'rbac') {
+            if (auth.error) {
+              socket.close(auth.error, auth.error === 4403 ? 'workspace' : 'tenant')
+              return
+            }
+            const store = getAccountPort(this.ctx)?.store
+            if (pluginId && !store?.canAccessPlugin?.(auth.accountId, auth.workspaceId, pluginId)) {
+              socket.close(4403, 'plugin access')
+              return
+            }
+          }
+          this.registerCustomSocket(socket, wss, auth)
+          await Promise.resolve(
+            runWithAccount(auth.accountId, () => runWithRequestWorkspace(auth.workspaceId, () => handler(socket, request))),
+          )
+        } catch (err) {
+          this.ctx.logger?.('http')?.warn(`ws handler error (${path}): ${String(err)}`)
           this.unregisterCustomSocket(socket)
           try {
             socket.terminate()
           } catch {
             /* ignore */
           }
-        })
-        socket.on('pong', () => {
-          this.socketAlive.set(socket, true)
-        })
-        socket.on('close', () => {
-          this.unregisterCustomSocket(socket)
-        })
-        let auth
-        try {
-          auth = await authenticateSocket(this.ctx, request)
-        } catch (err) {
-          this.ctx.logger?.('http')?.warn(`ws auth error (${path}): ${String(err)}`)
-          if (socket.readyState === socket.OPEN) {
-            socket.close(4401, 'tenant')
-          }
-          return
         }
-        if (socket.readyState !== socket.OPEN) return
-        if (getRuntimePolicy().authzMode === 'rbac') {
-          if (auth.error) {
-            socket.close(auth.error, auth.error === 4403 ? 'workspace' : 'tenant')
-            return
-          }
-          const store = getAccountPort(this.ctx)?.store
-          if (pluginId && !store?.canAccessPlugin?.(auth.accountId, auth.workspaceId, pluginId)) {
-            socket.close(4403, 'plugin access')
-            return
-          }
-        }
-        this.registerCustomSocket(socket, wss, auth)
-        runWithAccount(auth.accountId, () => runWithRequestWorkspace(auth.workspaceId, () => handler(socket, request)))
       })
       this.wsServers.set(path, wss)
       return () => {
@@ -722,6 +842,15 @@ export class HttpWsHub {
   /** 定期清理僵死连接，并分批/去重兜底复核云端 token/成员资格（不在每次广播热路径查 SQLite，也不在单 tick 阻塞 200 次同步写库）。 */
   sweepSockets(now = Date.now()) {
     const obs = getObservabilityPort(this.ctx)
+    const runSweep = () => this.sweepSocketsInner(now, obs)
+    if (obs?.runWithObsContext) {
+      obs.runWithObsContext('ws:sweep', runSweep)
+    } else {
+      runSweep()
+    }
+  }
+
+  private sweepSocketsInner(now: number, obs: ReturnType<typeof getObservabilityPort>) {
     const sweepStarted = obs ? performance.now() : 0
     const store = getAccountPort(this.ctx)?.store
     const tokenAccountCache = new Map<string, string | null>()
@@ -1131,9 +1260,11 @@ export class HttpWsHub {
     const isGlobal =
       GLOBAL_BROADCAST_EVENTS.has(type) && !(type === 'plugins/changed' && (workspaceId || accountId))
     const ts = Date.now()
+    let ring: WorkspaceSeqRing | null = null
     let ringFrame: WsRingFrame | null = null
     if (type !== 'clock') {
-      ringFrame = this.getOrCreateRing(workspaceId).push({
+      ring = this.getOrCreateRing(workspaceId)
+      ringFrame = ring.push({
         type,
         payload,
         ts,
@@ -1147,23 +1278,36 @@ export class HttpWsHub {
     }
     if (this.sockets.size === 0) return
     let serialized: string | null = null
-    const getData = () => {
+    let serializeFailed = false
+    const getData = (): string | null => {
+      if (serializeFailed) return null
       if (serialized !== null) return serialized
-      serialized =
+      const encoded =
         ringFrame !== null
-          ? JSON.stringify({ type, payload, ts, seq: ringFrame.seq })
-          : JSON.stringify({ type, payload, ts })
-      if (ringFrame) ringFrame.serialized = serialized
+          ? safeWsStringify({ type, payload, ts, seq: ringFrame.seq })
+          : safeWsStringify({ type, payload, ts })
+      if (encoded === null) {
+        serializeFailed = true
+        this.ctx.logger?.('http')?.warn(`ws broadcast serialization failed (${type})`)
+        return null
+      }
+      serialized = encoded
+      if (ring && ringFrame) ring.noteSerialized(ringFrame, encoded)
       return serialized
     }
     let sentCount = 0
     let dropCount = 0
     let kickCount = 0
     const sendTracked = (socket: WebSocket) => {
-      const outcome = safeSocketSend(socket, getData(), droppable)
+      const data = getData()
+      if (data === null) return
+      const outcome = safeSocketSend(socket, data, droppable)
       if (outcome === 'sent') sentCount += 1
       else if (outcome === 'dropped') dropCount += 1
-      else if (outcome === 'kicked') kickCount += 1
+      else if (outcome === 'kicked') {
+        kickCount += 1
+        this.unregisterSocket(socket)
+      }
     }
     const sendIfEligible = (socket: WebSocket) => {
       if (socket.readyState !== socket.OPEN) return
@@ -1294,13 +1438,14 @@ export class HttpWsHub {
 
   /** 向多个账号推送同一载荷：单次序列化 + 跨节点单条 Pub/Sub 消息，避免 N 倍序列化与消息放大。 */
   broadcastAccounts(accountIds: Iterable<string>, type: string, payload: unknown) {
+    const materialized = Array.isArray(accountIds) ? accountIds : [...accountIds]
     if (type === 'plugins/changed') {
-      const targetSet = new Set(accountIds)
+      const targetSet = new Set(materialized)
       if (targetSet.size > 0) {
         this.onAuthzOrPluginsInvalidated?.((meta) => Boolean(meta.accountId && targetSet.has(meta.accountId)))
       }
     }
-    const targets = this.filterReachableAccounts(accountIds)
+    const targets = this.filterReachableAccounts(materialized)
     if (targets.length === 0) return
     const realtime = getRealtimePort(this.ctx)
     if (realtime) {
@@ -1322,13 +1467,22 @@ export class HttpWsHub {
     let sentCount = 0
     let dropCount = 0
     let kickCount = 0
-    for (const socket of bucket) {
+    for (const socket of [...bucket]) {
       if (socket.readyState !== socket.OPEN) continue
-      serialized ??= JSON.stringify({ type, payload, ts: Date.now() })
+      if (serialized === null) {
+        serialized = safeWsStringify({ type, payload, ts: Date.now() })
+        if (serialized === null) {
+          this.ctx.logger?.('http')?.warn(`ws account broadcast serialization failed (${type})`)
+          return
+        }
+      }
       const outcome = safeSocketSend(socket, serialized, droppable)
       if (outcome === 'sent') sentCount += 1
       else if (outcome === 'dropped') dropCount += 1
-      else if (outcome === 'kicked') kickCount += 1
+      else if (outcome === 'kicked') {
+        kickCount += 1
+        this.unregisterSocket(socket)
+      }
     }
     if (obs) {
       if (sentCount > 0) obs.recordWsEvent('broadcast', sentCount)
@@ -1352,13 +1506,22 @@ export class HttpWsHub {
     for (const accId of accountIds) {
       const bucket = this.socketsByAccount.get(accId)
       if (!bucket || bucket.size === 0) continue
-      for (const socket of bucket) {
+      for (const socket of [...bucket]) {
         if (socket.readyState !== socket.OPEN) continue
-        serialized ??= JSON.stringify({ type, payload, ts: Date.now() })
+        if (serialized === null) {
+          serialized = safeWsStringify({ type, payload, ts: Date.now() })
+          if (serialized === null) {
+            this.ctx.logger?.('http')?.warn(`ws accounts broadcast serialization failed (${type})`)
+            return
+          }
+        }
         const outcome = safeSocketSend(socket, serialized, droppable)
         if (outcome === 'sent') sentCount += 1
         else if (outcome === 'dropped') dropCount += 1
-        else if (outcome === 'kicked') kickCount += 1
+        else if (outcome === 'kicked') {
+          kickCount += 1
+          this.unregisterSocket(socket)
+        }
       }
     }
     if (obs) {

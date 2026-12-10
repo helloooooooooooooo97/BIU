@@ -81,12 +81,15 @@ export class ChannelAccessHelper {
     if (needDbIds.length > 0) {
       const dbById = new Map<string, { name?: string; email?: string; avatar?: string }>()
       try {
-        const ph = needDbIds.map(() => '?').join(', ')
-        const rows = this.dbHandle
-          .db()
-          .prepare(`SELECT id, name, email, avatar FROM accounts WHERE id IN (${ph})`)
-          .all(...needDbIds) as Array<{ id: string; name?: string; email?: string; avatar?: string }>
-        for (const r of rows) dbById.set(r.id, r)
+        for (let i = 0; i < needDbIds.length; i += 400) {
+          const chunk = needDbIds.slice(i, i + 400)
+          const ph = chunk.map(() => '?').join(', ')
+          const rows = this.dbHandle
+            .db()
+            .prepare(`SELECT id, name, email, avatar FROM accounts WHERE id IN (${ph})`)
+            .all(...chunk) as Array<{ id: string; name?: string; email?: string; avatar?: string }>
+          for (const r of rows) dbById.set(r.id, r)
+        }
       } catch {
         /* accounts table absent in minimal test db */
       }

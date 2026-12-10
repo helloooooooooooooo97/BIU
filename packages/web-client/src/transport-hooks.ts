@@ -12,6 +12,7 @@ export interface WorkspaceTransportHooks {
   isHostControlPath: (pathname: string) => boolean
   getPendingWorkspaceEndpointSync: () => Promise<unknown> | null
   resolveApiRequest: (path: string, init?: RequestInit) => { url: string; init: RequestInit }
+  getActiveWorkspaceOrigin?: () => string
 }
 
 const requestInterceptors = new Set<ApiRequestInterceptor>()
@@ -50,6 +51,7 @@ let workspaceTransportHooks: WorkspaceTransportHooks = {
   isHostControlPath: () => false,
   getPendingWorkspaceEndpointSync: () => null,
   resolveApiRequest: (path, init = {}) => ({ url: path, init }),
+  getActiveWorkspaceOrigin: () => '',
 }
 
 export function registerWorkspaceTransportHooks(hooks: WorkspaceTransportHooks): void {

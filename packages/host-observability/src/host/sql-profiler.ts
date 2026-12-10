@@ -6,6 +6,7 @@ import { currentObsContext } from './obs-context.ts'
 
 const FINGERPRINT_CACHE_MAX = 2048
 const MAX_CACHEABLE_SQL_LEN = 4096
+const MAX_NORMALIZE_SQL_LEN = 8192
 const MAX_FINGERPRINT_LEN = 240
 const SLOW_SQL_MAP_MAX = 500
 const HOT_SQL_MAP_MAX = 500
@@ -13,15 +14,109 @@ const RECENT_SQL_RING_CAPACITY = 512
 const TOP_SLOW_SQL_LIMIT = 50
 const TOP_HOT_SQL_LIMIT = 30
 const DEFAULT_SLOW_SQL_MS = 15
+const MAX_STALE_TX_AGE_MS = 300_000
 
-const BLOCK_COMMENT_RE = /\/\*[\s\S]*?\*\//g
-const LINE_COMMENT_RE = /--[^\n]*/g
-const HEX_BLOB_RE = /\bX'[0-9a-fA-F]*'/g
-const SINGLE_QUOTE_RE = /'(?:''|[^'])*'/g
 const NUMBER_LITERAL_RE = /(?<![A-Za-z0-9_$])-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?(?![A-Za-z0-9_$])/g
 const WHITESPACE_RE = /\s+/g
-const IN_LIST_RE = /\bIN\s*\(\s*\?(?:\s*,\s*\?)+\s*\)/gi
-const MULTI_VALUES_RE = /\bVALUES\s*\([^)]+\)(?:\s*,\s*\([^)]+\))+/gi
+const IN_LIST_RE = /\bIN\s*\(\s*\?(?:\s*,\s*\?)+(?:\s*\)|\s*,?\s*$)/gi
+const MULTI_VALUES_RE = /\bVALUES\s*\([^)]+\)(?:\s*,\s*\([^)]+\))+(?:\s*,\s*\([^)]*)?/gi
+
+function isIdentChar(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) || // 0-9
+    (code >= 65 && code <= 90) || // A-Z
+    (code >= 97 && code <= 122) || // a-z
+    code === 95 || // _
+    code === 36 // $
+  )
+}
+
+function isHexDigit(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 70) ||
+    (code >= 97 && code <= 102)
+  )
+}
+
+/**
+ * Single-pass O(N) SQL comment & literal stripper.
+ * Immune to ReDoS on pathological inputs (e.g. repeated unclosed `/*` or escaped quotes).
+ */
+function stripSqlCommentsAndLiterals(input: string): string {
+  const len = input.length
+  let out = ''
+  let chunkStart = 0
+  let i = 0
+
+  while (i < len) {
+    const ch = input.charCodeAt(i)
+
+    // Block comment: /* ... */ (unclosed skips to EOF in O(N))
+    if (ch === 47 /* / */ && i + 1 < len && input.charCodeAt(i + 1) === 42 /* * */) {
+      if (i > chunkStart) out += input.slice(chunkStart, i)
+      out += ' '
+      const closeIdx = input.indexOf('*/', i + 2)
+      i = closeIdx === -1 ? len : closeIdx + 2
+      chunkStart = i
+      continue
+    }
+
+    // Line comment: -- ... \n
+    if (ch === 45 /* - */ && i + 1 < len && input.charCodeAt(i + 1) === 45 /* - */) {
+      if (i > chunkStart) out += input.slice(chunkStart, i)
+      out += ' '
+      const nlIdx = input.indexOf('\n', i + 2)
+      i = nlIdx === -1 ? len : nlIdx
+      chunkStart = i
+      continue
+    }
+
+    // Hex blob literal: X'deadbeef'
+    if (
+      (ch === 88 /* X */ || ch === 120 /* x */) &&
+      i + 1 < len &&
+      input.charCodeAt(i + 1) === 39 /* ' */ &&
+      (i === 0 || !isIdentChar(input.charCodeAt(i - 1)))
+    ) {
+      let j = i + 2
+      while (j < len && isHexDigit(input.charCodeAt(j))) j += 1
+      if (j < len && input.charCodeAt(j) === 39 /* ' */) {
+        if (i > chunkStart) out += input.slice(chunkStart, i)
+        out += '?'
+        i = j + 1
+        chunkStart = i
+        continue
+      }
+    }
+
+    // Single-quoted string literal: '...' with '' escape
+    if (ch === 39 /* ' */) {
+      if (i > chunkStart) out += input.slice(chunkStart, i)
+      out += '?'
+      i += 1
+      while (i < len) {
+        if (input.charCodeAt(i) === 39 /* ' */) {
+          if (i + 1 < len && input.charCodeAt(i + 1) === 39 /* '' */) {
+            i += 2
+            continue
+          }
+          i += 1
+          break
+        }
+        i += 1
+      }
+      chunkStart = i
+      continue
+    }
+
+    i += 1
+  }
+
+  if (chunkStart === 0) return input
+  if (chunkStart < len) out += input.slice(chunkStart)
+  return out
+}
 
 const fingerprintCache = new BoundedMap<string, string>(FINGERPRINT_CACHE_MAX)
 let fingerprintCacheHits = 0
@@ -39,11 +134,8 @@ export function normalizeSqlFingerprint(sql: string): string {
     }
     fingerprintCacheMisses += 1
   }
-  let normalized = raw
-    .replace(BLOCK_COMMENT_RE, ' ')
-    .replace(LINE_COMMENT_RE, ' ')
-    .replace(HEX_BLOB_RE, '?')
-    .replace(SINGLE_QUOTE_RE, '?')
+  const bounded = raw.length > MAX_NORMALIZE_SQL_LEN ? raw.slice(0, MAX_NORMALIZE_SQL_LEN) : raw
+  let normalized = stripSqlCommentsAndLiterals(bounded)
     .replace(NUMBER_LITERAL_RE, '?')
     .replace(WHITESPACE_RE, ' ')
     .trim()
@@ -224,11 +316,19 @@ export class SqlProfiler {
     }
 
     // Track write/explicit transaction duration from BEGIN to COMMIT/ROLLBACK
+    // Guard against failed BEGIN (e.g. SQLITE_BUSY) polluting txStartStack.
     if (ev.isBeginTx && ev.isEndTx) {
-      this.recordTxDuration(durationMs)
+      if (!ev.errorCode) this.recordTxDuration(durationMs)
     } else if (ev.isBeginTx) {
-      const startedAt = performance.now() - durationMs
-      if (this.txStartStack.length < 32) this.txStartStack.push(startedAt)
+      if (!ev.errorCode) {
+        const nowPerf = performance.now()
+        const startedAt = nowPerf - durationMs
+        // Prune abandoned tx starts older than MAX_STALE_TX_AGE_MS
+        while (this.txStartStack.length > 0 && nowPerf - this.txStartStack[0]! > MAX_STALE_TX_AGE_MS) {
+          this.txStartStack.shift()
+        }
+        if (this.txStartStack.length < 32) this.txStartStack.push(startedAt)
+      }
     } else if (ev.isEndTx) {
       const startedAt = this.txStartStack.pop()
       const txMs = startedAt !== undefined ? Math.max(durationMs, performance.now() - startedAt) : durationMs

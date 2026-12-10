@@ -483,21 +483,50 @@ export async function assertSameTableLinks(spec: CollectionSpec, patch: Record<s
       }
     }
   }
-  for (const id of [...new Set(ids)]) {
-    const hit = await spec.get(id)
-    if (!hit) throw new Error(`unknown record in this table: ${id}`)
+  const uniqueIds = [...new Set(ids)]
+  const useShallowList = Boolean(spec.path === '/pages' && spec.listPage && typeof spec.list === 'function')
+  const shallowCache = new Map<string, Record<string, unknown> | null>()
+  if (uniqueIds.length > 0) {
+    if (useShallowList) {
+      const found = await spec.list({ ids: uniqueIds })
+      const byId = new Map(found.map((row) => [String(row.id), row as Record<string, unknown>]))
+      for (const id of uniqueIds) {
+        const hit = byId.get(id) ?? null
+        shallowCache.set(id, hit)
+        if (!hit) throw new Error(`unknown record in this table: ${id}`)
+      }
+    } else {
+      for (const id of uniqueIds) {
+        const hit = await spec.get(id)
+        if (!hit) throw new Error(`unknown record in this table: ${id}`)
+        shallowCache.set(id, hit as Record<string, unknown>)
+      }
+    }
   }
   const parentKey = spec.schema?.parentField || (resolvedFields.parentId ? 'parentId' : '')
   if (selfId && parentKey && parentKey in patch) {
+    const MAX_PARENT_HOPS = 2048
     let cursor = String(patch[parentKey] ?? '').trim()
     const seen = new Set<string>([selfId])
     let hops = 0
-    while (cursor && hops < 128) {
+    while (cursor) {
       if (seen.has(cursor)) {
         throw new Error('cannot move a record under its own descendant')
       }
+      if (hops >= MAX_PARENT_HOPS) {
+        throw new Error('parent hierarchy depth limit exceeded')
+      }
       seen.add(cursor)
-      const ancestor = await spec.get(cursor)
+      let ancestor = shallowCache.get(cursor)
+      if (ancestor === undefined) {
+        if (useShallowList) {
+          const rows = await spec.list({ ids: [cursor] })
+          ancestor = (rows.find((r) => String(r.id) === cursor) as Record<string, unknown> | undefined) ?? null
+        } else {
+          ancestor = ((await spec.get(cursor)) as Record<string, unknown> | null) ?? null
+        }
+        shallowCache.set(cursor, ancestor)
+      }
       if (!ancestor) break
       cursor = String(ancestor[parentKey] ?? '').trim()
       hops += 1

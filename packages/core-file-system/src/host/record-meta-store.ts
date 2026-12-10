@@ -420,8 +420,8 @@ export class RecordMetaStore {
       .all(file, file) as Array<{ collection: string; record_id: string }>
     if (linked.length || !file) return linked
     const rows = this.ensureDb()
-      .prepare('SELECT collection, record_id, tag_json FROM tag_record_values')
-      .all() as Array<{ collection: string; record_id: string; tag_json?: string }>
+      .prepare('SELECT collection, record_id, tag_json FROM tag_record_values WHERE instr(tag_json, ?) > 0')
+      .all(file) as Array<{ collection: string; record_id: string; tag_json?: string }>
     return rows.filter((row) => collectAssetNames(row.tag_json).has(file))
   }
 }

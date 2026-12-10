@@ -37,17 +37,29 @@ export interface Route {
   scope?: RouteScope
 }
 
+function escapeRegexSegment(segment: string): string {
+  return segment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
 function compile(pattern: string) {
   const keys: string[] = []
-  const regexp = new RegExp(
-    '^' +
-    pattern.replace(/:([A-Za-z0-9_]+)/g, (_, key) => {
-      keys.push(key)
-      return '([^/]+)'
-    }) +
-    '$',
-  )
-  return { keys, regexp }
+  let regexSource = '^'
+  let lastIndex = 0
+  const paramRe = /:([A-Za-z0-9_]+)/g
+  let match: RegExpExecArray | null
+  while ((match = paramRe.exec(pattern)) !== null) {
+    if (match.index > lastIndex) {
+      regexSource += escapeRegexSegment(pattern.slice(lastIndex, match.index))
+    }
+    keys.push(match[1]!)
+    regexSource += '([^/]+)'
+    lastIndex = match.index + match[0].length
+  }
+  if (lastIndex < pattern.length) {
+    regexSource += escapeRegexSegment(pattern.slice(lastIndex))
+  }
+  regexSource += '$'
+  return { keys, regexp: new RegExp(regexSource) }
 }
 
 const DEFAULT_MAX_BODY_BYTES = 10 * 1024 * 1024
@@ -60,6 +72,22 @@ export class PayloadTooLargeError extends Error {
   constructor(public readonly maxBytes: number) {
     super(`payload exceeds limit of ${maxBytes} bytes`)
     this.name = 'PayloadTooLargeError'
+  }
+}
+
+export class BadRequestError extends Error {
+  readonly status = 400
+  constructor(message: string) {
+    super(message)
+    this.name = 'BadRequestError'
+  }
+}
+
+export class RequestAbortedError extends Error {
+  readonly status = 499
+  constructor(message = 'request aborted') {
+    super(message)
+    this.name = 'RequestAbortedError'
   }
 }
 
@@ -79,26 +107,50 @@ export function readBody(req: IncomingMessage, maxBytes = DEFAULT_MAX_BODY_BYTES
       return Promise.reject(new PayloadTooLargeError(maxBytes))
     }
   }
+  if (req.aborted || req.destroyed) {
+    return Promise.reject(new RequestAbortedError())
+  }
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = []
     let total = 0
-    let exceeded = false
-    req.on('data', (chunk) => {
-      if (exceeded) return
+    let settled = false
+    let ended = false
+
+    const cleanup = () => {
+      req.off?.('data', onData)
+      req.off?.('end', onEnd)
+      req.off?.('error', onError)
+      req.off?.('aborted', onAborted)
+      req.off?.('close', onClose)
+    }
+
+    const fail = (err: Error) => {
+      if (settled) return
+      settled = true
+      chunks.length = 0
+      cleanup()
+      reject(err)
+    }
+
+    const onData = (chunk: Buffer | string) => {
+      if (settled) return
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
       total += buf.length
       if (maxBytes > 0 && total > maxBytes) {
-        exceeded = true
-        chunks.length = 0
         req.resume?.()
-        reject(new PayloadTooLargeError(maxBytes))
+        fail(new PayloadTooLargeError(maxBytes))
         return
       }
       chunks.push(buf)
-    })
-    req.on('end', () => {
-      if (exceeded) return
+    }
+
+    const onEnd = () => {
+      if (settled) return
+      ended = true
+      settled = true
+      cleanup()
       const raw = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, total)
+      chunks.length = 0
       const ce = req.headers?.['content-encoding']
       if (!ce) {
         resolve(raw)
@@ -109,12 +161,29 @@ export function readBody(req: IncomingMessage, maxBytes = DEFAULT_MAX_BODY_BYTES
           reject(new PayloadTooLargeError(maxBytes))
           return
         }
-        reject(err)
+        reject(new BadRequestError(`invalid content-encoding payload: ${err?.message || String(err)}`))
       })
-    })
-    req.on('error', (err) => {
-      if (!exceeded) reject(err)
-    })
+    }
+
+    const onError = (err: Error) => {
+      fail(err)
+    }
+
+    const onAborted = () => {
+      fail(new RequestAbortedError('request aborted'))
+    }
+
+    const onClose = () => {
+      if (!ended) {
+        fail(new RequestAbortedError('request closed before end'))
+      }
+    }
+
+    req.on('data', onData)
+    req.on('end', onEnd)
+    req.on('error', onError)
+    req.on('aborted', onAborted)
+    req.on('close', onClose)
   })
 }
 
@@ -123,7 +192,7 @@ function parseJson(raw: Buffer): unknown {
   try {
     return JSON.parse(raw.toString('utf8'))
   } catch {
-    throw new Error('invalid json')
+    throw new BadRequestError('invalid json')
   }
 }
 
@@ -208,7 +277,7 @@ export function sendNotModified(
   res: ServerResponse,
   extraHeaders: Record<string, string> = {},
 ): void {
-  if (res.writableEnded || res.destroyed) return
+  if (res.headersSent || res.writableEnded || res.destroyed) return
   const corsHeaders = buildCorsHeaders(req.headers.origin)
   const headers: Record<string, string> = { ...corsHeaders }
   let extraVary: string | undefined
@@ -340,8 +409,13 @@ export class HttpRouter {
   private pluginAccessCacheHits = 0
   private pluginAccessCacheMisses = 0
   private lastPluginAccessStore: object | null = null
+  private activeSseConnections = 0
 
   constructor(private metrics?: HostMetricsRegistry) {}
+
+  getActiveSseCount(): number {
+    return this.activeSseConnections
+  }
 
   setMetrics(metrics: HostMetricsRegistry | undefined) {
     this.metrics = metrics
@@ -637,6 +711,45 @@ export class HttpRouter {
     requestId: string,
   ) {
     const obs = getObservabilityPort(ctx)
+    let sseTracked = false
+    const trackSseIfNeeded = (headersArg?: unknown) => {
+      if (sseTracked) return
+      let contentType = ''
+      if (headersArg && typeof headersArg === 'object' && !Array.isArray(headersArg)) {
+        for (const [k, v] of Object.entries(headersArg as Record<string, unknown>)) {
+          if (k.toLowerCase() === 'content-type') {
+            contentType = Array.isArray(v) ? String(v[0] ?? '') : String(v ?? '')
+            break
+          }
+        }
+      }
+      if (!contentType && typeof res.getHeader === 'function') {
+        const existing = res.getHeader('content-type')
+        contentType = Array.isArray(existing) ? String(existing[0] ?? '') : String(existing ?? '')
+      }
+      if (!contentType.toLowerCase().includes('text/event-stream')) return
+      sseTracked = true
+      this.activeSseConnections += 1
+      let decremented = false
+      const decrement = () => {
+        if (decremented) return
+        decremented = true
+        if (this.activeSseConnections > 0) this.activeSseConnections -= 1
+      }
+      if (typeof res.once === 'function') {
+        res.once('close', decrement)
+        res.once('finish', decrement)
+      }
+      if (res.writableEnded || res.destroyed) decrement()
+    }
+    if (typeof res.writeHead === 'function') {
+      const origWriteHead = res.writeHead.bind(res)
+      res.writeHead = ((...args: unknown[]) => {
+        const maybeHeaders = typeof args[1] === 'string' ? args[2] : args[1]
+        trackSseIfNeeded(maybeHeaders)
+        return (origWriteHead as (...a: unknown[]) => ServerResponse)(...args)
+      }) as typeof res.writeHead
+    }
     const runMatched = async () => {
       const traceId = obs?.currentTrace()?.traceId
       if (traceId && !res.headersSent) {
@@ -649,6 +762,7 @@ export class HttpRouter {
         return rawBody
       }
       let pendingSend: Promise<void> | null = null
+      let responseCommitted = false
       let sentStatus = 0
       const context: RouteContext = {
         req,
@@ -658,6 +772,8 @@ export class HttpRouter {
         json: async <T = unknown>() => parseJson(await body()) as T,
         bytes: () => body(),
         send: (status, payload) => {
+          if (responseCommitted || res.headersSent || res.writableEnded || res.destroyed) return
+          responseCommitted = true
           if (status === 304) {
             sentStatus = 304
             sendNotModified(req, res)
@@ -684,7 +800,7 @@ export class HttpRouter {
           const rawBuf = Buffer.from(jsonText, 'utf8')
           const contentType = 'application/json; charset=utf-8'
           const writeNow = (outBuf: Buffer, encoding: string | null) => {
-            if (res.writableEnded || res.destroyed) return
+            if (res.headersSent || res.writableEnded || res.destroyed) return
             const headers: Record<string, string> = {
               'content-type': contentType,
               ...corsHeaders,
@@ -854,11 +970,19 @@ export class HttpRouter {
         if (pendingSend) await pendingSend
       } catch (error) {
         recordAuthOnce()
-        if (error instanceof PayloadTooLargeError) {
-          if (!pendingSend && !res.headersSent) context.send(413, { error: error.message, code: 'PAYLOAD_TOO_LARGE', maxBytes: error.maxBytes })
+        if (error instanceof RequestAbortedError) {
+          sentStatus = 499
+        } else if (error instanceof PayloadTooLargeError) {
+          if (!responseCommitted && !pendingSend && !res.headersSent) {
+            context.send(413, { error: error.message, code: 'PAYLOAD_TOO_LARGE', maxBytes: error.maxBytes })
+          }
+        } else if (error instanceof BadRequestError) {
+          if (!responseCommitted && !pendingSend && !res.headersSent) {
+            context.send(400, { error: error.message, code: 'BAD_REQUEST' })
+          }
         } else {
           ctx.logger('http').error(error)
-          if (!pendingSend && !res.headersSent) {
+          if (!responseCommitted && !pendingSend && !res.headersSent) {
             context.send(500, { error: shouldSanitizeHttpError() ? 'Internal Server Error' : String(error), code: 'INTERNAL_ERROR' })
           }
         }

@@ -10,6 +10,13 @@ export const DEFAULT_MAX_TENANT_RUNNING_JOBS = 4
 export const DEFAULT_MAX_GLOBAL_RUNNING_JOBS = 32
 export const DEFAULT_MAX_TENANT_RETAINED_JOBS = 20
 export const DEFAULT_MAX_GLOBAL_RETAINED_JOBS = 200
+export const MAX_RETAINED_JOB_OUTPUT_CHARS = 256 * 1024
+
+function capJobOutput(text: string): string {
+  if (text.length <= MAX_RETAINED_JOB_OUTPUT_CHARS) return text
+  const omitted = text.length - MAX_RETAINED_JOB_OUTPUT_CHARS
+  return `${text.slice(0, MAX_RETAINED_JOB_OUTPUT_CHARS)}\n...[retained job output truncated ${omitted} chars]`
+}
 
 function positiveIntEnv(name: string, fallback: number): number {
   const raw = Number(process.env[name])
@@ -76,7 +83,12 @@ export class JobsService extends Service {
         disposeMatching((job) => job.workspaceId === payload.workspaceId)
       })
       const pruneTimer = setInterval(() => {
-        this.pruneFinished()
+        const obs = getObservabilityPort(ctx)
+        if (obs?.runWithObsContext) {
+          obs.runWithObsContext('jobs:prune', () => this.pruneFinished())
+        } else {
+          this.pruneFinished()
+        }
       }, jobPruneIntervalMs())
       pruneTimer.unref?.()
       return () => {
@@ -201,25 +213,31 @@ export class JobsService extends Service {
     void this.ctx.subprocess
       .run({ argv, timeoutMs: 60_000 }, abort.signal)
       .then((result) => {
+        const bounded = {
+          code: result.code,
+          stdout: capJobOutput(result.stdout),
+          stderr: capJobOutput(result.stderr),
+        }
         if (job.status === 'cancelled' || abort.signal.aborted) {
           job.status = 'cancelled'
-          job.result ??= result
+          job.result ??= bounded
           job.finishedAt ??= Date.now()
           return
         }
         job.status = 'done'
-        job.result = result
+        job.result = bounded
         job.finishedAt = Date.now()
       })
       .catch((error) => {
+        const errResult = { code: 1 as number | null, stdout: '', stderr: capJobOutput(String(error)) }
         if (job.status === 'cancelled' || abort.signal.aborted) {
           job.status = 'cancelled'
-          job.result ??= { code: null, stdout: '', stderr: String(error) }
+          job.result ??= { ...errResult, code: null }
           job.finishedAt ??= Date.now()
           return
         }
         job.status = 'done'
-        job.result = { code: 1, stdout: '', stderr: String(error) }
+        job.result = errResult
         job.finishedAt = Date.now()
       })
     return { id, status: job.status }

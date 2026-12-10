@@ -23,11 +23,53 @@ export function findRanges(text: string, query: string): FindHit[] {
   return hits
 }
 
+const MAX_FIND_HITS = 5_000
+
+/** Linear-time O(N) removal of `<script>...</script>` or `<style>...</style>` blocks (no regex backtracking). */
+function stripTagBlocks(input: string, tag: 'script' | 'style'): string {
+  const lower = input.toLowerCase()
+  const openToken = `<${tag}`
+  const closeToken = `</${tag}>`
+  let out = ''
+  let cursor = 0
+  while (cursor < input.length) {
+    const start = lower.indexOf(openToken, cursor)
+    if (start < 0) {
+      out += input.slice(cursor)
+      break
+    }
+    const afterName = lower.charCodeAt(start + openToken.length)
+    // Ensure word boundary after `<script` / `<style` (e.g. not `<scripting>`)
+    const isWordChar =
+      (afterName >= 48 && afterName <= 57) ||
+      (afterName >= 97 && afterName <= 122) ||
+      afterName === 95
+    if (isWordChar) {
+      out += input.slice(cursor, start + openToken.length)
+      cursor = start + openToken.length
+      continue
+    }
+    const openEnd = lower.indexOf('>', start + openToken.length)
+    if (openEnd < 0) {
+      out += input.slice(cursor)
+      break
+    }
+    const closeIdx = lower.indexOf(closeToken, openEnd + 1)
+    if (closeIdx < 0) {
+      // Unclosed tag: emit remainder after stripping nothing further, O(N) guaranteed
+      out += input.slice(cursor)
+      break
+    }
+    out += input.slice(cursor, start)
+    cursor = closeIdx + closeToken.length
+  }
+  return out
+}
+
 /** HTML 块预览里能看见的字：去掉标签，留给 TipTap 搜索。 */
 export function htmlVisibleText(html: string) {
-  return html
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
+  const withoutBlocks = stripTagBlocks(stripTagBlocks(String(html ?? ''), 'script'), 'style')
+  return withoutBlocks
     .replace(/<[^>]+>/g, '')
     .replace(/&nbsp;/gi, ' ')
     .replace(/&amp;/gi, '&')
@@ -54,13 +96,17 @@ function pageBlockHtmlText(node: {
   return typeof rec.html === 'string' ? htmlVisibleText(rec.html) : ''
 }
 
-function posFromFlat(pieces: TextPiece[], offset: number) {
+function posFromFlatCursor(pieces: TextPiece[], offset: number, cursor: { idx: number }) {
   if (!pieces.length) return 0
   if (offset <= 0) return pieces[0]!.pos
-  for (const piece of pieces) {
-    const end = piece.flatFrom + piece.text.length
-    if (offset <= end) return piece.pos + (offset - piece.flatFrom)
+  while (cursor.idx < pieces.length - 1) {
+    const piece = pieces[cursor.idx]!
+    if (offset <= piece.flatFrom + piece.text.length) break
+    cursor.idx += 1
   }
+  const piece = pieces[cursor.idx]!
+  const end = piece.flatFrom + piece.text.length
+  if (offset <= end) return piece.pos + (offset - piece.flatFrom)
   const last = pieces[pieces.length - 1]!
   return last.pos + last.text.length
 }
@@ -88,6 +134,7 @@ export function findInPmDoc(
   const q = needle.toLowerCase()
   const hits: FindHit[] = []
   doc.descendants((node, pos) => {
+    if (hits.length >= MAX_FIND_HITS) return false
     const htmlText = pageBlockHtmlText(node)
     if (htmlText) {
       if (htmlText.toLowerCase().includes(q)) {
@@ -106,13 +153,17 @@ export function findInPmDoc(
     })
     if (!flat) return false
     const hay = flat.toLowerCase()
+    const cursor = { idx: 0 }
     let from = 0
-    while (from <= hay.length - q.length) {
+    while (from <= hay.length - q.length && hits.length < MAX_FIND_HITS) {
       const at = hay.indexOf(q, from)
       if (at < 0) break
+      const startPos = posFromFlatCursor(pieces, at, cursor)
+      const endCursor = { idx: cursor.idx }
+      const endPos = posFromFlatCursor(pieces, at + q.length, endCursor)
       hits.push({
-        from: posFromFlat(pieces, at),
-        to: posFromFlat(pieces, at + needle.length),
+        from: startPos,
+        to: Math.max(startPos, endPos),
       })
       from = at + Math.max(q.length, 1)
     }

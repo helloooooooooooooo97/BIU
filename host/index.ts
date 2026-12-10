@@ -153,6 +153,15 @@ export function installUnhandledRejectionGuard(
     } catch {
       console.error('[boot] unhandled promise rejection', reason)
     }
+    try {
+      const obs = getObservabilityPort(ctx)
+      obs?.recordProcessEvent?.('unhandledRejection', {
+        name: reason instanceof Error ? reason.name : 'UnhandledRejection',
+        message: serializeLogArg(reason),
+      })
+    } catch {
+      /* observability must never interfere with rejection guard */
+    }
   }
   proc.on('unhandledRejection', onUnhandledRejection)
   return () => {
@@ -173,6 +182,15 @@ export function installUncaughtExceptionMonitor(
     } catch {
       loggedViaExporter = false
       console.error(`[boot] uncaught exception (${label})`, err)
+    }
+    try {
+      const obs = getObservabilityPort(ctx)
+      obs?.recordProcessEvent?.('uncaughtException', {
+        name: err?.name || label,
+        message: serializeLogArg(err),
+      })
+    } catch {
+      /* observability must never interfere with exception monitor */
     }
     if (!loggedViaExporter) {
       try {

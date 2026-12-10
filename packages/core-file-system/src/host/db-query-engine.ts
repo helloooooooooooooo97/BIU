@@ -196,12 +196,14 @@ export async function computePreviewStatus(
 }
 
 const VISIBLE_CACHE_CAPACITY = 4096
+const VISIBLE_CACHE_MAX_TOTAL_ROWS = 200_000
 
 export class DatabaseQueryEngine {
   private inflightMatches = new Map<string, Promise<DbRecord[]>>()
   private inflightScans = new Map<string, Promise<DbRecord[]>>()
   private inflightVisible = new Map<string, Promise<VisibleSortedPack>>()
   private visibleCache = new BoundedMap<string, VisibleSortedPack>(VISIBLE_CACHE_CAPACITY)
+  private visibleCacheTotalRows = 0
   private visibleCacheHits = 0
   private visibleCacheMisses = 0
   private visibleGen = 0
@@ -214,13 +216,41 @@ export class DatabaseQueryEngine {
     return this.visibleGen
   }
 
-  getVisibleCacheStats(): { size: number; maxSize: number; hits: number; misses: number } {
+  getVisibleCacheStats(): { size: number; maxSize: number; hits: number; misses: number; totalRows: number } {
     return {
       size: this.visibleCache.size,
       maxSize: this.visibleCache.maxSize,
       hits: this.visibleCacheHits,
       misses: this.visibleCacheMisses,
+      totalRows: this.visibleCacheTotalRows,
     }
+  }
+
+  private putVisibleCache(key: string, pack: VisibleSortedPack): void {
+    const entryRows = pack.rows.length
+    if (entryRows > VISIBLE_CACHE_MAX_TOTAL_ROWS / 2) return
+    const prev = this.visibleCache.get(key)
+    if (prev) {
+      this.visibleCacheTotalRows = Math.max(0, this.visibleCacheTotalRows - prev.rows.length)
+      this.visibleCache.delete(key)
+    }
+    while (this.visibleCache.size > 0 && this.visibleCacheTotalRows + entryRows > VISIBLE_CACHE_MAX_TOTAL_ROWS) {
+      const first = this.visibleCache.entries().next()
+      if (first.done) break
+      const [oldestKey, oldest] = first.value
+      this.visibleCache.delete(oldestKey)
+      this.visibleCacheTotalRows = Math.max(0, this.visibleCacheTotalRows - oldest.rows.length)
+    }
+    if (this.visibleCache.size >= this.visibleCache.maxSize) {
+      const first = this.visibleCache.entries().next()
+      if (!first.done) {
+        const [oldestKey, oldest] = first.value
+        this.visibleCache.delete(oldestKey)
+        this.visibleCacheTotalRows = Math.max(0, this.visibleCacheTotalRows - oldest.rows.length)
+      }
+    }
+    this.visibleCache.set(key, pack)
+    this.visibleCacheTotalRows += entryRows
   }
 
   private workspaceGen(workspaceId: string) {
@@ -251,6 +281,7 @@ export class DatabaseQueryEngine {
       this.inflightScans.clear()
       this.inflightVisible.clear()
       this.visibleCache.clear()
+      this.visibleCacheTotalRows = 0
       return
     }
 
@@ -275,7 +306,13 @@ export class DatabaseQueryEngine {
       if (matchVisibleKey(key)) this.inflightVisible.delete(key)
     }
     for (const key of [...this.visibleCache.keys()]) {
-      if (matchVisibleKey(key)) this.visibleCache.delete(key)
+      if (matchVisibleKey(key)) {
+        const evicted = this.visibleCache.get(key)
+        this.visibleCache.delete(key)
+        if (evicted) {
+          this.visibleCacheTotalRows = Math.max(0, this.visibleCacheTotalRows - evicted.rows.length)
+        }
+      }
     }
   }
 
@@ -446,7 +483,7 @@ export class DatabaseQueryEngine {
       const wsGen = this.workspaceGen(actorWorkspaceId)
       const pack = await this.visibleSortedCollectionRowsNow(spec, query, sortField, sortDir, sorts, overlay)
       if (!bypassCache && globalGen === this.visibleGlobalGen && wsGen === this.workspaceGen(actorWorkspaceId)) {
-        this.visibleCache.set(key, pack)
+        this.putVisibleCache(key, pack)
       }
       return pack
     })

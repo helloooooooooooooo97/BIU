@@ -41,6 +41,7 @@ interface LiveAgent {
   abort: AbortController
   /** 上一回合还在收尾时又 resume / 入队：结束后立刻再 kick，避免 wake 停在 inbox 没人领 */
   restartWhenIdle?: boolean
+  disposed?: boolean
   lastActiveAt: number
   accountId?: string
   workspaceId?: string
@@ -84,6 +85,7 @@ function nextInboxId() {
 
 export class AgentsService extends Service {
   private lives = new Map<string, LiveAgent>()
+  private creating = new Map<string, Promise<AgentHandle>>()
   private llm: LlmConfig = { provider: 'deepseek', apiKey: '', model: 'deepseek-chat' }
 
   constructor(ctx: Context) {
@@ -108,6 +110,11 @@ export class AgentsService extends Service {
         clearInterval(timer)
         offRevoked()
         offDeleted()
+        for (const live of [...this.lives.values()]) {
+          live.handle.dispose()
+        }
+        this.lives.clear()
+        this.creating.clear()
       }
     }, 'agents.idle-sweep')
 
@@ -291,9 +298,24 @@ export class AgentsService extends Service {
 
   async create(sessionId?: string): Promise<AgentHandle> {
     const id = sessionId ?? (await this.ctx.sessions.create()).id
+    const existing = this.lives.get(id)
+    if (existing && !existing.disposed) {
+      this.touchLive(id, existing)
+      return existing.handle
+    }
+    const inflight = this.creating.get(id)
+    if (inflight) return inflight
+    const task = this.createLocked(id).finally(() => {
+      if (this.creating.get(id) === task) this.creating.delete(id)
+    })
+    this.creating.set(id, task)
+    return task
+  }
+
+  private async createLocked(id: string): Promise<AgentHandle> {
     if (!(await this.ctx.sessions.get(id))) await this.ctx.sessions.create(id)
     const existing = this.lives.get(id)
-    if (existing) {
+    if (existing && !existing.disposed) {
       this.touchLive(id, existing)
       return existing.handle
     }
@@ -390,6 +412,11 @@ export class AgentsService extends Service {
           if (live.running === running) {
             live.running = undefined
             this.ctx.emit('agent/status', { sessionId: id, status: 'idle' })
+            if (live.disposed || this.lives.get(id) !== live) {
+              live.restartWhenIdle = false
+              live.inbox.length = 0
+              return
+            }
             if (live.restartWhenIdle) {
               live.restartWhenIdle = false
               if (live.inbox.some((item) => item.kind === 'wake')) startKick(false)
@@ -415,6 +442,7 @@ export class AgentsService extends Service {
     const handle: AgentHandle = {
       sessionId: id,
       send: async (text: string, opts?: AgentSendOptions) => {
+        if (live.disposed) throw new Error(`agent disposed: ${id}`)
         this.touchLive(id, live)
         const trimmed = text.trim()
         const images = sanitizeImages(opts?.images)
@@ -467,6 +495,7 @@ export class AgentsService extends Service {
         return startKick(wait)
       },
       inject: (text: string, opts?: AgentSendOptions) => {
+        if (live.disposed) return
         this.touchLive(id, live)
         const trimmed = text.trim()
         const images = sanitizeImages(opts?.images)
@@ -507,8 +536,11 @@ export class AgentsService extends Service {
         live.abort.abort()
       },
       dispose: () => {
+        live.disposed = true
+        live.restartWhenIdle = false
+        live.inbox.length = 0
         live.abort.abort()
-        this.lives.delete(id)
+        if (this.lives.get(id) === live) this.lives.delete(id)
         this.ctx.emit('agent/inbox', { sessionId: id, inbox: [] })
       },
     }
@@ -537,7 +569,7 @@ export class AgentsService extends Service {
         live.restartWhenIdle = true
       }
       const goal = this.peekGoal(sessionId)
-      if (goal) void this.get(sessionId)?.send(continuationPrompt(goal), { wait: false })
+      if (goal) void this.get(sessionId)?.send(continuationPrompt(goal), { wait: false }).catch(() => undefined)
     }
     return {
       ok: true as const,

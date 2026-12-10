@@ -647,19 +647,80 @@ export async function previewGcCasAssetsAsync(opts: GcAssetsOptions) {
   }
 }
 
+function dbMutationFingerprint(db: DatabaseSync): string {
+  try {
+    const row = db
+      .prepare('SELECT (SELECT data_version FROM pragma_data_version) AS dv, total_changes() AS tc')
+      .get() as { dv?: number; tc?: number } | undefined
+    return `${Number(row?.dv ?? 0)}:${Number(row?.tc ?? 0)}`
+  } catch {
+    return `${Date.now()}:${Math.random()}`
+  }
+}
+
+function fileStatStamp(path: string): string {
+  try {
+    const st = statSync(path)
+    return `${st.ino}:${st.size}:${Math.trunc(st.mtimeMs)}`
+  } catch {
+    return ''
+  }
+}
+
+function liveScanFingerprint(
+  db: DatabaseSync,
+  opts: { dataDir?: string; workspace?: string; extraDbs?: DatabaseSync[] },
+  shardPaths: readonly string[],
+): string {
+  const parts: string[] = [dbMutationFingerprint(db)]
+  for (const extra of opts.extraDbs ?? []) {
+    if (extra && extra !== db) parts.push(dbMutationFingerprint(extra))
+  }
+  for (const shardPath of shardPaths) {
+    parts.push(`${shardPath}=${fileStatStamp(shardPath)}|${fileStatStamp(`${shardPath}-wal`)}`)
+  }
+  return parts.join('\n')
+}
+
+const GC_BATCH_CHUNK = 200
+
+function deleteGcCandidatesBatch(db: DatabaseSync, names: readonly string[]) {
+  if (!names.length) return
+  for (let i = 0; i < names.length; i += GC_BATCH_CHUNK) {
+    const slice = names.slice(i, i + GC_BATCH_CHUNK)
+    const ph = slice.map(() => '?').join(', ')
+    db.prepare(`DELETE FROM gc_candidates WHERE name IN (${ph})`).run(...slice)
+  }
+}
+
+function upsertGcCandidatesBatch(
+  db: DatabaseSync,
+  items: ReadonlyArray<{ name: string; firstSeen: number }>,
+  now: number,
+) {
+  if (!items.length) return
+  for (let i = 0; i < items.length; i += GC_BATCH_CHUNK) {
+    const slice = items.slice(i, i + GC_BATCH_CHUNK)
+    const values = slice.map(() => '(?, ?, ?)').join(', ')
+    const params: Array<string | number> = []
+    for (const item of slice) {
+      params.push(item.name, item.firstSeen, now)
+    }
+    db.prepare(
+      `INSERT INTO gc_candidates(name, first_seen, last_seen) VALUES ${values}
+       ON CONFLICT(name) DO UPDATE SET last_seen = excluded.last_seen`,
+    ).run(...params)
+  }
+}
+
 export async function gcCasAssetsAsync(opts: GcAssetsOptions) {
   const now = opts.now ?? Date.now()
   const liveOpts = { dataDir: opts.dataDir, workspace: opts.workspace, extraDbs: opts.extraDbs }
   const plan = await planGcAsync(opts)
   if (plan.toDrop.length > 0 || plan.toUpsert.length > 0) {
     await runGcDbTx(opts.db, opts.runInDbTx, () => {
-      const drop = opts.db.prepare('DELETE FROM gc_candidates WHERE name = ?')
-      const upsert = opts.db.prepare(
-        `INSERT INTO gc_candidates(name, first_seen, last_seen) VALUES(?, ?, ?)
-         ON CONFLICT(name) DO UPDATE SET last_seen = excluded.last_seen`,
-      )
-      for (const name of plan.toDrop) drop.run(name)
-      for (const item of plan.toUpsert) upsert.run(item.name, item.firstSeen, now)
+      deleteGcCandidatesBatch(opts.db, plan.toDrop)
+      upsertGcCandidatesBatch(opts.db, plan.toUpsert, now)
     })
   }
   if (plan.fused) {
@@ -671,34 +732,45 @@ export async function gcCasAssetsAsync(opts: GcAssetsOptions) {
   const deleted: string[] = []
   const resurrected: string[] = []
   const blobOpts = (opts.blobRootDir ?? opts.assetsDir) ? { rootDir: opts.blobRootDir ?? opts.assetsDir } : undefined
-  for (const file of plan.doomed) {
-    // Re-check live references immediately before deleting each doomed file to prevent CAS re-upload TOCTOU.
-    const latestLive = liveAssetNames(opts.db, liveOpts)
-    if (latestLive.has(file.name)) {
-      resurrected.push(file.name)
-      continue
-    }
-    try {
-      if (opts.blob && file.blobKey !== undefined) {
-        const removed = await opts.blob.delete(file.blobKey, blobOpts)
-        if (removed) {
-          deleted.push(file.name)
-          console.info(`[asset-gc] deleted ${file.name} blobKey=${file.blobKey}`)
-        }
-      } else {
-        await unlink(file.path)
-        deleted.push(file.name)
-        console.info(`[asset-gc] deleted ${file.name} path=${file.path}`)
+  if (plan.doomed.length > 0) {
+    const dbFile = resolveDbFilePath(opts.db)
+    const rootDataDir = resolveRootDataDir(opts.db, opts.dataDir)
+    const shardPaths = discoverShardSqlitePaths(rootDataDir, dbFile)
+    // Snapshot live references once right before the delete loop, then only re-scan if any DB/shard actually mutates
+    // across async unlink/blob.delete yields (eliminating O(D*N) full-database scans while preserving TOCTOU safety).
+    let lastFingerprint = liveScanFingerprint(opts.db, liveOpts, shardPaths)
+    let latestLive = liveAssetNames(opts.db, liveOpts)
+    for (const file of plan.doomed) {
+      const curFingerprint = liveScanFingerprint(opts.db, liveOpts, shardPaths)
+      if (curFingerprint !== lastFingerprint) {
+        lastFingerprint = curFingerprint
+        latestLive = liveAssetNames(opts.db, liveOpts)
       }
-    } catch {
-      /* gone */
+      if (latestLive.has(file.name)) {
+        resurrected.push(file.name)
+        continue
+      }
+      try {
+        if (opts.blob && file.blobKey !== undefined) {
+          const removed = await opts.blob.delete(file.blobKey, blobOpts)
+          if (removed) {
+            deleted.push(file.name)
+            console.info(`[asset-gc] deleted ${file.name} blobKey=${file.blobKey}`)
+          }
+        } else {
+          await unlink(file.path)
+          deleted.push(file.name)
+          console.info(`[asset-gc] deleted ${file.name} path=${file.path}`)
+        }
+      } catch {
+        /* gone */
+      }
     }
   }
   const toClear = [...deleted, ...resurrected]
   if (toClear.length > 0) {
     await runGcDbTx(opts.db, opts.runInDbTx, () => {
-      const drop = opts.db.prepare('DELETE FROM gc_candidates WHERE name = ?')
-      for (const name of toClear) drop.run(name)
+      deleteGcCandidatesBatch(opts.db, toClear)
     })
   }
   return { deleted, fused: false, pending: plan.pending.map((file) => file.name) }

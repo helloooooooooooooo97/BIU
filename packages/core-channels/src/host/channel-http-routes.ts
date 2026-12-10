@@ -43,6 +43,15 @@ export function createChannelLlmResolver(
   }
 }
 
+function safeDecodePathParam(raw: string | undefined): string {
+  const value = String(raw ?? '')
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
+}
+
 /** Registers all `/api/channels/*` and public `/api/webhooks/channels/:token` HTTP endpoints. */
 export function registerChannelHttpRoutes(ctx: Context, service: ChannelService) {
   const sendError = (route: { send: (status: number, body: unknown) => void }, error: unknown) => {
@@ -197,7 +206,7 @@ export function registerChannelHttpRoutes(ctx: Context, service: ChannelService)
         {
           members: service.updateAgentContextMode(
             route.params.id,
-            decodeURIComponent(route.params.agentId),
+            safeDecodePathParam(route.params.agentId),
             normalizeAgentContextMode(body?.contextMode),
           ),
         },
@@ -220,7 +229,7 @@ export function registerChannelHttpRoutes(ctx: Context, service: ChannelService)
   ctx.http.route('DELETE', '/api/channels/:id/members/:type/:memberId', (route) => {
     try {
       const memberType: ChannelMemberType = route.params.type === 'agent' ? 'agent' : 'account'
-      route.send(200, { members: service.removeMember(route.params.id, memberType, decodeURIComponent(route.params.memberId)) })
+      route.send(200, { members: service.removeMember(route.params.id, memberType, safeDecodePathParam(route.params.memberId)) })
     } catch (error) {
       sendError(route, error)
     }
@@ -284,7 +293,7 @@ export function registerChannelHttpRoutes(ctx: Context, service: ChannelService)
 
   ctx.http.route('GET', '/api/channels/:id/uploads/:fileId', async (route) => {
     try {
-      const file = await service.readUploadAsync(route.params.id, decodeURIComponent(route.params.fileId))
+      const file = await service.readUploadAsync(route.params.id, safeDecodePathParam(route.params.fileId))
       if (!file) return route.send(404, { error: 'unknown attachment' })
       const disposition =
         file.mime.startsWith('image/') || file.mime.startsWith('audio/') || file.mime.startsWith('video/')

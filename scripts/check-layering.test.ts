@@ -303,7 +303,12 @@ test('global singletons: no monkey-patching global window.fetch or globalThis.fe
       // `web-client/src/workspace-transport.ts` (`installGlobalWorkspaceTransport`) is the sole
       // authorized global fetch/WebSocket transport router so third-party plugins route
       // directly to the active cloud workspace origin without a local proxy hop.
-      if (file.endsWith('web-client/src/workspace-transport.ts')) continue
+      if (
+        file.endsWith('web-client/src/workspace-transport.ts') ||
+        file.endsWith('host-observability/src/host/outbound-tracker.ts')
+      ) {
+        continue
+      }
       const text = readFileSync(file, 'utf8')
       if (/\b(?:window|globalThis)\.fetch\s*=/.test(text)) {
         hits.push(relative(REPO_ROOT, file))

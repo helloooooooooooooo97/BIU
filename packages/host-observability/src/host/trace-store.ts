@@ -5,8 +5,12 @@ import type { DiagnosticsSnapshot, OutboundTraceCall, RequestTraceContext } from
 import { RingBuffer, round2 } from './metrics-registry.ts'
 
 const MAX_SLOW_TRACES = 200
+const MAX_IN_FLIGHT_TRACKED = 10_000
+const DEFAULT_STUCK_IN_FLIGHT_MS = 30_000
 const DEFAULT_SLOW_REQ_MS = 300
 const DEFAULT_N_PLUS_ONE_SQL = 30
+const MAX_PATTERN_LEN = 128
+const MAX_ID_LEN = 64
 
 export type SlowTraceRecord = DiagnosticsSnapshot['slowTraces'][number]
 
@@ -31,7 +35,9 @@ export class TraceStore {
   private readonly als = new AsyncLocalStorage<RequestTraceContext>()
   private readonly slowTraces = new RingBuffer<SlowTraceRecord>(MAX_SLOW_TRACES)
   private readonly traceById = new BoundedMap<string, SlowTraceRecord>(MAX_SLOW_TRACES)
-  private readonly inFlight = new Map<string, InFlightRequest>()
+  private readonly inFlight = new Map<number, InFlightRequest>()
+  private nextInFlightId = 1
+  private activeInFlightTotal = 0
   private readonly slowReqOverride?: number
   private readonly nPlusOneOverride?: number
 
@@ -52,13 +58,17 @@ export class TraceStore {
     meta: { method: string; pattern: string; workspaceId?: string; traceId?: string },
     fn: () => Promise<T> | T,
   ): Promise<T> | T {
-    const traceId = (meta.traceId && meta.traceId.trim()) || randomBytes(8).toString('hex')
+    const rawTraceId = typeof meta.traceId === 'string' ? meta.traceId.trim().slice(0, MAX_ID_LEN) : ''
+    const traceId = rawTraceId || randomBytes(8).toString('hex')
+    const method = String(meta.method || 'GET').trim().slice(0, 16) || 'GET'
+    const pattern = String(meta.pattern || '/').slice(0, MAX_PATTERN_LEN) || '/'
+    const workspaceId = typeof meta.workspaceId === 'string' ? meta.workspaceId.trim().slice(0, MAX_ID_LEN) : ''
     const trace: RequestTraceContext = {
       traceId,
       startedAt: Date.now(),
-      method: meta.method,
-      pattern: meta.pattern,
-      workspaceId: meta.workspaceId ?? '',
+      method,
+      pattern,
+      workspaceId,
       authMs: 0,
       sqlMs: 0,
       sqlCount: 0,
@@ -68,26 +78,34 @@ export class TraceStore {
       outboundCount: 0,
       topOutbound: [],
     }
-    this.inFlight.set(traceId, {
-      traceId,
-      method: trace.method,
-      pattern: trace.pattern,
-      startedAt: trace.startedAt,
-    })
+    const inFlightId = this.nextInFlightId++
+    this.activeInFlightTotal += 1
+    const trackedInMap = this.inFlight.size < MAX_IN_FLIGHT_TRACKED
+    if (trackedInMap) {
+      this.inFlight.set(inFlightId, {
+        traceId,
+        method: trace.method,
+        pattern: trace.pattern,
+        startedAt: trace.startedAt,
+      })
+    }
+
+    const cleanup = () => {
+      if (this.activeInFlightTotal > 0) this.activeInFlightTotal -= 1
+      if (trackedInMap) this.inFlight.delete(inFlightId)
+    }
 
     let isAsync = false
     try {
       const result = this.als.run(trace, fn)
       if (result && typeof (result as PromiseLike<T>).then === 'function') {
         isAsync = true
-        return (result as Promise<T>).finally(() => {
-          this.inFlight.delete(traceId)
-        })
+        return (result as Promise<T>).finally(cleanup)
       }
       return result
     } finally {
       if (!isAsync) {
-        this.inFlight.delete(traceId)
+        cleanup()
       }
     }
   }
@@ -215,7 +233,26 @@ export class TraceStore {
   }
 
   getInFlightCount(): number {
-    return this.inFlight.size
+    return this.activeInFlightTotal
+  }
+
+  getOldestInFlightMs(now = Date.now()): number {
+    if (this.inFlight.size === 0) return 0
+    let oldest = now
+    for (const item of this.inFlight.values()) {
+      if (item.startedAt < oldest) oldest = item.startedAt
+    }
+    return Math.max(0, round2(now - oldest))
+  }
+
+  getStuckInFlightCount(thresholdMs = DEFAULT_STUCK_IN_FLIGHT_MS, now = Date.now()): number {
+    if (this.inFlight.size === 0) return 0
+    const cutoff = now - thresholdMs
+    let stuck = 0
+    for (const item of this.inFlight.values()) {
+      if (item.startedAt <= cutoff) stuck += 1
+    }
+    return stuck
   }
 
   getInFlightRoutes(limit = 10): string[] {

@@ -81,6 +81,8 @@ export const COLLECTION_POLICY_CACHE_MAX_ENTRIES = 512
 export const RECORD_POLICY_CACHE_MAX_ENTRIES = HOT_CACHE_MAX_ENTRIES * 2 + COLLECTION_POLICY_CACHE_MAX_ENTRIES
 export const TOKEN_AUTH_CACHE_MAX_ENTRIES = 2048
 export const TOKEN_AUTH_CACHE_TTL_MS = 5_000
+export const MAX_PRESENCE_WORKSPACES = 1024
+export const MAX_PRESENCE_PER_WORKSPACE = 1024
 const ACTIVITY_FLUSH_MS = 50
 const ACTIVITY_FLUSH_BATCH_SIZE = 256
 const ACTIVITY_COALESCE_WINDOW_MS = 5 * 60 * 1000
@@ -156,6 +158,32 @@ export class StoreCore {
   private pendingActivityLog: PendingActivityItem[] = []
   private pendingActivityUpdateIndex = new Map<string, PendingActivityItem>()
   private activityFlushTimer: ReturnType<typeof setTimeout> | null = null
+  private backgroundContextRunner: (<T>(label: string, fn: () => T) => T) | null = null
+
+  setBackgroundContextRunner(runner: (<T>(label: string, fn: () => T) => T) | null): void {
+    this.backgroundContextRunner = runner
+  }
+
+  runInBackgroundContext<T>(label: string, fn: () => T): T {
+    if (this.backgroundContextRunner) return this.backgroundContextRunner(label, fn)
+    return fn()
+  }
+
+  getPresenceCacheStats(): { size: number; maxSize: number } {
+    let entries = 0
+    for (const map of this.presenceByWorkspace.values()) entries += map.size
+    return {
+      size: entries,
+      maxSize: MAX_PRESENCE_WORKSPACES * MAX_PRESENCE_PER_WORKSPACE,
+    }
+  }
+
+  getPermissionPolicyCacheStats(): { size: number; maxSize: number } {
+    return {
+      size: this.permissionPolicyCache.size,
+      maxSize: HOT_CACHE_MAX_ENTRIES,
+    }
+  }
 
   constructor(rawDb: DatabaseSync) {
     // 复用高频 SQLite prepared statement，避免 200+ 处鉴权/成员查询每次重复编译 SQL。
@@ -322,7 +350,7 @@ export class StoreCore {
       }
     }
     const policy = normalizeWorkspacePermissionPolicy(parsed)
-    this.permissionPolicyCache.set(wsId, policy)
+    setBounded(this.permissionPolicyCache, wsId, policy, HOT_CACHE_MAX_ENTRIES)
     return policy
   }
 
@@ -382,7 +410,7 @@ export class StoreCore {
       )
       .run(workspaceId, JSON.stringify(next), now)
     this.authorization.invalidate(workspaceId, '/agents')
-    this.permissionPolicyCache.set(workspaceId, next)
+    setBounded(this.permissionPolicyCache, workspaceId, next, HOT_CACHE_MAX_ENTRIES)
     this.recordActivity({
       workspaceId,
       actorId,
@@ -1094,7 +1122,9 @@ export class StoreCore {
     if (!this.activityFlushTimer) {
       this.activityFlushTimer = setTimeout(() => {
         this.activityFlushTimer = null
-        this.flushActivityLog()
+        this.runInBackgroundContext('account:activity-flush', () => {
+          this.flushActivityLog()
+        })
       }, ACTIVITY_FLUSH_MS)
       this.activityFlushTimer.unref?.()
     }
@@ -1199,6 +1229,16 @@ export class StoreCore {
     }
   }
 
+  private pruneStalePresence(now: number) {
+    const cutoff = now - PRESENCE_STALE_MS
+    for (const [wsId, wsPresence] of this.presenceByWorkspace) {
+      for (const [accId, entry] of wsPresence) {
+        if (entry.seenAt < cutoff) wsPresence.delete(accId)
+      }
+      if (wsPresence.size === 0) this.presenceByWorkspace.delete(wsId)
+    }
+  }
+
   pulse(
     actorId: string,
     workspaceId: string,
@@ -1210,8 +1250,33 @@ export class StoreCore {
     this.requireAccount(actorId)
     let wsPresence = this.presenceByWorkspace.get(workspaceId)
     if (!wsPresence) {
+      if (this.presenceByWorkspace.size >= MAX_PRESENCE_WORKSPACES) {
+        this.pruneStalePresence(now)
+        while (this.presenceByWorkspace.size >= MAX_PRESENCE_WORKSPACES) {
+          const oldestWs = this.presenceByWorkspace.keys().next().value
+          if (oldestWs === undefined) break
+          this.presenceByWorkspace.delete(oldestWs)
+        }
+      }
       wsPresence = new Map()
       this.presenceByWorkspace.set(workspaceId, wsPresence)
+    } else {
+      // Touch workspace LRU order
+      this.presenceByWorkspace.delete(workspaceId)
+      this.presenceByWorkspace.set(workspaceId, wsPresence)
+    }
+    if (wsPresence.has(actorId)) {
+      wsPresence.delete(actorId)
+    } else if (wsPresence.size >= MAX_PRESENCE_PER_WORKSPACE) {
+      const cutoff = now - PRESENCE_STALE_MS
+      for (const [accId, entry] of wsPresence) {
+        if (entry.seenAt < cutoff) wsPresence.delete(accId)
+      }
+      while (wsPresence.size >= MAX_PRESENCE_PER_WORKSPACE) {
+        const oldestAcc = wsPresence.keys().next().value
+        if (oldestAcc === undefined) break
+        wsPresence.delete(oldestAcc)
+      }
     }
     wsPresence.set(actorId, {
       accountId: actorId,

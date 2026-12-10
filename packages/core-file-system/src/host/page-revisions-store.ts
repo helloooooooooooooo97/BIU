@@ -1,7 +1,49 @@
 import fastDiff from 'fast-diff'
+import { unwrapSqliteHandle } from '@biu/host-storage/sqlite'
 import { diffLineStats } from './line-diff.ts'
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
+
+let revSavepointSeq = 0
+function runRevSyncTx<T>(db: DatabaseSync, fn: () => T): T {
+  const raw = unwrapSqliteHandle(db)
+  let inTx = false
+  try {
+    inTx = Boolean((raw as unknown as { isTransaction?: boolean }).isTransaction)
+  } catch {
+    inTx = false
+  }
+  if (inTx) {
+    const sp = `biu_rev_${++revSavepointSeq}`
+    db.exec(`SAVEPOINT ${sp}`)
+    try {
+      const res = fn()
+      db.exec(`RELEASE SAVEPOINT ${sp}`)
+      return res
+    } catch (err) {
+      try {
+        db.exec(`ROLLBACK TO SAVEPOINT ${sp}`)
+        db.exec(`RELEASE SAVEPOINT ${sp}`)
+      } catch {
+        /* ignore */
+      }
+      throw err
+    }
+  }
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    const res = fn()
+    db.exec('COMMIT')
+    return res
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK')
+    } catch {
+      /* ignore */
+    }
+    throw err
+  }
+}
 
 export type PageRevisionOp = 'create' | 'content' | 'fields' | 'mixed' | 'restore'
 type PageRevisionActorKind = 'user' | 'agent'
@@ -323,7 +365,8 @@ export class PageRevisionStore {
   private ensuredDbs = new WeakSet<DatabaseSync>()
 
   private prepareDb(db: DatabaseSync) {
-    if (!this.ensuredDbs.has(db)) {
+    const raw = unwrapSqliteHandle(db)
+    if (!this.ensuredDbs.has(raw)) {
       ensureTable(db)
       const cols = (db.prepare('PRAGMA table_info(page_revisions)').all() as Array<{ name: string }>).map((r) => r.name)
       if (!cols.includes('doc_json')) {
@@ -335,7 +378,7 @@ export class PageRevisionStore {
       if (!cols.includes('doc_encoding')) {
         db.exec(`ALTER TABLE page_revisions ADD COLUMN doc_encoding TEXT NOT NULL DEFAULT 'full'`)
       }
-      this.ensuredDbs.add(db)
+      this.ensuredDbs.add(raw)
     }
     return db
   }
@@ -398,6 +441,10 @@ export class PageRevisionStore {
     this.prepareDb(db)
     const recordId = input.recordId.trim()
     if (!recordId) return null
+    return runRevSyncTx(db, () => this.recordInTx(db, recordId, input))
+  }
+
+  private recordInTx(db: DatabaseSync, recordId: string, input: RecordPageRevisionInput): PageRevisionSummary | null {
     const now = input.now ?? Date.now()
     const body = normalizeText(input.body ?? '')
     const title = String(input.title ?? '').trim()

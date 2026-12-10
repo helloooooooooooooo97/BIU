@@ -6,6 +6,7 @@ import { CollabError } from './store.ts'
 import type { ResourceRole } from './authorization.ts'
 import type { AccountService } from './account-service.ts'
 import { toAccountAvatarUrl } from './avatar-url.ts'
+import { asJsonObject } from './route-helpers.ts'
 import type { AccountRouteKit } from './route-kit.ts'
 
 function withMemberAvatarUrls<T extends { id: string; avatar?: string }>(members: T[], workspaceId: string): T[] {
@@ -27,7 +28,7 @@ export function registerMemberRoutes(ctx: Context, account: AccountService, kit:
   authedRoute('POST', '/api/account/workspaces/:id/members', async (route, me) => {
     const workspaceId = route.params.id!
     requireCollaborativeWorkspace(workspaceId)
-    const body = (await route.json()) as { accountId?: string; email?: string }
+    const body = asJsonObject<{ accountId?: string; email?: string }>(await route.json())
     const email = String(body.email ?? '').trim()
     const members = email
       ? account.store.addMemberByEmail(me.id, workspaceId, email)
@@ -75,14 +76,14 @@ export function registerMemberRoutes(ctx: Context, account: AccountService, kit:
     requireCollaborativeWorkspace(workspaceId)
     const role = account.store.memberRole(me.id, workspaceId)
     if (role !== 'owner' && role !== 'admin') throw new CollabError('仅管理员可配置代理作用域', 403)
-    const body = (await route.json()) as {
+    const body = asJsonObject<{
       actorType?: string
       actorId?: string
       allowedCollections?: string[] | null
       allowedViews?: string[] | null
       maxRole?: ResourceRole
       expiresAt?: number | null
-    }
+    }>(await route.json())
     const actorType = body.actorType
     const actorId = String(body.actorId ?? '').trim()
     if ((actorType !== 'agent' && actorType !== 'mcp' && actorType !== 'public-link') || !actorId) {
@@ -102,7 +103,7 @@ export function registerMemberRoutes(ctx: Context, account: AccountService, kit:
     requireCollaborativeWorkspace(workspaceId)
     const role = account.store.memberRole(me.id, workspaceId)
     if (role !== 'owner' && role !== 'admin') throw new CollabError('仅管理员可吊销代理作用域', 403)
-    const body = (await route.json()) as { actorType?: string; actorId?: string }
+    const body = asJsonObject<{ actorType?: string; actorId?: string }>(await route.json())
     const actorType = body.actorType
     const actorId = String(body.actorId ?? '').trim()
     if ((actorType !== 'agent' && actorType !== 'mcp' && actorType !== 'public-link') || !actorId) {
@@ -115,7 +116,7 @@ export function registerMemberRoutes(ctx: Context, account: AccountService, kit:
   authedRoute('PATCH', '/api/account/workspaces/:id/members/:accountId', async (route, me) => {
     const workspaceId = route.params.id!
     requireCollaborativeWorkspace(workspaceId)
-    const body = (await route.json()) as { role?: string }
+    const body = asJsonObject<{ role?: string }>(await route.json())
     const role = String(body.role ?? '')
     if (role !== 'owner' && role !== 'admin' && role !== 'member' && role !== 'viewer') {
       throw new CollabError('角色只能是 owner、admin、member 或 viewer', 400)
@@ -219,7 +220,7 @@ export function registerMemberRoutes(ctx: Context, account: AccountService, kit:
   })
 
   authedRoute('POST', '/api/account/presence', async (route, me) => {
-    const body = (await route.json()) as { workspaceId?: string; collection?: string; recordId?: string }
+    const body = asJsonObject<{ workspaceId?: string; collection?: string; recordId?: string }>(await route.json())
     const workspaceId = String(body.workspaceId ?? '').trim() || (resolveScopedWorkspaceId(ctx) ?? '')
     if (!workspaceId || account.workspaceLocation(workspaceId) !== 'cloud') {
       route.send(200, { presence: [], local: true })

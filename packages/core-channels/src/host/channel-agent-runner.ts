@@ -8,7 +8,7 @@ import {
   type LlmMessage,
 } from '@biu/host-llm'
 import { runWithAccount, runWithActorContext, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
-import { getBlobPort } from '@biu/host-runtime/ports'
+import { getBlobPort, getObservabilityPort } from '@biu/host-runtime/ports'
 import { liftToolImages } from '@biu/host-sessions'
 import { runWithSession } from '@biu/host-sessions/scope'
 import { runWithToolPolicy, type AgentToolMode } from '@biu/host-tools'
@@ -165,20 +165,50 @@ export class ChannelAgentRunner {
     })
   }
 
+  getQueueStats(): { activeRuns: number; queuedRuns: number; runLookupSize: number } {
+    let activeRuns = 0
+    let queuedRuns = 0
+    for (const state of this.queues.values()) {
+      if (state.active) activeRuns += 1
+      queuedRuns += state.queue.length
+    }
+    return {
+      activeRuns,
+      queuedRuns,
+      runLookupSize: this.runLookup.size,
+    }
+  }
+
+  private abortQueueState(state: AgentQueueState) {
+    if (state.active) {
+      state.active.abort.abort()
+      this.runLookup.delete(state.active.runId)
+    }
+    const now = Date.now()
+    for (const job of state.queue) {
+      job.abort.abort()
+      this.runLookup.delete(job.runId)
+      try {
+        this.updateRunRow(job.runId, { status: 'cancelled', finishedAt: now })
+      } catch {
+        /* ignore if db closed */
+      }
+    }
+    state.queue.length = 0
+  }
+
   abortAgentQueue(channelId: string, agentId: string) {
     const key = channelQueueKey(channelId, agentId)
     const state = this.queues.get(key)
     if (!state) return
-    state.active?.abort.abort()
-    for (const job of state.queue) job.abort.abort()
+    this.abortQueueState(state)
     this.queues.delete(key)
   }
 
   abortChannelQueues(channelId: string) {
     for (const [key, state] of [...this.queues]) {
       if (!key.startsWith(`${channelId}\0`)) continue
-      state.active?.abort.abort()
-      for (const job of state.queue) job.abort.abort()
+      this.abortQueueState(state)
       this.queues.delete(key)
     }
   }
@@ -257,7 +287,9 @@ export class ChannelAgentRunner {
     this.broadcastActivities(opts.channelId, opts.workspaceId)
 
     if (!state.active) {
-      void this.drainAgentQueue(key)
+      const obs = getObservabilityPort(this.access.ctx)
+      const startDrain = () => this.drainAgentQueue(key)
+      void (obs?.runWithObsContext ? obs.runWithObsContext('channels:agent-run', startDrain) : startDrain())
     }
     return runId
   }

@@ -30,8 +30,9 @@ export function DiagnosticsCachesHeapTab({ snapshot }: { snapshot: DiagnosticsSn
   const t = useT(DIAGNOSTICS_I18N_NS)
   const caches = sortCaches(snapshot.caches)
   const heapSpaces = snapshot.profiler.heapSpaces
-  const { dbFiles, memory } = snapshot.runtime
+  const { dbFiles, memory, activeResources } = snapshot.runtime
   const { sessionCacheEntries, sessionCacheBytes } = snapshot.agentAndRuntime
+  const resourceEntries = activeResources ? Object.entries(activeResources.byType) : []
 
   return (
     <div className="biu-diag-section" data-testid="diag-tab-caches-heap">
@@ -211,10 +212,34 @@ export function DiagnosticsCachesHeapTab({ snapshot }: { snapshot: DiagnosticsSn
                   })}
                 </span>
               </div>
+              {(dbFiles.workspaceWalBytes ?? 0) > 0 ? (
+                <div className="biu-diag-kv" data-testid="diag-workspace-wal-kv">
+                  <span className="biu-diag-kv-key">{t('caches.workspaceWalSize')}</span>
+                  <span className="biu-diag-kv-val">{formatBytes(dbFiles.workspaceWalBytes)}</span>
+                </div>
+              ) : null}
             </div>
           </div>
         </div>
       </div>
+
+      {activeResources && resourceEntries.length > 0 ? (
+        <div className="biu-diag-section" data-testid="diag-active-resources-section">
+          <div className="biu-diag-section-head">
+            <h4 className="biu-diag-section-title">
+              {t('caches.resourcesTitle', { count: formatCount(activeResources.total) })}
+            </h4>
+            <span className="biu-diag-muted">{t('caches.resourcesSubtitle')}</span>
+          </div>
+          <div className="biu-diag-chips">
+            {resourceEntries.map(([kind, count]) => (
+              <span key={kind} className="biu-diag-chip">
+                {kind}: <strong>{formatCount(count)}</strong>
+              </span>
+            ))}
+          </div>
+        </div>
+      ) : null}
     </div>
   )
 }

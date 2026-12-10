@@ -318,7 +318,11 @@ export const pageOutline = Extension.create({
     const editor = this.editor
     const onView = () => {
       if (editor.isDestroyed) return
-      editor.view.dispatch(editor.state.tr.setMeta(key, true))
+      try {
+        editor.view.dispatch(editor.state.tr.setMeta(key, true))
+      } catch {
+        /* editor view may not be mounted yet */
+      }
     }
     window.addEventListener(PAGE_VIEW_EVENT, onView)
     const offCatalog = subscribeRecordViewCatalog(onView)

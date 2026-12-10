@@ -3,6 +3,7 @@ import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { WorkspaceShardLruCache, isWorkspaceShardingEnabled, openWorkspaceBiuForBase } from '@biu/host-storage/shards'
 import { openAndMigrateBiu } from '@biu/host-storage/migrate'
+import { unwrapSqliteHandle } from '@biu/host-storage/sqlite'
 import type { CollectionInfo, CollectionSpec, DbRecord } from '@biu/type-file-system'
 import { normalizeSchemaValue, recordBuiltinValues } from '@biu/type-file-system'
 import { recordSandboxFileNames } from '@biu/type-file-system/record-views'
@@ -118,11 +119,27 @@ const PATCH_META_KEYS = new Set([
   'memberDefaultRole',
 ])
 
+let savedViewsSavepointSeq = 0
+
+function isRawSqliteInTransaction(db: DatabaseSync): boolean {
+  const raw = unwrapSqliteHandle(db)
+  try {
+    return Boolean((raw as unknown as { isTransaction?: boolean }).isTransaction)
+  } catch {
+    return false
+  }
+}
+
 export class SavedViewsStore {
   private byPath = new Map<string, StoredView[]>()
   private db: DatabaseSync | null = null
   private basePath = ':memory:'
-  private shardDbs = new WorkspaceShardLruCache<DatabaseSync>((db) => {
+  private shardDbs = new WorkspaceShardLruCache<DatabaseSync>((db, wsId) => {
+    const prefix = `${wsId}\t`
+    for (const key of [...this.byPath.keys()]) {
+      if (key.startsWith(prefix)) this.byPath.delete(key)
+    }
+    this.hydratedWorkspaces.delete(wsId)
     try {
       db.close()
     } catch {
@@ -132,6 +149,14 @@ export class SavedViewsStore {
   private hydratedWorkspaces = new Set<string>()
   private workspaceResolver?: () => string
   private policyGuard?: PolicyViewGuard
+
+  getCacheStats(): { size: number; maxSize: number; workspaces: number } {
+    return {
+      size: this.byPath.size,
+      maxSize: Math.max(this.byPath.size, this.hydratedWorkspaces.size * 16),
+      workspaces: this.hydratedWorkspaces.size,
+    }
+  }
 
   setWorkspaceResolver(resolver: () => string) {
     this.workspaceResolver = resolver
@@ -477,7 +502,10 @@ export class SavedViewsStore {
       delRefs = null
       insRef = null
     }
-    targetDb.exec('BEGIN IMMEDIATE')
+    const nested = isRawSqliteInTransaction(targetDb)
+    const sp = nested ? `biu_sv_${++savedViewsSavepointSeq}` : ''
+    if (nested) targetDb.exec(`SAVEPOINT ${sp}`)
+    else targetDb.exec('BEGIN IMMEDIATE')
     try {
       for (const view of upserted) {
         const id = String(view.id ?? '').trim()
@@ -506,9 +534,19 @@ export class SavedViewsStore {
           }
         }
       }
-      targetDb.exec('COMMIT')
+      if (nested) targetDb.exec(`RELEASE SAVEPOINT ${sp}`)
+      else targetDb.exec('COMMIT')
     } catch (error) {
-      targetDb.exec('ROLLBACK')
+      try {
+        if (nested) {
+          targetDb.exec(`ROLLBACK TO SAVEPOINT ${sp}`)
+          targetDb.exec(`RELEASE SAVEPOINT ${sp}`)
+        } else {
+          targetDb.exec('ROLLBACK')
+        }
+      } catch {
+        /* ignore rollback failure */
+      }
       throw error
     }
   }

@@ -13,10 +13,49 @@ import {
   type StoredUpload,
 } from './channel-types.ts'
 
+const MAX_MEM_UPLOADS = 128
+const MAX_MEM_UPLOAD_BYTES = 64 * 1024 * 1024
+
 export class ChannelAttachmentStore {
   private memUploads = new Map<string, StoredUpload>()
+  private memUploadBytes = 0
 
   constructor(private useMemoryFallback: () => boolean) {}
+
+  clearMemoryUploads(): void {
+    this.memUploads.clear()
+    this.memUploadBytes = 0
+  }
+
+  getMemUploadCacheStats(): { size: number; maxSize: number; bytes: number; maxBytes: number } {
+    return {
+      size: this.memUploads.size,
+      maxSize: MAX_MEM_UPLOADS,
+      bytes: this.memUploadBytes,
+      maxBytes: MAX_MEM_UPLOAD_BYTES,
+    }
+  }
+
+  private setMemUpload(key: string, entry: StoredUpload): void {
+    const prev = this.memUploads.get(key)
+    if (prev) {
+      this.memUploadBytes = Math.max(0, this.memUploadBytes - prev.data.byteLength)
+      this.memUploads.delete(key)
+    }
+    const nextSize = entry.data.byteLength
+    while (
+      this.memUploads.size >= MAX_MEM_UPLOADS ||
+      (this.memUploads.size > 0 && this.memUploadBytes + nextSize > MAX_MEM_UPLOAD_BYTES)
+    ) {
+      const first = this.memUploads.entries().next()
+      if (first.done) break
+      const [oldestKey, oldest] = first.value
+      this.memUploadBytes = Math.max(0, this.memUploadBytes - oldest.data.byteLength)
+      this.memUploads.delete(oldestKey)
+    }
+    this.memUploads.set(key, entry)
+    this.memUploadBytes += nextSize
+  }
 
   uploadDirForChannel(channelId: string): string {
     return dataPath(dataHome(), 'channel-uploads', channelId.replace(/[^a-zA-Z0-9_-]/g, '_'))
@@ -55,7 +94,7 @@ export class ChannelAttachmentStore {
   ): Promise<ChannelAttachment> {
     const { fileId, cleanName, mime, attachment } = this.prepareUpload(channelId, input)
     if (this.useMemoryFallback()) {
-      this.memUploads.set(`${channelId}\0${fileId}`, { name: cleanName, mime, data: input.data })
+      this.setMemUpload(`${channelId}\0${fileId}`, { name: cleanName, mime, data: input.data })
     } else {
       const dir = this.uploadDirForChannel(channelId)
       await mkdir(dir, { recursive: true })
