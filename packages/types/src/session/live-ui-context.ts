@@ -42,10 +42,42 @@ export function sanitizeLiveUiContext(raw: unknown): LiveUiContext | undefined {
   return Object.keys(next).length ? next : undefined
 }
 
+function isEnglishLocale(locale?: string | null): boolean {
+  if (typeof locale !== 'string') return false
+  const cleaned = locale.trim().replace(/_/g, '-').toLowerCase()
+  return cleaned === 'en' || cleaned.startsWith('en-')
+}
+
 /** 给模型看的短动态上下文。空则返回空串。 */
-export function formatLiveUiContext(ctx: LiveUiContext | undefined): string {
+export function formatLiveUiContext(ctx: LiveUiContext | undefined, locale?: string | null): string {
   const live = sanitizeLiveUiContext(ctx)
   if (!live) return ''
+  if (isEnglishLocale(locale)) {
+    const lines: string[] = [
+      'Current UI (live viewport snapshot when sent, not what the user explicitly picked; picked targets are in <pick>.)',
+    ]
+    if (live.sessionId || live.sessionTitle) {
+      const name = live.sessionTitle || '(untitled)'
+      const id = live.sessionId ? ` id=${live.sessionId}` : ''
+      lines.push(`- Primary agent: ${name}${id}`)
+    }
+    if (live.route) lines.push(`- Route: ${live.route}`)
+    if (live.inspectorTabLabel || live.inspectorTab) {
+      const tab = live.inspectorTabLabel || live.inspectorTab
+      const id = live.inspectorTab && live.inspectorTabLabel ? ` (${live.inspectorTab})` : ''
+      lines.push(`- Right panel: ${tab}${id}`)
+    }
+    if (live.focusTitle || live.focusPath) {
+      const title = live.focusTitle || '(untitled)'
+      const path = live.focusPath ? ` ${live.focusPath}` : ''
+      lines.push(`- Focused record: ${title}${path}`)
+    }
+    if (live.caretLine != null) {
+      const insert = live.caretInsert != null ? `, offset ${live.caretInsert}` : ''
+      lines.push(`- Caret: line ${live.caretLine}${insert}`)
+    }
+    return lines.length > 1 ? lines.join('\n') : ''
+  }
   const lines: string[] = [
     '当前界面（发送时的动态画面，不是用户点名的对象。点名对象在 <pick> 里。）',
   ]

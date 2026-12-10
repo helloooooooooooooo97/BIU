@@ -1,4 +1,5 @@
 import type { Context } from 'cordis'
+import { currentPromptLocale } from '@biu/host-runtime/data-paths'
 import { hostnameOf, presentFetch, presentSearch } from './present.ts'
 import type { WebSearchResult } from './types.ts'
 
@@ -6,10 +7,15 @@ export { hostnameOf, presentFetch, presentSearch }
 
 export const MAX_SEARCH_QUERIES = 5
 
+const WEB_ACCESS_PROMPT_ZH =
+  '网上资料用 web_search（不知道 URL 时）；已知链接用 web_fetch。不要用 bash curl/wget 搜网页。引用时写成 markdown 链接。页面插图：web_search 只给网页链接；先 web_fetch 正文页看返回的 images（og:image / img），再 web_fetch 图片 URL。图片会落到本地 file.path，不要读成正文。然后 db_media write from=该路径，db_content 插入 ![说明](/api/db/file/<文件名>)。'
+
+const WEB_ACCESS_PROMPT_EN =
+  'Use web_search to look up online information when you do not know the URL; use web_fetch for known URLs. Do not use bash curl/wget to search web pages. Cite sources as markdown links. Page images: web_search returns webpage URLs only; call web_fetch on the article page first to inspect returned images (og:image / img), then web_fetch the image URL. Downloaded images are saved to local file.path — do not read them as text; call db_media write from=<path>, then insert ![alt](/api/db/file/<name>) via db_content.'
+
 export function registerWebTools(ctx: Context) {
-  ctx.systemPrompt.register(
-    'web.access',
-    '网上资料用 web_search（不知道 URL 时）；已知链接用 web_fetch。不要用 bash curl/wget 搜网页。引用时写成 markdown 链接。页面插图：web_search 只给网页链接；先 web_fetch 正文页看返回的 images（og:image / img），再 web_fetch 图片 URL。图片会落到本地 file.path，不要读成正文。然后 db_media write from=该路径，db_content 插入 ![说明](/api/db/file/<文件名>)。',
+  ctx.systemPrompt.register('web.access', () =>
+    currentPromptLocale() === 'en-US' ? WEB_ACCESS_PROMPT_EN : WEB_ACCESS_PROMPT_ZH,
   )
 
   ctx.tools.register({

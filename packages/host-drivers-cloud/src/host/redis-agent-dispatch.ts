@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { Redis, RedisOptions } from 'ioredis'
 import { Service, type Context } from 'cordis'
 import { resolveHostProfile } from '@biu/host-runtime/runtime'
-import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
+import { runWithAccount, runWithPromptLocale, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { getAgentsPort, type AgentDispatchPort } from '@biu/host-runtime/ports'
 import { RELEASE_LOCK_LUA, openRedisClient } from './redis-realtime.ts'
 
@@ -40,6 +40,7 @@ interface DispatchJobPayload {
   prompt: string
   workspaceId?: string
   accountId?: string
+  locale?: string
   enqueuedAt: number
 }
 
@@ -193,6 +194,7 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
     prompt: string
     workspaceId?: string
     accountId?: string
+    locale?: string
   }): Promise<{ text: string; sessionId: string; steps?: number }> {
     const sessionId = String(input.sessionId ?? '').trim()
     if (!sessionId) throw new Error('sessionId is required to dispatch agent turn')
@@ -213,6 +215,7 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
       prompt: input.prompt,
       workspaceId: input.workspaceId,
       accountId: input.accountId,
+      ...(input.locale ? { locale: input.locale } : {}),
       enqueuedAt: Date.now(),
     }
 
@@ -366,6 +369,7 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
     prompt: string
     workspaceId?: string
     accountId?: string
+    locale?: string
   }): Promise<{ text: string; sessionId: string; steps?: number }> {
     const owner = `local:${randomUUID()}`
     let lockAcquired = false
@@ -419,6 +423,7 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
         prompt: job.prompt,
         workspaceId: job.workspaceId,
         accountId: job.accountId,
+        ...(job.locale ? { locale: job.locale } : {}),
       })
       await this.publishReply(replyCh, { ok: true, result })
     } catch (error) {
@@ -445,6 +450,7 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
     prompt: string
     workspaceId?: string
     accountId?: string
+    locale?: string
   }): Promise<{ text: string; sessionId: string; steps?: number }> {
     const agents = getAgentsPort(this.ctx)
     if (!agents || (typeof agents.get !== 'function' && typeof agents.create !== 'function')) {
@@ -464,7 +470,7 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
         handle.cancel?.()
         return { text: '', sessionId: handle.sessionId || input.sessionId, steps: 0 }
       }
-      const turn = await handle.send(input.prompt)
+      const turn = await handle.send(input.prompt, input.locale ? { locale: input.locale } : undefined)
       return {
         text: String(turn?.text ?? ''),
         sessionId: handle.sessionId || input.sessionId,
@@ -472,7 +478,8 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
       }
     }
 
-    const withWorkspace = () => (input.workspaceId ? runWithRequestWorkspace(input.workspaceId, execute) : execute())
+    const withLocale = () => (input.locale ? runWithPromptLocale(input.locale, execute) : execute())
+    const withWorkspace = () => (input.workspaceId ? runWithRequestWorkspace(input.workspaceId, withLocale) : withLocale())
     return input.accountId ? runWithAccount(input.accountId, withWorkspace) : withWorkspace()
   }
 

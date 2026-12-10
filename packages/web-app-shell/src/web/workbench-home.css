@@ -455,10 +455,15 @@
 .workbench-home.has-backdrop-image .workbench-home-recent-card,
 .workbench-home.has-backdrop-image .workbench-home-shortcut-groups,
 .workbench-home.has-backdrop-image .workbench-home-widget,
-.workbench-home.has-backdrop-image .workbench-home-fav-empty {
-  background: color-mix(in srgb, var(--biu-color-bg-subtle) 74%, transparent);
+.workbench-home.has-backdrop-image .workbench-home-fav-empty,
+.workbench-home.has-backdrop-image .workbench-home-canvas-empty {
+  background: color-mix(in srgb, var(--biu-color-bg-subtle) 78%, transparent);
   backdrop-filter: blur(16px) saturate(1.2);
   -webkit-backdrop-filter: blur(16px) saturate(1.2);
+}
+
+.workbench-home.has-backdrop-image .workbench-home-recent-card:hover {
+  background: color-mix(in srgb, var(--biu-color-bg-elevated) 88%, transparent);
 }
 
 .workbench-home.has-backdrop-image .workbench-home-shortcut {
@@ -805,8 +810,9 @@
   align-items: center;
   min-height: 44px;
   padding: 10px 14px;
-  border: var(--biu-stroke-width) dashed var(--biu-color-border);
+  border: 0;
   border-radius: 12px;
+  background: var(--biu-color-bg-subtle);
   color: var(--biu-color-text-subtle);
   font-size: var(--biu-font-size-2);
 }
@@ -858,7 +864,7 @@
   min-height: 124px;
   flex: none;
   padding: 0;
-  border: var(--biu-stroke-width) solid var(--biu-color-border);
+  border: 0;
   border-radius: 14px;
   background: var(--biu-color-bg-subtle);
   color: var(--biu-color-text);
@@ -867,14 +873,12 @@
   overflow: hidden;
   transition:
     transform 140ms ease,
-    border-color 140ms ease,
     background 140ms ease,
     box-shadow 140ms ease;
 }
 
 .workbench-home-recent-card:hover {
   transform: translateY(-1px);
-  border-color: var(--biu-color-border-strong);
   background: var(--biu-color-bg-elevated);
   box-shadow: var(--biu-shadow-sm);
 }
@@ -883,16 +887,14 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  border-style: dashed;
-  background: transparent;
+  background: var(--biu-color-bg-subtle);
   color: var(--biu-color-text-subtle);
   font-size: var(--biu-font-size-3);
   font-weight: var(--biu-font-weight-medium);
 }
 
 .workbench-home-recent-card.is-new:hover {
-  border-style: solid;
-  background: var(--biu-color-bg-subtle);
+  background: var(--biu-color-bg-elevated);
   color: var(--biu-color-text);
 }
 
@@ -951,7 +953,7 @@
   margin-top: -14px;
   border-radius: 8px;
   background: var(--biu-color-bg-elevated);
-  border: var(--biu-stroke-width) solid var(--biu-color-border);
+  border: 0;
   color: var(--biu-color-icon);
   flex: none;
 }
@@ -1308,7 +1310,7 @@
   display: flex;
   align-items: center;
   gap: 18px;
-  padding: 18px 16px;
+  padding: 14px 16px 18px;
   min-height: 152px;
 }
 
@@ -1425,7 +1427,7 @@
   flex-direction: column;
   justify-content: space-between;
   gap: 12px;
-  padding: 14px 14px 12px;
+  padding: 10px 14px 12px;
   min-height: 152px;
 }
 
@@ -1455,9 +1457,9 @@
   display: block;
   width: 11px;
   height: 11px;
+  border: 0;
   border-radius: 3px;
   background: var(--biu-color-bg-muted);
-  border: 1px solid color-mix(in srgb, var(--biu-color-border) 60%, transparent);
   box-sizing: border-box;
   transition: transform 100ms ease;
 }
@@ -1468,22 +1470,18 @@
 
 .workbench-home-heatmap-cell.is-lv-1 {
   background: color-mix(in srgb, var(--biu-color-emphasis) 24%, var(--biu-color-bg-muted));
-  border-color: transparent;
 }
 
 .workbench-home-heatmap-cell.is-lv-2 {
   background: color-mix(in srgb, var(--biu-color-emphasis) 46%, var(--biu-color-bg-muted));
-  border-color: transparent;
 }
 
 .workbench-home-heatmap-cell.is-lv-3 {
   background: color-mix(in srgb, var(--biu-color-emphasis) 72%, var(--biu-color-bg-muted));
-  border-color: transparent;
 }
 
 .workbench-home-heatmap-cell.is-lv-4 {
   background: var(--biu-color-emphasis);
-  border-color: transparent;
 }
 
 .workbench-home-heatmap-cell.is-today {
@@ -1524,7 +1522,7 @@
   display: flex;
   align-items: center;
   gap: 18px;
-  padding: 16px;
+  padding: 12px 16px 16px;
   min-height: 152px;
 }
 
@@ -1605,7 +1603,7 @@
 /* Quick Note Scratchpad */
 .workbench-home-note-body {
   display: flex;
-  padding: 10px 12px 12px;
+  padding: 8px 14px 12px;
   min-height: 152px;
 }
 
@@ -1645,7 +1643,7 @@
 }
 
 .workbench-home-widget-custom-body {
-  padding: 12px;
+  padding: 8px 14px 14px;
   min-width: 0;
 }
 
@@ -1657,8 +1655,9 @@
   justify-content: center;
   gap: 12px;
   padding: 40px 20px;
-  border: var(--biu-stroke-width) dashed var(--biu-color-border-strong);
+  border: 0;
   border-radius: 14px;
+  background: var(--biu-color-bg-subtle);
   color: var(--biu-color-text-subtle);
   font-size: var(--biu-font-size-3);
   text-align: center;
@@ -2133,7 +2132,7 @@
 .workbench-home-widget {
   display: flex;
   flex-direction: column;
-  border: var(--biu-stroke-width) solid var(--biu-color-border);
+  border: 0;
   border-radius: 14px;
   background: var(--biu-color-bg-subtle);
   overflow: hidden;
@@ -2145,8 +2144,8 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 10px 12px;
-  border-bottom: var(--biu-stroke-width) solid var(--biu-color-border);
+  padding: 12px 14px 6px;
+  border-bottom: 0;
 }
 
 .workbench-home-widget-actions {

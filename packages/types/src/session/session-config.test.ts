@@ -34,3 +34,13 @@ test('mergeSessionConfig still accepts tags patches as 标签 ids', () => {
   assert.equal(next && 'tags' in next, false)
   assert.deepEqual(next?.tag, { tags: ['lab'], values: {} })
 })
+
+test('normalizeSessionConfig and mergeSessionConfig preserve and normalize locale', () => {
+  assert.equal(normalizeSessionConfig({ locale: 'en-GB' })?.locale, 'en-US')
+  assert.equal(normalizeSessionConfig({ locale: 'zh_Hans' })?.locale, 'zh-CN')
+  assert.equal(normalizeSessionConfig({ locale: 'system' })?.locale, undefined)
+  const merged = mergeSessionConfig({ pinned: true }, { locale: 'en' })
+  assert.equal(merged?.locale, 'en-US')
+  const cleared = mergeSessionConfig(merged, { locale: null })
+  assert.equal(cleared?.locale, undefined)
+})

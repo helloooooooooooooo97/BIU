@@ -44,6 +44,10 @@ export function redactCloudSessionSecrets(record: SessionRecord): SessionRecord 
 }
 
 export const DEFAULT_PROVIDER: ChatProvider = 'deepseek'
+export const DEFAULT_CHAT_SYSTEM_PROMPT_ZH =
+  '你是控制台里的助手。需要时调用当前已注册的 tools；插件卸载后对应 tool 会消失。回答简洁。'
+export const DEFAULT_CHAT_SYSTEM_PROMPT_EN =
+  'You are an assistant in the BIU workspace. Call currently registered tools when needed; tools disappear when their plugins are unloaded. Keep answers concise.'
 /** 当前选中入口 id；内置三家与 preset id 对齐，自定义入口为 custom-*。 */
 export type EndpointId = string
 
@@ -236,7 +240,7 @@ export function defaults(): ChatConfig {
     model:
       process.env.CHAT_MODEL ||
       (provider === 'openai' ? 'gpt-4o-mini' : provider === 'anthropic' ? 'claude-3-5-sonnet-20241022' : 'deepseek-v4-flash'),
-    systemPrompt: '你是控制台里的助手。需要时调用当前已注册的 tools；插件卸载后对应 tool 会消失。回答简洁。',
+    systemPrompt: DEFAULT_CHAT_SYSTEM_PROMPT_ZH,
     agentMode: 'standard',
     extraTools: [],
     thinking: 'disabled',

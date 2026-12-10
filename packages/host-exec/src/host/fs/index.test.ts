@@ -50,6 +50,14 @@ test('bound session project path becomes tool cwd', async () => {
   })
 
   assert.equal(await (await import('node:fs/promises')).readFile(join(projectRoot, 'app.txt'), 'utf8'), 'edited-by-tool')
+
+  runWithSession(record.id, () => {
+    const zhPrompt = ctx.systemPrompt.assemble(undefined, { locale: 'zh-CN' })
+    assert.match(zhPrompt, /当前 Session 绑定 host 工作区/)
+    const enPrompt = ctx.systemPrompt.assemble(undefined, { locale: 'en-US' })
+    assert.match(enPrompt, /Current session is bound to host workspace/)
+    assert.doesNotMatch(enPrompt, /当前 Session 绑定/)
+  })
 })
 
 test('fs_read and fs_list guard context window with default truncation limits', async () => {

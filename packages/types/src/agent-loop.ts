@@ -15,6 +15,8 @@ export interface AgentSendOptions {
   sender?: MessageSender
   images?: Array<{ name: string; mime: string; url: string; path?: string }>
   liveContext?: LiveUiContext
+  /** User UI locale / prompt language preference (e.g. `'en-US'`, `'zh-CN'`). */
+  locale?: string | null
 }
 
 export interface AgentHandle {
@@ -36,6 +38,8 @@ export interface ClaimedInput {
   images?: Array<{ name: string; mime: string; url: string; path?: string }>
   /** 发送时的界面快照，写入本回合 system/prompt。 */
   liveContext?: LiveUiContext
+  /** User UI locale / prompt language preference captured when queued. */
+  locale?: string | null
 }
 
 export interface PreStepReq {

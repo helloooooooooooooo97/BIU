@@ -21,7 +21,13 @@ import { COMPACT_GUIDE, lastUsageBeforeCompact, retrieveHistory } from './sessio
 import { projectTrajectoryRows } from './trajectory-index.ts'
 import { GROK_COLORS, GROK_SHAPES, ensureSessionMascot, isSessionMascot, mascotFromSessionId } from './session-mascot.ts'
 import { currentSessionId } from './session-scope.ts'
-import { currentAgentCallChain, runWithAgentCallChain, type AgentCallChain } from '@biu/host-runtime/data-paths'
+import {
+  currentAgentCallChain,
+  currentPromptLocale,
+  normalizePromptLocale,
+  runWithAgentCallChain,
+  type AgentCallChain,
+} from '@biu/host-runtime/data-paths'
 
 const DEFAULT_AGENT_MAX_HOPS = 6
 const DEFAULT_AGENT_SEND_TIMEOUT_MS = 120_000
@@ -63,7 +69,7 @@ type SessionsLike = {
    */
   peekSummary?: (id: string) => SessionSummary | null | undefined
   /** 根据用户消息起标题；不要把这次调用写进该 session 的时间线。 */
-  suggestTitle?: (id: string, messages: UserTitleMessage[]) => Promise<string>
+  suggestTitle?: (id: string, messages: UserTitleMessage[], locale?: string | null) => Promise<string>
   /** 向指定代理发送一条消息并驱动回合。 */
   sendMessage?: (
     id: string,
@@ -118,6 +124,13 @@ const RENAME_USER_LIMIT = 100
 export const TITLE_FROM_USER_PROMPT =
   '你要给这个 agent 起一个准确的名字。下面是用户发给这个 agent 的消息（带时间戳），用来判断这个 agent 在做什么。名字是给 agent 的，不是给某一条消息起标题。只输出名字本身，不要引号、不要解释。中文优先，不超过 20 个字。'
 
+export const TITLE_FROM_USER_PROMPT_EN =
+  'Generate an accurate, concise name for this agent. Below are the messages the user sent to this agent (with timestamps) to understand what this agent works on. Name the agent itself, not a single message. Output only the name itself — no quotes, no prefix, no explanation. Prefer English (2-6 words, max 40 characters) unless the user clearly communicates in another language.'
+
+export function titlePromptForLocale(locale?: string | null): string {
+  return normalizePromptLocale(locale) === 'en-US' ? TITLE_FROM_USER_PROMPT_EN : TITLE_FROM_USER_PROMPT
+}
+
 export function lastUserMessages(events: SessionEvent[], limit = RENAME_USER_LIMIT): UserTitleMessage[] {
   const out: UserTitleMessage[] = []
   for (let i = events.length - 1; i >= 0 && out.length < limit; i -= 1) {
@@ -142,8 +155,8 @@ export function formatUserMessagesForTitle(messages: UserTitleMessage[]) {
 
 export function sanitizeGeneratedTitle(raw: string) {
   let line = String(raw ?? '').split(/\r?\n/)[0]?.trim() ?? ''
-  line = line.replace(/^标题[:：]\s*/, '')
-  line = line.replace(/^["'「『]+/, '').replace(/["'」』]+$/, '')
+  line = line.replace(/^(?:标题|名称|agent\s+name|agent|title|name)\s*[:：]\s*/i, '')
+  line = line.replace(/^["'`「『“”]+/, '').replace(/["'`」』“”]+$/, '')
   line = line.replace(/[.。!！?？]+$/g, '').trim()
   if (!line) return ''
   return line.slice(0, 40)
@@ -669,7 +682,15 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
           const initialTitle = record.config?.title?.trim() ?? ''
           const userMessages = lastUserMessages(record.events, RENAME_USER_LIMIT)
           if (!userMessages.length) throw new Error('没有用户消息，无法生成标题')
-          const title = sanitizeGeneratedTitle(await sessions.suggestTitle(id, userMessages))
+          const resolvedLocale =
+            normalizePromptLocale(typeof args?.locale === 'string' ? args.locale : undefined) ??
+            currentPromptLocale() ??
+            normalizePromptLocale(record.config?.locale)
+          const title = sanitizeGeneratedTitle(
+            await (resolvedLocale
+              ? sessions.suggestTitle(id, userMessages, resolvedLocale)
+              : sessions.suggestTitle(id, userMessages)),
+          )
           if (!title) throw new Error('模型没有给出标题')
           if (args?.onlyIfUnchanged === true) {
             const latest = await sessions.require(id)

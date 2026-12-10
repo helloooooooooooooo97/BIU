@@ -662,3 +662,16 @@ test('httpFetchProvider singleflights concurrent requests, isolates caller abort
     globalThis.fetch = originalFetch
   }
 })
+
+test('web.access prompt section renders English guidance in en-US locale', async () => {
+  const ctx = new Context()
+  await ctx.plugin(tools)
+  await ctx.plugin(systemPrompt)
+  await ctx.plugin(web)
+  const zh = ctx.systemPrompt.assemble(undefined, { locale: 'zh-CN' })
+  assert.match(zh, /网上资料用 web_search/)
+  const en = ctx.systemPrompt.assemble(undefined, { locale: 'en-US' })
+  assert.match(en, /Use web_search to look up online information/)
+  assert.match(en, /db_media write from=<path>/)
+  assert.doesNotMatch(en, /[\u4e00-\u9fff]/)
+})

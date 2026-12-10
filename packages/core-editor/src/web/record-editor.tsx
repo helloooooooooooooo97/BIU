@@ -458,6 +458,11 @@ function PageDocEditor({
           return handleContentTitleNav(view, event)
         },
         handleDOMEvents: {
+          dragenter(view, event) {
+            if (!view.dragging?.move || !event.dataTransfer) return false
+            event.dataTransfer.dropEffect = 'move'
+            return false
+          },
           dragover(view, event) {
             if (!view.dragging?.move || !event.dataTransfer) return false
             event.dataTransfer.dropEffect = 'move'

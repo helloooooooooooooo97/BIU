@@ -4,14 +4,19 @@ import { join } from 'node:path'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { Context, Service } from 'cordis'
-import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
+import { currentPromptLocale, runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import type { AgentDispatchPort, BlobStorePort } from '@biu/host-runtime/ports'
+import * as agents from '@biu/host-sessions/agents'
+import * as agentLoop from '@biu/host-sessions/loop'
+import { runWithSession } from '@biu/host-sessions/scope'
 import * as sessionStore from '@biu/host-sessions/store'
 import * as sessions from '@biu/host-sessions'
+import * as systemPrompt from '@biu/host-sessions/system-prompt'
 import { readArtifactFile } from '@biu/host-sessions/artifacts'
 import * as tools from '@biu/host-tools'
 import { registerChatHttpRoutes } from './chat-http-routes.ts'
-import { ChatService } from './index.ts'
+import * as chatModule from './index.ts'
+import { ChatService, DEFAULT_CHAT_SYSTEM_PROMPT_EN, DEFAULT_CHAT_SYSTEM_PROMPT_ZH } from './index.ts'
 
 const TINY_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
@@ -379,4 +384,267 @@ test('chat-http-routes dispatches turns & cancels via distributed async AgentDis
     workspaceId: 'ws-cloud-2',
     accountId: 'acc-worker-2',
   })
+})
+
+test('chat.persona and chat.goal prompt sections localize in en-US while preserving custom overrides', async () => {
+  const ctx = new Context()
+  await ctx.plugin(tools)
+  await ctx.plugin(sessionStore, { driver: 'memory' })
+  await ctx.plugin(sessions)
+  await ctx.plugin(systemPrompt)
+  ctx.provide('hub' as never)
+  ctx.set('hub' as never, {} as never)
+  ctx.provide('llm' as never)
+  ctx.set('llm' as never, {} as never)
+  ctx.provide('agents' as never)
+  ctx.set('agents' as never, { configure: () => {} } as never)
+
+  const chat = new ChatService(ctx)
+  const session = await ctx.sessions.create('locale-persona-1', {
+    config: {
+      goal: { id: 'g-1', objective: 'Ship v2 release', status: 'pursuing', turns: 0 },
+    },
+  })
+
+  // Default Chinese chat persona translates to English in en-US mode
+  const enDefault = runWithSession(session.id, () => ctx.systemPrompt.assemble(undefined, { locale: 'en-US' }))
+  assert.ok(enDefault.includes(DEFAULT_CHAT_SYSTEM_PROMPT_EN))
+  assert.match(enDefault, /The user attached an active goal via \/goal/)
+  assert.match(enDefault, /Objective: Ship v2 release/)
+  assert.doesNotMatch(enDefault, /[\u4e00-\u9fff]/)
+
+  // zh-CN keeps Chinese persona and goal sections
+  const zhDefault = runWithSession(session.id, () => ctx.systemPrompt.assemble(undefined, { locale: 'zh-CN' }))
+  assert.ok(zhDefault.includes(DEFAULT_CHAT_SYSTEM_PROMPT_ZH))
+  assert.match(zhDefault, /用户用 \/goal 挂上了当前目标/)
+
+  // Explicit custom session systemPrompt is preserved verbatim in en-US mode
+  await ctx.sessions.patchConfig(session.id, { systemPrompt: 'Custom specialist instructions.' })
+  const enCustom = runWithSession(session.id, () => ctx.systemPrompt.assemble(undefined, { locale: 'en-US' }))
+  assert.match(enCustom, /Custom specialist instructions\./)
+
+  // Explicit chat config patch overrides default persona too
+  await chat.patch({ systemPrompt: 'Global custom persona.' }, { persist: false })
+  await ctx.sessions.patchConfig(session.id, { systemPrompt: '' })
+  const enGlobalCustom = runWithSession(session.id, () => ctx.systemPrompt.assemble(undefined, { locale: 'en-US' }))
+  assert.match(enGlobalCustom, /Global custom persona\./)
+})
+
+test('POST /api/agents/:id/messages forwards X-Biu-Locale / Accept-Language to local agent turn, distributed dispatch, and assembled system/prompt', async () => {
+  // 1. Mock harness: verify headers propagate to sendOpts, inject, flush, /api/chat, and distributed dispatch
+  const ctx = new Context()
+  const routes = new Map<string, RouteHandler>()
+  ctx.provide('http' as never)
+  ctx.set('http' as never, {
+    route(method: string, path: string, handler: RouteHandler) {
+      routes.set(`${method} ${path}`, handler)
+    },
+  } as never)
+
+  const seen: {
+    send?: { opts: unknown; als?: string }
+    inject?: { opts: unknown; als?: string }
+    flushAls?: string
+    chatComplete?: { opts: unknown; als?: string }
+    dispatched?: unknown
+  } = {}
+
+  ctx.provide('agents' as never)
+  ctx.set('agents' as never, {
+    isBusy: () => false,
+    listInbox: () => [],
+    create: async (sessionId: string) => ({
+      sessionId,
+      send: async (_text: string, opts: unknown) => {
+        seen.send = { opts, als: currentPromptLocale() }
+        return { text: 'ok', steps: [] }
+      },
+      inject: (_text: string, opts: unknown) => {
+        seen.inject = { opts, als: currentPromptLocale() }
+      },
+      flush: async () => {
+        seen.flushAls = currentPromptLocale()
+        return { flushed: true }
+      },
+      cancel: () => {},
+    }),
+  } as never)
+
+  await ctx.plugin(sessionStore, { driver: 'memory' })
+  await ctx.plugin(sessions)
+  await ctx.plugin(tools)
+
+  const stubChat = {
+    activateAccount: async () => {},
+    patch: async () => ({}),
+    publicView: () => ({}),
+    resolveEffective: () => ({ defaults: {}, effective: {} }),
+    contextWindowFor: () => '200k',
+    testConnection: async () => ({ ok: true, endpointId: 'default' }),
+    markEndpointReachable: async () => ({}),
+    invalidateEndpoint: async () => ({}),
+    complete: async (_messages: unknown, _sessionId?: string, opts?: unknown) => {
+      seen.chatComplete = { opts, als: currentPromptLocale() }
+      return { text: 'hi', sessionId: 's1' }
+    },
+  } as unknown as ChatService
+
+  registerChatHttpRoutes(ctx, stubChat)
+  const record = await ctx.sessions.create()
+
+  const callRoute = async (
+    method: string,
+    pattern: string,
+    opts: { params?: Record<string, string>; headers?: Record<string, string>; json?: unknown },
+  ) => {
+    const handler = routes.get(`${method} ${pattern}`)!
+    let status = 0
+    let body: unknown
+    await handler({
+      params: opts.params ?? {},
+      query: new URLSearchParams(),
+      req: { headers: opts.headers ?? {} },
+      res: {
+        headersSent: false,
+        statusCode: 0,
+        headers: {},
+        body: null,
+        writeHead() {},
+        end() {},
+      },
+      json: async () => opts.json ?? {},
+      bytes: async () => Buffer.alloc(0),
+      send: (s, b) => {
+        status = s
+        body = b
+      },
+    })
+    return { status, body }
+  }
+
+  const msgRes = await callRoute('POST', '/api/agents/:id/messages', {
+    params: { id: record.id },
+    headers: { 'x-biu-locale': 'en-US' },
+    json: { text: '???', wait: true },
+  })
+  assert.equal(msgRes.status, 200)
+  assert.equal((seen.send?.opts as { locale?: string })?.locale, 'en-US')
+  assert.equal(seen.send?.als, 'en-US')
+
+  const injectRes = await callRoute('POST', '/api/agents/:id/messages', {
+    params: { id: record.id },
+    headers: { 'accept-language': 'en-GB,en;q=0.9' },
+    json: { text: 'follow up', kind: 'inject' },
+  })
+  assert.equal(injectRes.status, 200)
+  assert.equal((seen.inject?.opts as { locale?: string })?.locale, 'en-US')
+  assert.equal(seen.inject?.als, 'en-US')
+
+  const flushRes = await callRoute('POST', '/api/agents/:id/inbox/flush', {
+    params: { id: record.id },
+    headers: { 'x-biu-locale': 'en-US' },
+  })
+  assert.equal(flushRes.status, 200)
+  assert.equal(seen.flushAls, 'en-US')
+
+  const chatRes = await callRoute('POST', '/api/chat', {
+    headers: { 'x-biu-locale': 'en-US' },
+    json: { text: '???' },
+  })
+  assert.equal(chatRes.status, 200)
+  assert.deepEqual(seen.chatComplete, { opts: { locale: 'en-US' }, als: 'en-US' })
+
+  class DistributedLocaleDispatch extends Service implements AgentDispatchPort {
+    readonly driver = 'test-dist'
+    isDistributed = true
+    constructor(c: Context) {
+      super(c, 'agentDispatch')
+    }
+    async dispatchSessionTurn(input: {
+      sessionId: string
+      prompt: string
+      workspaceId?: string
+      accountId?: string
+      locale?: string
+    }) {
+      seen.dispatched = input
+      return { text: 'ok', sessionId: input.sessionId, steps: 0 }
+    }
+  }
+  new DistributedLocaleDispatch(ctx)
+
+  const distRes = await callRoute('POST', '/api/agents/:id/messages', {
+    params: { id: record.id },
+    headers: { 'x-biu-locale': 'en-US' },
+    json: { text: '???', wait: true },
+  })
+  assert.equal(distRes.status, 200)
+  assert.equal((seen.dispatched as { locale?: string })?.locale, 'en-US')
+
+  // 2. Real end-to-end agent turn: POST /api/agents/:id/messages with X-Biu-Locale: en-US
+  //    produces an English system/prompt event inside the session log
+  const e2eCtx = new Context()
+  const e2eRoutes = new Map<string, RouteHandler>()
+  e2eCtx.provide('http' as never)
+  e2eCtx.set('http' as never, {
+    route(method: string, path: string, handler: RouteHandler) {
+      e2eRoutes.set(`${method} ${path}`, handler)
+    },
+  } as never)
+  e2eCtx.provide('hub' as never)
+  e2eCtx.set('hub' as never, {} as never)
+  e2eCtx.provide('llm' as never)
+  e2eCtx.set('llm' as never, {
+    forConfig: () => ({
+      chat: async () => ({ content: 'How can I help?', toolCalls: [] }),
+    }),
+  } as never)
+
+  await e2eCtx.plugin(sessionStore, { driver: 'memory' })
+  await e2eCtx.plugin(sessions)
+  await e2eCtx.plugin(tools)
+  await e2eCtx.plugin(systemPrompt)
+  await e2eCtx.plugin(agentLoop)
+  await e2eCtx.plugin(agents)
+  await e2eCtx.plugin(chatModule)
+
+  const e2eSession = await e2eCtx.sessions.create('e2e-en-1', { locale: 'en-US' })
+  const handler = e2eRoutes.get('POST /api/agents/:id/messages')!
+  let e2eStatus = 0
+  let e2eBody: unknown
+  await handler({
+    params: { id: e2eSession.id },
+    query: new URLSearchParams(),
+    req: { headers: { 'x-biu-locale': 'en-US' } },
+    res: {
+      headersSent: false,
+      statusCode: 0,
+      headers: {},
+      body: null,
+      writeHead() {},
+      end() {},
+    },
+    json: async () => ({
+      text: '???',
+      wait: true,
+      liveContext: { sessionId: e2eSession.id, sessionTitle: 'Helper', route: '/database/pages' },
+    }),
+    bytes: async () => Buffer.alloc(0),
+    send: (s, b) => {
+      e2eStatus = s
+      e2eBody = b
+    },
+  })
+  assert.equal(e2eStatus, 200, JSON.stringify(e2eBody))
+  const persisted = await e2eCtx.sessions.require(e2eSession.id)
+  const sysPromptEvent = persisted.events.find((event) => event.type === 'system/prompt')
+  assert.equal(sysPromptEvent?.type, 'system/prompt')
+  if (sysPromptEvent?.type === 'system/prompt') {
+    assert.match(sysPromptEvent.text, /You are an assistant in the BIU workspace/)
+    assert.ok(sysPromptEvent.text.includes(DEFAULT_CHAT_SYSTEM_PROMPT_EN))
+    assert.match(sysPromptEvent.text, /Available tools change as plugins load or unload/)
+    assert.match(sysPromptEvent.text, /Reply language preference: .*English \(en-US\)/)
+    assert.match(sysPromptEvent.text, /Current UI/)
+    assert.doesNotMatch(sysPromptEvent.text, /[\u4e00-\u9fff]/)
+  }
 })

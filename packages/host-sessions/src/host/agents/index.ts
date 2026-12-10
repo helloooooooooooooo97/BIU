@@ -22,7 +22,7 @@ import {
   parseGoalSlash,
   type GoalSlash,
 } from './goal.ts'
-import { currentPromptLocale, normalizePromptLocale, type PromptLocale } from './system-prompt.ts'
+import { currentPromptLocale, normalizePromptLocale, runWithPromptLocale, type PromptLocale } from './system-prompt.ts'
 
 export type { AgentTurn, AgentSendOptions, AgentHandle, LlmConfig }
 
@@ -44,6 +44,7 @@ interface LiveAgent {
   lastActiveAt: number
   accountId?: string
   workspaceId?: string
+  lastLocale?: PromptLocale
 }
 
 const DEFAULT_AGENT_IDLE_TTL_MS = 30 * 60_000
@@ -335,9 +336,19 @@ export class AgentsService extends Service {
                   : [...inheritedChain.chain, id],
               }
             : { chain: [id] }
+          const claimedLocale =
+            [...claimed]
+              .reverse()
+              .map((item) => normalizePromptLocale((item as QueuedInput).locale))
+              .find((item): item is PromptLocale => item !== null) ??
+            live.lastLocale ??
+            currentPromptLocale()
+          if (claimedLocale) live.lastLocale = claimedLocale
           const runTurn = () =>
-            runWithAgentCallChain(activeChain, () =>
-              this.ctx.agentLoop.create(this.resolveLlm(id), id, live.abort.signal).run(claimed),
+            runWithPromptLocale(claimedLocale, () =>
+              runWithAgentCallChain(activeChain, () =>
+                this.ctx.agentLoop.create(this.resolveLlm(id), id, live.abort.signal).run(claimed),
+              ),
             )
           const runWithWs = () =>
             live.workspaceId ? runWithRequestWorkspace(live.workspaceId, runTurn) : runTurn()
@@ -416,9 +427,10 @@ export class AgentsService extends Service {
         const wait = opts?.wait !== false
         const activeCallChain = currentAgentCallChain()
         const resolvedLocale =
-          normalizePromptLocale((opts as (AgentSendOptions & { locale?: string | null }) | undefined)?.locale) ??
+          normalizePromptLocale(opts?.locale) ??
           normalizePromptLocale((opts?.liveContext as ({ locale?: string | null } | undefined))?.locale) ??
           currentPromptLocale()
+        if (resolvedLocale) live.lastLocale = resolvedLocale
         const entry = {
           text: trimmed || '（图片）',
           id: nextInboxId(),
@@ -456,9 +468,10 @@ export class AgentsService extends Service {
         if (!trimmed && !images?.length) return
         const extraTools = sanitizeExtraTools(opts?.extraTools)
         const resolvedLocale =
-          normalizePromptLocale((opts as (AgentSendOptions & { locale?: string | null }) | undefined)?.locale) ??
+          normalizePromptLocale(opts?.locale) ??
           normalizePromptLocale((opts?.liveContext as ({ locale?: string | null } | undefined))?.locale) ??
           currentPromptLocale()
+        if (resolvedLocale) live.lastLocale = resolvedLocale
         pushInboxItem(live, {
           kind: 'inject',
           text: trimmed || '（图片）',
@@ -583,6 +596,7 @@ export class AgentsService extends Service {
       kind: 'wake',
       text: continuationPrompt(goal),
       id: nextInboxId(),
+      ...(live.lastLocale ? { locale: live.lastLocale } : {}),
     })
     this.emitInbox(sessionId)
     return true

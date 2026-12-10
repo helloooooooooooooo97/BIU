@@ -447,3 +447,26 @@ test('SkillsStore updates cached list in place on put/remove and deduplicates co
   await store.removeAsync('alpha')
   assert.deepEqual(store.list().map((item) => item.id), ['zeta'])
 })
+
+test('skills prompt section localizes cleanly for en-US vs zh-CN', async () => {
+  const { ctx } = await boot()
+  const emptyEn = ctx.systemPrompt.assemble(undefined, { locale: 'en-US' })
+  assert.match(emptyEn, /Install skills from GitHub: use db_create \/skills/)
+  assert.match(emptyEn, /No skills in \/skills are currently auto-enabled for this agent\./)
+  assert.doesNotMatch(emptyEn, /[\u4e00-\u9fff]/)
+
+  ctx.skills.create({
+    name: 'Release Audit',
+    description: 'Check release checklist',
+    source: 'https://example.com/skills/release.md',
+    notes: 'Verify changelog and tags.',
+  })
+  const withSkillEn = ctx.systemPrompt.assemble(undefined, { locale: 'en-US' })
+  assert.match(withSkillEn, /These skills are stored in \/skills; only summaries are listed here/)
+  assert.match(withSkillEn, /- release-audit \(Release Audit\): Check release checklist \(source: https:\/\/example\.com\/skills\/release\.md\)/)
+  assert.doesNotMatch(withSkillEn, /[\u4e00-\u9fff]/)
+
+  const withSkillZh = ctx.systemPrompt.assemble(undefined, { locale: 'zh-CN' })
+  assert.match(withSkillZh, /从 GitHub 安装技能/)
+  assert.match(withSkillZh, /来源 https:\/\/example\.com\/skills\/release\.md/)
+})

@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
+import { currentPromptLocale, normalizePromptLocale } from '@biu/host-runtime/data-paths'
 
 export type PosixShellPlatform = NodeJS.Platform
 export type HostShellKind = 'sh' | 'git-bash' | 'cmd'
@@ -54,8 +55,20 @@ export function hostShellKind(
 export function describeHostRuntime(
   platform: PosixShellPlatform = process.platform,
   env: NodeJS.ProcessEnv = process.env,
+  locale?: string | null,
 ): string {
   const kind = hostShellKind(platform, env)
+  const resolvedLocale = normalizePromptLocale(locale) ?? currentPromptLocale()
+  if (resolvedLocale === 'en-US') {
+    if (kind === 'sh') {
+      const os = platform === 'darwin' ? 'macOS' : 'Linux'
+      return `Current host is running on ${os}. The bash tool uses /bin/sh -c automatically; use POSIX commands (ls, pwd, python3).`
+    }
+    if (kind === 'git-bash') {
+      return 'Current host is running on Windows with Git Bash detected automatically. Write POSIX commands for the bash tool (ls, pwd, python); forward slashes work in paths.'
+    }
+    return 'Current host is running on Windows without Git Bash; the bash tool falls back to cmd.exe /c. Do not use ls/cat/rm — use dir/type/del instead, and use python for Python. Installing Git for Windows automatically switches back to bash.'
+  }
   if (kind === 'sh') {
     const os = platform === 'darwin' ? 'macOS' : 'Linux'
     return `当前 host 运行在 ${os}。bash 工具已自动接到 /bin/sh -c，请用 POSIX 命令（ls、pwd、python3）。`

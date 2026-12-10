@@ -1,6 +1,7 @@
 import { Service, type Context } from 'cordis'
 import { getAccountService } from '@biu/host-account'
 import { cloudUserWorkRoot, resolveCloudFolderPhysical } from '@biu/host-runtime/cloud-folders'
+import { currentPromptLocale, normalizePromptLocale } from '@biu/host-runtime/data-paths'
 import {
   getChatPort,
   getDatabasePort,
@@ -52,7 +53,7 @@ import {
   lastUserMessages,
   sanitizeGeneratedTitle,
   sessionsCollection,
-  TITLE_FROM_USER_PROMPT,
+  titlePromptForLocale,
 } from './sessions-collection.ts'
 import type { AuthorizationService } from '@biu/host-account/authorization'
 
@@ -558,7 +559,7 @@ export class SessionsService extends Service {
           setProject: (id, project) => this.setProject(id, project),
           isBusy: (id) => Boolean(this.agents?.isBusy(id)),
           inboxPending: (id) => Number(this.agents?.inboxPending(id) ?? 0),
-          suggestTitle: (id, messages) => this.suggestTitleFromUserMessages(id, messages),
+          suggestTitle: (id, messages, locale) => this.suggestTitleFromUserMessages(id, messages, locale),
           sendMessage: (id, text, opts) => this.sendMessage(id, text, opts),
           fork: (id) => this.fork(id),
           cancel: (id) => {
@@ -615,12 +616,17 @@ export class SessionsService extends Service {
     id: string = allocateRecordId(),
     opts: { title?: string; config?: SessionConfig; locale?: string } = {},
   ) {
+    const normalizedLocale =
+      normalizePromptLocale(opts.locale) ??
+      normalizePromptLocale(opts.config?.locale) ??
+      currentPromptLocale()
     const used = await this.collectUsedMascots()
     const mascot = pickSessionMascot(id, used)
-    const title = opts.title?.trim() || nameFromSessionMascot(mascot, opts.locale)
+    const title = opts.title?.trim() || nameFromSessionMascot(mascot, normalizedLocale ?? opts.locale)
     const now = Date.now()
     const seeded = normalizeSessionConfig({
       ...(opts.config ?? {}),
+      ...(normalizedLocale ? { locale: normalizedLocale } : {}),
       title,
       createdAt: Number(opts.config?.createdAt) > 0 ? opts.config?.createdAt : now,
     })
@@ -869,7 +875,7 @@ export class SessionsService extends Service {
    * - 优先走 `database.action('/agents/<id>', 'rename', { onlyIfUnchanged: true })`，复用同一套命名逻辑并自动广播列表刷新；
    * - 失败静默忽略，绝不阻断或污染主对话。
    */
-  async autoRenameOnFirstReply(id: string): Promise<string | null> {
+  async autoRenameOnFirstReply(id: string, locale?: string | null): Promise<string | null> {
     if (this.autoRenaming.has(id)) return null
     const record = await this.get(id)
     if (!record) return null
@@ -881,16 +887,26 @@ export class SessionsService extends Service {
     const userMessages = lastUserMessages(record.events)
     if (!userMessages.length) return null
 
+    const resolvedLocale =
+      normalizePromptLocale(locale) ??
+      currentPromptLocale() ??
+      normalizePromptLocale(record.config?.locale)
+
     this.autoRenaming.add(id)
     try {
       const database = getDatabasePort(this.ctx)
       if (database?.action) {
-        const res = await database.action(`/agents/${id}`, 'rename', { onlyIfUnchanged: true })
+        const res = await database.action(`/agents/${id}`, 'rename', {
+          onlyIfUnchanged: true,
+          ...(resolvedLocale ? { locale: resolvedLocale } : {}),
+        })
         const title = String(res?.result?.title ?? '').trim()
         return res?.result?.skipped ? null : (title || null)
       }
       const initialTitle = record.config?.title?.trim() ?? ''
-      const title = sanitizeGeneratedTitle(await this.suggestTitleFromUserMessages(id, userMessages))
+      const title = sanitizeGeneratedTitle(
+        await this.suggestTitleFromUserMessages(id, userMessages, resolvedLocale),
+      )
       if (!title) return null
       const latest = await this.get(id)
       if (!latest || (latest.config?.title?.trim() ?? '') !== initialTitle) return null
@@ -903,7 +919,11 @@ export class SessionsService extends Service {
     }
   }
 
-  async suggestTitleFromUserMessages(id: string, messages: Array<{ text: string; ts: number }>) {
+  async suggestTitleFromUserMessages(
+    id: string,
+    messages: Array<{ text: string; ts: number }>,
+    locale?: string | null,
+  ) {
     const chat = getChatPort(this.ctx)
     const llm = getLlmPort(this.ctx)
     if (!chat?.resolveLlm || !llm?.forConfig) throw new Error('模型未就绪')
@@ -916,6 +936,10 @@ export class SessionsService extends Service {
     }>(id)
     if (!String(config.apiKey ?? '').trim()) throw new Error('未配置模型 API Key')
     const numbered = formatUserMessagesForTitle(messages)
+    const resolvedLocale =
+      normalizePromptLocale(locale) ??
+      currentPromptLocale() ??
+      normalizePromptLocale(this.peek(id)?.config?.locale)
     const client = llm.forConfig<
       {
         provider: string
@@ -934,7 +958,7 @@ export class SessionsService extends Service {
     })
     const reply = await client.chat(
       [
-        { role: 'system', content: TITLE_FROM_USER_PROMPT },
+        { role: 'system', content: titlePromptForLocale(resolvedLocale) },
         { role: 'user', content: numbered },
       ],
       [],
@@ -1538,7 +1562,12 @@ async function resolveHostProject(input: string): Promise<SessionProject> {
   return { name: basename(real) || real, path: real, boundAt: Date.now() }
 }
 
-export { sessionsCollection } from './sessions-collection.ts'
+export {
+  sessionsCollection,
+  TITLE_FROM_USER_PROMPT,
+  TITLE_FROM_USER_PROMPT_EN,
+  titlePromptForLocale,
+} from './sessions-collection.ts'
 export { lastUsageBeforeCompact, retrieveHistory } from './session-compact.ts'
 export { liftToolImages, MAX_TOOL_IMAGES } from './tool-images.ts'
 

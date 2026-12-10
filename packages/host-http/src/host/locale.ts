@@ -81,6 +81,20 @@ function readHeaderCaseInsensitive(
 }
 
 /**
+ * Parse the effective request locale from HTTP headers without falling back to a default.
+ * Priority: `X-Biu-Locale` (explicit UI locale) -> `Accept-Language` -> `null`.
+ */
+export function parseOptionalRequestLocale(
+  reqOrHeaders: HeadersCarrier | null | undefined,
+): SupportedLocale | null {
+  const headers = extractHeaders(reqOrHeaders)
+  const explicit = readHeaderCaseInsensitive(headers, LOCALE_HEADER)
+  const fromExplicit = normalizeLocaleTag(explicit) ?? parseAcceptLanguage(explicit)
+  if (fromExplicit) return fromExplicit
+  return parseAcceptLanguage(readHeaderCaseInsensitive(headers, 'accept-language'))
+}
+
+/**
  * Parse the effective request locale from HTTP headers.
  * Priority: `X-Biu-Locale` (explicit UI locale) -> `Accept-Language` -> `fallback` (`'zh-CN'`).
  */
@@ -88,11 +102,5 @@ export function parseRequestLocale(
   reqOrHeaders: HeadersCarrier | null | undefined,
   fallback: SupportedLocale = DEFAULT_LOCALE,
 ): SupportedLocale {
-  const headers = extractHeaders(reqOrHeaders)
-  const explicit = readHeaderCaseInsensitive(headers, LOCALE_HEADER)
-  const fromExplicit = normalizeLocaleTag(explicit) ?? parseAcceptLanguage(explicit)
-  if (fromExplicit) return fromExplicit
-  const fromAccept = parseAcceptLanguage(readHeaderCaseInsensitive(headers, 'accept-language'))
-  if (fromAccept) return fromAccept
-  return fallback
+  return parseOptionalRequestLocale(reqOrHeaders) ?? fallback
 }

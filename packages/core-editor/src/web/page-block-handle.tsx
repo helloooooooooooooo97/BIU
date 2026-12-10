@@ -117,11 +117,18 @@ export function PageBlockHandle({ editor }: { editor: Editor }) {
   const [target, setTarget] = useState<HandleTarget | null>(null)
   const [menuOpen, setMenuOpen] = useState(false)
   const dragged = useRef(false)
+  const draggingRef = useRef(false)
+  const rafRef = useRef(0)
   const menuRef = useRef<HTMLDivElement | null>(null)
   const hideTimer = useRef<number | undefined>(undefined)
 
   const hide = useCallback(() => {
     window.clearTimeout(hideTimer.current)
+    hideTimer.current = undefined
+    if (rafRef.current) {
+      window.cancelAnimationFrame(rafRef.current)
+      rafRef.current = 0
+    }
     setMenuOpen(false)
     setTarget(null)
   }, [])
@@ -136,18 +143,20 @@ export function PageBlockHandle({ editor }: { editor: Editor }) {
       hideTimer.current = undefined
     }
     const delayHide = () => {
+      if (draggingRef.current) return
       cancelHide()
       hideTimer.current = window.setTimeout(() => {
+        if (draggingRef.current) return
         setTarget(null)
         hideTimer.current = undefined
       }, HIDE_DELAY_MS)
     }
 
-    let raf = 0
     let lastClientX = 0
     let lastClientY = 0
     const flushMove = () => {
-      raf = 0
+      rafRef.current = 0
+      if (draggingRef.current) return
       const next = readTarget(editor, wrap, lastClientX, lastClientY)
       if (!next) {
         delayHide()
@@ -166,7 +175,7 @@ export function PageBlockHandle({ editor }: { editor: Editor }) {
     }
 
     const onMove = (event: MouseEvent) => {
-      if (menuOpen) return
+      if (menuOpen || draggingRef.current) return
       if (!editor.isEditable) {
         delayHide()
         return
@@ -177,27 +186,36 @@ export function PageBlockHandle({ editor }: { editor: Editor }) {
       }
       lastClientX = event.clientX
       lastClientY = event.clientY
-      if (!raf) raf = window.requestAnimationFrame(flushMove)
+      if (!rafRef.current) rafRef.current = window.requestAnimationFrame(flushMove)
     }
 
     const onLeave = (event: MouseEvent) => {
-      if (menuOpen) return
+      if (menuOpen || draggingRef.current) return
       const to = event.relatedTarget
       if (to instanceof Node && wrap.contains(to)) return
-      if (raf) {
-        window.cancelAnimationFrame(raf)
-        raf = 0
+      if (rafRef.current) {
+        window.cancelAnimationFrame(rafRef.current)
+        rafRef.current = 0
       }
       delayHide()
     }
 
+    const onWindowDragEnd = () => {
+      draggingRef.current = false
+    }
+
     wrap.addEventListener('mousemove', onMove)
     wrap.addEventListener('mouseleave', onLeave)
+    window.addEventListener('dragend', onWindowDragEnd)
     return () => {
       cancelHide()
-      if (raf) window.cancelAnimationFrame(raf)
+      if (rafRef.current) {
+        window.cancelAnimationFrame(rafRef.current)
+        rafRef.current = 0
+      }
       wrap.removeEventListener('mousemove', onMove)
       wrap.removeEventListener('mouseleave', onLeave)
+      window.removeEventListener('dragend', onWindowDragEnd)
     }
   }, [editor, menuOpen])
 
@@ -211,12 +229,27 @@ export function PageBlockHandle({ editor }: { editor: Editor }) {
 
   const onDragStart = (event: DragEvent) => {
     dragged.current = true
+    draggingRef.current = true
+    window.clearTimeout(hideTimer.current)
+    hideTimer.current = undefined
+    if (rafRef.current) {
+      window.cancelAnimationFrame(rafRef.current)
+      rafRef.current = 0
+    }
     setMenuOpen(false)
-    beginHandleDrag(editor, target.pos, event.dataTransfer)
+    if (!beginHandleDrag(editor, target.pos, event.dataTransfer)) {
+      draggingRef.current = false
+    }
   }
 
   const onDragEnd = () => {
-    clearEditorDragging(editor)
+    draggingRef.current = false
+    const activeDragging = editor.view.dragging
+    window.setTimeout(() => {
+      if (!editor.isDestroyed && editor.view.dragging === activeDragging) {
+        clearEditorDragging(editor)
+      }
+    }, 50)
   }
 
   const onGripClick = (event: ReactMouseEvent) => {

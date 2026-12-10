@@ -2,11 +2,20 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { test } from 'vitest'
-import { Editor } from '@tiptap/core'
+import { createElement } from 'react'
+import { cleanup, render, waitFor } from '@testing-library/react'
+import { afterEach, test } from 'vitest'
+import { Editor, type JSONContent } from '@tiptap/core'
+import { EditorContent } from '@tiptap/react'
+import { TextSelection } from '@tiptap/pm/state'
 import { recordEditorExtensions } from './kit.ts'
 import { filterSlashItems } from './slash-catalog.ts'
 import { normalizeColumnRatios, takeColumnsFence } from './columns-md.ts'
+import { beginHandleDrag } from './page-block-handle.ts'
+
+afterEach(() => {
+  cleanup()
+})
 
 test('columns slash items match English and Chinese aliases', () => {
   assert.ok(filterSlashItems('columns').some((item) => item.id === 'columns'))
@@ -121,4 +130,253 @@ test('editor stylesheet hides empty-page placeholder when doc has no text and un
     css,
     /\.page-editor \.page-columns-grid>\[data-node-view-content-react\],\.page-editor \.page-columns-grid>\[data-node-view-wrapper\]\{display:contents\}/,
   )
+  assert.match(
+    css,
+    /\.prosemirror-dropcursor-block,\.prosemirror-dropcursor-inline\{[^}]*background-color:var\(--biu-color-emphasis\)!important/,
+  )
+})
+
+test('recordEditorExtensions configures dropcursor with emphasis accent color and 2px width', () => {
+  const editor = new Editor({
+    extensions: recordEditorExtensions(),
+    content: '<p>hello</p>',
+  })
+  try {
+    const dropExt = editor.extensionManager.extensions.find((ext) => ext.name === 'dropCursor')
+    assert.ok(dropExt, 'dropCursor extension registered')
+    assert.equal(dropExt.options.color, 'var(--biu-color-emphasis)')
+    assert.equal(dropExt.options.width, 2)
+  } finally {
+    editor.destroy()
+  }
+})
+
+function makeDomDragEvent(type: 'dragenter' | 'dragover' | 'drop', coords?: { clientX?: number; clientY?: number }) {
+  const ev = new Event(type, { bubbles: true, cancelable: true }) as unknown as DragEvent & {
+    clientX: number
+    clientY: number
+    dataTransfer: { dropEffect: string; effectAllowed: string; files: File[]; types: string[]; getData: () => string }
+  }
+  const dt = {
+    dropEffect: 'none',
+    effectAllowed: 'move',
+    files: [] as File[],
+    types: ['text/plain'],
+    getData: () => '',
+  }
+  Object.defineProperty(ev, 'clientX', { value: coords?.clientX ?? 0 })
+  Object.defineProperty(ev, 'clientY', { value: coords?.clientY ?? 0 })
+  Object.defineProperty(ev, 'dataTransfer', { value: dt })
+  return { ev, dt }
+}
+
+async function mountColumnsEditor(content: JSONContent, expectedCols: number) {
+  const editor = new Editor({
+    extensions: recordEditorExtensions(),
+    content,
+  })
+  const view = render(createElement(EditorContent, { editor }))
+  await waitFor(() => {
+    assert.equal(view.container.querySelectorAll('[data-column]').length, expectedCols)
+  })
+  return { editor, view }
+}
+
+test('real DOM dragover and drop on view.dom moves a text paragraph into an empty column even when selection collapsed', async () => {
+  const { editor } = await mountColumnsEditor(
+    {
+      type: 'doc',
+      content: [
+        {
+          type: 'columns',
+          attrs: { ratios: [1, 1] },
+          content: [
+            { type: 'column', content: [{ type: 'paragraph' }] },
+            { type: 'column', content: [{ type: 'paragraph' }] },
+          ],
+        },
+        { type: 'paragraph', content: [{ type: 'text', text: 'de de de' }] },
+      ],
+    },
+    2,
+  )
+  const origElementFromPoint = document.elementFromPoint
+  document.elementFromPoint = () => null
+  try {
+    let paraPos = -1
+    editor.state.doc.forEach((node, pos) => {
+      if (node.type.name === 'paragraph' && node.textContent === 'de de de') paraPos = pos
+    })
+    assert.ok(paraPos > 0)
+
+    assert.equal(beginHandleDrag(editor, paraPos, null), true)
+    // Simulate a real browser collapsing NodeSelection to a TextSelection before drop fires
+    editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, paraPos + 2)))
+    assert.equal(editor.state.selection.empty, true)
+
+    const cols = [...editor.view.dom.querySelectorAll('[data-column]')] as HTMLElement[]
+    assert.equal(cols.length, 2)
+    const targetP = cols[0]!.querySelector('p') ?? cols[0]!
+
+    const { ev: overEv, dt: overDt } = makeDomDragEvent('dragover', { clientX: 50, clientY: 50 })
+    targetP.dispatchEvent(overEv)
+    assert.equal(overEv.defaultPrevented, true, 'dragover prevents default on column target')
+    assert.equal(overDt.dropEffect, 'move', 'dragover sets dropEffect to move')
+
+    const { ev: dropEv } = makeDomDragEvent('drop', { clientX: 50, clientY: 50 })
+    targetP.dispatchEvent(dropEv)
+    assert.equal(dropEv.defaultPrevented, true, 'drop prevents default')
+
+    const columnsNode = editor.state.doc.firstChild!
+    assert.equal(columnsNode.type.name, 'columns')
+    assert.equal(columnsNode.child(0).childCount, 1)
+    assert.equal(columnsNode.child(0).textContent, 'de de de')
+    assert.equal(columnsNode.child(1).textContent, '')
+    const afterCols = editor.state.doc.childCount > 1 ? editor.state.doc.child(1) : null
+    assert.equal(afterCols ? afterCols.textContent : '', '', 'source paragraph removed from below columns')
+  } finally {
+    document.elementFromPoint = origElementFromPoint
+    editor.destroy()
+  }
+})
+
+test('real DOM drop on Text node inside populated column and .tiptap coordinate fallback both land in target column', async () => {
+  const { editor } = await mountColumnsEditor(
+    {
+      type: 'doc',
+      content: [
+        {
+          type: 'columns',
+          attrs: { ratios: [1, 1] },
+          content: [
+            { type: 'column', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Existing' }] }] },
+            { type: 'column', content: [{ type: 'paragraph' }] },
+          ],
+        },
+        { type: 'paragraph', content: [{ type: 'text', text: 'Above Me' }] },
+        { type: 'paragraph', content: [{ type: 'text', text: 'Fallback Drop' }] },
+      ],
+    },
+    2,
+  )
+  try {
+    // 1. Drop onto a Text node inside a populated column (upper half -> inserts above Existing)
+    let para1Pos = -1
+    editor.state.doc.forEach((node, pos) => {
+      if (node.type.name === 'paragraph' && node.textContent === 'Above Me') para1Pos = pos
+    })
+    assert.ok(para1Pos > 0)
+    assert.equal(beginHandleDrag(editor, para1Pos, null), true)
+
+    const col0 = editor.view.dom.querySelectorAll('[data-column]')[0] as HTMLElement
+    const existingP = col0.querySelector('p') as HTMLElement
+    existingP.getBoundingClientRect = () =>
+      ({ top: 100, bottom: 140, left: 0, right: 200, width: 200, height: 40, x: 0, y: 100, toJSON: () => ({}) }) as DOMRect
+    const textNode = existingP.firstChild as Text
+    assert.equal(textNode.nodeType, Node.TEXT_NODE)
+
+    const { ev: dropTextEv } = makeDomDragEvent('drop', { clientX: 60, clientY: 105 })
+    textNode.dispatchEvent(dropTextEv)
+    assert.equal(dropTextEv.defaultPrevented, true)
+
+    const col0Node = editor.state.doc.firstChild!.child(0)
+    assert.equal(col0Node.childCount, 2)
+    assert.equal(col0Node.child(0).textContent, 'Above Me')
+    assert.equal(col0Node.child(1).textContent, 'Existing')
+
+    // 2. Drop whose event.target is .tiptap (outside [data-columns]) but posAtCoords resolves inside Column 2
+    let para2Pos = -1
+    editor.state.doc.forEach((node, pos) => {
+      if (node.type.name === 'paragraph' && node.textContent === 'Fallback Drop') para2Pos = pos
+    })
+    assert.ok(para2Pos > 0)
+    assert.equal(beginHandleDrag(editor, para2Pos, null), true)
+
+    const columnsNode = editor.state.doc.firstChild!
+    const col1Start = 1 + columnsNode.child(0).nodeSize + 2
+    const origPosAtCoords = editor.view.posAtCoords.bind(editor.view)
+    editor.view.posAtCoords = () => ({ pos: col1Start, inside: col1Start })
+    try {
+      const { ev: dropRootEv } = makeDomDragEvent('drop', { clientX: 320, clientY: 110 })
+      editor.view.dom.dispatchEvent(dropRootEv)
+      assert.equal(dropRootEv.defaultPrevented, true)
+    } finally {
+      editor.view.posAtCoords = origPosAtCoords
+    }
+
+    assert.equal(editor.state.doc.firstChild!.child(1).textContent, 'Fallback Drop')
+  } finally {
+    editor.destroy()
+  }
+})
+
+test('dragging heading, listItem, and sole column block out onto top-level work cleanly even with collapsed selection', async () => {
+  const { editor } = await mountColumnsEditor(
+    {
+      type: 'doc',
+      content: [
+        {
+          type: 'columns',
+          attrs: { ratios: [1, 1] },
+          content: [
+            { type: 'column', content: [{ type: 'paragraph' }] },
+            { type: 'column', content: [{ type: 'paragraph' }] },
+          ],
+        },
+        { type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: 'Title' }] },
+        {
+          type: 'bulletList',
+          content: [{ type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Item 1' }] }] }],
+        },
+      ],
+    },
+    2,
+  )
+  try {
+    // Move heading into col 0
+    let headingPos = -1
+    editor.state.doc.forEach((node, pos) => {
+      if (node.type.name === 'heading') headingPos = pos
+    })
+    assert.ok(headingPos > 0)
+    assert.equal(beginHandleDrag(editor, headingPos, null), true)
+    const cols1 = [...editor.view.dom.querySelectorAll('[data-column]')] as HTMLElement[]
+    cols1[0]!.dispatchEvent(makeDomDragEvent('drop').ev)
+    assert.equal(editor.state.doc.firstChild!.child(0).firstChild!.type.name, 'heading')
+    assert.equal(editor.state.doc.firstChild!.child(0).textContent, 'Title')
+
+    // Move listItem into col 1 (wrapped in bulletList so column schema stays valid)
+    let listItemPos = -1
+    editor.state.doc.descendants((node, pos) => {
+      if (listItemPos < 0 && node.type.name === 'listItem') listItemPos = pos
+    })
+    assert.ok(listItemPos > 0)
+    assert.equal(beginHandleDrag(editor, listItemPos, null), true)
+    const cols2 = [...editor.view.dom.querySelectorAll('[data-column]')] as HTMLElement[]
+    cols2[1]!.dispatchEvent(makeDomDragEvent('drop').ev)
+    assert.equal(editor.state.doc.firstChild!.child(1).firstChild!.type.name, 'bulletList')
+    assert.equal(editor.state.doc.firstChild!.child(1).textContent, 'Item 1')
+
+    // Move sole heading OUT of col 0 onto top-level doc even after selection collapsed
+    const col0HeadingPos = 2 // columns(0) -> column0(1) -> heading(2)
+    assert.equal(beginHandleDrag(editor, col0HeadingPos, null), true)
+    editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, col0HeadingPos + 1)))
+    const topEnd = editor.state.doc.content.size
+    const origPosAtCoords = editor.view.posAtCoords.bind(editor.view)
+    editor.view.posAtCoords = () => ({ pos: topEnd, inside: -1 })
+    try {
+      const { ev: outDropEv } = makeDomDragEvent('drop', { clientX: 40, clientY: 500 })
+      editor.view.dom.dispatchEvent(outDropEv)
+      assert.equal(outDropEv.defaultPrevented, true)
+    } finally {
+      editor.view.posAtCoords = origPosAtCoords
+    }
+    assert.equal(editor.state.doc.firstChild!.child(0).textContent, '', 'source column keeps empty paragraph')
+    assert.ok(
+      editor.getJSON().content?.some((n) => n.type === 'heading'),
+      'heading landed back at top level',
+    )
+  } finally {
+    editor.destroy()
+  }
 })

@@ -1,4 +1,9 @@
-import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
+import {
+  currentAccountId,
+  currentPromptLocale,
+  currentRequestWorkspaceId,
+  normalizePromptLocale,
+} from '@biu/host-runtime/data-paths'
 import { getAccountPort, getAgentDispatchPort } from '@biu/host-runtime/ports'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { TenantStateMap } from '@biu/host-runtime/tenant-state'
@@ -9,6 +14,8 @@ import { runWithToolPolicy, type AgentToolMode } from '@biu/host-tools'
 import type { ChatMessage } from './chat-types.ts'
 import type { ContextWindow } from './model-catalog.ts'
 import {
+  DEFAULT_CHAT_SYSTEM_PROMPT_EN,
+  DEFAULT_CHAT_SYSTEM_PROMPT_ZH,
   applyChatConfigPatch,
   defaults,
   invalidateConfigEndpoint,
@@ -43,6 +50,8 @@ export type {
 export { LLM_ENDPOINT_PRESETS, LLM_MODEL_CATALOG } from './model-catalog.ts'
 export type { ChatMessage, AgentToolMode }
 export {
+  DEFAULT_CHAT_SYSTEM_PROMPT_EN,
+  DEFAULT_CHAT_SYSTEM_PROMPT_ZH,
   cloudSafePersistedConfig,
   decryptChatSecret,
   encryptChatSecret,
@@ -83,10 +92,19 @@ export class ChatService extends Service {
     super(ctx, 'chat')
     this.configs = new TenantStateMap(ctx, { granularity: 'account' })
     ctx.systemPrompt.register('chat.persona', () => {
+      const isEn = currentPromptLocale() === 'en-US'
       const sessionId = currentSessionId()
       if (sessionId) {
         const override = this.ctx.sessions.peek(sessionId)?.config?.systemPrompt
-        if (typeof override === 'string' && override.trim()) return override
+        if (typeof override === 'string' && override.trim()) {
+          if (isEn && override.trim() === DEFAULT_CHAT_SYSTEM_PROMPT_ZH) {
+            return DEFAULT_CHAT_SYSTEM_PROMPT_EN
+          }
+          return override
+        }
+      }
+      if (isEn && this.config.systemPrompt.trim() === DEFAULT_CHAT_SYSTEM_PROMPT_ZH) {
+        return DEFAULT_CHAT_SYSTEM_PROMPT_EN
       }
       return this.config.systemPrompt
     })
@@ -95,6 +113,16 @@ export class ChatService extends Service {
       if (!sessionId) return ''
       const goal = this.ctx.sessions.peek(sessionId)?.config?.goal
       if (!goal || goal.status !== 'pursuing') return ''
+      if (currentPromptLocale() === 'en-US') {
+        return [
+          'The user attached an active goal via /goal. Keep making concrete progress until it is achieved; do not stop at a plan or verbal "almost done".',
+          `Objective: ${goal.objective}`,
+          `goal_id=${goal.id}`,
+          'When finished, you must call goal_complete({ goal_id, summary }) with concrete evidence (tests, files, verification results).',
+          'Call goal_blocked({ goal_id, reason, evidence }) only if you are genuinely blocked.',
+          'This is independent of minimal / standard / file tool modes: Goal is a task contract on the agent, while available tools are still determined by the current Agent mode.',
+        ].join('\n')
+      }
       return [
         '用户用 /goal 挂上了当前目标。持续推进直到完成，不要停在计划或口头「差不多了」。',
         `目标：${goal.objective}`,
@@ -216,11 +244,13 @@ export class ChatService extends Service {
     return this.publicView()
   }
 
-  async complete(messages: ChatMessage[], sessionId?: string) {
+  async complete(messages: ChatMessage[], sessionId?: string, opts?: { locale?: string | null }) {
     const last = messages.filter((item) => item.role === 'user').at(-1)?.content?.trim() ?? ''
+    const resolvedLocale = normalizePromptLocale(opts?.locale) ?? currentPromptLocale()
     const dispatch = getAgentDispatchPort(this.ctx)
     if (dispatch?.isDistributed === true) {
-      const targetSessionId = sessionId?.trim() || (await this.ctx.sessions.create()).id
+      const targetSessionId =
+        sessionId?.trim() || (await this.ctx.sessions.create(undefined, resolvedLocale ? { locale: resolvedLocale } : {})).id
       const accountId = currentAccountId().trim() || undefined
       const workspaceId =
         currentRequestWorkspaceId().trim() ||
@@ -231,6 +261,7 @@ export class ChatService extends Service {
         prompt: last,
         ...(workspaceId ? { workspaceId } : {}),
         ...(accountId ? { accountId } : {}),
+        ...(resolvedLocale ? { locale: resolvedLocale } : {}),
       })
     }
     this.syncLlm()
@@ -239,7 +270,7 @@ export class ChatService extends Service {
     const effective = this.resolveEffective(agent.sessionId).effective
     const result = await runWithToolPolicy(
       { mode: effective.agentMode, extras: effective.extraTools },
-      () => agent.send(last),
+      () => agent.send(last, resolvedLocale ? { locale: resolvedLocale } : undefined),
     )
     return { text: result.text, sessionId: agent.sessionId, steps: result.steps }
   }

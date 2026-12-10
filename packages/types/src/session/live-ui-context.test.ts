@@ -50,3 +50,27 @@ test('formatLiveUiContext is a short labeled block', () => {
   assert.match(text, /光标：第 3 行，插入点 0/)
   assert.equal(formatLiveUiContext({}), '')
 })
+
+test('formatLiveUiContext renders English labels when locale is en-US', () => {
+  const text = formatLiveUiContext(
+    {
+      sessionId: 's1',
+      sessionTitle: 'Design Review',
+      route: '/database/pages/record/p002',
+      inspectorTabLabel: 'Pages',
+      inspectorTab: 'database:/pages',
+      focusPath: '/pages/p002',
+      focusTitle: 'Roadmap',
+      caretLine: 3,
+      caretInsert: 5,
+    },
+    'en-US',
+  )
+  assert.match(text, /^Current UI/)
+  assert.match(text, /- Primary agent: Design Review id=s1/)
+  assert.match(text, /- Route: \/database\/pages\/record\/p002/)
+  assert.match(text, /- Right panel: Pages \(database:\/pages\)/)
+  assert.match(text, /- Focused record: Roadmap \/pages\/p002/)
+  assert.match(text, /- Caret: line 3, offset 5/)
+  assert.doesNotMatch(text, /当前界面|主代理|路由|右侧栏|焦点记录|光标/)
+})
