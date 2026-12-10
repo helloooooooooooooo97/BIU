@@ -537,6 +537,10 @@ interface EngineRuntime {
   islandHandles: AnimatedIslandHandle[]
   lagoonLife: LagoonLifeSystem
   underwaterWorld: XishaUnderwaterWorld | null
+  underwaterLayoutSignature: string
+  terrainOpticsApplied: boolean
+  appliedLayoutSignature: string
+  initialSyncConsumed: boolean
   underwaterOptics: UnderwaterOpticsSystem
   underwaterPost: UnderwaterPostProcess
   diverLight: THREE.PointLight
@@ -683,6 +687,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       isFishingScene,
       activeBiome,
       activeFisheryKey,
+      layoutSignature,
       ponds,
       islands,
       terrainIslands,
@@ -710,6 +715,7 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       isFishingScene,
       activeBiome,
       activeFisheryKey,
+      layoutSignature,
       ponds,
       islands,
       terrainIslands,
@@ -778,6 +784,39 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       }
     }
 
+    const ensureUnderwaterWorldReady = (
+      eng: EngineRuntime,
+      curTerrainIslands: readonly IslandPlacement[],
+      curLayoutSig: string,
+    ): XishaUnderwaterWorld => {
+      if (!eng.terrainOpticsApplied) {
+        eng.underwaterOptics.applyToMaterial(eng.terrain.material, {
+          caustics: 1.15,
+          organicNoise: 0.22,
+          absorptionScale: 0.95,
+        })
+        eng.terrainOpticsApplied = true
+      }
+      if (eng.underwaterWorld && eng.underwaterLayoutSignature !== curLayoutSig) {
+        eng.scene.remove(eng.underwaterWorld.group)
+        eng.underwaterWorld.dispose()
+        eng.underwaterWorld = null
+        eng.underwaterLayoutSignature = ''
+      }
+      if (!eng.underwaterWorld) {
+        const uw = createXishaUnderwaterWorld(
+          curTerrainIslands,
+          eng.mats,
+          eng.underwaterOptics.applyToMaterial,
+        )
+        eng.underwaterWorld = uw
+        eng.underwaterLayoutSignature = curLayoutSig
+        eng.scene.add(uw.group)
+      }
+      eng.underwaterWorld.group.visible = true
+      return eng.underwaterWorld
+    }
+
     const applyDiveState = (
       next: boolean,
       notifyParent: boolean,
@@ -800,6 +839,8 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
 
       if (eng) {
         if (effective && changed) {
+          // 潜入海底瞬间按需构建西沙海底世界（首屏水面阶段零构建、零着色器编译、零绘制）
+          ensureUnderwaterWorldReady(eng, cur.terrainIslands, cur.layoutSignature)
           // 从游船甲板纵身一跃跳入西沙玻璃海深处
           const drop = findSafeDiveDrop(
             eng.boat.x,
@@ -828,13 +869,17 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
           eng.diverPitchGoal = -0.14
           eng.lastReportedDepth = -1
         } else if (!effective && changed) {
-          // 浮出水面并返回全景视角
+          // 浮出水面并返回全景视角：立即关闭海底世界渲染与水下光学
           eng.lagoonLife.spawnSplash(eng.diverPos.x, eng.diverPos.z, 1.35, false)
           cur.onDiveEvent?.('surface_up')
           eng.surfaceHoldSec = 0
           eng.diverVel.set(0, 0, 0)
           eng.smoothDiveRoll = 0
           eng.underwaterBlend = 0
+          eng.underwaterOptics.uniforms.uUwBlend.value = 0
+          if (eng.underwaterWorld) {
+            eng.underwaterWorld.group.visible = false
+          }
           eng.diverLight.intensity = 0
           eng.skyDome.mesh.visible = true
           if (eng.lastReportedDepth !== 0) {
@@ -1185,14 +1230,15 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       const initIslands = latestRef.current.islands
       const initIsFishing = latestRef.current.isFishingScene
       const initTerrainIslands = latestRef.current.terrainIslands
+      const initLayoutSignature = latestRef.current.layoutSignature
 
+      // 首屏位于海面之上：暂不注入重型水下光学着色器，待真正潜入海底时再按需挂载
       const terrain = buildAtollTerrain(
         initTerrainIslands,
         mats.sandNormalMap,
         initBiome,
-        underwaterOptics.applyToMaterial,
       )
-      terrain.mesh.visible = initTerrainIslands.length > 0
+      terrain.mesh.visible = initTerrainIslands.length > 0 || initFisheryKey === 'xisha'
       scene.add(terrain.mesh)
 
       const ocean = createOceanSystem(initTerrainIslands, initMood, initBiome)
@@ -1225,15 +1271,23 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       const lagoonLife = createLagoonLifeSystem(initIslands, mats, initFisheryKey)
       scene.add(lagoonLife.group)
 
-      const underwaterWorld =
-        initFisheryKey === 'xisha'
-          ? createXishaUnderwaterWorld(
-              initTerrainIslands,
-              mats,
-              underwaterOptics.applyToMaterial,
-            )
-          : null
-      if (underwaterWorld) {
+      // 海底鱼群与珊瑚世界默认延迟至潜入海底时才构建与渲染，首屏水面 0 DrawCall / 0 着色器编译开销
+      let underwaterWorld: XishaUnderwaterWorld | null = null
+      let underwaterLayoutSignature = ''
+      let terrainOpticsApplied = false
+      if (initFisheryKey === 'xisha' && diveActiveRef.current) {
+        underwaterOptics.applyToMaterial(terrain.material, {
+          caustics: 1.15,
+          organicNoise: 0.22,
+          absorptionScale: 0.95,
+        })
+        terrainOpticsApplied = true
+        underwaterWorld = createXishaUnderwaterWorld(
+          initTerrainIslands,
+          mats,
+          underwaterOptics.applyToMaterial,
+        )
+        underwaterLayoutSignature = initLayoutSignature
         scene.add(underwaterWorld.group)
       }
 
@@ -1272,6 +1326,10 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         islandHandles,
         lagoonLife,
         underwaterWorld,
+        underwaterLayoutSignature,
+        terrainOpticsApplied,
+        appliedLayoutSignature: initLayoutSignature,
+        initialSyncConsumed: false,
         underwaterOptics,
         underwaterPost,
         diverLight,
@@ -1702,6 +1760,14 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       const diverTargetVel = new THREE.Vector3()
       const camUpVec = new THREE.Vector3(0, 1, 0)
       const boatNavScratch: IslandPlacement[] = []
+      const lastPinStyleCache = new Map<
+        string,
+        { el: HTMLButtonElement; x: number; y: number; visible: boolean }
+      >()
+      const lastAnglerStyleCache = new Map<
+        string,
+        { el: HTMLButtonElement; x: number; y: number; visible: boolean }
+      >()
       let lastReportedBoatSpeed = -1
 
       const tick = (nowMs: number) => {
@@ -2226,19 +2292,37 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
         )
         engine.decorSystem.update(animTime, animDt, currentLanternIntensity)
         engine.lagoonLife.update(animTime, animDt)
-        engine.underwaterWorld?.update(animTime, animDt, {
-          diverPos: camera.position,
-          isDiving: wantDive,
-          underwaterBlend: engine.underwaterBlend,
-          mood: cur.mood,
-        })
-        engine.underwaterOptics.update({
-          time: animTime,
-          underwaterBlend: engine.underwaterBlend,
-          camera,
-          sunDir: sunDirVec,
-          mood: cur.mood,
-        })
+
+        // 仅在潜入海底或水下过渡期才按需构建、展示并更新深海珊瑚与海底鱼群，水面之上完全跳过 0 开销
+        const underwaterActive =
+          cur.activeFisheryKey === 'xisha' && (wantDive || engine.underwaterBlend > 0.005)
+        if (underwaterActive) {
+          const uw = ensureUnderwaterWorldReady(
+            engine,
+            cur.terrainIslands,
+            cur.layoutSignature,
+          )
+          uw.update(animTime, animDt, {
+            diverPos: camera.position,
+            isDiving: wantDive,
+            underwaterBlend: engine.underwaterBlend,
+            mood: cur.mood,
+          })
+        } else if (engine.underwaterWorld && engine.underwaterWorld.group.visible) {
+          engine.underwaterWorld.group.visible = false
+        }
+
+        if (engine.underwaterBlend > 0.005) {
+          engine.underwaterOptics.update({
+            time: animTime,
+            underwaterBlend: engine.underwaterBlend,
+            camera,
+            sunDir: sunDirVec,
+            mood: cur.mood,
+          })
+        } else if (engine.underwaterOptics.uniforms.uUwBlend.value !== 0) {
+          engine.underwaterOptics.uniforms.uUwBlend.value = 0
+        }
 
         engine.underwaterPost.render(scene, camera, {
           underwaterBlend: engine.underwaterBlend,
@@ -2309,14 +2393,26 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
             pin.x <= viewportW - 24 &&
             pin.y >= 96 &&
             pin.y <= viewportH - 64
+          const rx = Math.round(pin.x)
+          const ry = Math.round(pin.y)
+          const prev = lastPinStyleCache.get(pin.id)
+          const sameEl = prev?.el === el
           if (!inSafeHudBounds) {
-            el.style.opacity = '0'
-            el.style.pointerEvents = 'none'
+            if (!sameEl || prev.visible) {
+              el.style.opacity = '0'
+              el.style.pointerEvents = 'none'
+              lastPinStyleCache.set(pin.id, { el, x: rx, y: ry, visible: false })
+            }
             continue
           }
-          el.style.transform = `translate3d(${Math.round(pin.x)}px, ${Math.round(pin.y)}px, 0) translate(-50%, -100%)`
-          el.style.opacity = '1'
-          el.style.pointerEvents = 'auto'
+          if (!sameEl || !prev.visible || prev.x !== rx || prev.y !== ry) {
+            el.style.transform = `translate3d(${rx}px, ${ry}px, 0) translate(-50%, -100%)`
+            if (!sameEl || !prev.visible) {
+              el.style.opacity = '1'
+              el.style.pointerEvents = 'auto'
+            }
+            lastPinStyleCache.set(pin.id, { el, x: rx, y: ry, visible: true })
+          }
         }
 
         // 投影 3D 活体钓手头顶「名字 + 实时动作」标签 + 防重叠排斥（全中国 6 大钓场通用）
@@ -2337,8 +2433,12 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
               !isDecoratingNow &&
               (isImportantPhase || anchor.pondId === activeIdNow || engine.distance < 68)
             if (!shouldShow) {
-              el.style.opacity = '0'
-              el.style.pointerEvents = 'none'
+              const prev = lastAnglerStyleCache.get(anchor.key)
+              if (prev?.el !== el || prev.visible) {
+                el.style.opacity = '0'
+                el.style.pointerEvents = 'none'
+                lastAnglerStyleCache.set(anchor.key, { el, x: 0, y: 0, visible: false })
+              }
               continue
             }
             projVec.copy(anchor.worldHeadPos).project(camera)
@@ -2346,8 +2446,12 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
             const ax = (projVec.x * 0.5 + 0.5) * viewportW
             const ay = (-projVec.y * 0.5 + 0.5) * viewportH
             if (!inFront || ax < 24 || ax > viewportW - 24 || ay < 76 || ay > viewportH - 52) {
-              el.style.opacity = '0'
-              el.style.pointerEvents = 'none'
+              const prev = lastAnglerStyleCache.get(anchor.key)
+              if (prev?.el !== el || prev.visible) {
+                el.style.opacity = '0'
+                el.style.pointerEvents = 'none'
+                lastAnglerStyleCache.set(anchor.key, { el, x: 0, y: 0, visible: false })
+              }
               continue
             }
             visibleAnglers.push({ key: anchor.key, x: ax, y: ay, el })
@@ -2372,9 +2476,18 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
             }
           }
           for (const item of visibleAnglers) {
-            item.el.style.transform = `translate3d(${Math.round(item.x)}px, ${Math.round(item.y)}px, 0) translate(-50%, -100%)`
-            item.el.style.opacity = '1'
-            item.el.style.pointerEvents = 'auto'
+            const rx = Math.round(item.x)
+            const ry = Math.round(item.y)
+            const prev = lastAnglerStyleCache.get(item.key)
+            const sameEl = prev?.el === item.el
+            if (!sameEl || !prev.visible || prev.x !== rx || prev.y !== ry) {
+              item.el.style.transform = `translate3d(${rx}px, ${ry}px, 0) translate(-50%, -100%)`
+              if (!sameEl || !prev.visible) {
+                item.el.style.opacity = '1'
+                item.el.style.pointerEvents = 'auto'
+              }
+              lastAnglerStyleCache.set(item.key, { el: item.el, x: rx, y: ry, visible: true })
+            }
           }
         }
       }
@@ -2507,12 +2620,14 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       }
     }, [])
 
-    // 2. 池塘/岛屿空间布局变化时原地更新地形、大洋与 3D 岛屿（零 WebGL 重建）
+    // 2. 池塘/岛屿空间布局变化时原地更新地形、大洋与 3D 岛屿（零 WebGL 重建；跳过首屏挂载重复执行）
     useEffect(() => {
       const eng = engineRef.current
       if (!eng) return
+      if (eng.appliedLayoutSignature === layoutSignature) return
+      eng.appliedLayoutSignature = layoutSignature
 
-      eng.terrain.mesh.visible = terrainIslands.length > 0
+      eng.terrain.mesh.visible = terrainIslands.length > 0 || activeFisheryKey === 'xisha'
       eng.terrain.updateIslands(terrainIslands, activeBiome)
       eng.ocean.setIslands(terrainIslands)
 
@@ -2536,19 +2651,15 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       eng.lagoonLife = createLagoonLifeSystem(islands, eng.mats, activeFisheryKey)
       eng.scene.add(eng.lagoonLife.group)
 
-      // 同步重建西沙玻璃海专属 3D 海底珊瑚世界与中深层热带鱼群
+      // 释放过期海底世界缓存；仅在当前处于西沙潜水状态时立即重建，水面状态留待下次潜入再按需构建
       if (eng.underwaterWorld) {
         eng.scene.remove(eng.underwaterWorld.group)
         eng.underwaterWorld.dispose()
         eng.underwaterWorld = null
+        eng.underwaterLayoutSignature = ''
       }
-      if (activeFisheryKey === 'xisha') {
-        eng.underwaterWorld = createXishaUnderwaterWorld(
-          terrainIslands,
-          eng.mats,
-          eng.underwaterOptics.applyToMaterial,
-        )
-        eng.scene.add(eng.underwaterWorld.group)
+      if (activeFisheryKey === 'xisha' && diveActiveRef.current) {
+        ensureUnderwaterWorldReady(eng, terrainIslands, layoutSignature)
       }
 
       syncAnglersAndDecorNow()
@@ -2624,11 +2735,17 @@ export const Atoll3DView = forwardRef<Atoll3DViewHandle, Atoll3DViewProps>(
       eng.requestImmediateRender()
     }, [sceneKey, isFishingScene, activeScene.kind, activeBiome, islands, terrainIslands, ponds.length])
 
-    // 3. 钓手编队、实时阶段、海岛装扮与归属浮标统一按顺序增量同步（先同步钓手锚点再同步浮标）
+    // 3. 钓手编队、实时阶段、海岛装扮与归属浮标统一按顺序增量同步（先同步钓手锚点再同步浮标；跳过首屏重复同步）
     useEffect(() => {
+      const eng = engineRef.current
+      if (!eng) return
+      if (!eng.initialSyncConsumed) {
+        eng.initialSyncConsumed = true
+        return
+      }
       syncAnglersAndDecorNow()
       syncBobbersNow()
-      engineRef.current?.requestImmediateRender()
+      eng.requestImmediateRender()
     }, [activeFisheryKey, ponds, pondStats, hookedByPond, activePondId, mood, decorateMode, selectedDecorSlotId, layoutSignature])
 
     const firstEmptyBuildSlot = useMemo(

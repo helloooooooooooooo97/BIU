@@ -3638,6 +3638,14 @@ export function createXishaUnderwaterWorld(
   return {
     group: root,
     update(time, dt, { diverPos, isDiving, underwaterBlend, mood }) {
+      // 非潜水且位于海面之上时立即隐藏整棵海底场景树并跳过所有鱼群矩阵/地形查询/GPU 上传
+      const underwaterActive = isDiving || underwaterBlend > 0.005
+      if (!underwaterActive) {
+        if (root.visible) root.visible = false
+        return
+      }
+      if (!root.visible) root.visible = true
+
       // 1. 摇曳海草、海带林、海葵与大海扇（含 GPU 海草地被微流时间同步）
       seagrassTimeUniform.value = time
       for (let i = 0; i < swayPlants.length; i += 1) {

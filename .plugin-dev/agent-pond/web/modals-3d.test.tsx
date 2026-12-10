@@ -345,6 +345,21 @@ describe('BIU Island modal accessibility (useModalA11y)', () => {
     expect(atoll3dSrc).toContain('prefers-reduced-motion: reduce')
     expect(atoll3dSrc).toContain('computeNextAdaptiveDpr')
   })
+
+  it('defers Xisha underwater world creation & rendering until diving and guards against duplicate mount rebuilds', () => {
+    const webDir = resolve(import.meta.dirname)
+    const atoll3dSrc = readFileSync(resolve(webDir, 'atoll3d-view.tsx'), 'utf8')
+
+    // Underwater world must be lazily created via ensureUnderwaterWorldReady rather than eagerly on surface mount
+    expect(atoll3dSrc).toContain('ensureUnderwaterWorldReady')
+    expect(atoll3dSrc).toContain('if (initFisheryKey === \'xisha\' && diveActiveRef.current)')
+    expect(atoll3dSrc).toContain('if (activeFisheryKey === \'xisha\' && diveActiveRef.current)')
+    expect(atoll3dSrc).toContain('engine.underwaterWorld.group.visible = false')
+
+    // Layout & sync effects must skip redundant duplicate execution on initial mount
+    expect(atoll3dSrc).toContain('if (eng.appliedLayoutSignature === layoutSignature) return')
+    expect(atoll3dSrc).toContain('if (!eng.initialSyncConsumed)')
+  })
 })
 
 describe('computeNextAdaptiveDpr', () => {
