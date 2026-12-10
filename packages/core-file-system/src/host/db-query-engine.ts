@@ -779,6 +779,41 @@ export class DatabaseQueryEngine {
     }
   }
 
+  /** 为筛选条件中涉及的多值/人员标签属性按需预热持久化倒排表 `tag_group_values`，支撑全 SQL 下推过滤。 */
+  private ensureFilterGroupIndexes(collectionPath: string, filter?: Record<string, unknown>) {
+    if (!filter) return
+    const candidates = new Set<string>()
+    const collectField = (field: string) => {
+      const parsed = parseTagFlatColumnKey(field)
+      if (!parsed) return
+      const spec = this.host.tags
+        .get(parsed.packId)
+        ?.fields.find((item) => item.key === parsed.fieldKey && !item.deleted)
+      const strategy = spec ? strategyForField(spec) : null
+      if (
+        strategy &&
+        ['multi-select', 'multi-ref', 'person', 'tag'].includes(strategy.kind)
+      ) {
+        candidates.add(field)
+      }
+    }
+    const walkTree = (node: unknown) => {
+      if (!node || typeof node !== 'object' || Array.isArray(node)) return
+      const rec = node as { kind?: unknown; field?: unknown; children?: unknown }
+      if (typeof rec.field === 'string') collectField(rec.field)
+      if (Array.isArray(rec.children)) {
+        for (const child of rec.children) walkTree(child)
+      }
+    }
+    for (const key of Object.keys(filter)) {
+      if (key === '$tree') walkTree(filter.$tree)
+      else if (!key.startsWith('$')) collectField(key)
+    }
+    for (const field of candidates) {
+      this.host.tags.ensureGroupIndex(collectionPath, field)
+    }
+  }
+
   async attributeGroups(path: string, field: string, filter?: Record<string, unknown>, q = '') {
     // 含时间粒度后缀（如 ::day / ::month）或非离散属性（datetime / number / boolean 等）
     // 由前端分组策略生成时间/数值桶，绝不走按原始值聚合的 attributeGroups，避免把全部记录折叠进「未填」。
@@ -811,11 +846,8 @@ export class DatabaseQueryEngine {
     const auth = this.host.authorization()
     const actor = auth?.currentActor()
     const tagId = typeof liveFilter.tag === 'string' && liveFilter.tag !== '' ? liveFilter.tag : undefined
-    // 仅单值离散字段（select / ref）可直接按 tag_attr_index.val_text 做 SQL GROUP BY；
-    // multi-select / multi-ref / person / tag 需按策略拆分多值，走 tags.attributeGroups。
-    const canSqlGroupPushdown =
-      Boolean(spec.groupPage) && (tagStrategy.kind === 'select' || tagStrategy.kind === 'ref')
-    if (canSqlGroupPushdown && spec.groupPage) {
+    const isMultiGroupKind = ['multi-select', 'multi-ref', 'person', 'tag'].includes(tagStrategy.kind)
+    if (spec.groupPage) {
       let groupIds: string[] | undefined = ids?.length ? ids : undefined
       let canPushdown = !auth || !actor
       if (!canPushdown) {
@@ -834,6 +866,10 @@ export class DatabaseQueryEngine {
         }
       }
       if (canPushdown) {
+        if (isMultiGroupKind) {
+          this.host.tags.ensureGroupIndex(spec.path, field)
+        }
+        this.ensureFilterGroupIndexes(spec.path, liveFilter)
         const pushed = await spec.groupPage({
           field,
           ids: groupIds,
@@ -1033,6 +1069,7 @@ export class DatabaseQueryEngine {
         const pageFilter = treeRootField
           ? { ...(liveFilter ?? {}), $treeRoot: treeRootField }
           : liveFilter
+        this.ensureFilterGroupIndexes(spec.path, pageFilter)
         const pushed = await spec.listPage({
           ids: pushdownIds,
           q,

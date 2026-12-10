@@ -4438,7 +4438,7 @@ test('db.list includes banner only when explicitly requested via columns', async
   })
 })
 
-test('attributeGroups returns null for datetime/grain tag fields, maps SQL groupPage count to total, and falls back for multi-select', async () => {
+test('attributeGroups returns null for datetime/grain tag fields, maps SQL groupPage count to total, and pre-warms tag_group_values for multi-select & person SQL pushdown', async () => {
   const ctx = new Context()
   const db = new DatabaseService(ctx)
   const rows: DbRecord[] = [
@@ -4446,7 +4446,8 @@ test('attributeGroups returns null for datetime/grain tag fields, maps SQL group
     { id: 'p2', title: 'Commit 2' },
     { id: 'p3', title: 'No date' },
   ]
-  let groupPageCalls = 0
+  const groupPageFields: string[] = []
+  const listPageFields: string[] = []
   db.register({
     id: 'pages',
     path: '/pages',
@@ -4461,14 +4462,41 @@ test('attributeGroups returns null for datetime/grain tag fields, maps SQL group
     list: () => [...rows],
     get: (id) => rows.find((r) => r.id === id) ?? null,
     groupPage: (q) => {
-      groupPageCalls += 1
+      groupPageFields.push(q.field)
       if (q.field === 'tag::tag-10::类型') {
         return [
           { key: '功能优化', count: 2 },
           { key: '', count: 1 },
         ]
       }
-      return [{ key: '', count: 3 }]
+      if (q.field === 'tag::tag-10::模块') {
+        // Verify tag_group_values index has been materialized before SQL groupPage runs
+        const indexed = db.tags.ensure().prepare(
+          `SELECT value AS key, COUNT(*) AS count FROM tag_group_values WHERE collection = '/pages' AND field = ? GROUP BY value ORDER BY value`,
+        ).all(q.field) as Array<{ key: string; count: number }>
+        return [...indexed, { key: '', count: 1 }]
+      }
+      if (q.field === 'tag::tag-10::负责人') {
+        const indexed = db.tags.ensure().prepare(
+          `SELECT value AS key, COUNT(*) AS count FROM tag_group_values WHERE collection = '/pages' AND field = ? GROUP BY value ORDER BY value`,
+        ).all(q.field) as Array<{ key: string; count: number }>
+        return [...indexed, { key: '', count: 1 }]
+      }
+      return null
+    },
+    listPage: (q) => {
+      for (const k of Object.keys(q.filter ?? {})) {
+        if (k.startsWith('tag::')) listPageFields.push(k)
+      }
+      const wantPerson = q.filter?.['tag::tag-10::负责人']
+      if (typeof wantPerson === 'string') {
+        const hits = db.tags.ensure().prepare(
+          `SELECT record_id FROM tag_group_values WHERE collection = '/pages' AND field = 'tag::tag-10::负责人' AND value = ? ORDER BY record_id`,
+        ).all(wantPerson) as Array<{ record_id: string }>
+        const matched = hits.map((h) => rows.find((r) => r.id === h.record_id)!).filter(Boolean)
+        return { rows: matched, total: matched.length }
+      }
+      return null
     },
   })
 
@@ -4479,25 +4507,46 @@ test('attributeGroups returns null for datetime/grain tag fields, maps SQL group
       { key: '类型', type: 'select' },
       { key: '提交时间', type: 'datetime' },
       { key: '模块', type: 'multi-select' },
+      { key: '负责人', type: 'person' },
     ],
   })
   db.tags.writeRecordTag(
     '/pages',
     'p1',
-    { tags: ['tag-10'], values: { 'tag-10': { 类型: '功能优化', 提交时间: 1796909068000, 模块: ['web', 'host'] } } },
+    {
+      tags: ['tag-10'],
+      values: {
+        'tag-10': {
+          类型: '功能优化',
+          提交时间: 1796909068000,
+          模块: ['web', 'host'],
+          负责人: [{ kind: 'user', accountId: 'acc_1', name: '97' }, { kind: 'agent', sessionId: 's1', name: '小助手' }],
+        },
+      },
+    },
     'Commit 1',
   )
   db.tags.writeRecordTag(
     '/pages',
     'p2',
-    { tags: ['tag-10'], values: { 'tag-10': { 类型: '功能优化', 提交时间: 1796809068000, 模块: ['host'] } } },
+    {
+      tags: ['tag-10'],
+      values: {
+        'tag-10': {
+          类型: '功能优化',
+          提交时间: 1796809068000,
+          模块: ['host'],
+          负责人: [{ kind: 'user', accountId: 'acc_1', name: '97' }],
+        },
+      },
+    },
     'Commit 2',
   )
 
   // 1. Datetime tag field (with or without ::day grain) must return { groups: null } without invoking spec.groupPage
   assert.deepEqual(await db.attributeGroups('/pages', 'tag::tag-10::提交时间::day'), { groups: null })
   assert.deepEqual(await db.attributeGroups('/pages', 'tag::tag-10::提交时间'), { groups: null })
-  assert.equal(groupPageCalls, 0)
+  assert.deepEqual(groupPageFields, [])
 
   // 2. Single-value select tag field uses spec.groupPage and normalizes { count } -> { total }
   assert.deepEqual(await db.attributeGroups('/pages', 'tag::tag-10::类型'), {
@@ -4506,9 +4555,8 @@ test('attributeGroups returns null for datetime/grain tag fields, maps SQL group
       { key: '', total: 1 },
     ],
   })
-  assert.equal(groupPageCalls, 1)
 
-  // 3. Multi-select tag field skips SQL groupPage and splits multi-value buckets via tags.attributeGroups
+  // 3. Multi-select & person tag fields pre-warm tag_group_values and push down to spec.groupPage
   assert.deepEqual(await db.attributeGroups('/pages', 'tag::tag-10::模块'), {
     groups: [
       { key: 'host', total: 2 },
@@ -4516,5 +4564,19 @@ test('attributeGroups returns null for datetime/grain tag fields, maps SQL group
       { key: '', total: 1 },
     ],
   })
-  assert.equal(groupPageCalls, 1)
+  assert.deepEqual(await db.attributeGroups('/pages', 'tag::tag-10::负责人'), {
+    groups: [
+      { key: 's1', total: 1 },
+      { key: 'user:acc_1', total: 2 },
+      { key: '', total: 1 },
+    ],
+  })
+  assert.deepEqual(groupPageFields, ['tag::tag-10::类型', 'tag::tag-10::模块', 'tag::tag-10::负责人'])
+
+  // 4. db.list with person filter pre-warms tag_group_values and pushes down to spec.listPage
+  const personList = await db.list('/pages', { 'tag::tag-10::负责人': 'user:acc_1' })
+  assert.equal(personList.kind, 'collection')
+  if (personList.kind !== 'collection') return
+  assert.deepEqual(personList.items.map((r) => r.id), ['p1', 'p2'])
+  assert.deepEqual(listPageFields, ['tag::tag-10::负责人'])
 })
