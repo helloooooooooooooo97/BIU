@@ -1158,6 +1158,9 @@ function PageDocEditor({
   if (status === 'failed') return <RecordEditorFailed onRetry={onRetry} />
   if (!editor) return <div className="page-editor" data-testid="page-editor-pending" />
 
+  const showEmptyImportBar =
+    docEmpty && !editorFocused && !inlineEditTarget && !source && present === 'doc' && writable !== false && status === 'ready'
+
   return (
     <div
       ref={hostRef}
@@ -1265,6 +1268,7 @@ function PageDocEditor({
             className="page-editor-doc"
             data-doc-windowed={windowMetrics.active ? '1' : '0'}
             data-doc-total-blocks={windowMetrics.active ? String(windowMetrics.totalBlocks) : undefined}
+            data-empty-import={showEmptyImportBar ? '1' : undefined}
             hidden={present === 'table'}
             onClick={onDocCommentClick}
           >
@@ -1277,7 +1281,7 @@ function PageDocEditor({
               />
             ) : null}
             <EditorContent editor={editor} />
-            {docEmpty && !editorFocused && !inlineEditTarget && !source && present === 'doc' && writable !== false && status === 'ready' ? (
+            {showEmptyImportBar ? (
               <EmptyPageImportBar editor={editor} resourcePath={path || undefined} onAskAi={startInlineEditFromSelection} />
             ) : null}
             {windowMetrics.active && windowMetrics.afterHeight > 0 ? (

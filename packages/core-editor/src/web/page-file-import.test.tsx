@@ -347,6 +347,8 @@ test('RecordEditor hides EmptyPageImportBar when cursor enters editor body or us
   )
 
   await view.findByTestId('page-empty-import')
+  const docEl = view.container.querySelector('.page-editor-doc') as HTMLElement
+  assert.equal(docEl.getAttribute('data-empty-import'), '1')
   const prose = view.container.querySelector('.ProseMirror') as HTMLElement
   assert.ok(prose, 'ProseMirror DOM exists')
 
@@ -354,11 +356,13 @@ test('RecordEditor hides EmptyPageImportBar when cursor enters editor body or us
   fireEvent.focus(prose)
   await waitFor(() => {
     assert.equal(view.queryByTestId('page-empty-import') === null, true)
+    assert.equal(docEl.getAttribute('data-empty-import'), null)
   })
 
   // Blurring back out while still completely empty restores it
   fireEvent.blur(prose)
   await view.findByTestId('page-empty-import')
+  assert.equal(docEl.getAttribute('data-empty-import'), '1')
 
   // Typing even a single space hides it permanently (even after blurring out)
   const live = getLivePageEditor()
