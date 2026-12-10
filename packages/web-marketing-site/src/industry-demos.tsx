@@ -49,14 +49,14 @@ function DemoShell({
   )
 }
 
-/** 01 科技与互联网：架构拓扑画板 → 后端接口探针 → 审批扩容 → 任务看板自动建单 */
+/** 01 科技与互联网：架构拓扑画板 → 后端接口探针 → 审批扩容 → 故障复盘表自动记录 */
 function TechOpsDemo({ locale }: { locale: Locale }) {
   const zh = locale === 'zh'
   const [activeNode, setActiveNode] = useState<'gateway' | 'worker' | 'db'>('worker')
   const [workers, setWorkers] = useState(8)
   const [pendingApproval, setPendingApproval] = useState(false)
   const [samples, setSamples] = useState([210, 290, 440, 710, 918])
-  const [tasks, setTasks] = useState<Array<{ title: string; owner: string; status: string }>>(() => [
+  const [records, setRecords] = useState<Array<{ title: string; owner: string; status: string }>>(() => [
     {
       title: zh ? '排查订单回调积压原因' : 'Investigate payment callback lag',
       owner: '@SRE-Agent',
@@ -78,11 +78,11 @@ function TechOpsDemo({ locale }: { locale: Locale }) {
     setWorkers(16)
     setPendingApproval(false)
     setSamples((prev) => [...prev.slice(-5), 168])
-    setTasks((prev) => [
+    setRecords((prev) => [
       {
         title: zh ? '根因复盘：为 commit 8f21a 新增查询字段补充索引' : 'Postmortem: add index for commit 8f21a slow query',
         owner: '@DBA-Agent',
-        status: zh ? '自动创建' : 'Auto-created',
+        status: zh ? '自动记录' : 'Auto-logged',
       },
       ...prev,
     ])
@@ -97,21 +97,21 @@ function TechOpsDemo({ locale }: { locale: Locale }) {
   return (
     <DemoShell
       path="BIU / order-gateway-incident"
-      replaces={zh ? '原本需要：Miro 白板 + Postman 监控 + iTerm2 终端 + Jira 看板 → 现在：BIU 同一页' : 'Replaces: Miro + Postman + Terminal + Jira → One BIU Page'}
-      backendTag={zh ? '后端能力：内网探针 · 审批流 · 自动建单' : 'Backend: Internal Probe · Approval Gate · Auto-Task'}
+      replaces={zh ? '原本需要：Miro 白板 + Postman 监控 + iTerm2 终端 + 故障台账 → 现在：BIU 同一页' : 'Replaces: Miro + Postman + Terminal + Issue Tracker → One BIU Page'}
+      backendTag={zh ? '后端能力：内网探针 · 审批流 · 自动记账' : 'Backend: Internal Probe · Approval Gate · Auto-Log'}
       sharedState={[
         [zh ? '选中节点' : 'Node', NODES.find((n) => n.id === activeNode)!.label],
         [zh ? 'Worker 并发' : 'Workers', `x${workers}`],
         [zh ? '实时 P99' : 'Live P99', `${nodeLatency}ms`],
-        [zh ? '看板任务数' : 'Tasks', `${tasks.length}`],
+        [zh ? '复盘记录' : 'Records', `${records.length}`],
       ]}
       title={zh ? '线上故障应急与复盘页' : 'Incident Triage & Postmortem Page'}
       subtitle={zh
-        ? '在上方架构画板点击节点，下方接口探针自动切换目标；批准扩容后，画板节点由红转绿、延迟曲线回落，底部任务看板同步自动新增复盘任务。'
-        : 'Click a node on the topology board to target the backend probe; approving scale-up turns the node green, drops latency, and creates a postmortem task automatically.'}
+        ? '在上方架构画板点击节点，下方接口探针自动切换目标；批准扩容后，画板节点由红转绿、延迟曲线回落，底部故障复盘表同步自动新增复盘记录。'
+        : 'Click a node on the topology board to target the backend probe; approving scale-up turns the node green, drops latency, and logs a postmortem record automatically.'}
       whyNotEmbed={zh
-        ? '为什么不是 iframe 嵌入：四个插件读写同一份页面共享状态——点击架构图会切换探针目标，审批扩容会同时更新拓扑状态、延迟图与任务看板。'
-        : 'Why this beats iframe embeds: all four plugins share live page state—clicking the diagram targets the probe, and approving scale-up updates topology, latency, and tasks together.'}
+        ? '为什么不是 iframe 嵌入：多个插件读写同一份页面共享状态——点击架构图会切换探针目标，审批扩容会同时更新拓扑状态、延迟图与故障复盘表。'
+        : 'Why this beats iframe embeds: all plugins share live page state—clicking the diagram targets the probe, and approving scale-up updates topology, latency, and the incident table together.'}
     >
       <section className="site-dp-block">
         <header className="site-dp-block-head">
@@ -174,19 +174,19 @@ function TechOpsDemo({ locale }: { locale: Locale }) {
 
         <section className="site-dp-block">
           <header className="site-dp-block-head">
-            <strong>{zh ? '③ 任务看板（扩容审批后自动建单）' : '3. Task Board (auto-updated on approval)'}</strong>
+            <strong>{zh ? '③ 故障复盘表（扩容审批后自动记录）' : '3. Incident Log Table (auto-updated on approval)'}</strong>
             <span className="site-dp-plugin-tag">{zh ? '共享数据联动' : 'Live Synced'}</span>
           </header>
           <table className="site-dp-table">
             <thead>
               <tr>
-                <th>{zh ? '任务' : 'Task'}</th>
+                <th>{zh ? '事项' : 'Item'}</th>
                 <th>{zh ? '负责人' : 'Owner'}</th>
                 <th>{zh ? '状态' : 'Status'}</th>
               </tr>
             </thead>
             <tbody>
-              {tasks.map((t, i) => (
+              {records.map((t, i) => (
                 <tr key={i}>
                   <td>{t.title}</td>
                   <td>{t.owner}</td>

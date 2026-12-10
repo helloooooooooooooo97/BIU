@@ -87,7 +87,7 @@ export const BLOG_POSTS: BlogPost[] = [
           'If we stop patching legacy interfaces and design a software medium built simultaneously for people and agents, three hard requirements emerge:',
           'First, one shared state with two native surfaces: an intuitive interactive UI for humans, and structured records plus explicit actions for agents—without routing through screenshots.',
           'Second, real backend capabilities: real work is not a throwaway HTML card. It runs isolated code sandboxes, opens real PTY terminals, probes internal endpoints, scrapes competitor prices on a schedule, or indexes local PDFs without cloud upload.',
-          'Third, a shared boundary across distinct categories of software: real jobs span three or four tools—a pricing engine, a contract, and a schedule, or a topology diagram, a probe, and a task board. They belong in one bounded container sharing live state so one edit converges everywhere.',
+          'Third, a shared boundary across distinct categories of software: real jobs span three or four tools—a pricing engine, a contract, and a schedule, or a topology diagram, a probe, and an incident ledger. They belong in one bounded container sharing live state so one edit converges everywhere.',
         ],
       },
       {
@@ -146,8 +146,8 @@ export const BLOG_POSTS: BlogPost[] = [
         heading: 'Compose: how multiple programs work together',
         body: [
           'SaaS tools rely on webhooks, glue scripts, or isolated iframes. Composing N SaaS products means maintaining N brittle integrations where any vendor schema change breaks the chain.',
-          'In Page as a Service, blocks on the same page natively read and write the same state. Pages, tasks, plugins, and sessions all share one set of operations, differing only by path:',
-          { code: 'db_list   /tasks\ndb_read   /pages/<id>\ndb_update /editor-blocks/<pageId>::<blockId>' },
+          'In Page as a Service, blocks on the same page natively read and write the same state. Pages, blocks, plugins, and sessions all share one set of operations, differing only by path:',
+          { code: 'db_list   /pages\ndb_read   /pages/<id>\ndb_update /editor-blocks/<pageId>::<blockId>' },
           'Composition stops being an integration project and becomes placing blocks on the same page.',
         ],
       },
@@ -196,7 +196,7 @@ export const BLOG_POSTS: BlogPost[] = [
           'In BIU’s plugin architecture, a plugin’s backend service does not need to run inside BIU at all. It can be an existing internal microservice, a standalone Python or Go engine, or the public/private API of Apifox, GitHub, Stripe, Sentry, Snowflake, or an enterprise ERP.',
           'What a BIU plugin constructs is a razor-thin frontend projection—a Slice—that samples only the exact 5% of capability and UI required by the current page and embeds it as a native block:',
           {
-            code: 'Legacy Monolith Workflow (forced to absorb 95% irrelevant UI every time):\n  Release Doc ──switch──▶ Full Apifox (100 menus)   ──screenshot──▶ Back to Doc (dead text)\n              ──switch──▶ Full Sentry (50 panels)   ──paste URL───▶ Back to Doc (rots fast)\n              ──switch──▶ Full Jira (heavy forms)\n\nApplication Slicing (Backends stay put; frontend slices recompose on one page):\n  [Apifox / Internal API]  ◀── Slice block: 3 core endpoints + one-click assertions\n  [Sentry Backend]         ◀── Slice block: 10-minute error-rate sparkline           ──▶ One BIU Page\n  [BIU Task Table]         ◀── Built-in block: auto-create regression tickets on fail',
+            code: 'Legacy Monolith Workflow (forced to absorb 95% irrelevant UI every time):\n  Release Doc ──switch──▶ Full Apifox (100 menus)   ──screenshot──▶ Back to Doc (dead text)\n              ──switch──▶ Full Sentry (50 panels)   ──paste URL───▶ Back to Doc (rots fast)\n              ──switch──▶ Full Jira (heavy forms)\n\nApplication Slicing (Backends stay put; frontend slices recompose on one page):\n  [Apifox / Internal API]  ◀── Slice block: 3 core endpoints + one-click assertions\n  [Sentry Backend]         ◀── Slice block: 10-minute error-rate sparkline           ──▶ One BIU Page\n  [BIU Structured Table]   ◀── Built-in block: auto-log regression records on fail',
           },
           'The cognitive tax disappears. Inside that release page, you never navigate Apifox’s folder tree or dig through unrelated mock rules; you see only the three endpoints that matter here, their payloads, a Run button, and live assertions. Software stops arriving as a vendor-packaged monolith and starts arriving as a slice shaped around the task.',
         ],
@@ -227,7 +227,7 @@ export const BLOG_POSTS: BlogPost[] = [
         heading: 'Why slicing is a force multiplier for agents',
         body: [
           'Point an AI agent at the full UI of Apifox, Jira, and a cloud console, and it either burns vision tokens guessing pixel coordinates or drowns in eighty overlapping MCP tool schemas.',
-          'Point an agent at a page of recomposed application slices, and it sees a minimal, task-scoped action surface alongside persisted structured snapshots. It reads `status` and `latencyMs` directly from `lastSnapshot`, correlates them with the Sentry slice on the same page, and decides within milliseconds whether to approve rollout or open a rollback task—without ever touching the irrelevant 95% of the underlying monoliths.',
+          'Point an agent at a page of recomposed application slices, and it sees a minimal, task-scoped action surface alongside persisted structured snapshots. It reads `status` and `latencyMs` directly from `lastSnapshot`, correlates them with the Sentry slice on the same page, and decides within milliseconds whether to approve rollout or log a rollback record—without ever touching the irrelevant 95% of the underlying monoliths.',
           'Bloated SaaS will not vanish overnight; it will recede into the backend as specialized service engines while lightweight, snapshotable slices recompose on the page.',
         ],
       },
@@ -420,7 +420,7 @@ export const BLOG_POSTS: BlogPost[] = [
           'Underneath the editor, a BIU page is not an opaque Markdown string overwritten wholesale on every edit. It is a triad—**document AST, structured block records, and page properties**—persisted in standard SQLite (`.biu/biu.sqlite`), with every state transition appended chronologically to `.biu/events.log`.',
           'In the document body, a block holds only a lightweight reference; its structured state lives in `editor_blocks` keyed globally by `pageId::blockId` and is automatically indexed across pages by plugin type:',
           {
-            code: 'Local workspace directory (.biu/)\n  ├── biu.sqlite\n  │     ├── pages          { id, title, props: JSON, bodyAst, updatedAt }\n  │     ├── editor_blocks  { key: "<pageId>::<blockId>", kind, plugin, data: JSON }\n  │     ├── plugins        { id, manifest, webEntry, hostEntry, schema, blurb }\n  │     └── tasks / ...    Other domain tables (sharing the exact same read/write primitives)\n  ├── assets/              Original images, PDFs, audio, and video (content-addressed)\n  ├── skills/              Human-readable Markdown skill specs on disk\n  └── events.log           Append-only state transition stream (replay, debugging, audit)',
+            code: 'Local workspace directory (.biu/)\n  ├── biu.sqlite\n  │     ├── pages          { id, title, props: JSON, bodyAst, updatedAt }\n  │     ├── editor_blocks  { key: "<pageId>::<blockId>", kind, plugin, data: JSON }\n  │     ├── plugins        { id, manifest, webEntry, hostEntry, schema, blurb }\n  │     └── tags / ...     Other domain tables (sharing the exact same read/write primitives)\n  ├── assets/              Original images, PDFs, audio, and video (content-addressed)\n  ├── skills/              Human-readable Markdown skill specs on disk\n  └── events.log           Append-only state transition stream (replay, debugging, audit)',
           },
           'Three strong engineering properties fall directly out of this layout. First, **natural namespace isolation**: two pages can both contain a `quote-1` block (`page-nova::quote-1` and `page-northwind::quote-1`) with zero state collision. Second, **zero-setup cross-page aggregation**: inserting a `valuation-card` block across fifty diligence memos automatically yields a queryable table filtered by `kind = "valuation-card"`. Third, **single source of truth for humans and agents**: React plugins and agent tool calls read and write the exact same rows and paths.',
         ],
@@ -500,7 +500,7 @@ export const BLOG_POSTS: BlogPost[] = [
             code: '1. Constant Action Surface   Five universal verbs: db_list / db_read / db_update / db_create / db_action\n2. Self-Describing Blurbs    Every table & plugin ships Schema + plain-language Blurb—zero hardcoded prompts\n3. Page-Scoped Boundary      Writes stay contained to one pageId, capping blast radius by construction\n4. Explicit @ Referencing    Users attach exact pages, tables, and skills per turn—no stale chat dumps\n5. Approval & Audit Gates    Sensitive backend actions pause for sign-off and log to append-only events.log',
           },
           'The quiet hero is layer 2—**Blurb**. Conventional databases expose cryptic column names that force models to guess; in BIU, every table and plugin carries plain-language guidance explaining what it stores, how fields relate, and which actions require approval. Whether a workspace holds five plugins or fifty specialized industry plugins, the agent’s tool surface remains O(1).',
-          { diagram: 'atoms', caption: 'Six primitives combine into tasks, pages, plugins, sessions, and skills—keeping the agent’s action surface constant at O(1).' },
+          { diagram: 'atoms', caption: 'Six primitives combine into pages, blocks, plugins, sessions, and skills—keeping the agent’s action surface constant at O(1).' },
         ],
       },
       {
@@ -573,7 +573,7 @@ export const BLOG_POSTS: BlogPost[] = [
         body: [
           'If Build is about supply and Store is about memory, Compose is where economic value actually clears. McKinsey’s $2.6–4.4 trillion annual generative AI estimate [6] depends on AI executing multi-step work across real business context—not answering isolated trivia.',
           'Yet today’s software stack is an integration tax machine. With 897 apps per enterprise and only 29% connected [5], Harvard Business Review found employees toggle between applications roughly 1,200 times a day, burning 9% of their annual working time just regaining focus [10]—another 100-million-worker drag. Glue scripts and webhooks break silently; iframe embeds trap tools behind glass walls.',
-          'When distinct categories of software—whiteboards, code sandboxes, pricing engines, task boards—live as plugins sharing one page state, composition stops being an IT integration project. A single structured update converges across every tool on the page, and referencing a page with `@` hands an agent the complete, live truth in one shot.',
+          'When distinct categories of software—whiteboards, code sandboxes, pricing engines, structured databases—live as plugins sharing one page state, composition stops being an IT integration project. A single structured update converges across every tool on the page, and referencing a page with `@` hands an agent the complete, live truth in one shot.',
         ],
       },
       {
@@ -779,19 +779,19 @@ export const BLOG_POSTS: BlogPost[] = [
         heading: 'Shared state instead of glue code',
         body: [
           'Conventional stacks try to bridge apps in two fragile ways: webhooks and sync scripts that silently break whenever a vendor alters a field or expires a token, or iframe embeds that sit side by side without sharing state.',
-          'BIU unifies the data layer underneath. Pages, blocks, tasks, plugins, and sessions are all structured tables accessed through one set of operations:',
-          { code: 'db_list   /tasks\ndb_read   /pages/<id>\ndb_update /editor-blocks/<pageId>::<blockId>' },
-          'Blocks on the same page read and write the same live state and page properties. On an incident-response page, selecting a failing node on the topology board automatically targets the backend endpoint probe; once a human approves scaling up workers, latency drops and the task board creates a postmortem card automatically. No webhooks, no sync lag—placing plugins on one page connects them.',
-          { diagram: 'atoms', caption: 'Six atoms combine into tasks, pages, plugins, sessions, and more. Adding a domain is simply another composition.' },
+          'BIU unifies the data layer underneath. Pages, blocks, plugins, sessions, and tags are all structured tables accessed through one set of operations:',
+          { code: 'db_list   /pages\ndb_read   /pages/<id>\ndb_update /editor-blocks/<pageId>::<blockId>' },
+          'Blocks on the same page read and write the same live state and page properties. On an incident-response page, selecting a failing node on the topology board automatically targets the backend endpoint probe; once a human approves scaling up workers, latency drops and the incident log table records a postmortem entry automatically. No webhooks, no sync lag—placing plugins on one page connects them.',
+          { diagram: 'atoms', caption: 'Six atoms combine into pages, blocks, plugins, sessions, and more. Adding a domain is simply another composition.' },
         ],
       },
       {
         heading: 'Agent context: reference instead of retell',
         body: [
           'In a world of separate applications, work context is scattered across documents, boards, spreadsheets, and chat histories. People bridge them from memory; an agent sees only what you paste. Give it too little and it guesses; dump everything in and key facts get buried in the middle [3].',
-          'In BIU, every object lives as structured data in one workspace, so you can reference exact pages, tables, or tasks with `@`. The agent reads bounded, live, structured context:',
-          { image: '/site/shot-agent.webp', alt: 'Typing @ in the conversation box lists pages and tasks from the workspace', caption: 'Type @ to bring pages and tasks directly into the context for this round.' },
-          'Agent outputs write back into the exact same system—updating page properties, editing blocks, creating tasks, or saving a skill—so people see results immediately and the next turn continues from live truth.',
+          'In BIU, every object lives as structured data in one workspace, so you can reference exact pages, component tables, or tags with `@`. The agent reads bounded, live, structured context:',
+          { image: '/site/shot-agent.webp', alt: 'Typing @ in the conversation box lists pages and tables from the workspace', caption: 'Type @ to bring pages and tables directly into the context for this round.' },
+          'Agent outputs write back into the exact same system—updating page properties, editing blocks, appending table records, or saving a skill—so people see results immediately and the next turn continues from live truth.',
         ],
       },
       {

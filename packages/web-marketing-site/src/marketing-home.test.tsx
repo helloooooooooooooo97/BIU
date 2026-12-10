@@ -1133,8 +1133,9 @@ test('场景页：六大行业卡片写明组合块，子页展示角色方案�
 test('产品页：每个板块配一张真实截图', () => {
   renderSite('/product')
   const images = Array.from(document.querySelectorAll('.site-block-media img'))
-  assert.ok(images.length >= 6)
+  assert.ok(images.length >= 5)
   assert.ok(images.every((img) => /^\/site\/shot-.+\.webp$/.test(img.getAttribute('src') ?? '')), '截图统一用 webp')
+  assert.ok(images.every((img) => img.getAttribute('src') !== '/site/shot-tasks.webp'), '已移除任务看板截图')
 
   const extend = document.querySelector('#ecosystem')!
   assert.equal(extend.querySelector('h2')?.textContent, 'Three open layers: Plugins, Skills, and MCP')

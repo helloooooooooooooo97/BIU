@@ -149,7 +149,7 @@ const HOME_COPY: Record<SiteLocale, HomeCopy> = {
         label: 'Data',
         image: '/site/demo-file-system.webp',
         size: [3840, 2160],
-        lead: 'Pages, conversations, tasks, and plugins all live in the same workspace with shared filters and views—and you can open them side by side.',
+        lead: 'Pages, conversations, tables, and plugins all live in the same workspace with shared filters and views—and you can open them side by side.',
         alt: 'BIU data with conversation and page tables open side by side in the same workspace',
       },
       {
@@ -336,7 +336,7 @@ const HOME_COPY: Record<SiteLocale, HomeCopy> = {
         label: '数据',
         image: '/site/demo-file-system.webp',
         size: [3840, 2160],
-        lead: '页面、对话、任务与插件均在同一工作区内统一管理，共用一致的筛选与视图体系，并支持分栏并排查阅。',
+        lead: '页面、对话、数据表与插件均在同一工作区内统一管理，共用一致的筛选与视图体系，并支持分栏并排查阅。',
         alt: 'BIU 数据：对话表和页面表在同一个工作区里分栏并排打开',
       },
       {

@@ -68,18 +68,18 @@ export const USE_CASES: UseCase[] = [
     slug: 'tech',
     index: '01',
     title: 'Tech & Software',
-    summary: 'Unify specifications, clickable prototypes, diagnostic terminals, and multi-agent task boards inside role-specific pages—eliminating constant context switching.',
+    summary: 'Unify specifications, clickable prototypes, diagnostic terminals, and structured tracking tables inside role-specific pages—eliminating constant context switching.',
     roleLabels: ['Product Manager', 'Software Engineer', 'Product Designer', 'Indie Developer'],
-    output: 'Live PRD & prototype · Executable runbook · Multi-agent board',
-    blocks: ['HTML', 'Excalidraw whiteboard', 'Page terminal', 'Code runner', 'Tasks'],
+    output: 'Live PRD & prototype · Executable runbook · Structured tracker',
+    blocks: ['HTML', 'Excalidraw whiteboard', 'Page terminal', 'Code runner', 'Tables'],
     roles: [
       {
         id: 'pm',
         role: 'Product Manager',
         pageTitle: 'v2.4 Checkout Redesign · PRD & Prototype Review',
-        summary: 'Keep requirements, flowcharts, clickable HTML prototypes, and stakeholder sign-off on one page—present full-screen and break down tasks in place.',
-        deliverTo: 'Share with engineering and stakeholders: review the clickable prototype in the meeting, then turn decisions directly into tasks.',
-        blocks: ['HTML', 'Excalidraw whiteboard', 'Table', 'Tasks'],
+        summary: 'Keep requirements, flowcharts, clickable HTML prototypes, and stakeholder sign-off on one page—present full-screen and track follow-ups in place.',
+        deliverTo: 'Share with engineering and stakeholders: review the clickable prototype in the meeting, then log decisions directly into the table.',
+        blocks: ['HTML', 'Excalidraw whiteboard', 'Table'],
         customPlugins: [
           { name: 'Option Voting & Review Card', body: 'Compare two UX directions side by side and record stakeholder votes directly on the spec.' },
           { name: 'Launch & Telemetry Checklist', body: 'Generate a verifiable QA and analytics checklist tied directly to the page requirements.' },
@@ -92,7 +92,7 @@ export const USE_CASES: UseCase[] = [
             ['Review Status', 'Ready for Eng Sign-off'],
             ['Target KPI', 'Conversion +4.5%'],
           ],
-          intro: 'Consolidate the two-step checkout into a single-page express flow. Review the target metrics and launch checklist below before breaking out engineering tasks.',
+          intro: 'Consolidate the two-step checkout into a single-page express flow. Review the target metrics and launch checklist below before logging engineering follow-ups.',
           blocks: [
             {
               kind: 'metrics',
@@ -118,7 +118,7 @@ export const USE_CASES: UseCase[] = [
               ],
             },
           ],
-          aiPrompt: 'Reviewed @CheckoutDropoffFeedback: moving invoice details to post-purchase removes two required fields. Would you like me to create the corresponding tasks on the board?',
+          aiPrompt: 'Reviewed @CheckoutDropoffFeedback: moving invoice details to post-purchase removes two required fields. Would you like me to add the corresponding items to the launch table?',
         },
       },
       {
@@ -127,7 +127,7 @@ export const USE_CASES: UseCase[] = [
         pageTitle: 'Order Timeout Triage · Executable Runbook',
         summary: 'Combine architecture diagrams, diagnostic scripts, a live terminal, and rollback checklists so on-call engineers run checks straight from the doc.',
         deliverTo: 'Built for on-call rotations and teammates: replace stale static wikis with a runbook that executes directly.',
-        blocks: ['Page terminal', 'Code runner', 'Browser', 'Tasks'],
+        blocks: ['Page terminal', 'Code runner', 'Browser', 'Table'],
         customPlugins: [
           { name: 'API Health & Probe Card', body: 'Keep key diagnostic endpoints and live responses inside the runbook for one-click checks.' },
           { name: 'Release & Rollback Checklist', body: 'Group migrations, feature flags, and rollback commands into one executable list.' },
@@ -173,7 +173,7 @@ export const USE_CASES: UseCase[] = [
     ],
     how: [
       { title: 'Docs, prototypes, and terminals in one page', body: 'Embed clickable HTML prototypes, runnable code blocks, and live terminals directly beside documentation.' },
-      { title: 'Coordinate people and agents on one board', body: 'Break work into task cards with owners and dependencies so agents work directly from the page context.' },
+      { title: 'Coordinate people and agents on shared tables', body: 'Track owners, status, and dependencies in structured tables so agents work directly from live page context.' },
       { title: 'Generate custom internal tools on demand', body: 'Have an agent build voting cards, QA checklists, or API testers directly into the page without maintaining separate apps.' },
     ],
     faq: [
@@ -844,7 +844,7 @@ const CAPABILITY_USE_CASES_EN = [
     index: '01',
     tag: 'Compose · Full-stack reactive plugins',
     title: 'Host multiple distinct tools on one page sharing live state',
-    body: 'Whiteboards, code sandboxes, real terminals, video timelines, pricing engines, and task boards are not isolated iframes. Every plugin on the page reads and writes the same page properties—one edit converges everywhere.',
+    body: 'Whiteboards, code sandboxes, real terminals, video timelines, pricing engines, and structured tables are not isolated iframes. Every plugin on the page reads and writes the same page properties—one edit converges everywhere.',
     example: 'Example: raising seats from 10 to 18 recalculates the quote, rewrites contract payment clauses word-for-word, and shifts milestones.',
   },
   {
@@ -897,14 +897,14 @@ const EXTENDED_USE_CASES_EN = [
     title: 'BOM cost sandboxes, QA checklists, and device triage manuals',
     replaces: 'Replaces: BOM Excel + Paper QA Sheets + Serial/SSH Terminal + Defect Log',
     body: 'Component price edits update unit margins instantly; line engineers run terminal diagnostics right inside the triage page while QA exceptions aggregate across production batches.',
-    blocks: ['Page Terminal', 'Table', 'AI BOM Calculator', 'Tasks'],
+    blocks: ['Page Terminal', 'Table', 'AI BOM Calculator'],
   },
   {
     tag: 'HR & Recruiting',
     title: 'Role scorecards, interview rubrics, and offer calculators',
     replaces: 'Replaces: Docs + Interview Forms + Comp Spreadsheet + Email Threads',
     body: 'Interviewers score candidates on one page that rolls into a comparison matrix automatically; recruiters tune level and equity splits live and share one link with hiring managers.',
-    blocks: ['Table', 'AI Interview Scorecard', 'AI Offer Calculator', 'Tasks'],
+    blocks: ['Table', 'AI Interview Scorecard', 'AI Offer Calculator'],
   },
   {
     tag: 'Personal Systems & Solo Services',
@@ -922,7 +922,7 @@ const USE_CASES_OVERVIEW_FAQ_EN: readonly [string, string][] = [
   ],
   [
     'Do I need to know how to code to use these use cases or custom plugins?',
-    'No. Built-in pages, tables, whiteboards, task boards, and ready-made plugins work out of the box. When you need a bespoke tool like a quote engine, rubric, or margin sandbox, describe the rules to the agent on the page and it builds it against your live data.',
+    'No. Built-in pages, tables, whiteboards, and ready-made plugins work out of the box. When you need a bespoke tool like a quote engine, rubric, or margin sandbox, describe the rules to the agent on the page and it builds it against your live data.',
   ],
   [
     'Do external clients or students have to install an app or sign up?',

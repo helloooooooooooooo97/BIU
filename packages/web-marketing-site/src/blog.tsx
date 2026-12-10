@@ -83,16 +83,16 @@ const ATOMS_COPY: Record<
   }
 > = {
   en: {
-    ariaLabel: 'Six atoms combine into tasks, pages, plugins, sessions, skills, and collections',
+    ariaLabel: 'Six atoms combine into pages, blocks, plugins, sessions, skills, and collections',
     atoms: ['path', 'table', 'record', 'schema', 'operation', 'blurb'],
-    entities: ['task', 'page', 'plugin', 'session', 'skill', 'collection'],
+    entities: ['page', 'block', 'plugin', 'session', 'skill', 'collection'],
     combine: 'combine',
     footer: 'One set: db_list / db_read / db_update / db_create',
   },
   zh: {
-    ariaLabel: '六种原子组合出任务、页面、插件、代理、技能、标签',
+    ariaLabel: '六种原子组合出页面、块、插件、代理、技能、标签',
     atoms: ['路径', '表', '记录', 'schema', '操作', 'blurb'],
-    entities: ['任务', '页面', '插件', '代理', '技能', '标签'],
+    entities: ['页面', '块', '插件', '代理', '技能', '标签'],
     combine: '组合',
     footer: '同一套 db_list / db_read / db_update / db_create',
   },
