@@ -290,6 +290,9 @@ export const zhCN = {
   'editor.conflictApplyMerged': '应用合并结果',
   'editor.conflictKeepLocal': '保留本地并覆盖',
   'editor.conflictTakeRemote': '采用远端最新',
+  'source.readOnlyPreview': '只读 Markdown 预览',
+  'source.copyMarkdown': '复制 Markdown',
+  'source.copied': '已复制',
 
   // Sandbox
   'sandbox.dragHeight': '拖动调整高度',

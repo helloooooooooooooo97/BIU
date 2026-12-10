@@ -27,14 +27,14 @@ export type IndexedDoc = {
   text: string
   /** ProseMirror doc position for each char index in `text`, or SEP_POS (-1) for block separators. */
   posMap: number[]
-  /** Top-level blockId owning each char index in `text` ('' for separators or unstamped blocks). */
+  /** Nearest addressable blockId owning each char index in `text` ('' for separators or unstamped blocks). */
   blockMap: string[]
 }
 
 type BlockSpanEntry = {
   node: PmNode
   pos: number
-  /** Approximate char offset in flattened text (exact when single-textblock top nodes). */
+  /** Exact char offset in flattened text where this block's first textblock starts. */
   charOffset: number
 }
 
@@ -46,44 +46,43 @@ registerWorkspaceCache('editor-comment-anchor', () => {
   blockIndexCache = new WeakMap()
 })
 
-function countNodeFlatChars(node: PmNode, state: { hasTextblock: boolean }): number {
-  if (node.isTextblock) {
-    let len = state.hasTextblock ? 1 : 0
-    state.hasTextblock = true
-    node.forEach((child) => {
-      if (child.isText && child.text) len += child.text.length
-      else if (child.isInline && child.isLeaf) len += 1
-    })
-    return len
-  }
-  if (node.isLeaf) return 0
-  let len = 0
-  node.forEach((child) => {
-    len += countNodeFlatChars(child, state)
-  })
-  return len
-}
-
 function getBlockIndex(doc: PmNode): Map<string, BlockSpanEntry> {
   const cached = blockIndexCache.get(doc)
   if (cached) return cached
   const map = new Map<string, BlockSpanEntry>()
-  const state = { hasTextblock: false }
+  let hasTextblock = false
   let charCursor = 0
-  doc.forEach((topNode, topPos) => {
-    const hadBefore = state.hasTextblock
-    const blockStartChar = charCursor + (hadBefore ? 1 : 0)
-    const id = nodeBlockId(topNode)
+
+  const walk = (node: PmNode, absPos: number) => {
+    const id = nodeBlockId(node)
+    const blockStartChar = charCursor + (hasTextblock ? 1 : 0)
     if (id && !map.has(id)) {
-      map.set(id, { node: topNode, pos: topPos, charOffset: blockStartChar })
+      map.set(id, { node, pos: absPos, charOffset: blockStartChar })
     }
-    charCursor += countNodeFlatChars(topNode, state)
+    if (node.isTextblock) {
+      if (hasTextblock) charCursor += 1
+      hasTextblock = true
+      node.forEach((child) => {
+        if (child.isText && child.text) charCursor += child.text.length
+        else if (child.isInline && child.isLeaf) charCursor += 1
+      })
+      return
+    }
+    if (node.isLeaf) return
+    const contentStart = absPos + 1
+    node.forEach((child, relPos) => {
+      walk(child, contentStart + relPos)
+    })
+  }
+
+  doc.forEach((topNode, topPos) => {
+    walk(topNode, topPos)
   })
   blockIndexCache.set(doc, map)
   return map
 }
 
-function indexSingleBlock(topNode: PmNode, topPos: number, blockId: string): IndexedDoc {
+function indexSingleBlock(rootNode: PmNode, rootPos: number, blockId: string): IndexedDoc {
   const chunks: string[] = []
   const posMap: number[] = []
   const blockMap: string[] = []
@@ -120,7 +119,7 @@ function indexSingleBlock(topNode: PmNode, topPos: number, blockId: string): Ind
       walk(child, contentStart + relPos)
     })
   }
-  walk(topNode, topPos)
+  walk(rootNode, rootPos)
 
   return { text: chunks.join(''), posMap, blockMap }
 }
@@ -133,40 +132,41 @@ export function indexDoc(doc: PmNode): IndexedDoc {
   const blockMap: string[] = []
   let hasTextblock = false
 
-  doc.forEach((topNode, topPos) => {
-    const blockId = nodeBlockId(topNode)
-    const walk = (node: PmNode, absPos: number) => {
-      if (node.isTextblock) {
-        if (hasTextblock) {
-          chunks.push('\n')
-          posMap.push(SEP_POS)
-          blockMap.push('')
-        }
-        hasTextblock = true
-        const contentStart = absPos + 1
-        node.forEach((child, relPos) => {
-          if (child.isText && child.text) {
-            chunks.push(child.text)
-            const base = contentStart + relPos
-            for (let i = 0; i < child.text.length; i += 1) {
-              posMap.push(base + i)
-              blockMap.push(blockId)
-            }
-          } else if (child.isInline && child.isLeaf) {
-            chunks.push('\ufffc')
-            posMap.push(contentStart + relPos)
-            blockMap.push(blockId)
-          }
-        })
-        return
+  const walk = (node: PmNode, absPos: number, inheritedBlockId: string) => {
+    const blockId = nodeBlockId(node) || inheritedBlockId
+    if (node.isTextblock) {
+      if (hasTextblock) {
+        chunks.push('\n')
+        posMap.push(SEP_POS)
+        blockMap.push('')
       }
-      if (node.isLeaf) return
+      hasTextblock = true
       const contentStart = absPos + 1
       node.forEach((child, relPos) => {
-        walk(child, contentStart + relPos)
+        if (child.isText && child.text) {
+          chunks.push(child.text)
+          const base = contentStart + relPos
+          for (let i = 0; i < child.text.length; i += 1) {
+            posMap.push(base + i)
+            blockMap.push(blockId)
+          }
+        } else if (child.isInline && child.isLeaf) {
+          chunks.push('\ufffc')
+          posMap.push(contentStart + relPos)
+          blockMap.push(blockId)
+        }
       })
+      return
     }
-    walk(topNode, topPos)
+    if (node.isLeaf) return
+    const contentStart = absPos + 1
+    node.forEach((child, relPos) => {
+      walk(child, contentStart + relPos, blockId)
+    })
+  }
+
+  doc.forEach((topNode, topPos) => {
+    walk(topNode, topPos, '')
   })
 
   const built = { text: chunks.join(''), posMap, blockMap }

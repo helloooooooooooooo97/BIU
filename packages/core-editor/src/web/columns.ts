@@ -318,7 +318,7 @@ export const columns = Node.create({
               mergedChildren.length > 0
                 ? mergedChildren
                 : [state.schema.nodes.paragraph!.create()]
-            nextCols.push(colType.create(null, finalMerged))
+            nextCols.push(colType.create(existing[targetCount - 1]?.attrs ?? null, finalMerged))
           }
 
           if (dispatch) {

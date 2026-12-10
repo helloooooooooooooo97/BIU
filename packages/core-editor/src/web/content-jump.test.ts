@@ -7,6 +7,7 @@ import {
   applyContentJump,
   clearContentJump,
   consumeContentJump,
+  findBlockRangeById,
   markdownToPlainText,
   peekContentJump,
   posRangeForJump,
@@ -335,4 +336,71 @@ test('posRangesForJump recovers span via head/tail anchors or prefix/suffix brac
   )
   editor.destroy()
   bracketEditor.destroy()
+})
+
+test('findBlockRangeById and posRangesForJump resolve nested blockIds inside columns, table, slide, and blockquote', () => {
+  const editor = new Editor({
+    extensions: recordEditorExtensions(),
+    content: {
+      type: 'doc',
+      content: [
+        {
+          type: 'columns',
+          attrs: { blockId: 'cols1111', ratios: [1, 1] },
+          content: [
+            { type: 'column', attrs: { blockId: 'col11111' }, content: [{ type: 'paragraph', attrs: { blockId: 'colp1111' }, content: [{ type: 'text', text: '分栏内目标段落' }] }] },
+            { type: 'column', attrs: { blockId: 'col22222' }, content: [{ type: 'paragraph', attrs: { blockId: 'colp2222' }, content: [{ type: 'text', text: '右栏内容' }] }] },
+          ],
+        },
+        {
+          type: 'table',
+          attrs: { blockId: 'tbl11111' },
+          content: [
+            {
+              type: 'tableRow',
+              attrs: { blockId: 'row11111' },
+              content: [
+                { type: 'tableCell', attrs: { blockId: 'cell1111' }, content: [{ type: 'paragraph', attrs: { blockId: 'tblp1111' }, content: [{ type: 'text', text: '单元格目标文本' }] }] },
+              ],
+            },
+          ],
+        },
+        {
+          type: 'slide',
+          attrs: { blockId: 'sld11111', layout: 'split', title: 'S1' },
+          content: [
+            { type: 'slideCell', content: [{ type: 'paragraph', attrs: { blockId: 'sldp1111' }, content: [{ type: 'text', text: '幻灯片目标段落' }] }] },
+          ],
+        },
+        {
+          type: 'blockquote',
+          attrs: { blockId: 'bq111111' },
+          content: [{ type: 'paragraph', attrs: { blockId: 'bqp11111' }, content: [{ type: 'text', text: '引用内目标段落' }] }],
+        },
+      ],
+    },
+  })
+  try {
+    const checks = [
+      ['colp1111', '分栏内目标段落'],
+      ['tblp1111', '单元格目标文本'],
+      ['sldp1111', '幻灯片目标段落'],
+      ['bqp11111', '引用内目标段落'],
+    ] as const
+    for (const [id, expected] of checks) {
+      const hit = findBlockRangeById(editor.state.doc, id)
+      assert.ok(hit, `expected range for ${id}`)
+      assert.equal(editor.state.doc.textBetween(hit.from, hit.to), expected)
+      const jumpRanges = posRangesForJump(
+        editor.state.doc,
+        '',
+        { path: '/pages/nested', start_line: 1, end_line: 1, blockId: id } as Parameters<typeof posRangesForJump>[2],
+        editor,
+      )
+      assert.equal(jumpRanges.length, 1)
+      assert.equal(editor.state.doc.textBetween(jumpRanges[0]!.from, jumpRanges[0]!.to), expected)
+    }
+  } finally {
+    editor.destroy()
+  }
 })

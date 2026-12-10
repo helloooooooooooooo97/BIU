@@ -12,6 +12,7 @@ import { recordEditorExtensions } from './kit.ts'
 import { filterSlashItems } from './slash-catalog.ts'
 import { normalizeColumnRatios, takeColumnsFence } from './columns-md.ts'
 import { beginHandleDrag } from './page-block-handle.ts'
+import { assignTopLevelBlockIds, getBlockIdCounts, nodeBlockId } from './block-id.ts'
 
 afterEach(() => {
   cleanup()
@@ -376,6 +377,77 @@ test('dragging heading, listItem, and sole column block out onto top-level work 
       editor.getJSON().content?.some((n) => n.type === 'heading'),
       'heading landed back at top level',
     )
+  } finally {
+    editor.destroy()
+  }
+})
+
+test('dragging a paragraph into a column and back out preserves its exact blockId without duplication', async () => {
+  const { editor } = await mountColumnsEditor(
+    {
+      type: 'doc',
+      content: [
+        {
+          type: 'columns',
+          attrs: { blockId: 'cols1111', ratios: [1, 1] },
+          content: [
+            { type: 'column', attrs: { blockId: 'cola1111' }, content: [{ type: 'paragraph', attrs: { blockId: 'empt1111' } }] },
+            { type: 'column', attrs: { blockId: 'colb1111' }, content: [{ type: 'paragraph', attrs: { blockId: 'empt2222' } }] },
+          ],
+        },
+        { type: 'paragraph', attrs: { blockId: 'move9999' }, content: [{ type: 'text', text: 'Moved Para' }] },
+      ],
+    },
+    2,
+  )
+  try {
+    const initTr = assignTopLevelBlockIds(editor.state)
+    if (initTr) editor.view.dispatch(initTr)
+
+    let paraPos = -1
+    editor.state.doc.forEach((node, pos) => {
+      if (node.type.name === 'paragraph' && node.textContent === 'Moved Para') paraPos = pos
+    })
+    assert.ok(paraPos > 0)
+    assert.equal(nodeBlockId(editor.state.doc.nodeAt(paraPos)!), 'move9999')
+
+    // 1. Drag paragraph INTO column 0
+    assert.equal(beginHandleDrag(editor, paraPos, null), true)
+    const cols = [...editor.view.dom.querySelectorAll('[data-column]')] as HTMLElement[]
+    cols[0]!.dispatchEvent(makeDomDragEvent('drop').ev)
+
+    const movedInCol = editor.state.doc.firstChild!.child(0).firstChild!
+    assert.equal(movedInCol.textContent, 'Moved Para')
+    assert.equal(nodeBlockId(movedInCol), 'move9999', 'blockId must be preserved when dragged into a column')
+    assert.equal(getBlockIdCounts(editor.state)?.get('move9999'), 1)
+
+    // 2. Drag the same paragraph BACK OUT of column 0 onto top-level document
+    const col0ParaPos = 2 // columns(0) -> column0(1) -> paragraph(2)
+    assert.equal(beginHandleDrag(editor, col0ParaPos, null), true)
+    const topEnd = editor.state.doc.content.size
+    const origPosAtCoords = editor.view.posAtCoords.bind(editor.view)
+    editor.view.posAtCoords = () => ({ pos: topEnd, inside: -1 })
+    try {
+      const { ev: outDropEv } = makeDomDragEvent('drop', { clientX: 40, clientY: 500 })
+      editor.view.dom.dispatchEvent(outDropEv)
+      assert.equal(outDropEv.defaultPrevented, true)
+    } finally {
+      editor.view.posAtCoords = origPosAtCoords
+    }
+
+    const replacementInCol = editor.state.doc.firstChild!.child(0).firstChild!
+    assert.equal(replacementInCol.textContent, '')
+    assert.ok(nodeBlockId(replacementInCol).length > 0)
+    assert.notEqual(nodeBlockId(replacementInCol), 'move9999', 'replacement empty paragraph must receive a distinct blockId')
+
+    let foundTopParaId = ''
+    editor.state.doc.forEach((node) => {
+      if (node.type.name === 'paragraph' && node.textContent === 'Moved Para') {
+        foundTopParaId = nodeBlockId(node)
+      }
+    })
+    assert.equal(foundTopParaId, 'move9999', 'blockId must be preserved when dragged back out of a column')
+    assert.equal(getBlockIdCounts(editor.state)?.get('move9999'), 1)
   } finally {
     editor.destroy()
   }

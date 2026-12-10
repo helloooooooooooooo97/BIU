@@ -80,3 +80,34 @@ test('source editor maps a clicked line to a pick locus', async () => {
   assert.equal(locus.end_line, 2)
   assert.match(locus.text, /const b = 2/)
 })
+
+test('read-only source editor syncs external value updates without ever firing onChange', async () => {
+  let changes = 0
+  const { container, rerender } = render(
+    <SourceEditor
+      value={'# First'}
+      writable={false}
+      onChange={() => {
+        changes += 1
+      }}
+    />,
+  )
+  await waitFor(() => {
+    assert.match(container.textContent ?? '', /# First/)
+  })
+  assert.equal(container.querySelector('.cm-content')?.getAttribute('contenteditable'), 'false')
+  rerender(
+    <SourceEditor
+      value={'# Updated'}
+      writable={false}
+      onChange={() => {
+        changes += 1
+      }}
+    />,
+  )
+  await waitFor(() => {
+    assert.match(container.textContent ?? '', /# Updated/)
+  })
+  await new Promise((resolve) => setTimeout(resolve, 450))
+  assert.equal(changes, 0)
+})

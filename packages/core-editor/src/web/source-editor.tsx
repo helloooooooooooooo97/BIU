@@ -234,7 +234,7 @@ export const SourceEditor = forwardRef<SourceEditorHandle, {
           theme,
           ...(compact ? [compactTheme] : []),
           EditorView.updateListener.of((update) => {
-            if (!update.docChanged) return
+            if (!writable || !update.docChanged) return
             if (timer.current) clearTimeout(timer.current)
             timer.current = setTimeout(() => {
               timer.current = null
@@ -314,12 +314,12 @@ export const SourceEditor = forwardRef<SourceEditorHandle, {
     if (!view) return
     const current = view.state.doc.toString()
     if (current === value) return
-    if (view.hasFocus) return
+    if (writable && view.hasFocus) return
     view.dispatch({
       changes: { from: 0, to: view.state.doc.length, insert: value },
     })
     applySourceAgentEdit(view, peekContentJump())
-  }, [value])
+  }, [value, writable])
 
   useEffect(() => {
     const onJump = (event: Event) => {

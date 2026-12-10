@@ -145,7 +145,7 @@ test('page editor does not persist markdown when the field is not writable', asy
   assert.match(src, /current\.isDestroyed \|\| writableRef\.current === false/)
 })
 
-test('page editor applies later value when it is not focused', async () => {
+test('page editor applies later value when it is not focused and keeps source mode strictly read-only without markdown save hot path', async () => {
   const { readFile } = await import('node:fs/promises')
   const { resolve } = await import('node:path')
   const src = await readFile(resolve(import.meta.dirname, './record-editor.tsx'), 'utf8')
@@ -155,8 +155,10 @@ test('page editor applies later value when it is not focused', async () => {
   assert.match(src, /editorHostIsLive\(editor\)/)
   assert.doesNotMatch(src, /if \(editor\.isFocused && !contentJumpForRecord\(record\.id\)\) return/)
   assert.match(src, /md === saved\.current/)
-  assert.match(src, /leavingSource/)
-  assert.match(src, /sourceMode\.current/)
+  assert.match(src, /serializeDocCleanMarkdown/)
+  assert.match(src, /writable=\{false\}/)
+  assert.doesNotMatch(src, /markdownWithBlockIds/)
+  assert.doesNotMatch(src, /leavingSource/)
   assert.match(src, /restorePageScroll/)
   assert.match(src, /hidden=\{!source\}/)
 })
@@ -486,18 +488,79 @@ test('E5: remote prop update past 600ms or with pending content jump does not cl
       assert.match(editor.getText(), /本地未提交输入/)
       assert.doesNotMatch(editor.getText(), /远端覆盖正文/)
 
-      // Flush the pending idle commit -> local edit commits cleanly via onChange
+      // Flush the pending idle commit -> local edit commits cleanly via onChange with structured doc and empty markdown body
       act(() => {
         for (const fn of [...idleQueue.values()]) fn()
         idleQueue.clear()
       })
       assert.equal(committed.length, 1)
+      const payload = committed[0] as { __biuEditorDoc?: number; body?: string; doc?: { type?: string; content?: unknown[] } }
+      assert.equal(payload.__biuEditorDoc, 1)
+      assert.equal(payload.body, '')
+      assert.equal(payload.doc?.type, 'doc')
+      assert.match(JSON.stringify(payload.doc), /本地未提交输入/)
     } finally {
       vi.useRealTimers()
     }
   } finally {
     window.requestIdleCallback = origIdle
     window.cancelIdleCallback = origCancelIdle
+  }
+})
+
+test('source mode renders a read-only clean Markdown preview with copy button and zero biu blockId comments', async () => {
+  patchRecordViewCatalog('/pages', 'src-ro', { contentViewId: 'source' })
+  let copiedText = ''
+  const prevClipboard = navigator.clipboard
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: {
+      writeText: async (text: string) => {
+        copiedText = text
+      },
+    },
+  })
+  let changeCalls = 0
+  const doc = {
+    type: 'doc' as const,
+    content: [
+      { type: 'heading', attrs: { level: 1, blockId: 'head1111' }, content: [{ type: 'text', text: '预览标题' }] },
+      { type: 'paragraph', attrs: { blockId: 'para2222' }, content: [{ type: 'text', text: '干净正文段落' }] },
+    ],
+  }
+  try {
+    const { container } = render(
+      <RecordEditor
+        path="/pages/src-ro"
+        record={{ id: 'src-ro' }}
+        field="notes"
+        spec={{ type: 'file', label: '正文', writable: true }}
+        value={'# 预览标题 <!-- biu:head1111 -->\n\n干净正文段落 <!-- biu:para2222 -->'}
+        doc={doc}
+        writable
+        onChange={() => {
+          changeCalls += 1
+        }}
+      />,
+    )
+    await waitFor(() => {
+      assert.ok(container.querySelector('[data-testid="page-source-readonly-bar"]'))
+      assert.ok(container.querySelector('.cm-editor'))
+      assert.match(container.textContent ?? '', /预览标题/)
+    })
+    assert.equal(container.querySelector('.cm-content')?.getAttribute('contenteditable'), 'false')
+    assert.doesNotMatch(container.textContent ?? '', /<!-- biu:/)
+
+    const copyBtn = container.querySelector('[data-testid="page-source-copy"]') as HTMLButtonElement | null
+    assert.ok(copyBtn)
+    fireEvent.click(copyBtn)
+    await waitFor(() => {
+      assert.equal(copiedText, '# 预览标题\n\n干净正文段落')
+    })
+    assert.equal(changeCalls, 0)
+  } finally {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: prevClipboard })
+    patchRecordViewCatalog('/pages', 'src-ro', { contentViewId: 'doc' })
   }
 })
 

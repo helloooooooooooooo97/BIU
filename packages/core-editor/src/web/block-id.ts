@@ -1,12 +1,13 @@
 import { Extension } from '@tiptap/core'
 import { Plugin, PluginKey, type EditorState, type Transaction } from '@tiptap/pm/state'
-import { AttrStep, ReplaceAroundStep } from '@tiptap/pm/transform'
+import { AddMarkStep, AttrStep, RemoveMarkStep, ReplaceAroundStep, ReplaceStep } from '@tiptap/pm/transform'
 import type { Node as PmNode } from '@tiptap/pm/model'
 import type { Editor } from '@tiptap/core'
 import { kindLabel } from './block-kind-label.ts'
 
 export { kindLabel }
 import {
+  ADDRESSABLE_BLOCK_TYPES,
   matchFenceCloseLine,
   normalizeEditorDoc,
   parseFenceOpenLine,
@@ -20,21 +21,41 @@ import { withCodeFenceId } from './code-md.ts'
 const assignKey = new PluginKey('page-block-ids-all')
 const STAMP_LINE = / <!-- biu:([a-z0-9]{6,32}) -->/gi
 const STAMP_TEST = / <!-- biu:([a-z0-9]{6,32}) -->/i
-const BLOCK_TYPES = new Set([
-  'paragraph',
-  'heading',
-  'blockquote',
-  'bulletList',
-  'orderedList',
-  'codeBlock',
-  'horizontalRule',
-  'table',
-  'editorBlock',
-  'slide',
-  'columns',
-  'blockMath',
-  'image',
-])
+const BLOCK_TYPES = new Set<string>(ADDRESSABLE_BLOCK_TYPES)
+
+function isAddressablePmNode(node: PmNode): boolean {
+  if (!BLOCK_TYPES.has(node.type.name)) return false
+  return node.type.name === 'editorBlock' || 'blockId' in node.attrs
+}
+
+function walkAddressableSubtree(
+  root: PmNode,
+  rootPos: number,
+  fn: (node: PmNode, pos: number) => void,
+) {
+  if (isAddressablePmNode(root)) {
+    fn(root, rootPos)
+  }
+  if (root.isTextblock || root.isLeaf) return
+  const base = rootPos + 1
+  root.descendants((desc, relPos) => {
+    if (isAddressablePmNode(desc)) {
+      fn(desc, base + relPos)
+    }
+    if (desc.isTextblock || desc.isLeaf) return false
+    return true
+  })
+}
+
+function walkAllAddressable(doc: PmNode, fn: (node: PmNode, pos: number) => void) {
+  doc.descendants((node, pos) => {
+    if (isAddressablePmNode(node)) {
+      fn(node, pos)
+    }
+    if (node.isTextblock || node.isLeaf) return false
+    return true
+  })
+}
 
 export function nodeBlockId(node: PmNode) {
   if (node.type.name === 'editorBlock' && isPageBlockId(node.attrs.id)) return String(node.attrs.id).trim()
@@ -42,19 +63,36 @@ export function nodeBlockId(node: PmNode) {
 }
 
 export function listDocBlocks(doc: PmNode) {
-  const out: { id: string; kind: string; label: string; pos: number }[] = []
-  doc.forEach((node, pos) => {
+  const out: { id: string; kind: string; label: string; pos: number; parentId?: string }[] = []
+  const stack: Array<{ end: number; id: string }> = []
+  doc.descendants((node, pos) => {
+    while (stack.length > 0 && pos >= stack[stack.length - 1]!.end) {
+      stack.pop()
+    }
     const id = nodeBlockId(node)
-    if (!id) return
-    const label = node.textContent.replace(/\s+/g, ' ').trim() || kindLabel(node.type.name)
-    out.push({ id, kind: node.type.name, label, pos })
+    if (id && isAddressablePmNode(node)) {
+      const parentId = stack.length > 0 ? stack[stack.length - 1]!.id : undefined
+      const label = node.textContent.replace(/\s+/g, ' ').trim() || kindLabel(node.type.name)
+      out.push({
+        id,
+        kind: node.type.name,
+        label,
+        pos,
+        ...(parentId ? { parentId } : {}),
+      })
+      if (!node.isTextblock && !node.isLeaf) {
+        stack.push({ end: pos + node.nodeSize, id })
+      }
+    }
+    if (node.isTextblock || node.isLeaf) return false
+    return true
   })
   return out
 }
 
 type BlockIdPluginState = {
   idCounts: Map<string, number>
-  /** 本次事务触及范围内缺少 blockId 或出现重复 blockId 的顶层块位置 */
+  /** 本次事务触及范围内缺少 blockId 或出现重复 blockId 的块位置（含任意深度嵌套块，按 pos 降序） */
   dirtyPositions: number[]
   /** 无法增量推导或收到显式 assignKey meta 时退回全量校验 */
   fullScan: boolean
@@ -65,7 +103,7 @@ const EMPTY_POSITIONS: number[] = []
 function buildInitialBlockIdState(doc: PmNode): BlockIdPluginState {
   const idCounts = new Map<string, number>()
   const dirtyPositions: number[] = []
-  doc.forEach((node, pos) => {
+  walkAllAddressable(doc, (node, pos) => {
     const id = nodeBlockId(node)
     if (!id) {
       dirtyPositions.push(pos)
@@ -75,6 +113,7 @@ function buildInitialBlockIdState(doc: PmNode): BlockIdPluginState {
     idCounts.set(id, nextCount)
     if (nextCount > 1) dirtyPositions.push(pos)
   })
+  if (dirtyPositions.length > 1) dirtyPositions.sort((a, b) => b - a)
   return { idCounts, dirtyPositions, fullScan: false }
 }
 
@@ -98,6 +137,15 @@ function adjustIdCount(counts: Map<string, number>, id: string, delta: number) {
   else counts.set(id, next)
 }
 
+function isPureInlineSlice(slice: ReplaceStep['slice']): boolean {
+  if (slice.openStart !== 0 || slice.openEnd !== 0) return false
+  let inlineOnly = true
+  slice.content.forEach((child) => {
+    if (!child.isInline) inlineOnly = false
+  })
+  return inlineOnly
+}
+
 export function getBlockIdCounts(state: EditorState): ReadonlyMap<string, number> | null {
   return assignKey.getState(state)?.idCounts ?? null
 }
@@ -117,42 +165,52 @@ function applyBlockIdState(
       : prev
   }
 
-  // O(1) 热路径：单步原位编辑（99.9% 的打字/删除/加粗），顶层块数量未变且被编辑块已有唯一合法 blockId
+  // O(1) 热路径：单步原位编辑（99.9% 的打字/删除/行内格式化，含嵌套在分栏/表格/列表/引用内的文本块），
+  // 未发生块结构变更且所在 textblock 已有唯一合法 blockId，直接返回 prev 零遍历
   const singleStep = tr.steps.length === 1 ? tr.steps[0]! : null
-  if (
-    singleStep &&
-    oldDoc.childCount === newDoc.childCount &&
-    !(singleStep instanceof ReplaceAroundStep) &&
-    !(singleStep instanceof AttrStep)
-  ) {
-    let fastOk = true
-    let touched = false
-    singleStep.getMap().forEach((oldStart, oldEnd, newStart, newEnd) => {
-      if (!fastOk) return
-      touched = true
-      const oldRange = topLevelChildRange(oldDoc, oldStart, oldEnd)
-      const newRange = topLevelChildRange(newDoc, newStart, newEnd)
-      if (oldRange.startIdx !== newRange.startIdx || oldRange.endIdx !== newRange.endIdx) {
-        fastOk = false
-        return
-      }
-      for (let idx = oldRange.startIdx; idx < oldRange.endIdx; idx += 1) {
-        const oldId = nodeBlockId(oldDoc.child(idx))
-        const newId = nodeBlockId(newDoc.child(idx))
-        if (!newId || oldId !== newId || (prev.idCounts.get(newId) ?? 0) !== 1) {
-          fastOk = false
-          return
+  if (singleStep && prev.dirtyPositions.length === 0 && !prev.fullScan) {
+    if (singleStep instanceof AddMarkStep || singleStep instanceof RemoveMarkStep) {
+      return prev
+    }
+    if (singleStep instanceof ReplaceStep && isPureInlineSlice(singleStep.slice)) {
+      const oldSize = oldDoc.content.size
+      const newSize = newDoc.content.size
+      const newEnd = singleStep.from + singleStep.slice.size
+      if (
+        singleStep.from >= 0 &&
+        singleStep.to <= oldSize &&
+        singleStep.from <= newSize &&
+        newEnd <= newSize
+      ) {
+        const $oldFrom = oldDoc.resolve(singleStep.from)
+        const $oldTo = oldDoc.resolve(singleStep.to)
+        if ($oldFrom.depth >= 1 && $oldFrom.sameParent($oldTo) && $oldFrom.parent.isTextblock) {
+          const $newFrom = newDoc.resolve(singleStep.from)
+          const $newTo = newDoc.resolve(newEnd)
+          if (
+            $newFrom.depth === $oldFrom.depth &&
+            $newFrom.sameParent($newTo) &&
+            $newFrom.parent.isTextblock &&
+            $newFrom.parent.type === $oldFrom.parent.type &&
+            $newFrom.before($newFrom.depth) === $oldFrom.before($oldFrom.depth)
+          ) {
+            const oldParent = $oldFrom.parent
+            const newParent = $newFrom.parent
+            if (!isAddressablePmNode(newParent)) {
+              return prev
+            }
+            const oldId = nodeBlockId(oldParent)
+            const newId = nodeBlockId(newParent)
+            if (newId && oldId === newId && (prev.idCounts.get(newId) ?? 0) === 1) {
+              return prev
+            }
+          }
         }
       }
-    })
-    if (fastOk && touched) {
-      return prev.dirtyPositions.length || prev.fullScan
-        ? { idCounts: prev.idCounts, dirtyPositions: EMPTY_POSITIONS, fullScan: false }
-        : prev
     }
   }
 
-  // O(ChangedRange) 增量更新：仅扫描每步涉及的顶层块区间
+  // O(ChangedSubtree) 增量更新：仅扫描每步涉及的顶层块子树
   const idCounts = new Map(prev.idCounts)
   const finalRanges: Array<{ from: number; to: number }> = []
   for (let s = 0; s < tr.steps.length; s += 1) {
@@ -166,14 +224,18 @@ function applyBlockIdState(
       const oldRange = topLevelChildRange(beforeDoc, oldStart, oldEnd)
       const oldFromIdx = Math.max(oldRange.startIdx, prevOldEnd)
       for (let idx = oldFromIdx; idx < oldRange.endIdx; idx += 1) {
-        adjustIdCount(idCounts, nodeBlockId(beforeDoc.child(idx)), -1)
+        walkAddressableSubtree(beforeDoc.child(idx), 0, (node) => {
+          adjustIdCount(idCounts, nodeBlockId(node), -1)
+        })
       }
       prevOldEnd = Math.max(prevOldEnd, oldRange.endIdx)
 
       const newRange = topLevelChildRange(afterDoc, newStart, newEnd)
       const newFromIdx = Math.max(newRange.startIdx, prevNewEnd)
       for (let idx = newFromIdx; idx < newRange.endIdx; idx += 1) {
-        adjustIdCount(idCounts, nodeBlockId(afterDoc.child(idx)), 1)
+        walkAddressableSubtree(afterDoc.child(idx), 0, (node) => {
+          adjustIdCount(idCounts, nodeBlockId(node), 1)
+        })
       }
       prevNewEnd = Math.max(prevNewEnd, newRange.endIdx)
 
@@ -191,7 +253,7 @@ function applyBlockIdState(
       const newEnd = step.from + (step.gapTo - step.gapFrom) + step.slice.size
       applyRange(step.from, step.to, step.from, newEnd)
     } else if (step instanceof AttrStep) {
-      // AttrStep 的 StepMap 为空，需显式覆盖被修改属性节点所在的顶层块。
+      // AttrStep 的 StepMap 为空，需显式覆盖被修改属性节点所在的顶层块子树。
       const beforeNode = beforeDoc.nodeAt(step.pos)
       const afterNode = afterDoc.nodeAt(step.pos)
       const oldEnd = step.pos + (beforeNode ? beforeNode.nodeSize : 1)
@@ -209,10 +271,12 @@ function applyBlockIdState(
     let pos = range.startPos
     for (let idx = range.startIdx; idx < range.endIdx; idx += 1) {
       const child = newDoc.child(idx)
-      const id = nodeBlockId(child)
-      if (!id || (idCounts.get(id) ?? 0) > 1) {
-        dirtySet.add(pos)
-      }
+      walkAddressableSubtree(child, pos, (node, nodePos) => {
+        const id = nodeBlockId(node)
+        if (!id || (idCounts.get(id) ?? 0) > 1) {
+          dirtySet.add(nodePos)
+        }
+      })
       pos += child.nodeSize
     }
   }
@@ -229,7 +293,7 @@ function assignDirtyBlockIds(state: EditorState, pluginState: BlockIdPluginState
   let tr: Transaction | null = null
   for (const pos of pluginState.dirtyPositions) {
     const node = state.doc.nodeAt(pos)
-    if (!node) continue
+    if (!node || !isAddressablePmNode(node)) continue
     const id = nodeBlockId(node)
     if (id && (remaining.get(id) ?? 0) <= 1) continue
     if (id) remaining.set(id, (remaining.get(id) ?? 1) - 1)
@@ -237,7 +301,7 @@ function assignDirtyBlockIds(state: EditorState, pluginState: BlockIdPluginState
     while (seen.has(next)) next = createPageBlockId()
     seen.add(next)
     const attrs: Record<string, unknown> = { ...node.attrs, blockId: next }
-    if (node.type.name === 'editorBlock' && !isPageBlockId(node.attrs.id)) attrs.id = next
+    if (node.type.name === 'editorBlock') attrs.id = next
     tr = (tr ?? state.tr).setNodeMarkup(pos, undefined, attrs)
   }
   return tr
@@ -246,7 +310,7 @@ function assignDirtyBlockIds(state: EditorState, pluginState: BlockIdPluginState
 export function assignTopLevelBlockIds(state: EditorState): Transaction | null {
   const seen = new Set<string>()
   const patch: { pos: number; node: PmNode }[] = []
-  state.doc.forEach((node, pos) => {
+  walkAllAddressable(state.doc, (node, pos) => {
     const id = nodeBlockId(node)
     if (!id || seen.has(id)) {
       patch.push({ pos, node })
@@ -261,7 +325,7 @@ export function assignTopLevelBlockIds(state: EditorState): Transaction | null {
     while (seen.has(next)) next = createPageBlockId()
     seen.add(next)
     const attrs: Record<string, unknown> = { ...node.attrs, blockId: next }
-    if (node.type.name === 'editorBlock' && !isPageBlockId(node.attrs.id)) attrs.id = next
+    if (node.type.name === 'editorBlock') attrs.id = next
     tr = tr.setNodeMarkup(pos, undefined, attrs)
   }
   return tr
@@ -553,6 +617,33 @@ const chunkCache = new WeakMap<PmNode, string>()
 const docNodeJsonCache = new WeakMap<PmNode, EditorNode>()
 const editorNodeSigCache = new WeakMap<EditorNode, string>()
 
+function subtreeNeedsNormalization(root: PmNode): boolean {
+  if (isAddressablePmNode(root)) {
+    if (!nodeBlockId(root)) return true
+    if (root.type.name === 'editorBlock' && root.attrs.blockId !== root.attrs.id) return true
+  } else if (!nodeBlockId(root)) {
+    return true
+  }
+  if (root.isTextblock || root.isLeaf) return false
+  let missing = false
+  root.descendants((desc) => {
+    if (missing) return false
+    if (isAddressablePmNode(desc)) {
+      if (!nodeBlockId(desc)) {
+        missing = true
+        return false
+      }
+      if (desc.type.name === 'editorBlock' && desc.attrs.blockId !== desc.attrs.id) {
+        missing = true
+        return false
+      }
+    }
+    if (desc.isTextblock || desc.isLeaf) return false
+    return true
+  })
+  return missing
+}
+
 /**
  * 增量将 ProseMirror 文档转为 EditorDoc：
  * 借助 WeakMap<PmNode, EditorNode> 复用未修改顶层块的对象引用，
@@ -565,8 +656,11 @@ export function serializePmDocIncremental(pmDoc: PmNode): EditorDoc {
     let cached = docNodeJsonCache.get(child)
     if (!cached) {
       cached = child.toJSON() as EditorNode
-      if (!nodeBlockId(child)) needsNorm = true
-      docNodeJsonCache.set(child, cached)
+      if (subtreeNeedsNormalization(child)) {
+        needsNorm = true
+      } else {
+        docNodeJsonCache.set(child, cached)
+      }
     }
     content.push(cached)
   })

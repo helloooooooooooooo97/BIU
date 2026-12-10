@@ -16,7 +16,7 @@ import {
   isEditorDoc,
   makeEditorContentPayload,
   normalizeEditorDoc,
-  serializeDocFallbackMarkdown,
+  serializeDocCleanMarkdown,
   type EditorDoc,
 } from '@biu/type-file-system/editor-doc'
 import { recordEditorExtensions } from './kit.ts'
@@ -32,7 +32,6 @@ import {
   applyStoredBlockIds,
   editorDocSignatureIncremental,
   encodeBlankParagraphsForParse,
-  markdownWithBlockIds,
   restoreBlankParagraphs,
   serializePmDocIncremental,
   stripBlockIdStamps,
@@ -55,7 +54,6 @@ import {
   createLargeDocWindow,
   estimateBlockIndexAtOffset,
   findBlocksMatchingQuery,
-  fullDocMarkdownFromWindow,
   isLargeDoc,
   mergeWindowSliceIntoFullDoc,
   needsWindowSlide,
@@ -163,10 +161,6 @@ function jumpToPending(editor: Editor, markdown: string, recordId: string, force
   }
   run()
   requestAnimationFrame(run)
-}
-
-function persistEditorMarkdown(editor: Editor) {
-  return markdownWithBlockIds(editor)
 }
 
 function serializeEditorDoc(editor: Editor): EditorDoc {
@@ -305,10 +299,8 @@ function PageDocEditor({
   const docContainerRef = useRef<HTMLDivElement>(null)
   const saved = useRef(initialDocState.markdown)
   const savedDocSig = useRef('')
-  const savedMarkdownHydratedRef = useRef(!initialDocState.hydratedAtMount)
   const baseDocRef = useRef<EditorDoc | null>(initialDocState.doc)
   const hydratedDocRef = useRef<unknown>(initialDocState.hydratedAtMount ? initialDocState.rawDoc : null)
-  const sourceMode = useRef(source)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const idleCommitRef = useRef<number | null>(null)
   const pendingMicrotaskSeqRef = useRef(0)
@@ -400,44 +392,24 @@ function PageDocEditor({
     const resolvedChangeCb = changeCb === undefined ? onChangeRef.current : changeCb
     if (current.isDestroyed || writableRef.current === false) return
     const activeWin = docWindowRef.current
+    let nextDoc: EditorDoc
     if (activeWin?.active) {
       const mergedWin = mergeWindowSliceIntoFullDoc(activeWin, serializeEditorDoc(current))
       docWindowRef.current = mergedWin
       if (mergedWin.totalBlocks !== activeWin.totalBlocks) {
         setWindowMetrics(windowMetricsOf(mergedWin))
       }
-      const nextFullDoc = mergedWin.fullDoc
-      const nextSig = editorDocSignatureIncremental(nextFullDoc)
-      if (!savedDocSig.current && baseDocRef.current) {
-        savedDocSig.current = editorDocSignatureIncremental(baseDocRef.current)
-      }
-      if (nextSig === savedDocSig.current) return
-      savedDocSig.current = nextSig
-      savedMarkdownHydratedRef.current = false
-      resolvedChangeCb?.(makeEditorContentPayload('', nextFullDoc, { baseDoc: baseDocRef.current }))
-      if (syncCommentAnchors) {
-        const drifted = collectDriftedCommentAnchors(
-          current,
-          commentThreadsRef.current.map((t) => ({ id: t.root.id, status: t.root.status, anchor: t.root.anchor })),
-        )
-        for (const item of drifted) {
-          void updateAnchorRef.current(item.id, item.anchor)
-        }
-      }
-      return
+      nextDoc = mergedWin.fullDoc
+    } else {
+      nextDoc = serializeEditorDoc(current)
     }
-    const nextDoc = serializeEditorDoc(current)
     const nextSig = editorDocSignatureIncremental(nextDoc)
     if (!savedDocSig.current && baseDocRef.current) {
       savedDocSig.current = editorDocSignatureIncremental(baseDocRef.current)
     }
-    if (nextSig === savedDocSig.current && savedMarkdownHydratedRef.current) return
-    const next = persistEditorMarkdown(current)
-    if (next === saved.current && nextSig === savedDocSig.current) return
-    saved.current = next
+    if (nextSig === savedDocSig.current) return
     savedDocSig.current = nextSig
-    savedMarkdownHydratedRef.current = true
-    resolvedChangeCb?.(makeEditorContentPayload(next, nextDoc, { baseDoc: baseDocRef.current }))
+    resolvedChangeCb?.(makeEditorContentPayload('', nextDoc, { baseDoc: baseDocRef.current }))
     if (syncCommentAnchors) {
       const drifted = collectDriftedCommentAnchors(
         current,
@@ -606,7 +578,7 @@ function PageDocEditor({
     // 首帧 useEditor 已直接用 initialDocState.doc 挂载完毕：同引用 doc 直接跳过重复 setContent / 序列化 / 哈希
     if (hydratedId.current === record.id && doc && doc === hydratedDocRef.current && md === saved.current) {
       if (contentJumpForRecord(record.id)) {
-        const jumpText = md || persistEditorMarkdown(editor)
+        const jumpText = md || serializeDocCleanMarkdown(serializeEditorDoc(editor))
         jumpToPending(editor, stripBlockIdStamps(jumpText).text, record.id, true)
       }
       return
@@ -650,24 +622,21 @@ function PageDocEditor({
         )
       }
       if (incomingDoc) {
-        // 结构化 AST 直出打开时延迟 markdown/doc 签名计算，避免首开同步全量序列化大文档
+        // 结构化 AST 直出打开时延迟 doc 签名计算，避免首开同步全量序列化大文档
         saved.current = md
         savedDocSig.current = ''
-        savedMarkdownHydratedRef.current = false
         baseDocRef.current = incomingDoc
         if (contentJumpForRecord(record.id)) {
-          const jumpText = md || persistEditorMarkdown(editor)
+          const jumpText = md || serializeDocCleanMarkdown(incomingDoc)
           jumpToPending(editor, stripBlockIdStamps(jumpText).text, record.id, true)
         }
       } else {
-        const stamped = persistEditorMarkdown(editor)
         const currentDoc = serializeEditorDoc(editor)
-        saved.current = stamped
+        saved.current = md
         savedDocSig.current = editorDocSignatureIncremental(currentDoc)
-        savedMarkdownHydratedRef.current = true
         baseDocRef.current = currentDoc
         if (contentJumpForRecord(record.id)) {
-          jumpToPending(editor, stripBlockIdStamps(stamped).text, record.id, true)
+          jumpToPending(editor, stripBlockIdStamps(md).text, record.id, true)
         }
       }
       return
@@ -676,14 +645,15 @@ function PageDocEditor({
     if (incomingDoc && !savedDocSig.current && baseDocRef.current) {
       savedDocSig.current = editorDocSignatureIncremental(baseDocRef.current)
     }
-    const docMatches = incomingDoc ? incomingSig === savedDocSig.current : true
-    if (md === saved.current && docMatches) {
+    const matches = incomingDoc ? incomingSig === savedDocSig.current : md === saved.current
+    if (matches) {
       if (incomingDoc) {
+        saved.current = md
         baseDocRef.current = incomingDoc
         hydratedDocRef.current = doc ?? null
       }
       if (contentJumpForRecord(record.id)) {
-        const jumpText = md || persistEditorMarkdown(editor)
+        const jumpText = md || (incomingDoc ? serializeDocCleanMarkdown(incomingDoc) : serializeDocCleanMarkdown(serializeEditorDoc(editor)))
         jumpToPending(editor, stripBlockIdStamps(jumpText).text, record.id)
       }
       return
@@ -694,18 +664,15 @@ function PageDocEditor({
       if (nextDoc) {
         saved.current = nextMd
         savedDocSig.current = editorDocSignatureIncremental(nextDoc)
-        savedMarkdownHydratedRef.current = false
         baseDocRef.current = nextDoc
       } else {
-        const stamped = persistEditorMarkdown(editor)
         const currentDoc = serializeEditorDoc(editor)
-        saved.current = stamped
+        saved.current = nextMd
         savedDocSig.current = editorDocSignatureIncremental(currentDoc)
-        savedMarkdownHydratedRef.current = true
         baseDocRef.current = currentDoc
       }
       if (contentJumpForRecord(record.id)) {
-        const jumpText = saved.current || persistEditorMarkdown(editor)
+        const jumpText = saved.current || (nextDoc ? serializeDocCleanMarkdown(nextDoc) : serializeDocCleanMarkdown(serializeEditorDoc(editor)))
         jumpToPending(editor, stripBlockIdStamps(jumpText).text, record.id, true)
       }
     }
@@ -728,7 +695,14 @@ function PageDocEditor({
         if (nextDoc && !savedDocSig.current && baseDocRef.current) {
           savedDocSig.current = editorDocSignatureIncremental(baseDocRef.current)
         }
-        if (nextMd === saved.current && (!nextDoc || nextSig === savedDocSig.current)) return
+        if (nextDoc ? nextSig === savedDocSig.current : nextMd === saved.current) {
+          if (nextDoc) {
+            saved.current = nextMd
+            baseDocRef.current = nextDoc
+            hydratedDocRef.current = nextRawDoc ?? null
+          }
+          return
+        }
         if (!canPaint()) {
           remoteTimer.current = setTimeout(wait, LOCAL_EDIT_MS)
           return
@@ -800,37 +774,59 @@ function PageDocEditor({
     return () => bindEditorTextHost(el, null)
   }, [editor, source, path, record])
 
-  const [sourceSnapshotMd, setSourceSnapshotMd] = useState<string | null>(null)
-  useEffect(() => {
-    if (!editor || editor.isDestroyed || !source) {
-      setSourceSnapshotMd(null)
-      return
-    }
-    if (docWindowRef.current?.active) {
-      const merged = mergeWindowSliceIntoFullDoc(docWindowRef.current, serializeEditorDoc(editor))
-      docWindowRef.current = merged
-      setSourceSnapshotMd(fullDocMarkdownFromWindow(merged))
-    }
-    if (!cancelScheduledCommit()) return
-    commitEditorChange(editor, false)
-  }, [source, editor])
+  const [sourceMarkdown, setSourceMarkdown] = useState('')
+  const [sourceCopied, setSourceCopied] = useState(false)
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+    },
+    [],
+  )
 
   useEffect(() => {
-    if (!editor || editor.isDestroyed) return
-    const leavingSource = sourceMode.current && !source
-    sourceMode.current = source
-    if (source || !leavingSource) return
-    sourceFind.current?.flush()
-    const md = asMarkdown(value)
-    const incomingDoc = doc && isEditorDoc(doc) ? normalizeEditorDoc(doc).doc : null
-    hydrateEditorContent(editor, md, incomingDoc)
-    const currentDoc = serializeEditorDoc(editor)
-    saved.current = persistEditorMarkdown(editor)
-    savedDocSig.current = editorDocSignatureIncremental(currentDoc)
-    savedMarkdownHydratedRef.current = true
-    baseDocRef.current = incomingDoc ?? currentDoc
-    hydratedDocRef.current = doc ?? null
-  }, [source, editor, value, doc])
+    if (!source) {
+      setSourceMarkdown('')
+      setSourceCopied(false)
+      return
+    }
+    if (editor && !editor.isDestroyed) {
+      if (cancelScheduledCommit()) {
+        commitEditorChange(editor, false)
+      }
+      let liveDoc: EditorDoc
+      if (docWindowRef.current?.active) {
+        const merged = mergeWindowSliceIntoFullDoc(docWindowRef.current, serializeEditorDoc(editor))
+        docWindowRef.current = merged
+        liveDoc = merged.fullDoc
+      } else {
+        liveDoc = serializeEditorDoc(editor)
+      }
+      setSourceMarkdown(serializeDocCleanMarkdown(liveDoc))
+      return
+    }
+    if (doc && isEditorDoc(doc)) {
+      setSourceMarkdown(serializeDocCleanMarkdown(normalizeEditorDoc(doc).doc))
+      return
+    }
+    setSourceMarkdown(stripBlockIdStamps(asMarkdown(value)).text)
+  }, [source, editor, doc, value])
+
+  const onCopySourceMarkdown = () => {
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return
+    void navigator.clipboard.writeText(sourceMarkdown).then(
+      () => {
+        setSourceCopied(true)
+        if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+        copyTimerRef.current = setTimeout(() => {
+          copyTimerRef.current = null
+          setSourceCopied(false)
+        }, 1800)
+      },
+      () => undefined,
+    )
+  }
 
   useLayoutEffect(() => {
     restorePageScroll()
@@ -1268,29 +1264,26 @@ function PageDocEditor({
         ) : null}
         <div hidden={!source}>
           {source ? (
-            <Suspense fallback={null}>
-              <SourceEditor
-                ref={sourceFind}
-                value={
-                  sourceSnapshotMd != null
-                    ? sourceSnapshotMd
-                    : value != null
-                      ? asMarkdown(value)
-                      : !editor.isDestroyed
-                        ? persistEditorMarkdown(editor)
-                        : doc && isEditorDoc(doc)
-                          ? serializeDocFallbackMarkdown(doc)
-                          : ''
-                }
-                writable={writable !== false && status === 'ready'}
-                onChange={(next) => {
-                  if (next === saved.current) return
-                  saved.current = next
-                  savedMarkdownHydratedRef.current = true
-                  onChange?.(next)
-                }}
-              />
-            </Suspense>
+            <>
+              <div className="page-source-bar" data-testid="page-source-readonly-bar">
+                <span className="page-source-bar-label">{t('source.readOnlyPreview')}</span>
+                <button
+                  type="button"
+                  className={`page-source-copy${sourceCopied ? ' is-copied' : ''}`}
+                  data-testid="page-source-copy"
+                  onClick={onCopySourceMarkdown}
+                >
+                  {sourceCopied ? t('source.copied') : t('source.copyMarkdown')}
+                </button>
+              </div>
+              <Suspense fallback={null}>
+                <SourceEditor
+                  ref={sourceFind}
+                  value={sourceMarkdown}
+                  writable={false}
+                />
+              </Suspense>
+            </>
           ) : null}
         </div>
         <div hidden={source}>
