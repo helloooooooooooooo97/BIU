@@ -34,6 +34,8 @@ afterEach(() => {
     'BIU_ONLINE',
     'BIU_PROFILE',
     'BIU_METRICS_TOKEN',
+    'BIU_WORKER_METRICS_PORT',
+    'BIU_WORKER_METRICS_HOST',
     'BIU_OBS_SLOW_SQL_MS',
     'BIU_OBS_SLOW_REQ_MS',
     'BIU_OBS_N_PLUS_ONE_SQL',
@@ -596,15 +598,159 @@ describe('ObservabilityService & HTTP routes', () => {
       res = await mock.invoke('GET', '/api/ops/traces/err-500', { accountId: 'acc-admin' })
       assert.equal(res.status, 404)
 
-      // Desktop offline mode allows local access without RBAC
+      // Desktop offline mode allows local access without RBAC, but rejects proxied non-loopback requests
       process.env.BIU_PROFILE = 'desktop'
       res = await mock.invoke('GET', '/metrics')
       assert.equal(res.status, 200)
+      res = await mock.invoke('GET', '/metrics', { headers: { 'x-forwarded-for': '203.0.113.42' } })
+      assert.equal(res.status, 401)
       res = await mock.invoke('GET', '/api/ops/diagnostics')
       assert.equal(res.status, 200)
     } finally {
       await ctx.fiber.dispose()
     }
+  })
+
+  test('records recentLogs & clientErrors ring buffers, exposes Prometheus counters, and handles POST /api/ops/client-errors', async () => {
+    const ctx = new Context()
+    const obs = new ObservabilityService(ctx)
+    const mock = createMockHttp()
+    registerObservabilityRoutes(ctx, mock.http, obs)
+
+    try {
+      // Server log ring buffer (bounded to 200) + Prometheus counter
+      for (let i = 0; i < 205; i += 1) {
+        obs.recordLogEvent({
+          ts: 1_700_000_000_000 + i,
+          level: i % 2 === 0 ? 'warn' : 'error',
+          scope: 'http',
+          message: `log-entry-${i}`,
+          traceId: `tr-${i}`,
+          workspaceId: 'ws-log',
+        })
+      }
+
+      // RBAC auth check on POST /api/ops/client-errors
+      process.env.BIU_PROFILE = 'cloud-api'
+      const unauth = await mock.invoke('POST', '/api/ops/client-errors', {
+        body: { source: 'window.onerror', message: 'boom' },
+      })
+      assert.equal(unauth.status, 401)
+
+      // Authenticated batch ingestion with oversized message/stack truncation
+      const hugeMessage = 'M'.repeat(1500)
+      const hugeStack = 'S'.repeat(5000)
+      const batchRes = await mock.invoke('POST', '/api/ops/client-errors', {
+        accountId: 'user-1',
+        body: {
+          errors: [
+            {
+              ts: 1_700_000_100_000,
+              level: 'error',
+              source: 'render-boundary:page',
+              message: hugeMessage,
+              stack: hugeStack,
+              route: '/pages/abc?secret=1',
+              traceId: 'tr-client-1',
+            },
+            {
+              source: 'window.unhandledrejection',
+              level: 'warn',
+              message: 'minor warning',
+            },
+            { source: 'empty', message: '   ' },
+          ],
+        },
+      })
+      assert.equal(batchRes.status, 200)
+      assert.deepEqual(batchRes.json, { ok: true, accepted: 2 })
+
+      // Desktop mode open + single error object payload
+      process.env.BIU_PROFILE = 'desktop'
+      const singleRes = await mock.invoke('POST', '/api/ops/client-errors', {
+        body: { source: 'event-log', message: 'single failure' },
+      })
+      assert.equal(singleRes.status, 200)
+      assert.deepEqual(singleRes.json, { ok: true, accepted: 1 })
+
+      const diag = obs.getDiagnostics('15m')
+      assert.equal(diag.recentLogs?.length, 200)
+      assert.equal(diag.recentLogs?.[0]?.message, 'log-entry-204')
+      assert.equal(diag.recentLogs?.[0]?.traceId, 'tr-204')
+      assert.equal(diag.recentLogs?.[0]?.workspaceId, 'ws-log')
+      assert.equal(diag.recentLogs?.[199]?.message, 'log-entry-5')
+
+      assert.equal(diag.clientErrors?.length, 3)
+      assert.equal(diag.clientErrors?.[0]?.source, 'event-log')
+      assert.equal(diag.clientErrors?.[2]?.source, 'render-boundary:page')
+      assert.equal(diag.clientErrors?.[2]?.message.length, 1000)
+      assert.equal(diag.clientErrors?.[2]?.stack?.length, 4000)
+      assert.equal(diag.clientErrors?.[2]?.route, '/pages/abc')
+      assert.equal(diag.clientErrors?.[2]?.traceId, 'tr-client-1')
+
+      const prom = await obs.renderPrometheusMetrics()
+      assert.match(prom, /biu_server_error_logs_total\{level="warn",scope="http"\} 103/)
+      assert.match(prom, /biu_server_error_logs_total\{level="error",scope="http"\} 102/)
+      assert.match(prom, /biu_client_errors_total\{source="render-boundary:page"\} 1/)
+      assert.match(prom, /biu_client_errors_total\{source="event-log"\} 1/)
+
+      // Reset clears both ring buffers
+      obs.reset()
+      const afterReset = obs.getDiagnostics('15m')
+      assert.equal(afterReset.recentLogs?.length, 0)
+      assert.equal(afterReset.clientErrors?.length, 0)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  test('BIU_WORKER_METRICS_PORT serves /healthz and /metrics in headless worker mode and disposes cleanly', async () => {
+    const net = await import('node:net')
+    const freePort = await new Promise<number>((resolve, reject) => {
+      const probe = net.createServer()
+      probe.once('error', reject)
+      probe.listen(0, '127.0.0.1', () => {
+        const addr = probe.address()
+        const p = addr && typeof addr !== 'string' ? addr.port : 0
+        probe.close(() => resolve(p))
+      })
+    })
+
+    process.env.BIU_PROFILE = 'cloud-worker'
+    process.env.BIU_WORKER_METRICS_PORT = String(freePort)
+    process.env.BIU_METRICS_TOKEN = 'worker-secret'
+
+    const ctx = new Context()
+    await ctx.plugin({ name: 'observability', inject: [], apply })
+    // Give the listener a brief tick to bind
+    await new Promise((r) => setTimeout(r, 30))
+
+    try {
+      const health = await fetch(`http://127.0.0.1:${freePort}/healthz`)
+      assert.equal(health.status, 200)
+      assert.deepEqual(await health.json(), { ok: true, profile: 'cloud-worker' })
+
+      // Without token -> 401
+      const unauth = await fetch(`http://127.0.0.1:${freePort}/metrics`)
+      assert.equal(unauth.status, 401)
+
+      // With valid token -> 200 Prometheus text
+      const ok = await fetch(`http://127.0.0.1:${freePort}/metrics`, {
+        headers: { authorization: 'Bearer worker-secret' },
+      })
+      assert.equal(ok.status, 200)
+      assert.match(ok.headers.get('content-type') ?? '', /^text\/plain; version=0\.0\.4/)
+      const text = await ok.text()
+      assert.ok(text.includes('biu_http_requests_total'))
+
+      const notFound = await fetch(`http://127.0.0.1:${freePort}/other`)
+      assert.equal(notFound.status, 404)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+
+    // Verify port is released after dispose
+    await assert.rejects(() => fetch(`http://127.0.0.1:${freePort}/healthz`))
   })
 
   test('RuntimeCollector removes event-loop resolution bias while capturing real stalls, GC pauses, and libuv queue latency', async () => {

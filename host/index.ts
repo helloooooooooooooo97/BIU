@@ -35,6 +35,29 @@ function serializeLogArg(item: unknown): string {
   }
 }
 
+export type HostLogLevel = 'debug' | 'info' | 'warn' | 'error'
+
+const HOST_LOG_LEVEL_RANK: Record<string, number> = {
+  debug: 10,
+  info: 20,
+  success: 20,
+  warn: 30,
+  error: 40,
+}
+
+const activeLoggerExporters = new WeakMap<Context, number>()
+
+export function resolveHostLogLevel(raw: string | undefined = process.env.BIU_LOG_LEVEL): HostLogLevel {
+  const clean = String(raw ?? '').trim().toLowerCase()
+  if (clean === 'debug' || clean === 'info' || clean === 'warn' || clean === 'error') return clean
+  return 'info'
+}
+
+export function shouldEmitHostLog(type: string, minLevel: HostLogLevel = resolveHostLogLevel()): boolean {
+  const rank = HOST_LOG_LEVEL_RANK[String(type ?? '').trim().toLowerCase()] ?? HOST_LOG_LEVEL_RANK.info!
+  return rank >= HOST_LOG_LEVEL_RANK[minLevel]!
+}
+
 export function resolveHostLogFormat(raw: string | undefined = process.env.BIU_LOG_FORMAT): 'text' | 'json' {
   return String(raw ?? '').trim().toLowerCase() === 'json' ? 'json' : 'text'
 }
@@ -66,12 +89,40 @@ export function formatHostLogLine(message: HostLogMessage, opts: HostLogFormatOp
 }
 
 export function attachHostLoggerExporter(ctx: Context, sink: (line: string) => void = console.log) {
-  return ctx.logger.exporter({
+  activeLoggerExporters.set(ctx, (activeLoggerExporters.get(ctx) ?? 0) + 1)
+  const dispose = ctx.logger.exporter({
     export(message) {
-      const trace = getObservabilityPort(ctx)?.currentTrace()
+      const obs = getObservabilityPort(ctx)
+      const trace = obs?.currentTrace()
+      const level = String(message.type ?? '').trim().toLowerCase()
+      if (level === 'warn' || level === 'error') {
+        try {
+          const text = message.args.map(serializeLogArg).join(' ')
+          obs?.recordLogEvent?.({
+            ts: message.ts,
+            level,
+            scope: message.name || 'host',
+            message: text,
+            ...(trace?.traceId?.trim() ? { traceId: trace.traceId.trim() } : {}),
+            ...(trace?.workspaceId?.trim() ? { workspaceId: trace.workspaceId.trim() } : {}),
+          })
+        } catch {
+          /* observability must never break logging */
+        }
+      }
+      if (!shouldEmitHostLog(level)) return
       sink(formatHostLogLine(message, { trace }))
     },
   })
+  let disposed = false
+  return () => {
+    if (disposed) return
+    disposed = true
+    const next = (activeLoggerExporters.get(ctx) ?? 1) - 1
+    if (next <= 0) activeLoggerExporters.delete(ctx)
+    else activeLoggerExporters.set(ctx, next)
+    dispose()
+  }
 }
 
 /**
@@ -109,6 +160,42 @@ export function installUnhandledRejectionGuard(
   }
 }
 
+export function installUncaughtExceptionMonitor(
+  ctx: Context,
+  proc: Pick<NodeJS.Process, 'on' | 'off'> = process,
+): () => void {
+  const onUncaughtException = (err: Error, origin: string) => {
+    const label = origin || 'uncaughtException'
+    let loggedViaExporter = false
+    try {
+      loggedViaExporter = (activeLoggerExporters.get(ctx) ?? 0) > 0
+      ctx.logger('boot').error(`uncaught exception (${label})`, err)
+    } catch {
+      loggedViaExporter = false
+      console.error(`[boot] uncaught exception (${label})`, err)
+    }
+    if (!loggedViaExporter) {
+      try {
+        const obs = getObservabilityPort(ctx)
+        const trace = obs?.currentTrace()
+        obs?.recordLogEvent?.({
+          level: 'error',
+          scope: 'boot',
+          message: `uncaught exception (${label}) ${serializeLogArg(err)}`,
+          ...(trace?.traceId?.trim() ? { traceId: trace.traceId.trim() } : {}),
+          ...(trace?.workspaceId?.trim() ? { workspaceId: trace.workspaceId.trim() } : {}),
+        })
+      } catch {
+        /* observability must never interfere with exception monitor */
+      }
+    }
+  }
+  proc.on('uncaughtExceptionMonitor', onUncaughtException)
+  return () => {
+    proc.off('uncaughtExceptionMonitor', onUncaughtException)
+  }
+}
+
 function startHost() {
   loadBiuEnv()
   // Default libuv threadpool size before any async FS/crypto/zlib/DNS work initializes the pool.
@@ -127,6 +214,7 @@ function startHost() {
   const ctx = new Context()
   attachHostLoggerExporter(ctx)
   installUnhandledRejectionGuard(ctx)
+  installUncaughtExceptionMonitor(ctx)
 
   let shuttingDown = false
   async function gracefulShutdown(signal: string) {

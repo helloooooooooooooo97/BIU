@@ -233,6 +233,8 @@ export class SqlProfiler {
       const startedAt = this.txStartStack.pop()
       const txMs = startedAt !== undefined ? Math.max(durationMs, performance.now() - startedAt) : durationMs
       this.recordTxDuration(txMs)
+    } else if (ev.op === 'tx') {
+      this.recordTxDuration(durationMs)
     }
 
     if (fingerprint) {

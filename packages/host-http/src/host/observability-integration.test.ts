@@ -93,19 +93,51 @@ test('E2E: HTTP + pooled SQLite + X-Trace-Id + /api/ops/diagnostics + /api/ops/t
   })
   assert.equal(res1.status, 200)
   const trace1 = res1.headers.get('x-trace-id')
+  const reqId1 = res1.headers.get('x-request-id')
   assert.ok(trace1 && trace1.length >= 8, 'expected X-Trace-Id header')
+  assert.equal(trace1, reqId1, 'x-request-id and X-Trace-Id must always be identical')
   assert.match(res1.headers.get('access-control-expose-headers') ?? '', /X-Trace-Id/i)
 
   const res2 = await fetch(`http://127.0.0.1:${port}/api/items/202`, {
-    headers: { 'accept-encoding': 'gzip' },
+    headers: { 'accept-encoding': 'gzip', 'x-request-id': 'custom-req-trace-99' },
   })
   assert.equal(res2.status, 200)
-  assert.ok(res2.headers.get('x-trace-id'))
+  assert.equal(res2.headers.get('x-request-id'), 'custom-req-trace-99')
+  assert.equal(res2.headers.get('x-trace-id'), 'custom-req-trace-99')
 
   const errRes = await fetch(`http://127.0.0.1:${port}/api/slow-error`)
   assert.equal(errRes.status, 500)
   const errTraceId = errRes.headers.get('x-trace-id')
   assert.ok(errTraceId, '500 response must carry X-Trace-Id')
+  assert.equal(errTraceId, errRes.headers.get('x-request-id'))
+
+  http.route(
+    'GET',
+    '/api/client-400',
+    (route) => {
+      route.send(400, { error: 'bad input' })
+    },
+    { scope: 'public' },
+  )
+  const badRes = await fetch(`http://127.0.0.1:${port}/api/client-400`)
+  assert.equal(badRes.status, 400)
+
+  // Verify deprecated /healthz/metrics returns deprecation headers AND accurate per-route 4xx/5xx counts via delegated snapshot
+  const legacyMetricsRes = await fetch(`http://127.0.0.1:${port}/healthz/metrics`)
+  assert.equal(legacyMetricsRes.status, 200)
+  assert.equal(legacyMetricsRes.headers.get('deprecation'), 'true')
+  assert.equal(legacyMetricsRes.headers.get('link'), '</metrics>; rel="successor-version"')
+  const legacySnap = (await legacyMetricsRes.json()) as {
+    http: { routes: Array<{ route: string; errors4xx: number; errors5xx: number }> }
+  }
+  const slowErrMetric = legacySnap.http.routes.find((r) => r.route === '/api/slow-error')
+  assert.ok(slowErrMetric)
+  assert.equal(slowErrMetric.errors4xx, 0)
+  assert.equal(slowErrMetric.errors5xx, 1)
+  const badInputMetric = legacySnap.http.routes.find((r) => r.route === '/api/client-400')
+  assert.ok(badInputMetric)
+  assert.equal(badInputMetric.errors4xx, 1)
+  assert.equal(badInputMetric.errors5xx, 0)
 
   // Verify /api/ops/diagnostics
   const diagRes = await fetch(`http://127.0.0.1:${port}/api/ops/diagnostics?window=15m`)

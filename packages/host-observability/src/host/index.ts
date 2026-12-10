@@ -1,12 +1,16 @@
+import { createServer, type Server } from 'node:http'
 import v8 from 'node:v8'
 import { Service, type Context } from 'cordis'
 import type { Counter, Histogram } from 'prom-client'
 import { BoundedMap } from '@biu/web-client/cache'
 import { currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
+import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { getSqliteObserver, setSqliteObserver } from '@biu/host-storage/sqlite'
 import type {
   CacheStatSnapshot,
+  DiagnosticsClientErrorItem,
   DiagnosticsInsight,
+  DiagnosticsServerLogItem,
   DiagnosticsSnapshot,
   HotSqlEntry,
   ObservabilityPort,
@@ -44,7 +48,12 @@ import { TraceStore, type SlowTraceRecord } from './trace-store.ts'
 import { RuntimeCollector } from './runtime-collector.ts'
 import { TenantHotspotTracker } from './tenant-hotspot.ts'
 import { ProfilerBusyError, RuntimeProfiler, clampProfileDurationSec } from './profiler.ts'
-import { registerObservabilityRoutes, type HttpRouteRegistrar } from './http-routes.ts'
+import {
+  constantTimeEquals,
+  isMetricsRequestLoopback,
+  registerObservabilityRoutes,
+  type HttpRouteRegistrar,
+} from './http-routes.ts'
 import { currentObsContext, getActiveObsContexts, runWithObsContext } from './obs-context.ts'
 import {
   OutboundTracker,
@@ -87,9 +96,27 @@ const MAX_RUM_ROUTES = 128
 const MAX_RUM_MARKS = 64
 const MAX_RUM_TOP_LONG_TASKS = 20
 const MAX_RUM_SLOW_FETCHES = 30
+const MAX_RECENT_LOGS = 200
+const MAX_CLIENT_ERRORS = 200
+const MAX_CLIENT_ERRORS_PER_BATCH = 50
+const MAX_LOG_MESSAGE_LEN = 2000
+const MAX_CLIENT_ERROR_MESSAGE_LEN = 1000
+const MAX_CLIENT_ERROR_STACK_LEN = 4000
+const MAX_LABEL_LEN = 64
+const MAX_PROM_LABEL_CARDINALITY = 64
+const OVERFLOW_LABEL = '__other__'
+
+export function parseWorkerMetricsPort(raw: string | undefined = process.env.BIU_WORKER_METRICS_PORT): number | null {
+  const clean = String(raw ?? '').trim()
+  if (!clean) return null
+  const port = Number(clean)
+  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : null
+}
 
 export type {
+  DiagnosticsClientErrorItem,
   DiagnosticsInsight,
+  DiagnosticsServerLogItem,
   HotSqlEntry,
   OutboundDiagnosticsSnapshot,
   OutboundFetchInput,
@@ -169,6 +196,8 @@ interface RouteAccumulator {
   pattern: string
   count: number
   errors: number
+  errors4xx: number
+  errors5xx: number
   maxMs: number
   durations: RingBuffer<number>
 }
@@ -196,9 +225,15 @@ export class ObservabilityService extends Service implements ObservabilityPort {
   private readonly webTimeoutsCounter: Counter<string>
   private readonly mcpCallsCounter: Counter<string>
   private readonly rumVitalsHistogram: Histogram<string>
+  private readonly serverErrorLogsCounter: Counter<string>
+  private readonly clientErrorsCounter: Counter<string>
 
   private readonly httpRoutes = new BoundedMap<string, RouteAccumulator>(MAX_TRACKED_ROUTES)
   private readonly httpDurations = new RingBuffer<number>(512)
+  private readonly recentLogs = new RingBuffer<DiagnosticsServerLogItem>(MAX_RECENT_LOGS)
+  private readonly clientErrors = new RingBuffer<DiagnosticsClientErrorItem>(MAX_CLIENT_ERRORS)
+  private readonly trackedLogScopes = new Set<string>()
+  private readonly trackedClientErrorSources = new Set<string>()
   private readonly rumMetrics = new Map<RumMetricName, RumBucket>()
   private readonly rumRoutes = new BoundedMap<string, RumRouteBucket>(MAX_RUM_ROUTES)
   private readonly rumMarks = new BoundedMap<string, RumMarkBucket>(MAX_RUM_MARKS)
@@ -289,6 +324,16 @@ export class ObservabilityService extends Service implements ObservabilityPort {
       'Frontend Real User Monitoring Web Vitals',
       RUM_LATENCY_BUCKETS_MS,
       ['metric'],
+    )
+    this.serverErrorLogsCounter = this.registry.counter(
+      'biu_server_error_logs_total',
+      'Total warn/error server log events',
+      ['level', 'scope'],
+    )
+    this.clientErrorsCounter = this.registry.counter(
+      'biu_client_errors_total',
+      'Total frontend client error reports',
+      ['source'],
     )
 
     this.runtimeCollector = new RuntimeCollector(
@@ -442,10 +487,21 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     const routeKey = `${method} ${pattern}`
     let acc = this.httpRoutes.get(routeKey)
     if (!acc) {
-      acc = { method, pattern, count: 0, errors: 0, maxMs: 0, durations: new RingBuffer<number>(128) }
+      acc = {
+        method,
+        pattern,
+        count: 0,
+        errors: 0,
+        errors4xx: 0,
+        errors5xx: 0,
+        maxMs: 0,
+        durations: new RingBuffer<number>(128),
+      }
       this.httpRoutes.set(routeKey, acc)
     }
     acc.count += 1
+    if (status >= 400 && status < 500) acc.errors4xx += 1
+    if (status >= 500) acc.errors5xx += 1
     if (status >= 400) acc.errors += 1
     if (totalMs > acc.maxMs) acc.maxMs = totalMs
     acc.durations.push(totalMs)
@@ -510,6 +566,78 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     this.mcpCalls += 1
     if (info.error) this.mcpErrors += 1
     this.mcpCallsCounter.inc({ status: info.error ? 'error' : 'ok' })
+  }
+
+  private boundPromLabel(raw: string, tracked: Set<string>): string {
+    if (tracked.has(raw)) return raw
+    if (tracked.size < MAX_PROM_LABEL_CARDINALITY) {
+      tracked.add(raw)
+      return raw
+    }
+    return OVERFLOW_LABEL
+  }
+
+  recordLogEvent(entry: Omit<DiagnosticsServerLogItem, 'ts'> & { ts?: number }): void {
+    if (!entry || typeof entry !== 'object') return
+    if (entry.level !== 'warn' && entry.level !== 'error') return
+    const message = String(entry.message ?? '').trim().slice(0, MAX_LOG_MESSAGE_LEN)
+    if (!message) return
+    const scope = String(entry.scope ?? 'app').trim().slice(0, MAX_LABEL_LEN) || 'app'
+    const ts =
+      typeof entry.ts === 'number' && Number.isFinite(entry.ts) && entry.ts > 0 ? Math.floor(entry.ts) : Date.now()
+    const traceId = typeof entry.traceId === 'string' && entry.traceId.trim() ? entry.traceId.trim().slice(0, 64) : undefined
+    const workspaceId =
+      typeof entry.workspaceId === 'string' && entry.workspaceId.trim() ? entry.workspaceId.trim().slice(0, 64) : undefined
+
+    this.recentLogs.push({
+      ts,
+      level: entry.level,
+      scope,
+      message,
+      ...(traceId ? { traceId } : {}),
+      ...(workspaceId ? { workspaceId } : {}),
+    })
+    const promScope = this.boundPromLabel(scope, this.trackedLogScopes)
+    this.serverErrorLogsCounter.inc({ level: entry.level, scope: promScope })
+  }
+
+  recordClientErrors(
+    errors: ReadonlyArray<Omit<DiagnosticsClientErrorItem, 'ts' | 'level'> & { ts?: number; level?: 'warn' | 'error' }>,
+  ): number {
+    let accepted = 0
+    const limit = Math.min(errors.length, MAX_CLIENT_ERRORS_PER_BATCH)
+    for (let i = 0; i < limit; i++) {
+      const item = errors[i]
+      if (!item || typeof item !== 'object') continue
+      const message = String(item.message ?? '').trim().slice(0, MAX_CLIENT_ERROR_MESSAGE_LEN)
+      if (!message) continue
+      const level: 'warn' | 'error' = item.level === 'warn' ? 'warn' : 'error'
+      const source = String(item.source ?? 'unknown').trim().slice(0, MAX_LABEL_LEN) || 'unknown'
+      const stack =
+        typeof item.stack === 'string' && item.stack.trim()
+          ? item.stack.trim().slice(0, MAX_CLIENT_ERROR_STACK_LEN)
+          : undefined
+      const rawRoute = typeof item.route === 'string' ? item.route.split('?')[0]?.trim() : ''
+      const route = rawRoute ? rawRoute.slice(0, 200) : undefined
+      const traceId =
+        typeof item.traceId === 'string' && item.traceId.trim() ? item.traceId.trim().slice(0, 64) : undefined
+      const ts =
+        typeof item.ts === 'number' && Number.isFinite(item.ts) && item.ts > 0 ? Math.floor(item.ts) : Date.now()
+
+      this.clientErrors.push({
+        ts,
+        level,
+        source,
+        message,
+        ...(stack ? { stack } : {}),
+        ...(route ? { route } : {}),
+        ...(traceId ? { traceId } : {}),
+      })
+      const promSource = this.boundPromLabel(source, this.trackedClientErrorSources)
+      this.clientErrorsCounter.inc({ source: promSource })
+      accepted += 1
+    }
+    return accepted
   }
 
   recordRumSamples(samples: readonly RumSampleInput[]): number {
@@ -689,7 +817,45 @@ export class ObservabilityService extends Service implements ObservabilityPort {
       for (const [rawName, rawVal] of entries) {
         const markName = String(rawName ?? '').trim().slice(0, 64)
         if (!markName || !rawVal || typeof rawVal !== 'object' || Array.isArray(rawVal)) continue
-        const m = rawVal as { count?: unknown; lastMs?: unknown; p50Ms?: unknown; p95Ms?: unknown; maxMs?: unknown }
+        const m = rawVal as {
+          count?: unknown
+          lastMs?: unknown
+          p50Ms?: unknown
+          p95Ms?: unknown
+          maxMs?: unknown
+          samples?: unknown
+        }
+
+        if (Array.isArray(m.samples)) {
+          const validSamples: number[] = []
+          let sampleMax = 0
+          const limit = Math.min(m.samples.length, 256)
+          for (let i = 0; i < limit; i += 1) {
+            const v = toValidMs(m.samples[i])
+            if (v !== undefined) {
+              validSamples.push(v)
+              if (v > sampleMax) sampleMax = v
+            }
+          }
+          if (validSamples.length === 0) continue
+
+          let bucket = this.rumMarks.get(markName)
+          if (!bucket) {
+            bucket = { count: 0, maxMs: 0, samples: new RingBuffer<number>(256) }
+            this.rumMarks.set(markName, bucket)
+          }
+          for (const sample of validSamples) {
+            bucket.samples.push(sample)
+          }
+          bucket.count += validSamples.length
+          const declaredMax = toValidMs(m.maxMs) ?? 0
+          const effectiveMax = Math.max(sampleMax, declaredMax)
+          if (effectiveMax > bucket.maxMs) bucket.maxMs = effectiveMax
+          this.rumTotalSamples += 1
+          accepted += 1
+          continue
+        }
+
         const rawCount = Number(m.count)
         if (!Number.isFinite(rawCount) || rawCount <= 0 || rawCount > 100_000) continue
         const count = Math.floor(rawCount)
@@ -707,14 +873,7 @@ export class ObservabilityService extends Service implements ObservabilityPort {
         }
         bucket.count += count
         if (effectiveMax > bucket.maxMs) bucket.maxMs = effectiveMax
-        if (count === 1) {
-          bucket.samples.push(last ?? p50 ?? effectiveMax)
-        } else if (p50 !== undefined && p95 !== undefined) {
-          bucket.samples.push(p50)
-          bucket.samples.push(p95)
-        } else {
-          bucket.samples.push(p50 ?? last ?? effectiveMax)
-        }
+        bucket.samples.push(last ?? p50 ?? effectiveMax)
         this.rumTotalSamples += 1
         accepted += 1
       }
@@ -1059,6 +1218,8 @@ export class ObservabilityService extends Service implements ObservabilityPort {
           pattern: acc.pattern,
           count: acc.count,
           errors: acc.errors,
+          errors4xx: acc.errors4xx,
+          errors5xx: acc.errors5xx,
           p50Ms: round2(p.p50),
           p95Ms: round2(p.p95),
           p99Ms: round2(p.p99),
@@ -1165,6 +1326,8 @@ export class ObservabilityService extends Service implements ObservabilityPort {
       outbound,
       rum,
       ...(diagnosticsInsights.length > 0 ? { diagnosticsInsights } : {}),
+      recentLogs: this.recentLogs.toArrayReverse(),
+      clientErrors: this.clientErrors.toArrayReverse(),
     }
   }
 
@@ -1217,6 +1380,133 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     this.rumLongTaskMaxMs = 0
     this.rumLongTaskBlockingMs = 0
     this.rumTotalSamples = 0
+    this.recentLogs.clear()
+    this.clientErrors.clear()
+    this.trackedLogScopes.clear()
+    this.trackedClientErrorSources.clear()
+  }
+}
+
+export interface WorkerMetricsServerHandle {
+  server: Server
+  port(): number | null
+  close(): Promise<void>
+}
+
+export function startWorkerMetricsServer(
+  ctx: Context,
+  obs: Pick<ObservabilityService, 'renderPrometheusMetrics'>,
+  opts: { port: number; host?: string },
+): WorkerMetricsServerHandle {
+  const host = opts.host?.trim() || String(process.env.BIU_WORKER_METRICS_HOST ?? '').trim() || '127.0.0.1'
+  let listeningPort: number | null = null
+  let closed = false
+
+  const server = createServer((req, res) => {
+    void (async () => {
+      const method = (req.method ?? 'GET').toUpperCase()
+      let url: URL
+      try {
+        url = new URL(req.url ?? '/', 'http://localhost')
+      } catch {
+        res.writeHead(400, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+        res.end(JSON.stringify({ error: 'bad request' }))
+        return
+      }
+
+      if (method === 'GET' && url.pathname === '/healthz') {
+        const payload = Buffer.from(JSON.stringify({ ok: true, profile: getRuntimePolicy().profile }), 'utf8')
+        res.writeHead(200, {
+          'content-type': 'application/json; charset=utf-8',
+          'content-length': String(payload.length),
+          'cache-control': 'no-store',
+        })
+        res.end(payload)
+        return
+      }
+
+      if (method === 'GET' && url.pathname === '/metrics') {
+        const configuredToken = String(process.env.BIU_METRICS_TOKEN ?? '').trim()
+        const authHeader = String(req.headers.authorization ?? '')
+        const bearer = /^Bearer\s+(\S+)$/i.exec(authHeader)?.[1] ?? ''
+        const queryToken = String(url.searchParams.get('token') ?? '').trim()
+
+        let allowed = false
+        if (configuredToken) {
+          const candidate = bearer || queryToken
+          if (candidate && constantTimeEquals(candidate, configuredToken)) {
+            allowed = true
+          }
+        } else if (isMetricsRequestLoopback(req)) {
+          allowed = true
+        }
+
+        if (!allowed) {
+          const errPayload = Buffer.from(
+            JSON.stringify({ error: configuredToken ? 'Unauthorized: invalid or missing metrics token' : 'Unauthorized' }),
+            'utf8',
+          )
+          res.writeHead(401, {
+            'content-type': 'application/json; charset=utf-8',
+            'content-length': String(errPayload.length),
+            'cache-control': 'no-store',
+          })
+          res.end(errPayload)
+          return
+        }
+
+        const promPayload = Buffer.from(await obs.renderPrometheusMetrics(), 'utf8')
+        res.writeHead(200, {
+          'content-type': 'text/plain; version=0.0.4; charset=utf-8',
+          'content-length': String(promPayload.length),
+          'cache-control': 'no-store',
+        })
+        res.end(promPayload)
+        return
+      }
+
+      const notFound = Buffer.from(JSON.stringify({ error: 'not found' }), 'utf8')
+      res.writeHead(404, {
+        'content-type': 'application/json; charset=utf-8',
+        'content-length': String(notFound.length),
+        'cache-control': 'no-store',
+      })
+      res.end(notFound)
+    })().catch((error) => {
+      ctx.logger?.('observability')?.warn(`worker metrics request error: ${String(error)}`)
+      if (!res.writableEnded && !res.destroyed) {
+        res.writeHead(500, { 'content-type': 'application/json; charset=utf-8' })
+        res.end(JSON.stringify({ error: 'internal error' }))
+      }
+    })
+  })
+
+  server.on('error', (err) => {
+    ctx.logger?.('observability')?.warn(`worker metrics server error on ${host}:${opts.port}: ${String(err)}`)
+  })
+
+  server.listen(opts.port, host, () => {
+    const addr = server.address()
+    listeningPort = addr && typeof addr !== 'string' ? addr.port : opts.port
+    ctx.logger?.('observability')?.info(`worker metrics listening on http://${host}:${listeningPort}/metrics`)
+  })
+  server.unref?.()
+
+  const close = (): Promise<void> => {
+    if (closed) return Promise.resolve()
+    closed = true
+    listeningPort = null
+    return new Promise<void>((resolve) => {
+      server.close(() => resolve())
+      server.closeIdleConnections?.()
+      server.closeAllConnections?.()
+    })
+  }
+
+  return {
+    server,
+    port: () => listeningPort,
+    close,
   }
 }
 
@@ -1225,7 +1515,33 @@ export const inject = [] as const
 
 export function apply(ctx: Context): void {
   const obs = new ObservabilityService(ctx)
+  let workerHandle: WorkerMetricsServerHandle | null = null
+  const stopWorkerServer = () => {
+    const handle = workerHandle
+    workerHandle = null
+    return handle ? handle.close() : undefined
+  }
+
+  const configuredWorkerPort = parseWorkerMetricsPort()
+  const hasHttpMounted = () => {
+    try {
+      return Boolean(ctx.get('http' as never))
+    } catch {
+      return false
+    }
+  }
+
+  if (configuredWorkerPort !== null && !hasHttpMounted()) {
+    ctx.effect(() => {
+      if (!hasHttpMounted()) {
+        workerHandle = startWorkerMetricsServer(ctx, obs, { port: configuredWorkerPort })
+      }
+      return () => stopWorkerServer()
+    }, 'observability.worker-metrics')
+  }
+
   ctx.inject(['http'], (httpCtx) => {
+    void stopWorkerServer()
     const http = httpCtx.get('http' as never) as HttpRouteRegistrar | undefined
     if (http) {
       registerObservabilityRoutes(httpCtx, http, obs)

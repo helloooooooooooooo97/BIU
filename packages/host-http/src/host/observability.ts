@@ -78,6 +78,8 @@ export function resolveLogLevel(): LogLevel {
 /**
  * Create a structured JSON logger backed directly by `pino`,
  * automatically injecting `scope` and the active AsyncLocalStorage `requestId`.
+ *
+ * @deprecated Use Cordis `ctx.logger(scope)` instead; host logs are unified and exported via `attachHostLoggerExporter`.
  */
 export function createStructuredLogger(scope: string, options?: StructuredLoggerOptions): StructuredLogger {
   const now = options?.now ?? (() => new Date())
@@ -343,8 +345,8 @@ export class HostMetricsRegistry {
         method: r.method,
         route: r.pattern,
         count: r.count,
-        errors4xx: r.errors,
-        errors5xx: 0,
+        errors4xx: r.errors4xx ?? r.errors,
+        errors5xx: r.errors5xx ?? 0,
         avgMs: r.p50Ms,
       }))
       return {

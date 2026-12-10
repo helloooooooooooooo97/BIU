@@ -52,6 +52,67 @@ test('host-http exposes /healthz and /readyz and transitions /readyz to 503 on b
   }
 })
 
+test('GET /readyz probes mounted sqlDriver.healthCheck and returns 503 with checks.sql on failure', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'biu-http-readyz-sql-'))
+  dirs.push(dir)
+  mkdirSync(join(dir, 'public'))
+  writeFileSync(join(dir, 'public', 'index.html'), '<html></html>')
+
+  const ctx = new Context()
+  let mode: 'ok' | 'fail' | 'throw' = 'ok'
+  ctx.provide('sqlDriver' as never)
+  ctx.set('sqlDriver' as never, {
+    driver: 'mock',
+    dialect: 'postgres',
+    isDistributed: true,
+    healthCheck: async () => {
+      if (mode === 'ok') return { ok: true, dialect: 'postgres', latencyMs: 2 }
+      if (mode === 'fail') return { ok: false, dialect: 'postgres', latencyMs: 5, error: 'connection refused' }
+      throw new Error('socket hang up')
+    },
+  } as never)
+
+  const ready = new Promise<number>((resolve) => ctx.on('http/ready', ({ port }) => resolve(port)))
+  await ctx.plugin(http, { port: 0, host: '127.0.0.1', publicDir: join(dir, 'public'), sharePort: 0 })
+  const port = await ready
+  const origin = `http://127.0.0.1:${port}`
+
+  try {
+    const okRes = await fetch(`${origin}/readyz`)
+    assert.equal(okRes.status, 200)
+    assert.deepEqual(await okRes.json(), {
+      ok: true,
+      ready: true,
+      draining: false,
+      checks: { sql: { ok: true, dialect: 'postgres', latencyMs: 2 } },
+    })
+
+    mode = 'fail'
+    const failRes = await fetch(`${origin}/readyz`)
+    assert.equal(failRes.status, 503)
+    assert.deepEqual(await failRes.json(), {
+      ok: false,
+      ready: false,
+      draining: false,
+      checks: { sql: { ok: false, dialect: 'postgres', latencyMs: 5, error: 'connection refused' } },
+    })
+
+    mode = 'throw'
+    const throwRes = await fetch(`${origin}/readyz`)
+    assert.equal(throwRes.status, 503)
+    const throwBody = (await throwRes.json()) as {
+      ok: boolean
+      ready: boolean
+      checks?: { sql?: { ok: boolean; error?: string } }
+    }
+    assert.equal(throwBody.ok, false)
+    assert.equal(throwBody.checks?.sql?.ok, false)
+    assert.match(throwBody.checks?.sql?.error ?? '', /socket hang up/)
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})
+
 test('host-http routes WS broadcast and WS tickets through RealtimeBusPort', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'biu-http-realtime-'))
   dirs.push(dir)

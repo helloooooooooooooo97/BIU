@@ -517,8 +517,9 @@ declare module 'cordis' {
 
 export interface SqlMetricEvent {
   sql: string
-  op: 'get' | 'all' | 'run' | 'exec'
+  op: 'get' | 'all' | 'run' | 'exec' | 'tx'
   durationMs: number
+  rows?: number
   errorCode?: string | number
   isBeginTx?: boolean
   isEndTx?: boolean
@@ -662,6 +663,25 @@ export interface HotSqlEntry {
   lastSeenAt: number
 }
 
+export interface DiagnosticsServerLogItem {
+  ts: number
+  level: 'warn' | 'error'
+  scope: string
+  message: string
+  traceId?: string
+  workspaceId?: string
+}
+
+export interface DiagnosticsClientErrorItem {
+  ts: number
+  level: 'warn' | 'error'
+  source: string
+  message: string
+  stack?: string
+  route?: string
+  traceId?: string
+}
+
 export interface DiagnosticsSnapshot {
   ts: number
   window: '5m' | '15m' | '60m'
@@ -701,7 +721,18 @@ export interface DiagnosticsSnapshot {
     p50Ms: number
     p95Ms: number
     p99Ms: number
-    routes: Array<{ method: string; pattern: string; count: number; errors: number; p50Ms: number; p95Ms: number; p99Ms: number; maxMs: number }>
+    routes: Array<{
+      method: string
+      pattern: string
+      count: number
+      errors: number
+      errors4xx?: number
+      errors5xx?: number
+      p50Ms: number
+      p95Ms: number
+      p99Ms: number
+      maxMs: number
+    }>
   }
   ws: {
     connections: number
@@ -781,6 +812,8 @@ export interface DiagnosticsSnapshot {
   outbound?: OutboundDiagnosticsSnapshot
   rum?: RumDiagnosticsSnapshot
   diagnosticsInsights?: DiagnosticsInsight[]
+  recentLogs?: DiagnosticsServerLogItem[]
+  clientErrors?: DiagnosticsClientErrorItem[]
 }
 
 export interface ObservabilityPort {
@@ -808,6 +841,10 @@ export interface ObservabilityPort {
   recordSubprocessQueueWait(waitMs: number): void
   recordWebEvent(event: 'timeout'): void
   recordMcpCall(info: { error?: boolean }): void
+  recordLogEvent?(entry: Omit<DiagnosticsServerLogItem, 'ts'> & { ts?: number }): void
+  recordClientErrors?(
+    errors: ReadonlyArray<Omit<DiagnosticsClientErrorItem, 'ts' | 'level'> & { ts?: number; level?: 'warn' | 'error' }>,
+  ): number
   registerGauge(name: string, fn: () => Record<string, number>): () => void
   registerCacheStat(
     name: string,

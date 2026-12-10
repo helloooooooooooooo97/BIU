@@ -1,8 +1,13 @@
 import { timingSafeEqual } from 'node:crypto'
+import type { IncomingMessage } from 'node:http'
 import type { Context } from 'cordis'
 import type { Method, RouteContext, RouteHandler, RouteOptions } from '@biu/types/http'
 import { currentAccountId } from '@biu/host-runtime/data-paths'
-import { getAccountPort, type DiagnosticsSnapshot } from '@biu/host-runtime/ports'
+import {
+  getAccountPort,
+  type DiagnosticsClientErrorItem,
+  type DiagnosticsSnapshot,
+} from '@biu/host-runtime/ports'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { ProfilerBusyError } from './profiler.ts'
 import { resolveSlowSqlThresholdMs } from './sql-profiler.ts'
@@ -21,6 +26,9 @@ export interface ObservabilityRouteTarget {
   isCpuProfiling(): boolean
   recordRumSamples?(samples: ReadonlyArray<{ name: string; value: number; route?: string; rating?: 'good' | 'needs-improvement' | 'poor'; ts?: number }>): number
   recordRumTelemetry?(telemetry: { longTasks?: unknown; marks?: unknown; slowFetches?: unknown; route?: string }): number
+  recordClientErrors?(
+    errors: ReadonlyArray<Omit<DiagnosticsClientErrorItem, 'ts' | 'level'> & { ts?: number; level?: 'warn' | 'error' }>,
+  ): number
   reset(): void
 }
 
@@ -47,11 +55,35 @@ function extractCookieToken(route: RouteContext): string {
   return legacy ? safeDecodeCookieValue(legacy.slice('biu_legacy_account='.length)) : ''
 }
 
-function constantTimeEquals(a: string, b: string): boolean {
+export function constantTimeEquals(a: string, b: string): boolean {
+  if (!a || !b) return false
   const bufA = Buffer.from(a, 'utf8')
   const bufB = Buffer.from(b, 'utf8')
   if (bufA.length !== bufB.length) return false
   return timingSafeEqual(bufA, bufB)
+}
+
+export function isLoopbackAddress(address: string | undefined): boolean {
+  if (!address) return false
+  const n = address.trim().toLowerCase()
+  return (
+    n === '127.0.0.1' ||
+    n === '::1' ||
+    n === '::ffff:127.0.0.1' ||
+    n.startsWith('127.') ||
+    n.startsWith('::ffff:127.')
+  )
+}
+
+export function isMetricsRequestLoopback(
+  req: Pick<IncomingMessage, 'headers'> & { socket?: { remoteAddress?: string } },
+): boolean {
+  const xff = req.headers?.['x-forwarded-for']
+  const firstForwarded = (Array.isArray(xff) ? xff[0] : xff)?.split(',')[0]?.trim()
+  if (firstForwarded && !isLoopbackAddress(firstForwarded)) return false
+  const remote = req.socket?.remoteAddress
+  if (remote === undefined) return req.socket === undefined
+  return isLoopbackAddress(remote)
 }
 
 function resolveAccountId(ctx: Context, route: RouteContext): string {
@@ -92,37 +124,36 @@ function requireOpsAdmin(ctx: Context, route: RouteContext): boolean {
 function authorizeMetricsRequest(ctx: Context, route: RouteContext): boolean {
   const configuredToken = String(process.env.BIU_METRICS_TOKEN ?? '').trim()
   const bearer = extractBearerToken(route)
+  const queryToken = String(route.query.get('token') ?? '').trim()
 
   if (configuredToken) {
-    if (bearer && constantTimeEquals(bearer, configuredToken)) {
+    const candidate = bearer || queryToken
+    if (candidate && constantTimeEquals(candidate, configuredToken)) {
       return true
     }
-    const accountId = resolveAccountId(ctx, route)
-    if (isSuperAdminAccount(ctx, accountId)) {
-      return true
-    }
-    if (!accountId) {
-      route.send(401, { error: 'Unauthorized: invalid or missing metrics token' })
-    } else {
-      route.send(403, { error: 'Forbidden: super admin or metrics token required' })
-    }
-    return false
-  }
-
-  if (getRuntimePolicy().authzMode !== 'rbac') {
-    return true
   }
 
   const accountId = resolveAccountId(ctx, route)
+  if (isSuperAdminAccount(ctx, accountId)) {
+    return true
+  }
+
+  if (getRuntimePolicy().authzMode !== 'rbac' && isMetricsRequestLoopback(route.req)) {
+    return true
+  }
+
   if (!accountId) {
-    route.send(401, { error: 'Unauthorized' })
-    return false
+    route.send(401, {
+      error: configuredToken ? 'Unauthorized: invalid or missing metrics token' : 'Unauthorized',
+    })
+  } else {
+    route.send(403, {
+      error: configuredToken
+        ? 'Forbidden: super admin or metrics token required'
+        : 'Forbidden: super admin required',
+    })
   }
-  if (!isSuperAdminAccount(ctx, accountId)) {
-    route.send(403, { error: 'Forbidden: super admin required' })
-    return false
-  }
-  return true
+  return false
 }
 
 function parseWindow(raw: string | null, fallback: '5m' | '15m' | '60m' = '15m'): '5m' | '15m' | '60m' {
@@ -330,6 +361,42 @@ export function registerObservabilityRoutes(
             })
           : 0
       route.send(200, { ok: true, accepted: acceptedVitals + acceptedTelemetry })
+    },
+    { scope: 'host' },
+  )
+
+  http.route(
+    'POST',
+    '/api/ops/client-errors',
+    async (route) => {
+      if (getRuntimePolicy().authzMode === 'rbac') {
+        const accountId = resolveAccountId(ctx, route)
+        if (!accountId) {
+          route.send(401, { error: '需要登录' })
+          return
+        }
+      }
+      let body: unknown
+      try {
+        body = await route.json()
+      } catch {
+        route.send(400, { error: 'invalid json' })
+        return
+      }
+      if (!body || typeof body !== 'object') {
+        route.send(400, { error: 'invalid client error payload' })
+        return
+      }
+      let list: unknown[]
+      if (Array.isArray(body)) {
+        list = body
+      } else if (Array.isArray((body as { errors?: unknown }).errors)) {
+        list = (body as { errors: unknown[] }).errors
+      } else {
+        list = [body]
+      }
+      const accepted = obs.recordClientErrors ? obs.recordClientErrors(list as never) : 0
+      route.send(200, { ok: true, accepted })
     },
     { scope: 'host' },
   )

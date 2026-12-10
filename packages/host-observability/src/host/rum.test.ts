@@ -167,7 +167,8 @@ describe('POST /api/ops/rum Web Vitals ingestion', () => {
       assert.ok(diag.rum.byRoute.some((r) => r.route === '/pages/:id' && r.lcpP75Ms === 1850.5))
       assert.deepEqual(diag.rum.longTasks, { count: 3, maxMs: 112.5, totalBlockingMs: 95 })
       assert.deepEqual(diag.rum.marks?.['cold-boot'], { count: 1, p50Ms: 310.2, p95Ms: 310.2, maxMs: 310.2 })
-      assert.deepEqual(diag.rum.marks?.['record-switch'], { count: 10, p50Ms: 30, p95Ms: 75, maxMs: 90 })
+      // Legacy summary payload without raw `samples` pushes a single representative value (lastMs ?? p50Ms ?? maxMs)
+      assert.deepEqual(diag.rum.marks?.['record-switch'], { count: 10, p50Ms: 42, p95Ms: 42, maxMs: 90 })
 
       // Fewer than 5 poor samples should NOT degrade health
       obs.reset()
@@ -301,6 +302,46 @@ describe('POST /api/ops/rum Web Vitals ingestion', () => {
       const afterReset = obs.getDiagnostics('15m')
       assert.equal(afterReset.rum.topLongTasks, undefined)
       assert.equal(afterReset.rum.slowFetches, undefined)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  test('aggregates raw mark samples accurately across batches without percentile-of-percentiles distortion', async () => {
+    const ctx = new Context()
+    const obs = new ObservabilityService(ctx)
+    try {
+      const accepted1 = obs.recordRumTelemetry({
+        marks: {
+          'doc-open': {
+            count: 5,
+            samples: [10, 20, 30, 40, 50, -5, Number.NaN],
+          },
+          'empty-mark': {
+            count: 3,
+            samples: [],
+          },
+        },
+      })
+      assert.equal(accepted1, 1)
+
+      const accepted2 = obs.recordRumTelemetry({
+        marks: {
+          'doc-open': {
+            samples: [60, 70, 80, 90, 100],
+          },
+        },
+      })
+      assert.equal(accepted2, 1)
+
+      const diag = obs.getDiagnostics('15m')
+      assert.equal(diag.rum.marks?.['empty-mark'], undefined)
+      assert.deepEqual(diag.rum.marks?.['doc-open'], {
+        count: 10,
+        p50Ms: 50,
+        p95Ms: 100,
+        maxMs: 100,
+      })
     } finally {
       await ctx.fiber.dispose()
     }

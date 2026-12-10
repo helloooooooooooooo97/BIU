@@ -7,8 +7,10 @@ import { loadAndRegisterHostPlugins } from './boot-plugins.ts'
 import {
   attachHostLoggerExporter,
   formatHostLogLine,
+  installUncaughtExceptionMonitor,
   installUnhandledRejectionGuard,
   resolveDrainDelayMs,
+  resolveHostLogLevel,
   shouldAdoptPackedUserData,
 } from './index.ts'
 
@@ -235,6 +237,119 @@ test('installUnhandledRejectionGuard logs unhandled rejections and cleans up on 
     assert.match(lines[0]!, /malformed host crash/)
   } finally {
     disposeGuard()
+    assert.equal(listeners.size, 0)
+    disposeLog()
+  }
+})
+
+test('attachHostLoggerExporter respects BIU_LOG_LEVEL and forwards warn/error logs to ObservabilityPort', () => {
+  const prevLevel = process.env.BIU_LOG_LEVEL
+  const prevFormat = process.env.BIU_LOG_FORMAT
+  const ctx = new Context()
+  const lines: string[] = []
+  const recorded: Array<{ ts?: number; level: string; scope: string; message: string; traceId?: string; workspaceId?: string }> = []
+  let activeTrace: { traceId: string; workspaceId: string } | undefined
+
+  ctx.provide('observability' as never, {
+    currentTrace: () => activeTrace,
+    recordLogEvent: (entry: { ts?: number; level: string; scope: string; message: string; traceId?: string; workspaceId?: string }) => {
+      recorded.push(entry)
+    },
+  } as never)
+
+  const dispose = attachHostLoggerExporter(ctx, (line) => lines.push(line))
+  try {
+    process.env.BIU_LOG_FORMAT = 'text'
+    delete process.env.BIU_LOG_LEVEL
+    assert.equal(resolveHostLogLevel(), 'info')
+
+    ctx.logger('boot').debug('hidden debug')
+    ctx.logger('boot').info('visible info')
+    activeTrace = { traceId: 'tr_42', workspaceId: 'ws_7' }
+    ctx.logger('http').warn('slow query')
+    ctx.logger('db').error('write failed')
+    activeTrace = undefined
+
+    // debug suppressed at default info level
+    assert.equal(lines.length, 3)
+    assert.equal(lines.some((l) => l.includes('hidden debug')), false)
+
+    // Only warn & error forwarded to observability with traceId + workspaceId
+    assert.equal(recorded.length, 2)
+    assert.deepEqual(recorded[0], {
+      ts: recorded[0]!.ts,
+      level: 'warn',
+      scope: 'http',
+      message: 'slow query',
+      traceId: 'tr_42',
+      workspaceId: 'ws_7',
+    })
+    assert.deepEqual(recorded[1], {
+      ts: recorded[1]!.ts,
+      level: 'error',
+      scope: 'db',
+      message: 'write failed',
+      traceId: 'tr_42',
+      workspaceId: 'ws_7',
+    })
+
+    // BIU_LOG_LEVEL=error suppresses info/warn from sink while still emitting error
+    process.env.BIU_LOG_LEVEL = 'error'
+    lines.length = 0
+    ctx.logger('boot').info('suppressed info')
+    ctx.logger('boot').warn('suppressed warn')
+    ctx.logger('boot').error('emitted error')
+    assert.equal(lines.length, 1)
+    assert.match(lines[0]!, /emitted error/)
+  } finally {
+    dispose()
+    if (prevLevel === undefined) delete process.env.BIU_LOG_LEVEL
+    else process.env.BIU_LOG_LEVEL = prevLevel
+    if (prevFormat === undefined) delete process.env.BIU_LOG_FORMAT
+    else process.env.BIU_LOG_FORMAT = prevFormat
+  }
+})
+
+test('installUncaughtExceptionMonitor logs non-invasively to Cordis logger and observability without duplicating', () => {
+  const ctx = new Context()
+  const lines: string[] = []
+  const recorded: Array<{ level: string; scope: string; message: string }> = []
+  ctx.provide('observability' as never, {
+    currentTrace: () => ({ traceId: 'tr_crash', workspaceId: 'ws_crash' }),
+    recordLogEvent: (entry: { level: string; scope: string; message: string }) => {
+      recorded.push(entry)
+    },
+  } as never)
+
+  const listeners = new Set<(...args: unknown[]) => void>()
+  const fakeProc = {
+    on(event: string, fn: (...args: unknown[]) => void) {
+      if (event === 'uncaughtExceptionMonitor') listeners.add(fn)
+      return fakeProc as unknown as NodeJS.Process
+    },
+    off(event: string, fn: (...args: unknown[]) => void) {
+      if (event === 'uncaughtExceptionMonitor') listeners.delete(fn)
+      return fakeProc as unknown as NodeJS.Process
+    },
+  }
+
+  const disposeLog = attachHostLoggerExporter(ctx, (line) => lines.push(line))
+  const disposeMonitor = installUncaughtExceptionMonitor(ctx, fakeProc)
+  try {
+    assert.equal(listeners.size, 1)
+    for (const fn of listeners) fn(new Error('fatal boom'), 'uncaughtException')
+    assert.equal(lines.length, 1)
+    assert.match(lines[0]!, /uncaught exception \(uncaughtException\)/)
+    assert.match(lines[0]!, /fatal boom/)
+    assert.equal(recorded.length, 1)
+
+    // Without logger exporter attached, still forwards directly to observability
+    disposeLog()
+    for (const fn of listeners) fn(new Error('direct boom'), 'unhandledRejection')
+    assert.equal(recorded.length, 2)
+    assert.match(recorded[1]!.message, /direct boom/)
+  } finally {
+    disposeMonitor()
     assert.equal(listeners.size, 0)
     disposeLog()
   }
