@@ -118,6 +118,7 @@ export function PageBlockHandle({ editor }: { editor: Editor }) {
   const [menuOpen, setMenuOpen] = useState(false)
   const dragged = useRef(false)
   const draggingRef = useRef(false)
+  const gripRef = useRef<HTMLButtonElement | null>(null)
   const rafRef = useRef(0)
   const menuRef = useRef<HTMLDivElement | null>(null)
   const hideTimer = useRef<number | undefined>(undefined)
@@ -202,6 +203,7 @@ export function PageBlockHandle({ editor }: { editor: Editor }) {
 
     const onWindowDragEnd = () => {
       draggingRef.current = false
+      if (gripRef.current) gripRef.current.style.pointerEvents = ''
     }
 
     wrap.addEventListener('mousemove', onMove)
@@ -239,11 +241,30 @@ export function PageBlockHandle({ editor }: { editor: Editor }) {
     setMenuOpen(false)
     if (!beginHandleDrag(editor, target.pos, event.dataTransfer)) {
       draggingRef.current = false
+      return
     }
+    // Defer disabling pointer-events to next frame so HTML5 drag initiation completes cleanly,
+    // while preventing the floating grip from intercepting dragover/drop over nested column rails.
+    window.requestAnimationFrame(() => {
+      if (draggingRef.current && gripRef.current) {
+        gripRef.current.style.pointerEvents = 'none'
+      }
+    })
   }
 
   const onDragEnd = () => {
     draggingRef.current = false
+    if (gripRef.current) gripRef.current.style.pointerEvents = ''
+    // PageBlockHandle sits outside `editor.view.dom`, so native `dragend` on this button does not
+    // bubble through `.tiptap` — forward `dragend` so `prosemirror-dropcursor` clears immediately
+    // instead of leaving a ghost line for 5 seconds when a drag is cancelled.
+    if (!editor.isDestroyed) {
+      try {
+        editor.view.dom.dispatchEvent(new Event('dragend', { bubbles: false }))
+      } catch {
+        /* ignore */
+      }
+    }
     const activeDragging = editor.view.dragging
     window.setTimeout(() => {
       if (!editor.isDestroyed && editor.view.dragging === activeDragging) {
@@ -286,6 +307,7 @@ export function PageBlockHandle({ editor }: { editor: Editor }) {
       data-testid="page-block-handle"
     >
       <button
+        ref={gripRef}
         type="button"
         className="page-block-handle-grip"
         draggable

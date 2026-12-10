@@ -140,11 +140,11 @@ test('beginHandleDrag selects a table as a node and marks move', () => {
   assert.equal(beginHandleDrag(editor, blockPos, transfer), true)
   assert.equal(editor.state.selection.constructor.name, 'NodeSelection')
   assert.equal(editor.view.dragging?.move, true)
-  assert.equal(transfer.effectAllowed, 'move')
+  assert.equal(transfer.effectAllowed, 'copyMove')
   editor.destroy()
 })
 
-test('beginHandleDrag on a text paragraph stores NodeSelection and source range on view.dragging', () => {
+test('beginHandleDrag on a text paragraph stores NodeSelection, copyMove effectAllowed, and HTML/plain data', () => {
   const editor = editorOf('First\n\nde de de')
   let paraPos = -1
   let paraSize = 0
@@ -180,8 +180,44 @@ test('beginHandleDrag on a text paragraph stores NodeSelection and source range 
   assert.equal(dragging.node?.to, paraPos + paraSize)
   assert.equal(dragging.from, paraPos)
   assert.equal(dragging.to, paraPos + paraSize)
-  assert.equal(transfer.effectAllowed, 'move')
+  assert.equal(transfer.effectAllowed, 'copyMove')
   assert.equal(stored['text/plain'], 'de de de')
+  assert.match(stored['text/html'] ?? '', /de de de/)
+  editor.destroy()
+})
+
+test('beginHandleDrag drags all selected blocks together when an active multi-block TextSelection covers the handle block', async () => {
+  const { TextSelection } = await import('@tiptap/pm/state')
+  const editor = editorOf('的的的的的的\n\n的的的\n\nUnselected')
+  const p0 = editor.state.doc.child(0)
+  const p1 = editor.state.doc.child(1)
+  const sel = TextSelection.create(editor.state.doc, 1, p0.nodeSize + p1.nodeSize - 1)
+  editor.view.dispatch(editor.state.tr.setSelection(sel))
+
+  const stored: Record<string, string> = {}
+  const transfer = {
+    effectAllowed: 'none',
+    setData(type: string, data: string) {
+      stored[type] = data
+    },
+  }
+  assert.equal(beginHandleDrag(editor, 0, transfer), true)
+  const dragging = editor.view.dragging as unknown as {
+    slice: { openStart: number; openEnd: number; content: { childCount: number; child: (i: number) => { textContent: string } } }
+    move: boolean
+    from?: number
+    to?: number
+  }
+  assert.equal(dragging.move, true)
+  assert.equal(dragging.slice.openStart, 0)
+  assert.equal(dragging.slice.openEnd, 0)
+  assert.equal(dragging.slice.content.childCount, 2)
+  assert.equal(dragging.slice.content.child(0).textContent, '的的的的的的')
+  assert.equal(dragging.slice.content.child(1).textContent, '的的的')
+  assert.equal(dragging.from, 0)
+  assert.equal(dragging.to, p0.nodeSize + p1.nodeSize)
+  assert.equal(transfer.effectAllowed, 'copyMove')
+  assert.equal(stored['text/plain'], '的的的的的的\n的的的')
   editor.destroy()
 })
 
@@ -261,4 +297,11 @@ test('block handle menu puts an icon before each action', async () => {
   assert.match(css, /\.page-block-handle-menu button svg\{[^}]*color:var\(--biu-color-icon\)/)
   assert.match(css, /html:not\(\.dark\) \.page-block-handle-menu button[\s\S]*color:var\(--biu-color-text-muted\)/)
   assert.match(css, /html:not\(\.dark\) \.page-block-handle-menu button svg[\s\S]*color:var\(--biu-color-icon\)/)
+})
+
+test('page block handle grip forwards dragend to editor.view.dom so prosemirror-dropcursor clears immediately', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const { resolve } = await import('node:path')
+  const src = await readFile(resolve(import.meta.dirname, './page-block-handle.tsx'), 'utf8')
+  assert.match(src, /editor\.view\.dom\.dispatchEvent\(new Event\('dragend',\s*\{\s*bubbles:\s*false\s*\}\)\)/)
 })

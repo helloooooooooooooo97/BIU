@@ -1,5 +1,5 @@
 import type { Editor } from '@tiptap/core'
-import { Fragment, Slice, type Node as PmNode, type ResolvedPos } from '@tiptap/pm/model'
+import { DOMSerializer, Fragment, Slice, type Node as PmNode, type ResolvedPos } from '@tiptap/pm/model'
 import { NodeSelection } from '@tiptap/pm/state'
 
 export type HandleBlock = {
@@ -177,15 +177,89 @@ export function duplicateHandleBlock(editor: Editor, pos: number, node: PmNode) 
   editor.chain().focus().insertContentAt(pos + node.nodeSize, node.toJSON()).run()
 }
 
-/** 左侧把手拖块：整块 NodeSelection + move，避免 HTML5 默认复制；并保存源节点范围防止拖拽途中选区塌缩。 */
+function resolveMultiBlockHandleRange(doc: PmNode, pos: number, node: PmNode, selFrom: number, selTo: number) {
+  if (selFrom >= selTo) return null
+  const nodeEnd = pos + node.nodeSize
+  if (pos >= selTo || nodeEnd <= selFrom) return null
+  const $pos = doc.resolve(pos)
+  const blockDepth = $pos.depth + 1
+  const parent = $pos.parent
+  const $selFrom = doc.resolve(Math.max(0, Math.min(selFrom, doc.content.size)))
+  const $selTo = doc.resolve(Math.max(0, Math.min(selTo, doc.content.size)))
+  if ($selFrom.depth < blockDepth || $selTo.depth < blockDepth) return null
+  if ($selFrom.node($pos.depth) !== parent || $selTo.node($pos.depth) !== parent) return null
+  const startIdx = $selFrom.index($pos.depth)
+  const endIdx = $selTo.index($pos.depth)
+  if (endIdx <= startIdx) return null
+  const rangeFrom = $selFrom.before(blockDepth)
+  const rangeTo = $selTo.after(blockDepth)
+  const blocks: PmNode[] = []
+  for (let i = startIdx; i <= endIdx; i += 1) {
+    blocks.push(parent.child(i))
+  }
+  if (blocks.length < 2) return null
+  return {
+    from: rangeFrom,
+    to: rangeTo,
+    slice: new Slice(Fragment.fromArray(blocks), 0, 0),
+    text: blocks.map((b) => b.textContent).join('\n'),
+  }
+}
+
+/**
+ * 左侧把手拖块：
+ * - 单块走 NodeSelection，跨多段文本选区时保留整组选中块一起移动；
+ * - `effectAllowed = 'copyMove'` 对齐 ProseMirror #1156，避免 macOS Chromium/WebKit 的 contenteditable
+ *   默认 `copy` 协商与纯 `'move'` 冲突导致松手被系统取消、不派发 `drop` 事件。
+ */
 export function beginHandleDrag(
   editor: Editor,
   pos: number,
-  dataTransfer: { effectAllowed: string; setData: (type: string, data: string) => void } | null,
+  dataTransfer: {
+    effectAllowed: string
+    clearData?: () => void
+    setData: (type: string, data: string) => void
+  } | null,
 ) {
   const { view } = editor
   const node = view.state.doc.nodeAt(pos)
   if (!node) return false
+
+  const priorSel = view.state.selection
+  const multi =
+    !priorSel.empty && !(priorSel instanceof NodeSelection)
+      ? resolveMultiBlockHandleRange(view.state.doc, pos, node, priorSel.from, priorSel.to)
+      : null
+
+  if (multi) {
+    const dragging: HandleDragging = {
+      slice: multi.slice,
+      move: true,
+      from: multi.from,
+      to: multi.to,
+    }
+    view.dragging = dragging
+    if (dataTransfer) {
+      try {
+        dataTransfer.clearData?.()
+      } catch {
+        /* ignore */
+      }
+      if (typeof document !== 'undefined') {
+        try {
+          const wrap = document.createElement('div')
+          wrap.appendChild(DOMSerializer.fromSchema(view.state.schema).serializeFragment(multi.slice.content))
+          dataTransfer.setData('text/html', wrap.innerHTML)
+        } catch {
+          /* ignore */
+        }
+      }
+      dataTransfer.effectAllowed = 'copyMove'
+      dataTransfer.setData('text/plain', multi.text || '\u00a0')
+    }
+    return true
+  }
+
   let nodeSel: NodeSelection | null = null
   try {
     nodeSel = NodeSelection.create(view.state.doc, pos)
@@ -212,7 +286,21 @@ export function beginHandleDrag(
   }
   view.dragging = dragging
   if (dataTransfer) {
-    dataTransfer.effectAllowed = 'move'
+    try {
+      dataTransfer.clearData?.()
+    } catch {
+      /* ignore */
+    }
+    if (typeof document !== 'undefined') {
+      try {
+        const wrap = document.createElement('div')
+        wrap.appendChild(DOMSerializer.fromSchema(view.state.schema).serializeFragment(slice.content))
+        dataTransfer.setData('text/html', wrap.innerHTML)
+      } catch {
+        /* ignore */
+      }
+    }
+    dataTransfer.effectAllowed = 'copyMove'
     dataTransfer.setData('text/plain', node.textContent || '\u00a0')
   }
   return true

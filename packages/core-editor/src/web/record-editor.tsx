@@ -20,6 +20,7 @@ import {
   type EditorDoc,
 } from '@biu/type-file-system/editor-doc'
 import { recordEditorExtensions } from './kit.ts'
+import { handleColumnsDrop } from './columns.ts'
 import { PageBlockHandle } from './page-block-handle.tsx'
 import { editorHostIsLive } from './editor-live.ts'
 import { FOCUS_RECORD_CONTENT, FOCUS_RECORD_TITLE, enterContentFromTitle, handleContentTitleNav, shouldLeaveContentForTitle, focusRecordTitleNear, isDocStartSelection, atFirstVisibleLine, type FocusRecordContentDetail } from './title-content-nav.ts'
@@ -93,6 +94,25 @@ const PageBlocksTable = lazy(() =>
 const EmptyPageImportBar = lazy(() =>
   import('./empty-page-import-bar.tsx').then((m) => ({ default: m.EmptyPageImportBar })),
 )
+
+function forwardEditorInternalDragOver(editor: Editor | null, event: DragEvent<HTMLDivElement>) {
+  if (!editor || editor.isDestroyed || !editor.view.dragging?.slice) return
+  event.preventDefault()
+  if (event.dataTransfer) {
+    event.dataTransfer.dropEffect = editor.view.dragging.move && !event.altKey ? 'move' : 'copy'
+  }
+}
+
+function forwardEditorInternalDrop(editor: Editor | null, event: DragEvent<HTMLDivElement>) {
+  if (!editor || editor.isDestroyed) return
+  const activeDrag = editor.view.dragging
+  if (!activeDrag?.slice) return
+  const moved = Boolean(activeDrag.move) && !event.altKey
+  if (handleColumnsDrop(editor.view, event.nativeEvent, activeDrag.slice, moved)) {
+    event.preventDefault()
+    ;(editor.view as unknown as { dragging: unknown }).dragging = null
+  }
+}
 
 function loadPageFileImport() {
   return import('./page-file-import.ts')
@@ -452,13 +472,19 @@ function PageDocEditor({
         },
         handleDOMEvents: {
           dragenter(view, event) {
-            if (!view.dragging?.move || !event.dataTransfer) return false
-            event.dataTransfer.dropEffect = 'move'
+            if (!view.dragging?.slice) return false
+            event.preventDefault()
+            if (event.dataTransfer) {
+              event.dataTransfer.dropEffect = view.dragging.move && !event.altKey ? 'move' : 'copy'
+            }
             return false
           },
           dragover(view, event) {
-            if (!view.dragging?.move || !event.dataTransfer) return false
-            event.dataTransfer.dropEffect = 'move'
+            if (!view.dragging?.slice) return false
+            event.preventDefault()
+            if (event.dataTransfer) {
+              event.dataTransfer.dropEffect = view.dragging.move && !event.altKey ? 'move' : 'copy'
+            }
             return false
           },
         },
@@ -1144,7 +1170,10 @@ function PageDocEditor({
 
   const onEditorFileDragOver = (event: DragEvent<HTMLDivElement>) => {
     if (source || present === 'table' || writable === false || status !== 'ready') return
-    if (!hasExternalFiles(event.dataTransfer)) return
+    if (!hasExternalFiles(event.dataTransfer)) {
+      forwardEditorInternalDragOver(editor, event)
+      return
+    }
     event.preventDefault()
     if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
   }
@@ -1162,7 +1191,10 @@ function PageDocEditor({
     if (source || present === 'table' || writable === false || status !== 'ready') return
     if (!editor || editor.isDestroyed) return
     const rawFiles = event.dataTransfer?.files ? Array.from(event.dataTransfer.files) : []
-    if (!rawFiles.length) return
+    if (!rawFiles.length) {
+      forwardEditorInternalDrop(editor, event)
+      return
+    }
     event.preventDefault()
     void loadPageFileImport().then(({ collectPageImportFiles, importFilesIntoEditor }) => {
       if (editor.isDestroyed) return
