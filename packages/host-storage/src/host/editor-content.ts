@@ -4,21 +4,28 @@ import { assetNamesFromMarkdown, collectAssetNames } from '@biu/type-file-system
 import {
   applyEditorDocPatch,
   blockRowsToDoc,
+  buildStructuredColumnsNode,
+  buildStructuredTableNode,
   createEditorBlockId,
+  deleteBlockInDoc,
   docToBlockRows,
   editorNodeBlockId,
   extractDocAssets,
+  findBlockLocation,
   formatEditorBlockFence,
+  insertBlockInDoc,
+  isAddressableBlockType,
   isEditorDoc,
   isEditorDocPatch,
   mergeEditorDocs,
+  moveBlockInDoc,
   normalizeEditorDoc,
   parseEditorBlockData,
   parseMarkdownBlocks,
-  patchEditorBlockInDoc,
+  patchBlockInDoc,
+  replaceBlockInDoc,
   scanEditorBlockFences,
   serializeDocFallbackMarkdown,
-  serializeNodeFallbackMarkdown,
   setEditorNodeBlockId,
   stableNodeJson,
   type EditorBlockRow,
@@ -26,6 +33,7 @@ import {
   type EditorDocConflict,
   type EditorDocPatch,
   type EditorNode,
+  type StructuredTableCellInput,
 } from '@biu/type-file-system/editor-doc'
 import { replacePageBlockRefs } from './content-refs.ts'
 import {
@@ -282,7 +290,7 @@ export function getEditorBlock(
   }
 }
 
-export function readEditorDocRecord(
+function readStoredEditorDocRecord(
   db: DatabaseSync,
   collection: string,
   recordId: string,
@@ -325,6 +333,24 @@ export function readEditorDocRecord(
     .prepare(`SELECT ${legacy.column} AS body FROM ${legacy.table} WHERE ${legacy.id} = ?`)
     .get(recordId) as { body?: string } | undefined
   return { body: String(row?.body ?? ''), doc: null, format: 'markdown', version: 0 }
+}
+
+function projectRecordBody(rec: EditorDocRecord): string {
+  if (rec.body) return rec.body
+  if (rec.doc && rec.doc.content.length > 0) return serializeDocFallbackMarkdown(rec.doc)
+  return ''
+}
+
+export function readEditorDocRecord(
+  db: DatabaseSync,
+  collection: string,
+  recordId: string,
+): EditorDocRecord {
+  const stored = readStoredEditorDocRecord(db, collection, recordId)
+  if (!stored.body && stored.doc && stored.doc.content.length > 0) {
+    return { ...stored, body: serializeDocFallbackMarkdown(stored.doc) }
+  }
+  return stored
 }
 
 export function readEditorContentRecord(
@@ -374,6 +400,11 @@ export function replaceContentRefs(
   for (const name of banner) insert.run(collection, recordId, name, 'banner')
 }
 
+function hasAddressableBlockChildren(node: EditorNode): boolean {
+  if (!Array.isArray(node.content) || node.content.length === 0) return false
+  return node.content.some((child) => isAddressableBlockType(child.type))
+}
+
 function syncEditorBlocksRowsPatch(
   db: DatabaseSync,
   collection: string,
@@ -383,9 +414,20 @@ function syncEditorBlocksRowsPatch(
   touchedIds: Set<string>,
   deletedIds: Set<string>,
   existingMeta: Map<string, { rank: number; version: number }>,
+  existingHasNested: boolean,
   rawByBlockId?: Map<string, string>,
 ) {
   if (!hasEditorBlocksTable(db)) return
+  // If any existing rows or touched top-level blocks contain recursive child rows (columns/table/slide/list/blockquote),
+  // delegate to diff-based syncEditorBlocksRows which handles arbitrary nesting and skips unchanged rows by fullSig.
+  const touchedHasNested =
+    existingHasNested ||
+    doc.content.some((node) => touchedIds.has(editorNodeBlockId(node)) && hasAddressableBlockChildren(node))
+  if (touchedHasNested) {
+    syncEditorBlocksRows(db, collection, recordId, doc, now, rawByBlockId)
+    return
+  }
+
   if (deletedIds.size > 0) {
     const delStmt = db.prepare('DELETE FROM editor_blocks WHERE collection = ? AND record_id = ? AND block_id = ?')
     for (const id of deletedIds) {
@@ -401,6 +443,7 @@ function syncEditorBlocksRowsPatch(
        attrs_json, content_json, text_plain, markdown, version, updated_at
      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
+  const blockMd = rawByBlockId ? (n: EditorNode) => rawByBlockId.get(editorNodeBlockId(n)) ?? '' : undefined
   const content = doc.content
   for (let i = 0; i < content.length; i += 1) {
     const node = content[i]!
@@ -412,10 +455,7 @@ function syncEditorBlocksRowsPatch(
       }
       continue
     }
-    const [row] = docToBlockRows({ type: 'doc', content: [node] }, (n) => {
-      const id = editorNodeBlockId(n)
-      return rawByBlockId?.get(id) ?? serializeNodeFallbackMarkdown(n)
-    })
+    const [row] = docToBlockRows({ type: 'doc', content: [node] }, blockMd)
     if (!row) continue
     upsert.run(
       collection,
@@ -468,10 +508,10 @@ function syncEditorBlocksRows(
       },
     ]),
   )
-  const nextRows = docToBlockRows(doc, (node) => {
-    const id = editorNodeBlockId(node)
-    return rawByBlockId?.get(id) ?? serializeNodeFallbackMarkdown(node)
-  })
+  const nextRows = docToBlockRows(
+    doc,
+    rawByBlockId ? (node) => rawByBlockId.get(editorNodeBlockId(node)) ?? '' : undefined,
+  )
   const nextIds = new Set(nextRows.map((row) => row.blockId))
 
   const delStmt = db.prepare('DELETE FROM editor_blocks WHERE collection = ? AND record_id = ? AND block_id = ?')
@@ -531,7 +571,7 @@ export function writeEditorContent(
   const initialText = String(body ?? '')
   const run = (): WriteEditorContentResult => {
     if (!hasEditorContent(db)) throw new Error('editor_content missing')
-    const current = readEditorDocRecord(db, collection, recordId)
+    const current = readStoredEditorDocRecord(db, collection, recordId)
     const explicitDoc = opts?.doc && isEditorDoc(opts.doc) ? normalizeEditorDoc(opts.doc).doc : null
     const patch = opts?.patch && isEditorDocPatch(opts.patch) ? opts.patch : null
 
@@ -543,6 +583,7 @@ export function writeEditorContent(
       touched: Set<string>
       deleted: Set<string>
       existing: Map<string, { rank: number; version: number }>
+      existingHasNested: boolean
     } | null = null
 
     if (patch) {
@@ -550,47 +591,42 @@ export function writeEditorContent(
       const versionMismatch = opts?.expectedVersion != null && current.version !== opts.expectedVersion
       if (versionMismatch && opts?.skipMerge) {
         throw new EditorContentConflictError(opts.expectedVersion!, current.version, {
-          serverBody: current.body,
+          serverBody: projectRecordBody(current),
           serverDoc: current.doc,
         })
       }
       const patched = applyEditorDocPatch(remoteDoc, patch, { strictMerge: versionMismatch })
       if (!patched.ok) {
         throw new EditorContentConflictError(opts?.expectedVersion ?? current.version, current.version, {
-          serverBody: current.body,
+          serverBody: projectRecordBody(current),
           serverDoc: current.doc,
           conflicts: patched.conflicts,
           mergedPreview: patched.mergedPreview,
         })
       }
-      finalDoc = patched.doc
+      finalDoc = normalizeEditorDoc(patched.doc).doc
       merged = versionMismatch
       const touched = new Set<string>([
         ...Object.keys(patch.update ?? {}),
         ...(patch.insert ?? []).map((item) => editorNodeBlockId(item.node)),
       ])
       const deleted = new Set<string>(patch.remove ?? [])
-      const existingMd = new Map<string, string>()
       const existingMeta = new Map<string, { rank: number; version: number }>()
+      let existingHasNested = false
       if (hasEditorBlocksTable(db)) {
         const rows = db
-          .prepare('SELECT block_id, rank, version, markdown FROM editor_blocks WHERE collection = ? AND record_id = ?')
-          .all(collection, recordId) as Array<{ block_id: string; rank: number; version: number; markdown: string }>
+          .prepare('SELECT block_id, parent_id, rank, version FROM editor_blocks WHERE collection = ? AND record_id = ?')
+          .all(collection, recordId) as Array<{ block_id: string; parent_id: string; rank: number; version: number }>
         for (const r of rows) {
-          existingMeta.set(r.block_id, { rank: Number(r.rank) || 0, version: Number(r.version) || 1 })
-          if (!touched.has(r.block_id) && r.markdown) existingMd.set(r.block_id, r.markdown)
+          if (r.parent_id) existingHasNested = true
+          else existingMeta.set(r.block_id, { rank: Number(r.rank) || 0, version: Number(r.version) || 1 })
         }
         if (!merged && existingMeta.size > 0) {
-          patchBlockMeta = { touched, deleted, existing: existingMeta }
+          patchBlockMeta = { touched, deleted, existing: existingMeta, existingHasNested }
         }
       }
-      preservedMdByBlockId = existingMd
-      finalText = finalDoc.content
-        .map((node) => {
-          const id = editorNodeBlockId(node)
-          return existingMd.get(id) ?? serializeNodeFallbackMarkdown(node)
-        })
-        .join('\n\n')
+      // Keep body = '' on empty-body doc-v1 patch saves; readers lazily project Markdown from doc_json.
+      finalText = initialText
     } else if (opts?.expectedVersion != null && current.version !== opts.expectedVersion) {
       const base = opts.baseDoc && isEditorDoc(opts.baseDoc) ? normalizeEditorDoc(opts.baseDoc).doc : null
       const remoteDoc = current.doc ?? (current.body ? parseMarkdownBlocks(current.body).doc : null)
@@ -599,11 +635,11 @@ export function writeEditorContent(
         const res = mergeEditorDocs(base, localDoc, remoteDoc)
         if (res.ok) {
           finalDoc = res.doc
-          finalText = serializeDocFallbackMarkdown(res.doc)
+          finalText = initialText ? serializeDocFallbackMarkdown(res.doc) : ''
           merged = true
         } else {
           throw new EditorContentConflictError(opts.expectedVersion, current.version, {
-            serverBody: current.body,
+            serverBody: projectRecordBody(current),
             serverDoc: current.doc,
             conflicts: res.conflicts,
             mergedPreview: res.mergedPreview,
@@ -611,7 +647,7 @@ export function writeEditorContent(
         }
       } else {
         throw new EditorContentConflictError(opts.expectedVersion, current.version, {
-          serverBody: current.body,
+          serverBody: projectRecordBody(current),
           serverDoc: current.doc,
         })
       }
@@ -624,10 +660,14 @@ export function writeEditorContent(
     const nextDocJson = finalDoc ? JSON.stringify(finalDoc) : ''
 
     let unchanged = false
-    if (current.version > 0 && current.format === nextFormat && current.body === finalText) {
-      const currentDocSig = current.doc ? stableNodeJson(current.doc) : ''
-      const nextDocSig = finalDoc ? stableNodeJson(finalDoc) : ''
-      unchanged = currentDocSig === nextDocSig
+    if (current.version > 0 && current.format === nextFormat) {
+      if (nextFormat === 'doc-v1') {
+        const currentDocSig = current.doc ? stableNodeJson(current.doc) : ''
+        const nextDocSig = finalDoc ? stableNodeJson(finalDoc) : ''
+        unchanged = currentDocSig === nextDocSig && (current.body === finalText || finalText === '')
+      } else {
+        unchanged = current.body === finalText
+      }
     }
 
     const now = Date.now()
@@ -675,6 +715,7 @@ export function writeEditorContent(
         patchBlockMeta.touched,
         patchBlockMeta.deleted,
         patchBlockMeta.existing,
+        patchBlockMeta.existingHasNested,
         preservedMdByBlockId,
       )
     } else if (!unchanged) {
@@ -682,7 +723,7 @@ export function writeEditorContent(
     }
 
     // Transactional extraction of content_refs AND block_refs directly from AST + Markdown
-    const mdAssetNames = assetNamesFromMarkdown(finalText)
+    const mdAssetNames = finalText ? assetNamesFromMarkdown(finalText) : []
     const { contentAssets, blockAssets } = extractDocAssets(blocksDoc)
     const allContentAssets = new Set<string>([...mdAssetNames, ...contentAssets])
     replaceContentRefs(
@@ -766,40 +807,58 @@ export function deleteEditorContent(
 
 /**
  * Atomic single-block patch inside `BEGIN IMMEDIATE` transaction.
- * Patches BOTH the structured `doc_json`/`editor_blocks` AST AND the Markdown projection cleanly.
+ * Patches BOTH the structured `doc_json`/`editor_blocks` AST AND (for legacy markdown pages) the Markdown projection cleanly.
  */
 export function patchEditorBlock(
   db: DatabaseSync,
   collection: string,
   recordId: string,
   blockId: string,
-  patch: { plugin?: string; data?: Record<string, unknown>; replace?: boolean },
+  patch: { attrs?: Record<string, unknown>; plugin?: string; data?: Record<string, unknown>; replace?: boolean },
   opts?: { expectedVersion?: number; transaction?: boolean },
 ): WriteEditorContentResult {
   const needle = String(blockId ?? '').trim()
   if (!needle) throw new Error('editorBlock id is required')
 
   const run = () => {
-    const current = readEditorDocRecord(db, collection, recordId)
+    const current = readStoredEditorDocRecord(db, collection, recordId)
     if (opts?.expectedVersion != null && current.version !== opts.expectedVersion) {
       throw new EditorContentConflictError(opts.expectedVersion, current.version, {
-        serverBody: current.body,
+        serverBody: projectRecordBody(current),
         serverDoc: current.doc,
       })
     }
 
     let nextDoc: EditorDoc | null = null
     if (current.doc) {
-      const patched = patchEditorBlockInDoc(current.doc, needle, patch)
+      const patched = patchBlockInDoc(current.doc, needle, patch)
       if (!patched.found) throw new Error(`unknown editorBlock: ${needle}`)
       nextDoc = patched.doc
+    } else if (patch.attrs !== undefined) {
+      const parsed = parseMarkdownBlocks(current.body).doc
+      const patched = patchBlockInDoc(parsed, needle, patch)
+      if (!patched.found) throw new Error(`unknown block: ${needle}`)
+      nextDoc = patched.doc
+      return writeEditorContent(db, collection, recordId, '', {
+        transaction: false,
+        doc: nextDoc,
+        skipMerge: true,
+      })
+    }
+
+    if (nextDoc && !current.body) {
+      return writeEditorContent(db, collection, recordId, '', {
+        transaction: false,
+        doc: nextDoc,
+        skipMerge: true,
+      })
     }
 
     // Update the matching fence in the Markdown projection using the block-aware scanner
     const fences = scanEditorBlockFences(current.body).filter((item) => item.id === needle)
     let nextBody = current.body
     if (fences.length > 1) throw new Error(`editorBlock id is not unique: ${needle}`)
-    if (fences.length === 1) {
+    if (fences.length === 1 && !patch.attrs) {
       const fence = fences[0]!
       const existingData = parseEditorBlockData(fence.kind, fence.body, fence.extras)
       const mergedData = patch.replace
@@ -809,7 +868,7 @@ export function patchEditorBlock(
       const formatted = formatEditorBlockFence(fence.kind, plugin, mergedData, fence.id)
       nextBody = current.body.slice(0, fence.start) + formatted + current.body.slice(fence.end)
     } else if (nextDoc) {
-      nextBody = serializeDocFallbackMarkdown(nextDoc)
+      nextBody = ''
     } else {
       throw new Error(`unknown editorBlock: ${needle}`)
     }
@@ -824,14 +883,53 @@ export function patchEditorBlock(
   return runEditorSyncTx(db, opts?.transaction, run)
 }
 
+export type StructuredColumnsInput = {
+  ratios?: number[]
+  columns: Array<string | EditorNode[]>
+}
+
+export type StructuredTableInput = {
+  rows: Array<Array<StructuredTableCellInput>>
+}
+
 export type EditorBlockMutation =
-  | { op: 'replace_block'; blockId: string; markdown?: string; node?: EditorNode }
-  | { op: 'insert_block'; afterBlockId?: string; markdown?: string; node?: EditorNode }
+  | {
+      op: 'replace_block'
+      blockId: string
+      markdown?: string
+      node?: EditorNode
+      columns?: StructuredColumnsInput
+      table?: StructuredTableInput
+    }
+  | {
+      op: 'insert_block'
+      parentId?: string
+      afterBlockId?: string
+      markdown?: string
+      node?: EditorNode
+      columns?: StructuredColumnsInput
+      table?: StructuredTableInput
+    }
   | { op: 'delete_block'; blockId: string }
+  | {
+      op: 'move_block'
+      blockId: string
+      targetParentId?: string
+      afterBlockId?: string
+    }
+  | {
+      op: 'patch_block'
+      blockId: string
+      attrs?: Record<string, unknown>
+      data?: Record<string, unknown>
+      plugin?: string
+      replace?: boolean
+    }
 
 /**
- * Atomic block-level structural mutation (`replace_block`, `insert_block`, `delete_block`)
- * directly on top-level blocks inside a single SQLite `BEGIN IMMEDIATE` transaction.
+ * Atomic recursive block-level structural mutation (`replace_block`, `insert_block`, `delete_block`,
+ * `move_block`, `patch_block`) at ANY depth in the document tree inside a single SQLite `BEGIN IMMEDIATE` transaction.
+ * Always persists canonical `doc_json` (`format: 'doc-v1'`) so nested columns/tables/slides remain lossless.
  */
 export function mutateEditorBlock(
   db: DatabaseSync,
@@ -839,22 +937,37 @@ export function mutateEditorBlock(
   recordId: string,
   mutation: EditorBlockMutation,
   opts?: { expectedVersion?: number; transaction?: boolean },
-): WriteEditorContentResult & { blockId: string; rank: number } {
+): WriteEditorContentResult & { blockId: string; rank: number; parentId: string } {
   const run = () => {
-    const current = readEditorDocRecord(db, collection, recordId)
+    const current = readStoredEditorDocRecord(db, collection, recordId)
     if (opts?.expectedVersion != null && current.version !== opts.expectedVersion) {
       throw new EditorContentConflictError(opts.expectedVersion, current.version, {
-        serverBody: current.body,
+        serverBody: projectRecordBody(current),
         serverDoc: current.doc,
       })
     }
 
-    const parsedCurrent = current.doc
-      ? { doc: normalizeEditorDoc(current.doc).doc, rawBlocks: new Map<string, string>() }
-      : parseMarkdownBlocks(current.body)
-    const content = [...parsedCurrent.doc.content]
+    const baseDoc = current.doc
+      ? normalizeEditorDoc(current.doc).doc
+      : parseMarkdownBlocks(current.body).doc
 
-    const makeIncomingNodes = (raw: { markdown?: string; node?: EditorNode }, preserveId?: string): EditorNode[] => {
+    const makeIncomingNodes = (
+      raw: {
+        markdown?: string
+        node?: EditorNode
+        columns?: StructuredColumnsInput
+        table?: StructuredTableInput
+      },
+      preserveId?: string,
+    ): EditorNode[] => {
+      if (raw.columns && typeof raw.columns === 'object') {
+        const node = buildStructuredColumnsNode(raw.columns)
+        return [preserveId ? setEditorNodeBlockId(node, preserveId) : node]
+      }
+      if (raw.table && typeof raw.table === 'object') {
+        const node = buildStructuredTableNode(raw.table)
+        return [preserveId ? setEditorNodeBlockId(node, preserveId) : node]
+      }
       if (raw.node && typeof raw.node === 'object' && typeof raw.node.type === 'string') {
         const id = preserveId || editorNodeBlockId(raw.node) || createEditorBlockId()
         return [setEditorNodeBlockId(raw.node, id)]
@@ -868,57 +981,65 @@ export function mutateEditorBlock(
       return parsed
     }
 
+    let nextDoc: EditorDoc
     let affectedId = ''
     let affectedRank = 0
+    let affectedParentId = ''
 
     if (mutation.op === 'delete_block') {
-      const idx = content.findIndex((n) => editorNodeBlockId(n) === mutation.blockId)
-      if (idx < 0) throw new Error(`unknown block: ${mutation.blockId}`)
-      content.splice(idx, 1)
-      affectedId = mutation.blockId
-      affectedRank = idx
+      const res = deleteBlockInDoc(baseDoc, mutation.blockId)
+      nextDoc = res.doc
+      affectedId = res.blockId
+      affectedRank = res.rank
+      affectedParentId = res.parentId
     } else if (mutation.op === 'replace_block') {
-      const idx = content.findIndex((n) => editorNodeBlockId(n) === mutation.blockId)
-      if (idx < 0) throw new Error(`unknown block: ${mutation.blockId}`)
       const incoming = makeIncomingNodes(mutation, mutation.blockId)
-      content.splice(idx, 1, ...incoming)
-      affectedId = incoming[0] ? editorNodeBlockId(incoming[0]) : mutation.blockId
-      affectedRank = idx
+      const res = replaceBlockInDoc(baseDoc, mutation.blockId, incoming)
+      nextDoc = res.doc
+      affectedId = res.blockId
+      affectedRank = res.rank
+      affectedParentId = res.parentId
+    } else if (mutation.op === 'move_block') {
+      const res = moveBlockInDoc(baseDoc, mutation.blockId, {
+        targetParentId: mutation.targetParentId,
+        afterBlockId: mutation.afterBlockId,
+      })
+      nextDoc = res.doc
+      affectedId = res.blockId
+      affectedRank = res.rank
+      affectedParentId = res.parentId
+    } else if (mutation.op === 'patch_block') {
+      const patched = patchBlockInDoc(baseDoc, mutation.blockId, {
+        attrs: mutation.attrs,
+        data: mutation.data,
+        plugin: mutation.plugin,
+        replace: mutation.replace,
+      })
+      if (!patched.found) throw new Error(`unknown block: ${mutation.blockId}`)
+      nextDoc = patched.doc
+      const loc = findBlockLocation(nextDoc, mutation.blockId)
+      affectedId = mutation.blockId
+      affectedRank = loc?.index ?? 0
+      affectedParentId = loc?.parentId ?? ''
     } else {
       const incoming = makeIncomingNodes(mutation)
-      if (!incoming.length) throw new Error('insert_block requires non-empty markdown or node')
-      const after = String(mutation.afterBlockId ?? '').trim()
-      let insertAt = content.length
-      if (!after) {
-        insertAt = 0
-      } else if (after === '$end') {
-        insertAt = content.length
-      } else {
-        const idx = content.findIndex((n) => editorNodeBlockId(n) === after)
-        if (idx < 0) throw new Error(`unknown after_block_id: ${after}`)
-        insertAt = idx + 1
-      }
-      content.splice(insertAt, 0, ...incoming)
-      affectedId = editorNodeBlockId(incoming[0]!)
-      affectedRank = insertAt
+      if (!incoming.length) throw new Error('insert_block requires non-empty markdown, node, columns, or table')
+      const res = insertBlockInDoc(baseDoc, incoming, {
+        parentId: mutation.parentId,
+        afterBlockId: mutation.afterBlockId,
+      })
+      nextDoc = res.doc
+      affectedId = res.blockId
+      affectedRank = res.rank
+      affectedParentId = res.parentId
     }
 
-    const { doc: nextDoc } = normalizeEditorDoc({ type: 'doc', content })
-    const nextBody = nextDoc.content
-      .map((node) => {
-        const id = editorNodeBlockId(node)
-        const unchangedRaw = parsedCurrent.rawBlocks.get(id)
-        if (unchangedRaw && id !== affectedId) return unchangedRaw
-        return serializeNodeFallbackMarkdown(node)
-      })
-      .join('\n\n')
-
-    const written = writeEditorContent(db, collection, recordId, nextBody, {
+    const written = writeEditorContent(db, collection, recordId, '', {
       transaction: false,
-      doc: current.doc ? nextDoc : null,
+      doc: nextDoc,
       skipMerge: true,
     })
-    return { ...written, blockId: affectedId, rank: affectedRank }
+    return { ...written, blockId: affectedId, rank: affectedRank, parentId: affectedParentId }
   }
 
   return runEditorSyncTx(db, opts?.transaction, run)

@@ -7,6 +7,16 @@ import {
   type DbRecord,
 } from '@biu/type-file-system'
 import {
+  blockRowsToDoc,
+  formatBlockTreeOutline,
+  isEditorDoc,
+  parseMarkdownBlocks,
+  type EditorBlockRow,
+  type EditorNode,
+  type StructuredTableCellInput,
+} from '@biu/type-file-system/editor-doc'
+import type { StructuredColumnsInput, StructuredTableInput } from '@biu/host-storage/editor-content'
+import {
   MENTION_KIND_PATH,
   listMentionRefs,
   mentionRefsByCollection,
@@ -35,6 +45,7 @@ import {
   writeContentText,
   type ContentCommand,
 } from './content-edit.ts'
+import type { MutateContentBlockInput } from './db-content-revisions.ts'
 import { isTextDoc } from './schema-coerce.ts'
 import type { TagStore } from './tags-store.ts'
 
@@ -55,28 +66,12 @@ export type DocAssetEditHost = {
     expectedVersion?: number,
     opts?: { skipRevision?: boolean; doc?: unknown; baseDoc?: unknown; force?: boolean },
   ): Promise<unknown>
-  listContentBlocks?(path: string): Promise<Array<{
-    blockId: string
-    rank: number
-    type: string
-    kind: string
-    plugin: string
-    textPlain: string
-    markdown: string
-  }>>
+  listContentBlocks?(path: string): Promise<EditorBlockRow[]>
   mutateContentBlock?(
     path: string,
-    input: {
-      op: 'replace_block' | 'insert_block' | 'delete_block' | 'patch_block'
-      blockId?: string
-      afterBlockId?: string
-      markdown?: string
-      plugin?: string
-      data?: Record<string, unknown>
-      replace?: boolean
-    },
+    input: MutateContentBlockInput,
     expectedVersion?: number,
-  ): Promise<{ blockId?: string; rank?: number; version?: number }>
+  ): Promise<{ blockId?: string; parentId?: string; rank?: number; version?: number }>
   contentTitle(path: string): Promise<string>
   assertLiveRecord(
     spec: CollectionSpec,
@@ -122,7 +117,112 @@ export async function resolveIncomingText(command: ContentCommand, args: Record<
     if (typeof args.new_str !== 'string') throw new Error(`${command} needs new_str or from`)
     return args.new_str
   }
+  if (command === 'replace_block' || command === 'insert_block') {
+    if (typeof args.new_str === 'string') return args.new_str
+    if (typeof args.markdown === 'string') return args.markdown
+    return ''
+  }
   return typeof args.new_str === 'string' ? args.new_str : String(args.new_str ?? '')
+}
+
+function parseOptionalJsonObject(raw: unknown, label: string): Record<string, unknown> | undefined {
+  if (raw === undefined || raw === null) return undefined
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    if (!trimmed) return undefined
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(trimmed)
+    } catch {
+      throw new Error(`${label} must be a valid JSON object`)
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error(`${label} must be a JSON object`)
+    }
+    return parsed as Record<string, unknown>
+  }
+  if (typeof raw === 'object' && !Array.isArray(raw)) {
+    return raw as Record<string, unknown>
+  }
+  throw new Error(`${label} must be a JSON object`)
+}
+
+function parseStructuredColumnsArg(raw: unknown): StructuredColumnsInput | undefined {
+  const obj = parseOptionalJsonObject(raw, 'columns')
+  if (!obj) return undefined
+  if (!Array.isArray(obj.columns)) {
+    throw new Error('columns.columns must be an array')
+  }
+  const ratios = Array.isArray(obj.ratios) ? obj.ratios.map((n) => Number(n)).filter((n) => Number.isFinite(n) && n > 0) : undefined
+  const columns = obj.columns.map((item) => {
+    if (typeof item === 'string') return stripMentionLabels(item)
+    if (Array.isArray(item)) return item as EditorNode[]
+    return stripMentionLabels(String(item ?? ''))
+  })
+  return { ...(ratios && ratios.length ? { ratios } : {}), columns }
+}
+
+function parseStructuredTableArg(raw: unknown): StructuredTableInput | undefined {
+  const obj = parseOptionalJsonObject(raw, 'table')
+  if (!obj) return undefined
+  if (!Array.isArray(obj.rows)) {
+    throw new Error('table.rows must be a 2D array')
+  }
+  const rows: Array<Array<StructuredTableCellInput>> = obj.rows.map((row) => {
+    if (!Array.isArray(row)) throw new Error('each item in table.rows must be an array')
+    return row.map((cell): StructuredTableCellInput => {
+      if (typeof cell === 'string') return stripMentionLabels(cell)
+      if (cell && typeof cell === 'object' && !Array.isArray(cell)) {
+        const rec = cell as Record<string, unknown>
+        return {
+          ...(typeof rec.text === 'string' ? { text: stripMentionLabels(rec.text) } : {}),
+          ...(typeof rec.markdown === 'string' ? { markdown: stripMentionLabels(rec.markdown) } : {}),
+          ...(typeof rec.header === 'boolean' ? { header: rec.header } : {}),
+          ...(typeof rec.background === 'string' || rec.background === null ? { background: rec.background } : {}),
+          ...(rec.align === 'left' || rec.align === 'center' || rec.align === 'right' || rec.align === null
+            ? { align: rec.align }
+            : {}),
+          ...(rec.colspan !== undefined ? { colspan: Number(rec.colspan) } : {}),
+          ...(rec.rowspan !== undefined ? { rowspan: Number(rec.rowspan) } : {}),
+        }
+      }
+      return stripMentionLabels(String(cell ?? ''))
+    })
+  })
+  return { rows }
+}
+
+function compactBlockAttrs(block: EditorBlockRow): Record<string, unknown> | undefined {
+  const a = block.attrs ?? {}
+  const out: Record<string, unknown> = {}
+  if (block.type === 'columns' && Array.isArray(a.ratios)) {
+    out.ratios = a.ratios
+  } else if (block.type === 'heading' && a.level != null) {
+    out.level = Number(a.level)
+  } else if (block.type === 'codeBlock' && typeof a.language === 'string' && a.language.trim()) {
+    out.language = a.language.trim()
+  } else if (block.type === 'tableCell' || block.type === 'tableHeader') {
+    if (typeof a.background === 'string' && a.background.trim()) out.background = a.background.trim()
+    if (typeof a.align === 'string' && a.align.trim()) out.align = a.align.trim()
+    if (Number(a.colspan) > 1) out.colspan = Number(a.colspan)
+    if (Number(a.rowspan) > 1) out.rowspan = Number(a.rowspan)
+  } else if (block.type === 'slide') {
+    if (typeof a.layout === 'string' && a.layout.trim()) out.layout = a.layout.trim()
+    if (typeof a.bg === 'string' && a.bg.trim()) out.bg = a.bg.trim()
+  } else if (block.type === 'taskItem' && typeof a.checked === 'boolean') {
+    out.checked = a.checked
+  } else if (block.type === 'orderedList' && Number(a.start) > 1) {
+    out.start = Number(a.start)
+  } else if (block.type === 'image') {
+    if (typeof a.src === 'string' && a.src) out.src = a.src
+    if (typeof a.alt === 'string' && a.alt) out.alt = a.alt
+    if (Number(a.width) > 0) out.width = Number(a.width)
+    if (typeof a.align === 'string' && a.align && a.align !== 'left') out.align = a.align
+  } else if (block.type === 'editorBlock') {
+    const data = a.data && typeof a.data === 'object' && !Array.isArray(a.data) ? (a.data as Record<string, unknown>) : null
+    if (data && typeof data.title === 'string' && data.title.trim()) out.title = data.title.trim()
+  }
+  return Object.keys(out).length ? out : undefined
 }
 
 export function resolveFindReplace(text: string, args: Record<string, unknown>) {
@@ -177,56 +277,75 @@ export async function executeEditContent(
   }
   if (command === 'blocks') {
     const blocks = host.listContentBlocks ? await host.listContentBlocks(current.path) : []
+    const docForTree = isEditorDoc(current.doc)
+      ? current.doc
+      : blocks.length > 0
+        ? blockRowsToDoc(blocks)
+        : text
+          ? parseMarkdownBlocks(text).doc
+          : { type: 'doc' as const, content: [] }
+    const tree = formatBlockTreeOutline(docForTree)
     return {
       kind: 'content' as const,
       path: current.path,
       field: current.field,
       command,
       version: current.version,
-      blocks: blocks.map((b) => ({
-        blockId: b.blockId,
-        rank: b.rank,
-        type: b.type,
-        ...(b.kind ? { kind: b.kind } : {}),
-        ...(b.plugin ? { plugin: b.plugin } : {}),
-        summary: b.textPlain.replace(/\s+/g, ' ').trim().slice(0, 120),
-      })),
+      tree,
+      blocks: blocks.map((b) => {
+        const attrs = compactBlockAttrs(b)
+        return {
+          blockId: b.blockId,
+          parentId: b.parentId ?? '',
+          rank: b.rank,
+          type: b.type,
+          ...(b.kind ? { kind: b.kind } : {}),
+          ...(b.plugin ? { plugin: b.plugin } : {}),
+          ...(attrs ? { attrs } : {}),
+          summary: b.textPlain.replace(/\s+/g, ' ').trim().slice(0, 120),
+        }
+      }),
     }
   }
   if (
     command === 'replace_block' ||
     command === 'insert_block' ||
     command === 'delete_block' ||
+    command === 'move_block' ||
     command === 'patch_block'
   ) {
     if (!host.mutateContentBlock) throw new Error(`${command} is not supported on this host`)
     const blockId = String(args.block_id ?? args.blockId ?? '').trim()
-    const afterBlockId = String(args.after_block_id ?? args.afterBlockId ?? '').trim()
+    const parentId = String(args.parent_id ?? args.parentId ?? '').trim()
+    const targetParentId = String(args.target_parent_id ?? args.targetParentId ?? args.parent_id ?? args.parentId ?? '').trim()
+    const hasAfter = args.after_block_id !== undefined || args.afterBlockId !== undefined
+    const afterBlockId = hasAfter ? String(args.after_block_id ?? args.afterBlockId ?? '').trim() : undefined
+
     let incomingMd: string | undefined
+    let columnsArg: StructuredColumnsInput | undefined
+    let tableArg: StructuredTableInput | undefined
     if (command === 'replace_block' || command === 'insert_block') {
-      incomingMd = stripMentionLabels(await resolveIncomingText(command, args))
-    }
-    let patchData: Record<string, unknown> | undefined
-    if (command === 'patch_block' && args.data !== undefined) {
-      if (typeof args.data === 'string' && args.data.trim()) {
-        const parsed = JSON.parse(args.data) as unknown
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-          throw new Error('patch_block data must be a JSON object')
-        }
-        patchData = parsed as Record<string, unknown>
-      } else if (args.data && typeof args.data === 'object' && !Array.isArray(args.data)) {
-        patchData = args.data as Record<string, unknown>
-      } else {
-        throw new Error('patch_block data must be a JSON object')
+      columnsArg = parseStructuredColumnsArg(args.columns)
+      tableArg = parseStructuredTableArg(args.table)
+      if (!columnsArg && !tableArg) {
+        incomingMd = stripMentionLabels(await resolveIncomingText(command, args))
       }
     }
+    const patchAttrs = command === 'patch_block' ? parseOptionalJsonObject(args.attrs, 'patch_block attrs') : undefined
+    const patchData = command === 'patch_block' ? parseOptionalJsonObject(args.data, 'patch_block data') : undefined
+
     const mutated = await host.mutateContentBlock(
       current.path,
       {
         op: command,
         blockId: blockId || undefined,
-        afterBlockId: afterBlockId || undefined,
+        parentId: parentId || undefined,
+        targetParentId: targetParentId || undefined,
+        afterBlockId,
         markdown: incomingMd,
+        columns: columnsArg,
+        table: tableArg,
+        attrs: patchAttrs,
         plugin: typeof args.plugin === 'string' ? args.plugin : undefined,
         data: patchData,
         replace: args.replace === true,
@@ -244,6 +363,7 @@ export async function executeEditContent(
       command,
       ok: true as const,
       ...(mutated.blockId ? { block_id: mutated.blockId } : {}),
+      ...(mutated.parentId ? { parent_id: mutated.parentId } : {}),
       ...(mutated.rank != null ? { rank: mutated.rank } : {}),
       ...(mutated.version != null ? { version: mutated.version } : {}),
       replaced: undefined as number | undefined,

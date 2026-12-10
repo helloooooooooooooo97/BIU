@@ -19,7 +19,7 @@ import {
   writeEditorContent,
 } from './editor-content.ts'
 import { liveAssetNames } from './gc-assets.ts'
-import type { EditorDoc } from '@biu/type-file-system/editor-doc'
+import { computeEditorDocPatch, findBlockLocation, type EditorDoc } from '@biu/type-file-system/editor-doc'
 import { assetNamesFromHtml, assetNamesFromMarkdown } from '../../../type-file-system/src/asset-ref.ts'
 
 test('writeEditorContent rewrites content refs without dropping banner refs', () => {
@@ -330,5 +330,221 @@ test('writeEditorContent and deleteEditorContent maintain content_mentions for b
   // Deleting editor content purges mentions
   deleteEditorContent(db, '/pages', 'p-src')
   assert.equal(listContentMentionsForTarget(db, 'page', 'p-target').length, 0)
+  db.close()
+})
+
+test('Hot-path empty-body doc_json save: stores body="", lazily projects Markdown on read, syncs recursive blocks/refs/mentions', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'editor-lazy-md-'))
+  const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
+  const doc: EditorDoc = {
+    type: 'doc',
+    content: [
+      { type: 'heading', attrs: { level: 1, blockId: 'hd111111' }, content: [{ type: 'text', text: 'Q4 Plan' }] },
+      {
+        type: 'columns',
+        attrs: { blockId: 'cols2222', ratios: [1, 2] },
+        content: [
+          {
+            type: 'column',
+            attrs: { blockId: 'colA3333' },
+            content: [
+              {
+                type: 'paragraph',
+                attrs: { blockId: 'para4444' },
+                content: [
+                  { type: 'text', text: 'See ' },
+                  { type: 'mention', attrs: { id: 'page/p-ref', label: 'Ref' } },
+                ],
+              },
+            ],
+          },
+          {
+            type: 'column',
+            attrs: { blockId: 'colB5555' },
+            content: [
+              {
+                type: 'editorBlock',
+                attrs: {
+                  id: 'blk66666',
+                  blockId: 'blk66666',
+                  kind: 'sandbox',
+                  plugin: 'page-sandbox',
+                  data: { file: 'assets/nested-widget.jsx', title: 'Widget' },
+                },
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  }
+
+  const w1 = writeEditorContent(db, '/pages', 'p1', '', { doc })
+  assert.equal(w1.version, 1)
+  assert.equal(w1.format, 'doc-v1')
+  assert.equal(w1.body, '')
+
+  // Stored SQLite body is literally empty string (no synchronous serialization on save hot path)
+  const rawRow = db
+    .prepare('SELECT body, format FROM editor_content WHERE collection = ? AND record_id = ?')
+    .get('/pages', 'p1') as { body: string; format: string }
+  assert.equal(rawRow.body, '')
+  assert.equal(rawRow.format, 'doc-v1')
+
+  // Idempotent empty-body doc save does not bump version
+  const w1Dup = writeEditorContent(db, '/pages', 'p1', '', { doc })
+  assert.equal(w1Dup.version, 1)
+
+  // Lazy Markdown projection on ALL readers
+  const loadedDocRec = readEditorDocRecord(db, '/pages', 'p1')
+  assert.ok(loadedDocRec.body.includes('# Q4 Plan'))
+  assert.ok(loadedDocRec.body.includes(':::columns'))
+  assert.ok(loadedDocRec.body.includes('nested-widget.jsx'))
+  assert.equal(readEditorContent(db, '/pages', 'p1'), loadedDocRec.body)
+  assert.equal(readEditorContentRecord(db, '/pages', 'p1').body, loadedDocRec.body)
+
+  // Recursive editor_blocks rows have real parentId, accurate textPlain, and empty markdown (zero per-row md overhead)
+  const blocks = listEditorBlocks(db, '/pages', 'p1')
+  const byId = new Map(blocks.map((b) => [b.blockId, b]))
+  assert.equal(byId.get('cols2222')?.parentId, '')
+  assert.equal(byId.get('colA3333')?.parentId, 'cols2222')
+  assert.equal(byId.get('para4444')?.parentId, 'colA3333')
+  assert.equal(byId.get('colB5555')?.parentId, 'cols2222')
+  assert.equal(byId.get('blk66666')?.parentId, 'colB5555')
+  assert.equal(byId.get('para4444')?.markdown, '')
+  assert.ok(byId.get('para4444')?.textPlain.includes('See'))
+
+  // Nested assets & mentions synced cleanly despite empty body
+  assert.equal(liveAssetNames(db).has('nested-widget.jsx'), true)
+  const mentions = listContentMentionsForTarget(db, 'page', 'p-ref')
+  assert.equal(mentions.length, 1)
+  assert.equal(mentions[0]?.blockId, 'para4444')
+
+  // Patch write on nested doc delegates safely to recursive diff sync and cleans up deleted descendants
+  const nextDoc: EditorDoc = {
+    type: 'doc',
+    content: [
+      doc.content[0]!,
+      {
+        type: 'columns',
+        attrs: { blockId: 'cols2222', ratios: [1, 2] },
+        content: [
+          {
+            type: 'column',
+            attrs: { blockId: 'colA3333' },
+            content: [
+              { type: 'paragraph', attrs: { blockId: 'para4444' }, content: [{ type: 'text', text: 'Updated left col' }] },
+            ],
+          },
+          doc.content[1]!.content![1]!,
+        ],
+      },
+    ],
+  }
+  const patch = computeEditorDocPatch(doc, nextDoc)
+  const w2 = writeEditorContent(db, '/pages', 'p1', '', { patch, expectedVersion: 1 })
+  assert.equal(w2.version, 2)
+  assert.equal(w2.body, '')
+  const blocksAfterPatch = listEditorBlocks(db, '/pages', 'p1')
+  const updatedPara = blocksAfterPatch.find((b) => b.blockId === 'para4444')
+  assert.equal(updatedPara?.parentId, 'colA3333')
+  assert.equal(updatedPara?.textPlain, 'Updated left col')
+
+  // Removing the columns container via patch deletes all nested child rows cleanly
+  const trimmedDoc: EditorDoc = { type: 'doc', content: [doc.content[0]!] }
+  const delPatch = computeEditorDocPatch(nextDoc, trimmedDoc)
+  writeEditorContent(db, '/pages', 'p1', '', { patch: delPatch, expectedVersion: 2 })
+  const blocksAfterDelete = listEditorBlocks(db, '/pages', 'p1')
+  assert.deepEqual(blocksAfterDelete.map((b) => b.blockId), ['hd111111'])
+  db.close()
+})
+
+test('Recursive mutateEditorBlock: structured columns/table, nested insert/replace/move/patch/delete & markdown upgrade', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'editor-recursive-mutate-'))
+  const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
+
+  // Start as legacy format: 'markdown'
+  writeEditorContent(db, '/pages', 'p1', '# Roadmap\n\nIntro paragraph')
+  assert.equal(readEditorDocRecord(db, '/pages', 'p1').format, 'markdown')
+
+  // Insert structured columns -> upgrades cleanly to doc-v1
+  const colsRes = mutateEditorBlock(db, '/pages', 'p1', {
+    op: 'insert_block',
+    afterBlockId: '$end',
+    columns: { ratios: [1, 2], columns: ['Left item', 'Right item'] },
+  })
+  assert.equal(colsRes.format, 'doc-v1')
+  const afterCols = readEditorDocRecord(db, '/pages', 'p1')
+  assert.equal(afterCols.format, 'doc-v1')
+  assert.ok(afterCols.doc)
+
+  const blocks1 = listEditorBlocks(db, '/pages', 'p1')
+  const colRows = blocks1.filter((b) => b.type === 'column' && b.parentId === colsRes.blockId)
+  assert.equal(colRows.length, 2)
+  const [col1, col2] = colRows
+
+  // Insert a second paragraph inside col1
+  const insInCol1 = mutateEditorBlock(db, '/pages', 'p1', {
+    op: 'insert_block',
+    parentId: col1!.blockId,
+    markdown: 'Movable note in col1',
+  })
+  assert.equal(insInCol1.parentId, col1!.blockId)
+
+  // Move that paragraph from col1 into col2 -> preserves exact blockId!
+  const moved = mutateEditorBlock(db, '/pages', 'p1', {
+    op: 'move_block',
+    blockId: insInCol1.blockId,
+    targetParentId: col2!.blockId,
+    afterBlockId: '$end',
+  })
+  assert.equal(moved.blockId, insInCol1.blockId)
+  assert.equal(moved.parentId, col2!.blockId)
+  const locAfterMove = findBlockLocation(readEditorDocRecord(db, '/pages', 'p1').doc!, insInCol1.blockId)
+  assert.equal(locAfterMove?.parentId, col2!.blockId)
+
+  // Patch columns ratios via mutateEditorBlock op=patch_block
+  mutateEditorBlock(db, '/pages', 'p1', {
+    op: 'patch_block',
+    blockId: colsRes.blockId,
+    attrs: { ratios: [2, 1] },
+  })
+  const colsNode = findBlockLocation(readEditorDocRecord(db, '/pages', 'p1').doc!, colsRes.blockId)?.node
+  assert.deepEqual(colsNode?.attrs?.ratios, [1.33, 0.67])
+
+  // Insert structured table and patch a tableCell's background/align
+  const tblRes = mutateEditorBlock(db, '/pages', 'p1', {
+    op: 'insert_block',
+    afterBlockId: '$end',
+    table: {
+      rows: [
+        [{ text: 'Metric', header: true }, { text: 'Value', header: true }],
+        ['Latency', { text: '12ms', align: 'right' }],
+      ],
+    },
+  })
+  const tblBlocks = listEditorBlocks(db, '/pages', 'p1')
+  const valueCell = tblBlocks.find((b) => b.type === 'tableCell' && b.textPlain.includes('12ms'))
+  assert.ok(valueCell)
+  mutateEditorBlock(db, '/pages', 'p1', {
+    op: 'patch_block',
+    blockId: valueCell!.blockId,
+    attrs: { background: '#fef3c7', align: 'center' },
+  })
+  const patchedCell = findBlockLocation(readEditorDocRecord(db, '/pages', 'p1').doc!, valueCell!.blockId)?.node
+  assert.equal(patchedCell?.attrs?.background, '#fef3c7')
+  assert.equal(patchedCell?.attrs?.align, 'center')
+
+  // Delete the only paragraph inside col1 -> column retains a valid empty placeholder paragraph!
+  const col1ChildrenBefore = listEditorBlocks(db, '/pages', 'p1').filter((b) => b.parentId === col1!.blockId)
+  assert.equal(col1ChildrenBefore.length, 1)
+  mutateEditorBlock(db, '/pages', 'p1', {
+    op: 'delete_block',
+    blockId: col1ChildrenBefore[0]!.blockId,
+  })
+  const col1ChildrenAfter = listEditorBlocks(db, '/pages', 'p1').filter((b) => b.parentId === col1!.blockId)
+  assert.equal(col1ChildrenAfter.length, 1)
+  assert.equal(col1ChildrenAfter[0]?.type, 'paragraph')
+  assert.equal(col1ChildrenAfter[0]?.textPlain, '')
   db.close()
 })

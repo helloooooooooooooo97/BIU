@@ -2,17 +2,23 @@ import { currentAccountId } from '@biu/host-runtime/data-paths'
 import {
   listEditorBlocks,
   mutateEditorBlock,
-  patchEditorBlock,
   readEditorDocRecord,
   writeEditorContent,
+  type EditorBlockMutation,
+  type StructuredColumnsInput,
+  type StructuredTableInput,
 } from '@biu/host-storage/editor-content'
 import {
+  docToBlockRows,
+  editorNodeBlockId,
   isEditorContentPayload,
   isEditorDoc,
   isEditorDocPatch,
   parseMarkdownBlocks,
+  serializeDocFallbackMarkdown,
   type EditorBlockRow,
   type EditorDoc,
+  type EditorNode,
 } from '@biu/type-file-system/editor-doc'
 import type { Action as PermissionAction } from '@biu/host-account/authorization'
 import {
@@ -34,6 +40,38 @@ import { pickWritablePatch } from './schema-coerce.ts'
 import type { TagStore } from './tags-store.ts'
 import { isEditorContentSpec, schemaFor, splitPath, withoutContent } from './db-query-helpers.ts'
 import { isSqliteTxOwnedByCurrentContext, runInSqliteTx } from './sqlite-tx.ts'
+
+export type MutateContentBlockInput = {
+  op: 'replace_block' | 'insert_block' | 'delete_block' | 'move_block' | 'patch_block'
+  blockId?: string
+  parentId?: string
+  targetParentId?: string
+  afterBlockId?: string
+  markdown?: string
+  node?: EditorNode
+  columns?: StructuredColumnsInput
+  table?: StructuredTableInput
+  attrs?: Record<string, unknown>
+  plugin?: string
+  data?: Record<string, unknown>
+  replace?: boolean
+}
+
+const LEGACY_FLAT_CONTAINER_TYPES = new Set([
+  'columns',
+  'column',
+  'table',
+  'tableRow',
+  'tableCell',
+  'tableHeader',
+  'slide',
+  'blockquote',
+  'bulletList',
+  'orderedList',
+  'taskList',
+  'listItem',
+  'taskItem',
+])
 
 export type DatabaseContentHost = {
   tags: TagStore
@@ -220,7 +258,11 @@ export class DatabaseContentRevisions {
     this.host.notifyContent(`${spec.path}/${record.id}`, editorContent?.version)
     if (spec.path === PAGES_COLLECTION_PATH && !opts?.skipRevision) {
       const fields = this.snapshotPageFields(spec, record)
-      const nextBody = editorContent ? editorContent.body : String(record[field] ?? '')
+      const rawNextBody = editorContent ? editorContent.body : String(record[field] ?? '')
+      const nextBody =
+        !rawNextBody && editorContent?.doc && editorContent.doc.content.length > 0
+          ? serializeDocFallbackMarkdown(editorContent.doc)
+          : rawNextBody
       await this.recordPageRevisionSafe({
         recordId: record.id,
         op: 'content',
@@ -260,35 +302,27 @@ export class DatabaseContentRevisions {
     this.host.assertLiveRecord(spec, record.id, 'resource:read', record)
     const db = this.host.tags.ensure()
     const rows = listEditorBlocks(db, spec.path, record.id)
-    if (rows.length > 0) return rows
+    if (rows.length > 0) {
+      const hasLegacyFlatContainer = rows.some(
+        (row) => row.content.length > 0 && LEGACY_FLAT_CONTAINER_TYPES.has(row.type),
+      )
+      if (!hasLegacyFlatContainer) return rows
+      const stored = readEditorDocRecord(db, spec.path, record.id)
+      if (stored.doc) return docToBlockRows(stored.doc)
+      return rows
+    }
     const stored = readEditorDocRecord(db, spec.path, record.id)
+    if (stored.doc && stored.doc.content.length > 0) {
+      return docToBlockRows(stored.doc)
+    }
     if (!stored.body) return []
     const parsed = parseMarkdownBlocks(stored.body)
-    return parsed.doc.content.map((node, rank) => ({
-      blockId: String(node.attrs?.blockId ?? node.attrs?.id ?? ''),
-      parentId: '',
-      rank,
-      type: node.type,
-      kind: node.type === 'editorBlock' ? String(node.attrs?.kind ?? 'card') : '',
-      plugin: node.type === 'editorBlock' ? String(node.attrs?.plugin ?? '') : '',
-      attrs: node.attrs ?? {},
-      content: node.content ?? [],
-      textPlain: (node.content ?? []).map((c) => c.text ?? '').join(''),
-      markdown: parsed.rawBlocks.get(String(node.attrs?.blockId ?? '')) ?? '',
-    }))
+    return docToBlockRows(parsed.doc, (node) => parsed.rawBlocks.get(editorNodeBlockId(node)) ?? '')
   }
 
   async mutateContentBlock(
     path: string,
-    input: {
-      op: 'replace_block' | 'insert_block' | 'delete_block' | 'patch_block'
-      blockId?: string
-      afterBlockId?: string
-      markdown?: string
-      plugin?: string
-      data?: Record<string, unknown>
-      replace?: boolean
-    },
+    input: MutateContentBlockInput,
     expectedVersion?: number,
   ) {
     const normalized = normalizeCollectionPath(path)
@@ -305,43 +339,65 @@ export class DatabaseContentRevisions {
       this.host.assertLiveRecord(spec, existing.id, 'resource:update', existing)
       const db = this.host.tags.ensure()
       let blockId = input.blockId ?? ''
+      let parentId = ''
       let rank: number | undefined
       let version: number | undefined
       const latest = await runInSqliteTx(db, () => {
-        if (input.op === 'patch_block') {
+        let mutation: EditorBlockMutation
+        if (input.op === 'delete_block') {
+          mutation = { op: 'delete_block', blockId: String(input.blockId ?? '') }
+        } else if (input.op === 'replace_block') {
+          mutation = {
+            op: 'replace_block',
+            blockId: String(input.blockId ?? ''),
+            markdown: input.markdown,
+            node: input.node,
+            columns: input.columns,
+            table: input.table,
+          }
+        } else if (input.op === 'move_block') {
+          mutation = {
+            op: 'move_block',
+            blockId: String(input.blockId ?? ''),
+            targetParentId: input.targetParentId ?? input.parentId,
+            afterBlockId: input.afterBlockId,
+          }
+        } else if (input.op === 'patch_block') {
           if (!input.blockId) throw new Error('block_id is required for patch_block')
-          const res = patchEditorBlock(
-            db,
-            spec.path,
-            existing.id,
-            input.blockId,
-            { plugin: input.plugin, data: input.data, replace: input.replace },
-            { expectedVersion, transaction: false },
-          )
-          version = res.version
+          mutation = {
+            op: 'patch_block',
+            blockId: input.blockId,
+            attrs: input.attrs,
+            data: input.data,
+            plugin: input.plugin,
+            replace: input.replace,
+          }
         } else {
-          const res = mutateEditorBlock(
-            db,
-            spec.path,
-            existing.id,
-            input.op === 'delete_block'
-              ? { op: 'delete_block', blockId: String(input.blockId ?? '') }
-              : input.op === 'replace_block'
-                ? { op: 'replace_block', blockId: String(input.blockId ?? ''), markdown: input.markdown }
-                : { op: 'insert_block', afterBlockId: input.afterBlockId, markdown: input.markdown },
-            { expectedVersion, transaction: false },
-          )
-          blockId = res.blockId
-          rank = res.rank
-          version = res.version
+          mutation = {
+            op: 'insert_block',
+            parentId: input.parentId,
+            afterBlockId: input.afterBlockId,
+            markdown: input.markdown,
+            node: input.node,
+            columns: input.columns,
+            table: input.table,
+          }
         }
+        const res = mutateEditorBlock(db, spec.path, existing.id, mutation, {
+          expectedVersion,
+          transaction: false,
+        })
+        blockId = res.blockId
+        parentId = res.parentId
+        rank = res.rank
+        version = res.version
         return readEditorDocRecord(db, spec.path, existing.id)
       })
       const schema = schemaFor(spec)
       const field = schema.contentField ?? 'content'
       const record = await spec.update(existing.id, { [field]: latest.body }, { persistContent: false })
       await this.host.stampActor(spec.path, record.id)
-      // patchEditorBlock / mutateEditorBlock invoke writeEditorContent which already updated content_refs & block_refs.
+      // mutateEditorBlock invokes writeEditorContent which already updated content_refs & block_refs.
       if (!isEditorContentSpec(spec)) {
         this.host.refreshContentRefs(spec, this.host.withBanner(spec, record), true, latest.body)
       }
@@ -357,7 +413,7 @@ export class DatabaseContentRevisions {
           fields,
         })
       }
-      return { blockId, rank, version, value: latest.body, ...(latest.doc ? { doc: latest.doc } : {}) }
+      return { blockId, parentId, rank, version, value: latest.body, ...(latest.doc ? { doc: latest.doc } : {}) }
     })
   }
 
@@ -529,7 +585,9 @@ export class DatabaseContentRevisions {
         /* ignore */
       }
     }
-    const writtenContent = await this.writeContent(`${PAGES_COLLECTION_PATH}/${current.id}`, rev.body, undefined, {
+    const effectiveRevBody =
+      rev.body || (restoredDoc && restoredDoc.content.length > 0 ? serializeDocFallbackMarkdown(restoredDoc) : '')
+    const writtenContent = await this.writeContent(`${PAGES_COLLECTION_PATH}/${current.id}`, effectiveRevBody, undefined, {
       skipRevision: true,
       doc: restoredDoc,
       force: true,
@@ -540,7 +598,7 @@ export class DatabaseContentRevisions {
     if (restoredFields.tag === undefined) {
       this.host.indexTagRecord(spec, decoratedRecord)
     }
-    this.host.refreshContentRefs(spec, withBannerRecord, !isEditorContentSpec(spec), rev.body, decoratedRecord)
+    this.host.refreshContentRefs(spec, withBannerRecord, !isEditorContentSpec(spec), effectiveRevBody, decoratedRecord)
     this.host.bump(spec.path)
 
     const afterFields = this.snapshotPageFields(spec, record, decoratedRecord)
@@ -554,7 +612,7 @@ export class DatabaseContentRevisions {
       recordId: record.id,
       op: 'restore',
       title: String(afterFields.title ?? record.title ?? ''),
-      body: rev.body,
+      body: effectiveRevBody,
       docJson: restoredDocJson,
       fields: afterFields,
       changes,
@@ -571,7 +629,7 @@ export class DatabaseContentRevisions {
       ok: true,
       revision: createdRev,
       value: withoutContent(spec, withBannerRecord),
-      body: rev.body,
+      body: effectiveRevBody,
     }
   }
 
