@@ -144,6 +144,47 @@ test('beginHandleDrag selects a table as a node and marks move', () => {
   editor.destroy()
 })
 
+test('beginHandleDrag on a text paragraph stores NodeSelection and source range on view.dragging', () => {
+  const editor = editorOf('First\n\nde de de')
+  let paraPos = -1
+  let paraSize = 0
+  editor.state.doc.forEach((node, pos) => {
+    if (node.type.name === 'paragraph' && node.textContent === 'de de de') {
+      paraPos = pos
+      paraSize = node.nodeSize
+    }
+  })
+  assert.ok(paraPos > 0)
+  const stored: Record<string, string> = {}
+  const transfer = {
+    effectAllowed: 'copy',
+    setData(type: string, data: string) {
+      stored[type] = data
+    },
+  }
+  assert.equal(beginHandleDrag(editor, paraPos, transfer), true)
+  const dragging = editor.view.dragging as unknown as {
+    slice: { openStart: number; openEnd: number; content: { childCount: number; firstChild: { type: { name: string }; textContent: string } | null } }
+    move: boolean
+    node?: { from: number; to: number }
+    from?: number
+    to?: number
+  }
+  assert.equal(dragging.move, true)
+  assert.equal(dragging.slice.openStart, 0)
+  assert.equal(dragging.slice.openEnd, 0)
+  assert.equal(dragging.slice.content.childCount, 1)
+  assert.equal(dragging.slice.content.firstChild?.type.name, 'paragraph')
+  assert.equal(dragging.slice.content.firstChild?.textContent, 'de de de')
+  assert.equal(dragging.node?.from, paraPos)
+  assert.equal(dragging.node?.to, paraPos + paraSize)
+  assert.equal(dragging.from, paraPos)
+  assert.equal(dragging.to, paraPos + paraSize)
+  assert.equal(transfer.effectAllowed, 'move')
+  assert.equal(stored['text/plain'], 'de de de')
+  editor.destroy()
+})
+
 test('handleRailLeft is the same for indented list boxes and top-level paragraphs', () => {
   const hostLeft = 40
   const contentLeft = 40

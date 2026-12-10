@@ -1,10 +1,18 @@
 import type { Editor } from '@tiptap/core'
-import type { Node as PmNode, ResolvedPos } from '@tiptap/pm/model'
+import { Fragment, Slice, type Node as PmNode, type ResolvedPos } from '@tiptap/pm/model'
 import { NodeSelection } from '@tiptap/pm/state'
 
 export type HandleBlock = {
   pos: number
   node: PmNode
+}
+
+export type HandleDragging = {
+  slice: Slice
+  move: boolean
+  node?: NodeSelection
+  from?: number
+  to?: number
 }
 
 /** 所有块共用一条轨道，不跟列表缩进。 */
@@ -169,7 +177,7 @@ export function duplicateHandleBlock(editor: Editor, pos: number, node: PmNode) 
   editor.chain().focus().insertContentAt(pos + node.nodeSize, node.toJSON()).run()
 }
 
-/** 左侧把手拖块：整块 NodeSelection + move，避免 HTML5 默认复制。 */
+/** 左侧把手拖块：整块 NodeSelection + move，避免 HTML5 默认复制；并保存源节点范围防止拖拽途中选区塌缩。 */
 export function beginHandleDrag(
   editor: Editor,
   pos: number,
@@ -178,21 +186,34 @@ export function beginHandleDrag(
   const { view } = editor
   const node = view.state.doc.nodeAt(pos)
   if (!node) return false
+  let nodeSel: NodeSelection | null = null
+  try {
+    nodeSel = NodeSelection.create(view.state.doc, pos)
+  } catch {
+    nodeSel = null
+  }
   if (!editor.chain().setNodeSelection(pos).run()) {
+    if (!nodeSel) return false
     try {
-      view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, pos)))
+      view.dispatch(view.state.tr.setSelection(nodeSel))
     } catch {
       return false
     }
   }
   const selection = editor.state.selection
-  view.dragging = {
-    slice: selection instanceof NodeSelection ? selection.content() : node.slice(0),
+  const activeNodeSel = selection instanceof NodeSelection ? selection : nodeSel
+  const slice = activeNodeSel ? activeNodeSel.content() : new Slice(Fragment.from(node), 0, 0)
+  const dragging: HandleDragging = {
+    slice,
     move: true,
+    ...(activeNodeSel ? { node: activeNodeSel } : {}),
+    from: activeNodeSel ? activeNodeSel.from : pos,
+    to: activeNodeSel ? activeNodeSel.to : pos + node.nodeSize,
   }
+  view.dragging = dragging
   if (dataTransfer) {
     dataTransfer.effectAllowed = 'move'
-    dataTransfer.setData('text/plain', '\u00a0')
+    dataTransfer.setData('text/plain', node.textContent || '\u00a0')
   }
   return true
 }

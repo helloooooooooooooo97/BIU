@@ -179,6 +179,10 @@ export function recordEditorExtensions() {
       codeBlock: false,
       paragraph: false,
       gapcursor: false,
+      dropcursor: {
+        color: 'var(--biu-color-emphasis)',
+        width: 2,
+      },
     }),
     pageParagraph,
     pageCodeBlock,

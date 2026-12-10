@@ -312,6 +312,203 @@ test('dragging a paragraph into an empty column moves it cleanly and moving sole
   assert.equal(columnsAfter2.child(3).textContent, '好好好的')
 })
 
+test('RecordEditor real DOM dragover/drop moves paragraph below database+columns into empty column and handles divider drop', async () => {
+  const view = render(
+    <RecordEditor
+      record={{ id: 'p-col-real-dnd', title: '真实拖拽分栏' }}
+      field="body"
+      spec={{ type: 'file', writable: true }}
+      value=""
+      writable
+      path="/pages/p-col-real-dnd"
+      status="ready"
+    />,
+  )
+
+  await view.findByTestId('page-empty-block-columns')
+  const live = getLivePageEditor()
+  assert.ok(live)
+
+  live.commands.setContent({
+    type: 'doc',
+    content: [
+      {
+        type: 'editorBlock',
+        attrs: { kind: 'database', plugin: 'page-database', id: 'db112233', data: { title: '未命名数据库' } },
+      },
+      {
+        type: 'columns',
+        attrs: { ratios: [1, 1] },
+        content: [
+          { type: 'column', content: [{ type: 'paragraph' }] },
+          { type: 'column', content: [{ type: 'paragraph' }] },
+        ],
+      },
+      { type: 'paragraph', content: [{ type: 'text', text: 'de de de' }] },
+      { type: 'paragraph', content: [{ type: 'text', text: 'on divider' }] },
+    ],
+  })
+
+  await waitFor(() => {
+    assert.equal(view.container.querySelectorAll('[data-column]').length, 2)
+    assert.ok(view.container.querySelector('[data-testid="columns-divider-0"]'))
+  })
+
+  const makeEvent = (type: 'dragenter' | 'dragover' | 'drop', clientX: number, clientY: number) => {
+    const ev = new Event(type, { bubbles: true, cancelable: true }) as unknown as DragEvent
+    const dt = { dropEffect: 'none', effectAllowed: 'move', files: [], types: ['text/plain'], getData: () => '' }
+    Object.defineProperty(ev, 'clientX', { value: clientX })
+    Object.defineProperty(ev, 'clientY', { value: clientY })
+    Object.defineProperty(ev, 'dataTransfer', { value: dt })
+    return { ev, dt }
+  }
+
+  // 1. Drag "de de de" into empty Column 1 via real DOM dragenter -> dragover -> drop on inner <p>
+  let paraPos = -1
+  live.state.doc.forEach((node, pos) => {
+    if (node.type.name === 'paragraph' && node.textContent === 'de de de') paraPos = pos
+  })
+  assert.ok(paraPos > 0)
+  assert.equal(beginHandleDrag(live, paraPos, null), true)
+  // Collapse selection to simulate real-browser blur/selectionchange during drag
+  live.commands.setTextSelection(paraPos + 1)
+
+  const col0 = view.container.querySelectorAll('[data-column]')[0] as HTMLElement
+  const col0P = col0.querySelector('p') ?? col0
+
+  const origElementFromPoint = document.elementFromPoint
+  document.elementFromPoint = () => null
+  try {
+    const { ev: enterEv, dt: enterDt } = makeEvent('dragenter', 80, 120)
+    col0P.dispatchEvent(enterEv)
+    assert.equal(enterEv.defaultPrevented, true)
+    assert.equal(enterDt.dropEffect, 'move')
+
+    const { ev: overEv, dt: overDt } = makeEvent('dragover', 80, 120)
+    col0P.dispatchEvent(overEv)
+    assert.equal(overEv.defaultPrevented, true)
+    assert.equal(overDt.dropEffect, 'move')
+  } finally {
+    document.elementFromPoint = origElementFromPoint
+  }
+
+  const { ev: dropEv } = makeEvent('drop', 80, 120)
+  col0P.dispatchEvent(dropEv)
+  assert.equal(dropEv.defaultPrevented, true)
+
+  const columnsAfter1 = live.state.doc.child(1)
+  assert.equal(columnsAfter1.type.name, 'columns')
+  assert.equal(columnsAfter1.child(0).textContent, 'de de de')
+  assert.equal(
+    live.getJSON().content?.some((n) => n.type === 'paragraph' && JSON.stringify(n).includes('de de de')),
+    false,
+    'moved paragraph removed from top-level doc',
+  )
+
+  // 2. Drag "on divider" onto .page-columns-divider ([data-biu-ignore]) near Column 2
+  let divParaPos = -1
+  live.state.doc.forEach((node, pos) => {
+    if (node.type.name === 'paragraph' && node.textContent === 'on divider') divParaPos = pos
+  })
+  assert.ok(divParaPos > 0)
+  assert.equal(beginHandleDrag(live, divParaPos, null), true)
+
+  const colsNow = [...view.container.querySelectorAll('[data-column]')] as HTMLElement[]
+  colsNow[0]!.getBoundingClientRect = () =>
+    ({ left: 0, right: 200, top: 100, bottom: 200, width: 200, height: 100, x: 0, y: 100, toJSON: () => ({}) }) as DOMRect
+  colsNow[1]!.getBoundingClientRect = () =>
+    ({ left: 224, right: 424, top: 100, bottom: 200, width: 200, height: 100, x: 224, y: 100, toJSON: () => ({}) }) as DOMRect
+
+  const divider = view.container.querySelector('[data-testid="columns-divider-0"]') as HTMLElement
+  const { ev: divDropEv } = makeEvent('drop', 220, 150)
+  divider.dispatchEvent(divDropEv)
+  assert.equal(divDropEv.defaultPrevented, true)
+
+  const columnsAfter2 = live.state.doc.child(1)
+  assert.equal(columnsAfter2.child(1).textContent, 'on divider')
+})
+
+test('PageBlockHandle stays mounted through mouseleave during an active dragstart..drop into a column', async () => {
+  const view = render(
+    <RecordEditor
+      record={{ id: 'p-handle-drag-stay', title: '把手拖拽保持挂载' }}
+      field="body"
+      spec={{ type: 'file', writable: true }}
+      value=""
+      writable
+      path="/pages/p-handle-drag-stay"
+      status="ready"
+    />,
+  )
+
+  await view.findByTestId('page-empty-block-columns')
+  const live = getLivePageEditor()
+  assert.ok(live)
+
+  live.commands.setContent({
+    type: 'doc',
+    content: [
+      {
+        type: 'columns',
+        attrs: { ratios: [1, 1] },
+        content: [
+          { type: 'column', content: [{ type: 'paragraph' }] },
+          { type: 'column', content: [{ type: 'paragraph' }] },
+        ],
+      },
+      { type: 'paragraph', content: [{ type: 'text', text: 'drag me' }] },
+    ],
+  })
+
+  await waitFor(() => {
+    assert.equal(view.container.querySelectorAll('[data-column]').length, 2)
+  })
+
+  let paraPos = -1
+  live.state.doc.forEach((node, pos) => {
+    if (node.type.name === 'paragraph' && node.textContent === 'drag me') paraPos = pos
+  })
+  assert.ok(paraPos > 0)
+
+  const wrap = view.container.querySelector('.page-editor') as HTMLElement
+  const origPosAtCoords = live.view.posAtCoords.bind(live.view)
+  const origElementFromPoint = document.elementFromPoint
+  live.view.posAtCoords = () => ({ pos: paraPos + 1, inside: paraPos })
+  document.elementFromPoint = () => live.view.nodeDOM(paraPos) as Element
+  try {
+    fireEvent.mouseMove(wrap, { clientX: 60, clientY: 200 })
+    const grip = await view.findByTestId('page-block-handle-grip')
+
+    // Start dragging from the real grip button
+    fireEvent.dragStart(grip, {
+      dataTransfer: { effectAllowed: 'none', setData() {} },
+    })
+    assert.ok(live.view.dragging?.slice)
+
+    // Firing mouseleave on editor wrap while dragging must NOT unmount the handle
+    fireEvent.mouseLeave(wrap)
+    await new Promise((r) => setTimeout(r, 260))
+    assert.ok(view.queryByTestId('page-block-handle-grip'), 'handle grip remains mounted while dragging')
+
+    // Drop onto column 1
+    const col0 = view.container.querySelectorAll('[data-column]')[0] as HTMLElement
+    const dropEv = new Event('drop', { bubbles: true, cancelable: true }) as unknown as DragEvent
+    Object.defineProperty(dropEv, 'clientX', { value: 50 })
+    Object.defineProperty(dropEv, 'clientY', { value: 50 })
+    Object.defineProperty(dropEv, 'dataTransfer', {
+      value: { dropEffect: 'move', effectAllowed: 'move', files: [], types: ['text/plain'], getData: () => '' },
+    })
+    col0.dispatchEvent(dropEv)
+    assert.equal(dropEv.defaultPrevented, true)
+
+    fireEvent.dragEnd(grip)
+    assert.equal(live.state.doc.firstChild!.child(0).textContent, 'drag me')
+  } finally {
+    live.view.posAtCoords = origPosAtCoords
+    document.elementFromPoint = origElementFromPoint
+  }
+})
+
 test('isEditorDocEmpty treats even a single space or extra empty paragraph as non-empty', () => {
   const editor = new Editor({
     extensions: recordEditorExtensions(),
