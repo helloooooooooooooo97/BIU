@@ -8,10 +8,21 @@ import {
 } from '@biu/type-file-system'
 import {
   blockRowsToDoc,
+  cloneEditorNode,
+  createEditorBlockId,
+  editorNodeBlockId,
   formatBlockTreeOutline,
+  isAddressableBlockType,
+  isEditorBlockId,
   isEditorDoc,
+  normalizeEditorDoc,
   parseMarkdownBlocks,
+  serializeDocFallbackMarkdown,
+  serializeNodeCleanMarkdown,
+  setEditorNodeBlockId,
+  stableNodeJson,
   type EditorBlockRow,
+  type EditorDoc,
   type EditorNode,
   type StructuredTableCellInput,
 } from '@biu/type-file-system/editor-doc'
@@ -225,6 +236,279 @@ function compactBlockAttrs(block: EditorBlockRow): Record<string, unknown> | und
   return Object.keys(out).length ? out : undefined
 }
 
+const RECONCILE_CONTAINER_TYPES = new Set([
+  'columns',
+  'column',
+  'table',
+  'tableRow',
+  'tableCell',
+  'tableHeader',
+  'slide',
+  'blockquote',
+  'bulletList',
+  'orderedList',
+  'taskList',
+  'listItem',
+  'taskItem',
+])
+
+function collectSubtreeIds(nodes: readonly EditorNode[] | undefined, out: Set<string>): void {
+  if (!Array.isArray(nodes)) return
+  for (const node of nodes) {
+    const id = editorNodeBlockId(node)
+    if (id) out.add(id)
+    if (Array.isArray(node.content)) collectSubtreeIds(node.content, out)
+  }
+}
+
+function claimUniqueId(preferred: string, usedIds: Set<string>, avoidIds?: Set<string>): string {
+  const clean = isEditorBlockId(preferred) ? preferred.trim() : ''
+  if (clean && !usedIds.has(clean) && !avoidIds?.has(clean)) {
+    usedIds.add(clean)
+    return clean
+  }
+  let id = createEditorBlockId()
+  while (usedIds.has(id) || avoidIds?.has(id)) id = createEditorBlockId()
+  usedIds.add(id)
+  return id
+}
+
+function cloneAndRegisterSubtree(node: EditorNode, usedIds: Set<string>, avoidIds?: Set<string>): EditorNode {
+  const cloned = cloneEditorNode(node)
+  const walk = (cur: EditorNode): EditorNode => {
+    let next = cur
+    if (isAddressableBlockType(cur.type)) {
+      const id = claimUniqueId(editorNodeBlockId(cur), usedIds, avoidIds)
+      next = setEditorNodeBlockId(cur, id)
+    }
+    if (Array.isArray(next.content)) {
+      next = { ...next, content: next.content.map(walk) }
+    }
+    return next
+  }
+  return walk(cloned)
+}
+
+function normalizedTableCellAttrs(attrs?: Record<string, unknown>) {
+  const a = attrs ?? {}
+  return {
+    background: typeof a.background === 'string' ? a.background.trim() : '',
+    align: a.align === 'left' || a.align === 'center' || a.align === 'right' ? a.align : '',
+    colspan: Number(a.colspan) > 1 ? Math.round(Number(a.colspan)) : 1,
+    rowspan: Number(a.rowspan) > 1 ? Math.round(Number(a.rowspan)) : 1,
+  }
+}
+
+function sameNodeMarkdownProjection(oldNode: EditorNode, newNode: EditorNode): boolean {
+  if (oldNode.type !== newNode.type) return false
+  if (oldNode.type === 'editorBlock') {
+    const oa = oldNode.attrs ?? {}
+    const na = newNode.attrs ?? {}
+    return (
+      String(oa.kind ?? 'card') === String(na.kind ?? 'card') &&
+      String(oa.plugin ?? '') === String(na.plugin ?? '') &&
+      stableNodeJson(oa.data ?? {}) === stableNodeJson(na.data ?? {})
+    )
+  }
+  if (oldNode.type === 'tableRow' || oldNode.type === 'listItem' || oldNode.type === 'column') {
+    const ok = Array.isArray(oldNode.content) ? oldNode.content : []
+    const nk = Array.isArray(newNode.content) ? newNode.content : []
+    if (ok.length !== nk.length) return false
+    return ok.every((child, idx) => sameNodeMarkdownProjection(child, nk[idx]!))
+  }
+  if (oldNode.type === 'tableCell' || oldNode.type === 'tableHeader') {
+    const oa = normalizedTableCellAttrs(oldNode.attrs)
+    const na = normalizedTableCellAttrs(newNode.attrs)
+    if (
+      oa.background !== na.background ||
+      oa.align !== na.align ||
+      oa.colspan !== na.colspan ||
+      oa.rowspan !== na.rowspan
+    ) {
+      return false
+    }
+    const ok = Array.isArray(oldNode.content) ? oldNode.content : []
+    const nk = Array.isArray(newNode.content) ? newNode.content : []
+    if (ok.length !== nk.length) return false
+    return ok.every((child, idx) => sameNodeMarkdownProjection(child, nk[idx]!))
+  }
+  if (oldNode.type === 'taskItem') {
+    if (Boolean(oldNode.attrs?.checked) !== Boolean(newNode.attrs?.checked)) return false
+    const ok = Array.isArray(oldNode.content) ? oldNode.content : []
+    const nk = Array.isArray(newNode.content) ? newNode.content : []
+    if (ok.length !== nk.length) return false
+    return ok.every((child, idx) => sameNodeMarkdownProjection(child, nk[idx]!))
+  }
+  return serializeNodeCleanMarkdown(oldNode).trim() === serializeNodeCleanMarkdown(newNode).trim()
+}
+
+function isCompatibleReconcileType(oldType: string, newType: string): boolean {
+  if (oldType === newType) return true
+  return (
+    (oldType === 'tableCell' || oldType === 'tableHeader') &&
+    (newType === 'tableCell' || newType === 'tableHeader')
+  )
+}
+
+function mergeContainerAttrs(
+  oldNode: EditorNode,
+  newNode: EditorNode,
+  blockId: string,
+): Record<string, unknown> {
+  const merged: Record<string, unknown> = { ...(oldNode.attrs ?? {}) }
+  const nextAttrs = newNode.attrs ?? {}
+  for (const [key, val] of Object.entries(nextAttrs)) {
+    if (key === 'blockId' || val === undefined) continue
+    merged[key] = val
+  }
+  merged.blockId = blockId
+  return merged
+}
+
+function reconcileNodeList(
+  oldNodes: readonly EditorNode[],
+  newNodes: readonly EditorNode[],
+  usedIds: Set<string>,
+  reservedOldIds: Set<string>,
+  isTopLevel: boolean,
+): EditorNode[] {
+  const matchedOldIndices = new Set<number>()
+  const matchForNew = new Array<number>(newNodes.length).fill(-1)
+
+  // Pass 1: Match top-level blocks by explicit `<!-- biu:... -->` blockId stamp
+  if (isTopLevel) {
+    const oldById = new Map<string, number>()
+    for (let oi = 0; oi < oldNodes.length; oi += 1) {
+      const id = editorNodeBlockId(oldNodes[oi])
+      if (id && !oldById.has(id)) oldById.set(id, oi)
+    }
+    for (let ni = 0; ni < newNodes.length; ni += 1) {
+      const newId = editorNodeBlockId(newNodes[ni])
+      if (!newId) continue
+      const oi = oldById.get(newId)
+      if (oi !== undefined && !matchedOldIndices.has(oi)) {
+        matchForNew[ni] = oi
+        matchedOldIndices.add(oi)
+      }
+    }
+  }
+
+  // Pass 2a: Exact unchanged Markdown projection at the same index (keeps identical sibling nodes stable)
+  for (let ni = 0; ni < newNodes.length; ni += 1) {
+    if (matchForNew[ni] !== -1) continue
+    if (ni < oldNodes.length && !matchedOldIndices.has(ni) && sameNodeMarkdownProjection(oldNodes[ni]!, newNodes[ni]!)) {
+      matchForNew[ni] = ni
+      matchedOldIndices.add(ni)
+    }
+  }
+
+  // Pass 2b: Exact unchanged Markdown projection at shifted indices (e.g., blocks shifted by insert/delete)
+  for (let ni = 0; ni < newNodes.length; ni += 1) {
+    if (matchForNew[ni] !== -1) continue
+    for (let oi = 0; oi < oldNodes.length; oi += 1) {
+      if (matchedOldIndices.has(oi)) continue
+      if (sameNodeMarkdownProjection(oldNodes[oi]!, newNodes[ni]!)) {
+        matchForNew[ni] = oi
+        matchedOldIndices.add(oi)
+        break
+      }
+    }
+  }
+
+  // Pass 3: Positional type-compatible matching inside gaps between monotonic anchors (for modified blocks)
+  const anchors: Array<{ ni: number; oi: number }> = []
+  let lastAnchorOi = -1
+  for (let ni = 0; ni < newNodes.length; ni += 1) {
+    const oi = matchForNew[ni]!
+    if (oi > lastAnchorOi) {
+      anchors.push({ ni, oi })
+      lastAnchorOi = oi
+    }
+  }
+  anchors.push({ ni: newNodes.length, oi: oldNodes.length })
+
+  let startNi = 0
+  let startOi = 0
+  for (const anchor of anchors) {
+    const gapOld: number[] = []
+    for (let oi = startOi; oi < anchor.oi; oi += 1) {
+      if (!matchedOldIndices.has(oi)) gapOld.push(oi)
+    }
+    const gapNew: number[] = []
+    for (let ni = startNi; ni < anchor.ni; ni += 1) {
+      if (matchForNew[ni] === -1) gapNew.push(ni)
+    }
+    for (const ni of gapNew) {
+      const newType = newNodes[ni]!.type
+      const posInGap = gapOld.findIndex((oi) => isCompatibleReconcileType(oldNodes[oi]!.type, newType))
+      if (posInGap >= 0) {
+        const oi = gapOld.splice(posInGap, 1)[0]!
+        matchForNew[ni] = oi
+        matchedOldIndices.add(oi)
+      }
+    }
+    startNi = anchor.ni + 1
+    startOi = anchor.oi + 1
+  }
+
+  // Build reconciled nodes
+  return newNodes.map((newNode, ni) => {
+    const oi = matchForNew[ni]!
+    if (oi === -1) {
+      return cloneAndRegisterSubtree(newNode, usedIds, reservedOldIds)
+    }
+    const oldNode = oldNodes[oi]!
+    if (sameNodeMarkdownProjection(oldNode, newNode)) {
+      return cloneAndRegisterSubtree(oldNode, usedIds)
+    }
+    const preservedId = claimUniqueId(editorNodeBlockId(oldNode), usedIds)
+    if (
+      isCompatibleReconcileType(oldNode.type, newNode.type) &&
+      RECONCILE_CONTAINER_TYPES.has(newNode.type)
+    ) {
+      const oldKids = Array.isArray(oldNode.content) ? oldNode.content : []
+      const newKids = Array.isArray(newNode.content) ? newNode.content : []
+      const reconciledKids = reconcileNodeList(oldKids, newKids, usedIds, reservedOldIds, false)
+      return {
+        ...cloneEditorNode(newNode),
+        attrs: mergeContainerAttrs(oldNode, newNode, preservedId),
+        content: reconciledKids,
+      }
+    }
+    const clonedNew = cloneEditorNode(newNode)
+    const stamped = setEditorNodeBlockId(clonedNew, preservedId)
+    if (Array.isArray(stamped.content)) {
+      return {
+        ...stamped,
+        content: stamped.content.map((child) => cloneAndRegisterSubtree(child, usedIds, reservedOldIds)),
+      }
+    }
+    return stamped
+  })
+}
+
+/**
+ * Reconciles a Markdown text edit (`str_replace` / `find_replace` / `insert` / `replace_lines`)
+ * back into an existing `doc-v1` `EditorDoc`, preserving untouched blocks verbatim (with all nested
+ * `blockId`s, inline marks, table cell attrs, and `editorBlock` data) and recursively preserving
+ * `blockId`s & untouched siblings inside edited containers (`columns`, `table`, `slide`, lists, etc.).
+ */
+export function reconcileMarkdownIntoEditorDoc(currentDoc: EditorDoc, nextText: string): EditorDoc {
+  const baseDoc = normalizeEditorDoc(currentDoc).doc
+  const parsedNext = parseMarkdownBlocks(nextText).doc
+  const reservedOldIds = new Set<string>()
+  collectSubtreeIds(baseDoc.content, reservedOldIds)
+  const usedIds = new Set<string>()
+  const reconciledContent = reconcileNodeList(
+    baseDoc.content,
+    parsedNext.content,
+    usedIds,
+    reservedOldIds,
+    true,
+  )
+  return normalizeEditorDoc({ type: 'doc', content: reconciledContent }).doc
+}
+
 export function resolveFindReplace(text: string, args: Record<string, unknown>) {
   return findReplaceText(text, args.old_str, args.new_str, {
     regex: args.regex,
@@ -406,13 +690,23 @@ export async function executeEditContent(
     replaced = next.replaced
   }
   const nextText = typeof next === 'object' ? next.text : next
-  const saved = await host.writeContent(path, nextText, current.version)
+  const reconciledDoc =
+    command !== 'write' && isEditorDoc(current.doc)
+      ? reconcileMarkdownIntoEditorDoc(current.doc, nextText)
+      : null
+  const saved = reconciledDoc
+    ? await host.writeContent(path, '', current.version, { doc: reconciledDoc })
+    : await host.writeContent(path, nextText, current.version)
   const locus = mutationLocus(command === 'find_replace' ? 'str_replace' : command, text, nextText, patch)
   const savedRec = saved && typeof saved === 'object' ? (saved as { value?: unknown }) : null
-  const after =
-    savedRec && savedRec.value !== undefined
-      ? asContentText(savedRec.value)
-      : asContentText((await host.content(current.path)).value)
+  const savedValue = savedRec && savedRec.value !== undefined ? asContentText(savedRec.value) : ''
+  const after = savedValue
+    ? savedValue
+    : reconciledDoc
+      ? serializeDocFallbackMarkdown(reconciledDoc)
+      : savedRec && savedRec.value !== undefined
+        ? savedValue
+        : asContentText((await host.content(current.path)).value)
   const title = await host.contentTitle(current.path)
   await host.recordContentEdit?.(current.path, text, after, title)
   return {

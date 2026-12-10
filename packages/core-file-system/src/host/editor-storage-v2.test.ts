@@ -231,14 +231,14 @@ test('Hot-path empty-body doc_json save works seamlessly with ALL Agent db_conte
     assert.equal(outline.headings.length, 2)
     assert.equal(outline.headings[0]?.title.startsWith('Overview'), true)
 
-    // Agent str_replace writes inline marks cleanly as format: 'markdown'
+    // Agent str_replace reconciles back into doc-v1 while preserving inline Markdown and existing blockIds
     await db.editContent('/pages/p-agent-md', {
       command: 'str_replace',
       old_str: 'Alpha beta gamma',
       new_str: '**Bold Alpha** and [Biu](https://example.com)',
     })
     const afterStr = readEditorDocRecord(db.tags.ensure(), '/pages', 'p-agent-md')
-    assert.equal(afterStr.format, 'markdown')
+    assert.equal(afterStr.format, 'doc-v1')
     assert.ok(afterStr.body.includes('**Bold Alpha** and [Biu](https://example.com)'))
 
     // Agent find_replace

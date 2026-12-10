@@ -71,6 +71,7 @@ export function useBrowserDetailLoader(opts: UseBrowserDetailLoaderOptions) {
     }
   }, [])
   const contentVersions = useRef(new Map<string, number>())
+  const contentBaseDocs = useRef(new Map<string, EditorDoc>())
   const contentWriteQueueRef = useRef<KeyedSerialQueue | null>(null)
   if (!contentWriteQueueRef.current) contentWriteQueueRef.current = new KeyedSerialQueue()
   const fieldWriteQueueRef = useRef<KeyedSerialQueue | null>(null)
@@ -125,8 +126,14 @@ export function useBrowserDetailLoader(opts: UseBrowserDetailLoaderOptions) {
         // RecordEditor hydrates directly from `parsedDoc` AST without touching `value`.
         const resolvedValue = data.value !== undefined ? data.value : null
         rememberPrefetchedContent(path, { ...data, value: resolvedValue, doc: parsedDoc })
-        if (Number.isInteger(data.version)) contentVersions.current.set(path, data.version!)
-        else contentVersions.current.delete(path)
+        if (Number.isInteger(data.version)) {
+          contentVersions.current.set(path, data.version!)
+          if (parsedDoc) contentBaseDocs.current.set(path, parsedDoc)
+          else contentBaseDocs.current.delete(path)
+        } else {
+          contentVersions.current.delete(path)
+          contentBaseDocs.current.delete(path)
+        }
         setDetailBody(resolvedValue)
         setDetailDoc(parsedDoc)
         setDetailConflict(null)
@@ -204,6 +211,7 @@ export function useBrowserDetailLoader(opts: UseBrowserDetailLoaderOptions) {
     contentGen,
     bumpContentGen,
     contentVersions,
+    contentBaseDocs,
     contentWriteQueueRef,
     fieldWriteQueueRef,
     recordGen,
