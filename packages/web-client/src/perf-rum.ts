@@ -6,6 +6,8 @@
  * - 采集到新指标后自动防抖（默认 3s）并在 pagehide / visibilitychange(hidden) 时通过 `navigator.sendBeacon('/api/ops/rum', ...)` 轻量批量上报（端点不可用时静默忽略）
  */
 
+import { getWorkspaceTransportHooks } from './transport-hooks.ts'
+
 export type WebVitalName = 'LCP' | 'INP' | 'CLS' | 'TTFB' | 'FCP'
 
 export interface PerfMetricSummary {
@@ -73,6 +75,11 @@ export interface PerfSnapshot {
 
 const MAX_SAMPLES = 50
 const MAX_PENDING_MARK_SAMPLES = 200
+const MAX_DISTINCT_MARKS = 100
+const MAX_PENDING_MARKS = 200
+const MAX_MARK_NAME_LEN = 64
+const MAX_BEACON_BYTES = 56_000
+const MAX_CONSECUTIVE_BEACON_FAILURES = 5
 const LONG_TASK_LIMIT_MS = 50
 const SLOW_FETCH_THRESHOLD_MS = 300
 const MAX_LONG_TASK_SAMPLES = 10
@@ -82,6 +89,7 @@ const MAX_SLOW_FETCH_PER_FLUSH = 10
 const MAX_SCRIPT_LEN = 120
 const RUM_BEACON_ENDPOINT = '/api/ops/rum'
 export const AUTO_FLUSH_DELAY_MS = 3000
+export const AUTO_FLUSH_MAX_WAIT_MS = 15_000
 
 const UUID_SEG_RE = /^[0-9a-f]{8}-[0-9a-f-]{27,}$/i
 const NUMERIC_SEG_RE = /^\d+$/
@@ -120,21 +128,36 @@ const pendingMarkSamples = new Map<string, number[]>()
 const observers: PerformanceObserver[] = []
 let beaconCleanup: (() => void) | null = null
 let autoFlushTimer: ReturnType<typeof setTimeout> | null = null
+let autoFlushMaxTimer: ReturnType<typeof setTimeout> | null = null
+let consecutiveBeaconFailures = 0
 
 function clearAutoFlushTimer(): void {
   if (autoFlushTimer !== null) {
     clearTimeout(autoFlushTimer)
     autoFlushTimer = null
   }
+  if (autoFlushMaxTimer !== null) {
+    clearTimeout(autoFlushMaxTimer)
+    autoFlushMaxTimer = null
+  }
 }
 
 function scheduleAutoFlush(): void {
   if (!started || typeof setTimeout !== 'function') return
-  clearAutoFlushTimer()
-  autoFlushTimer = setTimeout(() => {
+  if (autoFlushTimer !== null) {
+    clearTimeout(autoFlushTimer)
     autoFlushTimer = null
+  }
+  autoFlushTimer = setTimeout(() => {
+    clearAutoFlushTimer()
     flushPerfRum()
   }, AUTO_FLUSH_DELAY_MS)
+  if (autoFlushMaxTimer === null) {
+    autoFlushMaxTimer = setTimeout(() => {
+      clearAutoFlushTimer()
+      flushPerfRum()
+    }, AUTO_FLUSH_MAX_WAIT_MS)
+  }
 }
 
 function currentRoute(): string {
@@ -207,9 +230,11 @@ export function normalizeSlowFetchPath(rawUrl: string): string | null {
   try {
     const rawOrigin = typeof window !== 'undefined' ? window.location?.origin : ''
     const winOrigin = rawOrigin && rawOrigin !== 'null' ? rawOrigin : ''
+    const cloudOriginRaw = getWorkspaceTransportHooks().getActiveWorkspaceOrigin?.() ?? ''
+    const cloudOrigin = cloudOriginRaw ? new URL(cloudOriginRaw).origin : ''
     const base = winOrigin || 'http://localhost'
     const parsed = new URL(input, base)
-    if (winOrigin && parsed.origin !== winOrigin) {
+    if (winOrigin && parsed.origin !== winOrigin && (!cloudOrigin || parsed.origin !== cloudOrigin)) {
       return null
     }
     pathname = parsed.pathname
@@ -342,19 +367,37 @@ export function recordSlowFetch(input: {
   return true
 }
 
+function normalizeMarkName(raw: string): string {
+  const trimmed = String(raw ?? '').trim()
+  if (!trimmed) return ''
+  return trimmed.length > MAX_MARK_NAME_LEN ? trimmed.slice(0, MAX_MARK_NAME_LEN) : trimmed
+}
+
+function getOrCreateBoundedMarkBucket(map: Map<string, number[]>, name: string, maxKeys: number): number[] {
+  let bucket = map.get(name)
+  if (bucket) {
+    // Refresh LRU recency
+    map.delete(name)
+    map.set(name, bucket)
+    return bucket
+  }
+  while (map.size >= maxKeys) {
+    const first = map.keys().next()
+    if (first.done) break
+    map.delete(first.value)
+  }
+  bucket = []
+  map.set(name, bucket)
+  return bucket
+}
+
 export function recordPerfSample(name: string, durationMs: number): number {
   const safe = Number.isFinite(durationMs) && durationMs >= 0 ? round1(durationMs) : 0
-  let bucket = markSamples.get(name)
-  if (!bucket) {
-    bucket = []
-    markSamples.set(name, bucket)
-  }
+  const key = normalizeMarkName(name)
+  if (!key) return safe
+  const bucket = getOrCreateBoundedMarkBucket(markSamples, key, MAX_DISTINCT_MARKS)
   pushSample(bucket, safe, MAX_SAMPLES)
-  let pendingBucket = pendingMarkSamples.get(name)
-  if (!pendingBucket) {
-    pendingBucket = []
-    pendingMarkSamples.set(name, pendingBucket)
-  }
+  const pendingBucket = getOrCreateBoundedMarkBucket(pendingMarkSamples, key, MAX_DISTINCT_MARKS)
   pushSample(pendingBucket, safe, MAX_PENDING_MARK_SAMPLES)
   dirtyForBeacon = true
   scheduleAutoFlush()
@@ -362,14 +405,24 @@ export function recordPerfSample(name: string, durationMs: number): number {
 }
 
 export function markPerfStart(name: string): void {
-  pendingMarks.set(name, nowMs())
+  const key = normalizeMarkName(name)
+  if (!key) return
+  if (pendingMarks.has(key)) {
+    pendingMarks.delete(key)
+  } else if (pendingMarks.size >= MAX_PENDING_MARKS) {
+    const first = pendingMarks.keys().next()
+    if (!first.done) pendingMarks.delete(first.value)
+  }
+  pendingMarks.set(key, nowMs())
 }
 
 export function markPerfEnd(name: string): number | null {
-  const start = pendingMarks.get(name)
+  const key = normalizeMarkName(name)
+  if (!key) return null
+  const start = pendingMarks.get(key)
   if (start === undefined) return null
-  pendingMarks.delete(name)
-  return recordPerfSample(name, nowMs() - start)
+  pendingMarks.delete(key)
+  return recordPerfSample(key, nowMs() - start)
 }
 
 function summarizeMarkSamples(samples: readonly number[]): PerfMetricSummary {
@@ -476,13 +529,29 @@ export function flushPerfRum(force = false): boolean {
     ...(pendingSlowFetches.length > 0 ? { slowFetches: pendingSlowFetches.slice() } : {}),
   }
   try {
-    const serialized = JSON.stringify(payload)
+    let serialized = JSON.stringify(payload)
+    if (serialized.length > MAX_BEACON_BYTES) {
+      // Keep beacon strictly below browser 64KB sendBeacon quota by trimming raw sample arrays first
+      for (const entry of Object.values(deltaMarks)) {
+        if (entry.samples.length > 10) {
+          entry.samples = entry.samples.slice(-10)
+        }
+      }
+      serialized = JSON.stringify(payload)
+      if (serialized.length > MAX_BEACON_BYTES) {
+        for (const entry of Object.values(deltaMarks)) {
+          entry.samples = entry.samples.slice(-1)
+        }
+        serialized = JSON.stringify(payload)
+      }
+    }
     const body =
       typeof Blob === 'function'
         ? new Blob([serialized], { type: 'application/json' })
         : serialized
     const ok = navigator.sendBeacon(RUM_BEACON_ENDPOINT, body)
     if (ok) {
+      consecutiveBeaconFailures = 0
       dirtyForBeacon = false
       for (const m of metrics) {
         flushedVitals[m.name] = m.value
@@ -493,15 +562,25 @@ export function flushPerfRum(force = false): boolean {
       pendingLongTaskMaxMs = 0
       pendingLongTaskSamples = []
       pendingSlowFetches = []
+    } else {
+      consecutiveBeaconFailures += 1
+      if (consecutiveBeaconFailures >= MAX_CONSECUTIVE_BEACON_FAILURES) {
+        // Bound offline pending memory while keeping recent telemetry for eventual recovery
+        for (const [key, samples] of pendingMarkSamples) {
+          if (samples.length > 20) pendingMarkSamples.set(key, samples.slice(-20))
+        }
+      }
     }
     return ok
   } catch {
+    consecutiveBeaconFailures += 1
     return false
   }
 }
 
 export function resetPerfRum(): void {
   clearAutoFlushTimer()
+  consecutiveBeaconFailures = 0
   fcpMs = null
   vitals = {
     lcpMs: null,
@@ -555,12 +634,15 @@ function attachWebVitals(): void {
   // Dynamically load web-vitals so entry JS budget stays unaffected while still capturing buffered LCP/INP/CLS/TTFB/FCP.
   void import('web-vitals')
     .then(({ onCLS, onFCP, onINP, onLCP, onTTFB }) => {
-      if (!started) return
-      onLCP((m) => recordWebVital('LCP', m.value))
-      onINP((m) => recordWebVital('INP', m.value))
-      onCLS((m) => recordWebVital('CLS', m.value))
-      onTTFB((m) => recordWebVital('TTFB', m.value))
-      onFCP((m) => recordWebVital('FCP', m.value))
+      if (!started) {
+        vitalsRegistered = false
+        return
+      }
+      onLCP((m) => { if (started) recordWebVital('LCP', m.value) })
+      onINP((m) => { if (started) recordWebVital('INP', m.value) })
+      onCLS((m) => { if (started) recordWebVital('CLS', m.value) })
+      onTTFB((m) => { if (started) recordWebVital('TTFB', m.value) })
+      onFCP((m) => { if (started) recordWebVital('FCP', m.value) })
     })
     .catch(() => {
       vitalsRegistered = false

@@ -3,7 +3,7 @@ import { isIP } from 'node:net'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
-import { extractPageImages, extForImage, isImageContentType, looksLikeImageUrl, stripTags } from './html.ts'
+import { extractHtmlContentAndImages, extForImage, isImageContentType, looksLikeImageUrl } from './html.ts'
 import { loadRaw, webImageDir, type ResolvedTarget } from './http.ts'
 import { WebError, type WebFetchProvider, type WebFetchRequest, type WebFetchResult } from './types.ts'
 
@@ -123,7 +123,7 @@ export function assertHttpUrl(raw: string) {
   if (url.username || url.password) {
     throw new WebError('WEB_BLOCKED_URL', `refusing urls with credentials: ${url.origin}`)
   }
-  const host = url.hostname.replace(/^\[|\]$/g, '').toLowerCase()
+  const host = url.hostname.replace(/^\[|\]$/g, '').replace(/\.+$/, '').toLowerCase()
   if (PRIVATE_HOSTNAME.test(host) || isPrivateIp(host)) {
     throw new WebError('WEB_BLOCKED_URL', `refusing private/local url: ${raw}`)
   }
@@ -302,21 +302,33 @@ async function awaitSharedFetch(
   })
 }
 
-export function httpFetchProvider(options?: HttpFetchProviderOptions): WebFetchProvider {
+export interface HttpFetchProviderWithStats extends WebFetchProvider {
+  getCacheStats(): { size: number; maxSize: number; hits: number; misses: number }
+  getInFlightCount(): number
+}
+
+export function httpFetchProvider(options?: HttpFetchProviderOptions): HttpFetchProviderWithStats {
   const now = options?.now ?? Date.now
   const cacheTtlMs = options?.cacheTtlMs ?? FETCH_CACHE_TTL_MS
   const cacheMaxEntries = options?.cacheMaxEntries ?? FETCH_CACHE_MAX_ENTRIES
   const loadRawFn = options?.loadRaw ?? loadRaw
   const cache = new Map<string, FetchCacheEntry>()
   const inFlight = new Map<string, InFlightEntry>()
+  let cacheHits = 0
+  let cacheMisses = 0
 
   const getCached = (key: string): WebFetchResult | undefined => {
     const entry = cache.get(key)
-    if (!entry) return undefined
-    if (now() >= entry.expiresAt) {
-      cache.delete(key)
+    if (!entry) {
+      cacheMisses += 1
       return undefined
     }
+    if (now() >= entry.expiresAt) {
+      cache.delete(key)
+      cacheMisses += 1
+      return undefined
+    }
+    cacheHits += 1
     // Refresh LRU order on hit.
     cache.delete(key)
     cache.set(key, entry)
@@ -375,10 +387,17 @@ export function httpFetchProvider(options?: HttpFetchProviderOptions): WebFetchP
     }
     const text = raw.bytes.toString('utf8')
     const html = type.includes('html') || /<html[\s>]/i.test(text)
-    const content = html ? stripTags(text) : text.replace(/\s+/g, ' ').trim()
+    let content: string
+    let images: string[] | undefined
+    if (html) {
+      const extracted = extractHtmlContentAndImages(text, raw.url || target.href, { maxChars: MAX_CHARS + 1 })
+      content = extracted.content
+      images = extracted.images
+    } else {
+      content = text.replace(/\s+/g, ' ').trim()
+    }
     const contentTruncated = content.length > MAX_CHARS
     const truncated = Boolean(raw.truncated) || contentTruncated
-    const images = html ? extractPageImages(text, raw.url || target.href) : undefined
     return {
       kind: 'text',
       result: {
@@ -413,6 +432,13 @@ export function httpFetchProvider(options?: HttpFetchProviderOptions): WebFetchP
   return {
     id: 'http',
     available: () => true,
+    getCacheStats: () => ({
+      size: cache.size,
+      maxSize: cacheMaxEntries,
+      hits: cacheHits,
+      misses: cacheMisses,
+    }),
+    getInFlightCount: () => inFlight.size,
     async fetch(request: WebFetchRequest, signal?: AbortSignal): Promise<WebFetchResult> {
       // ALWAYS run URL + SSRF validation before touching cache or in-flight state.
       const resolved = await resolveSafeHttpUrl(request.url, options?.lookup)

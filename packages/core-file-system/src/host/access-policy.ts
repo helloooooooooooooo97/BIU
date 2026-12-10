@@ -255,6 +255,16 @@ export class DatabaseAccessPolicy {
 
   constructor(private readonly host: AccessPolicyHost) {}
 
+  getCacheStats() {
+    return {
+      ownership: { size: this.ownershipCache.size, maxSize: this.ownershipCache.maxSize },
+      externalCollaborator: { size: this.externalCollaboratorCache.size, maxSize: this.externalCollaboratorCache.maxSize },
+      owner: { size: this.ownerCache.size, maxSize: this.ownerCache.maxSize },
+      recordShare: { size: this.recordShareCache.size, maxSize: this.recordShareCache.maxSize },
+      pushdownAuthz: { size: this.pushdownAuthzCache.size, maxSize: this.pushdownAuthzCache.maxSize },
+    }
+  }
+
   /**
    * 单次同步列表装饰 / 域切分作用域：
    * 将每行重复调用的 `activeWorkspaceId()`、`workspaceLocation()`、`shares.mutationVersion()` 与集合归属查找

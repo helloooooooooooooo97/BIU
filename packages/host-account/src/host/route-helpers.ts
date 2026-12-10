@@ -4,6 +4,18 @@ import { ACCOUNT_ERROR_CODES } from './error-codes.ts'
 import { CollabError } from './store.ts'
 import type { AccountService } from './index.ts'
 
+function safeDecodeCookieValue(raw: string): string {
+  try {
+    return decodeURIComponent(raw)
+  } catch {
+    return ''
+  }
+}
+
+export function asJsonObject<T extends Record<string, unknown> = Record<string, unknown>>(raw: unknown): T {
+  return (raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}) as T
+}
+
 export function bearer(route: RouteContext): string {
   const header = String(route.req.headers.authorization ?? '')
   const match = /^Bearer\s+(\S+)$/i.exec(header)
@@ -11,9 +23,9 @@ export function bearer(route: RouteContext): string {
   const cookie = String(route.req.headers.cookie ?? '')
   const parts = cookie.split(';').map((part) => part.trim())
   const primary = parts.find((part) => part.startsWith('biu_account='))
-  if (primary) return decodeURIComponent(primary.slice('biu_account='.length))
+  if (primary) return safeDecodeCookieValue(primary.slice('biu_account='.length))
   const legacy = parts.find((part) => part.startsWith('biu_legacy_account='))
-  return legacy ? decodeURIComponent(legacy.slice('biu_legacy_account='.length)) : ''
+  return legacy ? safeDecodeCookieValue(legacy.slice('biu_legacy_account='.length)) : ''
 }
 
 export function fail(route: RouteContext, error: unknown): void {

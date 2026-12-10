@@ -308,8 +308,7 @@ export class AuthorizationService {
     const cached = this.memberViewMatchCache.get(key)
     if (cached !== undefined) return cached
     const matched = Boolean(this.memberViewMatcher(workspaceId, viewId, accountId))
-    if (this.memberViewMatchCache.size >= 4096) this.memberViewMatchCache.clear()
-    this.memberViewMatchCache.set(key, matched)
+    setBoundedAuthz(this.memberViewMatchCache, key, matched, 4096)
     return matched
   }
 

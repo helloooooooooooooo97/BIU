@@ -19,7 +19,10 @@ export type McpToolInfo = {
 
 const CLIENT_INFO = { name: 'biu', version: '0.1.0' } as const
 
-const DEFAULT_TIMEOUT_MS = Number(process.env.BIU_MCP_TIMEOUT ?? 30000)
+function mcpTimeoutMs(): number {
+  const raw = Number(process.env.BIU_MCP_TIMEOUT)
+  return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 30000
+}
 
 function buildTransport(config: McpServerConfig): Transport {
   if (config.transport === 'stdio') {
@@ -70,8 +73,14 @@ export class McpConnection {
         connection.stderr = `${connection.stderr}${chunk.toString('utf8')}`.slice(-4000)
       })
     }
-    await client.connect(transport, { timeout: DEFAULT_TIMEOUT_MS, ...(signal ? { signal } : {}) })
-    return connection
+    try {
+      await client.connect(transport, { timeout: mcpTimeoutMs(), ...(signal ? { signal } : {}) })
+      return connection
+    } catch (error) {
+      await client.close().catch(() => undefined)
+      await transport.close().catch(() => undefined)
+      throw error
+    }
   }
 
   /**
@@ -100,7 +109,7 @@ export class McpConnection {
   async listTools(signal?: AbortSignal): Promise<McpToolInfo[]> {
     if (signal?.aborted) throw new Error('cancelled')
     const listed = await this.client.listTools(undefined, {
-      timeout: DEFAULT_TIMEOUT_MS,
+      timeout: mcpTimeoutMs(),
       ...(signal ? { signal } : {}),
     })
     return (listed.tools ?? []).map((tool) => ({
@@ -114,7 +123,7 @@ export class McpConnection {
   async callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal) {
     if (signal?.aborted) throw new Error('cancelled')
     return this.client.callTool({ name, arguments: args }, undefined, {
-      timeout: DEFAULT_TIMEOUT_MS,
+      timeout: mcpTimeoutMs(),
       ...(signal ? { signal } : {}),
     })
   }

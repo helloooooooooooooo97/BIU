@@ -397,13 +397,19 @@ function matchesSchemaType(expected: string, value: unknown): boolean {
   return true
 }
 
+const MAX_SCHEMA_VALIDATE_DEPTH = 32
+
 function validateSchemaValue(
   toolName: string,
   fieldPath: string,
   spec: Record<string, unknown>,
   value: unknown,
   requiredField: boolean,
+  depth = 0,
 ): void {
+  if (depth > MAX_SCHEMA_VALIDATE_DEPTH) {
+    throw new Error(`argument "${fieldPath}" for ${toolName} exceeds max nesting depth (${MAX_SCHEMA_VALIDATE_DEPTH})`)
+  }
   if (value === null && !requiredField) {
     const types = Array.isArray(spec.type) ? spec.type : spec.type ? [spec.type] : []
     if (!types.length || types.includes('null')) return
@@ -423,7 +429,7 @@ function validateSchemaValue(
   }
   if (Array.isArray(value) && isPlainObject(spec.items)) {
     for (let i = 0; i < value.length; i += 1) {
-      validateSchemaValue(toolName, `${fieldPath}[${i}]`, spec.items, value[i], true)
+      validateSchemaValue(toolName, `${fieldPath}[${i}]`, spec.items, value[i], true, depth + 1)
     }
   }
   if (isPlainObject(value) && isPlainObject(spec.properties)) {
@@ -438,7 +444,9 @@ function validateSchemaValue(
     }
     if (spec.additionalProperties === false) {
       const allowed = Object.keys(nestedProps)
-      const unknown = Object.keys(value).filter((k) => value[k] !== undefined && !(k in nestedProps))
+      const unknown = Object.keys(value).filter(
+        (k) => value[k] !== undefined && !Object.prototype.hasOwnProperty.call(nestedProps, k),
+      )
       if (unknown.length) {
         throw new Error(
           `unknown argument(s) at "${fieldPath}" for ${toolName}: ${unknown.join(', ')}. Allowed: ${allowed.join(', ') || '(none)'}`,
@@ -447,7 +455,7 @@ function validateSchemaValue(
     }
     for (const [k, childSpec] of Object.entries(nestedProps)) {
       if (value[k] === undefined || !isPlainObject(childSpec)) continue
-      validateSchemaValue(toolName, `${fieldPath}.${k}`, childSpec, value[k], nestedRequired.includes(k))
+      validateSchemaValue(toolName, `${fieldPath}.${k}`, childSpec, value[k], nestedRequired.includes(k), depth + 1)
     }
   }
 }
@@ -476,7 +484,9 @@ function validateToolArgs(
 
   if (props && parameters.additionalProperties === false) {
     const allowed = Object.keys(props)
-    const unknown = Object.keys(args).filter((key) => args[key] !== undefined && !(key in props))
+    const unknown = Object.keys(args).filter(
+      (key) => args[key] !== undefined && !Object.prototype.hasOwnProperty.call(props, key),
+    )
     if (unknown.length) {
       throw new Error(
         `unknown argument(s) for ${toolName}: ${unknown.join(', ')}. Allowed: ${allowed.join(', ') || '(none)'}`,

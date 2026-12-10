@@ -1,6 +1,13 @@
 import { randomBytes } from 'node:crypto'
 import { Service, type Context } from 'cordis'
-import type { RateLimitCheckResult, RealtimeBusPort, RealtimeMessage, WsTicketRecord } from '@biu/host-runtime/ports'
+import {
+  getObservabilityPort,
+  type ObservabilityPort,
+  type RateLimitCheckResult,
+  type RealtimeBusPort,
+  type RealtimeMessage,
+  type WsTicketRecord,
+} from '@biu/host-runtime/ports'
 
 const DEFAULT_WS_TICKET_TTL_MS = 30_000
 const MAX_WS_TICKET_TTL_MS = 2 * 60_000
@@ -50,6 +57,7 @@ export class MemoryRealtimeDriver extends Service implements RealtimeBusPort {
   private readonly maxEphemeralEntries: number
   private readonly maxLockEntries: number
   private lastRatePruneAt = 0
+  private lastTicketPruneAt = 0
   private rateOpsSincePrune = 0
 
   constructor(ctx: Context, config?: MemoryRealtimeConfig) {
@@ -68,6 +76,50 @@ export class MemoryRealtimeDriver extends Service implements RealtimeBusPort {
         clearInterval(timer)
       }
     }, 'driver-realtime-memory.cleanup')
+
+    let attachedObs: ObservabilityPort | undefined
+    let detachObs: (() => void) | undefined
+    const bindObs = (obs: ObservabilityPort | undefined) => {
+      if (!obs || obs === attachedObs) return
+      detachObs?.()
+      attachedObs = obs
+      detachObs = obs.registerGauge('memoryRealtime', () => this.getGaugeStats())
+    }
+    ctx.effect(() => {
+      bindObs(getObservabilityPort(ctx))
+      return () => {
+        detachObs?.()
+        detachObs = undefined
+        attachedObs = undefined
+      }
+    }, 'driver-realtime-memory.observability')
+    ctx.inject(['observability'], (obsCtx) => {
+      const obs = getObservabilityPort(obsCtx)
+      bindObs(obs)
+      return () => {
+        if (attachedObs === obs) {
+          detachObs?.()
+          detachObs = undefined
+          attachedObs = undefined
+        }
+      }
+    })
+  }
+
+  getGaugeStats(): {
+    subscribedChannels: number
+    tickets: number
+    rateBuckets: number
+    ephemeral: number
+    locks: number
+  } {
+    return {
+      subscribedChannels: this.subscribers.size,
+      tickets: this.tickets.size,
+      rateBuckets: this.rateBuckets.size,
+      ephemeral: this.ephemeral.size,
+      locks: this.locks.size,
+    }
   }
 
   publish<T = unknown>(channel: string, payload: T): void {
@@ -129,7 +181,10 @@ export class MemoryRealtimeDriver extends Service implements RealtimeBusPort {
       throw new Error('accountId and workspaceId are required to issue ws ticket')
     }
     const now = input.now ?? Date.now()
-    this.pruneTickets(now)
+    if (this.tickets.size >= MAX_PENDING_WS_TICKETS || Math.abs(now - this.lastTicketPruneAt) >= 5_000) {
+      this.pruneTickets(now)
+      this.lastTicketPruneAt = now
+    }
     const ttl = Math.max(1_000, Math.min(input.ttlMs ?? DEFAULT_WS_TICKET_TTL_MS, MAX_WS_TICKET_TTL_MS))
     const exp = now + ttl
     const ticket = `biu_wst_${randomBytes(24).toString('base64url')}`

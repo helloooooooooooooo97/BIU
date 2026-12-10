@@ -223,6 +223,19 @@ export class PagesStore {
     if (ws) this.shardDbs.delete(ws)
   }
 
+  dispose() {
+    this.shardDbs.clear()
+    const handle = this.db
+    this.db = null
+    if (handle) {
+      try {
+        handle.close()
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
   async sqlite() {
     return this.openDb()
   }
@@ -271,13 +284,19 @@ export class PagesStore {
     if (ids) {
       const validIds = ids.filter((id) => ID_RE.test(id))
       if (!validIds.length) return []
-      const placeholders = validIds.map(() => '?').join(', ')
-      const fetched = db.prepare(`
-        SELECT id, title, parent_id,
-          depends_on_json, emoji, created_at, updated_at
-        FROM pages WHERE id IN (${placeholders})
-      `).all(...validIds) as SqlPageRow[]
-      const byId = new Map(fetched.map((row) => [row.id, rowFromSql(row)]))
+      const uniqueIds = [...new Set(validIds)]
+      const byId = new Map<string, PageRow>()
+      const CHUNK = 400
+      for (let i = 0; i < uniqueIds.length; i += CHUNK) {
+        const slice = uniqueIds.slice(i, i + CHUNK)
+        const placeholders = slice.map(() => '?').join(', ')
+        const fetched = db.prepare(`
+          SELECT id, title, parent_id,
+            depends_on_json, emoji, created_at, updated_at
+          FROM pages WHERE id IN (${placeholders})
+        `).all(...slice) as SqlPageRow[]
+        for (const row of fetched) byId.set(row.id, rowFromSql(row))
+      }
       const rows: PageRow[] = []
       for (const id of validIds) {
         const hit = byId.get(id)
@@ -428,11 +447,12 @@ export class PagesStore {
   }
 
   private async runGc(opts?: { graceMs?: number; now?: number; candidateMs?: number }) {
-    if (!this.db) return
+    const db = await this.openDb()
     const sqlitePath = this.fs.resolve(PAGE_DB)
     await gcCasAssets({
-      db: this.db,
+      db,
       assetsDir: this.assetsDir,
+      blob: this.blob,
       ...workspaceFromSqlite(sqlitePath),
       graceMs: opts?.graceMs,
       now: opts?.now,

@@ -10,7 +10,14 @@ import {
 import { BoundedMap } from '@biu/web-client/cache'
 
 const SANITIZED_NAME_CACHE_MAX = 1024
+const MAX_SANITIZE_INPUT_LEN = 128
+const MAX_DYNAMIC_GAUGES = 256
+const MAX_DYNAMIC_GAUGE_SERIES = 128
 const sanitizedNameCache = new BoundedMap<string, string>(SANITIZED_NAME_CACHE_MAX)
+
+export function getSanitizedNameCacheStats(): { size: number; maxSize: number } {
+  return { size: sanitizedNameCache.size, maxSize: sanitizedNameCache.maxSize }
+}
 
 export type MetricLabels = Record<string, string>
 
@@ -90,11 +97,12 @@ export function computePercentiles(values: readonly number[]): { p50: number; p9
 }
 
 export function sanitizePrometheusName(raw: string): string {
-  const cached = sanitizedNameCache.get(raw)
+  const input = String(raw ?? '').slice(0, MAX_SANITIZE_INPUT_LEN)
+  const cached = sanitizedNameCache.get(input)
   if (cached !== undefined) return cached
-  const cleaned = raw.replace(/[^a-zA-Z0-9_:]/g, '_').replace(/_+/g, '_').replace(/^_+/, '')
+  const cleaned = input.replace(/[^a-zA-Z0-9_:]/g, '_').replace(/_+/g, '_').replace(/^_+/, '')
   const result = !cleaned ? 'metric' : /^[0-9]/.test(cleaned) ? `m_${cleaned}` : cleaned
-  sanitizedNameCache.set(raw, result)
+  sanitizedNameCache.set(input, result)
   return result
 }
 
@@ -130,6 +138,7 @@ export class MetricsRegistry {
   private readonly collectors = new Map<string, ScrapeCollector>()
   private readonly dynamicGauges = new Map<string, DynamicGaugeSlot>()
   private defaultMetricsEnabled = false
+  private inFlightRender: Promise<string> | null = null
 
   constructor(opts?: MetricsRegistryOptions) {
     if (opts?.collectDefaultMetrics) this.enableDefaultMetrics(opts.defaultMetricsConfig)
@@ -195,23 +204,36 @@ export class MetricsRegistry {
       } catch {
         continue
       }
+      if (!Array.isArray(samples)) continue
       for (const sample of samples) {
-        if (!Number.isFinite(sample.value)) continue
-        const metricName = sanitizePrometheusName(sample.name)
-        if (!this.dynamicGauges.has(metricName) && this.promRegistry.getSingleMetric(metricName)) continue
-        let group = grouped.get(metricName)
-        if (!group) {
-          group = { help: sample.help ?? metricName, labelNames: null, samples: [] }
-          grouped.set(metricName, group)
-        }
-        if (sample.labels) {
-          const keys = Object.keys(sample.labels)
-          if (keys.length > 0) {
-            if (!group.labelNames) group.labelNames = new Set()
-            for (const key of keys) group.labelNames.add(key)
+        try {
+          if (!sample || typeof sample !== 'object') continue
+          if (!Number.isFinite(sample.value)) continue
+          const metricName = sanitizePrometheusName(sample.name)
+          if (!this.dynamicGauges.has(metricName) && this.promRegistry.getSingleMetric(metricName)) continue
+          let group = grouped.get(metricName)
+          if (!group) {
+            if (grouped.size >= MAX_DYNAMIC_GAUGES) continue
+            group = { help: sample.help ?? metricName, labelNames: null, samples: [] }
+            grouped.set(metricName, group)
           }
+          if (group.samples.length >= MAX_DYNAMIC_GAUGE_SERIES) continue
+          let safeLabels: MetricLabels | undefined
+          if (sample.labels && typeof sample.labels === 'object') {
+            const entries = Object.entries(sample.labels)
+            if (entries.length > 0) {
+              safeLabels = {}
+              if (!group.labelNames) group.labelNames = new Set()
+              for (const [key, val] of entries) {
+                group.labelNames.add(key)
+                safeLabels[key] = String(val ?? '').slice(0, 128)
+              }
+            }
+          }
+          group.samples.push({ labels: safeLabels, value: sample.value })
+        } catch {
+          continue
         }
-        group.samples.push({ labels: sample.labels, value: sample.value })
       }
     }
 
@@ -267,8 +289,15 @@ export class MetricsRegistry {
     }
   }
 
-  async renderPrometheus(): Promise<string> {
-    this.syncDynamicCollectors()
-    return await this.promRegistry.metrics()
+  renderPrometheus(): Promise<string> {
+    if (this.inFlightRender) return this.inFlightRender
+    const p = (async () => {
+      this.syncDynamicCollectors()
+      return await this.promRegistry.metrics()
+    })().finally(() => {
+      if (this.inFlightRender === p) this.inFlightRender = null
+    })
+    this.inFlightRender = p
+    return p
   }
 }

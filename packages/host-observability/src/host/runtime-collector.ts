@@ -1,13 +1,15 @@
 import { randomBytes } from 'node:crypto'
-import { stat } from 'node:fs/promises'
+import { readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   PerformanceObserver,
   constants as perfConstants,
   monitorEventLoopDelay,
   performance,
+  type EventLoopUtilization,
   type IntervalHistogram,
 } from 'node:perf_hooks'
+import v8 from 'node:v8'
 import { collectDefaultMetrics, type Registry } from 'prom-client'
 import { DATA_DIR_NAME, dataHome } from '@biu/host-runtime/data-paths'
 import { sharedSqlitePoolStats } from '@biu/host-storage/sqlite'
@@ -21,6 +23,79 @@ const STALL_CAPACITY = 50
 const LIBUV_SAMPLES_CAPACITY = 120
 const DEFAULT_STALL_MS = 100
 const EVENT_LOOP_RESOLUTION_MS = 10
+const MAX_WORKSPACE_WAL_SCAN = 200
+const MAX_ACTIVE_RESOURCE_TYPES = 10
+const MAX_PROCESS_MSG_LEN = 240
+const MIN_SLOPE_POINTS = 6
+const MIN_SLOPE_SPAN_MS = 25_000
+
+function safeHook<T>(fn: (() => T) | undefined, fallback: T): T {
+  if (!fn) return fallback
+  try {
+    return fn()
+  } catch {
+    return fallback
+  }
+}
+
+function clampUnit(value: number): number {
+  if (!Number.isFinite(value)) return 0
+  return Math.max(0, Math.min(1, value))
+}
+
+function collectActiveResources(): { total: number; byType: Record<string, number> } {
+  const getter = (process as unknown as { getActiveResourcesInfo?: () => string[] }).getActiveResourcesInfo
+  if (typeof getter !== 'function') {
+    return { total: 0, byType: {} }
+  }
+  let list: string[]
+  try {
+    list = getter.call(process)
+  } catch {
+    return { total: 0, byType: {} }
+  }
+  if (!Array.isArray(list)) return { total: 0, byType: {} }
+  const counts = new Map<string, number>()
+  for (let i = 0; i < list.length; i += 1) {
+    const kind = String(list[i] ?? 'unknown')
+    counts.set(kind, (counts.get(kind) ?? 0) + 1)
+  }
+  const top = [...counts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, MAX_ACTIVE_RESOURCE_TYPES)
+  const byType: Record<string, number> = {}
+  for (const [k, v] of top) {
+    byType[k] = v
+  }
+  return { total: list.length, byType }
+}
+
+export function computeGrowthSlopeMbPerMin(
+  points: ReadonlyArray<{ ts: number; value: number }>,
+): number | undefined {
+  if (points.length < MIN_SLOPE_POINTS) return undefined
+  const t0 = points[0]!.ts
+  const tLast = points[points.length - 1]!.ts
+  if (tLast - t0 < MIN_SLOPE_SPAN_MS) return undefined
+
+  let sumX = 0
+  let sumY = 0
+  let sumXX = 0
+  let sumXY = 0
+  const n = points.length
+  for (let i = 0; i < n; i += 1) {
+    const x = (points[i]!.ts - t0) / 60_000 // minutes since t0
+    const y = points[i]!.value
+    sumX += x
+    sumY += y
+    sumXX += x * x
+    sumXY += x * y
+  }
+  const denom = n * sumXX - sumX * sumX
+  if (!Number.isFinite(denom) || Math.abs(denom) < 1e-9) return undefined
+  const slope = (n * sumXY - sumX * sumY) / denom
+  return Number.isFinite(slope) ? round2(slope) : undefined
+}
 
 function mapGcKind(kind: number | undefined): string {
   switch (kind) {
@@ -78,13 +153,16 @@ export class RuntimeCollector {
   private elMonitor: IntervalHistogram | null = null
   private gcObserver: PerformanceObserver | null = null
   private sampleTimer: ReturnType<typeof setInterval> | null = null
+  private warningListener: ((warning: Error) => void) | null = null
   private dbStatInFlight = false
   private libuvProbeInFlight = false
   private probeEpoch = 0
   private started = false
   private defaultMetricsEnabled = false
 
-  private lastEventLoop = { p50Ms: 0, p95Ms: 0, p99Ms: 0, maxMs: 0 }
+  private lastEventLoop = { p50Ms: 0, p95Ms: 0, p99Ms: 0, maxMs: 0, utilization: 0 }
+  private lastElu: EventLoopUtilization | null = null
+  private lastEluRatio = 0
   private readonly timeseries = new RingBuffer<TimeseriesPoint>(TIMESERIES_CAPACITY)
   private readonly stalls = new RingBuffer<StallSnapshot>(STALL_CAPACITY)
   private readonly libuvSamples = new RingBuffer<number>(LIBUV_SAMPLES_CAPACITY)
@@ -93,20 +171,91 @@ export class RuntimeCollector {
   private gcTotalPauseMs = 0
   private gcMaxPauseMs = 0
   private readonly gcByKind = new Map<string, { count: number; totalMs: number }>()
-  private dbFiles = { biuBytes: 0, biuWalBytes: 0, eventsBytes: 0, eventsWalBytes: 0 }
+  private dbFiles = {
+    biuBytes: 0,
+    biuWalBytes: 0,
+    eventsBytes: 0,
+    eventsWalBytes: 0,
+    workspaceWalBytes: 0,
+    maxWorkspaceWalBytes: 0,
+  }
+
+  private processUnhandledRejections = 0
+  private processUncaughtExceptions = 0
+  private processWarnings = 0
+  private processMaxListenersWarnings = 0
+  private lastProcessWarning: string | undefined
+  private lastProcessRejection: string | undefined
 
   private lastSampleTs = Date.now()
   private lastHttpTotal = 0
   private lastSqlTotal = 0
   private readonly stallThresholdOverride?: number
   private readonly promRegistry?: Registry
+  private readonly onProcessEvent?: (
+    kind: 'unhandledRejection' | 'uncaughtException' | 'warning',
+    detail?: { name?: string; message?: string },
+  ) => void
 
   constructor(
     private readonly hooks: RuntimeCollectorHooks,
-    opts?: { stallMs?: number; promRegistry?: Registry },
+    opts?: {
+      stallMs?: number
+      promRegistry?: Registry
+      onProcessEvent?: (
+        kind: 'unhandledRejection' | 'uncaughtException' | 'warning',
+        detail?: { name?: string; message?: string },
+      ) => void
+    },
   ) {
     this.stallThresholdOverride = opts?.stallMs
     this.promRegistry = opts?.promRegistry
+    this.onProcessEvent = opts?.onProcessEvent
+  }
+
+  recordProcessEvent(
+    kind: 'unhandledRejection' | 'uncaughtException' | 'warning',
+    detail?: { name?: string; message?: string },
+  ): void {
+    const rawName = typeof detail?.name === 'string' ? detail.name.trim().slice(0, 64) : ''
+    const rawMsg = typeof detail?.message === 'string' ? detail.message.slice(0, MAX_PROCESS_MSG_LEN * 2).trim().slice(0, MAX_PROCESS_MSG_LEN) : ''
+    const summary = rawName && rawMsg ? `${rawName}: ${rawMsg}` : rawMsg || rawName || undefined
+    if (kind === 'unhandledRejection') {
+      this.processUnhandledRejections += 1
+      if (summary) this.lastProcessRejection = summary
+    } else if (kind === 'uncaughtException') {
+      this.processUncaughtExceptions += 1
+    } else if (kind === 'warning') {
+      this.processWarnings += 1
+      if (rawName === 'MaxListenersExceededWarning' || /MaxListenersExceededWarning/i.test(rawMsg)) {
+        this.processMaxListenersWarnings += 1
+      }
+      if (summary) this.lastProcessWarning = summary
+    }
+    try {
+      this.onProcessEvent?.(kind, detail)
+    } catch {
+      /* ignore listener errors */
+    }
+  }
+
+  getProcessHealthSnapshot(): NonNullable<DiagnosticsSnapshot['runtime']['processHealth']> {
+    return {
+      unhandledRejections: this.processUnhandledRejections,
+      uncaughtExceptions: this.processUncaughtExceptions,
+      warnings: this.processWarnings,
+      maxListenersWarnings: this.processMaxListenersWarnings,
+      ...(this.lastProcessWarning ? { lastWarning: this.lastProcessWarning } : {}),
+      ...(this.lastProcessRejection ? { lastRejection: this.lastProcessRejection } : {}),
+    }
+  }
+
+  getEventLoopUtilization(): number {
+    return this.lastEluRatio
+  }
+
+  getActiveResourcesSnapshot(): NonNullable<DiagnosticsSnapshot['runtime']['activeResources']> {
+    return collectActiveResources()
   }
 
   enablePromDefaultMetrics(): void {
@@ -123,9 +272,15 @@ export class RuntimeCollector {
     if (this.started) return
     this.started = true
     this.lastSampleTs = Date.now()
-    this.lastHttpTotal = this.hooks.getHttpStats().totalRequests
-    this.lastSqlTotal = this.hooks.getSqlTotalQueries()
+    this.lastHttpTotal = safeHook(() => this.hooks.getHttpStats().totalRequests, 0)
+    this.lastSqlTotal = safeHook(() => this.hooks.getSqlTotalQueries(), 0)
     this.enablePromDefaultMetrics()
+
+    try {
+      this.lastElu = typeof performance.eventLoopUtilization === 'function' ? performance.eventLoopUtilization() : null
+    } catch {
+      this.lastElu = null
+    }
 
     try {
       this.elMonitor = monitorEventLoopDelay({ resolution: EVENT_LOOP_RESOLUTION_MS })
@@ -160,6 +315,16 @@ export class RuntimeCollector {
       this.gcObserver = null
     }
 
+    if (!this.warningListener) {
+      this.warningListener = (warning: Error) => {
+        this.recordProcessEvent('warning', {
+          name: warning?.name || 'Warning',
+          message: warning?.message || String(warning),
+        })
+      }
+      process.on('warning', this.warningListener)
+    }
+
     void this.refreshDbFiles()
     void this.probeLibuvQueue()
     this.sampleTimer = setInterval(() => {
@@ -177,6 +342,10 @@ export class RuntimeCollector {
     if (this.sampleTimer) {
       clearInterval(this.sampleTimer)
       this.sampleTimer = null
+    }
+    if (this.warningListener) {
+      process.off('warning', this.warningListener)
+      this.warningListener = null
     }
     if (this.elMonitor) {
       try {
@@ -226,9 +395,9 @@ export class RuntimeCollector {
     }
   }
 
-  private readEventLoopHistogram(): { p50Ms: number; p95Ms: number; p99Ms: number; maxMs: number } {
+  private readEventLoopHistogram(): { p50Ms: number; p95Ms: number; p99Ms: number; maxMs: number; utilization: number } {
     const m = this.elMonitor
-    if (!m || m.count === 0) return { ...this.lastEventLoop }
+    if (!m || m.count === 0) return { ...this.lastEventLoop, utilization: this.lastEluRatio }
     const toMs = (ns: number) =>
       Number.isFinite(ns) && ns > 0 ? round2(Math.max(0, ns / 1e6 - EVENT_LOOP_RESOLUTION_MS)) : 0
     return {
@@ -236,24 +405,38 @@ export class RuntimeCollector {
       p95Ms: toMs(m.percentile(95)),
       p99Ms: toMs(m.percentile(99)),
       maxMs: toMs(m.max),
+      utilization: this.lastEluRatio,
     }
+  }
+
+  private sampleEluRatio(): number {
+    if (typeof performance.eventLoopUtilization !== 'function') return this.lastEluRatio
+    try {
+      const current = performance.eventLoopUtilization()
+      const delta = this.lastElu ? performance.eventLoopUtilization(current, this.lastElu) : current
+      this.lastElu = current
+      this.lastEluRatio = round2(clampUnit(delta.utilization))
+    } catch {
+      /* ignore */
+    }
+    return this.lastEluRatio
   }
 
   recordStallIfNeeded(lagMs: number): StallSnapshot | null {
     if (!Number.isFinite(lagMs) || lagMs <= this.stallThresholdMs()) return null
-    const inFlight = this.hooks.getInFlight()
-    const activeTasks = this.hooks.getActiveTasks?.() ?? []
+    const inFlight = safeHook(() => this.hooks.getInFlight(), { count: 0, routes: [] as string[] })
+    const activeTasks = safeHook(() => this.hooks.getActiveTasks?.() ?? [], [] as string[])
     const recentSqlWindowMs = Math.max(5000, Math.ceil(lagMs) + 1500)
-    const recentSql = this.hooks.getRecentSqlSummary?.(recentSqlWindowMs)
+    const recentSql = safeHook(() => this.hooks.getRecentSqlSummary?.(recentSqlWindowMs), undefined)
     const snap: StallSnapshot = {
       ts: Date.now(),
       lagMs: round2(lagMs),
-      activeSql: this.hooks.getActiveSql(),
+      activeSql: safeHook(() => this.hooks.getActiveSql(), null),
       inFlightCount: inFlight.count,
       inFlightRoutes: inFlight.routes,
       heapUsedMb: round2(process.memoryUsage().heapUsed / (1024 * 1024)),
-      activeAgents: this.hooks.getActiveAgents(),
-      subprocessActive: this.hooks.getSubprocessActive(),
+      activeAgents: safeHook(() => this.hooks.getActiveAgents(), 0),
+      subprocessActive: safeHook(() => this.hooks.getSubprocessActive(), 0),
       ...(activeTasks.length > 0 ? { activeTasks } : {}),
       ...(recentSql && recentSql.count > 0
         ? {
@@ -277,13 +460,46 @@ export class RuntimeCollector {
         safeFileSize(join(dir, 'events.sqlite')),
         safeFileSize(join(dir, 'events.sqlite-wal')),
       ])
-      this.dbFiles = { biuBytes, biuWalBytes, eventsBytes, eventsWalBytes }
+      let workspaceWalBytes = 0
+      let maxWorkspaceWalBytes = 0
+      try {
+        const wsDir = join(dir, 'workspaces')
+        const entries = await readdir(wsDir, { withFileTypes: true })
+        const dirs = entries.filter((e) => e.isDirectory()).slice(0, MAX_WORKSPACE_WAL_SCAN)
+        if (dirs.length > 0) {
+          const sizes = await Promise.all(
+            dirs.map(async (d) => {
+              const base = join(wsDir, d.name)
+              const [w1, w2] = await Promise.all([
+                safeFileSize(join(base, 'biu.sqlite-wal')),
+                safeFileSize(join(base, 'events.sqlite-wal')),
+              ])
+              return w1 + w2
+            }),
+          )
+          for (const sz of sizes) {
+            workspaceWalBytes += sz
+            if (sz > maxWorkspaceWalBytes) maxWorkspaceWalBytes = sz
+          }
+        }
+      } catch {
+        /* workspaces dir may not exist */
+      }
+      this.dbFiles = {
+        biuBytes,
+        biuWalBytes,
+        eventsBytes,
+        eventsWalBytes,
+        workspaceWalBytes,
+        maxWorkspaceWalBytes,
+      }
     } finally {
       this.dbStatInFlight = false
     }
   }
 
   sampleTimeseries(now = Date.now()): TimeseriesPoint {
+    const elUtilization = this.sampleEluRatio()
     const el = this.readEventLoopHistogram()
     this.lastEventLoop = el
     this.recordStallIfNeeded(el.maxMs)
@@ -294,8 +510,8 @@ export class RuntimeCollector {
     }
 
     const elapsedSec = Math.max(0.1, (now - this.lastSampleTs) / 1000)
-    const http = this.hooks.getHttpStats()
-    const sqlTotal = this.hooks.getSqlTotalQueries()
+    const http = safeHook(() => this.hooks.getHttpStats(), { totalRequests: this.lastHttpTotal, p95Ms: 0 })
+    const sqlTotal = safeHook(() => this.hooks.getSqlTotalQueries(), this.lastSqlTotal)
     const httpDelta = Math.max(0, http.totalRequests - this.lastHttpTotal)
     const sqlDelta = Math.max(0, sqlTotal - this.lastSqlTotal)
     this.lastSampleTs = now
@@ -307,14 +523,15 @@ export class RuntimeCollector {
       ts: now,
       elP95Ms: el.p95Ms,
       elMaxMs: el.maxMs,
+      elUtilization,
       libuvMs: round2(this.libuvSamples.latest() ?? 0),
       heapUsedMb: round2(mem.heapUsed / (1024 * 1024)),
       rssMb: round2(mem.rss / (1024 * 1024)),
       httpRps: round2(httpDelta / elapsedSec),
       httpP95Ms: round2(http.p95Ms),
-      wsConnections: this.hooks.getWsConnections(),
+      wsConnections: safeHook(() => this.hooks.getWsConnections(), 0),
       sqlQps: round2(sqlDelta / elapsedSec),
-      activeAgents: this.hooks.getActiveAgents(),
+      activeAgents: safeHook(() => this.hooks.getActiveAgents(), 0),
     }
     this.timeseries.push(point)
     return point
@@ -329,6 +546,15 @@ export class RuntimeCollector {
     const mem = process.memoryUsage()
     const cpu = process.cpuUsage()
     const pool = sharedSqlitePoolStats()
+    const heapLimitBytes = v8.getHeapStatistics().heap_size_limit
+    const heapUsageRatio = heapLimitBytes > 0 ? round2(mem.heapUsed / heapLimitBytes) : 0
+    const recentPoints = this.timeseries.toArray().slice(-180) // up to last 15m
+    const heapGrowthMbPerMin = computeGrowthSlopeMbPerMin(
+      recentPoints.map((pt) => ({ ts: pt.ts, value: pt.heapUsedMb })),
+    )
+    const rssGrowthMbPerMin = computeGrowthSlopeMbPerMin(
+      recentPoints.map((pt) => ({ ts: pt.ts, value: pt.rssMb })),
+    )
     const byKind: Record<string, { count: number; totalMs: number }> = {}
     for (const [kind, rec] of this.gcByKind) {
       byKind[kind] = { count: rec.count, totalMs: round2(rec.totalMs) }
@@ -347,6 +573,10 @@ export class RuntimeCollector {
         heapTotalBytes: mem.heapTotal,
         externalBytes: mem.external,
         arrayBuffersBytes: mem.arrayBuffers,
+        heapLimitBytes,
+        heapUsageRatio,
+        ...(heapGrowthMbPerMin !== undefined ? { heapGrowthMbPerMin } : {}),
+        ...(rssGrowthMbPerMin !== undefined ? { rssGrowthMbPerMin } : {}),
       },
       gc: {
         count: this.gcCount,
@@ -356,6 +586,8 @@ export class RuntimeCollector {
       },
       cpu: { userMs: round2(cpu.user / 1000), systemMs: round2(cpu.system / 1000) },
       dbFiles: { ...this.dbFiles, poolConnections: pool.connections, poolRefs: pool.totalRefs },
+      activeResources: this.getActiveResourcesSnapshot(),
+      processHealth: this.getProcessHealthSnapshot(),
     }
   }
 
@@ -379,7 +611,14 @@ export class RuntimeCollector {
     this.gcTotalPauseMs = 0
     this.gcMaxPauseMs = 0
     this.gcByKind.clear()
-    this.lastEventLoop = { p50Ms: 0, p95Ms: 0, p99Ms: 0, maxMs: 0 }
+    this.lastEventLoop = { p50Ms: 0, p95Ms: 0, p99Ms: 0, maxMs: 0, utilization: 0 }
+    this.lastEluRatio = 0
+    this.processUnhandledRejections = 0
+    this.processUncaughtExceptions = 0
+    this.processWarnings = 0
+    this.processMaxListenersWarnings = 0
+    this.lastProcessWarning = undefined
+    this.lastProcessRejection = undefined
     try {
       this.elMonitor?.reset()
     } catch {

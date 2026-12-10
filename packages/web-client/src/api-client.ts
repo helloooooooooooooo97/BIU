@@ -52,11 +52,19 @@ function mergeSignals(a?: AbortSignal | null, b?: AbortSignal | null): AbortSign
     return AbortSignal.any([a, b])
   }
   const merged = new AbortController()
-  const onAbort = () => merged.abort()
-  if (a.aborted || b.aborted) merged.abort()
+  const onAbortA = () => {
+    b.removeEventListener('abort', onAbortB)
+    merged.abort(a.reason)
+  }
+  const onAbortB = () => {
+    a.removeEventListener('abort', onAbortA)
+    merged.abort(b.reason)
+  }
+  if (a.aborted) merged.abort(a.reason)
+  else if (b.aborted) merged.abort(b.reason)
   else {
-    a.addEventListener('abort', onAbort, { once: true })
-    b.addEventListener('abort', onAbort, { once: true })
+    a.addEventListener('abort', onAbortA, { once: true })
+    b.addEventListener('abort', onAbortB, { once: true })
   }
   return merged.signal
 }
@@ -232,6 +240,9 @@ export async function apiJson<T>(path: string, init?: ApiFetchOptions, opts?: Ap
   }
   const callerSignal = init?.signal
   if (callerSignal?.aborted) throw createCallerAbortError(callerSignal)
+  if (opts?.fresh && !opts?.shareInflightWhenFresh) {
+    return fetchJsonNow<T>(path, init)
+  }
   // Never bind an individual caller's AbortSignal to a shared singleflight GET (even when `fresh: true`,
   // because subsequent callers can still coalesce onto its in-flight entry in `inflightGets`).
   const sharedInit = callerSignal ? (({ signal: _ignored, ...rest }) => rest)(init) : init

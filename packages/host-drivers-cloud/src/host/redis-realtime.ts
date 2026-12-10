@@ -273,6 +273,7 @@ export class RedisRealtimeDriver extends Service implements RealtimeBusPort {
   }
 
   subscribe<T = unknown>(channel: string, handler: (message: RealtimeMessage<T>) => void): () => void {
+    if (this.disposed) return () => {}
     let set = this.subscribers.get(channel)
     const isFirst = !set
     if (!set) {

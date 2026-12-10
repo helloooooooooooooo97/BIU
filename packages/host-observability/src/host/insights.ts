@@ -1,7 +1,8 @@
 import type { DiagnosticsInsight, DiagnosticsSnapshot } from '@biu/host-runtime/ports'
 import { round2 } from './metrics-registry.ts'
 
-const MAX_INSIGHTS = 8
+const MAX_INSIGHTS = 10
+const MB = 1024 * 1024
 
 const SEVERITY_ORDER: Record<DiagnosticsInsight['severity'], number> = {
   critical: 0,
@@ -12,7 +13,8 @@ const SEVERITY_ORDER: Record<DiagnosticsInsight['severity'], number> = {
 type InsightsInput = Pick<
   DiagnosticsSnapshot,
   'runtime' | 'timeseries' | 'http' | 'sqlite' | 'slowTraces' | 'stallSnapshots' | 'caches' | 'outbound' | 'rum'
->
+> &
+  Partial<Pick<DiagnosticsSnapshot, 'ws' | 'agentAndRuntime' | 'recentLogs' | 'clientErrors'>>
 
 /**
  * Computes actionable root-cause hints from a DiagnosticsSnapshot so operators
@@ -237,6 +239,203 @@ export function computeDiagnosticsInsights(snapshot: InsightsInput): Diagnostics
         severity: 'info',
         title: `Unattributed latency on ${unexplained.method} ${unexplained.pattern} (${unexplained.totalMs}ms)`,
         detail: `Only ${accounted}ms accounted in auth/SQL/outbound/compress. Enable outbound fetch instrumentation or capture a 10s CPU profile to pinpoint I/O or upstream waits.`,
+      })
+    }
+  }
+
+  // 8. Process crash / unhandled rejection / EventEmitter listener leak warnings
+  const procHealth = snapshot.runtime.processHealth
+  if (procHealth) {
+    if (procHealth.uncaughtExceptions > 0 || procHealth.unhandledRejections > 0) {
+      push({
+        id: 'process-crash-or-rejection',
+        severity: 'critical',
+        title: `Process stability alert (${procHealth.uncaughtExceptions} uncaught, ${procHealth.unhandledRejections} unhandled rejections)`,
+        detail: procHealth.lastRejection
+          ? `Latest unhandled rejection: ${procHealth.lastRejection}. Inspect recent server logs to prevent silent corruption or crashes.`
+          : `Detected ${procHealth.uncaughtExceptions} uncaught exception(s) and ${procHealth.unhandledRejections} unhandled promise rejection(s).`,
+      })
+    }
+    if (procHealth.maxListenersWarnings > 0) {
+      push({
+        id: 'event-emitter-listener-leak',
+        severity: 'critical',
+        title: `EventEmitter listener leak detected (${procHealth.maxListenersWarnings} MaxListenersExceededWarning)`,
+        detail: procHealth.lastWarning
+          ? `Latest warning: ${procHealth.lastWarning}. Missing off()/dispose() on sockets, streams, or Cordis listeners.`
+          : `Detected ${procHealth.maxListenersWarnings} MaxListenersExceededWarning event(s); check for uncleaned event listeners.`,
+      })
+    } else if (procHealth.warnings >= 3) {
+      push({
+        id: 'process-warnings-elevated',
+        severity: 'warn',
+        title: `Elevated Node.js process warnings (${procHealth.warnings})`,
+        detail: procHealth.lastWarning
+          ? `Latest warning: ${procHealth.lastWarning}.`
+          : `Observed ${procHealth.warnings} runtime process warnings.`,
+      })
+    }
+  }
+
+  // 9. Event Loop Utilization saturation
+  const elu = snapshot.runtime.eventLoop.utilization
+  if (typeof elu === 'number' && Number.isFinite(elu) && elu >= 0.85) {
+    push({
+      id: 'event-loop-utilization-high',
+      severity: elu >= 0.95 ? 'critical' : 'warn',
+      title: `High Event Loop Utilization (${Math.round(elu * 100)}%)`,
+      detail: `Main thread spent ${Math.round(elu * 100)}% of wall time busy executing JS/I/O callbacks (EL P95=${snapshot.runtime.eventLoop.p95Ms}ms). Capture a CPU profile to identify CPU-bound hot paths.`,
+    })
+  }
+
+  // 10. Memory growth slope (suspected leak) & external/ArrayBuffer pressure
+  const mem = snapshot.runtime.memory
+  if (typeof mem.heapGrowthMbPerMin === 'number' && mem.heapGrowthMbPerMin >= 5) {
+    push({
+      id: 'suspected-heap-leak',
+      severity: mem.heapGrowthMbPerMin >= 15 ? 'critical' : 'warn',
+      title: `Sustained V8 heap growth (+${mem.heapGrowthMbPerMin} MB/min)`,
+      detail: `Heap used is ${round2(mem.heapUsedBytes / MB)} MB (RSS ${round2(mem.rssBytes / MB)} MB) with a sustained upward slope; inspect BoundedMap caches, active handles, or capture a heap snapshot.`,
+    })
+  }
+  const nativeBytes = mem.externalBytes + mem.arrayBuffersBytes
+  if (nativeBytes >= 256 * MB) {
+    push({
+      id: 'external-memory-pressure',
+      severity: nativeBytes >= 512 * MB ? 'critical' : 'warn',
+      title: `High native/ArrayBuffer memory (${round2(nativeBytes / MB)} MB)`,
+      detail: `External=${round2(mem.externalBytes / MB)} MB, ArrayBuffers=${round2(mem.arrayBuffersBytes / MB)} MB. Check large in-memory uploads, WS buffers, or binary caches.`,
+    })
+  }
+
+  // 11. GC pause pressure
+  const gc = snapshot.runtime.gc
+  if (gc.maxPauseMs >= 150) {
+    const major = gc.byKind.major
+    push({
+      id: 'gc-pause-pressure',
+      severity: gc.maxPauseMs >= 300 ? 'critical' : 'warn',
+      title: `Long GC pause detected (max=${gc.maxPauseMs}ms, total=${gc.totalPauseMs}ms)`,
+      detail: `${gc.count} GC cycle(s)${major ? `, including ${major.count} major GC(s) totaling ${major.totalMs}ms` : ''}. Large short-lived allocations or heap saturation are stalling the event loop.`,
+    })
+  }
+
+  // 12. Active handles / resources explosion
+  const res = snapshot.runtime.activeResources
+  if (res) {
+    const timeoutCount = res.byType.Timeout ?? 0
+    if (res.total >= 500 || timeoutCount >= 200) {
+      const topTypes = Object.entries(res.byType)
+        .slice(0, 4)
+        .map(([k, v]) => `${k}=${v}`)
+        .join(', ')
+      push({
+        id: 'active-resources-leak',
+        severity: res.total >= 2000 || timeoutCount >= 1000 ? 'critical' : 'warn',
+        title: `High active Node.js handles/resources (${res.total} total)`,
+        detail: `Top resource types: ${topTypes || 'unknown'}. Check for uncleaned timers, sockets, or child processes.`,
+      })
+    }
+  }
+
+  // 13. SQLite BUSY contention, long transactions, and WAL bloat
+  if (snapshot.sqlite.busyCount > 0) {
+    const busySql = snapshot.sqlite.topSlowSql.find((s) => s.busyCount > 0)
+    push({
+      id: 'sqlite-busy-contention',
+      severity: snapshot.sqlite.busyCount >= 10 ? 'critical' : 'warn',
+      title: `SQLITE_BUSY lock contention (${snapshot.sqlite.busyCount} errors)`,
+      detail: busySql
+        ? `Contended query: ${busySql.fingerprint} (${busySql.busyCount} busy errors, last route: ${busySql.lastRoute || 'background'}).`
+        : `${snapshot.sqlite.busyCount} SQLite busy/locked errors observed; check concurrent write transactions and WAL checkpoints.`,
+    })
+  }
+  if (snapshot.sqlite.txMaxMs >= 500) {
+    push({
+      id: 'sqlite-long-transaction',
+      severity: snapshot.sqlite.txMaxMs >= 2000 ? 'critical' : 'warn',
+      title: `Long SQLite write transaction (max=${snapshot.sqlite.txMaxMs}ms, P95=${snapshot.sqlite.txP95Ms}ms)`,
+      detail: `${snapshot.sqlite.txCount} transaction(s) recorded; long write transactions block concurrent writers and stall the event loop.`,
+    })
+  }
+  const dbFiles = snapshot.runtime.dbFiles
+  const rootWalBytes = dbFiles.biuWalBytes + dbFiles.eventsWalBytes
+  const wsWalBytes = dbFiles.workspaceWalBytes ?? 0
+  const maxWsWalBytes = dbFiles.maxWorkspaceWalBytes ?? 0
+  const totalWalBytes = rootWalBytes + wsWalBytes
+  if (totalWalBytes >= 64 * MB || maxWsWalBytes >= 64 * MB) {
+    push({
+      id: 'sqlite-wal-bloat',
+      severity: totalWalBytes >= 256 * MB || maxWsWalBytes >= 128 * MB ? 'critical' : 'warn',
+      title: `SQLite WAL bloat (${round2(totalWalBytes / MB)} MB total WAL)`,
+      detail: `Root WAL=${round2(rootWalBytes / MB)} MB${wsWalBytes > 0 ? `, workspace shards WAL=${round2(wsWalBytes / MB)} MB (max shard ${round2(maxWsWalBytes / MB)} MB)` : ''}. Usually caused by an open read transaction or unclosed iterator preventing WAL checkpointing.`,
+    })
+  }
+
+  // 14. WebSocket backpressure & slow consumers
+  const ws = snapshot.ws
+  if (ws && (ws.droppedFrames > 0 || ws.kickedSlowClients > 0 || ws.maxBufferedBytes >= 4 * MB)) {
+    push({
+      id: 'ws-backpressure',
+      severity: ws.kickedSlowClients >= 5 || ws.maxBufferedBytes >= 16 * MB ? 'critical' : 'warn',
+      title: `WebSocket backpressure (${ws.droppedFrames} dropped, ${ws.kickedSlowClients} kicked)`,
+      detail: `${ws.connections} active connection(s), max send buffer ${round2(ws.maxBufferedBytes / MB)} MB, last sweep ${ws.lastSweepMs}ms.`,
+    })
+  }
+
+  // 15. Stuck / leaked in-flight HTTP requests
+  const stuckInFlight = snapshot.http.stuckInFlightCount ?? 0
+  const oldestInFlightMs = snapshot.http.oldestInFlightMs ?? 0
+  if (stuckInFlight > 0 || oldestInFlightMs >= 30_000) {
+    push({
+      id: 'stuck-http-requests',
+      severity: oldestInFlightMs >= 120_000 || stuckInFlight >= 10 ? 'critical' : 'warn',
+      title: `Stuck in-flight HTTP request(s) (${Math.max(1, stuckInFlight)} active >30s, oldest=${round2(oldestInFlightMs / 1000)}s)`,
+      detail: `${snapshot.http.inFlight} total in-flight request(s); check for unended responses, hung upstream calls, or leaked streams.`,
+    })
+  }
+
+  // 16. Frontend client errors / RenderBoundary crashes
+  const clientErrors = snapshot.clientErrors ?? []
+  if (clientErrors.length > 0) {
+    const boundaryCrashes = clientErrors.filter((e) => /render-boundary|error-boundary/i.test(e.source))
+    const errItems = clientErrors.filter((e) => e.level === 'error')
+    if (boundaryCrashes.length > 0) {
+      const latest = boundaryCrashes[0]!
+      push({
+        id: 'frontend-render-crash',
+        severity: 'critical',
+        title: `Frontend React crash caught by RenderBoundary (${boundaryCrashes.length} recent)`,
+        detail: `${latest.route ? `Route ${latest.route}: ` : ''}${latest.message.slice(0, 160)}.`,
+      })
+    } else if (errItems.length >= 5) {
+      const topSource = errItems[0]!.source
+      push({
+        id: 'frontend-client-errors',
+        severity: errItems.length >= 20 ? 'warn' : 'info',
+        title: `Elevated frontend client errors (${errItems.length} recent)`,
+        detail: `Latest (${topSource}): ${errItems[0]!.message.slice(0, 160)}.`,
+      })
+    }
+  }
+
+  // 17. Runtime subsystem backlog (LSP pending RPC / subprocess queue)
+  const ar = snapshot.agentAndRuntime
+  if (ar) {
+    if ((ar.lsp?.pendingRpc ?? 0) >= 20) {
+      push({
+        id: 'lsp-pending-rpc-leak',
+        severity: (ar.lsp?.pendingRpc ?? 0) >= 100 ? 'critical' : 'warn',
+        title: `LSP pending RPC backlog (${ar.lsp!.pendingRpc} pending across ${ar.lsp!.activeProcesses} process(es))`,
+        detail: `Pending LSP requests are accumulating without resolving; check for hung language servers or missing timeout cleanup.`,
+      })
+    }
+    if (ar.subprocess.queued >= 10 || ar.subprocess.queueWaitP95Ms >= 1000) {
+      push({
+        id: 'subprocess-queue-backlog',
+        severity: ar.subprocess.queued >= 30 ? 'warn' : 'info',
+        title: `Subprocess concurrency queue backlog (${ar.subprocess.queued} queued, P95 wait=${ar.subprocess.queueWaitP95Ms}ms)`,
+        detail: `${ar.subprocess.active}/${ar.subprocess.limit} active subprocess slots in use.`,
       })
     }
   }

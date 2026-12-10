@@ -35,6 +35,7 @@ import {
   RingBuffer,
   computePercentile,
   computePercentiles,
+  getSanitizedNameCacheStats,
   round2,
   sanitizePrometheusName,
 } from './metrics-registry.ts'
@@ -66,6 +67,7 @@ import { computeDiagnosticsInsights } from './insights.ts'
 export {
   MetricsRegistry,
   RingBuffer,
+  sanitizePrometheusName,
   SqlProfiler,
   TraceStore,
   RuntimeCollector,
@@ -92,6 +94,9 @@ const LLM_TTFT_BUCKETS_MS = [100, 250, 500, 1000, 2000, 5000, 10000, 30000]
 const SUBPROCESS_WAIT_BUCKETS_MS = [5, 15, 50, 100, 250, 500, 1000, 5000]
 const RUM_LATENCY_BUCKETS_MS = [50, 100, 200, 500, 800, 1800, 2500, 4000, 8000]
 const MAX_TRACKED_ROUTES = 500
+const MAX_PROM_HTTP_ROUTES = 256
+const MAX_ROUTE_PATTERN_LEN = 128
+const MAX_GAUGE_KEYS_PER_GROUP = 64
 const MAX_RUM_ROUTES = 128
 const MAX_RUM_MARKS = 64
 const MAX_RUM_TOP_LONG_TASKS = 20
@@ -105,6 +110,31 @@ const MAX_CLIENT_ERROR_STACK_LEN = 4000
 const MAX_LABEL_LEN = 64
 const MAX_PROM_LABEL_CARDINALITY = 64
 const OVERFLOW_LABEL = '__other__'
+const ALLOWED_HTTP_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS', 'WS'])
+const ALLOWED_SQL_OPS = new Set(['get', 'all', 'run', 'exec', 'tx', 'iterate'])
+const MB = 1024 * 1024
+
+function boundHttpMethod(raw: string | undefined): string {
+  const clean = String(raw ?? 'GET')
+    .slice(0, 16)
+    .trim()
+    .toUpperCase()
+  return ALLOWED_HTTP_METHODS.has(clean) ? clean : 'OTHER'
+}
+
+function boundSqlOp(raw: string | undefined): string {
+  const clean = String(raw ?? '')
+    .slice(0, 16)
+    .trim()
+    .toLowerCase()
+  return ALLOWED_SQL_OPS.has(clean) ? clean : 'other'
+}
+
+function boundedTrim(raw: unknown, maxLen: number): string {
+  const str = String(raw ?? '')
+  const slice = str.length > maxLen * 2 ? str.slice(0, maxLen * 2) : str
+  return slice.trim().slice(0, maxLen)
+}
 
 export function parseWorkerMetricsPort(raw: string | undefined = process.env.BIU_WORKER_METRICS_PORT): number | null {
   const clean = String(raw ?? '').trim()
@@ -178,7 +208,9 @@ const RUM_GOOD_THRESHOLD: Record<RumMetricName, number> = {
 }
 
 function normalizeRumRoute(raw: string | undefined, maxSegments = 4): string {
-  const clean = String(raw ?? '/')
+  const rawStr = String(raw ?? '/')
+  const bounded = rawStr.length > 512 ? rawStr.slice(0, 512) : rawStr
+  const clean = bounded
     .split('?')[0]
     ?.split('#')[0]
     ?.trim()
@@ -246,13 +278,18 @@ export class ObservabilityService extends Service implements ObservabilityPort {
   private readonly rumVitalsHistogram: Histogram<string>
   private readonly serverErrorLogsCounter: Counter<string>
   private readonly clientErrorsCounter: Counter<string>
+  private readonly processUnhandledRejectionsCounter: Counter<string>
+  private readonly processUncaughtExceptionsCounter: Counter<string>
+  private readonly processWarningsCounter: Counter<string>
 
   private readonly httpRoutes = new BoundedMap<string, RouteAccumulator>(MAX_TRACKED_ROUTES)
+  private readonly trackedPromHttpRoutes = new Set<string>()
   private readonly httpDurations = new RingBuffer<number>(512)
   private readonly recentLogs = new RingBuffer<DiagnosticsServerLogItem>(MAX_RECENT_LOGS)
   private readonly clientErrors = new RingBuffer<DiagnosticsClientErrorItem>(MAX_CLIENT_ERRORS)
   private readonly trackedLogScopes = new Set<string>()
   private readonly trackedClientErrorSources = new Set<string>()
+  private readonly trackedProcessWarningNames = new Set<string>()
   private readonly rumMetrics = new Map<RumMetricName, RumBucket>()
   private readonly rumRoutes = new BoundedMap<string, RumRouteBucket>(MAX_RUM_ROUTES)
   private readonly rumMarks = new BoundedMap<string, RumMarkBucket>(MAX_RUM_MARKS)
@@ -355,6 +392,19 @@ export class ObservabilityService extends Service implements ObservabilityPort {
       'Total frontend client error reports',
       ['source'],
     )
+    this.processUnhandledRejectionsCounter = this.registry.counter(
+      'biu_process_unhandled_rejections_total',
+      'Total unhandled promise rejections recorded by host process',
+    )
+    this.processUncaughtExceptionsCounter = this.registry.counter(
+      'biu_process_uncaught_exceptions_total',
+      'Total uncaught exceptions observed by host process',
+    )
+    this.processWarningsCounter = this.registry.counter(
+      'biu_process_warnings_total',
+      'Total Node.js process warnings',
+      ['name'],
+    )
 
     this.runtimeCollector = new RuntimeCollector(
       {
@@ -375,7 +425,20 @@ export class ObservabilityService extends Service implements ObservabilityPort {
         getActiveTasks: () => getActiveObsContexts(10),
         getRecentSqlSummary: (windowMs) => this.sqlProfiler.getRecentSqlSummary(windowMs),
       },
-      { promRegistry: this.registry.promRegistry },
+      {
+        promRegistry: this.registry.promRegistry,
+        onProcessEvent: (kind, detail) => {
+          if (kind === 'unhandledRejection') {
+            this.processUnhandledRejectionsCounter.inc()
+          } else if (kind === 'uncaughtException') {
+            this.processUncaughtExceptionsCounter.inc()
+          } else if (kind === 'warning') {
+            const rawName = boundedTrim(detail?.name || 'Warning', MAX_LABEL_LEN) || 'Warning'
+            const promName = this.boundPromLabel(rawName, this.trackedProcessWarningNames)
+            this.processWarningsCounter.inc({ name: promName })
+          }
+        },
+      },
     )
     this.runtimeCollector.enablePromDefaultMetrics()
 
@@ -386,6 +449,14 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     this.registerCacheStat('obs:traces', () => this.traceStore.getCacheStats())
     this.registerCacheStat('obs:outbound-targets', () => this.outboundTracker.getCacheStats())
     this.registerCacheStat('obs:hot-workspaces', () => this.tenantHotspots.getCacheStats())
+    this.registerCacheStat('obs:http-routes', () => ({ size: this.httpRoutes.size, maxSize: this.httpRoutes.maxSize }))
+    this.registerCacheStat('obs:prom-http-routes', () => ({
+      size: this.trackedPromHttpRoutes.size,
+      maxSize: MAX_PROM_HTTP_ROUTES,
+    }))
+    this.registerCacheStat('obs:rum-routes', () => ({ size: this.rumRoutes.size, maxSize: this.rumRoutes.maxSize }))
+    this.registerCacheStat('obs:rum-marks', () => ({ size: this.rumMarks.size, maxSize: this.rumMarks.maxSize }))
+    this.registerCacheStat('obs:prom-sanitized-names', () => getSanitizedNameCacheStats())
 
     // Register dynamic Prometheus scrape collectors for runtime + registered gauges + caches
     this.registry.registerCollector('runtime-and-gauges', () => this.collectDynamicPrometheusSamples())
@@ -422,9 +493,10 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     const trace = this.activeTrace()
     const route = trace ? `${trace.method} ${trace.pattern}` : ''
     const outcome = this.sqlProfiler.record(ev, route)
+    const promOp = boundSqlOp(ev.op)
 
-    this.sqlQueriesCounter.inc({ op: ev.op, status: ev.errorCode ? 'error' : 'ok' })
-    this.sqlDurationHistogram.observe({ op: ev.op }, outcome.durationMs)
+    this.sqlQueriesCounter.inc({ op: promOp, status: ev.errorCode ? 'error' : 'ok' })
+    this.sqlDurationHistogram.observe({ op: promOp }, outcome.durationMs)
     if (outcome.isBusy) {
       this.sqlBusyCounter.inc()
     }
@@ -484,13 +556,14 @@ export class ObservabilityService extends Service implements ObservabilityPort {
 
   recordOutboundFetch(entry: OutboundFetchInput): void {
     const call = this.outboundTracker.record(entry)
+    const promMethod = boundHttpMethod(call.method)
     const statusClass = call.error
       ? 'error'
       : call.status > 0
         ? `${Math.floor(call.status / 100)}xx`
         : 'error'
-    this.outboundRequestsCounter.inc({ method: call.method, status: statusClass })
-    this.outboundDurationHistogram.observe({ method: call.method }, call.durationMs)
+    this.outboundRequestsCounter.inc({ method: promMethod, status: statusClass })
+    this.outboundDurationHistogram.observe({ method: promMethod }, call.durationMs)
     if (this.activeTrace()) {
       this.traceStore.recordOutbound(call)
     }
@@ -522,8 +595,8 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     totalMs: number
     workspaceId?: string
   }): void {
-    const method = info.method || 'GET'
-    const pattern = info.pattern || '/'
+    const method = boundHttpMethod(info.method)
+    const pattern = boundedTrim(info.pattern || '/', MAX_ROUTE_PATTERN_LEN) || '/'
     const status = Number.isFinite(info.status) ? info.status : 200
     const totalMs = Number.isFinite(info.totalMs) && info.totalMs >= 0 ? info.totalMs : 0
     const statusClass = `${Math.floor(status / 100)}xx`
@@ -555,12 +628,20 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     if (totalMs > acc.maxMs) acc.maxMs = totalMs
     acc.durations.push(totalMs)
 
-    this.httpRequestsCounter.inc({ method, route: pattern, status: statusClass })
-    this.httpDurationHistogram.observe({ method, route: pattern }, totalMs)
+    let promRoute = pattern
+    if (!this.trackedPromHttpRoutes.has(routeKey)) {
+      if (this.trackedPromHttpRoutes.size < MAX_PROM_HTTP_ROUTES) {
+        this.trackedPromHttpRoutes.add(routeKey)
+      } else {
+        promRoute = OVERFLOW_LABEL
+      }
+    }
+    this.httpRequestsCounter.inc({ method, route: promRoute, status: statusClass })
+    this.httpDurationHistogram.observe({ method, route: promRoute }, totalMs)
 
-    this.traceStore.recordHttpFinish(info)
+    this.traceStore.recordHttpFinish({ ...info, method, pattern })
 
-    const wsId = info.workspaceId || this.traceStore.currentTrace()?.workspaceId || currentRequestWorkspaceId()
+    const wsId = info.workspaceId || this.activeTrace()?.workspaceId || currentRequestWorkspaceId()
     if (wsId) {
       this.tenantHotspots.recordHttp(wsId)
     }
@@ -629,14 +710,14 @@ export class ObservabilityService extends Service implements ObservabilityPort {
   recordLogEvent(entry: Omit<DiagnosticsServerLogItem, 'ts'> & { ts?: number }): void {
     if (!entry || typeof entry !== 'object') return
     if (entry.level !== 'warn' && entry.level !== 'error') return
-    const message = String(entry.message ?? '').trim().slice(0, MAX_LOG_MESSAGE_LEN)
+    const message = boundedTrim(entry.message, MAX_LOG_MESSAGE_LEN)
     if (!message) return
-    const scope = String(entry.scope ?? 'app').trim().slice(0, MAX_LABEL_LEN) || 'app'
+    const scope = boundedTrim(entry.scope ?? 'app', MAX_LABEL_LEN) || 'app'
     const ts =
       typeof entry.ts === 'number' && Number.isFinite(entry.ts) && entry.ts > 0 ? Math.floor(entry.ts) : Date.now()
-    const traceId = typeof entry.traceId === 'string' && entry.traceId.trim() ? entry.traceId.trim().slice(0, 64) : undefined
+    const traceId = typeof entry.traceId === 'string' ? boundedTrim(entry.traceId, 64) || undefined : undefined
     const workspaceId =
-      typeof entry.workspaceId === 'string' && entry.workspaceId.trim() ? entry.workspaceId.trim().slice(0, 64) : undefined
+      typeof entry.workspaceId === 'string' ? boundedTrim(entry.workspaceId, 64) || undefined : undefined
 
     this.recentLogs.push({
       ts,
@@ -650,26 +731,31 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     this.serverErrorLogsCounter.inc({ level: entry.level, scope: promScope })
   }
 
+  recordProcessEvent(
+    kind: 'unhandledRejection' | 'uncaughtException' | 'warning',
+    detail?: { name?: string; message?: string },
+  ): void {
+    this.runtimeCollector.recordProcessEvent(kind, detail)
+  }
+
   recordClientErrors(
     errors: ReadonlyArray<Omit<DiagnosticsClientErrorItem, 'ts' | 'level'> & { ts?: number; level?: 'warn' | 'error' }>,
   ): number {
+    if (!Array.isArray(errors)) return 0
     let accepted = 0
     const limit = Math.min(errors.length, MAX_CLIENT_ERRORS_PER_BATCH)
     for (let i = 0; i < limit; i++) {
       const item = errors[i]
       if (!item || typeof item !== 'object') continue
-      const message = String(item.message ?? '').trim().slice(0, MAX_CLIENT_ERROR_MESSAGE_LEN)
+      const message = boundedTrim(item.message, MAX_CLIENT_ERROR_MESSAGE_LEN)
       if (!message) continue
       const level: 'warn' | 'error' = item.level === 'warn' ? 'warn' : 'error'
-      const source = String(item.source ?? 'unknown').trim().slice(0, MAX_LABEL_LEN) || 'unknown'
+      const source = boundedTrim(item.source ?? 'unknown', MAX_LABEL_LEN) || 'unknown'
       const stack =
-        typeof item.stack === 'string' && item.stack.trim()
-          ? item.stack.trim().slice(0, MAX_CLIENT_ERROR_STACK_LEN)
-          : undefined
-      const rawRoute = typeof item.route === 'string' ? item.route.split('?')[0]?.trim() : ''
+        typeof item.stack === 'string' ? boundedTrim(item.stack, MAX_CLIENT_ERROR_STACK_LEN) || undefined : undefined
+      const rawRoute = typeof item.route === 'string' ? item.route.slice(0, 512).split('?')[0]?.trim() : ''
       const route = rawRoute ? rawRoute.slice(0, 200) : undefined
-      const traceId =
-        typeof item.traceId === 'string' && item.traceId.trim() ? item.traceId.trim().slice(0, 64) : undefined
+      const traceId = typeof item.traceId === 'string' ? boundedTrim(item.traceId, 64) || undefined : undefined
       const ts =
         typeof item.ts === 'number' && Number.isFinite(item.ts) && item.ts > 0 ? Math.floor(item.ts) : Date.now()
 
@@ -690,6 +776,7 @@ export class ObservabilityService extends Service implements ObservabilityPort {
   }
 
   recordRumSamples(samples: readonly RumSampleInput[]): number {
+    if (!Array.isArray(samples)) return 0
     let accepted = 0
     const limit = Math.min(samples.length, 50)
     for (let i = 0; i < limit; i++) {
@@ -796,8 +883,9 @@ export class ObservabilityService extends Service implements ObservabilityPort {
           const blockingMs = toValidMs(s.blockingMs) ?? Math.max(0, durationMs - 50)
           const route = typeof s.route === 'string' ? normalizeRumRoute(s.route) : fallbackRoute
           const script = (() => {
-            if (typeof s.script !== 'string' || !s.script.trim()) return undefined
-            const trimmed = s.script.trim()
+            if (typeof s.script !== 'string') return undefined
+            const trimmed = boundedTrim(s.script, 256)
+            if (!trimmed) return undefined
             const hashIdx = trimmed.indexOf('#')
             const urlPart = (hashIdx >= 0 ? trimmed.slice(0, hashIdx) : trimmed).split('?')[0]!.trim()
             const fnPart = hashIdx >= 0 ? trimmed.slice(hashIdx + 1).trim().slice(0, 48) : ''
@@ -805,8 +893,7 @@ export class ObservabilityService extends Service implements ObservabilityPort {
             const combined = fnPart && /^[A-Za-z0-9_$.<>():-]+$/.test(fnPart) ? `${urlPart}#${fnPart}` : urlPart
             return combined.slice(0, 120)
           })()
-          const name =
-            typeof s.name === 'string' && s.name.trim() ? s.name.trim().slice(0, 64) : undefined
+          const name = typeof s.name === 'string' ? boundedTrim(s.name, 64) || undefined : undefined
           const ts = typeof s.ts === 'number' && Number.isFinite(s.ts) ? s.ts : Date.now()
           this.rumTopLongTasks.push({
             route,
@@ -862,9 +949,14 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     }
 
     if (telemetry.marks && typeof telemetry.marks === 'object' && !Array.isArray(telemetry.marks)) {
-      const entries = Object.entries(telemetry.marks as Record<string, unknown>).slice(0, 32)
-      for (const [rawName, rawVal] of entries) {
-        const markName = String(rawName ?? '').trim().slice(0, 64)
+      const marksObj = telemetry.marks as Record<string, unknown>
+      let seenMarks = 0
+      for (const rawName in marksObj) {
+        if (!Object.prototype.hasOwnProperty.call(marksObj, rawName)) continue
+        if (seenMarks >= 32) break
+        seenMarks += 1
+        const rawVal = marksObj[rawName]
+        const markName = boundedTrim(rawName, 64)
         if (!markName || !rawVal || typeof rawVal !== 'object' || Array.isArray(rawVal)) continue
         const m = rawVal as {
           count?: unknown
@@ -1021,17 +1113,26 @@ export class ObservabilityService extends Service implements ObservabilityPort {
   private collectAllGauges(): Map<string, number> {
     const flat = new Map<string, number>()
     for (const [group, fn] of this.gauges) {
-      let values: Record<string, number>
       try {
-        values = fn()
+        const values = fn()
+        if (!values || typeof values !== 'object') continue
+        let seen = 0
+        for (const key in values) {
+          if (!Object.prototype.hasOwnProperty.call(values, key)) continue
+          if (seen >= MAX_GAUGE_KEYS_PER_GROUP) break
+          seen += 1
+          let val: unknown
+          try {
+            val = values[key]
+          } catch {
+            continue
+          }
+          if (typeof val !== 'number' || !Number.isFinite(val)) continue
+          flat.set(`${group}.${key}`, val)
+          if (!flat.has(key)) flat.set(key, val)
+        }
       } catch {
         continue
-      }
-      if (!values || typeof values !== 'object') continue
-      for (const [key, val] of Object.entries(values)) {
-        if (!Number.isFinite(val)) continue
-        flat.set(`${group}.${key}`, val)
-        if (!flat.has(key)) flat.set(key, val)
       }
     }
     return flat
@@ -1067,7 +1168,12 @@ export class ObservabilityService extends Service implements ObservabilityPort {
         }
         evaluatedGroups.set(group, values)
       }
-      const val = values?.[subKey]
+      let val: unknown
+      try {
+        val = values?.[subKey]
+      } catch {
+        val = undefined
+      }
       if (typeof val === 'number' && Number.isFinite(val)) return val
     }
     const map = this.collectAllGauges()
@@ -1107,28 +1213,49 @@ export class ObservabilityService extends Service implements ObservabilityPort {
 
   private collectDynamicPrometheusSamples() {
     const dbFiles = this.runtimeCollector.getDbFilesSnapshot()
+    const activeResources = this.runtimeCollector.getActiveResourcesSnapshot()
+    const now = Date.now()
     const samples: Array<{ name: string; help?: string; value: number; labels?: Record<string, string> }> = [
       { name: 'biu_http_in_flight_requests', help: 'Currently in-flight HTTP requests', value: this.traceStore.getInFlightCount() },
+      { name: 'biu_http_in_flight_oldest_ms', help: 'Age in milliseconds of oldest in-flight HTTP request', value: this.traceStore.getOldestInFlightMs(now) },
+      { name: 'biu_http_in_flight_stuck_total', help: 'Currently in-flight HTTP requests exceeding 30s', value: this.traceStore.getStuckInFlightCount(30_000, now) },
+      { name: 'biu_event_loop_utilization_ratio', help: 'Node.js event loop utilization ratio (0..1)', value: this.runtimeCollector.getEventLoopUtilization() },
+      { name: 'biu_process_active_resources_total', help: 'Total active Node.js handles and resources', value: activeResources.total },
       { name: 'biu_sqlite_pool_connections', help: 'Active shared SQLite pool connections', value: dbFiles.poolConnections },
       { name: 'biu_sqlite_pool_refs', help: 'Active shared SQLite handle references', value: dbFiles.poolRefs },
       { name: 'biu_db_file_bytes', help: 'SQLite database file size in bytes', value: dbFiles.biuBytes, labels: { file: 'biu.sqlite' } },
       { name: 'biu_db_file_bytes', help: 'SQLite database file size in bytes', value: dbFiles.biuWalBytes, labels: { file: 'biu.sqlite-wal' } },
       { name: 'biu_db_file_bytes', help: 'SQLite database file size in bytes', value: dbFiles.eventsBytes, labels: { file: 'events.sqlite' } },
       { name: 'biu_db_file_bytes', help: 'SQLite database file size in bytes', value: dbFiles.eventsWalBytes, labels: { file: 'events.sqlite-wal' } },
+      ...(dbFiles.workspaceWalBytes
+        ? [
+            { name: 'biu_db_file_bytes', help: 'SQLite database file size in bytes', value: dbFiles.workspaceWalBytes, labels: { file: 'workspaces-wal' } },
+            { name: 'biu_db_file_bytes', help: 'SQLite database file size in bytes', value: dbFiles.maxWorkspaceWalBytes ?? 0, labels: { file: 'workspaces-wal-max' } },
+          ]
+        : []),
     ]
 
     for (const [group, fn] of this.gauges) {
-      let values: Record<string, number>
       try {
-        values = fn()
+        const values = fn()
+        if (!values || typeof values !== 'object') continue
+        let seen = 0
+        for (const key in values) {
+          if (!Object.prototype.hasOwnProperty.call(values, key)) continue
+          if (seen >= MAX_GAUGE_KEYS_PER_GROUP) break
+          seen += 1
+          let value: unknown
+          try {
+            value = values[key]
+          } catch {
+            continue
+          }
+          if (typeof value !== 'number' || !Number.isFinite(value)) continue
+          const metricName = sanitizePrometheusName(`biu_${group}_${key}`)
+          samples.push({ name: metricName, help: `Registered gauge ${group}.${key}`, value })
+        }
       } catch {
         continue
-      }
-      if (!values || typeof values !== 'object') continue
-      for (const [key, value] of Object.entries(values)) {
-        if (!Number.isFinite(value)) continue
-        const metricName = sanitizePrometheusName(`biu_${group}_${key}`)
-        samples.push({ name: metricName, help: `Registered gauge ${group}.${key}`, value })
       }
     }
 
@@ -1195,17 +1322,72 @@ export class ObservabilityService extends Service implements ObservabilityPort {
       bump('degraded', `Event loop lag elevated (p95=${runtime.eventLoop.p95Ms}ms, max=${runtime.eventLoop.maxMs}ms)`)
     }
 
+    const elu = runtime.eventLoop.utilization
+    if (typeof elu === 'number' && Number.isFinite(elu)) {
+      if (elu >= 0.95) {
+        bump('critical', `Event loop utilization saturated (${Math.round(elu * 100)}%)`)
+      } else if (elu >= 0.85) {
+        bump('degraded', `Event loop utilization high (${Math.round(elu * 100)}%)`)
+      }
+    }
+
     if (runtime.libuvQueueMs.p95 >= 50) {
       bump('degraded', `libuv threadpool queue delay elevated (p95=${runtime.libuvQueueMs.p95}ms)`)
     }
 
-    const heapLimit = v8.getHeapStatistics().heap_size_limit
+    const heapLimit = runtime.memory.heapLimitBytes ?? v8.getHeapStatistics().heap_size_limit
     if (heapLimit > 0) {
       const heapRatio = runtime.memory.heapUsedBytes / heapLimit
       if (heapRatio >= 0.9) {
         bump('critical', `V8 heap usage critical (${Math.round(heapRatio * 100)}% of limit)`)
       } else if (heapRatio >= 0.8) {
         bump('degraded', `V8 heap usage high (${Math.round(heapRatio * 100)}% of limit)`)
+      }
+    }
+
+    if (typeof runtime.memory.heapGrowthMbPerMin === 'number') {
+      if (runtime.memory.heapGrowthMbPerMin >= 15) {
+        bump('critical', `Rapid V8 heap growth (+${runtime.memory.heapGrowthMbPerMin} MB/min)`)
+      } else if (runtime.memory.heapGrowthMbPerMin >= 5) {
+        bump('degraded', `Sustained V8 heap growth (+${runtime.memory.heapGrowthMbPerMin} MB/min)`)
+      }
+    }
+
+    const nativeBytes = runtime.memory.externalBytes + runtime.memory.arrayBuffersBytes
+    if (nativeBytes >= 512 * MB) {
+      bump('critical', `Native/ArrayBuffer memory critical (${round2(nativeBytes / MB)} MB)`)
+    } else if (nativeBytes >= 256 * MB) {
+      bump('degraded', `Native/ArrayBuffer memory elevated (${round2(nativeBytes / MB)} MB)`)
+    }
+
+    if (runtime.gc.maxPauseMs >= 300) {
+      bump('critical', `Severe GC pause detected (max=${runtime.gc.maxPauseMs}ms)`)
+    } else if (runtime.gc.maxPauseMs >= 150) {
+      bump('degraded', `Long GC pause detected (max=${runtime.gc.maxPauseMs}ms)`)
+    }
+
+    const procHealth = runtime.processHealth
+    if (procHealth) {
+      if (procHealth.uncaughtExceptions > 0) {
+        bump('critical', `Uncaught exception(s) observed (${procHealth.uncaughtExceptions})`)
+      }
+      if (procHealth.unhandledRejections > 0) {
+        bump('critical', `Unhandled promise rejection(s) observed (${procHealth.unhandledRejections})`)
+      }
+      if (procHealth.maxListenersWarnings > 0) {
+        bump('critical', `EventEmitter listener leak warnings (${procHealth.maxListenersWarnings})`)
+      } else if (procHealth.warnings >= 5) {
+        bump('degraded', `Elevated process warnings (${procHealth.warnings})`)
+      }
+    }
+
+    const activeRes = runtime.activeResources
+    if (activeRes) {
+      const timeouts = activeRes.byType.Timeout ?? 0
+      if (activeRes.total >= 2000 || timeouts >= 1000) {
+        bump('critical', `Active handles/resources critical (${activeRes.total} total, ${timeouts} timers)`)
+      } else if (activeRes.total >= 500 || timeouts >= 200) {
+        bump('degraded', `Active handles/resources elevated (${activeRes.total} total, ${timeouts} timers)`)
       }
     }
 
@@ -1219,6 +1401,15 @@ export class ObservabilityService extends Service implements ObservabilityPort {
       bump('degraded', `Long SQLite transaction detected (max=${sqlite.txMaxMs}ms)`)
     }
 
+    const totalWalBytes =
+      runtime.dbFiles.biuWalBytes + runtime.dbFiles.eventsWalBytes + (runtime.dbFiles.workspaceWalBytes ?? 0)
+    const maxWsWalBytes = runtime.dbFiles.maxWorkspaceWalBytes ?? 0
+    if (totalWalBytes >= 256 * MB || maxWsWalBytes >= 128 * MB) {
+      bump('critical', `SQLite WAL bloat critical (${round2(totalWalBytes / MB)} MB)`)
+    } else if (totalWalBytes >= 64 * MB || maxWsWalBytes >= 64 * MB) {
+      bump('degraded', `SQLite WAL bloat elevated (${round2(totalWalBytes / MB)} MB)`)
+    }
+
     if (http.totalRequests >= 20 && http.error5xx / http.totalRequests >= 0.05) {
       bump('critical', `High HTTP 5xx error rate (${http.error5xx}/${http.totalRequests})`)
     } else if (http.totalRequests >= 10 && http.error5xx / http.totalRequests >= 0.01) {
@@ -1227,6 +1418,13 @@ export class ObservabilityService extends Service implements ObservabilityPort {
 
     if (http.p95Ms >= 500) {
       bump('degraded', `Slow HTTP p95 latency (${http.p95Ms}ms)`)
+    }
+
+    const stuckInFlight = http.stuckInFlightCount ?? 0
+    if (stuckInFlight >= 10) {
+      bump('critical', `Stuck in-flight HTTP requests (${stuckInFlight} >30s)`)
+    } else if (stuckInFlight > 0) {
+      bump('degraded', `Stuck in-flight HTTP request(s) (${stuckInFlight} >30s)`)
     }
 
     if (ws.droppedFrames > 0 || ws.kickedSlowClients > 0) {
@@ -1284,9 +1482,16 @@ export class ObservabilityService extends Service implements ObservabilityPort {
       .sort((a, b) => b.p95Ms - a.p95Ms || b.count - a.count)
       .slice(0, 50)
 
+    const oldestInFlightMs = this.traceStore.getOldestInFlightMs(now)
+    const stuckInFlightCount = this.traceStore.getStuckInFlightCount(30_000, now)
+    const sseConnections = this.readGaugeValue(['sse.active', 'http.sseActive', 'ws.sseConnections'], 0, gauges)
+
     const http: DiagnosticsSnapshot['http'] = {
       totalRequests: this.httpTotalRequests,
       inFlight: this.traceStore.getInFlightCount(),
+      ...(oldestInFlightMs > 0 ? { oldestInFlightMs } : {}),
+      ...(stuckInFlightCount > 0 ? { stuckInFlightCount } : {}),
+      ...(sseConnections > 0 ? { sseConnections } : {}),
       error4xx: this.httpError4xx,
       error5xx: this.httpError5xx,
       p50Ms: round2(httpPerc.p50),
@@ -1295,6 +1500,9 @@ export class ObservabilityService extends Service implements ObservabilityPort {
       routes,
     }
 
+    const customConnections = this.readGaugeValue(['ws.customConnections'], -1, gauges)
+    const pendingChunkBuffers = this.readGaugeValue(['ws.pendingChunkBuffers'], -1, gauges)
+    const seqRingFrames = this.readGaugeValue(['ws.seqRingFrames'], -1, gauges)
     const ws: DiagnosticsSnapshot['ws'] = {
       connections: this.readGaugeValue(['ws.connections', 'ws_connections'], 0, gauges),
       broadcastFrames: this.wsBroadcastFrames,
@@ -1302,9 +1510,20 @@ export class ObservabilityService extends Service implements ObservabilityPort {
       kickedSlowClients: this.wsKickedSlowClients,
       maxBufferedBytes: this.readGaugeValue(['ws.maxBufferedBytes', 'ws.max_buffered_bytes'], 0, gauges),
       lastSweepMs: round2(this.wsLastSweepMs),
+      ...(customConnections >= 0 ? { customConnections } : {}),
+      ...(pendingChunkBuffers >= 0 ? { pendingChunkBuffers } : {}),
+      ...(seqRingFrames >= 0 ? { seqRingFrames } : {}),
     }
 
     const llmTtftArr = this.llmTtftSamples.toArray()
+    const llmInFlight = this.readGaugeValue(['llm.inFlight', 'llmInFlight'], -1, gauges)
+    const mcpInFlightConnects = this.readGaugeValue(['mcp.inFlightConnects'], -1, gauges)
+    const mcpInFlightCalls = this.readGaugeValue(['mcp.inFlightCalls'], -1, gauges)
+    const lspActive = this.readGaugeValue(['lsp.activeProcesses'], -1, gauges)
+    const lspSessions = this.readGaugeValue(['lsp.sessions'], -1, gauges)
+    const lspPendingRpc = this.readGaugeValue(['lsp.pendingRpc'], -1, gauges)
+    const approvalsPending = this.readGaugeValue(['approvals.pending'], -1, gauges)
+
     const agentAndRuntime: DiagnosticsSnapshot['agentAndRuntime'] = {
       activeAgents: this.readGaugeValue(['agents.activeAgents', 'agents.active', 'agent.activeAgents', 'activeAgents'], 0, gauges),
       activeSubagents: this.readGaugeValue(['agents.activeSubagents', 'subagents.active', 'activeSubagents'], 0, gauges),
@@ -1317,6 +1536,7 @@ export class ObservabilityService extends Service implements ObservabilityPort {
         timeouts: this.llmTimeouts,
         ttftP50Ms: round2(computePercentile(llmTtftArr, 0.5)),
         ttftP95Ms: round2(computePercentile(llmTtftArr, 0.95)),
+        ...(llmInFlight >= 0 ? { inFlight: llmInFlight } : {}),
       },
       subprocess: {
         active: this.readGaugeValue(['subprocess.active', 'subprocessActive'], 0, gauges),
@@ -1337,7 +1557,19 @@ export class ObservabilityService extends Service implements ObservabilityPort {
         connections: this.readGaugeValue(['mcp.connections', 'mcp.activeConnections', 'mcpConnections'], 0, gauges),
         calls: this.mcpCalls,
         errors: this.mcpErrors,
+        ...(mcpInFlightConnects >= 0 ? { inFlightConnects: mcpInFlightConnects } : {}),
+        ...(mcpInFlightCalls >= 0 ? { inFlightCalls: mcpInFlightCalls } : {}),
       },
+      ...(lspActive >= 0 || lspSessions >= 0 || lspPendingRpc >= 0
+        ? {
+            lsp: {
+              activeProcesses: Math.max(0, lspActive),
+              sessions: Math.max(0, lspSessions),
+              pendingRpc: Math.max(0, lspPendingRpc),
+            },
+          }
+        : {}),
+      ...(approvalsPending >= 0 ? { approvals: { pending: approvalsPending } } : {}),
     }
 
     const rum = this.getRumSnapshot()
@@ -1345,17 +1577,23 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     const timeseries = this.runtimeCollector.getTimeseries(window, now)
     const slowTraces = this.traceStore.getSlowTraces()
     const stallSnapshots = this.runtimeCollector.getStallSnapshots()
+    const recentLogs = this.recentLogs.toArrayReverse()
+    const clientErrors = this.clientErrors.toArrayReverse()
     const { health, healthReasons } = this.evaluateHealth(runtime, http, ws, sqlite, caches, rum)
     const diagnosticsInsights = computeDiagnosticsInsights({
       runtime,
       timeseries,
       http,
+      ws,
       sqlite,
+      agentAndRuntime,
       slowTraces,
       stallSnapshots,
       caches,
       outbound,
       rum,
+      recentLogs,
+      clientErrors,
     })
     const windowMinutes = window === '5m' ? 5 : window === '15m' ? 15 : 60
 
@@ -1381,8 +1619,8 @@ export class ObservabilityService extends Service implements ObservabilityPort {
       outbound,
       rum,
       ...(diagnosticsInsights.length > 0 ? { diagnosticsInsights } : {}),
-      recentLogs: this.recentLogs.toArrayReverse(),
-      clientErrors: this.clientErrors.toArrayReverse(),
+      recentLogs,
+      clientErrors,
     }
   }
 
@@ -1410,6 +1648,7 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     this.runtimeCollector.reset()
     this.tenantHotspots.reset()
     this.httpRoutes.clear()
+    this.trackedPromHttpRoutes.clear()
     this.httpDurations.clear()
     this.httpTotalRequests = 0
     this.httpError4xx = 0
@@ -1439,6 +1678,7 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     this.clientErrors.clear()
     this.trackedLogScopes.clear()
     this.trackedClientErrorSources.clear()
+    this.trackedProcessWarningNames.clear()
   }
 }
 

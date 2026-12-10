@@ -20,10 +20,12 @@ import {
   type SqlHealthResult,
 } from '@biu/host-runtime/ports'
 import { signAssetTicket } from './asset-ticket.ts'
-import { issueWsTicket } from './ws-ticket.ts'
+import { getWsTicketCacheStats, issueWsTicket } from './ws-ticket.ts'
 import {
+  BadRequestError,
   HttpRouter,
   PayloadTooLargeError,
+  RequestAbortedError,
   buildCorsHeaders,
   buildSecurityHeaders,
   extractRequestTokens,
@@ -36,7 +38,7 @@ import {
 } from './http-router.ts'
 import { HttpWsHub, deliverTenantEvent, type SocketMeta } from './http-ws-hub.ts'
 import { isDroppableStreamEvent } from './http-ws-auth.ts'
-import { paintDocumentTheme } from './http-static.ts'
+import { getIndexHtmlCacheStats, paintDocumentTheme } from './http-static.ts'
 import {
   encodeHttpPayload,
   encodeHttpPayloadAsync,
@@ -155,6 +157,7 @@ export function applyServerTimeouts(server: Server) {
 }
 
 export {
+  BadRequestError,
   DEFAULT_LOCALE,
   DEFAULT_MAX_METRIC_ROUTES,
   HostMetricsRegistry,
@@ -163,6 +166,7 @@ export {
   OVERFLOW_ROUTE_KEY,
   PayloadTooLargeError,
   REQUEST_ID_HEADER,
+  RequestAbortedError,
   SUPPORTED_LOCALES,
   buildCorsHeaders,
   buildSecurityHeaders,
@@ -362,9 +366,17 @@ export class HttpService extends Service {
       this.metrics.attachObservability(obs)
       const disposers = [
         obs.registerGauge('ws', () => this.wsHub.getWsGaugeStats()),
+        obs.registerGauge('sse', () => ({ active: this.router.getActiveSseCount() })),
         obs.registerCacheStat('http.canAccessPluginCache', () => this.router.getPluginAccessCacheStats()),
         obs.registerCacheStat('http.staticCompressCache', () => getStaticCompressCacheStats()),
+        obs.registerCacheStat('http.indexHtmlCache', () => getIndexHtmlCacheStats()),
+        obs.registerCacheStat('http.wsTickets', () => getWsTicketCacheStats()),
         obs.registerCacheStat('ws.sessionReadCache', () => this.wsHub.getSessionReadCacheStats()),
+        obs.registerCacheStat('ws.seqRings', () => this.wsHub.getSeqRingsCacheStats()),
+        obs.registerCacheStat('ws.sessionVisibilityCache', () => this.wsHub.getSessionVisibilityCacheStats()),
+        obs.registerCacheStat('ws.sessionTenantCache', () => this.wsHub.getSessionTenantCacheStats()),
+        obs.registerCacheStat('ws.recentlyValidatedTokens', () => this.wsHub.getRecentAuthCacheStats().tokens),
+        obs.registerCacheStat('ws.recentlyValidatedMembers', () => this.wsHub.getRecentAuthCacheStats().members),
       ]
       detachObs = () => {
         for (const dispose of disposers) dispose()

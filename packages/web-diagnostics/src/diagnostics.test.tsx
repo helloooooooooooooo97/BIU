@@ -1191,4 +1191,70 @@ describe('ShellSettingsDiagnostics', () => {
       })
     }
   })
+
+  it('renders ELU, process health alerts, heap slope, SSE/stuck HTTP, LSP, and active handles breakdown', async () => {
+    const origFetch = globalThis.fetch
+    const enriched = makeSnapshot({
+      health: 'critical',
+      runtime: {
+        ...makeSnapshot().runtime,
+        eventLoop: { p50Ms: 5, p95Ms: 22, p99Ms: 40, maxMs: 65, utilization: 0.88 },
+        memory: {
+          ...makeSnapshot().runtime.memory,
+          heapGrowthMbPerMin: 7.4,
+        },
+        dbFiles: {
+          ...makeSnapshot().runtime.dbFiles,
+          workspaceWalBytes: 12 * 1024 * 1024,
+        },
+        activeResources: {
+          total: 42,
+          byType: { Timeout: 18, TCPSocketWrap: 12, PipeWrap: 4 },
+        },
+        processHealth: {
+          unhandledRejections: 2,
+          uncaughtExceptions: 0,
+          warnings: 1,
+          maxListenersWarnings: 1,
+          lastWarning: 'MaxListenersExceededWarning: 11 listeners',
+        },
+      },
+      http: {
+        ...makeSnapshot().http,
+        sseConnections: 3,
+        stuckInFlightCount: 1,
+        oldestInFlightMs: 42_000,
+      },
+      agentAndRuntime: {
+        ...makeSnapshot().agentAndRuntime,
+        lsp: { activeProcesses: 2, sessions: 3, pendingRpc: 4 },
+      },
+    })
+
+    globalThis.fetch = vi.fn(async () => {
+      return new Response(JSON.stringify(enriched), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }) as unknown as typeof fetch
+
+    try {
+      const view = render(<ShellSettingsDiagnostics />)
+      await waitFor(() => assert.ok(view.queryByTestId('diag-elu-stat')))
+      assert.match(view.getByTestId('diag-elu-stat').textContent ?? '', /88%/)
+      assert.match(view.getByTestId('diag-active-handles-stat').textContent ?? '', /42/)
+      assert.match(view.getByTestId('diag-process-health-badge').textContent ?? '', /2 \/ 1/)
+      assert.match(view.getByTestId('diag-heap-slope-stat').textContent ?? '', /\+7\.4 MB\/m/)
+      assert.match(view.getByTestId('diag-http-sse-stat').textContent ?? '', /3/)
+      assert.match(view.getByTestId('diag-http-stuck-stat').textContent ?? '', /1/)
+      assert.match(view.getByTestId('diag-lsp-kv').textContent ?? '', /2 \/ 3 \/ 4/)
+
+      fireEvent.click(view.getByTestId('diag-tab-btn-caches-heap'))
+      await waitFor(() => assert.ok(view.queryByTestId('diag-active-resources-section')))
+      assert.match(view.getByTestId('diag-active-resources-section').textContent ?? '', /Timeout/)
+      assert.match(view.getByTestId('diag-workspace-wal-kv').textContent ?? '', /12\.0 MB/)
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
 })

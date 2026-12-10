@@ -1,6 +1,7 @@
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter } from 'react-router-dom'
 import { ensureLocaleLoaded, getLocale } from '@biu/public-i18n'
+import { RenderBoundary } from '@biu/biu-ui/render-boundary'
 import { CordisProvider } from '@biu/web-slots'
 import { parseSharePath } from '../packages/core-file-system/src/share-snapshot.ts'
 import { ShareRoot } from '../packages/core-file-system/src/web/share-page.tsx'
@@ -25,7 +26,9 @@ export function mountShareApp(el: HTMLElement) {
   createRoot(el).render(
     <CordisProvider ctx={shareCtx}>
       <BrowserRouter>
-        <ShareRoot chromeFor={shareChromeFor} loadPlugins={loadSharePagePlugins} />
+        <RenderBoundary label="share-root">
+          <ShareRoot chromeFor={shareChromeFor} loadPlugins={loadSharePagePlugins} />
+        </RenderBoundary>
       </BrowserRouter>
     </CordisProvider>,
   )

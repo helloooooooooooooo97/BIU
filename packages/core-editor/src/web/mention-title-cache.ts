@@ -4,6 +4,7 @@ import { BoundedMap, registerWorkspaceCache } from '@biu/web-client/cache'
 import { MENTION_KIND_PATH, parseMentionId } from '@biu/core-file-system/mention-markup'
 
 const MAX_MENTION_TITLES = 500
+const MENTION_BATCH_SIZE = 80
 const titles = new BoundedMap<string, string>(MAX_MENTION_TITLES)
 const listeners = new Set<() => void>()
 const pending = new Set<string>()
@@ -12,7 +13,13 @@ let bound = false
 let cacheGen = 0
 
 function notify() {
-  for (const listener of listeners) listener()
+  for (const listener of [...listeners]) {
+    try {
+      listener()
+    } catch {
+      /* isolate subscriber errors */
+    }
+  }
 }
 
 export function clearMentionTitleCache() {
@@ -152,38 +159,52 @@ async function flushMentionTitles() {
       const startGen = cacheGen
       const batch = [...pending]
       pending.clear()
-      const groups = new Map<string, string[]>()
+      const groups = new Map<string, Set<string>>()
       for (const id of batch) {
         const parsed = parseMentionId(id)
         if (!parsed) continue
         const path = MENTION_KIND_PATH[parsed.kind]
-        const ids = groups.get(path) ?? []
-        if (!ids.includes(parsed.recordId)) ids.push(parsed.recordId)
-        groups.set(path, ids)
+        let ids = groups.get(path)
+        if (!ids) {
+          ids = new Set()
+          groups.set(path, ids)
+        }
+        ids.add(parsed.recordId)
+      }
+      const chunks: Array<[string, string[]]> = []
+      for (const [path, idSet] of groups) {
+        const allIds = [...idSet]
+        for (let i = 0; i < allIds.length; i += MENTION_BATCH_SIZE) {
+          chunks.push([path, allIds.slice(i, i + MENTION_BATCH_SIZE)])
+        }
       }
       await Promise.all(
-        [...groups].map(async ([path, ids]) => {
-          const params = new URLSearchParams({
-            path,
-            limit: String(Math.max(ids.length, 1)),
-            offset: '0',
-            q: '',
-            sort: 'title',
-            dir: 'asc',
-            filter: JSON.stringify({ $ids: ids }),
-            columns: 'id,title',
-          })
-          const res = await apiFetch(`/api/db/list?${params}`)
-          if (cacheGen !== startGen) return
-          const body = (await res.json()) as { items?: Array<Record<string, unknown>> }
-          if (cacheGen !== startGen) return
-          const items = Array.isArray(body.items) ? body.items : []
-          for (const row of items) {
-            const recordId = String(row.id ?? '').trim()
-            const title = String(row.title ?? row.name ?? '').trim()
-            if (!recordId || !title) continue
+        chunks.map(async ([path, ids]) => {
+          try {
+            const params = new URLSearchParams({
+              path,
+              limit: String(Math.max(ids.length, 1)),
+              offset: '0',
+              q: '',
+              sort: 'title',
+              dir: 'asc',
+              filter: JSON.stringify({ $ids: ids }),
+              columns: 'id,title',
+            })
+            const res = await apiFetch(`/api/db/list?${params}`)
+            if (!res.ok || cacheGen !== startGen) return
+            const body = (await res.json()) as { items?: Array<Record<string, unknown>> }
+            if (cacheGen !== startGen) return
+            const items = Array.isArray(body?.items) ? body.items : []
             const kind = (Object.entries(MENTION_KIND_PATH).find(([, item]) => item === path)?.[0] ?? 'page') as string
-            titles.set(`${kind}/${recordId}`, title)
+            for (const row of items) {
+              const recordId = String(row.id ?? '').trim()
+              const title = String(row.title ?? row.name ?? '').trim()
+              if (!recordId || !title) continue
+              titles.set(`${kind}/${recordId}`, title)
+            }
+          } catch {
+            /* isolate network / abort / corrupt JSON failures so other mention groups still resolve */
           }
         }),
       )

@@ -517,7 +517,7 @@ declare module 'cordis' {
 
 export interface SqlMetricEvent {
   sql: string
-  op: 'get' | 'all' | 'run' | 'exec' | 'tx'
+  op: 'get' | 'all' | 'run' | 'exec' | 'tx' | 'iterate'
   durationMs: number
   rows?: number
   errorCode?: string | number
@@ -693,17 +693,46 @@ export interface DiagnosticsSnapshot {
     pid: number
     uptimeSec: number
     uvThreadpoolSize: number
-    eventLoop: { p50Ms: number; p95Ms: number; p99Ms: number; maxMs: number }
+    eventLoop: { p50Ms: number; p95Ms: number; p99Ms: number; maxMs: number; utilization?: number }
     libuvQueueMs: { latest: number; p95: number; max: number }
-    memory: { rssBytes: number; heapUsedBytes: number; heapTotalBytes: number; externalBytes: number; arrayBuffersBytes: number }
+    memory: {
+      rssBytes: number
+      heapUsedBytes: number
+      heapTotalBytes: number
+      externalBytes: number
+      arrayBuffersBytes: number
+      heapLimitBytes?: number
+      heapUsageRatio?: number
+      heapGrowthMbPerMin?: number
+      rssGrowthMbPerMin?: number
+    }
     gc: { count: number; totalPauseMs: number; maxPauseMs: number; byKind: Record<string, { count: number; totalMs: number }> }
     cpu: { userMs: number; systemMs: number }
-    dbFiles: { biuBytes: number; biuWalBytes: number; eventsBytes: number; eventsWalBytes: number; poolConnections: number; poolRefs: number }
+    dbFiles: {
+      biuBytes: number
+      biuWalBytes: number
+      eventsBytes: number
+      eventsWalBytes: number
+      poolConnections: number
+      poolRefs: number
+      workspaceWalBytes?: number
+      maxWorkspaceWalBytes?: number
+    }
+    activeResources?: { total: number; byType: Record<string, number> }
+    processHealth?: {
+      unhandledRejections: number
+      uncaughtExceptions: number
+      warnings: number
+      maxListenersWarnings: number
+      lastWarning?: string
+      lastRejection?: string
+    }
   }
   timeseries: Array<{
     ts: number
     elP95Ms: number
     elMaxMs: number
+    elUtilization?: number
     libuvMs: number
     heapUsedMb: number
     rssMb: number
@@ -716,6 +745,9 @@ export interface DiagnosticsSnapshot {
   http: {
     totalRequests: number
     inFlight: number
+    oldestInFlightMs?: number
+    stuckInFlightCount?: number
+    sseConnections?: number
     error4xx: number
     error5xx: number
     p50Ms: number
@@ -741,6 +773,9 @@ export interface DiagnosticsSnapshot {
     kickedSlowClients: number
     maxBufferedBytes: number
     lastSweepMs: number
+    customConnections?: number
+    pendingChunkBuffers?: number
+    seqRingFrames?: number
   }
   sqlite: {
     totalQueries: number
@@ -759,11 +794,13 @@ export interface DiagnosticsSnapshot {
     queuedInbox: number
     sessionCacheEntries: number
     sessionCacheBytes: number
-    llm: { requests: number; errors: number; timeouts: number; ttftP50Ms: number; ttftP95Ms: number }
+    llm: { requests: number; errors: number; timeouts: number; ttftP50Ms: number; ttftP95Ms: number; inFlight?: number }
     subprocess: { active: number; limit: number; queued: number; queueWaitP95Ms: number }
     jobs: { active: number; retained: number }
     webCurl: { active: number; queued: number; timeouts: number }
-    mcp: { connections: number; calls: number; errors: number }
+    mcp: { connections: number; calls: number; errors: number; inFlightConnects?: number; inFlightCalls?: number }
+    lsp?: { activeProcesses: number; sessions: number; pendingRpc: number }
+    approvals?: { pending: number }
   }
   slowTraces: Array<{
     traceId: string
@@ -845,6 +882,10 @@ export interface ObservabilityPort {
   recordClientErrors?(
     errors: ReadonlyArray<Omit<DiagnosticsClientErrorItem, 'ts' | 'level'> & { ts?: number; level?: 'warn' | 'error' }>,
   ): number
+  recordProcessEvent?(
+    kind: 'unhandledRejection' | 'uncaughtException' | 'warning',
+    detail?: { name?: string; message?: string },
+  ): void
   registerGauge(name: string, fn: () => Record<string, number>): () => void
   registerCacheStat(
     name: string,

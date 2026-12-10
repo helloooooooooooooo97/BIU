@@ -17,6 +17,8 @@ import type { AccountService, AccountSqliteDb } from './index.ts'
 
 export const WORKSPACE_PLACE_CACHE_MAX_ENTRIES = 4096
 export const CLOUD_CONNECTION_CACHE_MAX_ENTRIES = 512
+const CLOUD_AVATAR_CACHE_MAX_ENTRIES = 256
+const CLOUD_PROXY_TIMEOUT_MS = 15_000
 
 declare module 'cordis' {
   interface Context {
@@ -78,6 +80,10 @@ export class DesktopCloudBridgeService extends Service implements CloudBridgePor
       const disposers = [
         obs.registerCacheStat('cloudBridge.workspacePlaceCache', () => this.getWorkspacePlaceCacheStats()),
         obs.registerCacheStat('cloudBridge.cloudConnectionCache', () => this.getCloudConnectionCacheStats()),
+        obs.registerCacheStat('cloudBridge.cloudAvatars', () => ({
+          size: this.cloudAvatars.size,
+          maxSize: CLOUD_AVATAR_CACHE_MAX_ENTRIES,
+        })),
       ]
       detachObs = () => {
         for (const dispose of disposers) dispose()
@@ -491,6 +497,7 @@ export class DesktopCloudBridgeService extends Service implements CloudBridgePor
           ...(hasBody ? { 'content-type': 'application/json' } : {}),
         },
         ...(hasBody ? { body: JSON.stringify(opts.body ?? {}) } : {}),
+        signal: AbortSignal.timeout(CLOUD_PROXY_TIMEOUT_MS),
       })
     } catch {
       throw new CollabError('云端暂时连不上', 503)
@@ -524,6 +531,7 @@ export class DesktopCloudBridgeService extends Service implements CloudBridgePor
           ...(hasBody ? { 'content-type': 'application/json' } : {}),
         },
         body: hasBody ? JSON.stringify(raw ?? {}) : undefined,
+        signal: AbortSignal.timeout(CLOUD_PROXY_TIMEOUT_MS),
       })
     } catch {
       throw new CollabError('云端暂时连不上', 503)

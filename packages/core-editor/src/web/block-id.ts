@@ -509,7 +509,8 @@ export function restoreBlankParagraphs(editor: Editor) {
     if (first?.isText && first.text?.startsWith(LEAD_SPACE_PREFIX)) {
       const m = first.text.match(/^\u200BBIU_LS:(\d+)\u200B/)
       if (m) {
-        const count = Number(m[1]) || 0
+        const rawCount = Number(m[1]) || 0
+        const count = Number.isFinite(rawCount) ? Math.max(0, Math.min(256, Math.floor(rawCount))) : 0
         ops.push({
           from: pos + 1,
           to: pos + 1 + m[0].length,

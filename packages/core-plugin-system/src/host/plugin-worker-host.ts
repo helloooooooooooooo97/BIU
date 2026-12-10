@@ -1162,6 +1162,7 @@ export class PluginWorkerHost {
 
 export interface CreateWorkerBackedPluginOptions extends PluginWorkerHostOptions {
   onHostCreated?: (host: PluginWorkerHost) => void
+  onHostDisposed?: (host: PluginWorkerHost) => void
 }
 
 /**
@@ -1179,7 +1180,10 @@ export function createWorkerBackedPlugin(opts: CreateWorkerBackedPluginOptions):
       })
       opts.onHostCreated?.(host)
       ctx.effect(
-        () => () => host.dispose(),
+        () => () =>
+          host.dispose().finally(() => {
+            opts.onHostDisposed?.(host)
+          }),
         `plugin-worker:${opts.pluginId}`,
       )
       await host.boot()

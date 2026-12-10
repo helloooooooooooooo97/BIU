@@ -1,32 +1,74 @@
 import React from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { RenderBoundary } from '@biu/biu-ui/render-boundary'
 import { compileHtmlSource, compileJsxSource, looksLikeJsx, transpileJsx } from '@biu/web-sandbox/html-compile'
 
 const roots = new WeakMap<ShadowRoot, Root>()
 
+let cachedThemeKey = ''
+let cachedThemeCss = ''
+let cachedSourceSheets: CSSStyleSheet[] = []
+let cachedAdoptedSheets: CSSStyleSheet[] = []
+const adoptedSheetCache = new WeakMap<CSSStyleSheet, { ruleCount: number; copy: CSSStyleSheet }>()
+const opaqueSheetCache = new WeakSet<CSSStyleSheet>()
+
 export function hostThemeCss() {
   if (typeof document === 'undefined') return ''
-  const style = getComputedStyle(document.documentElement)
+  const rootEl = document.documentElement
+  const key = `${rootEl.className}\0${rootEl.dataset.accent ?? ''}\0${rootEl.getAttribute('style') ?? ''}`
+  if (key === cachedThemeKey && cachedThemeCss) return cachedThemeCss
+  const style = getComputedStyle(rootEl)
   const vars: string[] = []
   for (const name of style) {
     if (name.startsWith('--')) vars.push(`${name}:${style.getPropertyValue(name).trim()}`)
   }
-  return `:host,:root,html,body{${vars.join(';')};color:inherit;font:inherit;box-sizing:border-box}*,*::before,*::after{box-sizing:inherit}`
+  cachedThemeKey = key
+  cachedThemeCss = `:host,:root,html,body{${vars.join(';')};color:inherit;font:inherit;box-sizing:border-box}*,*::before,*::after{box-sizing:inherit}`
+  return cachedThemeCss
 }
 
 export function adoptDocumentStyles(shadow: ShadowRoot) {
   if (typeof document === 'undefined' || typeof CSSStyleSheet === 'undefined') return
-  const sheets: CSSStyleSheet[] = []
-  for (const sheet of document.styleSheets) {
-    try {
-      const copy = new CSSStyleSheet()
-      copy.replaceSync([...sheet.cssRules].map((rule) => rule.cssText).join('\n'))
-      sheets.push(copy)
-    } catch {
-      /* opaque / cross-origin */
+  const current = document.styleSheets
+  const len = current.length
+  let sameList = len === cachedSourceSheets.length
+  if (sameList) {
+    for (let i = 0; i < len; i += 1) {
+      if (current[i] !== cachedSourceSheets[i]) {
+        sameList = false
+        break
+      }
     }
   }
-  shadow.adoptedStyleSheets = sheets
+  if (!sameList) {
+    const nextSources: CSSStyleSheet[] = []
+    const sheets: CSSStyleSheet[] = []
+    for (let i = 0; i < len; i += 1) {
+      const sheet = current[i]
+      if (!sheet) continue
+      nextSources.push(sheet)
+      if (opaqueSheetCache.has(sheet)) continue
+      try {
+        const rules = sheet.cssRules
+        const ruleCount = rules.length
+        const cached = adoptedSheetCache.get(sheet)
+        if (cached && cached.ruleCount === ruleCount) {
+          sheets.push(cached.copy)
+          continue
+        }
+        const copy = new CSSStyleSheet()
+        copy.replaceSync([...rules].map((rule) => rule.cssText).join('\n'))
+        adoptedSheetCache.set(sheet, { ruleCount, copy })
+        sheets.push(copy)
+      } catch {
+        /* opaque / cross-origin */
+        opaqueSheetCache.add(sheet)
+      }
+    }
+    cachedSourceSheets = nextSources
+    cachedAdoptedSheets = sheets
+  }
+  shadow.adoptedStyleSheets = cachedAdoptedSheets
 }
 
 /**
@@ -97,7 +139,12 @@ function mountJsx(source: string, root: ShadowRoot) {
   prev?.unmount()
   const reactRoot = createRoot(mount)
   roots.set(root, reactRoot)
-  reactRoot.render(React.createElement(Component, { css: hostThemeCss() }))
+  reactRoot.render(
+    React.createElement(RenderBoundary, {
+      label: 'html-sandbox',
+      children: React.createElement(Component as React.ComponentType<{ css: string }>, { css: hostThemeCss() }),
+    }),
+  )
 }
 
 export function unmountHtmlSandbox(root: ShadowRoot | null) {
@@ -118,7 +165,7 @@ export function mountHtmlSandbox(root: ShadowRoot, source: string, opts: { live:
   root.append(theme)
   if (opts.live && looksLikeJsx(html)) {
     mountJsx(html, root)
-    return compileHtmlSource(html)
+    return { ok: true as const, mode: 'jsx' as const }
   }
   const box = document.createElement('div')
   box.setAttribute('data-html-sandbox-body', '')

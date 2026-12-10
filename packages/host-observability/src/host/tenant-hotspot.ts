@@ -3,6 +3,7 @@ import type { DiagnosticsSnapshot } from '@biu/host-runtime/ports'
 import { round2 } from './metrics-registry.ts'
 
 const MAX_WORKSPACES = 500
+const MAX_WORKSPACE_ID_LEN = 128
 const BUCKET_MS = 60_000
 const WINDOW_BUCKETS = 60
 
@@ -15,7 +16,7 @@ interface MinuteBucket {
 }
 
 interface WorkspaceSlot {
-  buckets: MinuteBucket[]
+  buckets: Map<number, MinuteBucket>
   activeAgents: number
   lastSeenAt: number
 }
@@ -23,24 +24,43 @@ interface WorkspaceSlot {
 export class TenantHotspotTracker {
   private readonly workspaces = new BoundedMap<string, WorkspaceSlot>(MAX_WORKSPACES)
 
+  private normalizeWorkspaceId(raw: string): string {
+    if (typeof raw !== 'string') return ''
+    const trimmed = raw.length > MAX_WORKSPACE_ID_LEN * 2 ? raw.slice(0, MAX_WORKSPACE_ID_LEN * 2).trim() : raw.trim()
+    return trimmed.slice(0, MAX_WORKSPACE_ID_LEN)
+  }
+
   private getBucket(workspaceId: string, now = Date.now()): MinuteBucket | null {
-    const clean = workspaceId.trim()
+    const clean = this.normalizeWorkspaceId(workspaceId)
     if (!clean) return null
+    const safeNow = Number.isFinite(now) && now > 0 ? now : Date.now()
     let slot = this.workspaces.get(clean)
     if (!slot) {
-      slot = { buckets: [], activeAgents: 0, lastSeenAt: now }
+      slot = { buckets: new Map(), activeAgents: 0, lastSeenAt: safeNow }
       this.workspaces.set(clean, slot)
     }
-    slot.lastSeenAt = now
-    const currentMinute = Math.floor(now / BUCKET_MS)
-    const minKeep = currentMinute - WINDOW_BUCKETS + 1
-    if (slot.buckets.length > 0 && slot.buckets[0]!.minute < minKeep) {
-      slot.buckets = slot.buckets.filter((b) => b.minute >= minKeep)
+    if (safeNow > slot.lastSeenAt) slot.lastSeenAt = safeNow
+    const currentMinute = Math.floor(safeNow / BUCKET_MS)
+    const maxMinute = Math.floor(slot.lastSeenAt / BUCKET_MS)
+    const minKeep = maxMinute - WINDOW_BUCKETS + 1
+    if (currentMinute < minKeep) return null
+
+    const existing = slot.buckets.get(currentMinute)
+    if (existing) return existing
+
+    // Prune expired buckets and guarantee hard cap <= WINDOW_BUCKETS even under clock skew
+    for (const minute of slot.buckets.keys()) {
+      if (minute < minKeep) slot.buckets.delete(minute)
     }
-    const last = slot.buckets[slot.buckets.length - 1]
-    if (last && last.minute === currentMinute) {
-      return last
+    while (slot.buckets.size >= WINDOW_BUCKETS) {
+      let oldestMinute = Infinity
+      for (const minute of slot.buckets.keys()) {
+        if (minute < oldestMinute) oldestMinute = minute
+      }
+      if (!Number.isFinite(oldestMinute)) break
+      slot.buckets.delete(oldestMinute)
     }
+
     const fresh: MinuteBucket = {
       minute: currentMinute,
       httpRequests: 0,
@@ -48,7 +68,7 @@ export class TenantHotspotTracker {
       sqlTotalMs: 0,
       wsBroadcasts: 0,
     }
-    slot.buckets.push(fresh)
+    slot.buckets.set(currentMinute, fresh)
     return fresh
   }
 
@@ -77,11 +97,11 @@ export class TenantHotspotTracker {
       slot.activeAgents = 0
     }
     for (const [wsId, count] of Object.entries(agentsByWorkspace)) {
-      const clean = wsId.trim()
+      const clean = this.normalizeWorkspaceId(wsId)
       if (!clean || !Number.isFinite(count) || count <= 0) continue
       let slot = this.workspaces.get(clean)
       if (!slot) {
-        slot = { buckets: [], activeAgents: count, lastSeenAt: now }
+        slot = { buckets: new Map(), activeAgents: count, lastSeenAt: now }
         this.workspaces.set(clean, slot)
       } else {
         slot.activeAgents = count
@@ -100,7 +120,7 @@ export class TenantHotspotTracker {
       let sqlCount = 0
       let sqlTotalMs = 0
       let wsBroadcasts = 0
-      for (const b of slot.buckets) {
+      for (const b of slot.buckets.values()) {
         if (b.minute < minMinute) continue
         httpRequests += b.httpRequests
         sqlCount += b.sqlCount

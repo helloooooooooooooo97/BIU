@@ -213,6 +213,18 @@ export class CollabStore {
     }
   }
 
+  getPresenceCacheStats(): { size: number; maxSize: number } {
+    return this.core.getPresenceCacheStats()
+  }
+
+  getPermissionPolicyCacheStats(): { size: number; maxSize: number } {
+    return this.core.getPermissionPolicyCacheStats()
+  }
+
+  setBackgroundContextRunner(runner: (<T>(label: string, fn: () => T) => T) | null): void {
+    this.core.setBackgroundContextRunner(runner)
+  }
+
   // ---------------------------------------------------------------------------
   // Workspace permission policy, membership lookups, active state & presence
   // ---------------------------------------------------------------------------

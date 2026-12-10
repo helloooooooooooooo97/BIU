@@ -328,16 +328,27 @@ export function applyHostServer(ctx: Context) {
     const tenant = mcpTenant(route)
     if (tenant === false) return
     const actor = tenant ? null : localActor(route)
+    const method = (route.req.method ?? 'GET').toUpperCase()
+    let parsed: unknown
+    if (method === 'POST') {
+      try {
+        parsed = await route.json()
+      } catch {
+        route.send(400, {
+          jsonrpc: '2.0',
+          error: { code: -32700, message: 'Parse error: invalid JSON body' },
+          id: null,
+        })
+        return
+      }
+    }
     const server = createBiuMcpServer(ctx)
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,
     })
-    await server.connect(transport)
-    const method = (route.req.method ?? 'GET').toUpperCase()
-    let parsed: unknown
-    if (method === 'POST') parsed = await route.json()
     try {
+      await server.connect(transport)
       const run = () => transport.handleRequest(route.req, route.res, parsed)
       if (tenant) await runWithMcpTenant(tenant, run)
       else if (actor) await runWithAccount(actor.accountId, () => runWithRequestWorkspace(actor.workspaceId, run))

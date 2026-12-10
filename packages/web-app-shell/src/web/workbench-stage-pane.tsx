@@ -1,5 +1,6 @@
 import { memo, useSyncExternalStore, type ComponentType, type DragEvent, type ReactNode } from 'react'
 import { useStore } from 'zustand'
+import { RenderBoundary } from '@biu/biu-ui/render-boundary'
 import {
   getInspectorPaneMenu,
   getInspectorPaneMenuVersion,
@@ -78,14 +79,18 @@ export const WorkbenchStagePane = memo(function WorkbenchStagePane({
       inert={!active || undefined}
     >
       {paintRef ? (
-        invokeLegacyPaintRef(paintRef, paneId, active)
+        <RenderBoundary label={`workbench/${paneId}`}>
+          {invokeLegacyPaintRef(paintRef, paneId, active)}
+        </RenderBoundary>
       ) : PaneComponent ? (
-        <PaneComponent
-          {...inspectorViewProps((entryProps?.() ?? {}) as Record<string, unknown>)}
-          paneId={paneId}
-          active={active}
-          renderSlot={renderSlot}
-        />
+        <RenderBoundary label={`workbench/${paneId}`}>
+          <PaneComponent
+            {...inspectorViewProps((entryProps?.() ?? {}) as Record<string, unknown>)}
+            paneId={paneId}
+            active={active}
+            renderSlot={renderSlot}
+          />
+        </RenderBoundary>
       ) : null}
     </div>
   )

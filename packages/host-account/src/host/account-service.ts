@@ -47,6 +47,7 @@ export class AccountService extends Service implements AccountServicePort {
   private readonly cloudWorkspacesGen = new Map<string, number>()
   private readonly cloudWorkspacesInFlight = new Map<string, Promise<CloudWorkspacesCacheEntry | null>>()
   private globalCloudWorkspacesGen = 0
+  private authRateLimiterStatsProvider: (() => { size: number; maxSize: number }) | null = null
 
   constructor(ctx: Context, config: AccountConfig = {}) {
     super(ctx, 'account')
@@ -113,8 +114,19 @@ export class AccountService extends Service implements AccountServicePort {
         obs.registerCacheStat('account.pluginTakedownCache', () => this.store.getPluginTakedownCacheStats()),
         obs.registerCacheStat('account.workspaceOwnerCache', () => this.store.getWorkspaceOwnerCacheStats()),
         obs.registerCacheStat('account.recordPolicyCache', () => this.store.getRecordPolicyCacheStats()),
+        obs.registerCacheStat('account.authzMembershipCache', () => this.authorization.getMembershipCacheStats()),
+        obs.registerCacheStat('account.authzPolicyCache', () => this.authorization.getPolicyCacheStats()),
+        obs.registerCacheStat('account.permissionPolicyCache', () => this.store.getPermissionPolicyCacheStats()),
+        obs.registerCacheStat('account.presenceMap', () => this.store.getPresenceCacheStats()),
+        obs.registerCacheStat('account.authRateLimiter', () =>
+          this.authRateLimiterStatsProvider?.() ?? { size: 0, maxSize: 16_384 },
+        ),
       ]
+      if (obs.runWithObsContext) {
+        this.store.setBackgroundContextRunner((label, fn) => obs.runWithObsContext!(label, fn))
+      }
       detachObs = () => {
+        this.store.setBackgroundContextRunner(null)
         for (const dispose of disposers) dispose()
       }
     }
@@ -142,6 +154,10 @@ export class AccountService extends Service implements AccountServicePort {
   /** Exposed for desktop-only plugins (e.g. DesktopCloudBridgeService) sharing the same SQLite handle. */
   get database(): AccountSqliteDb {
     return this.db
+  }
+
+  setAuthRateLimiterStatsProvider(provider: (() => { size: number; maxSize: number }) | null): void {
+    this.authRateLimiterStatsProvider = provider
   }
 
   getCloudWorkspacesCacheStats(): CacheStatsSnapshot {
@@ -208,7 +224,7 @@ export class AccountService extends Service implements AccountServicePort {
 
   invalidateCloudWorkspacesCache(accountId?: string): void {
     if (accountId) {
-      this.cloudWorkspacesGen.set(accountId, (this.cloudWorkspacesGen.get(accountId) ?? 0) + 1)
+      setBounded(this.cloudWorkspacesGen, accountId, (this.cloudWorkspacesGen.get(accountId) ?? 0) + 1, 4096)
       const prefix = `${accountId}\0`
       for (const key of this.cloudWorkspacesCache.keys()) {
         if (key.startsWith(prefix)) this.cloudWorkspacesCache.delete(key)

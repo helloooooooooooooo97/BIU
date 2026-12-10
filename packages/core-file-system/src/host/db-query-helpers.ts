@@ -398,9 +398,14 @@ export function collectCascadeDescendants(
 export function selectTreeRootRows(rows: DbRecord[], parentKey: string): DbRecord[] {
   if (!parentKey || !rows.length) return rows
   const byId = new Map<string, DbRecord>()
-  for (const row of rows) {
+  const indexById = new Map<string, number>()
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i]!
     const id = String(row.id ?? '')
-    if (id) byId.set(id, row)
+    if (id) {
+      byId.set(id, row)
+      if (!indexById.has(id)) indexById.set(id, i)
+    }
   }
   const roots: DbRecord[] = []
   // 0 = unvisited, 1 = on current path, 2 = resolved
@@ -431,9 +436,18 @@ export function selectTreeRootRows(rows: DbRecord[], parentKey: string): DbRecor
       cur = next && byId.has(next) ? next : undefined
     }
     if (cur && state.get(cur) === 1) {
-      const cycleMembers = new Set(trail.slice(trail.indexOf(cur)))
-      const firstInRows = rows.find((item) => cycleMembers.has(String(item.id ?? '')))
-      if (firstInRows) cycleRoots.add(String(firstInRows.id))
+      const cycleStart = trail.indexOf(cur)
+      let minIdx = Number.POSITIVE_INFINITY
+      let repId = ''
+      for (let i = cycleStart; i < trail.length; i += 1) {
+        const cid = trail[i]!
+        const rowIdx = indexById.get(cid) ?? Number.POSITIVE_INFINITY
+        if (rowIdx < minIdx) {
+          minIdx = rowIdx
+          repId = cid
+        }
+      }
+      if (repId) cycleRoots.add(repId)
     }
     for (const visited of trail) state.set(visited, 2)
   }
@@ -488,13 +502,19 @@ export function shareInflight<T>(map: Map<string, Promise<T>>, key: string, run:
   if (hit) return hit
   const pending = new Promise<T>((resolve, reject) => {
     queueMicrotask(() => {
-      run().then(resolve, reject)
+      try {
+        Promise.resolve(run()).then(resolve, reject)
+      } catch (err) {
+        reject(err)
+      }
     })
   })
   map.set(key, pending)
-  pending.finally(() => {
+  const cleanup = () => {
     if (map.get(key) === pending) map.delete(key)
-  })
+  }
+  // Use .then(cleanup, cleanup) instead of .finally(cleanup) so rejections never spawn an unhandled derived promise.
+  pending.then(cleanup, cleanup)
   return pending
 }
 

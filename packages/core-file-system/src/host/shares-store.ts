@@ -79,6 +79,13 @@ export class SharesStore {
     return this.cacheRev
   }
 
+  getCacheStats() {
+    return {
+      size: this.verifiedPasswordCache.size,
+      maxSize: this.verifiedPasswordCache.maxSize,
+    }
+  }
+
   open(path = ':memory:') {
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true })
     this.db = openAndMigrateBiu(path, { foreignKeys: false })

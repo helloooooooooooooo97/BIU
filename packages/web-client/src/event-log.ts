@@ -128,8 +128,8 @@ export function reportClientError(input: ClientErrorReportInput): boolean {
       if (now - ts >= DEDUP_WINDOW_MS) recentErrorKeys.delete(key)
     }
     if (recentErrorKeys.size >= MAX_DEDUP_KEYS) {
-      const oldestKey = recentErrorKeys.keys().next().value
-      if (oldestKey !== undefined) recentErrorKeys.delete(oldestKey)
+      const oldest = recentErrorKeys.entries().next()
+      if (!oldest.done) recentErrorKeys.delete(oldest.value[0])
     }
   }
 

@@ -1,7 +1,9 @@
 import { availableParallelism } from 'node:os'
 import { join } from 'node:path'
+import { performance } from 'node:perf_hooks'
 import { fileURLToPath } from 'node:url'
 import Piscina from 'piscina'
+import { getSqliteObserver } from './sqlite-pool.ts'
 
 export interface SqliteReadPoolOptions {
   minThreads?: number
@@ -63,18 +65,51 @@ export class SqliteReadPool {
     }
   }
 
+  private async runObserved<T>(sql: string, op: 'all' | 'get', fn: () => Promise<T>): Promise<T> {
+    const obs = getSqliteObserver()
+    if (!obs) return fn()
+    const start = performance.now()
+    try {
+      const res = await fn()
+      try {
+        obs({ sql, op, durationMs: performance.now() - start })
+      } catch {
+        /* ignore observer error */
+      }
+      return res
+    } catch (err) {
+      const e = err as { errstr?: unknown; code?: unknown; errcode?: unknown; message?: unknown } | undefined
+      const errorCode =
+        typeof e?.errstr === 'string' && e.errstr
+          ? e.errstr
+          : typeof e?.code === 'string' && e.code
+            ? e.code
+            : typeof e?.errcode === 'number'
+              ? e.errcode
+              : undefined
+      try {
+        obs({ sql, op, durationMs: performance.now() - start, ...(errorCode !== undefined ? { errorCode } : {}) })
+      } catch {
+        /* ignore observer error */
+      }
+      throw err
+    }
+  }
+
   async queryAll<T = Record<string, unknown>>(
     dbPath: string,
     sql: string,
     params: readonly unknown[] = [],
   ): Promise<T[]> {
     this.assertOpen()
-    return (await this.pool.run({
-      dbPath,
-      op: 'all',
-      sql,
-      params: [...params],
-    })) as T[]
+    return this.runObserved(sql, 'all', async () =>
+      (await this.pool.run({
+        dbPath,
+        op: 'all',
+        sql,
+        params: [...params],
+      })) as T[],
+    )
   }
 
   async queryOne<T = Record<string, unknown>>(
@@ -83,26 +118,31 @@ export class SqliteReadPool {
     params: readonly unknown[] = [],
   ): Promise<T | null> {
     this.assertOpen()
-    return (await this.pool.run({
-      dbPath,
-      op: 'get',
-      sql,
-      params: [...params],
-    })) as T | null
+    return this.runObserved(sql, 'get', async () =>
+      (await this.pool.run({
+        dbPath,
+        op: 'get',
+        sql,
+        params: [...params],
+      })) as T | null,
+    )
   }
 
   async queryBatch(dbPath: string, queries: readonly SqliteBatchQuery[]): Promise<unknown[]> {
     this.assertOpen()
     if (queries.length === 0) return []
-    return (await this.pool.run({
-      dbPath,
-      op: 'batch',
-      queries: queries.map((q) => ({
-        sql: q.sql,
-        params: q.params ? [...q.params] : [],
-        single: Boolean(q.single),
-      })),
-    })) as unknown[]
+    const label = queries.length === 1 ? queries[0]!.sql : `/* read-pool batch(${queries.length}) */ ${queries[0]!.sql}`
+    return this.runObserved(label, 'all', async () =>
+      (await this.pool.run({
+        dbPath,
+        op: 'batch',
+        queries: queries.map((q) => ({
+          sql: q.sql,
+          params: q.params ? [...q.params] : [],
+          single: Boolean(q.single),
+        })),
+      })) as unknown[],
+    )
   }
 
   stats(): SqliteReadPoolStats {

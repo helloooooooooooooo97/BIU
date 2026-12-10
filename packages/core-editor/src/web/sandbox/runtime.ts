@@ -9,9 +9,11 @@ import {
   transpileJsx,
   type SandboxCompileResult,
 } from '@biu/web-sandbox/compile'
+import { RenderBoundary } from '@biu/biu-ui/render-boundary'
 import { sandboxGlobals } from './gate.ts'
 import { sandboxUi } from '@biu/web-sandbox/ui'
 const roots = new WeakMap<ShadowRoot, Root>()
+const globalDisposers = new WeakMap<ShadowRoot, () => void>()
 
 let cachedThemeKey = ''
 let cachedThemeCss = ''
@@ -135,8 +137,17 @@ function mountJsx(source: string, root: ShadowRoot, io?: SandboxIO) {
     live = false
   }
   const preview = root.host instanceof HTMLElement ? root.host : null
+  globalDisposers.get(root)?.()
   const globals = sandboxGlobals(preview)
-  const Component = factory(React, hostThemeCss(), globals.window, globals.document, globals.globalThis, globals.self, biu, sandboxUi)
+  globalDisposers.set(root, globals.dispose)
+  let Component: unknown
+  try {
+    Component = factory(React, hostThemeCss(), globals.window, globals.document, globals.globalThis, globals.self, biu, sandboxUi)
+  } catch (err) {
+    globals.dispose()
+    globalDisposers.delete(root)
+    throw err
+  }
   const mount = document.createElement('div')
   mount.setAttribute('data-sandbox-root', '')
   root.append(mount)
@@ -146,13 +157,20 @@ function mountJsx(source: string, root: ShadowRoot, io?: SandboxIO) {
   const reactRoot = createRoot(mount)
   roots.set(root, reactRoot)
   flushSync(() => {
-    reactRoot.render(React.createElement(Component, { css: hostThemeCss() }))
+    reactRoot.render(
+      React.createElement(RenderBoundary, {
+        label: 'page-sandbox',
+        children: React.createElement(Component as React.ComponentType<{ css: string }>, { css: hostThemeCss() }),
+      }),
+    )
   })
 }
 
 export function unmountSandbox(root: ShadowRoot | null) {
   if (!root) return
   ;(root as ShadowRoot & { __sandboxIoLive?: () => void }).__sandboxIoLive?.()
+  globalDisposers.get(root)?.()
+  globalDisposers.delete(root)
   roots.get(root)?.unmount()
   roots.delete(root)
   root.innerHTML = ''
@@ -160,6 +178,8 @@ export function unmountSandbox(root: ShadowRoot | null) {
 
 export function mountSandbox(root: ShadowRoot, source: string, io?: SandboxIO): SandboxCompileResult {
   const text = String(source ?? '')
+  globalDisposers.get(root)?.()
+  globalDisposers.delete(root)
   roots.get(root)?.unmount()
   roots.delete(root)
   root.innerHTML = ''

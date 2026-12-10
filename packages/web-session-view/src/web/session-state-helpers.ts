@@ -420,17 +420,245 @@ export function latestPersistedSessionSeq(events: readonly SessionEvent[]): numb
   return undefined
 }
 
-/** 将服务端返回的增量事件（seq > afterSeq）并入本地事件列表，自动替换过期的流式预览与乐观用户消息。 */
+/** 将服务端返回的增量事件（seq > afterSeq）O(N+M) 单趟并入本地事件列表，自动替换过期的流式预览与乐观用户消息。 */
 export function mergeIncrementalSessionEvents(
   existing: readonly SessionEvent[],
   incoming: readonly SessionEvent[],
 ): SessionEvent[] {
   if (!incoming.length) return existing as SessionEvent[]
-  let merged: SessionEvent[] = existing.slice()
-  for (let i = 0; i < incoming.length; i += 1) {
-    merged = applySessionEvent(merged, incoming[i]!)
+  // Small batches can still use the fast path, while large batches avoid O(N*M) array copies.
+  if (incoming.length <= 2) {
+    let merged: SessionEvent[] = existing.slice()
+    for (let i = 0; i < incoming.length; i += 1) {
+      merged = applySessionEvent(merged, incoming[i]!)
+    }
+    return merged
   }
-  return merged
+
+  // Mutable working array with O(1) lookup indices to eliminate O(N*M) slice/filter/scan storms
+  const list: Array<SessionEvent | null> = existing.slice()
+  const seqIndex = new Map<number, number>()
+  const toolCallById = new Map<string, number>()
+  const toolResultById = new Map<string, number>()
+  const contentEditsByTurn = new Map<number, number>()
+  const optimisticUsers: number[] = []
+  const partialTools: number[] = []
+  const transientChunks: number[] = []
+  let lastLiveIdx = list.length - 1
+  let needsSort = false
+
+  const trackEntry = (idx: number, item: SessionEvent) => {
+    seqIndex.set(item.seq, idx)
+    if (item.type === 'tool/call') {
+      toolCallById.set(item.id, idx)
+      if (item.partial) partialTools.push(idx)
+    } else if (item.type === 'tool/result') {
+      toolResultById.set(item.id, idx)
+    } else if (item.type === 'content/edits') {
+      contentEditsByTurn.set(item.turn, idx)
+    } else if (item.type === 'user/message' && item.seq < 0) {
+      optimisticUsers.push(idx)
+    } else if (item.type === 'assistant/chunk' && item.seq < 0 && item.channel !== 'reasoning') {
+      transientChunks.push(idx)
+    }
+  }
+
+  for (let i = 0; i < list.length; i += 1) {
+    trackEntry(i, list[i]!)
+  }
+
+  const findLastLive = (): SessionEvent | undefined => {
+    while (lastLiveIdx >= 0 && list[lastLiveIdx] === null) {
+      lastLiveIdx -= 1
+    }
+    return lastLiveIdx >= 0 ? list[lastLiveIdx]! : undefined
+  }
+
+  const removeAt = (idx: number) => {
+    const item = list[idx]
+    if (!item) return
+    list[idx] = null
+    if (seqIndex.get(item.seq) === idx) seqIndex.delete(item.seq)
+    if (item.type === 'tool/call' && toolCallById.get(item.id) === idx) toolCallById.delete(item.id)
+    else if (item.type === 'tool/result' && toolResultById.get(item.id) === idx) toolResultById.delete(item.id)
+    else if (item.type === 'content/edits' && contentEditsByTurn.get(item.turn) === idx) contentEditsByTurn.delete(item.turn)
+  }
+
+  for (let i = 0; i < incoming.length; i += 1) {
+    const rawEvent = incoming[i]!
+    // Hydrate delta events in O(1)
+    let event: SessionEvent = rawEvent
+    if (rawEvent.type === 'tool/call' && typeof rawEvent.argumentsDelta === 'string') {
+      const prevIdx = seqIndex.get(rawEvent.seq) ?? toolCallById.get(rawEvent.id)
+      const prev = prevIdx !== undefined ? list[prevIdx] : undefined
+      const prevArgs = prev?.type === 'tool/call' ? prev.arguments : ''
+      const { argumentsDelta, ...rest } = rawEvent
+      event = { ...rest, arguments: prevArgs + argumentsDelta }
+    } else if (rawEvent.type === 'tool/result' && typeof rawEvent.detailDelta === 'string') {
+      const prevIdx = seqIndex.get(rawEvent.seq) ?? toolResultById.get(rawEvent.id)
+      const prev = prevIdx !== undefined ? list[prevIdx] : undefined
+      const prevDetail = prev?.type === 'tool/result' ? prev.detail : ''
+      const { detailDelta, ...rest } = rawEvent
+      event = { ...rest, detail: prevDetail + detailDelta }
+    }
+
+    const dropPartialTools =
+      event.type === 'step/end' ||
+      event.type === 'turn/end' ||
+      (event.type === 'assistant/message' && !event.tool_calls?.length)
+    const dropTransientTextChunks =
+      event.type === 'assistant/message' || event.type === 'turn/end'
+
+    if (dropPartialTools && partialTools.length > 0) {
+      for (let k = 0; k < partialTools.length; k += 1) {
+        const idx = partialTools[k]!
+        const item = list[idx]
+        if (item && item.type === 'tool/call' && item.partial) removeAt(idx)
+      }
+      partialTools.length = 0
+    }
+    if (dropTransientTextChunks && transientChunks.length > 0) {
+      for (let k = 0; k < transientChunks.length; k += 1) {
+        const idx = transientChunks[k]!
+        const item = list[idx]
+        if (item && item.type === 'assistant/chunk' && item.seq < 0 && item.channel !== 'reasoning') {
+          removeAt(idx)
+        }
+      }
+      transientChunks.length = 0
+    }
+    if (event.type === 'user/message' && optimisticUsers.length > 0) {
+      for (let k = optimisticUsers.length - 1; k >= 0; k -= 1) {
+        const idx = optimisticUsers[k]!
+        const item = list[idx]
+        if (!item) {
+          optimisticUsers.splice(k, 1)
+          continue
+        }
+        if (item.type === 'user/message' && item.seq < 0 && matchesOptimisticUserMessage(item, event)) {
+          removeAt(idx)
+          optimisticUsers.splice(k, 1)
+        }
+      }
+    }
+
+    // Upsert into mutable working array
+    if (event.type === 'assistant/chunk') {
+      const last = findLastLive()
+      if (last?.type === 'assistant/chunk' && (last.channel === 'reasoning') === (event.channel === 'reasoning')) {
+        if (last.seq === event.seq) continue
+        list[lastLiveIdx] = { ...last, text: last.text + event.text, ts: event.ts }
+        continue
+      }
+      if (!last || (last.seq >= 0 && (event.seq < 0 || event.seq > last.seq))) {
+        const idx = list.length
+        list.push(event)
+        lastLiveIdx = idx
+        trackEntry(idx, event)
+        continue
+      }
+    }
+
+    if (event.type === 'content/edits') {
+      const idx = contentEditsByTurn.get(event.turn)
+      const prev = idx !== undefined ? list[idx] : undefined
+      if (idx !== undefined && prev?.type === 'content/edits') {
+        list[idx] = { ...prev, files: mergeContentEditFiles(prev.files, event.files), ts: event.ts }
+        continue
+      }
+    }
+
+    if (event.type === 'tool/call') {
+      const idx = toolCallById.get(event.id)
+      const prev = idx !== undefined ? list[idx] : undefined
+      if (idx !== undefined && prev?.type === 'tool/call') {
+        const promoted = (prev.seq < 0 || Boolean(prev.partial)) && event.seq >= 0 && !event.partial
+        const nextItem: Extract<SessionEvent, { type: 'tool/call' }> = {
+          ...prev,
+          name: event.name || prev.name,
+          arguments: event.arguments,
+          ts: event.ts,
+          seq: promoted ? event.seq : prev.seq,
+          ...(event.partial && !promoted ? { partial: true } : { partial: undefined }),
+        }
+        if (promoted && seqIndex.get(prev.seq) === idx) seqIndex.delete(prev.seq)
+        list[idx] = nextItem
+        seqIndex.set(nextItem.seq, idx)
+        if (promoted) needsSort = true
+        continue
+      }
+    }
+
+    if (event.type === 'tool/result') {
+      const idx = toolResultById.get(event.id)
+      const prev = idx !== undefined ? list[idx] : undefined
+      if (idx !== undefined && prev?.type === 'tool/result') {
+        list[idx] = {
+          ...prev,
+          name: event.name || prev.name,
+          ok: event.ok,
+          detail: event.detail,
+          ts: event.ts,
+          seq: prev.seq,
+          ...(event.partial ? { partial: true } : { partial: undefined }),
+        }
+        continue
+      }
+    }
+
+    if (event.type === 'assistant/message') {
+      const last = findLastLive()
+      if (last?.type === 'assistant/chunk' && last.channel !== 'reasoning') {
+        removeAt(lastLiveIdx)
+        list[lastLiveIdx] = event
+        trackEntry(lastLiveIdx, event)
+        continue
+      }
+    }
+
+    const tail = findLastLive()
+    if (!tail || (tail.seq >= 0 && event.seq >= 0 && event.seq > tail.seq)) {
+      const idx = list.length
+      list.push(event)
+      lastLiveIdx = idx
+      trackEntry(idx, event)
+      continue
+    }
+
+    const existingSeqIdx = seqIndex.get(event.seq)
+    if (existingSeqIdx !== undefined) {
+      const cur = list[existingSeqIdx]
+      if (cur && event.type === 'content/edits' && cur.type === 'content/edits') {
+        list[existingSeqIdx] = { ...cur, files: mergeContentEditFiles(cur.files, event.files), ts: event.ts }
+      } else if (cur && event.type === 'tool/call' && cur.type === 'tool/call') {
+        list[existingSeqIdx] = { ...cur, name: event.name || cur.name, arguments: event.arguments, ts: event.ts }
+      } else if (cur && event.type === 'tool/result' && cur.type === 'tool/result') {
+        list[existingSeqIdx] = {
+          ...cur,
+          name: event.name || cur.name,
+          ok: event.ok,
+          detail: event.detail,
+          ts: event.ts,
+          ...(event.partial ? { partial: true } : { partial: undefined }),
+        }
+      }
+      continue
+    }
+
+    const idx = list.length
+    list.push(event)
+    lastLiveIdx = idx
+    trackEntry(idx, event)
+    needsSort = true
+  }
+
+  const out: SessionEvent[] = []
+  for (let i = 0; i < list.length; i += 1) {
+    const item = list[i]
+    if (item !== null && item !== undefined) out.push(item)
+  }
+  if (needsSort) out.sort(compareSessionEvents)
+  return out
 }
 
 export function upsertEvent(events: SessionEvent[], event: SessionEvent): SessionEvent[] {

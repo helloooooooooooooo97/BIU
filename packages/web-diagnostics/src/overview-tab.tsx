@@ -66,8 +66,19 @@ export function DiagnosticsOverviewTab({ snapshot }: { snapshot: DiagnosticsSnap
   const { runtime, timeseries, http, ws, sqlite, agentAndRuntime, rum, outbound, diagnosticsInsights } = snapshot
   const latestPoint = timeseries.length > 0 ? timeseries[timeseries.length - 1] : null
   const timestamps = timeseries.map((pt) => pt.ts)
-  const totalWalBytes = runtime.dbFiles.biuWalBytes + runtime.dbFiles.eventsWalBytes
+  const totalWalBytes =
+    runtime.dbFiles.biuWalBytes + runtime.dbFiles.eventsWalBytes + (runtime.dbFiles.workspaceWalBytes ?? 0)
   const elTone = lagTone(runtime.eventLoop.p95Ms)
+  const elu = runtime.eventLoop.utilization
+  const procHealth = runtime.processHealth
+  const activeResources = runtime.activeResources
+  const hasProcessAlerts = Boolean(
+    procHealth &&
+      (procHealth.unhandledRejections > 0 ||
+        procHealth.uncaughtExceptions > 0 ||
+        procHealth.warnings > 0 ||
+        procHealth.maxListenersWarnings > 0),
+  )
   const sortedRoutes = sortHttpRoutes(http.routes)
   const gcKinds = Object.entries(runtime.gc.byKind)
   const rumTotalSamples = rum?.totalSamples ?? 0
@@ -143,13 +154,30 @@ export function DiagnosticsOverviewTab({ snapshot }: { snapshot: DiagnosticsSnap
               libuv <strong>{formatMs(runtime.libuvQueueMs.latest)}</strong> (P95{' '}
               {formatMs(runtime.libuvQueueMs.p95)} / Max {formatMs(runtime.libuvQueueMs.max)})
             </span>
+            {typeof elu === 'number' && Number.isFinite(elu) ? (
+              <span data-testid="diag-elu-stat">
+                {t('overview.elUtilization')} <strong>{formatPercent(elu)}</strong>
+              </span>
+            ) : null}
+            {activeResources ? (
+              <span data-testid="diag-active-handles-stat">
+                {t('overview.activeHandles')} <strong>{formatCount(activeResources.total)}</strong>
+              </span>
+            ) : null}
           </div>
         </div>
 
         <div className="biu-diag-card">
           <div className="biu-diag-card-head">
             <span className="biu-diag-card-label">{t('overview.memCardTitle')}</span>
-            <span className="biu-diag-tag">{t('overview.gcCountTag', { count: formatCount(runtime.gc.count) })}</span>
+            <div className="biu-diag-controls">
+              {hasProcessAlerts && procHealth ? (
+                <span className="biu-diag-tag is-danger" data-testid="diag-process-health-badge">
+                  {t('overview.processHealthAlert')}: {formatCount(procHealth.unhandledRejections + procHealth.uncaughtExceptions)} / {formatCount(procHealth.warnings)}
+                </span>
+              ) : null}
+              <span className="biu-diag-tag">{t('overview.gcCountTag', { count: formatCount(runtime.gc.count) })}</span>
+            </div>
           </div>
           <div className="biu-diag-kpi-val">{formatBytes(runtime.memory.rssBytes)}</div>
           <div className="biu-diag-kpi-sub">
@@ -157,6 +185,15 @@ export function DiagnosticsOverviewTab({ snapshot }: { snapshot: DiagnosticsSnap
               Heap <strong>{formatBytes(runtime.memory.heapUsedBytes)}</strong> /{' '}
               {formatBytes(runtime.memory.heapTotalBytes)}
             </span>
+            {typeof runtime.memory.heapGrowthMbPerMin === 'number' ? (
+              <span data-testid="diag-heap-slope-stat">
+                {t('overview.heapSlope')}{' '}
+                <strong>
+                  {runtime.memory.heapGrowthMbPerMin >= 0 ? '+' : ''}
+                  {runtime.memory.heapGrowthMbPerMin.toFixed(1)} MB/m
+                </strong>
+              </span>
+            ) : null}
             <span>
               WAL <strong>{formatBytes(totalWalBytes)}</strong>
             </span>
@@ -247,6 +284,16 @@ export function DiagnosticsOverviewTab({ snapshot }: { snapshot: DiagnosticsSnap
             <span>
               {t('overview.totalLabel')} <strong>{formatCount(http.totalRequests)}</strong>
             </span>
+            {(http.sseConnections ?? 0) > 0 ? (
+              <span data-testid="diag-http-sse-stat">
+                {t('overview.httpSse')} <strong>{formatCount(http.sseConnections)}</strong>
+              </span>
+            ) : null}
+            {(http.stuckInFlightCount ?? 0) > 0 ? (
+              <span data-testid="diag-http-stuck-stat">
+                {t('overview.httpStuck')} <strong>{formatCount(http.stuckInFlightCount)}</strong>
+              </span>
+            ) : null}
           </div>
         </div>
 
@@ -411,6 +458,15 @@ export function DiagnosticsOverviewTab({ snapshot }: { snapshot: DiagnosticsSnap
                         .join(' · ')}
                 </span>
               </div>
+              {agentAndRuntime.lsp ? (
+                <div className="biu-diag-kv" data-testid="diag-lsp-kv">
+                  <span className="biu-diag-kv-key">{t('overview.lspLabel')}</span>
+                  <span className="biu-diag-kv-val">
+                    {formatCount(agentAndRuntime.lsp.activeProcesses)} / {formatCount(agentAndRuntime.lsp.sessions)} /{' '}
+                    {formatCount(agentAndRuntime.lsp.pendingRpc)}
+                  </span>
+                </div>
+              ) : null}
             </div>
           </div>
         </div>

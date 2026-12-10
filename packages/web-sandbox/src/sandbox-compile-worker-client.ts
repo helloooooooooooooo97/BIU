@@ -1,6 +1,7 @@
 import * as Comlink from 'comlink'
 import { startTransition, useEffect, useState } from 'react'
 import { BoundedMap, registerWorkspaceCache } from '@biu/web-client/cache'
+import { reportClientError } from '@biu/web-client/event-log'
 import type { HostSlot } from './sandbox-syntax.ts'
 import type { SandboxCompileWorkerApi } from './sandbox-compile.worker.ts'
 import {
@@ -9,10 +10,13 @@ import {
 } from './sandbox-runtime.ts'
 
 const MAX_COMPILE_CACHE = 64
+const WORKER_COMPILE_TIMEOUT_MS = 8_000
 const compileCache = new BoundedMap<string, HostCompileResult>(MAX_COMPILE_CACHE)
+const inflightCompiles = new BoundedMap<string, Promise<HostCompileResult>>(MAX_COMPILE_CACHE)
 
 registerWorkspaceCache('sandbox-compile-cache', () => {
   compileCache.clear()
+  inflightCompiles.clear()
 })
 
 export type SandboxWorkerEndpoint = Comlink.Endpoint & {
@@ -91,6 +95,7 @@ function releaseWorker(err?: Error) {
 export function setSandboxWorkerFactoryForTest(factory: (() => SandboxWorkerEndpoint) | null) {
   releaseWorker(new Error('worker reset'))
   compileCache.clear()
+  inflightCompiles.clear()
   workerDisabled = false
   workerFactory = factory
 }
@@ -140,35 +145,58 @@ export async function compileHostSourceAsync(
   const hit = compileCache.get(key)
   if (hit) return hit
 
-  const fallback = async (): Promise<HostCompileResult> => {
-    const compile = await loadMainThreadCompiler()
-    const res = compile(source, slot)
-    compileCache.set(key, res)
-    return res
-  }
+  const existing = inflightCompiles.get(key)
+  if (existing) return existing
 
-  const handle = getWorker()
-  if (!handle) return fallback()
-
-  try {
-    const msg = await Promise.race([handle.api.compile(source, slot), handle.errorSignal])
-    let res: HostCompileResult
-    if (!msg.ok) {
-      res = { ok: false, error: msg.error }
-    } else {
-      try {
-        const factory = buildSandboxFactory(msg.code)
-        res = { ok: true, code: msg.code, factory }
-      } catch (error) {
-        res = { ok: false, error: error instanceof Error ? error.message : String(error) }
-      }
+  const task = (async (): Promise<HostCompileResult> => {
+    const fallback = async (): Promise<HostCompileResult> => {
+      const compile = await loadMainThreadCompiler()
+      const res = compile(source, slot)
+      compileCache.set(key, res)
+      return res
     }
-    compileCache.set(key, res)
-    return res
-  } catch {
-    workerDisabled = true
-    releaseWorker()
-    return fallback()
+
+    const handle = getWorker()
+    if (!handle) return fallback()
+
+    let timeoutId: ReturnType<typeof setTimeout> | null = null
+    try {
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timeoutId = setTimeout(() => reject(new Error('sandbox compile worker timed out')), WORKER_COMPILE_TIMEOUT_MS)
+      })
+      const msg = await Promise.race([handle.api.compile(source, slot), handle.errorSignal, timeoutPromise])
+      let res: HostCompileResult
+      if (!msg.ok) {
+        res = { ok: false, error: msg.error }
+      } else {
+        try {
+          const factory = buildSandboxFactory(msg.code)
+          res = { ok: true, code: msg.code, factory }
+        } catch (error) {
+          res = { ok: false, error: error instanceof Error ? error.message : String(error) }
+        }
+      }
+      compileCache.set(key, res)
+      return res
+    } catch (error) {
+      reportClientError({
+        level: 'warn',
+        source: 'sandbox-worker',
+        message: `Sandbox compile worker fallback: ${error instanceof Error ? error.message : String(error)}`,
+      })
+      workerDisabled = true
+      releaseWorker()
+      return fallback()
+    } finally {
+      if (timeoutId !== null) clearTimeout(timeoutId)
+    }
+  })()
+
+  inflightCompiles.set(key, task)
+  try {
+    return await task
+  } finally {
+    if (inflightCompiles.get(key) === task) inflightCompiles.delete(key)
   }
 }
 
@@ -203,12 +231,22 @@ export function useCompiledHostSource(source: string, slot: HostSlot = 'Block'):
       return
     }
     let cancelled = false
-    void compileHostSourceAsync(source, slot).then((res) => {
-      if (cancelled) return
-      startTransition(() => {
-        setState({ key: currentKey, result: res })
+    void compileHostSourceAsync(source, slot)
+      .then((res) => {
+        if (cancelled) return
+        startTransition(() => {
+          setState({ key: currentKey, result: res })
+        })
       })
-    })
+      .catch((error) => {
+        if (cancelled) return
+        startTransition(() => {
+          setState({
+            key: currentKey,
+            result: { ok: false, error: error instanceof Error ? error.message : String(error) },
+          })
+        })
+      })
     return () => {
       cancelled = true
     }

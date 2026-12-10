@@ -1,26 +1,30 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 
 const MAX_CONTEXT_LABEL_LEN = 80
+const MAX_ACTIVE_TASK_LABELS = 256
+const OVERFLOW_TASK_LABEL = '__other__'
 
 const obsContextAls = new AsyncLocalStorage<string>()
 const activeTaskCounts = new Map<string, number>()
 
 function normalizeContextLabel(label: string): string {
-  return String(label ?? '')
-    .trim()
-    .slice(0, MAX_CONTEXT_LABEL_LEN)
+  const raw = String(label ?? '')
+  const bounded = raw.length > MAX_CONTEXT_LABEL_LEN * 2 ? raw.slice(0, MAX_CONTEXT_LABEL_LEN * 2) : raw
+  return bounded.trim().slice(0, MAX_CONTEXT_LABEL_LEN)
 }
 
-function incrementActiveTask(label: string): void {
-  activeTaskCounts.set(label, (activeTaskCounts.get(label) ?? 0) + 1)
+function incrementActiveTask(label: string): string {
+  const key = activeTaskCounts.has(label) || activeTaskCounts.size < MAX_ACTIVE_TASK_LABELS ? label : OVERFLOW_TASK_LABEL
+  activeTaskCounts.set(key, (activeTaskCounts.get(key) ?? 0) + 1)
+  return key
 }
 
-function decrementActiveTask(label: string): void {
-  const next = (activeTaskCounts.get(label) ?? 0) - 1
+function decrementActiveTask(key: string): void {
+  const next = (activeTaskCounts.get(key) ?? 0) - 1
   if (next <= 0) {
-    activeTaskCounts.delete(label)
+    activeTaskCounts.delete(key)
   } else {
-    activeTaskCounts.set(label, next)
+    activeTaskCounts.set(key, next)
   }
 }
 
@@ -32,20 +36,20 @@ export function runWithObsContext<T>(label: string, fn: () => T): T {
   const clean = normalizeContextLabel(label)
   if (!clean) return fn()
 
-  incrementActiveTask(clean)
+  const trackedKey = incrementActiveTask(clean)
   let isAsync = false
   try {
     const result = obsContextAls.run(clean, fn)
     if (result && typeof (result as unknown as PromiseLike<unknown>).then === 'function') {
       isAsync = true
       return (result as unknown as Promise<unknown>).finally(() => {
-        decrementActiveTask(clean)
+        decrementActiveTask(trackedKey)
       }) as unknown as T
     }
     return result
   } finally {
     if (!isAsync) {
-      decrementActiveTask(clean)
+      decrementActiveTask(trackedKey)
     }
   }
 }

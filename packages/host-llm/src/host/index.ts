@@ -1,7 +1,7 @@
 import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
 import { Service, type Context } from 'cordis'
-import { getObservabilityPort } from '@biu/host-runtime/ports'
+import { getObservabilityPort, type ObservabilityPort } from '@biu/host-runtime/ports'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { createAnthropic } from '@ai-sdk/anthropic'
 import { createDeepSeek } from '@ai-sdk/deepseek'
@@ -372,6 +372,7 @@ export async function probeLlmConnection(
       const count = Array.isArray(body.data) ? body.data.length : 0
       return { ok: true, latencyMs, detail: count > 0 ? `GET /models · ${count} 个模型 · ${latencyMs}ms` : `GET /models · ${latencyMs}ms` }
     }
+    void listRes.body?.cancel().catch(() => undefined)
     try {
       return await probeGenerate(config.model || 'gpt-4o-mini', 'chat/completions')
     } catch (error) {
@@ -521,13 +522,19 @@ function toLlmUsage(usage: LanguageModelUsage | undefined): LlmUsage | undefined
   }
 }
 
-function parseImageUrl(url: string): { kind: 'base64'; mediaType: string; data: string } | { kind: 'url'; url: string } | null {
+function parseImageUrl(url: string): { kind: 'base64'; mediaType: string; data: string } | { kind: 'url'; url: URL } | null {
   const data = IMAGE_DATA_URL_PARTS.exec(url)
   if (data) {
     const mediaType = data[1]!.toLowerCase() === 'image/jpg' ? 'image/jpeg' : data[1]!.toLowerCase()
     return { kind: 'base64', mediaType, data: data[2]!.replace(/\s+/g, '') }
   }
-  return /^https?:\/\//i.test(url) ? { kind: 'url', url } : null
+  if (!/^https?:\/\//i.test(url)) return null
+  try {
+    const parsed = new URL(url)
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? { kind: 'url', url: parsed } : null
+  } catch {
+    return null
+  }
 }
 
 function toSdkUserContent(content: LlmMessageContent | undefined): string | Array<TextPart | FilePart> {
@@ -536,7 +543,7 @@ function toSdkUserContent(content: LlmMessageContent | undefined): string | Arra
     if (part.type === 'text') return [{ type: 'text', text: part.text }]
     const p = parseImageUrl(part.image_url.url)
     return p?.kind === 'base64' ? [{ type: 'file', data: p.data, mediaType: p.mediaType }]
-      : p?.kind === 'url' ? [{ type: 'file', data: new URL(p.url), mediaType: 'image/*' }] : []
+      : p?.kind === 'url' ? [{ type: 'file', data: p.url, mediaType: 'image/*' }] : []
   })
   return parts.length ? parts : ''
 }
@@ -548,7 +555,7 @@ function toSdkToolResultOutput(content: LlmMessageContent | undefined, protocol:
     if (part.type === 'text') return part.text ? [{ type: 'text', text: part.text }] : []
     const p = parseImageUrl(part.image_url.url)
     return p?.kind === 'base64' ? [{ type: 'file', data: { type: 'data', data: p.data }, mediaType: p.mediaType }]
-      : p?.kind === 'url' ? [{ type: 'file', data: { type: 'url', url: new URL(p.url) }, mediaType: 'image/*' }] : []
+      : p?.kind === 'url' ? [{ type: 'file', data: { type: 'url', url: p.url }, mediaType: 'image/*' }] : []
   })
   return items.length ? { type: 'content', value: items } : { type: 'text', value: '' }
 }
@@ -723,8 +730,41 @@ export async function chatWithModel(
 }
 
 export class LlmService extends Service {
+  private inFlight = 0
+
   constructor(ctx: Context) {
     super(ctx, 'llm')
+    let attachedObs: ObservabilityPort | undefined
+    let detachObs: (() => void) | undefined
+    const bindObs = (obs: ObservabilityPort | undefined) => {
+      if (!obs || obs === attachedObs) return
+      detachObs?.()
+      attachedObs = obs
+      detachObs = obs.registerGauge('llm', () => ({ inFlight: this.inFlight }))
+    }
+    ctx.effect(() => {
+      bindObs(getObservabilityPort(ctx))
+      return () => {
+        detachObs?.()
+        detachObs = undefined
+        attachedObs = undefined
+      }
+    }, 'llm.observability')
+    ctx.inject(['observability'], (obsCtx) => {
+      const obs = getObservabilityPort(obsCtx)
+      bindObs(obs)
+      return () => {
+        if (attachedObs === obs) {
+          detachObs?.()
+          detachObs = undefined
+          attachedObs = undefined
+        }
+      }
+    })
+  }
+
+  get inFlightCount(): number {
+    return this.inFlight
   }
 
   forConfig(config: LlmConfig): LlmClient {
@@ -746,6 +786,7 @@ export class LlmService extends Service {
         const model = createSdkModel(config, modelId, createFirstByteFetch(firstByteTimeoutMs))
 
         ctx.emit('llm/request', { model: config.model, provider: config.provider })
+        this.inFlight += 1
         try {
           const reply = await chatWithModel(model, messages, {
             protocol,
@@ -773,6 +814,8 @@ export class LlmService extends Service {
             ...(isTimeout ? { timeout: true } : {}),
           })
           throw error
+        } finally {
+          this.inFlight = Math.max(0, this.inFlight - 1)
         }
       },
     }

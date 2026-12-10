@@ -459,11 +459,16 @@ export function WorkbenchSplitDividers({
   onResizeEnd?: (branchId?: string, ratio?: number) => void
 }) {
   const t = useT('shell')
+  const activeResizeCleanupRef = useRef<(() => void) | null>(null)
+  useEffect(() => () => {
+    activeResizeCleanupRef.current?.()
+  }, [])
   const startResize = (divider: SplitDividerLayout) => (event: React.PointerEvent<HTMLDivElement>) => {
     event.preventDefault()
     event.stopPropagation()
     const el = stageRef.current
     if (!el) return
+    activeResizeCleanupRef.current?.()
     const rect = el.getBoundingClientRect()
     const isRow = divider.direction === 'row'
     const branchStart = isRow
@@ -481,8 +486,10 @@ export function WorkbenchSplitDividers({
     let raf = 0
     let lastRatio = DEFAULT_SPLIT_RATIO
     let hasMoved = false
+    let cleaned = false
     const applyLive = () => {
       raf = 0
+      if (cleaned) return
       if (onRatioLive) onRatioLive(divider.branchId, lastRatio)
       else onRatioChange(divider.branchId, lastRatio)
     }
@@ -496,7 +503,10 @@ export function WorkbenchSplitDividers({
         raf = requestAnimationFrame(applyLive)
       }
     }
-    const onUp = () => {
+    const teardown = () => {
+      if (cleaned) return
+      cleaned = true
+      if (activeResizeCleanupRef.current === teardown) activeResizeCleanupRef.current = null
       if (raf && typeof cancelAnimationFrame === 'function') {
         cancelAnimationFrame(raf)
         raf = 0
@@ -506,6 +516,9 @@ export function WorkbenchSplitDividers({
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
       window.removeEventListener('pointercancel', onUp)
+    }
+    const onUp = () => {
+      teardown()
       if (hasMoved) {
         if (onResizeEnd) onResizeEnd(divider.branchId, lastRatio)
         else onRatioChange(divider.branchId, lastRatio)
@@ -513,6 +526,7 @@ export function WorkbenchSplitDividers({
         onResizeEnd?.()
       }
     }
+    activeResizeCleanupRef.current = teardown
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
     window.addEventListener('pointercancel', onUp)

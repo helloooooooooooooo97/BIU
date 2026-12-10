@@ -11,7 +11,7 @@ import { CollabError } from './store.ts'
 import type { AccountService } from './account-service.ts'
 import { authRateLimitMax, checkAuthRateLimit, clientIp, MemoryRateLimiter } from './rate-limit.ts'
 import { decodeBase64AvatarDataUrl, toAccountAvatarUrl } from './avatar-url.ts'
-import { bearer, fail } from './route-helpers.ts'
+import { asJsonObject, bearer, fail } from './route-helpers.ts'
 import { buildAccountCookie, isSecureAccountCookie, rememberLogin, type AccountRouteKit } from './route-kit.ts'
 
 export function registerAuthRoutes(ctx: Context, account: AccountService, kit: AccountRouteKit) {
@@ -68,6 +68,7 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
   )
 
   const authLimiter = new MemoryRateLimiter()
+  account.setAuthRateLimiterStatsProvider(() => authLimiter.getStats())
   const enforceAuthRateLimit = async (
     route: RouteContext,
     action: 'login' | 'register' | 'password',
@@ -222,10 +223,11 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
   })
 
   authedRoute('POST', '/api/account/mcp/credentials', async (route, me) => {
-    const body = (await route.json()) as { workspaceId?: string; allowedTools?: unknown; expiresInHours?: unknown }
+    const body = asJsonObject<{ workspaceId?: string; allowedTools?: unknown; expiresInHours?: unknown }>(await route.json())
     const workspaceId = String(body.workspaceId ?? '').trim()
     if (!workspaceId) throw new CollabError('需要空间', 400)
-    const hours = Math.min(24 * 365, Math.max(1, Number(body.expiresInHours ?? 24 * 90)))
+    const rawHours = Number(body.expiresInHours ?? 24 * 90)
+    const hours = Math.min(24 * 365, Math.max(1, Number.isFinite(rawHours) ? rawHours : 24 * 90))
     const allowedTools = Array.isArray(body.allowedTools) ? body.allowedTools.map(String) : []
     route.send(
       201,
@@ -375,12 +377,12 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
   })
 
   authedRoute('POST', '/api/account/starred', async (route, me) => {
-    const body = (await route.json()) as {
+    const body = asJsonObject<{
       starredViews?: unknown
       starredRecords?: unknown
       pinnedAgents?: unknown
       viewOrder?: unknown
-    }
+    }>(await route.json())
     const saved = account.store.saveWorkspacePrefs(me.id, body)
     route.send(200, {
       workspaceId: saved.workspaceId,

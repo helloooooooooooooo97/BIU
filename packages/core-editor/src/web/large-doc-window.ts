@@ -49,43 +49,57 @@ export function isLargeDoc(
   return Boolean(doc && Array.isArray(doc.content) && doc.content.length > threshold)
 }
 
-function estimateInlineTextLength(node: EditorNode): number {
+const MAX_TREE_DEPTH = 64
+const CYCLE_CHECK_DEPTH = 8
+const blockHeightCache = new WeakMap<EditorNode, number>()
+
+function estimateInlineTextLength(node: EditorNode | null | undefined, depth = 0, seen?: WeakSet<object>): number {
+  if (!node || typeof node !== 'object' || depth > MAX_TREE_DEPTH) return 0
+  let visited = seen
+  if (depth >= CYCLE_CHECK_DEPTH) {
+    visited ??= new WeakSet<object>()
+    if (visited.has(node)) return 0
+    visited.add(node)
+  }
   let len = 0
   if (typeof node.text === 'string') len += node.text.length
   if (Array.isArray(node.content)) {
     for (let i = 0; i < node.content.length; i += 1) {
       const child = node.content[i]
-      if (child) len += estimateInlineTextLength(child)
+      if (child) len += estimateInlineTextLength(child, depth + 1, visited)
     }
   }
   return len
 }
 
 export function estimateEditorBlockHeight(node: EditorNode | undefined): number {
-  if (!node) return 34
+  if (!node || typeof node !== 'object') return 34
+  const cached = blockHeightCache.get(node)
+  if (cached !== undefined) return cached
+  let height: number
   const type = node.type
   if (type === 'heading') {
     const level = Number((node.attrs as { level?: unknown } | undefined)?.level) || 2
-    if (level <= 1) return 52
-    if (level === 2) return 44
-    return 38
-  }
-  if (type === 'pageBlock' || type === 'editorBlock' || type === 'codeBlock') return 160
-  if (type === 'horizontalRule') return 24
-  if (type === 'table') {
+    height = level <= 1 ? 52 : level === 2 ? 44 : 38
+  } else if (type === 'pageBlock' || type === 'editorBlock' || type === 'codeBlock') {
+    height = 160
+  } else if (type === 'horizontalRule') {
+    height = 24
+  } else if (type === 'table') {
     const rows = Array.isArray(node.content) ? node.content.length : 2
-    return Math.min(480, Math.max(80, rows * 40))
-  }
-  if (type === 'bulletList' || type === 'orderedList' || type === 'taskList') {
+    height = Math.min(480, Math.max(80, rows * 40))
+  } else if (type === 'bulletList' || type === 'orderedList' || type === 'taskList') {
     const items = Array.isArray(node.content) ? node.content.length : 1
-    return Math.max(36, items * 30)
-  }
-  if (type === 'blockquote') {
+    height = Math.max(36, items * 30)
+  } else if (type === 'blockquote') {
     const children = Array.isArray(node.content) ? node.content.length : 1
-    return Math.max(44, children * 34)
+    height = Math.max(44, children * 34)
+  } else {
+    const textLen = estimateInlineTextLength(node)
+    height = 34 + Math.floor(textLen / 90) * 24
   }
-  const textLen = estimateInlineTextLength(node)
-  return 34 + Math.floor(textLen / 90) * 24
+  blockHeightCache.set(node, height)
+  return height
 }
 
 export function computeWindowBounds(
@@ -214,7 +228,9 @@ export function mergeWindowSliceIntoFullDoc(
   const nextHeights = new Array<number>(nextContent.length)
   for (let i = 0; i < state.start; i += 1) nextHeights[i] = state.heights[i] ?? 34
   for (let i = 0; i < sliceNodes.length; i += 1) {
-    nextHeights[state.start + i] = estimateEditorBlockHeight(sliceNodes[i])
+    const prevIdx = state.start + i
+    const unchangedNode = i < oldSliceLen && prevContent[prevIdx] === sliceNodes[i]
+    nextHeights[prevIdx] = unchangedNode ? (state.heights[prevIdx] ?? 34) : estimateEditorBlockHeight(sliceNodes[i])
   }
   for (let i = state.end; i < state.heights.length; i += 1) {
     nextHeights[tailOffset + (i - state.end)] = state.heights[i] ?? 34
@@ -227,7 +243,7 @@ export function mergeWindowSliceIntoFullDoc(
     start: state.start,
     end: nextEnd,
     beforeHeight: state.beforeHeight,
-    afterHeight: sumRange(nextHeights, nextEnd, nextHeights.length),
+    afterHeight: state.afterHeight,
     totalBlocks: nextContent.length,
     heights: nextHeights,
   }
@@ -287,21 +303,55 @@ export function estimateBlockIndexAtOffset(state: LargeDocWindowState, offsetY: 
   return state.heights.length - 1
 }
 
+function subtreeContainsBlockId(
+  node: EditorNode | null | undefined,
+  blockId: string,
+  depth = 0,
+  seen?: WeakSet<object>,
+): boolean {
+  if (!node || typeof node !== 'object' || depth > MAX_TREE_DEPTH) return false
+  let visited = seen
+  if (depth >= CYCLE_CHECK_DEPTH) {
+    visited ??= new WeakSet<object>()
+    if (visited.has(node)) return false
+    visited.add(node)
+  }
+  if (editorNodeBlockId(node) === blockId) return true
+  if (Array.isArray(node.content)) {
+    for (let i = 0; i < node.content.length; i += 1) {
+      if (subtreeContainsBlockId(node.content[i], blockId, depth + 1, visited)) return true
+    }
+  }
+  return false
+}
+
 export function findBlockIndexById(doc: EditorDoc, blockId: string): number {
-  if (!blockId) return -1
+  if (!blockId || !Array.isArray(doc?.content)) return -1
   const content = doc.content
   for (let i = 0; i < content.length; i += 1) {
-    if (editorNodeBlockId(content[i]!) === blockId) return i
+    const child = content[i]
+    if (child && editorNodeBlockId(child) === blockId) return i
+  }
+  for (let i = 0; i < content.length; i += 1) {
+    const child = content[i]
+    if (child && Array.isArray(child.content) && subtreeContainsBlockId(child, blockId)) return i
   }
   return -1
 }
 
-function collectNodePlainText(node: EditorNode, out: string[]): void {
+function collectNodePlainText(node: EditorNode | null | undefined, out: string[], depth = 0, seen?: WeakSet<object>): void {
+  if (!node || typeof node !== 'object' || depth > MAX_TREE_DEPTH) return
+  let visited = seen
+  if (depth >= CYCLE_CHECK_DEPTH) {
+    visited ??= new WeakSet<object>()
+    if (visited.has(node)) return
+    visited.add(node)
+  }
   if (typeof node.text === 'string' && node.text) out.push(node.text)
   if (Array.isArray(node.content)) {
     for (let i = 0; i < node.content.length; i += 1) {
       const child = node.content[i]
-      if (child) collectNodePlainText(child, out)
+      if (child) collectNodePlainText(child, out, depth + 1, visited)
     }
   }
 }
@@ -311,13 +361,15 @@ export function findBlocksMatchingQuery(
   rawQuery: string,
 ): Array<{ blockIndex: number; blockId: string; count: number }> {
   const needle = rawQuery.trim().toLowerCase()
-  if (!needle) return []
+  if (!needle || !Array.isArray(doc?.content)) return []
   const matches: Array<{ blockIndex: number; blockId: string; count: number }> = []
   const content = doc.content
   const parts: string[] = []
   for (let i = 0; i < content.length; i += 1) {
+    const node = content[i]
+    if (!node || typeof node !== 'object') continue
     parts.length = 0
-    collectNodePlainText(content[i]!, parts)
+    collectNodePlainText(node, parts)
     if (!parts.length) continue
     const haystack = parts.join(' ').toLowerCase()
     let pos = haystack.indexOf(needle)
@@ -327,7 +379,7 @@ export function findBlocksMatchingQuery(
       count += 1
       pos = haystack.indexOf(needle, pos + needle.length)
     }
-    matches.push({ blockIndex: i, blockId: editorNodeBlockId(content[i]!), count })
+    matches.push({ blockIndex: i, blockId: editorNodeBlockId(node), count })
   }
   return matches
 }
@@ -353,13 +405,25 @@ export function createLargeDocHistory(): LargeDocHistoryState {
   return { undoStack: [], redoStack: [] }
 }
 
-function areJsonValuesEqual(a: unknown, b: unknown): boolean {
+function areJsonValuesEqual(a: unknown, b: unknown, depth = 0, seen?: WeakMap<object, WeakSet<object>>): boolean {
   if (a === b) return true
   if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false
+  if (depth > MAX_TREE_DEPTH) return false
+  let map = seen
+  if (depth >= CYCLE_CHECK_DEPTH) {
+    map ??= new WeakMap<object, WeakSet<object>>()
+    let peers = map.get(a)
+    if (peers?.has(b)) return true
+    if (!peers) {
+      peers = new WeakSet<object>()
+      map.set(a, peers)
+    }
+    peers.add(b)
+  }
   if (Array.isArray(a)) {
     if (!Array.isArray(b) || a.length !== b.length) return false
     for (let i = 0; i < a.length; i += 1) {
-      if (!areJsonValuesEqual(a[i], b[i])) return false
+      if (!areJsonValuesEqual(a[i], b[i], depth + 1, map)) return false
     }
     return true
   }
@@ -372,7 +436,7 @@ function areJsonValuesEqual(a: unknown, b: unknown): boolean {
   for (let i = 0; i < aKeys.length; i += 1) {
     const key = aKeys[i]!
     if (!Object.prototype.hasOwnProperty.call(bRec, key)) return false
-    if (!areJsonValuesEqual(aRec[key], bRec[key])) return false
+    if (!areJsonValuesEqual(aRec[key], bRec[key], depth + 1, map)) return false
   }
   return true
 }

@@ -170,9 +170,13 @@ export function projectNodes(events: SessionEvent[]): ChatNode[] {
     lastSeq: number
     parts: ChatReplyPart[]
     streamingId: string | null
+    streamingIdx: number
     pendingAssistantId: string | null
+    pendingAssistantIdx: number
     streamingThinkId: string | null
+    streamingThinkIdx: number
     tools: Map<string, ChatToolPart>
+    toolIndices: Map<string, number>
     usage: { input: number; output: number; total: number; cache: number; hit: boolean }
     /** 历史占比加权累加器：Σ(histPct × inputTokens) / Σ(inputTokens)。 */
     histSum: number
@@ -192,9 +196,13 @@ export function projectNodes(events: SessionEvent[]): ChatNode[] {
         lastSeq: seq,
         parts: [],
         streamingId: null,
+        streamingIdx: -1,
         pendingAssistantId: null,
+        pendingAssistantIdx: -1,
         streamingThinkId: null,
+        streamingThinkIdx: -1,
         tools: new Map(),
+        toolIndices: new Map(),
         usage: { input: 0, output: 0, total: 0, cache: 0, hit: false },
         histSum: 0,
         histWeight: 0,
@@ -216,7 +224,10 @@ export function projectNodes(events: SessionEvent[]): ChatNode[] {
   }
 
   function clearPendingAssistant() {
-    if (reply) reply.pendingAssistantId = null
+    if (reply) {
+      reply.pendingAssistantId = null
+      reply.pendingAssistantIdx = -1
+    }
   }
 
   function ensureStepStat(step: number): ChatStepStat {
@@ -361,7 +372,7 @@ export function projectNodes(events: SessionEvent[]): ChatNode[] {
       nodes.push({
         id: `u-${event.seq}`,
         kind: 'user',
-        text: event.text,
+        text: typeof event.text === 'string' ? event.text : '',
         kindTag: event.kind,
         ts: event.ts,
         ...(event.sender ? { sender: event.sender } : {}),
@@ -369,52 +380,53 @@ export function projectNodes(events: SessionEvent[]): ChatNode[] {
       })
     } else if (event.type === 'assistant/chunk') {
       const r = ensureReply(event.seq)
+      const chunkText = typeof event.text === 'string' ? event.text : ''
       if (event.channel === 'reasoning') {
-        if (r.streamingThinkId) {
-          const idx = r.parts.findIndex((part) => part.id === r.streamingThinkId)
-          const current = idx >= 0 ? r.parts[idx] : undefined
+        if (r.streamingThinkId && r.streamingThinkIdx >= 0) {
+          const current = r.parts[r.streamingThinkIdx]
           if (current?.kind === 'think') {
-            r.parts[idx] = {
+            r.parts[r.streamingThinkIdx] = {
               ...current,
-              text: current.text + event.text,
+              text: current.text + chunkText,
               streaming: true,
               ...(currentStep != null ? { step: currentStep } : {}),
             }
           }
         } else {
           r.streamingThinkId = `think-${event.seq}`
+          r.streamingThinkIdx = r.parts.length
           r.parts.push({
             id: r.streamingThinkId,
             kind: 'think',
-            text: event.text,
+            text: chunkText,
             streaming: true,
             ...(currentStep != null ? { step: currentStep } : {}),
           })
         }
       } else {
-        if (r.streamingThinkId) {
-          const idx = r.parts.findIndex((part) => part.id === r.streamingThinkId)
-          const current = idx >= 0 ? r.parts[idx] : undefined
-          if (current?.kind === 'think') r.parts[idx] = { ...current, streaming: false }
+        if (r.streamingThinkId && r.streamingThinkIdx >= 0) {
+          const current = r.parts[r.streamingThinkIdx]
+          if (current?.kind === 'think') r.parts[r.streamingThinkIdx] = { ...current, streaming: false }
           r.streamingThinkId = null
+          r.streamingThinkIdx = -1
         }
-        if (r.streamingId) {
-          const idx = r.parts.findIndex((part) => part.id === r.streamingId)
-          const current = idx >= 0 ? r.parts[idx] : undefined
+        if (r.streamingId && r.streamingIdx >= 0) {
+          const current = r.parts[r.streamingIdx]
           if (current?.kind === 'assistant') {
-            r.parts[idx] = {
+            r.parts[r.streamingIdx] = {
               ...current,
-              text: current.text + event.text,
+              text: current.text + chunkText,
               streaming: true,
               ...(currentStep != null ? { step: currentStep } : {}),
             }
           }
         } else {
           r.streamingId = `a-${event.seq}`
+          r.streamingIdx = r.parts.length
           r.parts.push({
             id: r.streamingId,
             kind: 'assistant',
-            text: event.text,
+            text: chunkText,
             streaming: true,
             ...(currentStep != null ? { step: currentStep } : {}),
           })
@@ -423,54 +435,58 @@ export function projectNodes(events: SessionEvent[]): ChatNode[] {
       r.streaming = true
     } else if (event.type === 'assistant/message') {
       const r = ensureReply(event.seq)
+      const msgText = typeof event.text === 'string' ? event.text : ''
       if (event.usage) addUsage(event.usage)
       if (currentStep != null) {
-        ensureStepStat(currentStep).messageChars += event.text?.length ?? 0
+        ensureStepStat(currentStep).messageChars += msgText.length
       }
       const targetAssistantId = r.streamingId ?? r.pendingAssistantId
+      const targetAssistantIdx = r.streamingId ? r.streamingIdx : r.pendingAssistantIdx
       if (targetAssistantId) {
-        const idx = r.parts.findIndex((part) => part.id === targetAssistantId)
-        if (idx >= 0 && r.parts[idx]?.kind === 'assistant') {
-          r.parts[idx] = {
+        if (targetAssistantIdx >= 0 && r.parts[targetAssistantIdx]?.kind === 'assistant') {
+          r.parts[targetAssistantIdx] = {
             id: targetAssistantId,
             kind: 'assistant',
-            text: event.text,
+            text: msgText,
             streaming: false,
             ...(currentStep != null ? { step: currentStep } : {}),
           }
         }
         r.streamingId = null
+        r.streamingIdx = -1
         r.pendingAssistantId = null
+        r.pendingAssistantIdx = -1
         // 不在这里清 reply.streaming：整轮 turn/end 前 Details 保持展开
-      } else if (event.text || !event.tool_calls?.length) {
+      } else if (msgText || !event.tool_calls?.length) {
         r.parts.push({
           id: `a-${event.seq}`,
           kind: 'assistant',
-          text: event.text,
+          text: msgText,
           ...(currentStep != null ? { step: currentStep } : {}),
         })
       }
-      if (r.streamingThinkId) {
-        const idx = r.parts.findIndex((part) => part.id === r.streamingThinkId)
-        const current = idx >= 0 ? r.parts[idx] : undefined
-        if (current?.kind === 'think') r.parts[idx] = { ...current, streaming: false }
+      if (r.streamingThinkId && r.streamingThinkIdx >= 0) {
+        const current = r.parts[r.streamingThinkIdx]
+        if (current?.kind === 'think') r.parts[r.streamingThinkIdx] = { ...current, streaming: false }
         r.streamingThinkId = null
+        r.streamingThinkIdx = -1
       }
       if (currentTurn != null) r.streaming = true
     } else if (event.type === 'tool/call') {
       const r = ensureReply(event.seq)
-      if (r.streamingId) {
-        const idx = r.parts.findIndex((part) => part.id === r.streamingId)
-        const current = idx >= 0 ? r.parts[idx] : undefined
-        if (current?.kind === 'assistant') r.parts[idx] = { ...current, streaming: false }
+      if (r.streamingId && r.streamingIdx >= 0) {
+        const current = r.parts[r.streamingIdx]
+        if (current?.kind === 'assistant') r.parts[r.streamingIdx] = { ...current, streaming: false }
         r.pendingAssistantId = r.streamingId
+        r.pendingAssistantIdx = r.streamingIdx
         r.streamingId = null
+        r.streamingIdx = -1
       }
-      if (r.streamingThinkId) {
-        const idx = r.parts.findIndex((part) => part.id === r.streamingThinkId)
-        const current = idx >= 0 ? r.parts[idx] : undefined
-        if (current?.kind === 'think') r.parts[idx] = { ...current, streaming: false }
+      if (r.streamingThinkId && r.streamingThinkIdx >= 0) {
+        const current = r.parts[r.streamingThinkIdx]
+        if (current?.kind === 'think') r.parts[r.streamingThinkIdx] = { ...current, streaming: false }
         r.streamingThinkId = null
+        r.streamingThinkIdx = -1
       }
       if (currentTurn != null) r.streaming = true
       const existing = r.tools.get(event.id)
@@ -483,9 +499,12 @@ export function projectNodes(events: SessionEvent[]): ChatNode[] {
           ...(currentStep != null ? { step: existing.step ?? currentStep } : {}),
         }
         r.tools.set(event.id, next)
-        const idx = r.parts.findIndex((part) => part.kind === 'tool' && part.callId === event.id)
-        if (idx >= 0) r.parts[idx] = next
-        else r.parts.push(next)
+        const idx = r.toolIndices.get(event.id)
+        if (idx !== undefined) r.parts[idx] = next
+        else {
+          r.toolIndices.set(event.id, r.parts.length)
+          r.parts.push(next)
+        }
       } else {
         if (currentStep != null) ensureStepStat(currentStep).toolCount += 1
         const part: ChatToolPart = {
@@ -498,23 +517,25 @@ export function projectNodes(events: SessionEvent[]): ChatNode[] {
           ...(currentStep != null ? { step: currentStep } : {}),
         }
         r.tools.set(event.id, part)
+        r.toolIndices.set(event.id, r.parts.length)
         r.parts.push(part)
       }
     } else if (event.type === 'tool/result') {
       const r = ensureReply(event.seq)
       if (currentTurn != null) r.streaming = true
-      const existing =
-        r.tools.get(event.id) ??
-        r.parts.find((part): part is ChatToolPart => part.kind === 'tool' && part.callId === event.id)
+      const existing = r.tools.get(event.id)
       if (existing) {
         const next = {
           ...existing,
           result: { ok: event.ok, detail: event.detail, ...(event.partial ? { streaming: true } : {}) },
         }
         r.tools.set(event.id, next)
-        const idx = r.parts.findIndex((part) => part.kind === 'tool' && part.callId === event.id)
-        if (idx >= 0) r.parts[idx] = next
-        else r.parts.push(next)
+        const idx = r.toolIndices.get(event.id)
+        if (idx !== undefined) r.parts[idx] = next
+        else {
+          r.toolIndices.set(event.id, r.parts.length)
+          r.parts.push(next)
+        }
       } else {
         if (currentStep != null) ensureStepStat(currentStep).toolCount += 1
         const part: ChatToolPart = {
@@ -527,6 +548,7 @@ export function projectNodes(events: SessionEvent[]): ChatNode[] {
           ...(currentStep != null ? { step: currentStep } : {}),
         }
         r.tools.set(event.id, part)
+        r.toolIndices.set(event.id, r.parts.length)
         r.parts.push(part)
       }
     } else if (event.type === 'content/edits') {

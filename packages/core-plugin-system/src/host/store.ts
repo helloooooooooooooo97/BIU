@@ -12,7 +12,7 @@ import { registerBuiltinPluginLookup } from '@biu/host-account/store'
 import { biuSqlitePath } from '@biu/host-storage/data-dir'
 import { currentAccountId, currentRequestWorkspaceId, DATA_DIR_NAME } from '@biu/host-runtime/data-paths'
 import { openAndMigrateBiu } from '@biu/host-storage/migrate'
-import { getHttpPort, getRealtimePort } from '@biu/host-runtime/ports'
+import { getHttpPort, getObservabilityPort, getRealtimePort, type ObservabilityPort } from '@biu/host-runtime/ports'
 import {
   findEntryAsync,
   HOST_ENTRIES,
@@ -204,6 +204,53 @@ export class PluginStoreService extends Service {
       },
       'pluginStore.contentDbPool',
     )
+    this.wireObservability(ctx)
+  }
+
+  wireObservability(ctx: Context = this.ctx) {
+    let attachedObs: ObservabilityPort | undefined
+    let detachObs: (() => void) | undefined
+    const bindObs = (obs: ObservabilityPort | undefined) => {
+      if (!obs || obs === attachedObs) return
+      detachObs?.()
+      attachedObs = obs
+      const disposers = [
+        obs.registerCacheStat('pluginStore.builtinCache', () => ({
+          size: this.builtinCache.size,
+          maxSize: MAX_BUILTIN_CACHE_ENTRIES,
+        })),
+        obs.registerCacheStat('pluginStore.workerHosts', () => ({
+          size: this.workerHosts.size,
+          maxSize: 512,
+        })),
+        obs.registerCacheStat('pluginStore.contentDbs', () => ({
+          size: this.contentDbs.size,
+          maxSize: MAX_CONTENT_DB_POOL,
+        })),
+      ]
+      detachObs = () => {
+        for (const d of disposers) d()
+      }
+    }
+    this.ctx.effect(() => {
+      bindObs(getObservabilityPort(ctx))
+      return () => {
+        detachObs?.()
+        detachObs = undefined
+        attachedObs = undefined
+      }
+    }, 'pluginStore.observability')
+    ctx.inject(['observability'], (obsCtx) => {
+      const obs = getObservabilityPort(obsCtx)
+      bindObs(obs)
+      return () => {
+        if (attachedObs === obs) {
+          detachObs?.()
+          detachObs = undefined
+          attachedObs = undefined
+        }
+      }
+    })
   }
 
   private buildInternals(): PluginStoreInternals {
@@ -457,69 +504,74 @@ export class PluginStoreService extends Service {
     if (this.sandboxNotifyTimer) return
     this.sandboxNotifyTimer = setTimeout(() => {
       this.sandboxNotifyTimer = null
-      const changedIds = [...this.pendingSandboxIds]
-      const unknown = this.pendingSandboxUnknown
-      this.pendingSandboxIds.clear()
-      this.pendingSandboxUnknown = false
-      this.invalidateList()
+      const obs = getObservabilityPort(this.ctx)
+      const runFlush = () => {
+        const changedIds = [...this.pendingSandboxIds]
+        const unknown = this.pendingSandboxUnknown
+        this.pendingSandboxIds.clear()
+        this.pendingSandboxUnknown = false
+        this.invalidateList()
 
-      const ts = Date.now()
-      const http = getHttpPort(this.ctx) as
-        | (ReturnType<typeof getHttpPort> & {
-            broadcastWorkspace?: (workspaceId: string, type: string, payload: unknown) => void
-          })
-        | undefined
-      const realtime = getRealtimePort(this.ctx)
+        const ts = Date.now()
+        const http = getHttpPort(this.ctx) as
+          | (ReturnType<typeof getHttpPort> & {
+              broadcastWorkspace?: (workspaceId: string, type: string, payload: unknown) => void
+            })
+          | undefined
+        const realtime = getRealtimePort(this.ctx)
 
-      if (rbacEnforced() && !unknown && changedIds.length > 0) {
-        const targetWorkspaces = new Set<string>()
-        let needsGlobal = false
-        const account = this.accountStore()
-        try {
-          for (const id of changedIds) {
-            if (this.isBuiltin(id) || this.isPublicPlugin(id)) {
-              needsGlobal = true
-              break
+        if (rbacEnforced() && !unknown && changedIds.length > 0) {
+          const targetWorkspaces = new Set<string>()
+          let needsGlobal = false
+          const account = this.accountStore()
+          try {
+            for (const id of changedIds) {
+              if (this.isBuiltin(id) || this.isPublicPlugin(id)) {
+                needsGlobal = true
+                break
+              }
+              const tenant = account?.tenantForRecord?.('/plugins', id)
+              const wsId = tenant?.workspaceId?.trim() ?? ''
+              if (wsId) {
+                targetWorkspaces.add(wsId)
+              } else {
+                needsGlobal = true
+                break
+              }
             }
-            const tenant = account?.tenantForRecord?.('/plugins', id)
-            const wsId = tenant?.workspaceId?.trim() ?? ''
-            if (wsId) {
-              targetWorkspaces.add(wsId)
-            } else {
-              needsGlobal = true
-              break
-            }
+          } catch {
+            // Account DB already closed during shutdown/test teardown — skip stale fs.watch broadcast
+            return
           }
-        } catch {
-          // Account DB already closed during shutdown/test teardown — skip stale fs.watch broadcast
-          return
+          if (!needsGlobal && targetWorkspaces.size > 0) {
+            for (const wsId of targetWorkspaces) {
+              const payload = { ts, collection: '/plugins', workspaceId: wsId }
+              if (typeof http?.broadcastWorkspace === 'function') {
+                http.broadcastWorkspace(wsId, 'database', payload)
+              } else if (http?.broadcast) {
+                http.broadcast('database', payload, wsId, '')
+              } else {
+                void realtime?.publish?.('biu:ws:broadcast', {
+                  type: 'database',
+                  payload,
+                  workspaceId: wsId,
+                  accountId: '',
+                })
+              }
+            }
+            return
+          }
         }
-        if (!needsGlobal && targetWorkspaces.size > 0) {
-          for (const wsId of targetWorkspaces) {
-            const payload = { ts, collection: '/plugins', workspaceId: wsId }
-            if (typeof http?.broadcastWorkspace === 'function') {
-              http.broadcastWorkspace(wsId, 'database', payload)
-            } else if (http?.broadcast) {
-              http.broadcast('database', payload, wsId, '')
-            } else {
-              void realtime?.publish?.('biu:ws:broadcast', {
-                type: 'database',
-                payload,
-                workspaceId: wsId,
-                accountId: '',
-              })
-            }
-          }
-          return
+
+        const payload = { ts, collection: '/plugins' }
+        if (http?.broadcast) {
+          http.broadcast('database', payload)
+        } else {
+          void realtime?.publish?.('biu:ws:broadcast', { type: 'database', payload })
         }
       }
-
-      const payload = { ts, collection: '/plugins' }
-      if (http?.broadcast) {
-        http.broadcast('database', payload)
-      } else {
-        void realtime?.publish?.('biu:ws:broadcast', { type: 'database', payload })
-      }
+      if (obs?.runWithObsContext) obs.runWithObsContext('plugins:sandbox-watch', runFlush)
+      else runFlush()
     }, 120)
     this.sandboxNotifyTimer.unref?.()
   }
@@ -906,8 +958,12 @@ export class PluginStoreService extends Service {
       const dir = join(this.pluginDir, name)
       if (!(await isDirectory(dir))) continue
       if (!(await pathExists(join(dir, 'manifest.json')))) continue
-      const manifest = await readManifest(dir)
-      if (manifest.id === id) return dir
+      try {
+        const manifest = await readManifest(dir)
+        if (manifest.id === id) return dir
+      } catch {
+        // Ignore corrupt sibling manifests so one bad plugin dir never breaks discovery for healthy plugins.
+      }
     }
     return null
   }
@@ -941,6 +997,11 @@ export class PluginStoreService extends Service {
         installDir: dir,
         onHostCreated: (host) => {
           this.workerHosts.set(manifest.id, host)
+        },
+        onHostDisposed: (host) => {
+          if (this.workerHosts.get(manifest.id) === host) {
+            this.workerHosts.delete(manifest.id)
+          }
         },
         onFault: async (reason) => {
           await this.hub().markPluginFailed?.(manifest.id, reason)
@@ -1178,43 +1239,49 @@ export class PluginStoreService extends Service {
 
   async restore() {
     const ids = [...new Set([...(this.accountStore()?.loadedPluginIds?.() ?? []), ...this.state.enabled])]
-    for (const id of ids) {
-      if (isRetiredStorePluginId(id)) {
-        this.ctx
-          .logger('core-plugin-system')
-          .info(`Skipping retired store plugin "${id}" during boot restore (promoted to core builtin or removed).`)
-        continue
-      }
-      if (this.isTakenDown(id)) continue
-      let hit = await this.findPluginDir(id)
-      if (!hit) {
-        const activeVer =
-          this.accountStore()?.anyActiveUserPluginVersion?.(id) || this.state.pinnedVersions[id] || null
-        const resolved = activeVer ? this.versionStore.resolveRelease(id, activeVer) : null
-        if (resolved) hit = resolved.dir
-      }
-      if (!hit) continue
-      try {
-        const manifest = await readManifest(hit)
-        if (isRetiredStorePluginId(manifest.id)) {
+    if (ids.length === 0) return
+    const run = async () => {
+      for (const id of ids) {
+        if (isRetiredStorePluginId(id)) {
           this.ctx
             .logger('core-plugin-system')
-            .info(
-              `Skipping retired store plugin "${manifest.id}" during boot restore (promoted to core builtin or removed).`,
-            )
+            .info(`Skipping retired store plugin "${id}" during boot restore (promoted to core builtin or removed).`)
           continue
         }
-        const codeVersion = (await hashInstalledPluginCode(hit)) ?? 'empty'
-        if (codeVersion !== 'empty') {
-          await this.versionStore
-            .captureReleaseSnapshot(manifest.id, hit, codeVersion, { manifest, note: 'restore' })
-            .catch(() => null)
+        if (this.isTakenDown(id)) continue
+        try {
+          let hit = await this.findPluginDir(id)
+          if (!hit) {
+            const activeVer =
+              this.accountStore()?.anyActiveUserPluginVersion?.(id) || this.state.pinnedVersions[id] || null
+            const resolved = activeVer ? this.versionStore.resolveRelease(id, activeVer) : null
+            if (resolved) hit = resolved.dir
+          }
+          if (!hit) continue
+          const manifest = await readManifest(hit)
+          if (isRetiredStorePluginId(manifest.id)) {
+            this.ctx
+              .logger('core-plugin-system')
+              .info(
+                `Skipping retired store plugin "${manifest.id}" during boot restore (promoted to core builtin or removed).`,
+              )
+            continue
+          }
+          const codeVersion = (await hashInstalledPluginCode(hit)) ?? 'empty'
+          if (codeVersion !== 'empty') {
+            await this.versionStore
+              .captureReleaseSnapshot(manifest.id, hit, codeVersion, { manifest, note: 'restore' })
+              .catch(() => null)
+          }
+          await this.mountFromDisk(manifest, hit)
+        } catch (error) {
+          this.ctx.logger('core-plugin-system').error(error)
         }
-        await this.mountFromDisk(manifest, hit)
-      } catch (error) {
-        this.ctx.logger('core-plugin-system').error(error)
       }
     }
+    const obs = getObservabilityPort(this.ctx)
+    if (obs?.runWithObsContext) return obs.runWithObsContext('boot:plugins', run)
+    return run()
   }
 
   async readInstalledFile(id: string, file: string, requestedVersion?: string | null) {

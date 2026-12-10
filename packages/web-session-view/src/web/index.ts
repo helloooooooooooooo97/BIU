@@ -239,7 +239,13 @@ export class SessionViewService extends Service {
   }
 
   private notifyListeners() {
-    for (const fn of this.listeners) fn()
+    for (const fn of [...this.listeners]) {
+      try {
+        fn()
+      } catch {
+        /* isolate subscriber errors */
+      }
+    }
   }
 
   private replace(patch: Partial<SessionViewState>) {

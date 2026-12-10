@@ -24,8 +24,9 @@ export const inject = ['tools', 'systemPrompt']
 
 export function apply(ctx: Context, config?: WebConfig) {
   const web = new WebService(ctx, config ?? {})
+  const fetchProvider = httpFetchProvider()
   web.registerSearchProvider(duckDuckGoSearchProvider())
-  web.registerFetchProvider(httpFetchProvider())
+  web.registerFetchProvider(fetchProvider)
   registerWebTools(ctx)
 
   let attachedObs: ObservabilityPort | undefined
@@ -35,7 +36,11 @@ export function apply(ctx: Context, config?: WebConfig) {
     detachObs?.()
     attachedObs = obs
     const disposers = [
-      obs.registerGauge('web', () => getWebHttpGaugeStats()),
+      obs.registerGauge('web', () => ({
+        ...getWebHttpGaugeStats(),
+        inFlightSingleflight: fetchProvider.getInFlightCount(),
+      })),
+      obs.registerCacheStat('web.fetchCache', () => fetchProvider.getCacheStats()),
       onWebTimeout(() => obs.recordWebEvent('timeout')),
     ]
     detachObs = () => {

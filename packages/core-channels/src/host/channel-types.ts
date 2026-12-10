@@ -401,8 +401,12 @@ export function resolveMentionedAgents(
   channelAgents: Array<{ id: string; name: string }>,
   channelHumans: Array<{ id: string; name: string }> = [],
 ): { agentIds: string[]; mentions: ChannelMention[] } {
-  const agentById = new Map(channelAgents.map((a) => [a.id, a]))
-  const humanById = new Map(channelHumans.map((h) => [h.id, h]))
+  const hasAt = text.includes('@')
+  if (!hasAt && explicitMentions.length === 0) {
+    return { agentIds: [], mentions: [] }
+  }
+  const agentById = explicitMentions.length > 0 ? new Map(channelAgents.map((a) => [a.id, a])) : null
+  const humanById = explicitMentions.length > 0 ? new Map(channelHumans.map((h) => [h.id, h])) : null
   const picked = new Map<string, ChannelMention>()
   const pickedHumans = new Set<string>()
   const normalizedMentions: ChannelMention[] = []
@@ -413,13 +417,13 @@ export function resolveMentionedAgents(
     if (m.kind === 'everyone') {
       broadcastAll = true
       normalizedMentions.push({ kind: 'everyone', id: 'everyone', label: m.label || '所有人' })
-    } else if (m.kind === 'agent' && agentById.has(m.id)) {
+    } else if (m.kind === 'agent' && agentById?.has(m.id)) {
       const target = agentById.get(m.id)!
       const item: ChannelMention = { kind: 'agent', id: target.id, label: target.name }
       picked.set(target.id, item)
       normalizedMentions.push(item)
     } else if (m.kind === 'account' && m.id) {
-      const target = humanById.get(m.id)
+      const target = humanById?.get(m.id)
       if (!pickedHumans.has(m.id)) {
         pickedHumans.add(m.id)
         normalizedMentions.push({ kind: 'account', id: m.id, label: target?.name || m.label || m.id })
@@ -427,38 +431,53 @@ export function resolveMentionedAgents(
     }
   }
 
-  // 解析文本中的 @everyone / @所有人
-  if (/(?:^|\s)@(?:everyone|all|所有人)(?=$|\s|[，。！？,.!?:：])/i.test(text)) {
-    if (!broadcastAll) {
-      broadcastAll = true
-      normalizedMentions.push({ kind: 'everyone', id: 'everyone', label: '所有人' })
+  // Fast path: skip all regex compilation and sorting when message text contains no '@'
+  if (hasAt) {
+    // 解析文本中的 @everyone / @所有人
+    if (/(?:^|\s)@(?:everyone|all|所有人)(?=$|\s|[，。！？,.!?:：])/i.test(text)) {
+      if (!broadcastAll) {
+        broadcastAll = true
+        normalizedMentions.push({ kind: 'everyone', id: 'everyone', label: '所有人' })
+      }
     }
-  }
 
-  // 解析文本中的 @AgentName（按名称长度降序匹配，避免前缀碰撞）
-  const sortedAgents = [...channelAgents].sort((a, b) => b.name.length - a.name.length)
-  for (const agent of sortedAgents) {
-    const clean = agent.name.trim()
-    if (!clean) continue
-    const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    const re = new RegExp(`(?:^|\\s)@${escaped}(?=$|\\s|[，。！？,.!?:：])`, 'i')
-    if (re.test(text) && !picked.has(agent.id)) {
-      const item: ChannelMention = { kind: 'agent', id: agent.id, label: clean }
-      picked.set(agent.id, item)
-      normalizedMentions.push(item)
+    const lowerText = text.toLowerCase()
+
+    // 解析文本中的 @AgentName（按名称长度降序匹配，避免前缀碰撞）
+    if (channelAgents.length > 0) {
+      const candidateAgents = channelAgents.filter((agent) => {
+        const clean = agent.name.trim()
+        return Boolean(clean && !picked.has(agent.id) && lowerText.includes(`@${clean.toLowerCase()}`))
+      })
+      candidateAgents.sort((a, b) => b.name.length - a.name.length)
+      for (const agent of candidateAgents) {
+        const clean = agent.name.trim()
+        const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        const re = new RegExp(`(?:^|\\s)@${escaped}(?=$|\\s|[，。！？,.!?:：])`, 'i')
+        if (re.test(text) && !picked.has(agent.id)) {
+          const item: ChannelMention = { kind: 'agent', id: agent.id, label: clean }
+          picked.set(agent.id, item)
+          normalizedMentions.push(item)
+        }
+      }
     }
-  }
 
-  // 解析文本中的 @人类成员名（用于 @通知 与 高亮）
-  const sortedHumans = [...channelHumans].sort((a, b) => b.name.length - a.name.length)
-  for (const human of sortedHumans) {
-    const clean = human.name.trim()
-    if (!clean || pickedHumans.has(human.id)) continue
-    const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    const re = new RegExp(`(?:^|\\s)@${escaped}(?=$|\\s|[，。！？,.!?:：])`, 'i')
-    if (re.test(text)) {
-      pickedHumans.add(human.id)
-      normalizedMentions.push({ kind: 'account', id: human.id, label: clean })
+    // 解析文本中的 @人类成员名（用于 @通知 与 高亮）
+    if (channelHumans.length > 0) {
+      const candidateHumans = channelHumans.filter((human) => {
+        const clean = human.name.trim()
+        return Boolean(clean && !pickedHumans.has(human.id) && lowerText.includes(`@${clean.toLowerCase()}`))
+      })
+      candidateHumans.sort((a, b) => b.name.length - a.name.length)
+      for (const human of candidateHumans) {
+        const clean = human.name.trim()
+        const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        const re = new RegExp(`(?:^|\\s)@${escaped}(?=$|\\s|[，。！？,.!?:：])`, 'i')
+        if (re.test(text)) {
+          pickedHumans.add(human.id)
+          normalizedMentions.push({ kind: 'account', id: human.id, label: clean })
+        }
+      }
     }
   }
 

@@ -42,6 +42,7 @@ export type SkillImportInput = {
 
 const ID_PATTERN = /^[a-z][a-z0-9-]{1,63}$/
 const MAX_FILES = 500
+const MAX_WALK_DEPTH = 16
 const MAX_TOTAL_CHARS = 5_000_000
 const SKIP_DIR = new Set(['node_modules', '.git', '__pycache__'])
 export const LEGACY_MIGRATED = '.biu-migrated'
@@ -257,44 +258,46 @@ function stripSharedRoot(paths: string[]) {
   return paths.map((path) => path.split('/').slice(1).join('/') || path)
 }
 
-function walkFiles(dir: string, prefix = ''): string[] {
+function walkFiles(dir: string, prefix = '', depth = 0, out: string[] = []): string[] {
+  if (depth > MAX_WALK_DEPTH || out.length >= MAX_FILES) return out
   let entries
   try {
     entries = readdirSync(dir, { withFileTypes: true })
   } catch {
-    return []
+    return out
   }
-  const out: string[] = []
   for (const entry of entries) {
+    if (out.length >= MAX_FILES) break
     if (SKIP_DIR.has(entry.name) || entry.name === LEGACY_MIGRATED) continue
     const rel = prefix ? posix.join(prefix, entry.name) : entry.name
     if (entry.isDirectory()) {
-      out.push(...walkFiles(join(dir, entry.name), rel))
+      walkFiles(join(dir, entry.name), rel, depth + 1, out)
       continue
     }
     out.push(rel)
   }
-  return out.sort()
+  return depth === 0 ? out.sort() : out
 }
 
-async function walkFilesAsync(dir: string, prefix = ''): Promise<string[]> {
+async function walkFilesAsync(dir: string, prefix = '', depth = 0, out: string[] = []): Promise<string[]> {
+  if (depth > MAX_WALK_DEPTH || out.length >= MAX_FILES) return out
   let entries
   try {
     entries = await readdir(dir, { withFileTypes: true })
   } catch {
-    return []
+    return out
   }
-  const out: string[] = []
   for (const entry of entries) {
+    if (out.length >= MAX_FILES) break
     if (SKIP_DIR.has(entry.name) || entry.name === LEGACY_MIGRATED) continue
     const rel = prefix ? posix.join(prefix, entry.name) : entry.name
     if (entry.isDirectory()) {
-      out.push(...(await walkFilesAsync(join(dir, entry.name), rel)))
+      await walkFilesAsync(join(dir, entry.name), rel, depth + 1, out)
       continue
     }
     out.push(rel)
   }
-  return out.sort()
+  return depth === 0 ? out.sort() : out
 }
 
 function finalizeSkillImport(normalized: Array<{ path: string; content: string; from?: string }>, total: number) {

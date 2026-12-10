@@ -6,7 +6,7 @@ import type {
 import { recordBuiltinValues } from '@biu/type-file-system'
 import { listPageBlockFences, pageBlockData, pageBlockRecordId, parsePageBlockRecordId, uniquifyPageBlockMarkdown, defaultPageBlockTitle } from '@biu/core-editor/host'
 import { assetNamesFromBlock, assetNamesFromHtml } from '@biu/type-file-system'
-import { collectBlockDataAssetNames, extractDocEditorBlocks } from '@biu/type-file-system/editor-doc'
+import { collectBlockDataAssetNames, extractDocEditorBlocks, isEditorDoc } from '@biu/type-file-system/editor-doc'
 import {
   EditorContentConflictError,
   readEditorContent,
@@ -14,6 +14,7 @@ import {
   writeEditorContent,
 } from '@biu/host-storage/editor-content'
 import { replacePageBlockRefs } from '@biu/host-storage/cas'
+import { unwrapSqliteHandle } from '@biu/host-storage/sqlite'
 import type { ObservabilityPort } from '@biu/host-runtime/ports'
 import type { PagesStore, PageRow } from './store.ts'
 
@@ -31,8 +32,9 @@ const snapshotIndexesEnsured = new WeakSet<import('node:sqlite').DatabaseSync>()
 const recordMetaTableCache = new WeakMap<import('node:sqlite').DatabaseSync, boolean>()
 
 function ensureSnapshotIndexesOnce(db: import('node:sqlite').DatabaseSync): void {
-  if (snapshotIndexesEnsured.has(db)) return
-  snapshotIndexesEnsured.add(db)
+  const raw = unwrapSqliteHandle(db)
+  if (snapshotIndexesEnsured.has(raw)) return
+  snapshotIndexesEnsured.add(raw)
   try {
     db.exec(`
       CREATE INDEX IF NOT EXISTS editor_content_col_updated ON editor_content(collection, updated_at);
@@ -44,12 +46,13 @@ function ensureSnapshotIndexesOnce(db: import('node:sqlite').DatabaseSync): void
 }
 
 function hasRecordMetaTable(db: import('node:sqlite').DatabaseSync): boolean {
-  const cached = recordMetaTableCache.get(db)
+  const raw = unwrapSqliteHandle(db)
+  const cached = recordMetaTableCache.get(raw)
   if (cached !== undefined) return cached
   const exists = Boolean(
     db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'record_meta' LIMIT 1`).get(),
   )
-  recordMetaTableCache.set(db, exists)
+  recordMetaTableCache.set(raw, exists)
   return exists
 }
 
@@ -250,18 +253,37 @@ export type PageBlocksIndexOptions = {
 
 export type PageBlockSyncResult = { scanned: number; dirty: number; lastRunAt: number }
 
-/** 倒排只扫脏记录：先最近窗口，再少量补旧的；每拍有上限。 */
+type DbSyncState = {
+  syncInFlight: Promise<PageBlockSyncResult> | null
+  lastSyncedAt: number
+  lastCheckedAt: number
+  lastRemainingDirty: number
+  cleanSnapshot?: SyncSnapshot
+}
+
+/** 倒排只扫脏记录：先最近窗口，再少量补旧的；每拍有上限。按底层 SQLite 句柄隔离状态，避免多空间串扰。 */
 export class PageBlocksIndex {
-  private syncInFlight: Promise<PageBlockSyncResult> | null = null
-  private lastSyncedAt = 0
-  private lastCheckedAt = 0
-  private lastRemainingDirty = 0
-  private cleanSnapshots = new WeakMap<import('node:sqlite').DatabaseSync, SyncSnapshot>()
+  private states = new WeakMap<import('node:sqlite').DatabaseSync, DbSyncState>()
 
   constructor(
     private store: PagesStore,
     private opts: PageBlocksIndexOptions = {},
   ) {}
+
+  private stateFor(db: import('node:sqlite').DatabaseSync): DbSyncState {
+    const raw = unwrapSqliteHandle(db)
+    let st = this.states.get(raw)
+    if (!st) {
+      st = {
+        syncInFlight: null,
+        lastSyncedAt: 0,
+        lastCheckedAt: 0,
+        lastRemainingDirty: 0,
+      }
+      this.states.set(raw, st)
+    }
+    return st
+  }
 
   private syncFreshMs() {
     return this.opts.syncFreshMs ?? PAGE_BLOCK_SYNC_FRESH_MS
@@ -427,39 +449,58 @@ export class PageBlocksIndex {
   }
 
   async syncIfStale(now = Date.now(), maxAgeMs = this.syncFreshMs()): Promise<PageBlockSyncResult> {
-    if (this.syncInFlight) return this.syncInFlight
-    if (this.lastCheckedAt > 0 && this.lastRemainingDirty === 0 && now - this.lastCheckedAt < maxAgeMs) {
-      return { scanned: 0, dirty: 0, lastRunAt: this.lastSyncedAt }
+    const db = await this.db()
+    const st = this.stateFor(db)
+    if (st.syncInFlight) return st.syncInFlight
+    if (st.lastCheckedAt > 0 && st.lastRemainingDirty === 0 && now - st.lastCheckedAt < maxAgeMs) {
+      return { scanned: 0, dirty: 0, lastRunAt: st.lastSyncedAt }
     }
-    return this.sync(now)
+    return this.syncWithDb(db, st, now)
   }
 
   async sync(now = Date.now()): Promise<PageBlockSyncResult> {
-    if (this.syncInFlight) return this.syncInFlight
-    const task = this.syncNow(now).finally(() => {
-      if (this.syncInFlight === task) this.syncInFlight = null
+    const db = await this.db()
+    const st = this.stateFor(db)
+    return this.syncWithDb(db, st, now)
+  }
+
+  private syncWithDb(
+    db: import('node:sqlite').DatabaseSync,
+    st: DbSyncState,
+    now: number,
+  ): Promise<PageBlockSyncResult> {
+    if (st.syncInFlight) return st.syncInFlight
+    const task = this.syncNow(db, st, now).finally(() => {
+      if (st.syncInFlight === task) st.syncInFlight = null
     })
-    this.syncInFlight = task
+    st.syncInFlight = task
     return task
   }
 
-  private async syncNow(now: number): Promise<PageBlockSyncResult> {
+  private async syncNow(
+    db: import('node:sqlite').DatabaseSync,
+    st: DbSyncState,
+    now: number,
+  ): Promise<PageBlockSyncResult> {
     const obs = this.opts.getObservability?.()
     if (obs?.runWithObsContext && obs.currentObsContext?.() !== 'page-blocks-index.sync') {
-      return obs.runWithObsContext('page-blocks-index.sync', () => this.syncNowInner(now))
+      return obs.runWithObsContext('page-blocks-index.sync', () => this.syncNowInner(db, st, now))
     }
-    return this.syncNowInner(now)
+    return this.syncNowInner(db, st, now)
   }
 
-  private async syncNowInner(now: number): Promise<PageBlockSyncResult> {
-    const db = await this.db()
+  private async syncNowInner(
+    db: import('node:sqlite').DatabaseSync,
+    st: DbSyncState,
+    now: number,
+  ): Promise<PageBlockSyncResult> {
     ensureSnapshotIndexesOnce(db)
-    const cachedClean = this.cleanSnapshots.get(db)
-    const canFastPath = this.lastSyncedAt > 0 && this.lastRemainingDirty === 0 && cachedClean !== undefined
+    const cachedClean = st.cleanSnapshot
+    const canFastPath = st.lastSyncedAt > 0 && st.lastRemainingDirty === 0 && cachedClean !== undefined
     const beforeSnap = canFastPath ? readSyncSnapshot(db) : null
     if (canFastPath && beforeSnap && sameSyncSnapshot(cachedClean, beforeSnap)) {
-      this.lastCheckedAt = now
-      return { scanned: 0, dirty: 0, lastRunAt: this.lastSyncedAt }
+      st.lastCheckedAt = now
+      return { scanned: 0, dirty: 0, lastRunAt: st.lastSyncedAt }
     }
 
     const yieldBudget = this.yieldBudgetMs()
@@ -518,20 +559,20 @@ export class PageBlocksIndex {
         await maybeYield()
       }
     }
-    const shouldWriteMeta = batch.length > 0 || droppedCount > 0 || this.lastSyncedAt === 0
+    const shouldWriteMeta = batch.length > 0 || droppedCount > 0 || st.lastSyncedAt === 0
     if (shouldWriteMeta) {
       await this.writeMeta('last_run_at', String(now))
       await this.writeMeta('last_batch', String(batch.length))
-      this.lastSyncedAt = now
+      st.lastSyncedAt = now
     }
-    this.lastCheckedAt = now
-    this.lastRemainingDirty = Math.max(0, dirty.length - batch.length) + failedCount
-    if (this.lastRemainingDirty === 0) {
-      this.cleanSnapshots.set(db, batch.length === 0 && droppedCount === 0 && beforeSnap ? beforeSnap : readSyncSnapshot(db))
+    st.lastCheckedAt = now
+    st.lastRemainingDirty = Math.max(0, dirty.length - batch.length) + failedCount
+    if (st.lastRemainingDirty === 0) {
+      st.cleanSnapshot = batch.length === 0 && droppedCount === 0 && beforeSnap ? beforeSnap : readSyncSnapshot(db)
     } else {
-      this.cleanSnapshots.delete(db)
+      st.cleanSnapshot = undefined
     }
-    return { scanned: batch.length, dirty: dirty.length, lastRunAt: this.lastSyncedAt }
+    return { scanned: batch.length, dirty: dirty.length, lastRunAt: st.lastSyncedAt }
   }
 
   async list() {
@@ -685,26 +726,81 @@ export class PageBlocksIndex {
   async hydrateRecords(rows: DbRecord[]): Promise<DbRecord[]> {
     if (!rows.length) return rows
     const db = await this.db()
-    const pages = new Map<string, { collection: string; pageId: string }>()
+    const byCol = new Map<string, Set<string>>()
     for (const row of rows) {
       const parsed = parsePageBlockRecordId(String(row.id ?? ''))
       if (!parsed) continue
-      const key = coverKey(parsed.collection, parsed.pageId)
-      if (!pages.has(key)) pages.set(key, parsed)
+      let ids = byCol.get(parsed.collection)
+      if (!ids) {
+        ids = new Set()
+        byCol.set(parsed.collection, ids)
+      }
+      ids.add(parsed.pageId)
     }
     const dataById = new Map<string, string>()
-    for (const page of pages.values()) {
-      const stored = readEditorDocRecord(db, page.collection, page.pageId)
-      if (stored.doc) {
-        for (const item of extractDocEditorBlocks(stored.doc)) {
-          dataById.set(pageBlockRecordId(page.collection, page.pageId, item.blockId), JSON.stringify(item.data))
+    const CHUNK = 400
+    for (const [collection, idSet] of byCol) {
+      const pageIds = [...idSet]
+      const fetchedIds = new Set<string>()
+      try {
+        for (let i = 0; i < pageIds.length; i += CHUNK) {
+          const slice = pageIds.slice(i, i + CHUNK)
+          const ph = slice.map(() => '?').join(', ')
+          const contentRows = db
+            .prepare(
+              `SELECT record_id, body, format, doc_json FROM editor_content
+               WHERE collection = ? AND record_id IN (${ph})`,
+            )
+            .all(collection, ...slice) as Array<{
+            record_id: string
+            body?: string | null
+            format?: string | null
+            doc_json?: string | null
+          }>
+          for (const cr of contentRows) {
+            const pageId = cr.record_id
+            const rawDoc = String(cr.doc_json ?? '').trim()
+            if (rawDoc) {
+              try {
+                const parsedDoc = JSON.parse(rawDoc) as unknown
+                if (isEditorDoc(parsedDoc)) {
+                  fetchedIds.add(pageId)
+                  for (const item of extractDocEditorBlocks(parsedDoc)) {
+                    dataById.set(pageBlockRecordId(collection, pageId, item.blockId), JSON.stringify(item.data))
+                  }
+                  continue
+                }
+              } catch {
+                /* fall through */
+              }
+            }
+            const body = String(cr.body ?? '')
+            if (body) {
+              fetchedIds.add(pageId)
+              for (const fence of listPageBlockFences(body)) {
+                if (!fence.id) continue
+                dataById.set(pageBlockRecordId(collection, pageId, fence.id), JSON.stringify(pageBlockData(fence)))
+              }
+            }
+          }
         }
-        continue
+      } catch {
+        /* fallback to per-record readEditorDocRecord below */
       }
-      const body = stored.body || readEditorContent(db, page.collection, page.pageId)
-      for (const fence of listPageBlockFences(body)) {
-        if (!fence.id) continue
-        dataById.set(pageBlockRecordId(page.collection, page.pageId, fence.id), JSON.stringify(pageBlockData(fence)))
+      for (const pageId of pageIds) {
+        if (fetchedIds.has(pageId)) continue
+        const stored = readEditorDocRecord(db, collection, pageId)
+        if (stored.doc) {
+          for (const item of extractDocEditorBlocks(stored.doc)) {
+            dataById.set(pageBlockRecordId(collection, pageId, item.blockId), JSON.stringify(item.data))
+          }
+          continue
+        }
+        const body = stored.body || readEditorContent(db, collection, pageId)
+        for (const fence of listPageBlockFences(body)) {
+          if (!fence.id) continue
+          dataById.set(pageBlockRecordId(collection, pageId, fence.id), JSON.stringify(pageBlockData(fence)))
+        }
       }
     }
     return rows.map((row) => {

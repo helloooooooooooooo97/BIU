@@ -2,6 +2,7 @@ import { BoundedMap } from '@biu/web-client/cache'
 import { WorkspaceShardLruCache, isWorkspaceShardingEnabled, openWorkspaceBiuForBase } from '@biu/host-storage/shards'
 import { currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import { openAndMigrateBiu } from '@biu/host-storage/migrate'
+import { unwrapSqliteHandle } from '@biu/host-storage/sqlite'
 import { writeEditorContent, readEditorContent } from '@biu/host-storage/editor-content'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
@@ -203,7 +204,23 @@ export class TagStore {
   private prefetchStack: OverlayPrefetchFrame[] = []
   private filledCountsCache = new BoundedMap<string, { version: number; data: Record<string, Record<string, number>> }>(64)
   private observedOptionsCache = new BoundedMap<string, { version: number; data: Record<string, string[]> }>(256)
-  private listCache = new WeakMap<DatabaseSync, { version: number; packs: CollectionSchemaPack[] }>()
+  private listCache = new WeakMap<
+    DatabaseSync,
+    {
+      version: number
+      packs: CollectionSchemaPack[]
+      byId: Map<string, CollectionSchemaPack>
+      byLabel: Map<string, CollectionSchemaPack>
+    }
+  >()
+
+  getCacheStats() {
+    return {
+      filledCounts: { size: this.filledCountsCache.size, maxSize: this.filledCountsCache.maxSize },
+      observedOptions: { size: this.observedOptionsCache.size, maxSize: this.observedOptionsCache.maxSize },
+      shards: this.shardDbs.size,
+    }
+  }
 
   deletedRevision(): number {
     return this.deletedRev
@@ -236,6 +253,14 @@ export class TagStore {
 
   open(path = ':memory:') {
     this.shardDbs.clear()
+    if (this.db) {
+      try {
+        this.db.close()
+      } catch {
+        /* ignore */
+      }
+      this.db = null
+    }
     this.basePath = path
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true })
     this.db = openAndMigrateBiu(path)
@@ -243,6 +268,19 @@ export class TagStore {
     this.invalidateStatsCache()
     this.initTagDb(this.db)
     return this
+  }
+
+  close() {
+    this.shardDbs.clear()
+    const handle = this.db
+    this.db = null
+    if (handle) {
+      try {
+        handle.close()
+      } catch {
+        /* ignore */
+      }
+    }
   }
 
   closeWorkspace(workspaceId: string) {
@@ -358,12 +396,36 @@ export class TagStore {
            INNER JOIN tag_record_values v ON v.collection = s.collection AND v.record_id = s.record_id
            WHERE s.collection = ? AND s.tag_id = ?`,
         ).all(collection, parsed.packId) as Array<{ record_id: string; tag_json: string }>
-        for (const row of rows) this.indexGroupRecord(collection, field, row.record_id, row.tag_json)
+        // Hoist spec/strategy and batch-insert values (skipping redundant per-row tag SELECTs and DELETEs)
+        const pendingValues: Array<[string, string]> = []
+        const ctxOpts = { fieldKey: field, groupBy: field, field: spec }
+        for (const row of rows) {
+          const normalized = normalizeSchemaValue(row.tag_json)
+          if (!normalized.tags.includes(parsed.packId)) continue
+          const values = strategy.bucketOf({ id: row.record_id, tag: normalized }, ctxOpts)
+          for (const value of values) {
+            if (value !== '') pendingValues.push([row.record_id, value])
+          }
+        }
+        const GROUP_INSERT_CHUNK = 200
+        for (let i = 0; i < pendingValues.length; i += GROUP_INSERT_CHUNK) {
+          const slice = pendingValues.slice(i, i + GROUP_INSERT_CHUNK)
+          const placeholders = slice.map(() => '(?, ?, ?, ?)').join(', ')
+          const params: string[] = []
+          for (const [recId, val] of slice) {
+            params.push(collection, field, recId, val)
+          }
+          db.prepare(`INSERT OR IGNORE INTO tag_group_values VALUES ${placeholders}`).run(...params)
+        }
         db.prepare('INSERT OR REPLACE INTO tag_group_fields VALUES (?, ?, ?)').run(collection, field, signature)
         db.exec('RELEASE SAVEPOINT tag_group_rebuild')
       } catch (error) {
-        db.exec('ROLLBACK TO SAVEPOINT tag_group_rebuild')
-        db.exec('RELEASE SAVEPOINT tag_group_rebuild')
+        try {
+          db.exec('ROLLBACK TO SAVEPOINT tag_group_rebuild')
+          db.exec('RELEASE SAVEPOINT tag_group_rebuild')
+        } catch {
+          /* ignore */
+        }
         throw error
       }
     }
@@ -484,33 +546,52 @@ export class TagStore {
     const want = String(tagId ?? '').trim()
     if (!want || renames.size === 0) return
     const db = this.ensure()
-    const rows = db.prepare('SELECT collection, record_id, tag_json FROM tag_record_values').all() as Array<{
+    const rows = db
+      .prepare('SELECT collection, record_id, tag_json FROM tag_record_values WHERE instr(tag_json, ?) > 0')
+      .all(want) as Array<{
       collection: string
       record_id: string
       tag_json: string
     }>
-    for (const row of rows) {
-      let parsed: ReturnType<typeof normalizeSchemaValue>
-      try {
-        parsed = normalizeSchemaValue(JSON.parse(row.tag_json || '{}'))
-      } catch {
-        continue
-      }
-      const bag = parsed.values[want]
-      if (!bag) continue
-      let changed = false
-      const nextBag: Record<string, unknown> = { ...bag }
-      for (const [oldKey, newKey] of renames) {
-        if (!Object.prototype.hasOwnProperty.call(nextBag, oldKey)) continue
-        if (!Object.prototype.hasOwnProperty.call(nextBag, newKey) || nextBag[newKey] == null || nextBag[newKey] === '') {
-          nextBag[newKey] = nextBag[oldKey]
+    if (!rows.length) return
+    const packs = this.list()
+    let anyChanged = false
+    db.exec('SAVEPOINT tag_migrate_bag_keys')
+    try {
+      for (const row of rows) {
+        let parsed: ReturnType<typeof normalizeSchemaValue>
+        try {
+          parsed = normalizeSchemaValue(JSON.parse(row.tag_json || '{}'))
+        } catch {
+          continue
         }
-        delete nextBag[oldKey]
-        changed = true
+        const bag = parsed.values[want]
+        if (!bag) continue
+        let changed = false
+        const nextBag: Record<string, unknown> = { ...bag }
+        for (const [oldKey, newKey] of renames) {
+          if (!Object.prototype.hasOwnProperty.call(nextBag, oldKey)) continue
+          if (!Object.prototype.hasOwnProperty.call(nextBag, newKey) || nextBag[newKey] == null || nextBag[newKey] === '') {
+            nextBag[newKey] = nextBag[oldKey]
+          }
+          delete nextBag[oldKey]
+          changed = true
+        }
+        if (!changed) continue
+        anyChanged = true
+        const values = { ...parsed.values, [want]: nextBag }
+        this.writeRecordTagInternal(row.collection, row.record_id, { tags: parsed.tags, values }, row.record_id, packs, true)
       }
-      if (!changed) continue
-      const values = { ...parsed.values, [want]: nextBag }
-      this.writeRecordTag(row.collection, row.record_id, { tags: parsed.tags, values }, row.record_id)
+      db.exec('RELEASE SAVEPOINT tag_migrate_bag_keys')
+      if (anyChanged) this.invalidateStatsCache()
+    } catch (error) {
+      try {
+        db.exec('ROLLBACK TO SAVEPOINT tag_migrate_bag_keys')
+        db.exec('RELEASE SAVEPOINT tag_migrate_bag_keys')
+      } catch {
+        /* ignore */
+      }
+      throw error
     }
   }
 
@@ -525,32 +606,51 @@ export class TagStore {
     const want = String(tagId ?? '').trim()
     if (!want) return
     const db = this.ensure()
-    const rows = db.prepare('SELECT collection, record_id, tag_json FROM tag_record_values').all() as Array<{
+    const rows = db
+      .prepare('SELECT collection, record_id, tag_json FROM tag_record_values WHERE instr(tag_json, ?) > 0')
+      .all(want) as Array<{
       collection: string
       record_id: string
       tag_json: string
     }>
-    for (const row of rows) {
-      let parsed: ReturnType<typeof normalizeSchemaValue>
-      try {
-        parsed = normalizeSchemaValue(JSON.parse(row.tag_json || '{}'))
-      } catch {
-        continue
-      }
-      const bag = parsed.values[want]
-      if (!bag) continue
-      let changed = false
-      const nextBag: Record<string, unknown> = {}
-      for (const [key, value] of Object.entries(bag)) {
-        if (!keep.has(key)) {
-          changed = true
+    if (!rows.length) return
+    const packs = this.list()
+    let anyChanged = false
+    db.exec('SAVEPOINT tag_prune_bags')
+    try {
+      for (const row of rows) {
+        let parsed: ReturnType<typeof normalizeSchemaValue>
+        try {
+          parsed = normalizeSchemaValue(JSON.parse(row.tag_json || '{}'))
+        } catch {
           continue
         }
-        nextBag[key] = value
+        const bag = parsed.values[want]
+        if (!bag) continue
+        let changed = false
+        const nextBag: Record<string, unknown> = {}
+        for (const [key, value] of Object.entries(bag)) {
+          if (!keep.has(key)) {
+            changed = true
+            continue
+          }
+          nextBag[key] = value
+        }
+        if (!changed) continue
+        anyChanged = true
+        const values = { ...parsed.values, [want]: nextBag }
+        this.writeRecordTagInternal(row.collection, row.record_id, { tags: parsed.tags, values }, row.record_id, packs, true)
       }
-      if (!changed) continue
-      const values = { ...parsed.values, [want]: nextBag }
-      this.writeRecordTag(row.collection, row.record_id, { tags: parsed.tags, values }, row.record_id)
+      db.exec('RELEASE SAVEPOINT tag_prune_bags')
+      if (anyChanged) this.invalidateStatsCache()
+    } catch (error) {
+      try {
+        db.exec('ROLLBACK TO SAVEPOINT tag_prune_bags')
+        db.exec('RELEASE SAVEPOINT tag_prune_bags')
+      } catch {
+        /* ignore */
+      }
+      throw error
     }
   }
 
@@ -559,24 +659,43 @@ export class TagStore {
     const key = String(fieldKey ?? '').trim()
     if (!want || !key) return
     const db = this.ensure()
-    const rows = db.prepare('SELECT collection, record_id, tag_json FROM tag_record_values').all() as Array<{
+    const rows = db
+      .prepare('SELECT collection, record_id, tag_json FROM tag_record_values WHERE instr(tag_json, ?) > 0')
+      .all(want) as Array<{
       collection: string
       record_id: string
       tag_json: string
     }>
-    for (const row of rows) {
-      let parsed: ReturnType<typeof normalizeSchemaValue>
-      try {
-        parsed = normalizeSchemaValue(JSON.parse(row.tag_json || '{}'))
-      } catch {
-        continue
+    if (!rows.length) return
+    const packs = this.list()
+    let anyChanged = false
+    db.exec('SAVEPOINT tag_purge_field')
+    try {
+      for (const row of rows) {
+        let parsed: ReturnType<typeof normalizeSchemaValue>
+        try {
+          parsed = normalizeSchemaValue(JSON.parse(row.tag_json || '{}'))
+        } catch {
+          continue
+        }
+        const bag = parsed.values[want]
+        if (!bag || !Object.prototype.hasOwnProperty.call(bag, key)) continue
+        anyChanged = true
+        const nextBag = { ...bag }
+        delete nextBag[key]
+        const values = { ...parsed.values, [want]: nextBag }
+        this.writeRecordTagInternal(row.collection, row.record_id, { tags: parsed.tags, values }, row.record_id, packs, true)
       }
-      const bag = parsed.values[want]
-      if (!bag || !Object.prototype.hasOwnProperty.call(bag, key)) continue
-      const nextBag = { ...bag }
-      delete nextBag[key]
-      const values = { ...parsed.values, [want]: nextBag }
-      this.writeRecordTag(row.collection, row.record_id, { tags: parsed.tags, values }, row.record_id)
+      db.exec('RELEASE SAVEPOINT tag_purge_field')
+      if (anyChanged) this.invalidateStatsCache()
+    } catch (error) {
+      try {
+        db.exec('ROLLBACK TO SAVEPOINT tag_purge_field')
+        db.exec('RELEASE SAVEPOINT tag_purge_field')
+      } catch {
+        /* ignore */
+      }
+      throw error
     }
   }
 
@@ -689,10 +808,9 @@ export class TagStore {
     return this.db!
   }
 
-  list(query = ''): CollectionSchemaPack[] {
-    const db = this.ensure()
-    const q = query.trim().toLowerCase()
-    let cached = this.listCache.get(db)
+  private getListCacheEntry(db: DatabaseSync) {
+    const raw = unwrapSqliteHandle(db)
+    let cached = this.listCache.get(raw)
     if (!cached || cached.version !== this.statsVersion) {
       const rows = db.prepare(`
         SELECT t.id, t.label, t.fields_json FROM tags t
@@ -703,9 +821,22 @@ export class TagStore {
         ORDER BY t.label
       `).all() as TagRow[]
       const packs = rows.map(packFromRow).filter((pack): pack is CollectionSchemaPack => Boolean(pack))
-      cached = { version: this.statsVersion, packs }
-      this.listCache.set(db, cached)
+      const byId = new Map<string, CollectionSchemaPack>()
+      const byLabel = new Map<string, CollectionSchemaPack>()
+      for (const pack of packs) {
+        byId.set(pack.id, pack)
+        if (pack.label && !byLabel.has(pack.label)) byLabel.set(pack.label, pack)
+      }
+      cached = { version: this.statsVersion, packs, byId, byLabel }
+      this.listCache.set(raw, cached)
     }
+    return cached
+  }
+
+  list(query = ''): CollectionSchemaPack[] {
+    const db = this.ensure()
+    const q = query.trim().toLowerCase()
+    const cached = this.getListCacheEntry(db)
     if (!q) return cached.packs.slice()
     return cached.packs.filter(
       (pack) => pack.id.toLowerCase().includes(q) || pack.label.toLowerCase().includes(q),
@@ -785,7 +916,12 @@ export class TagStore {
   get(idOrLabel: string): CollectionSchemaPack | null {
     const want = String(idOrLabel ?? '').trim()
     if (!want) return null
-    const row = this.ensure()
+    const db = this.ensure()
+    const cached = this.getListCacheEntry(db)
+    const hit = cached.byId.get(want) ?? cached.byLabel.get(want)
+    if (hit) return hit
+    // Fallback to direct SQL for soft-deleted tags not present in live listCache
+    const row = db
       .prepare('SELECT id, label, fields_json FROM tags WHERE id = ? OR label = ? LIMIT 1')
       .get(want, want) as TagRow | undefined
     return row ? packFromRow(row) : null
@@ -1000,16 +1136,30 @@ export class TagStore {
   }
 
   writeRecordTag(collection: string, recordId: string, tag: unknown, title: string) {
-    const value = retainArchivedSchemaValue(tag, this.list())
+    return this.writeRecordTagInternal(collection, recordId, tag, title, this.list(), false)
+  }
+
+  private writeRecordTagInternal(
+    collection: string,
+    recordId: string,
+    tag: unknown,
+    title: string,
+    packs: CollectionSchemaPack[],
+    skipStatsInvalidate: boolean,
+  ) {
+    const value = retainArchivedSchemaValue(tag, packs)
     const db = this.ensure()
     db.exec('SAVEPOINT tag_value_write')
+    let committed = false
     try {
       if (isEmptySchemaValue(value)) {
         db.prepare('DELETE FROM tag_record_values WHERE collection = ? AND record_id = ?').run(collection, recordId)
         this.indexRecord(collection, recordId, title, [])
         this.syncAttrIndexRecord(collection, recordId, value)
         this.updateGroupRecord(collection, recordId, value)
-        this.invalidateStatsCache()
+        db.exec('RELEASE SAVEPOINT tag_value_write')
+        committed = true
+        if (!skipStatsInvalidate) this.invalidateStatsCache()
         this.invalidatePrefetchKey(collection, recordId, 'tags')
         return value
       }
@@ -1021,14 +1171,21 @@ export class TagStore {
       this.indexRecord(collection, recordId, title, value.tags)
       this.syncAttrIndexRecord(collection, recordId, value)
       this.updateGroupRecord(collection, recordId, value)
-      this.invalidateStatsCache()
+      db.exec('RELEASE SAVEPOINT tag_value_write')
+      committed = true
+      if (!skipStatsInvalidate) this.invalidateStatsCache()
       this.invalidatePrefetchKey(collection, recordId, 'tags')
       return value
     } catch (error) {
-      db.exec('ROLLBACK TO tag_value_write')
+      if (!committed) {
+        try {
+          db.exec('ROLLBACK TO SAVEPOINT tag_value_write')
+          db.exec('RELEASE SAVEPOINT tag_value_write')
+        } catch {
+          /* ignore rollback failure */
+        }
+      }
       throw error
-    } finally {
-      db.exec('RELEASE tag_value_write')
     }
   }
 

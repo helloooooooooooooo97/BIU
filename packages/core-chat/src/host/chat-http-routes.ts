@@ -99,7 +99,18 @@ function registerConfigRoutes(ctx: Context, chat: ChatService) {
   })
   ctx.http.route('POST', '/api/chat/config', async (route) => {
     await chat.activateAccount()
-    const payload = (await route.json()) as ChatConfigPatch
+    let raw: unknown
+    try {
+      raw = await route.json()
+    } catch {
+      route.send(400, { error: 'invalid JSON body' })
+      return
+    }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      route.send(400, { error: 'expected JSON object' })
+      return
+    }
+    const payload = raw as ChatConfigPatch
     const includesSecret =
       typeof payload.apiKey === 'string' ||
       Boolean(payload.setApiKey && Object.values(payload.setApiKey).some((value) => typeof value === 'string' && value.length > 0))
@@ -600,7 +611,16 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
 
   ctx.http.route('PUT', '/api/agents/:id/project', async (route) => {
     if (!(await requireWritableSession(route.params.id, route))) return
-    const payload = (await route.json()) as { path?: string | null; name?: string | null; create?: boolean }
+    let raw: unknown
+    try {
+      raw = await route.json()
+    } catch {
+      return route.send(400, { error: 'invalid JSON body' })
+    }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return route.send(400, { error: 'expected JSON object' })
+    }
+    const payload = raw as { path?: string | null; name?: string | null; create?: boolean }
     try {
       // path 优先；兼容旧客户端误传 name=null 解绑
       const rawPath = payload.path !== undefined ? payload.path : payload.name
@@ -686,7 +706,16 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
 
   ctx.http.route('POST', '/api/agents/:id/messages', async (route) => {
     await chat.activateAccount()
-    const payload = (await route.json()) as {
+    let raw: unknown
+    try {
+      raw = await route.json()
+    } catch {
+      return route.send(400, { error: 'invalid JSON body' })
+    }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return route.send(400, { error: 'expected JSON object' })
+    }
+    const payload = raw as {
       text?: string
       kind?: 'wake' | 'inject'
       wait?: boolean
@@ -795,7 +824,6 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
   ctx.http.route('GET', '/api/agents/:id/inbox', async (route) => {
     const id = route.params.id
     if (!(await visibleSession(id))) return route.send(404, { error: 'unknown session' })
-    await ctx.agents.create(id)
     route.send(200, { sessionId: id, inbox: ctx.agents.listInbox(id) })
   })
 

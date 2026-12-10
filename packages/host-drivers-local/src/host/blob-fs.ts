@@ -26,7 +26,7 @@ function casAssetExtension(hint: string): string {
 
 function normalizeRelKey(key: string): string {
   const cleaned = String(key ?? '').replace(/\\/g, '/').replace(/^\/+/, '')
-  if (!cleaned || cleaned.split('/').some((seg) => seg === '' || seg === '.' || seg === '..')) {
+  if (!cleaned || cleaned.includes('\0') || cleaned.split('/').some((seg) => seg === '' || seg === '.' || seg === '..')) {
     throw new Error(`invalid blob key: ${key}`)
   }
   return cleaned
@@ -150,6 +150,12 @@ export class LocalFsBlobDriver extends Service implements BlobStorePort {
       for (const entry of entries) {
         const full = join(dir, entry.name)
         if (entry.isDirectory()) {
+          if (normalizedPrefix) {
+            const relDir = `${relative(base, full).replace(/\\/g, '/')}/`
+            if (!relDir.startsWith(normalizedPrefix) && !normalizedPrefix.startsWith(relDir)) {
+              continue
+            }
+          }
           await walk(full)
         } else if (entry.isFile()) {
           if (entry.name.includes('.biu-tmp-')) continue
