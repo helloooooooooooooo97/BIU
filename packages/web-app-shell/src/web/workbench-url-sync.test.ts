@@ -230,5 +230,38 @@ describe('workbench-url-sync unidirectional state machine', () => {
       suppressUrlSync: true,
       syncedPath: '/w/default/home',
     })
+
+    // Already active on directory tab: refreshing /w/default/directory or /agents/:id/w/directory is a noop
+    expect(
+      resolveUrlToWorkbenchIntent({
+        pathname: '/w/default/directory',
+        lastSyncedUrl: null,
+        didInit: false,
+        inspectorMode: 'independent',
+        activeWorkbenchId: 'default',
+        knownWorkbenchIds: ['default'],
+        currentSessionId: null,
+        activeTabId: 'directory::1',
+      }),
+    ).toEqual({
+      kind: 'noop',
+      syncedPath: '/w/default/directory',
+    })
+
+    expect(
+      resolveUrlToWorkbenchIntent({
+        pathname: '/agents/agent-a/w/directory',
+        lastSyncedUrl: null,
+        didInit: false,
+        inspectorMode: 'follow',
+        activeWorkbenchId: 'default',
+        knownWorkbenchIds: ['default'],
+        currentSessionId: 'agent-a',
+        activeTabId: 'directory::1',
+      }),
+    ).toEqual({
+      kind: 'noop',
+      syncedPath: '/agents/agent-a/w/directory',
+    })
   })
 })

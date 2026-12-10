@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { emitAppEvent } from '@biu/web-client/app-events'
+import { registerHomeWidget, unregisterHomeWidget } from './home-widgets.ts'
 import { WorkbenchDirectoryView, WorkbenchHome, extractCreatedId } from './workbench-home.tsx'
 import type { WorkbenchTabMeta } from './workbench-stage-pane.tsx'
 import { inspectorCollectionMeta } from './inspector-panels.ts'
@@ -642,4 +643,63 @@ test('left rail + button opens floating popover to add pages and collections to 
   await waitFor(() => {
     expect(view.queryByTestId('workbench-home-fav-record-p-add-1')).toBeNull()
   })
+})
+
+test('typing in search and switching Activity widget tabs do not re-render unrelated Home widgets (INP isolation)', async () => {
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+    new Response(JSON.stringify({ items: [], schema: { actions: [] } }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    }),
+  )
+
+  let widgetRenders = 0
+  const dispose = registerHomeWidget({
+    id: 'plugin:inp-probe',
+    title: 'INP 探针',
+    category: 'plugin',
+    defaultSpan: 1,
+    defaultVisible: true,
+    order: 58,
+    render: () => {
+      widgetRenders += 1
+      return <div data-testid="inp-probe-widget">renders={widgetRenders}</div>
+    },
+  })
+
+  try {
+    const view = render(
+      <WorkbenchHome
+        leafId="leaf-1"
+        homeOffers={SAMPLE_OFFERS}
+        homeCatalogItems={SAMPLE_CATALOG_ITEMS}
+        sessions={[]}
+        onPickOffer={() => {}}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(view.getByTestId('inp-probe-widget')).toBeTruthy()
+    })
+    const rendersBefore = widgetRenders
+
+    // Typing in search bar, changing scope, arrow navigation, and clearing search
+    const input = view.getByTestId('workbench-home-search-input') as HTMLInputElement
+    fireEvent.change(input, { target: { value: '页' } })
+    fireEvent.change(input, { target: { value: '页面' } })
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    fireEvent.keyDown(input, { key: 'Escape' })
+
+    // Switching tabs inside Activity widget (Notices <-> Views)
+    const activityWidget = view.getByTestId('workbench-home-activity-widget')
+    const activityTabs = activityWidget.querySelectorAll<HTMLButtonElement>('[role="tab"]')
+    expect(activityTabs.length).toBe(2)
+    fireEvent.click(activityTabs[1]!)
+    fireEvent.click(activityTabs[0]!)
+
+    expect(widgetRenders).toBe(rendersBefore)
+  } finally {
+    dispose()
+    unregisterHomeWidget('plugin:inp-probe')
+  }
 })

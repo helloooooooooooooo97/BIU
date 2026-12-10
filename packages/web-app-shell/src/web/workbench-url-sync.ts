@@ -127,6 +127,9 @@ export function resolveUrlToWorkbenchIntent(input: UrlToWorkbenchInput): UrlToWo
       return { kind: 'noop', syncedPath: normalized }
     }
     if (route.content?.collection === WORKBENCH_DIRECTORY_COLLECTION) {
+      if (input.activeTabId && slotTabId(input.activeTabId) === 'directory') {
+        return { kind: 'noop', syncedPath: normalized }
+      }
       return {
         kind: 'open-directory',
         suppressUrlSync,
@@ -173,6 +176,9 @@ export function resolveUrlToWorkbenchIntent(input: UrlToWorkbenchInput): UrlToWo
         return { kind: 'noop', syncedPath: normalized }
       }
       if (route.workbenchContent.collection === WORKBENCH_DIRECTORY_COLLECTION) {
+        if (input.activeTabId && slotTabId(input.activeTabId) === 'directory') {
+          return { kind: 'noop', syncedPath: normalized }
+        }
         return {
           kind: 'open-directory',
           suppressUrlSync: true,
