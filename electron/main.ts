@@ -13,7 +13,15 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { createRollingFileLogger, installElectronCrashHandlers } from './crash-logger.js'
 import { availablePort, adoptPackedUserData, seedPluginSandboxes } from './runtime.js'
+
+app.setName('BIU')
+
+const crashLogger = createRollingFileLogger({
+  logDir: join(app.getPath('userData'), 'logs'),
+})
+installElectronCrashHandlers({ app, logger: crashLogger })
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const electronRoot = join(__dirname, '..')
@@ -659,9 +667,9 @@ function waitForHostReady(child: ChildProcess, ms = 60_000) {
 
 function stopHost() {
   if (!spawnedHost || !hostChild) return
+  spawnedHost = false
   hostChild.kill()
   hostChild = null
-  spawnedHost = false
 }
 
 /** 打包后没有外挂 npm start，由 Electron 用同一份 Node 跑预编译 host。 */
@@ -711,11 +719,24 @@ async function startHost() {
   })
   hostChild = child
   spawnedHost = true
+  child.on('error', (error) => {
+    if (spawnedHost) {
+      console.error('[electron] host process error:', error)
+      crashLogger.error('host-child-error', error.message, { stack: error.stack, hostPort })
+    }
+  })
+  child.on('exit', (code, signal) => {
+    if (spawnedHost) {
+      console.error(`[electron] host exited ${code}`)
+      crashLogger.error('host-child-exit', `Unexpected host child exit (code=${code ?? 'null'}, signal=${signal ?? 'null'})`, {
+        code,
+        signal,
+        hostPort,
+      })
+    }
+  })
   hostPort = await waitForHostReady(child)
   hostUrl = `http://127.0.0.1:${hostPort}`
-  child.on('exit', (code) => {
-    if (spawnedHost) console.error(`[electron] host exited ${code}`)
-  })
 }
 
 // 默认不暴露 Electron 的 CDP，避免测试脚本把主窗口误认成 Headless Chrome。
@@ -736,14 +757,21 @@ if (process.platform === 'linux') {
   app.commandLine.appendSwitch('disable-gpu-sandbox')
 }
 
-app.setName('BIU')
-
-app.whenReady().then(async () => {
-  // 允许被嵌的话就允许；这里只是让一些站少弹无谓的告警
-  session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(true))
-  await startHost()
-  await createWindow()
-})
+app
+  .whenReady()
+  .then(async () => {
+    // 允许被嵌的话就允许；这里只是让一些站少弹无谓的告警
+    session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(true))
+    await startHost()
+    await createWindow()
+  })
+  .catch((error: unknown) => {
+    const message = error instanceof Error ? error.message : String(error)
+    crashLogger.error('boot-error', message, {
+      ...(error instanceof Error && error.stack ? { stack: error.stack } : {}),
+    })
+    console.error('[electron] boot failed:', error)
+  })
 
 app.on('before-quit', () => {
   stopHost()

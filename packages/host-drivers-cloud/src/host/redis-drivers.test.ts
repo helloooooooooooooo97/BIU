@@ -392,3 +392,194 @@ test('RedisAgentDispatchDriver supports localFallback when worker is disabled an
   const res = await getAgentDispatchPort(ctx)!.dispatchSessionTurn({ sessionId: 'sess-local', prompt: 'hi' })
   assert.deepEqual(res, { text: 'local:hi', sessionId: 'sess-local', steps: 1 })
 })
+
+test('RedisRealtimeDriver and RedisAgentDispatchDriver register observability gauges and dispose them cleanly', async () => {
+  const broker = new MockRedisBroker()
+  const createdRealtimeClients: MockRedisClient[] = []
+  const createdDispatchClients: MockRedisClient[] = []
+  let failNextPublish = false
+
+  const makeMockObs = () => {
+    const gauges = new Map<string, () => Record<string, number>>()
+    return {
+      gauges,
+      port: {
+        registerGauge(name: string, fn: () => Record<string, number>) {
+          gauges.set(name, fn)
+          return () => {
+            if (gauges.get(name) === fn) gauges.delete(name)
+          }
+        },
+      },
+    }
+  }
+
+  // 1. RedisRealtimeDriver with late-provided observability via ctx.inject
+  const rtObs = makeMockObs()
+  const rtCtxA = new Context()
+  const rtCtxB = new Context()
+  await rtCtxA.plugin(redisRealtimePlugin, {
+    url: 'redis://mock:6379',
+    prefix: 'obs:',
+    nodeId: 'obs-a',
+    createClient: () => {
+      const c = new MockRedisClient(broker)
+      const origPublish = c.publish.bind(c)
+      c.publish = async (ch: string, payload: string) => {
+        if (failNextPublish) {
+          failNextPublish = false
+          throw new Error('simulated publish failure')
+        }
+        return origPublish(ch, payload)
+      }
+      createdRealtimeClients.push(c)
+      return c as unknown as Redis
+    },
+  })
+  await rtCtxB.plugin(redisRealtimePlugin, {
+    url: 'redis://mock:6379',
+    prefix: 'obs:',
+    nodeId: 'obs-b',
+    createClient: broker.createClient,
+  })
+  cleanups.push(() => rtCtxA.fiber.dispose(), () => rtCtxB.fiber.dispose())
+
+  // Mount observability AFTER driver to verify ctx.inject(['observability'], ...)
+  rtCtxA.provide('observability' as never, rtObs.port as never)
+  await Promise.resolve()
+
+  const readRt = () => rtObs.gauges.get('redisRealtime')?.()
+  assert.ok(rtObs.gauges.has('redisRealtime'), 'redisRealtime gauge should be registered')
+  assert.deepEqual(readRt(), {
+    connected: 0,
+    published: 0,
+    publishErrors: 0,
+    received: 0,
+    subscribedChannels: 0,
+    reconnects: 0,
+  })
+
+  // Simulate connect + reconnect events
+  createdRealtimeClients[0]!.emit('ready')
+  assert.equal(readRt()?.connected, 1)
+  createdRealtimeClients[0]!.emit('reconnecting')
+  assert.equal(readRt()?.connected, 0)
+  assert.equal(readRt()?.reconnects, 1)
+  createdRealtimeClients[0]!.emit('ready')
+  assert.equal(readRt()?.connected, 1)
+
+  const rtA = getRealtimePort(rtCtxA)!
+  const rtB = getRealtimePort(rtCtxB)!
+  const unsubA = rtA.subscribe('events', () => undefined)
+  await Promise.resolve()
+  assert.equal(readRt()?.subscribedChannels, 1)
+
+  await rtA.publish('events', { ok: true })
+  failNextPublish = true
+  await rtA.publish('events', { ok: false })
+  await rtB.publish('events', { from: 'b' })
+  await new Promise((r) => setTimeout(r, 10))
+
+  assert.deepEqual(readRt(), {
+    connected: 1,
+    published: 1,
+    publishErrors: 1,
+    received: 1,
+    subscribedChannels: 1,
+    reconnects: 1,
+  })
+
+  unsubA()
+  assert.equal(readRt()?.subscribedChannels, 0)
+
+  await rtCtxA.fiber.dispose()
+  assert.equal(rtObs.gauges.has('redisRealtime'), false, 'redisRealtime gauge must unregister on dispose')
+
+  // 2. RedisAgentDispatchDriver with pre-provided observability
+  const apiObs = makeMockObs()
+  const workerObs = makeMockObs()
+  const apiCtx = new Context()
+  apiCtx.provide('observability' as never, apiObs.port as never)
+  await apiCtx.plugin(redisDispatchPlugin, {
+    url: 'redis://mock:6379',
+    prefix: 'obs-disp:',
+    workerEnabled: false,
+    dispatchTimeoutMs: 5_000,
+    createClient: () => {
+      const c = new MockRedisClient(broker)
+      createdDispatchClients.push(c)
+      return c as unknown as Redis
+    },
+  })
+  cleanups.push(() => apiCtx.fiber.dispose())
+
+  let releaseWorkerTurn!: () => void
+  const workerTurnGate = new Promise<void>((r) => {
+    releaseWorkerTurn = r
+  })
+  let turnEntered!: () => void
+  const turnEnteredPromise = new Promise<void>((r) => {
+    turnEntered = r
+  })
+
+  const workerCtx = new Context()
+  workerCtx.provide('observability' as never, workerObs.port as never)
+  workerCtx.provide('agents' as never, {
+    get: () => undefined,
+    create: async (id = 's') => ({
+      sessionId: id,
+      send: async (prompt: string) => {
+        if (prompt === 'hold') {
+          turnEntered()
+          await workerTurnGate
+          return { text: 'held-ok', steps: [] }
+        }
+        throw new Error('forced worker error')
+      },
+    }),
+  } as never)
+  await workerCtx.plugin(redisDispatchPlugin, {
+    url: 'redis://mock:6379',
+    prefix: 'obs-disp:',
+    workerEnabled: true,
+    createClient: () => {
+      const c = new MockRedisClient(broker)
+      c.emit('ready')
+      return c as unknown as Redis
+    },
+  })
+  cleanups.push(() => workerCtx.fiber.dispose())
+
+  const readApiDisp = () => apiObs.gauges.get('redisDispatch')?.()
+  const readWorkerDisp = () => workerObs.gauges.get('redisDispatch')?.()
+  assert.ok(apiObs.gauges.has('redisDispatch'))
+  assert.ok(workerObs.gauges.has('redisDispatch'))
+
+  createdDispatchClients[0]!.emit('ready')
+  assert.equal(readApiDisp()?.connected, 1)
+
+  const pending = getAgentDispatchPort(apiCtx)!.dispatchSessionTurn({ sessionId: 'obs-sess', prompt: 'hold' })
+  await turnEnteredPromise
+  assert.equal(readApiDisp()?.enqueued, 1)
+  assert.equal(readWorkerDisp()?.dequeued, 1)
+  assert.equal(readWorkerDisp()?.activeWorkers, 1)
+
+  releaseWorkerTurn()
+  assert.equal((await pending).text, 'held-ok')
+  await new Promise((r) => setTimeout(r, 10))
+  assert.equal(readWorkerDisp()?.activeWorkers, 0)
+
+  await assert.rejects(
+    () => getAgentDispatchPort(apiCtx)!.dispatchSessionTurn({ sessionId: 'obs-sess', prompt: 'boom' }),
+    /forced worker error/,
+  )
+  assert.equal(readApiDisp()?.enqueued, 2)
+  assert.ok((readApiDisp()?.errors ?? 0) >= 1)
+  assert.equal(readWorkerDisp()?.dequeued, 2)
+  assert.ok((readWorkerDisp()?.errors ?? 0) >= 1)
+
+  await apiCtx.fiber.dispose()
+  await workerCtx.fiber.dispose()
+  assert.equal(apiObs.gauges.has('redisDispatch'), false, 'api redisDispatch gauge must unregister on dispose')
+  assert.equal(workerObs.gauges.has('redisDispatch'), false, 'worker redisDispatch gauge must unregister on dispose')
+})

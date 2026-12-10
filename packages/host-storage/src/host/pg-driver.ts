@@ -1,10 +1,12 @@
 import { performance } from 'node:perf_hooks'
 import { Pool, TypeOverrides, type PoolClient, type PoolConfig, type QueryResult } from 'pg'
 import { PG_SCHEMA_DDL } from './pg-schema.ts'
+import { getSqliteObserver } from './sqlite-pool.ts'
 import type {
   SqlDialect,
   SqlDriverPort,
   SqlHealthResult,
+  SqlMetricEvent,
   SqlRow,
   SqlRunResult,
   SqlTx,
@@ -311,6 +313,17 @@ function toRunResult(res: Pick<QueryResult, 'rows' | 'rowCount'>): SqlRunResult 
     : { changes }
 }
 
+function extractPgErrorCode(err: unknown): string | number {
+  if (err && typeof err === 'object') {
+    const e = err as { code?: unknown; errno?: unknown; name?: unknown }
+    if (typeof e.code === 'string' && e.code) return e.code
+    if (typeof e.code === 'number') return e.code
+    if (typeof e.errno === 'number') return e.errno
+    if (typeof e.name === 'string' && e.name) return e.name
+  }
+  return 'PG_ERROR'
+}
+
 /**
  * Distributed PostgreSQL `SqlDriverPort` backed directly by `pg.Pool`.
  */
@@ -361,26 +374,61 @@ export class PostgresSqlDriver implements SqlDriverPort {
     await this.schemaReadyPromise
   }
 
+  private async runObserved<R>(op: SqlMetricEvent['op'], sql: string, fn: () => Promise<R>): Promise<R> {
+    const obs = getSqliteObserver()
+    if (!obs) return fn()
+    const start = performance.now()
+    try {
+      const result = await fn()
+      const durationMs = performance.now() - start
+      try {
+        obs({ sql, op, durationMs })
+      } catch {
+        /* observer failure must never affect query results */
+      }
+      return result
+    } catch (err) {
+      const durationMs = performance.now() - start
+      try {
+        obs({ sql, op, durationMs, errorCode: extractPgErrorCode(err) })
+      } catch {
+        /* observer failure must never mask PostgreSQL errors */
+      }
+      throw err
+    }
+  }
+
   async query<T = SqlRow>(sql: string, params?: readonly unknown[]): Promise<T[]> {
     await this.ensureSchemaReady()
-    const res = await this.pool.query(translateSqlForPostgres(sql), params ? [...params] : undefined)
+    const translated = translateSqlForPostgres(sql)
+    const res = await this.runObserved('all', translated, () =>
+      this.pool.query(translated, params ? [...params] : undefined),
+    )
     return res.rows as T[]
   }
 
   async queryOne<T = SqlRow>(sql: string, params?: readonly unknown[]): Promise<T | null> {
-    const rows = await this.query<T>(sql, params)
-    return rows[0] ?? null
+    await this.ensureSchemaReady()
+    const translated = translateSqlForPostgres(sql)
+    const res = await this.runObserved('get', translated, () =>
+      this.pool.query(translated, params ? [...params] : undefined),
+    )
+    return (res.rows[0] as T | undefined) ?? null
   }
 
   async execute(sql: string, params?: readonly unknown[]): Promise<SqlRunResult> {
     await this.ensureSchemaReady()
-    const res = await this.pool.query(translateSqlForPostgres(sql), params ? [...params] : undefined)
+    const translated = translateSqlForPostgres(sql)
+    const res = await this.runObserved('run', translated, () =>
+      this.pool.query(translated, params ? [...params] : undefined),
+    )
     return toRunResult(res)
   }
 
   async execRaw(sql: string): Promise<void> {
     await this.ensureSchemaReady()
-    await this.pool.query(translateSqlForPostgres(sql))
+    const translated = translateSqlForPostgres(sql)
+    await this.runObserved('exec', translated, () => this.pool.query(translated))
   }
 
   async transaction<T>(fn: (tx: SqlTx) => Promise<T>): Promise<T> {
@@ -397,29 +445,56 @@ export class PostgresSqlDriver implements SqlDriverPort {
       dialect: 'postgres',
       query: async <R = SqlRow>(sql: string, params?: readonly unknown[]) => {
         ensureActive()
-        const res = await client.query(translateSqlForPostgres(sql), params ? [...params] : undefined)
+        const translated = translateSqlForPostgres(sql)
+        const res = await this.runObserved('all', translated, () =>
+          client.query(translated, params ? [...params] : undefined),
+        )
         return res.rows as R[]
       },
       queryOne: async <R = SqlRow>(sql: string, params?: readonly unknown[]) => {
-        const rows = await tx.query<R>(sql, params)
-        return rows[0] ?? null
+        ensureActive()
+        const translated = translateSqlForPostgres(sql)
+        const res = await this.runObserved('get', translated, () =>
+          client.query(translated, params ? [...params] : undefined),
+        )
+        return (res.rows[0] as R | undefined) ?? null
       },
       execute: async (sql: string, params?: readonly unknown[]) => {
         ensureActive()
-        const res = await client.query(translateSqlForPostgres(sql), params ? [...params] : undefined)
+        const translated = translateSqlForPostgres(sql)
+        const res = await this.runObserved('run', translated, () =>
+          client.query(translated, params ? [...params] : undefined),
+        )
         return toRunResult(res)
       },
       execRaw: async (sql: string) => {
         ensureActive()
-        await client.query(translateSqlForPostgres(sql))
+        const translated = translateSqlForPostgres(sql)
+        await this.runObserved('exec', translated, () => client.query(translated))
       },
     }
 
+    const obsAtStart = getSqliteObserver()
+    const txStart = obsAtStart ? performance.now() : 0
     try {
       await client.query('BEGIN')
       const result = await fn(tx)
       await client.query('COMMIT')
       active = false
+      const obs = getSqliteObserver() ?? obsAtStart
+      if (obs) {
+        try {
+          obs({
+            sql: 'TRANSACTION COMMIT',
+            op: 'exec',
+            durationMs: obsAtStart ? performance.now() - txStart : 0,
+            isBeginTx: true,
+            isEndTx: true,
+          })
+        } catch {
+          /* observer failure must never affect transaction results */
+        }
+      }
       return result
     } catch (error) {
       active = false
@@ -427,6 +502,21 @@ export class PostgresSqlDriver implements SqlDriverPort {
         await client.query('ROLLBACK')
       } catch {
         destroy = true
+      }
+      const obs = getSqliteObserver() ?? obsAtStart
+      if (obs) {
+        try {
+          obs({
+            sql: 'TRANSACTION ROLLBACK',
+            op: 'exec',
+            durationMs: obsAtStart ? performance.now() - txStart : 0,
+            errorCode: extractPgErrorCode(error),
+            isBeginTx: true,
+            isEndTx: true,
+          })
+        } catch {
+          /* observer failure must never mask transaction errors */
+        }
       }
       throw error
     } finally {

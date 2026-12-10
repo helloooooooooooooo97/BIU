@@ -1,7 +1,14 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { Redis, ReplyError, type RedisOptions } from 'ioredis'
 import { Service, type Context } from 'cordis'
-import type { RateLimitCheckResult, RealtimeBusPort, RealtimeMessage, WsTicketRecord } from '@biu/host-runtime/ports'
+import {
+  getObservabilityPort,
+  type ObservabilityPort,
+  type RateLimitCheckResult,
+  type RealtimeBusPort,
+  type RealtimeMessage,
+  type WsTicketRecord,
+} from '@biu/host-runtime/ports'
 
 const DEFAULT_WS_TICKET_TTL_MS = 30_000
 const MAX_WS_TICKET_TTL_MS = 2 * 60_000
@@ -86,6 +93,12 @@ export class RedisRealtimeDriver extends Service implements RealtimeBusPort {
   private readonly subscribers = new Map<string, Set<(message: RealtimeMessage<unknown>) => void>>()
   private supportsGetDel = true
   private disposed = false
+  private cmdConnected = false
+  private subConnected = false
+  private publishedCount = 0
+  private publishErrorCount = 0
+  private receivedCount = 0
+  private reconnectCount = 0
 
   constructor(ctx: Context, config?: RedisRealtimeConfig) {
     super(ctx, 'realtime')
@@ -113,6 +126,27 @@ export class RedisRealtimeDriver extends Service implements RealtimeBusPort {
       onError,
     )
 
+    const trackConnection = (client: Redis, setConnected: (connected: boolean) => void) => {
+      client.on('connect', () => {
+        if (!this.disposed) setConnected(true)
+      })
+      client.on('ready', () => {
+        if (!this.disposed) setConnected(true)
+      })
+      client.on('reconnecting', () => {
+        setConnected(false)
+        if (!this.disposed) this.reconnectCount += 1
+      })
+      client.on('close', () => setConnected(false))
+      client.on('end', () => setConnected(false))
+    }
+    trackConnection(this.cmd, (connected) => {
+      this.cmdConnected = connected
+    })
+    trackConnection(this.sub, (connected) => {
+      this.subConnected = connected
+    })
+
     const channelPrefix = `${this.prefix}ch:`
     this.sub.on('message', (redisCh: string, raw: string) => {
       if (this.disposed || !redisCh.startsWith(channelPrefix)) return
@@ -124,6 +158,7 @@ export class RedisRealtimeDriver extends Service implements RealtimeBusPort {
         return
       }
       if (parsed.originNodeId === this.nodeId) return
+      this.receivedCount += 1
       this.deliverLocal(channel, {
         channel: parsed.channel || channel,
         payload: parsed.payload,
@@ -135,11 +170,71 @@ export class RedisRealtimeDriver extends Service implements RealtimeBusPort {
     ctx.effect(() => {
       return () => {
         this.disposed = true
+        this.cmdConnected = false
+        this.subConnected = false
         this.subscribers.clear()
         this.sub.disconnect(false)
         this.cmd.disconnect(false)
       }
     }, 'driver-realtime-redis.dispose')
+
+    let attachedObs: ObservabilityPort | undefined
+    let detachObs: (() => void) | undefined
+    const bindObs = (obs: ObservabilityPort | undefined) => {
+      if (!obs || obs === attachedObs) return
+      detachObs?.()
+      attachedObs = obs
+      detachObs = obs.registerGauge('redisRealtime', () => this.getGaugeStats())
+    }
+    ctx.effect(() => {
+      bindObs(getObservabilityPort(ctx))
+      return () => {
+        detachObs?.()
+        detachObs = undefined
+        attachedObs = undefined
+      }
+    }, 'driver-realtime-redis.observability')
+    ctx.inject(['observability'], (obsCtx) => {
+      const obs = getObservabilityPort(obsCtx)
+      bindObs(obs)
+      return () => {
+        if (attachedObs === obs) {
+          detachObs?.()
+          detachObs = undefined
+          attachedObs = undefined
+        }
+      }
+    })
+  }
+
+  private isClientConnected(client: Redis, flag: boolean): boolean {
+    if (this.disposed) return false
+    const st = (client as unknown as { status?: string }).status
+    if (st === 'ready' || st === 'connect') return true
+    if (st === 'close' || st === 'end' || st === 'reconnecting') return false
+    return flag
+  }
+
+  getGaugeStats(): {
+    connected: number
+    published: number
+    publishErrors: number
+    received: number
+    subscribedChannels: number
+    reconnects: number
+  } {
+    const connected =
+      this.isClientConnected(this.cmd, this.cmdConnected) || this.isClientConnected(this.sub, this.subConnected)
+        ? 1
+        : 0
+    return {
+      connected,
+      published: this.publishedCount,
+      publishErrors: this.publishErrorCount,
+      received: this.receivedCount,
+      subscribedChannels: this.subscribers.size,
+      reconnects: this.reconnectCount,
+    }
   }
 
   private redisChannel(channel: string): string {
@@ -169,7 +264,9 @@ export class RedisRealtimeDriver extends Service implements RealtimeBusPort {
     if (this.disposed) return
     try {
       await this.cmd.publish(this.redisChannel(channel), JSON.stringify(envelope))
+      this.publishedCount += 1
     } catch (error) {
+      this.publishErrorCount += 1
       const msg = error instanceof Error ? error.message : String(error)
       this.ctx.logger('driver-realtime-redis').warn(`redis publish failed (${channel}): ${msg}`)
     }

@@ -61,6 +61,7 @@ test('startPerfRum is idempotent and exposes window.__BIU_PERF__ cleanly in jsdo
 test('records web-vitals (LCP/INP/CLS/TTFB/FCP) and flushes batched sendBeacon to /api/ops/rum on pagehide', async () => {
   const beacons: Array<{ url: string; body: BodyInit | null | undefined }> = []
   const prevSendBeacon = navigator.sendBeacon
+  window.history.replaceState({}, '', '/')
   Object.defineProperty(navigator, 'sendBeacon', {
     configurable: true,
     value: (url: string, data?: BodyInit | null) => {
@@ -100,19 +101,26 @@ test('records web-vitals (LCP/INP/CLS/TTFB/FCP) and flushes batched sendBeacon t
     ) as {
       ts: number
       path: string
-      vitals: { lcpMs: number; inpMs: number; cls: number; ttfbMs: number; fcpMs: number }
+      metrics: Array<{ name: string; value: number; route: string; ts: number }>
       longTasks: { count: number; maxMs: number; totalBlockingMs: number }
       marks: Record<string, unknown>
     }
     assert.equal(typeof parsed.ts, 'number')
     assert.equal(parsed.path, '/')
-    assert.deepEqual(parsed.vitals, {
-      lcpMs: 412.3,
-      inpMs: 28.6,
-      cls: 0.0123,
-      ttfbMs: 19.2,
-      fcpMs: 180.5,
-    })
+    assert.equal(parsed.metrics.length, 5)
+    assert.deepEqual(
+      parsed.metrics.map(({ name, value, route }) => ({ name, value, route })),
+      [
+        { name: 'LCP', value: 412.3, route: '/' },
+        { name: 'INP', value: 28.6, route: '/' },
+        { name: 'CLS', value: 0.0123, route: '/' },
+        { name: 'TTFB', value: 19.2, route: '/' },
+        { name: 'FCP', value: 180.5, route: '/' },
+      ],
+    )
+    for (const metric of parsed.metrics) {
+      assert.equal(typeof metric.ts, 'number')
+    }
     assert.deepEqual(parsed.longTasks, { count: 0, maxMs: 0, totalBlockingMs: 0 })
 
     // Subsequent pagehide without new samples does not re-send duplicate beacon
@@ -270,6 +278,169 @@ test('captures LoAF / longtask attribution and slow /api/* fetches (excluding /a
       configurable: true,
       value: prevPO,
     })
+    Object.defineProperty(navigator, 'sendBeacon', {
+      configurable: true,
+      value: prevSendBeacon,
+    })
+  }
+})
+
+test('captures per-vital SPA route at recording time and avoids double-counting flushed vitals', async () => {
+  const beacons: Array<{ url: string; body: BodyInit | null | undefined }> = []
+  const prevSendBeacon = navigator.sendBeacon
+  Object.defineProperty(navigator, 'sendBeacon', {
+    configurable: true,
+    value: (url: string, data?: BodyInit | null) => {
+      beacons.push({ url, body: data })
+      return true
+    },
+  })
+  try {
+    startPerfRum()
+    window.history.replaceState({}, '', '/pages/123')
+    recordWebVital('LCP', 950.4)
+    recordWebVital('FCP', 320.1)
+
+    // SPA navigation before flush must NOT pollute LCP/FCP routes
+    window.history.pushState({}, '', '/settings/diagnostics')
+    recordWebVital('INP', 42.5)
+
+    assert.equal(flushPerfRum(), true)
+    assert.equal(beacons.length, 1)
+
+    const firstBody = beacons[0]?.body
+    const first = JSON.parse(
+      firstBody instanceof Blob ? await firstBody.text() : String(firstBody ?? '{}'),
+    ) as {
+      path: string
+      metrics: Array<{ name: string; value: number; route: string; ts: number }>
+      marks: Record<string, unknown>
+    }
+    assert.equal(first.path, '/settings/diagnostics')
+    assert.deepEqual(
+      first.metrics.map(({ name, value, route }) => ({ name, value, route })),
+      [
+        { name: 'LCP', value: 950.4, route: '/pages/123' },
+        { name: 'INP', value: 42.5, route: '/settings/diagnostics' },
+        { name: 'FCP', value: 320.1, route: '/pages/123' },
+      ],
+    )
+
+    // A later mark or visibilitychange flush must NOT re-send already-flushed vitals
+    recordPerfSample('view-switch', 14.2)
+    assert.equal(flushPerfRum(), true)
+    assert.equal(beacons.length, 2)
+
+    const secondBody = beacons[1]?.body
+    const second = JSON.parse(
+      secondBody instanceof Blob ? await secondBody.text() : String(secondBody ?? '{}'),
+    ) as {
+      metrics: Array<{ name: string; value: number; route: string; ts: number }>
+      marks: Record<string, { count: number; lastMs: number; p50Ms: number; p95Ms: number; maxMs: number; samples: number[] }>
+    }
+    assert.deepEqual(second.metrics, [])
+    assert.deepEqual(second.marks['view-switch'], {
+      count: 1,
+      lastMs: 14.2,
+      p50Ms: 14.2,
+      p95Ms: 14.2,
+      maxMs: 14.2,
+      samples: [14.2],
+    })
+
+    // Updating a vital on a new route sends ONLY that changed vital with its new route
+    window.history.pushState({}, '', '/channels/general')
+    recordWebVital('INP', 125.0)
+    assert.equal(flushPerfRum(), true)
+    assert.equal(beacons.length, 3)
+
+    const thirdBody = beacons[2]?.body
+    const third = JSON.parse(
+      thirdBody instanceof Blob ? await thirdBody.text() : String(thirdBody ?? '{}'),
+    ) as {
+      metrics: Array<{ name: string; value: number; route: string; ts: number }>
+      marks: Record<string, unknown>
+    }
+    assert.deepEqual(
+      third.metrics.map(({ name, value, route }) => ({ name, value, route })),
+      [{ name: 'INP', value: 125.0, route: '/channels/general' }],
+    )
+    assert.deepEqual(third.marks, {})
+  } finally {
+    window.history.replaceState({}, '', '/')
+    Object.defineProperty(navigator, 'sendBeacon', {
+      configurable: true,
+      value: prevSendBeacon,
+    })
+  }
+})
+
+test('flushes only delta mark samples with raw samples while keeping full session snapshot and retrying on beacon failure', async () => {
+  const beacons: Array<{ url: string; body: BodyInit | null | undefined }> = []
+  let shouldSucceed = false
+  const prevSendBeacon = navigator.sendBeacon
+  Object.defineProperty(navigator, 'sendBeacon', {
+    configurable: true,
+    value: (url: string, data?: BodyInit | null) => {
+      if (!shouldSucceed) return false
+      beacons.push({ url, body: data })
+      return true
+    },
+  })
+  try {
+    startPerfRum()
+    recordPerfSample('record-switch', 10)
+    recordPerfSample('record-switch', 20)
+
+    // Failed beacon must preserve pending samples
+    assert.equal(flushPerfRum(), false)
+    assert.equal(beacons.length, 0)
+
+    // Retry succeeds and emits the buffered delta samples
+    shouldSucceed = true
+    assert.equal(flushPerfRum(), true)
+    assert.equal(beacons.length, 1)
+
+    const firstBody = beacons[0]?.body
+    const first = JSON.parse(
+      firstBody instanceof Blob ? await firstBody.text() : String(firstBody ?? '{}'),
+    ) as {
+      marks: Record<string, { count: number; lastMs: number; p50Ms: number; p95Ms: number; maxMs: number; samples: number[] }>
+    }
+    assert.deepEqual(first.marks['record-switch'], {
+      count: 2,
+      lastMs: 20,
+      p50Ms: 10,
+      p95Ms: 20,
+      maxMs: 20,
+      samples: [10, 20],
+    })
+
+    // Record another sample: next flush sends ONLY the new delta, while getPerfSnapshot keeps all 3 samples
+    recordPerfSample('record-switch', 50)
+    assert.equal(flushPerfRum(), true)
+    assert.equal(beacons.length, 2)
+
+    const secondBody = beacons[1]?.body
+    const second = JSON.parse(
+      secondBody instanceof Blob ? await secondBody.text() : String(secondBody ?? '{}'),
+    ) as {
+      marks: Record<string, { count: number; lastMs: number; p50Ms: number; p95Ms: number; maxMs: number; samples: number[] }>
+    }
+    assert.deepEqual(second.marks['record-switch'], {
+      count: 1,
+      lastMs: 50,
+      p50Ms: 50,
+      p95Ms: 50,
+      maxMs: 50,
+      samples: [50],
+    })
+
+    const snap = getPerfSnapshot()
+    assert.equal(snap.marks['record-switch']?.count, 3)
+    assert.equal(snap.marks['record-switch']?.lastMs, 50)
+    assert.equal(snap.marks['record-switch']?.maxMs, 50)
+  } finally {
     Object.defineProperty(navigator, 'sendBeacon', {
       configurable: true,
       value: prevSendBeacon,

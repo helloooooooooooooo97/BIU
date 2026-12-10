@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { removeStorageKey } from '@biu/web-client/client-storage'
+import { clientLog, resetClientLogs } from '@biu/web-client/event-log'
 import { ShellSettingsDiagnostics } from './index.tsx'
 import { formatBytes, formatCls, formatMs, formatUptime, type DiagnosticsSnapshot } from './types.ts'
 
@@ -247,6 +248,7 @@ afterEach(() => {
   cleanup()
   removeStorageKey('biu.diagnostics.window')
   removeStorageKey('biu.diagnostics.refreshMs')
+  resetClientLogs()
   vi.restoreAllMocks()
 })
 
@@ -919,6 +921,186 @@ describe('ShellSettingsDiagnostics', () => {
       fireEvent.click(view.getByTestId('diag-tab-btn-caches-heap'))
       assert.match(view.getByTestId('diag-cache-hitrate-auth.tokenCache').textContent ?? '', /90%/)
       assert.match(view.getByTestId('diag-caches-grid').textContent ?? '', /900/)
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
+
+  it('renders unified Logs & Client Errors tab with recentLogs, clientErrors, local clientLogSnapshot, filtering, stack toggle, and traceId jump', async () => {
+    const origFetch = globalThis.fetch
+    const now = 1_760_000_000_000
+    vi.spyOn(console, 'info').mockImplementation(() => {})
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    clientLog('info', 'ws-transport', 'Local websocket reconnected cleanly')
+    clientLog('warn', 'editor', 'Local autosave delayed due to lock')
+
+    const snapWithLogs = makeSnapshot({
+      recentLogs: [
+        {
+          ts: now - 4000,
+          level: 'warn',
+          scope: 'host-http',
+          message: 'Rate limit threshold approached',
+          workspaceId: 'ws_alpha',
+        },
+        {
+          ts: now - 1000,
+          level: 'error',
+          scope: 'host-sql',
+          message: 'SQLITE_BUSY on batch upsert',
+          traceId: 'tr_log_jump_42',
+          workspaceId: 'ws_beta',
+        },
+      ],
+      clientErrors: [
+        {
+          ts: now - 2000,
+          level: 'error',
+          source: 'window.onerror',
+          message: 'TypeError: Cannot read properties of undefined',
+          stack: 'TypeError: Cannot read properties of undefined\n    at renderCell (grid.tsx:88:12)',
+          route: '/workspace/ws_beta/grid',
+          traceId: 'tr_client_77',
+        },
+      ],
+    })
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.startsWith('/api/ops/diagnostics')) {
+        return new Response(JSON.stringify(snapWithLogs), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url.endsWith('/api/ops/traces/tr_log_jump_42')) {
+        return new Response(
+          JSON.stringify({
+            trace: {
+              traceId: 'tr_log_jump_42',
+              ts: now - 1000,
+              method: 'POST',
+              pattern: '/api/records/batch',
+              status: 500,
+              workspaceId: 'ws_beta',
+              totalMs: 920.0,
+              authMs: 10.0,
+              sqlMs: 840.0,
+              sqlCount: 18,
+              compressMs: 5.0,
+              nPlusOne: false,
+              topSql: [{ fingerprint: 'INSERT INTO records VALUES (?)', durationMs: 610.0 }],
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      return new Response(JSON.stringify({}), { status: 404 })
+    }) as unknown as typeof fetch
+
+    try {
+      const view = render(<ShellSettingsDiagnostics />)
+      await waitFor(() => assert.ok(view.queryByTestId('diag-tab-btn-logs-errors')))
+
+      // Tab count badge equals recentLogs.length (2) + clientErrors.length (1) = 3
+      const tabBtn = view.getByTestId('diag-tab-btn-logs-errors')
+      assert.match(tabBtn.textContent ?? '', /日志 & 错误/)
+      assert.match(tabBtn.querySelector('.biu-diag-tab-count')?.textContent ?? '', /^3$/)
+
+      fireEvent.click(tabBtn)
+      assert.ok(view.getByTestId('diag-tab-logs-errors'))
+
+      // Server logs section displays both entries newest-first with scope, workspaceId, traceId
+      const serverItems = view.getAllByTestId('diag-server-log-item')
+      assert.equal(serverItems.length, 2)
+      assert.match(serverItems[0]?.textContent ?? '', /SQLITE_BUSY on batch upsert/)
+      assert.match(serverItems[0]?.textContent ?? '', /ws_beta/)
+      assert.match(serverItems[0]?.textContent ?? '', /tr_log_jump_42/)
+      assert.match(serverItems[1]?.textContent ?? '', /Rate limit threshold approached/)
+
+      // Client errors section merges reported clientErrors (1) + local clientLogSnapshot (2)
+      const clientItems = view.getAllByTestId('diag-client-log-item')
+      assert.equal(clientItems.length, 3)
+      assert.equal(view.getAllByTestId('diag-origin-badge-reported').length, 1)
+      assert.equal(view.getAllByTestId('diag-origin-badge-local').length, 2)
+
+      // Stack trace toggle on reported client error
+      assert.equal(view.queryByTestId('diag-client-stack-body'), null)
+      fireEvent.click(view.getByTestId('diag-client-stack-toggle'))
+      assert.match(view.getByTestId('diag-client-stack-body').textContent ?? '', /at renderCell \(grid\.tsx:88:12\)/)
+      fireEvent.click(view.getByTestId('diag-client-stack-toggle'))
+      assert.equal(view.queryByTestId('diag-client-stack-body'), null)
+
+      // Origin filter: reported only vs local only
+      fireEvent.click(view.getByTestId('diag-client-origin-reported'))
+      assert.equal(view.getAllByTestId('diag-client-log-item').length, 1)
+      assert.match(view.getAllByTestId('diag-client-log-item')[0]?.textContent ?? '', /window\.onerror/)
+
+      fireEvent.click(view.getByTestId('diag-client-origin-local'))
+      assert.equal(view.getAllByTestId('diag-client-log-item').length, 2)
+      assert.match(view.getByTestId('diag-client-errors-list').textContent ?? '', /Local websocket reconnected cleanly/)
+      fireEvent.click(view.getByTestId('diag-client-origin-all'))
+
+      // Level filter: error only
+      fireEvent.click(view.getByTestId('diag-logs-level-error'))
+      assert.equal(view.getAllByTestId('diag-server-log-item').length, 1)
+      assert.equal(view.getAllByTestId('diag-client-log-item').length, 1)
+
+      // Level filter: info only -> server logs filtered-empty, local info log still visible
+      fireEvent.click(view.getByTestId('diag-logs-level-info'))
+      assert.ok(view.getByTestId('diag-server-logs-empty'))
+      assert.equal(view.getAllByTestId('diag-client-log-item').length, 1)
+      assert.match(view.getAllByTestId('diag-client-log-item')[0]?.textContent ?? '', /ws-transport/)
+
+      // Clear filters restores everything
+      fireEvent.click(view.getByTestId('diag-logs-clear-filter'))
+      assert.equal(view.getAllByTestId('diag-server-log-item').length, 2)
+      assert.equal(view.getAllByTestId('diag-client-log-item').length, 3)
+
+      // Search filter across both sections
+      fireEvent.change(view.getByTestId('diag-logs-filter'), { target: { value: 'autosave' } })
+      assert.ok(view.getByTestId('diag-server-logs-empty'))
+      assert.equal(view.getAllByTestId('diag-client-log-item').length, 1)
+      assert.match(view.getAllByTestId('diag-client-log-item')[0]?.textContent ?? '', /Local autosave delayed/)
+
+      // Clear search and click traceId on server log -> jumps to Slow Traces tab and fetches trace
+      fireEvent.click(view.getByTestId('diag-logs-clear-filter'))
+      fireEvent.click(view.getByTestId('diag-log-trace-tr_log_jump_42'))
+
+      await waitFor(() => {
+        assert.ok(view.queryByTestId('diag-tab-slow-traces'))
+        assert.ok(view.queryByTestId('diag-trace-lookup-result'))
+      })
+      assert.equal((view.getByTestId('diag-trace-search-input') as HTMLInputElement).value, 'tr_log_jump_42')
+      assert.match(view.getByTestId('diag-trace-lookup-result').textContent ?? '', /\/api\/records\/batch/)
+      assert.match(view.getByTestId('diag-trace-lookup-result').textContent ?? '', /INSERT INTO records/)
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
+
+  it('renders empty states in Logs & Client Errors tab when recentLogs, clientErrors, and local logs are empty', async () => {
+    const origFetch = globalThis.fetch
+    resetClientLogs()
+    globalThis.fetch = vi.fn(async () => {
+      return new Response(JSON.stringify(makeSnapshot({ recentLogs: undefined, clientErrors: undefined })), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }) as unknown as typeof fetch
+
+    try {
+      const view = render(<ShellSettingsDiagnostics />)
+      await waitFor(() => assert.ok(view.queryByTestId('diag-tab-btn-logs-errors')))
+      assert.equal(view.getByTestId('diag-tab-btn-logs-errors').querySelector('.biu-diag-tab-count'), null)
+
+      fireEvent.click(view.getByTestId('diag-tab-btn-logs-errors'))
+      assert.ok(view.getByTestId('diag-server-logs-empty'))
+      assert.ok(view.getByTestId('diag-client-errors-empty'))
+      assert.match(view.getByTestId('diag-server-logs-empty').textContent ?? '', /暂无服务端/)
+      assert.match(view.getByTestId('diag-client-errors-empty').textContent ?? '', /暂无客户端上报错误/)
     } finally {
       globalThis.fetch = origFetch
     }

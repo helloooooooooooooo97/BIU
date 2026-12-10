@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { RenderBoundary, isChunkLoadError, reloadForChunkError } from './render-boundary.tsx'
+import {
+  RenderBoundary,
+  isChunkLoadError,
+  reloadForChunkError,
+  setRenderBoundaryErrorReporter,
+} from './render-boundary.tsx'
 
 // React 接住错误后自己会往 console 打一遍，测试里不需要这些噪音。
 beforeEach(() => {
@@ -8,6 +13,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  setRenderBoundaryErrorReporter(null)
   cleanup()
   vi.restoreAllMocks()
 })
@@ -154,5 +160,49 @@ describe('RenderBoundary', () => {
     fireEvent.click(screen.getByRole('button', { name: '刷新页面' }))
     expect(reloads).toBe(2)
     window.sessionStorage.removeItem('biu.chunkReloadAt')
+  })
+
+  it('通过 setRenderBoundaryErrorReporter 上报渲染崩溃，且上报异常不影响降级渲染', () => {
+    const reports: Array<{ source: string; message: string; hasComponentStack: boolean }> = []
+    setRenderBoundaryErrorReporter(({ source, error, componentStack }) => {
+      reports.push({
+        source,
+        message: error.message,
+        hasComponentStack: typeof componentStack === 'string' && componentStack.length > 0,
+      })
+    })
+    render(
+      <RenderBoundary label="sidebar/tree">
+        <Boom msg="tree render crash" />
+      </RenderBoundary>,
+    )
+    expect(reports).toHaveLength(1)
+    expect(reports[0]).toEqual({
+      source: 'sidebar/tree',
+      message: 'tree render crash',
+      hasComponentStack: true,
+    })
+
+    // 上报回调自身抛错也不影响错误边界渲染降级 UI
+    cleanup()
+    setRenderBoundaryErrorReporter(() => {
+      throw new Error('reporter failed')
+    })
+    render(
+      <RenderBoundary label="faulty-reporter">
+        <Boom msg="still caught" />
+      </RenderBoundary>,
+    )
+    expect(screen.getByTestId('render-boundary-fallback').textContent).toContain('still caught')
+
+    // 传入 null 解除上报钩子
+    cleanup()
+    setRenderBoundaryErrorReporter(null)
+    render(
+      <RenderBoundary label="after-clear">
+        <Boom msg="no report" />
+      </RenderBoundary>,
+    )
+    expect(reports).toHaveLength(1)
   })
 })

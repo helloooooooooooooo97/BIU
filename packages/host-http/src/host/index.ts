@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
+import { performance } from 'node:perf_hooks'
 import { Service, type Context } from 'cordis'
 import type { WebSocket } from 'ws'
 import { hostPort, hostSharePort } from '@biu/host-runtime/env'
@@ -13,7 +14,10 @@ import {
   getCloudBridgePort,
   getObservabilityPort,
   getRealtimePort,
+  getSqlDriverPort,
   type ObservabilityPort,
+  type SqlDialect,
+  type SqlHealthResult,
 } from '@biu/host-runtime/ports'
 import { signAssetTicket } from './asset-ticket.ts'
 import { issueWsTicket } from './ws-ticket.ts'
@@ -83,6 +87,42 @@ import {
 export const HTTP_KEEP_ALIVE_TIMEOUT_MS = 65_000
 export const HTTP_HEADERS_TIMEOUT_MS = 70_000
 export const HTTP_REQUEST_TIMEOUT_MS = 120_000
+const READYZ_SQL_TIMEOUT_MS = 1_500
+
+async function probeSqlReadiness(
+  sqlDriver: { dialect?: SqlDialect; healthCheck: () => Promise<SqlHealthResult> },
+  timeoutMs = READYZ_SQL_TIMEOUT_MS,
+): Promise<SqlHealthResult> {
+  const dialect: SqlDialect = sqlDriver.dialect ?? 'sqlite'
+  const started = performance.now()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const timeoutPromise = new Promise<SqlHealthResult>((resolve) => {
+      timer = setTimeout(() => {
+        resolve({
+          ok: false,
+          dialect,
+          latencyMs: Math.round(performance.now() - started),
+          error: `sql healthCheck timed out after ${timeoutMs}ms`,
+        })
+      }, timeoutMs)
+      timer.unref?.()
+    })
+    return await Promise.race([
+      Promise.resolve()
+        .then(() => sqlDriver.healthCheck())
+        .catch((err: unknown): SqlHealthResult => ({
+          ok: false,
+          dialect,
+          latencyMs: Math.round(performance.now() - started),
+          error: err instanceof Error ? err.message : String(err),
+        })),
+      timeoutPromise,
+    ])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
 
 function parsePositiveIntEnv(name: string, fallback: number): number {
   const parsed = Number(process.env[name])
@@ -298,14 +338,13 @@ export class HttpService extends Service {
       const candidate = bearerToken || String(query.get('token') ?? '').trim()
       if (timingSafeTokenEqual(candidate, configuredMetricsToken)) return true
     }
-    if (token) {
-      try {
-        const store = getAccountPort(this.ctx)?.store
-        const accountId = store?.accountByToken?.(token)?.id
-        if (accountId && store?.isSuperAdmin?.(accountId)) return true
-      } catch {
-        // Ignore store lookup failures and fall through to deny.
-      }
+    try {
+      const store = getAccountPort(this.ctx)?.store
+      const scopedAccountId = currentAccountId().trim()
+      const accountId = scopedAccountId || (token ? (store?.accountByToken?.(token)?.id ?? '') : '')
+      if (accountId && store?.isSuperAdmin?.(accountId)) return true
+    } catch {
+      // Ignore store lookup failures and fall through to deny.
     }
     if (getRuntimePolicy().authzMode !== 'rbac' && isMetricsRequestLoopback(req)) {
       return true
@@ -366,6 +405,12 @@ export class HttpService extends Service {
       'GET',
       '/healthz/metrics',
       async (route) => {
+        const deprecationHeaders = {
+          Deprecation: 'true',
+          Link: '</metrics>; rel="successor-version"',
+        }
+        route.res.setHeader('Deprecation', deprecationHeaders.Deprecation)
+        route.res.setHeader('Link', deprecationHeaders.Link)
         if (!this.canAccessMetrics(route.req, route.query)) {
           route.send(403, { error: 'metrics endpoint requires loopback or authentication', code: 'FORBIDDEN' })
           return
@@ -387,6 +432,7 @@ export class HttpService extends Service {
             'content-type': 'text/plain; version=0.0.4; charset=utf-8',
             'cache-control': 'no-store',
             'content-length': String(buf.length),
+            ...deprecationHeaders,
             ...corsHeaders,
           })
           route.res.end(buf)
@@ -401,9 +447,25 @@ export class HttpService extends Service {
     this.route(
       'GET',
       '/readyz',
-      (route) => {
-        const isReady = this.ready && !this.draining
-        route.send(isReady ? 200 : 503, { ok: isReady, ready: isReady, draining: this.draining })
+      async (route) => {
+        const baseReady = this.ready && !this.draining
+        if (!baseReady) {
+          route.send(503, { ok: false, ready: false, draining: this.draining })
+          return
+        }
+        const sqlDriver = getSqlDriverPort(this.ctx)
+        if (!sqlDriver || typeof sqlDriver.healthCheck !== 'function') {
+          route.send(200, { ok: true, ready: true, draining: this.draining })
+          return
+        }
+        const sqlCheck = await probeSqlReadiness(sqlDriver, READYZ_SQL_TIMEOUT_MS)
+        const isReady = Boolean(sqlCheck.ok) && this.ready && !this.draining
+        route.send(isReady ? 200 : 503, {
+          ok: isReady,
+          ready: isReady,
+          draining: this.draining,
+          checks: { sql: sqlCheck },
+        })
       },
       { scope: 'public' },
     )

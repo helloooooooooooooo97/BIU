@@ -6,12 +6,25 @@
  * - 在 pagehide / visibilitychange(hidden) 时通过 `navigator.sendBeacon('/api/ops/rum', ...)` 轻量批量上报（端点不可用时静默忽略）
  */
 
+export type WebVitalName = 'LCP' | 'INP' | 'CLS' | 'TTFB' | 'FCP'
+
 export interface PerfMetricSummary {
   count: number
   lastMs: number
   p50Ms: number
   p95Ms: number
   maxMs: number
+}
+
+export interface PerfMetricDeltaSummary extends PerfMetricSummary {
+  samples: number[]
+}
+
+export interface RumVitalMetric {
+  name: WebVitalName
+  value: number
+  route: string
+  ts: number
 }
 
 export interface WebVitalsSnapshot {
@@ -59,6 +72,7 @@ export interface PerfSnapshot {
 }
 
 const MAX_SAMPLES = 50
+const MAX_PENDING_MARK_SAMPLES = 200
 const LONG_TASK_LIMIT_MS = 50
 const SLOW_FETCH_THRESHOLD_MS = 300
 const MAX_LONG_TASK_SAMPLES = 10
@@ -81,6 +95,9 @@ let vitals: WebVitalsSnapshot = {
   ttfbMs: null,
   fcpMs: null,
 }
+let vitalRoutes: Partial<Record<WebVitalName, string>> = {}
+let vitalTs: Partial<Record<WebVitalName, number>> = {}
+let flushedVitals: Partial<Record<WebVitalName, number>> = {}
 let dirtyForBeacon = false
 let vitalsRegistered = false
 let longTaskCount = 0
@@ -98,8 +115,16 @@ let interactionCount = 0
 let interactionWorstMs = 0
 const pendingMarks = new Map<string, number>()
 const markSamples = new Map<string, number[]>()
+const pendingMarkSamples = new Map<string, number[]>()
 const observers: PerformanceObserver[] = []
 let beaconCleanup: (() => void) | null = null
+
+function currentRoute(): string {
+  if (typeof window !== 'undefined' && window.location && typeof window.location.pathname === 'string') {
+    return window.location.pathname || '/'
+  }
+  return '/'
+}
 
 function nowMs(): number {
   if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
@@ -178,9 +203,9 @@ export function normalizeSlowFetchPath(rawUrl: string): string | null {
   return normalizePath(pathname)
 }
 
-function pushSample(bucket: number[], value: number) {
+function pushSample(bucket: number[], value: number, limit = MAX_SAMPLES) {
   bucket.push(value)
-  if (bucket.length > MAX_SAMPLES) bucket.shift()
+  if (bucket.length > limit) bucket.shift()
 }
 
 function pushTopLongTask(list: PerfLongTaskSample[], sample: PerfLongTaskSample, maxCount: number): void {
@@ -204,17 +229,31 @@ export function percentile(samples: readonly number[], p: number): number {
   return round1(sorted[idx] ?? 0)
 }
 
-export function recordWebVital(name: 'LCP' | 'INP' | 'CLS' | 'TTFB' | 'FCP', value: number): void {
+function getVitalValue(name: WebVitalName): number | null {
+  if (name === 'LCP') return vitals.lcpMs
+  if (name === 'INP') return vitals.inpMs
+  if (name === 'CLS') return vitals.cls
+  if (name === 'TTFB') return vitals.ttfbMs
+  return vitals.fcpMs
+}
+
+export function recordWebVital(name: WebVitalName, value: number, route?: string): void {
   if (!Number.isFinite(value) || value < 0) return
-  if (name === 'LCP') vitals.lcpMs = round1(value)
-  else if (name === 'INP') vitals.inpMs = round1(value)
-  else if (name === 'CLS') vitals.cls = round4(value)
-  else if (name === 'TTFB') vitals.ttfbMs = round1(value)
+  const rounded = name === 'CLS' ? round4(value) : round1(value)
+  const prev = getVitalValue(name)
+  if (prev === rounded && vitalRoutes[name] !== undefined) {
+    return
+  }
+  if (name === 'LCP') vitals.lcpMs = rounded
+  else if (name === 'INP') vitals.inpMs = rounded
+  else if (name === 'CLS') vitals.cls = rounded
+  else if (name === 'TTFB') vitals.ttfbMs = rounded
   else if (name === 'FCP') {
-    const rounded = round1(value)
     vitals.fcpMs = rounded
     fcpMs = rounded
   }
+  vitalRoutes[name] = route ?? currentRoute()
+  vitalTs[name] = Date.now()
   dirtyForBeacon = true
 }
 
@@ -289,7 +328,13 @@ export function recordPerfSample(name: string, durationMs: number): number {
     bucket = []
     markSamples.set(name, bucket)
   }
-  pushSample(bucket, safe)
+  pushSample(bucket, safe, MAX_SAMPLES)
+  let pendingBucket = pendingMarkSamples.get(name)
+  if (!pendingBucket) {
+    pendingBucket = []
+    pendingMarkSamples.set(name, pendingBucket)
+  }
+  pushSample(pendingBucket, safe, MAX_PENDING_MARK_SAMPLES)
   dirtyForBeacon = true
   return safe
 }
@@ -305,21 +350,25 @@ export function markPerfEnd(name: string): number | null {
   return recordPerfSample(name, nowMs() - start)
 }
 
+function summarizeMarkSamples(samples: readonly number[]): PerfMetricSummary {
+  let maxVal = 0
+  for (const v of samples) {
+    if (v > maxVal) maxVal = v
+  }
+  return {
+    count: samples.length,
+    lastMs: round1(samples[samples.length - 1] ?? 0),
+    p50Ms: percentile(samples, 50),
+    p95Ms: percentile(samples, 95),
+    maxMs: round1(maxVal),
+  }
+}
+
 export function getPerfSnapshot(): PerfSnapshot {
   const marks: Record<string, PerfMetricSummary> = {}
   for (const [name, samples] of markSamples) {
     if (samples.length === 0) continue
-    let maxVal = 0
-    for (const v of samples) {
-      if (v > maxVal) maxVal = v
-    }
-    marks[name] = {
-      count: samples.length,
-      lastMs: round1(samples[samples.length - 1] ?? 0),
-      p50Ms: percentile(samples, 50),
-      p95Ms: percentile(samples, 95),
-      maxMs: round1(maxVal),
-    }
+    marks[name] = summarizeMarkSamples(samples)
   }
   return {
     startedAt,
@@ -344,31 +393,63 @@ export function getPerfSnapshot(): PerfSnapshot {
 export function flushPerfRum(force = false): boolean {
   if (!force && !dirtyForBeacon) return false
   if (typeof navigator === 'undefined' || typeof navigator.sendBeacon !== 'function') return false
-  const snap = getPerfSnapshot()
-  const hasVitals =
-    snap.vitals.lcpMs !== null ||
-    snap.vitals.inpMs !== null ||
-    snap.vitals.cls !== null ||
-    snap.vitals.ttfbMs !== null ||
-    snap.vitals.fcpMs !== null
-  const hasMarks = Object.keys(snap.marks).length > 0
-  const hasSlowFetches = pendingSlowFetches.length > 0
-  if (!force && !hasVitals && !hasMarks && snap.longTasks.count === 0 && !hasSlowFetches) return false
+  const now = Date.now()
+  const fallbackPath = currentRoute()
+  const vitalEntries: ReadonlyArray<readonly [WebVitalName, number | null]> = [
+    ['LCP', vitals.lcpMs],
+    ['INP', vitals.inpMs],
+    ['CLS', vitals.cls],
+    ['TTFB', vitals.ttfbMs],
+    ['FCP', vitals.fcpMs],
+  ]
+  const metrics: RumVitalMetric[] = []
+  for (const [name, value] of vitalEntries) {
+    if (value === null) continue
+    if (flushedVitals[name] === value) continue
+    metrics.push({
+      name,
+      value,
+      route: vitalRoutes[name] ?? fallbackPath,
+      ts: vitalTs[name] ?? now,
+    })
+  }
+
+  const deltaMarks: Record<string, PerfMetricDeltaSummary> = {}
+  for (const [name, samples] of pendingMarkSamples) {
+    if (samples.length === 0) continue
+    deltaMarks[name] = {
+      ...summarizeMarkSamples(samples),
+      samples: [...samples],
+    }
+  }
+
   const deltaLongTaskCount = Math.max(0, longTaskCount - flushedLongTaskCount)
   const deltaLongTaskBlockingMs = Math.max(0, round1(longTaskBlockingMs - flushedLongTaskBlockingMs))
   const deltaLongTaskMaxMs = deltaLongTaskCount > 0 ? round1(pendingLongTaskMaxMs) : 0
+
+  const hasDeltaMarks = Object.keys(deltaMarks).length > 0
+  const hasSlowFetches = pendingSlowFetches.length > 0
+  if (!force && metrics.length === 0 && !hasDeltaMarks && deltaLongTaskCount === 0 && !hasSlowFetches) {
+    dirtyForBeacon = false
+    return false
+  }
+
   const payload = {
-    ts: Date.now(),
-    path: currentPathname(),
-    vitals: snap.vitals,
+    ts: now,
+    path: fallbackPath,
+    metrics,
     longTasks: {
       count: deltaLongTaskCount,
       maxMs: deltaLongTaskMaxMs,
       totalBlockingMs: deltaLongTaskBlockingMs,
       ...(pendingLongTaskSamples.length > 0 ? { samples: pendingLongTaskSamples.slice() } : {}),
     },
-    interactions: snap.interactions,
-    marks: snap.marks,
+    interactions: {
+      count: interactionCount,
+      worstMs: round1(interactionWorstMs),
+      p95Ms: percentile(interactionSamples, 95),
+    },
+    marks: deltaMarks,
     ...(pendingSlowFetches.length > 0 ? { slowFetches: pendingSlowFetches.slice() } : {}),
   }
   try {
@@ -380,6 +461,10 @@ export function flushPerfRum(force = false): boolean {
     const ok = navigator.sendBeacon(RUM_BEACON_ENDPOINT, body)
     if (ok) {
       dirtyForBeacon = false
+      for (const m of metrics) {
+        flushedVitals[m.name] = m.value
+      }
+      pendingMarkSamples.clear()
       flushedLongTaskCount = longTaskCount
       flushedLongTaskBlockingMs = longTaskBlockingMs
       pendingLongTaskMaxMs = 0
@@ -401,6 +486,9 @@ export function resetPerfRum(): void {
     ttfbMs: null,
     fcpMs: null,
   }
+  vitalRoutes = {}
+  vitalTs = {}
+  flushedVitals = {}
   dirtyForBeacon = false
   longTaskCount = 0
   longTaskMaxMs = 0
@@ -417,6 +505,7 @@ export function resetPerfRum(): void {
   interactionWorstMs = 0
   pendingMarks.clear()
   markSamples.clear()
+  pendingMarkSamples.clear()
 }
 
 export function stopPerfRum(): void {
@@ -543,9 +632,7 @@ export function startPerfRum(): () => void {
       const paintObs = new PerformanceObserver((list) => {
         for (const entry of list.getEntries()) {
           if (entry.name === 'first-contentful-paint' && fcpMs === null) {
-            fcpMs = round1(entry.startTime)
-            if (vitals.fcpMs === null) vitals.fcpMs = fcpMs
-            dirtyForBeacon = true
+            recordWebVital('FCP', entry.startTime)
           }
         }
       })

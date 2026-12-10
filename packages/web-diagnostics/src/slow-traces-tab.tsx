@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   CheckIcon,
   ChevronDownIcon,
@@ -195,7 +195,15 @@ function TraceCard({
   )
 }
 
-export function DiagnosticsSlowTracesTab({ snapshot }: { snapshot: DiagnosticsSnapshot }) {
+export function DiagnosticsSlowTracesTab({
+  snapshot,
+  initialTraceId,
+  onInitialTraceConsumed,
+}: {
+  snapshot: DiagnosticsSnapshot
+  initialTraceId?: string
+  onInitialTraceConsumed?: () => void
+}) {
   const t = useT(DIAGNOSTICS_I18N_NS)
   const [searchInput, setSearchInput] = useState('')
   const [searching, setSearching] = useState(false)
@@ -203,6 +211,35 @@ export function DiagnosticsSlowTracesTab({ snapshot }: { snapshot: DiagnosticsSn
   const [lookupTrace, setLookupTrace] = useState<DiagnosticsTraceItem | null>(null)
   const [lookupExpanded, setLookupExpanded] = useState(true)
   const [expandedTraceId, setExpandedTraceId] = useState<string>('')
+  const onConsumedRef = useRef(onInitialTraceConsumed)
+
+  useEffect(() => {
+    onConsumedRef.current = onInitialTraceConsumed
+  }, [onInitialTraceConsumed])
+
+  useEffect(() => {
+    const clean = initialTraceId?.trim()
+    if (!clean) return
+    let active = true
+    setSearchInput(clean)
+    setSearching(true)
+    setLookupError('')
+    setLookupTrace(null)
+    void fetchTraceById(clean).then((res) => {
+      if (!active) return
+      if (res.ok) {
+        setLookupTrace(res.data)
+        setLookupExpanded(true)
+      } else {
+        setLookupError(res.error)
+      }
+      setSearching(false)
+      onConsumedRef.current?.()
+    })
+    return () => {
+      active = false
+    }
+  }, [initialTraceId])
 
   const handleLookup = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()

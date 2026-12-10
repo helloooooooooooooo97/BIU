@@ -344,3 +344,62 @@ test('B7: S3BlobDriver stores sha256 metadata and returns consistent 64-char SHA
   const headMeta = await blob.head('name/scene.json')
   assert.equal(headMeta?.etag, expectedSha, 'head() must return matching 64-char SHA-256 ETag from object metadata')
 })
+
+test('S3BlobDriver registers s3Blob observability gauge, tracks operations/errors/presigns, and disposes cleanly', async () => {
+  const mock = createMockS3Client()
+  const gauges = new Map<string, () => Record<string, number>>()
+  const mockObs = {
+    registerGauge(name: string, fn: () => Record<string, number>) {
+      gauges.set(name, fn)
+      return () => {
+        if (gauges.get(name) === fn) gauges.delete(name)
+      }
+    },
+  }
+
+  const ctx = new Context()
+  await ctx.plugin(s3Plugin, {
+    bucket: 'biu-obs',
+    endpoint: 'https://s3.internal.test',
+    region: 'us-east-1',
+    accessKeyId: 'AKIA_OBS',
+    secretAccessKey: 'SECRET_OBS',
+    prefix: 'biu/',
+    forcePathStyle: true,
+    presignRedirect: true,
+    client: mock.client,
+  })
+  cleanups.push(() => ctx.fiber.dispose())
+
+  // Late mount observability to exercise ctx.inject(['observability'], ...)
+  ctx.provide('observability' as never, mockObs as never)
+  await Promise.resolve()
+
+  const readGauge = () => gauges.get('s3Blob')?.()
+  assert.ok(gauges.has('s3Blob'), 's3Blob gauge should be registered')
+  assert.deepEqual(readGauge(), { gets: 0, puts: 0, deletes: 0, errors: 0, presigns: 0 })
+
+  const blob = getBlobPort(ctx) as unknown as s3Plugin.S3BlobDriver
+  await blob.put('a.txt', 'hello')
+  assert.equal((await blob.get('a.txt'))?.toString('utf8'), 'hello')
+  // Missing object (404) counts as a get but NOT an error
+  assert.equal(await blob.get('missing.txt'), null)
+  assert.equal(await blob.delete('a.txt'), true)
+  blob.resolveDownloadUrl('a.txt')
+  blob.createPresignedGetUrl('b.txt')
+
+  // Non-404 S3 failure increments errors
+  mock.failNext(makeS3HttpError(500, 'InternalError'))
+  await assert.rejects(() => blob.get('a.txt'), /HTTP 500/)
+
+  assert.deepEqual(readGauge(), {
+    gets: 3,
+    puts: 1,
+    deletes: 1,
+    errors: 1,
+    presigns: 2,
+  })
+
+  await ctx.fiber.dispose()
+  assert.equal(gauges.has('s3Blob'), false, 's3Blob gauge must unregister on dispose')
+})

@@ -102,6 +102,21 @@ export function reloadForChunkError(opts?: {
   }
 }
 
+export interface RenderBoundaryErrorReportInfo {
+  source: string
+  error: Error
+  componentStack?: string
+}
+
+export type RenderBoundaryErrorReporter = (info: RenderBoundaryErrorReportInfo) => void
+
+let renderBoundaryErrorReporter: RenderBoundaryErrorReporter | null = null
+
+/** 注册渲染错误边界上报回调（解耦具体客户端日志实现，避免包循环依赖）。 */
+export function setRenderBoundaryErrorReporter(fn: RenderBoundaryErrorReporter | null): void {
+  renderBoundaryErrorReporter = fn
+}
+
 type RenderBoundaryProps = {
   /** 出错时显示的来源，通常是插件 id 或缝名，方便一眼看出是谁崩的。 */
   label?: string
@@ -138,6 +153,17 @@ export class RenderBoundary extends Component<RenderBoundaryProps, RenderBoundar
       error,
       info.componentStack,
     )
+    if (renderBoundaryErrorReporter) {
+      try {
+        renderBoundaryErrorReporter({
+          source: this.props.label ?? 'unknown',
+          error,
+          componentStack: info.componentStack ?? undefined,
+        })
+      } catch {
+        // reporter failures must never disrupt error boundary fallback rendering
+      }
+    }
     if (!this.unsubscribeI18n) {
       this.unsubscribeI18n = subscribeStore(() => {
         if (this.state.error) this.forceUpdate()

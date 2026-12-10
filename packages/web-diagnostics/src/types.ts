@@ -1,6 +1,12 @@
 export type DiagnosticsWindow = '5m' | '15m' | '60m'
 export type DiagnosticsRefreshInterval = 0 | 2000 | 5000
-export type DiagnosticsTab = 'overview' | 'slow-sql' | 'slow-traces' | 'stalls-tenants' | 'caches-heap'
+export type DiagnosticsTab =
+  | 'overview'
+  | 'slow-sql'
+  | 'slow-traces'
+  | 'stalls-tenants'
+  | 'caches-heap'
+  | 'logs-errors'
 export type DiagnosticsHealth = 'healthy' | 'degraded' | 'critical'
 
 export interface DiagnosticsTimeseriesPoint {
@@ -203,6 +209,25 @@ export interface DiagnosticsHeapSpace {
   availableBytes: number
 }
 
+export interface DiagnosticsServerLogItem {
+  ts: number
+  level: 'warn' | 'error'
+  scope: string
+  message: string
+  traceId?: string
+  workspaceId?: string
+}
+
+export interface DiagnosticsClientErrorItem {
+  ts: number
+  level: 'warn' | 'error'
+  source: string
+  message: string
+  stack?: string
+  route?: string
+  traceId?: string
+}
+
 export interface DiagnosticsSnapshot {
   ts: number
   window: DiagnosticsWindow
@@ -292,6 +317,8 @@ export interface DiagnosticsSnapshot {
   outbound?: DiagnosticsOutboundSnapshot
   rum?: RumDiagnosticsSnapshot
   diagnosticsInsights?: DiagnosticsInsight[]
+  recentLogs?: DiagnosticsServerLogItem[]
+  clientErrors?: DiagnosticsClientErrorItem[]
 }
 
 export const HEALTH_TONES: Record<DiagnosticsHealth, 'ok' | 'warn' | 'danger'> = {

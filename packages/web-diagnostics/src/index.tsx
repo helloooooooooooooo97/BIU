@@ -15,6 +15,7 @@ import {
 } from './api.ts'
 import { DiagnosticsCachesHeapTab } from './caches-heap-tab.tsx'
 import { DIAGNOSTICS_I18N_NS, ensureDiagnosticsLocales } from './locales/index.ts'
+import { DiagnosticsLogsErrorsTab } from './logs-errors-tab.tsx'
 import { DiagnosticsOverviewTab } from './overview-tab.tsx'
 import { DiagnosticsSlowSqlTab } from './slow-sql-tab.tsx'
 import { DiagnosticsSlowTracesTab } from './slow-traces-tab.tsx'
@@ -57,6 +58,7 @@ export function ShellSettingsDiagnostics() {
   const [windowSize, setWindowSize] = useState<DiagnosticsWindow>(readInitialWindow)
   const [refreshMs, setRefreshMs] = useState<DiagnosticsRefreshInterval>(readInitialRefresh)
   const [activeTab, setActiveTab] = useState<DiagnosticsTab>('overview')
+  const [pendingTraceId, setPendingTraceId] = useState('')
   const [refreshTick, setRefreshTick] = useState(0)
 
   const [snapshot, setSnapshot] = useState<DiagnosticsSnapshot | null>(null)
@@ -164,6 +166,13 @@ export function ShellSettingsDiagnostics() {
     setBusyAction('')
   }
 
+  const handleLookupTrace = (traceId: string) => {
+    const clean = traceId.trim()
+    if (!clean) return
+    setPendingTraceId(clean)
+    setActiveTab('slow-traces')
+  }
+
   const healthTone = snapshot ? HEALTH_TONES[snapshot.health] : null
   const healthLabel = snapshot ? t(`health.${snapshot.health}`) : ''
   const isProfiling = busyAction === 'cpu' || Boolean(snapshot?.profiler.cpuProfiling)
@@ -171,12 +180,16 @@ export function ShellSettingsDiagnostics() {
     value,
     label: value === 0 ? t('refresh.off') : `${value / 1000}s`,
   }))
+  const logsErrorsCount = snapshot
+    ? (snapshot.recentLogs?.length ?? 0) + (snapshot.clientErrors?.length ?? 0)
+    : undefined
   const tabs: Array<{ key: DiagnosticsTab; label: string; count?: number }> = [
     { key: 'overview', label: t('tab.overview') },
     { key: 'slow-sql', label: t('tab.slowSql'), count: snapshot?.sqlite.topSlowSql.length },
     { key: 'slow-traces', label: t('tab.slowTraces'), count: snapshot?.slowTraces.length },
     { key: 'stalls-tenants', label: t('tab.stallsTenants'), count: snapshot?.stallSnapshots.length },
     { key: 'caches-heap', label: t('tab.cachesHeap'), count: snapshot?.caches.length },
+    { key: 'logs-errors', label: t('tab.logsErrors'), count: logsErrorsCount },
   ]
 
   return (
@@ -362,7 +375,10 @@ export function ShellSettingsDiagnostics() {
                 aria-selected={activeTab === tab.key}
                 data-testid={`diag-tab-btn-${tab.key}`}
                 className={`biu-diag-tab${activeTab === tab.key ? ' is-active' : ''}`}
-                onClick={() => setActiveTab(tab.key)}
+                onClick={() => {
+                  if (tab.key !== 'slow-traces') setPendingTraceId('')
+                  setActiveTab(tab.key)
+                }}
               >
                 <span>{tab.label}</span>
                 {typeof tab.count === 'number' && tab.count > 0 ? (
@@ -374,9 +390,18 @@ export function ShellSettingsDiagnostics() {
 
           {activeTab === 'overview' ? <DiagnosticsOverviewTab snapshot={snapshot} /> : null}
           {activeTab === 'slow-sql' ? <DiagnosticsSlowSqlTab snapshot={snapshot} /> : null}
-          {activeTab === 'slow-traces' ? <DiagnosticsSlowTracesTab snapshot={snapshot} /> : null}
+          {activeTab === 'slow-traces' ? (
+            <DiagnosticsSlowTracesTab
+              snapshot={snapshot}
+              initialTraceId={pendingTraceId}
+              onInitialTraceConsumed={() => setPendingTraceId('')}
+            />
+          ) : null}
           {activeTab === 'stalls-tenants' ? <DiagnosticsStallsTenantsTab snapshot={snapshot} /> : null}
           {activeTab === 'caches-heap' ? <DiagnosticsCachesHeapTab snapshot={snapshot} /> : null}
+          {activeTab === 'logs-errors' ? (
+            <DiagnosticsLogsErrorsTab snapshot={snapshot} onLookupTrace={handleLookupTrace} />
+          ) : null}
         </>
       ) : null}
     </div>

@@ -567,7 +567,17 @@ export class HttpRouter {
         const matched = this.matchWithParams(method, url.pathname, shareOnly)
         if (matched) {
           metricRoute = matched.route.pattern
-          await this.dispatchMatchedRoute(ctx, req, res, url, method, matched.route, matched.params, corsHeaders)
+          await this.dispatchMatchedRoute(
+            ctx,
+            req,
+            res,
+            url,
+            method,
+            matched.route,
+            matched.params,
+            corsHeaders,
+            requestId,
+          )
           return
         }
 
@@ -612,6 +622,7 @@ export class HttpRouter {
     match: Route,
     params: Record<string, string>,
     corsHeaders: Record<string, string>,
+    requestId: string,
   ) {
     const obs = getObservabilityPort(ctx)
     const runMatched = async () => {
@@ -862,7 +873,7 @@ export class HttpRouter {
     }
 
     if (obs) {
-      await obs.runWithTrace({ method, pattern: match.pattern }, runMatched)
+      await obs.runWithTrace({ method, pattern: match.pattern, traceId: requestId }, runMatched)
     } else {
       await runMatched()
     }

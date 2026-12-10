@@ -1698,6 +1698,59 @@ export const DIAGNOSTICS_CONTRACTS = {
         resetAt: z.optional(z.number()),
       }),
   }),
+
+  reportRum: defineApiContract({
+    method: 'POST',
+    path: '/api/ops/rum',
+    body: z.looseObject({
+      metrics: z.optional(z.array(z.record(z.string(), z.unknown()))),
+      samples: z.optional(z.array(z.record(z.string(), z.unknown()))),
+      vitals: z.optional(z.record(z.string(), z.unknown())),
+      longTasks: z.optional(z.record(z.string(), z.unknown())),
+      marks: z.optional(z.record(z.string(), z.unknown())),
+      path: z.optional(z.string()),
+      route: z.optional(z.string()),
+      name: z.optional(z.string()),
+      value: z.optional(z.number()),
+      rating: z.optional(z.enum(['good', 'needs-improvement', 'poor'])),
+      ts: z.optional(z.number()),
+    }),
+    response: z.looseObject({
+      ok: z.boolean(),
+      accepted: z.number(),
+    }),
+  }),
+
+  reportClientErrors: defineApiContract({
+    method: 'POST',
+    path: '/api/ops/client-errors',
+    body: z.looseObject({
+      errors: z.optional(
+        z.array(
+          z.looseObject({
+            ts: z.optional(z.number()),
+            level: z.optional(z.enum(['warn', 'error'])),
+            source: z.string(),
+            message: z.string(),
+            stack: z.optional(z.string()),
+            route: z.optional(z.string()),
+            traceId: z.optional(z.string()),
+          }),
+        ),
+      ),
+      ts: z.optional(z.number()),
+      level: z.optional(z.enum(['warn', 'error'])),
+      source: z.optional(z.string()),
+      message: z.optional(z.string()),
+      stack: z.optional(z.string()),
+      route: z.optional(z.string()),
+      traceId: z.optional(z.string()),
+    }),
+    response: z.looseObject({
+      ok: z.boolean(),
+      accepted: z.number(),
+    }),
+  }),
 } as const
 
 // ---------------------------------------------------------------------------

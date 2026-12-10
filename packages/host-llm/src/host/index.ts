@@ -1,6 +1,7 @@
 import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
 import { Service, type Context } from 'cordis'
+import { getObservabilityPort } from '@biu/host-runtime/ports'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { createAnthropic } from '@ai-sdk/anthropic'
 import { createDeepSeek } from '@ai-sdk/deepseek'
@@ -731,7 +732,7 @@ export class LlmService extends Service {
     const protocol: Protocol = config.provider === 'anthropic' ? 'anthropic' : 'openai-compat'
     const recordMetric = (info: { ttftMs?: number; totalMs?: number; error?: boolean; timeout?: boolean }) => {
       try {
-        (ctx.get('observability' as never) as { recordLlmMetric?(i: typeof info): void } | undefined)?.recordLlmMetric?.(info)
+        getObservabilityPort(ctx)?.recordLlmMetric?.(info)
       } catch { /* observability optional */ }
     }
     return {
