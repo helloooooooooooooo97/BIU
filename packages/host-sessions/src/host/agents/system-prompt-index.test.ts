@@ -3,7 +3,12 @@ import assert from 'node:assert/strict'
 import { Context } from 'cordis'
 import * as tools from '@biu/host-tools'
 import * as systemPrompt from './system-prompt.ts'
-import { formatReplyLanguageHint, normalizePromptLocale, runWithPromptLocale } from './system-prompt.ts'
+import {
+  currentPromptLocale,
+  formatReplyLanguageHint,
+  normalizePromptLocale,
+  runWithPromptLocale,
+} from './system-prompt.ts'
 
 test('system prompt sections assemble in id order', async () => {
   const ctx = new Context()
@@ -68,4 +73,47 @@ test('assemble injects reply language guidance from explicit option, live contex
   ctx.systemPrompt.setDefaultLocale('en-US')
   assert.equal(ctx.systemPrompt.getDefaultLocale(), 'en-US')
   assert.match(ctx.systemPrompt.assemble(), /English \(en-US\)/)
+})
+
+test('assemble executes section callbacks inside runWithPromptLocale, strengthens neutral-input hint, and localizes live UI context', async () => {
+  const ctx = new Context()
+  await ctx.plugin(tools)
+  await ctx.plugin(systemPrompt)
+
+  let seenArg: string | null | undefined = 'unset'
+  let seenAls: string | undefined
+  ctx.systemPrompt.register('custom.section', (locale) => {
+    seenArg = locale
+    seenAls = currentPromptLocale()
+    return locale === 'en-US' ? 'English section body' : '中文分段正文'
+  })
+
+  const enPrompt = ctx.systemPrompt.assemble(
+    {
+      sessionId: 's-en',
+      sessionTitle: 'Debug Bot',
+      route: '/database/pages/record/p1',
+      focusTitle: 'Launch Plan',
+      focusPath: '/pages/p1',
+    },
+    { locale: 'en-US' },
+  )
+  assert.equal(seenArg, 'en-US')
+  assert.equal(seenAls, 'en-US')
+  assert.match(enPrompt, /English section body/)
+  assert.match(enPrompt, /You are an assistant in the BIU workspace/)
+  assert.match(enPrompt, /Available tools change as plugins load or unload/)
+  assert.match(enPrompt, /"\?\?\?"/)
+  assert.match(enPrompt, /Current UI/)
+  assert.match(enPrompt, /Primary agent: Debug Bot id=s-en/)
+  assert.doesNotMatch(enPrompt, /[\u4e00-\u9fff]/)
+
+  // Explicit zh-CN overrides outer en-US ALS for section callbacks too
+  const zhOverride = runWithPromptLocale('en-US', () =>
+    ctx.systemPrompt.assemble(undefined, { locale: 'zh-CN' }),
+  )
+  assert.equal(seenArg, 'zh-CN')
+  assert.equal(seenAls, 'zh-CN')
+  assert.match(zhOverride, /中文分段正文/)
+  assert.match(zhOverride, /可用工具会随插件装卸变化/)
 })

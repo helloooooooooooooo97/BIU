@@ -4,6 +4,7 @@ import { basename, dirname, isAbsolute, join, normalize, relative, resolve } fro
 import { Service, type Context } from 'cordis'
 import { currentSessionId } from '@biu/host-sessions/scope'
 import { cloudUserWorkRoot, resolveCloudProjectSync } from '@biu/host-runtime/cloud-folders'
+import { currentPromptLocale } from '@biu/host-runtime/data-paths'
 import { getSessionsPort } from '@biu/host-runtime/ports'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import {
@@ -315,8 +316,15 @@ export function apply(ctx: Context, config: { root?: string } = {}) {
       if (!sessionId) return ''
       const project = inner.sessions.peek(sessionId)?.project
       if (!project?.path) return ''
+      const isEn = currentPromptLocale() === 'en-US'
       if (getRuntimePolicy().isolateWorkspaceDirs) {
+        if (isEn) {
+          return `Current session is bound to personal cloud project "${project.name}" (cloud workspace path: ${project.path}). bash / file tools now use this project directory as the workspace root (mapped to /workspace inside the sandbox; use relative paths or /workspace/... to read and write).`
+        }
         return `当前 Session 绑定个人云端项目「${project.name}」（个人云工作区路径：${project.path}）。bash / 文件工具的工作区根目录已切换到该项目目录（沙箱内映射为 /workspace，请使用相对路径或 /workspace/... 读写）。`
+      }
+      if (isEn) {
+        return `Current session is bound to host workspace "${project.name}": ${project.path}. bash / file tools read and write this directory directly (aligned with dsh workspace cwd).`
       }
       return `当前 Session 绑定 host 工作区「${project.name}」：${project.path}。bash / 文件工具直接读写该目录（对齐 dsh workspace cwd）。`
     })

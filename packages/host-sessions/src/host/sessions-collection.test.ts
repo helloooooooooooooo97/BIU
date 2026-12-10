@@ -1,9 +1,17 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import type { SessionEvent } from '@biu/types/session'
-import { formatUserMessagesForTitle, lastUserMessages, sanitizeGeneratedTitle, sessionsCollection } from './sessions-collection.ts'
+import {
+  TITLE_FROM_USER_PROMPT,
+  TITLE_FROM_USER_PROMPT_EN,
+  formatUserMessagesForTitle,
+  lastUserMessages,
+  sanitizeGeneratedTitle,
+  sessionsCollection,
+  titlePromptForLocale,
+} from './sessions-collection.ts'
 import { runWithSession } from './session-scope.ts'
-import { runWithAgentCallChain } from '@biu/host-runtime/data-paths'
+import { runWithAgentCallChain, runWithPromptLocale } from '@biu/host-runtime/data-paths'
 import { Context } from 'cordis'
 import * as sessionStore from '@biu/host-sessions/store'
 import * as sessionsPlugin from './index.ts'
@@ -491,5 +499,105 @@ test('cancel action aborts an active agent and progress reports cumulative token
     usage: { inputTokens: number; outputTokens: number; totalTokens: number }
   }
   assert.deepEqual(progRes.usage, { inputTokens: 3300, outputTokens: 750, totalTokens: 4050 })
+})
+
+test('titlePromptForLocale, sanitizeGeneratedTitle, and rename action propagate en-US locale', async () => {
+  assert.equal(titlePromptForLocale('en-US'), TITLE_FROM_USER_PROMPT_EN)
+  assert.equal(titlePromptForLocale('en-GB'), TITLE_FROM_USER_PROMPT_EN)
+  assert.equal(titlePromptForLocale('zh-CN'), TITLE_FROM_USER_PROMPT)
+  assert.equal(titlePromptForLocale(null), TITLE_FROM_USER_PROMPT)
+  assert.match(TITLE_FROM_USER_PROMPT_EN, /Prefer English/)
+  assert.doesNotMatch(TITLE_FROM_USER_PROMPT_EN, /[\u4e00-\u9fff]/)
+
+  assert.equal(sanitizeGeneratedTitle('Title: "Release Helper."'), 'Release Helper')
+  assert.equal(sanitizeGeneratedTitle('Name: API Debugger!'), 'API Debugger')
+  assert.equal(sanitizeGeneratedTitle('Agent Name: `SQL Inspector`'), 'SQL Inspector')
+
+  const seenLocales: Array<string | null | undefined> = []
+  const spec = sessionsCollection({
+    listSummaries: async () => [],
+    rename: async () => undefined,
+    patchConfig: async () => undefined,
+    delete: async () => true,
+    require: async (id) => ({
+      id,
+      config: { locale: 'en-US' },
+      events: [{ type: 'user/message', text: '???', seq: 1, ts: 1000, kind: 'wake' }],
+    }),
+    suggestTitle: async (_id, _messages, locale) => {
+      seenLocales.push(locale)
+      return 'Title: "General Assistant"'
+    },
+  })
+  const rename = spec.actions?.find((item) => item.id === 'rename')
+  assert.ok(rename)
+
+  // 1. Explicit args.locale wins over ALS and record.config.locale
+  const r1 = (await runWithPromptLocale('en-US', () =>
+    rename.run!('s1', { id: 's1' }, { locale: 'zh-CN' }),
+  )) as { ok: boolean; title: string }
+  assert.equal(r1.title, 'General Assistant')
+
+  // 2. ALS currentPromptLocale() wins over record.config.locale
+  await runWithPromptLocale('zh-CN', () => rename.run!('s1', { id: 's1' }, {}))
+
+  // 3. Falls back to record.config.locale when no args.locale or ALS
+  await rename.run!('s1', { id: 's1' }, {})
+
+  assert.deepEqual(seenLocales, ['zh-CN', 'zh-CN', 'en-US'])
+})
+
+test('sessions.autoRenameOnFirstReply propagates en-US locale to database.action and fallback LLM prompt', async () => {
+  const ctx = new Context()
+  await ctx.plugin(sessionStore, { driver: 'memory' })
+  await ctx.plugin(sessionsPlugin)
+
+  const created = await ctx.sessions.create('en-auto-1', { locale: 'en-US' })
+  assert.equal(created.config?.locale, 'en-US')
+  await ctx.sessions.append(created.id, { type: 'turn/start', turn: 1 })
+  await ctx.sessions.append(created.id, { type: 'user/message', text: '???', kind: 'wake' })
+  await ctx.sessions.append(created.id, { type: 'assistant/message', text: 'How can I help?' })
+  await ctx.sessions.append(created.id, { type: 'turn/end', turn: 1, reason: 'complete' })
+
+  const seenSystemPrompts: string[] = []
+  ctx.provide('chat' as never)
+  ctx.set('chat' as never, {
+    resolveLlm: () => ({ provider: 'openai', apiKey: 'test-key', model: 'gpt-4o-mini' }),
+  } as never)
+  ctx.provide('llm' as never)
+  ctx.set('llm' as never, {
+    forConfig: () => ({
+      chat: async (messages: Array<{ role: string; content: string }>) => {
+        seenSystemPrompts.push(String(messages[0]?.content ?? ''))
+        return { content: 'Title: "Quick Help"' }
+      },
+    }),
+  } as never)
+
+  const renamed = await ctx.sessions.autoRenameOnFirstReply(created.id, 'en-US')
+  assert.equal(renamed, 'Quick Help')
+  assert.equal(seenSystemPrompts[0], TITLE_FROM_USER_PROMPT_EN)
+  assert.equal((await ctx.sessions.get(created.id))?.config?.title, 'Quick Help')
+
+  // Also test database.action forwarding with locale
+  const actionCalls: Array<{ path: string; action: string; args: unknown }> = []
+  const created2 = await ctx.sessions.create('en-auto-2', { locale: 'en-US' })
+  await ctx.sessions.append(created2.id, { type: 'turn/start', turn: 1 })
+  await ctx.sessions.append(created2.id, { type: 'user/message', text: 'help me', kind: 'wake' })
+  await ctx.sessions.append(created2.id, { type: 'assistant/message', text: 'Sure!' })
+  await ctx.sessions.append(created2.id, { type: 'turn/end', turn: 1, reason: 'complete' })
+  ctx.provide('database' as never)
+  ctx.set('database' as never, {
+    register: () => () => {},
+    action: async (path: string, action: string, args: unknown) => {
+      actionCalls.push({ path, action, args })
+      return { result: { ok: true, title: 'Help Desk' } }
+    },
+  } as never)
+  const renamedViaDb = await ctx.sessions.autoRenameOnFirstReply(created2.id, 'en-US')
+  assert.equal(renamedViaDb, 'Help Desk')
+  assert.deepEqual(actionCalls, [
+    { path: `/agents/${created2.id}`, action: 'rename', args: { onlyIfUnchanged: true, locale: 'en-US' } },
+  ])
 })
 

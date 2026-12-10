@@ -1,6 +1,14 @@
 import type { Context } from 'cordis'
+import { parseOptionalRequestLocale } from '@biu/host-http/locale'
 import { CLOUD_VIRTUAL_ROOT, createCloudFolder, listCloudFolders } from '@biu/host-runtime/cloud-folders'
-import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
+import {
+  currentAccountId,
+  currentPromptLocale,
+  currentRequestWorkspaceId,
+  normalizePromptLocale,
+  runWithPromptLocale,
+  type PromptLocale,
+} from '@biu/host-runtime/data-paths'
 import { getAccountPort, getAgentDispatchPort, getBlobPort } from '@biu/host-runtime/ports'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { estimateTokens, liftToolImages } from '@biu/host-sessions'
@@ -185,6 +193,13 @@ function registerWorkspaceFolderRoutes(ctx: Context) {
   })
 }
 
+function resolveRoutePromptLocale(
+  headers: Record<string, string | string[] | undefined> | undefined,
+  explicit?: string | null,
+): PromptLocale | null {
+  return normalizePromptLocale(explicit) ?? parseOptionalRequestLocale(headers) ?? currentPromptLocale() ?? null
+}
+
 export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
   const { visibleSession, requireWritableSession, requireManageableSession } = createSessionAccessHelpers(ctx)
 
@@ -200,9 +215,10 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
     const requestedId = typeof payload.id === 'string' ? payload.id.trim() : ''
     const sessionId = isAssignableRecordId(requestedId) ? requestedId : allocateRecordId()
     const rawProjectPath = typeof payload.projectPath === 'string' ? payload.projectPath.trim() : ''
+    const requestLocale = resolveRoutePromptLocale(route.req?.headers)
     const record = await ctx.sessions.create(sessionId, {
       ...(typeof payload.title === 'string' ? { title: payload.title } : {}),
-      locale: String(route.req.headers['x-biu-locale'] ?? route.req.headers['accept-language'] ?? ''),
+      ...(requestLocale ? { locale: requestLocale } : {}),
     })
     if (rawProjectPath) {
       try {
@@ -293,7 +309,8 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
   })
 
   ctx.http.route('GET', '/api/agents', async (route) => {
-    await ctx.sessions.ensureDefaultSession()
+    const requestLocale = resolveRoutePromptLocale(route.req?.headers)
+    await runWithPromptLocale(requestLocale, () => ctx.sessions.ensureDefaultSession())
     let items = liveSessionItems(ctx, await ctx.sessions.listSummaries())
     let pinnedSet: Set<string> | null = null
     let ownerMap: Map<string, string> | null = null
@@ -319,8 +336,9 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
       })
     }
     if (!items.length) {
+      const requestLocale = resolveRoutePromptLocale(route.req?.headers)
       await ctx.sessions.create(undefined, {
-        locale: String(route.req.headers['x-biu-locale'] ?? route.req.headers['accept-language'] ?? ''),
+        ...(requestLocale ? { locale: requestLocale } : {}),
       })
       items = liveSessionItems(ctx, await ctx.sessions.listSummaries())
       if (accountId && ownerMap) {
@@ -675,10 +693,12 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
       extraTools?: string[]
       images?: Array<{ name?: string; mime?: string; url?: string }>
       liveContext?: unknown
+      locale?: string
     }
     if (!(await requireManageableSession(route.params.id, route))) {
       return
     }
+    const requestLocale = resolveRoutePromptLocale(route.req?.headers, payload.locale)
     const extraTools = Array.isArray(payload.extraTools)
       ? [...new Set(payload.extraTools.map((name) => String(name).trim()).filter(Boolean))]
       : []
@@ -714,6 +734,7 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
           prompt: text,
           ...(workspaceId ? { workspaceId } : {}),
           ...(accountId ? { accountId } : {}),
+          ...(requestLocale ? { locale: requestLocale } : {}),
         })
         const sessionId = turn.sessionId || route.params.id
         if (payload.kind === 'inject') {
@@ -745,9 +766,10 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
       wait: payload.wait === true,
       ...(images.length ? { images } : {}),
       ...(liveContext ? { liveContext } : {}),
+      ...(requestLocale ? { locale: requestLocale } : {}),
     }
     if (payload.kind === 'inject') {
-      agent.inject(text, sendOpts)
+      runWithPromptLocale(requestLocale, () => agent.inject(text, sendOpts))
       return route.send(200, {
         sessionId: agent.sessionId,
         queued: true,
@@ -755,7 +777,7 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
       })
     }
     try {
-      const turn = await agent.send(text, sendOpts)
+      const turn = await runWithPromptLocale(requestLocale, () => agent.send(text, sendOpts))
       const busy = ctx.agents.isBusy(agent.sessionId)
       route.send(200, {
         sessionId: agent.sessionId,
@@ -837,10 +859,11 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
     if (!(await requireWritableSession(id, route))) {
       return
     }
+    const requestLocale = resolveRoutePromptLocale(route.req?.headers)
     const agent = await ctx.agents.create(id)
     await chat.patch({}, { persist: false })
     try {
-      const result = await agent.flush({ wait: false })
+      const result = await runWithPromptLocale(requestLocale, () => agent.flush({ wait: false }))
       route.send(200, {
         sessionId: id,
         flushed: result.flushed,
@@ -853,15 +876,26 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
 
   ctx.http.route('POST', '/api/chat', async (route) => {
     await chat.activateAccount()
-    const payload = (await route.json()) as { messages?: ChatMessage[]; sessionId?: string; text?: string }
+    const payload = (await route.json()) as {
+      messages?: ChatMessage[]
+      sessionId?: string
+      text?: string
+      locale?: string
+    }
     if (payload?.sessionId && !(await requireManageableSession(payload.sessionId, route))) {
       return
     }
+    const requestLocale = resolveRoutePromptLocale(route.req?.headers, payload?.locale)
     const messages = Array.isArray(payload?.messages)
       ? payload.messages
       : [{ role: 'user' as const, content: payload.text ?? '' }]
     try {
-      route.send(200, await chat.complete(messages, payload.sessionId))
+      route.send(
+        200,
+        await runWithPromptLocale(requestLocale, () =>
+          chat.complete(messages, payload.sessionId, requestLocale ? { locale: requestLocale } : undefined),
+        ),
+      )
     } catch (error) {
       route.send(500, { error: String(error) })
     }

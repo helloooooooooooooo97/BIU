@@ -464,6 +464,7 @@ export interface AgentDispatchPort {
     prompt: string
     workspaceId?: string
     accountId?: string
+    locale?: string
   }): Promise<{ text: string; sessionId: string; steps?: number }>
   cancelSessionTurn?(sessionId: string): Promise<boolean> | boolean
 }

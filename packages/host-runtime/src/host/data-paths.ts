@@ -72,6 +72,35 @@ const mcpTenantScope = new AsyncLocalStorage<McpTenant>()
 const actorContextScope = new AsyncLocalStorage<DelegatedActorContext>()
 const sessionIdScope = new AsyncLocalStorage<string>()
 
+export type PromptLocale = 'zh-CN' | 'en-US'
+
+const promptLocaleScope = new AsyncLocalStorage<PromptLocale>()
+
+/**
+ * Normalize a locale tag into a supported prompt locale (`'zh-CN' | 'en-US'`),
+ * returning `null` when empty, `'system'`, or unrecognized.
+ */
+export function normalizePromptLocale(raw?: string | null): PromptLocale | null {
+  if (typeof raw !== 'string') return null
+  const cleaned = raw.trim().replace(/_/g, '-').toLowerCase()
+  if (!cleaned || cleaned === 'system' || cleaned === '*') return null
+  if (cleaned === 'zh' || cleaned.startsWith('zh-')) return 'zh-CN'
+  if (cleaned === 'en' || cleaned.startsWith('en-')) return 'en-US'
+  return null
+}
+
+/** Run `fn` with a scoped prompt locale (e.g. inherited from an HTTP request or agent turn). */
+export function runWithPromptLocale<T>(locale: string | null | undefined, fn: () => T): T {
+  const normalized = normalizePromptLocale(locale)
+  if (!normalized) return fn()
+  return promptLocaleScope.run(normalized, fn)
+}
+
+/** Read the active scoped prompt locale, if any. */
+export function currentPromptLocale(): PromptLocale | undefined {
+  return promptLocaleScope.getStore()
+}
+
 export type AgentCallChain = {
   /** 代理互发调用链（有序去重前的完整路径，用于检测 A→B→A 死循环与限制最大跳数）。 */
   chain: readonly string[]

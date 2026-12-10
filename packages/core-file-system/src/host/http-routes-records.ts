@@ -1,7 +1,8 @@
 import { EditorContentConflictError } from '@biu/host-storage/editor-content'
-import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
+import { currentAccountId, currentPromptLocale, currentRequestWorkspaceId, runWithPromptLocale } from '@biu/host-runtime/data-paths'
 import { getAccountService } from '@biu/host-account'
 import { parseContractBody, sendValidationError } from '@biu/host-http/contract-route'
+import { parseOptionalRequestLocale } from '@biu/host-http/locale'
 import { FSDB_CONTRACTS } from '@biu/types/api-contracts'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { getToolsPort } from '@biu/host-runtime/ports'
@@ -696,29 +697,32 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
   })
 
   ctx.http.route('POST', '/api/db/action', async (route) => {
-    await runWithOriginClientId(extractOriginClientId(route.req?.headers), async () => {
-      let path = ''
-      let action = ''
-      try {
-        const parsed = parseContractBody(FSDB_CONTRACTS.action, await route.json())
-        if (!parsed.ok) {
-          sendValidationError(route, parsed.issues)
-          return
+    const requestLocale = parseOptionalRequestLocale(route.req?.headers) ?? currentPromptLocale()
+    await runWithPromptLocale(requestLocale, () =>
+      runWithOriginClientId(extractOriginClientId(route.req?.headers), async () => {
+        let path = ''
+        let action = ''
+        try {
+          const parsed = parseContractBody(FSDB_CONTRACTS.action, await route.json())
+          if (!parsed.ok) {
+            sendValidationError(route, parsed.issues)
+            return
+          }
+          const body = parsed.data
+          path = String(body.path ?? '')
+          action = String(body.action ?? '')
+          const extra =
+            body.args && typeof body.args === 'object' && !Array.isArray(body.args)
+              ? (body.args as Record<string, unknown>)
+              : undefined
+          route.send(200, await db.action(path, action, extra))
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          ctx.logger('database').warn(`action ${action || '(none)'} ${path || '(none)'}: ${message}`)
+          route.send(400, { error: String(error) })
         }
-        const body = parsed.data
-        path = String(body.path ?? '')
-        action = String(body.action ?? '')
-        const extra =
-          body.args && typeof body.args === 'object' && !Array.isArray(body.args)
-            ? (body.args as Record<string, unknown>)
-            : undefined
-        route.send(200, await db.action(path, action, extra))
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-        ctx.logger('database').warn(`action ${action || '(none)'} ${path || '(none)'}: ${message}`)
-        route.send(400, { error: String(error) })
-      }
-    })
+      }),
+    )
   })
 
   ctx.http.route('POST', '/api/db/tool', async (route) => {

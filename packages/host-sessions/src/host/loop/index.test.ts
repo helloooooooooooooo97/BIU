@@ -986,3 +986,45 @@ test('AgentLoop respects BIU_AGENT_MAX_STEPS env override', async () => {
     else process.env.BIU_AGENT_MAX_STEPS = prev
   }
 })
+
+test('first completed reply forwards en-US prompt locale to system/prompt and autoRenameOnFirstReply', async () => {
+  const { ctx, sessionId } = await spine()
+  const actions: Array<{ path: string; action: string; args: unknown }> = []
+  let resolveDone!: () => void
+  const done = new Promise<void>((resolve) => {
+    resolveDone = resolve
+  })
+  ctx.provide('database' as never)
+  ctx.set('database' as never, {
+    register: () => () => undefined,
+    action: async (path: string, action: string, args: unknown) => {
+      actions.push({ path, action, args })
+      await ctx.sessions.rename(sessionId, 'Quick Help')
+      resolveDone()
+      return { result: { ok: true, title: 'Quick Help' } }
+    },
+  } as never)
+
+  const loop = new AgentLoop(
+    ctx,
+    new ScriptedLlm([{ content: 'How can I help?', toolCalls: [] }]),
+    sessionId,
+    new AbortController().signal,
+  )
+
+  await loop.run([{ kind: 'wake', text: '???', locale: 'en-US' }])
+  await done
+
+  const events = (await ctx.sessions.require(sessionId)).events
+  const promptEvent = events.find((event) => event.type === 'system/prompt')
+  assert.equal(promptEvent?.type, 'system/prompt')
+  if (promptEvent?.type === 'system/prompt') {
+    assert.match(promptEvent.text, /English \(en-US\)/)
+    assert.match(promptEvent.text, /You are an assistant in the BIU workspace/)
+    assert.doesNotMatch(promptEvent.text, /[\u4e00-\u9fff]/)
+  }
+  assert.deepEqual(actions, [
+    { path: `/agents/${sessionId}`, action: 'rename', args: { onlyIfUnchanged: true, locale: 'en-US' } },
+  ])
+  assert.equal((await ctx.sessions.require(sessionId)).config?.title, 'Quick Help')
+})

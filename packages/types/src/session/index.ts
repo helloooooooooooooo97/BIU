@@ -161,6 +161,8 @@ export interface SessionConfig {
   skipLlmImages?: boolean
   /** 上一轮还能聊之后新加、又被供应商拒掉的事件 seq：只省略这些条目上的图。 */
   omitImageSeqs?: number[]
+  /** 会话创建/使用的界面语言偏好，作为无请求头时的系统提示与自动命名兜底。 */
+  locale?: 'zh-CN' | 'en-US'
 }
 
 /** 检查器打开的页签和各栏库路径，跟这条 session 走。开合/宽度/跟随只记本机。 */
@@ -237,6 +239,15 @@ function absorbLegacySessionTags(
   return { tags: tagsNext.slice(0, 24), values }
 }
 
+function normalizeSessionLocale(value: unknown): 'zh-CN' | 'en-US' | undefined {
+  if (typeof value !== 'string') return undefined
+  const cleaned = value.trim().replace(/_/g, '-').toLowerCase()
+  if (!cleaned || cleaned === 'system' || cleaned === '*') return undefined
+  if (cleaned === 'zh' || cleaned.startsWith('zh-')) return 'zh-CN'
+  if (cleaned === 'en' || cleaned.startsWith('en-')) return 'en-US'
+  return undefined
+}
+
 function normalizeAutoCompactInputTokens(value: unknown): number | undefined {
   const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() ? Number(value) : NaN
   if (!Number.isFinite(n) || n <= 0) return undefined
@@ -299,18 +310,21 @@ export function normalizeSessionConfig(value: unknown): SessionConfig | undefine
     const seqs = [...new Set(raw.omitImageSeqs.filter((seq): seq is number => Number.isInteger(seq) && seq >= 0))]
     if (seqs.length) next.omitImageSeqs = seqs.slice(0, 256)
   }
+  const locale = normalizeSessionLocale(raw.locale)
+  if (locale) next.locale = locale
   delete (next as { tags?: unknown }).tags
   return Object.keys(next).length ? next : undefined
 }
 
 export function mergeSessionConfig(
   base: SessionConfig | undefined,
-  patch: Omit<SessionConfig, 'title' | 'systemPrompt' | 'inspector' | 'goal' | 'skipLlmImages'> & {
+  patch: Omit<SessionConfig, 'title' | 'systemPrompt' | 'inspector' | 'goal' | 'skipLlmImages' | 'locale'> & {
     title?: string | null
     systemPrompt?: string | null
     inspector?: SessionInspectorBind | null
     goal?: SessionGoal | null
     skipLlmImages?: boolean | null
+    locale?: string | null
   },
 ): SessionConfig | undefined {
   const next: SessionConfig = { ...(base ?? {}) }
@@ -385,6 +399,11 @@ export function mergeSessionConfig(
       : []
     if (seqs.length) next.omitImageSeqs = seqs.slice(0, 256)
     else delete next.omitImageSeqs
+  }
+  if ('locale' in patch) {
+    const locale = normalizeSessionLocale(patch.locale)
+    if (locale) next.locale = locale
+    else delete next.locale
   }
   delete (next as { tags?: unknown }).tags
   return Object.keys(next).length ? next : undefined

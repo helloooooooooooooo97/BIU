@@ -266,13 +266,13 @@ export class AgentLoop implements AgentRunner {
     const live = [...claimed].reverse().find((item) => item.liveContext)?.liveContext
     const claimedLocale = [...claimed]
       .reverse()
-      .map((item) => normalizePromptLocale((item as ClaimedInput & { locale?: string | null }).locale))
+      .map((item) => normalizePromptLocale(item.locale))
       .find((item): item is NonNullable<typeof item> => item !== null)
     const promptLocale =
       claimedLocale ??
       normalizePromptLocale((live as ({ locale?: string | null } | undefined))?.locale) ??
       currentPromptLocale() ??
-      normalizePromptLocale((record?.config as ({ locale?: string | null } | undefined))?.locale)
+      normalizePromptLocale(record?.config?.locale)
     await this.appendMany(session, [
       ...req.messages.map((item) => ({
         type: 'user/message' as const,
@@ -523,7 +523,7 @@ export class AgentLoop implements AgentRunner {
           ])
           this.ctx.emit('session/finished', { sessionId: this.sessionId, text: final })
           this.ctx.emit('agent/status', { sessionId: this.sessionId, status: 'idle', step })
-          void session.autoRenameOnFirstReply?.(this.sessionId)
+          void session.autoRenameOnFirstReply?.(this.sessionId, promptLocale)
           return { text: final, steps }
         }
 

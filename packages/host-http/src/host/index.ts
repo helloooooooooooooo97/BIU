@@ -75,6 +75,7 @@ import {
   SUPPORTED_LOCALES,
   normalizeLocaleTag,
   parseAcceptLanguage,
+  parseOptionalRequestLocale,
   parseRequestLocale,
   type SupportedLocale,
 } from './locale.ts'
@@ -145,6 +146,7 @@ export {
   normalizeRoutePath,
   paintDocumentTheme,
   parseAcceptLanguage,
+  parseOptionalRequestLocale,
   parseRequestLocale,
   readBody,
   resolveLogLevel,

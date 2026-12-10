@@ -1,5 +1,5 @@
 import { Service, type Context } from 'cordis'
-import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
+import { runWithAccount, runWithPromptLocale, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { getAgentsPort, type AgentDispatchPort } from '@biu/host-runtime/ports'
 
 export class LocalAgentDispatchDriver extends Service implements AgentDispatchPort {
@@ -15,6 +15,7 @@ export class LocalAgentDispatchDriver extends Service implements AgentDispatchPo
     prompt: string
     workspaceId?: string
     accountId?: string
+    locale?: string
   }): Promise<{ text: string; sessionId: string; steps?: number }> {
     const sessionId = String(input.sessionId ?? '').trim()
     if (!sessionId) {
@@ -33,7 +34,7 @@ export class LocalAgentDispatchDriver extends Service implements AgentDispatchPo
       if (!handle || typeof handle.send !== 'function') {
         throw new Error(`unable to resolve agent handle for session: ${sessionId}`)
       }
-      const turn = await handle.send(input.prompt)
+      const turn = await handle.send(input.prompt, input.locale ? { locale: input.locale } : undefined)
       return {
         text: String(turn?.text ?? ''),
         sessionId: handle.sessionId || sessionId,
@@ -41,8 +42,9 @@ export class LocalAgentDispatchDriver extends Service implements AgentDispatchPo
       }
     }
 
+    const withLocale = () => (input.locale ? runWithPromptLocale(input.locale, execute) : execute())
     const withWorkspace = () =>
-      input.workspaceId ? runWithRequestWorkspace(input.workspaceId, execute) : execute()
+      input.workspaceId ? runWithRequestWorkspace(input.workspaceId, withLocale) : withLocale()
     return input.accountId ? runWithAccount(input.accountId, withWorkspace) : withWorkspace()
   }
 

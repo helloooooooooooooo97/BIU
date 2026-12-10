@@ -1,8 +1,13 @@
-import { AsyncLocalStorage } from 'node:async_hooks'
 import { Service, type Context } from 'cordis'
+import {
+  currentPromptLocale,
+  normalizePromptLocale,
+  runWithPromptLocale,
+  type PromptLocale,
+} from '@biu/host-runtime/data-paths'
 import { formatLiveUiContext, type LiveUiContext } from '@biu/types/session'
 
-export type PromptLocale = 'zh-CN' | 'en-US'
+export { currentPromptLocale, normalizePromptLocale, runWithPromptLocale, type PromptLocale }
 
 export interface AssemblePromptOptions {
   /** User UI locale or explicit reply-language preference (e.g. `'en-US'`, `'zh-CN'`). */
@@ -10,33 +15,6 @@ export interface AssemblePromptOptions {
 }
 
 type LiveUiContextWithLocale = LiveUiContext & { locale?: string | null }
-
-const promptLocaleStorage = new AsyncLocalStorage<PromptLocale>()
-
-/**
- * Normalize a locale tag into a supported prompt locale (`'zh-CN' | 'en-US'`),
- * returning `null` when empty, `'system'`, or unrecognized.
- */
-export function normalizePromptLocale(raw?: string | null): PromptLocale | null {
-  if (typeof raw !== 'string') return null
-  const cleaned = raw.trim().replace(/_/g, '-').toLowerCase()
-  if (!cleaned || cleaned === 'system' || cleaned === '*') return null
-  if (cleaned === 'zh' || cleaned.startsWith('zh-')) return 'zh-CN'
-  if (cleaned === 'en' || cleaned.startsWith('en-')) return 'en-US'
-  return null
-}
-
-/** Run `fn` with a scoped prompt locale (e.g. inherited from an HTTP request). */
-export function runWithPromptLocale<T>(locale: string | null | undefined, fn: () => T): T {
-  const normalized = normalizePromptLocale(locale)
-  if (!normalized) return fn()
-  return promptLocaleStorage.run(normalized, fn)
-}
-
-/** Read the active scoped prompt locale, if any. */
-export function currentPromptLocale(): PromptLocale | undefined {
-  return promptLocaleStorage.getStore()
-}
 
 /**
  * Build concise reply-language guidance so the Agent defaults to the user's UI language
@@ -46,13 +24,13 @@ export function formatReplyLanguageHint(locale?: string | null): string {
   const normalized = normalizePromptLocale(locale)
   if (!normalized) return ''
   if (normalized === 'en-US') {
-    return "Reply language preference: The user's interface language is English (en-US). Default to replying in English unless the user explicitly writes in or asks for another language."
+    return 'Reply language preference: The user\'s interface language is English (en-US). Always reply in English by default — including for language-neutral, symbolic, or ambiguous inputs (such as "???", punctuation, emojis, numbers, or code) — unless the user explicitly writes in or asks for another language.'
   }
-  return '回复语言偏好：用户当前界面语言为简体中文（zh-CN）。当用户未明确使用或指定其他语言时，默认使用简体中文回复；若用户使用其他语言提问，请跟随用户的语言回复。'
+  return '回复语言偏好：用户当前界面语言为简体中文（zh-CN）。当用户未明确使用或指定其他语言时（包括无明确语言特征的符号/标点/数字等输入），默认使用简体中文回复；若用户使用其他语言提问，请跟随用户的语言回复。'
 }
 
 export class SystemPromptService extends Service {
-  private sections = new Map<string, () => string>()
+  private sections = new Map<string, (locale?: PromptLocale | null) => string>()
   private defaultLocale: PromptLocale | null = null
 
   constructor(ctx: Context) {
@@ -67,7 +45,7 @@ export class SystemPromptService extends Service {
     return this.defaultLocale
   }
 
-  register(id: string, source: string | (() => string)) {
+  register(id: string, source: string | ((locale?: PromptLocale | null) => string)) {
     return this.ctx.effect(() => {
       this.sections.set(id, typeof source === 'string' ? () => source : source)
       return () => this.sections.delete(id)
@@ -80,20 +58,22 @@ export class SystemPromptService extends Service {
       normalizePromptLocale((live as LiveUiContextWithLocale | undefined)?.locale) ??
       currentPromptLocale() ??
       this.defaultLocale
-    const parts = [...this.sections.entries()]
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([id, source]) => {
-        const text = source().trim()
-        if (
-          id === 'base' &&
-          resolvedLocale === 'en-US' &&
-          text === DEFAULT_BASE_PROMPT_ZH
-        ) {
-          return DEFAULT_BASE_PROMPT_EN
-        }
-        return text
-      })
-      .filter(Boolean)
+    const parts = runWithPromptLocale(resolvedLocale, () =>
+      [...this.sections.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([id, source]) => {
+          const text = source(resolvedLocale).trim()
+          if (
+            id === 'base' &&
+            resolvedLocale === 'en-US' &&
+            text === DEFAULT_BASE_PROMPT_ZH
+          ) {
+            return DEFAULT_BASE_PROMPT_EN
+          }
+          return text
+        })
+        .filter(Boolean),
+    )
     const tools = this.ctx.tools?.names() ?? []
     if (resolvedLocale === 'en-US') {
       parts.push(
@@ -104,7 +84,7 @@ export class SystemPromptService extends Service {
     }
     const languageHint = formatReplyLanguageHint(resolvedLocale)
     if (languageHint) parts.push(languageHint)
-    const ui = formatLiveUiContext(live)
+    const ui = formatLiveUiContext(live, resolvedLocale)
     if (ui) parts.push(ui)
     return parts.join('\n')
   }

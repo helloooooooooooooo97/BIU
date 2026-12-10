@@ -12,7 +12,13 @@ import {
   type EffectiveAgentActivation,
   type EffectiveViewerActivation,
 } from '@biu/host-storage/activation'
-import { currentAccountId, currentRequestWorkspaceId, currentSessionId } from '@biu/host-runtime/data-paths'
+import {
+  currentAccountId,
+  currentPromptLocale,
+  currentRequestWorkspaceId,
+  currentSessionId,
+  normalizePromptLocale,
+} from '@biu/host-runtime/data-paths'
 import { getAccountPort } from '@biu/host-runtime/ports'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { skillsCollection } from './collection.ts'
@@ -635,12 +641,19 @@ export class SkillsService extends Service {
     return removed
   }
 
-  promptSection() {
-    const howto = [
-      '从 GitHub 安装技能：db_create /skills，files[] 用 {path, from} 拷整包（from 限工作区或 /tmp），不要把脚本全文塞进 content。',
-      '纯正文只写 notes。额外文件用 bash 直接读写技能目录 .biu/skill/<id>/；已落盘的文件见记录的 fileList 字段。',
-      'source 写上游 URL（仓库或具体 md），版权可追溯。',
-    ]
+  promptSection(locale?: string | null) {
+    const isEn = (normalizePromptLocale(locale) ?? currentPromptLocale()) === 'en-US'
+    const howto = isEn
+      ? [
+          'Install skills from GitHub: use db_create /skills with files[] as {path, from} to copy the whole package (from must be inside workspace or /tmp); do not paste full scripts into content.',
+          'Write plain text instructions in notes only. Use bash to read/write extra files directly under .biu/skill/<id>/; persisted files are listed in the record fileList field.',
+          'Set source to the upstream URL (repository or specific markdown file) for attribution.',
+        ]
+      : [
+          '从 GitHub 安装技能：db_create /skills，files[] 用 {path, from} 拷整包（from 限工作区或 /tmp），不要把脚本全文塞进 content。',
+          '纯正文只写 notes。额外文件用 bash 直接读写技能目录 .biu/skill/<id>/；已落盘的文件见记录的 fileList 字段。',
+          'source 写上游 URL（仓库或具体 md），版权可追溯。',
+        ]
     const sessionId = currentSessionId()
     const raw = this.activeStore()?.list() ?? []
     const skills: SkillRecord[] = []
@@ -656,18 +669,35 @@ export class SkillsService extends Service {
       }
     }
     const lines = skills.map((skill) => {
+      if (isEn) {
+        const src = skill.source ? ` (source: ${skill.source})` : ''
+        return `- ${skill.id} (${skill.name}): ${skill.description}${src}`
+      }
       const src = skill.source ? ` 来源 ${skill.source}` : ''
       return `- ${skill.id}（${skill.name}）：${skill.description}${src}`
     })
     const manualLine = manual.length
-      ? [`仅手动触发技能（被用户明确点名时才用 skill_read 读取）：${manual.map((s) => `${s.id}（${s.name}）`).join('、')}`]
+      ? [
+          isEn
+            ? `Manual-only skills (read with skill_read only when explicitly requested by the user): ${manual.map((s) => `${s.id} (${s.name})`).join(', ')}`
+            : `仅手动触发技能（被用户明确点名时才用 skill_read 读取）：${manual.map((s) => `${s.id}（${s.name}）`).join('、')}`,
+        ]
       : []
     return [
       '<available_skills>',
       ...howto,
       ...(skills.length
-        ? ['这些技能存在 /skills，这里只列摘要。相关时 skill_read 或 db_content /skills/<id>。', ...lines]
-        : ['/skills 目前没有对当前代理自动启用的技能。']),
+        ? [
+            isEn
+              ? 'These skills are stored in /skills; only summaries are listed here. Call skill_read or db_content /skills/<id> when relevant.'
+              : '这些技能存在 /skills，这里只列摘要。相关时 skill_read 或 db_content /skills/<id>。',
+            ...lines,
+          ]
+        : [
+            isEn
+              ? 'No skills in /skills are currently auto-enabled for this agent.'
+              : '/skills 目前没有对当前代理自动启用的技能。',
+          ]),
       ...manualLine,
       '</available_skills>',
     ].join('\n')

@@ -6,6 +6,7 @@ import {
   getCurrentRequestLocale,
   normalizeLocaleTag,
   parseAcceptLanguage,
+  parseOptionalRequestLocale,
   parseRequestLocale,
   runWithRequestContext,
 } from './index.ts'
@@ -84,4 +85,12 @@ test('CORS allows X-Biu-Locale header and request context exposes locale', () =>
     () => getCurrentRequestLocale(),
   )
   assert.equal(inside, 'en-US')
+})
+
+test('parseOptionalRequestLocale returns null when headers omit supported locales', () => {
+  assert.equal(parseOptionalRequestLocale({}), null)
+  assert.equal(parseOptionalRequestLocale({ 'x-biu-locale': 'system' }), null)
+  assert.equal(parseOptionalRequestLocale({ 'x-biu-locale': 'en-US' }), 'en-US')
+  assert.equal(parseOptionalRequestLocale({ 'accept-language': 'en-GB,en;q=0.9' }), 'en-US')
+  assert.equal(parseOptionalRequestLocale({ 'accept-language': 'ja-JP,ko-KR;q=0.8' }), null)
 })

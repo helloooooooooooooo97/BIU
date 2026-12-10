@@ -4,7 +4,7 @@ import type { Context } from 'cordis'
 import FindMyWay, { type HTTPMethod, type Instance as FindMyWayInstance } from 'find-my-way'
 import { LRUCache } from 'lru-cache'
 import { HUB_CHANGE, type Method, type RouteContext, type RouteHandler, type RouteOptions, type RouteScope } from '@biu/types/http'
-import { currentPluginId, runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
+import { currentPluginId, runWithAccount, runWithPromptLocale, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { getAccountPort, getBlobPort, getDatabasePort, getObservabilityPort } from '@biu/host-runtime/ports'
 import { isShareApiPath, isSharePublicPath } from './share-gate.ts'
@@ -25,7 +25,7 @@ import {
   resolveRequestId,
   runWithRequestContext,
 } from './observability.ts'
-import { parseRequestLocale } from './locale.ts'
+import { DEFAULT_LOCALE, parseOptionalRequestLocale } from './locale.ts'
 
 export interface Route {
   method: Method
@@ -542,8 +542,10 @@ export class HttpRouter {
       res.once?.('close', finalizeMetrics)
     }
 
-    const locale = parseRequestLocale(req)
-    return await runWithRequestContext({ requestId, method, path: url.pathname, startedAt, locale }, async () => {
+    const explicitLocale = parseOptionalRequestLocale(req)
+    const locale = explicitLocale ?? DEFAULT_LOCALE
+    return await runWithRequestContext({ requestId, method, path: url.pathname, startedAt, locale }, () =>
+      runWithPromptLocale(explicitLocale, async () => {
       try {
         // CORS 预检：跨内网机器的浏览器请求，先给 OPTIONS 放行
         if ((req.method ?? '').toUpperCase() === 'OPTIONS') {
@@ -597,7 +599,8 @@ export class HttpRouter {
           finalizeMetrics()
         }
       }
-    })
+      }),
+    )
   }
 
   private async dispatchMatchedRoute(
