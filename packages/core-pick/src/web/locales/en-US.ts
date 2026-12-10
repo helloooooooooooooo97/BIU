@@ -19,6 +19,8 @@ export const enUS = {
   'inspect.field.start_line': 'Start line',
   'inspect.field.end_line': 'End line',
   'inspect.field.insert': 'Insert point',
+  'inspect.field.block_id': 'Block ID',
+  'inspect.field.parent_block_id': 'Parent block ID',
   'inspect.field.cells': 'Cells',
   'inspect.cellsCount': '{count} cells',
   'inspect.openInInspector': 'Open {value} in inspector',

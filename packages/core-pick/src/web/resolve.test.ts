@@ -975,3 +975,91 @@ test('sandbox pick walks composed path and prefers inner sandbox stamps', async 
   assert.match(overlaySrc, /composedPath\(\)/)
   assert.match(overlaySrc, /resolvePickFromEvent/)
 })
+
+test('block_id and parent_block_id roundtrip through formatPicks, parsePicks, attrs, dedupePicks, and omit when undefined', async () => {
+  const { pickChipAttrs, pickRefFromAttrs, withPickLocus } = await import('./types.ts')
+  const ref = withPickLocus(
+    {
+      kind: 'text',
+      id: 'initial',
+      label: 'Cell A',
+      title: 'Specs',
+      route: '/database/pages/record/p1',
+      path: '/pages/p1',
+    },
+    {
+      start_line: 7,
+      end_line: 7,
+      text: '| Cell A | Cell B |',
+      selection: 'Cell A',
+      block_id: 'para1111',
+      parent_block_id: 'cell1111',
+    },
+  )
+  assert.equal(ref.block_id, 'para1111')
+  assert.equal(ref.parent_block_id, 'cell1111')
+
+  const serialized = formatPicks([ref])
+  assert.match(serialized, /"block_id":"para1111"/)
+  assert.match(serialized, /"parent_block_id":"cell1111"/)
+  assert.match(serialized, /"start_line":7/)
+
+  const parsed = parsePicks(serialized)
+  assert.equal(parsed.refs.length, 1)
+  assert.equal(parsed.refs[0]?.block_id, 'para1111')
+  assert.equal(parsed.refs[0]?.parent_block_id, 'cell1111')
+  assert.equal(parsed.refs[0]?.start_line, 7)
+
+  const fromAttrs = pickRefFromAttrs(pickChipAttrs(ref))
+  assert.equal(fromAttrs?.block_id, 'para1111')
+  assert.equal(fromAttrs?.parent_block_id, 'cell1111')
+
+  // Same line and identical text in two different blocks produce distinct pick IDs
+  const sibling = withPickLocus(
+    {
+      kind: 'text',
+      id: 'initial2',
+      label: 'Cell A',
+      title: 'Specs',
+      route: '/database/pages/record/p1',
+      path: '/pages/p1',
+    },
+    {
+      start_line: 7,
+      end_line: 7,
+      text: '| Cell A | Cell B |',
+      selection: 'Cell A',
+      block_id: 'para2222',
+      parent_block_id: 'cell2222',
+    },
+  )
+  assert.notEqual(ref.id, sibling.id)
+  assert.equal(dedupePicks([ref, sibling]).length, 2)
+
+  // dedupePicks preserves block IDs on partial follow-up and clears stale parent_block_id when updated to a top-level block
+  const preserved = dedupePicks([ref, { kind: 'text', id: ref.id, label: 'Cell A', route: ref.route }])
+  assert.equal(preserved[0]?.block_id, 'para1111')
+  assert.equal(preserved[0]?.parent_block_id, 'cell1111')
+  const updatedTop = dedupePicks([
+    ref,
+    { kind: 'text', id: ref.id, label: 'Cell A', route: ref.route, block_id: 'top99999' },
+  ])
+  assert.equal(updatedTop[0]?.block_id, 'top99999')
+  assert.equal(updatedTop[0]?.parent_block_id, undefined)
+
+  // Omitted from <pick> JSON when undefined
+  const plain = formatPicks([
+    {
+      kind: 'text',
+      id: 'plain1',
+      label: 'hello',
+      route: '/pages/p1',
+      path: '/pages/p1',
+      start_line: 1,
+      end_line: 1,
+      text: 'hello',
+      selection: 'hello',
+    },
+  ])
+  assert.doesNotMatch(plain, /block_id|parent_block_id/)
+})

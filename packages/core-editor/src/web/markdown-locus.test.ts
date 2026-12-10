@@ -1,8 +1,34 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { Editor } from '@tiptap/core'
+import { Editor, Extension, type JSONContent } from '@tiptap/core'
 import { recordEditorExtensions } from './kit.ts'
-import { markdownLocusFromElement, markdownLocusFromRange, markdownLocusFromSelection } from './markdown-locus.ts'
+import {
+  markdownLocusFromElement,
+  markdownLocusFromRange,
+  markdownLocusFromSelection,
+  resolveBlockIdsAtPos,
+} from './markdown-locus.ts'
+
+const nestedBlockIdAttrExt = Extension.create({
+  name: 'testNestedBlockIds',
+  addGlobalAttributes() {
+    return [
+      {
+        types: ['column', 'tableRow', 'tableCell', 'tableHeader', 'listItem', 'taskItem'],
+        attributes: {
+          blockId: { default: '' },
+        },
+      },
+    ]
+  },
+})
+
+function editorOfJson(content: JSONContent) {
+  return new Editor({
+    extensions: [...recordEditorExtensions(), nestedBlockIdAttrExt],
+    content,
+  })
+}
 
 function editorOf(markdown: string) {
   return new Editor({
@@ -140,5 +166,194 @@ test('block math node selection still has a markdown locus for ⌘L', () => {
   const locus = markdownLocusFromSelection(editor)
   assert.ok(locus)
   assert.match(locus.selection ?? locus.text, /\\sum x/)
+  editor.destroy()
+})
+
+test('top-level paragraph selection carries block_id without parent_block_id', () => {
+  const editor = editorOfJson({
+    type: 'doc',
+    content: [
+      {
+        type: 'paragraph',
+        attrs: { blockId: 'para1111' },
+        content: [{ type: 'text', text: 'Top level text' }],
+      },
+    ],
+  })
+  const from = posOf(editor, 'level')
+  assert.ok(from != null)
+  editor.commands.setTextSelection({ from, to: from + 'level'.length })
+  const locus = markdownLocusFromSelection(editor)
+  assert.ok(locus)
+  assert.equal(locus.block_id, 'para1111')
+  assert.equal(locus.parent_block_id, undefined)
+  assert.equal(locus.selection, 'level')
+  assert.equal(locus.start_line, 1)
+  editor.destroy()
+})
+
+test('selection and caret inside columns > column > paragraph resolve exact block_id and parent_block_id', () => {
+  const editor = editorOfJson({
+    type: 'doc',
+    content: [
+      {
+        type: 'columns',
+        attrs: { blockId: 'cols1111' },
+        content: [
+          {
+            type: 'column',
+            attrs: { blockId: 'col11111', width: 50 },
+            content: [
+              {
+                type: 'paragraph',
+                attrs: { blockId: 'pcol1111' },
+                content: [{ type: 'text', text: 'Left column alpha' }],
+              },
+            ],
+          },
+          {
+            type: 'column',
+            attrs: { blockId: 'col22222', width: 50 },
+            content: [
+              {
+                type: 'paragraph',
+                attrs: { blockId: 'pcol2222' },
+                content: [{ type: 'text', text: 'Right column beta' }],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  })
+
+  const rightFrom = posOf(editor, 'beta')
+  assert.ok(rightFrom != null)
+  editor.commands.setTextSelection({ from: rightFrom, to: rightFrom + 'beta'.length })
+  const selLocus = markdownLocusFromSelection(editor)
+  assert.ok(selLocus)
+  assert.equal(selLocus.block_id, 'pcol2222')
+  assert.equal(selLocus.parent_block_id, 'col22222')
+  assert.equal(selLocus.selection, 'beta')
+  assert.ok(selLocus.start_line >= 1)
+
+  // Collapsed caret in left column preserves insert offset + block IDs
+  const leftFrom = posOf(editor, 'alpha')
+  assert.ok(leftFrom != null)
+  editor.commands.setTextSelection(leftFrom)
+  const caretLocus = markdownLocusFromSelection(editor)
+  assert.ok(caretLocus)
+  assert.equal(caretLocus.block_id, 'pcol1111')
+  assert.equal(caretLocus.parent_block_id, 'col11111')
+  assert.equal(typeof caretLocus.insert, 'number')
+  editor.destroy()
+})
+
+test('selection inside table > tableRow > tableCell and tableHeader resolves exact block_id and parent_block_id', () => {
+  const editor = editorOfJson({
+    type: 'doc',
+    content: [
+      {
+        type: 'table',
+        attrs: { blockId: 'tbl11111' },
+        content: [
+          {
+            type: 'tableRow',
+            attrs: { blockId: 'row11111' },
+            content: [
+              {
+                type: 'tableHeader',
+                attrs: { blockId: 'hdr11111' },
+                content: [
+                  {
+                    type: 'paragraph',
+                    attrs: { blockId: 'phdr1111' },
+                    content: [{ type: 'text', text: 'HeaderName' }],
+                  },
+                ],
+              },
+            ],
+          },
+          {
+            type: 'tableRow',
+            attrs: { blockId: 'row22222' },
+            content: [
+              {
+                type: 'tableCell',
+                attrs: { blockId: 'cell1111' },
+                content: [
+                  {
+                    type: 'paragraph',
+                    attrs: { blockId: 'pcel1111' },
+                    content: [{ type: 'text', text: 'CellValue' }],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  })
+
+  const hdrFrom = posOf(editor, 'HeaderName')
+  assert.ok(hdrFrom != null)
+  editor.commands.setTextSelection({ from: hdrFrom, to: hdrFrom + 'HeaderName'.length })
+  const hdrLocus = markdownLocusFromSelection(editor)
+  assert.ok(hdrLocus)
+  assert.equal(hdrLocus.block_id, 'phdr1111')
+  assert.equal(hdrLocus.parent_block_id, 'hdr11111')
+  assert.equal(hdrLocus.selection, 'HeaderName')
+
+  const cellFrom = posOf(editor, 'CellValue')
+  assert.ok(cellFrom != null)
+  editor.commands.setTextSelection({ from: cellFrom, to: cellFrom + 'CellValue'.length })
+  const cellLocus = markdownLocusFromSelection(editor)
+  assert.ok(cellLocus)
+  assert.equal(cellLocus.block_id, 'pcel1111')
+  assert.equal(cellLocus.parent_block_id, 'cell1111')
+  assert.equal(cellLocus.selection, 'CellValue')
+
+  // Element lookup on nested table cell paragraph preserves block_id and parent_block_id
+  const cellP = editor.view.dom.querySelector('td p')
+  assert.ok(cellP)
+  const elLocus = markdownLocusFromElement(editor, cellP)
+  assert.ok(elLocus)
+  assert.equal(elLocus.block_id, 'pcel1111')
+  assert.equal(elLocus.parent_block_id, 'cell1111')
+  editor.destroy()
+})
+
+test('resolveBlockIdsAtPos resolves editorBlock attrs.id and enclosing column parent_block_id', () => {
+  const editor = editorOfJson({
+    type: 'doc',
+    content: [
+      {
+        type: 'columns',
+        attrs: { blockId: 'cols3333' },
+        content: [
+          {
+            type: 'column',
+            attrs: { blockId: 'col33333', width: 100 },
+            content: [
+              {
+                type: 'editorBlock',
+                attrs: { id: 'edblk111', kind: 'html', plugin: 'page-html', body: '<p>hi</p>' },
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  })
+  let ebPos = -1
+  editor.state.doc.descendants((node, p) => {
+    if (node.type.name === 'editorBlock') ebPos = p
+  })
+  assert.ok(ebPos >= 0)
+  assert.deepEqual(resolveBlockIdsAtPos(editor.state.doc, ebPos), {
+    block_id: 'edblk111',
+    parent_block_id: 'col33333',
+  })
   editor.destroy()
 })

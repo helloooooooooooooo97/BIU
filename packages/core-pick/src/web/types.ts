@@ -39,6 +39,10 @@ export type PickRef = {
   selection?: string
   /** 无选区时：当前 markdown 行里插入点（0-based，插在 text[insert] 之前）。 */
   insert?: number
+  /** 所在块的稳定 blockId（如段落/标题/代码块/插件块），用于 db_content 块级精准修改。 */
+  block_id?: string
+  /** 嵌套容器块的 blockId（如 column / tableCell / tableHeader / slide / blockquote / listItem）。 */
+  parent_block_id?: string
   /** 登记这块 UI 的插件 id，改呈现/卡片时对着它 sandbox。 */
   plugin?: string
   /** HTML 块内被点中的节点 outerHTML（已去掉 pick 戳），text 仍是整块围栏。 */
@@ -69,6 +73,11 @@ export function dedupePicks(refs: PickRef[]): PickRef[] {
       map.set(key, ref)
       continue
     }
+    const baseLocus = ref.start_line != null ? ref : prev
+    const blockLocus =
+      ref.block_id || ref.parent_block_id
+        ? { block_id: ref.block_id, parent_block_id: ref.parent_block_id }
+        : { block_id: prev.block_id, parent_block_id: prev.parent_block_id }
     map.set(key, {
       kind: ref.kind,
       id: ref.id,
@@ -80,7 +89,7 @@ export function dedupePicks(refs: PickRef[]): PickRef[] {
       ...(ref.field || prev.field ? { field: ref.field || prev.field } : {}),
       ...(ref.type || prev.type ? { type: ref.type || prev.type } : {}),
       ...(ref.cells?.length || prev.cells?.length ? { cells: ref.cells?.length ? ref.cells : prev.cells } : {}),
-      ...locusFields(ref.start_line != null ? ref : prev),
+      ...locusFields({ ...baseLocus, ...blockLocus }),
       ...sourceFields(ref.path || ref.name ? ref : prev),
       ...(ref.element || prev.element ? { element: ref.element || prev.element } : {}),
     })
@@ -109,6 +118,8 @@ function pickPayload(ref: PickRef) {
     if (ref.end_line != null) data.end_line = ref.end_line
     if (ref.text) data.text = ref.text
   }
+  if (ref.block_id) data.block_id = ref.block_id
+  if (ref.parent_block_id) data.parent_block_id = ref.parent_block_id
   if (ref.selection) data.selection = ref.selection
   else if (ref.insert != null) data.insert = ref.insert
   if (ref.element) data.element = ref.element
@@ -166,6 +177,8 @@ function parsePickAttrs(raw: string): PickRef | null {
       text: text || undefined,
       selection: selection || undefined,
       insert: !selection && Number.isInteger(insert) && insert >= 0 ? insert : undefined,
+      block_id: attrs.block_id?.trim() || undefined,
+      parent_block_id: attrs.parent_block_id?.trim() || undefined,
     }),
     ...(attrs.element?.trim() ? { element: attrs.element.trim() } : {}),
   }
@@ -182,18 +195,30 @@ function sourceFields(ref: { path?: string; title?: string; name?: string }) {
   }
 }
 
-function locusFields(ref: { start_line?: number; end_line?: number; text?: string; selection?: string; insert?: number }) {
+function locusFields(ref: {
+  start_line?: number
+  end_line?: number
+  text?: string
+  selection?: string
+  insert?: number
+  block_id?: string
+  parent_block_id?: string
+}) {
   const start = ref.start_line
   const end = ref.end_line
   const text = ref.text?.trim()
   const selection = ref.selection?.trim()
   const insert = ref.insert
+  const block_id = ref.block_id?.trim()
+  const parent_block_id = ref.parent_block_id?.trim()
   return {
     ...(start != null ? { start_line: start } : {}),
     ...(end != null ? { end_line: end } : {}),
     ...(text ? { text } : {}),
     ...(selection ? { selection } : {}),
     ...(!selection && insert != null ? { insert } : {}),
+    ...(block_id ? { block_id } : {}),
+    ...(parent_block_id ? { parent_block_id } : {}),
   }
 }
 
@@ -310,11 +335,28 @@ export function pickIdFromText(raw: string) {
   return hash.toString(16)
 }
 
-export function withPickLocus(ref: PickRef, locus: { start_line: number; end_line: number; text: string; selection?: string; insert?: number } | null | undefined): PickRef {
+export function withPickLocus(
+  ref: PickRef,
+  locus:
+    | {
+        start_line: number
+        end_line: number
+        text: string
+        selection?: string
+        insert?: number
+        block_id?: string
+        parent_block_id?: string
+      }
+    | null
+    | undefined,
+): PickRef {
   if (!locus) return ref
+  const blockSuffix = locus.block_id?.trim() ? `:${locus.block_id.trim()}` : ''
   return {
     ...ref,
-    id: pickIdFromText(`${locus.start_line}:${locus.end_line}:${locus.selection || locus.text || ''}:${locus.insert ?? ''}`),
+    id: pickIdFromText(
+      `${locus.start_line}:${locus.end_line}:${locus.selection || locus.text || ''}:${locus.insert ?? ''}${blockSuffix}`,
+    ),
     ...sourceFields(ref),
     ...locusFields({
       ...locus,
@@ -426,6 +468,8 @@ export function pickChipAttrs(ref: PickRef) {
     text: ref.text ?? null,
     selection: ref.selection ?? null,
     insert: ref.insert ?? null,
+    block_id: ref.block_id ?? null,
+    parent_block_id: ref.parent_block_id ?? null,
     element: ref.element ?? null,
     field: ref.field ?? null,
     type: ref.type ?? null,
@@ -462,6 +506,11 @@ export function pickRefFromAttrs(attrs: Record<string, unknown>): PickRef | null
       text: text || undefined,
       selection: selection || undefined,
       insert: !selection && Number.isInteger(insert) && insert >= 0 ? insert : undefined,
+      block_id: typeof attrs.block_id === 'string' && attrs.block_id.trim() ? attrs.block_id.trim() : undefined,
+      parent_block_id:
+        typeof attrs.parent_block_id === 'string' && attrs.parent_block_id.trim()
+          ? attrs.parent_block_id.trim()
+          : undefined,
     }),
     ...(typeof attrs.element === 'string' && attrs.element.trim() ? { element: attrs.element.trim() } : {}),
   }

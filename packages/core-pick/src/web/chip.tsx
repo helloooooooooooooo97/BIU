@@ -223,6 +223,8 @@ const INSPECT_FIELDS = [
   ['start_line', 'inspect.field.start_line', 'id'],
   ['end_line', 'inspect.field.end_line', 'id'],
   ['insert', 'inspect.field.insert', 'id'],
+  ['block_id', 'inspect.field.block_id', 'id'],
+  ['parent_block_id', 'inspect.field.parent_block_id', 'id'],
 ] as const
 
 const INSPECT_STYLE_ID = 'biu-pick-chip-data'

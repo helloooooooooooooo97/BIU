@@ -31,3 +31,37 @@ test('text pick from a bound editor includes markdown source lines', () => {
   bindEditorTextHost(root, null)
   root.remove()
 })
+
+test('text pick from a bound editor forwards block_id and parent_block_id', () => {
+  const root = document.createElement('div')
+  const leaf = document.createTextNode('栏内文案')
+  root.append(leaf)
+  document.body.append(root)
+  bindEditorTextHost(root, {
+    path: '/pages/cols',
+    title: '分栏页',
+    locusFromSelection: () => ({
+      start_line: 3,
+      end_line: 3,
+      text: '栏内文案',
+      selection: '栏内文案',
+      block_id: 'p1234567',
+      parent_block_id: 'c7654321',
+    }),
+    locusFromElement: () => null,
+  })
+  const fake = {
+    isCollapsed: false,
+    rangeCount: 1,
+    toString: () => '栏内文案',
+    anchorNode: leaf,
+  }
+  const ref = textPickFromSelection('/pages/cols', fake)
+  assert.ok(ref)
+  assert.equal(ref.block_id, 'p1234567')
+  assert.equal(ref.parent_block_id, 'c7654321')
+  assert.equal(ref.start_line, 3)
+  assert.equal(ref.path, '/pages/cols')
+  bindEditorTextHost(root, null)
+  root.remove()
+})
