@@ -144,6 +144,17 @@ const STYLE_CSS = `
 .biu-diag-insight-item.is-critical{border-left-color:var(--biu-color-danger)}
 .biu-diag-insight-head{display:flex;align-items:center;gap:7px;flex-wrap:wrap;font-weight:600;font-size:12px}
 .biu-diag-insight-detail{font-size:11.5px;color:var(--biu-color-text-muted);word-break:break-word}
+
+.biu-diag-log-list{display:flex;flex-direction:column;gap:6px}
+.biu-diag-log-item{display:flex;flex-direction:column;gap:5px;padding:9px 11px;border-radius:9px;border:var(--biu-stroke-width) solid var(--biu-color-border);border-left:3px solid var(--biu-color-border-strong);background:var(--biu-color-surface,transparent);min-width:0}
+.biu-diag-log-item.is-error{border-left-color:var(--biu-color-danger)}
+.biu-diag-log-item.is-warn{border-left-color:var(--biu-color-warning)}
+.biu-diag-log-item.is-info{border-left-color:var(--biu-color-emphasis)}
+.biu-diag-log-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.biu-diag-log-msg{font-size:12px;line-height:1.45;color:var(--biu-color-text);word-break:break-word;white-space:pre-wrap}
+.biu-diag-trace-link{display:inline-flex;align-items:center;gap:4px;padding:1px 7px;border-radius:6px;border:var(--biu-stroke-width) solid var(--biu-color-emphasis-border);background:var(--biu-color-emphasis-muted);color:var(--biu-color-emphasis);font-family:var(--font-mono,ui-monospace,SFMono-Regular,monospace);font-size:10.5px;cursor:pointer;transition:background-color .12s ease}
+.biu-diag-trace-link:hover{background:color-mix(in srgb,var(--biu-color-emphasis) 20%,transparent)}
+.biu-diag-stack{margin:2px 0 0;padding:8px 10px;border-radius:7px;background:var(--biu-color-bg-subtle);border:var(--biu-stroke-width) solid var(--biu-color-border);font-family:var(--font-mono,ui-monospace,SFMono-Regular,monospace);font-size:11px;line-height:1.45;color:var(--biu-color-text-muted);overflow-x:auto;white-space:pre-wrap;word-break:break-word;max-height:240px}
 `
 
 export function ensureDiagnosticsStyle(): void {
