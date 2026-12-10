@@ -70,9 +70,14 @@ export async function listGroupedCollection(opts: {
   // Values of open-ended fields must come from the collection, not the rows
   // left in memory before a refresh. Otherwise a cold load queries only “unset”.
   const extraValues = new Set(opts.extraValues ?? [])
-  const indexed = parseTagFlatColumnKey(opts.groupBy) && opts.groupValues ? await opts.groupValues() : null
-  for (const item of indexed ?? []) if (item.key) extraValues.add(item.key)
   const kind = group ? strategyForField(group.field)?.kind : undefined
+  const usesAttributeIndex = Boolean(
+    group &&
+      parseTagFlatColumnKey(group.key) &&
+      ['select', 'multi-select', 'tag', 'person', 'ref', 'multi-ref'].includes(kind ?? ''),
+  )
+  const indexed = usesAttributeIndex && opts.groupValues ? await opts.groupValues() : null
+  for (const item of indexed ?? []) if (item.key) extraValues.add(item.key)
   if (!indexed && group && !group.field.enum?.length &&
       ['select', 'multi-select', 'tag', 'person', 'ref', 'multi-ref'].includes(kind ?? '') &&
       !['shareScope', 'table', 'tablePath'].includes(group.key) && !(opts.reuseUnchanged && opts.previous?.length)) {
@@ -99,9 +104,15 @@ export async function listGroupedCollection(opts: {
   let keys = groupListKeys(opts.schema, opts.groupBy, [...extraValues], packs, seedLabels)
   if (indexed) {
     const labels = new Map(keys.map(item => [item.key, item.label]))
-    keys = indexed.filter(item => item.total > 0 || item.key === '').map(item => ({
-      key: item.key, label: labels.get(item.key) ?? (item.key || fsSharedT('common.empty')),
-    }))
+    keys = indexed
+      .filter((item) => {
+        const count =
+          typeof item.total === 'number' ? item.total : Number((item as { count?: number }).count ?? 0)
+        return count > 0 || item.key === ''
+      })
+      .map(item => ({
+        key: item.key, label: labels.get(item.key) ?? (item.key || fsSharedT('common.empty')),
+      }))
   }
   if (!keys.length) return null
   if (refGroup) {

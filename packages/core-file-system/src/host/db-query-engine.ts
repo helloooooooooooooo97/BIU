@@ -32,6 +32,7 @@ import {
   normalizeCollectionPath,
 } from '../paths.ts'
 import { normalizeSorts, parseTagFlatColumnKey } from '../query-logic.ts'
+import { parseGroupByKey, strategyForField } from '../shared/group-strategies.ts'
 import type { SharedViewDef } from '../share-view-match.ts'
 import {
   actorCacheKey,
@@ -769,9 +770,23 @@ export class DatabaseQueryEngine {
   }
 
   async attributeGroups(path: string, field: string, filter?: Record<string, unknown>, q = '') {
+    // 含时间粒度后缀（如 ::day / ::month）或非离散属性（datetime / number / boolean 等）
+    // 由前端分组策略生成时间/数值桶，绝不走按原始值聚合的 attributeGroups，避免把全部记录折叠进「未填」。
+    if (parseGroupByKey(field).grain) return { groups: null }
     const parsed = parseTagFlatColumnKey(field)
     const spec = this.host.collection(normalizeCollectionPath(path))
     if (!spec || spec.path === DATA_COLLECTION_PATH || !parsed) return { groups: null }
+    const tagFieldSpec = this.host.tags
+      .get(parsed.packId)
+      ?.fields.find((item) => item.key === parsed.fieldKey && !item.deleted)
+    const tagStrategy = tagFieldSpec ? strategyForField(tagFieldSpec) : null
+    if (
+      !tagFieldSpec ||
+      !tagStrategy ||
+      !['select', 'multi-select', 'tag', 'person', 'ref', 'multi-ref'].includes(tagStrategy.kind)
+    ) {
+      return { groups: null }
+    }
     const liveFilter = { ...filter }
     const scope = this.effectiveScopeFilter(liveFilter)
     const ids = asIds(liveFilter.$ids)
@@ -786,7 +801,11 @@ export class DatabaseQueryEngine {
     const auth = this.host.authorization()
     const actor = auth?.currentActor()
     const tagId = typeof liveFilter.tag === 'string' && liveFilter.tag !== '' ? liveFilter.tag : undefined
-    if (spec.groupPage) {
+    // 仅单值离散字段（select / ref）可直接按 tag_attr_index.val_text 做 SQL GROUP BY；
+    // multi-select / multi-ref / person / tag 需按策略拆分多值，走 tags.attributeGroups。
+    const canSqlGroupPushdown =
+      Boolean(spec.groupPage) && (tagStrategy.kind === 'select' || tagStrategy.kind === 'ref')
+    if (canSqlGroupPushdown && spec.groupPage) {
       let groupIds: string[] | undefined = ids?.length ? ids : undefined
       let canPushdown = !auth || !actor
       if (!canPushdown) {
@@ -815,7 +834,7 @@ export class DatabaseQueryEngine {
         })
         if (pushed) {
           return {
-            groups: pushed.map((item) => ({ key: item.key, count: item.count })),
+            groups: pushed.map((item) => ({ key: item.key, total: Number(item.count) })),
           }
         }
       }

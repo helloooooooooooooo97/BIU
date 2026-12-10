@@ -127,6 +127,33 @@ describe('Phase 1 SQL pushdown correctness', () => {
         { key: 'Cordis', count: 1 },
       ])
 
+      // 5b. SQL GROUP BY rejects datetime grain suffixes and non-discrete tag field types (datetime / number / multi-select)
+      assert.equal(
+        queryPagesGroupPage(db, {
+          field: 'tag::tag-10::提交时间::day',
+          tagId: 'tag-10',
+        }),
+        null,
+      )
+      db.prepare(
+        `INSERT OR REPLACE INTO tags (id, label, fields_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
+      ).run(
+        'tag-10',
+        '代码提交',
+        JSON.stringify([
+          { key: '项目', type: 'select' },
+          { key: '提交时间', type: 'datetime' },
+          { key: '+', type: 'number' },
+          { key: '标签', type: 'multi-select' },
+        ]),
+        1000,
+        1000,
+      )
+      assert.ok(queryPagesGroupPage(db, { field: 'tag::tag-10::项目', tagId: 'tag-10' }))
+      assert.equal(queryPagesGroupPage(db, { field: 'tag::tag-10::提交时间', tagId: 'tag-10' }), null)
+      assert.equal(queryPagesGroupPage(db, { field: 'tag::tag-10::+', tagId: 'tag-10' }), null)
+      assert.equal(queryPagesGroupPage(db, { field: 'tag::tag-10::标签', tagId: 'tag-10' }), null)
+
       // 6. Graceful fallback (returns null) for unsupported $tree or unknown columns
       assert.equal(
         queryPagesListPage(db, {

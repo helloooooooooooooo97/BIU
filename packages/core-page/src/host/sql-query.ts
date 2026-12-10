@@ -1186,18 +1186,26 @@ export function queryPagesListPage(
   }
 }
 
+const GROUP_GRAIN_SUFFIX_RE = /::(?:day|week|month|quarter|year|relative)$/
+const SQL_GROUPABLE_TAG_TYPES = new Set(['select', 'ref'])
+
 /**
  * `/pages` 集合的 SQL 下推分组聚合查询：
  * 直接在 SQLite 通过 `tag_attr_index` 做 `GROUP BY`，无需将百万级 ID 拉回 Node.js。
+ * 仅对单值离散字段（select / ref，或无元数据的测试表）下推；含时间粒度后缀（::day 等）
+ * 或 datetime / number / boolean / multi-select / person 等字段返回 null 交由策略分桶。
  */
 export function queryPagesGroupPage(
   db: DatabaseSync,
   query: CollectionGroupQuery,
 ): CollectionGroupBucket[] | null {
   ensureIndexesOnce(db)
+  if (GROUP_GRAIN_SUFFIX_RE.test(query.field)) return null
   const flat = parseTagFlatKey(query.field)
   if (!flat) return null
   if (!hasTable(db, 'tag_attr_index')) return null
+  const fieldType = lookupTagFieldType(db, flat.packId, flat.fieldKey)
+  if (fieldType !== null && !SQL_GROUPABLE_TAG_TYPES.has(fieldType)) return null
 
   const wherePlan = buildPagesWherePlan(db, {
     ids: query.ids,
