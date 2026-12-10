@@ -176,10 +176,10 @@ export function CreateChannelDialog({
       data-testid="create-channel-dialog"
     >
       <div
-        className="biu-float scfg-float !w-[min(480px,calc(100vw-32px))]"
+        className="biu-float flex-col w-[min(480px,calc(100vw-32px))] max-h-[min(84vh,680px)] rounded-(--biu-radius-xl) bg-(--biu-color-bg) shadow-(--biu-shadow-lg)"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="biu-float-head scfg-head">
+        <div className="biu-float-head px-4 py-3">
           <h2 className="biu-float-title scfg-title">{t('createDialog.title')}</h2>
           <button
             type="button"
@@ -192,7 +192,7 @@ export function CreateChannelDialog({
           </button>
         </div>
 
-        <div className="scfg-body">
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4">
           {error ? (
             <div className="scfg-error" role="alert">
               {error}
@@ -474,38 +474,38 @@ export function CreateChannelDialog({
                 ) : null}
               </div>
             ) : null}
+          </div>
+        </div>
 
-            <div className="flex items-center justify-between gap-3 pt-3">
-              <span
-                className="scfg-hint min-w-0 truncate"
-                data-testid="create-channel-default-name"
-                title={canCreate ? t('createDialog.defaultNameLabel', { name: effectiveName }) : undefined}
-              >
-                {canCreate
-                  ? customName.trim()
-                    ? t('createDialog.customNameLabel', { name: effectiveName })
-                    : t('createDialog.defaultNameLabel', { name: effectiveName })
-                  : t('createDialog.selectHint')}
-              </span>
-              <div className="flex shrink-0 gap-2">
-                <Button variant="secondary" onClick={onClose}>
-                  {t('common.cancel')}
-                </Button>
-                <Button
-                  data-testid="create-channel-submit"
-                  disabled={!canCreate || submitting}
-                  onClick={submit}
-                >
-                  {submitting
-                    ? t('createDialog.creating')
-                    : channelKind === 'announcement'
-                      ? t('createDialog.createAnnouncement')
-                      : channelKind === 'forum'
-                        ? t('createDialog.createForum')
-                        : t('createDialog.createChannel')}
-                </Button>
-              </div>
-            </div>
+        <div className="flex flex-none items-center justify-between gap-3 border-t border-(--biu-color-border) px-4 py-3">
+          <span
+            className="scfg-hint min-w-0 truncate"
+            data-testid="create-channel-default-name"
+            title={canCreate ? t('createDialog.defaultNameLabel', { name: effectiveName }) : undefined}
+          >
+            {canCreate
+              ? customName.trim()
+                ? t('createDialog.customNameLabel', { name: effectiveName })
+                : t('createDialog.defaultNameLabel', { name: effectiveName })
+              : t('createDialog.selectHint')}
+          </span>
+          <div className="flex shrink-0 gap-2">
+            <Button variant="secondary" onClick={onClose}>
+              {t('common.cancel')}
+            </Button>
+            <Button
+              data-testid="create-channel-submit"
+              disabled={!canCreate || submitting}
+              onClick={submit}
+            >
+              {submitting
+                ? t('createDialog.creating')
+                : channelKind === 'announcement'
+                  ? t('createDialog.createAnnouncement')
+                  : channelKind === 'forum'
+                    ? t('createDialog.createForum')
+                    : t('createDialog.createChannel')}
+            </Button>
           </div>
         </div>
       </div>
