@@ -403,3 +403,78 @@ test('grouping by person field resolves human-readable creator names instead of 
     ],
   )
 })
+
+test('grouping by tag datetime field skips attributeGroups index and queries all date buckets', async () => {
+  const fieldKey = 'tag::tag-10::提交时间'
+  const packs = [
+    {
+      id: 'tag-10',
+      label: '代码提交',
+      fields: [{ key: '提交时间', label: '提交时间', type: 'datetime' as const }],
+    },
+  ]
+  const now = Date.now()
+  const rows = [
+    { id: 'today-1', [fieldKey]: now - 60_000 },
+    { id: 'older-1', [fieldKey]: now - 20 * 86400e3 },
+    { id: 'unset-1', [fieldKey]: undefined },
+  ]
+  let groupValuesCalled = false
+  const page = await listGroupedCollection({
+    path: '/pages',
+    groupBy: `${fieldKey}::day`,
+    schema,
+    packs,
+    pageSize: 50,
+    groupValues: async () => {
+      groupValuesCalled = true
+      return [{ key: '', total: 3 }]
+    },
+    list: async (input) => {
+      const tree = input.filters?.$tree as { children?: Array<{ op?: string; value?: string }> } | undefined
+      const rules = tree?.children ?? []
+      if (rules.some((r) => r.op === 'is_empty')) {
+        const items = rows.filter((r) => !r[fieldKey])
+        return { items, total: items.length }
+      }
+      const gt = Number(rules.find((r) => r.op === 'gt')?.value ?? NaN)
+      const lt = Number(rules.find((r) => r.op === 'lt')?.value ?? NaN)
+      const items = rows.filter((r) => {
+        const ts = Number(r[fieldKey])
+        return Number.isFinite(ts) && ts > gt && ts < lt
+      })
+      return { items, total: items.length }
+    },
+  })
+  assert.equal(groupValuesCalled, false)
+  assert.equal(page!.total, 3)
+  assert.deepEqual(
+    page!.items.map((r) => r.id).sort(),
+    ['older-1', 'today-1', 'unset-1'],
+  )
+  assert.ok(page!.buckets.some((b) => b.key === 'd:earlier' && b.total === 1))
+  assert.ok(page!.buckets.some((b) => b.key.startsWith('d:20') && b.total === 1))
+  assert.ok(page!.buckets.some((b) => b.key === '' && b.total === 1))
+})
+
+test('indexed custom groups accept legacy count field without dropping non-empty buckets', async () => {
+  const key = 'tag::tag-10::类型'
+  const page = await listGroupedCollection({
+    path: '/pages',
+    groupBy: key,
+    schema,
+    packs: [{ id: 'tag-10', label: '代码提交', fields: [{ key: '类型', type: 'select' }] }],
+    pageSize: 20,
+    groupValues: async () =>
+      [{ key: '功能优化', count: 2 }, { key: '', count: 1 }] as unknown as Array<{ key: string; total: number }>,
+    list: async (input) => {
+      const val = input.filters?.[key]
+      if (val === '功能优化') return { items: [{ id: 'a' }, { id: 'b' }], total: 2 }
+      return { items: [{ id: 'c' }], total: 1 }
+    },
+  })
+  assert.deepEqual(
+    page!.buckets.map((b) => [b.key, b.total]),
+    [['功能优化', 2], ['', 1]],
+  )
+})

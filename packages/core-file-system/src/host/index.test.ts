@@ -4437,3 +4437,84 @@ test('db.list includes banner only when explicitly requested via columns', async
     positionY: 35,
   })
 })
+
+test('attributeGroups returns null for datetime/grain tag fields, maps SQL groupPage count to total, and falls back for multi-select', async () => {
+  const ctx = new Context()
+  const db = new DatabaseService(ctx)
+  const rows: DbRecord[] = [
+    { id: 'p1', title: 'Commit 1' },
+    { id: 'p2', title: 'Commit 2' },
+    { id: 'p3', title: 'No date' },
+  ]
+  let groupPageCalls = 0
+  db.register({
+    id: 'pages',
+    path: '/pages',
+    schema: {
+      labelField: 'title',
+      fields: {
+        ...REQUIRED_RECORD_FIELDS,
+        title: { type: 'string', writable: true },
+        tag: { type: 'tag', writable: true },
+      },
+    },
+    list: () => [...rows],
+    get: (id) => rows.find((r) => r.id === id) ?? null,
+    groupPage: (q) => {
+      groupPageCalls += 1
+      if (q.field === 'tag::tag-10::类型') {
+        return [
+          { key: '功能优化', count: 2 },
+          { key: '', count: 1 },
+        ]
+      }
+      return [{ key: '', count: 3 }]
+    },
+  })
+
+  db.tags.upsert({
+    id: 'tag-10',
+    label: '代码提交',
+    fields: [
+      { key: '类型', type: 'select' },
+      { key: '提交时间', type: 'datetime' },
+      { key: '模块', type: 'multi-select' },
+    ],
+  })
+  db.tags.writeRecordTag(
+    '/pages',
+    'p1',
+    { tags: ['tag-10'], values: { 'tag-10': { 类型: '功能优化', 提交时间: 1796909068000, 模块: ['web', 'host'] } } },
+    'Commit 1',
+  )
+  db.tags.writeRecordTag(
+    '/pages',
+    'p2',
+    { tags: ['tag-10'], values: { 'tag-10': { 类型: '功能优化', 提交时间: 1796809068000, 模块: ['host'] } } },
+    'Commit 2',
+  )
+
+  // 1. Datetime tag field (with or without ::day grain) must return { groups: null } without invoking spec.groupPage
+  assert.deepEqual(await db.attributeGroups('/pages', 'tag::tag-10::提交时间::day'), { groups: null })
+  assert.deepEqual(await db.attributeGroups('/pages', 'tag::tag-10::提交时间'), { groups: null })
+  assert.equal(groupPageCalls, 0)
+
+  // 2. Single-value select tag field uses spec.groupPage and normalizes { count } -> { total }
+  assert.deepEqual(await db.attributeGroups('/pages', 'tag::tag-10::类型'), {
+    groups: [
+      { key: '功能优化', total: 2 },
+      { key: '', total: 1 },
+    ],
+  })
+  assert.equal(groupPageCalls, 1)
+
+  // 3. Multi-select tag field skips SQL groupPage and splits multi-value buckets via tags.attributeGroups
+  assert.deepEqual(await db.attributeGroups('/pages', 'tag::tag-10::模块'), {
+    groups: [
+      { key: 'host', total: 2 },
+      { key: 'web', total: 1 },
+      { key: '', total: 1 },
+    ],
+  })
+  assert.equal(groupPageCalls, 1)
+})
