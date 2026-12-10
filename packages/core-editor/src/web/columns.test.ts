@@ -452,3 +452,172 @@ test('dragging a paragraph into a column and back out preserves its exact blockI
     editor.destroy()
   }
 })
+
+test('dragging multi-paragraph TextSelection or multi-block handle selection into a populated column moves both paragraphs cleanly', async () => {
+  const { editor } = await mountColumnsEditor(
+    {
+      type: 'doc',
+      content: [
+        { type: 'paragraph', attrs: { blockId: 'topa1111' }, content: [{ type: 'text', text: '的的的的的的' }] },
+        { type: 'paragraph', attrs: { blockId: 'topb2222' }, content: [{ type: 'text', text: '的的的' }] },
+        {
+          type: 'columns',
+          attrs: { blockId: 'cols3333', ratios: [1, 1, 1] },
+          content: [
+            { type: 'column', attrs: { blockId: 'col00001' }, content: [{ type: 'paragraph', attrs: { blockId: 'c0p00001' } }] },
+            {
+              type: 'column',
+              attrs: { blockId: 'col00002' },
+              content: [{ type: 'paragraph', attrs: { blockId: 'c1p00001' }, content: [{ type: 'text', text: 'e de de' }] }],
+            },
+            { type: 'column', attrs: { blockId: 'col00003' }, content: [{ type: 'paragraph', attrs: { blockId: 'c2p00001' } }] },
+          ],
+        },
+      ],
+    },
+    3,
+  )
+  const origElementFromPoint = document.elementFromPoint
+  document.elementFromPoint = () => null
+  try {
+    const initTr = assignTopLevelBlockIds(editor.state)
+    if (initTr) editor.view.dispatch(initTr)
+
+    // 1. Multi-block handle drag of both top-level paragraphs into middle column (col 1) below 'e de de'
+    const p0 = editor.state.doc.child(0)
+    const p1 = editor.state.doc.child(1)
+    editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, 1, p0.nodeSize + p1.nodeSize - 1)))
+    assert.equal(beginHandleDrag(editor, 0, null), true)
+
+    const cols = [...editor.view.dom.querySelectorAll('[data-column]')] as HTMLElement[]
+    const { ev: dragOverEv, dt: overDt } = makeDomDragEvent('dragover', { clientY: 999 })
+    cols[1]!.dispatchEvent(dragOverEv)
+    assert.equal(dragOverEv.defaultPrevented, true)
+    assert.equal(overDt.dropEffect, 'move')
+
+    const { ev: dropEv } = makeDomDragEvent('drop', { clientY: 999 })
+    cols[1]!.dispatchEvent(dropEv)
+    assert.equal(dropEv.defaultPrevented, true)
+
+    assert.equal(editor.state.doc.firstChild!.type.name, 'columns', 'both top-level source paragraphs above columns were removed')
+    const midCol = editor.state.doc.firstChild!.child(1)
+    assert.equal(midCol.childCount, 3)
+    assert.equal(midCol.child(0).textContent, 'e de de')
+    assert.equal(midCol.child(1).textContent, '的的的的的的')
+    assert.equal(midCol.child(2).textContent, '的的的')
+    assert.equal(nodeBlockId(midCol.child(1)), 'topa1111')
+    assert.equal(nodeBlockId(midCol.child(2)), 'topb2222')
+
+    // 2. Native open-slice multi-paragraph TextSelection drag (without handle) from middle column into empty column 2
+    let midP1Start = -1
+    let midP2End = -1
+    editor.state.doc.descendants((node, pos) => {
+      if (node.type.name === 'paragraph' && node.textContent === '的的的的的的') midP1Start = pos + 1
+      if (node.type.name === 'paragraph' && node.textContent === '的的的') midP2End = pos + node.nodeSize - 1
+    })
+    assert.ok(midP1Start > 0 && midP2End > midP1Start)
+    const textSel = TextSelection.create(editor.state.doc, midP1Start, midP2End)
+    editor.view.dispatch(editor.state.tr.setSelection(textSel))
+    ;(editor.view as unknown as { dragging: unknown }).dragging = {
+      slice: textSel.content(),
+      move: true,
+    }
+    const freshCols = [...editor.view.dom.querySelectorAll('[data-column]')] as HTMLElement[]
+    const { ev: textDropEv } = makeDomDragEvent('drop')
+    freshCols[2]!.dispatchEvent(textDropEv)
+    assert.equal(textDropEv.defaultPrevented, true)
+
+    const rightCol = editor.state.doc.firstChild!.child(2)
+    assert.equal(rightCol.childCount, 2)
+    assert.equal(rightCol.child(0).textContent, '的的的的的的')
+    assert.equal(rightCol.child(1).textContent, '的的的')
+  } finally {
+    document.elementFromPoint = origElementFromPoint
+    editor.destroy()
+  }
+})
+
+test('dragging inline text selection into a column wraps into a paragraph and padded left-rail drop resolves to column 0', async () => {
+  const { editor } = await mountColumnsEditor(
+    {
+      type: 'doc',
+      content: [
+        { type: 'paragraph', content: [{ type: 'text', text: 'Inline phrase' }] },
+        {
+          type: 'columns',
+          attrs: { ratios: [1, 1] },
+          content: [
+            { type: 'column', content: [{ type: 'paragraph' }] },
+            { type: 'column', content: [{ type: 'paragraph' }] },
+          ],
+        },
+      ],
+    },
+    2,
+  )
+  try {
+    // Select 'Inline' (positions 1..7)
+    const sel = TextSelection.create(editor.state.doc, 1, 7)
+    editor.view.dispatch(editor.state.tr.setSelection(sel))
+    ;(editor.view as unknown as { dragging: unknown }).dragging = {
+      slice: sel.content(),
+      move: true,
+    }
+
+    const columnsEl = editor.view.dom.querySelector('[data-columns]') as HTMLElement
+    const cols = [...editor.view.dom.querySelectorAll('[data-column]')] as HTMLElement[]
+    assert.ok(columnsEl && cols.length === 2)
+    columnsEl.getBoundingClientRect = () => ({
+      x: 100,
+      y: 200,
+      left: 100,
+      top: 200,
+      right: 500,
+      bottom: 320,
+      width: 400,
+      height: 120,
+      toJSON: () => ({}),
+    })
+    cols[0]!.getBoundingClientRect = () => ({
+      x: 100,
+      y: 200,
+      left: 100,
+      top: 200,
+      right: 290,
+      bottom: 320,
+      width: 190,
+      height: 120,
+      toJSON: () => ({}),
+    })
+    cols[1]!.getBoundingClientRect = () => ({
+      x: 310,
+      y: 200,
+      left: 310,
+      top: 200,
+      right: 500,
+      bottom: 320,
+      width: 190,
+      height: 120,
+      toJSON: () => ({}),
+    })
+
+    const origPosAtCoords = editor.view.posAtCoords.bind(editor.view)
+    editor.view.posAtCoords = () => null
+    try {
+      // Drop 18px to the left of [data-columns] (over the left block-handle rail)
+      const { ev: railDropEv } = makeDomDragEvent('drop', { clientX: 82, clientY: 240 })
+      editor.view.dom.dispatchEvent(railDropEv)
+      assert.equal(railDropEv.defaultPrevented, true)
+    } finally {
+      editor.view.posAtCoords = origPosAtCoords
+    }
+
+    assert.equal(editor.state.doc.child(0).textContent, ' phrase')
+    const col0 = editor.state.doc.child(1).child(0)
+    assert.equal(col0.childCount, 1)
+    assert.equal(col0.child(0).type.name, 'paragraph')
+    assert.equal(col0.child(0).textContent, 'Inline')
+  } finally {
+    editor.destroy()
+  }
+})

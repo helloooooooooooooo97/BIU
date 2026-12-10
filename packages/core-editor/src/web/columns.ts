@@ -1,5 +1,5 @@
 import { Extension, mergeAttributes, Node } from '@tiptap/core'
-import type { Node as PmNode, Slice } from '@tiptap/pm/model'
+import { Fragment, Slice, type Node as PmNode } from '@tiptap/pm/model'
 import { NodeSelection, Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from '@tiptap/pm/state'
 import { dropPoint } from '@tiptap/pm/transform'
 import type { EditorView } from '@tiptap/pm/view'
@@ -464,6 +464,19 @@ function selectionFromColumnClick(view: EditorView, event: MouseEvent): Transact
   return view.state.tr.setSelection(sel)
 }
 
+function unwrapOpenColumnSlice(slice: Slice): Slice {
+  let cur = slice
+  while (
+    cur.openStart > 0 &&
+    cur.openEnd > 0 &&
+    cur.content.childCount === 1 &&
+    (cur.content.firstChild?.type.name === 'columns' || cur.content.firstChild?.type.name === 'column')
+  ) {
+    cur = new Slice(cur.content.firstChild.content, cur.openStart - 1, cur.openEnd - 1)
+  }
+  return cur
+}
+
 function sliceContainsColumns(slice: Slice): boolean {
   let found = false
   slice.content.descendants((node) => {
@@ -566,26 +579,35 @@ function resolveColumnsDropTarget(
     }
 
     // 3. Fallback bounding-box hit test against rendered [data-columns] containers
+    //    (allow a horizontal gutter margin so releasing slightly over the left block-handle rail still resolves cleanly)
     const roots = view.dom.querySelectorAll('[data-columns], .react-renderer.node-columns')
+    let paddedMatch: ColumnsDropTarget | null = null
     for (const el of roots) {
       if (!(el instanceof HTMLElement)) continue
       const box = el.getBoundingClientRect()
       if (box.width <= 0 || box.height <= 0) continue
-      if (event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom) {
-        const columnsPos = columnsPosForElement(view, el)
-        if (columnsPos < 0) continue
-        const columnsNode = view.state.doc.nodeAt(columnsPos)
-        if (!columnsNode || columnsNode.type.name !== 'columns' || columnsNode.childCount === 0) continue
-        const index = columnIndexFromPoint(el, event.clientX, event.clientY)
-        return {
-          columnsPos,
-          columnsNode,
-          root: el,
-          columnIndex: Math.max(0, Math.min(index, columnsNode.childCount - 1)),
-          dropPos: null,
-        }
+      const inY = event.clientY >= box.top && event.clientY <= box.bottom
+      if (!inY) continue
+      const exactX = event.clientX >= box.left && event.clientX <= box.right
+      const paddedX = event.clientX >= box.left - 36 && event.clientX <= box.right + 24
+      if (!exactX && !paddedX) continue
+      const columnsPos = columnsPosForElement(view, el)
+      if (columnsPos < 0) continue
+      const columnsNode = view.state.doc.nodeAt(columnsPos)
+      if (!columnsNode || columnsNode.type.name !== 'columns' || columnsNode.childCount === 0) continue
+      const clampedX = Math.max(box.left + 1, Math.min(event.clientX, box.right - 1))
+      const index = columnIndexFromPoint(el, clampedX, event.clientY)
+      const target: ColumnsDropTarget = {
+        columnsPos,
+        columnsNode,
+        root: el,
+        columnIndex: Math.max(0, Math.min(index, columnsNode.childCount - 1)),
+        dropPos: null,
       }
+      if (exactX) return target
+      if (!paddedMatch) paddedMatch = target
     }
+    if (paddedMatch) return paddedMatch
   }
 
   return null
@@ -610,9 +632,7 @@ function resolveMovedSourceRange(view: EditorView): MovedSourceRange | null {
     const { from, to } = dragging
     if (from >= 0 && to <= docSize && from < to) {
       const at = state.doc.nodeAt(from)
-      if (at && from + at.nodeSize === to) {
-        return { from, to, isNode: true }
-      }
+      return { from, to, isNode: Boolean(at && from + at.nodeSize === to) }
     }
   }
 
@@ -632,10 +652,9 @@ function soleColumnChildRangeFor(state: EditorState, from: number, to: number): 
   const $from = state.doc.resolve(from)
   const colD = columnDepth($from)
   if (colD < 1) return null
-  const colNode = $from.node(colD)
   const colStart = $from.start(colD)
   const colEnd = $from.end(colD)
-  if (colNode.childCount === 1 && from === colStart && to === colEnd) {
+  if (from === colStart && to === colEnd) {
     return { from: colStart, to: colEnd }
   }
   return null
@@ -652,21 +671,71 @@ function deleteMovedSelectionSafely(state: EditorState, tr: Transaction, sourceR
   }
 }
 
-function insertDroppedSlice(tr: Transaction, from: number, to: number, slice: Slice) {
-  if (slice.openStart === 0 && slice.openEnd === 0 && slice.content.childCount === 1) {
-    const node = slice.content.firstChild!
-    const $from = tr.doc.resolve(from)
-    const $to = tr.doc.resolve(to)
-    if ($from.sameParent($to) && $from.parent.canReplaceWith($from.index(), $to.index(), node.type)) {
-      tr.replaceWith(from, to, node)
-      return
+function normalizeDroppedFragmentForParent(
+  schema: EditorState['schema'],
+  parent: PmNode,
+  indexFrom: number,
+  indexTo: number,
+  slice: Slice,
+): Fragment | null {
+  if (parent.inlineContent || slice.content.childCount === 0) return null
+  const first = slice.content.firstChild
+  if (!first) return null
+
+  if (first.isInline && schema.nodes.paragraph) {
+    let allInline = true
+    slice.content.forEach((child) => {
+      if (!child.isInline) allInline = false
+    })
+    if (allInline) {
+      const wrapped = Fragment.from(schema.nodes.paragraph.create(null, slice.content))
+      if (parent.canReplace(indexFrom, indexTo, wrapped)) return wrapped
     }
-    if (node.type.name === 'listItem' && tr.doc.type.schema.nodes.bulletList) {
-      const wrapped = tr.doc.type.schema.nodes.bulletList.create(null, node)
-      if ($from.sameParent($to) && $from.parent.canReplaceWith($from.index(), $to.index(), wrapped.type)) {
-        tr.replaceWith(from, to, wrapped)
-        return
-      }
+  }
+
+  if (first.type.name === 'listItem' && schema.nodes.bulletList) {
+    let allListItems = true
+    slice.content.forEach((child) => {
+      if (child.type.name !== 'listItem') allListItems = false
+    })
+    if (allListItems) {
+      const wrapped = Fragment.from(schema.nodes.bulletList.create(null, slice.content))
+      if (parent.canReplace(indexFrom, indexTo, wrapped)) return wrapped
+    }
+  }
+
+  if (first.type.name === 'taskItem' && schema.nodes.taskList) {
+    let allTaskItems = true
+    slice.content.forEach((child) => {
+      if (child.type.name !== 'taskItem') allTaskItems = false
+    })
+    if (allTaskItems) {
+      const wrapped = Fragment.from(schema.nodes.taskList.create(null, slice.content))
+      if (parent.canReplace(indexFrom, indexTo, wrapped)) return wrapped
+    }
+  }
+
+  if (parent.canReplace(indexFrom, indexTo, slice.content)) {
+    return slice.content
+  }
+
+  return null
+}
+
+function insertDroppedSlice(tr: Transaction, from: number, to: number, slice: Slice) {
+  const $from = tr.doc.resolve(from)
+  const $to = tr.doc.resolve(to)
+  if ($from.sameParent($to)) {
+    const normalized = normalizeDroppedFragmentForParent(
+      tr.doc.type.schema,
+      $from.parent,
+      $from.index(),
+      $to.index(),
+      slice,
+    )
+    if (normalized) {
+      tr.replaceWith(from, to, normalized)
+      return
     }
   }
   tr.replaceRange(from, to, slice)
@@ -689,8 +758,10 @@ function setDroppedSelection(tr: Transaction, mappedFrom: number, slice: Slice) 
   if (sel) tr.setSelection(sel)
 }
 
-export function handleColumnsDrop(view: EditorView, event: DragEvent, slice: Slice, moved: boolean): boolean {
-  if (!slice || slice.size === 0) return false
+export function handleColumnsDrop(view: EditorView, event: DragEvent, rawSlice: Slice, moved: boolean): boolean {
+  if (!rawSlice || rawSlice.size === 0) return false
+  const slice = unwrapOpenColumnSlice(rawSlice)
+  if (slice.size === 0) return false
   const dropTarget = resolveColumnsDropTarget(view, event, slice)
   const sourceRange = moved ? resolveMovedSourceRange(view) : null
 
@@ -812,8 +883,9 @@ export const columnsNav = Extension.create({
               if (!dragging?.slice) return false
               if (!resolveColumnsDropTarget(view, event, dragging.slice)) return false
               event.preventDefault()
-              if (dragging.move && event.dataTransfer) {
-                event.dataTransfer.dropEffect = 'move'
+              if (event.dataTransfer) {
+                const moved = Boolean(dragging.move) && !event.altKey
+                event.dataTransfer.dropEffect = moved ? 'move' : 'copy'
               }
               return true
             },
@@ -822,15 +894,17 @@ export const columnsNav = Extension.create({
               if (!dragging?.slice) return false
               if (!resolveColumnsDropTarget(view, event, dragging.slice)) return false
               event.preventDefault()
-              if (dragging.move && event.dataTransfer) {
-                event.dataTransfer.dropEffect = 'move'
+              if (event.dataTransfer) {
+                const moved = Boolean(dragging.move) && !event.altKey
+                event.dataTransfer.dropEffect = moved ? 'move' : 'copy'
               }
               return true
             },
             drop(view, event) {
               const dragging = (view as unknown as { dragging?: ExtendedDragging | null }).dragging
               if (!dragging?.slice) return false
-              const handled = handleColumnsDrop(view, event, dragging.slice, Boolean(dragging.move))
+              const moved = Boolean(dragging.move) && !event.altKey
+              const handled = handleColumnsDrop(view, event, dragging.slice, moved)
               if (!handled) return false
               event.preventDefault()
               ;(view as unknown as { dragging: unknown }).dragging = null
