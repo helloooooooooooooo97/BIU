@@ -14,7 +14,7 @@ import {
   bundleStoreEntry,
   ensureSandboxNpm,
 } from './plugin-create.ts'
-import { PluginStoreService, defaultStatePath } from './store.ts'
+import { PluginStoreService, RETIRED_STORE_PLUGIN_IDS, defaultStatePath, isRetiredStorePluginId } from './store.ts'
 import { verifyWebPluginContract } from './web-verify.ts'
 import { buildZipArchiveAsync } from './zip.ts'
 
@@ -321,4 +321,141 @@ test('verifyWebPluginContract supports object inject { required, optional } and 
 
 test('maxBodyBytesForPath allows 50MB uploads for /api/plugin-store/upload-zip', () => {
   assert.equal(maxBodyBytesForPath('/api/plugin-store/upload-zip'), 50 * 1024 * 1024)
+})
+
+test('restore() and syncActivationMount() cleanly skip retired builtin-promoted plugins (e.g. page-html-blocks) without duplicate tool registration error', async () => {
+  for (const id of [
+    'page-html-blocks',
+    'page-sandbox',
+    'page-tag',
+    'page-toc',
+    'page-code-runner',
+    'page-terminal',
+    'arena-rogue',
+  ]) {
+    assert.equal(RETIRED_STORE_PLUGIN_IDS.has(id), true)
+    assert.equal(isRetiredStorePluginId(id), true)
+  }
+  assert.equal(isRetiredStorePluginId('page-excalidraw'), false)
+
+  const dir = await mkdtemp(join(tmpdir(), 'plugin-retired-boot-'))
+  const pluginDir = join(dir, '.plugin')
+  const sandboxDir = join(dir, '.plugin-dev')
+  const statePath = join(dir, 'store.json')
+  const prevIsolation = process.env.BIU_PLUGIN_ISOLATION
+  process.env.BIU_PLUGIN_ISOLATION = 'in-process'
+
+  try {
+    const registeredTools = new Set<string>(['html_block_compile', 'sandbox_compile'])
+    const infoLogs: string[] = []
+    const errorLogs: unknown[] = []
+
+    // Legacy disk bundle in .plugin/page-html-blocks whose host.js tries to register html_block_compile
+    mkdirSync(join(pluginDir, 'page-html-blocks'), { recursive: true })
+    writeFileSync(
+      join(pluginDir, 'page-html-blocks', 'manifest.json'),
+      JSON.stringify({ id: 'page-html-blocks', name: 'HTML 块', blurb: 'legacy', builtin: true }),
+    )
+    writeFileSync(
+      join(pluginDir, 'page-html-blocks', 'host.js'),
+      [
+        `export const name = 'page-html-blocks'`,
+        `export function apply(ctx) {`,
+        `  ctx.tools.register({ name: 'html_block_compile', description: 'dup', parameters: { type: 'object', properties: {} }, execute: () => ({}) })`,
+        `}`,
+      ].join('\n'),
+    )
+
+    // Active valid user plugin alongside the legacy retired plugins
+    mkdirSync(join(pluginDir, 'custom-live'), { recursive: true })
+    writeFileSync(
+      join(pluginDir, 'custom-live', 'manifest.json'),
+      JSON.stringify({ id: 'custom-live', name: 'Custom Live', blurb: 'live' }),
+    )
+    writeFileSync(
+      join(pluginDir, 'custom-live', 'host.js'),
+      [
+        `export const name = 'custom-live'`,
+        `export function apply(ctx) {`,
+        `  ctx.tools.register({ name: 'custom_live_tool', description: 'ok', parameters: { type: 'object', properties: {} }, execute: () => ({}) })`,
+        `}`,
+      ].join('\n'),
+    )
+
+    writeFileSync(
+      statePath,
+      JSON.stringify({
+        enabled: ['page-html-blocks', 'page-toc', 'custom-live'],
+        lastRunAt: {},
+        pinnedVersions: {},
+      }),
+    )
+
+    const ctx = new Context()
+    const adopted = new Map<string, { id: string }>()
+    Object.defineProperty(ctx, 'tools', {
+      configurable: true,
+      value: {
+        register: (tool: { name: string }) => {
+          if (registeredTools.has(tool.name)) {
+            throw new Error(`tool already registered: ${tool.name}`)
+          }
+          registeredTools.add(tool.name)
+        },
+      },
+    })
+    Object.defineProperty(ctx, 'hub', {
+      configurable: true,
+      value: {
+        snapshot: () => ({
+          plugins: [...adopted.values()].map((r) => ({ ...r, enabled: true, state: 'active' })),
+        }),
+        adopt: async (entry: { id: string; plugin?: { apply?: (c: Context) => unknown } }) => {
+          await entry.plugin?.apply?.(ctx)
+          adopted.set(entry.id, { id: entry.id })
+        },
+        drop: async (id: string) => {
+          adopted.delete(id)
+        },
+      },
+    })
+    ;(ctx as unknown as { get(name: string): unknown }).get = (name: string) =>
+      name === 'account'
+        ? {
+            store: {
+              loadedPluginIds: () => ['page-html-blocks', 'page-sandbox', 'arena-rogue', 'custom-live'],
+            },
+          }
+        : undefined
+    ctx.logger = (() => ({
+      info: (msg: unknown) => infoLogs.push(String(msg)),
+      warn: () => {},
+      error: (err: unknown) => errorLogs.push(err),
+      debug: () => {},
+    })) as unknown as Context['logger']
+
+    const store = new PluginStoreService(ctx, pluginDir, statePath, sandboxDir).open()
+    await store.restore()
+
+    assert.deepEqual(errorLogs, [], 'restore() must not throw or log duplicate tool registration errors')
+    assert.equal(adopted.has('page-html-blocks'), false)
+    assert.equal(adopted.has('page-sandbox'), false)
+    assert.equal(adopted.has('custom-live'), true)
+    assert.equal(registeredTools.has('custom_live_tool'), true)
+    assert.equal(
+      infoLogs.some((m) => m.includes('page-html-blocks')),
+      true,
+      'expected clean info log when skipping retired page-html-blocks at boot',
+    )
+
+    // syncActivationMount also drops/skips retired plugin IDs cleanly
+    adopted.set('page-html-blocks', { id: 'page-html-blocks' })
+    await store.syncActivationMount('page-html-blocks')
+    assert.equal(adopted.has('page-html-blocks'), false)
+    assert.deepEqual(errorLogs, [])
+  } finally {
+    if (prevIsolation === undefined) delete process.env.BIU_PLUGIN_ISOLATION
+    else process.env.BIU_PLUGIN_ISOLATION = prevIsolation
+    await rm(dir, { recursive: true, force: true })
+  }
 })

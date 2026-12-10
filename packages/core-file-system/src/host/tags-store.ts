@@ -76,7 +76,7 @@ function packFromRow(row: TagRow): CollectionSchemaPack | null {
   return normalizeSchemaPack({ id: row.id, label: row.label, fields })
 }
 
-function entryFromRow(db: DatabaseSync, row: TagRow): TagEntry | null {
+function entryFromRow(db: DatabaseSync, row: TagRow, preloadedNotes?: string): TagEntry | null {
   const pack = packFromRow(row)
   if (!pack) return null
   const updated = Number(row.updated_at) || 0
@@ -85,9 +85,50 @@ function entryFromRow(db: DatabaseSync, row: TagRow): TagEntry | null {
   const updatedAt = updated > 0 ? updated : createdAt
   return {
     pack,
-    notes: readEditorContent(db, TAGS_COLLECTION_PATH, row.id),
+    notes: preloadedNotes !== undefined ? preloadedNotes : readEditorContent(db, TAGS_COLLECTION_PATH, row.id),
     createdAt,
     updatedAt,
+  }
+}
+
+function readTagNotesBatch(db: DatabaseSync, ids: readonly string[]): Map<string, string> {
+  const out = new Map<string, string>()
+  const unique = [...new Set(ids.filter(Boolean))]
+  if (!unique.length) return out
+  for (const id of unique) out.set(id, '')
+  try {
+    for (let i = 0; i < unique.length; i += BATCH_IN_CHUNK) {
+      const slice = unique.slice(i, i + BATCH_IN_CHUNK)
+      const ph = slice.map(() => '?').join(', ')
+      const rows = db
+        .prepare(
+          `SELECT record_id, body, format, doc_json
+           FROM editor_content
+           WHERE collection = ? AND record_id IN (${ph})`,
+        )
+        .all(TAGS_COLLECTION_PATH, ...slice) as Array<{
+        record_id: string
+        body?: string | null
+        format?: string | null
+        doc_json?: string | null
+      }>
+      for (const row of rows) {
+        const body = String(row.body ?? '')
+        if (body) {
+          out.set(row.record_id, body)
+        } else if ((row.doc_json && String(row.doc_json).trim()) || row.format === 'doc-v1') {
+          out.set(row.record_id, readEditorContent(db, TAGS_COLLECTION_PATH, row.record_id))
+        } else {
+          out.set(row.record_id, '')
+        }
+      }
+    }
+    return out
+  } catch {
+    for (const id of unique) {
+      out.set(id, readEditorContent(db, TAGS_COLLECTION_PATH, id))
+    }
+    return out
   }
 }
 
@@ -664,23 +705,74 @@ export class TagStore {
     )
   }
 
-  entries(query = ''): TagEntry[] {
+  entries(query = '', opts?: { ids?: readonly string[]; includeNotes?: boolean }): TagEntry[] {
     const db = this.ensure()
     const q = query.trim().toLowerCase()
-    const rows = (
-      q
-        ? (db
-            .prepare(
-              `SELECT ${TAG_ROW_SQL} FROM tags
-               WHERE instr(lower(id), ?) > 0 OR instr(lower(label), ?) > 0
-               ORDER BY label`,
-            )
-            .all(q, q) as TagRow[])
-        : (db.prepare(`SELECT ${TAG_ROW_SQL} FROM tags ORDER BY label`).all() as TagRow[])
-    )
+    const notDeletedClause = `NOT EXISTS (
+      SELECT 1 FROM record_meta m
+      WHERE m.collection = '/tags' AND m.record_id = t.id AND m.deleted_at > 0
+    )`
+    let rows: TagRow[] = []
+    if (opts?.ids !== undefined) {
+      const unique = [...new Set(opts.ids.map((id) => String(id ?? '').trim()).filter(Boolean))]
+      if (!unique.length) return []
+      for (let i = 0; i < unique.length; i += BATCH_IN_CHUNK) {
+        const slice = unique.slice(i, i + BATCH_IN_CHUNK)
+        const ph = slice.map(() => '?').join(', ')
+        const chunkRows = (
+          q
+            ? db
+                .prepare(
+                  `SELECT t.id, t.label, t.fields_json, t.created_at, t.updated_at
+                   FROM tags t
+                   WHERE t.id IN (${ph})
+                     AND (instr(lower(t.id), ?) > 0 OR instr(lower(t.label), ?) > 0)
+                     AND ${notDeletedClause}
+                   ORDER BY t.label`,
+                )
+                .all(...slice, q, q)
+            : db
+                .prepare(
+                  `SELECT t.id, t.label, t.fields_json, t.created_at, t.updated_at
+                   FROM tags t
+                   WHERE t.id IN (${ph})
+                     AND ${notDeletedClause}
+                   ORDER BY t.label`,
+                )
+                .all(...slice)
+        ) as TagRow[]
+        for (const r of chunkRows) rows.push(r)
+      }
+      if (unique.length > BATCH_IN_CHUNK) {
+        rows.sort((a, b) => a.label.localeCompare(b.label))
+      }
+    } else {
+      rows = (
+        q
+          ? db
+              .prepare(
+                `SELECT t.id, t.label, t.fields_json, t.created_at, t.updated_at
+                 FROM tags t
+                 WHERE (instr(lower(t.id), ?) > 0 OR instr(lower(t.label), ?) > 0)
+                   AND ${notDeletedClause}
+                 ORDER BY t.label`,
+              )
+              .all(q, q)
+          : db
+              .prepare(
+                `SELECT t.id, t.label, t.fields_json, t.created_at, t.updated_at
+                 FROM tags t
+                 WHERE ${notDeletedClause}
+                 ORDER BY t.label`,
+              )
+              .all()
+      ) as TagRow[]
+    }
+    if (!rows.length) return []
+    const notesMap = opts?.includeNotes === false ? null : readTagNotesBatch(db, rows.map((r) => r.id))
     return rows
-      .map((row) => entryFromRow(db, row))
-      .filter((item): item is TagEntry => item !== null && !this.isDeleted(TAGS_COLLECTION_PATH, item.pack.id))
+      .map((row) => entryFromRow(db, row, notesMap ? (notesMap.get(row.id) ?? '') : ''))
+      .filter((item): item is TagEntry => item !== null)
   }
 
   get(idOrLabel: string): CollectionSchemaPack | null {

@@ -480,4 +480,75 @@ describe('AgentPondOrchestrator performance & idle tick optimizations', () => {
 
     orchestrator.dispose()
   })
+
+  test('warm readState() reuses per-record fish content/evidences/payload cache (0 N+1 db.content queries) and invalidates accurately on updatedAt, writePageContent, or onDatabaseChange', async () => {
+    const env = createInMemoryPondEnv({
+      fish: [
+        { id: 'fish-1', pondId: 'pond-req', title: '缓存鱼 A', state: 'hooked' },
+        { id: 'fish-2', pondId: 'pond-req', title: '缓存鱼 B', state: 'kept' },
+        { id: 'fish-3', pondId: 'pond-req', title: '缓存鱼 C', state: 'hooked' },
+      ],
+    })
+    const orchestrator = new AgentPondOrchestrator()
+
+    // 1. Cold readState reads content once per fish (3 calls)
+    const cold = await orchestrator.readState(env.ctx, { autoBootstrap: false })
+    expect(env.counts.content).toBe(3)
+    expect(cold.fish).toHaveLength(3)
+    expect(cold.fish.find((f) => f.id === 'fish-1')?.payload['目标用户']).toBe('开发者')
+
+    // 2. Warm repeated readState() calls execute ZERO db.content() queries while preserving content, evidences & payload
+    env.resetCounts()
+    const warm1 = await orchestrator.readState(env.ctx, { autoBootstrap: false })
+    const warm2 = await orchestrator.readState(env.ctx, { autoBootstrap: false })
+    expect(env.counts.content).toBe(0)
+    expect(warm1.fish).toHaveLength(3)
+    expect(warm2.fish.find((f) => f.id === 'fish-1')?.payload['目标用户']).toBe('开发者')
+    expect(warm2.fish.find((f) => f.id === 'fish-1')?.evidences).toHaveLength(1)
+
+    // Mutating returned payload/evidences does not corrupt the cache
+    warm1.fish[0]!.payload['目标用户'] = '被外部篡改'
+    warm1.fish[0]!.evidences.length = 0
+    const warm3 = await orchestrator.readState(env.ctx, { autoBootstrap: false })
+    expect(env.counts.content).toBe(0)
+    expect(warm3.fish.find((f) => f.id === warm1.fish[0]!.id)?.payload['目标用户']).toBe('开发者')
+    expect(warm3.fish.find((f) => f.id === warm1.fish[0]!.id)?.evidences).toHaveLength(1)
+
+    // 3. Bumping row.updatedAt on fish-2 re-reads ONLY fish-2 (1 db.content call instead of 3)
+    const fish2Row = env.pages.get('fish-2')!
+    env.pages.set('fish-2', { ...fish2Row, updatedAt: 9_999 })
+    env.pageContents.set(
+      '/pages/fish-2',
+      '# 缓存鱼 B\n\n## 结构化洞察\n- **目标用户**：架构师\n\n## 来源证据\n- **RFC**（[来源](https://example.com/rfc)）：新证据\n',
+    )
+    env.resetCounts()
+    const afterUpdate = await orchestrator.readState(env.ctx, { autoBootstrap: false })
+    expect(env.counts.content).toBe(1)
+    expect(env.counts.contentPaths).toEqual(['/pages/fish-2'])
+    expect(afterUpdate.fish.find((f) => f.id === 'fish-2')?.payload['目标用户']).toBe('架构师')
+
+    // 4. onDatabaseChange('/pages/fish-3') invalidates ONLY fish-3 even if updatedAt did not change in mock
+    env.pageContents.set(
+      '/pages/fish-3',
+      '# 缓存鱼 C\n\n## 结构化洞察\n- **目标用户**：独立开发者\n\n## 来源证据\n- **HN**：热更新摘录\n',
+    )
+    orchestrator.onDatabaseChange(env.ctx, '/pages/fish-3')
+    env.resetCounts()
+    const afterDbChange = await orchestrator.readState(env.ctx, { autoBootstrap: false })
+    expect(env.counts.content).toBe(1)
+    expect(env.counts.contentPaths).toEqual(['/pages/fish-3'])
+    expect(afterDbChange.fish.find((f) => f.id === 'fish-3')?.payload['目标用户']).toBe('独立开发者')
+
+    // 5. Rows with updatedAt === 0 or missing in mocks always read content fresh without stale caching
+    const fish1Row = env.pages.get('fish-1')!
+    env.pages.set('fish-1', { ...fish1Row, updatedAt: 0 })
+    env.pageContents.set('/pages/fish-1', '# 缓存鱼 A\n\n## 结构化洞察\n- **目标用户**：零时间戳测试\n')
+    env.resetCounts()
+    const zeroTsState = await orchestrator.readState(env.ctx, { autoBootstrap: false })
+    expect(env.counts.content).toBe(1)
+    expect(env.counts.contentPaths).toEqual(['/pages/fish-1'])
+    expect(zeroTsState.fish.find((f) => f.id === 'fish-1')?.payload['目标用户']).toBe('零时间戳测试')
+
+    orchestrator.dispose()
+  })
 })

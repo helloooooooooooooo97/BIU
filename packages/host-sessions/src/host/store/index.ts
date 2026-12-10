@@ -3,6 +3,7 @@ import { getObservabilityPort } from '@biu/host-runtime/ports'
 import { Service, type Context } from 'cordis'
 import {
   type SessionEvent,
+  type SessionMascot,
   type SessionRecord,
   type SessionStore,
   type SessionSummary,
@@ -21,6 +22,12 @@ export { SESSION_DIRTY_SEQS, SESSION_FORCE_REPLACE, type SessionSummaryFilter }
 type ExtendedSessionStore = SessionStore & {
   loadMany?(ids: string[]): Promise<Map<string, SessionRecord>>
   findHealCandidateIds?(): Promise<string[]>
+  patchMascot?(
+    id: string,
+    mascot: SessionMascot,
+    workspaceId?: string | SessionSummaryFilter,
+  ): Promise<boolean> | boolean
+  setWorkspaceFilterResolver?(resolver: (() => SessionSummaryFilter | undefined) | null): void
   loadEventsAfter?(
     sessionId: string,
     sinceSeq: number,
@@ -120,6 +127,8 @@ export class MemorySessionStore implements SessionStore {
 
 export class SessionStoreService extends Service implements SessionStore {
   loadEventsAfter?: ExtendedSessionStore['loadEventsAfter']
+  patchMascot?: ExtendedSessionStore['patchMascot']
+  setWorkspaceFilterResolver?: ExtendedSessionStore['setWorkspaceFilterResolver']
 
   constructor(
     ctx: Context,
@@ -129,6 +138,12 @@ export class SessionStoreService extends Service implements SessionStore {
     const ext = inner as ExtendedSessionStore
     if (typeof ext.loadEventsAfter === 'function') {
       this.loadEventsAfter = (sessionId, sinceSeq) => ext.loadEventsAfter!(sessionId, sinceSeq)
+    }
+    if (typeof ext.patchMascot === 'function') {
+      this.patchMascot = (id, mascot, workspaceId) => ext.patchMascot!(id, mascot, workspaceId)
+    }
+    if (typeof ext.setWorkspaceFilterResolver === 'function') {
+      this.setWorkspaceFilterResolver = (resolver) => ext.setWorkspaceFilterResolver!(resolver)
     }
   }
 
@@ -165,10 +180,10 @@ export class SessionStoreService extends Service implements SessionStore {
     return this.inner.list()
   }
 
-  listSummaries(filter?: SessionSummaryFilter) {
+  listSummaries(...args: [filter?: SessionSummaryFilter]) {
     return (
-      this.inner.listSummaries as (filter?: SessionSummaryFilter) => Promise<SessionSummary[]>
-    )(filter)
+      this.inner.listSummaries as (...a: [filter?: SessionSummaryFilter]) => Promise<SessionSummary[]>
+    )(...args)
   }
 
   peekSummary(id: string) {

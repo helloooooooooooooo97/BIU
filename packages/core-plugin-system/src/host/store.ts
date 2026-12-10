@@ -101,6 +101,26 @@ export {
   type StoreListing,
   type StoreManifest,
 } from './plugin-store-types.ts'
+
+/**
+ * Standalone store plugins retired from `.plugin-dev` (either promoted into `core-editor`
+ * builtins such as `page-html-blocks` / `page-sandbox`, or removed from the catalog).
+ * Legacy `.local-data` / `plugin_user_installs` / `.plugin` directories may still retain
+ * old bundles whose `host.js` would collide with core tools/routes (e.g. `html_block_compile`).
+ */
+export const RETIRED_STORE_PLUGIN_IDS: ReadonlySet<string> = new Set([
+  'page-html-blocks',
+  'page-sandbox',
+  'page-tag',
+  'page-toc',
+  'page-code-runner',
+  'page-terminal',
+  'arena-rogue',
+])
+
+export function isRetiredStorePluginId(id: string): boolean {
+  return RETIRED_STORE_PLUGIN_IDS.has(String(id ?? '').trim())
+}
 export {
   defaultPluginDir,
   defaultSandboxDir,
@@ -1059,6 +1079,14 @@ export class PluginStoreService extends Service {
   async syncActivationMount(id: string) {
     if (!isSafeId(id)) return
     return this.withPluginOpLock(id, async () => {
+      if (isRetiredStorePluginId(id)) {
+        this.ctx
+          .logger('core-plugin-system')
+          .info(`Skipping retired store plugin "${id}" during activation sync (promoted to core builtin or removed).`)
+        await this.hub().drop(id).catch(() => undefined)
+        this.invalidateList()
+        return
+      }
       if (this.isTakenDown(id)) {
         await this.hub().drop(id).catch(() => undefined)
         this.invalidateList()
@@ -1151,6 +1179,12 @@ export class PluginStoreService extends Service {
   async restore() {
     const ids = [...new Set([...(this.accountStore()?.loadedPluginIds?.() ?? []), ...this.state.enabled])]
     for (const id of ids) {
+      if (isRetiredStorePluginId(id)) {
+        this.ctx
+          .logger('core-plugin-system')
+          .info(`Skipping retired store plugin "${id}" during boot restore (promoted to core builtin or removed).`)
+        continue
+      }
       if (this.isTakenDown(id)) continue
       let hit = await this.findPluginDir(id)
       if (!hit) {
@@ -1162,6 +1196,14 @@ export class PluginStoreService extends Service {
       if (!hit) continue
       try {
         const manifest = await readManifest(hit)
+        if (isRetiredStorePluginId(manifest.id)) {
+          this.ctx
+            .logger('core-plugin-system')
+            .info(
+              `Skipping retired store plugin "${manifest.id}" during boot restore (promoted to core builtin or removed).`,
+            )
+          continue
+        }
         const codeVersion = (await hashInstalledPluginCode(hit)) ?? 'empty'
         if (codeVersion !== 'empty') {
           await this.versionStore

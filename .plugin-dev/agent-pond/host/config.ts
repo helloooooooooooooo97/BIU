@@ -517,10 +517,67 @@ export type LoadedPondConfig = {
   pageRows?: DbRecordLike[]
 }
 
+const MAX_ISLAND_PARSE_CACHE = 256
+
+type CachedIslandParseEntry = {
+  updatedAt: number
+  islandTagId: string
+  title: string
+  rawTagSig: string
+  pond: PondConfig
+  baits: BaitRecord[]
+}
+
+const islandParseCaches = new WeakMap<DatabaseLike, Map<string, CachedIslandParseEntry>>()
+const knownIslandParseCaches = new Set<Map<string, CachedIslandParseEntry>>()
+
+function getIslandParseCache(db: DatabaseLike): Map<string, CachedIslandParseEntry> {
+  let map = islandParseCaches.get(db)
+  if (!map) {
+    map = new Map()
+    islandParseCaches.set(db, map)
+    knownIslandParseCaches.add(map)
+  }
+  return map
+}
+
+function clonePondConfig(pond: PondConfig): PondConfig {
+  return {
+    ...pond,
+    mapPos: pond.mapPos ? { ...pond.mapPos } : undefined,
+    subject: { ...pond.subject },
+    fishSpeciesOptions: [...pond.fishSpeciesOptions],
+    schemaFields: pond.schemaFields.map((f) => ({ ...f })),
+    sources: pond.sources.map((s) => ({ ...s })),
+    waterMemory: {
+      ...pond.waterMemory,
+      constraints: [...pond.waterMemory.constraints],
+      antiPatterns: pond.waterMemory.antiPatterns.map((a) => ({ ...a })),
+    },
+    angler: { ...pond.angler },
+    anglers: pond.anglers ? pond.anglers.map((a) => ({ ...a })) : undefined,
+    decorations: pond.decorations ? pond.decorations.map((d) => ({ ...d })) : undefined,
+  }
+}
+
+export function invalidatePondConfigCache(db?: DatabaseLike, changedPath?: string): void {
+  const targets = db ? (islandParseCaches.has(db) ? [islandParseCaches.get(db)!] : []) : [...knownIslandParseCaches]
+  if (!changedPath || changedPath === '/pages' || changedPath.startsWith('/tags')) {
+    for (const map of targets) map.clear()
+    return
+  }
+  const suffix = `\0${changedPath}`
+  for (const map of targets) {
+    for (const key of map.keys()) {
+      if (key.endsWith(suffix)) map.delete(key)
+    }
+  }
+}
+
 export async function loadPondConfig(
   db: DatabaseLike,
   collection = '/pages',
-  opts?: { prefetchedRows?: readonly DbRecordLike[] },
+  opts?: { prefetchedRows?: readonly DbRecordLike[]; wsId?: string },
 ): Promise<LoadedPondConfig> {
   const tags = await listWorkspaceTags(db)
   const islandTag = findManagedTag(tags, ISLAND_TAG_TEMPLATE)
@@ -531,6 +588,8 @@ export async function loadPondConfig(
   const ponds: PondConfig[] = []
   const baits: BaitRecord[] = []
   let pageRows: DbRecordLike[] | undefined = opts?.prefetchedRows ? [...opts.prefetchedRows] : undefined
+  const wsKey = typeof opts?.wsId === 'string' && opts.wsId.trim() ? opts.wsId.trim() : 'local'
+  const parseCache = getIslandParseCache(db)
 
   if (islandTagId) {
     try {
@@ -539,8 +598,45 @@ export async function loadPondConfig(
         pageRows = Array.isArray(res.items) ? res.items : []
       }
       for (const row of pageRows) {
+        const recordId = asString(row.id)
+        if (!recordId) continue
+        const path = `${collection}/${recordId}`
+        const cacheKey = `${wsKey}\0${path}`
+        const rawUpdatedAt = Number(row.updatedAt)
+        const hasValidUpdatedAt = Number.isFinite(rawUpdatedAt) && rawUpdatedAt > 0
+        const title = asString(row.title)
+        const rawTagSig = typeof row.tag === 'string' ? row.tag : JSON.stringify(row.tag ?? null)
+        const cached = hasValidUpdatedAt ? parseCache.get(cacheKey) : undefined
+        if (
+          cached &&
+          cached.updatedAt === rawUpdatedAt &&
+          cached.islandTagId === islandTagId &&
+          cached.title === title &&
+          cached.rawTagSig === rawTagSig
+        ) {
+          parseCache.delete(cacheKey)
+          parseCache.set(cacheKey, cached)
+          ponds.push(clonePondConfig(cached.pond))
+          baits.push(...cached.baits.map((b) => ({ ...b })))
+          continue
+        }
         const parsed = islandRecordToPond(row, islandTagId, ponds.length, collection)
         if (!parsed) continue
+        if (hasValidUpdatedAt) {
+          parseCache.delete(cacheKey)
+          parseCache.set(cacheKey, {
+            updatedAt: rawUpdatedAt,
+            islandTagId,
+            title,
+            rawTagSig,
+            pond: clonePondConfig(parsed.pond),
+            baits: parsed.baits.map((b) => ({ ...b })),
+          })
+          if (parseCache.size > MAX_ISLAND_PARSE_CACHE) {
+            const oldest = parseCache.keys().next().value
+            if (oldest !== undefined) parseCache.delete(oldest)
+          }
+        }
         ponds.push(parsed.pond)
         baits.push(...parsed.baits)
       }
@@ -613,6 +709,10 @@ export async function savePondPage(
   const scopedBaits = pondBaits.map((b) => (b.pondId === actualId ? b : { ...b, pondId: actualId }))
   await mergeRecordTag(db, normalized.pagePath!, islandTagId, pondToIslandTagValues(normalized, scopedBaits))
   db.rememberScope?.(collection, actualId, 'workspace')
+  invalidatePondConfigCache(db, normalized.pagePath!)
+  if (normalized.pagePath !== candidatePath) {
+    invalidatePondConfigCache(db, candidatePath)
+  }
   return normalized
 }
 
@@ -624,9 +724,11 @@ export async function deletePondPage(
   collection = '/pages',
 ): Promise<void> {
   const path = `${collection}/${pondId}`
+  invalidatePondConfigCache(db, path)
   if (db.action) {
     try {
       await db.action(path, 'delete')
+      invalidatePondConfigCache(db, path)
       return
     } catch {
       /* fallback */
@@ -635,12 +737,14 @@ export async function deletePondPage(
   if (db.remove) {
     try {
       await db.remove(collection, { ids: [pondId] })
+      invalidatePondConfigCache(db, path)
       return
     } catch {
       /* fallback */
     }
   }
   await removeRecordTag(db, path, islandTagId)
+  invalidatePondConfigCache(db, path)
 }
 
 /** 全量同步配置中所有小岛页面与鱼饵（并清理已移除的小岛页面）。 */
@@ -700,6 +804,7 @@ export async function savePondConfig(db: DatabaseLike, config: PondPluginConfig)
     pondId: b.pondId && idMap.has(b.pondId) ? idMap.get(b.pondId)! : b.pondId,
   }))
 
+  invalidatePondConfigCache(db)
   return {
     ...normalized,
     ponds: savedPonds,

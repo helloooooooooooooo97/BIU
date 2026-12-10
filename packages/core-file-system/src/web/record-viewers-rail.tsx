@@ -33,15 +33,34 @@ let activeRailCount = 0
 let pendingLeaveTimer: number | null = null
 let cachedActiveWorkspaceId = ''
 let activeWorkspaceInflight: Promise<string> | null = null
+const UNSUPPORTED_WORKSPACES_MAX = 128
+const unsupportedPresenceWorkspaces = new Set<string>()
+
+function presenceSupportKey(token: string, workspaceId: string): string {
+  return `${token}\0${workspaceId || '__default__'}`
+}
+
+function isUnsupportedPresenceStatus(status: number): boolean {
+  return status === 400 || status === 403 || status === 404
+}
+
+function rememberUnsupportedPresence(key: string): void {
+  if (unsupportedPresenceWorkspaces.size >= UNSUPPORTED_WORKSPACES_MAX) {
+    unsupportedPresenceWorkspaces.clear()
+  }
+  unsupportedPresenceWorkspaces.add(key)
+}
 
 registerWorkspaceCache('record-viewers-workspace-id', () => {
   cachedActiveWorkspaceId = ''
   activeWorkspaceInflight = null
+  unsupportedPresenceWorkspaces.clear()
 })
 
 export function resetRecordViewersWorkspaceCache() {
   cachedActiveWorkspaceId = ''
   activeWorkspaceInflight = null
+  unsupportedPresenceWorkspaces.clear()
   activeRailCount = 0
   if (pendingLeaveTimer !== null && typeof window !== 'undefined') {
     window.clearTimeout(pendingLeaveTimer)
@@ -118,6 +137,10 @@ async function fetchPresenceViewers(
 ): Promise<PresenceFetchResult> {
   const workspaceId = await resolvePresenceWorkspaceId(token)
   if (isCancelled()) return { ok: false, unsupported: false, viewers: null }
+  const supportKey = presenceSupportKey(token, workspaceId)
+  if (unsupportedPresenceWorkspaces.has(supportKey)) {
+    return { ok: false, unsupported: true, viewers: [] }
+  }
   const payload: Record<string, string> = {
     collection: normalizedCollection,
     recordId,
@@ -131,9 +154,15 @@ async function fetchPresenceViewers(
     },
     body: JSON.stringify(payload),
   })
-  if (isCancelled()) return { ok: false, unsupported: res.status === 404, viewers: null }
-  if (!res.ok) return { ok: false, unsupported: res.status === 404, viewers: [] }
-  const data = (await res.json().catch(() => null)) as { presence?: RecordViewer[] } | null
+  const unsupportedStatus = isUnsupportedPresenceStatus(res.status)
+  if (unsupportedStatus) rememberUnsupportedPresence(supportKey)
+  if (isCancelled()) return { ok: false, unsupported: unsupportedStatus, viewers: null }
+  if (!res.ok) return { ok: false, unsupported: unsupportedStatus, viewers: [] }
+  const data = (await res.json().catch(() => null)) as { presence?: RecordViewer[]; local?: boolean } | null
+  if (data?.local === true) {
+    rememberUnsupportedPresence(supportKey)
+    return { ok: false, unsupported: true, viewers: [] }
+  }
   const rows = Array.isArray(data?.presence) ? data.presence : []
   const seen = new Set<string>()
   const matched: RecordViewer[] = []
@@ -288,7 +317,13 @@ export const RecordViewersRail = memo(function RecordViewersRail({
       if (document.visibilityState === 'visible') void pulse()
     }
     document.addEventListener('visibilitychange', onVisibility)
-    const offApp = onAppEvents(['biu:account-token', 'biu:workspace-profile'], () => {
+    const offToken = onAppEvents(['biu:account-token'], () => {
+      cachedActiveWorkspaceId = ''
+      unsupportedPresenceWorkspaces.clear()
+      presenceUnsupported = false
+      void pulse()
+    })
+    const offProfile = onAppEvents(['biu:workspace-profile'], () => {
       cachedActiveWorkspaceId = ''
       void pulse()
     })
@@ -298,7 +333,8 @@ export const RecordViewersRail = memo(function RecordViewersRail({
       activeRailCount = Math.max(0, activeRailCount - 1)
       window.clearInterval(timer)
       document.removeEventListener('visibilitychange', onVisibility)
-      offApp()
+      offToken()
+      offProfile()
       if (activeRailCount === 0 && didPulseSuccess && !presenceUnsupported) {
         if (pendingLeaveTimer !== null) window.clearTimeout(pendingLeaveTimer)
         pendingLeaveTimer = window.setTimeout(() => {

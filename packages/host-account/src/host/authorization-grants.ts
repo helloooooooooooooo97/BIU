@@ -36,14 +36,17 @@ export function matchesChannelRow(
   channelId: string,
   accountId: string,
   channelDb: DatabaseSync = db,
+  skipWorkspaceMemberCheck = false,
 ): boolean {
   if (!workspaceId || !channelId || !accountId) return false
   try {
     // 先校验空间成员资格（控制面 DB），再校验群聊成员资格（空间分片 DB 或同库）
-    const wsMember = db
-      .prepare('SELECT 1 AS ok FROM workspace_members WHERE workspace_id = ? AND account_id = ? LIMIT 1')
-      .get(workspaceId, accountId) as { ok?: number } | undefined
-    if (!wsMember?.ok) return false
+    if (!skipWorkspaceMemberCheck) {
+      const wsMember = db
+        .prepare('SELECT 1 AS ok FROM workspace_members WHERE workspace_id = ? AND account_id = ? LIMIT 1')
+        .get(workspaceId, accountId) as { ok?: number } | undefined
+      if (!wsMember?.ok) return false
+    }
     const row = channelDb
       .prepare(
         `SELECT 1 AS ok
@@ -98,6 +101,7 @@ export function loadCollectionScan(
   matchers: {
     matchesMemberView: (workspaceId: string, viewId: string, accountId: string) => boolean
     matchesChannel: (workspaceId: string, channelId: string, accountId: string) => boolean
+    getMembershipPair?: (accountId: string, workspaceId: string) => MembershipPair
   },
 ): CollectionScan {
   const policies = new Map<string, PolicyRow>()
@@ -138,7 +142,9 @@ export function loadCollectionScan(
       matchedChannels.add(channelId)
     }
   }
-  const memberRow = readMemberRow(db, accountId, workspaceId)
+  const memberRow = matchers.getMembershipPair
+    ? matchers.getMembershipPair(accountId, workspaceId)
+    : readMemberRow(db, accountId, workspaceId)
   return {
     refs: 1,
     workspaceId,

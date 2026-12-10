@@ -300,14 +300,24 @@ describe('boot N+1 elimination, obs attribution, and sessions.cache hit/miss sta
     assert.ok(statFn, 'sessions.cache must be registered on ObservabilityPort')
     const readStats = () => statFn!() as ReturnType<ObservabilityPort['registerCacheStat'] extends (n: string, f: infer F) => unknown ? F : never>
 
-    // Create a session (populated into cache)
+    const summaryStatFn = obs.cacheProviders.get('sessions.summaryCache')
+    assert.ok(summaryStatFn, 'sessions.summaryCache must be registered on ObservabilityPort')
+    const readSummaryStats = () =>
+      summaryStatFn!() as ReturnType<
+        ObservabilityPort['registerCacheStat'] extends (n: string, f: infer F) => unknown ? F : never
+      >
+
+    // Create a session (populated into cache and summaryCache)
     const created = await ctx.sessions.create('cache-s1')
     await ctx.sessions.append(created.id, { type: 'user/message', text: 'hello', kind: 'wake' })
 
     // Create + append hit cache inside require(), let's snapshot baseline and verify exact deltas
     const base = readStats()
+    const summaryBase = readSummaryStats()
     assert.equal(base.size, 1)
-    assert.ok(base.maxSize > 0)
+    assert.equal(base.maxSize, 256)
+    assert.equal(summaryBase.size, 1)
+    assert.equal(summaryBase.maxSize, 2048)
     assert.equal(typeof base.hits, 'number')
     assert.equal(typeof base.misses, 'number')
 
@@ -324,40 +334,49 @@ describe('boot N+1 elimination, obs attribution, and sessions.cache hit/miss sta
     assert.equal(readStats().hits, (base.hits ?? 0) + 3)
     assert.equal(readStats().misses, base.misses)
 
+    // peekSummary hits dedicated summaryCache without polluting sessions.cache hits/misses
     ctx.sessions.peekSummary(created.id)
-    assert.equal(readStats().hits, (base.hits ?? 0) + 4)
+    assert.equal(readSummaryStats().hits, (summaryBase.hits ?? 0) + 1)
+    assert.equal(readSummaryStats().misses, summaryBase.misses)
+    assert.equal(readStats().hits, (base.hits ?? 0) + 3)
     assert.equal(readStats().misses, base.misses)
 
-    // Evict from memory -> cold reads increment misses
+    // Evict from memory -> cold reads increment misses on their respective caches
     ;(ctx.sessions as unknown as { deleteCache: (id: string) => void }).deleteCache(created.id)
     assert.equal(readStats().size, 0)
+    assert.equal(readSummaryStats().size, 0)
 
     const coldSummary = ctx.sessions.peekSummary(created.id)
     assert.equal(coldSummary?.id, created.id)
-    assert.equal(readStats().misses, (base.misses ?? 0) + 1)
+    assert.equal(readSummaryStats().misses, (summaryBase.misses ?? 0) + 1)
+    assert.equal(readSummaryStats().size, 1)
+    // Subsequent peekSummary is a warm hit on summaryCache while sessions.cache remains untouched
+    assert.equal(ctx.sessions.peekSummary(created.id)?.id, created.id)
+    assert.equal(readSummaryStats().hits, (summaryBase.hits ?? 0) + 2)
+    assert.equal(readStats().misses, base.misses)
 
     const coldEv = await ctx.sessions.getEvent(created.id, 0)
     assert.equal(coldEv?.type, 'session/open')
-    assert.equal(readStats().misses, (base.misses ?? 0) + 2)
+    assert.equal(readStats().misses, (base.misses ?? 0) + 1)
 
     const coldDelta = await ctx.sessions.getEventsAfter(created.id, 0)
     assert.equal(coldDelta?.events.length, 1)
-    assert.equal(readStats().misses, (base.misses ?? 0) + 3)
+    assert.equal(readStats().misses, (base.misses ?? 0) + 2)
 
     // Cold get() -> 1 miss and re-populates cache
     const reloaded = await ctx.sessions.get(created.id)
     assert.equal(reloaded?.id, created.id)
-    assert.equal(readStats().misses, (base.misses ?? 0) + 4)
+    assert.equal(readStats().misses, (base.misses ?? 0) + 3)
     assert.equal(readStats().size, 1)
 
     // Missing session -> 1 miss
     const missing = await ctx.sessions.get('does-not-exist')
     assert.equal(missing, undefined)
-    assert.equal(readStats().misses, (base.misses ?? 0) + 5)
+    assert.equal(readStats().misses, (base.misses ?? 0) + 4)
 
     // Subsequent warm get -> hit
     await ctx.sessions.get(created.id)
-    assert.equal(readStats().hits, (base.hits ?? 0) + 5)
+    assert.equal(readStats().hits, (base.hits ?? 0) + 4)
 
     await ctx.fiber.dispose()
   })

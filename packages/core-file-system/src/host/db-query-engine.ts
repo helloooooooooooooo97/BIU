@@ -460,12 +460,14 @@ export class DatabaseQueryEngine {
     overlay: boolean,
   ) {
     const tagFilter = spec.path === TAGS_COLLECTION_PATH ? String(query.filter?.tagId ?? '').trim() : ''
-    const rows = await this.scanCollectionRows(spec, query, Boolean(tagFilter || overlay))
-    if (tagFilter) await this.hydrateTagStamps(rows, this.host.tags.get(tagFilter))
     const auth = this.host.authorization()
     const actor = auth?.currentActor()
-    const extraScans = auth && actor ? this.preloadRelatedCollections(spec.path, rows, auth, actor) : []
+    if (auth && actor) auth.preloadCollection(actor.workspaceId, spec.path, actor.accountId)
+    let extraScans: string[] = []
     try {
+      const rows = await this.scanCollectionRows(spec, query, Boolean(tagFilter || overlay))
+      if (tagFilter) await this.hydrateTagStamps(rows, this.host.tags.get(tagFilter))
+      if (auth && actor) extraScans = this.preloadRelatedCollections(spec.path, rows, auth, actor)
       const visible = sortRecords(this.host.visibleRecords(spec.path, rows), sortField, sortDir, sorts)
       return this.partitionVisibleRows(spec.path, visible)
     } finally {
@@ -473,6 +475,7 @@ export class DatabaseQueryEngine {
         for (const collection of extraScans) {
           auth.releaseCollection(actor.workspaceId, collection, actor.accountId)
         }
+        auth.releaseCollection(actor.workspaceId, spec.path, actor.accountId)
       }
     }
   }
@@ -533,12 +536,19 @@ export class DatabaseQueryEngine {
     const packs = this.host.tags.list()
     const tagFilter = spec.path === TAGS_COLLECTION_PATH ? String(filter?.tagId ?? '').trim() : ''
     const tagPack = tagFilter ? this.host.tags.get(tagFilter) : null
-    const rows = await this.scanCollectionRows(spec, query, Boolean(tagFilter || overlay))
-    if (tagFilter) {
-      schema = schemaWithTagPack(schema, tagPack)
-      await this.hydrateTagStamps(rows, tagPack)
+    const auth = this.host.authorization()
+    const actor = auth?.currentActor()
+    if (auth && actor) auth.preloadCollection(actor.workspaceId, spec.path, actor.accountId)
+    try {
+      const rows = await this.scanCollectionRows(spec, query, Boolean(tagFilter || overlay))
+      if (tagFilter) {
+        schema = schemaWithTagPack(schema, tagPack)
+        await this.hydrateTagStamps(rows, tagPack)
+      }
+      return rows.filter((row) => matchListFilter(row, filter, schema, packs) && matchQuery(row, q, packs))
+    } finally {
+      if (auth && actor) auth.releaseCollection(actor.workspaceId, spec.path, actor.accountId)
     }
-    return rows.filter((row) => matchListFilter(row, filter, schema, packs) && matchQuery(row, q, packs))
   }
 
   private async hydrateTagStamps(rows: DbRecord[], pack: CollectionSchemaPack | null) {
@@ -1142,11 +1152,33 @@ export class DatabaseQueryEngine {
   async collectTag(id: string) {
     const found = this.host.tags.collect(id)
     const labels = new Map(this.host.collectionsList().map((spec) => [spec.path, spec.label ?? spec.id]))
+    if (!found.items.length) return { tag: found.tag, items: [] }
+    const byCol = new Map<string, string[]>()
+    for (const item of found.items) {
+      const list = byCol.get(item.collection) ?? []
+      list.push(item.id)
+      byCol.set(item.collection, list)
+    }
+    const allowedKeys = new Set<string>()
+    const auth = this.host.authorization()
+    const actor = auth?.currentActor()
+    for (const [col, ids] of byCol) {
+      const deleted = this.host.tags.deletedIds(col)
+      const liveIds = deleted.size ? ids.filter((recId) => !deleted.has(recId)) : ids
+      if (!liveIds.length) continue
+      if (auth && actor) auth.preloadCollection(actor.workspaceId, col, actor.accountId)
+      try {
+        for (const row of this.host.visibleRecords(col, liveIds.map((recId) => ({ id: recId })))) {
+          allowedKeys.add(`${col}\0${String(row.id ?? '')}`)
+        }
+      } finally {
+        if (auth && actor) auth.releaseCollection(actor.workspaceId, col, actor.accountId)
+      }
+    }
     return {
       tag: found.tag,
       items: found.items
-        .filter((item) => !this.host.tags.isDeleted(item.collection, item.id))
-        .filter((item) => this.host.visibleRecords(item.collection, [{ id: item.id }]).length > 0)
+        .filter((item) => allowedKeys.has(`${item.collection}\0${item.id}`))
         .map((item) => ({
           ...item,
           collectionLabel: labels.get(item.collection) ?? item.collection,

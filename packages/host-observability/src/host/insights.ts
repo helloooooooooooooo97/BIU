@@ -180,8 +180,12 @@ export function computeDiagnosticsInsights(snapshot: InsightsInput): Diagnostics
   }
 
   // 6. Cache hit-rate or saturation insights
+  const isColdFillCache = (c: DiagnosticsSnapshot['caches'][number]) =>
+    (c.hits ?? 0) === 0 && c.size > 0 && (c.misses ?? 0) <= c.size
+
   const lowHitCache = snapshot.caches
     .filter((c) => {
+      if (isColdFillCache(c)) return false
       const total = (c.hits ?? 0) + (c.misses ?? 0)
       return total >= 20 && c.hitRate !== undefined && c.hitRate < 0.2
     })
@@ -197,7 +201,13 @@ export function computeDiagnosticsInsights(snapshot: InsightsInput): Diagnostics
     })
   } else {
     const saturatedCache = snapshot.caches
-      .filter((c) => c.maxSize > 0 && c.utilization >= 0.9)
+      .filter((c) => {
+        if (c.maxSize <= 0 || c.utilization < 0.9) return false
+        if (c.hitRate !== undefined) {
+          return (c.misses ?? 0) > c.size && c.hitRate < 0.5
+        }
+        return !c.name.startsWith('obs:')
+      })
       .sort((a, b) => b.utilization - a.utilization)[0]
     if (saturatedCache) {
       push({

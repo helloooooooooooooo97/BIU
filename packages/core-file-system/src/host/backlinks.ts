@@ -1,8 +1,9 @@
+import type { AuthorizationService } from '@biu/host-account/authorization'
 import {
   listContentMentionsForTarget,
   type IndexedMentionKind,
 } from '@biu/host-storage/editor-content'
-import type { CollectionSpec, DbRecord } from '@biu/type-file-system'
+import { recordBuiltinValues, type CollectionSpec, type DbRecord } from '@biu/type-file-system'
 import {
   listMentionRefs,
   MENTION_KIND_PATH,
@@ -17,6 +18,7 @@ import {
   normalizeCollectionPath,
 } from '../paths.ts'
 import { splitPath } from './db-query-helpers.ts'
+import type { RecordMetaSnapshot } from './record-meta-store.ts'
 import type { TagStore } from './tags-store.ts'
 
 export type BacklinkMentionSnippet = {
@@ -64,11 +66,30 @@ export type BacklinksQueryHost = {
   tags: TagStore
   collection: (pathOrId: string) => CollectionSpec | undefined
   collectionsList: () => CollectionSpec[]
+  authorization?: () => AuthorizationService | undefined
   visibleRecords: <T extends { id?: unknown; pageId?: unknown; collection?: unknown; sessionId?: unknown; sourceId?: unknown; tablePath?: unknown }>(
     collection: string,
     rows: T[],
   ) => T[]
   assertLiveRecord: (spec: CollectionSpec, id: string, action: 'resource:read', row?: DbRecord) => void
+}
+
+const knownTablesByDb = new WeakMap<object, Set<string>>()
+
+function hasSqliteTable(db: ReturnType<TagStore['ensure']>, tableName: string): boolean {
+  let set = knownTablesByDb.get(db)
+  if (set?.has(tableName)) return true
+  const hit = Boolean(
+    db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`).get(tableName),
+  )
+  if (hit) {
+    if (!set) {
+      set = new Set()
+      knownTablesByDb.set(db, set)
+    }
+    set.add(tableName)
+  }
+  return hit
 }
 
 function mentionKindForCollection(collection: string): IndexedMentionKind | null {
@@ -106,39 +127,125 @@ function recordUpdatedAt(row: DbRecord, fallback = 0): number {
   return Number.isFinite(n) && n > 0 ? n : fallback
 }
 
-function recordEmoji(host: BacklinksQueryHost, collection: string, row: DbRecord): string | undefined {
+function recordEmojiFromCache(
+  host: BacklinksQueryHost,
+  collection: string,
+  row: DbRecord,
+  metaCache: Map<string, Map<string, RecordMetaSnapshot | null>>,
+): string | undefined {
   const own = typeof row.emoji === 'string' ? row.emoji.trim() : ''
   if (own) return own
-  const metaEmoji = host.tags.recordMeta(collection, String(row.id ?? ''))?.emoji?.trim()
+  const id = String(row.id ?? '').trim()
+  if (!id) return undefined
+  const colMetas = metaCache.get(collection)
+  if (colMetas && colMetas.has(id)) {
+    const cachedEmoji = colMetas.get(id)?.emoji?.trim()
+    return cachedEmoji || undefined
+  }
+  const metaEmoji = host.tags.recordMeta(collection, id)?.emoji?.trim()
   return metaEmoji || undefined
 }
 
-async function fetchVisibleRecordsByIds(
-  host: BacklinksQueryHost,
-  collection: string,
-  ids: readonly string[],
-): Promise<Map<string, DbRecord>> {
-  const unique = [...new Set(ids.map((id) => String(id ?? '').trim()).filter(Boolean))]
-  const out = new Map<string, DbRecord>()
-  if (!unique.length) return out
-  const spec = host.collection(collection)
-  if (!spec) return out
+type ScopedBacklinkResolver = {
+  ensureVisibleRecords: (collection: string, ids: readonly string[]) => Promise<Map<string, DbRecord | null>>
+  metaCache: Map<string, Map<string, RecordMetaSnapshot | null>>
+}
 
-  const listed = await spec.list({ ids: unique })
-  const live = listed.filter((row) => {
-    const id = String(row.id ?? '').trim()
-    return id && unique.includes(id) && !host.tags.isDeleted(collection, id)
-  })
-  const visible = host.visibleRecords(collection, live)
-  for (const row of visible) {
-    const id = String(row.id ?? '').trim()
-    if (id) out.set(id, row)
+function createScopedBacklinkResolver(
+  host: BacklinksQueryHost,
+  seed?: { collection: string; recordId: string; row: DbRecord },
+): ScopedBacklinkResolver {
+  const visibleCache = new Map<string, Map<string, DbRecord | null>>()
+  const metaCache = new Map<string, Map<string, RecordMetaSnapshot | null>>()
+
+  if (seed) {
+    visibleCache.set(seed.collection, new Map([[seed.recordId, seed.row]]))
   }
-  return out
+
+  const ensureVisibleRecords = async (
+    collection: string,
+    ids: readonly string[],
+  ): Promise<Map<string, DbRecord | null>> => {
+    let colMap = visibleCache.get(collection)
+    if (!colMap) {
+      colMap = new Map()
+      visibleCache.set(collection, colMap)
+    }
+    const unique = [...new Set(ids.map((id) => String(id ?? '').trim()).filter(Boolean))]
+    const pending = unique.filter((id) => !colMap!.has(id))
+    if (!pending.length) return colMap
+
+    for (const id of pending) colMap.set(id, null)
+    const spec = host.collection(collection)
+    if (!spec) return colMap
+
+    let colMetas = metaCache.get(collection)
+    if (!colMetas) {
+      colMetas = new Map()
+      metaCache.set(collection, colMetas)
+    }
+
+    let liveIds: string[]
+    if (typeof host.tags.recordMetasBatch === 'function') {
+      const batch = host.tags.recordMetasBatch(collection, pending)
+      liveIds = []
+      for (const id of pending) {
+        const meta = batch.get(id) ?? null
+        colMetas.set(id, meta)
+        if (!(meta && Number(meta.deletedAt) > 0)) {
+          liveIds.push(id)
+        }
+      }
+    } else {
+      liveIds = pending.filter((id) => !host.tags.isDeleted(collection, id))
+    }
+
+    if (!liveIds.length) return colMap
+
+    let listed: DbRecord[]
+    if (collection === TAGS_COLLECTION_PATH && spec.id === 'tags' && typeof host.tags.entries === 'function') {
+      listed = host.tags.entries('', { ids: liveIds, includeNotes: false }).map((item) => ({
+        id: item.pack.id,
+        title: item.pack.label,
+        ...recordBuiltinValues({ createdAt: item.createdAt, updatedAt: item.updatedAt }),
+      }))
+    } else {
+      listed = await spec.list({ ids: liveIds })
+    }
+
+    const liveSet = new Set(liveIds)
+    const live = listed.filter((row) => {
+      const id = String(row.id ?? '').trim()
+      return Boolean(id && liveSet.has(id))
+    })
+    if (!live.length) return colMap
+
+    const auth = host.authorization?.()
+    const actor = auth?.currentActor()
+    let visible: DbRecord[]
+    if (auth && actor) {
+      auth.preloadCollection(actor.workspaceId, collection, actor.accountId)
+      try {
+        visible = host.visibleRecords(collection, live)
+      } finally {
+        auth.releaseCollection(actor.workspaceId, collection, actor.accountId)
+      }
+    } else {
+      visible = host.visibleRecords(collection, live)
+    }
+
+    for (const row of visible) {
+      const id = String(row.id ?? '').trim()
+      if (id) colMap.set(id, row)
+    }
+    return colMap
+  }
+
+  return { ensureVisibleRecords, metaCache }
 }
 
 async function resolveVisibleMentionTitles(
-  host: BacklinksQueryHost,
+  resolver: ScopedBacklinkResolver,
   snippets: readonly string[],
 ): Promise<Record<string, string>> {
   const combined = snippets.join('\n')
@@ -149,9 +256,12 @@ async function resolveVisibleMentionTitles(
       | keyof typeof MENTION_KIND_PATH
       | null
     if (!kind) continue
-    const records = await fetchVisibleRecordsByIds(host, colPath, ids)
-    for (const [id, row] of records) {
-      titles[`${kind}/${id}`] = recordDisplayTitle(row, id)
+    const records = await resolver.ensureVisibleRecords(colPath, ids)
+    for (const id of ids) {
+      const row = records.get(id)
+      if (row) {
+        titles[`${kind}/${id}`] = recordDisplayTitle(row, id)
+      }
     }
   }
   return titles
@@ -169,8 +279,7 @@ function queryNativePageRelations(
   targetId: string,
 ): Array<{ sourceCollection: string; sourceId: string; fieldKey: string; fieldLabel: string; updatedAt: number }> {
   const db = host.tags.ensure()
-  const hasPages = db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pages'`).get()
-  if (!hasPages) return []
+  if (!hasSqliteTable(db, 'pages')) return []
 
   const pageSpec = host.collection(PAGES_COLLECTION_PATH)
   const parentLabel = String(pageSpec?.schema?.fields?.parentId?.label ?? '父页面')
@@ -239,8 +348,7 @@ function queryTagAttrRelations(
   tagLabel: string
 }> {
   const db = host.tags.ensure()
-  const hasAttr = db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tag_attr_index'`).get()
-  if (!hasAttr) return []
+  if (!hasSqliteTable(db, 'tag_attr_index')) return []
 
   const packs = host.tags.list()
   const refFields: Array<{
@@ -266,16 +374,6 @@ function queryTagAttrRelations(
   }
   if (!refFields.length) return []
 
-  const stmt = db.prepare(
-    `SELECT a.collection, a.record_id, a.val_text
-     FROM tag_attr_index a
-     WHERE a.pack_id = ? AND a.field_key = ? AND instr(a.val_text, ?) > 0
-       AND NOT EXISTS (
-         SELECT 1 FROM record_meta m
-         WHERE m.collection = a.collection AND m.record_id = a.record_id AND m.deleted_at > 0
-       )`,
-  )
-
   const hits: Array<{
     sourceCollection: string
     sourceId: string
@@ -285,14 +383,40 @@ function queryTagAttrRelations(
     tagLabel: string
   }> = []
 
-  for (const field of refFields) {
-    const rows = stmt.all(field.packId, field.fieldKey, targetId) as Array<{
+  const ATTR_FIELD_CHUNK = 200
+  for (let i = 0; i < refFields.length; i += ATTR_FIELD_CHUNK) {
+    const slice = refFields.slice(i, i + ATTR_FIELD_CHUNK)
+    const fieldMap = new Map<string, (typeof refFields)[number]>()
+    const clauses: string[] = []
+    const params: string[] = []
+    for (const field of slice) {
+      fieldMap.set(`${field.packId}\0${field.fieldKey}`, field)
+      clauses.push('(a.pack_id = ? AND a.field_key = ?)')
+      params.push(field.packId, field.fieldKey)
+    }
+    params.push(targetId)
+    const rows = db
+      .prepare(
+        `SELECT a.collection, a.record_id, a.pack_id, a.field_key, a.val_text
+         FROM tag_attr_index a
+         WHERE (${clauses.join(' OR ')})
+           AND instr(a.val_text, ?) > 0
+           AND NOT EXISTS (
+             SELECT 1 FROM record_meta m
+             WHERE m.collection = a.collection AND m.record_id = a.record_id AND m.deleted_at > 0
+           )`,
+      )
+      .all(...params) as Array<{
       collection: string
       record_id: string
+      pack_id: string
+      field_key: string
       val_text: string
     }>
     for (const row of rows) {
       if (row.collection === targetCollection && row.record_id === targetId) continue
+      const field = fieldMap.get(`${row.pack_id}\0${row.field_key}`)
+      if (!field) continue
       if (!refValueMatchesTarget(String(row.val_text ?? ''), targetCollection, targetId, field.multi)) continue
       hits.push({
         sourceCollection: row.collection,
@@ -327,6 +451,13 @@ export async function queryRecordBacklinks(
   host.assertLiveRecord(spec, recordId, 'resource:read', targetRow)
 
   const labels = collectionLabelMap(host)
+  const resolver = createScopedBacklinkResolver(host, { collection, recordId, row: targetRow })
+  const sourceIdsByCollection = new Map<string, string[]>()
+  const pushSourceId = (col: string, id: string) => {
+    const list = sourceIdsByCollection.get(col)
+    if (list) list.push(id)
+    else sourceIdsByCollection.set(col, [id])
+  }
 
   // 1. Inline @ mentions from content_mentions inverted index
   const targetKind = mentionKindForCollection(collection)
@@ -334,7 +465,6 @@ export async function queryRecordBacklinks(
     string,
     { sourceCollection: string; sourceId: string; updatedAt: number; snippets: BacklinkMentionSnippet[] }
   >()
-  const mentionIdsByCollection = new Map<string, string[]>()
 
   if (targetKind) {
     const rawMentions = listContentMentionsForTarget(host.tags.ensure(), targetKind, recordId)
@@ -350,9 +480,7 @@ export async function queryRecordBacklinks(
           snippets: [],
         }
         mentionGroups.set(key, group)
-        const list = mentionIdsByCollection.get(row.sourceCollection) ?? []
-        list.push(row.sourceId)
-        mentionIdsByCollection.set(row.sourceCollection, list)
+        pushSourceId(row.sourceCollection, row.sourceId)
       }
       if (row.updatedAt > group.updatedAt) group.updatedAt = row.updatedAt
       if (row.snippet) {
@@ -360,44 +488,6 @@ export async function queryRecordBacklinks(
       }
     }
   }
-
-  const visibleMentionRecords = new Map<string, Map<string, DbRecord>>()
-  for (const [col, ids] of mentionIdsByCollection) {
-    visibleMentionRecords.set(col, await fetchVisibleRecordsByIds(host, col, ids))
-  }
-
-  const visibleMentionGroups: Array<{
-    group: { sourceCollection: string; sourceId: string; updatedAt: number; snippets: BacklinkMentionSnippet[] }
-    row: DbRecord
-  }> = []
-  const allSnippetTexts: string[] = []
-  for (const group of mentionGroups.values()) {
-    const row = visibleMentionRecords.get(group.sourceCollection)?.get(group.sourceId)
-    if (!row) continue
-    visibleMentionGroups.push({ group, row })
-    for (const s of group.snippets) allSnippetTexts.push(s.text)
-  }
-
-  const projectedTitles = allSnippetTexts.length
-    ? await resolveVisibleMentionTitles(host, allSnippetTexts)
-    : {}
-
-  const mentions: BacklinkMentionItem[] = visibleMentionGroups
-    .map(({ group, row }) => ({
-      sourceCollection: group.sourceCollection,
-      sourceCollectionLabel: labels.get(group.sourceCollection) ?? group.sourceCollection,
-      sourceId: group.sourceId,
-      sourceTitle: recordDisplayTitle(row, group.sourceId),
-      ...(recordEmoji(host, group.sourceCollection, row)
-        ? { sourceEmoji: recordEmoji(host, group.sourceCollection, row) }
-        : {}),
-      updatedAt: recordUpdatedAt(row, group.updatedAt),
-      snippets: group.snippets.map((s) => ({
-        blockId: s.blockId,
-        text: projectMentionLabels(s.text, projectedTitles),
-      })),
-    }))
-    .sort((a, b) => b.updatedAt - a.updatedAt || a.sourceTitle.localeCompare(b.sourceTitle))
 
   // 2. Structured field relations (ref / multi-ref) — applies to non-tag records (pages, etc.)
   const rawRelations: Array<{
@@ -417,17 +507,49 @@ export async function queryRecordBacklinks(
     rawRelations.push(...queryTagAttrRelations(host, collection, recordId))
   }
 
-  const relationIdsByCollection = new Map<string, string[]>()
   for (const rel of rawRelations) {
-    const list = relationIdsByCollection.get(rel.sourceCollection) ?? []
-    list.push(rel.sourceId)
-    relationIdsByCollection.set(rel.sourceCollection, list)
+    pushSourceId(rel.sourceCollection, rel.sourceId)
   }
 
-  const visibleRelationRecords = new Map<string, Map<string, DbRecord>>()
-  for (const [col, ids] of relationIdsByCollection) {
-    visibleRelationRecords.set(col, await fetchVisibleRecordsByIds(host, col, ids))
+  // Batch-resolve all source records + record_meta once per collection across mentions and relations
+  const visibleSourceRecords = new Map<string, Map<string, DbRecord | null>>()
+  for (const [col, ids] of sourceIdsByCollection) {
+    visibleSourceRecords.set(col, await resolver.ensureVisibleRecords(col, ids))
   }
+
+  const visibleMentionGroups: Array<{
+    group: { sourceCollection: string; sourceId: string; updatedAt: number; snippets: BacklinkMentionSnippet[] }
+    row: DbRecord
+  }> = []
+  const allSnippetTexts: string[] = []
+  for (const group of mentionGroups.values()) {
+    const row = visibleSourceRecords.get(group.sourceCollection)?.get(group.sourceId)
+    if (!row) continue
+    visibleMentionGroups.push({ group, row })
+    for (const s of group.snippets) allSnippetTexts.push(s.text)
+  }
+
+  const projectedTitles = allSnippetTexts.length
+    ? await resolveVisibleMentionTitles(resolver, allSnippetTexts)
+    : {}
+
+  const mentions: BacklinkMentionItem[] = visibleMentionGroups
+    .map(({ group, row }) => {
+      const emoji = recordEmojiFromCache(host, group.sourceCollection, row, resolver.metaCache)
+      return {
+        sourceCollection: group.sourceCollection,
+        sourceCollectionLabel: labels.get(group.sourceCollection) ?? group.sourceCollection,
+        sourceId: group.sourceId,
+        sourceTitle: recordDisplayTitle(row, group.sourceId),
+        ...(emoji ? { sourceEmoji: emoji } : {}),
+        updatedAt: recordUpdatedAt(row, group.updatedAt),
+        snippets: group.snippets.map((s) => ({
+          blockId: s.blockId,
+          text: projectMentionLabels(s.text, projectedTitles),
+        })),
+      }
+    })
+    .sort((a, b) => b.updatedAt - a.updatedAt || a.sourceTitle.localeCompare(b.sourceTitle))
 
   const seenRelKeys = new Set<string>()
   const relations: BacklinkRelationItem[] = []
@@ -435,9 +557,9 @@ export async function queryRecordBacklinks(
     const dedupeKey = `${rel.sourceCollection}\0${rel.sourceId}\0${rel.fieldKey}`
     if (seenRelKeys.has(dedupeKey)) continue
     seenRelKeys.add(dedupeKey)
-    const row = visibleRelationRecords.get(rel.sourceCollection)?.get(rel.sourceId)
+    const row = visibleSourceRecords.get(rel.sourceCollection)?.get(rel.sourceId)
     if (!row) continue
-    const emoji = recordEmoji(host, rel.sourceCollection, row)
+    const emoji = recordEmojiFromCache(host, rel.sourceCollection, row, resolver.metaCache)
     relations.push({
       sourceCollection: rel.sourceCollection,
       sourceCollectionLabel: labels.get(rel.sourceCollection) ?? rel.sourceCollection,

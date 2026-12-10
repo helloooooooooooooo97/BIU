@@ -18,8 +18,8 @@ test('sandbox is a core page block, not a store plugin', () => {
 test('html blocks are core page blocks, not a store plugin', () => {
   const src = readFileSync(join(root, 'packages/core-editor/src/web/html/block.tsx'), 'utf8')
   assert.match(src, /export const name = 'page-html-blocks'/)
-  assert.match(src, /label: '静态HTML'/)
-  assert.match(src, /label: '动态HTML'/)
+  assert.match(src, /label: '静态HTML'|tEditor\('html\.staticLabel'\)/)
+  assert.match(src, /label: '动态HTML'|tEditor\('html\.dynamicLabel'\)/)
   assert.match(src, /function registerHtmlBlocks/)
   assert.equal(existsSync(join(root, 'packages/core-editor/src/web/html/block.tsx')), true)
   assert.equal(existsSync(join(sandbox, 'page-html-blocks')), false)

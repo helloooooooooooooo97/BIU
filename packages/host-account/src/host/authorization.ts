@@ -84,11 +84,29 @@ export type AuthorizationInvalidationScope = {
   recordId?: string
 }
 
+export const AUTHZ_MEMBERSHIP_CACHE_MAX_ENTRIES = 4096
+export const AUTHZ_POLICY_CACHE_MAX_ENTRIES = 8192
+
+function setBoundedAuthz<K, V>(map: Map<K, V>, key: K, value: V, max: number) {
+  if (map.has(key)) map.delete(key)
+  else if (map.size >= max) {
+    const oldest = map.keys().next().value
+    if (oldest !== undefined) map.delete(oldest)
+  }
+  map.set(key, value)
+}
+
 export class AuthorizationService {
   private memberViewMatcher?: MemberViewMatcher
   private memberViewLockChecker?: MemberViewLockChecker
   private agentShareCap?: (workspaceId: string) => 'viewer' | 'editor'
   private memberViewMatchCache = new Map<string, boolean>()
+  private membershipCache = new Map<string, MembershipPair>()
+  private membershipCacheHits = 0
+  private membershipCacheMisses = 0
+  private policyCache = new Map<string, PolicyRow | null>()
+  private policyCacheHits = 0
+  private policyCacheMisses = 0
   private scans = new Map<string, CollectionScan>()
   private invalidators = new Set<(scope?: AuthorizationInvalidationScope) => void>()
   private batchInvalidateDepth = 0
@@ -98,6 +116,93 @@ export class AuthorizationService {
     private db: DatabaseSync,
     private activeWorkspaceFor: (accountId: string) => string | null,
   ) {}
+
+  getMembershipCacheStats() {
+    return {
+      size: this.membershipCache.size,
+      maxSize: AUTHZ_MEMBERSHIP_CACHE_MAX_ENTRIES,
+      hits: this.membershipCacheHits,
+      misses: this.membershipCacheMisses,
+    }
+  }
+
+  getPolicyCacheStats() {
+    return {
+      size: this.policyCache.size,
+      maxSize: AUTHZ_POLICY_CACHE_MAX_ENTRIES,
+      hits: this.policyCacheHits,
+      misses: this.policyCacheMisses,
+    }
+  }
+
+  evictMembershipCache(workspaceId?: string, accountId?: string) {
+    const ws = String(workspaceId ?? '').trim()
+    if (!ws) {
+      this.membershipCache.clear()
+      return
+    }
+    const acc = String(accountId ?? '').trim()
+    if (acc) {
+      this.membershipCache.delete(`${ws}\0${acc}`)
+      for (const [key, scan] of this.scans) {
+        if (scan.workspaceId === ws && scan.accountId === acc) this.scans.delete(key)
+      }
+      return
+    }
+    const prefix = `${ws}\0`
+    for (const key of this.membershipCache.keys()) {
+      if (key.startsWith(prefix)) this.membershipCache.delete(key)
+    }
+  }
+
+  evictPolicyCache(workspaceId?: string, collection?: string, recordId?: string) {
+    const ws = String(workspaceId ?? '').trim()
+    if (!ws) {
+      this.policyCache.clear()
+      return
+    }
+    const col = String(collection ?? '').trim()
+    if (!col) {
+      const prefix = `${ws}\0`
+      for (const key of this.policyCache.keys()) {
+        if (key.startsWith(prefix)) this.policyCache.delete(key)
+      }
+      return
+    }
+    const rec = String(recordId ?? '').trim()
+    if (rec) {
+      this.policyCache.delete(`${ws}\0${col}\0${rec}`)
+      return
+    }
+    const prefix = `${ws}\0${col}\0`
+    for (const key of this.policyCache.keys()) {
+      if (key.startsWith(prefix)) this.policyCache.delete(key)
+    }
+  }
+
+  evictWorkspaceCaches(workspaceId: string) {
+    const ws = String(workspaceId ?? '').trim()
+    if (!ws) {
+      this.clearLocalCaches()
+      return
+    }
+    for (const [key, scan] of this.scans) {
+      if (scan.workspaceId === ws) this.scans.delete(key)
+    }
+    const viewPrefix = `${ws}\t`
+    for (const key of this.memberViewMatchCache.keys()) {
+      if (key.startsWith(viewPrefix)) this.memberViewMatchCache.delete(key)
+    }
+    this.evictMembershipCache(ws)
+    this.evictPolicyCache(ws)
+  }
+
+  clearLocalCaches() {
+    this.scans.clear()
+    this.memberViewMatchCache.clear()
+    this.membershipCache.clear()
+    this.policyCache.clear()
+  }
 
   /** 绑定工作区级代理最高分享角色上限（最高 editor；关闭可编辑时为 viewer；非创建者绝不允许 manager）。 */
   setWorkspaceAgentShareCap(fn: (workspaceId: string) => 'viewer' | 'editor') {
@@ -142,7 +247,7 @@ export class AuthorizationService {
           /* ignore */
         }
         this.pendingBatchInvalidations.clear()
-        this.scans.clear()
+        this.clearLocalCaches()
         this.notifyInvalidators()
       }
       throw error
@@ -168,19 +273,12 @@ export class AuthorizationService {
       this.invalidateAll()
       return
     }
-    for (const [key, scan] of this.scans) {
-      if (scan.workspaceId === ws) this.scans.delete(key)
-    }
-    const prefix = `${ws}\t`
-    for (const key of this.memberViewMatchCache.keys()) {
-      if (key.startsWith(prefix)) this.memberViewMatchCache.delete(key)
-    }
+    this.evictWorkspaceCaches(ws)
     this.notifyInvalidators({ workspaceId: ws })
   }
 
   invalidateAll() {
-    this.scans.clear()
-    this.memberViewMatchCache.clear()
+    this.clearLocalCaches()
     this.notifyInvalidators()
   }
 
@@ -260,6 +358,7 @@ export class AuthorizationService {
       loadCollectionScan(this.db, workspaceId, collection, accountId, {
         matchesMemberView: (ws, viewId, acc) => this.matchesMemberView(ws, viewId, acc),
         matchesChannel: (ws, chId, acc) => this.matchesChannel(ws, chId, acc),
+        getMembershipPair: (acc, ws) => this.membershipPair(acc, ws),
       }),
     )
   }
@@ -324,8 +423,11 @@ export class AuthorizationService {
     if (!accountId) throw new Error('permission denied: UNAUTHENTICATED')
     if (insertResourcePolicy(this.db, accountId, resource, input, now)) {
       upsertRecordGrantRow(this.db, accountId, resource, 'account', accountId, 'owner', now)
+      this.evictPolicyCache(resource.workspaceId, resource.collection, resource.recordId)
       if (!options.skipInvalidate) {
         this.dropScans(resource.workspaceId, resource.collection, resource.recordId)
+      } else {
+        this.dropScansOnly(resource.workspaceId, resource.collection)
       }
     }
   }
@@ -370,8 +472,12 @@ export class AuthorizationService {
       }
     }
     const changed = upsertRecordGrantRow(this.db, actorId, resource, subjectType, subjectId, role, now)
-    if (!options.skipInvalidate && changed) {
-      this.dropScans(resource.workspaceId, resource.collection, resource.recordId)
+    if (changed) {
+      if (!options.skipInvalidate) {
+        this.dropScans(resource.workspaceId, resource.collection, resource.recordId)
+      } else {
+        this.dropScansOnly(resource.workspaceId, resource.collection)
+      }
     }
   }
 
@@ -413,7 +519,9 @@ export class AuthorizationService {
          WHERE workspace_id = ? AND collection = ? AND record_id = ?`,
       )
       .run(accessMode, nextDefaultRole, resource.workspaceId, resource.collection, resource.recordId)
+    this.evictPolicyCache(resource.workspaceId, resource.collection, resource.recordId)
     if (!options.skipInvalidate) this.dropScans(resource.workspaceId, resource.collection, resource.recordId)
+    else this.dropScansOnly(resource.workspaceId, resource.collection)
     return { accessMode, memberDefaultRole: nextDefaultRole }
   }
 
@@ -561,8 +669,10 @@ export class AuthorizationService {
 
   /** 动态校验账号当前是否仍在指定群聊中（退群/被移出/群解散或移出空间后立即返回 false）。 */
   matchesChannel(workspaceId: string, channelId: string, accountId: string): boolean {
+    if (!workspaceId || !channelId || !accountId) return false
+    if (!this.membership(accountId, workspaceId)) return false
     const wsDb = this.workspaceDbResolver?.(workspaceId) ?? this.db
-    return matchesChannelRow(this.db, workspaceId, channelId, accountId, wsDb)
+    return matchesChannelRow(this.db, workspaceId, channelId, accountId, wsDb, true)
   }
 
   /** 校验聊天组是否允许作为动态授权对象：必须同空间、非私聊，且授权人对该群可见（群成员、空间公开群或空间管理员）。 */
@@ -589,10 +699,15 @@ export class AuthorizationService {
     }
   }
 
-  private dropScans(workspaceId: string, collection: string, recordId?: string) {
+  private dropScansOnly(workspaceId: string, collection: string) {
     for (const [key, scan] of this.scans) {
       if (scan.workspaceId === workspaceId && scan.collection === collection) this.scans.delete(key)
     }
+  }
+
+  private dropScans(workspaceId: string, collection: string, recordId?: string) {
+    this.dropScansOnly(workspaceId, collection)
+    this.evictPolicyCache(workspaceId, collection, recordId)
     const scope: AuthorizationInvalidationScope = {
       workspaceId,
       collection,
@@ -619,12 +734,20 @@ export class AuthorizationService {
   private policy(resource: RecordResourceRef) {
     const scan = findCollectionScan(this.scans, resource.workspaceId, resource.collection)
     if (scan) return scan.policies.get(resource.recordId)
-    return this.db
+    const cacheKey = `${resource.workspaceId}\0${resource.collection}\0${resource.recordId}`
+    if (this.policyCache.has(cacheKey)) {
+      this.policyCacheHits += 1
+      return this.policyCache.get(cacheKey) ?? undefined
+    }
+    this.policyCacheMisses += 1
+    const row = this.db
       .prepare(
         `SELECT ${POLICY_SELECT} FROM resource_policies
          WHERE workspace_id = ? AND collection = ? AND record_id = ?`,
       )
       .get(resource.workspaceId, resource.collection, resource.recordId) as PolicyRow | undefined
+    setBoundedAuthz(this.policyCache, cacheKey, row ?? null, AUTHZ_POLICY_CACHE_MAX_ENTRIES)
+    return row
   }
 
   private membershipPair(accountId: string, workspaceId: string): MembershipPair {
@@ -633,7 +756,15 @@ export class AuthorizationService {
         return { role: scan.membership, kind: scan.membershipKind }
       }
     }
-    return readMemberRow(this.db, accountId, workspaceId)
+    const cacheKey = `${workspaceId}\0${accountId}`
+    if (this.membershipCache.has(cacheKey)) {
+      this.membershipCacheHits += 1
+      return this.membershipCache.get(cacheKey)!
+    }
+    this.membershipCacheMisses += 1
+    const pair = readMemberRow(this.db, accountId, workspaceId)
+    setBoundedAuthz(this.membershipCache, cacheKey, pair, AUTHZ_MEMBERSHIP_CACHE_MAX_ENTRIES)
+    return pair
   }
 
   private membership(accountId: string, workspaceId: string): WorkspaceRole | null {

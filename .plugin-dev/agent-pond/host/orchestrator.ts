@@ -41,6 +41,7 @@ import {
 import {
   buildIslandInitialMarkdown,
   deletePondPage,
+  invalidatePondConfigCache,
   loadPondConfig,
   normalizePond,
   normalizePondPluginConfig,
@@ -65,6 +66,47 @@ const WHOLE_POND_CAST_DEDUP_MS = 2_000
 const DEFERRED_SELF_CANCEL_MS = 80
 const MAX_CONSECUTIVE_EMPTY_ROUNDS = 2
 const MAX_ISLAND_BRIEFING_CHARS = 1_200
+const MAX_PAGE_CONTENT_CACHE = 2_048
+const FISH_CONTENT_CONCURRENCY = 8
+
+type CachedPageContentEntry = {
+  updatedAt: number
+  inlineBody: string | undefined
+  content: string
+  parsedFish?: {
+    sourceLabel: string
+    sourceUrl: string | undefined
+    evidences: FishEvidenceItem[]
+    payload: Record<string, string>
+  }
+}
+
+function inlineBodyOf(record?: DbRecordLike): string | undefined {
+  if (!record) return undefined
+  if (typeof record.body === 'string') return record.body
+  if (typeof record.content === 'string') return record.content
+  return undefined
+}
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return []
+  const limit = Math.max(1, Math.min(concurrency, items.length))
+  const results = new Array<R>(items.length)
+  let nextIdx = 0
+  const runners = Array.from({ length: limit }, async () => {
+    while (true) {
+      const idx = nextIdx++
+      if (idx >= items.length) break
+      results[idx] = await worker(items[idx]!, idx)
+    }
+  })
+  await Promise.all(runners)
+  return results
+}
 
 type AgentLiveProgress = {
   running: boolean
@@ -221,9 +263,39 @@ export type UpdateDecorationInput = {
 export class AgentPondOrchestrator {
   private readonly workspaces = new Map<string, WorkspaceRuntime>()
   private readonly deferredCancelTimers = new Set<ReturnType<typeof setTimeout>>()
+  private readonly pageContentCaches = new WeakMap<DatabaseLike, Map<string, CachedPageContentEntry>>()
+  private readonly knownPageContentCaches = new Set<Map<string, CachedPageContentEntry>>()
   private autoTickRunning = false
   private logSeq = 0
   private lastDbBroadcastAt = 0
+
+  private getPageContentCache(db: DatabaseLike): Map<string, CachedPageContentEntry> {
+    let cache = this.pageContentCaches.get(db)
+    if (!cache) {
+      cache = new Map()
+      this.pageContentCaches.set(db, cache)
+      this.knownPageContentCaches.add(cache)
+    }
+    return cache
+  }
+
+  private invalidatePageContentCache(db?: DatabaseLike, targetPath?: string) {
+    const targets = db
+      ? this.pageContentCaches.has(db)
+        ? [this.pageContentCaches.get(db)!]
+        : []
+      : [...this.knownPageContentCaches]
+    if (!targetPath || targetPath === '/pages') {
+      for (const cache of targets) cache.clear()
+      return
+    }
+    const suffix = `\0${targetPath}`
+    for (const cache of targets) {
+      for (const key of cache.keys()) {
+        if (key.endsWith(suffix)) cache.delete(key)
+      }
+    }
+  }
 
   private safeBroadcast(ctx: PondHostContext, payload: unknown) {
     try {
@@ -353,7 +425,9 @@ export class AgentPondOrchestrator {
       for (const b of config.baits) {
         if (b.pondId === originalId) b.pondId = saved.id
       }
+      this.invalidatePageContentCache(db, `${collection}/${originalId}`)
     }
+    this.invalidatePageContentCache(db, saved.pagePath || `${collection}/${saved.id}`)
     const idx = config.ponds.findIndex((p) => p.id === originalId || p.id === saved.id)
     if (idx >= 0) config.ponds[idx] = saved
     this.invalidateAutoCastCache()
@@ -505,10 +579,48 @@ export class AgentPondOrchestrator {
     return ''
   }
 
+  private async readCachedPageContent(
+    db: DatabaseLike,
+    path: string,
+    fallbackRecord: DbRecordLike | undefined,
+    wsKey: string,
+  ): Promise<{ content: string; entry: CachedPageContentEntry | null; hit: boolean }> {
+    const rawUpdatedAt = Number(fallbackRecord?.updatedAt)
+    const hasValidUpdatedAt = Number.isFinite(rawUpdatedAt) && rawUpdatedAt > 0
+    if (!hasValidUpdatedAt) {
+      const content = await this.readPageContent(db, path, fallbackRecord)
+      return { content, entry: null, hit: false }
+    }
+    const inlineBody = inlineBodyOf(fallbackRecord)
+    const cache = this.getPageContentCache(db)
+    const cacheKey = `${wsKey}\0${path}`
+    const cached = cache.get(cacheKey)
+    if (cached && cached.updatedAt === rawUpdatedAt && cached.inlineBody === inlineBody) {
+      cache.delete(cacheKey)
+      cache.set(cacheKey, cached)
+      return { content: cached.content, entry: cached, hit: true }
+    }
+    const content = await this.readPageContent(db, path, fallbackRecord)
+    const entry: CachedPageContentEntry = {
+      updatedAt: rawUpdatedAt,
+      inlineBody,
+      content,
+    }
+    cache.delete(cacheKey)
+    cache.set(cacheKey, entry)
+    if (cache.size > MAX_PAGE_CONTENT_CACHE) {
+      const oldest = cache.keys().next().value
+      if (oldest !== undefined) cache.delete(oldest)
+    }
+    return { content, entry, hit: false }
+  }
+
   private async writePageContent(db: DatabaseLike, path: string, content: string): Promise<void> {
+    this.invalidatePageContentCache(db, path)
     if (db.writeContent) {
       try {
         await db.writeContent(path, content)
+        this.invalidatePageContentCache(db, path)
         return
       } catch {
         /* fallback */
@@ -519,17 +631,19 @@ export class AgentPondOrchestrator {
     } catch {
       /* 部分集合仅支持 writeContent 写入正文 */
     }
+    this.invalidatePageContentCache(db, path)
   }
 
   /** 扫描集合中所有贴有 #鱼获 超标签的原生页面记录，实时投影为鱼获视图。 */
   async scanFishRecords(
     db: DatabaseLike,
     config: PondPluginConfig,
-    opts?: { rows?: readonly DbRecordLike[]; includeContent?: boolean },
+    opts?: { rows?: readonly DbRecordLike[]; includeContent?: boolean; wsId?: string },
   ): Promise<FishRecordView[]> {
     const collection = config.defaultCollection || '/pages'
     const tagId = config.fishTagId
     const includeContent = opts?.includeContent !== false
+    const wsKey = this.wsKey(opts?.wsId)
     let rows: readonly DbRecordLike[] = []
     if (opts?.rows) {
       rows = opts.rows
@@ -544,110 +658,143 @@ export class AgentPondOrchestrator {
 
     const defaultPondId = config.ponds[0]?.id ?? 'pond-req'
     const pondIdSet = new Set(config.ponds.map((p) => p.id))
-    const results: FishRecordView[] = []
+    const pondById = new Map(config.ponds.map((p) => [p.id, p]))
+    const candidates: Array<{ row: DbRecordLike; recordId: string; vals: Record<string, unknown> }> = []
 
     for (const row of rows) {
       const recordId = asString(row.id)
       if (!recordId) continue
       const tagPayload = normalizeRecordTag(row.tag)
       if (!tagPayload.tags.includes(tagId)) continue
-      const vals = tagPayload.values[tagId] ?? {}
-      const path = `${collection}/${recordId}`
-      const content = includeContent ? await this.readPageContent(db, path, row) : ''
-
-      const parentId = asString(row.parentId)
-      const refIslandId = asString(vals['所属小岛'])
-      const pondId =
-        (parentId && pondIdSet.has(parentId) ? parentId : '') ||
-        (refIslandId && pondIdSet.has(refIslandId) ? refIslandId : '') ||
-        defaultPondId
-      const pond = config.ponds.find((p) => p.id === pondId)
-      const pondAnglers = pond ? getPondAnglers(pond) : []
-      const title = asString(row.title) || '未命名鱼获'
-      const summary =
-        asString(vals['摘要']) ||
-        (includeContent
-          ? content.split('\n').find((l) => l.trim() && !l.startsWith('#') && !l.startsWith('>'))?.trim() || ''
-          : '')
-      const sourceLabel = asString(vals['来源']) || '手动/代理探索'
-      const sourceUrl = asString(vals['来源链接']) || undefined
-      const state = parseFishState(vals['状态'])
-      const rarity = asRarity(vals['稀有度'])
-      const weight = Math.max(0.5, Number(asNumber(vals['斤两'], 1).toFixed(2)))
-      const version = Math.max(1, Math.round(asNumber(vals['版本'], 1)))
-      const corroborationCount = Math.max(1, Math.round(asNumber(vals['佐证数'], 1)))
-      const species = asString(vals['鱼种']) || '痛点鱼'
-      const parentFishPath = asString(vals['父鱼']) || undefined
-      const releaseReason = asString(vals['放生原因']) || undefined
-      const fedDownstreamCount = Math.max(0, Math.round(asNumber(vals['投喂次数'], 0)))
-      const exportedCount = Math.max(0, Math.round(asNumber(vals['导出次数'], 0)))
-      const hasUnreadUpdate = Boolean(vals['未读更新'])
-
-      // 解析归属钓手：优先读取 #鱼获 标签字段，其次自动回退到 BIU 原生 createdBy.sessionId（兼容已钓上来的历史鱼获！）
-      const createdBy =
-        row.createdBy && typeof row.createdBy === 'object'
-          ? (row.createdBy as { kind?: unknown; sessionId?: unknown; name?: unknown })
-          : null
-      const creatorSessionId = createdBy?.kind === 'agent' ? asString(createdBy.sessionId) : ''
-      const creatorName = createdBy?.kind === 'agent' ? asString(createdBy.name) : ''
-
-      let anglerId = asString(vals['钓手ID']) || undefined
-      let agentId = asString(vals['Agent']) || creatorSessionId || undefined
-      let anglerName = asString(vals['钓手']) || undefined
-
-      const matchedAngler =
-        (anglerId ? pondAnglers.find((a) => a.id === anglerId) : undefined) ??
-        (agentId ? pondAnglers.find((a) => a.agentId && a.agentId === agentId) : undefined) ??
-        (anglerName ? pondAnglers.find((a) => a.name === anglerName) : undefined)
-      if (matchedAngler) {
-        anglerId = matchedAngler.id
-        anglerName = matchedAngler.name
-        if (!agentId && matchedAngler.agentId) agentId = matchedAngler.agentId
-      } else if (!anglerName && creatorName) {
-        anglerName = creatorName
-      }
-
-      const evidences = includeContent
-        ? this.extractEvidencesFromMarkdown(content, sourceLabel, sourceUrl)
-        : []
-      const payload = includeContent
-        ? this.extractPayloadFromMarkdown(content)
-        : {}
-
-      const caughtAt = asNumber(row.createdAt, Date.now())
-      const updatedAt = asNumber(row.updatedAt, caughtAt)
-
-      results.push({
-        id: recordId,
-        path,
-        collection,
-        recordId,
-        pondId,
-        title,
-        summary,
-        content,
-        species,
-        rarity,
-        weight,
-        state,
-        version,
-        corroborationCount,
-        sourceLabel,
-        sourceUrl,
-        anglerId,
-        anglerName,
-        agentId,
-        parentFishPath,
-        releaseReason,
-        hasUnreadUpdate,
-        fedDownstreamCount,
-        exportedCount,
-        evidences,
-        payload,
-        caughtAt,
-        updatedAt,
-      })
+      candidates.push({ row, recordId, vals: tagPayload.values[tagId] ?? {} })
     }
+
+    const results = await mapWithConcurrency(
+      candidates,
+      FISH_CONTENT_CONCURRENCY,
+      async ({ row, recordId, vals }): Promise<FishRecordView> => {
+        const path = `${collection}/${recordId}`
+        let content = ''
+        let cachedEntry: CachedPageContentEntry | null = null
+        if (includeContent) {
+          const read = await this.readCachedPageContent(db, path, row, wsKey)
+          content = read.content
+          cachedEntry = read.entry
+        }
+
+        const parentId = asString(row.parentId)
+        const refIslandId = asString(vals['所属小岛'])
+        const pondId =
+          (parentId && pondIdSet.has(parentId) ? parentId : '') ||
+          (refIslandId && pondIdSet.has(refIslandId) ? refIslandId : '') ||
+          defaultPondId
+        const pond = pondById.get(pondId)
+        const pondAnglers = pond ? getPondAnglers(pond) : []
+        const title = asString(row.title) || '未命名鱼获'
+        const summary =
+          asString(vals['摘要']) ||
+          (includeContent
+            ? content.split('\n').find((l) => l.trim() && !l.startsWith('#') && !l.startsWith('>'))?.trim() || ''
+            : '')
+        const sourceLabel = asString(vals['来源']) || '手动/代理探索'
+        const sourceUrl = asString(vals['来源链接']) || undefined
+        const state = parseFishState(vals['状态'])
+        const rarity = asRarity(vals['稀有度'])
+        const weight = Math.max(0.5, Number(asNumber(vals['斤两'], 1).toFixed(2)))
+        const version = Math.max(1, Math.round(asNumber(vals['版本'], 1)))
+        const corroborationCount = Math.max(1, Math.round(asNumber(vals['佐证数'], 1)))
+        const species = asString(vals['鱼种']) || '痛点鱼'
+        const parentFishPath = asString(vals['父鱼']) || undefined
+        const releaseReason = asString(vals['放生原因']) || undefined
+        const fedDownstreamCount = Math.max(0, Math.round(asNumber(vals['投喂次数'], 0)))
+        const exportedCount = Math.max(0, Math.round(asNumber(vals['导出次数'], 0)))
+        const hasUnreadUpdate = Boolean(vals['未读更新'])
+
+        // 解析归属钓手：优先读取 #鱼获 标签字段，其次自动回退到 BIU 原生 createdBy.sessionId（兼容已钓上来的历史鱼获！）
+        const createdBy =
+          row.createdBy && typeof row.createdBy === 'object'
+            ? (row.createdBy as { kind?: unknown; sessionId?: unknown; name?: unknown })
+            : null
+        const creatorSessionId = createdBy?.kind === 'agent' ? asString(createdBy.sessionId) : ''
+        const creatorName = createdBy?.kind === 'agent' ? asString(createdBy.name) : ''
+
+        let anglerId = asString(vals['钓手ID']) || undefined
+        let agentId = asString(vals['Agent']) || creatorSessionId || undefined
+        let anglerName = asString(vals['钓手']) || undefined
+
+        const matchedAngler =
+          (anglerId ? pondAnglers.find((a) => a.id === anglerId) : undefined) ??
+          (agentId ? pondAnglers.find((a) => a.agentId && a.agentId === agentId) : undefined) ??
+          (anglerName ? pondAnglers.find((a) => a.name === anglerName) : undefined)
+        if (matchedAngler) {
+          anglerId = matchedAngler.id
+          anglerName = matchedAngler.name
+          if (!agentId && matchedAngler.agentId) agentId = matchedAngler.agentId
+        } else if (!anglerName && creatorName) {
+          anglerName = creatorName
+        }
+
+        let evidences: FishEvidenceItem[] = []
+        let payload: Record<string, string> = {}
+        if (includeContent) {
+          const reusable =
+            cachedEntry?.parsedFish &&
+            cachedEntry.parsedFish.sourceLabel === sourceLabel &&
+            cachedEntry.parsedFish.sourceUrl === sourceUrl
+              ? cachedEntry.parsedFish
+              : null
+          if (reusable) {
+            evidences = reusable.evidences.map((ev) => ({ ...ev }))
+            payload = { ...reusable.payload }
+          } else {
+            evidences = this.extractEvidencesFromMarkdown(content, sourceLabel, sourceUrl)
+            payload = this.extractPayloadFromMarkdown(content)
+            if (cachedEntry) {
+              cachedEntry.parsedFish = {
+                sourceLabel,
+                sourceUrl,
+                evidences: evidences.map((ev) => ({ ...ev })),
+                payload: { ...payload },
+              }
+            }
+          }
+        }
+
+        const caughtAt = asNumber(row.createdAt, Date.now())
+        const updatedAt = asNumber(row.updatedAt, caughtAt)
+
+        return {
+          id: recordId,
+          path,
+          collection,
+          recordId,
+          pondId,
+          title,
+          summary,
+          content,
+          species,
+          rarity,
+          weight,
+          state,
+          version,
+          corroborationCount,
+          sourceLabel,
+          sourceUrl,
+          anglerId,
+          anglerName,
+          agentId,
+          parentFishPath,
+          releaseReason,
+          hasUnreadUpdate,
+          fedDownstreamCount,
+          exportedCount,
+          evidences,
+          payload,
+          caughtAt,
+          updatedAt,
+        }
+      },
+    )
 
     results.sort((a, b) => b.updatedAt - a.updatedAt)
     return results
@@ -901,7 +1048,7 @@ export class AgentPondOrchestrator {
     let snapshotVersion = rt.autoCastVersion
     const now = Date.now()
 
-    let loaded = await loadPondConfig(ctx.database)
+    let loaded = await loadPondConfig(ctx.database, '/pages', { wsId })
     if ((!loaded.islandTagId || !loaded.fishTagId || !loaded.hasIslands) && opts?.autoBootstrap !== false) {
       const booted = await this.bootstrap(ctx, wsId)
       snapshotVersion = rt.autoCastVersion
@@ -928,6 +1075,7 @@ export class AgentPondOrchestrator {
       this.scanFishRecords(ctx.database, config, {
         rows: loaded.pageRows,
         includeContent: opts?.includeFishContent !== false,
+        wsId,
       }),
       boundAgentIds.length > 0
         ? this.probeBoundAgentsProgress(ctx.database, boundAgentIds)
@@ -1328,7 +1476,12 @@ export class AgentPondOrchestrator {
       : cleaned
   }
 
-  private async readIslandBriefing(db: DatabaseLike, pond: PondConfig, collection = '/pages'): Promise<string | null> {
+  private async readIslandBriefing(
+    db: DatabaseLike,
+    pond: PondConfig,
+    collection = '/pages',
+    wsId = 'local',
+  ): Promise<string | null> {
     const pagePath = pond.pagePath || `${collection}/${pond.id}`
     try {
       let record: DbRecordLike | undefined
@@ -1338,7 +1491,7 @@ export class AgentPondOrchestrator {
       } catch {
         record = undefined
       }
-      const raw = await this.readPageContent(db, pagePath, record)
+      const { content: raw } = await this.readCachedPageContent(db, pagePath, record, this.wsKey(wsId))
       return this.extractIslandBriefing(raw, pond)
     } catch {
       return null
@@ -1760,6 +1913,7 @@ export class AgentPondOrchestrator {
         ctx.database,
         pond,
         state.config.defaultCollection || '/pages',
+        key,
       )
       const existingPondFish = state.fish.filter(
         (f) => f.pondId === pond.id && f.state !== 'released' && f.state !== 'archived',
@@ -1948,7 +2102,7 @@ export class AgentPondOrchestrator {
         }
       }
       if (!pond && input.targetFishPath) {
-        allFishCache = await this.scanFishRecords(ctx.database, config)
+        allFishCache = await this.scanFishRecords(ctx.database, config, { wsId: key })
         const tf = allFishCache.find((f) => f.path === input.targetFishPath)
         if (tf) pond = config.ponds.find((p) => p.id === tf.pondId)
       }
@@ -1969,7 +2123,7 @@ export class AgentPondOrchestrator {
     const summary = input.summary.trim()
     if (!title) return { ok: false, outcome: 'error', message: '鱼获标题不能为空' }
 
-    const allFish = allFishCache ?? (await this.scanFishRecords(ctx.database, config))
+    const allFish = allFishCache ?? (await this.scanFishRecords(ctx.database, config, { wsId: key }))
     const pondFish = allFish.filter((f) => f.pondId === pond.id)
     const sourceTitle = (input.sourceTitle ?? '').trim() || '钓手探索'
     const sourceUrl = (input.sourceUrl ?? '').trim() || undefined
@@ -2986,6 +3140,12 @@ export class AgentPondOrchestrator {
 
   onDatabaseChange(ctx: PondHostContext, changedPath?: string) {
     if (!changedPath || changedPath.startsWith('/pages') || changedPath.startsWith('/tags') || changedPath.startsWith('/agents')) {
+      if (!changedPath || changedPath.startsWith('/pages')) {
+        this.invalidatePageContentCache(ctx.database, changedPath)
+      }
+      if (!changedPath || changedPath.startsWith('/pages') || changedPath.startsWith('/tags')) {
+        invalidatePondConfigCache(ctx.database, changedPath)
+      }
       this.invalidateAutoCastCache()
       const now = Date.now()
       if (now - this.lastDbBroadcastAt < 280) return
@@ -2999,6 +3159,8 @@ export class AgentPondOrchestrator {
       clearTimeout(timer)
     }
     this.deferredCancelTimers.clear()
+    this.invalidatePageContentCache()
+    invalidatePondConfigCache()
     this.workspaces.clear()
   }
 }

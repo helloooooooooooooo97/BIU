@@ -21,6 +21,7 @@ function setup() {
   let sqlWrites = 0
   const execLog: string[] = []
   const preparedSqls: string[] = []
+  const executedSqls: string[] = []
   const countedDb = new Proxy(rawDb, {
     get(target, prop, receiver) {
       if (prop === 'exec') {
@@ -38,6 +39,7 @@ function setup() {
               if (sProp === 'get' || sProp === 'all' || sProp === 'run') {
                 return (...args: unknown[]) => {
                   sqlExecs += 1
+                  executedSqls.push(sql)
                   if (sProp === 'run') sqlWrites += 1
                   return (sTarget[sProp] as (...a: unknown[]) => unknown)(...args)
                 }
@@ -61,11 +63,13 @@ function setup() {
       sqlWrites = 0
       execLog.length = 0
       preparedSqls.length = 0
+      executedSqls.length = 0
     },
     getSqlCount: () => sqlExecs,
     getSqlWrites: () => sqlWrites,
     getExecLog: () => execLog,
     getPreparedSqls: () => preparedSqls,
+    getExecutedSqls: () => executedSqls,
   }
 }
 
@@ -650,4 +654,202 @@ test('all CollabStore caches track hits and misses accurately in get*CacheStats(
     assert.ok(stat.misses >= 1, `${name}.misses expected >= 1, got ${stat.misses}`)
     assert.ok(stat.size <= stat.maxSize, `${name}.size must not exceed maxSize`)
   }
+})
+
+test('AuthorizationService membershipCache and policyCache eliminate non-scan workspace_members & resource_policies N+1 and invalidate on every mutation', () => {
+  const { collab, resetSqlCount, getExecutedSqls } = setup()
+  const ada = collab.register('Ada', 1_000, 'secret123', 'ada-authz-cache@example.com')
+  const bob = collab.register('Bob', 1_000, 'secret123', 'bob-authz-cache@example.com')
+  const ext = collab.register('Ext', 1_000, 'secret123', 'ext-authz-cache@example.com')
+  const wsA = collab.createWorkspace(ada.id, 'Authz Space A')
+  const wsB = collab.createWorkspace(ada.id, 'Authz Space B')
+  collab.addMember(ada.id, wsA.id, bob.id)
+
+  const auth = collab.authorization
+  const actor = (accountId: string, workspaceId = wsA.id) => ({
+    type: 'account' as const,
+    accountId,
+    workspaceId,
+  })
+  const page = (recordId: string, workspaceId = wsA.id) => ({
+    type: 'record' as const,
+    workspaceId,
+    collection: '/pages',
+    recordId,
+  })
+
+  for (let i = 0; i < 40; i += 1) {
+    auth.attach(actor(ada.id, wsA.id), page(`p_${i}`, wsA.id), { accessMode: i % 2 === 0 ? 'members' : 'private' })
+  }
+  auth.attach(actor(ada.id, wsB.id), page('p_wsb', wsB.id), { accessMode: 'members' })
+
+  // Cold fill outside preloadCollection (no active CollectionScan)
+  collab.clearCaches()
+  for (let i = 0; i < 40; i += 1) {
+    assert.equal(auth.authorize(actor(bob.id, wsA.id), 'resource:read', page(`p_${i}`, wsA.id)).allowed, i % 2 === 0)
+  }
+  // Negative policy lookup (unattached record) is also cached
+  assert.equal(auth.effectiveAccessMode(page('p_unattached', wsA.id)), 'private')
+  assert.equal(auth.authorize(actor(ada.id, wsB.id), 'resource:read', page('p_wsb', wsB.id)).allowed, true)
+
+  // Warm 200 non-scan authorization checks execute ZERO workspace_members / resource_policies SQL queries
+  resetSqlCount()
+  for (let round = 0; round < 5; round += 1) {
+    for (let i = 0; i < 40; i += 1) {
+      assert.equal(auth.authorize(actor(bob.id, wsA.id), 'resource:read', page(`p_${i}`, wsA.id)).allowed, i % 2 === 0)
+    }
+    assert.equal(auth.membershipKind(bob.id, wsA.id), 'member')
+    assert.equal(auth.effectiveAccessMode(page('p_unattached', wsA.id)), 'private')
+  }
+  assert.equal(
+    getExecutedSqls().some((sql) => sql.includes('workspace_members') || sql.includes('resource_policies')),
+    false,
+    'warm AuthorizationService checks must not hit workspace_members or resource_policies SQL',
+  )
+  assert.ok(collab.getAuthzMembershipCacheStats().hits >= 200)
+  assert.ok(collab.getAuthzPolicyCacheStats().hits >= 200)
+
+  // 1. setAccessMode invalidates policyCache immediately
+  auth.setAccessMode(actor(ada.id, wsA.id), page('p_1', wsA.id), 'members', 'viewer')
+  assert.equal(auth.authorize(actor(bob.id, wsA.id), 'resource:read', page('p_1', wsA.id)).allowed, true)
+  assert.equal(auth.authorize(actor(bob.id, wsA.id), 'resource:update', page('p_1', wsA.id)).allowed, false)
+
+  // 2. Attaching a previously-negative record invalidates negative policyCache entry immediately
+  auth.attach(actor(ada.id, wsA.id), page('p_unattached', wsA.id), { accessMode: 'members' })
+  assert.equal(auth.effectiveAccessMode(page('p_unattached', wsA.id)), 'members')
+
+  // 3. Member role changes, external share, and member removal invalidate membershipCache immediately
+  collab.updateMemberRole(ada.id, wsA.id, bob.id, 'viewer')
+  assert.equal(auth.authorize(actor(bob.id, wsA.id), 'resource:update', page('p_0', wsA.id)).allowed, false)
+
+  assert.equal(auth.authorize(actor(ext.id, wsA.id), 'resource:read', page('p_0', wsA.id)).allowed, false)
+  runWithAccount(ada.id, () =>
+    runWithRequestWorkspace(wsA.id, () => {
+      collab.shareWithEmail(ada.id, '/pages', 'p_3', ext.email, 'viewer', 'external')
+    }),
+  )
+  assert.equal(auth.membershipKind(ext.id, wsA.id), 'external')
+  assert.equal(auth.authorize(actor(ext.id, wsA.id), 'resource:read', page('p_3', wsA.id)).allowed, true)
+
+  // 4. Scoped workspace invalidation on wsA preserves wsB policy & membership caches
+  auth.invalidateWorkspace(wsA.id)
+  resetSqlCount()
+  assert.equal(auth.authorize(actor(ada.id, wsB.id), 'resource:read', page('p_wsb', wsB.id)).allowed, true)
+  assert.equal(
+    getExecutedSqls().some((sql) => sql.includes('workspace_members') || sql.includes('resource_policies')),
+    false,
+    'wsB AuthorizationService caches must remain warm when wsA is invalidated',
+  )
+})
+
+test('PluginStore caches plugin_public_releases and plugin_user_installs to eliminate /plugins list N+1 and invalidates on mutations', () => {
+  const { collab, resetSqlCount, getExecutedSqls } = setup()
+  const ada = collab.register('Ada', 1_000, 'secret123', 'ada-plugins@example.com')
+  const reviewer = collab.register('Reviewer', 1_000, 'secret123', 'rev-plugins@example.com')
+  const ws = collab.createWorkspace(ada.id, 'Plugin Perf Space')
+
+  // Seed 2 approved public plugins + 3 user installs
+  const sub1 = collab.submitPublicPlugin(
+    {
+      pluginId: 'pub-alpha',
+      versionHash: 'abcdef123456',
+      versionLabel: '1.0.0',
+      workspaceId: ws.id,
+      submittedBy: ada.id,
+      manifest: { id: 'pub-alpha', version: '1.0.0' },
+    },
+    1_100,
+  )
+  collab.reviewPublicPluginSubmission(sub1.id, { approve: true, reviewerId: reviewer.id }, 1_200)
+  const sub2 = collab.submitPublicPlugin(
+    {
+      pluginId: 'pub-beta',
+      versionHash: '123456abcdef',
+      versionLabel: '2.0.0',
+      workspaceId: ws.id,
+      submittedBy: ada.id,
+      manifest: { id: 'pub-beta', version: '2.0.0' },
+    },
+    1_300,
+  )
+  collab.reviewPublicPluginSubmission(sub2.id, { approve: true, reviewerId: reviewer.id }, 1_400)
+
+  for (const pid of ['inst-one', 'inst-two', 'pub-alpha']) {
+    collab.setUserPluginInstall(
+      ada.id,
+      ws.id,
+      pid,
+      { versionHash: 'abcdef123456', versionLabel: '1.0.0', manifest: { id: pid }, enabled: true },
+      1_500,
+    )
+  }
+
+  // Simulate cold boot before /api/db/list & /api/db/grouped-list on /plugins
+  collab.clearCaches()
+  resetSqlCount()
+
+  const pluginIds = [
+    'pub-alpha',
+    'pub-beta',
+    'inst-one',
+    'inst-two',
+    ...Array.from({ length: 36 }, (_, idx) => `local-plugin-${idx}`),
+  ]
+  // Simulate 86x listPublicPluginReleases + 62x isPublicPlugin + 74x user install checks
+  for (let round = 0; round < 2; round += 1) {
+    for (const pid of pluginIds) {
+      const releases = collab.listPublicPluginReleases(pid)
+      if (pid === 'pub-alpha') {
+        assert.equal(releases.length, 1)
+        // Defensive copy check
+        releases[0]!.manifest.corrupted = true
+      }
+      assert.equal(collab.isPublicPlugin(pid), pid === 'pub-alpha' || pid === 'pub-beta')
+      const install = collab.getUserPluginInstall(ada.id, ws.id, pid)
+      if (pid === 'inst-one') {
+        assert.equal(install?.enabled, true)
+        install!.manifest.corrupted = true
+      }
+      assert.equal(
+        collab.hasUserPluginInstall(ada.id, ws.id, pid),
+        pid === 'inst-one' || pid === 'inst-two' || pid === 'pub-alpha',
+      )
+    }
+  }
+
+  const releaseQueries = getExecutedSqls().filter((s) => s.includes('FROM plugin_public_releases')).length
+  const installQueries = getExecutedSqls().filter((s) => s.includes('FROM plugin_user_installs')).length
+  assert.equal(releaseQueries, 1, '160+ public release checks must collapse into 1 SQL query')
+  assert.equal(installQueries, 1, '160+ user install checks for tenant must collapse into 1 SQL query')
+  assert.equal(collab.listPublicPluginReleases('pub-alpha')[0]?.manifest.corrupted, undefined)
+  assert.equal(collab.getUserPluginInstall(ada.id, ws.id, 'inst-one')?.manifest.corrupted, undefined)
+
+  // Warm repeat executes ZERO SQL queries
+  resetSqlCount()
+  for (const pid of pluginIds) {
+    collab.listPublicPluginReleases(pid)
+    collab.isPublicPlugin(pid)
+    collab.hasUserPluginInstall(ada.id, ws.id, pid)
+    collab.pinnedPluginVersion(ada.id, ws.id, pid)
+  }
+  assert.equal(
+    getExecutedSqls().some((s) => s.includes('plugin_public_releases') || s.includes('plugin_user_installs')),
+    false,
+  )
+
+  // Mutations invalidate accurately: disable/uninstall/revoke/takedown
+  collab.setUserPluginInstallEnabled(ada.id, ws.id, 'inst-one', false, 2_000)
+  assert.equal(collab.getUserPluginInstall(ada.id, ws.id, 'inst-one')?.enabled, false)
+
+  collab.removeUserPluginInstall(ada.id, ws.id, 'inst-two')
+  assert.equal(collab.hasUserPluginInstall(ada.id, ws.id, 'inst-two'), false)
+
+  collab.revokePublicPlugin('pub-beta', undefined, reviewer.id, 2_100)
+  assert.equal(collab.isPublicPlugin('pub-beta'), false)
+  assert.equal(collab.listPublicPluginReleases('pub-beta').length, 0)
+
+  collab.setPluginTakedown('pub-alpha', true, { reason: 'audit', byAccountId: reviewer.id, now: 2_200 })
+  assert.equal(collab.isPublicPlugin('pub-alpha'), false)
+  assert.equal(collab.hasUserPluginInstall(ada.id, ws.id, 'pub-alpha'), false)
+  assert.equal(collab.getUserPluginInstall(ada.id, ws.id, 'pub-alpha')?.enabled, false)
 })

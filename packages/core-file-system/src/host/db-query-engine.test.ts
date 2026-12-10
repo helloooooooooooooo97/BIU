@@ -161,3 +161,118 @@ test('B4: concurrent list/scan/match queries across different workspaces never c
     await ctx.fiber.dispose()
   }
 })
+
+test('matchCollectionRows and visibleSortedCollectionRowsNow preload CollectionScan before spec.list runs permission checks', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'biu-preload-before-scan-'))
+  dirs.push(dir)
+  const rawDb = openAndMigrateBiu(join(dir, 'biu.sqlite'))
+  const preparedSqls: string[] = []
+  const trackedDb = new Proxy(rawDb, {
+    get(target, prop, receiver) {
+      if (prop === 'prepare') {
+        return (sql: string) => {
+          const stmt = target.prepare(sql)
+          return new Proxy(stmt, {
+            get(sTarget, sProp, sReceiver) {
+              if (sProp === 'get' || sProp === 'all' || sProp === 'run') {
+                return (...args: unknown[]) => {
+                  preparedSqls.push(sql)
+                  return (sTarget[sProp] as (...a: unknown[]) => unknown)(...args)
+                }
+              }
+              const val = Reflect.get(sTarget, sProp, sReceiver)
+              return typeof val === 'function' ? val.bind(sTarget) : val
+            },
+          })
+        }
+      }
+      const val = Reflect.get(target, prop, receiver)
+      return typeof val === 'function' ? val.bind(target) : val
+    },
+  })
+
+  const ctx = new Context()
+  const db = new DatabaseService(ctx)
+  db.tags.open(':memory:')
+  const collab = new CollabStore(trackedDb)
+
+  class AccountBridge extends Service {
+    store = collab
+    authorization = collab.authorization
+    workspaceLocation = () => 'cloud' as const
+    constructor(inner: Context) {
+      super(inner, 'account')
+    }
+  }
+  await ctx.plugin(AccountBridge)
+
+  const alice = collab.register('Alice', Date.now(), 'pass1234', 'alice-scan@example.com')
+  const ws = collab.createWorkspace(alice.id, 'Scan Preload Space')
+  collab.setActive(alice.id, ws.id)
+
+  const agentRows: DbRecord[] = Array.from({ length: 30 }, (_, idx) => ({
+    id: `ag_${idx}`,
+    title: `Agent ${idx}`,
+  }))
+  for (const row of agentRows) {
+    collab.attachAs(ws.id, '/agents', String(row.id), alice.id, { accessMode: 'private' })
+  }
+
+  // Simulate /agents spec.list() which checks authorization.authorize() for each row during scanCollectionRows
+  const agentsSpec: CollectionSpec = {
+    id: 'agents',
+    path: '/agents',
+    label: '代理',
+    schema: {
+      labelField: 'title',
+      fields: {
+        ...REQUIRED_RECORD_FIELDS,
+        title: { type: 'string', writable: true },
+      },
+    },
+    records: { create: false, update: false, delete: false },
+    list: async () => {
+      const actor = collab.authorization.currentActor()
+      return agentRows.filter((row) =>
+        actor
+          ? collab.authorization.authorize(actor, 'resource:read', {
+              type: 'record',
+              workspaceId: actor.workspaceId,
+              collection: '/agents',
+              recordId: String(row.id),
+            }).allowed
+          : true,
+      )
+    },
+    get: (id) => agentRows.find((r) => r.id === id) ?? null,
+  }
+  db.register(agentsSpec)
+
+  try {
+    const queryEngine = (db as unknown as {
+      queryEngine: {
+        matchCollectionRows: (
+          spec: CollectionSpec,
+          query: { q?: string; trash?: boolean },
+          filter: Record<string, unknown> | undefined,
+          q: string,
+        ) => Promise<DbRecord[]>
+      }
+    }).queryEngine
+
+    collab.clearCaches()
+    preparedSqls.length = 0
+
+    const matched = await runWithAccount(alice.id, () =>
+      runWithRequestWorkspace(ws.id, () => queryEngine.matchCollectionRows(agentsSpec, { q: '', trash: false }, undefined, '')),
+    )
+    assert.equal(matched.length, 30)
+
+    const singlePolicyLookups = preparedSqls.filter(
+      (sql) => sql.includes('FROM resource_policies') && sql.includes('AND record_id = ?'),
+    ).length
+    assert.equal(singlePolicyLookups, 0, 'scanCollectionRows must execute with active CollectionScan and 0 single-row policy SQLs')
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})

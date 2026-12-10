@@ -557,4 +557,67 @@ describe('Cache hit/miss telemetry & automated diagnostics insights', () => {
     assert.match(rumInsight.detail, /\/assets\/app\.js#renderTree/)
     assert.match(rumInsight.detail, /\/api\/account\/workspaces/)
   })
+
+  test('suppresses false-positive low-cache-hit-rate on cold-filled caches (hits=0, misses<=size) and suppresses steady-state LRU saturation noise while keeping real churn warnings', async () => {
+    const ctx = new Context()
+    const obs = new ObservabilityService(ctx)
+    try {
+      // 1. Desktop cold boot static asset cache: 125 unique immutable assets fetched once (hits=0, misses=125, size=125)
+      // plus steady-state LRU sessions.cache at capacity with high hit rate (size=128/128, hits=600, misses=140)
+      const unsubStatic = obs.registerCacheStat('http.staticCompressCache', () => ({
+        size: 125,
+        maxSize: 512,
+        hits: 0,
+        misses: 125,
+      }))
+      const unsubSessions = obs.registerCacheStat('sessions.cache', () => ({
+        size: 128,
+        maxSize: 128,
+        hits: 600,
+        misses: 140,
+      }))
+
+      const healthySnap = obs.getDiagnostics('15m')
+      assert.equal(
+        (healthySnap.diagnosticsInsights ?? []).some((i) => i.id === 'low-cache-hit-rate'),
+        false,
+        'purely cold-filled http.staticCompressCache must NOT trigger low-cache-hit-rate',
+      )
+      assert.equal(
+        (healthySnap.diagnosticsInsights ?? []).some((i) => i.id === 'cache-near-capacity'),
+        false,
+        'high-hit-rate LRU sessions.cache at maxSize must NOT trigger cache-near-capacity churn warning',
+      )
+      assert.equal(
+        healthySnap.healthReasons.some((r) => r.includes('sessions.cache near capacity')),
+        false,
+        'high-hit-rate LRU sessions.cache at maxSize must NOT degrade server health',
+      )
+
+      unsubSessions()
+
+      // 2. Genuinely churning full cache (size=128/128, misses > size, hitRate < 0.5) DOES degrade health & emit insight
+      const unsubChurning = obs.registerCacheStat('sessions.cache', () => ({
+        size: 128,
+        maxSize: 128,
+        hits: 60,
+        misses: 180,
+      }))
+      const churnSnap = obs.getDiagnostics('15m')
+      assert.equal(churnSnap.health, 'degraded')
+      assert.equal(
+        churnSnap.healthReasons.some((r) => r.includes('Cache sessions.cache near capacity (128/128)')),
+        true,
+      )
+      assert.equal(
+        churnSnap.diagnosticsInsights?.some((i) => i.id === 'cache-near-capacity' && i.title.includes('sessions.cache')),
+        true,
+      )
+
+      unsubChurning()
+      unsubStatic()
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
 })
