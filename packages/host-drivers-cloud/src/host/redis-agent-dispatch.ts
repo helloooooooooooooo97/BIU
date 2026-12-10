@@ -3,7 +3,7 @@ import type { Redis, RedisOptions } from 'ioredis'
 import { Service, type Context } from 'cordis'
 import { resolveHostProfile } from '@biu/host-runtime/runtime'
 import { runWithAccount, runWithPromptLocale, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
-import { getAgentsPort, type AgentDispatchPort } from '@biu/host-runtime/ports'
+import { getAgentsPort, getObservabilityPort, type AgentDispatchPort, type ObservabilityPort } from '@biu/host-runtime/ports'
 import { RELEASE_LOCK_LUA, openRedisClient } from './redis-realtime.ts'
 
 const DEFAULT_DISPATCH_TIMEOUT_MS = 10 * 60 * 1000
@@ -87,6 +87,12 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
 
   private disposed = false
   private activeJobs = 0
+  private cmdConnected = false
+  private subConnected = false
+  private popConnected = false
+  private enqueuedCount = 0
+  private dequeuedCount = 0
+  private errorCount = 0
   private slotWaiters: Array<() => void> = []
   private pendingDispatches = new Map<string, (err: Error) => void>()
   private replyHandlers = new Map<string, (raw: string) => void>()
@@ -117,7 +123,10 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
 
     const logger = ctx.logger('driver-agent-dispatch-redis')
     const onError = (err: Error) => {
-      if (!this.disposed) logger.warn(`redis connection error: ${err.message}`)
+      if (!this.disposed) {
+        this.errorCount += 1
+        logger.warn(`redis connection error: ${err.message}`)
+      }
     }
     const baseOpts: RedisOptions = {
       connectTimeout: Math.max(250, config?.connectTimeoutMs ?? 5_000),
@@ -140,6 +149,29 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
         )
       : null
 
+    const trackConnection = (client: Redis, setConnected: (connected: boolean) => void) => {
+      client.on('connect', () => {
+        if (!this.disposed) setConnected(true)
+      })
+      client.on('ready', () => {
+        if (!this.disposed) setConnected(true)
+      })
+      client.on('reconnecting', () => setConnected(false))
+      client.on('close', () => setConnected(false))
+      client.on('end', () => setConnected(false))
+    }
+    trackConnection(this.cmd, (connected) => {
+      this.cmdConnected = connected
+    })
+    trackConnection(this.sub, (connected) => {
+      this.subConnected = connected
+    })
+    if (this.pop) {
+      trackConnection(this.pop, (connected) => {
+        this.popConnected = connected
+      })
+    }
+
     this.sub.on('message', (channel: string, raw: string) => {
       if (this.disposed) return
       if (channel === this.cancelChannel()) {
@@ -158,6 +190,64 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
         this.disposeDriver()
       }
     }, 'driver-agent-dispatch-redis.lifecycle')
+
+    let attachedObs: ObservabilityPort | undefined
+    let detachObs: (() => void) | undefined
+    const bindObs = (obs: ObservabilityPort | undefined) => {
+      if (!obs || obs === attachedObs) return
+      detachObs?.()
+      attachedObs = obs
+      detachObs = obs.registerGauge('redisDispatch', () => this.getGaugeStats())
+    }
+    ctx.effect(() => {
+      bindObs(getObservabilityPort(ctx))
+      return () => {
+        detachObs?.()
+        detachObs = undefined
+        attachedObs = undefined
+      }
+    }, 'driver-agent-dispatch-redis.observability')
+    ctx.inject(['observability'], (obsCtx) => {
+      const obs = getObservabilityPort(obsCtx)
+      bindObs(obs)
+      return () => {
+        if (attachedObs === obs) {
+          detachObs?.()
+          detachObs = undefined
+          attachedObs = undefined
+        }
+      }
+    })
+  }
+
+  private isClientConnected(client: Redis, flag: boolean): boolean {
+    if (this.disposed) return false
+    const st = (client as unknown as { status?: string }).status
+    if (st === 'ready' || st === 'connect') return true
+    if (st === 'close' || st === 'end' || st === 'reconnecting') return false
+    return flag
+  }
+
+  getGaugeStats(): {
+    connected: number
+    enqueued: number
+    dequeued: number
+    errors: number
+    activeWorkers: number
+  } {
+    const connected =
+      this.isClientConnected(this.cmd, this.cmdConnected) ||
+      this.isClientConnected(this.sub, this.subConnected) ||
+      (this.pop ? this.isClientConnected(this.pop, this.popConnected) : false)
+        ? 1
+        : 0
+    return {
+      connected,
+      enqueued: this.enqueuedCount,
+      dequeued: this.dequeuedCount,
+      errors: this.errorCount,
+      activeWorkers: this.activeJobs,
+    }
   }
 
   private queueKey() {
@@ -252,7 +342,11 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
     try {
       await this.sub.subscribe(replyCh)
       await this.cmd.lpush(this.queueKey(), JSON.stringify(job))
+      this.enqueuedCount += 1
       return await resultPromise
+    } catch (error) {
+      this.errorCount += 1
+      throw error
     } finally {
       if (timer) clearTimeout(timer)
       this.pendingDispatches.delete(jobId)
@@ -298,6 +392,7 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
         popped = await this.pop.brpop(this.queueKey(), this.brpopTimeoutSec)
       } catch (error) {
         if (this.disposed) break
+        this.errorCount += 1
         logger.warn(`worker BRPOP failed: ${error instanceof Error ? error.message : String(error)}`)
         await sleep(200)
         continue
@@ -309,11 +404,13 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
       try {
         job = JSON.parse(popped[1]) as DispatchJobPayload
       } catch {
+        this.errorCount += 1
         logger.warn('worker skipped malformed dispatch job payload')
         continue
       }
       if (!job?.jobId || !job?.sessionId) continue
 
+      this.dequeuedCount += 1
       this.activeJobs += 1
       void this.processJob(job).finally(() => this.releaseSlot())
     }
@@ -409,6 +506,7 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
     try {
       lockAcquired = await this.acquireSessionLock(job.sessionId, job.jobId)
       if (!lockAcquired) {
+        this.errorCount += 1
         await this.publishReply(replyCh, {
           ok: false,
           error: `could not acquire distributed session lock for ${job.sessionId}`,
@@ -427,6 +525,7 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
       })
       await this.publishReply(replyCh, { ok: true, result })
     } catch (error) {
+      this.errorCount += 1
       await this.publishReply(replyCh, { ok: false, error: error instanceof Error ? error.message : String(error) })
     } finally {
       this.activeSessions.delete(job.sessionId)
@@ -486,6 +585,9 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
   private disposeDriver(): void {
     if (this.disposed) return
     this.disposed = true
+    this.cmdConnected = false
+    this.subConnected = false
+    this.popConnected = false
     for (const wake of this.slotWaiters.splice(0)) wake()
     const err = new Error('RedisAgentDispatchDriver disposed')
     for (const reject of this.pendingDispatches.values()) reject(err)

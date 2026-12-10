@@ -5,7 +5,8 @@ import { join } from 'node:path'
 import { Context } from 'cordis'
 import type { Pool, PoolClient, QueryResult } from 'pg'
 import { test } from 'vitest'
-import { getSqlDriverPort } from '@biu/host-runtime/ports'
+import { getSqlDriverPort, type SqlMetricEvent } from '@biu/host-runtime/ports'
+import { getSqliteObserver, setSqliteObserver } from './sqlite-pool.ts'
 import * as sqlDriverPlugin from './sql-driver.ts'
 import {
   PG_SCHEMA_DDL,
@@ -376,6 +377,109 @@ test('PostgresSqlDriver healthCheck reports errors and schema init retries after
   await assert.rejects(() => driver.query('SELECT 1'), /transient startup error/)
   const rows = await driver.query<{ ok: number }>('SELECT 1')
   assert.deepEqual(rows, [{ ok: 1 }])
+})
+
+test('PostgresSqlDriver emits SqlMetricEvent to mounted observer for query, queryOne, execute, execRaw, transaction, and errors', async () => {
+  const mock = createMockPgPool((sql) => {
+    if (sql.includes('FAIL_UNIQUE')) {
+      const err = new Error('duplicate key value violates unique constraint') as Error & { code?: string }
+      err.code = '23505'
+      throw err
+    }
+    if (sql.includes('FAIL_TX')) {
+      const err = new Error('deadlock detected') as Error & { code?: string }
+      err.code = '40P01'
+      throw err
+    }
+    if (sql.includes('INSERT INTO items')) {
+      return { rowCount: 1, rows: [{ id: 'pg-1' }] }
+    }
+    return { rows: [{ id: 'pg-1', title: 'Observed' }], rowCount: 1 }
+  })
+
+  const driver = new PostgresSqlDriver('postgres://localhost/biu', {
+    pool: mock.pool,
+    autoEnsureSchema: false,
+  })
+
+  const prevObserver = getSqliteObserver()
+  const events: SqlMetricEvent[] = []
+  setSqliteObserver((ev) => events.push(ev))
+  try {
+    await driver.query('SELECT * FROM items WHERE id = ?', ['pg-1'])
+    await driver.queryOne('SELECT * FROM items WHERE id = ?', ['pg-1'])
+    await driver.execute('INSERT INTO items (id) VALUES (?) RETURNING id', ['pg-1'])
+    await driver.execRaw('ANALYZE items')
+
+    assert.equal(events.length, 4)
+    assert.equal(events[0]?.op, 'all')
+    assert.equal(events[0]?.sql, 'SELECT * FROM items WHERE id = $1')
+    assert.ok((events[0]?.durationMs ?? -1) >= 0)
+    assert.equal(events[0]?.errorCode, undefined)
+
+    assert.equal(events[1]?.op, 'get')
+    assert.equal(events[1]?.sql, 'SELECT * FROM items WHERE id = $1')
+
+    assert.equal(events[2]?.op, 'run')
+    assert.equal(events[2]?.sql, 'INSERT INTO items (id) VALUES ($1) RETURNING id')
+
+    assert.equal(events[3]?.op, 'exec')
+    assert.equal(events[3]?.sql, 'ANALYZE items')
+
+    // Query error records PostgreSQL SQLSTATE code
+    await assert.rejects(() => driver.execute('INSERT INTO FAIL_UNIQUE VALUES (?)', ['dup']), /duplicate key/)
+    const errEvent = events[events.length - 1]
+    assert.equal(errEvent?.op, 'run')
+    assert.equal(errEvent?.errorCode, '23505')
+    assert.ok((errEvent?.durationMs ?? -1) >= 0)
+
+    // Committed transaction records inner statements + tx completion event
+    const beforeTx = events.length
+    await driver.transaction(async (tx) => {
+      await tx.query('SELECT * FROM items')
+      await tx.queryOne('SELECT * FROM items WHERE id = ?', ['pg-1'])
+      await tx.execute('INSERT INTO items (id) VALUES (?)', ['pg-2'])
+      await tx.execRaw('NOTIFY items_changed')
+    })
+    const txEvents = events.slice(beforeTx)
+    assert.deepEqual(
+      txEvents.map((e) => e.op),
+      ['all', 'get', 'run', 'exec', 'exec'],
+    )
+    const txCommitEvent = txEvents[txEvents.length - 1]!
+    assert.equal(txCommitEvent.isBeginTx, true)
+    assert.equal(txCommitEvent.isEndTx, true)
+    assert.equal(txCommitEvent.errorCode, undefined)
+    assert.ok(txCommitEvent.durationMs >= 0)
+
+    // Rolled-back transaction records errorCode on both failing statement and tx rollback event
+    const beforeRollback = events.length
+    await assert.rejects(
+      () =>
+        driver.transaction(async (tx) => {
+          await tx.query('SELECT * FROM FAIL_TX')
+        }),
+      /deadlock detected/,
+    )
+    const rollbackEvents = events.slice(beforeRollback)
+    assert.equal(rollbackEvents.length, 2)
+    assert.equal(rollbackEvents[0]?.op, 'all')
+    assert.equal(rollbackEvents[0]?.errorCode, '40P01')
+    assert.equal(rollbackEvents[1]?.op, 'exec')
+    assert.equal(rollbackEvents[1]?.isBeginTx, true)
+    assert.equal(rollbackEvents[1]?.isEndTx, true)
+    assert.equal(rollbackEvents[1]?.errorCode, '40P01')
+
+    // Faulty observer must never affect query results or mask DB errors
+    setSqliteObserver(() => {
+      throw new Error('observer exploded')
+    })
+    const okRows = await driver.query<{ id: string }>('SELECT * FROM items')
+    assert.equal(okRows[0]?.id, 'pg-1')
+    await assert.rejects(() => driver.query('SELECT * FROM FAIL_UNIQUE'), /duplicate key/)
+  } finally {
+    setSqliteObserver(prevObserver)
+  }
 })
 
 // ============================================================================

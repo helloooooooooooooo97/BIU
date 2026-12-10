@@ -12,7 +12,13 @@ import aws4 from 'aws4'
 import { Service, type Context } from 'cordis'
 import { contentAddressHash, hashedAssetRel, isHashedAssetName } from '@biu/host-storage/cas'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
-import type { BlobObjectMeta, BlobSignedTicket, BlobStorePort } from '@biu/host-runtime/ports'
+import {
+  getObservabilityPort,
+  type BlobObjectMeta,
+  type BlobSignedTicket,
+  type BlobStorePort,
+  type ObservabilityPort,
+} from '@biu/host-runtime/ports'
 
 const MAX_PRESIGN_TTL_SEC = 7 * 24 * 60 * 60
 
@@ -161,6 +167,11 @@ export class S3BlobDriver extends Service implements BlobStorePort {
   private readonly cfg: ResolvedS3Config
   private readonly s3: S3Client
   private fallbackSecret: Buffer | null = null
+  private getsCount = 0
+  private putsCount = 0
+  private deletesCount = 0
+  private errorsCount = 0
+  private presignsCount = 0
 
   constructor(ctx: Context, config?: S3BlobConfig) {
     super(ctx, 'blob')
@@ -180,6 +191,50 @@ export class S3BlobDriver extends Service implements BlobStorePort {
         responseChecksumValidation: 'WHEN_REQUIRED',
       })
     ctx.effect(() => () => { if (ownsClient) this.s3.destroy() }, 'driver-blob-s3.dispose')
+
+    let attachedObs: ObservabilityPort | undefined
+    let detachObs: (() => void) | undefined
+    const bindObs = (obs: ObservabilityPort | undefined) => {
+      if (!obs || obs === attachedObs) return
+      detachObs?.()
+      attachedObs = obs
+      detachObs = obs.registerGauge('s3Blob', () => this.getGaugeStats())
+    }
+    ctx.effect(() => {
+      bindObs(getObservabilityPort(ctx))
+      return () => {
+        detachObs?.()
+        detachObs = undefined
+        attachedObs = undefined
+      }
+    }, 'driver-blob-s3.observability')
+    ctx.inject(['observability'], (obsCtx) => {
+      const obs = getObservabilityPort(obsCtx)
+      bindObs(obs)
+      return () => {
+        if (attachedObs === obs) {
+          detachObs?.()
+          detachObs = undefined
+          attachedObs = undefined
+        }
+      }
+    })
+  }
+
+  getGaugeStats(): {
+    gets: number
+    puts: number
+    deletes: number
+    errors: number
+    presigns: number
+  } {
+    return {
+      gets: this.getsCount,
+      puts: this.putsCount,
+      deletes: this.deletesCount,
+      errors: this.errorsCount,
+      presigns: this.presignsCount,
+    }
   }
 
   private fullKey = (rel: string, rootDir?: string) => `${this.cfg.prefix}${deriveS3RootPrefix(rootDir)}${rel}`
@@ -194,6 +249,7 @@ export class S3BlobDriver extends Service implements BlobStorePort {
       return await fn({ abortSignal: AbortSignal.timeout(this.cfg.requestTimeoutMs) })
     } catch (error) {
       if (allowNotFound && isNotFound(error)) return null
+      this.errorsCount += 1
       const status = httpStatus(error)
       const msg = error instanceof Error ? error.message : String(error)
       throw status !== undefined
@@ -219,6 +275,7 @@ export class S3BlobDriver extends Service implements BlobStorePort {
     const buf = toBuffer(data)
     const sha256 = contentAddressHash(buf)
     const fk = this.fullKey(relKey, opts?.rootDir)
+    this.putsCount += 1
     await this.exec('PUT', fk, (o) =>
       this.s3.send(
         new PutObjectCommand({
@@ -236,6 +293,7 @@ export class S3BlobDriver extends Service implements BlobStorePort {
 
   async get(key: string, opts?: { rootDir?: string }): Promise<Buffer | null> {
     const fk = this.fullKey(normalizeBlobKey(key), opts?.rootDir)
+    this.getsCount += 1
     const res = await this.exec('GET', fk, (o) => this.s3.send(new GetObjectCommand({ Bucket: this.cfg.bucket, Key: fk }), o), true)
     if (!res) return null
     if (!res.Body) return Buffer.alloc(0)
@@ -261,6 +319,7 @@ export class S3BlobDriver extends Service implements BlobStorePort {
 
   async delete(key: string, opts?: { rootDir?: string }): Promise<boolean> {
     const fk = this.fullKey(normalizeBlobKey(key), opts?.rootDir)
+    this.deletesCount += 1
     return (await this.exec('DELETE', fk, (o) => this.s3.send(new DeleteObjectCommand({ Bucket: this.cfg.bucket, Key: fk }), o), true)) !== null
   }
 
@@ -331,7 +390,9 @@ export class S3BlobDriver extends Service implements BlobStorePort {
   }
 
   createPresignedGetUrl(key: string, ttlSec?: number, now = new Date()): string {
-    return presignGetUrl(this.cfg, this.fullKey(normalizeBlobKey(key)), ttlSec ?? this.cfg.presignTtlSec, now)
+    const fk = this.fullKey(normalizeBlobKey(key))
+    this.presignsCount += 1
+    return presignGetUrl(this.cfg, fk, ttlSec ?? this.cfg.presignTtlSec, now)
   }
 
   resolveDownloadUrl(name: string, ticket?: BlobSignedTicket): string {
