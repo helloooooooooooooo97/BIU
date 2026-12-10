@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { HeadlessDismiss } from '@biu/biu-ui'
+import { HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'
 import { ChevronDownIcon, ChevronUpIcon, MagnifyingGlassIcon } from '@heroicons/react/16/solid'
 import { useT } from '@biu/public-i18n/react'
 import type { FsDetailSearchProps } from '@biu/type-file-system/ui'

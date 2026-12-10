@@ -3,7 +3,7 @@ import type { Editor } from '@tiptap/core'
 import type { Node } from '@tiptap/pm/model'
 import { Plugin, PluginKey, NodeSelection, TextSelection } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
-import { scrollOutlineTarget } from '@biu/biu-ui'
+import { scrollOutlineTarget } from './scroll-outline.ts'
 import { resolveOutlineBlock } from './content-jump.ts'
 import { findInPmDoc, wrapFindIndex } from './find-ranges.ts'
 
@@ -127,6 +127,12 @@ export const pageFind = Extension.create({
 })
 
 export function applyEditorFind(editor: Editor, query: string, index: number) {
+  if (!query.trim()) {
+    const prev = FIND_PLUGIN.getState(editor.state)
+    if (!prev || (!prev.query && prev.set === DecorationSet.empty && !prev.stale)) {
+      return { total: 0, index: 0 }
+    }
+  }
   const hits = findInPmDoc(editor.state.doc, query)
   const total = hits.length
   const i = wrapFindIndex(index, total)

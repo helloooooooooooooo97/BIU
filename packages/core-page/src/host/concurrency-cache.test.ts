@@ -4,6 +4,8 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, it } from 'vitest'
+import { Context } from 'cordis'
+import { ObservabilityService } from '@biu/host-observability'
 import { openAndMigrateBiu } from '@biu/host-storage/migrate'
 import { setSqliteObserver } from '@biu/host-storage/sqlite'
 import { deleteEditorContent, writeEditorContent } from '@biu/host-storage/editor-content'
@@ -395,6 +397,44 @@ describe('core-page concurrency and caching fixes', () => {
       assert.equal(interleavedRan, true, 'expected macrotask to run during multi-page reindex')
     } finally {
       db.close()
+    }
+  })
+
+  it('PageBlocksIndex.sync attributes background SQL queries to task:page-blocks-index.sync instead of ""', async () => {
+    const dir = makeTempDir('biu-page-blocks-obs-')
+    const fs: WorkspaceFs = {
+      resolve: (rel) => join(dir, rel),
+      read: async () => '',
+      write: async () => undefined,
+      list: async () => [],
+    }
+    const store = new PagesStore(fs, join(dir, 'assets'))
+    await store.create({
+      title: 'Observed Page',
+      notes: ':::editorBlock {kind=sandbox plugin=page-sandbox id=obs11111}\n<div>obs</div>\n:::\n',
+    })
+    const ctx = new Context()
+    const obs = new ObservabilityService(ctx)
+    const index = new PageBlocksIndex(store, {
+      getObservability: () => obs,
+    })
+    const db = await store.sqlite()
+    try {
+      obs.reset()
+      const res = await index.sync(60_000)
+      assert.equal(res.scanned, 1)
+
+      const snap = obs.getDiagnostics('15m')
+      const coverQuery = snap.sqlite.topHotSql?.find((q) => q.fingerprint.includes('page_block_cover'))
+      assert.ok(coverQuery, 'expected page_block_cover SQL to be recorded')
+      assert.equal(coverQuery.lastRoute, 'task:page-blocks-index.sync')
+
+      const indexQuery = snap.sqlite.topHotSql?.find((q) => q.fingerprint.includes('page_block_index'))
+      assert.ok(indexQuery, 'expected page_block_index SQL to be recorded')
+      assert.equal(indexQuery.lastRoute, 'task:page-blocks-index.sync')
+    } finally {
+      db.close()
+      await ctx.fiber.dispose()
     }
   })
 })

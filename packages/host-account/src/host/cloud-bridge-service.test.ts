@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, test } from 'vitest'
 import { Context } from 'cordis'
+import { ObservabilityService } from '@biu/host-observability'
 import { getAccountPort, getCloudBridgePort } from '@biu/host-runtime/ports'
 import { emitWorkspaceDeleted } from '@biu/host-runtime/tenant-state'
 import { openAndMigrateBiu } from '@biu/host-storage/migrate'
@@ -702,6 +703,136 @@ test('GET /api/account/workspaces uses remote-first when uncached, SWR when cach
     })
     assert.equal(postStatus, 201)
     assert.equal(accountSvc.getCloudWorkspacesCache(ada.id, 'https://cloud.biu.example', 'remote_ada'), undefined)
+  } finally {
+    globalThis.fetch = prevFetch
+    await ctx.fiber.dispose()
+    if (prevOnline === undefined) delete process.env.BIU_ONLINE
+    else process.env.BIU_ONLINE = prevOnline
+  }
+})
+
+test('background SWR refreshes in desktop-cloud-link and workspace-routes attribute SQL to task:account.cloud-swr and task:account.workspaces-swr', async () => {
+  const prevOnline = process.env.BIU_ONLINE
+  const prevFetch = globalThis.fetch
+  process.env.BIU_ONLINE = '0'
+  const dir = mkdtempSync(join(tmpdir(), 'biu-account-swr-obs-'))
+  dirs.push(dir)
+
+  const routes = new Map<string, (route: Record<string, unknown>) => Promise<void>>()
+  const ctx = new Context()
+  const obs = new ObservabilityService(ctx)
+  ctx.provide('http')
+  ctx.set('http', {
+    route(method: string, path: string, handler: (route: Record<string, unknown>) => Promise<void>) {
+      routes.set(`${method} ${path}`, handler)
+    },
+    broadcast() {},
+    disconnectRevokedSessions() {},
+  } as never)
+
+  try {
+    await ctx.plugin(account, { sqlitePath: join(dir, 'swr-obs.sqlite') })
+    await ctx.plugin(desktopCloudLink)
+
+    const accountSvc = ctx.get('account') as account.AccountService
+    const bridge = getCloudBridgePort(ctx) as desktopCloudLink.DesktopCloudBridgeService
+    const ada = accountSvc.store.register('Ada', Date.now(), 'secret1', 'ada-swr-obs@example.com')
+    const localWs = accountSvc.store.createWorkspace(ada.id, 'Device Space')
+    accountSvc.store.setActive(ada.id, localWs.id)
+    const session = accountSvc.store.openSession(ada.id, 'desktop')
+    bridge.saveCloudConnection({
+      localAccountId: ada.id,
+      origin: 'https://cloud.biu.example',
+      remoteAccountId: 'remote_ada',
+      remoteName: 'Cached Ada',
+      remoteEmail: 'ada-swr-obs@example.com',
+      token: 'tok_swr_obs',
+    })
+    // Pre-populate a cached cloud workspace so GET /api/account/workspaces takes the background SWR path
+    accountSvc.store.upsertPulledWorkspace({
+      accountId: ada.id,
+      id: 'ws_cloud_obs_1',
+      name: 'Cloud Old',
+      ownerId: 'remote_ada',
+      role: 'owner',
+      createdAt: 100,
+    })
+    bridge.markCloudWorkspace('ws_cloud_obs_1')
+
+    const gates: { me?: () => void; ws?: () => void } = {}
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = String(input)
+      if (url === 'https://cloud.biu.example/api/account/me') {
+        await new Promise<void>((resolve) => {
+          gates.me = resolve
+        })
+        return new Response(JSON.stringify({ name: 'Fresh Ada SWR', email: 'ada-swr-obs@example.com' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url === 'https://cloud.biu.example/api/account/workspaces') {
+        await new Promise<void>((resolve) => {
+          gates.ws = resolve
+        })
+        return new Response(
+          JSON.stringify({
+            workspaces: [{ id: 'ws_cloud_obs_1', name: 'Cloud Fresh SWR', ownerId: 'remote_ada', role: 'owner', createdAt: 100 }],
+          }),
+          {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          },
+        )
+      }
+      return new Response(JSON.stringify({}), { status: 404 })
+    }) as typeof fetch
+
+    const getCloud = routes.get('GET /api/account/cloud')!
+    const getWorkspaces = routes.get('GET /api/account/workspaces')!
+
+    const makeRoute = () => ({
+      req: { headers: { authorization: `Bearer ${session.token}` }, method: 'GET' },
+      res: { setHeader() {} },
+      query: new URLSearchParams(),
+      params: {},
+      async json() {
+        return {}
+      },
+      send() {},
+    })
+
+    // 1. Trigger background /api/account/cloud SWR inside a real HTTP trace that completes before fetch resolves
+    await obs.runWithTrace({ method: 'GET', pattern: '/api/account/cloud', traceId: 'tr-cloud-swr' }, async () => {
+      await getCloud(makeRoute())
+    })
+    obs.reset()
+    gates.me?.()
+    await new Promise((resolve) => setTimeout(resolve, 25))
+
+    const cloudSnap = obs.getDiagnostics('15m')
+    const cloudUpdateSql = cloudSnap.sqlite.topHotSql?.find((q) => /UPDATE\s+cloud_connections\b/i.test(q.fingerprint))
+    assert.ok(cloudUpdateSql, 'expected cloud_connections update SQL from background SWR')
+    assert.equal(cloudUpdateSql.lastRoute, 'task:account.cloud-swr')
+
+    // 2. Trigger background /api/account/workspaces SWR inside a real HTTP trace that completes before fetch resolves
+    await obs.runWithTrace({ method: 'GET', pattern: '/api/account/workspaces', traceId: 'tr-ws-swr' }, async () => {
+      await getWorkspaces(makeRoute())
+    })
+    obs.reset()
+    gates.ws?.()
+    await new Promise((resolve) => setTimeout(resolve, 25))
+
+    const wsSnap = obs.getDiagnostics('15m')
+    const wsUpsertSql = wsSnap.sqlite.topHotSql?.find(
+      (q) => /\bworkspaces\b/i.test(q.fingerprint) && q.lastRoute === 'task:account.workspaces-swr',
+    )
+    assert.ok(wsUpsertSql, 'expected workspaces SQL attributed to task:account.workspaces-swr')
+    assert.equal(
+      wsSnap.sqlite.topHotSql?.some((q) => q.lastRoute === ''),
+      false,
+      'expected zero unattributed background SQL queries during workspaces SWR',
+    )
   } finally {
     globalThis.fetch = prevFetch
     await ctx.fiber.dispose()

@@ -14,6 +14,7 @@ import {
   writeEditorContent,
 } from '@biu/host-storage/editor-content'
 import { replacePageBlockRefs } from '@biu/host-storage/cas'
+import type { ObservabilityPort } from '@biu/host-runtime/ports'
 import type { PagesStore, PageRow } from './store.ts'
 
 export const PAGE_BLOCK_HOT_WINDOW_MS = 5 * 60 * 1000
@@ -244,6 +245,7 @@ export type PageBlocksIndexOptions = {
   warmLimit?: number
   syncFreshMs?: number
   yieldBudgetMs?: number
+  getObservability?: () => Pick<ObservabilityPort, 'runWithObsContext' | 'currentObsContext'> | undefined
 }
 
 export type PageBlockSyncResult = { scanned: number; dirty: number; lastRunAt: number }
@@ -442,6 +444,14 @@ export class PageBlocksIndex {
   }
 
   private async syncNow(now: number): Promise<PageBlockSyncResult> {
+    const obs = this.opts.getObservability?.()
+    if (obs?.runWithObsContext && obs.currentObsContext?.() !== 'page-blocks-index.sync') {
+      return obs.runWithObsContext('page-blocks-index.sync', () => this.syncNowInner(now))
+    }
+    return this.syncNowInner(now)
+  }
+
+  private async syncNowInner(now: number): Promise<PageBlockSyncResult> {
     const db = await this.db()
     ensureSnapshotIndexesOnce(db)
     const cachedClean = this.cleanSnapshots.get(db)

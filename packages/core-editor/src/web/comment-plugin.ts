@@ -119,6 +119,10 @@ function resolveOpenRanges(doc: PmNode, threads: CommentHighlightThread[]): Mapp
 
 export function setEditorComments(editor: Editor, threads: CommentHighlightThread[], activeId = '') {
   if (editor.isDestroyed) return
+  const prev = editorCommentsKey.getState(editor.state)
+  if (prev && threads.length === 0 && prev.threads.length === 0 && prev.ranges.length === 0 && prev.activeId === activeId) {
+    return
+  }
   editor.view.dispatch(
     editor.state.tr.setMeta(editorCommentsKey, {
       threads,
@@ -129,6 +133,8 @@ export function setEditorComments(editor: Editor, threads: CommentHighlightThrea
 
 export function setActiveEditorComment(editor: Editor, activeId: string) {
   if (editor.isDestroyed) return
+  const prev = editorCommentsKey.getState(editor.state)
+  if (prev && prev.activeId === activeId) return
   editor.view.dispatch(
     editor.state.tr.setMeta(editorCommentsKey, {
       activeId,
@@ -138,6 +144,12 @@ export function setActiveEditorComment(editor: Editor, activeId: string) {
 
 export function setEditorPendingSelection(editor: Editor, pendingSelection: PendingSelection) {
   if (editor.isDestroyed) return
+  const prev = editorCommentsKey.getState(editor.state)
+  if (prev) {
+    const cur = prev.pendingSelection
+    if (cur === pendingSelection) return
+    if (cur && pendingSelection && cur.from === pendingSelection.from && cur.to === pendingSelection.to) return
+  }
   editor.view.dispatch(
     editor.state.tr.setMeta(editorCommentsKey, {
       pendingSelection,

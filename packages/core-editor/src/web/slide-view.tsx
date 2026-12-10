@@ -1,6 +1,6 @@
 import { useEffect, useState, type MouseEvent } from 'react'
 import { ArrowsPointingInIcon, ArrowsPointingOutIcon, SwatchIcon, ViewColumnsIcon } from '@heroicons/react/16/solid'
-import { HeadlessPopover } from '@biu/biu-ui'
+import { HeadlessPopover } from '@biu/biu-ui/headless-popover'
 import { useT } from '@biu/public-i18n/react'
 import type { NodeViewProps } from '@tiptap/react'
 import { NodeViewContent, NodeViewWrapper } from '@tiptap/react'

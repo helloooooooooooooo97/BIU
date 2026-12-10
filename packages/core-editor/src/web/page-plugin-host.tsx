@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, type ComponentType, type ReactNode } from 'react'
 import { PlayIcon } from '@heroicons/react/16/solid'
-import { RenderBoundary } from '@biu/biu-ui'
+import { RenderBoundary } from '@biu/biu-ui/render-boundary'
 import { emitAppEvent } from '@biu/web-client/app-events'
 import { useT } from '@biu/public-i18n/react'
 import { useBlockEditorSpec, type PageBlockViewProps } from './service.ts'

@@ -34,6 +34,30 @@ export const WORKBENCH_CATALOG_TAB_ID = 'catalog'
 export const WORKBENCH_DIRECTORY_TAB_ID = 'directory'
 const LOCAL_WORKBENCH_BIND_KEY = 'biu.inspector.bind'
 const SPLIT_TREE_STORAGE_PREFIX = 'biu.inspector.splitTree.'
+const FOLLOW_CONTEXT_PREFIX = 'follow:'
+export const FOLLOW_LAST_CONTEXT_KEY = 'follow:__last__'
+export const FOLLOW_LAST_SPLIT_TREE_STORAGE_KEY = `${SPLIT_TREE_STORAGE_PREFIX}follow.__last__`
+
+function sameStringList(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((item, idx) => item === b[idx])
+}
+
+export function sameSplitTree(a: SplitNode, b: SplitNode): boolean {
+  if (a === b) return true
+  if (a.kind !== b.kind || a.id !== b.id) return false
+  if (a.kind === 'leaf' && b.kind === 'leaf') {
+    return a.activeTab === b.activeTab && sameStringList(a.opened, b.opened)
+  }
+  if (a.kind === 'split' && b.kind === 'split') {
+    return (
+      a.direction === b.direction &&
+      a.ratio === b.ratio &&
+      sameSplitTree(a.first, b.first) &&
+      sameSplitTree(a.second, b.second)
+    )
+  }
+  return false
+}
 
 export function readLocalWorkbenchBind(key = LOCAL_WORKBENCH_BIND_KEY): SessionInspectorBind | undefined {
   try {
@@ -55,7 +79,15 @@ export function writeLocalWorkbenchBind(bind: SessionInspectorBind, key = LOCAL_
 
 export function readStoredSplitTree(contextKey: string, validOpened: string[], fallbackTab: string): SplitNode {
   try {
-    const raw = readStorageString(`${SPLIT_TREE_STORAGE_PREFIX}${contextKey}`)
+    let raw =
+      contextKey === FOLLOW_LAST_CONTEXT_KEY
+        ? readStorageString(FOLLOW_LAST_SPLIT_TREE_STORAGE_KEY)
+        : readStorageString(`${SPLIT_TREE_STORAGE_PREFIX}${contextKey}`)
+    if (!raw && contextKey === FOLLOW_CONTEXT_PREFIX) {
+      raw = readStorageString(FOLLOW_LAST_SPLIT_TREE_STORAGE_KEY)
+    } else if (!raw && contextKey === FOLLOW_LAST_CONTEXT_KEY) {
+      raw = readStorageString(`${SPLIT_TREE_STORAGE_PREFIX}${FOLLOW_CONTEXT_PREFIX}`)
+    }
     if (raw) {
       return normalizeSplitTree(JSON.parse(raw), validOpened, fallbackTab)
     }
@@ -67,7 +99,15 @@ export function readStoredSplitTree(contextKey: string, validOpened: string[], f
 
 export function writeStoredSplitTree(contextKey: string, tree: SplitNode) {
   try {
-    writeStorageStringDeferred(`${SPLIT_TREE_STORAGE_PREFIX}${contextKey}`, JSON.stringify(tree))
+    const serialized = JSON.stringify(tree)
+    writeStorageStringDeferred(`${SPLIT_TREE_STORAGE_PREFIX}${contextKey}`, serialized)
+    if (
+      contextKey.startsWith(FOLLOW_CONTEXT_PREFIX) &&
+      contextKey.length > FOLLOW_CONTEXT_PREFIX.length &&
+      contextKey !== FOLLOW_LAST_CONTEXT_KEY
+    ) {
+      writeStorageStringDeferred(FOLLOW_LAST_SPLIT_TREE_STORAGE_KEY, serialized)
+    }
   } catch {
     /* ignore */
   }
@@ -246,9 +286,16 @@ export function createWorkbenchLayoutStore(initial?: {
   focusedLeafId?: string
   pinned?: string[]
 }): WorkbenchLayoutStore {
-  const initialTree = initial?.splitTree ?? createSingleLeaf([], '')
-  const initialFocus = initial?.focusedLeafId ?? ROOT_LEAF_ID
-  const initialPinned = initial?.pinned ?? []
+  const rawInitialTree = initial?.splitTree ?? createSingleLeaf([], '')
+  const initialNormalized = initial?.pinned?.length
+    ? normalizeTreePins(rawInitialTree, initial.pinned)
+    : { tree: rawInitialTree, pinned: initial?.pinned ?? [] }
+  const initialTree = initialNormalized.tree
+  const initialFocus =
+    (initial?.focusedLeafId && findLeaf(initialTree, initial.focusedLeafId)?.id) ||
+    listLeaves(initialTree)[0]?.id ||
+    ROOT_LEAF_ID
+  const initialPinned = initialNormalized.pinned
   let commitListener: WorkbenchCommitListener | null = null
 
   return createStore<WorkbenchLayoutState>()((set, get) => {
@@ -259,24 +306,29 @@ export function createWorkbenchLayoutStore(initial?: {
     ): WorkbenchCommitSnapshot => {
       const state = get()
       const normalized = normalizeTreePins(rawTree, opts?.pinned ?? state.pinned)
-      const nextTree = normalized.tree
+      const treeUnchanged = sameSplitTree(state.splitTree, normalized.tree)
+      const nextTree = treeUnchanged ? state.splitTree : normalized.tree
       const targetFocus =
         (nextFocusedLeafId && findLeaf(nextTree, nextFocusedLeafId)?.id) ||
         findLeaf(nextTree, state.focusedLeafId)?.id ||
         listLeaves(nextTree)[0]!.id
+      const pinnedUnchanged = sameStringList(state.pinned, normalized.pinned)
+      const nextPinned = pinnedUnchanged ? state.pinned : normalized.pinned
       const focusNode = findLeaf(nextTree, targetFocus) ?? listLeaves(nextTree)[0]!
       const snapshot: WorkbenchCommitSnapshot = {
         tree: nextTree,
         focusedLeafId: targetFocus,
         opened: normalized.opened,
-        pinned: normalized.pinned,
+        pinned: nextPinned,
         activeTab: focusNode.activeTab,
       }
-      set({
-        splitTree: nextTree,
-        focusedLeafId: targetFocus,
-        pinned: normalized.pinned,
-      })
+      if (!treeUnchanged || state.focusedLeafId !== targetFocus || !pinnedUnchanged) {
+        set({
+          splitTree: nextTree,
+          focusedLeafId: targetFocus,
+          pinned: nextPinned,
+        })
+      }
       if (!opts?.silent && commitListener) {
         commitListener(snapshot, {
           emitOpened: opts?.emitOpened ?? true,

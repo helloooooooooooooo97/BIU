@@ -6,7 +6,6 @@ import { registerWorkspaceCache } from '@biu/web-client/cache'
 import { getWorkspaceEndpoint, installGlobalWorkspaceTransport, syncWorkspaceEndpoint } from '@biu/web-client/workspace-transport'
 import { isChunkLoadError, reloadForChunkError, setRenderBoundaryErrorReporter } from '@biu/biu-ui/render-boundary'
 import { installGlobalClientErrorReporter, reportClientError } from '@biu/web-client/event-log'
-import { markPerfEnd, markPerfStart, startPerfRum } from '@biu/web-client/perf-rum'
 import { readStorageString } from '@biu/web-client/client-storage'
 import { isStorageAvailable, readAccountToken, readActiveWorkspaceId } from '@biu/web-client/storage'
 import { applyStoredTheme } from '@biu/web-app-shell/theme'
@@ -98,7 +97,12 @@ export function routePromotedPluginIds(pathname = '/'): string[] {
   const clean = (pathname.split(/[?#]/)[0] || '/').replace(/\/+$/, '') || '/'
   if (clean === '/') return []
   const promoted = new Set<string>()
-  if (clean === '/pages' || clean.startsWith('/pages/') || clean.includes('/w/pages')) {
+  if (
+    clean === '/pages' ||
+    clean.startsWith('/pages/') ||
+    clean.includes('/w/pages') ||
+    /\/w\/[^/]+\/pages(?:\/|$)/.test(clean)
+  ) {
     promoted.add('core-file-system')
     promoted.add('core-page')
   }
@@ -175,7 +179,34 @@ export function partitionBootLoaders<T extends Pick<WebRuntimeLoaderEntry, 'id' 
   }
 }
 
-/** 让出主线程一帧或一个宏任务，避免 Tier 1 插件求值与注册堆叠成 >50ms Long Task。 */
+const DEFAULT_CRITICAL_SLICE_BUDGET_MS = 16
+
+function defaultNowMs(): number {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now()
+}
+
+function yieldMacrotask(): Promise<void> {
+  const sched = (globalThis as { scheduler?: { yield?: () => Promise<void> } }).scheduler
+  if (typeof sched?.yield === 'function') {
+    return sched.yield().catch(
+      () =>
+        new Promise<void>((resolve) => {
+          setTimeout(resolve, 0)
+        }),
+    )
+  }
+  return new Promise<void>((resolve) => {
+    setTimeout(resolve, 0)
+  })
+}
+
+/**
+ * 让出主线程，避免插件求值与注册堆叠成 >50ms Long Task / LoAF：
+ * - `preferAnimationFrame: true`（默认，用于首屏壳就绪后）：先等 rAF 再让出一个宏任务（scheduler.yield / setTimeout），
+ *   确保浏览器完成当前帧的真实绘制（Paint）后再启动 Tier 1，不把重型 JS 塞进 rAF 渲染阶段；
+ * - `preferAnimationFrame: false`（用于任务间协作切片）：直接走 `scheduler.yield()`（降级 `setTimeout(0)`），
+ *   立刻归还主线程响应输入与渲染，不额外引入帧等待。
+ */
 export function yieldToMain(options?: { preferAnimationFrame?: boolean }): Promise<void> {
   const preferRaf = options?.preferAnimationFrame ?? true
   const isVisible = typeof document === 'undefined' || document.visibilityState !== 'hidden'
@@ -186,15 +217,13 @@ export function yieldToMain(options?: { preferAnimationFrame?: boolean }): Promi
         if (settled) return
         settled = true
         clearTimeout(timer)
-        resolve()
+        void yieldMacrotask().then(resolve)
       }
       const timer = setTimeout(done, 32)
       requestAnimationFrame(done)
     })
   }
-  return new Promise<void>((resolve) => {
-    setTimeout(resolve, 0)
-  })
+  return yieldMacrotask()
 }
 
 export interface TwoTierBootOptions {
@@ -203,6 +232,9 @@ export interface TwoTierBootOptions {
   loaders: readonly WebRuntimeLoaderEntry[]
   pathname?: string
   yieldFrame?: () => Promise<void>
+  yieldSlice?: () => Promise<void>
+  criticalSliceBudgetMs?: number
+  now?: () => number
   onShellReady?: () => void
   onBootComplete?: () => void
   onChunkError?: (error: unknown) => boolean
@@ -217,24 +249,33 @@ export async function runTwoTierBoot(options: TwoTierBootOptions): Promise<{
     el,
     loaders,
     pathname = typeof window !== 'undefined' ? window.location.pathname : '/',
-    yieldFrame = yieldToMain,
+    yieldFrame,
+    yieldSlice = () => yieldToMain({ preferAnimationFrame: false }),
+    criticalSliceBudgetMs = DEFAULT_CRITICAL_SLICE_BUDGET_MS,
+    now = defaultNowMs,
     onShellReady,
     onBootComplete,
     onChunkError = (error) => isChunkLoadError(error) && reloadForChunkError(),
   } = options
 
+  const yieldAfterShell = yieldFrame ?? (() => yieldToMain({ preferAnimationFrame: true }))
+  const yieldBetweenDeferred = yieldFrame ?? (() => yieldToMain({ preferAnimationFrame: false }))
+
   const { critical, deferred } = partitionBootLoaders(loaders, pathname)
   const criticalIds = critical.map((item) => item.id)
   const deferredIds = deferred.map((item) => item.id)
 
-  // Tier 0：并行拉取首屏壳与路由关键分包，按依赖顺序注册并立即挂载 #app。
+  // Tier 0：并行拉取首屏壳与路由关键分包，按依赖顺序注册并立即挂载 #app；
+  // 若单次同步注册时间片超过 16ms 预算，主动协作让出主线程避免首屏注册堆叠成 >50ms Long Task。
   const pendingCritical = critical.map((item) => {
     const loaded = item.load()
     loaded.catch(() => undefined)
     return { item, loaded }
   })
 
-  for (const { item, loaded } of pendingCritical) {
+  let sliceStart = now()
+  for (let i = 0; i < pendingCritical.length; i++) {
+    const { item, loaded } = pendingCritical[i]!
     try {
       const mod = await loaded
       const extra = item.id === 'react-host' ? { el } : item.config ?? undefined
@@ -243,13 +284,22 @@ export async function runTwoTierBoot(options: TwoTierBootOptions): Promise<{
       if (onChunkError(error)) return { criticalIds, deferredIds }
       throw error
     }
+    if (
+      i < pendingCritical.length - 1 &&
+      criticalSliceBudgetMs > 0 &&
+      Number.isFinite(criticalSliceBudgetMs) &&
+      now() - sliceStart >= criticalSliceBudgetMs
+    ) {
+      await yieldSlice()
+      sliceStart = now()
+    }
   }
 
   onShellReady?.()
 
-  // Tier 1：等待首屏绘制让帧后再启动延后分包拉取，且每次插件注册间让帧避免 Long Task。
+  // Tier 1：等待首屏真正完成一次 Paint 后再启动延后分包拉取，且每次插件注册间让出宏任务避免 LoAF。
   if (deferred.length > 0) {
-    await yieldFrame()
+    await yieldAfterShell()
     const pendingDeferred = deferred.map((item) => {
       const loaded = item.load()
       loaded.catch(() => undefined)
@@ -266,7 +316,7 @@ export async function runTwoTierBoot(options: TwoTierBootOptions): Promise<{
         throw error
       }
       if (i < pendingDeferred.length - 1) {
-        await yieldFrame()
+        await yieldBetweenDeferred()
       }
     }
   }
@@ -346,8 +396,32 @@ const el = typeof document !== 'undefined' ? document.querySelector<HTMLElement>
 const skipAutoBoot = Boolean(import.meta.env.MODE === 'test') && !el
 if (!el && !skipAutoBoot) throw new Error('#app missing')
 
+const bootStartMs = defaultNowMs()
+let perfRumLoader: Promise<typeof import('@biu/web-client/perf-rum')> | null = null
+
+/**
+ * 延迟拉取完整 RUM 探针（所有 PerformanceObserver 均使用 buffered: true，无任何指标丢失），
+ * 将 ~18 kB RUM 代码移出首屏阻塞入口脚本，同时用精确启动时间戳补记 cold-boot-shell / cold-boot。
+ */
+function loadPerfRum(): Promise<typeof import('@biu/web-client/perf-rum') | null> {
+  if (!perfRumLoader) {
+    perfRumLoader = import('@biu/web-client/perf-rum').then((mod) => {
+      mod.startPerfRum()
+      return mod
+    })
+    perfRumLoader.catch(() => undefined)
+  }
+  return perfRumLoader.catch(() => null)
+}
+
+function recordBootPerfMark(name: 'cold-boot-shell' | 'cold-boot') {
+  const durationMs = Math.max(0, defaultNowMs() - bootStartMs)
+  void loadPerfRum().then((mod) => {
+    mod?.recordPerfSample(name, durationMs)
+  })
+}
+
 if (!skipAutoBoot) {
-  startPerfRum()
   installGlobalClientErrorReporter()
   setRenderBoundaryErrorReporter(({ source, error, componentStack }) => {
     reportClientError({
@@ -356,8 +430,6 @@ if (!skipAutoBoot) {
       stack: error.stack || componentStack,
     })
   })
-  markPerfStart('cold-boot-shell')
-  markPerfStart('cold-boot')
   applyStoredTheme()
   applyCachedPagePrefs()
   if (typeof window !== 'undefined') {
@@ -404,9 +476,9 @@ export const webBoot = (async () => {
   if (isShareHref()) {
     const { mountShareApp } = await import('./share-mount.tsx')
     mountShareApp(el)
-    markPerfEnd('cold-boot-shell')
+    recordBootPerfMark('cold-boot-shell')
     resolveShellReady()
-    markPerfEnd('cold-boot')
+    recordBootPerfMark('cold-boot')
     return
   }
   const ctx = new Context()
@@ -416,11 +488,11 @@ export const webBoot = (async () => {
       el,
       loaders: webRuntimeLoaders as readonly WebRuntimeLoaderEntry[],
       onShellReady: () => {
-        markPerfEnd('cold-boot-shell')
+        recordBootPerfMark('cold-boot-shell')
         resolveShellReady()
       },
       onBootComplete: () => {
-        markPerfEnd('cold-boot')
+        recordBootPerfMark('cold-boot')
       },
       onChunkError: (error) => {
         if (isChunkLoadError(error) && reloadForChunkError()) {

@@ -21,7 +21,8 @@ import {
   TagIcon,
   VariableIcon,
 } from '@heroicons/react/16/solid'
-import { HeadlessPopover, TagChip, TagChips } from '@biu/biu-ui'
+import { HeadlessPopover } from '@biu/biu-ui/headless-popover'
+import { TagChip, TagChips } from '@biu/biu-ui/tag-chip'
 import { normalizeSchemaValue, retagSchemaValue, type SchemaFieldValue } from '@biu/type-file-system'
 import { pageBlockRecordId, parsePageBlockRecordId } from '../page-block-fence.ts'
 import { kindLabel, nodeBlockId } from './block-id.ts'

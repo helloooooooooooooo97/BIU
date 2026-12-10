@@ -96,12 +96,14 @@ import {
 } from './workbench-split-tree.ts'
 import { WorkbenchPaneMoreMenu, WorkbenchSplitDividers } from './workbench-split-view.tsx'
 import {
+  FOLLOW_LAST_CONTEXT_KEY,
   WORKBENCH_CATALOG_TAB_ID,
   WORKBENCH_DIRECTORY_TAB_ID,
   createWorkbenchLayoutStore,
   paintLiveSplitLayout,
   readLocalWorkbenchBind,
   readStoredSplitTree,
+  sameSplitTree,
   writeLocalWorkbenchBind,
   writeStoredSplitTree,
   type WorkbenchCommitMeta,
@@ -178,6 +180,81 @@ function sameDbPathMap(a: Record<string, string> | undefined, b: Record<string, 
     if (recA[key] !== recB[key]) return false
   }
   return true
+}
+
+const RETIRED_INSPECTOR_TABS = new Set(['traj', 'usage', 'channel-run'])
+
+function resolveHydratedWorkbenchLayout(bind: SessionInspectorBind | undefined, ctxKey: string) {
+  const rawOpened = (bind?.opened ?? []).filter(
+    (id) => !RETIRED_INSPECTOR_TABS.has(slotTabId(id)) && !isInspectorPaneAbandoned(id),
+  )
+  const ordered = orderOpenedTabsWithPinned(rawOpened, bind?.pinned ?? [])
+  const openedNext = ordered.opened
+  const pinnedNext = ordered.pinned
+  const rawTab =
+    bind?.tab && !RETIRED_INSPECTOR_TABS.has(slotTabId(bind.tab)) && !isInspectorPaneAbandoned(bind.tab)
+      ? bind.tab
+      : ''
+  const tabNext = rawTab && openedNext.includes(rawTab) ? rawTab : rawTab || openedNext[0] || ''
+  const restoredTree = readStoredSplitTree(ctxKey, openedNext, tabNext)
+  const owner = tabNext ? findLeafByTab(restoredTree, tabNext) : null
+  const focusId = owner?.id ?? listLeaves(restoredTree)[0]!.id
+  const finalTree = tabNext && owner ? setLeafActiveTab(restoredTree, owner.id, tabNext) : restoredTree
+  return {
+    tree: finalTree,
+    focusedLeafId: focusId,
+    opened: allOpenedTabs(finalTree),
+    pinned: pinnedNext,
+    activeTab: tabNext,
+  }
+}
+
+function createInitialWorkbenchLayoutStore(
+  inspectorMode: InspectorFollowMode,
+  activeWorkbenchId: string,
+  sessionId: string | null,
+  inspectorReady: boolean,
+  sessionInspector: SessionInspectorBind | undefined,
+) {
+  const initialBind =
+    inspectorMode === 'independent'
+      ? getCustomWorkbenchBind(activeWorkbenchId)
+      : sessionId && inspectorReady
+        ? sessionInspector
+        : readLocalWorkbenchBind()
+  if (
+    initialBind?.dbPaths &&
+    Object.keys(initialBind.dbPaths).length > 0 &&
+    Object.keys(snapshotInspectorDbPaths()).length === 0
+  ) {
+    restoreInspectorDbPaths({ ...initialBind.dbPaths })
+  }
+  const initialCtxKey =
+    inspectorMode === 'independent'
+      ? `independent:${activeWorkbenchId || 'default'}`
+      : sessionId
+        ? `follow:${sessionId}`
+        : FOLLOW_LAST_CONTEXT_KEY
+  const hydrated = resolveHydratedWorkbenchLayout(initialBind, initialCtxKey)
+  return createWorkbenchLayoutStore({
+    splitTree: hydrated.tree,
+    focusedLeafId: hydrated.focusedLeafId,
+    pinned: hydrated.pinned,
+  })
+}
+
+function computeInitialMountedPanes(open: boolean, splitTree: SplitNode): string[] {
+  let initial: string[] = []
+  if (open) {
+    const initOpened = allOpenedTabs(splitTree)
+    for (const leaf of listLeaves(splitTree)) {
+      const id = leaf.activeTab
+      if (id && slotTabId(id) !== WORKBENCH_CATALOG_TAB_ID && slotTabId(id) !== WORKBENCH_DIRECTORY_TAB_ID) {
+        initial = touchInspectorMountedPanes(initial, id, initOpened)
+      }
+    }
+  }
+  return initial
 }
 
 export const Workbench = memo(function Workbench({
@@ -298,8 +375,19 @@ export const Workbench = memo(function Workbench({
       : `follow:${sessionId ?? ''}`
   const contextKeyRef = useRef(workbenchContextKey)
 
-  // ── 纯 TS 分屏树 & 标签页状态机（顶层仅订阅结构态；拖拽/菜单/标题/面板菜单下沉至各自子组件）──
-  const [layoutStore] = useState(() => createWorkbenchLayoutStore())
+  const inspectorReady = useSessionViewState(sessionView, useSessionView, (state) => state.inspectorReady)
+  const sessionInspector = useSessionViewState(sessionView, useSessionView, (state) => state.sessionInspector)
+
+  // ── 纯 TS 分屏树 & 标签页状态机（首帧同步读取持久化分屏树与 dbPaths，彻底消除刷新单栏闪烁与重排）──
+  const [layoutStore] = useState(() =>
+    createInitialWorkbenchLayoutStore(
+      inspectorMode,
+      activeWorkbenchId,
+      sessionId,
+      inspectorReady,
+      sessionInspector,
+    ),
+  )
   const splitTree = useStore(layoutStore, (s) => s.splitTree)
   const focusedLeafId = useStore(layoutStore, (s) => s.focusedLeafId)
   const pinned = useStore(layoutStore, (s) => s.pinned)
@@ -311,10 +399,9 @@ export const Workbench = memo(function Workbench({
   const opened = useMemo(() => allOpenedTabs(splitTree), [splitTree])
   const tab = focusedLeaf.activeTab
 
-  const inspectorReady = useSessionViewState(sessionView, useSessionView, (state) => state.inspectorReady)
-  const sessionInspector = useSessionViewState(sessionView, useSessionView, (state) => state.sessionInspector)
   const tabsRef = useRef<HTMLDivElement>(null)
   const hydratingRef = useRef(false)
+  const urlHydratingRef = useRef(false)
   const hydrateSeqRef = useRef(0)
   const pendingUrlContentRef = useRef<WorkbenchContentRoute | null>(null)
   const openContentInFocusedLeafRef = useRef<(content: WorkbenchContentRoute) => void>(() => {})
@@ -444,7 +531,10 @@ export const Workbench = memo(function Workbench({
 
   useEffect(() => {
     if (prevContextKeyRef.current === workbenchContextKey) return
+    const prevKey = prevContextKeyRef.current
     prevContextKeyRef.current = workbenchContextKey
+    // 跟随模式下 sessionId 从空解析到位属于首屏水合，不是切换工作台，避免触发多余切换动画与重渲染
+    if (prevKey === 'follow:' && workbenchContextKey.startsWith('follow:')) return
     setWorkbenchSwitchTick((n) => n + 1)
     const timer = window.setTimeout(() => setWorkbenchSwitchTick(0), 230)
     return () => window.clearTimeout(timer)
@@ -456,25 +546,31 @@ export const Workbench = memo(function Workbench({
     const wbChanged = prevWbId !== activeWorkbenchId
     prevModeRef.current = inspectorMode
     prevWorkbenchIdRef.current = activeWorkbenchId
-    const retired = new Set(['traj', 'usage', 'channel-run'])
 
     const applyHydrated = (bind: SessionInspectorBind | undefined, ctxKey: string) => {
-      restoreInspectorDbPaths(bind?.dbPaths ?? {})
-      const rawOpened = (bind?.opened ?? []).filter(
-        (id) => !retired.has(slotTabId(id)) && !isInspectorPaneAbandoned(id),
-      )
-      const ordered = orderOpenedTabsWithPinned(rawOpened, bind?.pinned ?? [])
-      const openedNext = ordered.opened
-      const pinnedNext = ordered.pinned
-      const rawTab =
-        bind?.tab && !retired.has(slotTabId(bind.tab)) && !isInspectorPaneAbandoned(bind.tab) ? bind.tab : ''
-      const tabNext = rawTab && openedNext.includes(rawTab) ? rawTab : rawTab || openedNext[0] || ''
-      const restoredTree = readStoredSplitTree(ctxKey, openedNext, tabNext)
-      const owner = tabNext ? findLeafByTab(restoredTree, tabNext) : null
-      const focusId = owner?.id ?? listLeaves(restoredTree)[0]!.id
-      const finalTree = tabNext && owner ? setLeafActiveTab(restoredTree, owner.id, tabNext) : restoredTree
-      layoutStore.getState().commitTree(finalTree, focusId, { emitOpened: false, persist: false, pinned: pinnedNext })
-      return tabNext
+      const nextDbPaths = bind?.dbPaths ?? {}
+      const dbPathsChanged = !sameDbPathMap(nextDbPaths, snapshotInspectorDbPaths())
+      if (dbPathsChanged) {
+        restoreInspectorDbPaths(nextDbPaths)
+      }
+      const hydrated = resolveHydratedWorkbenchLayout(bind, ctxKey)
+      const curState = layoutStore.getState()
+      const curOpened = allOpenedTabs(curState.splitTree)
+      if (
+        !dbPathsChanged &&
+        sameSplitTree(curState.splitTree, hydrated.tree) &&
+        curState.focusedLeafId === hydrated.focusedLeafId &&
+        sameStringList(curOpened, hydrated.opened) &&
+        sameStringList(curState.pinned, hydrated.pinned)
+      ) {
+        return hydrated.activeTab
+      }
+      layoutStore.getState().commitTree(hydrated.tree, hydrated.focusedLeafId, {
+        emitOpened: false,
+        persist: false,
+        pinned: hydrated.pinned,
+      })
+      return hydrated.activeTab
     }
 
     if (inspectorMode === 'independent') {
@@ -503,7 +599,9 @@ export const Workbench = memo(function Workbench({
       if (tabNext) {
         queueMicrotask(() => {
           if (hydrateSeqRef.current !== seq) return
-          emitAppEvent('biu:inspector-tab', tabNext)
+          if (tabRef.current === tabNext && !urlHydratingRef.current) {
+            emitAppEvent('biu:inspector-tab', tabNext)
+          }
           hydratingRef.current = false
         })
       } else {
@@ -526,12 +624,12 @@ export const Workbench = memo(function Workbench({
       sessionInspector
     ) {
       const incomingOpened = (sessionInspector.opened ?? []).filter(
-        (id) => !retired.has(slotTabId(id)) && !isInspectorPaneAbandoned(id),
+        (id) => !RETIRED_INSPECTOR_TABS.has(slotTabId(id)) && !isInspectorPaneAbandoned(id),
       )
       const incomingOrdered = orderOpenedTabsWithPinned(incomingOpened, sessionInspector.pinned ?? [])
       const incomingRawTab =
         sessionInspector.tab &&
-        !retired.has(slotTabId(sessionInspector.tab)) &&
+        !RETIRED_INSPECTOR_TABS.has(slotTabId(sessionInspector.tab)) &&
         !isInspectorPaneAbandoned(sessionInspector.tab)
           ? sessionInspector.tab
           : ''
@@ -568,7 +666,9 @@ export const Workbench = memo(function Workbench({
     if (tabNext) {
       queueMicrotask(() => {
         if (hydrateSeqRef.current !== seq) return
-        emitAppEvent('biu:inspector-tab', tabNext)
+        if (tabRef.current === tabNext && !urlHydratingRef.current) {
+          emitAppEvent('biu:inspector-tab', tabNext)
+        }
         hydratingRef.current = false
       })
     } else {
@@ -586,7 +686,6 @@ export const Workbench = memo(function Workbench({
 
   // ── URL ↔ 工作台单向状态机同步 ──
   const lastSyncedUrlRef = useRef<string | null>(null)
-  const urlHydratingRef = useRef(false)
   const didInitUrlRef = useRef(false)
   const lastWorkbenchKeyRef = useRef('')
 
@@ -604,16 +703,22 @@ export const Workbench = memo(function Workbench({
       const curState = layoutStore.getState()
       const curTree = curState.splitTree
       const focusLeafNode = findLeaf(curTree, curState.focusedLeafId) ?? listLeaves(curTree)[0]!
-      const existingDir = focusLeafNode.opened.find((id) => slotTabId(id) === WORKBENCH_DIRECTORY_TAB_ID)
-      if (existingDir) {
-        layoutStore.getState().setTabInLeaf(focusLeafNode.id, existingDir, { persist })
-      } else {
-        const dirId = nextRepeatableTabId(WORKBENCH_DIRECTORY_TAB_ID)
-        curState.openOrActivateTab(focusLeafNode.id, dirId, undefined, WORKBENCH_CATALOG_TAB_ID, {
-          persist,
-          preserveEmptyHome: true,
-        })
+      const existingInFocus = focusLeafNode.opened.find((id) => slotTabId(id) === WORKBENCH_DIRECTORY_TAB_ID)
+      if (existingInFocus) {
+        layoutStore.getState().setTabInLeaf(focusLeafNode.id, existingInFocus, { persist })
+        return
       }
+      const existingAny = allOpenedTabs(curTree).find((id) => slotTabId(id) === WORKBENCH_DIRECTORY_TAB_ID)
+      const existingOwner = existingAny ? findLeafByTab(curTree, existingAny) : null
+      if (existingAny && existingOwner) {
+        layoutStore.getState().setTabInLeaf(existingOwner.id, existingAny, { persist })
+        return
+      }
+      const dirId = nextRepeatableTabId(WORKBENCH_DIRECTORY_TAB_ID)
+      curState.openOrActivateTab(focusLeafNode.id, dirId, undefined, WORKBENCH_CATALOG_TAB_ID, {
+        persist,
+        preserveEmptyHome: true,
+      })
     },
     [layoutStore],
   )
@@ -627,13 +732,19 @@ export const Workbench = memo(function Workbench({
         const existingHome = focusLeafNode.opened.find((id) => slotTabId(id) === WORKBENCH_CATALOG_TAB_ID)
         if (existingHome) {
           layoutStore.getState().setTabInLeaf(focusLeafNode.id, existingHome, { persist: true })
-        } else {
-          layoutStore
-            .getState()
-            .openOrActivateTab(focusLeafNode.id, WORKBENCH_CATALOG_TAB_ID, undefined, WORKBENCH_CATALOG_TAB_ID, {
-              persist: true,
-            })
+          return
         }
+        const existingAnyHome = allOpenedTabs(curTree).find((id) => slotTabId(id) === WORKBENCH_CATALOG_TAB_ID)
+        const existingHomeOwner = existingAnyHome ? findLeafByTab(curTree, existingAnyHome) : null
+        if (existingAnyHome && existingHomeOwner) {
+          layoutStore.getState().setTabInLeaf(existingHomeOwner.id, existingAnyHome, { persist: true })
+          return
+        }
+        layoutStore
+          .getState()
+          .openOrActivateTab(focusLeafNode.id, WORKBENCH_CATALOG_TAB_ID, undefined, WORKBENCH_CATALOG_TAB_ID, {
+            persist: true,
+          })
         return
       }
       if (content.collection === WORKBENCH_DIRECTORY_COLLECTION) {
@@ -680,13 +791,19 @@ export const Workbench = memo(function Workbench({
     const existingCatalog = focusLeafNode.opened.find((id) => slotTabId(id) === WORKBENCH_CATALOG_TAB_ID)
     if (existingCatalog) {
       layoutStore.getState().setTabInLeaf(focusLeafNode.id, existingCatalog, { persist: false })
-    } else {
-      layoutStore
-        .getState()
-        .openOrActivateTab(focusLeafNode.id, WORKBENCH_CATALOG_TAB_ID, undefined, WORKBENCH_CATALOG_TAB_ID, {
-          persist: false,
-        })
+      return
     }
+    const existingAnyCatalog = allOpenedTabs(curTree).find((id) => slotTabId(id) === WORKBENCH_CATALOG_TAB_ID)
+    const existingCatalogOwner = existingAnyCatalog ? findLeafByTab(curTree, existingAnyCatalog) : null
+    if (existingAnyCatalog && existingCatalogOwner) {
+      layoutStore.getState().setTabInLeaf(existingCatalogOwner.id, existingAnyCatalog, { persist: false })
+      return
+    }
+    layoutStore
+      .getState()
+      .openOrActivateTab(focusLeafNode.id, WORKBENCH_CATALOG_TAB_ID, undefined, WORKBENCH_CATALOG_TAB_ID, {
+        persist: false,
+      })
   }, [layoutStore])
 
   useEffect(() => {
@@ -949,7 +1066,9 @@ export const Workbench = memo(function Workbench({
   const headerTabById = useMemo(() => new Map(headerTabs.map((item) => [item.id, item])), [headerTabs])
 
   const mountedRef = useRef<string[]>([])
-  const [mountedPanes, setMountedPanes] = useState<string[]>([])
+  const [mountedPanes, setMountedPanes] = useState<string[]>(() =>
+    computeInitialMountedPanes(open, layoutStore.getState().splitTree),
+  )
   const nextMountedPanes = useMemo(() => {
     let next = mountedPanes
     if (open) {

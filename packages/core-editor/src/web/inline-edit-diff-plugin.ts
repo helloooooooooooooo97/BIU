@@ -725,6 +725,12 @@ export function setInlineEditDiffPreview(
   opts?: { keepTargetRange?: boolean },
 ) {
   if (editor.isDestroyed) return
+  if (preview === null) {
+    const prev = INLINE_EDIT_DIFF_PLUGIN.getState(editor.state)
+    if (prev && prev.preview === null && (opts?.keepTargetRange || prev.targetRange === null)) {
+      return
+    }
+  }
   editor.view.dispatch(
     editor.state.tr.setMeta(INLINE_EDIT_DIFF_PLUGIN, {
       preview,

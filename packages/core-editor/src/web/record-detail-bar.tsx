@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { HeadlessDismiss } from '@biu/biu-ui'
-import { HEADLESS_DISMISS_IGNORE } from '@biu/biu-ui/headless-dismiss'
+import { HeadlessDismiss, HEADLESS_DISMISS_IGNORE } from '@biu/biu-ui/headless-dismiss'
 import { HeadlessPopover } from '@biu/biu-ui/headless-popover'
 import type { FsDetailBarProps } from '@biu/type-file-system/ui'
 import {

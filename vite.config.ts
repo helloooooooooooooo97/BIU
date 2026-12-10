@@ -158,6 +158,10 @@ export default defineConfig(({ command }) => {
             return 'react-vendor'
           }
           if (id.includes('node_modules/@floating-ui/')) return 'floating-ui'
+          // Consolidate tiny shared 16px solid Heroicons (~0.5-1.5 kB each) into one cacheable chunk
+          // so Tier 0 shell & feature routes avoid dozens of parallel HTTP/1.1 micro-requests during cold boot,
+          // while excluding index.js so Rollup still tree-shakes unused icons.
+          if (id.includes('node_modules/@heroicons/react/16/solid/') && id.endsWith('Icon.js')) return 'heroicons-16'
           if (
             id.includes('node_modules/react-day-picker') ||
             id.includes('node_modules/date-fns') ||

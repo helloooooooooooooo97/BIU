@@ -41,20 +41,13 @@ import { getLivePageEditor, setLivePageEditor } from './editor-live-instance.ts'
 import { PAGE_FIND_OPEN_EVENT, getPageFind, patchEditorCommentsUi, patchPageFind, usePageFind } from './editor-view-state.ts'
 import { collectDriftedCommentAnchors } from './comment-plugin.ts'
 import { useRecordComments } from './comment-store.ts'
-import { CommentInlinePopover, CommentPanel } from './comment-panel.tsx'
-import {
-  InlineEditPopover,
-  type InlineEditAnchorRect,
-  type InlineEditPreviewUpdate,
-  type InlineEditTarget,
-} from './inline-edit-popover.tsx'
+import type { InlineEditAnchorRect, InlineEditPreviewUpdate, InlineEditTarget } from './inline-edit-popover.tsx'
 import {
   applyMarkdownInlineEdit,
   getInlineEditDiffRange,
   setInlineEditDiffPreview,
   setInlineEditTargetRange,
 } from './inline-edit-diff-plugin.ts'
-import { PageBlocksTable } from './page-blocks-table.tsx'
 import { readLastEditorColor } from './color-swatches.ts'
 import { pickFromEditor, pickFromLocus } from './editor-ask.ts'
 import {
@@ -86,8 +79,36 @@ import {
 import { useRecordEditorComments } from './use-record-editor-comments.ts'
 import { useT } from '@biu/public-i18n/react'
 import { EDITOR_I18N_NS, tEditor } from './locales/index.ts'
-import { EmptyPageImportBar } from './empty-page-import-bar.tsx'
-import { collectPageImportFiles, importFilesIntoEditor, isEditorDocEmpty } from './page-file-import.ts'
+
+const CommentInlinePopover = lazy(() =>
+  import('./comment-panel.tsx').then((m) => ({ default: m.CommentInlinePopover })),
+)
+const CommentPanel = lazy(() =>
+  import('./comment-panel.tsx').then((m) => ({ default: m.CommentPanel })),
+)
+const InlineEditPopover = lazy(() =>
+  import('./inline-edit-popover.tsx').then((m) => ({ default: m.InlineEditPopover })),
+)
+const PageBlocksTable = lazy(() =>
+  import('./page-blocks-table.tsx').then((m) => ({ default: m.PageBlocksTable })),
+)
+const EmptyPageImportBar = lazy(() =>
+  import('./empty-page-import-bar.tsx').then((m) => ({ default: m.EmptyPageImportBar })),
+)
+
+function loadPageFileImport() {
+  return import('./page-file-import.ts')
+}
+
+function isEditorDocEmpty(editor: Editor | null | undefined): boolean {
+  if (!editor || editor.isDestroyed) return false
+  const doc = editor.state.doc
+  if (doc.childCount === 0) return true
+  if (doc.childCount > 1) return false
+  const first = doc.firstChild
+  if (!first || first.type.name !== 'paragraph') return false
+  return first.content.size === 0 && first.textContent.length === 0
+}
 
 export { pageTextBubbleOpen }
 
@@ -200,7 +221,7 @@ export function RecordEditor(props: FsContentProps) {
       layouts: props.record.layouts,
     })
     void loadRecordLayouts(collection, props.record.id, props.record.layouts, fallback)
-  }, [collection, fallback, props.record, props.record.id, props.record.layouts])
+  }, [collection, fallback, props.record.id, props.record.views, props.record.propViews, props.record.layouts])
   if (props.status === 'loading') return <RecordEditorLoading />
   if (props.status === 'failed') return <RecordEditorFailed onRetry={props.onRetry} />
   if (present === 'hidden') return null
@@ -825,7 +846,10 @@ function PageDocEditor({
 
   useEffect(() => {
     if (!editor || editor.isDestroyed) return
-    editor.setEditable(writable !== false && status !== 'loading' && status !== 'failed' && !inlineEditDiffActive)
+    const nextEditable = writable !== false && status !== 'loading' && status !== 'failed' && !inlineEditDiffActive
+    if (editor.isEditable !== nextEditable) {
+      editor.setEditable(nextEditable)
+    }
   }, [editor, writable, status, inlineEditDiffActive])
 
   useEffect(() => {
@@ -1141,10 +1165,15 @@ function PageDocEditor({
     if (event.defaultPrevented) return
     if (source || present === 'table' || writable === false || status !== 'ready') return
     if (!editor || editor.isDestroyed) return
-    const files = collectPageImportFiles(event.dataTransfer?.files)
-    if (!files.length) return
+    const rawFiles = event.dataTransfer?.files ? Array.from(event.dataTransfer.files) : []
+    if (!rawFiles.length) return
     event.preventDefault()
-    void importFilesIntoEditor(editor, files, { resourcePath: path || undefined })
+    void loadPageFileImport().then(({ collectPageImportFiles, importFilesIntoEditor }) => {
+      if (editor.isDestroyed) return
+      const files = collectPageImportFiles(rawFiles)
+      if (!files.length) return
+      void importFilesIntoEditor(editor, files, { resourcePath: path || undefined })
+    })
   }
 
   const onEditorBlankMouseDown = (event: MouseEvent<HTMLDivElement>) => {
@@ -1266,7 +1295,9 @@ function PageDocEditor({
         </div>
         <div hidden={source}>
           {present === 'table' ? (
-            <PageBlocksTable editor={editor} recordId={record.id} path={path} writable={writable !== false && status === 'ready'} />
+            <Suspense fallback={null}>
+              <PageBlocksTable editor={editor} recordId={record.id} path={path} writable={writable !== false && status === 'ready'} />
+            </Suspense>
           ) : null}
           <div
             ref={docContainerRef}
@@ -1287,7 +1318,9 @@ function PageDocEditor({
             ) : null}
             <EditorContent editor={editor} />
             {showEmptyImportBar ? (
-              <EmptyPageImportBar editor={editor} resourcePath={path || undefined} onAskAi={startInlineEditFromSelection} />
+              <Suspense fallback={null}>
+                <EmptyPageImportBar editor={editor} resourcePath={path || undefined} onAskAi={startInlineEditFromSelection} />
+              </Suspense>
             ) : null}
             {windowMetrics.active && windowMetrics.afterHeight > 0 ? (
               <div
@@ -1309,87 +1342,93 @@ function PageDocEditor({
             />
           ) : null}
           {inlineComment && present !== 'table' && path ? (
-            <CommentInlinePopover
-              target={inlineComment}
-              threads={orderedCommentThreads}
-              totalOpenCount={commentsUi.openCount}
-              detachedIds={detachedCommentIds}
-              anchorRef={hostRef}
-              onClose={() => {
-                setInlineComment(null)
-                if (!commentsUi.open) patchEditorCommentsUi(record.id, { activeId: '' })
-              }}
-              onOpenAll={(activeId) => {
-                setInlineComment(null)
-                patchEditorCommentsUi(record.id, {
-                  open: true,
-                  ...(commentsUi.filter === 'resolved' ? { filter: 'open' } : {}),
-                  ...(activeId ? { activeId } : {}),
-                })
-              }}
-              onCreateThread={async (body, anchor) => {
-                await comments.createThread(body, anchor)
-              }}
-              onReplyThread={async (threadId, body) => {
-                await comments.replyThread(threadId, body)
-              }}
-              onSetStatus={async (threadId, nextStatus) => {
-                await comments.setThreadStatus(threadId, nextStatus)
-              }}
-              onDelete={async (id) => {
-                await comments.deleteComment(id)
-                if (commentsUi.activeId === id) patchEditorCommentsUi(record.id, { activeId: '' })
-              }}
-              onAskAi={askAiForComment}
-            />
+            <Suspense fallback={null}>
+              <CommentInlinePopover
+                target={inlineComment}
+                threads={orderedCommentThreads}
+                totalOpenCount={commentsUi.openCount}
+                detachedIds={detachedCommentIds}
+                anchorRef={hostRef}
+                onClose={() => {
+                  setInlineComment(null)
+                  if (!commentsUi.open) patchEditorCommentsUi(record.id, { activeId: '' })
+                }}
+                onOpenAll={(activeId) => {
+                  setInlineComment(null)
+                  patchEditorCommentsUi(record.id, {
+                    open: true,
+                    ...(commentsUi.filter === 'resolved' ? { filter: 'open' } : {}),
+                    ...(activeId ? { activeId } : {}),
+                  })
+                }}
+                onCreateThread={async (body, anchor) => {
+                  await comments.createThread(body, anchor)
+                }}
+                onReplyThread={async (threadId, body) => {
+                  await comments.replyThread(threadId, body)
+                }}
+                onSetStatus={async (threadId, nextStatus) => {
+                  await comments.setThreadStatus(threadId, nextStatus)
+                }}
+                onDelete={async (id) => {
+                  await comments.deleteComment(id)
+                  if (commentsUi.activeId === id) patchEditorCommentsUi(record.id, { activeId: '' })
+                }}
+                onAskAi={askAiForComment}
+              />
+            </Suspense>
           ) : null}
           {inlineEditTarget && present !== 'table' && writable !== false ? (
-            <InlineEditPopover
-              target={inlineEditTarget}
-              title={recordTitle(record)}
-              anchorRef={hostRef}
-              onPreviewChange={handleInlineEditPreviewChange}
-              onApply={applyInlineEdit}
-              onClose={() => {
-                setInlineEditDiffActive(false)
-                setInlineEditTarget(null)
-                if (editor && !editor.isDestroyed) {
-                  setInlineEditDiffPreview(editor, null)
-                  editor.commands.focus()
-                }
-              }}
-            />
+            <Suspense fallback={null}>
+              <InlineEditPopover
+                target={inlineEditTarget}
+                title={recordTitle(record)}
+                anchorRef={hostRef}
+                onPreviewChange={handleInlineEditPreviewChange}
+                onApply={applyInlineEdit}
+                onClose={() => {
+                  setInlineEditDiffActive(false)
+                  setInlineEditTarget(null)
+                  if (editor && !editor.isDestroyed) {
+                    setInlineEditDiffPreview(editor, null)
+                    editor.commands.focus()
+                  }
+                }}
+              />
+            </Suspense>
           ) : null}
           {present !== 'table' && writable !== false ? <TableBar editor={editor} /> : null}
         </div>
       </div>
       {commentsOpen ? (
-        <CommentPanel
-          threads={orderedCommentThreads}
-          filter={commentsUi.filter}
-          activeId={commentsUi.activeId}
-          detachedIds={detachedCommentIds}
-          anchorTops={commentAnchorTops}
-          draftAnchor={commentsUi.draftAnchor}
-          draftTop={draftCommentTop}
-          onCancelDraft={() => patchEditorCommentsUi(record.id, { draftAnchor: null })}
-          onCreateThread={async (body, anchor) => {
-            const created = await comments.createThread(body, anchor)
-            if (created) patchEditorCommentsUi(record.id, { activeId: created.id })
-          }}
-          onReplyThread={async (threadId, body) => {
-            await comments.replyThread(threadId, body)
-          }}
-          onSetStatus={async (threadId, nextStatus) => {
-            await comments.setThreadStatus(threadId, nextStatus)
-          }}
-          onDelete={async (id) => {
-            await comments.deleteComment(id)
-            if (commentsUi.activeId === id) patchEditorCommentsUi(record.id, { activeId: '' })
-          }}
-          onSelectThread={selectCommentThread}
-          onAskAi={askAiForComment}
-        />
+        <Suspense fallback={null}>
+          <CommentPanel
+            threads={orderedCommentThreads}
+            filter={commentsUi.filter}
+            activeId={commentsUi.activeId}
+            detachedIds={detachedCommentIds}
+            anchorTops={commentAnchorTops}
+            draftAnchor={commentsUi.draftAnchor}
+            draftTop={draftCommentTop}
+            onCancelDraft={() => patchEditorCommentsUi(record.id, { draftAnchor: null })}
+            onCreateThread={async (body, anchor) => {
+              const created = await comments.createThread(body, anchor)
+              if (created) patchEditorCommentsUi(record.id, { activeId: created.id })
+            }}
+            onReplyThread={async (threadId, body) => {
+              await comments.replyThread(threadId, body)
+            }}
+            onSetStatus={async (threadId, nextStatus) => {
+              await comments.setThreadStatus(threadId, nextStatus)
+            }}
+            onDelete={async (id) => {
+              await comments.deleteComment(id)
+              if (commentsUi.activeId === id) patchEditorCommentsUi(record.id, { activeId: '' })
+            }}
+            onSelectThread={selectCommentThread}
+            onAskAi={askAiForComment}
+          />
+        </Suspense>
       ) : null}
     </div>
   )

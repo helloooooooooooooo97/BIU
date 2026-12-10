@@ -113,6 +113,25 @@ export function parseWorkerMetricsPort(raw: string | undefined = process.env.BIU
   return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : null
 }
 
+export interface ObservabilityServiceOptions {
+  /** Override automatic globalThis.fetch instrumentation (defaults to true outside tests unless BIU_OBS_FETCH=0). */
+  autoInstallFetch?: boolean
+}
+
+export function shouldAutoInstallFetchInstrumentation(
+  env: NodeJS.ProcessEnv = process.env,
+  override?: boolean,
+): boolean {
+  if (typeof override === 'boolean') return override
+  const raw = String(env.BIU_OBS_FETCH ?? '')
+    .trim()
+    .toLowerCase()
+  if (raw === '0' || raw === 'false' || raw === 'off') return false
+  if (raw === '1' || raw === 'true' || raw === 'on') return true
+  if (env.VITEST || env.NODE_ENV === 'test') return false
+  return true
+}
+
 export type {
   DiagnosticsClientErrorItem,
   DiagnosticsInsight,
@@ -268,8 +287,9 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     () => { size: number; maxSize: number; hits?: number; misses?: number }
   >()
   private fetchInstrumentationCleanup: (() => void) | null = null
+  private readonly finishedTraces = new WeakSet<RequestTraceContext>()
 
-  constructor(ctx: Context) {
+  constructor(ctx: Context, opts?: ObservabilityServiceOptions) {
     super(ctx, 'observability')
 
     this.httpRequestsCounter = this.registry.counter('biu_http_requests_total', 'Total HTTP requests handled', [
@@ -370,11 +390,14 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     // Register dynamic Prometheus scrape collectors for runtime + registered gauges + caches
     this.registry.registerCollector('runtime-and-gauges', () => this.collectDynamicPrometheusSamples())
 
-    // Mount SQLite observer and runtime collector under Cordis lifecycle
+    // Mount SQLite observer, runtime collector, and auto outbound fetch instrumentation under Cordis lifecycle
     ctx.effect(() => {
       const observer = (ev: SqlMetricEvent) => this.handleSqliteEvent(ev)
       setSqliteObserver(observer)
       this.runtimeCollector.start()
+      if (shouldAutoInstallFetchInstrumentation(process.env, opts?.autoInstallFetch)) {
+        this.installFetchInstrumentation()
+      }
       return () => {
         if (getSqliteObserver() === observer) {
           setSqliteObserver(null)
@@ -389,8 +412,14 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     }, 'observability.lifecycle')
   }
 
-  private handleSqliteEvent(ev: SqlMetricEvent): void {
+  private activeTrace(): RequestTraceContext | undefined {
     const trace = this.traceStore.currentTrace()
+    if (!trace || this.finishedTraces.has(trace)) return undefined
+    return trace
+  }
+
+  private handleSqliteEvent(ev: SqlMetricEvent): void {
+    const trace = this.activeTrace()
     const route = trace ? `${trace.method} ${trace.pattern}` : ''
     const outcome = this.sqlProfiler.record(ev, route)
 
@@ -412,11 +441,29 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     meta: { method: string; pattern: string; workspaceId?: string; traceId?: string },
     fn: () => Promise<T> | T,
   ): Promise<T> | T {
-    return this.traceStore.runWithTrace(meta, fn)
+    let trace: RequestTraceContext | undefined
+    let isAsync = false
+    try {
+      const result = this.traceStore.runWithTrace(meta, () => {
+        trace = this.traceStore.currentTrace()
+        return fn()
+      })
+      if (result && typeof (result as PromiseLike<T>).then === 'function') {
+        isAsync = true
+        return (result as Promise<T>).finally(() => {
+          if (trace) this.finishedTraces.add(trace)
+        })
+      }
+      return result
+    } finally {
+      if (!isAsync && trace) {
+        this.finishedTraces.add(trace)
+      }
+    }
   }
 
   currentTrace(): RequestTraceContext | undefined {
-    return this.traceStore.currentTrace()
+    return this.activeTrace()
   }
 
   runWithObsContext<T>(label: string, fn: () => T): T {
@@ -444,7 +491,9 @@ export class ObservabilityService extends Service implements ObservabilityPort {
         : 'error'
     this.outboundRequestsCounter.inc({ method: call.method, status: statusClass })
     this.outboundDurationHistogram.observe({ method: call.method }, call.durationMs)
-    this.traceStore.recordOutbound(call)
+    if (this.activeTrace()) {
+      this.traceStore.recordOutbound(call)
+    }
   }
 
   installFetchInstrumentation(): () => void {
@@ -1513,8 +1562,8 @@ export function startWorkerMetricsServer(
 export const name = 'observability'
 export const inject = [] as const
 
-export function apply(ctx: Context): void {
-  const obs = new ObservabilityService(ctx)
+export function apply(ctx: Context, config?: ObservabilityServiceOptions): void {
+  const obs = new ObservabilityService(ctx, config)
   let workerHandle: WorkerMetricsServerHandle | null = null
   const stopWorkerServer = () => {
     const handle = workerHandle

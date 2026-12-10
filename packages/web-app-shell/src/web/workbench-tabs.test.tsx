@@ -5,8 +5,17 @@ import { useEffect } from 'react'
 import { Context } from 'cordis'
 import * as slots from '@biu/web-slots'
 import type { SlotsService } from '@biu/web-slots'
+import type { SessionInspectorBind } from '@biu/types/session'
+import { flushDeferredStorageWrites } from '@biu/web-client/client-storage'
 import { Workbench } from './workbench.tsx'
-import { resetWorkbenchStoreForTests, setWorkbenchMode } from './workbench-store.ts'
+import { writeLocalWorkbenchBind, writeStoredSplitTree } from './workbench-layout-store.ts'
+import type { SplitNode } from './workbench-split-tree.ts'
+import {
+  DEFAULT_CUSTOM_WORKBENCH_ID,
+  resetWorkbenchStoreForTests,
+  saveCustomWorkbenchBind,
+  setWorkbenchMode,
+} from './workbench-store.ts'
 
 function makeFakeSessionView(sessionId: string | null) {
   const state = {
@@ -29,6 +38,7 @@ function makeFakeSessionView(sessionId: string | null) {
 
 afterEach(() => {
   cleanup()
+  flushDeferredStorageWrites()
   resetWorkbenchStoreForTests()
   window.localStorage.clear()
   window.sessionStorage.clear()
@@ -300,4 +310,232 @@ test('Workbench moves expand-chat action into the pane more (...) menu in both s
   expect(splitExpand.textContent).toContain('打开会话区')
   fireEvent.click(splitExpand)
   expect(expandCalls).toBe(2)
+})
+
+function makeReactiveSessionView(initial: {
+  sessionId: string | null
+  inspectorReady: boolean
+  sessionInspector?: SessionInspectorBind
+}) {
+  let state = {
+    sessionId: initial.sessionId,
+    sessions: [],
+    busySessions: {},
+    focusCallId: null,
+    inspectorReady: initial.inspectorReady,
+    sessionInspector: initial.sessionInspector,
+  }
+  const listeners = new Set<() => void>()
+  const sessionView = {
+    get: () => state,
+    subscribe: (fn: () => void) => {
+      listeners.add(fn)
+      return () => listeners.delete(fn)
+    },
+    patchInspector: async () => undefined,
+    ensureTrajectory: async () => undefined,
+    releaseTrajectory: () => undefined,
+    clearInspectCall: () => undefined,
+  }
+  const useSessionView = <T,>(selector: (s: typeof state) => T): T => selector(state)
+  const update = (patch: Partial<typeof state>) => {
+    state = { ...state, ...patch }
+    for (const fn of listeners) fn()
+  }
+  return { useSessionView, sessionView, update }
+}
+
+function makeThreePaneTreeWithBottomRightDirectory(): SplitNode {
+  return {
+    kind: 'split',
+    id: 'split-root',
+    direction: 'row',
+    ratio: 0.5,
+    first: {
+      kind: 'leaf',
+      id: 'leaf-tl',
+      opened: ['catalog'],
+      activeTab: 'catalog',
+    },
+    second: {
+      kind: 'split',
+      id: 'split-right',
+      direction: 'column',
+      ratio: 0.5,
+      first: {
+        kind: 'leaf',
+        id: 'leaf-tr',
+        opened: ['database:/pages::1'],
+        activeTab: 'database:/pages::1',
+      },
+      second: {
+        kind: 'leaf',
+        id: 'leaf-br',
+        opened: ['directory::1'],
+        activeTab: 'directory::1',
+      },
+    },
+  }
+}
+
+test('Workbench renders saved 3-pane split on Frame 0 without top-left directory flash as sessionId resolves (null -> sess-1)', async () => {
+  const ctx = new Context()
+  await ctx.plugin(slots)
+  ctx.slots.fill('root', () => null, {
+    children: {
+      'workbench-tabs': { kind: 'list' },
+      'inspector-panels': { kind: 'list' },
+    },
+  })
+  const slotSvc = ctx.get('slots') as SlotsService
+  let pageMounts = 0
+  let pageUnmounts = 0
+
+  function TrackedPagesTab(props: Record<string, unknown>) {
+    useEffect(() => {
+      pageMounts += 1
+      return () => {
+        pageUnmounts += 1
+      }
+    }, [])
+    return <div data-testid="tracked-pages-pane" data-pane-id={String(props.paneId ?? '')}>Pages</div>
+  }
+
+  slotSvc.place('workbench-tabs', TrackedPagesTab, {
+    key: 'database:/pages',
+    props: () => ({ tabId: 'database:/pages', tabLabel: '页面', repeatable: true, requiresSession: false }),
+  })
+
+  const savedTree = makeThreePaneTreeWithBottomRightDirectory()
+  const savedBind: SessionInspectorBind = {
+    tab: 'directory::1',
+    opened: ['catalog', 'database:/pages::1', 'directory::1'],
+    pinned: [],
+    dbPaths: { 'database:/pages::1': '/pages' },
+  }
+
+  // Persist follow-mode bind + splitTree before "refresh"
+  setWorkbenchMode('follow')
+  writeLocalWorkbenchBind(savedBind)
+  writeStoredSplitTree('follow:sess-1', savedTree)
+  flushDeferredStorageWrites()
+
+  const { useSessionView, sessionView, update } = makeReactiveSessionView({
+    sessionId: null,
+    inspectorReady: false,
+    sessionInspector: undefined,
+  })
+
+  const view = render(
+    <Workbench
+      open
+      width={960}
+      onWidthChange={() => undefined}
+      useSessionView={useSessionView as never}
+      sessionView={sessionView as never}
+      slots={slotSvc}
+      renderSlot={() => null}
+      collections={[{ path: '/pages' }]}
+      locationPathname="/agents/sess-1/w/directory"
+    />,
+  )
+
+  // Frame 0: ALREADY has 3 split leaves; directory is in bottom-right, NEVER top-left
+  expect(view.getByTestId('session-inspector').getAttribute('data-split-count')).toBe('3')
+  const leafTl = view.getByTestId('inspector-split-leaf-leaf-tl')
+  const leafTr = view.getByTestId('inspector-split-leaf-leaf-tr')
+  const leafBr = view.getByTestId('inspector-split-leaf-leaf-br')
+
+  expect(Number.parseFloat(leafTl.style.left)).toBe(0)
+  expect(Number.parseFloat(leafTl.style.top)).toBe(0)
+  expect(leafTl.querySelector('[data-testid^="inspector-directory"]')).toBeNull()
+  expect(leafTl.querySelector('[data-testid^="inspector-catalog"]')).not.toBeNull()
+
+  expect(Number.parseFloat(leafTr.style.left)).toBeGreaterThan(0)
+  expect(Number.parseFloat(leafTr.style.top)).toBe(0)
+  expect(leafTr.querySelector('[data-testid="tracked-pages-pane"]')).not.toBeNull()
+
+  expect(Number.parseFloat(leafBr.style.left)).toBeGreaterThan(0)
+  expect(Number.parseFloat(leafBr.style.top)).toBeGreaterThan(0)
+  expect(leafBr.getAttribute('data-focused')).toBe('true')
+  expect(leafBr.querySelector('[data-testid="inspector-directory"]')).not.toBeNull()
+  expect(pageMounts).toBe(1)
+  expect(pageUnmounts).toBe(0)
+
+  // Session resolves asynchronously from /api/agents: must NOT jump, remount, or duplicate directory
+  act(() => {
+    update({
+      sessionId: 'sess-1',
+      inspectorReady: true,
+      sessionInspector: savedBind,
+    })
+  })
+
+  await waitFor(() => {
+    expect(view.getByTestId('session-inspector').getAttribute('data-split-count')).toBe('3')
+  })
+  expect(view.getByTestId('inspector-split-leaf-leaf-tl').querySelector('[data-testid^="inspector-directory"]')).toBeNull()
+  expect(view.getByTestId('inspector-split-leaf-leaf-br').getAttribute('data-focused')).toBe('true')
+  expect(view.getByTestId('inspector-split-leaf-leaf-br').querySelector('[data-testid="inspector-directory"]')).not.toBeNull()
+  expect(view.container.querySelectorAll('[data-testid^="inspector-tab-slot-directory"]').length).toBe(1)
+  expect(pageMounts).toBe(1)
+  expect(pageUnmounts).toBe(0)
+  expect(view.container.querySelector('.inspector-stage.is-workbench-switching')).toBeNull()
+})
+
+test('Workbench /w/default/directory refresh focuses existing bottom-right directory tab instead of duplicating in top-left leaf', async () => {
+  const ctx = new Context()
+  await ctx.plugin(slots)
+  ctx.slots.fill('root', () => null, {
+    children: {
+      'workbench-tabs': { kind: 'list' },
+      'inspector-panels': { kind: 'list' },
+    },
+  })
+  const slotSvc = ctx.get('slots') as SlotsService
+  slotSvc.place('workbench-tabs', () => <div data-testid="pages-pane">Pages</div>, {
+    key: 'database:/pages',
+    props: () => ({ tabId: 'database:/pages', tabLabel: '页面', repeatable: true, requiresSession: false }),
+  })
+
+  // Saved 3-pane tree in independent:default where bind.tab points to top-left ('catalog')
+  // while directory::1 already lives in bottom-right leaf-br
+  const savedTree = makeThreePaneTreeWithBottomRightDirectory()
+  setWorkbenchMode('independent')
+  saveCustomWorkbenchBind(DEFAULT_CUSTOM_WORKBENCH_ID, {
+    tab: 'catalog',
+    opened: ['catalog', 'database:/pages::1', 'directory::1'],
+    pinned: [],
+    dbPaths: { 'database:/pages::1': '/pages' },
+  })
+  writeStoredSplitTree(`independent:${DEFAULT_CUSTOM_WORKBENCH_ID}`, savedTree)
+  flushDeferredStorageWrites()
+
+  const { useSessionView, sessionView } = makeReactiveSessionView({
+    sessionId: null,
+    inspectorReady: true,
+  })
+
+  const view = render(
+    <Workbench
+      open
+      width={960}
+      onWidthChange={() => undefined}
+      useSessionView={useSessionView as never}
+      sessionView={sessionView as never}
+      slots={slotSvc}
+      renderSlot={() => null}
+      collections={[{ path: '/pages' }]}
+      locationPathname="/w/default/directory"
+    />,
+  )
+
+  // URL sync for /w/default/directory must focus existing leaf-br in place, NEVER duplicate into leaf-tl
+  await waitFor(() => {
+    expect(view.getByTestId('inspector-split-leaf-leaf-br').getAttribute('data-focused')).toBe('true')
+  })
+  expect(view.getByTestId('session-inspector').getAttribute('data-split-count')).toBe('3')
+  expect(view.getByTestId('inspector-split-leaf-leaf-tl').querySelector('[data-testid^="inspector-directory"]')).toBeNull()
+  expect(view.getByTestId('inspector-split-leaf-leaf-br').querySelector('[data-testid="inspector-directory"]')).not.toBeNull()
+  expect(view.container.querySelectorAll('[data-testid^="inspector-tab-slot-directory"]').length).toBe(1)
 })
