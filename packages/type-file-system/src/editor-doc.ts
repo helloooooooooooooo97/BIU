@@ -187,6 +187,20 @@ const BLOCK_NODE_TYPES = new Set([
   'paragraph',
 ])
 
+export const ADDRESSABLE_BLOCK_TYPES = new Set([
+  ...BLOCK_NODE_TYPES,
+  'column',
+  'tableRow',
+  'tableCell',
+  'tableHeader',
+  'listItem',
+  'taskItem',
+])
+
+export function isAddressableBlockType(type: string): boolean {
+  return ADDRESSABLE_BLOCK_TYPES.has(type)
+}
+
 const BLOCK_CONTAINER_NODE_TYPES = new Set([
   'doc',
   'blockquote',
@@ -205,6 +219,8 @@ const NON_EMPTY_BLOCK_CONTAINERS = new Set([
   'taskItem',
   'tableCell',
   'tableHeader',
+  'column',
+  'slide',
 ])
 
 function isWhitespaceOnlyInlineRun(nodes: readonly EditorNode[]): boolean {
@@ -326,36 +342,35 @@ export function sanitizeTextblockChildren<T extends EditorNode>(node: T): T {
  * Normalize an EditorDoc:
  * - Guarantees `{ type: 'doc', content: EditorNode[] }`
  * - Lifts block-level children out of `paragraph` / `heading` textblocks
- * - Guarantees every top-level block has a valid unique `blockId`
- * - Guarantees every `editorBlock` (including nested inside tables/slides) has a unique `id`
+ * - Guarantees EVERY addressable block (including nested blocks inside columns, tables, slides, lists, blockquotes)
+ *   has a globally unique valid `blockId`
+ * - Guarantees every `editorBlock` (at any depth) has `attrs.id === attrs.blockId`
  */
 export function normalizeEditorDoc(raw: unknown): { doc: EditorDoc; changed: boolean } {
   const base = isEditorDoc(raw) ? raw : { type: 'doc' as const, content: [] }
   const source = sanitizeTextblockChildren(base)
-  const seenTop = new Set<string>()
-  const seenEditorBlocks = new Set<string>()
+  const seen = new Set<string>()
   let changed = !isEditorDoc(raw) || source !== base
 
-  const alloc = (set: Set<string>) => {
+  const alloc = () => {
     let id = createEditorBlockId()
-    while (set.has(id) || seenTop.has(id) || seenEditorBlocks.has(id)) id = createEditorBlockId()
+    while (seen.has(id)) id = createEditorBlockId()
+    seen.add(id)
     return id
   }
 
   const normalizeNested = (node: EditorNode, isTop: boolean): EditorNode => {
     let next = node
-    if (isTop) {
+    const shouldHaveId = isTop || ADDRESSABLE_BLOCK_TYPES.has(next.type)
+    if (shouldHaveId) {
       const current = editorNodeBlockId(next)
-      if (!current || seenTop.has(current) || (next.type === 'editorBlock' && seenEditorBlocks.has(current))) {
-        const id = alloc(seenTop)
-        seenTop.add(id)
-        if (next.type === 'editorBlock') seenEditorBlocks.add(id)
+      if (!current || seen.has(current)) {
+        const id = alloc()
         next = setEditorNodeBlockId(next, id)
         changed = true
       } else {
-        seenTop.add(current)
+        seen.add(current)
         if (next.type === 'editorBlock') {
-          seenEditorBlocks.add(current)
           const attrs = next.attrs ?? {}
           if (attrs.id !== current || attrs.blockId !== current) {
             next = setEditorNodeBlockId(next, current)
@@ -365,16 +380,6 @@ export function normalizeEditorDoc(raw: unknown): { doc: EditorDoc; changed: boo
           next = setEditorNodeBlockId(next, current)
           changed = true
         }
-      }
-    } else if (next.type === 'editorBlock') {
-      const current = isEditorBlockId(next.attrs?.id) ? String(next.attrs!.id).trim() : ''
-      if (!current || seenEditorBlocks.has(current)) {
-        const id = alloc(seenEditorBlocks)
-        seenEditorBlocks.add(id)
-        next = { ...next, attrs: { ...(next.attrs ?? {}), id } }
-        changed = true
-      } else {
-        seenEditorBlocks.add(current)
       }
     }
     if (Array.isArray(next.content)) {
@@ -984,43 +989,86 @@ export function extractNodePlainText(node: EditorNode | null | undefined): strin
     node.type === 'blockquote' ||
     node.type === 'bulletList' ||
     node.type === 'orderedList' ||
+    node.type === 'taskList' ||
+    node.type === 'listItem' ||
+    node.type === 'taskItem' ||
     node.type === 'table' ||
+    node.type === 'tableCell' ||
+    node.type === 'tableHeader' ||
     node.type === 'slide' ||
     node.type === 'columns' ||
     node.type === 'column'
       ? '\n'
-      : ''
+      : node.type === 'tableRow'
+        ? '\t'
+        : ''
   return node.content.map((child) => extractNodePlainText(child)).join(sep)
 }
 
 /**
- * Convert a normalized EditorDoc into normalized top-level `editor_blocks` rows.
+ * Convert a normalized EditorDoc into recursive `editor_blocks` rows with true `parentId` and local `rank`.
+ * Container rows keep only non-addressable direct children (usually `[]`) while their addressable child blocks
+ * are emitted as child rows linked by `parentId = container.blockId`.
  */
 export function docToBlockRows(doc: EditorDoc, blockMarkdown?: (node: EditorNode) => string): EditorBlockRow[] {
   const { doc: normalized } = normalizeEditorDoc(doc)
-  return normalized.content.map((node, rank) => {
+  const rows: EditorBlockRow[] = []
+
+  const emitNode = (node: EditorNode, parentId: string, rank: number) => {
     const blockId = editorNodeBlockId(node)
     const attrs = { ...(node.attrs ?? {}) }
     const kind = node.type === 'editorBlock' ? String(attrs.kind ?? 'card') : ''
     const plugin = node.type === 'editorBlock' ? String(attrs.plugin ?? '') : ''
-    return {
+    const children = Array.isArray(node.content) ? node.content : []
+    const addressableChildren = children.filter((child) => ADDRESSABLE_BLOCK_TYPES.has(child.type))
+    const inlineOrDirectContent = addressableChildren.length > 0 ? [] : children
+
+    rows.push({
       blockId,
-      parentId: '',
+      parentId,
       rank,
       type: node.type,
       kind,
       plugin,
       attrs,
-      content: Array.isArray(node.content) ? node.content : [],
+      content: inlineOrDirectContent,
       textPlain: extractNodePlainText(node),
       markdown: blockMarkdown ? blockMarkdown(node) : '',
+    })
+
+    if (addressableChildren.length > 0) {
+      for (let i = 0; i < addressableChildren.length; i += 1) {
+        emitNode(addressableChildren[i]!, blockId, i)
+      }
     }
-  })
+  }
+
+  for (let i = 0; i < normalized.content.length; i += 1) {
+    emitNode(normalized.content[i]!, '', i)
+  }
+  return rows
 }
 
+/**
+ * Reconstruct an EditorDoc from recursive (or legacy flat) `editor_blocks` rows.
+ */
 export function blockRowsToDoc(rows: readonly EditorBlockRow[]): EditorDoc {
-  const sorted = [...rows].sort((a, b) => a.rank - b.rank)
-  const content: EditorNode[] = sorted.map((row) => {
+  const byParent = new Map<string, EditorBlockRow[]>()
+  for (const row of rows) {
+    const parent = row.parentId || ''
+    let list = byParent.get(parent)
+    if (!list) {
+      list = []
+      byParent.set(parent, list)
+    }
+    list.push(row)
+  }
+  for (const list of byParent.values()) {
+    list.sort((a, b) => a.rank - b.rank || a.blockId.localeCompare(b.blockId))
+  }
+
+  const visited = new Set<string>()
+  const buildNode = (row: EditorBlockRow): EditorNode => {
     const attrs: Record<string, unknown> = { ...row.attrs, blockId: row.blockId }
     if (row.type === 'editorBlock') {
       attrs.id = row.blockId
@@ -1028,10 +1076,20 @@ export function blockRowsToDoc(rows: readonly EditorBlockRow[]): EditorDoc {
       if (row.plugin && !attrs.plugin) attrs.plugin = row.plugin
     }
     const node: EditorNode = { type: row.type, attrs }
+    if (row.blockId && !visited.has(row.blockId)) {
+      visited.add(row.blockId)
+      const childRows = byParent.get(row.blockId)
+      if (childRows && childRows.length > 0) {
+        node.content = childRows.map(buildNode)
+        return node
+      }
+    }
     if (row.content.length) node.content = row.content
     return node
-  })
-  return { type: 'doc', content }
+  }
+
+  const roots = byParent.get('') ?? []
+  return { type: 'doc', content: roots.map(buildNode) }
 }
 
 /**
@@ -1052,6 +1110,252 @@ function stripTrailingStamp(line: string): { line: string; id: string } {
 function parseInlineMarkdownToNodes(raw: string): EditorNode[] {
   if (!raw) return []
   return [{ type: 'text', text: raw }]
+}
+
+function normalizeColumnRatiosInternal(raw: unknown, count?: number): number[] {
+  const parsed: number[] = []
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      const n = Number(item)
+      if (Number.isFinite(n) && n > 0) parsed.push(n)
+    }
+  } else if (typeof raw === 'string' && raw.trim()) {
+    for (const part of raw.split(',')) {
+      const n = Number(part.trim())
+      if (Number.isFinite(n) && n > 0) parsed.push(n)
+    }
+  }
+  const targetCount = Math.max(2, Math.min(5, Math.round(Number(count ?? (parsed.length || 2)) || 2)))
+  const base: number[] = []
+  for (let i = 0; i < targetCount; i += 1) {
+    base.push(parsed[i] && parsed[i]! > 0 ? parsed[i]! : 1)
+  }
+  const sum = base.reduce((acc, v) => acc + v, 0) || targetCount
+  const clamped = base.map((v) => Math.max(0.2, (v / sum) * targetCount))
+  const sum2 = clamped.reduce((acc, v) => acc + v, 0) || targetCount
+  return clamped.map((v) => Math.round(((v / sum2) * targetCount) * 100) / 100)
+}
+
+function parseGfmRowCells(line: string): string[] {
+  let trimmed = line.trim()
+  if (trimmed.startsWith('|')) trimmed = trimmed.slice(1)
+  if (trimmed.endsWith('|')) trimmed = trimmed.slice(0, -1)
+  return trimmed.split('|').map((cell) => cell.trim())
+}
+
+function parseGfmAlignments(line: string): Array<'left' | 'center' | 'right' | null> {
+  return parseGfmRowCells(line).map((spec) => {
+    const s = spec.trim()
+    const left = s.startsWith(':')
+    const right = s.endsWith(':')
+    if (left && right) return 'center'
+    if (right) return 'right'
+    if (left) return 'left'
+    return null
+  })
+}
+
+function parseGfmTableToNode(blockLines: string[]): EditorNode {
+  const headerCells = parseGfmRowCells(blockLines[0] ?? '')
+  const aligns = parseGfmAlignments(blockLines[1] ?? '')
+  const colCount = Math.max(headerCells.length, aligns.length, 1)
+  const rows: EditorNode[] = []
+
+  const buildRow = (cells: string[], isHeader: boolean): EditorNode => {
+    const rowCells: EditorNode[] = []
+    for (let c = 0; c < colCount; c += 1) {
+      const text = cells[c] ?? ''
+      const align = aligns[c] ?? null
+      const attrs: Record<string, unknown> = align ? { align } : {}
+      rowCells.push({
+        type: isHeader ? 'tableHeader' : 'tableCell',
+        attrs,
+        content: [{ type: 'paragraph', content: parseInlineMarkdownToNodes(text) }],
+      })
+    }
+    return { type: 'tableRow', attrs: {}, content: rowCells }
+  }
+
+  rows.push(buildRow(headerCells, true))
+  for (let r = 2; r < blockLines.length; r += 1) {
+    rows.push(buildRow(parseGfmRowCells(blockLines[r] ?? ''), false))
+  }
+  return { type: 'table', attrs: {}, content: rows }
+}
+
+function parseCellFenceAttrsHost(raw?: string): Record<string, unknown> {
+  if (!raw || !raw.trim()) return {}
+  const parsed = parseFenceAttrs(raw)
+  const out: Record<string, unknown> = {}
+  if (parsed.bg) out.background = parsed.bg
+  if (parsed.background) out.background = parsed.background
+  const align = (parsed.align ?? '').toLowerCase()
+  if (align === 'left' || align === 'center' || align === 'right') out.align = align
+  const colspan = Number(parsed.colspan)
+  if (Number.isFinite(colspan) && colspan > 1) out.colspan = Math.round(colspan)
+  const rowspan = Number(parsed.rowspan)
+  if (Number.isFinite(rowspan) && rowspan > 1) out.rowspan = Math.round(rowspan)
+  return out
+}
+
+function parseContainerFenceToNode(
+  rootName: 'columns' | 'table' | 'slide',
+  header: string,
+  innerLines: string[],
+): EditorNode {
+  const attrs = parseFenceAttrs(header)
+
+  if (rootName === 'slide') {
+    const innerMd = innerLines.join('\n').trim()
+    const children = innerMd ? parseMarkdownBlocks(innerMd).doc.content : [{ type: 'paragraph' }]
+    return {
+      type: 'slide',
+      attrs: {
+        ...(attrs.layout ? { layout: attrs.layout } : {}),
+        ...(attrs.bg ? { bg: attrs.bg } : {}),
+      },
+      content: children.length ? children : [{ type: 'paragraph' }],
+    }
+  }
+
+  if (rootName === 'columns') {
+    const cols: string[] = []
+    let curCol: string[] | null = null
+    let subDepth = 0
+    for (let i = 0; i < innerLines.length; i += 1) {
+      const line = innerLines[i]!
+      const glued = /^(:{6,})(column\b[^\n]*)$/.exec(line)
+      if (glued && subDepth === 0) {
+        if (curCol) cols.push(curCol.join('\n').replace(/^\n+|\n+$/g, ''))
+        curCol = []
+        continue
+      }
+      const open = parseFenceOpenLine(line)
+      if (open) {
+        if (!curCol && open.name === 'column' && subDepth === 0) {
+          curCol = []
+          continue
+        }
+        if (curCol && (open.name === 'editorBlock' || open.name === 'pageBlock')) {
+          const taken = takeEditorBlockFence(innerLines.slice(i).join('\n'))
+          if (taken) {
+            for (const part of taken.raw.split('\n')) curCol.push(part)
+            i += taken.raw.split('\n').length - 1
+            continue
+          }
+        }
+        subDepth += 1
+        curCol?.push(line)
+        continue
+      }
+      if (matchFenceCloseLine(line, 3) > 0) {
+        if (subDepth > 0) {
+          subDepth -= 1
+          curCol?.push(line)
+          continue
+        }
+        if (curCol) {
+          cols.push(curCol.join('\n').replace(/^\n+|\n+$/g, ''))
+          curCol = null
+        }
+        continue
+      }
+      curCol?.push(line)
+    }
+    if (curCol) cols.push(curCol.join('\n').replace(/^\n+|\n+$/g, ''))
+    while (cols.length < 2) cols.push('')
+    const colNodes: EditorNode[] = cols.slice(0, 5).map((colMd) => {
+      const kids = colMd.trim() ? parseMarkdownBlocks(colMd).doc.content : [{ type: 'paragraph' }]
+      return { type: 'column', attrs: {}, content: kids.length ? kids : [{ type: 'paragraph' }] }
+    })
+    const ratios = normalizeColumnRatiosInternal(attrs.ratios, colNodes.length)
+    return { type: 'columns', attrs: { ratios }, content: colNodes }
+  }
+
+  // rootName === 'table'
+  const rows: Array<Array<{ kind: 'th' | 'td'; attrs: Record<string, unknown>; lines: string[] }>> = []
+  let curRow: Array<{ kind: 'th' | 'td'; attrs: Record<string, unknown>; lines: string[] }> | null = null
+  let curCell: { kind: 'th' | 'td'; attrs: Record<string, unknown>; lines: string[] } | null = null
+  let subDepth = 0
+
+  const ensureRow = () => {
+    if (!curRow) {
+      curRow = []
+      rows.push(curRow)
+    }
+  }
+
+  for (let i = 0; i < innerLines.length; i += 1) {
+    const line = innerLines[i]!
+    const open = parseFenceOpenLine(line)
+    if (open) {
+      if (subDepth === 0 && open.name === 'row') {
+        curCell = null
+        curRow = []
+        rows.push(curRow)
+        continue
+      }
+      if (subDepth === 0 && (open.name === 'th' || open.name === 'td' || open.name === 'cell')) {
+        ensureRow()
+        curCell = {
+          kind: open.name === 'th' ? 'th' : 'td',
+          attrs: parseCellFenceAttrsHost(open.header),
+          lines: [],
+        }
+        curRow!.push(curCell)
+        continue
+      }
+      if (curCell && (open.name === 'editorBlock' || open.name === 'pageBlock')) {
+        const taken = takeEditorBlockFence(innerLines.slice(i).join('\n'))
+        if (taken) {
+          for (const part of taken.raw.split('\n')) curCell.lines.push(part)
+          i += taken.raw.split('\n').length - 1
+          continue
+        }
+      }
+      subDepth += 1
+      curCell?.lines.push(line)
+      continue
+    }
+    if (matchFenceCloseLine(line, 3) > 0) {
+      if (subDepth > 0) {
+        subDepth -= 1
+        curCell?.lines.push(line)
+        continue
+      }
+      if (curCell) {
+        curCell = null
+      } else if (curRow) {
+        curRow = null
+      }
+      continue
+    }
+    curCell?.lines.push(line)
+  }
+
+  const rowNodes: EditorNode[] = rows
+    .filter((r) => r.length > 0)
+    .map((cells) => ({
+      type: 'tableRow',
+      attrs: {},
+      content: cells.map((cell) => {
+        const md = cell.lines.join('\n').trim()
+        const kids = md ? parseMarkdownBlocks(md).doc.content : [{ type: 'paragraph' }]
+        return {
+          type: cell.kind === 'th' ? 'tableHeader' : 'tableCell',
+          attrs: cell.attrs,
+          content: kids.length ? kids : [{ type: 'paragraph' }],
+        }
+      }),
+    }))
+
+  return {
+    type: 'table',
+    attrs: {},
+    content: rowNodes.length
+      ? rowNodes
+      : [{ type: 'tableRow', attrs: {}, content: [{ type: 'tableCell', attrs: {}, content: [{ type: 'paragraph' }] }] }],
+  }
 }
 
 export function parseMarkdownBlocks(rawMarkdown: string): { doc: EditorDoc; rawBlocks: Map<string, string> } {
@@ -1178,15 +1482,9 @@ export function parseMarkdownBlocks(rawMarkdown: string): { doc: EditorDoc; rawB
         }
         if (end >= 0) {
           const raw = lines.slice(i, end + 1).join('\n')
-          pushNode(
-            {
-              type: rootName === 'table' ? 'table' : rootName === 'columns' ? 'columns' : 'slide',
-              attrs: { rawMarkdown: raw },
-              content: [],
-            },
-            raw,
-            fenceOpen.trailingStampId,
-          )
+          const innerLines = lines.slice(i + 1, end)
+          const parsedContainer = parseContainerFenceToNode(rootName, fenceOpen.header, innerLines)
+          pushNode(parsedContainer, raw, fenceOpen.trailingStampId)
           i = end + 1
           continue
         }
@@ -1314,28 +1612,66 @@ export function parseMarkdownBlocks(rawMarkdown: string): { doc: EditorDoc; rawB
     const restLines = [first.line, ...blockLines.slice(1)]
     const cleaned = restLines.join('\n')
     const firstTrim = first.line.trimStart()
-    const nodeType =
-      firstTrim.startsWith('> ') || firstTrim === '>'
-        ? 'blockquote'
-        : /^[-*+]\s/.test(firstTrim)
-          ? 'bulletList'
-          : /^\d+[.)]\s/.test(firstTrim)
-            ? 'orderedList'
-            : blockLines.length >= 2 && blockLines[0]!.includes('|') && /^\s*\|?[\s:-]+\|/.test(blockLines[1]!)
-              ? 'table'
-              : 'paragraph'
-    pushNode(
-      {
-        type: nodeType,
-        attrs: nodeType === 'paragraph' ? {} : { rawMarkdown: raw },
-        content: parseInlineMarkdownToNodes(cleaned),
-      },
-      raw,
-      first.id,
-    )
+
+    if (firstTrim.startsWith('> ') || firstTrim === '>') {
+      const inner = restLines.map((l) => l.replace(/^\s*>\s?/, '')).join('\n').trim()
+      const kids = inner ? parseMarkdownBlocks(inner).doc.content : [{ type: 'paragraph' }]
+      pushNode({ type: 'blockquote', attrs: {}, content: kids.length ? kids : [{ type: 'paragraph' }] }, raw, first.id)
+    } else if (/^[-*+]\s+\[([ xX])\]\s*/.test(firstTrim)) {
+      const items: EditorNode[] = restLines
+        .filter((l) => l.trim().length > 0)
+        .map((l) => {
+          const m = /^\s*[-*+]\s+\[([ xX])\]\s*(.*)$/.exec(l)
+          const checked = m ? m[1]!.toLowerCase() === 'x' : false
+          const itemText = m ? m[2]!.trim() : l.trim()
+          return {
+            type: 'taskItem',
+            attrs: { checked },
+            content: [{ type: 'paragraph', content: parseInlineMarkdownToNodes(itemText) }],
+          }
+        })
+      pushNode({ type: 'taskList', attrs: {}, content: items }, raw, first.id)
+    } else if (/^[-*+]\s/.test(firstTrim)) {
+      const items: EditorNode[] = restLines
+        .filter((l) => l.trim().length > 0)
+        .map((l) => {
+          const itemText = l.replace(/^\s*[-*+]\s+/, '').trim()
+          return {
+            type: 'listItem',
+            attrs: {},
+            content: [{ type: 'paragraph', content: parseInlineMarkdownToNodes(itemText) }],
+          }
+        })
+      pushNode({ type: 'bulletList', attrs: {}, content: items }, raw, first.id)
+    } else if (/^\d+[.)]\s/.test(firstTrim)) {
+      const startNum = Number(/^\s*(\d+)[.)]\s/.exec(first.line)?.[1] ?? '1') || 1
+      const items: EditorNode[] = restLines
+        .filter((l) => l.trim().length > 0)
+        .map((l) => {
+          const itemText = l.replace(/^\s*\d+[.)]\s+/, '').trim()
+          return {
+            type: 'listItem',
+            attrs: {},
+            content: [{ type: 'paragraph', content: parseInlineMarkdownToNodes(itemText) }],
+          }
+        })
+      pushNode({ type: 'orderedList', attrs: startNum > 1 ? { start: startNum } : {}, content: items }, raw, first.id)
+    } else if (blockLines.length >= 2 && blockLines[0]!.includes('|') && /^\s*\|?[\s:-]+\|/.test(blockLines[1]!)) {
+      pushNode(parseGfmTableToNode(restLines), raw, first.id)
+    } else {
+      pushNode(
+        {
+          type: 'paragraph',
+          attrs: {},
+          content: parseInlineMarkdownToNodes(cleaned),
+        },
+        raw,
+        first.id,
+      )
+    }
   }
 
-  return { doc: { type: 'doc', content }, rawBlocks }
+  return { doc: normalizeEditorDoc({ type: 'doc', content }).doc, rawBlocks }
 }
 
 /**
@@ -1401,6 +1737,525 @@ export function patchEditorBlockInDoc(
   return { doc: { type: 'doc', content: nextContent }, found: true, updatedBlock }
 }
 
+const RECURSIVE_MERGE_CONTAINERS = new Set([
+  'columns',
+  'column',
+  'table',
+  'tableRow',
+  'tableCell',
+  'tableHeader',
+  'slide',
+  'blockquote',
+  'bulletList',
+  'orderedList',
+  'taskList',
+  'listItem',
+  'taskItem',
+])
+
+export type BlockTreeLocation = {
+  node: EditorNode
+  parentId: string
+  index: number
+  depth: number
+  path: string[]
+}
+
+/**
+ * Recursively locate any addressable block in an `EditorDoc` by its `blockId`.
+ */
+export function findBlockLocation(doc: EditorDoc, blockId: string): BlockTreeLocation | null {
+  const needle = String(blockId ?? '').trim()
+  if (!needle) return null
+  const search = (nodes: readonly EditorNode[], parentId: string, depth: number, path: string[]): BlockTreeLocation | null => {
+    for (let index = 0; index < nodes.length; index += 1) {
+      const node = nodes[index]!
+      const id = editorNodeBlockId(node)
+      if (id === needle) {
+        return { node, parentId, index, depth, path }
+      }
+      if (Array.isArray(node.content) && node.content.length > 0) {
+        const nextPath = id ? [...path, id] : path
+        const hit = search(node.content, id || parentId, depth + 1, nextPath)
+        if (hit) return hit
+      }
+    }
+    return null
+  }
+  return search(doc.content, '', 0, [])
+}
+
+function isEmptySingleParagraphChildren(nodes: readonly EditorNode[] | undefined): boolean {
+  if (!Array.isArray(nodes) || nodes.length !== 1) return false
+  const only = nodes[0]!
+  return only.type === 'paragraph' && (!Array.isArray(only.content) || only.content.length === 0)
+}
+
+function subtreeContainsType(nodes: readonly EditorNode[], typeName: string): boolean {
+  for (const node of nodes) {
+    if (node.type === typeName) return true
+    if (Array.isArray(node.content) && subtreeContainsType(node.content, typeName)) return true
+  }
+  return false
+}
+
+function subtreeContainsBlockId(node: EditorNode, targetId: string): boolean {
+  if (editorNodeBlockId(node) === targetId) return true
+  if (!Array.isArray(node.content)) return false
+  for (const child of node.content) {
+    if (subtreeContainsBlockId(child, targetId)) return true
+  }
+  return false
+}
+
+function assertValidInsertionForAncestors(doc: EditorDoc, parentId: string, incoming: readonly EditorNode[]) {
+  if (!parentId) return
+  const loc = findBlockLocation(doc, parentId)
+  if (!loc) throw new Error(`unknown parent_id: ${parentId}`)
+  const ancestorTypes = new Set<string>([loc.node.type])
+  for (const ancId of loc.path) {
+    const anc = findBlockLocation(doc, ancId)
+    if (anc) ancestorTypes.add(anc.node.type)
+  }
+  if ((ancestorTypes.has('columns') || ancestorTypes.has('column')) && subtreeContainsType(incoming, 'columns')) {
+    throw new Error('cannot nest columns inside columns')
+  }
+  if (
+    (ancestorTypes.has('table') || ancestorTypes.has('tableCell') || ancestorTypes.has('tableHeader')) &&
+    subtreeContainsType(incoming, 'table')
+  ) {
+    throw new Error('cannot nest table inside table')
+  }
+}
+
+function ensureNonEmptyContainer(node: EditorNode, children: EditorNode[]): EditorNode[] {
+  if (NON_EMPTY_BLOCK_CONTAINERS.has(node.type) && children.length === 0) {
+    return [{ type: 'paragraph', attrs: { blockId: createEditorBlockId() } }]
+  }
+  return children
+}
+
+/**
+ * Recursively replace an existing block anywhere in an `EditorDoc` (top-level or nested inside
+ * columns / tableCell / slide / blockquote / listItem).
+ */
+export function replaceBlockInDoc(
+  docRaw: EditorDoc,
+  blockId: string,
+  incomingNodes: readonly EditorNode[],
+): { doc: EditorDoc; blockId: string; rank: number; parentId: string } {
+  const needle = String(blockId ?? '').trim()
+  if (!needle) throw new Error('block_id is required for replace_block')
+  const normalized = normalizeEditorDoc(docRaw).doc
+  const loc = findBlockLocation(normalized, needle)
+  if (!loc) throw new Error(`unknown block: ${needle}`)
+
+  assertValidInsertionForAncestors(normalized, loc.parentId, incomingNodes)
+  const cloned = incomingNodes.map((n) => cloneEditorNode(n))
+  if (cloned.length === 1 && !editorNodeBlockId(cloned[0]!)) {
+    cloned[0] = setEditorNodeBlockId(cloned[0]!, needle)
+  }
+
+  const updateList = (nodes: EditorNode[], parentId: string, parentNode?: EditorNode): { next: EditorNode[]; changed: boolean } => {
+    if (parentId === loc.parentId) {
+      const next = [...nodes]
+      next.splice(loc.index, 1, ...cloned)
+      return { next: parentNode ? ensureNonEmptyContainer(parentNode, next) : next, changed: true }
+    }
+    let changed = false
+    const next = nodes.map((node) => {
+      if (!Array.isArray(node.content)) return node
+      const res = updateList(node.content, editorNodeBlockId(node), node)
+      if (!res.changed) return node
+      changed = true
+      return { ...node, content: res.next }
+    })
+    return { next, changed }
+  }
+
+  const { next } = updateList(normalized.content, '')
+  const finalDoc = normalizeEditorDoc({ type: 'doc', content: next }).doc
+  const affectedId = cloned[0] ? editorNodeBlockId(cloned[0]) || needle : needle
+  return { doc: finalDoc, blockId: affectedId, rank: loc.index, parentId: loc.parentId }
+}
+
+/**
+ * Recursively insert one or more blocks into an `EditorDoc`.
+ * - If `parentId` is provided, inserts inside that container (e.g. a `column`, `tableCell`, `slide`).
+ * - If `parentId` is omitted and `afterBlockId` points to a nested block, automatically inserts right after
+ *   that sibling inside its parent container.
+ */
+export function insertBlockInDoc(
+  docRaw: EditorDoc,
+  incomingNodes: readonly EditorNode[],
+  opts?: { parentId?: string; afterBlockId?: string; replaceEmptyPlaceholder?: boolean },
+): { doc: EditorDoc; blockId: string; rank: number; parentId: string } {
+  if (!incomingNodes.length) throw new Error('insert_block requires non-empty markdown or node')
+  const normalized = normalizeEditorDoc(docRaw).doc
+  const after = String(opts?.afterBlockId ?? '').trim()
+  let parentId = String(opts?.parentId ?? '').trim()
+
+  if (!parentId && after && after !== '$end') {
+    const afterLoc = findBlockLocation(normalized, after)
+    if (!afterLoc) throw new Error(`unknown after_block_id: ${after}`)
+    parentId = afterLoc.parentId
+  }
+
+  if (parentId) {
+    const parentLoc = findBlockLocation(normalized, parentId)
+    if (!parentLoc) throw new Error(`unknown parent_id: ${parentId}`)
+    assertValidInsertionForAncestors(normalized, parentId, incomingNodes)
+  }
+
+  const cloned = incomingNodes.map((n) => {
+    const copy = cloneEditorNode(n)
+    return editorNodeBlockId(copy) ? copy : setEditorNodeBlockId(copy, createEditorBlockId())
+  })
+  let insertedRank = 0
+
+  const insertIntoList = (nodes: EditorNode[], parentType?: string): EditorNode[] => {
+    if (
+      parentType &&
+      NON_EMPTY_BLOCK_CONTAINERS.has(parentType) &&
+      opts?.replaceEmptyPlaceholder !== false &&
+      isEmptySingleParagraphChildren(nodes) &&
+      (!after || after === '$end' || after === editorNodeBlockId(nodes[0]!))
+    ) {
+      insertedRank = 0
+      return [...cloned]
+    }
+    const next = [...nodes]
+    let insertAt = next.length
+    if (opts?.afterBlockId === '' && !parentId) {
+      insertAt = 0
+    } else if (!after && opts?.afterBlockId === '') {
+      insertAt = 0
+    } else if (!after || after === '$end') {
+      insertAt = next.length
+    } else {
+      const idx = next.findIndex((n) => editorNodeBlockId(n) === after)
+      if (idx < 0) throw new Error(`unknown after_block_id: ${after}`)
+      insertAt = idx + 1
+    }
+    next.splice(insertAt, 0, ...cloned)
+    insertedRank = insertAt
+    return next
+  }
+
+  const walk = (nodes: EditorNode[], curParentId: string, curParentType?: string): { next: EditorNode[]; changed: boolean } => {
+    if (curParentId === parentId) {
+      return { next: insertIntoList(nodes, curParentType), changed: true }
+    }
+    let changed = false
+    const next = nodes.map((node) => {
+      if (!Array.isArray(node.content) && editorNodeBlockId(node) !== parentId) return node
+      const res = walk(Array.isArray(node.content) ? node.content : [], editorNodeBlockId(node), node.type)
+      if (!res.changed) return node
+      changed = true
+      return { ...node, content: res.next }
+    })
+    return { next, changed }
+  }
+
+  const { next, changed } = walk(normalized.content, '')
+  if (!changed) throw new Error(`unknown parent_id: ${parentId}`)
+  const finalDoc = normalizeEditorDoc({ type: 'doc', content: next }).doc
+  return { doc: finalDoc, blockId: editorNodeBlockId(cloned[0]!), rank: insertedRank, parentId }
+}
+
+/**
+ * Recursively delete a block anywhere in an `EditorDoc`, preserving ProseMirror schema invariants
+ * (e.g. non-empty containers keep an empty placeholder paragraph; `columns` retains >= 2 columns).
+ */
+export function deleteBlockInDoc(
+  docRaw: EditorDoc,
+  blockId: string,
+): { doc: EditorDoc; blockId: string; rank: number; parentId: string } {
+  const needle = String(blockId ?? '').trim()
+  if (!needle) throw new Error('block_id is required for delete_block')
+  const normalized = normalizeEditorDoc(docRaw).doc
+  const loc = findBlockLocation(normalized, needle)
+  if (!loc) throw new Error(`unknown block: ${needle}`)
+
+  if (loc.node.type === 'column' && loc.parentId) {
+    const parentLoc = findBlockLocation(normalized, loc.parentId)
+    if (parentLoc && parentLoc.node.type === 'columns' && (parentLoc.node.content?.length ?? 0) <= 2) {
+      throw new Error('columns requires at least 2 columns; delete the columns block instead')
+    }
+  }
+
+  const walk = (nodes: EditorNode[], curParentId: string, curParentNode?: EditorNode): { next: EditorNode[]; changed: boolean } => {
+    if (curParentId === loc.parentId) {
+      const next = nodes.filter((_, i) => i !== loc.index)
+      return { next: curParentNode ? ensureNonEmptyContainer(curParentNode, next) : next, changed: true }
+    }
+    let changed = false
+    const next = nodes.map((node) => {
+      if (!Array.isArray(node.content)) return node
+      const res = walk(node.content, editorNodeBlockId(node), node)
+      if (!res.changed) return node
+      changed = true
+      return { ...node, content: res.next }
+    })
+    return { next, changed }
+  }
+
+  const { next } = walk(normalized.content, '')
+  const finalDoc = normalizeEditorDoc({ type: 'doc', content: next }).doc
+  return { doc: finalDoc, blockId: needle, rank: loc.index, parentId: loc.parentId }
+}
+
+/**
+ * Move an existing block to a new parent/position while preserving its exact `blockId` (and all descendant IDs).
+ */
+export function moveBlockInDoc(
+  docRaw: EditorDoc,
+  blockId: string,
+  opts: { targetParentId?: string; afterBlockId?: string },
+): { doc: EditorDoc; blockId: string; rank: number; parentId: string } {
+  const needle = String(blockId ?? '').trim()
+  if (!needle) throw new Error('block_id is required for move_block')
+  const normalized = normalizeEditorDoc(docRaw).doc
+  const srcLoc = findBlockLocation(normalized, needle)
+  if (!srcLoc) throw new Error(`unknown block: ${needle}`)
+
+  const after = String(opts.afterBlockId ?? '').trim()
+  let targetParentId = String(opts.targetParentId ?? '').trim()
+  if (!targetParentId && after && after !== '$end') {
+    const afterLoc = findBlockLocation(normalized, after)
+    if (!afterLoc) throw new Error(`unknown after_block_id: ${after}`)
+    targetParentId = afterLoc.parentId
+  }
+  if (after === needle) throw new Error('cannot move block after itself')
+  if (targetParentId && subtreeContainsBlockId(srcLoc.node, targetParentId)) {
+    throw new Error('cannot move block into itself or its descendant')
+  }
+  if (targetParentId) {
+    assertValidInsertionForAncestors(normalized, targetParentId, [srcLoc.node])
+  }
+
+  const movingNode = cloneEditorNode(srcLoc.node)
+  const afterDelete = deleteBlockInDoc(normalized, needle).doc
+  const inserted = insertBlockInDoc(afterDelete, [movingNode], {
+    parentId: targetParentId || undefined,
+    afterBlockId: opts.afterBlockId,
+    replaceEmptyPlaceholder: true,
+  })
+  return {
+    doc: inserted.doc,
+    blockId: needle,
+    rank: inserted.rank,
+    parentId: inserted.parentId,
+  }
+}
+
+/**
+ * Patch attributes or `editorBlock` data on ANY block at ANY depth in an `EditorDoc`.
+ * Supports `editorBlock` (`data`/`plugin`/`replace`) as well as container/block `attrs`
+ * (e.g. `columns.ratios`, `tableCell.background`/`align`/`colspan`/`rowspan`, `codeBlock.language`, `heading.level`).
+ */
+export function patchBlockInDoc(
+  docRaw: EditorDoc,
+  blockId: string,
+  patch: {
+    attrs?: Record<string, unknown>
+    data?: Record<string, unknown>
+    plugin?: string
+    replace?: boolean
+  },
+): { doc: EditorDoc; found: boolean; updatedNode?: EditorNode; updatedBlock?: ExtractedEditorBlock } {
+  const needle = String(blockId ?? '').trim()
+  if (!needle) throw new Error('block_id is required for patch_block')
+  const normalized = normalizeEditorDoc(docRaw).doc
+  const loc = findBlockLocation(normalized, needle)
+  if (!loc) return { doc: normalized, found: false }
+
+  if (loc.node.type === 'editorBlock' && (patch.data !== undefined || patch.plugin !== undefined)) {
+    const res = patchEditorBlockInDoc(normalized, needle, {
+      data: patch.data,
+      plugin: patch.plugin,
+      replace: patch.replace,
+    })
+    if (!patch.attrs) {
+      const nextLoc = findBlockLocation(res.doc, needle)
+      return { doc: res.doc, found: res.found, updatedNode: nextLoc?.node, updatedBlock: res.updatedBlock }
+    }
+    return patchBlockInDoc(res.doc, needle, { attrs: patch.attrs })
+  }
+
+  let updatedNode: EditorNode | undefined
+  const walk = (node: EditorNode): EditorNode => {
+    if (editorNodeBlockId(node) === needle) {
+      const curAttrs = { ...(node.attrs ?? {}) }
+      const incomingAttrs = patch.attrs ?? {}
+      const nextAttrs: Record<string, unknown> = { ...curAttrs }
+      for (const [k, v] of Object.entries(incomingAttrs)) {
+        if (k === 'blockId' || k === 'id') continue
+        if (v === undefined) continue
+        nextAttrs[k] = v
+      }
+      if (node.type === 'columns' && 'ratios' in nextAttrs) {
+        nextAttrs.ratios = normalizeColumnRatiosInternal(nextAttrs.ratios, node.content?.length || 2)
+      }
+      nextAttrs.blockId = needle
+      if (node.type === 'editorBlock') nextAttrs.id = needle
+      updatedNode = { ...node, attrs: nextAttrs }
+      return updatedNode
+    }
+    if (Array.isArray(node.content)) {
+      let changed = false
+      const nextContent = node.content.map((child) => {
+        const res = walk(child)
+        if (res !== child) changed = true
+        return res
+      })
+      if (changed) return { ...node, content: nextContent }
+    }
+    return node
+  }
+
+  const nextContent = normalized.content.map((child) => walk(child))
+  return { doc: { type: 'doc', content: nextContent }, found: Boolean(updatedNode), updatedNode }
+}
+
+export type StructuredTableCellInput =
+  | string
+  | {
+      text?: string
+      markdown?: string
+      header?: boolean
+      background?: string | null
+      align?: 'left' | 'center' | 'right' | null
+      colspan?: number
+      rowspan?: number
+    }
+
+/**
+ * Build a clean normalized `columns` AST node for Agent/structured creation without raw `:::columns` syntax.
+ */
+export function buildStructuredColumnsNode(input: {
+  ratios?: number[]
+  columns: Array<string | EditorNode[]>
+}): EditorNode {
+  const rawCols = Array.isArray(input.columns) ? input.columns.slice(0, 5) : []
+  while (rawCols.length < 2) rawCols.push('')
+  const colNodes: EditorNode[] = rawCols.map((col) => {
+    let kids: EditorNode[]
+    if (Array.isArray(col)) {
+      kids = col.length ? col.map((n) => cloneEditorNode(n)) : [{ type: 'paragraph' }]
+    } else {
+      const md = String(col ?? '').trim()
+      kids = md ? parseMarkdownBlocks(md).doc.content : [{ type: 'paragraph' }]
+    }
+    return {
+      type: 'column',
+      attrs: {},
+      content: kids.length ? kids : [{ type: 'paragraph' }],
+    }
+  })
+  const ratios = normalizeColumnRatiosInternal(input.ratios, colNodes.length)
+  return normalizeEditorDoc({ type: 'doc', content: [{ type: 'columns', attrs: { ratios }, content: colNodes }] }).doc.content[0]!
+}
+
+/**
+ * Build a clean normalized `table` AST node for Agent/structured creation without raw `:::table` syntax.
+ */
+export function buildStructuredTableNode(input: {
+  rows: Array<Array<StructuredTableCellInput>>
+}): EditorNode {
+  const rawRows = Array.isArray(input.rows) && input.rows.length > 0 ? input.rows : [['']]
+  const rowNodes: EditorNode[] = rawRows.map((cells, rowIdx) => ({
+    type: 'tableRow',
+    attrs: {},
+    content: (Array.isArray(cells) && cells.length > 0 ? cells : ['']).map((cell) => {
+      if (typeof cell === 'string') {
+        const md = cell.trim()
+        const kids = md ? parseMarkdownBlocks(md).doc.content : [{ type: 'paragraph' }]
+        return {
+          type: rowIdx === 0 ? 'tableHeader' : 'tableCell',
+          attrs: {},
+          content: kids.length ? kids : [{ type: 'paragraph' }],
+        }
+      }
+      const md = String(cell.markdown ?? cell.text ?? '').trim()
+      const kids = md ? parseMarkdownBlocks(md).doc.content : [{ type: 'paragraph' }]
+      const attrs: Record<string, unknown> = {}
+      if (cell.background) attrs.background = cell.background
+      if (cell.align) attrs.align = cell.align
+      if (Number(cell.colspan) > 1) attrs.colspan = Math.round(Number(cell.colspan))
+      if (Number(cell.rowspan) > 1) attrs.rowspan = Math.round(Number(cell.rowspan))
+      return {
+        type: cell.header === true || (cell.header === undefined && rowIdx === 0) ? 'tableHeader' : 'tableCell',
+        attrs,
+        content: kids.length ? kids : [{ type: 'paragraph' }],
+      }
+    }),
+  }))
+  return normalizeEditorDoc({ type: 'doc', content: [{ type: 'table', attrs: {}, content: rowNodes }] }).doc.content[0]!
+}
+
+/**
+ * Format an EditorDoc into a compact, indented block tree outline for Agents.
+ * Zero ProseMirror JSON boilerplate, zero `<!-- biu:... -->` comments.
+ */
+export function formatBlockTreeOutline(docRaw: EditorDoc, opts?: { maxPreviewChars?: number }): string {
+  const maxPreview = opts?.maxPreviewChars ?? 80
+  const normalized = normalizeEditorDoc(docRaw).doc
+  const lines: string[] = []
+
+  const describeAttrs = (node: EditorNode): string => {
+    const a = node.attrs ?? {}
+    if (node.type === 'columns' && Array.isArray(a.ratios)) return ` (ratios=${(a.ratios as number[]).join(',')})`
+    if (node.type === 'heading' && a.level) return ` (h${a.level})`
+    if (node.type === 'codeBlock' && a.language) return ` (${a.language})`
+    if (node.type === 'editorBlock') {
+      const bits = [a.kind, a.plugin].filter(Boolean)
+      return bits.length ? ` (${bits.join('/')})` : ''
+    }
+    if (node.type === 'tableCell' || node.type === 'tableHeader') {
+      const bits: string[] = []
+      if (a.background) bits.push(`bg=${a.background}`)
+      if (a.align) bits.push(`align=${a.align}`)
+      if (Number(a.colspan) > 1) bits.push(`colspan=${a.colspan}`)
+      if (Number(a.rowspan) > 1) bits.push(`rowspan=${a.rowspan}`)
+      return bits.length ? ` (${bits.join(' ')})` : ''
+    }
+    if (node.type === 'slide') {
+      const bits: string[] = []
+      if (a.layout) bits.push(`layout=${a.layout}`)
+      if (a.bg) bits.push(`bg=${a.bg}`)
+      return bits.length ? ` (${bits.join(' ')})` : ''
+    }
+    if (node.type === 'taskItem') return a.checked ? ' [x]' : ' [ ]'
+    return ''
+  }
+
+  const walk = (nodes: readonly EditorNode[], depth: number) => {
+    const indent = '  '.repeat(depth)
+    for (const node of nodes) {
+      const id = editorNodeBlockId(node)
+      const meta = describeAttrs(node)
+      const children = Array.isArray(node.content) ? node.content : []
+      const hasAddressableKids = children.some((c) => ADDRESSABLE_BLOCK_TYPES.has(c.type))
+      if (hasAddressableKids) {
+        lines.push(`${indent}[${id}] ${node.type}${meta}`)
+        walk(children.filter((c) => ADDRESSABLE_BLOCK_TYPES.has(c.type)), depth + 1)
+      } else {
+        const rawText = extractNodePlainText(node).replace(/\s+/g, ' ').trim()
+        const preview = rawText
+          ? rawText.length > maxPreview
+            ? `${rawText.slice(0, maxPreview)}…`
+            : rawText
+          : '(empty)'
+        lines.push(`${indent}[${id}] ${node.type}${meta}: ${preview}`)
+      }
+    }
+  }
+
+  walk(normalized.content, 0)
+  return lines.join('\n')
+}
+
 /**
  * Stable structural equality for EditorNode (ignoring ephemeral key ordering).
  */
@@ -1417,43 +2272,30 @@ export function stableNodeJson(node: unknown): string {
   return `{${entries.join(',')}}`
 }
 
-/**
- * Industry-standard Block-Level 3-Way Merge (`mergeEditorDocs(base, local, remote)`).
- *
- * - Non-overlapping block edits (e.g., User edits block A while Agent edits block B)
- *   merge automatically with ZERO data loss and ZERO false conflicts.
- * - Independent insertions at different positions are both preserved.
- * - Independent deletions are honored unless the other side modified the deleted block.
- * - True same-block concurrent edits return structured `conflicts` + a non-destructive
- *   `mergedPreview` (keeping local version on conflicted blocks by default so user input
- *   is never silently discarded).
- */
-export function mergeEditorDocs(baseRaw: EditorDoc, localRaw: EditorDoc, remoteRaw: EditorDoc): EditorDocMergeResult {
-  const base = normalizeEditorDoc(baseRaw).doc
-  const local = normalizeEditorDoc(localRaw).doc
-  const remote = normalizeEditorDoc(remoteRaw).doc
-
-  const mapById = (doc: EditorDoc) => {
+function mergeNodeListsRecursive(
+  baseList: readonly EditorNode[],
+  localList: readonly EditorNode[],
+  remoteList: readonly EditorNode[],
+  conflicts: EditorDocConflict[],
+  changedBlockIds: string[],
+): EditorNode[] {
+  const mapById = (nodes: readonly EditorNode[]) => {
     const map = new Map<string, { node: EditorNode; index: number; hash: string }>()
-    doc.content.forEach((node, index) => {
+    nodes.forEach((node, index) => {
       const id = editorNodeBlockId(node)
       if (id) map.set(id, { node, index, hash: stableNodeJson(node) })
     })
     return map
   }
 
-  const baseMap = mapById(base)
-  const localMap = mapById(local)
-  const remoteMap = mapById(remote)
+  const baseMap = mapById(baseList)
+  const localMap = mapById(localList)
+  const remoteMap = mapById(remoteList)
 
-  const conflicts: EditorDocConflict[] = []
-  const changedBlockIds: string[] = []
-
-  // Collect insertions anchored after the nearest surviving preceding base block id (or '' for doc start)
-  const collectInsertions = (doc: EditorDoc) => {
+  const collectInsertions = (nodes: readonly EditorNode[]) => {
     const buckets = new Map<string, EditorNode[]>()
     let anchor = ''
-    for (const node of doc.content) {
+    for (const node of nodes) {
       const id = editorNodeBlockId(node)
       if (baseMap.has(id)) {
         anchor = id
@@ -1466,9 +2308,8 @@ export function mergeEditorDocs(baseRaw: EditorDoc, localRaw: EditorDoc, remoteR
     return buckets
   }
 
-  const localIns = collectInsertions(local)
-  const remoteIns = collectInsertions(remote)
-
+  const localIns = collectInsertions(localList)
+  const remoteIns = collectInsertions(remoteList)
   const mergedContent: EditorNode[] = []
   const emittedIds = new Set<string>()
 
@@ -1493,7 +2334,7 @@ export function mergeEditorDocs(baseRaw: EditorDoc, localRaw: EditorDoc, remoteR
 
   emitBucket('')
 
-  for (const baseNode of base.content) {
+  for (const baseNode of baseList) {
     const id = editorNodeBlockId(baseNode)
     const bHash = baseMap.get(id)!.hash
     const l = localMap.get(id)
@@ -1504,17 +2345,43 @@ export function mergeEditorDocs(baseRaw: EditorDoc, localRaw: EditorDoc, remoteR
         mergedContent.push(cloneEditorNode(l.node))
         emittedIds.add(id)
       } else if (l.hash === bHash) {
-        // Only remote changed
         mergedContent.push(cloneEditorNode(r.node))
         emittedIds.add(id)
         changedBlockIds.push(id)
       } else if (r.hash === bHash) {
-        // Only local changed
         mergedContent.push(cloneEditorNode(l.node))
         emittedIds.add(id)
         changedBlockIds.push(id)
+      } else if (
+        RECURSIVE_MERGE_CONTAINERS.has(baseNode.type) &&
+        l.node.type === baseNode.type &&
+        r.node.type === baseNode.type &&
+        Array.isArray(baseNode.content) &&
+        Array.isArray(l.node.content) &&
+        Array.isArray(r.node.content)
+      ) {
+        // Recursive 3-way merge for container blocks (columns / column / table / tableCell / slide / blockquote / list)
+        const bAttrSig = stableNodeJson(baseNode.attrs ?? {})
+        const lAttrSig = stableNodeJson(l.node.attrs ?? {})
+        const rAttrSig = stableNodeJson(r.node.attrs ?? {})
+        const attrsConflict = lAttrSig !== rAttrSig && lAttrSig !== bAttrSig && rAttrSig !== bAttrSig
+        const mergedAttrs =
+          lAttrSig === bAttrSig
+            ? cloneEditorNode(r.node.attrs ?? {})
+            : cloneEditorNode(l.node.attrs ?? {})
+        const mergedKids = mergeNodeListsRecursive(
+          baseNode.content,
+          l.node.content,
+          r.node.content,
+          conflicts,
+          changedBlockIds,
+        )
+        if (attrsConflict) {
+          conflicts.push({ blockId: id, reason: 'both-modified', base: baseNode, local: l.node, remote: r.node })
+        }
+        mergedContent.push({ ...cloneEditorNode(baseNode), attrs: mergedAttrs, content: mergedKids })
+        emittedIds.add(id)
       } else {
-        // Both sides modified the same block differently -> true conflict
         conflicts.push({ blockId: id, reason: 'both-modified', base: baseNode, local: l.node, remote: r.node })
         mergedContent.push(cloneEditorNode(l.node))
         emittedIds.add(id)
@@ -1523,20 +2390,16 @@ export function mergeEditorDocs(baseRaw: EditorDoc, localRaw: EditorDoc, remoteR
       // Both deleted -> drop
     } else if (!l && r) {
       if (r.hash === bHash) {
-        // Local deleted, remote unchanged -> honor delete
         changedBlockIds.push(id)
       } else {
-        // Local deleted, remote modified -> conflict (keep remote in preview so data isn't lost)
         conflicts.push({ blockId: id, reason: 'modified-deleted', base: baseNode, local: null, remote: r.node })
         mergedContent.push(cloneEditorNode(r.node))
         emittedIds.add(id)
       }
     } else if (l && !r) {
       if (l.hash === bHash) {
-        // Remote deleted, local unchanged -> honor delete
         changedBlockIds.push(id)
       } else {
-        // Remote deleted, local modified -> conflict (keep local in preview so user work isn't lost)
         conflicts.push({ blockId: id, reason: 'modified-deleted', base: baseNode, local: l.node, remote: null })
         mergedContent.push(cloneEditorNode(l.node))
         emittedIds.add(id)
@@ -1545,6 +2408,29 @@ export function mergeEditorDocs(baseRaw: EditorDoc, localRaw: EditorDoc, remoteR
 
     emitBucket(id)
   }
+
+  return mergedContent
+}
+
+/**
+ * Industry-standard Recursive Block-Level 3-Way Merge (`mergeEditorDocs(base, local, remote)`).
+ *
+ * - Non-overlapping block edits (including concurrent edits inside different columns or table cells!)
+ *   merge automatically with ZERO data loss and ZERO false conflicts.
+ * - Independent insertions at different positions are both preserved.
+ * - Independent deletions are honored unless the other side modified the deleted block.
+ * - True same-block concurrent edits return structured `conflicts` + a non-destructive
+ *   `mergedPreview` (keeping local version on conflicted blocks by default so user input
+ *   is never silently discarded).
+ */
+export function mergeEditorDocs(baseRaw: EditorDoc, localRaw: EditorDoc, remoteRaw: EditorDoc): EditorDocMergeResult {
+  const base = normalizeEditorDoc(baseRaw).doc
+  const local = normalizeEditorDoc(localRaw).doc
+  const remote = normalizeEditorDoc(remoteRaw).doc
+
+  const conflicts: EditorDocConflict[] = []
+  const changedBlockIds: string[] = []
+  const mergedContent = mergeNodeListsRecursive(base.content, local.content, remote.content, conflicts, changedBlockIds)
 
   const mergedDoc: EditorDoc = { type: 'doc', content: mergedContent }
   if (conflicts.length > 0) {
@@ -1822,12 +2708,73 @@ function serializeInlineNodeMarkdown(node: EditorNode): string {
   return ''
 }
 
-/**
- * Fallback deterministic Markdown projection for host-side operations when a doc is mutated
- * structurally on the host (e.g., `patchEditorBlock` / block-level `db_content` / `EditorDocPatch`).
- */
-export function serializeNodeFallbackMarkdown(node: EditorNode): string {
-  const id = editorNodeBlockId(node)
+function isSimpleGfmTableNode(node: EditorNode): boolean {
+  const rows = Array.isArray(node.content) ? node.content : []
+  if (rows.length === 0) return false
+  for (const row of rows) {
+    const cells = Array.isArray(row.content) ? row.content : []
+    for (const cell of cells) {
+      const a = cell.attrs ?? {}
+      if (a.background || Number(a.colspan) > 1 || Number(a.rowspan) > 1) return false
+      const kids = Array.isArray(cell.content) ? cell.content : []
+      if (kids.length > 1) return false
+      if (kids.length === 1 && kids[0]!.type !== 'paragraph') return false
+    }
+  }
+  return true
+}
+
+function serializeGfmTableMarkdown(node: EditorNode): string {
+  const rows = Array.isArray(node.content) ? node.content : []
+  if (!rows.length) return ''
+  const matrix: string[][] = []
+  const aligns: Array<string | null> = []
+  let maxCols = 0
+  for (const row of rows) {
+    const cells = Array.isArray(row.content) ? row.content : []
+    maxCols = Math.max(maxCols, cells.length)
+    const line: string[] = []
+    cells.forEach((cell, idx) => {
+      if (aligns[idx] === undefined && typeof cell.attrs?.align === 'string') {
+        aligns[idx] = cell.attrs.align
+      }
+      const text = serializeInlineNodeMarkdown(cell).replace(/\|/g, '\\|').replace(/\n/g, ' ').trim()
+      line.push(text)
+    })
+    matrix.push(line)
+  }
+  if (maxCols === 0) return ''
+  const padRow = (r: string[]) => {
+    const copy = r.slice()
+    while (copy.length < maxCols) copy.push('')
+    return `| ${copy.join(' | ')} |`
+  }
+  const sep = `| ${Array.from({ length: maxCols }, (_, i) => {
+    const a = aligns[i]
+    if (a === 'center') return ':---:'
+    if (a === 'right') return '---:'
+    if (a === 'left') return ':---'
+    return '---'
+  }).join(' | ')} |`
+  const out = [padRow(matrix[0]!), sep]
+  for (let i = 1; i < matrix.length; i += 1) out.push(padRow(matrix[i]!))
+  return out.join('\n')
+}
+
+function formatCellFenceAttrsMd(attrs?: Record<string, unknown>): string {
+  if (!attrs) return ''
+  const parts: string[] = []
+  if (typeof attrs.background === 'string' && attrs.background.trim()) parts.push(`bg=${JSON.stringify(attrs.background.trim())}`)
+  if (attrs.align === 'left' || attrs.align === 'center' || attrs.align === 'right') parts.push(`align=${attrs.align}`)
+  if (Number(attrs.colspan) > 1) parts.push(`colspan=${Math.round(Number(attrs.colspan))}`)
+  if (Number(attrs.rowspan) > 1) parts.push(`rowspan=${Math.round(Number(attrs.rowspan))}`)
+  return parts.length ? ` {${parts.join(' ')}}` : ''
+}
+
+function serializeNodeMarkdownInternal(node: EditorNode, opts: { includeIds: boolean }): string {
+  const id = opts.includeIds ? editorNodeBlockId(node) : ''
+  const stamp = id ? ` <!-- biu:${id} -->` : ''
+
   if (node.type === 'editorBlock') {
     const kind = String(node.attrs?.kind ?? 'card')
     const plugin = String(node.attrs?.plugin ?? '')
@@ -1835,11 +2782,16 @@ export function serializeNodeFallbackMarkdown(node: EditorNode): string {
       node.attrs?.data && typeof node.attrs.data === 'object' && !Array.isArray(node.attrs.data)
         ? (node.attrs.data as Record<string, unknown>)
         : {}
-    return formatEditorBlockFence(kind, plugin, data, id)
+    return formatEditorBlockFence(kind, plugin, data, editorNodeBlockId(node))
   }
   if (node.type === 'codeBlock') {
     const lang = String(node.attrs?.language ?? '').trim()
     const body = extractNodePlainText(node)
+    if (!opts.includeIds) {
+      const tickLen = Math.max(3, ...Array.from(body.matchAll(/`{3,}/g), (m) => m[0].length + 1))
+      const ticks = '`'.repeat(tickLen)
+      return `${ticks}${lang}\n${body}\n${ticks}`
+    }
     const bits: string[] = []
     if (lang) bits.push(`lang=${lang}`)
     if (id) bits.push(`id=${id}`)
@@ -1847,20 +2799,75 @@ export function serializeNodeFallbackMarkdown(node: EditorNode): string {
     const open = bits.length ? `${marker}code {${bits.join(' ')}}` : `${marker}code`
     return `${open}\n${body}\n${marker}`
   }
+  if (node.type === 'columns') {
+    const cols = Array.isArray(node.content) ? node.content : []
+    const ratios = normalizeColumnRatiosInternal(node.attrs?.ratios, cols.length || 2)
+    const colChunks = cols.map((col) => {
+      const kids = Array.isArray(col.content) ? col.content : []
+      const inner = kids.map((child) => serializeNodeMarkdownInternal(child, { includeIds: false })).join('\n\n').trim()
+      const colMarker = fenceMarkerForBody(inner, 3)
+      return `${colMarker}column\n${inner}\n${colMarker}`
+    })
+    const body = colChunks.join('\n\n')
+    const outerMarker = fenceMarkerForBody(body, opts.includeIds ? 3 : 4)
+    return `${outerMarker}columns {ratios=${ratios.join(',')}}${stamp}\n${body}\n${outerMarker}`
+  }
+  if (node.type === 'column') {
+    const kids = Array.isArray(node.content) ? node.content : []
+    const inner = kids.map((child) => serializeNodeMarkdownInternal(child, { includeIds: false })).join('\n\n').trim()
+    const marker = fenceMarkerForBody(inner, 3)
+    return `${marker}column\n${inner}\n${marker}`
+  }
+  if (node.type === 'table') {
+    if (isSimpleGfmTableNode(node)) {
+      const gfm = serializeGfmTableMarkdown(node)
+      if (!gfm) return ''
+      if (!stamp) return gfm
+      const nl = gfm.indexOf('\n')
+      return nl < 0 ? `${gfm}${stamp}` : `${gfm.slice(0, nl)}${stamp}${gfm.slice(nl)}`
+    }
+    const rows = Array.isArray(node.content) ? node.content : []
+    const rowChunks = rows.map((row) => {
+      const cells = Array.isArray(row.content) ? row.content : []
+      const cellChunks = cells.map((cell) => {
+        const tag = cell.type === 'tableHeader' ? 'th' : 'td'
+        const kids = Array.isArray(cell.content) ? cell.content : []
+        const inner = kids.map((child) => serializeNodeMarkdownInternal(child, { includeIds: false })).join('\n\n').trim()
+        const cellMarker = fenceMarkerForBody(inner, 3)
+        return `${cellMarker}${tag}${formatCellFenceAttrsMd(cell.attrs)}\n${inner}\n${cellMarker}`
+      })
+      const rowBody = cellChunks.join('\n\n')
+      const rowMarker = fenceMarkerForBody(rowBody, 4)
+      return `${rowMarker}row\n${rowBody}\n${rowMarker}`
+    })
+    const tableBody = rowChunks.join('\n\n')
+    const tableMarker = fenceMarkerForBody(tableBody, 5)
+    return `${tableMarker}table${stamp}\n${tableBody}\n${tableMarker}`
+  }
+  if (node.type === 'slide') {
+    const kids = Array.isArray(node.content) ? node.content : []
+    const inner = kids.map((child) => serializeNodeMarkdownInternal(child, { includeIds: false })).join('\n\n').trim()
+    const bits: string[] = []
+    if (typeof node.attrs?.layout === 'string' && node.attrs.layout) bits.push(`layout=${node.attrs.layout}`)
+    if (typeof node.attrs?.bg === 'string' && node.attrs.bg) bits.push(`bg=${node.attrs.bg}`)
+    const marker = fenceMarkerForBody(inner, opts.includeIds ? 3 : 4)
+    const head = bits.length ? `${marker}slide {${bits.join(' ')}}` : `${marker}slide`
+    return `${head}${stamp}\n${inner}\n${marker}`
+  }
   if (typeof node.attrs?.rawMarkdown === 'string' && node.attrs.rawMarkdown.trim()) {
     return node.attrs.rawMarkdown
   }
   if (node.type === 'heading') {
     const level = Math.max(1, Math.min(6, Number(node.attrs?.level) || 1))
     const text = serializeInlineNodeMarkdown(node)
-    return `${'#'.repeat(level)} ${text}${id ? ` <!-- biu:${id} -->` : ''}`
+    return `${'#'.repeat(level)} ${text}${stamp}`
   }
   if (node.type === 'horizontalRule') {
-    return `---${id ? ` <!-- biu:${id} -->` : ''}`
+    return `---${stamp}`
   }
   if (node.type === 'blockMath') {
     const latex = String(node.attrs?.latex ?? '').trim()
-    return `$$\n${latex}\n$$${id ? ` <!-- biu:${id} -->` : ''}`
+    return `$$\n${latex}\n$$${stamp}`
   }
   if (node.type === 'image') {
     const src = String(node.attrs?.src ?? '')
@@ -1871,35 +2878,57 @@ export function serializeNodeFallbackMarkdown(node: EditorNode): string {
       width || align !== 'left'
         ? `<img src="${src}" alt="${alt}"${width ? ` width="${width}"` : ''}${align !== 'left' ? ` data-align="${align}"` : ''}>`
         : `![${alt}](${src})`
-    return `${base}${id ? ` <!-- biu:${id} -->` : ''}`
+    return `${base}${stamp}`
   }
   if (node.type === 'blockquote' && Array.isArray(node.content)) {
     const lines = node.content
-      .map((child) => serializeNodeFallbackMarkdown(child))
+      .map((child) => serializeNodeMarkdownInternal(child, { includeIds: false }))
       .join('\n\n')
       .split('\n')
       .map((line) => `> ${line}`)
       .join('\n')
-    return `${lines}${id ? ` <!-- biu:${id} -->` : ''}`
+    return `${lines}${stamp}`
   }
   if (node.type === 'bulletList' && Array.isArray(node.content)) {
     const lines = node.content.map((item) => `- ${serializeInlineNodeMarkdown(item)}`).join('\n')
-    return `${lines}${id ? ` <!-- biu:${id} -->` : ''}`
+    return `${lines}${stamp}`
   }
   if (node.type === 'orderedList' && Array.isArray(node.content)) {
     const start = Math.max(1, Number(node.attrs?.start) || 1)
     const lines = node.content.map((item, idx) => `${start + idx}. ${serializeInlineNodeMarkdown(item)}`).join('\n')
-    return `${lines}${id ? ` <!-- biu:${id} -->` : ''}`
+    return `${lines}${stamp}`
   }
   if (node.type === 'taskList' && Array.isArray(node.content)) {
     const lines = node.content
       .map((item) => `- [${item.attrs?.checked ? 'x' : ' '}] ${serializeInlineNodeMarkdown(item)}`)
       .join('\n')
-    return `${lines}${id ? ` <!-- biu:${id} -->` : ''}`
+    return `${lines}${stamp}`
   }
   const text = serializeInlineNodeMarkdown(node) || extractNodePlainText(node)
   if (!text) return ''
-  return `${text}${id ? ` <!-- biu:${id} -->` : ''}`
+  return `${text}${stamp}`
+}
+
+/**
+ * Clean, human-readable Markdown projection with ZERO `<!-- biu:... -->` comment stamps.
+ * Used for read-only Source view, Copy/Export Markdown, and clean display projections.
+ */
+export function serializeNodeCleanMarkdown(node: EditorNode): string {
+  return serializeNodeMarkdownInternal(node, { includeIds: false })
+}
+
+export function serializeDocCleanMarkdown(doc: EditorDoc): string {
+  return doc.content
+    .map((node) => serializeNodeCleanMarkdown(node))
+    .join('\n\n')
+}
+
+/**
+ * Fallback deterministic Markdown projection for host-side operations when a doc is mutated
+ * structurally on the host (e.g., `patchEditorBlock` / block-level `db_content` / `EditorDocPatch`).
+ */
+export function serializeNodeFallbackMarkdown(node: EditorNode): string {
+  return serializeNodeMarkdownInternal(node, { includeIds: true })
 }
 
 export function serializeDocFallbackMarkdown(doc: EditorDoc): string {

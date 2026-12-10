@@ -2,22 +2,32 @@ import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import {
   blockRowsToDoc,
+  buildStructuredColumnsNode,
+  buildStructuredTableNode,
   collectBlockDataAssetNames,
+  deleteBlockInDoc,
   docToBlockRows,
   extractDocAssets,
   extractDocEditorBlocks,
   fenceMarkerForBody,
+  findBlockLocation,
+  formatBlockTreeOutline,
   formatEditorBlockFence,
+  insertBlockInDoc,
   mergeEditorDocs,
+  moveBlockInDoc,
   normalizeEditorDoc,
   parseEditorBlockData,
   parseEditorBlockMeta,
   parseFenceAttrs,
   parseFenceOpenLine,
   parseMarkdownBlocks,
+  patchBlockInDoc,
   patchEditorBlockInDoc,
+  replaceBlockInDoc,
   sanitizeTextblockChildren,
   scanEditorBlockFences,
+  serializeDocCleanMarkdown,
   takeEditorBlockFence,
   type EditorDoc,
 } from './editor-doc.ts'
@@ -325,4 +335,146 @@ test('sanitizeTextblockChildren lifts block nodes out of paragraphs/headings and
     listItemContent.map((n) => n.type),
     ['paragraph', 'image', 'paragraph'],
   )
+})
+
+test('recursive normalizeEditorDoc + docToBlockRows/blockRowsToDoc preserve parentId tree across columns and tables', () => {
+  const cols = buildStructuredColumnsNode({
+    ratios: [1, 2],
+    columns: ['左栏第一段', '右栏内容'],
+  })
+  const tbl = buildStructuredTableNode({
+    rows: [
+      ['字段', { text: '说明', header: true, align: 'center' }],
+      ['速度', { text: '极快', background: '#fef3c7' }],
+    ],
+  })
+  const doc = normalizeEditorDoc({ type: 'doc', content: [cols, tbl] }).doc
+
+  const rows = docToBlockRows(doc)
+  // Every row has a unique blockId; columns children have parentId = columns.blockId, paragraphs have parentId = column.blockId
+  const idSet = new Set(rows.map((r) => r.blockId))
+  assert.equal(idSet.size, rows.length)
+
+  const colsRow = rows.find((r) => r.type === 'columns')!
+  assert.equal(colsRow.parentId, '')
+  const columnRows = rows.filter((r) => r.type === 'column')
+  assert.equal(columnRows.length, 2)
+  assert.ok(columnRows.every((c) => c.parentId === colsRow.blockId))
+  const paraInLeft = rows.find((r) => r.type === 'paragraph' && r.textPlain === '左栏第一段')!
+  assert.equal(paraInLeft.parentId, columnRows[0]!.blockId)
+
+  const cellRows = rows.filter((r) => r.type === 'tableCell' || r.type === 'tableHeader')
+  assert.equal(cellRows.length, 4)
+  assert.ok(cellRows.every((c) => c.parentId !== ''))
+
+  // Lossless round-trip back to nested EditorDoc
+  assert.deepEqual(blockRowsToDoc(rows), doc)
+
+  // Clean Markdown omits <!-- biu:... --> comments completely
+  const cleanMd = serializeDocCleanMarkdown(doc)
+  assert.doesNotMatch(cleanMd, /<!-- biu:/)
+  assert.match(cleanMd, /::::columns \{ratios=/)
+  assert.match(cleanMd, /左栏第一段/)
+
+  // Compact indented block tree outline for Agents
+  const outline = formatBlockTreeOutline(doc)
+  assert.match(outline, /columns \(ratios=/)
+  assert.match(outline, /  \[[a-z0-9]+\] column/)
+  assert.match(outline, /    \[[a-z0-9]+\] paragraph: 左栏第一段/)
+})
+
+test('recursive tree mutations (insert/replace/move/delete/patch) work inside columns and table cells', () => {
+  const cols = buildStructuredColumnsNode({ columns: ['', '右列原文'] })
+  const doc0 = normalizeEditorDoc({
+    type: 'doc',
+    content: [cols, { type: 'paragraph', attrs: { blockId: 'toppara1' }, content: [{ type: 'text', text: '顶层段落' }] }],
+  }).doc
+
+  const colsId = String(doc0.content[0]!.attrs!.blockId)
+  const leftColId = String(doc0.content[0]!.content![0]!.attrs!.blockId)
+  const rightColId = String(doc0.content[0]!.content![1]!.attrs!.blockId)
+  const rightParaId = String(doc0.content[0]!.content![1]!.content![0]!.attrs!.blockId)
+
+  // Replace paragraph inside right column
+  const r1 = replaceBlockInDoc(doc0, rightParaId, [{ type: 'paragraph', content: [{ type: 'text', text: '右列改后' }] }])
+  assert.equal(findBlockLocation(r1.doc, rightParaId)?.node.content?.[0]?.text, '右列改后')
+
+  // Move top-level paragraph into empty left column -> preserves exact blockId 'toppara1' and replaces empty placeholder
+  const r2 = moveBlockInDoc(r1.doc, 'toppara1', { targetParentId: leftColId })
+  const movedLoc = findBlockLocation(r2.doc, 'toppara1')
+  assert.ok(movedLoc)
+  assert.equal(movedLoc.parentId, leftColId)
+  assert.equal(r2.doc.content.length, 1) // moved out of top-level
+
+  // Insert sibling inside right column after rightParaId (parentId inferred automatically!)
+  const r3 = insertBlockInDoc(r2.doc, [{ type: 'paragraph', content: [{ type: 'text', text: '右列第二段' }] }], {
+    afterBlockId: rightParaId,
+  })
+  assert.equal(r3.parentId, rightColId)
+  assert.equal(r3.rank, 1)
+
+  // Patch columns ratios via patchBlockInDoc
+  const r4 = patchBlockInDoc(r3.doc, colsId, { attrs: { ratios: [1, 3] } })
+  assert.equal(r4.found, true)
+  assert.deepEqual(r4.updatedNode?.attrs?.ratios, [0.5, 1.5])
+
+  // Delete sole paragraph in left column -> keeps valid empty placeholder paragraph
+  const r5 = deleteBlockInDoc(r4.doc, 'toppara1')
+  const leftAfter = findBlockLocation(r5.doc, leftColId)!
+  assert.equal(leftAfter.node.content?.length, 1)
+  assert.equal(leftAfter.node.content?.[0]?.type, 'paragraph')
+
+  // Guard: cannot nest columns inside columns
+  assert.throws(() => {
+    insertBlockInDoc(r5.doc, [buildStructuredColumnsNode({ columns: ['a', 'b'] })], { parentId: leftColId })
+  }, /cannot nest columns inside columns/)
+})
+
+test('recursive 3-way mergeEditorDocs merges concurrent edits in different columns with zero conflicts', () => {
+  const base = normalizeEditorDoc({
+    type: 'doc',
+    content: [buildStructuredColumnsNode({ columns: ['左列初稿', '右列初稿'] })],
+  }).doc
+
+  const leftParaId = String(base.content[0]!.content![0]!.content![0]!.attrs!.blockId)
+  const rightParaId = String(base.content[0]!.content![1]!.content![0]!.attrs!.blockId)
+
+  const local = replaceBlockInDoc(base, leftParaId, [{ type: 'paragraph', content: [{ type: 'text', text: '用户改左列' }] }]).doc
+  const remote = replaceBlockInDoc(base, rightParaId, [{ type: 'paragraph', content: [{ type: 'text', text: 'Agent 改右列' }] }]).doc
+
+  const merged = mergeEditorDocs(base, local, remote)
+  assert.equal(merged.ok, true)
+  if (merged.ok) {
+    assert.equal(findBlockLocation(merged.doc, leftParaId)?.node.content?.[0]?.text, '用户改左列')
+    assert.equal(findBlockLocation(merged.doc, rightParaId)?.node.content?.[0]?.text, 'Agent 改右列')
+  }
+})
+
+test('parseMarkdownBlocks parses columns and GFM tables into real nested AST with recursive blockIds', () => {
+  const md = [
+    '::::columns {ratios=1,1} <!-- biu:cols1111 -->',
+    ':::column',
+    '左栏段落',
+    ':::',
+    '',
+    ':::column',
+    '右栏段落',
+    ':::',
+    '::::',
+    '',
+    '| 名称 | 值 |',
+    '| :--- | ---: |',
+    '| A | 100 |',
+  ].join('\n')
+  const { doc } = parseMarkdownBlocks(md)
+  assert.equal(doc.content.length, 2)
+  assert.equal(doc.content[0]?.type, 'columns')
+  assert.equal(doc.content[0]?.attrs?.blockId, 'cols1111')
+  assert.equal(doc.content[0]?.content?.length, 2)
+  assert.ok(doc.content[0]?.content?.[0]?.attrs?.blockId)
+  assert.ok(doc.content[0]?.content?.[0]?.content?.[0]?.attrs?.blockId)
+  assert.equal(doc.content[1]?.type, 'table')
+  assert.equal(doc.content[1]?.content?.length, 2)
+  assert.equal(doc.content[1]?.content?.[0]?.content?.[0]?.type, 'tableHeader')
+  assert.equal(doc.content[1]?.content?.[1]?.content?.[1]?.attrs?.align, 'right')
 })
