@@ -453,7 +453,6 @@
 }
 
 .workbench-home.has-backdrop-image .workbench-home-recent-card,
-.workbench-home.has-backdrop-image .workbench-home-shortcut-groups,
 .workbench-home.has-backdrop-image .workbench-home-widget,
 .workbench-home.has-backdrop-image .workbench-home-fav-empty,
 .workbench-home.has-backdrop-image .workbench-home-canvas-empty {
@@ -462,13 +461,27 @@
   -webkit-backdrop-filter: blur(16px) saturate(1.2);
 }
 
+.workbench-home.has-backdrop-image .workbench-home-shortcut-group {
+  background: color-mix(in srgb, var(--biu-color-bg-subtle) 82%, transparent);
+  border-color: color-mix(in srgb, var(--biu-color-border-strong) 72%, transparent);
+  backdrop-filter: blur(18px) saturate(1.25);
+  -webkit-backdrop-filter: blur(18px) saturate(1.25);
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--biu-color-text) 6%, transparent);
+}
+
+.workbench-home.has-backdrop-image .workbench-home-shortcut {
+  background: color-mix(in srgb, var(--biu-color-bg-elevated) 90%, transparent);
+  border-color: color-mix(in srgb, var(--biu-color-border) 88%, transparent);
+}
+
 .workbench-home.has-backdrop-image .workbench-home-recent-card:hover {
   background: color-mix(in srgb, var(--biu-color-bg-elevated) 88%, transparent);
 }
 
 .workbench-home.has-backdrop-image .workbench-home-shortcut:hover,
 .workbench-home.has-backdrop-image .workbench-home-shortcut:focus-visible {
-  background: color-mix(in srgb, var(--biu-color-bg-hover) 88%, transparent);
+  background: var(--biu-color-bg-elevated);
+  border-color: var(--biu-color-border-strong);
 }
 
 .workbench-home.has-backdrop-image .workbench-home-library {
@@ -980,37 +993,64 @@
   text-overflow: ellipsis;
 }
 
-/* 3. Grouped Quick Access Shortcuts (subtle grey container + transparent ghost tiles, hover highlights) */
+/* 3. Grouped Quick Access Shortcuts (distinct bounded group cards + tactile bounded shortcut tiles) */
 .workbench-home-shortcut-groups {
+  container-type: inline-size;
+  container-name: quick-access;
+  min-width: 0;
+}
+
+.workbench-home-shortcut-groups-row {
   display: flex;
-  flex-direction: column;
-  gap: 14px;
-  padding: 14px;
-  border: 0;
-  border-radius: 14px;
-  background: var(--biu-color-bg-subtle);
+  align-items: stretch;
+  gap: 12px;
+  min-width: 0;
 }
 
 .workbench-home-shortcut-group {
+  flex: var(--quick-group-cols, 2) 1 0;
+  min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 10px;
+  padding: 12px;
+  border: var(--biu-stroke-width) solid var(--biu-color-border);
+  border-radius: 12px;
+  background: var(--biu-color-bg-subtle);
 }
 
 .workbench-home-shortcut-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px 8px;
+  border-bottom: var(--biu-stroke-width) solid color-mix(in srgb, var(--biu-color-border) 75%, transparent);
+}
+
+.workbench-home-shortcut-group-title {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding-left: 8px;
-  font-size: 11px;
+  min-width: 0;
+  font-size: 12px;
   font-weight: var(--biu-font-weight-semibold);
+  color: var(--biu-color-text-muted);
+  line-height: 1.4;
+}
+
+.workbench-home-shortcut-group-count {
+  flex: none;
+  font-size: 11px;
+  font-weight: var(--biu-font-weight-medium);
+  font-variant-numeric: tabular-nums;
   color: var(--biu-color-text-subtle);
-  letter-spacing: 0.01em;
 }
 
 .workbench-home-shortcut-group-dot {
   width: 6px;
   height: 6px;
+  flex: none;
   border-radius: var(--biu-radius-full);
   background: var(--biu-color-icon);
 }
@@ -1020,7 +1060,7 @@
 }
 
 .workbench-home-shortcut-group-dot.is-tone-public {
-  background: var(--biu-color-ink-green);
+  background: var(--biu-color-ink-orange);
 }
 
 .workbench-home-shortcut-group-dot.is-tone-system {
@@ -1029,8 +1069,8 @@
 
 .workbench-home-shortcuts {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));
-  gap: 4px 8px;
+  grid-template-columns: repeat(var(--quick-group-cols, 2), minmax(0, 1fr));
+  gap: 8px;
 }
 
 .workbench-home-shortcut {
@@ -1039,55 +1079,70 @@
   align-items: center;
   height: 40px;
   padding: 0 10px 0 8px;
-  gap: 9px;
-  border: 0;
-  border-radius: 10px;
-  background: transparent;
+  gap: 8px;
+  border: var(--biu-stroke-width) solid var(--biu-color-border);
+  border-radius: 8px;
+  background: var(--biu-color-bg-elevated);
+  box-shadow: 0 1px 1.5px color-mix(in srgb, var(--biu-color-text) 4%, transparent);
   color: var(--biu-color-text);
   cursor: pointer;
   outline: none;
   min-width: 0;
-  transition: background 120ms ease;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    box-shadow 120ms ease,
+    transform 120ms ease;
 }
 
-.workbench-home-shortcut:hover,
+.workbench-home-shortcut:hover {
+  border-color: var(--biu-color-border-strong);
+  box-shadow: var(--biu-shadow-sm);
+  transform: translateY(-0.5px);
+}
+
+.workbench-home-shortcut:active {
+  transform: translateY(0);
+}
+
 .workbench-home-shortcut:focus-visible {
-  background: var(--biu-color-bg-hover);
+  border-color: var(--biu-color-emphasis-border);
+  box-shadow: 0 0 0 2px var(--biu-color-emphasis-muted);
 }
 
 .workbench-home-shortcut-icon {
   display: grid;
   place-items: center;
-  width: 26px;
-  height: 26px;
-  border-radius: 7px;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
   flex: none;
   background: var(--biu-color-bg-muted);
   color: var(--biu-color-icon);
 }
 
 .workbench-home-shortcut-icon.is-tone-overview {
-  background: color-mix(in srgb, var(--biu-color-ink-green) 16%, transparent);
+  background: color-mix(in srgb, var(--biu-color-ink-green) 13%, transparent);
   color: var(--biu-color-ink-green);
 }
 
 .workbench-home-shortcut-icon.is-tone-core {
-  background: color-mix(in srgb, var(--biu-color-ink-purple) 16%, transparent);
+  background: color-mix(in srgb, var(--biu-color-ink-purple) 13%, transparent);
   color: var(--biu-color-ink-purple);
 }
 
 .workbench-home-shortcut-icon.is-tone-public {
-  background: color-mix(in srgb, var(--biu-color-ink-orange) 16%, transparent);
+  background: color-mix(in srgb, var(--biu-color-ink-orange) 13%, transparent);
   color: var(--biu-color-ink-orange);
 }
 
 .workbench-home-shortcut-icon.is-tone-system {
-  background: color-mix(in srgb, var(--biu-color-ink-blue) 14%, transparent);
+  background: color-mix(in srgb, var(--biu-color-ink-blue) 12%, transparent);
   color: var(--biu-color-ink-blue);
 }
 
 .workbench-home-shortcut-icon.is-tone-custom {
-  background: color-mix(in srgb, var(--biu-color-emphasis) 16%, transparent);
+  background: color-mix(in srgb, var(--biu-color-emphasis) 13%, transparent);
   color: var(--biu-color-emphasis);
 }
 
@@ -1100,6 +1155,21 @@
   font-size: 13px;
   font-weight: var(--biu-font-weight-medium);
   color: var(--biu-color-text);
+  line-height: 1.4;
+}
+
+@container quick-access (max-width: 680px) {
+  .workbench-home-shortcut-groups-row {
+    flex-direction: column;
+  }
+
+  .workbench-home-shortcut-group {
+    flex: none;
+  }
+
+  .workbench-home-shortcuts {
+    grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  }
 }
 
 /* Fixed Skeleton Hero Controls & Modular Draggable Home Widgets Canvas */

@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type CSSProperties,
   type KeyboardEvent,
   type MouseEvent,
 } from 'react'
@@ -1436,57 +1437,66 @@ const QuickAccessWidget = memo(function QuickAccessWidget({
         </button>
       </div>
       <div className="workbench-home-shortcut-groups" data-testid="workbench-home-grid">
-        {groupedOffers.map((group) => (
-          <div
-            key={group.id}
-            className="workbench-home-shortcut-group"
-            data-group-tone={group.tone}
-          >
-            <div className="workbench-home-shortcut-group-head">
-              <span className={`workbench-home-shortcut-group-dot is-tone-${group.tone}`} aria-hidden />
-              <span>{group.label}</span>
-            </div>
-            <div className="workbench-home-shortcuts">
-              {group.offers.map((offer) => {
-                const Icon = offer.item.Icon ?? Squares2X2Icon
-                return (
-                  <div
-                    key={offer.item.id}
-                    className={`workbench-home-shortcut is-tone-${offer.groupTone}`}
-                    role="button"
-                    tabIndex={0}
-                    title={offer.description}
-                    data-testid={`inspector-empty-${offer.item.id}`}
-                    data-collection-path={offer.path}
-                    onClick={(event) =>
-                      onOpenOffer(offer.item, event.metaKey || event.ctrlKey ? { newTab: true } : undefined)
-                    }
-                    onAuxClick={(event) => {
-                      if (event.button === 1) {
-                        event.preventDefault()
-                        onOpenOffer(offer.item, { newTab: true })
-                      }
-                    }}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter' || event.key === ' ') {
-                        event.preventDefault()
-                        onOpenOffer(
-                          offer.item,
-                          event.metaKey || event.ctrlKey ? { newTab: true } : undefined,
-                        )
-                      }
-                    }}
-                  >
-                    <span className={`workbench-home-shortcut-icon is-tone-${offer.groupTone}`} aria-hidden>
-                      <Icon className="size-4 shrink-0" />
-                    </span>
-                    <span className="workbench-home-shortcut-label">{offer.item.label}</span>
-                  </div>
-                )
-              })}
-            </div>
-          </div>
-        ))}
+        <div className="workbench-home-shortcut-groups-row">
+          {groupedOffers.map((group) => {
+            const cols = Math.max(2, Math.min(4, Math.ceil(group.offers.length / 2)))
+            return (
+              <div
+                key={group.id}
+                className="workbench-home-shortcut-group"
+                data-group-tone={group.tone}
+                style={{ '--quick-group-cols': cols } as CSSProperties}
+              >
+                <div className="workbench-home-shortcut-group-head">
+                  <span className="workbench-home-shortcut-group-title">
+                    <span className={`workbench-home-shortcut-group-dot is-tone-${group.tone}`} aria-hidden />
+                    <span>{group.label}</span>
+                  </span>
+                  <span className="workbench-home-shortcut-group-count">{group.offers.length}</span>
+                </div>
+                <div className="workbench-home-shortcuts">
+                  {group.offers.map((offer) => {
+                    const Icon = offer.item.Icon ?? Squares2X2Icon
+                    return (
+                      <div
+                        key={offer.item.id}
+                        className={`workbench-home-shortcut is-tone-${offer.groupTone}`}
+                        role="button"
+                        tabIndex={0}
+                        title={offer.description}
+                        data-testid={`inspector-empty-${offer.item.id}`}
+                        data-collection-path={offer.path}
+                        onClick={(event) =>
+                          onOpenOffer(offer.item, event.metaKey || event.ctrlKey ? { newTab: true } : undefined)
+                        }
+                        onAuxClick={(event) => {
+                          if (event.button === 1) {
+                            event.preventDefault()
+                            onOpenOffer(offer.item, { newTab: true })
+                          }
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Enter' || event.key === ' ') {
+                            event.preventDefault()
+                            onOpenOffer(
+                              offer.item,
+                              event.metaKey || event.ctrlKey ? { newTab: true } : undefined,
+                            )
+                          }
+                        }}
+                      >
+                        <span className={`workbench-home-shortcut-icon is-tone-${offer.groupTone}`} aria-hidden>
+                          <Icon className="size-3.5 shrink-0" />
+                        </span>
+                        <span className="workbench-home-shortcut-label">{offer.item.label}</span>
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            )
+          })}
+        </div>
       </div>
     </section>
   )
