@@ -1,7 +1,7 @@
 import { Service, type Context } from 'cordis'
 import { getAccountService } from '@biu/host-account'
 import { cloudUserWorkRoot, resolveCloudFolderPhysical } from '@biu/host-runtime/cloud-folders'
-import { currentPromptLocale, normalizePromptLocale } from '@biu/host-runtime/data-paths'
+import { currentPromptLocale, currentRequestWorkspaceId, normalizePromptLocale } from '@biu/host-runtime/data-paths'
 import {
   getChatPort,
   getDatabasePort,
@@ -23,16 +23,20 @@ import {
   type SessionMascot,
   type SessionProject,
   type SessionRecord,
+  type SessionStore,
   type SessionSummary,
   type SessionConfig,
   type MessageSender,
   isAutoSessionMascotName,
+  lastSpokenAt,
   nameFromSessionMascot,
   mergeSessionConfig,
   normalizeSessionConfig,
   isSessionCompactPoint,
   mergeContentEditFiles,
+  sessionDisplayTitle,
 } from '@biu/types/session'
+import type { SessionSummaryFilter } from './store/index.ts'
 import {
   advanceDerivedState,
   createDerivedState,
@@ -297,8 +301,9 @@ export function hasDefaultSessionTitle(
   return false
 }
 
-const DEFAULT_MAX_SESSION_CACHE = 64
+const DEFAULT_MAX_SESSION_CACHE = 256
 const DEFAULT_MAX_SESSION_CACHE_BYTES = 64 * 1024 * 1024
+const DEFAULT_MAX_SUMMARY_CACHE = 2048
 const STREAM_PERSIST_MS = process.env.VITEST ? 80 : 400
 const SESSION_DIRTY_SEQS = Symbol.for('biu.session.dirtySeqs')
 const SESSION_FORCE_REPLACE = Symbol.for('biu.session.forceReplace')
@@ -312,6 +317,46 @@ function sessionCacheMaxEntries(): number {
 function sessionCacheMaxBytes(): number {
   const raw = Number(process.env.BIU_SESSION_CACHE_MAX_BYTES)
   return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : DEFAULT_MAX_SESSION_CACHE_BYTES
+}
+
+function summaryCacheMaxEntries(): number {
+  const raw = Number(process.env.BIU_SESSION_SUMMARY_CACHE_MAX)
+  return Number.isInteger(raw) && raw > 0 ? raw : DEFAULT_MAX_SUMMARY_CACHE
+}
+
+function cloneSummary(summary: SessionSummary): SessionSummary {
+  return {
+    id: summary.id,
+    version: summary.version,
+    eventCount: summary.eventCount,
+    title: summary.title,
+    updatedAt: summary.updatedAt,
+    ...(summary.lastMessageAt ? { lastMessageAt: summary.lastMessageAt } : {}),
+    ...(summary.project ? { project: { ...summary.project } } : {}),
+    ...(summary.mascot ? { mascot: { ...summary.mascot } } : {}),
+    ...(summary.config ? { config: { ...summary.config } } : {}),
+  }
+}
+
+function recordToSummary(record: SessionRecord, updatedAt?: number): SessionSummary {
+  const persistedCount = record.events.reduce((n, ev) => (ev.seq >= 0 ? n + 1 : n), 0)
+  const touched = updatedAt ?? record.events.at(-1)?.ts ?? 0
+  const spoken = lastSpokenAt(record.events)
+  const createdAt = Number(record.config?.createdAt)
+  const stamp = Number.isFinite(createdAt) && createdAt > 0 ? createdAt : (record.events[0]?.ts ?? touched)
+  return {
+    id: record.id,
+    version: record.version,
+    eventCount: persistedCount,
+    title: sessionDisplayTitle(record),
+    updatedAt: touched,
+    ...(spoken > 0 ? { lastMessageAt: spoken } : {}),
+    ...(record.project ? { project: { ...record.project } } : {}),
+    ...(record.mascot ? { mascot: { ...record.mascot } } : {}),
+    ...(record.config || stamp
+      ? { config: { ...(record.config ?? {}), ...(stamp ? { createdAt: stamp } : {}) } }
+      : {}),
+  }
 }
 
 function markDirtySeq(record: SessionRecord, seq: number) {
@@ -429,6 +474,7 @@ function findLastBeforeEnd<T>(items: T[], predicate: (item: T) => boolean): T | 
 
 export class SessionsService extends Service {
   private cache = new Map<string, SessionRecord>()
+  private summaryCache = new Map<string, { scope: string; summary: SessionSummary }>()
   private derivedCache = new Map<
     string,
     {
@@ -448,6 +494,8 @@ export class SessionsService extends Service {
   private totalCacheBytes = 0
   private cacheHits = 0
   private cacheMisses = 0
+  private summaryCacheHits = 0
+  private summaryCacheMisses = 0
   private disposed = false
   private healInFlight: Promise<void> | null = null
   private transientSeq = -1_000_000
@@ -458,17 +506,57 @@ export class SessionsService extends Service {
     inboxPending(id: string): number
     get?(id: string): { cancel(): void } | undefined
   }
+  private _viewAccess: (id: string, record?: { id?: unknown }) => boolean = DEFAULT_VIEW_ACCESS
+  private hasCustomViewAccess = false
   /** 视图授权能不能看见这条会话。由数据库在启动时接上。 */
-  viewAccess: (id: string, record?: { id?: unknown }) => boolean = DEFAULT_VIEW_ACCESS
+  get viewAccess(): (id: string, record?: { id?: unknown }) => boolean {
+    return this._viewAccess
+  }
+  set viewAccess(fn: (id: string, record?: { id?: unknown }) => boolean) {
+    this._viewAccess = fn
+    this.hasCustomViewAccess = fn !== DEFAULT_VIEW_ACCESS
+  }
 
   private nextTransientSeq(): number {
     this.transientSeq -= 1
     return this.transientSeq
   }
 
+  private summaryCacheScopeKey(): string {
+    const filter = this.workspaceSummaryFilter()
+    const reqWs = currentRequestWorkspaceId().trim()
+    const wsId = reqWs || filter?.workspaceId?.trim() || ''
+    if (!wsId) return ''
+    const includeUnclaimed =
+      Boolean(filter?.includeUnclaimed) && (!reqWs || filter?.workspaceId?.trim() === reqWs)
+    return includeUnclaimed ? `${wsId}\0+u` : wsId
+  }
+
+  private getSummaryFromCache(id: string): SessionSummary | undefined {
+    const scope = this.summaryCacheScopeKey()
+    const hit = this.summaryCache.get(id)
+    if (!hit || hit.scope !== scope) return undefined
+    this.summaryCache.delete(id)
+    this.summaryCache.set(id, hit)
+    return hit.summary
+  }
+
+  private setSummaryCache(id: string, summary: SessionSummary, explicitScope?: string) {
+    const scope = explicitScope ?? this.summaryCacheScopeKey()
+    const clean = cloneSummary(summary)
+    if (this.summaryCache.has(id)) {
+      this.summaryCache.delete(id)
+    } else if (this.summaryCache.size >= summaryCacheMaxEntries()) {
+      const oldest = this.summaryCache.keys().next().value
+      if (oldest !== undefined) this.summaryCache.delete(oldest)
+    }
+    this.summaryCache.set(id, { scope, summary: clean })
+  }
+
   private evictDerivedCaches(id: string) {
     this.derivedCache.delete(id)
     this.compCache.delete(id)
+    this.summaryCache.delete(id)
   }
 
   private deleteCache(id: string) {
@@ -502,7 +590,14 @@ export class SessionsService extends Service {
       if (candidate === protectedId) continue
       if (this.persistTimers.has(candidate)) continue
       if (this.agents?.isBusy?.(candidate)) continue
+      const record = this.cache.get(candidate)
+      const preservedSummary = this.summaryCache.get(candidate)
       this.deleteCache(candidate)
+      if (preservedSummary) {
+        this.setSummaryCache(candidate, preservedSummary.summary, preservedSummary.scope)
+      } else if (record) {
+        this.setSummaryCache(candidate, recordToSummary(record))
+      }
       if (this.cache.size <= maxEntries && this.totalCacheBytes <= maxBytes) break
     }
   }
@@ -534,7 +629,14 @@ export class SessionsService extends Service {
         if (this.agents === next) this.agents = undefined
       }
     })
+    const storeWithResolver = ctx.sessionStore as
+      | (SessionStore & {
+          setWorkspaceFilterResolver?: (resolver: (() => SessionSummaryFilter | undefined) | null) => void
+        })
+      | undefined
+    storeWithResolver?.setWorkspaceFilterResolver?.(() => this.workspaceSummaryFilter())
     ctx.effect(() => {
+      storeWithResolver?.setWorkspaceFilterResolver?.(() => this.workspaceSummaryFilter())
       const offStatus = ctx.on('agent/status', (payload) => {
         if (payload?.status === 'idle') {
           this.evictCache(payload.sessionId)
@@ -551,6 +653,7 @@ export class SessionsService extends Service {
           }
         }
         this.persistTimers.clear()
+        storeWithResolver?.setWorkspaceFilterResolver?.(null)
       }
     }, 'sessions.persist-timers')
     ctx.inject(['database'], (inner) => {
@@ -588,8 +691,10 @@ export class SessionsService extends Service {
         obs.registerGauge('sessions', () => ({
           cacheEntries: this.cache.size,
           cacheBytes: this.totalCacheBytes,
+          summaryCacheEntries: this.summaryCache.size,
         })),
         obs.registerCacheStat('sessions.cache', () => this.getCacheStats()),
+        obs.registerCacheStat('sessions.summaryCache', () => this.getSummaryCacheStats()),
       ]
       detachObs = () => {
         for (const dispose of disposers) dispose()
@@ -678,6 +783,15 @@ export class SessionsService extends Service {
       maxSize: sessionCacheMaxEntries(),
       hits: this.cacheHits,
       misses: this.cacheMisses,
+    }
+  }
+
+  getSummaryCacheStats(): { size: number; maxSize: number; hits: number; misses: number } {
+    return {
+      size: this.summaryCache.size,
+      maxSize: summaryCacheMaxEntries(),
+      hits: this.summaryCacheHits,
+      misses: this.summaryCacheMisses,
     }
   }
 
@@ -789,6 +903,9 @@ export class SessionsService extends Service {
     markForceReplace(record)
     this.setCache(record.id, record, estimateRecordBytes(record))
     await this.saveRecord(record)
+    const stamped = Number((record as { updatedAt?: number }).updatedAt)
+    const updatedAt = Number.isFinite(stamped) && stamped > 0 ? stamped : Date.now()
+    this.setSummaryCache(record.id, recordToSummary(record, updatedAt))
     this.attachSession(record.id)
     await getDatabasePort(this.ctx)?.touchActor?.('/agents', record.id)
     return record
@@ -1491,35 +1608,40 @@ export class SessionsService extends Service {
   }
 
   /**
-   * 同步读一条会话的轻量摘要：只碰内存缓存，没有就按 id 单行查。
+   * 同步读一条会话的轻量摘要：优先走专用轻量 `summaryCache`，其次在役会话缓存，最后按 id 单行查并回填 `summaryCache`。
    * 页面表格的创建人/编辑人列靠它拿 title + mascot，
-   * 绝不能走 require()/get() —— 那会把这条会话的整个 events 读出来。
+   * 绝不能走 require()/get() —— 那会把这条会话的整个 events 读出来，也不能把 miss 记到重型 `sessions.cache`。
    */
   peekSummary(id: string): SessionSummary | null {
+    const summaryHit = this.getSummaryFromCache(id)
+    if (summaryHit) {
+      this.summaryCacheHits += 1
+      return cloneSummary(summaryHit)
+    }
     const cached = this.cache.get(id)
     if (cached) {
-      this.cacheHits += 1
-      return {
-        id: cached.id,
-        version: cached.version,
-        eventCount: cached.events.length,
-        title: sessionTitleOf(cached),
-        updatedAt: cached.events.at(-1)?.ts ?? 0,
-        ...(cached.project ? { project: cached.project } : {}),
-        ...(cached.mascot ? { mascot: cached.mascot } : {}),
-        ...(cached.config ? { config: cached.config } : {}),
-      }
+      this.summaryCacheHits += 1
+      const summary = recordToSummary(cached)
+      this.setSummaryCache(id, summary)
+      return cloneSummary(summary)
     }
-    this.cacheMisses += 1
-    return this.ctx.sessionStore.peekSummary?.(id) ?? null
+    this.summaryCacheMisses += 1
+    const loaded = this.ctx.sessionStore.peekSummary?.(id) ?? null
+    if (loaded) {
+      this.setSummaryCache(id, loaded)
+      return cloneSummary(loaded)
+    }
+    return null
   }
 
-  private workspaceSummaryFilter(): { workspaceId?: string; includeUnclaimed?: boolean } | undefined {
+  private workspaceSummaryFilter(): SessionSummaryFilter | undefined {
     const authorization = this.authorization()
     const actor = authorization?.currentActor()
     if (authorization && actor?.workspaceId) {
       return { workspaceId: actor.workspaceId, includeUnclaimed: false }
     }
+    const rbac = getRuntimePolicy().authzMode === 'rbac'
+    if (rbac && authorization && !actor) return undefined
     const store = this.collabStore()
     const workspaceId = store?.activeWorkspaceId?.()
     if (!workspaceId) return undefined
@@ -1528,38 +1650,92 @@ export class SessionsService extends Service {
     return { workspaceId, includeUnclaimed }
   }
 
+  private async persistMascot(
+    id: string,
+    mascot: SessionMascot,
+    workspaceId?: string,
+  ): Promise<SessionMascot> {
+    const storeWithPatch = this.ctx.sessionStore as SessionStore & {
+      patchMascot?: (
+        id: string,
+        mascot: SessionMascot,
+        workspaceId?: string,
+      ) => Promise<boolean> | boolean
+    }
+    if (typeof storeWithPatch.patchMascot === 'function') {
+      const cached = this.cache.get(id)
+      if (cached) {
+        cached.mascot = mascot
+      }
+      await storeWithPatch.patchMascot(id, mascot, workspaceId)
+      const cachedSummary = this.getSummaryFromCache(id)
+      if (cachedSummary) {
+        const nextTitle =
+          cachedSummary.title === id.slice(0, 8) ? nameFromSessionMascot(mascot) : cachedSummary.title
+        this.setSummaryCache(id, { ...cachedSummary, mascot, title: nextTitle })
+      }
+      return mascot
+    }
+    const record = await this.get(id)
+    if (!record) return mascot
+    const finalMascot =
+      !record.mascot || !isSessionMascot(record.mascot)
+        ? mascot
+        : ensureSessionMascot(record.id, record.mascot)
+    if (
+      !record.mascot ||
+      record.mascot.shape !== finalMascot.shape ||
+      record.mascot.color !== finalMascot.color ||
+      record.mascot.eye !== finalMascot.eye
+    ) {
+      record.mascot = finalMascot
+      await this.persist(record)
+    }
+    return finalMascot
+  }
+
   async listSummaries() {
-    const filter = this.viewAccess === DEFAULT_VIEW_ACCESS ? this.workspaceSummaryFilter() : undefined
-    const items = (await this.ctx.sessionStore.listSummaries(filter)).filter((item) => this.inWorkspace(item.id, item))
-    const out = []
+    const filter = !this.hasCustomViewAccess ? this.workspaceSummaryFilter() : undefined
+    const authorization = this.authorization()
+    const actor = authorization?.currentActor()
+    const preloadedActor =
+      authorization && actor?.workspaceId && typeof authorization.preloadCollection === 'function'
+        ? actor
+        : null
+    if (preloadedActor && authorization) {
+      authorization.preloadCollection(preloadedActor.workspaceId, '/agents', preloadedActor.accountId)
+    }
+    let items: SessionSummary[]
+    try {
+      const listed = await this.ctx.sessionStore.listSummaries(filter)
+      items = listed.filter((item) => this.inWorkspace(item.id, item))
+    } finally {
+      if (preloadedActor && authorization && typeof authorization.releaseCollection === 'function') {
+        authorization.releaseCollection(preloadedActor.workspaceId, '/agents', preloadedActor.accountId)
+      }
+    }
+    const out: SessionSummary[] = []
     for (const item of items) {
       let next = item
       if (!item.mascot || !isSessionMascot(item.mascot)) {
-        // Legacy sessions: pin a stable mascot once and persist.
-        const record = await this.require(item.id)
-        if (!record.mascot || !isSessionMascot(record.mascot)) {
-          record.mascot = mascotFromSessionId(record.id)
-          await this.persist(record)
-        } else {
-          const ensured = ensureSessionMascot(record.id, record.mascot)
-          if (ensured.eye !== record.mascot.eye) {
-            record.mascot = ensured
-            await this.persist(record)
-          }
-        }
-        next = { ...next, mascot: record.mascot }
+        const cached = this.cache.get(item.id)
+        const target =
+          cached?.mascot && isSessionMascot(cached.mascot)
+            ? ensureSessionMascot(item.id, cached.mascot)
+            : mascotFromSessionId(item.id)
+        const persisted = await this.persistMascot(item.id, target, filter?.workspaceId)
+        next = { ...next, mascot: persisted }
       } else {
         const ensured = ensureSessionMascot(item.id, item.mascot)
         if (ensured.eye !== item.mascot.eye) {
-          const record = await this.require(item.id)
-          record.mascot = ensured
-          await this.persist(record)
-          next = { ...next, mascot: ensured }
+          const persisted = await this.persistMascot(item.id, ensured, filter?.workspaceId)
+          next = { ...next, mascot: persisted }
         }
       }
       if (next.mascot && next.title === item.id.slice(0, 8)) {
         next = { ...next, title: nameFromSessionMascot(next.mascot) }
       }
+      this.setSummaryCache(next.id, next)
       out.push(next)
     }
     return out
@@ -1631,6 +1807,9 @@ export class SessionsService extends Service {
   private async persist(record: SessionRecord) {
     this.setCache(record.id, record)
     await this.saveRecord(record)
+    const stamped = Number((record as { updatedAt?: number }).updatedAt)
+    const updatedAt = Number.isFinite(stamped) && stamped > 0 ? stamped : Date.now()
+    this.setSummaryCache(record.id, recordToSummary(record, updatedAt))
   }
 }
 

@@ -615,6 +615,7 @@ export class StoreCore {
   }
 
   invalidateRemoteRecordPolicyCaches(workspaceId: string, collection: string, recordId?: string) {
+    this.authorization.evictPolicyCache(workspaceId, collection, recordId)
     this.policyWorkspacesState = null
     this.dropOtherWorkspacePolicyCaches(workspaceId, collection, recordId)
     if (recordId) {
@@ -674,6 +675,7 @@ export class StoreCore {
   }
 
   clearAllCaches() {
+    this.authorization.clearLocalCaches()
     this.permissionPolicyCache.clear()
     this.memberRoleCache.clear()
     this.memberDisplayCache.clear()
@@ -735,9 +737,11 @@ export class StoreCore {
     const key = `${workspaceId}\0${accountId}`
     this.memberRoleCache.delete(key)
     this.memberDisplayCache.delete(key)
+    this.authorization.evictMembershipCache(workspaceId, accountId)
   }
 
   invalidateWorkspaceAuthCaches(workspaceId: string) {
+    this.authorization.evictWorkspaceCaches(workspaceId)
     this.permissionPolicyCache.delete(workspaceId)
     this.workspaceOwnerCache.delete(workspaceId)
     this.policyWorkspacesState = null

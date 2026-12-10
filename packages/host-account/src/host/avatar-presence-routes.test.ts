@@ -187,4 +187,39 @@ describe('host-account avatar CORS/304, avatar URL substitution, and scoped pres
       await rm(dir, { recursive: true, force: true })
     }
   })
+
+  it('returns 200 { presence: [], local: true } instead of 4xx on POST /api/account/presence in local device workspaces', async () => {
+    const prevOnline = process.env.BIU_ONLINE
+    delete process.env.BIU_ONLINE
+    const dir = await mkdtemp(join(tmpdir(), 'account-local-presence-'))
+    const ctx = new Context()
+    const ready = new Promise<number>((resolve) => ctx.on('http/ready', ({ port }) => resolve(port)))
+    const httpFiber = await ctx.plugin(http, { port: 0, host: '127.0.0.1', publicDir: dir, sharePort: 0 })
+    const accountFiber = await ctx.plugin(accountPlugin, { sqlitePath: join(dir, 'biu.sqlite') })
+
+    try {
+      const port = await ready
+      const store = ctx.account.store
+      const ada = store.register('Ada', Date.now(), 'pw1234', 'ada-local@example.com')
+      const adaToken = store.openSession(ada.id, 'desktop').token
+      const ws = store.createWorkspace(ada.id, 'Local Desktop')
+      store.setActive(ada.id, ws.id)
+
+      const res = await rawRequest(
+        port,
+        'POST',
+        '/api/account/presence',
+        { authorization: `Bearer ${adaToken}`, 'x-biu-workspace-id': ws.id },
+        { workspaceId: ws.id, collection: '/pages', recordId: 'p1' },
+      )
+      assert.equal(res.status, 200)
+      assert.deepEqual(JSON.parse(res.body.toString('utf8')), { presence: [], local: true })
+    } finally {
+      if (prevOnline === undefined) delete process.env.BIU_ONLINE
+      else process.env.BIU_ONLINE = prevOnline
+      await accountFiber.dispose()
+      await httpFiber.dispose()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
 })

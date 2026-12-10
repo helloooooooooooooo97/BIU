@@ -1235,7 +1235,13 @@ export class ObservabilityService extends Service implements ObservabilityPort {
 
     for (const c of caches) {
       if (c.maxSize > 0 && c.utilization >= 0.95) {
-        bump('degraded', `Cache ${c.name} near capacity (${c.size}/${c.maxSize})`)
+        const churning =
+          c.hitRate !== undefined
+            ? (c.misses ?? 0) > c.size && c.hitRate < 0.5
+            : !c.name.startsWith('obs:')
+        if (churning) {
+          bump('degraded', `Cache ${c.name} near capacity (${c.size}/${c.maxSize})`)
+        }
       }
     }
 

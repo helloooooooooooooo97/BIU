@@ -101,9 +101,11 @@ export function tagsCollection(
     )
   }
 
-  const tagRows = () => {
+  const tagRows = (ids?: readonly string[]) => {
+    const items = store.entries('', ids?.length ? { ids } : undefined)
+    if (!items.length) return []
     const counts = store.stampCounts()
-    return store.entries().map((item) =>
+    return items.map((item) =>
       asTag(
         item.pack.id,
         item.pack.label,
@@ -119,7 +121,20 @@ export function tagsCollection(
   const stampRows = (tagId: string) => {
     const found = store.collect(tagId)
     const id = found.tag?.id ?? tagId
-    const liveItems = found.items.filter((item) => !store.isDeleted(item.collection, item.id))
+    if (!found.items.length) return []
+    const deletedByCol = new Map<string, Set<string>>()
+    const isItemDeleted = (col: string, recId: string) => {
+      if (typeof store.deletedIds === 'function') {
+        let set = deletedByCol.get(col)
+        if (!set) {
+          set = store.deletedIds(col)
+          deletedByCol.set(col, set)
+        }
+        return set.has(recId)
+      }
+      return store.isDeleted(col, recId)
+    }
+    const liveItems = found.items.filter((item) => !isItemDeleted(item.collection, item.id))
     if (!liveItems.length) return []
     const build = () =>
       liveItems.map((item) => ({
@@ -180,7 +195,7 @@ export function tagsCollection(
     },
     list: (query?: CollectionListQuery) => {
       const tagFilter = String(query?.filter?.tagId ?? '').trim()
-      let listed = tagFilter ? stampRows(tagFilter) : tagRows()
+      let listed = tagFilter ? stampRows(tagFilter) : tagRows(query?.ids)
       if (query?.ids?.length) {
         const want = new Set(query.ids)
         listed = listed.filter((row) => want.has(row.id))

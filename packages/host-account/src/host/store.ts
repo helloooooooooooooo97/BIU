@@ -99,6 +99,17 @@ export class CollabStore {
       listMembers: (actorId, workspaceId, now) => this.workspaces.members(actorId, workspaceId, now),
     })
     this.plugins = new PluginStore(this.core)
+    this.authorization.onInvalidate((scope) => {
+      if (!scope?.workspaceId) {
+        this.plugins.invalidateAllCaches()
+      } else if (scope.collection === '/plugins') {
+        this.plugins.invalidateTakedownCache()
+        this.plugins.invalidatePublicReleasesCache()
+        this.plugins.invalidateUserInstallsCache(scope.workspaceId)
+      } else if (!scope.collection) {
+        this.plugins.invalidateUserInstallsCache(scope.workspaceId)
+      }
+    })
     this.recordAccessStore = new RecordAccessStore(this.core, {
       cleanupExternalMembership: (workspaceId, accountId) =>
         this.workspaces.cleanupExternalMembership(workspaceId, accountId),
@@ -163,6 +174,22 @@ export class CollabStore {
 
   getPluginTakedownCacheStats(): CacheStatsSnapshot {
     return this.plugins.getPluginTakedownCacheStats()
+  }
+
+  getPluginReleaseCacheStats(): CacheStatsSnapshot {
+    return this.plugins.getPluginReleaseCacheStats()
+  }
+
+  getPluginUserInstallCacheStats(): CacheStatsSnapshot {
+    return this.plugins.getPluginUserInstallCacheStats()
+  }
+
+  getAuthzMembershipCacheStats(): CacheStatsSnapshot {
+    return this.authorization.getMembershipCacheStats()
+  }
+
+  getAuthzPolicyCacheStats(): CacheStatsSnapshot {
+    return this.authorization.getPolicyCacheStats()
   }
 
   getWorkspaceOwnerCacheStats(): CacheStatsSnapshot {
@@ -257,11 +284,12 @@ export class CollabStore {
 
   clearCaches() {
     this.core.clearAllCaches()
-    this.plugins.invalidateTakedownCache()
+    this.plugins.invalidateAllCaches()
   }
 
   invalidateWorkspaceCaches(workspaceId: string) {
     this.core.invalidateWorkspaceCaches(workspaceId)
+    this.plugins.invalidateUserInstallsCache(workspaceId)
   }
 
   invalidateRemoteRecordPolicyCaches(workspaceId: string, collection: string, recordId?: string) {

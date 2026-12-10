@@ -7,8 +7,10 @@ export const inject = ['hub']
 
 export {
   PluginStoreService,
+  RETIRED_STORE_PLUGIN_IDS,
   defaultPluginDir,
   defaultStatePath,
+  isRetiredStorePluginId,
 } from './store.ts'
 export { pluginsCollection } from './collection.ts'
 export {

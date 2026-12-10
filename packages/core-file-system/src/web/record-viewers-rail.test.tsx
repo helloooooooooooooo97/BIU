@@ -289,3 +289,54 @@ test('RecordViewersRail portals into workbench top-right header slot for both vi
     assert.ok(view.getByTestId('record-viewers-panel').classList.contains('is-header-pop'))
   })
 })
+
+test('RecordViewersRail remembers non-collaborative workspace (400/403 or local:true) across record navigations without repeated requests', async () => {
+  for (const scenario of [
+    { status: 403, body: { error: 'local workspace' } },
+    { status: 400, body: { error: 'missing collaborative workspace' } },
+    { status: 200, body: { presence: [], local: true } },
+  ]) {
+    resetRecordViewersWorkspaceCache()
+    window.localStorage.setItem('biu.account.token', 'tok-local')
+    window.sessionStorage.setItem('biu.workspaceId', 'ws-device-only')
+    const presenceCalls: string[] = []
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/api/account/presence')) presenceCalls.push(url)
+      return new Response(JSON.stringify(scenario.body), {
+        status: scenario.status,
+        headers: { 'content-type': 'application/json' },
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const view = render(
+      <div className="fsdb-detail-stage">
+        <div className="fsdb-detail-main" />
+        <RecordViewersRail collectionPath="/pages" recordId="pg-1" localOnly={false} />
+      </div>,
+    )
+    await waitFor(() => {
+      assert.equal(presenceCalls.length, 1)
+    })
+
+    // Navigating across multiple records in the same local/unsupported workspace sends ZERO extra POSTs
+    view.rerender(
+      <div className="fsdb-detail-stage">
+        <div className="fsdb-detail-main" />
+        <RecordViewersRail collectionPath="/pages" recordId="pg-2" localOnly={false} />
+      </div>,
+    )
+    view.rerender(
+      <div className="fsdb-detail-stage">
+        <div className="fsdb-detail-main" />
+        <RecordViewersRail collectionPath="/tasks" recordId="tk-9" localOnly={false} />
+      </div>,
+    )
+    window.dispatchEvent(new CustomEvent('biu:workspace-profile'))
+    view.unmount()
+    await new Promise((r) => setTimeout(r, 400))
+    assert.equal(presenceCalls.length, 1, `expected single probe for status=${scenario.status}`)
+    cleanup()
+  }
+})

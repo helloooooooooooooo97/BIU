@@ -221,7 +221,10 @@ export function registerMemberRoutes(ctx: Context, account: AccountService, kit:
   authedRoute('POST', '/api/account/presence', async (route, me) => {
     const body = (await route.json()) as { workspaceId?: string; collection?: string; recordId?: string }
     const workspaceId = String(body.workspaceId ?? '').trim() || (resolveScopedWorkspaceId(ctx) ?? '')
-    requireCollaborativeWorkspace(workspaceId)
+    if (!workspaceId || account.workspaceLocation(workspaceId) !== 'cloud') {
+      route.send(200, { presence: [], local: true })
+      return
+    }
     const collection = String(body.collection ?? '').trim()
     const recordId = String(body.recordId ?? '').trim()
     account.store.pulse(me.id, workspaceId, collection, recordId)

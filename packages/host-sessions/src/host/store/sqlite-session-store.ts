@@ -349,6 +349,7 @@ class SqliteSessionConn {
 /** SQLite session store：事件分行增量写入，并按当前 workspaceId 自动分库路由。 */
 class SqliteSessionStore implements SessionStore {
   private baseConn!: SqliteSessionConn
+  private workspaceFilterResolver: (() => SessionSummaryFilter | undefined) | null = null
   private shardConns = new WorkspaceShardLruCache<SqliteSessionConn>((conn) => {
     try {
       conn.close()
@@ -367,8 +368,56 @@ class SqliteSessionStore implements SessionStore {
     return this
   }
 
-  private conn(explicitWorkspaceId?: string): SqliteSessionConn {
-    const wsId = (explicitWorkspaceId ?? currentRequestWorkspaceId()).trim()
+  setWorkspaceFilterResolver(resolver: (() => SessionSummaryFilter | undefined) | null) {
+    this.workspaceFilterResolver = resolver
+  }
+
+  private resolveFilter(explicit?: string | SessionSummaryFilter): SessionSummaryFilter | undefined {
+    if (typeof explicit === 'string') {
+      const ws = explicit.trim()
+      if (!ws) return this.resolveFilter(undefined)
+      const resolved = this.workspaceFilterResolver?.()
+      const includeUnclaimed =
+        resolved?.workspaceId?.trim() === ws ? Boolean(resolved.includeUnclaimed) : false
+      return { workspaceId: ws, includeUnclaimed }
+    }
+    if (explicit && typeof explicit === 'object') {
+      return explicit
+    }
+    const reqWs = currentRequestWorkspaceId().trim()
+    const resolved = this.workspaceFilterResolver?.()
+    const resolvedWs = resolved?.workspaceId?.trim() || ''
+    if (reqWs) {
+      return {
+        workspaceId: reqWs,
+        includeUnclaimed: resolvedWs === reqWs ? Boolean(resolved?.includeUnclaimed) : false,
+      }
+    }
+    if (resolvedWs) {
+      return {
+        workspaceId: resolvedWs,
+        includeUnclaimed: Boolean(resolved?.includeUnclaimed),
+      }
+    }
+    return undefined
+  }
+
+  private isUnclaimedInBase(id: string): boolean {
+    if (!this.baseConn.resourcePoliciesAvailable()) return false
+    const claimed = this.baseConn
+      .prepareCached(
+        "SELECT 1 AS ok FROM resource_policies WHERE collection = '/agents' AND record_id = ? LIMIT 1",
+      )
+      .get(id) as { ok?: number } | undefined
+    return claimed?.ok !== 1
+  }
+
+  private conn(explicitWorkspaceId?: string, allowResolver = true): SqliteSessionConn {
+    const wsId = (
+      explicitWorkspaceId ??
+      (allowResolver ? this.resolveFilter()?.workspaceId : currentRequestWorkspaceId()) ??
+      ''
+    ).trim()
     if (wsId && this.path !== ':memory:' && isWorkspaceShardingEnabled()) {
       return this.shardConns.getOrCreate(wsId, () => {
         const shardPath = workspaceShardPathForBase(this.path, wsId)
@@ -384,10 +433,18 @@ class SqliteSessionStore implements SessionStore {
   }
 
   async loadEvent(id: string, seq: number): Promise<SessionEvent | undefined> {
-    const c = this.conn()
-    const row = c
+    const filter = this.resolveFilter()
+    const c = this.conn(filter?.workspaceId, false)
+    let row = c
       .prepareCached(`SELECT event_json FROM ${c.eventsTable()} WHERE session_id = ? AND seq = ? LIMIT 1`)
       .get(id, seq) as { event_json?: string } | undefined
+    if (!row?.event_json && c.sharded && filter?.includeUnclaimed && this.isUnclaimedInBase(id)) {
+      row = this.baseConn
+        .prepareCached(
+          `SELECT event_json FROM ${this.baseConn.eventsTable()} WHERE session_id = ? AND seq = ? LIMIT 1`,
+        )
+        .get(id, seq) as { event_json?: string } | undefined
+    }
     if (!row?.event_json) return undefined
     try {
       return JSON.parse(row.event_json) as SessionEvent
@@ -411,12 +468,23 @@ class SqliteSessionStore implements SessionStore {
       }
     | undefined
   > {
-    const c = this.conn()
-    const row = c
+    const filter = this.resolveFilter()
+    let c = this.conn(filter?.workspaceId, false)
+    let row = c
       .prepareCached('SELECT id, version, project_json, mascot_json, config_json, event_count FROM agents WHERE id = ?')
       .get(id) as
       | Pick<SessionRow, 'id' | 'version' | 'project_json' | 'mascot_json' | 'config_json' | 'event_count'>
       | undefined
+    if (!row && c.sharded && filter?.includeUnclaimed && this.isUnclaimedInBase(id)) {
+      row = this.baseConn
+        .prepareCached(
+          'SELECT id, version, project_json, mascot_json, config_json, event_count FROM agents WHERE id = ?',
+        )
+        .get(id) as
+        | Pick<SessionRow, 'id' | 'version' | 'project_json' | 'mascot_json' | 'config_json' | 'event_count'>
+        | undefined
+      if (row) c = this.baseConn
+    }
     if (!row) return undefined
     if (row.version !== SESSION_FORMAT_VERSION) {
       throw new Error(`unsupported session version ${row.version}`)
@@ -452,10 +520,17 @@ class SqliteSessionStore implements SessionStore {
   }
 
   async load(id: string): Promise<SessionRecord | undefined> {
-    const c = this.conn()
-    const row = c
+    const filter = this.resolveFilter()
+    let c = this.conn(filter?.workspaceId, false)
+    let row = c
       .prepareCached('SELECT id, version, project_json, mascot_json, config_json FROM agents WHERE id = ?')
       .get(id) as Pick<SessionRow, 'id' | 'version' | 'project_json' | 'mascot_json' | 'config_json'> | undefined
+    if (!row && c.sharded && filter?.includeUnclaimed && this.isUnclaimedInBase(id)) {
+      row = this.baseConn
+        .prepareCached('SELECT id, version, project_json, mascot_json, config_json FROM agents WHERE id = ?')
+        .get(id) as Pick<SessionRow, 'id' | 'version' | 'project_json' | 'mascot_json' | 'config_json'> | undefined
+      if (row) c = this.baseConn
+    }
     if (!row) return undefined
     if (row.version !== SESSION_FORMAT_VERSION) {
       throw new Error(`unsupported session version ${row.version}`)
@@ -484,51 +559,69 @@ class SqliteSessionStore implements SessionStore {
     const out = new Map<string, SessionRecord>()
     const uniqueIds = [...new Set(ids.filter(Boolean))]
     if (uniqueIds.length === 0) return out
-    const c = this.conn()
+    const filter = this.resolveFilter()
+    const c = this.conn(filter?.workspaceId, false)
     const CHUNK_SIZE = 200
-    const selectAgents = c.prepareCached(
-      'SELECT id, version, project_json, mascot_json, config_json FROM agents WHERE id IN (SELECT value FROM json_each(?))',
-    )
-    const selectEvents = c.prepareCached(
-      `SELECT session_id, event_json FROM ${c.eventsTable()} WHERE session_id IN (SELECT value FROM json_each(?)) ORDER BY session_id ASC, seq ASC`,
-    )
-    for (let offset = 0; offset < uniqueIds.length; offset += CHUNK_SIZE) {
-      const chunk = uniqueIds.slice(offset, offset + CHUNK_SIZE)
-      const agentRows = selectAgents.all(JSON.stringify(chunk)) as Array<
-        Pick<SessionRow, 'id' | 'version' | 'project_json' | 'mascot_json' | 'config_json'>
-      >
-      if (agentRows.length === 0) continue
-      for (const row of agentRows) {
-        if (row.version !== SESSION_FORMAT_VERSION) {
-          throw new Error(`unsupported session version ${row.version}`)
+    const loadFromConn = (targetConn: SqliteSessionConn, targetIds: string[], unclaimedOnly = false) => {
+      const selectAgents = targetConn.prepareCached(
+        unclaimedOnly
+          ? `SELECT a.id, a.version, a.project_json, a.mascot_json, a.config_json
+             FROM agents a
+             WHERE a.id IN (SELECT value FROM json_each(?))
+               AND NOT EXISTS (
+                 SELECT 1 FROM resource_policies rp
+                 WHERE rp.collection = '/agents' AND rp.record_id = a.id
+               )`
+          : 'SELECT id, version, project_json, mascot_json, config_json FROM agents WHERE id IN (SELECT value FROM json_each(?))',
+      )
+      const selectEvents = targetConn.prepareCached(
+        `SELECT session_id, event_json FROM ${targetConn.eventsTable()} WHERE session_id IN (SELECT value FROM json_each(?)) ORDER BY session_id ASC, seq ASC`,
+      )
+      for (let offset = 0; offset < targetIds.length; offset += CHUNK_SIZE) {
+        const chunk = targetIds.slice(offset, offset + CHUNK_SIZE)
+        const agentRows = selectAgents.all(JSON.stringify(chunk)) as Array<
+          Pick<SessionRow, 'id' | 'version' | 'project_json' | 'mascot_json' | 'config_json'>
+        >
+        if (agentRows.length === 0) continue
+        for (const row of agentRows) {
+          if (row.version !== SESSION_FORMAT_VERSION) {
+            throw new Error(`unsupported session version ${row.version}`)
+          }
+        }
+        const foundIds = agentRows.map((row) => row.id)
+        const eventRows = selectEvents.all(JSON.stringify(foundIds)) as Array<{
+          session_id: string
+          event_json: string
+        }>
+        const eventsBySession = new Map<string, SessionEvent[]>()
+        for (const item of eventRows) {
+          let list = eventsBySession.get(item.session_id)
+          if (!list) {
+            list = []
+            eventsBySession.set(item.session_id, list)
+          }
+          list.push(JSON.parse(item.event_json) as SessionEvent)
+        }
+        for (const row of agentRows) {
+          const project = parseProject(row.project_json)
+          const mascot = parseMascot(row.mascot_json)
+          const config = parseConfig(row.config_json)
+          out.set(row.id, {
+            id: row.id,
+            version: row.version,
+            events: eventsBySession.get(row.id) ?? [],
+            ...(project ? { project } : {}),
+            ...(mascot ? { mascot } : {}),
+            ...(config ? { config } : {}),
+          })
         }
       }
-      const foundIds = agentRows.map((row) => row.id)
-      const eventRows = selectEvents.all(JSON.stringify(foundIds)) as Array<{
-        session_id: string
-        event_json: string
-      }>
-      const eventsBySession = new Map<string, SessionEvent[]>()
-      for (const item of eventRows) {
-        let list = eventsBySession.get(item.session_id)
-        if (!list) {
-          list = []
-          eventsBySession.set(item.session_id, list)
-        }
-        list.push(JSON.parse(item.event_json) as SessionEvent)
-      }
-      for (const row of agentRows) {
-        const project = parseProject(row.project_json)
-        const mascot = parseMascot(row.mascot_json)
-        const config = parseConfig(row.config_json)
-        out.set(row.id, {
-          id: row.id,
-          version: row.version,
-          events: eventsBySession.get(row.id) ?? [],
-          ...(project ? { project } : {}),
-          ...(mascot ? { mascot } : {}),
-          ...(config ? { config } : {}),
-        })
+    }
+    loadFromConn(c, uniqueIds, false)
+    if (c.sharded && filter?.includeUnclaimed && this.baseConn.resourcePoliciesAvailable()) {
+      const missingIds = uniqueIds.filter((id) => !out.has(id))
+      if (missingIds.length > 0) {
+        loadFromConn(this.baseConn, missingIds, true)
       }
     }
     return out
@@ -725,14 +818,36 @@ class SqliteSessionStore implements SessionStore {
   }
 
   async list(): Promise<string[]> {
-    const c = this.conn()
+    const filter = this.resolveFilter()
+    const c = this.conn(filter?.workspaceId, false)
     const rows = c.prepareCached('SELECT id FROM agents ORDER BY updated_at DESC').all() as Array<{ id: string }>
-    return rows.map((row) => row.id)
+    const ids = rows.map((row) => row.id)
+    if (c.sharded && filter?.includeUnclaimed && this.baseConn.resourcePoliciesAvailable()) {
+      const seen = new Set(ids)
+      const unclaimed = this.baseConn
+        .prepareCached(
+          `SELECT a.id FROM agents a
+           WHERE NOT EXISTS (
+             SELECT 1 FROM resource_policies rp2
+             WHERE rp2.collection = '/agents' AND rp2.record_id = a.id
+           )
+           ORDER BY a.updated_at DESC`,
+        )
+        .all() as Array<{ id: string }>
+      for (const item of unclaimed) {
+        if (!seen.has(item.id)) {
+          seen.add(item.id)
+          ids.push(item.id)
+        }
+      }
+    }
+    return ids
   }
 
-  async listSummaries(filter?: SessionSummaryFilter): Promise<SessionSummary[]> {
+  async listSummaries(...args: [filter?: SessionSummaryFilter]): Promise<SessionSummary[]> {
+    const filter = args.length > 0 ? args[0] : this.resolveFilter()
     const workspaceId = filter?.workspaceId?.trim()
-    const c = this.conn(workspaceId)
+    const c = this.conn(workspaceId, false)
     // 分库模式下，空间分片内的 agents 表已天然物理隔离，无需跨库 JOIN resource_policies
     if (!c.sharded && workspaceId && c.resourcePoliciesAvailable()) {
       const rows = filter?.includeUnclaimed
@@ -792,26 +907,66 @@ class SqliteSessionStore implements SessionStore {
   }
 
   /**
+   * 仅原地更新 `agents.mascot_json` 元数据列，不读取也不重写 `eventsdb.events` 事件日志。
+   */
+  patchMascot(
+    id: string,
+    mascot: SessionMascot,
+    workspaceId?: string | SessionSummaryFilter,
+  ): boolean {
+    const filter = this.resolveFilter(workspaceId)
+    const mascotJson = JSON.stringify(mascot)
+    const c = this.conn(filter?.workspaceId, false)
+    const res = c.prepareCached('UPDATE agents SET mascot_json = ? WHERE id = ?').run(mascotJson, id)
+    if (Number(res.changes) > 0) return true
+    if (c.sharded && filter?.includeUnclaimed && this.isUnclaimedInBase(id)) {
+      const baseRes = this.baseConn
+        .prepareCached('UPDATE agents SET mascot_json = ? WHERE id = ?')
+        .run(mascotJson, id)
+      return Number(baseRes.changes) > 0
+    }
+    return false
+  }
+
+  /**
    * 按 id 同步读一条摘要：只查 sessions 表，不扫 events。
    * 页面表格的创建人列只需要 title + mascot，别为它把整个会话日志读进内存。
    */
   peekSummary(id: string): SessionSummary | undefined {
-    const c = this.conn()
-    const row = c
+    const filter = this.resolveFilter()
+    const c = this.conn(filter?.workspaceId, false)
+    let row = c
       .prepareCached(
         'SELECT id, version, project_json, mascot_json, config_json, event_count, title, updated_at, last_message_at, first_event_at FROM agents WHERE id = ?',
       )
       .get(id) as SessionRow | undefined
+    if (!row && c.sharded && filter?.includeUnclaimed && this.isUnclaimedInBase(id)) {
+      row = this.baseConn
+        .prepareCached(
+          'SELECT id, version, project_json, mascot_json, config_json, event_count, title, updated_at, last_message_at, first_event_at FROM agents WHERE id = ?',
+        )
+        .get(id) as SessionRow | undefined
+    }
     return row ? toSessionSummary(row) : undefined
   }
 
   async delete(id: string): Promise<boolean> {
-    const c = this.conn()
-    return runSessionTx(c.sessions, () => {
+    const filter = this.resolveFilter()
+    const c = this.conn(filter?.workspaceId, false)
+    let deleted = runSessionTx(c.sessions, () => {
       c.prepareCached(`DELETE FROM ${c.eventsTable()} WHERE session_id = ?`).run(id)
       const result = c.prepareCached('DELETE FROM agents WHERE id = ?').run(id)
       return Number(result.changes) > 0
     })
+    if (c.sharded && filter?.includeUnclaimed && this.isUnclaimedInBase(id)) {
+      const baseDeleted = runSessionTx(this.baseConn.sessions, () => {
+        this.baseConn.prepareCached(`DELETE FROM ${this.baseConn.eventsTable()} WHERE session_id = ?`).run(id)
+        const result = this.baseConn.prepareCached('DELETE FROM agents WHERE id = ?').run(id)
+        return Number(result.changes) > 0
+      })
+      deleted = deleted || baseDeleted
+    }
+    return deleted
   }
 
   close() {

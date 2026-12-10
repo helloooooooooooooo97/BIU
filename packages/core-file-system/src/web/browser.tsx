@@ -294,7 +294,7 @@ export function CollectionBrowser(props: CollectionBrowserProps) {
         <RecordViewersRail
           collectionPath={collectionPath}
           recordId={s.activeViewId ? `view:${s.activeViewId}` : '__collection__'}
-          localOnly={s.shellChrome.localData}
+          localOnly={s.shellChrome.localKnown ? s.shellChrome.localData : null}
           viewMode
         />
       ) : null}

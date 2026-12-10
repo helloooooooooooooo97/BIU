@@ -1,4 +1,4 @@
-import { HOT_CACHE_MAX_ENTRIES, type CacheStatsSnapshot, type StoreCore } from './store-core.ts'
+import { HOT_CACHE_MAX_ENTRIES, setBounded, type CacheStatsSnapshot, type StoreCore } from './store-core.ts'
 import { CollabError, id } from './store-types.ts'
 
 export type PluginTakedownInfo = {
@@ -6,6 +6,27 @@ export type PluginTakedownInfo = {
   reason: string
   byAccountId: string
   createdAt: number
+}
+
+export type UserPluginInstallInfo = {
+  pluginId: string
+  versionHash: string
+  versionLabel: string
+  manifest: Record<string, unknown>
+  enabled: boolean
+  installedAt: number
+  updatedAt: number
+}
+
+export type PublicPluginReleaseInfo = {
+  pluginId: string
+  versionHash: string
+  versionLabel: string
+  authorAccountId: string
+  authorName: string
+  manifest: Record<string, unknown>
+  approvedBy: string
+  approvedAt: number
 }
 
 type PublicSubmissionRow = {
@@ -31,6 +52,17 @@ export class PluginStore {
   private takedownCacheHits = 0
   private takedownCacheMisses = 0
 
+  private userInstallsByTenantCache = new Map<string, Map<string, UserPluginInstallInfo>>()
+  private userInstallsCacheHits = 0
+  private userInstallsCacheMisses = 0
+
+  private publicReleasesAll: PublicPluginReleaseInfo[] | null = null
+  private publicReleasesByPlugin: Map<string, PublicPluginReleaseInfo[]> | null = null
+  private publicReleasesComplete = false
+  private publicReleasesPerPluginFallback = new Map<string, PublicPluginReleaseInfo[]>()
+  private publicReleasesCacheHits = 0
+  private publicReleasesCacheMisses = 0
+
   constructor(private readonly core: StoreCore) {}
 
   private get db() {
@@ -46,8 +78,59 @@ export class PluginStore {
     }
   }
 
+  getPluginReleaseCacheStats(): CacheStatsSnapshot {
+    const size = this.publicReleasesComplete
+      ? (this.publicReleasesAll?.length ?? 0)
+      : this.publicReleasesPerPluginFallback.size
+    return {
+      size,
+      maxSize: HOT_CACHE_MAX_ENTRIES,
+      hits: this.publicReleasesCacheHits,
+      misses: this.publicReleasesCacheMisses,
+    }
+  }
+
+  getPluginUserInstallCacheStats(): CacheStatsSnapshot {
+    return {
+      size: this.userInstallsByTenantCache.size,
+      maxSize: HOT_CACHE_MAX_ENTRIES,
+      hits: this.userInstallsCacheHits,
+      misses: this.userInstallsCacheMisses,
+    }
+  }
+
   invalidateTakedownCache(): void {
     this.takedownCache = null
+  }
+
+  invalidatePublicReleasesCache(): void {
+    this.publicReleasesAll = null
+    this.publicReleasesByPlugin = null
+    this.publicReleasesComplete = false
+    this.publicReleasesPerPluginFallback.clear()
+  }
+
+  invalidateUserInstallsCache(workspaceId?: string, accountId?: string): void {
+    const ws = String(workspaceId ?? '').trim()
+    if (!ws) {
+      this.userInstallsByTenantCache.clear()
+      return
+    }
+    const acc = String(accountId ?? '').trim()
+    if (acc) {
+      this.userInstallsByTenantCache.delete(`${ws}\0${acc}`)
+      return
+    }
+    const prefix = `${ws}\0`
+    for (const key of this.userInstallsByTenantCache.keys()) {
+      if (key.startsWith(prefix)) this.userInstallsByTenantCache.delete(key)
+    }
+  }
+
+  invalidateAllCaches(): void {
+    this.invalidateTakedownCache()
+    this.invalidatePublicReleasesCache()
+    this.invalidateUserInstallsCache()
   }
 
   private ensureTakedownCache(): Map<string, PluginTakedownInfo> | null {
@@ -128,6 +211,9 @@ export class PluginStore {
       this.db.exec('ROLLBACK')
       throw error
     }
+    if (active) {
+      this.invalidateUserInstallsCache()
+    }
     if (this.takedownCache !== null) {
       if (active) {
         this.takedownCache.set(cleanId, {
@@ -142,62 +228,40 @@ export class PluginStore {
     }
   }
 
-  getUserPluginInstall(
-    accountId: string,
-    workspaceId: string,
-    pluginId: string,
-  ): {
-    pluginId: string
-    versionHash: string
-    versionLabel: string
-    manifest: Record<string, unknown>
-    enabled: boolean
-    installedAt: number
-    updatedAt: number
-  } | null {
-    if (!accountId || !workspaceId || !pluginId) return null
+  private parseManifestJson(raw: string): Record<string, unknown> {
     try {
-      const row = this.db
-        .prepare(
-          `SELECT plugin_id, version_hash, version_label, manifest_json, enabled, installed_at, updated_at
-           FROM plugin_user_installs
-           WHERE workspace_id = ? AND account_id = ? AND plugin_id = ?`,
-        )
-        .get(workspaceId, accountId, pluginId) as
-        | {
-            plugin_id: string
-            version_hash: string
-            version_label: string
-            manifest_json: string
-            enabled: number
-            installed_at: number
-            updated_at: number
-          }
-        | undefined
-      if (!row) return null
-      let manifest: Record<string, unknown> = {}
-      try {
-        const parsed = JSON.parse(row.manifest_json)
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) manifest = parsed as Record<string, unknown>
-      } catch {
-        /* ignore malformed snapshot */
-      }
-      return {
-        pluginId: row.plugin_id,
-        versionHash: row.version_hash,
-        versionLabel: row.version_label,
-        manifest,
-        enabled: Number(row.enabled) !== 0,
-        installedAt: Number(row.installed_at) || 0,
-        updatedAt: Number(row.updated_at) || 0,
+      const parsed = JSON.parse(raw)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>
       }
     } catch {
-      return null
+      /* ignore malformed snapshot */
     }
+    return {}
   }
 
-  listUserPluginInstalls(accountId: string, workspaceId: string) {
-    if (!accountId || !workspaceId) return []
+  private cloneInstall(entry: UserPluginInstallInfo): UserPluginInstallInfo {
+    return { ...entry, manifest: { ...entry.manifest } }
+  }
+
+  private cloneRelease(entry: PublicPluginReleaseInfo): PublicPluginReleaseInfo {
+    return { ...entry, manifest: { ...entry.manifest } }
+  }
+
+  private ensureTenantUserInstalls(
+    accountId: string,
+    workspaceId: string,
+  ): Map<string, UserPluginInstallInfo> | null {
+    const cleanAcc = accountId.trim()
+    const cleanWs = workspaceId.trim()
+    if (!cleanAcc || !cleanWs) return null
+    const key = `${cleanWs}\0${cleanAcc}`
+    const cached = this.userInstallsByTenantCache.get(key)
+    if (cached !== undefined) {
+      this.userInstallsCacheHits += 1
+      return cached
+    }
+    this.userInstallsCacheMisses += 1
     try {
       const rows = this.db
         .prepare(
@@ -206,7 +270,7 @@ export class PluginStore {
            WHERE workspace_id = ? AND account_id = ?
            ORDER BY plugin_id`,
         )
-        .all(workspaceId, accountId) as Array<{
+        .all(cleanWs, cleanAcc) as Array<{
         plugin_id: string
         version_hash: string
         version_label: string
@@ -215,41 +279,63 @@ export class PluginStore {
         installed_at: number
         updated_at: number
       }>
-      return rows
-        .filter((row) => !this.isPluginTakenDown(row.plugin_id))
-        .map((row) => {
-          let manifest: Record<string, unknown> = {}
-          try {
-            const parsed = JSON.parse(row.manifest_json)
-            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) manifest = parsed as Record<string, unknown>
-          } catch {
-            /* ignore */
-          }
-          return {
-            pluginId: row.plugin_id,
-            versionHash: row.version_hash,
-            versionLabel: row.version_label,
-            manifest,
-            enabled: Number(row.enabled) !== 0,
-            installedAt: Number(row.installed_at) || 0,
-            updatedAt: Number(row.updated_at) || 0,
-          }
+      const map = new Map<string, UserPluginInstallInfo>()
+      for (const row of rows) {
+        map.set(row.plugin_id, {
+          pluginId: row.plugin_id,
+          versionHash: row.version_hash,
+          versionLabel: row.version_label,
+          manifest: this.parseManifestJson(row.manifest_json),
+          enabled: Number(row.enabled) !== 0,
+          installedAt: Number(row.installed_at) || 0,
+          updatedAt: Number(row.updated_at) || 0,
         })
+      }
+      setBounded(this.userInstallsByTenantCache, key, map, HOT_CACHE_MAX_ENTRIES)
+      return map
     } catch {
-      return []
+      return null
     }
   }
 
+  getUserPluginInstall(
+    accountId: string,
+    workspaceId: string,
+    pluginId: string,
+  ): UserPluginInstallInfo | null {
+    const cleanId = pluginId.trim()
+    if (!accountId || !workspaceId || !cleanId) return null
+    const map = this.ensureTenantUserInstalls(accountId, workspaceId)
+    const entry = map?.get(cleanId)
+    return entry ? this.cloneInstall(entry) : null
+  }
+
+  listUserPluginInstalls(accountId: string, workspaceId: string): UserPluginInstallInfo[] {
+    if (!accountId || !workspaceId) return []
+    const map = this.ensureTenantUserInstalls(accountId, workspaceId)
+    if (!map) return []
+    const out: UserPluginInstallInfo[] = []
+    for (const entry of map.values()) {
+      if (!this.isPluginTakenDown(entry.pluginId)) {
+        out.push(this.cloneInstall(entry))
+      }
+    }
+    return out
+  }
+
   hasUserPluginInstall(accountId: string, workspaceId: string, pluginId: string): boolean {
-    if (!accountId || !workspaceId || !pluginId) return false
-    if (this.isPluginTakenDown(pluginId)) return false
-    return Boolean(this.getUserPluginInstall(accountId, workspaceId, pluginId))
+    const cleanId = pluginId.trim()
+    if (!accountId || !workspaceId || !cleanId) return false
+    if (this.isPluginTakenDown(cleanId)) return false
+    const map = this.ensureTenantUserInstalls(accountId, workspaceId)
+    return Boolean(map?.has(cleanId))
   }
 
   pinnedPluginVersion(accountId: string, workspaceId: string, pluginId: string): string | null {
-    if (!accountId || !workspaceId || !pluginId) return null
-    if (this.isPluginTakenDown(pluginId)) return null
-    const install = this.getUserPluginInstall(accountId, workspaceId, pluginId)
+    const cleanId = pluginId.trim()
+    if (!accountId || !workspaceId || !cleanId) return null
+    if (this.isPluginTakenDown(cleanId)) return null
+    const install = this.ensureTenantUserInstalls(accountId, workspaceId)?.get(cleanId)
     if (!install || !install.versionHash) return null
     return install.versionHash
   }
@@ -286,6 +372,7 @@ export class PluginStore {
            updated_at = excluded.updated_at`,
       )
       .run(workspaceId, accountId, cleanId, hash, label, JSON.stringify(input.manifest ?? {}), enabled, now, now)
+    this.invalidateUserInstallsCache(workspaceId, accountId)
   }
 
   setUserPluginInstallEnabled(
@@ -295,7 +382,8 @@ export class PluginStore {
     enabled: boolean,
     now = Date.now(),
   ) {
-    if (!accountId || !workspaceId || !pluginId) return
+    const cleanId = pluginId.trim()
+    if (!accountId || !workspaceId || !cleanId) return
     try {
       this.db
         .prepare(
@@ -303,10 +391,11 @@ export class PluginStore {
            SET enabled = ?, updated_at = ?
            WHERE workspace_id = ? AND account_id = ? AND plugin_id = ?`,
         )
-        .run(enabled ? 1 : 0, now, workspaceId, accountId, pluginId)
+        .run(enabled ? 1 : 0, now, workspaceId, accountId, cleanId)
     } catch {
       /* ignore if table absent */
     }
+    this.invalidateUserInstallsCache(workspaceId, accountId)
   }
 
   removeUserPluginInstall(accountId: string, workspaceId: string, pluginId: string) {
@@ -320,6 +409,7 @@ export class PluginStore {
     } catch {
       /* ignore */
     }
+    this.invalidateUserInstallsCache(workspaceId, accountId)
     this.setPluginLoad(accountId, workspaceId, cleanId, false)
   }
 
@@ -545,17 +635,142 @@ export class PluginStore {
       this.db.exec('ROLLBACK')
       throw error
     }
+    if (decision.approve) {
+      this.invalidatePublicReleasesCache()
+    }
     return this.getPublicPluginSubmission(sub.id)!
   }
 
-  listPublicPluginReleases(pluginId?: string) {
+  private mapPublicReleaseRow(row: {
+    plugin_id: string
+    version_hash: string
+    version_label: string
+    author_account_id: string
+    author_name: string
+    manifest_json: string
+    approved_by: string
+    approved_at: number
+  }): PublicPluginReleaseInfo {
+    return {
+      pluginId: row.plugin_id,
+      versionHash: row.version_hash,
+      versionLabel: row.version_label,
+      authorAccountId: row.author_account_id,
+      authorName: row.author_name,
+      manifest: this.parseManifestJson(row.manifest_json),
+      approvedBy: row.approved_by,
+      approvedAt: Number(row.approved_at) || 0,
+    }
+  }
+
+  private ensurePublicReleasesLoaded(): boolean {
+    if (this.publicReleasesByPlugin !== null) {
+      return true
+    }
+    this.publicReleasesCacheMisses += 1
     try {
-      const sql = pluginId
-        ? `SELECT plugin_id, version_hash, version_label, author_account_id, author_name, manifest_json, approved_by, approved_at
-           FROM plugin_public_releases WHERE plugin_id = ? ORDER BY approved_at DESC`
-        : `SELECT plugin_id, version_hash, version_label, author_account_id, author_name, manifest_json, approved_by, approved_at
-           FROM plugin_public_releases ORDER BY approved_at DESC`
-      const rows = (pluginId ? this.db.prepare(sql).all(pluginId) : this.db.prepare(sql).all()) as Array<{
+      const rows = this.db
+        .prepare(
+          `SELECT plugin_id, version_hash, version_label, author_account_id, author_name, manifest_json, approved_by, approved_at
+           FROM plugin_public_releases
+           ORDER BY approved_at DESC
+           LIMIT ?`,
+        )
+        .all(HOT_CACHE_MAX_ENTRIES + 1) as Array<{
+        plugin_id: string
+        version_hash: string
+        version_label: string
+        author_account_id: string
+        author_name: string
+        manifest_json: string
+        approved_by: string
+        approved_at: number
+      }>
+      if (rows.length <= HOT_CACHE_MAX_ENTRIES) {
+        const byPlugin = new Map<string, PublicPluginReleaseInfo[]>()
+        const all: PublicPluginReleaseInfo[] = []
+        for (const row of rows) {
+          const item = this.mapPublicReleaseRow(row)
+          all.push(item)
+          let list = byPlugin.get(item.pluginId)
+          if (!list) {
+            list = []
+            byPlugin.set(item.pluginId, list)
+          }
+          list.push(item)
+        }
+        this.publicReleasesByPlugin = byPlugin
+        this.publicReleasesAll = all
+        this.publicReleasesComplete = true
+      } else {
+        this.publicReleasesByPlugin = new Map()
+        this.publicReleasesAll = null
+        this.publicReleasesComplete = false
+      }
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  private getRawPublicReleasesForPlugin(cleanId: string): PublicPluginReleaseInfo[] {
+    const wasLoaded = this.publicReleasesByPlugin !== null
+    if (!this.ensurePublicReleasesLoaded()) return []
+    if (this.publicReleasesComplete) {
+      if (wasLoaded) this.publicReleasesCacheHits += 1
+      return this.publicReleasesByPlugin!.get(cleanId) ?? []
+    }
+    const fallbackHit = this.publicReleasesPerPluginFallback.get(cleanId)
+    if (fallbackHit !== undefined) {
+      this.publicReleasesCacheHits += 1
+      return fallbackHit
+    }
+    if (wasLoaded) this.publicReleasesCacheMisses += 1
+    try {
+      const rows = this.db
+        .prepare(
+          `SELECT plugin_id, version_hash, version_label, author_account_id, author_name, manifest_json, approved_by, approved_at
+           FROM plugin_public_releases WHERE plugin_id = ? ORDER BY approved_at DESC`,
+        )
+        .all(cleanId) as Array<{
+        plugin_id: string
+        version_hash: string
+        version_label: string
+        author_account_id: string
+        author_name: string
+        manifest_json: string
+        approved_by: string
+        approved_at: number
+      }>
+      const list = rows.map((row) => this.mapPublicReleaseRow(row))
+      setBounded(this.publicReleasesPerPluginFallback, cleanId, list, HOT_CACHE_MAX_ENTRIES)
+      return list
+    } catch {
+      return []
+    }
+  }
+
+  listPublicPluginReleases(pluginId?: string): PublicPluginReleaseInfo[] {
+    if (pluginId !== undefined) {
+      const cleanId = pluginId.trim()
+      if (!cleanId || this.isPluginTakenDown(cleanId)) return []
+      return this.getRawPublicReleasesForPlugin(cleanId).map((item) => this.cloneRelease(item))
+    }
+    const wasLoaded = this.publicReleasesByPlugin !== null
+    if (this.ensurePublicReleasesLoaded() && this.publicReleasesComplete && this.publicReleasesAll) {
+      if (wasLoaded) this.publicReleasesCacheHits += 1
+      return this.publicReleasesAll
+        .filter((item) => !this.isPluginTakenDown(item.pluginId))
+        .map((item) => this.cloneRelease(item))
+    }
+    if (wasLoaded) this.publicReleasesCacheMisses += 1
+    try {
+      const rows = this.db
+        .prepare(
+          `SELECT plugin_id, version_hash, version_label, author_account_id, author_name, manifest_json, approved_by, approved_at
+           FROM plugin_public_releases ORDER BY approved_at DESC`,
+        )
+        .all() as Array<{
         plugin_id: string
         version_hash: string
         version_label: string
@@ -567,25 +782,7 @@ export class PluginStore {
       }>
       return rows
         .filter((row) => !this.isPluginTakenDown(row.plugin_id))
-        .map((row) => {
-          let manifest: Record<string, unknown> = {}
-          try {
-            const parsed = JSON.parse(row.manifest_json)
-            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) manifest = parsed as Record<string, unknown>
-          } catch {
-            /* ignore */
-          }
-          return {
-            pluginId: row.plugin_id,
-            versionHash: row.version_hash,
-            versionLabel: row.version_label,
-            authorAccountId: row.author_account_id,
-            authorName: row.author_name,
-            manifest,
-            approvedBy: row.approved_by,
-            approvedAt: Number(row.approved_at) || 0,
-          }
-        })
+        .map((row) => this.mapPublicReleaseRow(row))
     } catch {
       return []
     }
@@ -594,28 +791,14 @@ export class PluginStore {
   isPublicPlugin(pluginId: string): boolean {
     const cleanId = pluginId.trim()
     if (!cleanId || this.isPluginTakenDown(cleanId)) return false
-    try {
-      const row = this.db
-        .prepare('SELECT 1 AS ok FROM plugin_public_releases WHERE plugin_id = ? LIMIT 1')
-        .get(cleanId) as { ok?: number } | undefined
-      return Boolean(row)
-    } catch {
-      return false
-    }
+    return this.getRawPublicReleasesForPlugin(cleanId).length > 0
   }
 
   isPublicPluginRelease(pluginId: string, versionHash: string): boolean {
     const cleanId = pluginId.trim()
     const hash = versionHash.trim().toLowerCase()
     if (!cleanId || !hash || this.isPluginTakenDown(cleanId)) return false
-    try {
-      const row = this.db
-        .prepare('SELECT 1 AS ok FROM plugin_public_releases WHERE plugin_id = ? AND version_hash = ? LIMIT 1')
-        .get(cleanId, hash) as { ok?: number } | undefined
-      return Boolean(row)
-    } catch {
-      return false
-    }
+    return this.getRawPublicReleasesForPlugin(cleanId).some((item) => item.versionHash.toLowerCase() === hash)
   }
 
   revokePublicPlugin(pluginId: string, versionHash?: string, actorId = '', now = Date.now()) {
@@ -648,19 +831,21 @@ export class PluginStore {
       this.db.exec('ROLLBACK')
       throw error
     }
+    this.invalidatePublicReleasesCache()
   }
 
   canAccessPlugin(accountId: string, workspaceId: string, pluginId: string) {
-    if (!accountId || !workspaceId || !pluginId || !this.core.isMember(accountId, workspaceId)) return false
-    if (this.isPluginTakenDown(pluginId)) return false
+    const cleanId = pluginId.trim()
+    if (!accountId || !workspaceId || !cleanId || !this.core.isMember(accountId, workspaceId)) return false
+    if (this.isPluginTakenDown(cleanId)) return false
     const bundle = this.core.activations.bundleFor({
       workspaceId,
       resourceKind: 'plugin',
-      resourceId: pluginId,
+      resourceId: cleanId,
       accountId,
     })
     if (bundle.personalRule) return bundle.personalRule.enabled
-    const install = this.getUserPluginInstall(accountId, workspaceId, pluginId)
+    const install = this.ensureTenantUserInstalls(accountId, workspaceId)?.get(cleanId)
     return Boolean(install?.enabled)
   }
 
