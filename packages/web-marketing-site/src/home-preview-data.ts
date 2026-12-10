@@ -37,7 +37,7 @@ export const HOME_USE_CASES: Record<SiteLocale, readonly HomeUseCasePreview[]> =
       "slug": "tech",
       "index": "01",
       "title": "Tech & Software",
-      "summary": "Unify specifications, clickable prototypes, diagnostic terminals, and multi-agent task boards inside role-specific pages—eliminating constant context switching.",
+      "summary": "Unify specifications, clickable prototypes, diagnostic terminals, and structured tracking tables inside role-specific pages—eliminating constant context switching.",
       "roleLabels": [
         "Product Manager",
         "Software Engineer",
@@ -49,14 +49,14 @@ export const HOME_USE_CASES: Record<SiteLocale, readonly HomeUseCasePreview[]> =
         "Excalidraw whiteboard",
         "Page terminal",
         "Code runner",
-        "Tasks"
+        "Tables"
       ],
       "roles": [
         {
           "id": "pm",
           "role": "Product Manager",
           "pageTitle": "v2.4 Checkout Redesign · PRD & Prototype Review",
-          "summary": "Keep requirements, flowcharts, clickable HTML prototypes, and stakeholder sign-off on one page—present full-screen and break down tasks in place.",
+          "summary": "Keep requirements, flowcharts, clickable HTML prototypes, and stakeholder sign-off on one page—present full-screen and track follow-ups in place.",
           "customPlugins": [
             {
               "name": "Option Voting & Review Card"
@@ -328,7 +328,7 @@ export const HOME_USE_CASES: Record<SiteLocale, readonly HomeUseCasePreview[]> =
       "slug": "tech",
       "index": "01",
       "title": "科技与互联网",
-      "summary": "将需求文档、可交互原型、排障终端与任务看板整合进不同角色的专属页面，减少研发、产品与设计在多套工具间的上下文切换。",
+      "summary": "将需求文档、可交互原型、排障终端与结构化进度表整合进不同角色的专属页面，减少研发、产品与设计在多套工具间的上下文切换。",
       "roleLabels": [
         "产品经理",
         "研发工程师",
@@ -340,14 +340,14 @@ export const HOME_USE_CASES: Record<SiteLocale, readonly HomeUseCasePreview[]> =
         "Excalidraw 画板",
         "页面终端",
         "代码运行块",
-        "任务"
+        "表格"
       ],
       "roles": [
         {
           "id": "pm",
           "role": "产品经理",
           "pageTitle": "v2.4 结账页改版 · PRD 与原型评审",
-          "summary": "将需求说明、业务流程图、可交互 HTML 原型与评审意见集中于同一页面，评审会可直接全屏演示并同步拆解任务。",
+          "summary": "将需求说明、业务流程图、可交互 HTML 原型与评审意见集中于同一页面，评审会可直接全屏演示并同步记录跟进项。",
           "customPlugins": [
             {
               "name": "方案投票与评审意见卡"

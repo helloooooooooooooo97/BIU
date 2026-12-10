@@ -49,7 +49,7 @@ const CODE_TOKEN_PATTERN = new RegExp(
     '(?<directive>:::[a-zA-Z]*\\b|:::)',
     '(?<jsonKey>"(?:[^"\\\\]|\\\\.)*"(?=\\s*:))',
     '(?<string>"(?:[^"\\\\]|\\\\.)*")',
-    '(?<path>\\/(?:pages|tasks|plugins|editor-blocks|components|v\\d+)[^\\s},]*)',
+    '(?<path>\\/(?:pages|tags|plugins|editor-blocks|components|v\\d+)[^\\s},]*)',
     '(?<cmd>\\b(?:db_list|db_read|db_update|db_create|db_action|on|if|then|else|end|put|into|go|to|answer|AND|OR|true|false|null|POST|GET|PUT|DELETE)\\b)',
     '(?<attr>\\b(?:kind|plugin|env|seats|rush|currency|slaDays|status|latencyMs|assertion|client|cohort|role|owner)(?==|:))',
     '(?<num>\\b\\d+(?:\\.\\d+)?(?:ms|s|%|T|B|M|K)?\\b)',

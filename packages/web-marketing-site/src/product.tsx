@@ -90,24 +90,11 @@ const COPY: Record<SiteLocale, ProductCopy> = {
           'When a capability is missing, agents build it against live fields or derive incremental layers from existing plugins and open source.',
         ],
         image: '/site/shot-agent.webp',
-        alt: 'Typing @ in the chat input adds pages and tasks directly to the agent context',
-      },
-      {
-        id: 'tasks',
-        index: '05',
-        title: 'Task Graph & Approval Gates',
-        lead: 'Multi-agent coordination on a structured board, guarded by human sign-off.',
-        points: [
-          'Each task card declares its owner and dependencies, passing work downstream automatically with execution traces beside the card.',
-          'Sensitive actions—sending externally, locking contracts, or mutating production—pause for explicit human approval.',
-          'Key state changes append chronologically to events.log for deterministic replay and review.',
-        ],
-        image: '/site/shot-tasks.webp',
-        alt: 'Task table with status, priority, difficulty, and agent assignment for each task',
+        alt: 'Typing @ in the chat input adds pages and tables directly to the agent context',
       },
       {
         id: 'spaces',
-        index: '06',
+        index: '05',
         title: 'Local and Cloud',
         lead: 'Choose where your data lives when you create each space.',
         points: [
@@ -219,24 +206,11 @@ const COPY: Record<SiteLocale, ProductCopy> = {
           '缺的工具当场基于真实字段构建，或在已有插件与开源项目之上增量衍生。',
         ],
         image: '/site/shot-agent.webp',
-        alt: '输入框里输入 @，页面和任务直接成为智能体的上下文',
-      },
-      {
-        id: 'tasks',
-        index: '05',
-        title: '任务看板与审批流',
-        lead: '多智能体按任务图谱协作，关键动作由人工审批确认。',
-        points: [
-          '每张任务卡明确负责人与上下游依赖，上游完成后自动流转至下游，过程与结果并排查阅。',
-          '涉及对外发送、锁定合同或生产变更的敏感操作自动暂停，经人工批准后方可执行。',
-          '关键写入按时间顺序落入只追加事件日志，事后随时可回放与核查。',
-        ],
-        image: '/site/shot-tasks.webp',
-        alt: '任务表：每条任务有状态、优先级和难度，可以派给某个智能体',
+        alt: '输入框里输入 @，页面和数据表直接成为智能体的上下文',
       },
       {
         id: 'spaces',
-        index: '06',
+        index: '05',
         title: '本机与云端',
         lead: '数据存在本地电脑还是自有服务器，建空间时由你决定。',
         points: [
