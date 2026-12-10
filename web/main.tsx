@@ -4,7 +4,8 @@ import './style.css'
 import { apiFetch } from '@biu/web-client/api-client'
 import { registerWorkspaceCache } from '@biu/web-client/cache'
 import { getWorkspaceEndpoint, installGlobalWorkspaceTransport, syncWorkspaceEndpoint } from '@biu/web-client/workspace-transport'
-import { isChunkLoadError, reloadForChunkError } from '@biu/biu-ui/render-boundary'
+import { isChunkLoadError, reloadForChunkError, setRenderBoundaryErrorReporter } from '@biu/biu-ui/render-boundary'
+import { installGlobalClientErrorReporter, reportClientError } from '@biu/web-client/event-log'
 import { markPerfEnd, markPerfStart, startPerfRum } from '@biu/web-client/perf-rum'
 import { readStorageString } from '@biu/web-client/client-storage'
 import { isStorageAvailable, readAccountToken, readActiveWorkspaceId } from '@biu/web-client/storage'
@@ -347,6 +348,14 @@ if (!el && !skipAutoBoot) throw new Error('#app missing')
 
 if (!skipAutoBoot) {
   startPerfRum()
+  installGlobalClientErrorReporter()
+  setRenderBoundaryErrorReporter(({ source, error, componentStack }) => {
+    reportClientError({
+      source: `render-boundary:${source}`,
+      message: error.message || String(error),
+      stack: error.stack || componentStack,
+    })
+  })
   markPerfStart('cold-boot-shell')
   markPerfStart('cold-boot')
   applyStoredTheme()
