@@ -322,6 +322,8 @@ export function RecordDetail({
   draft,
   detailBody,
   detailDoc,
+  detailYjsSnapshot,
+  collaborativeYjs = false,
   detailConflict,
   onResolveConflict,
   detailBodyStatus = 'ready',
@@ -358,6 +360,8 @@ export function RecordDetail({
   draft: Record<string, string>
   detailBody: unknown
   detailDoc?: EditorDoc | null
+  detailYjsSnapshot?: string | null
+  collaborativeYjs?: boolean
   detailConflict?: EditorContentConflictState | null
   onResolveConflict?: (strategy: 'keep-local' | 'take-remote' | 'apply-merged') => void
   detailBodyStatus?: 'loading' | 'ready' | 'failed'
@@ -733,6 +737,12 @@ export function RecordDetail({
                 {contentFieldKey(schema) && schema.fields[contentFieldKey(schema)!] && !contentHidden ? (() => {
                   const key = contentFieldKey(schema)!
                   const spec = schema.fields[key]!
+                  const contentPath =
+                    collectionPath === DATA_COLLECTION_PATH && selected.tablePath && selected.sourceId
+                      ? `${String(selected.tablePath)}/${String(selected.sourceId)}`
+                      : collectionPath
+                        ? `${collectionPath}/${selected.id}`
+                        : undefined
                   if (ContentView) {
                     return (
                       <div className="fsdb-fileview">
@@ -743,17 +753,13 @@ export function RecordDetail({
                           schema={schema}
                           value={detailBody}
                           doc={detailDoc}
+                          yjsSnapshot={detailYjsSnapshot}
+                          collaborativeYjs={Boolean(collaborativeYjs && spec.type === 'file' && contentPath)}
                           conflict={detailConflict}
                           onResolveConflict={onResolveConflict}
                           writable={Boolean(spec.writable) && !readOnly && detailBodyStatus === 'ready'}
                           readOnly={readOnly}
-                          path={
-                            collectionPath === DATA_COLLECTION_PATH && selected.tablePath && selected.sourceId
-                              ? `${String(selected.tablePath)}/${String(selected.sourceId)}`
-                              : collectionPath
-                                ? `${collectionPath}/${selected.id}`
-                                : undefined
-                          }
+                          path={contentPath}
                           status={detailBodyStatus}
                           onRetry={onRetryBody}
                           onChange={(next) => void writePatch(selected, { [key]: next })}

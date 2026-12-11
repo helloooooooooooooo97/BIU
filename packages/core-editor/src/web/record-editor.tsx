@@ -1,4 +1,19 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent } from 'react'
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type DragEvent,
+  type KeyboardEvent,
+  type MouseEvent,
+  type MutableRefObject,
+  type ReactNode,
+} from 'react'
 import { loadRecordLayouts } from '@biu/core-file-system/record-layouts'
 import { hydrateRecordViewCatalog } from '@biu/core-file-system/record-view-catalog'
 import { useEffectiveRecordDetailViews } from '@biu/core-file-system/view-detail-template'
@@ -13,7 +28,7 @@ import { restorePageScroll } from './editor-scroll-pin.ts'
 import { EditorContent, useEditor } from '@tiptap/react'
 import type { Editor } from '@tiptap/core'
 import { EditorState, Selection } from '@tiptap/pm/state'
-import type { FsContentProps } from '@biu/type-file-system/ui'
+import type { FsContentProps, FsContentStatus } from '@biu/type-file-system/ui'
 import {
   isEditorDoc,
   makeEditorContentPayload,
@@ -25,7 +40,17 @@ import { recordEditorExtensions } from './kit.ts'
 import { handleColumnsDrop } from './columns.ts'
 import { PageBlockHandle } from './page-block-handle.tsx'
 import { editorHostIsLive } from './editor-live.ts'
-import { FOCUS_RECORD_CONTENT, FOCUS_RECORD_TITLE, enterContentFromTitle, handleContentTitleNav, shouldLeaveContentForTitle, focusRecordTitleNear, isDocStartSelection, atFirstVisibleLine, type FocusRecordContentDetail } from './title-content-nav.ts'
+import {
+  FOCUS_RECORD_CONTENT,
+  FOCUS_RECORD_TITLE,
+  enterContentFromTitle,
+  handleContentTitleNav,
+  shouldLeaveContentForTitle,
+  focusRecordTitleNear,
+  isDocStartSelection,
+  atFirstVisibleLine,
+  type FocusRecordContentDetail,
+} from './title-content-nav.ts'
 import { tryContentJump, contentJumpForRecord } from './content-jump.ts'
 import { CONTENT_JUMP_EVENT } from '@biu/type-file-system'
 import { bindEditorTextHost, getPick } from '@biu/core-pick/web'
@@ -65,6 +90,7 @@ import {
   recordTitle,
 } from './record-editor-chrome.tsx'
 import { useRecordEditorComments } from './use-record-editor-comments.ts'
+import { acquireYjsDocSession, type BiuYjsDocSession } from './yjs-multiplex-provider.ts'
 import { useT } from '@biu/public-i18n/react'
 import { EDITOR_I18N_NS, tEditor } from './locales/index.ts'
 
@@ -83,6 +109,20 @@ const PageBlocksTable = lazy(() =>
 const EmptyPageImportBar = lazy(() =>
   import('./empty-page-import-bar.tsx').then((m) => ({ default: m.EmptyPageImportBar })),
 )
+
+const BANNER_STYLE = {
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
+  padding: '8px 12px',
+  marginBottom: '10px',
+  borderRadius: '8px',
+  border: '1px solid var(--biu-color-warning, #d97706)',
+  background: 'color-mix(in srgb, var(--biu-color-warning, #d97706) 10%, transparent)',
+  fontSize: '13px',
+} as const
 
 function forwardEditorInternalDragOver(editor: Editor | null, event: DragEvent<HTMLDivElement>) {
   if (!editor || editor.isDestroyed || !editor.view.dragging?.slice) return
@@ -212,6 +252,72 @@ function stampLiveEditor(
   root.dataset.liveAt = String(Date.now())
 }
 
+function scheduleLiveEditorSelectionStamp(
+  current: Editor,
+  pathRef: MutableRefObject<string | undefined>,
+  titleRef: MutableRefObject<string>,
+  locusTimer: MutableRefObject<number | undefined>,
+) {
+  const host = current.view.dom.closest('.page-editor')
+  if (!(host instanceof HTMLElement)) return
+  // Stamp path/title/timestamp synchronously (O(1)); defer full markdown locus to idle
+  // so cursor movement and typing never serialize 1000-block docs synchronously.
+  if (pathRef.current) host.dataset.livePath = pathRef.current
+  else delete host.dataset.livePath
+  if (titleRef.current) host.dataset.liveTitle = titleRef.current
+  else delete host.dataset.liveTitle
+  host.dataset.liveAt = String(Date.now())
+  if (locusTimer.current) window.clearTimeout(locusTimer.current)
+  locusTimer.current = window.setTimeout(() => {
+    locusTimer.current = undefined
+    if (current.isDestroyed) return
+    const liveHost = current.view.dom.closest('.page-editor')
+    if (!(liveHost instanceof HTMLElement)) return
+    const locus = markdownLocusFromSelection(current)
+    stampLiveEditor(liveHost, {
+      path: pathRef.current,
+      title: titleRef.current,
+      line: locus?.start_line,
+      insert: locus?.insert,
+    })
+  }, 150)
+}
+
+function handleBaseEditorKeyDown(
+  view: Parameters<typeof handleContentTitleNav>[0],
+  event: globalThis.KeyboardEvent,
+  activeRecordId: string,
+) {
+  if (matchesHotkey(event, 'Mod+f')) {
+    event.preventDefault()
+    const { from, to } = view.state.selection
+    patchPageFind(activeRecordId, {
+      open: true,
+      query: from !== to ? view.state.doc.textBetween(from, to) : getPageFind(activeRecordId).query,
+    })
+    return true
+  }
+  return handleContentTitleNav(view, event)
+}
+
+function handleBaseEditorDragEvent(
+  view: Parameters<typeof handleContentTitleNav>[0],
+  event: globalThis.DragEvent,
+) {
+  if (!view.dragging?.slice) return false
+  event.preventDefault()
+  if (event.dataTransfer) {
+    event.dataTransfer.dropEffect = view.dragging.move && !event.altKey ? 'move' : 'copy'
+  }
+  return false
+}
+
+const BASE_EDITOR_ATTRIBUTES = {
+  class: 'tiptap',
+  role: 'textbox',
+  'data-testid': 'page-editor',
+} as const
+
 export function RecordEditor(props: FsContentProps) {
   const collection = collectionOf(props.path)
   const fallback = recordContentFallback(collection)
@@ -231,24 +337,256 @@ export function RecordEditor(props: FsContentProps) {
   if (effective.contentViews.some((item) => item.id === present)) {
     return <PageHostShell {...props} viewId={present} />
   }
-  return <PageDocEditor {...props} present={present} />
+  const useCollaborativeYjs = Boolean(props.collaborativeYjs && props.path && typeof WebSocket !== 'undefined')
+  if (useCollaborativeYjs && props.path) {
+    return <CollaborativeYjsSession key={props.path} {...props} path={props.path} present={present} />
+  }
+  return <ControlledLocalSession {...props} present={present} />
 }
 
-function PageDocEditor({
+function CollaborativeYjsSession(props: FsContentProps & { path: string; present: string }) {
+  const { path, yjsSnapshot } = props
+  const initialSnapshotRef = useRef(yjsSnapshot)
+  const [session, setSession] = useState<BiuYjsDocSession | null>(null)
+
+  useLayoutEffect(() => {
+    const acquired = acquireYjsDocSession(path, {
+      initialYjsSnapshotBase64: initialSnapshotRef.current ?? undefined,
+    })
+    setSession(acquired)
+    return () => {
+      acquired.release()
+    }
+  }, [path])
+
+  if (!session) {
+    return <div className="page-editor" data-testid="page-editor-pending" />
+  }
+
+  return (
+    <CollaborativeYjsDocEditor
+      key={`${path}:${session.ydoc.clientID}`}
+      {...props}
+      session={session}
+    />
+  )
+}
+
+function CollaborativeYjsDocEditor({
+  session,
   record,
   value,
   doc,
   conflict,
   onResolveConflict,
   writable,
+  readOnly,
+  path,
+  status = 'ready',
+  onRetry,
+  present,
+}: FsContentProps & { path: string; present: string; session: BiuYjsDocSession }) {
+  const t = useT(EDITOR_I18N_NS)
+  const source = present === 'source'
+  const subscribeStatus = useCallback(
+    (onStoreChange: () => void) => session.subscribeStatus(onStoreChange),
+    [session],
+  )
+  const getStatus = useCallback(() => session.getStatus(), [session])
+  const sessionStatus = useSyncExternalStore(subscribeStatus, getStatus, getStatus)
+
+  const permissionLocked =
+    sessionStatus.status === 'revoked' ||
+    sessionStatus.status === 'read-only' ||
+    sessionStatus.status === 'forbidden'
+  const effectiveWritable =
+    writable !== false && !readOnly && !permissionLocked && status !== 'loading' && status !== 'failed'
+
+  const [docEmpty, setDocEmpty] = useState(true)
+  const [editorFocused, setEditorFocused] = useState(false)
+  const [docVersion, setDocVersion] = useState(0)
+  const [collabCopied, setCollabCopied] = useState(false)
+  const collabCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const locusTimer = useRef<number | undefined>(undefined)
+  const commentDriftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const sourceRef = useRef(source)
+  const recordIdRef = useRef(record.id)
+  const pathRef = useRef<string | undefined>(path)
+  const titleRef = useRef(recordTitle(record))
+  const effectiveWritableRef = useRef(effectiveWritable)
+  const comments = useRecordComments(path)
+  const commentThreadsRef = useRef(comments.threads)
+  const updateAnchorRef = useRef(comments.updateThreadAnchor)
+
+  useLayoutEffect(() => {
+    sourceRef.current = source
+    recordIdRef.current = record.id
+    pathRef.current = path
+    titleRef.current = recordTitle(record)
+    effectiveWritableRef.current = effectiveWritable
+    commentThreadsRef.current = comments.threads
+    updateAnchorRef.current = comments.updateThreadAnchor
+  })
+
+  useEffect(
+    () => () => {
+      if (locusTimer.current) window.clearTimeout(locusTimer.current)
+      if (commentDriftTimerRef.current) clearTimeout(commentDriftTimerRef.current)
+      if (collabCopyTimerRef.current) clearTimeout(collabCopyTimerRef.current)
+    },
+    [],
+  )
+
+  const extensions = useMemo(
+    () =>
+      recordEditorExtensions({
+        collaboration: {
+          document: session.ydoc,
+          awareness: session.awareness,
+        },
+      }),
+    [session],
+  )
+
+  const editor = useEditor(
+    {
+      immediatelyRender: false,
+      shouldRerenderOnTransaction: false,
+      editable: effectiveWritable,
+      extensions,
+      editorProps: {
+        attributes: {
+          ...BASE_EDITOR_ATTRIBUTES,
+          'aria-label': tEditor('editor.bodyAria'),
+        },
+        handleKeyDown: (view, event) => handleBaseEditorKeyDown(view, event, recordIdRef.current),
+        handleDOMEvents: {
+          dragenter: handleBaseEditorDragEvent,
+          dragover: handleBaseEditorDragEvent,
+        },
+      },
+      onSelectionUpdate: ({ editor: current }) => {
+        scheduleLiveEditorSelectionStamp(current, pathRef, titleRef, locusTimer)
+      },
+      onCreate: ({ editor: current }) => {
+        setDocEmpty(isEditorDocEmpty(current))
+        setEditorFocused(current.isFocused)
+      },
+      onFocus: () => {
+        setEditorFocused(true)
+      },
+      onBlur: () => {
+        setEditorFocused(false)
+      },
+      onTransaction: ({ editor: current, transaction }) => {
+        if (!transaction.docChanged) return
+        setDocEmpty(isEditorDocEmpty(current))
+        if (sourceRef.current) {
+          setDocVersion((prev) => prev + 1)
+        }
+      },
+      onUpdate: ({ editor: current }) => {
+        if (!effectiveWritableRef.current) return
+        if (commentDriftTimerRef.current) clearTimeout(commentDriftTimerRef.current)
+        commentDriftTimerRef.current = setTimeout(() => {
+          commentDriftTimerRef.current = null
+          if (current.isDestroyed) return
+          const drifted = collectDriftedCommentAnchors(
+            current,
+            commentThreadsRef.current.map((item) => ({
+              id: item.root.id,
+              status: item.root.status,
+              anchor: item.root.anchor,
+            })),
+          )
+          for (const item of drifted) {
+            void updateAnchorRef.current(item.id, item.anchor)
+          }
+        }, 800)
+      },
+    },
+    [extensions],
+  )
+
+  const onCopyCollabMarkdown = () => {
+    if (!editor || editor.isDestroyed) return
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return
+    const markdown = serializeDocCleanMarkdown(serializeEditorDoc(editor))
+    void navigator.clipboard.writeText(markdown).then(
+      () => {
+        setCollabCopied(true)
+        if (collabCopyTimerRef.current) clearTimeout(collabCopyTimerRef.current)
+        collabCopyTimerRef.current = setTimeout(() => {
+          collabCopyTimerRef.current = null
+          setCollabCopied(false)
+        }, 1800)
+      },
+      () => undefined,
+    )
+  }
+
+  const collabBanner = permissionLocked ? (
+    <div
+      className="page-editor-conflict page-editor-collab-banner"
+      data-testid="page-editor-collab-banner"
+      data-collab-status={sessionStatus.status}
+      role="alert"
+      style={BANNER_STYLE}
+    >
+      <span>
+        {sessionStatus.status === 'revoked'
+          ? t('editor.collabRevokedNotice')
+          : sessionStatus.status === 'read-only'
+            ? t('editor.collabReadOnlyNotice')
+            : t('editor.collabForbiddenNotice')}
+      </span>
+      <button
+        type="button"
+        className="page-editor-retry"
+        data-testid="page-editor-collab-copy"
+        onClick={onCopyCollabMarkdown}
+      >
+        {collabCopied ? t('source.copied') : t('source.copyMarkdown')}
+      </button>
+    </div>
+  ) : null
+
+  return (
+    <RecordEditorShell
+      editor={editor}
+      record={record}
+      value={value}
+      doc={doc}
+      conflict={conflict}
+      onResolveConflict={onResolveConflict}
+      effectiveWritable={effectiveWritable}
+      path={path}
+      status={status}
+      onRetry={onRetry}
+      present={present}
+      docEmpty={docEmpty}
+      editorFocused={editorFocused}
+      comments={comments}
+      docVersion={docVersion}
+      topBanner={collabBanner}
+    />
+  )
+}
+
+function ControlledLocalSession({
+  record,
+  value,
+  doc,
+  conflict,
+  onResolveConflict,
+  writable,
+  readOnly,
   onChange,
   path,
   status = 'ready',
   onRetry,
   present,
 }: FsContentProps & { present: string }) {
-  const t = useT(EDITOR_I18N_NS)
-  const source = present === 'source'
   const [initialDocState] = useState(() => {
     const normalized = doc && isEditorDoc(doc) ? normalizeEditorDoc(doc).doc : null
     const hydratedAtMount = Boolean(normalized && status !== 'loading' && status !== 'failed')
@@ -272,8 +610,6 @@ function PageDocEditor({
     return true
   })
   const [editorFocused, setEditorFocused] = useState(false)
-  const [fileDragOver, setFileDragOver] = useState(false)
-  const fileDragDepthRef = useRef(0)
   const saved = useRef(initialDocState.markdown)
   const savedDocSig = useRef('')
   const baseDocRef = useRef<EditorDoc | null>(initialDocState.doc)
@@ -324,13 +660,10 @@ function PageDocEditor({
   const onChangeRef = useRef(onChange)
   const hydratedId = useRef<string | null>(initialDocState.hydratedAtMount ? record.id : null)
   const lastHydratedRecordId = useRef<string | null>(initialDocState.hydratedAtMount ? record.id : null)
-  const sourceFind = useRef<SourceEditorHandle>(null)
-  const hostRef = useRef<HTMLDivElement>(null)
   const editorRef = useRef<Editor | null>(null)
   const pathRef = useRef(path)
   const writableRef = useRef(writable)
   const titleRef = useRef(recordTitle(record))
-  const find = usePageFind(record.id)
   const comments = useRecordComments(path || '')
   const commentThreadsRef = useRef(comments.threads)
   const updateAnchorRef = useRef(comments.updateThreadAnchor)
@@ -425,78 +758,29 @@ function PageDocEditor({
     }
   }
 
+  const effectiveWritable = writable !== false && !readOnly && status !== 'loading' && status !== 'failed'
   const extensions = useMemo(() => recordEditorExtensions(), [])
 
   const editor = useEditor(
     {
       immediatelyRender: false,
       shouldRerenderOnTransaction: false,
-      editable: writable !== false && status !== 'loading' && status !== 'failed',
+      editable: effectiveWritable,
       extensions,
       content: initialDocState.doc ?? '',
       editorProps: {
         attributes: {
-          class: 'tiptap',
-          role: 'textbox',
+          ...BASE_EDITOR_ATTRIBUTES,
           'aria-label': tEditor('editor.bodyAria'),
-          'data-testid': 'page-editor',
         },
-        handleKeyDown: (view, event) => {
-          if (matchesHotkey(event, 'Mod+f')) {
-            event.preventDefault()
-            const { from, to } = view.state.selection
-            const activeRecordId = recordIdRef.current
-            patchPageFind(activeRecordId, {
-              open: true,
-              query: from !== to ? view.state.doc.textBetween(from, to) : getPageFind(activeRecordId).query,
-            })
-            return true
-          }
-          return handleContentTitleNav(view, event)
-        },
+        handleKeyDown: (view, event) => handleBaseEditorKeyDown(view, event, recordIdRef.current),
         handleDOMEvents: {
-          dragenter(view, event) {
-            if (!view.dragging?.slice) return false
-            event.preventDefault()
-            if (event.dataTransfer) {
-              event.dataTransfer.dropEffect = view.dragging.move && !event.altKey ? 'move' : 'copy'
-            }
-            return false
-          },
-          dragover(view, event) {
-            if (!view.dragging?.slice) return false
-            event.preventDefault()
-            if (event.dataTransfer) {
-              event.dataTransfer.dropEffect = view.dragging.move && !event.altKey ? 'move' : 'copy'
-            }
-            return false
-          },
+          dragenter: handleBaseEditorDragEvent,
+          dragover: handleBaseEditorDragEvent,
         },
       },
       onSelectionUpdate: ({ editor: current }) => {
-        const host = current.view.dom.closest('.page-editor')
-        if (!(host instanceof HTMLElement)) return
-        // Stamp path/title/timestamp synchronously (O(1)); defer full markdown locus to idle
-        // so cursor movement and typing never serialize 1000-block docs synchronously.
-        if (pathRef.current) host.dataset.livePath = pathRef.current
-        else delete host.dataset.livePath
-        if (titleRef.current) host.dataset.liveTitle = titleRef.current
-        else delete host.dataset.liveTitle
-        host.dataset.liveAt = String(Date.now())
-        if (locusTimer.current) window.clearTimeout(locusTimer.current)
-        locusTimer.current = window.setTimeout(() => {
-          locusTimer.current = undefined
-          if (current.isDestroyed) return
-          const liveHost = current.view.dom.closest('.page-editor')
-          if (!(liveHost instanceof HTMLElement)) return
-          const locus = markdownLocusFromSelection(current)
-          stampLiveEditor(liveHost, {
-            path: pathRef.current,
-            title: titleRef.current,
-            line: locus?.start_line,
-            insert: locus?.insert,
-          })
-        }, 150)
+        scheduleLiveEditorSelectionStamp(current, pathRef, titleRef, locusTimer)
       },
       onCreate: ({ editor: current }) => {
         setDocEmpty(isEditorDocEmpty(current))
@@ -534,32 +818,6 @@ function PageDocEditor({
   useLayoutEffect(() => {
     editorRef.current = editor ?? null
   }, [editor])
-
-  useEffect(() => {
-    if (!editor || editor.isDestroyed) return
-    setLivePageEditor(editor)
-    return () => {
-      if (getLivePageEditor() === editor) setLivePageEditor(null)
-    }
-  }, [editor])
-
-  useEffect(() => {
-    return onAppEvent(PAGE_FIND_OPEN_EVENT, (detail) => {
-      const id = (detail as { recordId?: string } | undefined)?.recordId
-      if (id && id !== record.id) return
-      patchPageFind(record.id, { open: true })
-    })
-  }, [editor, record.id])
-
-  useEffect(() => {
-    if (!editor || editor.isDestroyed) return
-    editor.view.dispatch(
-      editor.state.tr.setMeta(EDITOR_RECORD_CONTEXT_META, {
-        collection: collectionOf(path),
-        recordId: record.id,
-      }),
-    )
-  }, [editor, path, record.id])
 
   useEffect(() => {
     if (hydratedId.current !== null && hydratedId.current !== record.id) {
@@ -697,11 +955,125 @@ function PageDocEditor({
       return
     }
     paint(md, incomingDoc, doc)
-  }, [editor, record.id, value, doc, status])
+  }, [editor, record.id, value, doc, status, path])
 
   useEffect(() => () => {
     if (remoteTimer.current) clearTimeout(remoteTimer.current)
   }, [])
+
+  useEffect(() => {
+    const flushOnChange = onChange
+    return () => {
+      if (cancelScheduledCommit()) {
+        const current = editorRef.current
+        if (current && !current.isDestroyed && writableRef.current !== false) {
+          commitEditorChange(current, false, flushOnChange)
+        }
+      }
+    }
+  }, [record.id])
+
+  const flushBeforeSourceRead = (current: Editor) => {
+    if (cancelScheduledCommit()) {
+      commitEditorChange(current, false)
+    }
+  }
+
+  return (
+    <RecordEditorShell
+      editor={editor}
+      record={record}
+      value={value}
+      doc={doc}
+      conflict={conflict}
+      onResolveConflict={onResolveConflict}
+      effectiveWritable={effectiveWritable}
+      path={path}
+      status={status}
+      onRetry={onRetry}
+      present={present}
+      docEmpty={docEmpty}
+      editorFocused={editorFocused}
+      comments={comments}
+      onBeforeSourceRead={flushBeforeSourceRead}
+    />
+  )
+}
+
+function RecordEditorShell({
+  editor,
+  record,
+  value,
+  doc,
+  conflict,
+  onResolveConflict,
+  effectiveWritable,
+  path,
+  status = 'ready',
+  onRetry,
+  present,
+  docEmpty,
+  editorFocused,
+  comments,
+  docVersion = 0,
+  onBeforeSourceRead,
+  topBanner,
+}: {
+  editor: Editor | null
+  record: FsContentProps['record']
+  value: unknown
+  doc?: EditorDoc | null
+  conflict?: FsContentProps['conflict']
+  onResolveConflict?: FsContentProps['onResolveConflict']
+  effectiveWritable: boolean
+  path?: string
+  status?: FsContentStatus
+  onRetry?: () => void
+  present: string
+  docEmpty: boolean
+  editorFocused: boolean
+  comments: ReturnType<typeof useRecordComments>
+  docVersion?: number
+  onBeforeSourceRead?: (editor: Editor) => void
+  topBanner?: ReactNode
+}) {
+  const t = useT(EDITOR_I18N_NS)
+  const source = present === 'source'
+  const [fileDragOver, setFileDragOver] = useState(false)
+  const fileDragDepthRef = useRef(0)
+  const sourceFind = useRef<SourceEditorHandle>(null)
+  const hostRef = useRef<HTMLDivElement>(null)
+  const find = usePageFind(record.id)
+  const onBeforeSourceReadRef = useRef(onBeforeSourceRead)
+  useLayoutEffect(() => {
+    onBeforeSourceReadRef.current = onBeforeSourceRead
+  })
+
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return
+    setLivePageEditor(editor)
+    return () => {
+      if (getLivePageEditor() === editor) setLivePageEditor(null)
+    }
+  }, [editor])
+
+  useEffect(() => {
+    return onAppEvent(PAGE_FIND_OPEN_EVENT, (detail) => {
+      const id = (detail as { recordId?: string } | undefined)?.recordId
+      if (id && id !== record.id) return
+      patchPageFind(record.id, { open: true })
+    })
+  }, [editor, record.id])
+
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return
+    editor.view.dispatch(
+      editor.state.tr.setMeta(EDITOR_RECORD_CONTEXT_META, {
+        collection: collectionOf(path),
+        recordId: record.id,
+      }),
+    )
+  }, [editor, path, record.id])
 
   useEffect(() => {
     if (!editor || editor.isDestroyed || source) return
@@ -733,9 +1105,7 @@ function PageDocEditor({
       return
     }
     if (editor && !editor.isDestroyed) {
-      if (cancelScheduledCommit()) {
-        commitEditorChange(editor, false)
-      }
+      onBeforeSourceReadRef.current?.(editor)
       setSourceMarkdown(serializeDocCleanMarkdown(serializeEditorDoc(editor)))
       return
     }
@@ -744,7 +1114,7 @@ function PageDocEditor({
       return
     }
     setSourceMarkdown(stripBlockIdStamps(asMarkdown(value)).text)
-  }, [source, editor, doc, value])
+  }, [source, editor, doc, value, docVersion])
 
   const onCopySourceMarkdown = () => {
     if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return
@@ -772,26 +1142,27 @@ function PageDocEditor({
 
   const [inlineEditTarget, setInlineEditTarget] = useState<InlineEditTarget | null>(null)
   const [inlineEditDiffActive, setInlineEditDiffActive] = useState(false)
+  const [pendingInlineEditConflict, setPendingInlineEditConflict] = useState<{
+    text: string
+    range: { from: number; to: number }
+    canForceApply: boolean
+  } | null>(null)
 
   useEffect(() => {
     if (!editor || editor.isDestroyed) return
-    const nextEditable = writable !== false && status !== 'loading' && status !== 'failed' && !inlineEditDiffActive
+    const nextEditable = effectiveWritable && !inlineEditDiffActive
     if (editor.isEditable !== nextEditable) {
       editor.setEditable(nextEditable)
     }
-  }, [editor, writable, status, inlineEditDiffActive])
+  }, [editor, effectiveWritable, inlineEditDiffActive])
 
   useEffect(() => {
-    const flushOnChange = onChange
-    return () => {
-      if (cancelScheduledCommit()) {
-        const current = editorRef.current
-        if (current && !current.isDestroyed && writableRef.current !== false) {
-          commitEditorChange(current, false, flushOnChange)
-        }
-      }
-    }
-  }, [record.id])
+    if (effectiveWritable) return
+    setInlineEditTarget(null)
+    setInlineEditDiffActive(false)
+    setPendingInlineEditConflict(null)
+    if (editor && !editor.isDestroyed) setInlineEditDiffPreview(editor, null)
+  }, [effectiveWritable, editor])
 
   useEffect(() => {
     if (!editor || editor.isDestroyed) return
@@ -808,7 +1179,8 @@ function PageDocEditor({
     if (!editor || editor.isDestroyed) return
     return onAppEvent(CONTENT_JUMP_EVENT, () => {
       if (editor.isDestroyed) return
-      jumpToPending(editor, asMarkdown(value), record.id, true)
+      const md = asMarkdown(value) || serializeDocCleanMarkdown(serializeEditorDoc(editor))
+      jumpToPending(editor, md, record.id, true)
     })
   }, [editor, record.id, value])
 
@@ -851,6 +1223,7 @@ function PageDocEditor({
   useEffect(() => {
     setInlineEditTarget(null)
     setInlineEditDiffActive(false)
+    setPendingInlineEditConflict(null)
     if (editor && !editor.isDestroyed) setInlineEditDiffPreview(editor, null)
   }, [record.id, editor])
 
@@ -882,13 +1255,14 @@ function PageDocEditor({
   })
 
   const startInlineEditFromSelection = () => {
-    if (source || writable === false || !editor || editor.isDestroyed) return
+    if (source || !effectiveWritable || !editor || editor.isDestroyed) return
     const { from, to } = editor.state.selection
-    const doc = editor.state.doc
-    const selection = to > from ? doc.textBetween(from, to, '\n') : ''
-    const before = doc.textBetween(Math.max(0, from - 400), from, '\n')
-    const after = doc.textBetween(to, Math.min(doc.content.size, to + 400), '\n')
+    const currentDoc = editor.state.doc
+    const selection = to > from ? currentDoc.textBetween(from, to, '\n') : ''
+    const before = currentDoc.textBetween(Math.max(0, from - 400), from, '\n')
+    const after = currentDoc.textBetween(to, Math.min(currentDoc.content.size, to + 400), '\n')
     const { top, left, rect } = resolveSelectionPopoverCoords(editor, from, to)
+    setPendingInlineEditConflict(null)
     setInlineEditDiffActive(false)
     setInlineEditTargetRange(editor, { from, to })
     setInlineEditTarget({ from, to, selection, before, after, top, left, rect })
@@ -927,13 +1301,42 @@ function PageDocEditor({
     setInlineEditDiffActive(false)
     setInlineEditTarget(null)
     if (!editor || editor.isDestroyed) return
-    setInlineEditDiffPreview(editor, null)
-    if (writable !== false && status !== 'loading' && status !== 'failed') {
-      editor.setEditable(true)
+    if (liveRange?.modifiedRemotely) {
+      // Refuse silent overwrite when a remote collaborator or Agent concurrently edited the target range.
+      setInlineEditDiffPreview(editor, null, { keepTargetRange: !liveRange.invalidated })
+      if (effectiveWritable) editor.setEditable(true)
+      setPendingInlineEditConflict({
+        text,
+        range: { from: liveRange.from, to: liveRange.to },
+        canForceApply: !liveRange.invalidated,
+      })
+      return
     }
+    setInlineEditDiffPreview(editor, null)
+    if (effectiveWritable) editor.setEditable(true)
     if (liveRange?.invalidated) return
-    const range = liveRange ? { from: liveRange.from, to: liveRange.to } : { from: target.from, to: target.to }
+    const range = liveRange
+      ? { from: liveRange.from, to: liveRange.to }
+      : { from: target.from, to: target.to }
     applyMarkdownInlineEdit(editor, range, text)
+  }
+
+  const forceApplyInlineEditConflict = () => {
+    const pending = pendingInlineEditConflict
+    setPendingInlineEditConflict(null)
+    if (!pending || !editor || editor.isDestroyed || !effectiveWritable) return
+    const liveRange = getInlineEditDiffRange(editor)
+    setInlineEditDiffPreview(editor, null)
+    if (liveRange?.invalidated) return
+    const range = liveRange ? { from: liveRange.from, to: liveRange.to } : pending.range
+    applyMarkdownInlineEdit(editor, range, pending.text)
+  }
+
+  const discardInlineEditConflict = () => {
+    setPendingInlineEditConflict(null)
+    if (editor && !editor.isDestroyed) {
+      setInlineEditDiffPreview(editor, null)
+    }
   }
 
   const onEditorHotkey = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -959,7 +1362,7 @@ function PageDocEditor({
       sendToChat()
       return
     }
-    if (matchesHotkey(native, 'Mod+k') && !source && writable !== false && editor && !editor.isDestroyed) {
+    if (matchesHotkey(native, 'Mod+k') && !source && effectiveWritable && editor && !editor.isDestroyed) {
       event.preventDefault()
       event.stopPropagation()
       startInlineEditFromSelection()
@@ -971,7 +1374,7 @@ function PageDocEditor({
       startCommentFromSelection()
       return
     }
-    if (matchesHotkey(native, 'Mod+Shift+h') && !source && editor && !editor.isDestroyed) {
+    if (matchesHotkey(native, 'Mod+Shift+h') && !source && effectiveWritable && editor && !editor.isDestroyed) {
       const last = readLastEditorColor()
       if (last) {
         event.preventDefault()
@@ -1016,14 +1419,14 @@ function PageDocEditor({
   }
 
   const onEditorFileDragEnter = (event: DragEvent<HTMLDivElement>) => {
-    if (source || present === 'table' || writable === false || status !== 'ready') return
+    if (source || present === 'table' || !effectiveWritable || status !== 'ready') return
     if (!hasExternalFiles(event.dataTransfer)) return
     fileDragDepthRef.current += 1
     setFileDragOver(true)
   }
 
   const onEditorFileDragOver = (event: DragEvent<HTMLDivElement>) => {
-    if (source || present === 'table' || writable === false || status !== 'ready') return
+    if (source || present === 'table' || !effectiveWritable || status !== 'ready') return
     if (!hasExternalFiles(event.dataTransfer)) {
       forwardEditorInternalDragOver(editor, event)
       return
@@ -1042,7 +1445,7 @@ function PageDocEditor({
     fileDragDepthRef.current = 0
     setFileDragOver(false)
     if (event.defaultPrevented) return
-    if (source || present === 'table' || writable === false || status !== 'ready') return
+    if (source || present === 'table' || !effectiveWritable || status !== 'ready') return
     if (!editor || editor.isDestroyed) return
     const rawFiles = event.dataTransfer?.files ? Array.from(event.dataTransfer.files) : []
     if (!rawFiles.length) {
@@ -1063,7 +1466,7 @@ function PageDocEditor({
     event.preventDefault()
     if (status === 'loading' || status === 'failed') return
     if (present === 'table') return
-    if (!source && writable !== false && editor && !editor.isDestroyed) {
+    if (!source && effectiveWritable && editor && !editor.isDestroyed) {
       editor.commands.focus('end')
       return
     }
@@ -1075,7 +1478,7 @@ function PageDocEditor({
   if (!editor) return <div className="page-editor" data-testid="page-editor-pending" />
 
   const showEmptyImportBar =
-    docEmpty && !editorFocused && !inlineEditTarget && !source && present === 'doc' && writable !== false && status === 'ready'
+    docEmpty && !editorFocused && !inlineEditTarget && !source && present === 'doc' && effectiveWritable && status === 'ready'
 
   return (
     <div
@@ -1092,24 +1495,43 @@ function PageDocEditor({
       onDrop={onEditorFileDrop}
     >
       <div className="page-editor-main">
+        {topBanner}
+        {pendingInlineEditConflict ? (
+          <div
+            className="page-editor-conflict page-editor-inline-conflict"
+            data-testid="page-editor-inline-conflict"
+            role="alert"
+            style={BANNER_STYLE}
+          >
+            <span>{t('editor.inlineEditRemoteConflict')}</span>
+            <div style={{ display: 'flex', gap: '6px' }}>
+              {pendingInlineEditConflict.canForceApply ? (
+                <button
+                  type="button"
+                  className="page-editor-retry"
+                  data-testid="page-editor-inline-conflict-force"
+                  onClick={forceApplyInlineEditConflict}
+                >
+                  {t('editor.inlineEditForceApply')}
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="page-editor-retry"
+                data-testid="page-editor-inline-conflict-discard"
+                onClick={discardInlineEditConflict}
+              >
+                {t('editor.inlineEditDiscard')}
+              </button>
+            </div>
+          </div>
+        ) : null}
         {conflict ? (
           <div
             className="page-editor-conflict"
             data-testid="page-editor-conflict"
             role="alert"
-            style={{
-              display: 'flex',
-              flexWrap: 'wrap',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: '8px',
-              padding: '8px 12px',
-              marginBottom: '10px',
-              borderRadius: '8px',
-              border: '1px solid var(--biu-color-warning, #d97706)',
-              background: 'color-mix(in srgb, var(--biu-color-warning, #d97706) 10%, transparent)',
-              fontSize: '13px',
-            }}
+            style={BANNER_STYLE}
           >
             <span>
               {t('editor.conflictNotice', {
@@ -1178,7 +1600,7 @@ function PageDocEditor({
           {present === 'table' ? (
             <RenderBoundary label="editor/blocks-table">
               <Suspense fallback={null}>
-                <PageBlocksTable editor={editor} recordId={record.id} path={path} writable={writable !== false && status === 'ready'} />
+                <PageBlocksTable editor={editor} recordId={record.id} path={path} writable={effectiveWritable && status === 'ready'} />
               </Suspense>
             </RenderBoundary>
           ) : null}
@@ -1197,8 +1619,8 @@ function PageDocEditor({
               </Suspense>
             ) : null}
           </div>
-          {present !== 'table' && writable !== false ? <PageBlockHandle editor={editor} /> : null}
-          {present !== 'table' && writable !== false ? (
+          {present !== 'table' && effectiveWritable ? <PageBlockHandle editor={editor} /> : null}
+          {present !== 'table' && effectiveWritable ? (
             <Bubble
               editor={editor}
               onSendChat={sendToChat}
@@ -1244,7 +1666,7 @@ function PageDocEditor({
               />
             </Suspense>
           ) : null}
-          {inlineEditTarget && present !== 'table' && writable !== false ? (
+          {inlineEditTarget && present !== 'table' && effectiveWritable ? (
             <RenderBoundary label="editor/inline-edit">
               <Suspense fallback={null}>
                 <InlineEditPopover
@@ -1265,7 +1687,7 @@ function PageDocEditor({
               </Suspense>
             </RenderBoundary>
           ) : null}
-          {present !== 'table' && writable !== false ? <TableBar editor={editor} /> : null}
+          {present !== 'table' && effectiveWritable ? <TableBar editor={editor} /> : null}
         </div>
       </div>
       {commentsOpen ? (
