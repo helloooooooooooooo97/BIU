@@ -891,10 +891,14 @@ describe('Suite B — ProseMirror stateful model testing (fast-check commands)',
   const legacyPageBlockSplit = probeLegacyPageBlockIdSplit()
   const headlessDomPluginCrash = probeHeadlessDomPluginCrash()
 
-  // Strict dual-ID check is automatically enabled once `schema-core` merges the `page-block.ts` fix.
+  test('[I2][I4] merged editor strictly enforces unified editorBlock IDs and zero-DOM headless safety', () => {
+    assert.equal(legacyPageBlockSplit, false, 'editorBlock must keep attrs.id === attrs.blockId synchronously')
+    assert.equal(headlessDomPluginCrash, false, 'recordEditorExtensions() must run headless (element: null) without view.dom errors')
+  })
+
   const suiteBCheckerOpts: InvariantCheckOptions = {
     checkIdCounts: true,
-    checkEditorBlockIdSync: !legacyPageBlockSplit,
+    checkEditorBlockIdSync: true,
     label: 'SuiteB',
   }
 
