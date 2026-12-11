@@ -85,6 +85,10 @@ test('RecordViewersRail resolves workspaceId, pulses presence for active record,
     assert.ok(view.getByTestId('record-viewer-item-acc-lulu').textContent?.includes('lulu'))
     assert.ok(view.getByTestId('record-viewer-role-acc-lulu').textContent?.includes('编辑'))
     assert.equal(panel.querySelectorAll('.fsdb-viewers-dot').length, 0)
+    const panelSlot = view.getByTestId('record-viewer-item-acc-97').querySelector('.fsdb-viewers-avatar-slot') as HTMLElement | null
+    const panelGraphic = panelSlot?.querySelector('svg, img')
+    assert.equal(panelSlot?.style.width, '24px')
+    assert.equal(panelGraphic?.getAttribute('width'), '24')
   })
 })
 

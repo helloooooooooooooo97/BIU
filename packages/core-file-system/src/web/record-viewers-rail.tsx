@@ -49,7 +49,7 @@ const HEARTBEAT_MS = 12_000
 const LEAVE_DEBOUNCE_MS = 350
 const MAX_RAIL_VIEWERS = 6
 const RAIL_SLOT_PX = 24
-const RAIL_HUMAN_PX = 22
+const RAIL_HUMAN_PX = RAIL_SLOT_PX
 
 let activeRailCount = 0
 let pendingLeaveTimer: number | null = null
@@ -137,12 +137,12 @@ function ViewerAvatar({ avatar, seed, size }: { avatar?: string; seed: string; s
         alt=""
         width={size}
         height={size}
-        style={{ width: size, height: size, borderRadius: '9999px', objectFit: 'cover', flexShrink: 0 }}
+        style={{ display: 'block', width: size, height: size, borderRadius: '9999px', objectFit: 'cover', flexShrink: 0 }}
         onError={() => setImgFailed(true)}
       />
     )
   }
-  return <AiAvatar seed={seed || 'biu-user'} size={size} className="shrink-0 rounded-full" />
+  return <AiAvatar seed={seed || 'biu-user'} size={size} className="block shrink-0 rounded-full" />
 }
 
 type PresenceFetchResult = {
