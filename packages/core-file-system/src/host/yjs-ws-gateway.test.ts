@@ -1006,5 +1006,200 @@ describe('Yjs multiplexed WebSocket gateway (/ws/yjs) & 0-RTT prefetch', () => {
     assert.equal('value' in compactJson, false)
     assert.equal(typeof compactJson.yjsSnapshot, 'string')
     assert.equal(typeof compactJson.yjsHeadSeq, 'number')
+
+    // Real WebSocket test: immediate SUBSCRIBE in ws.onopen must NOT be dropped during async auth,
+    // and two real WebSockets must sync updates + replay late-joiner awareness + clear cursor on close.
+    const { WebSocket: RealWebSocket } = await import('ws')
+    const { encodeYjsWireFrame, decodeYjsWireFrame, extractAwarenessClientClocks } = await import(
+      '@biu/type-file-system/yjs-wire'
+    )
+    const wsUrl = `ws://127.0.0.1:${port}/ws/yjs`
+    const openWsClient = (url: string) =>
+      new Promise<{
+        ws: InstanceType<typeof RealWebSocket>
+        frames: YjsWireFrame[]
+        waitFor: (pred: (f: YjsWireFrame) => boolean, from?: number) => Promise<YjsWireFrame>
+      }>((resolve, reject) => {
+        const ws = new RealWebSocket(url)
+        const frames: YjsWireFrame[] = []
+        const waiters: Array<{ from: number; pred: (f: YjsWireFrame) => boolean; resolve: (f: YjsWireFrame) => void }> = []
+        ws.on('message', (raw) => {
+          const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw as ArrayBuffer)
+          const frame = decodeYjsWireFrame(bytes)
+          if (!frame) return
+          const idx = frames.length
+          frames.push(frame)
+          for (let i = waiters.length - 1; i >= 0; i -= 1) {
+            const w = waiters[i]!
+            if (idx >= w.from && w.pred(frame)) {
+              waiters.splice(i, 1)
+              w.resolve(frame)
+            }
+          }
+        })
+        ws.once('open', () => {
+          // Immediately send SUBSCRIBE on open without waiting
+          ws.send(
+            encodeYjsWireFrame({
+              type: YJS_WIRE_MSG.SUBSCRIBE,
+              docPath: '/pages/prefetch-1',
+              stateVector: new Uint8Array(0),
+            }),
+          )
+          resolve({
+            ws,
+            frames,
+            waitFor: (pred, from = 0) => {
+              for (let i = from; i < frames.length; i += 1) {
+                if (pred(frames[i]!)) return Promise.resolve(frames[i]!)
+              }
+              return new Promise((res, rej) => {
+                const timer = setTimeout(() => rej(new Error('Timed out waiting for WS frame')), 3000)
+                waiters.push({
+                  from,
+                  pred,
+                  resolve: (f) => {
+                    clearTimeout(timer)
+                    res(f)
+                  },
+                })
+              })
+            },
+          })
+        })
+        ws.once('error', reject)
+      })
+
+    const clientA = await openWsClient(wsUrl)
+    cleanupFns.push(() => clientA.ws.close())
+    const subA = (await clientA.waitFor((f) => f.type === YJS_WIRE_MSG.SUBSCRIBED)) as Extract<
+      YjsWireFrame,
+      { type: typeof YJS_WIRE_MSG.SUBSCRIBED }
+    >
+    assert.equal(subA.writable, true)
+
+    // Client A sends a standard y-protocols awareness frame (clientId=1001, clock=1, user Alice)
+    const { encodeAwarenessUpdate, Awareness } = await import('y-protocols/awareness')
+    const awDocA = new Y.Doc({ gc: true })
+    cleanupFns.push(() => awDocA.destroy())
+    const awA = new Awareness(awDocA)
+    cleanupFns.push(() => awA.destroy())
+    awA.setLocalState({ user: { name: 'Alice', color: '#2563eb' } })
+    const awBytesA = encodeAwarenessUpdate(awA, [awDocA.clientID])
+    clientA.ws.send(
+      encodeYjsWireFrame({
+        type: YJS_WIRE_MSG.AWARENESS,
+        docPath: '/pages/prefetch-1',
+        payload: awBytesA,
+      }),
+    )
+
+    // Wait briefly so server caches Client A's awareness, then Client B joins late
+    await new Promise((r) => setTimeout(r, 40))
+    const clientB = await openWsClient(wsUrl)
+    cleanupFns.push(() => clientB.ws.close())
+    await clientB.waitFor((f) => f.type === YJS_WIRE_MSG.SUBSCRIBED)
+
+    // Client B MUST immediately receive Client A's cached awareness without Client A sending again!
+    const replayedAw = (await clientB.waitFor((f) => f.type === YJS_WIRE_MSG.AWARENESS)) as Extract<
+      YjsWireFrame,
+      { type: typeof YJS_WIRE_MSG.AWARENESS }
+    >
+    const replayedEntries = extractAwarenessClientClocks(replayedAw.payload)
+    assert.ok(replayedEntries.some((e) => e.clientId === awDocA.clientID && !e.removed))
+
+    // When Client A disconnects abruptly, Client B MUST immediately receive an awareness removal update!
+    const bCountBeforeClose = clientB.frames.length
+    clientA.ws.close()
+    const removeAw = (await clientB.waitFor((f) => f.type === YJS_WIRE_MSG.AWARENESS, bCountBeforeClose)) as Extract<
+      YjsWireFrame,
+      { type: typeof YJS_WIRE_MSG.AWARENESS }
+    >
+    const removedEntries = extractAwarenessClientClocks(removeAw.payload)
+    assert.ok(removedEntries.some((e) => e.clientId === awDocA.clientID && e.removed === true))
+  })
+
+  test('HttpWsHub registerWsPath buffers immediate SUBSCRIBE sent during async wsTicket auth (no dropped frame)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'biu-yjs-async-auth-'))
+    cleanupFns.push(() => rmSync(dir, { recursive: true, force: true }))
+    const publicDir = join(dir, 'public')
+    mkdirSync(publicDir, { recursive: true })
+    writeFileSync(join(publicDir, 'index.html'), '<html></html>')
+
+    const ctx = new Context()
+    // Simulate a slow Redis/cloud consumeWsTicket taking 50ms during WS handshake auth
+    ctx.provide('realtime' as never)
+    ctx.set('realtime' as never, {
+      publish: async () => undefined,
+      subscribe: () => () => undefined,
+      consumeWsTicket: async (ticket: string) => {
+        await new Promise((r) => setTimeout(r, 50))
+        if (ticket === 'slow-valid-ticket') {
+          return { accountId: 'acc-1', workspaceId: 'ws-1', sessionToken: '' }
+        }
+        return null
+      },
+    } as never)
+
+    const ready = new Promise<number>((resolve) => ctx.on('http/ready', ({ port }) => resolve(port)))
+    await ctx.plugin(http, { port: 0, host: '127.0.0.1', publicDir, sharePort: 0 })
+    cleanupFns.push(() => ctx.fiber.dispose())
+    const port = await ready
+
+    const { db } = setupMemoryDb({ ctx })
+    cleanupFns.push(() => db.tags.close())
+
+    registerDatabaseHttpRoutes(ctx, db, {
+      savedViews: {} as never,
+      shares: db.shares,
+      tags: db.tags,
+      assets: db.assets,
+      activeDataLocation: () => 'device',
+    })
+
+    await db.create('/pages', { id: 'async-auth-1', title: 'Async Auth Page' })
+    writeEditorContent(db.tags.ensure(), '/pages', 'async-auth-1', '', {
+      doc: makeParagraphDoc([{ id: 'blkAsync1', text: 'Synced through slow wsTicket auth' }]),
+    })
+
+    const { WebSocket: RealWebSocket } = await import('ws')
+    const { encodeYjsWireFrame, decodeYjsWireFrame } = await import('@biu/type-file-system/yjs-wire')
+
+    const subscribedFrame = await new Promise<YjsWireFrame>((resolve, reject) => {
+      const ws = new RealWebSocket(`ws://127.0.0.1:${port}/ws/yjs?workspaceId=ws-1&wsTicket=slow-valid-ticket`)
+      cleanupFns.push(() => ws.close())
+      const timer = setTimeout(() => reject(new Error('Timed out waiting for SUBSCRIBED after async wsTicket')), 3000)
+      ws.once('open', () => {
+        // Send SUBSCRIBE immediately on tick 0 (50ms BEFORE consumeWsTicket resolves!)
+        ws.send(
+          encodeYjsWireFrame({
+            type: YJS_WIRE_MSG.SUBSCRIBE,
+            docPath: '/pages/async-auth-1',
+            stateVector: new Uint8Array(0),
+          }),
+        )
+      })
+      ws.on('message', (raw) => {
+        const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw as ArrayBuffer)
+        const frame = decodeYjsWireFrame(bytes)
+        if (frame?.type === YJS_WIRE_MSG.SUBSCRIBED) {
+          clearTimeout(timer)
+          resolve(frame)
+        }
+      })
+      ws.once('error', (err) => {
+        clearTimeout(timer)
+        reject(err)
+      })
+    })
+
+    assert.equal(subscribedFrame.type, YJS_WIRE_MSG.SUBSCRIBED)
+    if (subscribedFrame.type === YJS_WIRE_MSG.SUBSCRIBED) {
+      assert.equal(subscribedFrame.writable, true)
+      const hydrated = new Y.Doc({ gc: true })
+      cleanupFns.push(() => hydrated.destroy())
+      Y.applyUpdate(hydrated, subscribedFrame.diffUpdate)
+      assert.deepEqual(extractParagraphTexts(yDocToEditorDoc(hydrated)), ['Synced through slow wsTicket auth'])
+    }
   })
 })

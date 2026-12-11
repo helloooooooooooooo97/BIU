@@ -1161,4 +1161,259 @@ test('collaborativeYjs=false or omitted uses ControlledLocalSession with zero We
   }
 })
 
+test('dual-editor live collaboration: RecordEditor publishes workspaceProfile awareness, displays simultaneous dual cursors, syncs concurrent typing, and stays identical after hard refresh', async () => {
+  const { Editor } = await import('@tiptap/core')
+  const { Context } = await import('cordis')
+  const { openSqlite } = await import('@biu/host-storage/sqlite')
+  const { migrateBiu } = await import('@biu/host-storage/migrate')
+  const { YjsRoomManager } = await import('@biu/host-storage/yjs-room-manager')
+  const gatewayModuleUrl = new URL(
+    '../../../core-file-system/src/host/yjs-ws-gateway.ts',
+    import.meta.url,
+  ).pathname
+  const { createYjsWsGateway } = (await import(/* @vite-ignore */ gatewayModuleUrl)) as {
+    createYjsWsGateway: (
+      deps: { ctx: unknown; db: unknown; tags: unknown },
+      opts?: { roomManager?: unknown; mountHttpWs?: boolean; projectDebounceMs?: number },
+    ) => {
+      attachSocket(socket: unknown, opts?: { accountId?: string; workspaceId?: string }): void
+      flushPendingProjections(): void
+      dispose(): void
+    }
+  }
+  const { writeWorkspaceProfile } = await import('@biu/web-client/workspace-profile')
+  const { recordEditorExtensions } = await import('./kit.ts')
+  const { getLivePageEditor } = await import('./editor-live-instance.ts')
+  const { BiuYjsMultiplexClient, resetYjsMultiplexClientsForTest } = await import('./yjs-multiplex-provider.ts')
+  const { resetYjsDraftStoreForTest } = await import('./yjs-idb-draft.ts')
+  const { uint8ToBase64 } = await import('@biu/type-file-system/yjs-wire')
+
+  // Simulate an existing v76 database upgraded to v77
+  const sqliteDb = openSqlite(':memory:')
+  migrateBiu(sqliteDb, {}, 76)
+  sqliteDb.exec('DROP TABLE IF EXISTS editor_yjs_updates; DROP TABLE IF EXISTS editor_yjs_snapshots;')
+  migrateBiu(sqliteDb)
+
+  const ctx = new Context()
+  const roomManager = new YjsRoomManager()
+  const fakeSpec = {
+    path: '/pages',
+    schema: {
+      contentBackend: 'editorContent',
+      contentField: 'notes',
+      columns: ['title'],
+      fields: {
+        title: { type: 'string' },
+        notes: { type: 'file', writable: true },
+      },
+    },
+    get: async (id: string) => (id === 'public-collab' ? { id, title: '公共页面' } : null),
+    update: async () => ({}),
+  }
+  const gateway = createYjsWsGateway(
+    {
+      ctx,
+      db: {
+        collection: (c: string) => (c === '/pages' ? fakeSpec : undefined),
+        requirePath: async () => undefined,
+      } as never,
+      tags: {
+        ensure: () => sqliteDb,
+        isDeleted: () => false,
+      } as never,
+    },
+    { roomManager, mountHttpWs: false, projectDebounceMs: 10 },
+  )
+
+  // In-memory duplex WebSocket bridge attaching real client sockets directly to YjsWsGateway
+  class DuplexBridgeWs {
+    readyState = 1
+    binaryType = 'arraybuffer'
+    private readonly clientListeners = new Map<string, Set<(event: unknown) => void>>()
+    private readonly serverListeners = new Map<string, Set<(...args: unknown[]) => void>>()
+    constructor(_url: string) {
+      const bridgeSelf = this
+      const bridge = {
+        get readyState() {
+          return bridgeSelf.readyState
+        },
+      send: (data: Uint8Array | Buffer | string) => {
+        if (this.readyState !== 1) return
+        const bytes =
+          typeof data === 'string'
+            ? new TextEncoder().encode(data)
+            : new Uint8Array(data)
+        queueMicrotask(() => {
+          if (this.readyState !== 1) return
+          for (const fn of [...(this.clientListeners.get('message') ?? [])]) {
+            fn({ data: bytes })
+          }
+        })
+      },
+        on: (event: string, listener: (...args: unknown[]) => void) => {
+          let set = this.serverListeners.get(event)
+          if (!set) {
+            set = new Set()
+            this.serverListeners.set(event, set)
+          }
+          set.add(listener)
+        },
+        close: () => this.close(),
+      }
+      gateway.attachSocket(bridge as never, { accountId: 'acc-97', workspaceId: 'ws-live' })
+    }
+    addEventListener(type: string, listener: (event: unknown) => void) {
+      let set = this.clientListeners.get(type)
+      if (!set) {
+        set = new Set()
+        this.clientListeners.set(type, set)
+      }
+      set.add(listener)
+    }
+    removeEventListener(type: string, listener: (event: unknown) => void) {
+      this.clientListeners.get(type)?.delete(listener)
+    }
+    send(data: Uint8Array | ArrayBuffer) {
+      if (this.readyState !== 1) return
+      const bytes = data instanceof Uint8Array ? new Uint8Array(data) : new Uint8Array(data)
+      queueMicrotask(() => {
+        if (this.readyState !== 1) return
+        for (const fn of [...(this.serverListeners.get('message') ?? [])]) {
+          fn(bytes, true)
+        }
+      })
+    }
+    close() {
+      if (this.readyState === 3) return
+      this.readyState = 3
+      for (const fn of [...(this.serverListeners.get('close') ?? [])]) fn()
+      for (const fn of [...(this.clientListeners.get('close') ?? [])]) fn({})
+    }
+  }
+
+  const prevWs = globalThis.WebSocket
+  ;(globalThis as unknown as { WebSocket: unknown }).WebSocket = DuplexBridgeWs
+  resetYjsMultiplexClientsForTest()
+  resetYjsDraftStoreForTest()
+  writeWorkspaceProfile({ name: '97', avatar: '', accountId: 'acc-97', hydrated: true })
+
+  // Mount Peer B (Safari window) using an independent BiuYjsMultiplexClient + TipTap Editor
+  const peerBClient = new BiuYjsMultiplexClient({
+    endpointKey: 'peer-b',
+    resolveUrl: async () => 'ws://127.0.0.1/ws/yjs',
+    webSocketFactory: (url) => new DuplexBridgeWs(url),
+  })
+  const peerBSession = peerBClient.acquireSession('/pages/public-collab')
+  peerBSession.awareness.setLocalStateField('user', { name: 'lulu', color: '#059669' })
+  const peerBHost = document.createElement('div')
+  document.body.appendChild(peerBHost)
+  const peerBEditor = new Editor({
+    element: peerBHost,
+    extensions: recordEditorExtensions({
+      collaboration: {
+        document: peerBSession.ydoc,
+        awareness: peerBSession.awareness,
+        user: { name: 'lulu', color: '#059669' },
+      },
+    }),
+  })
+
+  try {
+    // Mount Peer A (Chrome window) via the real RecordEditor component
+    const viewA = render(
+      <RecordEditor
+        path="/pages/public-collab"
+        record={{ id: 'public-collab', title: '公共页面' }}
+        field="notes"
+        spec={{ type: 'file', label: '正文', writable: true }}
+        value={null}
+        collaborativeYjs
+        writable
+      />,
+    )
+
+    // Wait for both Peer A and Peer B to finish SUBSCRIBED handshake
+    await waitFor(() => {
+      assert.equal(peerBSession.getStatus().status, 'synced')
+      assert.ok(getLivePageEditor())
+    })
+    const editorA = getLivePageEditor()!
+
+    // Simulate both browser windows having active focus simultaneously
+    editorA.view.hasFocus = () => true
+    peerBEditor.view.hasFocus = () => true
+
+    // Peer A seeds initial paragraph and places cursor; Peer B places cursor on same paragraph
+    editorA.commands.setContent('<p>公共协同起点</p>')
+    await waitFor(() => {
+      assert.match(peerBEditor.getText(), /公共协同起点/)
+    })
+
+    editorA.commands.setTextSelection(2)
+    editorA.view.dom.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    peerBEditor.commands.setTextSelection(peerBEditor.state.doc.content.size - 1)
+    peerBEditor.view.dom.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+
+    // BOTH windows MUST simultaneously display the other collaborator's live cursor & name badge!
+    await waitFor(() => {
+      const cursorsOnA = [...viewA.container.querySelectorAll('.ProseMirror-yjs-cursor')]
+      const cursorsOnB = [...peerBEditor.view.dom.querySelectorAll('.ProseMirror-yjs-cursor')]
+      assert.equal(cursorsOnA.length, 1, 'Chrome (RecordEditor) must render Safari (lulu) cursor')
+      assert.equal(cursorsOnB.length, 1, 'Safari must render Chrome (97) cursor')
+      assert.match(cursorsOnA[0]?.textContent ?? '', /lulu/)
+      assert.match(cursorsOnB[0]?.textContent ?? '', /97/)
+    })
+
+    // Both windows type concurrently -> both converge to exact same text in real time!
+    editorA.commands.insertContentAt(2, 'A端写入-')
+    peerBEditor.commands.insertContentAt(peerBEditor.state.doc.content.size - 1, '-B端写入')
+    await waitFor(() => {
+      assert.equal(editorA.getText(), peerBEditor.getText())
+      assert.match(editorA.getText(), /A端写入-/)
+      assert.match(editorA.getText(), /-B端写入/)
+    })
+    const convergedText = editorA.getText()
+
+    // Hard refresh simulation: unmount Chrome & Safari, clear client state, re-mount from persisted SQLite snapshot
+    viewA.unmount()
+    peerBEditor.destroy()
+    peerBSession.release()
+    peerBClient.dispose()
+    resetYjsMultiplexClientsForTest()
+    resetYjsDraftStoreForTest()
+
+    gateway.flushPendingProjections()
+    const persisted = roomManager.getEncodedState(sqliteDb, '/pages', 'public-collab')
+    const snapshotB64 = uint8ToBase64(persisted.state)
+
+    const reloaded = render(
+      <RecordEditor
+        path="/pages/public-collab"
+        record={{ id: 'public-collab', title: '公共页面' }}
+        field="notes"
+        spec={{ type: 'file', label: '正文', writable: true }}
+        value={null}
+        yjsSnapshot={snapshotB64}
+        collaborativeYjs
+        writable
+      />,
+    )
+    await waitFor(() => {
+      assert.equal(reloaded.container.querySelector('.ProseMirror')?.textContent, convergedText)
+    })
+    reloaded.unmount()
+  } finally {
+    if (!peerBEditor.isDestroyed) peerBEditor.destroy()
+    peerBHost.remove()
+    peerBClient.dispose()
+    gateway.dispose()
+    sqliteDb.close()
+    await ctx.fiber.dispose()
+    writeWorkspaceProfile({ name: '', avatar: '', accountId: '', hydrated: false })
+    resetYjsMultiplexClientsForTest()
+    resetYjsDraftStoreForTest()
+    ;(globalThis as unknown as { WebSocket: unknown }).WebSocket = prevWs
+  }
+})
+
 

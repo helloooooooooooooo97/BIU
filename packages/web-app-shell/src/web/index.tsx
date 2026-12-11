@@ -275,15 +275,19 @@ function Shell(props: SlotProps) {
     searchOpen,
     configOpen,
     inspectorOpen,
+    chatCollapsed,
     onSetInspectorOpen: handleSetInspectorOpen,
     applyChatCollapsed,
   })
 
   const canCollapseChat = inspectorVisible && !inspectorOverlay
   const chatHidden = canCollapseChat && chatCollapsed
-  // 当工作台紧贴屏幕最左边（默认 inspector-left 且工作台展开，或聊天已折叠）时，
+  // 当工作台紧贴屏幕最左边（默认 inspector-left 且工作台展开、聊天已折叠、或窄屏全宽浮层）时，
   // 展开左侧边栏按钮 (») 放在工作台左上角，而不是中间偏右的聊天左上角。
-  const sidebarExpandOnWorkbench = leftHidden && inspectorVisible && !inspectorOverlay && (inspectorOnLeft || chatHidden)
+  const sidebarExpandOnWorkbench =
+    leftHidden &&
+    inspectorVisible &&
+    (inspectorFullOverlay || (!inspectorOverlay && (inspectorOnLeft || chatHidden)))
   const sidebarExpandOnChat = leftHidden && !sidebarExpandOnWorkbench
 
   const {
@@ -574,8 +578,8 @@ function Shell(props: SlotProps) {
       ref={shellRef}
       className={`app-shell${
         leftPane
-          ? ` app-shell-agent${leftHidden ? ' is-sidebar-collapsed' : ''}${sidebarNarrow && !leftHidden ? ' is-sidebar-narrow' : ''}${inspectorVisible ? ' is-inspector-open' : ''}${inspectorOverlay ? ' is-inspector-overlay' : ''}${chatHidden ? ' is-chat-collapsed' : ''}${columnResizing ? ' is-resizing' : ''}${windowResizing ? ' is-window-resizing' : ''}`
-          : ` app-shell-module${inspectorVisible ? ' is-inspector-open' : ''}${inspectorOverlay ? ' is-inspector-overlay' : ''}${columnResizing ? ' is-resizing' : ''}${windowResizing ? ' is-window-resizing' : ''}`
+          ? ` app-shell-agent${leftHidden ? ' is-sidebar-collapsed' : ''}${sidebarNarrow && !leftHidden ? ' is-sidebar-narrow' : ''}${inspectorVisible ? ' is-inspector-open' : ''}${inspectorOverlay ? ' is-inspector-overlay' : ''}${inspectorFullOverlay ? ' is-inspector-overlay-full' : ''}${chatHidden ? ' is-chat-collapsed' : ''}${columnResizing ? ' is-resizing' : ''}${windowResizing ? ' is-window-resizing' : ''}`
+          : ` app-shell-module${inspectorVisible ? ' is-inspector-open' : ''}${inspectorOverlay ? ' is-inspector-overlay' : ''}${inspectorFullOverlay ? ' is-inspector-overlay-full' : ''}${columnResizing ? ' is-resizing' : ''}${windowResizing ? ' is-window-resizing' : ''}`
       }${leftHidden ? ' is-left-hidden' : ''}`}
       data-testid="app-shell"
       style={
@@ -618,7 +622,11 @@ function Shell(props: SlotProps) {
       <ShellDanceStage useSessionView={useSessionView} />
       {!inspectorVisible ? <ShellDockPins useSessionView={useSessionView} onExpandChat={expandChatPane} /> : null}
 
-      <main className="app-stage" aria-hidden={chatHidden || undefined} inert={chatHidden || undefined}>
+      <main
+        className="app-stage"
+        aria-hidden={chatHidden || inspectorFullOverlay || undefined}
+        inert={chatHidden || inspectorFullOverlay || undefined}
+      >
         <div
           className={`app-stage-pane${activeModule === 'agent' ? ' is-active' : ''}`}
           data-stage="agent"

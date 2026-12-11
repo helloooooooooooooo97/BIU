@@ -163,3 +163,49 @@ export function base64ToUint8(raw: string): Uint8Array | null {
     return null
   }
 }
+
+export type AwarenessClientClockEntry = {
+  clientId: number
+  clock: number
+  removed: boolean
+}
+
+/**
+ * Parses a standard `y-protocols/awareness` binary update frame and returns the
+ * list of `(clientId, clock, removed)` entries without instantiating an Awareness
+ * object on the server.
+ */
+export function extractAwarenessClientClocks(payload: Uint8Array): AwarenessClientClockEntry[] {
+  const out: AwarenessClientClockEntry[] = []
+  if (!payload || payload.byteLength === 0) return out
+  try {
+    const dec = decoding.createDecoder(payload)
+    const len = decoding.readVarUint(dec)
+    for (let i = 0; i < len && decoding.hasContent(dec); i += 1) {
+      const clientId = decoding.readVarUint(dec)
+      const clock = decoding.readVarUint(dec)
+      const stateJson = decoding.readVarString(dec)
+      out.push({ clientId, clock, removed: stateJson === 'null' })
+    }
+  } catch {
+    return []
+  }
+  return out
+}
+
+/**
+ * Encodes a standard `y-protocols/awareness` removal update (`stateJson = "null"`,
+ * `clock = lastClock + 1`) so peers immediately clear cursors for a disconnected client.
+ */
+export function encodeAwarenessRemoveUpdate(
+  entries: ReadonlyArray<{ clientId: number; clock: number }>,
+): Uint8Array {
+  const enc = encoding.createEncoder()
+  encoding.writeVarUint(enc, entries.length)
+  for (const entry of entries) {
+    encoding.writeVarUint(enc, entry.clientId)
+    encoding.writeVarUint(enc, entry.clock + 1)
+    encoding.writeVarString(enc, 'null')
+  }
+  return encoding.toUint8Array(enc)
+}

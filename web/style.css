@@ -900,7 +900,9 @@ html[data-ambient-tint="vivid"] .session-inspector .inspector-pane-head.is-top-e
   border-left: 0;
 }
 .app-shell-agent.is-inspector-open.is-chat-collapsed>main,
-[data-shell-layout="inspector-left"] .app-shell-agent.is-inspector-open.is-chat-collapsed>main {
+[data-shell-layout="inspector-left"] .app-shell-agent.is-inspector-open.is-chat-collapsed>main,
+.app-shell-agent.is-inspector-open.is-inspector-overlay-full>main,
+[data-shell-layout="inspector-left"] .app-shell-agent.is-inspector-open.is-inspector-overlay-full>main {
   overflow: hidden;
   pointer-events: none;
   visibility: hidden;

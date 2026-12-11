@@ -308,6 +308,9 @@ export function createYjsAwarenessCursorExtension(
 
             if (remoteActive) {
               activateBaseView()
+              queueMicrotask(() => {
+                if (remoteActive) triggerDecorationRefresh()
+              })
             }
 
             const onAwarenessChange = () => {

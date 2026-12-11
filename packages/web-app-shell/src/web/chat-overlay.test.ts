@@ -244,22 +244,22 @@ test('Notion-style progressive compression sheds sidebar first, then switches in
   assert.equal(autoHideLeft.center, CENTER_MIN)
   assert.equal(autoHideLeft.inspector, 740 - CENTER_MIN)
 
-  // 6. < 720px：右栏平滑降级为 Notion 右侧 Overlay 浮层，中栏占满 100% 宽度
-  const overlayPeek = allocateShellColumns({
+  // 6. < 720px：放不下中栏 + 右栏双栏分屏时，工作台浮层直接 100% 铺满全宽，不露出另一版面残边
+  const overlayFullAt640 = allocateShellColumns({
     viewportWidth: 640,
     leftPane: true,
     leftWidth: 240,
     inspectorOpen: true,
     inspectorWidth: 480,
   })
-  assert.equal(overlayPeek.left, 0)
-  assert.equal(overlayPeek.center, 640)
-  assert.equal(overlayPeek.inspectorMode, 'overlay')
-  assert.equal(overlayPeek.inspector, Math.min(480, 640 - INSPECTOR_OVERLAY_PEEK_GUTTER))
+  assert.equal(overlayFullAt640.left, 0)
+  assert.equal(overlayFullAt640.center, 640)
+  assert.equal(overlayFullAt640.inspectorMode, 'overlay')
+  assert.equal(overlayFullAt640.inspector, 640)
 
-  // 7. 极窄屏（< 520px）：右栏 Overlay 全宽覆盖
+  // 7. 极窄屏（< 520px）：同样 100% 全宽覆盖
   const fullOverlay = allocateShellColumns({
-    viewportWidth: INSPECTOR_OVERLAY_FULL_BELOW - 20,
+    viewportWidth: 500,
     leftPane: true,
     leftWidth: 240,
     inspectorOpen: true,
@@ -269,6 +269,35 @@ test('Notion-style progressive compression sheds sidebar first, then switches in
   assert.equal(fullOverlay.center, 500)
   assert.equal(fullOverlay.inspectorMode, 'overlay')
   assert.equal(fullOverlay.inspector, 500)
+  assert.equal(INSPECTOR_OVERLAY_FULL_BELOW, CENTER_MIN + INSPECTOR_MIN)
+})
+
+test('chatCollapsed=true keeps inspector full-width without resurrecting chat pane on narrow viewports', () => {
+  const narrow = allocateShellColumns({
+    viewportWidth: 600,
+    leftPane: true,
+    leftWidth: 240,
+    inspectorOpen: true,
+    inspectorWidth: 480,
+    chatCollapsed: true,
+  })
+  assert.equal(narrow.left, 0)
+  assert.equal(narrow.center, 0)
+  assert.equal(narrow.inspector, 600)
+  assert.equal(narrow.inspectorMode, 'split')
+
+  const wide = allocateShellColumns({
+    viewportWidth: 1200,
+    leftPane: true,
+    leftWidth: 240,
+    inspectorOpen: true,
+    inspectorWidth: 480,
+    chatCollapsed: true,
+  })
+  assert.equal(wide.left, 240)
+  assert.equal(wide.center, 0)
+  assert.equal(wide.inspector, 960)
+  assert.equal(wide.inspectorMode, 'split')
 })
 
 test('compressing then restoring viewport is completely reversible without ratcheting center', () => {

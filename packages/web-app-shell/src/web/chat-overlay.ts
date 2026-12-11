@@ -20,8 +20,8 @@ export const INSPECTOR_DEFAULT = 480
 export const INSPECTOR_MAX = 4096
 /** 低于此视口宽度时左侧栏自动离开文档流，退化为顶栏展开按钮 + 浮层抽屉（px）。 */
 export const SIDEBAR_AUTO_HIDE_BELOW = 768
-/** 右侧检查器在极窄视口下直接铺满全宽，否则保留左侧遮罩点击区（px）。 */
-export const INSPECTOR_OVERLAY_FULL_BELOW = 520
+/** 视口放不下中栏 + 检查器分屏（< 720px）时，检查器浮层直接铺满全宽，不再露出被截断的另一版面残边（px）。 */
+export const INSPECTOR_OVERLAY_FULL_BELOW = CENTER_MIN + INSPECTOR_MIN
 export const INSPECTOR_OVERLAY_PEEK_GUTTER = 48
 const RAIL = 0
 const SIDEBAR = SIDEBAR_MAX
@@ -66,6 +66,7 @@ export function allocateShellColumns(opts: {
   leftWidth?: number
   inspectorOpen: boolean
   inspectorWidth: number
+  chatCollapsed?: boolean
   holdCenter?: number | null
 }): ShellColumns {
   const rail = opts.railWidth ?? RAIL
@@ -119,6 +120,43 @@ export function allocateShellColumns(opts: {
       inspector: 0,
       leftMode,
       inspectorMode: 'closed',
+      leftAutoCollapsed,
+      leftCanDock,
+    }
+  }
+
+  // When chat is explicitly collapsed, only the inspector + optional sidebar occupy the viewport:
+  // never fall back to overlay mode or resurrect the hidden chat pane when narrowing below 720px.
+  if (opts.chatCollapsed) {
+    const leftCanDock =
+      opts.leftPane && available >= SIDEBAR_AUTO_HIDE_BELOW && available - SIDEBAR_MIN >= INSPECTOR_MIN
+    let left = 0
+    let leftAutoCollapsed = false
+    if (opts.leftPane) {
+      if (available < SIDEBAR_AUTO_HIDE_BELOW) {
+        left = 0
+        leftAutoCollapsed = desiredLeft > 0
+      } else if (desiredLeft <= 0) {
+        left = 0
+      } else {
+        const maxDockedLeft = Math.max(0, available - INSPECTOR_MIN)
+        if (maxDockedLeft >= desiredLeft) {
+          left = desiredLeft
+        } else if (maxDockedLeft >= SIDEBAR_MIN) {
+          left = maxDockedLeft
+        } else {
+          left = 0
+          leftAutoCollapsed = true
+        }
+      }
+    }
+    const leftMode: ShellLeftMode = !opts.leftPane ? 'none' : left <= 0 ? 'hidden' : 'docked'
+    return {
+      left,
+      center: 0,
+      inspector: Math.max(0, available - left),
+      leftMode,
+      inspectorMode: 'split',
       leftAutoCollapsed,
       leftCanDock,
     }

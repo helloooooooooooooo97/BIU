@@ -583,8 +583,24 @@ export class HttpWsHub {
         this.ctx.logger('http').warn(`ws server error (${path}): ${String(error)}`)
       })
       wss.on('connection', async (socket, request) => {
+        // Buffer any early client frames (e.g. immediate Yjs SUBSCRIBE sent in ws.onopen)
+        // that arrive while `authenticateSocket` awaits async ticket verification, so
+        // they are replayed cleanly once `handler` attaches its `'message'` listener.
+        const preAuthMessages: Array<[unknown, boolean]> = []
+        const MAX_PRE_AUTH_BUFFERED = 64
+        const capturePreAuthMessage = (data: unknown, isBinary: boolean) => {
+          if (preAuthMessages.length < MAX_PRE_AUTH_BUFFERED) {
+            preAuthMessages.push([data, isBinary])
+          }
+        }
+        const releasePreAuthBuffer = () => {
+          socket.off('message', capturePreAuthMessage)
+        }
+        socket.on('message', capturePreAuthMessage)
         try {
           socket.on('error', (error) => {
+            releasePreAuthBuffer()
+            preAuthMessages.length = 0
             this.ctx.logger('http').warn(`ws client error (${path}): ${String(error)}`)
             this.unregisterCustomSocket(socket)
             try {
@@ -597,35 +613,55 @@ export class HttpWsHub {
             this.socketAlive.set(socket, true)
           })
           socket.on('close', () => {
+            releasePreAuthBuffer()
+            preAuthMessages.length = 0
             this.unregisterCustomSocket(socket)
           })
           let auth
           try {
             auth = await authenticateSocket(this.ctx, request)
           } catch (err) {
+            releasePreAuthBuffer()
+            preAuthMessages.length = 0
             this.ctx.logger?.('http')?.warn(`ws auth error (${path}): ${String(err)}`)
             if (socket.readyState === socket.OPEN) {
               socket.close(4401, 'tenant')
             }
             return
           }
-          if (socket.readyState !== socket.OPEN) return
+          if (socket.readyState !== socket.OPEN) {
+            releasePreAuthBuffer()
+            preAuthMessages.length = 0
+            return
+          }
           if (getRuntimePolicy().authzMode === 'rbac') {
             if (auth.error) {
+              releasePreAuthBuffer()
+              preAuthMessages.length = 0
               socket.close(auth.error, auth.error === 4403 ? 'workspace' : 'tenant')
               return
             }
             const store = getAccountPort(this.ctx)?.store
             if (pluginId && !store?.canAccessPlugin?.(auth.accountId, auth.workspaceId, pluginId)) {
+              releasePreAuthBuffer()
+              preAuthMessages.length = 0
               socket.close(4403, 'plugin access')
               return
             }
           }
           this.registerCustomSocket(socket, wss, auth)
+          releasePreAuthBuffer()
+          const pending = preAuthMessages.splice(0)
           await Promise.resolve(
             runWithAccount(auth.accountId, () => runWithRequestWorkspace(auth.workspaceId, () => handler(socket, request))),
           )
+          for (const [data, isBinary] of pending) {
+            if (socket.readyState !== socket.OPEN) break
+            socket.emit('message', data, isBinary)
+          }
         } catch (err) {
+          releasePreAuthBuffer()
+          preAuthMessages.length = 0
           this.ctx.logger?.('http')?.warn(`ws handler error (${path}): ${String(err)}`)
           this.unregisterCustomSocket(socket)
           try {
