@@ -204,3 +204,67 @@ test('E6b: multi-block diff keeps exact alignment when a codeBlock contains inte
     editor.destroy()
   }
 })
+
+test('E6c: concurrent overlapping edit marks modifiedRemotely=true without invalidating partial edits', () => {
+  const md = '前置内容。需要替换的原文。后置内容。'
+  const editor = editorOf(md)
+  try {
+    const origFrom = 1 + '前置内容。'.length
+    const origTo = origFrom + '需要替换的原文。'.length
+    setInlineEditTargetRange(editor, { from: origFrom, to: origTo })
+
+    // 1. Non-overlapping prepend before target & append after target keep modifiedRemotely=false
+    editor.commands.insertContentAt(1, '前插')
+    const afterPrepend = getInlineEditDiffRange(editor)
+    assert.ok(afterPrepend)
+    assert.equal(afterPrepend.invalidated, false)
+    assert.equal(afterPrepend.modifiedRemotely, false)
+
+    editor.commands.insertContentAt(editor.state.doc.content.size - 1, '后加')
+    const afterAppend = getInlineEditDiffRange(editor)
+    assert.ok(afterAppend)
+    assert.equal(afterAppend.invalidated, false)
+    assert.equal(afterAppend.modifiedRemotely, false)
+
+    // 2. Collaborator/Agent inserts characters inside the selected range -> modifiedRemotely=true, invalidated=false
+    const insidePos = afterAppend.from + 2
+    editor.commands.insertContentAt(insidePos, '协同插入')
+    const afterOverlapInsert = getInlineEditDiffRange(editor)
+    assert.ok(afterOverlapInsert)
+    assert.equal(afterOverlapInsert.invalidated, false)
+    assert.equal(afterOverlapInsert.modifiedRemotely, true)
+
+    // Subsequent unrelated edit preserves sticky modifiedRemotely=true
+    editor.commands.insertContentAt(1, '再插')
+    const afterUnrelated = getInlineEditDiffRange(editor)
+    assert.ok(afterUnrelated)
+    assert.equal(afterUnrelated.modifiedRemotely, true)
+
+    // 3. Setting a new target range resets modifiedRemotely=false, and partial edge overlap triggers it again
+    const freshFrom = 1 + '再插前插前置内容。'.length
+    const freshTo = freshFrom + 6
+    setInlineEditTargetRange(editor, { from: freshFrom, to: freshTo })
+    assert.equal(getInlineEditDiffRange(editor)?.modifiedRemotely, false)
+
+    editor.commands.deleteRange({ from: freshFrom - 2, to: freshFrom + 2 })
+    const afterPartialDelete = getInlineEditDiffRange(editor)
+    assert.ok(afterPartialDelete)
+    assert.equal(afterPartialDelete.invalidated, false)
+    assert.equal(afterPartialDelete.modifiedRemotely, true)
+
+    // 4. Collapsed cursor target: unrelated edit keeps false, edit right at cursor sets modifiedRemotely=true
+    const cursorPos = 6
+    setInlineEditTargetRange(editor, { from: cursorPos, to: cursorPos })
+    editor.commands.insertContentAt(1, '远离光标')
+    const cursorMoved = getInlineEditDiffRange(editor)
+    assert.ok(cursorMoved)
+    assert.equal(cursorMoved.modifiedRemotely, false)
+
+    editor.commands.insertContentAt(cursorMoved.from, '正中光标')
+    const cursorCollided = getInlineEditDiffRange(editor)
+    assert.ok(cursorCollided)
+    assert.equal(cursorCollided.modifiedRemotely, true)
+  } finally {
+    editor.destroy()
+  }
+})

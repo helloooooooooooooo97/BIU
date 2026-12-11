@@ -1,6 +1,9 @@
 import { mergeAttributes, type JSONContent } from '@tiptap/core'
+import Collaboration from '@tiptap/extension-collaboration'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { Markdown } from '@tiptap/markdown'
+import type * as Y from 'yjs'
+import type { Awareness } from 'y-protocols/awareness'
 import { sanitizeTextblockChildren, type EditorNode } from '@biu/type-file-system/editor-doc'
 import { CodeBlockLowlight } from '@tiptap/extension-code-block-lowlight'
 import { pageImage } from './editor-image.ts'
@@ -29,6 +32,11 @@ import { pageMathematics } from './page-math.ts'
 import { formatCodeFence, takeCodeFence } from './code-md.ts'
 import { isPageBlockId } from '../page-block-fence.ts'
 import { tEditor } from './locales/index.ts'
+import {
+  createYjsAgentHighlightExtension,
+  createYjsAwarenessCursorExtension,
+  type YjsAwarenessUser,
+} from './yjs-agent-awareness.ts'
 
 function isBlankParagraph(node: { content?: unknown } | null | undefined) {
   const content = Array.isArray(node?.content) ? node.content : []
@@ -172,9 +180,22 @@ const pageCodeBlock = CodeBlockLowlight.extend({
   defaultLanguage: null,
 })
 
-export function recordEditorExtensions() {
+export type RecordEditorCollaborationOptions = {
+  document: Y.Doc
+  field?: string
+  awareness?: Awareness
+  user?: YjsAwarenessUser
+}
+
+export type RecordEditorExtensionsOptions = {
+  collaboration?: RecordEditorCollaborationOptions
+}
+
+export function recordEditorExtensions(opts?: RecordEditorExtensionsOptions) {
+  const collaboration = opts?.collaboration
   return [
     StarterKit.configure({
+      ...(collaboration ? { undoRedo: false } : {}),
       heading: { levels: [1, 2, 3] },
       codeBlock: false,
       paragraph: false,
@@ -224,6 +245,18 @@ export function recordEditorExtensions() {
     inlineEditDiff,
     slashCommand,
     pageMention,
+    ...(collaboration
+      ? [
+          Collaboration.configure({
+            document: collaboration.document,
+            field: collaboration.field ?? 'default',
+          }),
+          createYjsAgentHighlightExtension(),
+          ...(collaboration.awareness
+            ? [createYjsAwarenessCursorExtension(collaboration.awareness, collaboration.user)]
+            : []),
+        ]
+      : []),
   ]
 }
 

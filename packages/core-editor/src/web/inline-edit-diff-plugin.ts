@@ -1,6 +1,6 @@
 import { Extension, type Editor, type JSONContent } from '@tiptap/core'
 import type { Node as PmNode } from '@tiptap/pm/model'
-import { Plugin, PluginKey } from '@tiptap/pm/state'
+import { Plugin, PluginKey, type Transaction } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import { lineDiff, textDiff } from '@biu/types/text-diff'
 import { encodeBlankParagraphsForParse } from './block-id.ts'
@@ -26,6 +26,8 @@ export type InlineEditMappedRange = {
   to: number
   hadSelection: boolean
   invalidated: boolean
+  /** True when a concurrent document edit overlapped this target range while inline-edit was active. */
+  modifiedRemotely?: boolean
 }
 
 type InlineEditDiffState = {
@@ -594,6 +596,41 @@ export function buildInlineEditDiffDecorations(
   return decos.length ? DecorationSet.create(doc, decos) : DecorationSet.empty
 }
 
+function doesTransactionOverlapRange(
+  tr: Transaction,
+  baseFrom: number,
+  baseTo: number,
+): boolean {
+  let curFrom = baseFrom
+  let curTo = baseTo
+  for (const step of tr.steps) {
+    const map = step.getMap()
+    let overlaps = false
+    map.forEach((oldStart, oldEnd, newStart, newEnd) => {
+      if (overlaps) return
+      if (curTo > curFrom) {
+        if (oldStart === oldEnd) {
+          if (oldStart > curFrom && oldStart < curTo) {
+            overlaps = true
+          }
+        } else if (oldStart < curTo && oldEnd > curFrom) {
+          overlaps = true
+        }
+      } else if (oldStart === oldEnd) {
+        if (oldStart === curFrom && newEnd > newStart) {
+          overlaps = true
+        }
+      } else if (oldStart < curFrom && oldEnd > curFrom) {
+        overlaps = true
+      }
+    })
+    if (overlaps) return true
+    curFrom = map.map(curFrom, 1)
+    curTo = map.map(curTo, -1)
+  }
+  return false
+}
+
 export const inlineEditDiff = Extension.create({
   name: 'inlineEditDiff',
   addProseMirrorPlugins() {
@@ -613,7 +650,7 @@ export const inlineEditDiff = Extension.create({
                 const from = Math.max(0, Math.min(meta.range.from, size))
                 const to = Math.max(from, Math.min(meta.range.to, size))
                 return {
-                  targetRange: { from, to, hadSelection: to > from, invalidated: false },
+                  targetRange: { from, to, hadSelection: to > from, invalidated: false, modifiedRemotely: false },
                   preview: null,
                   decorations: DecorationSet.empty,
                 }
@@ -637,7 +674,7 @@ export const inlineEditDiff = Extension.create({
               const to = Math.max(from, Math.min(meta.preview.to, size))
               const targetRange: InlineEditMappedRange = prev.targetRange
                 ? { ...prev.targetRange, from, to }
-                : { from, to, hadSelection: to > from, invalidated: false }
+                : { from, to, hadSelection: to > from, invalidated: false, modifiedRemotely: false }
               const nextPreview: InlineEditDiffPreview = { ...meta.preview, from, to }
               return {
                 targetRange,
@@ -651,9 +688,13 @@ export const inlineEditDiff = Extension.create({
                 to: prev.preview!.to,
                 hadSelection: prev.preview!.to > prev.preview!.from,
                 invalidated: false,
+                modifiedRemotely: false,
               }
               let nextTargetRange = baseRange
               if (!baseRange.invalidated) {
+                const overlapped =
+                  Boolean(baseRange.modifiedRemotely) ||
+                  doesTransactionOverlapRange(tr, baseRange.from, baseRange.to)
                 const fromRes = tr.mapping.mapResult(baseRange.from, 1)
                 const toRes = tr.mapping.mapResult(baseRange.to, -1)
                 const collapsed = baseRange.hadSelection ? toRes.pos <= fromRes.pos : fromRes.deleted
@@ -665,6 +706,7 @@ export const inlineEditDiff = Extension.create({
                   to,
                   hadSelection: baseRange.hadSelection,
                   invalidated: collapsed,
+                  modifiedRemotely: overlapped,
                 }
               }
               if (nextTargetRange.invalidated || !prev.preview) {
@@ -714,6 +756,7 @@ export function getInlineEditDiffRange(editor: Editor): InlineEditMappedRange | 
       to: state.preview.to,
       hadSelection: state.preview.to > state.preview.from,
       invalidated: false,
+      modifiedRemotely: false,
     }
   }
   return null
