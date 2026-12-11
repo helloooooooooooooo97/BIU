@@ -348,7 +348,7 @@ test('pageBlock capture includes every registered block shell', async () => {
   assert.match(view, /setNodeSelection\(pos\)/)
   assert.match(view, /classList\.contains\('pick-mode'\)/)
   assert.doesNotMatch(view, /data-page-block-idle/)
-  assert.doesNotMatch(view, /IntersectionObserver/)
+  assert.match(view, /IntersectionObserver/)
   assert.doesNotMatch(view, /schedulePageBlockMount/)
   assert.doesNotMatch(view, /PageBlockIdle/)
   assert.doesNotMatch(view, /data-plugin-phase="loading"/)

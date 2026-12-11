@@ -1,5 +1,5 @@
 import { apiFetch } from '@biu/web-client/api-client'
-import { memo, useCallback, useEffect, useRef, type MouseEvent } from 'react'
+import { memo, useCallback, useEffect, useRef, useState, type MouseEvent } from 'react'
 import type { NodeViewProps } from '@tiptap/react'
 import { NodeViewWrapper } from '@tiptap/react'
 import { useT } from '@biu/public-i18n/react'
@@ -56,6 +56,21 @@ function samePageBlockProps(prev: NodeViewProps, next: NodeViewProps) {
   )
 }
 
+const DEFAULT_LAZY_BLOCK_HEIGHT = 200
+
+function initialLazyBlockHeight(data: Record<string, unknown>): number {
+  const raw = data.height
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 44) return Math.round(raw)
+  if (typeof raw === 'string') {
+    const match = /^(\d+(?:\.\d+)?)px$/i.exec(raw.trim())
+    if (match) {
+      const parsed = Number(match[1])
+      if (Number.isFinite(parsed) && parsed >= 44) return Math.round(parsed)
+    }
+  }
+  return DEFAULT_LAZY_BLOCK_HEIGHT
+}
+
 export const PageBlockView = memo(function PageBlockView({ node, updateAttributes, editor, getPos, selected }: NodeViewProps) {
   const t = useT(EDITOR_I18N_NS)
   const kind = String(node.attrs.kind ?? 'card')
@@ -66,12 +81,72 @@ export const PageBlockView = memo(function PageBlockView({ node, updateAttribute
   const blockId = String(node.attrs.id ?? '').trim()
   const { spec, View, phase } = usePagePluginResolve(kind, plugin)
   const hostRef = useBindPagePlugin(plugin)
+  const canObserve = typeof IntersectionObserver === 'function'
+  const [inView, setInView] = useState(() => !canObserve || Boolean(selected) || Boolean(cloneFrom))
+  const [placeholderHeight, setPlaceholderHeight] = useState(() => initialLazyBlockHeight(data))
+  const lastHeightRef = useRef(placeholderHeight)
+  const mounted = inView || Boolean(selected) || Boolean(cloneFrom) || !canObserve
   const dataRef = useRef(data)
   const updateAttributesRef = useRef(updateAttributes)
   useEffect(() => {
     dataRef.current = data
     updateAttributesRef.current = updateAttributes
   }, [data, updateAttributes])
+
+  useEffect(() => {
+    if (!canObserve) return
+    const el = hostRef.current
+    if (!el) return
+    const observeTarget = el.closest('.react-renderer') ?? el
+    const rememberHeight = () => {
+      const measured = Math.round(el.getBoundingClientRect().height || el.offsetHeight || 0)
+      if (measured > 0) {
+        lastHeightRef.current = measured
+        const outer = el.closest('.react-renderer')
+        if (outer instanceof HTMLElement) {
+          outer.style.setProperty('--biu-block-intrinsic-h', `${measured}px`)
+        }
+      }
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[entries.length - 1]
+        if (!entry) return
+        if (entry.isIntersecting) {
+          setInView(true)
+        } else {
+          rememberHeight()
+          setPlaceholderHeight(lastHeightRef.current)
+          setInView(false)
+        }
+      },
+      { rootMargin: '400px 0px' },
+    )
+    io.observe(observeTarget)
+    return () => io.disconnect()
+  }, [canObserve, hostRef])
+
+  useEffect(() => {
+    if (!mounted) return
+    const el = hostRef.current
+    if (!el) return
+    const recordHeight = () => {
+      const measured = Math.round(el.getBoundingClientRect().height || el.offsetHeight || 0)
+      if (measured > 0) {
+        lastHeightRef.current = measured
+        const outer = el.closest('.react-renderer')
+        if (outer instanceof HTMLElement) {
+          outer.style.setProperty('--biu-block-intrinsic-h', `${measured}px`)
+        }
+      }
+    }
+    recordHeight()
+    if (typeof ResizeObserver !== 'function') return
+    const ro = new ResizeObserver(recordHeight)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [mounted, hostRef])
+
   const update = useCallback((patch: Record<string, unknown>, opts?: { replace?: boolean }) => {
     const current = dataRef.current
     const next = opts?.replace ? { ...patch } : { ...current, ...patch }
@@ -115,20 +190,23 @@ export const PageBlockView = memo(function PageBlockView({ node, updateAttribute
         label: spec?.label || kind,
         testId: `page-block-${kind}`,
       })}
+      style={mounted ? undefined : { minHeight: `${placeholderHeight}px` }}
       contentEditable={false}
       onMouseDown={onMouseDown}
     >
-      <PagePluginSurface
-        kind={kind}
-        plugin={plugin}
-        data={data}
-        update={update}
-        writable
-        selected={selected}
-        View={View}
-        phase={phase}
-        pending={cloneFrom ? <div className="page-block-missing">{t('plugin.copyingAsset')}</div> : null}
-      />
+      {mounted ? (
+        <PagePluginSurface
+          kind={kind}
+          plugin={plugin}
+          data={data}
+          update={update}
+          writable
+          selected={selected}
+          View={View}
+          phase={phase}
+          pending={cloneFrom ? <div className="page-block-missing">{t('plugin.copyingAsset')}</div> : null}
+        />
+      ) : null}
     </NodeViewWrapper>
   )
 }, samePageBlockProps)

@@ -1,8 +1,9 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { render, waitFor } from '@testing-library/react'
+import { act, render, waitFor } from '@testing-library/react'
 import { blockDataUnchanged, clearPendingPageBlockEnable, ENABLE_PAGE_BLOCK_PLUGIN, formatPageBlockFence, parsePageBlockData, parsePageBlockMeta, pendingPageBlockEnableKind, readPageBlockFence, requestEnablePageBlockPlugin, setPageBlockPluginPhase, takePageBlockFence } from './page-block-meta.ts'
 import { PageBlockMissing } from './page-plugin-host.tsx'
+import { PageBlockView } from './page-block-view.tsx'
 
 test('page block fence keeps plugin id in the document', () => {
   assert.deepEqual(parsePageBlockMeta('kind=excalidraw plugin=page-excalidraw'), {
@@ -209,4 +210,92 @@ test('enable button only dispatches the stored plugin id', () => {
   assert.equal(pendingPageBlockEnableKind('page-excalidraw'), 'excalidraw')
   setPageBlockPluginPhase('page-excalidraw', 'idle')
   clearPendingPageBlockEnable('page-excalidraw')
+})
+
+test('PageBlockView lazily mounts PagePluginSurface via IntersectionObserver, remembers measured height, and mounts immediately when selected or cloning', () => {
+  const origIO = globalThis.IntersectionObserver
+  const observed: Array<{
+    cb: IntersectionObserverCallback
+    options?: IntersectionObserverInit
+    target: Element | null
+  }> = []
+  class MockIntersectionObserver implements IntersectionObserver {
+    readonly root = null
+    readonly rootMargin: string
+    readonly thresholds = [0]
+    private record: { cb: IntersectionObserverCallback; options?: IntersectionObserverInit; target: Element | null }
+    constructor(cb: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+      this.rootMargin = options?.rootMargin ?? '0px'
+      this.record = { cb, options, target: null }
+      observed.push(this.record)
+    }
+    observe(target: Element) {
+      this.record.target = target
+    }
+    unobserve() {}
+    disconnect() {}
+    takeRecords(): IntersectionObserverEntry[] {
+      return []
+    }
+  }
+  globalThis.IntersectionObserver = MockIntersectionObserver as unknown as typeof IntersectionObserver
+
+  const makeProps = (overrides?: { selected?: boolean; data?: Record<string, unknown> }) =>
+    ({
+      node: {
+        attrs: {
+          kind: 'card',
+          plugin: 'page-card',
+          id: 'blk00001',
+          data: overrides?.data ?? { title: 'Demo' },
+        },
+      },
+      updateAttributes: () => undefined,
+      editor: { isEditable: true, isDestroyed: false, chain: () => ({ setNodeSelection: () => ({ run: () => true }) }) },
+      getPos: () => 0,
+      selected: overrides?.selected ?? false,
+    }) as unknown as Parameters<typeof PageBlockView>[0]
+
+  try {
+    setPageBlockPluginPhase('page-card', 'missing')
+    // 1. Off-screen unselected block renders lightweight wrapper shell with placeholder height
+    const { container, rerender, unmount } = render(<PageBlockView {...makeProps()} />)
+    const wrapper = container.querySelector('[data-testid="page-block-card"]') as HTMLElement | null
+    assert.ok(wrapper)
+    assert.equal(observed[0]?.options?.rootMargin, '400px 0px')
+    assert.equal(container.querySelector('[data-testid="page-block-missing"]'), null)
+    assert.equal(wrapper.style.minHeight, '200px')
+
+    // 2. Intersecting mounts PagePluginSurface; leaving remembers real height (360px)
+    Object.defineProperty(wrapper, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => ({ top: 0, bottom: 360, left: 0, right: 600, width: 600, height: 360, x: 0, y: 0, toJSON() {} }),
+    })
+    act(() => {
+      observed[0]!.cb([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver)
+    })
+    assert.ok(container.querySelector('[data-testid="page-block-missing"]'))
+    assert.equal(wrapper.style.minHeight, '')
+
+    act(() => {
+      observed[0]!.cb([{ isIntersecting: false } as IntersectionObserverEntry], {} as IntersectionObserver)
+    })
+    assert.equal(container.querySelector('[data-testid="page-block-missing"]'), null)
+    assert.equal(wrapper.style.minHeight, '360px')
+
+    // 3. Becoming selected mounts immediately even while off-screen
+    rerender(<PageBlockView {...makeProps({ selected: true })} />)
+    assert.ok(container.querySelector('[data-testid="page-block-missing"]'))
+    unmount()
+
+    // 4. Cloning asset mounts immediately even when unselected & off-screen
+    const cloneView = render(
+      <PageBlockView {...makeProps({ selected: false, data: { cloneFrom: 'assets/a.json' } })} />,
+    )
+    assert.ok(cloneView.container.querySelector('.page-block-missing'))
+    cloneView.unmount()
+  } finally {
+    globalThis.IntersectionObserver = origIO
+    setPageBlockPluginPhase('page-card', 'idle')
+  }
 })

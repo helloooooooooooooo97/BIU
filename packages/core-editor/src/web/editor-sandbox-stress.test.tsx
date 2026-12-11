@@ -3,7 +3,6 @@ import assert from 'node:assert/strict'
 import React from 'react'
 import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, describe, it, vi } from 'vitest'
-import type { EditorDoc, EditorNode } from '@biu/type-file-system/editor-doc'
 import { setRenderBoundaryErrorReporter } from '@biu/biu-ui/render-boundary'
 import {
   SandboxPreview,
@@ -14,20 +13,6 @@ import {
   compileHostSourceAsync,
   setSandboxWorkerFactoryForTest,
 } from '@biu/web-sandbox/compile-worker'
-import {
-  areEditorDocsEqual,
-  createLargeDocHistory,
-  createLargeDocWindow,
-  estimateEditorBlockHeight,
-  findBlockIndexById,
-  findBlocksMatchingQuery,
-  mergeWindowSliceIntoFullDoc,
-  popLargeDocRedo,
-  popLargeDocUndo,
-  pushLargeDocHistory,
-  sliceWindowDoc,
-  slideLargeDocWindow,
-} from './large-doc-window.ts'
 import { findInPmDoc, htmlVisibleText } from './find-ranges.ts'
 import { restoreBlankParagraphs } from './block-id.ts'
 import { clearMentionTitleCache, peekMentionTitle, requestMentionTitles } from './mention-title-cache.ts'
@@ -41,103 +26,7 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-function makeLargeDoc(count: number): EditorDoc {
-  const content: EditorNode[] = new Array(count)
-  for (let i = 0; i < count; i += 1) {
-    content[i] = {
-      type: 'paragraph',
-      attrs: { blockId: `blk${String(i).padStart(6, '0')}` },
-      content: [{ type: 'text', text: `Block ${i} alpha beta gamma` }],
-    }
-  }
-  return { type: 'doc', content }
-}
-
 describe('core-editor & web-sandbox stress, chaos, and leak regression', () => {
-  it('handles 4,000-block windowed doc edits, slides, and 50 cross-window undo/redo storms without stalls', () => {
-    const doc = makeLargeDoc(4_000)
-    const start = performance.now()
-    let win = createLargeDocWindow(doc, 0)
-    const initialAfterHeight = win.afterHeight
-    let history = createLargeDocHistory()
-
-    for (let step = 0; step < 50; step += 1) {
-      const prev = win.fullDoc
-      const slice = sliceWindowDoc(win)
-      const editedContent = slice.content.slice()
-      editedContent[0] = {
-        type: 'paragraph',
-        attrs: { blockId: `blk${String(win.start).padStart(6, '0')}` },
-        content: [{ type: 'text', text: `Edited step ${step}` }],
-      }
-      win = mergeWindowSliceIntoFullDoc(win, { type: 'doc', content: editedContent })
-      if (step === 0) {
-        assert.equal(win.afterHeight, initialAfterHeight)
-      }
-      history = pushLargeDocHistory(history, prev, win.fullDoc, win.start)
-      const slid = slideLargeDocWindow(win, null, (step * 73) % 4_000)
-      win = slid.next
-    }
-
-    // Full undo/redo storm
-    for (let u = 0; u < 50; u += 1) {
-      const popped = popLargeDocUndo(history, win.fullDoc)
-      if (!popped) break
-      history = popped.history
-      win = createLargeDocWindow(popped.entry.fullDoc, popped.entry.focusBlockIndex)
-    }
-    for (let r = 0; r < 50; r += 1) {
-      const redone = popLargeDocRedo(history, win.fullDoc)
-      if (!redone) break
-      history = redone.history
-      win = createLargeDocWindow(redone.entry.fullDoc, redone.entry.focusBlockIndex)
-    }
-
-    const elapsed = performance.now() - start
-    assert.ok(elapsed < 500, `4,000-block edit/slide/undo-redo storm took ${elapsed.toFixed(1)}ms`)
-    assert.equal(win.fullDoc.content.length, 4_000)
-  })
-
-  it('survives cyclic and ultra-deep (200-level) malformed block trees without stack overflow and finds nested blockIds', () => {
-    // Build a cyclic node
-    const cyclicA: EditorNode = { type: 'blockquote', attrs: { blockId: 'cyc00001' }, content: [] }
-    cyclicA.content!.push(cyclicA)
-    const cyclicB: EditorNode = { type: 'blockquote', attrs: { blockId: 'cyc00001' }, content: [] }
-    cyclicB.content!.push(cyclicB)
-
-    assert.doesNotThrow(() => estimateEditorBlockHeight(cyclicA))
-    assert.equal(areEditorDocsEqual({ type: 'doc', content: [cyclicA] }, { type: 'doc', content: [cyclicB] }), true)
-    assert.doesNotThrow(() => findBlocksMatchingQuery({ type: 'doc', content: [cyclicA, null as unknown as EditorNode] }, 'hello'))
-
-    // Deeply nested 200-level tree
-    let deep: EditorNode = { type: 'paragraph', attrs: { blockId: 'leaf0001' }, content: [{ type: 'text', text: 'deep' }] }
-    for (let i = 0; i < 200; i += 1) {
-      deep = { type: 'blockquote', attrs: { blockId: `wrap${String(i).padStart(4, '0')}` }, content: [deep] }
-    }
-    assert.doesNotThrow(() => estimateEditorBlockHeight(deep))
-
-    // Nested blockId lookup in windowed doc (columns -> column -> paragraph)
-    const nestedDoc: EditorDoc = {
-      type: 'doc',
-      content: [
-        { type: 'paragraph', attrs: { blockId: 'top00001' }, content: [{ type: 'text', text: 'top' }] },
-        {
-          type: 'columns',
-          attrs: { blockId: 'cols0001' },
-          content: [
-            {
-              type: 'column',
-              content: [
-                { type: 'paragraph', attrs: { blockId: 'nested99' }, content: [{ type: 'text', text: 'inside col' }] },
-              ],
-            },
-          ],
-        },
-      ],
-    }
-    assert.equal(findBlockIndexById(nestedDoc, 'nested99'), 1)
-    assert.equal(findBlockIndexById(nestedDoc, 'missing00'), -1)
-  })
 
   it('htmlVisibleText avoids O(N^2) backtracking on unclosed <script>/<style> and findInPmDoc caps hits in O(H+P)', () => {
     const hostileHtml = '<script>'.repeat(5_000) + '<style>'.repeat(5_000) + '<p>visible needle</p>'

@@ -54,7 +54,6 @@ const WEB_CACHE_REGISTER_ALLOWLIST = new Set([
   'packages/core-chat/src/web/thread-reveal.ts',
   // WeakMap keyed by ProseMirror node instances (GC'd with editor)
   'packages/core-editor/src/web/block-id.ts',
-  'packages/core-editor/src/web/large-doc-window.ts',
   'packages/core-editor/src/web/markdown-locus.ts',
   // WeakMap/WeakSet keyed by DOM CSSStyleSheet instances (workspace-independent)
   'packages/core-editor/src/web/html/sandbox.ts',

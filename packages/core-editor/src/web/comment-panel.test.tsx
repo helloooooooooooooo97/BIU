@@ -7,6 +7,7 @@ import { matchesHotkey } from '@biu/biu-ui/hotkeys'
 import { computePosition, type VirtualElement } from '@floating-ui/dom'
 import { CommentInlinePopover, CommentPanel, INLINE_COMMENT_POPOVER_MIDDLEWARE, layoutRailCards } from './comment-panel.tsx'
 import { apiUpdateComment, sortCommentThreadsByPosition, type CommentThread } from './comment-store.ts'
+import { estimateTopLevelBlockTop, measurePosTopOffset } from './use-record-editor-comments.ts'
 
 afterEach(() => {
   cleanup()
@@ -347,4 +348,42 @@ test('CommentPanel displays author avatar and name and jumps to workspace member
   } finally {
     window.removeEventListener('biu:inspector-reveal', onReveal)
   }
+})
+
+test('estimateTopLevelBlockTop and measurePosTopOffset fall back to top-level block offsetTop for off-screen content-visibility blocks', () => {
+  const host = document.createElement('div')
+  const tiptap = document.createElement('div')
+  const block0 = document.createElement('p')
+  const block1 = document.createElement('p')
+  const markEl = document.createElement('span')
+  markEl.className = 'editor-comment-mark'
+  block1.appendChild(markEl)
+  tiptap.append(block0, block1)
+  host.appendChild(tiptap)
+
+  Object.defineProperty(host, 'getBoundingClientRect', {
+    configurable: true,
+    value: () => ({ top: 100, bottom: 2000, left: 0, right: 800, width: 800, height: 1900, x: 0, y: 100, toJSON() {} }),
+  })
+  Object.defineProperty(block1, 'offsetParent', { configurable: true, value: host })
+  Object.defineProperty(block1, 'offsetTop', { configurable: true, value: 1240 })
+
+  const fakeEditor = {
+    state: {
+      doc: {
+        content: { size: 100 },
+        resolve: () => ({ index: () => 1 }),
+      },
+    },
+    view: {
+      dom: tiptap,
+      // Simulate content-visibility: auto skipped block returning zero-height coords
+      coordsAtPos: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+    },
+  } as unknown as Parameters<typeof estimateTopLevelBlockTop>[0]
+
+  // markEl inside off-screen block falls back to block1's offsetTop (100 + 1240 = 1340 viewport top)
+  assert.equal(estimateTopLevelBlockTop(fakeEditor, host, { markEl }), 1340)
+  // measurePosTopOffset subtracts baseTop (100) => 1240
+  assert.equal(measurePosTopOffset(fakeEditor, 50, 100, host), 1240)
 })

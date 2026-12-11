@@ -27,13 +27,71 @@ export function scrollEditorPosIntoView(editor: Editor, pos: number) {
   }
 }
 
-export function measurePosTopOffset(editor: Editor, pos: number, baseTop: number): number | null {
+export function estimateTopLevelBlockTop(
+  editor: Editor,
+  host: HTMLElement | null | undefined,
+  opts: { markEl?: HTMLElement | null; pos?: number | null },
+): number | null {
+  const tiptapEl = editor.view.dom instanceof HTMLElement ? editor.view.dom : null
+  if (!tiptapEl) return null
+  let blockEl: HTMLElement | null = null
+  if (opts.markEl) {
+    let cur: HTMLElement | null = opts.markEl
+    while (cur && cur.parentElement && cur.parentElement !== tiptapEl) {
+      cur = cur.parentElement
+    }
+    if (cur && cur.parentElement === tiptapEl) blockEl = cur
+  }
+  if (!blockEl && typeof opts.pos === 'number') {
+    try {
+      const clamped = Math.max(0, Math.min(opts.pos, editor.state.doc.content.size))
+      const $pos = editor.state.doc.resolve(clamped)
+      const child = tiptapEl.children[$pos.index(0)]
+      if (child instanceof HTMLElement) blockEl = child
+    } catch {
+      /* ignore invalid pos */
+    }
+  }
+  if (!blockEl) return null
+  const offsetParent = blockEl.offsetParent instanceof HTMLElement ? blockEl.offsetParent : null
+  if (offsetParent) {
+    const parentTop = offsetParent.getBoundingClientRect().top
+    if (Number.isFinite(parentTop)) {
+      return parentTop + blockEl.offsetTop
+    }
+  }
+  if (blockEl.offsetTop > 0) {
+    const refTop = (host ?? tiptapEl).getBoundingClientRect().top
+    return Number.isFinite(refTop) ? refTop + blockEl.offsetTop : blockEl.offsetTop
+  }
+  const rect = blockEl.getBoundingClientRect()
+  if (rect && rect.height > 0 && Number.isFinite(rect.top)) {
+    return rect.top
+  }
+  return null
+}
+
+export function measurePosTopOffset(
+  editor: Editor,
+  pos: number,
+  baseTop: number,
+  host?: HTMLElement | null,
+): number | null {
+  let rawTop: number | null = null
   try {
     const coords = editor.view.coordsAtPos(pos)
-    return Number.isFinite(coords.top) ? Math.max(0, Math.round(coords.top - baseTop)) : null
+    if (Number.isFinite(coords.top)) {
+      if (Number.isFinite(coords.bottom) && coords.bottom > coords.top) {
+        return Math.max(0, Math.round(coords.top - baseTop))
+      }
+      rawTop = coords.top
+    }
   } catch {
-    return null
+    /* ignore unmeasured pos */
   }
+  const estimated = estimateTopLevelBlockTop(editor, host, { pos })
+  if (estimated != null) return Math.max(0, Math.round(estimated - baseTop))
+  return rawTop != null ? Math.max(0, Math.round(rawTop - baseTop)) : null
 }
 
 export function collectCommentIdsAtElement(editor: Editor | null, target: HTMLElement | null, initialId: string): string[] {
@@ -169,27 +227,42 @@ export function useRecordEditorComments({
       for (const thread of comments.threads) {
         if (!thread.root.anchor) continue
         let measuredTop: number | null = null
+        let markEl: HTMLElement | null = null
         if (thread.root.status === 'open') {
           const escId =
             typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
               ? CSS.escape(thread.root.id)
               : thread.root.id.replace(/["\\]/g, '\\$&')
-          const markEl = host.querySelector<HTMLElement>(`.editor-comment-mark[data-comment-id="${escId}"]`)
+          markEl = host.querySelector<HTMLElement>(`.editor-comment-mark[data-comment-id="${escId}"]`)
           const visualEl = markEl?.closest('code') ?? markEl
-          const firstRect = visualEl?.getClientRects?.()[0] ?? visualEl?.getBoundingClientRect?.()
+          const clientRects = visualEl?.getClientRects?.()
+          const firstRect =
+            clientRects && clientRects.length > 0 ? clientRects[0] : visualEl?.getBoundingClientRect?.()
           if (firstRect && firstRect.height > 0 && Number.isFinite(firstRect.top)) {
             measuredTop = firstRect.top
+          } else if (markEl) {
+            measuredTop = estimateTopLevelBlockTop(editor, host, { markEl })
           }
         }
         if (measuredTop == null) {
           const live = thread.root.status === 'open' ? getCommentRange(editor, thread.root.id) : null
           const hit = live ?? resolveCommentAnchor(editor.state.doc, thread.root.anchor)
           if (!hit || hit.to <= hit.from) continue
+          let rawTop: number | null = null
           try {
             const coords = editor.view.coordsAtPos(hit.from)
-            if (Number.isFinite(coords.top)) measuredTop = coords.top
+            if (Number.isFinite(coords.top)) {
+              if (Number.isFinite(coords.bottom) && coords.bottom > coords.top) {
+                measuredTop = coords.top
+              } else {
+                rawTop = coords.top
+              }
+            }
           } catch {
             /* ignore unmeasured pos */
+          }
+          if (measuredTop == null) {
+            measuredTop = estimateTopLevelBlockTop(editor, host, { markEl, pos: hit.from }) ?? rawTop
           }
         }
         if (measuredTop != null) {
@@ -211,7 +284,7 @@ export function useRecordEditorComments({
       })
       if (commentsUi.draftAnchor) {
         const hit = resolveCommentAnchor(editor.state.doc, commentsUi.draftAnchor)
-        setDraftCommentTop(hit ? measurePosTopOffset(editor, hit.from, baseTop) : null)
+        setDraftCommentTop(hit ? measurePosTopOffset(editor, hit.from, baseTop, host) : null)
       } else {
         setDraftCommentTop(null)
       }
@@ -226,11 +299,14 @@ export function useRecordEditorComments({
     }
     measure()
     scheduleMeasure()
+    const docEl = hostRef.current.querySelector<HTMLElement>('.page-editor-doc') ?? hostRef.current
+    docEl.addEventListener('contentvisibilityautostatechange', scheduleMeasure, true)
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleMeasure) : null
     if (ro && hostRef.current) ro.observe(hostRef.current)
     window.addEventListener('resize', scheduleMeasure)
     return () => {
       if (rafId != null) cancelAnimationFrame(rafId)
+      docEl.removeEventListener('contentvisibilityautostatechange', scheduleMeasure, true)
       ro?.disconnect()
       window.removeEventListener('resize', scheduleMeasure)
     }
