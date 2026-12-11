@@ -52,7 +52,8 @@
     "@dnd-kit/sortable": "^10.0.0",
     "@dnd-kit/utilities": "^3.2.2",
     "@lezer/highlight": "^1.2.3",
-    "yaml": "^2.9.0"
+    "yaml": "^2.9.0",
+    "yjs": "^13.6.33"
   },
   "peerDependencies": {
     "cordis": "4.0.0-rc.8",

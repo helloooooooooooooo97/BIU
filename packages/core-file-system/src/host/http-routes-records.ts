@@ -1,5 +1,6 @@
-import { EditorContentConflictError } from '@biu/host-storage/editor-content'
+import { EditorContentConflictError, readEditorYjsSnapshot } from '@biu/host-storage/editor-content'
 import { blockRowsToDoc, formatBlockTreeOutline } from '@biu/type-file-system/editor-doc'
+import { uint8ToBase64 } from '@biu/type-file-system/yjs-wire'
 import { currentAccountId, currentPromptLocale, currentRequestWorkspaceId, runWithPromptLocale } from '@biu/host-runtime/data-paths'
 import { getAccountService } from '@biu/host-account'
 import { parseContractBody, sendValidationError } from '@biu/host-http/contract-route'
@@ -17,11 +18,13 @@ import {
 import { searchPublicBannerPhotos } from './banner-search.ts'
 import { asDeleteQuery, parseListColumnsParam, parseSortsParam } from './schema-coerce.ts'
 import { DATABASE_TOOL_NAMES } from './agent-tools.ts'
+import { isEditorContentSpec } from './db-query-helpers.ts'
 import {
   databaseHttpFailure,
   extractOriginClientId,
   runWithOriginClientId,
   sendDatabaseRoute,
+  splitPath,
   type DatabaseHttpRouteContext,
 } from './http-routes-shared.ts'
 
@@ -423,13 +426,32 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
         route.res.setHeader?.('etag', etag)
         route.res.setHeader?.('cache-control', 'private, no-cache')
       }
+      const includeYjs = route.query.get('includeYjs') === '1' || route.query.get('includeYjs') === 'true'
+      let yjsFields: { yjsSnapshot: string; yjsHeadSeq: number } | null = null
+      if (includeYjs) {
+        const parts = splitPath(result.path)
+        if (parts.length === 2) {
+          const collection = `/${parts[0]}`
+          const recordId = parts[1]!
+          const spec = db.collection(collection)
+          if (spec && isEditorContentSpec(spec)) {
+            const snap = readEditorYjsSnapshot(tags.ensure(), collection, recordId, { autoGenesis: true })
+            if (snap) {
+              yjsFields = {
+                yjsSnapshot: uint8ToBase64(snap.state),
+                yjsHeadSeq: snap.headSeq,
+              }
+            }
+          }
+        }
+      }
       const omitBody = (route.query.get('includeBody') === '0' || route.query.get('includeBody') === 'false') && Boolean(result.doc)
       if (omitBody) {
         const { value: _ignored, ...rest } = result
-        route.send(200, rest)
+        route.send(200, yjsFields ? { ...rest, ...yjsFields } : rest)
         return
       }
-      route.send(200, result)
+      route.send(200, yjsFields ? { ...result, ...yjsFields } : result)
     } catch (error) {
       const failure = databaseHttpFailure(error)
       route.send(failure.status, failure.body)

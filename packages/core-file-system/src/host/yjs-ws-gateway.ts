@@ -1,0 +1,837 @@
+import { randomUUID } from 'node:crypto'
+import type { IncomingMessage } from 'node:http'
+import type { Context } from 'cordis'
+import {
+  currentAccountId,
+  currentRequestWorkspaceId,
+  runWithAccount,
+  runWithRequestWorkspace,
+} from '@biu/host-runtime/data-paths'
+import { getRealtimePort, type RealtimeBusPort, type RealtimeMessage } from '@biu/host-runtime/ports'
+import { resolveScopedWorkspaceId } from '@biu/host-runtime/runtime'
+import {
+  YjsRoomManager,
+  registerYjsRoomManager,
+  type YjsRoomManagerOptions,
+  type YjsRoomUpdateEvent,
+} from '@biu/host-storage/yjs-room-manager'
+import {
+  YJS_WIRE_MSG,
+  base64ToUint8,
+  decodeYjsWireFrame,
+  encodeYjsWireFrame,
+  uint8ToBase64,
+  type YjsPermissionErrorCode,
+  type YjsWireFrame,
+} from '@biu/type-file-system/yjs-wire'
+import { isEditorContentSpec } from './db-query-helpers.ts'
+import { splitPath, type DatabaseHttpRouteContext } from './http-routes-shared.ts'
+import type { DatabaseService } from './index.ts'
+import type { TagStore } from './tags-store.ts'
+
+type DatabaseSync = import('node:sqlite').DatabaseSync
+
+const WS_OPEN = 1
+const DEFAULT_PROJECT_DEBOUNCE_MS = 300
+const DEFAULT_IDLE_EVICT_INTERVAL_MS = 60_000
+
+export interface YjsGatewaySocket {
+  readyState: number
+  send(data: Uint8Array | Buffer | string): void
+  on(event: 'message', listener: (data: unknown, isBinary?: boolean) => void): unknown
+  on(event: 'close', listener: (...args: unknown[]) => void): unknown
+  on(event: 'error', listener: (...args: unknown[]) => void): unknown
+  close?(code?: number, reason?: string): void
+}
+
+export interface YjsWsGatewayOptions {
+  /** Path to mount on `ctx.http.ws`. Defaults to `'/ws/yjs'`. */
+  path?: string
+  /** Optional externally managed `YjsRoomManager` instance. */
+  roomManager?: YjsRoomManager
+  /** Options forwarded when creating a default `YjsRoomManager`. */
+  roomManagerOptions?: YjsRoomManagerOptions
+  /** Debounce delay (ms) before calling `roomManager.projectRoom(...)`. Defaults to 300ms. */
+  projectDebounceMs?: number
+  /** Optional explicit `RealtimeBusPort` override (defaults to `getRealtimePort(ctx)`). */
+  realtime?: RealtimeBusPort | null
+  /** Whether to register on `ctx.http.ws`. Defaults to `true` when `ctx.http?.ws` is a function. */
+  mountHttpWs?: boolean
+}
+
+export interface RevokeDocAccessOptions {
+  accountId?: string
+  workspaceId?: string
+}
+
+export interface YjsWsGatewayHandle {
+  readonly gatewayId: string
+  readonly roomManager: YjsRoomManager
+  /** Attach a WebSocket (real or in-memory mock) to this multiplexed Yjs gateway. */
+  attachSocket(
+    socket: YjsGatewaySocket,
+    opts?: { accountId?: string; workspaceId?: string; request?: IncomingMessage },
+  ): void
+  /** Revoke active subscriptions to `docPath` without tearing down the multiplexed WS connection. */
+  revokeDocAccess(docPath: string, opts?: RevokeDocAccessOptions): number
+  /** Immediately flush any pending debounced `projectRoom` timers. */
+  flushPendingProjections(): void
+  /** Tear down gateway, timers, realtime subscriptions, and `YjsRoomManager`. */
+  dispose(): void
+}
+
+type YjsRealtimeBusPayload = {
+  kind?: 'update' | 'awareness'
+  gatewayId: string
+  docPath: string
+  collection?: string
+  recordId?: string
+  workspaceId: string
+  origin?: string
+  updates?: string[]
+  payload?: string
+  headSeq?: number
+}
+
+type DocSubscription = {
+  docPath: string
+  channelKey: string
+  collection: string
+  recordId: string
+  workspaceId: string
+  sqliteDb: DatabaseSync
+  writable: boolean
+  unsubscribeRoom: () => void
+}
+
+type ClientSession = {
+  socket: YjsGatewaySocket
+  accountId: string
+  workspaceId: string
+  subs: Map<string, DocSubscription>
+  closed: boolean
+  queue: Promise<void>
+}
+
+type ActiveDocChannel = {
+  channelKey: string
+  docPath: string
+  collection: string
+  recordId: string
+  workspaceId: string
+  sqliteDb: DatabaseSync
+  clients: Set<ClientSession>
+  unsubscribeRealtime?: () => void
+}
+
+type PendingProjection = {
+  timer: ReturnType<typeof setTimeout>
+  sqliteDb: DatabaseSync
+  collection: string
+  recordId: string
+  workspaceId: string
+  accountId: string
+}
+
+const activeGateways = new Set<YjsWsGatewayHandle>()
+
+function normalizeDocPath(raw: string): string {
+  const parts = splitPath(raw)
+  return parts.length > 0 ? `/${parts.join('/')}` : '/'
+}
+
+function makeDocChannelKey(workspaceId: string, docPath: string): string {
+  return `${workspaceId}\0${docPath}`
+}
+
+function makeRealtimeChannel(workspaceId: string, docPath: string): string {
+  return `yjs:${workspaceId}:${docPath}`
+}
+
+function toUint8Array(raw: unknown): Uint8Array | null {
+  if (raw instanceof Uint8Array) {
+    return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength)
+  }
+  if (raw instanceof ArrayBuffer) {
+    return new Uint8Array(raw)
+  }
+  if (Array.isArray(raw)) {
+    const chunks: Buffer[] = []
+    for (const part of raw) {
+      if (Buffer.isBuffer(part)) {
+        chunks.push(part)
+      } else if (part instanceof Uint8Array) {
+        chunks.push(Buffer.from(part.buffer, part.byteOffset, part.byteLength))
+      } else if (part instanceof ArrayBuffer) {
+        chunks.push(Buffer.from(part))
+      } else {
+        return null
+      }
+    }
+    const merged = Buffer.concat(chunks)
+    return new Uint8Array(merged.buffer, merged.byteOffset, merged.byteLength)
+  }
+  if (ArrayBuffer.isView(raw)) {
+    return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength)
+  }
+  return null
+}
+
+function sendFrame(socket: YjsGatewaySocket, frame: YjsWireFrame): boolean {
+  if (socket.readyState !== WS_OPEN) return false
+  try {
+    socket.send(encodeYjsWireFrame(frame))
+    return true
+  } catch {
+    return false
+  }
+}
+
+function sendPermissionError(
+  socket: YjsGatewaySocket,
+  docPath: string,
+  code: YjsPermissionErrorCode,
+  message?: string,
+): boolean {
+  return sendFrame(socket, {
+    type: YJS_WIRE_MSG.PERMISSION_ERROR,
+    docPath,
+    code,
+    ...(message ? { message } : {}),
+  })
+}
+
+function runInTenantContext<T>(accountId: string, workspaceId: string, fn: () => T): T {
+  return runWithAccount(accountId, () => runWithRequestWorkspace(workspaceId, fn))
+}
+
+/**
+ * Revoke live Yjs document access across all active gateways without closing the
+ * underlying multiplexed WebSocket connection. Affected clients receive
+ * `PERMISSION_ERROR(docPath, 'revoked')` and are unsubscribed from that document only.
+ */
+export function revokeDocAccess(docPath: string, opts?: RevokeDocAccessOptions): number {
+  let total = 0
+  for (const gateway of activeGateways) {
+    total += gateway.revokeDocAccess(docPath, opts)
+  }
+  return total
+}
+
+export function createYjsWsGateway(
+  deps: { ctx: Context; db: DatabaseService; tags: TagStore },
+  opts?: YjsWsGatewayOptions,
+): YjsWsGatewayHandle {
+  const { ctx, db, tags } = deps
+  const gatewayId = randomUUID()
+  const roomManager = opts?.roomManager ?? new YjsRoomManager(opts?.roomManagerOptions)
+  const ownsRoomManager = !opts?.roomManager
+  const projectDebounceMs = Math.max(0, Math.floor(opts?.projectDebounceMs ?? DEFAULT_PROJECT_DEBOUNCE_MS))
+
+  const registeredDbs = new Set<DatabaseSync>()
+  const clients = new Set<ClientSession>()
+  const docChannels = new Map<string, ActiveDocChannel>()
+  const pendingProjections = new Map<string, PendingProjection>()
+
+  let disposed = false
+  let activeSenderClient: ClientSession | null = null
+
+  const resolveRealtime = (): RealtimeBusPort | undefined => {
+    if (opts?.realtime !== undefined) return opts.realtime ?? undefined
+    return getRealtimePort(ctx)
+  }
+
+  const ensureRoomManagerRegistered = (sqliteDb: DatabaseSync): void => {
+    if (registeredDbs.has(sqliteDb)) return
+    registerYjsRoomManager(sqliteDb, roomManager)
+    registeredDbs.add(sqliteDb)
+  }
+
+  // Register immediately for the default workspace DB handle so non-WS writes
+  // (e.g. mutateEditorBlock, writeEditorContent, readEditorYjsSnapshot) see the room manager.
+  try {
+    ensureRoomManagerRegistered(tags.ensure())
+  } catch {
+    /* tags store may open lazily in isolated tests */
+  }
+
+  const publishRealtime = (realtime: RealtimeBusPort, channel: string, payload: YjsRealtimeBusPayload) => {
+    if (!realtime?.publish) return
+    try {
+      const pending = realtime.publish(channel, payload)
+      if (pending && typeof (pending as Promise<void>).catch === 'function') {
+        ;(pending as Promise<void>).catch((err) => {
+          ctx.logger?.('database')?.warn(`yjs realtime publish failed (${channel}): ${String(err)}`)
+        })
+      }
+    } catch (err) {
+      ctx.logger?.('database')?.warn(`yjs realtime publish failed (${channel}): ${String(err)}`)
+    }
+  }
+
+  const runProjectionNow = (key: string, pending: PendingProjection) => {
+    pendingProjections.delete(key)
+    try {
+      runInTenantContext(pending.accountId, pending.workspaceId, () => {
+        roomManager.projectRoom(pending.sqliteDb, pending.collection, pending.recordId)
+      })
+    } catch (err) {
+      ctx.logger?.('database')?.warn(
+        `yjs projectRoom failed (${pending.collection}/${pending.recordId}): ${String(err)}`,
+      )
+    }
+  }
+
+  const scheduleProjection = (sub: DocSubscription, accountId: string) => {
+    if (disposed) return
+    const key = sub.channelKey
+    const existing = pendingProjections.get(key)
+    if (existing) clearTimeout(existing.timer)
+    const entry: PendingProjection = {
+      timer: setTimeout(() => {
+        runProjectionNow(key, entry)
+      }, projectDebounceMs),
+      sqliteDb: sub.sqliteDb,
+      collection: sub.collection,
+      recordId: sub.recordId,
+      workspaceId: sub.workspaceId,
+      accountId,
+    }
+    entry.timer.unref?.()
+    pendingProjections.set(key, entry)
+  }
+
+  const flushProjectionForChannel = (channelKey: string) => {
+    const pending = pendingProjections.get(channelKey)
+    if (!pending) return
+    clearTimeout(pending.timer)
+    runProjectionNow(channelKey, pending)
+  }
+
+  const handleRealtimeBusMessage = (
+    channel: ActiveDocChannel,
+    message: RealtimeMessage<YjsRealtimeBusPayload>,
+  ) => {
+    if (disposed) return
+    const payload = message?.payload
+    if (!payload || typeof payload !== 'object') return
+    if (payload.gatewayId === gatewayId) return
+
+    if (payload.kind === 'awareness') {
+      if (typeof payload.payload !== 'string') return
+      const bytes = base64ToUint8(payload.payload)
+      if (!bytes || bytes.byteLength === 0) return
+      const frame: YjsWireFrame = {
+        type: YJS_WIRE_MSG.AWARENESS,
+        docPath: channel.docPath,
+        payload: bytes,
+      }
+      for (const peer of [...channel.clients]) {
+        sendFrame(peer.socket, frame)
+      }
+      return
+    }
+
+    const encodedUpdates = Array.isArray(payload.updates) ? payload.updates : []
+    if (encodedUpdates.length === 0) return
+    if (!roomManager.hasRoom(channel.sqliteDb, channel.collection, channel.recordId)) return
+
+    for (const rawB64 of encodedUpdates) {
+      if (typeof rawB64 !== 'string') continue
+      const bytes = base64ToUint8(rawB64)
+      if (!bytes || bytes.byteLength === 0) continue
+      try {
+        roomManager.applyUpdate(
+          channel.sqliteDb,
+          channel.collection,
+          channel.recordId,
+          bytes,
+          'remote-bus',
+          { skipPersist: true, skipDedup: true },
+        )
+      } catch (err) {
+        ctx.logger?.('database')?.warn(
+          `yjs remote-bus applyUpdate failed (${channel.docPath}): ${String(err)}`,
+        )
+      }
+    }
+  }
+
+  const getOrCreateDocChannel = (
+    workspaceId: string,
+    docPath: string,
+    collection: string,
+    recordId: string,
+    sqliteDb: DatabaseSync,
+  ): ActiveDocChannel => {
+    const channelKey = makeDocChannelKey(workspaceId, docPath)
+    let channel = docChannels.get(channelKey)
+    if (channel) {
+      channel.sqliteDb = sqliteDb
+      return channel
+    }
+    channel = {
+      channelKey,
+      docPath,
+      collection,
+      recordId,
+      workspaceId,
+      sqliteDb,
+      clients: new Set(),
+    }
+    const realtime = resolveRealtime()
+    if (realtime && typeof realtime.subscribe === 'function') {
+      const busChannel = makeRealtimeChannel(workspaceId, docPath)
+      try {
+        channel.unsubscribeRealtime = realtime.subscribe<YjsRealtimeBusPayload>(busChannel, (msg) => {
+          handleRealtimeBusMessage(channel!, msg)
+        })
+      } catch (err) {
+        ctx.logger?.('database')?.warn(`yjs realtime subscribe failed (${busChannel}): ${String(err)}`)
+      }
+    }
+    docChannels.set(channelKey, channel)
+    return channel
+  }
+
+  const cleanupDocChannelIfEmpty = (channelKey: string) => {
+    const channel = docChannels.get(channelKey)
+    if (!channel || channel.clients.size > 0) return
+    docChannels.delete(channelKey)
+    try {
+      channel.unsubscribeRealtime?.()
+    } catch {
+      /* ignore */
+    }
+    flushProjectionForChannel(channelKey)
+  }
+
+  const removeSubscription = (client: ClientSession, docPath: string): boolean => {
+    const sub = client.subs.get(docPath)
+    if (!sub) return false
+    client.subs.delete(docPath)
+    try {
+      sub.unsubscribeRoom()
+    } catch {
+      /* ignore */
+    }
+    const channel = docChannels.get(sub.channelKey)
+    if (channel) {
+      channel.clients.delete(client)
+      cleanupDocChannelIfEmpty(sub.channelKey)
+    }
+    return true
+  }
+
+  const cleanupClient = (client: ClientSession) => {
+    if (client.closed) return
+    client.closed = true
+    clients.delete(client)
+    for (const docPath of [...client.subs.keys()]) {
+      removeSubscription(client, docPath)
+    }
+  }
+
+  const handleSubscribe = async (
+    client: ClientSession,
+    rawDocPath: string,
+    stateVector: Uint8Array,
+  ) => {
+    const parts = splitPath(rawDocPath)
+    if (parts.length !== 2) {
+      sendPermissionError(client.socket, rawDocPath, 'invalid-doc', 'invalid document path')
+      return
+    }
+    const collection = `/${parts[0]}`
+    const recordId = parts[1]!
+    const docPath = normalizeDocPath(rawDocPath)
+
+    const spec = db.collection(collection)
+    if (!spec) {
+      sendPermissionError(client.socket, docPath, 'not-found', `unknown collection: ${collection}`)
+      return
+    }
+    if (!isEditorContentSpec(spec)) {
+      sendPermissionError(client.socket, docPath, 'invalid-doc', `collection does not support editor content: ${collection}`)
+      return
+    }
+
+    const record = await spec.get(recordId)
+    if (!record) {
+      sendPermissionError(client.socket, docPath, 'not-found', `unknown record: ${docPath}`)
+      return
+    }
+
+    try {
+      await db.requirePath(docPath, 'resource:read')
+    } catch (error) {
+      if (tags.isDeleted(collection, recordId)) {
+        sendPermissionError(client.socket, docPath, 'not-found', `record deleted: ${docPath}`)
+        return
+      }
+      const msg = error instanceof Error ? error.message : String(error)
+      sendPermissionError(client.socket, docPath, 'forbidden', msg)
+      return
+    }
+
+    let writable = false
+    if (typeof spec.update === 'function') {
+      try {
+        await db.requirePath(docPath, 'resource:update')
+        writable = true
+      } catch {
+        writable = false
+      }
+    }
+
+    if (disposed || client.closed || client.socket.readyState !== WS_OPEN) return
+
+    // Replace any existing subscription for this docPath on the same socket cleanly.
+    if (client.subs.has(docPath)) {
+      removeSubscription(client, docPath)
+    }
+
+    const sqliteDb = tags.ensure()
+    ensureRoomManagerRegistered(sqliteDb)
+    roomManager.openRoom(sqliteDb, collection, recordId)
+
+    const encoded = roomManager.getEncodedState(sqliteDb, collection, recordId)
+    let diffUpdate: Uint8Array
+    if (stateVector.byteLength > 0) {
+      try {
+        diffUpdate = roomManager.encodeDiff(sqliteDb, collection, recordId, stateVector)
+      } catch {
+        diffUpdate = encoded.state
+      }
+    } else {
+      diffUpdate = encoded.state
+    }
+
+    const listener = (event: YjsRoomUpdateEvent) => {
+      if (disposed || client.closed || client.socket.readyState !== WS_OPEN) return
+      const isSender = activeSenderClient === client
+      // Skip echoing the sender's own update back to itself; if server-side blockId
+      // deduplication produced follow-up patches, still deliver those to keep sender converged.
+      const updatesToSend = isSender
+        ? event.deduped && event.updates.length > 1
+          ? event.updates.slice(1)
+          : []
+        : event.updates
+      if (updatesToSend.length === 0) return
+
+      for (const update of updatesToSend) {
+        if (!update || update.byteLength === 0) continue
+        if (event.origin === 'agent') {
+          sendFrame(client.socket, {
+            type: YJS_WIRE_MSG.ORIGIN_UPDATE,
+            docPath,
+            origin: 'agent',
+            update,
+          })
+        } else {
+          sendFrame(client.socket, {
+            type: YJS_WIRE_MSG.SYNC_UPDATE,
+            docPath,
+            update,
+          })
+        }
+      }
+    }
+
+    const unsubscribeRoom = roomManager.subscribe(sqliteDb, collection, recordId, listener)
+    const channel = getOrCreateDocChannel(client.workspaceId, docPath, collection, recordId, sqliteDb)
+    channel.clients.add(client)
+
+    const sub: DocSubscription = {
+      docPath,
+      channelKey: channel.channelKey,
+      collection,
+      recordId,
+      workspaceId: client.workspaceId,
+      sqliteDb,
+      writable,
+      unsubscribeRoom,
+    }
+    client.subs.set(docPath, sub)
+
+    sendFrame(client.socket, {
+      type: YJS_WIRE_MSG.SUBSCRIBED,
+      docPath,
+      writable,
+      headSeq: encoded.headSeq,
+      diffUpdate,
+      serverStateVector: encoded.stateVector,
+    })
+  }
+
+  const handleSyncUpdate = (client: ClientSession, rawDocPath: string, update: Uint8Array) => {
+    const docPath = normalizeDocPath(rawDocPath)
+    const sub = client.subs.get(docPath)
+
+    // Invariant I9: strict write-permission boundary — drop immediately without touching Room or SQLite.
+    if (!sub || sub.writable !== true) {
+      sendPermissionError(
+        client.socket,
+        docPath,
+        'read-only',
+        sub ? 'read-only document session' : 'not subscribed to document',
+      )
+      return
+    }
+
+    let res: ReturnType<YjsRoomManager['applyUpdate']>
+    try {
+      activeSenderClient = client
+      res = roomManager.applyUpdate(sub.sqliteDb, sub.collection, sub.recordId, update, 'ws')
+    } catch (err) {
+      ctx.logger?.('database')?.warn(`yjs applyUpdate failed (${docPath}): ${String(err)}`)
+      return
+    } finally {
+      activeSenderClient = null
+    }
+
+    sendFrame(client.socket, {
+      type: YJS_WIRE_MSG.SYNC_ACK,
+      docPath,
+      headSeq: res.headSeq,
+    })
+
+    if (res.broadcastUpdates.length > 0) {
+      scheduleProjection(sub, client.accountId)
+
+      const realtime = resolveRealtime()
+      if (realtime && typeof realtime.publish === 'function') {
+        const busChannel = makeRealtimeChannel(sub.workspaceId, docPath)
+        publishRealtime(realtime, busChannel, {
+          kind: 'update',
+          gatewayId,
+          docPath,
+          collection: sub.collection,
+          recordId: sub.recordId,
+          workspaceId: sub.workspaceId,
+          origin: 'ws',
+          updates: res.broadcastUpdates.map((u) => uint8ToBase64(u)),
+          headSeq: res.headSeq,
+        })
+      }
+    }
+  }
+
+  const handleAwareness = (client: ClientSession, rawDocPath: string, payload: Uint8Array) => {
+    const docPath = normalizeDocPath(rawDocPath)
+    const sub = client.subs.get(docPath)
+    if (!sub) return
+    const channel = docChannels.get(sub.channelKey)
+    if (!channel) return
+
+    const frame: YjsWireFrame = {
+      type: YJS_WIRE_MSG.AWARENESS,
+      docPath,
+      payload,
+    }
+    for (const peer of [...channel.clients]) {
+      if (peer === client) continue
+      sendFrame(peer.socket, frame)
+    }
+
+    const realtime = resolveRealtime()
+    if (realtime && typeof realtime.publish === 'function' && payload.byteLength > 0) {
+      const busChannel = makeRealtimeChannel(sub.workspaceId, docPath)
+      publishRealtime(realtime, busChannel, {
+        kind: 'awareness',
+        gatewayId,
+        docPath,
+        workspaceId: sub.workspaceId,
+        payload: uint8ToBase64(payload),
+      })
+    }
+  }
+
+  const handleFrame = async (client: ClientSession, frame: YjsWireFrame) => {
+    if (disposed || client.closed || client.socket.readyState !== WS_OPEN) return
+    switch (frame.type) {
+      case YJS_WIRE_MSG.SUBSCRIBE:
+        await handleSubscribe(client, frame.docPath, frame.stateVector)
+        break
+      case YJS_WIRE_MSG.UNSUBSCRIBE:
+        removeSubscription(client, normalizeDocPath(frame.docPath))
+        break
+      case YJS_WIRE_MSG.SYNC_UPDATE:
+        handleSyncUpdate(client, frame.docPath, frame.update)
+        break
+      case YJS_WIRE_MSG.AWARENESS:
+        handleAwareness(client, frame.docPath, frame.payload)
+        break
+      default:
+        /* server ignores server->client frame types sent unexpectedly by client */
+        break
+    }
+  }
+
+  const attachSocket: YjsWsGatewayHandle['attachSocket'] = (socket, attachOpts) => {
+    if (disposed) {
+      socket.close?.(1001, 'gateway disposed')
+      return
+    }
+    const accountId = attachOpts?.accountId ?? currentAccountId()
+    const workspaceId = attachOpts?.workspaceId ?? (currentRequestWorkspaceId() || resolveScopedWorkspaceId(ctx))
+
+    const client: ClientSession = {
+      socket,
+      accountId,
+      workspaceId,
+      subs: new Map(),
+      closed: false,
+      queue: Promise.resolve(),
+    }
+    clients.add(client)
+
+    socket.on('message', (raw: unknown) => {
+      if (disposed || client.closed) return
+      const bytes = toUint8Array(raw)
+      if (!bytes || bytes.byteLength === 0) return
+      const frame = decodeYjsWireFrame(bytes)
+      if (!frame) return
+
+      client.queue = client.queue
+        .then(() => runInTenantContext(client.accountId, client.workspaceId, () => handleFrame(client, frame)))
+        .catch((err) => {
+          ctx.logger?.('database')?.warn(`yjs ws frame error: ${String(err)}`)
+        })
+    })
+
+    socket.on('close', () => {
+      cleanupClient(client)
+    })
+
+    socket.on('error', () => {
+      cleanupClient(client)
+    })
+  }
+
+  const revokeLocal: YjsWsGatewayHandle['revokeDocAccess'] = (rawDocPath, revokeOpts) => {
+    const docPath = normalizeDocPath(rawDocPath)
+    const targetAccountId = revokeOpts?.accountId?.trim() || ''
+    const targetWorkspaceId = revokeOpts?.workspaceId?.trim() || ''
+    let affected = 0
+
+    for (const client of [...clients]) {
+      if (client.closed) continue
+      if (targetAccountId && client.accountId !== targetAccountId) continue
+      if (targetWorkspaceId && client.workspaceId !== targetWorkspaceId) continue
+      if (!client.subs.has(docPath)) continue
+
+      removeSubscription(client, docPath)
+      sendPermissionError(client.socket, docPath, 'revoked', 'document access revoked')
+      affected += 1
+    }
+
+    return affected
+  }
+
+  const flushPendingProjections = () => {
+    for (const [key, pending] of [...pendingProjections.entries()]) {
+      clearTimeout(pending.timer)
+      runProjectionNow(key, pending)
+    }
+  }
+
+  const idleEvictTimer =
+    !process.env.VITEST && ownsRoomManager
+      ? setInterval(() => {
+          try {
+            roomManager.evictIdle()
+          } catch {
+            /* ignore */
+          }
+        }, DEFAULT_IDLE_EVICT_INTERVAL_MS)
+      : null
+  idleEvictTimer?.unref?.()
+
+  let unmountWs: (() => void) | undefined
+
+  const dispose = () => {
+    if (disposed) return
+    disposed = true
+    activeGateways.delete(handle)
+
+    if (idleEvictTimer) clearInterval(idleEvictTimer)
+
+    try {
+      unmountWs?.()
+    } catch {
+      /* ignore */
+    }
+    unmountWs = undefined
+
+    for (const pending of pendingProjections.values()) {
+      clearTimeout(pending.timer)
+    }
+    pendingProjections.clear()
+
+    for (const client of [...clients]) {
+      cleanupClient(client)
+    }
+    for (const channel of [...docChannels.values()]) {
+      try {
+        channel.unsubscribeRealtime?.()
+      } catch {
+        /* ignore */
+      }
+    }
+    docChannels.clear()
+
+    for (const sqliteDb of registeredDbs) {
+      try {
+        registerYjsRoomManager(sqliteDb, null)
+      } catch {
+        /* ignore */
+      }
+    }
+    registeredDbs.clear()
+
+    if (ownsRoomManager) {
+      try {
+        roomManager.dispose()
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  const handle: YjsWsGatewayHandle = {
+    gatewayId,
+    roomManager,
+    attachSocket,
+    revokeDocAccess: revokeLocal,
+    flushPendingProjections,
+    dispose,
+  }
+
+  activeGateways.add(handle)
+
+  const shouldMountWs =
+    opts?.mountHttpWs !== false && typeof (ctx.http as { ws?: unknown } | undefined)?.ws === 'function'
+  if (shouldMountWs) {
+    const wsPath = opts?.path || '/ws/yjs'
+    unmountWs = ctx.http.ws(wsPath, (socket, request) => {
+      attachSocket(socket as unknown as YjsGatewaySocket, { request })
+    })
+  }
+
+  ctx.effect(() => () => {
+    dispose()
+  }, 'database.yjs-ws-gateway')
+
+  return handle
+}
+
+export function registerYjsWsGateway(
+  routeCtx: Pick<DatabaseHttpRouteContext, 'ctx' | 'db' | 'tags'>,
+  opts?: YjsWsGatewayOptions,
+): YjsWsGatewayHandle {
+  return createYjsWsGateway(
+    { ctx: routeCtx.ctx, db: routeCtx.db, tags: routeCtx.tags },
+    opts,
+  )
+}
