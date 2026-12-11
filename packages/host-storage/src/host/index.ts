@@ -15,6 +15,8 @@ export {
   rewriteAssetText,
 } from './adopt-cas-assets.ts'
 export * from './editor-content.ts'
+export * from './yjs-doc-codec.ts'
+export * from './yjs-storage.ts'
 export {
   liveAssetNames,
   gcCasAssets,

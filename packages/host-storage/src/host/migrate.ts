@@ -6,6 +6,7 @@ export {
   createLatestSchema,
   CREATE_CHANNELS_SQL,
   CREATE_EDITOR_V2_SQL,
+  CREATE_EDITOR_YJS_SQL,
 } from './biu-schema.ts'
 export {
   migrateBiu,

@@ -445,6 +445,31 @@ CREATE TABLE IF NOT EXISTS editor_content (
 CREATE INDEX IF NOT EXISTS editor_content_record ON editor_content(collection, record_id);
 `
 
+export const CREATE_EDITOR_YJS_SQL = `
+CREATE TABLE IF NOT EXISTS editor_yjs_snapshots (
+  collection TEXT NOT NULL,
+  record_id TEXT NOT NULL,
+  snapshot_blob BLOB NOT NULL,
+  head_seq INTEGER NOT NULL DEFAULT 0,
+  compacted_seq INTEGER NOT NULL DEFAULT 0,
+  projected_seq INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (collection, record_id),
+  CHECK (compacted_seq >= 0 AND compacted_seq <= head_seq),
+  CHECK (projected_seq >= 0 AND projected_seq <= head_seq)
+);
+
+CREATE TABLE IF NOT EXISTS editor_yjs_updates (
+  collection TEXT NOT NULL,
+  record_id TEXT NOT NULL,
+  doc_seq INTEGER NOT NULL,
+  origin TEXT NOT NULL DEFAULT '',
+  update_blob BLOB NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (collection, record_id, doc_seq)
+);
+`
+
 export const CREATE_EDITOR_V2_SQL = `
 CREATE TABLE IF NOT EXISTS editor_blocks (
   collection TEXT NOT NULL,
@@ -481,7 +506,7 @@ CREATE TABLE IF NOT EXISTS editor_comments (
 );
 CREATE INDEX IF NOT EXISTS editor_comments_target ON editor_comments(target_path, created_at);
 CREATE INDEX IF NOT EXISTS editor_comments_thread ON editor_comments(thread_id, created_at);
-`
+${CREATE_EDITOR_YJS_SQL}`
 
 export const CREATE_CHANNELS_SQL = `
 CREATE TABLE IF NOT EXISTS channels (
