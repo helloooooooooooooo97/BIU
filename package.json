@@ -133,6 +133,7 @@
     "electron": "^44.4.2",
     "electron-builder": "^26.15.3",
     "esbuild": "^0.28.2",
+    "fast-check": "^4.11.0",
     "jsdom": "^29.1.1",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.20.5",
