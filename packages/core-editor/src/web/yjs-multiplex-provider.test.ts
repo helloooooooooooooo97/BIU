@@ -665,3 +665,53 @@ test('ORIGIN_UPDATE(agent) applies with explicit agent origin, fires onOriginUpd
     client.dispose()
   }
 })
+
+test('clean prefetch reload with DeleteSet does not emit redundant SYNC_UPDATE on SUBSCRIBED', async () => {
+  const sockets: MockYjsWebSocket[] = []
+  const client = new BiuYjsMultiplexClient({
+    endpointKey: 'test-no-redundant-ds',
+    resolveUrl: async () => 'ws://127.0.0.1:3141/ws/yjs',
+    webSocketFactory: (url) => {
+      const ws = new MockYjsWebSocket(url)
+      sockets.push(ws)
+      return ws
+    },
+  })
+
+  try {
+    const serverDoc = new Y.Doc()
+    serverDoc.getText('content').insert(0, 'Hello old world')
+    serverDoc.getText('content').delete(6, 4)
+    const snapshotB64 = uint8ToBase64(Y.encodeStateAsUpdate(serverDoc))
+
+    const docPath = '/pages/clean-prefetch'
+    const session = acquireYjsDocSession(docPath, {
+      client,
+      initialYjsSnapshotBase64: snapshotB64,
+    })
+
+    await flushMicrotasks()
+    const ws = sockets[0]!
+    ws.open()
+    ws.receiveFrame({
+      type: YJS_WIRE_MSG.SUBSCRIBED,
+      docPath,
+      writable: true,
+      headSeq: 3,
+      diffUpdate: new Uint8Array([0, 0]),
+      serverStateVector: Y.encodeStateVector(serverDoc),
+    })
+
+    assert.equal(
+      ws.sentFrames.filter((f) => f.type === YJS_WIRE_MSG.SYNC_UPDATE).length,
+      0,
+    )
+    assert.equal(session.getStatus().status, 'synced')
+    assert.equal(session.getStatus().hasUnsyncedDraft, false)
+
+    serverDoc.destroy()
+    session.release()
+  } finally {
+    client.dispose()
+  }
+})

@@ -531,6 +531,7 @@ export class SnapshotService extends Service {
       return
     }
     const isTest = import.meta.env.MODE === 'test'
+    let useSameOriginTicket = false
     try {
       const ws = new ReconnectingWebSocket(
         async () => {
@@ -549,7 +550,7 @@ export class SnapshotService extends Service {
           }
           const qs = params.toString()
           const wsPath = qs ? `/ws?${qs}` : '/ws'
-          return resolveWorkspaceWsUrl(wsPath, { preview })
+          return resolveWorkspaceWsUrl(wsPath, { preview, sameOriginTicket: useSameOriginTicket })
         },
         undefined,
         {
@@ -559,6 +560,12 @@ export class SnapshotService extends Service {
           ...(isTest ? { maxRetries: 0 } : {}),
           shouldReconnectOnClose: (event) => {
             if (this.disposed || this.authStopped) return false
+            // Same-origin HTTP localhost in Safari/WebKit drops `; Secure` cookies on WS upgrade:
+            // if a Bearer token exists, retry once with a single-use wsTicket before giving up.
+            if (event.code === 4401 && !useSameOriginTicket && !isTest && hasAccountToken()) {
+              useSameOriginTicket = true
+              return true
+            }
             // 4401 未登录、4403 不在这个空间：重连只会再打一遍 /api/snapshot。
             if (event.code === 4401 || event.code === 4403) {
               this.authStopped = true

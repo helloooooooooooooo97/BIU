@@ -278,18 +278,42 @@ export function resolveApiRequest(
 }
 
 /**
- * Mint a short-lived, single-use WebSocket handshake ticket from the active cloud origin
- * (`POST /api/ws-ticket`) so long-lived Bearer session tokens never appear in WS URLs.
+ * Mint a short-lived, single-use WebSocket handshake ticket from the active workspace origin
+ * (`POST /api/ws-ticket`) so long-lived Bearer session tokens never appear in WS URLs and
+ * same-origin browsers where `Secure` HttpOnly cookies are not sent over plain `http://localhost`
+ * (e.g. Safari/WebKit) still authenticate `/ws` and `/ws/yjs` reliably.
  */
-export async function mintWsTicket(ep: WorkspaceEndpoint = activeEndpoint): Promise<string | null> {
-  if (ep.mode !== 'cloud' || !ep.origin || !ep.token || !ep.workspaceId) return null
+export async function mintWsTicket(
+  ep: WorkspaceEndpoint = activeEndpoint,
+  explicitWorkspaceId?: string,
+): Promise<string | null> {
+  if (ep.mode === 'cloud' && ep.origin) {
+    if (!ep.token || !ep.workspaceId) return null
+    try {
+      const res = await globalThis.fetch(`${ep.origin}/api/ws-ticket`, {
+        method: 'POST',
+        credentials: 'omit',
+        headers: {
+          Authorization: `Bearer ${ep.token}`,
+          'X-Biu-Workspace-Id': ep.workspaceId,
+        },
+      })
+      if (!res.ok) return null
+      const body = (await res.json().catch(() => ({}))) as { ticket?: unknown }
+      return typeof body.ticket === 'string' && body.ticket.trim() ? body.ticket.trim() : null
+    } catch {
+      return null
+    }
+  }
+  const token = readAccountToken()
+  if (!token) return null
+  const wsId = (explicitWorkspaceId ?? '').trim() || ep.workspaceId || readActiveWorkspaceId()
   try {
-    const res = await globalThis.fetch(`${ep.origin}/api/ws-ticket`, {
+    const res = await globalThis.fetch('/api/ws-ticket', {
       method: 'POST',
-      credentials: 'omit',
       headers: {
-        Authorization: `Bearer ${ep.token}`,
-        'X-Biu-Workspace-Id': ep.workspaceId,
+        Authorization: `Bearer ${token}`,
+        ...(wsId ? { 'X-Biu-Workspace-Id': wsId } : {}),
       },
     })
     if (!res.ok) return null
@@ -300,11 +324,22 @@ export async function mintWsTicket(ep: WorkspaceEndpoint = activeEndpoint): Prom
   }
 }
 
+function extractWorkspaceIdFromPath(path: string): string {
+  const qIdx = path.indexOf('?')
+  if (qIdx < 0) return ''
+  try {
+    return new URLSearchParams(path.slice(qIdx + 1)).get('workspaceId')?.trim() ?? ''
+  } catch {
+    return ''
+  }
+}
+
 /**
  * Resolve a WebSocket URL asynchronously for the active workspace endpoint:
  * - When `preview` is true (`?landingPreview=1`), always keeps the connection on the same-origin local host.
  * - In cloud mode, automatically mints a single-use `wsTicket` via `POST /api/ws-ticket` before building the `wss://` URL.
- * - In local mode, resolves against `window.location` with the active `workspaceId` attached.
+ * - In same-origin local/online mode, also mints a single-use `wsTicket` when an account Bearer token is present
+ *   so WebSocket auth does not depend on `Secure` cookies over `http://localhost` (e.g. Safari/WebKit).
  *
  * Architecture note: `workspace-transport` does NOT open its own background WebSocket connection;
  * it provides the shared URL/ticket/interception layer while `@biu/web-app-shell/snapshot`'s `SnapshotService`
@@ -312,7 +347,7 @@ export async function mintWsTicket(ep: WorkspaceEndpoint = activeEndpoint): Prom
  */
 export async function resolveWorkspaceWsUrl(
   path = '/ws',
-  opts?: { preview?: boolean; endpoint?: WorkspaceEndpoint },
+  opts?: { preview?: boolean; endpoint?: WorkspaceEndpoint; sameOriginTicket?: boolean },
 ): Promise<string> {
   const normalizedPath = path.startsWith('/') ? path : `/${path}`
   if (opts?.preview) {
@@ -330,13 +365,18 @@ export async function resolveWorkspaceWsUrl(
     const wsTicket = await mintWsTicket(ep)
     return resolveWsUrl(normalizedPath, { wsTicket, endpoint: ep })
   }
+  if (opts?.sameOriginTicket) {
+    const explicitWsId = extractWorkspaceIdFromPath(normalizedPath)
+    const wsTicket = await mintWsTicket(ep, explicitWsId)
+    return resolveWsUrl(normalizedPath, { wsTicket, endpoint: ep })
+  }
   return resolveWsUrl(normalizedPath, { endpoint: ep })
 }
 
 /**
  * Resolve a WebSocket path (`/ws` or any custom `ctx.http.ws(path)`) to the active endpoint.
- * In cloud mode, prefers a single-use `wsTicket` when provided (keeping long-lived Bearer
- * tokens out of URL query strings); falls back to `token` only when no ticket is supplied.
+ * Prefers a single-use `wsTicket` when provided (keeping long-lived Bearer tokens out of URL
+ * query strings); falls back to `token` only in cross-origin cloud mode when no ticket is supplied.
  */
 export function resolveWsUrl(
   path = '/ws',
@@ -364,6 +404,11 @@ export function resolveWsUrl(
     const wsId = ep.workspaceId || readActiveWorkspaceId()
     if (wsId && !url.searchParams.has('workspaceId')) {
       url.searchParams.set('workspaceId', wsId)
+    }
+    const ticket = opts?.wsTicket?.trim()
+    if (ticket && !url.searchParams.has('wsTicket')) {
+      url.searchParams.delete('token')
+      url.searchParams.set('wsTicket', ticket)
     }
     return url.toString()
   }
