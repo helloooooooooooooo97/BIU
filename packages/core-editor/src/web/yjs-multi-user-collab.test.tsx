@@ -27,7 +27,7 @@ import {
 import type { EditorDoc } from '@biu/type-file-system/editor-doc'
 import { writeWorkspaceProfile } from '@biu/web-client/workspace-profile'
 import { recordEditorExtensions } from './kit.ts'
-import { RecordEditor } from './record-editor.tsx'
+import { RecordEditor, resolveCollabAwarenessUser } from './record-editor.tsx'
 import { getLivePageEditor } from './editor-live-instance.ts'
 import {
   BiuYjsMultiplexClient,
@@ -1208,5 +1208,36 @@ describe('Multi-user Yjs collaboration & fan-out stress suite', () => {
       gateway.dispose()
       sqliteDb.close()
     }
+  })
+
+  test('resolveCollabAwarenessUser maps document permission roles (owner/manager/editor/commenter/viewer) to BIU semantic cursor colors', () => {
+    const ownerProfile = { name: '97', avatar: '', accountId: 'acc-97', hydrated: true }
+    const managerProfile = { name: 'wenxin', avatar: '', accountId: 'acc-wenxin', hydrated: true }
+    const editorProfile = { name: 'Alice', avatar: '', accountId: 'acc-alice', hydrated: true }
+    const commenterProfile = { name: 'Bob', avatar: '', accountId: 'acc-bob', hydrated: true }
+    const viewerProfile = { name: 'Dave', avatar: '', accountId: 'acc-dave', hydrated: true }
+
+    const recBase = { id: 'p1', createdBy: { kind: 'user', accountId: 'acc-97', name: '97' } }
+
+    assert.equal(
+      resolveCollabAwarenessUser(ownerProfile, 1, { ...recBase, shareRole: '管理' }).color,
+      'var(--biu-color-ink-gold, #dea20c)',
+    )
+    assert.equal(
+      resolveCollabAwarenessUser(managerProfile, 2, { ...recBase, shareRole: '管理' }).color,
+      'var(--biu-color-ink-purple, #4227c9)',
+    )
+    assert.equal(
+      resolveCollabAwarenessUser(editorProfile, 3, { ...recBase, shareRole: '编辑' }).color,
+      'var(--biu-color-ink-green, #118a1e)',
+    )
+    assert.equal(
+      resolveCollabAwarenessUser(commenterProfile, 4, { ...recBase, shareRole: '评论' }).color,
+      'var(--biu-color-ink-blue, #1a54c4)',
+    )
+    assert.equal(
+      resolveCollabAwarenessUser(viewerProfile, 5, { ...recBase, shareRole: '查看' }).color,
+      'var(--biu-color-ink-gray, #7f8283)',
+    )
   })
 })
