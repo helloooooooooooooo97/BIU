@@ -208,7 +208,9 @@ export class BiuYjsDocSession {
     this.handleAwarenessUpdate = ({ added, updated, removed }, origin) => {
       if (this.destroyed || origin === 'ws-remote') return
       if (!this.client.isConnected() || !this.subscribed) return
-      const changedClients = [...added, ...updated, ...removed]
+      // Only publish this session's own awareness clientID so local 30s timeout sweeps
+      // of idle remote peers never broadcast spurious removals or amplify into O(N^2) storms.
+      const changedClients = [...added, ...updated, ...removed].filter((id) => id === this.ydoc.clientID)
       if (changedClients.length === 0) return
       try {
         const payload = encodeAwarenessUpdate(this.awareness, changedClients)

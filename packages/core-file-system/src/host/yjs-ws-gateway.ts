@@ -129,6 +129,7 @@ type ActiveDocChannel = {
   sqliteDb: DatabaseSync
   clients: Set<ClientSession>
   peerAwareness: Map<ClientSession, PeerAwarenessState>
+  remoteAwareness: Map<number, { clock: number; payload: Uint8Array }>
   unsubscribeRealtime?: () => void
 }
 
@@ -329,6 +330,16 @@ export function createYjsWsGateway(
       if (typeof payload.payload !== 'string') return
       const bytes = base64ToUint8(payload.payload)
       if (!bytes || bytes.byteLength === 0) return
+      for (const entry of extractAwarenessClientClocks(bytes)) {
+        if (entry.removed) {
+          channel.remoteAwareness.delete(entry.clientId)
+        } else {
+          const prev = channel.remoteAwareness.get(entry.clientId)
+          if (!prev || entry.clock >= prev.clock) {
+            channel.remoteAwareness.set(entry.clientId, { clock: entry.clock, payload: bytes })
+          }
+        }
+      }
       const frame: YjsWireFrame = {
         type: YJS_WIRE_MSG.AWARENESS,
         docPath: channel.docPath,
@@ -408,6 +419,7 @@ export function createYjsWsGateway(
       sqliteDb,
       clients: new Set(),
       peerAwareness: new Map(),
+      remoteAwareness: new Map(),
     }
     const realtime = resolveRealtime()
     if (realtime && typeof realtime.subscribe === 'function') {
@@ -619,8 +631,8 @@ export function createYjsWsGateway(
       serverStateVector: encoded.stateVector,
     })
 
-    // Immediately replay active peers' latest awareness states so newly joined
-    // collaborators see existing cursors & presence without waiting for cursor movement.
+    // Immediately replay active peers' latest awareness states (local + remote pods)
+    // so newly joined collaborators see existing cursors & presence without waiting for cursor movement.
     for (const [peer, peerState] of channel.peerAwareness.entries()) {
       if (peer === client) continue
       if (peerState.latestPayload.byteLength > 0) {
@@ -630,6 +642,16 @@ export function createYjsWsGateway(
           payload: peerState.latestPayload,
         })
       }
+    }
+    const sentRemotePayloads = new Set<Uint8Array>()
+    for (const remoteState of channel.remoteAwareness.values()) {
+      if (remoteState.payload.byteLength === 0 || sentRemotePayloads.has(remoteState.payload)) continue
+      sentRemotePayloads.add(remoteState.payload)
+      sendFrame(client.socket, {
+        type: YJS_WIRE_MSG.AWARENESS,
+        docPath,
+        payload: remoteState.payload,
+      })
     }
   }
 
@@ -696,20 +718,25 @@ export function createYjsWsGateway(
     const entries = extractAwarenessClientClocks(payload)
     if (entries.length > 0) {
       let state = channel.peerAwareness.get(client)
-      if (!state) {
+      const hasActiveEntry = entries.some((entry) => !entry.removed)
+      if (!state && hasActiveEntry) {
         state = { latestPayload: payload, clocks: new Map() }
         channel.peerAwareness.set(client, state)
       }
-      state.latestPayload = payload
-      for (const entry of entries) {
-        if (entry.removed) {
-          state.clocks.delete(entry.clientId)
-        } else {
-          state.clocks.set(entry.clientId, entry.clock)
+      if (state) {
+        if (hasActiveEntry) {
+          state.latestPayload = payload
         }
-      }
-      if (state.clocks.size === 0) {
-        channel.peerAwareness.delete(client)
+        for (const entry of entries) {
+          if (entry.removed) {
+            state.clocks.delete(entry.clientId)
+          } else {
+            state.clocks.set(entry.clientId, entry.clock)
+          }
+        }
+        if (state.clocks.size === 0) {
+          channel.peerAwareness.delete(client)
+        }
       }
     }
 
