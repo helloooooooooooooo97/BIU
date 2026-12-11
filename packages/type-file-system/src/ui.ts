@@ -115,6 +115,10 @@ export type FsContentProps = {
   value: unknown
   /** Canonical structured AST (Route A) when available; lossless Source of Truth. */
   doc?: EditorDoc | null
+  /** Base64-encoded Yjs document snapshot from GET /api/db/content?includeYjs=1 for 0 RTT bootstrap. */
+  yjsSnapshot?: string | null
+  /** Enable collaborative Yjs session mode for persisted editor_content resources (disabled for static/public share views). */
+  collaborativeYjs?: boolean
   /** Current server version of the content record. */
   contentVersion?: number
   /** Active non-destructive conflict state when 3-way merge hits a same-block collision. */

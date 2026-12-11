@@ -33,6 +33,8 @@ export interface BrowserDetailStageProps {
   draft: Record<string, string>
   detailBody: unknown
   detailDoc?: EditorDoc | null
+  detailYjsSnapshot?: string | null
+  collaborativeYjs?: boolean
   detailConflict?: EditorContentConflictState | null
   onResolveConflict?: (strategy: 'keep-local' | 'take-remote' | 'apply-merged') => void
   detailBodyStatus: 'loading' | 'ready' | 'failed'
@@ -80,6 +82,8 @@ export function BrowserDetailStage(props: BrowserDetailStageProps) {
     draft,
     detailBody,
     detailDoc,
+    detailYjsSnapshot,
+    collaborativeYjs,
     detailConflict,
     onResolveConflict,
     detailBodyStatus,
@@ -160,6 +164,8 @@ export function BrowserDetailStage(props: BrowserDetailStageProps) {
         draft={draft}
         detailBody={detailBody}
         detailDoc={detailDoc}
+        detailYjsSnapshot={detailYjsSnapshot}
+        collaborativeYjs={collaborativeYjs}
         detailConflict={detailConflict}
         onResolveConflict={onResolveConflict}
         detailBodyStatus={detailBodyStatus}
