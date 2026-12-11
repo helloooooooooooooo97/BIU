@@ -5,7 +5,7 @@ import { Context } from 'cordis'
 import { recordEditorExtensions } from './kit.ts'
 import { filterSlashItems, slashGroups } from './slash.ts'
 import { BASIC_BLOCK_TYPE, BlockEditorService } from './service.ts'
-import { duplicateAssetPath } from './page-block.ts'
+import { assignPageBlockIds, duplicateAssetPath } from './page-block.ts'
 import { pageTextBubbleOpen } from './record-editor.tsx'
 
 test('registerBlock adds a slash item and inserts pageBlock', async () => {
@@ -348,7 +348,7 @@ test('pageBlock capture includes every registered block shell', async () => {
   assert.match(view, /setNodeSelection\(pos\)/)
   assert.match(view, /classList\.contains\('pick-mode'\)/)
   assert.doesNotMatch(view, /data-page-block-idle/)
-  assert.doesNotMatch(view, /IntersectionObserver/)
+  assert.match(view, /IntersectionObserver/)
   assert.doesNotMatch(view, /schedulePageBlockMount/)
   assert.doesNotMatch(view, /PageBlockIdle/)
   assert.doesNotMatch(view, /data-plugin-phase="loading"/)
@@ -525,5 +525,74 @@ test('page blocks are not HTML-draggable; only the handle moves the atom', async
   assert.match(spec, /event\.type === 'dragstart'/)
   assert.doesNotMatch(view, /event\.target !== event\.currentTarget/)
   assert.match(view, /page-slide-bar/)
+})
+
+test('pageBlock has no async microtask ID dispatch or redundant assignIdsKey plugin', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const { resolve } = await import('node:path')
+  const src = await readFile(resolve(import.meta.dirname, './page-block.ts'), 'utf8')
+  assert.doesNotMatch(src, /assignIdsKey/)
+  assert.doesNotMatch(src, /assignPageBlockIds\(editor\.state\)/)
+})
+
+test('assignPageBlockIds aligns both id and blockId on editorBlock nodes', () => {
+  const editor = new Editor({
+    extensions: recordEditorExtensions(),
+    content: {
+      type: 'doc',
+      content: [
+        { type: 'editorBlock', attrs: { kind: 'sandbox', id: 'aa11bb22', data: { source: 'a' } } },
+        { type: 'editorBlock', attrs: { kind: 'sandbox', id: 'aa11bb22', data: { source: 'b' } } },
+      ],
+    },
+  })
+  try {
+    const tr = assignPageBlockIds(editor.state)
+    assert.ok(tr)
+    editor.view.dispatch(tr)
+    const blocks = (editor.getJSON().content ?? []).filter((n) => n.type === 'editorBlock')
+    assert.equal(blocks.length, 2)
+    assert.equal(blocks[0]?.attrs?.id, 'aa11bb22')
+    assert.equal(blocks[0]?.attrs?.blockId, 'aa11bb22')
+    assert.notEqual(blocks[1]?.attrs?.id, 'aa11bb22')
+    assert.equal(blocks[1]?.attrs?.blockId, blocks[1]?.attrs?.id)
+  } finally {
+    editor.destroy()
+  }
+})
+
+test('uniqueFilesKey skips cloning duplicate asset pointers on remote y-sync$ transactions', () => {
+  const editor = new Editor({
+    extensions: recordEditorExtensions(),
+    content: {
+      type: 'doc',
+      content: [
+        {
+          type: 'editorBlock',
+          attrs: { kind: 'excalidraw', id: 'ex111111', blockId: 'ex111111', data: { file: 'assets/board.json' } },
+        },
+      ],
+    },
+  })
+  try {
+    const dupe = editor.state.schema.nodes.editorBlock!.create({
+      kind: 'excalidraw',
+      id: 'ex222222',
+      blockId: 'ex222222',
+      data: { file: 'assets/board.json' },
+    })
+    const tr = editor.state.tr
+      .insert(editor.state.doc.content.size, dupe)
+      .setMeta('y-sync$', { isChangeOrigin: true })
+    editor.view.dispatch(tr)
+
+    const blocks = (editor.getJSON().content ?? []).filter((n) => n.type === 'editorBlock')
+    assert.equal(blocks.length, 2)
+    assert.equal((blocks[0]?.attrs?.data as { file?: string })?.file, 'assets/board.json')
+    assert.equal((blocks[1]?.attrs?.data as { file?: string })?.file, 'assets/board.json')
+    assert.equal((blocks[1]?.attrs?.data as { cloneFrom?: string })?.cloneFrom, undefined)
+  } finally {
+    editor.destroy()
+  }
 })
 

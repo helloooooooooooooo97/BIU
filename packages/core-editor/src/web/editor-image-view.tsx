@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
 import { ImageLightbox } from '@biu/biu-ui'
 import { useT } from '@biu/public-i18n/react'
 import {
@@ -58,28 +58,56 @@ export function PageImageView({ node, updateAttributes, selected, editor }: Node
   const [dragWidth, setDragWidth] = useState<number | null>(null)
   const displayWidth = dragWidth ?? width
   const frameRef = useRef<HTMLDivElement>(null)
+  const mountedRef = useRef(true)
+  const cleanupResizeRef = useRef<(() => void) | null>(null)
+  const reloadTimerRef = useRef<number | null>(null)
   const shown = bust && src ? `${src}${src.includes('?') ? '&' : '?'}reload=${bust}` : src
 
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      cleanupResizeRef.current?.()
+      cleanupResizeRef.current = null
+      if (reloadTimerRef.current != null) {
+        window.clearTimeout(reloadTimerRef.current)
+        reloadTimerRef.current = null
+      }
+    }
+  }, [])
+
   const startResize = (event: MouseEvent<HTMLSpanElement>) => {
-    if (!writable) return
+    if (!writable || editor.isDestroyed) return
     event.preventDefault()
     event.stopPropagation()
+    cleanupResizeRef.current?.()
     const startX = event.clientX
     const startW = frameRef.current?.getBoundingClientRect().width ?? width ?? 240
-    const host = editor.view.dom.closest('.page-editor') ?? editor.view.dom
-    const max = Math.max(120, host instanceof HTMLElement ? host.clientWidth : 720)
+    let hostWidth = 720
+    try {
+      const dom = editor.view.dom
+      const host = dom.closest('.page-editor') ?? dom
+      if (host instanceof HTMLElement && host.clientWidth > 0) hostWidth = host.clientWidth
+    } catch {
+      /* fallback when view is unavailable */
+    }
+    const max = Math.max(120, hostWidth)
     let latestWidth: number | null = null
     let rafId: number | null = null
+    let cancelled = false
     const move = (next: PointerEvent) => {
+      if (cancelled) return
       const raw = startW + (next.clientX - startX) * (align === 'right' ? -1 : 1)
       latestWidth = Math.min(max, clampImageWidth(raw) ?? 80)
       if (rafId != null) return
       rafId = requestAnimationFrame(() => {
         rafId = null
+        if (cancelled || !mountedRef.current || editor.isDestroyed) return
         if (latestWidth != null) setDragWidth(latestWidth)
       })
     }
-    const finish = () => {
+    const cleanup = () => {
+      cancelled = true
       if (rafId != null) {
         cancelAnimationFrame(rafId)
         rafId = null
@@ -87,11 +115,18 @@ export function PageImageView({ node, updateAttributes, selected, editor }: Node
       window.removeEventListener('pointermove', move)
       window.removeEventListener('pointerup', finish)
       window.removeEventListener('pointercancel', finish)
+      if (cleanupResizeRef.current === cleanup) cleanupResizeRef.current = null
+    }
+    const finish = () => {
+      const wasCancelled = cancelled
+      cleanup()
+      if (wasCancelled || !mountedRef.current || editor.isDestroyed) return
       setDragWidth(null)
-      if (latestWidth != null && latestWidth !== width) {
+      if (latestWidth != null && latestWidth !== width && !editor.isDestroyed) {
         updateAttributes({ width: latestWidth })
       }
     }
+    cleanupResizeRef.current = cleanup
     window.addEventListener('pointermove', move)
     window.addEventListener('pointerup', finish)
     window.addEventListener('pointercancel', finish)
@@ -177,7 +212,11 @@ export function PageImageView({ node, updateAttributes, selected, editor }: Node
               draggable={false}
               onError={() => {
                 if (!src || bust) return
-                window.setTimeout(() => setBust(Date.now()), 80)
+                if (reloadTimerRef.current != null) window.clearTimeout(reloadTimerRef.current)
+                reloadTimerRef.current = window.setTimeout(() => {
+                  reloadTimerRef.current = null
+                  if (mountedRef.current) setBust(Date.now())
+                }, 80)
               }}
               onDoubleClick={(event) => {
                 event.preventDefault()

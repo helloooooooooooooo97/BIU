@@ -62,6 +62,27 @@ export function nodeBlockId(node: PmNode) {
   return isPageBlockId(node.attrs.blockId) ? String(node.attrs.blockId).trim() : ''
 }
 
+function isRemoteSyncTransaction(tr: Transaction): boolean {
+  if (tr.getMeta('y-sync$')) return true
+  const root = tr.getMeta('appendedTransaction') as Transaction | undefined
+  return Boolean(root?.getMeta('y-sync$'))
+}
+
+function isEditorBlockIdDesynced(node: PmNode): boolean {
+  if (node.type.name !== 'editorBlock') return false
+  const id = isPageBlockId(node.attrs.id) ? String(node.attrs.id).trim() : ''
+  const blockId = isPageBlockId(node.attrs.blockId) ? String(node.attrs.blockId).trim() : ''
+  if (!id || !blockId) return true
+  return id !== blockId || node.attrs.id !== id || node.attrs.blockId !== blockId
+}
+
+function isNodeBlockIdDirty(node: PmNode, idCounts: ReadonlyMap<string, number>): boolean {
+  const id = nodeBlockId(node)
+  if (!id) return true
+  if ((idCounts.get(id) ?? 0) > 1) return true
+  return isEditorBlockIdDesynced(node)
+}
+
 export function listDocBlocks(doc: PmNode) {
   const out: { id: string; kind: string; label: string; pos: number; parentId?: string }[] = []
   const stack: Array<{ end: number; id: string }> = []
@@ -111,7 +132,9 @@ function buildInitialBlockIdState(doc: PmNode): BlockIdPluginState {
     }
     const nextCount = (idCounts.get(id) ?? 0) + 1
     idCounts.set(id, nextCount)
-    if (nextCount > 1) dirtyPositions.push(pos)
+    if (nextCount > 1 || isEditorBlockIdDesynced(node)) {
+      dirtyPositions.push(pos)
+    }
   })
   if (dirtyPositions.length > 1) dirtyPositions.sort((a, b) => b - a)
   return { idCounts, dirtyPositions, fullScan: false }
@@ -160,8 +183,8 @@ function applyBlockIdState(
     return { ...buildInitialBlockIdState(newDoc), fullScan: true }
   }
   if (!tr.docChanged) {
-    return prev.dirtyPositions.length || prev.fullScan
-      ? { idCounts: prev.idCounts, dirtyPositions: EMPTY_POSITIONS, fullScan: false }
+    return prev.fullScan
+      ? { idCounts: prev.idCounts, dirtyPositions: prev.dirtyPositions, fullScan: false }
       : prev
   }
 
@@ -264,7 +287,20 @@ function applyBlockIdState(
     }
   }
 
+  // 远端协同（Yjs y-sync$）事务只更新 idCounts，不触发本地重分配，避免多端 ping-pong
+  if (isRemoteSyncTransaction(tr)) {
+    return { idCounts, dirtyPositions: EMPTY_POSITIONS, fullScan: false }
+  }
+
   const dirtySet = new Set<number>()
+  for (const oldPos of prev.dirtyPositions) {
+    const mapped = tr.mapping.mapResult(oldPos)
+    if (mapped.deleted || mapped.pos < 0 || mapped.pos >= newDoc.content.size) continue
+    const node = newDoc.nodeAt(mapped.pos)
+    if (node && isAddressablePmNode(node) && isNodeBlockIdDirty(node, idCounts)) {
+      dirtySet.add(mapped.pos)
+    }
+  }
   for (let r = 0; r < finalRanges.length; r += 1) {
     const { from, to } = finalRanges[r]!
     const range = topLevelChildRange(newDoc, from, to)
@@ -272,8 +308,7 @@ function applyBlockIdState(
     for (let idx = range.startIdx; idx < range.endIdx; idx += 1) {
       const child = newDoc.child(idx)
       walkAddressableSubtree(child, pos, (node, nodePos) => {
-        const id = nodeBlockId(node)
-        if (!id || (idCounts.get(id) ?? 0) > 1) {
+        if (isNodeBlockIdDirty(node, idCounts)) {
           dirtySet.add(nodePos)
         }
       })
@@ -295,7 +330,13 @@ function assignDirtyBlockIds(state: EditorState, pluginState: BlockIdPluginState
     const node = state.doc.nodeAt(pos)
     if (!node || !isAddressablePmNode(node)) continue
     const id = nodeBlockId(node)
-    if (id && (remaining.get(id) ?? 0) <= 1) continue
+    const isDuplicate = Boolean(id && (remaining.get(id) ?? 0) > 1)
+    const isDesynced = isEditorBlockIdDesynced(node)
+    if (id && !isDuplicate && !isDesynced) continue
+    if (id && !isDuplicate && isDesynced) {
+      tr = (tr ?? state.tr).setNodeMarkup(pos, undefined, { ...node.attrs, id, blockId: id })
+      continue
+    }
     if (id) remaining.set(id, (remaining.get(id) ?? 1) - 1)
     let next = createPageBlockId()
     while (seen.has(next)) next = createPageBlockId()
@@ -309,7 +350,7 @@ function assignDirtyBlockIds(state: EditorState, pluginState: BlockIdPluginState
 
 export function assignTopLevelBlockIds(state: EditorState): Transaction | null {
   const seen = new Set<string>()
-  const patch: { pos: number; node: PmNode }[] = []
+  const patch: { pos: number; node: PmNode; keepId?: string }[] = []
   walkAllAddressable(state.doc, (node, pos) => {
     const id = nodeBlockId(node)
     if (!id || seen.has(id)) {
@@ -317,13 +358,18 @@ export function assignTopLevelBlockIds(state: EditorState): Transaction | null {
       return
     }
     seen.add(id)
+    if (isEditorBlockIdDesynced(node)) {
+      patch.push({ pos, node, keepId: id })
+    }
   })
   if (!patch.length) return null
   let tr = state.tr
-  for (const { pos, node } of patch.slice().sort((a, b) => b.pos - a.pos)) {
-    let next = createPageBlockId()
-    while (seen.has(next)) next = createPageBlockId()
-    seen.add(next)
+  for (const { pos, node, keepId } of patch.slice().sort((a, b) => b.pos - a.pos)) {
+    let next = keepId ?? createPageBlockId()
+    if (!keepId) {
+      while (seen.has(next)) next = createPageBlockId()
+      seen.add(next)
+    }
     const attrs: Record<string, unknown> = { ...node.attrs, blockId: next }
     if (node.type.name === 'editorBlock') attrs.id = next
     tr = tr.setNodeMarkup(pos, undefined, attrs)
@@ -345,12 +391,20 @@ export function applyStoredBlockIds(editor: Editor, ids: string[]) {
     if (node.type.name === 'paragraph' && !node.textContent.trim() && node.childCount === 0) return
     // Blocks whose id lives inside their fence header (`:::editorBlock {id=...}`, `:::code {id=...}`)
     // never emit `<!-- biu:... -->`, so they must NOT consume an entry from `ids[]`.
-    if (node.type.name === 'editorBlock' && isPageBlockId(node.attrs.id)) return
+    if (node.type.name === 'editorBlock' && isPageBlockId(node.attrs.id)) {
+      const id = String(node.attrs.id).trim()
+      if (node.attrs.blockId !== id || node.attrs.id !== id) {
+        tr = tr.setNodeMarkup(pos, undefined, { ...node.attrs, id, blockId: id })
+        dirty = true
+      }
+      return
+    }
     if (node.type.name === 'codeBlock' && isPageBlockId(node.attrs.blockId)) return
     const want = ids[i++]
-    if (!want || nodeBlockId(node) === want) return
+    if (!want) return
+    if (nodeBlockId(node) === want && !isEditorBlockIdDesynced(node)) return
     const attrs: Record<string, unknown> = { ...node.attrs, blockId: want }
-    if (node.type.name === 'editorBlock' && !isPageBlockId(node.attrs.id)) attrs.id = want
+    if (node.type.name === 'editorBlock') attrs.id = want
     tr = tr.setNodeMarkup(pos, undefined, attrs)
     dirty = true
   })
@@ -747,7 +801,9 @@ export const pageBlockIds = Extension.create({
           },
         },
         appendTransaction(transactions, _old, state) {
-          if (!transactions.some((item) => item.docChanged || item.getMeta(assignKey))) return null
+          const hasExplicitAssign = transactions.some((item) => Boolean(item.getMeta(assignKey)))
+          if (!hasExplicitAssign && transactions.some((item) => isRemoteSyncTransaction(item))) return null
+          if (!hasExplicitAssign && !transactions.some((item) => item.docChanged)) return null
           const pluginState = assignKey.getState(state)
           if (!pluginState) return assignTopLevelBlockIds(state)
           return assignDirtyBlockIds(state, pluginState)

@@ -12,7 +12,6 @@ export { createPageBlockId, isPageBlockId }
 
 const metaKey = new PluginKey('page-block-meta')
 const uniqueFilesKey = new PluginKey('page-block-unique-files')
-const assignIdsKey = new PluginKey('page-block-ids')
 const arrowKey = new PluginKey('page-block-arrow')
 
 function parseData(raw: string | null) {
@@ -46,34 +45,44 @@ export function duplicateAssetPath(file: string) {
   return `assets/${stem}-copy-${id}${ext}`
 }
 
+function isRemoteSyncTransaction(tr: Transaction): boolean {
+  if (tr.getMeta('y-sync$')) return true
+  const root = tr.getMeta('appendedTransaction') as Transaction | undefined
+  return Boolean(root?.getMeta('y-sync$'))
+}
+
 function nodePageBlockId(node: PmNode) {
-  return isPageBlockId(node.attrs.id) ? String(node.attrs.id).trim() : ''
+  if (isPageBlockId(node.attrs.id)) return String(node.attrs.id).trim()
+  return isPageBlockId(node.attrs.blockId) ? String(node.attrs.blockId).trim() : ''
 }
 
-function shouldAssignPageBlockIds(transactions: readonly Transaction[]) {
-  return transactions.some((item) => item.docChanged || item.getMeta(assignIdsKey))
-}
-
-/** 粘贴、插入、整篇写入：缺 id / 坏 id / 重复 id 立刻各补一次。 */
+/** 粘贴、插入、整篇写入：缺 id / 坏 id / 重复 id / 双属性不一致时同步对齐 id 与 blockId。 */
 export function assignPageBlockIds(state: EditorState): Transaction | null {
   const seen = new Set<string>()
-  const patch: { pos: number; node: PmNode }[] = []
+  const patch: { pos: number; node: PmNode; keepId?: string }[] = []
   state.doc.descendants((node, pos) => {
     if (node.type.name !== 'editorBlock') return
-    const id = nodePageBlockId(node)
+    const rawId = isPageBlockId(node.attrs.id) ? String(node.attrs.id).trim() : ''
+    const rawBlockId = isPageBlockId(node.attrs.blockId) ? String(node.attrs.blockId).trim() : ''
+    const id = rawId || rawBlockId
     if (!id || seen.has(id)) {
       patch.push({ pos, node })
       return
     }
     seen.add(id)
+    if (rawId !== id || rawBlockId !== id || node.attrs.id !== id || node.attrs.blockId !== id) {
+      patch.push({ pos, node, keepId: id })
+    }
   })
   if (!patch.length) return null
   let tr = state.tr
-  for (const { pos, node } of patch.slice().sort((a, b) => b.pos - a.pos)) {
-    let next = createPageBlockId()
-    while (seen.has(next)) next = createPageBlockId()
-    seen.add(next)
-    tr = tr.setNodeMarkup(pos, undefined, { ...node.attrs, id: next })
+  for (const { pos, node, keepId } of patch.slice().sort((a, b) => b.pos - a.pos)) {
+    let next = keepId ?? createPageBlockId()
+    if (!keepId) {
+      while (seen.has(next)) next = createPageBlockId()
+      seen.add(next)
+    }
+    tr = tr.setNodeMarkup(pos, undefined, { ...node.attrs, id: next, blockId: next })
   }
   return tr
 }
@@ -100,10 +109,13 @@ export const pageBlock = Node.create({
         tag: 'div[data-page-block]',
         getAttrs: (el) => {
           if (!(el instanceof HTMLElement)) return false
+          const rawId = el.getAttribute('data-page-block-id') || ''
+          const id = isPageBlockId(rawId) ? rawId.trim() : rawId
           return {
             kind: el.getAttribute('data-page-block') || 'card',
             plugin: el.getAttribute('data-page-block-plugin') || '',
-            id: el.getAttribute('data-page-block-id') || '',
+            id,
+            ...(isPageBlockId(id) ? { blockId: id } : {}),
             data: parseData(el.getAttribute('data-page-block-data')),
           }
         },
@@ -127,7 +139,7 @@ export const pageBlock = Node.create({
     const attrs = (token.attributes ?? {}) as Record<string, unknown>
     const kind = String(attrs.kind ?? 'card')
     const plugin = String(attrs.plugin ?? '')
-    const id = isPageBlockId(attrs.id) ? String(attrs.id) : createPageBlockId()
+    const id = isPageBlockId(attrs.id) ? String(attrs.id).trim() : createPageBlockId()
     const extras: Record<string, unknown> = {}
     if (typeof attrs.title === 'string' && attrs.title.trim()) extras.title = attrs.title.trim()
     if (typeof attrs.deck === 'boolean') extras.deck = attrs.deck
@@ -138,7 +150,7 @@ export const pageBlock = Node.create({
       extras.height = attrs.height
     }
     const data = parsePageBlockData(kind, String(token.content ?? ''), extras)
-    return helpers.createNode('editorBlock', { kind, plugin, id, data })
+    return helpers.createNode('editorBlock', { kind, plugin, id, blockId: id, data })
   },
 
   renderMarkdown: (node) => {
@@ -205,6 +217,7 @@ export const pageBlock = Node.create({
       new Plugin({
         key: uniqueFilesKey,
         appendTransaction(transactions, _old, state) {
+          if (transactions.some((item) => isRemoteSyncTransaction(item))) return null
           if (!transactions.some((item) => item.docChanged)) return null
           const seen = new Set<string>()
           const dupes: { pos: number; node: PmNode }[] = []
@@ -238,13 +251,6 @@ export const pageBlock = Node.create({
           return tr
         },
       }),
-      new Plugin({
-        key: assignIdsKey,
-        appendTransaction(transactions, _oldState, state) {
-          if (!shouldAssignPageBlockIds(transactions)) return null
-          return assignPageBlockIds(state)
-        },
-      }),
     ]
   },
 
@@ -261,11 +267,6 @@ export const pageBlock = Node.create({
       })
     })
     this.storage.stop = stop
-    queueMicrotask(() => {
-      if (editor.isDestroyed) return
-      const tr = assignPageBlockIds(editor.state)
-      if (tr) editor.view.dispatch(tr.setMeta(assignIdsKey, true))
-    })
   },
 
   onDestroy() {

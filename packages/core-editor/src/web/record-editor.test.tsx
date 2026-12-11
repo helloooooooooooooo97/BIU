@@ -564,3 +564,66 @@ test('source mode renders a read-only clean Markdown preview with copy button an
   }
 })
 
+test('large doc mounts all blocks into ProseMirror single source of truth with zero spacers and record-scoped undo', async () => {
+  const { getLivePageEditor } = await import('./editor-live-instance.ts')
+  const { undoDepth } = await import('@tiptap/pm/history')
+  const docA = {
+    type: 'doc' as const,
+    content: Array.from({ length: 400 }, (_, i) => ({
+      type: 'paragraph',
+      attrs: { blockId: `st${String(i).padStart(6, '0')}` },
+      content: [{ type: 'text', text: `Single truth block ${i}` }],
+    })),
+  }
+  const docB = {
+    type: 'doc' as const,
+    content: [
+      { type: 'paragraph', attrs: { blockId: 'stb00001' }, content: [{ type: 'text', text: 'Second record' }] },
+    ],
+  }
+  const { container, rerender } = render(
+    <RecordEditor
+      path="/pages/single-truth-a"
+      record={{ id: 'single-truth-a' }}
+      field="notes"
+      spec={{ type: 'file', label: '正文', writable: true }}
+      value=""
+      doc={docA}
+      writable
+    />,
+  )
+  await waitFor(() => {
+    const editor = getLivePageEditor()
+    assert.ok(editor && editor.state.doc.childCount === 400)
+  })
+  assert.equal(container.querySelectorAll('.editor-doc-window-spacer').length, 0)
+  assert.equal(container.querySelector('.page-editor-doc')?.getAttribute('data-doc-windowed'), null)
+
+  const editor = getLivePageEditor()!
+  editor.view.dispatch(editor.state.tr.insertText('edited ', 1))
+  assert.ok(undoDepth(editor.state) > 0)
+  assert.match(editor.state.doc.firstChild?.textContent ?? '', /^edited Single truth block 0/)
+  assert.equal(editor.commands.undo(), true)
+  assert.equal(editor.state.doc.firstChild?.textContent, 'Single truth block 0')
+  assert.equal(editor.commands.redo(), true)
+  assert.match(editor.state.doc.firstChild?.textContent ?? '', /^edited Single truth block 0/)
+
+  // Switching record.id on the same instance isolates the undo stack via EditorState.create
+  rerender(
+    <RecordEditor
+      path="/pages/single-truth-b"
+      record={{ id: 'single-truth-b' }}
+      field="notes"
+      spec={{ type: 'file', label: '正文', writable: true }}
+      value=""
+      doc={docB}
+      writable
+    />,
+  )
+  await waitFor(() => {
+    assert.equal(editor.state.doc.childCount, 1)
+    assert.equal(editor.state.doc.firstChild?.textContent, 'Second record')
+  })
+  assert.equal(undoDepth(editor.state), 0)
+})
+
