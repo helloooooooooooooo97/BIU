@@ -82,7 +82,7 @@ describe('AppearanceStudioSection', () => {
     assert.equal(readLayout(), 'inspector-left')
   })
 
-  test('dedicated Language settings section sits above Preferences, updates locale live, and notifies Electron biuLocale bridge', async () => {
+  test('Language settings item sits under Preferences without a standalone Language group, updates locale live, and notifies Electron biuLocale bridge', async () => {
     await setLocalePreference('zh-CN')
     const notified: string[] = []
     const win = window as Window & { biuLocale?: { setLocale?: (locale: string) => void } }
@@ -106,8 +106,13 @@ describe('AppearanceStudioSection', () => {
         </div>,
       )
       const headings = [...view.container.querySelectorAll('.settings-rail-heading')].map((el) => el.textContent)
-      assert.ok(headings.indexOf('语言') >= 0)
-      assert.equal(headings.indexOf('语言') + 1, headings.indexOf('偏好设置'))
+      assert.equal(headings.includes('语言'), false)
+      assert.ok(headings.includes('偏好设置'))
+      const prefGroup = [...view.container.querySelectorAll('.settings-rail-group')].find(
+        (el) => el.querySelector('.settings-rail-heading')?.textContent === '偏好设置',
+      )
+      const prefItems = [...(prefGroup?.querySelectorAll('.settings-nav-btn') ?? [])].map((el) => el.textContent?.trim())
+      assert.ok(prefItems.includes('界面语言'))
 
       const trigger = view.getByTestId('settings-language-select')
       assert.ok(trigger)
@@ -126,7 +131,13 @@ describe('AppearanceStudioSection', () => {
         assert.ok(view.container.textContent?.includes('Language'))
         assert.ok(view.container.textContent?.includes('Clean Studio'))
         const enHeadings = [...view.container.querySelectorAll('.settings-rail-heading')].map((el) => el.textContent)
-        assert.equal(enHeadings.indexOf('Language') + 1, enHeadings.indexOf('Preferences'))
+        assert.equal(enHeadings.includes('Language'), false)
+        assert.ok(enHeadings.includes('Preferences'))
+        const enPrefGroup = [...view.container.querySelectorAll('.settings-rail-group')].find(
+          (el) => el.querySelector('.settings-rail-heading')?.textContent === 'Preferences',
+        )
+        const enPrefItems = [...(enPrefGroup?.querySelectorAll('.settings-nav-btn') ?? [])].map((el) => el.textContent?.trim())
+        assert.ok(enPrefItems.includes('Language'))
       })
       assert.ok(trigger.textContent?.includes('English'))
       assert.equal(notified.includes('en-US'), true)
