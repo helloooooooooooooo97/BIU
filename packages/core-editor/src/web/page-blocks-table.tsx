@@ -82,7 +82,36 @@ export function listPageTableBlocks(doc: Node) {
   return out
 }
 
+export function findTopLevelBlockPosById(doc: Node, blockId: string): number {
+  const target = String(blockId ?? '').trim()
+  if (!target) return -1
+  let found = -1
+  doc.forEach((node, pos) => {
+    if (found >= 0) return
+    if (nodeBlockId(node) === target) found = pos
+  })
+  return found
+}
+
+function resolveTopLevelBlockPos(doc: Node, blockId: string | undefined, fallbackPos: number): number {
+  const targetId = String(blockId ?? '').trim()
+  if (targetId) {
+    const byId = findTopLevelBlockPosById(doc, targetId)
+    if (byId >= 0) return byId
+  }
+  if (!Number.isInteger(fallbackPos) || fallbackPos < 0 || fallbackPos >= doc.content.size) return -1
+  if (doc.resolve(fallbackPos).depth !== 0) return -1
+  const candidate = doc.nodeAt(fallbackPos)
+  if (!candidate || fallbackPos + candidate.nodeSize > doc.content.size) return -1
+  if (targetId) {
+    const candidateId = nodeBlockId(candidate)
+    if (candidateId && candidateId !== targetId) return -1
+  }
+  return fallbackPos
+}
+
 function firstTextRange(doc: Node, pos: number) {
+  if (!Number.isInteger(pos) || pos < 0 || pos >= doc.content.size) return null
   const node = doc.nodeAt(pos)
   if (!node) return null
   if (node.isTextblock) return { from: pos + 1, to: pos + node.nodeSize - 1 }
@@ -96,8 +125,22 @@ function firstTextRange(doc: Node, pos: number) {
   return range
 }
 
-export function replaceBlockPlainText(editor: Editor, pos: number, text: string) {
-  const range = firstTextRange(editor.state.doc, pos)
+function isEditorAlive(editor: Editor | null | undefined): editor is Editor {
+  if (!editor) return false
+  if ((editor as unknown as { destroyed?: boolean }).destroyed) return false
+  if (!editor.schema) return false
+  try {
+    return !editor.view.isDestroyed
+  } catch {
+    return false
+  }
+}
+
+export function replaceBlockPlainText(editor: Editor, pos: number, text: string, blockId?: string) {
+  if (!isEditorAlive(editor)) return false
+  const targetPos = resolveTopLevelBlockPos(editor.state.doc, blockId, pos)
+  if (targetPos < 0) return false
+  const range = firstTextRange(editor.state.doc, targetPos)
   if (!range) return false
   editor
     .chain()
@@ -109,9 +152,17 @@ export function replaceBlockPlainText(editor: Editor, pos: number, text: string)
   return true
 }
 
-export function writeBackTableBlock(editor: Editor, pos: number, nextJson: Record<string, unknown> | Record<string, unknown>[]) {
-  const current = editor.state.doc.nodeAt(pos)
-  if (!current) return false
+export function writeBackTableBlock(
+  editor: Editor,
+  pos: number,
+  nextJson: Record<string, unknown> | Record<string, unknown>[],
+  blockId?: string,
+) {
+  if (!isEditorAlive(editor)) return false
+  const targetPos = resolveTopLevelBlockPos(editor.state.doc, blockId, pos)
+  if (targetPos < 0) return false
+  const current = editor.state.doc.nodeAt(targetPos)
+  if (!current || targetPos + current.nodeSize > editor.state.doc.content.size) return false
   const items = Array.isArray(nextJson) ? nextJson : [nextJson]
   let nodes: Node[]
   try {
@@ -128,27 +179,29 @@ export function writeBackTableBlock(editor: Editor, pos: number, nextJson: Recor
     nodes[0] = first.type.create(attrs, first.content, first.marks)
   }
   if (nodes.length === 1 && current.eq(nodes[0])) return false
-  editor.view.dispatch(editor.state.tr.replaceWith(pos, pos + current.nodeSize, nodes))
+  editor.view.dispatch(editor.state.tr.replaceWith(targetPos, targetPos + current.nodeSize, nodes))
   return true
 }
 
-function flushEmbed(editor: Editor, pos: number, child: Editor | null) {
+function flushEmbed(editor: Editor, pos: number, child: Editor | null, blockId?: string) {
+  if (!isEditorAlive(editor)) return
   const doc = child?.state.doc
   if (!doc?.childCount) return
   const next: Record<string, unknown>[] = []
   doc.forEach((node) => next.push(node.toJSON() as Record<string, unknown>))
-  writeBackTableBlock(editor, pos, next)
+  writeBackTableBlock(editor, pos, next, blockId)
 }
 
-function BlockEmbed({ editor, pos }: { editor: Editor; pos: number }) {
-  const posRef = useRef(pos)
+function BlockEmbed({ editor, pos, blockId }: { editor: Editor; pos: number; blockId: string }) {
+  const targetRef = useRef({ pos, blockId })
   useLayoutEffect(() => {
-    posRef.current = pos
+    targetRef.current = { pos, blockId }
   })
   const childRef = useRef<Editor | null>(null)
   const extensions = useMemo(() => pageEmbedExtensions(), [])
   const [initialContent] = useState(() => {
-    const json = editor.state.doc.nodeAt(pos)?.toJSON()
+    const targetPos = resolveTopLevelBlockPos(editor.state.doc, blockId, pos)
+    const json = targetPos >= 0 ? editor.state.doc.nodeAt(targetPos)?.toJSON() : undefined
     return json ? { type: 'doc', content: [json] } : { type: 'doc', content: [] }
   })
   const embed = useEditor(
@@ -168,7 +221,7 @@ function BlockEmbed({ editor, pos }: { editor: Editor; pos: number }) {
       onBlur: ({ editor: child, event }) => {
         const next = event?.relatedTarget
         if (next instanceof Element && next.closest('.page-slash,.page-bubble,.page-math-pop,.page-block-handle-menu,.layout-picker-menu')) return
-        flushEmbed(editor, posRef.current, child)
+        flushEmbed(editor, targetRef.current.pos, child, targetRef.current.blockId)
       },
     },
     [],
@@ -180,7 +233,7 @@ function BlockEmbed({ editor, pos }: { editor: Editor; pos: number }) {
 
   useEffect(
     () => () => {
-      flushEmbed(editor, posRef.current, childRef.current)
+      flushEmbed(editor, targetRef.current.pos, childRef.current, targetRef.current.blockId)
     },
     [editor],
   )
@@ -612,7 +665,7 @@ function FragmentRow({
         <tr className="page-blocks-table-expand">
           <td colSpan={4}>
             <div className="page-blocks-table-preview" data-testid="page-blocks-table-editor">
-              <BlockEmbed editor={editor} pos={row.pos} />
+              <BlockEmbed editor={editor} pos={row.pos} blockId={row.id} />
             </div>
           </td>
         </tr>
