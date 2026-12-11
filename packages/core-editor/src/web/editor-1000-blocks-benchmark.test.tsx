@@ -2,6 +2,10 @@ import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
 import { act, cleanup, render } from '@testing-library/react'
 import { Editor } from '@tiptap/core'
+import * as Y from 'yjs'
+import type { EditorDoc, EditorNode } from '@biu/type-file-system/editor-doc'
+import { applyBlockMutationToYDoc, editorDocToYDoc } from '@biu/host-storage/yjs-doc-codec'
+import { assertEditorInvariants } from './invariant-checker.ts'
 import { recordEditorExtensions } from './kit.ts'
 import {
   editorDocSignatureIncremental,
@@ -250,3 +254,231 @@ test('1000-block ProseMirror keystroke & incremental serialization benchmark (O(
     editor.destroy()
   }
 })
+
+test('2000-block single-truth Yjs Collaboration cold hydration, keystroke & Agent delta benchmark gate', () => {
+  const BLOCKS = 2000
+  const content: EditorNode[] = []
+  const paragraphEntries: Array<{ index: number; blockId: string }> = []
+  const typeCounts = {
+    paragraph: 0,
+    heading: 0,
+    codeBlock: 0,
+    columns: 0,
+    editorBlock: 0,
+  }
+
+  for (let i = 0; i < BLOCKS; i += 1) {
+    const blockId = `blk${String(i).padStart(5, '0')}`
+    if (i % 20 === 0) {
+      typeCounts.heading += 1
+      content.push({
+        type: 'heading',
+        attrs: { level: ((i / 20) % 3) + 1, blockId },
+        content: [{ type: 'text', text: `Section Heading ${i}` }],
+      })
+    } else if (i % 25 === 0) {
+      typeCounts.codeBlock += 1
+      content.push({
+        type: 'codeBlock',
+        attrs: { language: 'typescript', blockId },
+        content: [{ type: 'text', text: `export const block_${i} = ${i}` }],
+      })
+    } else if (i % 40 === 1) {
+      typeCounts.columns += 1
+      const colIdA = `col${String(i).padStart(4, '0')}a`
+      const colIdB = `col${String(i).padStart(4, '0')}b`
+      const paraIdA = `clp${String(i).padStart(4, '0')}a`
+      const paraIdB = `clp${String(i).padStart(4, '0')}b`
+      content.push({
+        type: 'columns',
+        attrs: { blockId },
+        content: [
+          {
+            type: 'column',
+            attrs: { blockId: colIdA },
+            content: [
+              {
+                type: 'paragraph',
+                attrs: { blockId: paraIdA },
+                content: [{ type: 'text', text: `Column ${i} left cell` }],
+              },
+            ],
+          },
+          {
+            type: 'column',
+            attrs: { blockId: colIdB },
+            content: [
+              {
+                type: 'paragraph',
+                attrs: { blockId: paraIdB },
+                content: [{ type: 'text', text: `Column ${i} right cell` }],
+              },
+            ],
+          },
+        ],
+      })
+    } else if (i % 50 === 2) {
+      typeCounts.editorBlock += 1
+      content.push({
+        type: 'editorBlock',
+        attrs: {
+          blockId,
+          id: blockId,
+          kind: 'card',
+          plugin: `bench-plugin-${i % 5}`,
+          data: { title: `Card Block ${i}`, value: i },
+        },
+      })
+    } else {
+      typeCounts.paragraph += 1
+      paragraphEntries.push({ index: i, blockId })
+      content.push({
+        type: 'paragraph',
+        attrs: { blockId },
+        content: [{ type: 'text', text: `Paragraph ${i}: quick brown fox jumps over lazy dog ${i}` }],
+      })
+    }
+  }
+
+  const doc2000: EditorDoc = { type: 'doc', content }
+  const seedYDoc = editorDocToYDoc(doc2000)
+  const snapshot = Y.encodeStateAsUpdate(seedYDoc)
+  const clientYDoc = new Y.Doc({ gc: true })
+  const serverYDoc = new Y.Doc({ gc: true })
+  Y.applyUpdate(serverYDoc, snapshot, 'seed')
+
+  let editor: Editor | null = null
+  try {
+    // 1. Cold hydration into single-truth TipTap Collaboration editor (no sliding window!)
+    const tHydrate = performance.now()
+    Y.applyUpdate(clientYDoc, snapshot, 'prefetch')
+    editor = new Editor({
+      extensions: recordEditorExtensions({ collaboration: { document: clientYDoc } }),
+    })
+    const coldHydrationMs = performance.now() - tHydrate
+
+    assert.equal(editor.state.doc.childCount, BLOCKS, 'all 2000 top-level blocks must live in single-truth editor.state.doc')
+    assertEditorInvariants(editor.state, { label: '2000-block-cold-hydration' })
+
+    // 2. Attach 40 active open comment highlights + applyEditorFind highlights across the 2000-block doc
+    const commentStride = Math.floor(paragraphEntries.length / 40)
+    const threads = Array.from({ length: 40 }, (_, k) => {
+      const entry = paragraphEntries[k * commentStride]!
+      return {
+        id: `cmt-2k-${k}`,
+        status: 'open' as const,
+        anchor: {
+          blockId: entry.blockId,
+          offset: 0,
+          quote: `Paragraph ${entry.index}`,
+          originalQuote: `Paragraph ${entry.index}`,
+          prefix: '',
+          suffix: ': quick',
+        },
+      }
+    })
+    setEditorComments(editor, threads, 'cmt-2k-0')
+    applyEditorFind(editor, 'quick', 0)
+
+    // 3. Measure 40 consecutive keystrokes in the middle of the 2000-block doc
+    const midEntry = paragraphEntries[Math.floor(paragraphEntries.length / 2)]!
+    let midTextPos = -1
+    editor.state.doc.forEach((node, offset) => {
+      if (midTextPos < 0 && node.attrs.blockId === midEntry.blockId) {
+        midTextPos = offset + 1 + Math.min(12, node.content.size)
+      }
+    })
+    assert.ok(midTextPos > 0, 'must locate middle paragraph position')
+
+    const tKeys = performance.now()
+    for (let k = 0; k < 40; k += 1) {
+      editor.view.dispatch(editor.state.tr.insertText('x', midTextPos + k))
+    }
+    const keysTotalMs = performance.now() - tKeys
+    const avgKeystrokeMs = keysTotalMs / 40
+
+    assertEditorInvariants(editor.state, { label: '2000-block-after-keystrokes' })
+
+    // 4. Server-side simulated Agent single-block targeted Yjs delta merge
+    const agentTarget = paragraphEntries[Math.floor(paragraphEntries.length * 0.65)]!
+    const agentMarker = ' [AGENT_PRECISION_DELTA]'
+    const nextContent = doc2000.content.map((node) => {
+      if (node.attrs?.blockId !== agentTarget.blockId) return node
+      return {
+        ...node,
+        content: [
+          {
+            type: 'text',
+            text: `Paragraph ${agentTarget.index}: quick brown fox jumps over lazy dog ${agentTarget.index}${agentMarker}`,
+          },
+        ],
+      }
+    })
+    const mutation = applyBlockMutationToYDoc(serverYDoc, { type: 'doc', content: nextContent }, 'agent')
+    assert.equal(mutation.changed, true, 'Agent mutation must emit a Yjs delta')
+    assert.ok(mutation.update && mutation.update.byteLength > 0, 'Agent delta update must be non-empty')
+
+    const tAgentMerge = performance.now()
+    Y.applyUpdate(clientYDoc, mutation.update, 'agent')
+    const agentDeltaMergeMs = performance.now() - tAgentMerge
+
+    // Verify Agent edit landed, user keystrokes preserved, and all 2000 blocks pass assertEditorInvariants
+    assert.equal(editor.state.doc.childCount, BLOCKS)
+    let foundMidKeystrokes = false
+    let foundAgentEdit = false
+    let totalAddressableBlocks = 0
+    editor.state.doc.descendants((node) => {
+      if (nodeBlockId(node)) totalAddressableBlocks += 1
+      if (node.attrs.blockId === midEntry.blockId && node.textContent.includes('x'.repeat(40))) {
+        foundMidKeystrokes = true
+      }
+      if (node.attrs.blockId === agentTarget.blockId && node.textContent.includes(agentMarker)) {
+        foundAgentEdit = true
+      }
+      return true
+    })
+    assert.equal(foundMidKeystrokes, true, 'local 40 keystrokes must be preserved')
+    assert.equal(foundAgentEdit, true, 'Agent targeted single-block Yjs delta must be visible in editor')
+    assertEditorInvariants(editor.state, { label: '2000-block-after-agent-delta' })
+
+    console.log(
+      '=== 2000-BLOCK SINGLE-TRUTH YJS BENCHMARK ===\n' +
+        JSON.stringify(
+          {
+            topLevelBlocks: BLOCKS,
+            totalAddressableBlocks,
+            blockTypeMix: typeCounts,
+            yjsSnapshotBytes: snapshot.byteLength,
+            coldHydrationMs: Number(coldHydrationMs.toFixed(2)),
+            openComments: 40,
+            keystrokes: 40,
+            keysTotalMs: Number(keysTotalMs.toFixed(2)),
+            avgKeystrokeMs: Number(avgKeystrokeMs.toFixed(2)),
+            agentDeltaBytes: mutation.update.byteLength,
+            agentDeltaMergeMs: Number(agentDeltaMergeMs.toFixed(2)),
+            invariantsPassed: true,
+          },
+          null,
+          2,
+        ),
+    )
+
+    assert.ok(
+      coldHydrationMs < 5000,
+      `expected reasonable 2000-block Yjs cold hydration (<5000ms), got ${coldHydrationMs.toFixed(2)}ms`,
+    )
+    assert.ok(
+      avgKeystrokeMs < 20,
+      `expected O(ChangedRange) keystroke latency (<20ms/key), got ${avgKeystrokeMs.toFixed(2)}ms`,
+    )
+    assert.ok(
+      agentDeltaMergeMs < 50,
+      `expected fast single-block Agent Yjs delta merge (<50ms), got ${agentDeltaMergeMs.toFixed(2)}ms`,
+    )
+  } finally {
+    editor?.destroy()
+    serverYDoc.destroy()
+    clientYDoc.destroy()
+    seedYDoc.destroy()
+  }
+}, 30_000)

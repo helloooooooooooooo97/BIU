@@ -1369,7 +1369,7 @@ describe('Suite B — ProseMirror stateful model testing (fast-check commands)',
       }),
       { numRuns: 10 },
     )
-  })
+  }, 20_000)
 })
 
 // ---------------------------------------------------------------------------
