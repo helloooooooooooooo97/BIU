@@ -11,10 +11,12 @@
     "./record-views": "./src/record-views.ts",
     "./asset-ref": "./src/asset-ref.ts",
     "./editor-doc": "./src/editor-doc.ts",
-    "./editor-schema": "./src/editor-schema.ts"
+    "./editor-schema": "./src/editor-schema.ts",
+    "./yjs-wire": "./src/yjs-wire.ts"
   },
   "dependencies": {
-    "@tiptap/pm": "^3.30.5"
+    "@tiptap/pm": "^3.30.5",
+    "lib0": "^0.2.117"
   },
   "peerDependencies": {
     "cordis": "4.0.0-rc.8",

@@ -627,3 +627,538 @@ test('large doc mounts all blocks into ProseMirror single source of truth with z
   assert.equal(undoDepth(editor.state), 0)
 })
 
+test('collaborativeYjs=true boots 0 RTT from yjsSnapshot, syncs bidirectionally over multiplexed WS, and isolates sessions on path switch', async () => {
+  const { Editor } = await import('@tiptap/core')
+  const Y = await import('yjs')
+  const {
+    YJS_WIRE_MSG,
+    decodeYjsWireFrame,
+    encodeYjsWireFrame,
+    uint8ToBase64,
+  } = await import('@biu/type-file-system/yjs-wire')
+  const { recordEditorExtensions } = await import('./kit.ts')
+  const { getLivePageEditor } = await import('./editor-live-instance.ts')
+  const { resetYjsMultiplexClientsForTest } = await import('./yjs-multiplex-provider.ts')
+  const { resetYjsDraftStoreForTest } = await import('./yjs-idb-draft.ts')
+
+  type WireFrame = NonNullable<ReturnType<typeof decodeYjsWireFrame>>
+  const sockets: MockWs[] = []
+  class MockWs {
+    readyState = 0
+    binaryType = 'arraybuffer'
+    readonly url: string
+    readonly sentFrames: WireFrame[] = []
+    private readonly listeners = new Map<string, Set<(event: unknown) => void>>()
+    constructor(url: string) {
+      this.url = url
+      sockets.push(this)
+    }
+    addEventListener(type: string, listener: (event: unknown) => void) {
+      let set = this.listeners.get(type)
+      if (!set) {
+        set = new Set()
+        this.listeners.set(type, set)
+      }
+      set.add(listener)
+    }
+    removeEventListener(type: string, listener: (event: unknown) => void) {
+      this.listeners.get(type)?.delete(listener)
+    }
+    send(data: Uint8Array | ArrayBuffer) {
+      const bytes = data instanceof Uint8Array ? new Uint8Array(data) : new Uint8Array(data)
+      const frame = decodeYjsWireFrame(bytes)
+      if (frame) this.sentFrames.push(frame)
+    }
+    close() {
+      this.readyState = 3
+      this.emit('close', {})
+    }
+    open() {
+      this.readyState = 1
+      this.emit('open', {})
+    }
+    receiveFrame(frame: WireFrame) {
+      const bytes = encodeYjsWireFrame(frame)
+      this.emit('message', { data: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) })
+    }
+    private emit(type: string, event: unknown) {
+      for (const listener of [...(this.listeners.get(type) ?? [])]) {
+        listener(event)
+      }
+    }
+  }
+
+  const makeSnapshot = (html: string) => {
+    const doc = new Y.Doc()
+    const tmp = new Editor({ extensions: recordEditorExtensions({ collaboration: { document: doc } }) })
+    tmp.commands.setContent(html)
+    const update = Y.encodeStateAsUpdate(doc)
+    tmp.destroy()
+    return { doc, base64: uint8ToBase64(update) }
+  }
+
+  const prevWs = globalThis.WebSocket
+  ;(globalThis as unknown as { WebSocket: unknown }).WebSocket = MockWs
+  resetYjsMultiplexClientsForTest()
+  resetYjsDraftStoreForTest()
+
+  const seedA = makeSnapshot('<h1>零延迟首帧标题</h1><p>初始协同正文</p>')
+  const seedB = makeSnapshot('<p>第二篇协同文档</p>')
+  let changeCalls = 0
+
+  try {
+    const { container, rerender, unmount } = render(
+      <RecordEditor
+        path="/pages/collab-a"
+        record={{ id: 'collab-a', title: '协同文档 A' }}
+        field="notes"
+        spec={{ type: 'file', label: '正文', writable: true }}
+        value={null}
+        yjsSnapshot={seedA.base64}
+        collaborativeYjs
+        writable
+        onChange={() => {
+          changeCalls += 1
+        }}
+      />,
+    )
+
+    // 1. 0 RTT first-frame render BEFORE WebSocket even opens!
+    await waitFor(() => {
+      assert.equal(container.querySelector('h1')?.textContent?.trim(), '零延迟首帧标题')
+    })
+    assert.match(container.textContent ?? '', /初始协同正文/)
+    assert.equal(sockets.length, 1)
+    assert.equal(sockets[0]!.readyState, 0, 'rendered 0 RTT while WebSocket is still connecting')
+
+    // 2. Open WS & complete SUBSCRIBED handshake
+    const ws = sockets[0]!
+    ws.open()
+    const subA = ws.sentFrames.find((f) => f.type === YJS_WIRE_MSG.SUBSCRIBE && f.docPath === '/pages/collab-a')
+    assert.ok(subA)
+    ws.receiveFrame({
+      type: YJS_WIRE_MSG.SUBSCRIBED,
+      docPath: '/pages/collab-a',
+      writable: true,
+      headSeq: 1,
+      diffUpdate: new Uint8Array([0, 0]),
+      serverStateVector: Y.encodeStateVector(seedA.doc),
+    })
+
+    // 3. Remote update arrives via WS SYNC_UPDATE -> reflects immediately in DOM
+    const svBeforeRemote = Y.encodeStateVector(seedA.doc)
+    const remoteEditor = new Editor({ extensions: recordEditorExtensions({ collaboration: { document: seedA.doc } }) })
+    remoteEditor.commands.insertContentAt(remoteEditor.state.doc.content.size - 1, ' · 远端追加')
+    const remoteDelta = Y.encodeStateAsUpdate(seedA.doc, svBeforeRemote)
+    remoteEditor.destroy()
+
+    ws.receiveFrame({
+      type: YJS_WIRE_MSG.SYNC_UPDATE,
+      docPath: '/pages/collab-a',
+      update: remoteDelta,
+    })
+    await waitFor(() => {
+      assert.match(container.textContent ?? '', /远端追加/)
+    })
+
+    // 4. Local edit emits SYNC_UPDATE over WS and NEVER fires HTTP onChange
+    const liveA = getLivePageEditor()
+    assert.ok(liveA)
+    const sentBeforeLocal = ws.sentFrames.length
+    liveA.commands.insertContentAt(liveA.state.doc.content.size - 1, ' · 本地输入')
+    const localSyncFrames = ws.sentFrames
+      .slice(sentBeforeLocal)
+      .filter((f) => f.type === YJS_WIRE_MSG.SYNC_UPDATE && f.docPath === '/pages/collab-a')
+    assert.ok(localSyncFrames.length >= 1)
+    assert.equal(changeCalls, 0)
+
+    // 5. Switching path remounts CollaborativeYjsSession (strict isolation of Y.Doc & y-undo)
+    rerender(
+      <RecordEditor
+        path="/pages/collab-b"
+        record={{ id: 'collab-b', title: '协同文档 B' }}
+        field="notes"
+        spec={{ type: 'file', label: '正文', writable: true }}
+        value={null}
+        yjsSnapshot={seedB.base64}
+        collaborativeYjs
+        writable
+      />,
+    )
+    await waitFor(() => {
+      assert.match(container.textContent ?? '', /第二篇协同文档/)
+      assert.doesNotMatch(container.textContent ?? '', /零延迟首帧标题/)
+    })
+    assert.ok(ws.sentFrames.some((f) => f.type === YJS_WIRE_MSG.UNSUBSCRIBE && f.docPath === '/pages/collab-a'))
+    assert.ok(ws.sentFrames.some((f) => f.type === YJS_WIRE_MSG.SUBSCRIBE && f.docPath === '/pages/collab-b'))
+    const liveB = getLivePageEditor()
+    assert.ok(liveB && liveB !== liveA)
+
+    unmount()
+  } finally {
+    seedA.doc.destroy()
+    seedB.doc.destroy()
+    resetYjsMultiplexClientsForTest()
+    resetYjsDraftStoreForTest()
+    ;(globalThis as unknown as { WebSocket: unknown }).WebSocket = prevWs
+  }
+})
+
+test('collaborativeYjs switches to read-only with non-destructive copyable banner on PERMISSION_ERROR(revoked)', async () => {
+  const { Editor } = await import('@tiptap/core')
+  const Y = await import('yjs')
+  const {
+    YJS_WIRE_MSG,
+    decodeYjsWireFrame,
+    encodeYjsWireFrame,
+    uint8ToBase64,
+  } = await import('@biu/type-file-system/yjs-wire')
+  const { recordEditorExtensions } = await import('./kit.ts')
+  const { getLivePageEditor } = await import('./editor-live-instance.ts')
+  const { resetYjsMultiplexClientsForTest } = await import('./yjs-multiplex-provider.ts')
+  const { resetYjsDraftStoreForTest } = await import('./yjs-idb-draft.ts')
+
+  type WireFrame = NonNullable<ReturnType<typeof decodeYjsWireFrame>>
+  const sockets: MockWs[] = []
+  class MockWs {
+    readyState = 0
+    binaryType = 'arraybuffer'
+    private readonly listeners = new Map<string, Set<(event: unknown) => void>>()
+    constructor() {
+      sockets.push(this)
+    }
+    addEventListener(type: string, listener: (event: unknown) => void) {
+      let set = this.listeners.get(type)
+      if (!set) {
+        set = new Set()
+        this.listeners.set(type, set)
+      }
+      set.add(listener)
+    }
+    removeEventListener(type: string, listener: (event: unknown) => void) {
+      this.listeners.get(type)?.delete(listener)
+    }
+    send(_data: Uint8Array | ArrayBuffer) {}
+    close() {
+      this.readyState = 3
+    }
+    open() {
+      this.readyState = 1
+      for (const l of [...(this.listeners.get('open') ?? [])]) l({})
+    }
+    receiveFrame(frame: WireFrame) {
+      const bytes = encodeYjsWireFrame(frame)
+      const data = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
+      for (const l of [...(this.listeners.get('message') ?? [])]) l({ data })
+    }
+  }
+
+  const seedDoc = new Y.Doc()
+  const tmp = new Editor({ extensions: recordEditorExtensions({ collaboration: { document: seedDoc } }) })
+  tmp.commands.setContent('<p>重要草稿原文</p>')
+  const snapshotBase64 = uint8ToBase64(Y.encodeStateAsUpdate(seedDoc))
+  tmp.destroy()
+
+  let copied = ''
+  const prevClipboard = navigator.clipboard
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: {
+      writeText: async (text: string) => {
+        copied = text
+      },
+    },
+  })
+
+  const prevWs = globalThis.WebSocket
+  ;(globalThis as unknown as { WebSocket: unknown }).WebSocket = MockWs
+  resetYjsMultiplexClientsForTest()
+  resetYjsDraftStoreForTest()
+
+  try {
+    const { container, unmount } = render(
+      <RecordEditor
+        path="/pages/collab-revoke"
+        record={{ id: 'collab-revoke', title: '权限测试' }}
+        field="notes"
+        spec={{ type: 'file', label: '正文', writable: true }}
+        value={null}
+        yjsSnapshot={snapshotBase64}
+        collaborativeYjs
+        writable
+      />,
+    )
+
+    await waitFor(() => {
+      assert.match(container.textContent ?? '', /重要草稿原文/)
+    })
+    const ws = sockets[0]!
+    ws.open()
+    ws.receiveFrame({
+      type: YJS_WIRE_MSG.SUBSCRIBED,
+      docPath: '/pages/collab-revoke',
+      writable: true,
+      headSeq: 1,
+      diffUpdate: new Uint8Array([0, 0]),
+      serverStateVector: Y.encodeStateVector(seedDoc),
+    })
+
+    // User makes a local edit before access is revoked
+    const editor = getLivePageEditor()!
+    editor.commands.insertContentAt(editor.state.doc.content.size - 1, '（本地珍贵修改）')
+    assert.equal(editor.isEditable, true)
+
+    // Server revokes access
+    ws.receiveFrame({
+      type: YJS_WIRE_MSG.PERMISSION_ERROR,
+      docPath: '/pages/collab-revoke',
+      code: 'revoked',
+      message: 'Access revoked',
+    })
+
+    await waitFor(() => {
+      const banner = container.querySelector('[data-testid="page-editor-collab-banner"]')
+      assert.ok(banner)
+      assert.equal(banner.getAttribute('data-collab-status'), 'revoked')
+    })
+
+    // Editor becomes read-only while preserving local edited content non-destructively
+    assert.equal(editor.isEditable, false)
+    assert.equal(container.querySelector('[data-testid="page-editor"]')?.getAttribute('contenteditable'), 'false')
+    assert.match(container.textContent ?? '', /重要草稿原文（本地珍贵修改）/)
+
+    // User can copy preserved Markdown from the banner
+    fireEvent.click(container.querySelector('[data-testid="page-editor-collab-copy"]')!)
+    await waitFor(() => {
+      assert.match(copied, /重要草稿原文（本地珍贵修改）/)
+    })
+
+    unmount()
+  } finally {
+    seedDoc.destroy()
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: prevClipboard })
+    resetYjsMultiplexClientsForTest()
+    resetYjsDraftStoreForTest()
+    ;(globalThis as unknown as { WebSocket: unknown }).WebSocket = prevWs
+  }
+})
+
+test('Cmd+K inline edit refuses silent overwrite when modifiedRemotely is true and surfaces confirmation banner', async () => {
+  const { Editor } = await import('@tiptap/core')
+  const Y = await import('yjs')
+  const {
+    YJS_WIRE_MSG,
+    encodeYjsWireFrame,
+    uint8ToBase64,
+  } = await import('@biu/type-file-system/yjs-wire')
+  const { recordEditorExtensions } = await import('./kit.ts')
+  const { getLivePageEditor } = await import('./editor-live-instance.ts')
+  const { getInlineEditDiffRange } = await import('./inline-edit-diff-plugin.ts')
+  const { resetYjsMultiplexClientsForTest } = await import('./yjs-multiplex-provider.ts')
+  const { resetYjsDraftStoreForTest } = await import('./yjs-idb-draft.ts')
+
+  const sockets: MockWs[] = []
+  class MockWs {
+    readyState = 0
+    binaryType = 'arraybuffer'
+    private readonly listeners = new Map<string, Set<(event: unknown) => void>>()
+    constructor() {
+      sockets.push(this)
+    }
+    addEventListener(type: string, listener: (event: unknown) => void) {
+      let set = this.listeners.get(type)
+      if (!set) {
+        set = new Set()
+        this.listeners.set(type, set)
+      }
+      set.add(listener)
+    }
+    removeEventListener(type: string, listener: (event: unknown) => void) {
+      this.listeners.get(type)?.delete(listener)
+    }
+    send() {}
+    close() {
+      this.readyState = 3
+    }
+    open() {
+      this.readyState = 1
+      for (const l of [...(this.listeners.get('open') ?? [])]) l({})
+    }
+    receiveFrame(frame: Parameters<typeof encodeYjsWireFrame>[0]) {
+      const bytes = encodeYjsWireFrame(frame)
+      const data = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
+      for (const l of [...(this.listeners.get('message') ?? [])]) l({ data })
+    }
+  }
+
+  const seedDoc = new Y.Doc()
+  const tmp = new Editor({ extensions: recordEditorExtensions({ collaboration: { document: seedDoc } }) })
+  tmp.commands.setContent('<p>前置文本。需要润色的原句。后置文本。</p>')
+  const snapshotBase64 = uint8ToBase64(Y.encodeStateAsUpdate(seedDoc))
+  tmp.destroy()
+
+  const prevWs = globalThis.WebSocket
+  const prevFetch = globalThis.fetch
+  const prevRangeGetClientRects = Range.prototype.getClientRects
+  const prevRangeGetBoundingClientRect = Range.prototype.getBoundingClientRect
+  const emptyRect = {
+    x: 0,
+    y: 0,
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    width: 0,
+    height: 0,
+    toJSON: () => ({}),
+  } as DOMRect
+  Range.prototype.getClientRects = (() =>
+    ({
+      length: 0,
+      item: () => null,
+      [Symbol.iterator]: function* () {},
+    }) as unknown as DOMRectList)
+  Range.prototype.getBoundingClientRect = () => emptyRect
+  ;(globalThis as unknown as { WebSocket: unknown }).WebSocket = MockWs
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.includes('/api/editor/inline-edit')) {
+      return new Response(JSON.stringify({ ok: true, text: 'AI 提议替换句。' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+    return new Response(JSON.stringify({}), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  }) as typeof fetch
+
+  resetYjsMultiplexClientsForTest()
+  resetYjsDraftStoreForTest()
+
+  try {
+    const { container, unmount } = render(
+      <RecordEditor
+        path="/pages/collab-cmdk"
+        record={{ id: 'collab-cmdk', title: 'Cmd+K 冲突保护' }}
+        field="notes"
+        spec={{ type: 'file', label: '正文', writable: true }}
+        value={null}
+        yjsSnapshot={snapshotBase64}
+        collaborativeYjs
+        writable
+      />,
+    )
+
+    await waitFor(() => {
+      assert.match(container.textContent ?? '', /需要润色的原句/)
+    })
+    const ws = sockets[0]!
+    ws.open()
+    ws.receiveFrame({
+      type: YJS_WIRE_MSG.SUBSCRIBED,
+      docPath: '/pages/collab-cmdk',
+      writable: true,
+      headSeq: 1,
+      diffUpdate: new Uint8Array([0, 0]),
+      serverStateVector: Y.encodeStateVector(seedDoc),
+    })
+
+    const editor = getLivePageEditor()!
+    const from = 1 + '前置文本。'.length
+    const to = from + '需要润色的原句。'.length
+    editor.commands.setTextSelection({ from, to })
+
+    // Open Cmd+K inline edit popover
+    const host = container.querySelector('.page-editor')!
+    fireEvent.keyDown(host, { key: 'k', metaKey: true })
+
+    await waitFor(() => {
+      assert.ok(document.querySelector('[data-testid="editor-inline-edit"]'))
+    })
+
+    // Submit prompt -> enters review phase with Accept button
+    const input = document.querySelector<HTMLInputElement>('.editor-inline-edit-input')!
+    fireEvent.change(input, { target: { value: '润色一下' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    await waitFor(() => {
+      assert.ok(document.querySelector('[data-testid="editor-inline-edit-accept"]'))
+    })
+
+    // Remote collaborator edits INSIDE the selected range during review!
+    const svBeforeRemote = Y.encodeStateVector(seedDoc)
+    const remoteEditor = new Editor({ extensions: recordEditorExtensions({ collaboration: { document: seedDoc } }) })
+    remoteEditor.commands.insertContentAt(from + 2, '【协作者插入】')
+    const remoteDelta = Y.encodeStateAsUpdate(seedDoc, svBeforeRemote)
+    remoteEditor.destroy()
+
+    ws.receiveFrame({
+      type: YJS_WIRE_MSG.SYNC_UPDATE,
+      docPath: '/pages/collab-cmdk',
+      update: remoteDelta,
+    })
+
+    await waitFor(() => {
+      assert.equal(getInlineEditDiffRange(editor)?.modifiedRemotely, true)
+    })
+
+    // Clicking Accept MUST refuse silent overwrite and render confirmation banner!
+    fireEvent.click(document.querySelector('[data-testid="editor-inline-edit-accept"]')!)
+
+    await waitFor(() => {
+      assert.ok(container.querySelector('[data-testid="page-editor-inline-conflict"]'))
+    })
+    assert.match(editor.getText(), /【协作者插入】/, 'remote collaborator edit must not be silently overwritten')
+    assert.doesNotMatch(editor.getText(), /AI 提议替换句/)
+
+    // Clicking Discard keeps the remote edit intact and clears the banner
+    fireEvent.click(container.querySelector('[data-testid="page-editor-inline-conflict-discard"]')!)
+    await waitFor(() => {
+      assert.equal(container.querySelector('[data-testid="page-editor-inline-conflict"]'), null)
+    })
+    assert.match(editor.getText(), /【协作者插入】/)
+
+    unmount()
+  } finally {
+    seedDoc.destroy()
+    Range.prototype.getClientRects = prevRangeGetClientRects
+    Range.prototype.getBoundingClientRect = prevRangeGetBoundingClientRect
+    globalThis.fetch = prevFetch
+    resetYjsMultiplexClientsForTest()
+    resetYjsDraftStoreForTest()
+    ;(globalThis as unknown as { WebSocket: unknown }).WebSocket = prevWs
+  }
+})
+
+test('collaborativeYjs=false or omitted uses ControlledLocalSession with zero WebSocket connections', async () => {
+  let wsConstructed = 0
+  const prevWs = globalThis.WebSocket
+  ;(globalThis as unknown as { WebSocket: unknown }).WebSocket = class {
+    constructor() {
+      wsConstructed += 1
+    }
+  }
+  try {
+    const { container } = render(
+      <RecordEditor
+        path="/pages/local-only"
+        record={{ id: 'local-only', title: '受控模式' }}
+        field="notes"
+        spec={{ type: 'file', label: '正文', writable: true }}
+        value="受控本地正文"
+        collaborativeYjs={false}
+        writable
+      />,
+    )
+    await waitFor(() => {
+      assert.match(container.textContent ?? '', /受控本地正文/)
+    })
+    assert.equal(wsConstructed, 0)
+  } finally {
+    ;(globalThis as unknown as { WebSocket: unknown }).WebSocket = prevWs
+  }
+})
+
+

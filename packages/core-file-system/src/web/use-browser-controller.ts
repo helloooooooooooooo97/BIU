@@ -237,6 +237,7 @@ export function useBrowserController(props: CollectionBrowserProps, dom: Browser
 
   const detailState = useBrowserDetailState<OriginViewNav>(routeRecordId)
   const [detailDoc, setDetailDoc] = useState<EditorDoc | null>(null)
+  const [detailYjsSnapshot, setDetailYjsSnapshot] = useState<string | null>(null)
   const [detailConflict, setDetailConflict] = useState<EditorContentConflictState | null>(null)
   const detailConflictRef = useRef<EditorContentConflictState | null>(null)
   const actingRef = useRef(false)
@@ -558,6 +559,7 @@ export function useBrowserController(props: CollectionBrowserProps, dom: Browser
     setDetailRow: detailState.setDetailRow,
     setDetailBody: detailState.setDetailBody,
     setDetailDoc,
+    setDetailYjsSnapshot,
     setDetailConflict,
     setDetailBodyStatus: detailState.setDetailBodyStatus,
     setDetailBodyError: detailState.setDetailBodyError,
@@ -906,7 +908,7 @@ export function useBrowserController(props: CollectionBrowserProps, dom: Browser
     detailState,
     detailLoader,
     dataActions,
-    { setDetailDoc, setDetailConflict, setCellPop },
+    { setDetailDoc, setDetailYjsSnapshot, setDetailConflict, setCellPop },
   )
   const detailCtrl = useBrowserDetailController({
     ...detailCtrlNonRef,
@@ -1154,6 +1156,7 @@ export function useBrowserController(props: CollectionBrowserProps, dom: Browser
       setCellPop,
       cellAnchorEl,
       detailDoc,
+      detailYjsSnapshot,
       detailConflict,
       actingKey,
       tableIcons,

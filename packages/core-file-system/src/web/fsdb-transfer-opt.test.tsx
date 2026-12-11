@@ -212,7 +212,7 @@ test('prefetchRecordNow sends includeBody=0 and synthesizes fallback value when 
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input)
     urls.push(url)
-    if (url.includes('/api/db/content?')) return jsonResponse({ doc, version: 7 })
+    if (url.includes('/api/db/content?')) return jsonResponse({ doc, version: 7, yjsSnapshot: 'AQIDBA==' })
     if (url.includes('/api/db/read?')) return jsonResponse({ value: { id: 'p9', title: 'Warm Page' } })
     return jsonResponse({})
   }) as typeof fetch
@@ -221,10 +221,11 @@ test('prefetchRecordNow sends includeBody=0 and synthesizes fallback value when 
     await waitFor(() => {
       assert.ok(peekPrefetchedContent('/pages/p9'))
     })
-    assert.ok(urls.some((u) => u.includes('/api/db/content?path=%2Fpages%2Fp9&includeBody=0')))
+    assert.ok(urls.some((u) => u.includes('/api/db/content?path=%2Fpages%2Fp9&includeBody=0&includeYjs=1')))
     const cached = peekPrefetchedContent('/pages/p9')!
     assert.equal(cached.version, 7)
     assert.deepEqual(cached.doc, doc)
+    assert.equal(cached.yjsSnapshot, 'AQIDBA==')
     assert.equal(cached.value, 'Prefetched body')
   } finally {
     globalThis.fetch = original
@@ -238,7 +239,7 @@ test('opening a hover-prefetched record reuses fresh cache without firing redund
     content: [{ type: 'paragraph', attrs: { blockId: 'b1' }, content: [{ type: 'text', text: 'Instant body' }] }],
   }
   rememberPrefetchedRecord('/pages/p1', { id: 'p1', title: 'Instant Page' })
-  rememberPrefetchedContent('/pages/p1', { doc, version: 2 })
+  rememberPrefetchedContent('/pages/p1', { doc, yjsSnapshot: 'U05BUA==', version: 2 })
 
   const original = globalThis.fetch
   globalThis.fetch = (async (input: RequestInfo | URL) => {
@@ -267,8 +268,16 @@ test('opening a hover-prefetched record reuses fresh cache without firing redund
         routeRecordId="p1"
         tables={[{ id: 'pages', path: '/pages', kind: 'collection', label: '页面', view: { moduleId: 'pages', route: '/pages', title: '页面' } }]}
         chrome={{
-          Content: ({ value, status }) =>
-            status === 'ready' ? <div data-testid="instant-editor">{String(value ?? '')}</div> : null,
+          Content: ({ value, status, yjsSnapshot, collaborativeYjs }) =>
+            status === 'ready' ? (
+              <div
+                data-testid="instant-editor"
+                data-yjs-snapshot={yjsSnapshot ?? ''}
+                data-collab-yjs={String(Boolean(collaborativeYjs))}
+              >
+                {String(value ?? '')}
+              </div>
+            ) : null,
         }}
       />,
     )
@@ -276,6 +285,8 @@ test('opening a hover-prefetched record reuses fresh cache without firing redund
       () => {
         const el = document.querySelector('[data-testid="instant-editor"]')
         assert.equal(el?.textContent, 'Instant body')
+        assert.equal(el?.getAttribute('data-yjs-snapshot'), 'U05BUA==')
+        assert.equal(el?.getAttribute('data-collab-yjs'), 'true')
       },
       { timeout: 5000 },
     )

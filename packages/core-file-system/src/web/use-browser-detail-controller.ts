@@ -107,6 +107,7 @@ export interface UseBrowserDetailControllerOptions {
   setOriginNav: Dispatch<SetStateAction<OriginViewNav | null>>
   setDetailBody: Dispatch<SetStateAction<unknown>>
   setDetailDoc: Dispatch<SetStateAction<EditorDoc | null>>
+  setDetailYjsSnapshot?: Dispatch<SetStateAction<string | null>>
   setDetailConflict: Dispatch<SetStateAction<EditorContentConflictState | null>>
   setDetailBodyStatus: Dispatch<SetStateAction<'loading' | 'ready' | 'failed'>>
   setDetailBodyError: Dispatch<SetStateAction<string>>
@@ -179,6 +180,7 @@ export function useBrowserDetailController(opts: UseBrowserDetailControllerOptio
     setOriginNav,
     setDetailBody,
     setDetailDoc,
+    setDetailYjsSnapshot,
     setDetailConflict,
     setDetailBodyStatus,
     setDetailBodyError,
@@ -645,6 +647,7 @@ export function useBrowserDetailController(opts: UseBrowserDetailControllerOptio
       bumpContentGen()
       setDetailBody(null)
       setDetailDoc(null)
+      setDetailYjsSnapshot?.(null)
       setDetailConflict(null)
       setDetailBodyStatus('ready')
       setDetailBodyError('')
@@ -663,6 +666,7 @@ export function useBrowserDetailController(opts: UseBrowserDetailControllerOptio
       }
       setDetailBody(warm.value)
       setDetailDoc(warm.doc)
+      setDetailYjsSnapshot?.(warm.yjsSnapshot ?? null)
       setDetailConflict(null)
       setDetailBodyStatus('ready')
       setDetailBodyError('')
@@ -670,6 +674,7 @@ export function useBrowserDetailController(opts: UseBrowserDetailControllerOptio
     }
     setDetailBody(null)
     setDetailDoc(null)
+    setDetailYjsSnapshot?.(null)
     setDetailConflict(null)
     setDetailBodyStatus('loading')
     setDetailBodyError('')
@@ -685,6 +690,7 @@ export function useBrowserDetailController(opts: UseBrowserDetailControllerOptio
       }
       setDetailBody((prev: unknown) => (prev !== null ? prev : idbContent.value))
       setDetailDoc((prev) => (prev !== null ? prev : idbContent.doc))
+      setDetailYjsSnapshot?.((prev) => (prev !== null ? prev : (idbContent.yjsSnapshot ?? null)))
       setDetailBodyStatus((prev) => (prev === 'loading' ? 'ready' : prev))
     })
     pullDetailBody({ fresh: false })
@@ -707,6 +713,7 @@ export function useBrowserDetailController(opts: UseBrowserDetailControllerOptio
     setDetailBodyStatus,
     setDetailConflict,
     setDetailDoc,
+    setDetailYjsSnapshot,
     sourceRecordPath,
   ])
 

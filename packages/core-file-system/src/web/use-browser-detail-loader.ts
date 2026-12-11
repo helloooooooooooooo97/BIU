@@ -22,6 +22,7 @@ export interface UseBrowserDetailLoaderOptions {
   setDetailRow: Dispatch<SetStateAction<DbRecord | null>>
   setDetailBody: Dispatch<SetStateAction<unknown>>
   setDetailDoc: Dispatch<SetStateAction<EditorDoc | null>>
+  setDetailYjsSnapshot?: Dispatch<SetStateAction<string | null>>
   setDetailConflict: Dispatch<SetStateAction<EditorContentConflictState | null>>
   setDetailBodyStatus: Dispatch<SetStateAction<'loading' | 'ready' | 'failed'>>
   setDetailBodyError: Dispatch<SetStateAction<string>>
@@ -40,6 +41,7 @@ export function useBrowserDetailLoader(opts: UseBrowserDetailLoaderOptions) {
     setDetailRow,
     setDetailBody,
     setDetailDoc,
+    setDetailYjsSnapshot,
     setDetailConflict,
     setDetailBodyStatus,
     setDetailBodyError,
@@ -105,6 +107,7 @@ export function useBrowserDetailLoader(opts: UseBrowserDetailLoaderOptions) {
     if (!id) {
       setDetailBody(null)
       setDetailDoc(null)
+      setDetailYjsSnapshot?.(null)
       setDetailConflict(null)
       setDetailBodyStatus('ready')
       setDetailBodyError('')
@@ -114,18 +117,25 @@ export function useBrowserDetailLoader(opts: UseBrowserDetailLoaderOptions) {
     const gen = ++contentGen.current
     const controller = new AbortController()
     bodyAbortRef.current = controller
-    void readJson<{ value?: unknown; doc?: unknown; version?: number }>(
-      `/api/db/content?path=${encodeURIComponent(path)}&includeBody=0`,
+    void readJson<{ value?: unknown; doc?: unknown; yjsSnapshot?: string | null; version?: number }>(
+      `/api/db/content?path=${encodeURIComponent(path)}&includeBody=0&includeYjs=1`,
       { signal: controller.signal },
       { fresh: pullOpts?.fresh !== false },
     )
       .then((data) => {
         if (controller.signal.aborted || gen !== contentGen.current || contentWriteQueueRef.current!.hasPending(path)) return
         const parsedDoc = isEditorDoc(data.doc) ? data.doc : null
+        const resolvedYjsSnapshot =
+          typeof data.yjsSnapshot === 'string' && data.yjsSnapshot.length > 0 ? data.yjsSnapshot : null
         // Defer fallback markdown generation until actually needed for write/export/source mode;
         // RecordEditor hydrates directly from `parsedDoc` AST without touching `value`.
         const resolvedValue = data.value !== undefined ? data.value : null
-        rememberPrefetchedContent(path, { ...data, value: resolvedValue, doc: parsedDoc })
+        rememberPrefetchedContent(path, {
+          ...data,
+          value: resolvedValue,
+          doc: parsedDoc,
+          yjsSnapshot: resolvedYjsSnapshot,
+        })
         if (Number.isInteger(data.version)) {
           contentVersions.current.set(path, data.version!)
           if (parsedDoc) contentBaseDocs.current.set(path, parsedDoc)
@@ -136,6 +146,7 @@ export function useBrowserDetailLoader(opts: UseBrowserDetailLoaderOptions) {
         }
         setDetailBody(resolvedValue)
         setDetailDoc(parsedDoc)
+        setDetailYjsSnapshot?.(resolvedYjsSnapshot)
         setDetailConflict(null)
         setDetailBodyStatus('ready')
         setDetailBodyError('')
@@ -144,6 +155,7 @@ export function useBrowserDetailLoader(opts: UseBrowserDetailLoaderOptions) {
         if (isAbortError(error) || controller.signal.aborted || gen !== contentGen.current) return
         setDetailBody(null)
         setDetailDoc(null)
+        setDetailYjsSnapshot?.(null)
         setDetailBodyStatus('failed')
         setDetailBodyError(error instanceof Error ? error.message : fsT('mutation.bodyLoadFailed'))
       })
@@ -158,6 +170,7 @@ export function useBrowserDetailLoader(opts: UseBrowserDetailLoaderOptions) {
     setDetailBodyStatus,
     setDetailConflict,
     setDetailDoc,
+    setDetailYjsSnapshot,
     sourceRecordPath,
   ])
 

@@ -15,6 +15,7 @@ export type PrefetchedRecordEntry = {
 export type PrefetchedContentEntry = {
   value: unknown
   doc: EditorDoc | null
+  yjsSnapshot?: string | null
   version?: number
   fetchedAt: number
 }
@@ -62,16 +63,19 @@ export function rememberPrefetchedRecord(path: string, row: DbRecord) {
 
 export function rememberPrefetchedContent(
   path: string,
-  payload: { value?: unknown; doc?: unknown; version?: number },
+  payload: { value?: unknown; doc?: unknown; yjsSnapshot?: string | null; version?: number },
 ) {
   const key = normalizeRecordPath(path)
   if (!key) return
   const parsedDoc = isEditorDoc(payload.doc) ? payload.doc : null
   const resolvedValue =
     payload.value !== undefined ? payload.value : parsedDoc ? serializeDocFallbackMarkdown(parsedDoc) : null
+  const yjsSnapshot =
+    typeof payload.yjsSnapshot === 'string' && payload.yjsSnapshot.length > 0 ? payload.yjsSnapshot : null
   const entry: PrefetchedContentEntry = {
     value: resolvedValue,
     doc: parsedDoc,
+    ...(yjsSnapshot ? { yjsSnapshot } : {}),
     ...(Number.isInteger(payload.version) ? { version: payload.version } : {}),
     fetchedAt: Date.now(),
   }
@@ -79,6 +83,7 @@ export function rememberPrefetchedContent(
   idbPut('content', key, {
     value: entry.value,
     doc: entry.doc,
+    ...(entry.yjsSnapshot ? { yjsSnapshot: entry.yjsSnapshot } : {}),
     ...(entry.version !== undefined ? { version: entry.version } : {}),
   })
 }
@@ -103,14 +108,20 @@ export async function hydrateContentFromIdb(path: string): Promise<PrefetchedCon
   if (!key) return null
   const mem = peekPrefetchedContent(key)
   if (mem) return mem
-  const raw = await idbGet<{ value?: unknown; doc?: unknown; version?: number }>('content', key)
+  const raw = await idbGet<{ value?: unknown; doc?: unknown; yjsSnapshot?: string | null; version?: number }>(
+    'content',
+    key,
+  )
   if (!raw) return null
   const parsedDoc = isEditorDoc(raw.doc) ? raw.doc : null
   const resolvedValue =
     raw.value !== undefined ? raw.value : parsedDoc ? serializeDocFallbackMarkdown(parsedDoc) : null
+  const yjsSnapshot =
+    typeof raw.yjsSnapshot === 'string' && raw.yjsSnapshot.length > 0 ? raw.yjsSnapshot : null
   const entry: PrefetchedContentEntry = {
     value: resolvedValue,
     doc: parsedDoc,
+    ...(yjsSnapshot ? { yjsSnapshot } : {}),
     ...(Number.isInteger(raw.version) ? { version: raw.version } : {}),
     // IDB entries are optimistic warm-paint snapshots, not network-fresh prefetches.
     fetchedAt: 0,
@@ -259,8 +270,8 @@ export function prefetchRecordNow(
     const bodyHit = contentCache.get(key)
     if (!bodyHit || !isFresh(bodyHit.fetchedAt)) {
       void inflightContent.run(key, () =>
-        readJson<{ value?: unknown; doc?: unknown; version?: number }>(
-          `/api/db/content?path=${encodeURIComponent(key)}&includeBody=0`,
+        readJson<{ value?: unknown; doc?: unknown; yjsSnapshot?: string | null; version?: number }>(
+          `/api/db/content?path=${encodeURIComponent(key)}&includeBody=0&includeYjs=1`,
         )
           .then((data) => {
             if (cacheGen !== startGen) return null

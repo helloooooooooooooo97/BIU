@@ -80,6 +80,8 @@ export type BrowserRecordStageProps = {
   draft: Record<string, string>
   detailBody: unknown
   detailDoc?: EditorDoc | null
+  detailYjsSnapshot?: string | null
+  collaborativeYjs?: boolean
   detailConflict?: EditorContentConflictState | null
   onResolveConflict?: (strategy: 'keep-local' | 'take-remote' | 'apply-merged') => void
   detailBodyStatus: 'loading' | 'failed' | 'ready'
@@ -177,6 +179,8 @@ export const BrowserRecordStage = memo(function BrowserRecordStage(props: Browse
     draft,
     detailBody,
     detailDoc,
+    detailYjsSnapshot,
+    collaborativeYjs,
     detailConflict,
     onResolveConflict,
     detailBodyStatus,
@@ -347,6 +351,8 @@ export const BrowserRecordStage = memo(function BrowserRecordStage(props: Browse
         draft={draft}
         detailBody={detailBody}
         detailDoc={detailDoc}
+        detailYjsSnapshot={detailYjsSnapshot}
+        collaborativeYjs={collaborativeYjs}
         detailConflict={detailConflict}
         onResolveConflict={onResolveConflict}
         detailBodyStatus={detailBodyStatus}

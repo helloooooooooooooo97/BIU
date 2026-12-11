@@ -637,6 +637,7 @@ export function buildDetailCtrlNonRef(
     setOriginNav: detailState.setOriginNav,
     setDetailBody: detailState.setDetailBody,
     setDetailDoc: setters.setDetailDoc,
+    setDetailYjsSnapshot: setters.setDetailYjsSnapshot,
     setDetailConflict: setters.setDetailConflict,
     setDetailBodyStatus: detailState.setDetailBodyStatus,
     setDetailBodyError: detailState.setDetailBodyError,
@@ -870,6 +871,7 @@ export function assembleControllerState<
     setCellPop: any
     cellAnchorEl: HTMLElement | null
     detailDoc: any
+    detailYjsSnapshot: string | null
     detailConflict: any
     actingKey: { rowId: string; actionId: string } | null
     tableIcons: any
@@ -945,6 +947,7 @@ export function assembleControllerState<
     setDetailRow: detailState.setDetailRow,
     detailBody: detailState.detailBody,
     detailDoc: core.detailDoc,
+    detailYjsSnapshot: core.detailYjsSnapshot,
     detailConflict: core.detailConflict,
     detailBodyStatus: detailState.detailBodyStatus,
     detailBodyError: detailState.detailBodyError,

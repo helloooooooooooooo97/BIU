@@ -463,13 +463,24 @@ export function buildRecordStageNonRefProps(
   held: ComponentProps<typeof BrowserRecordStage>['held'],
   renderers: BrowserPaintRenderers,
 ): Omit<ComponentProps<typeof BrowserRecordStage>, RefKeys<ComponentProps<typeof BrowserRecordStage>>> {
-  const { collectionPath, title, chrome, onOpenRecord, onCloseRecord, inspectorPaneId, routeRecordId, routeViewId, crumbFromData } = props
+  const { collectionPath, title, chrome, staticSource, onOpenRecord, onCloseRecord, inspectorPaneId, routeRecordId, routeViewId, crumbFromData } = props
   const detachedRecord = Boolean(routeRecordId && !routeViewId) || Boolean(crumbFromData)
   const fullDetailLoaded = Boolean(s.detailRow && s.detailRow.id === s.detailCtrl.detailId)
   const externalViewEligible =
     !detachedRecord &&
     Boolean(s.activeView) &&
     (!fullDetailLoaded || recordMatchesExternalView(s.detailRow, s.activeView, s.tableModel.schema, s.shellChrome.tagCatalog))
+  const detailPath = s.detailCtrl.selected
+    ? s.isDataOverview && s.detailCtrl.selected.tablePath && s.detailCtrl.selected.sourceId
+      ? `${String(s.detailCtrl.selected.tablePath)}/${String(s.detailCtrl.selected.sourceId)}`
+      : collectionPath
+        ? `${collectionPath}/${s.detailCtrl.selected.id}`
+        : ''
+    : ''
+  const bodyKey = s.tableModel.bodyKey
+  const collaborativeYjs = Boolean(
+    bodyKey && s.tableModel.schema?.fields[bodyKey]?.type === 'file' && !staticSource && detailPath,
+  )
   return {
     detailId: s.detailCtrl.detailId,
     detailAccessDenied: s.detailCtrl.detailAccessDenied,
@@ -530,6 +541,8 @@ export function buildRecordStageNonRefProps(
     draft: s.draft,
     detailBody: s.detailBody,
     detailDoc: s.detailDoc,
+    detailYjsSnapshot: s.detailYjsSnapshot,
+    collaborativeYjs,
     detailConflict: s.detailConflict,
     onResolveConflict: s.mutations.resolveContentConflict,
     detailBodyStatus: s.detailBodyStatus,
