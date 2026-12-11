@@ -397,7 +397,7 @@ function pickCollabCursorColor(seed: string): string {
 
 function resolveCollabAwarenessUser(profile: WorkspaceProfile, clientId: number): { name: string; color: string } {
   const name = profile.name.trim() || profile.fallbackName?.trim() || '协作者'
-  const colorSeed = `${profile.accountId?.trim() || name}:${clientId}`
+  const colorSeed = profile.accountId?.trim() || name || `client:${clientId}`
   return {
     name,
     color: pickCollabCursorColor(colorSeed),
