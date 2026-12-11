@@ -948,4 +948,56 @@ describe('WorkspaceTransport direct cloud routing', () => {
     assert.equal(img.getAttribute('src'), 'https://cdn.other.example/avatar.png')
     assert.equal(img.getAttribute('data-biu-asset-src'), null)
   })
+
+  it('mints same-origin wsTicket when local/online mode has a persisted account Bearer token (Safari HTTP localhost)', async () => {
+    resetWorkspaceEndpoint()
+    const prevFetch = globalThis.fetch
+    const prevWindow = (globalThis as { window?: unknown }).window
+    const memLocal = new Map<string, string>([
+      ['biu.account.token', 'tok_safari_online'],
+      ['biu.workspaceId', 'ws_cloud_shared'],
+    ])
+    const storageStub = (m: Map<string, string>) => ({
+      getItem: (k: string) => m.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        m.set(k, v)
+      },
+      removeItem: (k: string) => {
+        m.delete(k)
+      },
+    })
+    ;(globalThis as { window?: unknown }).window = {
+      location: { protocol: 'http:', host: 'localhost:3141', origin: 'http://localhost:3141' },
+      localStorage: storageStub(memLocal),
+      sessionStorage: storageStub(new Map()),
+    }
+    const calls: Array<{ url: string; auth: string | null; ws: string | null }> = []
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = new Headers(init?.headers)
+      calls.push({
+        url: String(input),
+        auth: headers.get('authorization'),
+        ws: headers.get('x-biu-workspace-id'),
+      })
+      return new Response(JSON.stringify({ ticket: 'wst_same_origin_safari' }), { status: 200 })
+    }) as typeof globalThis.fetch
+
+    try {
+      const wsUrl = await resolveWorkspaceWsUrl('/ws/yjs', { sameOriginTicket: true })
+      assert.equal(
+        wsUrl,
+        'ws://localhost:3141/ws/yjs?workspaceId=ws_cloud_shared&wsTicket=wst_same_origin_safari',
+      )
+      assert.deepEqual(calls, [
+        {
+          url: '/api/ws-ticket',
+          auth: 'Bearer tok_safari_online',
+          ws: 'ws_cloud_shared',
+        },
+      ])
+    } finally {
+      globalThis.fetch = prevFetch
+      ;(globalThis as { window?: unknown }).window = prevWindow
+    }
+  })
 })

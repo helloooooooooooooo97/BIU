@@ -313,10 +313,15 @@ export class BiuYjsDocSession {
         }
 
         let missingOnServer: Uint8Array | null = null
-        try {
-          missingOnServer = Y.encodeStateAsUpdate(this.ydoc, frame.serverStateVector)
-        } catch {
-          missingOnServer = null
+        // Only compute and upload a local diff when this client actually has local edits
+        // or a replayed IndexedDB draft; otherwise `Y.encodeStateAsUpdate(ydoc, serverSV)`
+        // re-emits the prefetched DeleteSet on every reload even when nothing changed.
+        if (this.localWriteSeq > 0 || this.hasDraftOnDisk) {
+          try {
+            missingOnServer = Y.encodeStateAsUpdate(this.ydoc, frame.serverStateVector)
+          } catch {
+            missingOnServer = null
+          }
         }
 
         const hasMissing = isNonEmptyYjsUpdate(missingOnServer)
@@ -612,7 +617,8 @@ export class BiuYjsMultiplexClient {
   constructor(opts?: BiuYjsMultiplexClientOptions) {
     this.endpointKey = opts?.endpointKey ?? defaultEndpointKey()
     this.wsPath = opts?.wsPath ?? '/ws/yjs'
-    this.resolveUrl = opts?.resolveUrl ?? (() => resolveWorkspaceWsUrl(this.wsPath))
+    this.resolveUrl =
+      opts?.resolveUrl ?? (() => resolveWorkspaceWsUrl(this.wsPath, { sameOriginTicket: true }))
     this.webSocketFactory = opts?.webSocketFactory ?? defaultWebSocketFactory
     this.idleCloseMs = opts?.idleCloseMs ?? DEFAULT_IDLE_CLOSE_MS
     this.reconnectBaseMs = opts?.reconnectBaseMs ?? DEFAULT_RECONNECT_BASE_MS
