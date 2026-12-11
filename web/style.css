@@ -1108,12 +1108,12 @@ html.dark .traj-usage-ring.is-hist {
   padding-right: var(--biu-pad-page);
 }
 
-/* 聊天区收窄（无论是手动拖拽还是缩窗）时优先压缩左右页边距，避免挤压消息与输入框内容 */
-@container agent-center (max-width: 820px) {
+/* 聊天区收窄（无论是手动拖拽还是缩窗）时优先压缩左右页边距，但至少为左侧目录刻度轨（left: 8px、刻度 10px~20px）留出 32px 对称安全留白，避免消息/输入框与目录重叠 */
+@container agent-center (max-width: 960px) {
   .chat-stage,
   .chat-composer-dock,
   [data-testid="agent-stage-usage"] {
-    --biu-pad-page: clamp(12px, calc((100cqi - 640px) / 2), 80px);
+    --biu-pad-page: clamp(32px, calc((100cqi - 640px) / 2), 80px);
   }
 }
 
