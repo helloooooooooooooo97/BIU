@@ -45,6 +45,8 @@ export type YjsRoomManagerOptions = {
 
 export type ApplyYjsUpdateOptions = {
   skipPersist?: boolean
+  /** When `skipPersist` is true (e.g. cross-pod `remote-bus`), still persist any follow-up `server-dedup` patch. */
+  persistDedupOnly?: boolean
   skipDedup?: boolean
   transaction?: boolean
 }
@@ -66,6 +68,8 @@ export type ProjectYjsRoomResult = {
 type InternalRoomEntry = {
   room: YjsRoom
   rawDb: DatabaseSync
+  /** Set when another pod wrote intervening seqs to SQLite so `projectRoom` projects authoritative SQLite state. */
+  hasExternalGap: boolean
 }
 
 const DEFAULT_MAX_ROOMS = 256
@@ -201,25 +205,36 @@ export class YjsRoomManager implements YjsRoomManagerRegistryHandle {
     return this.lookupEntry(db, collection, recordId)?.room ?? null
   }
 
-  private projectRoomInTx(db: DatabaseSync, room: YjsRoom): ProjectYjsRoomResult {
-    if (room.headSeq <= room.projectedSeq) {
-      return {
-        projected: false,
-        headSeq: room.headSeq,
-        projectedSeq: room.projectedSeq,
-      }
-    }
-    const targetSeq = room.headSeq
+  private projectRoomInTx(db: DatabaseSync, entry: InternalRoomEntry): ProjectYjsRoomResult {
+    const { room } = entry
     const wm = readYjsWatermarks(db, room.collection, room.recordId)
-    if (!wm || wm.projectedSeq >= targetSeq) {
-      if (wm) room.projectedSeq = Math.max(room.projectedSeq, wm.projectedSeq)
+    if (!wm || wm.projectedSeq >= wm.headSeq) {
+      if (wm) {
+        room.headSeq = Math.max(room.headSeq, wm.headSeq)
+        room.compactedSeq = Math.max(room.compactedSeq, wm.compactedSeq)
+        room.projectedSeq = Math.max(room.projectedSeq, wm.projectedSeq)
+      }
       return {
         projected: false,
         headSeq: room.headSeq,
         projectedSeq: room.projectedSeq,
       }
     }
-    const doc = yDocToEditorDoc(room.ydoc)
+    const targetSeq = wm.headSeq
+    if (wm.headSeq > room.headSeq) {
+      entry.hasExternalGap = true
+    }
+    let doc: EditorDoc
+    if (entry.hasExternalGap) {
+      const loaded = loadYjsDocState(db, room.collection, room.recordId, { autoGenesis: false })
+      try {
+        doc = yDocToEditorDoc(loaded.ydoc)
+      } finally {
+        loaded.ydoc.destroy()
+      }
+    } else {
+      doc = yDocToEditorDoc(room.ydoc)
+    }
     writeEditorContent(db, room.collection, room.recordId, '', {
       doc,
       skipYjsSync: true,
@@ -227,6 +242,8 @@ export class YjsRoomManager implements YjsRoomManagerRegistryHandle {
       transaction: false,
     })
     markYjsProjected(db, room.collection, room.recordId, targetSeq)
+    room.headSeq = Math.max(room.headSeq, targetSeq)
+    room.compactedSeq = Math.max(room.compactedSeq, wm.compactedSeq)
     room.projectedSeq = Math.max(room.projectedSeq, targetSeq)
     return {
       projected: true,
@@ -254,7 +271,7 @@ export class YjsRoomManager implements YjsRoomManagerRegistryHandle {
         ) {
           if (room.headSeq > room.projectedSeq) {
             runRoomSyncTx(targetDb, true, () => {
-              this.projectRoomInTx(targetDb, room)
+              this.projectRoomInTx(targetDb, entry)
             })
           }
           if (room.headSeq - room.compactedSeq > 0) {
@@ -307,6 +324,7 @@ export class YjsRoomManager implements YjsRoomManagerRegistryHandle {
     const entry: InternalRoomEntry = {
       room,
       rawDb: unwrapSqliteHandle(db),
+      hasExternalGap: false,
     }
     this.rooms.set(key, entry)
     return room
@@ -360,18 +378,28 @@ export class YjsRoomManager implements YjsRoomManagerRegistryHandle {
     }
 
     let docSeq = room.headSeq
-    if (!opts?.skipPersist) {
+    const shouldPersistIncoming = !opts?.skipPersist
+    const shouldPersistDedup = Boolean(dedupUpdate && (shouldPersistIncoming || opts?.persistDedupOnly))
+    if (shouldPersistIncoming || shouldPersistDedup) {
+      const entry = this.lookupEntry(db, collection, recordId)
       try {
         runRoomSyncTx(db, opts?.transaction, () => {
-          const persisted = appendYjsUpdate(db, collection, recordId, blob, origin, {
-            transaction: false,
-          })
-          docSeq = persisted.docSeq
-          room.headSeq = persisted.headSeq
-          room.compactedSeq = persisted.compactedSeq
-          room.projectedSeq = persisted.projectedSeq
+          if (shouldPersistIncoming) {
+            const prevHeadSeq = room.headSeq
+            const persisted = appendYjsUpdate(db, collection, recordId, blob, origin, {
+              transaction: false,
+            })
+            if (entry && persisted.docSeq > prevHeadSeq + 1) {
+              entry.hasExternalGap = true
+            }
+            docSeq = persisted.docSeq
+            room.headSeq = persisted.headSeq
+            room.compactedSeq = persisted.compactedSeq
+            room.projectedSeq = persisted.projectedSeq
+          }
 
-          if (dedupUpdate) {
+          if (shouldPersistDedup && dedupUpdate) {
+            const prevHeadSeq = room.headSeq
             const dedupPersisted = appendYjsUpdate(
               db,
               collection,
@@ -380,6 +408,9 @@ export class YjsRoomManager implements YjsRoomManagerRegistryHandle {
               'server-dedup',
               { transaction: false },
             )
+            if (entry && dedupPersisted.docSeq > prevHeadSeq + 1) {
+              entry.hasExternalGap = true
+            }
             docSeq = dedupPersisted.docSeq
             room.headSeq = dedupPersisted.headSeq
             room.compactedSeq = dedupPersisted.compactedSeq
@@ -430,14 +461,21 @@ export class YjsRoomManager implements YjsRoomManagerRegistryHandle {
     opts?: { transaction?: boolean },
   ): ProjectYjsRoomResult {
     const room = this.openRoom(db, collection, recordId)
-    if (room.headSeq <= room.projectedSeq) {
+    const entry = this.lookupEntry(db, collection, recordId)!
+    const wm = readYjsWatermarks(db, collection, recordId)
+    if (!wm || wm.headSeq <= wm.projectedSeq) {
+      if (wm) {
+        room.headSeq = Math.max(room.headSeq, wm.headSeq)
+        room.compactedSeq = Math.max(room.compactedSeq, wm.compactedSeq)
+        room.projectedSeq = Math.max(room.projectedSeq, wm.projectedSeq)
+      }
       return {
         projected: false,
         headSeq: room.headSeq,
         projectedSeq: room.projectedSeq,
       }
     }
-    return runRoomSyncTx(db, opts?.transaction, () => this.projectRoomInTx(db, room))
+    return runRoomSyncTx(db, opts?.transaction, () => this.projectRoomInTx(db, entry))
   }
 
   getEncodedState(
