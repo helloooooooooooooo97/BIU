@@ -35,6 +35,7 @@ import {
   type EditorNode,
   type StructuredTableCellInput,
 } from '@biu/type-file-system/editor-doc'
+import * as Y from 'yjs'
 import { replacePageBlockRefs } from './content-refs.ts'
 import {
   backfillContentMentions,
@@ -48,6 +49,19 @@ import {
 } from './content-mentions.ts'
 import { tableColumnNames, tableNames } from './biu-schema.ts'
 import { unwrapSqliteHandle } from './sqlite-pool.ts'
+import { reconcileEditorDocIntoYDoc, yDocToEditorDoc } from './yjs-doc-codec.ts'
+import { getYjsRoomManagerHandle } from './yjs-room-registry.ts'
+import {
+  appendYjsUpdate,
+  compactYjsDoc,
+  deleteYjsDoc,
+  ensureYjsGenesis,
+  hasEditorYjsTables,
+  hasYjsSnapshot,
+  loadYjsDocState,
+  markYjsProjected,
+  readYjsWatermarks,
+} from './yjs-storage.ts'
 
 export {
   backfillContentMentions,
@@ -60,6 +74,39 @@ export {
 }
 
 let editorTxSavepointSeq = 0
+
+type EditorTxFrame = {
+  afterCommit: Array<() => void>
+  onRollback: Array<() => void>
+}
+
+const editorTxStack: EditorTxFrame[] = []
+
+function scheduleAfterEditorCommit(fn: () => void): void {
+  const top = editorTxStack[editorTxStack.length - 1]
+  if (top) {
+    top.afterCommit.push(fn)
+  } else {
+    fn()
+  }
+}
+
+function registerEditorTxRollback(fn: () => void): void {
+  const top = editorTxStack[editorTxStack.length - 1]
+  if (top) {
+    top.onRollback.push(fn)
+  }
+}
+
+function flushCallbacks(callbacks: Array<() => void>): void {
+  for (const fn of callbacks) {
+    try {
+      fn()
+    } catch {
+      /* isolate post-commit/rollback hook errors */
+    }
+  }
+}
 
 function isRawDbInTransaction(db: DatabaseSync): boolean {
   const raw = unwrapSqliteHandle(db)
@@ -74,32 +121,50 @@ function runEditorSyncTx<T>(db: DatabaseSync, transaction: boolean | undefined, 
   if (transaction === false) return run()
   if (isRawDbInTransaction(db)) {
     const sp = `biu_ed_${++editorTxSavepointSeq}`
+    const frame: EditorTxFrame = { afterCommit: [], onRollback: [] }
+    editorTxStack.push(frame)
     db.exec(`SAVEPOINT ${sp}`)
     try {
       const res = run()
       db.exec(`RELEASE SAVEPOINT ${sp}`)
+      editorTxStack.pop()
+      const parent = editorTxStack[editorTxStack.length - 1]
+      if (parent) {
+        parent.afterCommit.push(...frame.afterCommit)
+        parent.onRollback.push(...frame.onRollback)
+      } else {
+        flushCallbacks(frame.afterCommit)
+      }
       return res
     } catch (error) {
+      editorTxStack.pop()
       try {
         db.exec(`ROLLBACK TO SAVEPOINT ${sp}`)
         db.exec(`RELEASE SAVEPOINT ${sp}`)
       } catch {
         /* ignore */
       }
+      flushCallbacks(frame.onRollback)
       throw error
     }
   }
+  const frame: EditorTxFrame = { afterCommit: [], onRollback: [] }
+  editorTxStack.push(frame)
   db.exec('BEGIN IMMEDIATE')
   try {
     const res = run()
     db.exec('COMMIT')
+    editorTxStack.pop()
+    flushCallbacks(frame.afterCommit)
     return res
   } catch (error) {
+    editorTxStack.pop()
     try {
       db.exec('ROLLBACK')
     } catch {
       /* ignore */
     }
+    flushCallbacks(frame.onRollback)
     throw error
   }
 }
@@ -401,6 +466,95 @@ export function readEditorContent(db: DatabaseSync, collection: string, recordId
   return readEditorContentRecord(db, collection, recordId).body
 }
 
+export type EditorYjsSnapshotResult = {
+  state: Uint8Array
+  stateVector: Uint8Array
+  headSeq: number
+}
+
+/**
+ * Prefetch the current Yjs binary state for `(collection, recordId)` (used by `GET /api/db/content`
+ * for 0-RTT initial hydration). Uses the active in-memory `YjsRoomManager` when registered, or loads
+ * from SQLite (performing single-genesis on demand unless `opts.autoGenesis === false`).
+ */
+export function readEditorYjsSnapshot(
+  db: DatabaseSync,
+  collection: string,
+  recordId: string,
+  opts?: { autoGenesis?: boolean },
+): EditorYjsSnapshotResult | null {
+  if (!hasEditorYjsTables(db)) return null
+  const autoGenesis = opts?.autoGenesis !== false
+  const manager = getYjsRoomManagerHandle(db)
+  if (manager) {
+    if (manager.hasRoom(db, collection, recordId)) {
+      return manager.getEncodedState(db, collection, recordId)
+    }
+    if (autoGenesis) {
+      return manager.getEncodedState(db, collection, recordId)
+    }
+    if (!hasYjsSnapshot(db, collection, recordId)) return null
+    return manager.getEncodedState(db, collection, recordId)
+  }
+  if (!autoGenesis && !hasYjsSnapshot(db, collection, recordId)) {
+    return null
+  }
+  const loaded = loadYjsDocState(db, collection, recordId, { autoGenesis })
+  try {
+    return {
+      state: Y.encodeStateAsUpdate(loaded.ydoc),
+      stateVector: Y.encodeStateVector(loaded.ydoc),
+      headSeq: loaded.headSeq,
+    }
+  } finally {
+    loaded.ydoc.destroy()
+  }
+}
+
+function readLatestYjsEditorDoc(
+  db: DatabaseSync,
+  collection: string,
+  recordId: string,
+): EditorDoc | null {
+  if (!hasEditorYjsTables(db)) return null
+  const manager = getYjsRoomManagerHandle(db)
+  const activeRoom = manager?.getRoom(db, collection, recordId) ?? null
+  if (activeRoom) {
+    return normalizeEditorDoc(yDocToEditorDoc(activeRoom.ydoc)).doc
+  }
+  if (!hasYjsSnapshot(db, collection, recordId)) return null
+  const loaded = loadYjsDocState(db, collection, recordId, { autoGenesis: false })
+  try {
+    return normalizeEditorDoc(yDocToEditorDoc(loaded.ydoc)).doc
+  } finally {
+    loaded.ydoc.destroy()
+  }
+}
+
+function readLatestYjsEditorDocIfAhead(
+  db: DatabaseSync,
+  collection: string,
+  recordId: string,
+): EditorDoc | null {
+  if (!hasEditorYjsTables(db)) return null
+  const manager = getYjsRoomManagerHandle(db)
+  const activeRoom = manager?.getRoom(db, collection, recordId) ?? null
+  if (activeRoom) {
+    if (activeRoom.headSeq > activeRoom.projectedSeq) {
+      return normalizeEditorDoc(yDocToEditorDoc(activeRoom.ydoc)).doc
+    }
+    return null
+  }
+  const wm = readYjsWatermarks(db, collection, recordId)
+  if (!wm || wm.headSeq <= wm.projectedSeq) return null
+  const loaded = loadYjsDocState(db, collection, recordId, { autoGenesis: false })
+  try {
+    return normalizeEditorDoc(yDocToEditorDoc(loaded.ydoc)).doc
+  } finally {
+    loaded.ydoc.destroy()
+  }
+}
+
 function bannerHtml(db: DatabaseSync, collection: string, recordId: string) {
   if (!hasRecordBanners(db)) return ''
   const row = db
@@ -601,6 +755,9 @@ export function writeEditorContent(
     baseDoc?: EditorDoc | null
     patch?: EditorDocPatch | null
     skipMerge?: boolean
+    skipYjsSync?: boolean
+    yjsOrigin?: string
+    ensureYjs?: boolean
   },
 ): WriteEditorContentResult {
   const initialText = String(body ?? '')
@@ -622,7 +779,11 @@ export function writeEditorContent(
     } | null = null
 
     if (patch) {
-      const remoteDoc = current.doc ?? (current.body ? parseMarkdownBlocks(current.body).doc : { type: 'doc' as const, content: [] })
+      const aheadYjsDoc = !opts?.skipYjsSync ? readLatestYjsEditorDocIfAhead(db, collection, recordId) : null
+      const remoteDoc =
+        aheadYjsDoc ??
+        current.doc ??
+        (current.body ? parseMarkdownBlocks(current.body).doc : { type: 'doc' as const, content: [] })
       const versionMismatch = opts?.expectedVersion != null && current.version !== opts.expectedVersion
       if (versionMismatch && opts?.skipMerge) {
         throw new EditorContentConflictError(opts.expectedVersion!, current.version, {
@@ -656,7 +817,7 @@ export function writeEditorContent(
           if (r.parent_id) existingHasNested = true
           else existingMeta.set(r.block_id, { rank: Number(r.rank) || 0, version: Number(r.version) || 1 })
         }
-        if (!merged && existingMeta.size > 0) {
+        if (!merged && !aheadYjsDoc && existingMeta.size > 0) {
           patchBlockMeta = { touched, deleted, existing: existingMeta, existingHasNested }
         }
       }
@@ -664,7 +825,11 @@ export function writeEditorContent(
       finalText = merged && initialText ? serializeDocFallbackMarkdown(finalDoc) : initialText
     } else if (opts?.expectedVersion != null && current.version !== opts.expectedVersion) {
       const base = opts.baseDoc && isEditorDoc(opts.baseDoc) ? normalizeEditorDoc(opts.baseDoc).doc : null
-      const remoteDoc = current.doc ?? (current.body ? parseMarkdownBlocks(current.body).doc : null)
+      const aheadYjsDoc = !opts?.skipYjsSync ? readLatestYjsEditorDocIfAhead(db, collection, recordId) : null
+      const remoteDoc =
+        aheadYjsDoc ??
+        current.doc ??
+        (current.body ? parseMarkdownBlocks(current.body).doc : null)
       const localDoc = explicitDoc ?? (initialText ? parseMarkdownBlocks(initialText).doc : { type: 'doc' as const, content: [] })
       if (!opts.skipMerge && base && remoteDoc) {
         const res = mergeEditorDocs(base, localDoc, remoteDoc)
@@ -773,6 +938,61 @@ export function writeEditorContent(
     }
     replaceContentMentions(db, collection, recordId, extractContentMentions(finalText, blocksDoc), now)
 
+    // Unify all external write paths into Yjs truth source inside the same SQLite transaction.
+    if (!opts?.skipYjsSync && hasEditorYjsTables(db)) {
+      const manager = getYjsRoomManagerHandle(db)
+      const hasActiveRoom = Boolean(manager?.hasRoom(db, collection, recordId))
+      const hasSnap = hasActiveRoom ? true : hasYjsSnapshot(db, collection, recordId)
+      if (hasActiveRoom || hasSnap || opts?.ensureYjs === true) {
+        const origin = opts?.yjsOrigin ?? 'server'
+        if (hasActiveRoom && manager) {
+          const reconciled = manager.reconcileActiveRoomFromExternalWriteInTx(
+            db,
+            collection,
+            recordId,
+            blocksDoc,
+            origin,
+          )
+          if (reconciled) {
+            if (reconciled.mutatedRoom) {
+              registerEditorTxRollback(() => {
+                manager.evictRoom(db, collection, recordId, { skipFlush: true })
+              })
+            }
+            if (reconciled.changed) {
+              scheduleAfterEditorCommit(() => reconciled.notify())
+            }
+          }
+        } else if (!hasSnap) {
+          ensureYjsGenesis(db, collection, recordId, {
+            transaction: false,
+            initialDoc: blocksDoc,
+          })
+        } else {
+          const loaded = loadYjsDocState(db, collection, recordId, { autoGenesis: false })
+          try {
+            const mut = reconcileEditorDocIntoYDoc(loaded.ydoc, blocksDoc, origin)
+            if (mut.changed && mut.update && mut.update.byteLength > 0) {
+              const persisted = appendYjsUpdate(db, collection, recordId, mut.update, origin, {
+                transaction: false,
+              })
+              markYjsProjected(db, collection, recordId, persisted.headSeq)
+              if (
+                manager &&
+                persisted.headSeq - persisted.compactedSeq >= manager.compactionThreshold
+              ) {
+                compactYjsDoc(db, collection, recordId, { minUpdates: 1, transaction: false })
+              }
+            } else if (loaded.headSeq > loaded.projectedSeq) {
+              markYjsProjected(db, collection, recordId, loaded.headSeq)
+            }
+          } finally {
+            loaded.ydoc.destroy()
+          }
+        }
+      }
+    }
+
     const nextVersion =
       current.version === 0
         ? 1
@@ -836,6 +1056,13 @@ export function deleteEditorContent(
         db.prepare('DELETE FROM page_block_cover WHERE page_id = ?').run(recordId)
       }
     }
+    deleteYjsDoc(db, collection, recordId, { transaction: false })
+    const manager = getYjsRoomManagerHandle(db)
+    if (manager) {
+      scheduleAfterEditorCommit(() => {
+        manager.evictRoom(db, collection, recordId, { skipFlush: true })
+      })
+    }
   }
   runEditorSyncTx(db, opts?.transaction, run)
 }
@@ -850,7 +1077,7 @@ export function patchEditorBlock(
   recordId: string,
   blockId: string,
   patch: { attrs?: Record<string, unknown>; plugin?: string; data?: Record<string, unknown>; replace?: boolean },
-  opts?: { expectedVersion?: number; transaction?: boolean },
+  opts?: { expectedVersion?: number; transaction?: boolean; yjsOrigin?: string },
 ): WriteEditorContentResult {
   const needle = String(blockId ?? '').trim()
   if (!needle) throw new Error('editorBlock id is required')
@@ -861,6 +1088,18 @@ export function patchEditorBlock(
       throw new EditorContentConflictError(opts.expectedVersion, current.version, {
         serverBody: projectRecordBody(current),
         serverDoc: current.doc,
+      })
+    }
+
+    const latestYjsDoc = readLatestYjsEditorDoc(db, collection, recordId)
+    if (latestYjsDoc) {
+      const patched = patchBlockInDoc(latestYjsDoc, needle, patch)
+      if (!patched.found) throw new Error(`unknown editorBlock: ${needle}`)
+      return writeEditorContent(db, collection, recordId, '', {
+        transaction: false,
+        doc: patched.doc,
+        skipMerge: true,
+        yjsOrigin: opts?.yjsOrigin ?? 'server',
       })
     }
 
@@ -971,7 +1210,7 @@ export function mutateEditorBlock(
   collection: string,
   recordId: string,
   mutation: EditorBlockMutation,
-  opts?: { expectedVersion?: number; transaction?: boolean },
+  opts?: { expectedVersion?: number; transaction?: boolean; yjsOrigin?: string; ensureYjs?: boolean },
 ): WriteEditorContentResult & { blockId: string; rank: number; parentId: string } {
   const run = () => {
     const current = readStoredEditorDocRecord(db, collection, recordId)
@@ -982,9 +1221,11 @@ export function mutateEditorBlock(
       })
     }
 
-    const baseDoc = current.doc
-      ? normalizeEditorDoc(current.doc).doc
-      : parseMarkdownBlocks(current.body).doc
+    const baseDoc =
+      readLatestYjsEditorDoc(db, collection, recordId) ??
+      (current.doc
+        ? normalizeEditorDoc(current.doc).doc
+        : parseMarkdownBlocks(current.body).doc)
 
     const makeIncomingNodes = (
       raw: {
@@ -1073,6 +1314,8 @@ export function mutateEditorBlock(
       transaction: false,
       doc: nextDoc,
       skipMerge: true,
+      yjsOrigin: opts?.yjsOrigin ?? 'agent',
+      ...(opts?.ensureYjs !== undefined ? { ensureYjs: opts.ensureYjs } : {}),
     })
     return { ...written, blockId: affectedId, rank: affectedRank, parentId: affectedParentId }
   }

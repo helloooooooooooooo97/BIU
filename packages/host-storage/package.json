@@ -14,6 +14,7 @@
     "./editor-content": "./src/host/editor-content.ts",
     "./yjs-doc-codec": "./src/host/yjs-doc-codec.ts",
     "./yjs-storage": "./src/host/yjs-storage.ts",
+    "./yjs-room-manager": "./src/host/yjs-room-manager.ts",
     "./gc": "./src/host/gc-assets.ts",
     "./sql-driver": "./src/host/sql-driver.ts",
     "./activation": "./src/host/activation.ts",
