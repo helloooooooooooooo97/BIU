@@ -383,6 +383,7 @@ test('simultaneous dual cursors: Alice & Bob both see each other cursors while t
     // Both remote cursors remain intact after concurrent typing
     assert.equal(editorA.view.dom.querySelectorAll('.ProseMirror-yjs-cursor').length, 1)
     assert.equal(editorB.view.dom.querySelectorAll('.ProseMirror-yjs-cursor').length, 1)
+    assert.ok(editorA.view.dom.querySelector('.ProseMirror-yjs-cursor-label'))
 
     // Bob disconnects -> Alice immediately loses Bob's cursor
     removeAwarenessStates(awarenessB, [docB.clientID], 'local')
@@ -398,4 +399,15 @@ test('simultaneous dual cursors: Alice & Bob both see each other cursors while t
     docA.destroy()
     docB.destroy()
   }
+})
+
+test('editor.css exempts remote collaborator cursor blocks from content-visibility clipping', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { resolve } = await import('node:path')
+  const css = readFileSync(resolve(process.cwd(), 'packages/core-editor/src/web/editor.css'), 'utf8')
+  assert.match(
+    css,
+    /\.page-editor-doc \.tiptap>:has\([^)]*\.ProseMirror-yjs-cursor[^)]*\.ProseMirror-yjs-selection[^)]*\)[^{]*\{content-visibility:visible\}/,
+  )
+  assert.match(css, /\.ProseMirror-yjs-cursor-label/)
 })

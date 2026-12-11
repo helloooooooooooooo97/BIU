@@ -220,6 +220,31 @@ export function createYjsAgentHighlightExtension(opts?: YjsAgentHighlightOptions
   })
 }
 
+function buildCollaboratorCursor(user: { name?: string; color?: string }): HTMLElement {
+  const color = typeof user.color === 'string' && user.color ? user.color : '#2563eb'
+  const name = typeof user.name === 'string' && user.name.trim() ? user.name.trim() : '协作者'
+  const cursor = document.createElement('span')
+  cursor.classList.add('ProseMirror-yjs-cursor')
+  cursor.style.setProperty('--biu-collab-color', color)
+  cursor.style.borderColor = color
+  const label = document.createElement('div')
+  label.className = 'ProseMirror-yjs-cursor-label'
+  label.style.backgroundColor = color
+  label.textContent = name
+  cursor.appendChild(document.createTextNode('\u2060'))
+  cursor.appendChild(label)
+  cursor.appendChild(document.createTextNode('\u2060'))
+  return cursor
+}
+
+function buildCollaboratorSelection(user: { color?: string }) {
+  const color = typeof user.color === 'string' && user.color ? user.color : '#2563eb'
+  return {
+    class: 'ProseMirror-yjs-selection',
+    style: `--biu-collab-color: ${color}; background-color: color-mix(in srgb, ${color} var(--biu-collab-sel-alpha, 20%), transparent)`,
+  }
+}
+
 /**
  * TipTap extension wrapping `yCursorPlugin(awareness)` so that remote cursor
  * and selection decorations render ONLY when at least one remote collaborator
@@ -242,7 +267,10 @@ export function createYjsAwarenessCursorExtension(
     },
 
     addProseMirrorPlugins() {
-      const basePlugin = yCursorPlugin(awareness)
+      const basePlugin = yCursorPlugin(awareness, {
+        cursorBuilder: buildCollaboratorCursor,
+        selectionBuilder: buildCollaboratorSelection,
+      })
       const baseStateSpec = basePlugin.spec.state
       const baseViewSpec = basePlugin.spec.view
 
