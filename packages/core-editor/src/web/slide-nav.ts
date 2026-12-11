@@ -1,4 +1,4 @@
-import { NodeSelection, TextSelection } from '@tiptap/pm/state'
+import { NodeSelection, Selection, TextSelection } from '@tiptap/pm/state'
 import type { EditorState, Transaction } from '@tiptap/pm/state'
 import type { Node as PmNode, ResolvedPos } from '@tiptap/pm/model'
 import type { EditorView } from '@tiptap/pm/view'
@@ -41,14 +41,14 @@ function lastCellCaret(slidePos: number, slide: PmNode) {
   return slidePos + slide.nodeSize - 3
 }
 
-function textCaret(state: EditorState, pos: number) {
+function textCaret(state: EditorState, pos: number): Selection {
   const max = state.doc.content.size
-  const next = Math.max(1, Math.min(pos, max))
+  const next = Math.min(Math.max(1, pos), max)
   const $pos = state.doc.resolve(next)
   if ($pos.parent.isTextblock) return TextSelection.create(state.doc, next)
   if ($pos.nodeAfter?.isTextblock) return TextSelection.create(state.doc, next + 1)
   if ($pos.nodeBefore?.isTextblock) return TextSelection.create(state.doc, next - 1)
-  return TextSelection.create(state.doc, $pos.start($pos.depth))
+  return TextSelection.findFrom($pos, 1, true) ?? TextSelection.findFrom($pos, -1, true) ?? Selection.near($pos)
 }
 
 export function selectionInSlide(state: EditorState, slidePos: number, slide: PmNode, at: 'first' | 'last') {
@@ -65,6 +65,7 @@ export function enterSlideFromOutside(state: EditorState, dir: 1 | -1): Transact
   if (slideCellDepth($from) >= 0) return null
   if (dir > 0) {
     if ($from.nodeAfter?.type.name === 'slide') return selectionInSlide(state, $from.pos, $from.nodeAfter, 'first')
+    if ($from.depth < 1) return null
     const nextPos = $from.after(1)
     const next = state.doc.nodeAt(nextPos)
     if (next?.type.name === 'slide') return selectionInSlide(state, nextPos, next, 'first')
@@ -73,6 +74,7 @@ export function enterSlideFromOutside(state: EditorState, dir: 1 | -1): Transact
   if ($from.nodeBefore?.type.name === 'slide') {
     return selectionInSlide(state, $from.pos - $from.nodeBefore.nodeSize, $from.nodeBefore, 'last')
   }
+  if ($from.depth < 1) return null
   const before = $from.before(1)
   if (before <= 0) return null
   const prev = state.doc.resolve(before).nodeBefore

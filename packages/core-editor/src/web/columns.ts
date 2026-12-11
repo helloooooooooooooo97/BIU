@@ -647,28 +647,38 @@ function resolveMovedSourceRange(view: EditorView): MovedSourceRange | null {
   return null
 }
 
-function soleColumnChildRangeFor(state: EditorState, from: number, to: number): { from: number; to: number } | null {
+function soleProtectedContainerChildRangeFor(
+  state: EditorState,
+  from: number,
+  to: number,
+): { from: number; to: number } | null {
+  if (!Number.isInteger(from) || !Number.isInteger(to)) return null
   if (from < 0 || to > state.doc.content.size || from >= to) return null
   const $from = state.doc.resolve(from)
-  const colD = columnDepth($from)
-  if (colD < 1) return null
-  const colStart = $from.start(colD)
-  const colEnd = $from.end(colD)
-  if (from === colStart && to === colEnd) {
-    return { from: colStart, to: colEnd }
+  for (let d = $from.depth; d > 0; d -= 1) {
+    const name = $from.node(d).type.name
+    if (name !== 'column' && name !== 'slideCell') continue
+    const start = $from.start(d)
+    const end = $from.end(d)
+    if (from === start && to === end) {
+      return { from: start, to: end }
+    }
   }
   return null
 }
 
-function deleteMovedSelectionSafely(state: EditorState, tr: Transaction, sourceRange: MovedSourceRange | null) {
-  if (!sourceRange) return
-  const sole = soleColumnChildRangeFor(state, sourceRange.from, sourceRange.to)
+function deleteMovedSelectionSafely(state: EditorState, tr: Transaction, sourceRange: MovedSourceRange | null): boolean {
+  if (!sourceRange) return false
+  if (!Number.isInteger(sourceRange.from) || !Number.isInteger(sourceRange.to)) return false
+  if (sourceRange.from < 0 || sourceRange.to > tr.doc.content.size || sourceRange.from >= sourceRange.to) return false
+  const sole = soleProtectedContainerChildRangeFor(state, sourceRange.from, sourceRange.to)
   const para = state.schema.nodes.paragraph
-  if (sole && para) {
+  if (sole && para && sole.from >= 0 && sole.to <= tr.doc.content.size && sole.from < sole.to) {
     tr.replaceWith(sole.from, sole.to, para.create())
   } else {
     tr.delete(sourceRange.from, sourceRange.to)
   }
+  return true
 }
 
 function normalizeDroppedFragmentForParent(
@@ -722,7 +732,11 @@ function normalizeDroppedFragmentForParent(
   return null
 }
 
-function insertDroppedSlice(tr: Transaction, from: number, to: number, slice: Slice) {
+function insertDroppedSlice(tr: Transaction, from: number, to: number, slice: Slice): boolean {
+  const docSize = tr.doc.content.size
+  if (!Number.isInteger(from) || !Number.isInteger(to)) return false
+  if (from < 0 || to < from || to > docSize) return false
+  if (!slice || slice.size === 0) return false
   const $from = tr.doc.resolve(from)
   const $to = tr.doc.resolve(to)
   if ($from.sameParent($to)) {
@@ -735,30 +749,39 @@ function insertDroppedSlice(tr: Transaction, from: number, to: number, slice: Sl
     )
     if (normalized) {
       tr.replaceWith(from, to, normalized)
-      return
+      return true
     }
   }
-  tr.replaceRange(from, to, slice)
+  try {
+    tr.replaceRange(from, to, slice)
+    return true
+  } catch {
+    return false
+  }
 }
 
 function setDroppedSelection(tr: Transaction, mappedFrom: number, slice: Slice) {
+  const docSize = tr.doc.content.size
+  if (docSize <= 0) return
+  const clampedFrom = Math.max(0, Math.min(mappedFrom, docSize))
   const isSingleNode = slice.openStart === 0 && slice.openEnd === 0 && slice.content.childCount === 1
   const first = slice.content.firstChild
-  if (isSingleNode && first && NodeSelection.isSelectable(first) && first.isAtom) {
+  if (isSingleNode && first && NodeSelection.isSelectable(first) && first.isAtom && clampedFrom < docSize) {
     try {
-      tr.setSelection(NodeSelection.create(tr.doc, mappedFrom))
+      tr.setSelection(NodeSelection.create(tr.doc, clampedFrom))
       return
     } catch {
       /* fall through to text selection */
     }
   }
-  const safePos = Math.min(Math.max(1, mappedFrom + 1), tr.doc.content.size)
+  const safePos = Math.min(Math.max(1, clampedFrom + 1), docSize)
   const $safe = tr.doc.resolve(safePos)
   const sel = TextSelection.findFrom($safe, 1, true) ?? TextSelection.findFrom($safe, -1, true)
   if (sel) tr.setSelection(sel)
 }
 
 export function handleColumnsDrop(view: EditorView, event: DragEvent, rawSlice: Slice, moved: boolean): boolean {
+  if (!view || view.isDestroyed) return false
   if (!rawSlice || rawSlice.size === 0) return false
   const slice = unwrapOpenColumnSlice(rawSlice)
   if (slice.size === 0) return false
@@ -769,6 +792,15 @@ export function handleColumnsDrop(view: EditorView, event: DragEvent, rawSlice: 
   if (dropTarget) {
     if (sliceContainsColumns(slice)) return true
     const { columnsPos, columnsNode, columnIndex } = dropTarget
+    const docSize = view.state.doc.content.size
+    if (
+      columnsPos < 0 ||
+      columnsPos + columnsNode.nodeSize > docSize ||
+      columnIndex < 0 ||
+      columnIndex >= columnsNode.childCount
+    ) {
+      return false
+    }
 
     let colPos = columnsPos + 1
     for (let i = 0; i < columnIndex; i += 1) {
@@ -777,6 +809,7 @@ export function handleColumnsDrop(view: EditorView, event: DragEvent, rawSlice: 
     const colNode = columnsNode.child(columnIndex)
     const colStart = colPos + 1
     const colEnd = colPos + colNode.nodeSize - 1
+    if (colStart < 0 || colEnd < colStart || colEnd > docSize) return false
 
     let rawFrom = colEnd
     let rawTo = colEnd
@@ -816,24 +849,33 @@ export function handleColumnsDrop(view: EditorView, event: DragEvent, rawSlice: 
     }
     const mappedFrom = tr.mapping.map(rawFrom)
     const mappedTo = rawFrom === rawTo ? mappedFrom : tr.mapping.map(rawTo)
-    insertDroppedSlice(tr, mappedFrom, mappedTo, slice)
+    if (!insertDroppedSlice(tr, mappedFrom, mappedTo, slice)) return false
     if (tr.doc.eq(beforeDoc)) return true
     setDroppedSelection(tr, mappedFrom, slice)
+    if (view.isDestroyed) return false
     view.focus()
     view.dispatch(tr.setMeta('uiEvent', 'drop'))
     return true
   }
 
-  // Case 2: Dragging the sole block OUT of a column onto top-level document
-  if (moved && sourceRange && soleColumnChildRangeFor(view.state, sourceRange.from, sourceRange.to)) {
+  // Case 2: Dragging the sole block OUT of a column or slideCell onto top-level document
+  if (moved && sourceRange && soleProtectedContainerChildRangeFor(view.state, sourceRange.from, sourceRange.to)) {
+    if (!Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return false
     const coords = posAtCoordsSafe(view, { left: event.clientX, top: event.clientY })
     if (!coords) return false
-    const insertPos = dropPoint(view.state.doc, coords.pos, slice) ?? coords.pos
+    const docSize = view.state.doc.content.size
+    const clampedCoordPos = Math.max(0, Math.min(coords.pos, docSize))
+    const rawInsertPos = dropPoint(view.state.doc, clampedCoordPos, slice) ?? clampedCoordPos
+    const insertPos = Math.max(0, Math.min(rawInsertPos, docSize))
+    if (insertPos >= sourceRange.from && insertPos <= sourceRange.to) return true
     const tr = view.state.tr
+    const beforeDoc = tr.doc
     deleteMovedSelectionSafely(view.state, tr, sourceRange)
     const mappedPos = tr.mapping.map(insertPos)
-    insertDroppedSlice(tr, mappedPos, mappedPos, slice)
+    if (!insertDroppedSlice(tr, mappedPos, mappedPos, slice)) return false
+    if (tr.doc.eq(beforeDoc)) return true
     setDroppedSelection(tr, mappedPos, slice)
+    if (view.isDestroyed) return false
     view.focus()
     view.dispatch(tr.setMeta('uiEvent', 'drop'))
     return true

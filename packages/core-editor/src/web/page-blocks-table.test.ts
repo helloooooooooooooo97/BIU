@@ -6,6 +6,7 @@ import { cleanup, render } from '@testing-library/react'
 import { Editor } from '@tiptap/core'
 import { recordEditorExtensions } from './kit.ts'
 import {
+  findTopLevelBlockPosById,
   listPageTableBlocks,
   PageBlocksTable,
   pageBlockTagPath,
@@ -154,4 +155,97 @@ test('table view names page blocks by their kind, not 组件', () => {
   assert.notEqual(row.kind, '组件')
   assert.equal(row.label, 'Two Sum')
   editor.destroy()
+})
+
+test('writeBackTableBlock resolves target by blockId after external edits shift positions', () => {
+  const editor = new Editor({
+    extensions: recordEditorExtensions(),
+    content: {
+      type: 'doc',
+      content: [
+        { type: 'paragraph', attrs: { blockId: 'aaaa1111' }, content: [{ type: 'text', text: 'First' }] },
+        { type: 'paragraph', attrs: { blockId: 'bbbb2222' }, content: [{ type: 'text', text: 'Second' }] },
+      ],
+    },
+  })
+  try {
+    const stalePos = findTopLevelBlockPosById(editor.state.doc, 'bbbb2222')
+    assert.ok(stalePos > 0)
+
+    // External update inserts a new paragraph before Second, shifting its position
+    const inserted = editor.schema.nodes.paragraph!.create(
+      { blockId: 'cccc3333' },
+      editor.schema.text('Inserted before'),
+    )
+    editor.view.dispatch(editor.state.tr.insert(0, inserted))
+
+    const shiftedPos = findTopLevelBlockPosById(editor.state.doc, 'bbbb2222')
+    assert.notEqual(shiftedPos, stalePos)
+
+    // Passing stalePos alongside blockId still writes to the exact target block
+    assert.equal(
+      writeBackTableBlock(
+        editor,
+        stalePos,
+        { type: 'paragraph', content: [{ type: 'text', text: 'Updated Second' }] },
+        'bbbb2222',
+      ),
+      true,
+    )
+
+    const labels = listPageTableBlocks(editor.state.doc).map((item) => [item.id, item.label])
+    assert.deepEqual(labels, [
+      ['cccc3333', 'Inserted before'],
+      ['aaaa1111', 'First'],
+      ['bbbb2222', 'Updated Second'],
+    ])
+  } finally {
+    editor.destroy()
+  }
+})
+
+test('writeBackTableBlock refuses to overwrite a neighbor block when target blockId was deleted or pos is invalid', () => {
+  const editor = new Editor({
+    extensions: recordEditorExtensions(),
+    content: {
+      type: 'doc',
+      content: [
+        { type: 'paragraph', attrs: { blockId: 'aaaa1111' }, content: [{ type: 'text', text: 'Alpha' }] },
+        { type: 'paragraph', attrs: { blockId: 'bbbb2222' }, content: [{ type: 'text', text: 'Beta' }] },
+      ],
+    },
+  })
+  try {
+    const firstPos = findTopLevelBlockPosById(editor.state.doc, 'aaaa1111')
+    assert.equal(firstPos, 0)
+    const firstNode = editor.state.doc.nodeAt(firstPos)!
+
+    // Delete Alpha so Beta moves to pos 0
+    editor.view.dispatch(editor.state.tr.delete(0, firstNode.nodeSize))
+    assert.equal(findTopLevelBlockPosById(editor.state.doc, 'aaaa1111'), -1)
+
+    // Stale writeback for deleted blockId 'aaaa1111' at pos 0 must NOT overwrite Beta
+    assert.equal(
+      writeBackTableBlock(
+        editor,
+        0,
+        { type: 'paragraph', content: [{ type: 'text', text: 'Clobbered' }] },
+        'aaaa1111',
+      ),
+      false,
+    )
+    assert.equal(listPageTableBlocks(editor.state.doc)[0]?.label, 'Beta')
+
+    // Out-of-bounds or mid-block pos safely returns false
+    assert.equal(
+      writeBackTableBlock(editor, 9999, { type: 'paragraph', content: [{ type: 'text', text: 'Oops' }] }),
+      false,
+    )
+    assert.equal(
+      writeBackTableBlock(editor, 1, { type: 'paragraph', content: [{ type: 'text', text: 'Oops' }] }),
+      false,
+    )
+  } finally {
+    editor.destroy()
+  }
 })

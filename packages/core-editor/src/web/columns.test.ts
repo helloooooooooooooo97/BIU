@@ -9,6 +9,7 @@ import { Editor, type JSONContent } from '@tiptap/core'
 import { EditorContent } from '@tiptap/react'
 import { TextSelection } from '@tiptap/pm/state'
 import { recordEditorExtensions } from './kit.ts'
+import { handleColumnsDrop } from './columns.ts'
 import { filterSlashItems } from './slash-catalog.ts'
 import { normalizeColumnRatios, takeColumnsFence } from './columns-md.ts'
 import { beginHandleDrag } from './page-block-handle.ts'
@@ -617,6 +618,86 @@ test('dragging inline text selection into a column wraps into a paragraph and pa
     assert.equal(col0.childCount, 1)
     assert.equal(col0.child(0).type.name, 'paragraph')
     assert.equal(col0.child(0).textContent, 'Inline')
+  } finally {
+    editor.destroy()
+  }
+})
+
+test('dragging the sole block out of a slideCell into a column or top-level keeps the slideCell non-empty', async () => {
+  const { editor } = await mountColumnsEditor(
+    {
+      type: 'doc',
+      content: [
+        {
+          type: 'slide',
+          attrs: { layout: 'split' },
+          content: [
+            { type: 'slideCell', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Slide Sole 1' }] }] },
+            { type: 'slideCell', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Slide Sole 2' }] }] },
+          ],
+        },
+        {
+          type: 'columns',
+          attrs: { ratios: [1, 1] },
+          content: [
+            { type: 'column', content: [{ type: 'paragraph' }] },
+            { type: 'column', content: [{ type: 'paragraph' }] },
+          ],
+        },
+      ],
+    },
+    2,
+  )
+  try {
+    // 1. Drag sole block of slideCell[0] INTO column 0
+    let sole1Pos = -1
+    editor.state.doc.descendants((node, pos) => {
+      if (node.type.name === 'paragraph' && node.textContent === 'Slide Sole 1') sole1Pos = pos
+    })
+    assert.ok(sole1Pos > 0)
+    assert.equal(beginHandleDrag(editor, sole1Pos, null), true)
+    const cols = [...editor.view.dom.querySelectorAll('[data-column]')] as HTMLElement[]
+    const { ev: intoColEv } = makeDomDragEvent('drop')
+    cols[0]!.dispatchEvent(intoColEv)
+    assert.equal(intoColEv.defaultPrevented, true)
+
+    const slideAfter1 = editor.state.doc.firstChild!
+    assert.equal(slideAfter1.type.name, 'slide')
+    assert.equal(slideAfter1.child(0).type.name, 'slideCell')
+    assert.equal(slideAfter1.child(0).childCount, 1, 'source slideCell must keep a placeholder paragraph')
+    assert.equal(slideAfter1.child(0).firstChild?.type.name, 'paragraph')
+    assert.equal(slideAfter1.child(0).textContent, '')
+    assert.equal(editor.state.doc.child(1).child(0).textContent, 'Slide Sole 1')
+
+    // 2. Drag sole block of slideCell[1] OUT onto top-level document
+    let sole2Pos = -1
+    editor.state.doc.descendants((node, pos) => {
+      if (node.type.name === 'paragraph' && node.textContent === 'Slide Sole 2') sole2Pos = pos
+    })
+    assert.ok(sole2Pos > 0)
+    assert.equal(beginHandleDrag(editor, sole2Pos, null), true)
+    const topEnd = editor.state.doc.content.size
+    const origPosAtCoords = editor.view.posAtCoords.bind(editor.view)
+    editor.view.posAtCoords = () => ({ pos: topEnd, inside: -1 })
+    try {
+      const { ev: outDropEv } = makeDomDragEvent('drop', { clientX: 40, clientY: 600 })
+      editor.view.dom.dispatchEvent(outDropEv)
+      assert.equal(outDropEv.defaultPrevented, true)
+    } finally {
+      editor.view.posAtCoords = origPosAtCoords
+    }
+
+    const slideAfter2 = editor.state.doc.firstChild!
+    assert.equal(slideAfter2.child(1).childCount, 1, 'second slideCell must also stay non-empty after moving its sole block out')
+    assert.equal(slideAfter2.child(1).firstChild?.type.name, 'paragraph')
+    assert.equal(slideAfter2.child(1).textContent, '')
+    assert.equal(editor.state.doc.lastChild?.textContent, 'Slide Sole 2')
+    assert.doesNotThrow(() => editor.state.doc.check())
+
+    // 3. Invalid drop coordinates / destroyed view return false safely
+    const { ev: nanEv } = makeDomDragEvent('drop', { clientX: Number.NaN, clientY: Number.NaN })
+    const slice = editor.state.doc.slice(0, 1)
+    assert.equal(handleColumnsDrop(editor.view, nanEv, slice, true), false)
   } finally {
     editor.destroy()
   }

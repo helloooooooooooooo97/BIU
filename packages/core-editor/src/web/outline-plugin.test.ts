@@ -11,7 +11,19 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { PAGE_VIEW_EVENT } from './editor-view-state.ts'
 import { PageBlockHandle } from './page-block-handle.tsx'
-import { collapsedOutlineIndices, listFoldableItems, listOutlineBlocks, outlineFoldGutterHit } from './outline-plugin.ts'
+import {
+  EDITOR_RECORD_CONTEXT_META,
+  setEditorFilterContext,
+  tryReadHostFromMountedView as tryReadFilterHost,
+} from './filter-plugin.ts'
+import {
+  collapsedOutlineIndices,
+  listFoldableItems,
+  listOutlineBlocks,
+  outlineFoldGutterHit,
+  setEditorOutlineContext,
+  tryReadHostFromMountedView as tryReadOutlineHost,
+} from './outline-plugin.ts'
 
 afterEach(() => {
   cleanup()
@@ -189,6 +201,58 @@ test('editor motion styles keep compositor-only transitions and reduced-motion g
     })
   } finally {
     document.elementFromPoint = prevElementFromPoint
+    editor.destroy()
+  }
+})
+
+test('headless editor (element: null) executes arbitrary transactions without view.dom crashes', () => {
+  const editor = new Editor({
+    element: null,
+    extensions: recordEditorExtensions(),
+    content: {
+      type: 'doc',
+      content: [{ type: 'paragraph', content: [{ type: 'text', text: 'hi' }] }],
+    },
+  })
+  try {
+    assert.deepEqual(tryReadFilterHost(editor), { collection: '', recordId: '' })
+    assert.deepEqual(tryReadOutlineHost(editor), { collection: '', recordId: '' })
+
+    // Insert text, delete text, toggle heading, toggle list, insert columns
+    assert.equal(editor.commands.insertContent(' world'), true)
+    assert.match(editor.state.doc.textContent, /hi world|worldhi/)
+
+    const endPos = editor.state.doc.content.size - 1
+    editor.view.dispatch(editor.state.tr.delete(1, Math.min(3, endPos)))
+
+    assert.equal(editor.commands.setHeading({ level: 2 }), true)
+    assert.equal(editor.state.doc.firstChild?.type.name, 'heading')
+
+    assert.equal(editor.commands.toggleBulletList(), true)
+    assert.equal(editor.state.doc.firstChild?.type.name, 'bulletList')
+
+    assert.equal(editor.commands.insertColumns(2), true)
+    let hasColumns = false
+    editor.state.doc.descendants((node) => {
+      if (node.type.name === 'columns') hasColumns = true
+    })
+    assert.equal(hasColumns, true)
+
+    // Inject record context via helpers and shared meta, then trigger view/catalog refresh events
+    patchRecordViewCatalog('/pages', 'headless-rec-1', { contentViewId: 'outline' })
+    assert.equal(setEditorFilterContext(editor, { collection: '/pages', recordId: 'headless-rec-1' }), true)
+    assert.equal(setEditorOutlineContext(editor, { collection: '/pages', recordId: 'headless-rec-1' }), true)
+    editor.view.dispatch(
+      editor.state.tr.setMeta(EDITOR_RECORD_CONTEXT_META, { collection: '/pages', recordId: 'headless-rec-1' }),
+    )
+    window.dispatchEvent(new Event(PAGE_VIEW_EVENT))
+    patchRecordViewCatalog('/pages', 'headless-rec-1', { contentViewId: 'doc' })
+
+    // Clear explicit context back to null without throwing
+    assert.equal(setEditorFilterContext(editor, null), true)
+    assert.equal(setEditorOutlineContext(editor, null), true)
+    assert.equal(editor.commands.insertContent(' ok'), true)
+  } finally {
     editor.destroy()
   }
 })
