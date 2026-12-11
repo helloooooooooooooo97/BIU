@@ -138,7 +138,6 @@ function editorContentFallback(): ViewCatalogOption[] {
   return [
     { id: 'doc', name: fsT('view.catalog.builtin.doc'), icon: 'doc', builtin: true },
     { id: 'outline', name: fsT('view.catalog.builtin.outline'), icon: 'outline', builtin: true },
-    { id: 'table', name: fsT('view.catalog.builtin.table'), icon: 'table', builtin: true },
     { id: 'source', name: fsT('view.catalog.builtin.source'), icon: 'source', builtin: true },
   ]
 }
@@ -383,7 +382,7 @@ export function selectViewCatalog(collectionPath: string, record: DbRecord, fiel
   bindHost(collectionPath).select(record, fieldKey, viewId)
 }
 
-const CONTENT_BUILTIN_IDS = new Set(['doc', 'outline', 'table', 'source', 'hidden', 'chat'])
+const CONTENT_BUILTIN_IDS = new Set(['doc', 'outline', 'source', 'hidden', 'chat'])
 
 export function canCopyViewCatalogItem(fieldKey: string, item: { id?: string; builtin?: boolean }) {
   if (fieldKey !== 'views' && fieldKey !== 'propViews') return false

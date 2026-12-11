@@ -2,7 +2,7 @@ import { emitAppEvent } from '@biu/web-client/app-events'
 import { BoundedMap, registerWorkspaceCache } from '@biu/web-client/cache'
 import { PAGE_VIEW_EVENT } from './editor-view-state.ts'
 
-export const PAGE_BUILTIN_MODES = ['doc', 'outline', 'table', 'source', 'hidden'] as const
+export const PAGE_BUILTIN_MODES = ['doc', 'outline', 'source', 'hidden'] as const
 export type PageBuiltinMode = (typeof PAGE_BUILTIN_MODES)[number]
 
 export function isPageBuiltinMode(mode: string): mode is PageBuiltinMode {

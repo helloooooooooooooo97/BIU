@@ -259,9 +259,3 @@ export function recordEditorExtensions(opts?: RecordEditorExtensionsOptions) {
       : []),
   ]
 }
-
-const EMBED_SKIP = new Set(['pageBlockIds', 'pageFilter', 'pageOutline', 'pageFind', 'editorComments', 'pageAgentEdit', 'inlineEditDiff'])
-
-export function pageEmbedExtensions() {
-  return recordEditorExtensions().filter((ext) => !EMBED_SKIP.has(ext.name))
-}

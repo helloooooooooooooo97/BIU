@@ -70,7 +70,7 @@ test('core-editor paints Content as the default for every file body', async () =
   await ctx.plugin(editorUi)
   assert.deepEqual(ui.paths, [DEFAULT_CHROME_PATH])
   assert.deepEqual(ui.registered, [])
-  assert.deepEqual(ui.content.map((item) => item.id), ['doc', 'outline', 'table', 'source'])
+  assert.deepEqual(ui.content.map((item) => item.id), ['doc', 'outline', 'source'])
   assert.equal(ui.content.every((item) => item.path === DEFAULT_CHROME_PATH), true)
   assert.equal(ui.tools.length, 1)
   assert.equal(ui.tools[0]?.path, DEFAULT_CHROME_PATH)
