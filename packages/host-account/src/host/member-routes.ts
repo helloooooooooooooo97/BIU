@@ -219,6 +219,34 @@ export function registerMemberRoutes(ctx: Context, account: AccountService, kit:
     })
   })
 
+  const resolvePresenceViewerRole = (
+    workspaceId: string,
+    accountId: string,
+    collection: string,
+    recordId: string,
+  ): 'owner' | 'manager' | 'editor' | 'commenter' | 'viewer' | undefined => {
+    if (collection && recordId) {
+      try {
+        const decision = account.store.authorization.authorize(
+          { type: 'account', accountId, workspaceId },
+          'resource:read',
+          { type: 'record', workspaceId, collection, recordId },
+        )
+        if (decision.allowed && decision.effectiveRole) {
+          return decision.effectiveRole
+        }
+      } catch {
+        /* fall back to workspace membership role */
+      }
+    }
+    const memberRole = account.store.memberRole(accountId, workspaceId)
+    if (memberRole === 'owner') return 'owner'
+    if (memberRole === 'admin') return 'manager'
+    if (memberRole === 'member') return 'editor'
+    if (memberRole === 'viewer') return 'viewer'
+    return undefined
+  }
+
   authedRoute('POST', '/api/account/presence', async (route, me) => {
     const body = asJsonObject<{ workspaceId?: string; collection?: string; recordId?: string }>(await route.json())
     const workspaceId = String(body.workspaceId ?? '').trim() || (resolveScopedWorkspaceId(ctx) ?? '')
@@ -230,10 +258,19 @@ export function registerMemberRoutes(ctx: Context, account: AccountService, kit:
     const recordId = String(body.recordId ?? '').trim()
     account.store.pulse(me.id, workspaceId, collection, recordId)
     const filter = collection ? { collection, ...(recordId ? { recordId } : {}) } : undefined
-    const presence = account.store.presence(me.id, workspaceId, Date.now(), filter).map((row) => ({
-      ...row,
-      avatar: toAccountAvatarUrl(row.avatar ?? '', row.accountId, row.workspaceId),
-    }))
+    const presence = account.store.presence(me.id, workspaceId, Date.now(), filter).map((row) => {
+      const role = resolvePresenceViewerRole(
+        row.workspaceId || workspaceId,
+        row.accountId,
+        row.collection || collection,
+        row.recordId || recordId,
+      )
+      return {
+        ...row,
+        avatar: toAccountAvatarUrl(row.avatar ?? '', row.accountId, row.workspaceId),
+        ...(role ? { role } : {}),
+      }
+    })
     route.send(200, { presence })
   })
 }

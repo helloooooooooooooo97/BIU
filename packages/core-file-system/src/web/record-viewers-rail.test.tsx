@@ -32,9 +32,9 @@ test('RecordViewersRail resolves workspaceId, pulses presence for active record,
       return new Response(
         JSON.stringify({
           presence: [
-            { accountId: 'acc-97', name: '97', avatar: '', collection: '/pages', recordId: 'pg-1', seenAt: now },
-            { accountId: 'acc-lulu', name: 'lulu', avatar: '', collection: '/pages', recordId: 'pg-1', seenAt: now - 1000 },
-            { accountId: 'acc-other', name: 'Bob', avatar: '', collection: '/pages', recordId: 'pg-other', seenAt: now },
+            { accountId: 'acc-97', name: '97', avatar: '', collection: '/pages', recordId: 'pg-1', role: 'owner', seenAt: now },
+            { accountId: 'acc-lulu', name: 'lulu', avatar: '', collection: '/pages', recordId: 'pg-1', role: 'editor', seenAt: now - 1000 },
+            { accountId: 'acc-other', name: 'Bob', avatar: '', collection: '/pages', recordId: 'pg-other', role: 'viewer', seenAt: now },
           ],
         }),
         { status: 200 },
@@ -65,19 +65,26 @@ test('RecordViewersRail resolves workspaceId, pulses presence for active record,
   assert.equal(view.getByTestId('record-viewers-capsule').classList.contains('is-single'), false)
   assert.ok(view.getByTestId('record-viewer-avatar-acc-97'))
   assert.ok(view.getByTestId('record-viewer-avatar-acc-lulu'))
+  assert.equal(view.getByTestId('record-viewer-avatar-acc-97').getAttribute('data-role'), 'owner')
+  assert.equal(view.getByTestId('record-viewer-avatar-acc-lulu').getAttribute('data-role'), 'edit')
+  // 不再渲染冗余右下角绿点
+  assert.equal(view.container.querySelectorAll('.fsdb-viewers-dot').length, 0)
   assert.equal(view.queryByTestId('record-viewer-avatar-acc-other'), null)
   assert.equal(bodies[0]?.workspaceId, 'ws-team-1')
   assert.equal(bodies[0]?.collection, '/pages')
   assert.equal(bodies[0]?.recordId, 'pg-1')
 
-  // 悬停展开「正在观看」名单
+  // 悬停展开「正在观看」名单，展示每个人的权限标签且无冗余绿点
   fireEvent.mouseEnter(view.getByTestId('record-viewers-rail'))
   await waitFor(() => {
     const panel = view.getByTestId('record-viewers-panel')
     assert.ok(panel.textContent?.includes('正在观看'))
     assert.ok(panel.textContent?.includes('2 人'))
     assert.ok(view.getByTestId('record-viewer-item-acc-97').textContent?.includes('你'))
+    assert.ok(view.getByTestId('record-viewer-role-acc-97').textContent?.includes('创建者'))
     assert.ok(view.getByTestId('record-viewer-item-acc-lulu').textContent?.includes('lulu'))
+    assert.ok(view.getByTestId('record-viewer-role-acc-lulu').textContent?.includes('编辑'))
+    assert.equal(panel.querySelectorAll('.fsdb-viewers-dot').length, 0)
   })
 })
 

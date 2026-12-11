@@ -151,7 +151,7 @@ describe('host-account avatar CORS/304, avatar URL substitution, and scoped pres
       )
       assert.equal(bobPage1.status, 200)
       const bobPage1Json = JSON.parse(bobPage1.body.toString('utf8')) as {
-        presence: Array<{ accountId: string; avatar: string; collection: string; recordId: string }>
+        presence: Array<{ accountId: string; avatar: string; collection: string; recordId: string; role?: string }>
       }
       assert.deepEqual(
         bobPage1Json.presence.map((r) => r.accountId).sort(),
@@ -159,6 +159,13 @@ describe('host-account avatar CORS/304, avatar URL substitution, and scoped pres
         'should only return viewers on (/pages, p1)',
       )
       assert.equal(bobPage1Json.presence.find((r) => r.accountId === ada.id)?.avatar, expectedAvatarUrl)
+      assert.equal(bobPage1Json.presence.find((r) => r.accountId === ada.id)?.role, 'owner')
+      assert.ok(
+        ['manager', 'editor', 'commenter', 'viewer'].includes(
+          String(bobPage1Json.presence.find((r) => r.accountId === bob.id)?.role ?? ''),
+        ),
+        'non-owner viewer presence must include effective record role',
+      )
 
       // When collection is omitted, return all online users in workspace (backwards compatibility)
       const allRes = await rawRequest(

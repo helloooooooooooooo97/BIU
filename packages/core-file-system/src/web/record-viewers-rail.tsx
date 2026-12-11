@@ -10,6 +10,12 @@ import { useT } from '@biu/public-i18n/react'
 import { useWorkspaceProfile } from '@biu/biu-ui/use-workspace-profile'
 import { getWorkspaceEndpoint, resolveAssetUrl } from '@biu/web-client/workspace-transport'
 import { normalizeCollectionPath } from '../paths.ts'
+import {
+  displayAccessLabel,
+  normalizeAuthzRole,
+  roleActionLabel,
+  type AuthzRole,
+} from '../shared/authz-labels.ts'
 import { FS_NAMESPACE } from './locales/index.ts'
 
 export type RecordViewer = {
@@ -18,7 +24,23 @@ export type RecordViewer = {
   avatar?: string
   collection?: string
   recordId?: string
+  role?: AuthzRole
   seenAt: number
+}
+
+function viewerRoleTone(role?: AuthzRole): 'owner' | 'manage' | 'edit' | 'comment' | 'read' | '' {
+  if (role === 'owner') return 'owner'
+  if (role === 'manager') return 'manage'
+  if (role === 'editor') return 'edit'
+  if (role === 'commenter') return 'comment'
+  if (role === 'viewer') return 'read'
+  return ''
+}
+
+function viewerRoleLabel(role?: AuthzRole): string {
+  if (!role) return ''
+  if (role === 'owner') return roleActionLabel('owner')
+  return displayAccessLabel(role)
 }
 
 const ACCOUNT_TOKEN_KEY = 'biu.account.token'
@@ -171,6 +193,7 @@ async function fetchPresenceViewers(
     if (!id || seen.has(id)) continue
     const rowCol = row.collection ? normalizeCollectionPath(String(row.collection)) : ''
     if (rowCol !== normalizedCollection || String(row.recordId ?? '') !== recordId) continue
+    const normalizedRole = normalizeAuthzRole((row as { role?: unknown }).role)
     seen.add(id)
     matched.push({
       accountId: id,
@@ -178,6 +201,7 @@ async function fetchPresenceViewers(
       avatar: typeof row.avatar === 'string' ? row.avatar.trim() : '',
       collection: rowCol,
       recordId: String(row.recordId ?? ''),
+      ...(normalizedRole ? { role: normalizedRole } : {}),
       seenAt: Number(row.seenAt ?? 0),
     })
   }
@@ -424,20 +448,37 @@ export const RecordViewersRail = memo(function RecordViewersRail({
         <span className="fsdb-viewers-panel-count">{t('viewers.count', { count: resolvedViewers.length })}</span>
       </div>
       <div className="fsdb-viewers-panel-list">
-        {resolvedViewers.map((viewer) => (
-          <div
-            key={viewer.accountId}
-            className="fsdb-viewers-panel-row"
-            data-testid={`record-viewer-item-${viewer.accountId}`}
-          >
-            <span className="fsdb-viewers-avatar-slot" style={{ width: RAIL_SLOT_PX, height: RAIL_SLOT_PX }}>
-              <ViewerAvatar avatar={viewer.avatar} seed={viewer.accountId} size={RAIL_HUMAN_PX} />
-              <span className="fsdb-viewers-dot" />
-            </span>
-            <span className="fsdb-viewers-panel-name">{viewer.name}</span>
-            {viewer.isSelf ? <span className="fsdb-viewers-self-badge">{t('viewers.selfBadge')}</span> : null}
-          </div>
-        ))}
+        {resolvedViewers.map((viewer) => {
+          const roleTone = viewerRoleTone(viewer.role)
+          const roleText = viewerRoleLabel(viewer.role)
+          return (
+            <div
+              key={viewer.accountId}
+              className="fsdb-viewers-panel-row"
+              data-testid={`record-viewer-item-${viewer.accountId}`}
+              data-role={roleTone || undefined}
+            >
+              <span
+                className={`fsdb-viewers-avatar-slot${roleTone ? ` is-role-${roleTone}` : ''}`}
+                style={{ width: RAIL_SLOT_PX, height: RAIL_SLOT_PX }}
+              >
+                <ViewerAvatar avatar={viewer.avatar} seed={viewer.accountId} size={RAIL_HUMAN_PX} />
+              </span>
+              <span className="fsdb-viewers-panel-identity">
+                <span className="fsdb-viewers-panel-name">{viewer.name}</span>
+                {viewer.isSelf ? <span className="fsdb-viewers-self-badge">{t('viewers.selfBadge')}</span> : null}
+              </span>
+              {roleText ? (
+                <span
+                  className={`fsdb-viewers-role-badge${roleTone ? ` is-role-${roleTone}` : ''}`}
+                  data-testid={`record-viewer-role-${viewer.accountId}`}
+                >
+                  {roleText}
+                </span>
+              ) : null}
+            </div>
+          )
+        })}
       </div>
     </div>
   )
@@ -452,18 +493,24 @@ export const RecordViewersRail = memo(function RecordViewersRail({
       onClick={() => setOpen((prev) => (inHeader ? !prev : true))}
       className={`fsdb-viewers-capsule${inHeader ? ' is-header-stack' : resolvedViewers.length === 1 ? ' is-single' : ''}`}
     >
-      {visible.map((viewer) => (
-        <span
-          key={viewer.accountId}
-          data-testid={`record-viewer-avatar-${viewer.accountId}`}
-          className="fsdb-viewers-avatar-slot"
-          style={{ width: avatarSlotPx, height: avatarSlotPx }}
-          title={t('viewers.memberWatching', { name: viewer.name })}
-        >
-          <ViewerAvatar avatar={viewer.avatar} seed={viewer.accountId} size={avatarSizePx} />
-          <span className="fsdb-viewers-dot" />
-        </span>
-      ))}
+      {visible.map((viewer) => {
+        const roleTone = viewerRoleTone(viewer.role)
+        const roleText = viewerRoleLabel(viewer.role)
+        const baseTitle = t('viewers.memberWatching', { name: viewer.name })
+        const fullTitle = roleText ? `${baseTitle} · ${roleText}` : baseTitle
+        return (
+          <span
+            key={viewer.accountId}
+            data-testid={`record-viewer-avatar-${viewer.accountId}`}
+            data-role={roleTone || undefined}
+            className={`fsdb-viewers-avatar-slot${roleTone ? ` is-role-${roleTone}` : ''}`}
+            style={{ width: avatarSlotPx, height: avatarSlotPx }}
+            title={fullTitle}
+          >
+            <ViewerAvatar avatar={viewer.avatar} seed={viewer.accountId} size={avatarSizePx} />
+          </span>
+        )
+      })}
       {overflow > 0 ? <span className="fsdb-viewers-overflow">+{overflow}</span> : null}
     </button>
   )
