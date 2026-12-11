@@ -209,14 +209,20 @@ test('renders built-in Clock and Activity Heatmap by default and toggles Focus T
   const persisted = Object.keys(window.localStorage).find((k) => k.includes(HOME_WIDGET_LAYOUT_STORAGE_KEY))
   expect(persisted).toBeTruthy()
 
-  // CSS guards: drop-active avoids layout jitter, edit selection frame uses sharp corners,
+  // CSS guards: drop-active avoids layout jitter, edit selection frame uses rounded corners
+  // and pre-declares transparent outline-color (avoiding black currentColor flash on enter),
   // and Home content cards & widget surfaces stay consistently borderless
   const css = readFileSync(
     resolve(process.cwd(), 'packages/web-app-shell/src/web/workbench-home.css'),
     'utf8',
   )
   expect(css).not.toMatch(/\.workbench-home-canvas\.is-drop-active\s*\{[^}]*(?:padding|margin)\s*:/s)
-  expect(css).toMatch(/\.workbench-home-widget-slot\s*\{[^}]*border-radius:\s*0;/s)
+  expect(css).toMatch(
+    /\.workbench-home-widget-slot\s*\{[^}]*border-radius:\s*14px;[^}]*outline:\s*1px dashed transparent;[^}]*outline-offset:\s*4px;[^}]*transition:\s*outline-color 140ms ease;/s,
+  )
+  expect(css).toMatch(
+    /\.workbench-home-widget-slot\.is-editing\s*\{[^}]*outline-color:\s*color-mix\(in srgb,\s*var\(--biu-color-border-strong\)\s*75%,\s*transparent\);/s,
+  )
   expect(css).toMatch(/\.workbench-home-shortcut-group\s*\{[^}]*border:\s*0;[^}]*background:\s*var\(--biu-color-bg-subtle\);[^}]*box-shadow:\s*none;/s)
   expect(css).toMatch(/\.workbench-home-shortcut-group-head\s*\{[^}]*border-bottom:\s*0;/s)
   expect(css).toMatch(/\.workbench-home-shortcut\s*\{[^}]*border:\s*0;[^}]*background:\s*var\(--biu-color-bg-elevated\);[^}]*box-shadow:\s*none;/s)

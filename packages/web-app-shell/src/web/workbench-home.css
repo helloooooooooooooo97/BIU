@@ -1213,7 +1213,10 @@
 .workbench-home-widget-slot {
   position: relative;
   min-width: 0;
-  border-radius: 0;
+  border-radius: 14px;
+  outline: 1px dashed transparent;
+  outline-offset: 4px;
+  transition: outline-color 140ms ease;
 }
 
 .workbench-home-widget-slot.is-span-2 {
@@ -1225,9 +1228,7 @@
 }
 
 .workbench-home-widget-slot.is-editing {
-  outline: 1px dashed color-mix(in srgb, var(--biu-color-border-strong) 75%, transparent);
-  outline-offset: 4px;
-  transition: outline-color 140ms ease;
+  outline-color: color-mix(in srgb, var(--biu-color-border-strong) 75%, transparent);
 }
 
 .workbench-home-widget-slot.is-editing:hover {
