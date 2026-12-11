@@ -9,6 +9,7 @@ import {
   handleBlockFromDom,
   handleLeftForBlock,
   handleRailLeft,
+  isPointerInHandleCorridor,
   isSlideInnerBlock,
   visibleHandleEl,
   insertParagraphAfter,
@@ -304,4 +305,32 @@ test('page block handle grip forwards dragend to editor.view.dom so prosemirror-
   const { resolve } = await import('node:path')
   const src = await readFile(resolve(import.meta.dirname, './page-block-handle.tsx'), 'utf8')
   assert.match(src, /editor\.view\.dom\.dispatchEvent\(new Event\('dragend',\s*\{\s*bubbles:\s*false\s*\}\)\)/)
+})
+
+test('isPointerInHandleCorridor keeps column 2 handle locked across the gap to the grip button without stealing column 1', async () => {
+  // Host starts at x=100, y=50; column 2 paragraph starts at x=428 -> handleLeft = 428 - 100 - 28 = 300
+  const base = {
+    hostLeft: 100,
+    hostTop: 50,
+    handleLeft: 300,
+    handleTop: 40,
+    handleHeight: 26,
+  }
+  // Moving left from col 2 paragraph (x=428) across the 3px gap (x=426) toward the grip (x=414) stays locked
+  assert.equal(isPointerInHandleCorridor({ ...base, clientX: 428, clientY: 100 }), true)
+  assert.equal(isPointerInHandleCorridor({ ...base, clientX: 426, clientY: 100 }), true)
+  assert.equal(isPointerInHandleCorridor({ ...base, clientX: 414, clientY: 100 }), true)
+  assert.equal(isPointerInHandleCorridor({ ...base, clientX: 400, clientY: 100 }), true)
+  // Moving past the divider into column 1 (x=395) releases the lock immediately
+  assert.equal(isPointerInHandleCorridor({ ...base, clientX: 395, clientY: 100 }), false)
+  // Moving vertically onto another block above/below releases the lock immediately
+  assert.equal(isPointerInHandleCorridor({ ...base, clientX: 414, clientY: 85 }), false)
+  assert.equal(isPointerInHandleCorridor({ ...base, clientX: 414, clientY: 122 }), false)
+
+  // Verify non-first columns reserve 28px total space to the right of the divider (gap/2 = 14px + padding-left = 14px)
+  const { readFile } = await import('node:fs/promises')
+  const { resolve } = await import('node:path')
+  const css = await readFile(resolve(import.meta.dirname, './editor.css'), 'utf8')
+  assert.match(css, /\.page-editor \.page-columns-grid\{[^}]*gap:28px/)
+  assert.match(css, /\.page-editor \[data-column\]:not\(:first-child\)\{padding-left:14px\}/)
 })

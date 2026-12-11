@@ -46,6 +46,35 @@ export function handleLeftForBlock({
   return nested ? boxLeft - hostLeft - HANDLE_RAIL : handleRailLeft(hostLeft, contentLeft)
 }
 
+/** 鼠标位于当前已显示把手的 28px 轨道走廊（含与块左边缘的 2px 过渡区）内时，锁定把手不跳走。 */
+export function isPointerInHandleCorridor({
+  clientX,
+  clientY,
+  hostLeft,
+  hostTop,
+  handleLeft,
+  handleTop,
+  handleHeight,
+  rail = HANDLE_RAIL,
+  slop = 2,
+}: {
+  clientX: number
+  clientY: number
+  hostLeft: number
+  hostTop: number
+  handleLeft: number
+  handleTop: number
+  handleHeight: number
+  rail?: number
+  slop?: number
+}) {
+  const left = hostLeft + handleLeft - slop
+  const right = hostLeft + handleLeft + rail + slop
+  const top = hostTop + handleTop - slop
+  const bottom = hostTop + handleTop + handleHeight + slop
+  return clientX >= left && clientX <= right && clientY >= top && clientY <= bottom
+}
+
 function isContainerBlock(typeName: string) {
   return typeName === 'slide' || typeName === 'columns'
 }

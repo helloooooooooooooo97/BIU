@@ -486,9 +486,10 @@ html.dark .page-editor .tiptap code:has(.editor-pending-selection){background:co
 .page-empty-import-error{margin:6px 0 0;padding:0 8px;font-size:var(--biu-font-size-2);font-weight:var(--biu-font-weight-medium);color:var(--biu-color-danger);line-height:1.45}
 .page-editor .page-columns{position:relative;margin:10px 0;padding:4px 0}
 .page-editor .page-columns-stage{position:relative}
-.page-editor .page-columns-grid{display:grid;width:100%;min-width:0;gap:24px;align-items:stretch}
+.page-editor .page-columns-grid{display:grid;width:100%;min-width:0;gap:28px;align-items:stretch}
 .page-editor .page-columns-grid>[data-node-view-content-react],.page-editor .page-columns-grid>[data-node-view-wrapper]{display:contents}
 .page-editor [data-column]{min-width:0;min-height:44px;padding:2px 0;border-radius:4px;cursor:text}
+.page-editor [data-column]:not(:first-child){padding-left:14px}
 .page-editor [data-column]>:first-child{margin-top:0}
 .page-editor [data-column]>:last-child{margin-bottom:0}
 .page-editor .page-columns-divider{position:absolute;top:0;bottom:0;z-index:3;width:14px;transform:translateX(-50%);cursor:col-resize;user-select:none;touch-action:none}
@@ -503,6 +504,6 @@ html.dark .page-editor .tiptap code:has(.editor-pending-selection){background:co
 .page-editor .page-columns-bar-btn:hover{background:var(--biu-color-bg-hover);color:var(--biu-color-text)}
 .page-editor .page-columns-bar-btn.is-on{background:var(--biu-color-bg-hover);color:var(--biu-color-text)}
 .page-editor .page-columns-bar-btn.is-text{padding:0 6px;font-weight:var(--biu-font-weight-medium)}
-@media (max-width:640px){.page-editor .page-columns-grid{grid-template-columns:1fr!important;gap:12px}.page-editor .page-columns-divider{display:none}}
+@media (max-width:640px){.page-editor .page-columns-grid{grid-template-columns:1fr!important;gap:12px}.page-editor [data-column]:not(:first-child){padding-left:0}.page-editor .page-columns-divider{display:none}}
 @media (prefers-reduced-motion:reduce){.page-block-handle,.page-block-handle-menu,.page-bubble,.page-slash,.editor-comment-popover,.editor-inline-edit,.page-slide-bar,.page-editor .page-slide-bar,.page-editor .tiptap .page-image-resize,.page-editor.is-outline .tiptap>.page-outline-heading.has-fold::after,.page-editor .tiptap li.has-fold::after,.page-editor .tiptap ol>li.has-fold::after,.page-editor .tiptap p.is-editor-empty:first-child::before,.page-editor .tiptap .is-empty::before,.page-image-lightbox,.page-image-lightbox img,.page-editor .tiptap .editor-inline-diff-caret,.page-empty-import-ico.is-spin{transition:none;animation:none}}
 }

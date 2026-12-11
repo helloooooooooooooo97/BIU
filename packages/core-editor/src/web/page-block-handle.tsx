@@ -22,6 +22,7 @@ import {
   duplicateHandleBlock,
   handleBlockAtPointer,
   handleLeftForBlock,
+  isPointerInHandleCorridor,
   isSlideInnerBlock,
   visibleHandleEl,
   insertParagraphAfter,
@@ -116,6 +117,7 @@ export function PageBlockHandle({ editor }: { editor: Editor }) {
   const t = useT(EDITOR_I18N_NS)
   const [target, setTarget] = useState<HandleTarget | null>(null)
   const [menuOpen, setMenuOpen] = useState(false)
+  const targetRef = useRef<HandleTarget | null>(null)
   const dragged = useRef(false)
   const draggingRef = useRef(false)
   const gripRef = useRef<HTMLButtonElement | null>(null)
@@ -130,6 +132,7 @@ export function PageBlockHandle({ editor }: { editor: Editor }) {
       window.cancelAnimationFrame(rafRef.current)
       rafRef.current = 0
     }
+    targetRef.current = null
     setMenuOpen(false)
     setTarget(null)
   }, [])
@@ -143,11 +146,18 @@ export function PageBlockHandle({ editor }: { editor: Editor }) {
       window.clearTimeout(hideTimer.current)
       hideTimer.current = undefined
     }
+    const cancelRaf = () => {
+      if (rafRef.current) {
+        window.cancelAnimationFrame(rafRef.current)
+        rafRef.current = 0
+      }
+    }
     const delayHide = () => {
       if (draggingRef.current) return
       cancelHide()
       hideTimer.current = window.setTimeout(() => {
         if (draggingRef.current) return
+        targetRef.current = null
         setTarget(null)
         hideTimer.current = undefined
       }, HIDE_DELAY_MS)
@@ -164,6 +174,7 @@ export function PageBlockHandle({ editor }: { editor: Editor }) {
         return
       }
       cancelHide()
+      targetRef.current = next
       setTarget((prev) =>
         prev &&
         prev.pos === next.pos &&
@@ -182,8 +193,28 @@ export function PageBlockHandle({ editor }: { editor: Editor }) {
         return
       }
       if (event.target instanceof Element && event.target.closest('.page-block-handle')) {
+        cancelRaf()
         cancelHide()
         return
+      }
+      const cur = targetRef.current
+      if (cur) {
+        const hostBox = wrap.getBoundingClientRect()
+        if (
+          isPointerInHandleCorridor({
+            clientX: event.clientX,
+            clientY: event.clientY,
+            hostLeft: hostBox.left,
+            hostTop: hostBox.top,
+            handleLeft: cur.left,
+            handleTop: cur.top,
+            handleHeight: cur.height,
+          })
+        ) {
+          cancelRaf()
+          cancelHide()
+          return
+        }
       }
       lastClientX = event.clientX
       lastClientY = event.clientY
@@ -194,10 +225,7 @@ export function PageBlockHandle({ editor }: { editor: Editor }) {
       if (menuOpen || draggingRef.current) return
       const to = event.relatedTarget
       if (to instanceof Node && wrap.contains(to)) return
-      if (rafRef.current) {
-        window.cancelAnimationFrame(rafRef.current)
-        rafRef.current = 0
-      }
+      cancelRaf()
       delayHide()
     }
 
@@ -211,10 +239,7 @@ export function PageBlockHandle({ editor }: { editor: Editor }) {
     window.addEventListener('dragend', onWindowDragEnd)
     return () => {
       cancelHide()
-      if (rafRef.current) {
-        window.cancelAnimationFrame(rafRef.current)
-        rafRef.current = 0
-      }
+      cancelRaf()
       wrap.removeEventListener('mousemove', onMove)
       wrap.removeEventListener('mouseleave', onLeave)
       window.removeEventListener('dragend', onWindowDragEnd)
