@@ -13,7 +13,12 @@ import {
   type YjsPermissionErrorCode,
   type YjsWireFrame,
 } from '@biu/type-file-system/yjs-wire'
-import { getWorkspaceEndpoint, resolveWorkspaceWsUrl } from '@biu/web-client/workspace-transport'
+import { readActiveWorkspaceId } from '@biu/web-client/storage'
+import {
+  getWorkspaceEndpoint,
+  resolveWorkspaceWsUrl,
+  subscribeWorkspaceEndpoint,
+} from '@biu/web-client/workspace-transport'
 import { appendYjsDraftUpdate, applyDraftSafely, clearYjsDraft } from './yjs-idb-draft.ts'
 
 export type YjsDocSessionStatus =
@@ -84,9 +89,20 @@ function isNonEmptyYjsUpdate(update: Uint8Array | null | undefined): boolean {
   return true
 }
 
-function defaultEndpointKey(): string {
+export function getCurrentYjsEndpointKey(): string {
   const ep = getWorkspaceEndpoint()
-  return `${ep.mode}:${ep.origin}:${ep.workspaceId}`
+  const wsId = ep.workspaceId || readActiveWorkspaceId()
+  return `${ep.mode}:${ep.origin}:${wsId}`
+}
+
+export function subscribeYjsEndpointKey(listener: () => void): () => void {
+  return subscribeWorkspaceEndpoint(() => {
+    listener()
+  })
+}
+
+function defaultEndpointKey(): string {
+  return getCurrentYjsEndpointKey()
 }
 
 function defaultWebSocketFactory(url: string): YjsWebSocketLike {

@@ -26,6 +26,7 @@ export function useShellLayout({
   searchOpen,
   configOpen,
   inspectorOpen,
+  chatCollapsed = false,
   onSetInspectorOpen,
   applyChatCollapsed,
 }: {
@@ -35,6 +36,7 @@ export function useShellLayout({
   searchOpen: boolean
   configOpen: boolean
   inspectorOpen: boolean
+  chatCollapsed?: boolean
   onSetInspectorOpen: (next: boolean) => void
   applyChatCollapsed: (next: boolean) => void
 }) {
@@ -241,12 +243,14 @@ export function useShellLayout({
   }, [])
 
   const inspectorVisible = inspectorOpen
+  const chatCollapsedRef = useRef(chatCollapsed)
   const shellColumns = allocateShellColumns({
     viewportWidth,
     leftPane,
     leftWidth: leftPane ? sidebarCol : undefined,
     inspectorOpen: inspectorVisible,
     inspectorWidth,
+    chatCollapsed,
   })
   const sidebarNarrow = shellColumns.leftMode === 'rail'
   const leftHidden = shellColumns.leftMode === 'hidden' || shellColumns.leftMode === 'none'
@@ -255,6 +259,7 @@ export function useShellLayout({
   const paintedCols = useRef({ left: shellColumns.left, inspector: shellColumns.inspector, center: shellColumns.center })
 
   useLayoutEffect(() => {
+    chatCollapsedRef.current = chatCollapsed
     leftCanDockRef.current = shellColumns.leftCanDock
     inspectorOverlayRef.current = inspectorOverlay
     layoutSnap.current.leftPane = leftPane
@@ -303,6 +308,7 @@ export function useShellLayout({
         : undefined,
       inspectorOpen: snap.inspectorVisible,
       inspectorWidth: pending.inspector ?? snap.inspectorWidth,
+      chatCollapsed: chatCollapsedRef.current,
     })
     paintedCols.current = { left: cols.left, inspector: cols.inspector, center: cols.center }
     applyShellColumnCssVars(shellRef.current, cols)
@@ -364,6 +370,7 @@ export function useShellLayout({
         leftWidth: snap.leftPane ? sidebarColumnWidth(snap.sidebarCollapsed, snap.sidebarWidth) : undefined,
         inspectorOpen: snap.inspectorVisible,
         inspectorWidth: snap.inspectorWidth,
+        chatCollapsed: chatCollapsedRef.current,
       })
       paintedCols.current = { left: cols.left, inspector: cols.inspector, center: cols.center }
       applyShellColumnCssVars(shellRef.current, cols)

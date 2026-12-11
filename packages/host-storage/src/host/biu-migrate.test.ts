@@ -56,7 +56,7 @@ test('empty database fast path matches upgraded v1 fixture', () => {
 test('BIU_MIGRATIONS versions are unique and increasing', () => {
   assertBiuMigrationLog()
   assert.equal(BIU_MIGRATIONS.at(-1)?.version, LATEST_BIU_SCHEMA)
-  assert.equal(BIU_MIGRATIONS.at(-1)?.name, 'concurrency_perf_indexes_v3')
+  assert.equal(BIU_MIGRATIONS.at(-1)?.name, 'editor_yjs_tables')
   assert.throws(() => assertBiuMigrationLog([{ version: 2 }, { version: 2 }]), /重复/)
   assert.throws(() => assertBiuMigrationLog([{ version: 3 }, { version: 1 }]), /单调递增/)
 })
@@ -707,4 +707,34 @@ test('v76 concurrency_perf_indexes_v3 creates covering indexes for record_meta, 
     )
     db.close()
   }
+})
+
+test('v77 editor_yjs_tables migrates existing v76 workspace databases cleanly with CHECK constraints', () => {
+  const staged = openSqlite(':memory:')
+  migrateBiu(staged, {}, 76)
+  // Simulate a real pre-Yjs v76 database on disk where user_version=76 already ran before editor_yjs_* existed
+  staged.exec('DROP TABLE IF EXISTS editor_yjs_updates; DROP TABLE IF EXISTS editor_yjs_snapshots;')
+  assert.equal(tableNames(staged).includes('editor_yjs_snapshots'), false)
+  assert.equal(tableNames(staged).includes('editor_yjs_updates'), false)
+
+  // Upgrade to latest (v77)
+  migrateBiu(staged)
+  assert.equal(tableNames(staged).includes('editor_yjs_snapshots'), true)
+  assert.equal(tableNames(staged).includes('editor_yjs_updates'), true)
+
+  // Verify watermark CHECK constraints are active on upgraded DB
+  staged
+    .prepare(
+      `INSERT INTO editor_yjs_snapshots (collection, record_id, snapshot_blob, head_seq, compacted_seq, projected_seq, updated_at)
+       VALUES ('/pages', 'p1', ?, 2, 1, 1, 1000)`,
+    )
+    .run(new Uint8Array([0, 0]))
+  assert.throws(() => {
+    staged
+      .prepare(
+        `UPDATE editor_yjs_snapshots SET compacted_seq = 5 WHERE collection = '/pages' AND record_id = 'p1'`,
+      )
+      .run()
+  })
+  staged.close()
 })

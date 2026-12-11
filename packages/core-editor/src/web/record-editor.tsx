@@ -91,7 +91,17 @@ import {
   recordTitle,
 } from './record-editor-chrome.tsx'
 import { useRecordEditorComments } from './use-record-editor-comments.ts'
-import { acquireYjsDocSession, type BiuYjsDocSession } from './yjs-multiplex-provider.ts'
+import {
+  acquireYjsDocSession,
+  getCurrentYjsEndpointKey,
+  subscribeYjsEndpointKey,
+  type BiuYjsDocSession,
+} from './yjs-multiplex-provider.ts'
+import {
+  readWorkspaceProfile,
+  subscribeWorkspaceProfile,
+  type WorkspaceProfile,
+} from '@biu/web-client/workspace-profile'
 import { useT } from '@biu/public-i18n/react'
 import { EDITOR_I18N_NS, tEditor } from './locales/index.ts'
 
@@ -367,20 +377,59 @@ export function RecordEditor(props: FsContentProps) {
   return <ControlledLocalSession {...props} present={present} />
 }
 
+const COLLAB_CURSOR_PALETTE = [
+  '#2563eb',
+  '#d97706',
+  '#059669',
+  '#dc2626',
+  '#7c3aed',
+  '#0891b2',
+  '#db2777',
+  '#ea580c',
+] as const
+
+function pickCollabCursorColor(seed: string): string {
+  let hash = 2166136261
+  for (let i = 0; i < seed.length; i += 1) {
+    hash ^= seed.charCodeAt(i)
+    hash = Math.imul(hash, 16777619)
+  }
+  return COLLAB_CURSOR_PALETTE[(hash >>> 0) % COLLAB_CURSOR_PALETTE.length]!
+}
+
+function resolveCollabAwarenessUser(profile: WorkspaceProfile, clientId: number): { name: string; color: string } {
+  const name = profile.name.trim() || profile.fallbackName?.trim() || '协作者'
+  const colorSeed = `${profile.accountId?.trim() || name}:${clientId}`
+  return {
+    name,
+    color: pickCollabCursorColor(colorSeed),
+  }
+}
+
 function CollaborativeYjsSession(props: FsContentProps & { path: string; present: string }) {
   const { path, yjsSnapshot } = props
+  const endpointKey = useSyncExternalStore(
+    subscribeYjsEndpointKey,
+    getCurrentYjsEndpointKey,
+    getCurrentYjsEndpointKey,
+  )
   const initialSnapshotRef = useRef(yjsSnapshot)
   const [session, setSession] = useState<BiuYjsDocSession | null>(null)
 
   useLayoutEffect(() => {
     const acquired = acquireYjsDocSession(path, {
+      endpointKey,
       initialYjsSnapshotBase64: initialSnapshotRef.current ?? undefined,
     })
+    acquired.awareness.setLocalStateField(
+      'user',
+      resolveCollabAwarenessUser(readWorkspaceProfile(), acquired.ydoc.clientID),
+    )
     setSession(acquired)
     return () => {
       acquired.release()
     }
-  }, [path])
+  }, [path, endpointKey])
 
   if (!session) {
     return <div className="page-editor" data-testid="page-editor-pending" />
@@ -388,7 +437,7 @@ function CollaborativeYjsSession(props: FsContentProps & { path: string; present
 
   return (
     <CollaborativeYjsDocEditor
-      key={`${path}:${session.ydoc.clientID}`}
+      key={`${endpointKey}:${path}:${session.ydoc.clientID}`}
       {...props}
       session={session}
     />
@@ -417,6 +466,23 @@ function CollaborativeYjsDocEditor({
   )
   const getStatus = useCallback(() => session.getStatus(), [session])
   const sessionStatus = useSyncExternalStore(subscribeStatus, getStatus, getStatus)
+  const workspaceProfile = useSyncExternalStore(
+    subscribeWorkspaceProfile,
+    readWorkspaceProfile,
+    readWorkspaceProfile,
+  )
+
+  useEffect(() => {
+    const nextUser = resolveCollabAwarenessUser(workspaceProfile, session.ydoc.clientID)
+    const prev = session.awareness.getLocalState()?.user as { name?: string; color?: string } | undefined
+    if (prev?.name === nextUser.name && prev?.color === nextUser.color) return
+    session.awareness.setLocalStateField('user', nextUser)
+  }, [
+    session,
+    workspaceProfile.accountId,
+    workspaceProfile.fallbackName,
+    workspaceProfile.name,
+  ])
 
   const permissionLocked =
     sessionStatus.status === 'revoked' ||

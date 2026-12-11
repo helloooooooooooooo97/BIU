@@ -1170,8 +1170,10 @@ html.dark .fsdb-views {
 
 .app-shell-agent.is-inspector-open>.session-inspector.is-overlay.is-overlay-full,
 .app-shell-module.is-inspector-open>.session-inspector.is-overlay.is-overlay-full {
-  width: 100vw;
+  inset: 0;
+  width: 100%;
   border-left: 0;
+  border-right: 0;
 }
 
 /* 检查器居左布局下的窄屏抽屉对齐 */

@@ -322,6 +322,9 @@ export async function resolveWorkspaceWsUrl(
     }
     return normalizedPath
   }
+  if (!opts?.endpoint && blockingEndpointSyncPromise) {
+    await waitForWorkspaceEndpointReady()
+  }
   const ep = opts?.endpoint ?? activeEndpoint
   if (ep.mode === 'cloud' && ep.origin) {
     const wsTicket = await mintWsTicket(ep)
@@ -358,8 +361,9 @@ export function resolveWsUrl(
   if (typeof window !== 'undefined' && window.location) {
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
     const url = new URL(path.startsWith('/') ? path : `/${path}`, `${proto}//${window.location.host}`)
-    if (ep.workspaceId && !url.searchParams.has('workspaceId')) {
-      url.searchParams.set('workspaceId', ep.workspaceId)
+    const wsId = ep.workspaceId || readActiveWorkspaceId()
+    if (wsId && !url.searchParams.has('workspaceId')) {
+      url.searchParams.set('workspaceId', wsId)
     }
     return url.toString()
   }

@@ -505,6 +505,9 @@ html.dark .page-editor .tiptap code:has(.editor-pending-selection){background:co
 .page-editor .page-columns-bar-btn:hover{background:var(--biu-color-bg-hover);color:var(--biu-color-text)}
 .page-editor .page-columns-bar-btn.is-on{background:var(--biu-color-bg-hover);color:var(--biu-color-text)}
 .page-editor .page-columns-bar-btn.is-text{padding:0 6px;font-weight:var(--biu-font-weight-medium)}
+.page-editor .tiptap .ProseMirror-yjs-cursor{position:relative;display:inline;margin-left:-1px;margin-right:-1px;border-left:2px solid;word-break:normal;pointer-events:none}
+.page-editor .tiptap .ProseMirror-yjs-cursor>div{position:absolute;top:-1.35em;left:-2px;z-index:20;padding:1px 5px;border-radius:4px 4px 4px 0;color:#fff;font-size:11px;font-style:normal;font-weight:600;line-height:1.25;white-space:nowrap;user-select:none;pointer-events:none;box-shadow:0 1px 2px rgba(0,0,0,.18)}
+.page-editor .tiptap .ProseMirror-yjs-selection{border-radius:2px}
 @media (max-width:640px){.page-editor .page-columns-grid{grid-template-columns:1fr!important;gap:12px}.page-editor [data-column]:not(:first-child){padding-left:0}.page-editor .page-columns-divider{display:none}}
 @media (prefers-reduced-motion:reduce){.page-block-handle,.page-block-handle-menu,.page-bubble,.page-slash,.editor-comment-popover,.editor-inline-edit,.page-slide-bar,.page-editor .page-slide-bar,.page-editor .tiptap .page-image-resize,.page-editor.is-outline .tiptap>.page-outline-heading.has-fold::after,.page-editor .tiptap li.has-fold::after,.page-editor .tiptap ol>li.has-fold::after,.page-editor .tiptap p.is-editor-empty:first-child::before,.page-editor .tiptap .is-empty::before,.page-image-lightbox,.page-image-lightbox img,.page-editor .tiptap .editor-inline-diff-caret,.page-empty-import-ico.is-spin{transition:none;animation:none}}
 }

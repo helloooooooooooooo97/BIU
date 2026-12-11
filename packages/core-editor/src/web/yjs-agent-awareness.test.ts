@@ -307,3 +307,95 @@ test('createYjsAwarenessCursorExtension renders zero decorations in solo mode an
     docB.destroy()
   }
 })
+
+test('simultaneous dual cursors: Alice & Bob both see each other cursors while typing concurrently on the same paragraph', () => {
+  const docA = new Y.Doc({ gc: true })
+  const docB = new Y.Doc({ gc: true })
+  const unbridgeDocs = bridgeDocs(docA, docB)
+  const awarenessA = new Awareness(docA)
+  const awarenessB = new Awareness(docB)
+
+  // Bridge awareness bidirectionally just like /ws/yjs
+  const onAwA = ({ added, updated, removed }: { added: number[]; updated: number[]; removed: number[] }, origin: unknown) => {
+    if (origin === 'ws-remote') return
+    const changed = [...added, ...updated, ...removed]
+    if (changed.length > 0) {
+      applyAwarenessUpdate(awarenessB, encodeAwarenessUpdate(awarenessA, changed), 'ws-remote')
+    }
+  }
+  const onAwB = ({ added, updated, removed }: { added: number[]; updated: number[]; removed: number[] }, origin: unknown) => {
+    if (origin === 'ws-remote') return
+    const changed = [...added, ...updated, ...removed]
+    if (changed.length > 0) {
+      applyAwarenessUpdate(awarenessA, encodeAwarenessUpdate(awarenessB, changed), 'ws-remote')
+    }
+  }
+  awarenessA.on('update', onAwA)
+  awarenessB.on('update', onAwB)
+
+  const editorA = createCollabEditor({
+    document: docA,
+    awareness: awarenessA,
+    user: { name: 'Alice', color: '#2563eb' },
+  })
+  const editorB = createCollabEditor({
+    document: docB,
+    awareness: awarenessB,
+    user: { name: 'Bob', color: '#d97706' },
+  })
+
+  try {
+    editorA.commands.setContent('<p>Hello collaborative world</p>')
+
+    // Exchange initial user awareness so both editors leave solo mode (just like SUBSCRIBED replay)
+    applyAwarenessUpdate(awarenessB, encodeAwarenessUpdate(awarenessA, [docA.clientID]), 'ws-remote')
+    applyAwarenessUpdate(awarenessA, encodeAwarenessUpdate(awarenessB, [docB.clientID]), 'ws-remote')
+
+    // Simulate both users simultaneously focused at different positions on the SAME paragraph
+    const syncA = ySyncPluginKey.getState(editorA.state)!
+    const syncB = ySyncPluginKey.getState(editorB.state)!
+    const posA = absolutePositionToRelativePosition(6, syncA.type, syncA.binding.mapping)
+    const posB = absolutePositionToRelativePosition(19, syncB.type, syncB.binding.mapping)
+    awarenessA.setLocalState({
+      user: { name: 'Alice', color: '#2563eb' },
+      cursor: { anchor: Y.relativePositionToJSON(posA), head: Y.relativePositionToJSON(posA) },
+    })
+    awarenessB.setLocalState({
+      user: { name: 'Bob', color: '#d97706' },
+      cursor: { anchor: Y.relativePositionToJSON(posB), head: Y.relativePositionToJSON(posB) },
+    })
+
+    // Both editors MUST simultaneously render the remote collaborator's cursor & name label
+    const cursorsOnA = [...editorA.view.dom.querySelectorAll('.ProseMirror-yjs-cursor')]
+    const cursorsOnB = [...editorB.view.dom.querySelectorAll('.ProseMirror-yjs-cursor')]
+    assert.equal(cursorsOnA.length, 1, 'Editor A must display Bob cursor')
+    assert.equal(cursorsOnB.length, 1, 'Editor B must display Alice cursor')
+    assert.match(cursorsOnA[0]?.textContent ?? '', /Bob/)
+    assert.match(cursorsOnB[0]?.textContent ?? '', /Alice/)
+
+    // Concurrent edits from BOTH Alice and Bob on the same paragraph converge cleanly
+    editorA.commands.insertContentAt(6, ' [A]')
+    editorB.commands.insertContentAt(editorB.state.doc.content.size - 1, ' [B]')
+    assert.equal(editorA.getText(), editorB.getText())
+    assert.match(editorA.getText(), /\[A\]/)
+    assert.match(editorA.getText(), /\[B\]/)
+
+    // Both remote cursors remain intact after concurrent typing
+    assert.equal(editorA.view.dom.querySelectorAll('.ProseMirror-yjs-cursor').length, 1)
+    assert.equal(editorB.view.dom.querySelectorAll('.ProseMirror-yjs-cursor').length, 1)
+
+    // Bob disconnects -> Alice immediately loses Bob's cursor
+    removeAwarenessStates(awarenessB, [docB.clientID], 'local')
+    assert.equal(editorA.view.dom.querySelectorAll('.ProseMirror-yjs-cursor').length, 0)
+  } finally {
+    awarenessA.off('update', onAwA)
+    awarenessB.off('update', onAwB)
+    unbridgeDocs()
+    editorA.destroy()
+    editorB.destroy()
+    awarenessA.destroy()
+    awarenessB.destroy()
+    docA.destroy()
+    docB.destroy()
+  }
+})
