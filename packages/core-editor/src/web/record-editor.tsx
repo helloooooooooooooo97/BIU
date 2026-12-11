@@ -36,6 +36,7 @@ import {
   serializeDocCleanMarkdown,
   type EditorDoc,
 } from '@biu/type-file-system/editor-doc'
+import { editorSchema } from '@biu/type-file-system/editor-schema'
 import { recordEditorExtensions } from './kit.ts'
 import { handleColumnsDrop } from './columns.ts'
 import { PageBlockHandle } from './page-block-handle.tsx'
@@ -216,19 +217,41 @@ function serializeEditorDoc(editor: Editor): EditorDoc {
   return serializePmDocIncremental(editor.state.doc)
 }
 
+function safeSchemaValidatedDoc(raw: unknown): EditorDoc | null {
+  if (!raw || !isEditorDoc(raw)) return null
+  const normalized = normalizeEditorDoc(raw).doc
+  if (normalized.content.length === 0) return null
+  try {
+    const pmDoc = editorSchema.nodeFromJSON(normalized)
+    pmDoc.check()
+    return normalized
+  } catch {
+    return null
+  }
+}
+
 function hydrateEditorMarkdown(editor: Editor, raw: string) {
   const { text, ids } = stripBlockIdStamps(raw)
-  editor.commands.setContent(encodeBlankParagraphsForParse(text), { contentType: 'markdown', emitUpdate: false })
-  restoreBlankParagraphs(editor)
-  applyStoredBlockIds(editor, ids)
+  try {
+    editor.commands.setContent(encodeBlankParagraphsForParse(text), { contentType: 'markdown', emitUpdate: false })
+    restoreBlankParagraphs(editor)
+    applyStoredBlockIds(editor, ids)
+    editor.state.doc.check()
+  } catch {
+    editor.commands.setContent('', { emitUpdate: false })
+  }
 }
 
 function hydrateEditorContent(editor: Editor, rawMarkdown: string, structuredDoc?: EditorDoc | null) {
   if (structuredDoc && isEditorDoc(structuredDoc)) {
     const normalized = normalizeEditorDoc(structuredDoc).doc
     try {
-      editor.commands.setContent(normalized, { emitUpdate: false })
-      return
+      if (normalized.content.length > 0) {
+        const pmDoc = editor.schema.nodeFromJSON(normalized)
+        pmDoc.check()
+        editor.commands.setContent(normalized, { emitUpdate: false })
+        return
+      }
     } catch {
       /* fall back to Markdown hydration if a schema node is incompatible */
     }
@@ -588,7 +611,7 @@ function ControlledLocalSession({
   present,
 }: FsContentProps & { present: string }) {
   const [initialDocState] = useState(() => {
-    const normalized = doc && isEditorDoc(doc) ? normalizeEditorDoc(doc).doc : null
+    const normalized = safeSchemaValidatedDoc(doc)
     const hydratedAtMount = Boolean(normalized && status !== 'loading' && status !== 'failed')
     return {
       markdown: asMarkdown(value),
