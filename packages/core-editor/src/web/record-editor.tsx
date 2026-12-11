@@ -31,6 +31,7 @@ import { CONTENT_JUMP_EVENT } from '@biu/type-file-system'
 import { bindEditorTextHost, getPick } from '@biu/core-pick/web'
 import { markdownLocusFromElement, markdownLocusFromSelection } from './markdown-locus.ts'
 import { applyEditorFind } from './find-plugin.ts'
+import { EDITOR_RECORD_CONTEXT_META } from './filter-plugin.ts'
 import {
   applyStoredBlockIds,
   editorDocSignatureIncremental,
@@ -551,6 +552,16 @@ function PageDocEditor({
   }, [editor, record.id])
 
   useEffect(() => {
+    if (!editor || editor.isDestroyed) return
+    editor.view.dispatch(
+      editor.state.tr.setMeta(EDITOR_RECORD_CONTEXT_META, {
+        collection: collectionOf(path),
+        recordId: record.id,
+      }),
+    )
+  }, [editor, path, record.id])
+
+  useEffect(() => {
     if (hydratedId.current !== null && hydratedId.current !== record.id) {
       hydratedId.current = null
     }
@@ -585,6 +596,12 @@ function PageDocEditor({
           EditorState.create({
             doc: editor.state.doc,
             plugins: editor.state.plugins,
+          }),
+        )
+        editor.view.dispatch(
+          editor.state.tr.setMeta(EDITOR_RECORD_CONTEXT_META, {
+            collection: collectionOf(path),
+            recordId: record.id,
           }),
         )
       }
