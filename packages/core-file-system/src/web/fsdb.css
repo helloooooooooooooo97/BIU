@@ -705,16 +705,15 @@ body.fsdb-row-dragging,body.fsdb-row-dragging *{cursor:grabbing!important;user-s
 .fsdb-viewers-host.is-header{position:relative;top:auto;right:auto;bottom:auto;z-index:25;display:inline-flex;align-items:center;pointer-events:auto}
 .fsdb-viewers-capsule.is-header-stack,.fsdb-viewers-capsule.is-header-stack:hover{flex-direction:row;gap:0;padding:2px 4px;border:0;border-radius:9999px;background:transparent;box-shadow:none}
 .fsdb-viewers-capsule.is-header-stack .fsdb-viewers-avatar-slot{border-radius:9999px}
-.fsdb-viewers-capsule.is-header-stack .fsdb-viewers-avatar-slot + .fsdb-viewers-avatar-slot{margin-left:-3px}
+.fsdb-viewers-capsule.is-header-stack .fsdb-viewers-avatar-slot + .fsdb-viewers-avatar-slot{margin-left:-4px}
 .fsdb-viewers-capsule.is-header-stack .fsdb-viewers-overflow{margin-left:6px;font-size:11px;font-weight:600;color:var(--biu-color-text-muted)}
 .fsdb-viewers-panel.is-header-pop{position:absolute;top:calc(100% + 6px);right:0;z-index:var(--biu-z-dropdown,90);max-height:320px}
 .fsdb-viewers-avatar-slot{position:relative;display:flex;flex:none;align-items:center;justify-content:center;border-radius:9999px}
-.fsdb-viewers-avatar-slot::after{content:"";position:absolute;inset:-1.5px;box-sizing:border-box;border-radius:9999px;border:2px solid var(--biu-viewer-ring,var(--biu-color-border-strong));pointer-events:none}
-.fsdb-viewers-avatar-slot.is-role-owner,.fsdb-viewers-role-badge.is-role-owner{--biu-viewer-ring:var(--biu-color-ink-gold,#dea20c)}
-.fsdb-viewers-avatar-slot.is-role-manage,.fsdb-viewers-role-badge.is-role-manage{--biu-viewer-ring:var(--biu-color-ink-purple,#4227c9)}
-.fsdb-viewers-avatar-slot.is-role-edit,.fsdb-viewers-role-badge.is-role-edit{--biu-viewer-ring:var(--biu-color-ink-green,#118a1e)}
-.fsdb-viewers-avatar-slot.is-role-comment,.fsdb-viewers-role-badge.is-role-comment{--biu-viewer-ring:var(--biu-color-ink-blue,#1a54c4)}
-.fsdb-viewers-avatar-slot.is-role-read,.fsdb-viewers-role-badge.is-role-read{--biu-viewer-ring:var(--biu-color-ink-gray,#7f8283)}
+.fsdb-viewers-role-badge.is-role-owner{--biu-viewer-ring:var(--biu-color-ink-gold,#dea20c)}
+.fsdb-viewers-role-badge.is-role-manage{--biu-viewer-ring:var(--biu-color-ink-purple,#4227c9)}
+.fsdb-viewers-role-badge.is-role-edit{--biu-viewer-ring:var(--biu-color-ink-green,#118a1e)}
+.fsdb-viewers-role-badge.is-role-comment{--biu-viewer-ring:var(--biu-color-ink-blue,#1a54c4)}
+.fsdb-viewers-role-badge.is-role-read{--biu-viewer-ring:var(--biu-color-ink-gray,#7f8283)}
 .fsdb-viewers-overflow{font-size:10px;font-weight:500;color:var(--biu-color-text-subtle);font-variant-numeric:tabular-nums}
 .fsdb-viewers-panel{pointer-events:auto;display:flex;flex-direction:column;width:248px;max-height:100%;overflow:hidden;border-radius:14px;border:var(--biu-stroke-width) solid var(--biu-color-border-popover);background:color-mix(in srgb,var(--biu-color-bg-popover) 95%,transparent);box-shadow:var(--biu-shadow-popover);backdrop-filter:blur(20px)}
 .fsdb-viewers-panel-head{display:flex;flex:none;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px 8px}

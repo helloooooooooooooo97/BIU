@@ -395,23 +395,67 @@ function pickCollabCursorColor(seed: string): string {
   return COLLAB_CURSOR_PALETTE[(hash >>> 0) % COLLAB_CURSOR_PALETTE.length]!
 }
 
-function resolveCollabAwarenessUser(profile: WorkspaceProfile, clientId: number): { name: string; color: string } {
+const ROLE_CURSOR_COLOR = {
+  owner: 'var(--biu-color-ink-gold, #dea20c)',
+  manager: 'var(--biu-color-ink-purple, #4227c9)',
+  editor: 'var(--biu-color-ink-green, #118a1e)',
+  commenter: 'var(--biu-color-ink-blue, #1a54c4)',
+  viewer: 'var(--biu-color-ink-gray, #7f8283)',
+} as const
+
+function extractRecordCreatorAccountId(record: FsContentProps['record'] | undefined): string {
+  if (!record) return ''
+  const raw = record.createdBy
+  if (typeof raw === 'string') return raw.trim()
+  if (raw && typeof raw === 'object') {
+    const obj = raw as { accountId?: unknown; id?: unknown }
+    if (typeof obj.accountId === 'string' && obj.accountId.trim()) return obj.accountId.trim()
+    if (typeof obj.id === 'string' && obj.id.trim()) return obj.id.trim()
+  }
+  return ''
+}
+
+function resolveCollabRecordRole(
+  record: FsContentProps['record'] | undefined,
+  profile: WorkspaceProfile,
+): keyof typeof ROLE_CURSOR_COLOR | null {
+  if (!record) return null
+  const myAccountId = profile.accountId?.trim() || ''
+  const creatorId = extractRecordCreatorAccountId(record)
+  if (myAccountId && creatorId && myAccountId === creatorId) return 'owner'
+
+  const rawRole = typeof record.shareRole === 'string' ? record.shareRole.trim().toLowerCase() : ''
+  if (rawRole === 'owner' || rawRole === '创建者' || rawRole === '所有者') return 'owner'
+  if (rawRole === 'manager' || rawRole === '管理' || rawRole === '管理员') return 'manager'
+  if (rawRole === 'editor' || rawRole === '编辑') return 'editor'
+  if (rawRole === 'commenter' || rawRole === '评论') return 'commenter'
+  if (rawRole === 'viewer' || rawRole === '查看' || rawRole === '阅读') return 'viewer'
+  return null
+}
+
+export function resolveCollabAwarenessUser(
+  profile: WorkspaceProfile,
+  clientId: number,
+  record?: FsContentProps['record'],
+): { name: string; color: string } {
   const name = profile.name.trim() || profile.fallbackName?.trim() || '协作者'
+  const role = resolveCollabRecordRole(record, profile)
   const colorSeed = profile.accountId?.trim() || name || `client:${clientId}`
   return {
     name,
-    color: pickCollabCursorColor(colorSeed),
+    color: role ? ROLE_CURSOR_COLOR[role] : pickCollabCursorColor(colorSeed),
   }
 }
 
 function CollaborativeYjsSession(props: FsContentProps & { path: string; present: string }) {
-  const { path, yjsSnapshot } = props
+  const { path, yjsSnapshot, record } = props
   const endpointKey = useSyncExternalStore(
     subscribeYjsEndpointKey,
     getCurrentYjsEndpointKey,
     getCurrentYjsEndpointKey,
   )
   const initialSnapshotRef = useRef(yjsSnapshot)
+  const initialRecordRef = useRef(record)
   const [session, setSession] = useState<BiuYjsDocSession | null>(null)
 
   useLayoutEffect(() => {
@@ -421,7 +465,7 @@ function CollaborativeYjsSession(props: FsContentProps & { path: string; present
     })
     acquired.awareness.setLocalStateField(
       'user',
-      resolveCollabAwarenessUser(readWorkspaceProfile(), acquired.ydoc.clientID),
+      resolveCollabAwarenessUser(readWorkspaceProfile(), acquired.ydoc.clientID, initialRecordRef.current),
     )
     setSession(acquired)
     return () => {
@@ -470,8 +514,11 @@ function CollaborativeYjsDocEditor({
     readWorkspaceProfile,
   )
 
+  const createdByAccountId = extractRecordCreatorAccountId(record)
+  const shareRole = typeof record.shareRole === 'string' ? record.shareRole : ''
+
   useEffect(() => {
-    const nextUser = resolveCollabAwarenessUser(workspaceProfile, session.ydoc.clientID)
+    const nextUser = resolveCollabAwarenessUser(workspaceProfile, session.ydoc.clientID, record)
     const prev = session.awareness.getLocalState()?.user as { name?: string; color?: string } | undefined
     if (prev?.name === nextUser.name && prev?.color === nextUser.color) return
     session.awareness.setLocalStateField('user', nextUser)
@@ -480,6 +527,8 @@ function CollaborativeYjsDocEditor({
     workspaceProfile.accountId,
     workspaceProfile.fallbackName,
     workspaceProfile.name,
+    createdByAccountId,
+    shareRole,
   ])
 
   const permissionLocked =
