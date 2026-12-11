@@ -423,6 +423,13 @@ describe('composer dock stacking above sticky user', () => {
     expect(composerEditorReady(undefined)).toBe(false)
   })
 
+  it('reserves symmetric horizontal safe gutter in agent-center so the left outline tick rail never overlaps messages or composer', () => {
+    const css = cssBundle()
+    expect(css).toMatch(
+      /@container agent-center \(max-width: 960px\)\s*\{\s*\.chat-stage,\s*\.chat-composer-dock,\s*\[data-testid="agent-stage-usage"\]\s*\{[^}]*--biu-pad-page:\s*clamp\(32px,\s*calc\(\(100cqi - 640px\) \/ 2\),\s*80px\)/s,
+    )
+  })
+
   it('reserves symmetric horizontal safe gutter in channel stage so the floating avatar rail never covers messages', () => {
     const css = cssBundle()
     expect(css).toMatch(
