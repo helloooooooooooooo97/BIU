@@ -439,3 +439,89 @@ test('serializePmDocIncremental guarantees nested blockIds when a container subt
     editor.destroy()
   }
 })
+
+test('editorBlock dual-ID sync: attrs.id === attrs.blockId across insert, setContent, duplicate, and AttrStep', () => {
+  const editor = new Editor({
+    extensions: recordEditorExtensions(),
+    content: '',
+  })
+  try {
+    // 1. setContent with missing, partial (only id / only blockId), mismatched, and duplicated editorBlocks
+    editor.commands.setContent({
+      type: 'doc',
+      content: [
+        { type: 'editorBlock', attrs: { kind: 'sandbox', data: { source: '1' } } },
+        { type: 'editorBlock', attrs: { kind: 'sandbox', id: 'keep1111', data: { source: '2' } } },
+        { type: 'editorBlock', attrs: { kind: 'sandbox', blockId: 'keep2222', data: { source: '3' } } },
+        { type: 'editorBlock', attrs: { kind: 'sandbox', id: 'canon333', blockId: 'stale999', data: { source: '4' } } },
+        { type: 'editorBlock', attrs: { kind: 'sandbox', id: 'keep1111', data: { source: '5' } } },
+      ],
+    })
+    assertBlockIdCoherence(editor)
+
+    const blocks = (editor.getJSON().content ?? []).filter((n) => n.type === 'editorBlock')
+    assert.equal(blocks.length, 5)
+    for (const block of blocks) {
+      assert.match(String(block.attrs?.id ?? ''), /^[a-z0-9]{6,32}$/i)
+      assert.equal(block.attrs?.blockId, block.attrs?.id, 'editorBlock attrs.blockId must equal attrs.id')
+    }
+    assert.equal(blocks[1]?.attrs?.id, 'keep1111')
+    assert.equal(blocks[1]?.attrs?.blockId, 'keep1111')
+    assert.equal(blocks[2]?.attrs?.id, 'keep2222')
+    assert.equal(blocks[2]?.attrs?.blockId, 'keep2222')
+    assert.equal(blocks[3]?.attrs?.id, 'canon333')
+    assert.equal(blocks[3]?.attrs?.blockId, 'canon333')
+    assert.notEqual(blocks[4]?.attrs?.id, 'keep1111')
+    assert.equal(blocks[4]?.attrs?.blockId, blocks[4]?.attrs?.id)
+
+    // 2. AttrStep clearing blockId or id on editorBlock is immediately re-aligned synchronously
+    const pos1 = editor.state.doc.child(0).nodeSize
+    editor.view.dispatch(editor.state.tr.setNodeAttribute(pos1, 'blockId', ''))
+    assertBlockIdCoherence(editor)
+    assert.equal(editor.state.doc.nodeAt(pos1)?.attrs.id, 'keep1111')
+    assert.equal(editor.state.doc.nodeAt(pos1)?.attrs.blockId, 'keep1111')
+
+    editor.view.dispatch(editor.state.tr.setNodeAttribute(pos1, 'id', 'renamed1'))
+    assertBlockIdCoherence(editor)
+    assert.equal(editor.state.doc.nodeAt(pos1)?.attrs.id, 'renamed1')
+    assert.equal(editor.state.doc.nodeAt(pos1)?.attrs.blockId, 'renamed1')
+  } finally {
+    editor.destroy()
+  }
+})
+
+test('pageBlockIds skips reassignment on remote y-sync$ transactions while keeping idCounts updated', () => {
+  const editor = editorOf('first paragraph')
+  try {
+    applyStoredBlockIds(editor, ['para1111'])
+    assertBlockIdCoherence(editor)
+
+    const schema = editor.state.schema
+    const remotePara = schema.nodes.paragraph!.create({ blockId: '' }, schema.text('remote text'))
+    const tr = editor.state.tr
+      .insert(editor.state.doc.content.size, remotePara)
+      .setMeta('y-sync$', { isChangeOrigin: true })
+    editor.view.dispatch(tr)
+
+    // Remote paragraph without blockId must NOT be rewritten by local appendTransaction
+    assert.equal(editor.state.doc.childCount, 2)
+    assert.equal(editor.state.doc.child(1).attrs.blockId, '')
+
+    // Remote block WITH a valid blockId updates idCounts accurately
+    const remoteNamed = schema.nodes.paragraph!.create({ blockId: 'rem22222' }, schema.text('named remote'))
+    editor.view.dispatch(
+      editor.state.tr
+        .insert(editor.state.doc.content.size, remoteNamed)
+        .setMeta('y-sync$', { isChangeOrigin: true }),
+    )
+    assert.equal(getBlockIdCounts(editor.state)?.get('rem22222'), 1)
+
+    // Local typing in the first paragraph still hits O(1) fast path without touching remote blocks
+    const countsBefore = getBlockIdCounts(editor.state)
+    editor.view.dispatch(editor.state.tr.insertText('!', 2))
+    assert.equal(getBlockIdCounts(editor.state), countsBefore)
+    assert.equal(editor.state.doc.child(1).attrs.blockId, '')
+  } finally {
+    editor.destroy()
+  }
+})
