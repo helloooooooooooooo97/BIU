@@ -114,9 +114,6 @@ const CommentPanel = lazy(() =>
 const InlineEditPopover = lazy(() =>
   import('./inline-edit-popover.tsx').then((m) => ({ default: m.InlineEditPopover })),
 )
-const PageBlocksTable = lazy(() =>
-  import('./page-blocks-table.tsx').then((m) => ({ default: m.PageBlocksTable })),
-)
 const EmptyPageImportBar = lazy(() =>
   import('./empty-page-import-bar.tsx').then((m) => ({ default: m.EmptyPageImportBar })),
 )
@@ -355,7 +352,8 @@ export function RecordEditor(props: FsContentProps) {
   const collection = collectionOf(props.path)
   const fallback = recordContentFallback(collection)
   const effective = useEffectiveRecordDetailViews(collection, props.record, fallback)
-  const present = effective.contentViewId || fallback
+  const rawPresent = effective.contentViewId || fallback
+  const present = rawPresent === 'table' ? fallback : rawPresent
   useEffect(() => {
     hydrateRecordViewCatalog(collection, props.record.id, {
       views: props.record.views,
@@ -1508,14 +1506,14 @@ function RecordEditorShell({
   }
 
   const onEditorFileDragEnter = (event: DragEvent<HTMLDivElement>) => {
-    if (source || present === 'table' || !effectiveWritable || status !== 'ready') return
+    if (source || !effectiveWritable || status !== 'ready') return
     if (!hasExternalFiles(event.dataTransfer)) return
     fileDragDepthRef.current += 1
     setFileDragOver(true)
   }
 
   const onEditorFileDragOver = (event: DragEvent<HTMLDivElement>) => {
-    if (source || present === 'table' || !effectiveWritable || status !== 'ready') return
+    if (source || !effectiveWritable || status !== 'ready') return
     if (!hasExternalFiles(event.dataTransfer)) {
       forwardEditorInternalDragOver(editor, event)
       return
@@ -1534,7 +1532,7 @@ function RecordEditorShell({
     fileDragDepthRef.current = 0
     setFileDragOver(false)
     if (event.defaultPrevented) return
-    if (source || present === 'table' || !effectiveWritable || status !== 'ready') return
+    if (source || !effectiveWritable || status !== 'ready') return
     if (!editor || editor.isDestroyed) return
     const rawFiles = event.dataTransfer?.files ? Array.from(event.dataTransfer.files) : []
     if (!rawFiles.length) {
@@ -1554,7 +1552,6 @@ function RecordEditorShell({
     if (event.target !== event.currentTarget) return
     event.preventDefault()
     if (status === 'loading' || status === 'failed') return
-    if (present === 'table') return
     if (!source && effectiveWritable && editor && !editor.isDestroyed) {
       editor.commands.focus('end')
       return
@@ -1572,7 +1569,7 @@ function RecordEditorShell({
   return (
     <div
       ref={hostRef}
-      className={`page-editor${source ? ' is-source' : ''}${present === 'outline' ? ' is-outline' : ''}${present === 'table' ? ' is-table' : ''}${commentsOpen ? ' has-comments' : ''}${fileDragOver ? ' is-file-drag' : ''}`}
+      className={`page-editor${source ? ' is-source' : ''}${present === 'outline' ? ' is-outline' : ''}${commentsOpen ? ' has-comments' : ''}${fileDragOver ? ' is-file-drag' : ''}`}
       data-page-record={record.id}
       data-page-path={path || ''}
       tabIndex={-1}
@@ -1686,17 +1683,9 @@ function RecordEditorShell({
           ) : null}
         </div>
         <div hidden={source}>
-          {present === 'table' ? (
-            <RenderBoundary label="editor/blocks-table">
-              <Suspense fallback={null}>
-                <PageBlocksTable editor={editor} recordId={record.id} path={path} writable={effectiveWritable && status === 'ready'} />
-              </Suspense>
-            </RenderBoundary>
-          ) : null}
           <div
             className="page-editor-doc"
             data-empty-import={showEmptyImportBar ? '1' : undefined}
-            hidden={present === 'table'}
             onClick={onDocCommentClick}
           >
             <RenderBoundary label="editor/content">
@@ -1708,8 +1697,8 @@ function RecordEditorShell({
               </Suspense>
             ) : null}
           </div>
-          {present !== 'table' && effectiveWritable ? <PageBlockHandle editor={editor} /> : null}
-          {present !== 'table' && effectiveWritable ? (
+          {effectiveWritable ? <PageBlockHandle editor={editor} /> : null}
+          {effectiveWritable ? (
             <Bubble
               editor={editor}
               onSendChat={sendToChat}
@@ -1718,7 +1707,7 @@ function RecordEditorShell({
               hidden={Boolean(inlineEditTarget || inlineComment)}
             />
           ) : null}
-          {inlineComment && present !== 'table' && path ? (
+          {inlineComment && path ? (
             <Suspense fallback={null}>
               <CommentInlinePopover
                 target={inlineComment}
@@ -1755,7 +1744,7 @@ function RecordEditorShell({
               />
             </Suspense>
           ) : null}
-          {inlineEditTarget && present !== 'table' && effectiveWritable ? (
+          {inlineEditTarget && effectiveWritable ? (
             <RenderBoundary label="editor/inline-edit">
               <Suspense fallback={null}>
                 <InlineEditPopover
@@ -1776,7 +1765,7 @@ function RecordEditorShell({
               </Suspense>
             </RenderBoundary>
           ) : null}
-          {present !== 'table' && effectiveWritable ? <TableBar editor={editor} /> : null}
+          {effectiveWritable ? <TableBar editor={editor} /> : null}
         </div>
       </div>
       {commentsOpen ? (

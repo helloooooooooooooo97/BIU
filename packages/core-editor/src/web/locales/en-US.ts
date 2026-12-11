@@ -198,16 +198,6 @@ export const enUS = {
   'plugin.enable': 'Enable',
   'plugin.requestEnableLog': '{kind} ({plugin}) has no view yet, requesting activation',
 
-  // Blocks table
-  'blocksTable.addTag': 'Add tag',
-  'blocksTable.noTags': 'No tags',
-  'blocksTable.collapseKind': 'Collapse {kind}',
-  'blocksTable.expandKind': 'Expand {kind}',
-  'blocksTable.colType': 'Type',
-  'blocksTable.colContent': 'Content',
-  'blocksTable.colTag': 'Tags',
-  'blocksTable.empty': 'No blocks',
-
   // Page host view
   'host.fieldTag': 'Tags',
   'host.blockMissing': 'Block not found: {id}',

@@ -6,9 +6,12 @@ import { getRecordViewCatalog, patchRecordViewCatalog } from '@biu/core-file-sys
 
 test('builtin content ids are shared, sandbox ids are not', () => {
   assert.equal(isPageBuiltinMode('doc'), true)
+  assert.equal(isPageBuiltinMode('outline'), true)
+  assert.equal(isPageBuiltinMode('source'), true)
   assert.equal(isPageBuiltinMode('hidden'), true)
+  assert.equal(isPageBuiltinMode('table'), false)
   assert.equal(isPageCustomView('site1'), true)
-  assert.equal(isPageCustomView('table'), false)
+  assert.equal(isPageCustomView('outline'), false)
   assert.equal(isPageCustomView('hidden'), false)
 })
 

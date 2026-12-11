@@ -186,7 +186,6 @@ export function ViewSettingsMenu({
         : [
             { id: 'doc', label: t('view.catalog.builtin.doc'), Icon: DocumentTextIcon },
             { id: 'outline', label: t('view.catalog.builtin.outline'), Icon: ListBulletIcon },
-            { id: 'table', label: t('view.catalog.builtin.table'), Icon: TableCellsIcon },
             { id: 'source', label: t('view.catalog.builtin.source'), Icon: CodeBracketIcon },
             { id: HIDDEN_CONTENT_VIEW_ID, label: t('view.catalog.builtin.hidden'), Icon: EyeSlashIcon },
           ]

@@ -364,7 +364,7 @@ function decorations(
       decos.push(Decoration.node(item.pos, item.pos + item.size, attrs))
     })
   }
-  if (mode === 'doc' || mode === 'outline' || mode === 'table') {
+  if (mode === 'doc' || mode === 'outline') {
     for (const item of listFoldableItems(doc)) {
       const shut = folded.has(item.pos)
       decos.push(makeListFoldDecoration(item.pos, item.size, shut))
@@ -499,7 +499,7 @@ export const pageOutline = Extension.create({
               return decorations(state.doc, context.collection, context.recordId, folded, resolved, explicit)
             }
             if (tr.docChanged && !meta && sharedCtx === undefined && old.hostKey === hostKey && old.mode === mode) {
-              if (mode === 'doc' || mode === 'table') {
+              if (mode === 'doc') {
                 const decos = incrementalUpdateListDecos(old.decos, tr, state.doc, folded)
                 return { decos, folded, context, explicit, hostKey, mode, resolved }
               }

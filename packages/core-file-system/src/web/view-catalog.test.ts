@@ -146,7 +146,6 @@ test('content catalog chips keep Chinese labels even when the stored name is the
 test('only custom content and property views can be copied', () => {
   assert.equal(canCopyViewCatalogItem('views', { id: 'doc' }), false)
   assert.equal(canCopyViewCatalogItem('views', { id: 'outline' }), false)
-  assert.equal(canCopyViewCatalogItem('views', { id: 'table' }), false)
   assert.equal(canCopyViewCatalogItem('views', { id: 'source' }), false)
   assert.equal(canCopyViewCatalogItem('views', { id: 'hidden' }), false)
   assert.equal(canCopyViewCatalogItem('views', { id: 'chat' }), false)
@@ -191,7 +190,7 @@ test('registered hosts win over the default adapter', () => {
 
 test('mcp page tag skill and task share the same builtin catalog ids', () => {
   const record = { id: 'same-1' }
-  const content = ['doc', 'outline', 'table', 'source', 'hidden']
+  const content = ['doc', 'outline', 'source', 'hidden']
   const props = [DEFAULT_RECORD_PROP_VIEW_ID, 'source', 'hidden']
   for (const path of ['/mcp', '/pages', '/tags', '/skills', '/tasks'] as const) {
     assert.deepEqual(

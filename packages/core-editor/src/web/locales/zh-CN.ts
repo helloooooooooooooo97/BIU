@@ -198,16 +198,6 @@ export const zhCN = {
   'plugin.enable': '启用',
   'plugin.requestEnableLog': '{kind}（{plugin}）还没有视图，请求启用',
 
-  // Blocks table
-  'blocksTable.addTag': '添加标签',
-  'blocksTable.noTags': '没有标签',
-  'blocksTable.collapseKind': '收起{kind}',
-  'blocksTable.expandKind': '展开{kind}',
-  'blocksTable.colType': '类型',
-  'blocksTable.colContent': '内容',
-  'blocksTable.colTag': '标签',
-  'blocksTable.empty': '没有块',
-
   // Page host view
   'host.fieldTag': '标签',
   'host.blockMissing': '找不到块 {id}',

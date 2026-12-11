@@ -561,7 +561,7 @@ function isBuiltinPropView(id: string) {
 }
 
 function isBuiltinContentView(id: string) {
-  return !id || ['doc', 'outline', 'table', 'source', 'chat', HIDDEN_CONTENT_VIEW_ID].includes(id)
+  return !id || ['doc', 'outline', 'source', 'chat', HIDDEN_CONTENT_VIEW_ID].includes(id)
 }
 
 /** 反向同步：把单条记录内部的布局与引用的沙箱视图同步到当前外部视图，作为该视图的共享详情模板。 */

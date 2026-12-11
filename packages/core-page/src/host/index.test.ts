@@ -250,7 +250,7 @@ export default function App() { return <div>旧</div> }
   assert.equal(blocks.remove, undefined)
 })
 
-test('page-blocks get synthesizes a row for any block id so tags can attach', async () => {
+test('page-blocks does not synthesize rows for plain paragraph block ids', async () => {
   const ctx = new Context()
   const registered: CollectionSpec[] = []
   class FakeDb extends Service {
@@ -263,7 +263,7 @@ test('page-blocks get synthesizes a row for any block id so tags can attach', as
   }
   new FakeDb(ctx)
   await ctx.plugin(tools)
-  const root = await mkdtemp(join(tmpdir(), 'page-block-tag-'))
+  const root = await mkdtemp(join(tmpdir(), 'page-block-no-synth-'))
   await ctx.plugin(fsPlugin, { root })
   await ctx.plugin(page)
   const pages = registered.find((item) => item.path === '/pages')!
@@ -271,12 +271,8 @@ test('page-blocks get synthesizes a row for any block id so tags can attach', as
   const created = await pages.create!([{ title: '一段', notes: '段落 <!-- biu:aabbcc11 -->' }])
   const pageId = created[0]!.id
   const id = `/pages::${pageId}::aabbcc11`
-  const row = await blocks.get!(id)
-  assert.equal(row?.blockId, 'aabbcc11')
-  assert.equal(row?.pageId, pageId)
-  const next = await blocks.update!(id, { tag: { tags: ['需求'], values: {} } })
-  assert.equal(next.blockId, 'aabbcc11')
-  assert.match(String((await pages.get!(pageId))?.notes ?? ''), /段落/)
+  assert.equal(await blocks.get!(id), null)
+  await assert.rejects(async () => blocks.update!(id, { tag: { tags: ['需求'], values: {} } }), /unknown editorBlock/)
 })
 
 test('clearing the last pageBlock fence drops the index row immediately', async () => {

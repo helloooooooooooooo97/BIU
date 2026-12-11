@@ -1386,7 +1386,7 @@ export function viewsCollection(
           type: 'string',
           label: '详情布局模板',
           writable: true,
-          description: '外部视图持有的记录详情布局列表（JSON 数组），每项同时组合 propViewId（default|source|hidden|detailPropViews[*].id）和 contentViewId（doc|outline|table|source|hidden|detailViews[*].id）。',
+          description: '外部视图持有的记录详情布局列表（JSON 数组），每项同时组合 propViewId（default|source|hidden|detailPropViews[*].id）和 contentViewId（doc|outline|source|hidden|detailViews[*].id）。',
           example: [{ id: 'layout-1', name: '详情模板', propViewId: 'prop-1', contentViewId: 'doc', sort: 'doc', filterKinds: [] }],
         },
         defaultDetailLayoutId: {

@@ -1,4 +1,4 @@
-import { CodeBracketIcon, DocumentTextIcon, ListBulletIcon, TableCellsIcon } from '@heroicons/react/16/solid'
+import { CodeBracketIcon, DocumentTextIcon, ListBulletIcon } from '@heroicons/react/16/solid'
 import type { FsContentProps, FsDetailTools, FsRecordContentView } from '@biu/type-file-system/ui'
 import type { ComponentType } from 'react'
 import { kindLabel } from './block-kind-label.ts'
@@ -19,7 +19,6 @@ function contentView(id: string, key: string, Icon: FsRecordContentView['Icon'])
 export const EDITOR_CONTENT_VIEWS: FsRecordContentView[] = [
   contentView('doc', 'view.doc', DocumentTextIcon),
   contentView('outline', 'view.outline', ListBulletIcon),
-  contentView('table', 'view.table', TableCellsIcon),
   contentView('source', 'view.source', CodeBracketIcon),
 ]
 
