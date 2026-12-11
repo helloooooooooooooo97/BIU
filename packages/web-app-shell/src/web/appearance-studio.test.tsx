@@ -112,12 +112,13 @@ describe('AppearanceStudioSection', () => {
         (el) => el.querySelector('.settings-rail-heading')?.textContent === '偏好设置',
       )
       const prefItems = [...(prefGroup?.querySelectorAll('.settings-nav-btn') ?? [])].map((el) => el.textContent?.trim())
-      assert.ok(prefItems.includes('界面语言'))
+      assert.ok(prefItems.includes('语言'))
 
       const trigger = view.getByTestId('settings-language-select')
       assert.ok(trigger)
       assert.ok(trigger.textContent?.includes('简体中文'))
-      assert.ok(view.container.textContent?.includes('界面语言'))
+      assert.ok(view.container.textContent?.includes('语言'))
+      assert.equal(view.container.textContent?.includes('界面语言'), false)
 
       fireEvent.click(trigger)
       const enOption = await waitFor(() => {
