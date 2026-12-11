@@ -126,7 +126,7 @@ export class BiuYjsDocSession {
   private refCount = 0
   private destroyed = false
   private subscribed = false
-  private applyingRemoteOriginDepth = 0
+  private readonly activeRemoteOrigins = new Map<unknown, number>()
   private lastServerStateVector: Uint8Array | null = null
   private localWriteSeq = 0
   private lastSentWriteSeq = 0
@@ -165,7 +165,7 @@ export class BiuYjsDocSession {
 
     this.handleDocUpdate = (update: Uint8Array, origin: unknown) => {
       if (this.destroyed) return
-      if (this.applyingRemoteOriginDepth > 0) return
+      if ((this.activeRemoteOrigins.get(origin) ?? 0) > 0) return
       if (NON_LOCAL_ORIGINS.has(origin)) return
 
       this.localWriteSeq += 1
@@ -415,7 +415,14 @@ export class BiuYjsDocSession {
       }
 
       case YJS_WIRE_MSG.PERMISSION_ERROR: {
-        const nextStatus = permissionCodeToStatus(frame.code)
+        const incomingStatus = permissionCodeToStatus(frame.code)
+        const curStatus = this.currentSnapshot.status
+        // Never downgrade a terminal 'revoked' / 'forbidden' state back to 'read-only'
+        // when a trailing in-flight SYNC_UPDATE gets rejected after revocation.
+        const nextStatus =
+          incomingStatus === 'read-only' && (curStatus === 'revoked' || curStatus === 'forbidden')
+            ? curStatus
+            : incomingStatus
         if (nextStatus === 'forbidden' || nextStatus === 'revoked') {
           this.subscribed = false
         }
@@ -484,14 +491,16 @@ export class BiuYjsDocSession {
   }
 
   private applyRemoteUpdateSafely(update: Uint8Array, origin: string): boolean {
-    this.applyingRemoteOriginDepth += 1
+    this.activeRemoteOrigins.set(origin, (this.activeRemoteOrigins.get(origin) ?? 0) + 1)
     try {
       Y.applyUpdate(this.ydoc, update, origin)
       return true
     } catch {
       return false
     } finally {
-      this.applyingRemoteOriginDepth -= 1
+      const rem = (this.activeRemoteOrigins.get(origin) ?? 1) - 1
+      if (rem <= 0) this.activeRemoteOrigins.delete(origin)
+      else this.activeRemoteOrigins.set(origin, rem)
     }
   }
 

@@ -195,7 +195,7 @@ export function recordEditorExtensions(opts?: RecordEditorExtensionsOptions) {
   const collaboration = opts?.collaboration
   return [
     StarterKit.configure({
-      ...(collaboration ? { undoRedo: false } : {}),
+      ...(collaboration ? { undoRedo: false, trailingNode: false } : {}),
       heading: { levels: [1, 2, 3] },
       codeBlock: false,
       paragraph: false,

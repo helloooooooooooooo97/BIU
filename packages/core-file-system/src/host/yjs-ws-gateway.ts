@@ -341,14 +341,35 @@ export function createYjsWsGateway(
       const bytes = base64ToUint8(rawB64)
       if (!bytes || bytes.byteLength === 0) continue
       try {
-        roomManager.applyUpdate(
+        const res = roomManager.applyUpdate(
           channel.sqliteDb,
           channel.collection,
           channel.recordId,
           bytes,
           'remote-bus',
-          { skipPersist: true, skipDedup: true },
+          { skipPersist: true, persistDedupOnly: true },
         )
+        // If merging concurrent cross-pod edits introduced a duplicate/missing blockId,
+        // relay ONLY the server-dedup follow-up patch back across the bus so every pod converges
+        // with globally unique blockIds (terminates in 1 round since unique IDs yield deduped=false).
+        if (res.deduped && res.broadcastUpdates.length > 1) {
+          const dedupPatches = res.broadcastUpdates.slice(1)
+          const realtime = resolveRealtime()
+          if (realtime && typeof realtime.publish === 'function') {
+            const busChannel = makeRealtimeChannel(channel.workspaceId, channel.docPath)
+            publishRealtime(realtime, busChannel, {
+              kind: 'update',
+              gatewayId,
+              docPath: channel.docPath,
+              collection: channel.collection,
+              recordId: channel.recordId,
+              workspaceId: channel.workspaceId,
+              origin: 'server-dedup',
+              updates: dedupPatches.map((u) => uint8ToBase64(u)),
+              headSeq: res.headSeq,
+            })
+          }
+        }
       } catch (err) {
         ctx.logger?.('database')?.warn(
           `yjs remote-bus applyUpdate failed (${channel.docPath}): ${String(err)}`,
