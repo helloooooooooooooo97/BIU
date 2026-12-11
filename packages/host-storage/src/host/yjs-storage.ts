@@ -216,7 +216,7 @@ export function ensureYjsGenesis(
   db: DatabaseSync,
   collection: string,
   recordId: string,
-  opts?: { transaction?: boolean },
+  opts?: { transaction?: boolean; initialDoc?: EditorDoc },
 ): EnsureYjsGenesisResult {
   if (!hasEditorYjsTables(db)) {
     throw new Error('editor_yjs_snapshots / editor_yjs_updates tables missing')
@@ -233,7 +233,7 @@ export function ensureYjsGenesis(
       }
     }
 
-    const legacyDoc = readLegacyGenesisDoc(db, collection, recordId)
+    const legacyDoc = opts?.initialDoc ?? readLegacyGenesisDoc(db, collection, recordId)
     const ydoc = editorDocToYDoc(legacyDoc, { origin: 'genesis' })
     let encoded: Uint8Array
     try {
