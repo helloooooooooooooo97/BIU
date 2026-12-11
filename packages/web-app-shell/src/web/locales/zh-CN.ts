@@ -100,7 +100,6 @@ export const zhCN: Record<string, string> = {
   'settings.nav.ariaLabel': '设置分类',
   'settings.nav.group.account': '账户',
   'settings.nav.group.workspace': '工作区',
-  'settings.nav.group.language': '语言',
   'settings.nav.group.preferences': '偏好设置',
   'settings.nav.group.platform': '平台管理',
   'settings.nav.item.account': '账户',

@@ -100,7 +100,6 @@ export const enUS: Record<string, string> = {
   'settings.nav.ariaLabel': 'Settings Categories',
   'settings.nav.group.account': 'Account',
   'settings.nav.group.workspace': 'Workspace',
-  'settings.nav.group.language': 'Language',
   'settings.nav.group.preferences': 'Preferences',
   'settings.nav.group.platform': 'Platform',
   'settings.nav.item.account': 'Account',

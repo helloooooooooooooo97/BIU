@@ -159,13 +159,10 @@ export function ShellSettingsNav({
       ].filter((item) => item.key !== 'members' || workspaceLocation === 'cloud'),
     },
     {
-      group: t('settings.nav.group.language'),
-      items: [{ key: 'language', label: t('settings.nav.item.language'), Icon: LanguageIcon }],
-    },
-    {
       group: t('settings.nav.group.preferences'),
       items: [
         { key: 'style', label: t('settings.nav.item.style'), Icon: SwatchIcon },
+        { key: 'language', label: t('settings.nav.item.language'), Icon: LanguageIcon },
         { key: shortcutsItem.key, label: shortcutsItem.label, Icon: CommandLineIcon },
       ],
     },
