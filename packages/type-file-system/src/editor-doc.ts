@@ -213,6 +213,8 @@ const BLOCK_CONTAINER_NODE_TYPES = new Set([
   'column',
 ])
 
+const INLINE_NODE_TYPES = new Set(['text', 'hardBreak', 'inlineMath', 'mention'])
+
 const NON_EMPTY_BLOCK_CONTAINERS = new Set([
   'blockquote',
   'listItem',
@@ -221,7 +223,372 @@ const NON_EMPTY_BLOCK_CONTAINERS = new Set([
   'tableHeader',
   'column',
   'slide',
+  'slideCell',
 ])
+
+function stripRawMarkdownAttr(attrs: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+  if (!attrs) return undefined
+  if (!('rawMarkdown' in attrs)) return attrs
+  const next = { ...attrs }
+  delete next.rawMarkdown
+  return Object.keys(next).length ? next : undefined
+}
+
+function extractRawTextFromUnmarkedInline(nodes: readonly EditorNode[]): string | null {
+  if (nodes.length === 0) return null
+  let out = ''
+  for (const child of nodes) {
+    if (!child || typeof child !== 'object') return null
+    if (child.type === 'hardBreak') {
+      out += '\n'
+      continue
+    }
+    if (child.type === 'text' && (!Array.isArray(child.marks) || child.marks.length === 0)) {
+      out += String(child.text ?? '')
+      continue
+    }
+    return null
+  }
+  return out
+}
+
+function stripOuterBlockStamps(lines: string[]): string[] {
+  if (lines.length === 0) return lines
+  const next = lines.slice()
+  next[0] = stripTrailingStamp(next[0]!).line
+  if (next.length > 1) {
+    next[next.length - 1] = stripTrailingStamp(next[next.length - 1]!).line
+  }
+  return next
+}
+
+function parseLegacyListTextToItems(
+  listType: 'bulletList' | 'orderedList' | 'taskList',
+  rawText: string,
+): { items: EditorNode[]; start?: number } {
+  const rawLines = rawText
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .filter((l) => l.trim().length > 0)
+  const lines = stripOuterBlockStamps(rawLines).filter((l) => l.trim().length > 0)
+  if (lines.length === 0) {
+    return {
+      items: [
+        listType === 'taskList'
+          ? { type: 'taskItem', attrs: { checked: false }, content: [{ type: 'paragraph' }] }
+          : { type: 'listItem', attrs: {}, content: [{ type: 'paragraph' }] },
+      ],
+    }
+  }
+
+  if (listType === 'taskList') {
+    const taskRe = /^\s*[-*+]\s+\[([ xX])\]\s*(.*)$/
+    const items: Array<{ checked: boolean; text: string }> = []
+    let sawMarker = false
+    for (const line of lines) {
+      const m = taskRe.exec(line)
+      if (m) {
+        sawMarker = true
+        items.push({ checked: m[1]!.toLowerCase() === 'x', text: m[2]!.trim() })
+      } else if (sawMarker && items.length > 0) {
+        items[items.length - 1]!.text += `\n${line.trim()}`
+      } else {
+        items.push({ checked: false, text: line.trim() })
+      }
+    }
+    return {
+      items: items.map((item) => ({
+        type: 'taskItem',
+        attrs: { checked: item.checked },
+        content: [{ type: 'paragraph', content: parseInlineMarkdownToNodes(item.text) }],
+      })),
+    }
+  }
+
+  if (listType === 'orderedList') {
+    const orderedRe = /^\s*(\d+)[.)]\s+(.*)$/
+    const firstMatch = orderedRe.exec(lines[0]!)
+    const start = firstMatch ? Number(firstMatch[1]) || 1 : undefined
+    const items: string[] = []
+    let sawMarker = false
+    for (const line of lines) {
+      const m = orderedRe.exec(line)
+      if (m) {
+        sawMarker = true
+        items.push(m[2]!.trim())
+      } else if (sawMarker && items.length > 0) {
+        items[items.length - 1] += `\n${line.trim()}`
+      } else {
+        items.push(line.trim())
+      }
+    }
+    return {
+      start,
+      items: items.map((text) => ({
+        type: 'listItem',
+        attrs: {},
+        content: [{ type: 'paragraph', content: parseInlineMarkdownToNodes(text) }],
+      })),
+    }
+  }
+
+  const bulletRe = /^\s*[-*+]\s+(.*)$/
+  const items: string[] = []
+  let sawMarker = false
+  for (const line of lines) {
+    const m = bulletRe.exec(line)
+    if (m) {
+      sawMarker = true
+      items.push(m[1]!.trim())
+    } else if (sawMarker && items.length > 0) {
+      items[items.length - 1] += `\n${line.trim()}`
+    } else {
+      items.push(line.trim())
+    }
+  }
+  return {
+    items: items.map((text) => ({
+      type: 'listItem',
+      attrs: {},
+      content: [{ type: 'paragraph', content: parseInlineMarkdownToNodes(text) }],
+    })),
+  }
+}
+
+function wrapDirectInlineChildren(children: readonly EditorNode[]): { content: EditorNode[]; changed: boolean } {
+  let hasInline = false
+  for (const child of children) {
+    if (child && typeof child === 'object' && INLINE_NODE_TYPES.has(child.type)) {
+      hasInline = true
+      break
+    }
+  }
+  if (!hasInline) return { content: children as EditorNode[], changed: false }
+
+  const out: EditorNode[] = []
+  let inlineRun: EditorNode[] = []
+  const flush = () => {
+    if (!inlineRun.length) return
+    if (!isWhitespaceOnlyInlineRun(inlineRun)) {
+      out.push({ type: 'paragraph', content: inlineRun })
+    }
+    inlineRun = []
+  }
+  for (const child of children) {
+    if (!child || typeof child !== 'object' || typeof child.type !== 'string') continue
+    if (INLINE_NODE_TYPES.has(child.type)) {
+      inlineRun.push(child)
+    } else {
+      flush()
+      out.push(child)
+    }
+  }
+  flush()
+  return { content: out, changed: true }
+}
+
+/**
+ * Repair legacy pre-AST-tree container nodes persisted with flat `text` children or
+ * `attrs.rawMarkdown` (e.g. `orderedList`/`bulletList` without `listItem > paragraph`,
+ * `blockquote` with raw text, or `table`/`slide` with `rawMarkdown` and empty/text content).
+ *
+ * Without this repair, ProseMirror either renders an unselectable container with no textblocks
+ * (cursor jumps straight across headings) or `preparePmDoc` drops direct `text` nodes during
+ * Yjs genesis.
+ *
+ * Returns the original node reference unchanged when the container is already valid.
+ */
+function repairLegacyContainerNode(node: EditorNode, depth = 0): EditorNode {
+  if (!node || typeof node !== 'object' || depth > 8) return node
+  const rawMd = typeof node.attrs?.rawMarkdown === 'string' ? node.attrs.rawMarkdown.trim() : ''
+  const children = Array.isArray(node.content) ? node.content : []
+
+  if (node.type === 'bulletList' || node.type === 'orderedList' || node.type === 'taskList') {
+    const expectedItem = node.type === 'taskList' ? 'taskItem' : 'listItem'
+    const isValidItem = (c: EditorNode | undefined) =>
+      Boolean(c && (c.type === expectedItem || (node.type === 'taskList' && c.type === 'listItem')))
+    const hasAnyValidItem = children.some(isValidItem)
+    const allValidItems = children.length > 0 && children.every(isValidItem)
+    if (allValidItems && !rawMd) return node
+
+    const cleanAttrs = stripRawMarkdownAttr(node.attrs)
+    if (allValidItems) {
+      return cleanAttrs ? { ...node, attrs: cleanAttrs } : { type: node.type, content: children }
+    }
+
+    if (!hasAnyValidItem) {
+      const unmarkedText = extractRawTextFromUnmarkedInline(children)
+      const sourceText = unmarkedText ?? (children.length === 0 ? rawMd : null)
+      if (sourceText !== null) {
+        const parsed = parseLegacyListTextToItems(node.type, sourceText)
+        let nextAttrs = cleanAttrs
+        if (
+          node.type === 'orderedList' &&
+          parsed.start &&
+          parsed.start > 1 &&
+          !(nextAttrs && Number(nextAttrs.start) > 1)
+        ) {
+          nextAttrs = { ...(nextAttrs ?? {}), start: parsed.start }
+        }
+        return nextAttrs
+          ? { type: node.type, attrs: nextAttrs, content: parsed.items }
+          : { type: node.type, content: parsed.items }
+      }
+    }
+
+    const items: EditorNode[] = []
+    let inlineRun: EditorNode[] = []
+    const flushInline = () => {
+      if (!inlineRun.length) return
+      if (!isWhitespaceOnlyInlineRun(inlineRun)) {
+        items.push({
+          type: expectedItem,
+          attrs: expectedItem === 'taskItem' ? { checked: false } : {},
+          content: [{ type: 'paragraph', content: inlineRun }],
+        })
+      }
+      inlineRun = []
+    }
+    for (const child of children) {
+      if (!child || typeof child !== 'object' || typeof child.type !== 'string') continue
+      if (isValidItem(child)) {
+        flushInline()
+        items.push(child)
+      } else if (INLINE_NODE_TYPES.has(child.type)) {
+        inlineRun.push(child)
+      } else if (BLOCK_NODE_TYPES.has(child.type)) {
+        flushInline()
+        items.push({
+          type: expectedItem,
+          attrs: expectedItem === 'taskItem' ? { checked: false } : {},
+          content: child.type === 'paragraph' ? [child] : [{ type: 'paragraph' }, child],
+        })
+      }
+    }
+    flushInline()
+    if (items.length === 0) {
+      items.push({
+        type: expectedItem,
+        attrs: expectedItem === 'taskItem' ? { checked: false } : {},
+        content: [{ type: 'paragraph' }],
+      })
+    }
+    return cleanAttrs
+      ? { type: node.type, attrs: cleanAttrs, content: items }
+      : { type: node.type, content: items }
+  }
+
+  if (node.type === 'blockquote') {
+    const hasInline = children.some((c) => c && INLINE_NODE_TYPES.has(c.type))
+    if (!hasInline && children.length > 0 && !rawMd) return node
+    const cleanAttrs = stripRawMarkdownAttr(node.attrs)
+    if (!hasInline && children.length > 0) {
+      return cleanAttrs ? { ...node, attrs: cleanAttrs } : { type: 'blockquote', content: children }
+    }
+    const unmarkedText = extractRawTextFromUnmarkedInline(children)
+    const sourceText = unmarkedText ?? (children.length === 0 ? rawMd : null)
+    if (sourceText !== null && sourceText.trim()) {
+      const strippedLines = stripOuterBlockStamps(sourceText.replace(/\r\n/g, '\n').split('\n'))
+      const inner = strippedLines.map((l) => l.replace(/^\s*>\s?/, '')).join('\n').trim()
+      const kids = inner ? parseMarkdownBlocks(inner).doc.content : [{ type: 'paragraph' }]
+      const content = kids.length > 0 ? kids : [{ type: 'paragraph' }]
+      return cleanAttrs
+        ? { type: 'blockquote', attrs: cleanAttrs, content }
+        : { type: 'blockquote', content }
+    }
+    const wrapped = wrapDirectInlineChildren(children)
+    const content = wrapped.content.length > 0 ? wrapped.content : [{ type: 'paragraph' }]
+    return cleanAttrs
+      ? { type: 'blockquote', attrs: cleanAttrs, content }
+      : { type: 'blockquote', content }
+  }
+
+  if (node.type === 'table') {
+    const hasTableRow = children.some((c) => c && c.type === 'tableRow')
+    const allTableRows = children.length > 0 && children.every((c) => c && c.type === 'tableRow')
+    if (allTableRows && !rawMd) return node
+    const cleanAttrs = stripRawMarkdownAttr(node.attrs)
+    if (allTableRows) {
+      return cleanAttrs ? { ...node, attrs: cleanAttrs } : { type: 'table', content: children }
+    }
+    if (!hasTableRow) {
+      const unmarkedText = extractRawTextFromUnmarkedInline(children)
+      const sourceText = rawMd || unmarkedText || ''
+      if (sourceText.trim()) {
+        if (/^:{3,}table\b/.test(sourceText.trimStart())) {
+          const parsed = parseMarkdownBlocks(sourceText).doc.content.find((n) => n.type === 'table')
+          if (parsed && Array.isArray(parsed.content) && parsed.content.length > 0) {
+            return cleanAttrs
+              ? { type: 'table', attrs: cleanAttrs, content: parsed.content }
+              : { type: 'table', content: parsed.content }
+          }
+        }
+        const lines = stripOuterBlockStamps(
+          sourceText
+            .replace(/\r\n/g, '\n')
+            .split('\n')
+            .filter((l) => l.trim().length > 0),
+        )
+        if (lines.length >= 2 && lines[0]!.includes('|') && /^\s*\|?[\s:-]+\|/.test(lines[1]!)) {
+          const gfm = parseGfmTableToNode(lines)
+          return cleanAttrs
+            ? { type: 'table', attrs: cleanAttrs, content: gfm.content }
+            : { type: 'table', content: gfm.content }
+        }
+        const fallbackContent = parseInlineMarkdownToNodes(lines.join('\n'))
+        const fallbackRows: EditorNode[] = [
+          {
+            type: 'tableRow',
+            attrs: {},
+            content: [
+              {
+                type: 'tableCell',
+                attrs: {},
+                content: [{ type: 'paragraph', ...(fallbackContent.length ? { content: fallbackContent } : {}) }],
+              },
+            ],
+          },
+        ]
+        return cleanAttrs
+          ? { type: 'table', attrs: cleanAttrs, content: fallbackRows }
+          : { type: 'table', content: fallbackRows }
+      }
+      if (children.length > 0) {
+        const wrapped = wrapDirectInlineChildren(children).content
+        const cellContent = wrapped.length > 0 ? wrapped : [{ type: 'paragraph' }]
+        const fallbackRows: EditorNode[] = [
+          {
+            type: 'tableRow',
+            attrs: {},
+            content: [{ type: 'tableCell', attrs: {}, content: cellContent }],
+          },
+        ]
+        return cleanAttrs
+          ? { type: 'table', attrs: cleanAttrs, content: fallbackRows }
+          : { type: 'table', content: fallbackRows }
+      }
+    }
+    return node
+  }
+
+  if (node.type === 'slide' && rawMd) {
+    const cleanAttrs = stripRawMarkdownAttr(node.attrs)
+    const hasBlockChildren = children.length > 0 && children.every((c) => c && !INLINE_NODE_TYPES.has(c.type))
+    if (hasBlockChildren) {
+      return cleanAttrs ? { ...node, attrs: cleanAttrs } : { type: 'slide', content: children }
+    }
+    const parsed = parseMarkdownBlocks(rawMd).doc.content.find((n) => n.type === 'slide')
+    if (parsed && Array.isArray(parsed.content) && parsed.content.length > 0) {
+      const mergedAttrs = { ...(parsed.attrs ?? {}), ...(cleanAttrs ?? {}) }
+      return Object.keys(mergedAttrs).length > 0
+        ? { type: 'slide', attrs: mergedAttrs, content: parsed.content }
+        : { type: 'slide', content: parsed.content }
+    }
+    return cleanAttrs ? { ...node, attrs: cleanAttrs } : { type: 'slide', content: children }
+  }
+
+  return node
+}
 
 function isWhitespaceOnlyInlineRun(nodes: readonly EditorNode[]): boolean {
   for (const item of nodes) {
@@ -301,12 +668,21 @@ function splitTextblockWithBlocks(node: EditorNode): EditorNode[] | null {
  * Returns the original reference unchanged when the tree is already valid.
  */
 export function sanitizeTextblockChildren<T extends EditorNode>(node: T): T {
-  if (!node || typeof node !== 'object' || !Array.isArray(node.content)) return node
-  const isBlockContainer = BLOCK_CONTAINER_NODE_TYPES.has(node.type)
-  let changed = false
+  if (!node || typeof node !== 'object') return node
+  const repaired = repairLegacyContainerNode(node)
+  let changed = repaired !== node
+  const working = repaired
+  if (!Array.isArray(working.content)) return working as T
+
+  const isBlockContainer = BLOCK_CONTAINER_NODE_TYPES.has(working.type)
+  const wrapped = isBlockContainer
+    ? wrapDirectInlineChildren(working.content)
+    : { content: working.content, changed: false }
+  if (wrapped.changed) changed = true
+
   const nextContent: EditorNode[] = []
 
-  for (const child of node.content) {
+  for (const child of wrapped.content) {
     if (!child || typeof child !== 'object' || typeof child.type !== 'string') {
       changed = true
       continue
@@ -324,18 +700,18 @@ export function sanitizeTextblockChildren<T extends EditorNode>(node: T): T {
     nextContent.push(sanitized)
   }
 
-  if ((node.type === 'listItem' || node.type === 'taskItem') && nextContent.length > 0 && nextContent[0]!.type !== 'paragraph') {
+  if ((working.type === 'listItem' || working.type === 'taskItem') && nextContent.length > 0 && nextContent[0]!.type !== 'paragraph') {
     nextContent.unshift({ type: 'paragraph' })
     changed = true
   }
 
-  if (NON_EMPTY_BLOCK_CONTAINERS.has(node.type) && nextContent.length === 0) {
+  if (NON_EMPTY_BLOCK_CONTAINERS.has(working.type) && nextContent.length === 0) {
     nextContent.push({ type: 'paragraph' })
     changed = true
   }
 
   if (!changed) return node
-  return { ...node, content: nextContent } as T
+  return { ...working, content: nextContent } as T
 }
 
 /**
@@ -2235,13 +2611,21 @@ export function parseMarkdownBlocks(rawMarkdown: string): { doc: EditorDoc; rawB
     const raw = blockLines.join('\n')
     const first = stripTrailingStamp(blockLines[0] ?? '')
     const restLines = [first.line, ...blockLines.slice(1)]
+    let blockStampId = first.id
+    if (!blockStampId && restLines.length > 1) {
+      const last = stripTrailingStamp(restLines[restLines.length - 1] ?? '')
+      if (last.id) {
+        blockStampId = last.id
+        restLines[restLines.length - 1] = last.line
+      }
+    }
     const cleaned = restLines.join('\n')
     const firstTrim = first.line.trimStart()
 
     if (firstTrim.startsWith('> ') || firstTrim === '>') {
       const inner = restLines.map((l) => l.replace(/^\s*>\s?/, '')).join('\n').trim()
       const kids = inner ? parseMarkdownBlocks(inner).doc.content : [{ type: 'paragraph' }]
-      pushNode({ type: 'blockquote', attrs: {}, content: kids.length ? kids : [{ type: 'paragraph' }] }, raw, first.id)
+      pushNode({ type: 'blockquote', attrs: {}, content: kids.length ? kids : [{ type: 'paragraph' }] }, raw, blockStampId)
     } else if (/^[-*+]\s+\[([ xX])\]\s*/.test(firstTrim)) {
       const items: EditorNode[] = restLines
         .filter((l) => l.trim().length > 0)
@@ -2255,7 +2639,7 @@ export function parseMarkdownBlocks(rawMarkdown: string): { doc: EditorDoc; rawB
             content: [{ type: 'paragraph', content: parseInlineMarkdownToNodes(itemText) }],
           }
         })
-      pushNode({ type: 'taskList', attrs: {}, content: items }, raw, first.id)
+      pushNode({ type: 'taskList', attrs: {}, content: items }, raw, blockStampId)
     } else if (/^[-*+]\s/.test(firstTrim)) {
       const items: EditorNode[] = restLines
         .filter((l) => l.trim().length > 0)
@@ -2267,7 +2651,7 @@ export function parseMarkdownBlocks(rawMarkdown: string): { doc: EditorDoc; rawB
             content: [{ type: 'paragraph', content: parseInlineMarkdownToNodes(itemText) }],
           }
         })
-      pushNode({ type: 'bulletList', attrs: {}, content: items }, raw, first.id)
+      pushNode({ type: 'bulletList', attrs: {}, content: items }, raw, blockStampId)
     } else if (/^\d+[.)]\s/.test(firstTrim)) {
       const startNum = Number(/^\s*(\d+)[.)]\s/.exec(first.line)?.[1] ?? '1') || 1
       const items: EditorNode[] = restLines
@@ -2280,9 +2664,9 @@ export function parseMarkdownBlocks(rawMarkdown: string): { doc: EditorDoc; rawB
             content: [{ type: 'paragraph', content: parseInlineMarkdownToNodes(itemText) }],
           }
         })
-      pushNode({ type: 'orderedList', attrs: startNum > 1 ? { start: startNum } : {}, content: items }, raw, first.id)
+      pushNode({ type: 'orderedList', attrs: startNum > 1 ? { start: startNum } : {}, content: items }, raw, blockStampId)
     } else if (blockLines.length >= 2 && blockLines[0]!.includes('|') && /^\s*\|?[\s:-]+\|/.test(blockLines[1]!)) {
-      pushNode(parseGfmTableToNode(restLines), raw, first.id)
+      pushNode(parseGfmTableToNode(restLines), raw, blockStampId)
     } else {
       pushNode(
         {
@@ -2291,7 +2675,7 @@ export function parseMarkdownBlocks(rawMarkdown: string): { doc: EditorDoc; rawB
           content: parseInlineMarkdownToNodes(cleaned),
         },
         raw,
-        first.id,
+        blockStampId,
       )
     }
   }
@@ -3972,14 +4356,15 @@ function serializeNodeMarkdownInternal(node: EditorNode, opts: { includeIds: boo
     return `${marker}column\n${inner}\n${marker}`
   }
   if (node.type === 'table') {
-    if (isSimpleGfmTableNode(node)) {
-      const gfm = serializeGfmTableMarkdown(node)
+    const safeNode = repairLegacyContainerNode(node)
+    if (isSimpleGfmTableNode(safeNode)) {
+      const gfm = serializeGfmTableMarkdown(safeNode)
       if (!gfm) return ''
       if (!stamp) return gfm
       const nl = gfm.indexOf('\n')
       return nl < 0 ? `${gfm}${stamp}` : `${gfm.slice(0, nl)}${stamp}${gfm.slice(nl)}`
     }
-    const rows = Array.isArray(node.content) ? node.content : []
+    const rows = Array.isArray(safeNode.content) ? safeNode.content : []
     const rowChunks = rows.map((row) => {
       const cells = Array.isArray(row.content) ? row.content : []
       const cellChunks = cells.map((cell) => {
@@ -3998,11 +4383,12 @@ function serializeNodeMarkdownInternal(node: EditorNode, opts: { includeIds: boo
     return `${tableMarker}table${stamp}\n${tableBody}\n${tableMarker}`
   }
   if (node.type === 'slide') {
-    const kids = Array.isArray(node.content) ? node.content : []
-    const inner = kids.map((child) => serializeNodeMarkdownInternal(child, { includeIds: false })).join('\n\n').trim()
+    const safeNode = repairLegacyContainerNode(node)
+    const kids = Array.isArray(safeNode.content) ? safeNode.content : []
     const bits: string[] = []
-    if (typeof node.attrs?.layout === 'string' && node.attrs.layout) bits.push(`layout=${node.attrs.layout}`)
-    if (typeof node.attrs?.bg === 'string' && node.attrs.bg) bits.push(`bg=${node.attrs.bg}`)
+    if (typeof safeNode.attrs?.layout === 'string' && safeNode.attrs.layout) bits.push(`layout=${safeNode.attrs.layout}`)
+    if (typeof safeNode.attrs?.bg === 'string' && safeNode.attrs.bg) bits.push(`bg=${safeNode.attrs.bg}`)
+    const inner = kids.map((child) => serializeNodeMarkdownInternal(child, { includeIds: false })).join('\n\n').trim()
     const marker = fenceMarkerForBody(inner, opts.includeIds ? 3 : 4)
     const head = bits.length ? `${marker}slide {${bits.join(' ')}}` : `${marker}slide`
     return `${head}${stamp}\n${inner}\n${marker}`
@@ -4034,7 +4420,9 @@ function serializeNodeMarkdownInternal(node: EditorNode, opts: { includeIds: boo
     return `${base}${stamp}`
   }
   if (node.type === 'blockquote' && Array.isArray(node.content)) {
-    const lines = node.content
+    const safeNode = repairLegacyContainerNode(node)
+    const kids = Array.isArray(safeNode.content) ? safeNode.content : []
+    const lines = kids
       .map((child) => serializeNodeMarkdownInternal(child, { includeIds: false }))
       .join('\n\n')
       .split('\n')
@@ -4043,16 +4431,22 @@ function serializeNodeMarkdownInternal(node: EditorNode, opts: { includeIds: boo
     return `${lines}${stamp}`
   }
   if (node.type === 'bulletList' && Array.isArray(node.content)) {
-    const lines = node.content.map((item) => `- ${serializeInlineNodeMarkdown(item)}`).join('\n')
+    const safeNode = repairLegacyContainerNode(node)
+    const items = Array.isArray(safeNode.content) ? safeNode.content : []
+    const lines = items.map((item) => `- ${serializeInlineNodeMarkdown(item)}`).join('\n')
     return `${lines}${stamp}`
   }
   if (node.type === 'orderedList' && Array.isArray(node.content)) {
-    const start = Math.max(1, Number(node.attrs?.start) || 1)
-    const lines = node.content.map((item, idx) => `${start + idx}. ${serializeInlineNodeMarkdown(item)}`).join('\n')
+    const safeNode = repairLegacyContainerNode(node)
+    const items = Array.isArray(safeNode.content) ? safeNode.content : []
+    const start = Math.max(1, Number(safeNode.attrs?.start) || 1)
+    const lines = items.map((item, idx) => `${start + idx}. ${serializeInlineNodeMarkdown(item)}`).join('\n')
     return `${lines}${stamp}`
   }
   if (node.type === 'taskList' && Array.isArray(node.content)) {
-    const lines = node.content
+    const safeNode = repairLegacyContainerNode(node)
+    const items = Array.isArray(safeNode.content) ? safeNode.content : []
+    const lines = items
       .map((item) => `- [${item.attrs?.checked ? 'x' : ' '}] ${serializeInlineNodeMarkdown(item)}`)
       .join('\n')
     return `${lines}${stamp}`

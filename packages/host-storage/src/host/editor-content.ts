@@ -24,6 +24,7 @@ import {
   parseMarkdownBlocks,
   patchBlockInDoc,
   replaceBlockInDoc,
+  sanitizeTextblockChildren,
   scanEditorBlockFences,
   serializeDocFallbackMarkdown,
   setEditorNodeBlockId,
@@ -408,11 +409,24 @@ function readStoredEditorDocRecord(
       if (row) {
         const body = String(row.body ?? '')
         const version = Math.max(1, Number(row.version) || 1)
-        const doc = parseStoredDocJson(row.doc_json)
-        if (doc) return { body, doc, format: 'doc-v1', version }
+        const rawDoc = parseStoredDocJson(row.doc_json)
+        if (rawDoc) {
+          const repaired = sanitizeTextblockChildren(rawDoc)
+          if (repaired !== rawDoc) {
+            const normalized = normalizeEditorDoc(repaired).doc
+            return { body: serializeDocFallbackMarkdown(normalized), doc: normalized, format: 'doc-v1', version }
+          }
+          return { body, doc: rawDoc, format: 'doc-v1', version }
+        }
         const blocks = listEditorBlocks(db, collection, recordId)
         if (blocks.length > 0 && row.format === 'doc-v1') {
-          return { body, doc: blockRowsToDoc(blocks), format: 'doc-v1', version }
+          const rawFromBlocks = blockRowsToDoc(blocks)
+          const repaired = sanitizeTextblockChildren(rawFromBlocks)
+          if (repaired !== rawFromBlocks) {
+            const normalized = normalizeEditorDoc(repaired).doc
+            return { body: serializeDocFallbackMarkdown(normalized), doc: normalized, format: 'doc-v1', version }
+          }
+          return { body, doc: rawFromBlocks, format: 'doc-v1', version }
         }
         return { body, doc: null, format: 'markdown', version }
       }

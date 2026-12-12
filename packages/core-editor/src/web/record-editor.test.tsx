@@ -1416,4 +1416,99 @@ test('dual-editor live collaboration: RecordEditor publishes workspaceProfile aw
   }
 })
 
+test('RecordEditor repairs legacy flat orderedList/bulletList doc so middle list items are selectable textblocks between headings', async () => {
+  const { getLivePageEditor } = await import('./editor-live-instance.ts')
+  const { Selection, TextSelection } = await import('@tiptap/pm/state')
+
+  const legacyDoc = {
+    type: 'doc' as const,
+    content: [
+      {
+        type: 'heading',
+        attrs: { blockId: '8e236ad5', level: 2 },
+        content: [{ type: 'text', text: '根因与功能说明' }],
+      },
+      {
+        type: 'orderedList',
+        attrs: { blockId: '6d8172ec', start: 1, type: null },
+        content: [
+          {
+            type: 'text',
+            text: '1. **悬浮导航栏**：在 `<= 1000px` 隐藏\n2. **收藏星标**：显示黄色',
+          },
+        ],
+      },
+      {
+        type: 'heading',
+        attrs: { blockId: 'f3372d23', level: 2 },
+        content: [{ type: 'text', text: '修复与改动说明' }],
+      },
+      {
+        type: 'bulletList',
+        attrs: { blockId: '5c36520e' },
+        content: [{ type: 'text', text: '- `workbench-home.css`：新增样式' }],
+      },
+    ],
+  }
+
+  const { container, unmount } = render(
+    <RecordEditor
+      path="/pages/wmkac2f7ewb5"
+      record={{ id: 'wmkac2f7ewb5' }}
+      field="notes"
+      spec={{ type: 'file', label: '正文', writable: true }}
+      value=""
+      doc={legacyDoc}
+      writable
+      collaborativeYjs={false}
+    />,
+  )
+
+  try {
+    await waitFor(() => {
+      assert.ok(container.querySelector('[data-testid="page-editor"]'))
+      assert.equal(container.querySelectorAll('ol > li > p').length, 2)
+      assert.equal(container.querySelectorAll('ul > li > p').length, 1)
+    })
+
+    // Inline markdown rendered properly instead of literal "**" / "`"
+    assert.ok(container.querySelector('ol > li strong')?.textContent === '悬浮导航栏')
+    assert.ok(container.querySelector('ol > li code')?.textContent === '<= 1000px')
+    assert.ok(container.querySelector('ul > li code')?.textContent === 'workbench-home.css')
+
+    const editor = getLivePageEditor()
+    assert.ok(editor)
+    editor.state.doc.check()
+
+    // Collect every non-empty textblock and verify a TextSelection can land inside each one
+    const textblocks: Array<{ type: string; pos: number; text: string }> = []
+    editor.state.doc.descendants((node, pos) => {
+      if (node.isTextblock && node.textContent.length > 0) {
+        textblocks.push({ type: node.type.name, pos, text: node.textContent })
+      }
+    })
+    assert.deepEqual(
+      textblocks.map((b) => b.type),
+      ['heading', 'paragraph', 'paragraph', 'heading', 'paragraph'],
+    )
+
+    for (const tb of textblocks) {
+      const targetPos = tb.pos + 2
+      const sel = TextSelection.create(editor.state.doc, targetPos)
+      editor.view.dispatch(editor.state.tr.setSelection(sel))
+      assert.equal(editor.state.selection.from, targetPos)
+      assert.equal(editor.state.selection.$from.parent.textContent, tb.text)
+    }
+
+    // Moving forward from the end of Heading 1 lands inside List Item 1 (NOT jumping to Heading 2)
+    const heading1End = textblocks[0]!.pos + 1 + textblocks[0]!.text.length
+    const nextSel = Selection.findFrom(editor.state.doc.resolve(heading1End + 1), 1, true)
+    assert.ok(nextSel)
+    assert.equal(nextSel.$from.parent.type.name, 'paragraph')
+    assert.ok(nextSel.$from.parent.textContent.includes('悬浮导航栏'))
+  } finally {
+    unmount()
+  }
+})
+
 
