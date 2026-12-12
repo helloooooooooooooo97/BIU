@@ -60,6 +60,8 @@ import {
   ShellSettingsNav,
   ShellSettingsOtherPane,
   ShellSettingsShortcuts,
+  useObservabilityWorkbenchBridge,
+  useRegisterObservabilityWorkbenchTab,
   useShellSettings,
 } from './shell-settings-panes.tsx'
 import { useShellLayout } from './use-shell-layout.ts'
@@ -217,6 +219,8 @@ function Shell(props: SlotProps) {
     isSuperAdmin,
     openSettings,
   } = useShellSettings()
+  useRegisterObservabilityWorkbenchTab(slots, isSuperAdmin)
+  useObservabilityWorkbenchBridge({ hasOpsAccess: isSuperAdmin, setSettingsOpen })
   const { searchOpen, searchFocusSeq, openSearch, closeSearch } = useShellSearchState()
 
   const themeVersion = useSyncExternalStore(subscribeTheme, getThemeVersion, () => 0)
@@ -741,7 +745,12 @@ function Shell(props: SlotProps) {
         </div>
       </HeadlessDialog>
       {searchOpen ? (
-        <ShellSearchPortal useSessionView={useSessionView} focusSeq={searchFocusSeq} onClose={closeSearch} />
+        <ShellSearchPortal
+          useSessionView={useSessionView}
+          focusSeq={searchFocusSeq}
+          isSuperAdmin={isSuperAdmin}
+          onClose={closeSearch}
+        />
       ) : null}
       {props.renderSlot('root-overlays')}
     </div>

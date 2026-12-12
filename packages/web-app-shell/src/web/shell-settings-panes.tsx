@@ -1,7 +1,8 @@
-import { lazy, useCallback, useEffect, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import './shell-settings.css'
 import './locales/index.ts'
-import { useT } from '@biu/public-i18n/react'
+import { t as globalT } from '@biu/public-i18n'
+import { useI18n, useT } from '@biu/public-i18n/react'
 import {
   CloudIcon,
   CommandLineIcon,
@@ -16,10 +17,14 @@ import {
   UserCircleIcon,
   UserGroupIcon,
 } from '@heroicons/react/16/solid'
-import { apiFetch } from '@biu/web-client/api-client'
-import { onAppEvents } from '@biu/web-client/app-events'
+import { emitAppEvent, onAppEvent, onAppEvents } from '@biu/web-client/app-events'
+import { stashPendingObservabilityTarget, type OpenObservabilityTabDetail } from '@biu/web-diagnostics'
+import type { SlotProps, SlotsService } from '@biu/web-slots'
 import { chromeIcon } from './chrome-icon.ts'
 import { getWorkspaceProfile } from './data-bridge.ts'
+import { getAccountMe, readAccountToken } from './shell-account-api.ts'
+
+export const OBSERVABILITY_WORKBENCH_TAB_ID = 'observability'
 
 export const ShellSettingsAccount = lazy(() =>
   import('./shell-settings-account.tsx').then((m) => ({ default: m.ShellSettingsAccount })),
@@ -57,6 +62,70 @@ export const ShellSettingsPublicPlugins = lazy(() =>
 export const ShellSettingsDiagnostics = lazy(() =>
   import('@biu/web-diagnostics').then((m) => ({ default: m.ShellSettingsDiagnostics })),
 )
+export const LazyObservabilityWorkbenchTab = lazy(() =>
+  import('@biu/web-diagnostics').then((m) => ({ default: m.ObservabilityWorkbenchTab })),
+)
+
+export function ObservabilityWorkbenchSlotPane(tabProps: SlotProps & { paneId?: string; active?: boolean }) {
+  return (
+    <div
+      className="relative flex h-full min-h-0 w-full min-w-0 flex-1 overflow-hidden"
+      data-testid="workbench-tab-observability"
+    >
+      <Suspense fallback={null}>
+        <LazyObservabilityWorkbenchTab paneId={tabProps.paneId} active={tabProps.active} mode="workbench" />
+      </Suspense>
+    </div>
+  )
+}
+
+export function useRegisterObservabilityWorkbenchTab(
+  slots: SlotsService | null | undefined,
+  hasOpsAccess: boolean,
+): void {
+  const { locale } = useI18n('shell')
+  useEffect(() => {
+    if (!slots || !hasOpsAccess) return
+    const dispose = slots.place('workbench-tabs', ObservabilityWorkbenchSlotPane, {
+      key: 'builtin:observability',
+      order: 55,
+      props: () => ({
+        tabId: OBSERVABILITY_WORKBENCH_TAB_ID,
+        tabLabel: globalT('shell:workbench.tabs.observability'),
+        tabDescription: globalT('shell:workbench.tabs.observabilityDesc'),
+        tabIcon: CpuChipIcon,
+        requiresSession: false,
+        repeatable: true,
+      }),
+    })
+    return () => {
+      void dispose()
+    }
+  }, [slots, hasOpsAccess, locale])
+}
+
+export function useObservabilityWorkbenchBridge({
+  hasOpsAccess,
+  setSettingsOpen,
+}: {
+  hasOpsAccess: boolean
+  setSettingsOpen: (open: boolean) => void
+}): void {
+  useEffect(() => {
+    if (!hasOpsAccess) return
+    return onAppEvent('biu:open-observability-tab', (detail: OpenObservabilityTabDetail | undefined) => {
+      stashPendingObservabilityTarget(detail)
+      setSettingsOpen(false)
+      emitAppEvent('biu:workbench-open')
+      emitAppEvent(
+        'biu:workbench-tab',
+        detail?.split === 'right'
+          ? { tabId: OBSERVABILITY_WORKBENCH_TAB_ID, split: 'right' }
+          : OBSERVABILITY_WORKBENCH_TAB_ID,
+      )
+    })
+  }, [hasOpsAccess, setSettingsOpen])
+}
 
 export function useShellSettings() {
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -83,15 +152,11 @@ export function useShellSettings() {
           if (live) setWorkspaceLocation('device')
         })
     }
-    syncLocation()
     const syncAdmin = () => {
-      void apiFetch('/api/account/me')
-        .then(async (res) => {
-          if (!res.ok) return null
-          return (await res.json().catch(() => null)) as { isSuperAdmin?: boolean; online?: boolean } | null
-        })
-        .then((me) => {
-          if (!live || !me) return
+      void getAccountMe(readAccountToken())
+        .then((raw) => {
+          if (!live || !raw) return
+          const me = raw as { isSuperAdmin?: boolean; online?: boolean }
           const nextAdmin = Boolean(me.isSuperAdmin || me.online === false)
           setIsSuperAdmin(nextAdmin)
           if (!nextAdmin) {
@@ -102,10 +167,11 @@ export function useShellSettings() {
         })
         .catch(() => undefined)
     }
-    if (settingsOpen) syncAdmin()
+    syncLocation()
+    syncAdmin()
     const stop = onAppEvents(['biu:account-token', 'biu:workspace-profile'], () => {
       syncLocation()
-      if (settingsOpen) syncAdmin()
+      syncAdmin()
     })
     return () => {
       live = false
