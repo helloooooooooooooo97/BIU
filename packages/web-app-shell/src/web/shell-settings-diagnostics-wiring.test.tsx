@@ -1,9 +1,21 @@
 import assert from 'node:assert/strict'
-import { Suspense } from 'react'
+import { Suspense, useState } from 'react'
 import { afterEach, describe, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
-import { removeStorageKey } from '@biu/web-client/client-storage'
-import { ShellSettingsNav, ShellSettingsOtherPane } from './shell-settings-panes.tsx'
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
+import { Context } from 'cordis'
+import * as slotsPlugin from '@biu/web-slots'
+import type { SlotsService } from '@biu/web-slots'
+import { flushDeferredStorageWrites, removeStorageKey } from '@biu/web-client/client-storage'
+import { ShellSearchPanel } from './shell-search.tsx'
+import {
+  ShellSettingsNav,
+  ShellSettingsOtherPane,
+  useObservabilityWorkbenchBridge,
+  useRegisterObservabilityWorkbenchTab,
+} from './shell-settings-panes.tsx'
+import { Workbench } from './workbench.tsx'
+import { resetWorkbenchStoreForTests, setWorkbenchMode } from './workbench-store.ts'
 
 function makeHealthySnapshot() {
   const now = 1_760_000_000_000
@@ -108,8 +120,12 @@ function makeHealthySnapshot() {
 
 afterEach(() => {
   cleanup()
+  flushDeferredStorageWrites()
+  resetWorkbenchStoreForTests()
   removeStorageKey('biu.diagnostics.window')
   removeStorageKey('biu.diagnostics.refreshMs')
+  window.localStorage.clear()
+  window.sessionStorage.clear()
   vi.restoreAllMocks()
 })
 
@@ -168,6 +184,148 @@ describe('ShellSettingsNav and ShellSettingsOtherPane diagnostics wiring', () =>
         assert.ok(adminPane.container.querySelector('[data-settings-diagnostics]'))
         assert.equal(adminPane.getByTestId('diag-health-badge').textContent, '健康')
       })
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
+
+  it('registers observability Workbench tab only when hasOpsAccess=true, opens it from Settings Open-in-Tab closing Settings, and supports Global Search quick command', async () => {
+    const origFetch = globalThis.fetch
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.startsWith('/api/ops/diagnostics')) {
+        return new Response(JSON.stringify(makeHealthySnapshot()), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response(JSON.stringify({ items: [], schema: { actions: [] } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }) as unknown as typeof fetch
+
+    try {
+      const ctx = new Context()
+      await ctx.plugin(slotsPlugin)
+      ctx.slots.fill('root', () => null, {
+        children: {
+          'workbench-tabs': { kind: 'list' },
+          'inspector-panels': { kind: 'list' },
+        },
+      })
+      const slotSvc = ctx.get('slots') as SlotsService
+
+      const fakeState = {
+        sessionId: null,
+        sessions: [],
+        busySessions: {},
+        focusCallId: null,
+        inspectorReady: true,
+        sessionInspector: undefined,
+      }
+      const useSessionView = <T,>(sel: (s: typeof fakeState) => T): T => sel(fakeState)
+      const sessionView = {
+        patchInspector: async () => undefined,
+        ensureTrajectory: async () => undefined,
+        releaseTrajectory: () => undefined,
+        clearInspectCall: () => undefined,
+      }
+
+      setWorkbenchMode('independent')
+
+      function ShellObservabilityHarness({ hasOpsAccess }: { hasOpsAccess: boolean }) {
+        const [settingsOpen, setSettingsOpen] = useState(true)
+        useRegisterObservabilityWorkbenchTab(slotSvc, hasOpsAccess)
+        useObservabilityWorkbenchBridge({ hasOpsAccess, setSettingsOpen })
+        return (
+          <div>
+            <div data-testid="settings-open-state">{String(settingsOpen)}</div>
+            {settingsOpen ? (
+              <Suspense fallback={<div>loading</div>}>
+                <ShellSettingsOtherPane
+                  settingsTab="diagnostics"
+                  workspaceLocation="cloud"
+                  isSuperAdmin={hasOpsAccess}
+                />
+              </Suspense>
+            ) : null}
+            <Workbench
+              open
+              width={900}
+              onWidthChange={() => undefined}
+              useSessionView={useSessionView as never}
+              sessionView={sessionView as never}
+              slots={slotSvc}
+              renderSlot={() => null}
+            />
+          </div>
+        )
+      }
+
+      // 1. Non-admin cannot open observability workbench tab
+      const view = render(<ShellObservabilityHarness hasOpsAccess={false} />)
+      act(() => {
+        window.dispatchEvent(new CustomEvent('biu:open-observability-tab', { detail: { tab: 'e2e-traces' } }))
+      })
+      assert.equal(view.queryByTestId('workbench-tab-observability'), null)
+      assert.equal(view.getByTestId('settings-open-state').textContent, 'true')
+
+      // 2. SuperAdmin: clicking "在标签页打开" inside Settings closes Settings & opens observability Workbench tab!
+      view.rerender(<ShellObservabilityHarness hasOpsAccess={true} />)
+      await waitFor(() => assert.ok(view.queryByTestId('diag-open-workbench-tab-btn')))
+
+      // Switch to Slow SQL in Settings, then click "在标签页打开"
+      fireEvent.click(view.getByTestId('diag-tab-btn-slow-sql'))
+      fireEvent.click(view.getByTestId('diag-open-workbench-tab-btn'))
+
+      await waitFor(() => {
+        assert.equal(view.getByTestId('settings-open-state').textContent, 'false')
+        assert.ok(view.queryByTestId('workbench-tab-observability'))
+        assert.ok(view.queryByTestId('diag-tab-slow-sql'))
+      })
+      cleanup()
+
+      // 3. Global Search quick command: exposed only when isSuperAdmin=true for "观测" / "observability" / "trace"
+      const openedEvents: unknown[] = []
+      const onOpenObs = (e: Event) => openedEvents.push((e as CustomEvent).detail)
+      window.addEventListener('biu:open-observability-tab', onOpenObs)
+      try {
+        let searchClosed = false
+        const nonAdminSearch = render(
+          <MemoryRouter initialEntries={['/']}>
+            <ShellSearchPanel sessions={[]} isSuperAdmin={false} onClose={() => {}} />
+          </MemoryRouter>,
+        )
+        fireEvent.change(nonAdminSearch.getByTestId('shell-search-input'), { target: { value: 'observability' } })
+        assert.equal(nonAdminSearch.queryByText(/全链路观测/), null)
+        cleanup()
+
+        const adminSearch = render(
+          <MemoryRouter initialEntries={['/']}>
+            <ShellSearchPanel
+              sessions={[]}
+              isSuperAdmin={true}
+              onClose={() => {
+                searchClosed = true
+              }}
+            />
+          </MemoryRouter>,
+        )
+        const input = adminSearch.getByTestId('shell-search-input')
+        fireEvent.change(input, { target: { value: '观测' } })
+        assert.ok(adminSearch.getByText(/全链路观测/))
+
+        fireEvent.change(input, { target: { value: 'trace' } })
+        assert.ok(adminSearch.getByText(/全链路观测/))
+
+        fireEvent.keyDown(input, { key: 'Enter' })
+        assert.equal(searchClosed, true)
+        assert.equal(openedEvents.length, 1)
+        assert.deepEqual(openedEvents[0], { tab: 'e2e-traces' })
+      } finally {
+        window.removeEventListener('biu:open-observability-tab', onOpenObs)
+      }
     } finally {
       globalThis.fetch = origFetch
     }

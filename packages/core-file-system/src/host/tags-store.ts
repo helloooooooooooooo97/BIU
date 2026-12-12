@@ -1373,6 +1373,13 @@ export class TagStore {
     return new Set(rows.map((row) => row.record_id))
   }
 
+  stampedCollections(): string[] {
+    const rows = this.ensure()
+      .prepare('SELECT DISTINCT collection FROM tag_stamps')
+      .all() as Array<{ collection: string }>
+    return rows.map((row) => row.collection).filter(Boolean)
+  }
+
   collect(idOrLabel: string): { tag: CollectionSchemaPack | null; items: TagStamp[] } {
     const tag = this.get(idOrLabel)
     const tagId = tag?.id ?? String(idOrLabel ?? '').trim()

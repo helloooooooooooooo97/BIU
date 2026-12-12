@@ -368,6 +368,12 @@ export function getSharedSqliteReadPool(options?: SqliteReadPoolOptions): Sqlite
   return sharedPool
 }
 
+export function peekSharedSqliteReadPoolStats(): SqliteReadPoolStats | null {
+  if (!sharedPool) return null
+  const stats = sharedPool.stats()
+  return stats.destroyed ? null : stats
+}
+
 export async function destroySharedSqliteReadPool(): Promise<void> {
   if (!sharedPool) return
   const pool = sharedPool

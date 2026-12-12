@@ -153,10 +153,12 @@ export const ShellDanceStage = memo(function ShellDanceStage({
 export const ShellSearchPortal = memo(function ShellSearchPortal({
   useSessionView,
   focusSeq,
+  isSuperAdmin,
   onClose,
 }: {
   useSessionView: ReturnType<typeof bindSessionView>
   focusSeq: number
+  isSuperAdmin?: boolean
   onClose: () => void
 }) {
   const rawSessions = useSessionViewValue(useSessionView, (state) => state.sessions)
@@ -173,7 +175,7 @@ export const ShellSearchPortal = memo(function ShellSearchPortal({
   )
   return createPortal(
     <Suspense fallback={null}>
-      <ShellSearchPanel sessions={sessions} onClose={onClose} focusSeq={focusSeq} />
+      <ShellSearchPanel sessions={sessions} isSuperAdmin={isSuperAdmin} onClose={onClose} focusSeq={focusSeq} />
     </Suspense>,
     document.body,
   )

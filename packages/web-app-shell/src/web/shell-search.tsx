@@ -25,6 +25,7 @@ import {
   ArchiveBoxArrowDownIcon,
   ArrowPathIcon,
   ChatBubbleLeftRightIcon,
+  CpuChipIcon,
   CursorArrowRaysIcon,
   DocumentIcon,
   MagnifyingGlassIcon,
@@ -51,6 +52,7 @@ import { getDatabaseUi, loadTags } from './data-bridge.ts'
 import { setChatOverlay, requestComposerFocus } from './chat-overlay.ts'
 
 export type SearchKind = 'view' | 'session' | 'member' | 'message' | 'page' | 'plugin' | 'tag'
+export type SearchHitKind = SearchKind | 'command'
 
 export type SearchScopeDef = {
   id: SearchKind
@@ -112,7 +114,7 @@ type SearchAction = {
 type SearchMascot = { shape: string; color: string; eye?: number }
 
 export type SearchHit = {
-  kind: SearchKind
+  kind: SearchHitKind
   id: string
   title: string
   tags?: string[]
@@ -133,7 +135,7 @@ export type SessionHint = {
 }
 
 export type SearchHitGroup = {
-  kind: SearchKind
+  kind: SearchHitKind
   label: string
   items: SearchHit[]
 }
@@ -237,12 +239,13 @@ export function placedRowActions(actions: SearchAction[] | undefined) {
   })
 }
 
-export function searchCollection(kind: SearchKind) {
+export function searchCollection(kind: SearchHitKind) {
   if (kind === 'session') return '/agents'
+  if (kind === 'command') return '/commands'
   return SEARCH_SCOPES.find((item) => item.id === kind)?.path ?? `/${kind}`
 }
 
-function viewOpenTarget(hit: { kind: SearchKind; id: string; record?: Record<string, unknown> }) {
+function viewOpenTarget(hit: { kind: SearchHitKind; id: string; record?: Record<string, unknown> }) {
   const tablePath = String(hit.record?.tablePath ?? '').trim()
   const viewId = String(hit.record?.viewId ?? '').trim()
   if (hit.kind !== 'view' || !tablePath || !viewId) return null
@@ -250,7 +253,11 @@ function viewOpenTarget(hit: { kind: SearchKind; id: string; record?: Record<str
 }
 
 /** Enter：右侧检查器打开，不改路由、不换主 Session。 */
-export function openSearchHit(hit: { kind: SearchKind; id: string; record?: Record<string, unknown> }) {
+export function openSearchHit(hit: { kind: SearchHitKind; id: string; record?: Record<string, unknown> }) {
+  if (hit.kind === 'command' && hit.id === 'open-observability') {
+    emitAppEvent('biu:open-observability-tab', { tab: 'e2e-traces' })
+    return
+  }
   const view = viewOpenTarget(hit)
   emitAppEvent('biu:inspector-reveal', {
     ...(view ?? { collection: searchCollection(hit.kind), recordId: hit.id }),
@@ -259,7 +266,7 @@ export function openSearchHit(hit: { kind: SearchKind; id: string; record?: Reco
 }
 
 /** Shift+Enter：左侧主区打开并改路由；只有会话会换成主 Session。 */
-export function searchHref(hit: { kind: SearchKind; id: string; record?: Record<string, unknown> }) {
+export function searchHref(hit: { kind: SearchHitKind; id: string; record?: Record<string, unknown> }) {
   const view = viewOpenTarget(hit)
   if (view) return `/database${view.collection}/view/${encodeURIComponent(view.viewId)}`
   if (hit.kind === 'session') return `/agents/${encodeURIComponent(hit.id)}`
@@ -451,9 +458,10 @@ function HitActions({ hit }: { hit: SearchHit }) {
   )
 }
 
-export function KindGlyph({ kind, compact }: { kind: SearchKind | 'all'; compact?: boolean }) {
+export function KindGlyph({ kind, compact }: { kind: SearchHitKind | 'all'; compact?: boolean }) {
   const className = compact ? 'size-3 shrink-0' : 'size-4 shrink-0'
   if (kind === 'all') return <Squares2X2Icon className={className} />
+  if (kind === 'command') return <CpuChipIcon className={className} />
   if (kind === 'view') return <TableCellsIcon className={className} />
   if (kind === 'session') return <CursorArrowRaysIcon className={className} />
   if (kind === 'member') return <UsersIcon className={className} />
@@ -526,6 +534,11 @@ export function executeSearchHitOpen(
   side: 'right' | 'left',
   opts?: { navigate?: (to: string) => void; onDone?: () => void },
 ) {
+  if (hit.kind === 'command' && hit.id === 'open-observability') {
+    emitAppEvent('biu:open-observability-tab', { tab: 'e2e-traces' })
+    opts?.onDone?.()
+    return
+  }
   if (hit.kind === 'message') {
     const chId = String(hit.record?.channelId ?? '').trim()
     opts?.onDone?.()
@@ -574,8 +587,8 @@ function resolveSearchWorkspaceId(explicit?: string): string {
   )
 }
 
-function searchKindToLocalKind(kind: SearchKind): LocalIndexKind | null {
-  if (kind === 'message') return null
+function searchKindToLocalKind(kind: SearchHitKind): LocalIndexKind | null {
+  if (kind === 'message' || kind === 'command') return null
   if (kind === 'page') return 'page'
   if (kind === 'session') return 'session'
   return 'record'
@@ -683,18 +696,43 @@ function warmLocalIndexFromHits(workspaceId: string, hits: readonly SearchHit[])
   }
 }
 
+const OBSERVABILITY_COMMAND_KEYWORDS = [
+  '观测',
+  '全链路',
+  '诊断',
+  '瀑布',
+  '性能',
+  '慢请求',
+  '慢sql',
+  'observability',
+  'diagnostics',
+  'trace',
+  'traces',
+  'e2e',
+  'waterfall',
+  'span',
+] as const
+
+function matchesObservabilityCommand(needle: string, localizedTitle: string): boolean {
+  if (!needle) return false
+  if (localizedTitle.toLowerCase().includes(needle)) return true
+  return OBSERVABILITY_COMMAND_KEYWORDS.some((kw) => kw.includes(needle) || needle.includes(kw))
+}
+
 export function useGlobalSearch({
   sessions,
   query,
   scope,
   enabled = true,
   workspaceId,
+  isSuperAdmin = false,
 }: {
   sessions: SessionHint[]
   query: string
   scope: 'all' | SearchKind
   enabled?: boolean
   workspaceId?: string
+  isSuperAdmin?: boolean
 }) {
   const locale = useLocale()
   const t = useT('shell')
@@ -871,8 +909,8 @@ export function useGlobalSearch({
       : []
     const resolvedKindSet = new Set<SearchKind>(isCurrentRemote ? remoteState.resolvedKinds : [])
     const order: SearchKind[] = ['view', 'session', 'member', 'message', 'page', 'plugin', 'tag']
-    return order
-      .map((kind) => {
+    const domainGroups: SearchHitGroup[] = order
+      .map((kind): SearchHitGroup => {
         const fromRemote = remote.filter((item) => item.kind === kind)
         const fromSessionProp = kind === 'session' && (scope === 'all' || scope === 'session') ? localSessions : []
         // For empty query once the server's authoritative recent list arrives, prefer server hits
@@ -906,7 +944,27 @@ export function useGlobalSearch({
         }
       })
       .filter((group) => group.items.length)
-  }, [enabled, remoteState, needle, localSessions, localIndexHits, scope, t])
+    if (isSuperAdmin && scope === 'all' && needle) {
+      const cmdTitle = t('search.command.observability')
+      if (matchesObservabilityCommand(needle, cmdTitle)) {
+        return [
+          {
+            kind: 'command',
+            label: t('search.scope.command'),
+            items: [
+              {
+                kind: 'command',
+                id: 'open-observability',
+                title: cmdTitle,
+              },
+            ],
+          },
+          ...domainGroups,
+        ]
+      }
+    }
+    return domainGroups
+  }, [enabled, isSuperAdmin, remoteState, needle, localSessions, localIndexHits, scope, t])
 
   const flat = useMemo(() => grouped.flatMap((group) => group.items), [grouped])
 
@@ -987,11 +1045,13 @@ export function ShellSearchPanel({
   onClose,
   focusSeq = 0,
   workspaceId,
+  isSuperAdmin = false,
 }: {
   sessions: SessionHint[]
   onClose: () => void
   focusSeq?: number
   workspaceId?: string
+  isSuperAdmin?: boolean
 }) {
   const t = useT('shell')
   const navigate = useNavigate()
@@ -1013,6 +1073,7 @@ export function ShellSearchPanel({
     scope,
     enabled: true,
     workspaceId,
+    isSuperAdmin,
   })
 
   const current = flat[Math.min(active, Math.max(0, flat.length - 1))]

@@ -5,9 +5,12 @@ import type { Counter, Histogram } from 'prom-client'
 import { BoundedMap } from '@biu/web-client/cache'
 import { currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
+import { peekSharedSqliteReadPoolStats } from '@biu/host-storage'
 import { getSqliteObserver, setSqliteObserver } from '@biu/host-storage/sqlite'
 import type {
   CacheStatSnapshot,
+  ClientRouteFetchItem,
+  ClientRouteTraceSample,
   DiagnosticsClientErrorItem,
   DiagnosticsInsight,
   DiagnosticsServerLogItem,
@@ -29,6 +32,9 @@ import type {
   RumRouteSummary,
   RumSlowFetchSample,
   SqlMetricEvent,
+  TraceKind,
+  TraceSpanKind,
+  TraceSpanRecord,
 } from '@biu/host-runtime/ports'
 import {
   MetricsRegistry,
@@ -45,7 +51,13 @@ import {
   normalizeSqlFingerprint,
   type RecentSqlSummary,
 } from './sql-profiler.ts'
-import { TraceStore, type SlowTraceRecord } from './trace-store.ts'
+import {
+  TraceStore,
+  isSelfNoiseTracePattern,
+  sanitizeClientRoutePattern,
+  sanitizeTraceIdentifier,
+  type SlowTraceRecord,
+} from './trace-store.ts'
 import { RuntimeCollector } from './runtime-collector.ts'
 import { TenantHotspotTracker } from './tenant-hotspot.ts'
 import { ProfilerBusyError, RuntimeProfiler, clampProfileDurationSec } from './profiler.ts'
@@ -70,6 +82,9 @@ export {
   sanitizePrometheusName,
   SqlProfiler,
   TraceStore,
+  isSelfNoiseTracePattern,
+  sanitizeClientRoutePattern,
+  sanitizeTraceIdentifier,
   RuntimeCollector,
   TenantHotspotTracker,
   RuntimeProfiler,
@@ -101,6 +116,9 @@ const MAX_RUM_ROUTES = 128
 const MAX_RUM_MARKS = 64
 const MAX_RUM_TOP_LONG_TASKS = 20
 const MAX_RUM_SLOW_FETCHES = 30
+const MAX_ROUTE_TRACES = 150
+const MAX_ROUTE_TRACES_PER_BATCH = 30
+const MAX_FETCHES_PER_ROUTE_TRACE = 30
 const MAX_RECENT_LOGS = 200
 const MAX_CLIENT_ERRORS = 200
 const MAX_CLIENT_ERRORS_PER_BATCH = 50
@@ -112,7 +130,34 @@ const MAX_PROM_LABEL_CARDINALITY = 64
 const OVERFLOW_LABEL = '__other__'
 const ALLOWED_HTTP_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS', 'WS'])
 const ALLOWED_SQL_OPS = new Set(['get', 'all', 'run', 'exec', 'tx', 'iterate'])
+const ALLOWED_ROUTE_TRIGGERS = new Set<ClientRouteTraceSample['trigger']>([
+  'initial',
+  'push',
+  'replace',
+  'popstate',
+  'action',
+])
 const MB = 1024 * 1024
+
+function isSelfNoiseClientRoute(route: string | undefined, rawPath?: string): boolean {
+  for (const candidate of [route, rawPath]) {
+    if (!candidate) continue
+    const clean = candidate.split('?')[0]?.split('#')[0]?.trim().toLowerCase() ?? ''
+    if (!clean) continue
+    if (
+      clean === '/metrics' ||
+      clean === '/api/ops' ||
+      clean.startsWith('/api/ops/') ||
+      clean === '/observability' ||
+      clean === '/diagnostics' ||
+      clean.endsWith('/observability') ||
+      clean.endsWith('/diagnostics')
+    ) {
+      return true
+    }
+  }
+  return false
+}
 
 function boundHttpMethod(raw: string | undefined): string {
   const clean = String(raw ?? 'GET')
@@ -163,6 +208,8 @@ export function shouldAutoInstallFetchInstrumentation(
 }
 
 export type {
+  ClientRouteFetchItem,
+  ClientRouteTraceSample,
   DiagnosticsClientErrorItem,
   DiagnosticsInsight,
   DiagnosticsServerLogItem,
@@ -181,6 +228,10 @@ export type {
   RumRating,
   RumRouteSummary,
   RumSlowFetchSample,
+  SlowTraceRecord,
+  TraceKind,
+  TraceSpanKind,
+  TraceSpanRecord,
 }
 
 export interface RumSampleInput {
@@ -271,6 +322,7 @@ export class ObservabilityService extends Service implements ObservabilityPort {
   private readonly sqlBusyCounter: Counter<string>
   private readonly wsEventsCounter: Counter<string>
   private readonly llmRequestsCounter: Counter<string>
+  private readonly llmTokensCounter: Counter<string>
   private readonly llmTtftHistogram: Histogram<string>
   private readonly subprocessWaitHistogram: Histogram<string>
   private readonly webTimeoutsCounter: Counter<string>
@@ -290,9 +342,12 @@ export class ObservabilityService extends Service implements ObservabilityPort {
   private readonly trackedLogScopes = new Set<string>()
   private readonly trackedClientErrorSources = new Set<string>()
   private readonly trackedProcessWarningNames = new Set<string>()
+  private readonly trackedLlmProviders = new Set<string>()
   private readonly rumMetrics = new Map<RumMetricName, RumBucket>()
   private readonly rumRoutes = new BoundedMap<string, RumRouteBucket>(MAX_RUM_ROUTES)
   private readonly rumMarks = new BoundedMap<string, RumMarkBucket>(MAX_RUM_MARKS)
+  private readonly routeTraces = new RingBuffer<ClientRouteTraceSample>(MAX_ROUTE_TRACES)
+  private readonly routeTraceByNavId = new BoundedMap<string, ClientRouteTraceSample>(MAX_ROUTE_TRACES)
   private rumTopLongTasks: RumLongTaskSample[] = []
   private rumSlowFetches: RumSlowFetchSample[] = []
   private rumLongTaskCount = 0
@@ -323,6 +378,8 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     string,
     () => { size: number; maxSize: number; hits?: number; misses?: number }
   >()
+  private manualWorkspaceAgents: Record<string, number> = {}
+  private readonly workspaceAgentProviders = new Set<() => Record<string, number>>()
   private fetchInstrumentationCleanup: (() => void) | null = null
   private readonly finishedTraces = new WeakSet<RequestTraceContext>()
 
@@ -364,6 +421,10 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     this.sqlBusyCounter = this.registry.counter('biu_sqlite_busy_total', 'Total SQLITE_BUSY errors')
     this.wsEventsCounter = this.registry.counter('biu_ws_events_total', 'Total WebSocket events', ['event'])
     this.llmRequestsCounter = this.registry.counter('biu_llm_requests_total', 'Total LLM requests', ['status'])
+    this.llmTokensCounter = this.registry.counter('biu_llm_tokens_total', 'Total LLM tokens consumed', [
+      'direction',
+      'provider',
+    ])
     this.llmTtftHistogram = this.registry.histogram(
       'biu_llm_ttft_ms',
       'LLM time-to-first-token in milliseconds',
@@ -457,6 +518,15 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     this.registerCacheStat('obs:rum-routes', () => ({ size: this.rumRoutes.size, maxSize: this.rumRoutes.maxSize }))
     this.registerCacheStat('obs:rum-marks', () => ({ size: this.rumMarks.size, maxSize: this.rumMarks.maxSize }))
     this.registerCacheStat('obs:prom-sanitized-names', () => getSanitizedNameCacheStats())
+    this.registerGauge('sqliteReadPool', (): Record<string, number> => {
+      const stats = peekSharedSqliteReadPoolStats()
+      if (!stats) return {}
+      return {
+        threads: stats.threads,
+        completed: stats.completed,
+        queueSize: stats.queueSize,
+      }
+    })
 
     // Register dynamic Prometheus scrape collectors for runtime + registered gauges + caches
     this.registry.registerCollector('runtime-and-gauges', () => this.collectDynamicPrometheusSamples())
@@ -501,7 +571,11 @@ export class ObservabilityService extends Service implements ObservabilityPort {
       this.sqlBusyCounter.inc()
     }
     if (trace) {
-      this.traceStore.recordSql(outcome.fingerprint, outcome.durationMs)
+      this.traceStore.recordSql(outcome.fingerprint, outcome.durationMs, {
+        op: promOp,
+        ...(ev.rows !== undefined ? { rows: ev.rows } : {}),
+        ...(ev.errorCode !== undefined ? { errorCode: ev.errorCode } : {}),
+      })
     }
     const wsId = trace?.workspaceId || currentRequestWorkspaceId()
     if (wsId) {
@@ -510,7 +584,15 @@ export class ObservabilityService extends Service implements ObservabilityPort {
   }
 
   runWithTrace<T>(
-    meta: { method: string; pattern: string; workspaceId?: string; traceId?: string },
+    meta: {
+      method: string
+      pattern: string
+      workspaceId?: string
+      traceId?: string
+      parentTraceId?: string
+      clientRoute?: string
+      kind?: TraceKind
+    },
     fn: () => Promise<T> | T,
   ): Promise<T> | T {
     let trace: RequestTraceContext | undefined
@@ -546,12 +628,22 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     return currentObsContext()
   }
 
+  recordSpan(span: Omit<TraceSpanRecord, 'spanId'> & { spanId?: string }): void {
+    const trace = this.activeTrace()
+    if (!trace) return
+    this.traceStore.recordSpan(span, trace)
+  }
+
   recordAuthMs(ms: number): void {
     this.traceStore.recordAuthMs(ms)
   }
 
   recordCompressMs(ms: number): void {
     this.traceStore.recordCompressMs(ms)
+  }
+
+  markTraceStreaming(): void {
+    this.traceStore.markTraceStreaming(this.activeTrace())
   }
 
   recordOutboundFetch(entry: OutboundFetchInput): void {
@@ -586,6 +678,40 @@ export class ObservabilityService extends Service implements ObservabilityPort {
 
   setTraceWorkspace(workspaceId: string): void {
     this.traceStore.setTraceWorkspace(workspaceId)
+  }
+
+  private syncWorkspaceAgents(now = Date.now()): void {
+    const combined: Record<string, number> = { ...this.manualWorkspaceAgents }
+    for (const provider of this.workspaceAgentProviders) {
+      try {
+        const snapshot = provider()
+        if (!snapshot || typeof snapshot !== 'object') continue
+        for (const [wsId, count] of Object.entries(snapshot)) {
+          if (typeof count === 'number' && Number.isFinite(count) && count > 0) {
+            combined[wsId] = (combined[wsId] ?? 0) + count
+          }
+        }
+      } catch {
+        /* ignore faulty workspace agent provider */
+      }
+    }
+    this.tenantHotspots.setWorkspaceAgents(combined, now)
+  }
+
+  setWorkspaceAgents(byWorkspace: Record<string, number>): void {
+    this.manualWorkspaceAgents =
+      byWorkspace && typeof byWorkspace === 'object' ? { ...byWorkspace } : {}
+    this.syncWorkspaceAgents()
+  }
+
+  registerWorkspaceAgentsProvider(fn: () => Record<string, number>): () => void {
+    if (typeof fn !== 'function') return () => {}
+    this.workspaceAgentProviders.add(fn)
+    this.syncWorkspaceAgents()
+    return () => {
+      this.workspaceAgentProviders.delete(fn)
+      this.syncWorkspaceAgents()
+    }
   }
 
   recordHttpFinish(info: {
@@ -667,7 +793,16 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     }
   }
 
-  recordLlmMetric(info: { ttftMs?: number; totalMs?: number; error?: boolean; timeout?: boolean }): void {
+  recordLlmMetric(info: {
+    ttftMs?: number
+    totalMs?: number
+    error?: boolean
+    timeout?: boolean
+    provider?: string
+    model?: string
+    inputTokens?: number
+    outputTokens?: number
+  }): void {
     this.llmRequests += 1
     if (info.error) this.llmErrors += 1
     if (info.timeout) this.llmTimeouts += 1
@@ -677,6 +812,58 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     }
     const outcome = info.timeout ? 'timeout' : info.error ? 'error' : 'ok'
     this.llmRequestsCounter.inc({ status: outcome })
+
+    const hasInputTokens =
+      typeof info.inputTokens === 'number' && Number.isFinite(info.inputTokens) && info.inputTokens > 0
+    const hasOutputTokens =
+      typeof info.outputTokens === 'number' && Number.isFinite(info.outputTokens) && info.outputTokens > 0
+    if (hasInputTokens || hasOutputTokens) {
+      const rawProvider = boundedTrim(info.provider || 'unknown', MAX_LABEL_LEN) || 'unknown'
+      const promProvider = this.boundPromLabel(rawProvider, this.trackedLlmProviders)
+      if (hasInputTokens) {
+        this.llmTokensCounter.inc({ direction: 'input', provider: promProvider }, Math.floor(info.inputTokens!))
+      }
+      if (hasOutputTokens) {
+        this.llmTokensCounter.inc({ direction: 'output', provider: promProvider }, Math.floor(info.outputTokens!))
+      }
+    }
+
+    const trace = this.activeTrace()
+    if (trace) {
+      const durationMs =
+        typeof info.totalMs === 'number' && Number.isFinite(info.totalMs) && info.totalMs >= 0
+          ? info.totalMs
+          : typeof info.ttftMs === 'number' && Number.isFinite(info.ttftMs) && info.ttftMs >= 0
+            ? info.ttftMs
+            : 0
+      const provider = typeof info.provider === 'string' ? boundedTrim(info.provider, 48) : ''
+      const model = typeof info.model === 'string' ? boundedTrim(info.model, 96) : ''
+      const name = model ? (provider ? `${provider}/${model}` : model) : provider || 'llm.chat'
+      const meta: Record<string, string | number | boolean> = {}
+      if (provider) meta.provider = provider
+      if (model) meta.model = model
+      if (typeof info.ttftMs === 'number' && Number.isFinite(info.ttftMs) && info.ttftMs >= 0) {
+        meta.ttftMs = round2(info.ttftMs)
+      }
+      if (typeof info.inputTokens === 'number' && Number.isFinite(info.inputTokens) && info.inputTokens >= 0) {
+        meta.inputTokens = Math.floor(info.inputTokens)
+      }
+      if (typeof info.outputTokens === 'number' && Number.isFinite(info.outputTokens) && info.outputTokens >= 0) {
+        meta.outputTokens = Math.floor(info.outputTokens)
+      }
+      if (info.timeout) meta.timeout = true
+      this.traceStore.recordSpan(
+        {
+          kind: 'llm',
+          name,
+          startOffsetMs: this.traceStore.computeStartOffsetMs(trace, durationMs),
+          durationMs,
+          status: info.error || info.timeout ? 'error' : 'ok',
+          ...(Object.keys(meta).length > 0 ? { meta } : {}),
+        },
+        trace,
+      )
+    }
   }
 
   recordSubprocessQueueWait(waitMs: number): void {
@@ -692,10 +879,39 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     }
   }
 
-  recordMcpCall(info: { error?: boolean }): void {
+  recordMcpCall(info: {
+    error?: boolean
+    toolName?: string
+    serverName?: string
+    durationMs?: number
+  }): void {
     this.mcpCalls += 1
     if (info.error) this.mcpErrors += 1
     this.mcpCallsCounter.inc({ status: info.error ? 'error' : 'ok' })
+    const trace = this.activeTrace()
+    if (trace) {
+      const durationMs =
+        typeof info.durationMs === 'number' && Number.isFinite(info.durationMs) && info.durationMs >= 0
+          ? info.durationMs
+          : 0
+      const serverName = typeof info.serverName === 'string' ? boundedTrim(info.serverName, 64) : ''
+      const toolName = typeof info.toolName === 'string' ? boundedTrim(info.toolName, 96) : ''
+      const name = serverName && toolName ? `${serverName}/${toolName}` : toolName || serverName || 'mcp.call'
+      const meta: Record<string, string | number | boolean> = {}
+      if (serverName) meta.server = serverName
+      if (toolName) meta.tool = toolName
+      this.traceStore.recordSpan(
+        {
+          kind: 'mcp',
+          name,
+          startOffsetMs: this.traceStore.computeStartOffsetMs(trace, durationMs),
+          durationMs,
+          status: info.error ? 'error' : 'ok',
+          ...(Object.keys(meta).length > 0 ? { meta } : {}),
+        },
+        trace,
+      )
+    }
   }
 
   private boundPromLabel(raw: string, tracked: Set<string>): string {
@@ -755,7 +971,8 @@ export class ObservabilityService extends Service implements ObservabilityPort {
         typeof item.stack === 'string' ? boundedTrim(item.stack, MAX_CLIENT_ERROR_STACK_LEN) || undefined : undefined
       const rawRoute = typeof item.route === 'string' ? item.route.slice(0, 512).split('?')[0]?.trim() : ''
       const route = rawRoute ? rawRoute.slice(0, 200) : undefined
-      const traceId = typeof item.traceId === 'string' ? boundedTrim(item.traceId, 64) || undefined : undefined
+      const traceId = typeof item.traceId === 'string' ? sanitizeTraceIdentifier(item.traceId) || undefined : undefined
+      const navId = typeof item.navId === 'string' ? sanitizeTraceIdentifier(item.navId) || undefined : undefined
       const ts =
         typeof item.ts === 'number' && Number.isFinite(item.ts) && item.ts > 0 ? Math.floor(item.ts) : Date.now()
 
@@ -767,6 +984,7 @@ export class ObservabilityService extends Service implements ObservabilityPort {
         ...(stack ? { stack } : {}),
         ...(route ? { route } : {}),
         ...(traceId ? { traceId } : {}),
+        ...(navId ? { navId } : {}),
       })
       const promSource = this.boundPromLabel(source, this.trackedClientErrorSources)
       this.clientErrorsCounter.inc({ source: promSource })
@@ -834,10 +1052,149 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     return accepted
   }
 
+  recordRouteTraces(rawList: unknown): number {
+    if (!Array.isArray(rawList)) return 0
+    let accepted = 0
+    const toValidMs = (raw: unknown): number | undefined => {
+      const n = Number(raw)
+      return Number.isFinite(n) && n >= 0 && n <= 3_600_000 ? n : undefined
+    }
+    const batchLimit = Math.min(rawList.length, MAX_ROUTE_TRACES_PER_BATCH)
+    for (let i = 0; i < batchLimit; i += 1) {
+      const item = rawList[i]
+      if (!item || typeof item !== 'object') continue
+      const raw = item as {
+        navId?: unknown
+        route?: unknown
+        rawPath?: unknown
+        trigger?: unknown
+        startedAt?: unknown
+        durationMs?: unknown
+        fetchCount?: unknown
+        errorCount?: unknown
+        fetches?: unknown
+      }
+      const navId = sanitizeTraceIdentifier(raw.navId)
+      if (!navId) continue
+      const routeStr = sanitizeClientRoutePattern(raw.route, MAX_ROUTE_PATTERN_LEN) || '/'
+      const rawPathStr =
+        typeof raw.rawPath === 'string' ? sanitizeClientRoutePattern(raw.rawPath, 160) || undefined : undefined
+      if (isSelfNoiseClientRoute(routeStr, rawPathStr)) continue
+
+      const durationMs = toValidMs(raw.durationMs)
+      if (durationMs === undefined) continue
+      const triggerRaw = String(raw.trigger ?? 'action').trim() as ClientRouteTraceSample['trigger']
+      const trigger: ClientRouteTraceSample['trigger'] = ALLOWED_ROUTE_TRIGGERS.has(triggerRaw)
+        ? triggerRaw
+        : 'action'
+      const startedAtNum = Number(raw.startedAt)
+      const startedAt =
+        Number.isFinite(startedAtNum) && startedAtNum > 0 ? Math.floor(startedAtNum) : Date.now()
+
+      let fetches: ClientRouteFetchItem[] | undefined
+      if (Array.isArray(raw.fetches)) {
+        const cleanFetches: ClientRouteFetchItem[] = []
+        const fetchLimit = Math.min(raw.fetches.length, MAX_FETCHES_PER_ROUTE_TRACE)
+        for (let j = 0; j < fetchLimit; j += 1) {
+          const fItem = raw.fetches[j]
+          if (!fItem || typeof fItem !== 'object') continue
+          const f = fItem as {
+            traceId?: unknown
+            method?: unknown
+            path?: unknown
+            status?: unknown
+            startOffsetMs?: unknown
+            durationMs?: unknown
+            error?: unknown
+          }
+          const fPath = sanitizeClientRoutePattern(f.path, 160)
+          if (!fPath || isSelfNoiseClientRoute(fPath)) continue
+          const fDur = toValidMs(f.durationMs) ?? 0
+          const fStart = toValidMs(f.startOffsetMs) ?? 0
+          const fMethod = boundHttpMethod(typeof f.method === 'string' ? f.method : 'GET')
+          const fTraceId = sanitizeTraceIdentifier(f.traceId) || undefined
+          const statusNum = Number(f.status)
+          const fStatus =
+            Number.isFinite(statusNum) && statusNum >= 0 && statusNum <= 599
+              ? Math.floor(statusNum)
+              : undefined
+          cleanFetches.push({
+            ...(fTraceId ? { traceId: fTraceId } : {}),
+            method: fMethod,
+            path: fPath,
+            ...(fStatus !== undefined ? { status: fStatus } : {}),
+            startOffsetMs: round2(fStart),
+            durationMs: round2(fDur),
+            ...(typeof f.error === 'boolean' ? { error: f.error } : {}),
+          })
+        }
+        if (cleanFetches.length > 0) fetches = cleanFetches
+      }
+
+      const rawFetchCount = Number(raw.fetchCount)
+      const fetchCount = Math.min(
+        10_000,
+        Math.max(
+          fetches?.length ?? 0,
+          Number.isFinite(rawFetchCount) && rawFetchCount >= 0 ? Math.floor(rawFetchCount) : 0,
+        ),
+      )
+      const rawErrorCount = Number(raw.errorCount)
+      const errorCount = Math.min(
+        10_000,
+        Math.max(
+          fetches ? fetches.filter((f) => f.error || (f.status !== undefined && f.status >= 400)).length : 0,
+          Number.isFinite(rawErrorCount) && rawErrorCount >= 0 ? Math.floor(rawErrorCount) : 0,
+        ),
+      )
+
+      const sample: ClientRouteTraceSample = {
+        navId,
+        route: routeStr,
+        ...(rawPathStr ? { rawPath: rawPathStr } : {}),
+        trigger,
+        startedAt,
+        durationMs: round2(durationMs),
+        fetchCount,
+        errorCount,
+        ...(fetches ? { fetches } : {}),
+      }
+      this.routeTraces.push(sample)
+      this.routeTraceByNavId.set(navId, sample)
+      this.rumTotalSamples += 1
+      accepted += 1
+    }
+    return accepted
+  }
+
+  getRouteTraces(): ClientRouteTraceSample[] {
+    const raw = this.routeTraces.toArrayReverse()
+    if (raw.length <= 1) return raw
+    const seen = new Set<string>()
+    const deduped: ClientRouteTraceSample[] = []
+    for (const item of raw) {
+      if (seen.has(item.navId)) continue
+      seen.add(item.navId)
+      deduped.push(this.routeTraceByNavId.get(item.navId) ?? item)
+    }
+    return deduped
+  }
+
+  getRouteTrace(navId: string): ClientRouteTraceSample | undefined {
+    const clean = sanitizeTraceIdentifier(navId)
+    if (!clean) return undefined
+    return this.routeTraceByNavId.get(clean)
+  }
+
+  getRelatedTraces(traceId: string, trace?: SlowTraceRecord): SlowTraceRecord[] {
+    return this.traceStore.getRelatedTraces(traceId, trace)
+  }
+
   recordRumTelemetry(telemetry: {
     longTasks?: unknown
     marks?: unknown
     slowFetches?: unknown
+    routeTraces?: unknown
     route?: string
   }): number {
     let accepted = 0
@@ -918,9 +1275,17 @@ export class ObservabilityService extends Service implements ObservabilityPort {
       for (let i = 0; i < limit; i += 1) {
         const item = telemetry.slowFetches[i]
         if (!item || typeof item !== 'object') continue
-        const f = item as { path?: unknown; durationMs?: unknown; status?: unknown; route?: unknown; ts?: unknown }
+        const f = item as {
+          path?: unknown
+          durationMs?: unknown
+          status?: unknown
+          route?: unknown
+          ts?: unknown
+          traceId?: unknown
+          navId?: unknown
+        }
         const rawPath = typeof f.path === 'string' ? f.path.split('?')[0]?.trim() ?? '' : ''
-        if (!rawPath.startsWith('/api/') || rawPath === '/api/ops/rum' || rawPath.startsWith('/api/ops/rum/')) {
+        if (!rawPath.startsWith('/api/') || rawPath === '/api/ops' || rawPath.startsWith('/api/ops/')) {
           continue
         }
         const durationMs = toValidMs(f.durationMs)
@@ -930,12 +1295,16 @@ export class ObservabilityService extends Service implements ObservabilityPort {
           Number.isFinite(statusNum) && statusNum >= 100 && statusNum <= 599 ? Math.floor(statusNum) : undefined
         const route = typeof f.route === 'string' ? normalizeRumRoute(f.route) : fallbackRoute
         const ts = typeof f.ts === 'number' && Number.isFinite(f.ts) ? f.ts : Date.now()
+        const traceId = sanitizeTraceIdentifier(f.traceId) || undefined
+        const navId = sanitizeTraceIdentifier(f.navId) || undefined
         this.rumSlowFetches.push({
           path: normalizeRumRoute(rawPath, 6),
           durationMs: round2(durationMs),
           ...(status !== undefined ? { status } : {}),
           route,
           ts,
+          ...(traceId ? { traceId } : {}),
+          ...(navId ? { navId } : {}),
         })
         this.rumTotalSamples += 1
         accepted += 1
@@ -1020,6 +1389,10 @@ export class ObservabilityService extends Service implements ObservabilityPort {
       }
     }
 
+    if (telemetry.routeTraces !== undefined) {
+      accepted += this.recordRouteTraces(telemetry.routeTraces)
+    }
+
     return accepted
   }
 
@@ -1070,6 +1443,7 @@ export class ObservabilityService extends Service implements ObservabilityPort {
         }
       }
     }
+    const routeTraces = this.getRouteTraces()
     return {
       totalSamples: this.rumTotalSamples,
       metrics,
@@ -1086,6 +1460,7 @@ export class ObservabilityService extends Service implements ObservabilityPort {
       ...(marksOut ? { marks: marksOut } : {}),
       ...(this.rumTopLongTasks.length > 0 ? { topLongTasks: this.rumTopLongTasks.slice(0, 20) } : {}),
       ...(this.rumSlowFetches.length > 0 ? { slowFetches: this.rumSlowFetches.slice(0, 20) } : {}),
+      ...(routeTraces.length > 0 ? { routeTraces } : {}),
     }
   }
 
@@ -1212,10 +1587,46 @@ export class ObservabilityService extends Service implements ObservabilityPort {
   }
 
   private collectDynamicPrometheusSamples() {
-    const dbFiles = this.runtimeCollector.getDbFilesSnapshot()
-    const activeResources = this.runtimeCollector.getActiveResourcesSnapshot()
+    const runtime = this.runtimeCollector.getRuntimeSnapshot()
+    const dbFiles = runtime.dbFiles
+    const activeResources = runtime.activeResources ?? this.runtimeCollector.getActiveResourcesSnapshot()
     const now = Date.now()
+    const gauges = this.collectAllGauges()
+    const httpPerc = computePercentiles(this.httpDurations.toArray())
+    const stuckInFlightCount = this.traceStore.getStuckInFlightCount(30_000, now)
+    const healthEval = this.evaluateHealth(
+      runtime,
+      {
+        totalRequests: this.httpTotalRequests,
+        inFlight: this.traceStore.getInFlightCount(),
+        ...(stuckInFlightCount > 0 ? { stuckInFlightCount } : {}),
+        error4xx: this.httpError4xx,
+        error5xx: this.httpError5xx,
+        p50Ms: round2(httpPerc.p50),
+        p95Ms: round2(httpPerc.p95),
+        p99Ms: round2(httpPerc.p99),
+        routes: [],
+      },
+      {
+        connections: this.readGaugeValue(['ws.connections', 'ws_connections'], 0, gauges),
+        broadcastFrames: this.wsBroadcastFrames,
+        droppedFrames: this.wsDroppedFrames,
+        kickedSlowClients: this.wsKickedSlowClients,
+        maxBufferedBytes: this.readGaugeValue(['ws.maxBufferedBytes', 'ws.max_buffered_bytes'], 0, gauges),
+        lastSweepMs: round2(this.wsLastSweepMs),
+      },
+      this.sqlProfiler.getSnapshot(),
+      this.collectCacheStats(),
+      this.getRumSnapshot(),
+    )
+    const healthStatusValue =
+      healthEval.health === 'critical' ? 2 : healthEval.health === 'degraded' ? 1 : 0
     const samples: Array<{ name: string; help?: string; value: number; labels?: Record<string, string> }> = [
+      {
+        name: 'biu_health_status',
+        help: 'Host runtime health status (0=healthy, 1=degraded, 2=critical)',
+        value: healthStatusValue,
+      },
       { name: 'biu_http_in_flight_requests', help: 'Currently in-flight HTTP requests', value: this.traceStore.getInFlightCount() },
       { name: 'biu_http_in_flight_oldest_ms', help: 'Age in milliseconds of oldest in-flight HTTP request', value: this.traceStore.getOldestInFlightMs(now) },
       { name: 'biu_http_in_flight_stuck_total', help: 'Currently in-flight HTTP requests exceeding 30s', value: this.traceStore.getStuckInFlightCount(30_000, now) },
@@ -1576,6 +1987,8 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     const outbound = this.outboundTracker.getSnapshot()
     const timeseries = this.runtimeCollector.getTimeseries(window, now)
     const slowTraces = this.traceStore.getSlowTraces()
+    const recentTraces = this.traceStore.getRecentTraces()
+    const routeTraces = this.getRouteTraces()
     const stallSnapshots = this.runtimeCollector.getStallSnapshots()
     const recentLogs = this.recentLogs.toArrayReverse()
     const clientErrors = this.clientErrors.toArrayReverse()
@@ -1596,6 +2009,9 @@ export class ObservabilityService extends Service implements ObservabilityPort {
       clientErrors,
     })
     const windowMinutes = window === '5m' ? 5 : window === '15m' ? 15 : 60
+    if (this.workspaceAgentProviders.size > 0) {
+      this.syncWorkspaceAgents(now)
+    }
 
     return {
       ts: now,
@@ -1609,6 +2025,8 @@ export class ObservabilityService extends Service implements ObservabilityPort {
       sqlite,
       agentAndRuntime,
       slowTraces,
+      recentTraces,
+      routeTraces,
       stallSnapshots,
       hotWorkspaces: this.tenantHotspots.getTopWorkspaces(20, windowMinutes, now),
       caches,
@@ -1670,6 +2088,8 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     this.rumMarks.clear()
     this.rumTopLongTasks = []
     this.rumSlowFetches = []
+    this.routeTraces.clear()
+    this.routeTraceByNavId.clear()
     this.rumLongTaskCount = 0
     this.rumLongTaskMaxMs = 0
     this.rumLongTaskBlockingMs = 0
@@ -1679,6 +2099,8 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     this.trackedLogScopes.clear()
     this.trackedClientErrorSources.clear()
     this.trackedProcessWarningNames.clear()
+    this.trackedLlmProviders.clear()
+    this.manualWorkspaceAgents = {}
   }
 }
 

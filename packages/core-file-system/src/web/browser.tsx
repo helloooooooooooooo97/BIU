@@ -239,10 +239,9 @@ export function CollectionBrowser(props: CollectionBrowserProps) {
     landCreatedTitleCellRef: ctrl.landCreatedTitleCellRef,
   })
 
-  const listChromeProps = buildLockedListChromeNonRefProps(props, s, renderVisibleColumnsFlyout)
-  const listChrome = (
+  const listChrome = s.detailCtrl.detailId ? null : (
     <LockedListChrome
-      {...listChromeProps}
+      {...buildLockedListChromeNonRefProps(props, s, renderVisibleColumnsFlyout)}
       viewRef={viewRef}
       bulkRef={bulkRef}
       bulkMenuRef={bulkMenuRef}

@@ -37,10 +37,10 @@ import {
   setActorScopeRow,
 } from './authorization-scopes.ts'
 import {
+  createLazyCollectionScan,
   detachPurgedParentRows,
   insertResourcePolicy,
   isGrantableChannelRow,
-  loadCollectionScan,
   matchesChannelRow,
   readMemberRow,
   resolveDirectRole,
@@ -354,7 +354,7 @@ export class AuthorizationService {
     }
     this.scans.set(
       key,
-      loadCollectionScan(this.db, workspaceId, collection, accountId, {
+      createLazyCollectionScan(this.db, workspaceId, collection, accountId, {
         matchesMemberView: (ws, viewId, acc) => this.matchesMemberView(ws, viewId, acc),
         matchesChannel: (ws, chId, acc) => this.matchesChannel(ws, chId, acc),
         getMembershipPair: (acc, ws) => this.membershipPair(acc, ws),
@@ -751,7 +751,7 @@ export class AuthorizationService {
 
   private membershipPair(accountId: string, workspaceId: string): MembershipPair {
     for (const scan of this.scans.values()) {
-      if (scan.accountId === accountId && scan.workspaceId === workspaceId) {
+      if (scan.hydrated !== false && scan.accountId === accountId && scan.workspaceId === workspaceId) {
         return { role: scan.membership, kind: scan.membershipKind }
       }
     }

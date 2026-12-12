@@ -1245,7 +1245,28 @@ export class HttpWsHub {
     }
   }
 
+  private recordWsTraceSpan(type: string, workspaceId: string, startedPerf: number) {
+    if (type === 'clock') return
+    const obs = getObservabilityPort(this.ctx)
+    const trace = obs?.currentTrace?.()
+    if (!obs?.recordSpan || !trace) return
+    const durationMs = Math.max(0, performance.now() - startedPerf)
+    const startOffsetMs = Math.max(0, Date.now() - durationMs - trace.startedAt)
+    obs.recordSpan({
+      kind: 'ws',
+      name: `ws:${type}`,
+      startOffsetMs,
+      durationMs,
+      status: 'ok',
+      meta: {
+        event: type,
+        ...(workspaceId ? { workspaceId } : {}),
+      },
+    })
+  }
+
   broadcast(type: string, payload: unknown, workspaceId?: string, accountId?: string) {
+    const startedPerf = performance.now()
     let sessionId = ''
     if (payload && typeof payload === 'object') {
       const scoped = payload as { workspaceId?: unknown; accountId?: unknown; sessionId?: unknown }
@@ -1263,9 +1284,11 @@ export class HttpWsHub {
     const realtime = getRealtimePort(this.ctx)
     if (realtime) {
       this.publishRealtime(realtime, 'biu:ws:broadcast', { type, payload, workspaceId, accountId, sessionId })
+      this.recordWsTraceSpan(type, workspaceId, startedPerf)
       return
     }
     this.deliverLocalBroadcast(type, payload, workspaceId, accountId, sessionId)
+    this.recordWsTraceSpan(type, workspaceId, startedPerf)
   }
 
   private deliverLocalBroadcast(
@@ -1439,6 +1462,7 @@ export class HttpWsHub {
   broadcastWorkspace(workspaceId: string, type: string, payload: unknown) {
     const clean = String(workspaceId ?? '').trim()
     if (!clean) return
+    const startedPerf = performance.now()
     const realtime = getRealtimePort(this.ctx)
     if (realtime) {
       if (!realtime.isDistributed) {
@@ -1446,17 +1470,23 @@ export class HttpWsHub {
           this.onAuthzOrPluginsInvalidated?.((meta) => meta.workspaceId === clean)
         }
         const bucket = this.socketsByWorkspace.get(clean)
-        if ((!bucket || bucket.size === 0) && this.unboundSockets.size === 0) return
+        if ((!bucket || bucket.size === 0) && this.unboundSockets.size === 0) {
+          this.recordWsTraceSpan(type, clean, startedPerf)
+          return
+        }
       }
       this.publishRealtime(realtime, 'biu:ws:broadcast', { type, payload, workspaceId: clean, accountId: '', sessionId: '' })
+      this.recordWsTraceSpan(type, clean, startedPerf)
       return
     }
     this.deliverLocalBroadcast(type, payload, clean, '', '')
+    this.recordWsTraceSpan(type, clean, startedPerf)
   }
 
   broadcastAccount(accountId: string, type: string, payload: unknown) {
     const clean = String(accountId ?? '').trim()
     if (!clean) return
+    const startedPerf = performance.now()
     const realtime = getRealtimePort(this.ctx)
     if (realtime) {
       if (!realtime.isDistributed) {
@@ -1464,16 +1494,22 @@ export class HttpWsHub {
           this.onAuthzOrPluginsInvalidated?.((meta) => meta.accountId === clean)
         }
         const bucket = this.socketsByAccount.get(clean)
-        if (!bucket || bucket.size === 0) return
+        if (!bucket || bucket.size === 0) {
+          this.recordWsTraceSpan(type, currentRequestWorkspaceId(), startedPerf)
+          return
+        }
       }
       this.publishRealtime(realtime, 'biu:ws:account', { accountId: clean, type, payload })
+      this.recordWsTraceSpan(type, currentRequestWorkspaceId(), startedPerf)
       return
     }
     this.deliverLocalAccountBroadcast(clean, type, payload)
+    this.recordWsTraceSpan(type, currentRequestWorkspaceId(), startedPerf)
   }
 
   /** 向多个账号推送同一载荷：单次序列化 + 跨节点单条 Pub/Sub 消息，避免 N 倍序列化与消息放大。 */
   broadcastAccounts(accountIds: Iterable<string>, type: string, payload: unknown) {
+    const startedPerf = performance.now()
     const materialized = Array.isArray(accountIds) ? accountIds : [...accountIds]
     if (type === 'plugins/changed') {
       const targetSet = new Set(materialized)
@@ -1482,13 +1518,18 @@ export class HttpWsHub {
       }
     }
     const targets = this.filterReachableAccounts(materialized)
-    if (targets.length === 0) return
+    if (targets.length === 0) {
+      this.recordWsTraceSpan(type, currentRequestWorkspaceId(), startedPerf)
+      return
+    }
     const realtime = getRealtimePort(this.ctx)
     if (realtime) {
       this.publishRealtime(realtime, 'biu:ws:accounts', { accountIds: targets, type, payload })
+      this.recordWsTraceSpan(type, currentRequestWorkspaceId(), startedPerf)
       return
     }
     this.deliverLocalAccountsBroadcast(targets, type, payload)
+    this.recordWsTraceSpan(type, currentRequestWorkspaceId(), startedPerf)
   }
 
   private deliverLocalAccountBroadcast(accountId: string, type: string, payload: unknown) {

@@ -266,7 +266,9 @@ describe('@biu/web-client/typed-api', () => {
         (err: unknown) =>
           err instanceof ApiHttpError &&
           err.status === 400 &&
-          err.body.code === 'INVALID_REQUEST',
+          err.body.code === 'INVALID_REQUEST' &&
+          typeof err.traceId === 'string' &&
+          err.traceId.length > 0,
       )
       assert.equal(fetched, 1)
     } finally {

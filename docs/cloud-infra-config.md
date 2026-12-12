@@ -114,6 +114,8 @@ BIU_S3_PRESIGN_REDIRECT=1
 | **Sandbox Quotas** | `BIU_SANDBOX_MAX_MEM_MB` | `1024` | Memory limit (MB) enforced on sandboxed command executions. |
 | **Sandbox Quotas** | `BIU_SANDBOX_MAX_PROCS` | `64` | Maximum concurrent processes/threads per sandbox execution. |
 | **Observability** | `BIU_METRICS_TOKEN` | *(unset)* | Bearer token protecting Prometheus `/metrics` scraping endpoint. |
+| **Observability** | `BIU_WORKER_METRICS_PORT` | *(unset)* | Optional dedicated HTTP port (e.g. `9102`) for `cloud-worker` replicas (where the main HTTP server is unmounted) to expose `/metrics` and `/healthz`. |
+| **Observability** | `BIU_WORKER_METRICS_HOST` | `127.0.0.1` | Bind host for the standalone `cloud-worker` metrics listener (`0.0.0.0` inside Kubernetes pods when protected by `BIU_METRICS_TOKEN`). |
 | **Observability** | `BIU_LOG_FORMAT` | `text` | Structured log output format (`text` for dev, `json` for log aggregators). |
 
 ---
@@ -176,6 +178,8 @@ BIU_S3_SECRET_ACCESS_KEY=<sk>
 BIU_DATABASE_URL=postgres://biu:pass@pg.internal:5432/biu
 BIU_SANDBOX_MAX_MEM_MB=1024
 BIU_SANDBOX_MAX_PROCS=64
+BIU_WORKER_METRICS_PORT=9102
+BIU_METRICS_TOKEN=<prometheus-scrape-token>
 BIU_LOG_FORMAT=json
 ```
 

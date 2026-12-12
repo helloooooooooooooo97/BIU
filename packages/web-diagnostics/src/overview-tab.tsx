@@ -1,3 +1,4 @@
+import { MagnifyingGlassIcon } from '@heroicons/react/16/solid'
 import { useT } from '@biu/public-i18n/react'
 import { TimeseriesChart } from './charts.tsx'
 import { DIAGNOSTICS_I18N_NS, ensureDiagnosticsLocales } from './locales/index.ts'
@@ -61,7 +62,15 @@ function insightTone(severity: DiagnosticsInsight['severity']): 'danger' | 'warn
   return 'accent'
 }
 
-export function DiagnosticsOverviewTab({ snapshot }: { snapshot: DiagnosticsSnapshot }) {
+export function DiagnosticsOverviewTab({
+  snapshot,
+  onLookupTrace,
+  onViewRouteE2e,
+}: {
+  snapshot: DiagnosticsSnapshot
+  onLookupTrace?: (traceId: string) => void
+  onViewRouteE2e?: (target: { navId?: string; traceId?: string }) => void
+}) {
   const t = useT(DIAGNOSTICS_I18N_NS)
   const { runtime, timeseries, http, ws, sqlite, agentAndRuntime, rum, outbound, diagnosticsInsights } = snapshot
   const latestPoint = timeseries.length > 0 ? timeseries[timeseries.length - 1] : null
@@ -610,6 +619,7 @@ export function DiagnosticsOverviewTab({ snapshot }: { snapshot: DiagnosticsSnap
                         <th>{t('overview.rumColRoute')}</th>
                         <th className="is-num">{t('overview.rumColStatus')}</th>
                         <th className="is-num">{t('overview.rumColDuration')}</th>
+                        <th>{t('overview.rumColTrace')}</th>
                         <th className="is-num">{t('overview.rumColTime')}</th>
                       </tr>
                     </thead>
@@ -635,6 +645,40 @@ export function DiagnosticsOverviewTab({ snapshot }: { snapshot: DiagnosticsSnap
                           </td>
                           <td className="is-num">
                             <strong>{formatMs(sample.durationMs)}</strong>
+                          </td>
+                          <td>
+                            <div className="biu-diag-controls">
+                              {sample.traceId ? (
+                                <button
+                                  type="button"
+                                  className="biu-diag-trace-link"
+                                  data-testid={`diag-rum-fetch-trace-${sample.traceId}`}
+                                  title={onViewRouteE2e ? t('overview.viewE2eHint') : t('overview.lookupTraceHint')}
+                                  onClick={() => {
+                                    if (onViewRouteE2e) {
+                                      onViewRouteE2e({ navId: sample.navId, traceId: sample.traceId })
+                                    } else {
+                                      onLookupTrace?.(sample.traceId!)
+                                    }
+                                  }}
+                                >
+                                  <MagnifyingGlassIcon width={11} height={11} aria-hidden />
+                                  <span>{sample.traceId}</span>
+                                </button>
+                              ) : null}
+                              {sample.navId ? (
+                                <button
+                                  type="button"
+                                  className="biu-diag-trace-link"
+                                  data-testid={`diag-rum-fetch-nav-${sample.navId}`}
+                                  title={t('overview.viewE2eHint')}
+                                  onClick={() => onViewRouteE2e?.({ navId: sample.navId, traceId: sample.traceId })}
+                                >
+                                  <span>nav:{sample.navId}</span>
+                                </button>
+                              ) : null}
+                              {!sample.traceId && !sample.navId ? '—' : null}
+                            </div>
                           </td>
                           <td className="is-num">{formatClock(sample.ts)}</td>
                         </tr>

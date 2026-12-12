@@ -6,7 +6,8 @@
   "type": "module",
   "description": "SuperAdmin 系统诊断面板",
   "exports": {
-    ".": "./src/index.tsx"
+    ".": "./src/index.tsx",
+    "./target": "./src/target.ts"
   },
   "dependencies": {
     "@biu/biu-ui": "0.1.0",

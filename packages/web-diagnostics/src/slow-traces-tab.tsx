@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import {
+  ArrowTopRightOnSquareIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
@@ -10,7 +11,14 @@ import { copyTextToClipboard } from '@biu/biu-ui/clipboard'
 import { useT } from '@biu/public-i18n/react'
 import { fetchTraceById } from './api.ts'
 import { DIAGNOSTICS_I18N_NS, ensureDiagnosticsLocales } from './locales/index.ts'
-import { formatClock, formatMs, type DiagnosticsSnapshot, type DiagnosticsTraceItem } from './types.ts'
+import { spanKindClass } from './span-utils.ts'
+import {
+  formatClock,
+  formatMs,
+  type DiagnosticsSnapshot,
+  type DiagnosticsTraceItem,
+  type DiagnosticsTraceSpan,
+} from './types.ts'
 
 ensureDiagnosticsLocales()
 
@@ -42,20 +50,36 @@ function statusTone(status: number): 'ok' | 'warn' | 'danger' {
   return 'ok'
 }
 
+function computeSpanBarStyle(span: DiagnosticsTraceSpan, totalMs: number): { left: string; width: string } {
+  const safeTotal = Math.max(totalMs, 0.1)
+  const left = Math.min(98.5, Math.max(0, (Math.max(0, span.startOffsetMs) / safeTotal) * 100))
+  const width = Math.min(100 - left, Math.max(1.5, (Math.max(0.1, span.durationMs) / safeTotal) * 100))
+  return {
+    left: `${left.toFixed(2)}%`,
+    width: `${width.toFixed(2)}%`,
+  }
+}
+
 function TraceCard({
   trace,
   expanded,
   onToggle,
   testIdPrefix,
+  onViewRouteE2e,
 }: {
   trace: DiagnosticsTraceItem
   expanded: boolean
   onToggle: () => void
   testIdPrefix: string
+  onViewRouteE2e?: (target: { navId?: string; traceId?: string }) => void
 }) {
   const t = useT(DIAGNOSTICS_I18N_NS)
   const [copiedSql, setCopiedSql] = useState('')
   const wf = computeWaterfallSegments(trace)
+  const spans = Array.isArray(trace.spans) && trace.spans.length > 0
+    ? trace.spans.slice().sort((a, b) => a.startOffsetMs - b.startOffsetMs)
+    : []
+  const maxSpanEnd = spans.reduce((acc, s) => Math.max(acc, s.startOffsetMs + s.durationMs), trace.totalMs)
 
   const handleCopySql = async (sql: string) => {
     const ok = await copyTextToClipboard(sql)
@@ -74,6 +98,16 @@ function TraceCard({
           <span className={`biu-diag-tag is-${statusTone(trace.status)}`}>{trace.status}</span>
           <span className="biu-diag-tag">{trace.method}</span>
           <span className="biu-diag-code">{trace.pattern}</span>
+          {trace.clientRoute ? (
+            <span className="biu-diag-chip" data-testid={`diag-trace-client-route-${trace.traceId}`}>
+              {t('slowTraces.clientRouteLabel')}: {trace.clientRoute}
+            </span>
+          ) : null}
+          {trace.parentTraceId ? (
+            <span className="biu-diag-chip" data-testid={`diag-trace-parent-${trace.traceId}`}>
+              {t('slowTraces.parentNavLabel')}: {trace.parentTraceId}
+            </span>
+          ) : null}
           {trace.nPlusOne ? (
             <span className="biu-diag-tag is-danger" data-testid="diag-n-plus-one-badge">
               N+1 ({trace.sqlCount} SQL)
@@ -100,6 +134,20 @@ function TraceCard({
 
       {expanded ? (
         <div className="biu-diag-section" data-testid={`diag-trace-detail-${trace.traceId}`}>
+          {trace.parentTraceId && onViewRouteE2e ? (
+            <div className="biu-diag-controls">
+              <button
+                type="button"
+                className="biu-diag-btn is-primary"
+                data-testid={`diag-trace-view-route-${trace.traceId}`}
+                onClick={() => onViewRouteE2e({ navId: trace.parentTraceId, traceId: trace.traceId })}
+              >
+                <ArrowTopRightOnSquareIcon aria-hidden />
+                {t('slowTraces.viewRouteE2e')}
+              </button>
+            </div>
+          ) : null}
+
           <div className="biu-diag-waterfall" aria-label={t('slowTraces.waterfallAria')}>
             {wf.authPct > 0 ? <div className="biu-diag-wf-auth" style={{ width: `${wf.authPct}%` }} /> : null}
             {wf.sqlPct > 0 ? <div className="biu-diag-wf-sql" style={{ width: `${wf.sqlPct}%` }} /> : null}
@@ -136,6 +184,35 @@ function TraceCard({
               {t('slowTraces.wfOther', { ms: formatMs(wf.otherMs) })}
             </span>
           </div>
+
+          {spans.length > 0 ? (
+            <div className="biu-diag-topsql-list" data-testid={`diag-trace-spans-${trace.traceId}`}>
+              <div className="biu-diag-card-label">
+                {t('slowTraces.spansTitle', { count: trace.spanCount ?? spans.length })}
+              </div>
+              <div className="biu-diag-gantt">
+                {spans.map((span) => (
+                  <div key={span.spanId} className="biu-diag-gantt-row is-span" style={{ cursor: 'default' }}>
+                    <div className="biu-diag-gantt-label">
+                      <span className={`biu-diag-swatch ${spanKindClass(span.kind)}`} />
+                      <span className="biu-diag-gantt-name" title={span.name}>
+                        {span.name}
+                      </span>
+                    </div>
+                    <div className="biu-diag-gantt-track">
+                      <div
+                        className={`biu-diag-gantt-bar ${spanKindClass(span.kind)}${
+                          span.status === 'error' ? ' is-error' : ''
+                        }`}
+                        style={computeSpanBarStyle(span, maxSpanEnd)}
+                      />
+                      <span className="biu-diag-gantt-dur">{formatMs(span.durationMs)}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
 
           {trace.topOutbound && trace.topOutbound.length > 0 ? (
             <div className="biu-diag-topsql-list" data-testid="diag-trace-top-outbound">
@@ -199,16 +276,19 @@ export function DiagnosticsSlowTracesTab({
   snapshot,
   initialTraceId,
   onInitialTraceConsumed,
+  onViewRouteE2e,
 }: {
   snapshot: DiagnosticsSnapshot
   initialTraceId?: string
   onInitialTraceConsumed?: () => void
+  onViewRouteE2e?: (target: { navId?: string; traceId?: string }) => void
 }) {
   const t = useT(DIAGNOSTICS_I18N_NS)
   const [searchInput, setSearchInput] = useState('')
   const [searching, setSearching] = useState(false)
   const [lookupError, setLookupError] = useState('')
   const [lookupTrace, setLookupTrace] = useState<DiagnosticsTraceItem | null>(null)
+  const [lookupRelated, setLookupRelated] = useState<DiagnosticsTraceItem[]>([])
   const [lookupExpanded, setLookupExpanded] = useState(true)
   const [expandedTraceId, setExpandedTraceId] = useState<string>('')
   const onConsumedRef = useRef(onInitialTraceConsumed)
@@ -225,10 +305,15 @@ export function DiagnosticsSlowTracesTab({
     setSearching(true)
     setLookupError('')
     setLookupTrace(null)
+    setLookupRelated([])
     void fetchTraceById(clean).then((res) => {
       if (!active) return
       if (res.ok) {
-        setLookupTrace(res.data)
+        const primary = res.data.trace ?? res.data.relatedTraces?.[0] ?? null
+        setLookupTrace(primary)
+        setLookupRelated(
+          (res.data.relatedTraces ?? []).filter((item) => !primary || item.traceId !== primary.traceId),
+        )
         setLookupExpanded(true)
       } else {
         setLookupError(res.error)
@@ -248,9 +333,14 @@ export function DiagnosticsSlowTracesTab({
     setSearching(true)
     setLookupError('')
     setLookupTrace(null)
+    setLookupRelated([])
     const res = await fetchTraceById(clean)
     if (res.ok) {
-      setLookupTrace(res.data)
+      const primary = res.data.trace ?? res.data.relatedTraces?.[0] ?? null
+      setLookupTrace(primary)
+      setLookupRelated(
+        (res.data.relatedTraces ?? []).filter((item) => !primary || item.traceId !== primary.traceId),
+      )
       setLookupExpanded(true)
     } else {
       setLookupError(res.error)
@@ -280,12 +370,13 @@ export function DiagnosticsSlowTracesTab({
             <MagnifyingGlassIcon aria-hidden />
             {searching ? t('slowTraces.searching') : t('slowTraces.searchBtn')}
           </button>
-          {lookupTrace || lookupError ? (
+          {lookupTrace || lookupRelated.length > 0 || lookupError ? (
             <button
               type="button"
               className="biu-diag-btn"
               onClick={() => {
                 setLookupTrace(null)
+                setLookupRelated([])
                 setLookupError('')
                 setSearchInput('')
               }}
@@ -310,7 +401,25 @@ export function DiagnosticsSlowTracesTab({
             expanded={lookupExpanded}
             onToggle={() => setLookupExpanded((v) => !v)}
             testIdPrefix="diag-lookup-trace"
+            onViewRouteE2e={onViewRouteE2e}
           />
+          {lookupRelated.length > 0 ? (
+            <div className="biu-diag-section" data-testid="diag-trace-lookup-related">
+              <div className="biu-diag-card-label">
+                {t('slowTraces.relatedTracesTitle', { count: lookupRelated.length })}
+              </div>
+              {lookupRelated.map((rel) => (
+                <TraceCard
+                  key={rel.traceId}
+                  trace={rel}
+                  expanded={expandedTraceId === rel.traceId}
+                  onToggle={() => setExpandedTraceId((cur) => (cur === rel.traceId ? '' : rel.traceId))}
+                  testIdPrefix="diag-related-trace"
+                  onViewRouteE2e={onViewRouteE2e}
+                />
+              ))}
+            </div>
+          ) : null}
         </div>
       ) : null}
 
@@ -333,6 +442,7 @@ export function DiagnosticsSlowTracesTab({
                   expanded={isOpen}
                   onToggle={() => setExpandedTraceId((cur) => (cur === trace.traceId ? '' : trace.traceId))}
                   testIdPrefix="diag-trace"
+                  onViewRouteE2e={onViewRouteE2e}
                 />
               )
             })}

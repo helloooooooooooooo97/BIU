@@ -147,6 +147,7 @@ export function loadCollectionScan(
     : readMemberRow(db, accountId, workspaceId)
   return {
     refs: 1,
+    hydrated: true,
     workspaceId,
     collection,
     accountId,
@@ -158,6 +159,45 @@ export function loadCollectionScan(
     membershipKind: memberRow.kind,
     effectiveRoleCache: new Map(),
   }
+}
+
+export function createLazyCollectionScan(
+  db: DatabaseSync,
+  workspaceId: string,
+  collection: string,
+  accountId: string,
+  matchers: {
+    matchesMemberView: (workspaceId: string, viewId: string, accountId: string) => boolean
+    matchesChannel: (workspaceId: string, channelId: string, accountId: string) => boolean
+    getMembershipPair?: (accountId: string, workspaceId: string) => MembershipPair
+  },
+): CollectionScan {
+  const scan: CollectionScan = {
+    refs: 1,
+    hydrated: false,
+    workspaceId,
+    collection,
+    accountId,
+    policies: new Map(),
+    grants: new Map(),
+    matchedMemberViews: new Set(),
+    matchedChannels: new Set(),
+    membership: null,
+    membershipKind: 'guest',
+    effectiveRoleCache: new Map(),
+    hydrate() {
+      if (scan.hydrated) return
+      const loaded = loadCollectionScan(db, workspaceId, collection, accountId, matchers)
+      scan.hydrated = true
+      scan.policies = loaded.policies
+      scan.grants = loaded.grants
+      scan.matchedMemberViews = loaded.matchedMemberViews
+      scan.matchedChannels = loaded.matchedChannels
+      scan.membership = loaded.membership
+      scan.membershipKind = loaded.membershipKind
+    },
+  }
+  return scan
 }
 
 export function scanGrantsForRecord(scan: CollectionScan, recordId: string): ScanGrant[] {
@@ -209,6 +249,7 @@ export function resolveDirectRole(
   },
 ) {
   const scan = scans.get(collectionScanKey(resource.workspaceId, resource.collection, accountId))
+  if (scan && scan.hydrated === false) scan.hydrate?.()
   const matched = scan
     ? scanGrantsForRecord(scan, resource.recordId)
     : queryDirectGrantsRows(db, accountId, resource, matchers)

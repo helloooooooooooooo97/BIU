@@ -19,7 +19,9 @@
     "./event-log": "./src/event-log.ts",
     "./workspace-profile": "./src/workspace-profile.ts",
     "./storage": "./src/storage.ts",
+    "./obs-bridge": "./src/obs-bridge.ts",
     "./perf-rum": "./src/perf-rum.ts",
+    "./route-trace": "./src/route-trace.ts",
     "./local-index": "./src/local-index.ts"
   },
   "dependencies": {

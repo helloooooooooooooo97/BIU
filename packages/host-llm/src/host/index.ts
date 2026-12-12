@@ -770,7 +770,16 @@ export class LlmService extends Service {
   forConfig(config: LlmConfig): LlmClient {
     const ctx = this.ctx
     const protocol: Protocol = config.provider === 'anthropic' ? 'anthropic' : 'openai-compat'
-    const recordMetric = (info: { ttftMs?: number; totalMs?: number; error?: boolean; timeout?: boolean }) => {
+    const recordMetric = (info: {
+      ttftMs?: number
+      totalMs?: number
+      error?: boolean
+      timeout?: boolean
+      provider?: string
+      model?: string
+      inputTokens?: number
+      outputTokens?: number
+    }) => {
       try {
         getObservabilityPort(ctx)?.recordLlmMetric?.(info)
       } catch { /* observability optional */ }
@@ -801,7 +810,14 @@ export class LlmService extends Service {
               onToolDelta: async (call) => { markFirstToken(); await options?.onToolDelta?.(call) },
             },
           })
-          recordMetric({ ...(ttftMs !== undefined ? { ttftMs } : {}), totalMs: performance.now() - started })
+          recordMetric({
+            ...(ttftMs !== undefined ? { ttftMs } : {}),
+            totalMs: performance.now() - started,
+            provider: config.provider,
+            model: modelId,
+            ...(reply.usage?.inputTokens !== undefined ? { inputTokens: reply.usage.inputTokens } : {}),
+            ...(reply.usage?.outputTokens !== undefined ? { outputTokens: reply.usage.outputTokens } : {}),
+          })
           return reply
         } catch (error) {
           const msg = String(error instanceof Error ? error.message : error)
@@ -810,6 +826,8 @@ export class LlmService extends Service {
           recordMetric({
             ...(ttftMs !== undefined ? { ttftMs } : {}),
             totalMs: performance.now() - started,
+            provider: config.provider,
+            model: modelId,
             ...(isCancelled ? {} : { error: true }),
             ...(isTimeout ? { timeout: true } : {}),
           })

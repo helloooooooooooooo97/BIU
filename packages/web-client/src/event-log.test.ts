@@ -10,8 +10,12 @@ import {
   reportClientError,
   resetClientLogs,
 } from './event-log.ts'
+import { ApiHttpError } from './api-client.ts'
+import { resetRouteTraces, startRouteActionTrace, stopRouteTracer } from './route-trace.ts'
 
 afterEach(() => {
+  stopRouteTracer()
+  resetRouteTraces()
   resetClientLogs()
   vi.useRealTimers()
   vi.restoreAllMocks()
@@ -239,6 +243,54 @@ test('installGlobalClientErrorReporter is idempotent, captures window error/unha
   } finally {
     cleanupA()
     window.removeEventListener('error', suppressDefault)
+    Object.defineProperty(navigator, 'sendBeacon', {
+      configurable: true,
+      value: prevSendBeacon,
+    })
+  }
+})
+
+test('auto-populates navId from active route trace and extracts traceId/navId from ApiHttpError in clientLog("error")', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  const activeNavId = startRouteActionTrace('submit-form', '/pages/42')
+  const beacons: Array<{ url: string; body: BodyInit | null | undefined }> = []
+  const prevSendBeacon = navigator.sendBeacon
+  Object.defineProperty(navigator, 'sendBeacon', {
+    configurable: true,
+    value: (url: string, data?: BodyInit | null) => {
+      beacons.push({ url, body: data })
+      return true
+    },
+  })
+
+  try {
+    assert.equal(
+      reportClientError({
+        source: 'render-boundary:table',
+        message: 'table cell crashed',
+      }),
+      true,
+    )
+
+    const apiErr = new ApiHttpError('save failed', 500, { code: 'INTERNAL_ERROR' }, {
+      traceId: 'trace-from-api-err-1',
+      navId: 'explicit-nav-id-9',
+    })
+    clientLog('error', 'editor', 'failed saving document', apiErr)
+
+    assert.equal(flushClientErrors(), true)
+    assert.equal(beacons.length, 1)
+    const raw = beacons[0]?.body
+    const parsed = JSON.parse(raw instanceof Blob ? await raw.text() : String(raw ?? '{}')) as {
+      errors: Array<{ source: string; message: string; traceId?: string; navId?: string }>
+    }
+    assert.equal(parsed.errors.length, 2)
+    assert.equal(parsed.errors[0]?.source, 'render-boundary:table')
+    assert.equal(parsed.errors[0]?.navId, activeNavId)
+    assert.equal(parsed.errors[1]?.source, 'client-log:editor')
+    assert.equal(parsed.errors[1]?.traceId, 'trace-from-api-err-1')
+    assert.equal(parsed.errors[1]?.navId, 'explicit-nav-id-9')
+  } finally {
     Object.defineProperty(navigator, 'sendBeacon', {
       configurable: true,
       value: prevSendBeacon,

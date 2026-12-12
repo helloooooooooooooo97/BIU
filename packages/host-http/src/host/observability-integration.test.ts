@@ -571,3 +571,143 @@ test('E2E: HTTP & WS caches accurately track hits, misses, and hitRate in diagno
   assert.equal(wsCache.misses, 2)
   assert.equal(wsCache.hitRate, 0.5)
 })
+
+test('E2E: x-parent-trace-id, W3C traceparent fallback, x-client-route, spans waterfall, routeTraces RUM join, and /api/ops/* self-noise exclusion', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'biu-obs-e2e-route-'))
+  const dbPath = join(dir, 'biu.sqlite')
+  const ctx = new Context()
+  cleanupFns.push(async () => {
+    await ctx.fiber.dispose()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  await ctx.plugin(toolsPlugin)
+  await ctx.plugin(mcpPlugin)
+  const { port, http } = await bootHttpWithObs(ctx)
+  const db = openAndMigrateBiu(dbPath)
+  cleanupFns.push(() => db.close())
+  db.exec('CREATE TABLE IF NOT EXISTS e2e_pages (id TEXT PRIMARY KEY, title TEXT)')
+  db.prepare('INSERT OR REPLACE INTO e2e_pages (id, title) VALUES (?, ?)').run('p-1', 'Hello Trace')
+
+  const mcp = ctx.get('mcp' as never) as unknown as {
+    call: (serverId: string, name: string, args: Record<string, unknown>) => Promise<unknown>
+  }
+
+  http.route(
+    'POST',
+    '/api/e2e-action/:id',
+    async (route) => {
+      const row = db.prepare('SELECT id, title FROM e2e_pages WHERE id = ?').get(route.params.id)
+      const echoed = await mcp.call('echo', 'mcp_echo', { text: 'ping' })
+      http.broadcast('database', { scope: 'records', path: '/pages' }, 'ws-e2e')
+      route.send(200, { row, echoed, pad: 'z'.repeat(2048) })
+    },
+    { scope: 'public' },
+  )
+
+  // 1. Request with x-request-id + x-parent-trace-id + x-client-route
+  const r1 = await fetch(`http://127.0.0.1:${port}/api/e2e-action/p-1`, {
+    method: 'POST',
+    headers: {
+      'accept-encoding': 'gzip',
+      'x-request-id': 'req-e2e-001',
+      'x-parent-trace-id': 'nav-e2e-777',
+      'x-client-route': '/w/:id/pages/:id?draft=1',
+    },
+  })
+  assert.equal(r1.status, 200)
+  assert.equal(r1.headers.get('x-request-id'), 'req-e2e-001')
+  assert.equal(r1.headers.get('x-trace-id'), 'req-e2e-001')
+
+  // 2. Request with W3C traceparent fallback (when x-parent-trace-id is absent)
+  const w3cTraceId = '4bf92f3577b34da6a3ce929d0e0e4736'
+  const r2 = await fetch(`http://127.0.0.1:${port}/api/e2e-action/p-1`, {
+    method: 'POST',
+    headers: {
+      'x-request-id': 'req-e2e-w3c',
+      traceparent: `00-${w3cTraceId}-00f067aa0ba902b7-01`,
+      'x-client-route': '/w/:id/pages/:id',
+    },
+  })
+  assert.equal(r2.status, 200)
+  assert.equal(r2.headers.get('x-trace-id'), 'req-e2e-w3c')
+
+  // 3. Even unmatched 404 responses always include both x-request-id and X-Trace-Id
+  const notFoundRes = await fetch(`http://127.0.0.1:${port}/api/no-such-endpoint`, {
+    headers: { 'x-request-id': 'req-404-hdr' },
+  })
+  assert.equal(notFoundRes.status, 404)
+  assert.equal(notFoundRes.headers.get('x-request-id'), 'req-404-hdr')
+  assert.equal(notFoundRes.headers.get('x-trace-id'), 'req-404-hdr')
+
+  // 4. Ingest frontend routeTrace via POST /api/ops/rum
+  const rumRes = await fetch(`http://127.0.0.1:${port}/api/ops/rum`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      routeTraces: [
+        {
+          navId: 'nav-e2e-777',
+          route: '/w/:id/pages/:id',
+          rawPath: '/w/ws-e2e/pages/p-1',
+          trigger: 'push',
+          startedAt: Date.now() - 50,
+          durationMs: 68.5,
+          fetchCount: 1,
+          errorCount: 0,
+          fetches: [
+            {
+              traceId: 'req-e2e-001',
+              method: 'POST',
+              path: '/api/e2e-action/:id',
+              status: 200,
+              startOffsetMs: 3.2,
+              durationMs: 25.4,
+            },
+          ],
+        },
+      ],
+    }),
+  })
+  assert.equal(rumRes.status, 200)
+
+  // 5. Poll /api/ops/diagnostics and verify recentTraces waterfall & self-noise exclusion
+  const diagRes = await fetch(`http://127.0.0.1:${port}/api/ops/diagnostics`)
+  assert.equal(diagRes.status, 200)
+  const diag = (await diagRes.json()) as DiagnosticsSnapshot
+  assert.ok(Array.isArray(diag.recentTraces))
+  assert.equal(
+    diag.recentTraces!.some((t) => t.pattern.startsWith('/api/ops') || t.pattern === '/metrics'),
+    false,
+    '/api/ops/* and /metrics must be excluded from recentTraces',
+  )
+
+  const t1 = diag.recentTraces!.find((t) => t.traceId === 'req-e2e-001')
+  assert.ok(t1, 'fast <300ms request must appear in recentTraces')
+  assert.equal(t1.parentTraceId, 'nav-e2e-777')
+  assert.equal(t1.clientRoute, '/w/:id/pages/:id')
+  assert.equal(t1.kind, 'http')
+  assert.ok(t1.spans && t1.spans.length >= 5)
+  const spanKinds = new Set(t1.spans.map((s) => s.kind))
+  assert.ok(spanKinds.has('auth'))
+  assert.ok(spanKinds.has('sql'))
+  assert.ok(spanKinds.has('mcp'))
+  assert.ok(spanKinds.has('ws'))
+  assert.ok(spanKinds.has('compress'))
+
+  const tW3c = diag.recentTraces!.find((t) => t.traceId === 'req-e2e-w3c')
+  assert.ok(tW3c)
+  assert.equal(tW3c.parentTraceId, w3cTraceId)
+
+  // 6. Verify GET /api/ops/traces/:navId joins routeTrace + linked backend recentTraces
+  const navLookup = await fetch(`http://127.0.0.1:${port}/api/ops/traces/nav-e2e-777`)
+  assert.equal(navLookup.status, 200)
+  const navPayload = (await navLookup.json()) as {
+    trace: unknown
+    relatedTraces: Array<{ traceId: string }>
+    routeTrace?: { navId: string; route: string }
+  }
+  assert.equal(navPayload.trace, null)
+  assert.equal(navPayload.routeTrace?.navId, 'nav-e2e-777')
+  assert.ok(navPayload.relatedTraces.some((t) => t.traceId === 'req-e2e-001'))
+})

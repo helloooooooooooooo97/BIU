@@ -1,13 +1,55 @@
+import type { DiagnosticsTab, OpenObservabilityTabDetail } from './target.ts'
+
+export type { DiagnosticsTab, OpenObservabilityTabDetail }
 export type DiagnosticsWindow = '5m' | '15m' | '60m'
 export type DiagnosticsRefreshInterval = 0 | 2000 | 5000
-export type DiagnosticsTab =
-  | 'overview'
-  | 'slow-sql'
-  | 'slow-traces'
-  | 'stalls-tenants'
-  | 'caches-heap'
-  | 'logs-errors'
 export type DiagnosticsHealth = 'healthy' | 'degraded' | 'critical'
+
+export type TraceSpanKind =
+  | 'auth'
+  | 'sql'
+  | 'outbound'
+  | 'llm'
+  | 'mcp'
+  | 'subprocess'
+  | 'compress'
+  | 'ws'
+  | 'storage'
+  | 'handler'
+
+export interface DiagnosticsTraceSpan {
+  spanId: string
+  parentSpanId?: string
+  kind: TraceSpanKind
+  name: string
+  startOffsetMs: number
+  durationMs: number
+  status: 'ok' | 'error'
+  meta?: Record<string, string | number | boolean>
+}
+
+export interface ClientRouteFetchItem {
+  traceId?: string
+  method: string
+  path: string
+  status?: number
+  startOffsetMs: number
+  durationMs: number
+  error?: boolean
+}
+
+export interface ClientRouteTraceSample {
+  navId: string
+  route: string
+  rawPath?: string
+  trigger: 'initial' | 'push' | 'replace' | 'popstate' | 'action'
+  startedAt: number
+  durationMs: number
+  fetchCount: number
+  errorCount: number
+  fetches?: ClientRouteFetchItem[]
+}
+
 
 export interface DiagnosticsTimeseriesPoint {
   ts: number
@@ -99,6 +141,8 @@ export interface RumSlowFetchSample {
   status?: number
   route: string
   ts: number
+  traceId?: string
+  navId?: string
 }
 
 export interface RumMarkSummary {
@@ -116,6 +160,7 @@ export interface RumDiagnosticsSnapshot {
   marks?: Record<string, RumMarkSummary>
   topLongTasks?: RumLongTaskSample[]
   slowFetches?: RumSlowFetchSample[]
+  routeTraces?: ClientRouteTraceSample[]
 }
 
 export interface DiagnosticsOutboundCall {
@@ -168,6 +213,17 @@ export interface DiagnosticsTraceItem {
   outboundMs?: number
   outboundCount?: number
   topOutbound?: DiagnosticsOutboundCall[]
+  parentTraceId?: string
+  clientRoute?: string
+  kind?: 'http' | 'agent' | 'ws' | 'task'
+  spans?: DiagnosticsTraceSpan[]
+  spanCount?: number
+}
+
+export interface DiagnosticsTraceLookupPayload {
+  trace?: DiagnosticsTraceItem | null
+  relatedTraces?: DiagnosticsTraceItem[]
+  routeTrace?: ClientRouteTraceSample
 }
 
 export interface DiagnosticsStallSnapshot {
@@ -227,6 +283,7 @@ export interface DiagnosticsClientErrorItem {
   stack?: string
   route?: string
   traceId?: string
+  navId?: string
 }
 
 export interface DiagnosticsSnapshot {
@@ -334,6 +391,8 @@ export interface DiagnosticsSnapshot {
     approvals?: { pending: number }
   }
   slowTraces: DiagnosticsTraceItem[]
+  recentTraces?: DiagnosticsTraceItem[]
+  routeTraces?: ClientRouteTraceSample[]
   stallSnapshots: DiagnosticsStallSnapshot[]
   hotWorkspaces: DiagnosticsHotWorkspace[]
   caches: DiagnosticsCacheEntry[]
