@@ -3,12 +3,20 @@ import { availableParallelism } from 'node:os'
 import { Context } from 'cordis'
 import { join } from 'node:path'
 import { readCordisConfig, findRepoRoot } from '@biu/host-plugin-loader'
-import { resolveHostProfile, type HostProfile } from '@biu/host-runtime/runtime'
+import { resolveDeploymentTopology, resolveHostProfile, type HostProfile } from '@biu/host-runtime/runtime'
 import { closeAllSharedBiuConnections } from '@biu/host-storage/migrate'
 import { adoptPackedUserData } from '@biu/host-storage/data-dir'
 import { isOnlineRuntime } from '@biu/host-runtime/data-paths'
-import { loadBiuEnv } from '@biu/host-runtime/env'
-import { getObservabilityPort, type RequestTraceContext } from '@biu/host-runtime/ports'
+import { loadBiuEnv, resolveDatabaseUrl, validateHostEnv } from '@biu/host-runtime/env'
+import {
+  getAgentDispatchPort,
+  getBlobPort,
+  getObservabilityPort,
+  getRealtimePort,
+  getSqlDriverPort,
+  type RequestTraceContext,
+  type SqlDialect,
+} from '@biu/host-runtime/ports'
 import { lanIPv4, printReadyBanner } from './banner.ts'
 import { loadAndRegisterHostPlugins } from './boot-plugins.ts'
 import './types.ts'
@@ -214,8 +222,39 @@ export function installUncaughtExceptionMonitor(
   }
 }
 
+export function summarizeHostDeployment(ctx: Context, profile: HostProfile = resolveHostProfile()) {
+  const sqlDriver = getSqlDriverPort(ctx)
+  const realtime = getRealtimePort(ctx)
+  const blob = getBlobPort(ctx)
+  const agentDispatch = getAgentDispatchPort(ctx)
+  const sqlDialect: SqlDialect =
+    sqlDriver?.dialect ?? (/^postgres(?:ql)?:\/\//i.test(resolveDatabaseUrl()) ? 'postgres' : 'sqlite')
+  const topology = resolveDeploymentTopology({
+    profile,
+    sqlDialect,
+    sqlDistributed: sqlDriver?.isDistributed,
+    realtimeDistributed: realtime?.isDistributed,
+    blobDriver: blob?.driver,
+    agentDispatchDistributed: agentDispatch?.isDistributed,
+  })
+  return {
+    profile,
+    topology,
+    sql: sqlDialect,
+    realtime: realtime?.driver ?? 'none',
+    blob: blob?.driver ?? 'none',
+    agentDispatch: agentDispatch?.driver ?? 'none',
+  }
+}
+
+export function formatHostDeploymentSummary(ctx: Context, profile: HostProfile = resolveHostProfile()): string {
+  const info = summarizeHostDeployment(ctx, profile)
+  return `topology=${info.topology} profile=${info.profile} sql=${info.sql} realtime=${info.realtime} blob=${info.blob} dispatch=${info.agentDispatch}`
+}
+
 function startHost() {
   loadBiuEnv()
+  validateHostEnv()
   // Default libuv threadpool size before any async FS/crypto/zlib/DNS work initializes the pool.
   if (!process.env.UV_THREADPOOL_SIZE) {
     process.env.UV_THREADPOOL_SIZE = '16'
@@ -284,8 +323,10 @@ function startHost() {
     const ui = process.env.SHARE_PROXY_UI || `http://127.0.0.1:${ready}/`
     const api = `http://127.0.0.1:${ready}/`
     const share = `${ui.replace(/\/$/, '')}/share`
+    const summary = summarizeHostDeployment(ctx, profile)
+    const modeLabel = `${summary.topology} (${summary.profile} · sql:${summary.sql} · bus:${summary.realtime} · blob:${summary.blob})`
     if (process.env.SHARE_PROXY_UI) {
-      ctx.logger('boot').info(`profile=${profile}  ·  api ${api}  ·  ui ${ui}  ·  share ${share}`)
+      ctx.logger('boot').info(`${formatHostDeploymentSummary(ctx, profile)}  ·  api ${api}  ·  ui ${ui}  ·  share ${share}`)
       return
     }
     const lan = lanIPv4()
@@ -293,6 +334,7 @@ function startHost() {
       ui,
       api,
       share: lan ? `http://${lan}:${ready}/share` : share,
+      mode: modeLabel,
     })
   })
 
@@ -301,10 +343,11 @@ function startHost() {
     const hasHttp = (config.host ?? []).some((item) => item.id === 'http' && item.enabled !== false)
     await loadAndRegisterHostPlugins(ctx, rootDir, config.host ?? [])
     if (!hasHttp) {
-      ctx.logger('boot').info(`worker profile=${profile} ready (no HTTP listener)`)
+      ctx.logger('boot').info(`worker ready (no HTTP listener) · ${formatHostDeploymentSummary(ctx, profile)}`)
       process.send?.({ type: 'biu:host-ready', port: 0 })
       return
     }
+    ctx.logger('boot').info(`host drivers ready · ${formatHostDeploymentSummary(ctx, profile)}`)
     const port = await hostReady
     process.send?.({ type: 'biu:host-ready', port })
   }
@@ -415,6 +458,7 @@ function runClusterPrimary(workerCount: number) {
 
 if (!process.env.VITEST) {
   loadBiuEnv()
+  validateHostEnv()
   const workers = resolveClusterWorkerCount()
   if (workers > 1 && cluster.isPrimary) {
     runClusterPrimary(workers)

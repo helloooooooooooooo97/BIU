@@ -1,4 +1,4 @@
-import { unwrapSqliteHandle } from './sqlite-pool.ts'
+import { isPostgresHandle, unwrapSqliteHandle } from './sqlite-pool.ts'
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
 
@@ -905,104 +905,106 @@ export function ensurePagesPerfIndexes(db: DatabaseSync) {
       CREATE INDEX IF NOT EXISTS pages_parent_id ON pages(parent_id);
       CREATE INDEX IF NOT EXISTS pages_parent_updated ON pages(parent_id, updated_at DESC, id DESC);
     `)
-    const ftsRow = db
-      .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'pages_fts' LIMIT 1`)
-      .get() as { sql?: string } | undefined
-    const ftsSql = String(ftsRow?.sql ?? '')
-    const hasTrigramBodyFts = Boolean(ftsRow && /\btrigram\b/i.test(ftsSql) && /\bbody\b/i.test(ftsSql))
-    const hasEditorContentTable = hasTable(db, 'editor_content')
-    try {
-      if (!hasTrigramBodyFts) {
+    if (!isPostgresHandle(db)) {
+      const ftsRow = db
+        .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'pages_fts' LIMIT 1`)
+        .get() as { sql?: string } | undefined
+      const ftsSql = String(ftsRow?.sql ?? '')
+      const hasTrigramBodyFts = Boolean(ftsRow && /\btrigram\b/i.test(ftsSql) && /\bbody\b/i.test(ftsSql))
+      const hasEditorContentTable = hasTable(db, 'editor_content')
+      try {
+        if (!hasTrigramBodyFts) {
+          db.exec(`
+            DROP TRIGGER IF EXISTS pages_fts_ai;
+            DROP TRIGGER IF EXISTS pages_fts_ad;
+            DROP TRIGGER IF EXISTS pages_fts_au;
+            DROP TRIGGER IF EXISTS pages_fts_ec_ai;
+            DROP TRIGGER IF EXISTS pages_fts_ec_au;
+            DROP TRIGGER IF EXISTS pages_fts_ec_ad;
+            DROP TABLE IF EXISTS pages_fts;
+          `)
+        }
         db.exec(`
-          DROP TRIGGER IF EXISTS pages_fts_ai;
-          DROP TRIGGER IF EXISTS pages_fts_ad;
-          DROP TRIGGER IF EXISTS pages_fts_au;
-          DROP TRIGGER IF EXISTS pages_fts_ec_ai;
-          DROP TRIGGER IF EXISTS pages_fts_ec_au;
-          DROP TRIGGER IF EXISTS pages_fts_ec_ad;
-          DROP TABLE IF EXISTS pages_fts;
+          CREATE VIRTUAL TABLE IF NOT EXISTS pages_fts USING fts5(
+            id UNINDEXED,
+            title,
+            body,
+            tokenize='trigram'
+          );
         `)
-      }
-      db.exec(`
-        CREATE VIRTUAL TABLE IF NOT EXISTS pages_fts USING fts5(
-          id UNINDEXED,
-          title,
-          body,
-          tokenize='trigram'
-        );
-      `)
-      if (hasEditorContentTable) {
-        db.exec(`
-          CREATE TRIGGER IF NOT EXISTS pages_fts_ai AFTER INSERT ON pages BEGIN
-            INSERT INTO pages_fts(id, title, body)
-            VALUES (
-              new.id,
-              new.title,
-              COALESCE((SELECT substr(body, 1, 8000) FROM editor_content WHERE collection = '/pages' AND record_id = new.id), '')
-            );
-          END;
-          CREATE TRIGGER IF NOT EXISTS pages_fts_ad AFTER DELETE ON pages BEGIN
-            DELETE FROM pages_fts WHERE id = old.id;
-          END;
-          CREATE TRIGGER IF NOT EXISTS pages_fts_au AFTER UPDATE OF title ON pages BEGIN
-            DELETE FROM pages_fts WHERE id = old.id;
-            INSERT INTO pages_fts(id, title, body)
-            VALUES (
-              new.id,
-              new.title,
-              COALESCE((SELECT substr(body, 1, 8000) FROM editor_content WHERE collection = '/pages' AND record_id = new.id), '')
-            );
-          END;
-          CREATE TRIGGER IF NOT EXISTS pages_fts_ec_ai AFTER INSERT ON editor_content
-          WHEN new.collection = '/pages' BEGIN
-            DELETE FROM pages_fts WHERE id = new.record_id;
-            INSERT INTO pages_fts(id, title, body)
-            SELECT id, title, substr(new.body, 1, 8000) FROM pages WHERE id = new.record_id;
-          END;
-          CREATE TRIGGER IF NOT EXISTS pages_fts_ec_au AFTER UPDATE OF body ON editor_content
-          WHEN new.collection = '/pages' BEGIN
-            DELETE FROM pages_fts WHERE id = new.record_id;
-            INSERT INTO pages_fts(id, title, body)
-            SELECT id, title, substr(new.body, 1, 8000) FROM pages WHERE id = new.record_id;
-          END;
-          CREATE TRIGGER IF NOT EXISTS pages_fts_ec_ad AFTER DELETE ON editor_content
-          WHEN old.collection = '/pages' BEGIN
-            DELETE FROM pages_fts WHERE id = old.record_id;
-            INSERT INTO pages_fts(id, title, body)
-            SELECT id, title, '' FROM pages WHERE id = old.record_id;
-          END;
-        `)
-      } else {
-        db.exec(`
-          CREATE TRIGGER IF NOT EXISTS pages_fts_ai AFTER INSERT ON pages BEGIN
-            INSERT INTO pages_fts(id, title, body) VALUES (new.id, new.title, '');
-          END;
-          CREATE TRIGGER IF NOT EXISTS pages_fts_ad AFTER DELETE ON pages BEGIN
-            DELETE FROM pages_fts WHERE id = old.id;
-          END;
-          CREATE TRIGGER IF NOT EXISTS pages_fts_au AFTER UPDATE OF title ON pages BEGIN
-            DELETE FROM pages_fts WHERE id = old.id;
-            INSERT INTO pages_fts(id, title, body) VALUES (new.id, new.title, '');
-          END;
-        `)
-      }
-      if (!hasTrigramBodyFts) {
-        const hasPages = db.prepare('SELECT 1 FROM pages LIMIT 1').get()
-        if (hasPages) {
-          if (hasEditorContentTable) {
-            db.exec(`
+        if (hasEditorContentTable) {
+          db.exec(`
+            CREATE TRIGGER IF NOT EXISTS pages_fts_ai AFTER INSERT ON pages BEGIN
               INSERT INTO pages_fts(id, title, body)
-              SELECT p.id, p.title, COALESCE(substr(ec.body, 1, 8000), '')
-              FROM pages p
-              LEFT JOIN editor_content ec ON ec.collection = '/pages' AND ec.record_id = p.id
-            `)
-          } else {
-            db.exec(`INSERT INTO pages_fts(id, title, body) SELECT id, title, '' FROM pages`)
+              VALUES (
+                new.id,
+                new.title,
+                COALESCE((SELECT substr(body, 1, 8000) FROM editor_content WHERE collection = '/pages' AND record_id = new.id), '')
+              );
+            END;
+            CREATE TRIGGER IF NOT EXISTS pages_fts_ad AFTER DELETE ON pages BEGIN
+              DELETE FROM pages_fts WHERE id = old.id;
+            END;
+            CREATE TRIGGER IF NOT EXISTS pages_fts_au AFTER UPDATE OF title ON pages BEGIN
+              DELETE FROM pages_fts WHERE id = old.id;
+              INSERT INTO pages_fts(id, title, body)
+              VALUES (
+                new.id,
+                new.title,
+                COALESCE((SELECT substr(body, 1, 8000) FROM editor_content WHERE collection = '/pages' AND record_id = new.id), '')
+              );
+            END;
+            CREATE TRIGGER IF NOT EXISTS pages_fts_ec_ai AFTER INSERT ON editor_content
+            WHEN new.collection = '/pages' BEGIN
+              DELETE FROM pages_fts WHERE id = new.record_id;
+              INSERT INTO pages_fts(id, title, body)
+              SELECT id, title, substr(new.body, 1, 8000) FROM pages WHERE id = new.record_id;
+            END;
+            CREATE TRIGGER IF NOT EXISTS pages_fts_ec_au AFTER UPDATE OF body ON editor_content
+            WHEN new.collection = '/pages' BEGIN
+              DELETE FROM pages_fts WHERE id = new.record_id;
+              INSERT INTO pages_fts(id, title, body)
+              SELECT id, title, substr(new.body, 1, 8000) FROM pages WHERE id = new.record_id;
+            END;
+            CREATE TRIGGER IF NOT EXISTS pages_fts_ec_ad AFTER DELETE ON editor_content
+            WHEN old.collection = '/pages' BEGIN
+              DELETE FROM pages_fts WHERE id = old.record_id;
+              INSERT INTO pages_fts(id, title, body)
+              SELECT id, title, '' FROM pages WHERE id = old.record_id;
+            END;
+          `)
+        } else {
+          db.exec(`
+            CREATE TRIGGER IF NOT EXISTS pages_fts_ai AFTER INSERT ON pages BEGIN
+              INSERT INTO pages_fts(id, title, body) VALUES (new.id, new.title, '');
+            END;
+            CREATE TRIGGER IF NOT EXISTS pages_fts_ad AFTER DELETE ON pages BEGIN
+              DELETE FROM pages_fts WHERE id = old.id;
+            END;
+            CREATE TRIGGER IF NOT EXISTS pages_fts_au AFTER UPDATE OF title ON pages BEGIN
+              DELETE FROM pages_fts WHERE id = old.id;
+              INSERT INTO pages_fts(id, title, body) VALUES (new.id, new.title, '');
+            END;
+          `)
+        }
+        if (!hasTrigramBodyFts) {
+          const hasPages = db.prepare('SELECT 1 FROM pages LIMIT 1').get()
+          if (hasPages) {
+            if (hasEditorContentTable) {
+              db.exec(`
+                INSERT INTO pages_fts(id, title, body)
+                SELECT p.id, p.title, COALESCE(substr(ec.body, 1, 8000), '')
+                FROM pages p
+                LEFT JOIN editor_content ec ON ec.collection = '/pages' AND ec.record_id = p.id
+              `)
+            } else {
+              db.exec(`INSERT INTO pages_fts(id, title, body) SELECT id, title, '' FROM pages`)
+            }
           }
         }
+      } catch {
+        /* FTS5 unavailable in custom SQLite build */
       }
-    } catch {
-      /* FTS5 unavailable in custom SQLite build */
     }
   }
   if (hasTable(db, 'record_meta')) {

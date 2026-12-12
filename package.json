@@ -53,7 +53,15 @@
     "electron:dev": "node scripts/electron-dev.mjs",
     "electron:wait": "node scripts/electron-launch.mjs",
     "electron:build": "npm run build && env BIU_ELECTRON_DEV=0 node scripts/electron-launch.mjs",
-    "electron:pack": "npm run build && node scripts/electron-pack.mjs"
+    "electron:pack": "npm run build && node scripts/electron-pack.mjs",
+    "docker:build": "docker build -t biu:latest .",
+    "docker:up": "bash scripts/deploy.sh up",
+    "docker:s3": "bash scripts/deploy.sh s3",
+    "docker:standalone": "bash scripts/deploy.sh standalone",
+    "docker:monolith": "bash scripts/deploy.sh monolith",
+    "docker:down": "bash scripts/deploy.sh down",
+    "docker:logs": "bash scripts/deploy.sh logs",
+    "docker:status": "bash scripts/deploy.sh status"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.115",

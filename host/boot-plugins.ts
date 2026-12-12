@@ -18,7 +18,7 @@ export function resolveConfiguredHostEntries(
   entries: readonly CordisPluginEntry[],
   env: Record<string, string | undefined> = process.env,
 ): CordisPluginEntry[] {
-  const hasRedis = Boolean(String(env.BIU_REDIS_URL ?? '').trim())
+  const hasRedis = Boolean(String(env.BIU_REDIS_URL ?? '').trim() || String(env.REDIS_URL ?? '').trim())
   const hasS3 = Boolean(String(env.BIU_S3_BUCKET ?? '').trim())
   if (!hasRedis && !hasS3) {
     return entries.map((entry) => ({ ...entry }))

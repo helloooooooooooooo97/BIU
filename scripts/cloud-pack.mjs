@@ -17,6 +17,31 @@ const HOST_RUNTIME_PACKAGES = Object.keys(
 
 const VALID_CLOUD_PROFILES = new Set(['cloud-api', 'cloud-worker'])
 
+/**
+ * Cloud infrastructure driver entrypoints dynamically swapped in by `host/boot-plugins.ts`
+ * when `BIU_REDIS_URL` / `REDIS_URL` or `BIU_S3_BUCKET` is configured at runtime.
+ * Must always be present in `packagedHostModules` for both `cloud-api` and `cloud-worker`.
+ */
+export const CLOUD_DYNAMIC_DRIVER_SPECIFIERS = [
+  '@biu/host-drivers-cloud',
+  '@biu/host-drivers-cloud/redis',
+  '@biu/host-drivers-cloud/agent-dispatch',
+  '@biu/host-drivers-cloud/s3',
+]
+
+/**
+ * ESM `createRequire` shim so CommonJS dependencies bundled into ESM (`pg`, `ioredis`,
+ * `@aws-sdk/client-s3`, `piscina`, etc.) can `require()` Node built-ins without
+ * throwing `Dynamic require of "..." is not supported`.
+ */
+export const ESM_CJS_REQUIRE_BANNER =
+  "import { createRequire as __biuCreateRequire } from 'node:module'; const require = __biuCreateRequire(import.meta.url);"
+
+const EXTERNAL_RUNTIME_PACKAGES = [
+  ...HOST_RUNTIME_PACKAGES.flatMap((name) => [name, `${name}/*`]),
+  'pg-native',
+]
+
 function parseProfile(argv = process.argv.slice(2)) {
   const flag = argv.find((arg) => arg.startsWith('--profile='))
   const value = flag ? flag.slice('--profile='.length).trim() : 'cloud-api'
@@ -56,16 +81,17 @@ function exportTarget(value, fallback) {
   return fallback
 }
 
-function configuredEntries(manifest) {
-  const refs = [...(manifest.host ?? []), ...(manifest.plugins ?? [])]
-    .map((item) => item.package)
-    .filter(Boolean)
+export function configuredEntries(manifest, repoRoot = root) {
+  const refs = [
+    ...[...(manifest.host ?? []), ...(manifest.plugins ?? [])].map((item) => item.package).filter(Boolean),
+    ...CLOUD_DYNAMIC_DRIVER_SPECIFIERS,
+  ]
   const packageDirs = new Map()
-  for (const dir of readdirSync(join(root, 'packages'))) {
-    const manifestPath = join(root, 'packages', dir, 'package.json')
+  for (const dir of readdirSync(join(repoRoot, 'packages'))) {
+    const manifestPath = join(repoRoot, 'packages', dir, 'package.json')
     if (!existsSync(manifestPath)) continue
     const pkg = JSON.parse(readFileSync(manifestPath, 'utf8'))
-    if (pkg.name) packageDirs.set(pkg.name, { dir: join(root, 'packages', dir), pkg })
+    if (pkg.name) packageDirs.set(pkg.name, { dir: join(repoRoot, 'packages', dir), pkg })
   }
   return [...new Set(refs)].map((specifier) => {
     const found = packageDirs.get(packageName(specifier))
@@ -77,21 +103,51 @@ function configuredEntries(manifest) {
   })
 }
 
-export async function packCloud(profile = parseProfile()) {
-  const outDir = join(root, `pack-${profile}`)
+async function bundleStorageWorkerFiles(esbuildBuild, outHostDir, repoRoot = root) {
+  const storageHostDir = join(repoRoot, 'packages', 'host-storage', 'src', 'host')
+  if (!existsSync(storageHostDir)) return []
+  const workerFiles = readdirSync(storageHostDir)
+    .filter((file) => file.endsWith('.mjs'))
+    .sort()
+  for (const workerFile of workerFiles) {
+    const srcPath = join(storageHostDir, workerFile)
+    const dstPath = join(outHostDir, workerFile)
+    await esbuildBuild({
+      entryPoints: [srcPath],
+      outfile: dstPath,
+      bundle: true,
+      platform: 'node',
+      format: 'esm',
+      target: 'node24',
+      banner: { js: ESM_CJS_REQUIRE_BANNER },
+      sourcemap: false,
+      legalComments: 'none',
+      external: EXTERNAL_RUNTIME_PACKAGES,
+      logLevel: 'info',
+    })
+  }
+  return workerFiles
+}
+
+export async function packCloud(profile = parseProfile(), options = {}) {
+  if (!VALID_CLOUD_PROFILES.has(profile)) {
+    throw new Error(`unsupported cloud profile: ${profile} (expected cloud-api or cloud-worker)`)
+  }
+  const repoRoot = options.rootDir || root
+  const outDir = options.outDir || join(repoRoot, `pack-${profile}`)
   const manifest = readCloudManifest(profile)
   rmSync(outDir, { recursive: true, force: true })
   mkdirSync(join(outDir, 'host'), { recursive: true })
   cpSync(hostRuntimeManifest, join(outDir, 'package.json'))
   writeFileSync(join(outDir, 'cordis.plugins.json'), JSON.stringify(manifest, null, 2) + '\n')
-  if (profile === 'cloud-api' && existsSync(join(root, 'dist', 'index.html'))) {
-    cpSync(join(root, 'dist'), join(outDir, 'dist'), { recursive: true })
+  if (profile === 'cloud-api' && existsSync(join(repoRoot, 'dist', 'index.html'))) {
+    cpSync(join(repoRoot, 'dist'), join(outDir, 'dist'), { recursive: true })
   }
   const { build } = await import('esbuild')
-  const entries = configuredEntries(manifest)
+  const entries = configuredEntries(manifest, repoRoot)
   const modules = entries.map(
     ({ specifier, entry }) =>
-      `${JSON.stringify(specifier)}: () => import(${JSON.stringify(`./${relative(root, entry).replace(/\\/g, '/')}`)})`,
+      `${JSON.stringify(specifier)}: () => import(${JSON.stringify(`./${relative(repoRoot, entry).replace(/\\/g, '/')}`)})`,
   )
   const source = [
     `process.env.BIU_ONLINE = '1'`,
@@ -102,7 +158,7 @@ export async function packCloud(profile = parseProfile()) {
   await build({
     stdin: {
       contents: source,
-      resolveDir: root,
+      resolveDir: repoRoot,
       sourcefile: `${profile}-entry.ts`,
       loader: 'ts',
     },
@@ -111,13 +167,17 @@ export async function packCloud(profile = parseProfile()) {
     platform: 'node',
     format: 'esm',
     target: 'node24',
+    banner: { js: ESM_CJS_REQUIRE_BANNER },
     sourcemap: false,
     legalComments: 'none',
-    external: HOST_RUNTIME_PACKAGES.flatMap((name) => [name, `${name}/*`]),
+    external: EXTERNAL_RUNTIME_PACKAGES,
     logLevel: 'info',
   })
-  console.log(`[cloud-pack] built ${profile} -> ${outDir} (${entries.length} packages)`)
-  return { outDir, manifest, entries }
+  const workerFiles = await bundleStorageWorkerFiles(build, join(outDir, 'host'), repoRoot)
+  console.log(
+    `[cloud-pack] built ${profile} -> ${outDir} (${entries.length} packages, ${workerFiles.length} storage workers)`,
+  )
+  return { outDir, manifest, entries, workerFiles }
 }
 
 const entry = process.argv[1]

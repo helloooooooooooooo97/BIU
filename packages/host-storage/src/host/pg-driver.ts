@@ -1,6 +1,12 @@
 import { performance } from 'node:perf_hooks'
 import { Pool, TypeOverrides, type PoolClient, type PoolConfig, type QueryResult } from 'pg'
 import { PG_SCHEMA_DDL } from './pg-schema.ts'
+import {
+  parsePgSchemaTableMeta,
+  parseSqliteControlCommand,
+  quoteIdent,
+  translateSql,
+} from './pg-sql-translate.mjs'
 import { getSqliteObserver } from './sqlite-pool.ts'
 import type {
   SqlDialect,
@@ -12,245 +18,28 @@ import type {
   SqlTx,
 } from '@biu/host-runtime/ports'
 
-interface SqlToken {
-  kind: 'code' | 'opaque'
-  text: string
+export interface TranslateSqlOptions {
+  eventsSchema?: string
+  tableMeta?: Map<string, { columns: string[]; pkColumns: string[]; hasIdColumn?: boolean; hasSerialId?: boolean }>
 }
 
-/**
- * Tokenizes SQL into code spans and opaque spans (single-quoted literals,
- * double-quoted identifiers, dollar-quoted literals, `--` line comments,
- * and nested `/* ... *\/` block comments) so SQL dialect rewriting never
- * corrupts string literals or comments.
- */
-function tokenizeSql(sql: string): SqlToken[] {
-  const tokens: SqlToken[] = []
-  let i = 0
-  let codeStart = 0
-  const n = sql.length
-
-  const flushCode = (end: number) => {
-    if (end > codeStart) {
-      tokens.push({ kind: 'code', text: sql.slice(codeStart, end) })
-    }
-  }
-
-  while (i < n) {
-    const ch = sql[i]!
-    const next = sql[i + 1]
-
-    // Single-quoted string literal (handles '' escapes)
-    if (ch === "'") {
-      flushCode(i)
-      const start = i++
-      while (i < n) {
-        if (sql[i] === "'") {
-          if (sql[i + 1] === "'") {
-            i += 2
-            continue
-          }
-          i++
-          break
-        }
-        i++
-      }
-      tokens.push({ kind: 'opaque', text: sql.slice(start, i) })
-      codeStart = i
-      continue
-    }
-
-    // Double-quoted identifier (handles "" escapes)
-    if (ch === '"') {
-      flushCode(i)
-      const start = i++
-      while (i < n) {
-        if (sql[i] === '"') {
-          if (sql[i + 1] === '"') {
-            i += 2
-            continue
-          }
-          i++
-          break
-        }
-        i++
-      }
-      tokens.push({ kind: 'opaque', text: sql.slice(start, i) })
-      codeStart = i
-      continue
-    }
-
-    // Line comment: -- ... \n
-    if (ch === '-' && next === '-') {
-      flushCode(i)
-      const start = i
-      i += 2
-      while (i < n && sql[i] !== '\n') i++
-      if (i < n && sql[i] === '\n') i++
-      tokens.push({ kind: 'opaque', text: sql.slice(start, i) })
-      codeStart = i
-      continue
-    }
-
-    // Block comment: /* ... */ (supports PostgreSQL nested block comments)
-    if (ch === '/' && next === '*') {
-      flushCode(i)
-      const start = i
-      i += 2
-      let depth = 1
-      while (i < n && depth > 0) {
-        if (sql[i] === '/' && sql[i + 1] === '*') {
-          depth += 1
-          i += 2
-        } else if (sql[i] === '*' && sql[i + 1] === '/') {
-          depth -= 1
-          i += 2
-        } else {
-          i++
-        }
-      }
-      tokens.push({ kind: 'opaque', text: sql.slice(start, i) })
-      codeStart = i
-      continue
-    }
-
-    // Dollar-quoted literal: $tag$ ... $tag$ or $$ ... $$
-    if (ch === '$') {
-      const m = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(sql.slice(i))
-      if (m) {
-        const delim = m[0]
-        const endIdx = sql.indexOf(delim, i + delim.length)
-        if (endIdx >= 0) {
-          flushCode(i)
-          const start = i
-          i = endIdx + delim.length
-          tokens.push({ kind: 'opaque', text: sql.slice(start, i) })
-          codeStart = i
-          continue
-        }
-      }
-    }
-
-    i++
-  }
-
-  flushCode(n)
-  return tokens
-}
-
-function splitStatements(tokens: SqlToken[]): SqlToken[][] {
-  const statements: SqlToken[][] = []
-  let current: SqlToken[] = []
-  for (const tok of tokens) {
-    if (tok.kind === 'opaque') {
-      current.push(tok)
-      continue
-    }
-    const parts = tok.text.split(';')
-    for (let idx = 0; idx < parts.length; idx++) {
-      const part = parts[idx]!
-      if (part.length > 0) {
-        current.push({ kind: 'code', text: part })
-      }
-      if (idx < parts.length - 1) {
-        current.push({ kind: 'code', text: ';' })
-        statements.push(current)
-        current = []
-      }
-    }
-  }
-  if (current.length > 0) statements.push(current)
-  return statements
-}
+export const BIU_PG_TABLE_META = parsePgSchemaTableMeta(PG_SCHEMA_DDL)
 
 /**
  * Translates SQLite-flavored SQL into PostgreSQL-compatible SQL:
  * - Converts `?` placeholders (outside literals & comments) to `$1, $2, ...`
  * - Rewrites `INSERT OR IGNORE INTO ...` -> `INSERT INTO ... ON CONFLICT DO NOTHING`
+ * - Rewrites `INSERT OR REPLACE INTO ...` -> `INSERT INTO ... ON CONFLICT (<pk>) DO UPDATE SET ...`
  * - Rewrites `BEGIN IMMEDIATE|EXCLUSIVE|DEFERRED` -> `BEGIN`
- * - Rewrites `eventsdb.` schema prefix -> `events.`
+ * - Rewrites `eventsdb.` schema prefix -> `events.` (or workspace events schema)
+ * - Rewrites `temp.` -> `pg_temp.`, strips `WITHOUT ROWID`
+ * - Rewrites `json_each`, `json_extract`, `COLLATE NOCASE`, `instr`, `CAST(... AS INTEGER)`, `CROSS JOIN ... ON`, `sqlite_master`
  */
-export function translateSqlForPostgres(sql: string): string {
-  const tokens = tokenizeSql(sql)
-  const statements = splitStatements(tokens)
-  let paramIndex = 0
-
-  const rewrittenStatements = statements.map((stmtTokens) => {
-    let hasInsertOrIgnore = false
-    let hasOnConflict = false
-    let trailingSemi = false
-
-    const working = stmtTokens.map((tok) => ({ ...tok }))
-    if (working.length > 0 && working[working.length - 1]!.kind === 'code' && working[working.length - 1]!.text === ';') {
-      trailingSemi = true
-      working.pop()
-    }
-
-    for (const tok of working) {
-      if (tok.kind !== 'code') continue
-      let text = tok.text
-
-      // 1. BEGIN IMMEDIATE / EXCLUSIVE / DEFERRED -> BEGIN
-      text = text.replace(/\bBEGIN\s+(?:IMMEDIATE|EXCLUSIVE|DEFERRED)\b/gi, 'BEGIN')
-
-      // 2. eventsdb. -> events. (avoid touching longer identifiers like my_eventsdb.)
-      text = text.replace(/(^|[^A-Za-z0-9_$])eventsdb\./gi, '$1events.')
-
-      // 3. INSERT OR IGNORE INTO -> INSERT INTO
-      if (/\bINSERT\s+OR\s+IGNORE\s+INTO\b/i.test(text)) {
-        hasInsertOrIgnore = true
-        text = text.replace(/\bINSERT\s+OR\s+IGNORE\s+INTO\b/gi, 'INSERT INTO')
-      }
-
-      if (/\bON\s+CONFLICT\b/i.test(text)) {
-        hasOnConflict = true
-      }
-
-      // 4. ? placeholders -> $1, $2, ...
-      let out = ''
-      for (let i = 0; i < text.length; i++) {
-        const ch = text[i]!
-        if (ch === '?') {
-          paramIndex += 1
-          out += `$${paramIndex}`
-        } else {
-          out += ch
-        }
-      }
-      tok.text = out
-    }
-
-    let joined = working.map((t) => t.text).join('')
-
-    if (hasInsertOrIgnore && !hasOnConflict) {
-      // Insert ON CONFLICT DO NOTHING before any top-level RETURNING clause if present,
-      // otherwise append before trailing whitespace.
-      let injected = false
-      for (let idx = working.length - 1; idx >= 0; idx--) {
-        const tok = working[idx]!
-        if (tok.kind !== 'code') continue
-        const m = /\bRETURNING\b/i.exec(tok.text)
-        if (m) {
-          const before = tok.text.slice(0, m.index).replace(/\s+$/, '')
-          const after = tok.text.slice(m.index)
-          tok.text = `${before} ON CONFLICT DO NOTHING ${after}`
-          injected = true
-          break
-        }
-      }
-      if (injected) {
-        joined = working.map((t) => t.text).join('')
-      } else {
-        const trailingWsMatch = /(\s*)$/.exec(joined)
-        const ws = trailingWsMatch ? trailingWsMatch[1]! : ''
-        const body = joined.slice(0, joined.length - ws.length)
-        joined = `${body} ON CONFLICT DO NOTHING${ws}`
-      }
-    }
-
-    return trailingSemi ? `${joined};` : joined
+export function translateSqlForPostgres(sql: string, opts?: TranslateSqlOptions): string {
+  return translateSql(sql, {
+    eventsSchema: opts?.eventsSchema ?? 'events',
+    tableMeta: opts?.tableMeta ?? BIU_PG_TABLE_META,
   })
-
-  return rewrittenStatements.join('')
 }
 
 export interface UpsertSqlOptions {
@@ -291,17 +80,153 @@ export function currentTimestampSql(dialect: SqlDialect): string {
   return "CAST(unixepoch('subsec') * 1000 AS INTEGER)"
 }
 
-const PG_TYPES = new TypeOverrides()
-PG_TYPES.setTypeParser(20, (val: string) => {
-  const num = Number(val)
-  return Number.isSafeInteger(num) ? num : val
-})
+export function createPgTypeOverrides(): TypeOverrides {
+  const types = new TypeOverrides()
+  // OID 20 = int8 (BIGINT): return JS safe integer number
+  types.setTypeParser(20, (val: string) => {
+    const num = Number(val)
+    return Number.isSafeInteger(num) ? num : val
+  })
+  // OID 114 = json, OID 3802 = jsonb: return raw UTF-8 JSON string matching SQLite TEXT columns
+  types.setTypeParser(114, (val: string) => val)
+  types.setTypeParser(3802, (val: string) => val)
+  return types
+}
+
+export const PG_TYPES = createPgTypeOverrides()
+
+export function normalizePgParamValue(val: unknown): unknown {
+  if (val === undefined) return null
+  if (val instanceof Uint8Array && !Buffer.isBuffer(val)) {
+    return Buffer.from(val.buffer, val.byteOffset, val.byteLength)
+  }
+  if (val instanceof ArrayBuffer) {
+    return Buffer.from(val)
+  }
+  return val
+}
+
+export function normalizePgParams(params?: readonly unknown[]): unknown[] | undefined {
+  if (!params) return undefined
+  const out = new Array<unknown>(params.length)
+  for (let i = 0; i < params.length; i++) {
+    out[i] = normalizePgParamValue(params[i])
+  }
+  return out
+}
+
+export async function emulatePgControlCommand(
+  queryable: Pick<PoolClient, 'query'>,
+  rawSql: string,
+  ctx: { mainSchema: string; eventsSchema: string; dbPath?: string },
+): Promise<{ handled: boolean; rows: SqlRow[] }> {
+  const cmd = parseSqliteControlCommand(rawSql)
+  if (!cmd) return { handled: false, rows: [] }
+  if (cmd.kind === 'attach' || cmd.kind === 'detach') {
+    return { handled: true, rows: [] }
+  }
+  const targetSchema =
+    cmd.schema.toLowerCase() === 'eventsdb'
+      ? ctx.eventsSchema
+      : cmd.schema && cmd.schema.toLowerCase() !== 'main'
+        ? cmd.schema
+        : ctx.mainSchema
+
+  switch (cmd.name) {
+    case 'database_list':
+      return {
+        handled: true,
+        rows: [{ seq: 0, name: 'main', file: ctx.dbPath ?? '' }],
+      }
+    case 'user_version': {
+      const qSchema = quoteIdent(targetSchema)
+      if (cmd.assignValue !== undefined) {
+        const ver = Number.parseInt(String(cmd.assignValue), 10) || 0
+        await queryable.query(
+          `INSERT INTO ${qSchema}.biu_schema_meta (key, value) VALUES ('user_version', $1) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+          [String(ver)],
+        )
+        return { handled: true, rows: [] }
+      }
+      const res = await queryable.query(`SELECT value FROM ${qSchema}.biu_schema_meta WHERE key = 'user_version'`)
+      const ver = Number(res.rows[0]?.value) || 0
+      return { handled: true, rows: [{ user_version: ver }] }
+    }
+    case 'table_info': {
+      if (!cmd.arg) return { handled: true, rows: [] }
+      const res = await queryable.query(
+        `SELECT
+           (a.attnum - 1)::int AS cid,
+           a.attname::text AS name,
+           CASE
+             WHEN t.typname IN ('int2', 'int4', 'int8') THEN 'INTEGER'
+             WHEN t.typname IN ('float4', 'float8', 'numeric') THEN 'REAL'
+             WHEN t.typname = 'bytea' THEN 'BLOB'
+             ELSE 'TEXT'
+           END AS type,
+           CASE WHEN a.attnotnull THEN 1 ELSE 0 END AS notnull,
+           pg_get_expr(ad.adbin, ad.adrelid)::text AS dflt_value,
+           COALESCE(pk.pk_pos, 0)::int AS pk
+         FROM pg_catalog.pg_class c
+         INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+         INNER JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+         INNER JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
+         LEFT JOIN pg_catalog.pg_attrdef ad ON ad.adrelid = c.oid AND ad.adnum = a.attnum
+         LEFT JOIN LATERAL (
+           SELECT ord.pos::int AS pk_pos
+           FROM pg_catalog.pg_index i,
+                unnest(i.indkey) WITH ORDINALITY AS ord(attnum, pos)
+           WHERE i.indrelid = c.oid AND i.indisprimary AND ord.attnum = a.attnum
+           LIMIT 1
+         ) pk ON TRUE
+         WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind IN ('r', 'p', 'v', 'm')
+         ORDER BY a.attnum ASC`,
+        [targetSchema, cmd.arg],
+      )
+      return { handled: true, rows: res.rows as SqlRow[] }
+    }
+    case 'index_info': {
+      if (!cmd.arg) return { handled: true, rows: [] }
+      const res = await queryable.query(
+        `SELECT
+           (ord.pos - 1)::int AS seqno,
+           a.attnum::int AS cid,
+           a.attname::text AS name
+         FROM pg_catalog.pg_class ic
+         INNER JOIN pg_catalog.pg_namespace n ON n.oid = ic.relnamespace
+         INNER JOIN pg_catalog.pg_index ix ON ix.indexrelid = ic.oid
+         INNER JOIN LATERAL unnest(ix.indkey) WITH ORDINALITY AS ord(attnum, pos) ON ord.pos <= ix.indnkeyatts
+         LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid = ix.indrelid AND a.attnum = ord.attnum
+         WHERE n.nspname = $1 AND ic.relname = $2
+         ORDER BY ord.pos ASC`,
+        [targetSchema, cmd.arg],
+      )
+      return { handled: true, rows: res.rows as SqlRow[] }
+    }
+    case 'journal_mode':
+      return { handled: true, rows: [{ journal_mode: 'wal' }] }
+    case 'wal_checkpoint':
+      return { handled: true, rows: [{ busy: 0, log: 0, checkpointed: 0 }] }
+    case 'synchronous':
+      return { handled: true, rows: [{ synchronous: 1 }] }
+    case 'busy_timeout':
+      return { handled: true, rows: [{ timeout: 5000 }] }
+    case 'foreign_keys':
+      return { handled: true, rows: [{ foreign_keys: 1 }] }
+    default:
+      return { handled: true, rows: [] }
+  }
+}
 
 export interface PostgresSqlDriverOptions extends Omit<PoolConfig, 'connectionString'> {
   /** Automatically run idempotent BIU PostgreSQL DDL on first connect (default: true). */
   autoEnsureSchema?: boolean
   /** Optional pre-constructed `pg.Pool` instance (e.g. for dependency injection / tests). */
   pool?: Pool
+  /** Optional target schema (default: `public`). */
+  mainSchema?: string
+  /** Optional target events schema (default: `events`). */
+  eventsSchema?: string
 }
 
 function toRunResult(res: Pick<QueryResult, 'rows' | 'rowCount'>): SqlRunResult {
@@ -334,12 +259,14 @@ export class PostgresSqlDriver implements SqlDriverPort {
 
   private readonly pool: Pool
   private readonly autoEnsureSchema: boolean
+  private readonly mainSchema: string
+  private readonly eventsSchema: string
   private schemaReadyPromise: Promise<void> | null = null
   private schemaEnsured = false
   private closed = false
 
   constructor(connectionString: string, opts: PostgresSqlDriverOptions = {}) {
-    const { autoEnsureSchema = true, pool, ...poolConfig } = opts
+    const { autoEnsureSchema = true, pool, mainSchema = 'public', eventsSchema = 'events', ...poolConfig } = opts
     this.pool =
       pool ??
       new Pool({
@@ -356,6 +283,8 @@ export class PostgresSqlDriver implements SqlDriverPort {
       // pg.Pool evicts broken idle clients automatically; keep a listener so Node never crashes.
     })
     this.autoEnsureSchema = autoEnsureSchema
+    this.mainSchema = mainSchema
+    this.eventsSchema = eventsSchema
   }
 
   private async ensureSchemaReady(): Promise<void> {
@@ -400,34 +329,54 @@ export class PostgresSqlDriver implements SqlDriverPort {
 
   async query<T = SqlRow>(sql: string, params?: readonly unknown[]): Promise<T[]> {
     await this.ensureSchemaReady()
-    const translated = translateSqlForPostgres(sql)
+    const ctrl = await emulatePgControlCommand(this.pool, sql, {
+      mainSchema: this.mainSchema,
+      eventsSchema: this.eventsSchema,
+    })
+    if (ctrl.handled) return ctrl.rows as T[]
+    const translated = translateSqlForPostgres(sql, { eventsSchema: this.eventsSchema })
     const res = await this.runObserved('all', translated, () =>
-      this.pool.query(translated, params ? [...params] : undefined),
+      this.pool.query(translated, normalizePgParams(params)),
     )
     return res.rows as T[]
   }
 
   async queryOne<T = SqlRow>(sql: string, params?: readonly unknown[]): Promise<T | null> {
     await this.ensureSchemaReady()
-    const translated = translateSqlForPostgres(sql)
+    const ctrl = await emulatePgControlCommand(this.pool, sql, {
+      mainSchema: this.mainSchema,
+      eventsSchema: this.eventsSchema,
+    })
+    if (ctrl.handled) return ((ctrl.rows[0] as T | undefined) ?? null)
+    const translated = translateSqlForPostgres(sql, { eventsSchema: this.eventsSchema })
     const res = await this.runObserved('get', translated, () =>
-      this.pool.query(translated, params ? [...params] : undefined),
+      this.pool.query(translated, normalizePgParams(params)),
     )
     return (res.rows[0] as T | undefined) ?? null
   }
 
   async execute(sql: string, params?: readonly unknown[]): Promise<SqlRunResult> {
     await this.ensureSchemaReady()
-    const translated = translateSqlForPostgres(sql)
+    const ctrl = await emulatePgControlCommand(this.pool, sql, {
+      mainSchema: this.mainSchema,
+      eventsSchema: this.eventsSchema,
+    })
+    if (ctrl.handled) return { changes: 0 }
+    const translated = translateSqlForPostgres(sql, { eventsSchema: this.eventsSchema })
     const res = await this.runObserved('run', translated, () =>
-      this.pool.query(translated, params ? [...params] : undefined),
+      this.pool.query(translated, normalizePgParams(params)),
     )
     return toRunResult(res)
   }
 
   async execRaw(sql: string): Promise<void> {
     await this.ensureSchemaReady()
-    const translated = translateSqlForPostgres(sql)
+    const ctrl = await emulatePgControlCommand(this.pool, sql, {
+      mainSchema: this.mainSchema,
+      eventsSchema: this.eventsSchema,
+    })
+    if (ctrl.handled) return
+    const translated = translateSqlForPostgres(sql, { eventsSchema: this.eventsSchema })
     await this.runObserved('exec', translated, () => this.pool.query(translated))
   }
 
@@ -445,31 +394,51 @@ export class PostgresSqlDriver implements SqlDriverPort {
       dialect: 'postgres',
       query: async <R = SqlRow>(sql: string, params?: readonly unknown[]) => {
         ensureActive()
-        const translated = translateSqlForPostgres(sql)
+        const ctrl = await emulatePgControlCommand(client, sql, {
+          mainSchema: this.mainSchema,
+          eventsSchema: this.eventsSchema,
+        })
+        if (ctrl.handled) return ctrl.rows as R[]
+        const translated = translateSqlForPostgres(sql, { eventsSchema: this.eventsSchema })
         const res = await this.runObserved('all', translated, () =>
-          client.query(translated, params ? [...params] : undefined),
+          client.query(translated, normalizePgParams(params)),
         )
         return res.rows as R[]
       },
       queryOne: async <R = SqlRow>(sql: string, params?: readonly unknown[]) => {
         ensureActive()
-        const translated = translateSqlForPostgres(sql)
+        const ctrl = await emulatePgControlCommand(client, sql, {
+          mainSchema: this.mainSchema,
+          eventsSchema: this.eventsSchema,
+        })
+        if (ctrl.handled) return (ctrl.rows[0] as R | undefined) ?? null
+        const translated = translateSqlForPostgres(sql, { eventsSchema: this.eventsSchema })
         const res = await this.runObserved('get', translated, () =>
-          client.query(translated, params ? [...params] : undefined),
+          client.query(translated, normalizePgParams(params)),
         )
         return (res.rows[0] as R | undefined) ?? null
       },
       execute: async (sql: string, params?: readonly unknown[]) => {
         ensureActive()
-        const translated = translateSqlForPostgres(sql)
+        const ctrl = await emulatePgControlCommand(client, sql, {
+          mainSchema: this.mainSchema,
+          eventsSchema: this.eventsSchema,
+        })
+        if (ctrl.handled) return { changes: 0 }
+        const translated = translateSqlForPostgres(sql, { eventsSchema: this.eventsSchema })
         const res = await this.runObserved('run', translated, () =>
-          client.query(translated, params ? [...params] : undefined),
+          client.query(translated, normalizePgParams(params)),
         )
         return toRunResult(res)
       },
       execRaw: async (sql: string) => {
         ensureActive()
-        const translated = translateSqlForPostgres(sql)
+        const ctrl = await emulatePgControlCommand(client, sql, {
+          mainSchema: this.mainSchema,
+          eventsSchema: this.eventsSchema,
+        })
+        if (ctrl.handled) return
+        const translated = translateSqlForPostgres(sql, { eventsSchema: this.eventsSchema })
         await this.runObserved('exec', translated, () => client.query(translated))
       },
     }

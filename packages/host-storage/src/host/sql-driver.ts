@@ -12,14 +12,34 @@ import type {
 
 export { SqliteAsyncDriver, type SqliteAsyncDriverOptions } from './sqlite-async-driver.ts'
 export {
+  BIU_PG_TABLE_META,
+  PG_TYPES,
   PostgresSqlDriver,
+  createPgTypeOverrides,
+  currentTimestampSql,
+  emulatePgControlCommand,
+  normalizePgParamValue,
+  normalizePgParams,
   translateSqlForPostgres,
   upsertSql,
-  currentTimestampSql,
   type PostgresSqlDriverOptions,
+  type TranslateSqlOptions,
   type UpsertSqlOptions,
 } from './pg-driver.ts'
-export { PG_SCHEMA_DDL, ensurePostgresSchema } from './pg-schema.ts'
+export {
+  PG_CORE_TABLES_DDL,
+  PG_SCHEMA_DDL,
+  buildPgEventsSchemaDdl,
+  ensurePostgresSchema,
+  isPostgresDatabaseUrl,
+  pgWorkspaceEventsSchemaName,
+  pgWorkspaceSchemaName,
+  quotePgIdentifier,
+  resolvePgSchemasForSqlitePath,
+  resolvePostgresDatabaseUrl,
+  type PgResolvedSchemas,
+} from './pg-schema.ts'
+import { resolvePostgresDatabaseUrl } from './pg-schema.ts'
 
 export interface CreateSqlDriverOptions {
   env?: NodeJS.ProcessEnv
@@ -34,20 +54,15 @@ function parsePositiveInt(raw: string | undefined, fallback: number): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback
 }
 
-export function isPostgresDatabaseUrl(url: string | undefined): boolean {
-  const trimmed = String(url ?? '').trim()
-  return /^postgres(?:ql)?:\/\//i.test(trimmed)
-}
-
 /**
  * Selects the configured `SqlDriverPort` implementation:
- * - When `BIU_DATABASE_URL` starts with `postgres://` or `postgresql://`, returns `PostgresSqlDriver`.
+ * - When `BIU_DATABASE_URL` (or `DATABASE_URL`) starts with `postgres://` or `postgresql://`, returns `PostgresSqlDriver`.
  * - Otherwise (default zero-config single-node mode), returns `SqliteAsyncDriver`.
  */
 export function createConfiguredSqlDriver(opts: CreateSqlDriverOptions = {}): SqlDriverPort {
   const env = opts.env ?? process.env
-  const databaseUrl = String(env.BIU_DATABASE_URL ?? '').trim()
-  if (isPostgresDatabaseUrl(databaseUrl)) {
+  const databaseUrl = resolvePostgresDatabaseUrl(env)
+  if (databaseUrl) {
     const max = opts.pgOptions?.max ?? parsePositiveInt(env.BIU_PG_POOL_MAX, 16)
     return new PostgresSqlDriver(databaseUrl, {
       ...opts.pgOptions,

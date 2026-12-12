@@ -52,6 +52,12 @@ test('resolveConfiguredHostEntries swaps realtime and agent-dispatch to Redis cl
   // Original entries remain unmutated
   assert.equal(BASE_HOST_ENTRIES[0]!.package, '@biu/host-drivers-local/realtime')
   assert.equal(BASE_HOST_ENTRIES[2]!.package, '@biu/host-drivers-local/agent-dispatch')
+
+  // Standard REDIS_URL fallback alias also activates Redis cloud drivers
+  const fromStandardAlias = resolveConfiguredHostEntries(BASE_HOST_ENTRIES, {
+    REDIS_URL: 'redis://redis:6379',
+  })
+  assert.deepEqual(fromStandardAlias, resolved)
 })
 
 test('resolveConfiguredHostEntries swaps blob driver to S3 cloud driver when BIU_S3_BUCKET is set', () => {

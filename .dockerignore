@@ -1,0 +1,42 @@
+# Version control
+.git
+.gitignore
+.github
+
+# Dependencies (installed cleanly inside builder stage)
+node_modules
+packages/*/node_modules
+electron/*/node_modules
+.plugin-dev/*/node_modules
+
+# Build & packaging outputs
+dist
+dist-site
+pack-*
+electron/out
+release
+*.tsbuildinfo
+
+# Local runtime state & databases
+.biu
+.cloud-data
+.local-data
+.desktop-data
+.cordis
+.plugin
+.plugin-versions
+.workspace
+.page
+
+# Environment secrets (keep example templates)
+.env
+.env.*
+!.env.example
+!.env.docker.example
+
+# Tests, logs & editor metadata
+tests
+coverage
+*.log
+.DS_Store
+.vscode

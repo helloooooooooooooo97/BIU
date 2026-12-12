@@ -32,45 +32,81 @@ test('host-http exposes /healthz and /readyz and transitions /readyz to 503 on b
   try {
     const h1 = await fetch(`${origin}/healthz`)
     assert.equal(h1.status, 200)
-    assert.deepEqual(await h1.json(), { ok: true, draining: false })
+    const h1Body = (await h1.json()) as Record<string, unknown>
+    assert.equal(h1Body.ok, true)
+    assert.equal(h1Body.draining, false)
+    assert.equal(h1Body.dialect, 'sqlite')
+    assert.deepEqual(h1Body.realtime, { driver: 'memory', ok: true })
+    assert.deepEqual(h1Body.blob, { driver: 'local-fs' })
 
     const r1 = await fetch(`${origin}/readyz`)
     assert.equal(r1.status, 200)
-    assert.deepEqual(await r1.json(), { ok: true, ready: true, draining: false })
+    const r1Body = (await r1.json()) as Record<string, unknown>
+    assert.equal(r1Body.ok, true)
+    assert.equal(r1Body.ready, true)
+    assert.equal(r1Body.draining, false)
+    assert.equal(r1Body.dialect, 'sqlite')
 
     ctx.http.beginDrain()
 
     const h2 = await fetch(`${origin}/healthz`)
     assert.equal(h2.status, 200)
-    assert.deepEqual(await h2.json(), { ok: true, draining: true })
+    const h2Body = (await h2.json()) as Record<string, unknown>
+    assert.equal(h2Body.ok, true)
+    assert.equal(h2Body.draining, true)
 
     const r2 = await fetch(`${origin}/readyz`)
     assert.equal(r2.status, 503)
-    assert.deepEqual(await r2.json(), { ok: false, ready: false, draining: true })
+    const r2Body = (await r2.json()) as Record<string, unknown>
+    assert.equal(r2Body.ok, false)
+    assert.equal(r2Body.ready, false)
+    assert.equal(r2Body.draining, true)
   } finally {
     await ctx.fiber.dispose()
   }
 })
 
-test('GET /readyz probes mounted sqlDriver.healthCheck and returns 503 with checks.sql on failure', async () => {
+test('GET /readyz and /healthz probe mounted sqlDriver.healthCheck and distributed drivers across deployment topologies', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'biu-http-readyz-sql-'))
   dirs.push(dir)
   mkdirSync(join(dir, 'public'))
   writeFileSync(join(dir, 'public', 'index.html'), '<html></html>')
 
+  const prevOnline = process.env.BIU_ONLINE
+  const prevProfile = process.env.BIU_PROFILE
+  process.env.BIU_ONLINE = '1'
+  process.env.BIU_PROFILE = 'cloud-api'
+
   const ctx = new Context()
-  let mode: 'ok' | 'fail' | 'throw' = 'ok'
+  let sqlMode: 'ok' | 'fail' | 'throw' = 'ok'
+  let redisHealthy = true
   ctx.provide('sqlDriver' as never)
+  ctx.provide('realtime' as never)
+  ctx.provide('blob' as never)
+  ctx.provide('agentDispatch' as never)
   ctx.set('sqlDriver' as never, {
-    driver: 'mock',
+    driver: 'postgres',
     dialect: 'postgres',
     isDistributed: true,
     healthCheck: async () => {
-      if (mode === 'ok') return { ok: true, dialect: 'postgres', latencyMs: 2 }
-      if (mode === 'fail') return { ok: false, dialect: 'postgres', latencyMs: 5, error: 'connection refused' }
+      if (sqlMode === 'ok') return { ok: true, dialect: 'postgres', latencyMs: 2 }
+      if (sqlMode === 'fail') return { ok: false, dialect: 'postgres', latencyMs: 5, error: 'connection refused' }
       throw new Error('socket hang up')
     },
   } as never)
+  ctx.set('realtime' as never, {
+    driver: 'redis',
+    nodeId: 'test-node',
+    isDistributed: true,
+    subscribe: () => () => {},
+    publish: () => {},
+    getEphemeral: async () => {
+      if (!redisHealthy) throw new Error('redis ECONNREFUSED')
+      return null
+    },
+  } as never)
+  ctx.set('blob' as never, { driver: 's3' } as never)
+  ctx.set('agentDispatch' as never, { driver: 'redis', isDistributed: true } as never)
 
   const ready = new Promise<number>((resolve) => ctx.on('http/ready', ({ port }) => resolve(port)))
   await ctx.plugin(http, { port: 0, host: '127.0.0.1', publicDir: join(dir, 'public'), sharePort: 0 })
@@ -78,26 +114,53 @@ test('GET /readyz probes mounted sqlDriver.healthCheck and returns 503 with chec
   const origin = `http://127.0.0.1:${port}`
 
   try {
+    const healthOk = await fetch(`${origin}/healthz`)
+    assert.equal(healthOk.status, 200)
+    assert.deepEqual(await healthOk.json(), {
+      ok: true,
+      draining: false,
+      profile: 'cloud-api',
+      topology: 'cloud-split',
+      dialect: 'postgres',
+      sql: { ok: true, dialect: 'postgres', latencyMs: 2 },
+      realtime: { driver: 'redis', ok: true },
+      blob: { driver: 's3' },
+      agentDispatch: { driver: 'redis' },
+    })
+
     const okRes = await fetch(`${origin}/readyz`)
     assert.equal(okRes.status, 200)
     assert.deepEqual(await okRes.json(), {
       ok: true,
       ready: true,
       draining: false,
+      profile: 'cloud-api',
+      topology: 'cloud-split',
+      dialect: 'postgres',
+      sql: { ok: true, dialect: 'postgres', latencyMs: 2 },
+      realtime: { driver: 'redis', ok: true },
+      blob: { driver: 's3' },
+      agentDispatch: { driver: 'redis' },
       checks: { sql: { ok: true, dialect: 'postgres', latencyMs: 2 } },
     })
 
-    mode = 'fail'
+    sqlMode = 'fail'
     const failRes = await fetch(`${origin}/readyz`)
     assert.equal(failRes.status, 503)
-    assert.deepEqual(await failRes.json(), {
-      ok: false,
-      ready: false,
-      draining: false,
-      checks: { sql: { ok: false, dialect: 'postgres', latencyMs: 5, error: 'connection refused' } },
+    const failBody = (await failRes.json()) as Record<string, unknown>
+    assert.equal(failBody.ok, false)
+    assert.equal(failBody.ready, false)
+    assert.deepEqual(failBody.checks, {
+      sql: { ok: false, dialect: 'postgres', latencyMs: 5, error: 'connection refused' },
     })
 
-    mode = 'throw'
+    const failHealth = await fetch(`${origin}/healthz`)
+    assert.equal(failHealth.status, 503)
+    const failHealthBody = (await failHealth.json()) as { ok: boolean; sql: { ok: boolean; error?: string } }
+    assert.equal(failHealthBody.ok, false)
+    assert.equal(failHealthBody.sql.ok, false)
+
+    sqlMode = 'throw'
     const throwRes = await fetch(`${origin}/readyz`)
     assert.equal(throwRes.status, 503)
     const throwBody = (await throwRes.json()) as {
@@ -108,7 +171,25 @@ test('GET /readyz probes mounted sqlDriver.healthCheck and returns 503 with chec
     assert.equal(throwBody.ok, false)
     assert.equal(throwBody.checks?.sql?.ok, false)
     assert.match(throwBody.checks?.sql?.error ?? '', /socket hang up/)
+
+    // SQL recovers, but distributed Redis realtime fails
+    sqlMode = 'ok'
+    redisHealthy = false
+    const redisDownHealth = await fetch(`${origin}/healthz`)
+    assert.equal(redisDownHealth.status, 503)
+    const redisDownBody = (await redisDownHealth.json()) as {
+      ok: boolean
+      realtime: { driver: string; ok: boolean; error?: string }
+    }
+    assert.equal(redisDownBody.ok, false)
+    assert.equal(redisDownBody.realtime.driver, 'redis')
+    assert.equal(redisDownBody.realtime.ok, false)
+    assert.match(redisDownBody.realtime.error ?? '', /redis ECONNREFUSED/)
   } finally {
+    if (prevOnline === undefined) delete process.env.BIU_ONLINE
+    else process.env.BIU_ONLINE = prevOnline
+    if (prevProfile === undefined) delete process.env.BIU_PROFILE
+    else process.env.BIU_PROFILE = prevProfile
     await ctx.fiber.dispose()
   }
 })

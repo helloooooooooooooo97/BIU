@@ -1,9 +1,11 @@
 import type { Context } from 'cordis'
+import { resolveDatabaseUrl, resolveRedisUrl } from './env.ts'
 import { currentRequestWorkspaceId, isOnlineRuntime } from './data-paths.ts'
-import { getAccountPort, type AccountServicePort } from './ports.ts'
+import { getAccountPort, type AccountServicePort, type SqlDialect } from './ports.ts'
 
 export type HostProfile = 'desktop' | 'cloud-api' | 'cloud-worker' | 'all'
 export type ConcreteHostProfile = Exclude<HostProfile, 'all'>
+export type DeploymentTopology = 'desktop' | 'standalone' | 'cloud-monolith' | 'cloud-split'
 
 const VALID_HOST_PROFILES = new Set<HostProfile>(['desktop', 'cloud-api', 'cloud-worker', 'all'])
 
@@ -131,22 +133,96 @@ export function resolveScopedWorkspaceId(ctx: Context, explicitWorkspaceId = '')
   return String(accountServiceOf(ctx)?.store?.activeWorkspaceId?.() ?? '').trim()
 }
 
-export type SandboxDriverKind = 'bwrap' | 'sandbox-exec' | 'env-only' | 'none'
+export type SandboxDriverKind = 'bwrap' | 'sandbox-exec' | 'container' | 'env-only' | 'none'
+
+function isTruthyFlag(raw: string | undefined): boolean {
+  return /^(1|true|yes|on)$/i.test(String(raw ?? '').trim())
+}
+
+/**
+ * True when running inside an isolated Docker/OCI container that opts into container-level
+ * sandboxing (`BIU_CONTAINER_SANDBOX=1`) when nested `bwrap` user/PID namespaces are blocked
+ * by unprivileged container seccomp profiles.
+ */
+export function isContainerSandboxEnabled(env: Record<string, string | undefined> = process.env): boolean {
+  return isTruthyFlag(env.BIU_CONTAINER_SANDBOX)
+}
+
+export interface ResolveDeploymentTopologyOptions {
+  env?: Record<string, string | undefined>
+  profile?: HostProfile
+  sqlDialect?: SqlDialect
+  sqlDistributed?: boolean
+  realtimeDistributed?: boolean
+  blobDriver?: string
+  agentDispatchDistributed?: boolean
+}
+
+/**
+ * Classifies the active BIU runtime into one of the 4 supported deployment topologies:
+ * - `desktop`: local desktop runtime (`BIU_ONLINE=0` / `BIU_PROFILE=desktop`).
+ * - `standalone`: single-container / single-VPS self-hosted cloud mode using embedded SQLite + local disk CAS + memory bus.
+ * - `cloud-monolith`: single cloud service backed by external PostgreSQL (+ optional Redis/S3) executing HTTP + agents together.
+ * - `cloud-split`: horizontally scaled `cloud-api` web/API replicas + headless `cloud-worker` replicas sharing PostgreSQL + Redis.
+ */
+export function resolveDeploymentTopology(opts: ResolveDeploymentTopologyOptions = {}): DeploymentTopology {
+  const env = opts.env ?? process.env
+  const explicitMode = String(env.BIU_DEPLOYMENT_MODE ?? '').trim().toLowerCase()
+  if (explicitMode === 'desktop') return 'desktop'
+  if (explicitMode === 'standalone') return 'standalone'
+  if (explicitMode === 'monolith' || explicitMode === 'cloud-monolith') return 'cloud-monolith'
+  if (explicitMode === 'split' || explicitMode === 'cloud-split') return 'cloud-split'
+
+  const rawProfile = opts.profile ?? resolveHostProfile(env)
+  const online = env.BIU_ONLINE !== undefined ? env.BIU_ONLINE === '1' : isOnlineRuntime()
+  const effectiveProfile: ConcreteHostProfile =
+    rawProfile === 'all' ? (online ? 'cloud-api' : 'desktop') : rawProfile
+
+  if (effectiveProfile === 'desktop') return 'desktop'
+  if (effectiveProfile === 'cloud-worker') return 'cloud-split'
+
+  const hasPostgres =
+    opts.sqlDialect !== undefined
+      ? opts.sqlDialect === 'postgres'
+      : Boolean(opts.sqlDistributed) || /^postgres(?:ql)?:\/\//i.test(resolveDatabaseUrl(env))
+  const hasDistributedDispatch =
+    opts.agentDispatchDistributed !== undefined ? opts.agentDispatchDistributed : Boolean(resolveRedisUrl(env))
+  const hasDistributedRealtime =
+    opts.realtimeDistributed !== undefined ? opts.realtimeDistributed : Boolean(resolveRedisUrl(env))
+  const hasS3 =
+    opts.blobDriver !== undefined ? opts.blobDriver === 's3' : Boolean(String(env.BIU_S3_BUCKET ?? '').trim())
+
+  if (!hasPostgres && !hasDistributedRealtime && !hasDistributedDispatch && !hasS3) {
+    return 'standalone'
+  }
+
+  const runsAgentInProcess =
+    !hasDistributedDispatch ||
+    rawProfile === 'all' ||
+    isTruthyFlag(env.BIU_AGENT_WORKER) ||
+    isTruthyFlag(env.BIU_AGENT_LOCAL_FALLBACK)
+
+  return runsAgentInProcess ? 'cloud-monolith' : 'cloud-split'
+}
 
 /**
  * Fail-closed guard for cloud multi-tenant sandbox execution.
- * In cloud mode (sandboxPolicy === 'required'), refuses 'none' or 'env-only' unless
- * BIU_ALLOW_UNSAFE_SANDBOX=1 is explicitly set for local development.
+ * In cloud mode (`sandboxPolicy === 'required'`), accepts OS-level sandboxes (`bwrap`, `sandbox-exec`),
+ * explicit isolated container sandbox mode (`BIU_CONTAINER_SANDBOX=1` with `container` or `env-only`),
+ * or local development opt-out (`BIU_ALLOW_UNSAFE_SANDBOX=1`).
  */
 export function assertSandboxDriverAllowed(
   driver: SandboxDriverKind,
   policy: RuntimePolicy = getRuntimePolicy(),
+  env: Record<string, string | undefined> = process.env,
 ): void {
   if (policy.sandboxPolicy !== 'required') return
   if (driver === 'bwrap' || driver === 'sandbox-exec') return
-  if (process.env.BIU_ALLOW_UNSAFE_SANDBOX === '1') return
+  if ((driver === 'container' || driver === 'env-only') && isContainerSandboxEnabled(env)) return
+  if (env.BIU_ALLOW_UNSAFE_SANDBOX === '1') return
   throw new Error(
     `Cloud runtime requires an OS-level sandbox (bwrap on Linux or sandbox-exec on macOS), got "${driver}". ` +
-      'Install bwrap or set BIU_ALLOW_UNSAFE_SANDBOX=1 for local development only.',
+      'Install bwrap, set BIU_CONTAINER_SANDBOX=1 inside isolated Docker/OCI containers where nested user namespaces are restricted by seccomp, ' +
+      'or set BIU_ALLOW_UNSAFE_SANDBOX=1 for local development only.',
   )
 }

@@ -6,7 +6,12 @@ import { Service, type Context } from 'cordis'
 import type { SpawnRequest } from '../subprocess/index.ts'
 import { dataHome } from '@biu/host-runtime/data-paths'
 import { resolveExecutionRoot } from '@biu/host-runtime/cloud-folders'
-import { assertSandboxDriverAllowed, getRuntimePolicy, type SandboxDriverKind } from '@biu/host-runtime/runtime'
+import {
+  assertSandboxDriverAllowed,
+  getRuntimePolicy,
+  isContainerSandboxEnabled,
+  type SandboxDriverKind,
+} from '@biu/host-runtime/runtime'
 
 export type SandboxDriver = SandboxDriverKind
 
@@ -66,6 +71,7 @@ const BWRAP_RO_BINDS = [
 const BWRAP_NET_RO_BINDS = ['/etc/resolv.conf', '/etc/hosts']
 
 let cachedBwrapBin: string | null | undefined
+let cachedBwrapUsable: boolean | undefined
 let cachedSeatbeltBin: string | null | undefined
 let cachedPrlimitBin: string | null | undefined
 const roBindExistsCache = new Map<string, boolean>()
@@ -124,6 +130,7 @@ function resolveTmpfsSizeBytes(override?: number): number {
 
 export function clearSandboxProbeCache() {
   cachedBwrapBin = undefined
+  cachedBwrapUsable = undefined
   cachedSeatbeltBin = undefined
   cachedPrlimitBin = undefined
   roBindExistsCache.clear()
@@ -182,6 +189,35 @@ function bwrapBinary(): string | null {
     cachedBwrapBin = process.platform === 'linux' ? findBinary('bwrap', ['/usr/bin/bwrap', '/bin/bwrap']) : null
   }
   return cachedBwrapBin
+}
+
+/**
+ * Probes whether `bwrap` can actually create isolated namespaces on the current Linux kernel/container.
+ * Inside unprivileged Docker/OCI containers, default seccomp/AppArmor profiles often block `unshare`/`clone`
+ * with `EPERM`, so probing once avoids failing every agent shell invocation at runtime.
+ */
+export function probeBwrapUsable(
+  bin: string,
+  execProbe: (binary: string, args: string[]) => void = (binary, args) => {
+    execFileSync(binary, args, { stdio: 'ignore', timeout: 1_500 })
+  },
+): boolean {
+  if (!bin) return false
+  try {
+    execProbe(bin, ['--unshare-pid', '--ro-bind', '/', '/', '--', '/bin/true'])
+    return true
+  } catch {
+    return false
+  }
+}
+
+function bwrapUsable(): boolean {
+  const bin = bwrapBinary()
+  if (!bin) return false
+  if (cachedBwrapUsable === undefined) {
+    cachedBwrapUsable = probeBwrapUsable(bin)
+  }
+  return cachedBwrapUsable
 }
 
 function seatbeltBinary(): string | null {
@@ -258,19 +294,36 @@ function sandboxAllowNetwork(configured?: boolean): boolean {
   return process.env.BIU_SANDBOX_NET === '1'
 }
 
-function resolveSandboxDriver(
+export function resolveSandboxDriver(
   sandboxRequired = getRuntimePolicy().sandboxPolicy === 'required',
   configuredOverride?: SandboxDriver,
+  opts?: {
+    platform?: NodeJS.Platform
+    bwrapAvailable?: boolean
+    seatbeltAvailable?: boolean
+    containerSandbox?: boolean
+  },
 ): SandboxDriver {
+  const platform = opts?.platform ?? process.platform
+  const hasBwrap = opts?.bwrapAvailable ?? (platform === 'linux' && bwrapUsable())
+  const hasSeatbelt = opts?.seatbeltAvailable ?? (platform === 'darwin' && Boolean(seatbeltBinary()))
+  const containerSandbox = opts?.containerSandbox ?? isContainerSandboxEnabled(process.env)
   const configured = (configuredOverride ?? process.env.BIU_SANDBOX_DRIVER ?? '').trim().toLowerCase()
-  if (configured === 'none' || configured === 'env-only' || configured === 'bwrap' || configured === 'sandbox-exec') {
-    if (configured === 'bwrap' && !bwrapBinary()) return 'env-only'
-    if (configured === 'sandbox-exec' && !seatbeltBinary()) return 'env-only'
+  if (
+    configured === 'none' ||
+    configured === 'env-only' ||
+    configured === 'container' ||
+    configured === 'bwrap' ||
+    configured === 'sandbox-exec'
+  ) {
+    if (configured === 'bwrap' && !hasBwrap) return containerSandbox ? 'container' : 'env-only'
+    if (configured === 'sandbox-exec' && !hasSeatbelt) return containerSandbox ? 'container' : 'env-only'
     return configured
   }
   if (!sandboxRequired) return 'none'
-  if (process.platform === 'linux' && bwrapBinary()) return 'bwrap'
-  if (process.platform === 'darwin' && seatbeltBinary()) return 'sandbox-exec'
+  if (platform === 'linux' && hasBwrap) return 'bwrap'
+  if (platform === 'darwin' && hasSeatbelt) return 'sandbox-exec'
+  if (containerSandbox) return 'container'
   return 'env-only'
 }
 
@@ -493,6 +546,16 @@ export class SandboxService extends Service {
       const env = sanitizeSandboxEnv(root, req.env)
       this.ctx.emit('sandbox/wrap', { argv: req.argv, cwd })
       return { ...req, argv: [bin, ...seatbeltArgv], cwd, env, driver }
+    }
+
+    if (driver === 'container') {
+      const env = sanitizeSandboxEnv(root, req.env)
+      const boundedArgv = wrapArgvWithResourceLimits(req.argv, {
+        platform: process.platform === 'darwin' ? 'darwin' : 'linux',
+        prlimitBin: prlimitBinary(),
+      })
+      this.ctx.emit('sandbox/wrap', { argv: req.argv, cwd })
+      return { ...req, argv: boundedArgv, cwd, env, driver }
     }
 
     if (driver === 'env-only') {

@@ -262,10 +262,21 @@ describe('HttpService observability integration', () => {
 
     let ws: WebSocket | null = null
     try {
-      // 1. /healthz remains untouched and receives x-request-id
+      // 1. /healthz remains public, reports health matrix, and receives x-request-id
       const health = await fetch(`${origin}/healthz`)
       assert.equal(health.status, 200)
-      assert.deepEqual(await health.json(), { ok: true, draining: false })
+      const healthBody = (await health.json()) as {
+        ok: boolean
+        draining: boolean
+        profile: string
+        topology: string
+        dialect: string
+      }
+      assert.equal(healthBody.ok, true)
+      assert.equal(healthBody.draining, false)
+      assert.equal(typeof healthBody.profile, 'string')
+      assert.equal(typeof healthBody.topology, 'string')
+      assert.equal(healthBody.dialect, 'sqlite')
       assert.match(health.headers.get(REQUEST_ID_HEADER) ?? '', /^[0-9a-f]{16}$/)
 
       // 2. Incoming x-request-id is echoed back and available via AsyncLocalStorage in async handlers

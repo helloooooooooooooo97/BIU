@@ -26,20 +26,137 @@ function applyEnvFile(file: string) {
   }
 }
 
+/**
+ * Maps standard cloud/container platform environment aliases (`DATABASE_URL`, `REDIS_URL`)
+ * into `BIU_DATABASE_URL` / `BIU_REDIS_URL` when the `BIU_*` canonical variable is unset or blank.
+ * Also enables local Redis dispatch fallback automatically when `BIU_DEPLOYMENT_MODE` is explicitly
+ * configured as `monolith` / `cloud-monolith`.
+ */
+export function applyCloudEnvAliases(env: Record<string, string | undefined> = process.env): void {
+  const biuDb = String(env.BIU_DATABASE_URL ?? '').trim()
+  const stdDb = String(env.DATABASE_URL ?? '').trim()
+  if (!biuDb && stdDb) {
+    env.BIU_DATABASE_URL = stdDb
+  }
+
+  const biuRedis = String(env.BIU_REDIS_URL ?? '').trim()
+  const stdRedis = String(env.REDIS_URL ?? '').trim()
+  if (!biuRedis && stdRedis) {
+    env.BIU_REDIS_URL = stdRedis
+  }
+
+  const mode = String(env.BIU_DEPLOYMENT_MODE ?? '').trim().toLowerCase()
+  const effectiveRedis = String(env.BIU_REDIS_URL ?? '').trim()
+  if (
+    (mode === 'monolith' || mode === 'cloud-monolith') &&
+    effectiveRedis &&
+    !String(env.BIU_AGENT_WORKER ?? '').trim() &&
+    !String(env.BIU_AGENT_LOCAL_FALLBACK ?? '').trim()
+  ) {
+    env.BIU_AGENT_LOCAL_FALLBACK = '1'
+  }
+}
+
+export function resolveDatabaseUrl(env: Record<string, string | undefined> = process.env): string {
+  return String(env.BIU_DATABASE_URL ?? '').trim() || String(env.DATABASE_URL ?? '').trim()
+}
+
+export function resolveRedisUrl(env: Record<string, string | undefined> = process.env): string {
+  return String(env.BIU_REDIS_URL ?? '').trim() || String(env.REDIS_URL ?? '').trim()
+}
+
+export function assertValidDatabaseUrl(raw: string | undefined): void {
+  const trimmed = String(raw ?? '').trim()
+  if (!trimmed) return
+  if (/^(?:sqlite|file):/i.test(trimmed)) return
+  if (!/^postgres(?:ql)?:\/\//i.test(trimmed)) {
+    throw new Error(
+      `Invalid BIU_DATABASE_URL: expected a postgres:// or postgresql:// connection URL (or leave unset for embedded SQLite)`,
+    )
+  }
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    throw new Error('Invalid BIU_DATABASE_URL: malformed PostgreSQL connection URL')
+  }
+  const socketHost = String(parsed.searchParams.get('host') ?? '').trim()
+  if (!parsed.hostname && !socketHost) {
+    throw new Error('Invalid BIU_DATABASE_URL: missing PostgreSQL host')
+  }
+}
+
+export function assertValidRedisUrl(raw: string | undefined): void {
+  const trimmed = String(raw ?? '').trim()
+  if (!trimmed) return
+  if (!/^rediss?:\/\//i.test(trimmed)) {
+    throw new Error('Invalid BIU_REDIS_URL: expected a redis:// or rediss:// connection URL')
+  }
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    throw new Error('Invalid BIU_REDIS_URL: malformed Redis connection URL')
+  }
+  if (!parsed.hostname) {
+    throw new Error('Invalid BIU_REDIS_URL: missing Redis host')
+  }
+}
+
+const VALID_DEPLOYMENT_MODES = new Set([
+  'desktop',
+  'standalone',
+  'monolith',
+  'cloud-monolith',
+  'split',
+  'cloud-split',
+])
+
+export interface ValidatedHostEnv {
+  databaseUrl: string
+  redisUrl: string
+  s3Bucket: string
+}
+
+/**
+ * Normalizes fallback aliases (`DATABASE_URL` / `REDIS_URL`) and validates configured cloud
+ * connection URLs and deployment mode flags at startup before host plugins boot.
+ */
+export function validateHostEnv(env: Record<string, string | undefined> = process.env): ValidatedHostEnv {
+  applyCloudEnvAliases(env)
+  const databaseUrl = resolveDatabaseUrl(env)
+  const redisUrl = resolveRedisUrl(env)
+  const s3Bucket = String(env.BIU_S3_BUCKET ?? '').trim()
+  const deploymentMode = String(env.BIU_DEPLOYMENT_MODE ?? '').trim().toLowerCase()
+
+  assertValidDatabaseUrl(databaseUrl)
+  assertValidRedisUrl(redisUrl)
+  if (deploymentMode && !VALID_DEPLOYMENT_MODES.has(deploymentMode)) {
+    throw new Error(
+      `Invalid BIU_DEPLOYMENT_MODE "${env.BIU_DEPLOYMENT_MODE}": expected desktop, standalone, cloud-monolith, or cloud-split`,
+    )
+  }
+
+  return { databaseUrl, redisUrl, s3Bucket }
+}
+
 /** 读仓库根 `.env`，不覆盖已经在进程里的变量（脚本 / CI 优先）。 */
 export function loadBiuEnv(from = process.cwd()) {
   let dir = from
+  let loadedFile: string | null = null
   for (let i = 0; i < 8; i++) {
     const file = join(dir, '.env')
     if (existsSync(file)) {
       applyEnvFile(file)
-      return file
+      loadedFile = file
+      break
     }
     const parent = dirname(dir)
     if (parent === dir) break
     dir = parent
   }
-  return null
+  applyCloudEnvAliases(process.env)
+  return loadedFile
 }
 
 export function superAdminEmail() {

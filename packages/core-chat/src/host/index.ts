@@ -256,13 +256,17 @@ export class ChatService extends Service {
         currentRequestWorkspaceId().trim() ||
         getAccountPort(this.ctx)?.store?.activeWorkspaceId?.()?.trim() ||
         undefined
-      return dispatch.dispatchSessionTurn({
+      const turn = await dispatch.dispatchSessionTurn({
         sessionId: targetSessionId,
         prompt: last,
         ...(workspaceId ? { workspaceId } : {}),
         ...(accountId ? { accountId } : {}),
         ...(resolvedLocale ? { locale: resolvedLocale } : {}),
       })
+      ;(this.ctx.sessions as { invalidateCache?: (id: string) => void }).invalidateCache?.(
+        turn.sessionId || targetSessionId,
+      )
+      return turn
     }
     this.syncLlm()
     this.syncToolsMode()
