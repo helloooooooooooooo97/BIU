@@ -1,10 +1,16 @@
 import { existsSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { join, resolve } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
 import { pathToFileURL } from 'node:url'
 import { DATA_DIR_NAME, currentRequestWorkspaceId, dataHome } from '@biu/host-runtime/data-paths'
 import type { SqlExplainResult, SqlExplainStep } from '@biu/host-runtime/ports'
 import { safeWorkspaceDirName } from '@biu/host-storage/shards'
+
+type DatabaseSyncType = import('node:sqlite').DatabaseSync
+const nodeRequire = createRequire(import.meta.url)
+const { DatabaseSync } = nodeRequire('node:sqlite') as {
+  DatabaseSync: new (location: string, options?: { readOnly?: boolean }) => DatabaseSyncType
+}
 
 export type { SqlExplainResult, SqlExplainStep }
 
