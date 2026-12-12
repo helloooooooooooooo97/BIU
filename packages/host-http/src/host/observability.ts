@@ -7,7 +7,12 @@ import type { ObservabilityPort } from '@biu/host-runtime/ports'
 import { DEFAULT_LOCALE, type SupportedLocale } from './locale.ts'
 
 export const REQUEST_ID_HEADER = 'x-request-id'
+export const PARENT_TRACE_ID_HEADER = 'x-parent-trace-id'
+export const CLIENT_ROUTE_HEADER = 'x-client-route'
+export const TRACEPARENT_HEADER = 'traceparent'
+export const RESPONSE_TRACE_ID_HEADER = 'X-Trace-Id'
 export const MAX_REQUEST_ID_LENGTH = 64
+export const MAX_CLIENT_ROUTE_LENGTH = 128
 export const DEFAULT_MAX_METRIC_ROUTES = 256
 export const OVERFLOW_ROUTE_KEY = '__other__'
 
@@ -36,6 +41,37 @@ export function sanitizeRequestId(raw: string | string[] | undefined): string | 
 
 export function resolveRequestId(raw: string | string[] | undefined): string {
   return sanitizeRequestId(raw) ?? generateRequestId()
+}
+
+const W3C_TRACEPARENT_RE = /^00-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}$/i
+const ALL_ZEROS_RE = /^0+$/
+
+export function parseW3cTraceparent(raw: string | string[] | undefined): string | null {
+  const first = Array.isArray(raw) ? raw[0] : raw
+  if (typeof first !== 'string') return null
+  const match = W3C_TRACEPARENT_RE.exec(first.trim())
+  if (!match) return null
+  const traceId = match[1]!.toLowerCase()
+  const parentSpanId = match[2]!.toLowerCase()
+  if (ALL_ZEROS_RE.test(traceId) || ALL_ZEROS_RE.test(parentSpanId)) return null
+  return traceId
+}
+
+export function resolveParentTraceId(
+  headers: Record<string, string | string[] | undefined> | undefined,
+): string | undefined {
+  if (!headers) return undefined
+  const direct = sanitizeRequestId(headers[PARENT_TRACE_ID_HEADER])
+  if (direct) return direct
+  return parseW3cTraceparent(headers[TRACEPARENT_HEADER]) ?? undefined
+}
+
+export function sanitizeClientRoute(raw: string | string[] | undefined): string | undefined {
+  const first = Array.isArray(raw) ? raw[0] : raw
+  if (typeof first !== 'string') return undefined
+  const stripped = first.slice(0, MAX_CLIENT_ROUTE_LENGTH * 3).split('?')[0]?.split('#')[0] ?? ''
+  const cleaned = stripped.replace(/[\x00-\x20\x7f<>'"\\]/g, '').trim().slice(0, MAX_CLIENT_ROUTE_LENGTH)
+  return cleaned.length > 0 ? cleaned : undefined
 }
 
 export function runWithRequestContext<T>(ctx: RequestContext, fn: () => T): T {

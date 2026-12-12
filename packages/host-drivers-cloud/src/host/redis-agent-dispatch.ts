@@ -41,6 +41,8 @@ interface DispatchJobPayload {
   workspaceId?: string
   accountId?: string
   locale?: string
+  traceId?: string
+  clientRoute?: string
   enqueuedAt: number
 }
 
@@ -285,15 +287,26 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
     workspaceId?: string
     accountId?: string
     locale?: string
+    traceId?: string
+    clientRoute?: string
   }): Promise<{ text: string; sessionId: string; steps?: number }> {
     const sessionId = String(input.sessionId ?? '').trim()
     if (!sessionId) throw new Error('sessionId is required to dispatch agent turn')
     if (this.disposed) throw new Error('RedisAgentDispatchDriver has been disposed')
 
+    const activeTrace = getObservabilityPort(this.ctx)?.currentTrace?.()
+    const traceId = input.traceId || activeTrace?.traceId || undefined
+    const clientRoute = input.clientRoute || activeTrace?.clientRoute || undefined
+
     if (!this.workerEnabled && this.localFallback) {
       const agents = getAgentsPort(this.ctx)
       if (agents && (typeof agents.get === 'function' || typeof agents.create === 'function')) {
-        return this.executeTurnWithLocalFallbackLock({ ...input, sessionId })
+        return this.executeTurnWithLocalFallbackLock({
+          ...input,
+          sessionId,
+          ...(traceId ? { traceId } : {}),
+          ...(clientRoute ? { clientRoute } : {}),
+        })
       }
     }
 
@@ -306,6 +319,8 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
       workspaceId: input.workspaceId,
       accountId: input.accountId,
       ...(input.locale ? { locale: input.locale } : {}),
+      ...(traceId ? { traceId } : {}),
+      ...(clientRoute ? { clientRoute } : {}),
       enqueuedAt: Date.now(),
     }
 
@@ -473,6 +488,8 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
     workspaceId?: string
     accountId?: string
     locale?: string
+    traceId?: string
+    clientRoute?: string
   }): Promise<{ text: string; sessionId: string; steps?: number }> {
     const owner = `local:${randomUUID()}`
     let lockAcquired = false
@@ -528,6 +545,8 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
         workspaceId: job.workspaceId,
         accountId: job.accountId,
         ...(job.locale ? { locale: job.locale } : {}),
+        ...(job.traceId ? { traceId: job.traceId } : {}),
+        ...(job.clientRoute ? { clientRoute: job.clientRoute } : {}),
       })
       await this.publishReply(replyCh, { ok: true, result })
     } catch (error) {
@@ -556,6 +575,8 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
     workspaceId?: string
     accountId?: string
     locale?: string
+    traceId?: string
+    clientRoute?: string
   }): Promise<{ text: string; sessionId: string; steps?: number }> {
     const agents = getAgentsPort(this.ctx)
     if (!agents || (typeof agents.get !== 'function' && typeof agents.create !== 'function')) {
@@ -583,7 +604,26 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
       }
     }
 
-    const withLocale = () => (input.locale ? runWithPromptLocale(input.locale, execute) : execute())
+    const withTrace = () => {
+      const obs = getObservabilityPort(this.ctx)
+      if (typeof obs?.runWithTrace === 'function' && obs.currentTrace?.()?.kind !== 'agent') {
+        return Promise.resolve(
+          obs.runWithTrace(
+            {
+              method: 'AGENT',
+              pattern: 'agent:turn',
+              ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
+              ...(input.traceId ? { parentTraceId: input.traceId } : {}),
+              ...(input.clientRoute ? { clientRoute: input.clientRoute } : {}),
+              kind: 'agent',
+            },
+            execute,
+          ),
+        )
+      }
+      return execute()
+    }
+    const withLocale = () => (input.locale ? runWithPromptLocale(input.locale, withTrace) : withTrace())
     const withWorkspace = () => (input.workspaceId ? runWithRequestWorkspace(input.workspaceId, withLocale) : withLocale())
     return input.accountId ? runWithAccount(input.accountId, withWorkspace) : withWorkspace()
   }

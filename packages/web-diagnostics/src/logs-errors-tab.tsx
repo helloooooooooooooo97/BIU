@@ -27,6 +27,7 @@ type UnifiedClientItem =
       stack?: string
       route?: string
       traceId?: string
+      navId?: string
     }
   | {
       id: string
@@ -72,6 +73,7 @@ function matchesClientItem(
     return (
       (item.route?.toLowerCase().includes(needle) ?? false) ||
       (item.traceId?.toLowerCase().includes(needle) ?? false) ||
+      (item.navId?.toLowerCase().includes(needle) ?? false) ||
       (item.stack?.toLowerCase().includes(needle) ?? false)
     )
   }
@@ -94,6 +96,7 @@ function mergeClientItems(reported: DiagnosticsClientErrorItem[]): UnifiedClient
       stack: item.stack,
       route: item.route,
       traceId: item.traceId,
+      navId: item.navId,
     })
   }
 
@@ -115,9 +118,11 @@ function mergeClientItems(reported: DiagnosticsClientErrorItem[]): UnifiedClient
 export function DiagnosticsLogsErrorsTab({
   snapshot,
   onLookupTrace,
+  onViewRouteE2e,
 }: {
   snapshot: DiagnosticsSnapshot
   onLookupTrace?: (traceId: string) => void
+  onViewRouteE2e?: (target: { navId?: string; traceId?: string }) => void
 }) {
   const t = useT(DIAGNOSTICS_I18N_NS)
   const [filterText, setFilterText] = useState('')
@@ -150,22 +155,51 @@ export function DiagnosticsLogsErrorsTab({
     setExpandedStacks((prev) => ({ ...prev, [id]: !prev[id] }))
   }
 
-  const renderTraceBadge = (traceId: string) => {
-    if (onLookupTrace) {
-      return (
-        <button
-          type="button"
-          className="biu-diag-trace-link"
-          data-testid={`diag-log-trace-${traceId}`}
-          title={t('logsErrors.lookupTraceHint')}
-          onClick={() => onLookupTrace(traceId)}
-        >
-          <MagnifyingGlassIcon width={11} height={11} aria-hidden />
-          <span>{traceId}</span>
-        </button>
-      )
-    }
-    return <span className="biu-diag-code">{traceId}</span>
+  const renderTraceBadge = (traceId: string, navId?: string) => {
+    return (
+      <span className="biu-diag-controls">
+        {onLookupTrace ? (
+          <button
+            type="button"
+            className="biu-diag-trace-link"
+            data-testid={`diag-log-trace-${traceId}`}
+            title={t('logsErrors.lookupTraceHint')}
+            onClick={() => onLookupTrace(traceId)}
+          >
+            <MagnifyingGlassIcon width={11} height={11} aria-hidden />
+            <span>{traceId}</span>
+          </button>
+        ) : (
+          <span className="biu-diag-code">{traceId}</span>
+        )}
+        {onViewRouteE2e ? (
+          <button
+            type="button"
+            className="biu-diag-copy-btn"
+            data-testid={`diag-log-e2e-${traceId}`}
+            title={t('logsErrors.viewRouteE2eHint')}
+            onClick={() => onViewRouteE2e({ traceId, navId })}
+          >
+            {t('logsErrors.viewRouteE2e')}
+          </button>
+        ) : null}
+      </span>
+    )
+  }
+
+  const renderNavBadge = (navId: string, traceId?: string) => {
+    if (!onViewRouteE2e) return <span className="biu-diag-code">nav:{navId}</span>
+    return (
+      <button
+        type="button"
+        className="biu-diag-trace-link"
+        data-testid={`diag-log-nav-${navId}`}
+        title={t('logsErrors.viewRouteE2eHint')}
+        onClick={() => onViewRouteE2e({ navId, traceId })}
+      >
+        <span>nav:{navId}</span>
+      </button>
+    )
   }
 
   return (
@@ -332,7 +366,8 @@ export function DiagnosticsLogsErrorsTab({
                       {item.origin === 'reported' && item.route ? (
                         <span className="biu-diag-code">{item.route}</span>
                       ) : null}
-                      {item.origin === 'reported' && item.traceId ? renderTraceBadge(item.traceId) : null}
+                      {item.origin === 'reported' && item.navId ? renderNavBadge(item.navId, item.traceId) : null}
+                      {item.origin === 'reported' && item.traceId ? renderTraceBadge(item.traceId, item.navId) : null}
                       {item.origin === 'reported' && item.stack ? (
                         <button
                           type="button"

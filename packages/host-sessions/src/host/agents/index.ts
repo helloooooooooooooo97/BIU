@@ -32,7 +32,12 @@ export type InboxRow = {
   text: string
 }
 
-type QueuedInput = ClaimedInput & { callChain?: AgentCallChain; locale?: PromptLocale }
+type QueuedInput = ClaimedInput & {
+  callChain?: AgentCallChain
+  locale?: PromptLocale
+  parentTraceId?: string
+  clientRoute?: string
+}
 
 interface LiveAgent {
   handle: AgentHandle
@@ -127,7 +132,13 @@ export class AgentsService extends Service {
       const disposers = [
         obs.registerGauge('agents', () => this.getAgentGaugeStats()),
         obs.registerCacheStat('agents.livePool', () => ({ size: this.lives.size, maxSize: maxLiveAgents() })),
+        ...(typeof obs.registerWorkspaceAgentsProvider === 'function'
+          ? [obs.registerWorkspaceAgentsProvider(() => this.getActiveAgentsByWorkspace())]
+          : []),
       ]
+      if (typeof obs.registerWorkspaceAgentsProvider !== 'function' && typeof obs.setWorkspaceAgents === 'function') {
+        obs.setWorkspaceAgents(this.getActiveAgentsByWorkspace())
+      }
       detachObs = () => {
         for (const dispose of disposers) dispose()
       }
@@ -168,6 +179,25 @@ export class AgentsService extends Service {
       activeSubagents = 0
     }
     return { activeAgents, activeSubagents, queuedInbox }
+  }
+
+  getActiveAgentsByWorkspace(): Record<string, number> {
+    const byWorkspace: Record<string, number> = {}
+    for (const [sessionId, live] of this.lives) {
+      if (!live.running) continue
+      const wsId = live.workspaceId || this.resolveAgentTenant(sessionId, live).workspaceId || ''
+      if (wsId) {
+        byWorkspace[wsId] = (byWorkspace[wsId] ?? 0) + 1
+      }
+    }
+    return byWorkspace
+  }
+
+  private notifyWorkspaceAgentsChanged(): void {
+    const obs = getObservabilityPort(this.ctx)
+    if (!obs) return
+    if (typeof obs.registerWorkspaceAgentsProvider === 'function') return
+    obs.setWorkspaceAgents?.(this.getActiveAgentsByWorkspace())
   }
 
   private resolveAgentTenant(sessionId: string, live: LiveAgent): { accountId?: string; workspaceId?: string } {
@@ -371,14 +401,42 @@ export class AgentsService extends Service {
             live.lastLocale ??
             currentPromptLocale()
           if (claimedLocale) live.lastLocale = claimedLocale
+          const claimedParentTraceId = [...claimed]
+            .reverse()
+            .map((item) => (item as QueuedInput).parentTraceId)
+            .find((val): val is string => Boolean(val))
+          const claimedClientRoute = [...claimed]
+            .reverse()
+            .map((item) => (item as QueuedInput).clientRoute)
+            .find((val): val is string => Boolean(val))
+          const effectiveWsId = live.workspaceId || this.resolveAgentTenant(id, live).workspaceId || ''
+          const runLoop = () =>
+            this.ctx.agentLoop.create(this.resolveLlm(id), id, live.abort.signal).run(claimed)
+          const runTracedLoop = () => {
+            const obs = getObservabilityPort(this.ctx)
+            if (typeof obs?.runWithTrace === 'function' && obs.currentTrace?.()?.kind !== 'agent') {
+              return Promise.resolve(
+                obs.runWithTrace(
+                  {
+                    method: 'AGENT',
+                    pattern: 'agent:turn',
+                    ...(effectiveWsId ? { workspaceId: effectiveWsId } : {}),
+                    ...(claimedParentTraceId ? { parentTraceId: claimedParentTraceId } : {}),
+                    ...(claimedClientRoute ? { clientRoute: claimedClientRoute } : {}),
+                    kind: 'agent',
+                  },
+                  runLoop,
+                ),
+              )
+            }
+            return runLoop()
+          }
           const runTurn = () =>
             runWithPromptLocale(claimedLocale, () =>
-              runWithAgentCallChain(activeChain, () =>
-                this.ctx.agentLoop.create(this.resolveLlm(id), id, live.abort.signal).run(claimed),
-              ),
+              runWithAgentCallChain(activeChain, runTracedLoop),
             )
           const runWithWs = () =>
-            live.workspaceId ? runWithRequestWorkspace(live.workspaceId, runTurn) : runTurn()
+            effectiveWsId ? runWithRequestWorkspace(effectiveWsId, runTurn) : runTurn()
           last = await (live.accountId && !currentAccountId()
             ? runWithAccount(live.accountId, runWithWs)
             : runWithWs())
@@ -411,6 +469,7 @@ export class AgentsService extends Service {
           live.lastActiveAt = Date.now()
           if (live.running === running) {
             live.running = undefined
+            this.notifyWorkspaceAgentsChanged()
             this.ctx.emit('agent/status', { sessionId: id, status: 'idle' })
             if (live.disposed || this.lives.get(id) !== live) {
               live.restartWhenIdle = false
@@ -426,6 +485,7 @@ export class AgentsService extends Service {
           }
         })
       live.running = running
+      this.notifyWorkspaceAgentsChanged()
       this.ctx.emit('agent/status', { sessionId: id, status: 'running', step: 0 })
       if (!wait) {
         void running.catch(() => undefined)
@@ -456,6 +516,25 @@ export class AgentsService extends Service {
             return { text: control, steps: [] }
           }
         }
+        if (!live.workspaceId) {
+          const reqWs = currentRequestWorkspaceId().trim()
+          if (reqWs) live.workspaceId = reqWs
+        }
+        if (!live.accountId) {
+          const reqAcc = currentAccountId().trim()
+          if (reqAcc) live.accountId = reqAcc
+        }
+        const traceOpts = opts as
+          | (AgentSendOptions & { parentTraceId?: string; clientRoute?: string })
+          | undefined
+        const callerTrace = getObservabilityPort(this.ctx)?.currentTrace?.()
+        const parentTraceId =
+          traceOpts?.parentTraceId ||
+          (callerTrace?.kind === 'agent'
+            ? callerTrace.parentTraceId || callerTrace.traceId
+            : callerTrace?.traceId) ||
+          undefined
+        const clientRoute = traceOpts?.clientRoute || callerTrace?.clientRoute || undefined
         const extraTools = sanitizeExtraTools(opts?.extraTools)
         const wait = opts?.wait !== false
         const activeCallChain = currentAgentCallChain()
@@ -473,6 +552,8 @@ export class AgentsService extends Service {
           ...(opts?.liveContext ? { liveContext: opts.liveContext } : {}),
           ...(resolvedLocale ? { locale: resolvedLocale } : {}),
           ...(activeCallChain ? { callChain: activeCallChain } : {}),
+          ...(parentTraceId ? { parentTraceId } : {}),
+          ...(clientRoute ? { clientRoute } : {}),
         }
 
         // Cursor 同款：忙碌且已有 wake 排队时，再发送 → inject（并入该 wake 的下一回合）
@@ -506,6 +587,17 @@ export class AgentsService extends Service {
           normalizePromptLocale((opts?.liveContext as ({ locale?: string | null } | undefined))?.locale) ??
           currentPromptLocale()
         if (resolvedLocale) live.lastLocale = resolvedLocale
+        const traceOpts = opts as
+          | (AgentSendOptions & { parentTraceId?: string; clientRoute?: string })
+          | undefined
+        const callerTrace = getObservabilityPort(this.ctx)?.currentTrace?.()
+        const parentTraceId =
+          traceOpts?.parentTraceId ||
+          (callerTrace?.kind === 'agent'
+            ? callerTrace.parentTraceId || callerTrace.traceId
+            : callerTrace?.traceId) ||
+          undefined
+        const clientRoute = traceOpts?.clientRoute || callerTrace?.clientRoute || undefined
         pushInboxItem(live, {
           kind: 'inject',
           text: trimmed || '（图片）',
@@ -515,6 +607,8 @@ export class AgentsService extends Service {
           ...(images ? { images } : {}),
           ...(opts?.liveContext ? { liveContext: opts.liveContext } : {}),
           ...(resolvedLocale ? { locale: resolvedLocale } : {}),
+          ...(parentTraceId ? { parentTraceId } : {}),
+          ...(clientRoute ? { clientRoute } : {}),
         })
         this.emitInbox(id)
       },
@@ -541,6 +635,7 @@ export class AgentsService extends Service {
         live.inbox.length = 0
         live.abort.abort()
         if (this.lives.get(id) === live) this.lives.delete(id)
+        this.notifyWorkspaceAgentsChanged()
         this.ctx.emit('agent/inbox', { sessionId: id, inbox: [] })
       },
     }

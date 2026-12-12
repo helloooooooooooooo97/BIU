@@ -10,7 +10,14 @@ import type {
   ContractQuery,
   ContractResponse,
 } from '@biu/types/api-contracts'
-import { apiFetch, ApiHttpError, apiJson, type ApiFetchOptions, type ApiJsonOptions } from './api-client.ts'
+import {
+  apiFetch,
+  ApiHttpError,
+  apiJson,
+  getApiResponseTraceMeta,
+  type ApiFetchOptions,
+  type ApiJsonOptions,
+} from './api-client.ts'
 
 type HasPathParams<C> = [ContractParams<C>] extends [undefined] ? false : true
 type HasBody<C> = [ContractBody<C>] extends [undefined] ? false : true
@@ -215,11 +222,13 @@ export async function callApi<C extends ApiContract>(
   }
 
   const res = await apiFetch(url, init)
+  const traceMeta = getApiResponseTraceMeta(res)
   if (res.status === 431) {
     throw new ApiHttpError(
       `接口 ${url.split('?')[0]} 的请求头或查询地址过大（HTTP 431）`,
       res.status,
       { code: 'REQUEST_HEADERS_TOO_LARGE' },
+      traceMeta,
     )
   }
 
@@ -239,6 +248,7 @@ export async function callApi<C extends ApiContract>(
       `接口 ${url.split('?')[0]} 返回空或无效的 JSON（HTTP ${res.status}），请重试`,
       res.status,
       { code: 'INVALID_JSON_RESPONSE' },
+      traceMeta,
     )
   }
 
@@ -249,6 +259,7 @@ export async function callApi<C extends ApiContract>(
       typeof errBody.error === 'string' && errBody.error ? errBody.error : res.statusText,
       res.status,
       errBody,
+      traceMeta,
     )
   }
 

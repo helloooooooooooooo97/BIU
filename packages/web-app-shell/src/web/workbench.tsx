@@ -56,6 +56,7 @@ import {
   touchInspectorMountedPanes,
 } from './inspector-panels.ts'
 import { emitAppEvent, onAppEvent, onAppEvents } from '@biu/web-client/app-events'
+import { stashPendingObservabilityTarget } from '@biu/web-diagnostics/target'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import {
   getInspectorDbPath,
@@ -926,9 +927,21 @@ export const Workbench = memo(function Workbench({
         preserveEmptyHome: true,
       })
     }
-    return onAppEvents(['biu:inspector-tab', 'biu:workbench-tab'], (_type, _detail, event) => {
+    const offTab = onAppEvents(['biu:inspector-tab', 'biu:workbench-tab'], (_type, _detail, event) => {
       onTab(event)
     })
+    const offObs = onAppEvent('biu:open-observability-tab', (detail) => {
+      if (!allowedTabs.includes('observability')) return
+      stashPendingObservabilityTarget(detail)
+      const cur = layoutStore.getState()
+      cur.openOrActivateTab(cur.focusedLeafId, 'observability', detail?.split, WORKBENCH_CATALOG_TAB_ID, {
+        preserveEmptyHome: true,
+      })
+    })
+    return () => {
+      offTab()
+      offObs()
+    }
   }, [allowedTabs, allowedTabsKey, layoutStore])
 
   useLayoutEffect(() => {
@@ -1470,7 +1483,9 @@ export const Workbench = memo(function Workbench({
   const splitActive = isSplitTree(splitTree)
   const splitLayout = useMemo(() => computeSplitLayout(splitTree), [splitTree])
   const leafCount = splitLayout.leaves.length
-  const hasActivePluginTab = splitLayout.leaves.some(({ leaf }) => leaf.activeTab.startsWith('plugin:'))
+  const hasActivePluginTab = splitLayout.leaves.some(
+    ({ leaf }) => leaf.activeTab.startsWith('plugin:') || slotTabId(leaf.activeTab) === 'observability',
+  )
   const pinnedSet = useMemo(() => new Set(pinned), [pinned])
 
   const topLeftLeafId = splitActive ? findTopLeftLeafId(splitTree) : focusedLeaf.id

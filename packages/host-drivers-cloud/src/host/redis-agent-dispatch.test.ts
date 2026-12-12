@@ -333,3 +333,76 @@ test('D3(b): localFallback acquires and releases Redis distributed lock when Red
   assert.ok(observedLock.value?.startsWith('local:'), 'localFallback must hold Redis lock during execution')
   assert.equal(broker.getKv('d3c:dispatch:lock:sess-local-lock'), null, 'localFallback must release Redis lock')
 })
+
+test('propagates active traceId & clientRoute across Redis dispatch queue into worker agent trace context', async () => {
+  const broker = new MockRedisBroker()
+  const apiCtx = new Context()
+  const workerCtx = new Context()
+
+  // Provide minimal observability port on API side with an active HTTP trace
+  apiCtx.provide('observability' as never, {
+    currentTrace: () => ({
+      traceId: 'api-req-trace-77',
+      clientRoute: '/w/:id/chat',
+      kind: 'http',
+    }),
+    registerGauge: () => () => {},
+  } as never)
+
+  const workerTraces: Array<{
+    method: string
+    pattern: string
+    workspaceId?: string
+    parentTraceId?: string
+    clientRoute?: string
+    kind?: string
+  }> = []
+  workerCtx.provide('observability' as never, {
+    currentTrace: () => undefined,
+    runWithTrace: (meta: (typeof workerTraces)[number], fn: () => unknown) => {
+      workerTraces.push(meta)
+      return fn()
+    },
+    registerGauge: () => () => {},
+  } as never)
+
+  workerCtx.provide('agents' as never, {
+    get: () => undefined,
+    create: async (id: string) => ({
+      sessionId: id,
+      send: async () => ({ text: 'traced-worker-ok', steps: [1] }),
+    }),
+  } as never)
+
+  await apiCtx.plugin(redisDispatchPlugin, {
+    url: 'redis://mock:6379',
+    prefix: 'tr:',
+    workerEnabled: false,
+    createClient: broker.createClient,
+  })
+  await workerCtx.plugin(redisDispatchPlugin, {
+    url: 'redis://mock:6379',
+    prefix: 'tr:',
+    workerEnabled: true,
+    createClient: broker.createClient,
+  })
+  cleanups.push(() => apiCtx.fiber.dispose())
+  cleanups.push(() => workerCtx.fiber.dispose())
+
+  const res = await getAgentDispatchPort(apiCtx)!.dispatchSessionTurn({
+    sessionId: 'sess-trace-prop',
+    prompt: 'run with trace',
+    workspaceId: 'ws-trace-1',
+    accountId: 'acc-1',
+  })
+  assert.equal(res.text, 'traced-worker-ok')
+  assert.equal(workerTraces.length, 1)
+  assert.deepEqual(workerTraces[0], {
+    method: 'AGENT',
+    pattern: 'agent:turn',
+    workspaceId: 'ws-trace-1',
+    parentTraceId: 'api-req-trace-77',
+    clientRoute: '/w/:id/chat',
+    kind: 'agent',
+  })
+})

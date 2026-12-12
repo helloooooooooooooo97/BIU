@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { removeStorageKey } from '@biu/web-client/client-storage'
 import { clientLog, resetClientLogs } from '@biu/web-client/event-log'
 import {
@@ -10,7 +10,7 @@ import {
   startPerfRum,
   stopPerfRum,
 } from '@biu/web-client/perf-rum'
-import { ShellSettingsDiagnostics } from './index.tsx'
+import { ObservabilityWorkbenchTab, ShellSettingsDiagnostics } from './index.tsx'
 import { formatBytes, formatCls, formatMs, formatUptime, type DiagnosticsSnapshot } from './types.ts'
 
 function makeSnapshot(overrides: Partial<DiagnosticsSnapshot> = {}): DiagnosticsSnapshot {
@@ -1255,6 +1255,80 @@ describe('ShellSettingsDiagnostics', () => {
       assert.match(view.getByTestId('diag-workspace-wal-kv').textContent ?? '', /12\.0 MB/)
     } finally {
       globalThis.fetch = origFetch
+    }
+  })
+
+  it('emits biu:open-observability-tab from Settings Open-in-Tab button and pauses auto-refresh when ObservabilityWorkbenchTab active={false}', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const origFetch = globalThis.fetch
+    let snapshotCalls = 0
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.startsWith('/api/ops/diagnostics')) {
+        snapshotCalls += 1
+        return new Response(JSON.stringify(makeSnapshot()), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response(JSON.stringify({}), { status: 200 })
+    }) as unknown as typeof fetch
+
+    const receivedEvents: unknown[] = []
+    const onOpenObs = (event: Event) => {
+      receivedEvents.push((event as CustomEvent).detail)
+    }
+    window.addEventListener('biu:open-observability-tab', onOpenObs)
+
+    try {
+      const callbackTargets: unknown[] = []
+      const settingsView = render(
+        <ShellSettingsDiagnostics onOpenInWorkbench={(target) => callbackTargets.push(target)} />,
+      )
+      await waitFor(() => assert.ok(settingsView.queryByTestId('diag-open-workbench-tab-btn')))
+
+      fireEvent.click(settingsView.getByTestId('diag-tab-btn-slow-sql'))
+      fireEvent.click(settingsView.getByTestId('diag-open-workbench-tab-btn'))
+
+      assert.equal(receivedEvents.length, 1)
+      assert.deepEqual(receivedEvents[0], { tab: 'slow-sql' })
+      assert.deepEqual(callbackTargets[0], { tab: 'slow-sql' })
+      cleanup()
+
+      // Workbench mode defaults to e2e-traces (or consumes stashed target) and pauses interval when active=false
+      // Clear stashed target by mounting fresh with explicit initialTab
+      snapshotCalls = 0
+      const wbView = render(
+        <ObservabilityWorkbenchTab paneId="observability" active={true} initialTab="e2e-traces" />,
+      )
+      await waitFor(() => assert.ok(wbView.queryByTestId('diag-tab-e2e-traces')))
+      assert.equal(snapshotCalls, 1)
+
+      //Switch refresh interval to 2s while active=true -> ticks after 2.1s
+      fireEvent.click(wbView.getByTestId('diag-refresh-2000'))
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2100)
+      })
+      assert.equal(snapshotCalls, 2)
+
+      // Deactivate tab (active=false) -> advancing 10s MUST NOT poll
+      wbView.rerender(<ObservabilityWorkbenchTab paneId="observability" active={false} initialTab="e2e-traces" />)
+      const callsBeforePause = snapshotCalls
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000)
+      })
+      assert.equal(snapshotCalls, callsBeforePause)
+
+      // Reactivate tab (active=true) -> resumes polling
+      wbView.rerender(<ObservabilityWorkbenchTab paneId="observability" active={true} initialTab="e2e-traces" />)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2100)
+      })
+      assert.ok(snapshotCalls > callsBeforePause)
+    } finally {
+      window.removeEventListener('biu:open-observability-tab', onOpenObs)
+      globalThis.fetch = origFetch
+      vi.useRealTimers()
     }
   })
 })

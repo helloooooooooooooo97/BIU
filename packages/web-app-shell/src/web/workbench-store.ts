@@ -113,6 +113,7 @@ export function workbenchTabLabel(paneId: string): string {
   if (caption?.label?.trim()) return caption.label.trim()
   const base = slotTabId(paneId)
   if (!base || base === 'catalog') return t('shell:workbench.tabs.home')
+  if (base === 'observability') return t('shell:workbench.tabs.observability')
   if (base.startsWith('database:')) {
     const path = base.slice('database:'.length)
     const labelKey = KNOWN_COLLECTION_LABEL_KEYS[path]

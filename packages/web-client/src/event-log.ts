@@ -1,3 +1,5 @@
+import { bridgeGetCurrentRouteTraceContext } from './obs-bridge.ts'
+
 export type ClientLogLevel = 'info' | 'warn' | 'error'
 
 export type ClientLogEntry = {
@@ -16,6 +18,7 @@ export interface ClientErrorReportInput {
   stack?: string
   route?: string
   traceId?: string
+  navId?: string
 }
 
 export interface ClientErrorReport {
@@ -26,6 +29,7 @@ export interface ClientErrorReport {
   stack?: string
   route?: string
   traceId?: string
+  navId?: string
 }
 
 const MAX = 200
@@ -53,7 +57,13 @@ function currentRoute(): string | undefined {
   if (typeof window !== 'undefined' && window.location && typeof window.location.pathname === 'string') {
     return (window.location.pathname || '/').slice(0, MAX_ROUTE_LEN)
   }
-  return undefined
+  return bridgeGetCurrentRouteTraceContext()?.route?.slice(0, MAX_ROUTE_LEN)
+}
+
+function extractErrorTraceField(detail: unknown, key: 'traceId' | 'navId'): string | undefined {
+  if (!detail || typeof detail !== 'object') return undefined
+  const raw = (detail as Record<string, unknown>)[key]
+  return typeof raw === 'string' && raw.trim() ? raw.trim().slice(0, MAX_TRACE_ID_LEN) : undefined
 }
 
 function isSelfClientError(source: string, message: string, stack?: string): boolean {
@@ -110,12 +120,18 @@ export function reportClientError(input: ClientErrorReportInput): boolean {
       : undefined
   if (isSelfClientError(source, message, stack)) return false
 
+  const ctx = bridgeGetCurrentRouteTraceContext()
   const routeRaw = typeof input.route === 'string' ? input.route.trim() : currentRoute()
   const route = routeRaw ? routeRaw.slice(0, MAX_ROUTE_LEN) : undefined
   const traceId =
     typeof input.traceId === 'string' && input.traceId.trim()
       ? input.traceId.trim().slice(0, MAX_TRACE_ID_LEN)
       : undefined
+  const navIdRaw =
+    typeof input.navId === 'string' && input.navId.trim()
+      ? input.navId.trim()
+      : ctx?.navId
+  const navId = navIdRaw ? navIdRaw.slice(0, MAX_TRACE_ID_LEN) : undefined
 
   const now = Date.now()
   const dedupKey = `${level}|${source}|${message}|${route ?? ''}`
@@ -153,6 +169,7 @@ export function reportClientError(input: ClientErrorReportInput): boolean {
     ...(stack ? { stack } : {}),
     ...(route ? { route } : {}),
     ...(traceId ? { traceId } : {}),
+    ...(navId ? { navId } : {}),
   }
   pendingErrors.push(record)
   if (pendingErrors.length > MAX_PENDING_ERRORS) {
@@ -229,11 +246,15 @@ export function installGlobalClientErrorReporter(): () => void {
     const stack =
       (err instanceof Error && err.stack) ||
       (event.filename ? `${event.filename}:${event.lineno ?? 0}:${event.colno ?? 0}` : undefined)
+    const traceId = extractErrorTraceField(err, 'traceId')
+    const navId = extractErrorTraceField(err, 'navId')
     reportClientError({
       level: 'error',
       source: 'window.error',
       message: msg || clientLogErrorText(err),
       ...(stack ? { stack } : {}),
+      ...(traceId ? { traceId } : {}),
+      ...(navId ? { navId } : {}),
     })
   }
 
@@ -241,11 +262,15 @@ export function installGlobalClientErrorReporter(): () => void {
     const reason = (event as { reason?: unknown }).reason
     const message = clientLogErrorText(reason)
     const stack = reason instanceof Error ? reason.stack : undefined
+    const traceId = extractErrorTraceField(reason, 'traceId')
+    const navId = extractErrorTraceField(reason, 'navId')
     reportClientError({
       level: 'error',
       source: 'unhandledrejection',
       message,
       ...(stack ? { stack } : {}),
+      ...(traceId ? { traceId } : {}),
+      ...(navId ? { navId } : {}),
     })
   }
 
@@ -290,11 +315,15 @@ export function clientLog(level: ClientLogLevel, scope: string, message: string,
   else sink(line)
   if (level === 'error') {
     const stack = detail instanceof Error ? detail.stack : undefined
+    const traceId = extractErrorTraceField(detail, 'traceId')
+    const navId = extractErrorTraceField(detail, 'navId')
     reportClientError({
       level: 'error',
       source: scope ? `client-log:${scope}` : 'client-log',
       message,
       ...(stack ? { stack } : {}),
+      ...(traceId ? { traceId } : {}),
+      ...(navId ? { navId } : {}),
     })
   }
 }
