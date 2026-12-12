@@ -1,0 +1,212 @@
+# ==============================================================================
+# BIU One-Click Cloud Deployment Stack (PostgreSQL 16 + Redis + API + Worker)
+#
+# Zero manual `.env` required! Quick start:
+#   docker compose up -d
+#
+# Horizontal worker scaling:
+#   docker compose up -d --scale biu-worker=3
+#
+# Full S3 object storage stack (PostgreSQL + Redis + S3 + API + Worker):
+#   BIU_S3_BUCKET=biu-assets docker compose --profile s3 up -d
+# ==============================================================================
+
+services:
+  postgres:
+    image: ${POSTGRES_IMAGE:-postgres:16-alpine}
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-biu}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-biu_cloud_secret}
+      POSTGRES_DB: ${POSTGRES_DB:-biu}
+    volumes:
+      - biu_pgdata:/var/lib/postgresql/data
+    expose:
+      - "5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER:-biu}\" -d \"$${POSTGRES_DB:-biu}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+    networks:
+      - biu-net
+
+  redis:
+    image: ${REDIS_IMAGE:-redis:latest}
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - biu_redisdata:/data
+    expose:
+      - "6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 3s
+    networks:
+      - biu-net
+
+  biu-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ${BIU_IMAGE:-biu:latest}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      - "${BIU_BIND_HOST:-0.0.0.0}:${BIU_HOST_PORT:-${PORT:-3141}}:${PORT:-3141}"
+    environment:
+      BIU_ONLINE: "1"
+      BIU_PROFILE: ${BIU_API_PROFILE:-cloud-api}
+      BIU_DEPLOYMENT_MODE: ${BIU_DEPLOYMENT_MODE:-}
+      BIU_AGENT_WORKER: ${BIU_AGENT_WORKER:-0}
+      BIU_AGENT_LOCAL_FALLBACK: ${BIU_AGENT_LOCAL_FALLBACK:-0}
+      PORT: ${PORT:-3141}
+      HTTP_HOST: "0.0.0.0"
+      BIU_HOME: /data
+      BIU_CONTAINER_SANDBOX: ${BIU_CONTAINER_SANDBOX:-1}
+      BIU_SUPER_ADMIN_EMAIL: ${BIU_SUPER_ADMIN_EMAIL:-admin@biu.local}
+      BIU_SUPER_ADMIN_PASSWORD: ${BIU_SUPER_ADMIN_PASSWORD:-biu_admin_change_me}
+      BIU_ASSET_SIGN_SECRET: ${BIU_ASSET_SIGN_SECRET:-biu-cloud-default-asset-sign-secret-change-in-production}
+      BIU_SECRET_KEY: ${BIU_SECRET_KEY:-biu-cloud-default-master-secret-key-change-in-production}
+      BIU_DATABASE_URL: ${BIU_DATABASE_URL:-postgres://${POSTGRES_USER:-biu}:${POSTGRES_PASSWORD:-biu_cloud_secret}@postgres:5432/${POSTGRES_DB:-biu}}
+      BIU_PG_POOL_MAX: ${BIU_PG_POOL_MAX:-20}
+      BIU_REDIS_URL: ${BIU_REDIS_URL:-redis://redis:6379/0}
+      BIU_REDIS_PREFIX: ${BIU_REDIS_PREFIX:-biu:}
+      BIU_S3_BUCKET: ${BIU_S3_BUCKET:-}
+      BIU_S3_ENDPOINT: ${BIU_S3_ENDPOINT:-http://minio:9000}
+      BIU_S3_REGION: ${BIU_S3_REGION:-us-east-1}
+      BIU_S3_ACCESS_KEY_ID: ${BIU_S3_ACCESS_KEY_ID:-${S3_ROOT_USER:-biu_s3_admin}}
+      BIU_S3_SECRET_ACCESS_KEY: ${BIU_S3_SECRET_ACCESS_KEY:-${S3_ROOT_PASSWORD:-biu_s3_secret_key}}
+      BIU_S3_PREFIX: ${BIU_S3_PREFIX:-biu/}
+      BIU_S3_FORCE_PATH_STYLE: ${BIU_S3_FORCE_PATH_STYLE:-true}
+      BIU_S3_PRESIGN_REDIRECT: ${BIU_S3_PRESIGN_REDIRECT:-0}
+      BIU_S3_PUBLIC_URL: ${BIU_S3_PUBLIC_URL:-}
+      BIU_LOG_FORMAT: ${BIU_LOG_FORMAT:-text}
+      BIU_LOG_LEVEL: ${BIU_LOG_LEVEL:-info}
+      BIU_METRICS_TOKEN: ${BIU_METRICS_TOKEN:-}
+      CHAT_MODEL: ${CHAT_MODEL:-}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    volumes:
+      - biu_blobs:/data
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/docker-entrypoint.sh", "--healthcheck"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    networks:
+      - biu-net
+
+  biu-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ${BIU_IMAGE:-biu:latest}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      BIU_ONLINE: "1"
+      BIU_PROFILE: cloud-worker
+      BIU_WORKER_METRICS_PORT: "9464"
+      BIU_WORKER_CONCURRENCY: ${BIU_WORKER_CONCURRENCY:-8}
+      BIU_HOME: /data
+      BIU_CONTAINER_SANDBOX: ${BIU_CONTAINER_SANDBOX:-1}
+      BIU_SANDBOX_MAX_MEM_MB: ${BIU_SANDBOX_MAX_MEM_MB:-1024}
+      BIU_SANDBOX_MAX_PROCS: ${BIU_SANDBOX_MAX_PROCS:-64}
+      BIU_ASSET_SIGN_SECRET: ${BIU_ASSET_SIGN_SECRET:-biu-cloud-default-asset-sign-secret-change-in-production}
+      BIU_SECRET_KEY: ${BIU_SECRET_KEY:-biu-cloud-default-master-secret-key-change-in-production}
+      BIU_DATABASE_URL: ${BIU_DATABASE_URL:-postgres://${POSTGRES_USER:-biu}:${POSTGRES_PASSWORD:-biu_cloud_secret}@postgres:5432/${POSTGRES_DB:-biu}}
+      BIU_PG_POOL_MAX: ${BIU_PG_POOL_MAX:-10}
+      BIU_REDIS_URL: ${BIU_REDIS_URL:-redis://redis:6379/0}
+      BIU_REDIS_PREFIX: ${BIU_REDIS_PREFIX:-biu:}
+      BIU_S3_BUCKET: ${BIU_S3_BUCKET:-}
+      BIU_S3_ENDPOINT: ${BIU_S3_ENDPOINT:-http://minio:9000}
+      BIU_S3_REGION: ${BIU_S3_REGION:-us-east-1}
+      BIU_S3_ACCESS_KEY_ID: ${BIU_S3_ACCESS_KEY_ID:-${S3_ROOT_USER:-biu_s3_admin}}
+      BIU_S3_SECRET_ACCESS_KEY: ${BIU_S3_SECRET_ACCESS_KEY:-${S3_ROOT_PASSWORD:-biu_s3_secret_key}}
+      BIU_S3_PREFIX: ${BIU_S3_PREFIX:-biu/}
+      BIU_S3_FORCE_PATH_STYLE: ${BIU_S3_FORCE_PATH_STYLE:-true}
+      BIU_LOG_FORMAT: ${BIU_LOG_FORMAT:-text}
+      BIU_LOG_LEVEL: ${BIU_LOG_LEVEL:-info}
+      CHAT_MODEL: ${CHAT_MODEL:-}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    volumes:
+      - biu_blobs:/data
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/docker-entrypoint.sh", "--healthcheck"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    networks:
+      - biu-net
+
+  # ----------------------------------------------------------------------------
+  # Optional Self-Hosted S3 Object Storage (`docker compose --profile s3 up -d`)
+  # Uses Apache-2.0 RustFS (S3/MinIO-compatible on 9000 API + 9001 Console)
+  # ----------------------------------------------------------------------------
+  minio:
+    profiles: ["s3"]
+    image: ${BIU_S3_IMAGE:-rustfs/rustfs:latest}
+    restart: unless-stopped
+    environment:
+      RUSTFS_ACCESS_KEY: ${S3_ROOT_USER:-biu_s3_admin}
+      RUSTFS_SECRET_KEY: ${S3_ROOT_PASSWORD:-biu_s3_secret_key}
+      MINIO_ROOT_USER: ${S3_ROOT_USER:-biu_s3_admin}
+      MINIO_ROOT_PASSWORD: ${S3_ROOT_PASSWORD:-biu_s3_secret_key}
+    ports:
+      - "${S3_BIND_HOST:-127.0.0.1}:${S3_API_PORT:-9000}:9000"
+      - "${S3_BIND_HOST:-127.0.0.1}:${S3_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - biu_s3data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9000/health/ready >/dev/null || curl -fsS http://127.0.0.1:9000/minio/health/live >/dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 5s
+    networks:
+      - biu-net
+
+  minio-init:
+    profiles: ["s3"]
+    image: ${BIU_S3_IMAGE:-rustfs/rustfs:latest}
+    restart: "no"
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      S3_ROOT_USER: ${S3_ROOT_USER:-biu_s3_admin}
+      S3_ROOT_PASSWORD: ${S3_ROOT_PASSWORD:-biu_s3_secret_key}
+      S3_BUCKET: ${BIU_S3_BUCKET:-biu-assets}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - "rc alias set local http://minio:9000 \"$$S3_ROOT_USER\" \"$$S3_ROOT_PASSWORD\" && rc bucket create --ignore-existing \"local/$$S3_BUCKET\" && echo \"[s3-init] bucket '$$S3_BUCKET' ready\""
+    networks:
+      - biu-net
+
+volumes:
+  biu_pgdata:
+  biu_redisdata:
+  biu_blobs:
+  biu_s3data:
+
+networks:
+  biu-net:
+    driver: bridge
