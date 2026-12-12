@@ -35,20 +35,20 @@ function channelErrorMessage(body: Record<string, unknown>, fallback: string): s
 export async function fetchChannelsListApi(): Promise<ChannelSummary[] | null> {
   const res = await callApiResult(CHANNEL_CONTRACTS.list)
   if (!res.ok) return null
-  return Array.isArray(res.data.channels) ? (res.data.channels as unknown as ChannelSummary[]) : []
+  return Array.isArray(res.data.channels) ? res.data.channels : []
 }
 
 export async function fetchChannelDetailApi(channelId: string): Promise<ChannelDetailPayload | null> {
   const res = await callApiResult(CHANNEL_CONTRACTS.detail, { params: { id: channelId } })
   if (!res.ok) return null
-  return res.data as unknown as ChannelDetailPayload
+  return res.data
 }
 
 export async function loadChannelWebhooks(channelId: string): Promise<ChannelWebhookView[]> {
   if (!channelId) return []
   const res = await callApiResult(CHANNEL_CONTRACTS.listWebhooks, { params: { id: channelId } })
   if (!res.ok) throw new Error(channelErrorMessage(res.body, tChannels('error.loadWebhooks')))
-  return Array.isArray(res.data.webhooks) ? (res.data.webhooks as unknown as ChannelWebhookView[]) : []
+  return Array.isArray(res.data.webhooks) ? res.data.webhooks : []
 }
 
 export async function createChannelWebhook(
@@ -62,7 +62,7 @@ export async function createChannelWebhook(
   if (!res.ok || !res.data.webhook) {
     throw new Error(channelErrorMessage(res.ok ? res.data : res.body, tChannels('error.createWebhook')))
   }
-  return res.data.webhook as unknown as ChannelWebhookView
+  return res.data.webhook
 }
 
 export async function updateChannelWebhook(
@@ -77,7 +77,7 @@ export async function updateChannelWebhook(
   if (!res.ok || !res.data.webhook) {
     throw new Error(channelErrorMessage(res.ok ? res.data : res.body, tChannels('error.updateWebhook')))
   }
-  return res.data.webhook as unknown as ChannelWebhookView
+  return res.data.webhook
 }
 
 export async function rotateChannelWebhook(
@@ -90,7 +90,7 @@ export async function rotateChannelWebhook(
   if (!res.ok || !res.data.webhook) {
     throw new Error(channelErrorMessage(res.ok ? res.data : res.body, tChannels('error.rotateWebhook')))
   }
-  return res.data.webhook as unknown as ChannelWebhookView
+  return res.data.webhook
 }
 
 export async function testChannelWebhook(
@@ -104,7 +104,7 @@ export async function testChannelWebhook(
     throw new Error(channelErrorMessage(res.ok ? res.data : res.body, tChannels('error.testWebhook')))
   }
   return {
-    message: res.data.message as unknown as ChannelMessageView,
+    message: res.data.message,
     triggeredRunIds: res.data.triggeredRunIds ?? [],
   }
 }
@@ -129,7 +129,7 @@ export async function postCreateChannelApi(input: {
 }): Promise<ChannelDetailPayload> {
   const res = await callApiResult(CHANNEL_CONTRACTS.create, { body: input })
   if (!res.ok) throw new Error(channelErrorMessage(res.body, tChannels('error.createChannel')))
-  return res.data as unknown as ChannelDetailPayload
+  return res.data
 }
 
 export async function patchChannelApi(
@@ -149,7 +149,7 @@ export async function patchChannelApi(
   if (!res.ok || !res.data.channel) {
     throw new Error(channelErrorMessage(res.ok ? res.data : res.body, tChannels('error.updateChannel')))
   }
-  return res.data.channel as unknown as ChannelSummary
+  return res.data.channel
 }
 
 export async function postAutoNameChannelApi(channelId: string): Promise<ChannelSummary> {
@@ -159,7 +159,7 @@ export async function postAutoNameChannelApi(channelId: string): Promise<Channel
   if (!res.ok || !res.data.channel) {
     throw new Error(channelErrorMessage(res.ok ? res.data : res.body, tChannels('error.autoName')))
   }
-  return res.data.channel as unknown as ChannelSummary
+  return res.data.channel
 }
 
 export async function postOpenOrCreateDmApi(targetAccountId: string): Promise<ChannelDetailPayload> {
@@ -167,7 +167,7 @@ export async function postOpenOrCreateDmApi(targetAccountId: string): Promise<Ch
     body: { targetAccountId },
   })
   if (!res.ok) throw new Error(channelErrorMessage(res.body, tChannels('error.openDm')))
-  return res.data as unknown as ChannelDetailPayload
+  return res.data
 }
 
 export async function deleteChannelApi(channelId: string): Promise<void> {
@@ -189,7 +189,7 @@ export async function postAddChannelMemberApi(
     body: { memberType, memberId, ...(contextMode ? { contextMode } : {}) },
   })
   if (!res.ok) throw new Error(channelErrorMessage(res.body, tChannels('error.addMember')))
-  return (res.data.members ?? []) as unknown as ChannelMemberView[]
+  return res.data.members ?? []
 }
 
 export async function postAddChannelMembersApi(
@@ -204,7 +204,7 @@ export async function postAddChannelMembersApi(
   })
   if (!res.ok) throw new Error(channelErrorMessage(res.body, tChannels('error.batchImport')))
   return {
-    members: (res.data.members ?? []) as unknown as ChannelMemberView[],
+    members: res.data.members ?? [],
     addedIds: res.data.addedIds ?? [],
     skippedExistingIds: res.data.skippedExistingIds ?? [],
     skippedForbiddenIds: res.data.skippedForbiddenIds ?? [],
@@ -221,7 +221,7 @@ export async function patchChannelAgentContextModeApi(
     body: { contextMode },
   })
   if (!res.ok) throw new Error(channelErrorMessage(res.body, tChannels('error.updateContextMode')))
-  return (res.data.members ?? []) as unknown as ChannelMemberView[]
+  return res.data.members ?? []
 }
 
 export async function syncChannelToAgent(
@@ -248,7 +248,7 @@ export async function deleteChannelMemberApi(
     params: { id: channelId, type: memberType, memberId },
   })
   if (!res.ok) throw new Error(channelErrorMessage(res.body, tChannels('error.removeMember')))
-  return (res.data.members ?? []) as unknown as ChannelMemberView[]
+  return res.data.members ?? []
 }
 
 export async function postChannelMessageApi(
@@ -272,7 +272,7 @@ export async function postChannelMessageApi(
     throw new Error(channelErrorMessage(res.ok ? res.data : res.body, tChannels('error.sendMessage')))
   }
   return {
-    message: res.data.message as unknown as ChannelMessageView,
+    message: res.data.message,
     triggeredRunIds: res.data.triggeredRunIds ?? [],
   }
 }
@@ -285,8 +285,7 @@ export async function fetchChannelThreadApi(
     params: { id: channelId, rootMsgId },
   })
   if (!res.ok) return null
-  const payload = res.data as unknown as ChannelThreadPayload
-  return payload?.root?.id ? payload : null
+  return res.data?.root?.id ? res.data : null
 }
 
 export async function postChannelThreadFollowApi(
@@ -305,7 +304,7 @@ export async function postChannelThreadFollowApi(
   return {
     rootId: res.data.rootId || rootMsgId,
     following: typeof res.data.following === 'boolean' ? res.data.following : follow,
-    ...(res.data.channel ? { channel: res.data.channel as unknown as ChannelSummary } : {}),
+    ...(res.data.channel ? { channel: res.data.channel } : {}),
   }
 }
 
@@ -369,7 +368,7 @@ export async function uploadChannelAttachment(channelId: string, file: File): Pr
   if (!res.ok || !res.data.attachment) {
     throw new Error(channelErrorMessage(res.ok ? res.data : res.body, tChannels('error.uploadAttachment')))
   }
-  return res.data.attachment as unknown as ChannelAttachment
+  return res.data.attachment
 }
 
 export async function patchChannelMessageApi(
@@ -385,7 +384,7 @@ export async function patchChannelMessageApi(
   if (!res.ok || !res.data.message) {
     throw new Error(channelErrorMessage(res.ok ? res.data : res.body, fallbackError))
   }
-  return res.data.message as unknown as ChannelMessageView
+  return res.data.message
 }
 
 export async function deleteChannelMessageApi(channelId: string, messageId: string): Promise<ChannelMessageView> {
@@ -395,7 +394,7 @@ export async function deleteChannelMessageApi(channelId: string, messageId: stri
   if (!res.ok || !res.data.message) {
     throw new Error(channelErrorMessage(res.ok ? res.data : res.body, tChannels('error.recallMessage')))
   }
-  return res.data.message as unknown as ChannelMessageView
+  return res.data.message
 }
 
 export async function postChannelReadApi(channelId: string, seq?: number): Promise<void> {
@@ -424,7 +423,7 @@ export async function fetchChannelMessagesPageApi(
   })
   if (!res.ok) return null
   return {
-    messages: Array.isArray(res.data.messages) ? (res.data.messages as unknown as ChannelMessageView[]) : [],
+    messages: Array.isArray(res.data.messages) ? res.data.messages : [],
     hasMore: Boolean(res.data.hasMore),
   }
 }
@@ -439,7 +438,7 @@ export async function postChannelReactionApi(
     body: { emoji },
   })
   if (!res.ok) throw new Error(channelErrorMessage(res.body, tChannels('error.toggleReaction')))
-  return Array.isArray(res.data.reactions) ? (res.data.reactions as unknown as ChannelReactionSummary[]) : []
+  return Array.isArray(res.data.reactions) ? res.data.reactions : []
 }
 
 export async function postChannelPinMessageApi(channelId: string, messageId: string): Promise<ChannelMessageView> {
@@ -449,7 +448,7 @@ export async function postChannelPinMessageApi(channelId: string, messageId: str
   if (!res.ok || !res.data.message) {
     throw new Error(channelErrorMessage(res.ok ? res.data : res.body, tChannels('error.togglePin')))
   }
-  return res.data.message as unknown as ChannelMessageView
+  return res.data.message
 }
 
 export async function loadChannelPins(channelId: string): Promise<ChannelMessageView[]> {
@@ -457,7 +456,7 @@ export async function loadChannelPins(channelId: string): Promise<ChannelMessage
     params: { id: channelId },
   })
   if (!res.ok) return []
-  return Array.isArray(res.data.messages) ? (res.data.messages as unknown as ChannelMessageView[]) : []
+  return Array.isArray(res.data.messages) ? res.data.messages : []
 }
 
 export async function postChannelSaveMessageApi(channelId: string, messageId: string): Promise<boolean> {
@@ -471,7 +470,7 @@ export async function postChannelSaveMessageApi(channelId: string, messageId: st
 export async function loadSavedChannelMessages(): Promise<ChannelSavedMessageView[]> {
   const res = await callApiResult(CHANNEL_CONTRACTS.listSaved)
   if (!res.ok) return []
-  return Array.isArray(res.data.items) ? (res.data.items as unknown as ChannelSavedMessageView[]) : []
+  return Array.isArray(res.data.items) ? res.data.items : []
 }
 
 export async function searchChannelMessages(opts: {
@@ -491,7 +490,7 @@ export async function searchChannelMessages(opts: {
     },
   })
   if (!res.ok) return []
-  return Array.isArray(res.data.hits) ? (res.data.hits as unknown as ChannelSearchHit[]) : []
+  return Array.isArray(res.data.hits) ? res.data.hits : []
 }
 
 export async function patchChannelPreferencesApi(
@@ -505,7 +504,7 @@ export async function patchChannelPreferencesApi(
   if (!res.ok || !res.data.channel) {
     throw new Error(channelErrorMessage(res.ok ? res.data : res.body, tChannels('error.updatePreferences')))
   }
-  return res.data.channel as unknown as ChannelSummary
+  return res.data.channel
 }
 
 export async function postLeaveChannelApi(channelId: string): Promise<void> {
@@ -533,7 +532,7 @@ export async function fetchChannelRunApi(channelId: string, runId: string): Prom
     params: { id: channelId, runId },
   })
   if (!res.ok) return null
-  return (res.data.run as unknown as ChannelRunDetail | undefined) ?? null
+  return res.data.run ?? null
 }
 
 export async function cancelChannelRun(channelId: string, runId: string): Promise<void> {

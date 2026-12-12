@@ -181,5 +181,77 @@ describe('@biu/types/api-contracts', () => {
     )
     assert.equal(safeParse(DIAGNOSTICS_CONTRACTS.getSnapshot.query!, { window: '15m' }).ok, true)
     assert.equal(safeParse(DIAGNOSTICS_CONTRACTS.getSnapshot.query!, { window: '24h' }).ok, false)
+
+    // Typed CHANNEL_CONTRACTS & CONFIG_CONTRACTS runtime validation (preserving loose extra fields)
+    const parsedChannelList = safeParse(CHANNEL_CONTRACTS.list.response, {
+      channels: [
+        {
+          id: 'ch-1',
+          workspaceId: 'ws-1',
+          kind: 'dm',
+          dmKey: 'u1:u2',
+          name: 'Ada',
+          topic: '',
+          accessMode: 'private',
+          createdBy: 'u1',
+          createdAt: 1000,
+          updatedAt: 2000,
+          memberCount: 2,
+          agentCount: 0,
+          lastMessageAt: 2000,
+          lastMessageText: 'hi',
+          futureField: 'preserved',
+        },
+      ],
+    })
+    assert.equal(parsedChannelList.ok, true)
+    if (parsedChannelList.ok) {
+      expectTypeOf(parsedChannelList.data.channels[0]!.kind).toEqualTypeOf<'channel' | 'dm' | 'announcement' | 'forum'>()
+      assert.equal((parsedChannelList.data.channels[0] as Record<string, unknown>).futureField, 'preserved')
+    }
+
+    const parsedChatCfg = safeParse(CONFIG_CONTRACTS.getChatConfig.response, {
+      endpointId: 'deepseek',
+      provider: 'deepseek',
+      model: 'deepseek-chat',
+      configured: true,
+      hint: 'sk-***',
+      providers: {
+        deepseek: { label: 'DeepSeek', configured: true, hint: 'sk-***' },
+      },
+      endpoints: [
+        {
+          id: 'deepseek',
+          label: 'DeepSeek',
+          group: 'official',
+          protocol: 'openai-compat',
+          provider: 'deepseek',
+          baseUrl: 'https://api.deepseek.com',
+          defaultBaseUrl: 'https://api.deepseek.com',
+          configured: true,
+          hint: 'sk-***',
+          placeholder: 'sk-…',
+          builtin: true,
+        },
+      ],
+      modelCatalog: [
+        {
+          id: 'deepseek:deepseek-chat',
+          label: 'DeepSeek V3',
+          provider: 'deepseek',
+          endpointId: 'deepseek',
+          model: 'deepseek-chat',
+          builtin: true,
+        },
+      ],
+      tools: ['bash'],
+    })
+    assert.equal(parsedChatCfg.ok, true)
+    if (parsedChatCfg.ok) {
+      expectTypeOf(parsedChatCfg.data.endpoints?.[0]?.provider).toEqualTypeOf<
+        'deepseek' | 'openai' | 'anthropic' | undefined
+      >()
+      expectTypeOf(parsedChatCfg.data.modelCatalog?.[0]?.model).toEqualTypeOf<string | undefined>()
+    }
   })
 })

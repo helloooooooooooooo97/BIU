@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { extname } from 'node:path'
 import type { LlmClient } from '@biu/host-llm'
-import type { SessionMascot } from '@biu/types/session'
+import type { SessionGoalStatus, SessionMascot } from '@biu/types/session'
 import {
   workspaceDefaultChannelId,
   type ChannelAgentContextMode,
@@ -298,18 +298,103 @@ export function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T
   }
 }
 
+const MAX_BOUNDED_SERIALIZE_DEPTH = 6
+
 export function truncateText(text: string, limit = MAX_TOOL_DETAIL_CHARS) {
   if (text.length <= limit) return text
   const half = Math.floor(limit / 2)
   return `${text.slice(0, half)}\n…（已截断 ${text.length - limit} 字符）…\n${text.slice(-half)}`
 }
 
-export function stringifyVal(value: unknown): string {
-  if (typeof value === 'string') return value
+function boundValueForSerialize(
+  value: unknown,
+  maxStringChars: number,
+  budget: { remaining: number },
+  seen: WeakSet<object>,
+  depth: number,
+): unknown {
+  if (typeof value === 'string') {
+    const clipped = value.length > maxStringChars ? truncateText(value, maxStringChars) : value
+    budget.remaining -= clipped.length
+    return clipped
+  }
+  if (value == null || typeof value !== 'object') {
+    budget.remaining -= 8
+    return typeof value === 'bigint' ? `${value.toString()}n` : value
+  }
+  if (seen.has(value)) return '[Circular]'
+  if (value instanceof Uint8Array) {
+    budget.remaining -= 32
+    return `[Uint8Array(${value.byteLength})]`
+  }
+  if (value instanceof Error) {
+    const msg = truncateText(value.stack || value.message || String(value), maxStringChars)
+    budget.remaining -= msg.length
+    return msg
+  }
+  if (depth >= MAX_BOUNDED_SERIALIZE_DEPTH) {
+    budget.remaining -= 16
+    return Array.isArray(value) ? `[Array(${value.length})]` : '[Object]'
+  }
+  seen.add(value)
   try {
-    return JSON.stringify(value)
+    if (Array.isArray(value)) {
+      let changed = false
+      const out: unknown[] = []
+      for (let i = 0; i < value.length; i += 1) {
+        if (budget.remaining <= 0) {
+          out.push(`…[${value.length - i} more items]`)
+          changed = true
+          break
+        }
+        const item = value[i]
+        const next = boundValueForSerialize(item, maxStringChars, budget, seen, depth + 1)
+        if (next !== item) changed = true
+        out.push(next)
+      }
+      return changed ? out : value
+    }
+    const proto = Object.getPrototypeOf(value)
+    if (proto !== null && proto !== Object.prototype) {
+      if (typeof (value as { toJSON?: unknown }).toJSON === 'function') {
+        return boundValueForSerialize((value as { toJSON: () => unknown }).toJSON(), maxStringChars, budget, seen, depth + 1)
+      }
+      const str = truncateText(String(value), maxStringChars)
+      budget.remaining -= str.length
+      return str
+    }
+    const record = value as Record<string, unknown>
+    const out: Record<string, unknown> = {}
+    let changed = false
+    for (const k in record) {
+      if (!Object.prototype.hasOwnProperty.call(record, k)) continue
+      if (budget.remaining <= 0) {
+        out.__truncated__ = 'more keys clipped'
+        changed = true
+        break
+      }
+      budget.remaining -= k.length + 4
+      const v = record[k]
+      const next = boundValueForSerialize(v, maxStringChars, budget, seen, depth + 1)
+      if (next !== v) changed = true
+      out[k] = next
+    }
+    return changed ? out : value
+  } finally {
+    seen.delete(value)
+  }
+}
+
+export function serializeToolDetailBounded(value: unknown, limit = MAX_TOOL_DETAIL_CHARS): string {
+  if (typeof value === 'string') return truncateText(value, limit)
+  try {
+    const budget = { remaining: limit * 2 }
+    const bounded = boundValueForSerialize(value, limit, budget, new WeakSet<object>(), 0)
+    const serialized = JSON.stringify(bounded)
+    if (serialized === undefined) return truncateText(String(value), limit)
+    return truncateText(serialized, limit)
   } catch {
-    return String(value)
+    return truncateText(String(value), limit)
   }
 }
 
@@ -352,7 +437,7 @@ export function channelQueueKey(channelId: string, agentId: string): string {
 export function buildReadonlySessionContextSummary(session: {
   title?: string
   project?: { name?: string; path?: string }
-  goal?: { objective?: string; status?: string }
+  goal?: { objective?: string; status?: SessionGoalStatus }
   events?: Array<{ type?: string; text?: string; content?: string }>
 }): string {
   const lines: string[] = []
@@ -360,7 +445,7 @@ export function buildReadonlySessionContextSummary(session: {
     const label = [session.project.name, session.project.path].filter(Boolean).join(' · ')
     lines.push(`绑定项目：${label}`)
   }
-  if (session.goal?.objective && session.goal.status !== 'completed') {
+  if (session.goal?.objective && session.goal.status !== 'achieved') {
     lines.push(`当前工作目标：${session.goal.objective.slice(0, 200)}`)
   }
   const events = Array.isArray(session.events) ? session.events : []

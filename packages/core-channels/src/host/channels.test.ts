@@ -2314,4 +2314,95 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  it('excludes achieved session goals from buildReadonlySessionContextSummary while preserving active goals', () => {
+    const pursuingSummary = buildReadonlySessionContextSummary({
+      project: { name: 'cordis-web', path: '/repo' },
+      goal: { objective: '完成频道类型安全改造', status: 'pursuing' },
+    })
+    assert.ok(pursuingSummary.includes('当前工作目标：完成频道类型安全改造'))
+
+    const pausedSummary = buildReadonlySessionContextSummary({
+      goal: { objective: '排查慢查询', status: 'paused' },
+    })
+    assert.ok(pausedSummary.includes('当前工作目标：排查慢查询'))
+
+    const achievedSummary = buildReadonlySessionContextSummary({
+      project: { name: 'cordis-web', path: '/repo' },
+      goal: { objective: '已归档的历史目标', status: 'achieved' },
+    })
+    assert.ok(achievedSummary.includes('绑定项目：cordis-web · /repo'))
+    assert.equal(achievedSummary.includes('当前工作目标'), false)
+    assert.equal(achievedSummary.includes('已归档的历史目标'), false)
+  })
+
+  it('batch-hydrates listSavedMessages and searchMessages across group and DM channels without N+1 SQL storms', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'biu-channels-batch-hydrate-'))
+    const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
+    const store = new CollabStore(db)
+    const alice = store.register('Alice', Date.now(), 'pass123456', 'alice@example.com')
+    const bob = store.register('Bob', Date.now(), 'pass123456', 'bob@example.com')
+    const ws = store.createWorkspace(alice.id, 'Batch WS')
+    store.addMemberByEmail(alice.id, ws.id, 'bob@example.com')
+
+    let prepareCount = 0
+    const trackedDb = new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop === 'prepare') {
+          return (sql: string) => {
+            prepareCount += 1
+            return target.prepare(sql)
+          }
+        }
+        const value = Reflect.get(target, prop, receiver)
+        return typeof value === 'function' ? value.bind(target) : value
+      },
+    })
+
+    const fakeCtx = {
+      get: (key: string) => (key === 'account' ? { store } : undefined),
+      account: { store },
+      http: { broadcast: () => undefined, broadcastAccount: () => undefined },
+    } as unknown as Context
+    const svc = new ChannelService(
+      fakeCtx,
+      () => ({ chat: async () => ({ content: '', toolCalls: [] }) }),
+      { db: trackedDb },
+    )
+    const asUser = <T>(uid: string, fn: () => T): T =>
+      runWithAccount(uid, () => runWithRequestWorkspace(ws.id, fn))
+
+    try {
+      const chA = asUser(alice.id, () => svc.createChannel({ name: '研发频道', memberAccountIds: [bob.id] }))
+      const chB = asUser(alice.id, () => svc.createChannel({ name: '运维频道', memberAccountIds: [bob.id] }))
+      const dm = asUser(alice.id, () => svc.openOrCreateDm(bob.id))
+
+      for (let i = 0; i < 15; i += 1) {
+        const target = i % 3 === 0 ? chA.channel.id : i % 3 === 1 ? chB.channel.id : dm.channel.id
+        const sent = asUser(bob.id, () => svc.sendMessage(target, { text: `batch-needle-${i} payload` }))
+        asUser(alice.id, () => svc.toggleReaction(target, sent.message.id, '👍'))
+        asUser(alice.id, () => svc.toggleSaveMessage(target, sent.message.id))
+      }
+
+      prepareCount = 0
+      const saved = asUser(alice.id, () => svc.listSavedMessages())
+      assert.equal(saved.length, 15)
+      assert.ok(prepareCount <= 15, `expected bounded SQL queries for 15 saved messages, got ${prepareCount}`)
+      assert.ok(saved.some((s) => s.channelName === '研发频道'))
+      assert.ok(saved.some((s) => s.channelName === '运维频道'))
+      assert.ok(saved.some((s) => s.channelName === 'Bob'))
+      assert.equal(saved[0]?.message.reactions?.[0]?.emoji, '👍')
+      assert.equal(saved[0]?.message.savedByMe, true)
+
+      prepareCount = 0
+      const hits = asUser(alice.id, () => svc.searchMessages({ q: 'batch-needle', limit: 20 }))
+      assert.equal(hits.length, 15)
+      assert.ok(prepareCount <= 15, `expected bounded SQL queries for 15 search hits, got ${prepareCount}`)
+      assert.ok(hits.some((h) => h.channelName === 'Bob' && h.channelKind === 'dm'))
+    } finally {
+      svc.dispose()
+      db.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })

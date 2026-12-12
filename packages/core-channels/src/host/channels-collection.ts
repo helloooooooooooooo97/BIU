@@ -359,11 +359,11 @@ export function channelsCollection(service: ChannelService): CollectionSpec {
         run: async (id, _record, args) => {
           const fileId = String(args?.fileId ?? '').trim()
           if (!fileId) throw new Error('附件 fileId 不能为空')
-          const uploaded = await service.readUploadAsync(id, fileId)
+          const uploaded = await service.readUpload(id, fileId)
           if (!uploaded) throw new Error('未找到该聊天附件或无权访问')
           const visionMime = sniffChannelVisionMime(uploaded.data)
           if (visionMime) {
-            const diskPath = await service.uploadFilePathAsync(id, fileId)
+            const diskPath = await service.uploadFilePath(id, fileId)
             return {
               ok: true,
               channelId: id,

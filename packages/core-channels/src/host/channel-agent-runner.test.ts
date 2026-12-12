@@ -12,6 +12,9 @@ import type { ChannelAttachmentStore } from './channel-attachments.ts'
 import { ChannelAgentRunner } from './channel-agent-runner.ts'
 import { ChannelDbHandle } from './channel-db.ts'
 import type { ChannelMembersRepo } from './channel-members-repo.ts'
+import { ChannelService } from './channels.ts'
+import { MAX_TOOL_DETAIL_CHARS, serializeToolDetailBounded } from './channel-types.ts'
+import { runWithToolOrigin, ToolsService } from '@biu/host-tools'
 
 const TINY_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
@@ -94,7 +97,7 @@ test('ChannelAgentRunner passes BlobStorePort into liftToolImages for tool artif
     } as unknown as ChannelAccessHelper
 
     const attachments = {
-      readUploadRaw: async () => null,
+      readUpload: async () => null,
       extractToolChannelImageParts: async () => [],
     } as unknown as ChannelAttachmentStore
 
@@ -216,7 +219,7 @@ test('D4: unwinding cancelled drainAgentQueue never deletes a newer live queue s
     } as unknown as ChannelAccessHelper
 
     const attachments = {
-      readUploadRaw: async () => null,
+      readUpload: async () => null,
       extractToolChannelImageParts: async () => [],
     } as unknown as ChannelAttachmentStore
 
@@ -362,4 +365,198 @@ test('D4: unwinding cancelled drainAgentQueue never deletes a newer live queue s
     process.chdir(prevCwd)
     await rm(base, { recursive: true, force: true })
   }
+})
+
+test('ChannelAgentRunner aligns tool policy with AgentLoop (minimal strips store tools, file clears extras, omitted session mode falls back to ChatConfig)', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'biu-channel-runner-policy-'))
+  const prevCwd = process.cwd()
+  process.chdir(base)
+  const dbHandle = new ChannelDbHandle(null)
+  try {
+    const ctx = new Context()
+    const tools = new ToolsService(ctx)
+    tools.register({ name: 'bash', description: 'bash', parameters: { type: 'object', properties: {} }, execute: () => 'ok' })
+    tools.register({ name: 'db_list', description: 'db_list', parameters: { type: 'object', properties: {} }, execute: () => 'ok' })
+    tools.register({ name: 'core_extra', description: 'core_extra', parameters: { type: 'object', properties: {} }, execute: () => 'ok' })
+    runWithToolOrigin('store', () => {
+      tools.register({ name: 'store_extra', description: 'store_extra', parameters: { type: 'object', properties: {} }, execute: () => 'ok' })
+    })
+
+    const sessionConfigs = new Map<string, { agentMode?: 'minimal' | 'file' | 'standard'; extraTools?: string[] }>([
+      ['agent-min', { agentMode: 'minimal', extraTools: ['core_extra', 'store_extra'] }],
+      ['agent-file', { agentMode: 'file', extraTools: ['core_extra', 'bash'] }],
+      ['agent-inherit', {}],
+    ])
+    let globalDefault: { agentMode: 'minimal' | 'file' | 'standard'; extraTools: string[] } = {
+      agentMode: 'minimal',
+      extraTools: ['core_extra', 'store_extra'],
+    }
+
+    ctx.provide('sessions' as never)
+    ctx.set('sessions' as never, {
+      peekSummary: (id: string) => ({ id, title: id, config: sessionConfigs.get(id) ?? {} }),
+    } as never)
+    ctx.provide('chat' as never)
+    ctx.set('chat' as never, {
+      resolveEffective: (id?: string | null) => {
+        const sc = (id ? sessionConfigs.get(id) : undefined) ?? {}
+        return {
+          effective: {
+            agentMode: sc.agentMode ?? globalDefault.agentMode,
+            extraTools: sc.extraTools ?? globalDefault.extraTools,
+          },
+        }
+      },
+    } as never)
+
+    const db = dbHandle.db()
+    const now = Date.now()
+    db.prepare(
+      `INSERT INTO channels (id, workspace_id, name, topic, kind, access_mode, created_by, created_at, updated_at)
+       VALUES (?, ?, ?, '', 'channel', 'workspace', 'local', ?, ?)`,
+    ).run('ch-pol', 'ws-1', 'general', now, now)
+
+    const access = {
+      ctx,
+      agentMeta: (id: string) => ({ id, name: id, ownerAccountId: 'local', systemPrompt: '' }),
+      accountLabel: () => 'User',
+      webhookLabel: () => 'Webhook',
+      buildRoomContext: () => ({ channelId: 'ch-pol', denyPersonal: true, hasExternalMember: false, audienceAccountIds: [] }),
+      buildAgentReadonlyProjection: async () => '',
+      hasBroadcastSink: () => false,
+      broadcastToAccounts: () => {},
+    } as unknown as ChannelAccessHelper
+
+    const attachments = {
+      readUpload: async () => null,
+      extractToolChannelImageParts: async () => [],
+    } as unknown as ChannelAttachmentStore
+
+    const members = {
+      listMembers: () => [],
+    } as unknown as ChannelMembersRepo
+
+    const runAndCaptureTools = async (agentId: string): Promise<string[]> => {
+      let seenToolNames: string[] = []
+      let done!: () => void
+      const donePromise = new Promise<void>((resolve) => {
+        done = resolve
+      })
+      const runner = new ChannelAgentRunner(
+        dbHandle,
+        access,
+        attachments,
+        members,
+        () => ({
+          async chat(_msgs, schemas) {
+            seenToolNames = ((schemas ?? []) as Array<{ function: { name: string } }>)
+              .map((s) => s.function.name)
+              .sort()
+            return { content: 'done', toolCalls: [] }
+          },
+        }),
+        {
+          insertMessage: (input) => {
+            done()
+            return {
+              id: `msg-${agentId}`,
+              channelId: input.channelId,
+              seq: 1,
+              senderType: input.senderType,
+              senderId: input.senderId,
+              senderName: agentId,
+              text: input.text,
+              mentions: [],
+              replyToId: input.replyToId ?? '',
+              traceId: input.traceId ?? '',
+              ephemeralTo: input.ephemeralTo ?? '',
+              createdAt: Date.now(),
+            }
+          },
+          updateApprovalMessageStatus: () => {},
+        },
+      )
+      runner.enqueueAgentRun({
+        channelId: 'ch-pol',
+        workspaceId: 'ws-1',
+        agentId,
+        invokerId: 'local',
+        originMessageId: 'm1',
+        senderName: 'User',
+        text: 'hello',
+        hopCount: 0,
+        visitedAgents: new Set(),
+      })
+      await donePromise
+      runner.dispose()
+      return seenToolNames
+    }
+
+    // 1. minimal mode keeps minimal + core extraTools, strips store extraTools
+    const minTools = await runAndCaptureTools('agent-min')
+    assert.deepEqual(minTools, ['bash', 'core_extra'])
+
+    // 2. file mode exposes only FILE_TOOL_NAMES and clears extraTools
+    const fileTools = await runAndCaptureTools('agent-file')
+    assert.deepEqual(fileTools, ['db_list'])
+
+    // 3. omitted session agentMode falls back to global ChatConfig defaults (and still strips store tools in minimal)
+    const inheritedMin = await runAndCaptureTools('agent-inherit')
+    assert.deepEqual(inheritedMin, ['bash', 'core_extra'])
+
+    globalDefault = { agentMode: 'file', extraTools: ['core_extra'] }
+    const inheritedFile = await runAndCaptureTools('agent-inherit')
+    assert.deepEqual(inheritedFile, ['db_list'])
+  } finally {
+    dbHandle.dispose()
+    process.chdir(prevCwd)
+    await rm(base, { recursive: true, force: true })
+  }
+})
+
+test('ChannelService.dispose tears down wireApprovals listeners and ctx.inject fiber', async () => {
+  const ctx = new Context()
+  let notifySubscribers = 0
+  let decideSubscribers = 0
+
+  ctx.provide('approvals' as never)
+  ctx.set('approvals' as never, {
+    onNotify: () => {
+      notifySubscribers += 1
+      return () => {
+        notifySubscribers -= 1
+      }
+    },
+    onDecide: () => {
+      decideSubscribers += 1
+      return () => {
+        decideSubscribers -= 1
+      }
+    },
+  } as never)
+
+  const svc = new ChannelService(ctx, () => ({
+    chat: async () => ({ content: '', toolCalls: [] }),
+  }))
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(notifySubscribers, 1)
+  assert.equal(decideSubscribers, 1)
+
+  svc.dispose()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(notifySubscribers, 0, 'onNotify listener must be unsubscribed on ChannelService.dispose')
+  assert.equal(decideSubscribers, 0, 'onDecide listener must be unsubscribed on ChannelService.dispose')
+})
+
+test('serializeToolDetailBounded bounds huge strings, arrays, objects, and circular references without full serialization', () => {
+  const hugePayload: Record<string, unknown> = {
+    bigText: 'A'.repeat(2_000_000),
+    manyItems: Array.from({ length: 50_000 }, (_, i) => `item-${i}`),
+    binary: new Uint8Array(1024),
+  }
+  hugePayload.self = hugePayload
+
+  const serialized = serializeToolDetailBounded(hugePayload)
+  assert.ok(serialized.length <= MAX_TOOL_DETAIL_CHARS + 120)
+  assert.ok(serialized.includes('bigText'))
 })
