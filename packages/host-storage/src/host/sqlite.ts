@@ -14,6 +14,7 @@ export {
   getSqliteObserver,
   wrapPreparedStmtCache,
   unwrapSqliteHandle,
+  isPostgresHandle,
   openPooledSqlite,
   sharedSqlitePoolStats,
   sharedSqliteStmtCacheStats,

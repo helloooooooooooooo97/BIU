@@ -1,21 +1,167 @@
+import { createHash } from 'node:crypto'
+import { basename, resolve } from 'node:path'
 import type { SqlDriverPort } from '@biu/host-runtime/ports'
 
-/**
- * Idempotent PostgreSQL DDL mirroring BIU's core relational schema.
- * Uses native PostgreSQL types (`BIGINT`, `BIGSERIAL`, `DOUBLE PRECISION`, `TEXT`, `JSONB`).
- */
-export const PG_SCHEMA_DDL = `
-CREATE SCHEMA IF NOT EXISTS events;
+export function quotePgIdentifier(ident: string): string {
+  return `"${String(ident).replace(/"/g, '""')}"`
+}
 
-CREATE TABLE IF NOT EXISTS events.events (
+export function isPostgresDatabaseUrl(url: string | undefined): boolean {
+  const trimmed = String(url ?? '').trim()
+  return /^postgres(?:ql)?:\/\//i.test(trimmed)
+}
+
+/**
+ * Resolves the active PostgreSQL connection string from `BIU_DATABASE_URL` (or fallback `DATABASE_URL`
+ * when `BIU_DATABASE_URL` is unset), or returns `''` when operating in SQLite mode.
+ */
+export function resolvePostgresDatabaseUrl(env: NodeJS.ProcessEnv = process.env): string {
+  const raw = env.BIU_DATABASE_URL !== undefined ? env.BIU_DATABASE_URL : env.DATABASE_URL
+  const trimmed = String(raw ?? '').trim()
+  return isPostgresDatabaseUrl(trimmed) ? trimmed : ''
+}
+
+/**
+ * Converts a workspace directory/ID segment into a deterministic, collision-free,
+ * max-50-byte lowercase PostgreSQL schema base (`ws_<safe_id>`).
+ * Preserves pure lowercase `[a-z0-9_]` IDs <= 40 chars directly and hashes mixed-case
+ * (`wsA` vs `wsa`), hyphenated, dotted, or long IDs so case-folding never collides.
+ */
+export function pgWorkspaceSchemaName(workspaceDirOrId: string): string {
+  const trimmed = String(workspaceDirOrId ?? '').trim()
+  if (!trimmed) throw new Error('workspaceId is required for PostgreSQL workspace schema')
+  if (/^[a-z0-9_]{1,40}$/.test(trimmed)) {
+    return trimmed.startsWith('ws_') ? trimmed : `ws_${trimmed}`
+  }
+  const slug =
+    trimmed
+      .toLowerCase()
+      .replace(/[^a-z0-9_]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 28) || 's'
+  const hash = createHash('sha256').update(trimmed).digest('hex').slice(0, 10)
+  return `ws_${slug}_${hash}`
+}
+
+export function pgWorkspaceEventsSchemaName(workspaceDirOrId: string): string {
+  return `${pgWorkspaceSchemaName(workspaceDirOrId)}_events`
+}
+
+export interface PgResolvedSchemas {
+  mainSchema: string
+  eventsSchema: string
+  isEventsOnly: boolean
+  isWorkspaceShard: boolean
+  workspaceDirName: string
+}
+
+/**
+ * Maps a BIU SQLite target path (`<dataDir>/biu.sqlite`, `<dataDir>/events.sqlite`,
+ * `<dataDir>/workspaces/<ws>/biu.sqlite`, `<dataDir>/workspaces/<ws>/events.sqlite`)
+ * to dedicated PostgreSQL schemas (`public`, `events`, `ws_<safe_id>`, `ws_<safe_id>_events`).
+ */
+export function resolvePgSchemasForSqlitePath(dbPath: string): PgResolvedSchemas {
+  const raw = String(dbPath ?? '').trim()
+  if (!raw || raw === ':memory:') {
+    return {
+      mainSchema: 'public',
+      eventsSchema: 'events',
+      isEventsOnly: false,
+      isWorkspaceShard: false,
+      workspaceDirName: '',
+    }
+  }
+  const normalized = resolve(raw).replace(/\\/g, '/')
+  const file = basename(normalized).toLowerCase()
+  const isEventsFile = file === 'events.sqlite' || file.endsWith('.events.sqlite')
+
+  const wsMatch = /\/workspaces\/([^/]+)\/[^/]+$/.exec(normalized)
+  if (wsMatch && wsMatch[1]) {
+    const wsDir = wsMatch[1]
+    const wsSchema = pgWorkspaceSchemaName(wsDir)
+    const wsEventsSchema = `${wsSchema}_events`
+    if (isEventsFile) {
+      return {
+        mainSchema: wsEventsSchema,
+        eventsSchema: wsEventsSchema,
+        isEventsOnly: true,
+        isWorkspaceShard: true,
+        workspaceDirName: wsDir,
+      }
+    }
+    return {
+      mainSchema: wsSchema,
+      eventsSchema: wsEventsSchema,
+      isEventsOnly: false,
+      isWorkspaceShard: true,
+      workspaceDirName: wsDir,
+    }
+  }
+
+  if (isEventsFile) {
+    return {
+      mainSchema: 'events',
+      eventsSchema: 'events',
+      isEventsOnly: true,
+      isWorkspaceShard: false,
+      workspaceDirName: '',
+    }
+  }
+
+  return {
+    mainSchema: 'public',
+    eventsSchema: 'events',
+    isEventsOnly: false,
+    isWorkspaceShard: false,
+    workspaceDirName: '',
+  }
+}
+
+export function buildPgEventsSchemaDdl(eventsSchema = 'events'): string {
+  const qSchema = eventsSchema === 'events' ? 'events' : quotePgIdentifier(eventsSchema)
+  return `
+CREATE SCHEMA IF NOT EXISTS ${qSchema};
+
+CREATE TABLE IF NOT EXISTS ${qSchema}.biu_schema_meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ${qSchema}.workspace_shard_meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ${qSchema}.events (
   session_id TEXT NOT NULL,
   seq BIGINT NOT NULL,
   ts BIGINT NOT NULL,
   type TEXT NOT NULL,
-  event_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  event_json TEXT NOT NULL DEFAULT '{}',
   PRIMARY KEY (session_id, seq)
 );
-CREATE INDEX IF NOT EXISTS events_session_seq ON events.events(session_id, seq);
+CREATE INDEX IF NOT EXISTS events_session_seq ON ${qSchema}.events(session_id, seq);
+CREATE INDEX IF NOT EXISTS events_session_ts ON ${qSchema}.events(session_id, ts);
+CREATE INDEX IF NOT EXISTS events_type_session_ts ON ${qSchema}.events(type, session_id, ts DESC);
+`.trim()
+}
+
+/**
+ * Unqualified core & workspace tables DDL (executed under `SET search_path TO <targetSchema>`).
+ * Note: `*_json` columns use `TEXT` so BIU stores that expect UTF-8 JSON strings (`JSON.parse`,
+ * `.trim()`, `strpos`/`instr`, `LIKE`, empty string defaults `''`) work with 100% byte-for-byte
+ * fidelity while `json_extract` casts via `NULLIF(col, '')::jsonb`.
+ */
+export const PG_CORE_TABLES_DDL = `
+CREATE TABLE IF NOT EXISTS biu_schema_meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS workspace_shard_meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS accounts (
   id TEXT PRIMARY KEY,
@@ -25,7 +171,7 @@ CREATE TABLE IF NOT EXISTS accounts (
   created_at BIGINT NOT NULL,
   email TEXT,
   active_workspace_id TEXT NOT NULL DEFAULT '',
-  must_change_password INTEGER NOT NULL DEFAULT 0,
+  must_change_password BIGINT NOT NULL DEFAULT 0,
   password_recall TEXT NOT NULL DEFAULT '',
   avatar TEXT NOT NULL DEFAULT ''
 );
@@ -63,8 +209,8 @@ CREATE TABLE IF NOT EXISTS workspace_invites (
   view_id TEXT NOT NULL DEFAULT '',
   resource_role TEXT NOT NULL DEFAULT 'viewer',
   expires_at BIGINT NOT NULL,
-  max_uses INTEGER NOT NULL DEFAULT 1,
-  use_count INTEGER NOT NULL DEFAULT 0,
+  max_uses BIGINT NOT NULL DEFAULT 1,
+  use_count BIGINT NOT NULL DEFAULT 0,
   created_by TEXT NOT NULL,
   created_at BIGINT NOT NULL,
   revoked_at BIGINT
@@ -113,7 +259,7 @@ CREATE TABLE IF NOT EXISTS mcp_audit_log (
   account_id TEXT NOT NULL,
   workspace_id TEXT NOT NULL,
   tool_name TEXT NOT NULL,
-  success INTEGER NOT NULL,
+  success BIGINT NOT NULL,
   created_at BIGINT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS mcp_audit_workspace ON mcp_audit_log(workspace_id, created_at);
@@ -179,9 +325,9 @@ CREATE TABLE IF NOT EXISTS resource_activations (
   scope_kind TEXT NOT NULL,
   account_id TEXT NOT NULL DEFAULT '',
   agent_id TEXT NOT NULL DEFAULT '',
-  enabled INTEGER NOT NULL DEFAULT 0,
+  enabled BIGINT NOT NULL DEFAULT 0,
   target_mode TEXT NOT NULL DEFAULT 'all',
-  agent_ids_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+  agent_ids_json TEXT NOT NULL DEFAULT '[]',
   updated_by TEXT NOT NULL DEFAULT '',
   updated_at BIGINT NOT NULL,
   PRIMARY KEY (workspace_id, resource_kind, resource_id, scope_kind, account_id, agent_id)
@@ -195,7 +341,7 @@ CREATE INDEX IF NOT EXISTS resource_activations_account
 
 CREATE TABLE IF NOT EXISTS workspace_permission_policies (
   workspace_id TEXT PRIMARY KEY,
-  policy_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  policy_json TEXT NOT NULL DEFAULT '{}',
   updated_at BIGINT NOT NULL
 );
 
@@ -210,7 +356,7 @@ CREATE TABLE IF NOT EXISTS workspace_activity_log (
   record_id TEXT NOT NULL DEFAULT '',
   record_title TEXT NOT NULL DEFAULT '',
   detail TEXT NOT NULL DEFAULT '',
-  count INTEGER NOT NULL DEFAULT 1,
+  count BIGINT NOT NULL DEFAULT 1,
   created_at BIGINT NOT NULL,
   updated_at BIGINT NOT NULL
 );
@@ -250,7 +396,7 @@ CREATE TABLE IF NOT EXISTS cloud_connections (
   remote_email TEXT NOT NULL DEFAULT '',
   token TEXT NOT NULL,
   connected_at BIGINT NOT NULL,
-  active INTEGER NOT NULL DEFAULT 0,
+  active BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY (local_account_id, origin, remote_account_id)
 );
 CREATE INDEX IF NOT EXISTS cloud_connections_active ON cloud_connections(local_account_id, active);
@@ -261,16 +407,27 @@ CREATE TABLE IF NOT EXISTS workspace_place (
 );
 CREATE INDEX IF NOT EXISTS workspace_place_place ON workspace_place(place);
 
+CREATE TABLE IF NOT EXISTS record_place (
+  collection TEXT NOT NULL,
+  record_id TEXT NOT NULL,
+  place TEXT NOT NULL,
+  PRIMARY KEY (collection, record_id)
+);
+
 CREATE TABLE IF NOT EXISTS agents (
   id TEXT PRIMARY KEY,
-  version INTEGER NOT NULL,
-  project_json JSONB,
-  event_count INTEGER NOT NULL DEFAULT 0,
+  version BIGINT NOT NULL,
+  project_json TEXT,
+  event_count BIGINT NOT NULL DEFAULT 0,
   title TEXT NOT NULL DEFAULT '',
   updated_at BIGINT NOT NULL DEFAULT 0,
-  mascot_json JSONB,
-  config_json JSONB
+  mascot_json TEXT,
+  config_json TEXT,
+  last_message_at BIGINT NOT NULL DEFAULT 0,
+  first_event_at BIGINT NOT NULL DEFAULT 0
 );
+CREATE INDEX IF NOT EXISTS agents_updated_at ON agents(updated_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS agents_last_message_at ON agents(last_message_at DESC, updated_at DESC);
 
 CREATE TABLE IF NOT EXISTS session_execution_leases (
   session_id TEXT PRIMARY KEY,
@@ -286,7 +443,7 @@ CREATE TABLE IF NOT EXISTS pages (
   id TEXT PRIMARY KEY,
   title TEXT NOT NULL,
   parent_id TEXT,
-  depends_on_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+  depends_on_json TEXT NOT NULL DEFAULT '[]',
   emoji TEXT NOT NULL DEFAULT '',
   created_at BIGINT NOT NULL,
   updated_at BIGINT NOT NULL
@@ -295,6 +452,7 @@ CREATE INDEX IF NOT EXISTS pages_updated_at ON pages(updated_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS pages_created_at ON pages(created_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS pages_title ON pages(lower(title), id);
 CREATE INDEX IF NOT EXISTS pages_parent_id ON pages(parent_id);
+CREATE INDEX IF NOT EXISTS pages_parent_updated ON pages(parent_id, updated_at DESC, id DESC);
 
 CREATE TABLE IF NOT EXISTS tasks (
   id TEXT PRIMARY KEY,
@@ -308,21 +466,21 @@ CREATE TABLE IF NOT EXISTS tasks (
   sort DOUBLE PRECISION NOT NULL DEFAULT 0,
   created_at BIGINT NOT NULL,
   updated_at BIGINT NOT NULL,
-  creator_json JSONB,
-  assignee_json JSONB,
+  creator_json TEXT,
+  assignee_json TEXT,
   assigned_at BIGINT,
-  reports_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+  reports_json TEXT NOT NULL DEFAULT '[]',
   start_at BIGINT,
   project TEXT NOT NULL DEFAULT '',
-  tags_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+  tags_json TEXT NOT NULL DEFAULT '[]',
   parent_id TEXT DEFAULT '',
-  depends_on JSONB NOT NULL DEFAULT '[]'::jsonb,
-  depth INTEGER NOT NULL DEFAULT 0,
-  trigger_json JSONB NOT NULL DEFAULT '{}'::jsonb,
-  report_interval_sec INTEGER NOT NULL DEFAULT 60,
+  depends_on TEXT NOT NULL DEFAULT '[]',
+  depth BIGINT NOT NULL DEFAULT 0,
+  trigger_json TEXT NOT NULL DEFAULT '{}',
+  report_interval_sec BIGINT NOT NULL DEFAULT 60,
   last_report_prompt_at BIGINT,
-  report_prompt_count INTEGER NOT NULL DEFAULT 0,
-  tag_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  report_prompt_count BIGINT NOT NULL DEFAULT 0,
+  tag_json TEXT NOT NULL DEFAULT '{}',
   emoji TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS tasks_status_sort ON tasks(status, sort, updated_at DESC);
@@ -330,7 +488,7 @@ CREATE INDEX IF NOT EXISTS tasks_status_sort ON tasks(status, sort, updated_at D
 CREATE TABLE IF NOT EXISTS tags (
   id TEXT PRIMARY KEY,
   label TEXT NOT NULL,
-  fields_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+  fields_json TEXT NOT NULL DEFAULT '[]',
   created_at BIGINT NOT NULL DEFAULT 0,
   updated_at BIGINT NOT NULL
 );
@@ -349,7 +507,7 @@ CREATE INDEX IF NOT EXISTS tag_stamps_record ON tag_stamps(collection, record_id
 CREATE TABLE IF NOT EXISTS tag_record_values (
   collection TEXT NOT NULL,
   record_id TEXT NOT NULL,
-  tag_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  tag_json TEXT NOT NULL DEFAULT '{}',
   PRIMARY KEY (collection, record_id)
 );
 
@@ -364,47 +522,90 @@ CREATE TABLE IF NOT EXISTS tag_attr_index (
 );
 CREATE INDEX IF NOT EXISTS tag_attr_text ON tag_attr_index(collection, pack_id, field_key, val_text, record_id);
 CREATE INDEX IF NOT EXISTS tag_attr_num ON tag_attr_index(collection, pack_id, field_key, val_num, record_id);
+CREATE INDEX IF NOT EXISTS tag_attr_pack_field_val ON tag_attr_index(pack_id, field_key, val_text);
 CREATE INDEX IF NOT EXISTS tag_attr_index_record ON tag_attr_index(collection, record_id);
+
+CREATE TABLE IF NOT EXISTS tag_group_fields (
+  collection TEXT NOT NULL,
+  field TEXT NOT NULL,
+  signature TEXT NOT NULL,
+  PRIMARY KEY (collection, field)
+);
+
+CREATE TABLE IF NOT EXISTS tag_group_values (
+  collection TEXT NOT NULL,
+  field TEXT NOT NULL,
+  record_id TEXT NOT NULL,
+  value TEXT NOT NULL,
+  PRIMARY KEY (collection, field, record_id, value)
+);
+CREATE INDEX IF NOT EXISTS tag_group_lookup ON tag_group_values(collection, field, value, record_id);
 
 CREATE TABLE IF NOT EXISTS record_meta (
   collection TEXT NOT NULL,
   record_id TEXT NOT NULL,
   emoji TEXT,
-  tags_json JSONB,
-  created_by_json JSONB,
-  updated_by_json JSONB,
+  tags_json TEXT,
+  created_by_json TEXT,
+  updated_by_json TEXT,
   deleted_at BIGINT,
   PRIMARY KEY (collection, record_id)
 );
 CREATE INDEX IF NOT EXISTS record_meta_deleted ON record_meta(collection, deleted_at);
 CREATE INDEX IF NOT EXISTS record_meta_deleted_at ON record_meta(deleted_at DESC) WHERE deleted_at > 0;
+CREATE INDEX IF NOT EXISTS record_meta_deleted_cover ON record_meta(collection, deleted_at, record_id);
+CREATE INDEX IF NOT EXISTS record_meta_deleted_lookup ON record_meta(collection, record_id) WHERE deleted_at IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS editor_content (
   collection TEXT NOT NULL,
   record_id TEXT NOT NULL,
   body TEXT NOT NULL DEFAULT '',
   updated_at BIGINT NOT NULL,
-  version INTEGER NOT NULL DEFAULT 1,
+  version BIGINT NOT NULL DEFAULT 1,
   format TEXT NOT NULL DEFAULT 'markdown',
   doc_json TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (collection, record_id)
 );
 CREATE INDEX IF NOT EXISTS editor_content_record ON editor_content(collection, record_id);
+CREATE INDEX IF NOT EXISTS editor_content_col_updated ON editor_content(collection, updated_at);
+
+CREATE TABLE IF NOT EXISTS editor_yjs_snapshots (
+  collection TEXT NOT NULL,
+  record_id TEXT NOT NULL,
+  snapshot_blob BYTEA NOT NULL,
+  head_seq BIGINT NOT NULL DEFAULT 0,
+  compacted_seq BIGINT NOT NULL DEFAULT 0,
+  projected_seq BIGINT NOT NULL DEFAULT 0,
+  updated_at BIGINT NOT NULL,
+  PRIMARY KEY (collection, record_id),
+  CHECK (compacted_seq >= 0 AND compacted_seq <= head_seq),
+  CHECK (projected_seq >= 0 AND projected_seq <= head_seq)
+);
+
+CREATE TABLE IF NOT EXISTS editor_yjs_updates (
+  collection TEXT NOT NULL,
+  record_id TEXT NOT NULL,
+  doc_seq BIGINT NOT NULL,
+  origin TEXT NOT NULL DEFAULT '',
+  update_blob BYTEA NOT NULL,
+  created_at BIGINT NOT NULL,
+  PRIMARY KEY (collection, record_id, doc_seq)
+);
 
 CREATE TABLE IF NOT EXISTS editor_blocks (
   collection TEXT NOT NULL,
   record_id TEXT NOT NULL,
   block_id TEXT NOT NULL,
   parent_id TEXT NOT NULL DEFAULT '',
-  rank INTEGER NOT NULL,
+  rank BIGINT NOT NULL,
   type TEXT NOT NULL,
   kind TEXT NOT NULL DEFAULT '',
   plugin TEXT NOT NULL DEFAULT '',
-  attrs_json JSONB NOT NULL DEFAULT '{}'::jsonb,
-  content_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+  attrs_json TEXT NOT NULL DEFAULT '{}',
+  content_json TEXT NOT NULL DEFAULT '[]',
   text_plain TEXT NOT NULL DEFAULT '',
   markdown TEXT NOT NULL DEFAULT '',
-  version INTEGER NOT NULL DEFAULT 1,
+  version BIGINT NOT NULL DEFAULT 1,
   updated_at BIGINT NOT NULL,
   PRIMARY KEY (collection, record_id, block_id)
 );
@@ -413,6 +614,7 @@ CREATE INDEX IF NOT EXISTS editor_blocks_kind ON editor_blocks(collection, kind,
 
 CREATE TABLE IF NOT EXISTS editor_comments (
   id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL DEFAULT '',
   title TEXT NOT NULL DEFAULT '',
   body TEXT NOT NULL DEFAULT '',
   target_path TEXT NOT NULL,
@@ -426,11 +628,12 @@ CREATE TABLE IF NOT EXISTS editor_comments (
 );
 CREATE INDEX IF NOT EXISTS editor_comments_target ON editor_comments(target_path, created_at);
 CREATE INDEX IF NOT EXISTS editor_comments_thread ON editor_comments(thread_id, created_at);
+CREATE INDEX IF NOT EXISTS editor_comments_ws_target ON editor_comments(workspace_id, target_path, created_at);
 
 CREATE TABLE IF NOT EXISTS page_revisions (
   id BIGSERIAL PRIMARY KEY,
   record_id TEXT NOT NULL,
-  version INTEGER NOT NULL,
+  version BIGINT NOT NULL,
   op TEXT NOT NULL DEFAULT 'fields',
   actor_kind TEXT NOT NULL DEFAULT 'user',
   actor_id TEXT NOT NULL DEFAULT '',
@@ -438,11 +641,13 @@ CREATE TABLE IF NOT EXISTS page_revisions (
   session_id TEXT NOT NULL DEFAULT '',
   title TEXT NOT NULL DEFAULT '',
   body TEXT NOT NULL DEFAULT '',
+  body_encoding TEXT NOT NULL DEFAULT 'full',
   doc_json TEXT NOT NULL DEFAULT '',
-  fields_json JSONB NOT NULL DEFAULT '{}'::jsonb,
-  changes_json JSONB NOT NULL DEFAULT '[]'::jsonb,
-  added_lines INTEGER NOT NULL DEFAULT 0,
-  removed_lines INTEGER NOT NULL DEFAULT 0,
+  doc_encoding TEXT NOT NULL DEFAULT 'full',
+  fields_json TEXT NOT NULL DEFAULT '{}',
+  changes_json TEXT NOT NULL DEFAULT '[]',
+  added_lines BIGINT NOT NULL DEFAULT 0,
+  removed_lines BIGINT NOT NULL DEFAULT 0,
   summary TEXT NOT NULL DEFAULT '',
   created_at BIGINT NOT NULL,
   updated_at BIGINT NOT NULL
@@ -458,12 +663,13 @@ CREATE TABLE IF NOT EXISTS page_block_index (
   plugin TEXT NOT NULL DEFAULT '',
   title TEXT NOT NULL,
   page_title TEXT NOT NULL DEFAULT '',
-  data_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  data_json TEXT NOT NULL DEFAULT '{}',
   page_created_at BIGINT NOT NULL DEFAULT 0,
   page_updated_at BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY (collection, page_id, block_id)
 );
 CREATE INDEX IF NOT EXISTS page_block_index_page ON page_block_index(collection, page_id);
+CREATE INDEX IF NOT EXISTS page_block_index_updated ON page_block_index(page_updated_at DESC, collection, page_id, block_id);
 
 CREATE TABLE IF NOT EXISTS page_block_cover (
   collection TEXT NOT NULL,
@@ -471,6 +677,7 @@ CREATE TABLE IF NOT EXISTS page_block_cover (
   page_updated_at BIGINT NOT NULL,
   PRIMARY KEY (collection, page_id)
 );
+CREATE INDEX IF NOT EXISTS page_block_cover_updated ON page_block_cover(page_updated_at);
 
 CREATE TABLE IF NOT EXISTS page_block_index_meta (
   key TEXT PRIMARY KEY,
@@ -542,14 +749,14 @@ CREATE TABLE IF NOT EXISTS shares (
   rule_id TEXT NOT NULL DEFAULT '',
   password_salt TEXT NOT NULL DEFAULT '',
   password_hash TEXT NOT NULL DEFAULT '',
-  share_plugins INTEGER NOT NULL DEFAULT 0,
-  allow_copy INTEGER NOT NULL DEFAULT 1,
+  share_plugins BIGINT NOT NULL DEFAULT 0,
+  allow_copy BIGINT NOT NULL DEFAULT 1,
   workspace_id TEXT NOT NULL DEFAULT '',
   created_by TEXT NOT NULL DEFAULT '',
   created_at BIGINT NOT NULL,
   updated_at BIGINT NOT NULL
 );
-CREATE UNIQUE INDEX IF NOT EXISTS shares_target ON shares(kind, collection, view_id, record_id, rule_id);
+CREATE UNIQUE INDEX IF NOT EXISTS shares_target ON shares(workspace_id, kind, collection, view_id, record_id, rule_id);
 CREATE INDEX IF NOT EXISTS shares_record_lookup ON shares(kind, collection, record_id, updated_at DESC);
 CREATE INDEX IF NOT EXISTS shares_workspace_creator ON shares(workspace_id, created_by);
 
@@ -557,18 +764,18 @@ CREATE TABLE IF NOT EXISTS saved_views (
   workspace_id TEXT NOT NULL DEFAULT '',
   collection TEXT NOT NULL,
   view_id TEXT NOT NULL,
-  payload_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  payload_json TEXT NOT NULL DEFAULT '{}',
   updated_at BIGINT NOT NULL,
-  revision INTEGER NOT NULL DEFAULT 1,
+  revision BIGINT NOT NULL DEFAULT 1,
   PRIMARY KEY (workspace_id, collection, view_id)
 );
 
 CREATE TABLE IF NOT EXISTS record_views (
   collection TEXT NOT NULL,
   record_id TEXT NOT NULL,
-  views_json JSONB NOT NULL DEFAULT '[]'::jsonb,
-  prop_views_json JSONB NOT NULL DEFAULT '[]'::jsonb,
-  layouts_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+  views_json TEXT NOT NULL DEFAULT '[]',
+  prop_views_json TEXT NOT NULL DEFAULT '[]',
+  layouts_json TEXT NOT NULL DEFAULT '[]',
   PRIMARY KEY (collection, record_id)
 );
 
@@ -580,7 +787,7 @@ CREATE TABLE IF NOT EXISTS channels (
   name TEXT NOT NULL,
   topic TEXT NOT NULL DEFAULT '',
   access_mode TEXT NOT NULL DEFAULT 'private',
-  config_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  config_json TEXT NOT NULL DEFAULT '{}',
   created_by TEXT NOT NULL DEFAULT '',
   created_at BIGINT NOT NULL,
   updated_at BIGINT NOT NULL
@@ -595,8 +802,8 @@ CREATE TABLE IF NOT EXISTS channel_members (
   role TEXT NOT NULL DEFAULT 'member',
   context_mode TEXT NOT NULL DEFAULT 'summary',
   last_read_seq BIGINT NOT NULL DEFAULT 0,
-  muted INTEGER NOT NULL DEFAULT 0,
-  pinned INTEGER NOT NULL DEFAULT 0,
+  muted BIGINT NOT NULL DEFAULT 0,
+  pinned BIGINT NOT NULL DEFAULT 0,
   hidden_at BIGINT NOT NULL DEFAULT 0,
   added_by TEXT NOT NULL DEFAULT '',
   added_at BIGINT NOT NULL,
@@ -613,11 +820,11 @@ CREATE TABLE IF NOT EXISTS channel_messages (
   reply_to_id TEXT NOT NULL DEFAULT '',
   thread_root_id TEXT NOT NULL DEFAULT '',
   text TEXT NOT NULL DEFAULT '',
-  mentions_json JSONB NOT NULL DEFAULT '[]'::jsonb,
-  attachments_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+  mentions_json TEXT NOT NULL DEFAULT '[]',
+  attachments_json TEXT NOT NULL DEFAULT '[]',
   trace_id TEXT NOT NULL DEFAULT '',
   ephemeral_to TEXT NOT NULL DEFAULT '',
-  meta_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  meta_json TEXT NOT NULL DEFAULT '{}',
   pinned_at BIGINT NOT NULL DEFAULT 0,
   pinned_by TEXT NOT NULL DEFAULT '',
   edited_at BIGINT NOT NULL DEFAULT 0,
@@ -627,6 +834,7 @@ CREATE TABLE IF NOT EXISTS channel_messages (
 CREATE UNIQUE INDEX IF NOT EXISTS channel_messages_channel_seq ON channel_messages(channel_id, seq);
 CREATE INDEX IF NOT EXISTS channel_messages_ephemeral ON channel_messages(channel_id, ephemeral_to, seq);
 CREATE INDEX IF NOT EXISTS channel_messages_thread ON channel_messages(channel_id, thread_root_id, seq);
+CREATE INDEX IF NOT EXISTS idx_channel_messages_ch_created ON channel_messages(channel_id, created_at DESC, seq DESC);
 
 CREATE TABLE IF NOT EXISTS channel_message_reactions (
   channel_id TEXT NOT NULL,
@@ -666,7 +874,7 @@ CREATE TABLE IF NOT EXISTS channel_agent_runs (
   origin_message_id TEXT NOT NULL DEFAULT '',
   reply_message_id TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'queued',
-  events_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+  events_json TEXT NOT NULL DEFAULT '[]',
   error TEXT NOT NULL DEFAULT '',
   created_at BIGINT NOT NULL,
   finished_at BIGINT NOT NULL DEFAULT 0
@@ -679,7 +887,7 @@ CREATE TABLE IF NOT EXISTS channel_webhooks (
   workspace_id TEXT NOT NULL DEFAULT '',
   name TEXT NOT NULL,
   token TEXT NOT NULL UNIQUE,
-  enabled INTEGER NOT NULL DEFAULT 1,
+  enabled BIGINT NOT NULL DEFAULT 1,
   auto_trigger_agent_id TEXT NOT NULL DEFAULT '',
   created_by TEXT NOT NULL DEFAULT '',
   last_used_at BIGINT NOT NULL DEFAULT 0,
@@ -720,10 +928,10 @@ CREATE TABLE IF NOT EXISTS notices (
   account_id TEXT NOT NULL DEFAULT '',
   workspace_id TEXT NOT NULL DEFAULT '',
   source_key TEXT NOT NULL DEFAULT '',
-  read INTEGER NOT NULL DEFAULT 0,
+  read BIGINT NOT NULL DEFAULT 0,
   created_at BIGINT NOT NULL,
   updated_at BIGINT NOT NULL,
-  payload_json JSONB NOT NULL DEFAULT '{}'::jsonb
+  payload_json TEXT NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS idx_notices_account_created ON notices(account_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_notices_source ON notices(source_key, workspace_id);
@@ -735,7 +943,7 @@ CREATE TABLE IF NOT EXISTS content_turns (
   workspace_id TEXT NOT NULL DEFAULT '',
   target_path TEXT NOT NULL DEFAULT '',
   created_at BIGINT NOT NULL,
-  payload_json JSONB NOT NULL DEFAULT '{}'::jsonb
+  payload_json TEXT NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS idx_content_turns_session ON content_turns(session_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_content_turns_path ON content_turns(target_path, created_at DESC);
@@ -745,7 +953,7 @@ CREATE TABLE IF NOT EXISTS content_mentions (
   source_id TEXT NOT NULL,
   target_kind TEXT NOT NULL,
   target_id TEXT NOT NULL,
-  occurrence INTEGER NOT NULL DEFAULT 0,
+  occurrence BIGINT NOT NULL DEFAULT 0,
   block_id TEXT NOT NULL DEFAULT '',
   snippet TEXT NOT NULL DEFAULT '',
   updated_at BIGINT NOT NULL DEFAULT 0,
@@ -772,7 +980,7 @@ CREATE INDEX IF NOT EXISTS plugin_assignments_plugin
 CREATE TABLE IF NOT EXISTS plugin_workspace_config (
   workspace_id TEXT NOT NULL,
   plugin_id TEXT NOT NULL,
-  config_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  config_json TEXT NOT NULL DEFAULT '{}',
   updated_by TEXT NOT NULL,
   updated_at BIGINT NOT NULL,
   PRIMARY KEY (workspace_id, plugin_id)
@@ -782,7 +990,7 @@ CREATE TABLE IF NOT EXISTS plugin_account_config (
   workspace_id TEXT NOT NULL,
   plugin_id TEXT NOT NULL,
   account_id TEXT NOT NULL,
-  config_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  config_json TEXT NOT NULL DEFAULT '{}',
   updated_at BIGINT NOT NULL,
   PRIMARY KEY (workspace_id, plugin_id, account_id)
 );
@@ -795,8 +1003,8 @@ CREATE TABLE IF NOT EXISTS plugin_user_installs (
   plugin_id TEXT NOT NULL,
   version_hash TEXT NOT NULL,
   version_label TEXT NOT NULL DEFAULT '',
-  manifest_json JSONB NOT NULL DEFAULT '{}'::jsonb,
-  enabled INTEGER NOT NULL DEFAULT 1,
+  manifest_json TEXT NOT NULL DEFAULT '{}',
+  enabled BIGINT NOT NULL DEFAULT 1,
   installed_at BIGINT NOT NULL,
   updated_at BIGINT NOT NULL,
   PRIMARY KEY (workspace_id, account_id, plugin_id)
@@ -821,10 +1029,10 @@ CREATE TABLE IF NOT EXISTS plugin_public_submissions (
   submitter_name TEXT NOT NULL DEFAULT '',
   note TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'pending',
-  promote_builtin INTEGER NOT NULL DEFAULT 0,
+  promote_builtin BIGINT NOT NULL DEFAULT 0,
   reviewed_by TEXT NOT NULL DEFAULT '',
   review_note TEXT NOT NULL DEFAULT '',
-  manifest_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  manifest_json TEXT NOT NULL DEFAULT '{}',
   created_at BIGINT NOT NULL,
   reviewed_at BIGINT NOT NULL DEFAULT 0
 );
@@ -839,7 +1047,7 @@ CREATE TABLE IF NOT EXISTS plugin_public_releases (
   version_label TEXT NOT NULL DEFAULT '',
   author_account_id TEXT NOT NULL DEFAULT '',
   author_name TEXT NOT NULL DEFAULT '',
-  manifest_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  manifest_json TEXT NOT NULL DEFAULT '{}',
   approved_by TEXT NOT NULL DEFAULT '',
   approved_at BIGINT NOT NULL,
   PRIMARY KEY (plugin_id, version_hash)
@@ -847,6 +1055,11 @@ CREATE TABLE IF NOT EXISTS plugin_public_releases (
 CREATE INDEX IF NOT EXISTS plugin_public_releases_plugin
   ON plugin_public_releases(plugin_id, approved_at DESC);
 `.trim()
+
+/**
+ * Idempotent PostgreSQL DDL mirroring BIU's complete relational schema (`public` + `events`).
+ */
+export const PG_SCHEMA_DDL = `${buildPgEventsSchemaDdl('events')}\n\n${PG_CORE_TABLES_DDL}`.trim()
 
 /**
  * Ensures BIU's PostgreSQL schema and indexes exist idempotently.
