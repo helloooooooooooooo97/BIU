@@ -2,10 +2,12 @@ import { useEffect, useState } from 'react'
 import {
   ArrowDownTrayIcon,
   ArrowPathIcon,
+  ArrowTopRightOnSquareIcon,
   CpuChipIcon,
   ExclamationTriangleIcon,
 } from '@heroicons/react/16/solid'
 import { useT } from '@biu/public-i18n/react'
+import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
 import { readStorageString, writeStorageString } from '@biu/web-client/client-storage'
 import { flushPerfRum } from '@biu/web-client/perf-rum'
 import {
@@ -15,11 +17,13 @@ import {
   resetDiagnosticsMetrics,
 } from './api.ts'
 import { DiagnosticsCachesHeapTab } from './caches-heap-tab.tsx'
+import { DiagnosticsE2eTracesTab } from './e2e-traces-tab.tsx'
 import { DIAGNOSTICS_I18N_NS, ensureDiagnosticsLocales } from './locales/index.ts'
 import { DiagnosticsLogsErrorsTab } from './logs-errors-tab.tsx'
 import { DiagnosticsOverviewTab } from './overview-tab.tsx'
 import { DiagnosticsSlowSqlTab } from './slow-sql-tab.tsx'
 import { DiagnosticsSlowTracesTab } from './slow-traces-tab.tsx'
+import { readLiveBrowserRouteTraces } from './span-utils.ts'
 import { DiagnosticsStallsTenantsTab } from './stalls-tenants-tab.tsx'
 import { ensureDiagnosticsStyle } from './styles.ts'
 import {
@@ -30,6 +34,24 @@ import {
   type DiagnosticsSnapshot,
   type DiagnosticsTab,
   type DiagnosticsWindow,
+  type OpenObservabilityTabDetail,
+} from './types.ts'
+
+export type {
+  ClientRouteFetchItem,
+  ClientRouteTraceSample,
+  DiagnosticsClientErrorItem,
+  DiagnosticsHealth,
+  DiagnosticsRefreshInterval,
+  DiagnosticsServerLogItem,
+  DiagnosticsSnapshot,
+  DiagnosticsTab,
+  DiagnosticsTraceItem,
+  DiagnosticsTraceLookupPayload,
+  DiagnosticsTraceSpan,
+  DiagnosticsWindow,
+  OpenObservabilityTabDetail,
+  TraceSpanKind,
 } from './types.ts'
 
 ensureDiagnosticsLocales()
@@ -39,6 +61,26 @@ const STORAGE_REFRESH_KEY = 'biu.diagnostics.refreshMs'
 
 const WINDOW_OPTIONS: DiagnosticsWindow[] = ['5m', '15m', '60m']
 const REFRESH_VALUES: DiagnosticsRefreshInterval[] = [0, 2000, 5000]
+
+let pendingObservabilityTarget: {
+  detail: OpenObservabilityTabDetail
+  expiresAt: number
+} | null = null
+
+export function stashPendingObservabilityTarget(detail: OpenObservabilityTabDetail | undefined): void {
+  if (!detail) return
+  pendingObservabilityTarget = {
+    detail,
+    expiresAt: Date.now() + 10_000,
+  }
+}
+
+function consumePendingObservabilityTarget(): OpenObservabilityTabDetail | null {
+  const cur = pendingObservabilityTarget
+  pendingObservabilityTarget = null
+  if (!cur || cur.expiresAt < Date.now()) return null
+  return cur.detail
+}
 
 function readInitialWindow(): DiagnosticsWindow {
   const saved = readStorageString(STORAGE_WINDOW_KEY)
@@ -62,12 +104,48 @@ function flushRumSafely(): void {
   }
 }
 
-export function ShellSettingsDiagnostics() {
+function computeE2eTabCount(snapshot: DiagnosticsSnapshot | null, liveRoutesCount: number): number | undefined {
+  if (!snapshot) return undefined
+  let serverRouteCount = 0
+  if (Array.isArray(snapshot.routeTraces)) {
+    serverRouteCount = snapshot.routeTraces.length
+  } else if (Array.isArray(snapshot.rum?.routeTraces)) {
+    serverRouteCount = snapshot.rum.routeTraces.length
+  }
+  const routeTotal = serverRouteCount > 0 ? serverRouteCount : liveRoutesCount
+  const recentTotal = Array.isArray(snapshot.recentTraces) ? snapshot.recentTraces.length : 0
+  const maxTotal = Math.max(routeTotal, recentTotal)
+  return maxTotal > 0 ? maxTotal : undefined
+}
+
+export interface ObservabilityWorkbenchTabProps {
+  paneId?: string
+  active?: boolean
+  initialTab?: DiagnosticsTab
+  initialTraceId?: string
+  initialNavId?: string
+  mode?: 'workbench' | 'settings'
+  onOpenInWorkbench?: (target?: { tab?: DiagnosticsTab; traceId?: string; navId?: string }) => void
+}
+
+export function ObservabilityWorkbenchTab({
+  paneId,
+  active = true,
+  initialTab,
+  initialTraceId,
+  initialNavId,
+  mode = 'workbench',
+  onOpenInWorkbench,
+}: ObservabilityWorkbenchTabProps) {
   const t = useT(DIAGNOSTICS_I18N_NS)
+  const isWorkbench = mode === 'workbench'
+  const isActive = isWorkbench ? active !== false : true
+
   const [windowSize, setWindowSize] = useState<DiagnosticsWindow>(readInitialWindow)
   const [refreshMs, setRefreshMs] = useState<DiagnosticsRefreshInterval>(readInitialRefresh)
-  const [activeTab, setActiveTab] = useState<DiagnosticsTab>('overview')
-  const [pendingTraceId, setPendingTraceId] = useState('')
+  const [activeTab, setActiveTab] = useState<DiagnosticsTab>(() => initialTab ?? (isWorkbench ? 'e2e-traces' : 'overview'))
+  const [pendingTraceId, setPendingTraceId] = useState(() => initialTraceId?.trim() ?? '')
+  const [pendingNavId, setPendingNavId] = useState(() => initialNavId?.trim() ?? '')
   const [refreshTick, setRefreshTick] = useState(0)
 
   const [snapshot, setSnapshot] = useState<DiagnosticsSnapshot | null>(null)
@@ -81,15 +159,50 @@ export function ShellSettingsDiagnostics() {
   useEffect(() => {
     ensureDiagnosticsStyle()
     flushRumSafely()
-  }, [])
+    if (!isWorkbench) return
+    const stashed = consumePendingObservabilityTarget()
+    if (stashed) {
+      if (stashed.tab) setActiveTab(stashed.tab)
+      else if (stashed.navId || stashed.traceId) setActiveTab('e2e-traces')
+      if (stashed.traceId) setPendingTraceId(stashed.traceId.trim())
+      if (stashed.navId) setPendingNavId(stashed.navId.trim())
+    }
+  }, [isWorkbench])
 
   useEffect(() => {
-    let active = true
+    if (initialTab) setActiveTab(initialTab)
+  }, [initialTab])
+
+  useEffect(() => {
+    if (initialTraceId?.trim()) setPendingTraceId(initialTraceId.trim())
+  }, [initialTraceId])
+
+  useEffect(() => {
+    if (initialNavId?.trim()) setPendingNavId(initialNavId.trim())
+  }, [initialNavId])
+
+  useEffect(() => {
+    if (!isWorkbench) return
+    return onAppEvent('biu:open-observability-tab', (detail) => {
+      consumePendingObservabilityTarget()
+      if (!detail) return
+      if (detail.tab) {
+        setActiveTab(detail.tab)
+      } else if (detail.navId || detail.traceId) {
+        setActiveTab('e2e-traces')
+      }
+      if (detail.traceId !== undefined) setPendingTraceId(detail.traceId.trim())
+      if (detail.navId !== undefined) setPendingNavId(detail.navId.trim())
+    })
+  }, [isWorkbench])
+
+  useEffect(() => {
+    let live = true
     const controller = new AbortController()
     setRefreshing(true)
 
     void fetchDiagnosticsSnapshot(windowSize, controller.signal).then((res) => {
-      if (!active) return
+      if (!live) return
       if (res.ok) {
         setSnapshot(res.data)
         setError('')
@@ -103,18 +216,18 @@ export function ShellSettingsDiagnostics() {
     })
 
     return () => {
-      active = false
+      live = false
       controller.abort()
     }
   }, [windowSize, refreshTick])
 
   useEffect(() => {
-    if (refreshMs <= 0 || forbidden) return
+    if (!isActive || refreshMs <= 0 || forbidden) return
     const timer = setInterval(() => {
       setRefreshTick((n) => n + 1)
     }, refreshMs)
     return () => clearInterval(timer)
-  }, [refreshMs, forbidden])
+  }, [isActive, refreshMs, forbidden])
 
   const handleSelectWindow = (next: DiagnosticsWindow) => {
     setWindowSize(next)
@@ -184,6 +297,26 @@ export function ShellSettingsDiagnostics() {
     setActiveTab('slow-traces')
   }
 
+  const handleViewRouteE2e = (target: { navId?: string; traceId?: string }) => {
+    const nav = target.navId?.trim() ?? ''
+    const tr = target.traceId?.trim() ?? ''
+    if (!nav && !tr) return
+    setPendingNavId(nav)
+    setPendingTraceId(tr)
+    setActiveTab('e2e-traces')
+  }
+
+  const handleOpenInWorkbench = () => {
+    const target: OpenObservabilityTabDetail = {
+      tab: activeTab,
+      ...(pendingTraceId ? { traceId: pendingTraceId } : {}),
+      ...(pendingNavId ? { navId: pendingNavId } : {}),
+    }
+    stashPendingObservabilityTarget(target)
+    emitAppEvent('biu:open-observability-tab', target)
+    onOpenInWorkbench?.(target)
+  }
+
   const healthTone = snapshot ? HEALTH_TONES[snapshot.health] : null
   const healthLabel = snapshot ? t(`health.${snapshot.health}`) : ''
   const isProfiling = busyAction === 'cpu' || Boolean(snapshot?.profiler.cpuProfiling)
@@ -194,7 +327,11 @@ export function ShellSettingsDiagnostics() {
   const logsErrorsCount = snapshot
     ? (snapshot.recentLogs?.length ?? 0) + (snapshot.clientErrors?.length ?? 0)
     : undefined
+  const liveRoutesCount = readLiveBrowserRouteTraces().length
+  const e2eCount = computeE2eTabCount(snapshot, liveRoutesCount)
+
   const tabs: Array<{ key: DiagnosticsTab; label: string; count?: number }> = [
+    { key: 'e2e-traces', label: t('tab.e2eTraces'), count: e2eCount },
     { key: 'overview', label: t('tab.overview') },
     { key: 'slow-sql', label: t('tab.slowSql'), count: snapshot?.sqlite.topSlowSql.length },
     { key: 'slow-traces', label: t('tab.slowTraces'), count: snapshot?.slowTraces.length },
@@ -204,12 +341,20 @@ export function ShellSettingsDiagnostics() {
   ]
 
   return (
-    <div className="biu-diag-root" data-settings-diagnostics="">
+    <div
+      className={`biu-diag-root${isWorkbench ? ' is-workbench' : ''}`}
+      data-settings-diagnostics={isWorkbench ? undefined : ''}
+      data-observability-workbench={isWorkbench ? '' : undefined}
+      data-pane-id={paneId}
+      data-active={isWorkbench ? String(isActive) : undefined}
+    >
       <div className="biu-diag-head">
         <div className="biu-diag-head-top">
           <div>
             <div className="biu-diag-title-row">
-              <h3 className="settings-account-title">{t('header.title')}</h3>
+              <h3 className="settings-account-title">
+                {isWorkbench ? t('header.workbenchTitle') : t('header.title')}
+              </h3>
               {healthTone ? (
                 <span
                   className={`biu-diag-health is-${healthTone}`}
@@ -227,11 +372,22 @@ export function ShellSettingsDiagnostics() {
               ) : null}
             </div>
             <p className="settings-account-lead">
-              {t('header.lead')}
+              {isWorkbench ? t('header.workbenchLead') : t('header.lead')}
             </p>
           </div>
 
           <div className="biu-diag-controls">
+            {!isWorkbench ? (
+              <button
+                type="button"
+                className="biu-diag-btn is-primary"
+                data-testid="diag-open-workbench-tab-btn"
+                onClick={handleOpenInWorkbench}
+              >
+                <ArrowTopRightOnSquareIcon aria-hidden />
+                {t('action.openInTab')}
+              </button>
+            ) : null}
             <button
               type="button"
               className="biu-diag-btn"
@@ -387,7 +543,10 @@ export function ShellSettingsDiagnostics() {
                 data-testid={`diag-tab-btn-${tab.key}`}
                 className={`biu-diag-tab${activeTab === tab.key ? ' is-active' : ''}`}
                 onClick={() => {
-                  if (tab.key !== 'slow-traces') setPendingTraceId('')
+                  if (tab.key !== 'slow-traces' && tab.key !== 'e2e-traces') {
+                    setPendingTraceId('')
+                    setPendingNavId('')
+                  }
                   setActiveTab(tab.key)
                 }}
               >
@@ -399,22 +558,51 @@ export function ShellSettingsDiagnostics() {
             ))}
           </div>
 
-          {activeTab === 'overview' ? <DiagnosticsOverviewTab snapshot={snapshot} /> : null}
+          {activeTab === 'e2e-traces' ? (
+            <DiagnosticsE2eTracesTab
+              snapshot={snapshot}
+              initialNavId={pendingNavId}
+              initialTraceId={pendingTraceId}
+              onInitialTargetConsumed={() => {
+                setPendingNavId('')
+                setPendingTraceId('')
+              }}
+              onInspectSlowTrace={handleLookupTrace}
+            />
+          ) : null}
+          {activeTab === 'overview' ? (
+            <DiagnosticsOverviewTab
+              snapshot={snapshot}
+              onLookupTrace={handleLookupTrace}
+              onViewRouteE2e={handleViewRouteE2e}
+            />
+          ) : null}
           {activeTab === 'slow-sql' ? <DiagnosticsSlowSqlTab snapshot={snapshot} /> : null}
           {activeTab === 'slow-traces' ? (
             <DiagnosticsSlowTracesTab
               snapshot={snapshot}
               initialTraceId={pendingTraceId}
               onInitialTraceConsumed={() => setPendingTraceId('')}
+              onViewRouteE2e={handleViewRouteE2e}
             />
           ) : null}
           {activeTab === 'stalls-tenants' ? <DiagnosticsStallsTenantsTab snapshot={snapshot} /> : null}
           {activeTab === 'caches-heap' ? <DiagnosticsCachesHeapTab snapshot={snapshot} /> : null}
           {activeTab === 'logs-errors' ? (
-            <DiagnosticsLogsErrorsTab snapshot={snapshot} onLookupTrace={handleLookupTrace} />
+            <DiagnosticsLogsErrorsTab
+              snapshot={snapshot}
+              onLookupTrace={handleLookupTrace}
+              onViewRouteE2e={handleViewRouteE2e}
+            />
           ) : null}
         </>
       ) : null}
     </div>
   )
+}
+
+export function ShellSettingsDiagnostics(
+  props: Omit<ObservabilityWorkbenchTabProps, 'mode'> = {},
+) {
+  return <ObservabilityWorkbenchTab {...props} mode="settings" />
 }

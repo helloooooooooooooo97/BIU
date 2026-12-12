@@ -3,7 +3,13 @@ import { apiFetch } from '@biu/web-client/api-client'
 import { buildContractPath, callApiResult } from '@biu/web-client/typed-api'
 import { DIAGNOSTICS_CONTRACTS } from '@biu/types/api-contracts'
 import { DIAGNOSTICS_I18N_NS, ensureDiagnosticsLocales } from './locales/index.ts'
-import type { DiagnosticsSnapshot, DiagnosticsTraceItem, DiagnosticsWindow } from './types.ts'
+import type {
+  ClientRouteTraceSample,
+  DiagnosticsSnapshot,
+  DiagnosticsTraceItem,
+  DiagnosticsTraceLookupPayload,
+  DiagnosticsWindow,
+} from './types.ts'
 
 ensureDiagnosticsLocales()
 
@@ -80,7 +86,9 @@ export async function fetchDiagnosticsSnapshot(
   }
 }
 
-export async function fetchTraceById(traceId: string): Promise<DiagnosticsApiResult<DiagnosticsTraceItem>> {
+export async function fetchTraceById(
+  traceId: string,
+): Promise<DiagnosticsApiResult<DiagnosticsTraceLookupPayload>> {
   const cleanId = traceId.trim()
   if (!cleanId) {
     return { ok: false, status: 400, forbidden: false, error: t('api.traceIdRequired', undefined, { ns: DIAGNOSTICS_I18N_NS }) }
@@ -99,8 +107,14 @@ export async function fetchTraceById(traceId: string): Promise<DiagnosticsApiRes
           : t('api.traceQueryFailed', { status: res.status }, { ns: DIAGNOSTICS_I18N_NS })
       return { ok: false, status: res.status, forbidden, notFound, error: pickErrorMessage(res.body, fallback) }
     }
-    const trace = res.data.trace as DiagnosticsTraceItem | null | undefined
-    if (!trace) {
+    const raw = res.data as Record<string, unknown>
+    const trace = (raw.trace as DiagnosticsTraceItem | null | undefined) ?? null
+    const relatedTraces = Array.isArray(raw.relatedTraces) ? (raw.relatedTraces as DiagnosticsTraceItem[]) : []
+    const routeTrace =
+      raw.routeTrace && typeof raw.routeTrace === 'object'
+        ? (raw.routeTrace as ClientRouteTraceSample)
+        : undefined
+    if (!trace && !routeTrace && relatedTraces.length === 0) {
       return {
         ok: false,
         status: 404,
@@ -109,7 +123,14 @@ export async function fetchTraceById(traceId: string): Promise<DiagnosticsApiRes
         error: t('api.traceNotFound', { traceId: cleanId }, { ns: DIAGNOSTICS_I18N_NS }),
       }
     }
-    return { ok: true, data: trace }
+    return {
+      ok: true,
+      data: {
+        trace,
+        relatedTraces,
+        ...(routeTrace ? { routeTrace } : {}),
+      },
+    }
   } catch (err) {
     return {
       ok: false,
