@@ -28,6 +28,55 @@ export interface DiagnosticsTraceSpan {
   meta?: Record<string, string | number | boolean>
 }
 
+export interface SqlExplainStep {
+  id: number
+  parent: number
+  detail: string
+  isFullScan: boolean
+  usesIndex: boolean
+  usesTempBTree: boolean
+}
+
+export interface SqlExplainResult {
+  normalizedSql: string
+  preparedSql: string
+  steps: SqlExplainStep[]
+  summary: {
+    hasFullScan: boolean
+    hasTempBTree: boolean
+    indexCount: number
+  }
+}
+
+export interface V8CpuProfileCallFrame {
+  functionName: string
+  scriptId?: string | number
+  url?: string
+  lineNumber?: number
+  columnNumber?: number
+}
+
+export interface V8CpuProfileNode {
+  id: number
+  callFrame: V8CpuProfileCallFrame
+  hitCount?: number
+  children?: number[]
+}
+
+export interface V8CpuProfile {
+  nodes: V8CpuProfileNode[]
+  startTime: number
+  endTime: number
+  samples?: number[]
+  timeDeltas?: number[]
+}
+
+export interface CapturedCpuProfileBundle {
+  filename: string
+  profile: V8CpuProfile | null
+  rawText: string
+}
+
 export interface ClientRouteFetchItem {
   traceId?: string
   method: string

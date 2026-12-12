@@ -4,11 +4,14 @@ import { buildContractPath, callApiResult } from '@biu/web-client/typed-api'
 import { DIAGNOSTICS_CONTRACTS } from '@biu/types/api-contracts'
 import { DIAGNOSTICS_I18N_NS, ensureDiagnosticsLocales } from './locales/index.ts'
 import type {
+  CapturedCpuProfileBundle,
   ClientRouteTraceSample,
   DiagnosticsSnapshot,
   DiagnosticsTraceItem,
   DiagnosticsTraceLookupPayload,
   DiagnosticsWindow,
+  SqlExplainResult,
+  V8CpuProfile,
 } from './types.ts'
 
 ensureDiagnosticsLocales()
@@ -166,7 +169,33 @@ export async function exportDiagnosticsBundle(): Promise<DiagnosticsApiResult<{ 
   }
 }
 
-export async function captureCpuProfile(durationSec = 10): Promise<DiagnosticsApiResult<{ filename: string }>> {
+export function downloadCpuProfileText(rawText: string, filename: string): void {
+  const blob = new Blob([rawText], { type: 'application/json' })
+  triggerBlobDownload(blob, filename)
+}
+
+function tryParseCpuProfile(rawText: string): V8CpuProfile | null {
+  try {
+    const parsed = JSON.parse(rawText) as Partial<V8CpuProfile> | null
+    if (parsed && typeof parsed === 'object' && Array.isArray(parsed.nodes)) {
+      return {
+        nodes: parsed.nodes,
+        startTime: typeof parsed.startTime === 'number' ? parsed.startTime : 0,
+        endTime: typeof parsed.endTime === 'number' ? parsed.endTime : 0,
+        ...(Array.isArray(parsed.samples) ? { samples: parsed.samples } : {}),
+        ...(Array.isArray(parsed.timeDeltas) ? { timeDeltas: parsed.timeDeltas } : {}),
+      }
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+export async function captureCpuProfile(
+  durationSec = 10,
+  opts?: { download?: boolean },
+): Promise<DiagnosticsApiResult<CapturedCpuProfileBundle>> {
   try {
     const res = await apiFetch(buildContractPath(DIAGNOSTICS_CONTRACTS.captureCpuProfile.path), {
       method: DIAGNOSTICS_CONTRACTS.captureCpuProfile.method,
@@ -185,8 +214,43 @@ export async function captureCpuProfile(durationSec = 10): Promise<DiagnosticsAp
     const fallback = `biu-cpu-profile-${Date.now()}.cpuprofile`
     const filename = parseContentDispositionFilename(res.headers.get('content-disposition'), fallback)
     const blob = await res.blob()
-    triggerBlobDownload(blob, filename)
-    return { ok: true, data: { filename } }
+    const rawText = typeof blob.text === 'function' ? await blob.text() : ''
+    const profile = rawText ? tryParseCpuProfile(rawText) : null
+    if (opts?.download !== false) {
+      triggerBlobDownload(blob, filename)
+    }
+    return { ok: true, data: { filename, profile, rawText } }
+  } catch (err) {
+    return {
+      ok: false,
+      status: 0,
+      forbidden: false,
+      error: err instanceof Error ? err.message : String(err),
+    }
+  }
+}
+
+export async function explainSqlQuery(
+  sql: string,
+  workspaceId?: string,
+): Promise<DiagnosticsApiResult<SqlExplainResult>> {
+  const clean = sql.trim()
+  if (!clean) {
+    return { ok: false, status: 400, forbidden: false, error: 'SQL is required' }
+  }
+  try {
+    const res = await apiFetch('/api/ops/sql/explain', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sql: clean, ...(workspaceId ? { workspaceId } : {}) }),
+    })
+    if (!res.ok) {
+      const forbidden = res.status === 401 || res.status === 403
+      const msg = await readErrorMessage(res, `HTTP ${res.status}`)
+      return { ok: false, status: res.status, forbidden, error: msg }
+    }
+    const data = (await res.json()) as SqlExplainResult
+    return { ok: true, data }
   } catch (err) {
     return {
       ok: false,
