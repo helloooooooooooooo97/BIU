@@ -6,12 +6,14 @@ import { Context } from 'cordis'
 import { loadAndRegisterHostPlugins } from './boot-plugins.ts'
 import {
   attachHostLoggerExporter,
+  formatHostDeploymentSummary,
   formatHostLogLine,
   installUncaughtExceptionMonitor,
   installUnhandledRejectionGuard,
   resolveDrainDelayMs,
   resolveHostLogLevel,
   shouldAdoptPackedUserData,
+  summarizeHostDeployment,
 } from './index.ts'
 
 test('production boot prints a BIU mark and clickable Local URL', () => {
@@ -353,4 +355,30 @@ test('installUncaughtExceptionMonitor logs non-invasively to Cordis logger and o
     assert.equal(listeners.size, 0)
     disposeLog()
   }
+})
+
+test('summarizeHostDeployment and formatHostDeploymentSummary report active topology and drivers', () => {
+  const ctx = new Context()
+  ctx.provide('sqlDriver' as never)
+  ctx.provide('realtime' as never)
+  ctx.provide('blob' as never)
+  ctx.provide('agentDispatch' as never)
+  ctx.set('sqlDriver' as never, { dialect: 'postgres', isDistributed: true } as never)
+  ctx.set('realtime' as never, { driver: 'redis', isDistributed: true } as never)
+  ctx.set('blob' as never, { driver: 's3' } as never)
+  ctx.set('agentDispatch' as never, { driver: 'redis', isDistributed: true } as never)
+
+  const summary = summarizeHostDeployment(ctx, 'cloud-api')
+  assert.deepEqual(summary, {
+    profile: 'cloud-api',
+    topology: 'cloud-split',
+    sql: 'postgres',
+    realtime: 'redis',
+    blob: 's3',
+    agentDispatch: 'redis',
+  })
+  assert.equal(
+    formatHostDeploymentSummary(ctx, 'cloud-api'),
+    'topology=cloud-split profile=cloud-api sql=postgres realtime=redis blob=s3 dispatch=redis',
+  )
 })

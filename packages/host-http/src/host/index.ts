@@ -4,18 +4,20 @@ import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { Service, type Context } from 'cordis'
 import type { WebSocket } from 'ws'
-import { hostPort, hostSharePort } from '@biu/host-runtime/env'
+import { hostPort, hostSharePort, resolveDatabaseUrl } from '@biu/host-runtime/env'
 import { HUB_CHANGE, type Method, type RouteHandler, type RouteOptions } from '@biu/types/http'
 import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
-import { getRuntimePolicy } from '@biu/host-runtime/runtime'
+import { getRuntimePolicy, resolveDeploymentTopology, type DeploymentTopology, type HostProfile } from '@biu/host-runtime/runtime'
 import {
   getAccountPort,
+  getAgentDispatchPort,
   getBlobPort,
   getCloudBridgePort,
   getObservabilityPort,
   getRealtimePort,
   getSqlDriverPort,
   type ObservabilityPort,
+  type RealtimeBusPort,
   type SqlDialect,
   type SqlHealthResult,
 } from '@biu/host-runtime/ports'
@@ -117,6 +119,60 @@ async function probeSqlReadiness(
           ok: false,
           dialect,
           latencyMs: Math.round(performance.now() - started),
+          error: err instanceof Error ? err.message : String(err),
+        })),
+      timeoutPromise,
+    ])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
+export interface RealtimeHealthResult {
+  driver: string
+  ok: boolean
+  error?: string
+}
+
+export interface DeploymentHealthMatrix {
+  profile: HostProfile
+  topology: DeploymentTopology
+  dialect: SqlDialect
+  sql: SqlHealthResult
+  realtime: RealtimeHealthResult
+  blob: { driver: string }
+  agentDispatch: { driver: string }
+}
+
+async function probeRealtimeReadiness(
+  realtime: RealtimeBusPort | undefined,
+  timeoutMs = READYZ_SQL_TIMEOUT_MS,
+): Promise<RealtimeHealthResult> {
+  if (!realtime) {
+    return { driver: 'none', ok: true }
+  }
+  if (!realtime.isDistributed) {
+    return { driver: realtime.driver, ok: true }
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const timeoutPromise = new Promise<RealtimeHealthResult>((resolve) => {
+      timer = setTimeout(() => {
+        resolve({
+          driver: realtime.driver,
+          ok: false,
+          error: `realtime healthCheck timed out after ${timeoutMs}ms`,
+        })
+      }, timeoutMs)
+      timer.unref?.()
+    })
+    return await Promise.race([
+      Promise.resolve()
+        .then(() => realtime.getEphemeral('__healthz__'))
+        .then((): RealtimeHealthResult => ({ driver: realtime.driver, ok: true }))
+        .catch((err: unknown): RealtimeHealthResult => ({
+          driver: realtime.driver,
+          ok: false,
           error: err instanceof Error ? err.message : String(err),
         })),
       timeoutPromise,
@@ -404,12 +460,67 @@ export class HttpService extends Service {
     })
   }
 
+  private async collectDeploymentHealth(opts?: { skipProbes?: boolean }): Promise<{
+    matrix: DeploymentHealthMatrix
+    hasSqlDriver: boolean
+  }> {
+    const profile = getRuntimePolicy().profile
+    const sqlDriver = getSqlDriverPort(this.ctx)
+    const realtime = getRealtimePort(this.ctx)
+    const blob = getBlobPort(this.ctx)
+    const agentDispatch = getAgentDispatchPort(this.ctx)
+    const hasSqlDriver = Boolean(sqlDriver && typeof sqlDriver.healthCheck === 'function')
+    const inferredDialect: SqlDialect =
+      sqlDriver?.dialect ?? (/^postgres(?:ql)?:\/\//i.test(resolveDatabaseUrl()) ? 'postgres' : 'sqlite')
+
+    const [sql, realtimeCheck] = opts?.skipProbes
+      ? [
+          { ok: true, dialect: inferredDialect, latencyMs: 0 } satisfies SqlHealthResult,
+          { driver: realtime?.driver ?? 'none', ok: true } satisfies RealtimeHealthResult,
+        ]
+      : await Promise.all([
+          hasSqlDriver
+            ? probeSqlReadiness(sqlDriver!, READYZ_SQL_TIMEOUT_MS)
+            : Promise.resolve<SqlHealthResult>({ ok: true, dialect: inferredDialect, latencyMs: 0 }),
+          probeRealtimeReadiness(realtime, READYZ_SQL_TIMEOUT_MS),
+        ])
+
+    const topology = resolveDeploymentTopology({
+      profile,
+      sqlDialect: sql.dialect,
+      sqlDistributed: sqlDriver?.isDistributed,
+      realtimeDistributed: realtime?.isDistributed,
+      blobDriver: blob?.driver,
+      agentDispatchDistributed: agentDispatch?.isDistributed,
+    })
+
+    return {
+      hasSqlDriver,
+      matrix: {
+        profile,
+        topology,
+        dialect: sql.dialect,
+        sql,
+        realtime: realtimeCheck,
+        blob: { driver: blob?.driver ?? 'none' },
+        agentDispatch: { driver: agentDispatch?.driver ?? 'none' },
+      },
+    }
+  }
+
   private registerBuiltinRoutes() {
     this.route(
       'GET',
       '/healthz',
-      (route) => {
-        route.send(200, { ok: true, draining: this.draining })
+      async (route) => {
+        const { matrix } = await this.collectDeploymentHealth()
+        const ok = Boolean(matrix.sql.ok && matrix.realtime.ok)
+        route.res.setHeader('cache-control', 'no-store')
+        route.send(ok ? 200 : 503, {
+          ok,
+          draining: this.draining,
+          ...matrix,
+        })
       },
       { scope: 'public' },
     )
@@ -461,22 +572,25 @@ export class HttpService extends Service {
       '/readyz',
       async (route) => {
         const baseReady = this.ready && !this.draining
+        route.res.setHeader('cache-control', 'no-store')
         if (!baseReady) {
-          route.send(503, { ok: false, ready: false, draining: this.draining })
+          const { matrix } = await this.collectDeploymentHealth({ skipProbes: true })
+          route.send(503, {
+            ok: false,
+            ready: false,
+            draining: this.draining,
+            ...matrix,
+          })
           return
         }
-        const sqlDriver = getSqlDriverPort(this.ctx)
-        if (!sqlDriver || typeof sqlDriver.healthCheck !== 'function') {
-          route.send(200, { ok: true, ready: true, draining: this.draining })
-          return
-        }
-        const sqlCheck = await probeSqlReadiness(sqlDriver, READYZ_SQL_TIMEOUT_MS)
-        const isReady = Boolean(sqlCheck.ok) && this.ready && !this.draining
+        const { matrix, hasSqlDriver } = await this.collectDeploymentHealth()
+        const isReady = Boolean(matrix.sql.ok && matrix.realtime.ok) && this.ready && !this.draining
         route.send(isReady ? 200 : 503, {
           ok: isReady,
           ready: isReady,
           draining: this.draining,
-          checks: { sql: sqlCheck },
+          ...matrix,
+          ...(hasSqlDriver ? { checks: { sql: matrix.sql } } : {}),
         })
       },
       { scope: 'public' },

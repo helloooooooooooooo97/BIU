@@ -5,6 +5,8 @@ import { runWithRequestWorkspace } from './data-paths.ts'
 import {
   assertSandboxDriverAllowed,
   getRuntimePolicy,
+  isContainerSandboxEnabled,
+  resolveDeploymentTopology,
   resolveScopedWorkspaceId,
 } from './runtime.ts'
 
@@ -12,6 +14,7 @@ const savedEnv = {
   BIU_ONLINE: process.env.BIU_ONLINE,
   BIU_PROFILE: process.env.BIU_PROFILE,
   BIU_ALLOW_UNSAFE_SANDBOX: process.env.BIU_ALLOW_UNSAFE_SANDBOX,
+  BIU_CONTAINER_SANDBOX: process.env.BIU_CONTAINER_SANDBOX,
 }
 
 afterEach(() => {
@@ -21,6 +24,8 @@ afterEach(() => {
   else process.env.BIU_PROFILE = savedEnv.BIU_PROFILE
   if (savedEnv.BIU_ALLOW_UNSAFE_SANDBOX === undefined) delete process.env.BIU_ALLOW_UNSAFE_SANDBOX
   else process.env.BIU_ALLOW_UNSAFE_SANDBOX = savedEnv.BIU_ALLOW_UNSAFE_SANDBOX
+  if (savedEnv.BIU_CONTAINER_SANDBOX === undefined) delete process.env.BIU_CONTAINER_SANDBOX
+  else process.env.BIU_CONTAINER_SANDBOX = savedEnv.BIU_CONTAINER_SANDBOX
 })
 
 test('getRuntimePolicy derives consistent host capabilities for cloud and desktop modes', () => {
@@ -149,9 +154,98 @@ test('assertSandboxDriverAllowed fails closed in cloud mode unless explicitly ov
   assert.doesNotThrow(() => assertSandboxDriverAllowed('sandbox-exec', cloud))
 
   delete process.env.BIU_ALLOW_UNSAFE_SANDBOX
+  delete process.env.BIU_CONTAINER_SANDBOX
   assert.throws(() => assertSandboxDriverAllowed('env-only', cloud), /requires an OS-level sandbox/)
+  assert.throws(() => assertSandboxDriverAllowed('container', cloud), /requires an OS-level sandbox/)
   assert.throws(() => assertSandboxDriverAllowed('none', cloud), /requires an OS-level sandbox/)
+
+  // Container sandbox mode permits secret-sanitized 'container' and 'env-only' drivers, but never unsanitized 'none'
+  assert.equal(isContainerSandboxEnabled({ BIU_CONTAINER_SANDBOX: '1' }), true)
+  assert.equal(isContainerSandboxEnabled({ BIU_CONTAINER_SANDBOX: 'true' }), true)
+  assert.equal(isContainerSandboxEnabled({}), false)
+  assert.doesNotThrow(() =>
+    assertSandboxDriverAllowed('container', cloud, { BIU_CONTAINER_SANDBOX: '1' }),
+  )
+  assert.doesNotThrow(() =>
+    assertSandboxDriverAllowed('env-only', cloud, { BIU_CONTAINER_SANDBOX: '1' }),
+  )
+  assert.throws(
+    () => assertSandboxDriverAllowed('none', cloud, { BIU_CONTAINER_SANDBOX: '1' }),
+    /requires an OS-level sandbox/,
+  )
 
   process.env.BIU_ALLOW_UNSAFE_SANDBOX = '1'
   assert.doesNotThrow(() => assertSandboxDriverAllowed('env-only', cloud))
+})
+
+test('resolveDeploymentTopology classifies desktop, standalone, cloud-monolith, and cloud-split modes', () => {
+  // 1. Desktop
+  assert.equal(resolveDeploymentTopology({ env: { BIU_ONLINE: '0' } }), 'desktop')
+  assert.equal(resolveDeploymentTopology({ env: { BIU_PROFILE: 'desktop', BIU_ONLINE: '1' } }), 'desktop')
+
+  // 2. Standalone (single-container cloud with embedded SQLite + local CAS + in-memory bus)
+  assert.equal(
+    resolveDeploymentTopology({ env: { BIU_ONLINE: '1', BIU_PROFILE: 'cloud-api' } }),
+    'standalone',
+  )
+  assert.equal(
+    resolveDeploymentTopology({ env: { BIU_ONLINE: '1', BIU_PROFILE: 'all' } }),
+    'standalone',
+  )
+
+  // 3. Cloud-monolith (single service backed by PostgreSQL, with or without Redis/S3)
+  assert.equal(
+    resolveDeploymentTopology({
+      env: { BIU_ONLINE: '1', BIU_PROFILE: 'cloud-api', BIU_DATABASE_URL: 'postgres://biu:pw@pg:5432/biu' },
+    }),
+    'cloud-monolith',
+  )
+  assert.equal(
+    resolveDeploymentTopology({
+      env: {
+        BIU_ONLINE: '1',
+        BIU_PROFILE: 'cloud-api',
+        BIU_DATABASE_URL: 'postgres://biu:pw@pg:5432/biu',
+        BIU_REDIS_URL: 'redis://redis:6379',
+        BIU_AGENT_LOCAL_FALLBACK: '1',
+      },
+    }),
+    'cloud-monolith',
+  )
+  assert.equal(
+    resolveDeploymentTopology({
+      env: {
+        BIU_ONLINE: '1',
+        BIU_PROFILE: 'cloud-api',
+        BIU_DATABASE_URL: 'postgres://biu:pw@pg:5432/biu',
+        BIU_REDIS_URL: 'redis://redis:6379',
+        BIU_DEPLOYMENT_MODE: 'monolith',
+      },
+    }),
+    'cloud-monolith',
+  )
+
+  // 4. Cloud-split (horizontal cloud-api + headless cloud-worker sharing PG + Redis)
+  assert.equal(
+    resolveDeploymentTopology({
+      env: {
+        BIU_ONLINE: '1',
+        BIU_PROFILE: 'cloud-api',
+        BIU_DATABASE_URL: 'postgres://biu:pw@pg:5432/biu',
+        BIU_REDIS_URL: 'redis://redis:6379',
+      },
+    }),
+    'cloud-split',
+  )
+  assert.equal(
+    resolveDeploymentTopology({
+      env: {
+        BIU_ONLINE: '1',
+        BIU_PROFILE: 'cloud-worker',
+        BIU_DATABASE_URL: 'postgres://biu:pw@pg:5432/biu',
+        BIU_REDIS_URL: 'redis://redis:6379',
+      },
+    }),
+    'cloud-split',
+  )
 })

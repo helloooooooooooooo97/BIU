@@ -518,9 +518,9 @@ test('D6(b): SandboxService.resolveCwd rejects symlink cwd escaping tenant works
   process.env.BIU_HOME = tempHome
   process.env.BIU_SANDBOX_DRIVER = 'env-only'
   process.env.BIU_ALLOW_UNSAFE_SANDBOX = '1'
+  const ctx = new Context()
   try {
     const { symlinkSync, mkdirSync } = await import('node:fs')
-    const ctx = new Context()
     await ctx.plugin(tools)
     await ctx.plugin(sessionStore, { driver: 'memory' })
     await ctx.plugin(sessions)
@@ -549,6 +549,7 @@ test('D6(b): SandboxService.resolveCwd rejects symlink cwd escaping tenant works
       }),
     )
   } finally {
+    await ctx.fiber.dispose()
     if (prevProfile === undefined) delete process.env.BIU_PROFILE
     else process.env.BIU_PROFILE = prevProfile
     if (prevHome === undefined) delete process.env.BIU_HOME
@@ -557,7 +558,91 @@ test('D6(b): SandboxService.resolveCwd rejects symlink cwd escaping tenant works
     else process.env.BIU_SANDBOX_DRIVER = prevDriver
     if (prevUnsafe === undefined) delete process.env.BIU_ALLOW_UNSAFE_SANDBOX
     else process.env.BIU_ALLOW_UNSAFE_SANDBOX = prevUnsafe
-    rmSync(tempHome, { recursive: true, force: true })
-    rmSync(outsideDir, { recursive: true, force: true })
+    rmSync(tempHome, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 })
+    rmSync(outsideDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 })
+  }
+})
+
+test('Linux Docker container sandbox: probeBwrapUsable & BIU_CONTAINER_SANDBOX=1 fallback enforces secret sanitization and resource limits', async () => {
+  assert.equal(sandbox.probeBwrapUsable('/usr/bin/bwrap', () => {}), true)
+  assert.equal(
+    sandbox.probeBwrapUsable('/usr/bin/bwrap', () => {
+      throw new Error('bwrap: Creating new namespace failed: Operation not permitted')
+    }),
+    false,
+  )
+
+  // When bwrap works on Linux, prefer full bwrap even inside a container
+  assert.equal(
+    sandbox.resolveSandboxDriver(true, undefined, {
+      platform: 'linux',
+      bwrapAvailable: true,
+      containerSandbox: true,
+    }),
+    'bwrap',
+  )
+  // When unprivileged Docker seccomp blocks bwrap namespaces and BIU_CONTAINER_SANDBOX=1 is set, degrade to 'container'
+  assert.equal(
+    sandbox.resolveSandboxDriver(true, undefined, {
+      platform: 'linux',
+      bwrapAvailable: false,
+      containerSandbox: true,
+    }),
+    'container',
+  )
+  // Without BIU_CONTAINER_SANDBOX=1, falls back to 'env-only' (which assertSandboxDriverAllowed rejects fail-closed)
+  assert.equal(
+    sandbox.resolveSandboxDriver(true, undefined, {
+      platform: 'linux',
+      bwrapAvailable: false,
+      containerSandbox: false,
+    }),
+    'env-only',
+  )
+
+  const prevOnline = process.env.BIU_ONLINE
+  const prevHome = process.env.BIU_HOME
+  const prevDriver = process.env.BIU_SANDBOX_DRIVER
+  const prevContainer = process.env.BIU_CONTAINER_SANDBOX
+  const prevUnsafe = process.env.BIU_ALLOW_UNSAFE_SANDBOX
+  const prevSecret = process.env.BIU_DATABASE_URL
+  const tempHome = mkdtempSync(join(tmpdir(), 'biu-container-sbx-'))
+  process.env.BIU_ONLINE = '1'
+  process.env.BIU_HOME = tempHome
+  process.env.BIU_SANDBOX_DRIVER = 'container'
+  process.env.BIU_CONTAINER_SANDBOX = '1'
+  delete process.env.BIU_ALLOW_UNSAFE_SANDBOX
+  process.env.BIU_DATABASE_URL = 'postgres://biu:topsecret@postgres:5432/biu'
+  const containerCtx = new Context()
+  try {
+    await containerCtx.plugin(tools)
+    await containerCtx.plugin(fs, { root: join(tempHome, 'default') })
+    await containerCtx.plugin(sandbox)
+    await containerCtx.plugin(subprocess)
+    await containerCtx.plugin(shell)
+
+    const out = (await runWithRequestWorkspace('ws-docker', () =>
+      runWithAccount('acct-docker', () =>
+        containerCtx.tools.invoke('bash', { command: 'echo "DB=${BIU_DATABASE_URL:-stripped}|PWD=$(pwd)"' }),
+      ),
+    )) as { code: number | null; stdout: string }
+    assert.equal(out.code, 0)
+    assert.match(out.stdout, /DB=stripped\|PWD=/)
+    assert.equal(out.stdout.includes('topsecret'), false)
+  } finally {
+    await containerCtx.fiber.dispose()
+    if (prevOnline === undefined) delete process.env.BIU_ONLINE
+    else process.env.BIU_ONLINE = prevOnline
+    if (prevHome === undefined) delete process.env.BIU_HOME
+    else process.env.BIU_HOME = prevHome
+    if (prevDriver === undefined) delete process.env.BIU_SANDBOX_DRIVER
+    else process.env.BIU_SANDBOX_DRIVER = prevDriver
+    if (prevContainer === undefined) delete process.env.BIU_CONTAINER_SANDBOX
+    else process.env.BIU_CONTAINER_SANDBOX = prevContainer
+    if (prevUnsafe === undefined) delete process.env.BIU_ALLOW_UNSAFE_SANDBOX
+    else process.env.BIU_ALLOW_UNSAFE_SANDBOX = prevUnsafe
+    if (prevSecret === undefined) delete process.env.BIU_DATABASE_URL
+    else process.env.BIU_DATABASE_URL = prevSecret
+    rmSync(tempHome, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 })
   }
 })

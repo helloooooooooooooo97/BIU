@@ -3,7 +3,17 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { loadBiuEnv, superAdminEmail, superAdminPassword } from './env.ts'
+import {
+  applyCloudEnvAliases,
+  assertValidDatabaseUrl,
+  assertValidRedisUrl,
+  loadBiuEnv,
+  resolveDatabaseUrl,
+  resolveRedisUrl,
+  superAdminEmail,
+  superAdminPassword,
+  validateHostEnv,
+} from './env.ts'
 
 test('loadBiuEnv fills missing keys and keeps process overrides', () => {
   const dir = mkdtempSync(join(tmpdir(), 'biu-env-'))
@@ -39,4 +49,71 @@ test('super admin defaults match the documented account', () => {
     if (prevPass === undefined) delete process.env.BIU_SUPER_ADMIN_PASSWORD
     else process.env.BIU_SUPER_ADMIN_PASSWORD = prevPass
   }
+})
+
+test('applyCloudEnvAliases maps standard DATABASE_URL and REDIS_URL fallbacks without overwriting explicit BIU_* vars', () => {
+  const env1: Record<string, string | undefined> = {
+    DATABASE_URL: 'postgres://biu:secret@db.internal:5432/biu',
+    REDIS_URL: 'redis://cache.internal:6379/0',
+  }
+  applyCloudEnvAliases(env1)
+  assert.equal(env1.BIU_DATABASE_URL, 'postgres://biu:secret@db.internal:5432/biu')
+  assert.equal(env1.BIU_REDIS_URL, 'redis://cache.internal:6379/0')
+  assert.equal(resolveDatabaseUrl(env1), 'postgres://biu:secret@db.internal:5432/biu')
+  assert.equal(resolveRedisUrl(env1), 'redis://cache.internal:6379/0')
+
+  const env2: Record<string, string | undefined> = {
+    BIU_DATABASE_URL: 'postgresql://explicit@pg.primary:5432/biu',
+    DATABASE_URL: 'postgres://fallback@pg.secondary:5432/biu',
+    BIU_REDIS_URL: 'rediss://explicit.cache:6380',
+    REDIS_URL: 'redis://fallback.cache:6379',
+  }
+  applyCloudEnvAliases(env2)
+  assert.equal(env2.BIU_DATABASE_URL, 'postgresql://explicit@pg.primary:5432/biu')
+  assert.equal(env2.BIU_REDIS_URL, 'rediss://explicit.cache:6380')
+
+  // Monolith deployment mode with Redis automatically enables local agent fallback
+  const monolithEnv: Record<string, string | undefined> = {
+    BIU_DEPLOYMENT_MODE: 'cloud-monolith',
+    REDIS_URL: 'redis://127.0.0.1:6379',
+  }
+  applyCloudEnvAliases(monolithEnv)
+  assert.equal(monolithEnv.BIU_REDIS_URL, 'redis://127.0.0.1:6379')
+  assert.equal(monolithEnv.BIU_AGENT_LOCAL_FALLBACK, '1')
+})
+
+test('validateHostEnv validates PostgreSQL, Redis, and deployment mode formats', () => {
+  // Empty / unset defaults to embedded SQLite + in-memory bus
+  assert.deepEqual(validateHostEnv({}), { databaseUrl: '', redisUrl: '', s3Bucket: '' })
+
+  // Valid Postgres (including unix socket) and Redis / Rediss URLs
+  assert.doesNotThrow(() => assertValidDatabaseUrl('postgres://biu:pass@127.0.0.1:5432/biu'))
+  assert.doesNotThrow(() => assertValidDatabaseUrl('postgresql://biu:pass@postgres:5432/biu?sslmode=require'))
+  assert.doesNotThrow(() => assertValidDatabaseUrl('postgresql:///biu?host=/var/run/postgresql'))
+  assert.doesNotThrow(() => assertValidDatabaseUrl('sqlite:/data/biu.sqlite'))
+  assert.doesNotThrow(() => assertValidRedisUrl('redis://127.0.0.1:6379/0'))
+  assert.doesNotThrow(() => assertValidRedisUrl('rediss://:password@cache.example.com:6380'))
+
+  const validated = validateHostEnv({
+    DATABASE_URL: 'postgres://biu:secret@postgres:5432/biu',
+    REDIS_URL: 'redis://redis:6379',
+    BIU_S3_BUCKET: 'biu-blobs',
+    BIU_DEPLOYMENT_MODE: 'cloud-split',
+  })
+  assert.deepEqual(validated, {
+    databaseUrl: 'postgres://biu:secret@postgres:5432/biu',
+    redisUrl: 'redis://redis:6379',
+    s3Bucket: 'biu-blobs',
+  })
+
+  // Rejects invalid schemes and missing hosts
+  assert.throws(() => assertValidDatabaseUrl('mysql://root@127.0.0.1:3306/biu'), /Invalid BIU_DATABASE_URL/)
+  assert.throws(() => assertValidDatabaseUrl('http://127.0.0.1:5432/biu'), /Invalid BIU_DATABASE_URL/)
+  assert.throws(() => assertValidDatabaseUrl('postgres://'), /Invalid BIU_DATABASE_URL/)
+  assert.throws(() => assertValidRedisUrl('http://127.0.0.1:6379'), /Invalid BIU_REDIS_URL/)
+  assert.throws(() => assertValidRedisUrl('redis://'), /Invalid BIU_REDIS_URL/)
+  assert.throws(
+    () => validateHostEnv({ BIU_DEPLOYMENT_MODE: 'invalid-topology' }),
+    /Invalid BIU_DEPLOYMENT_MODE/,
+  )
 })

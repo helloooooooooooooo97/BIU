@@ -35,6 +35,7 @@ export type ReadyBanner = {
   ui: string
   api: string
   share?: string
+  mode?: string
 }
 
 export function formatReadyBanner(urls: ReadyBanner) {
@@ -47,6 +48,9 @@ export function formatReadyBanner(urls: ReadyBanner) {
   ]
   if (urls.share) {
     lines.push(`  ${arrow}  ${dim}Share${reset}   ${hyperlink(urls.share)}`)
+  }
+  if (urls.mode) {
+    lines.push(`  ${arrow}  ${dim}Mode${reset}    ${urls.mode}`)
   }
   lines.push('')
   return lines.join('\n')
