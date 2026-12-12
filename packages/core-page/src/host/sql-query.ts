@@ -1,5 +1,5 @@
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
-import { unwrapSqliteHandle } from '@biu/host-storage/sqlite'
+import { isPostgresHandle, unwrapSqliteHandle } from '@biu/host-storage/sqlite'
 import type {
   CollectionGroupBucket,
   CollectionGroupQuery,
@@ -77,6 +77,10 @@ function ensureIndexesOnce(db: DatabaseSync): void {
         CREATE INDEX IF NOT EXISTS record_meta_deleted_cover ON record_meta(collection, deleted_at, record_id);
         CREATE INDEX IF NOT EXISTS record_meta_deleted_lookup ON record_meta(collection, record_id) WHERE deleted_at IS NOT NULL;
       `)
+    }
+    if (isPostgresHandle(db)) {
+      ftsModeCache.set(raw, 'none')
+      return
     }
     const ftsRow = db
       .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'pages_fts' LIMIT 1`)
@@ -192,6 +196,7 @@ function hasTable(db: DatabaseSync, name: string): boolean {
 
 function getPagesFtsMode(db: DatabaseSync): 'trigram' | 'unicode61' | 'none' {
   const raw = unwrapSqliteHandle(db)
+  if (isPostgresHandle(db)) return 'none'
   const cached = ftsModeCache.get(raw)
   if (cached !== undefined) return cached
   const row = db
@@ -655,8 +660,9 @@ type WherePlan = {
   hasSimpleTreeRootOnly: boolean
   hasDeletedFilter: boolean
   trash: boolean
-  idsMode: 'none' | 'inline' | 'temp'
+  idsMode: 'none' | 'inline' | 'temp' | 'json'
   inlineIds?: string[]
+  jsonIds?: string
   cursor?: KeysetCursor | null
 }
 
@@ -675,8 +681,9 @@ function buildPagesWherePlan(
   const where: string[] = []
   const whereParams: SQLInputValue[] = []
   let hasDeletedFilter = false
-  let idsMode: 'none' | 'inline' | 'temp' = 'none'
+    let idsMode: 'none' | 'inline' | 'temp' | 'json' = 'none'
   let inlineIds: string[] | undefined
+  let jsonIds: string | undefined
   let hasExtraPredicates = false
   let treeRoot = false
   let cursor: KeysetCursor | null = null
@@ -744,6 +751,25 @@ function buildPagesWherePlan(
       inlineIds = valid
       where.push(`p.id IN (${valid.map(() => '?').join(', ')})`)
       whereParams.push(...valid)
+    } else if (isPostgresHandle(db)) {
+      const valid = opts.ids.filter((id) => ID_RE.test(id))
+      if (!valid.length) {
+        return {
+          joins: [],
+          joinParams: [],
+          where: ['1 = 0'],
+          whereParams: [],
+          treeRoot: false,
+          hasSimpleTreeRootOnly: false,
+          hasDeletedFilter,
+          trash: Boolean(opts.trash),
+          idsMode: 'none',
+        }
+      }
+      idsMode = 'json'
+      jsonIds = JSON.stringify(valid)
+      where.push(`p.id IN (SELECT value FROM json_each(?))`)
+      whereParams.push(jsonIds)
     } else {
       const validCount = ensureTempPushdownIds(db, opts.ids)
       if (validCount === 0) {
@@ -938,6 +964,7 @@ function buildPagesWherePlan(
     trash: Boolean(opts.trash),
     idsMode,
     inlineIds,
+    jsonIds,
     cursor,
   }
 }
@@ -1055,6 +1082,7 @@ function buildKeysetPredicate(
 const cycleRootCache = new WeakMap<DatabaseSync, { fp: string; roots: string[] }>()
 
 function dbCycleFingerprint(db: DatabaseSync): string {
+  if (isPostgresHandle(db)) return ''
   try {
     const row = db
       .prepare('SELECT (SELECT data_version FROM pragma_data_version) AS dv, total_changes() AS tc')
@@ -1129,6 +1157,9 @@ function buildSimpleTreeRootPredicate(
 
   if (plan.idsMode === 'temp') {
     parentConds.push(`EXISTS (SELECT 1 FROM temp._biu_pushdown_ids _pids_p WHERE _pids_p.id = p_par.id)`)
+  } else if (plan.idsMode === 'json' && plan.jsonIds) {
+    parentConds.push(`p_par.id IN (SELECT value FROM json_each(?))`)
+    params.push(plan.jsonIds)
   } else if (plan.idsMode === 'inline' && plan.inlineIds?.length) {
     parentConds.push(`p_par.id IN (${plan.inlineIds.map(() => '?').join(', ')})`)
     params.push(...plan.inlineIds)

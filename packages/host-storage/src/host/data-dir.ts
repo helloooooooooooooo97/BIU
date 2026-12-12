@@ -12,6 +12,7 @@ import {
 import { adoptTwoSqlite } from './sqlite-two.ts'
 import { adoptCasAssets } from './adopt-cas-assets.ts'
 import { openAndMigrateBiu } from './biu-migrate.ts'
+import { resolvePostgresDatabaseUrl } from './pg-schema.ts'
 import {
   deleteWorkspaceShardForBase,
   openWorkspaceBiuForBase,
@@ -110,8 +111,17 @@ function dataDirSnapshot(
   try {
     const parentStat = statSync(parent, { bigint: true })
     const folder = statSync(dir, { bigint: true })
+    if (!parentStat.isDirectory() || !folder.isDirectory()) return undefined
+    const pgUrl = resolvePostgresDatabaseUrl()
+    if (pgUrl) {
+      return {
+        identity: `${folder.dev}:${folder.ino}:${folder.birthtimeNs}:pg`,
+        parentSig: `${parentStat.dev}:${parentStat.ino}:${parentStat.nlink}:${parentStat.mtimeNs}:${parentStat.ctimeNs}`,
+        destSig: `${folder.dev}:${folder.ino}:${folder.nlink}:${folder.mtimeNs}:${folder.ctimeNs}`,
+      }
+    }
     const sqlite = statSync(join(dir, 'biu.sqlite'), { bigint: true })
-    if (!parentStat.isDirectory() || !folder.isDirectory() || !sqlite.isFile()) return undefined
+    if (!sqlite.isFile()) return undefined
     return {
       identity: `${folder.dev}:${folder.ino}:${folder.birthtimeNs}:${sqlite.dev}:${sqlite.ino}:${sqlite.birthtimeNs}`,
       parentSig: `${parentStat.dev}:${parentStat.ino}:${parentStat.nlink}:${parentStat.mtimeNs}:${parentStat.ctimeNs}`,
