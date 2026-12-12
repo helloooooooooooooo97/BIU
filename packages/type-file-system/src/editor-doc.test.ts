@@ -32,10 +32,12 @@ import {
   sanitizeTextblockChildren,
   scanEditorBlockFences,
   serializeDocCleanMarkdown,
+  serializeDocFallbackMarkdown,
   takeEditorBlockFence,
   type EditorDoc,
   type EditorNode,
 } from './editor-doc.ts'
+import { editorSchema } from './editor-schema.ts'
 
 test('parseFenceAttrs and parseFenceOpenLine handle escaped quotes and braces inside title', () => {
   const line = ':::editorBlock {kind=sandbox plugin=page-sandbox id=ab12cd34 title="f(x) { return \\"ok\\" }" width=80% height=420px}'
@@ -885,4 +887,130 @@ test('Bug 6: code fences containing ::: inside columns, table cells, and slides 
   assert.deepEqual(slide.content!.map((n) => n.type), ['codeBlock', 'paragraph'])
   assert.equal(slide.content![0]!.content?.[0]?.text, ':::\n::::')
   assert.equal(slide.content![1]!.content?.[0]?.text, '幻灯片尾部')
+})
+
+test('normalizeEditorDoc repairs legacy flat orderedList/bulletList/blockquote/table containers losslessly and prevents double-prefix serialization', () => {
+  const legacyDoc: EditorDoc = {
+    type: 'doc',
+    content: [
+      {
+        type: 'heading',
+        attrs: { blockId: '8e236ad5', level: 2 },
+        content: [{ type: 'text', text: '根因与功能说明' }],
+      },
+      {
+        type: 'orderedList',
+        attrs: { blockId: '6d8172ec', start: 1, type: null },
+        content: [
+          {
+            type: 'text',
+            text: [
+              '1. **悬浮导航栏固定在左侧**：在容器宽度 `<= 1000px` 时隐藏。',
+              '2. **收藏星标显示黄色**：覆盖 `fsdb.css` 样式。',
+              '3. **避免中止共享请求**：隔离 `AbortSignal`。',
+            ].join('\n'),
+          },
+        ],
+      },
+      {
+        type: 'heading',
+        attrs: { blockId: 'f3372d23', level: 2 },
+        content: [{ type: 'text', text: '修复与改动说明' }],
+      },
+      {
+        type: 'bulletList',
+        attrs: { blockId: '5c36520e', rawMarkdown: '- `workbench-home.css`：样式\n- `db-client.ts`：请求隔离' },
+        content: [
+          {
+            type: 'text',
+            text: '- `workbench-home.css`：样式\n- `db-client.ts`：请求隔离',
+          },
+        ],
+      },
+      {
+        type: 'blockquote',
+        attrs: { blockId: 'bq111111', rawMarkdown: '> **提示**：引用内容' },
+        content: [{ type: 'text', text: '> **提示**：引用内容' }],
+      },
+      {
+        type: 'table',
+        attrs: { blockId: 'tb111111', rawMarkdown: '| 字段 | 值 |\n| --- | --- |\n| `id` | **ok** |' },
+        content: [{ type: 'text', text: '| 字段 | 值 |\n| --- | --- |\n| `id` | **ok** |' }],
+      },
+    ],
+  }
+
+  // Fallback serialization on raw legacy doc must NOT emit double "1. 1." or "- -" prefixes
+  const fallbackMd = serializeDocFallbackMarkdown(legacyDoc)
+  assert.ok(!fallbackMd.includes('1. 1.'))
+  assert.ok(!fallbackMd.includes('- - '))
+  assert.ok(fallbackMd.includes('1. **悬浮导航栏固定在左侧**'))
+  assert.ok(fallbackMd.includes('- `workbench-home.css`'))
+
+  const { doc, changed } = normalizeEditorDoc(legacyDoc)
+  assert.equal(changed, true)
+
+  // Must pass strict ProseMirror schema check
+  editorSchema.nodeFromJSON(doc).check()
+
+  // Ordered list repaired into 3 listItem > paragraph nodes with parsed bold & code marks, keeping original blockId
+  const ol = doc.content[1]!
+  assert.equal(ol.type, 'orderedList')
+  assert.equal(ol.attrs?.blockId, '6d8172ec')
+  assert.equal(ol.content?.length, 3)
+  assert.deepEqual(
+    ol.content?.map((li) => li.type),
+    ['listItem', 'listItem', 'listItem'],
+  )
+  const firstPara = ol.content![0]!.content![0]!
+  assert.equal(firstPara.type, 'paragraph')
+  assert.ok(firstPara.content?.some((n) => n.text === '悬浮导航栏固定在左侧' && n.marks?.[0]?.type === 'bold'))
+  assert.ok(firstPara.content?.some((n) => n.text === '<= 1000px' && n.marks?.[0]?.type === 'code'))
+
+  // Bullet list repaired into 2 listItem > paragraph nodes, rawMarkdown stripped
+  const ul = doc.content[3]!
+  assert.equal(ul.type, 'bulletList')
+  assert.equal(ul.attrs?.blockId, '5c36520e')
+  assert.equal('rawMarkdown' in (ul.attrs ?? {}), false)
+  assert.equal(ul.content?.length, 2)
+  assert.ok(ul.content![0]!.content![0]!.content?.some((n) => n.text === 'workbench-home.css' && n.marks?.[0]?.type === 'code'))
+
+  // Blockquote repaired into paragraph child with bold mark
+  const bq = doc.content[4]!
+  assert.equal(bq.type, 'blockquote')
+  assert.equal(bq.attrs?.blockId, 'bq111111')
+  assert.equal('rawMarkdown' in (bq.attrs ?? {}), false)
+  assert.equal(bq.content?.[0]?.type, 'paragraph')
+  assert.ok(bq.content?.[0]?.content?.some((n) => n.text === '提示' && n.marks?.[0]?.type === 'bold'))
+
+  // Table repaired into tableRow > tableHeader/tableCell > paragraph
+  const tbl = doc.content[5]!
+  assert.equal(tbl.type, 'table')
+  assert.equal(tbl.attrs?.blockId, 'tb111111')
+  assert.equal('rawMarkdown' in (tbl.attrs ?? {}), false)
+  assert.equal(tbl.content?.length, 2)
+  assert.equal(tbl.content?.[0]?.type, 'tableRow')
+  assert.equal(tbl.content?.[0]?.content?.[0]?.type, 'tableHeader')
+
+  // Strictly idempotent on second normalization
+  const second = normalizeEditorDoc(doc)
+  assert.equal(second.changed, false)
+  assert.deepEqual(second.doc, doc)
+})
+
+test('parseMarkdownBlocks extracts trailing blockId stamp from last line of multi-line list and blockquote', () => {
+  const md = [
+    '1. 第一项',
+    '2. 第二项 <!-- biu:6d8172ec -->',
+    '',
+    '- 项 A',
+    '- 项 B <!-- biu:5c36520e -->',
+  ].join('\n')
+  const { doc } = parseMarkdownBlocks(md)
+  assert.equal(doc.content[0]?.type, 'orderedList')
+  assert.equal(doc.content[0]?.attrs?.blockId, '6d8172ec')
+  assert.equal(doc.content[0]?.content?.[1]?.content?.[0]?.content?.[0]?.text, '第二项')
+  assert.equal(doc.content[1]?.type, 'bulletList')
+  assert.equal(doc.content[1]?.attrs?.blockId, '5c36520e')
+  assert.equal(doc.content[1]?.content?.[1]?.content?.[0]?.content?.[0]?.text, '项 B')
 })

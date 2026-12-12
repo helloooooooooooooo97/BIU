@@ -827,4 +827,69 @@ describe('yjs-doc-codec', () => {
       { numRuns: 40 },
     )
   })
+
+  test('editorDocToYDoc repairs legacy flat orderedList/bulletList/blockquote/table without losing text', () => {
+    const legacyDoc: EditorDoc = {
+      type: 'doc',
+      content: [
+        {
+          type: 'heading',
+          attrs: { blockId: '8e236ad5', level: 2 },
+          content: [{ type: 'text', text: '根因与功能说明' }],
+        },
+        {
+          type: 'orderedList',
+          attrs: { blockId: '6d8172ec', start: 1, type: null },
+          content: [
+            {
+              type: 'text',
+              text: '1. **条目一**：含 `code1`\n2. **条目二**：含 `code2`',
+            },
+          ],
+        },
+        {
+          type: 'bulletList',
+          attrs: { blockId: '5c36520e' },
+          content: [
+            {
+              type: 'text',
+              text: '- `a.ts`：修改一\n- `b.ts`：修改二',
+            },
+          ],
+        },
+        {
+          type: 'blockquote',
+          attrs: { blockId: 'bq222222' },
+          content: [{ type: 'text', text: '> 重要说明' }],
+        },
+      ],
+    }
+
+    const ydoc = editorDocToYDoc(legacyDoc)
+    try {
+      const decoded = yDocToEditorDoc(ydoc)
+      editorSchema.nodeFromJSON(decoded).check()
+
+      const ol = decoded.content[1]!
+      assert.equal(ol.type, 'orderedList')
+      assert.equal(ol.attrs?.blockId, '6d8172ec')
+      assert.equal(ol.content?.length, 2)
+      assert.equal(ol.content?.[0]?.type, 'listItem')
+      assert.ok(ol.content?.[0]?.content?.[0]?.content?.some((n) => n.text === '条目一' && n.marks?.[0]?.type === 'bold'))
+      assert.ok(ol.content?.[1]?.content?.[0]?.content?.some((n) => n.text === 'code2' && n.marks?.[0]?.type === 'code'))
+
+      const ul = decoded.content[2]!
+      assert.equal(ul.type, 'bulletList')
+      assert.equal(ul.attrs?.blockId, '5c36520e')
+      assert.equal(ul.content?.length, 2)
+      assert.ok(ul.content?.[0]?.content?.[0]?.content?.some((n) => n.text === 'a.ts'))
+
+      const bq = decoded.content[3]!
+      assert.equal(bq.type, 'blockquote')
+      assert.equal(bq.attrs?.blockId, 'bq222222')
+      assert.equal(bq.content?.[0]?.content?.[0]?.text, '重要说明')
+    } finally {
+      ydoc.destroy()
+    }
+  })
 })

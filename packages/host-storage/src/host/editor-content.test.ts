@@ -696,3 +696,46 @@ test('writeEditorContent: Bug 4 cross-container move merge + Bug 5A/6 inline & c
   assert.ok(leftKids[0]?.content?.some((n) => n.type === 'text' && n.text === 'BIU' && n.marks?.[0]?.type === 'link'))
   db.close()
 })
+
+test('readEditorDocRecord repairs legacy malformed flat orderedList/bulletList doc_json and eliminates double-prefixed body', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'editor-legacy-list-repair-'))
+  const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
+  const brokenDoc = {
+    type: 'doc',
+    content: [
+      { type: 'heading', attrs: { blockId: '8e236ad5', level: 2 }, content: [{ type: 'text', text: '根因与功能说明' }] },
+      {
+        type: 'orderedList',
+        attrs: { blockId: '6d8172ec', start: 1, type: null },
+        content: [{ type: 'text', text: '1. **第一项**：`a.ts`\n2. **第二项**：`b.ts`' }],
+      },
+      { type: 'heading', attrs: { blockId: 'f3372d23', level: 2 }, content: [{ type: 'text', text: '修复与改动说明' }] },
+      {
+        type: 'bulletList',
+        attrs: { blockId: '5c36520e' },
+        content: [{ type: 'text', text: '- `c.ts`：修改' }],
+      },
+    ],
+  }
+  const corruptedBody =
+    '## 根因与功能说明 <!-- biu:8e236ad5 -->\n\n1. 1. **第一项**：`a.ts`\n2. **第二项**：`b.ts` <!-- biu:6d8172ec -->\n\n## 修复与改动说明 <!-- biu:f3372d23 -->\n\n- - `c.ts`：修改 <!-- biu:5c36520e -->'
+
+  db.prepare(
+    `INSERT INTO editor_content (collection, record_id, body, version, updated_at, doc_json, format)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  ).run('/pages', 'wmkac2f7ewb5', corruptedBody, 19, Date.now(), JSON.stringify(brokenDoc), 'doc-v1')
+
+  const rec = readEditorDocRecord(db, '/pages', 'wmkac2f7ewb5')
+  assert.equal(rec.format, 'doc-v1')
+  assert.ok(rec.doc)
+  assert.equal(rec.doc.content[1]?.type, 'orderedList')
+  assert.equal(rec.doc.content[1]?.attrs?.blockId, '6d8172ec')
+  assert.equal(rec.doc.content[1]?.content?.length, 2)
+  assert.equal(rec.doc.content[1]?.content?.[0]?.type, 'listItem')
+  assert.equal(rec.doc.content[3]?.type, 'bulletList')
+  assert.equal(rec.doc.content[3]?.content?.[0]?.type, 'listItem')
+  assert.ok(!rec.body.includes('1. 1.'))
+  assert.ok(!rec.body.includes('- - '))
+  assert.ok(rec.body.includes('1. **第一项**：`a.ts`'))
+  db.close()
+})

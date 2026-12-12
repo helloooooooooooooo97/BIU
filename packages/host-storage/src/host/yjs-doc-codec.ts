@@ -187,6 +187,30 @@ function preparePmDoc(rawDoc: EditorDoc): PmNode {
     attrs: { blockId: allocId() },
   })
 
+  const wrapInlineRunsAsParagraphs = (nodes: EditorNode[]): EditorNode[] => {
+    const out: EditorNode[] = []
+    let inlineRun: EditorNode[] = []
+    const flush = () => {
+      if (inlineRun.length === 0) return
+      out.push({
+        type: 'paragraph',
+        attrs: { blockId: allocId() },
+        content: inlineRun,
+      })
+      inlineRun = []
+    }
+    for (const child of nodes) {
+      if (INLINE_NODE_TYPES.has(child.type)) {
+        inlineRun.push(child)
+      } else {
+        flush()
+        out.push(child)
+      }
+    }
+    flush()
+    return out
+  }
+
   const sanitizeNode = (rawNode: EditorNode, inCodeBlock: boolean): EditorNode | null => {
     if (!rawNode || typeof rawNode !== 'object' || typeof rawNode.type !== 'string') return null
 
@@ -242,19 +266,19 @@ function preparePmDoc(rawDoc: EditorDoc): PmNode {
     let content: EditorNode[] = sanitizedChildren
 
     if (nodeTypeName === 'doc') {
-      content = content.filter((c) => SCHEMA_BLOCK_TYPES.has(c.type))
+      content = wrapInlineRunsAsParagraphs(content).filter((c) => SCHEMA_BLOCK_TYPES.has(c.type))
       if (content.length === 0) content = [makeEmptyParagraph()]
     } else if (NON_EMPTY_BLOCK_CONTAINERS.has(nodeTypeName)) {
-      content = content.filter((c) => SCHEMA_BLOCK_TYPES.has(c.type))
+      content = wrapInlineRunsAsParagraphs(content).filter((c) => SCHEMA_BLOCK_TYPES.has(c.type))
       if (content.length === 0) content = [makeEmptyParagraph()]
     } else if (nodeTypeName === 'listItem') {
-      content = content.filter((c) => SCHEMA_BLOCK_TYPES.has(c.type))
+      content = wrapInlineRunsAsParagraphs(content).filter((c) => SCHEMA_BLOCK_TYPES.has(c.type))
       if (content.length === 0 || content[0]!.type !== 'paragraph') {
         content = [makeEmptyParagraph(), ...content]
       }
     } else if (nodeTypeName === 'bulletList' || nodeTypeName === 'orderedList') {
       const items: EditorNode[] = []
-      for (const child of content) {
+      for (const child of wrapInlineRunsAsParagraphs(content)) {
         if (child.type === 'listItem') {
           items.push(child)
         } else if (SCHEMA_BLOCK_TYPES.has(child.type)) {
@@ -275,7 +299,7 @@ function preparePmDoc(rawDoc: EditorDoc): PmNode {
       content = items
     } else if (nodeTypeName === 'columns') {
       const cols: EditorNode[] = []
-      for (const child of content) {
+      for (const child of wrapInlineRunsAsParagraphs(content)) {
         if (child.type === 'column') {
           cols.push(child)
         } else if (SCHEMA_BLOCK_TYPES.has(child.type)) {
@@ -296,7 +320,7 @@ function preparePmDoc(rawDoc: EditorDoc): PmNode {
       content = cols
     } else if (nodeTypeName === 'slide') {
       const cells: EditorNode[] = []
-      for (const child of content) {
+      for (const child of wrapInlineRunsAsParagraphs(content)) {
         if (child.type === 'slideCell') {
           cells.push(child)
         } else if (SCHEMA_BLOCK_TYPES.has(child.type)) {
@@ -316,6 +340,7 @@ function preparePmDoc(rawDoc: EditorDoc): PmNode {
     } else if (nodeTypeName === 'table') {
       const rows = content.filter((c) => c.type === 'tableRow')
       if (rows.length === 0) {
+        const fallbackBlocks = wrapInlineRunsAsParagraphs(content).filter((c) => SCHEMA_BLOCK_TYPES.has(c.type))
         rows.push({
           type: 'tableRow',
           attrs: { blockId: allocId() },
@@ -323,7 +348,7 @@ function preparePmDoc(rawDoc: EditorDoc): PmNode {
             {
               type: 'tableCell',
               attrs: { blockId: allocId() },
-              content: [makeEmptyParagraph()],
+              content: fallbackBlocks.length > 0 ? fallbackBlocks : [makeEmptyParagraph()],
             },
           ],
         })
