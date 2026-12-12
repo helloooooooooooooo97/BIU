@@ -62,25 +62,9 @@ const STORAGE_REFRESH_KEY = 'biu.diagnostics.refreshMs'
 const WINDOW_OPTIONS: DiagnosticsWindow[] = ['5m', '15m', '60m']
 const REFRESH_VALUES: DiagnosticsRefreshInterval[] = [0, 2000, 5000]
 
-let pendingObservabilityTarget: {
-  detail: OpenObservabilityTabDetail
-  expiresAt: number
-} | null = null
+import { consumePendingObservabilityTarget, stashPendingObservabilityTarget } from './target.ts'
 
-export function stashPendingObservabilityTarget(detail: OpenObservabilityTabDetail | undefined): void {
-  if (!detail) return
-  pendingObservabilityTarget = {
-    detail,
-    expiresAt: Date.now() + 10_000,
-  }
-}
-
-function consumePendingObservabilityTarget(): OpenObservabilityTabDetail | null {
-  const cur = pendingObservabilityTarget
-  pendingObservabilityTarget = null
-  if (!cur || cur.expiresAt < Date.now()) return null
-  return cur.detail
-}
+export { consumePendingObservabilityTarget, stashPendingObservabilityTarget }
 
 function readInitialWindow(): DiagnosticsWindow {
   const saved = readStorageString(STORAGE_WINDOW_KEY)

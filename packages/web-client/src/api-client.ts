@@ -7,14 +7,15 @@ import {
   translateApiError,
   type ApiErrorLike,
 } from './i18n-interceptor.ts'
-import { recordSlowFetch, SLOW_FETCH_THRESHOLD_MS } from './perf-rum.ts'
 import {
+  bridgeGetCurrentRouteTraceContext,
+  bridgeNotifyRouteFetchStart,
+  bridgeRecordSlowFetch,
   generateTraceHex16,
-  getCurrentRouteTraceContext,
   isObservabilitySelfApiPath,
   normalizeClientRoute,
-  notifyRouteFetchStart,
-} from './route-trace.ts'
+  OBS_SLOW_FETCH_MS,
+} from './obs-bridge.ts'
 import {
   applyApiRequestInterceptors,
   getWorkspaceTransportHooks,
@@ -79,7 +80,7 @@ export function getApiResponseTraceMeta(res: Response): ApiHttpErrorMeta {
     res.headers?.get?.('x-request-id')?.trim() ||
     undefined
   const traceId = headerTraceId || cached?.traceId
-  const navId = cached?.navId ?? getCurrentRouteTraceContext()?.navId
+  const navId = cached?.navId ?? bridgeGetCurrentRouteTraceContext()?.navId
   return {
     ...(traceId ? { traceId } : {}),
     ...(navId ? { navId } : {}),
@@ -249,8 +250,8 @@ export async function apiFetch(path: string, init?: ApiFetchOptions): Promise<Re
 
   const method = String(rest.method ?? 'GET').toUpperCase()
   const cleanPath = extractCleanPathname(path)
-  const fetchTrack = notifyRouteFetchStart()
-  const ctx = fetchTrack.ctx ?? getCurrentRouteTraceContext()
+  const fetchTrack = bridgeNotifyRouteFetchStart()
+  const ctx = fetchTrack.ctx ?? bridgeGetCurrentRouteTraceContext()
   const headers = new Headers(rest.headers)
   const existingReqId = headers.get('x-request-id')?.trim()
   const reqId = existingReqId || generateTraceHex16()
@@ -297,8 +298,8 @@ export async function apiFetch(path: string, init?: ApiFetchOptions): Promise<Re
       endPerf,
       error: !res.ok,
     })
-    if (durationMs >= SLOW_FETCH_THRESHOLD_MS) {
-      recordSlowFetch({
+    if (durationMs >= OBS_SLOW_FETCH_MS) {
+      bridgeRecordSlowFetch({
         url: path,
         durationMs,
         status: res.status,

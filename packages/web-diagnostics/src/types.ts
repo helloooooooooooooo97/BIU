@@ -1,13 +1,8 @@
+import type { DiagnosticsTab, OpenObservabilityTabDetail } from './target.ts'
+
+export type { DiagnosticsTab, OpenObservabilityTabDetail }
 export type DiagnosticsWindow = '5m' | '15m' | '60m'
 export type DiagnosticsRefreshInterval = 0 | 2000 | 5000
-export type DiagnosticsTab =
-  | 'e2e-traces'
-  | 'overview'
-  | 'slow-sql'
-  | 'slow-traces'
-  | 'stalls-tenants'
-  | 'caches-heap'
-  | 'logs-errors'
 export type DiagnosticsHealth = 'healthy' | 'degraded' | 'critical'
 
 export type TraceSpanKind =
@@ -55,18 +50,6 @@ export interface ClientRouteTraceSample {
   fetches?: ClientRouteFetchItem[]
 }
 
-export interface OpenObservabilityTabDetail {
-  tab?: DiagnosticsTab
-  traceId?: string
-  navId?: string
-  split?: 'right'
-}
-
-declare module '@biu/web-client/app-events' {
-  interface BiuEventMap {
-    'biu:open-observability-tab': OpenObservabilityTabDetail | undefined
-  }
-}
 
 export interface DiagnosticsTimeseriesPoint {
   ts: number

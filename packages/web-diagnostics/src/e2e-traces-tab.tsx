@@ -37,7 +37,7 @@ ensureDiagnosticsLocales()
 export type E2eFilterMode = 'all' | 'slow' | 'errors' | 'sql' | 'agent'
 
 const FILTER_MODES: readonly E2eFilterMode[] = ['all', 'slow', 'errors', 'sql', 'agent']
-const SLOW_ROUTE_THRESHOLD_MS = 300
+const SLOW_ROUTE_LATENCY_MS = 300
 
 interface JoinedFetchRow {
   key: string
@@ -239,7 +239,7 @@ function buildE2eDataset(
       totalSqlCount += tr.sqlCount
       totalSqlMs += tr.sqlMs
       if (tr.status >= 400) traceErrors += 1
-      if (tr.totalMs >= SLOW_ROUTE_THRESHOLD_MS || tr.nPlusOne) hasSlowTrace = true
+      if (tr.totalMs >= SLOW_ROUTE_LATENCY_MS || tr.nPlusOne) hasSlowTrace = true
       if (tr.kind === 'agent') hasSpanAgent = true
       for (const sp of tr.spans ?? []) {
         if (sp.kind === 'sql') hasSpanSql = true
@@ -274,7 +274,7 @@ function buildE2eDataset(
       totalSqlCount,
       totalSqlMs,
       errorCount,
-      hasSlow: rt.durationMs >= SLOW_ROUTE_THRESHOLD_MS || hasSlowTrace,
+      hasSlow: rt.durationMs >= SLOW_ROUTE_LATENCY_MS || hasSlowTrace,
       hasSql: totalSqlCount > 0 || hasSpanSql,
       hasAgent: hasSpanAgent,
     })
@@ -353,7 +353,7 @@ function buildE2eDataset(
     let totalSqlCount = 0
     let totalSqlMs = 0
     let errorCount = matchedClientErrors.length + matchedServerLogs.filter((l) => l.level === 'error').length
-    let hasSlow = durationMs >= SLOW_ROUTE_THRESHOLD_MS
+    let hasSlow = durationMs >= SLOW_ROUTE_LATENCY_MS
     let hasSql = false
     let hasAgent = agentTraces.length > 0
 
@@ -362,7 +362,7 @@ function buildE2eDataset(
       totalSqlMs += item.sqlMs
       if (item.sqlCount > 0) hasSql = true
       if (item.status >= 400) errorCount += 1
-      if (item.totalMs >= SLOW_ROUTE_THRESHOLD_MS || item.nPlusOne) hasSlow = true
+      if (item.totalMs >= SLOW_ROUTE_LATENCY_MS || item.nPlusOne) hasSlow = true
       if (item.kind === 'agent') hasAgent = true
       for (const sp of item.spans ?? []) {
         if (sp.kind === 'sql') hasSql = true
@@ -1183,7 +1183,7 @@ export function DiagnosticsE2eTracesTab({
             className={`biu-diag-kpi-val${
               p95RouteMs != null && p95RouteMs >= 1000
                 ? ' is-danger'
-                : p95RouteMs != null && p95RouteMs >= SLOW_ROUTE_THRESHOLD_MS
+                : p95RouteMs != null && p95RouteMs >= SLOW_ROUTE_LATENCY_MS
                   ? ' is-warn'
                   : ''
             }`}

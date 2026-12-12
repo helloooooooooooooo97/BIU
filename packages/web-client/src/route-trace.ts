@@ -73,9 +73,25 @@ export const ROUTE_SETTLE_QUIET_MS = 250
 export const ROUTE_SETTLE_MAX_MS = 5_000
 export const ROUTE_LAZY_ACTION_IDLE_MS = 5_000
 
-const UUID_SEG_RE = /^[0-9a-f]{8}-[0-9a-f-]{27,}$/i
-const NUMERIC_SEG_RE = /^\d+$/
-const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]+/g
+import {
+  consumeSeededBootRouteContext,
+  extractCleanRawPathname,
+  generateTraceHex16,
+  isObservabilityRoutePath,
+  isObservabilitySelfApiPath,
+  normalizeClientRoute,
+  registerRouteTraceBridge,
+  resetObsBridgeSeed,
+  sanitizeRawRoutePath,
+} from './obs-bridge.ts'
+
+export {
+  generateTraceHex16,
+  isObservabilityRoutePath,
+  isObservabilitySelfApiPath,
+  normalizeClientRoute,
+  sanitizeRawRoutePath,
+}
 
 interface OpenRouteTraceState {
   navId: string
@@ -131,100 +147,8 @@ function unrefTimer(timer: ReturnType<typeof setTimeout> | null): void {
   }
 }
 
-/**
- * 生成 16 位小写十六进制追踪 ID（优先使用 Web Crypto，降级使用无状态快速十六进制随机生成）。
- */
-export function generateTraceHex16(): string {
-  const cryptoObj = (globalThis as { crypto?: Crypto }).crypto
-  if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
-    const bytes = new Uint8Array(8)
-    cryptoObj.getRandomValues(bytes)
-    let out = ''
-    for (let i = 0; i < bytes.length; i += 1) {
-      out += bytes[i]!.toString(16).padStart(2, '0')
-    }
-    return out
-  }
-  const hi = Math.floor(Math.random() * 0x1_0000_0000)
-    .toString(16)
-    .padStart(8, '0')
-  const lo = Math.floor(Math.random() * 0x1_0000_0000)
-    .toString(16)
-    .padStart(8, '0')
-  return `${hi}${lo}`.slice(0, 16).toLowerCase()
-}
-
 function extractRawPathname(raw: string | undefined): string {
-  const input = String(raw ?? '').replace(CONTROL_CHARS_RE, '').trim()
-  if (!input) return '/'
-  let pathname = input
-  if (/^[a-zA-Z][a-zA-Z\d+.-]*:\/\//.test(input)) {
-    try {
-      pathname = new URL(input).pathname || '/'
-    } catch {
-      pathname = input
-    }
-  }
-  const withoutQueryHash = pathname.split('?')[0]?.split('#')[0]?.trim() || '/'
-  const withLeadingSlash = withoutQueryHash.startsWith('/') ? withoutQueryHash : `/${withoutQueryHash}`
-  const collapsedSlashes = withLeadingSlash.replace(/\/{2,}/g, '/')
-  if (collapsedSlashes.length > 1 && collapsedSlashes.endsWith('/')) {
-    return collapsedSlashes.replace(/\/+$/, '') || '/'
-  }
-  return collapsedSlashes || '/'
-}
-
-/**
- * 清理原始路由 pathname（剥离 `?query`、`#hash` 与控制字符，最长 160 字符）。
- */
-export function sanitizeRawRoutePath(rawPath: string | undefined): string {
-  const clean = extractRawPathname(rawPath)
-  return clean.length > MAX_RAW_PATH_LEN ? clean.slice(0, MAX_RAW_PATH_LEN) : clean
-}
-
-/**
- * 归一化路由或 API 路径模式：剥离查询与哈希，将 UUID、纯数字段与 >24 字符的不透明 ID 折叠为 `:id`，最多 6 段 / 128 字符。
- */
-export function normalizeClientRoute(rawPath: string | undefined): string {
-  const clean = extractRawPathname(rawPath)
-  if (!clean || clean === '/') return '/'
-  const parts = clean.split('/').filter(Boolean).slice(0, MAX_ROUTE_SEGMENTS)
-  if (parts.length === 0) return '/'
-  const pattern =
-    '/' +
-    parts
-      .map((seg) => (UUID_SEG_RE.test(seg) || NUMERIC_SEG_RE.test(seg) || seg.length > 24 ? ':id' : seg))
-      .join('/')
-  return pattern.length > MAX_ROUTE_PATTERN_LEN ? pattern.slice(0, MAX_ROUTE_PATTERN_LEN) : pattern
-}
-
-/**
- * 判断前端路由路径是否为可观测性/诊断面板自视图，防止切换到诊断 Tab 污染业务路由链路。
- */
-export function isObservabilityRoutePath(rawPath: string | undefined): boolean {
-  const clean = extractRawPathname(rawPath).toLowerCase()
-  if (
-    clean === '/observability' ||
-    clean.startsWith('/observability/') ||
-    clean.endsWith('/observability') ||
-    clean === '/diagnostics' ||
-    clean.startsWith('/diagnostics/') ||
-    clean.endsWith('/diagnostics') ||
-    clean === '/metrics' ||
-    clean === '/api/ops' ||
-    clean.startsWith('/api/ops/')
-  ) {
-    return true
-  }
-  return false
-}
-
-/**
- * 判断请求路径是否为可观测性/指标自采集接口（跳过 header 注入与链路录制，消除自观测回路噪声）。
- */
-export function isObservabilitySelfApiPath(rawPath: string | undefined): boolean {
-  const clean = extractRawPathname(rawPath).toLowerCase()
-  return clean === '/metrics' || clean === '/api/ops' || clean.startsWith('/api/ops/')
+  return extractCleanRawPathname(raw)
 }
 
 function currentWindowPathname(): string {
@@ -361,6 +285,7 @@ function openRouteTransition(params: {
   rawPath: string
   trigger: ClientRouteTrigger
   startPerfOverride?: number
+  navIdOverride?: string
 }): OpenRouteTraceState | null {
   const cleanRaw = sanitizeRawRoutePath(params.rawPath)
   if (isObservabilityRoutePath(cleanRaw)) {
@@ -380,7 +305,7 @@ function openRouteTransition(params: {
       : currentPerf
   const elapsedSinceStart = Math.max(0, currentPerf - startedAtPerf)
   const startedAt = Math.round(Date.now() - elapsedSinceStart)
-  const navId = generateTraceHex16()
+  const navId = params.navIdOverride || generateTraceHex16()
   const route = normalizeClientRoute(cleanRaw)
 
   const trace: OpenRouteTraceState = {
@@ -618,11 +543,20 @@ export function startRouteTracer(options?: { bootStartMs?: number }): () => void
   lastLocationPathname = initialPathname
 
   if (!isObservabilityRoutePath(initialPathname)) {
-    openRouteTransition({
+    const seeded = consumeSeededBootRouteContext()
+    const useSeed = seeded && seeded.rawPath === initialPathname
+    const trace = openRouteTransition({
       rawPath: initialPathname,
       trigger: 'initial',
-      startPerfOverride: options?.bootStartMs,
+      startPerfOverride: options?.bootStartMs ?? (useSeed ? seeded.startedAtPerf : undefined),
+      navIdOverride: useSeed ? seeded.navId : undefined,
     })
+    if (trace && useSeed) {
+      trace.inflightCount += seeded.pendingCount + seeded.finishedFetches.length
+      for (const f of seeded.finishedFetches) {
+        recordRouteFetchSample(f)
+      }
+    }
   }
 
   const origPushState = window.history.pushState
@@ -776,5 +710,22 @@ export function resetRouteTraces(): void {
   lastLocationPathname = ''
   completedTraces = []
   pendingTraces = []
+  resetObsBridgeSeed()
   notifySubscribers()
 }
+
+registerRouteTraceBridge({
+  getCurrentContext: getCurrentRouteTraceContext,
+  notifyFetchStart: notifyRouteFetchStart,
+  recordBootFetchFinish(result) {
+    recordRouteFetchSample(result)
+  },
+  cancelBootFetch(navId) {
+    if (openTrace && !openTrace.settled && openTrace.navId === navId) {
+      openTrace.inflightCount = Math.max(0, openTrace.inflightCount - 1)
+      if (openTrace.inflightCount === 0) {
+        scheduleQuietSettle(openTrace)
+      }
+    }
+  },
+})

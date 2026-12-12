@@ -56,7 +56,7 @@ import {
   touchInspectorMountedPanes,
 } from './inspector-panels.ts'
 import { emitAppEvent, onAppEvent, onAppEvents } from '@biu/web-client/app-events'
-import { stashPendingObservabilityTarget } from '@biu/web-diagnostics'
+import { stashPendingObservabilityTarget } from '@biu/web-diagnostics/target'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import {
   getInspectorDbPath,

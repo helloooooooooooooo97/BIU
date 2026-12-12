@@ -6,6 +6,7 @@
  * - 采集到新指标后自动防抖（默认 3s）并在 pagehide / visibilitychange(hidden) 时通过 `navigator.sendBeacon('/api/ops/rum', ...)` 轻量批量上报（端点不可用时静默忽略）
  */
 
+import { registerSlowFetchBridge } from './obs-bridge.ts'
 import { getWorkspaceTransportHooks } from './transport-hooks.ts'
 import {
   drainPendingRouteTraces,
@@ -13,6 +14,7 @@ import {
   hasPendingRouteTraces,
   restorePendingRouteTraces,
   startRouteActionTrace,
+  startRouteTracer,
   subscribePendingRouteTraces,
   type ClientRouteFetchItem,
   type ClientRouteTraceSample,
@@ -21,6 +23,7 @@ import {
 export {
   getRouteTracesSnapshot,
   startRouteActionTrace,
+  startRouteTracer,
   type ClientRouteFetchItem,
   type ClientRouteTraceSample,
 }
@@ -470,6 +473,8 @@ export function recordSlowFetch(input: {
   scheduleAutoFlush()
   return true
 }
+
+registerSlowFetchBridge(recordSlowFetch)
 
 function normalizeMarkName(raw: string): string {
   const trimmed = String(raw ?? '').trim()

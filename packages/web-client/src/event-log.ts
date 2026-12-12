@@ -1,4 +1,4 @@
-import { getCurrentRouteTraceContext } from './route-trace.ts'
+import { bridgeGetCurrentRouteTraceContext } from './obs-bridge.ts'
 
 export type ClientLogLevel = 'info' | 'warn' | 'error'
 
@@ -57,7 +57,7 @@ function currentRoute(): string | undefined {
   if (typeof window !== 'undefined' && window.location && typeof window.location.pathname === 'string') {
     return (window.location.pathname || '/').slice(0, MAX_ROUTE_LEN)
   }
-  return getCurrentRouteTraceContext()?.route?.slice(0, MAX_ROUTE_LEN)
+  return bridgeGetCurrentRouteTraceContext()?.route?.slice(0, MAX_ROUTE_LEN)
 }
 
 function extractErrorTraceField(detail: unknown, key: 'traceId' | 'navId'): string | undefined {
@@ -120,7 +120,7 @@ export function reportClientError(input: ClientErrorReportInput): boolean {
       : undefined
   if (isSelfClientError(source, message, stack)) return false
 
-  const ctx = getCurrentRouteTraceContext()
+  const ctx = bridgeGetCurrentRouteTraceContext()
   const routeRaw = typeof input.route === 'string' ? input.route.trim() : currentRoute()
   const route = routeRaw ? routeRaw.slice(0, MAX_ROUTE_LEN) : undefined
   const traceId =

@@ -18,7 +18,7 @@ import {
   UserGroupIcon,
 } from '@heroicons/react/16/solid'
 import { emitAppEvent, onAppEvent, onAppEvents } from '@biu/web-client/app-events'
-import { stashPendingObservabilityTarget, type OpenObservabilityTabDetail } from '@biu/web-diagnostics'
+import { stashPendingObservabilityTarget, type OpenObservabilityTabDetail } from '@biu/web-diagnostics/target'
 import type { SlotProps, SlotsService } from '@biu/web-slots'
 import { chromeIcon } from './chrome-icon.ts'
 import { getWorkspaceProfile } from './data-bridge.ts'
