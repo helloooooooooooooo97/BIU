@@ -208,6 +208,57 @@ test('translateSqlForPostgres rewrites placeholders, INSERT OR IGNORE, BEGIN IMM
   assert.ok(currentTimestampSql('sqlite').includes('unixepoch'))
 })
 
+test('translateSqlForPostgres rewrites INSERT OR REPLACE, json_each, json_extract, COLLATE NOCASE, instr, CAST AS INTEGER, temp/WITHOUT ROWID, CROSS JOIN ON, and FTS5 DDL', () => {
+  // INSERT OR REPLACE with explicit columns
+  assert.equal(
+    translateSqlForPostgres('INSERT OR REPLACE INTO collab_state (key, value) VALUES (?, ?)'),
+    'INSERT INTO collab_state (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value',
+  )
+  // INSERT OR REPLACE omitting column list (uses PG_SCHEMA_DDL metadata)
+  assert.equal(
+    translateSqlForPostgres('INSERT OR REPLACE INTO tag_group_fields VALUES (?, ?, ?)'),
+    'INSERT INTO tag_group_fields (collection, field, signature) VALUES ($1, $2, $3) ON CONFLICT (collection, field) DO UPDATE SET signature = EXCLUDED.signature',
+  )
+  // json_each subquery & aliased table function + CROSS JOIN ... ON
+  const groupQuery = translateSqlForPostgres(
+    'SELECT v.value AS key, COUNT(*) AS total FROM json_each(?) a CROSS JOIN tag_group_values v ON a.value = v.record_id WHERE v.collection = ? GROUP BY v.value',
+  )
+  assert.ok(groupQuery.includes('FROM jsonb_array_elements_text(($1)::jsonb) AS a(value)'))
+  assert.ok(groupQuery.includes('INNER JOIN tag_group_values v ON a.value = v.record_id'))
+  assert.ok(groupQuery.includes('WHERE v.collection = $2'))
+
+  const inJsonEach = translateSqlForPostgres('SELECT id FROM notices n WHERE n.id IN (SELECT value FROM json_each(?))')
+  assert.ok(inJsonEach.includes('SELECT jsonb_array_elements_text(($1)::jsonb) AS value'))
+
+  // json_extract + CAST AS BIGINT + COLLATE NOCASE
+  const sessionOrder = translateSqlForPostgres(
+    "SELECT id FROM agents a WHERE json_extract(a.config_json, '$.provider') = ? ORDER BY COALESCE(CAST(json_extract(a.config_json, '$.createdAt') AS INTEGER), a.updated_at) DESC, a.title COLLATE NOCASE ASC",
+  )
+  assert.ok(sessionOrder.includes("#>> '{provider}') = $1"))
+  assert.ok(sessionOrder.includes('AS BIGINT)'))
+  assert.ok(sessionOrder.includes('lower(a.title) ASC'))
+
+  // COLLATE NOCASE in keyset comparison lowercases both sides
+  const keyset = translateSqlForPostgres('SELECT id FROM pages p WHERE (p.title COLLATE NOCASE > ? OR (p.title COLLATE NOCASE = ? AND p.id > ?))')
+  assert.ok(keyset.includes('lower(p.title) > lower($1)'))
+  assert.ok(keyset.includes('lower(p.title) = lower($2)'))
+
+  // instr -> strpos, temp. -> pg_temp., WITHOUT ROWID stripped
+  assert.equal(
+    translateSqlForPostgres('CREATE TEMP TABLE IF NOT EXISTS _biu_pushdown_ids (id TEXT PRIMARY KEY) WITHOUT ROWID'),
+    'CREATE TEMP TABLE IF NOT EXISTS _biu_pushdown_ids (id TEXT PRIMARY KEY)',
+  )
+  assert.equal(translateSqlForPostgres('DELETE FROM temp._biu_pushdown_ids'), 'DELETE FROM pg_temp._biu_pushdown_ids')
+  assert.ok(translateSqlForPostgres("SELECT 1 FROM events e WHERE instr(e.event_json, '\"partial\":true') > 0").includes('strpos(e.event_json,'))
+
+  // FTS5 virtual table and trigger DDL safely no-op
+  assert.equal(
+    translateSqlForPostgres("CREATE VIRTUAL TABLE IF NOT EXISTS pages_fts USING fts5(id UNINDEXED, title, body, tokenize='trigram')"),
+    'SELECT 1 WHERE FALSE',
+  )
+  assert.equal(translateSqlForPostgres('DROP TRIGGER IF EXISTS pages_fts_ai'), 'SELECT 1 WHERE FALSE')
+})
+
 test('PG_SCHEMA_DDL mirrors BIU core tables and events schema idempotently', () => {
   const requiredTables = [
     'CREATE SCHEMA IF NOT EXISTS events',

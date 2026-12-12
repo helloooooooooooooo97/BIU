@@ -5,7 +5,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { LRUCache } from 'lru-cache'
 import { biuSqlitePath, scopedBiuSqlitePath } from '@biu/host-storage/data-dir'
 import { currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
-import { ensureChannelsSchema } from '@biu/host-storage/sqlite'
+import { ensureChannelsSchema, isPostgresHandle } from '@biu/host-storage/sqlite'
 import { maxOpenWorkspaceShards, openWorkspaceBiuForBase } from '@biu/host-storage/shards'
 
 const PROD_INODE_RECHECK_MS = 60_000
@@ -36,6 +36,10 @@ const CHANNEL_MESSAGES_FTS_TRIGGERS_SQL = `
  * Returns `false` if SQLite FTS5 trigram is unavailable or the database is read-only.
  */
 export function ensureChannelMessagesFts(db: DatabaseSync): boolean {
+  if (isPostgresHandle(db)) {
+    channelMessagesFtsReady.set(db, false)
+    return false
+  }
   try {
     const hasMessagesTable = Boolean(
       db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'channel_messages' LIMIT 1`).get(),
@@ -99,6 +103,10 @@ export function ensureChannelMessagesFts(db: DatabaseSync): boolean {
 
 /** Returns whether `channel_messages_fts` (trigram) is available on `db`. */
 export function hasChannelMessagesFts(db: DatabaseSync): boolean {
+  if (isPostgresHandle(db)) {
+    channelMessagesFtsReady.set(db, false)
+    return false
+  }
   const cached = channelMessagesFtsReady.get(db)
   if (cached !== undefined) return cached
   try {
@@ -236,7 +244,9 @@ export class ChannelDbHandle {
       const cached = this.cachedDbByPath.get(sqlitePath)
       const now = Date.now()
       const isVitest = Boolean(process.env.VITEST)
-      if (!isVitest && cached && !cached.stale) {
+      if (cached && !cached.stale && cached.ino === -1) {
+        conn = cached.conn
+      } else if (!isVitest && cached && !cached.stale) {
         if (!cached.checking && now - cached.checkedAt >= PROD_INODE_RECHECK_MS) {
           this.scheduleAsyncInodeRecheck(sqlitePath, cached, now)
         }
@@ -260,15 +270,19 @@ export class ChannelDbHandle {
             if (!this.cachedDbByPath.pop()) break
           }
           conn = openWorkspaceBiuForBase(basePath, wsId)
-          let finalIno = ino
-          if (!finalIno) {
-            try {
-              finalIno = statSync(sqlitePath).ino
-            } catch {
-              finalIno = 0
+          if (isPostgresHandle(conn)) {
+            this.cachedDbByPath.set(sqlitePath, { conn, ino: -1, checkedAt: now })
+          } else {
+            let finalIno = ino
+            if (!finalIno) {
+              try {
+                finalIno = statSync(sqlitePath).ino
+              } catch {
+                finalIno = 0
+              }
             }
+            if (finalIno !== 0) this.cachedDbByPath.set(sqlitePath, { conn, ino: finalIno, checkedAt: now })
           }
-          if (finalIno !== 0) this.cachedDbByPath.set(sqlitePath, { conn, ino: finalIno, checkedAt: now })
         }
       }
     }

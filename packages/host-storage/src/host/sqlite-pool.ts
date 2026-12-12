@@ -1,6 +1,8 @@
 import { statSync } from 'node:fs'
 import { resolve, sep } from 'node:path'
 import { performance } from 'node:perf_hooks'
+import { resolvePostgresDatabaseUrl } from './pg-schema.ts'
+import { openPgDatabaseSync } from './pg-sync-adapter.ts'
 import { openSqlite } from './sqlite-open.ts'
 import type { SqlMetricEvent } from '@biu/host-runtime/ports'
 
@@ -202,6 +204,13 @@ export function unwrapSqliteHandle(db: DatabaseSync): DatabaseSync {
   return cur
 }
 
+/** Returns `true` when `db` (or its unwrapped target) is backed by `PgDatabaseSync`. */
+export function isPostgresHandle(db: DatabaseSync | null | undefined): boolean {
+  if (!db) return false
+  const raw = unwrapSqliteHandle(db)
+  return Boolean((raw as unknown as { isPostgres?: boolean }).isPostgres)
+}
+
 interface SharedPoolEntry {
   key: string
   resolvedPath: string
@@ -310,7 +319,10 @@ function wrapSharedHandle(entry: SharedPoolEntry): DatabaseSync {
               /* already closed */
             }
             const stillOpen = [...sharedPool.values()].some((item) => item.resolvedPath === entry.resolvedPath)
-            if (!stillOpen) migratedInodes.delete(entry.resolvedPath)
+            if (!stillOpen) {
+              migratedInodes.delete(entry.resolvedPath)
+              migratedInodes.delete(entry.key)
+            }
           }
         }
       }
@@ -361,6 +373,7 @@ export function closeSharedSqliteConnectionsByPrefix(prefixPath: string): number
     if (entry.resolvedPath !== normalized && !entry.resolvedPath.startsWith(dirPrefix)) continue
     sharedPool.delete(key)
     migratedInodes.delete(entry.resolvedPath)
+    migratedInodes.delete(key)
     entry.stmtCache.clear()
     try {
       entry.raw.close()
@@ -390,7 +403,7 @@ export function openPooledSqlite(
   opts: { foreignKeys?: boolean; checkpointOnOpen?: boolean } | undefined,
   migrate: (db: DatabaseSync) => void,
 ): DatabaseSync {
-  if (!path || path === ':memory:') {
+  if (!path || path === ':memory:' || path.includes('mode=memory')) {
     const db = openSqlite(path, { ...opts, checkpointOnOpen: opts?.checkpointOnOpen === true })
     try {
       migrate(db)
@@ -406,6 +419,42 @@ export function openPooledSqlite(
   }
 
   const resolvedPath = resolve(path)
+  const pgUrl = resolvePostgresDatabaseUrl()
+  if (pgUrl) {
+    const PG_VIRTUAL_INODE = -1
+    const poolKey = `pg:${pgUrl}:${resolvedPath}`
+    const existing = sharedPool.get(poolKey)
+    if (existing && existing.inode === PG_VIRTUAL_INODE) {
+      existing.refCount += 1
+      return wrapSharedHandle(existing)
+    }
+    const alreadyMigrated = migratedInodes.get(poolKey) === PG_VIRTUAL_INODE
+    const raw = openPgDatabaseSync(pgUrl, resolvedPath)
+    if (!alreadyMigrated) {
+      try {
+        migrate(raw)
+      } catch (error) {
+        try {
+          raw.close()
+        } catch {
+          /* ignore */
+        }
+        throw error
+      }
+      migratedInodes.set(poolKey, PG_VIRTUAL_INODE)
+    }
+    const entry: SharedPoolEntry = {
+      key: poolKey,
+      resolvedPath,
+      inode: PG_VIRTUAL_INODE,
+      raw,
+      refCount: 1,
+      stmtCache: new Map(),
+    }
+    sharedPool.set(poolKey, entry)
+    return wrapSharedHandle(entry)
+  }
+
   // Always unify to a single connection handle per .sqlite file with consistent foreign_keys = ON
   // to eliminate dual-handle SQLITE_BUSY lock contention, duplicate page cache, and split stmt caches.
   const poolKey = resolvedPath
