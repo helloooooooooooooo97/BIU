@@ -1,8 +1,15 @@
 import { useState } from 'react'
-import { CheckIcon, ClipboardDocumentIcon } from '@heroicons/react/16/solid'
+import {
+  ArrowTopRightOnSquareIcon,
+  CheckIcon,
+  ClipboardDocumentIcon,
+  SparklesIcon,
+} from '@heroicons/react/16/solid'
 import { copyTextToClipboard } from '@biu/biu-ui/clipboard'
 import { useT } from '@biu/public-i18n/react'
 import { DIAGNOSTICS_I18N_NS, ensureDiagnosticsLocales } from './locales/index.ts'
+import { ensureProVizStyle } from './pro-viz-styles.ts'
+import { SqlExplainPlanBox, SqlHighlightedCode } from './sql-highlight.tsx'
 import {
   formatClock,
   formatCount,
@@ -20,6 +27,11 @@ type SqlViewMode = 'slow' | 'hot'
 
 const SLOW_SORT_KEYS: SlowSqlSortKey[] = ['totalMs', 'maxMs', 'p95Ms', 'count']
 const HOT_SORT_KEYS: HotSqlSortKey[] = ['count', 'totalMs', 'maxMs']
+
+export interface DiagnosticsSlowSqlTabProps {
+  snapshot: DiagnosticsSnapshot
+  onFilterSqlInE2e?: (fingerprint: string) => void
+}
 
 function filterAndSortSlowSql(
   rows: DiagnosticsSlowSqlItem[],
@@ -51,12 +63,20 @@ function filterAndSortHotSql(
   return filtered.slice().sort((a, b) => b[sortKey] - a[sortKey] || b.count - a.count)
 }
 
-export function DiagnosticsSlowSqlTab({ snapshot }: { snapshot: DiagnosticsSnapshot }) {
+function formatSharePct(pct: number): string {
+  if (!Number.isFinite(pct) || pct <= 0) return '0.0%'
+  if (pct >= 99.95) return '100%'
+  return `${pct.toFixed(1)}%`
+}
+
+export function DiagnosticsSlowSqlTab({ snapshot, onFilterSqlInE2e }: DiagnosticsSlowSqlTabProps) {
+  ensureProVizStyle()
   const t = useT(DIAGNOSTICS_I18N_NS)
   const [viewMode, setViewMode] = useState<SqlViewMode>('slow')
   const [filterText, setFilterText] = useState('')
   const [sortKey, setSortKey] = useState<SlowSqlSortKey>('totalMs')
   const [copiedFingerprint, setCopiedFingerprint] = useState('')
+  const [expandedExplainKey, setExpandedExplainKey] = useState('')
 
   const hotSqlList = snapshot.sqlite.topHotSql
   const hasHotSql = Array.isArray(hotSqlList)
@@ -74,6 +94,13 @@ export function DiagnosticsSlowSqlTab({ snapshot }: { snapshot: DiagnosticsSnaps
 
   const slowRows = filterAndSortSlowSql(snapshot.sqlite.topSlowSql, filterText, sortKey)
   const hotRows = hasHotSql ? filterAndSortHotSql(hotSqlList, filterText, hotSortKey) : []
+  const slowSumTotalMs = snapshot.sqlite.topSlowSql.reduce(
+    (acc, item) => acc + Math.max(0, item.totalMs),
+    0,
+  )
+  const hotSumTotalMs = hasHotSql
+    ? hotSqlList.reduce((acc, item) => acc + Math.max(0, item.totalMs), 0)
+    : 0
 
   const handleCopy = async (fingerprint: string) => {
     const ok = await copyTextToClipboard(fingerprint)
@@ -82,12 +109,16 @@ export function DiagnosticsSlowSqlTab({ snapshot }: { snapshot: DiagnosticsSnaps
     }
   }
 
+  const toggleExplain = (modeKey: string) => {
+    setExpandedExplainKey((cur) => (cur === modeKey ? '' : modeKey))
+  }
+
   return (
     <div className="biu-diag-section" data-testid="diag-tab-slow-sql">
       {snapshot.sqlite.activeSql ? (
         <div className="biu-diag-banner is-warn" data-testid="diag-active-sql">
           <div className="biu-diag-banner-title">{t('slowSql.activeSqlTitle')}</div>
-          <code className="biu-diag-code">{snapshot.sqlite.activeSql}</code>
+          <SqlHighlightedCode sql={snapshot.sqlite.activeSql} />
         </div>
       ) : null}
 
@@ -184,26 +215,67 @@ export function DiagnosticsSlowSqlTab({ snapshot }: { snapshot: DiagnosticsSnaps
                 </tr>
               </thead>
               <tbody>
-                {hotRows.map((item) => {
+                {hotRows.map((item, idx) => {
                   const isCopied = copiedFingerprint === item.fingerprint
+                  const explainKey = `hot:${item.fingerprint}`
+                  const isExplainOpen = expandedExplainKey === explainKey
+                  const sharePct =
+                    hotSumTotalMs > 0
+                      ? Math.min(100, Math.max(0, (Math.max(0, item.totalMs) / hotSumTotalMs) * 100))
+                      : 0
                   return (
                     <tr key={item.fingerprint} data-sql-fingerprint={item.fingerprint}>
                       <td>
-                        <div className="biu-diag-sql-cell">
-                          <span className="biu-diag-sql-text">{item.fingerprint}</span>
-                          <button
-                            type="button"
-                            className={`biu-diag-copy-btn${isCopied ? ' is-copied' : ''}`}
-                            aria-label={t('slowSql.copyAria')}
-                            onClick={() => void handleCopy(item.fingerprint)}
-                          >
-                            {isCopied ? (
-                              <CheckIcon width={11} height={11} aria-hidden />
-                            ) : (
-                              <ClipboardDocumentIcon width={11} height={11} aria-hidden />
-                            )}
-                            {isCopied ? t('common.copied') : t('common.copy')}
-                          </button>
+                        <div className="biu-viz-sql-col">
+                          <div className="biu-viz-sql-head">
+                            <SqlHighlightedCode sql={item.fingerprint} testId={`diag-sql-code-${idx}`} />
+                            <div className="biu-viz-sql-actions">
+                              <button
+                                type="button"
+                                className={`biu-diag-copy-btn${isExplainOpen ? ' is-copied' : ''}`}
+                                data-testid={`diag-sql-row-explain-${idx}`}
+                                aria-expanded={isExplainOpen}
+                                onClick={() => toggleExplain(explainKey)}
+                              >
+                                <SparklesIcon width={11} height={11} aria-hidden />
+                                {isExplainOpen ? t('slowSql.explainHideBtn') : t('slowSql.explainBtn')}
+                              </button>
+                              {onFilterSqlInE2e ? (
+                                <button
+                                  type="button"
+                                  className="biu-diag-copy-btn"
+                                  data-testid={`diag-sql-find-traces-${idx}`}
+                                  onClick={() => onFilterSqlInE2e(item.fingerprint)}
+                                >
+                                  <ArrowTopRightOnSquareIcon width={11} height={11} aria-hidden />
+                                  {t('slowSql.findTracesBtn')}
+                                </button>
+                              ) : null}
+                              <button
+                                type="button"
+                                className={`biu-diag-copy-btn${isCopied ? ' is-copied' : ''}`}
+                                aria-label={t('slowSql.copyAria')}
+                                onClick={() => void handleCopy(item.fingerprint)}
+                              >
+                                {isCopied ? (
+                                  <CheckIcon width={11} height={11} aria-hidden />
+                                ) : (
+                                  <ClipboardDocumentIcon width={11} height={11} aria-hidden />
+                                )}
+                                {isCopied ? t('common.copied') : t('common.copy')}
+                              </button>
+                            </div>
+                          </div>
+                          <div className="biu-viz-sql-share-row" data-testid={`diag-sql-share-bar-${idx}`}>
+                            <div className="biu-viz-sql-share-bar">
+                              <div
+                                className="biu-viz-sql-share-fill"
+                                style={{ width: `${Math.max(1.5, sharePct).toFixed(1)}%` }}
+                              />
+                            </div>
+                            <span>{t('slowSql.shareLabel', { pct: formatSharePct(sharePct) })}</span>
+                          </div>
+                          {isExplainOpen ? <SqlExplainPlanBox sql={item.fingerprint} /> : null}
                         </div>
                       </td>
                       <td className="is-num">
@@ -286,26 +358,67 @@ export function DiagnosticsSlowSqlTab({ snapshot }: { snapshot: DiagnosticsSnaps
               </tr>
             </thead>
             <tbody>
-              {slowRows.map((item) => {
+              {slowRows.map((item, idx) => {
                 const isCopied = copiedFingerprint === item.fingerprint
+                const explainKey = `slow:${item.fingerprint}`
+                const isExplainOpen = expandedExplainKey === explainKey
+                const sharePct =
+                  slowSumTotalMs > 0
+                    ? Math.min(100, Math.max(0, (Math.max(0, item.totalMs) / slowSumTotalMs) * 100))
+                    : 0
                 return (
                   <tr key={item.fingerprint} data-sql-fingerprint={item.fingerprint}>
                     <td>
-                      <div className="biu-diag-sql-cell">
-                        <span className="biu-diag-sql-text">{item.fingerprint}</span>
-                        <button
-                          type="button"
-                          className={`biu-diag-copy-btn${isCopied ? ' is-copied' : ''}`}
-                          aria-label={t('slowSql.copyAria')}
-                          onClick={() => void handleCopy(item.fingerprint)}
-                        >
-                          {isCopied ? (
-                            <CheckIcon width={11} height={11} aria-hidden />
-                          ) : (
-                            <ClipboardDocumentIcon width={11} height={11} aria-hidden />
-                          )}
-                          {isCopied ? t('common.copied') : t('common.copy')}
-                        </button>
+                      <div className="biu-viz-sql-col">
+                        <div className="biu-viz-sql-head">
+                          <SqlHighlightedCode sql={item.fingerprint} testId={`diag-sql-code-${idx}`} />
+                          <div className="biu-viz-sql-actions">
+                            <button
+                              type="button"
+                              className={`biu-diag-copy-btn${isExplainOpen ? ' is-copied' : ''}`}
+                              data-testid={`diag-sql-row-explain-${idx}`}
+                              aria-expanded={isExplainOpen}
+                              onClick={() => toggleExplain(explainKey)}
+                            >
+                              <SparklesIcon width={11} height={11} aria-hidden />
+                              {isExplainOpen ? t('slowSql.explainHideBtn') : t('slowSql.explainBtn')}
+                            </button>
+                            {onFilterSqlInE2e ? (
+                              <button
+                                type="button"
+                                className="biu-diag-copy-btn"
+                                data-testid={`diag-sql-find-traces-${idx}`}
+                                onClick={() => onFilterSqlInE2e(item.fingerprint)}
+                              >
+                                <ArrowTopRightOnSquareIcon width={11} height={11} aria-hidden />
+                                {t('slowSql.findTracesBtn')}
+                              </button>
+                            ) : null}
+                            <button
+                              type="button"
+                              className={`biu-diag-copy-btn${isCopied ? ' is-copied' : ''}`}
+                              aria-label={t('slowSql.copyAria')}
+                              onClick={() => void handleCopy(item.fingerprint)}
+                            >
+                              {isCopied ? (
+                                <CheckIcon width={11} height={11} aria-hidden />
+                              ) : (
+                                <ClipboardDocumentIcon width={11} height={11} aria-hidden />
+                              )}
+                              {isCopied ? t('common.copied') : t('common.copy')}
+                            </button>
+                          </div>
+                        </div>
+                        <div className="biu-viz-sql-share-row" data-testid={`diag-sql-share-bar-${idx}`}>
+                          <div className="biu-viz-sql-share-bar">
+                            <div
+                              className="biu-viz-sql-share-fill"
+                              style={{ width: `${Math.max(1.5, sharePct).toFixed(1)}%` }}
+                            />
+                          </div>
+                          <span>{t('slowSql.shareLabel', { pct: formatSharePct(sharePct) })}</span>
+                        </div>
+                        {isExplainOpen ? <SqlExplainPlanBox sql={item.fingerprint} /> : null}
                       </div>
                     </td>
                     <td className="is-num">{formatCount(item.count)}</td>
