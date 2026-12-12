@@ -1,6 +1,8 @@
 /** @vitest-environment jsdom */
 import { afterEach, test } from 'vitest'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { FSDB_CHANGE_EVENT, parseFsdbChange } from '@biu/type-file-system'
 import { matchesHotkey } from '@biu/biu-ui/hotkeys'
@@ -386,4 +388,15 @@ test('estimateTopLevelBlockTop and measurePosTopOffset fall back to top-level bl
   assert.equal(estimateTopLevelBlockTop(fakeEditor, host, { markEl }), 1340)
   // measurePosTopOffset subtracts baseTop (100) => 1240
   assert.equal(measurePosTopOffset(fakeEditor, 50, 100, host), 1240)
+})
+
+test('portaled comment inline popover and table cell bg popover styles are not scoped under .page-editor', () => {
+  const css = readFileSync(resolve(import.meta.dirname, './editor.css'), 'utf8')
+  assert.match(css, /^\.editor-comment-composer,\.editor-comment-card\{[^}]*background:var\(--biu-color-bg-popover\)/m)
+  assert.match(css, /^\.editor-comment-quote\{/m)
+  assert.match(css, /^\.editor-comment-actions\{/m)
+  assert.match(css, /^\.editor-comment-icon-btn\{/m)
+  assert.match(css, /^\.editor-comment-text\{/m)
+  assert.match(css, /^\.editor-comment-input,\.editor-comment-reply-input\{[^}]*background:var\(--biu-color-bg-input\)/m)
+  assert.match(css, /^\.page-table-cell-bg-pop\{[^}]*background:var\(--biu-color-bg-popover\)/m)
 })
