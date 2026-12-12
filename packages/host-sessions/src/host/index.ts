@@ -7,6 +7,7 @@ import {
   getDatabasePort,
   getLlmPort,
   getObservabilityPort,
+  getRealtimePort,
   type ObservabilityPort,
 } from '@biu/host-runtime/ports'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
@@ -568,6 +569,16 @@ export class SessionsService extends Service {
     this.totalCacheBytes = Math.max(0, this.totalCacheBytes - prev)
   }
 
+  /**
+   * Drop cached session record/summaries when another distributed pod (e.g. headless `cloud-worker`)
+   * persisted newer turns/events to shared SQL storage.
+   */
+  invalidateCache(id: string) {
+    if (!id) return
+    if (this.persistTimers.has(id) || this.agents?.isBusy?.(id)) return
+    this.deleteCache(id)
+  }
+
   private updateCacheBytes(id: string, bytes: number) {
     const prev = this.cacheBytes.get(id) ?? 0
     this.cacheBytes.set(id, bytes)
@@ -642,9 +653,19 @@ export class SessionsService extends Service {
           this.evictCache(payload.sessionId)
         }
       })
+      const rt = getRealtimePort(ctx)
+      const offRealtimeInvalidate =
+        rt?.isDistributed === true
+          ? rt.subscribe<{ sessionId?: string }>('biu:sessions:invalidate', (msg) => {
+              if (msg.originNodeId && msg.originNodeId === rt.nodeId) return
+              const sid = typeof msg.payload?.sessionId === 'string' ? msg.payload.sessionId.trim() : ''
+              if (sid) this.invalidateCache(sid)
+            })
+          : null
       return () => {
         this.disposed = true
         offStatus()
+        offRealtimeInvalidate?.()
         for (const [id, timer] of this.persistTimers) {
           clearTimeout(timer)
           const record = this.cache.get(id)
@@ -1821,6 +1842,17 @@ export class SessionsService extends Service {
     const stamped = Number((record as { updatedAt?: number }).updatedAt)
     const updatedAt = Number.isFinite(stamped) && stamped > 0 ? stamped : Date.now()
     this.setSummaryCache(record.id, recordToSummary(record, updatedAt))
+    const rt = getRealtimePort(this.ctx)
+    if (rt?.isDistributed === true) {
+      try {
+        const p = rt.publish('biu:sessions:invalidate', { sessionId: record.id })
+        if (p && typeof (p as Promise<void>).catch === 'function') {
+          ;(p as Promise<void>).catch(() => undefined)
+        }
+      } catch {
+        /* ignore realtime invalidation errors */
+      }
+    }
   }
 }
 

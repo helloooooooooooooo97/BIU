@@ -383,6 +383,34 @@ function sqliteJsonPathToPgArrayLiteral(rawLiteral) {
 }
 
 /**
+ * Rewrites multi-argument SQLite scalar `MAX(a, b, ...)` -> `GREATEST(a, b, ...)`
+ * and `MIN(a, b, ...)` -> `LEAST(a, b, ...)` while leaving 1-argument aggregates untouched.
+ * @param {string} sql
+ */
+function rewriteScalarMinMax(sql) {
+  const re = /\b(MAX|MIN)\s*\(/gi
+  let match
+  let cursor = 0
+  let out = ''
+  while ((match = re.exec(sql)) !== null) {
+    if (isOffsetInsideOpaque(sql, match.index)) continue
+    const openParen = match.index + match[0].length - 1
+    const closeParen = findMatchingParen(sql, openParen)
+    if (closeParen < 0) continue
+    const inner = sql.slice(openParen + 1, closeParen)
+    const args = splitTopLevelComma(inner)
+    if (args.length < 2) continue
+    const fnName = match[1].toUpperCase() === 'MAX' ? 'GREATEST' : 'LEAST'
+    const rewrittenArgs = args.map((a) => rewriteScalarMinMax(a.trim())).join(', ')
+    out += sql.slice(cursor, match.index) + `${fnName}(${rewrittenArgs})`
+    cursor = closeParen + 1
+    re.lastIndex = cursor
+  }
+  if (cursor === 0) return sql
+  return out + sql.slice(cursor)
+}
+
+/**
  * Rewrites `json_extract(expr, '$.foo.bar')` -> `((NULLIF((expr)::text, ''))::jsonb #>> '{foo,bar}')`
  * respecting quotes and nested parentheses.
  * @param {string} sql
@@ -842,7 +870,10 @@ export function translateSql(sql, opts) {
       // 7. CAST(x AS INTEGER) -> CAST(x AS BIGINT)
       text = text.replace(/\bAS\s+INTEGER\b/gi, 'AS BIGINT')
 
-      // 8. SQLite scalar helpers: instr -> strpos, sqlite_version(), total_changes(), pragma_data_version
+      // 8. SQLite scalar helpers & implicit rowid pseudocolumn:
+      //    - instr -> strpos, sqlite_version(), total_changes(), pragma_data_version
+      //    - ORDER BY [alias.]rowid ASC|DESC -> [alias.]ctid ASC|DESC
+      //    - scalar/aggregate [alias.]rowid (e.g. MAX(rowid), SUM(rowid % ...)) -> monotonic 64-bit tuple offset from ctid
       text = text.replace(/\binstr\s*\(/gi, 'strpos(')
       text = text.replace(/\bsqlite_version\s*\(\s*\)/gi, "'3.45.0'::text")
       text = text.replace(/\btotal_changes\s*\(\s*\)/gi, '0')
@@ -850,6 +881,20 @@ export function translateSql(sql, opts) {
         /(^|[^A-Za-z0-9_$.])pragma_data_version\b/gi,
         '$1(SELECT 0 AS data_version) AS pragma_data_version',
       )
+      if (/\browid\b/i.test(text) && !isDdlTableOrAlter) {
+        text = text.replace(
+          /((?:"[^"]+"|[A-Za-z_][A-Za-z0-9_]*)\.)?\browid\b(\s+(?:ASC|DESC)\b)/gi,
+          (_m, qual, dir) => `${qual ?? ''}ctid${dir}`,
+        )
+        text = text.replace(
+          /(\bAS\s+\browid\b)|((?:"[^"]+"|[A-Za-z_][A-Za-z0-9_]*)\.)?\browid\b/gi,
+          (full, asAlias, qual) => {
+            if (asAlias) return full
+            const ctidRef = `${qual ?? ''}ctid`
+            return `((( (${ctidRef})::text::point )[0]::bigint * 65536) + ( (${ctidRef})::text::point )[1]::bigint)`
+          },
+        )
+      }
 
       // 9. sqlite_master catalog view emulation
       if (/\bsqlite_master\b/i.test(text)) {
@@ -878,6 +923,9 @@ export function translateSql(sql, opts) {
     let joined = working.map((t) => t.text).join('')
 
     // Multi-token structural rewrites (safe against opaque literals)
+    if (/\b(?:MAX|MIN)\s*\(/i.test(joined)) {
+      joined = rewriteScalarMinMax(joined)
+    }
     if (/\bjson_extract\s*\(/i.test(joined)) {
       joined = rewriteJsonExtract(joined)
     }

@@ -766,6 +766,7 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
           ...(requestLocale ? { locale: requestLocale } : {}),
         })
         const sessionId = turn.sessionId || route.params.id
+        ;(ctx.sessions as { invalidateCache?: (id: string) => void }).invalidateCache?.(sessionId)
         if (payload.kind === 'inject') {
           return route.send(200, {
             sessionId,

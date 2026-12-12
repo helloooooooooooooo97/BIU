@@ -193,7 +193,7 @@ export class ChannelSummariesRepo {
     const unreadByChannel = new Map<string, number>()
     const mentionCandidateChannelIds: string[] = []
     for (const rowChunk of chunkArray(rows)) {
-      const cursorValuesSql = rowChunk.map(() => '(?, ?)').join(', ')
+      const cursorValuesSql = rowChunk.map(() => '(?, CAST(? AS INTEGER))').join(', ')
       const cursorParams: Array<string | number> = []
       for (const row of rowChunk) {
         const memRows = membersByChannel.get(row.id) ?? []
@@ -231,7 +231,7 @@ export class ChannelSummariesRepo {
     const mentionCountByChannel = new Map<string, number>()
     if (mentionCandidateChannelIds.length > 0) {
       for (const cidChunk of chunkArray(mentionCandidateChannelIds)) {
-        const mcValuesSql = cidChunk.map(() => '(?, ?)').join(', ')
+        const mcValuesSql = cidChunk.map(() => '(?, CAST(? AS INTEGER))').join(', ')
         const mcParams: Array<string | number> = []
         for (const cid of cidChunk) {
           const memRows = membersByChannel.get(cid) ?? []
@@ -286,7 +286,15 @@ export class ChannelSummariesRepo {
              AND r.thread_root_id > ''
              AND r.ephemeral_to = ''
              AND r.deleted_at = 0
-           GROUP BY r.channel_id, r.thread_root_id
+           GROUP BY
+             r.channel_id,
+             r.thread_root_id,
+             root.text,
+             root.attachments_json,
+             root.meta_json,
+             root.sender_type,
+             root.sender_id,
+             f.state
            HAVING f.state = 'follow'
               OR (
                 f.state IS NULL AND (
@@ -578,7 +586,7 @@ export class ChannelSummariesRepo {
     const cursorByViewer = new Map<string, number>()
     let minCursor = Number.POSITIVE_INFINITY
     for (const viewerChunk of chunkArray(viewerAccountIds)) {
-      const cursorValuesSql = viewerChunk.map(() => '(?, ?)').join(', ')
+      const cursorValuesSql = viewerChunk.map(() => '(?, CAST(? AS INTEGER))').join(', ')
       const cursorParams: Array<string | number> = []
       for (const accId of viewerChunk) {
         const seq = Number(memberByAccount.get(accId)?.last_read_seq ?? 0)
@@ -672,7 +680,13 @@ export class ChannelSummariesRepo {
            AND r.thread_root_id > ''
            AND r.ephemeral_to = ''
            AND r.deleted_at = 0
-         GROUP BY r.thread_root_id
+         GROUP BY
+           r.thread_root_id,
+           root.sender_type,
+           root.sender_id,
+           root.text,
+           root.attachments_json,
+           root.meta_json
          ORDER BY last_reply_at DESC`,
       )
       .all(ch.id) as Array<{
