@@ -6,6 +6,7 @@ import { registerWorkspaceCache } from '@biu/web-client/cache'
 import { getWorkspaceEndpoint, installGlobalWorkspaceTransport, syncWorkspaceEndpoint } from '@biu/web-client/workspace-transport'
 import { isChunkLoadError, reloadForChunkError, setRenderBoundaryErrorReporter } from '@biu/biu-ui/render-boundary'
 import { installGlobalClientErrorReporter, reportClientError } from '@biu/web-client/event-log'
+import { startRouteTracer } from '@biu/web-client/route-trace'
 import { readStorageString } from '@biu/web-client/client-storage'
 import { isStorageAvailable, readAccountToken, readActiveWorkspaceId } from '@biu/web-client/storage'
 import { applyStoredTheme } from '@biu/web-app-shell/theme'
@@ -406,6 +407,7 @@ let perfRumLoader: Promise<typeof import('@biu/web-client/perf-rum')> | null = n
 function loadPerfRum(): Promise<typeof import('@biu/web-client/perf-rum') | null> {
   if (!perfRumLoader) {
     perfRumLoader = import('@biu/web-client/perf-rum').then((mod) => {
+      startRouteTracer({ bootStartMs })
       mod.startPerfRum()
       return mod
     })
@@ -422,6 +424,7 @@ function recordBootPerfMark(name: 'cold-boot-shell' | 'cold-boot') {
 }
 
 if (!skipAutoBoot) {
+  startRouteTracer({ bootStartMs })
   installGlobalClientErrorReporter()
   setRenderBoundaryErrorReporter(({ source, error, componentStack }) => {
     reportClientError({

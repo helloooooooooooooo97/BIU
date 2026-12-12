@@ -1,11 +1,20 @@
 import { getLocale, subscribeLocale, t } from '@biu/public-i18n'
 import { KeyedSingleflight, registerWorkspaceCache } from './cache.ts'
+import { reportClientError } from './event-log.ts'
 import {
   getApiErrorCode,
   installApiI18nInterceptor,
   translateApiError,
   type ApiErrorLike,
 } from './i18n-interceptor.ts'
+import { recordSlowFetch, SLOW_FETCH_THRESHOLD_MS } from './perf-rum.ts'
+import {
+  generateTraceHex16,
+  getCurrentRouteTraceContext,
+  isObservabilitySelfApiPath,
+  normalizeClientRoute,
+  notifyRouteFetchStart,
+} from './route-trace.ts'
 import {
   applyApiRequestInterceptors,
   getWorkspaceTransportHooks,
@@ -23,6 +32,11 @@ export {
   type ApiRequestInterceptor,
 }
 
+export interface ApiHttpErrorMeta {
+  traceId?: string
+  navId?: string
+}
+
 /**
  * Unified frontend HTTP API client singleton.
  * Centralizes `/api/*` requests with:
@@ -31,14 +45,97 @@ export {
  * - workspace-scope AbortController cancellation on account/workspace switch
  */
 export class ApiHttpError extends Error {
+  public readonly traceId?: string
+  public readonly navId?: string
+
   constructor(
     message: string,
     public readonly status: number,
     public readonly body: { error?: string; code?: string } = {},
+    traceOrMeta?: string | ApiHttpErrorMeta,
+    navId?: string,
   ) {
     super(message)
     this.name = 'ApiHttpError'
+    if (typeof traceOrMeta === 'string') {
+      if (traceOrMeta.trim()) this.traceId = traceOrMeta.trim()
+      if (navId?.trim()) this.navId = navId.trim()
+    } else if (traceOrMeta && typeof traceOrMeta === 'object') {
+      if (traceOrMeta.traceId?.trim()) this.traceId = traceOrMeta.traceId.trim()
+      if (traceOrMeta.navId?.trim()) this.navId = traceOrMeta.navId.trim()
+    }
   }
+}
+
+const responseTraceMeta = new WeakMap<
+  Response,
+  { traceId: string; navId?: string; route: string }
+>()
+
+export function getApiResponseTraceMeta(res: Response): ApiHttpErrorMeta {
+  const cached = responseTraceMeta.get(res)
+  const headerTraceId =
+    res.headers?.get?.('x-trace-id')?.trim() ||
+    res.headers?.get?.('x-request-id')?.trim() ||
+    undefined
+  const traceId = headerTraceId || cached?.traceId
+  const navId = cached?.navId ?? getCurrentRouteTraceContext()?.navId
+  return {
+    ...(traceId ? { traceId } : {}),
+    ...(navId ? { navId } : {}),
+  }
+}
+
+function nowPerf(): number {
+  if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
+    return performance.now()
+  }
+  return Date.now()
+}
+
+function extractCleanPathname(raw: string): string {
+  if (/^https?:\/\//i.test(raw)) {
+    try {
+      const p = new URL(raw).pathname || '/'
+      return p.length > 1 ? p.replace(/\/+$/, '') || '/' : p
+    } catch {
+      /* fall through */
+    }
+  }
+  const clean = (raw.split('?')[0]?.split('#')[0] || '/').trim()
+  return clean.length > 1 ? clean.replace(/\/+$/, '') || '/' : clean || '/'
+}
+
+function isTraceableBiuApiRequest(path: string, activeCloudOriginRaw: string): boolean {
+  const trimmed = String(path ?? '').trim()
+  if (!trimmed) return false
+  if (isObservabilitySelfApiPath(trimmed)) return false
+  if (trimmed === '/api' || trimmed.startsWith('/api/')) return true
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed)
+      if (parsed.pathname !== '/api' && !parsed.pathname.startsWith('/api/')) {
+        return false
+      }
+      const rawWinOrigin = typeof window !== 'undefined' ? window.location?.origin : ''
+      const winOrigin = rawWinOrigin && rawWinOrigin !== 'null' ? rawWinOrigin.toLowerCase() : ''
+      let cloudOrigin = ''
+      if (activeCloudOriginRaw) {
+        try {
+          cloudOrigin = new URL(activeCloudOriginRaw).origin.toLowerCase()
+        } catch {
+          cloudOrigin = activeCloudOriginRaw.replace(/\/+$/, '').toLowerCase()
+        }
+      }
+      const targetOrigin = parsed.origin.toLowerCase()
+      if (winOrigin && targetOrigin === winOrigin) return true
+      if (cloudOrigin && targetOrigin === cloudOrigin) return true
+      return false
+    } catch {
+      return false
+    }
+  }
+  return false
 }
 
 const inflightGets = new KeyedSingleflight<string, unknown>()
@@ -128,25 +225,126 @@ export async function apiFetch(path: string, init?: ApiFetchOptions): Promise<Re
       if (transport.getPendingWorkspaceEndpointSync() === pendingSync) break
     }
   }
-  if (!scoped) {
-    const prepared = applyApiRequestInterceptors(path, rest)
-    const resolved = transport.resolveApiRequest(path, prepared)
-    const finalInit = signal ? { ...resolved.init, signal } : resolved.init
-    return Object.keys(finalInit).length > 0 ? globalThis.fetch(resolved.url, finalInit) : globalThis.fetch(resolved.url)
+  const shouldTrace = isTraceableBiuApiRequest(
+    path,
+    transport.getActiveWorkspaceOrigin?.() ?? '',
+  )
+  if (!shouldTrace) {
+    if (!scoped) {
+      const prepared = applyApiRequestInterceptors(path, rest)
+      const resolved = transport.resolveApiRequest(path, prepared)
+      const finalInit = signal ? { ...resolved.init, signal } : resolved.init
+      return Object.keys(finalInit).length > 0 ? globalThis.fetch(resolved.url, finalInit) : globalThis.fetch(resolved.url)
+    }
+    const ctrl = new AbortController()
+    activeControllers.add(ctrl)
+    try {
+      const prepared = applyApiRequestInterceptors(path, rest)
+      const resolved = transport.resolveApiRequest(path, prepared)
+      return await globalThis.fetch(resolved.url, { ...resolved.init, signal: mergeSignals(signal, ctrl.signal) })
+    } finally {
+      activeControllers.delete(ctrl)
+    }
   }
-  const ctrl = new AbortController()
-  activeControllers.add(ctrl)
+
+  const method = String(rest.method ?? 'GET').toUpperCase()
+  const cleanPath = extractCleanPathname(path)
+  const fetchTrack = notifyRouteFetchStart()
+  const ctx = fetchTrack.ctx ?? getCurrentRouteTraceContext()
+  const headers = new Headers(rest.headers)
+  const existingReqId = headers.get('x-request-id')?.trim()
+  const reqId = existingReqId || generateTraceHex16()
+  if (!existingReqId) {
+    headers.set('x-request-id', reqId)
+  }
+  const clientRoute =
+    headers.get('x-client-route')?.trim() ||
+    ctx?.route ||
+    normalizeClientRoute(typeof window !== 'undefined' ? window.location?.pathname : '/')
+  if (!headers.has('x-client-route')) {
+    headers.set('x-client-route', clientRoute)
+  }
+  const navId = headers.get('x-parent-trace-id')?.trim() || ctx?.navId || undefined
+  if (navId && !headers.has('x-parent-trace-id')) {
+    headers.set('x-parent-trace-id', navId)
+  }
+  const tracedRest: RequestInit = { ...rest, headers }
+  const startPerf = nowPerf()
+  const ctrl = scoped ? new AbortController() : null
+  if (ctrl) activeControllers.add(ctrl)
   try {
-    const prepared = applyApiRequestInterceptors(path, rest)
+    const prepared = applyApiRequestInterceptors(path, tracedRest)
     const resolved = transport.resolveApiRequest(path, prepared)
-    return await globalThis.fetch(resolved.url, { ...resolved.init, signal: mergeSignals(signal, ctrl.signal) })
+    const effectiveSignal = ctrl ? mergeSignals(signal, ctrl.signal) : signal
+    const finalInit = effectiveSignal ? { ...resolved.init, signal: effectiveSignal } : resolved.init
+    const res =
+      Object.keys(finalInit).length > 0
+        ? await globalThis.fetch(resolved.url, finalInit)
+        : await globalThis.fetch(resolved.url)
+    const endPerf = nowPerf()
+    const durationMs = Math.max(0, endPerf - startPerf)
+    const traceId =
+      res.headers?.get?.('x-trace-id')?.trim() ||
+      res.headers?.get?.('x-request-id')?.trim() ||
+      reqId
+    responseTraceMeta.set(res, { traceId, navId, route: clientRoute })
+    fetchTrack.finish({
+      traceId,
+      method,
+      path: cleanPath,
+      status: res.status,
+      startPerf,
+      endPerf,
+      error: !res.ok,
+    })
+    if (durationMs >= SLOW_FETCH_THRESHOLD_MS) {
+      recordSlowFetch({
+        url: path,
+        durationMs,
+        status: res.status,
+        route: ctx?.route ?? clientRoute,
+        traceId,
+        navId,
+      })
+    }
+    if (res.status >= 500) {
+      reportClientError({
+        level: 'error',
+        source: 'api-http-5xx',
+        message: `${method} ${cleanPath} failed (${res.status})`,
+        route: ctx?.route ?? clientRoute,
+        traceId,
+        navId,
+      })
+    }
+    return res
+  } catch (error) {
+    const endPerf = nowPerf()
+    const isAbort =
+      Boolean(signal?.aborted) ||
+      (ctrl !== null && ctrl.signal.aborted) ||
+      (error instanceof Error && error.name === 'AbortError')
+    if (isAbort) {
+      fetchTrack.cancel()
+    } else {
+      fetchTrack.finish({
+        traceId: reqId,
+        method,
+        path: cleanPath,
+        startPerf,
+        endPerf,
+        error: true,
+      })
+    }
+    throw error
   } finally {
-    activeControllers.delete(ctrl)
+    if (ctrl) activeControllers.delete(ctrl)
   }
 }
 
 async function fetchJsonNow<T>(path: string, init?: ApiFetchOptions, retry = true): Promise<T> {
   const res = await apiFetch(path, init)
+  const traceMeta = getApiResponseTraceMeta(res)
   if (res.status === 431) {
     const cleanPath = path.split('?')[0]
     throw new ApiHttpError(
@@ -162,6 +360,7 @@ async function fetchJsonNow<T>(path: string, init?: ApiFetchOptions, retry = tru
       ),
       res.status,
       { code: 'REQUEST_HEADERS_TOO_LARGE' },
+      traceMeta,
     )
   }
   let body: T & { error?: string; code?: string }
@@ -187,9 +386,10 @@ async function fetchJsonNow<T>(path: string, init?: ApiFetchOptions, retry = tru
       ),
       res.status,
       { code: 'INVALID_JSON_RESPONSE' },
+      traceMeta,
     )
   }
-  if (!res.ok) throw new ApiHttpError(body?.error || res.statusText, res.status, body ?? {})
+  if (!res.ok) throw new ApiHttpError(body?.error || res.statusText, res.status, body ?? {}, traceMeta)
   return body
 }
 

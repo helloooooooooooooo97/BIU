@@ -7,6 +7,23 @@
  */
 
 import { getWorkspaceTransportHooks } from './transport-hooks.ts'
+import {
+  drainPendingRouteTraces,
+  getRouteTracesSnapshot,
+  hasPendingRouteTraces,
+  restorePendingRouteTraces,
+  startRouteActionTrace,
+  subscribePendingRouteTraces,
+  type ClientRouteFetchItem,
+  type ClientRouteTraceSample,
+} from './route-trace.ts'
+
+export {
+  getRouteTracesSnapshot,
+  startRouteActionTrace,
+  type ClientRouteFetchItem,
+  type ClientRouteTraceSample,
+}
 
 export type WebVitalName = 'LCP' | 'INP' | 'CLS' | 'TTFB' | 'FCP'
 
@@ -52,6 +69,8 @@ export interface PerfSlowFetchSample {
   status?: number
   route: string
   ts: number
+  traceId?: string
+  navId?: string
 }
 
 export interface PerfSnapshot {
@@ -81,7 +100,9 @@ const MAX_MARK_NAME_LEN = 64
 const MAX_BEACON_BYTES = 56_000
 const MAX_CONSECUTIVE_BEACON_FAILURES = 5
 const LONG_TASK_LIMIT_MS = 50
-const SLOW_FETCH_THRESHOLD_MS = 300
+export const SLOW_FETCH_THRESHOLD_MS = 300
+const SLOW_FETCH_DEDUP_WINDOW_MS = 2_000
+const MAX_RECENT_TAGGED_SLOW_FETCH_KEYS = 64
 const MAX_LONG_TASK_SAMPLES = 10
 const MAX_LONG_TASK_SAMPLES_PER_FLUSH = 5
 const MAX_SLOW_FETCH_SAMPLES = 20
@@ -130,6 +151,25 @@ let beaconCleanup: (() => void) | null = null
 let autoFlushTimer: ReturnType<typeof setTimeout> | null = null
 let autoFlushMaxTimer: ReturnType<typeof setTimeout> | null = null
 let consecutiveBeaconFailures = 0
+const recentTaggedSlowFetchByPath = new Map<string, number>()
+
+const IS_NODE_RUNTIME =
+  typeof process !== 'undefined' &&
+  typeof process.versions === 'object' &&
+  Boolean(process.versions?.node)
+const INITIAL_GLOBAL_FETCH = typeof fetch === 'function' ? fetch : undefined
+
+function canUseKeepaliveFetchFallback(): boolean {
+  const curFetch = typeof fetch === 'function' ? fetch : undefined
+  if (!curFetch) return false
+  if (!IS_NODE_RUNTIME) return true
+  return curFetch !== INITIAL_GLOBAL_FETCH
+}
+
+subscribePendingRouteTraces(() => {
+  dirtyForBeacon = true
+  scheduleAutoFlush()
+})
 
 function clearAutoFlushTimer(): void {
   if (autoFlushTimer !== null) {
@@ -242,7 +282,14 @@ export function normalizeSlowFetchPath(rawUrl: string): string | null {
     pathname = input.split('?')[0]?.split('#')[0] ?? ''
   }
   if (!pathname.startsWith('/api/')) return null
-  if (pathname === RUM_BEACON_ENDPOINT || pathname.startsWith(`${RUM_BEACON_ENDPOINT}/`)) return null
+  if (
+    pathname === RUM_BEACON_ENDPOINT ||
+    pathname.startsWith(`${RUM_BEACON_ENDPOINT}/`) ||
+    pathname === '/api/ops' ||
+    pathname.startsWith('/api/ops/')
+  ) {
+    return null
+  }
   return normalizePath(pathname)
 }
 
@@ -344,11 +391,41 @@ export function recordSlowFetch(input: {
   status?: number
   route?: string
   ts?: number
+  traceId?: string
+  navId?: string
 }): boolean {
   const duration = Number(input.durationMs)
   if (!Number.isFinite(duration) || duration < SLOW_FETCH_THRESHOLD_MS) return false
   const path = normalizeSlowFetchPath(input.url)
   if (!path) return false
+  const ts = typeof input.ts === 'number' && Number.isFinite(input.ts) ? input.ts : Date.now()
+  const traceId =
+    typeof input.traceId === 'string' && input.traceId.trim() ? input.traceId.trim().slice(0, 64) : undefined
+  const navId =
+    typeof input.navId === 'string' && input.navId.trim() ? input.navId.trim().slice(0, 64) : undefined
+
+  if (!traceId && !navId) {
+    const taggedTs = recentTaggedSlowFetchByPath.get(path)
+    if (taggedTs !== undefined && Math.abs(ts - taggedTs) <= SLOW_FETCH_DEDUP_WINDOW_MS) {
+      return false
+    }
+  } else {
+    recentTaggedSlowFetchByPath.delete(path)
+    recentTaggedSlowFetchByPath.set(path, ts)
+    if (recentTaggedSlowFetchByPath.size > MAX_RECENT_TAGGED_SLOW_FETCH_KEYS) {
+      for (const [k, prevTs] of recentTaggedSlowFetchByPath) {
+        if (Math.abs(ts - prevTs) > SLOW_FETCH_DEDUP_WINDOW_MS) {
+          recentTaggedSlowFetchByPath.delete(k)
+        }
+      }
+      while (recentTaggedSlowFetchByPath.size > MAX_RECENT_TAGGED_SLOW_FETCH_KEYS) {
+        const oldest = recentTaggedSlowFetchByPath.keys().next()
+        if (oldest.done) break
+        recentTaggedSlowFetchByPath.delete(oldest.value)
+      }
+    }
+  }
+
   const status =
     typeof input.status === 'number' && Number.isFinite(input.status) && input.status > 0
       ? Math.floor(input.status)
@@ -358,10 +435,37 @@ export function recordSlowFetch(input: {
     durationMs: round1(duration),
     ...(status !== undefined ? { status } : {}),
     route: normalizePath(input.route ?? currentPathname()),
-    ts: typeof input.ts === 'number' && Number.isFinite(input.ts) ? input.ts : Date.now(),
+    ts,
+    ...(traceId ? { traceId } : {}),
+    ...(navId ? { navId } : {}),
   }
-  pushSlowFetch(slowFetches, sample, MAX_SLOW_FETCH_SAMPLES)
-  pushSlowFetch(pendingSlowFetches, sample, MAX_SLOW_FETCH_PER_FLUSH)
+
+  if (traceId || navId) {
+    const replaceRecentUntagged = (list: PerfSlowFetchSample[]): boolean => {
+      for (let i = list.length - 1; i >= 0; i -= 1) {
+        const existing = list[i]!
+        if (
+          existing.path === path &&
+          !existing.traceId &&
+          !existing.navId &&
+          Math.abs(ts - existing.ts) <= SLOW_FETCH_DEDUP_WINDOW_MS
+        ) {
+          list[i] = sample
+          return true
+        }
+      }
+      return false
+    }
+    if (!replaceRecentUntagged(slowFetches)) {
+      pushSlowFetch(slowFetches, sample, MAX_SLOW_FETCH_SAMPLES)
+    }
+    if (!replaceRecentUntagged(pendingSlowFetches)) {
+      pushSlowFetch(pendingSlowFetches, sample, MAX_SLOW_FETCH_PER_FLUSH)
+    }
+  } else {
+    pushSlowFetch(slowFetches, sample, MAX_SLOW_FETCH_SAMPLES)
+    pushSlowFetch(pendingSlowFetches, sample, MAX_SLOW_FETCH_PER_FLUSH)
+  }
   dirtyForBeacon = true
   scheduleAutoFlush()
   return true
@@ -467,8 +571,10 @@ export function getPerfSnapshot(): PerfSnapshot {
 
 export function flushPerfRum(force = false): boolean {
   clearAutoFlushTimer()
-  if (!force && !dirtyForBeacon) return false
-  if (typeof navigator === 'undefined' || typeof navigator.sendBeacon !== 'function') return false
+  if (!force && !dirtyForBeacon && !hasPendingRouteTraces()) return false
+  const hasBeacon = typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function'
+  const canFallbackFetch = canUseKeepaliveFetchFallback()
+  if (!hasBeacon && !canFallbackFetch) return false
   const now = Date.now()
   const fallbackPath = currentRoute()
   const vitalEntries: ReadonlyArray<readonly [WebVitalName, number | null]> = [
@@ -503,14 +609,41 @@ export function flushPerfRum(force = false): boolean {
   const deltaLongTaskBlockingMs = Math.max(0, round1(longTaskBlockingMs - flushedLongTaskBlockingMs))
   const deltaLongTaskMaxMs = deltaLongTaskCount > 0 ? round1(pendingLongTaskMaxMs) : 0
 
+  const drainedRouteTraces = drainPendingRouteTraces(30)
   const hasDeltaMarks = Object.keys(deltaMarks).length > 0
   const hasSlowFetches = pendingSlowFetches.length > 0
-  if (!force && metrics.length === 0 && !hasDeltaMarks && deltaLongTaskCount === 0 && !hasSlowFetches) {
+  const hasRouteTraces = drainedRouteTraces.length > 0
+  if (
+    !force &&
+    metrics.length === 0 &&
+    !hasDeltaMarks &&
+    deltaLongTaskCount === 0 &&
+    !hasSlowFetches &&
+    !hasRouteTraces
+  ) {
     dirtyForBeacon = false
     return false
   }
 
-  const payload = {
+  const payload: {
+    ts: number
+    path: string
+    metrics: RumVitalMetric[]
+    longTasks: {
+      count: number
+      maxMs: number
+      totalBlockingMs: number
+      samples?: PerfLongTaskSample[]
+    }
+    interactions: {
+      count: number
+      worstMs: number
+      p95Ms: number
+    }
+    marks: Record<string, PerfMetricDeltaSummary>
+    slowFetches?: PerfSlowFetchSample[]
+    routeTraces?: ClientRouteTraceSample[]
+  } = {
     ts: now,
     path: fallbackPath,
     metrics,
@@ -527,6 +660,14 @@ export function flushPerfRum(force = false): boolean {
     },
     marks: deltaMarks,
     ...(pendingSlowFetches.length > 0 ? { slowFetches: pendingSlowFetches.slice() } : {}),
+    ...(hasRouteTraces
+      ? {
+          routeTraces: drainedRouteTraces.map((rt) => ({
+            ...rt,
+            ...(rt.fetches ? { fetches: rt.fetches.map((f) => ({ ...f })) } : {}),
+          })),
+        }
+      : {}),
   }
   try {
     let serialized = JSON.stringify(payload)
@@ -538,18 +679,58 @@ export function flushPerfRum(force = false): boolean {
         }
       }
       serialized = JSON.stringify(payload)
+      if (serialized.length > MAX_BEACON_BYTES && payload.routeTraces) {
+        for (const rt of payload.routeTraces) {
+          if (rt.fetches && rt.fetches.length > 10) {
+            rt.fetches = rt.fetches.slice(0, 10)
+          }
+        }
+        serialized = JSON.stringify(payload)
+      }
       if (serialized.length > MAX_BEACON_BYTES) {
         for (const entry of Object.values(deltaMarks)) {
           entry.samples = entry.samples.slice(-1)
         }
+        if (payload.routeTraces) {
+          payload.routeTraces = payload.routeTraces.slice(-10).map(({ fetches: _fetches, ...rest }) => rest)
+        }
+        serialized = JSON.stringify(payload)
+      }
+      if (serialized.length > MAX_BEACON_BYTES && payload.routeTraces) {
+        payload.routeTraces = payload.routeTraces.slice(-3)
         serialized = JSON.stringify(payload)
       }
     }
-    const body =
-      typeof Blob === 'function'
-        ? new Blob([serialized], { type: 'application/json' })
-        : serialized
-    const ok = navigator.sendBeacon(RUM_BEACON_ENDPOINT, body)
+
+    let ok = false
+    if (hasBeacon) {
+      try {
+        const body =
+          typeof Blob === 'function'
+            ? new Blob([serialized], { type: 'application/json' })
+            : serialized
+        ok = navigator.sendBeacon(RUM_BEACON_ENDPOINT, body)
+      } catch {
+        ok = false
+      }
+    }
+    if (!ok && canFallbackFetch) {
+      const curFetch = typeof fetch === 'function' ? fetch : undefined
+      if (curFetch) {
+        try {
+          void curFetch(RUM_BEACON_ENDPOINT, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: serialized,
+            keepalive: true,
+          }).catch(() => undefined)
+          ok = true
+        } catch {
+          ok = false
+        }
+      }
+    }
+
     if (ok) {
       consecutiveBeaconFailures = 0
       dirtyForBeacon = false
@@ -563,6 +744,7 @@ export function flushPerfRum(force = false): boolean {
       pendingLongTaskSamples = []
       pendingSlowFetches = []
     } else {
+      restorePendingRouteTraces(drainedRouteTraces)
       consecutiveBeaconFailures += 1
       if (consecutiveBeaconFailures >= MAX_CONSECUTIVE_BEACON_FAILURES) {
         // Bound offline pending memory while keeping recent telemetry for eventual recovery
@@ -573,6 +755,7 @@ export function flushPerfRum(force = false): boolean {
     }
     return ok
   } catch {
+    restorePendingRouteTraces(drainedRouteTraces)
     consecutiveBeaconFailures += 1
     return false
   }
@@ -609,6 +792,7 @@ export function resetPerfRum(): void {
   pendingMarks.clear()
   markSamples.clear()
   pendingMarkSamples.clear()
+  recentTaggedSlowFetchByPath.clear()
 }
 
 export function stopPerfRum(): void {
@@ -706,6 +890,8 @@ export function startPerfRum(): () => void {
       markStart: markPerfStart,
       markEnd: markPerfEnd,
       flush: flushPerfRum,
+      routeTraces: getRouteTracesSnapshot,
+      startActionTrace: startRouteActionTrace,
     }
     const onPageHide = () => {
       flushPerfRum()
@@ -728,7 +914,8 @@ export function startPerfRum(): () => void {
   }
 
   attachWebVitals()
-  if (dirtyForBeacon) {
+  if (dirtyForBeacon || hasPendingRouteTraces()) {
+    dirtyForBeacon = true
     scheduleAutoFlush()
   }
 

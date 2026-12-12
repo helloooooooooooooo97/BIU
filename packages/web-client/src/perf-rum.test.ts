@@ -5,6 +5,7 @@ import {
   AUTO_FLUSH_DELAY_MS,
   flushPerfRum,
   getPerfSnapshot,
+  getRouteTracesSnapshot,
   markPerfEnd,
   markPerfStart,
   normalizeSlowFetchPath,
@@ -15,10 +16,14 @@ import {
   recordWebVital,
   resetPerfRum,
   startPerfRum,
+  startRouteActionTrace,
   stopPerfRum,
 } from './perf-rum.ts'
+import { resetRouteTraces, ROUTE_SETTLE_QUIET_MS, stopRouteTracer } from './route-trace.ts'
 
 afterEach(() => {
+  stopRouteTracer()
+  resetRouteTraces()
   stopPerfRum()
   resetPerfRum()
   vi.useRealTimers()
@@ -577,5 +582,109 @@ test('stopPerfRum and resetPerfRum cancel pending auto-flush timers and pre-star
       configurable: true,
       value: prevSendBeacon,
     })
+  }
+})
+
+test('exposes routeTraces & startActionTrace on window.__BIU_PERF__, deduplicates tagged slowFetches against untagged observer samples, and falls back to keepalive fetch when sendBeacon fails', () => {
+  vi.useFakeTimers()
+  startPerfRum()
+  const perfApi = (
+    window as Window & {
+      __BIU_PERF__?: {
+        routeTraces?: typeof getRouteTracesSnapshot
+        startActionTrace?: typeof startRouteActionTrace
+      }
+    }
+  ).__BIU_PERF__
+  assert.equal(perfApi?.routeTraces, getRouteTracesSnapshot)
+  assert.equal(perfApi?.startActionTrace, startRouteActionTrace)
+
+  // Tagged slowFetch recorded by apiFetch suppresses duplicate untagged ResourceTiming entry within dedup window
+  const now = Date.now()
+  assert.equal(
+    recordSlowFetch({
+      url: '/api/db/list?path=/pages',
+      durationMs: 480,
+      status: 200,
+      route: '/pages/:id',
+      ts: now,
+      traceId: 'trace-tagged-1',
+      navId: 'nav-tagged-1',
+    }),
+    true,
+  )
+  assert.equal(
+    recordSlowFetch({
+      url: '/api/db/list?path=/pages',
+      durationMs: 482,
+      status: 200,
+      ts: now + 50,
+    }),
+    false,
+  )
+  // Reverse order: untagged observer sample first, upgraded in-place when tagged apiFetch finishes moments later
+  assert.equal(
+    recordSlowFetch({
+      url: '/api/agents/list',
+      durationMs: 510,
+      status: 200,
+      ts: now + 100,
+    }),
+    true,
+  )
+  assert.equal(
+    recordSlowFetch({
+      url: '/api/agents/list',
+      durationMs: 512,
+      status: 200,
+      route: '/agents',
+      ts: now + 120,
+      traceId: 'trace-tagged-2',
+      navId: 'nav-tagged-2',
+    }),
+    true,
+  )
+  const slowList = getPerfSnapshot().slowFetches ?? []
+  assert.equal(slowList.length, 2)
+  assert.equal(slowList.find((s) => s.path === '/api/db/list')?.traceId, 'trace-tagged-1')
+  assert.equal(slowList.find((s) => s.path === '/api/agents/list')?.traceId, 'trace-tagged-2')
+
+  // Settled route trace flushes via keepalive fetch fallback when sendBeacon returns false
+  const actionNavId = startRouteActionTrace('create-page', '/pages/new')
+  vi.advanceTimersByTime(ROUTE_SETTLE_QUIET_MS + 50)
+  assert.equal(perfApi?.routeTraces?.({ includeActive: false })[0]?.navId, actionNavId)
+
+  const fetchCalls: Array<{ url: string; init?: RequestInit }> = []
+  const prevSendBeacon = navigator.sendBeacon
+  const prevFetch = globalThis.fetch
+  Object.defineProperty(navigator, 'sendBeacon', {
+    configurable: true,
+    value: () => false,
+  })
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    fetchCalls.push({ url: String(input), init })
+    return new Response('{}', { status: 200 })
+  }) as typeof fetch
+
+  try {
+    assert.equal(flushPerfRum(), true)
+    assert.equal(fetchCalls.length, 1)
+    assert.equal(fetchCalls[0]?.url, '/api/ops/rum')
+    assert.equal(fetchCalls[0]?.init?.method, 'POST')
+    assert.equal(fetchCalls[0]?.init?.keepalive, true)
+    const body = JSON.parse(String(fetchCalls[0]?.init?.body ?? '{}')) as {
+      routeTraces?: Array<{ navId: string; route: string; trigger: string }>
+      slowFetches?: Array<{ path: string; traceId?: string; navId?: string }>
+    }
+    assert.equal(body.routeTraces?.length, 1)
+    assert.equal(body.routeTraces?.[0]?.navId, actionNavId)
+    assert.equal(body.routeTraces?.[0]?.trigger, 'action')
+    assert.equal(body.slowFetches?.length, 2)
+  } finally {
+    Object.defineProperty(navigator, 'sendBeacon', {
+      configurable: true,
+      value: prevSendBeacon,
+    })
+    globalThis.fetch = prevFetch
   }
 })
