@@ -596,3 +596,25 @@ test('driver-sql Cordis plugin provides ctx.sqlDriver via getSqlDriverPort and c
   const afterDispose = await port.healthCheck()
   assert.equal(afterDispose.ok, false)
 })
+
+test('translateSqlForPostgres rewrites SQLite implicit rowid pseudocolumn in ORDER BY and aggregates', () => {
+  const ordered = translateSqlForPostgres(
+    'SELECT * FROM channel_members WHERE channel_id = ? ORDER BY added_at ASC, rowid ASC',
+  )
+  assert.match(ordered, /ORDER BY added_at ASC, ctid ASC/)
+  assert.doesNotMatch(ordered, /\browid\b/)
+
+  const agg = translateSqlForPostgres(
+    'SELECT COALESCE(MAX(rowid), 0) AS max_rowid, COALESCE(SUM(rowid % 1000000000), 0) AS sum_rowid_mod FROM editor_content',
+  )
+  assert.match(agg, /AS max_rowid/)
+  assert.match(agg, /AS sum_rowid_mod/)
+  assert.match(agg, /ctid/)
+  assert.doesNotMatch(agg, /\browid\b/)
+
+  const scalarMinMax = translateSqlForPostgres(
+    'UPDATE channel_members SET last_read_seq = MAX(last_read_seq, ?), muted = MIN(muted, ?) WHERE channel_id = ?',
+  )
+  assert.match(scalarMinMax, /GREATEST\(last_read_seq, \$1\)/)
+  assert.match(scalarMinMax, /LEAST\(muted, \$2\)/)
+})

@@ -187,22 +187,20 @@ test(
       assert.equal(health.blob.driver, 'local-fs')
       assert.equal(health.agentDispatch.driver, 'in-process')
     } finally {
-      childStandalone.kill('SIGTERM')
-      await new Promise((r) => childStandalone.once('exit', r))
+      if (childStandalone.exitCode === null && childStandalone.signalCode === null) {
+        childStandalone.kill('SIGTERM')
+        await new Promise((r) => childStandalone.once('exit', r))
+      }
     }
 
-    // 3. Boot packed cloud-api with Postgres + Redis + S3 env flags to prove dynamic cloud driver loading
-    //    from packagedHostModules AND CJS require() inside bundled `pg` / `ioredis` / `@aws-sdk/client-s3`!
-    //    (Note: core stores still use local SQLite in this isolated unit environment while driver-sql / driver-realtime /
-    //    driver-blob / driver-agent-dispatch instantiate PostgresSqlDriver, RedisRealtimeDriver, S3BlobDriver, and
-    //    RedisAgentDispatchDriver against closed local ports without throwing Dynamic require errors!)
+    // 3a. Boot packed cloud-api with Redis + S3 env flags against closed local ports to prove dynamic cloud driver
+    //     loading from packagedHostModules AND CJS require() inside bundled `ioredis` / `@aws-sdk/client-s3`!
     const closedPort = await allocateFreePort()
     const cloudDriverPort = await allocateFreePort()
     const cloudEnv: NodeJS.ProcessEnv = {
       ...standaloneEnv,
       PORT: String(cloudDriverPort),
       BIU_HOME: join(workDir, 'cloud-drivers-home'),
-      DATABASE_URL: `postgres://biu:secret@127.0.0.1:${closedPort}/biu`,
       REDIS_URL: `redis://127.0.0.1:${closedPort}`,
       BIU_S3_BUCKET: 'test-packed-bucket',
       BIU_S3_ENDPOINT: `http://127.0.0.1:${closedPort}`,
@@ -250,20 +248,59 @@ test(
         blob: { driver: string }
         agentDispatch: { driver: string }
       }
-      assert.equal(body.ok, false) // closed PG & Redis ports probed cleanly -> 503
+      assert.equal(body.ok, false) // closed Redis port probed cleanly -> 503
       assert.equal(res.status, 503)
       assert.equal(body.profile, 'cloud-api')
       assert.equal(body.topology, 'cloud-split')
-      assert.equal(body.dialect, 'postgres')
-      assert.equal(body.sql.dialect, 'postgres')
-      assert.equal(body.sql.ok, false)
+      assert.equal(body.dialect, 'sqlite')
       assert.equal(body.realtime.driver, 'redis')
       assert.equal(body.realtime.ok, false)
       assert.equal(body.blob.driver, 's3')
       assert.equal(body.agentDispatch.driver, 'redis')
     } finally {
-      childCloud.kill('SIGTERM')
-      await new Promise((r) => childCloud.once('exit', r))
+      if (childCloud.exitCode === null && childCloud.signalCode === null) {
+        childCloud.kill('SIGTERM')
+        await new Promise((r) => childCloud.once('exit', r))
+      }
+    }
+
+    // 3b. Boot packed cloud-api with DATABASE_URL=postgres://... pointing to a closed port to verify
+    //     bundled `pg` + `pg-sync-worker.mjs` resolve and execute cleanly (failing closed on ECONNREFUSED
+    //     with zero `Dynamic require` or missing worker module errors).
+    const pgProbePort = await allocateFreePort()
+    const childPgClosed = fork(join(apiOut, 'host', 'index.mjs'), [], {
+      cwd: apiOut,
+      env: {
+        ...standaloneEnv,
+        PORT: String(pgProbePort),
+        BIU_HOME: join(workDir, 'cloud-pg-closed-home'),
+        DATABASE_URL: `postgres://biu:secret@127.0.0.1:${closedPort}/biu`,
+      },
+      stdio: 'pipe',
+    })
+    let pgClosedStderr = ''
+    childPgClosed.stderr?.on('data', (chunk) => {
+      pgClosedStderr += String(chunk)
+    })
+    try {
+      const exitCode = await new Promise<number | null>((resolveExit, rejectExit) => {
+        const timer = setTimeout(() => {
+          rejectExit(new Error(`packed cloud-api closed-PG probe timed out. stderr=${pgClosedStderr}`))
+        }, 15_000)
+        childPgClosed.once('exit', (code) => {
+          clearTimeout(timer)
+          resolveExit(code)
+        })
+      })
+      assert.notEqual(exitCode, 0)
+      assert.equal(pgClosedStderr.includes('Dynamic require of'), false)
+      assert.equal(pgClosedStderr.includes('ERR_MODULE_NOT_FOUND'), false)
+      assert.match(pgClosedStderr, /ECONNREFUSED|boot failed/i)
+    } finally {
+      if (childPgClosed.exitCode === null && childPgClosed.signalCode === null) {
+        childPgClosed.kill('SIGTERM')
+        await new Promise((r) => childPgClosed.once('exit', r))
+      }
     }
   },
 )
