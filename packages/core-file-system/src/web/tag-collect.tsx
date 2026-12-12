@@ -11,7 +11,13 @@ import type { CollectionChrome } from '@biu/type-file-system/ui'
 import { CollectionBrowser } from './browser.tsx'
 import { BacklinksMentionsList, useRecordBacklinks } from './backlinks-panel.tsx'
 import { stampRowOpenTarget } from '../catalog-views.ts'
-import { DATA_COLLECTION_PATH, TAGS_COLLECTION_PATH } from './database-path.ts'
+import { normalizeCollectionPath } from '../paths.ts'
+import {
+  DATA_COLLECTION_PATH,
+  TAGS_COLLECTION_PATH,
+  TRASH_COLLECTION_PATH,
+  WORKSPACE_MEMBERS_COLLECTION_PATH,
+} from './database-path.ts'
 import { loadRootCollections, peekRootCollections } from './db-client.ts'
 import { TAG_DETAIL_TAB_EVENT, onFsdbEvent } from './fsdb-events.ts'
 import { FS_NAMESPACE } from './locales/index.ts'
@@ -20,8 +26,25 @@ import { TagFieldsTable } from './tag-fields-table.tsx'
 
 type TagBoardTab = 'fields' | 'collect' | 'mentions'
 
+const EXCLUDED_COLLECT_PATHS = new Set<string>([
+  DATA_COLLECTION_PATH,
+  TRASH_COLLECTION_PATH,
+  WORKSPACE_MEMBERS_COLLECTION_PATH,
+])
+
+function filterCollectTables(list: CollectionInfo[]): CollectionInfo[] {
+  return list.filter((item) => {
+    const normalized = normalizeCollectionPath(item.path)
+    return Boolean(normalized && normalized !== '/' && !EXCLUDED_COLLECT_PATHS.has(normalized))
+  })
+}
+
+function sameTablePaths(a: CollectionInfo[], b: CollectionInfo[]): boolean {
+  return a.length === b.length && a.every((item, idx) => item.path === b[idx]?.path)
+}
+
 function loadCollectTables(): Promise<CollectionInfo[]> {
-  return loadRootCollections()
+  return loadRootCollections().then(filterCollectTables)
 }
 
 function collectOpenRow(row: { id?: unknown; tablePath?: unknown; sourceId?: unknown }) {
@@ -50,7 +73,7 @@ export function TagCollectBoard({
   const [expanded, setExpanded] = useState(true)
   const [focusTarget, setFocusTarget] = useState<{ key: string; seq: number } | null>(null)
   const [catalog, setCatalog] = useState(() => loadTags())
-  const [tables, setTables] = useState<CollectionInfo[]>(() => peekRootCollections() ?? [])
+  const [tables, setTables] = useState<CollectionInfo[]>(() => filterCollectTables(peekRootCollections() ?? []))
   const boardRef = useRef<HTMLDivElement>(null)
   const backlinks = useRecordBacklinks(isRealTag ? `${TAGS_COLLECTION_PATH}/${tagId}` : null)
 
@@ -76,12 +99,15 @@ export function TagCollectBoard({
     if (!expanded || tab !== 'collect') return
     const cached = peekRootCollections()
     if (cached) {
-      setTables(cached)
+      const filtered = filterCollectTables(cached)
+      setTables((prev) => (sameTablePaths(prev, filtered) ? prev : filtered))
       return
     }
     let alive = true
     void loadCollectTables().then((listed) => {
-      if (alive && listed.length) setTables(listed)
+      if (alive && listed.length) {
+        setTables((prev) => (sameTablePaths(prev, listed) ? prev : listed))
+      }
     })
     return () => {
       alive = false

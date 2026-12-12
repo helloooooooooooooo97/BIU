@@ -554,6 +554,10 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     this.traceStore.recordCompressMs(ms)
   }
 
+  markTraceStreaming(): void {
+    this.traceStore.markTraceStreaming(this.activeTrace())
+  }
+
   recordOutboundFetch(entry: OutboundFetchInput): void {
     const call = this.outboundTracker.record(entry)
     const promMethod = boundHttpMethod(call.method)

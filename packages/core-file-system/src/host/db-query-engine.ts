@@ -434,12 +434,26 @@ export class DatabaseQueryEngine {
     const accountId = String(actor.accountId ?? '')
     if (!workspaceId || !this.listRemapsRecords(specPath)) return extraScans
     const seen = new Set([specPath])
+    let hasTagDefinitions = false
     for (const row of rows) {
-      const target = resolveScopeTarget(specPath, String(row.id ?? ''), row)
+      const rawId = String(row.id ?? '')
+      const target = resolveScopeTarget(specPath, rawId, row)
+      if (specPath === TAGS_COLLECTION_PATH && target.collection === TAGS_COLLECTION_PATH) {
+        hasTagDefinitions = true
+        continue
+      }
       if (!target.collection || seen.has(target.collection)) continue
       seen.add(target.collection)
       extraScans.push(target.collection)
       auth.preloadCollection(workspaceId, target.collection, accountId)
+    }
+    if (hasTagDefinitions && typeof this.host.tags.stampedCollections === 'function') {
+      for (const col of this.host.tags.stampedCollections()) {
+        if (!col || seen.has(col)) continue
+        seen.add(col)
+        extraScans.push(col)
+        auth.preloadCollection(workspaceId, col, accountId)
+      }
     }
     return extraScans
   }
@@ -632,17 +646,39 @@ export class DatabaseQueryEngine {
     if (liveFilter) {
       delete liveFilter.tablePath
       delete liveFilter.table
+      if (liveFilter.$tree && typeof liveFilter.$tree === 'object') {
+        const hasRules = (node: unknown): boolean => {
+          if (!node || typeof node !== 'object' || Array.isArray(node)) return false
+          const rec = node as { field?: unknown; children?: unknown }
+          if (typeof rec.field === 'string' && rec.field.trim()) return true
+          return Array.isArray(rec.children) && rec.children.some(hasRules)
+        }
+        if (!hasRules(liveFilter.$tree)) delete liveFilter.$tree
+      }
     }
     const overlay = listNeedsMatchOverlay(liveFilter, q, sortField, page?.sorts)
+    const decorateFields = new Set(['createdBy', 'updatedBy', 'shareScope', 'shareRole', 'hasExternal', 'actionIds'])
+    const treeBlocksOverviewPushdown = (() => {
+      if (!liveFilter?.$tree || typeof liveFilter.$tree !== 'object') return false
+      const walk = (node: unknown): boolean => {
+        if (!node || typeof node !== 'object' || Array.isArray(node)) return false
+        const rec = node as { field?: unknown; children?: unknown }
+        if (typeof rec.field === 'string') {
+          const f = rec.field.trim()
+          if (decorateFields.has(f) || f === 'table' || f === 'tablePath' || f === 'title') return true
+        }
+        return Array.isArray(rec.children) && rec.children.some(walk)
+      }
+      return walk(liveFilter.$tree)
+    })()
     const needsPreDecorate = (() => {
       if (q.trim()) return true
-      const decorateFields = new Set(['createdBy', 'updatedBy', 'shareScope', 'shareRole', 'hasExternal', 'actionIds'])
       if (decorateFields.has(sortField)) return true
       for (const rule of page?.sorts ?? []) {
         if (decorateFields.has(rule.field)) return true
       }
       if (!liveFilter) return false
-      if (liveFilter.$tree && typeof liveFilter.$tree === 'object') return true
+      if (treeBlocksOverviewPushdown) return true
       for (const [key, expected] of Object.entries(liveFilter)) {
         if (key.startsWith('$') || expected == null || expected === '') continue
         if (decorateFields.has(key)) return true
@@ -652,22 +688,32 @@ export class DatabaseQueryEngine {
     const query: CollectionListQuery = { q: '', trash: false }
     const auth = this.host.authorization()
     const actor = auth?.currentActor()
-    const sources = this.host.collectionsList().filter((source) => {
+    const overviewTagFilter = typeof liveFilter?.tag === 'string' && liveFilter.tag !== '' ? liveFilter.tag : ''
+    const overviewTagId = overviewTagFilter ? (this.host.tags.get(overviewTagFilter)?.id ?? overviewTagFilter) : undefined
+    const candidateSources = this.host.collectionsList().filter((source) => {
       if (!isDataOverviewSource(source.path)) return false
       if (tableFilter && tableFilter !== '/' && source.path !== tableFilter) return false
       if (tableNameFilter) {
         const title = String(source.view?.title ?? source.label ?? source.id).trim() || source.path
         if (title !== tableNameFilter) return false
       }
+      if (overviewTagId && !schemaFor(source).fields.tag) return false
       return true
     })
+    const stampedTagCollections =
+      overviewTagId &&
+      candidateSources.some((source) => Boolean(source.listPage)) &&
+      typeof this.host.tags.collect === 'function'
+        ? new Set(this.host.tags.collect(overviewTagId).items.map((item) => item.collection))
+        : null
+    const sources = stampedTagCollections
+      ? candidateSources.filter((source) => !source.listPage || stampedTagCollections.has(source.path))
+      : candidateSources
 
     const overviewSortPushable =
       !needsPreDecorate &&
       (!page?.sorts || page.sorts.length <= 1) &&
       (sortField === 'title' || sortField === 'updatedAt' || sortField === 'createdAt')
-    const overviewTagFilter = typeof liveFilter?.tag === 'string' && liveFilter.tag !== '' ? liveFilter.tag : ''
-    const overviewTagId = overviewTagFilter ? (this.host.tags.get(overviewTagFilter)?.id ?? overviewTagFilter) : undefined
     const pushdownFilter = liveFilter ? { ...liveFilter } : undefined
     if (pushdownFilter && overviewTagFilter) delete pushdownFilter.tag
 
@@ -677,56 +723,70 @@ export class DatabaseQueryEngine {
     let pushedTotal = 0
     let usedAnyPushdown = false
     const singleSourceDirect = sources.length === 1 && overviewSortPushable
-
-    for (const source of sources) {
-      if (overviewSortPushable && source.listPage) {
-        let pushdownIds: string[] | undefined
-        let canPushdown = !auth || !actor
-        if (!canPushdown) {
-          const rbacIds = this.host.access.resolvePushdownAllowedIds(source.path, scopeFilter, false)
-          if (rbacIds !== null) {
-            canPushdown = true
-            pushdownIds = rbacIds
-          }
-        }
-        if (canPushdown) {
-          if (pushdownIds && pushdownIds.length === 0) {
-            usedAnyPushdown = true
-            continue
-          }
-          const sourceSortField = sortField === 'title' ? source.schema?.labelField?.trim() || 'title' : sortField
-          const sourceSorts = page?.sorts?.map((rule) =>
-            rule.field === 'title' ? { ...rule, field: source.schema?.labelField?.trim() || 'title' } : rule,
-          )
-          const pushed = await source.listPage({
-            ids: pushdownIds,
-            q: '',
-            filter: pushdownFilter,
-            trash: false,
-            tagId: overviewTagId,
-            sortField: sourceSortField,
-            sortDir,
-            sorts: sourceSorts,
-            limit: singleSourceDirect ? limit : offset + limit,
-            offset: singleSourceDirect ? offset : 0,
-          })
-          if (pushed) {
-            usedAnyPushdown = true
-            pushedTotal += pushed.total
-            for (const row of pushed.rows) {
-              const candidate = overviewRecord(source, row)
-              rawByOverviewId.set(String(candidate.id), { source, row })
-              gathered.push(candidate)
-            }
-            continue
-          }
-        }
+    const preloadedSources: string[] = []
+    const preloadedSet = new Set<string>()
+    const ensurePreloaded = (colPath: string) => {
+      if (auth && actor && !preloadedSet.has(colPath)) {
+        preloadedSet.add(colPath)
+        preloadedSources.push(colPath)
+        auth.preloadCollection(actor.workspaceId, colPath, actor.accountId)
       }
+    }
 
-      if (auth && actor) auth.preloadCollection(actor.workspaceId, source.path, actor.accountId)
-      try {
+    try {
+      for (const source of sources) {
+        if (overviewSortPushable && source.listPage) {
+          let pushdownIds: string[] | undefined
+          let canPushdown = !auth || !actor
+          if (!canPushdown) {
+            const rbacIds = this.host.access.resolvePushdownAllowedIds(source.path, scopeFilter, false)
+            if (rbacIds !== null) {
+              canPushdown = true
+              pushdownIds = rbacIds
+            }
+          }
+          if (canPushdown) {
+            if (pushdownIds && pushdownIds.length === 0) {
+              usedAnyPushdown = true
+              continue
+            }
+            const sourceSortField = sortField === 'title' ? source.schema?.labelField?.trim() || 'title' : sortField
+            const sourceSorts = page?.sorts?.map((rule) =>
+              rule.field === 'title' ? { ...rule, field: source.schema?.labelField?.trim() || 'title' } : rule,
+            )
+            this.ensureFilterGroupIndexes(source.path, pushdownFilter)
+            const pushed = await source.listPage({
+              ids: pushdownIds,
+              q: '',
+              filter: pushdownFilter,
+              trash: false,
+              tagId: overviewTagId,
+              sortField: sourceSortField,
+              sortDir,
+              sorts: sourceSorts,
+              limit: singleSourceDirect ? limit : offset + limit,
+              offset: singleSourceDirect ? offset : 0,
+            })
+            if (pushed) {
+              usedAnyPushdown = true
+              pushedTotal += pushed.total
+              for (const row of pushed.rows) {
+                const candidate = overviewRecord(source, row)
+                rawByOverviewId.set(String(candidate.id), { source, row })
+                gathered.push(candidate)
+              }
+              continue
+            }
+          }
+        }
+
+        ensurePreloaded(source.path)
         const pack = await this.visibleSortedCollectionRows(source, query, sortField, sortDir, page?.sorts, overlay)
-        const visible = scopeFilter ? pack[scopeFilter] : pack.rows
+        let visible = scopeFilter ? pack[scopeFilter] : pack.rows
+        if (overviewTagId && visible.length > 0) {
+          visible = visible.filter((row) => normalizeSchemaValue(row.tag).tags.includes(overviewTagId))
+        }
+        if (!visible.length) continue
         if (needsPreDecorate) {
           const decorated = this.decorateSlice(source, visible, null)
           for (const row of decorated) {
@@ -753,33 +813,29 @@ export class DatabaseQueryEngine {
             for (const item of matchedSource) gathered.push(item)
           }
         }
-      } finally {
-        if (auth && actor) auth.releaseCollection(actor.workspaceId, source.path, actor.accountId)
       }
-    }
 
-    const sorted = singleSourceDirect && usedAnyPushdown
-      ? gathered
-      : sortRecords(gathered, sortField, sortDir, page?.sorts)
-    const total = pushedTotal
-    const sliced = singleSourceDirect && usedAnyPushdown ? sorted : sorted.slice(offset, offset + limit)
-    let slice = sliced
-    if (!needsPreDecorate && sliced.length > 0) {
-      const grouped = new Map<string, { source: CollectionSpec; entries: Array<{ idx: number; row: DbRecord }> }>()
-      for (let idx = 0; idx < sliced.length; idx += 1) {
-        const ref = rawByOverviewId.get(String(sliced[idx]!.id))
-        if (!ref) continue
-        let bucket = grouped.get(ref.source.path)
-        if (!bucket) {
-          bucket = { source: ref.source, entries: [] }
-          grouped.set(ref.source.path, bucket)
+      const sorted = singleSourceDirect && usedAnyPushdown
+        ? gathered
+        : sortRecords(gathered, sortField, sortDir, page?.sorts)
+      const total = pushedTotal
+      const sliced = singleSourceDirect && usedAnyPushdown ? sorted : sorted.slice(offset, offset + limit)
+      let slice = sliced
+      if (!needsPreDecorate && sliced.length > 0) {
+        const grouped = new Map<string, { source: CollectionSpec; entries: Array<{ idx: number; row: DbRecord }> }>()
+        for (let idx = 0; idx < sliced.length; idx += 1) {
+          const ref = rawByOverviewId.get(String(sliced[idx]!.id))
+          if (!ref) continue
+          let bucket = grouped.get(ref.source.path)
+          if (!bucket) {
+            bucket = { source: ref.source, entries: [] }
+            grouped.set(ref.source.path, bucket)
+          }
+          bucket.entries.push({ idx, row: ref.row })
         }
-        bucket.entries.push({ idx, row: ref.row })
-      }
-      const decoratedSlice = [...sliced]
-      for (const { source, entries } of grouped.values()) {
-        if (auth && actor) auth.preloadCollection(actor.workspaceId, source.path, actor.accountId)
-        try {
+        const decoratedSlice = [...sliced]
+        for (const { source, entries } of grouped.values()) {
+          ensurePreloaded(source.path)
           const decoratedRows = this.decorateSlice(
             source,
             entries.map((entry) => entry.row),
@@ -788,31 +844,35 @@ export class DatabaseQueryEngine {
           for (let i = 0; i < entries.length; i += 1) {
             decoratedSlice[entries[i]!.idx] = overviewRecord(source, decoratedRows[i]!)
           }
-        } finally {
-          if (auth && actor) auth.releaseCollection(actor.workspaceId, source.path, actor.accountId)
+        }
+        slice = decoratedSlice
+      }
+      return {
+        kind: 'collection' as const,
+        path: spec.path,
+        id: spec.id,
+        label: spec.label ?? spec.id,
+        view: spec.view ?? null,
+        schema: this.host.schemaForCurrent(spec, schema),
+        total,
+        offset,
+        limit,
+        items: slice.map((row): DbRecord & { path: string; kind: 'record' } => {
+          const value = withoutContent(spec, row)
+          const picked = columnKeys ? pickListedFields(value, columnKeys) : value
+          return {
+            ...picked,
+            path: `${spec.path}/${row.id}`,
+            kind: 'record',
+          }
+        }),
+      }
+    } finally {
+      if (auth && actor) {
+        for (const colPath of preloadedSources) {
+          auth.releaseCollection(actor.workspaceId, colPath, actor.accountId)
         }
       }
-      slice = decoratedSlice
-    }
-    return {
-      kind: 'collection' as const,
-      path: spec.path,
-      id: spec.id,
-      label: spec.label ?? spec.id,
-      view: spec.view ?? null,
-      schema: this.host.schemaForCurrent(spec, schema),
-      total,
-      offset,
-      limit,
-      items: slice.map((row): DbRecord & { path: string; kind: 'record' } => {
-        const value = withoutContent(spec, row)
-        const picked = columnKeys ? pickListedFields(value, columnKeys) : value
-        return {
-          ...picked,
-          path: `${spec.path}/${row.id}`,
-          kind: 'record',
-        }
-      }),
     }
   }
 

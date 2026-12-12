@@ -853,3 +853,42 @@ test('PluginStore caches plugin_public_releases and plugin_user_installs to elim
   assert.equal(collab.hasUserPluginInstall(ada.id, ws.id, 'pub-alpha'), false)
   assert.equal(collab.getUserPluginInstall(ada.id, ws.id, 'pub-alpha')?.enabled, false)
 })
+
+test('AuthorizationService lazy CollectionScan executes zero SQL when preloadCollection wraps cache hits or empty slices', () => {
+  const { collab, resetSqlCount, getExecutedSqls } = setup()
+  const ada = collab.register('Ada', 1_000, 'secret123', 'ada-lazy-scan@example.com')
+  const bob = collab.register('Bob', 1_000, 'secret123', 'bob-lazy-scan@example.com')
+  const ws = collab.createWorkspace(ada.id, 'Lazy Scan Space')
+  collab.addMember(ada.id, ws.id, bob.id)
+
+  const auth = collab.authorization
+  const actor = (accountId: string) => ({ type: 'account' as const, accountId, workspaceId: ws.id })
+  const page = (recordId: string) => ({ type: 'record' as const, workspaceId: ws.id, collection: '/pages', recordId })
+  auth.attach(actor(ada.id), page('p1'), { accessMode: 'members' })
+
+  // 1. Unused preload/release pairs (e.g. warm visibleCache or empty collection) execute 0 SQL
+  resetSqlCount()
+  for (let i = 0; i < 20; i += 1) {
+    auth.preloadCollection(ws.id, `/col-${i}`, bob.id)
+    auth.releaseCollection(ws.id, `/col-${i}`, bob.id)
+  }
+  assert.equal(
+    getExecutedSqls().some((s) => s.includes('resource_policies') || s.includes('record_grants')),
+    false,
+    'unused preloadCollection + releaseCollection must execute 0 SQL queries',
+  )
+
+  // 2. Active preload hydrates once on first authorize() and reuses across nested preloads
+  resetSqlCount()
+  auth.preloadCollection(ws.id, '/pages', bob.id)
+  auth.preloadCollection(ws.id, '/pages', bob.id)
+  try {
+    assert.equal(auth.authorize(actor(bob.id), 'resource:read', page('p1')).allowed, true)
+    assert.equal(auth.authorize(actor(bob.id), 'resource:update', page('p1')).allowed, true)
+  } finally {
+    auth.releaseCollection(ws.id, '/pages', bob.id)
+    auth.releaseCollection(ws.id, '/pages', bob.id)
+  }
+  const policyScans = getExecutedSqls().filter((s) => s.includes('FROM resource_policies WHERE workspace_id = ? AND collection = ?')).length
+  assert.equal(policyScans, 1, 'nested preloads with multiple authorize calls must scan resource_policies once')
+})

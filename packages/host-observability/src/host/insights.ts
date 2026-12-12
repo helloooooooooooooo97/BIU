@@ -161,6 +161,9 @@ export function computeDiagnosticsInsights(snapshot: InsightsInput): Diagnostics
         .sort((a, b) => (b.lcpP75Ms ?? 0) - (a.lcpP75Ms ?? 0))[0]
       const worstTask = rum.topLongTasks?.[0]
       const worstFetch = rum.slowFetches?.[0]
+      const attributedRoute = poorLcp
+        ? (worstRoute?.route ?? worstTask?.route)
+        : (worstTask?.route ?? worstRoute?.route)
       const parts: string[] = []
       if (lcp) parts.push(`LCP P75=${lcp.p75}ms`)
       if (lt) parts.push(`TBT=${lt.totalBlockingMs}ms (max task ${lt.maxMs}ms across ${lt.count} tasks)`)
@@ -175,7 +178,7 @@ export function computeDiagnosticsInsights(snapshot: InsightsInput): Diagnostics
       push({
         id: 'frontend-rum-slow',
         severity: (lcp && lcp.p75 > 4000) || (lt && lt.totalBlockingMs > 800) ? 'critical' : 'warn',
-        title: `Slow frontend rendering / blocking tasks${worstRoute ? ` on ${worstRoute.route}` : ''}`,
+        title: `Slow frontend rendering / blocking tasks${attributedRoute ? ` on ${attributedRoute}` : ''}`,
         detail: `${parts.join('; ')}.`,
       })
     }

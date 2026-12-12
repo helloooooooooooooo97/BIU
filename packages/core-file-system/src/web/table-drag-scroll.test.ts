@@ -82,3 +82,35 @@ test('bindTableDragScroll arms past drag threshold, reports drag points, and cle
     stop()
   }
 })
+
+test('tableVertScroller skips inner .is-sheet .fsdb-right-body to bind outer page scroller for virtualization', () => {
+  const outerPage = document.createElement('div')
+  outerPage.className = 'fsdb-page'
+  const outerBody = document.createElement('div')
+  outerBody.className = 'fsdb-right-body'
+  const innerSheet = document.createElement('div')
+  innerSheet.className = 'fsdb-page inspector-database-page is-sheet'
+  const innerBody = document.createElement('div')
+  innerBody.className = 'fsdb-right-body'
+  const wrap = document.createElement('div')
+  wrap.className = 'tasks-table-wrap'
+
+  innerBody.append(wrap)
+  innerSheet.append(innerBody)
+  outerBody.append(innerSheet)
+  outerPage.append(outerBody)
+  document.body.append(outerPage)
+  try {
+    assert.equal(tableVertScroller(wrap), outerBody)
+  } finally {
+    outerPage.remove()
+  }
+
+  // Standalone .is-sheet (no outer .fsdb-right-body) still falls back to innerBody
+  document.body.append(innerSheet)
+  try {
+    assert.equal(tableVertScroller(wrap), innerBody)
+  } finally {
+    innerSheet.remove()
+  }
+})

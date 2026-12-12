@@ -3,7 +3,18 @@ export const TABLE_DRAG_SCROLL_MAX = 28
 
 export function tableVertScroller(from: HTMLElement | null) {
   if (!from) return null
-  return (from.closest('.fsdb-right-body') as HTMLElement | null) ?? (from.closest('.tasks-table-wrap') as HTMLElement | null)
+  const inner = from.closest('.fsdb-right-body') as HTMLElement | null
+  let cursor = inner
+  while (cursor) {
+    const page = cursor.closest('.fsdb-page')
+    if (!page || !page.classList.contains('is-sheet')) return cursor
+    cursor = page.parentElement?.closest('.fsdb-right-body') as HTMLElement | null
+  }
+  return (
+    (from.closest('.page-editor-scroll, .record-editor-scroll, .app-pane-scroll') as HTMLElement | null) ??
+    inner ??
+    (from.closest('.tasks-table-wrap') as HTMLElement | null)
+  )
 }
 
 export function tableDragScrollBand(

@@ -578,7 +578,11 @@ export function useBrowserListLoader(opts: UseBrowserListLoaderOptions) {
               : listPage({ ...listOpts, limit: reqPageSize, offset: targetBlockIndex * reqPageSize })
           if (reqGroupBy) {
             const cachedSchema = switching ? undefined : schemaRef.current
-            const cachedKeys = groupListKeys(cachedSchema, reqGroupBy, extraGroupValues(cachedSchema), tagCatalog)
+            const canUseCachedKeys =
+              Boolean(cachedSchema) || !(dataPath === DATA_COLLECTION_PATH && (reqGroupBy === 'table' || reqGroupBy === 'tablePath'))
+            const cachedKeys = canUseCachedKeys
+              ? groupListKeys(cachedSchema, reqGroupBy, extraGroupValues(cachedSchema), tagCatalog)
+              : []
             if (cachedKeys.length) {
               const [statResult, grouped] = await Promise.all([nextStatPromise ?? fetchStat(), loadGroups(cachedSchema)])
               nextStat = statResult

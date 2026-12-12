@@ -1,7 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { WorkspaceShardLruCache, isWorkspaceShardingEnabled, openWorkspaceBiuForBase } from '@biu/host-storage/shards'
+import {
+  WorkspaceShardLruCache,
+  isWorkspaceShardingEnabled,
+  maxOpenWorkspaceShards,
+  openWorkspaceBiuForBase,
+} from '@biu/host-storage/shards'
 import { openAndMigrateBiu } from '@biu/host-storage/migrate'
 import { unwrapSqliteHandle } from '@biu/host-storage/sqlite'
 import type { CollectionInfo, CollectionSpec, DbRecord } from '@biu/type-file-system'
@@ -151,9 +156,11 @@ export class SavedViewsStore {
   private policyGuard?: PolicyViewGuard
 
   getCacheStats(): { size: number; maxSize: number; workspaces: number } {
+    const sharded = this.basePath !== ':memory:' && isWorkspaceShardingEnabled()
+    const workspaces = sharded ? this.hydratedWorkspaces.size : this.byPath.size > 0 ? 1 : 0
     return {
-      size: this.byPath.size,
-      maxSize: Math.max(this.byPath.size, this.hydratedWorkspaces.size * 16),
+      size: workspaces,
+      maxSize: maxOpenWorkspaceShards(),
       workspaces: this.hydratedWorkspaces.size,
     }
   }

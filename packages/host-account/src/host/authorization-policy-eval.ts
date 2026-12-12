@@ -349,7 +349,10 @@ export function findCollectionScan(
   collection: string,
 ): CollectionScan | undefined {
   for (const scan of scans.values()) {
-    if (scan.workspaceId === workspaceId && scan.collection === collection) return scan
+    if (scan.workspaceId === workspaceId && scan.collection === collection) {
+      if (scan.hydrated === false) scan.hydrate?.()
+      return scan
+    }
   }
   return undefined
 }
@@ -360,5 +363,7 @@ export function lookupScan(
   collection: string,
   accountId: string,
 ): CollectionScan | undefined {
-  return scans.get(collectionScanKey(workspaceId, collection, accountId))
+  const scan = scans.get(collectionScanKey(workspaceId, collection, accountId))
+  if (scan && scan.hydrated === false) scan.hydrate?.()
+  return scan
 }
