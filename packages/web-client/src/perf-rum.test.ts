@@ -18,8 +18,9 @@ import {
   startPerfRum,
   startRouteActionTrace,
   stopPerfRum,
+  subscribeRouteTraces,
 } from './perf-rum.ts'
-import { resetRouteTraces, ROUTE_SETTLE_QUIET_MS, stopRouteTracer } from './route-trace.ts'
+import { notifyRouteFetchStart, resetRouteTraces, ROUTE_SETTLE_QUIET_MS, stopRouteTracer } from './route-trace.ts'
 
 afterEach(() => {
   stopRouteTracer()
@@ -687,4 +688,62 @@ test('exposes routeTraces & startActionTrace on window.__BIU_PERF__, deduplicate
     })
     globalThis.fetch = prevFetch
   }
+})
+
+test('exposes 0ms live subscribeRouteTraces and clearRouteTraces on window.__BIU_PERF__ across start, child fetch, settle, and clear', () => {
+  vi.useFakeTimers()
+  startPerfRum()
+
+  const perfApi = (
+    window as Window & {
+      __BIU_PERF__?: {
+        routeTraces?: typeof getRouteTracesSnapshot
+        startActionTrace?: typeof startRouteActionTrace
+        subscribeRouteTraces?: typeof subscribeRouteTraces
+        clearRouteTraces?: () => void
+      }
+    }
+  ).__BIU_PERF__
+
+  assert.equal(perfApi?.subscribeRouteTraces, subscribeRouteTraces)
+  assert.equal(typeof perfApi?.clearRouteTraces, 'function')
+
+  let pushEvents = 0
+  const unsub = perfApi!.subscribeRouteTraces!(() => {
+    pushEvents += 1
+  })
+
+  // 1. 0ms push notification on navigation/action start
+  const navId = perfApi!.startActionTrace!('open-record', '/pages/rec-42')
+  assert.equal(pushEvents, 1)
+  assert.equal(perfApi!.routeTraces!()[0]?.navId, navId)
+
+  // 2. 0ms push notification when a child API fetch completes on the open route trace
+  const fetchTrack = notifyRouteFetchStart()
+  assert.equal(fetchTrack.ctx?.navId, navId)
+  fetchTrack.finish({
+    traceId: 'tr-child-1',
+    method: 'GET',
+    path: '/api/db/read',
+    status: 200,
+    startPerf: 10,
+    endPerf: 35,
+  })
+  assert.equal(pushEvents, 2)
+  assert.equal(perfApi!.routeTraces!()[0]?.fetchCount, 1)
+
+  // 3. 0ms push notification when the route trace settles after quiet window
+  vi.advanceTimersByTime(ROUTE_SETTLE_QUIET_MS + 40)
+  assert.equal(pushEvents, 3)
+  assert.equal(perfApi!.routeTraces!({ includeActive: false })[0]?.navId, navId)
+
+  // 4. clearRouteTraces resets completed/active traces and notifies subscribers immediately
+  perfApi!.clearRouteTraces!()
+  assert.equal(pushEvents, 4)
+  assert.deepEqual(perfApi!.routeTraces!(), [])
+
+  // 5. Unsubscribing stops subsequent push notifications
+  unsub()
+  perfApi!.startActionTrace!('after-unsub', '/pages/rec-99')
+  assert.equal(pushEvents, 4)
 })
