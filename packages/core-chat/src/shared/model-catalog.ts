@@ -736,6 +736,73 @@ export type ModelModeValues = {
   context: ContextWindow
 }
 
+export interface ModelDef {
+  id: string
+  label: string
+  provider: ChatProvider
+  endpointId: string
+  model: string
+  category?: string
+  note?: string
+  builtin?: boolean
+  capabilities?: ModelCapabilities
+  endpointConfigured?: boolean
+}
+
+export interface EndpointView {
+  id: string
+  label: string
+  group: string
+  protocol: string
+  provider: ChatProvider
+  baseUrl: string
+  defaultBaseUrl: string
+  configured: boolean
+  hint: string
+  placeholder: string
+  note?: string
+  builtin: boolean
+}
+
+export interface ProviderView {
+  label: string
+  configured: boolean
+  hint: string
+  baseUrl?: string
+  group?: string
+  protocol?: string
+}
+
+export interface ToolCatalogItem {
+  name: string
+  description: string
+  origin?: string
+}
+
+export interface ChatPublicConfig {
+  endpointId?: string
+  provider?: ChatProvider | string
+  model?: string
+  systemPrompt?: string
+  agentMode?: string
+  thinking?: ThinkingMode
+  reasoningEffort?: ReasoningEffort
+  contextWindow?: ContextWindow
+  speed?: SpeedMode
+  capabilities?: ModelCapabilities
+  configured?: boolean
+  hint?: string
+  baseUrl?: string
+  providers?: Record<string, ProviderView>
+  endpoints?: EndpointView[]
+  modelCatalog?: ModelDef[]
+  acceptsApiKeys?: boolean
+  secretsLocalOnly?: boolean
+  tools?: string[]
+  toolCatalog?: ToolCatalogItem[]
+  extraTools?: string[]
+}
+
 export const THINKING_KNOB: ModelToggleKnob = {
   id: 'thinking',
   kind: 'toggle',

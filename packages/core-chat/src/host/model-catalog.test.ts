@@ -11,7 +11,7 @@ import {
   inferModelCapabilities,
   defaultModeValues,
   applyModeToLlm,
-} from './model-catalog.ts'
+} from '../shared/model-catalog.ts'
 
 test('resolveSdkBaseUrl normalizes default and custom provider URLs', () => {
   assert.equal(resolveSdkBaseUrl({ provider: 'deepseek' }), 'https://api.deepseek.com')

@@ -127,5 +127,5 @@ test('a server that fails to start lands as error with its stderr, not a hang', 
   assert.equal(row?.status, 'error')
   assert.equal(row?.error.length > 0, true)
   // 配置仍在盘上，修好命令后能重连。
-  assert.equal(ctx.mcp.serverIds().includes('broken'), true)
+  assert.equal(ctx.mcp.listServers().some((r) => r.id === 'broken'), true)
 }, 30000)

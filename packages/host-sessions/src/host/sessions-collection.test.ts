@@ -433,10 +433,6 @@ test('SessionsService.deriveMessages incremental cache matches full deriveMessag
   await ctx.sessions.append(id, { type: 'assistant/message', text: 'done' })
   await checkEq()
 
-  // Drop user images invalidates cache cleanly
-  await ctx.sessions.dropUserImages(id)
-  await checkEq()
-
   // Compact point invalidates incremental tail cleanly
   await ctx.sessions.append(id, {
     type: 'tool/call',

@@ -66,8 +66,6 @@ export class PickService extends Service {
 
   subscribe = (fn: () => void) => this.store.subscribe(fn)
 
-  version = () => this.store.getVersion()
-
   getSnapshot = () => this.store.getSnapshot()
 
   enter() {

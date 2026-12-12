@@ -21,56 +21,13 @@ import {
   localizeEndpointPlaceholder,
   localizeModelLabel,
   localizeModelNote,
+  type ChatPublicConfig,
+  type EndpointView,
+  type ModelDef,
+  type ProviderView,
 } from '../shared/model-catalog.ts'
 import { getChatConfig, seedChatConfig } from './chat-config.ts'
 import { CHAT_I18N_NS } from './locales/index.ts'
-
-type ChatProvider = 'deepseek' | 'openai' | 'anthropic'
-
-interface ModelDef {
-  id: string
-  label: string
-  provider: ChatProvider
-  endpointId: string
-  model: string
-  note?: string
-  builtin?: boolean
-}
-
-interface EndpointView {
-  id: string
-  label: string
-  group: string
-  protocol: string
-  provider: ChatProvider
-  baseUrl: string
-  defaultBaseUrl: string
-  configured: boolean
-  hint: string
-  placeholder: string
-  note?: string
-  builtin: boolean
-}
-
-interface ProviderView {
-  label: string
-  configured: boolean
-  hint: string
-}
-
-interface ChatPublicConfig {
-  endpointId?: string
-  provider: ChatProvider
-  model: string
-  configured: boolean
-  hint: string
-  baseUrl?: string
-  providers?: Record<string, ProviderView>
-  endpoints?: EndpointView[]
-  modelCatalog?: ModelDef[]
-  acceptsApiKeys?: boolean
-  secretsLocalOnly?: boolean
-}
 
 const OFFICIAL_IDS = ['deepseek', 'anthropic', 'openai'] as const
 type OfficialId = (typeof OFFICIAL_IDS)[number]
@@ -90,6 +47,12 @@ const inputCls = [
   'border border-(--biu-color-border) bg-(--biu-color-bg-input) outline-none',
   'placeholder:text-(--biu-color-text-placeholder) focus:border-(--biu-color-text)',
 ].join(' ')
+
+async function postUpdateChatConfig(body: ContractBody<typeof CONFIG_CONTRACTS.updateChatConfig>) {
+  const res = await callApiResult(CONFIG_CONTRACTS.updateChatConfig, { body })
+  if (!res.ok) return res
+  return { ...res, data: res.data as ChatPublicConfig }
+}
 
 async function postChatConfigTest(payload: ContractBody<typeof CONFIG_CONTRACTS.testChatConfig>): Promise<
   | {
@@ -295,13 +258,13 @@ export function ChatConfig(props?: { onClose?: () => void }) {
 
     const eid = preferActive || data.endpointId || data.provider || 'deepseek'
     setDefaultEndpointId(data.endpointId || data.provider || eid)
-    setDefaultModel(data.model)
+    if (data.model) setDefaultModel(data.model)
     setActiveId(eid)
 
     const ep = eps.find((e) => e.id === eid)
     setUrlDraft(ep?.baseUrl ?? data.baseUrl ?? '')
     setKeyDraft('')
-    seedChatConfig(data as unknown as Record<string, unknown>)
+    seedChatConfig(data)
     // 通知 Composer 等刷新模型目录
     emitAppEvent('biu:chat-config-changed', undefined)
   }
@@ -365,12 +328,12 @@ export function ChatConfig(props?: { onClose?: () => void }) {
           }
         }
 
-        const res = await callApiResult(CONFIG_CONTRACTS.updateChatConfig, { body })
+        const res = await postUpdateChatConfig(body)
         if (!res.ok) {
           setError(t('config.errSaveFailed', { status: res.status }))
           return
         }
-        applyPublic(res.data as unknown as ChatPublicConfig, activeId)
+        applyPublic(res.data, activeId)
         setStatus(opts?.makeDefault ? t('config.statusSavedDefault') : t('config.statusSaved'))
       },
       () => setSaving(false),
@@ -391,12 +354,12 @@ export function ChatConfig(props?: { onClose?: () => void }) {
         if (!isOfficial(activeId) && urlDraft.trim()) {
           body.setBaseUrl = { [activeId]: urlDraft.trim() }
         }
-        const res = await callApiResult(CONFIG_CONTRACTS.updateChatConfig, { body })
+        const res = await postUpdateChatConfig(body)
         if (!res.ok) {
           setError(t('config.errSaveFailed', { status: res.status }))
           return
         }
-        applyPublic(res.data as unknown as ChatPublicConfig, activeId)
+        applyPublic(res.data, activeId)
         setStatus(t('config.statusDefaultModel', { label: localizeModelLabel(m, locale) }))
       },
       () => setSaving(false),
@@ -444,27 +407,23 @@ export function ChatConfig(props?: { onClose?: () => void }) {
       return
     }
     setError('')
-    const res = await callApiResult(CONFIG_CONTRACTS.updateChatConfig, {
-      body: { addModel: { endpointId: activeId, model: name, label: name } },
-    })
+    const res = await postUpdateChatConfig({ addModel: { endpointId: activeId, model: name, label: name } })
     if (!res.ok) {
       setError(t('config.errAddFailed', { status: res.status }))
       return
     }
-    applyPublic(res.data as unknown as ChatPublicConfig, activeId)
+    applyPublic(res.data, activeId)
     setNewModelName('')
     setStatus(t('config.statusAddedModel', { name }))
   }
 
   async function onRemoveModel(id: string) {
-    const res = await callApiResult(CONFIG_CONTRACTS.updateChatConfig, {
-      body: { removeCustomModel: id },
-    })
+    const res = await postUpdateChatConfig({ removeCustomModel: id })
     if (!res.ok) {
       setError(t('config.errRemoveModelFailed', { status: res.status }))
       return
     }
-    applyPublic(res.data as unknown as ChatPublicConfig, activeId)
+    applyPublic(res.data, activeId)
     setStatus(t('config.statusRemovedModel'))
   }
 
@@ -487,29 +446,25 @@ export function ChatConfig(props?: { onClose?: () => void }) {
       }
       const first = modelCatalog.find((m) => m.endpointId === fromPreset.id)
       if (first) body.model = first.model
-      const res = await callApiResult(CONFIG_CONTRACTS.updateChatConfig, { body })
+      const res = await postUpdateChatConfig(body)
       if (!res.ok) {
         setError(t('config.errConnectHttpFailed', { status: res.status }))
         return
       }
-      applyPublic(res.data as unknown as ChatPublicConfig, fromPreset.id)
+      applyPublic(res.data, fromPreset.id)
     } else {
-      const res = await callApiResult(CONFIG_CONTRACTS.updateChatConfig, {
-        body: {
-          addEndpoint: { label, baseUrl, protocol: newProtocol },
-        },
+      const res = await postUpdateChatConfig({
+        addEndpoint: { label, baseUrl, protocol: newProtocol },
       })
       if (!res.ok) {
         setError(t('config.errAddFailed', { status: res.status }))
         return
       }
-      let data = res.data as unknown as ChatPublicConfig
+      let data = res.data
       const newId = data.endpointId
       if (newKey.trim() && newId) {
-        const res2 = await callApiResult(CONFIG_CONTRACTS.updateChatConfig, {
-          body: { setApiKey: { [newId]: newKey.trim() }, endpointId: newId },
-        })
-        if (res2.ok) data = res2.data as unknown as ChatPublicConfig
+        const res2 = await postUpdateChatConfig({ setApiKey: { [newId]: newKey.trim() }, endpointId: newId })
+        if (res2.ok) data = res2.data
       }
       applyPublic(data, newId)
     }
@@ -522,14 +477,12 @@ export function ChatConfig(props?: { onClose?: () => void }) {
   async function onRemoveConnection(id: string) {
     if (isOfficial(id)) return
     setError('')
-    const res = await callApiResult(CONFIG_CONTRACTS.updateChatConfig, {
-      body: { removeCustomEndpoint: id },
-    })
+    const res = await postUpdateChatConfig({ removeCustomEndpoint: id })
     if (!res.ok) {
       setError(t('config.errDeleteFailed', { status: res.status }))
       return
     }
-    applyPublic(res.data as unknown as ChatPublicConfig, 'deepseek')
+    applyPublic(res.data, 'deepseek')
     setAdding(false)
     setStatus(t('config.statusDeletedConnection'))
   }

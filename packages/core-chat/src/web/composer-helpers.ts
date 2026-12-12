@@ -6,7 +6,19 @@ import type { DragEvent } from 'react'
 import { pickKey, type PickService } from '@biu/core-pick/web'
 import type { InboxQueueItem } from '@biu/web-session-view'
 import type { SessionGoal } from '@biu/types/session'
-import type { ContextWindow, ModelCapabilities, ReasoningEffort, SpeedMode, ThinkingMode } from '../shared/model-catalog.ts'
+import type {
+  ChatProvider,
+  ChatPublicConfig,
+  ContextWindow,
+  EndpointView,
+  ModelCapabilities,
+  ModelDef,
+  ProviderView,
+  ReasoningEffort,
+  SpeedMode,
+  ThinkingMode,
+  ToolCatalogItem,
+} from '../shared/model-catalog.ts'
 import { collectImageFiles } from './clipboard-images.ts'
 import {
   COMPOSER_LINE_PX,
@@ -43,45 +55,13 @@ const MAX_DRAFT_ENTRIES = 30
 export const MAX_PENDING_IMAGES = 6
 
 export type PendingImage = { id: string; name: string; mime: string; previewUrl: string; file: File }
-export type ChatProvider = 'deepseek' | 'openai' | 'anthropic'
-
-export type ModelOption = {
-  id: string
-  label: string
-  provider: ChatProvider
-  endpointId: string
-  model: string
-  note?: string
-}
-
-export type ToolCatalogItem = { name: string; description: string }
+export type { ChatProvider, ChatPublicConfig, EndpointView, ModelDef, ProviderView, ToolCatalogItem }
+export type ModelOption = ModelDef
+export type ChatConfigPayload = ChatPublicConfig
 
 export type SlashState = {
   open: boolean
   query: string
-}
-
-export type ChatConfigPayload = {
-  toolCatalog?: ToolCatalogItem[]
-  provider?: string
-  endpointId?: string
-  model?: string
-  thinking?: ThinkingMode
-  reasoningEffort?: ReasoningEffort
-  contextWindow?: ContextWindow
-  speed?: SpeedMode
-  capabilities?: ModelCapabilities
-  providers?: Record<string, { configured?: boolean }>
-  endpoints?: Array<{ id: string; label?: string; configured?: boolean }>
-  modelCatalog?: Array<{
-    id: string
-    label: string
-    provider: string
-    endpointId?: string
-    model: string
-    note?: string
-    endpointConfigured?: boolean
-  }>
 }
 
 export function runWithBoolFlag(flagRef: { current: boolean }, fn: () => void) {
@@ -240,7 +220,14 @@ export function matchModelOption(catalog: ModelOption[], provider: string, model
 }
 
 export function normalizeModelCatalog(
-  rawCatalog: ChatConfigPayload['modelCatalog'],
+  rawCatalog: ReadonlyArray<{
+    id: string
+    label: string
+    provider: string
+    endpointId?: string
+    model: string
+    note?: string
+  }> | undefined,
 ): ModelOption[] {
   if (!Array.isArray(rawCatalog) || !rawCatalog.length) return []
   return rawCatalog.map((m) => ({

@@ -12,7 +12,7 @@ import {
   runWithRequestWorkspace,
   type AgentCallChain,
 } from '@biu/host-runtime/data-paths'
-import { getAccountPort, getChatPort, getObservabilityPort, type ObservabilityPort } from '@biu/host-runtime/ports'
+import { bindObservability, getAccountPort, getChatPort, getObservabilityPort } from '@biu/host-runtime/ports'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import {
   continuationPrompt,
@@ -123,44 +123,17 @@ export class AgentsService extends Service {
       }
     }, 'agents.idle-sweep')
 
-    let attachedObs: ObservabilityPort | undefined
-    let detachObs: (() => void) | undefined
-    const bindObs = (obs: ObservabilityPort | undefined) => {
-      if (!obs || obs === attachedObs) return
-      detachObs?.()
-      attachedObs = obs
-      const disposers = [
+    bindObservability(ctx, 'agents.observability', (obs) => {
+      if (typeof obs.registerWorkspaceAgentsProvider !== 'function' && typeof obs.setWorkspaceAgents === 'function') {
+        obs.setWorkspaceAgents(this.getActiveAgentsByWorkspace())
+      }
+      return [
         obs.registerGauge('agents', () => this.getAgentGaugeStats()),
         obs.registerCacheStat('agents.livePool', () => ({ size: this.lives.size, maxSize: maxLiveAgents() })),
         ...(typeof obs.registerWorkspaceAgentsProvider === 'function'
           ? [obs.registerWorkspaceAgentsProvider(() => this.getActiveAgentsByWorkspace())]
           : []),
       ]
-      if (typeof obs.registerWorkspaceAgentsProvider !== 'function' && typeof obs.setWorkspaceAgents === 'function') {
-        obs.setWorkspaceAgents(this.getActiveAgentsByWorkspace())
-      }
-      detachObs = () => {
-        for (const dispose of disposers) dispose()
-      }
-    }
-    ctx.effect(() => {
-      bindObs(getObservabilityPort(ctx))
-      return () => {
-        detachObs?.()
-        detachObs = undefined
-        attachedObs = undefined
-      }
-    }, 'agents.observability')
-    ctx.inject(['observability'], (obsCtx) => {
-      const obs = getObservabilityPort(obsCtx)
-      bindObs(obs)
-      return () => {
-        if (attachedObs === obs) {
-          detachObs?.()
-          detachObs = undefined
-          attachedObs = undefined
-        }
-      }
     })
   }
 

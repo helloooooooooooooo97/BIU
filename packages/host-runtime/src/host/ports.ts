@@ -1088,6 +1088,45 @@ export function getObservabilityPort(ctx: Context): ObservabilityPort | undefine
   return safeGet<ObservabilityPort>(ctx, 'observability')
 }
 
+export function bindObservability(
+  ctx: Context,
+  effectName: string,
+  attach: (obs: ObservabilityPort) => (() => void) | Array<() => void>,
+): void {
+  let attachedObs: ObservabilityPort | undefined
+  let detachObs: (() => void) | undefined
+  const bindObs = (obs: ObservabilityPort | undefined) => {
+    if (!obs || obs === attachedObs) return
+    detachObs?.()
+    attachedObs = obs
+    const cleanup = attach(obs)
+    detachObs = Array.isArray(cleanup)
+      ? () => {
+          for (const dispose of cleanup) dispose()
+        }
+      : cleanup
+  }
+  ctx.effect(() => {
+    bindObs(getObservabilityPort(ctx))
+    return () => {
+      detachObs?.()
+      detachObs = undefined
+      attachedObs = undefined
+    }
+  }, effectName)
+  ctx.inject(['observability'], (obsCtx) => {
+    const obs = getObservabilityPort(obsCtx)
+    bindObs(obs)
+    return () => {
+      if (attachedObs === obs) {
+        detachObs?.()
+        detachObs = undefined
+        attachedObs = undefined
+      }
+    }
+  })
+}
+
 export function getSqlDriverPort(ctx: Context): SqlDriverPort | undefined {
   return safeGet<SqlDriverPort>(ctx, 'sqlDriver')
 }

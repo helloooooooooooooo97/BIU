@@ -16,17 +16,20 @@ import {
   SESSION_FORMAT_VERSION,
   type SessionEvent,
   type SessionMascot,
-  type SessionProject,
   type SessionRecord,
   type SessionStore,
   type SessionSummary,
-  type SessionConfig,
-  nameFromSessionMascot,
-  normalizeSessionConfig,
+  type SessionSummaryFilter,
   sessionDisplayTitle,
   lastSpokenAt,
 } from '@biu/types/session'
-import { isSessionMascot, parseSessionMascot } from '../session-mascot.ts'
+import {
+  parseSessionConfigJson as parseConfig,
+  parseSessionMascotJson as parseMascot,
+  parseSessionProjectJson as parseProject,
+  sqlRowToSessionSummary,
+  type SqlSessionSummaryRow as SessionRow,
+} from '../session-summary.ts'
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
 type StatementSync = import('node:sqlite').StatementSync
@@ -35,7 +38,7 @@ let sessionSavepointSeq = 0
 
 function isSqliteInTransaction(db: DatabaseSync): boolean {
   try {
-    return Boolean((db as unknown as { isTransaction?: boolean }).isTransaction)
+    return Boolean(Reflect.get(db, 'isTransaction'))
   } catch {
     return false
   }
@@ -69,18 +72,10 @@ function runSessionTx<T>(db: DatabaseSync, run: () => T): T {
   }
 }
 
-/**
- * 可选的按工作区下推过滤条件（向后兼容：不传参数时返回全量摘要）。
- * 配合 `resource_policies(workspace_id, collection, record_id)` 复合主键避免跨租户全表扫与 3x JSON.parse。
- */
-export interface SessionSummaryFilter {
-  workspaceId?: string
-  /** 为 true 时额外包含未被任何工作区认领的旧会话（仅本机 home 非 strict 模式）。 */
-  includeUnclaimed?: boolean
-}
+export type { SessionSummaryFilter }
 
 /**
- * `SessionsService` 原地修改既有事件（如 tool/result、tool/call、content/edits、dropUserImages）时
+ * `SessionsService` 原地修改既有事件（如 tool/result、tool/call、content/edits）时
  * 可在 record 上标记待重写的 seq 集合，由 `SqliteSessionStore.save()` 精准 upsert 后清除。
  */
 export const SESSION_DIRTY_SEQS = Symbol.for('biu.session.dirtySeqs')
@@ -101,85 +96,8 @@ type EventsWithForceReplace = SessionEvent[] & {
   [SESSION_FORCE_REPLACE]?: boolean
 }
 
-type SessionRow = {
-  id: string
-  version: number
-  project_json: string | null
-  mascot_json: string | null
-  config_json: string | null
-  event_count: number
-  title: string
-  updated_at: number
-  last_message_at?: number
-  first_event_at?: number
-}
-
 function tableColumns(db: DatabaseSync, table: string) {
   return (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((row) => row.name)
-}
-
-const JSON_PARSE_CACHE_MAX = 2048
-const projectParseCache = new Map<string, SessionProject | null>()
-const mascotParseCache = new Map<string, SessionMascot | null>()
-const flatConfigParseCache = new Map<string, SessionConfig>()
-
-function setBoundedCache<V>(cache: Map<string, V>, key: string, value: V) {
-  if (cache.size >= JSON_PARSE_CACHE_MAX) {
-    const oldest = cache.keys().next().value
-    if (oldest !== undefined) cache.delete(oldest)
-  }
-  cache.set(key, value)
-}
-
-function isFlatSessionConfig(cfg: SessionConfig): boolean {
-  return (
-    cfg.goal === undefined &&
-    cfg.extraTools === undefined &&
-    cfg.tag === undefined &&
-    cfg.inspector === undefined &&
-    cfg.omitImageSeqs === undefined
-  )
-}
-
-function parseProject(raw: string | null): SessionProject | undefined {
-  if (!raw || raw === 'null') return undefined
-  const cached = projectParseCache.get(raw)
-  if (cached !== undefined) return cached ? { ...cached } : undefined
-  try {
-    const parsed = JSON.parse(raw) as SessionProject | null
-    const valid = parsed && typeof parsed === 'object' ? parsed : null
-    setBoundedCache(projectParseCache, raw, valid)
-    return valid ? { ...valid } : undefined
-  } catch {
-    setBoundedCache(projectParseCache, raw, null)
-    return undefined
-  }
-}
-
-function parseMascot(raw: string | null): SessionMascot | undefined {
-  if (!raw || raw === 'null') return undefined
-  const cached = mascotParseCache.get(raw)
-  if (cached !== undefined) return cached ? { ...cached } : undefined
-  const parsed = parseSessionMascot(raw)
-  const valid = parsed && isSessionMascot(parsed) ? parsed : null
-  setBoundedCache(mascotParseCache, raw, valid)
-  return valid ? { ...valid } : undefined
-}
-
-function parseConfig(raw: string | null): SessionConfig | undefined {
-  if (!raw || raw === 'null') return undefined
-  const cached = flatConfigParseCache.get(raw)
-  if (cached !== undefined) return { ...cached }
-  try {
-    const parsed = normalizeSessionConfig(JSON.parse(raw))
-    if (parsed && isFlatSessionConfig(parsed)) {
-      setBoundedCache(flatConfigParseCache, raw, parsed)
-      return { ...parsed }
-    }
-    return parsed
-  } catch {
-    return undefined
-  }
 }
 
 /** 单个 SQLite 文件对（biu.sqlite + 可选 events.sqlite）的会话存储连接。 */
@@ -874,7 +792,7 @@ class SqliteSessionStore implements SessionStore {
                ORDER BY a.updated_at DESC`,
             )
             .all(workspaceId) as SessionRow[])
-      return rows.map(toSessionSummary)
+      return rows.map(sqlRowToSessionSummary)
     }
     const rows = c
       .prepareCached(
@@ -903,7 +821,7 @@ class SqliteSessionStore implements SessionStore {
       }
       rows.sort((a, b) => b.updated_at - a.updated_at)
     }
-    return rows.map(toSessionSummary)
+    return rows.map(sqlRowToSessionSummary)
   }
 
   /**
@@ -947,7 +865,7 @@ class SqliteSessionStore implements SessionStore {
         )
         .get(id) as SessionRow | undefined
     }
-    return row ? toSessionSummary(row) : undefined
+    return row ? sqlRowToSessionSummary(row) : undefined
   }
 
   async delete(id: string): Promise<boolean> {
@@ -972,37 +890,6 @@ class SqliteSessionStore implements SessionStore {
   close() {
     this.shardConns.clear()
     this.baseConn.close()
-  }
-}
-
-function toSessionSummary(row: SessionRow): SessionSummary {
-  const project = parseProject(row.project_json)
-  const mascot = parseMascot(row.mascot_json)
-  const config = parseConfig(row.config_json)
-  const createdAt = Number(config?.createdAt)
-  const firstEventAt = Number(row.first_event_at) || 0
-  const lastMessageAt = Number(row.last_message_at) || 0
-  const stamp =
-    Number.isFinite(createdAt) && createdAt > 0
-      ? createdAt
-      : firstEventAt > 0
-        ? firstEventAt
-        : row.updated_at
-  return {
-    id: row.id,
-    version: row.version,
-    eventCount: row.event_count,
-    title:
-      row.title && row.title !== row.id.slice(0, 8)
-        ? row.title
-        : mascot
-          ? nameFromSessionMascot(mascot)
-          : row.title || row.id.slice(0, 8),
-    updatedAt: row.updated_at,
-    ...(lastMessageAt > 0 ? { lastMessageAt } : {}),
-    ...(project ? { project } : {}),
-    ...(mascot ? { mascot } : {}),
-    ...(config || stamp ? { config: { ...(config ?? {}), createdAt: stamp } } : {}),
   }
 }
 

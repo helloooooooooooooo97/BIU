@@ -23,7 +23,13 @@ import {
 import { DEFAULT_TAIL_TURNS, compactSessionEvents, sliceBeforeTurns } from '@biu/host-sessions/window'
 import { isAgentToolMode, runWithToolPolicy, type AgentToolMode } from '@biu/host-tools'
 import { allocateRecordId, isAssignableRecordId } from '@biu/type-file-system'
-import { isSessionCompactPoint, sanitizeLiveUiContext, type SessionConfig, type SessionRecord } from '@biu/types/session'
+import {
+  formatLiveUiContext,
+  isSessionCompactPoint,
+  sanitizeLiveUiContext,
+  type SessionConfig,
+  type SessionRecord,
+} from '@biu/types/session'
 import type { ChatConfigPatch } from './chat-config.ts'
 import { IMMUTABLE_PRIVATE_CACHE_CONTROL, sendBinaryResponse } from './binary-http.ts'
 import { computeTurnStats, databaseOf, liveSessionItems, openSessionHttpPayload, type TurnStat } from './chat-runtime.ts'
@@ -724,9 +730,11 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
       liveContext?: unknown
       locale?: string
     }
-    if (!(await requireManageableSession(route.params.id, route))) {
+    const sessionRecord = await requireManageableSession(route.params.id, route)
+    if (!sessionRecord) {
       return
     }
+    const liveContext = sanitizeLiveUiContext(payload.liveContext)
     const requestLocale = resolveRoutePromptLocale(route.req?.headers, payload.locale)
     const extraTools = Array.isArray(payload.extraTools)
       ? [...new Set(payload.extraTools.map((name) => String(name).trim()).filter(Boolean))]
@@ -752,6 +760,18 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
     }
     const dispatch = getAgentDispatchPort(ctx)
     if (dispatch?.isDistributed === true) {
+      if (payload.kind === 'inject') {
+        return route.send(501, { error: 'inject is not supported in distributed dispatch mode' })
+      }
+      if (extraTools.length) {
+        const prevExtras = sessionRecord.config?.extraTools ?? []
+        const mergedExtras = [...new Set([...prevExtras, ...extraTools])]
+        if (mergedExtras.length !== prevExtras.length) {
+          await ctx.sessions.patchConfig(route.params.id, { extraTools: mergedExtras })
+        }
+      }
+      const uiBlock = liveContext ? formatLiveUiContext(liveContext, requestLocale) : ''
+      const distributedPrompt = uiBlock ? (text ? `${text}\n\n${uiBlock}` : uiBlock) : text
       const accountId = currentAccountId().trim() || undefined
       const workspaceId =
         currentRequestWorkspaceId().trim() ||
@@ -760,20 +780,13 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
       try {
         const turn = await dispatch.dispatchSessionTurn({
           sessionId: route.params.id,
-          prompt: text,
+          prompt: distributedPrompt,
           ...(workspaceId ? { workspaceId } : {}),
           ...(accountId ? { accountId } : {}),
           ...(requestLocale ? { locale: requestLocale } : {}),
         })
         const sessionId = turn.sessionId || route.params.id
         ;(ctx.sessions as { invalidateCache?: (id: string) => void }).invalidateCache?.(sessionId)
-        if (payload.kind === 'inject') {
-          return route.send(200, {
-            sessionId,
-            queued: true,
-            inbox: ctx.agents?.listInbox?.(sessionId) ?? [],
-          })
-        }
         return route.send(200, {
           sessionId,
           text: turn.text ?? '',
@@ -787,9 +800,8 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
       }
     }
     const agent = await ctx.agents.create(route.params.id)
-    // re-sync in-memory LLM without rewriting disk
-    await chat.patch({}, { persist: false })
-    const liveContext = sanitizeLiveUiContext(payload.liveContext)
+    // re-sync in-memory LLM without mutating modelPrefs or tools state
+    chat.syncRuntimeLlm?.()
     const sendOpts = {
       ...(extraTools.length ? { extraTools } : {}),
       // 默认不等待整回合：聊天要靠 WS 推 chunk。显式 wait:true 才阻塞 HTTP。
@@ -890,7 +902,7 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
     }
     const requestLocale = resolveRoutePromptLocale(route.req?.headers)
     const agent = await ctx.agents.create(id)
-    await chat.patch({}, { persist: false })
+    chat.syncRuntimeLlm?.()
     try {
       const result = await runWithPromptLocale(requestLocale, () => agent.flush({ wait: false }))
       route.send(200, {
@@ -905,7 +917,16 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
 
   ctx.http.route('POST', '/api/chat', async (route) => {
     await chat.activateAccount()
-    const payload = (await route.json()) as {
+    let raw: unknown
+    try {
+      raw = await route.json()
+    } catch {
+      return route.send(400, { error: 'invalid JSON body' })
+    }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return route.send(400, { error: 'expected JSON object' })
+    }
+    const payload = raw as {
       messages?: ChatMessage[]
       sessionId?: string
       text?: string

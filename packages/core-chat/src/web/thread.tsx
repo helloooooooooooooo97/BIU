@@ -648,7 +648,6 @@ function NodeView({
             className={`w-full max-w-full border-0 bg-transparent p-0 text-(--biu-color-text) outline-none${expanded ? ' overflow-visible' : ' overflow-hidden'}`}
             style={expanded ? undefined : { maxHeight: USER_BUBBLE_CLAMP_PX }}
             data-testid="user-bubble"
-            {...pickDomAttrs('message', node.id, pickPreview(picked.rest || node.text) || 'user')}
           >
             {node.kindTag === 'inject' ? (
               <div className="mb-1 text-(length:--biu-chat-ui-font-size) text-(--biu-color-text-subtle)">inject</div>
@@ -845,11 +844,7 @@ export const ChatNodeList = memo(function ChatNodeList({
               className={[stickyUser, skipPaint].filter(Boolean).join(' ')}
               data-node-id={node.id}
               data-chat-kind={node.kind}
-              {...(node.kind === 'user'
-                ? pickDomAttrs('message', node.id, pickPreview(node.text) || 'user')
-                : node.kind === 'reply'
-                  ? pickDomAttrs('reply', node.id, pickPreview(node.copyText) || 'reply')
-                  : pickDomAttrs('turn', node.id, node.text))}
+              {...(node.kind === 'turn' ? pickDomAttrs('turn', node.id, node.text) : {})}
             >
               <NodeViewMemo
                 node={node}
@@ -964,7 +959,6 @@ export const ChatThread = memo(function ChatThread(props: SlotProps) {
   const followAnchorRef = useRef<string | null>(null)
   const followHintsCacheRef = useRef<FollowHintsCache | null>(null)
   const cachedPaddingBottomRef = useRef<number | undefined>(undefined)
-  const ignoreNextScrollRef = useRef(false)
   const adjustingScrollRef = useRef(false)
   const sessionIdRef = useRef(sessionId)
   useLayoutEffect(() => {
@@ -1070,7 +1064,6 @@ export const ChatThread = memo(function ChatThread(props: SlotProps) {
     followedUserRef.current = ''
     followAnchorRef.current = null
     followHintsCacheRef.current = null
-    ignoreNextScrollRef.current = false
   }, [sessionId])
 
   useEffect(() => {
@@ -1146,8 +1139,7 @@ export const ChatThread = memo(function ChatThread(props: SlotProps) {
       stickToBottomRef.current = next
     }
     const onScroll = () => {
-      if (adjustingScrollRef.current || ignoreNextScrollRef.current) {
-        ignoreNextScrollRef.current = false
+      if (adjustingScrollRef.current) {
         lastTop = parent.scrollTop
         maybePrefetchOlder()
         return
