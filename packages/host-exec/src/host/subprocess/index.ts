@@ -269,8 +269,30 @@ export class SubprocessService extends Service {
     const tenantLimit = tenantMaxConcurrency()
     const tenantKey = currentTenantScope().key
     const tenantLimiter = tenantLimit > 0 && tenantKey !== '\0' ? this.getTenantLimiter(tenantKey) : null
+    const runStarted = performance.now()
+    let totalQueueWaitMs = 0
     const onQueueWait = (waitMs: number) => {
-      getObservabilityPort(this.ctx)?.recordSubprocessQueueWait(waitMs)
+      totalQueueWaitMs += waitMs
+      getObservabilityPort(this.ctx)?.recordSubprocessQueueWait?.(waitMs)
+    }
+    const recordSubprocessSpan = (code: number | null, isError: boolean) => {
+      const obs = getObservabilityPort(this.ctx)
+      const trace = obs?.currentTrace?.()
+      if (!obs?.recordSpan || !trace) return
+      const durationMs = Math.max(0, performance.now() - runStarted)
+      const startOffsetMs = Math.max(0, Date.now() - durationMs - trace.startedAt)
+      const cmdName = String(wrapped.argv[0] ?? 'subprocess').slice(0, 80)
+      const meta: Record<string, string | number | boolean> = {}
+      if (code !== null) meta.exitCode = code
+      if (totalQueueWaitMs > 0) meta.queueWaitMs = Math.round(totalQueueWaitMs * 100) / 100
+      obs.recordSpan({
+        kind: 'subprocess',
+        name: cmdName,
+        startOffsetMs,
+        durationMs,
+        status: isError || (code !== null && code !== 0) ? 'error' : 'ok',
+        ...(Object.keys(meta).length > 0 ? { meta } : {}),
+      })
     }
     const releaseTenant = tenantLimiter ? await tenantLimiter.acquire(tenantLimit, signal, { onQueueWait }) : () => {}
     let releaseGlobal: () => void
@@ -311,6 +333,7 @@ export class SubprocessService extends Service {
         })
       } catch (error) {
         release()
+        recordSubprocessSpan(null, true)
         reject(error)
         return
       }
@@ -360,7 +383,10 @@ export class SubprocessService extends Service {
         }, KILL_GRACE_MS)
         killTimer.unref?.()
         forceTimer = setTimeout(() => {
-          settle(() => resolve({ code: null, stdout, stderr }))
+          settle(() => {
+            recordSubprocessSpan(null, true)
+            resolve({ code: null, stdout, stderr })
+          })
         }, KILL_GRACE_MS + 500)
         forceTimer.unref?.()
       }
@@ -381,10 +407,16 @@ export class SubprocessService extends Service {
       if (wrapped.stdin) child.stdin?.end(wrapped.stdin)
       else child.stdin?.end()
       child.on('error', (error) => {
-        settle(() => reject(error))
+        settle(() => {
+          recordSubprocessSpan(null, true)
+          reject(error)
+        })
       })
       child.on('close', (code) => {
-        settle(() => resolve({ code, stdout, stderr }))
+        settle(() => {
+          recordSubprocessSpan(code, false)
+          resolve({ code, stdout, stderr })
+        })
       })
     })
   }

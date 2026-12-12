@@ -16,6 +16,7 @@ const TOP_HOT_SQL_LIMIT = 30
 const DEFAULT_SLOW_SQL_MS = 15
 const MAX_STALE_TX_AGE_MS = 300_000
 
+const PG_PARAM_RE = /(?<![A-Za-z0-9_$])\$\d+(?![A-Za-z0-9_$])/g
 const NUMBER_LITERAL_RE = /(?<![A-Za-z0-9_$])-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?(?![A-Za-z0-9_$])/g
 const WHITESPACE_RE = /\s+/g
 const IN_LIST_RE = /\bIN\s*\(\s*\?(?:\s*,\s*\?)+(?:\s*\)|\s*,?\s*$)/gi
@@ -136,6 +137,7 @@ export function normalizeSqlFingerprint(sql: string): string {
   }
   const bounded = raw.length > MAX_NORMALIZE_SQL_LEN ? raw.slice(0, MAX_NORMALIZE_SQL_LEN) : raw
   let normalized = stripSqlCommentsAndLiterals(bounded)
+    .replace(PG_PARAM_RE, '?')
     .replace(NUMBER_LITERAL_RE, '?')
     .replace(WHITESPACE_RE, ' ')
     .trim()

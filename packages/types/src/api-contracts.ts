@@ -1673,6 +1673,8 @@ export const DIAGNOSTICS_CONTRACTS = {
     path: '/api/ops/traces/:traceId',
     response: z.looseObject({
         trace: z.optional(z.nullable(z.record(z.string(), z.unknown()))),
+        relatedTraces: z.optional(z.array(z.record(z.string(), z.unknown()))),
+        routeTrace: z.optional(z.record(z.string(), z.unknown())),
       }),
   }),
 
@@ -1708,6 +1710,8 @@ export const DIAGNOSTICS_CONTRACTS = {
       vitals: z.optional(z.record(z.string(), z.unknown())),
       longTasks: z.optional(z.record(z.string(), z.unknown())),
       marks: z.optional(z.record(z.string(), z.unknown())),
+      slowFetches: z.optional(z.array(z.record(z.string(), z.unknown()))),
+      routeTraces: z.optional(z.array(z.record(z.string(), z.unknown()))),
       path: z.optional(z.string()),
       route: z.optional(z.string()),
       name: z.optional(z.string()),
@@ -1735,6 +1739,7 @@ export const DIAGNOSTICS_CONTRACTS = {
             stack: z.optional(z.string()),
             route: z.optional(z.string()),
             traceId: z.optional(z.string()),
+            navId: z.optional(z.string()),
           }),
         ),
       ),
@@ -1745,6 +1750,7 @@ export const DIAGNOSTICS_CONTRACTS = {
       stack: z.optional(z.string()),
       route: z.optional(z.string()),
       traceId: z.optional(z.string()),
+      navId: z.optional(z.string()),
     }),
     response: z.looseObject({
       ok: z.boolean(),
