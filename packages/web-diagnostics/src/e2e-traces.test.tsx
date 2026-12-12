@@ -4,12 +4,16 @@ import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react
 import { removeStorageKey } from '@biu/web-client/client-storage'
 import { resetClientLogs } from '@biu/web-client/event-log'
 import { resetPerfRum, stopPerfRum } from '@biu/web-client/perf-rum'
+import { DiagnosticsE2eTracesTab } from './e2e-traces-tab.tsx'
 import { ObservabilityWorkbenchTab } from './index.tsx'
+import { clampZoomWindow, computeCriticalPath, computeZoomedBarStyle } from './span-utils.ts'
 import type { ClientRouteTraceSample, DiagnosticsSnapshot } from './types.ts'
 
 type PerfWin = Window & {
   __BIU_PERF__?: {
     routeTraces?: () => ClientRouteTraceSample[]
+    subscribeRouteTraces?: (cb: () => void) => () => void
+    clearRouteTraces?: () => void
   }
 }
 
@@ -311,7 +315,6 @@ afterEach(() => {
 describe('DiagnosticsE2eTracesTab & Cross-Tab Correlation', () => {
   it('joins routeTraces + recentTraces + slowTraces + window.__BIU_PERF__.routeTraces, renders multi-layer span waterfall, inspects spans, and filters', async () => {
     const now = 1_760_000_000_000
-    // Inject a live browser route trace via window.__BIU_PERF__.routeTraces() (plus duplicate nav_page_01 to verify dedup)
     ;(window as PerfWin).__BIU_PERF__ = {
       routeTraces: () => [
         {
@@ -389,7 +392,7 @@ describe('DiagnosticsE2eTracesTab & Cross-Tab Correlation', () => {
 
       // Click SQL error span -> inspector displays exact navId, traceId, SQL fingerprint, and error meta
       fireEvent.click(view.getByTestId('diag-e2e-span-sp_sql_err'))
-      const inspector = view.getByTestId('diag-e2e-inspector')
+      assert.ok(view.getByTestId('diag-e2e-inspector'))
       assert.equal(view.getByTestId('diag-e2e-inspector-nav-id').textContent, 'nav_page_01')
       assert.equal(view.getByTestId('diag-e2e-inspector-trace-id').textContent, 'tr_err_send')
       assert.match(view.getByTestId('diag-e2e-inspector-span-name').textContent ?? '', /INSERT INTO messages/)
@@ -438,38 +441,378 @@ describe('DiagnosticsE2eTracesTab & Cross-Tab Correlation', () => {
       const view = render(<ObservabilityWorkbenchTab paneId="observability" active={true} initialTab="slow-traces" />)
       await waitFor(() => assert.ok(view.queryByTestId('diag-tab-slow-traces')))
 
-      // Expand slow trace -> displays clientRoute, parentTraceId, internal spans waterfall, and View Route E2E button
       assert.ok(view.getByTestId('diag-trace-client-route-tr_err_send'))
       assert.ok(view.getByTestId('diag-trace-parent-tr_err_send'))
       const headBtn = view.getByTestId('diag-trace-tr_err_send').querySelector('button')!
       fireEvent.click(headBtn)
       assert.ok(view.getByTestId('diag-trace-spans-tr_err_send'))
 
-      // Click "查看所属前端路由链路" -> jumps to e2e-traces focused on nav_page_01
       fireEvent.click(view.getByTestId('diag-trace-view-route-tr_err_send'))
       await waitFor(() => assert.ok(view.queryByTestId('diag-tab-e2e-traces')))
       assert.equal(view.getByTestId('diag-e2e-inspector-trace-id').textContent, 'tr_err_send')
 
-      // Jump from Overview RUM Slow Fetches trace link -> jumps to e2e-traces
       fireEvent.click(view.getByTestId('diag-tab-btn-overview'))
       await waitFor(() => assert.ok(view.queryByTestId('diag-rum-fetch-trace-tr_err_send')))
       fireEvent.click(view.getByTestId('diag-rum-fetch-trace-tr_err_send'))
       await waitFor(() => assert.ok(view.queryByTestId('diag-tab-e2e-traces')))
 
-      // Jump from Logs & Errors client error navId link -> jumps to e2e-traces
       fireEvent.click(view.getByTestId('diag-tab-btn-logs-errors'))
       await waitFor(() => assert.ok(view.queryByTestId('diag-log-nav-nav_page_01')))
       fireEvent.click(view.getByTestId('diag-log-nav-nav_page_01'))
       await waitFor(() => assert.ok(view.queryByTestId('diag-tab-e2e-traces')))
       assert.equal(view.getByTestId('diag-e2e-inspector-nav-id').textContent, 'nav_page_01')
 
-      // Deep-link via biu:open-observability-tab event updates active tab immediately
       act(() => {
         window.dispatchEvent(
           new CustomEvent('biu:open-observability-tab', { detail: { tab: 'slow-sql' } }),
         )
       })
       await waitFor(() => assert.ok(view.queryByTestId('diag-tab-slow-sql')))
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
+
+  it('streams 0ms live window.__BIU_PERF__.subscribeRouteTraces updates, supports Pause/Freeze (+N new), Clear View + Restore All, and Companion Split', async () => {
+    const now = 1_760_000_000_000
+    let liveRoutes: ClientRouteTraceSample[] = []
+    const listeners = new Set<() => void>()
+    const clearSpy = vi.fn(() => {
+      liveRoutes = []
+    })
+
+    ;(window as PerfWin).__BIU_PERF__ = {
+      routeTraces: () => liveRoutes,
+      subscribeRouteTraces: (cb) => {
+        listeners.add(cb)
+        return () => {
+          listeners.delete(cb)
+        }
+      },
+      clearRouteTraces: clearSpy,
+    }
+
+    const emitLivePush = () => {
+      for (const fn of listeners) fn()
+    }
+
+    const view = render(<DiagnosticsE2eTracesTab snapshot={makeE2eSnapshot()} />)
+    assert.ok(view.getByTestId('diag-e2e-route-item-nav_page_01'))
+    assert.equal(view.queryByTestId('diag-e2e-route-item-nav_zero_ms_01'), null)
+
+    // 1. 0ms Live Push: pushing a route transition into __BIU_PERF__ updates the waterfall immediately
+    act(() => {
+      liveRoutes = [
+        {
+          navId: 'nav_zero_ms_01',
+          route: '/w/:id/channels/:id',
+          rawPath: '/w/ws_alpha/channels/ch_9',
+          trigger: 'push',
+          startedAt: now - 200,
+          durationMs: 64,
+          fetchCount: 1,
+          errorCount: 0,
+        },
+      ]
+      emitLivePush()
+    })
+    assert.ok(view.getByTestId('diag-e2e-route-item-nav_zero_ms_01'))
+
+    // 2. Pause & Freeze: freezes current snapshot while counting incoming new traces
+    fireEvent.click(view.getByTestId('diag-e2e-record-toggle'))
+    assert.equal(view.getByTestId('diag-e2e-record-toggle').getAttribute('aria-pressed'), 'true')
+
+    act(() => {
+      liveRoutes = [
+        {
+          navId: 'nav_while_paused_02',
+          route: '/w/:id/search',
+          trigger: 'action',
+          startedAt: now - 50,
+          durationMs: 118,
+          fetchCount: 2,
+          errorCount: 0,
+        },
+        ...liveRoutes,
+      ]
+      emitLivePush()
+    })
+
+    // List stays frozen (nav_while_paused_02 NOT rendered yet), while toggle badge shows (+1)
+    assert.equal(view.queryByTestId('diag-e2e-route-item-nav_while_paused_02'), null)
+    assert.match(view.getByTestId('diag-e2e-record-toggle').textContent ?? '', /\+1/)
+
+    // Resuming immediately unfreezes and reveals nav_while_paused_02
+    fireEvent.click(view.getByTestId('diag-e2e-record-toggle'))
+    assert.ok(view.getByTestId('diag-e2e-route-item-nav_while_paused_02'))
+
+    // 3. Clear View sets watermark, calls __BIU_PERF__.clearRouteTraces(), shows Restore All, and lets post-clear traces appear
+    fireEvent.click(view.getByTestId('diag-e2e-clear-session'))
+    assert.equal(clearSpy.mock.calls.length, 1)
+    assert.ok(view.getByTestId('diag-e2e-empty'))
+    assert.ok(view.getByTestId('diag-e2e-restore-session'))
+
+    // Fresh interaction after Clear View appears cleanly on the clean slate
+    act(() => {
+      liveRoutes = [
+        {
+          navId: 'nav_fresh_after_clear',
+          route: '/w/:id/inbox',
+          trigger: 'push',
+          startedAt: now + 500,
+          durationMs: 45,
+          fetchCount: 1,
+          errorCount: 0,
+        },
+      ]
+      emitLivePush()
+    })
+    assert.ok(view.getByTestId('diag-e2e-route-item-nav_fresh_after_clear'))
+    assert.equal(view.queryByTestId('diag-e2e-route-item-nav_page_01'), null)
+
+    // Clicking Restore All brings back historical pre-clear entries
+    fireEvent.click(view.getByTestId('diag-e2e-restore-session'))
+    assert.ok(view.getByTestId('diag-e2e-route-item-nav_page_01'))
+
+    // 4. Companion Split button emits biu:open-observability-tab with split: 'right'
+    const splitEvents: unknown[] = []
+    const onOpenEvent = (ev: Event) => splitEvents.push((ev as CustomEvent).detail)
+    window.addEventListener('biu:open-observability-tab', onOpenEvent)
+    try {
+      fireEvent.click(view.getByTestId('diag-e2e-split-right-btn'))
+      assert.deepEqual(splitEvents, [{ tab: 'e2e-traces', split: 'right' }])
+    } finally {
+      window.removeEventListener('biu:open-observability-tab', onOpenEvent)
+    }
+  })
+
+  it('renders Route Health Matrix with sortable columns and click-to-filter, plus Mini Phase Breakdown sparkbars and Critical Path highlighting', () => {
+    const now = 1_760_000_000_000
+    const snap = makeE2eSnapshot({
+      routeTraces: [
+        ...(makeE2eSnapshot().routeTraces ?? []),
+        {
+          navId: 'nav_fast_02',
+          route: '/s/:id',
+          rawPath: '/s/doc_1',
+          trigger: 'initial',
+          startedAt: now - 2000,
+          durationMs: 80,
+          fetchCount: 1,
+          errorCount: 0,
+        },
+        {
+          navId: 'nav_fast_03',
+          route: '/s/:id',
+          rawPath: '/s/doc_2',
+          trigger: 'push',
+          startedAt: now - 1000,
+          durationMs: 110,
+          fetchCount: 1,
+          errorCount: 0,
+        },
+      ],
+    })
+
+    const view = render(<DiagnosticsE2eTracesTab snapshot={snap} />)
+
+    // Every entry card renders a Mini Phase Breakdown sparkbar
+    const sparkbars = view.getAllByTestId('diag-e2e-mini-breakdown')
+    assert.ok(sparkbars.length >= 4)
+    const pageItem = view.getByTestId('diag-e2e-route-item-nav_page_01')
+    assert.ok(pageItem.querySelector('[data-phase="sql"]'))
+    assert.ok(pageItem.querySelector('[data-phase="llm-mcp"]'))
+
+    // Toggle Route Health Matrix open
+    assert.equal(view.queryByTestId('diag-e2e-route-matrix'), null)
+    fireEvent.click(view.getByTestId('diag-e2e-matrix-toggle'))
+    const matrix = view.getByTestId('diag-e2e-route-matrix')
+    assert.ok(matrix)
+
+    // Default sorted by P95 desc -> /w/:id/pages/:id (420ms, 100% error rate) first, /s/:id (2 hits) second
+    const initialRows = Array.from(matrix.querySelectorAll('tbody tr'))
+    assert.equal(initialRows.length, 2)
+    assert.match(initialRows[0]?.textContent ?? '', /\/w\/:id\/pages\/:id/)
+    assert.match(initialRows[0]?.textContent ?? '', /100\.0%/)
+
+    // Sort by Hits desc -> /s/:id (2 hits) moves first
+    fireEvent.click(view.getByTestId('diag-e2e-matrix-sort-hits'))
+    const hitsRows = Array.from(matrix.querySelectorAll('tbody tr'))
+    assert.match(hitsRows[0]?.textContent ?? '', /\/s\/:id/)
+
+    // Clicking /s/:id row filters the E2E trace list to /s/:id
+    fireEvent.click(view.getByTestId('diag-e2e-matrix-row-/s/:id'))
+    assert.ok(view.queryByTestId('diag-e2e-route-item-nav_fast_02'))
+    assert.equal(view.queryByTestId('diag-e2e-route-item-nav_page_01'), null)
+
+    // Clicking /s/:id row again clears the route filter
+    fireEvent.click(view.getByTestId('diag-e2e-matrix-row-/s/:id'))
+    assert.ok(view.queryByTestId('diag-e2e-route-item-nav_page_01'))
+
+    // Select nav_page_01 and toggle Critical Path highlighting
+    fireEvent.click(view.getByTestId('diag-e2e-route-item-nav_page_01'))
+    const critResult = computeCriticalPath([
+      { key: 'f0', startOffsetMs: 12, durationMs: 85, spans: [{ spanId: 's0', kind: 'sql', name: 'q0', startOffsetMs: 6, durationMs: 44, status: 'ok' }] },
+      { key: 'f1', startOffsetMs: 95, durationMs: 315, spans: [{ spanId: 's1', kind: 'sql', name: 'q1', startOffsetMs: 15, durationMs: 215, status: 'error' }] },
+      { key: 'f_side', startOffsetMs: 20, durationMs: 18, spans: [] },
+    ])
+    assert.ok(critResult.criticalFetchKeys.has('f1'))
+    assert.ok(critResult.criticalFetchKeys.has('f0'))
+    assert.equal(critResult.criticalFetchKeys.has('f_side'), false)
+    assert.ok(critResult.criticalSpanIds.has('s1'))
+
+    fireEvent.click(view.getByTestId('diag-e2e-critical-path-toggle'))
+    assert.equal(view.getByTestId('diag-e2e-fetch-row-1').getAttribute('data-critical'), 'true')
+    assert.equal(view.getByTestId('diag-e2e-span-sp_sql_err').getAttribute('data-critical'), 'true')
+    // Async non-blocking agent row dims when Critical Path is enabled
+    assert.ok(view.getByTestId('diag-e2e-agent-tr_agent_turn_1').classList.contains('is-dimmed'))
+  })
+
+  it('supports ruler pointer-drag Brush Zoom ([zoomStartMs, zoomEndMs]), Reset Zoom, Hover Crosshair, Splitter resize, and Keyboard navigation', () => {
+    // Pure zoom geometry verification
+    assert.deepEqual(clampZoomWindow(50, 52, 400, 5), { startMs: 48.5, endMs: 53.5 })
+    assert.deepEqual(computeZoomedBarStyle(60, 30, 45, 120), { left: '20.00%', width: '40.00%' })
+
+    const view = render(<DiagnosticsE2eTracesTab snapshot={makeE2eSnapshot()} />)
+    fireEvent.click(view.getByTestId('diag-e2e-route-item-nav_page_01'))
+
+    const ruler = view.getByTestId('diag-e2e-ruler')
+    const ticks = ruler.querySelector('.biu-diag-gantt-ticks') as HTMLElement
+    vi.spyOn(ticks, 'getBoundingClientRect').mockReturnValue({
+      x: 100,
+      y: 0,
+      left: 100,
+      right: 500,
+      top: 0,
+      bottom: 24,
+      width: 400,
+      height: 24,
+      toJSON: () => ({}),
+    })
+
+    // Before zoom: fetch-row-0 starts at 12ms on a ~1040ms timeline -> left ~1.15%
+    const fetch0Bar = view.getByTestId('diag-e2e-fetch-row-0').querySelector('.biu-diag-gantt-bar') as HTMLElement
+    const initialLeft = fetch0Bar.style.left
+
+    // Drag horizontally on ruler from 10% (140px) to 50% (300px)
+    fireEvent.pointerDown(ruler, { clientX: 140, button: 0, pointerId: 1 })
+    fireEvent.pointerMove(ruler, { clientX: 300, pointerId: 1 })
+    assert.ok(view.getByTestId('diag-e2e-brush-overlay'))
+    fireEvent.pointerUp(ruler, { clientX: 300, pointerId: 1 })
+
+    // Zoom range pill & Reset Zoom button appear, and bar position recalculates into the zoomed window
+    assert.ok(view.getByTestId('diag-e2e-zoom-pill'))
+    assert.ok(view.getByTestId('diag-e2e-zoom-reset'))
+    assert.notEqual(fetch0Bar.style.left, initialLeft)
+
+    // Hover crosshair + floating bar tooltip
+    fireEvent.mouseMove(ruler, { clientX: 220 })
+    assert.ok(view.getByTestId('diag-e2e-crosshair'))
+    assert.ok(view.getByTestId('diag-e2e-crosshair-pill'))
+    fireEvent.mouseEnter(view.getByTestId('diag-e2e-fetch-row-1'))
+    assert.ok(view.getByTestId('diag-e2e-hover-tooltip'))
+
+    // Escape key: 1st Escape clears active zoom; 2nd Escape collapses inspector drawer
+    const root = view.getByTestId('diag-tab-e2e-traces')
+    fireEvent.keyDown(root, { key: 'Escape' })
+    assert.equal(view.queryByTestId('diag-e2e-zoom-reset'), null)
+    assert.equal(fetch0Bar.style.left, initialLeft)
+
+    assert.ok(view.queryByTestId('diag-e2e-inspector'))
+    fireEvent.keyDown(root, { key: 'Escape' })
+    assert.equal(view.queryByTestId('diag-e2e-inspector'), null)
+    // Re-open inspector via header button
+    fireEvent.click(view.getByTestId('diag-e2e-inspector-open'))
+    assert.ok(view.getByTestId('diag-e2e-inspector'))
+
+    // ArrowDown / ArrowUp steps through entries
+    fireEvent.keyDown(root, { key: 'ArrowDown' })
+    assert.ok(view.getByTestId('diag-e2e-unlinked-item-tr_direct_cron').classList.contains('is-selected'))
+    fireEvent.keyDown(root, { key: 'ArrowUp' })
+    assert.ok(view.getByTestId('diag-e2e-route-item-nav_page_01').classList.contains('is-selected'))
+
+    // Left-pane pointer-drag splitter clamps to [220, 480]
+    const splitter = view.getByTestId('diag-e2e-splitter-left')
+    fireEvent.pointerDown(splitter, { clientX: 310, pointerId: 2 })
+    fireEvent.pointerMove(splitter, { clientX: 410, pointerId: 2 })
+    fireEvent.pointerUp(splitter, { clientX: 410, pointerId: 2 })
+    assert.equal(view.getByTestId('diag-e2e-list').getAttribute('data-left-width'), '410')
+  })
+
+  it('renders SQL syntax highlighting & inline EXPLAIN QUERY PLAN in SQL span inspector and supports initialSqlFilter', async () => {
+    const origFetch = globalThis.fetch
+    const explainCalls: Array<{ sql: string; workspaceId?: string }> = []
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url === '/api/ops/sql/explain') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { sql: string; workspaceId?: string }
+        explainCalls.push(body)
+        return new Response(
+          JSON.stringify({
+            normalizedSql: body.sql,
+            preparedSql: 'SELECT * FROM pages WHERE id = NULL',
+            steps: [
+              {
+                id: 3,
+                parent: 0,
+                detail: 'SEARCH pages USING PRIMARY KEY (id=?)',
+                isFullScan: false,
+                usesIndex: true,
+                usesTempBTree: false,
+              },
+            ],
+            summary: {
+              hasFullScan: false,
+              hasTempBTree: false,
+              indexCount: 1,
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      return new Response(JSON.stringify({}), { status: 404 })
+    }) as unknown as typeof fetch
+
+    try {
+      const onClearSqlSpy = vi.fn()
+      const view = render(
+        <DiagnosticsE2eTracesTab
+          snapshot={makeE2eSnapshot()}
+          initialSqlFilter="SELECT * FROM pages WHERE id = ?"
+          onClearInitialSqlFilter={onClearSqlSpy}
+        />,
+      )
+
+      // initialSqlFilter pre-filters entries to nav_page_01 (hiding tr_direct_cron which queries sync_cursor)
+      assert.ok(view.getByTestId('diag-e2e-sql-filter-pill'))
+      assert.ok(view.queryByTestId('diag-e2e-route-item-nav_page_01'))
+      assert.equal(view.queryByTestId('diag-e2e-unlinked-item-tr_direct_cron'), null)
+
+      // Clearing SQL filter pill invokes onClearInitialSqlFilter and restores all entries
+      fireEvent.click(view.getByTestId('diag-e2e-clear-sql-filter'))
+      assert.equal(onClearSqlSpy.mock.calls.length, 1)
+      assert.ok(view.queryByTestId('diag-e2e-unlinked-item-tr_direct_cron'))
+
+      // Click SQL span sp_sql_1 -> renders SqlHighlightedCode + SqlExplainPlanBox + Filter Traces button
+      fireEvent.click(view.getByTestId('diag-e2e-route-item-nav_page_01'))
+      fireEvent.click(view.getByTestId('diag-e2e-span-sp_sql_1'))
+
+      const sqlCode = view.getByTestId('diag-e2e-inspector-span-name')
+      assert.ok(sqlCode.querySelector('.biu-sql-kw'), 'SQL keywords should be syntax-highlighted')
+      assert.ok(sqlCode.querySelector('.biu-sql-ph'), 'SQL ? placeholder should be syntax-highlighted')
+      assert.ok(view.getByTestId('diag-e2e-inspector-share'))
+
+      // Run inline EXPLAIN QUERY PLAN inside the waterfall inspector
+      fireEvent.click(view.getByTestId('diag-sql-explain-btn'))
+      await waitFor(() => assert.ok(view.queryByTestId('diag-sql-plan-steps')))
+      assert.equal(explainCalls.length, 1)
+      assert.equal(explainCalls[0]?.workspaceId, 'ws_alpha')
+      assert.match(view.getByTestId('diag-sql-plan-step-3').textContent ?? '', /SEARCH pages USING PRIMARY KEY/)
+
+      // Click "筛选含此 SQL 的全部链路" inside inspector -> activates SQL filter
+      fireEvent.click(view.getByTestId('diag-e2e-filter-this-sql'))
+      assert.ok(view.getByTestId('diag-e2e-sql-filter-pill'))
+      assert.equal(view.queryByTestId('diag-e2e-unlinked-item-tr_direct_cron'), null)
     } finally {
       globalThis.fetch = origFetch
     }
