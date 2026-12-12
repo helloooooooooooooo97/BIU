@@ -516,3 +516,92 @@ test('dropInbox and patchInbox edit queued wakes before they are claimed', async
   assert.equal(ctx.agents.dropInbox(agent.sessionId, id), false)
   agent.cancel()
 })
+
+test('propagates parentTraceId & clientRoute to async agent:turn traces and reports live hotWorkspaces activeAgents', async () => {
+  const { ObservabilityService } = await import('@biu/host-observability')
+  const { runWithRequestWorkspace } = await import('@biu/host-runtime/data-paths')
+  const ctx = new Context()
+  const obs = new ObservabilityService(ctx)
+  await ctx.plugin(sessionStore, { driver: 'memory' })
+  await ctx.plugin(sessions)
+  await ctx.plugin(tools)
+  await ctx.plugin(systemPrompt)
+  await ctx.plugin(llm)
+  await ctx.plugin(agentLoop)
+  await ctx.plugin(agents)
+  ctx.agents.configure({ provider: 'deepseek', apiKey: '', model: 'x' })
+
+  let releaseTurn!: () => void
+  const turnStarted = new Promise<void>((resolve) => {
+    const originalCreate = ctx.agentLoop.create.bind(ctx.agentLoop)
+    ctx.agentLoop.create = ((config, sessionId, signal) => {
+      const runner = originalCreate(config, sessionId, signal)
+      runner.run = async () => {
+        obs.recordLlmMetric({ totalMs: 25, provider: 'deepseek', model: 'deepseek-chat', inputTokens: 40, outputTokens: 12 })
+        resolve()
+        await new Promise<void>((r) => {
+          releaseTurn = r
+        })
+        return { text: 'traced-done', steps: [] }
+      }
+      return runner
+    }) as typeof ctx.agentLoop.create
+  })
+
+  try {
+    const agent = await runWithRequestWorkspace('ws-live-agent', () => ctx.agents.create())
+
+    // Trigger async background turn (wait: false) inside an HTTP request trace
+    await obs.runWithTrace(
+      {
+        method: 'POST',
+        pattern: '/api/agents/:id/send',
+        workspaceId: 'ws-live-agent',
+        traceId: 'http-parent-req-1',
+        parentTraceId: 'nav-front-99',
+        clientRoute: '/w/:id/chat',
+        kind: 'http',
+      },
+      async () => {
+        await runWithRequestWorkspace('ws-live-agent', () => agent.send('hello trace', { wait: false }))
+        obs.recordHttpFinish({
+          method: 'POST',
+          pattern: '/api/agents/:id/send',
+          status: 200,
+          totalMs: 14,
+          workspaceId: 'ws-live-agent',
+        })
+      },
+    )
+
+    await turnStarted
+    // While turn is running, hotWorkspaces must report live activeAgents = 1
+    const midSnap = obs.getDiagnostics('15m')
+    const hotMid = midSnap.hotWorkspaces.find((w) => w.workspaceId === 'ws-live-agent')
+    assert.ok(hotMid)
+    assert.equal(hotMid.activeAgents, 1)
+
+    releaseTurn()
+    for (let i = 0; i < 40 && ctx.agents.isBusy(agent.sessionId); i += 1) {
+      await new Promise((r) => setTimeout(r, 10))
+    }
+
+    const endSnap = obs.getDiagnostics('15m')
+    const hotEnd = endSnap.hotWorkspaces.find((w) => w.workspaceId === 'ws-live-agent')
+    assert.equal(hotEnd?.activeAgents, 0)
+
+    const agentTrace = endSnap.recentTraces?.find((t) => t.kind === 'agent' && t.pattern === 'agent:turn')
+    assert.ok(agentTrace, 'expected child agent:turn trace in recentTraces')
+    assert.equal(agentTrace.parentTraceId, 'http-parent-req-1')
+    assert.equal(agentTrace.clientRoute, '/w/:id/chat')
+    assert.equal(agentTrace.workspaceId, 'ws-live-agent')
+    assert.ok(agentTrace.spans?.some((s) => s.kind === 'llm' && s.name === 'deepseek/deepseek-chat'))
+
+    // Related traces lookup from nav-front-99 finds both HTTP parent and 2nd-hop async agent:turn child
+    const related = obs.getRelatedTraces('nav-front-99')
+    assert.ok(related.some((t) => t.traceId === 'http-parent-req-1'))
+    assert.ok(related.some((t) => t.traceId === agentTrace.traceId))
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})

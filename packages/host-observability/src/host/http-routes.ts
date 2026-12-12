@@ -5,6 +5,7 @@ import type { Method, RouteContext, RouteHandler, RouteOptions } from '@biu/type
 import { currentAccountId } from '@biu/host-runtime/data-paths'
 import {
   getAccountPort,
+  type ClientRouteTraceSample,
   type DiagnosticsClientErrorItem,
   type DiagnosticsSnapshot,
 } from '@biu/host-runtime/ports'
@@ -22,10 +23,18 @@ export interface ObservabilityRouteTarget {
   getDiagnostics(window?: '5m' | '15m' | '60m'): DiagnosticsSnapshot
   renderPrometheusMetrics(): Promise<string>
   getTrace(traceId: string): SlowTraceRecord | undefined
+  getRouteTrace?(navId: string): ClientRouteTraceSample | undefined
+  getRelatedTraces?(traceId: string, trace?: SlowTraceRecord): SlowTraceRecord[]
   captureCpuProfile(durationSec?: number): Promise<Record<string, unknown>>
   isCpuProfiling(): boolean
   recordRumSamples?(samples: ReadonlyArray<{ name: string; value: number; route?: string; rating?: 'good' | 'needs-improvement' | 'poor'; ts?: number }>): number
-  recordRumTelemetry?(telemetry: { longTasks?: unknown; marks?: unknown; slowFetches?: unknown; route?: string }): number
+  recordRumTelemetry?(telemetry: {
+    longTasks?: unknown
+    marks?: unknown
+    slowFetches?: unknown
+    routeTraces?: unknown
+    route?: string
+  }): number
   recordClientErrors?(
     errors: ReadonlyArray<Omit<DiagnosticsClientErrorItem, 'ts' | 'level'> & { ts?: number; level?: 'warn' | 'error' }>,
   ): number
@@ -238,12 +247,20 @@ export function registerObservabilityRoutes(
       if (!requireOpsAdmin(ctx, route)) return
       const traceId = String(route.params.traceId ?? '').trim()
       const trace = obs.getTrace(traceId)
-      if (!trace) {
+      const routeTrace =
+        obs.getRouteTrace?.(traceId) ??
+        (trace?.parentTraceId ? obs.getRouteTrace?.(trace.parentTraceId) : undefined)
+      const relatedTraces = obs.getRelatedTraces ? obs.getRelatedTraces(traceId, trace) : []
+      if (!trace && !routeTrace && relatedTraces.length === 0) {
         route.send(404, { error: 'trace not found' })
         return
       }
       route.res.setHeader('cache-control', 'no-store')
-      route.send(200, { trace })
+      route.send(200, {
+        trace: trace ?? null,
+        relatedTraces,
+        ...(routeTrace ? { routeTrace } : {}),
+      })
     },
     { scope: 'host' },
   )
@@ -312,6 +329,7 @@ export function registerObservabilityRoutes(
         longTasks?: unknown
         marks?: unknown
         slowFetches?: unknown
+        routeTraces?: unknown
         path?: unknown
         name?: unknown
         value?: unknown
@@ -352,11 +370,15 @@ export function registerObservabilityRoutes(
       const acceptedVitals = obs.recordRumSamples ? obs.recordRumSamples(list as never) : 0
       const acceptedTelemetry =
         obs.recordRumTelemetry &&
-        (raw.longTasks !== undefined || raw.marks !== undefined || raw.slowFetches !== undefined)
+        (raw.longTasks !== undefined ||
+          raw.marks !== undefined ||
+          raw.slowFetches !== undefined ||
+          raw.routeTraces !== undefined)
           ? obs.recordRumTelemetry({
               longTasks: raw.longTasks,
               marks: raw.marks,
               slowFetches: raw.slowFetches,
+              routeTraces: raw.routeTraces,
               route: routePath,
             })
           : 0

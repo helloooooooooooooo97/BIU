@@ -19,11 +19,15 @@ import {
 } from './compress.ts'
 import { proxyShareUi, serveStatic } from './http-static.ts'
 import {
+  CLIENT_ROUTE_HEADER,
   HostMetricsRegistry,
   REQUEST_ID_HEADER,
+  RESPONSE_TRACE_ID_HEADER,
   normalizeRoutePath,
+  resolveParentTraceId,
   resolveRequestId,
   runWithRequestContext,
+  sanitizeClientRoute,
 } from './observability.ts'
 import { DEFAULT_LOCALE, parseOptionalRequestLocale } from './locale.ts'
 
@@ -265,7 +269,7 @@ export function buildCorsHeaders(origin: string | undefined): Record<string, str
     ...(cors.varyOrigin ? { Vary: 'Origin' } : {}),
     'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
     'Access-Control-Allow-Headers':
-      'Content-Type, Content-Encoding, Authorization, X-Biu-Workspace-Id, X-Biu-Resource-Path, X-Biu-Client-Id, X-Biu-Locale, X-Request-Id, X-Share-Password, X-Lan-Member, If-Match, If-None-Match, Range, mcp-session-id, mcp-protocol-version, Last-Event-ID',
+      'Content-Type, Content-Encoding, Authorization, X-Biu-Workspace-Id, X-Biu-Resource-Path, X-Biu-Client-Id, X-Biu-Locale, X-Request-Id, X-Parent-Trace-Id, X-Client-Route, Traceparent, X-Share-Password, X-Lan-Member, If-Match, If-None-Match, Range, mcp-session-id, mcp-protocol-version, Last-Event-ID',
     'Access-Control-Expose-Headers':
       'ETag, Content-Disposition, Last-Modified, Accept-Ranges, Content-Range, X-Request-Id, X-Trace-Id, mcp-session-id, mcp-protocol-version',
     'Access-Control-Max-Age': '86400',
@@ -576,6 +580,7 @@ export class HttpRouter {
   }
 
   async dispatch(ctx: Context, req: IncomingMessage, res: ServerResponse, shareOnly: boolean, publicDir: string) {
+    const requestId = resolveRequestId(req.headers?.[REQUEST_ID_HEADER])
     let url: URL
     try {
       url = new URL(req.url ?? '/', 'http://localhost')
@@ -583,6 +588,8 @@ export class HttpRouter {
       if (!res.writableEnded && !res.destroyed) {
         res.writeHead(400, {
           'content-type': 'application/json; charset=utf-8',
+          [REQUEST_ID_HEADER]: requestId,
+          [RESPONSE_TRACE_ID_HEADER]: requestId,
           ...buildSecurityHeaders('/'),
           ...buildCorsHeaders(req.headers.origin),
         })
@@ -593,11 +600,11 @@ export class HttpRouter {
     url.pathname = rewriteLegacyAgentApi(url.pathname)
     const method = (req.method ?? 'GET').toUpperCase() as Method
     const corsHeaders = buildCorsHeaders(req.headers.origin)
-    const requestId = resolveRequestId(req.headers?.[REQUEST_ID_HEADER])
     const startedAt = Date.now()
     const startedPerf = performance.now()
     if (!res.headersSent) {
       res.setHeader?.(REQUEST_ID_HEADER, requestId)
+      res.setHeader?.(RESPONSE_TRACE_ID_HEADER, requestId)
       for (const [headerName, headerValue] of Object.entries(corsHeaders)) {
         res.setHeader?.(headerName, headerValue)
       }
@@ -755,10 +762,12 @@ export class HttpRouter {
         return (origWriteHead as (...a: unknown[]) => ServerResponse)(...args)
       }) as typeof res.writeHead
     }
+    const parentTraceId = resolveParentTraceId(req.headers)
+    const clientRoute = sanitizeClientRoute(req.headers?.[CLIENT_ROUTE_HEADER])
     const runMatched = async () => {
-      const traceId = obs?.currentTrace()?.traceId
+      const traceId = obs?.currentTrace?.()?.traceId || requestId
       if (traceId && !res.headersSent) {
-        res.setHeader('X-Trace-Id', traceId)
+        res.setHeader(RESPONSE_TRACE_ID_HEADER, traceId)
       }
       let rawBody: Promise<Buffer> | null = null
       const maxBytes = maxBodyBytesForPath(url.pathname)
@@ -1018,7 +1027,17 @@ export class HttpRouter {
     }
 
     if (obs) {
-      await obs.runWithTrace({ method, pattern: match.pattern, traceId: requestId }, runMatched)
+      await obs.runWithTrace(
+        {
+          method,
+          pattern: match.pattern,
+          traceId: requestId,
+          ...(parentTraceId ? { parentTraceId } : {}),
+          ...(clientRoute ? { clientRoute } : {}),
+          kind: 'http',
+        },
+        runMatched,
+      )
     } else {
       await runMatched()
     }

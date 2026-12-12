@@ -465,6 +465,8 @@ export interface AgentDispatchPort {
     workspaceId?: string
     accountId?: string
     locale?: string
+    traceId?: string
+    clientRoute?: string
   }): Promise<{ text: string; sessionId: string; steps?: number }>
   cancelSessionTurn?(sessionId: string): Promise<boolean> | boolean
 }
@@ -559,12 +561,62 @@ export interface OutboundDiagnosticsSnapshot {
   topTargets: OutboundTargetSummary[]
 }
 
+export type TraceSpanKind =
+  | 'auth'
+  | 'sql'
+  | 'outbound'
+  | 'llm'
+  | 'mcp'
+  | 'subprocess'
+  | 'compress'
+  | 'ws'
+  | 'storage'
+  | 'handler'
+
+export type TraceKind = 'http' | 'agent' | 'ws' | 'task'
+
+export interface TraceSpanRecord {
+  spanId: string
+  parentSpanId?: string
+  kind: TraceSpanKind
+  name: string
+  startOffsetMs: number
+  durationMs: number
+  status: 'ok' | 'error'
+  meta?: Record<string, string | number | boolean>
+}
+
+export interface ClientRouteFetchItem {
+  traceId?: string
+  method: string
+  path: string
+  status?: number
+  startOffsetMs: number
+  durationMs: number
+  error?: boolean
+}
+
+export interface ClientRouteTraceSample {
+  navId: string
+  route: string
+  rawPath?: string
+  trigger: 'initial' | 'push' | 'replace' | 'popstate' | 'action'
+  startedAt: number
+  durationMs: number
+  fetchCount: number
+  errorCount: number
+  fetches?: ClientRouteFetchItem[]
+}
+
 export interface RequestTraceContext {
   traceId: string
   startedAt: number
   method: string
   pattern: string
   workspaceId: string
+  parentTraceId?: string
+  clientRoute?: string
+  kind?: TraceKind
   authMs: number
   sqlMs: number
   sqlCount: number
@@ -573,6 +625,8 @@ export interface RequestTraceContext {
   outboundMs?: number
   outboundCount?: number
   topOutbound?: OutboundTraceCall[]
+  spans?: TraceSpanRecord[]
+  spanCount?: number
 }
 
 export interface CacheStatSnapshot {
@@ -627,6 +681,8 @@ export interface RumSlowFetchSample {
   status?: number
   route: string
   ts: number
+  traceId?: string
+  navId?: string
 }
 
 export interface RumMarkSummary {
@@ -644,6 +700,7 @@ export interface RumDiagnosticsSnapshot {
   marks?: Record<string, RumMarkSummary>
   topLongTasks?: RumLongTaskSample[]
   slowFetches?: RumSlowFetchSample[]
+  routeTraces?: ClientRouteTraceSample[]
 }
 
 export interface DiagnosticsInsight {
@@ -680,6 +737,7 @@ export interface DiagnosticsClientErrorItem {
   stack?: string
   route?: string
   traceId?: string
+  navId?: string
 }
 
 export interface DiagnosticsSnapshot {
@@ -809,6 +867,9 @@ export interface DiagnosticsSnapshot {
     pattern: string
     status: number
     workspaceId: string
+    parentTraceId?: string
+    clientRoute?: string
+    kind?: TraceKind
     totalMs: number
     authMs: number
     sqlMs: number
@@ -819,7 +880,33 @@ export interface DiagnosticsSnapshot {
     outboundMs?: number
     outboundCount?: number
     topOutbound?: OutboundTraceCall[]
+    spans?: TraceSpanRecord[]
+    spanCount?: number
   }>
+  recentTraces?: Array<{
+    traceId: string
+    ts: number
+    method: string
+    pattern: string
+    status: number
+    workspaceId: string
+    parentTraceId?: string
+    clientRoute?: string
+    kind?: TraceKind
+    totalMs: number
+    authMs: number
+    sqlMs: number
+    sqlCount: number
+    compressMs: number
+    nPlusOne: boolean
+    topSql: Array<{ fingerprint: string; durationMs: number }>
+    outboundMs?: number
+    outboundCount?: number
+    topOutbound?: OutboundTraceCall[]
+    spans?: TraceSpanRecord[]
+    spanCount?: number
+  }>
+  routeTraces?: ClientRouteTraceSample[]
   stallSnapshots: Array<{
     ts: number
     lagMs: number
@@ -855,17 +942,28 @@ export interface DiagnosticsSnapshot {
 
 export interface ObservabilityPort {
   runWithTrace<T>(
-    meta: { method: string; pattern: string; workspaceId?: string; traceId?: string },
+    meta: {
+      method: string
+      pattern: string
+      workspaceId?: string
+      traceId?: string
+      parentTraceId?: string
+      clientRoute?: string
+      kind?: TraceKind
+    },
     fn: () => Promise<T> | T,
   ): Promise<T> | T
   currentTrace(): RequestTraceContext | undefined
   runWithObsContext?<T>(label: string, fn: () => T): T
   currentObsContext?(): string | null
+  recordSpan?(span: Omit<TraceSpanRecord, 'spanId'> & { spanId?: string }): void
   recordAuthMs(ms: number): void
   recordCompressMs(ms: number): void
   markTraceStreaming?(): void
   recordOutboundFetch?(entry: OutboundFetchInput): void
   setTraceWorkspace(workspaceId: string): void
+  setWorkspaceAgents?(byWorkspace: Record<string, number>): void
+  registerWorkspaceAgentsProvider?(fn: () => Record<string, number>): () => void
   recordHttpFinish(info: {
     method: string
     pattern: string
@@ -875,10 +973,24 @@ export interface ObservabilityPort {
   }): void
   recordWsEvent(event: 'broadcast' | 'drop' | 'kick', count?: number, workspaceId?: string): void
   recordWsSweep(ms: number): void
-  recordLlmMetric(info: { ttftMs?: number; totalMs?: number; error?: boolean; timeout?: boolean }): void
+  recordLlmMetric(info: {
+    ttftMs?: number
+    totalMs?: number
+    error?: boolean
+    timeout?: boolean
+    provider?: string
+    model?: string
+    inputTokens?: number
+    outputTokens?: number
+  }): void
   recordSubprocessQueueWait(waitMs: number): void
   recordWebEvent(event: 'timeout'): void
-  recordMcpCall(info: { error?: boolean }): void
+  recordMcpCall(info: {
+    error?: boolean
+    toolName?: string
+    serverName?: string
+    durationMs?: number
+  }): void
   recordLogEvent?(entry: Omit<DiagnosticsServerLogItem, 'ts'> & { ts?: number }): void
   recordClientErrors?(
     errors: ReadonlyArray<Omit<DiagnosticsClientErrorItem, 'ts' | 'level'> & { ts?: number; level?: 'warn' | 'error' }>,

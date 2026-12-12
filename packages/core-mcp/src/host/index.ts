@@ -1162,13 +1162,19 @@ export class McpService extends Service {
 
   async call(serverId: string, name: string, args: Record<string, unknown>, signal?: AbortSignal) {
     const obs = getObservabilityPort(this.ctx)
+    const started = performance.now()
     try {
       if (signal?.aborted) throw new Error('cancelled')
       const state = this.require(serverId)
       if (state.builtin) {
         if (name !== 'mcp_echo') throw new Error(`unknown mcp tool: ${name}`)
         const result = { text: String(args.text ?? '') }
-        obs?.recordMcpCall({ error: false })
+        obs?.recordMcpCall?.({
+          error: false,
+          serverName: serverId,
+          toolName: name,
+          durationMs: performance.now() - started,
+        })
         return result
       }
       if (!this.canReadServer(serverId)) {
@@ -1198,14 +1204,24 @@ export class McpService extends Service {
       state.inFlightCalls += 1
       try {
         const result = await state.connection.callTool(name, args, signal)
-        obs?.recordMcpCall({ error: false })
+        obs?.recordMcpCall?.({
+          error: false,
+          serverName: serverId,
+          toolName: name,
+          durationMs: performance.now() - started,
+        })
         return result
       } finally {
         state.inFlightCalls = Math.max(0, state.inFlightCalls - 1)
         state.lastUsedAt = Date.now()
       }
     } catch (error) {
-      obs?.recordMcpCall({ error: true })
+      obs?.recordMcpCall?.({
+        error: true,
+        serverName: serverId,
+        toolName: name,
+        durationMs: performance.now() - started,
+      })
       throw error
     }
   }
