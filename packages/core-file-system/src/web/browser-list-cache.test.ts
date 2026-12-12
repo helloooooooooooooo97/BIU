@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import * as Comlink from 'comlink'
 import { beforeEach, describe, it } from 'vitest'
 import {
-  SparseRowWindow,
   applyDeltaToListCache,
   arrayVersionToken,
   dropListCacheRecords,
@@ -225,35 +224,23 @@ describe('browser-list-cache & crumb-cache consistency', () => {
     assert.equal(sameRecordsFast(a, []), false)
   })
 
-  it('SparseRowWindow manages bounded 100k-row blocks with adjacent prefetch and delta patching', () => {
-    const win = new SparseRowWindow({ blockSize: 100, maxBlocks: 8 })
-    win.setTotal(100_000)
-
-    // Visible rows 200..220 need block 2 plus adjacent prefetch blocks 1 and 3
-    assert.deepEqual(win.missingBlocksForRange(200, 220, 1), [1, 2, 3])
-    win.setBlock(
-      2,
-      Array.from({ length: 100 }, (_, i) => ({ id: `r-${200 + i}`, title: `Row ${200 + i}` })),
-    )
-    assert.equal(win.getRow(205)?.id, 'r-205')
-    assert.equal(win.getRow(50), undefined)
-    assert.deepEqual(win.missingBlocksForRange(200, 220, 1), [1, 3])
-
-    // Apply delta in place inside loaded block
-    assert.equal(
-      win.applyDelta({ op: 'update', collection: '/pages', recordId: 'r-205', patch: { title: 'Updated 205' } }),
-      true,
-    )
-    assert.equal(win.getRow(205)?.title, 'Updated 205')
-
-    // Bounded block page cache also patches on delta
+  it('bounded block page cache patches update and delete deltas in place', () => {
     rememberBlockPage('/pages', 'id-1', 1, 100, {
-      items: [{ id: 'p-100', title: 'Old' }],
+      items: [
+        { id: 'p-100', title: 'Old' },
+        { id: 'p-101', title: 'Keep' },
+      ],
       total: 500,
     })
     assert.equal(peekBlockPage('id-1', 1, 100)?.items[0]?.title, 'Old')
     applyDeltaToListCache({ op: 'update', collection: '/pages', recordId: 'p-100', patch: { title: 'New' } })
     assert.equal(peekBlockPage('id-1', 1, 100)?.items[0]?.title, 'New')
+    applyDeltaToListCache({ op: 'delete', collection: '/pages', recordId: 'p-100' })
+    assert.deepEqual(
+      peekBlockPage('id-1', 1, 100)?.items.map((item) => item.id),
+      ['p-101'],
+    )
+    assert.equal(peekBlockPage('id-1', 1, 100)?.total, 499)
   })
 
   it('computeCachedColumnSummary offloads >500-row aggregations to table-compute worker without blocking main thread', async () => {

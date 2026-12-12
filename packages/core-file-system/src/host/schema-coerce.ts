@@ -504,6 +504,25 @@ export async function assertSameTableLinks(spec: CollectionSpec, patch: Record<s
     }
   }
   const parentKey = spec.schema?.parentField || (resolvedFields.parentId ? 'parentId' : '')
+  if (parentKey && parentKey in patch) {
+    const directParent = String(patch[parentKey] ?? '').trim()
+    if (directParent) {
+      if (selfId && directParent === selfId) {
+        throw new Error('cannot link a record to itself')
+      }
+      if (!shallowCache.has(directParent)) {
+        let hit: Record<string, unknown> | null = null
+        if (useShallowList) {
+          const rows = await spec.list({ ids: [directParent] })
+          hit = (rows.find((r) => String(r.id) === directParent) as Record<string, unknown> | undefined) ?? null
+        } else {
+          hit = ((await spec.get(directParent)) as Record<string, unknown> | null) ?? null
+        }
+        if (!hit) throw new Error(`unknown record in this table: ${directParent}`)
+        shallowCache.set(directParent, hit)
+      }
+    }
+  }
   if (selfId && parentKey && parentKey in patch) {
     const MAX_PARENT_HOPS = 2048
     let cursor = String(patch[parentKey] ?? '').trim()
@@ -511,7 +530,7 @@ export async function assertSameTableLinks(spec: CollectionSpec, patch: Record<s
     let hops = 0
     while (cursor) {
       if (seen.has(cursor)) {
-        throw new Error('cannot move a record under its own descendant')
+        throw new Error(hops === 0 && cursor === selfId ? 'cannot link a record to itself' : 'cannot move a record under its own descendant')
       }
       if (hops >= MAX_PARENT_HOPS) {
         throw new Error('parent hierarchy depth limit exceeded')

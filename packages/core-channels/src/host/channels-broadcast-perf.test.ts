@@ -3,7 +3,13 @@ import { createRequire } from 'node:module'
 import type { DatabaseSync } from 'node:sqlite'
 import { test } from 'vitest'
 import { Context } from 'cordis'
-import { ChannelService } from './channels.ts'
+import { ChannelAccessHelper } from './channel-access.ts'
+import { ChannelAgentRunner } from './channel-agent-runner.ts'
+import { ChannelAttachmentStore } from './channel-attachments.ts'
+import { ChannelDbHandle } from './channel-db.ts'
+import { ChannelMembersRepo } from './channel-members-repo.ts'
+import { ChannelSummariesRepo } from './channel-summaries-repo.ts'
+import type { ChannelRow, QueuedJob } from './channel-types.ts'
 
 const require = createRequire(import.meta.url)
 const { DatabaseSync: SqliteDatabase } = require('node:sqlite') as { DatabaseSync: typeof DatabaseSync }
@@ -51,12 +57,28 @@ test('core-chat batched per-viewer broadcasts preserve viewer semantics and skip
     },
   } as never)
 
-  const svc = new ChannelService(
-    ctx,
+  const dbHandle = new ChannelDbHandle(db)
+  dbHandle.db()
+  const access = new ChannelAccessHelper(ctx, dbHandle)
+  const attachments = new ChannelAttachmentStore(() => true)
+  const summaries = new ChannelSummariesRepo(dbHandle, access)
+  const members = new ChannelMembersRepo(dbHandle, access, {
+    abortAgentQueue: () => {},
+    broadcastChannelSummaryPerViewer: (ch, accountIds) => summaries.broadcastChannelSummaryPerViewer(ch, accountIds),
+  })
+  const runner = new ChannelAgentRunner(
+    dbHandle,
+    access,
+    attachments,
+    members,
     () => ({ chat: async () => ({ content: '', toolCalls: [] }) }),
-    { db },
+    {
+      insertMessage: () => {
+        throw new Error('unexpected insertMessage')
+      },
+      updateApprovalMessageStatus: () => {},
+    },
   )
-  ;(svc as unknown as { db: () => DatabaseSync }).db()
 
   const now = Date.now()
   db.prepare(
@@ -76,10 +98,10 @@ test('core-chat batched per-viewer broadcasts preserve viewer semantics and skip
             ('r1', 'ch-1', 3, 'account', 'acc-online', 'thread reply', '[]', '[]', '{}', 'm1', 'm1', '', '', ?, 0, 0)`,
   ).run(now, now + 1, now + 2)
 
-  const chRow = db.prepare(`SELECT * FROM channels WHERE id = 'ch-1'`).get()
+  const chRow = db.prepare(`SELECT * FROM channels WHERE id = 'ch-1'`).get() as ChannelRow
 
   // 1. broadcastChannelSummaryPerViewer
-  ;(svc as unknown as { broadcastChannelSummaryPerViewer: (ch: unknown) => void }).broadcastChannelSummaryPerViewer(chRow)
+  summaries.broadcastChannelSummaryPerViewer(chRow)
   assert.equal(sentAccount.length, 2, 'only online accounts receive summary updates')
   const ownerSummary = sentAccount.find((e) => e.accountId === 'acc-owner')?.payload.channel as Record<string, unknown>
   const onlineSummary = sentAccount.find((e) => e.accountId === 'acc-online')?.payload.channel as Record<string, unknown>
@@ -93,7 +115,7 @@ test('core-chat batched per-viewer broadcasts preserve viewer semantics and skip
 
   // 2. broadcastChannelMembersPerViewer
   sentAccount.length = 0
-  ;(svc as unknown as { broadcastChannelMembersPerViewer: (ch: unknown) => void }).broadcastChannelMembersPerViewer(chRow)
+  members.broadcastChannelMembersPerViewer(chRow)
   assert.equal(sentAccount.length, 2)
   const ownerMembers = sentAccount.find((e) => e.accountId === 'acc-owner')?.payload.members as Array<{
     memberId: string
@@ -109,23 +131,28 @@ test('core-chat batched per-viewer broadcasts preserve viewer semantics and skip
   assert.equal(onlineMembers.find((m) => m.memberId === 'acc-owner')?.isOwn, false)
 
   // 3. broadcastActivities groups by canCancel signature and batches broadcasts
-  ;(svc as unknown as { queues: Map<string, unknown> }).queues.set('ch-1\0agent-1', {
-    active: {
-      runId: 'run-1',
-      channelId: 'ch-1',
-      workspaceId: 'ws-1',
-      agentId: 'agent-1',
-      agentOwnerId: 'acc-owner',
-      invokerId: 'acc-owner',
-      originMessageId: 'm1',
-    },
+  const activeJob: QueuedJob = {
+    runId: 'run-1',
+    channelId: 'ch-1',
+    workspaceId: 'ws-1',
+    agentId: 'agent-1',
+    agentOwnerId: 'acc-owner',
+    invokerId: 'acc-owner',
+    originMessageId: 'm1',
+    hopCount: 0,
+    visitedAgents: new Set(),
+    messages: [{ id: 'm1', senderName: 'Owner', text: 'root' }],
+    abort: new AbortController(),
+  }
+  runner.queues.set('ch-1\0agent-1', {
+    active: activeJob,
     queue: [],
     status: 'running',
     stepLabel: '正在思考…',
     events: [],
   })
   sentBatched.length = 0
-  ;(svc as unknown as { broadcastActivities: (chId: string, wsId: string) => void }).broadcastActivities('ch-1', 'ws-1')
+  runner.broadcastActivities('ch-1', 'ws-1')
   assert.equal(sentBatched.length, 2, 'two distinct canCancel groups: owner(true) and member(false)')
   const ownerAct = sentBatched.find((b) => b.accountIds.includes('acc-owner'))?.payload.activities as Array<{
     canCancel: boolean
@@ -141,5 +168,7 @@ test('core-chat batched per-viewer broadcasts preserve viewer semantics and skip
     'offline accounts are excluded',
   )
 
+  runner.dispose()
+  dbHandle.dispose()
   db.close()
 })

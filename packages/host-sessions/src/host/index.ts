@@ -3,12 +3,12 @@ import { getAccountService } from '@biu/host-account'
 import { cloudUserWorkRoot, resolveCloudFolderPhysical } from '@biu/host-runtime/cloud-folders'
 import { currentPromptLocale, currentRequestWorkspaceId, normalizePromptLocale } from '@biu/host-runtime/data-paths'
 import {
+  bindObservability,
   getChatPort,
   getDatabasePort,
   getLlmPort,
   getObservabilityPort,
   getRealtimePort,
-  type ObservabilityPort,
 } from '@biu/host-runtime/ports'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { basename, isAbsolute, resolve } from 'node:path'
@@ -24,12 +24,11 @@ import {
   type SessionMascot,
   type SessionProject,
   type SessionRecord,
-  type SessionStore,
   type SessionSummary,
+  type SessionSummaryFilter,
   type SessionConfig,
   type MessageSender,
   isAutoSessionMascotName,
-  lastSpokenAt,
   nameFromSessionMascot,
   mergeSessionConfig,
   normalizeSessionConfig,
@@ -37,7 +36,7 @@ import {
   mergeContentEditFiles,
   sessionDisplayTitle,
 } from '@biu/types/session'
-import type { SessionSummaryFilter } from './store/index.ts'
+import { buildSessionSummary, recordToSessionSummary } from './session-summary.ts'
 import {
   advanceDerivedState,
   createDerivedState,
@@ -276,16 +275,8 @@ export function applyContextBudget(messages: LlmMessage[], budgetTokens: number,
   return [...start, ...tail]
 }
 
-/** 摘要用的标题：优先用户起的名字，否则用形象名，最后退回 id 前缀。 */
-function sessionTitleOf(record: SessionRecord): string {
-  const named = record.config?.title?.trim()
-  if (named) return named.slice(0, 80)
-  if (record.mascot) return nameFromSessionMascot(record.mascot)
-  return record.id.slice(0, 8)
-}
-
 function forkSessionTitle(source: SessionRecord): string {
-  const base = sessionTitleOf(source).trim()
+  const base = sessionDisplayTitle(source).trim()
   if (!base) return '未命名副本'
   const suffix = '的副本'
   return `${base.slice(0, Math.max(1, 80 - suffix.length))}${suffix}`
@@ -336,27 +327,6 @@ function cloneSummary(summary: SessionSummary): SessionSummary {
     ...(summary.project ? { project: { ...summary.project } } : {}),
     ...(summary.mascot ? { mascot: { ...summary.mascot } } : {}),
     ...(summary.config ? { config: { ...summary.config } } : {}),
-  }
-}
-
-function recordToSummary(record: SessionRecord, updatedAt?: number): SessionSummary {
-  const persistedCount = record.events.reduce((n, ev) => (ev.seq >= 0 ? n + 1 : n), 0)
-  const touched = updatedAt ?? record.events.at(-1)?.ts ?? 0
-  const spoken = lastSpokenAt(record.events)
-  const createdAt = Number(record.config?.createdAt)
-  const stamp = Number.isFinite(createdAt) && createdAt > 0 ? createdAt : (record.events[0]?.ts ?? touched)
-  return {
-    id: record.id,
-    version: record.version,
-    eventCount: persistedCount,
-    title: sessionDisplayTitle(record),
-    updatedAt: touched,
-    ...(spoken > 0 ? { lastMessageAt: spoken } : {}),
-    ...(record.project ? { project: { ...record.project } } : {}),
-    ...(record.mascot ? { mascot: { ...record.mascot } } : {}),
-    ...(record.config || stamp
-      ? { config: { ...(record.config ?? {}), ...(stamp ? { createdAt: stamp } : {}) } }
-      : {}),
   }
 }
 
@@ -607,7 +577,7 @@ export class SessionsService extends Service {
       if (preservedSummary) {
         this.setSummaryCache(candidate, preservedSummary.summary, preservedSummary.scope)
       } else if (record) {
-        this.setSummaryCache(candidate, recordToSummary(record))
+        this.setSummaryCache(candidate, recordToSessionSummary(record))
       }
       if (this.cache.size <= maxEntries && this.totalCacheBytes <= maxBytes) break
     }
@@ -640,14 +610,9 @@ export class SessionsService extends Service {
         if (this.agents === next) this.agents = undefined
       }
     })
-    const storeWithResolver = ctx.sessionStore as
-      | (SessionStore & {
-          setWorkspaceFilterResolver?: (resolver: (() => SessionSummaryFilter | undefined) | null) => void
-        })
-      | undefined
-    storeWithResolver?.setWorkspaceFilterResolver?.(() => this.workspaceSummaryFilter())
+    ctx.sessionStore?.setWorkspaceFilterResolver?.(() => this.workspaceSummaryFilter())
     ctx.effect(() => {
-      storeWithResolver?.setWorkspaceFilterResolver?.(() => this.workspaceSummaryFilter())
+      ctx.sessionStore?.setWorkspaceFilterResolver?.(() => this.workspaceSummaryFilter())
       const offStatus = ctx.on('agent/status', (payload) => {
         if (payload?.status === 'idle') {
           this.evictCache(payload.sessionId)
@@ -674,7 +639,7 @@ export class SessionsService extends Service {
           }
         }
         this.persistTimers.clear()
-        storeWithResolver?.setWorkspaceFilterResolver?.(null)
+        ctx.sessionStore?.setWorkspaceFilterResolver?.(null)
       }
     }, 'sessions.persist-timers')
     ctx.inject(['database'], (inner) => {
@@ -702,46 +667,17 @@ export class SessionsService extends Service {
       )
     })
 
-    let attachedObs: ObservabilityPort | undefined
-    let detachObs: (() => void) | undefined
-    const bindObs = (obs: ObservabilityPort | undefined) => {
-      if (!obs || obs === attachedObs) return
-      detachObs?.()
-      attachedObs = obs
-      const disposers = [
-        obs.registerGauge('sessions', () => ({
-          cacheEntries: this.cache.size,
-          cacheBytes: this.totalCacheBytes,
-          summaryCacheEntries: this.summaryCache.size,
-          persistTimers: this.persistTimers.size,
-          derivedCacheSize: this.derivedCache.size,
-        })),
-        obs.registerCacheStat('sessions.cache', () => this.getCacheStats()),
-        obs.registerCacheStat('sessions.summaryCache', () => this.getSummaryCacheStats()),
-      ]
-      detachObs = () => {
-        for (const dispose of disposers) dispose()
-      }
-    }
-    ctx.effect(() => {
-      bindObs(getObservabilityPort(ctx))
-      return () => {
-        detachObs?.()
-        detachObs = undefined
-        attachedObs = undefined
-      }
-    }, 'sessions.observability')
-    ctx.inject(['observability'], (obsCtx) => {
-      const obs = getObservabilityPort(obsCtx)
-      bindObs(obs)
-      return () => {
-        if (attachedObs === obs) {
-          detachObs?.()
-          detachObs = undefined
-          attachedObs = undefined
-        }
-      }
-    })
+    bindObservability(ctx, 'sessions.observability', (obs) => [
+      obs.registerGauge('sessions', () => ({
+        cacheEntries: this.cache.size,
+        cacheBytes: this.totalCacheBytes,
+        summaryCacheEntries: this.summaryCache.size,
+        persistTimers: this.persistTimers.size,
+        derivedCacheSize: this.derivedCache.size,
+      })),
+      obs.registerCacheStat('sessions.cache', () => this.getCacheStats()),
+      obs.registerCacheStat('sessions.summaryCache', () => this.getSummaryCacheStats()),
+    ])
   }
 
   async create(
@@ -833,6 +769,10 @@ export class SessionsService extends Service {
     this.cacheMisses += 1
     const loaded = await this.ctx.sessionStore.load(id)
     if (!loaded) return loaded
+    loaded.mascot =
+      loaded.mascot && isSessionMascot(loaded.mascot)
+        ? ensureSessionMascot(loaded.id, loaded.mascot)
+        : mascotFromSessionId(loaded.id)
     const healed = await this.healOpenTurnsOnLoad(loaded)
     this.setCache(id, healed)
     this.attachSession(id)
@@ -888,29 +828,9 @@ export class SessionsService extends Service {
       filtered.reverse()
       return { meta, events: filtered, totalEvents: events.length, latestSeq }
     }
-    type IncrementalStore = {
-      loadEventsAfter?: (
-        sessionId: string,
-        sinceSeq: number,
-      ) => Promise<
-        | {
-            meta: Omit<SessionRecord, 'events'>
-            events: SessionEvent[]
-            totalEvents: number
-            latestSeq: number
-          }
-        | undefined
-      >
-      inner?: IncrementalStore
-    }
-    const storeLike = this.ctx.sessionStore as unknown as IncrementalStore
-    if (typeof storeLike.loadEventsAfter === 'function') {
+    if (typeof this.ctx.sessionStore.loadEventsAfter === 'function') {
       this.cacheMisses += 1
-      return storeLike.loadEventsAfter(id, afterSeq)
-    }
-    if (typeof storeLike.inner?.loadEventsAfter === 'function') {
-      this.cacheMisses += 1
-      return storeLike.inner.loadEventsAfter(id, afterSeq)
+      return this.ctx.sessionStore.loadEventsAfter(id, afterSeq)
     }
     const loaded = await this.get(id)
     if (!loaded) return undefined
@@ -928,7 +848,7 @@ export class SessionsService extends Service {
     await this.saveRecord(record)
     const stamped = Number((record as { updatedAt?: number }).updatedAt)
     const updatedAt = Number.isFinite(stamped) && stamped > 0 ? stamped : Date.now()
-    this.setSummaryCache(record.id, recordToSummary(record, updatedAt))
+    this.setSummaryCache(record.id, recordToSessionSummary(record, updatedAt))
     this.attachSession(record.id)
     await getDatabasePort(this.ctx)?.touchActor?.('/agents', record.id)
     return record
@@ -947,16 +867,10 @@ export class SessionsService extends Service {
       await new Promise((resolve) => setImmediate(resolve))
       if (this.disposed) return
 
-      type BatchHealStore = {
-        findHealCandidateIds?: () => Promise<string[] | undefined>
-        loadMany?: (ids: string[]) => Promise<Map<string, SessionRecord>>
-      }
-      const storeLike = this.ctx.sessionStore as unknown as BatchHealStore
-
       let candidateIds: string[] | undefined
-      if (typeof storeLike.findHealCandidateIds === 'function') {
+      if (typeof this.ctx.sessionStore.findHealCandidateIds === 'function') {
         try {
-          candidateIds = await storeLike.findHealCandidateIds()
+          candidateIds = await this.ctx.sessionStore.findHealCandidateIds()
         } catch {
           return
         }
@@ -1003,9 +917,9 @@ export class SessionsService extends Service {
           .filter((id) => !this.cache.has(id) && !this.persistTimers.has(id) && !this.agents?.isBusy?.(id))
         if (batchIds.length === 0) continue
 
-        if (typeof storeLike.loadMany === 'function') {
+        if (typeof this.ctx.sessionStore.loadMany === 'function') {
           try {
-            const loaded = await storeLike.loadMany(batchIds)
+            const loaded = await this.ctx.sessionStore.loadMany(batchIds)
             for (const record of loaded.values()) {
               try {
                 await healColdRecord(record)
@@ -1067,12 +981,6 @@ export class SessionsService extends Service {
   async sendMessage(id: string, text: string, opts?: { wait?: boolean; sender?: MessageSender }): Promise<AgentTurn> {
     const handle = await this.agentHandle(id)
     return handle.send(text, opts as AgentSendOptions | undefined)
-  }
-
-  /** 对外注入：向指定 session 的 agent 注入一条待处理消息（不立即 start；忙时进 inbox）。 */
-  async injectMessage(id: string, text: string, opts?: { sender?: MessageSender }): Promise<void> {
-    const handle = await this.agentHandle(id)
-    handle.inject(text, opts as AgentSendOptions | undefined)
   }
 
   /** 内部：拿到某 session 的 AgentHandle（封装在 session 层面，外部不可见 Agent 细节）。 */
@@ -1461,25 +1369,6 @@ export class SessionsService extends Service {
     return finalizeDerivedMessages(state)
   }
 
-  /** 供应商拒图后：从日志拿掉已贴图，下一轮 derive 不再带上，会话能继续打字。 */
-  async dropUserImages(id: string) {
-    const record = await this.require(id)
-    let dropped = 0
-    for (const event of record.events) {
-      if (event.type === 'user/message' && event.images?.length) {
-        delete event.images
-        markDirtySeq(record, event.seq)
-        dropped += 1
-      }
-    }
-    if (dropped) {
-      this.evictDerivedCaches(id)
-      this.setCache(id, record, estimateRecordBytes(record))
-      await this.persist(record)
-    }
-    return dropped
-  }
-
   llmImagesBlocked(id: string) {
     const config = this.cache.get(id)?.config
     return config?.skipLlmImages === true || Boolean(config?.omitImageSeqs?.length)
@@ -1651,7 +1540,7 @@ export class SessionsService extends Service {
     const cached = this.cache.get(id)
     if (cached) {
       this.summaryCacheHits += 1
-      const summary = recordToSummary(cached)
+      const summary = recordToSessionSummary(cached)
       this.setSummaryCache(id, summary)
       return cloneSummary(summary)
     }
@@ -1680,50 +1569,6 @@ export class SessionsService extends Service {
     return { workspaceId, includeUnclaimed }
   }
 
-  private async persistMascot(
-    id: string,
-    mascot: SessionMascot,
-    workspaceId?: string,
-  ): Promise<SessionMascot> {
-    const storeWithPatch = this.ctx.sessionStore as SessionStore & {
-      patchMascot?: (
-        id: string,
-        mascot: SessionMascot,
-        workspaceId?: string,
-      ) => Promise<boolean> | boolean
-    }
-    if (typeof storeWithPatch.patchMascot === 'function') {
-      const cached = this.cache.get(id)
-      if (cached) {
-        cached.mascot = mascot
-      }
-      await storeWithPatch.patchMascot(id, mascot, workspaceId)
-      const cachedSummary = this.getSummaryFromCache(id)
-      if (cachedSummary) {
-        const nextTitle =
-          cachedSummary.title === id.slice(0, 8) ? nameFromSessionMascot(mascot) : cachedSummary.title
-        this.setSummaryCache(id, { ...cachedSummary, mascot, title: nextTitle })
-      }
-      return mascot
-    }
-    const record = await this.get(id)
-    if (!record) return mascot
-    const finalMascot =
-      !record.mascot || !isSessionMascot(record.mascot)
-        ? mascot
-        : ensureSessionMascot(record.id, record.mascot)
-    if (
-      !record.mascot ||
-      record.mascot.shape !== finalMascot.shape ||
-      record.mascot.color !== finalMascot.color ||
-      record.mascot.eye !== finalMascot.eye
-    ) {
-      record.mascot = finalMascot
-      await this.persist(record)
-    }
-    return finalMascot
-  }
-
   async listSummaries() {
     const filter = !this.hasCustomViewAccess ? this.workspaceSummaryFilter() : undefined
     const authorization = this.authorization()
@@ -1746,25 +1591,11 @@ export class SessionsService extends Service {
     }
     const out: SessionSummary[] = []
     for (const item of items) {
-      let next = item
-      if (!item.mascot || !isSessionMascot(item.mascot)) {
-        const cached = this.cache.get(item.id)
-        const target =
-          cached?.mascot && isSessionMascot(cached.mascot)
-            ? ensureSessionMascot(item.id, cached.mascot)
-            : mascotFromSessionId(item.id)
-        const persisted = await this.persistMascot(item.id, target, filter?.workspaceId)
-        next = { ...next, mascot: persisted }
-      } else {
-        const ensured = ensureSessionMascot(item.id, item.mascot)
-        if (ensured.eye !== item.mascot.eye) {
-          const persisted = await this.persistMascot(item.id, ensured, filter?.workspaceId)
-          next = { ...next, mascot: persisted }
-        }
-      }
-      if (next.mascot && next.title === item.id.slice(0, 8)) {
-        next = { ...next, title: nameFromSessionMascot(next.mascot) }
-      }
+      const cached = this.cache.get(item.id)
+      const next = buildSessionSummary({
+        ...item,
+        mascot: item.mascot && isSessionMascot(item.mascot) ? item.mascot : cached?.mascot,
+      })
       this.setSummaryCache(next.id, next)
       out.push(next)
     }
@@ -1841,7 +1672,7 @@ export class SessionsService extends Service {
     await this.saveRecord(record)
     const stamped = Number((record as { updatedAt?: number }).updatedAt)
     const updatedAt = Number.isFinite(stamped) && stamped > 0 ? stamped : Date.now()
-    this.setSummaryCache(record.id, recordToSummary(record, updatedAt))
+    this.setSummaryCache(record.id, recordToSessionSummary(record, updatedAt))
     const rt = getRealtimePort(this.ctx)
     if (rt?.isDistributed === true) {
       try {

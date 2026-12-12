@@ -208,7 +208,7 @@ const BLOCK_CONTAINER_NODE_TYPES = new Set([
   'taskItem',
   'tableCell',
   'tableHeader',
-  'slide',
+  'slideCell',
   'columns',
   'column',
 ])
@@ -222,7 +222,6 @@ const NON_EMPTY_BLOCK_CONTAINERS = new Set([
   'tableCell',
   'tableHeader',
   'column',
-  'slide',
   'slideCell',
 ])
 
@@ -571,20 +570,46 @@ function repairLegacyContainerNode(node: EditorNode, depth = 0): EditorNode {
     return node
   }
 
-  if (node.type === 'slide' && rawMd) {
+  if (node.type === 'slide') {
+    const allSlideCells = children.length > 0 && children.every((c) => Boolean(c && c.type === 'slideCell'))
+    if (allSlideCells && !rawMd) return node
     const cleanAttrs = stripRawMarkdownAttr(node.attrs)
-    const hasBlockChildren = children.length > 0 && children.every((c) => c && !INLINE_NODE_TYPES.has(c.type))
-    if (hasBlockChildren) {
+    if (allSlideCells) {
       return cleanAttrs ? { ...node, attrs: cleanAttrs } : { type: 'slide', content: children }
     }
-    const parsed = parseMarkdownBlocks(rawMd).doc.content.find((n) => n.type === 'slide')
-    if (parsed && Array.isArray(parsed.content) && parsed.content.length > 0) {
-      const mergedAttrs = { ...(parsed.attrs ?? {}), ...(cleanAttrs ?? {}) }
-      return Object.keys(mergedAttrs).length > 0
-        ? { type: 'slide', attrs: mergedAttrs, content: parsed.content }
-        : { type: 'slide', content: parsed.content }
+    const hasBlockChildren =
+      children.length > 0 && children.every((c) => Boolean(c && !INLINE_NODE_TYPES.has(c.type)))
+    if (rawMd && !hasBlockChildren) {
+      const parsed = parseMarkdownBlocks(rawMd).doc.content.find((n) => n.type === 'slide')
+      if (parsed && Array.isArray(parsed.content) && parsed.content.length > 0) {
+        const mergedAttrs = { ...(parsed.attrs ?? {}), ...(cleanAttrs ?? {}) }
+        return Object.keys(mergedAttrs).length > 0
+          ? { type: 'slide', attrs: mergedAttrs, content: parsed.content }
+          : { type: 'slide', content: parsed.content }
+      }
     }
-    return cleanAttrs ? { ...node, attrs: cleanAttrs } : { type: 'slide', content: children }
+    const cells: EditorNode[] = []
+    let looseBlocks: EditorNode[] = []
+    const flushLoose = () => {
+      if (looseBlocks.length === 0) return
+      cells.push({ type: 'slideCell', content: looseBlocks })
+      looseBlocks = []
+    }
+    const wrappedChildren = wrapDirectInlineChildren(children).content
+    for (const child of wrappedChildren) {
+      if (!child || typeof child !== 'object' || typeof child.type !== 'string') continue
+      if (child.type === 'slideCell') {
+        flushLoose()
+        cells.push(child)
+      } else if (BLOCK_NODE_TYPES.has(child.type)) {
+        looseBlocks.push(child)
+      }
+    }
+    flushLoose()
+    if (cells.length === 0) {
+      cells.push({ type: 'slideCell', content: [{ type: 'paragraph' }] })
+    }
+    return cleanAttrs ? { type: 'slide', attrs: cleanAttrs, content: cells } : { type: 'slide', content: cells }
   }
 
   return node
@@ -1372,6 +1397,7 @@ export function extractNodePlainText(node: EditorNode | null | undefined): strin
     node.type === 'tableCell' ||
     node.type === 'tableHeader' ||
     node.type === 'slide' ||
+    node.type === 'slideCell' ||
     node.type === 'columns' ||
     node.type === 'column'
       ? '\n'
@@ -2171,15 +2197,86 @@ function parseContainerFenceToNode(
   const attrs = parseFenceAttrs(header)
 
   if (rootName === 'slide') {
-    const innerMd = innerLines.join('\n').trim()
-    const children = innerMd ? parseMarkdownBlocks(innerMd).doc.content : [{ type: 'paragraph' }]
+    const cells: string[] = []
+    let curCell: string[] | null = null
+    let curCellColons = 3
+    let subDepth = 0
+    let activeCodeFence: ActiveCodeFence | null = null
+    let sawCellFence = false
+    for (let i = 0; i < innerLines.length; i += 1) {
+      const line = innerLines[i]!
+      const fenceStep = stepCodeFenceState(innerLines, i, activeCodeFence)
+      if (fenceStep.consumed) {
+        activeCodeFence = fenceStep.next
+        curCell?.push(line)
+        continue
+      }
+      const glued = /^(:{6,})(cell\b[^\n]*)$/.exec(line)
+      if (glued && subDepth === 0) {
+        sawCellFence = true
+        if (curCell) cells.push(curCell.join('\n').replace(/^\n+|\n+$/g, ''))
+        curCell = []
+        curCellColons = 3
+        continue
+      }
+      const open = parseFenceOpenLine(line)
+      if (open) {
+        if (!curCell && open.name === 'cell' && subDepth === 0) {
+          sawCellFence = true
+          curCell = []
+          curCellColons = open.colons
+          continue
+        }
+        if (open.name === 'editorBlock' || open.name === 'pageBlock') {
+          const taken = takeEditorBlockFence(innerLines.slice(i).join('\n'))
+          if (taken) {
+            if (curCell) {
+              for (const part of taken.raw.split('\n')) curCell.push(part)
+            }
+            i += taken.raw.split('\n').length - 1
+            continue
+          }
+        }
+        subDepth += 1
+        curCell?.push(line)
+        continue
+      }
+      if (matchFenceCloseLine(line, subDepth === 0 ? curCellColons : 3) > 0) {
+        if (subDepth > 0) {
+          subDepth -= 1
+          curCell?.push(line)
+          continue
+        }
+        if (curCell) {
+          cells.push(curCell.join('\n').replace(/^\n+|\n+$/g, ''))
+          curCell = null
+          curCellColons = 3
+        }
+        continue
+      }
+      curCell?.push(line)
+    }
+    if (curCell) cells.push(curCell.join('\n').replace(/^\n+|\n+$/g, ''))
+
+    let cellNodes: EditorNode[]
+    if (sawCellFence) {
+      cellNodes = (cells.length ? cells : ['']).map((cellMd) => {
+        const kids = cellMd.trim() ? parseMarkdownBlocks(cellMd).doc.content : [{ type: 'paragraph' }]
+        return { type: 'slideCell', content: kids.length ? kids : [{ type: 'paragraph' }] }
+      })
+    } else {
+      const innerMd = innerLines.join('\n').trim()
+      const children = innerMd ? parseMarkdownBlocks(innerMd).doc.content : [{ type: 'paragraph' }]
+      cellNodes = [{ type: 'slideCell', content: children.length ? children : [{ type: 'paragraph' }] }]
+    }
     return {
       type: 'slide',
       attrs: {
         ...(attrs.layout ? { layout: attrs.layout } : {}),
         ...(attrs.bg ? { bg: attrs.bg } : {}),
+        ...(attrs.title ? { title: attrs.title } : {}),
       },
-      content: children.length ? children : [{ type: 'paragraph' }],
+      content: cellNodes,
     }
   }
 
@@ -4382,12 +4479,19 @@ function serializeNodeMarkdownInternal(node: EditorNode, opts: { includeIds: boo
     const tableMarker = fenceMarkerForBody(tableBody, 5)
     return `${tableMarker}table${stamp}\n${tableBody}\n${tableMarker}`
   }
+  if (node.type === 'slideCell') {
+    const kids = Array.isArray(node.content) ? node.content : []
+    const inner = kids.map((child) => serializeNodeMarkdownInternal(child, { includeIds: false })).join('\n\n').trim()
+    const marker = fenceMarkerForBody(inner, 3)
+    return `${marker}cell\n${inner}\n${marker}`
+  }
   if (node.type === 'slide') {
     const safeNode = repairLegacyContainerNode(node)
     const kids = Array.isArray(safeNode.content) ? safeNode.content : []
     const bits: string[] = []
     if (typeof safeNode.attrs?.layout === 'string' && safeNode.attrs.layout) bits.push(`layout=${safeNode.attrs.layout}`)
     if (typeof safeNode.attrs?.bg === 'string' && safeNode.attrs.bg) bits.push(`bg=${safeNode.attrs.bg}`)
+    if (typeof safeNode.attrs?.title === 'string' && safeNode.attrs.title) bits.push(`title=${JSON.stringify(safeNode.attrs.title)}`)
     const inner = kids.map((child) => serializeNodeMarkdownInternal(child, { includeIds: false })).join('\n\n').trim()
     const marker = fenceMarkerForBody(inner, opts.includeIds ? 3 : 4)
     const head = bits.length ? `${marker}slide {${bits.join(' ')}}` : `${marker}slide`

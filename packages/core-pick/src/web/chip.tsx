@@ -37,6 +37,9 @@ const PICK_KIND_ALIAS: Record<string, string> = {
   tasks: 'task',
   pages: 'page',
   plugins: 'plugin',
+  skills: 'skill',
+  members: 'member',
+  notices: 'notice',
   sessions: 'session',
   agents: 'session',
   'sessions-db': 'session',
@@ -95,24 +98,11 @@ const KIND_ICONS: Record<string, Glyph> = {
 }
 
 const COLLECTION_KIND: Record<string, string> = {
-  agents: 'session',
-  sessions: 'session',
-  tasks: 'task',
-  pages: 'page',
-  plugins: 'plugin',
-  skills: 'skill',
-  mcp: 'mcp',
-  events: 'event',
-  views: 'view',
-  tags: 'tag',
-  members: 'member',
+  ...PICK_KIND_ALIAS,
   'workspace-members': 'member',
-  notices: 'notice',
   notifications: 'notice',
   'page-blocks': 'widgets',
   'editor-blocks': 'widgets',
-  channels: 'channel',
-  usage: 'usage',
 }
 
 /** 侧栏表 / 视图芯片用路径选图标，不要一律标签。 */
@@ -227,29 +217,6 @@ const INSPECT_FIELDS = [
   ['parent_block_id', 'inspect.field.parent_block_id', 'id'],
 ] as const
 
-const INSPECT_STYLE_ID = 'biu-pick-chip-data'
-const INSPECT_CSS = `
-.pick-chip-data{position:relative;z-index:300;box-sizing:border-box;width:min(360px,calc(100vw - 24px));max-height:min(72vh,560px);overflow:auto;padding:0;background:var(--biu-color-bg-subtle);border:0;border-radius:10px;box-shadow:none;color:var(--biu-color-text);font-family:inherit;font-size:var(--biu-font-size-4);font-weight:var(--biu-font-weight-medium);line-height:20px}
-.pick-chip-data-head{display:flex;align-items:center;gap:8px;margin:0;padding:10px 12px;border-bottom:var(--biu-stroke-width) solid var(--biu-color-border);border-radius:10px 10px 0 0;background:color-mix(in srgb,var(--biu-tag,var(--biu-color-emphasis)) 22%,transparent);color:var(--biu-tag,var(--biu-color-emphasis));font-size:var(--biu-font-size-4);font-weight:var(--biu-font-weight-medium);line-height:20px}
-.pick-chip-data-head .pick-kind-icon{width:14px;height:14px;color:var(--biu-tag,var(--biu-color-emphasis))}
-.pick-chip-data-head span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.pick-chip-data-k,.pick-chip-data-v{margin:0;font:inherit;font-size:var(--biu-font-size-4);font-weight:var(--biu-font-weight-medium);line-height:20px}
-.pick-chip-data-fields{margin:0;padding:8px 12px;display:flex;flex-direction:column;gap:0}
-.pick-chip-data-row{display:grid;grid-template-columns:72px minmax(0,1fr);align-items:flex-start;gap:8px;min-height:28px;margin:0;font:inherit;font-size:var(--biu-font-size-4);font-weight:var(--biu-font-weight-medium);line-height:20px}
-.pick-chip-data-row.is-stack{align-items:flex-start}
-.pick-chip-data-row.is-stack .pick-chip-data-k{min-height:28px}
-.pick-chip-data-k{display:inline-flex;align-items:center;gap:6px;min-width:0;min-height:28px;color:var(--biu-color-text-muted)}
-.pick-chip-data-k svg{flex:none;width:14px;height:14px;color:var(--biu-color-icon)}
-.pick-chip-data-k span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.pick-chip-data-v{display:flex;align-items:flex-start;box-sizing:border-box;min-width:0;min-height:28px;padding:4px 0 0;border:0;border-radius:0;background:transparent;color:var(--biu-color-text);overflow:hidden;user-select:text}
-.pick-chip-data-v.is-stack{align-items:flex-start;padding:4px 0 0}
-.pick-chip-data-v.is-jump{gap:4px;padding-right:0}
-.pick-chip-data-v-text{min-width:0;flex:1;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;white-space:pre-wrap;word-break:break-word}
-.pick-chip-data-jump{flex:none;display:grid;place-items:center;width:24px;height:24px;margin:0;border:0;padding:0;border-radius:6px;background:transparent;color:var(--biu-color-icon);cursor:pointer}
-.pick-chip-data-jump:hover{background:var(--biu-color-bg-hover);color:var(--biu-color-text)}
-.pick-chip-data-jump svg{width:14px;height:14px}
-`
-
 function inspectFieldIcon(kind: (typeof INSPECT_FIELDS)[number][2]) {
   const cls = 'size-[14px]'
   if (kind === 'id') return <HashtagIcon aria-hidden className={cls} />
@@ -318,22 +285,8 @@ export function pickInspectCard(ref: PickRef) {
   }
 }
 
-function ensurePickInspectStyle() {
-  if (typeof document === 'undefined') return
-  const existing = document.getElementById(INSPECT_STYLE_ID)
-  if (existing) {
-    if (existing.textContent !== INSPECT_CSS) existing.textContent = INSPECT_CSS
-    return
-  }
-  const style = document.createElement('style')
-  style.id = INSPECT_STYLE_ID
-  style.textContent = INSPECT_CSS
-  document.head.appendChild(style)
-}
-
 function PickChipData({ pick }: { pick: PickRef }) {
   const t = useT(PICK_I18N_NS)
-  ensurePickInspectStyle()
   const card = pickInspectCard(pick)
   return (
     <div

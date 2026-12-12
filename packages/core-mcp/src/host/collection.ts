@@ -1,6 +1,6 @@
 import { recordBuiltinValues, type CollectionSpec, type DbRecord } from '@biu/type-file-system'
 import { envToList, headersToList, listToEnv, listToHeaders, type McpServerConfig } from './config.ts'
-import type { McpServerRow, McpService } from './index.ts'
+import { isMcpPolicyOrQuotaError, type McpServerRow, type McpService } from './index.ts'
 
 function asRecord(
   row: McpServerRow,
@@ -66,8 +66,10 @@ async function applyPatch(mcp: McpService, id: string, patch: Record<string, unk
   if ('enabled' in patch) {
     const enabled = patch.enabled !== false
     if (enabled !== mcp.configOf(current).enabled) {
-      // 连接失败不该让这次编辑整体回滚：状态和原因已经落在行上了。
-      await mcp.setEnabled(current, enabled).catch(() => undefined)
+      // 普通连接失败不该让这次编辑整体回滚（状态和原因已落在行上）；权限与配额错误必须向上抛出。
+      await mcp.setEnabled(current, enabled).catch((error) => {
+        if (isMcpPolicyOrQuotaError(error)) throw error
+      })
     }
   }
   const row = mcp.listServers().find((item) => item.id === current)

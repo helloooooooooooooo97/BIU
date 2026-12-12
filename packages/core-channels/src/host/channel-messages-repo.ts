@@ -71,6 +71,33 @@ export function buildChannelFtsMatchQuery(raw: string): string | null {
   return tokens.map((t) => `"${t.replace(/"/g, '""')}"`).join(' ')
 }
 
+function groupReactionRows(
+  rows: ReadonlyArray<{ emoji: string; account_id: string }>,
+  viewerAccountId: string,
+  resolveAccountName: (accountId: string) => string,
+): ChannelReactionSummary[] {
+  if (rows.length === 0) return []
+  const grouped = new Map<string, { accountIds: string[]; accountNames: string[] }>()
+  for (const r of rows) {
+    let bucket = grouped.get(r.emoji)
+    if (!bucket) {
+      bucket = { accountIds: [], accountNames: [] }
+      grouped.set(r.emoji, bucket)
+    }
+    if (!bucket.accountIds.includes(r.account_id)) {
+      bucket.accountIds.push(r.account_id)
+      bucket.accountNames.push(resolveAccountName(r.account_id))
+    }
+  }
+  return [...grouped.entries()].map(([emoji, bucket]) => ({
+    emoji,
+    count: bucket.accountIds.length,
+    reactedByMe: bucket.accountIds.includes(viewerAccountId),
+    accountIds: bucket.accountIds,
+    accountNames: bucket.accountNames,
+  }))
+}
+
 /** Message repository: pagination, batch hydration, threads, reactions, pins, saves, search, summarization & mutations. */
 export class ChannelMessagesRepo {
   constructor(
@@ -186,26 +213,7 @@ export class ChannelMessagesRepo {
          ORDER BY created_at ASC`,
       )
       .all(messageId) as Array<{ emoji: string; account_id: string }>
-    if (rows.length === 0) return []
-    const grouped = new Map<string, { accountIds: string[]; accountNames: string[] }>()
-    for (const r of rows) {
-      let bucket = grouped.get(r.emoji)
-      if (!bucket) {
-        bucket = { accountIds: [], accountNames: [] }
-        grouped.set(r.emoji, bucket)
-      }
-      if (!bucket.accountIds.includes(r.account_id)) {
-        bucket.accountIds.push(r.account_id)
-        bucket.accountNames.push(this.access.accountLabel(r.account_id, workspaceId))
-      }
-    }
-    return [...grouped.entries()].map(([emoji, bucket]) => ({
-      emoji,
-      count: bucket.accountIds.length,
-      reactedByMe: bucket.accountIds.includes(viewerAccountId),
-      accountIds: bucket.accountIds,
-      accountNames: bucket.accountNames,
-    }))
+    return groupReactionRows(rows, viewerAccountId, (accId) => this.access.accountLabel(accId, workspaceId))
   }
 
   hydrateMessagesBatch(
@@ -475,25 +483,7 @@ export class ChannelMessagesRepo {
       if (deletedAt === 0 && !row.ephemeral_to) {
         const rRows = reactionsByMsg.get(row.id)
         if (rRows && rRows.length > 0) {
-          const grouped = new Map<string, { accountIds: string[]; accountNames: string[] }>()
-          for (const rr of rRows) {
-            let bucket = grouped.get(rr.emoji)
-            if (!bucket) {
-              bucket = { accountIds: [], accountNames: [] }
-              grouped.set(rr.emoji, bucket)
-            }
-            if (!bucket.accountIds.includes(rr.account_id)) {
-              bucket.accountIds.push(rr.account_id)
-              bucket.accountNames.push(getLabel(rr.account_id))
-            }
-          }
-          reactions = [...grouped.entries()].map(([emoji, bucket]) => ({
-            emoji,
-            count: bucket.accountIds.length,
-            reactedByMe: bucket.accountIds.includes(viewerAccountId),
-            accountIds: bucket.accountIds,
-            accountNames: bucket.accountNames,
-          }))
+          reactions = groupReactionRows(rRows, viewerAccountId, getLabel)
         }
       }
 
@@ -1002,6 +992,45 @@ export class ChannelMessagesRepo {
     return { ok: true, saved: true, messageId }
   }
 
+  private resolveChannelDisplayNames(channels: Iterable<ChannelRow>, viewerAccountId: string): Map<string, string> {
+    const names = new Map<string, string>()
+    const dmChannels: ChannelRow[] = []
+    for (const ch of channels) {
+      if (normalizeChannelKind(ch.kind) === 'dm') {
+        dmChannels.push(ch)
+      } else {
+        names.set(ch.id, ch.name)
+      }
+    }
+    if (dmChannels.length > 0) {
+      const db = this.dbHandle.db()
+      const dmIds = dmChannels.map((c) => c.id)
+      const ph = dmIds.map(() => '?').join(', ')
+      const memberRows = db
+        .prepare(
+          `SELECT channel_id, member_id FROM channel_members
+           WHERE channel_id IN (${ph}) AND member_type = 'account'
+           ORDER BY added_at ASC, rowid ASC`,
+        )
+        .all(...dmIds) as Array<{ channel_id: string; member_id: string }>
+      const membersByCh = new Map<string, string[]>()
+      for (const mr of memberRows) {
+        let list = membersByCh.get(mr.channel_id)
+        if (!list) {
+          list = []
+          membersByCh.set(mr.channel_id, list)
+        }
+        list.push(mr.member_id)
+      }
+      for (const ch of dmChannels) {
+        const dmHumans = membersByCh.get(ch.id) ?? []
+        const peerId = dmHumans.find((id) => id !== viewerAccountId) ?? dmHumans[0]
+        names.set(ch.id, peerId ? this.access.accountLabel(peerId, ch.workspace_id) : ch.name)
+      }
+    }
+    return names
+  }
+
   listSavedMessages(): ChannelSavedMessageView[] {
     const { accountId, workspaceId } = this.access.currentActorIds()
     const db = this.dbHandle.db()
@@ -1016,19 +1045,34 @@ export class ChannelMessagesRepo {
          LIMIT 100`,
       )
       .all(accountId, workspaceId) as Array<MessageRow & { saved_at: number }>
-    const out: ChannelSavedMessageView[] = []
-    for (const r of rows) {
-      const ch = db.prepare(`SELECT * FROM channels WHERE id = ?`).get(r.channel_id) as ChannelRow | undefined
-      if (!ch || !this.access.canReadChannel(ch, accountId)) continue
-      const summary = this.summaries.toSummary(ch, accountId)
-      out.push({
-        channelId: ch.id,
-        channelName: summary.name,
-        savedAt: r.saved_at,
-        message: this.hydrateMessage(r, undefined, ch.workspace_id, accountId),
-      })
+    if (rows.length === 0) return []
+
+    const uniqueChannelIds = [...new Set(rows.map((r) => r.channel_id))]
+    const chPh = uniqueChannelIds.map(() => '?').join(', ')
+    const channelRows = db
+      .prepare(`SELECT * FROM channels WHERE id IN (${chPh})`)
+      .all(...uniqueChannelIds) as ChannelRow[]
+    const readableChannels = new Map<string, ChannelRow>()
+    for (const ch of channelRows) {
+      if (this.access.canReadChannel(ch, accountId)) {
+        readableChannels.set(ch.id, ch)
+      }
     }
-    return out
+    if (readableChannels.size === 0) return []
+
+    const visibleRows = rows.filter((r) => readableChannels.has(r.channel_id))
+    if (visibleRows.length === 0) return []
+
+    const channelNames = this.resolveChannelDisplayNames(readableChannels.values(), accountId)
+    const effectiveWorkspaceId = workspaceId || [...readableChannels.values()][0]?.workspace_id || undefined
+    const hydrated = this.hydrateMessagesBatch(visibleRows, undefined, effectiveWorkspaceId, accountId)
+
+    return visibleRows.map((r, idx) => ({
+      channelId: r.channel_id,
+      channelName: channelNames.get(r.channel_id) ?? '',
+      savedAt: r.saved_at,
+      message: hydrated[idx]!,
+    }))
   }
 
   searchMessages(opts: { q: string; channelId?: string; senderId?: string; limit?: number }): ChannelSearchHit[] {
@@ -1100,30 +1144,21 @@ export class ChannelMessagesRepo {
         .all(...likeParams) as MessageRow[]
     }
     if (rows.length === 0) return []
-    const dmNameCache = new Map<string, string>()
-    const channelDisplayName = (ch: ChannelRow | undefined) => {
-      if (!ch) return ''
-      const kind = normalizeChannelKind(ch.kind)
-      if (kind !== 'dm') return ch.name
-      const cached = dmNameCache.get(ch.id)
-      if (cached !== undefined) return cached
-      const dmHumans = (
-        db
-          .prepare(`SELECT member_id FROM channel_members WHERE channel_id = ? AND member_type = 'account'`)
-          .all(ch.id) as Array<{ member_id: string }>
-      ).map((m) => m.member_id)
-      const peerId = dmHumans.find((id) => id !== accountId) ?? dmHumans[0]
-      const name = peerId ? this.access.accountLabel(peerId, ch.workspace_id) : ch.name
-      dmNameCache.set(ch.id, name)
-      return name
-    }
-    return rows.map((r) => {
+    const visibleRows = rows.filter((r) => rowById.has(r.channel_id))
+    if (visibleRows.length === 0) return []
+    const matchedChannels = [...new Set(visibleRows.map((r) => r.channel_id))]
+      .map((id) => rowById.get(id))
+      .filter((ch): ch is ChannelRow => Boolean(ch))
+    const channelNames = this.resolveChannelDisplayNames(matchedChannels, accountId)
+    const effectiveWorkspaceId = workspaceId || matchedChannels[0]?.workspace_id || undefined
+    const hydrated = this.hydrateMessagesBatch(visibleRows, undefined, effectiveWorkspaceId, accountId)
+    return visibleRows.map((r, idx) => {
       const ch = rowById.get(r.channel_id)
-      const view = this.hydrateMessage(r, undefined, ch?.workspace_id, accountId)
+      const view = hydrated[idx]!
       return {
         id: view.id,
         channelId: view.channelId,
-        channelName: channelDisplayName(ch),
+        channelName: channelNames.get(r.channel_id) ?? '',
         channelKind: ch ? normalizeChannelKind(ch.kind) : 'channel',
         seq: view.seq,
         senderType: view.senderType,

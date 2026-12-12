@@ -8,10 +8,10 @@ import {
   type LlmMessage,
 } from '@biu/host-llm'
 import { runWithAccount, runWithActorContext, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
-import { getBlobPort, getObservabilityPort } from '@biu/host-runtime/ports'
+import { getBlobPort, getChatPort, getObservabilityPort } from '@biu/host-runtime/ports'
 import { liftToolImages } from '@biu/host-sessions'
 import { runWithSession } from '@biu/host-sessions/scope'
-import { runWithToolPolicy, type AgentToolMode } from '@biu/host-tools'
+import { normalizeAgentMode, runWithToolPolicy, type AgentToolMode } from '@biu/host-tools'
 import { allocateRecordId } from '@biu/type-file-system'
 import {
   normalizeChannelKind,
@@ -40,7 +40,7 @@ import {
   redactChannelRunEvents,
   resolveMentionedAgents,
   safeJsonParse,
-  stringifyVal,
+  serializeToolDetailBounded,
   truncateText,
   type AgentQueueState,
   type ApprovalsLike,
@@ -79,6 +79,7 @@ export type ChannelAgentRunnerCallbacks = {
 export class ChannelAgentRunner {
   readonly queues = new Map<string, AgentQueueState>()
   private readonly runLookup = new Map<string, QueuedJob>()
+  private disposeApprovals: (() => void) | null = null
 
   constructor(
     private readonly dbHandle: ChannelDbHandle,
@@ -89,9 +90,15 @@ export class ChannelAgentRunner {
     private readonly callbacks: ChannelAgentRunnerCallbacks,
   ) {}
 
-  wireApprovals() {
-    if (typeof this.access.ctx.inject !== 'function') return
-    this.access.ctx.inject(['approvals'], (inner) => {
+  wireApprovals(): (() => void) | undefined {
+    this.disposeApprovals?.()
+    this.disposeApprovals = null
+    if (typeof this.access.ctx.inject !== 'function') return undefined
+
+    let detachListeners: (() => void) | null = null
+    const injected = this.access.ctx.inject(['approvals'], (inner) => {
+      detachListeners?.()
+      detachListeners = null
       const approvals = (inner as unknown as { approvals?: ApprovalsLike }).approvals
       if (!approvals?.onNotify) return
       const offNotify = approvals.onNotify((payload) => {
@@ -158,11 +165,41 @@ export class ChannelAgentRunner {
         this.broadcastActivities(job.channelId, job.workspaceId)
       })
 
-      return () => {
+      let detached = false
+      const detach = () => {
+        if (detached) return
+        detached = true
         offNotify()
         offDecide?.()
       }
-    })
+      detachListeners = detach
+      if (typeof (inner as { effect?: unknown }).effect === 'function') {
+        ;(inner as { effect: (fn: () => () => void) => void }).effect(() => () => {
+          if (detachListeners === detach) detachListeners = null
+          detach()
+        })
+      }
+      return detach
+    }) as { dispose?: () => unknown } | (() => unknown) | undefined
+
+    let disposed = false
+    const disposeAll = () => {
+      if (disposed) return
+      disposed = true
+      const detach = detachListeners
+      detachListeners = null
+      detach?.()
+      if (typeof injected === 'function') {
+        injected()
+      } else if (injected && typeof injected.dispose === 'function') {
+        injected.dispose()
+      }
+      if (this.disposeApprovals === disposeAll) {
+        this.disposeApprovals = null
+      }
+    }
+    this.disposeApprovals = disposeAll
+    return disposeAll
   }
 
   getQueueStats(): { activeRuns: number; queuedRuns: number; runLookupSize: number } {
@@ -214,6 +251,9 @@ export class ChannelAgentRunner {
   }
 
   dispose() {
+    const offApprovals = this.disposeApprovals
+    this.disposeApprovals = null
+    offApprovals?.()
     for (const state of this.queues.values()) {
       state.active?.abort.abort()
       for (const job of state.queue) job.abort.abort()
@@ -439,7 +479,7 @@ export class ChannelAgentRunner {
       for (const att of atts) {
         if (remainingImages <= 0) break
         if (att.kind !== 'image' && !String(att.mime ?? '').startsWith('image/')) continue
-        const uploaded = await this.attachments.readUploadRaw(job.channelId, att.id)
+        const uploaded = await this.attachments.readUpload(job.channelId, att.id)
         if (!uploaded) continue
         const url = channelImageDataUrl(uploaded.data)
         if (!url) continue
@@ -509,8 +549,20 @@ export class ChannelAgentRunner {
           }
 
     const summary = this.access.ctx.sessions?.peekSummary?.(job.agentId)
-    const toolMode: AgentToolMode = (summary?.config?.agentMode as AgentToolMode | undefined) ?? 'standard'
-    const extraTools = Array.isArray(summary?.config?.extraTools) ? summary.config.extraTools.map(String) : []
+    const resolveEffectiveConfig = () => getChatPort(this.access.ctx)?.resolveEffective?.(job.agentId)?.effective
+    const effective = runAccount ? runWithAccount(runAccount, resolveEffectiveConfig) : resolveEffectiveConfig()
+    const toolMode: AgentToolMode = normalizeAgentMode(summary?.config?.agentMode ?? effective?.agentMode, 'standard')
+    const rawExtraTools = Array.isArray(summary?.config?.extraTools)
+      ? summary.config.extraTools
+      : Array.isArray(effective?.extraTools)
+        ? effective.extraTools
+        : []
+    let extraTools = [...new Set(rawExtraTools.map((name) => String(name ?? '').trim()).filter(Boolean))]
+    if (toolMode === 'minimal') {
+      extraTools = extraTools.filter((name) => this.access.ctx.tools?.originOf?.(name) !== 'store')
+    } else if (toolMode === 'file') {
+      extraTools = []
+    }
 
     const llm = this.resolveLlmClient(job.agentId, runAccount, runInvoker)
     const executeScoped = <T>(fn: () => T): T => {
@@ -642,7 +694,7 @@ export class ChannelAgentRunner {
         let toolOutput: unknown = null
         try {
           toolOutput = await executeScoped(() => this.access.ctx.tools.invoke(tc.name, parsedArgs, job.abort.signal))
-          detail = truncateText(stringifyVal(toolOutput))
+          detail = serializeToolDetailBounded(toolOutput)
         } catch (err) {
           ok = false
           detail = truncateText(String(err))
@@ -780,10 +832,11 @@ export class ChannelAgentRunner {
       .run(...vals)
   }
 
-  listActivities(channelId: string, viewerAccountId = this.access.currentActorIds().accountId): ChannelAgentActivity[] {
-    const channel = this.access.requireChannelRow(channelId, viewerAccountId)
-    const isAdmin = this.access.canManageChannel(channel, viewerAccountId)
-    const out: ChannelAgentActivity[] = []
+  private projectBaseActivities(
+    channelId: string,
+    workspaceId?: string,
+  ): Array<Omit<ChannelAgentActivity, 'canCancel'>> {
+    const out: Array<Omit<ChannelAgentActivity, 'canCancel'>> = []
     for (const [key, state] of this.queues) {
       if (!key.startsWith(`${channelId}\0`)) continue
       const job = state.active ?? state.queue[0]
@@ -796,21 +849,29 @@ export class ChannelAgentRunner {
         agentName: meta.name,
         ...(meta.mascot ? { agentMascot: meta.mascot } : {}),
         agentOwnerId: job.agentOwnerId,
-        agentOwnerName: this.access.accountLabel(job.agentOwnerId),
+        agentOwnerName: this.access.accountLabel(job.agentOwnerId, workspaceId),
         invokerId: job.invokerId,
-        invokerName: this.access.accountLabel(job.invokerId),
+        invokerName: this.access.accountLabel(job.invokerId, workspaceId),
         originMessageId: job.originMessageId,
         status: state.active ? state.status : 'queued',
         queueCount: state.queue.length,
         stepLabel: state.active ? state.stepLabel : `排队中（${state.queue.length}）`,
-        canCancel:
-          viewerAccountId === 'local' ||
-          viewerAccountId === job.invokerId ||
-          viewerAccountId === job.agentOwnerId ||
-          isAdmin,
       })
     }
     return out
+  }
+
+  listActivities(channelId: string, viewerAccountId = this.access.currentActorIds().accountId): ChannelAgentActivity[] {
+    const channel = this.access.requireChannelRow(channelId, viewerAccountId)
+    const isAdmin = this.access.canManageChannel(channel, viewerAccountId)
+    return this.projectBaseActivities(channelId, channel.workspace_id).map((base) => ({
+      ...base,
+      canCancel:
+        viewerAccountId === 'local' ||
+        viewerAccountId === base.invokerId ||
+        viewerAccountId === base.agentOwnerId ||
+        isAdmin,
+    }))
   }
 
   getRunDetail(channelId: string, runId: string): ChannelRunDetail {
@@ -911,28 +972,7 @@ export class ChannelAgentRunner {
     const reachable = this.access.filterReachableRealAccounts(accounts)
     if (reachable.length === 0) return
 
-    const baseActivities: Array<Omit<ChannelAgentActivity, 'canCancel'>> = []
-    for (const [key, state] of this.queues) {
-      if (!key.startsWith(`${channelId}\0`)) continue
-      const job = state.active ?? state.queue[0]
-      if (!job) continue
-      const meta = this.access.agentMeta(job.agentId)
-      baseActivities.push({
-        runId: job.runId,
-        channelId,
-        agentId: job.agentId,
-        agentName: meta.name,
-        ...(meta.mascot ? { agentMascot: meta.mascot } : {}),
-        agentOwnerId: job.agentOwnerId,
-        agentOwnerName: this.access.accountLabel(job.agentOwnerId, workspaceId),
-        invokerId: job.invokerId,
-        invokerName: this.access.accountLabel(job.invokerId, workspaceId),
-        originMessageId: job.originMessageId,
-        status: state.active ? state.status : 'queued',
-        queueCount: state.queue.length,
-        stepLabel: state.active ? state.stepLabel : `排队中（${state.queue.length}）`,
-      })
-    }
+    const baseActivities = this.projectBaseActivities(channelId, workspaceId)
 
     if (baseActivities.length === 0) {
       this.access.broadcastToAccounts(reachable, workspaceId, 'channel/agent-status', { channelId, activities: [] })

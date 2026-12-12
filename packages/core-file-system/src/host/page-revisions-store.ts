@@ -1,49 +1,9 @@
 import fastDiff from 'fast-diff'
 import { unwrapSqliteHandle } from '@biu/host-storage/sqlite'
 import { diffLineStats } from './line-diff.ts'
+import { runInSqliteSyncTx } from './sqlite-tx.ts'
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
-
-let revSavepointSeq = 0
-function runRevSyncTx<T>(db: DatabaseSync, fn: () => T): T {
-  const raw = unwrapSqliteHandle(db)
-  let inTx = false
-  try {
-    inTx = Boolean((raw as unknown as { isTransaction?: boolean }).isTransaction)
-  } catch {
-    inTx = false
-  }
-  if (inTx) {
-    const sp = `biu_rev_${++revSavepointSeq}`
-    db.exec(`SAVEPOINT ${sp}`)
-    try {
-      const res = fn()
-      db.exec(`RELEASE SAVEPOINT ${sp}`)
-      return res
-    } catch (err) {
-      try {
-        db.exec(`ROLLBACK TO SAVEPOINT ${sp}`)
-        db.exec(`RELEASE SAVEPOINT ${sp}`)
-      } catch {
-        /* ignore */
-      }
-      throw err
-    }
-  }
-  db.exec('BEGIN IMMEDIATE')
-  try {
-    const res = fn()
-    db.exec('COMMIT')
-    return res
-  } catch (err) {
-    try {
-      db.exec('ROLLBACK')
-    } catch {
-      /* ignore */
-    }
-    throw err
-  }
-}
 
 export type PageRevisionOp = 'create' | 'content' | 'fields' | 'mixed' | 'restore'
 type PageRevisionActorKind = 'user' | 'agent'
@@ -441,7 +401,7 @@ export class PageRevisionStore {
     this.prepareDb(db)
     const recordId = input.recordId.trim()
     if (!recordId) return null
-    return runRevSyncTx(db, () => this.recordInTx(db, recordId, input))
+    return runInSqliteSyncTx(db, () => this.recordInTx(db, recordId, input))
   }
 
   private recordInTx(db: DatabaseSync, recordId: string, input: RecordPageRevisionInput): PageRevisionSummary | null {

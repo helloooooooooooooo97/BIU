@@ -234,6 +234,11 @@ export default function App() { return <div>旧</div> }
     data: { source: 'export default function App() { return <div>新</div> }', title: '旧名', deck: false },
   })
   assert.equal(clobbered.title, '刊头')
+  const replaced = await blocks.update!(`/pages::${pageId}::ab12cd34`, {
+    data: { source: 'export default function App() { return <div>新</div> }', title: '刊头' },
+    replace: true,
+  })
+  assert.equal(replaced.title, '刊头')
   const payload = JSON.parse(String(updated.data)) as { source?: string; deck?: boolean }
   assert.equal(payload.deck, undefined)
   assert.match(String(payload.source), /<div>新<\/div>/)

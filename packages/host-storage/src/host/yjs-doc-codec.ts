@@ -220,9 +220,7 @@ function preparePmDoc(rawDoc: EditorDoc): PmNode {
       return marks ? { type: 'text', text: rawNode.text, marks } : { type: 'text', text: rawNode.text }
     }
 
-    let nodeTypeName = rawNode.type
-    if (nodeTypeName === 'taskList') nodeTypeName = 'bulletList'
-    else if (nodeTypeName === 'taskItem') nodeTypeName = 'listItem'
+    const nodeTypeName = rawNode.type
 
     const pmType = editorSchema.nodes[nodeTypeName]
     if (!pmType) return null
@@ -271,11 +269,41 @@ function preparePmDoc(rawDoc: EditorDoc): PmNode {
     } else if (NON_EMPTY_BLOCK_CONTAINERS.has(nodeTypeName)) {
       content = wrapInlineRunsAsParagraphs(content).filter((c) => SCHEMA_BLOCK_TYPES.has(c.type))
       if (content.length === 0) content = [makeEmptyParagraph()]
-    } else if (nodeTypeName === 'listItem') {
+    } else if (nodeTypeName === 'listItem' || nodeTypeName === 'taskItem') {
+      if (nodeTypeName === 'taskItem' && attrs) {
+        attrs.checked = Boolean(attrs.checked)
+      }
       content = wrapInlineRunsAsParagraphs(content).filter((c) => SCHEMA_BLOCK_TYPES.has(c.type))
       if (content.length === 0 || content[0]!.type !== 'paragraph') {
         content = [makeEmptyParagraph(), ...content]
       }
+    } else if (nodeTypeName === 'taskList') {
+      const items: EditorNode[] = []
+      for (const child of wrapInlineRunsAsParagraphs(content)) {
+        if (child.type === 'taskItem') {
+          items.push(child)
+        } else if (child.type === 'listItem') {
+          items.push({
+            type: 'taskItem',
+            attrs: { blockId: normalizeNonEmptyId(child.attrs?.blockId) || allocId(), checked: Boolean(child.attrs?.checked) },
+            content: child.content && child.content.length > 0 ? child.content : [makeEmptyParagraph()],
+          })
+        } else if (SCHEMA_BLOCK_TYPES.has(child.type)) {
+          items.push({
+            type: 'taskItem',
+            attrs: { blockId: allocId(), checked: false },
+            content: child.type === 'paragraph' ? [child] : [makeEmptyParagraph(), child],
+          })
+        }
+      }
+      if (items.length === 0) {
+        items.push({
+          type: 'taskItem',
+          attrs: { blockId: allocId(), checked: false },
+          content: [makeEmptyParagraph()],
+        })
+      }
+      content = items
     } else if (nodeTypeName === 'bulletList' || nodeTypeName === 'orderedList') {
       const items: EditorNode[] = []
       for (const child of wrapInlineRunsAsParagraphs(content)) {
@@ -758,21 +786,6 @@ export function reconcileEditorDocIntoYDoc(
   return captureTransactionUpdate(ydoc, origin, () => {
     reconcileYXmlBlockChildren(ydoc, fragment, pmDoc, { mapping: new Map(), isOMark: new Map() })
   })
-}
-
-/**
- * Apply a block-level mutation result (`nextDoc`) into `ydoc` in a single atomic Yjs transaction.
- *
- * Reuses block-ID-aligned in-place reconciliation, guarantees parent containers
- * (`column`, `slideCell`, `listItem`, `tableCell`, `tableHeader`, `blockquote`, etc.) never become empty,
- * and validates every node against `editorSchema`.
- */
-export function applyBlockMutationToYDoc(
-  ydoc: Y.Doc,
-  nextDoc: EditorDoc,
-  origin = 'agent',
-): YDocMutationResult {
-  return reconcileEditorDocIntoYDoc(ydoc, nextDoc, origin)
 }
 
 /**

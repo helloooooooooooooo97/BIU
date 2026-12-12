@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, it } from 'vitest'
 import { openAndMigrateBiu } from '@biu/host-storage/migrate'
-import { buildFtsMatchQuery, queryPagesGroupPage, queryPagesListPage } from './sql-query.ts'
+import { queryPagesGroupPage, queryPagesListPage } from './sql-query.ts'
 import { PagesStore } from './store.ts'
 
 const temps: string[] = []
@@ -27,13 +27,6 @@ afterEach(() => {
 })
 
 describe('Phase 1 SQL pushdown correctness', () => {
-  it('buildFtsMatchQuery sanitizes operators, creates trigram queries for ASCII & CJK (>=3 chars), and defers <3 char tokens', () => {
-    assert.equal(buildFtsMatchQuery('table paste'), '"table" "paste"')
-    assert.equal(buildFtsMatchQuery('  多维表格  '), '"多维表格"')
-    assert.equal(buildFtsMatchQuery('粘贴'), null)
-    assert.equal(buildFtsMatchQuery('---***'), null)
-  })
-
   it('pushes down sort, pagination, trash, FTS5 search, tag_attr_index filter/sort, and SQL GROUP BY', async () => {
     const dir = makeTempDir()
     const db = openAndMigrateBiu(join(dir, 'biu.sqlite'), { foreignKeys: false })

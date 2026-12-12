@@ -152,7 +152,7 @@ describe('core-channels stress, SQL chunking, leak & observability hardening', (
 
       // Memory upload store stays bounded at 128 entries
       for (let i = 0; i < 140; i += 1) {
-        await service.saveUploadAsync(channelId, {
+        await service.saveUpload(channelId, {
           name: `file-${i}.txt`,
           mime: 'text/plain',
           data: new Uint8Array(64),

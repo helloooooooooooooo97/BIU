@@ -49,7 +49,7 @@ test('mcp_remove refuses built-in echo and exposes add/remove tools', async () =
     assert.equal(ctx.tools.names().includes(name), true, name)
   }
   await assert.rejects(() => ctx.tools.invoke('mcp_remove', { id: 'echo' }), /cannot remove built-in/)
-  assert.deepEqual(ctx.mcp.serverIds(), ['echo'])
+  assert.deepEqual(ctx.mcp.listServers().map((row) => row.id), ['echo'])
 })
 
 test('mcp_servers reports the built-in row as ready', async () => {
@@ -211,7 +211,7 @@ test('rename moves the config to the new key and frees the old one', async () =>
   ctx.mcp.draft()
   await ctx.mcp.patchConfig('new-server', { command: 'noop-command' })
   await ctx.mcp.rename('new-server', 'filesystem')
-  assert.deepEqual(ctx.mcp.serverIds(), ['echo', 'filesystem'])
+  assert.deepEqual(ctx.mcp.listServers().map((row) => row.id), ['echo', 'filesystem'])
   assert.equal(ctx.mcp.configOf('filesystem').command, 'noop-command')
   const onDisk = parseMcpConfig(JSON.parse(readFileSync(process.env.BIU_MCP_CONFIG!, 'utf8')) as unknown)
   assert.deepEqual(onDisk.map((c) => c.id), ['filesystem'])
@@ -310,5 +310,56 @@ test('McpService prunes idle connections and respects connection limits', async 
   } finally {
     if (prevIdle === undefined) delete process.env.BIU_MCP_IDLE_TIMEOUT_MS
     else process.env.BIU_MCP_IDLE_TIMEOUT_MS = prevIdle
+  }
+})
+
+test('patchConfig, collection update, and call propagate quota and permission errors instead of swallowing them', async () => {
+  const prevMax = process.env.BIU_MCP_MAX_TENANT_CONNECTIONS
+  process.env.BIU_MCP_MAX_TENANT_CONNECTIONS = '1'
+  try {
+    const ctx = await boot()
+    ctx.mcp.draft()
+    ctx.mcp.draft()
+    await ctx.mcp.patchConfig('new-server', { command: 'noop' })
+    await ctx.mcp.patchConfig('new-server-2', { command: 'noop' })
+
+    const map = (ctx.mcp as unknown as { defaultServers: Map<string, Record<string, unknown>> }).defaultServers
+    const state1 = map.get('new-server')!
+    state1.connection = {
+      id: 'new-server',
+      close: async () => {},
+      callTool: async () => ({ ok: true }),
+      serverInfo: () => ({ name: 'fake', version: '1.0' }),
+    }
+    state1.status = 'ready'
+    state1.inFlightCalls = 1
+
+    await assert.rejects(
+      () => ctx.mcp.patchConfig('new-server-2', { enabled: true }),
+      /mcp tenant connection limit reached/,
+    )
+
+    const { mcpCollection } = await import('./collection.ts')
+    const col = mcpCollection(ctx.mcp)
+    // Reset enabled to false so collection.update triggers setEnabled(true)
+    ;(map.get('new-server-2')!.config as { enabled: boolean }).enabled = false
+    await assert.rejects(
+      async () => col.update!('new-server-2', { enabled: true }),
+      /mcp tenant connection limit reached/,
+    )
+
+    // Lazy reconnect on idleDisconnected server inside call() propagates quota error instead of "(idle)"
+    const state2 = map.get('new-server-2')!
+    ;(state2.config as { enabled: boolean }).enabled = true
+    state2.idleDisconnected = true
+    state2.error = ''
+    state2.status = 'idle'
+    await assert.rejects(
+      () => ctx.mcp.call('new-server-2', 'any_tool', {}),
+      /mcp tenant connection limit reached/,
+    )
+  } finally {
+    if (prevMax === undefined) delete process.env.BIU_MCP_MAX_TENANT_CONNECTIONS
+    else process.env.BIU_MCP_MAX_TENANT_CONNECTIONS = prevMax
   }
 })

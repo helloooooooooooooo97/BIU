@@ -276,6 +276,124 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
     }
   }
 
+  function findCurrentRow(id: string): DbRecord | undefined {
+    const top = itemsRef.current.find((item) => item.id === id)
+    if (top) return top
+    if (treeKidsByParentRef?.current) {
+      for (const kids of Object.values(treeKidsByParentRef.current)) {
+        const child = kids.find((item) => item.id === id)
+        if (child) return child
+      }
+    }
+    return undefined
+  }
+
+  function latestRowFor(row: DbRecord): DbRecord {
+    return (
+      findCurrentRow(row.id) ??
+      (detailRowRef.current?.id === row.id ? detailRowRef.current : null) ??
+      row
+    )
+  }
+
+  function revertRecordOptimisticPatch(id: string, revertRow: DbRecord) {
+    if (dataPathRef.current !== dataPath) return
+    patchRecord(`${dataPath}/${id}`, revertRow, { groupBy: groupByRef.current })
+    mapListedRecords((item) => (item.id === id ? revertRow : item))
+    setDetailRow((prev) => (prev?.id === id ? revertRow : prev))
+  }
+
+  async function commitSingleRecordFieldPatch(
+    row: DbRecord,
+    beforeRow: DbRecord,
+    patch: Record<string, unknown>,
+    onBeforeProtectedDetail?: () => void,
+  ): Promise<DbRecord> {
+    const path = `${dataPath}/${row.id}`
+    return fieldWriteQueueRef.current!.enqueue(path, async () => {
+      try {
+        if (dataPathRef.current === dataPath) {
+          patchRecord(path, patch, { groupBy: groupByRef.current, invalidateReads: false })
+          mapListedRecords((item) => (item.id === row.id ? overlayListedRow(item, { ...item, ...patch }) : item))
+          setDetailRow((prev) => (prev?.id === row.id ? overlayListedRow(prev, { ...prev, ...patch }) : prev))
+        }
+        const staticUpdate = staticSourceRef?.current?.mutations?.update
+        let next: DbRecord | undefined
+        if (staticUpdate) {
+          const updated = await staticUpdate(beforeRow, patch)
+          next = updated ?? overlayListedRow(beforeRow, { ...beforeRow, ...patch })
+        } else {
+          const data = await readJson<{ value?: DbRecord }>('/api/db/update', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ path, content: patch }),
+          })
+          next = data.value
+        }
+        if (!next) throw new Error(fsT('mutation.saveNoRecord'))
+        if (dataPathRef.current === dataPath) {
+          const displayed = next.id === row.id ? next : overlayListedRow(row, { ...next, id: row.id })
+          const merge = (item: DbRecord) => (item.id === row.id ? overlayListedRow(item, displayed) : item)
+          const merged = overlayListedRow(findCurrentRow(row.id) ?? row, displayed)
+          const stillMatches = matchListFilterRecord(merged, queryFiltersRef.current, schemaRef.current, tagCatalogRef.current)
+          if (stillMatches) {
+            mapListedRecords(merge)
+          } else {
+            dropListedRecords([row.id], { keepHistory: true })
+          }
+          onBeforeProtectedDetail?.()
+          const protectedDisplay = applyPendingDetailPatches(displayed)
+          setDetailRow((prev) => (prev?.id === row.id ? overlayListedRow(prev, protectedDisplay) : prev))
+          patchRecord(path, displayed, { groupBy: groupByRef.current, publish: true })
+          announceListChange(stillMatches, path)
+          quietUntil.current = Date.now() + 800
+        } else {
+          invalidateCollection(dataPath)
+        }
+        return next
+      } catch (err) {
+        revertRecordOptimisticPatch(row.id, beforeRow)
+        throw err
+      }
+    })
+  }
+
+  async function writeRecordPatchesBatch(entries: Array<{ row: DbRecord; content: Record<string, unknown> }>) {
+    const prepared = entries
+      .filter((entry) => Object.keys(entry.content).length > 0)
+      .map(({ row, content }) => ({
+        row,
+        beforeRow: latestRowFor(row),
+        content,
+      }))
+    if (!prepared.length) return
+    const releases: Array<() => void> = []
+    try {
+      quietUntil.current = Date.now() + 800
+      for (const { row, content } of prepared) {
+        releases.push(pendingFieldTrackerRef.current!.track(row.id, content))
+        if (dataPathRef.current === dataPath) {
+          mapListedRecords((item) => (item.id === row.id ? overlayListedRow(item, { ...item, ...content }) : item))
+          setDetailRow((prev) => (prev?.id === row.id ? overlayListedRow(prev, { ...prev, ...content }) : prev))
+        }
+      }
+      await tableEditHistory.editBatch(
+        prepared.map(({ row, beforeRow, content }, index) => ({
+          key: `${dataPath}/${row.id}`,
+          patch: content,
+          read: async () => beforeRow,
+          write: (patch) => commitSingleRecordFieldPatch(row, beforeRow, patch, releases[index]),
+        })),
+      )
+    } catch (err) {
+      if (dataPathRef.current !== dataPath) return
+      quietUntil.current = 0
+      setError(String(err))
+    } finally {
+      for (const release of releases) release()
+    }
+  }
+
   async function writePatch(row: DbRecord, content: Record<string, unknown>) {
     const keys = Object.keys(content)
     let beforeRow: DbRecord | null = null
@@ -422,31 +540,9 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
             }
           }
         })
-        const field = schema?.fields[bodyKey]
-        if (field && field.type !== 'file') {
-          const stored = value && typeof value === 'object' ? JSON.stringify(value) : value
-          const merge = (item: DbRecord) => (item.id === row.id ? { ...item, [bodyKey]: stored } : item)
-          mapListedRecords(merge)
-          setDetailRow((prev) => (prev?.id === row.id ? merge(prev) : prev))
-        }
         return
       }
-      const findCurrentRow = (id: string) => {
-        const top = itemsRef.current.find((item) => item.id === id)
-        if (top) return top
-        if (treeKidsByParentRef?.current) {
-          for (const kids of Object.values(treeKidsByParentRef.current)) {
-            const child = kids.find((item) => item.id === id)
-            if (child) return child
-          }
-        }
-        return undefined
-      }
-      const path = `${dataPath}/${row.id}`
-      const initialRow =
-        findCurrentRow(row.id) ??
-        (detailRowRef.current?.id === row.id ? detailRowRef.current : null) ??
-        row
+      const initialRow = latestRowFor(row)
       beforeRow = initialRow
       const releasePending = pendingFieldTrackerRef.current!.track(row.id, content)
       if (dataPathRef.current === dataPath) {
@@ -454,65 +550,18 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
         setDetailRow((prev) => (prev?.id === row.id ? overlayListedRow(prev, { ...prev, ...content }) : prev))
       }
       try {
-        await fieldWriteQueueRef.current!.enqueue(path, async () => {
-          await tableEditHistory.edit(
-            path,
-            content,
-            async () => initialRow,
-            async (patch) => {
-              if (dataPathRef.current === dataPath) {
-                patchRecord(path, patch, { groupBy: groupByRef.current, invalidateReads: false })
-                mapListedRecords((item) => (item.id === row.id ? overlayListedRow(item, { ...item, ...patch }) : item))
-                setDetailRow((prev) => (prev?.id === row.id ? overlayListedRow(prev, { ...prev, ...patch }) : prev))
-              }
-              const staticUpdate = staticSourceRef?.current?.mutations?.update
-              let next: DbRecord | undefined
-              if (staticUpdate) {
-                const updated = await staticUpdate(initialRow, patch)
-                next = updated ?? overlayListedRow(initialRow, { ...initialRow, ...patch })
-              } else {
-                const data = await readJson<{ value?: DbRecord }>('/api/db/update', {
-                  method: 'POST',
-                  headers: { 'content-type': 'application/json' },
-                  body: JSON.stringify({ path, content: patch }),
-                })
-                next = data.value
-              }
-              if (!next) throw new Error(fsT('mutation.saveNoRecord'))
-              if (dataPathRef.current === dataPath) {
-                const displayed = next.id === row.id ? next : overlayListedRow(row, { ...next, id: row.id })
-                const merge = (item: DbRecord) => (item.id === row.id ? overlayListedRow(item, displayed) : item)
-                const merged = overlayListedRow(findCurrentRow(row.id) ?? row, displayed)
-                const stillMatches = matchListFilterRecord(merged, queryFiltersRef.current, schemaRef.current, tagCatalogRef.current)
-                if (stillMatches) {
-                  mapListedRecords(merge)
-                } else {
-                  dropListedRecords([row.id], { keepHistory: true })
-                }
-                releasePending()
-                const protectedDisplay = applyPendingDetailPatches(displayed)
-                setDetailRow((prev) => (prev?.id === row.id ? overlayListedRow(prev, protectedDisplay) : prev))
-                patchRecord(path, displayed, { groupBy: groupByRef.current, publish: true })
-                announceListChange(stillMatches, path)
-                quietUntil.current = Date.now() + 800
-              } else {
-                invalidateCollection(dataPath)
-              }
-              return next
-            },
-          )
-        })
+        await tableEditHistory.edit(
+          `${dataPath}/${row.id}`,
+          content,
+          async () => initialRow,
+          (patch) => commitSingleRecordFieldPatch(row, initialRow, patch, releasePending),
+        )
       } finally {
         releasePending()
       }
     } catch (err) {
       if (dataPathRef.current !== dataPath) return
-      if (beforeRow) {
-        const revert = beforeRow
-        patchRecord(`${dataPath}/${row.id}`, revert, { groupBy: groupByRef.current })
-        mapListedRecords((item) => (item.id === row.id ? revert : item))
-        setDetailRow((prev) => (prev?.id === row.id ? revert : prev))
-      }
+      if (beforeRow) revertRecordOptimisticPatch(row.id, beforeRow)
       quietUntil.current = 0
       const denied =
         (err instanceof HttpError && err.status === 403) ||
@@ -927,14 +976,77 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
     }
   }
 
+  async function applyServerBatchUpdates(
+    entries: Array<{ row: DbRecord; content: Record<string, unknown> }>,
+    payload: { ids?: string[]; fields?: Record<string, unknown>; updates?: Array<{ id: string; fields: Record<string, unknown> }> },
+  ) {
+    quietUntil.current = Date.now() + 800
+    const res = await readJson<{
+      ids?: string[]
+      failed?: Array<{ id: string; error: string }>
+    }>('/api/db/batch-update', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ path: dataPath, ...payload }),
+    })
+    const updatedSet = new Set(res.ids ?? [])
+    if (dataPathRef.current === dataPath && updatedSet.size > 0) {
+      const contentById = new Map(entries.map(({ row, content }) => [row.id, content]))
+      const droppedIds: string[] = []
+      mapListedRecords((item) => {
+        if (!updatedSet.has(item.id)) return item
+        const patch = contentById.get(item.id)
+        if (!patch) return item
+        const nextRow = overlayListedRow(item, { ...item, ...patch })
+        if (!matchListFilterRecord(nextRow, queryFiltersRef.current, schemaRef.current, tagCatalogRef.current)) {
+          droppedIds.push(item.id)
+        }
+        return nextRow
+      })
+      if (droppedIds.length > 0) dropListedRecords(droppedIds, { keepHistory: true })
+      for (const { row, content } of entries) {
+        if (!updatedSet.has(row.id)) continue
+        const path = `${dataPath}/${row.id}`
+        setDetailRow((prev) => (prev?.id === row.id ? overlayListedRow(prev, { ...prev, ...content }) : prev))
+        patchRecord(path, content, { groupBy: groupByRef.current, publish: true })
+      }
+      announceListChange(droppedIds.length === 0, dataPath)
+      quietUntil.current = Date.now() + 800
+    } else if (updatedSet.size > 0) {
+      invalidateCollection(dataPath)
+    }
+    if (res.failed?.length) {
+      setError(res.failed[0]!.error)
+      return false
+    }
+    return true
+  }
+
   async function executeBulkEdit(ids: string[], key: string, raw: string) {
     const field = schema?.fields[key]
     if (!field) return
     const idSet = new Set(ids)
     const rows = items.filter((row) => idSet.has(row.id))
+    if (!rows.length) return
     const parsed = parseFieldValue(field, raw)
     try {
-      for (const row of rows) await writePatch(row, { [key]: parsed })
+      const isFileBody = Boolean(bodyKey && key === bodyKey && field.type === 'file')
+      const canBatchServer =
+        rows.length > 1 && !isFileBody && !isDataOverview && !staticSourceRef?.current?.mutations?.update
+      if (canBatchServer) {
+        const entries = rows.map((row) => ({ row, content: { [key]: parsed } }))
+        const ok = await applyServerBatchUpdates(entries, {
+          ids: rows.map((row) => row.id),
+          fields: { [key]: parsed },
+        })
+        if (ok) setPickedIds([])
+        return
+      }
+      if (isFileBody) {
+        for (const row of rows) await writePatch(row, { [key]: parsed })
+      } else {
+        await writeRecordPatchesBatch(rows.map((row) => ({ row, content: { [key]: parsed } })))
+      }
       setPickedIds([])
     } catch (err) {
       setError(String(err))
@@ -945,13 +1057,24 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
     if (!addTags.length) return
     const idSet = new Set(ids)
     const rows = items.filter((row) => idSet.has(row.id))
+    if (!rows.length) return
+    const entries = rows.map((row) => {
+      const current = normalizeSchemaValue(row.tag)
+      const tags = [...current.tags]
+      for (const id of addTags) if (!tags.includes(id)) tags.push(id)
+      return { row, content: { tag: { tags, values: current.values } } }
+    })
     try {
-      for (const row of rows) {
-        const current = normalizeSchemaValue(row.tag)
-        const tags = [...current.tags]
-        for (const id of addTags) if (!tags.includes(id)) tags.push(id)
-        await writePatch(row, { tag: { tags, values: current.values } })
+      const canBatchServer =
+        entries.length > 1 && !isDataOverview && !staticSourceRef?.current?.mutations?.update
+      if (canBatchServer) {
+        const ok = await applyServerBatchUpdates(entries, {
+          updates: entries.map(({ row, content }) => ({ id: row.id, fields: content })),
+        })
+        if (ok) setPickedIds([])
+        return
       }
+      await writeRecordPatchesBatch(entries)
       setPickedIds([])
     } catch (err) {
       setError(String(err))
@@ -984,11 +1107,7 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
       const id = item.row.id
       let bucket = byRow.get(id)
       if (!bucket) {
-        const latest =
-          itemsRef.current.find((rec) => rec.id === id) ??
-          (detailRowRef.current?.id === id ? detailRowRef.current : null) ??
-          item.row
-        bucket = { row: latest, content: {} }
+        bucket = { row: latestRowFor(item.row), content: {} }
         byRow.set(id, bucket)
       }
       const flat = parseTagFlatColumnKey(item.key)
@@ -1002,76 +1121,7 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
       }
     }
 
-    const groupedEntries = Array.from(byRow.values()).filter((entry) => Object.keys(entry.content).length > 0)
-    if (!groupedEntries.length) return
-
-    const releases: Array<() => void> = []
-    try {
-      quietUntil.current = Date.now() + 800
-      for (const { row, content } of groupedEntries) {
-        releases.push(pendingFieldTrackerRef.current!.track(row.id, content))
-        if (dataPathRef.current === dataPath) {
-          setDetailRow((prev) => (prev?.id === row.id ? overlayListedRow(prev, { ...prev, ...content }) : prev))
-        }
-      }
-
-      await tableEditHistory.editBatch(
-        groupedEntries.map(({ row, content }) => {
-          const path = `${dataPath}/${row.id}`
-          const beforeRow = row
-          return {
-            key: path,
-            patch: content,
-            read: async () => itemsRef.current.find((item) => item.id === row.id) ?? beforeRow,
-            write: async (patch) => {
-              if (dataPathRef.current === dataPath) {
-                patchRecord(path, patch, { groupBy: groupByRef.current, invalidateReads: false })
-                setDetailRow((prev) => (prev?.id === row.id ? overlayListedRow(prev, { ...prev, ...patch }) : prev))
-              }
-              const staticUpdate = staticSourceRef?.current?.mutations?.update
-              let next: DbRecord | undefined
-              if (staticUpdate) {
-                const updated = await staticUpdate(beforeRow, patch)
-                next = updated ?? overlayListedRow(beforeRow, { ...beforeRow, ...patch })
-              } else {
-                const data = await readJson<{ value?: DbRecord }>('/api/db/update', {
-                  method: 'POST',
-                  headers: { 'content-type': 'application/json' },
-                  body: JSON.stringify({ path, content: patch }),
-                })
-                next = data.value
-              }
-              if (!next) throw new Error(fsT('mutation.saveNoRecord'))
-              if (dataPathRef.current === dataPath) {
-                const displayed = next.id === row.id ? next : overlayListedRow(row, { ...next, id: row.id })
-                const merge = (item: DbRecord) => (item.id === row.id ? overlayListedRow(item, displayed) : item)
-                const merged = overlayListedRow(itemsRef.current.find((item) => item.id === row.id) ?? row, displayed)
-                const stillMatches = matchListFilterRecord(merged, queryFiltersRef.current, schemaRef.current, tagCatalogRef.current)
-                if (stillMatches) {
-                  mapListedRecords(merge)
-                } else {
-                  dropListedRecords([row.id], { keepHistory: true })
-                }
-                const protectedDisplay = applyPendingDetailPatches(displayed)
-                setDetailRow((prev) => (prev?.id === row.id ? overlayListedRow(prev, protectedDisplay) : prev))
-                patchRecord(path, displayed, { groupBy: groupByRef.current, publish: true })
-                announceListChange(stillMatches, path)
-                quietUntil.current = Date.now() + 800
-              } else {
-                invalidateCollection(dataPath)
-              }
-              return next
-            },
-          }
-        }),
-      )
-    } catch (err) {
-      if (dataPathRef.current !== dataPath) return
-      quietUntil.current = 0
-      setError(String(err))
-    } finally {
-      for (const release of releases) release()
-    }
+    await writeRecordPatchesBatch(Array.from(byRow.values()))
   }
 
   async function resolveContentConflict(strategy: 'keep-local' | 'take-remote' | 'apply-merged') {

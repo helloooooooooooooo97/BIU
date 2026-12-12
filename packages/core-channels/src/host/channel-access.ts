@@ -7,6 +7,7 @@ import {
   type ActorRoomContext,
 } from '@biu/host-runtime/data-paths'
 import { getAccountPort, getHttpPort, getRealtimePort } from '@biu/host-runtime/ports'
+import type { SessionGoalStatus } from '@biu/types/session'
 import type { ChannelDbHandle } from './channel-db.ts'
 import {
   buildReadonlySessionContextSummary,
@@ -198,7 +199,7 @@ export class ChannelAccessHelper {
           require?: (id: string) => Promise<{
             title?: string
             project?: { name?: string; path?: string }
-            goal?: { objective?: string; status?: string }
+            goal?: { objective?: string; status?: SessionGoalStatus }
             events?: Array<{ type?: string; text?: string; content?: string }>
           }>
         }

@@ -82,36 +82,6 @@ export const WASH_TONES: readonly WashTone[] = [
   washTone('salmon', 'color.wash.salmon', 'var(--biu-color-wash-salmon)', 'var(--biu-color-wash-salmon-grad)'),
 ]
 
-export const TEXT_COLORS: ReadonlyArray<{ readonly label: string; readonly value: string }> = [
-  {
-    get label() {
-      return tEditor('color.ink.default')
-    },
-    value: '',
-  },
-  ...INK_TONES.map((item) => ({
-    get label() {
-      return item.label
-    },
-    value: item.value,
-  })),
-]
-
-export const HIGHLIGHT_COLORS: ReadonlyArray<{ readonly label: string; readonly value: string }> = [
-  {
-    get label() {
-      return tEditor('color.wash.none')
-    },
-    value: '',
-  },
-  ...WASH_TONES.map((item) => ({
-    get label() {
-      return item.label
-    },
-    value: item.value,
-  })),
-]
-
 export function readLastEditorColor(): LastEditorColor | null {
   if (typeof localStorage === 'undefined') return lastColorMemory
   try {

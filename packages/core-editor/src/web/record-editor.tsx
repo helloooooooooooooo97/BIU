@@ -24,7 +24,6 @@ import { matchesHotkey } from '@biu/biu-ui/hotkeys'
 import { RenderBoundary } from '@biu/biu-ui/render-boundary'
 import type { SourceEditorHandle } from './source-editor.tsx'
 const SourceEditor = lazy(() => import('./source-editor.tsx').then((m) => ({ default: m.SourceEditor })))
-import { restorePageScroll } from './editor-scroll-pin.ts'
 import { EditorContent, useEditor } from '@tiptap/react'
 import type { Editor } from '@tiptap/core'
 import { EditorState, Selection } from '@tiptap/pm/state'
@@ -147,7 +146,7 @@ function forwardEditorInternalDrop(editor: Editor | null, event: DragEvent<HTMLD
   const moved = Boolean(activeDrag.move) && !event.altKey
   if (handleColumnsDrop(editor.view, event.nativeEvent, activeDrag.slice, moved)) {
     event.preventDefault()
-    ;(editor.view as unknown as { dragging: unknown }).dragging = null
+    editor.view.dragging = null
   }
 }
 
@@ -438,7 +437,7 @@ export function resolveCollabAwarenessUser(
   clientId: number,
   record?: FsContentProps['record'],
 ): { name: string; color: string } {
-  const name = profile.name.trim() || profile.fallbackName?.trim() || '协作者'
+  const name = profile.name.trim() || profile.fallbackName?.trim() || tEditor('collab.collaboratorFallback')
   const role = resolveCollabRecordRole(record, profile)
   const colorSeed = profile.accountId?.trim() || name || `client:${clientId}`
   return {
@@ -1266,15 +1265,6 @@ function RecordEditorShell({
       () => undefined,
     )
   }
-
-  useLayoutEffect(() => {
-    restorePageScroll()
-    const id = requestAnimationFrame(() => {
-      restorePageScroll()
-      requestAnimationFrame(restorePageScroll)
-    })
-    return () => cancelAnimationFrame(id)
-  }, [source, present])
 
   const [inlineEditTarget, setInlineEditTarget] = useState<InlineEditTarget | null>(null)
   const [inlineEditDiffActive, setInlineEditDiffActive] = useState(false)

@@ -9,7 +9,8 @@ import type {
 } from '@biu/type-file-system'
 import { parseAppPath } from '@biu/web-session-view'
 import { stampRecordId } from '../catalog-views.ts'
-import { DATA_COLLECTION_PATH, DATA_MODULE } from './database-path.ts'
+import { tagFlatColumnKey } from '../shared/fields.ts'
+import { DATA_COLLECTION_PATH, DATA_MODULE, TRASH_COLLECTION_PATH } from './database-path.ts'
 import { BoundedMap } from './bounded-map.ts'
 import { upsertEntities } from './entity-store.ts'
 import { idbDeletePrefix, idbGet, idbPut } from './idb-cache.ts'
@@ -41,8 +42,10 @@ import {
   applyListedCrumbMutation,
   defaultViewId,
 } from './view-storage.ts'
-import { emitFsdbEvent } from './fsdb-events.ts'
+import { LISTED_MUTATION_EVENT, emitFsdbEvent } from './fsdb-events.ts'
 import type { TablePaintNode } from './windowed-table.tsx'
+
+export { LISTED_MUTATION_EVENT }
 
 export type StatResult = { schema?: CollectionSchema }
 
@@ -53,8 +56,6 @@ export function collectSheetColumns(pack?: CollectionSchemaPack | null) {
     .map((field) => tagFlatColumnKey(pack!.id, field.key))
   return [...COLLECT_SHEET_COLUMNS, ...flats]
 }
-
-import { tagFlatColumnKey } from '../shared/fields.ts'
 
 export const LIST_SEED_COLUMNS = [
   'title',
@@ -318,102 +319,6 @@ export function forgetBlockPages(collectionPath?: string) {
   }
 }
 
-/**
- * Sparse block-paged virtual row window for smooth 100k-row scrolling with bounded O(1) memory:
- * holds a bounded LRU set of page blocks and computes which blocks (including adjacent prefetch blocks)
- * are missing for any visible row range `[startIndex, endIndex]`.
- */
-export class SparseRowWindow {
-  readonly blockSize: number
-  readonly maxBlocks: number
-  private totalCount = 0
-  private blocks: BoundedMap<number, Array<DbRecord & { path?: string }>>
-
-  constructor(opts: { blockSize?: number; maxBlocks?: number } = {}) {
-    this.blockSize = Math.max(1, opts.blockSize ?? 100)
-    this.maxBlocks = Math.max(4, opts.maxBlocks ?? 32)
-    this.blocks = new BoundedMap<number, Array<DbRecord & { path?: string }>>(this.maxBlocks)
-  }
-
-  get total(): number {
-    return this.totalCount
-  }
-
-  get loadedBlockCount(): number {
-    return this.blocks.size
-  }
-
-  setTotal(total: number) {
-    this.totalCount = Math.max(0, total)
-  }
-
-  setBlock(blockIndex: number, rows: Array<DbRecord & { path?: string }>, total?: number) {
-    if (blockIndex < 0) return
-    if (total != null) this.totalCount = Math.max(0, total)
-    this.blocks.set(blockIndex, rows)
-  }
-
-  hasBlock(blockIndex: number): boolean {
-    return this.blocks.has(blockIndex)
-  }
-
-  getRow(virtualIndex: number): (DbRecord & { path?: string }) | undefined {
-    if (virtualIndex < 0 || virtualIndex >= this.totalCount) return undefined
-    const blockIndex = Math.floor(virtualIndex / this.blockSize)
-    const block = this.blocks.get(blockIndex)
-    if (!block) return undefined
-    return block[virtualIndex - blockIndex * this.blockSize]
-  }
-
-  /**
-   * Returns missing block indices needed to cover `[startIndex, endIndex]` plus `prefetchBlocks`
-   * adjacent blocks ahead/behind for 0ms seamless scroll transitions.
-   */
-  missingBlocksForRange(startIndex: number, endIndex: number, prefetchBlocks = 1): number[] {
-    if (this.totalCount <= 0) return []
-    const maxBlock = Math.max(0, Math.ceil(this.totalCount / this.blockSize) - 1)
-    const first = Math.max(0, Math.floor(Math.max(0, startIndex) / this.blockSize) - prefetchBlocks)
-    const last = Math.min(maxBlock, Math.floor(Math.max(0, endIndex) / this.blockSize) + prefetchBlocks)
-    const missing: number[] = []
-    for (let b = first; b <= last; b += 1) {
-      if (!this.blocks.has(b)) missing.push(b)
-    }
-    return missing
-  }
-
-  applyDelta(delta: FsdbRecordDelta): boolean {
-    let changed = false
-    for (const [blockIndex, rows] of [...this.blocks.entries()]) {
-      if (delta.op === 'update') {
-        let blockChanged = false
-        const next = rows.map((row) => {
-          if (String(row.id) !== delta.recordId) return row
-          if (!patchChangesRow(row, delta.patch)) return row
-          blockChanged = true
-          return { ...row, ...delta.patch }
-        })
-        if (blockChanged) {
-          this.blocks.set(blockIndex, next)
-          changed = true
-        }
-      } else if (delta.op === 'delete') {
-        const next = rows.filter((row) => String(row.id) !== delta.recordId)
-        if (next.length !== rows.length) {
-          this.blocks.set(blockIndex, next)
-          this.totalCount = Math.max(0, this.totalCount - (rows.length - next.length))
-          changed = true
-        }
-      }
-    }
-    return changed
-  }
-
-  clear() {
-    this.blocks.clear()
-    this.totalCount = 0
-  }
-}
-
 export function listCacheKey(path: string, viewId?: string | null) {
   return `${path}\0${viewId ?? ''}`
 }
@@ -523,6 +428,28 @@ function patchChangesRow(row: DbRecord, patch: Record<string, unknown>): boolean
   return false
 }
 
+function applyDeltaToRows<T extends DbRecord>(
+  rows: T[],
+  delta: FsdbRecordDelta,
+): { rows: T[]; changed: boolean; removedCount: number } {
+  if (delta.op === 'update') {
+    let changed = false
+    const next = rows.map((row) => {
+      if (String(row.id) !== delta.recordId) return row
+      if (!patchChangesRow(row, delta.patch)) return row
+      changed = true
+      return { ...row, ...delta.patch }
+    })
+    return { rows: changed ? next : rows, changed, removedCount: 0 }
+  }
+  if (delta.op === 'delete') {
+    const next = rows.filter((row) => String(row.id) !== delta.recordId)
+    const removedCount = rows.length - next.length
+    return { rows: removedCount > 0 ? next : rows, changed: removedCount > 0, removedCount }
+  }
+  return { rows, changed: false, removedCount: 0 }
+}
+
 /**
  * 收到服务端 SSE 增量补丁时，直接原地更新内存与 IndexedDB 列表快照，避免整表缓存被粗暴清空。
  * 若某个缓存快照按改动字段分组（如改了 status 而该视图按 status 分组），则精准失效该单条视图缓存。
@@ -532,61 +459,28 @@ export function applyDeltaToListCache(delta: FsdbRecordDelta): boolean {
   let touched = false
   for (const [key, snap] of [...listCache.entries()]) {
     if (key !== delta.collection && !key.startsWith(prefix)) continue
-    if (delta.op === 'update') {
-      if (snap.groupBy && delta.patch && Object.prototype.hasOwnProperty.call(delta.patch, snap.groupBy)) {
-        listCache.delete(key)
-        idbDeletePrefix('list', key)
-        touched = true
-        continue
-      }
-      let snapChanged = false
-      const nextItems = snap.items.map((row) => {
-        if (String(row.id) !== delta.recordId) return row
-        if (!patchChangesRow(row, delta.patch)) return row
-        snapChanged = true
-        return { ...row, ...delta.patch }
-      })
+    if (delta.op === 'update' && snap.groupBy && delta.patch && Object.prototype.hasOwnProperty.call(delta.patch, snap.groupBy)) {
+      listCache.delete(key)
+      idbDeletePrefix('list', key)
+      touched = true
+      continue
+    }
+    if (delta.op === 'update' || delta.op === 'delete') {
+      const itemsRes = applyDeltaToRows(snap.items, delta)
+      let snapChanged = itemsRes.changed
       let nextBuckets = snap.groupBuckets
       if (snap.groupBuckets?.length) {
         let bucketsChanged = false
         nextBuckets = snap.groupBuckets.map((bucket) => {
-          let rowChanged = false
-          const rows = bucket.rows.map((row) => {
-            if (String(row.id) !== delta.recordId) return row
-            if (!patchChangesRow(row, delta.patch)) return row
-            rowChanged = true
-            return { ...row, ...delta.patch }
-          })
-          if (!rowChanged) return bucket
-          bucketsChanged = true
-          return { ...bucket, rows }
-        })
-        if (bucketsChanged) snapChanged = true
-      }
-      if (snapChanged) {
-        const nextSnap: ListCacheSnap = { ...snap, items: nextItems, ...(nextBuckets ? { groupBuckets: nextBuckets } : {}) }
-        listCache.set(key, nextSnap)
-        idbPut('list', key, compactSnapForIdb(nextSnap))
-        touched = true
-      }
-    } else if (delta.op === 'delete') {
-      let snapChanged = false
-      const nextItems = snap.items.filter((row) => {
-        const match = String(row.id) === delta.recordId
-        if (match) snapChanged = true
-        return !match
-      })
-      let nextBuckets = snap.groupBuckets
-      if (snap.groupBuckets?.length) {
-        let bucketsChanged = false
-        nextBuckets = snap.groupBuckets.map((bucket) => {
-          const rows = bucket.rows.filter((row) => String(row.id) !== delta.recordId)
-          if (rows.length === bucket.rows.length) return bucket
+          const bucketRes = applyDeltaToRows(bucket.rows, delta)
+          if (!bucketRes.changed) return bucket
           bucketsChanged = true
           return {
             ...bucket,
-            rows,
-            ...(bucket.total != null ? { total: Math.max(0, bucket.total - (bucket.rows.length - rows.length)) } : {}),
+            rows: bucketRes.rows,
+            ...(delta.op === 'delete' && bucket.total != null
+              ? { total: Math.max(0, bucket.total - bucketRes.removedCount) }
+              : {}),
           }
         })
         if (bucketsChanged) snapChanged = true
@@ -594,8 +488,8 @@ export function applyDeltaToListCache(delta: FsdbRecordDelta): boolean {
       if (snapChanged) {
         const nextSnap: ListCacheSnap = {
           ...snap,
-          items: nextItems,
-          total: Math.max(0, snap.total - 1),
+          items: itemsRes.rows,
+          ...(delta.op === 'delete' ? { total: Math.max(0, snap.total - 1) } : {}),
           ...(nextBuckets ? { groupBuckets: nextBuckets } : {}),
         }
         listCache.set(key, nextSnap)
@@ -607,32 +501,18 @@ export function applyDeltaToListCache(delta: FsdbRecordDelta): boolean {
   // Also patch cached sparse block pages in place so prefetched pages stay fresh
   for (const [key, entry] of [...blockPageCache.entries()]) {
     if (entry.collection !== delta.collection) continue
-    if (delta.op === 'update') {
-      let blockChanged = false
-      const nextItems = entry.items.map((row) => {
-        if (String(row.id) !== delta.recordId) return row
-        if (!patchChangesRow(row, delta.patch)) return row
-        blockChanged = true
-        return { ...row, ...delta.patch }
-      })
-      if (blockChanged) {
-        blockPageCache.set(key, { ...entry, items: nextItems }, { noUpdateTTL: true })
-        touched = true
-      }
-    } else if (delta.op === 'delete') {
-      const nextItems = entry.items.filter((row) => String(row.id) !== delta.recordId)
-      if (nextItems.length !== entry.items.length) {
-        blockPageCache.set(
-          key,
-          {
-            ...entry,
-            items: nextItems,
-            total: Math.max(0, entry.total - (entry.items.length - nextItems.length)),
-          },
-          { noUpdateTTL: true },
-        )
-        touched = true
-      }
+    const blockRes = applyDeltaToRows(entry.items, delta)
+    if (blockRes.changed) {
+      blockPageCache.set(
+        key,
+        {
+          ...entry,
+          items: blockRes.rows,
+          ...(delta.op === 'delete' ? { total: Math.max(0, entry.total - blockRes.removedCount) } : {}),
+        },
+        { noUpdateTTL: true },
+      )
+      touched = true
     }
   }
   forgetDerivedOverviewCache(delta.collection)
@@ -734,11 +614,6 @@ export function remapGroupedRecords(
   for (const row of relocated) buckets = placeCreatedRow(buckets, row, groupBy, schema, packs)
   return buckets
 }
-
-import { LISTED_MUTATION_EVENT } from './fsdb-events.ts'
-import { TRASH_COLLECTION_PATH } from './database-path.ts'
-
-export { LISTED_MUTATION_EVENT }
 
 export type ListedMutation =
   | { path: string; op: 'patch'; row: DbRecord; groupBy?: string }

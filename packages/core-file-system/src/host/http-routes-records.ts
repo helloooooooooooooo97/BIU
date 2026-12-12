@@ -18,13 +18,12 @@ import {
 import { searchPublicBannerPhotos } from './banner-search.ts'
 import { asDeleteQuery, parseListColumnsParam, parseSortsParam } from './schema-coerce.ts'
 import { DATABASE_TOOL_NAMES } from './agent-tools.ts'
-import { isEditorContentSpec } from './db-query-helpers.ts'
+import { isEditorContentSpec, splitPath } from './db-query-helpers.ts'
 import {
   databaseHttpFailure,
   extractOriginClientId,
   runWithOriginClientId,
   sendDatabaseRoute,
-  splitPath,
   type DatabaseHttpRouteContext,
 } from './http-routes-shared.ts'
 
@@ -86,37 +85,33 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
       let resolvedWorkspaceId = currentRequestWorkspaceId()
       let savedAccountPrefs: Record<string, unknown> | null = null
       if (actorId) {
-        try {
-          const account = getAccountService(ctx)
-          const workspaceId =
-            resolvedWorkspaceId || (policy.allowImplicitActiveWorkspace ? account?.store?.activeWorkspaceId() : '') || ''
-          resolvedWorkspaceId = workspaceId
-          if (workspaceId && account?.store?.saveWorkspacePrefs) {
-            const saved = account.store.saveWorkspacePrefs(
-              actorId,
-              {
-                ...(body.theme === 'dark' || body.theme === 'light' ? { theme: body.theme } : {}),
-                ...(typeof body.accent === 'string' ? { accent: body.accent } : {}),
-                ...(body.pagePrefs !== undefined ? { pagePrefs: body.pagePrefs } : {}),
-                ...(body.starredViews !== undefined ? { starredViews: body.starredViews } : {}),
-                ...(body.starredRecords !== undefined ? { starredRecords: body.starredRecords } : {}),
-                ...(body.pinnedAgents !== undefined ? { pinnedAgents: body.pinnedAgents } : {}),
-                ...(body.viewOrder !== undefined ? { viewOrder: body.viewOrder } : {}),
-              },
-              workspaceId,
-            )
-            savedAccountPrefs = {
-              starredViews: saved.starredViews,
-              starredRecords: saved.starredRecords,
-              pinnedAgents: saved.pinnedAgents,
-              ...(saved.viewOrder ? { viewOrder: saved.viewOrder } : {}),
-              ...(saved.theme ? { theme: saved.theme } : {}),
-              ...(saved.accent ? { accent: saved.accent } : {}),
-              ...(saved.pagePrefs ? { pagePrefs: saved.pagePrefs } : {}),
-            }
+        const account = getAccountService(ctx)
+        const workspaceId =
+          resolvedWorkspaceId || (policy.allowImplicitActiveWorkspace ? account?.store?.activeWorkspaceId() : '') || ''
+        resolvedWorkspaceId = workspaceId
+        if (workspaceId && account?.store?.saveWorkspacePrefs) {
+          const saved = account.store.saveWorkspacePrefs(
+            actorId,
+            {
+              ...(body.theme === 'dark' || body.theme === 'light' ? { theme: body.theme } : {}),
+              ...(typeof body.accent === 'string' ? { accent: body.accent } : {}),
+              ...(body.pagePrefs !== undefined ? { pagePrefs: body.pagePrefs } : {}),
+              ...(body.starredViews !== undefined ? { starredViews: body.starredViews } : {}),
+              ...(body.starredRecords !== undefined ? { starredRecords: body.starredRecords } : {}),
+              ...(body.pinnedAgents !== undefined ? { pinnedAgents: body.pinnedAgents } : {}),
+              ...(body.viewOrder !== undefined ? { viewOrder: body.viewOrder } : {}),
+            },
+            workspaceId,
+          )
+          savedAccountPrefs = {
+            starredViews: saved.starredViews,
+            starredRecords: saved.starredRecords,
+            pinnedAgents: saved.pinnedAgents,
+            ...(saved.viewOrder ? { viewOrder: saved.viewOrder } : {}),
+            ...(saved.theme ? { theme: saved.theme } : {}),
+            ...(saved.accent ? { accent: saved.accent } : {}),
+            ...(saved.pagePrefs ? { pagePrefs: saved.pagePrefs } : {}),
           }
-        } catch {
-          /* ignore */
         }
       }
       if (policy.hostMode === 'cloud' && (!actorId || !resolvedWorkspaceId)) {
@@ -143,7 +138,8 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
           : {}),
       })
     } catch (error) {
-      route.send(400, { error: String(error) })
+      const failure = databaseHttpFailure(error)
+      route.send(failure.status, failure.body)
     }
   })
 
@@ -408,7 +404,8 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
       }
       route.send(200, { ok: db.tags.forgetBannerGallery(id) })
     } catch (error) {
-      route.send(400, { error: String(error) })
+      const failure = databaseHttpFailure(error)
+      route.send(failure.status, failure.body)
     }
   })
 
@@ -493,7 +490,8 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
           })
           return
         }
-        route.send(400, { error: String(error) })
+        const failure = databaseHttpFailure(error)
+        route.send(failure.status, failure.body)
       }
     })
   })
@@ -573,7 +571,8 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
           })
           return
         }
-        route.send(400, { error: String(error) })
+        const failure = databaseHttpFailure(error)
+        route.send(failure.status, failure.body)
       }
     })
   })
@@ -588,7 +587,8 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
         }
         route.send(200, await db.update(String(parsed.data.path ?? ''), parsed.data.content))
       } catch (error) {
-        route.send(400, { error: String(error) })
+        const failure = databaseHttpFailure(error)
+        route.send(failure.status, failure.body)
       }
     })
   })
@@ -643,7 +643,8 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
           }),
         )
       } catch (error) {
-        route.send(400, { error: String(error) })
+        const failure = databaseHttpFailure(error)
+        route.send(failure.status, failure.body)
       }
     })
   })
@@ -664,7 +665,8 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
         })
         route.send(200, created)
       } catch (error) {
-        route.send(400, { error: String(error) })
+        const failure = databaseHttpFailure(error)
+        route.send(failure.status, failure.body)
       }
     })
   })
@@ -687,8 +689,8 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
         })
         route.send(200, duplicated)
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-        route.send(message.includes('permission denied') ? 403 : 400, { error: message })
+        const failure = databaseHttpFailure(error)
+        route.send(failure.status, failure.body)
       }
     })
   })
@@ -703,7 +705,8 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
         }
         route.send(200, await db.remove(String(parsed.data.path ?? ''), asDeleteQuery(parsed.data as Record<string, unknown>)))
       } catch (error) {
-        route.send(400, { error: String(error) })
+        const failure = databaseHttpFailure(error)
+        route.send(failure.status, failure.body)
       }
     })
   })
@@ -718,7 +721,8 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
         }
         route.send(200, await db.restore(String(parsed.data.path ?? ''), asDeleteQuery(parsed.data as Record<string, unknown>)))
       } catch (error) {
-        route.send(400, { error: String(error) })
+        const failure = databaseHttpFailure(error)
+        route.send(failure.status, failure.body)
       }
     })
   })
@@ -733,7 +737,8 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
         const body = (await route.json()) as { path?: string; tagId?: string; values?: unknown }
         route.send(200, await db.patchTagSandbox(String(body?.path ?? ''), String(body?.tagId ?? ''), body?.values))
       } catch (error) {
-        route.send(400, { error: String(error) })
+        const failure = databaseHttpFailure(error)
+        route.send(failure.status, failure.body)
       }
     })
   })
@@ -761,7 +766,8 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error)
           ctx.logger('database').warn(`action ${action || '(none)'} ${path || '(none)'}: ${message}`)
-          route.send(400, { error: String(error) })
+          const failure = databaseHttpFailure(error)
+          route.send(failure.status, failure.body)
         }
       }),
     )

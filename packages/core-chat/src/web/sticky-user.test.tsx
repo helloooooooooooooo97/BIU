@@ -78,10 +78,14 @@ describe('sticky user message markers', () => {
     const liveBar = document.querySelector('.is-live [data-testid="user-turn-bar"]')
     expect(liveBar?.className).toMatch(/bg-\(--biu-color-bg-subtle\)/)
     expect(liveBar?.className).not.toMatch(/(?<!min-)h-\[30px\]/)
-    expect(userRows[0]?.getAttribute('data-biu-kind')).toBe('message')
-    expect(userRows[0]?.getAttribute('data-biu-id')).toBe('u-1')
-    expect(document.querySelector('[data-testid="user-bubble"]')?.getAttribute('data-biu-kind')).toBe('message')
-    expect(replyRows[0]?.getAttribute('data-biu-kind')).toBe('reply')
+    expect(userRows[0]?.getAttribute('data-biu-kind')).toBeNull()
+    expect(userRows[0]?.querySelectorAll('[data-biu-kind="message"]')).toHaveLength(1)
+    expect(userRows[0]?.querySelector('.chat-user-card')?.getAttribute('data-biu-kind')).toBe('message')
+    expect(userRows[0]?.querySelector('.chat-user-card')?.getAttribute('data-biu-id')).toBe('u-1')
+    expect(document.querySelector('[data-testid="user-bubble"]')?.getAttribute('data-biu-kind')).toBeNull()
+    expect(replyRows[0]?.getAttribute('data-biu-kind')).toBeNull()
+    expect(replyRows[0]?.querySelectorAll('[data-biu-kind="reply"]')).toHaveLength(1)
+    expect(replyRows[0]?.querySelector('.chat-reply-block')?.getAttribute('data-biu-kind')).toBe('reply')
   })
 
   it('keeps user sticky markers after re-render (scroll-back safe)', () => {

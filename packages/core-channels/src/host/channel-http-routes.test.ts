@@ -71,7 +71,7 @@ test('GET /api/channels/:id/uploads/:fileId delivers ETag/304, Range 206/416, CO
     'utf8',
   )
   const fakeService = {
-    readUploadAsync: async (channelId: string, fileId: string) => {
+    readUpload: async (channelId: string, fileId: string) => {
       if (channelId === 'ch-1' && fileId === 'f-svg.svg') {
         return { name: 'diagram.svg', mime: 'image/svg+xml', data: svgBody }
       }

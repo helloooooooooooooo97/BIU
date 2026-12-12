@@ -463,14 +463,42 @@ export function sessionDisplayTitle(record: {
   return record.id.slice(0, 8)
 }
 
+/**
+ * 可选的按工作区下推过滤条件（向后兼容：不传参数时返回全量摘要）。
+ */
+export interface SessionSummaryFilter {
+  workspaceId?: string
+  /** 为 true 时额外包含未被任何工作区认领的旧会话（仅本机 home 非 strict 模式）。 */
+  includeUnclaimed?: boolean
+}
+
+export interface SessionEventsDelta {
+  meta: Omit<SessionRecord, 'events'>
+  events: SessionEvent[]
+  totalEvents: number
+  latestSeq: number
+}
+
 export interface SessionStore {
   load(id: string): Promise<SessionRecord | undefined>
+  loadMany?(ids: string[]): Promise<Map<string, SessionRecord>>
+  findHealCandidateIds?(): Promise<string[] | undefined>
   save(record: SessionRecord): Promise<void>
   list(): Promise<string[]>
-  listSummaries(): Promise<SessionSummary[]>
+  listSummaries(filter?: SessionSummaryFilter): Promise<SessionSummary[]>
   /** 可选：按 id 只读摘要，不碰事件日志。取创建人名/形象时优先走它。 */
   peekSummary?(id: string): SessionSummary | undefined
   /** 可选：按 (sessionId, seq) 精确读取单条事件，避免加载整条会话全部历史。 */
   loadEvent?(id: string, seq: number): Promise<SessionEvent | undefined>
+  /** 可选：按 (sessionId, sinceSeq) 增量读取事件切片与轻量元信息。 */
+  loadEventsAfter?(sessionId: string, sinceSeq: number): Promise<SessionEventsDelta | undefined>
+  /** 可选：仅原地更新 mascot 元数据列，不重写事件日志。 */
+  patchMascot?(
+    id: string,
+    mascot: SessionMascot,
+    workspaceId?: string | SessionSummaryFilter,
+  ): Promise<boolean> | boolean
+  /** 可选：注入空间摘要过滤解析器。 */
+  setWorkspaceFilterResolver?(resolver: (() => SessionSummaryFilter | undefined) | null): void
   delete(id: string): Promise<boolean>
 }

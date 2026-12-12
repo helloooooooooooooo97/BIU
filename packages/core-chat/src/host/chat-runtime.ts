@@ -16,7 +16,7 @@ import {
   type ChatProvider,
   type ContextWindow,
   type ModelModeValues,
-} from './model-catalog.ts'
+} from '../shared/model-catalog.ts'
 import {
   allEndpoints,
   allModels,

@@ -16,11 +16,9 @@ import {
   type EditorNode,
 } from '@biu/type-file-system/editor-doc'
 import { createPageBlockId, isPageBlockId } from '../page-block-fence.ts'
-import { withCodeFenceId } from './code-md.ts'
 
 const assignKey = new PluginKey('page-block-ids-all')
 const STAMP_LINE = / <!-- biu:([a-z0-9]{6,32}) -->/gi
-const STAMP_TEST = / <!-- biu:([a-z0-9]{6,32}) -->/i
 const BLOCK_TYPES = new Set<string>(ADDRESSABLE_BLOCK_TYPES)
 
 function isAddressablePmNode(node: PmNode): boolean {
@@ -81,34 +79,6 @@ function isNodeBlockIdDirty(node: PmNode, idCounts: ReadonlyMap<string, number>)
   if (!id) return true
   if ((idCounts.get(id) ?? 0) > 1) return true
   return isEditorBlockIdDesynced(node)
-}
-
-export function listDocBlocks(doc: PmNode) {
-  const out: { id: string; kind: string; label: string; pos: number; parentId?: string }[] = []
-  const stack: Array<{ end: number; id: string }> = []
-  doc.descendants((node, pos) => {
-    while (stack.length > 0 && pos >= stack[stack.length - 1]!.end) {
-      stack.pop()
-    }
-    const id = nodeBlockId(node)
-    if (id && isAddressablePmNode(node)) {
-      const parentId = stack.length > 0 ? stack[stack.length - 1]!.id : undefined
-      const label = node.textContent.replace(/\s+/g, ' ').trim() || kindLabel(node.type.name)
-      out.push({
-        id,
-        kind: node.type.name,
-        label,
-        pos,
-        ...(parentId ? { parentId } : {}),
-      })
-      if (!node.isTextblock && !node.isLeaf) {
-        stack.push({ end: pos + node.nodeSize, id })
-      }
-    }
-    if (node.isTextblock || node.isLeaf) return false
-    return true
-  })
-  return out
 }
 
 type BlockIdPluginState = {
@@ -649,26 +619,6 @@ export function stripBlockIdStamps(raw: string) {
   return { text: out.join('\n'), ids }
 }
 
-function serializeChild(editor: Editor, node: PmNode) {
-  const manager = editor.storage.markdown?.manager as { serialize?: (json: unknown) => string } | undefined
-  const json = { type: 'doc', content: [node.toJSON()] }
-  const chunk = manager?.serialize?.(json)
-  return String(chunk ?? '').trimEnd()
-}
-
-function stampChunk(chunk: string, id: string) {
-  if (!chunk) return chunk
-  if (/^:{3,}(?:editorBlock|pageBlock)\b/.test(chunk) && /\bid=/.test(chunk.slice(0, 160))) return chunk
-  const nl = chunk.indexOf('\n')
-  const first = nl < 0 ? chunk : chunk.slice(0, nl)
-  const rest = nl < 0 ? '' : chunk.slice(nl)
-  const codeHead = withCodeFenceId(first, id)
-  if (codeHead) return `${codeHead}${rest}`
-  if (STAMP_TEST.test(first)) return chunk
-  return `${first} <!-- biu:${id} -->${rest}`
-}
-
-const chunkCache = new WeakMap<PmNode, string>()
 const docNodeJsonCache = new WeakMap<PmNode, EditorNode>()
 const editorNodeSigCache = new WeakMap<EditorNode, string>()
 
@@ -736,42 +686,6 @@ export function editorDocSignatureIncremental(doc: EditorDoc): string {
     parts[i] = sig
   }
   return parts.join('\0')
-}
-
-export function cachedBlockChunks<T extends object>(
-  nodes: readonly T[],
-  cache: WeakMap<T, string>,
-  serialize: (node: T) => string,
-  shouldCache?: (node: T) => boolean,
-) {
-  let fresh = 0
-  const parts: string[] = []
-  for (const node of nodes) {
-    const cacheable = shouldCache ? shouldCache(node) : true
-    let chunk = cacheable ? cache.get(node) : undefined
-    if (chunk == null) {
-      chunk = serialize(node)
-      if (cacheable) cache.set(node, chunk)
-      fresh += 1
-    }
-    parts.push(chunk)
-  }
-  return { markdown: parts.join('\n\n'), fresh }
-}
-
-export function markdownWithBlockIds(editor: Editor) {
-  const nodes: PmNode[] = []
-  editor.state.doc.forEach((node) => nodes.push(node))
-  return cachedBlockChunks(
-    nodes,
-    chunkCache,
-    (node) => {
-      const id = nodeBlockId(node) || createPageBlockId()
-      return stampChunk(serializeChild(editor, node), id)
-    },
-    // Avoid caching editorBlock nodes without an explicit plugin attr because the plugin registry may hydrate later.
-    (node) => !(node.type.name === 'editorBlock' && !String(node.attrs?.plugin ?? '').trim()),
-  ).markdown
 }
 
 export const pageBlockIds = Extension.create({

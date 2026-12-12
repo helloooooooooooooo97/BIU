@@ -7,7 +7,6 @@ import {
   pageBlockData,
   pageBlockRecordId,
   parsePageBlockRecordId,
-  patchPageBlockMarkdown,
   uniquifyPageBlockMarkdown,
   defaultPageBlockTitle,
 } from './page-block-fence.ts'
@@ -36,33 +35,6 @@ test('listPageBlockFences reads id kind plugin and body', () => {
   assert.equal(first.deck, true)
   assert.equal(fences[1]?.id, 'ef90ab12')
   assert.equal(second.file, 'assets/board.json')
-})
-
-test('patchPageBlockMarkdown merges attrs of one id and leaves the rest', () => {
-  const next = patchPageBlockMarkdown(doc, 'ab12cd34', { data: { source: '<div>新</div>', deck: false } })
-  assert.match(next, /id=ab12cd34/)
-  assert.doesNotMatch(next, /\bdeck=/)
-  assert.match(next, /<div>新<\/div>/)
-  assert.match(next, /id=ef90ab12/)
-  assert.match(next, /assets\/board.json/)
-  assert.match(next, /前言/)
-})
-
-test('patchPageBlockMarkdown can replace data and change plugin', () => {
-  const next = patchPageBlockMarkdown(doc, 'ef90ab12', {
-    plugin: 'page-excalidraw',
-    replace: true,
-    data: { file: 'assets/other.json' },
-  })
-  assert.match(next, /id=ef90ab12/)
-  assert.match(next, /"file": "assets\/other.json"/)
-  assert.doesNotMatch(next, /board.json/)
-})
-
-test('patchPageBlockMarkdown rejects missing or duplicate ids', () => {
-  assert.throws(() => patchPageBlockMarkdown(doc, 'nope', { data: {} }), /unknown editorBlock/)
-  const dup = `:::editorBlock {kind=html id=ab12cd34}\na\n:::\n\n:::editorBlock {kind=html id=ab12cd34}\nb\n:::\n`
-  assert.throws(() => patchPageBlockMarkdown(dup, 'ab12cd34', { data: { html: 'x' } }), /not unique/)
 })
 
 test('html fence with inline styles still yields the poster html', () => {

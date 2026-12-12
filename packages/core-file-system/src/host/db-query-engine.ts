@@ -58,6 +58,7 @@ import {
   listedColumnKeys,
   matchListFilter,
   matchQuery,
+  partitionCollectionRowsByTrash,
   pickListedFields,
   schemaFor,
   schemaWithTagPack,
@@ -106,14 +107,14 @@ export type DatabaseQueryHost = {
   actorHost: () => ActorOverlayHost
 }
 
-export type PreviewStatusHost = {
+type PreviewStatusHost = {
   collection: (pathOrId: string) => CollectionSpec | undefined
   tags: Pick<TagStore, 'isDeleted'>
   access: Pick<DatabaseAccessPolicy, 'workspaceMembership'>
   authorization: () => AuthorizationService | undefined
 }
 
-export async function computePreviewStatus(
+async function computePreviewStatus(
   host: PreviewStatusHost,
   path: string,
 ): Promise<{
@@ -320,24 +321,13 @@ export class DatabaseQueryEngine {
     const rows = await spec.list(query)
     const idSet = query.ids?.length ? new Set(query.ids) : null
     const listed = idSet ? rows.filter((row) => idSet.has(row.id)) : rows
-    const hidden = this.host.tags.deletedIds(spec.path)
-    const builtinPlugin = (row: Record<string, unknown>) => isBuiltinPluginRow(spec.path, row)
-    const actorAccountId = currentAccountId()
-    const collab = this.host.collabStore()
-    const actorWorkspaceId = currentRequestWorkspaceId() || String(collab?.activeWorkspaceId?.() ?? '').trim()
-    const keepUserInstalledPlugin = (row: Record<string, unknown>) =>
-      spec.path === PLUGINS_COLLECTION_PATH &&
-      Boolean(
-        row.detached === true ||
-          row.publicPlugin === true ||
-          collab?.isPublicPlugin?.(String(row.id ?? '')) ||
-          (actorAccountId &&
-            actorWorkspaceId &&
-            collab?.hasUserPluginInstall?.(actorAccountId, actorWorkspaceId, String(row.id ?? ''))),
-      )
-    return query.trash
-      ? listed.filter((row) => hidden.has(row.id) && !builtinPlugin(row))
-      : listed.filter((row) => !hidden.has(row.id) || builtinPlugin(row) || keepUserInstalledPlugin(row))
+    const { live, trash } = partitionCollectionRowsByTrash(
+      spec.path,
+      listed,
+      this.host.tags.deletedIds(spec.path),
+      this.host.collabStore(),
+    )
+    return query.trash ? trash : live
   }
 
   private overlayPairsFor(spec: CollectionSpec, rows: DbRecord[]): Array<{ collection: string; recordId: string }> {

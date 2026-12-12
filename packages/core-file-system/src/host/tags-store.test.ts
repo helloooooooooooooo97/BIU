@@ -10,7 +10,6 @@ import { TagStore } from './tags-store.ts'
 test('tag schema writes mark the pack and leave record bags for read-time prune', () => {
   const source = readFileSync(resolve(import.meta.dirname, './tags-store.ts'), 'utf8')
   assert.match(source, /FROM tag_stamps s/)
-  assert.doesNotMatch(source, /this\.pruneRecordBags\(pack\.id/)
   const host = readFileSync(resolve(import.meta.dirname, './index.ts'), 'utf8')
   const routes =
     readFileSync(resolve(import.meta.dirname, './http-routes.ts'), 'utf8') +

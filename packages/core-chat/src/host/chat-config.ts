@@ -24,7 +24,7 @@ import {
   type ReasoningEffort,
   type SpeedMode,
   type ThinkingMode,
-} from './model-catalog.ts'
+} from '../shared/model-catalog.ts'
 
 const CLOUD_SESSION_SECRET_KEYS = new Set(['apikey', 'apikeys', 'authorization', 'xapikey'])
 

@@ -40,18 +40,6 @@ export function rememberContentJump(raw: unknown) {
   }
 }
 
-export function consumeContentJump(recordId: string): ContentJump | null {
-  if (!pending) return null
-  if (!jumpMatchesRecord(pending, recordId)) return null
-  const jump = pending
-  pending = null
-  if (consumeTimer && typeof window !== 'undefined') {
-    window.clearTimeout(consumeTimer)
-    consumeTimer = 0
-  }
-  return jump
-}
-
 export function peekContentJump() {
   return pending
 }
@@ -59,14 +47,6 @@ export function peekContentJump() {
 export function contentJumpForRecord(recordId: string) {
   if (!pending || !jumpMatchesRecord(pending, recordId)) return null
   return pending
-}
-
-export function clearContentJump() {
-  pending = null
-  if (consumeTimer && typeof window !== 'undefined') {
-    window.clearTimeout(consumeTimer)
-    consumeTimer = 0
-  }
 }
 
 function jumpHostOk(editor: Editor) {
@@ -474,11 +454,6 @@ function normalizeRanges(ranges: readonly AgentEditRange[]): AgentEditRange[] {
     }
   }
   return merged
-}
-
-export function posAtSnippet(doc: PmNode, snippet: string): number | null {
-  const range = posRangeForOverlap(doc, snippet)
-  return range?.from ?? null
 }
 
 /** 兼容导出：按同构纯文本与上下文分层模型匹配改动片段在文档中的区间。 */

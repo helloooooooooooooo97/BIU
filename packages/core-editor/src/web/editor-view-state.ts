@@ -1,4 +1,3 @@
-import { emitAppEvent } from '@biu/web-client/app-events'
 import { BoundedMap, registerWorkspaceCache } from '@biu/web-client/cache'
 import { createExternalStore } from '@biu/web-client/external-store'
 import type { RecordLayoutSort } from '@biu/type-file-system/record-views'
@@ -9,7 +8,6 @@ export type PageSort = RecordLayoutSort
 export const PAGE_FIND_OPEN_EVENT = 'biu:page-find-open' as const
 export const PAGE_OUTLINE_EVENT = 'biu:page-outline' as const
 export const PAGE_VIEW_EVENT = 'biu:page-view' as const
-export const PAGE_FIND_EVENT = 'biu:page-find' as const
 
 export type PageFindState = {
   open: boolean
@@ -57,7 +55,6 @@ export function patchPageFind(recordId: string, patch: Partial<PageFindState>) {
     return
   }
   findStore.set((cur) => withBoundedEntry(cur, id, next))
-  emitAppEvent(PAGE_FIND_EVENT)
 }
 
 export function usePageFind(recordId: string): PageFindState {
@@ -89,7 +86,6 @@ const commentsUiStore = createExternalStore<ReadonlyMap<string, EditorCommentsUi
 
 registerWorkspaceCache('editor-view-state', () => {
   findStore.set(new Map())
-  emitAppEvent(PAGE_FIND_EVENT)
   commentsUiStore.set(new Map())
 })
 

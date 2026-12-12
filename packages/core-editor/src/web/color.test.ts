@@ -5,9 +5,7 @@ import { matchesHotkey } from '@biu/biu-ui/hotkeys'
 import { Editor } from '@tiptap/core'
 import { recordEditorExtensions } from './kit.ts'
 import {
-  HIGHLIGHT_COLORS,
   INK_TONES,
-  TEXT_COLORS,
   WASH_TONES,
   lastColorSwatch,
   readLastEditorColor,
@@ -15,18 +13,10 @@ import {
 } from './color-swatches.ts'
 
 test('color palettes use global ink and wash tokens', () => {
-  assert.ok(TEXT_COLORS.some((item) => item.value === ''))
-  assert.ok(HIGHLIGHT_COLORS.some((item) => item.value === ''))
   assert.equal(INK_TONES[0]?.value, 'var(--biu-color-text)')
   assert.equal(INK_TONES.find((item) => item.id === 'blue')?.value, 'var(--biu-color-ink-blue)')
   assert.equal(WASH_TONES.find((item) => item.id === 'peach')?.value, 'var(--biu-color-wash-peach)')
   assert.equal(WASH_TONES.find((item) => item.id === 'lime')?.swatch, 'var(--biu-color-wash-lime-grad)')
-  for (const tone of INK_TONES) {
-    assert.ok(TEXT_COLORS.some((item) => item.value === tone.value))
-  }
-  for (const tone of WASH_TONES) {
-    assert.ok(HIGHLIGHT_COLORS.some((item) => item.value === tone.value))
-  }
 })
 
 test('last color storage and shortcut', () => {

@@ -1,3 +1,5 @@
+import { unwrapSqliteHandle } from './sqlite-pool.ts'
+
 export {
   openSqlite,
   configureSqlite,
@@ -44,3 +46,104 @@ export {
   tableColumnNames,
   tableNames,
 } from './biu-schema.ts'
+
+type DatabaseSync = import('node:sqlite').DatabaseSync
+
+type SqliteSyncTxFrame = {
+  afterCommit: Array<() => void>
+  onRollback: Array<() => void>
+}
+
+let sqliteSavepointSeq = 0
+const sqliteTxStack: SqliteSyncTxFrame[] = []
+
+function flushTxCallbacks(callbacks: Array<() => void>): void {
+  for (const fn of callbacks) {
+    try {
+      fn()
+    } catch {
+      /* isolate post-commit/rollback hook errors */
+    }
+  }
+}
+
+export function isSqliteInTransaction(db: DatabaseSync): boolean {
+  const raw = unwrapSqliteHandle(db)
+  try {
+    return Boolean((raw as unknown as { isTransaction?: boolean }).isTransaction)
+  } catch {
+    return false
+  }
+}
+
+export function scheduleAfterSqliteCommit(fn: () => void): void {
+  const top = sqliteTxStack[sqliteTxStack.length - 1]
+  if (top) {
+    top.afterCommit.push(fn)
+  } else {
+    fn()
+  }
+}
+
+export function registerSqliteTxRollback(fn: () => void): void {
+  const top = sqliteTxStack[sqliteTxStack.length - 1]
+  if (top) {
+    top.onRollback.push(fn)
+  }
+}
+
+export function runSqliteSyncTx<T>(
+  db: DatabaseSync,
+  transaction: boolean | undefined,
+  run: () => T,
+): T {
+  if (transaction === false) return run()
+  if (isSqliteInTransaction(db)) {
+    const sp = `biu_sp_${++sqliteSavepointSeq}`
+    const frame: SqliteSyncTxFrame = { afterCommit: [], onRollback: [] }
+    sqliteTxStack.push(frame)
+    db.exec(`SAVEPOINT ${sp}`)
+    try {
+      const res = run()
+      db.exec(`RELEASE SAVEPOINT ${sp}`)
+      sqliteTxStack.pop()
+      const parent = sqliteTxStack[sqliteTxStack.length - 1]
+      if (parent) {
+        parent.afterCommit.push(...frame.afterCommit)
+        parent.onRollback.push(...frame.onRollback)
+      } else {
+        flushTxCallbacks(frame.afterCommit)
+      }
+      return res
+    } catch (error) {
+      sqliteTxStack.pop()
+      try {
+        db.exec(`ROLLBACK TO SAVEPOINT ${sp}`)
+        db.exec(`RELEASE SAVEPOINT ${sp}`)
+      } catch {
+        /* ignore */
+      }
+      flushTxCallbacks(frame.onRollback)
+      throw error
+    }
+  }
+  const frame: SqliteSyncTxFrame = { afterCommit: [], onRollback: [] }
+  sqliteTxStack.push(frame)
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    const res = run()
+    db.exec('COMMIT')
+    sqliteTxStack.pop()
+    flushTxCallbacks(frame.afterCommit)
+    return res
+  } catch (error) {
+    sqliteTxStack.pop()
+    try {
+      db.exec('ROLLBACK')
+    } catch {
+      /* ignore */
+    }
+    flushTxCallbacks(frame.onRollback)
+    throw error
+  }
+}

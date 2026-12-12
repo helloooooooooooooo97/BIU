@@ -26,8 +26,8 @@ import {
   type YjsPermissionErrorCode,
   type YjsWireFrame,
 } from '@biu/type-file-system/yjs-wire'
-import { isEditorContentSpec } from './db-query-helpers.ts'
-import { splitPath, type DatabaseHttpRouteContext } from './http-routes-shared.ts'
+import { isEditorContentSpec, splitPath } from './db-query-helpers.ts'
+import type { DatabaseHttpRouteContext } from './http-routes-shared.ts'
 import type { DatabaseService } from './index.ts'
 import type { TagStore } from './tags-store.ts'
 

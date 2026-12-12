@@ -339,6 +339,30 @@ test('chat-http-routes dispatches turns & cancels via distributed async AgentDis
   assert.equal(sentMessages.length, 0)
   assert.equal(getLocalAgentCreateCount(), 0)
 
+  // Distributed inject must NOT execute a full turn via dispatchSessionTurn
+  const injectDistRes = await invoke('POST', '/api/agents/:id/messages', {
+    params: { id: record.id },
+    json: { text: 'do not run turn', kind: 'inject' },
+  })
+  assert.equal(injectDistRes.status, 501)
+  assert.equal(dispatched.length, 1, 'distributed inject must not trigger dispatchSessionTurn')
+
+  // Distributed turn preserves extraTools on session config and embeds liveContext in prompt
+  const richDistRes = await invoke('POST', '/api/agents/:id/messages', {
+    params: { id: record.id },
+    json: {
+      text: 'inspect page',
+      wait: true,
+      extraTools: ['db_read'],
+      liveContext: { sessionId: record.id, route: '/database/pages' },
+    },
+  })
+  assert.equal(richDistRes.status, 200)
+  assert.equal(dispatched.length, 2)
+  assert.match(dispatched[1]!.prompt, /inspect page/)
+  assert.match(dispatched[1]!.prompt, /\/database\/pages/)
+  assert.deepEqual((await ctx.sessions.require(record.id)).config?.extraTools, ['db_read'])
+
   const cancelRes = await invoke('POST', '/api/agents/:id/cancel', {
     params: { id: record.id },
   })
@@ -357,7 +381,7 @@ test('chat-http-routes dispatches turns & cancels via distributed async AgentDis
   assert.equal(localMsgRes.status, 200)
   assert.equal(sentMessages.length, 1)
   assert.equal(sentMessages[0]!.text, 'hello local')
-  assert.equal(dispatched.length, 1)
+  assert.equal(dispatched.length, 2)
 
   const localCancelRes = await invoke('POST', '/api/agents/:id/cancel', {
     params: { id: record.id },
@@ -378,8 +402,8 @@ test('chat-http-routes dispatches turns & cancels via distributed async AgentDis
     ),
   )
   assert.equal(completeRes.text, 'remote-reply')
-  assert.equal(dispatched.length, 2)
-  assert.deepEqual(dispatched[1], {
+  assert.equal(dispatched.length, 3)
+  assert.deepEqual(dispatched[2], {
     sessionId: record.id,
     prompt: 'distributed complete',
     workspaceId: 'ws-cloud-2',
@@ -658,7 +682,12 @@ test('GET /api/agents/:id/inbox does not allocate LiveAgent and malformed JSON b
   assert.equal(inboxRes.status, 200)
   assert.equal(harness.getLocalAgentCreateCount(), 0)
 
-  for (const key of ['POST /api/chat/config', 'PUT /api/agents/:id/project', 'POST /api/agents/:id/messages']) {
+  for (const key of [
+    'POST /api/chat/config',
+    'PUT /api/agents/:id/project',
+    'POST /api/agents/:id/messages',
+    'POST /api/chat',
+  ]) {
     const handler = harness.routes.get(key)!
     let status = 0
     await handler({

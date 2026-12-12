@@ -159,7 +159,7 @@ export const slide = Node.create({
     name: 'slide',
     level: 'block',
     start(src) {
-      return src.match(/^:::slide/m)?.index ?? -1
+      return src.match(/^:{3,}slide\b/m)?.index ?? -1
     },
     tokenize(src, _tokens, helpers) {
       const taken = takeSlideFence(src)

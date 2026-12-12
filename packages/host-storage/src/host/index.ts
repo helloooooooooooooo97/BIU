@@ -1,5 +1,11 @@
 export * from './sqlite-open.ts'
 export * from './sqlite-pool.ts'
+export {
+  isSqliteInTransaction,
+  registerSqliteTxRollback,
+  runSqliteSyncTx,
+  scheduleAfterSqliteCommit,
+} from './sqlite.ts'
 export * from './sqlite-two.ts'
 export * from './sqlite-read-pool.ts'
 export * from './biu-schema.ts'

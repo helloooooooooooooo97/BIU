@@ -108,6 +108,31 @@ test('host blocks come from page markdown, write back through the db api, and ke
   assert.equal(blocks[0]?.id, '/pages::home::ab12cd34')
   assert.equal(blocks[0]?.title, '沙箱')
 
+  const docBlocks = listPageHostBlocks(
+    'home',
+    '',
+    '/pages',
+    {
+      type: 'doc',
+      content: [
+        {
+          type: 'editorBlock',
+          attrs: {
+            id: 'docblk99',
+            blockId: 'docblk99',
+            kind: 'sandbox',
+            plugin: 'page-sandbox',
+            data: { title: 'AST块' },
+          },
+        },
+      ],
+    },
+  )
+  assert.equal(docBlocks.length, 1)
+  assert.equal(docBlocks[0]?.id, '/pages::home::docblk99')
+  assert.equal(docBlocks[0]?.blockId, 'docblk99')
+  assert.equal(docBlocks[0]?.title, 'AST块')
+
   const calls: Array<{ url: string; body: string }> = []
   let fsdbEvents = 0
   const onFsdb = () => {

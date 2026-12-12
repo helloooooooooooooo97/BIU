@@ -1,9 +1,9 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { Editor } from '@tiptap/core'
-import { ADDRESSABLE_BLOCK_TYPES } from '@biu/type-file-system/editor-doc'
+import { ADDRESSABLE_BLOCK_TYPES, serializeDocFallbackMarkdown } from '@biu/type-file-system/editor-doc'
 import { recordEditorExtensions } from './kit.ts'
-import { applyStoredBlockIds, assignTopLevelBlockIds, encodeBlankParagraphsForParse, getBlockIdCounts, listDocBlocks, markdownWithBlockIds, nodeBlockId, restoreBlankParagraphs, serializePmDocIncremental, stripBlockIdStamps } from './block-id.ts'
+import { applyStoredBlockIds, assignTopLevelBlockIds, encodeBlankParagraphsForParse, getBlockIdCounts, nodeBlockId, restoreBlankParagraphs, serializePmDocIncremental, stripBlockIdStamps } from './block-id.ts'
 import { comparePageBlocks } from './filter-plugin.ts'
 
 function editorOf(markdown: string) {
@@ -24,28 +24,30 @@ test('stripBlockIdStamps pulls ids and leaves source text', () => {
 
 test('editor assigns and serializes a stable id per top-level block', () => {
   const editor = editorOf('Hello\n\n## Title')
-  const stamped = markdownWithBlockIds(editor)
+  const stamped = serializeDocFallbackMarkdown(serializePmDocIncremental(editor.state.doc))
   assert.match(stamped, /<!-- biu:[a-z0-9]{6,32} -->/)
   const { ids } = stripBlockIdStamps(stamped)
   assert.equal(ids.length >= 2, true)
   assert.equal(new Set(ids).size, ids.length)
   const again = editorOf('para')
   applyStoredBlockIds(again, ['aabbccdd'])
-  const blocks = listDocBlocks(again.state.doc)
-  assert.equal(blocks[0]?.id, 'aabbccdd')
+  assert.equal(nodeBlockId(again.state.doc.child(0)), 'aabbccdd')
   editor.destroy()
   again.destroy()
 })
 
 test('code fences keep id inside {} and still parse old backticks', () => {
   const fromTicks = editorOf('```ts\nconst a = 1\n```\n')
-  const stamped = markdownWithBlockIds(fromTicks)
+  const stamped = serializeDocFallbackMarkdown(serializePmDocIncremental(fromTicks.state.doc))
   assert.match(stamped, /:::code \{lang=ts id=[a-z0-9]{6,32}\}/)
   assert.doesNotMatch(stamped, /```/)
   assert.doesNotMatch(stamped, /<!-- biu:/)
   const again = editorOf(stamped)
-  const code = [...listDocBlocks(again.state.doc)].find((item) => item.kind === 'codeBlock')
-  assert.ok(code?.id)
+  let codeId = ''
+  again.state.doc.forEach((node) => {
+    if (node.type.name === 'codeBlock') codeId = nodeBlockId(node)
+  })
+  assert.ok(codeId)
   assert.match(again.getMarkdown(), /const a = 1/)
   fromTicks.destroy()
   again.destroy()
@@ -56,7 +58,7 @@ test('jsx in a code fence does not accumulate escapes on reload', () => {
   const counts: number[] = []
   for (let i = 0; i < 4; i++) {
     const editor = editorOf(md)
-    md = markdownWithBlockIds(editor)
+    md = editor.getMarkdown()
     counts.push((md.match(/\\/g) ?? []).length)
     editor.destroy()
   }
@@ -97,16 +99,16 @@ test('Route A fix: mixed paragraph + codeBlock + editorBlock + paragraph never s
   restoreBlankParagraphs(editor)
   applyStoredBlockIds(editor, ids)
 
-  const blocks = listDocBlocks(editor.state.doc)
-  assert.deepEqual(
-    blocks.map((b) => ({ kind: b.kind, id: b.id })),
-    [
-      { kind: 'paragraph', id: 'para1111' },
-      { kind: 'codeBlock', id: 'code2222' },
-      { kind: 'editorBlock', id: 'sand3333' },
-      { kind: 'paragraph', id: 'para4444' },
-    ],
-  )
+  const blocks: Array<{ kind: string; id: string }> = []
+  editor.state.doc.forEach((node) => {
+    blocks.push({ kind: node.type.name, id: nodeBlockId(node) })
+  })
+  assert.deepEqual(blocks, [
+    { kind: 'paragraph', id: 'para1111' },
+    { kind: 'codeBlock', id: 'code2222' },
+    { kind: 'editorBlock', id: 'sand3333' },
+    { kind: 'paragraph', id: 'para4444' },
+  ])
   // Also verify title/width/height survive parseMarkdown without loss!
   const sandboxNode = editor.getJSON().content?.find((n) => n.type === 'editorBlock')
   const sandboxData = sandboxNode?.attrs?.data as Record<string, unknown>
@@ -272,7 +274,7 @@ test('E1: ReplaceAroundStep (lift/wrap) and AttrStep keep idCounts exact and all
   }
 })
 
-test('recursive blockId covers columns, tables, slides, lists, and blockquotes with parentId in listDocBlocks', () => {
+test('recursive blockId covers columns, tables, slides, and lists across all addressable descendants', () => {
   const editor = new Editor({
     extensions: recordEditorExtensions(),
     content: '',
@@ -323,35 +325,23 @@ test('recursive blockId covers columns, tables, slides, lists, and blockquotes w
     })
     assertBlockIdCoherence(editor)
 
-    const blocks = listDocBlocks(editor.state.doc)
-    const byKind = (kind: string) => blocks.filter((b) => b.kind === kind)
-    assert.equal(byKind('columns').length, 1)
-    assert.equal(byKind('column').length, 2)
-    assert.equal(byKind('table').length, 1)
-    assert.equal(byKind('tableRow').length, 2)
-    assert.equal(byKind('tableHeader').length, 1)
-    assert.equal(byKind('tableCell').length, 1)
-    assert.equal(byKind('slide').length, 1)
-    assert.equal(byKind('bulletList').length, 1)
-    assert.equal(byKind('listItem').length, 1)
-
-    const colsId = byKind('columns')[0]!.id
-    const col0 = byKind('column')[0]!
-    assert.equal(col0.parentId, colsId)
-    const colAPara = blocks.find((b) => b.kind === 'paragraph' && b.label === 'Col A')
-    assert.equal(colAPara?.parentId, col0.id)
-
-    const cell = byKind('tableCell')[0]!
-    const cellPara = blocks.find((b) => b.kind === 'paragraph' && b.label === 'C1')
-    assert.equal(cellPara?.parentId, cell.id)
-
-    const slide = byKind('slide')[0]!
-    const slidePara = blocks.find((b) => b.kind === 'paragraph' && b.label === 'Slide P1')
-    assert.equal(slidePara?.parentId, slide.id)
-
-    const listItem = byKind('listItem')[0]!
-    const listPara = blocks.find((b) => b.kind === 'paragraph' && b.label === 'Item 1')
-    assert.equal(listPara?.parentId, listItem.id)
+    const countsByKind = new Map<string, number>()
+    editor.state.doc.descendants((node) => {
+      if (ADDRESSABLE_BLOCK_TYPES.has(node.type.name)) {
+        assert.ok(nodeBlockId(node))
+        countsByKind.set(node.type.name, (countsByKind.get(node.type.name) ?? 0) + 1)
+      }
+    })
+    assert.equal(countsByKind.get('columns'), 1)
+    assert.equal(countsByKind.get('column'), 2)
+    assert.equal(countsByKind.get('table'), 1)
+    assert.equal(countsByKind.get('tableRow'), 2)
+    assert.equal(countsByKind.get('tableHeader'), 1)
+    assert.equal(countsByKind.get('tableCell'), 1)
+    assert.equal(countsByKind.get('slide'), 1)
+    assert.equal(countsByKind.get('bulletList'), 1)
+    assert.equal(countsByKind.get('listItem'), 1)
+    assert.equal((countsByKind.get('paragraph') ?? 0) >= 6, true)
   } finally {
     editor.destroy()
   }

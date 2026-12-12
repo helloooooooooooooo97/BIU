@@ -17,7 +17,7 @@ import {
   dataHome,
 } from '@biu/host-runtime/data-paths'
 import { dataPath } from '@biu/host-storage/data-dir'
-import { getAccountPort, getObservabilityPort, type ObservabilityPort } from '@biu/host-runtime/ports'
+import { bindObservability, getAccountPort, getObservabilityPort } from '@biu/host-runtime/ports'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { TenantStateMap } from '@biu/host-runtime/tenant-state'
 import { mcpCollection } from './collection.ts'
@@ -69,6 +69,17 @@ function assertCloudTransportAllowed(transport: McpServerConfig['transport']) {
   if (!getRuntimePolicy().allowHostProcess && transport === 'stdio') {
     throw new Error(CLOUD_STDIO_ERROR)
   }
+}
+
+export function isMcpPolicyOrQuotaError(error: unknown): boolean {
+  const msg = String(error instanceof Error ? error.message : error)
+  return (
+    msg.includes('permission denied:') ||
+    msg.includes('connection limit reached') ||
+    msg.includes(CLOUD_STDIO_ERROR) ||
+    msg.includes('built-in echo server') ||
+    msg.includes('workspace scope is required')
+  )
 }
 
 export type McpStatus = 'idle' | 'connecting' | 'ready' | 'error'
@@ -222,54 +233,25 @@ export class McpService extends Service {
       inner.database.register(mcpCollection(this))
     })
 
-    let attachedObs: ObservabilityPort | undefined
-    let detachObs: (() => void) | undefined
-    const bindObs = (obs: ObservabilityPort | undefined) => {
-      if (!obs || obs === attachedObs) return
-      detachObs?.()
-      attachedObs = obs
-      const disposers = [
-        obs.registerGauge('mcp', () => ({
-          connections: this.countActiveConnections(this.allBuckets),
-          inFlightConnects: this.inFlightConnects.size,
-          inFlightCalls: this.countInFlightCalls(this.allBuckets),
-        })),
-        obs.registerCacheStat('mcp.workspaceConfigs', () => ({
-          size: this.workspaceConfigs.size,
-          maxSize: this.workspaceConfigs.maxSize,
-          hits: this.workspaceConfigsHits,
-          misses: this.workspaceConfigsMisses,
-        })),
-        obs.registerCacheStat('mcp.userEnabledCache', () => ({
-          size: this.userEnabledCache.size,
-          maxSize: this.userEnabledCache.maxSize,
-          hits: this.userEnabledCacheHits,
-          misses: this.userEnabledCacheMisses,
-        })),
-      ]
-      detachObs = () => {
-        for (const dispose of disposers) dispose()
-      }
-    }
-    ctx.effect(() => {
-      bindObs(getObservabilityPort(ctx))
-      return () => {
-        detachObs?.()
-        detachObs = undefined
-        attachedObs = undefined
-      }
-    }, 'mcp.observability')
-    ctx.inject(['observability'], (obsCtx) => {
-      const obs = getObservabilityPort(obsCtx)
-      bindObs(obs)
-      return () => {
-        if (attachedObs === obs) {
-          detachObs?.()
-          detachObs = undefined
-          attachedObs = undefined
-        }
-      }
-    })
+    bindObservability(ctx, 'mcp.observability', (obs) => [
+      obs.registerGauge('mcp', () => ({
+        connections: this.countActiveConnections(this.allBuckets),
+        inFlightConnects: this.inFlightConnects.size,
+        inFlightCalls: this.countInFlightCalls(this.allBuckets),
+      })),
+      obs.registerCacheStat('mcp.workspaceConfigs', () => ({
+        size: this.workspaceConfigs.size,
+        maxSize: this.workspaceConfigs.maxSize,
+        hits: this.workspaceConfigsHits,
+        misses: this.workspaceConfigsMisses,
+      })),
+      obs.registerCacheStat('mcp.userEnabledCache', () => ({
+        size: this.userEnabledCache.size,
+        maxSize: this.userEnabledCache.maxSize,
+        hits: this.userEnabledCacheHits,
+        misses: this.userEnabledCacheMisses,
+      })),
+    ])
   }
 
   private isTenantIsolated() {
@@ -561,6 +543,60 @@ export class McpService extends Service {
     writeMcpConfig(servers, this.currentConfigPath())
   }
 
+  private mutatePersistedConfigs(op: {
+    deleteId?: string
+    set?: { id: string; config: McpServerConfig; state?: ServerState; initialUserEnabled?: boolean }
+    migrateEnabledFromId?: string
+  }) {
+    if (this.isTenantIsolated()) {
+      const wsId = this.currentWorkspaceSegment()
+      if (!wsId) throw new Error('workspace scope is required in cloud runtime')
+      const shared = this.sharedConfigsFor(wsId)
+      if (op.deleteId) shared.delete(op.deleteId)
+      if (op.set) shared.set(op.set.id, op.set.config)
+      this.persistWorkspaceShared(wsId)
+      if (op.migrateEnabledFromId && op.set) {
+        const fromId = op.migrateEnabledFromId
+        const toId = op.set.id
+        for (const [key, map] of this.userEnabledCache) {
+          if (!key.startsWith(`${wsId}\0`) || !map.has(fromId)) continue
+          const prev = map.get(fromId)!
+          map.delete(fromId)
+          map.set(toId, prev)
+          const acc = key.slice(wsId.length + 1)
+          this.writeUserEnabled(wsId, acc, toId, prev)
+        }
+      } else if (op.deleteId && !op.set) {
+        for (const [key, map] of this.userEnabledCache) {
+          if (key.startsWith(`${wsId}\0`)) map.delete(op.deleteId)
+        }
+      }
+      if (op.set?.initialUserEnabled !== undefined) {
+        const scope = this.userEnabledScope()
+        if (scope) this.writeUserEnabled(scope.wsId, scope.accountId, op.set.id, op.set.initialUserEnabled)
+      }
+      if (op.set?.state) {
+        op.set.state.config = op.set.config
+        this.bucketRevisions.set(this.servers, this.workspaceRevisions.get(wsId) ?? 0)
+      } else if (op.deleteId && !op.set) {
+        this.servers.delete(op.deleteId)
+        this.bucketRevisions.set(this.servers, this.workspaceRevisions.get(wsId) ?? 0)
+      } else {
+        this.syncBucketFromWorkspace(this.servers, wsId)
+      }
+      return
+    }
+    if (op.deleteId) this.defaultServers.delete(op.deleteId)
+    if (op.set) {
+      if (op.set.state) {
+        op.set.state.config = op.set.config
+      } else {
+        this.defaultServers.set(op.set.id, createIdleServerState(op.set.config))
+      }
+    }
+    this.persist()
+  }
+
   private countInFlightCalls(buckets: Iterable<Map<string, ServerState>>): number {
     let total = 0
     for (const bucket of buckets) {
@@ -763,18 +799,7 @@ export class McpService extends Service {
     if (config.id === 'echo') throw new Error('echo is reserved for the built-in server')
     const existing = this.servers.get(config.id)
     if (existing?.connection) await this.disconnect(config.id)
-    if (this.isTenantIsolated()) {
-      const wsId = this.currentWorkspaceSegment()
-      if (!wsId) throw new Error('workspace scope is required in cloud runtime')
-      this.sharedConfigsFor(wsId).set(config.id, config)
-      this.persistWorkspaceShared(wsId)
-      const scope = this.userEnabledScope()
-      if (scope) this.writeUserEnabled(scope.wsId, scope.accountId, config.id, config.enabled)
-      this.syncBucketFromWorkspace(this.servers, wsId)
-    } else {
-      this.defaultServers.set(config.id, createIdleServerState(config))
-      this.persist()
-    }
+    this.mutatePersistedConfigs({ set: { id: config.id, config, initialUserEnabled: config.enabled } })
     if (this.resolveEnabled(config.id, config)) await this.connect(config.id)
     return this.row(this.require(config.id))
   }
@@ -885,27 +910,7 @@ export class McpService extends Service {
     const wasConnected = Boolean(state.connection)
     const wasEnabled = this.resolveEnabled(id, state.config)
     await state.connection?.close()
-    if (this.isTenantIsolated()) {
-      const wsId = this.currentWorkspaceSegment()
-      if (!wsId) throw new Error('workspace scope is required in cloud runtime')
-      const shared = this.sharedConfigsFor(wsId)
-      shared.delete(id)
-      shared.set(wanted, config)
-      this.persistWorkspaceShared(wsId)
-      for (const [key, map] of this.userEnabledCache) {
-        if (!key.startsWith(`${wsId}\0`) || !map.has(id)) continue
-        const prev = map.get(id)!
-        map.delete(id)
-        map.set(wanted, prev)
-        const acc = key.slice(wsId.length + 1)
-        this.writeUserEnabled(wsId, acc, wanted, prev)
-      }
-      this.syncBucketFromWorkspace(this.servers, wsId)
-    } else {
-      this.defaultServers.delete(id)
-      this.defaultServers.set(wanted, createIdleServerState(config))
-      this.persist()
-    }
+    this.mutatePersistedConfigs({ deleteId: id, set: { id: wanted, config }, migrateEnabledFromId: id })
     if (wasConnected || (wasEnabled && !incompleteReason(config))) {
       await this.connect(wanted).catch(() => undefined)
     }
@@ -923,7 +928,10 @@ export class McpService extends Service {
     const scope = this.userEnabledScope()
     const patchKeys = Object.keys(patch).filter((k) => patch[k as keyof McpServerConfig] !== undefined)
     if (scope && patchKeys.length === 1 && patchKeys[0] === 'enabled') {
-      return this.setEnabled(id, patch.enabled !== false).catch(() => this.row(this.require(id)))
+      return this.setEnabled(id, patch.enabled !== false).catch((error) => {
+        if (isMcpPolicyOrQuotaError(error)) throw error
+        return this.row(this.require(id))
+      })
     }
     const before = state.config
     const beforeEnabled = this.resolveEnabled(id, before)
@@ -940,24 +948,23 @@ export class McpService extends Service {
       this.writeUserEnabled(scope.wsId, scope.accountId, id, nextEnabledRaw !== false)
     }
     const effectiveEnabled = this.resolveEnabled(id, merged)
-    if (this.isTenantIsolated()) {
-      const wsId = this.currentWorkspaceSegment()
-      if (!wsId) throw new Error('workspace scope is required in cloud runtime')
-      this.sharedConfigsFor(wsId).set(id, merged)
-      this.persistWorkspaceShared(wsId)
-      state.config = merged
-      this.bucketRevisions.set(this.servers, this.workspaceRevisions.get(wsId) ?? 0)
-    } else {
-      state.config = merged
-      this.persist()
-    }
+    this.mutatePersistedConfigs({ set: { id, config: merged, state } })
     this.changed()
     if (redial) {
       if (state.connection) await this.disconnect(id)
-      if (effectiveEnabled && !incompleteReason(merged)) await this.connect(id).catch(() => undefined)
+      if (effectiveEnabled && !incompleteReason(merged)) {
+        await this.connect(id).catch((error) => {
+          if (isMcpPolicyOrQuotaError(error)) throw error
+        })
+      }
       return this.row(this.require(id))
     }
-    if (effectiveEnabled !== beforeEnabled) return this.setEnabled(id, effectiveEnabled).catch(() => this.row(this.require(id)))
+    if (effectiveEnabled !== beforeEnabled) {
+      return this.setEnabled(id, effectiveEnabled).catch((error) => {
+        if (isMcpPolicyOrQuotaError(error)) throw error
+        return this.row(this.require(id))
+      })
+    }
     return this.row(this.require(id))
   }
 
@@ -966,17 +973,7 @@ export class McpService extends Service {
     const state = this.require(id)
     if (state.builtin) throw new Error('cannot filter the built-in echo server')
     const nextConfig = { ...state.config, tools: normalizeToolFilter(filter) }
-    if (this.isTenantIsolated()) {
-      const wsId = this.currentWorkspaceSegment()
-      if (!wsId) throw new Error('workspace scope is required in cloud runtime')
-      this.sharedConfigsFor(wsId).set(id, nextConfig)
-      this.persistWorkspaceShared(wsId)
-      state.config = nextConfig
-      this.bucketRevisions.set(this.servers, this.workspaceRevisions.get(wsId) ?? 0)
-    } else {
-      state.config = nextConfig
-      this.persist()
-    }
+    this.mutatePersistedConfigs({ set: { id, config: nextConfig, state } })
     this.changed()
     return this.row(state)
   }
@@ -988,20 +985,7 @@ export class McpService extends Service {
     const conn = state.connection
     state.connection = undefined
     await conn?.close()
-    if (this.isTenantIsolated()) {
-      const wsId = this.currentWorkspaceSegment()
-      if (!wsId) throw new Error('workspace scope is required in cloud runtime')
-      this.sharedConfigsFor(wsId).delete(id)
-      this.persistWorkspaceShared(wsId)
-      this.servers.delete(id)
-      this.bucketRevisions.set(this.servers, this.workspaceRevisions.get(wsId) ?? 0)
-      for (const [key, map] of this.userEnabledCache) {
-        if (key.startsWith(`${wsId}\0`)) map.delete(id)
-      }
-    } else {
-      this.defaultServers.delete(id)
-      this.persist()
-    }
+    this.mutatePersistedConfigs({ deleteId: id })
     this.activationContext()?.activations.deleteResource('mcp', id, this.activationContext()?.workspaceId)
     this.changed()
     return { id, removed: true }
@@ -1037,18 +1021,7 @@ export class McpService extends Service {
     }
     const config = normalizeServerConfig(id, { transport: 'stdio', command: '', enabled: false })
     if (!config) throw new Error(`cannot create mcp draft: ${id}`)
-    if (this.isTenantIsolated()) {
-      const wsId = this.currentWorkspaceSegment()
-      if (!wsId) throw new Error('workspace scope is required in cloud runtime')
-      this.sharedConfigsFor(wsId).set(id, config)
-      this.persistWorkspaceShared(wsId)
-      const scope = this.userEnabledScope()
-      if (scope) this.writeUserEnabled(scope.wsId, scope.accountId, id, false)
-      this.syncBucketFromWorkspace(this.servers, wsId)
-    } else {
-      this.defaultServers.set(id, createIdleServerState(config))
-      this.persist()
-    }
+    this.mutatePersistedConfigs({ set: { id, config, initialUserEnabled: false } })
     this.changed()
     return this.row(this.require(id))
   }
@@ -1156,10 +1129,6 @@ export class McpService extends Service {
     })
   }
 
-  serverIds() {
-    return [...this.servers.keys()].sort()
-  }
-
   async call(serverId: string, name: string, args: Record<string, unknown>, signal?: AbortSignal) {
     const obs = getObservabilityPort(this.ctx)
     const started = performance.now()
@@ -1185,21 +1154,31 @@ export class McpService extends Service {
         throw new Error(`mcp tool disabled by server config: ${serverId}/${name}`)
       }
       const sessionId = currentSessionId()
+      let connectError: unknown
       if (sessionId) {
         const act = this.resolveServerAgentActivation(serverId, state.config, sessionId)
         if (!act.active) {
           throw new Error(`mcp server disabled for current agent (${act.sourceLabel}): ${serverId}`)
         }
         if (!state.connection && !incompleteReason(state.config)) {
-          await this.connect(serverId).catch(() => undefined)
+          await this.connect(serverId).catch((error) => {
+            connectError = error
+          })
         }
       } else if (!this.resolveEnabled(serverId, state.config)) {
         throw new Error(`mcp server not connected (disabled for current account): ${serverId}`)
       } else if (!state.connection && state.idleDisconnected && !incompleteReason(state.config)) {
-        await this.connect(serverId).catch(() => undefined)
+        await this.connect(serverId).catch((error) => {
+          connectError = error
+        })
       }
       if (signal?.aborted) throw new Error('cancelled')
-      if (!state.connection) throw new Error(`mcp server not connected: ${serverId} (${state.error || state.status})`)
+      if (!state.connection) {
+        if (connectError && (isMcpPolicyOrQuotaError(connectError) || !state.error)) {
+          throw connectError instanceof Error ? connectError : new Error(String(connectError))
+        }
+        throw new Error(`mcp server not connected: ${serverId} (${state.error || state.status})`)
+      }
       state.lastUsedAt = Date.now()
       state.inFlightCalls += 1
       try {

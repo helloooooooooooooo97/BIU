@@ -147,7 +147,7 @@ function enabledCatalogKeysFor(spec: CollectionSpec): EnabledCatalogKeys {
   }
 }
 
-export function attachRecordViews(
+function attachRecordViews(
   store: RecordViewsStore,
   collectionPath: string,
   row: DbRecord | null | undefined,

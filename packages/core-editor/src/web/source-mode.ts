@@ -2,17 +2,6 @@ import { emitAppEvent } from '@biu/web-client/app-events'
 import { BoundedMap, registerWorkspaceCache } from '@biu/web-client/cache'
 import { PAGE_VIEW_EVENT } from './editor-view-state.ts'
 
-export const PAGE_BUILTIN_MODES = ['doc', 'outline', 'source', 'hidden'] as const
-export type PageBuiltinMode = (typeof PAGE_BUILTIN_MODES)[number]
-
-export function isPageBuiltinMode(mode: string): mode is PageBuiltinMode {
-  return (PAGE_BUILTIN_MODES as readonly string[]).includes(mode)
-}
-
-export function isPageCustomView(mode: string) {
-  return Boolean(mode) && !isPageBuiltinMode(mode)
-}
-
 const folded = new BoundedMap<string, Set<string>>(128)
 
 function bump() {

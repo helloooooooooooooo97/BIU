@@ -1,4 +1,4 @@
-import { getBlobPort, getChatPort, getObservabilityPort, type ObservabilityPort } from '@biu/host-runtime/ports'
+import { bindObservability, getBlobPort, getChatPort, getObservabilityPort } from '@biu/host-runtime/ports'
 import { Service, type Context } from 'cordis'
 import { hostCtxBudget } from '@biu/host-runtime/env'
 import { currentAccountId, currentActorContext, runWithActorContext } from '@biu/host-runtime/data-paths'
@@ -734,33 +734,9 @@ export class AgentLoopService extends Service {
     this.config = config
     this.factory = (llmConfig, sessionId, signal) => this.defaultCreate(llmConfig, sessionId, signal)
 
-    let attachedObs: ObservabilityPort | undefined
-    let detachObs: (() => void) | undefined
-    const bindObs = (obs: ObservabilityPort | undefined) => {
-      if (!obs || obs === attachedObs) return
-      detachObs?.()
-      attachedObs = obs
-      detachObs = obs.registerGauge('agentLoop', () => ({ activeLoops: this.activeLoops }))
-    }
-    ctx.effect(() => {
-      bindObs(getObservabilityPort(ctx))
-      return () => {
-        detachObs?.()
-        detachObs = undefined
-        attachedObs = undefined
-      }
-    }, 'agentLoop.observability')
-    ctx.inject(['observability'], (obsCtx) => {
-      const obs = getObservabilityPort(obsCtx)
-      bindObs(obs)
-      return () => {
-        if (attachedObs === obs) {
-          detachObs?.()
-          detachObs = undefined
-          attachedObs = undefined
-        }
-      }
-    })
+    bindObservability(ctx, 'agentLoop.observability', (obs) =>
+      obs.registerGauge('agentLoop', () => ({ activeLoops: this.activeLoops })),
+    )
   }
 
   /** 换策略（回声 / 真模型 / 评测）而不改 agents 句柄与 inbox。 */

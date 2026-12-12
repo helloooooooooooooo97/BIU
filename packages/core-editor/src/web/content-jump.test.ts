@@ -5,8 +5,7 @@ import { CONTENT_JUMP_EVENT } from '@biu/type-file-system'
 import { recordEditorExtensions } from './kit.ts'
 import {
   applyContentJump,
-  clearContentJump,
-  consumeContentJump,
+  contentJumpForRecord,
   findBlockRangeById,
   markdownToPlainText,
   peekContentJump,
@@ -32,21 +31,17 @@ function textAtCaret(editor: Editor, span = 24) {
   return editor.state.doc.textBetween(Math.max(0, from), Math.min(size, from + span), '\n')
 }
 
-test('content jump remembers then consumes for the matching record', () => {
-  clearContentJump()
+test('content jump remembers and matches the target record', () => {
   rememberContentJump({ path: '/pages/home', start_line: 4, end_line: 6 })
-  assert.equal(consumeContentJump('other'), null)
-  const jump = consumeContentJump('home')
-  assert.deepEqual(jump, { path: '/pages/home', start_line: 4, end_line: 6 })
-  assert.equal(consumeContentJump('home'), null)
+  assert.equal(contentJumpForRecord('other'), null)
+  assert.deepEqual(contentJumpForRecord('home'), { path: '/pages/home', start_line: 4, end_line: 6 })
 })
 
 test('window content-jump event is remembered', () => {
-  clearContentJump()
   window.dispatchEvent(
     new CustomEvent(CONTENT_JUMP_EVENT, { detail: { path: '/tasks/t1', start_line: 2, end_line: 2 } }),
   )
-  assert.deepEqual(consumeContentJump('t1'), { path: '/tasks/t1', start_line: 2, end_line: 2 })
+  assert.deepEqual(contentJumpForRecord('t1'), { path: '/tasks/t1', start_line: 2, end_line: 2 })
 })
 
 test('snippetAtLine strips markdown markers', () => {
@@ -95,8 +90,7 @@ test('applyContentJump marks the whole added span, not the first 48 characters',
   editor.destroy()
 })
 
-test('tryContentJump waits until new text is in the doc then marks it', () => {
-  clearContentJump()
+test('tryContentJump waits until new text is in the doc then marks it', async () => {
   const before = '# 欢迎\n\n旧段落'
   const after = '# 欢迎\n\n改动段落 XYZ'
   const editor = editorOf(before)
@@ -107,11 +101,11 @@ test('tryContentJump waits until new text is in the doc then marks it', () => {
   assert.equal(editor.isFocused, false)
   assert.match(editor.view.dom.innerHTML, /page-agent-edit/)
   assert.match(editor.view.dom.textContent ?? '', /改动段落 XYZ/)
+  await new Promise((resolve) => setTimeout(resolve, 10))
   editor.destroy()
 })
 
 test('tryContentJump applies on every live editor before consuming', async () => {
-  clearContentJump()
   const md = '# 欢迎\n\nUNIQUE_MULTI_JUMP'
   const a = editorOf(md)
   const b = editorOf(md)
