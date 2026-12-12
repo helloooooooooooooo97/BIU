@@ -863,6 +863,7 @@ export interface ObservabilityPort {
   currentObsContext?(): string | null
   recordAuthMs(ms: number): void
   recordCompressMs(ms: number): void
+  markTraceStreaming?(): void
   recordOutboundFetch?(entry: OutboundFetchInput): void
   setTraceWorkspace(workspaceId: string): void
   recordHttpFinish(info: {

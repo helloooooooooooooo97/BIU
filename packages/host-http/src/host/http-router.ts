@@ -712,6 +712,8 @@ export class HttpRouter {
   ) {
     const obs = getObservabilityPort(ctx)
     let sseTracked = false
+    let sseHeadersAt = 0
+    let sseHeadersPerf = 0
     const trackSseIfNeeded = (headersArg?: unknown) => {
       if (sseTracked) return
       let contentType = ''
@@ -729,6 +731,9 @@ export class HttpRouter {
       }
       if (!contentType.toLowerCase().includes('text/event-stream')) return
       sseTracked = true
+      sseHeadersAt = Date.now()
+      sseHeadersPerf = obs ? performance.now() : 0
+      obs?.markTraceStreaming?.()
       this.activeSseConnections += 1
       let decremented = false
       const decrement = () => {
@@ -990,16 +995,20 @@ export class HttpRouter {
       } finally {
         if (obs) {
           const finalStatus = sentStatus || res.statusCode || 200
+          const elapsedPerf =
+            sseTracked && sseHeadersPerf >= startedPerf
+              ? sseHeadersPerf - startedPerf
+              : performance.now() - startedPerf
           obs.recordHttpFinish({
             method,
             pattern: match.pattern,
             status: finalStatus,
-            totalMs: performance.now() - startedPerf,
+            totalMs: elapsedPerf,
             ...(effectiveWorkspace ? { workspaceId: effectiveWorkspace } : {}),
           })
         }
       }
-      const ms = Date.now() - started
+      const ms = sseTracked && sseHeadersAt >= started ? sseHeadersAt - started : Date.now() - started
       const finalStatus = sentStatus || res.statusCode || 200
       if (ms >= 50 || finalStatus >= 500) {
         ctx.logger('http').info(`${method} ${url.pathname}${url.search} ${finalStatus} ${ms}ms`)

@@ -16,6 +16,7 @@ import {
   traceOutboundFetch,
 } from './index.ts'
 import { clearFingerprintCache, getFingerprintCacheStats, normalizeSqlFingerprint } from './sql-profiler.ts'
+import { TraceStore } from './trace-store.ts'
 
 describe('Async obs context, recent SQL window, and stall enrichment', () => {
   test('runWithObsContext propagates sync/async context, cleans up on error, and attributes background SQL', async () => {
@@ -616,6 +617,62 @@ describe('Cache hit/miss telemetry & automated diagnostics insights', () => {
 
       unsubChurning()
       unsubStatic()
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  test('markTraceStreaming excludes long-lived SSE streams from stuckInFlight and frontend-rum-slow attributes healthy-LCP long tasks to worstTask.route', async () => {
+    const store = new TraceStore()
+    let closeSse!: () => void
+    const ssePromise = store.runWithTrace({ method: 'GET', pattern: '/api/mcp', traceId: 'mcp-sse-1' }, () => {
+      store.markTraceStreaming()
+      return new Promise<void>((resolve) => {
+        closeSse = resolve
+      })
+    })
+
+    const futureNow = Date.now() + 440_000
+    assert.equal(store.getInFlightCount(), 0, 'active SSE stream must be released from HTTP inFlight once headers commit')
+    assert.equal(store.getStuckInFlightCount(30_000, futureNow), 0)
+    assert.equal(store.getOldestInFlightMs(futureNow), 0)
+    closeSse()
+    await ssePromise
+    assert.equal(store.getInFlightCount(), 0)
+
+    const ctx = new Context()
+    const obs = new ObservabilityService(ctx)
+    try {
+      const baseSnap = obs.getDiagnostics('15m')
+      const insights = computeDiagnosticsInsights({
+        runtime: baseSnap.runtime,
+        timeseries: [],
+        http: baseSnap.http,
+        sqlite: baseSnap.sqlite,
+        slowTraces: [],
+        stallSnapshots: [],
+        caches: [],
+        rum: {
+          totalSamples: 10,
+          metrics: {
+            LCP: { count: 1, p50: 917.4, p75: 917.4, p95: 917.4, max: 917.4, goodRate: 1 },
+          },
+          byRoute: [{ route: '/w/default/pages/record', count: 3, lcpP75Ms: 917.4 }],
+          longTasks: { count: 89, maxMs: 798, totalBlockingMs: 4852 },
+          topLongTasks: [
+            {
+              route: '/w/default/tags/record',
+              durationMs: 798,
+              blockingMs: 698,
+              script: '/assets/react-vendor.js#At',
+              ts: Date.now(),
+            },
+          ],
+        },
+      })
+      const rumInsight = insights.find((i) => i.id === 'frontend-rum-slow')!
+      assert.ok(rumInsight)
+      assert.match(rumInsight.title, /\/w\/default\/tags\/record/)
     } finally {
       await ctx.fiber.dispose()
     }

@@ -305,65 +305,85 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
     if (!collection) {
       const items = []
       const listedRecords = new Set<string>()
-      for (const share of shares.list(reqWorkspaceId || undefined)) {
-        if (reqWorkspaceId && share.workspaceId && share.workspaceId !== reqWorkspaceId) continue
-        try {
-          await db.requirePath(
-            share.kind === 'record' ? `${share.collection}/${share.recordId}` : share.collection,
-            'resource:share',
-          )
-        } catch {
-          continue
-        }
-        let title = share.collection.replace(/^\//, '')
-        if (share.kind === 'record' && share.recordId) {
-          try {
-            const got = (await db.read(`${share.collection}/${share.recordId}`)) as { value?: { title?: unknown; name?: unknown } }
-            title = String(got.value?.title ?? got.value?.name ?? share.recordId)
-          } catch {
-            // GET 请求不得产生破坏性写副作用：遇到失效/不可读记录仅跳过，不撤销持久化 share
-            continue
-          }
-        } else {
-          continue
-        }
-        items.push({ ...share, title, url: publicShareUrl(route.req, share.token) })
-        if (share.kind === 'record' && share.recordId) {
-          listedRecords.add(`${share.collection}\t${share.recordId}`)
+      const allShares = shares.list(reqWorkspaceId || undefined)
+      const auth = getAccountService(ctx)?.store?.authorization
+      const actor = auth?.currentActor?.()
+      const preloadedCols: string[] = []
+      const preloadCol = (col: string) => {
+        if (auth && actor && col && !preloadedCols.includes(col)) {
+          preloadedCols.push(col)
+          auth.preloadCollection(actor.workspaceId, col, actor.accountId)
         }
       }
-      const accountId = currentAccountId()
-      const workspaceId = currentRequestWorkspaceId()
-      const account = (ctx as Context & {
-        account?: {
-          store?: {
-            externallySharedRecords?: (
-              accountId: string,
-              workspaceId: string,
-            ) => Array<{ collection: string; record_id: string }>
+      try {
+        for (const share of allShares) {
+          if (reqWorkspaceId && share.workspaceId && share.workspaceId !== reqWorkspaceId) continue
+          preloadCol(share.collection)
+          try {
+            await db.requirePath(
+              share.kind === 'record' ? `${share.collection}/${share.recordId}` : share.collection,
+              'resource:share',
+            )
+          } catch {
+            continue
+          }
+          let title = share.collection.replace(/^\//, '')
+          if (share.kind === 'record' && share.recordId) {
+            try {
+              const got = (await db.read(`${share.collection}/${share.recordId}`)) as { value?: { title?: unknown; name?: unknown } }
+              title = String(got.value?.title ?? got.value?.name ?? share.recordId)
+            } catch {
+              // GET 请求不得产生破坏性写副作用：遇到失效/不可读记录仅跳过，不撤销持久化 share
+              continue
+            }
+          } else {
+            continue
+          }
+          items.push({ ...share, title, url: publicShareUrl(route.req, share.token) })
+          if (share.kind === 'record' && share.recordId) {
+            listedRecords.add(`${share.collection}\t${share.recordId}`)
           }
         }
-      }).account
-      if (activeDataLocation() === 'cloud' && accountId && workspaceId && account?.store?.externallySharedRecords) {
-        for (const record of account.store.externallySharedRecords(accountId, workspaceId)) {
-          const key = `${record.collection}\t${record.record_id}`
-          if (listedRecords.has(key)) continue
-          try {
-            const got = (await db.read(`${record.collection}/${record.record_id}`)) as {
-              value?: { title?: unknown; name?: unknown }
+        const accountId = currentAccountId()
+        const workspaceId = currentRequestWorkspaceId()
+        const account = (ctx as Context & {
+          account?: {
+            store?: {
+              externallySharedRecords?: (
+                accountId: string,
+                workspaceId: string,
+              ) => Array<{ collection: string; record_id: string }>
             }
-            items.push({
-              token: `collab:${encodeURIComponent(record.collection)}:${encodeURIComponent(record.record_id)}`,
-              kind: 'record',
-              collection: record.collection,
-              viewId: '',
-              recordId: record.record_id,
-              title: String(got.value?.title ?? got.value?.name ?? record.record_id),
-              url: '',
-            })
-            listedRecords.add(key)
-          } catch {
-            /* The record was removed or this account no longer has access. */
+          }
+        }).account
+        if (activeDataLocation() === 'cloud' && accountId && workspaceId && account?.store?.externallySharedRecords) {
+          for (const record of account.store.externallySharedRecords(accountId, workspaceId)) {
+            const key = `${record.collection}\t${record.record_id}`
+            if (listedRecords.has(key)) continue
+            preloadCol(record.collection)
+            try {
+              const got = (await db.read(`${record.collection}/${record.record_id}`)) as {
+                value?: { title?: unknown; name?: unknown }
+              }
+              items.push({
+                token: `collab:${encodeURIComponent(record.collection)}:${encodeURIComponent(record.record_id)}`,
+                kind: 'record',
+                collection: record.collection,
+                viewId: '',
+                recordId: record.record_id,
+                title: String(got.value?.title ?? got.value?.name ?? record.record_id),
+                url: '',
+              })
+              listedRecords.add(key)
+            } catch {
+              /* The record was removed or this account no longer has access. */
+            }
+          }
+        }
+      } finally {
+        if (auth && actor) {
+          for (const col of preloadedCols) {
+            auth.releaseCollection(actor.workspaceId, col, actor.accountId)
           }
         }
       }

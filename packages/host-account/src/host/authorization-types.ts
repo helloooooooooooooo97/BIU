@@ -130,6 +130,8 @@ export type MembershipPair = {
 
 export type CollectionScan = {
   refs: number
+  hydrated?: boolean
+  hydrate?: () => void
   workspaceId: string
   collection: string
   accountId: string

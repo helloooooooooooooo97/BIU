@@ -36,6 +36,7 @@ export class TraceStore {
   private readonly slowTraces = new RingBuffer<SlowTraceRecord>(MAX_SLOW_TRACES)
   private readonly traceById = new BoundedMap<string, SlowTraceRecord>(MAX_SLOW_TRACES)
   private readonly inFlight = new Map<number, InFlightRequest>()
+  private readonly traceCleanup = new WeakMap<RequestTraceContext, () => void>()
   private nextInFlightId = 1
   private activeInFlightTotal = 0
   private readonly slowReqOverride?: number
@@ -90,10 +91,15 @@ export class TraceStore {
       })
     }
 
+    let cleaned = false
     const cleanup = () => {
+      if (cleaned) return
+      cleaned = true
+      this.traceCleanup.delete(trace)
       if (this.activeInFlightTotal > 0) this.activeInFlightTotal -= 1
       if (trackedInMap) this.inFlight.delete(inFlightId)
     }
+    this.traceCleanup.set(trace, cleanup)
 
     let isAsync = false
     try {
@@ -108,6 +114,16 @@ export class TraceStore {
         cleanup()
       }
     }
+  }
+
+  /**
+   * Release a request from in-flight tracking once response headers commit it
+   * as a long-lived SSE stream (already tracked via `sseConnections`).
+   */
+  markTraceStreaming(explicitTrace?: RequestTraceContext): void {
+    const trace = explicitTrace ?? this.als.getStore()
+    if (!trace) return
+    this.traceCleanup.get(trace)?.()
   }
 
   currentTrace(): RequestTraceContext | undefined {
