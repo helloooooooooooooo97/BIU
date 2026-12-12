@@ -720,6 +720,26 @@ export interface HotSqlEntry {
   lastSeenAt: number
 }
 
+export interface SqlExplainStep {
+  id: number
+  parent: number
+  detail: string
+  isFullScan: boolean
+  usesIndex: boolean
+  usesTempBTree: boolean
+}
+
+export interface SqlExplainResult {
+  normalizedSql: string
+  preparedSql: string
+  steps: SqlExplainStep[]
+  summary: {
+    hasFullScan: boolean
+    hasTempBTree: boolean
+    indexCount: number
+  }
+}
+
 export interface DiagnosticsServerLogItem {
   ts: number
   level: 'warn' | 'error'
@@ -1006,6 +1026,7 @@ export interface ObservabilityPort {
   ): () => void
   getDiagnostics(window?: '5m' | '15m' | '60m'): DiagnosticsSnapshot
   renderPrometheusMetrics(): Promise<string>
+  explainSql?(sql: string, workspaceId?: string): SqlExplainResult
 }
 
 function safeGet<T>(ctx: Context, name: string): T | undefined {

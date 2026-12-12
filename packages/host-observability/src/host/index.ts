@@ -31,6 +31,8 @@ import type {
   RumRating,
   RumRouteSummary,
   RumSlowFetchSample,
+  SqlExplainResult,
+  SqlExplainStep,
   SqlMetricEvent,
   TraceKind,
   TraceSpanKind,
@@ -75,6 +77,15 @@ import {
   traceOutboundFetch,
 } from './outbound-tracker.ts'
 import { computeDiagnosticsInsights } from './insights.ts'
+import {
+  MAX_EXPLAIN_SQL_LENGTH,
+  SqlExplainNotFoundError,
+  SqlExplainValidationError,
+  classifyExplainDetail,
+  executeSqliteExplainPlan,
+  prepareReadOnlyExplainSql,
+  type PrepareReadOnlyExplainResult,
+} from './sql-explain.ts'
 
 export {
   MetricsRegistry,
@@ -100,6 +111,12 @@ export {
   installFetchInstrumentation,
   traceOutboundFetch,
   computeDiagnosticsInsights,
+  MAX_EXPLAIN_SQL_LENGTH,
+  SqlExplainNotFoundError,
+  SqlExplainValidationError,
+  classifyExplainDetail,
+  executeSqliteExplainPlan,
+  prepareReadOnlyExplainSql,
 }
 
 const HTTP_BUCKETS_MS = [5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000]
@@ -218,6 +235,7 @@ export type {
   OutboundFetchInput,
   OutboundTargetSummary,
   OutboundTraceCall,
+  PrepareReadOnlyExplainResult,
   RecentSqlSummary,
   RumDiagnosticsSnapshot,
   RumLongTaskSample,
@@ -229,6 +247,8 @@ export type {
   RumRouteSummary,
   RumSlowFetchSample,
   SlowTraceRecord,
+  SqlExplainResult,
+  SqlExplainStep,
   TraceKind,
   TraceSpanKind,
   TraceSpanRecord,
@@ -2056,6 +2076,11 @@ export class ObservabilityService extends Service implements ObservabilityPort {
 
   isCpuProfiling(): boolean {
     return this.profiler.isCpuProfiling()
+  }
+
+  explainSql(sql: string, workspaceId?: string): SqlExplainResult {
+    const effectiveWsId = workspaceId?.trim() || currentRequestWorkspaceId().trim() || undefined
+    return executeSqliteExplainPlan(sql, effectiveWsId)
   }
 
   reset(): void {

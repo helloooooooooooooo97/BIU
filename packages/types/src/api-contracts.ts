@@ -1701,6 +1701,34 @@ export const DIAGNOSTICS_CONTRACTS = {
       }),
   }),
 
+  explainSql: defineApiContract({
+    method: 'POST',
+    path: '/api/ops/sql/explain',
+    body: z.object({
+      sql: z.string(),
+      workspaceId: z.optional(z.string()),
+    }),
+    response: z.looseObject({
+      normalizedSql: z.string(),
+      preparedSql: z.string(),
+      steps: z.array(
+        z.looseObject({
+          id: z.number(),
+          parent: z.number(),
+          detail: z.string(),
+          isFullScan: z.boolean(),
+          usesIndex: z.boolean(),
+          usesTempBTree: z.boolean(),
+        }),
+      ),
+      summary: z.looseObject({
+        hasFullScan: z.boolean(),
+        hasTempBTree: z.boolean(),
+        indexCount: z.number(),
+      }),
+    }),
+  }),
+
   reportRum: defineApiContract({
     method: 'POST',
     path: '/api/ops/rum',
