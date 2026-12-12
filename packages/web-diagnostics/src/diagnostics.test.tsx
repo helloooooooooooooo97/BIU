@@ -10,7 +10,12 @@ import {
   startPerfRum,
   stopPerfRum,
 } from '@biu/web-client/perf-rum'
-import { ObservabilityWorkbenchTab, ShellSettingsDiagnostics } from './index.tsx'
+import {
+  ObservabilityWorkbenchTab,
+  ShellSettingsDiagnostics,
+  consumePendingObservabilityTarget,
+  stashPendingObservabilityTarget,
+} from './index.tsx'
 import { formatBytes, formatCls, formatMs, formatUptime, type DiagnosticsSnapshot } from './types.ts'
 
 function makeSnapshot(overrides: Partial<DiagnosticsSnapshot> = {}): DiagnosticsSnapshot {
@@ -253,6 +258,7 @@ function makeSnapshot(overrides: Partial<DiagnosticsSnapshot> = {}): Diagnostics
 
 afterEach(() => {
   cleanup()
+  consumePendingObservabilityTarget()
   removeStorageKey('biu.diagnostics.window')
   removeStorageKey('biu.diagnostics.refreshMs')
   resetClientLogs()
@@ -1329,6 +1335,196 @@ describe('ShellSettingsDiagnostics', () => {
       window.removeEventListener('biu:open-observability-tab', onOpenObs)
       globalThis.fetch = origFetch
       vi.useRealTimers()
+    }
+  })
+
+  it('renders full-viewport IDE Workbench Shell (.is-workbench, topbar, collapsible health strip, and bottom statusbar with live telemetry)', async () => {
+    const origFetch = globalThis.fetch
+    globalThis.fetch = vi.fn(async () => {
+      return new Response(JSON.stringify(makeSnapshot()), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }) as unknown as typeof fetch
+
+    try {
+      const view = render(<ObservabilityWorkbenchTab paneId="obs-ide" active={true} mode="workbench" />)
+      await waitFor(() => {
+        assert.ok(view.queryByTestId('diag-health-badge'))
+      })
+
+      const root = view.container.querySelector('.biu-diag-root.is-workbench')
+      assert.ok(root, 'root should carry .biu-diag-root.is-workbench')
+      assert.equal(root.getAttribute('data-observability-workbench'), '')
+      assert.equal(root.getAttribute('data-pane-id'), 'obs-ide')
+      assert.equal(view.queryByTestId('diag-open-workbench-tab-btn'), null)
+      assert.equal(view.container.querySelector('.settings-account-lead'), null)
+
+      // Topbar houses health badge, all 8 primary navigation tabs (including cpu-profiler), and inline controls
+      const topbar = view.container.querySelector('.biu-diag-ide-topbar')
+      assert.ok(topbar)
+      assert.ok(topbar.querySelector('[data-testid="diag-health-badge"]'))
+      assert.ok(topbar.querySelector('[role="tablist"]'))
+      assert.ok(topbar.querySelector('[data-testid="diag-tab-btn-e2e-traces"]'))
+      assert.ok(topbar.querySelector('[data-testid="diag-tab-btn-cpu-profiler"]'))
+      assert.ok(topbar.querySelector('[data-testid="diag-window-15m"]'))
+      assert.ok(topbar.querySelector('[data-testid="diag-refresh-5000"]'))
+      assert.ok(topbar.querySelector('[data-testid="diag-cpu-profile-btn"]'))
+      assert.ok(topbar.querySelector('[data-testid="diag-export-btn"]'))
+      assert.ok(topbar.querySelector('[data-testid="diag-reset-btn"]'))
+
+      // Independent scrollable stage body houses collapsible single-row health strip + active tab
+      const body = view.container.querySelector('.biu-diag-ide-body')
+      assert.ok(body)
+      const healthStrip = view.getByTestId('diag-health-reasons')
+      assert.ok(body.contains(healthStrip))
+      assert.match(healthStrip.textContent ?? '', /Event Loop P95 > 40ms/)
+      assert.equal(healthStrip.querySelector('ul'), null)
+
+      const toggleBtn = view.getByTestId('diag-health-reasons-toggle')
+      assert.equal(toggleBtn.getAttribute('aria-expanded'), 'false')
+      fireEvent.click(toggleBtn)
+      assert.equal(toggleBtn.getAttribute('aria-expanded'), 'true')
+      assert.equal(healthStrip.querySelectorAll('ul li').length, 2)
+
+      // Bottom statusbar houses static runtime environment + live Heap, EL P95, In-Flight HTTP, WS, and Updated clock
+      const statusbar = view.container.querySelector('.biu-diag-ide-statusbar')
+      assert.ok(statusbar)
+      assert.equal(statusbar, view.getByTestId('diag-runtime-badges'))
+      const statusText = statusbar.textContent ?? ''
+      assert.match(statusText, /cloud-api/)
+      assert.match(statusText, /2h 5m/)
+      assert.match(statusText, /v22\.17\.1/)
+      assert.match(statusText, /4242/)
+      assert.match(statusText, /16/)
+      assert.match(view.getByTestId('diag-statusbar-heap').textContent ?? '', /240\.0 MB/)
+      assert.match(view.getByTestId('diag-statusbar-el').textContent ?? '', /48\.6ms/)
+      assert.match(view.getByTestId('diag-statusbar-inflight').textContent ?? '', /7/)
+      assert.match(view.getByTestId('diag-statusbar-ws').textContent ?? '', /188/)
+      assert.ok(statusbar.contains(view.getByTestId('diag-updated-at')))
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
+
+  it('captures CPU profile in mode="workbench" without forced file download and switches directly to cpu-profiler tab', async () => {
+    const origFetch = globalThis.fetch
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+
+    const mockV8Profile = {
+      nodes: [
+        { id: 1, callFrame: { functionName: '(root)' }, children: [2] },
+        { id: 2, callFrame: { functionName: 'runHotQuery', url: '/packages/host-storage/db.ts', lineNumber: 42 }, hitCount: 18 },
+      ],
+      startTime: 1000,
+      endTime: 11_000,
+      samples: [2, 2],
+      timeDeltas: [500, 500],
+    }
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.startsWith('/api/ops/diagnostics')) {
+        return new Response(JSON.stringify(makeSnapshot()), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url === '/api/ops/profile/cpu') {
+        return new Response(JSON.stringify(mockV8Profile), {
+          status: 200,
+          headers: {
+            'content-type': 'application/json',
+            'content-disposition': 'attachment; filename="biu-workbench-10s.cpuprofile"',
+          },
+        })
+      }
+      return new Response(JSON.stringify({}), { status: 200 })
+    }) as unknown as typeof fetch
+
+    try {
+      const view = render(<ObservabilityWorkbenchTab mode="workbench" active={true} initialTab="overview" />)
+      await waitFor(() => assert.ok(view.queryByTestId('diag-cpu-profile-btn')))
+      assert.equal(view.getByTestId('diag-tab-btn-overview').getAttribute('aria-selected'), 'true')
+      assert.equal(view.getByTestId('diag-tab-btn-cpu-profiler').querySelector('.biu-diag-tab-count'), null)
+
+      fireEvent.click(view.getByTestId('diag-cpu-profile-btn'))
+
+      await waitFor(() => {
+        assert.ok(view.queryByTestId('diag-tab-cpu-profiler'))
+      })
+      assert.equal(clickSpy.mock.calls.length, 0, 'workbench CPU capture should open in-app without forced download')
+      assert.equal(view.getByTestId('diag-tab-btn-cpu-profiler').getAttribute('aria-selected'), 'true')
+      assert.equal(view.getByTestId('diag-tab-btn-cpu-profiler').querySelector('.biu-diag-tab-count')?.textContent, '1')
+      assert.match(view.getByTestId('diag-tab-cpu-profiler').textContent ?? '', /biu-workbench-10s\.cpuprofile/)
+      assert.match(view.getByTestId('diag-notice-banner').textContent ?? '', /biu-workbench-10s\.cpuprofile/)
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
+
+  it('activates cpu-profiler and e2e-traces with sqlFilter via biu:open-observability-tab and stashed targets', async () => {
+    const origFetch = globalThis.fetch
+    globalThis.fetch = vi.fn(async () => {
+      return new Response(JSON.stringify(makeSnapshot()), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }) as unknown as typeof fetch
+
+    try {
+      // 1. Stashed target before mount opens cpu-profiler directly
+      stashPendingObservabilityTarget({ tab: 'cpu-profiler' })
+      const view = render(<ObservabilityWorkbenchTab mode="workbench" active={true} />)
+      await waitFor(() => {
+        assert.ok(view.queryByTestId('diag-tab-cpu-profiler'))
+      })
+      assert.equal(view.getByTestId('diag-tab-btn-cpu-profiler').getAttribute('aria-selected'), 'true')
+
+      // 2. Dispatching biu:open-observability-tab with { tab: 'e2e-traces', sqlFilter } switches to E2E traces with SQL correlation
+      const targetSql = 'SELECT * FROM records WHERE workspace_id = ?'
+      act(() => {
+        window.dispatchEvent(
+          new CustomEvent('biu:open-observability-tab', {
+            detail: { tab: 'e2e-traces', sqlFilter: targetSql },
+          }),
+        )
+      })
+
+      await waitFor(() => {
+        assert.ok(view.queryByTestId('diag-tab-e2e-traces'))
+      })
+      assert.equal(view.getByTestId('diag-tab-btn-e2e-traces').getAttribute('aria-selected'), 'true')
+      const wbRoot = view.container.querySelector('.biu-diag-root.is-workbench')
+      assert.equal(wbRoot?.getAttribute('data-sql-correlation'), targetSql)
+
+      // 3. Dispatching { tab: 'cpu-profiler' } switches back to cpu-profiler and clears SQL correlation on manual tab switch
+      act(() => {
+        window.dispatchEvent(
+          new CustomEvent('biu:open-observability-tab', {
+            detail: { tab: 'cpu-profiler' },
+          }),
+        )
+      })
+      await waitFor(() => {
+        assert.ok(view.queryByTestId('diag-tab-cpu-profiler'))
+      })
+      assert.equal(view.getByTestId('diag-tab-btn-cpu-profiler').getAttribute('aria-selected'), 'true')
+
+      // 4. Dispatching { sqlFilter } without explicit tab defaults to e2e-traces
+      act(() => {
+        window.dispatchEvent(
+          new CustomEvent('biu:open-observability-tab', {
+            detail: { sqlFilter: 'UPDATE sessions SET meta = ?' },
+          }),
+        )
+      })
+      await waitFor(() => {
+        assert.ok(view.queryByTestId('diag-tab-e2e-traces'))
+      })
+      assert.equal(wbRoot?.getAttribute('data-sql-correlation'), 'UPDATE sessions SET meta = ?')
+    } finally {
+      globalThis.fetch = origFetch
     }
   })
 })
