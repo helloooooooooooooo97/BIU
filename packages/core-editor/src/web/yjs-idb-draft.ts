@@ -144,12 +144,6 @@ async function readRawDraft(docPath: string): Promise<RawDraftReadResult> {
   })
 }
 
-export async function loadYjsDraftUpdates(docPath: string): Promise<Uint8Array[]> {
-  const res = await readRawDraft(docPath)
-  if (res.kind === 'ok') return res.updates
-  return []
-}
-
 export async function appendYjsDraftUpdate(docPath: string, update: Uint8Array): Promise<void> {
   if (!docPath) return
   const copy = new Uint8Array(update.buffer.slice(update.byteOffset, update.byteOffset + update.byteLength))

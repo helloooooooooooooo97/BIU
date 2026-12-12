@@ -1,17 +1,13 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
+import { memo, useEffect, useMemo, useState } from 'react'
 import { useT } from '@biu/public-i18n/react'
 import {
   ArrowPathIcon,
   CheckIcon,
-  ChevronDownIcon,
   DocumentTextIcon,
   LockClosedIcon,
   QueueListIcon,
   TableCellsIcon,
   TrashIcon,
-  UserGroupIcon,
-  UserPlusIcon,
   ViewColumnsIcon,
 } from '@heroicons/react/16/solid'
 import type { DbRecord } from '@biu/type-file-system'
@@ -19,7 +15,7 @@ import type { PickRef } from '@biu/core-pick/web'
 import { PAGE_I18N_NS, tPage } from './locales/index.ts'
 import { openSourcePage } from './page-blocks-view.tsx'
 import {
-  GRANT_ROLE_OPTIONS,
+  ChatGrantMenu,
   canManageRecord,
   extractPageSummaryMeta,
   formatPropValue,
@@ -27,6 +23,7 @@ import {
   grantRoleLabel,
   invalidateChatPreviewCache,
   loadPageRecordMeta,
+  recordHeaderIcon,
   submitAccessRequest,
   usePreviewRevision,
   useViewportVisibility,
@@ -192,13 +189,9 @@ export const PageRangePreviewCard = memo(function PageRangePreviewCard({
   const [batchReqPhase, setBatchReqPhase] = useState<'idle' | 'submitting' | 'done'>('idle')
   const [batchReqSummary, setBatchReqSummary] = useState('')
 
-  const [grantMenuOpen, setGrantMenuOpen] = useState(false)
-  const [grantMenuPos, setGrantMenuPos] = useState<{ top?: number; bottom?: number; right: number } | null>(null)
   const [grantPhase, setGrantPhase] = useState<'idle' | 'granting' | 'granted' | 'error'>('idle')
   const [grantSummary, setGrantSummary] = useState('')
   const [grantError, setGrantError] = useState('')
-  const grantBtnRef = useRef<HTMLButtonElement | null>(null)
-  const grantMenuRef = useRef<HTMLDivElement | null>(null)
 
   const idsKey = range ? range.recordIds.join('\0') : ''
 
@@ -213,29 +206,6 @@ export const PageRangePreviewCard = memo(function PageRangePreviewCard({
     }
   }, [idsKey, everVisible, rev])
 
-  useEffect(() => {
-    if (!grantMenuOpen) return
-    const onPointerDown = (event: MouseEvent) => {
-      const target = event.target as Node | null
-      if (grantBtnRef.current?.contains(target) || grantMenuRef.current?.contains(target)) return
-      setGrantMenuOpen(false)
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setGrantMenuOpen(false)
-    }
-    const onScrollOrResize = () => setGrantMenuOpen(false)
-    window.addEventListener('mousedown', onPointerDown, true)
-    window.addEventListener('keydown', onKeyDown)
-    window.addEventListener('scroll', onScrollOrResize, true)
-    window.addEventListener('resize', onScrollOrResize)
-    return () => {
-      window.removeEventListener('mousedown', onPointerDown, true)
-      window.removeEventListener('keydown', onKeyDown)
-      window.removeEventListener('scroll', onScrollOrResize, true)
-      window.removeEventListener('resize', onScrollOrResize)
-    }
-  }, [grantMenuOpen])
-
   if (!range) return null
 
   const grantTarget =
@@ -244,26 +214,6 @@ export const PageRangePreviewCard = memo(function PageRangePreviewCard({
       : !isDm && channelId
         ? { kind: 'channel' as const, id: channelId, label: t('grant.targetChannel') }
         : null
-
-  const toggleGrantMenu = () => {
-    if (grantMenuOpen) {
-      setGrantMenuOpen(false)
-      return
-    }
-    const rect = grantBtnRef.current?.getBoundingClientRect()
-    if (rect && typeof window !== 'undefined') {
-      const right = Math.max(8, window.innerWidth - rect.right)
-      const spaceBelow = window.innerHeight - rect.bottom
-      if (spaceBelow < 210 && rect.top > 210) {
-        setGrantMenuPos({ bottom: Math.max(8, window.innerHeight - rect.top + 6), right })
-      } else {
-        setGrantMenuPos({ top: Math.max(8, rect.bottom + 6), right })
-      }
-    } else {
-      setGrantMenuPos({ top: 48, right: 16 })
-    }
-    setGrantMenuOpen(true)
-  }
 
   const accessibleIds: string[] = []
   const manageableIds: string[] = []
@@ -286,7 +236,6 @@ export const PageRangePreviewCard = memo(function PageRangePreviewCard({
 
   const runBatchGrant = (role: GrantRole) => {
     if (!grantTarget || manageableIds.length === 0) return
-    setGrantMenuOpen(false)
     setGrantPhase('granting')
     setGrantError('')
     setGrantSummary('')
@@ -375,83 +324,30 @@ export const PageRangePreviewCard = memo(function PageRangePreviewCard({
 
           <div className="flex shrink-0 items-center gap-1 whitespace-nowrap">
             {showBatchGrant && grantTarget ? (
-              <div className="relative">
-                <button
-                  ref={grantBtnRef}
-                  type="button"
-                  disabled={grantPhase === 'granting'}
-                  data-testid="chat-page-range-batch-grant"
-                  className={`inline-flex cursor-pointer items-center gap-1 rounded-md border-0 px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
-                    grantPhase === 'granted'
-                      ? 'bg-emerald-500/10 text-emerald-600 hover:bg-emerald-500/15 dark:text-emerald-400'
-                      : 'bg-transparent text-(--biu-color-text-subtle) hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text)'
-                  }`}
-                  title={
-                    grantTarget.kind === 'account'
-                      ? t('range.batchGrantTitleAccount', { count: manageableIds.length, target: grantTarget.label })
-                      : t('range.batchGrantTitleChannel', { count: manageableIds.length })
-                  }
-                  onClick={toggleGrantMenu}
-                >
-                  {grantPhase === 'granted' ? (
-                    <>
-                      <CheckIcon className="size-3.5" />
-                      <span>{grantSummary}</span>
-                    </>
-                  ) : (
-                    <>
-                      {grantTarget.kind === 'account' ? (
-                        <UserPlusIcon className="size-3.5" />
-                      ) : (
-                        <UserGroupIcon className="size-3.5" />
-                      )}
-                      <span>
-                        {grantPhase === 'granting'
-                          ? t('range.batchGranting')
-                          : t('range.batchGrantTo', { target: grantTarget.label })}
-                      </span>
-                      <ChevronDownIcon className="size-3 opacity-70" />
-                    </>
-                  )}
-                </button>
-                {grantMenuOpen && grantMenuPos && typeof document !== 'undefined'
-                  ? createPortal(
-                      <div
-                        ref={grantMenuRef}
-                        role="menu"
-                        data-testid="chat-page-range-grant-menu"
-                        style={{
-                          position: 'fixed',
-                          zIndex: 9999,
-                          right: grantMenuPos.right,
-                          ...(grantMenuPos.top !== undefined ? { top: grantMenuPos.top } : {}),
-                          ...(grantMenuPos.bottom !== undefined ? { bottom: grantMenuPos.bottom } : {}),
-                        }}
-                        className="w-52 rounded-[var(--biu-radius-popover)] border border-(--biu-color-border-popover) bg-(--biu-color-bg-popover) p-1 shadow-(--biu-shadow-popover)"
-                      >
-                        <div className="px-2 py-1 text-[10.5px] font-medium text-(--biu-color-text-subtle)">
-                          {grantTarget.kind === 'account'
-                            ? t('range.batchMenuHeaderAccount', { count: manageableIds.length, target: grantTarget.label })
-                            : t('range.batchMenuHeaderChannel', { count: manageableIds.length })}
-                        </div>
-                        {GRANT_ROLE_OPTIONS.map((opt) => (
-                          <button
-                            key={opt.role}
-                            type="button"
-                            role="menuitem"
-                            data-testid={`chat-page-range-grant-role-${opt.role}`}
-                            className="flex w-full cursor-pointer flex-col items-start rounded-md border-0 bg-transparent px-2 py-1.5 text-left transition-colors hover:bg-(--biu-color-bg-popover-hover)"
-                            onClick={() => runBatchGrant(opt.role)}
-                          >
-                            <span className="text-[12px] font-medium text-(--biu-color-text)">{opt.label}</span>
-                            <span className="text-[10.5px] text-(--biu-color-text-subtle)">{opt.desc}</span>
-                          </button>
-                        ))}
-                      </div>,
-                      document.body,
-                    )
-                  : null}
-              </div>
+              <ChatGrantMenu
+                targetKind={grantTarget.kind}
+                phase={grantPhase}
+                buttonTestId="chat-page-range-batch-grant"
+                menuTestId="chat-page-range-grant-menu"
+                roleOptionTestId={(role) => `chat-page-range-grant-role-${role}`}
+                menuWidthClass="w-52"
+                buttonPaddingClass="px-1.5 py-0.5"
+                minFlipSpace={210}
+                title={
+                  grantTarget.kind === 'account'
+                    ? t('range.batchGrantTitleAccount', { count: manageableIds.length, target: grantTarget.label })
+                    : t('range.batchGrantTitleChannel', { count: manageableIds.length })
+                }
+                idleLabel={t('range.batchGrantTo', { target: grantTarget.label })}
+                grantingLabel={t('range.batchGranting')}
+                grantedLabel={grantSummary}
+                menuHeader={
+                  grantTarget.kind === 'account'
+                    ? t('range.batchMenuHeaderAccount', { count: manageableIds.length, target: grantTarget.label })
+                    : t('range.batchMenuHeaderChannel', { count: manageableIds.length })
+                }
+                onSelectRole={runBatchGrant}
+              />
             ) : null}
 
             {showBatchRequest ? (
@@ -660,7 +556,7 @@ export const PageRangePreviewCard = memo(function PageRangePreviewCard({
               }
               const rec = rowRes.record
               const title = String(rec.title ?? rec.name ?? rec.label ?? id).trim() || id
-              const icon = typeof rec.icon === 'string' && rec.icon.trim() ? rec.icon.trim() : ''
+              const icon = recordHeaderIcon(rec)
               const meta = extractPageSummaryMeta(rec, rowRes.schemaFields)
               return (
                 <li

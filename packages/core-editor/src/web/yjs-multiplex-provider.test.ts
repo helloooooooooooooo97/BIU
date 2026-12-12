@@ -14,7 +14,6 @@ import {
   appendYjsDraftUpdate,
   applyDraftSafely,
   clearYjsDraft,
-  loadYjsDraftUpdates,
   resetYjsDraftStoreForTest,
 } from './yjs-idb-draft.ts'
 import {
@@ -256,8 +255,9 @@ test('offline local edits persist to draft store, reconnect with exponential bac
     await flushMicrotasks()
 
     assert.equal(session.getStatus().hasUnsyncedDraft, true)
-    const savedDrafts = await loadYjsDraftUpdates(docPath)
-    assert.equal(savedDrafts.length, 1)
+    const probeDraftDoc = new Y.Doc()
+    assert.equal((await applyDraftSafely(probeDraftDoc, docPath)).applied, 1)
+    probeDraftDoc.destroy()
 
     // Server also receives a concurrent edit while client is offline
     serverDoc.getText('content').insert(0, '[Server] ')
@@ -317,7 +317,7 @@ test('offline local edits persist to draft store, reconnect with exponential bac
 
     assert.equal(session.getStatus().headSeq, 3)
     assert.equal(session.getStatus().hasUnsyncedDraft, false)
-    assert.deepEqual(await loadYjsDraftUpdates(docPath), [])
+    assert.equal((await applyDraftSafely(new Y.Doc(), docPath)).applied, 0)
     assert.ok(statuses.includes('offline:false'))
     assert.ok(statuses.includes('synced:false'))
 
@@ -366,7 +366,7 @@ test('0 RTT prefetch snapshot synchronously bootstraps ydoc without echoing SYNC
 
     // Prefetch origin must never trigger an echo SYNC_UPDATE or draft write
     assert.equal(ws.sentFrames.filter((f) => f.type === YJS_WIRE_MSG.SYNC_UPDATE).length, 0)
-    assert.deepEqual(await loadYjsDraftUpdates('/pages/prefetch-ok'), [])
+    assert.equal((await applyDraftSafely(new Y.Doc(), '/pages/prefetch-ok')).applied, 0)
 
     // 2. Corrupt base64 snapshot is safely ignored without crashing or polluting ydoc
     const corruptSession = acquireYjsDocSession('/pages/prefetch-corrupt', {
@@ -406,7 +406,7 @@ test('I10: corrupted IndexedDB draft is quarantined without crashing or pollutin
   assert.equal(res.quarantined, true)
   assert.equal(target.getText('content').toString(), 'Clean Base + Valid Draft')
   // Draft must be quarantined (cleared) so subsequent opens don't re-hit corruption
-  assert.deepEqual(await loadYjsDraftUpdates(docPath), [])
+  assert.equal((await applyDraftSafely(new Y.Doc(), docPath)).applied, 0)
 
   // Part B: purely corrupted draft leaves target ydoc 100% untouched
   const docPath2 = '/pages/corrupt-only'
@@ -420,7 +420,7 @@ test('I10: corrupted IndexedDB draft is quarantined without crashing or pollutin
   assert.equal(res2.quarantined, true)
   assert.equal(untouched.getText('content').toString(), 'Sacred Content')
   assert.deepEqual(Y.encodeStateAsUpdate(untouched), beforeState)
-  assert.deepEqual(await loadYjsDraftUpdates(docPath2), [])
+  assert.equal((await applyDraftSafely(new Y.Doc(), docPath2)).applied, 0)
 
   // Part C: mock real globalThis.indexedDB with structurally corrupted record
   const rawIdbMap = new Map<string, unknown>()
@@ -579,7 +579,7 @@ test('PERMISSION_ERROR (read-only / revoked) preserves local ydoc non-destructiv
   }
 })
 
-test('ORIGIN_UPDATE(agent) applies with explicit agent origin, fires onOriginUpdate without echo, and awareness syncs cleanly', async () => {
+test('ORIGIN_UPDATE(agent) applies with explicit agent origin without echo, and awareness syncs cleanly', async () => {
   const sockets: MockYjsWebSocket[] = []
   const client = new BiuYjsMultiplexClient({
     endpointKey: 'test-origin',
@@ -593,12 +593,10 @@ test('ORIGIN_UPDATE(agent) applies with explicit agent origin, fires onOriginUpd
 
   try {
     const observedOrigins: unknown[] = []
-    const callbackEvents: Array<{ docPath: string; origin: string }> = []
     const docPath = '/pages/agent-doc'
 
     const session = acquireYjsDocSession(docPath, {
       client,
-      onOriginUpdate: (ev) => callbackEvents.push({ docPath: ev.docPath, origin: ev.origin }),
     })
     session.ydoc.on('update', (_u, origin) => observedOrigins.push(origin))
 
@@ -625,13 +623,12 @@ test('ORIGIN_UPDATE(agent) applies with explicit agent origin, fires onOriginUpd
 
     assert.equal(session.ydoc.getText('content').toString(), 'Written by Agent')
     assert.deepEqual(observedOrigins, ['agent'])
-    assert.deepEqual(callbackEvents, [{ docPath, origin: 'agent' }])
     // Must not echo agent update back as SYNC_UPDATE or persist to local draft
     assert.equal(
       ws.sentFrames.slice(sentBefore).filter((f) => f.type === YJS_WIRE_MSG.SYNC_UPDATE).length,
       0,
     )
-    assert.deepEqual(await loadYjsDraftUpdates(docPath), [])
+    assert.equal((await applyDraftSafely(new Y.Doc(), docPath)).applied, 0)
 
     // Awareness round-trip: remote awareness applied without echo; local awareness emits AWARENESS frame
     const remoteDoc = new Y.Doc()

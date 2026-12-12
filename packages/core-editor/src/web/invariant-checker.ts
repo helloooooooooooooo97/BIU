@@ -11,6 +11,7 @@ const NON_EMPTY_CONTAINERS = new Set([
   'column',
   'slideCell',
   'listItem',
+  'taskItem',
   'tableCell',
   'tableHeader',
   'blockquote',

@@ -3,14 +3,13 @@ type DatabaseSync = import('node:sqlite').DatabaseSync
 import type { EditorDoc } from '@biu/type-file-system/editor-doc'
 import * as Y from 'yjs'
 import { writeEditorContent } from './editor-content.ts'
-import { unwrapSqliteHandle } from './sqlite-pool.ts'
+import { runSqliteSyncTx, unwrapSqliteHandle } from './sqlite.ts'
 import {
   deduplicateYDocBlockIds,
   reconcileEditorDocIntoYDoc,
   yDocToEditorDoc,
 } from './yjs-doc-codec.ts'
 import {
-  getYjsRoomManagerHandle,
   registerYjsRoomManagerHandle,
   type DeferredExternalWriteReconcileResult,
   type ReconcileExternalWriteResult,
@@ -98,51 +97,6 @@ function isSqliteOpen(db: DatabaseSync): boolean {
     return (db as unknown as { isOpen?: boolean }).isOpen !== false
   } catch {
     return false
-  }
-}
-
-let roomTxSavepointSeq = 0
-
-function isRawDbInTransaction(db: DatabaseSync): boolean {
-  const raw = unwrapSqliteHandle(db)
-  try {
-    return Boolean((raw as unknown as { isTransaction?: boolean }).isTransaction)
-  } catch {
-    return false
-  }
-}
-
-function runRoomSyncTx<T>(db: DatabaseSync, transaction: boolean | undefined, run: () => T): T {
-  if (transaction === false) return run()
-  if (isRawDbInTransaction(db)) {
-    const sp = `biu_yrm_${++roomTxSavepointSeq}`
-    db.exec(`SAVEPOINT ${sp}`)
-    try {
-      const res = run()
-      db.exec(`RELEASE SAVEPOINT ${sp}`)
-      return res
-    } catch (error) {
-      try {
-        db.exec(`ROLLBACK TO SAVEPOINT ${sp}`)
-        db.exec(`RELEASE SAVEPOINT ${sp}`)
-      } catch {
-        /* ignore */
-      }
-      throw error
-    }
-  }
-  db.exec('BEGIN IMMEDIATE')
-  try {
-    const res = run()
-    db.exec('COMMIT')
-    return res
-  } catch (error) {
-    try {
-      db.exec('ROLLBACK')
-    } catch {
-      /* ignore */
-    }
-    throw error
   }
 }
 
@@ -270,7 +224,7 @@ export class YjsRoomManager implements YjsRoomManagerRegistryHandle {
           hasYjsSnapshot(targetDb, room.collection, room.recordId)
         ) {
           if (room.headSeq > room.projectedSeq) {
-            runRoomSyncTx(targetDb, true, () => {
+            runSqliteSyncTx(targetDb, true, () => {
               this.projectRoomInTx(targetDb, entry)
             })
           }
@@ -383,7 +337,7 @@ export class YjsRoomManager implements YjsRoomManagerRegistryHandle {
     if (shouldPersistIncoming || shouldPersistDedup) {
       const entry = this.lookupEntry(db, collection, recordId)
       try {
-        runRoomSyncTx(db, opts?.transaction, () => {
+        runSqliteSyncTx(db, opts?.transaction, () => {
           if (shouldPersistIncoming) {
             const prevHeadSeq = room.headSeq
             const persisted = appendYjsUpdate(db, collection, recordId, blob, origin, {
@@ -475,7 +429,7 @@ export class YjsRoomManager implements YjsRoomManagerRegistryHandle {
         projectedSeq: room.projectedSeq,
       }
     }
-    return runRoomSyncTx(db, opts?.transaction, () => this.projectRoomInTx(db, entry))
+    return runSqliteSyncTx(db, opts?.transaction, () => this.projectRoomInTx(db, entry))
   }
 
   getEncodedState(
@@ -601,31 +555,6 @@ export class YjsRoomManager implements YjsRoomManagerRegistryHandle {
     }
   }
 
-  reconcileDocFromExternalWrite(
-    db: DatabaseSync,
-    collection: string,
-    recordId: string,
-    nextDoc: EditorDoc,
-    origin: string,
-    opts?: { transaction?: boolean },
-  ): ReconcileExternalWriteResult {
-    const room = this.openRoom(db, collection, recordId)
-    let out: { result: ReconcileExternalWriteResult; event: YjsRoomUpdateEvent | null }
-    try {
-      out = runRoomSyncTx(db, opts?.transaction, () =>
-        this.reconcileRoomInTx(db, room, nextDoc, origin),
-      )
-    } catch (error) {
-      this.evictRoom(db, collection, recordId, { skipFlush: true })
-      throw error
-    }
-    room.lastAccessAt = this.now()
-    if (out.event) {
-      notifyRoomListeners(room, out.event)
-    }
-    return out.result
-  }
-
   evictRoom(
     db: DatabaseSync,
     collection: string,
@@ -663,8 +592,4 @@ export class YjsRoomManager implements YjsRoomManagerRegistryHandle {
 
 export function registerYjsRoomManager(db: DatabaseSync, manager: YjsRoomManager | null): void {
   registerYjsRoomManagerHandle(db, manager)
-}
-
-export function getYjsRoomManager(db: DatabaseSync): YjsRoomManager | null {
-  return getYjsRoomManagerHandle(db) as YjsRoomManager | null
 }

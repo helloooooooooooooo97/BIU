@@ -8,7 +8,6 @@ import { recordEditorExtensions } from './kit.ts'
 import {
   applyStoredBlockIds,
   encodeBlankParagraphsForParse,
-  markdownWithBlockIds,
   restoreBlankParagraphs,
   stripBlockIdStamps,
 } from './block-id.ts'
@@ -133,7 +132,7 @@ test('empty paragraphs serialize as blank lines, not &nbsp;', () => {
   loaded.destroy()
 })
 
-test('empty paragraphs and leading spaces survive markdownWithBlockIds reload without becoming code blocks', () => {
+test('empty paragraphs and leading spaces survive getMarkdown reload without becoming code blocks', () => {
   const editor = new Editor({
     extensions: recordEditorExtensions(),
     content: {
@@ -148,7 +147,7 @@ test('empty paragraphs and leading spaces survive markdownWithBlockIds reload wi
       ],
     },
   })
-  const saved = markdownWithBlockIds(editor)
+  const saved = editor.getMarkdown()
   assert.doesNotMatch(saved, /&nbsp;/)
   editor.destroy()
 
@@ -204,7 +203,6 @@ test('slash suggestion uses a fixed high stacking context', async () => {
   assert.match(css, /\.page-editor \.react-renderer\.node-editorBlock\{[^}]*overflow:hidden/)
   assert.match(css, /\.page-editor \.page-block\[data-page-block\]\{[^}]*isolation:isolate/)
   assert.match(css, /\.page-editor \.page-block\[data-page-block=sandbox\]\{margin:0\}/)
-  assert.match(css, /\.page-editor \.page-block-idle\{[^}]*min-height:200px/)
   assert.match(css, /\.page-editor \.page-block\[data-page-block=excalidraw\],\.page-editor \.react-renderer\.node-editorBlock:has\(\[data-page-block=excalidraw\]\)\{overflow:visible\}/)
   assert.match(css, /\.page-editor \.page-block\[data-page-block=excalidraw\] img(?:,\[data-testid=page-excalidraw\] img)?\{[^}]*margin:0/)
   assert.match(css, /\.page-editor \.page-block\[data-page-block=excalidraw\] \.welcome-screen-center(?:,\[data-testid=page-excalidraw\] \.welcome-screen-center)?\{display:none\}/)

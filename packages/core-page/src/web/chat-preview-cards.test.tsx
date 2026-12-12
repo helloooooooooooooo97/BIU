@@ -73,6 +73,10 @@ describe('resolvePageRecordId & resolveBlockRecordId', () => {
     const meta = extractPageSummaryMeta({
       id: 'p1',
       title: '个人页面',
+      emoji: '🚀',
+      dependsOn: ['p0'],
+      views: '[]',
+      propViews: '[]',
       parentId: 'gvpjwircvxx1',
       shareScope: '私人',
       shareRole: '管理',

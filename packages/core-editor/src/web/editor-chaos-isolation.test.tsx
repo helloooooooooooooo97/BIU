@@ -28,7 +28,6 @@ import {
   appendYjsDraftUpdate,
   applyDraftSafely,
   clearYjsDraft,
-  loadYjsDraftUpdates,
   resetYjsDraftStoreForTest,
 } from './yjs-idb-draft.ts'
 import {
@@ -242,9 +241,9 @@ describe('I10 TCB Chaos Fault Isolation', () => {
 
           assert.equal(res.quarantined, true, `run #${runIndex}: corrupt draft must be quarantined`)
           assert.equal(res.applied, 0, `run #${runIndex}: corrupt draft must not apply`)
-          assert.deepEqual(
-            await loadYjsDraftUpdates(directPath),
-            [],
+          assert.equal(
+            (await applyDraftSafely(new Y.Doc(), directPath)).applied,
+            0,
             `run #${runIndex}: quarantined draft must be cleared from storage`,
           )
           assert.deepEqual(
@@ -269,9 +268,9 @@ describe('I10 TCB Chaos Fault Isolation', () => {
           await session.draftReadyPromise
           await flushMicrotasks()
 
-          assert.deepEqual(
-            await loadYjsDraftUpdates(sessionPath),
-            [],
+          assert.equal(
+            (await applyDraftSafely(new Y.Doc(), sessionPath)).applied,
+            0,
             `run #${runIndex}: BiuYjsDocSession must quarantine and clear corrupt draft`,
           )
           assert.equal(

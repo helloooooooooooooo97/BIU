@@ -37,12 +37,6 @@ export type YjsDocSessionSnapshot = {
   errorMessage?: string
 }
 
-export type YjsOriginUpdateEvent = {
-  docPath: string
-  origin: string
-  update: Uint8Array
-}
-
 export interface YjsWebSocketLike {
   readonly readyState: number
   binaryType: string
@@ -70,7 +64,6 @@ export type BiuYjsMultiplexClientOptions = {
 
 export type AcquireYjsDocSessionOptions = {
   initialYjsSnapshotBase64?: string | null
-  onOriginUpdate?: (event: YjsOriginUpdateEvent) => void
   client?: BiuYjsMultiplexClient
   endpointKey?: string
 }
@@ -136,7 +129,6 @@ export class BiuYjsDocSession {
 
   private readonly client: BiuYjsMultiplexClient
   private readonly statusListeners = new Set<(snapshot: YjsDocSessionSnapshot) => void>()
-  private readonly originUpdateListeners = new Set<(event: YjsOriginUpdateEvent) => void>()
 
   private currentSnapshot: YjsDocSessionSnapshot
   private refCount = 0
@@ -157,7 +149,7 @@ export class BiuYjsDocSession {
   constructor(
     client: BiuYjsMultiplexClient,
     docPath: string,
-    opts?: Pick<AcquireYjsDocSessionOptions, 'initialYjsSnapshotBase64' | 'onOriginUpdate'>,
+    opts?: Pick<AcquireYjsDocSessionOptions, 'initialYjsSnapshotBase64'>,
   ) {
     this.client = client
     this.docPath = docPath
@@ -168,10 +160,6 @@ export class BiuYjsDocSession {
       writable: false,
       headSeq: 0,
       hasUnsyncedDraft: false,
-    }
-
-    if (opts?.onOriginUpdate) {
-      this.originUpdateListeners.add(opts.onOriginUpdate)
     }
 
     // 0 RTT first-frame bootstrap from prefetched base64 snapshot
@@ -246,13 +234,6 @@ export class BiuYjsDocSession {
     }
   }
 
-  subscribeOriginUpdate(listener: (event: YjsOriginUpdateEvent) => void): () => void {
-    this.originUpdateListeners.add(listener)
-    return () => {
-      this.originUpdateListeners.delete(listener)
-    }
-  }
-
   /** Decrements reference count and releases the session once no callers hold it. */
   release(): void {
     if (this.destroyed || this.refCount <= 0) return
@@ -260,11 +241,8 @@ export class BiuYjsDocSession {
   }
 
   /** @internal */
-  _incrementRef(opts?: Pick<AcquireYjsDocSessionOptions, 'initialYjsSnapshotBase64' | 'onOriginUpdate'>): void {
+  _incrementRef(opts?: Pick<AcquireYjsDocSessionOptions, 'initialYjsSnapshotBase64'>): void {
     this.refCount += 1
-    if (opts?.onOriginUpdate) {
-      this.originUpdateListeners.add(opts.onOriginUpdate)
-    }
     if (opts?.initialYjsSnapshotBase64 && this.ydoc.store.clients.size === 0) {
       this.applyPrefetchSnapshotSafely(opts.initialYjsSnapshotBase64)
     }
@@ -392,21 +370,7 @@ export class BiuYjsDocSession {
 
       case YJS_WIRE_MSG.ORIGIN_UPDATE: {
         if (isNonEmptyYjsUpdate(frame.update)) {
-          const applied = this.applyRemoteUpdateSafely(frame.update, frame.origin)
-          if (applied) {
-            const event: YjsOriginUpdateEvent = {
-              docPath: this.docPath,
-              origin: frame.origin,
-              update: frame.update,
-            }
-            for (const listener of this.originUpdateListeners) {
-              try {
-                listener(event)
-              } catch {
-                /* isolate listener errors */
-              }
-            }
-          }
+          this.applyRemoteUpdateSafely(frame.update, frame.origin)
         }
         break
       }
@@ -484,7 +448,6 @@ export class BiuYjsDocSession {
     this.ydoc.off('update', this.handleDocUpdate)
     this.awareness.off('update', this.handleAwarenessUpdate)
     this.statusListeners.clear()
-    this.originUpdateListeners.clear()
     try {
       this.awareness.destroy()
     } catch {
@@ -637,7 +600,7 @@ export class BiuYjsMultiplexClient {
 
   acquireSession(
     docPath: string,
-    opts?: Pick<AcquireYjsDocSessionOptions, 'initialYjsSnapshotBase64' | 'onOriginUpdate'>,
+    opts?: Pick<AcquireYjsDocSessionOptions, 'initialYjsSnapshotBase64'>,
   ): BiuYjsDocSession {
     if (this.disposed) {
       throw new Error('Cannot acquire session on a disposed BiuYjsMultiplexClient')
@@ -930,7 +893,6 @@ export function acquireYjsDocSession(
     getYjsMultiplexClient(opts?.endpointKey ? { endpointKey: opts.endpointKey } : undefined)
   return client.acquireSession(docPath, {
     initialYjsSnapshotBase64: opts?.initialYjsSnapshotBase64,
-    onOriginUpdate: opts?.onOriginUpdate,
   })
 }
 

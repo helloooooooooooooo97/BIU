@@ -332,6 +332,12 @@ export class PagesStore {
     return hit ? rowFromSql(hit) : null
   }
 
+  async has(id: string): Promise<boolean> {
+    if (!ID_RE.test(id)) return false
+    const db = await this.openDb()
+    return Boolean(db.prepare('SELECT 1 FROM pages WHERE id = ?').get(id))
+  }
+
   async get(id: string): Promise<PageRow | null> {
     if (!ID_RE.test(id)) return null
     const db = await this.openDb()

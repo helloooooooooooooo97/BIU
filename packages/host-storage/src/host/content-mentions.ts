@@ -145,7 +145,7 @@ function collectMentionsFromLines(
 
 function flattenInlineNode(node: EditorNode): string {
   if (!node || typeof node !== 'object') return ''
-  if (node.type === 'codeBlock' || node.type === 'pageBlock') return ''
+  if (node.type === 'codeBlock' || node.type === 'editorBlock') return ''
   if (node.type === 'mention') {
     const parsed = parseMentionId(String(node.attrs?.id ?? ''))
     return parsed ? canonicalMentionToken(parsed.kind, parsed.recordId) : ''
@@ -158,9 +158,18 @@ function flattenInlineNode(node: EditorNode): string {
 
 function collectLeafBlockTexts(node: EditorNode, fallbackBlockId: string, out: Array<{ blockId: string; text: string }>) {
   if (!node || typeof node !== 'object') return
-  if (node.type === 'codeBlock' || node.type === 'pageBlock') return
+  if (node.type === 'codeBlock' || node.type === 'editorBlock') return
   const ownId = editorNodeBlockId(node) || fallbackBlockId
-  if (node.type === 'paragraph' || node.type === 'heading' || node.type === 'tableCell' || node.type === 'tableHeader') {
+  if (node.type === 'paragraph' || node.type === 'heading') {
+    const text = flattenInlineNode(node)
+    if (text.trim()) out.push({ blockId: ownId, text })
+    return
+  }
+  if (
+    (node.type === 'tableCell' || node.type === 'tableHeader') &&
+    Array.isArray(node.content) &&
+    node.content.some((child) => child?.type === 'text' || child?.type === 'mention')
+  ) {
     const text = flattenInlineNode(node)
     if (text.trim()) out.push({ blockId: ownId, text })
     return

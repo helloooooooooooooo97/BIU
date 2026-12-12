@@ -49,7 +49,12 @@ import {
   type IndexedMentionKind,
 } from './content-mentions.ts'
 import { tableColumnNames, tableNames } from './biu-schema.ts'
-import { unwrapSqliteHandle } from './sqlite-pool.ts'
+import {
+  registerSqliteTxRollback,
+  runSqliteSyncTx,
+  scheduleAfterSqliteCommit,
+  unwrapSqliteHandle,
+} from './sqlite.ts'
 import { reconcileEditorDocIntoYDoc, yDocToEditorDoc } from './yjs-doc-codec.ts'
 import { getYjsRoomManagerHandle } from './yjs-room-registry.ts'
 import {
@@ -72,102 +77,6 @@ export {
   type ContentMentionRow,
   type ExtractedContentMention,
   type IndexedMentionKind,
-}
-
-let editorTxSavepointSeq = 0
-
-type EditorTxFrame = {
-  afterCommit: Array<() => void>
-  onRollback: Array<() => void>
-}
-
-const editorTxStack: EditorTxFrame[] = []
-
-function scheduleAfterEditorCommit(fn: () => void): void {
-  const top = editorTxStack[editorTxStack.length - 1]
-  if (top) {
-    top.afterCommit.push(fn)
-  } else {
-    fn()
-  }
-}
-
-function registerEditorTxRollback(fn: () => void): void {
-  const top = editorTxStack[editorTxStack.length - 1]
-  if (top) {
-    top.onRollback.push(fn)
-  }
-}
-
-function flushCallbacks(callbacks: Array<() => void>): void {
-  for (const fn of callbacks) {
-    try {
-      fn()
-    } catch {
-      /* isolate post-commit/rollback hook errors */
-    }
-  }
-}
-
-function isRawDbInTransaction(db: DatabaseSync): boolean {
-  const raw = unwrapSqliteHandle(db)
-  try {
-    return Boolean((raw as unknown as { isTransaction?: boolean }).isTransaction)
-  } catch {
-    return false
-  }
-}
-
-function runEditorSyncTx<T>(db: DatabaseSync, transaction: boolean | undefined, run: () => T): T {
-  if (transaction === false) return run()
-  if (isRawDbInTransaction(db)) {
-    const sp = `biu_ed_${++editorTxSavepointSeq}`
-    const frame: EditorTxFrame = { afterCommit: [], onRollback: [] }
-    editorTxStack.push(frame)
-    db.exec(`SAVEPOINT ${sp}`)
-    try {
-      const res = run()
-      db.exec(`RELEASE SAVEPOINT ${sp}`)
-      editorTxStack.pop()
-      const parent = editorTxStack[editorTxStack.length - 1]
-      if (parent) {
-        parent.afterCommit.push(...frame.afterCommit)
-        parent.onRollback.push(...frame.onRollback)
-      } else {
-        flushCallbacks(frame.afterCommit)
-      }
-      return res
-    } catch (error) {
-      editorTxStack.pop()
-      try {
-        db.exec(`ROLLBACK TO SAVEPOINT ${sp}`)
-        db.exec(`RELEASE SAVEPOINT ${sp}`)
-      } catch {
-        /* ignore */
-      }
-      flushCallbacks(frame.onRollback)
-      throw error
-    }
-  }
-  const frame: EditorTxFrame = { afterCommit: [], onRollback: [] }
-  editorTxStack.push(frame)
-  db.exec('BEGIN IMMEDIATE')
-  try {
-    const res = run()
-    db.exec('COMMIT')
-    editorTxStack.pop()
-    flushCallbacks(frame.afterCommit)
-    return res
-  } catch (error) {
-    editorTxStack.pop()
-    try {
-      db.exec('ROLLBACK')
-    } catch {
-      /* ignore */
-    }
-    flushCallbacks(frame.onRollback)
-    throw error
-  }
 }
 
 const LEGACY_BODY: Record<string, { table: string; id: string; column: string }> = {
@@ -352,48 +261,6 @@ export function listEditorBlocks(db: DatabaseSync, collection: string, recordId:
   }))
 }
 
-export function getEditorBlock(
-  db: DatabaseSync,
-  collection: string,
-  recordId: string,
-  blockId: string,
-): EditorBlockRow | null {
-  if (!hasEditorBlocksTable(db)) return null
-  const row = db
-    .prepare(
-      `SELECT block_id, parent_id, rank, type, kind, plugin, attrs_json, content_json, text_plain, markdown
-       FROM editor_blocks
-       WHERE collection = ? AND record_id = ? AND block_id = ?`,
-    )
-    .get(collection, recordId, blockId) as
-    | {
-        block_id: string
-        parent_id: string
-        rank: number
-        type: string
-        kind: string
-        plugin: string
-        attrs_json: string
-        content_json: string
-        text_plain: string
-        markdown: string
-      }
-    | undefined
-  if (!row) return null
-  return {
-    blockId: row.block_id,
-    parentId: row.parent_id,
-    rank: Number(row.rank) || 0,
-    type: row.type,
-    kind: row.kind,
-    plugin: row.plugin,
-    attrs: parseJsonObjectSafe(row.attrs_json),
-    content: parseJsonArraySafe(row.content_json),
-    textPlain: row.text_plain,
-    markdown: row.markdown,
-  }
-}
-
 function readStoredEditorDocRecord(
   db: DatabaseSync,
   collection: string,
@@ -461,6 +328,15 @@ export function readEditorDocRecord(
   recordId: string,
 ): EditorDocRecord {
   const stored = readStoredEditorDocRecord(db, collection, recordId)
+  const aheadYjsDoc = readLatestYjsEditorDocIfAhead(db, collection, recordId)
+  if (aheadYjsDoc) {
+    return {
+      body: aheadYjsDoc.content.length > 0 ? serializeDocFallbackMarkdown(aheadYjsDoc) : '',
+      doc: aheadYjsDoc,
+      format: 'doc-v1',
+      version: stored.version || 1,
+    }
+  }
   if (!stored.body && stored.doc && stored.doc.content.length > 0) {
     return { ...stored, body: serializeDocFallbackMarkdown(stored.doc) }
   }
@@ -501,13 +377,9 @@ export function readEditorYjsSnapshot(
   const autoGenesis = opts?.autoGenesis !== false
   const manager = getYjsRoomManagerHandle(db)
   if (manager) {
-    if (manager.hasRoom(db, collection, recordId)) {
-      return manager.getEncodedState(db, collection, recordId)
+    if (!autoGenesis && !manager.hasRoom(db, collection, recordId) && !hasYjsSnapshot(db, collection, recordId)) {
+      return null
     }
-    if (autoGenesis) {
-      return manager.getEncodedState(db, collection, recordId)
-    }
-    if (!hasYjsSnapshot(db, collection, recordId)) return null
     return manager.getEncodedState(db, collection, recordId)
   }
   if (!autoGenesis && !hasYjsSnapshot(db, collection, recordId)) {
@@ -969,12 +841,12 @@ export function writeEditorContent(
           )
           if (reconciled) {
             if (reconciled.mutatedRoom) {
-              registerEditorTxRollback(() => {
+              registerSqliteTxRollback(() => {
                 manager.evictRoom(db, collection, recordId, { skipFlush: true })
               })
             }
             if (reconciled.changed) {
-              scheduleAfterEditorCommit(() => reconciled.notify())
+              scheduleAfterSqliteCommit(() => reconciled.notify())
             }
           }
         } else if (!hasSnap) {
@@ -1026,7 +898,7 @@ export function writeEditorContent(
     }
   }
 
-  return runEditorSyncTx(db, opts?.transaction, run)
+  return runSqliteSyncTx(db, opts?.transaction, run)
 }
 
 /**
@@ -1073,12 +945,12 @@ export function deleteEditorContent(
     deleteYjsDoc(db, collection, recordId, { transaction: false })
     const manager = getYjsRoomManagerHandle(db)
     if (manager) {
-      scheduleAfterEditorCommit(() => {
+      scheduleAfterSqliteCommit(() => {
         manager.evictRoom(db, collection, recordId, { skipFlush: true })
       })
     }
   }
-  runEditorSyncTx(db, opts?.transaction, run)
+  runSqliteSyncTx(db, opts?.transaction, run)
 }
 
 /**
@@ -1168,7 +1040,7 @@ export function patchEditorBlock(
     })
   }
 
-  return runEditorSyncTx(db, opts?.transaction, run)
+  return runSqliteSyncTx(db, opts?.transaction, run)
 }
 
 export type StructuredColumnsInput = {
@@ -1334,7 +1206,7 @@ export function mutateEditorBlock(
     return { ...written, blockId: affectedId, rank: affectedRank, parentId: affectedParentId }
   }
 
-  return runEditorSyncTx(db, opts?.transaction, run)
+  return runSqliteSyncTx(db, opts?.transaction, run)
 }
 
 export function copyLegacyBodies(db: DatabaseSync, collection: string) {

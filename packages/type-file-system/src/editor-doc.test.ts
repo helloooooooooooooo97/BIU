@@ -1,5 +1,6 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
+import { editorSchema } from './editor-schema.ts'
 import {
   applyEditorDocPatch,
   blockRowsToDoc,
@@ -37,7 +38,6 @@ import {
   type EditorDoc,
   type EditorNode,
 } from './editor-doc.ts'
-import { editorSchema } from './editor-schema.ts'
 
 test('parseFenceAttrs and parseFenceOpenLine handle escaped quotes and braces inside title', () => {
   const line = ':::editorBlock {kind=sandbox plugin=page-sandbox id=ab12cd34 title="f(x) { return \\"ok\\" }" width=80% height=420px}'
@@ -884,9 +884,54 @@ test('Bug 6: code fences containing ::: inside columns, table cells, and slides 
   const slide = doc.content[2]!
   assert.equal(slide.type, 'slide')
   assert.equal(slide.attrs?.blockId, 'slid6666')
-  assert.deepEqual(slide.content!.map((n) => n.type), ['codeBlock', 'paragraph'])
-  assert.equal(slide.content![0]!.content?.[0]?.text, ':::\n::::')
-  assert.equal(slide.content![1]!.content?.[0]?.text, '幻灯片尾部')
+  assert.deepEqual(slide.content!.map((n) => n.type), ['slideCell'])
+  const slideCellKids = slide.content![0]!.content!
+  assert.deepEqual(slideCellKids.map((n) => n.type), ['codeBlock', 'paragraph'])
+  assert.equal(slideCellKids[0]!.content?.[0]?.text, ':::\n::::')
+  assert.equal(slideCellKids[1]!.content?.[0]?.text, '幻灯片尾部')
+
+  // Every parsed container document passes strict ProseMirror schema validation
+  const pmDoc = editorSchema.nodeFromJSON(doc)
+  pmDoc.check()
+})
+
+test('parseMarkdownBlocks slide cells and taskList/taskItem pass editorSchema.nodeFromJSON(doc).check()', () => {
+  const md = [
+    '# 任务与幻灯片',
+    '',
+    '- [ ] 待办事项 A',
+    '- [x] 已完成事项 **B**',
+    '',
+    ':::slide {layout=split bg=teal title="双栏幻灯片"}',
+    ':::cell',
+    '左栏内容',
+    ':::',
+    '',
+    ':::cell',
+    '- [x] 幻灯片内任务',
+    ':::',
+    ':::',
+  ].join('\n')
+
+  const { doc } = parseMarkdownBlocks(md)
+  const pmDoc = editorSchema.nodeFromJSON(doc)
+  pmDoc.check()
+
+  const taskList = doc.content[1]!
+  assert.equal(taskList.type, 'taskList')
+  assert.equal(taskList.content?.length, 2)
+  assert.equal(taskList.content![0]!.type, 'taskItem')
+  assert.equal(taskList.content![0]!.attrs?.checked, false)
+  assert.equal(taskList.content![1]!.type, 'taskItem')
+  assert.equal(taskList.content![1]!.attrs?.checked, true)
+
+  const slide = doc.content[2]!
+  assert.equal(slide.type, 'slide')
+  assert.equal(slide.attrs?.title, '双栏幻灯片')
+  assert.equal(slide.content?.length, 2)
+  assert.equal(slide.content![0]!.type, 'slideCell')
+  assert.equal(slide.content![1]!.type, 'slideCell')
+  assert.equal(slide.content![1]!.content?.[0]?.type, 'taskList')
 })
 
 test('normalizeEditorDoc repairs legacy flat orderedList/bulletList/blockquote/table containers losslessly and prevents double-prefix serialization', () => {

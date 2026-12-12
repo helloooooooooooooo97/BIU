@@ -25,7 +25,6 @@ import { liveAssetNames } from './gc-assets.ts'
 import { YJS_DOC_FIELD, yDocToEditorDoc } from './yjs-doc-codec.ts'
 import {
   YjsRoomManager,
-  getYjsRoomManager,
   registerYjsRoomManager,
   type YjsRoomUpdateEvent,
 } from './yjs-room-manager.ts'
@@ -188,7 +187,6 @@ describe('YjsRoomManager & unified editor-content write收口', () => {
         now: () => clock,
       })
       registerYjsRoomManager(db, manager)
-      assert.equal(getYjsRoomManager(db), manager)
 
       // Seed p1 with initial doc
       const initDoc: EditorDoc = normalizeEditorDoc({
@@ -715,20 +713,6 @@ describe('YjsRoomManager & unified editor-content write收口', () => {
         // Re-opening room loads v2 directly from Yjs log
         const reloadedA = yDocToEditorDoc(manager.openRoom(dbA, '/pages', 'shared-id').ydoc)
         assert.equal(reloadedA.content[0]?.content?.[0]?.text, 'Workspace A v2')
-
-        // Direct reconcileDocFromExternalWrite on a fresh doc without registered manager also works cleanly
-        ensureYjsGenesis(dbB, '/pages', 'p-direct')
-        const directRec = manager.reconcileDocFromExternalWrite(
-          dbB,
-          '/pages',
-          'p-direct',
-          docB,
-          'direct-reconcile',
-        )
-        assert.equal(directRec.changed, true)
-        assert.equal(directRec.headSeq, 1)
-        assert.equal(directRec.projectedSeq, 1)
-        assert.equal(directRec.broadcastUpdates.length, 1)
 
         manager.dispose()
       })

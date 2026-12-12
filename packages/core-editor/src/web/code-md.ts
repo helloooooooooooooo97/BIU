@@ -63,12 +63,3 @@ export function formatCodeFence(language: string, id: string, body: string) {
   const open = bits.length ? `${marker}code {${bits.join(' ')}}` : `${marker}code`
   return `${open}\n${body}\n${marker}`
 }
-
-export function withCodeFenceId(firstLine: string, id: string) {
-  const open = parseFenceOpenLine(firstLine)
-  if (!open || open.name !== 'code') return null
-  const meta = open.header.trim()
-  if (/\bid=/.test(meta)) return firstLine
-  const next = meta ? `${meta} id=${id}` : `id=${id}`
-  return `${':'.repeat(open.colons)}code {${next}}`
-}

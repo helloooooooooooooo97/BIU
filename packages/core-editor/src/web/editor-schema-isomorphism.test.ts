@@ -4,6 +4,7 @@ import { resolve } from 'node:path'
 import { test } from 'vitest'
 import { Editor } from '@tiptap/core'
 import { createEditorSchema, editorSchema } from '@biu/type-file-system/editor-schema'
+import { parseMarkdownBlocks } from '@biu/type-file-system/editor-doc'
 import { recordEditorExtensions } from './kit.ts'
 
 function sortedKeys(obj: Record<string, unknown> | undefined): string[] {
@@ -173,6 +174,17 @@ test('shared editorSchema roundtrips complex rich documents with TipTap schema',
           ],
         },
         {
+          type: 'taskList',
+          attrs: { blockId: 'tl565656' },
+          content: [
+            {
+              type: 'taskItem',
+              attrs: { blockId: 'ti565657', checked: true },
+              content: [{ type: 'paragraph', attrs: { blockId: 'tp565658' }, content: [{ type: 'text', text: 'Done' }] }],
+            },
+          ],
+        },
+        {
           type: 'codeBlock',
           attrs: { blockId: 'cb666666', language: 'ts' },
           content: [{ type: 'text', text: 'const x = 1' }],
@@ -263,6 +275,41 @@ test('shared editorSchema roundtrips complex rich documents with TipTap schema',
     fromTiptap.check()
 
     assert.deepEqual(fromShared.toJSON(), fromTiptap.toJSON())
+  } finally {
+    editor.destroy()
+  }
+})
+
+test('parseMarkdownBlocks output for slide and taskList validates cleanly in both shared editorSchema and TipTap', () => {
+  const editor = new Editor({
+    element: null,
+    extensions: recordEditorExtensions(),
+  })
+  try {
+    const md = [
+      '- [ ] Pending item',
+      '- [x] Checked item',
+      '',
+      ':::slide {layout=split}',
+      ':::cell',
+      'Cell one',
+      ':::',
+      '',
+      ':::cell',
+      '- [x] Nested task',
+      ':::',
+      ':::',
+    ].join('\n')
+    const { doc } = parseMarkdownBlocks(md)
+    const pmShared = editorSchema.nodeFromJSON(doc)
+    pmShared.check()
+    const pmTiptap = editor.schema.nodeFromJSON(doc)
+    pmTiptap.check()
+
+    editor.commands.setContent('- [ ] Pending\n- [x] Done', { contentType: 'markdown' })
+    const roundtripMd = editor.getMarkdown()
+    assert.match(roundtripMd, /- \[ \] Pending/)
+    assert.match(roundtripMd, /- \[x\] Done/)
   } finally {
     editor.destroy()
   }

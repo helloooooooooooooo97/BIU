@@ -11,7 +11,6 @@ import {
 } from '@biu/type-file-system/editor-doc'
 import {
   YJS_DOC_FIELD,
-  applyBlockMutationToYDoc,
   deduplicateYDocBlockIds,
   editorDocToYDoc,
   reconcileEditorDocIntoYDoc,
@@ -540,7 +539,7 @@ describe('yjs-doc-codec', () => {
     ydoc.destroy()
   })
 
-  test('applyBlockMutationToYDoc protects non-empty containers (column/slideCell/listItem/tableCell)', () => {
+  test('reconcileEditorDocIntoYDoc protects non-empty containers (column/slideCell/listItem/tableCell)', () => {
     const initial: EditorDoc = {
       type: 'doc',
       content: [
@@ -608,7 +607,7 @@ describe('yjs-doc-codec', () => {
       ],
     }
 
-    const res = applyBlockMutationToYDoc(ydoc, mutated, 'agent')
+    const res = reconcileEditorDocIntoYDoc(ydoc, mutated, 'agent')
     assert.equal(res.changed, true)
     assert.ok(res.update)
     const out = yDocToEditorDoc(ydoc)

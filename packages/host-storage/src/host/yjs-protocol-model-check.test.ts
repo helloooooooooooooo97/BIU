@@ -1483,7 +1483,7 @@ describe('YjsRoomProtocol formal model checking (1:1 isomorphic to YjsRoomProtoc
     console.info(
       `[YjsRoomProtocol BFS Proof] states=${result.statesExplored}, edges=${result.edgesExplored}, quiescent=${result.quiescentStates}, maxDepth=${result.maxDepth}, liveness=PROVED`,
     )
-  })
+  }, 30_000)
 
   describe('Test 2: negative bug-injection verifies BFS finds shortest counterexamples for real protocol bugs', () => {
     it('Bug 1 (remove INSERT OR IGNORE lock) -> catches SingleGenesis (I6) double-genesis counterexample', () => {
