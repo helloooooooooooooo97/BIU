@@ -1,0 +1,46 @@
+# ==============================================================================
+# BIU Lightweight Single-Container Deployment (Embedded SQLite + Local Disk CAS)
+#
+# Zero external dependencies (no PostgreSQL / Redis / S3 required).
+# Ideal for personal VPS, homelab, or instant evaluation:
+#   docker compose -f docker-compose.standalone.yml up -d
+# ==============================================================================
+
+services:
+  biu:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ${BIU_IMAGE:-biu:latest}
+    restart: unless-stopped
+    ports:
+      - "${BIU_BIND_HOST:-0.0.0.0}:${BIU_HOST_PORT:-${PORT:-3141}}:${PORT:-3141}"
+    environment:
+      BIU_ONLINE: "1"
+      BIU_PROFILE: cloud-api
+      PORT: ${PORT:-3141}
+      HTTP_HOST: "0.0.0.0"
+      BIU_HOME: /data
+      BIU_CONTAINER_SANDBOX: ${BIU_CONTAINER_SANDBOX:-1}
+      BIU_SUPER_ADMIN_EMAIL: ${BIU_SUPER_ADMIN_EMAIL:-admin@biu.local}
+      BIU_SUPER_ADMIN_PASSWORD: ${BIU_SUPER_ADMIN_PASSWORD:-biu_admin_change_me}
+      BIU_ASSET_SIGN_SECRET: ${BIU_ASSET_SIGN_SECRET:-}
+      BIU_SECRET_KEY: ${BIU_SECRET_KEY:-}
+      BIU_LOG_FORMAT: ${BIU_LOG_FORMAT:-text}
+      BIU_LOG_LEVEL: ${BIU_LOG_LEVEL:-info}
+      BIU_METRICS_TOKEN: ${BIU_METRICS_TOKEN:-}
+      CHAT_MODEL: ${CHAT_MODEL:-}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    volumes:
+      - biu_standalone_data:/data
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/docker-entrypoint.sh", "--healthcheck"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+volumes:
+  biu_standalone_data:
