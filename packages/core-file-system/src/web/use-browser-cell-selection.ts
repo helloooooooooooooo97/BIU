@@ -42,7 +42,6 @@ export interface UseBrowserCellSelectionOptions {
   cellAnchorRef: RefObject<HTMLElement | null>
   tableDragScrollStopRef: RefObject<(() => void) | null>
   tableAutoLandedRef: RefObject<string>
-  tableAutoLandLiveRef: RefObject<() => void>
   cellPopActive: boolean
   setCellPop: Dispatch<SetStateAction<any>>
   setCellPickEpoch: Dispatch<SetStateAction<number>>
@@ -69,7 +68,6 @@ export function useBrowserCellSelection(opts: UseBrowserCellSelectionOptions) {
     cellAnchorRef,
     tableDragScrollStopRef,
     tableAutoLandedRef,
-    tableAutoLandLiveRef,
     cellPopActive,
     setCellPop,
     setCellPickEpoch,
@@ -146,10 +144,6 @@ export function useBrowserCellSelection(opts: UseBrowserCellSelectionOptions) {
     tableAutoLandedRef.current = ''
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [collectionPath, dataPath, activeViewId])
-
-  useLayoutEffect(() => {
-    tableAutoLandLiveRef.current()
-  })
 
   function claimThisTableCell() {
     if (sheet) return

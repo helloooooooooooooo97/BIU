@@ -2,7 +2,7 @@ import { networkInterfaces } from 'node:os'
 import type { IncomingMessage } from 'node:http'
 import { hostPort, hostSharePort, hostShareProxyUi, hostSharePublicUrl } from '@biu/host-runtime/env'
 
-export function firstLanIPv4() {
+function firstLanIPv4() {
   for (const addrs of Object.values(networkInterfaces())) {
     for (const addr of addrs ?? []) {
       if (addr.family === 'IPv4' && !addr.internal) return addr.address
@@ -11,7 +11,7 @@ export function firstLanIPv4() {
   return ''
 }
 
-export function resolvedSharePort() {
+function resolvedSharePort() {
   const raw = hostSharePort()
   if (raw !== undefined && raw !== '') return Number(raw)
   if (process.env.VITEST) return 0
@@ -56,7 +56,7 @@ function withLanHost(origin: string) {
 }
 
 /** 分享走已经打开的页面端口：本机 UI 或云端 UI，不再另开分享端口。 */
-export function publicShareOrigin(req?: IncomingMessage) {
+function publicShareOrigin(req?: IncomingMessage) {
   const env = hostSharePublicUrl()
   if (env) return env
   const ui = hostShareProxyUi()

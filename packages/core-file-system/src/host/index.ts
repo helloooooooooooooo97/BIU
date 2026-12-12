@@ -101,7 +101,7 @@ import {
   splitPath,
   type ListDecorateNeed,
 } from './db-query-helpers.ts'
-import { DatabaseQueryEngine, computePreviewStatus, type PreviewStatusHost } from './db-query-engine.ts'
+import { DatabaseQueryEngine } from './db-query-engine.ts'
 import { DatabaseContentRevisions, type MutateContentBlockInput } from './db-content-revisions.ts'
 import { DatabaseMutationEngine, isSqliteTxActive } from './db-mutation-engine.ts'
 
@@ -1225,7 +1225,7 @@ export class DatabaseService extends Service implements Database {
   }
 
   previewStatus(path: string) {
-    return computePreviewStatus(this as unknown as PreviewStatusHost, path)
+    return this.queryEngine.previewStatus(path)
   }
 
   backlinks(path: string) {

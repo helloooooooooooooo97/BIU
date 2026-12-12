@@ -954,7 +954,6 @@ describe('Before vs After benchmark: React TableBody vs NativeRowPool + Portal H
       treeOn: false,
       canCreate: true,
       creatingGroup: null,
-      freezeTitle: false,
       pinOffsets: new Map(),
       queryFields: new Set<string>(),
       resizingCol: null,
@@ -964,7 +963,6 @@ describe('Before vs After benchmark: React TableBody vs NativeRowPool + Portal H
       pageSize: 20,
       error: '',
       setGroupPages: () => {},
-      changePageSize: () => {},
       tableHoldRef: { current: null },
       cellPickRef: { current: null },
       cellRangeSetRef: { current: new Set<string>() },
@@ -986,7 +984,6 @@ describe('Before vs After benchmark: React TableBody vs NativeRowPool + Portal H
       writePatch: async () => {},
       items: [rowNode.row],
       loadTreeKids: async () => {},
-      flattenRows: (rows: DbRecord[]) => rows.map((row) => ({ row, depth: 0, hasKids: false, kidCount: 0 })),
     } as unknown as BrowserTablePaintDeps
 
     const defaultPaint = createBrowserTablePaint(baseDeps)
@@ -1056,7 +1053,6 @@ describe('Before vs After benchmark: React TableBody vs NativeRowPool + Portal H
       treeOn: true,
       canCreate: true,
       creatingGroup: null,
-      freezeTitle: false,
       pinOffsets: new Map(),
       queryFields: new Set<string>(),
       resizingCol: null,
@@ -1066,7 +1062,6 @@ describe('Before vs After benchmark: React TableBody vs NativeRowPool + Portal H
       pageSize: 20,
       error: '',
       setGroupPages: () => {},
-      changePageSize: () => {},
       tableHoldRef: { current: null },
       cellPickRef: { current: null },
       cellRangeSetRef: { current: new Set<string>() },
@@ -1100,7 +1095,6 @@ describe('Before vs After benchmark: React TableBody vs NativeRowPool + Portal H
       loadTreeKids: async (id: string) => {
         loadedKids.push(id)
       },
-      flattenRows: (rows: DbRecord[]) => rows.map((row) => ({ row, depth: 0, hasKids: false, kidCount: 0 })),
     } as unknown as BrowserTablePaintDeps)
 
     const wrapRef = createRef<HTMLDivElement>()

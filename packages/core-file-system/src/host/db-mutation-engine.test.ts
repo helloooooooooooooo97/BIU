@@ -436,3 +436,89 @@ test('B6: purging a trashed parent preserves restored live children and detaches
     await ctxMem.fiber.dispose()
   }
 })
+
+test('db.create rejects self-parent cycle (parentId === id) and cross-workspace parentId across RBAC and workspace-scoped collections', async () => {
+  const { ctx, db, collab, alice, workspace, rows } = await setupRbacEnv()
+  // Also register a string-typed parentField collection to ensure self-parent is blocked even without ref field type
+  const folderRows = new Map<string, DbRecord>()
+  db.register({
+    ...pagesSpec(folderRows),
+    id: 'folders',
+    path: '/folders',
+    schema: {
+      labelField: 'title',
+      parentField: 'parentId',
+      fields: {
+        ...REQUIRED_RECORD_FIELDS,
+        title: { type: 'string', writable: true },
+        parentId: { type: 'string', label: '父级', writable: true },
+      },
+    },
+  })
+  try {
+    const workspaceB = collab.createWorkspace(alice.id, 'Other Workspace')
+    const inWsA = <T>(fn: () => Promise<T>) => runWithAccount(alice.id, () => runWithRequestWorkspace(workspace.id, fn))
+    const inWsB = <T>(fn: () => Promise<T>) => runWithAccount(alice.id, () => runWithRequestWorkspace(workspaceB.id, fn))
+
+    // 1. Self-parent cycle on db.create (both ref-typed /pages and string-typed /folders)
+    await inWsA(async () => {
+      await assert.rejects(
+        () => db.create('/pages', [{ id: 'p_self', title: 'Self Cycle', parentId: 'p_self' }]),
+        /cannot link a record to itself/i,
+      )
+      assert.equal(rows.has('p_self'), false)
+
+      await assert.rejects(
+        () => db.create('/folders', [{ id: 'f_self', title: 'Folder Self Cycle', parentId: 'f_self' }]),
+        /cannot link a record to itself/i,
+      )
+      assert.equal(folderRows.has('f_self'), false)
+
+      await db.create('/pages', [{ id: 'p_ws_a', title: 'Workspace A Root' }], { scope: 'workspace' })
+    })
+
+    // 2. Cross-workspace parentId on db.create (even by the SAME owner account in Workspace B!)
+    await inWsB(async () => {
+      await assert.rejects(
+        () => db.create('/pages', [{ id: 'c_cross_ws', title: 'Cross Workspace Child', parentId: 'p_ws_a' }]),
+        /permission denied|unknown record/i,
+      )
+    })
+    assert.equal(rows.has('c_cross_ws'), false, 'cross-workspace child must never be persisted')
+
+    // 3. Non-RBAC workspace-membership mode: cross-workspace parentId must also be rejected
+    const ctxLocal = new Context()
+    const dbLocal = new DatabaseService(ctxLocal)
+    dbLocal.tags.open(':memory:')
+    const localRows = new Map<string, DbRecord>([['p_other_ws', { id: 'p_other_ws', title: 'Other WS' }]])
+    dbLocal.register(pagesSpec(localRows))
+    class LocalWorkspaceBridge extends Service {
+      store = {
+        activeWorkspaceId: () => 'ws-current',
+        membership: () => ({
+          active: 'ws-current',
+          home: 'ws-home',
+          mine: new Set<string>(),
+          any: new Set<string>(['/pages\tp_other_ws']),
+        }),
+        attach: () => {},
+      }
+      workspaceLocation = () => 'device' as const
+      constructor(inner: Context) {
+        super(inner, 'account')
+      }
+    }
+    await ctxLocal.plugin(LocalWorkspaceBridge)
+    try {
+      await assert.rejects(
+        () => dbLocal.create('/pages', [{ id: 'c_local_cross', title: 'Cross WS', parentId: 'p_other_ws' }]),
+        /unknown record/i,
+      )
+      assert.equal(localRows.has('c_local_cross'), false)
+    } finally {
+      await ctxLocal.fiber.dispose()
+    }
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})

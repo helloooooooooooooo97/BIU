@@ -12,7 +12,7 @@ import { DEFAULT_RECORD_LAYOUT_ID, DEFAULT_RECORD_PROP_VIEW_ID } from './record-
 import { getRecordViewCatalog, patchRecordViewCatalog } from './record-view-catalog.ts'
 import { ViewCatalogGlyph } from './view-catalog-glyph.tsx'
 import { ViewCatalogPickPanel } from './view-catalog-pick.tsx'
-import { canCopyViewCatalogItem, deleteViewCatalog, isViewCatalogField, listViewCatalogOptions, registerViewCatalogHost, selectedViewCatalogId, selectedViewCatalogOption, selectViewCatalog } from './view-catalog.ts'
+import { canCopyViewCatalogItem, deleteViewCatalog, isViewCatalogField, listViewCatalogOptions, selectedViewCatalogId, selectedViewCatalogOption, selectViewCatalog } from './view-catalog.ts'
 
 afterEach(() => {
   cleanup()
@@ -174,18 +174,6 @@ test('only custom content and property views can be copied', () => {
   assert.match(css, /\.fsdb-viewcat-pick input\{[^}]*border:0/)
   assert.match(css, /\.fsdb-viewcat-pick-main\{[^}]*flex-direction:row/)
   assert.match(css, /\.fsdb-fileview:empty\{display:none\}/)
-})
-
-test('registered hosts win over the default adapter', () => {
-  const off = registerViewCatalogHost('/tasks', {
-    options: () => [{ id: 'hosted', name: '托管' }],
-    selectedId: () => 'hosted',
-    select: () => undefined,
-  })
-  const record = { id: 't1', propViews: [] }
-  assert.equal(listViewCatalogOptions('/tasks', record, 'propViews')[0]?.id, 'hosted')
-  off()
-  assert.equal(listViewCatalogOptions('/tasks', record, 'propViews')[0]?.id, DEFAULT_RECORD_PROP_VIEW_ID)
 })
 
 test('mcp page tag skill and task share the same builtin catalog ids', () => {

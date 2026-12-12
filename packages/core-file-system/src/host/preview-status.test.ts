@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
+import { DatabaseQueryEngine, type DatabaseQueryHost } from './db-query-engine.ts'
 import { DatabaseService } from './index.ts'
 
 type FakeRecord = Record<string, unknown>
@@ -63,7 +64,9 @@ function createPreviewStatusHarness(options: {
         allowed: options.allowedRecordIds.has(`${resource.collection}\t${resource.recordId}`),
       }),
     }),
+    queryEngine: undefined as unknown as DatabaseQueryEngine,
   }
+  fakeDb.queryEngine = new DatabaseQueryEngine(fakeDb as unknown as DatabaseQueryHost)
 
   return {
     previewStatus: (path: string) =>

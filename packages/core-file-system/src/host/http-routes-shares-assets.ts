@@ -35,6 +35,7 @@ import { buildShareSnapshot, computeViewPublicStats, parseViewShareRecordId } fr
 import { publicShareUrl } from './share-origin.ts'
 import { readSharePluginWebJsAsync, zipSharePluginSourceAsync } from './share-plugin-pack.ts'
 import type { SharesStore } from './shares-store.ts'
+import { splitPath } from './db-query-helpers.ts'
 import {
   ASSET_COMPRESS_MIN_BYTES,
   encodeAssetPayloadAsync,
@@ -42,7 +43,6 @@ import {
   matchesHttpEtag,
   mergeVaryHeader,
   negotiateAssetEncoding,
-  splitPath,
   type DatabaseHttpRouteContext,
 } from './http-routes-shared.ts'
 

@@ -309,7 +309,6 @@ export function useBrowserController(props: CollectionBrowserProps, dom: Browser
   const [cellAnchorEl, setCellAnchorEl] = useState<HTMLElement | null>(null)
   const cellPopPtrRef = useRef<{ x: number; y: number; dragged: boolean } | null>(null)
   const tableDragScrollStopRef = useRef<(() => void) | null>(null)
-  const noopAutoLandRef = useRef<() => void>(() => {})
   const tableAutoLandedRef = useRef('')
 
   const tablePathsKey = useMemo(
@@ -327,7 +326,6 @@ export function useBrowserController(props: CollectionBrowserProps, dom: Browser
   const activeView = views.find((view) => view.id === activeViewId)
   const [routeViewReady, setRouteViewReady] = useState(() => !routeViewNeedsFetch(collectionPath, routeViewId))
   const routeViewReadyRef = useRef(routeViewReady)
-  const [, setHydrated] = useState(false)
 
   const popovers = useBrowserPopovers()
   const bulkUi = useBrowserBulkUi(popovers.bulkMenuOpen, bulkRef)
@@ -406,9 +404,7 @@ export function useBrowserController(props: CollectionBrowserProps, dom: Browser
   const collectionPathRef = useRef(collectionPath)
   const dataPathRef = useRef(dataPath)
   const pendingPathQueryRef = useRef<PendingPathQuery | null>(null)
-  const adoptListCacheForViewRef = useRef<(path: string, view: SavedView | null | undefined) => void>(() => undefined)
   const activeViewIdRef = useRef<string | null>(activeViewId)
-  const holdNavRef = useRef<(path: string, viewId?: string) => void>(() => undefined)
   const prevSchemaDefaultSig = useRef('')
   const groupPagesRef = useRef(groupPages)
   const groupBucketsRef = useRef(groupBuckets)
@@ -436,8 +432,6 @@ export function useBrowserController(props: CollectionBrowserProps, dom: Browser
     return viewSyncRef.current
   }
   const syncViewsRef = useRef<() => Promise<void>>(async () => {})
-  const adoptViewRef = useRef<(view: SavedView) => void>(() => undefined)
-  const applyViewRef = useRef<(view: SavedView) => void>(() => {})
   const selectViewRef = useRef<(view: SavedView) => void>(() => {})
   const patchActiveViewRef = useRef<(patch: Partial<SavedView>) => void>(() => {})
   const hydratedDetail = useRef('')
@@ -681,7 +675,6 @@ export function useBrowserController(props: CollectionBrowserProps, dom: Browser
       setViews,
       setActiveViewId,
       setRouteViewReady,
-      setHydrated,
       setQuery,
       setGroupPages,
       setGroupFillKeys,
@@ -713,8 +706,6 @@ export function useBrowserController(props: CollectionBrowserProps, dom: Browser
     tablePaintSnapshotRef,
     releaseHoldOnPaintRef,
     pendingPathQueryRef,
-    adoptListCacheForViewRef,
-    holdNavRef,
     prevSchemaDefaultSig,
     loadedIdentityRef,
     loadedColumnsRef,
@@ -733,8 +724,6 @@ export function useBrowserController(props: CollectionBrowserProps, dom: Browser
     treeKidsInflight,
     loadTreeKidsRef,
     syncViewsRef,
-    adoptViewRef,
-    applyViewRef,
     listedMutationOpsRef,
   })
 
@@ -1054,7 +1043,6 @@ export function useBrowserController(props: CollectionBrowserProps, dom: Browser
     cellAnchorRef,
     tableDragScrollStopRef,
     tableAutoLandedRef,
-    tableAutoLandLiveRef: noopAutoLandRef,
     cellPopActive: Boolean(cellPop),
     setCellPop,
     setCellPickEpoch,

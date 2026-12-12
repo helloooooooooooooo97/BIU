@@ -90,7 +90,7 @@ export function useViewerIdentity(enabled = true): ViewerIdentity {
       })
     }
     sync(false)
-    const off = onAppEvents(['biu:account-token', 'biu:workspace-profile'], () => {
+    const off = onAppEvents(['biu:account-token', 'biu:workspace-profile', 'biu:workspace-switch'], () => {
       invalidateViewerIdentityCache()
       sync(true)
     })

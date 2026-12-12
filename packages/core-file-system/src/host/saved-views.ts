@@ -8,7 +8,6 @@ import {
   openWorkspaceBiuForBase,
 } from '@biu/host-storage/shards'
 import { openAndMigrateBiu } from '@biu/host-storage/migrate'
-import { unwrapSqliteHandle } from '@biu/host-storage/sqlite'
 import type { CollectionInfo, CollectionSpec, DbRecord } from '@biu/type-file-system'
 import { normalizeSchemaValue, recordBuiltinValues } from '@biu/type-file-system'
 import { recordSandboxFileNames } from '@biu/type-file-system/record-views'
@@ -50,6 +49,7 @@ import {
   type FilterGroup,
   type SortRule,
 } from '../query-logic.ts'
+import { runInSqliteSyncTx } from './sqlite-tx.ts'
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
 
@@ -123,17 +123,6 @@ const PATCH_META_KEYS = new Set([
   'accessMode',
   'memberDefaultRole',
 ])
-
-let savedViewsSavepointSeq = 0
-
-function isRawSqliteInTransaction(db: DatabaseSync): boolean {
-  const raw = unwrapSqliteHandle(db)
-  try {
-    return Boolean((raw as unknown as { isTransaction?: boolean }).isTransaction)
-  } catch {
-    return false
-  }
-}
 
 export class SavedViewsStore {
   private byPath = new Map<string, StoredView[]>()
@@ -410,22 +399,11 @@ export class SavedViewsStore {
   }
 
   private hydrateFromDb(db: DatabaseSync, onlyWorkspaceId?: string) {
-    let rows: ViewRow[] = []
     const whereSql = onlyWorkspaceId ? ' WHERE workspace_id = ?' : ''
     const params = onlyWorkspaceId ? [onlyWorkspaceId] : []
-    try {
-      rows = db
-        .prepare(`SELECT workspace_id, collection, view_id, payload_json, revision FROM saved_views${whereSql}`)
-        .all(...params) as ViewRow[]
-    } catch {
-      try {
-        rows = db
-          .prepare(`SELECT workspace_id, collection, view_id, payload_json FROM saved_views${whereSql}`)
-          .all(...params) as ViewRow[]
-      } catch {
-        rows = db.prepare('SELECT collection, view_id, payload_json FROM saved_views').all() as ViewRow[]
-      }
-    }
+    const rows = db
+      .prepare(`SELECT workspace_id, collection, view_id, payload_json, revision FROM saved_views${whereSql}`)
+      .all(...params) as ViewRow[]
     if (onlyWorkspaceId) {
       const prefix = `${onlyWorkspaceId}\t`
       for (const key of [...this.byPath.keys()]) {
@@ -474,60 +452,33 @@ export class SavedViewsStore {
     if (!targetDb || (!upserted.length && !removedKeys.length)) return
     const path = normalizeCollectionPath(collectionPath)
     const now = Date.now()
-    let hasRevisionCol = true
-    let upsert: ReturnType<DatabaseSync['prepare']>
-    try {
-      upsert = targetDb.prepare(
-        `INSERT INTO saved_views (workspace_id, collection, view_id, payload_json, updated_at, revision)
-         VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT(workspace_id, collection, view_id) DO UPDATE SET
-           payload_json = excluded.payload_json,
-           updated_at = excluded.updated_at,
-           revision = excluded.revision`,
-      )
-    } catch {
-      hasRevisionCol = false
-      upsert = targetDb.prepare(
-        `INSERT INTO saved_views (workspace_id, collection, view_id, payload_json, updated_at)
-         VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT(workspace_id, collection, view_id) DO UPDATE SET
-           payload_json = excluded.payload_json,
-           updated_at = excluded.updated_at`,
-      )
-    }
+    const upsert = targetDb.prepare(
+      `INSERT INTO saved_views (workspace_id, collection, view_id, payload_json, updated_at, revision)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(workspace_id, collection, view_id) DO UPDATE SET
+         payload_json = excluded.payload_json,
+         updated_at = excluded.updated_at,
+         revision = excluded.revision`,
+    )
     const delView = targetDb.prepare('DELETE FROM saved_views WHERE workspace_id = ? AND collection = ? AND view_id = ?')
-    let delRefs: ReturnType<DatabaseSync['prepare']> | null = null
-    let insRef: ReturnType<DatabaseSync['prepare']> | null = null
-    try {
-      delRefs = targetDb.prepare(
-        `DELETE FROM content_refs WHERE collection = ? AND record_id = ? AND source = 'view-detail'`,
-      )
-      insRef = targetDb.prepare(
-        `INSERT OR IGNORE INTO content_refs (collection, record_id, name, source) VALUES (?, ?, ?, 'view-detail')`,
-      )
-    } catch {
-      delRefs = null
-      insRef = null
-    }
-    const nested = isRawSqliteInTransaction(targetDb)
-    const sp = nested ? `biu_sv_${++savedViewsSavepointSeq}` : ''
-    if (nested) targetDb.exec(`SAVEPOINT ${sp}`)
-    else targetDb.exec('BEGIN IMMEDIATE')
-    try {
+    const delRefs = targetDb.prepare(
+      `DELETE FROM content_refs WHERE collection = ? AND record_id = ? AND source = 'view-detail'`,
+    )
+    const insRef = targetDb.prepare(
+      `INSERT OR IGNORE INTO content_refs (collection, record_id, name, source) VALUES (?, ?, ?, 'view-detail')`,
+    )
+    runInSqliteSyncTx(targetDb, () => {
       for (const view of upserted) {
         const id = String(view.id ?? '').trim()
         if (!id) continue
         const rev = Math.max(1, Number(view.revision) || 1)
         const storedPayload = stripTransientFields({ ...view, revision: rev })
-        if (hasRevisionCol) upsert.run(workspaceId, path, id, JSON.stringify(storedPayload), now, rev)
-        else upsert.run(workspaceId, path, id, JSON.stringify(storedPayload), now)
-        if (delRefs && insRef) {
-          const recId = viewRecordId(path, id)
-          if (recId) {
-            delRefs.run(VIEWS_COLLECTION_PATH, recId)
-            for (const name of recordSandboxFileNames({ views: view.detailViews, propViews: view.detailPropViews })) {
-              insRef.run(VIEWS_COLLECTION_PATH, recId, name)
-            }
+        upsert.run(workspaceId, path, id, JSON.stringify(storedPayload), now, rev)
+        const recId = viewRecordId(path, id)
+        if (recId) {
+          delRefs.run(VIEWS_COLLECTION_PATH, recId)
+          for (const name of recordSandboxFileNames({ views: view.detailViews, propViews: view.detailPropViews })) {
+            insRef.run(VIEWS_COLLECTION_PATH, recId, name)
           }
         }
       }
@@ -535,27 +486,11 @@ export class SavedViewsStore {
         const viewId = String(rawId ?? '').trim()
         if (viewId) {
           delView.run(workspaceId, path, viewId)
-          if (delRefs) {
-            const recId = viewRecordId(path, viewId)
-            if (recId) delRefs.run(VIEWS_COLLECTION_PATH, recId)
-          }
+          const recId = viewRecordId(path, viewId)
+          if (recId) delRefs.run(VIEWS_COLLECTION_PATH, recId)
         }
       }
-      if (nested) targetDb.exec(`RELEASE SAVEPOINT ${sp}`)
-      else targetDb.exec('COMMIT')
-    } catch (error) {
-      try {
-        if (nested) {
-          targetDb.exec(`ROLLBACK TO SAVEPOINT ${sp}`)
-          targetDb.exec(`RELEASE SAVEPOINT ${sp}`)
-        } else {
-          targetDb.exec('ROLLBACK')
-        }
-      } catch {
-        /* ignore rollback failure */
-      }
-      throw error
-    }
+    })
   }
 
   private workspacePaths(workspaceId: string): string[] {
@@ -998,7 +933,6 @@ function applyViewPatch(cur: StoredView, patch: Record<string, unknown>): Stored
     ...(typeof patch.query === 'string' ? { query: patch.query } : {}),
     ...(typeof patch.groupBy === 'string' ? { groupBy: patch.groupBy } : {}),
     ...('filters' in patch ? filtersFromPatch(patch.filters) : {}),
-    ...('filterTree' in patch ? { filterTree: normalizeFilterGroup(parseJsonValue(patch.filterTree)) } : {}),
     ...('sorts' in patch ? sortsFromPatch(patch.sorts, patch.sortField ?? cur.sortField, patch.sortDir ?? cur.sortDir) : {}),
     ...('columns' in patch ? { columns: parseViewColumns(patch.columns) } : {}),
     ...(typeof patch.pageSize === 'number' ? { pageSize: normalizePageSize(patch.pageSize) } : {}),
@@ -1008,7 +942,6 @@ function applyViewPatch(cur: StoredView, patch: Record<string, unknown>): Stored
     ...(typeof patch.rowNumbers === 'boolean' ? { rowNumbers: patch.rowNumbers } : {}),
     ...(typeof patch.freezeTitle === 'boolean' ? { freezeTitle: patch.freezeTitle } : {}),
     ...(Number.isFinite(Number(patch.rank)) ? { rank: Math.round(Number(patch.rank)) } : {}),
-    ...('emoji' in patch ? { emoji: String(patch.emoji ?? '') } : {}),
     ...('tag' in patch ? { tag: normalizeSchemaValue(patch.tag) } : {}),
     revision: (Number(cur.revision) || 0) + 1,
     updatedAt: Date.now(),
@@ -1132,6 +1065,21 @@ function mergeFieldPatch(
     ...incoming,
     id,
     name: String((typeof incoming.name === 'string' && incoming.name.trim() ? incoming.name : base.name) || id),
+    mode: typeof incoming.mode === 'string' && isViewModeId(incoming.mode) ? incoming.mode : base.mode,
+    ...(typeof incoming.sortField === 'string' ? { sortField: incoming.sortField } : { sortField: base.sortField }),
+    ...(incoming.sortDir === 'asc' || incoming.sortDir === 'desc'
+      ? { sortDir: incoming.sortDir }
+      : { sortDir: base.sortDir }),
+    ...('filters' in incoming ? filtersFromPatch(incoming.filters) : {}),
+    ...('sorts' in incoming
+      ? sortsFromPatch(
+          incoming.sorts,
+          typeof incoming.sortField === 'string' ? incoming.sortField : base.sortField,
+          incoming.sortDir === 'asc' || incoming.sortDir === 'desc' ? incoming.sortDir : base.sortDir,
+        )
+      : {}),
+    ...('columns' in incoming ? { columns: parseViewColumns(incoming.columns) } : {}),
+    ...('pageSize' in incoming ? { pageSize: normalizePageSize(incoming.pageSize) } : {}),
     locked: 'locked' in incoming ? Boolean(incoming.locked) : Boolean(base.locked),
     revision: nextRevision,
     updatedAt: now,

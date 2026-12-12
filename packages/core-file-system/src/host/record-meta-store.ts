@@ -15,49 +15,9 @@ import {
   type BannerGalleryItem,
   type PageBanner,
 } from '../page-banner.ts'
+import { runInSqliteSyncTx } from './sqlite-tx.ts'
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
-
-let metaSavepointSeq = 0
-
-function runMetaSyncTx<T>(db: DatabaseSync, run: () => T): T {
-  let inTx = false
-  try {
-    inTx = Boolean((db as unknown as { isTransaction?: boolean }).isTransaction)
-  } catch {
-    inTx = false
-  }
-  if (inTx) {
-    const sp = `biu_meta_${++metaSavepointSeq}`
-    db.exec(`SAVEPOINT ${sp}`)
-    try {
-      const res = run()
-      db.exec(`RELEASE SAVEPOINT ${sp}`)
-      return res
-    } catch (error) {
-      try {
-        db.exec(`ROLLBACK TO SAVEPOINT ${sp}`)
-        db.exec(`RELEASE SAVEPOINT ${sp}`)
-      } catch {
-        /* ignore */
-      }
-      throw error
-    }
-  }
-  db.exec('BEGIN IMMEDIATE')
-  try {
-    const res = run()
-    db.exec('COMMIT')
-    return res
-  } catch (error) {
-    try {
-      db.exec('ROLLBACK')
-    } catch {
-      /* ignore */
-    }
-    throw error
-  }
-}
 
 export type RecordMetaSnapshot = {
   emoji: string | null
@@ -66,6 +26,53 @@ export type RecordMetaSnapshot = {
   createdBy: PersonValue | null
   updatedBy: PersonValue[]
   deletedAt: number | null
+}
+
+export type RawRecordMetaRow = {
+  emoji: string | null
+  sort_order?: string | null
+  tags_json: string | null
+  created_by_json?: string | null
+  updated_by_json?: string | null
+  deleted_at?: number | null
+}
+
+export function parseMetaRow(row: RawRecordMetaRow): RecordMetaSnapshot {
+  let tags: string[] | null = null
+  if (row.tags_json != null) {
+    try {
+      const parsed = JSON.parse(row.tags_json) as unknown
+      tags = Array.isArray(parsed)
+        ? [...new Set(parsed.map((item) => String(item).trim()).filter(Boolean))]
+        : []
+    } catch {
+      tags = []
+    }
+  }
+  const parsePerson = (raw: string | null | undefined) => {
+    if (raw == null || raw === '') return null
+    try {
+      return asPerson(JSON.parse(raw))
+    } catch {
+      return asPerson(raw)
+    }
+  }
+  const parsePeople = (raw: string | null | undefined) => {
+    if (raw == null || raw === '') return []
+    try {
+      return asPersonList(JSON.parse(raw))
+    } catch {
+      return asPersonList(raw)
+    }
+  }
+  return {
+    emoji: row.emoji != null ? String(row.emoji) : null,
+    sortOrder: row.sort_order != null ? String(row.sort_order) : null,
+    tags,
+    createdBy: parsePerson(row.created_by_json),
+    updatedBy: parsePeople(row.updated_by_json),
+    deletedAt: Number(row.deleted_at) > 0 ? Number(row.deleted_at) : null,
+  }
 }
 
 /**
@@ -77,31 +84,14 @@ export class RecordMetaStore {
 
   ensureTables(dbOverride?: DatabaseSync) {
     const db = dbOverride ?? this.ensureDb()
-    this.ensurePersonMetaColumns(db)
-    this.ensureDeletedAtColumn(db)
-    this.ensureBannerTable(db)
-  }
-
-  private ensurePersonMetaColumns(db: DatabaseSync = this.ensureDb()) {
     const cols = db.prepare('PRAGMA table_info(record_meta)').all() as Array<{ name: string }>
     const names = new Set(cols.map((col) => col.name))
     if (!names.has('created_by_json')) db.exec(`ALTER TABLE record_meta ADD COLUMN created_by_json TEXT`)
     if (!names.has('updated_by_json')) db.exec(`ALTER TABLE record_meta ADD COLUMN updated_by_json TEXT`)
     if (!names.has('deleted_at')) db.exec(`ALTER TABLE record_meta ADD COLUMN deleted_at INTEGER`)
     if (!names.has('sort_order')) db.exec(`ALTER TABLE record_meta ADD COLUMN sort_order TEXT`)
-  }
-
-  private ensureDeletedAtColumn(db: DatabaseSync = this.ensureDb()) {
-    const cols = db.prepare('PRAGMA table_info(record_meta)').all() as Array<{ name: string }>
-    if (!cols.some((col) => col.name === 'deleted_at')) {
-      db.exec(`ALTER TABLE record_meta ADD COLUMN deleted_at INTEGER`)
-    }
     db.exec('CREATE INDEX IF NOT EXISTS record_meta_deleted ON record_meta(collection, deleted_at)')
-  }
-
-  private ensureBannerTable(db: DatabaseSync = this.ensureDb()) {
-    const cols = db.prepare('PRAGMA table_info(record_meta)').all() as Array<{ name: string }>
-    if (!cols.some((col) => col.name === 'banner_json')) return
+    if (!names.has('banner_json')) return
     const rows = db
       .prepare('SELECT collection, record_id, banner_json FROM record_meta WHERE banner_json IS NOT NULL AND banner_json != \'\'')
       .all() as Array<{ collection: string; record_id: string; banner_json: string }>
@@ -126,50 +116,9 @@ export class RecordMetaStore {
   recordMeta(collection: string, recordId: string): RecordMetaSnapshot | null {
     const row = this.ensureDb()
       .prepare('SELECT emoji, sort_order, tags_json, created_by_json, updated_by_json, deleted_at FROM record_meta WHERE collection = ? AND record_id = ?')
-      .get(collection, recordId) as {
-        emoji: string | null
-        sort_order?: string | null
-        tags_json: string | null
-        created_by_json?: string | null
-        updated_by_json?: string | null
-        deleted_at?: number | null
-      } | undefined
+      .get(collection, recordId) as RawRecordMetaRow | undefined
     if (!row) return null
-    let tags: string[] | null = null
-    if (row.tags_json != null) {
-      try {
-        const parsed = JSON.parse(row.tags_json) as unknown
-        tags = Array.isArray(parsed)
-          ? [...new Set(parsed.map((item) => String(item).trim()).filter(Boolean))]
-          : []
-      } catch {
-        tags = []
-      }
-    }
-    const parsePerson = (raw: string | null | undefined) => {
-      if (raw == null || raw === '') return null
-      try {
-        return asPerson(JSON.parse(raw))
-      } catch {
-        return asPerson(raw)
-      }
-    }
-    const parsePeople = (raw: string | null | undefined) => {
-      if (raw == null || raw === '') return []
-      try {
-        return asPersonList(JSON.parse(raw))
-      } catch {
-        return asPersonList(raw)
-      }
-    }
-    return {
-      emoji: row.emoji != null ? String(row.emoji) : null,
-      sortOrder: row.sort_order != null ? String(row.sort_order) : null,
-      tags,
-      createdBy: parsePerson(row.created_by_json),
-      updatedBy: parsePeople(row.updated_by_json),
-      deletedAt: Number(row.deleted_at) > 0 ? Number(row.deleted_at) : null,
-    }
+    return parseMetaRow(row)
   }
 
   writeRecordMeta(
@@ -330,14 +279,14 @@ export class RecordMetaStore {
 
   replaceContentRefs(collection: string, recordId: string, content: Iterable<string>, banner: Iterable<string> = []) {
     const db = this.ensureDb()
-    runMetaSyncTx(db, () => {
+    runInSqliteSyncTx(db, () => {
       replaceContentRefsRows(db, collection, recordId, content, banner)
     })
   }
 
   replaceAssetRefs(collection: string, recordId: string, names: Iterable<string>) {
     const db = this.ensureDb()
-    runMetaSyncTx(db, () => {
+    runInSqliteSyncTx(db, () => {
       db.prepare('DELETE FROM content_refs WHERE collection = ? AND record_id = ? AND source = ?').run(
         collection,
         recordId,
@@ -370,7 +319,7 @@ export class RecordMetaStore {
     refs: Array<{ name: string; source: string }>,
   ) {
     const db = this.ensureDb()
-    runMetaSyncTx(db, () => {
+    runInSqliteSyncTx(db, () => {
       db.prepare('DELETE FROM block_refs WHERE collection = ? AND record_id = ? AND block_id = ?').run(
         collection,
         recordId,
