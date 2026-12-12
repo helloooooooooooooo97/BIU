@@ -5,7 +5,16 @@ import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
 import { nodeBlockId } from './block-id.ts'
 import { pageOutlineFolded, togglePageOutlineFold } from './source-mode.ts'
 import { PAGE_VIEW_EVENT } from './editor-view-state.ts'
-import { EDITOR_RECORD_CONTEXT_META, type EditorRecordContext } from './filter-plugin.ts'
+import {
+  createMountedHostViewTracker,
+  EDITOR_RECORD_CONTEXT_META,
+  hostFromElement,
+  isEditorAlive,
+  normalizeRecordContext,
+  readHostFromMountedView,
+  resolvePluginRecordContext,
+  type EditorRecordContext,
+} from './editor-record-context.ts'
 import { getRecordViewCatalog, subscribeRecordViewCatalog } from '@biu/core-file-system/record-view-catalog'
 
 export { EDITOR_RECORD_CONTEXT_META, type EditorRecordContext }
@@ -18,61 +27,11 @@ type OutlineMeta =
       context?: Partial<EditorRecordContext> | null
     }
 
-const EMPTY_CONTEXT: EditorRecordContext = { collection: '', recordId: '' }
 const key = new PluginKey<PluginState>('page-outline')
 
-function normalizeRecordContext(ctx: Partial<EditorRecordContext> | null | undefined): EditorRecordContext {
-  if (!ctx || typeof ctx !== 'object') return EMPTY_CONTEXT
-  return {
-    collection: String(ctx.collection ?? ''),
-    recordId: String(ctx.recordId ?? ''),
-  }
-}
-
-function hostFromElement(dom: unknown): { collection: string; recordId: string; connected: boolean } {
-  if (typeof HTMLElement === 'undefined' || !(dom instanceof HTMLElement)) {
-    return { collection: '', recordId: '', connected: false }
-  }
-  const connected = dom.isConnected
-  const host = dom.closest('[data-page-record]')
-  if (!(host instanceof HTMLElement)) return { collection: '', recordId: '', connected }
-  const raw = String(host.dataset.pagePath ?? '')
-  const rest = raw.replace(/^\/+/, '').replace(/\/+$/, '')
-  const slash = rest.indexOf('/')
-  const name = slash < 0 ? rest : rest.slice(0, slash)
-  return {
-    recordId: host.dataset.pageRecord ?? '',
-    collection: name ? `/${name}` : '',
-    connected,
-  }
-}
-
-function isEditorAlive(editor: Editor | null | undefined): editor is Editor {
-  if (!editor) return false
-  if ((editor as unknown as { destroyed?: boolean }).destroyed) return false
-  if (!editor.schema) return false
-  try {
-    return !editor.view.isDestroyed
-  } catch {
-    return false
-  }
-}
-
 export function tryReadHostFromMountedView(editor: Editor | null | undefined): EditorRecordContext {
-  if (!isEditorAlive(editor)) return EMPTY_CONTEXT
-  const storage = (editor.storage as { pageOutline?: { mountedView?: EditorView | null } } | undefined)?.pageOutline
-  if (storage?.mountedView) {
-    const host = hostFromElement(storage.mountedView.dom)
-    return { collection: host.collection, recordId: host.recordId }
-  }
-  if ((editor as { isMounted?: boolean }).isMounted === false) return EMPTY_CONTEXT
-  try {
-    const dom = (editor.view as { dom?: unknown } | null | undefined)?.dom
-    const host = hostFromElement(dom)
-    return { collection: host.collection, recordId: host.recordId }
-  } catch {
-    return EMPTY_CONTEXT
-  }
+  const storage = (editor?.storage as { pageOutline?: { mountedView?: EditorView | null } } | undefined)?.pageOutline
+  return readHostFromMountedView(editor, storage?.mountedView)
 }
 
 export function setEditorOutlineContext(
@@ -434,37 +393,12 @@ export const pageOutline = Extension.create({
               | undefined
             if (!tr.docChanged && !meta && sharedCtx === undefined && old.resolved) return old
 
-            let context = old.context
-            let explicit = old.explicit
-            let resolved = old.resolved
-
-            if (meta && typeof meta === 'object' && 'context' in meta) {
-              if (meta.context === null) {
-                explicit = false
-                const mounted = hostFromElement(storage.mountedView?.dom)
-                context = { collection: mounted.collection, recordId: mounted.recordId }
-                resolved = mounted.connected
-              } else {
-                explicit = true
-                context = normalizeRecordContext(meta.context)
-                resolved = true
-              }
-            } else if (sharedCtx !== undefined) {
-              if (sharedCtx === null) {
-                explicit = false
-                const mounted = hostFromElement(storage.mountedView?.dom)
-                context = { collection: mounted.collection, recordId: mounted.recordId }
-                resolved = mounted.connected
-              } else {
-                explicit = true
-                context = normalizeRecordContext(sharedCtx)
-                resolved = true
-              }
-            } else if (!old.explicit) {
-              const mounted = hostFromElement(storage.mountedView?.dom)
-              context = { collection: mounted.collection, recordId: mounted.recordId }
-              resolved = mounted.connected
-            }
+            const { context, explicit, resolved } = resolvePluginRecordContext(
+              old,
+              meta,
+              sharedCtx,
+              storage.mountedView?.dom,
+            )
 
             const hostKey = `${context.collection}\0${context.recordId}`
             const mode = presentOf(context.collection, context.recordId)
@@ -512,41 +446,7 @@ export const pageOutline = Extension.create({
           },
         },
         view(editorView) {
-          storage.mountedView = editorView
-          let syncScheduled = false
-          const scheduleHostSync = (view: EditorView) => {
-            if (syncScheduled || editor.isDestroyed) return
-            const cur = key.getState(view.state)
-            if (!cur || cur.explicit) return
-            const mounted = hostFromElement(view.dom)
-            if (
-              mounted.recordId === cur.context.recordId &&
-              mounted.collection === cur.context.collection &&
-              mounted.connected === cur.resolved
-            ) {
-              return
-            }
-            syncScheduled = true
-            queueMicrotask(() => {
-              syncScheduled = false
-              if (editor.isDestroyed || storage.mountedView !== view) return
-              try {
-                view.dispatch(view.state.tr.setMeta(key, { refresh: true } satisfies OutlineMeta))
-              } catch {
-                /* ignore if view unmounted before microtask ran */
-              }
-            })
-          }
-          scheduleHostSync(editorView)
-          return {
-            update(view) {
-              storage.mountedView = view
-              scheduleHostSync(view)
-            },
-            destroy() {
-              if (storage.mountedView === editorView) storage.mountedView = null
-            },
-          }
+          return createMountedHostViewTracker(editor, storage, key, editorView)
         },
         props: {
           decorations(state) {

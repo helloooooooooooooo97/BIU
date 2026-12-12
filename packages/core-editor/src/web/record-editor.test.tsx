@@ -159,7 +159,7 @@ test('page editor applies later value when it is not focused and keeps source mo
   assert.match(src, /writable=\{false\}/)
   assert.doesNotMatch(src, /markdownWithBlockIds/)
   assert.doesNotMatch(src, /leavingSource/)
-  assert.match(src, /restorePageScroll/)
+  assert.doesNotMatch(src, /restorePageScroll/)
   assert.match(src, /hidden=\{!source\}/)
 })
 

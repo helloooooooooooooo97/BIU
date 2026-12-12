@@ -97,22 +97,11 @@ describe('host-sessions diagnostics fixes: mascot metadata patch, shard routing,
       `listSummaries must NOT read or rewrite events table, got: ${JSON.stringify(eventQueries)}`,
     )
 
-    // Exactly 2 metadata-only UPDATE agents SET mascot_json = ? WHERE id = ? queries
-    const mascotUpdates = sqlLog.filter((ev) => /UPDATE\s+agents\s+SET\s+mascot_json\s*=\s*\?/i.test(ev.sql))
-    assert.equal(mascotUpdates.length, 2)
+    // Pure read path: ZERO UPDATE queries against agents table during listSummaries
+    const mascotUpdates = sqlLog.filter((ev) => /UPDATE\s+agents/i.test(ev.sql))
+    assert.equal(mascotUpdates.length, 0, 'listSummaries must run 0 mascot UPDATE queries')
     assert.equal(ctx.sessions.getCacheStats().size, 0, 'must not hydrate heavy SessionRecords into sessions.cache')
     assert.equal(ctx.sessions.getCacheStats().misses, 0, 'must not record sessions.cache misses')
-
-    // Second listSummaries call runs ZERO UPDATE queries because mascots are persisted on agents table
-    sqlLog.length = 0
-    setSqliteObserver((ev) => sqlLog.push(ev))
-    await ctx.sessions.listSummaries()
-    setSqliteObserver(null)
-    assert.equal(
-      sqlLog.filter((ev) => /UPDATE\s+agents/i.test(ev.sql)).length,
-      0,
-      'second listSummaries must run 0 mascot updates',
-    )
     await ctx.fiber.dispose()
 
     // Fallback test: non-SQLite store without patchMascot where load('ghost-id') returns undefined
@@ -164,8 +153,8 @@ describe('host-sessions diagnostics fixes: mascot metadata patch, shard routing,
     const fallbackSessions = new SessionsService(fallbackCtx)
     const fallbackOut = await fallbackSessions.listSummaries()
     assert.equal(fallbackOut.length, 2)
-    assert.ok(fallbackOut[0]?.mascot?.eye, 'present legacy session migrated via get+persist fallback')
-    assert.ok(records.get('present-legacy')?.mascot?.eye)
+    assert.ok(fallbackOut[0]?.mascot?.eye, 'present legacy session gets deterministic mascot on read')
+    assert.equal(records.get('present-legacy')?.mascot, undefined, 'read-only listSummaries must not rewrite records')
     assert.ok(
       fallbackOut[1]?.mascot?.eye,
       'ghost session where get() returns undefined still gets in-memory mascot without throwing unknown session',

@@ -473,7 +473,6 @@ export function buildViewLifecycleNonRef(
     setViews: setters.setViews,
     setActiveViewId: setters.setActiveViewId,
     setRouteViewReady: setters.setRouteViewReady,
-    setHydrated: setters.setHydrated,
     setViewMenuOpen: popovers.setViewMenuOpen,
     setQuery: setters.setQuery,
     setFetchQuery: viewConfig.setFetchQuery,

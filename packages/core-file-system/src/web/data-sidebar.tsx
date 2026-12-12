@@ -2,14 +2,13 @@ import { writeStorageString } from '@biu/web-client/client-storage'
 import { useLocale, useT } from '@biu/public-i18n/react'
 import { FS_NAMESPACE } from './locales/index.ts'
 import { localizeSeededViewName } from '../shared/locales/index.ts'
-import { emitAppEvent, onAppEvent, onAppEvents } from '@biu/web-client/app-events'
+import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
 import {
   ensureShellAccountStore,
   refreshShellAccountStore,
   useShellAccountStore,
 } from '@biu/web-app-shell/account-api'
-import { invalidateViewerIdentityCache, loadViewerIdentity } from './authz-api.ts'
-import { AiAvatar } from '@biu/biu-ui/ai-avatar'
+import { useViewerIdentity } from './authz-api.ts'
 import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react'
 import { ChatCount } from '@biu/biu-ui/chat-count'
 import { RecordIconView } from '@biu/biu-ui/record-icon'
@@ -19,7 +18,6 @@ import {
   ChevronRightIcon,
   LockClosedIcon,
   PlusIcon,
-  RectangleStackIcon,
   StarIcon,
   UserGroupIcon,
   UserIcon,
@@ -30,16 +28,57 @@ import { SidebarRow, SidebarRowMain } from '@biu/web-session-view/sidebar-row'
 import { FSDB_CHANGE_EVENT, parseFsdbChange, type CollectionInfo, type CollectionSchema, type DbRecord } from '@biu/type-file-system'
 import { BoundedMap } from './bounded-map.ts'
 import { registerWorkspaceCache } from './workspace-client-store.ts'
-import { groupField, groupRecords, parentFieldKey, treeChildren } from './fields.ts'
+import { parentFieldKey, treeChildren } from './fields.ts'
 import { collectionNoun, type DataScope } from '../catalog-views.ts'
 import { DATA_COLLECTION_PATH, TRASH_COLLECTION_PATH, WORKSPACE_MEMBERS_COLLECTION_PATH, normalizeCollectionPath } from '../paths.ts'
-import { dataSidebarKind, isRecordTreeCollection, sortDataCollections } from './database-path.ts'
+import { isRecordTreeCollection, sortDataCollections } from './database-path.ts'
 import { rememberInspectorWorkingView } from './inspector-db-route.ts'
 import { readJson } from './db-client.ts'
 import { cancelRecordPrefetch, prefetchRecordNow, scheduleRecordPrefetch } from './record-prefetch.ts'
 import { paintCollectionViews } from './collection-nav.ts'
 import { canDeleteSavedView, canRemoveCollectionView, normalizeSavedView, type SavedView } from './saved-view.ts'
 import { useMemberDirectory } from './person-cell.tsx'
+import {
+  fetchViewPreview,
+  getPreviewTotalsVersion,
+  previewCacheKey,
+  whenListIdle,
+  recordPreviewEmoji,
+  recordPreviewLabel,
+  rememberPreviewTotal,
+  subscribePreviewTotals,
+  writeRecordEmoji,
+} from './sidebar-preview.ts'
+import {
+  activeViewStorageKey,
+  getStarredRecords,
+  getStarredViews,
+  getViewOrderVersion,
+  hasPulledSavedViews,
+  isRecordStarred,
+  isViewStarred,
+  loadActiveViewId,
+  loadViews,
+  peekRecord,
+  persistStarredRecords,
+  persistStarredViews,
+  pullSavedViews,
+  subscribeViewOrder,
+  subscribeViews,
+  rememberRecords,
+  starredRecordEmoji,
+  starredRecordLabel,
+  toggleStarredRecord,
+  toggleStarredView,
+} from './view-storage.ts'
+import { useStarredRecords, useStarredViews } from './starred-storage.ts'
+import { pickDomAttrs, recordPickKind, viewPickId } from './pick-dom.ts'
+import { toggleExpandedViewKey } from './sidebar-nav.ts'
+import { TableGlyph, ViewModeGlyph } from './nav-glyphs.tsx'
+import { getDatabaseUi } from './database-ui.ts'
+import { RecordMark, recordMarkStub } from './record-mark.tsx'
+import { SidebarBrandLockup } from '@biu/public-mascot'
+import { useSidebarCollapseStore } from '@biu/web-session-view'
 
 const EMPTY_RECORD_TRAIL: ReadonlySet<string> = new Set()
 
@@ -52,69 +91,38 @@ async function readStarredRecordSafe(path: string, recordId: string): Promise<Db
   }
 }
 
-async function createChildRecordSafe(tablePath: string, parentId: string): Promise<DbRecord | null> {
+async function resolveTableParentField(tablePath: string): Promise<string> {
+  for (const [key, cache] of previewCache) {
+    if (!key.startsWith(`${tablePath}\0`)) continue
+    const hit = parentFieldKey(cache.schema, cache.items)
+    if (hit) return hit
+  }
   try {
+    const stat = await readJson<{ schema?: CollectionSchema }>(`/api/db/stat?path=${encodeURIComponent(tablePath)}`)
+    return parentFieldKey(stat.schema) ?? 'parentId'
+  } catch {
+    return 'parentId'
+  }
+}
+
+async function createChildRecordSafe(
+  tablePath: string,
+  parentId: string,
+): Promise<{ record: DbRecord | null; error?: string }> {
+  try {
+    const parentField = await resolveTableParentField(tablePath)
     const data = await readJson<{ items?: Array<{ value?: DbRecord }> }>('/api/db/create', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ path: tablePath, records: [{ parentId }] }),
+      body: JSON.stringify({ path: tablePath, records: [{ [parentField]: parentId }] }),
     })
-    return data.items?.[0]?.value ?? null
-  } catch {
-    return null
+    return { record: data.items?.[0]?.value ?? null }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    console.warn('[data-sidebar] createChildRecord failed', tablePath, parentId, err)
+    return { record: null, error: message }
   }
 }
-import {
-  fetchViewPreview,
-  getPreviewTotal,
-  getPreviewTotalsVersion,
-  nextPreviewLimit,
-  previewCacheKey,
-  whenListIdle,
-  recordPreviewEmoji,
-  recordPreviewLabel,
-  rememberPreviewTotal,
-  SIDEBAR_PREVIEW_MAX,
-  subscribePreviewTotals,
-  writeRecordEmoji,
-} from './sidebar-preview.ts'
-import {
-  activeViewStorageKey,
-  getStarredRecords,
-  getStarredRecordsVersion,
-  getStarredViews,
-  getStarredViewsVersion,
-  getViewOrderVersion,
-  hasPulledSavedViews,
-  isRecordStarred,
-  isViewStarred,
-  getCrumbsVersion,
-  loadActiveViewId,
-  loadRecords,
-  loadViews,
-  peekRecord,
-  subscribeCrumbs,
-  persistStarredRecords,
-  persistStarredViews,
-  pullSavedViews,
-  subscribeViewOrder,
-  subscribeViews,
-  rememberRecords,
-  starredRecordEmoji,
-  starredRecordLabel,
-  subscribeStarredRecords,
-  subscribeStarredViews,
-  toggleStarredRecord,
-  toggleStarredView,
-} from './view-storage.ts'
-import { useStarredRecords, useStarredViews } from './starred-storage.ts'
-import { pickDomAttrs, recordPickKind, viewPickId } from './pick-dom.ts'
-import { toggleExpandedViewKey } from './sidebar-nav.ts'
-import { TableGlyph, ViewModeGlyph } from './nav-glyphs.tsx'
-import { getDatabaseUi } from './database-ui.ts'
-import { RecordMark, recordMarkStub } from './record-mark.tsx'
-import { SidebarBrandLockup } from '@biu/public-mascot'
-import { useSidebarCollapseStore } from '@biu/web-session-view'
 
 const RecordEmojiBoard = lazy(() => import('@biu/biu-ui/emoji-board').then((m) => ({ default: m.RecordEmojiBoard })))
 
@@ -174,7 +182,6 @@ export function DataIconRail({
   collectionPath: string
   onOpenTable?: (path: string, viewId?: string) => void
 }) {
-  const locale = useLocale()
   const t = useT(FS_NAMESPACE)
   const visible = useMemo(() => {
     const shown = tables.filter((table) => table.view?.sidebar !== false)
@@ -220,99 +227,25 @@ function onSidebarRowClick(event: MouseEvent<HTMLElement>) {
 type CloudCreatorContext = {
   isCloud: boolean
   myAccountId: string
-  myName: string
-  myAvatar: string
-  workspaceAvatar: string
-  isExternal: boolean
-}
-
-type ViewerIdentitySnapshot = {
-  hostOnline: boolean
-  accountId: string
-  name: string
-  avatar: string
-}
-
-const DEFAULT_VIEWER_IDENTITY: ViewerIdentitySnapshot = {
-  hostOnline: false,
-  accountId: '',
-  name: '',
-  avatar: '',
-}
-
-let viewerIdentityCache: ViewerIdentitySnapshot | null = null
-let viewerIdentityInflight: Promise<ViewerIdentitySnapshot> | null = null
-let viewerIdentityGen = 0
-
-registerWorkspaceCache('data-sidebar-cloud-creator', () => {
-  viewerIdentityGen += 1
-  viewerIdentityCache = null
-  viewerIdentityInflight = null
-})
-
-function loadViewerIdentityCached(fresh = false): Promise<ViewerIdentitySnapshot> {
-  if (!fresh) {
-    if (viewerIdentityCache) return Promise.resolve(viewerIdentityCache)
-    if (viewerIdentityInflight) return viewerIdentityInflight
-  } else {
-    viewerIdentityGen += 1
-    viewerIdentityCache = null
-  }
-  const startGen = viewerIdentityGen
-  const req = loadViewerIdentity({ fresh })
-    .then((viewer): ViewerIdentitySnapshot => {
-      const next: ViewerIdentitySnapshot = {
-        hostOnline: viewer.hostOnline,
-        accountId: viewer.accountId,
-        name: viewer.name,
-        avatar: viewer.avatar,
-      }
-      if (viewerIdentityGen === startGen) viewerIdentityCache = next
-      return next
-    })
-    .finally(() => {
-      if (viewerIdentityInflight === req) viewerIdentityInflight = null
-    })
-  viewerIdentityInflight = req
-  return req
 }
 
 function useCloudCreatorContext(): CloudCreatorContext {
-  const [viewer, setViewer] = useState<ViewerIdentitySnapshot>(() => viewerIdentityCache ?? DEFAULT_VIEWER_IDENTITY)
+  const viewer = useViewerIdentity()
   const workspaces = useShellAccountStore((s) => s.workspaces)
   const activeWorkspaceId = useShellAccountStore((s) => s.activeWorkspaceId)
   const meOnline = useShellAccountStore((s) => s.me?.online === true)
 
   useEffect(() => {
-    let cancelled = false
-    const loadViewer = (fresh = false) => {
-      void loadViewerIdentityCached(fresh).then((next) => {
-        if (!cancelled) setViewer(next)
-      })
-    }
-    loadViewer(false)
     void ensureShellAccountStore()
-    const offAccount = onAppEvents(['biu:account-token', 'biu:workspace-profile', 'biu:workspace-switch'], (type) => {
-      invalidateViewerIdentityCache()
-      loadViewer(true)
-      if (type === 'biu:account-token') {
-        void refreshShellAccountStore({ fresh: true })
-      }
+    return onAppEvent('biu:account-token', () => {
+      void refreshShellAccountStore({ fresh: true })
     })
-    return () => {
-      cancelled = true
-      offAccount()
-    }
   }, [])
 
   const current = workspaces.find((w) => w.id === activeWorkspaceId)
   return {
     isCloud: viewer.hostOnline || meOnline || current?.location === 'cloud',
     myAccountId: viewer.accountId,
-    myName: viewer.name,
-    myAvatar: viewer.avatar,
-    workspaceAvatar: String(current?.avatar ?? '').trim(),
-    isExternal: current?.memberKind === 'external' || current?.memberKind === 'guest',
   }
 }
 
@@ -330,15 +263,6 @@ const previewCache = new BoundedMap<string, PreviewCache>(120)
 registerWorkspaceCache('data-sidebar-preview', () => {
   previewCache.clear()
 })
-
-function crumbsToPreviewItems(path: string, viewId: string): DbRecord[] {
-  return loadRecords(path, viewId).map((row) => ({
-    id: row.id,
-    title: row.label,
-    emoji: row.emoji ?? '',
-    ...(row.mascot != null ? { mascot: row.mascot } : {}),
-  }))
-}
 
 function buildTreeChildrenMap(rows: DbRecord[], parentKey: string): Map<string, DbRecord[]> {
   const ids = new Set<string>()
@@ -374,7 +298,6 @@ function ViewRecordPreview({
   recordKind,
   tableIcon,
   rootId,
-  skipFetch,
   onOpenRecord,
 }: {
   path: string
@@ -382,54 +305,26 @@ function ViewRecordPreview({
   open: boolean
   recordKind: string
   tableIcon?: string
-  rootId?: string
-  skipFetch?: boolean
+  rootId: string
   onOpenRecord?: (recordId: string, row?: DbRecord) => void
 }) {
-  const locale = useLocale()
   const t = useT(FS_NAMESPACE)
   const key = previewCacheKey(path, view)
   const cached = previewCache.get(key)
-  const seedKey = skipFetch ? loadRecords(path, view.id).map((row) => row.id).join('\n') : ''
-  const [state, setState] = useState<PreviewState>(() => {
-    if (cached) {
-      return { items: cached.items, total: cached.total, schema: cached.schema, loading: false, error: '' }
-    }
-    if (skipFetch) {
-      const items = crumbsToPreviewItems(path, view.id)
-      return {
-        items,
-        total: getPreviewTotal(key) ?? items.length,
-        loading: false,
-        error: '',
-      }
-    }
-    return { items: [], total: 0, loading: true, error: '' }
-  })
-  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({})
+  const [state, setState] = useState<PreviewState>(() =>
+    cached
+      ? { items: cached.items, total: cached.total, schema: cached.schema, loading: false, error: '' }
+      : { items: [], total: 0, loading: true, error: '' },
+  )
   const [openKids, setOpenKids] = useState<Record<string, boolean>>({})
   const [pickerId, setPickerId] = useState<string | null>(null)
   const [pickerAnchor, setPickerAnchor] = useState<HTMLElement | null>(null)
   const chromeIcon = getDatabaseUi()?.chrome(path).Icon
-  const nested = isRecordTreeCollection(path)
   const totalsVersion = useSyncExternalStore(subscribePreviewTotals, getPreviewTotalsVersion, () => 0)
-  const crumbsVersion = useSyncExternalStore(subscribeCrumbs, getCrumbsVersion, () => 0)
-  const crumbTick = skipFetch ? crumbsVersion : 0
   const starredRecords = useStarredRecords()
 
   useEffect(() => {
     if (!open) return
-    if (skipFetch) {
-      const items = crumbsToPreviewItems(path, view.id)
-      setState({
-        items,
-        total: getPreviewTotal(key) ?? items.length,
-        schema: previewCache.get(key)?.schema,
-        loading: false,
-        error: '',
-      })
-      return
-    }
     const hit = previewCache.get(key)
     if (hit) {
       setState({ items: hit.items, total: hit.total, schema: hit.schema, loading: false, error: '' })
@@ -456,27 +351,7 @@ function ViewRecordPreview({
       cancelled = true
       stop()
     }
-  }, [crumbTick, key, open, path, seedKey, skipFetch, totalsVersion, view.id, view.query, view.sortField, view.sortDir, view.filters, view.groupBy])
-
-  function loadMore() {
-    const more = nextPreviewLimit(state.items.length, state.total)
-    if (!more || state.loading) return
-    setState((prev) => ({ ...prev, loading: true, error: '' }))
-    void fetchViewPreview(path, view, state.items.length, more).then(
-      (page) => {
-        const items = [...state.items, ...page.items]
-        const total = page.total
-        const schema = page.schema ?? state.schema
-        previewCache.set(key, { items, total, schema })
-        rememberPreviewTotal(key, total)
-        setState({ items, total, schema, loading: false, error: '' })
-      },
-      (err: unknown) => {
-        const errorText = String(err)
-        setState((prev) => ({ ...prev, loading: false, error: errorText }))
-      },
-    )
-  }
+  }, [key, open, path, totalsVersion, view.id, view.query, view.sortField, view.sortDir, view.filters, view.groupBy])
 
   function saveEmoji(row: DbRecord, next: string) {
     void writeRecordEmoji(path, row.id, next).then(
@@ -495,16 +370,9 @@ function ViewRecordPreview({
     )
   }
 
-  const remaining = Math.max(0, state.total - state.items.length)
-  const capped = state.items.length >= SIDEBAR_PREVIEW_MAX && remaining > 0
-  const grouping = Boolean(groupField(state.schema, view.groupBy))
-  const buckets = useMemo(() => {
-    if (!grouping) return null
-    return groupRecords(state.items, state.schema, view.groupBy).filter((bucket) => bucket.rows.length)
-  }, [grouping, state.items, state.schema, view.groupBy])
-  const parentKey = nested ? parentFieldKey(state.schema, state.items) ?? 'parentId' : null
+  const parentKey = parentFieldKey(state.schema, state.items) ?? 'parentId'
   const itemsChildrenMap = useMemo(
-    () => (parentKey ? buildTreeChildrenMap(state.items, parentKey) : null),
+    () => buildTreeChildrenMap(state.items, parentKey),
     [parentKey, state.items],
   )
 
@@ -520,7 +388,6 @@ function ViewRecordPreview({
   }
 
   function createChild(row: DbRecord) {
-    if (!parentKey) return
     void readJson<{ items?: Array<{ value?: DbRecord }> }>('/api/db/create', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -584,65 +451,23 @@ function ViewRecordPreview({
 
   function renderRecords(
     scope: DbRecord[],
-    parentId = '',
+    parentId: string,
     trail?: ReadonlySet<string>,
     childrenByParent?: Map<string, DbRecord[]>,
   ) {
     const seen = trail ?? EMPTY_RECORD_TRAIL
-    const index = parentKey
-      ? childrenByParent ?? (scope === state.items && itemsChildrenMap ? itemsChildrenMap : buildTreeChildrenMap(scope, parentKey))
-      : null
-    const rows = index ? (index.get(parentId) ?? []) : parentId ? [] : scope
+    const index =
+      childrenByParent ?? (scope === state.items ? itemsChildrenMap : buildTreeChildrenMap(scope, parentKey))
+    const rows = index.get(parentId) ?? []
     return rows.map((row) => {
       if (seen.has(row.id)) return null
       const nextTrail = new Set(seen)
       nextTrail.add(row.id)
       const label = recordPreviewLabel(row)
-      const kids = index ? (index.get(row.id) ?? []) : []
+      const kids = index.get(row.id) ?? []
       const kidCount = kids.length
       const expanded = Boolean(openKids[row.id])
       const starred = isRecordStarred(starredRecords, path, row.id)
-      if (!nested) {
-        return (
-          <div
-            key={row.id}
-            className="chat-session-row"
-            onClick={onSidebarRowClick}
-            role="listitem"
-            {...pickDomAttrs(recordKind, row.id, label)}
-          >
-            <SidebarRowMain>
-              <span className="fsdb-record-icon relative grid size-6 shrink-0 place-items-center">
-                <button
-                  type="button"
-                  className="grid size-6 place-items-center border-0 bg-transparent p-0 text-[16px] leading-none text-inherit"
-                  title={recordPreviewEmoji(row) ? t('browser.changeIcon') : t('browser.setIcon')}
-                  aria-label={
-                    recordPreviewEmoji(row)
-                      ? t('browser.changeIconOf', { label })
-                      : t('browser.setIconOf', { label })
-                  }
-                  onClick={(event) => openEmojiPicker(event, row)}
-                >
-                  {recordFace(row)}
-                </button>
-                {emojiBoard(row)}
-              </span>
-              <button
-                type="button"
-                className="min-w-0 flex-1 truncate border-0 bg-transparent p-0 text-left font-medium text-inherit"
-                title={label}
-                onClick={(event) => {
-                  event.stopPropagation()
-                  onOpenRecord?.(row.id, row)
-                }}
-              >
-                {label}
-              </button>
-            </SidebarRowMain>
-          </div>
-        )
-      }
       return (
         <div key={row.id} className="min-w-0" role="listitem">
           <SidebarRow
@@ -703,78 +528,20 @@ function ViewRecordPreview({
             starIcon={<StarIcon className="size-4 shrink-0" />}
           />
           <SidebarFold open={expanded}>
-            <div className="fsdb-record-kids">{renderRecords(scope, row.id, nextTrail, index ?? undefined)}</div>
+            <div className="fsdb-record-kids">{renderRecords(scope, row.id, nextTrail, index)}</div>
           </SidebarFold>
         </div>
       )
     })
   }
 
-  const treeRoot = rootId || ''
-  const listed = treeRoot
-    ? renderRecords(state.items, treeRoot)
-    : buckets?.length
-      ? null
-      : renderRecords(state.items)
-
   return (
     <div className="fsdb-view-preview" role="list">
-      {listed}
-      {!treeRoot && buckets?.length ? (
-        buckets.map((bucket, index) => {
-          const groupKey = bucket.key || 'unset'
-          const expanded = openGroups[groupKey] ?? index === 0
-          return (
-            <div key={groupKey} className="min-w-0" data-testid="sidebar-view-group">
-              <div className="chat-session-row fsdb-view-preview-group" onClick={onSidebarRowClick}>
-                <SidebarRowMain>
-                  <button
-                    type="button"
-                    className="grid size-6 shrink-0 place-items-center border-0 bg-transparent p-0 text-inherit"
-                    title={expanded ? t('table.collapseGroup') : t('table.expandGroup')}
-                    aria-expanded={expanded}
-                    onClick={() => setOpenGroups((prev) => ({ ...prev, [groupKey]: !expanded }))}
-                  >
-                    <span className="sidebar-rail-icon sidebar-group-fold">
-                      <span className="sidebar-group-fold-face">
-                        <RectangleStackIcon aria-hidden className="size-[14px] shrink-0" />
-                      </span>
-                      <span className="sidebar-group-fold-chevron">
-                        <ChevronRightIcon className={`size-4 shrink-0 opacity-80 sidebar-chevron${expanded ? ' is-open' : ''}`} />
-                      </span>
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    className="min-w-0 flex-1 truncate border-0 bg-transparent p-0 text-left font-medium text-inherit"
-                    title={bucket.label}
-                    onClick={() => setOpenGroups((prev) => ({ ...prev, [groupKey]: !expanded }))}
-                  >
-                    {bucket.label}
-                  </button>
-                </SidebarRowMain>
-                <ChatCount count={bucket.rows.length} />
-              </div>
-              <SidebarFold open={expanded}>
-                <div className="fsdb-view-preview-records">{renderRecords(bucket.rows)}</div>
-              </SidebarFold>
-            </div>
-          )
-        })
-      ) : null}
+      {renderRecords(state.items, rootId)}
       {state.loading && !state.items.length ? (
         <div className="fsdb-view-preview-hint">{t('browser.loading')}</div>
       ) : null}
       {state.error ? <div className="fsdb-view-preview-hint">{state.error}</div> : null}
-      {!treeRoot && !state.loading && !state.error && !state.items.length ? (
-        <div className="fsdb-view-preview-hint">{t('sidebar.noData')}</div>
-      ) : null}
-      {!treeRoot && remaining > 0 && !capped ? (
-        <button type="button" className="fsdb-view-preview-more" disabled={state.loading} onClick={() => void loadMore()}>
-          {state.loading ? t('browser.loading') : t('sidebar.loadMoreRemaining', { count: remaining })}
-        </button>
-      ) : null}
-      {!treeRoot && capped ? <div className="fsdb-view-preview-hint">{t('sidebar.previewCapped', { max: SIDEBAR_PREVIEW_MAX })}</div> : null}
     </div>
   )
 }
@@ -812,14 +579,19 @@ export const DataSidebar = memo(function DataSidebar({
 }) {
   const locale = useLocale()
   const t = useT(FS_NAMESPACE)
-  const listedTables = useMemo(() => {
+  const { listedTables, userTables, publicTables, systemTables } = useMemo(() => {
     const visible = tables.filter((table) => table.view?.sidebar !== false)
     const raw = visible.length ? visible : ([{ path: collectionPath, label: title, view: { title } }] as CollectionInfo[])
-    const { user, public: publicTables, system } = sortDataCollections(raw)
-    return [...user, ...publicTables, ...system]
+    const { user, public: pub, system } = sortDataCollections(raw)
+    return {
+      listedTables: [...user, ...pub, ...system],
+      userTables: user,
+      publicTables: pub,
+      systemTables: system,
+    }
   }, [collectionPath, tables, title])
-  const { user: userTables, system: systemTables, public: publicTables } = useMemo(() => sortDataCollections(listedTables), [listedTables])
   const [openTables, setOpenTables] = useState<Record<string, boolean>>({})
+  const [sidebarCreateError, setSidebarCreateError] = useState<string | null>(null)
   const toggleTableOpen = (tableStateKey: string) => {
     setOpenTables((prev) => ({ ...prev, [tableStateKey]: !prev[tableStateKey] }))
   }
@@ -840,7 +612,6 @@ export const DataSidebar = memo(function DataSidebar({
   const publicOpen = collapsedSections[DATA_SECTION_PUBLIC] !== true
   const [expandedViewKeyLocal, setExpandedViewKeyLocal] = useState<string | null>(null)
   const expandedViewKey = expandedViewKeyProp !== undefined ? expandedViewKeyProp : expandedViewKeyLocal
-  const setExpandedViewKey = onExpandedViewKeyChange ?? setExpandedViewKeyLocal
   const [viewsTick, setViewsTick] = useState(0)
   const tablePathsKey = listedTables.map((table) => table.path).join('\0')
   const starredPathsKey = starredViews.map((item) => `${item.path}\0${item.viewId}`).join('\n')
@@ -1316,9 +1087,13 @@ export const DataSidebar = memo(function DataSidebar({
                                   aria-label={t('sidebar.addChildUnder', { label })}
                                   onClick={(event) => {
                                     event.stopPropagation()
+                                    setSidebarCreateError(null)
                                     void (async () => {
-                                      const created = await createChildRecordSafe(table.path, item.recordId)
-                                      if (!created) return
+                                      const { record: created, error } = await createChildRecordSafe(table.path, item.recordId)
+                                      if (!created) {
+                                        if (error) setSidebarCreateError(error)
+                                        return
+                                      }
                                       for (const key of [...previewCache.keys()]) {
                                         if (key.startsWith(`${table.path}\0`)) previewCache.delete(key)
                                       }
@@ -1354,6 +1129,11 @@ export const DataSidebar = memo(function DataSidebar({
                       </div>
                     )
                   })}
+                  {sidebarCreateError ? (
+                    <div className="fsdb-view-preview-hint" role="alert">
+                      {sidebarCreateError}
+                    </div>
+                  ) : null}
                   {starredRows.map(({ table, view }) => {
                     const tableName = collectionNoun(table)
                     const active = table.path === litPath && view.id === litViewId

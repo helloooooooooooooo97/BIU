@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { openPooledSqlite, sharedSqlitePoolStats, closeAllSharedSqliteConnections } from './sqlite-pool.ts'
 import { assertSqliteVersion, getSchemaVersion, isEmptyDatabase, quoteSqlitePath, setSchemaVersion } from './sqlite-open.ts'
@@ -2200,6 +2200,29 @@ function skipMigrationSnapshot(path: string | undefined) {
   }
 }
 
+const MAX_MIGRATION_BACKUPS = 5
+
+function pruneMigrationSnapshots(dir: string, keep = MAX_MIGRATION_BACKUPS) {
+  try {
+    const entries = readdirSync(dir)
+      .filter((name) => /^pre-v\d+-\d+\.sqlite$/.test(name))
+      .map((name) => {
+        const ts = Number(/-(\d+)\.sqlite$/.exec(name)?.[1] ?? 0)
+        return { name, ts }
+      })
+      .sort((a, b) => b.ts - a.ts || b.name.localeCompare(a.name))
+    for (let i = keep; i < entries.length; i += 1) {
+      try {
+        unlinkSync(join(dir, entries[i]!.name))
+      } catch {
+        /* ignore best-effort backup pruning failure */
+      }
+    }
+  } catch {
+    /* ignore best-effort backup listing failure */
+  }
+}
+
 function snapshotBefore(db: DatabaseSync, ctx: MigrateCtx, nextVersion: number) {
   const path = ctx.sqlitePath
   if (skipMigrationSnapshot(path)) return
@@ -2211,6 +2234,7 @@ function snapshotBefore(db: DatabaseSync, ctx: MigrateCtx, nextVersion: number) 
   } catch (error) {
     throw new Error(`migration 前快照失败（v${nextVersion}）: ${error}`)
   }
+  pruneMigrationSnapshots(dir)
 }
 
 export function migrateBiu(db: DatabaseSync, ctx: MigrateCtx = {}, target = LATEST_BIU_SCHEMA) {
@@ -2230,9 +2254,12 @@ export function migrateBiu(db: DatabaseSync, ctx: MigrateCtx = {}, target = LATE
     vacuumIfNeeded(db, ctx, from, target)
     return
   }
+  const firstPending = BIU_MIGRATIONS.find((m) => m.version > from && m.version <= target)
+  if (firstPending) {
+    snapshotBefore(db, ctx, firstPending.version)
+  }
   for (const migration of BIU_MIGRATIONS) {
     if (migration.version <= from || migration.version > target) continue
-    snapshotBefore(db, ctx, migration.version)
     db.exec('BEGIN IMMEDIATE')
     try {
       migration.up(db, ctx)

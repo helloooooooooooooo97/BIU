@@ -90,13 +90,19 @@ export function pageBlocksCollection(store: PagesStore, index: PageBlocksIndex):
       const parsed = parsePageBlockRecordId(id)
       if (!parsed) throw new Error(`unknown pageBlock: ${id}`)
       const db = await store.sqlite()
-      if (parsed.collection === '/pages' && !(await store.get(parsed.pageId))) {
-        throw new Error(`unknown page: ${parsed.pageId}`)
+      if (parsed.collection === '/pages') {
+        const exists =
+          typeof store.has === 'function'
+            ? await store.has(parsed.pageId)
+            : Boolean(db.prepare('SELECT 1 FROM pages WHERE id = ?').get(parsed.pageId))
+        if (!exists) {
+          throw new Error(`unknown page: ${parsed.pageId}`)
+        }
       }
       const data = asDataObject(patch.data)
       const extras: Record<string, unknown> = { ...(data ?? {}) }
       if (typeof patch.title === 'string') extras.title = patch.title
-      else delete extras.title
+      else if (patch.replace !== true) delete extras.title
       if ('deck' in patch) extras.deck = patch.deck
       if ('width' in patch) extras.width = patch.width
       if ('height' in patch) extras.height = patch.height

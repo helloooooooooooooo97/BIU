@@ -1,3 +1,4 @@
+import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import {
   actionVisibleToUser,
   schemaSearchHaystack,
@@ -15,6 +16,7 @@ import {
 import { SHARE_ROLE_ENUM, SHARE_SCOPE_ENUM } from '../shared/authz-labels.ts'
 import {
   AGENTS_COLLECTION_PATH,
+  PLUGINS_COLLECTION_PATH,
   TRASH_COLLECTION_PATH,
   VIEWS_COLLECTION_PATH,
   WORKSPACE_MEMBERS_COLLECTION_PATH,
@@ -26,8 +28,9 @@ import {
 } from '../paths.ts'
 import { matchListFilterRecord, normalizeSorts, parseTagFlatColumnKey, readTagFieldValue, sortRecordsBy } from '../query-logic.ts'
 import { actionWhenKeys } from '../shared/fields.ts'
+import { isBuiltinPluginRow } from './access-policy.ts'
 
-export function publicAction(action: CollectionAction): CollectionActionInfo {
+function publicAction(action: CollectionAction): CollectionActionInfo {
   const { run: _run, ...info } = action
   if (!actionVisibleToUser(info)) return { ...info, placement: [] }
   return info
@@ -72,12 +75,12 @@ export function schemaWithTagPack(schema: CollectionSchema, pack: CollectionSche
   return { ...schema, fields, columns: ['title', 'table', ...extra] }
 }
 
-export function ensureColumn(columns: string[] | undefined, key: string) {
+function ensureColumn(columns: string[] | undefined, key: string) {
   if (!columns) return columns
   return columns.includes(key) ? columns : [...columns, key]
 }
 
-export function columnAfter(columns: string[] | undefined, key: string, after: string) {
+function columnAfter(columns: string[] | undefined, key: string, after: string) {
   if (!columns || columns.includes(key)) return columns
   const index = columns.indexOf(after)
   if (index < 0) return [...columns, key]
@@ -294,7 +297,7 @@ export function navPath(path: string) {
   return normalizeCollectionPath(path)
 }
 
-export function navTitle(spec: CollectionSpec) {
+function navTitle(spec: CollectionSpec) {
   return (spec.view?.title ?? spec.label ?? spec.id).trim()
 }
 
@@ -547,6 +550,44 @@ export function clampPage(limit?: number, offset?: number) {
   const size = Math.min(MAX_PAGE_SIZE, Math.max(1, Number.isFinite(Number(limit)) ? Number(limit) : DEFAULT_PAGE_SIZE))
   const start = Math.max(0, Number.isFinite(Number(offset)) ? Math.floor(Number(offset)) : 0)
   return { limit: size, offset: start }
+}
+
+export type TrashPartitionCollabStore = {
+  activeWorkspaceId?: () => string | null | undefined
+  isPublicPlugin?: (pluginId: string) => boolean
+  hasUserPluginInstall?: (accountId: string, workspaceId: string, pluginId: string) => boolean
+}
+
+export function partitionCollectionRowsByTrash(
+  collectionPath: string,
+  rows: DbRecord[],
+  deletedIds: ReadonlySet<string>,
+  collab?: TrashPartitionCollabStore,
+): { live: DbRecord[]; trash: DbRecord[] } {
+  const actorAccountId = currentAccountId()
+  const actorWorkspaceId = currentRequestWorkspaceId() || String(collab?.activeWorkspaceId?.() ?? '').trim()
+  const keepUserInstalledPlugin = (row: Record<string, unknown>) =>
+    collectionPath === PLUGINS_COLLECTION_PATH &&
+    Boolean(
+      row.detached === true ||
+        row.publicPlugin === true ||
+        collab?.isPublicPlugin?.(String(row.id ?? '')) ||
+        (actorAccountId &&
+          actorWorkspaceId &&
+          collab?.hasUserPluginInstall?.(actorAccountId, actorWorkspaceId, String(row.id ?? ''))),
+    )
+  const live: DbRecord[] = []
+  const trash: DbRecord[] = []
+  for (const row of rows) {
+    const id = String(row.id ?? '')
+    if (deletedIds.has(id) && !isBuiltinPluginRow(collectionPath, row)) {
+      trash.push(row)
+      if (keepUserInstalledPlugin(row)) live.push(row)
+    } else {
+      live.push(row)
+    }
+  }
+  return { live, trash }
 }
 
 /** /views 行的 id 是 `表::视图`（表名不带前导斜杠），删视图本体时按它定位。 */

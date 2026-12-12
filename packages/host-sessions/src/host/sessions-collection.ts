@@ -13,13 +13,12 @@ import {
   type MessageSender,
   type SessionConfig,
   type SessionEvent,
-  type SessionMascot,
-  type SessionProject,
   type SessionSummary,
 } from '@biu/types/session'
 import { COMPACT_GUIDE, lastUsageBeforeCompact, retrieveHistory } from './session-compact.ts'
 import { projectTrajectoryRows } from './trajectory-index.ts'
 import { GROK_COLORS, GROK_SHAPES, ensureSessionMascot, isSessionMascot, mascotFromSessionId } from './session-mascot.ts'
+import { sqlRowToSessionSummary, type SqlSessionSummaryRow } from './session-summary.ts'
 import { currentSessionId } from './session-scope.ts'
 import {
   currentAgentCallChain,
@@ -243,55 +242,6 @@ function sessionProgress(record: SessionRecordLike, opts: { afterSeq?: number; t
   }
 }
 
-type SqlAgentRow = {
-  id: string
-  version: number
-  project_json: string | null
-  mascot_json: string | null
-  config_json: string | null
-  event_count: number
-  title: string
-  updated_at: number
-}
-
-function summaryFromSqlAgent(row: SqlAgentRow): SessionSummary {
-  let project: SessionProject | undefined
-  if (row.project_json) {
-    try {
-      project = JSON.parse(row.project_json) as SessionProject
-    } catch {
-      project = undefined
-    }
-  }
-  let mascot: SessionMascot | undefined
-  if (row.mascot_json) {
-    try {
-      const parsed = JSON.parse(row.mascot_json) as unknown
-      if (isSessionMascot(parsed)) mascot = ensureSessionMascot(row.id, parsed)
-    } catch {
-      mascot = undefined
-    }
-  }
-  let config: SessionConfig | undefined
-  if (row.config_json) {
-    try {
-      config = normalizeSessionConfig(JSON.parse(row.config_json))
-    } catch {
-      config = undefined
-    }
-  }
-  return {
-    id: row.id,
-    version: Number(row.version) || 1,
-    eventCount: Number(row.event_count) || 0,
-    title: row.title || (mascot ? nameFromSessionMascot(mascot) : row.id.slice(0, 8)),
-    updatedAt: Number(row.updated_at) || 0,
-    ...(project ? { project } : {}),
-    ...(mascot ? { mascot } : {}),
-    ...(config ? { config } : {}),
-  }
-}
-
 /** `/agents` 集合的 SQL 下推分页查询：在 `agents` 表索引层完成过滤、排序与分页，仅对命中的 limit 行做 JSON 解析。 */
 export function queryAgentsListPage(
   db: import('node:sqlite').DatabaseSync,
@@ -436,18 +386,26 @@ export function queryAgentsListPage(
   const total = Number(countRow?.total ?? 0)
   if (total === 0 || query.offset >= total) return { rows: [], total }
 
+  const agentCols = new Set(
+    (db.prepare('PRAGMA table_info(agents)').all() as Array<{ name: string }>).map((r) => r.name),
+  )
+  const extraCols = [
+    agentCols.has('last_message_at') ? ', a.last_message_at' : '',
+    agentCols.has('first_event_at') ? ', a.first_event_at' : '',
+  ].join('')
+
   const sqlRows = db
     .prepare(
-      `SELECT a.id, a.version, a.project_json, a.mascot_json, a.config_json, a.event_count, a.title, a.updated_at
+      `SELECT a.id, a.version, a.project_json, a.mascot_json, a.config_json, a.event_count, a.title, a.updated_at${extraCols}
        FROM agents a
        ${joinSql}
        ${whereSql}
        ORDER BY ${orderTerms.join(', ')}
        LIMIT ? OFFSET ?`,
     )
-    .all(...joinParams, ...params, query.limit, query.offset) as SqlAgentRow[]
+    .all(...joinParams, ...params, query.limit, query.offset) as SqlSessionSummaryRow[]
 
-  return { rows: sqlRows.map((row) => asRecord(summaryFromSqlAgent(row))), total }
+  return { rows: sqlRows.map((row) => asRecord(sqlRowToSessionSummary(row))), total }
 }
 
 function summarySortValue(row: SessionSummary, field: string): number | string {

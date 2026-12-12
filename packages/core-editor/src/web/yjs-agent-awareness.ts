@@ -6,6 +6,7 @@ import { yCursorPlugin, yCursorPluginKey, ySyncPluginKey } from '@tiptap/y-tipta
 import type { Awareness } from 'y-protocols/awareness'
 import type * as Y from 'yjs'
 import { applyAgentEditMark, type AgentEditRange } from './agent-edit-plugin.ts'
+import { tEditor } from './locales/index.ts'
 
 export const YJS_AGENT_HIGHLIGHT_PLUGIN = new PluginKey('yjs-agent-highlight')
 
@@ -222,7 +223,7 @@ export function createYjsAgentHighlightExtension(opts?: YjsAgentHighlightOptions
 
 function buildCollaboratorCursor(user: { name?: string; color?: string }): HTMLElement {
   const color = typeof user.color === 'string' && user.color ? user.color : '#2563eb'
-  const name = typeof user.name === 'string' && user.name.trim() ? user.name.trim() : '协作者'
+  const name = typeof user.name === 'string' && user.name.trim() ? user.name.trim() : tEditor('collab.collaboratorFallback')
   const cursor = document.createElement('span')
   cursor.classList.add('ProseMirror-yjs-cursor')
   cursor.style.setProperty('--biu-collab-color', color)

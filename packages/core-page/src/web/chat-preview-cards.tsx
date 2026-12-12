@@ -275,6 +275,7 @@ const SKIP_PREVIEW_FIELDS = new Set([
   'name',
   'label',
   'icon',
+  'emoji',
   'banner',
   'notes',
   'content',
@@ -291,6 +292,9 @@ const SKIP_PREVIEW_FIELDS = new Set([
   'shareScope',
   'shareRole',
   'parentId',
+  'dependsOn',
+  'views',
+  'propViews',
   'layouts',
   'inheritPermissions',
   'inheritanceMode',
@@ -299,8 +303,12 @@ const SKIP_PREVIEW_FIELDS = new Set([
 ])
 
 type RecordTagSummary = {
-  tags: string[]
   props: Array<{ key: string; label: string; value: string }>
+}
+
+export function recordHeaderIcon(record: DbRecord): string {
+  const raw = record.emoji || record.icon
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : ''
 }
 
 export function formatPropValue(val: unknown): string {
@@ -327,28 +335,21 @@ export function extractPageSummaryMeta(
   record: DbRecord,
   schemaFields?: Record<string, { label?: string }>,
 ): RecordTagSummary {
-  const tags: string[] = []
   const props: Array<{ key: string; label: string; value: string }> = []
   const seenKeys = new Set<string>()
 
   const rawTag = record.tag
-  let tagObj: { tags?: unknown; values?: Record<string, Record<string, unknown>> } | null = null
+  let tagObj: { values?: Record<string, Record<string, unknown>> } | null = null
   if (rawTag && typeof rawTag === 'object' && !Array.isArray(rawTag)) {
-    tagObj = rawTag as { tags?: unknown; values?: Record<string, Record<string, unknown>> }
+    tagObj = rawTag as { values?: Record<string, Record<string, unknown>> }
   } else if (typeof rawTag === 'string' && rawTag.trim().startsWith('{')) {
     try {
       const parsed = JSON.parse(rawTag) as unknown
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        tagObj = parsed as { tags?: unknown; values?: Record<string, Record<string, unknown>> }
+        tagObj = parsed as { values?: Record<string, Record<string, unknown>> }
       }
     } catch {
       /* ignore */
-    }
-  }
-  if (Array.isArray(tagObj?.tags)) {
-    for (const t of tagObj.tags) {
-      const s = String(t ?? '').trim()
-      if (s && !tags.includes(s)) tags.push(s)
     }
   }
   if (tagObj?.values && typeof tagObj.values === 'object') {
@@ -372,7 +373,7 @@ export function extractPageSummaryMeta(
     props.push({ key: k, label: schemaFields?.[k]?.label || k, value: formatted })
   }
 
-  return { tags: tags.slice(0, 4), props }
+  return { props }
 }
 
 /** 仅当记录权限角色明确为非管理角色时隐藏授权入口；管理/所有者或本地无 role 标记时允许尝试授权。 */
@@ -705,6 +706,159 @@ export async function grantRecordFromChat(payload: {
   }
 }
 
+export function ChatGrantMenu({
+  targetKind,
+  phase,
+  buttonTestId,
+  menuTestId,
+  roleOptionTestId,
+  title,
+  idleLabel,
+  grantingLabel,
+  grantedLabel,
+  menuHeader,
+  menuWidthClass = 'w-48',
+  buttonPaddingClass = 'px-1.5 py-1',
+  minFlipSpace = 190,
+  onSelectRole,
+}: {
+  targetKind: 'account' | 'channel'
+  phase: 'idle' | 'granting' | 'granted' | 'error'
+  buttonTestId: string
+  menuTestId: string
+  roleOptionTestId: (role: GrantRole) => string
+  title: string
+  idleLabel: string
+  grantingLabel: string
+  grantedLabel: string
+  menuHeader: string
+  menuWidthClass?: string
+  buttonPaddingClass?: string
+  minFlipSpace?: number
+  onSelectRole: (role: GrantRole) => void
+}) {
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [menuPos, setMenuPos] = useState<{ top?: number; bottom?: number; right: number } | null>(null)
+  const btnRef = useRef<HTMLButtonElement | null>(null)
+  const menuRef = useRef<HTMLDivElement | null>(null)
+
+  const toggleMenu = () => {
+    if (menuOpen) {
+      setMenuOpen(false)
+      return
+    }
+    const rect = btnRef.current?.getBoundingClientRect()
+    if (rect && typeof window !== 'undefined') {
+      const right = Math.max(8, window.innerWidth - rect.right)
+      const spaceBelow = window.innerHeight - rect.bottom
+      if (spaceBelow < minFlipSpace && rect.top > minFlipSpace) {
+        setMenuPos({ bottom: Math.max(8, window.innerHeight - rect.top + 6), right })
+      } else {
+        setMenuPos({ top: Math.max(8, rect.bottom + 6), right })
+      }
+    } else {
+      setMenuPos({ top: 48, right: 16 })
+    }
+    setMenuOpen(true)
+  }
+
+  useEffect(() => {
+    if (!menuOpen) return
+    const onPointerDown = (event: MouseEvent) => {
+      const target = event.target as Node | null
+      if (btnRef.current?.contains(target) || menuRef.current?.contains(target)) return
+      setMenuOpen(false)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMenuOpen(false)
+    }
+    const onScrollOrResize = () => setMenuOpen(false)
+    window.addEventListener('mousedown', onPointerDown, true)
+    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('scroll', onScrollOrResize, true)
+    window.addEventListener('resize', onScrollOrResize)
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown, true)
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('scroll', onScrollOrResize, true)
+      window.removeEventListener('resize', onScrollOrResize)
+    }
+  }, [menuOpen])
+
+  return (
+    <div className="relative">
+      <button
+        ref={btnRef}
+        type="button"
+        disabled={phase === 'granting'}
+        data-testid={buttonTestId}
+        className={`inline-flex cursor-pointer items-center gap-1 rounded-md border-0 ${buttonPaddingClass} text-[11px] font-medium transition-colors ${
+          phase === 'granted'
+            ? 'bg-emerald-500/10 text-emerald-600 hover:bg-emerald-500/15 dark:text-emerald-400'
+            : 'bg-transparent text-(--biu-color-text-subtle) hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text)'
+        }`}
+        title={title}
+        onClick={toggleMenu}
+      >
+        {phase === 'granted' ? (
+          <>
+            <CheckIcon className="size-3.5" />
+            <span>{grantedLabel}</span>
+          </>
+        ) : (
+          <>
+            {targetKind === 'account' ? (
+              <UserPlusIcon className="size-3.5" />
+            ) : (
+              <UserGroupIcon className="size-3.5" />
+            )}
+            <span>{phase === 'granting' ? grantingLabel : idleLabel}</span>
+            <ChevronDownIcon className="size-3 opacity-70" />
+          </>
+        )}
+      </button>
+      {menuOpen && menuPos && typeof document !== 'undefined'
+        ? createPortal(
+            <div
+              ref={menuRef}
+              role="menu"
+              data-testid={menuTestId}
+              style={{
+                position: 'fixed',
+                zIndex: 9999,
+                right: menuPos.right,
+                ...(menuPos.top !== undefined ? { top: menuPos.top } : {}),
+                ...(menuPos.bottom !== undefined ? { bottom: menuPos.bottom } : {}),
+              }}
+              className={`${menuWidthClass} rounded-[var(--biu-radius-popover)] border border-(--biu-color-border-popover) bg-(--biu-color-bg-popover) p-1 shadow-(--biu-shadow-popover)`}
+            >
+              <div className="px-2 py-1 text-[10.5px] font-medium text-(--biu-color-text-subtle)">
+                {menuHeader}
+              </div>
+              {GRANT_ROLE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.role}
+                  type="button"
+                  role="menuitem"
+                  data-testid={roleOptionTestId(opt.role)}
+                  className="flex w-full cursor-pointer flex-col items-start rounded-md border-0 bg-transparent px-2 py-1.5 text-left transition-colors hover:bg-(--biu-color-bg-popover-hover)"
+                  onClick={() => {
+                    setMenuOpen(false)
+                    onSelectRole(opt.role)
+                  }}
+                >
+                  <span className="text-[12px] font-medium text-(--biu-color-text)">{opt.label}</span>
+                  <span className="text-[10.5px] text-(--biu-color-text-subtle)">{opt.desc}</span>
+                </button>
+              ))}
+            </div>,
+            document.body,
+          )
+        : null}
+    </div>
+  )
+}
+
 /** 聊天流中的 Page Record 活体预览卡（方案 A 中性无权/已删卡片 + 区分私聊个人授权与群聊动态授权）。 */
 export const PageRecordPreviewCard = memo(function PageRecordPreviewCard({
   pick,
@@ -722,56 +876,9 @@ export const PageRecordPreviewCard = memo(function PageRecordPreviewCard({
   const [state, setState] = useState<PreviewFetchResult<string> | null>(null)
   const [reqPhase, setReqPhase] = useState<'idle' | 'submitting' | 'sent' | 'error'>('idle')
   const [reqError, setReqError] = useState('')
-  const [grantMenuOpen, setGrantMenuOpen] = useState(false)
-  const [grantMenuPos, setGrantMenuPos] = useState<{ top?: number; bottom?: number; right: number } | null>(null)
   const [grantPhase, setGrantPhase] = useState<'idle' | 'granting' | 'granted' | 'error'>('idle')
   const [grantedRole, setGrantedRole] = useState<GrantRole | null>(null)
   const [grantError, setGrantError] = useState('')
-  const grantBtnRef = useRef<HTMLButtonElement | null>(null)
-  const grantMenuRef = useRef<HTMLDivElement | null>(null)
-
-  const toggleGrantMenu = () => {
-    if (grantMenuOpen) {
-      setGrantMenuOpen(false)
-      return
-    }
-    const rect = grantBtnRef.current?.getBoundingClientRect()
-    if (rect && typeof window !== 'undefined') {
-      const right = Math.max(8, window.innerWidth - rect.right)
-      const spaceBelow = window.innerHeight - rect.bottom
-      if (spaceBelow < 190 && rect.top > 190) {
-        setGrantMenuPos({ bottom: Math.max(8, window.innerHeight - rect.top + 6), right })
-      } else {
-        setGrantMenuPos({ top: Math.max(8, rect.bottom + 6), right })
-      }
-    } else {
-      setGrantMenuPos({ top: 48, right: 16 })
-    }
-    setGrantMenuOpen(true)
-  }
-
-  useEffect(() => {
-    if (!grantMenuOpen) return
-    const onPointerDown = (event: MouseEvent) => {
-      const target = event.target as Node | null
-      if (grantBtnRef.current?.contains(target) || grantMenuRef.current?.contains(target)) return
-      setGrantMenuOpen(false)
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setGrantMenuOpen(false)
-    }
-    const onScrollOrResize = () => setGrantMenuOpen(false)
-    window.addEventListener('mousedown', onPointerDown, true)
-    window.addEventListener('keydown', onKeyDown)
-    window.addEventListener('scroll', onScrollOrResize, true)
-    window.addEventListener('resize', onScrollOrResize)
-    return () => {
-      window.removeEventListener('mousedown', onPointerDown, true)
-      window.removeEventListener('keydown', onKeyDown)
-      window.removeEventListener('scroll', onScrollOrResize, true)
-      window.removeEventListener('resize', onScrollOrResize)
-    }
-  }, [grantMenuOpen])
 
   useEffect(() => {
     if (!recordId || !everVisible) return
@@ -796,7 +903,6 @@ export const PageRecordPreviewCard = memo(function PageRecordPreviewCard({
 
   const runGrant = (role: GrantRole) => {
     if (!grantTarget) return
-    setGrantMenuOpen(false)
     setGrantPhase('granting')
     setGrantError('')
     const payload =
@@ -919,7 +1025,7 @@ export const PageRecordPreviewCard = memo(function PageRecordPreviewCard({
 
     const { record, content, schemaFields } = state
     const title = String(record.title ?? record.name ?? record.label ?? fallbackLabel ?? recordId).trim() || recordId
-    const icon = typeof record.icon === 'string' && record.icon.trim() ? record.icon.trim() : ''
+    const icon = recordHeaderIcon(record)
     const scopeLabel = typeof record.shareScope === 'string' ? record.shareScope.trim() : ''
     const excerpt = extractMarkdownExcerpt(content)
     const meta = extractPageSummaryMeta(record, schemaFields)
@@ -959,88 +1065,30 @@ export const PageRecordPreviewCard = memo(function PageRecordPreviewCard({
 
           <div className="flex shrink-0 items-center gap-1 whitespace-nowrap">
             {showGrant && grantTarget ? (
-              <div className="relative">
-                <button
-                  ref={grantBtnRef}
-                  type="button"
-                  disabled={grantPhase === 'granting'}
-                  data-testid={`chat-page-preview-grant-${recordId}`}
-                  className={`inline-flex cursor-pointer items-center gap-1 rounded-md border-0 px-1.5 py-1 text-[11px] font-medium transition-colors ${
-                    grantPhase === 'granted'
-                      ? 'bg-emerald-500/10 text-emerald-600 hover:bg-emerald-500/15 dark:text-emerald-400'
-                      : 'bg-transparent text-(--biu-color-text-subtle) hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text)'
-                  }`}
-                  title={
-                    grantTarget.kind === 'account'
-                      ? t('grant.titleAccount', { target: grantTarget.label })
-                      : t('grant.titleChannel')
-                  }
-                  onClick={toggleGrantMenu}
-                >
-                  {grantPhase === 'granted' ? (
-                    <>
-                      <CheckIcon className="size-3.5" />
-                      <span>
-                        {t('grant.grantedTo', {
-                          target: grantTarget.label,
-                          role: grantRoleLabel(grantedRole ?? 'editor'),
-                        })}
-                      </span>
-                    </>
-                  ) : (
-                    <>
-                      {grantTarget.kind === 'account' ? (
-                        <UserPlusIcon className="size-3.5" />
-                      ) : (
-                        <UserGroupIcon className="size-3.5" />
-                      )}
-                      <span>
-                        {grantPhase === 'granting'
-                          ? t('grant.granting')
-                          : t('grant.grantTo', { target: grantTarget.label })}
-                      </span>
-                      <ChevronDownIcon className="size-3 opacity-70" />
-                    </>
-                  )}
-                </button>
-                {grantMenuOpen && grantMenuPos && typeof document !== 'undefined'
-                  ? createPortal(
-                      <div
-                        ref={grantMenuRef}
-                        role="menu"
-                        data-testid={`chat-page-preview-grant-menu-${recordId}`}
-                        style={{
-                          position: 'fixed',
-                          zIndex: 9999,
-                          right: grantMenuPos.right,
-                          ...(grantMenuPos.top !== undefined ? { top: grantMenuPos.top } : {}),
-                          ...(grantMenuPos.bottom !== undefined ? { bottom: grantMenuPos.bottom } : {}),
-                        }}
-                        className="w-48 rounded-[var(--biu-radius-popover)] border border-(--biu-color-border-popover) bg-(--biu-color-bg-popover) p-1 shadow-(--biu-shadow-popover)"
-                      >
-                        <div className="px-2 py-1 text-[10.5px] font-medium text-(--biu-color-text-subtle)">
-                          {grantTarget.kind === 'account'
-                            ? t('grant.menuHeaderAccount', { target: grantTarget.label })
-                            : t('grant.menuHeaderChannel')}
-                        </div>
-                        {GRANT_ROLE_OPTIONS.map((opt) => (
-                          <button
-                            key={opt.role}
-                            type="button"
-                            role="menuitem"
-                            data-testid={`chat-page-preview-grant-role-${opt.role}-${recordId}`}
-                            className="flex w-full cursor-pointer flex-col items-start rounded-md border-0 bg-transparent px-2 py-1.5 text-left transition-colors hover:bg-(--biu-color-bg-popover-hover)"
-                            onClick={() => runGrant(opt.role)}
-                          >
-                            <span className="text-[12px] font-medium text-(--biu-color-text)">{opt.label}</span>
-                            <span className="text-[10.5px] text-(--biu-color-text-subtle)">{opt.desc}</span>
-                          </button>
-                        ))}
-                      </div>,
-                      document.body,
-                    )
-                  : null}
-              </div>
+              <ChatGrantMenu
+                targetKind={grantTarget.kind}
+                phase={grantPhase}
+                buttonTestId={`chat-page-preview-grant-${recordId}`}
+                menuTestId={`chat-page-preview-grant-menu-${recordId}`}
+                roleOptionTestId={(role) => `chat-page-preview-grant-role-${role}-${recordId}`}
+                title={
+                  grantTarget.kind === 'account'
+                    ? t('grant.titleAccount', { target: grantTarget.label })
+                    : t('grant.titleChannel')
+                }
+                idleLabel={t('grant.grantTo', { target: grantTarget.label })}
+                grantingLabel={t('grant.granting')}
+                grantedLabel={t('grant.grantedTo', {
+                  target: grantTarget.label,
+                  role: grantRoleLabel(grantedRole ?? 'editor'),
+                })}
+                menuHeader={
+                  grantTarget.kind === 'account'
+                    ? t('grant.menuHeaderAccount', { target: grantTarget.label })
+                    : t('grant.menuHeaderChannel')
+                }
+                onSelectRole={runGrant}
+              />
             ) : null}
             <button
               type="button"

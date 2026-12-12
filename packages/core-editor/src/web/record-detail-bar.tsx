@@ -180,7 +180,6 @@ export function RecordDetailBar({
   const propRef = useRef<HTMLDivElement>(null)
   const sortRef = useRef<HTMLDivElement>(null)
   const filterRef = useRef<HTMLDivElement>(null)
-  const columnRef = useRef<HTMLDivElement>(null)
   const configRef = useRef<HTMLDivElement>(null)
   const shareRef = useRef<HTMLDivElement>(null)
   const commentRef = useRef<HTMLDivElement>(null)
@@ -303,13 +302,16 @@ export function RecordDetailBar({
   useEffect(() => {
     setOpen(null)
     setSyncMessage('')
+  }, [path, record.id])
+
+  useEffect(() => {
     hydrateRecordViewCatalog(path, record.id, {
       views: record.views,
       propViews: record.propViews,
       layouts: record.layouts,
     })
     void loadRecordLayouts(path, record.id, record.layouts, fallback)
-  }, [record.id, record.views, record.propViews, record.layouts, path, fallback, record])
+  }, [path, record.id, record.views, record.propViews, record.layouts, fallback])
 
   const toggle = (next: string) => setOpen((prev) => (prev === next ? null : next))
   const openSettingsTab = (tab: DetailSettingsTab) => {
@@ -1374,7 +1376,7 @@ export function RecordDetailBar({
             >
               {creatingAny ? t('detailBar.creating') : t('detailBar.new')}
             </button>
-            <HeadlessDismiss enabled={createOpen} onDismiss={() => setCreateOpen(false)}>
+            <HeadlessDismiss enabled={createOpen} onDismiss={() => setCreateOpen(false)} insideRef={createRef}>
               <div className="fsdb-create-scope-wrap">
                 <button
                   type="button"

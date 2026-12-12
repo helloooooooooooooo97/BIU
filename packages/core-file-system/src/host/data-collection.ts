@@ -10,7 +10,7 @@ import {
 } from '../paths.ts'
 import { matchActionWhen } from '../shared/fields.ts'
 
-export function overviewActionIds(spec: Pick<CollectionSpec, 'actions'>, row: DbRecord): string[] {
+function overviewActionIds(spec: Pick<CollectionSpec, 'actions'>, row: DbRecord): string[] {
   return (spec.actions ?? [])
     .filter((action) => {
       const places = action.placement ?? ['row', 'detail']

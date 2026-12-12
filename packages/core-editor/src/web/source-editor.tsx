@@ -9,7 +9,6 @@ import { CONTENT_JUMP_EVENT, parseContentJump } from '@biu/type-file-system'
 import { bindEditorTextHost } from '@biu/core-pick/web'
 import { locusFromView, locusFromViewElement } from '@biu/core-file-system/host-source-editor'
 import { peekContentJump } from './content-jump.ts'
-import { restorePageScroll } from './editor-scroll-pin.ts'
 import { findRanges, wrapFindIndex } from './find-ranges.ts'
 
 const findEffect = StateEffect.define<{ query: string; index: number }>()
@@ -251,11 +250,6 @@ export const SourceEditor = forwardRef<SourceEditorHandle, {
     void languageSupport(language).then((ext) => {
       if (cancelled || viewRef.current !== view) return
       view.dispatch({ effects: languageCompartment.reconfigure(ext) })
-    })
-    restorePageScroll()
-    requestAnimationFrame(() => {
-      restorePageScroll()
-      requestAnimationFrame(restorePageScroll)
     })
     return () => {
       cancelled = true

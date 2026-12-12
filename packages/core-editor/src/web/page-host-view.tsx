@@ -11,6 +11,7 @@ import {
 } from '@biu/type-file-system'
 import { defaultContentSandboxSource } from '@biu/type-file-system/record-views'
 import type { RecordSandboxView } from '@biu/type-file-system/record-views'
+import { extractDocEditorBlocks, isEditorDoc, type EditorDoc } from '@biu/type-file-system/editor-doc'
 import { RenderBoundary } from '@biu/biu-ui/render-boundary'
 import { useT } from '@biu/public-i18n/react'
 import { EDITOR_I18N_NS, tEditor } from './locales/index.ts'
@@ -37,7 +38,6 @@ import {
 } from '@biu/core-file-system/sandbox-host-shell'
 import { listPageBlockFences, pageBlockData, pageBlockRecordId } from '../page-block-fence.ts'
 import { PageBlockStage, writeBlockData } from './page-blocks-view.tsx'
-import { capturePageScroll } from './editor-scroll-pin.ts'
 import { getBlockEditor, useBlockEditorVersion } from './service.ts'
 import { bindSandboxPickPane, pageHostPickKey } from './page-host-pick.ts'
 
@@ -119,8 +119,30 @@ export async function writePageHostBlock(pageId: string, blockId: string, patch:
   return true
 }
 
-export function listPageHostBlocks(pageId: string, markdown = '', collectionPath = ''): HostBlockInfo[] {
+export function listPageHostBlocks(
+  pageId: string,
+  markdown = '',
+  collectionPath = '',
+  doc?: EditorDoc | null,
+): HostBlockInfo[] {
   const out: HostBlockInfo[] = []
+  if (doc && isEditorDoc(doc)) {
+    for (const block of extractDocEditorBlocks(doc)) {
+      const blockId = String(block.blockId ?? '').trim()
+      if (!blockId) continue
+      const data = asData(block.data)
+      out.push({
+        id: pageBlockRecordId(collectionPath, pageId, blockId),
+        pageId,
+        blockId,
+        kind: block.kind,
+        plugin: block.plugin,
+        title: String(data.title ?? '').trim(),
+        data,
+      })
+    }
+    return out
+  }
   for (const fence of listPageBlockFences(markdown)) {
     const blockId = String(fence.id ?? '').trim()
     if (!blockId) continue
@@ -197,6 +219,7 @@ export function PageHostView({
   viewId,
   writable = true,
   markdown = '',
+  doc = null,
   schema,
   collectionPath = '',
 }: {
@@ -204,6 +227,7 @@ export function PageHostView({
   viewId: string
   writable?: boolean
   markdown?: string
+  doc?: EditorDoc | null
   schema?: CollectionSchema
   collectionPath?: string
 }) {
@@ -238,7 +262,7 @@ export function PageHostView({
   const showCode = tab !== 'preview'
   const hostRef = useRef<HTMLDivElement | null>(null)
   const previewRef = useRef<HTMLDivElement | null>(null)
-  const blocks = useMemo(() => listPageHostBlocks(pageId, markdown, path), [pageId, markdown, path])
+  const blocks = useMemo(() => listPageHostBlocks(pageId, markdown, path, doc), [pageId, markdown, path, doc])
   const [patchError, setPatchError] = useState('')
   const { toast, showToast } = useSandboxToast()
   const fields = useMemo(() => {
@@ -261,7 +285,6 @@ export function PageHostView({
   const getLiveRecord = useCallback(() => liveRef.current, [])
 
   const setHostTab = useCallback((next: HostTab) => {
-    capturePageScroll(hostRef.current)
     setTab(next)
   }, [])
 

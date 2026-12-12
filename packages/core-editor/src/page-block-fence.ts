@@ -17,13 +17,6 @@ export type PageBlockFence = {
   raw: string
 }
 
-/** 正文里改某一块的属性。id / kind 不改；data 默认合并。 */
-export type PageBlockAttrsPatch = {
-  plugin?: string
-  data?: Record<string, unknown>
-  replace?: boolean
-}
-
 export function createPageBlockId() {
   return createEditorBlockId()
 }
@@ -112,20 +105,4 @@ export function uniquifyPageBlockMarkdown(markdown: string) {
     out = `${out.slice(0, item.start)}${item.next}${out.slice(item.end)}`
   }
   return { markdown: out, changed: true }
-}
-
-export function patchPageBlockMarkdown(markdown: string, id: string, patch: PageBlockAttrsPatch): string {
-  const needle = String(id ?? '').trim()
-  if (!needle) throw new Error('editorBlock id is required')
-  const hits = listPageBlockFences(markdown).filter((item) => item.id === needle)
-  if (!hits.length) throw new Error(`unknown editorBlock: ${needle}`)
-  if (hits.length > 1) throw new Error(`editorBlock id is not unique: ${needle}`)
-  const fence = hits[0]!
-  const current = pageBlockData(fence)
-  const data = patch.replace
-    ? { ...(patch.data ?? {}) }
-    : { ...current, ...(patch.data ?? {}) }
-  const plugin = patch.plugin !== undefined ? String(patch.plugin) : fence.plugin
-  const next = formatEditorBlockFence(fence.kind, plugin, data, fence.id)
-  return markdown.slice(0, fence.start) + next + markdown.slice(fence.end)
 }

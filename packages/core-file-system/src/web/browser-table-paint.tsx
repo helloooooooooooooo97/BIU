@@ -114,7 +114,6 @@ export type BrowserTablePaintDeps = {
   treeOn: boolean
   canCreate: boolean
   creatingGroup: string | null
-  freezeTitle: boolean
   pinOffsets: ReadonlyMap<string, PinnedColOffset>
   queryFields: ReadonlySet<string>
   resizingCol: string | null
@@ -126,7 +125,6 @@ export type BrowserTablePaintDeps = {
   pageSize: number
   error: string
   setGroupPages: Dispatch<SetStateAction<Record<string, number>>>
-  changePageSize: (next: number) => void
   tableHoldRef: RefObject<TableHoldSnap | null>
   cellPickRef: RefObject<TableCellCursor | null>
   cellRangeSetRef: RefObject<Set<string>>
@@ -150,7 +148,6 @@ export type BrowserTablePaintDeps = {
   items?: DbRecord[]
   findPaintedRow?: (rowId: string) => DbRecord | undefined
   loadTreeKids: (parentId: string) => Promise<void>
-  flattenRows: (rows: DbRecord[]) => Array<{ row: DbRecord; depth: number; hasKids: boolean; kidCount: number }>
 }
 
 export const SUMMARY_WORKER_ROW_THRESHOLD = 500
@@ -226,23 +223,17 @@ export function computeCachedColumnSummary(
   return computed
 }
 
-function AsyncSummaryCellButton({
-  rows,
-  stamp,
+function SummaryCellButton({
   col,
-  op,
+  result,
+  hintText,
   onOpenColMenu,
 }: {
-  rows: DbRecord[]
-  stamp: string
   col: BrowserTableColumn
-  op: ColumnSummaryOp
+  result: ColumnSummaryResult | null
+  hintText: string
   onOpenColMenu?: (target: ColumnHeaderMenuTarget) => void
 }) {
-  const t = useT(FS_NAMESPACE)
-  const rev = useSyncExternalStore(subscribeSummaryRevision, getSummaryRevision, getSummaryRevision)
-  const result = rev >= 0 ? computeCachedColumnSummary(rows, stamp, col.key, col.field, op) : null
-  const pending = op !== 'none' && result === null && rows.length > SUMMARY_WORKER_ROW_THRESHOLD
   return (
     <button
       type="button"
@@ -263,9 +254,36 @@ function AsyncSummaryCellButton({
           <span className="fsdb-summary-val">{result.value}</span>
         </>
       ) : (
-        <span className="fsdb-summary-hint">{pending ? t('table.calculating') : t('table.summary')}</span>
+        <span className="fsdb-summary-hint">{hintText}</span>
       )}
     </button>
+  )
+}
+
+function AsyncSummaryCellButton({
+  rows,
+  stamp,
+  col,
+  op,
+  onOpenColMenu,
+}: {
+  rows: DbRecord[]
+  stamp: string
+  col: BrowserTableColumn
+  op: ColumnSummaryOp
+  onOpenColMenu?: (target: ColumnHeaderMenuTarget) => void
+}) {
+  const t = useT(FS_NAMESPACE)
+  const rev = useSyncExternalStore(subscribeSummaryRevision, getSummaryRevision, getSummaryRevision)
+  const result = rev >= 0 ? computeCachedColumnSummary(rows, stamp, col.key, col.field, op) : null
+  const pending = op !== 'none' && result === null && rows.length > SUMMARY_WORKER_ROW_THRESHOLD
+  return (
+    <SummaryCellButton
+      col={col}
+      result={result}
+      hintText={pending ? t('table.calculating') : t('table.summary')}
+      onOpenColMenu={onOpenColMenu}
+    />
   )
 }
 
@@ -301,7 +319,6 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
     treeOn,
     canCreate,
     creatingGroup,
-    freezeTitle,
     pinOffsets,
     queryFields,
     resizingCol,
@@ -313,7 +330,6 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
     pageSize,
     error,
     setGroupPages,
-    changePageSize,
     tableHoldRef,
     cellPickRef,
     cellRangeSetRef,
@@ -337,7 +353,6 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
     items,
     findPaintedRow,
     loadTreeKids,
-    flattenRows,
   } = deps
 
   // Precompute held-view cursor once per render instead of scanning nodes/columns on every cell.
@@ -380,8 +395,6 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
     if (!pin) return ''
     return pin.isEdge ? 'is-pin-col is-pin-edge' : 'is-pin-col'
   }
-
-  void freezeTitle
 
   function renderGroupHead(groupKey: string, label: string) {
     const folded = Boolean(collapsedGroups[groupKey])
@@ -647,7 +660,41 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
     return text ? <span>{text}</span> : null
   }
 
-  function paintLiveCell(row: DbRecord, col: BrowserTableColumn, depth: number, hasKids: boolean, kidCount: number, rowKey: string, toolsArmed = true) {
+  function renderTitleCellContent(
+    row: DbRecord,
+    paintSchema: CollectionSchema | null | undefined,
+    depth: number,
+    hasKids: boolean,
+    kidCount: number,
+  ) {
+    return (
+      <RecordTitle
+        row={row}
+        label={localizeRecordTitle(row, String(row[paintSchema?.labelField ?? 'title'] ?? ''), collectionPath)}
+        Title={chrome?.Title}
+        depth={depth}
+        hasKids={hasKids}
+        kidCount={kidCount}
+        treeOn={treeOn}
+        collapsed={collapsed[row.id] !== false}
+        onToggleCollapsed={() => {
+          const expanding = collapsed[row.id] !== false
+          captureTableFoldSnapshot()
+          setCollapsed((prev) => ({ ...prev, [row.id]: prev[row.id] === false }))
+          if (expanding) void loadTreeKids(String(row.id))
+        }}
+        tableIcon={currentTable?.view?.icon}
+        Icon={chrome?.Icon}
+        pick={recordPick(row)}
+        onOpenSplit={() => openRowSplit(row)}
+        onOpenRow={() => openRow(row)}
+        onWriteEmoji={(next) => void writePatch(row, { emoji: next })}
+        toolsArmed
+      />
+    )
+  }
+
+  function paintLiveCell(row: DbRecord, col: BrowserTableColumn, depth: number, hasKids: boolean, kidCount: number, rowKey: string) {
     const held = tableHoldRef.current
     const paintSchema = held?.schema ?? schema
     const cellPick = held ? resolveHeldCellPick(held) : cellPickRef.current
@@ -671,29 +718,7 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
         ].filter(Boolean).join(' ') || undefined}
       >
         {col.key === paintSchema?.labelField ? (
-          <RecordTitle
-            row={row}
-            label={localizeRecordTitle(row, String(row[paintSchema?.labelField ?? 'title'] ?? ''), collectionPath)}
-            Title={chrome?.Title}
-            depth={depth}
-            hasKids={hasKids}
-            kidCount={kidCount}
-            treeOn={treeOn}
-            collapsed={collapsed[row.id] !== false}
-            onToggleCollapsed={() => {
-              const expanding = collapsed[row.id] !== false
-              captureTableFoldSnapshot()
-              setCollapsed((prev) => ({ ...prev, [row.id]: prev[row.id] === false }))
-              if (expanding) void loadTreeKids(String(row.id))
-            }}
-            tableIcon={currentTable?.view?.icon}
-            Icon={chrome?.Icon}
-            pick={recordPick(row)}
-            onOpenSplit={() => openRowSplit(row)}
-            onOpenRow={() => openRow(row)}
-            onWriteEmoji={(next) => void writePatch(row, { emoji: next })}
-            toolsArmed={toolsArmed}
-          />
+          renderTitleCellContent(row, paintSchema, depth, hasKids, kidCount)
         ) : col.key === 'actions' ? (
           renderRecordActions(row)
         ) : (
@@ -913,31 +938,7 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
     const held = tableHoldRef.current
     const paintSchema = held?.schema ?? schema
     if (col.key === paintSchema?.labelField) {
-      return (
-        <RecordTitle
-          row={row}
-          label={localizeRecordTitle(row, String(row[paintSchema?.labelField ?? 'title'] ?? ''), collectionPath)}
-          Title={chrome?.Title}
-          depth={node.depth}
-          hasKids={node.hasKids}
-          kidCount={node.kidCount}
-          treeOn={treeOn}
-          collapsed={collapsed[row.id] !== false}
-          onToggleCollapsed={() => {
-            const expanding = collapsed[row.id] !== false
-            captureTableFoldSnapshot()
-            setCollapsed((prev) => ({ ...prev, [row.id]: prev[row.id] === false }))
-            if (expanding) void loadTreeKids(String(row.id))
-          }}
-          tableIcon={currentTable?.view?.icon}
-          Icon={chrome?.Icon}
-          pick={recordPick(row)}
-          onOpenSplit={() => openRowSplit(row)}
-          onOpenRow={() => openRow(row)}
-          onWriteEmoji={(next) => void writePatch(row, { emoji: next })}
-          toolsArmed
-        />
-      )
+      return renderTitleCellContent(row, paintSchema, node.depth, node.hasKids, node.kidCount)
     }
     if (col.key === 'actions') {
       return renderRecordActions(row)
@@ -994,13 +995,13 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
     )
   }
 
-  function tableLiveRow(row: DbRecord, depth: number, hasKids: boolean, kidCount: number, rowKey: string, toolsArmed = true) {
+  function tableRecordRow(row: DbRecord, depth: number, hasKids: boolean, kidCount: number, rowKey: string) {
     const colWindow = colWindowRef.current
     const held = tableHoldRef.current
     const paintColumns = (
       held && held.nodes !== EMPTY_HOLD_NODES && held.columns.length ? held.columns : columns
     ) as BrowserTableColumn[]
-    const paintLiveTd = (col: BrowserTableColumn) => paintLiveCell(row, col, depth, hasKids, kidCount, rowKey, toolsArmed)
+    const paintLiveTd = (col: BrowserTableColumn) => paintLiveCell(row, col, depth, hasKids, kidCount, rowKey)
     return (
       <tr
         key={rowKey}
@@ -1018,13 +1019,8 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
     )
   }
 
-  function tableRecordRow(row: DbRecord, depth: number, hasKids: boolean, kidCount: number, rowKey: string) {
-    return tableLiveRow(row, depth, hasKids, kidCount, rowKey, true)
-  }
-
-  function tableBodyRows(rows: DbRecord[], keyPrefix = '') {
-    const listed = flattenRows(rows)
-    if (!listed.length) {
+  function renderPaintNode(node: TablePaintNode) {
+    if (node.kind === 'empty') {
       return (
         <tr key="empty">
           <td colSpan={tablePaintRef.current.colSpan} className="fsdb-empty">
@@ -1033,11 +1029,6 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
         </tr>
       )
     }
-    return <>{listed.map((item) => tableRecordRow(item.row, item.depth, item.hasKids, item.kidCount, `${keyPrefix}${item.row.id}`))}</>
-  }
-
-  function renderPaintNode(node: TablePaintNode) {
-    if (node.kind === 'empty') return tableBodyRows([])
     if (node.kind === 'row') return tableRecordRow(node.row, node.depth, node.hasKids, node.kidCount, node.key)
     if (node.kind === 'summary') {
       const colWindow = colWindowRef.current
@@ -1045,7 +1036,6 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
       const paintColumns = (
         held && held.nodes !== EMPTY_HOLD_NODES && held.columns.length ? held.columns : columns
       ) as BrowserTableColumn[]
-      const paintSchema = held?.schema ?? schema
       const hasAnySummary = Object.keys(columnSummaries).length > 0
       const paintSummaryTd = (col: BrowserTableColumn) => {
         const pin = resolvePinOf(col.key)
@@ -1071,28 +1061,12 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
         const result = computeCachedColumnSummary(node.rows, node.stamp, col.key, col.field, op)
         return (
           <td key={col.key} data-col-key={col.key} style={pinStyle} className={[pinCls, 'fsdb-summary-td'].filter(Boolean).join(' ')}>
-            <button
-              type="button"
-              className={`fsdb-summary-btn${result ? ' is-set' : ''}`}
-              onClick={(event) => {
-                event.stopPropagation()
-                onOpenColMenu?.({
-                  col,
-                  rect: event.currentTarget.getBoundingClientRect(),
-                  anchorEl: event.currentTarget,
-                  mode: 'summary',
-                })
-              }}
-            >
-              {result ? (
-                <>
-                  <span className="fsdb-summary-label">{result.label}</span>
-                  <span className="fsdb-summary-val">{result.value}</span>
-                </>
-              ) : (
-                <span className="fsdb-summary-hint">{fsT('table.summary')}</span>
-              )}
-            </button>
+            <SummaryCellButton
+              col={col}
+              result={result}
+              hintText={fsT('table.summary')}
+              onOpenColMenu={onOpenColMenu}
+            />
           </td>
         )
       }
@@ -1153,19 +1127,12 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
   }
 
   return {
-    renderGroupHead,
-    paintColPad,
     paintHeadTh,
-    paintTableCell,
-    paintLiveCell,
     describeNativeCell,
     renderPortalCellContent,
     onNativeBoolToggle,
     renderPaintCell,
     renderPaintRow,
-    tableLiveRow,
-    tableRecordRow,
-    tableBodyRows,
     renderPaintNode,
   }
 }

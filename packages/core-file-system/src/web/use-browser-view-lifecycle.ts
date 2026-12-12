@@ -166,8 +166,6 @@ export interface UseBrowserViewLifecycleOptions {
   tablePaintSnapshotRef: RefObject<TableHoldSnap | null>
   releaseHoldOnPaintRef: RefObject<boolean>
   pendingPathQueryRef: RefObject<PendingPathQuery | null>
-  adoptListCacheForViewRef: RefObject<(path: string, view: SavedView | null | undefined) => void>
-  holdNavRef: RefObject<(path: string, viewId?: string) => void>
   prevSchemaDefaultSig: RefObject<string>
   loadedIdentityRef: RefObject<string>
   loadedColumnsRef: RefObject<Set<string> | null | undefined>
@@ -186,8 +184,6 @@ export interface UseBrowserViewLifecycleOptions {
   treeKidsInflight: RefObject<Set<string>>
   loadTreeKidsRef: RefObject<(parentId: string, force?: boolean) => Promise<void>>
   syncViewsRef: RefObject<() => Promise<void>>
-  adoptViewRef: RefObject<(view: SavedView) => void>
-  applyViewRef: RefObject<(view: SavedView) => void>
   listedMutationOpsRef: RefObject<{
     findListedRecord: (id: string) => DbRecord | undefined
     mapListedRecords: (map: (row: DbRecord) => DbRecord) => void
@@ -197,7 +193,6 @@ export interface UseBrowserViewLifecycleOptions {
   setViews: Dispatch<SetStateAction<SavedView[]>>
   setActiveViewId: Dispatch<SetStateAction<string | null>>
   setRouteViewReady: Dispatch<SetStateAction<boolean>>
-  setHydrated: Dispatch<SetStateAction<boolean>>
   setViewMenuOpen: Dispatch<SetStateAction<boolean>>
   setQuery: Dispatch<SetStateAction<string>>
   setFetchQuery: Dispatch<SetStateAction<string>>
@@ -300,8 +295,6 @@ export function useBrowserViewLifecycle(opts: UseBrowserViewLifecycleOptions) {
     tablePaintSnapshotRef,
     releaseHoldOnPaintRef,
     pendingPathQueryRef,
-    adoptListCacheForViewRef,
-    holdNavRef,
     prevSchemaDefaultSig,
     loadedIdentityRef,
     loadedColumnsRef,
@@ -320,13 +313,10 @@ export function useBrowserViewLifecycle(opts: UseBrowserViewLifecycleOptions) {
     treeKidsInflight,
     loadTreeKidsRef,
     syncViewsRef,
-    adoptViewRef,
-    applyViewRef,
     listedMutationOpsRef,
     setViews,
     setActiveViewId,
     setRouteViewReady,
-    setHydrated,
     setViewMenuOpen,
     setQuery,
     setFetchQuery,
@@ -355,6 +345,10 @@ export function useBrowserViewLifecycle(opts: UseBrowserViewLifecycleOptions) {
   const pathSwitchHandledRef = useRef(false)
   const layoutPathRef = useRef<string | null>(null)
   const [pathSwitchTransition, setPathSwitchTransition] = useState<PathSwitchTransitionState | null>(null)
+  const adoptListCacheForViewRef = useRef<(path: string, view: SavedView | null | undefined) => void>(() => undefined)
+  const holdNavRef = useRef<(path: string, viewId?: string) => void>(() => undefined)
+  const adoptViewRef = useRef<(view: SavedView) => void>(() => undefined)
+  const applyViewRef = useRef<(view: SavedView) => void>(() => {})
 
   if (paintedPath !== dataPath) {
     setPaintedPath(dataPath)
@@ -612,7 +606,6 @@ export function useBrowserViewLifecycle(opts: UseBrowserViewLifecycleOptions) {
       assignRef(listReadySent, false)
       pageRef.current?.removeAttribute('data-list-ready')
       resetPaintedListReady()
-      setHydrated((prev) => (prev ? false : prev))
     }
     if (pathHandled) return
     setCollapsed((prev) => (Object.keys(prev).length ? {} : prev))
@@ -1030,7 +1023,6 @@ export function useBrowserViewLifecycle(opts: UseBrowserViewLifecycleOptions) {
     const hydrateKey = `${collectionPath}\0${dataPath}`
     if (hasExternalViews) {
       assignRef(hydratePath, hydrateKey)
-      setHydrated(true)
       return
     }
     if (hydratePath.current === hydrateKey) {
@@ -1050,7 +1042,6 @@ export function useBrowserViewLifecycle(opts: UseBrowserViewLifecycleOptions) {
     }
     const view = pickViewForRoute(viewsRef.current, collectionPath, routeViewId)
     if (view) applyViewRef.current(view)
-    setHydrated(true)
   }, [allColumnKeys, collectionPath, dataPath, routeViewId, schema, schemaDefaultKeys])
 
   return {

@@ -350,7 +350,6 @@ export const zhCN = {
   'slash.importFile.hint': '导入 Markdown / 纯文本，或上传 HTML 附件块',
 
   // Empty page import bar
-  'emptyImport.caption': '导入或拖入文件',
   'emptyImport.groupAria': '空页面快捷开始',
   'emptyImport.importing': '导入中…',
   'emptyImport.ai.label': 'AI 写作',
@@ -367,7 +366,6 @@ export const zhCN = {
   'emptyImport.blocksSection': '插入模块',
   'emptyImport.block.table': '表格',
   'emptyImport.block.columns': '分栏',
-  'emptyImport.block.slide': 'Slide',
   'emptyImport.block.sandbox': '沙箱',
   'emptyImport.block.html': '静态 HTML',
   'emptyImport.block.htmlframe': '动态 HTML',
@@ -393,6 +391,7 @@ export const zhCN = {
   'columns.resizeHint': '拖动调整列宽，双击恢复等宽',
 
   // Slide
+  'collab.collaboratorFallback': '协作者',
   'slide.defaultTitle': '幻灯片',
   'slide.layoutTitle': '标题',
   'slide.layoutSplit': '对开',

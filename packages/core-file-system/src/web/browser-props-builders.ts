@@ -9,6 +9,7 @@ import {
 import type { BrowserHeader } from './browser-header.tsx'
 import type { BrowserOverlays } from './browser-overlays.tsx'
 import type { BrowserRecordStage } from './browser-record-stage.tsx'
+import type { createBrowserTablePaint } from './browser-table-paint.tsx'
 import type { BrowserListChrome } from './browser-toolbar.tsx'
 import type { ColumnViewConfig } from './column-sandbox-model.ts'
 import type { ColumnSummaryOp } from './column-summary.ts'
@@ -61,7 +62,6 @@ export function buildTablePaintNonRefOpts(
     treeOn: s.tableModel.treeOn,
     canCreate: s.canCreate,
     creatingGroup: s.creatingGroup,
-    freezeTitle: s.viewConfig.freezeTitle,
     pinOffsets: s.tableModel.pinOffsets,
     queryFields: s.queryFields,
     resizingCol: s.resizingCol,
@@ -77,7 +77,6 @@ export function buildTablePaintNonRefOpts(
     pageSize: s.viewConfig.pageSize,
     error: s.error,
     setGroupPages: s.setGroupPages,
-    changePageSize: s.viewActions.changePageSize,
     captureTableFoldSnapshot: s.tableModel.captureTableFoldSnapshot,
     groupCreateSeed: s.mutations.groupCreateSeed,
     createInGroup: s.mutations.createInGroup,
@@ -95,22 +94,13 @@ export function buildTablePaintNonRefOpts(
     items: s.items,
     findPaintedRow: s.tableNav.findPaintedRow,
     loadTreeKids: s.tableModel.loadTreeKids,
-    flattenRows: s.tableModel.flattenRows,
   }
 }
 
 export function buildTableBindingsNonRefOpts(
   props: CollectionBrowserProps,
   s: BrowserControllerState,
-  paint: {
-    paintHeadTh: any
-    renderPaintNode: any
-    renderPaintCell: any
-    renderPaintRow: any
-    describeNativeCell: any
-    renderPortalCellContent: any
-    onNativeBoolToggle: any
-  },
+  paint: ReturnType<typeof createBrowserTablePaint>,
 ) {
   const { collectionPath, sheet = false, embed = false } = props
   return {

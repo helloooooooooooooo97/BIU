@@ -1,5 +1,7 @@
 /** @vitest-environment jsdom */
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { createElement } from 'react'
 import { afterEach, test, vi } from 'vitest'
 import { cleanup, fireEvent, render } from '@testing-library/react'
@@ -153,8 +155,9 @@ test('pick chips render label structure, close mark, and inspect popover with fl
   assert.ok(pathValue)
   assert.ok(dialog.querySelector('.pick-chip-data-jump svg'))
 
-  // Injected inspect stylesheet enforces flat subtle popover styling
-  const styleText = document.getElementById('biu-pick-chip-data')?.textContent ?? ''
+  // Static pick-overlay.css enforces flat subtle popover styling without mutating document.head during render
+  assert.equal(document.getElementById('biu-pick-chip-data'), null)
+  const styleText = readFileSync(resolve(import.meta.dirname, './pick-overlay.css'), 'utf8')
   assert.match(styleText, /z-index:300/)
   assert.match(styleText, /pick-chip-data-head\{[^}]*color-mix\(in srgb,var\(--biu-tag,var\(--biu-color-emphasis\)\) 22%,transparent\)/)
   assert.match(styleText, /box-shadow:none/)

@@ -97,7 +97,22 @@ describe('RecordEditor & Typed API Contract end-to-end smoke flow', () => {
       }
       if (req.pathname === '/api/channels/ch-42/messages') {
         return jsonResponse({
-          messages: [{ id: 'm-1', text: 'Hello contract' }],
+          messages: [
+            {
+              id: 'm-1',
+              channelId: 'ch-42',
+              seq: 1,
+              senderType: 'account',
+              senderId: 'acct-smoke-1',
+              senderName: 'Smoke Engineer',
+              replyToId: '',
+              text: 'Hello contract',
+              mentions: [],
+              traceId: '',
+              ephemeralTo: '',
+              createdAt: 1_700_000_000_000,
+            },
+          ],
           hasMore: false,
         })
       }

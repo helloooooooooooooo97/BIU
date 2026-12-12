@@ -48,6 +48,7 @@ import {
   HARD_DELETE_PATHS,
   collectCascadeDescendants,
   isEditorContentSpec,
+  partitionCollectionRowsByTrash,
   rowIdOfView,
   schemaFor,
   splitPath,
@@ -170,33 +171,7 @@ export class DatabaseMutationEngine {
   }
 
   private partitionRowsByTrash(spec: CollectionSpec, rows: DbRecord[]): { live: DbRecord[]; trash: DbRecord[] } {
-    const hidden = this.host.tags.deletedIds(spec.path)
-    const builtinPlugin = (row: Record<string, unknown>) => isBuiltinPluginRow(spec.path, row)
-    const actorAccountId = currentAccountId()
-    const collab = this.host.collabStore()
-    const actorWorkspaceId = currentRequestWorkspaceId() || String(collab?.activeWorkspaceId?.() ?? '').trim()
-    const keepUserInstalledPlugin = (row: Record<string, unknown>) =>
-      spec.path === PLUGINS_COLLECTION_PATH &&
-      Boolean(
-        row.detached === true ||
-          row.publicPlugin === true ||
-          collab?.isPublicPlugin?.(String(row.id ?? '')) ||
-          (actorAccountId &&
-            actorWorkspaceId &&
-            collab?.hasUserPluginInstall?.(actorAccountId, actorWorkspaceId, String(row.id ?? ''))),
-      )
-    const live: DbRecord[] = []
-    const trash: DbRecord[] = []
-    for (const row of rows) {
-      const id = String(row.id ?? '')
-      if (hidden.has(id) && !builtinPlugin(row)) {
-        trash.push(row)
-        if (keepUserInstalledPlugin(row)) live.push(row)
-      } else {
-        live.push(row)
-      }
-    }
-    return { live, trash }
+    return partitionCollectionRowsByTrash(spec.path, rows, this.host.tags.deletedIds(spec.path), this.host.collabStore())
   }
 
   private isSqlBackedPages(sampleId: string): boolean {
@@ -627,8 +602,10 @@ export class DatabaseMutationEngine {
     const authorization = this.host.authorization()
     const actor = authorization?.currentActor()
     const parentField = spec.schema.parentField
-    const moving = Boolean(parentField && parentField in patch && authorization && actor)
-    const parentRecordId = moving ? String(patch[parentField!] ?? '').trim() : ''
+    const hasParentPatch = Boolean(parentField && parentField in patch)
+    const nextParentId = hasParentPatch ? String(patch[parentField!] ?? '').trim() : ''
+    const moving = Boolean(hasParentPatch && authorization && actor)
+    const parentRecordId = moving ? nextParentId : ''
     const resource = actor
       ? { type: 'record' as const, workspaceId: actor.workspaceId, collection: spec.path, recordId: current.id }
       : null
@@ -636,6 +613,12 @@ export class DatabaseMutationEngine {
       ? { type: 'record' as const, workspaceId: actor.workspaceId, collection: spec.path, recordId: parentRecordId }
       : null
     if (moving && resource) authorization!.validateMove(actor!, resource, parent)
+    if (nextParentId) {
+      this.host.assertLiveRecord(spec, nextParentId, 'resource:read')
+      if (this.host.access.isRecordTakenByOtherWorkspace(spec.path, nextParentId)) {
+        throw new Error(`unknown record: ${spec.path}/${nextParentId}`)
+      }
+    }
     const beforePageFields =
       spec.path === PAGES_COLLECTION_PATH
         ? this.host.contentService.snapshotPageFields(spec, current, getDecoratedCurrent())
@@ -827,7 +810,8 @@ export class DatabaseMutationEngine {
     for (const row of rows) {
       const bannerPatch = takeBannerPatch(row)
       banners.push(bannerPatch.present ? bannerPatch.value : undefined)
-      requestedIds.push(takeRequestedRecordId(row))
+      const requestedId = takeRequestedRecordId(row)
+      requestedIds.push(requestedId)
       const rawBody =
         bodyKey && spec.path !== TAGS_COLLECTION_PATH
           ? typeof row[bodyKey] === 'string'
@@ -845,19 +829,28 @@ export class DatabaseMutationEngine {
         row.tag = coerceTagPatch(row.tag, emptySchemaValue(), (id) => this.host.tags.get(id))
       }
       const patch = pickWritablePatch(schema, row)
-      if (authorization && actor && parentField && parentField in patch) {
+      if (parentField && parentField in patch) {
         const parentRecordId = String(patch[parentField] ?? '').trim()
         if (parentRecordId) {
-          const target = authorization.authorize(actor, 'resource:create-child', {
-            type: 'record',
-            workspaceId: actor.workspaceId,
-            collection: spec.path,
-            recordId: parentRecordId,
-          })
-          if (!target.allowed) throw new Error(`permission denied: ${target.reason}`)
+          if (requestedId && parentRecordId === requestedId) {
+            throw new Error('cannot link a record to itself')
+          }
+          if (authorization && actor) {
+            const target = authorization.authorize(actor, 'resource:create-child', {
+              type: 'record',
+              workspaceId: actor.workspaceId,
+              collection: spec.path,
+              recordId: parentRecordId,
+            })
+            if (!target.allowed) throw new Error(`permission denied: ${target.reason}`)
+          }
+          this.host.assertLiveRecord(spec, parentRecordId, 'resource:read')
+          if (this.host.access.isRecordTakenByOtherWorkspace(spec.path, parentRecordId)) {
+            throw new Error(`unknown record: ${spec.path}/${parentRecordId}`)
+          }
         }
       }
-      await assertSameTableLinks(spec, patch)
+      await assertSameTableLinks(spec, patch, requestedId || undefined)
       records.push(patch)
     }
     const meaningful = records
@@ -867,7 +860,12 @@ export class DatabaseMutationEngine {
     const payloads: Record<string, unknown>[] = []
     for (const item of selected) {
       const requested = requestedIds[item.index] ?? ''
-      payloads.push(await this.withCreateRecordId(spec, item.record, requested))
+      const payload = await this.withCreateRecordId(spec, item.record, requested)
+      const allocatedId = String(payload.id ?? '').trim()
+      if (parentField && allocatedId && String(payload[parentField] ?? '').trim() === allocatedId) {
+        throw new Error('cannot link a record to itself')
+      }
+      payloads.push(payload)
     }
     if (spec.path === COMMENTS_COLLECTION_PATH && authorization && actor) {
       for (const payload of payloads) {

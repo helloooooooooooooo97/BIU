@@ -113,10 +113,27 @@ const sortDirSchema = z.enum(['asc', 'desc'])
 const sortItemSchema = z.object({ field: z.string(), dir: sortDirSchema })
 const recordScopeSchema = z.enum(['personal', 'workspace', 'shared', 'local'])
 const duplicateScopeSchema = z.enum(['personal', 'workspace', 'local'])
-const channelKindSchema = z.enum(['channel', 'announcement', 'forum'])
+const groupChannelKindSchema = z.enum(['channel', 'announcement', 'forum'])
+const channelKindSchema = z.enum(['channel', 'dm', 'announcement', 'forum'])
+const channelShareScopeSchema = z.enum(['personal', 'shared', 'workspace'])
 const channelAccessModeSchema = z.enum(['workspace', 'private'])
 const channelAgentContextModeSchema = z.enum(['summary', 'isolated'])
 const channelMemberTypeSchema = z.enum(['account', 'agent'])
+const channelMemberRoleSchema = z.enum(['owner', 'admin', 'member'])
+const channelSenderTypeSchema = z.enum(['account', 'agent', 'system', 'webhook'])
+const channelRunStatusSchema = z.enum(['queued', 'running', 'waiting_approval', 'done', 'failed', 'cancelled'])
+const channelRunEventKindSchema = z.enum([
+  'status',
+  'thinking',
+  'delta',
+  'tool_call',
+  'tool_result',
+  'approval',
+  'done',
+  'error',
+  'cancelled',
+])
+const channelViewerRoleSchema = z.enum(['owner', 'invoker', 'member'])
 const forumPostStatusSchema = z.enum(['open', 'resolved', 'closed'])
 const approvalModeSchema = z.enum(['auto', 'hold'])
 const goalActionSchema = z.enum(['pause', 'resume', 'clear'])
@@ -782,13 +799,304 @@ export const FSDB_CONTRACTS = {
 // 3. Channels Contracts
 // ---------------------------------------------------------------------------
 
+const sessionMascotSchema = z.looseObject({
+  shape: z.string(),
+  color: z.string(),
+  eye: z.optional(z.number()),
+})
+
+const channelMentionInputSchema = z.object({
+  kind: z.enum(['account', 'agent', 'everyone']),
+  id: z.string(),
+  label: z.string(),
+})
+
+const channelAttachmentInputSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  mime: z.string(),
+  size: z.number(),
+  url: z.string(),
+  kind: z.enum(['image', 'file']),
+})
+
+const channelMentionSchema = z.looseObject({
+  kind: z.enum(['account', 'agent', 'everyone']),
+  id: z.string(),
+  label: z.string(),
+})
+
+const channelAttachmentSchema = z.looseObject({
+  id: z.string(),
+  name: z.string(),
+  mime: z.string(),
+  size: z.number(),
+  url: z.string(),
+  kind: z.enum(['image', 'file']),
+})
+
+const channelSidebarThreadItemSchema = z.looseObject({
+  rootId: z.string(),
+  title: z.string(),
+  replyCount: z.number(),
+  lastReplyAt: z.number(),
+})
+
+const channelParticipantPreviewSchema = z.looseObject({
+  memberType: channelMemberTypeSchema,
+  memberId: z.string(),
+  name: z.string(),
+  avatar: z.optional(z.string()),
+  mascot: z.optional(sessionMascotSchema),
+})
+
+const channelSummarySchema = z.looseObject({
+  id: z.string(),
+  workspaceId: z.string(),
+  kind: channelKindSchema,
+  dmKey: z.string(),
+  peerAccountId: z.optional(z.string()),
+  peerName: z.optional(z.string()),
+  peerAvatar: z.optional(z.string()),
+  name: z.string(),
+  topic: z.string(),
+  accessMode: channelAccessModeSchema,
+  shareScope: z.optional(channelShareScopeSchema),
+  createdBy: z.string(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+  memberCount: z.number(),
+  agentCount: z.number(),
+  participants: z.optional(z.array(channelParticipantPreviewSchema)),
+  lastMessageAt: z.number(),
+  lastMessageText: z.string(),
+  unreadCount: z.optional(z.number()),
+  mentionCount: z.optional(z.number()),
+  lastReadSeq: z.optional(z.number()),
+  muted: z.optional(z.boolean()),
+  pinned: z.optional(z.boolean()),
+  hidden: z.optional(z.boolean()),
+  canManage: z.optional(z.boolean()),
+  isWorkspaceDefault: z.optional(z.boolean()),
+  canChangeAccessMode: z.optional(z.boolean()),
+  canPost: z.optional(z.boolean()),
+  forumTags: z.optional(z.array(z.string())),
+  threads: z.optional(z.array(channelSidebarThreadItemSchema)),
+})
+
+const channelMemberViewSchema = z.looseObject({
+  channelId: z.string(),
+  memberType: channelMemberTypeSchema,
+  memberId: z.string(),
+  role: channelMemberRoleSchema,
+  addedBy: z.string(),
+  addedAt: z.number(),
+  name: z.string(),
+  avatar: z.optional(z.string()),
+  mascot: z.optional(sessionMascotSchema),
+  ownerAccountId: z.optional(z.string()),
+  ownerName: z.optional(z.string()),
+  systemPrompt: z.optional(z.string()),
+  model: z.optional(z.string()),
+  contextMode: z.optional(channelAgentContextModeSchema),
+  projectName: z.optional(z.string()),
+  isOwn: z.optional(z.boolean()),
+  lastReadSeq: z.optional(z.number()),
+})
+
+const channelWebhookViewSchema = z.looseObject({
+  id: z.string(),
+  channelId: z.string(),
+  name: z.string(),
+  token: z.string(),
+  url: z.string(),
+  enabled: z.boolean(),
+  autoTriggerAgentId: z.optional(z.string()),
+  autoTriggerAgentName: z.optional(z.string()),
+  createdBy: z.string(),
+  createdByName: z.optional(z.string()),
+  canManage: z.boolean(),
+  lastUsedAt: z.number(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+})
+
+const channelMessageMetaSchema = z.looseObject({
+  kind: z.optional(z.enum(['approval', 'denied', 'info'])),
+  approvalId: z.optional(z.string()),
+  toolName: z.optional(z.string()),
+  args: z.optional(z.record(z.string(), z.unknown())),
+  status: z.optional(z.enum(['pending', 'allowed', 'denied'])),
+  runId: z.optional(z.string()),
+  agentId: z.optional(z.string()),
+  invokerId: z.optional(z.string()),
+  invokerName: z.optional(z.string()),
+  viaAgentId: z.optional(z.string()),
+  viaAgentName: z.optional(z.string()),
+  webhookId: z.optional(z.string()),
+  webhookName: z.optional(z.string()),
+  postTitle: z.optional(z.string()),
+  postTags: z.optional(z.array(z.string())),
+  postStatus: z.optional(forumPostStatusSchema),
+})
+
+const channelMessageReplyPreviewSchema = z.looseObject({
+  id: z.string(),
+  senderType: channelSenderTypeSchema,
+  senderId: z.string(),
+  senderName: z.string(),
+  text: z.string(),
+})
+
+const channelReactionSummarySchema = z.looseObject({
+  emoji: z.string(),
+  count: z.number(),
+  reactedByMe: z.boolean(),
+  accountIds: z.array(z.string()),
+  accountNames: z.array(z.string()),
+})
+
+const channelThreadSummarySchema = z.looseObject({
+  replyCount: z.number(),
+  lastReplyAt: z.number(),
+  participantNames: z.array(z.string()),
+  following: z.optional(z.boolean()),
+})
+
+const channelMessageViewSchema = z.looseObject({
+  id: z.string(),
+  channelId: z.string(),
+  seq: z.number(),
+  senderType: channelSenderTypeSchema,
+  senderId: z.string(),
+  senderName: z.string(),
+  senderAvatar: z.optional(z.string()),
+  senderMascot: z.optional(sessionMascotSchema),
+  viaAgentId: z.optional(z.string()),
+  viaAgentName: z.optional(z.string()),
+  viaAgentMascot: z.optional(sessionMascotSchema),
+  replyToId: z.string(),
+  replyPreview: z.optional(z.nullable(channelMessageReplyPreviewSchema)),
+  threadRootId: z.optional(z.string()),
+  threadSummary: z.optional(channelThreadSummarySchema),
+  text: z.string(),
+  mentions: z.array(channelMentionSchema),
+  attachments: z.optional(z.array(channelAttachmentSchema)),
+  reactions: z.optional(z.array(channelReactionSummarySchema)),
+  pinnedAt: z.optional(z.number()),
+  pinnedBy: z.optional(z.string()),
+  pinnedByName: z.optional(z.string()),
+  savedByMe: z.optional(z.boolean()),
+  traceId: z.string(),
+  ephemeralTo: z.string(),
+  meta: z.optional(channelMessageMetaSchema),
+  editedAt: z.optional(z.number()),
+  deletedAt: z.optional(z.number()),
+  createdAt: z.number(),
+})
+
+const channelAgentActivitySchema = z.looseObject({
+  runId: z.string(),
+  channelId: z.string(),
+  agentId: z.string(),
+  agentName: z.string(),
+  agentMascot: z.optional(sessionMascotSchema),
+  agentOwnerId: z.string(),
+  agentOwnerName: z.string(),
+  invokerId: z.string(),
+  invokerName: z.string(),
+  originMessageId: z.string(),
+  status: channelRunStatusSchema,
+  queueCount: z.number(),
+  stepLabel: z.string(),
+  canCancel: z.boolean(),
+})
+
+const channelRunEventSchema = z.looseObject({
+  ts: z.number(),
+  kind: channelRunEventKindSchema,
+  text: z.optional(z.string()),
+  step: z.optional(z.number()),
+  callId: z.optional(z.string()),
+  toolName: z.optional(z.string()),
+  args: z.optional(z.record(z.string(), z.unknown())),
+  ok: z.optional(z.boolean()),
+  detail: z.optional(z.string()),
+  approvalId: z.optional(z.string()),
+})
+
+const channelRunDetailSchema = z.looseObject({
+  id: z.string(),
+  channelId: z.string(),
+  agentId: z.string(),
+  agentName: z.string(),
+  agentMascot: z.optional(sessionMascotSchema),
+  agentOwnerId: z.string(),
+  agentOwnerName: z.string(),
+  invokerId: z.string(),
+  invokerName: z.string(),
+  originMessageId: z.string(),
+  replyMessageId: z.string(),
+  status: channelRunStatusSchema,
+  viewerRole: channelViewerRoleSchema,
+  canCancel: z.boolean(),
+  events: z.array(channelRunEventSchema),
+  error: z.string(),
+  createdAt: z.number(),
+  finishedAt: z.number(),
+})
+
+const channelDetailPayloadSchema = z.looseObject({
+  channel: channelSummarySchema,
+  members: z.array(channelMemberViewSchema),
+  messages: z.array(channelMessageViewSchema),
+  hasMoreMessages: z.optional(z.boolean()),
+  activities: z.array(channelAgentActivitySchema),
+  myAccountId: z.string(),
+  canManageMembers: z.boolean(),
+})
+
+const channelThreadPayloadSchema = z.looseObject({
+  channelId: z.string(),
+  root: channelMessageViewSchema,
+  replies: z.array(channelMessageViewSchema),
+  following: z.optional(z.boolean()),
+})
+
+const channelSavedMessageViewSchema = z.looseObject({
+  channelId: z.string(),
+  channelName: z.string(),
+  savedAt: z.number(),
+  message: channelMessageViewSchema,
+})
+
+const channelSearchHitSchema = z.looseObject({
+  id: z.string(),
+  channelId: z.string(),
+  channelName: z.string(),
+  channelKind: channelKindSchema,
+  seq: z.number(),
+  senderType: channelSenderTypeSchema,
+  senderId: z.string(),
+  senderName: z.string(),
+  senderAvatar: z.optional(z.string()),
+  senderMascot: z.optional(sessionMascotSchema),
+  text: z.string(),
+  createdAt: z.number(),
+})
+
+const channelAckResponseSchema = z.looseObject({
+  ok: z.optional(z.boolean()),
+  id: z.optional(z.string()),
+})
+
 export const CHANNEL_CONTRACTS = {
   list: defineApiContract({
     method: 'GET',
     path: '/api/channels',
     response: z.looseObject({
-        channels: z.array(z.record(z.string(), z.unknown())),
-      }),
+      channels: z.array(channelSummarySchema),
+    }),
   }),
 
   create: defineApiContract({
@@ -797,14 +1105,14 @@ export const CHANNEL_CONTRACTS = {
     body: z.object({
       name: z.optional(z.string()),
       topic: z.optional(z.string()),
-      kind: z.optional(channelKindSchema),
+      kind: z.optional(groupChannelKindSchema),
       accessMode: z.optional(channelAccessModeSchema),
       forumTags: z.optional(z.array(z.string())),
       memberAccountIds: z.optional(z.array(z.string())),
       agentIds: z.optional(z.array(z.string())),
       agentContextMode: z.optional(channelAgentContextModeSchema),
     }),
-    response: z.record(z.string(), z.unknown()),
+    response: channelDetailPayloadSchema,
   }),
 
   openOrCreateDm: defineApiContract({
@@ -813,7 +1121,7 @@ export const CHANNEL_CONTRACTS = {
     body: z.object({
       targetAccountId: z.string(),
     }),
-    response: z.record(z.string(), z.unknown()),
+    response: channelDetailPayloadSchema,
   }),
 
   detail: defineApiContract({
@@ -822,7 +1130,7 @@ export const CHANNEL_CONTRACTS = {
     query: z.object({
       limit: z.optional(queryInt(1)),
     }),
-    response: z.record(z.string(), z.unknown()),
+    response: channelDetailPayloadSchema,
   }),
 
   update: defineApiContract({
@@ -832,11 +1140,11 @@ export const CHANNEL_CONTRACTS = {
       name: z.optional(z.string()),
       topic: z.optional(z.string()),
       accessMode: z.optional(channelAccessModeSchema),
-      kind: z.optional(channelKindSchema),
+      kind: z.optional(groupChannelKindSchema),
       forumTags: z.optional(z.array(z.string())),
     }),
-    response: z.object({
-      channel: z.record(z.string(), z.unknown()),
+    response: z.looseObject({
+      channel: z.optional(channelSummarySchema),
     }),
   }),
 
@@ -844,14 +1152,14 @@ export const CHANNEL_CONTRACTS = {
     method: 'POST',
     path: '/api/channels/:id/auto-name',
     response: z.looseObject({
-        channel: z.optional(z.record(z.string(), z.unknown())),
-      }),
+      channel: z.optional(channelSummarySchema),
+    }),
   }),
 
   remove: defineApiContract({
     method: 'DELETE',
     path: '/api/channels/:id',
-    response: z.record(z.string(), z.unknown()),
+    response: channelAckResponseSchema,
   }),
 
   addMembers: defineApiContract({
@@ -864,11 +1172,11 @@ export const CHANNEL_CONTRACTS = {
       contextMode: z.optional(channelAgentContextModeSchema),
     }),
     response: z.looseObject({
-        members: z.optional(z.array(z.record(z.string(), z.unknown()))),
-        addedIds: z.optional(z.array(z.string())),
-        skippedExistingIds: z.optional(z.array(z.string())),
-        skippedForbiddenIds: z.optional(z.array(z.string())),
-      }),
+      members: z.optional(z.array(channelMemberViewSchema)),
+      addedIds: z.optional(z.array(z.string())),
+      skippedExistingIds: z.optional(z.array(z.string())),
+      skippedForbiddenIds: z.optional(z.array(z.string())),
+    }),
   }),
 
   updateAgentContextMode: defineApiContract({
@@ -878,16 +1186,16 @@ export const CHANNEL_CONTRACTS = {
       contextMode: channelAgentContextModeSchema,
     }),
     response: z.looseObject({
-        members: z.optional(z.array(z.record(z.string(), z.unknown()))),
-      }),
+      members: z.optional(z.array(channelMemberViewSchema)),
+    }),
   }),
 
   removeMember: defineApiContract({
     method: 'DELETE',
     path: '/api/channels/:id/members/:type/:memberId',
     response: z.looseObject({
-        members: z.optional(z.array(z.record(z.string(), z.unknown()))),
-      }),
+      members: z.optional(z.array(channelMemberViewSchema)),
+    }),
   }),
 
   syncToAgent: defineApiContract({
@@ -898,10 +1206,10 @@ export const CHANNEL_CONTRACTS = {
       messageId: z.optional(z.string()),
     }),
     response: z.looseObject({
-        ok: z.optional(z.boolean()),
-        agentId: z.optional(z.string()),
-        syncedText: z.optional(z.string()),
-      }),
+      ok: z.optional(z.boolean()),
+      agentId: z.optional(z.string()),
+      syncedText: z.optional(z.string()),
+    }),
   }),
 
   listMessages: defineApiContract({
@@ -913,9 +1221,9 @@ export const CHANNEL_CONTRACTS = {
       aroundMsgId: z.optional(z.string()),
     }),
     response: z.looseObject({
-        messages: z.array(z.record(z.string(), z.unknown())),
-        hasMore: z.boolean(),
-      }),
+      messages: z.array(channelMessageViewSchema),
+      hasMore: z.boolean(),
+    }),
   }),
 
   sendMessage: defineApiContract({
@@ -925,16 +1233,16 @@ export const CHANNEL_CONTRACTS = {
       text: z.optional(z.string()),
       replyToId: z.optional(z.string()),
       threadRootId: z.optional(z.string()),
-      mentions: z.optional(z.array(z.unknown())),
-      attachments: z.optional(z.array(z.unknown())),
+      mentions: z.optional(z.array(channelMentionInputSchema)),
+      attachments: z.optional(z.array(channelAttachmentInputSchema)),
       postTitle: z.optional(z.string()),
       postTags: z.optional(z.array(z.string())),
       postStatus: z.optional(forumPostStatusSchema),
     }),
     response: z.looseObject({
-        message: z.optional(z.record(z.string(), z.unknown())),
-        triggeredRunIds: z.optional(z.array(z.string())),
-      }),
+      message: z.optional(channelMessageViewSchema),
+      triggeredRunIds: z.optional(z.array(z.string())),
+    }),
   }),
 
   updateMessage: defineApiContract({
@@ -942,16 +1250,16 @@ export const CHANNEL_CONTRACTS = {
     path: '/api/channels/:id/messages/:msgId',
     body: z.record(z.string(), z.unknown()),
     response: z.looseObject({
-        message: z.optional(z.record(z.string(), z.unknown())),
-      }),
+      message: z.optional(channelMessageViewSchema),
+    }),
   }),
 
   deleteMessage: defineApiContract({
     method: 'DELETE',
     path: '/api/channels/:id/messages/:msgId',
     response: z.looseObject({
-        message: z.optional(z.record(z.string(), z.unknown())),
-      }),
+      message: z.optional(channelMessageViewSchema),
+    }),
   }),
 
   toggleReaction: defineApiContract({
@@ -961,47 +1269,50 @@ export const CHANNEL_CONTRACTS = {
       emoji: z.string(),
     }),
     response: z.looseObject({
-        reactions: z.optional(z.array(z.record(z.string(), z.unknown()))),
-      }),
+      channelId: z.optional(z.string()),
+      messageId: z.optional(z.string()),
+      reactions: z.optional(z.array(channelReactionSummarySchema)),
+    }),
   }),
 
   togglePin: defineApiContract({
     method: 'POST',
     path: '/api/channels/:id/messages/:msgId/pin',
     response: z.looseObject({
-        message: z.optional(z.record(z.string(), z.unknown())),
-      }),
+      message: z.optional(channelMessageViewSchema),
+    }),
   }),
 
   listPins: defineApiContract({
     method: 'GET',
     path: '/api/channels/:id/pins',
     response: z.looseObject({
-        messages: z.optional(z.array(z.record(z.string(), z.unknown()))),
-      }),
+      messages: z.optional(z.array(channelMessageViewSchema)),
+    }),
   }),
 
   toggleSave: defineApiContract({
     method: 'POST',
     path: '/api/channels/:id/messages/:msgId/save',
     response: z.looseObject({
-        saved: z.optional(z.boolean()),
-        messageId: z.optional(z.string()),
-      }),
+      ok: z.optional(z.boolean()),
+      saved: z.optional(z.boolean()),
+      messageId: z.optional(z.string()),
+    }),
   }),
 
   listSaved: defineApiContract({
     method: 'GET',
     path: '/api/channels/saved',
     response: z.looseObject({
-        items: z.optional(z.array(z.record(z.string(), z.unknown()))),
-      }),
+      items: z.optional(z.array(channelSavedMessageViewSchema)),
+    }),
   }),
 
   getThread: defineApiContract({
     method: 'GET',
     path: '/api/channels/:id/threads/:rootMsgId',
-    response: z.record(z.string(), z.unknown()),
+    response: channelThreadPayloadSchema,
   }),
 
   followThread: defineApiContract({
@@ -1011,12 +1322,12 @@ export const CHANNEL_CONTRACTS = {
       follow: z.boolean(),
     }),
     response: z.looseObject({
-        ok: z.optional(z.boolean()),
-        channelId: z.optional(z.string()),
-        rootId: z.optional(z.string()),
-        following: z.optional(z.boolean()),
-        channel: z.optional(z.record(z.string(), z.unknown())),
-      }),
+      ok: z.optional(z.boolean()),
+      channelId: z.optional(z.string()),
+      rootId: z.optional(z.string()),
+      following: z.optional(z.boolean()),
+      channel: z.optional(channelSummarySchema),
+    }),
   }),
 
   summarize: defineApiContract({
@@ -1026,10 +1337,10 @@ export const CHANNEL_CONTRACTS = {
       unreadOnly: z.optional(z.boolean()),
     }),
     response: z.looseObject({
-        summary: z.optional(z.string()),
-        messageCount: z.optional(z.number()),
-        scopeLabel: z.optional(z.string()),
-      }),
+      summary: z.optional(z.string()),
+      messageCount: z.optional(z.number()),
+      scopeLabel: z.optional(z.string()),
+    }),
   }),
 
   uploadAttachment: defineApiContract({
@@ -1040,8 +1351,8 @@ export const CHANNEL_CONTRACTS = {
     }),
     body: z.unknown(),
     response: z.looseObject({
-        attachment: z.optional(z.record(z.string(), z.unknown())),
-      }),
+      attachment: z.optional(channelAttachmentSchema),
+    }),
   }),
 
   markRead: defineApiContract({
@@ -1050,7 +1361,11 @@ export const CHANNEL_CONTRACTS = {
     body: z.object({
       seq: z.optional(z.int().check(z.minimum(0))),
     }),
-    response: z.record(z.string(), z.unknown()),
+    response: z.looseObject({
+      ok: z.optional(z.boolean()),
+      lastReadSeq: z.optional(z.number()),
+      channel: z.optional(channelSummarySchema),
+    }),
   }),
 
   updatePreferences: defineApiContract({
@@ -1062,42 +1377,48 @@ export const CHANNEL_CONTRACTS = {
       hidden: z.optional(z.boolean()),
     }),
     response: z.looseObject({
-        channel: z.optional(z.record(z.string(), z.unknown())),
-      }),
+      channel: z.optional(channelSummarySchema),
+    }),
   }),
 
   leave: defineApiContract({
     method: 'POST',
     path: '/api/channels/:id/leave',
-    response: z.record(z.string(), z.unknown()),
+    response: channelAckResponseSchema,
   }),
 
   typing: defineApiContract({
     method: 'POST',
     path: '/api/channels/:id/typing',
-    response: z.record(z.string(), z.unknown()),
+    response: z.looseObject({
+      ok: z.optional(z.boolean()),
+      throttled: z.optional(z.boolean()),
+    }),
   }),
 
   getRun: defineApiContract({
     method: 'GET',
     path: '/api/channels/:id/runs/:runId',
     response: z.looseObject({
-        run: z.optional(z.record(z.string(), z.unknown())),
-      }),
+      run: z.optional(channelRunDetailSchema),
+    }),
   }),
 
   cancelRun: defineApiContract({
     method: 'POST',
     path: '/api/channels/:id/runs/:runId/cancel',
-    response: z.record(z.string(), z.unknown()),
+    response: z.looseObject({
+      ok: z.optional(z.boolean()),
+      runId: z.optional(z.string()),
+    }),
   }),
 
   listWebhooks: defineApiContract({
     method: 'GET',
     path: '/api/channels/:id/webhooks',
     response: z.looseObject({
-        webhooks: z.optional(z.array(z.record(z.string(), z.unknown()))),
-      }),
+      webhooks: z.optional(z.array(channelWebhookViewSchema)),
+    }),
   }),
 
   createWebhook: defineApiContract({
@@ -1108,8 +1429,8 @@ export const CHANNEL_CONTRACTS = {
       autoTriggerAgentId: z.optional(z.string()),
     }),
     response: z.looseObject({
-        webhook: z.optional(z.record(z.string(), z.unknown())),
-      }),
+      webhook: z.optional(channelWebhookViewSchema),
+    }),
   }),
 
   updateWebhook: defineApiContract({
@@ -1121,31 +1442,31 @@ export const CHANNEL_CONTRACTS = {
       autoTriggerAgentId: z.optional(z.string()),
     }),
     response: z.looseObject({
-        webhook: z.optional(z.record(z.string(), z.unknown())),
-      }),
+      webhook: z.optional(channelWebhookViewSchema),
+    }),
   }),
 
   rotateWebhook: defineApiContract({
     method: 'POST',
     path: '/api/channels/:id/webhooks/:webhookId/rotate',
     response: z.looseObject({
-        webhook: z.optional(z.record(z.string(), z.unknown())),
-      }),
+      webhook: z.optional(channelWebhookViewSchema),
+    }),
   }),
 
   testWebhook: defineApiContract({
     method: 'POST',
     path: '/api/channels/:id/webhooks/:webhookId/test',
     response: z.looseObject({
-        message: z.optional(z.record(z.string(), z.unknown())),
-        triggeredRunIds: z.optional(z.array(z.string())),
-      }),
+      message: z.optional(channelMessageViewSchema),
+      triggeredRunIds: z.optional(z.array(z.string())),
+    }),
   }),
 
   deleteWebhook: defineApiContract({
     method: 'DELETE',
     path: '/api/channels/:id/webhooks/:webhookId',
-    response: z.record(z.string(), z.unknown()),
+    response: channelAckResponseSchema,
   }),
 
   search: defineApiContract({
@@ -1158,8 +1479,8 @@ export const CHANNEL_CONTRACTS = {
       limit: z.optional(queryInt(1)),
     }),
     response: z.looseObject({
-        hits: z.array(z.record(z.string(), z.unknown())),
-      }),
+      hits: z.array(channelSearchHitSchema),
+    }),
   }),
 } as const
 
@@ -1446,19 +1767,57 @@ export const SESSION_CONTRACTS = {
 // 5. Chat / Model Config Contracts
 // ---------------------------------------------------------------------------
 
+const chatProviderSchema = z.enum(['deepseek', 'openai', 'anthropic'])
+
+const chatProviderViewSchema = z.looseObject({
+  label: z.string(),
+  configured: z.boolean(),
+  hint: z.string(),
+  baseUrl: z.optional(z.string()),
+  group: z.optional(z.string()),
+  protocol: z.optional(z.string()),
+})
+
+const chatEndpointViewSchema = z.looseObject({
+  id: z.string(),
+  label: z.string(),
+  group: z.string(),
+  protocol: z.string(),
+  provider: chatProviderSchema,
+  baseUrl: z.string(),
+  defaultBaseUrl: z.string(),
+  configured: z.boolean(),
+  hint: z.string(),
+  placeholder: z.string(),
+  note: z.optional(z.string()),
+  builtin: z.boolean(),
+})
+
+const chatModelCatalogItemSchema = z.looseObject({
+  id: z.string(),
+  label: z.string(),
+  provider: chatProviderSchema,
+  endpointId: z.string(),
+  model: z.string(),
+  note: z.optional(z.string()),
+  builtin: z.optional(z.boolean()),
+  endpointConfigured: z.optional(z.boolean()),
+  capabilities: z.optional(z.record(z.string(), z.unknown())),
+})
+
 const chatPublicConfigResponseSchema = z.looseObject({
-    endpointId: z.optional(z.string()),
-    provider: z.optional(z.string()),
-    model: z.optional(z.string()),
-    configured: z.optional(z.boolean()),
-    hint: z.optional(z.string()),
-    baseUrl: z.optional(z.string()),
-    providers: z.optional(z.record(z.string(), z.unknown())),
-    endpoints: z.optional(z.array(z.unknown())),
-    modelCatalog: z.optional(z.array(z.unknown())),
-    acceptsApiKeys: z.optional(z.boolean()),
-    secretsLocalOnly: z.optional(z.boolean()),
-  })
+  endpointId: z.optional(z.string()),
+  provider: z.optional(chatProviderSchema),
+  model: z.optional(z.string()),
+  configured: z.optional(z.boolean()),
+  hint: z.optional(z.string()),
+  baseUrl: z.optional(z.string()),
+  providers: z.optional(z.record(z.string(), chatProviderViewSchema)),
+  endpoints: z.optional(z.array(chatEndpointViewSchema)),
+  modelCatalog: z.optional(z.array(chatModelCatalogItemSchema)),
+  acceptsApiKeys: z.optional(z.boolean()),
+  secretsLocalOnly: z.optional(z.boolean()),
+})
 
 export const CONFIG_CONTRACTS = {
   getChatConfig: defineApiContract({

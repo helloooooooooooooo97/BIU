@@ -7,8 +7,6 @@ import { writeEditorContent, readEditorContent } from '@biu/host-storage/editor-
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import {
-  asPerson,
-  asPersonList,
   isEmptySchemaValue,
   normalizeSchemaPack,
   normalizeSchemaValue,
@@ -21,7 +19,7 @@ import { parseTagFlatColumnKey } from '../query-logic.ts'
 import { TAGS_COLLECTION_PATH } from '../paths.ts'
 import { strategyForField } from '../shared/group-strategies.ts'
 import type { BannerGalleryItem, PageBanner } from '../page-banner.ts'
-import { RecordMetaStore, type RecordMetaSnapshot } from './record-meta-store.ts'
+import { RecordMetaStore, parseMetaRow, type RecordMetaSnapshot } from './record-meta-store.ts'
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
 
@@ -36,7 +34,6 @@ type TagRow = {
   id: string
   label: string
   fields_json: string
-  notes?: string
   created_at?: number
   updated_at?: number
 }
@@ -139,51 +136,6 @@ const BATCH_IN_CHUNK = 500
 type OverlayPrefetchFrame = {
   tags?: Map<string, SchemaFieldValue | null>
   meta?: Map<string, RecordMetaSnapshot | null>
-}
-
-function parseMetaRow(row: {
-  emoji: string | null
-  sort_order?: string | null
-  tags_json: string | null
-  created_by_json?: string | null
-  updated_by_json?: string | null
-  deleted_at?: number | null
-}): RecordMetaSnapshot {
-  let tags: string[] | null = null
-  if (row.tags_json != null) {
-    try {
-      const parsed = JSON.parse(row.tags_json) as unknown
-      tags = Array.isArray(parsed)
-        ? [...new Set(parsed.map((item) => String(item).trim()).filter(Boolean))]
-        : []
-    } catch {
-      tags = []
-    }
-  }
-  const parsePerson = (raw: string | null | undefined) => {
-    if (raw == null || raw === '') return null
-    try {
-      return asPerson(JSON.parse(raw))
-    } catch {
-      return asPerson(raw)
-    }
-  }
-  const parsePeople = (raw: string | null | undefined) => {
-    if (raw == null || raw === '') return []
-    try {
-      return asPersonList(JSON.parse(raw))
-    } catch {
-      return asPersonList(raw)
-    }
-  }
-  return {
-    emoji: row.emoji != null ? String(row.emoji) : null,
-    sortOrder: row.sort_order != null ? String(row.sort_order) : null,
-    tags,
-    createdBy: parsePerson(row.created_by_json),
-    updatedBy: parsePeople(row.updated_by_json),
-    deletedAt: Number(row.deleted_at) > 0 ? Number(row.deleted_at) : null,
-  }
 }
 
 /** 分面目录由 File System 用 SQLite 管：目录 + 跨表倒排，查询不扫全表。 */
@@ -602,103 +554,6 @@ export class TagStore {
     return true
   }
 
-  pruneRecordBags(tagId: string, keep: Set<string>) {
-    const want = String(tagId ?? '').trim()
-    if (!want) return
-    const db = this.ensure()
-    const rows = db
-      .prepare('SELECT collection, record_id, tag_json FROM tag_record_values WHERE instr(tag_json, ?) > 0')
-      .all(want) as Array<{
-      collection: string
-      record_id: string
-      tag_json: string
-    }>
-    if (!rows.length) return
-    const packs = this.list()
-    let anyChanged = false
-    db.exec('SAVEPOINT tag_prune_bags')
-    try {
-      for (const row of rows) {
-        let parsed: ReturnType<typeof normalizeSchemaValue>
-        try {
-          parsed = normalizeSchemaValue(JSON.parse(row.tag_json || '{}'))
-        } catch {
-          continue
-        }
-        const bag = parsed.values[want]
-        if (!bag) continue
-        let changed = false
-        const nextBag: Record<string, unknown> = {}
-        for (const [key, value] of Object.entries(bag)) {
-          if (!keep.has(key)) {
-            changed = true
-            continue
-          }
-          nextBag[key] = value
-        }
-        if (!changed) continue
-        anyChanged = true
-        const values = { ...parsed.values, [want]: nextBag }
-        this.writeRecordTagInternal(row.collection, row.record_id, { tags: parsed.tags, values }, row.record_id, packs, true)
-      }
-      db.exec('RELEASE SAVEPOINT tag_prune_bags')
-      if (anyChanged) this.invalidateStatsCache()
-    } catch (error) {
-      try {
-        db.exec('ROLLBACK TO SAVEPOINT tag_prune_bags')
-        db.exec('RELEASE SAVEPOINT tag_prune_bags')
-      } catch {
-        /* ignore */
-      }
-      throw error
-    }
-  }
-
-  purgePackField(tagId: string, fieldKey: string) {
-    const want = String(tagId ?? '').trim()
-    const key = String(fieldKey ?? '').trim()
-    if (!want || !key) return
-    const db = this.ensure()
-    const rows = db
-      .prepare('SELECT collection, record_id, tag_json FROM tag_record_values WHERE instr(tag_json, ?) > 0')
-      .all(want) as Array<{
-      collection: string
-      record_id: string
-      tag_json: string
-    }>
-    if (!rows.length) return
-    const packs = this.list()
-    let anyChanged = false
-    db.exec('SAVEPOINT tag_purge_field')
-    try {
-      for (const row of rows) {
-        let parsed: ReturnType<typeof normalizeSchemaValue>
-        try {
-          parsed = normalizeSchemaValue(JSON.parse(row.tag_json || '{}'))
-        } catch {
-          continue
-        }
-        const bag = parsed.values[want]
-        if (!bag || !Object.prototype.hasOwnProperty.call(bag, key)) continue
-        anyChanged = true
-        const nextBag = { ...bag }
-        delete nextBag[key]
-        const values = { ...parsed.values, [want]: nextBag }
-        this.writeRecordTagInternal(row.collection, row.record_id, { tags: parsed.tags, values }, row.record_id, packs, true)
-      }
-      db.exec('RELEASE SAVEPOINT tag_purge_field')
-      if (anyChanged) this.invalidateStatsCache()
-    } catch (error) {
-      try {
-        db.exec('ROLLBACK TO SAVEPOINT tag_purge_field')
-        db.exec('RELEASE SAVEPOINT tag_purge_field')
-      } catch {
-        /* ignore */
-      }
-      throw error
-    }
-  }
-
   /** 统计某个标签下各 select / multi-select 字段在历史记录中出现过的值，直接走 tag_attr_index 覆盖索引，零全表扫/JSON.parse。 */
   observedFieldOptions(tagId: string, limit = 20): Record<string, string[]> {
     const want = String(tagId ?? '').trim()
@@ -794,14 +649,7 @@ export class TagStore {
     if (this.basePath !== ':memory:' && wsId && isWorkspaceShardingEnabled()) {
       return this.shardDbs.getOrCreate(wsId, () => {
         const shardDb = openWorkspaceBiuForBase(this.basePath, wsId)
-        if (!this.initializedDbs.has(shardDb)) {
-          this.ensureCreatedAtColumn(shardDb)
-          this.ensureGroupIndexTables(shardDb)
-          this.metaStore.ensureTables(shardDb)
-          this.removeCollectedRowIndexes(shardDb)
-          this.initializedDbs.add(shardDb)
-        }
-        return shardDb
+        return this.initTagDb(shardDb)
       })
     }
     if (!this.db) this.open(':memory:')

@@ -4,7 +4,7 @@ import { act, cleanup, render } from '@testing-library/react'
 import { Editor } from '@tiptap/core'
 import * as Y from 'yjs'
 import type { EditorDoc, EditorNode } from '@biu/type-file-system/editor-doc'
-import { applyBlockMutationToYDoc, editorDocToYDoc } from '@biu/host-storage/yjs-doc-codec'
+import { editorDocToYDoc, reconcileEditorDocIntoYDoc } from '@biu/host-storage/yjs-doc-codec'
 import { assertEditorInvariants } from './invariant-checker.ts'
 import { recordEditorExtensions } from './kit.ts'
 import {
@@ -414,7 +414,7 @@ test('2000-block single-truth Yjs Collaboration cold hydration, keystroke & Agen
         ],
       }
     })
-    const mutation = applyBlockMutationToYDoc(serverYDoc, { type: 'doc', content: nextContent }, 'agent')
+    const mutation = reconcileEditorDocIntoYDoc(serverYDoc, { type: 'doc', content: nextContent }, 'agent')
     assert.equal(mutation.changed, true, 'Agent mutation must emit a Yjs delta')
     assert.ok(mutation.update && mutation.update.byteLength > 0, 'Agent delta update must be non-empty')
 

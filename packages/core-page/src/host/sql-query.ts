@@ -303,17 +303,6 @@ function tokenizeSearchQuery(raw: string): string[] {
     .filter((t) => t.length > 0 && /[\p{L}\p{N}]/u.test(t))
 }
 
-/**
- * 将搜索词转成安全的 FTS5 `trigram` 查询表达式（支持中英文 / CJK 任意子串）。
- * FTS5 trigram 要求每个词项长度 >= 3；含更短词项时返回 null（调用方可拆分或回退 LIKE）。
- */
-export function buildFtsMatchQuery(raw: string): string | null {
-  const tokens = tokenizeSearchQuery(raw)
-  if (!tokens.length) return null
-  if (tokens.some((t) => [...t].length < 3)) return null
-  return tokens.map((t) => `"${t}"`).join(' ')
-}
-
 function buildLegacyUnicode61MatchQuery(raw: string): string | null {
   if (CJK_RE.test(raw)) return null
   const tokens = tokenizeSearchQuery(raw)

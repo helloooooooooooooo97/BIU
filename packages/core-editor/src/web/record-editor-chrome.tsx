@@ -4,6 +4,11 @@ import { HeadlessPopover } from '@biu/biu-ui/headless-popover'
 import { BubbleMenu } from '@tiptap/react/menus'
 import type { Editor } from '@tiptap/core'
 import { NodeSelection } from '@tiptap/pm/state'
+import {
+  isEditorContentPayload,
+  isEditorDoc,
+  unwrapEditorContentBody,
+} from '@biu/type-file-system/editor-doc'
 import type { FsContentProps } from '@biu/type-file-system/ui'
 import { useT } from '@biu/public-i18n/react'
 import { PageTableBar } from './editor-table-bar.tsx'
@@ -19,14 +24,7 @@ import {
 
 const PageHostView = lazy(() => import('./page-host-view.tsx').then((m) => ({ default: m.PageHostView })))
 
-export function asMarkdown(value: unknown) {
-  if (value == null) return ''
-  if (typeof value === 'string') return value
-  if (typeof value === 'object' && !Array.isArray(value) && typeof (value as { body?: unknown }).body === 'string') {
-    return String((value as { body: string }).body)
-  }
-  return String(value)
-}
+export { unwrapEditorContentBody as asMarkdown }
 
 export function recordTitle(record: { title?: unknown; name?: unknown; id?: unknown }) {
   return String(record.title ?? record.name ?? '').trim()
@@ -51,8 +49,8 @@ function ColorMenus({
   onOpen,
 }: {
   editor: Editor
-  open: 'text' | 'mark' | null
-  onOpen: (next: 'text' | 'mark' | null) => void
+  open: boolean
+  onOpen: (next: boolean) => void
 }) {
   const t = useT(EDITOR_I18N_NS)
   const color = String(editor.getAttributes('textStyle').color ?? '')
@@ -61,13 +59,13 @@ function ColorMenus({
   const applyColor = (next: LastEditorColor | null) => {
     if (!next) {
       editor.chain().focus().unsetColor().unsetHighlight().run()
-      onOpen(null)
+      onOpen(false)
       return
     }
     writeLastEditorColor(next)
     if (next.kind === 'text') editor.chain().focus().setColor(next.value).run()
     else editor.chain().focus().setHighlight({ color: next.value }).run()
-    onOpen(null)
+    onOpen(false)
   }
 
   const last = readLastEditorColor()
@@ -105,7 +103,7 @@ function ColorMenus({
           onMouseDown={holdSelection}
           onClick={() => {
             editor.chain().focus().unsetColor().run()
-            onOpen(null)
+            onOpen(false)
           }}
         />
         {INK_TONES.map((tone) => {
@@ -140,7 +138,7 @@ function ColorMenus({
           onMouseDown={holdSelection}
           onClick={() => {
             editor.chain().focus().unsetHighlight().run()
-            onOpen(null)
+            onOpen(false)
           }}
         />
         {WASH_TONES.map((tone) => {
@@ -165,31 +163,29 @@ function ColorMenus({
   )
 
   return (
-    <>
-      <HeadlessPopover
-        open={open === 'text'}
-        onOpenChange={(next) => onOpen(next ? 'text' : null)}
-        side="bottom"
-        align="start"
-        trigger={
-          <button
-            type="button"
-            className={color || open === 'text' ? 'is-on' : undefined}
-            title={t('color.textColorBtn')}
-            aria-label={t('color.textColorBtn')}
-            aria-haspopup="menu"
-            aria-expanded={open === 'text'}
-            onMouseDown={holdSelection}
-          >
-            <span className="page-bubble-letter" style={{ color: color || undefined }}>
-              A
-            </span>
-          </button>
-        }
-      >
-        {flyout()}
-      </HeadlessPopover>
-    </>
+    <HeadlessPopover
+      open={open}
+      onOpenChange={onOpen}
+      side="bottom"
+      align="start"
+      trigger={
+        <button
+          type="button"
+          className={color || open ? 'is-on' : undefined}
+          title={t('color.textColorBtn')}
+          aria-label={t('color.textColorBtn')}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          onMouseDown={holdSelection}
+        >
+          <span className="page-bubble-letter" style={{ color: color || undefined }}>
+            A
+          </span>
+        </button>
+      }
+    >
+      {flyout()}
+    </HeadlessPopover>
   )
 }
 
@@ -217,7 +213,7 @@ export function Bubble({
   hidden?: boolean
 }) {
   const t = useT(EDITOR_I18N_NS)
-  const [colorOpen, setColorOpen] = useState<'text' | 'mark' | null>(null)
+  const [colorOpen, setColorOpen] = useState(false)
   const inTable = editor.isActive('table')
   const btn = (label: string, on: boolean, run: () => void) => (
     <button
@@ -237,7 +233,7 @@ export function Bubble({
       editor={editor}
       className={hidden ? 'page-bubble is-hidden' : 'page-bubble'}
       aria-label={t('bubble.textStyleAria')}
-      shouldShow={({ editor: current, from, to }) => !hidden && pageTextBubbleOpen(current, from, to, Boolean(colorOpen))}
+      shouldShow={({ editor: current, from, to }) => !hidden && pageTextBubbleOpen(current, from, to, colorOpen)}
     >
       {btn('B', editor.isActive('bold'), () => editor.chain().focus().toggleBold().run())}
       {btn('I', editor.isActive('italic'), () => editor.chain().focus().toggleItalic().run())}
@@ -324,11 +320,13 @@ export function RecordEditorFailed({ onRetry }: { onRetry?: () => void }) {
 export function PageHostShell({
   record,
   value,
+  doc,
   writable,
   path,
   viewId,
   schema,
 }: FsContentProps & { viewId: string }) {
+  const resolvedDoc = isEditorDoc(doc) ? doc : isEditorContentPayload(value) ? value.doc : null
   return (
     <div
       className="page-editor is-host"
@@ -341,7 +339,8 @@ export function PageHostShell({
         <PageHostView
           record={record}
           viewId={viewId}
-          markdown={asMarkdown(value)}
+          markdown={unwrapEditorContentBody(value)}
+          doc={resolvedDoc}
           schema={schema}
           writable={writable !== false}
           collectionPath={collectionOf(path)}

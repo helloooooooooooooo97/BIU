@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { unwrapSqliteHandle } from '@biu/host-storage/sqlite'
 
 type SqliteDb = import('node:sqlite').DatabaseSync
 
@@ -33,10 +34,52 @@ function resolveSqliteLockKey(db: SqliteDb): string | object {
 }
 
 function isRawSqliteTransaction(db: SqliteDb): boolean {
+  const raw = unwrapSqliteHandle(db)
   try {
-    return Boolean((db as unknown as { isTransaction?: boolean }).isTransaction)
+    return Boolean((raw as unknown as { isTransaction?: boolean }).isTransaction)
   } catch {
     return false
+  }
+}
+
+export function runInSqliteSyncTx<T>(db: SqliteDb, run: () => T): T {
+  const runNested = () => {
+    const sp = nextSqliteSavepointName('biu_sync_sp')
+    db.exec(`SAVEPOINT ${sp}`)
+    try {
+      const res = run()
+      db.exec(`RELEASE SAVEPOINT ${sp}`)
+      return res
+    } catch (error) {
+      try {
+        db.exec(`ROLLBACK TO SAVEPOINT ${sp}`)
+        db.exec(`RELEASE SAVEPOINT ${sp}`)
+      } catch {
+        /* ignore */
+      }
+      throw error
+    }
+  }
+  if (isRawSqliteTransaction(db)) {
+    return runNested()
+  }
+  try {
+    db.exec('BEGIN IMMEDIATE')
+  } catch (error) {
+    if (!/within a transaction/i.test(String(error))) throw error
+    return runNested()
+  }
+  try {
+    const res = run()
+    db.exec('COMMIT')
+    return res
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK')
+    } catch {
+      /* ignore */
+    }
+    throw error
   }
 }
 

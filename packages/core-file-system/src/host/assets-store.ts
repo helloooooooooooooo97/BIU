@@ -21,13 +21,13 @@ import { collectAssetNames, isAssetFileName } from '../asset-refs.ts'
 export { collectAssetNames, isAssetFileName, assetNamesFromMarkdown, assetNamesFromHtml } from '../asset-refs.ts'
 export { isHashedAssetName, AssetConflictError, parseIfMatch } from '@biu/host-storage/cas'
 
-export const FILE_SYSTEM_ASSET_PREFIX = '/api/db/file/'
+const FILE_SYSTEM_ASSET_PREFIX = '/api/db/file/'
 
 export function assetHref(name: string) {
   return `${FILE_SYSTEM_ASSET_PREFIX}${encodeURIComponent(name)}`
 }
 
-export function assetDownloadName(stored: string, suggested?: string | null) {
+function assetDownloadName(stored: string, suggested?: string | null) {
   const file = String(suggested ?? '')
     .replace(/^.*[/\\]/, '')
     .replace(/[\r\n"]/g, '')

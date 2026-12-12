@@ -25,8 +25,6 @@ import {
 import { getRecordViewCatalog, patchRecordViewCatalog, subscribeRecordViewCatalog } from './record-view-catalog.ts'
 import { createRecordSandboxView, writeRecordViewCatalog } from './record-sandboxes.ts'
 
-export const VIEW_CATALOG_HOSTS_KEY = '__biuViewCatalogHosts'
-
 export const VIEW_CATALOG_KEYS = ['views', 'propViews', 'layouts'] as const
 export type ViewCatalogFieldKey = (typeof VIEW_CATALOG_KEYS)[number]
 
@@ -38,18 +36,6 @@ export type ViewCatalogOption = {
   icon?: ViewCatalogIcon
   Icon?: ComponentType<{ className?: string }>
   builtin?: boolean
-}
-
-export type ViewCatalogHost = {
-  options: (record: DbRecord, fieldKey: ViewCatalogFieldKey) => ViewCatalogOption[]
-  /** 必须返回一个有效视图 id，调用方不再兜底。 */
-  selectedId: (record: DbRecord, fieldKey: ViewCatalogFieldKey) => string
-  select: (record: DbRecord, fieldKey: ViewCatalogFieldKey, id: string) => void
-  copy?: (record: DbRecord, fieldKey: ViewCatalogFieldKey, id: string) => void | Promise<unknown>
-  remove?: (record: DbRecord, fieldKey: ViewCatalogFieldKey, id: string) => void | Promise<unknown>
-  create?: (record: DbRecord, fieldKey: ViewCatalogFieldKey) => void | Promise<unknown>
-  rename?: (record: DbRecord, fieldKey: ViewCatalogFieldKey, id: string, name: string) => void | Promise<unknown>
-  subscribe?: (fn: () => void) => () => void
 }
 
 const BUILTIN_CONTENT_KEY_BY_ID: Record<string, string> = {
@@ -78,33 +64,8 @@ function collectionOf(path: string) {
   return splitResourcePath(normalized)?.collection ?? normalized
 }
 
-const hosts = new Map<string, ViewCatalogHost>()
-
-function windowHosts(): Record<string, ViewCatalogHost> {
-  if (typeof window === 'undefined') return {}
-  const bag = (window as unknown as Record<string, unknown>)[VIEW_CATALOG_HOSTS_KEY]
-  if (!bag || typeof bag !== 'object') return {}
-  return bag as Record<string, ViewCatalogHost>
-}
-
 export function isViewCatalogField(key: string): key is ViewCatalogFieldKey {
   return key === 'views' || key === 'propViews' || key === 'layouts'
-}
-
-export function registerViewCatalogHost(path: string, host: ViewCatalogHost) {
-  const key = normalizeCollectionPath(path)
-  hosts.set(key, host)
-  if (typeof window !== 'undefined') {
-    const bag = { ...windowHosts(), [key]: host }
-    ;(window as unknown as Record<string, unknown>)[VIEW_CATALOG_HOSTS_KEY] = bag
-  }
-  return () => {
-    if (hosts.get(key) === host) hosts.delete(key)
-    if (typeof window === 'undefined') return
-    const bag = { ...windowHosts() }
-    if (bag[key] === host) delete bag[key]
-    ;(window as unknown as Record<string, unknown>)[VIEW_CATALOG_HOSTS_KEY] = bag
-  }
 }
 
 function named(items: Array<Partial<ViewCatalogOption> & { id: string; name: string }>): ViewCatalogOption[] {
@@ -335,36 +296,14 @@ function defaultSubscribe(fn: () => void) {
   }
 }
 
-const defaultHosts = new Map<string, ViewCatalogHost>()
-
-function bindHost(collectionPath: string): ViewCatalogHost {
-  const path = collectionOf(collectionPath)
-  const registered = hosts.get(path) ?? windowHosts()[path]
-  if (registered) return registered
-  const cached = defaultHosts.get(path)
-  if (cached) return cached
-  const host: ViewCatalogHost = {
-    options: (record, fieldKey) => defaultOptions(path, record, fieldKey),
-    selectedId: (record, fieldKey) => defaultSelected(path, record, fieldKey),
-    select: (record, fieldKey, id) => defaultSelect(path, record, fieldKey, id),
-    copy: (record, fieldKey, id) => defaultCopy(path, record, fieldKey, id),
-    remove: (record, fieldKey, id) => defaultRemove(path, record, fieldKey, id),
-    create: (record, fieldKey) => defaultCreate(path, record, fieldKey),
-    rename: (record, fieldKey, id, name) => defaultRename(path, record, fieldKey, id, name),
-    subscribe: defaultSubscribe,
-  }
-  defaultHosts.set(path, host)
-  return host
-}
-
 export function listViewCatalogOptions(collectionPath: string, record: DbRecord, fieldKey: string): ViewCatalogOption[] {
   if (!isViewCatalogField(fieldKey)) return []
-  return named(bindHost(collectionPath).options(record, fieldKey) ?? [])
+  return named(defaultOptions(collectionPath, record, fieldKey))
 }
 
 export function selectedViewCatalogId(collectionPath: string, record: DbRecord, fieldKey: string) {
   if (!isViewCatalogField(fieldKey)) return ''
-  return String(bindHost(collectionPath).selectedId(record, fieldKey) ?? '').trim()
+  return String(defaultSelected(collectionPath, record, fieldKey) ?? '').trim()
 }
 
 export function selectedViewCatalogOption(collectionPath: string, record: DbRecord, fieldKey: string) {
@@ -379,7 +318,7 @@ export function selectedViewCatalogOption(collectionPath: string, record: DbReco
 
 export function selectViewCatalog(collectionPath: string, record: DbRecord, fieldKey: string, viewId: string) {
   if (!isViewCatalogField(fieldKey)) return
-  bindHost(collectionPath).select(record, fieldKey, viewId)
+  defaultSelect(collectionPath, record, fieldKey, viewId)
 }
 
 const CONTENT_BUILTIN_IDS = new Set(['doc', 'outline', 'source', 'hidden', 'chat'])
@@ -400,29 +339,29 @@ export function copyViewCatalog(collectionPath: string, record: DbRecord, fieldK
     const option = listViewCatalogOptions(collectionPath, record, fieldKey).find((item) => item.id === viewId)
     if (!option || !canCopyViewCatalogItem(fieldKey, option)) return
   }
-  void bindHost(collectionPath).copy?.(record, fieldKey, viewId)
+  void defaultCopy(collectionPath, record, fieldKey, viewId)
 }
 
 export function deleteViewCatalog(collectionPath: string, record: DbRecord, fieldKey: string, viewId: string) {
   if (!isViewCatalogField(fieldKey)) return
-  void bindHost(collectionPath).remove?.(record, fieldKey, viewId)
+  void defaultRemove(collectionPath, record, fieldKey, viewId)
 }
 
 export function createViewCatalog(collectionPath: string, record: DbRecord, fieldKey: string) {
   if (!isViewCatalogField(fieldKey)) return
-  return bindHost(collectionPath).create?.(record, fieldKey)
+  return defaultCreate(collectionPath, record, fieldKey)
 }
 
 export function renameViewCatalog(collectionPath: string, record: DbRecord, fieldKey: string, viewId: string, name: string) {
   if (!isViewCatalogField(fieldKey)) return
-  return bindHost(collectionPath).rename?.(record, fieldKey, viewId, name)
+  return defaultRename(collectionPath, record, fieldKey, viewId, name)
 }
 
-export function subscribeViewCatalog(collectionPath: string, fn: () => void) {
+export function subscribeViewCatalog(_collectionPath: string, fn: () => void) {
   const offUi = getDatabaseUi()?.subscribe(fn)
-  const offHost = bindHost(collectionPath).subscribe?.(fn)
+  const offHost = defaultSubscribe(fn)
   return () => {
-    offHost?.()
+    offHost()
     offUi?.()
   }
 }

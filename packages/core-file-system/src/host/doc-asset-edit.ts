@@ -96,7 +96,7 @@ export type DocAssetEditHost = {
   broadcast?: (type: string, payload: unknown) => void
 }
 
-export async function readLocalWriteFile(raw: string) {
+async function readLocalWriteFile(raw: string) {
   const file = isAbsolute(raw) ? raw : resolve(process.cwd(), raw)
   try {
     return await readFile(file)
@@ -110,7 +110,7 @@ export async function readLocalWriteFile(raw: string) {
  * 两者都可出现在参数里；给了 from 就用文件内容。write 只用 value；
  * insert / str_replace / find_replace / replace_lines 只用 new_str。
  */
-export async function resolveIncomingText(command: ContentCommand, args: Record<string, unknown>): Promise<string> {
+async function resolveIncomingText(command: ContentCommand, args: Record<string, unknown>): Promise<string> {
   const rawFrom = String(args.from ?? '').trim()
   if (rawFrom) {
     const bytes = await readLocalWriteFile(rawFrom)
@@ -493,7 +493,7 @@ function reconcileNodeList(
  * `blockId`s, inline marks, table cell attrs, and `editorBlock` data) and recursively preserving
  * `blockId`s & untouched siblings inside edited containers (`columns`, `table`, `slide`, lists, etc.).
  */
-export function reconcileMarkdownIntoEditorDoc(currentDoc: EditorDoc, nextText: string): EditorDoc {
+function reconcileMarkdownIntoEditorDoc(currentDoc: EditorDoc, nextText: string): EditorDoc {
   const baseDoc = normalizeEditorDoc(currentDoc).doc
   const parsedNext = parseMarkdownBlocks(nextText).doc
   const reservedOldIds = new Set<string>()
@@ -509,7 +509,7 @@ export function reconcileMarkdownIntoEditorDoc(currentDoc: EditorDoc, nextText: 
   return normalizeEditorDoc({ type: 'doc', content: reconciledContent }).doc
 }
 
-export function resolveFindReplace(text: string, args: Record<string, unknown>) {
+function resolveFindReplace(text: string, args: Record<string, unknown>) {
   return findReplaceText(text, args.old_str, args.new_str, {
     regex: args.regex,
     all: args.all,
@@ -517,7 +517,7 @@ export function resolveFindReplace(text: string, args: Record<string, unknown>) 
   })
 }
 
-export async function resolveMentionTitles(
+async function resolveMentionTitles(
   host: Pick<DocAssetEditHost, 'collection'>,
   markdown: string,
 ): Promise<Record<string, string>> {

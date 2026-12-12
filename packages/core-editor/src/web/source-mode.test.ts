@@ -1,19 +1,8 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import * as sourceMode from './source-mode.ts'
-import { isPageBuiltinMode, isPageCustomView, pageOutlineFolded, togglePageOutlineFold } from './source-mode.ts'
+import { pageOutlineFolded, togglePageOutlineFold } from './source-mode.ts'
 import { getRecordViewCatalog, patchRecordViewCatalog } from '@biu/core-file-system/record-view-catalog'
-
-test('builtin content ids are shared, sandbox ids are not', () => {
-  assert.equal(isPageBuiltinMode('doc'), true)
-  assert.equal(isPageBuiltinMode('outline'), true)
-  assert.equal(isPageBuiltinMode('source'), true)
-  assert.equal(isPageBuiltinMode('hidden'), true)
-  assert.equal(isPageBuiltinMode('table'), false)
-  assert.equal(isPageCustomView('site1'), true)
-  assert.equal(isPageCustomView('outline'), false)
-  assert.equal(isPageCustomView('hidden'), false)
-})
 
 test('content view lives on the record catalog for any collection', () => {
   patchRecordViewCatalog('/tags', 'need', { contentViewId: 'outline' })

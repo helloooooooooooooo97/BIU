@@ -350,7 +350,6 @@ export const enUS = {
   'slash.importFile.hint': 'Import Markdown / plain text, or upload an HTML attachment block',
 
   // Empty page import bar
-  'emptyImport.caption': 'Import or drop a file',
   'emptyImport.groupAria': 'Empty page quick start',
   'emptyImport.importing': 'Importing…',
   'emptyImport.ai.label': 'Ask AI to write',
@@ -367,7 +366,6 @@ export const enUS = {
   'emptyImport.blocksSection': 'Blocks',
   'emptyImport.block.table': 'Table',
   'emptyImport.block.columns': 'Columns',
-  'emptyImport.block.slide': 'Slide',
   'emptyImport.block.sandbox': 'Sandbox',
   'emptyImport.block.html': 'Static HTML',
   'emptyImport.block.htmlframe': 'Dynamic HTML',
@@ -393,6 +391,7 @@ export const enUS = {
   'columns.resizeHint': 'Drag to resize, double-click to equalize',
 
   // Slide
+  'collab.collaboratorFallback': 'Collaborator',
   'slide.defaultTitle': 'Slide',
   'slide.layoutTitle': 'Title',
   'slide.layoutSplit': 'Split',

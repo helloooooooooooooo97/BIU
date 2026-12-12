@@ -57,8 +57,8 @@ function parseHostRecordPath(raw: string): { collection: string; pageId: string 
 }
 
 export function resolveHandleBlockPick(editor: Editor, target: HandleBlock): PickRef | null {
-  if (target.node.type.name !== 'pageBlock') return null
-  const blockId = String(target.node.attrs?.id ?? '').trim()
+  if (target.node.type.name !== 'editorBlock') return null
+  const blockId = String(target.node.attrs?.id || target.node.attrs?.blockId || '').trim()
   if (!blockId) return null
   const editorPath = pageResourcePath(editor)
   const hostEl = editor.view.dom.closest('[data-biu-path]')

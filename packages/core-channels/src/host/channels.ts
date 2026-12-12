@@ -51,7 +51,6 @@ import {
   normalizeAgentContextMode,
   resolveMentionedAgents,
   safeJsonParse,
-  type AgentQueueState,
   type ChannelConfigJson,
   type ChannelLlmResolver,
   type ChannelProfile,
@@ -109,7 +108,6 @@ export class ChannelService {
   private readonly messages: ChannelMessagesRepo
   private readonly webhooks: ChannelWebhooksRepo
   private readonly runner: ChannelAgentRunner
-  private readonly queues: Map<string, AgentQueueState>
   private readonly autoNamedAttempted = new Set<string>()
   private readonly defaultChannelSynced = new WeakMap<DatabaseSync, Map<string, WorkspaceDefaultSyncState>>()
   private readonly pendingMemberReads = new Map<string, PendingMemberReadBatch>()
@@ -140,13 +138,13 @@ export class ChannelService {
       updateApprovalMessageStatus: (channelId, approvalId, status, targetAccountId) =>
         this.messages.updateApprovalMessageStatus(channelId, approvalId, status, targetAccountId),
     })
-    this.queues = this.runner.queues
     this.webhooks = new ChannelWebhooksRepo(this.dbHandle, this.access, {
       insertMessage: (input) => this.messages.insertMessage(input),
       enqueueAgentRun: (runOpts) => this.runner.enqueueAgentRun(runOpts),
     })
 
-    this.runner.wireApprovals()
+    const offApprovals = this.runner.wireApprovals()
+    if (offApprovals) this.disposeCallbacks.push(offApprovals)
     this.wireDatabaseChanges()
     this.wireTenantRevoked()
     this.wireObservability()
@@ -194,7 +192,7 @@ export class ChannelService {
       attachedObs = undefined
     })
     if (typeof this.ctx.inject === 'function') {
-      this.ctx.inject(['observability'], (obsCtx) => {
+      const injected = this.ctx.inject(['observability'], (obsCtx) => {
         const obs = getObservabilityPort(obsCtx)
         bindObs(obs)
         return () => {
@@ -204,7 +202,13 @@ export class ChannelService {
             attachedObs = undefined
           }
         }
-      })
+      }) as { dispose?: () => unknown } | (() => unknown) | undefined
+      if (injected) {
+        this.disposeCallbacks.push(() => {
+          if (typeof injected === 'function') injected()
+          else if (typeof injected.dispose === 'function') injected.dispose()
+        })
+      }
     }
   }
 
@@ -231,18 +235,6 @@ export class ChannelService {
 
   private db(): DatabaseSync {
     return this.dbHandle.db()
-  }
-
-  private broadcastChannelSummaryPerViewer(ch: ChannelRow, accountIds?: string[]) {
-    this.summaries.broadcastChannelSummaryPerViewer(ch, accountIds)
-  }
-
-  private broadcastChannelMembersPerViewer(ch: ChannelRow, accountIds?: string[]) {
-    this.members.broadcastChannelMembersPerViewer(ch, accountIds)
-  }
-
-  private broadcastActivities(channelId: string, workspaceId: string) {
-    this.runner.broadcastActivities(channelId, workspaceId)
   }
 
   private wireDatabaseChanges() {
@@ -320,32 +312,20 @@ export class ChannelService {
 
   // --- Uploads & Attachments ---
 
-  async saveUploadAsync(channelId: string, input: { name: string; mime?: string; data: Uint8Array }): Promise<ChannelAttachment> {
+  async saveUpload(channelId: string, input: { name: string; mime?: string; data: Uint8Array }): Promise<ChannelAttachment> {
     const { accountId } = this.access.currentActorIds()
     this.access.requireChannelRow(channelId, accountId)
-    return this.attachments.saveUploadAsync(channelId, input)
-  }
-
-  async uploadFilePathAsync(channelId: string, fileId: string): Promise<string | null> {
-    return this.attachments.uploadFilePathAsync(channelId, fileId)
+    return this.attachments.saveUpload(channelId, input)
   }
 
   async uploadFilePath(channelId: string, fileId: string): Promise<string | null> {
-    return this.attachments.uploadFilePathAsync(channelId, fileId)
-  }
-
-  async readUploadAsync(channelId: string, fileId: string): Promise<{ name: string; mime: string; data: Uint8Array } | null> {
-    const { accountId } = this.access.currentActorIds()
-    this.access.requireChannelRow(channelId, accountId)
-    return this.attachments.readUploadRaw(channelId, fileId)
-  }
-
-  async saveUpload(channelId: string, input: { name: string; mime?: string; data: Uint8Array }): Promise<ChannelAttachment> {
-    return this.saveUploadAsync(channelId, input)
+    return this.attachments.uploadFilePath(channelId, fileId)
   }
 
   async readUpload(channelId: string, fileId: string): Promise<{ name: string; mime: string; data: Uint8Array } | null> {
-    return this.readUploadAsync(channelId, fileId)
+    const { accountId } = this.access.currentActorIds()
+    this.access.requireChannelRow(channelId, accountId)
+    return this.attachments.readUpload(channelId, fileId)
   }
 
   // --- Channel Lifecycle & Preferences ---

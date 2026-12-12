@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useState, type MouseEvent, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type RefObject } from 'react'
 import type { Editor } from '@tiptap/core'
 import { getPick, pickIdFromText, pickPreview, withPickLocus } from '@biu/core-pick/web'
 import { captureCommentAnchor, resolveCommentAnchor } from './comment-anchor.ts'
@@ -137,6 +137,22 @@ export function useRecordEditorComments({
   const [commentAnchorTops, setCommentAnchorTops] = useState<Map<string, number>>(() => new Map())
   const [draftCommentTop, setDraftCommentTop] = useState<number | null>(null)
   const [inlineComment, setInlineComment] = useState<InlineCommentPopoverTarget | null>(null)
+  const [docRevision, setDocRevision] = useState(0)
+  const hasCommentTargetsRef = useRef(false)
+  hasCommentTargetsRef.current = comments.threads.length > 0 || Boolean(commentsUi.draftAnchor)
+
+  useEffect(() => {
+    if (!editor || editor.isDestroyed || source) return
+    const onUpdate = () => {
+      if (hasCommentTargetsRef.current) {
+        setDocRevision((rev) => rev + 1)
+      }
+    }
+    editor.on('update', onUpdate)
+    return () => {
+      editor.off('update', onUpdate)
+    }
+  }, [editor, source])
 
   useEffect(() => {
     if (!comments.loaded) return
@@ -155,7 +171,7 @@ export function useRecordEditorComments({
       anchor: t.root.anchor,
     }))
     setEditorComments(editor, payload, commentsUi.activeId)
-  }, [editor, source, comments.threads, commentsUi.activeId, value])
+  }, [editor, source, comments.threads, commentsUi.activeId, value, doc])
 
   useEffect(() => {
     if (!editor || editor.isDestroyed || source) return
@@ -204,7 +220,7 @@ export function useRecordEditorComments({
       detachedCommentIds: detached,
       orderedCommentThreads: sortCommentThreadsByPosition(comments.threads, commentPositions),
     }
-  }, [editor, source, comments.threads, value, doc])
+  }, [editor, source, comments.threads, value, doc, docRevision])
 
   const hasVisibleComments = Boolean(
     commentsUi.draftAnchor ||
@@ -303,14 +319,16 @@ export function useRecordEditorComments({
     docEl.addEventListener('contentvisibilityautostatechange', scheduleMeasure, true)
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleMeasure) : null
     if (ro && hostRef.current) ro.observe(hostRef.current)
+    editor.on('update', scheduleMeasure)
     window.addEventListener('resize', scheduleMeasure)
     return () => {
       if (rafId != null) cancelAnimationFrame(rafId)
+      editor.off('update', scheduleMeasure)
       docEl.removeEventListener('contentvisibilityautostatechange', scheduleMeasure, true)
       ro?.disconnect()
       window.removeEventListener('resize', scheduleMeasure)
     }
-  }, [commentsOpen, commentsUi.filter, editor, source, comments.threads, commentsUi.draftAnchor, value, hostRef])
+  }, [commentsOpen, commentsUi.filter, editor, source, comments.threads, commentsUi.draftAnchor, value, doc, hostRef])
 
   const startCommentFromSelection = () => {
     if (source || !editor || editor.isDestroyed || !path) return

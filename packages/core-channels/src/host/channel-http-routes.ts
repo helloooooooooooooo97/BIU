@@ -282,7 +282,7 @@ export function registerChannelHttpRoutes(ctx: Context, service: ChannelService)
       const name = String(route.query?.get('name') ?? '').trim() || 'attachment.bin'
       const mime = String(route.req?.headers?.['content-type'] ?? '')
       const data = await route.bytes()
-      const attachment = await service.saveUploadAsync(route.params.id, { name, mime, data })
+      const attachment = await service.saveUpload(route.params.id, { name, mime, data })
       route.send(200, { attachment })
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error)
@@ -293,7 +293,7 @@ export function registerChannelHttpRoutes(ctx: Context, service: ChannelService)
 
   ctx.http.route('GET', '/api/channels/:id/uploads/:fileId', async (route) => {
     try {
-      const file = await service.readUploadAsync(route.params.id, safeDecodePathParam(route.params.fileId))
+      const file = await service.readUpload(route.params.id, safeDecodePathParam(route.params.fileId))
       if (!file) return route.send(404, { error: 'unknown attachment' })
       const disposition =
         file.mime.startsWith('image/') || file.mime.startsWith('audio/') || file.mime.startsWith('video/')

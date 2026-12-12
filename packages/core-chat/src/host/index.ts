@@ -12,7 +12,7 @@ import type { LlmConfig } from '@biu/host-llm'
 import { currentSessionId } from '@biu/host-sessions/scope'
 import { runWithToolPolicy, type AgentToolMode } from '@biu/host-tools'
 import type { ChatMessage } from './chat-types.ts'
-import type { ContextWindow } from './model-catalog.ts'
+import type { ContextWindow } from '../shared/model-catalog.ts'
 import {
   DEFAULT_CHAT_SYSTEM_PROMPT_EN,
   DEFAULT_CHAT_SYSTEM_PROMPT_ZH,
@@ -46,8 +46,8 @@ export type {
   ContextWindow,
   SpeedMode,
   ModelCapabilities,
-} from './model-catalog.ts'
-export { LLM_ENDPOINT_PRESETS, LLM_MODEL_CATALOG } from './model-catalog.ts'
+} from '../shared/model-catalog.ts'
+export { LLM_ENDPOINT_PRESETS, LLM_MODEL_CATALOG } from '../shared/model-catalog.ts'
 export type { ChatMessage, AgentToolMode }
 export {
   DEFAULT_CHAT_SYSTEM_PROMPT_EN,
@@ -277,6 +277,11 @@ export class ChatService extends Service {
       () => agent.send(last, resolvedLocale ? { locale: resolvedLocale } : undefined),
     )
     return { text: result.text, sessionId: agent.sessionId, steps: result.steps }
+  }
+
+  /** Sync in-memory LLM config into local AgentsService without mutating modelPrefs or tools state. */
+  syncRuntimeLlm(): void {
+    this.syncLlm()
   }
 
   private syncLlm() {

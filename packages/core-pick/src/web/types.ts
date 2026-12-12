@@ -152,36 +152,7 @@ function parsePickAttrs(raw: string): PickRef | null {
   while ((match = ATTR.exec(raw))) {
     attrs[match[1]] = unescapeAttr(match[2])
   }
-  const kind = attrs.kind?.trim()
-  const id = attrs.id?.trim()
-  if (!kind || !id) return null
-  const start = Number(attrs.start_line)
-  const end = Number(attrs.end_line)
-  const text = attrs.text?.trim() ?? ''
-  const selection = attrs.selection?.trim() ?? ''
-  const insert = Number(attrs.insert)
-  return {
-    kind,
-    id,
-    ...(attrs.action?.trim() ? { action: attrs.action.trim() } : {}),
-    label: attrs.label?.trim() || (kind === 'text' ? selection || text : '') || (Number.isInteger(Number(attrs.start_line)) ? `L${attrs.start_line}` : '') || id,
-    route: attrs.route?.trim() || '',
-    ...(attrs.title?.trim() ? { title: attrs.title.trim() } : {}),
-    ...(attrs.plugin?.trim() ? { plugin: attrs.plugin.trim() } : {}),
-    ...(attrs.field?.trim() ? { field: attrs.field.trim() } : {}),
-    ...(attrs.type?.trim() ? { type: attrs.type.trim() } : {}),
-    ...sourceFields({ path: attrs.path?.trim(), name: attrs.name?.trim() }),
-    ...locusFields({
-      start_line: Number.isInteger(start) && start >= 1 ? start : undefined,
-      end_line: Number.isInteger(end) && end >= 1 ? end : undefined,
-      text: text || undefined,
-      selection: selection || undefined,
-      insert: !selection && Number.isInteger(insert) && insert >= 0 ? insert : undefined,
-      block_id: attrs.block_id?.trim() || undefined,
-      parent_block_id: attrs.parent_block_id?.trim() || undefined,
-    }),
-    ...(attrs.element?.trim() ? { element: attrs.element.trim() } : {}),
-  }
+  return pickRefFromAttrs(attrs)
 }
 
 function sourceFields(ref: { path?: string; title?: string; name?: string }) {
@@ -487,13 +458,14 @@ export function pickRefFromAttrs(attrs: Record<string, unknown>): PickRef | null
   const end = Number(attrs.end_line)
   const text = typeof attrs.text === 'string' ? attrs.text.trim() : ''
   const selection = typeof attrs.selection === 'string' ? attrs.selection.trim() : ''
-  const insert = Number(attrs.insert)
+  const insert = attrs.insert != null && attrs.insert !== '' ? Number(attrs.insert) : NaN
   const cells = normalizeRangeCells(attrs.cells)
+  const lineFallback = Number.isInteger(start) && start >= 1 ? `L${start}` : ''
   return {
     kind,
     id,
-    label: String(attrs.label ?? '').trim() || (kind === 'text' ? selection || text : '') || id,
-    route: String(attrs.route ?? ''),
+    label: String(attrs.label ?? '').trim() || (kind === 'text' ? selection || text : '') || lineFallback || id,
+    route: String(attrs.route ?? '').trim(),
     ...(action ? { action } : {}),
     ...sourceFields({ path, title: String(attrs.title ?? '').trim(), name: String(attrs.name ?? '').trim() }),
     ...(String(attrs.plugin ?? '').trim() ? { plugin: String(attrs.plugin).trim() } : {}),

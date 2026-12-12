@@ -67,6 +67,7 @@ const NON_EMPTY_DOC_CONTAINERS = new Set([
   'tableHeader',
   'column',
   'slide',
+  'slideCell',
 ])
 
 function assertNormalizedEditorDocInvariants(doc: EditorDoc, label: string): void {

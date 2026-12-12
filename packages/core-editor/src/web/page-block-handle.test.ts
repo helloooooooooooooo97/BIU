@@ -334,3 +334,44 @@ test('isPointerInHandleCorridor keeps column 2 handle locked across the gap to t
   assert.match(css, /\.page-editor \.page-columns-grid\{[^}]*gap:28px/)
   assert.match(css, /\.page-editor \[data-column\]:not\(:first-child\)\{padding-left:14px\}/)
 })
+
+test('resolveHandleBlockPick resolves PickRef for editorBlock targets and returns null for regular paragraphs', async () => {
+  const { resolveHandleBlockPick } = await import('./page-block-handle.tsx')
+  const wrapper = document.createElement('div')
+  wrapper.setAttribute('data-biu-path', '/pages/demo-page')
+  const host = document.createElement('div')
+  wrapper.append(host)
+  document.body.append(wrapper)
+  const editor = new Editor({
+    element: host,
+    extensions: recordEditorExtensions(),
+    content: [
+      '普通段落',
+      '',
+      ':::editorBlock {kind=sandbox plugin=page-sandbox id=blk12345}',
+      '{"title":"自定义视图块"}',
+      ':::',
+    ].join('\n'),
+    contentType: 'markdown',
+  })
+  try {
+    const paraTarget = { pos: 0, node: editor.state.doc.child(0) }
+    assert.equal(resolveHandleBlockPick(editor, paraTarget), null)
+
+    let blockTarget: { pos: number; node: typeof paraTarget.node } | null = null
+    editor.state.doc.descendants((node, pos) => {
+      if (node.type.name === 'editorBlock') blockTarget = { pos, node }
+    })
+    assert.ok(blockTarget)
+    const pick = resolveHandleBlockPick(editor, blockTarget!)
+    assert.ok(pick)
+    assert.equal(pick!.kind, 'block')
+    assert.equal(pick!.label, '自定义视图块')
+    assert.equal(pick!.plugin, 'page-sandbox')
+    assert.match(pick!.path ?? '', /^\/editor-blocks\//)
+    assert.ok(pick!.id.includes('blk12345'))
+  } finally {
+    editor.destroy()
+    wrapper.remove()
+  }
+})

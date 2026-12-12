@@ -64,6 +64,23 @@ function createNodeSpecs(): Record<string, NodeSpec> {
       },
     },
 
+    taskList: {
+      content: 'taskItem+',
+      group: 'block list',
+      attrs: {
+        blockId: { default: '' },
+      },
+    },
+
+    taskItem: {
+      content: 'paragraph block*',
+      defining: true,
+      attrs: {
+        blockId: { default: '' },
+        checked: { default: false },
+      },
+    },
+
     heading: {
       content: 'inline*',
       group: 'block',

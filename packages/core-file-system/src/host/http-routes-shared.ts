@@ -84,10 +84,6 @@ export function databaseHttpFailure(error: unknown) {
   return { status: 400, body: { error: message, code: 'BAD_REQUEST' } } as const
 }
 
-export function splitPath(path: string): string[] {
-  return String(path ?? '').split('/').filter(Boolean)
-}
-
 export async function sendDatabaseRoute(
   route: { query: URLSearchParams; send: (status: number, body: unknown) => void },
   op: () => unknown,

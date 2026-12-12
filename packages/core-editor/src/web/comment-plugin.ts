@@ -248,6 +248,7 @@ export const editorComments = Extension.create({
             if (tr.docChanged) {
               // O(1) 热路径：无评论且无待评论选区时直接复用旧状态，零分配
               if (
+                threads.length === 0 &&
                 prev.ranges.length === 0 &&
                 !prev.pendingSelection &&
                 !pendingSelection &&
@@ -257,6 +258,7 @@ export const editorComments = Extension.create({
               }
               const docSize = tr.doc.content.size
               const mapped: MappedRange[] = []
+              const mappedIds = new Set<string>()
               let deletedAny = false
               let editedInsideAny = false
               for (let i = 0; i < prev.ranges.length; i += 1) {
@@ -266,8 +268,22 @@ export const editorComments = Extension.create({
                 if (to > from && from >= 0 && to <= docSize) {
                   if (to - from !== item.to - item.from) editedInsideAny = true
                   mapped.push({ id: item.id, from, to })
+                  mappedIds.add(item.id)
                 } else {
                   deletedAny = true
+                }
+              }
+              let recoveredAny = false
+              const isYjsSync = Boolean(tr.getMeta('y-sync$'))
+              if ((isYjsSync || prev.ranges.length === 0) && threads.length > 0) {
+                for (const thread of threads) {
+                  if (thread.status !== 'open' || !thread.anchor || mappedIds.has(thread.id)) continue
+                  const hit = resolveCommentAnchor(tr.doc, thread.anchor)
+                  if (hit && hit.to > hit.from && hit.from >= 0 && hit.to <= docSize) {
+                    mapped.push({ id: thread.id, from: hit.from, to: hit.to })
+                    mappedIds.add(thread.id)
+                    recoveredAny = true
+                  }
                 }
               }
               const activeChanged = meta?.activeId !== undefined && meta.activeId !== prev.activeId
@@ -275,7 +291,12 @@ export const editorComments = Extension.create({
               const pendingDropped = Boolean(prev.pendingSelection && !pendingSelection)
               // 正常在评论区间外打字时直接 map DecorationSet，无需重建装饰与重算重叠
               const decorations =
-                !deletedAny && !editedInsideAny && !activeChanged && !pendingMetaChanged && !pendingDropped
+                !deletedAny &&
+                !editedInsideAny &&
+                !recoveredAny &&
+                !activeChanged &&
+                !pendingMetaChanged &&
+                !pendingDropped
                   ? prev.decorations.map(tr.mapping, tr.doc)
                   : buildDecorations(tr.doc, mapped, activeId, pendingSelection)
               return {

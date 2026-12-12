@@ -93,15 +93,23 @@ test('viewer role migration preserves workspace viewers', () => {
   db.close()
 })
 
-test('snapshotBefore writes a pre-migration copy', () => {
+test('snapshotBefore writes a single pre-migration copy per run and prunes backups beyond retention cap', () => {
   const dir = mkdtempSync(join(tmpdir(), 'biu-snap-'))
+  const backupDir = join(dir, 'backup')
+  mkdirSync(backupDir, { recursive: true })
+  for (let i = 1; i <= 6; i += 1) {
+    writeFileSync(join(backupDir, `pre-v${i}-${1000 + i}.sqlite`), 'old')
+  }
   const sqlitePath = join(dir, 'biu.sqlite')
   const db = openSqlite(sqlitePath)
   db.exec(CREATE_CORE_SQL)
   setSchemaVersion(db, 1)
   migrateBiu(db, { sqlitePath, dataDir: dir })
-  const backups = readdirSync(join(dir, 'backup'))
-  assert.ok(backups.some((name) => name.startsWith('pre-v')))
+  const backups = readdirSync(backupDir).filter((name) => name.startsWith('pre-v'))
+  assert.equal(backups.length, 5)
+  assert.ok(backups.some((name) => name.startsWith('pre-v2-')))
+  assert.equal(backups.includes('pre-v1-1001.sqlite'), false)
+  assert.equal(backups.includes('pre-v2-1002.sqlite'), false)
   db.close()
 })
 

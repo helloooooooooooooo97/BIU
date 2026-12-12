@@ -88,7 +88,7 @@ export class ChannelAttachmentStore {
     }
   }
 
-  async saveUploadAsync(
+  async saveUpload(
     channelId: string,
     input: { name: string; mime?: string; data: Uint8Array },
   ): Promise<ChannelAttachment> {
@@ -106,7 +106,7 @@ export class ChannelAttachmentStore {
     return attachment
   }
 
-  async uploadFilePathAsync(channelId: string, fileId: string): Promise<string | null> {
+  async uploadFilePath(channelId: string, fileId: string): Promise<string | null> {
     const safeId = basename(String(fileId ?? '').trim())
     if (!safeId || safeId.includes('..') || safeId.endsWith('.meta.json')) return null
     const filePath = join(this.uploadDirForChannel(channelId), safeId)
@@ -118,11 +118,7 @@ export class ChannelAttachmentStore {
     }
   }
 
-  async uploadFilePath(channelId: string, fileId: string): Promise<string | null> {
-    return this.uploadFilePathAsync(channelId, fileId)
-  }
-
-  async readUploadRaw(channelId: string, fileId: string): Promise<StoredUpload | null> {
+  async readUpload(channelId: string, fileId: string): Promise<StoredUpload | null> {
     const safeId = basename(String(fileId ?? '').trim())
     if (!safeId || safeId.includes('..') || safeId.endsWith('.meta.json')) return null
     const mem = this.memUploads.get(`${channelId}\0${safeId}`)
@@ -149,17 +145,6 @@ export class ChannelAttachmentStore {
     return { name, mime, data }
   }
 
-  async saveUpload(
-    channelId: string,
-    input: { name: string; mime?: string; data: Uint8Array },
-  ): Promise<ChannelAttachment> {
-    return this.saveUploadAsync(channelId, input)
-  }
-
-  async readUpload(channelId: string, fileId: string): Promise<StoredUpload | null> {
-    return this.readUploadRaw(channelId, fileId)
-  }
-
   async extractToolChannelImageParts(toolOutput: unknown): Promise<LlmContentPart[]> {
     if (!toolOutput || typeof toolOutput !== 'object' || Array.isArray(toolOutput)) return []
     const outer = toolOutput as Record<string, unknown>
@@ -173,7 +158,7 @@ export class ChannelAttachmentStore {
     const channelId = String(rec.channelId ?? '').trim()
     const fileId = String(rec.fileId ?? '').trim()
     if (!channelId || !fileId) return []
-    const uploaded = await this.readUploadRaw(channelId, fileId)
+    const uploaded = await this.readUpload(channelId, fileId)
     if (!uploaded) return []
     const url = channelImageDataUrl(uploaded.data)
     if (!url) return []

@@ -9,7 +9,6 @@ import { assetNamesFromBlock, assetNamesFromHtml } from '@biu/type-file-system'
 import { collectBlockDataAssetNames, extractDocEditorBlocks, isEditorDoc } from '@biu/type-file-system/editor-doc'
 import {
   EditorContentConflictError,
-  readEditorContent,
   readEditorDocRecord,
   writeEditorContent,
 } from '@biu/host-storage/editor-content'
@@ -796,7 +795,7 @@ export class PageBlocksIndex {
           }
           continue
         }
-        const body = stored.body || readEditorContent(db, collection, pageId)
+        const body = stored.body
         for (const fence of listPageBlockFences(body)) {
           if (!fence.id) continue
           dataById.set(pageBlockRecordId(collection, pageId, fence.id), JSON.stringify(pageBlockData(fence)))

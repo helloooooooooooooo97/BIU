@@ -7,56 +7,11 @@ import {
 } from '@biu/type-file-system/editor-doc'
 import * as Y from 'yjs'
 import { tableColumnNames, tableNames } from './biu-schema.ts'
-import { unwrapSqliteHandle } from './sqlite-pool.ts'
+import { isSqliteInTransaction, runSqliteSyncTx, unwrapSqliteHandle } from './sqlite.ts'
 import { editorDocToYDoc } from './yjs-doc-codec.ts'
 
-let yjsTxSavepointSeq = 0
-
-function isRawDbInTransaction(db: DatabaseSync): boolean {
-  const raw = unwrapSqliteHandle(db)
-  try {
-    return Boolean((raw as unknown as { isTransaction?: boolean }).isTransaction)
-  } catch {
-    return false
-  }
-}
-
-function runYjsSyncTx<T>(db: DatabaseSync, transaction: boolean | undefined, run: () => T): T {
-  if (transaction === false) return run()
-  if (isRawDbInTransaction(db)) {
-    const sp = `biu_yjs_${++yjsTxSavepointSeq}`
-    db.exec(`SAVEPOINT ${sp}`)
-    try {
-      const res = run()
-      db.exec(`RELEASE SAVEPOINT ${sp}`)
-      return res
-    } catch (error) {
-      try {
-        db.exec(`ROLLBACK TO SAVEPOINT ${sp}`)
-        db.exec(`RELEASE SAVEPOINT ${sp}`)
-      } catch {
-        /* ignore */
-      }
-      throw error
-    }
-  }
-  db.exec('BEGIN IMMEDIATE')
-  try {
-    const res = run()
-    db.exec('COMMIT')
-    return res
-  } catch (error) {
-    try {
-      db.exec('ROLLBACK')
-    } catch {
-      /* ignore */
-    }
-    throw error
-  }
-}
-
 function runYjsReadSnapshot<T>(db: DatabaseSync, run: () => T): T {
-  if (isRawDbInTransaction(db)) return run()
+  if (isSqliteInTransaction(db)) return run()
   db.exec('BEGIN')
   try {
     const res = run()
@@ -221,7 +176,7 @@ export function ensureYjsGenesis(
   if (!hasEditorYjsTables(db)) {
     throw new Error('editor_yjs_snapshots / editor_yjs_updates tables missing')
   }
-  return runYjsSyncTx(db, opts?.transaction, () => {
+  return runSqliteSyncTx(db, opts?.transaction, () => {
     const existing = readSnapshotRow(db, collection, recordId)
     if (existing) {
       return {
@@ -363,7 +318,7 @@ export function appendYjsUpdate(
   const blob = toUint8Array(updateBlob)
   const originText = String(origin ?? '')
 
-  return runYjsSyncTx(db, opts?.transaction, () => {
+  return runSqliteSyncTx(db, opts?.transaction, () => {
     ensureYjsGenesis(db, collection, recordId, { transaction: false })
     const now = Date.now()
     const updated = db
@@ -415,7 +370,7 @@ export function compactYjsDoc(
   }
   const minUpdates = Math.max(1, Math.floor(opts?.minUpdates ?? 1))
 
-  return runYjsSyncTx(db, opts?.transaction, () => {
+  return runSqliteSyncTx(db, opts?.transaction, () => {
     const snap = readSnapshotRow(db, collection, recordId)
     if (!snap) {
       return { compacted: false, compactedSeq: 0, headSeq: 0, deletedUpdates: 0 }
@@ -544,7 +499,7 @@ export function deleteYjsDoc(
   opts?: { transaction?: boolean },
 ): void {
   if (!hasEditorYjsTables(db)) return
-  runYjsSyncTx(db, opts?.transaction, () => {
+  runSqliteSyncTx(db, opts?.transaction, () => {
     db.prepare('DELETE FROM editor_yjs_updates WHERE collection = ? AND record_id = ?').run(
       collection,
       recordId,

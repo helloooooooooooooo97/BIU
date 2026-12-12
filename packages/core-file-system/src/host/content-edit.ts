@@ -133,7 +133,7 @@ type ContentLocus = {
   hunks?: ContentJumpHunk[]
 }
 
-export function lineAtOffset(text: string, offset: number) {
+function lineAtOffset(text: string, offset: number) {
   if (offset <= 0) return 1
   return text.slice(0, offset).split('\n').length
 }
