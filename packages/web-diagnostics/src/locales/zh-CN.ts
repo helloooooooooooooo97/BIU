@@ -1,3 +1,7 @@
+import { e2eProZh } from './parts/e2e-pro-zh.ts'
+import { shellProZh } from './parts/shell-pro-zh.ts'
+import { vizProZh } from './parts/viz-pro-zh.ts'
+
 export const zhCN = {
   'health.healthy': '健康',
   'health.degraded': '轻度延迟',
@@ -317,6 +321,9 @@ export const zhCN = {
   'e2e.metaWorkspace': '工作区',
   'e2e.metaAttributes': 'Span 属性与元数据',
   'e2e.openInSlowTraces': '在慢请求视图打开',
+  ...e2eProZh,
+  ...vizProZh,
+  ...shellProZh,
 } as const
 
 export default zhCN

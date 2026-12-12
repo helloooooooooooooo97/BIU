@@ -12,10 +12,12 @@ import {
   drainPendingRouteTraces,
   getRouteTracesSnapshot,
   hasPendingRouteTraces,
+  resetRouteTraces,
   restorePendingRouteTraces,
   startRouteActionTrace,
   startRouteTracer,
   subscribePendingRouteTraces,
+  subscribeRouteTraces,
   type ClientRouteFetchItem,
   type ClientRouteTraceSample,
 } from './route-trace.ts'
@@ -24,6 +26,7 @@ export {
   getRouteTracesSnapshot,
   startRouteActionTrace,
   startRouteTracer,
+  subscribeRouteTraces,
   type ClientRouteFetchItem,
   type ClientRouteTraceSample,
 }
@@ -897,6 +900,8 @@ export function startPerfRum(): () => void {
       flush: flushPerfRum,
       routeTraces: getRouteTracesSnapshot,
       startActionTrace: startRouteActionTrace,
+      subscribeRouteTraces,
+      clearRouteTraces: resetRouteTraces,
     }
     const onPageHide = () => {
       flushPerfRum()

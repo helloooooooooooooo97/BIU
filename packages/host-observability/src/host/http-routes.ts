@@ -2,15 +2,17 @@ import { timingSafeEqual } from 'node:crypto'
 import type { IncomingMessage } from 'node:http'
 import type { Context } from 'cordis'
 import type { Method, RouteContext, RouteHandler, RouteOptions } from '@biu/types/http'
-import { currentAccountId } from '@biu/host-runtime/data-paths'
+import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import {
   getAccountPort,
   type ClientRouteTraceSample,
   type DiagnosticsClientErrorItem,
   type DiagnosticsSnapshot,
+  type SqlExplainResult,
 } from '@biu/host-runtime/ports'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { ProfilerBusyError } from './profiler.ts'
+import { SqlExplainNotFoundError, SqlExplainValidationError } from './sql-explain.ts'
 import { resolveSlowSqlThresholdMs } from './sql-profiler.ts'
 import { resolveNPlusOneThreshold, resolveSlowReqMs, type SlowTraceRecord } from './trace-store.ts'
 import { resolveStallThresholdMs } from './runtime-collector.ts'
@@ -38,6 +40,7 @@ export interface ObservabilityRouteTarget {
   recordClientErrors?(
     errors: ReadonlyArray<Omit<DiagnosticsClientErrorItem, 'ts' | 'level'> & { ts?: number; level?: 'warn' | 'error' }>,
   ): number
+  explainSql?(sql: string, workspaceId?: string): SqlExplainResult
   reset(): void
 }
 
@@ -419,6 +422,61 @@ export function registerObservabilityRoutes(
       }
       const accepted = obs.recordClientErrors ? obs.recordClientErrors(list as never) : 0
       route.send(200, { ok: true, accepted })
+    },
+    { scope: 'host' },
+  )
+
+  http.route(
+    'POST',
+    '/api/ops/sql/explain',
+    async (route) => {
+      if (!requireOpsAdmin(ctx, route)) return
+      if (!obs.explainSql) {
+        route.send(501, { error: 'SQL explain is not supported on this target' })
+        return
+      }
+      let body: unknown
+      try {
+        body = await route.json()
+      } catch {
+        route.send(400, { error: 'invalid json' })
+        return
+      }
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        route.send(400, { error: 'invalid sql explain payload' })
+        return
+      }
+      const raw = body as { sql?: unknown; workspaceId?: unknown }
+      if (typeof raw.sql !== 'string' || !raw.sql.trim()) {
+        route.send(400, { error: 'sql is required' })
+        return
+      }
+      const bodyWorkspaceId = typeof raw.workspaceId === 'string' ? raw.workspaceId.trim() : ''
+      const headerWorkspaceId = String(route.req.headers['x-biu-workspace-id'] ?? '').trim()
+      let activeWorkspaceId = ''
+      try {
+        activeWorkspaceId = String(getAccountPort(ctx)?.store?.activeWorkspaceId?.() ?? '').trim()
+      } catch {
+        activeWorkspaceId = ''
+      }
+      const resolvedWorkspaceId =
+        bodyWorkspaceId || currentRequestWorkspaceId().trim() || headerWorkspaceId || activeWorkspaceId || undefined
+
+      try {
+        const result = obs.explainSql(raw.sql, resolvedWorkspaceId)
+        route.res.setHeader('cache-control', 'no-store')
+        route.send(200, result)
+      } catch (error) {
+        if (error instanceof SqlExplainValidationError) {
+          route.send(400, { error: error.message })
+          return
+        }
+        if (error instanceof SqlExplainNotFoundError) {
+          route.send(404, { error: error.message })
+          return
+        }
+        route.send(500, { error: String(error instanceof Error ? error.message : error) })
+      }
     },
     { scope: 'host' },
   )

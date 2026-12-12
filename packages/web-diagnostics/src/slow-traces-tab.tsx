@@ -12,6 +12,7 @@ import { useT } from '@biu/public-i18n/react'
 import { fetchTraceById } from './api.ts'
 import { DIAGNOSTICS_I18N_NS, ensureDiagnosticsLocales } from './locales/index.ts'
 import { spanKindClass } from './span-utils.ts'
+import { SqlHighlightedCode } from './sql-highlight.tsx'
 import {
   formatClock,
   formatMs,
@@ -243,7 +244,7 @@ function TraceCard({
                 const isCopied = copiedSql === sql.fingerprint
                 return (
                   <div key={`${trace.traceId}-sql-${idx}`} className="biu-diag-topsql-row">
-                    <span className="biu-diag-sql-text">{sql.fingerprint}</span>
+                    <SqlHighlightedCode sql={sql.fingerprint} />
                     <div className="biu-diag-controls">
                       <strong>{formatMs(sql.durationMs)}</strong>
                       <button

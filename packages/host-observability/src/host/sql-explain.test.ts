@@ -1,0 +1,474 @@
+/** @vitest-environment node */
+import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { Context } from 'cordis'
+import { afterEach, describe, test } from 'vitest'
+import { DIAGNOSTICS_CONTRACTS } from '@biu/types/api-contracts'
+import type { Method, RouteContext, RouteHandler, RouteOptions } from '@biu/types/http'
+import { DATA_DIR_NAME, runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
+import { setSqliteObserver } from '@biu/host-storage/sqlite'
+import {
+  MAX_EXPLAIN_SQL_LENGTH,
+  ObservabilityService,
+  SqlExplainNotFoundError,
+  SqlExplainValidationError,
+  classifyExplainDetail,
+  executeSqliteExplainPlan,
+  normalizeSqlFingerprint,
+  prepareReadOnlyExplainSql,
+  registerObservabilityRoutes,
+  type SqlExplainResult,
+} from './index.ts'
+
+const savedEnv = { ...process.env }
+const tempDirs: string[] = []
+
+function makeTempHome(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'biu-sql-explain-'))
+  tempDirs.push(dir)
+  return dir
+}
+
+afterEach(() => {
+  setSqliteObserver(null)
+  for (const key of ['BIU_HOME', 'BIU_PROFILE', 'BIU_ONLINE']) {
+    if (savedEnv[key] === undefined) delete process.env[key]
+    else process.env[key] = savedEnv[key]
+  }
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+type RegisteredRoute = {
+  method: Method
+  pattern: string
+  handler: RouteHandler
+  options?: RouteOptions
+}
+
+function createMockHttp() {
+  const routes: RegisteredRoute[] = []
+  const http = {
+    route(method: Method, pattern: string, handler: RouteHandler, options?: RouteOptions) {
+      routes.push({ method, pattern, handler, options })
+    },
+  }
+  async function invoke(
+    method: Method,
+    rawPath: string,
+    opts?: {
+      headers?: Record<string, string>
+      body?: unknown
+      rawJsonError?: boolean
+      accountId?: string
+      workspaceId?: string
+    },
+  ) {
+    const url = new URL(rawPath, 'http://localhost')
+    const matched = routes.find((r) => r.method === method && r.pattern === url.pathname)
+    assert.ok(matched, `No route matched ${method} ${rawPath}`)
+
+    let statusCode = 200
+    const resHeaders: Record<string, string> = {}
+    let jsonBody: unknown = undefined
+
+    const res = {
+      setHeader(name: string, value: string) {
+        resHeaders[name.toLowerCase()] = value
+      },
+      writeHead(status: number, headers?: Record<string, string>) {
+        statusCode = status
+        if (headers) {
+          for (const [k, v] of Object.entries(headers)) resHeaders[k.toLowerCase()] = v
+        }
+      },
+      end() {},
+    } as unknown as ServerResponse
+
+    const normalizedHeaders: Record<string, string> = {}
+    for (const [k, v] of Object.entries(opts?.headers ?? {})) {
+      normalizedHeaders[k.toLowerCase()] = v
+    }
+
+    const routeCtx: RouteContext = {
+      req: {
+        method,
+        url: rawPath,
+        headers: normalizedHeaders,
+        socket: { remoteAddress: '127.0.0.1' },
+      } as unknown as IncomingMessage,
+      res,
+      params: {},
+      query: url.searchParams,
+      json: (async () => {
+        if (opts?.rawJsonError) throw new SyntaxError('Unexpected token')
+        return opts?.body
+      }) as RouteContext['json'],
+      bytes: async () => Buffer.from(JSON.stringify(opts?.body ?? '')),
+      send(status: number, data: unknown) {
+        statusCode = status
+        jsonBody = data
+      },
+    }
+
+    const exec = () => Promise.resolve(matched.handler(routeCtx))
+    const withWs = () => (opts?.workspaceId ? runWithRequestWorkspace(opts.workspaceId, exec) : exec())
+    await (opts?.accountId ? runWithAccount(opts.accountId, withWs) : withWs())
+
+    return { status: statusCode, headers: resHeaders, json: jsonBody }
+  }
+
+  return { http, invoke }
+}
+
+describe('prepareReadOnlyExplainSql', () => {
+  test('accepts SELECT and WITH ... SELECT, strips comments, trims single trailing semicolon, and hydrates fingerprint placeholders', () => {
+    const fp = normalizeSqlFingerprint(
+      "/* slow list */ SELECT id, title, updated_at, created_at, deleted_at FROM pages WHERE workspace_id = 'ws-1' AND id IN ('a', 'b', 'c') LIMIT 20 -- fetch page",
+    )
+    assert.equal(
+      fp,
+      'SELECT id, title, updated_at, created_at, deleted_at FROM pages WHERE workspace_id = ? AND id IN (?,...) LIMIT ?',
+    )
+
+    const prepared = prepareReadOnlyExplainSql(`${fp};`)
+    assert.equal(prepared.ok, true)
+    if (!prepared.ok) return
+    assert.equal(
+      prepared.normalizedSql,
+      'SELECT id, title, updated_at, created_at, deleted_at FROM pages WHERE workspace_id = ? AND id IN (?,...) LIMIT ?',
+    )
+    assert.equal(
+      prepared.preparedSql,
+      'SELECT id, title, updated_at, created_at, deleted_at FROM pages WHERE workspace_id = NULL AND id IN (NULL) LIMIT NULL',
+    )
+
+    const cte = prepareReadOnlyExplainSql(`
+      /* header comment */
+      WITH recent_pages AS (
+        SELECT id, title
+        FROM pages
+        WHERE workspace_id = $1
+          AND actor_id = :actorId
+          AND parent_id IN ($2, ...)
+      )
+      -- line comment with DELETE FROM pages; PRAGMA evil
+      SELECT id, title FROM recent_pages WHERE title != '; DELETE FROM pages...' LIMIT ?1;
+    `)
+    assert.equal(cte.ok, true)
+    if (!cte.ok) return
+    assert.ok(cte.preparedSql.startsWith('WITH recent_pages AS'))
+    assert.ok(cte.preparedSql.includes('workspace_id = NULL'))
+    assert.ok(cte.preparedSql.includes('actor_id = NULL'))
+    assert.ok(cte.preparedSql.includes('parent_id IN (NULL)'))
+    assert.ok(cte.preparedSql.includes("title != '; DELETE FROM pages...'"))
+    assert.ok(cte.preparedSql.endsWith('LIMIT NULL'))
+  })
+
+  test('strictly rejects non-SELECT, forbidden keywords, multi-statement queries, oversized inputs, and truncated ... fingerprints', () => {
+    const rejectedCases: Array<{ sql: string; match: RegExp }> = [
+      { sql: '', match: /required/i },
+      { sql: '   /* only comment */ -- nothing\n ', match: /required/i },
+      { sql: 'SELECT 1 FROM pages WHERE id = ' + 'a'.repeat(MAX_EXPLAIN_SQL_LENGTH), match: /maximum length/i },
+      { sql: 'DELETE FROM pages WHERE id = ?', match: /SELECT|WITH/i },
+      { sql: 'UPDATE pages SET title = ? WHERE id = ?', match: /SELECT|WITH/i },
+      { sql: 'INSERT INTO pages(id, title) VALUES (?, ?)', match: /SELECT|WITH/i },
+      { sql: 'REPLACE INTO pages(id, title) VALUES (?, ?)', match: /SELECT|WITH/i },
+      { sql: 'PRAGMA table_info(pages)', match: /SELECT|WITH/i },
+      { sql: 'VACUUM', match: /SELECT|WITH/i },
+      { sql: "ATTACH DATABASE '/tmp/other.db' AS other", match: /SELECT|WITH/i },
+      { sql: 'BEGIN IMMEDIATE', match: /SELECT|WITH/i },
+      { sql: 'SELECT 1; DELETE FROM pages', match: /Multi-statement/i },
+      { sql: 'SELECT 1; SELECT 2', match: /Multi-statement/i },
+      { sql: 'SELECT 1;;', match: /Multi-statement/i },
+      { sql: 'WITH evil AS (SELECT 1) DELETE FROM pages', match: /Forbidden SQL keyword "DELETE"/i },
+      { sql: 'WITH evil AS (SELECT 1) UPDATE pages SET title = ?', match: /Forbidden SQL keyword "UPDATE"/i },
+      { sql: "SELECT load_extension('/tmp/evil.so')", match: /Forbidden SQL keyword "LOAD_EXTENSION"/i },
+      { sql: 'SELECT "load_extension"(\'/tmp/evil.so\')', match: /Forbidden SQL function "LOAD_EXTENSION"/i },
+      { sql: "SELECT 'unterminated", match: /Unterminated string/i },
+      { sql: '/* unterminated comment SELECT 1', match: /Unterminated block comment/i },
+      {
+        sql: 'SELECT id, title FROM pages WHERE workspace_id = ? AND parent_i...',
+        match: /SQL fingerprint is truncated and cannot be explained directly/,
+      },
+      {
+        sql: 'SELECT ... FROM pages',
+        match: /SQL fingerprint is truncated and cannot be explained directly/,
+      },
+    ]
+
+    for (const item of rejectedCases) {
+      const res = prepareReadOnlyExplainSql(item.sql)
+      assert.equal(res.ok, false, `Expected SQL to be rejected: ${item.sql}`)
+      if (!res.ok) {
+        assert.match(res.error, item.match, `Unexpected error "${res.error}" for SQL: ${item.sql}`)
+      }
+    }
+
+    // Real >240-char query normalized by SqlProfiler gets trailing `...` and is cleanly rejected
+    const longCols = Array.from({ length: 35 }, (_, idx) => `column_identifier_${idx}`).join(', ')
+    const truncatedFp = normalizeSqlFingerprint(`SELECT ${longCols} FROM pages WHERE workspace_id = 'ws-1'`)
+    assert.ok(truncatedFp.endsWith('...'))
+    const truncRes = prepareReadOnlyExplainSql(truncatedFp)
+    assert.deepEqual(truncRes, {
+      ok: false,
+      error: 'SQL fingerprint is truncated and cannot be explained directly',
+    })
+  })
+})
+
+describe('executeSqliteExplainPlan & classifyExplainDetail', () => {
+  test('classifies SCAN, USING INDEX, PRIMARY KEY, and USE TEMP B-TREE accurately against a real read-only SQLite DB', () => {
+    const home = makeTempHome()
+    process.env.BIU_HOME = home
+
+    // Before DB exists -> throws SqlExplainNotFoundError (404) and does NOT create any DB file
+    assert.throws(
+      () => executeSqliteExplainPlan('SELECT 1'),
+      (err) => err instanceof SqlExplainNotFoundError,
+    )
+
+    // Initialize root biu.sqlite, workspace shard biu.sqlite, and workspace events.sqlite
+    const rootDir = join(home, DATA_DIR_NAME)
+    const wsDir = join(rootDir, 'workspaces', 'ws-alpha')
+    mkdirSync(wsDir, { recursive: true })
+
+    const rootDb = new DatabaseSync(join(rootDir, 'biu.sqlite'))
+    rootDb.exec(`
+      CREATE TABLE accounts (id TEXT PRIMARY KEY, email TEXT NOT NULL);
+      CREATE INDEX idx_accounts_email ON accounts(email);
+    `)
+    rootDb.close()
+
+    const wsDb = new DatabaseSync(join(wsDir, 'biu.sqlite'))
+    wsDb.exec(`
+      CREATE TABLE pages (
+        id INTEGER PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX idx_pages_ws_updated ON pages(workspace_id, updated_at);
+    `)
+    wsDb.close()
+
+    const evDb = new DatabaseSync(join(wsDir, 'events.sqlite'))
+    evDb.exec(`
+      CREATE TABLE events (
+        session_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        event_json TEXT NOT NULL,
+        PRIMARY KEY (session_id, seq)
+      );
+    `)
+    evDb.close()
+
+    // Ensure explain execution does not emit self-noise to sqlite observer
+    let observedCount = 0
+    setSqliteObserver(() => {
+      observedCount += 1
+    })
+
+    // 1. Full table scan + temp B-tree sort on unindexed columns
+    const fullScanPlan = executeSqliteExplainPlan(
+      'SELECT id, body FROM pages WHERE body = ? ORDER BY title DESC',
+      'ws-alpha',
+    )
+    assert.equal(fullScanPlan.summary.hasFullScan, true)
+    assert.equal(fullScanPlan.summary.hasTempBTree, true)
+    assert.equal(fullScanPlan.summary.indexCount, 0)
+    assert.ok(fullScanPlan.steps.some((s) => s.isFullScan && !s.usesIndex))
+    assert.ok(fullScanPlan.steps.some((s) => s.usesTempBTree))
+
+    // 2. Index lookup + covering index / index order (no full scan, no temp B-tree)
+    const indexedPlan = executeSqliteExplainPlan(
+      'SELECT id, title FROM pages WHERE workspace_id = $1 AND updated_at > $2 ORDER BY updated_at DESC LIMIT $3',
+      'ws-alpha',
+    )
+    assert.equal(indexedPlan.summary.hasFullScan, false)
+    assert.equal(indexedPlan.summary.hasTempBTree, false)
+    assert.ok(indexedPlan.summary.indexCount >= 1)
+    assert.ok(indexedPlan.steps.some((s) => s.usesIndex && !s.isFullScan))
+
+    // 3. INTEGER PRIMARY KEY + IN (?,...) fingerprint
+    const pkPlan = executeSqliteExplainPlan('SELECT title FROM pages WHERE id IN (?,...)', 'ws-alpha')
+    assert.equal(pkPlan.summary.hasFullScan, false)
+    assert.ok(pkPlan.summary.indexCount >= 1)
+    assert.equal(pkPlan.preparedSql, 'SELECT title FROM pages WHERE id IN (NULL)')
+
+    // 4. Attached eventsdb.events read-only explain
+    const eventsAttachedPlan = executeSqliteExplainPlan(
+      'SELECT event_json FROM eventsdb.events WHERE session_id = ? AND seq > ? ORDER BY seq ASC',
+      'ws-alpha',
+    )
+    assert.equal(eventsAttachedPlan.summary.hasFullScan, false)
+    assert.ok(eventsAttachedPlan.summary.indexCount >= 1)
+
+    // 5. Fallback to root control-plane biu.sqlite when querying control-plane `accounts` table with workspaceId set
+    const controlPlanePlan = executeSqliteExplainPlan('SELECT id FROM accounts WHERE email = ?', 'ws-alpha')
+    assert.equal(controlPlanePlan.summary.hasFullScan, false)
+    assert.ok(controlPlanePlan.summary.indexCount >= 1)
+
+    // 6. Constant query (`SELECT 1`) does not falsely report a full table scan
+    const constPlan = executeSqliteExplainPlan('SELECT 1', 'ws-alpha')
+    assert.equal(constPlan.summary.hasFullScan, false)
+
+    // 7. Unknown table throws SqlExplainValidationError (mapped to HTTP 400)
+    assert.throws(
+      () => executeSqliteExplainPlan('SELECT * FROM nonexistent_table_xyz', 'ws-alpha'),
+      (err) => err instanceof SqlExplainValidationError,
+    )
+
+    // Direct helper unit assertions
+    assert.deepEqual(classifyExplainDetail('SCAN pages'), {
+      isFullScan: true,
+      usesIndex: false,
+      usesTempBTree: false,
+    })
+    assert.deepEqual(classifyExplainDetail('SCAN pages USING COVERING INDEX idx_pages_ws_updated'), {
+      isFullScan: false,
+      usesIndex: true,
+      usesTempBTree: false,
+    })
+    assert.deepEqual(classifyExplainDetail('SEARCH pages USING INTEGER PRIMARY KEY (rowid=?)'), {
+      isFullScan: false,
+      usesIndex: true,
+      usesTempBTree: false,
+    })
+    assert.deepEqual(classifyExplainDetail('USE TEMP B-TREE FOR ORDER BY'), {
+      isFullScan: false,
+      usesIndex: false,
+      usesTempBTree: true,
+    })
+
+    assert.equal(observedCount, 0)
+  })
+})
+
+describe('POST /api/ops/sql/explain HTTP route & RBAC SuperAdmin guard', () => {
+  test('enforces RBAC SuperAdmin auth, returns 404 before DB init, 400 on invalid/unsafe SQL, and 200 matching DIAGNOSTICS_CONTRACTS.explainSql', async () => {
+    const home = makeTempHome()
+    process.env.BIU_HOME = home
+    process.env.BIU_PROFILE = 'cloud-api'
+
+    const ctx = new Context()
+    ctx.provide('account', {
+      store: {
+        accountByToken: (token: string) =>
+          token === 'tok-admin' ? { id: 'acc-admin' } : token === 'tok-user' ? { id: 'acc-user' } : null,
+        isSuperAdmin: (accountId: string) => accountId === 'acc-admin',
+      },
+    } as never)
+
+    const obs = new ObservabilityService(ctx)
+    const mock = createMockHttp()
+    registerObservabilityRoutes(ctx, mock.http, obs)
+
+    try {
+      assert.equal(DIAGNOSTICS_CONTRACTS.explainSql.method, 'POST')
+      assert.equal(DIAGNOSTICS_CONTRACTS.explainSql.path, '/api/ops/sql/explain')
+
+      // 1. Anonymous denied (401)
+      let res = await mock.invoke('POST', '/api/ops/sql/explain', {
+        body: { sql: 'SELECT 1' },
+      })
+      assert.equal(res.status, 401)
+
+      // 2. Non-superadmin user denied (403)
+      res = await mock.invoke('POST', '/api/ops/sql/explain', {
+        accountId: 'acc-user',
+        body: { sql: 'SELECT 1' },
+      })
+      assert.equal(res.status, 403)
+
+      // 3. SuperAdmin before DB initialized -> 404
+      res = await mock.invoke('POST', '/api/ops/sql/explain', {
+        accountId: 'acc-admin',
+        body: { sql: 'SELECT 1' },
+      })
+      assert.equal(res.status, 404)
+
+      // Create workspace shard DB
+      const wsDir = join(home, DATA_DIR_NAME, 'workspaces', 'ws-prod')
+      mkdirSync(wsDir, { recursive: true })
+      const db = new DatabaseSync(join(wsDir, 'biu.sqlite'))
+      db.exec(`
+        CREATE TABLE pages (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, title TEXT NOT NULL);
+        CREATE INDEX idx_pages_ws ON pages(workspace_id);
+      `)
+      db.close()
+
+      // 4. SuperAdmin invalid payloads & unsafe SQL -> 400
+      res = await mock.invoke('POST', '/api/ops/sql/explain', {
+        accountId: 'acc-admin',
+        rawJsonError: true,
+      })
+      assert.equal(res.status, 400)
+
+      res = await mock.invoke('POST', '/api/ops/sql/explain', {
+        accountId: 'acc-admin',
+        body: { sql: '   ' },
+      })
+      assert.equal(res.status, 400)
+
+      for (const badSql of [
+        'DELETE FROM pages',
+        'PRAGMA journal_mode = WAL',
+        'SELECT * FROM pages; DROP TABLE pages',
+        'SELECT id, title FROM pages WHERE workspace_id = ? AND trun...',
+      ]) {
+        res = await mock.invoke('POST', '/api/ops/sql/explain', {
+          accountId: 'acc-admin',
+          headers: { 'x-biu-workspace-id': 'ws-prod' },
+          body: { sql: badSql },
+        })
+        assert.equal(res.status, 400, `Expected 400 for ${badSql}`)
+      }
+
+      // 5. SuperAdmin valid fingerprint query via x-biu-workspace-id header -> 200
+      res = await mock.invoke('POST', '/api/ops/sql/explain', {
+        accountId: 'acc-admin',
+        headers: { 'x-biu-workspace-id': 'ws-prod' },
+        body: {
+          sql: 'SELECT id, title FROM pages WHERE workspace_id = ? AND id IN (?,...) LIMIT ?',
+        },
+      })
+      assert.equal(res.status, 200)
+      assert.equal(res.headers['cache-control'], 'no-store')
+
+      const parsed = DIAGNOSTICS_CONTRACTS.explainSql.response.parse(res.json) as SqlExplainResult
+      assert.equal(
+        parsed.normalizedSql,
+        'SELECT id, title FROM pages WHERE workspace_id = ? AND id IN (?,...) LIMIT ?',
+      )
+      assert.equal(
+        parsed.preparedSql,
+        'SELECT id, title FROM pages WHERE workspace_id = NULL AND id IN (NULL) LIMIT NULL',
+      )
+      assert.ok(parsed.steps.length >= 1)
+      assert.equal(parsed.summary.hasFullScan, false)
+      assert.ok(parsed.summary.indexCount >= 1)
+
+      // 6. Desktop mode allows local access without RBAC token
+      process.env.BIU_PROFILE = 'desktop'
+      res = await mock.invoke('POST', '/api/ops/sql/explain', {
+        body: {
+          sql: 'WITH p AS (SELECT id, title FROM pages WHERE title = $1) SELECT * FROM p',
+          workspaceId: 'ws-prod',
+        },
+      })
+      assert.equal(res.status, 200)
+      const desktopPlan = res.json as SqlExplainResult
+      assert.equal(desktopPlan.summary.hasFullScan, true)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+})

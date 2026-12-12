@@ -1,7 +1,9 @@
+import { useState } from 'react'
 import { MagnifyingGlassIcon } from '@heroicons/react/16/solid'
 import { useT } from '@biu/public-i18n/react'
-import { TimeseriesChart } from './charts.tsx'
+import { TimeseriesChart, type ChartAnomalyMarker } from './charts.tsx'
 import { DIAGNOSTICS_I18N_NS, ensureDiagnosticsLocales } from './locales/index.ts'
+import { ensureProVizStyle } from './pro-viz-styles.ts'
 import {
   formatBytes,
   formatClock,
@@ -62,6 +64,64 @@ function insightTone(severity: DiagnosticsInsight['severity']): 'danger' | 'warn
   return 'accent'
 }
 
+interface OverviewAnomalyMarker extends ChartAnomalyMarker {
+  traceId?: string
+  navId?: string
+}
+
+function buildOverviewAnomalyMarkers(snapshot: DiagnosticsSnapshot): OverviewAnomalyMarker[] {
+  const markers: OverviewAnomalyMarker[] = []
+  for (const stall of snapshot.stallSnapshots) {
+    const routeHint = stall.inFlightRoutes[0] ? ` · ${stall.inFlightRoutes[0]}` : ''
+    markers.push({
+      ts: stall.ts,
+      kind: 'stall',
+      label: `EL Stall ${formatMs(stall.lagMs)}${routeHint}`,
+    })
+  }
+
+  const seenTraceIds = new Set<string>()
+  const allTraces = [...snapshot.slowTraces, ...(snapshot.recentTraces ?? [])]
+  for (const trace of allTraces) {
+    if (seenTraceIds.has(trace.traceId)) continue
+    seenTraceIds.add(trace.traceId)
+    if (trace.status >= 500) {
+      markers.push({
+        ts: trace.ts,
+        kind: 'error',
+        label: `${trace.status} ${trace.method} ${trace.pattern}`,
+        traceId: trace.traceId,
+        navId: trace.parentTraceId,
+      })
+    }
+  }
+
+  for (const log of snapshot.recentLogs ?? []) {
+    if (log.level === 'error') {
+      markers.push({
+        ts: log.ts,
+        kind: 'error',
+        label: `[${log.scope}] ${log.message.slice(0, 64)}`,
+        traceId: log.traceId,
+      })
+    }
+  }
+
+  for (const err of snapshot.clientErrors ?? []) {
+    if (err.level === 'error') {
+      markers.push({
+        ts: err.ts,
+        kind: 'error',
+        label: `[${err.source}] ${err.message.slice(0, 64)}`,
+        traceId: err.traceId,
+        navId: err.navId,
+      })
+    }
+  }
+
+  return markers.sort((a, b) => a.ts - b.ts)
+}
+
 export function DiagnosticsOverviewTab({
   snapshot,
   onLookupTrace,
@@ -71,10 +131,25 @@ export function DiagnosticsOverviewTab({
   onLookupTrace?: (traceId: string) => void
   onViewRouteE2e?: (target: { navId?: string; traceId?: string }) => void
 }) {
+  ensureProVizStyle()
   const t = useT(DIAGNOSTICS_I18N_NS)
+  const [syncedHoverIdx, setSyncedHoverIdx] = useState<number | null>(null)
   const { runtime, timeseries, http, ws, sqlite, agentAndRuntime, rum, outbound, diagnosticsInsights } = snapshot
   const latestPoint = timeseries.length > 0 ? timeseries[timeseries.length - 1] : null
   const timestamps = timeseries.map((pt) => pt.ts)
+  const anomalyMarkers = buildOverviewAnomalyMarkers(snapshot)
+
+  const handleMarkerClick = (marker: ChartAnomalyMarker) => {
+    const rich = anomalyMarkers.find(
+      (m) => m.ts === marker.ts && m.kind === marker.kind && m.label === marker.label,
+    )
+    if (!rich) return
+    if ((rich.navId || rich.traceId) && onViewRouteE2e) {
+      onViewRouteE2e({ navId: rich.navId, traceId: rich.traceId })
+    } else if (rich.traceId && onLookupTrace) {
+      onLookupTrace(rich.traceId)
+    }
+  }
   const totalWalBytes =
     runtime.dbFiles.biuWalBytes + runtime.dbFiles.eventsWalBytes + (runtime.dbFiles.workspaceWalBytes ?? 0)
   const elTone = lagTone(runtime.eventLoop.p95Ms)
@@ -214,6 +289,26 @@ export function DiagnosticsOverviewTab({
         </div>
       </div>
 
+      {syncedHoverIdx != null || anomalyMarkers.length > 0 ? (
+        <div className="biu-viz-charts-syncbar" data-testid="diag-overview-charts-syncbar">
+          <div className="biu-diag-controls">
+            {syncedHoverIdx != null && timestamps[syncedHoverIdx] ? (
+              <span className="biu-diag-tag is-accent" data-testid="diag-overview-synced-badge">
+                {t('overview.syncedSampleBadge', {
+                  index: syncedHoverIdx + 1,
+                  time: formatClock(timestamps[syncedHoverIdx]),
+                })}
+              </span>
+            ) : null}
+            {anomalyMarkers.length > 0 ? (
+              <span className="biu-diag-tag is-danger" data-testid="diag-overview-anomaly-badge">
+                {t('overview.anomalyCountBadge', { count: anomalyMarkers.length })}
+              </span>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
       <div className="biu-diag-grid-2">
         <TimeseriesChart
           testId="diag-chart-eventloop"
@@ -221,6 +316,11 @@ export function DiagnosticsOverviewTab({
           subtitle={t('overview.elChartSubtitle')}
           unit="ms"
           timestamps={timestamps}
+          thresholdY={50}
+          syncedHoverIdx={syncedHoverIdx}
+          onHoverIdxChange={setSyncedHoverIdx}
+          markers={anomalyMarkers}
+          onMarkerClick={handleMarkerClick}
           series={[
             {
               id: 'el-p95',
@@ -251,6 +351,10 @@ export function DiagnosticsOverviewTab({
           subtitle={t('overview.memChartSubtitle')}
           unit=" MB"
           timestamps={timestamps}
+          syncedHoverIdx={syncedHoverIdx}
+          onHoverIdxChange={setSyncedHoverIdx}
+          markers={anomalyMarkers}
+          onMarkerClick={handleMarkerClick}
           series={[
             {
               id: 'rss',
@@ -265,6 +369,65 @@ export function DiagnosticsOverviewTab({
               color: 'var(--biu-color-ok)',
               values: timeseries.map((p) => p.heapUsedMb),
               fill: true,
+            },
+          ]}
+        />
+
+        <TimeseriesChart
+          testId="diag-chart-http"
+          title={t('overview.httpChartTitle')}
+          subtitle={t('overview.httpChartSubtitle')}
+          unit="ms"
+          timestamps={timestamps}
+          syncedHoverIdx={syncedHoverIdx}
+          onHoverIdxChange={setSyncedHoverIdx}
+          markers={anomalyMarkers}
+          onMarkerClick={handleMarkerClick}
+          series={[
+            {
+              id: 'http-rps',
+              label: 'HTTP RPS',
+              color: 'var(--biu-color-ink-blue,#0284c7)',
+              unit: '/s',
+              values: timeseries.map((p) => p.httpRps),
+              fill: true,
+            },
+            {
+              id: 'http-p95',
+              label: 'HTTP P95',
+              color: 'var(--biu-color-emphasis)',
+              unit: 'ms',
+              values: timeseries.map((p) => p.httpP95Ms),
+              dashed: true,
+            },
+          ]}
+        />
+
+        <TimeseriesChart
+          testId="diag-chart-sql-agents"
+          title={t('overview.sqlAgentsChartTitle')}
+          subtitle={t('overview.sqlAgentsChartSubtitle')}
+          unit="/s"
+          timestamps={timestamps}
+          syncedHoverIdx={syncedHoverIdx}
+          onHoverIdxChange={setSyncedHoverIdx}
+          markers={anomalyMarkers}
+          onMarkerClick={handleMarkerClick}
+          series={[
+            {
+              id: 'sql-qps',
+              label: 'SQL QPS',
+              color: 'var(--biu-color-warning)',
+              unit: '/s',
+              values: timeseries.map((p) => p.sqlQps),
+              fill: true,
+            },
+            {
+              id: 'active-agents',
+              label: 'Agents',
+              color: 'var(--biu-color-ok)',
+              unit: '',
+              values: timeseries.map((p) => p.activeAgents),
             },
           ]}
         />

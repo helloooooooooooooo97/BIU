@@ -1,3 +1,7 @@
+import { e2eProEn } from './parts/e2e-pro-en.ts'
+import { shellProEn } from './parts/shell-pro-en.ts'
+import { vizProEn } from './parts/viz-pro-en.ts'
+
 export const enUS = {
   'health.healthy': 'Healthy',
   'health.degraded': 'Degraded',
@@ -317,6 +321,9 @@ export const enUS = {
   'e2e.metaWorkspace': 'Workspace',
   'e2e.metaAttributes': 'Span Metadata & Attributes',
   'e2e.openInSlowTraces': 'Open in Slow Requests',
+  ...e2eProEn,
+  ...vizProEn,
+  ...shellProEn,
 } as const
 
 export default enUS

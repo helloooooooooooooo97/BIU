@@ -3,6 +3,7 @@ export type DiagnosticsTab =
   | 'overview'
   | 'slow-sql'
   | 'slow-traces'
+  | 'cpu-profiler'
   | 'stalls-tenants'
   | 'caches-heap'
   | 'logs-errors'
@@ -11,6 +12,7 @@ export interface OpenObservabilityTabDetail {
   tab?: DiagnosticsTab
   traceId?: string
   navId?: string
+  sqlFilter?: string
   split?: 'right'
 }
 
