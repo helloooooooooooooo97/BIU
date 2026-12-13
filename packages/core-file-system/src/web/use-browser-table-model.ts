@@ -14,7 +14,6 @@ import type { CollectionSchema, CollectionSchemaPack, DbRecord, FieldSpec, Field
 import type { CollectionChrome, CollectionViewType } from '@biu/type-file-system/ui'
 import { collectQueryFields, type FilterGroup, type SortRule } from '../query-logic.ts'
 import { fsSharedT } from '../shared/locales/index.ts'
-import { flatMapKey } from './browser-chrome-locks.ts'
 import {
   LIST_SEED_COLUMNS,
   arrayVersionToken,
@@ -265,14 +264,17 @@ function deriveViewColumnsMeta(params: {
     ]
     const visibleCols = requested.filter(
       (key) =>
-        !schema ||
-        allowed.has(key) ||
-        Boolean(parseTagFlatColumnKey(key)) ||
-        key === 'shareScope' ||
-        key === 'shareRole' ||
-        cellKeys.includes(key),
+        key !== 'actions' &&
+        (!schema ||
+          allowed.has(key) ||
+          Boolean(parseTagFlatColumnKey(key)) ||
+          key === 'shareScope' ||
+          key === 'shareRole' ||
+          cellKeys.includes(key)),
     )
-    const cols = visibleCols.length ? visibleCols : [...(columnKeys.length ? columnKeys : ['title']), ...cellKeys]
+    const cols = visibleCols.length
+      ? visibleCols
+      : [...(columnKeys.filter((k) => k !== 'actions').length ? columnKeys.filter((k) => k !== 'actions') : ['title']), ...cellKeys]
     if (cols.length) {
       const queryKeys = [...collectQueryFields(sorts, filterTree, schema?.labelField ?? 'title')]
       listColumns = listProjectionKeys({ schema, columns: [...cols, ...queryKeys], groupBy })
@@ -974,22 +976,6 @@ export function useBrowserTableModel(opts: UseBrowserTableModelOptions) {
     () => `${JSON.stringify(columnViews)}\0${tagViewsStamp}\0${pinStamp}`,
     [columnViews, tagViewsStamp, pinStamp],
   )
-  const checkLayoutExtra = useMemo(
-    () =>
-      [
-        grouping ? 1 : 0,
-        page,
-        pageSize,
-        detailId ?? '',
-        `${pickedIds.length}:${arrayVersionToken(pickedIds)}`,
-        `${items.length}:${arrayVersionToken(items)}`,
-        grouped.map((group) => `${group.key}:${group.rows.length}`).join(','),
-        flatMapKey(collapsed),
-        flatMapKey(collapsedGroups),
-        flatMapKey(columnWidths),
-      ].join('\0'),
-    [collapsed, collapsedGroups, columnWidths, detailId, grouped, grouping, items, page, pageSize, pickedIds],
-  )
 
   const onVisibleRange = useCallback(
     (start: number, end: number) => {
@@ -1070,7 +1056,6 @@ export function useBrowserTableModel(opts: UseBrowserTableModelOptions) {
     pinOffsets,
     tableResetKey,
     columnViewsStamp,
-    checkLayoutExtra,
     onVisibleRange,
     startColResize,
     captureTableFoldSnapshot,

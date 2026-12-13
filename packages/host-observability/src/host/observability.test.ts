@@ -74,8 +74,8 @@ describe('MetricsRegistry', () => {
     assert.ok(text.endsWith('\n'))
   })
 
-  test('isolates each MetricsRegistry from the global prom-client registry and supports collectDefaultMetrics + dynamic collectors', async () => {
-    const regA = new MetricsRegistry({ collectDefaultMetrics: true })
+  test('isolates each MetricsRegistry from the global prom-client registry and supports dynamic collectors', async () => {
+    const regA = new MetricsRegistry()
     const regB = new MetricsRegistry()
 
     const cA = regA.counter('isolated_counter_total', 'Counter in registry A', ['env'])
@@ -90,9 +90,6 @@ describe('MetricsRegistry', () => {
     const outA = await regA.renderPrometheus()
     assert.ok(outA.includes('isolated_counter_total{env="a"} 3'))
     assert.ok(!outA.includes('env="b"'))
-    assert.ok(outA.includes('nodejs_heap_size_total_bytes'))
-    assert.ok(outA.includes('nodejs_eventloop_lag_seconds'))
-    assert.ok(outA.includes('nodejs_version_info'))
 
     const outB = await regB.renderPrometheus()
     assert.ok(outB.includes('isolated_counter_total{env="b"} 9'))
@@ -399,6 +396,7 @@ describe('ObservabilityService & HTTP routes', () => {
         headers: Object.fromEntries(
           Object.entries(opts?.headers ?? {}).map(([k, v]) => [k.toLowerCase(), v]),
         ),
+        socket: { remoteAddress: '127.0.0.1' },
       } as unknown as IncomingMessage
 
       const routeCtx: RouteContext = {
@@ -733,6 +731,12 @@ describe('ObservabilityService & HTTP routes', () => {
       // Without token -> 401
       const unauth = await fetch(`http://127.0.0.1:${freePort}/metrics`)
       assert.equal(unauth.status, 401)
+
+      // Even if BIU_METRICS_TOKEN is unset in cloud-worker (rbac), loopback without token must still be rejected (401)
+      delete process.env.BIU_METRICS_TOKEN
+      const unauthNoToken = await fetch(`http://127.0.0.1:${freePort}/metrics`)
+      assert.equal(unauthNoToken.status, 401)
+      process.env.BIU_METRICS_TOKEN = 'worker-secret'
 
       // With valid token -> 200 Prometheus text
       const ok = await fetch(`http://127.0.0.1:${freePort}/metrics`, {

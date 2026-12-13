@@ -609,9 +609,11 @@ export function apply(ctx: Context) {
           const mutatedCollection =
             change.scope === 'records'
               ? (change.delta?.collection ?? change.path)
-              : change.scope === 'views' || change.scope === 'content'
-                ? change.path
-                : undefined
+              : change.scope === 'views'
+                ? '/views'
+                : change.scope === 'content'
+                  ? change.path
+                  : undefined
           invalidateListReads(mutatedCollection)
           if (change.scope === 'records' && change.delta) {
             applyDeltaToListCache(change.delta)

@@ -463,3 +463,50 @@ test('aborting one caller does not cancel another caller sharing singleflight bo
     globalThis.fetch = original
   }
 })
+
+test('listCollection aborts superseded network fetch when sole caller aborts, and preserves fetch when another caller shares it', async () => {
+  const original = globalThis.fetch
+  const fetchSignals: AbortSignal[] = []
+  const resolvers: Array<(res: Response) => void> = []
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.signal) fetchSignals.push(init.signal)
+    return new Promise<Response>((resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => {
+        reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
+      })
+      resolvers.push(resolve)
+    })
+  }) as typeof fetch
+
+  try {
+    invalidateListReads()
+    // 1. Sole caller aborts -> underlying HTTP signal is aborted immediately
+    const soloCtrl = new AbortController()
+    const soloPromise = listCollection({ path: '/data', limit: 50, signal: soloCtrl.signal })
+    assert.equal(fetchSignals.length, 1)
+    soloCtrl.abort()
+    await assert.rejects(() => soloPromise, (err: unknown) => err instanceof Error && err.name === 'AbortError')
+    assert.equal(fetchSignals[0]?.aborted, true)
+
+    // 2. Two concurrent callers share in-flight request; Caller 1 aborts -> underlying fetch stays alive for Caller 2
+    const c1 = new AbortController()
+    const c2 = new AbortController()
+    const p1 = listCollection({ path: '/data', limit: 50, signal: c1.signal })
+    const p2 = listCollection({ path: '/data', limit: 50, signal: c2.signal })
+    assert.equal(fetchSignals.length, 2)
+    c1.abort()
+    await assert.rejects(() => p1, (err: unknown) => err instanceof Error && err.name === 'AbortError')
+    assert.equal(fetchSignals[1]?.aborted, false)
+    resolvers[1]?.(
+      new Response(JSON.stringify({ items: [{ id: 'pages::p1' }], total: 1 }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    )
+    const page2 = await p2
+    assert.equal(page2.total, 1)
+  } finally {
+    invalidateListReads()
+    globalThis.fetch = original
+  }
+})

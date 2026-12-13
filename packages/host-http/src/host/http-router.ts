@@ -200,19 +200,6 @@ function parseJson(raw: Buffer): unknown {
   }
 }
 
-/** 旧路径：/api/sessions 与 /api/account/sessions → /agents。 */
-export function rewriteLegacyAgentApi(pathname: string) {
-  const accountLegacy = '/api/account/' + 'sessions'
-  if (pathname === accountLegacy || pathname.startsWith(accountLegacy + '/')) {
-    return '/api/account/agents' + pathname.slice(accountLegacy.length)
-  }
-  const legacy = '/api/' + 'sessions'
-  if (pathname === legacy || pathname.startsWith(legacy + '/')) {
-    return '/api/agents' + pathname.slice(legacy.length)
-  }
-  return pathname
-}
-
 function safeDecodeURIComponent(raw: string): string {
   try {
     return decodeURIComponent(raw)
@@ -628,7 +615,6 @@ export class HttpRouter {
       }
       return
     }
-    url.pathname = rewriteLegacyAgentApi(url.pathname)
     const method = (req.method ?? 'GET').toUpperCase() as Method
     const corsHeaders = buildCorsHeaders(req.headers.origin)
     const startedAt = Date.now()

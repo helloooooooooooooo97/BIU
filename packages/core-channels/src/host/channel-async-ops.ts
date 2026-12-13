@@ -2467,43 +2467,65 @@ export class ChannelAsyncOps {
     const defaultId = workspaceDefaultChannelId(workspaceId)
     const now = Date.now()
     const syncedAccountIds = new Set(prev?.syncedAccountIds ?? [])
-    await driver.transaction(async (tx) => {
-      const pChk = createSqlParams(tx.dialect)
-      const existing = await queryOneNativeOrFallback<{ id?: string }>(
-        tx,
-        `SELECT id FROM channels WHERE id = ${pChk.add(defaultId)}`,
-        pChk.params,
+    const desiredMembers: Array<[string, string, string, string, string, number]> = []
+    if (wsMembers && wsMembers.length > 0) {
+      for (const wm of wsMembers) {
+        const chRole = wm.role === 'owner' ? 'owner' : wm.role === 'admin' ? 'admin' : 'member'
+        desiredMembers.push([defaultId, 'account', wm.account_id, chRole, 'system', now])
+        syncedAccountIds.add(wm.account_id)
+      }
+    } else if (accountId) {
+      desiredMembers.push([defaultId, 'account', accountId, 'owner', 'system', now])
+      syncedAccountIds.add(accountId)
+    }
+    const pPre = createSqlParams(driver.dialect)
+    const channelExists = Boolean(
+      await queryOneNativeOrFallback<{ ok?: number }>(
+        driver,
+        `SELECT 1 AS ok FROM channels WHERE id = ${pPre.add(defaultId)} LIMIT 1`,
+        pPre.params,
+      ),
+    )
+    const presentAccountIds = new Set<string>()
+    if (channelExists) {
+      const pMem = createSqlParams(driver.dialect)
+      const presentRows = await queryNativeOrFallback<{ member_id: string }>(
+        driver,
+        `SELECT member_id FROM channel_members WHERE channel_id = ${pMem.add(defaultId)} AND member_type = 'account'`,
+        pMem.params,
       )
-      if (!existing) {
-        const pIns = createSqlParams(tx.dialect)
-        await executeNativeOrFallback(
+      for (const r of presentRows) presentAccountIds.add(r.member_id)
+    }
+    const missingMembers = desiredMembers.filter((row) => !presentAccountIds.has(row[2]))
+    if (!channelExists || missingMembers.length > 0) {
+      await driver.transaction(async (tx) => {
+        const pChk = createSqlParams(tx.dialect)
+        const existing = await queryOneNativeOrFallback<{ id?: string }>(
           tx,
-          `INSERT INTO channels (id, workspace_id, kind, dm_key, name, topic, access_mode, config_json, created_by, created_at, updated_at)
-           VALUES (${pIns.add(defaultId)}, ${pIns.add(workspaceId)}, 'channel', '', '空间群', '', 'workspace', ${pIns.add(JSON.stringify({ workspaceDefault: true }))}, ${pIns.add(accountId || 'system')}, ${pIns.add(now)}, 0)
-           ON CONFLICT DO NOTHING`,
-          pIns.params,
+          `SELECT id FROM channels WHERE id = ${pChk.add(defaultId)} LIMIT 1`,
+          pChk.params,
         )
-      }
-      const membersToAdd: Array<[string, string, string, string, string, number]> = []
-      if (wsMembers && wsMembers.length > 0) {
-        for (const wm of wsMembers) {
-          const chRole = wm.role === 'owner' ? 'owner' : wm.role === 'admin' ? 'admin' : 'member'
-          membersToAdd.push([defaultId, 'account', wm.account_id, chRole, 'system', now])
-          syncedAccountIds.add(wm.account_id)
+        if (!existing) {
+          const pIns = createSqlParams(tx.dialect)
+          await executeNativeOrFallback(
+            tx,
+            `INSERT INTO channels (id, workspace_id, kind, dm_key, name, topic, access_mode, config_json, created_by, created_at, updated_at)
+             VALUES (${pIns.add(defaultId)}, ${pIns.add(workspaceId)}, 'channel', '', '空间群', '', 'workspace', ${pIns.add(JSON.stringify({ workspaceDefault: true }))}, ${pIns.add(accountId || 'system')}, ${pIns.add(now)}, 0)
+             ON CONFLICT DO NOTHING`,
+            pIns.params,
+          )
         }
-      } else if (accountId) {
-        membersToAdd.push([defaultId, 'account', accountId, 'owner', 'system', now])
-        syncedAccountIds.add(accountId)
-      }
-      if (membersToAdd.length > 0) {
-        await executeBatchInsert(tx, {
-          table: 'channel_members',
-          columns: ['channel_id', 'member_type', 'member_id', 'role', 'added_by', 'added_at'],
-          rows: membersToAdd,
-          onConflict: 'nothing',
-        })
-      }
-    })
+        const toInsert = channelExists ? missingMembers : desiredMembers
+        if (toInsert.length > 0) {
+          await executeBatchInsert(tx, {
+            table: 'channel_members',
+            columns: ['channel_id', 'member_type', 'member_id', 'role', 'added_by', 'added_at'],
+            rows: toInsert,
+            onConflict: 'nothing',
+          })
+        }
+      })
+    }
     byWs.set(workspaceId, { wsMemberCount, syncedAccountIds })
   }
 

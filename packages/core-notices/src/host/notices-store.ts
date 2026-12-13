@@ -1,5 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
-import { mkdir, rename, unlink, writeFile } from 'node:fs/promises'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import {
   allocateRecordId,
@@ -104,10 +103,6 @@ function isDatabaseSync(value: unknown): value is DatabaseSync {
   )
 }
 
-function isStandaloneJsonPath(path: string) {
-  return path.toLowerCase().endsWith('.json')
-}
-
 export function noticeToRecord(row: NoticeRow): DbRecord {
   return {
     id: row.id,
@@ -142,7 +137,7 @@ function parseRow(raw: unknown): NoticeRow | null {
     sourceKey,
     ...(accountId ? { accountId } : {}),
     ...(workspaceId ? { workspaceId } : {}),
-    ...(rec.content && typeof rec.content === 'object' ? { content: rec.content } : {}),
+    ...(rec.content !== undefined ? { content: rec.content } : {}),
     createdAt,
     updatedAt: Number(rec.updatedAt) || createdAt,
   }
@@ -210,103 +205,18 @@ function runSavepoint<T>(db: DatabaseSync, name: string, fn: () => T): T {
   }
 }
 
-function importLegacyNoticesJson(db: DatabaseSync, legacyJsonPath: string) {
-  if (!legacyJsonPath) return
-  const collabStateReady = hasCollabStateTable(db)
-  if (collabStateReady) {
-    const marker = db.prepare(`SELECT value FROM collab_state WHERE key = ?`).get(LEGACY_IMPORT_KEY) as
-      | { value?: string }
-      | undefined
-    if (marker?.value) return
-  }
-  const existing = db.prepare(`SELECT 1 FROM notices LIMIT 1`).get()
-  if (existing) {
-    if (collabStateReady) {
-      db.prepare(
-        `INSERT INTO collab_state (key, value) VALUES (?, ?)
-         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
-      ).run(
-        LEGACY_IMPORT_KEY,
-        JSON.stringify({ importedAt: Date.now(), skipped: 'table_not_empty' }),
-      )
-    }
-    return
-  }
-  if (!existsSync(legacyJsonPath)) return
-
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(readFileSync(legacyJsonPath, 'utf8')) as unknown
-  } catch (error) {
-    console.warn('[notices-store] failed to parse legacy notices.json', error)
-    return
-  }
-  if (!Array.isArray(parsed)) return
-
-  const seen = new Set<string>()
-  const rows: NoticeRow[] = []
-  for (const raw of parsed) {
-    const row = parseRow(raw)
-    if (!row || seen.has(row.id)) continue
-    seen.add(row.id)
-    rows.push(row)
-  }
-
-  try {
-    runSavepoint(db, 'biu_notices_import', () => {
-      const insert = db.prepare(
-        `INSERT INTO notices
-          (id, account_id, workspace_id, source_key, read, created_at, updated_at, payload_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT DO NOTHING`,
-      )
-      for (const row of rows) {
-        insert.run(
-          row.id,
-          row.accountId ?? '',
-          row.workspaceId ?? '',
-          row.sourceKey,
-          row.read ? 1 : 0,
-          row.createdAt,
-          row.updatedAt,
-          serializePayload(row),
-        )
-      }
-      if (collabStateReady) {
-        db.prepare(
-          `INSERT INTO collab_state (key, value) VALUES (?, ?)
-           ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
-        ).run(
-          LEGACY_IMPORT_KEY,
-          JSON.stringify({ importedAt: Date.now(), count: rows.length }),
-        )
-      }
-    })
-  } catch (error) {
-    console.warn('[notices-store] legacy notices.json import transaction failed', error)
-  }
-}
-
 export class NoticesStore {
-  private byAccount = new Map<string, NoticeRow[]>()
-  private byId = new Map<string, NoticeRow>()
-  private bySource = new Map<string, Set<NoticeRow>>()
   private db: DatabaseSync | null = null
   private sqlDriver: SqlDriverPort | null = null
   private ownsDb = false
-  private file = ''
-  private flushTimer: ReturnType<typeof setTimeout> | null = null
-  private flushInFlight: Promise<void> | null = null
-  private flushDirty = false
-  private flushSeq = 0
-
-  private resetIndexes() {
-    this.byAccount.clear()
-    this.byId.clear()
-    this.bySource.clear()
-  }
-
   private baseSqlitePath = ''
+  private lastTimestamp = 0
+
+  private nextTimestamp(): number {
+    const now = Date.now()
+    this.lastTimestamp = now > this.lastTimestamp ? now : this.lastTimestamp + 1
+    return this.lastTimestamp
+  }
   private shardDbs = new WorkspaceShardLruCache<DatabaseSync>((db) => {
     try {
       db.close()
@@ -350,8 +260,15 @@ export class NoticesStore {
     return this.sqlDriver
   }
 
-  private dbFor(workspaceId?: string): DatabaseSync | null {
-    if (!this.db) return null
+  private ensureDb(): DatabaseSync {
+    if (!this.db) {
+      this.open(':memory:')
+    }
+    return this.db!
+  }
+
+  private dbFor(workspaceId?: string): DatabaseSync {
+    const base = this.ensureDb()
     const ws = String(workspaceId ?? currentTenantScope().workspaceId ?? '').trim()
     if (this.baseSqlitePath && this.baseSqlitePath !== ':memory:' && ws && isWorkspaceShardingEnabled()) {
       return this.shardDbs.getOrCreate(ws, () => {
@@ -360,87 +277,107 @@ export class NoticesStore {
         return shardDb
       })
     }
-    return this.db
+    return base
   }
 
-  private indexRow(row: NoticeRow, prepend = false) {
-    const acct = row.accountId ?? ''
-    let bucket = this.byAccount.get(acct)
-    if (!bucket) {
-      bucket = []
-      this.byAccount.set(acct, bucket)
+  private importLegacyNoticesJson(baseDb: DatabaseSync, legacyJsonPath: string) {
+    if (!legacyJsonPath) return
+    const collabStateReady = hasCollabStateTable(baseDb)
+    if (collabStateReady) {
+      const marker = baseDb.prepare(`SELECT value FROM collab_state WHERE key = ?`).get(LEGACY_IMPORT_KEY) as
+        | { value?: string }
+        | undefined
+      if (marker?.value) return
     }
-    if (prepend) bucket.unshift(row)
-    else bucket.push(row)
-    this.byId.set(row.id, row)
-    let srcSet = this.bySource.get(row.sourceKey)
-    if (!srcSet) {
-      srcSet = new Set<NoticeRow>()
-      this.bySource.set(row.sourceKey, srcSet)
+    const existing = baseDb.prepare(`SELECT 1 FROM notices LIMIT 1`).get()
+    if (existing) {
+      if (collabStateReady) {
+        baseDb.prepare(`INSERT OR REPLACE INTO collab_state (key, value) VALUES (?, ?)`).run(
+          LEGACY_IMPORT_KEY,
+          JSON.stringify({ importedAt: Date.now(), skipped: 'table_not_empty' }),
+        )
+      }
+      return
     }
-    srcSet.add(row)
-  }
+    if (!existsSync(legacyJsonPath)) return
 
-  private unindexMetadata(row: NoticeRow) {
-    this.byId.delete(row.id)
-    const srcSet = this.bySource.get(row.sourceKey)
-    if (srcSet) {
-      srcSet.delete(row)
-      if (srcSet.size === 0) this.bySource.delete(row.sourceKey)
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(readFileSync(legacyJsonPath, 'utf8')) as unknown
+    } catch (error) {
+      console.warn('[notices-store] failed to parse legacy notices.json', error)
+      return
     }
-  }
+    if (!Array.isArray(parsed)) return
 
-  private allRows(): NoticeRow[] {
-    const out: NoticeRow[] = []
-    for (const bucket of this.byAccount.values()) {
-      for (const row of bucket) out.push(row)
+    const seen = new Set<string>()
+    const rows: NoticeRow[] = []
+    for (const raw of parsed) {
+      const row = parseRow(raw)
+      if (!row || seen.has(row.id)) continue
+      seen.add(row.id)
+      rows.push(row)
     }
-    return out
+
+    try {
+      const rowsByDb = new Map<DatabaseSync, NoticeRow[]>()
+      for (const row of rows) {
+        const targetDb = this.dbFor(row.workspaceId)
+        let bucket = rowsByDb.get(targetDb)
+        if (!bucket) {
+          bucket = []
+          rowsByDb.set(targetDb, bucket)
+        }
+        bucket.push(row)
+      }
+
+      for (const [targetDb, bucket] of rowsByDb) {
+        runSavepoint(targetDb, 'biu_notices_import', () => {
+          const insert = targetDb.prepare(
+            `INSERT OR IGNORE INTO notices
+              (id, account_id, workspace_id, source_key, read, created_at, updated_at, payload_json)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          for (const row of bucket) {
+            insert.run(
+              row.id,
+              row.accountId ?? '',
+              row.workspaceId ?? '',
+              row.sourceKey,
+              row.read ? 1 : 0,
+              row.createdAt,
+              row.updatedAt,
+              serializePayload(row),
+            )
+          }
+        })
+      }
+
+      if (collabStateReady) {
+        baseDb.prepare(`INSERT OR REPLACE INTO collab_state (key, value) VALUES (?, ?)`).run(
+          LEGACY_IMPORT_KEY,
+          JSON.stringify({ importedAt: Date.now(), count: rows.length }),
+        )
+      }
+    } catch (error) {
+      console.warn('[notices-store] legacy notices.json import transaction failed', error)
+    }
   }
 
   open(target?: string | DatabaseSync, options?: NoticesStoreOpenOptions) {
-    if (this.flushTimer) {
-      clearTimeout(this.flushTimer)
-      this.flushTimer = null
-    }
-    this.flushDirty = false
     this.closeDb()
-    this.resetIndexes()
 
     if (isDatabaseSync(target)) {
       this.db = target
       this.ownsDb = false
-      this.file = ''
       target.exec(ENSURE_NOTICES_SQL)
       if (options?.legacyJsonPath) {
-        importLegacyNoticesJson(target, options.legacyJsonPath)
+        this.importLegacyNoticesJson(target, options.legacyJsonPath)
       }
       return this
     }
 
     const path = target ?? biuSqlitePath()
-    if (path === ':memory:') {
-      this.file = ':memory:'
-      return this
-    }
-
-    if (isStandaloneJsonPath(path)) {
-      this.file = path
-      mkdirSync(dirname(path), { recursive: true })
-      try {
-        const parsed = JSON.parse(readFileSync(path, 'utf8')) as unknown
-        if (Array.isArray(parsed)) {
-          for (const raw of parsed) {
-            const row = parseRow(raw)
-            if (row && !this.byId.has(row.id)) this.indexRow(row, false)
-          }
-        }
-      } catch {
-        this.resetIndexes()
-      }
-      return this
-    }
-
     const sqliteTarget = path === 'sqlite::memory:' ? ':memory:' : path
     if (sqliteTarget !== ':memory:') {
       mkdirSync(dirname(sqliteTarget), { recursive: true })
@@ -450,7 +387,6 @@ export class NoticesStore {
     this.db = db
     this.baseSqlitePath = sqliteTarget
     this.ownsDb = true
-    this.file = ''
     const legacyPath =
       options?.legacyJsonPath !== undefined
         ? options.legacyJsonPath
@@ -458,22 +394,9 @@ export class NoticesStore {
           ? join(dirname(sqliteTarget), 'notices.json')
           : ''
     if (legacyPath) {
-      importLegacyNoticesJson(db, legacyPath)
+      this.importLegacyNoticesJson(db, legacyPath)
     }
     return this
-  }
-
-  private matchesWorkspace(row: NoticeRow, scope = currentTenantScope()) {
-    const rowWs = row.workspaceId ?? ''
-    if (scope.workspaceId && rowWs && rowWs !== scope.workspaceId) return false
-    if (!scope.workspaceId && rowWs) return false
-    return true
-  }
-
-  private matchesTenant(row: NoticeRow, scope = currentTenantScope()) {
-    const rowAcct = row.accountId ?? ''
-    if (rowAcct !== scope.accountId) return false
-    return this.matchesWorkspace(row, scope)
   }
 
   private sqlWorkspaceClause(workspaceId: string): { clause: string; params: string[] } {
@@ -486,28 +409,21 @@ export class NoticesStore {
   list() {
     const scope = currentTenantScope()
     const db = this.dbFor(scope.workspaceId)
-    if (db) {
-      const ws = this.sqlWorkspaceClause(scope.workspaceId)
-      const rows = db
-        .prepare(
-          `SELECT id, account_id, workspace_id, source_key, read, created_at, updated_at, payload_json
-           FROM notices
-           WHERE account_id = ? AND ${ws.clause}
-           ORDER BY updated_at DESC, created_at DESC, id DESC`,
-        )
-        .all(scope.accountId, ...ws.params) as SqlNoticeRow[]
-      const out: NoticeRow[] = []
-      for (const raw of rows) {
-        const row = deserializeSqlRow(raw)
-        if (row) out.push(row)
-      }
-      return out
+    const ws = this.sqlWorkspaceClause(scope.workspaceId)
+    const rows = db
+      .prepare(
+        `SELECT id, account_id, workspace_id, source_key, read, created_at, updated_at, payload_json
+         FROM notices
+         WHERE account_id = ? AND ${ws.clause}
+         ORDER BY updated_at DESC, created_at DESC, id DESC`,
+      )
+      .all(scope.accountId, ...ws.params) as SqlNoticeRow[]
+    const out: NoticeRow[] = []
+    for (const raw of rows) {
+      const row = deserializeSqlRow(raw)
+      if (row) out.push(row)
     }
-    const bucket = this.byAccount.get(scope.accountId)
-    if (!bucket || bucket.length === 0) return []
-    return bucket
-      .filter((row) => this.matchesWorkspace(row, scope))
-      .sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt)
+    return out
   }
 
   /** `/notices` 集合的 SQL 下推分页查询：在 SQLite 索引层完成租户隔离、已读/来源筛选、排序与分页。 */
@@ -515,7 +431,6 @@ export class NoticesStore {
     if (query.tagId) return null
     const scope = currentTenantScope()
     const db = this.dbFor(scope.workspaceId)
-    if (!db) return null
 
     const where: string[] = ['n.account_id = ?']
     const params: import('node:sqlite').SQLInputValue[] = [scope.accountId]
@@ -645,19 +560,15 @@ export class NoticesStore {
   get(id: string) {
     const scope = currentTenantScope()
     const db = this.dbFor(scope.workspaceId)
-    if (db) {
-      const ws = this.sqlWorkspaceClause(scope.workspaceId)
-      const raw = db
-        .prepare(
-          `SELECT id, account_id, workspace_id, source_key, read, created_at, updated_at, payload_json
-           FROM notices
-           WHERE id = ? AND account_id = ? AND ${ws.clause}`,
-        )
-        .get(id, scope.accountId, ...ws.params) as SqlNoticeRow | undefined
-      return raw ? deserializeSqlRow(raw) : null
-    }
-    const row = this.byId.get(id)
-    return row && this.matchesTenant(row, scope) ? row : null
+    const ws = this.sqlWorkspaceClause(scope.workspaceId)
+    const raw = db
+      .prepare(
+        `SELECT id, account_id, workspace_id, source_key, read, created_at, updated_at, payload_json
+         FROM notices
+         WHERE id = ? AND account_id = ? AND ${ws.clause}`,
+      )
+      .get(id, scope.accountId, ...ws.params) as SqlNoticeRow | undefined
+    return raw ? deserializeSqlRow(raw) : null
   }
 
   push(input: NoticeInput) {
@@ -667,87 +578,8 @@ export class NoticesStore {
     const scope = currentTenantScope()
     const accountId = (input.accountId ?? scope.accountId).trim()
     const workspaceId = (input.workspaceId ?? scope.workspaceId).trim()
-
     const db = this.dbFor(workspaceId)
-    if (db) {
-      return this.pushSql(db, { ...input, title, sourceKey, accountId, workspaceId })
-    }
-
-    const targetScope = { accountId, workspaceId, key: `${accountId}\0${workspaceId}` }
-    const acctBucket = this.byAccount.get(accountId) ?? []
-    const unread = acctBucket.find(
-      (row) => row.sourceKey === sourceKey && !row.read && this.matchesWorkspace(row, targetScope),
-    )
-    if (unread) {
-      unread.title = title
-      unread.body = input.body?.trim() || unread.body
-      unread.href = input.href?.trim() || unread.href
-      if (input.content !== undefined) unread.content = input.content
-      unread.updatedAt = Date.now()
-      this.flush()
-      return unread
-    }
-    const body = input.body?.trim() || ''
-    if (input.dedupeRead) {
-      let latest: NoticeRow | null = null
-      for (const item of acctBucket) {
-        if (item.sourceKey !== sourceKey || !this.matchesWorkspace(item, targetScope)) continue
-        if (!latest || item.updatedAt > latest.updatedAt) latest = item
-      }
-      if (
-        latest &&
-        latest.read &&
-        latest.title === title &&
-        latest.body === body &&
-        JSON.stringify(latest.content ?? null) === JSON.stringify(input.content ?? null)
-      ) {
-        return null
-      }
-    }
-    const now = Date.now()
-    let id = allocateRecordId()
-    while (this.byId.has(id)) id = allocateRecordId()
-    const row: NoticeRow = {
-      id,
-      title,
-      body,
-      kind: input.kind,
-      read: false,
-      href: input.href?.trim() || '',
-      sourceKey,
-      ...(accountId ? { accountId } : {}),
-      ...(workspaceId ? { workspaceId } : {}),
-      ...(input.content !== undefined ? { content: input.content } : {}),
-      createdAt: now,
-      updatedAt: now,
-    }
-    this.indexRow(row, true)
-    const bucket = this.byAccount.get(accountId)!
-    const tenantRows = bucket.filter((item) => this.matchesWorkspace(item, targetScope))
-    if (tenantRows.length > MAX_NOTICES) {
-      const extra = tenantRows.length - MAX_NOTICES
-      const dropIds = new Set(
-        tenantRows
-          .filter((item) => item.read)
-          .slice(-extra)
-          .map((item) => item.id),
-      )
-      if (dropIds.size < extra) {
-        for (const item of tenantRows.slice(-(extra - dropIds.size))) dropIds.add(item.id)
-      }
-      const kept: NoticeRow[] = []
-      for (const item of bucket) {
-        if (dropIds.has(item.id)) {
-          this.unindexMetadata(item)
-        } else {
-          kept.push(item)
-        }
-      }
-      if (kept.length > 0) this.byAccount.set(accountId, kept)
-      else this.byAccount.delete(accountId)
-    }
-    this.flush()
-    return row
+    return this.pushSql(db, { ...input, title, sourceKey, accountId, workspaceId })
   }
 
   private pushSql(
@@ -773,7 +605,11 @@ export class NoticesStore {
         unread.body = input.body?.trim() || unread.body
         unread.href = input.href?.trim() || unread.href
         if (input.content !== undefined) unread.content = input.content
-        unread.updatedAt = Date.now()
+        const maxRow = db
+          .prepare(`SELECT MAX(updated_at) AS max_ts FROM notices WHERE account_id = ? AND ${ws.clause}`)
+          .get(accountId, ...ws.params) as { max_ts?: number | null } | undefined
+        unread.updatedAt = Math.max(this.nextTimestamp(), Number(maxRow?.max_ts ?? 0) + 1)
+        this.lastTimestamp = Math.max(this.lastTimestamp, unread.updatedAt)
         db.prepare(`UPDATE notices SET updated_at = ?, payload_json = ? WHERE id = ?`).run(
           unread.updatedAt,
           serializePayload(unread),
@@ -806,7 +642,7 @@ export class NoticesStore {
       }
     }
 
-    const now = Date.now()
+    const now = this.nextTimestamp()
     const checkId = db.prepare(`SELECT 1 FROM notices WHERE id = ?`)
     let id = allocateRecordId()
     while (checkId.get(id)) id = allocateRecordId()
@@ -849,45 +685,23 @@ export class NoticesStore {
 
   update(id: string, patch: { read?: boolean }) {
     const db = this.dbFor()
-    if (db) {
-      const row = this.get(id)
-      if (!row) throw new Error('unknown notice')
-      if (patch.read !== undefined) row.read = Boolean(patch.read)
-      row.updatedAt = Date.now()
-      db.prepare(`UPDATE notices SET read = ?, updated_at = ? WHERE id = ?`).run(
-        row.read ? 1 : 0,
-        row.updatedAt,
-        row.id,
-      )
-      return row
-    }
     const row = this.get(id)
     if (!row) throw new Error('unknown notice')
     if (patch.read !== undefined) row.read = Boolean(patch.read)
     row.updatedAt = Date.now()
-    this.flush()
+    db.prepare(`UPDATE notices SET read = ?, updated_at = ? WHERE id = ?`).run(
+      row.read ? 1 : 0,
+      row.updatedAt,
+      row.id,
+    )
     return row
   }
 
   remove(id: string) {
     const db = this.dbFor()
-    if (db) {
-      const target = this.get(id)
-      if (!target) throw new Error('unknown notice')
-      db.prepare(`DELETE FROM notices WHERE id = ?`).run(target.id)
-      return
-    }
-    const scope = currentTenantScope()
     const target = this.get(id)
     if (!target) throw new Error('unknown notice')
-    this.unindexMetadata(target)
-    const bucket = this.byAccount.get(scope.accountId)
-    if (bucket) {
-      const idx = bucket.indexOf(target)
-      if (idx >= 0) bucket.splice(idx, 1)
-      if (bucket.length === 0) this.byAccount.delete(scope.accountId)
-    }
-    this.flush()
+    db.prepare(`DELETE FROM notices WHERE id = ?`).run(target.id)
   }
 
   markSourceRead(sourceKey: string) {
@@ -895,29 +709,15 @@ export class NoticesStore {
     if (!key) return 0
     const scope = currentTenantScope()
     const db = this.dbFor(scope.workspaceId)
-    if (db) {
-      const ws = this.sqlWorkspaceClause(scope.workspaceId)
-      const now = Date.now()
-      const res = db
-        .prepare(
-          `UPDATE notices SET read = 1, updated_at = ?
-           WHERE source_key = ? AND account_id = ? AND read = 0 AND ${ws.clause}`,
-        )
-        .run(now, key, scope.accountId, ...ws.params)
-      return Number(res.changes) || 0
-    }
-    const candidates = this.bySource.get(key)
-    if (!candidates || candidates.size === 0) return 0
-    let n = 0
+    const ws = this.sqlWorkspaceClause(scope.workspaceId)
     const now = Date.now()
-    for (const row of candidates) {
-      if (row.read || !this.matchesTenant(row, scope)) continue
-      row.read = true
-      row.updatedAt = now
-      n += 1
-    }
-    if (n) this.flush()
-    return n
+    const res = db
+      .prepare(
+        `UPDATE notices SET read = 1, updated_at = ?
+         WHERE source_key = ? AND account_id = ? AND read = 0 AND ${ws.clause}`,
+      )
+      .run(now, key, scope.accountId, ...ws.params)
+    return Number(res.changes) || 0
   }
 
   /** 按 sourceKey + workspaceId 同步更新全部相关接收人的通知（用于审批被处理/撤回后同步状态）。 */
@@ -930,119 +730,68 @@ export class NoticesStore {
     const ws = workspaceId.trim()
     if (!key) return []
     const db = this.dbFor(ws)
-    if (db) {
-      const rawRows = (
-        ws
-          ? db
-              .prepare(
-                `SELECT id, account_id, workspace_id, source_key, read, created_at, updated_at, payload_json
-                 FROM notices
-                 WHERE source_key = ? AND workspace_id = ?`,
-              )
-              .all(key, ws)
-          : db
-              .prepare(
-                `SELECT id, account_id, workspace_id, source_key, read, created_at, updated_at, payload_json
-                 FROM notices
-                 WHERE source_key = ?`,
-              )
-              .all(key)
-      ) as SqlNoticeRow[]
-      if (rawRows.length === 0) return []
-      const touched: Array<{ accountId: string; workspaceId: string }> = []
-      const now = Date.now()
-      runSavepoint(db, 'biu_notice_update_source', () => {
-        const updateStmt = db.prepare(
-          `UPDATE notices SET read = ?, updated_at = ?, payload_json = ? WHERE id = ?`,
-        )
-        for (const raw of rawRows) {
-          const row = deserializeSqlRow(raw)
-          if (!row) continue
-          const patch = updater(row)
-          if (patch.title !== undefined) row.title = patch.title
-          if (patch.body !== undefined) row.body = patch.body
-          if (patch.content !== undefined) row.content = patch.content
-          if (patch.read !== undefined) row.read = patch.read
-          row.updatedAt = now
-          updateStmt.run(row.read ? 1 : 0, row.updatedAt, serializePayload(row), row.id)
-          touched.push({ accountId: row.accountId ?? '', workspaceId: row.workspaceId ?? '' })
-        }
-      })
-      return touched
-    }
-    const candidates = this.bySource.get(key)
-    if (!candidates || candidates.size === 0) return []
+    const rawRows = (
+      ws
+        ? db
+            .prepare(
+              `SELECT id, account_id, workspace_id, source_key, read, created_at, updated_at, payload_json
+               FROM notices
+               WHERE source_key = ? AND workspace_id = ?`,
+            )
+            .all(key, ws)
+        : db
+            .prepare(
+              `SELECT id, account_id, workspace_id, source_key, read, created_at, updated_at, payload_json
+               FROM notices
+               WHERE source_key = ?`,
+            )
+            .all(key)
+    ) as SqlNoticeRow[]
+    if (rawRows.length === 0) return []
     const touched: Array<{ accountId: string; workspaceId: string }> = []
     const now = Date.now()
-    for (const row of candidates) {
-      if (ws && (row.workspaceId ?? '') !== ws) continue
-      const patch = updater(row)
-      if (patch.title !== undefined) row.title = patch.title
-      if (patch.body !== undefined) row.body = patch.body
-      if (patch.content !== undefined) row.content = patch.content
-      if (patch.read !== undefined) row.read = patch.read
-      row.updatedAt = now
-      touched.push({ accountId: row.accountId ?? '', workspaceId: row.workspaceId ?? '' })
-    }
-    if (touched.length) this.flush()
+    runSavepoint(db, 'biu_notice_update_source', () => {
+      const updateStmt = db.prepare(
+        `UPDATE notices SET read = ?, updated_at = ?, payload_json = ? WHERE id = ?`,
+      )
+      for (const raw of rawRows) {
+        const row = deserializeSqlRow(raw)
+        if (!row) continue
+        const patch = updater(row)
+        if (patch.title !== undefined) row.title = patch.title
+        if (patch.body !== undefined) row.body = patch.body
+        if (patch.content !== undefined) row.content = patch.content
+        if (patch.read !== undefined) row.read = patch.read
+        row.updatedAt = now
+        updateStmt.run(row.read ? 1 : 0, row.updatedAt, serializePayload(row), row.id)
+        touched.push({ accountId: row.accountId ?? '', workspaceId: row.workspaceId ?? '' })
+      }
+    })
     return touched
   }
 
   markAllRead() {
     const scope = currentTenantScope()
     const db = this.dbFor(scope.workspaceId)
-    if (db) {
-      const ws = this.sqlWorkspaceClause(scope.workspaceId)
-      const now = Date.now()
-      const res = db
-        .prepare(
-          `UPDATE notices SET read = 1, updated_at = ?
-           WHERE account_id = ? AND read = 0 AND ${ws.clause}`,
-        )
-        .run(now, scope.accountId, ...ws.params)
-      return Number(res.changes) || 0
-    }
-    const bucket = this.byAccount.get(scope.accountId)
-    if (!bucket || bucket.length === 0) return 0
-    let n = 0
+    const ws = this.sqlWorkspaceClause(scope.workspaceId)
     const now = Date.now()
-    for (const row of bucket) {
-      if (row.read || !this.matchesWorkspace(row, scope)) continue
-      row.read = true
-      row.updatedAt = now
-      n += 1
-    }
-    if (n) this.flush()
-    return n
+    const res = db
+      .prepare(
+        `UPDATE notices SET read = 1, updated_at = ?
+         WHERE account_id = ? AND read = 0 AND ${ws.clause}`,
+      )
+      .run(now, scope.accountId, ...ws.params)
+    return Number(res.changes) || 0
   }
 
   clear() {
     const scope = currentTenantScope()
     const db = this.dbFor(scope.workspaceId)
-    if (db) {
-      const ws = this.sqlWorkspaceClause(scope.workspaceId)
-      const res = db
-        .prepare(`DELETE FROM notices WHERE account_id = ? AND ${ws.clause}`)
-        .run(scope.accountId, ...ws.params)
-      return Number(res.changes) || 0
-    }
-    const bucket = this.byAccount.get(scope.accountId)
-    if (!bucket || bucket.length === 0) return 0
-    let removed = 0
-    const kept: NoticeRow[] = []
-    for (const row of bucket) {
-      if (this.matchesWorkspace(row, scope)) {
-        this.unindexMetadata(row)
-        removed += 1
-      } else {
-        kept.push(row)
-      }
-    }
-    if (!removed) return 0
-    if (kept.length > 0) this.byAccount.set(scope.accountId, kept)
-    else this.byAccount.delete(scope.accountId)
-    this.flush()
-    return removed
+    const ws = this.sqlWorkspaceClause(scope.workspaceId)
+    const res = db
+      .prepare(`DELETE FROM notices WHERE account_id = ? AND ${ws.clause}`)
+      .run(scope.accountId, ...ws.params)
+    return Number(res.changes) || 0
   }
 
   async listAsync(): Promise<NoticeRow[]> {
@@ -1265,7 +1014,18 @@ export class NoticesStore {
         unread.body = input.body?.trim() || unread.body
         unread.href = input.href?.trim() || unread.href
         if (input.content !== undefined) unread.content = input.content
-        unread.updatedAt = Date.now()
+        const pMax = createSqlParams(dialect)
+        const mAcctPh = pMax.add(accountId)
+        const mWsClause = workspaceId
+          ? `(workspace_id = ${pMax.add(workspaceId)} OR workspace_id = '')`
+          : `workspace_id = ''`
+        const maxRow = await queryOneNativeOrFallback<{ max_ts?: number | null }>(
+          driver,
+          `SELECT MAX(updated_at) AS max_ts FROM notices WHERE account_id = ${mAcctPh} AND ${mWsClause}`,
+          pMax.params,
+        )
+        unread.updatedAt = Math.max(this.nextTimestamp(), Number(maxRow?.max_ts ?? 0) + 1)
+        this.lastTimestamp = Math.max(this.lastTimestamp, unread.updatedAt)
         const pUpd = createSqlParams(dialect)
         await executeNativeOrFallback(
           driver,
@@ -1305,7 +1065,7 @@ export class NoticesStore {
       }
     }
 
-    const now = Date.now()
+    const now = this.nextTimestamp()
     let id = allocateRecordId()
     for (let tries = 0; tries < 8; tries++) {
       const pChk = createSqlParams(dialect)
@@ -1498,92 +1258,7 @@ export class NoticesStore {
     return Number(res.changes) || 0
   }
 
-  private writeAtomicSync(target: string) {
-    mkdirSync(dirname(target), { recursive: true })
-    const tmp = `${target}.${process.pid}.${++this.flushSeq}.tmp`
-    try {
-      writeFileSync(tmp, `${JSON.stringify(this.allRows())}\n`, 'utf8')
-      renameSync(tmp, target)
-    } catch (error) {
-      try {
-        unlinkSync(tmp)
-      } catch {
-        /* ignore cleanup error */
-      }
-      throw error
-    }
-  }
-
-  private async drainFlush(): Promise<void> {
-    if (this.flushInFlight) return this.flushInFlight
-    const target = this.file
-    if (!target || target === ':memory:') return
-    this.flushInFlight = (async () => {
-      while (this.flushDirty) {
-        this.flushDirty = false
-        const tmp = `${target}.${process.pid}.${++this.flushSeq}.tmp`
-        try {
-          const payload = `${JSON.stringify(this.allRows())}\n`
-          await mkdir(dirname(target), { recursive: true })
-          await writeFile(tmp, payload, 'utf8')
-          await rename(tmp, target)
-        } catch (error) {
-          await unlink(tmp).catch(() => {})
-          console.warn('[notices-store] async flush failed', error)
-        }
-      }
-    })().finally(() => {
-      this.flushInFlight = null
-      if (this.flushDirty) void this.drainFlush()
-    })
-    await this.flushInFlight
-  }
-
-  /** Serialized atomic flush to disk (useful for tests & explicit durability checkpoints). */
-  async flushNow(): Promise<void> {
-    if (this.db) return
-    if (this.flushTimer) {
-      clearTimeout(this.flushTimer)
-      this.flushTimer = null
-    }
-    if (!this.file || this.file === ':memory:') return
-    this.flushDirty = true
-    if (this.flushInFlight) await this.flushInFlight
-    if (this.flushDirty) await this.drainFlush()
-  }
-
-  private flush() {
-    if (this.db || !this.file || this.file === ':memory:') return
-    if (process.env.VITEST) {
-      this.writeAtomicSync(this.file)
-      return
-    }
-    this.flushDirty = true
-    if (this.flushTimer) return
-    this.flushTimer = setTimeout(() => {
-      this.flushTimer = null
-      void this.drainFlush()
-    }, 50)
-    this.flushTimer.unref?.()
-  }
-
   dispose() {
-    if (this.db) {
-      this.closeDb()
-      return
-    }
-    const hadPending = Boolean(this.flushTimer) || this.flushDirty
-    if (this.flushTimer) {
-      clearTimeout(this.flushTimer)
-      this.flushTimer = null
-    }
-    if (!hadPending) return
-    this.flushDirty = false
-    if (!this.file || this.file === ':memory:') return
-    try {
-      this.writeAtomicSync(this.file)
-    } catch {
-      /* ignore teardown flush error */
-    }
+    this.closeDb()
   }
 }

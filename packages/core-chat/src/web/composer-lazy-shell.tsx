@@ -1,32 +1,18 @@
-import { lazy, memo, Suspense, useEffect, useState } from 'react'
+import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import './composer.css'
 import { ArrowUpIcon, PlusIcon } from '@heroicons/react/16/solid'
-import { readStorageString } from '@biu/web-client/client-storage'
 import { onAppEvent } from '@biu/web-client/app-events'
 import type { SlotProps } from '@biu/web-slots'
 import { bindSessionView, useSessionViewValue, type SessionViewService } from '@biu/web-session-view'
 import { usePickState, type PickService } from '@biu/core-pick/web'
 import { isComposerFocusPending, requestComposerFocus } from '@biu/web-app-shell/chat-overlay'
 import { useT } from '@biu/public-i18n/react'
+import { readDraftMap } from './composer-helpers.ts'
 import { CHAT_I18N_NS } from './locales/index.ts'
-
-const DRAFT_KEY = 'chat.draft'
 
 const FullChatComposer = lazy(() =>
   import('./composer.tsx').then((m) => ({ default: m.ChatComposer })),
 )
-
-function hasStoredDraft(sessionId: string | null): boolean {
-  if (!sessionId) return false
-  try {
-    const raw = readStorageString(DRAFT_KEY)
-    if (!raw) return false
-    const parsed = JSON.parse(raw) as Record<string, unknown> | null
-    return Boolean(parsed && typeof parsed[sessionId] === 'string' && String(parsed[sessionId]).trim())
-  } catch {
-    return false
-  }
-}
 
 /**
  * 渐进式轻壳聊天输入框：
@@ -56,9 +42,15 @@ export const LazyChatComposerShell = memo(function LazyChatComposerShell(props: 
       hasGoal ||
       pickState.refs.length > 0 ||
       pickState.picking ||
-      isComposerFocusPending() ||
-      hasStoredDraft(sessionId),
+      isComposerFocusPending(),
   )
+  const activatedRef = useRef(hydrated)
+
+  const hasDraft = useMemo(() => {
+    if (hydrated || !sessionId) return false
+    const draft = readDraftMap()[sessionId]
+    return Boolean(draft && draft.trim())
+  }, [sessionId, hydrated])
 
   const mustHydrateNow =
     !hydrated &&
@@ -68,20 +60,24 @@ export const LazyChatComposerShell = memo(function LazyChatComposerShell(props: 
       pickState.refs.length > 0 ||
       pickState.picking ||
       isComposerFocusPending() ||
-      hasStoredDraft(sessionId))
+      hasDraft)
 
   if (mustHydrateNow) {
+    activatedRef.current = true
     setHydrated(true)
   }
 
   useEffect(() => {
     if (hydrated) return
     return onAppEvent('biu:composer-focus', () => {
+      activatedRef.current = true
       setHydrated(true)
     })
   }, [hydrated])
 
   const activate = (focusAfter = true) => {
+    if (activatedRef.current) return
+    activatedRef.current = true
     if (focusAfter) requestComposerFocus()
     setHydrated(true)
   }
@@ -100,6 +96,7 @@ export const LazyChatComposerShell = memo(function LazyChatComposerShell(props: 
             className="composer-plus"
             title={t('composer.addToolTitle')}
             aria-label={t('composer.addToolAria')}
+            onPointerDown={(event) => event.stopPropagation()}
             onClick={() => activate(true)}
           >
             <PlusIcon className="size-4" aria-hidden />

@@ -29,7 +29,6 @@ export const enUS = {
   'color.ink.blue': 'Blue',
   'color.ink.purple': 'Purple',
   'color.ink.red': 'Red',
-  'color.wash.none': 'None',
   'color.wash.gray': 'Gray',
   'color.wash.cream': 'Cream',
   'color.wash.peach': 'Peach',

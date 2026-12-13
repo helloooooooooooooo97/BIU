@@ -238,3 +238,126 @@ test('B7: named doc ETag stays consistent SHA-256 even when blob driver returns 
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('S3 three-way key alignment: FileSystemAssets write/read, presign/CDN URLs, and GC all address identical canonical hash/ & name/ S3 keys', async () => {
+  const {
+    DeleteObjectCommand,
+    GetObjectCommand,
+    HeadObjectCommand,
+    ListObjectsV2Command,
+    PutObjectCommand,
+  } = await import('@aws-sdk/client-s3')
+  const { S3BlobDriver } = await import('../../../host-drivers-cloud/src/host/s3-blob.ts')
+  const { ASSET_GC_CANDIDATE_MS, ASSET_GC_GRACE_MS, gcCasAssetsAsync, previewGcCasAssetsAsync } = await import('@biu/host-storage/gc')
+  const { openAndMigrateBiu } = await import('@biu/host-storage/migrate')
+  const { writeEditorContent } = await import('@biu/host-storage/editor-content')
+
+  const objects = new Map<string, { body: Buffer; contentType: string; metadata?: Record<string, string>; lastModified: Date }>()
+  const makeNotFound = () => {
+    const err = new Error('NoSuchKey') as Error & { name: string; $metadata: { httpStatusCode: number } }
+    err.name = 'NoSuchKey'
+    err.$metadata = { httpStatusCode: 404 }
+    return err
+  }
+  const mockClient = {
+    async send(cmd: unknown) {
+      if (cmd instanceof PutObjectCommand) {
+        const raw = cmd.input.Body
+        const body = Buffer.isBuffer(raw) ? raw : Buffer.from(raw as Uint8Array)
+        objects.set(cmd.input.Key!, {
+          body,
+          contentType: cmd.input.ContentType ?? 'application/octet-stream',
+          metadata: cmd.input.Metadata,
+          lastModified: new Date(Date.now() - ASSET_GC_GRACE_MS - 60_000),
+        })
+        return {}
+      }
+      if (cmd instanceof GetObjectCommand) {
+        const entry = objects.get(cmd.input.Key!)
+        if (!entry) throw makeNotFound()
+        return { Body: { transformToByteArray: async () => new Uint8Array(entry.body) }, ContentType: entry.contentType }
+      }
+      if (cmd instanceof HeadObjectCommand) {
+        const entry = objects.get(cmd.input.Key!)
+        if (!entry) throw makeNotFound()
+        return { ContentLength: entry.body.length, ContentType: entry.contentType, Metadata: entry.metadata, LastModified: entry.lastModified }
+      }
+      if (cmd instanceof DeleteObjectCommand) {
+        if (!objects.delete(cmd.input.Key!)) throw makeNotFound()
+        return {}
+      }
+      if (cmd instanceof ListObjectsV2Command) {
+        const prefix = cmd.input.Prefix ?? ''
+        const keys = [...objects.keys()].filter((k) => k.startsWith(prefix)).sort()
+        return { Contents: keys.map((Key) => ({ Key, Size: objects.get(Key)!.body.length })), IsTruncated: false }
+      }
+      throw new Error(`unexpected cmd: ${String(cmd)}`)
+    },
+    destroy() {},
+  }
+
+  const dir = await mkdtemp(join(tmpdir(), 'fs-assets-s3-align-'))
+  const ctx = new Context()
+  const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
+  try {
+    const s3 = new S3BlobDriver(ctx, {
+      bucket: 'biu-prod',
+      prefix: 'biu/',
+      publicUrl: 'https://cdn.biu.example',
+      client: mockClient as never,
+    })
+    const assets = new FileSystemAssets(join(dir, 'pod-local-assets'), s3)
+
+    const liveCas = await assets.write('live.png', Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x01]))
+    const orphanCas = await assets.write('orphan.png', Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x02]))
+    const liveDoc = await assets.writeDoc('live-board.json', '{"live":true}')
+    const orphanDoc = await assets.writeDoc('orphan-board.json', '{"orphan":true}')
+    // Plugin staging under roots/ must never be touched by asset GC
+    await s3.put('web.js', 'console.log(1)', { rootDir: '/var/lib/biu/.plugin/.staging-1' })
+
+    const liveCasKey = `biu/hash/${hashedAssetRel(liveCas.name).replace(/\\/g, '/')}`
+    const orphanCasKey = `biu/hash/${hashedAssetRel(orphanCas.name).replace(/\\/g, '/')}`
+    assert.equal(objects.has(liveCasKey), true, 'CAS write must land at canonical biu/hash/...')
+    assert.equal(objects.has('biu/name/live-board.json'), true, 'named doc write must land at canonical biu/name/...')
+    assert.equal([...objects.keys()].some((k) => k.includes('pod-local-assets')), false, 'must never hash pod-local assetsDir into S3 keys')
+
+    // resolveDownloadUrl matches stored S3 keys 1:1
+    assert.equal(s3.resolveDownloadUrl(liveCas.name), `https://cdn.biu.example/${liveCasKey}`)
+    assert.equal(s3.resolveDownloadUrl(liveDoc.name), 'https://cdn.biu.example/biu/name/live-board.json')
+    assert.equal((await assets.read(liveCas.name)).bytes.length, 5)
+    assert.equal((await assets.readDoc(liveDoc.name)).bytes.toString('utf8'), '{"live":true}')
+
+    // Reference liveCas + liveDoc in DB; pass pod-local assetsDir to GC just like asset-gc-run.ts does
+    writeEditorContent(db, '/pages', 'p1', `![a](/api/db/file/${liveCas.name}) [b](/api/db/file/${liveDoc.name})`)
+    const now = Date.now()
+    const pass1 = await gcCasAssetsAsync({ db, assetsDir: assets.root(), blob: s3, now, fuseMin: 99 })
+    assert.deepEqual([...pass1.pending].sort(), [orphanCas.name, orphanDoc.name].sort())
+
+    const preview = await previewGcCasAssetsAsync({
+      db,
+      assetsDir: assets.root(),
+      blob: s3,
+      now: now + ASSET_GC_CANDIDATE_MS + 1000,
+      fuseMin: 99,
+    })
+    assert.deepEqual(preview.doomed, [orphanCas.name, orphanDoc.name].sort())
+
+    const pass2 = await gcCasAssetsAsync({
+      db,
+      assetsDir: assets.root(),
+      blob: s3,
+      now: now + ASSET_GC_CANDIDATE_MS + 1000,
+      fuseMin: 99,
+    })
+    assert.deepEqual([...pass2.deleted].sort(), [orphanCas.name, orphanDoc.name].sort())
+    assert.equal(objects.has(liveCasKey), true)
+    assert.equal(objects.has('biu/name/live-board.json'), true)
+    assert.equal(objects.has(orphanCasKey), false)
+    assert.equal(objects.has('biu/name/orphan-board.json'), false)
+    assert.equal([...objects.keys()].some((k) => k.startsWith('biu/roots/')), true, 'plugin staging roots/ must survive GC')
+  } finally {
+    db.close()
+    await ctx.fiber.dispose()
+    await rm(dir, { recursive: true, force: true })
+  }
+})

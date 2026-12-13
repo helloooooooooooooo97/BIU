@@ -505,6 +505,27 @@ type ExtendedDragging = {
   to?: number
 }
 
+function getViewDragging(view: EditorView): ExtendedDragging | null {
+  return (view as EditorView & { dragging?: ExtendedDragging | null }).dragging ?? null
+}
+
+function clearViewDragging(view: EditorView): void {
+  ;(view as EditorView & { dragging: ExtendedDragging | null }).dragging = null
+}
+
+function handleColumnsDragOver(view: EditorView, event: DragEvent): boolean {
+  const dragging = getViewDragging(view)
+  if (!dragging?.slice) return false
+  if (view.dom.querySelector('[data-columns]') === null) return false
+  if (!resolveColumnsDropTarget(view, event, dragging.slice)) return false
+  event.preventDefault()
+  if (event.dataTransfer) {
+    const moved = Boolean(dragging.move) && !event.altKey
+    event.dataTransfer.dropEffect = moved ? 'move' : 'copy'
+  }
+  return true
+}
+
 type MovedSourceRange = {
   from: number
   to: number
@@ -616,7 +637,7 @@ function resolveColumnsDropTarget(
 function resolveMovedSourceRange(view: EditorView): MovedSourceRange | null {
   const state = view.state
   const docSize = state.doc.content.size
-  const dragging = (view as unknown as { dragging?: ExtendedDragging | null }).dragging
+  const dragging = getViewDragging(view)
 
   if (dragging?.node instanceof NodeSelection) {
     const { from, to } = dragging.node
@@ -920,36 +941,16 @@ export const columnsNav = Extension.create({
             return true
           },
           handleDOMEvents: {
-            dragenter(view, event) {
-              const dragging = (view as unknown as { dragging?: ExtendedDragging | null }).dragging
-              if (!dragging?.slice) return false
-              if (!resolveColumnsDropTarget(view, event, dragging.slice)) return false
-              event.preventDefault()
-              if (event.dataTransfer) {
-                const moved = Boolean(dragging.move) && !event.altKey
-                event.dataTransfer.dropEffect = moved ? 'move' : 'copy'
-              }
-              return true
-            },
-            dragover(view, event) {
-              const dragging = (view as unknown as { dragging?: ExtendedDragging | null }).dragging
-              if (!dragging?.slice) return false
-              if (!resolveColumnsDropTarget(view, event, dragging.slice)) return false
-              event.preventDefault()
-              if (event.dataTransfer) {
-                const moved = Boolean(dragging.move) && !event.altKey
-                event.dataTransfer.dropEffect = moved ? 'move' : 'copy'
-              }
-              return true
-            },
+            dragenter: handleColumnsDragOver,
+            dragover: handleColumnsDragOver,
             drop(view, event) {
-              const dragging = (view as unknown as { dragging?: ExtendedDragging | null }).dragging
+              const dragging = getViewDragging(view)
               if (!dragging?.slice) return false
               const moved = Boolean(dragging.move) && !event.altKey
               const handled = handleColumnsDrop(view, event, dragging.slice, moved)
               if (!handled) return false
               event.preventDefault()
-              ;(view as unknown as { dragging: unknown }).dragging = null
+              clearViewDragging(view)
               return true
             },
             mousedown(view, event) {

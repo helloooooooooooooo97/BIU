@@ -2,7 +2,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { INSPECTOR_KEEP_ALIVE_LIMIT, touchInspectorMountedPanes } from './inspector-panels.ts'
-import { WorkbenchStagePane as InspectorStagePane } from './workbench.tsx'
+import { WorkbenchStagePane } from './workbench.tsx'
 
 /**
  * 100 个详情 Tab 的右侧检查器性能对比压测：
@@ -175,15 +175,14 @@ function runScenario(mode: 'before' | 'after', count = 100) {
     const onEventHit = useMemo(() => () => { eventHits += 1 }, [])
     const onTabRender = useMemo(() => () => { tabRenders += 1 }, [])
 
-    const paintRef = useRef<(paneId: string) => ReactNode>(() => null)
-    paintRef.current = (paneId) => (
-      <DetailPaneBody
-        paneId={paneId}
-        onFetch={onFetch}
-        onEventHit={onEventHit}
-        useSharedHub={mode === 'after'}
-        sharedListeners={sharedListeners}
-      />
+    const entryProps = useMemo(
+      () => () => ({
+        onFetch,
+        onEventHit,
+        useSharedHub: mode === 'after',
+        sharedListeners,
+      }),
+      [onFetch, onEventHit],
     )
 
     return (
@@ -200,7 +199,13 @@ function runScenario(mode: 'before' | 'after', count = 100) {
         <div className="inspector-stage">
           {ids.map((id) =>
             mountedSet.has(id) ? (
-              <InspectorStagePane key={id} paneId={id} active={id === active} paintRef={paintRef} />
+              <WorkbenchStagePane
+                key={id}
+                paneId={id}
+                active={id === active}
+                component={DetailPaneBody}
+                entryProps={entryProps}
+              />
             ) : null,
           )}
         </div>

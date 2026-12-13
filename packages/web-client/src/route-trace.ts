@@ -2,7 +2,8 @@
  * 轻量前端路由导航与交互动作全链路追踪器（零外部依赖叶子模块）：
  * - 自动采集首屏冷启动（initial）、History pushState / replaceState、popstate 与显式交互动作（action）
  * - 生成 16 位小写十六进制 `navId`，维护当前活跃路由上下文供 `apiFetch`、`perf-rum` 与 `event-log` 关联
- * - 自动聚合导航期间并发子 `/api/*` 请求瀑布（bounded 30 条/导航），在安静窗口（250ms 0 in-flight）或上限（5000ms）自动结算
+ * - 自动聚合导航期间并发子 `/api/*` 请求瀑布（bounded 30 条/导航），首屏/路由跳转 0 请求时等待 450ms、有请求完成后在安静窗口（250ms 0 in-flight）或上限（5000ms）自动结算
+ * - 路由结算后若有后续 API 请求或变更发起，立即懒创建独立 `'action'` 链路，严禁将已结算的旧 `navId` 透传到新请求的 `x-parent-trace-id`
  * - 自动过滤 `/observability`、`/diagnostics` 与 `/api/ops/*` 自观测噪声，避免诊断面板污染业务链路
  */
 
@@ -70,6 +71,7 @@ const MAX_ROUTE_SEGMENTS = 6
 const MAX_ROUTE_PATTERN_LEN = 128
 const MAX_RAW_PATH_LEN = 160
 export const ROUTE_SETTLE_QUIET_MS = 250
+export const ROUTE_NAV_INITIAL_QUIET_MS = 450
 export const ROUTE_SETTLE_MAX_MS = 5_000
 export const ROUTE_LAZY_ACTION_IDLE_MS = 5_000
 
@@ -224,6 +226,13 @@ function clearTraceTimers(trace: OpenRouteTraceState): void {
   }
 }
 
+function resolveQuietSettleDelayMs(trace: OpenRouteTraceState): number {
+  if (trace.trigger !== 'action' && trace.fetchCount === 0) {
+    return ROUTE_NAV_INITIAL_QUIET_MS
+  }
+  return ROUTE_SETTLE_QUIET_MS
+}
+
 function scheduleQuietSettle(trace: OpenRouteTraceState): void {
   if (trace.settled || openTrace !== trace) return
   if (!trace.frameReady || trace.inflightCount > 0) return
@@ -231,12 +240,13 @@ function scheduleQuietSettle(trace: OpenRouteTraceState): void {
     clearTimeout(trace.quietTimer)
     trace.quietTimer = null
   }
+  const quietDelayMs = resolveQuietSettleDelayMs(trace)
   trace.quietTimer = setTimeout(() => {
     trace.quietTimer = null
     if (!trace.settled && trace.inflightCount === 0) {
       settleOpenTrace(trace)
     }
-  }, ROUTE_SETTLE_QUIET_MS)
+  }, quietDelayMs)
   unrefTimer(trace.quietTimer)
 }
 
@@ -391,21 +401,19 @@ export function startRouteActionTrace(_actionName: string, routeOverride?: strin
 /**
  * 在 `apiFetch` 发起业务 API 请求前调用：
  * - 若已有未结算的路由追踪，递增其 `inflightCount` 并暂停安静结算计时器；
- * - 若上次路由已结算超过 5s（且当前不在可观测性自视图上），自动懒创建一条 `'action'` 路由追踪承载本轮请求突发；
+ * - 若上次路由已结算（且当前不在可观测性自视图上），立即懒创建一条 `'action'` 路由追踪承载本轮请求突发，
+ *   绝不将已关闭路由的旧 `navId` 注入新请求的 `x-parent-trace-id`；
  * - 返回句柄供请求结束时写入瀑布或取消计数。
  */
 export function notifyRouteFetchStart(): RouteFetchTrackHandle {
   const curWinPath = currentWindowPathname()
   const onObsView = isObservabilityRoutePath(curWinPath)
 
-  if (!openTrace && lastSettledContext && !onObsView) {
-    const idleMs = nowPerf() - lastSettledContext.settledAtPerf
-    if (idleMs > ROUTE_LAZY_ACTION_IDLE_MS) {
-      openRouteTransition({
-        rawPath: curWinPath,
-        trigger: 'action',
-      })
-    }
+  if (!openTrace && (lastSettledContext || tracerStarted) && !onObsView) {
+    openRouteTransition({
+      rawPath: curWinPath,
+      trigger: 'action',
+    })
   }
 
   const attached = !onObsView && openTrace && !openTrace.settled ? openTrace : null
@@ -419,8 +427,8 @@ export function notifyRouteFetchStart(): RouteFetchTrackHandle {
 
   const ctx = attached
     ? { navId: attached.navId, route: attached.route }
-    : !onObsView
-      ? getCurrentRouteTraceContext()
+    : lastSettledContext
+      ? { navId: '', route: onObsView ? normalizeClientRoute(curWinPath) : lastSettledContext.route }
       : null
 
   let finished = false

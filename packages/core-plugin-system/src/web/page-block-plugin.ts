@@ -115,6 +115,11 @@ export function listenEnablePageBlockPlugin() {
   const off = onAppEvent(ENABLE_PAGE_BLOCK_PLUGIN, (_detail, event) => {
     const plugin = pageBlockPluginFromEvent(event)
     if (!plugin) return
+    const alreadyRunning = (event as CustomEvent<{ alreadyRunning?: unknown }>).detail?.alreadyRunning === true
+    if (alreadyRunning) {
+      reportPhase(plugin, 'ready')
+      return
+    }
     run(plugin)
   })
   // 页面块的 layout effect 往往比插件系统的 effect 更早，事件已经丢了。
@@ -122,35 +127,40 @@ export function listenEnablePageBlockPlugin() {
   return off
 }
 
-const PAGE_BLOCK_LIST_COLUMNS = 'id,title,blurb,tags,installed,hasWeb,headless'
+const PLUGIN_WATCH_COLUMNS = 'id,title,blurb,tags,installed,running,hasWeb,headless'
+
+async function fetchPluginCatalogRows(columns = PLUGIN_WATCH_COLUMNS): Promise<Record<string, unknown>[] | null> {
+  const rows: Record<string, unknown>[] = []
+  let offset = 0
+  const limit = 200
+  for (;;) {
+    const params = new URLSearchParams({
+      path: '/plugins',
+      limit: String(limit),
+      offset: String(offset),
+      columns,
+    })
+    const res = await apiFetch(`/api/db/list?${params}`)
+    if (!res.ok) return null
+    const body = (await res.json().catch(() => ({}))) as {
+      items?: Record<string, unknown>[]
+      total?: number
+    }
+    const items = Array.isArray(body.items) ? body.items : []
+    rows.push(...items)
+    const total = typeof body.total === 'number' ? body.total : rows.length
+    offset += items.length
+    if (!items.length || offset >= total) break
+  }
+  return rows
+}
 
 /** 只刷新斜杠安装态，不 start / 不预热窗口插件。 */
 export async function refreshInstalledPageBlocks() {
   try {
-    const rows: Record<string, unknown>[] = []
-    let offset = 0
-    const limit = 200
-    for (;;) {
-      const params = new URLSearchParams({
-        path: '/plugins',
-        limit: String(limit),
-        offset: String(offset),
-        columns: PAGE_BLOCK_LIST_COLUMNS,
-      })
-      const res = await apiFetch(`/api/db/list?${params}`)
-      const body = (await res.json().catch(() => ({}))) as {
-        items?: Record<string, unknown>[]
-        total?: number
-        error?: string
-      }
-      if (!res.ok) throw new Error(body.error || res.statusText)
-      const items = Array.isArray(body.items) ? body.items : []
-      rows.push(...items)
-      setListedPluginIds(rows.map((row) => String(row.id ?? '')))
-      const total = typeof body.total === 'number' ? body.total : rows.length
-      offset += items.length
-      if (!items.length || offset >= total) break
-    }
+    const rows = await fetchPluginCatalogRows(PLUGIN_WATCH_COLUMNS)
+    if (!rows) return
+    setListedPluginIds(rows.map((row) => String(row.id ?? '')))
     setInstalledPageBlocks(installedPageBlocksFromRows(rows))
   } catch (error) {
     clientLog('error', 'page-block', tPlugins('log.refreshBlocksFailed', { error: clientLogErrorText(error) }))
@@ -196,27 +206,27 @@ export function isPluginsFsdbChange(detail: Record<string, unknown> | undefined 
   return rawPath === '/plugins' || rawPath.startsWith('/plugins/')
 }
 
-const WINDOW_PLUGIN_LIST_COLUMNS = 'id,running,hasWeb,headless,tags'
-
-/** 运行中的非页面块插件由 ui-hub 加载 web.js；新启动的标签页插件自动在当前工作台打开，停止时关闭对应标签页。 */
-export function watchRunningWindowPlugins() {
+/**
+ * 单一插件目录监听器：合并斜杠页面块安装态同步与运行中非页面块 Web 插件生命周期同步，
+ * 避免重复请求 `/api/db/list`，并在瞬时 HTTP 错误（500/401）时安全跳过、不误关打开中的插件标签页。
+ */
+export function watchPluginCatalog(opts?: { watchWindowPlugins?: boolean; watchSlashOpen?: boolean }) {
+  const watchWindowPlugins = opts?.watchWindowPlugins !== false
+  const watchSlashOpen = opts?.watchSlashOpen !== false
   const requested = new Set<string>()
   const runningTabPlugins = new Set<string>()
   let initialized = false
   let cancelled = false
   const tick = async () => {
     try {
-      const params = new URLSearchParams({
-        path: '/plugins',
-        limit: '200',
-        columns: WINDOW_PLUGIN_LIST_COLUMNS,
-      })
-      const res = await apiFetch(`/api/db/list?${params}`)
-      const body = (await res.json().catch(() => ({}))) as { items?: Record<string, unknown>[] }
-      if (cancelled) return
+      const rows = await fetchPluginCatalogRows(PLUGIN_WATCH_COLUMNS)
+      if (!rows || cancelled) return
+      setListedPluginIds(rows.map((row) => String(row.id ?? '')))
+      setInstalledPageBlocks(installedPageBlocksFromRows(rows))
+      if (!watchWindowPlugins) return
       const live = new Set<string>()
       const nextRunningTabs = new Set<string>()
-      for (const item of Array.isArray(body.items) ? body.items : []) {
+      for (const item of rows) {
         if (!runningWindowPluginNeedsWeb(item)) continue
         const id = String(item.id ?? '').trim()
         if (!id) continue
@@ -224,7 +234,8 @@ export function watchRunningWindowPlugins() {
         if (isTabPluginRow(item)) nextRunningTabs.add(id)
         if (requested.has(id)) continue
         requested.add(id)
-        emitAppEvent(ENABLE_PAGE_BLOCK_PLUGIN, { plugin: id })
+        const enableDetail = { plugin: id, alreadyRunning: true }
+        emitAppEvent(ENABLE_PAGE_BLOCK_PLUGIN, enableDetail)
       }
       if (initialized) {
         for (const id of nextRunningTabs) {
@@ -255,23 +266,23 @@ export function watchRunningWindowPlugins() {
     if (!isPluginsFsdbChange(detail)) return
     void tick()
   })
+  const offOpen = watchSlashOpen
+    ? onSlashCatalogOpen(() => {
+        void refreshInstalledPageBlocks()
+      })
+    : undefined
   return () => {
     cancelled = true
     offChange()
+    offOpen?.()
   }
 }
 
+/** 运行中的非页面块插件由 ui-hub 加载 web.js；新启动的标签页插件自动在当前工作台打开，停止时关闭对应标签页。 */
+export function watchRunningWindowPlugins() {
+  return watchPluginCatalog({ watchWindowPlugins: true, watchSlashOpen: false })
+}
+
 export function watchInstalledPageBlocks() {
-  void refreshInstalledPageBlocks()
-  const offChange = onAppEvent('fsdb:change', (detail) => {
-    if (!isPluginsFsdbChange(detail)) return
-    void refreshInstalledPageBlocks()
-  })
-  const offOpen = onSlashCatalogOpen(() => {
-    void refreshInstalledPageBlocks()
-  })
-  return () => {
-    offChange()
-    offOpen()
-  }
+  return watchPluginCatalog({ watchWindowPlugins: false, watchSlashOpen: true })
 }

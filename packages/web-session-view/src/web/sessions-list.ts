@@ -4,6 +4,7 @@ export {
   getSessionTurns,
   getSessionsList,
   hasAccountToken,
+  invalidateSessionTurnsCache,
   resetSessionsListGet,
   seedHomeSessionFetches,
 } from './session-seed.ts'

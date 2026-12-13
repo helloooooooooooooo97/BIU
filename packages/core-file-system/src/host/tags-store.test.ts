@@ -5,7 +5,9 @@ import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pruneSchemaValue } from '@biu/type-file-system'
+import { setSqliteObserver } from '@biu/host-storage/sqlite'
 import { TagStore } from './tags-store.ts'
+import { runInSqliteTx } from './sqlite-tx.ts'
 
 test('tag schema writes mark the pack and leave record bags for read-time prune', () => {
   const source = readFileSync(resolve(import.meta.dirname, './tags-store.ts'), 'utf8')
@@ -496,4 +498,97 @@ test('stampCounts and filledFieldCounts exclude soft-deleted records and restore
   store.restoreDeleted('/pages', 'p1')
   assert.equal(store.stampCounts().fish, 1)
   assert.equal(store.filledFieldCounts().fish?.status, 1)
+})
+
+test('withPrefetchedOverlays batches record_banners into one IN query and serves recordBanner from the frame', () => {
+  const store = new TagStore()
+  for (let i = 0; i < 8; i += 1) {
+    if (i % 2 === 0) store.writeRecordBanner('/pages', `p${i}`, { kind: 'html', html: `<div>cover-${i}</div>` })
+  }
+  const seen: string[] = []
+  setSqliteObserver((ev) => {
+    seen.push(ev.sql)
+  })
+  try {
+    const ids = Array.from({ length: 8 }, (_, i) => `p${i}`)
+    const banners = store.withPrefetchedOverlays(
+      ids.map((recordId) => ({ collection: '/pages', recordId })),
+      { banners: true },
+      () => ids.map((id) => store.recordBanner('/pages', id)),
+    )
+    assert.deepEqual(banners[0], { kind: 'html', html: '<div>cover-0</div>' })
+    assert.equal(banners[1], null)
+    assert.deepEqual(banners[6], { kind: 'html', html: '<div>cover-6</div>' })
+    const bannerSql = seen.filter((sql) => sql.includes('record_banners'))
+    assert.equal(bannerSql.length, 1, 'one batched record_banners query for the whole slice')
+    assert.match(bannerSql[0]!, /record_id IN \(/)
+  } finally {
+    setSqliteObserver(null)
+  }
+  // writes invalidate the prefetched key so a nested read sees the new banner
+  store.withPrefetchedOverlays([{ collection: '/pages', recordId: 'p1' }], { banners: true }, () => {
+    assert.equal(store.recordBanner('/pages', 'p1'), null)
+    store.writeRecordBanner('/pages', 'p1', { kind: 'html', html: '<div>late</div>' })
+    assert.deepEqual(store.recordBanner('/pages', 'p1'), { kind: 'html', html: '<div>late</div>' })
+  })
+})
+
+test('writeRecordTag inside a context-owned runInSqliteTx skips nested savepoints and batches attr index rows', async () => {
+  const store = new TagStore()
+  store.replace([
+    {
+      id: 'tag-10',
+      label: '提交',
+      fields: [
+        { key: '类型', type: 'string' },
+        { key: '优先级', type: 'string' },
+        { key: '+', type: 'number' },
+      ],
+    },
+  ])
+  const db = store.ensure()
+  const seen: string[] = []
+  setSqliteObserver((ev) => {
+    seen.push(ev.sql)
+  })
+  try {
+    await runInSqliteTx(db, () =>
+      store.writeRecordTag(
+        '/pages',
+        'p1',
+        { tags: ['tag-10'], values: { 'tag-10': { 类型: '功能优化', 优先级: 'P1', '+': 100 } } },
+        'P1 page',
+      ),
+    )
+  } finally {
+    setSqliteObserver(null)
+  }
+  assert.equal(seen.filter((sql) => /SAVEPOINT/.test(sql)).length, 0)
+  assert.equal(seen.filter((sql) => /INSERT OR REPLACE INTO tag_attr_index/.test(sql)).length, 1)
+  const attrs = db
+    .prepare('SELECT field_key, val_text, val_num FROM tag_attr_index WHERE collection = ? AND record_id = ? ORDER BY field_key')
+    .all('/pages', 'p1') as Array<{ field_key: string; val_text: string; val_num: number | null }>
+  assert.equal(attrs.length, 3)
+  assert.equal(attrs.find((row) => row.field_key === '+')?.val_num, 100)
+  assert.deepEqual([...store.stampedIds('/pages', 'tag-10')], ['p1'])
+  assert.equal(store.recordTag('/pages', 'p1')?.values['tag-10']?.['优先级'], 'P1')
+})
+
+test('writeRecordTag inside a raw transaction NOT owned by this context keeps its savepoint for partial-failure rollback', () => {
+  const store = new TagStore()
+  store.replace([{ id: 'tag-10', label: '提交', fields: [{ key: '类型', type: 'string' }] }])
+  const db = store.ensure()
+  const seen: string[] = []
+  db.exec('BEGIN IMMEDIATE')
+  setSqliteObserver((ev) => {
+    seen.push(ev.sql)
+  })
+  try {
+    store.writeRecordTag('/pages', 'p2', { tags: ['tag-10'], values: { 'tag-10': { 类型: 'x' } } }, 'P2')
+  } finally {
+    setSqliteObserver(null)
+    db.exec('COMMIT')
+  }
+  assert.ok(seen.some((sql) => /SAVEPOINT tag_value_write/.test(sql)), 'foreign tx must not disable the savepoint')
+  assert.equal(store.recordTag('/pages', 'p2')?.values['tag-10']?.['类型'], 'x')
 })

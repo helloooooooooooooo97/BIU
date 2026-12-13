@@ -489,24 +489,38 @@ export class ChannelService {
         const role = m.role === 'owner' ? 'owner' : m.role === 'admin' ? 'admin' : 'member'
         internalMembers.push({ id: m.id, role })
       }
-      runInImmediateTransaction(db, () => {
-        const existing = db.prepare(`SELECT id FROM channels WHERE id = ? LIMIT 1`).get(defaultId)
-        if (!existing) {
-          db.prepare(
-            `INSERT INTO channels (id, workspace_id, kind, dm_key, name, topic, access_mode, config_json, created_by, created_at, updated_at)
-             VALUES (?, ?, 'channel', '', '空间群', '', 'workspace', ?, ?, ?, 0)
+      // 仅在确有缺失（默认群不存在或有成员未入群）时才开启写事务，避免请求路径上空的 BEGIN IMMEDIATE / COMMIT。
+      const channelExists = Boolean(db.prepare(`SELECT 1 AS ok FROM channels WHERE id = ? LIMIT 1`).get(defaultId))
+      const presentAccountIds = channelExists
+        ? new Set(
+            (
+              db
+                .prepare(`SELECT member_id FROM channel_members WHERE channel_id = ? AND member_type = 'account'`)
+                .all(defaultId) as Array<{ member_id: string }>
+            ).map((r) => r.member_id),
+          )
+        : new Set<string>()
+      const missingMembers = internalMembers.filter((m) => !presentAccountIds.has(m.id))
+      if (!channelExists || missingMembers.length > 0) {
+        runInImmediateTransaction(db, () => {
+          const existing = db.prepare(`SELECT id FROM channels WHERE id = ? LIMIT 1`).get(defaultId)
+          if (!existing) {
+            db.prepare(
+              `INSERT INTO channels (id, workspace_id, kind, dm_key, name, topic, access_mode, config_json, created_by, created_at, updated_at)
+               VALUES (?, ?, 'channel', '', '空间群', '', 'workspace', ?, ?, ?, 0)
+               ON CONFLICT DO NOTHING`,
+            ).run(defaultId, workspaceId, JSON.stringify({ workspaceDefault: true }), accountId || 'system', now)
+          }
+          const insertMember = db.prepare(
+            `INSERT INTO channel_members (channel_id, member_type, member_id, role, added_by, added_at)
+             VALUES (?, 'account', ?, ?, 'system', ?)
              ON CONFLICT DO NOTHING`,
-          ).run(defaultId, workspaceId, JSON.stringify({ workspaceDefault: true }), accountId || 'system', now)
-        }
-        const insertMember = db.prepare(
-          `INSERT INTO channel_members (channel_id, member_type, member_id, role, added_by, added_at)
-           VALUES (?, 'account', ?, ?, 'system', ?)
-           ON CONFLICT DO NOTHING`,
-        )
-        for (const m of internalMembers) {
-          insertMember.run(defaultId, m.id, m.role, now)
-        }
-      })
+          )
+          for (const m of channelExists ? missingMembers : internalMembers) {
+            insertMember.run(defaultId, m.id, m.role, now)
+          }
+        })
+      }
       syncedAccountIds.clear()
       for (const m of internalMembers) syncedAccountIds.add(m.id)
       wsMemberCount = fromSqlTable ? this.countInternalWorkspaceMembers(db, workspaceId) : null

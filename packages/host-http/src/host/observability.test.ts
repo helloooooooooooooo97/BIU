@@ -12,7 +12,6 @@ import {
   MAX_REQUEST_ID_LENGTH,
   OVERFLOW_ROUTE_KEY,
   REQUEST_ID_HEADER,
-  createStructuredLogger,
   getCurrentRequestId,
   getRequestContext,
   isLoopbackAddress,
@@ -75,45 +74,7 @@ describe('request id & AsyncLocalStorage context', () => {
   })
 })
 
-describe('structured logger (pino)', () => {
-  test('emits single-line JSON enriched with requestId, handles errors, circular references, and level filtering', () => {
-    const lines: string[] = []
-    const logger = createStructuredLogger('http', {
-      minLevel: 'info',
-      now: () => new Date('2026-01-02T03:04:05.000Z'),
-      write: (line) => lines.push(line),
-    })
-
-    const circular: Record<string, unknown> = { ok: true }
-    circular.self = circular
-
-    logger.debug('suppressed')
-    runWithRequestContext({ requestId: 'trace-99', method: 'GET', path: '/x', startedAt: 0 }, () => {
-      logger.info('request handled', { status: 200, circular })
-      logger.child('auth').error(new Error('boom'), { code: 'E_AUTH' })
-    })
-
-    assert.equal(lines.length, 2)
-    assert.ok(!lines[0]!.includes('\n'))
-    const parsed0 = JSON.parse(lines[0]!)
-    assert.equal(parsed0.ts, '2026-01-02T03:04:05.000Z')
-    assert.equal(parsed0.level, 'info')
-    assert.equal(parsed0.scope, 'http')
-    assert.equal(parsed0.requestId, 'trace-99')
-    assert.equal(parsed0.msg, 'request handled')
-    assert.equal(parsed0.status, 200)
-    assert.equal(parsed0.circular.self, '[Circular]')
-
-    const parsed1 = JSON.parse(lines[1]!)
-    assert.equal(parsed1.level, 'error')
-    assert.equal(parsed1.scope, 'http:auth')
-    assert.equal(parsed1.requestId, 'trace-99')
-    assert.equal(parsed1.msg, 'boom')
-    assert.equal(parsed1.err.type, 'Error')
-    assert.equal(parsed1.err.message, 'boom')
-    assert.equal(parsed1.code, 'E_AUTH')
-  })
-
+describe('log level resolution', () => {
   test('resolves log level from BIU_LOG_LEVEL with info default', () => {
     const prev = process.env.BIU_LOG_LEVEL
     try {

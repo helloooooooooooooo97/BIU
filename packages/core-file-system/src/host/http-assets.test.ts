@@ -54,7 +54,9 @@ test('legacy and current attachment routes share authorization, references and E
   }
   try {
     assert.equal(handlers.get('GET /api/page/file/:name'), handlers.get('GET /api/db/file/:name'))
-    const created = await request('PUT', '/api/page/file', '{"a":1}')
+    assert.equal(handlers.has('PUT /api/page/file/:name'), false)
+    assert.equal(handlers.has('PUT /api/doc/file/:name'), false)
+    const created = await request('PUT', '/api/db/file', '{"a":1}')
     assert.equal(created.status, 200)
     const first = created.body as { etag: string }
     const current = await request('GET', '/api/db/file')
@@ -62,7 +64,7 @@ test('legacy and current attachment routes share authorization, references and E
     assert.equal(String(current.body), '{"a":1}')
     assert.equal(current.headers.etag, `"${first.etag}"`)
     assert.equal((await request('PUT', '/api/db/file', '{"a":2}')).status, 409)
-    assert.equal((await request('PUT', '/api/page/file', '{"a":2}', 'stale')).status, 409)
+    assert.equal((await request('PUT', '/api/db/file', '{"a":2}', 'stale')).status, 409)
     assert.equal((await request('PUT', '/api/db/file', '{"a":2}', first.etag)).status, 200)
     assert.equal(String((await request('GET', '/api/page/file')).body), '{"a":2}')
     assert.equal((await request('GET', '/api/page/file', '', '', '/pages/missing')).status, 404)
@@ -225,9 +227,9 @@ test('private notifyContent and private asset uploads broadcast private:true wit
       /permission denied/,
     )
 
-    // 4. Freshly uploaded legacy unreferenced asset by Ada is readable by Ada, NOT by Bob
-    const adaLegacyPut = await callAsset(ada.id, 'PUT', '/api/page/file/:name', 'ada-fresh.json', '{"fresh":1}', '')
-    assert.equal(adaLegacyPut.status, 200)
+    // 4. Freshly uploaded unreferenced asset by Ada (remembered as uploader) is readable by Ada, NOT by Bob
+    await assets.writeDoc('ada-fresh.json', Buffer.from('{"fresh":1}'))
+    runWithAccount(ada.id, () => runWithRequestWorkspace(ws.id, () => db.rememberAssetUploader('ada-fresh.json')))
     const adaFreshRead = await callAsset(ada.id, 'GET', '/api/db/file/:name', 'ada-fresh.json', '', '/pages/priv-ada')
     assert.equal(adaFreshRead.status, 200)
     assert.equal(String(adaFreshRead.body), '{"fresh":1}')

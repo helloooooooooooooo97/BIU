@@ -227,6 +227,9 @@ const tempIdCache = new WeakMap<DatabaseSync, TempIdCacheEntry>()
 const tempTableReady = new WeakSet<DatabaseSync>()
 
 function ensureTempPushdownIds(db: DatabaseSync, ids: readonly string[]): number {
+  if (isPostgresHandle(db)) {
+    throw new Error('ensureTempPushdownIds must not be called on a PostgreSQL handle')
+  }
   // Key by underlying raw connection (not wrapper proxy) because temp._biu_pushdown_ids lives on the raw connection.
   const raw = unwrapSqliteHandle(db)
   const mid = ids[ids.length >> 1]

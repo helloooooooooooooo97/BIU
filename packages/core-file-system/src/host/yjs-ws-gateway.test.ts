@@ -17,6 +17,7 @@ import {
 } from '@biu/host-storage/editor-content'
 import { reconcileEditorDocIntoYDoc, yDocToEditorDoc } from '@biu/host-storage/yjs-doc-codec'
 import { YjsRoomManager } from '@biu/host-storage/yjs-room-manager'
+import { appendYjsUpdate, compactYjsDoc } from '@biu/host-storage/yjs-storage'
 import type { CollectionSpec, DbRecord } from '@biu/type-file-system'
 import type { EditorDoc } from '@biu/type-file-system/editor-doc'
 import {
@@ -1201,5 +1202,182 @@ describe('Yjs multiplexed WebSocket gateway (/ws/yjs) & 0-RTT prefetch', () => {
       Y.applyUpdate(hydrated, subscribedFrame.diffUpdate)
       assert.deepEqual(extractParagraphTexts(yDocToEditorDoc(hydrated)), ['Synced through slow wsTicket auth'])
     }
+  })
+
+  test('live authorization.onInvalidate downgrades write access to read-only and revokes read access on active Yjs subscriptions', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'biu-yjs-live-authz-'))
+    cleanupFns.push(() => rmSync(dir, { recursive: true, force: true }))
+    const sqlitePath = join(dir, 'biu.sqlite')
+
+    const ctx = new Context()
+    await ctx.plugin(account, { sqlitePath })
+    cleanupFns.push(() => ctx.fiber.dispose())
+
+    const { db } = setupMemoryDb({ ctx, sqlitePath })
+    cleanupFns.push(() => db.tags.close())
+
+    const store = ctx.account.store
+    const ada = store.register('Ada', 100, 'secret123', 'ada-yjs@example.com')
+    const bob = store.register('Bob', 101, 'secret123', 'bob-yjs@example.com')
+    const ws = store.createWorkspace(ada.id, 'Yjs Live Authz WS', 102)
+    store.addMember(ada.id, ws.id, bob.id, 103)
+
+    const asAda = <T>(fn: () => T) => runWithAccount(ada.id, () => runWithRequestWorkspace(ws.id, fn))
+    await asAda(async () => {
+      await db.create('/pages', { id: 'live-perm-doc', title: 'Live Perm Doc' })
+      store.setRecordAccessMode(ada.id, '/pages', 'live-perm-doc', 'private')
+      store.shareWithAccount(ada.id, '/pages', 'live-perm-doc', bob.id, 'editor')
+    })
+
+    writeEditorContent(db.tags.ensure(), '/pages', 'live-perm-doc', '', {
+      doc: makeParagraphDoc([{ id: 'blkPerm1', text: 'Initial shared text' }]),
+    })
+
+    const gateway = createYjsWsGateway({ ctx, db, tags: db.tags }, { mountHttpWs: false, projectDebounceMs: 20 })
+    cleanupFns.push(() => gateway.dispose())
+
+    const bobSock = new MockWsSocket()
+    gateway.attachSocket(bobSock, { accountId: bob.id, workspaceId: ws.id })
+    bobSock.sendFromClient({
+      type: YJS_WIRE_MSG.SUBSCRIBE,
+      docPath: '/pages/live-perm-doc',
+      stateVector: new Uint8Array(0),
+    })
+
+    const subFrame = await bobSock.waitForFrame((f) => f.type === YJS_WIRE_MSG.SUBSCRIBED)
+    assert.equal(subFrame.type, YJS_WIRE_MSG.SUBSCRIBED)
+    if (subFrame.type !== YJS_WIRE_MSG.SUBSCRIBED) return
+    assert.equal(subFrame.writable, true)
+
+    const bobDoc = new Y.Doc({ gc: true })
+    cleanupFns.push(() => bobDoc.destroy())
+    Y.applyUpdate(bobDoc, subFrame.diffUpdate)
+
+    // 1. Downgrade Bob from editor -> viewer: active subscription immediately receives read-only PERMISSION_ERROR
+    const beforeDowngradeIdx = bobSock.received.length
+    asAda(() => store.shareWithAccount(ada.id, '/pages', 'live-perm-doc', bob.id, 'viewer'))
+    const roErr = await bobSock.waitForFrame(
+      (f) => f.type === YJS_WIRE_MSG.PERMISSION_ERROR && f.code === 'read-only',
+      { fromIndex: beforeDowngradeIdx },
+    )
+    assert.equal(roErr.type, YJS_WIRE_MSG.PERMISSION_ERROR)
+
+    // Subsequent SYNC_UPDATE from Bob must be rejected as read-only and never reach SQLite
+    const beforeWriteIdx = bobSock.received.length
+    const rogueUpdate = makeDocUpdate(bobDoc, makeParagraphDoc([{ id: 'blkPerm1', text: 'Unauthorized edit' }]))
+    bobSock.sendFromClient({
+      type: YJS_WIRE_MSG.SYNC_UPDATE,
+      docPath: '/pages/live-perm-doc',
+      update: rogueUpdate,
+    })
+    const writeRejected = await bobSock.waitForFrame(
+      (f) => f.type === YJS_WIRE_MSG.PERMISSION_ERROR && f.code === 'read-only',
+      { fromIndex: beforeWriteIdx },
+    )
+    assert.equal(writeRejected.type, YJS_WIRE_MSG.PERMISSION_ERROR)
+
+    // 2. Revoke Bob's grant completely: active subscription receives 'revoked' PERMISSION_ERROR
+    const beforeRevokeIdx = bobSock.received.length
+    asAda(() => store.revokeRecordGrant(ada.id, '/pages', 'live-perm-doc', 'account', bob.id))
+    const revokedErr = await bobSock.waitForFrame(
+      (f) => f.type === YJS_WIRE_MSG.PERMISSION_ERROR && f.code === 'revoked',
+      { fromIndex: beforeRevokeIdx },
+    )
+    assert.equal(revokedErr.type, YJS_WIRE_MSG.PERMISSION_ERROR)
+  })
+
+  test('handleSubscribe catches up cached idle YjsRoom when another pod wrote newer updates (incremental and compacted)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'biu-yjs-stale-room-'))
+    cleanupFns.push(() => rmSync(dir, { recursive: true, force: true }))
+    const sqlitePath = join(dir, 'shared.sqlite')
+
+    const bus = new InMemoryRealtimeBus('pod-a')
+    const { ctx, db } = setupMemoryDb({ sqlitePath })
+    cleanupFns.push(() => db.tags.close())
+
+    await db.create('/pages', { id: 'stale-room-doc', title: 'Stale Room Doc' })
+    const ws1Db = runWithRequestWorkspace('ws-1', () => db.tags.ensure())
+    writeEditorContent(ws1Db, '/pages', 'stale-room-doc', '', {
+      doc: makeParagraphDoc([{ id: 'blkStale1', text: 'Version 1 on Pod A' }]),
+    })
+
+    const gatewayA = createYjsWsGateway(
+      { ctx, db, tags: db.tags },
+      { mountHttpWs: false, realtime: bus, projectDebounceMs: 20 },
+    )
+    cleanupFns.push(() => gatewayA.dispose())
+
+    // Client 1 subscribes on Pod A (caches YjsRoom in Pod A's roomManager), then disconnects
+    // so cleanupDocChannelIfEmpty unsubscribes Pod A from Redis while the room stays cached.
+    const client1 = new MockWsSocket()
+    gatewayA.attachSocket(client1, { accountId: 'acc-1', workspaceId: 'ws-1' })
+    client1.sendFromClient({
+      type: YJS_WIRE_MSG.SUBSCRIBE,
+      docPath: '/pages/stale-room-doc',
+      stateVector: new Uint8Array(0),
+    })
+    const sub1 = await client1.waitForFrame((f) => f.type === YJS_WIRE_MSG.SUBSCRIBED)
+    assert.equal(sub1.type, YJS_WIRE_MSG.SUBSCRIBED)
+    if (sub1.type !== YJS_WIRE_MSG.SUBSCRIBED) return
+    const initialHeadSeq = sub1.headSeq
+
+    const remoteDoc = new Y.Doc({ gc: true })
+    cleanupFns.push(() => remoteDoc.destroy())
+    Y.applyUpdate(remoteDoc, sub1.diffUpdate)
+
+    // Disconnect Client 1 -> Pod A drops Redis channel subscription, room stays cached in roomManager!
+    client1.close()
+    assert.equal(gatewayA.roomManager.hasRoom(ws1Db, '/pages', 'stale-room-doc'), true)
+
+    // Simulate Pod B persisting update #2 directly to shared SQLite while Pod A is unsubscribed
+    const podBUpdate1 = makeDocUpdate(
+      remoteDoc,
+      makeParagraphDoc([{ id: 'blkStale1', text: 'Version 2 from Pod B' }]),
+    )
+    const persisted1 = appendYjsUpdate(ws1Db, '/pages', 'stale-room-doc', podBUpdate1, 'pod-b')
+    assert.ok(persisted1.headSeq > initialHeadSeq)
+
+    // Client 2 subscribes on Pod A -> must catch up incremental update from SQLite before SUBSCRIBED
+    const client2 = new MockWsSocket()
+    gatewayA.attachSocket(client2, { accountId: 'acc-2', workspaceId: 'ws-1' })
+    client2.sendFromClient({
+      type: YJS_WIRE_MSG.SUBSCRIBE,
+      docPath: '/pages/stale-room-doc',
+      stateVector: new Uint8Array(0),
+    })
+    const sub2 = await client2.waitForFrame((f) => f.type === YJS_WIRE_MSG.SUBSCRIBED)
+    assert.equal(sub2.type, YJS_WIRE_MSG.SUBSCRIBED)
+    if (sub2.type !== YJS_WIRE_MSG.SUBSCRIBED) return
+    assert.equal(sub2.headSeq, persisted1.headSeq)
+    const client2Doc = new Y.Doc({ gc: true })
+    cleanupFns.push(() => client2Doc.destroy())
+    Y.applyUpdate(client2Doc, sub2.diffUpdate)
+    assert.deepEqual(extractParagraphTexts(yDocToEditorDoc(client2Doc)), ['Version 2 from Pod B'])
+
+    // Now test compacted catch-up: disconnect Client 2, Pod B appends update #3 AND compacts snapshot
+    client2.close()
+    const podBUpdate2 = makeDocUpdate(
+      remoteDoc,
+      makeParagraphDoc([{ id: 'blkStale1', text: 'Version 3 compacted by Pod B' }]),
+    )
+    const persisted2 = appendYjsUpdate(ws1Db, '/pages', 'stale-room-doc', podBUpdate2, 'pod-b')
+    const compacted = compactYjsDoc(ws1Db, '/pages', 'stale-room-doc', { minUpdates: 1 })
+    assert.equal(compacted.compacted, true)
+
+    const client3 = new MockWsSocket()
+    gatewayA.attachSocket(client3, { accountId: 'acc-3', workspaceId: 'ws-1' })
+    client3.sendFromClient({
+      type: YJS_WIRE_MSG.SUBSCRIBE,
+      docPath: '/pages/stale-room-doc',
+      stateVector: new Uint8Array(0),
+    })
+    const sub3 = await client3.waitForFrame((f) => f.type === YJS_WIRE_MSG.SUBSCRIBED)
+    assert.equal(sub3.type, YJS_WIRE_MSG.SUBSCRIBED)
+    if (sub3.type !== YJS_WIRE_MSG.SUBSCRIBED) return
+    assert.equal(sub3.headSeq, persisted2.headSeq)
+    const client3Doc = new Y.Doc({ gc: true })
+    cleanupFns.push(() => client3Doc.destroy())
+    Y.applyUpdate(client3Doc, sub3.diffUpdate)
+    assert.deepEqual(extractParagraphTexts(yDocToEditorDoc(client3Doc)), ['Version 3 compacted by Pod B'])
   })
 })

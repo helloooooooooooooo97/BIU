@@ -48,28 +48,18 @@ export interface WorkbenchHomeCatalogItem {
   icon?: string
 }
 
-function invokeLegacyPaintRef(
-  paintRef: { current: (paneId: string, active?: boolean) => ReactNode },
-  paneId: string,
-  active: boolean,
-): ReactNode {
-  return paintRef.current(paneId, active)
-}
-
 export const WorkbenchStagePane = memo(function WorkbenchStagePane({
   paneId,
   active,
   component: PaneComponent,
   entryProps,
   renderSlot,
-  paintRef,
 }: {
   paneId: string
   active: boolean
   component?: ComponentType<any>
   entryProps?: () => Record<string, unknown>
   renderSlot?: (name: string) => ReactNode
-  paintRef?: { current: (paneId: string, active?: boolean) => ReactNode }
 }) {
   return (
     <div
@@ -78,11 +68,7 @@ export const WorkbenchStagePane = memo(function WorkbenchStagePane({
       aria-hidden={!active}
       inert={!active || undefined}
     >
-      {paintRef ? (
-        <RenderBoundary label={`workbench/${paneId}`}>
-          {invokeLegacyPaintRef(paintRef, paneId, active)}
-        </RenderBoundary>
-      ) : PaneComponent ? (
+      {PaneComponent ? (
         <RenderBoundary label={`workbench/${paneId}`}>
           <PaneComponent
             {...inspectorViewProps((entryProps?.() ?? {}) as Record<string, unknown>)}
@@ -99,11 +85,7 @@ export const WorkbenchStagePane = memo(function WorkbenchStagePane({
   prev.active === next.active &&
   prev.component === next.component &&
   prev.entryProps === next.entryProps &&
-  prev.renderSlot === next.renderSlot &&
-  prev.paintRef === next.paintRef)
-
-/** @deprecated 请优先使用 WorkbenchStagePane */
-export const InspectorStagePane = WorkbenchStagePane
+  prev.renderSlot === next.renderSlot)
 
 /**
  * 局部订阅面板扩展菜单版本号的轻量容器，避免菜单注册/更新触发整个 Workbench 重渲染。

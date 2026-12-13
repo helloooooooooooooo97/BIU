@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { writeFileSync } from 'node:fs'
+import { mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import type { ChildProcess } from 'node:child_process'
 import { afterEach, test } from 'vitest'
 import { runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { assertHttpUrl, assertSafeHttpUrl, httpFetchProvider, isPrivateIp, resolveSafeHttpUrl, webImageDir } from './http-fetch.ts'
-import { buildCurlResolveArg, createPinnedLookup, loadRaw } from './http.ts'
+import { buildCurlResolveArg, createPinnedLookup, loadRaw, pruneWebImageDir, WebConcurrencyLimiter } from './http.ts'
 import { WebError } from './types.ts'
 
 const originalOnline = process.env.BIU_ONLINE
@@ -34,12 +37,20 @@ test('isPrivateIp and assertHttpUrl block IPv6, IPv4-mapped IPv6, CGNAT, and int
     '::ffff:7f00:1',
     '::ffff:169.254.169.254',
     '64:ff9b::127.0.0.1',
+    '::127.0.0.1',
+    '::169.254.169.254',
+    '::ffff:0:127.0.0.1',
+    '::ffff:0:8.8.8.8',
+    '2002:7f00:0001::1',
+    '2002:a9fe:a9fe::1',
+    '2002:0a00:0001::1',
+    '2001:0000:4136:e378:8000:63bf:3fff:fdd2',
   ]
   for (const ip of blockedIps) {
     assert.equal(isPrivateIp(ip), true, `expected ${ip} to be private`)
   }
 
-  const publicIps = ['8.8.8.8', '1.1.1.1', '93.184.216.34', '2606:4700:4700::1111', '::ffff:8.8.8.8']
+  const publicIps = ['8.8.8.8', '1.1.1.1', '93.184.216.34', '2606:4700:4700::1111', '::ffff:8.8.8.8', '2002:0808:0808::1']
   for (const ip of publicIps) {
     assert.equal(isPrivateIp(ip), false, `expected ${ip} to be public`)
   }
@@ -277,4 +288,53 @@ test('httpFetchProvider always runs SSRF DNS validation before serving cached re
   } finally {
     globalThis.fetch = originalFetch
   }
+})
+
+test('pruneWebImageDir removes expired files and enforces total byte cap oldest-first', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'biu-web-prune-'))
+  try {
+    const now = Date.now()
+    const expired = join(dir, 'expired.png')
+    const older = join(dir, 'older.png')
+    const newer = join(dir, 'newer.png')
+    await writeFile(expired, Buffer.alloc(100))
+    await writeFile(older, Buffer.alloc(200))
+    await writeFile(newer, Buffer.alloc(200))
+    await utimes(expired, (now - 10_000) / 1000, (now - 10_000) / 1000)
+    await utimes(older, (now - 2_000) / 1000, (now - 2_000) / 1000)
+    await utimes(newer, (now - 500) / 1000, (now - 500) / 1000)
+
+    const res = await pruneWebImageDir(dir, { maxAgeMs: 5_000, maxTotalBytes: 250, now, force: true })
+    assert.equal(res.removed, 2)
+    assert.equal(res.remainingBytes, 200)
+    assert.deepEqual(await readdir(dir), ['newer.png'])
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('WebConcurrencyLimiter enforces per-tenant concurrency cap without blocking other tenants', async () => {
+  const limiter = new WebConcurrencyLimiter()
+  const relA1 = await limiter.acquire(4, undefined, { tenantKey: 'tenant-a', tenantLimit: 1 })
+  let tenantA2Acquired = false
+  const waitA2 = limiter.acquire(4, undefined, { tenantKey: 'tenant-a', tenantLimit: 1 }).then((rel) => {
+    tenantA2Acquired = true
+    return rel
+  })
+  // Tenant B can still acquire immediately even while tenant A is queued at its cap
+  const relB1 = await limiter.acquire(4, undefined, { tenantKey: 'tenant-b', tenantLimit: 1 })
+  assert.equal(tenantA2Acquired, false)
+  assert.equal(limiter.activeCount, 2)
+  assert.equal(limiter.pendingCount, 1)
+
+  relB1()
+  await new Promise((r) => setTimeout(r, 10))
+  assert.equal(tenantA2Acquired, false)
+
+  relA1()
+  const relA2 = await waitA2
+  assert.equal(tenantA2Acquired, true)
+  relA2()
+  assert.equal(limiter.activeCount, 0)
+  assert.equal(limiter.pendingCount, 0)
 })

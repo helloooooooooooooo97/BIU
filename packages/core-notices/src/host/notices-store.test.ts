@@ -87,7 +87,7 @@ test('object notice content persists to disk and updateBySource updates all appr
   const { join } = await import('node:path')
   const { runWithAccount, runWithRequestWorkspace } = await import('@biu/host-runtime/data-paths')
   const dir = mkdtempSync(join(tmpdir(), 'biu-notices-ar-'))
-  const file = join(dir, 'notices.json')
+  const file = join(dir, 'notices.sqlite')
   try {
     const store = new NoticesStore().open(file)
     const payload = {
@@ -131,6 +131,8 @@ test('object notice content persists to disk and updateBySource updates all appr
     assert.equal(adaList[0]?.read, true)
     assert.deepEqual((adaList[0]?.content as { status?: string; grantedRole?: string })?.status, 'approved')
     assert.deepEqual((adaList[0]?.content as { grantedRole?: string })?.grantedRole, 'viewer')
+    reloaded.dispose()
+    store.dispose()
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -177,13 +179,13 @@ test('dedupeRead suppresses duplicate unread notices when read notice content is
   assert.equal(store.list().length, 2)
 })
 
-test('NoticesStore indexes by accountId/sourceKey for 200 concurrent accounts and flushes atomically via temp+rename', async () => {
-  const { mkdtempSync, readdirSync, readFileSync, rmSync } = await import('node:fs')
+test('NoticesStore indexes by accountId/sourceKey for 200 concurrent accounts and persists across SQLite reopen', async () => {
+  const { mkdtempSync, rmSync } = await import('node:fs')
   const { tmpdir } = await import('node:os')
   const { join } = await import('node:path')
   const { runWithAccount, runWithRequestWorkspace } = await import('@biu/host-runtime/data-paths')
   const dir = mkdtempSync(join(tmpdir(), 'biu-notices-scale-'))
-  const file = join(dir, 'notices.json')
+  const file = join(dir, 'notices.sqlite')
   try {
     const store = new NoticesStore().open(file)
     // Seed 200 accounts x 5 notices = 1000 rows
@@ -221,13 +223,19 @@ test('NoticesStore indexes by accountId/sourceKey for 200 concurrent accounts an
       }),
     )
 
-    // Concurrent serialized atomic flushes produce valid JSON with no leftover .tmp files
-    await Promise.all([store.flushNow(), store.flushNow(), store.flushNow()])
-    const parsed = JSON.parse(readFileSync(file, 'utf8')) as unknown[]
-    assert.equal(parsed.length, 999)
-    const dirFiles = readdirSync(dir)
-    assert.equal(dirFiles.some((name) => name.endsWith('.tmp')), false)
     store.dispose()
+    const reopened = new NoticesStore().open(file)
+    runWithAccount('acc-42', () =>
+      runWithRequestWorkspace('ws-main', () => {
+        assert.equal(reopened.list().length, 4)
+      }),
+    )
+    runWithAccount('acc-99', () =>
+      runWithRequestWorkspace('ws-main', () => {
+        assert.equal(reopened.list().length, 5)
+      }),
+    )
+    reopened.dispose()
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

@@ -66,13 +66,18 @@ export const STORE_RESERVED_ROUTE_PREFIXES = [
   '/api/notices',
   '/api/share',
   '/api/ops',
+  '/api/ws-ticket',
+  '/api/asset-ticket',
+  '/api/page',
+  '/api/doc',
+  '/api/content-turns',
   '/metrics',
   '/healthz',
   '/readyz',
 ] as const
 
 /** 禁止商店插件劫持的核心 WebSocket 路径。 */
-export const STORE_RESERVED_WS_EXACT = new Set<string>(['/ws', '/ws/share', '/ws/account'])
+export const STORE_RESERVED_WS_EXACT = new Set<string>(['/ws', '/ws/share', '/ws/account', '/ws/yjs'])
 
 /** 禁止商店插件广播的内核保留事件类型（防止伪造全站刷新或权限事件）。 */
 export const STORE_BLOCKED_BROADCAST_TYPES = new Set<string>([
@@ -109,6 +114,18 @@ const BLOCKED_EMIT_EVENTS = new Set<string>([
   'hub/change',
 ])
 
+/** 禁止商店插件监听窃听的敏感内核事件（防止跨租户窃取会话 Token 或流式内容）。 */
+export const STORE_BLOCKED_LISTEN_EVENTS = new Set<string>([
+  'account/request',
+  'session/event',
+  'agent/status',
+  'agent/inbox',
+  'tenant/revoked',
+  'workspace/deleted',
+  'llm/request',
+  'llm/stream',
+])
+
 /** 禁止商店插件直接访问的 Cordis 内部逃逸属性。 */
 const BLOCKED_CONTEXT_ESCAPE_PROPS = new Set<string>([
   'fiber',
@@ -141,6 +158,15 @@ const EVENT_EMIT_METHODS = new Set<string>([
   'bail',
   'waterfall',
   'dispatch',
+])
+
+/** Cordis 事件监听方法集合（均需校验 STORE_BLOCKED_LISTEN_EVENTS）。 */
+const EVENT_LISTEN_METHODS = new Set<string>([
+  'on',
+  'once',
+  'before',
+  'prependListener',
+  'addListener',
 ])
 
 export class StoreCapabilityError extends Error {
@@ -301,21 +327,46 @@ function createRestrictedHttp(
           }
         }
         if (prop === 'broadcast') {
-          return (type: string, ...rest: unknown[]) => {
+          return (type: string, payload?: unknown) => {
             assertStoreBroadcastAllowed(pluginId, type)
             checkBroadcastRateLimit()
-            return (target.broadcast as (...args: unknown[]) => unknown).call(target, type, ...rest)
+            const scopedWs = currentRequestWorkspaceId().trim()
+            const scopedAcc = currentAccountId().trim()
+            let safePayload = payload
+            if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+              const rec = payload as Record<string, unknown>
+              if ('workspaceId' in rec || 'accountId' in rec) {
+                const clone: Record<string, unknown> = { ...rec }
+                if (scopedWs) clone.workspaceId = scopedWs
+                else delete clone.workspaceId
+                if (scopedAcc) clone.accountId = scopedAcc
+                else delete clone.accountId
+                safePayload = clone
+              }
+            }
+            if (scopedWs) {
+              return (target.broadcast as (...args: unknown[]) => unknown).call(
+                target,
+                type,
+                safePayload,
+                scopedWs,
+                scopedAcc || undefined,
+              )
+            }
+            return (target.broadcast as (...args: unknown[]) => unknown).call(target, type, safePayload)
           }
         }
         if (prop === 'broadcastWorkspace') {
-          return (workspaceId: string, type: string, ...rest: unknown[]) => {
+          return (_workspaceId: string, type: string, payload?: unknown) => {
             assertStoreBroadcastAllowed(pluginId, type)
             checkBroadcastRateLimit()
+            const scopedWs = currentRequestWorkspaceId().trim()
+            if (!scopedWs) return undefined
             return (target.broadcastWorkspace as (...args: unknown[]) => unknown).call(
               target,
-              workspaceId,
+              scopedWs,
               type,
-              ...rest,
+              payload,
             )
           }
         }
@@ -417,6 +468,21 @@ function createRestrictedEvents(rawEvents: Record<string, unknown>, pluginId: st
                 pluginId,
                 `emit:${key}`,
                 `privileged event "${key}" cannot be emitted by store plugins`,
+              )
+            }
+            const fn = target[prop] as ((...a: unknown[]) => unknown) | undefined
+            if (typeof fn !== 'function') return undefined
+            return fn.call(target, eventName, ...args)
+          }
+        }
+        if (EVENT_LISTEN_METHODS.has(prop)) {
+          return (eventName: string, ...args: unknown[]) => {
+            const key = String(eventName)
+            if (STORE_BLOCKED_LISTEN_EVENTS.has(key)) {
+              throw new StoreCapabilityError(
+                pluginId,
+                `listen:${key}`,
+                `sensitive kernel event "${key}" cannot be observed by store plugins`,
               )
             }
             const fn = target[prop] as ((...a: unknown[]) => unknown) | undefined
@@ -593,6 +659,21 @@ export function createRestrictedStoreContext(realCtx: Context, pluginId: string)
                 pluginId,
                 `emit:${key}`,
                 `privileged event "${key}" cannot be emitted by store plugins`,
+              )
+            }
+            const fn = (target as unknown as Record<string, unknown>)[prop]
+            if (typeof fn !== 'function') return undefined
+            return (fn as (...a: unknown[]) => unknown).call(target, eventName, ...args)
+          }
+        }
+        if (EVENT_LISTEN_METHODS.has(prop)) {
+          return (eventName: string, ...args: unknown[]) => {
+            const key = String(eventName)
+            if (STORE_BLOCKED_LISTEN_EVENTS.has(key)) {
+              throw new StoreCapabilityError(
+                pluginId,
+                `listen:${key}`,
+                `sensitive kernel event "${key}" cannot be observed by store plugins`,
               )
             }
             const fn = (target as unknown as Record<string, unknown>)[prop]

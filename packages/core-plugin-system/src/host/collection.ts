@@ -11,8 +11,6 @@ import {
   PLUGIN_WRITE_FILE_DESCRIPTION,
 } from './plugin-create.ts'
 import type { PluginStoreService, StoreListing } from './store.ts'
-import type { PluginStoreInternals } from './plugin-store-types.ts'
-import { getInstalledPluginOp, getSandboxSummaryOp } from './plugin-records-repo.ts'
 
 type SandboxListing = Awaited<ReturnType<PluginStoreService['listSandboxes']>>[number]
 
@@ -97,9 +95,14 @@ function mergeLifecycle(
   const official = builtin
     ? { builtin: true, author: BIU_OFFICIAL_NAME, authorUrl: BIU_GITHUB, createdBy: BIU_OFFICIAL, updatedBy: [BIU_OFFICIAL] }
     : {}
+  const targetId = installed?.id ?? sandbox?.id ?? ''
   const canManagePackage =
     !installed?.detached &&
-    (!builtin ? (installed?.publicPlugin ? store.viewerCanManageSource?.(installed.id) !== false : true) : store.viewerIsSuperAdmin?.() !== false)
+    (!builtin
+      ? targetId
+        ? store.viewerCanManageSource?.(targetId) !== false
+        : true
+      : store.viewerIsSuperAdmin?.() !== false)
   if (installed && sandbox) {
     return omitEmpty({
       ...asInstalledRecord(installed, store),
@@ -129,12 +132,11 @@ export function pluginsCollection(store: PluginStoreService): CollectionSpec {
       .map((id) => mergeLifecycle(byInstalled.get(id), bySandbox.get(id), store))
   }
   const find = async (id: string) => {
-    const internals = (store as unknown as { internals?: PluginStoreInternals }).internals
     let row: DbRecord | null = null
-    if (internals) {
+    if (typeof store.getInstalledPlugin === 'function' && typeof store.getSandboxSummary === 'function') {
       const [installed, sandbox] = await Promise.all([
-        getInstalledPluginOp(internals, id),
-        getSandboxSummaryOp(internals, id),
+        store.getInstalledPlugin(id),
+        store.getSandboxSummary(id),
       ])
       if (!installed && !sandbox) return null
       row = mergeLifecycle(installed ?? undefined, sandbox ?? undefined, store)

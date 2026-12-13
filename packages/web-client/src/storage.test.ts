@@ -2,8 +2,6 @@
 import assert from 'node:assert/strict'
 import { afterEach, describe, it } from 'vitest'
 import {
-  clearScopedStorage,
-  createTypedStorage,
   isStorageAvailable,
   readAccountToken,
   readActiveWorkspaceId,
@@ -11,7 +9,6 @@ import {
 import { resetWorkspaceEndpoint, resolveWorkspaceWsUrl, setWorkspaceEndpoint } from './workspace-transport.ts'
 
 afterEach(() => {
-  clearScopedStorage()
   localStorage.clear()
   sessionStorage.clear()
   resetWorkspaceEndpoint()
@@ -32,33 +29,6 @@ describe('storage helper', () => {
 
     localStorage.setItem('biu.account.token', ' tok_abc ')
     assert.equal(readAccountToken(), 'tok_abc')
-  })
-
-  it('supports typed JSON persistence with validation and workspace scoping', () => {
-    localStorage.setItem('biu.workspaceId', 'ws-a')
-    const prefs = createTypedStorage<{ compact: boolean; limit: number }>({
-      key: 'biu.test.prefs',
-      fallback: { compact: false, limit: 20 },
-      scope: 'workspace',
-      validate: (v): v is { compact: boolean; limit: number } =>
-        Boolean(v && typeof v === 'object' && typeof (v as { compact?: unknown }).compact === 'boolean' && typeof (v as { limit?: unknown }).limit === 'number'),
-    })
-
-    assert.deepEqual(prefs.get(), { compact: false, limit: 20 })
-    assert.equal(prefs.set({ compact: true, limit: 50 }), true)
-    assert.deepEqual(prefs.get(), { compact: true, limit: 50 })
-
-    // Switching workspace isolates scoped keys cleanly
-    sessionStorage.setItem('biu.workspaceId', 'ws-b')
-    assert.deepEqual(prefs.get(), { compact: false, limit: 20 })
-
-    // Corrupted or schema-mismatched value falls back safely
-    localStorage.setItem('biu.test.prefs::ws:ws-b', JSON.stringify({ compact: 'nope' }))
-    assert.deepEqual(prefs.get(), { compact: false, limit: 20 })
-
-    sessionStorage.setItem('biu.workspaceId', 'ws-a')
-    clearScopedStorage()
-    assert.deepEqual(prefs.get(), { compact: false, limit: 20 })
   })
 })
 

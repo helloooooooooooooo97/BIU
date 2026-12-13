@@ -18,21 +18,17 @@ export {
   PG_TYPES,
   PostgresSqlDriver,
   createPgTypeOverrides,
-  currentTimestampSql,
   emulatePgControlCommand,
   normalizePgParamValue,
   normalizePgParams,
   translateSqlForPostgres,
-  upsertSql,
   type PostgresSqlDriverOptions,
   type TranslateSqlOptions,
-  type UpsertSqlOptions,
 } from './pg-driver.ts'
 export {
   PG_CORE_TABLES_DDL,
   PG_SCHEMA_DDL,
   buildPgEventsSchemaDdl,
-  ensurePostgresSchema,
   isPostgresDatabaseUrl,
   pgWorkspaceEventsSchemaName,
   pgWorkspaceSchemaName,
@@ -71,7 +67,7 @@ export function createConfiguredSqlDriver(opts: CreateSqlDriverOptions = {}): Sq
   const env = opts.env ?? process.env
   const databaseUrl = resolvePostgresDatabaseUrl(env)
   if (databaseUrl) {
-    const max = opts.pgOptions?.max ?? parsePositiveInt(env.BIU_PG_POOL_MAX, 16)
+    const max = opts.pgOptions?.max ?? parsePositiveInt(env.BIU_PG_POOL_MAX, 4)
     return new PostgresSqlDriver(databaseUrl, {
       ...opts.pgOptions,
       max,

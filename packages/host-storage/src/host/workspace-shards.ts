@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, rmSync } from 'node:fs'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve, sep } from 'node:path'
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
 import { openAndMigrateBiu } from './biu-migrate.ts'
 import { openAndMigrateEvents } from './events-migrate.ts'
@@ -356,7 +356,18 @@ export function ensureWorkspaceShardSeeded(
       copyRowsByCollectionPairs(legacyDb, shardDb, 'editor_blocks', 'collection', 'record_id', byCollection)
       copyRowsByCollectionPairs(legacyDb, shardDb, 'content_refs', 'collection', 'record_id', byCollection)
       copyRowsByCollectionPairs(legacyDb, shardDb, 'block_refs', 'collection', 'record_id', byCollection)
-      copyRowsByIds(legacyDb, shardDb, 'page_block_refs', 'page_id', pageIds)
+      copyRowsByCollectionPairs(legacyDb, shardDb, 'editor_yjs_snapshots', 'collection', 'record_id', byCollection)
+      copyRowsByCollectionPairs(legacyDb, shardDb, 'editor_yjs_updates', 'collection', 'record_id', byCollection)
+      if (tableColumns(legacyDb, 'page_block_index').includes('collection')) {
+        copyRowsByCollectionPairs(legacyDb, shardDb, 'page_block_index', 'collection', 'page_id', byCollection)
+      } else {
+        copyRowsByIds(legacyDb, shardDb, 'page_block_index', 'page_id', pageIds)
+      }
+      if (tableColumns(legacyDb, 'page_block_cover').includes('collection')) {
+        copyRowsByCollectionPairs(legacyDb, shardDb, 'page_block_cover', 'collection', 'page_id', byCollection)
+      } else {
+        copyRowsByIds(legacyDb, shardDb, 'page_block_cover', 'page_id', pageIds)
+      }
       if (tableExists(legacyDb, 'page_revisions') && tableExists(shardDb, 'page_revisions')) {
         const legacyRevCols = new Set(tableColumns(legacyDb, 'page_revisions'))
         const shardRevCols = new Set(tableColumns(shardDb, 'page_revisions'))
@@ -568,12 +579,13 @@ export function deleteWorkspaceShardForBase(baseSqlitePath: string, workspaceId:
   if (!baseSqlitePath || baseSqlitePath === ':memory:' || !ws) return false
   const dir = workspaceDirForBase(baseSqlitePath, ws)
   const resolvedDir = resolve(dir)
+  const dirPrefix = resolvedDir.endsWith(sep) ? resolvedDir : `${resolvedDir}${sep}`
   closeSharedSqliteConnectionsByPrefix(resolvedDir)
   for (const key of [...seededShards]) {
-    if (key.startsWith(`${resolvedDir}`)) seededShards.delete(key)
+    if (key.startsWith(dirPrefix)) seededShards.delete(key)
   }
   for (const key of [...seededEventShards]) {
-    if (key.startsWith(`${resolvedDir}`)) seededEventShards.delete(key)
+    if (key.startsWith(dirPrefix)) seededEventShards.delete(key)
   }
   const pgUrl = resolvePostgresDatabaseUrl()
   let droppedPg = false

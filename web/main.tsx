@@ -1,23 +1,20 @@
 import { Context, type Plugin } from 'cordis'
 import './types.ts'
 import './style.css'
-import { apiFetch } from '@biu/web-client/api-client'
-import { registerWorkspaceCache } from '@biu/web-client/cache'
-import { getWorkspaceEndpoint, installGlobalWorkspaceTransport, syncWorkspaceEndpoint } from '@biu/web-client/workspace-transport'
+import { installGlobalWorkspaceTransport, syncWorkspaceEndpoint } from '@biu/web-client/workspace-transport'
 import { isChunkLoadError, reloadForChunkError, setRenderBoundaryErrorReporter } from '@biu/biu-ui/render-boundary'
 import { installGlobalClientErrorReporter, reportClientError } from '@biu/web-client/event-log'
 import { seedBootRouteContext } from '@biu/web-client/obs-bridge'
 import { readStorageString } from '@biu/web-client/client-storage'
-import { isStorageAvailable, readAccountToken, readActiveWorkspaceId } from '@biu/web-client/storage'
 import { applyStoredTheme } from '@biu/web-app-shell/theme'
 import { parseSharePath } from '../packages/core-file-system/src/share-snapshot.ts'
 import { DEFAULT_PAGE_PREFS, parsePagePrefs } from '../packages/core-file-system/src/shared/page-prefs.ts'
+import { seedSnapshotFetch } from '../packages/web-app-shell/src/web/snapshot/snapshot-seed.ts'
 import { seedHomeSessionFetches } from '../packages/web-session-view/src/web/session-seed.ts'
 import { seedChannelFetches } from '../packages/core-channels/src/web/channel-seed.ts'
 import { webRuntimeLoaders } from 'virtual:cordis-web-runtime'
 
-const SNAPSHOT_SEED_KEY = Symbol.for('biu.snapshotSeed')
-const SNAPSHOT_SEED_MAX_AGE_MS = 15_000
+export { seedSnapshotFetch }
 
 export type BootTier = 'critical' | 'deferred'
 
@@ -39,7 +36,7 @@ export const CRITICAL_BOOT_PLUGIN_IDS: ReadonlySet<string> = new Set([
 ])
 
 const BOOT_PLUGIN_DEPS: Record<string, readonly string[]> = {
-  'react-host': ['slots', 'app-modules'],
+  'react-host': ['slots'],
   shell: ['slots', 'snapshot', 'session-view', 'project-view', 'app-modules'],
   'ui-hub': ['slots', 'snapshot'],
   'core-pick': ['slots'],
@@ -52,45 +49,6 @@ const BOOT_PLUGIN_DEPS: Record<string, readonly string[]> = {
   skills: ['core-file-system'],
   'core-page': ['core-file-system'],
   mcp: ['core-file-system'],
-}
-
-type SnapshotSeedEntry = {
-  scopeKey: string
-  createdAt: number
-  promise: Promise<Response | null>
-}
-
-registerWorkspaceCache('web-snapshot-boot-seed', () => {
-  delete (globalThis as Record<symbol, unknown>)[SNAPSHOT_SEED_KEY]
-})
-
-/** 入口在插件图加载前并行预取 /api/snapshot，由 @biu/web-app-shell/snapshot 消费，省去冷启动一整轮 RTT。 */
-export function seedSnapshotFetch() {
-  if (typeof window === 'undefined') return
-  const preview = new URLSearchParams(window.location?.search ?? '').get('landingPreview') === '1'
-  const hasToken = !isStorageAvailable('local') || Boolean(readAccountToken())
-  if (!hasToken && !preview) return
-  const ep = getWorkspaceEndpoint()
-  const ws = ep.workspaceId || readActiveWorkspaceId()
-  const scopeKey = `${ep.mode}|${ep.origin}|${ws}`
-  const bag = globalThis as Record<symbol, SnapshotSeedEntry | undefined>
-  const existing = bag[SNAPSHOT_SEED_KEY]
-  const now = Date.now()
-  if (existing && existing.scopeKey === scopeKey && now - existing.createdAt <= SNAPSHOT_SEED_MAX_AGE_MS) {
-    return
-  }
-  const headers: Record<string, string> = {}
-  if (!preview) {
-    try {
-      if (ws) headers['x-biu-workspace-id'] = ws
-      const token = readAccountToken()
-      if (token) headers.authorization = `Bearer ${token}`
-    } catch {
-      /* ignore */
-    }
-  }
-  const promise = apiFetch('/api/snapshot', { headers }).catch(() => null)
-  bag[SNAPSHOT_SEED_KEY] = { scopeKey, createdAt: now, promise }
 }
 
 /** 根据当前 URL 路由将首屏直接可见的核心业务插件动态提升至 Tier 0，避免 /pages 或 /channels 闪空。 */
