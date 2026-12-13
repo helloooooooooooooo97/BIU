@@ -79,7 +79,7 @@ test('host content writes persist once while collection mirrors and metadata sti
     assert.equal(await readFile(join(pluginDir, 'README.md'), 'utf8'), '# after\n')
     // Direct store callers retain responsibility for persisting their own writes.
     await pages.update(page.id, { notes: 'direct page' })
-    skills.patch(skill.id, { notes: 'direct skill' })
+    await skills.patchAsync(skill.id, { notes: 'direct skill' })
     await plugins.writeReadme('demo', 'direct plugin')
     for (const path of paths) assert.match(String((await db.content(path)).value), /^direct /)
   } finally {
