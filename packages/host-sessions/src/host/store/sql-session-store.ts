@@ -1,5 +1,6 @@
 import { currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import type { SqlDriverPort } from '@biu/host-runtime/ports'
+import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import {
   createSqlParams,
   executeBatchInsert,
@@ -109,9 +110,11 @@ export class AsyncSqlSessionStore implements SessionStore {
   }
 
   private resolveFilter(explicit?: string | SessionSummaryFilter): SessionSummaryFilter | undefined {
+    const isRbac = getRuntimePolicy().authzMode === 'rbac'
     if (typeof explicit === 'string') {
       const ws = explicit.trim()
       if (!ws) return this.resolveFilter(undefined)
+      if (isRbac) return { workspaceId: ws, includeUnclaimed: false }
       const resolved = this.workspaceFilterResolver?.()
       const includeUnclaimed =
         resolved?.workspaceId?.trim() === ws ? Boolean(resolved.includeUnclaimed) : false
@@ -121,6 +124,9 @@ export class AsyncSqlSessionStore implements SessionStore {
       return explicit
     }
     const reqWs = currentRequestWorkspaceId().trim()
+    if (reqWs && isRbac) {
+      return { workspaceId: reqWs, includeUnclaimed: false }
+    }
     const resolved = this.workspaceFilterResolver?.()
     const resolvedWs = resolved?.workspaceId?.trim() || ''
     if (reqWs) {
@@ -139,11 +145,10 @@ export class AsyncSqlSessionStore implements SessionStore {
   }
 
   private resolveWorkspaceId(explicitWorkspaceId?: string, allowResolver = true): string {
-    return (
-      explicitWorkspaceId ??
-      (allowResolver ? this.resolveFilter()?.workspaceId : currentRequestWorkspaceId()) ??
-      ''
-    ).trim()
+    if (explicitWorkspaceId !== undefined) return explicitWorkspaceId.trim()
+    const reqWs = currentRequestWorkspaceId().trim()
+    if (reqWs) return reqWs
+    return ((allowResolver ? this.resolveFilter()?.workspaceId : '') ?? '').trim()
   }
 
   sqlDriverForWorkspace(explicitWorkspaceId?: string, allowResolver = true): SqlDriverPort {

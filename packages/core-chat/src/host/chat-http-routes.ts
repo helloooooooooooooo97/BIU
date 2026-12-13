@@ -56,6 +56,7 @@ export function createSessionAccessHelpers(ctx: Context) {
       | (ReturnType<typeof getAccountPort> & {
           authorization?: {
             currentActor?: () => { accountId: string; workspaceId: string } | null
+            currentActorAsync?: () => Promise<{ accountId: string; workspaceId: string } | null>
             authorize?: (
               actor: { accountId: string; workspaceId: string },
               action: string,
@@ -70,7 +71,8 @@ export function createSessionAccessHelpers(ctx: Context) {
         })
       | undefined
     const auth = account?.authorization
-    const actor = auth?.currentActor?.()
+    const actor =
+      typeof auth?.currentActorAsync === 'function' ? await auth.currentActorAsync() : auth?.currentActor?.()
     if ((!auth?.authorizeAsync && !auth?.authorize) || !actor) return true
     const resource = {
       type: 'record' as const,
